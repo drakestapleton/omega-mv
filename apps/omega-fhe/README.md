@@ -83,7 +83,7 @@ cat si/directives/om2.om seed/ng/sha256.om protocol/omnet/om/sha512/sha512.om \
 | Target / Check | Verdict | Scope / Notes |
 |---|---|---|
 | `seed/out/omc` 2x deterministic build (`fhe_rlwe`, `fhe_check`, `gate_fhe`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, zero stderr, `readelf -d` reports `no dynamic section`, pinned `85b84c6d...` |
-| `gate_fhe` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=22`, `attack_controls=31`, `caught=31`, `mutants_killed=6`, `cmp_eq=1`, `hw_writes=0` |
+| `gate_fhe` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=23`, `attack_controls=31`, `caught=31`, `mutants_killed=6`, `cmp_eq=1`, `hw_writes=0` |
 | `seed/helix/proofs/OmegaFheSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0 sorry`, `0 native_decide`, standard axioms only |
 | `tests/gates/run.sh zero-disk-secrets` | **HOST-VERIFIED** | `0` plaintext `.env` findings across `32391` paths |
 | GB10 Physical GPU Silicon | **`NOT_RUN`** | Zero GPU device writes (`hw_writes=0`); no UEFI/SPI/driver changes |
