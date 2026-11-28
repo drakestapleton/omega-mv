@@ -1,0 +1,123 @@
+# Chapter 4: Compiler Internals (`omc`), Omega NG (`ng`), and Intermediate Representations
+
+## 4.1 Two Compilers in One Ecosystem
+
+Omega currently maintains **two pure-Omega compilers** with distinct roles:
+
+1. **`seed/out/omc` (The Seeded Production Compiler):** Written in 27,007 lines (694 functions) of `om4`-compatible Omegese (`seed/omc/omc.om`). It is the single pinned compiler that builds every pure-Omega unit in the repository (`1,544` SI units, `q36-35b`, `SPARK.EFI`, and itself). It compiles directly from `.om` source to ready-to-run executables in a single fast pipeline with no external assembler or linker.
+2. **`seed/ng/` (Omega NG — The Next-Generation SSA Compiler):** Built from modular pure-Omega units (`ir.om`, `front.om`, `opt.om`, `a64.om`, `gpu.om`, `main.om`), compiled by `seed/out/omc`. Omega NG introduces **`ΩIR`** — a canonical, typed, SSA-with-block-parameters intermediate representation that enables optimizing passes (e.g., 128-bit AArch64 NEON vectorization, e-graph rewrites, and `A_fast` optimization) while preserving exact trap ordering via explicit ordering tokens.
+
+```mermaid
+flowchart LR
+    SRC[".om Source"] --> OMC["seed/out/omc<br/>(Direct Compiler)"]
+    SRC --> NGF["ng front-ir<br/>(seed/ng/src/front.om)"]
+
+    OMC -->|"Default"| ELF["AArch64 Linux ELF64<br/>(Zero libc / Zero ld)"]
+    OMC -->|"target a64macos"| MACHO["macOS ARM64 Mach-O"]
+    OMC -->|"target a64efi / x86efi"| EFI["UEFI PE32+ (.EFI)"]
+    OMC -->|"target x86linux"| X86["x86-64 Linux ELF64"]
+    OMC -->|"ir"| OSCIR["OSC IR v1 (scalar)"]
+    OSCIR --> WASM["irwasm.om -> WASM MVP"]
+    OSCIR --> SPIRV["irspirv.om -> SPIR-V"]
+    OSCIR --> SHLO["irstablehlo.om -> StableHLO"]
+    OSCIR --> NKI["NKI / Tensix RV32IM"]
+
+    NGF --> OIR["ΩIR (wire v9)<br/>omega.ng.ir.v1 / v2"]
+    OIR --> NGCHK["ngcheck (Validator)<br/>ngrun (Interpreter)"]
+    OIR --> NGOPT["ng opt (SSA Passes +<br/>Vectorization + E-Graph)"]
+    NGOPT --> NGA64["ng a64 -> AArch64 + NEON"]
+    NGOPT --> NGGPU["ng gpu -> SM121 SASS"]
+```
+
+---
+
+## 4.2 Inside `seed/omc/omc.om`
+
+### Compilation Pipeline
+
+When you run `seed/out/omc < prog.om > prog`, `omc` executes entirely in memory using one dynamically growing run-time pool (`a_ar`, bounded optionally by `OMC_MEMORY_MAX`):
+
+1. **Input & Profile Detection:** Reads stdin into the arena. Skips leading blank lines and `note` lines; inspects the first directive (`om2`, `om2 diag`, `om2 fmt`, `ir`, or `target ...`).
+2. **Names Pass:** Scans all top-level declarations (`const`, `global`, `text`, `struct`, `layout`, `abstract`, `fn`, `export fn`) so functions may call later functions or recurse mutually.
+3. **Single-Pass Typechecking & Direct Code Emission:** Parses each function body statement by statement, infers types bottom-up, enforces definite assignment, bounds checks, aliasing rules, and OM-2 `fresh`/`seal`/`layout` obligations, and emits machine instructions directly into the code buffer.
+   - **Register model:** Scalar variables and expression temporaries are allocated to up to **16 registers per function** (no hidden spilling; exceeding 16 registers refuses cleanly with `error 12`).
+   - **Forward jumps & loop latches:** `if`/`else`/`while`/`for`/`break`/`continue` record branch patch sites (up to 1,024 sites per function) and patch exact displacements when blocks close. Out-of-range AArch64 branch displacements are refused (`error 24`) rather than silently truncated.
+4. **Executable Image Framing:** If `fn main` is present, `omc` prepends the exact binary header (ELF64 program headers, Mach-O load commands, or PE32+ COFF/Optional headers), patches entry-point and segment sizes, and writes the complete executable to stdout.
+
+### Runtime Trap Codes (`1..14`)
+
+In program mode, any runtime trap aborts immediately with exit status `100 + trap_code` (in function mode, it returns the trap status through `OscRt.trap`):
+
+| Trap Code | Exit Status (Program Mode) | Cause |
+| ---: | ---: | --- |
+| `1` | `101` | Division or remainder by zero. |
+| `2` | `102` | Signed integer arithmetic overflow (e.g., `INT_MIN / -1`, signed add/sub/mul overflow). |
+| `3` | `103` | Array, slice, `part`, `envread`, `argread`, or host-buffer index out of bounds. |
+| `4` | `104` | Loop iteration bound exceeded (`while ... bound N` or `for`). |
+| `5` | `105` | Out-of-range integer type conversion (e.g., `uchar int 300`). |
+| `6` | `106` | Shift amount $\ge$ operand bit width. |
+| `7`–`14` | `107`–`114` | Explicit `trap N`, contract/invariant violations, or stack exhaustion. |
+
+### Compiler Error-Code Registry (`seed/omc/error-codes.reg`)
+
+Every compiler refusal prints `omc: line N: error K` to stderr and exits with code `K`. All 30 codes are pinned in [`seed/omc/error-codes.reg`](../../seed/omc/error-codes.reg) and mechanically verified by `gate15` (`codereg.om`) against minimal refusing fixtures:
+
+| Code | Meaning | Code | Meaning |
+| ---: | --- | ---: | --- |
+| `1` | Compiler stdin unreadable (I/O) | `16` | Syntax: unknown or misplaced word |
+| `2` | Compiler stdout unwritable (I/O) | `17` | Unreachable line after `ret`/`break`/`continue`/`trap`/`exit` |
+| `3` | Unknown name/field, or unsupported word in mode | `18` | Non-`void` function can reach its end without `ret` |
+| `4` | Line ends where a word or value is needed | `19` | `global` passed as argument, or same array passed twice |
+| `5` | Extra words after a complete statement | `20` | Write to a read-only `view` or `text` |
+| `6` | Malformed number or token | `21` | Constant index outside fixed array bounds |
+| `7` | Type mismatch | `22` | Malformed `text` literal |
+| `8` | Number out of range for its type or place | `23` | Array or total global size capacity exceeded |
+| `9` | Word or declaration in a disallowed place | `24` | AArch64 branch displacement out of range |
+| `10` | Duplicate name | `25` | Unknown target or target-unsupported construct |
+| `11` | Ambiguous bare number (no contextual type) | `26` | Invalid `OMC_MEMORY_MAX` environment value (I/O) |
+| `12` | Register pool exhausted (>16 live registers) | `27` | `fresh` element read before definite write (OM-2) |
+| `13` | Name too long (>63 B; >8 B for layout/abstract/IR) | `28` | `seal` outside constructor or unsupported `holds` (OM-2) |
+| `14` | Capacity exceeded (arena, `OMC_MEMORY_MAX`, nesting, expansion) | `29` | `layout` field out of bounds or overlapping (OM-2) |
+| `15` | Missing `end` | `30` | Contract syntax misplaced or unsupported |
+
+---
+
+## 4.3 Omega NG (`seed/ng/`) and `ΩIR`
+
+**Normative specification:** [`seed/ng/IR.md`](../../seed/ng/IR.md) (wire version 9, domain tag `omega.ng.ir.v1` / `v2`).
+
+While `omc` is intentionally simple and direct, **Omega NG** separates front-end checking, target-neutral optimization, and target code generation using **`ΩIR`**, a canonical binary SSA intermediate representation.
+
+### Seven Architectural Principles of `ΩIR`
+
+1. **Canonical binary identity:** Fixed-width little-endian fields, zero padding, closed enumerations. **Module identity = SHA-256 of the entire byte string.** Names are stripped from identity. Two type table entries with identical bytes are refused (`NONCANONICAL`).
+2. **Total arithmetic:** Arithmetic and conversion ops never have undefined behavior and never trap. Traps come **only** from explicit `chk.*` ops, `trap`, and stack overflow.
+3. **Ordering tokens (`tok`, type id `20`):** Every trap check (`chk.*`), side effect (store, atomic, host word, call, kernel launch, barrier), and block terminator threads a linear `tok` value. Trap order relative to observable effects is therefore a **dataflow edge** — an optimizer can never illegally hoist a trap past an effect or reorder two traps.
+4. **Covered memory accesses:** Every load/store must be dominated by either a runtime bounds check (`chk.*`) or a verified bounds **fact** on the same SSA values, at or after its token. An optimizer may only delete a runtime check by replacing it with a proved fact.
+5. **No unchecked facts:** Front-end facts must sit under the runtime check that established them; pass-generated facts name the pass whose proof produced them.
+6. **Target-neutral kernel IR:** One kernel representation lowers both to CPU (loops + 128-bit AArch64 NEON SIMD in `src/a64.om`) and to GPU (SM121 threads/warps/MMA fragments in `src/gpu.om`). The IR states what a kernel *requires* (`tx, ty, tz`, `subgroup` width, `FRAG` MMA tiles); the backend checks that against the target descriptor.
+7. **Independent validation & execution:** `ngcheck.om` validates every structural, typing, dominance, token, and bounds-coverage invariant; `ngrun.om` is a reference interpreter; `ngas.om`/`ngdis.om` convert between text and binary `ΩIR`.
+
+### `ΩIR` Type & Memory Spaces
+
+- **Built-in scalars (ids 0..20):** `void`, `bool`, `u8..u64`, `i8..i64`, `f32`, `f64`, `f16`, `bf16`, `fp8 e4m3`, `fp8 e5m2`, and `tok`.
+- **Constructed types (ids 32+):** `VEC` (2..64 lanes, up to 64 B), `ARRAY`, `STRUCT` (explicit offsets & endianness), `REF`, `SLICE`, and `FRAG` (tensor-core MMA operand tiles `A`, `B`, `C/D`).
+- **Address spaces:** `0 HOST`, `1 GLOBAL` (GPU device), `2 SHARED` (block-shared SMEM), `3 CONSTANT` (read-only device), `4 PRIVATE` (per-thread).
+
+---
+
+## 4.4 Compilation Targets & Status
+
+Omega separates **implemented** targets from **hardware-qualified** targets:
+
+| Target | Invocation / Path | Output Format | Honest Status |
+| --- | --- | --- | --- |
+| **AArch64 Linux** | Default (`seed/out/omc`) & `ng a64` | Static ELF64 (zero libc) | **Production / Qualified** on DGX Spark & ARM64 Linux. |
+| **AArch64 macOS** | `target a64macos` | Native Apple Silicon Mach-O (ad-hoc codesigned) | **Working** on Apple Silicon macOS (including AppKit/Foundation callbacks). |
+| **AArch64 UEFI** | `target a64efi` | Bare-metal PE32+ (`SPARK.EFI`) | **Implemented & Exercised** on physical DGX Spark and QEMU/EDK2 ([`docs/A64-EFI.md`](../A64-EFI.md)). |
+| **x86-64 Linux** | `target x86linux` | Static ELF64 | **Candidate / Draft** (exercised under QEMU; native x86 hardware `NOT_RUN`, [`docs/X86-LINUX.md`](../X86-LINUX.md)). |
+| **x86-64 UEFI** | `target x86efi` | Bare-metal PE32+ | **Candidate** (exercised once on a physical iMac, [`docs/X86-EFI.md`](../X86-EFI.md)). |
+| **WebAssembly MVP** | `ir` → `seed/wasm/irwasm.om` | `.wasm` binary module | **Implemented & Host-Verified** against Node.js differential oracle (`seed/wasm/gate-irwasm.sh`). |
+| **SPIR-V (OpenCL & Vulkan)** | `ir` → `seed/spirv/irspirv.om` & `gpu/spirv/` | SPIR-V binary | **Implemented & Pure-Omega Host-Executed** (`emit.om`, `val.om`, `run.om`, `conform.om`); GPU device execution `NOT_RUN`. |
+| **NVIDIA Blackwell SM121** | `gpu/nvidia/`, `om/gpu/q36/`, `seed/ng/src/gpu.om` | Native SM121 SASS / QMD | **Silicon-Verified** on DGX Spark GB10 (see Chapter 6). |
+| **AMD gfx942 / Intel Xe / StableHLO / NKI / Tensix** | `gpu/amd/`, `gpu/intel/`, `seed/{stablehlo,nki,tensix}/` | HSACO / Xe batch / MLIR / NKI / RV32IM | **Implemented & Host/Simulator-Verified** (AMD MI300X launcher exercised; Intel Xe & others host-verified, physical GPU `NOT_RUN` unless receipted). |
