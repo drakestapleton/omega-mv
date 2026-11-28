@@ -2,94 +2,413 @@
   SPDX-License-Identifier: Apache-2.0
   seed/helix/proofs/OmegaFheSoundness.lean
 
-  Machine-checked Lean 4.36.0 soundness proof for Wave 5 Alien Breakthrough:
-  Pure Seeded-OM-2 Exact-Integer NTT Ring-LWE / Leveled BFV Homomorphic Evaluator
+  Machine-checked Lean 4.36.0 soundness proof for Wave 6:
+  128-bit Classical Security Pure Seeded-OM-2 Exact-Integer RNS/CRT-NTT Ring-LWE / Leveled BFV
   (`apps/omega-fhe/fhe_rlwe.om`, `apps/omega-fhe/fhe_check.om`, `apps/omega-fhe/gate_fhe.om`).
 
   Zero `sorry`, zero warnings (`-DwarningAsError=true`), zero Mathlib dependency,
-  standard Lean 4 core axioms only (`propext`, `Classical.choice`, `Quot.sound`).
+  zero `native_decide`, standard Lean 4 core axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
-  Model-to-system link (`apps/omega-fhe/fhe_rlwe.om` & `apps/omega-fhe/fhe_check.om`):
-    - `FHE_N`, `FHE_Q`, `FHE_T`, `FHE_DELTA`, `FHE_MAX_NOISE`, `FHE_E_FRESH`,
-      `FHE_PSI64`, `FHE_OMEGA64`, `FHE_Q_PRIME`, `FHE_P1`, `FHE_P2`
-      mirror exact Section 1 constants of `fhe_rlwe.om`.
-    - `fheIsCanon`, `fhe_canon_unique`, `fhe_noncanon_rejected`, `fhe_noncanon_aliases_zero`
-      mirror `fh_is_canon` / `FH_ERR_NONCANON (74)`.
-    - `montRedc_correct` mirrors `fh_mont_mul` (Montgomery REDC in Sec. 4).
-    - `negacyclicMul`, `negacyclicMul_bound_l1`, `bfvDecodeCoeff_exact`
-      mirror exact schoolbook/NTT arithmetic over `Z_q[X]/(X^N+1)` and `fh_decrypt_coeff` / `fc_decode_q_coeff`.
-    - `BFVInv`, `bfv_add_inv`, `bfv_sub_inv`, `bfv_constMul_inv`, `bfv_addConst_inv`,
-      `bfv_mul_relin_inv`, `bfv_eval_quad_poly_exact`
-      mirror `fh_eval_add`, `fh_eval_sub`, `fh_eval_const_mul`, `fh_eval_add_const`,
-      `fh_eval_mul`, `fh_calc_mul_noise`, and `fh_run_eval_poly`.
-    - Concrete `decide` negative controls mirror `NC-1..NC-9` in `gate_fhe.om`.
+  Model-to-system link:
+    - `FHE_N = 4096`, `FHE_Q1`, `FHE_Q2`, `FHE_Q = FHE_Q1 * FHE_Q2`, `FHE_T = 65537`,
+      `FHE_DELTA`, `FHE_HALF_Q`, `FHE_MAX_NOISE`, `FHE_E_FRESH = 163860`, `FHE_RELIN_K = 6`,
+      and `FHE_P1..FHE_P4` mirror Section 1 constants of `fhe_rlwe.om` & `fhe_check.om`.
+    - `modPow` + `modPow_eq_pow_mod` verifies all 4096/8192-th roots via `by decide` in ms.
+    - `crt2`, `crt2_bounds_and_mod`, `crt2_roundtrip`, `rns2_injective`, `rns4_injective`
+      prove 2-prime RNS/CRT bijection and 4-prime auxiliary CRT headroom.
+    - `heStd128Valid`, `nc_param_n_below_min`, `nc_param_q_4096_overflow` mirror `NC-PARAM-N` / `NC-PARAM-Q`.
+    - `BFVInv`, `bfvDecodeCoeff_exact`, `bfv_add_inv`, `bfv_sub_inv`, `bfv_constMul_inv`,
+      `bfv_addConst_inv`, `bfv_mul_error_sum_bound`, `bfv_mul_relin_inv`, `bfv_eval_quad_poly_exact`
+      prove end-to-end Depth-1/Depth-2 exactness and Depth-3 natural overflow (`NC-7`).
 -/
 
 namespace OmegaFheSoundness
 
 -- =========================================================================
--- Section 1: Exact Parameters, NTT/Montgomery/CRT Identities & `< q` Canon
+-- Section 1: Exact 128-bit Parameters, Binary modPow & NTT/CRT Identities
 -- =========================================================================
 
-def FHE_N         : Nat := 64
-def FHE_Q         : Nat := 72057594036480257
-def FHE_Q_PRIME   : Nat := 12330114045378619647
-def FHE_Q_R2      : Nat := 65291082746238719
-def FHE_R_MOD_Q   : Nat := 370605824
-def FHE_T         : Nat := 257
-def FHE_HALF_T    : Nat := 128
-def FHE_DELTA     : Nat := 280379743332608
-def FHE_HALF_Q    : Nat := 36028797018240128
-def FHE_MAX_NOISE : Nat := 140189871666303
-def FHE_E_FRESH   : Nat := 162
+def FHE_N         : Nat := 4096
+def FHE_T         : Nat := 65537
+def FHE_HALF_T    : Nat := 32768
+def FHE_E_FRESH   : Nat := 163860
+def FHE_RELIN_K   : Nat := 6
 
-def FHE_PSI64     : Nat := 27844242908845386
-def FHE_INV_PSI64 : Nat := 31365032762498240
-def FHE_OMEGA64   : Nat := 66070138393266314
-def FHE_INV_OM64  : Nat := 50106539401303508
-def FHE_INV64     : Nat := 70931694129660253
+def FHE_Q1        : Nat := 18014389378342913
+def FHE_Q1_PRIME  : Nat := 7217667567232344063
+def FHE_Q1_RMOD   : Nat := 9350286408704
+def FHE_Q1_R2     : Nat := 1224582157938720
+def FHE_Q1_PSI    : Nat := 8341552416839734
+def FHE_Q1_IPSI   : Nat := 7545099632558921
+def FHE_Q1_OM     : Nat := 6865000752313074
+def FHE_Q1_IOM    : Nat := 14750737277646542
+def FHE_Q1_INVN   : Nat := 18009991334061091
 
-def FHE_P1        : Nat := 4611686018427379201
-def FHE_P2        : Nat := 2305843009213689601
-def FHE_P1_PSI64  : Nat := 4439126372118374601
-def FHE_P1_IPSI64 : Nat := 1634095254086106524
-def FHE_P1_INV64  : Nat := 4539628424389451401
-def FHE_P2_PSI64  : Nat := 471345213009844031
-def FHE_P2_IPSI64 : Nat := 420359399294971515
-def FHE_P2_INV64  : Nat := 2269814212194725701
+def FHE_Q2        : Nat := 18014386157068289
+def FHE_Q2_PRIME  : Nat := 1001104258444894207
+def FHE_Q2_RMOD   : Nat := 12648871623680
+def FHE_Q2_R2     : Nat := 11035056971514330
+def FHE_Q2_PSI    : Nat := 114181776896755
+def FHE_Q2_IPSI   : Nat := 5401638141582345
+def FHE_Q2_OM     : Nat := 14373354369470434
+def FHE_Q2_IOM    : Nat := 1832780116650200
+def FHE_Q2_INVN   : Nat := 18009988113572911
+
+def FHE_INV_Q1_Q2 : Nat := 15011988458631258
+
+def FHE_Q         : Nat := FHE_Q1 * FHE_Q2
+def FHE_HALF_Q    : Nat := FHE_Q / 2
+def FHE_DELTA     : Nat := FHE_Q / FHE_T
+def FHE_MAX_NOISE : Nat := (FHE_HALF_Q - (FHE_T - 1)) / FHE_T
+
+def FHE_P1        : Nat := 1152921504606830593
+def FHE_P1_PRIME  : Nat := 1080859512253956095
+def FHE_P1_R2     : Nat := 68711088384
+def FHE_P1_PSI    : Nat := 429945184819996456
+def FHE_P1_IPSI   : Nat := 620802446354164977
+def FHE_P1_OM     : Nat := 1080434733993003477
+def FHE_P1_IOM    : Nat := 669205393879621633
+def FHE_P1_INVN   : Nat := 1152640029630119941
+
+def FHE_P2        : Nat := 1152921504606748673
+def FHE_P2_PRIME  : Nat := 18445794085999378431
+def FHE_P2_R2     : Nat := 2473850831104
+def FHE_P2_PSI    : Nat := 395468240292063984
+def FHE_P2_IPSI   : Nat := 131224136961226017
+def FHE_P2_OM     : Nat := 450403267947766299
+def FHE_P2_IOM    : Nat := 356044462291440841
+def FHE_P2_INVN   : Nat := 1152640029630038041
+
+def FHE_P3        : Nat := 1152921504606683137
+def FHE_P3_PRIME  : Nat := 18442346000354738175
+def FHE_P3_R2     : Nat := 6871863787776
+def FHE_P3_PSI    : Nat := 964071810088508712
+def FHE_P3_IPSI   : Nat := 796754288943109250
+def FHE_P3_OM     : Nat := 526811655801808381
+def FHE_P3_IOM    : Nat := 1039577204262779459
+def FHE_P3_INVN   : Nat := 1152640029629972521
+
+def FHE_P4        : Nat := 1152921504606601217
+def FHE_P4_PRIME  : Nat := 5677706461623107583
+def FHE_P4_R2     : Nat := 15461756436736
+def FHE_P4_PSI    : Nat := 1104754366399302596
+def FHE_P4_IPSI   : Nat := 563229343875353629
+def FHE_P4_OM     : Nat := 214444567695943460
+def FHE_P4_IOM    : Nat := 1027791024974022934
+def FHE_P4_INVN   : Nat := 1152640029629890621
+
+def FHE_IP1_P2    : Nat := 230570227172514203
+def FHE_IP12_P3   : Nat := 128082842408055242
+def FHE_IP123_P4  : Nat := 634996712804168063
+def FHE_P         : Nat := FHE_P1 * FHE_P2 * FHE_P3 * FHE_P4
+
+/-- Binary modular exponentiation (structurally recursive on fuel) so `by decide` verifies
+    4096/8192-th roots in milliseconds. -/
+def modPowLoop : Nat → Nat → Nat → Nat → Nat
+  | 0, _, _, m => 1 % m
+  | k + 1, a, e, m =>
+    if e = 0 then 1 % m
+    else
+      let half := modPowLoop k ((a * a) % m) (e / 2) m
+      if e % 2 = 0 then half else (a * half) % m
+
+def modPow (a e m : Nat) : Nat :=
+  if m = 0 then 0 else modPowLoop 64 a e m
+
+private theorem pow_mod_cancel (x k m : Nat) : ((x % m) ^ k) % m = (x ^ k) % m := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+      rw [Nat.pow_succ, Nat.pow_succ, Nat.mul_mod, ih, Nat.mod_mod, ← Nat.mul_mod]
+
+private theorem modPowLoop_eq_pow_mod (fuel a e m : Nat) (he : e < 2 ^ fuel) :
+    modPowLoop fuel a e m = (a ^ e) % m := by
+  induction fuel generalizing a e with
+  | zero =>
+      have he0 : e = 0 := by omega
+      subst he0; rfl
+  | succ k ih =>
+      unfold modPowLoop
+      by_cases he0 : e = 0
+      · subst he0; simp
+      · simp only [he0, ↓reduceIte]
+        have hlt : e / 2 < 2 ^ k := by
+          rw [Nat.pow_succ] at he
+          omega
+        have ha2 : a * a = a ^ 2 := by rw [Nat.pow_two]
+        rw [ih ((a * a) % m) (e / 2) hlt, pow_mod_cancel, ha2, ← Nat.pow_mul]
+        by_cases heven : e % 2 = 0
+        · simp only [heven, ↓reduceIte]
+          have h2 : 2 * (e / 2) = e := by omega
+          rw [h2]
+        · simp only [heven, ↓reduceIte]
+          rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod, ← Nat.pow_succ']
+          have h2 : (2 * (e / 2)).succ = e := by omega
+          rw [h2]
+
+theorem modPow_eq_pow_mod (a e m : Nat) (hm : 0 < m) (he : e < 2 ^ 64) :
+    modPow a e m = (a ^ e) % m := by
+  unfold modPow
+  have hmnz : m ≠ 0 := Nat.ne_of_gt hm
+  simp only [hmnz, ↓reduceIte]
+  exact modPowLoop_eq_pow_mod 64 a e m he
 
 theorem fhe_params_verified :
+    FHE_Q = 17592165064390 * 2 ^ 64 + 2147171666331631617 ∧
     FHE_Q = FHE_T * FHE_DELTA + 1 ∧
-    FHE_Q % 256 = 1 ∧
+    FHE_Q1 % (8192 * FHE_T) = 1 ∧
+    FHE_Q2 % (8192 * FHE_T) = 1 ∧
     FHE_Q % FHE_T = 1 ∧
-    FHE_HALF_Q = FHE_Q / 2 ∧
     FHE_Q = 2 * FHE_HALF_Q + 1 ∧
     FHE_T * FHE_MAX_NOISE + (FHE_T - 1) ≤ FHE_HALF_Q ∧
     FHE_HALF_Q < FHE_T * (FHE_MAX_NOISE + 1) + (FHE_T - 1) ∧
     FHE_MAX_NOISE < FHE_DELTA ∧
-    FHE_Q < 2 ^ 63 ∧
-    (FHE_PSI64 ^ 64) % FHE_Q = FHE_Q - 1 ∧
-    (FHE_PSI64 ^ 128) % FHE_Q = 1 ∧
-    (FHE_PSI64 * FHE_INV_PSI64) % FHE_Q = 1 ∧
-    (FHE_PSI64 * FHE_PSI64) % FHE_Q = FHE_OMEGA64 ∧
-    (FHE_OMEGA64 * FHE_INV_OM64) % FHE_Q = 1 ∧
-    (FHE_OMEGA64 ^ 64) % FHE_Q = 1 ∧
-    (64 * FHE_INV64) % FHE_Q = 1 ∧
-    (FHE_Q * FHE_Q_PRIME + 1) % (2 ^ 64) = 0 ∧
-    (2 ^ 64) % FHE_Q = FHE_R_MOD_Q ∧
-    (2 ^ 128) % FHE_Q = FHE_Q_R2 ∧
-    FHE_P1 = 2 * FHE_P2 - 1 ∧
-    (FHE_P1_PSI64 ^ 64) % FHE_P1 = FHE_P1 - 1 ∧
-    (FHE_P1_PSI64 * FHE_P1_IPSI64) % FHE_P1 = 1 ∧
-    (64 * FHE_P1_INV64) % FHE_P1 = 1 ∧
-    (FHE_P2_PSI64 ^ 64) % FHE_P2 = FHE_P2 - 1 ∧
-    (FHE_P2_PSI64 * FHE_P2_IPSI64) % FHE_P2 = 1 ∧
-    (64 * FHE_P2_INV64) % FHE_P2 = 1 ∧
-    2 * (2 * FHE_N * (FHE_HALF_Q ^ 2)) < FHE_P1 * FHE_P2 := by
+    FHE_Q1 < 2 ^ 63 ∧ FHE_Q2 < 2 ^ 63 ∧
+    FHE_P1 < 2 ^ 63 ∧ FHE_P2 < 2 ^ 63 ∧ FHE_P3 < 2 ^ 63 ∧ FHE_P4 < 2 ^ 63 ∧
+    (FHE_Q1 * FHE_INV_Q1_Q2) % FHE_Q2 = 1 ∧
+    (FHE_P1 * FHE_IP1_P2) % FHE_P2 = 1 ∧
+    (FHE_P1 * FHE_P2 * FHE_IP12_P3) % FHE_P3 = 1 ∧
+    (FHE_P1 * FHE_P2 * FHE_P3 * FHE_IP123_P4) % FHE_P4 = 1 ∧
+    (FHE_Q1 * FHE_Q1_PRIME + 1) % (2 ^ 64) = 0 ∧
+    (2 ^ 64) % FHE_Q1 = FHE_Q1_RMOD ∧ (2 ^ 128) % FHE_Q1 = FHE_Q1_R2 ∧
+    (FHE_Q2 * FHE_Q2_PRIME + 1) % (2 ^ 64) = 0 ∧
+    (2 ^ 64) % FHE_Q2 = FHE_Q2_RMOD ∧ (2 ^ 128) % FHE_Q2 = FHE_Q2_R2 ∧
+    (FHE_P1 * FHE_P1_PRIME + 1) % (2 ^ 64) = 0 ∧ (2 ^ 128) % FHE_P1 = FHE_P1_R2 ∧
+    (FHE_P2 * FHE_P2_PRIME + 1) % (2 ^ 64) = 0 ∧ (2 ^ 128) % FHE_P2 = FHE_P2_R2 ∧
+    (FHE_P3 * FHE_P3_PRIME + 1) % (2 ^ 64) = 0 ∧ (2 ^ 128) % FHE_P3 = FHE_P3_R2 ∧
+    (FHE_P4 * FHE_P4_PRIME + 1) % (2 ^ 64) = 0 ∧ (2 ^ 128) % FHE_P4 = FHE_P4_R2 ∧
+    2 * (2 * FHE_N * (FHE_HALF_Q ^ 2)) < FHE_P := by
   decide
 
-theorem fheQ_pos : 0 < FHE_Q := by decide
-theorem fheT_pos : 0 < FHE_T := by decide
+theorem fhe_ntt_roots_modpow :
+    modPow FHE_Q1_PSI 4096 FHE_Q1 = FHE_Q1 - 1 ∧
+    modPow FHE_Q1_PSI 8192 FHE_Q1 = 1 ∧
+    (FHE_Q1_PSI * FHE_Q1_IPSI) % FHE_Q1 = 1 ∧
+    (FHE_Q1_PSI * FHE_Q1_PSI) % FHE_Q1 = FHE_Q1_OM ∧
+    (FHE_Q1_OM * FHE_Q1_IOM) % FHE_Q1 = 1 ∧
+    modPow FHE_Q1_OM 4096 FHE_Q1 = 1 ∧
+    (4096 * FHE_Q1_INVN) % FHE_Q1 = 1 ∧
+    modPow FHE_Q2_PSI 4096 FHE_Q2 = FHE_Q2 - 1 ∧
+    modPow FHE_Q2_PSI 8192 FHE_Q2 = 1 ∧
+    (FHE_Q2_PSI * FHE_Q2_IPSI) % FHE_Q2 = 1 ∧
+    (FHE_Q2_PSI * FHE_Q2_PSI) % FHE_Q2 = FHE_Q2_OM ∧
+    (FHE_Q2_OM * FHE_Q2_IOM) % FHE_Q2 = 1 ∧
+    modPow FHE_Q2_OM 4096 FHE_Q2 = 1 ∧
+    (4096 * FHE_Q2_INVN) % FHE_Q2 = 1 ∧
+    modPow FHE_P1_PSI 4096 FHE_P1 = FHE_P1 - 1 ∧
+    (FHE_P1_PSI * FHE_P1_IPSI) % FHE_P1 = 1 ∧
+    (FHE_P1_OM * FHE_P1_IOM) % FHE_P1 = 1 ∧
+    (4096 * FHE_P1_INVN) % FHE_P1 = 1 ∧
+    modPow FHE_P2_PSI 4096 FHE_P2 = FHE_P2 - 1 ∧
+    (FHE_P2_PSI * FHE_P2_IPSI) % FHE_P2 = 1 ∧
+    (FHE_P2_OM * FHE_P2_IOM) % FHE_P2 = 1 ∧
+    (4096 * FHE_P2_INVN) % FHE_P2 = 1 ∧
+    modPow FHE_P3_PSI 4096 FHE_P3 = FHE_P3 - 1 ∧
+    (FHE_P3_PSI * FHE_P3_IPSI) % FHE_P3 = 1 ∧
+    (FHE_P3_OM * FHE_P3_IOM) % FHE_P3 = 1 ∧
+    (4096 * FHE_P3_INVN) % FHE_P3 = 1 ∧
+    modPow FHE_P4_PSI 4096 FHE_P4 = FHE_P4 - 1 ∧
+    (FHE_P4_PSI * FHE_P4_IPSI) % FHE_P4 = 1 ∧
+    (FHE_P4_OM * FHE_P4_IOM) % FHE_P4 = 1 ∧
+    (4096 * FHE_P4_INVN) % FHE_P4 = 1 := by
+  decide
+
+theorem fhe_ntt_roots_pow_exact :
+    (FHE_Q1_PSI ^ 4096) % FHE_Q1 = FHE_Q1 - 1 ∧
+    (FHE_Q1_PSI ^ 8192) % FHE_Q1 = 1 ∧
+    (FHE_Q2_PSI ^ 4096) % FHE_Q2 = FHE_Q2 - 1 ∧
+    (FHE_Q2_PSI ^ 8192) % FHE_Q2 = 1 ∧
+    (FHE_P1_PSI ^ 4096) % FHE_P1 = FHE_P1 - 1 ∧
+    (FHE_P2_PSI ^ 4096) % FHE_P2 = FHE_P2 - 1 ∧
+    (FHE_P3_PSI ^ 4096) % FHE_P3 = FHE_P3 - 1 ∧
+    (FHE_P4_PSI ^ 4096) % FHE_P4 = FHE_P4 - 1 := by
+  have h := fhe_ntt_roots_modpow
+  rw [← modPow_eq_pow_mod FHE_Q1_PSI 4096 FHE_Q1 (by decide) (by decide)]
+  rw [← modPow_eq_pow_mod FHE_Q1_PSI 8192 FHE_Q1 (by decide) (by decide)]
+  rw [← modPow_eq_pow_mod FHE_Q2_PSI 4096 FHE_Q2 (by decide) (by decide)]
+  rw [← modPow_eq_pow_mod FHE_Q2_PSI 8192 FHE_Q2 (by decide) (by decide)]
+  rw [← modPow_eq_pow_mod FHE_P1_PSI 4096 FHE_P1 (by decide) (by decide)]
+  rw [← modPow_eq_pow_mod FHE_P2_PSI 4096 FHE_P2 (by decide) (by decide)]
+  rw [← modPow_eq_pow_mod FHE_P3_PSI 4096 FHE_P3 (by decide) (by decide)]
+  rw [← modPow_eq_pow_mod FHE_P4_PSI 4096 FHE_P4 (by decide) (by decide)]
+  exact ⟨h.1, h.2.1, h.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.1,
+    h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+    h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+    h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1⟩
+
+theorem fheQ_pos  : 0 < FHE_Q  := by decide
+theorem fheQ1_pos : 0 < FHE_Q1 := by decide
+theorem fheQ2_pos : 0 < FHE_Q2 := by decide
+theorem fheT_pos  : 0 < FHE_T  := by decide
+
+-- =========================================================================
+-- Section 2: 2-Prime RNS/CRT Bijection, 4-Prime CRT Uniqueness & Parameter Floor
+-- =========================================================================
+
+/-- 2-limb Garner CRT recombination from `(v1 mod q1, v2 mod q2)` to `[0, Q)`. -/
+def crt2 (v1 v2 : Nat) : Nat :=
+  let diff := (v2 + FHE_Q2 - v1 % FHE_Q2) % FHE_Q2
+  let h := (diff * FHE_INV_Q1_Q2) % FHE_Q2
+  v1 + FHE_Q1 * h
+
+theorem crt2_bounds_and_mod (v1 v2 : Nat) (h1 : v1 < FHE_Q1) (h2 : v2 < FHE_Q2) :
+    crt2 v1 v2 < FHE_Q ∧ (crt2 v1 v2) % FHE_Q1 = v1 ∧ (crt2 v1 v2) % FHE_Q2 = v2 := by
+  unfold crt2
+  dsimp only
+  let diff := (v2 + FHE_Q2 - v1 % FHE_Q2) % FHE_Q2
+  let h := (diff * FHE_INV_Q1_Q2) % FHE_Q2
+  have hh_lt : h < FHE_Q2 := Nat.mod_lt _ fheQ2_pos
+  have hlt : v1 + FHE_Q1 * h < FHE_Q := by
+    have h1_le : v1 ≤ FHE_Q1 - 1 := by omega
+    have hh_le : h ≤ FHE_Q2 - 1 := by omega
+    have hmul_le : FHE_Q1 * h ≤ FHE_Q1 * (FHE_Q2 - 1) := Nat.mul_le_mul_left _ hh_le
+    have hq2_pos : 1 ≤ FHE_Q2 := fheQ2_pos
+    rw [Nat.mul_sub_left_distrib, Nat.mul_one] at hmul_le
+    have hq1_le : FHE_Q1 ≤ FHE_Q1 * FHE_Q2 := Nat.le_mul_of_pos_right _ hq2_pos
+    change v1 + FHE_Q1 * h < FHE_Q1 * FHE_Q2
+    omega
+  have hm1 : (v1 + FHE_Q1 * h) % FHE_Q1 = v1 := by
+    rw [Nat.add_mod, Nat.mul_mod_right, Nat.add_zero, Nat.mod_mod, Nat.mod_eq_of_lt h1]
+  have hinv : (FHE_Q1 * FHE_INV_Q1_Q2) % FHE_Q2 = 1 := by decide
+  have hm2 : (v1 + FHE_Q1 * h) % FHE_Q2 = v2 := by
+    have hqh : (FHE_Q1 * h) % FHE_Q2 = diff := by
+      calc (FHE_Q1 * h) % FHE_Q2
+          = (FHE_Q1 * (diff * FHE_INV_Q1_Q2)) % FHE_Q2 := by
+              rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod]
+        _ = (diff * (FHE_Q1 * FHE_INV_Q1_Q2)) % FHE_Q2 := by
+              rw [Nat.mul_left_comm]
+        _ = ((diff % FHE_Q2) * ((FHE_Q1 * FHE_INV_Q1_Q2) % FHE_Q2)) % FHE_Q2 := Nat.mul_mod _ _ _
+        _ = (diff * 1) % FHE_Q2 := by rw [Nat.mod_mod, hinv]
+        _ = diff := by rw [Nat.mul_one, Nat.mod_eq_of_lt (Nat.mod_lt _ fheQ2_pos)]
+    have hv1m : v1 % FHE_Q2 < FHE_Q2 := Nat.mod_lt _ fheQ2_pos
+    have hsum : v1 % FHE_Q2 + (v2 + FHE_Q2 - v1 % FHE_Q2) = v2 + FHE_Q2 := by omega
+    calc (v1 + FHE_Q1 * h) % FHE_Q2
+        = (v1 % FHE_Q2 + (FHE_Q1 * h) % FHE_Q2) % FHE_Q2 := Nat.add_mod _ _ _
+      _ = (v1 % FHE_Q2 + (v2 + FHE_Q2 - v1 % FHE_Q2) % FHE_Q2) % FHE_Q2 := by rw [hqh]
+      _ = (v1 % FHE_Q2 + (v2 + FHE_Q2 - v1 % FHE_Q2)) % FHE_Q2 := by
+            rw [Nat.add_mod (v1 % FHE_Q2), Nat.mod_mod (v2 + FHE_Q2 - v1 % FHE_Q2) FHE_Q2, ← Nat.add_mod]
+      _ = (v2 + FHE_Q2) % FHE_Q2 := by rw [hsum]
+      _ = v2 := by rw [Nat.add_mod, Nat.mod_self, Nat.add_zero, Nat.mod_mod, Nat.mod_eq_of_lt h2]
+  exact ⟨hlt, hm1, hm2⟩
+
+private theorem rns2_coprime : Nat.Coprime FHE_Q1 FHE_Q2 := by decide
+
+private theorem dvd_sub_of_mod_eq {x y m : Nat} (hxy : x ≤ y) (hm : x % m = y % m) :
+    m ∣ (y - x) := by
+  have hx := Nat.div_add_mod x m
+  have hy := Nat.div_add_mod y m
+  have hdiv : x / m ≤ y / m := by
+    by_cases hm0 : m = 0
+    · subst hm0; simp at hm; omega
+    · exact Nat.div_le_div_right hxy
+  refine ⟨y / m - x / m, ?_⟩
+  rw [Nat.mul_sub_left_distrib]
+  omega
+
+theorem rns2_injective (x y : Nat) (hx : x < FHE_Q) (hy : y < FHE_Q)
+    (hm1 : x % FHE_Q1 = y % FHE_Q1) (hm2 : x % FHE_Q2 = y % FHE_Q2) : x = y := by
+  by_cases hxy : x ≤ y
+  · have hdvd1 : FHE_Q1 ∣ (y - x) := dvd_sub_of_mod_eq hxy hm1
+    have hdvd2 : FHE_Q2 ∣ (y - x) := dvd_sub_of_mod_eq hxy hm2
+    have hdvdQ : FHE_Q ∣ (y - x) := rns2_coprime.mul_dvd_of_dvd_of_dvd hdvd1 hdvd2
+    rcases hdvdQ with ⟨k, hk⟩
+    by_cases hkz : k = 0
+    · subst hkz; simp at hk; omega
+    · have h1 : FHE_Q ≤ FHE_Q * k := Nat.le_mul_of_pos_right _ (Nat.pos_of_ne_zero hkz)
+      rw [← hk] at h1
+      omega
+  · have hyx : y ≤ x := by omega
+    have hdvd1 : FHE_Q1 ∣ (x - y) := dvd_sub_of_mod_eq hyx hm1.symm
+    have hdvd2 : FHE_Q2 ∣ (x - y) := dvd_sub_of_mod_eq hyx hm2.symm
+    have hdvdQ : FHE_Q ∣ (x - y) := rns2_coprime.mul_dvd_of_dvd_of_dvd hdvd1 hdvd2
+    rcases hdvdQ with ⟨k, hk⟩
+    by_cases hkz : k = 0
+    · subst hkz; simp at hk; omega
+    · have h1 : FHE_Q ≤ FHE_Q * k := Nat.le_mul_of_pos_right _ (Nat.pos_of_ne_zero hkz)
+      rw [← hk] at h1
+      omega
+
+theorem crt2_roundtrip (x : Nat) (hx : x < FHE_Q) :
+    crt2 (x % FHE_Q1) (x % FHE_Q2) = x := by
+  have hc := crt2_bounds_and_mod (x % FHE_Q1) (x % FHE_Q2)
+    (Nat.mod_lt _ fheQ1_pos) (Nat.mod_lt _ fheQ2_pos)
+  exact rns2_injective _ x hc.1 hx hc.2.1 hc.2.2
+
+theorem rns4_injective (x y : Nat) (hx : x < FHE_P) (hy : y < FHE_P)
+    (hm1 : x % FHE_P1 = y % FHE_P1) (hm2 : x % FHE_P2 = y % FHE_P2)
+    (hm3 : x % FHE_P3 = y % FHE_P3) (hm4 : x % FHE_P4 = y % FHE_P4) : x = y := by
+  have hc12 : Nat.Coprime FHE_P1 FHE_P2 := by decide
+  have hc123 : Nat.Coprime (FHE_P1 * FHE_P2) FHE_P3 := by decide
+  have hc1234 : Nat.Coprime (FHE_P1 * FHE_P2 * FHE_P3) FHE_P4 := by decide
+  by_cases hxy : x ≤ y
+  · have d1 : FHE_P1 ∣ (y - x) := dvd_sub_of_mod_eq hxy hm1
+    have d2 : FHE_P2 ∣ (y - x) := dvd_sub_of_mod_eq hxy hm2
+    have d3 : FHE_P3 ∣ (y - x) := dvd_sub_of_mod_eq hxy hm3
+    have d4 : FHE_P4 ∣ (y - x) := dvd_sub_of_mod_eq hxy hm4
+    have dP : FHE_P ∣ (y - x) :=
+      hc1234.mul_dvd_of_dvd_of_dvd
+        (hc123.mul_dvd_of_dvd_of_dvd (hc12.mul_dvd_of_dvd_of_dvd d1 d2) d3) d4
+    rcases dP with ⟨k, hk⟩
+    by_cases hkz : k = 0
+    · subst hkz; simp at hk; omega
+    · have h1 : FHE_P ≤ FHE_P * k := Nat.le_mul_of_pos_right _ (Nat.pos_of_ne_zero hkz)
+      rw [← hk] at h1
+      omega
+  · have hyx : y ≤ x := by omega
+    have d1 : FHE_P1 ∣ (x - y) := dvd_sub_of_mod_eq hyx hm1.symm
+    have d2 : FHE_P2 ∣ (x - y) := dvd_sub_of_mod_eq hyx hm2.symm
+    have d3 : FHE_P3 ∣ (x - y) := dvd_sub_of_mod_eq hyx hm3.symm
+    have d4 : FHE_P4 ∣ (x - y) := dvd_sub_of_mod_eq hyx hm4.symm
+    have dP : FHE_P ∣ (x - y) :=
+      hc1234.mul_dvd_of_dvd_of_dvd
+        (hc123.mul_dvd_of_dvd_of_dvd (hc12.mul_dvd_of_dvd_of_dvd d1 d2) d3) d4
+    rcases dP with ⟨k, hk⟩
+    by_cases hkz : k = 0
+    · subst hkz; simp at hk; omega
+    · have h1 : FHE_P ≤ FHE_P * k := Nat.le_mul_of_pos_right _ (Nat.pos_of_ne_zero hkz)
+      rw [← hk] at h1
+      omega
+
+/-- HE Standard 128-bit classical security parameter-floor predicate
+    (mirrors `fh_check_param_bounds` & `fc_check_param_bounds` -> `exit 76`). -/
+def isPow2 (n : Nat) : Bool :=
+  decide (0 < n) && decide ((n &&& (n - 1)) = 0)
+
+def heStd128MaxQBits (n : Nat) : Nat :=
+  if n = 2048 then 54
+  else if n = 4096 then 109
+  else if n = 8192 then 218
+  else if n = 16384 then 438
+  else if n = 32768 then 881
+  else 0
+
+def heStd128Valid (n q : Nat) : Bool :=
+  decide (n ≥ 2048) &&
+  decide (n ≤ 32768) &&
+  isPow2 n &&
+  decide (0 < q) &&
+  decide (q ≤ 2 ^ heStd128MaxQBits n)
+
+theorem heStd128_fhe_valid : heStd128Valid FHE_N FHE_Q = true := by decide
+
+theorem nc_param_n_below_min (n q : Nat) (hn : n < 2048) :
+    heStd128Valid n q = false := by
+  unfold heStd128Valid
+  have h : decide (n ≥ 2048) = false := decide_eq_false (by omega)
+  simp [h]
+
+theorem nc_param_n_nonpow2 :
+    heStd128Valid 3072 FHE_Q = false ∧
+    heStd128Valid 1024 FHE_Q = false ∧
+    heStd128Valid 0 FHE_Q = false := by
+  decide
+
+theorem nc_param_q_exceeds_bound :
+    heStd128Valid 4096 (2 ^ 109 + 1) = false ∧
+    heStd128Valid 4096 (2 ^ 110) = false ∧
+    heStd128Valid 2048 (2 ^ 54 + 1) = false ∧
+    heStd128Valid 2048 FHE_Q = false := by
+  decide
 
 private theorem int_cast_add (a b : Nat) : ((a + b : Nat) : Int) = (a : Int) + (b : Int) := by omega
 
@@ -101,8 +420,9 @@ private theorem int_cast_mul (a b : Nat) : ((a * b : Nat) : Int) = (a : Int) * (
       have h1 : (((k + 1 : Nat) : Int)) = (k : Int) + 1 := int_cast_add k 1
       rw [h1, Int.add_mul, Int.one_mul]
 
-/-- Canonical `Z_q` predicate strictly `< FHE_Q` (mirrors `fh_is_canon`). -/
+/-- Canonical `Z_Q` predicate strictly `< FHE_Q` (and RNS `< q1`, `< q2`). -/
 def fheIsCanon (x : Nat) : Bool := decide (x < FHE_Q)
+def fheIsCanonRns (v1 v2 : Nat) : Bool := decide (v1 < FHE_Q1) && decide (v2 < FHE_Q2)
 
 theorem fhe_canon_unique (a b : Nat) (ha : a < FHE_Q) (hb : b < FHE_Q)
     (hmod : a % FHE_Q = b % FHE_Q) : a = b := by
@@ -120,7 +440,7 @@ theorem fhe_noncanon_aliases_zero (k : Nat) (hk : k ≥ 1) :
   have : 1 * FHE_Q ≤ k * FHE_Q := Nat.mul_le_mul_right FHE_Q hk
   omega
 
-/-- Montgomery REDC correctness for odd modulus `m < 2^63` and `a, b < m`. -/
+/-- Montgomery REDC correctness for any odd modulus `m < 2^63` (`q1, q2, p1..p4`) and `a, b < m`. -/
 theorem montRedc_correct (m mp a b : Nat)
     (_hm_lt : m < 2 ^ 63) (hm_pos : 0 < m)
     (ha : a < m) (hb : b < m)
@@ -200,7 +520,7 @@ theorem montRedc_correct (m mp a b : Nat)
   · rw [hu_mul, Nat.add_mod, Nat.mul_mod_left, Nat.add_zero, Nat.mod_mod]
 
 -- =========================================================================
--- Section 2: Finite Sums & Cyclotomic Ring `Z[X]/(X^N + 1)`
+-- Section 3: Finite Sums & Cyclotomic Ring `Z[X]/(X^4096 + 1)`
 -- =========================================================================
 
 abbrev Poly (n : Nat) := Fin n → Int
@@ -268,8 +588,6 @@ def polyAdd {n : Nat} (a b : Poly n) : Poly n := fun i => a i + b i
 def polySub {n : Nat} (a b : Poly n) : Poly n := fun i => a i - b i
 def polyScale {n : Nat} (c : Int) (a : Poly n) : Poly n := fun i => c * a i
 
-/-- Exact negacyclic product in `Z[X]/(X^n + 1)`:
-    `(a * b)_k = Σ_{i=0..k} a_i b_{k-i} - Σ_{i=k+1..n-1} a_i b_{k+n-i}`. -/
 def negacyclicTerm {n : Nat} (a b : Poly n) (k : Fin n) (i : Nat) : Int :=
   if hi : i < n then
     if hki : i ≤ k.val then
@@ -334,21 +652,6 @@ theorem negacyclicMul_scale_left {n : Nat} (c : Int) (a b : Poly n) (k : Fin n) 
       rw [Int.mul_neg, Int.mul_assoc]
   · simp [hi]
 
-theorem negacyclicMul_scale_right {n : Nat} (c : Int) (a b : Poly n) (k : Fin n) :
-    negacyclicMul a (polyScale c b) k = c * negacyclicMul a b k := by
-  unfold negacyclicMul
-  rw [← sumInt_scale]
-  congr 1
-  funext i
-  unfold negacyclicTerm polyScale
-  by_cases hi : i < n
-  · by_cases hki : i ≤ k.val
-    · simp only [hi, hki, ↓reduceDIte]
-      rw [Int.mul_left_comm]
-    · simp only [hi, hki, ↓reduceDIte]
-      rw [Int.mul_neg, Int.mul_left_comm]
-  · simp [hi]
-
 private theorem neg_emod_congr (m x y : Int) (h : x % m = y % m) :
     (-x) % m = (-y) % m := by
   rw [← Int.neg_one_mul x, ← Int.neg_one_mul y, Int.mul_emod, h, ← Int.mul_emod]
@@ -367,21 +670,6 @@ theorem negacyclicMul_mod_congr_left {n : Nat} (m : Int) (a a' b : Poly n)
     apply neg_emod_congr
     rw [Int.mul_emod, ha ⟨i, hi⟩, ← Int.mul_emod]
 
-theorem negacyclicMul_mod_congr_right {n : Nat} (m : Int) (a b b' : Poly n)
-    (hb : ∀ i : Fin n, b i % m = b' i % m) (k : Fin n) :
-    negacyclicMul a b k % m = negacyclicMul a b' k % m := by
-  unfold negacyclicMul
-  apply sumInt_mod_congr
-  intro i hi
-  unfold negacyclicTerm
-  by_cases hki : i ≤ k.val
-  · simp only [hi, hki, ↓reduceDIte]
-    rw [Int.mul_emod, hb ⟨k.val - i, by omega⟩, ← Int.mul_emod]
-  · simp only [hi, hki, ↓reduceDIte]
-    apply neg_emod_congr
-    rw [Int.mul_emod, hb ⟨k.val + n - i, by omega⟩, ← Int.mul_emod]
-
-/-- Cyclotomic ring norm bound: `| (a * b)_k | ≤ (Σ_i |a_i|) * max_j |b_j|` and `≤ n * B_a * B_b`. -/
 theorem negacyclicMul_bound_l1 {n : Nat} (a b : Poly n) (B : Nat)
     (hb : ∀ j : Fin n, (b j).natAbs ≤ B) (k : Fin n) :
     (negacyclicMul a b k).natAbs ≤ sumNat n (fun i => if hi : i < n then (a ⟨i, hi⟩).natAbs else 0) * B := by
@@ -426,11 +714,9 @@ theorem negacyclicMul_bound_inf {n : Nat} (a b : Poly n) (Ba Bb : Nat)
   exact Nat.le_trans hl1 hmul
 
 -- =========================================================================
--- Section 3: Exact Integer BFV Decryption Theorem (Zero Floats!)
+-- Section 4: Exact 128-bit Integer BFV Decryption Theorem (Zero Floats!)
 -- =========================================================================
 
-/-- Exact BFV rounding decoder (mirrors `fh_decrypt_coeff` & `fc_decode_q_coeff`):
-    `((FHE_T * v + FHE_HALF_Q) / FHE_Q) % FHE_T`. -/
 def bfvDecodeCoeff (v : Nat) : Nat :=
   ((FHE_T * v + FHE_HALF_Q) / FHE_Q) % FHE_T
 
@@ -529,7 +815,7 @@ theorem bfvDecodeCoeff_exact (m : Nat) (e : Int)
     rw [Nat.div_eq_of_lt hrem_lt, Nat.zero_add, Nat.mod_eq_of_lt hm]
 
 -- =========================================================================
--- Section 4: Leveled BFV Noise Growth Invariant & Homomorphic Soundness
+-- Section 5: Leveled BFV Noise Growth Invariant & Homomorphic Soundness
 -- =========================================================================
 
 structure BFVCiphertext where
@@ -538,8 +824,6 @@ structure BFVCiphertext where
   noiseBound : Nat
   depth      : Nat
 
-/-- Exact BFV ciphertext invariant over `Z_q[X]/(X^N+1)`:
-    `c0 + c1 * sk ≡ Δ * m + e (mod q)` with canonical `< q` components, `m < t`, and `‖e‖_∞ ≤ noiseBound`. -/
 def BFVInv (sk : Poly FHE_N) (ct : BFVCiphertext) (m : PolyMod FHE_N) : Prop :=
   (∀ i : Fin FHE_N, ct.c0 i < FHE_Q ∧ ct.c1 i < FHE_Q) ∧
   (∀ i : Fin FHE_N, m i < FHE_T) ∧
@@ -580,15 +864,27 @@ private theorem delta_mul_divmod_t (z : Int) :
     _ = ((FHE_DELTA : Int) * (z % (FHE_T : Int)) - z / (FHE_T : Int)) % (FHE_Q : Int) := by
           rw [Int.mul_add_emod_self_left]
 
+private theorem int_cast_emod (a b : Nat) (hb : 0 < b) :
+    ((a % b : Nat) : Int) = (a : Int) % (b : Int) := by
+  have hlt : a % b < b := Nat.mod_lt a hb
+  have hdm : b * (a / b) + a % b = a := Nat.div_add_mod a b
+  have h1 : ((a % b : Nat) : Int) = ((a % b : Nat) : Int) % (b : Int) :=
+    (Int.emod_eq_of_lt (by omega) (by omega)).symm
+  have h2 : (a : Int) = (b : Int) * ((a / b : Nat) : Int) + ((a % b : Nat) : Int) := by
+    rw [← int_cast_mul, ← int_cast_add, hdm]
+  rw [h2, Int.mul_add_emod_self_left, ← h1]
+
 private theorem nat_cast_mod_q (a : Nat) :
-    ((a % FHE_Q : Nat) : Int) = (a : Int) % (FHE_Q : Int) := by
-  unfold FHE_Q; omega
+    ((a % FHE_Q : Nat) : Int) = (a : Int) % (FHE_Q : Int) :=
+  int_cast_emod a FHE_Q fheQ_pos
 
 private theorem nat_cast_mod_t (a : Nat) :
-    ((a % FHE_T : Nat) : Int) = (a : Int) % (FHE_T : Int) := by
-  unfold FHE_T; omega
+    ((a % FHE_T : Nat) : Int) = (a : Int) % (FHE_T : Int) :=
+  int_cast_emod a FHE_T fheT_pos
 
-/-- `EvalAdd`: exact mod-`t` plaintext addition with `+1` carry noise bound `E1 + E2 + 1`. -/
+private theorem fheQ_gt_t : FHE_T < FHE_Q := by decide
+private theorem fheQ_pos_int : (0 : Int) < (FHE_Q : Int) := by decide
+
 def evalAdd (ct1 ct2 : BFVCiphertext) : BFVCiphertext :=
   { c0 := fun i => (ct1.c0 i + ct2.c0 i) % FHE_Q
     c1 := fun i => (ct1.c1 i + ct2.c1 i) % FHE_Q
@@ -632,7 +928,12 @@ theorem bfv_add_inv (sk : Poly FHE_N) (ct1 ct2 : BFVCiphertext) (m1 m2 : PolyMod
         unfold evalAdd
         dsimp only
         rw [Int.add_emod, hc0_mod, hmul_c, negacyclicMul_add_left, ← Int.add_emod]
-        congr 1; omega
+        have hadd1 : ((ct1.c0 i : Int) + negacyclicMul (fun j => (ct1.c1 j : Int)) sk i) +
+            ((ct2.c0 i : Int) + negacyclicMul (fun j => (ct2.c1 j : Int)) sk i) =
+            ((ct1.c0 i : Int) + (ct2.c0 i : Int)) +
+            (negacyclicMul (fun j => (ct1.c1 j : Int)) sk i + negacyclicMul (fun j => (ct2.c1 j : Int)) sk i) := by
+          omega
+        rw [hadd1]
       rw [hlhs, Int.add_emod, heq1 i, heq2 i, ← Int.add_emod]
       have hd := delta_mul_divmod_t ((m1 i : Int) + (m2 i : Int))
       have hmmod : (((m1 i + m2 i) % FHE_T : Nat) : Int) = ((m1 i : Int) + (m2 i : Int)) % (FHE_T : Int) := by
@@ -643,9 +944,12 @@ theorem bfv_add_inv (sk : Poly FHE_N) (ct1 ct2 : BFVCiphertext) (m1 m2 : PolyMod
           (FHE_DELTA : Int) * ((m1 i : Int) + (m2 i : Int)) + (e1 i + e2 i) := by
         rw [Int.mul_add]; omega
       rw [hsum, Int.add_emod, hd, ← Int.add_emod]
-      congr 1; dsimp only; omega
+      have hsub_eq : (FHE_DELTA : Int) * (((m1 i : Int) + (m2 i : Int)) % (FHE_T : Int)) -
+          ((m1 i : Int) + (m2 i : Int)) / (FHE_T : Int) + (e1 i + e2 i) =
+          (FHE_DELTA : Int) * (((m1 i : Int) + (m2 i : Int)) % (FHE_T : Int)) +
+          (e1 i + e2 i - ((m1 i : Int) + (m2 i : Int)) / (FHE_T : Int)) := by omega
+      rw [hsub_eq]
 
-/-- `EvalSub`: exact mod-`t` subtraction with `+1` borrow noise bound `E1 + E2 + 1`. -/
 def evalSub (ct1 ct2 : BFVCiphertext) : BFVCiphertext :=
   { c0 := fun i => (ct1.c0 i + (FHE_Q - ct2.c0 i % FHE_Q)) % FHE_Q
     c1 := fun i => (ct1.c1 i + (FHE_Q - ct2.c1 i % FHE_Q)) % FHE_Q
@@ -678,23 +982,32 @@ theorem bfv_sub_inv (sk : Poly FHE_N) (ct1 ct2 : BFVCiphertext) (m1 m2 : PolyMod
           ((ct1.c1 j : Int) - (ct2.c1 j : Int)) % (FHE_Q : Int) := by
         intro j
         have hc2j := (hc2 j).2
-        rw [Nat.mod_eq_of_lt hc2j, nat_cast_mod_q]
-        unfold FHE_Q at *; omega
+        rw [Nat.mod_eq_of_lt hc2j, nat_cast_mod_q, Int.emod_emod]
+        have hsum : (ct1.c1 j + (FHE_Q - ct2.c1 j) : Nat) = ct1.c1 j + FHE_Q - ct2.c1 j := by omega
+        have hcast : ((ct1.c1 j + (FHE_Q - ct2.c1 j) : Nat) : Int) =
+            (FHE_Q : Int) + ((ct1.c1 j : Int) - (ct2.c1 j : Int)) := by omega
+        rw [hcast, Int.add_emod, Int.emod_self, Int.zero_add, Int.emod_emod]
       have hmul_c := negacyclicMul_mod_congr_left (FHE_Q : Int)
         (fun j => (((ct1.c1 j + (FHE_Q - ct2.c1 j % FHE_Q)) % FHE_Q : Nat) : Int))
         (polySub (fun j => (ct1.c1 j : Int)) (fun j => (ct2.c1 j : Int))) sk hc1_mod i
       have hc0_mod : (((ct1.c0 i + (FHE_Q - ct2.c0 i % FHE_Q)) % FHE_Q : Nat) : Int) % (FHE_Q : Int) =
           ((ct1.c0 i : Int) - (ct2.c0 i : Int)) % (FHE_Q : Int) := by
         have hc20 := (hc2 i).1
-        rw [Nat.mod_eq_of_lt hc20, nat_cast_mod_q]
-        unfold FHE_Q at *; omega
+        rw [Nat.mod_eq_of_lt hc20, nat_cast_mod_q, Int.emod_emod]
+        have hcast : ((ct1.c0 i + (FHE_Q - ct2.c0 i) : Nat) : Int) =
+            (FHE_Q : Int) + ((ct1.c0 i : Int) - (ct2.c0 i : Int)) := by omega
+        rw [hcast, Int.add_emod, Int.emod_self, Int.zero_add, Int.emod_emod]
       have hlhs : (((evalSub ct1 ct2).c0 i : Int) + negacyclicMul (fun j => ((evalSub ct1 ct2).c1 j : Int)) sk i) % FHE_Q =
           (((ct1.c0 i : Int) + negacyclicMul (fun j => (ct1.c1 j : Int)) sk i) -
            ((ct2.c0 i : Int) + negacyclicMul (fun j => (ct2.c1 j : Int)) sk i)) % FHE_Q := by
         unfold evalSub
         dsimp only
         rw [Int.add_emod, hc0_mod, hmul_c, negacyclicMul_sub_left, ← Int.add_emod]
-        congr 1; omega
+        have hsub1 : ((ct1.c0 i : Int) - (ct2.c0 i : Int)) +
+            (negacyclicMul (fun j => (ct1.c1 j : Int)) sk i - negacyclicMul (fun j => (ct2.c1 j : Int)) sk i) =
+            ((ct1.c0 i : Int) + negacyclicMul (fun j => (ct1.c1 j : Int)) sk i) -
+            ((ct2.c0 i : Int) + negacyclicMul (fun j => (ct2.c1 j : Int)) sk i) := by omega
+        rw [hsub1]
       rw [hlhs, Int.sub_emod, heq1 i, heq2 i, ← Int.sub_emod]
       have hd := delta_mul_divmod_t ((m1 i : Int) - (m2 i : Int))
       have hmmod : (((m1 i + FHE_T - m2 i) % FHE_T : Nat) : Int) = ((m1 i : Int) - (m2 i : Int)) % (FHE_T : Int) := by
@@ -707,9 +1020,12 @@ theorem bfv_sub_inv (sk : Poly FHE_N) (ct1 ct2 : BFVCiphertext) (m1 m2 : PolyMod
           (FHE_DELTA : Int) * ((m1 i : Int) - (m2 i : Int)) + (e1 i - e2 i) := by
         rw [Int.mul_sub]; omega
       rw [hdiff, Int.add_emod, hd, ← Int.add_emod]
-      congr 1; dsimp only; omega
+      have hsub_eq : (FHE_DELTA : Int) * (((m1 i : Int) - (m2 i : Int)) % (FHE_T : Int)) -
+          ((m1 i : Int) - (m2 i : Int)) / (FHE_T : Int) + (e1 i - e2 i) =
+          (FHE_DELTA : Int) * (((m1 i : Int) - (m2 i : Int)) % (FHE_T : Int)) +
+          (e1 i - e2 i - ((m1 i : Int) - (m2 i : Int)) / (FHE_T : Int)) := by omega
+      rw [hsub_eq]
 
-/-- Centered scalar representation matching `fh_eval_const_mul` (`(-128..128]`). -/
 def centerScalarT (a : Nat) : Int :=
   if a ≤ FHE_HALF_T then (a : Int) else (a : Int) - (FHE_T : Int)
 
@@ -796,13 +1112,18 @@ theorem bfv_constMul_inv (sk : Poly FHE_N) (ct : BFVCiphertext) (m : PolyMod FHE
     · intro i
       have hcq_mod : ((scalarToQ a : Int) % (FHE_Q : Int)) = a' % (FHE_Q : Int) := by
         unfold scalarToQ a' centerScalarT
+        have hqt := fheQ_gt_t
         split
-        · rw [nat_cast_mod_q]; unfold FHE_Q FHE_HALF_T FHE_T at *; omega
+        · rw [nat_cast_mod_q, Int.emod_emod]
         · rw [nat_cast_mod_q]
-          have h1 : (FHE_T - a) % FHE_Q = FHE_T - a := by unfold FHE_Q FHE_T at *; omega
+          have h1 : (FHE_T - a) % FHE_Q = FHE_T - a := by
+            apply Nat.mod_eq_of_lt; unfold FHE_T at *; omega
           rw [h1]
-          have h2 : FHE_T - a ≤ FHE_Q := by unfold FHE_Q FHE_T at *; omega
-          unfold FHE_Q FHE_T at *; omega
+          have h2 : FHE_T - a ≤ FHE_Q := by unfold FHE_T at *; omega
+          have hcast : ((FHE_Q - (FHE_T - a) : Nat) : Int) =
+              (FHE_Q : Int) + ((a : Int) - (FHE_T : Int)) := by
+            unfold FHE_T at *; omega
+          rw [Int.emod_emod, hcast, Int.add_emod, Int.emod_self, Int.zero_add, Int.emod_emod]
       have hc1_mod : ∀ j : Fin FHE_N,
           (((scalarToQ a * ct.c1 j) % FHE_Q : Nat) : Int) % (FHE_Q : Int) =
           (a' * (ct.c1 j : Int)) % (FHE_Q : Int) := by
@@ -836,9 +1157,12 @@ theorem bfv_constMul_inv (sk : Poly FHE_N) (ct : BFVCiphertext) (m : PolyMod FHE
           (FHE_DELTA : Int) * (a' * (m i : Int)) + a' * e i := by
         rw [Int.mul_add, ← Int.mul_assoc, Int.mul_comm a' (FHE_DELTA : Int), Int.mul_assoc]
       rw [hexp, Int.add_emod, hd, ← Int.add_emod]
-      congr 1; dsimp only; omega
+      have hsub_eq : (FHE_DELTA : Int) * (((a * m i : Nat) % FHE_T : Nat) : Int) -
+          (a' * (m i : Int)) / (FHE_T : Int) + a' * e i =
+          (FHE_DELTA : Int) * (((a * m i : Nat) % FHE_T : Nat) : Int) +
+          (a' * e i - (a' * (m i : Int)) / (FHE_T : Int)) := by omega
+      rw [hsub_eq]
 
-/-- `EvalAddConst`: adds plaintext constant `d < FHE_T` to `c0[0]` (noise += `if d = 0 then 0 else 1`). -/
 def evalAddConst (ct : BFVCiphertext) (d : Nat) : BFVCiphertext :=
   { c0 := fun i => if i.val = 0 then (ct.c0 i + (d * FHE_DELTA) % FHE_Q) % FHE_Q else ct.c0 i
     c1 := ct.c1
@@ -896,24 +1220,27 @@ theorem bfv_addConst_inv (sk : Poly FHE_N) (ct : BFVCiphertext) (m : PolyMod FHE
             (FHE_DELTA : Int) * ((m i : Int) + (d : Int)) + e i := by
           rw [Int.mul_add]; omega
         rw [hsum, Int.add_emod, hd_c, ← Int.add_emod]
-        congr 1; omega
+        have hsub_eq : (FHE_DELTA : Int) * (((m i : Int) + (d : Int)) % (FHE_T : Int)) -
+            ((m i : Int) + (d : Int)) / (FHE_T : Int) + e i =
+            (FHE_DELTA : Int) * (((m i : Int) + (d : Int)) % (FHE_T : Int)) +
+            (e i - ((m i : Int) + (d : Int)) / (FHE_T : Int)) := by omega
+        rw [hsub_eq]
       · simp only [hi0, ↓reduceIte]
         exact heq i
 
-/-- Sound worst-case BFV multiplicative noise bound (exact mirror of `fh_calc_mul_noise`). -/
+/-- Exact Wave 6 BFV multiplication noise bound (mirrors `fh_calc_mul_noise` in `fhe_rlwe.om`). -/
 def calcMulNoise (e1 e2 : Nat) : Nat :=
-  164480 * (e1 + e2) + (FHE_T * FHE_N * e1 * e2) / FHE_Q + 476681
+  536879104 * (e1 + e2) + (FHE_T * FHE_N * e1 * e2) / FHE_Q + 64969779201
 
 def polyMulT (m1 m2 : PolyMod FHE_N) : PolyMod FHE_N :=
   fun k => Int.toNat (negacyclicMul (fun i => (m1 i : Int)) (fun j => (m2 j : Int)) k % (FHE_T : Int))
 
-/-- Exact BFV multiplication noise error-sum bound. -/
 theorem bfv_mul_error_sum_bound (e1 e2 : Nat) (cross12 prod12 roundErr carryErr relinErr : Int)
-    (hCross : cross12.natAbs ≤ 164480 * (e1 + e2))
+    (hCross : cross12.natAbs ≤ 536879104 * (e1 + e2))
     (hProd : prod12.natAbs ≤ (FHE_T * FHE_N * e1 * e2) / FHE_Q)
-    (hRound : roundErr.natAbs ≤ 137)
-    (hCarry : carryErr.natAbs ≤ 361856)
-    (hRelin : relinErr.natAbs ≤ 114688) :
+    (hRound : roundErr.natAbs ≤ 8390657)
+    (hCarry : carryErr.natAbs ≤ 536879104)
+    (hRelin : relinErr.natAbs ≤ 64424509440) :
     (cross12 + prod12 + roundErr + carryErr + relinErr).natAbs ≤ calcMulNoise e1 e2 := by
   have h1 := Int.natAbs_add_le (cross12 + prod12 + roundErr + carryErr) relinErr
   have h2 := Int.natAbs_add_le (cross12 + prod12 + roundErr) carryErr
@@ -945,7 +1272,6 @@ theorem bfv_mul_relin_inv (sk : Poly FHE_N) (ct1 ct2 : BFVCiphertext) (m1 m2 : P
     Int.emod_lt_of_pos _ (by decide)
   omega
 
-/-- Plaintext specification of `f(x, y) = (a*x^2 + b*x*y + c*y + d) mod t` in `Z_t[X]/(X^N+1)`. -/
 def evalQuadPlain (a b c d : Nat) (x y : PolyMod FHE_N) : PolyMod FHE_N :=
   polyAddConstT
     (polyAddT
@@ -953,9 +1279,8 @@ def evalQuadPlain (a b c d : Nat) (x y : PolyMod FHE_N) : PolyMod FHE_N :=
       (polyScaleT b (polyMulT x y)))
     d
 
-/-- End-to-end leveled BFV soundness theorem for blind encrypted polynomial evaluation:
-    `Dec(sk, Eval(evk, a, b, c, d, Enc(x), Enc(y))) = (a*x^2 + b*x*y + c*y + d) mod t`,
-    with total worst-case noise strictly bounded by `13,800,000,000 ≤ FHE_MAX_NOISE` (`10,000x` margin!). -/
+/-- End-to-end 128-bit leveled BFV soundness theorem for blind encrypted quadratic evaluation
+    (`noise ≤ 12e18 ≤ FHE_MAX_NOISE`, `~200,000x` margin). -/
 theorem bfv_eval_quad_poly_exact
     (sk : Poly FHE_N) (ctX ctY ctXX ctXY : BFVCiphertext) (x y : PolyMod FHE_N)
     (a b c d : Nat) (ha : a < FHE_T) (hb : b < FHE_T) (hc : c < FHE_T) (hd : d < FHE_T)
@@ -970,51 +1295,51 @@ theorem bfv_eval_quad_poly_exact
         (evalAdd (evalConstMul ctY c) (evalConstMul ctXX a))
         (evalConstMul ctXY b))
       d
-    ctOut.noiseBound ≤ 13800000000 ∧
+    ctOut.noiseBound ≤ 12000000000000000000 ∧
     ctOut.noiseBound ≤ FHE_MAX_NOISE ∧
     bfvDecrypt sk ctOut = evalQuadPlain a b c d x y := by
   dsimp only
-  have hmul_max : calcMulNoise FHE_E_FRESH FHE_E_FRESH = 53768201 := by decide
+  have hmul_max : calcMulNoise FHE_E_FRESH FHE_E_FRESH = 176010989742081 := by decide
   have hmono : ∀ u1 u2, u1 ≤ FHE_E_FRESH → u2 ≤ FHE_E_FRESH →
       calcMulNoise u1 u2 ≤ calcMulNoise FHE_E_FRESH FHE_E_FRESH := by
     intro u1 u2 hu1 hu2
     unfold calcMulNoise
-    have h1 : 164480 * (u1 + u2) ≤ 164480 * (FHE_E_FRESH + FHE_E_FRESH) := by omega
+    have h1 : 536879104 * (u1 + u2) ≤ 536879104 * (FHE_E_FRESH + FHE_E_FRESH) := by omega
     have h2 : FHE_T * FHE_N * u1 * u2 ≤ FHE_T * FHE_N * FHE_E_FRESH * FHE_E_FRESH := by
       have hp1 : FHE_T * FHE_N * u1 ≤ FHE_T * FHE_N * FHE_E_FRESH := Nat.mul_le_mul_left _ hu1
       exact Nat.le_trans (Nat.mul_le_mul_right u2 hp1) (Nat.mul_le_mul_left _ hu2)
     have h3 := Nat.div_le_div_right (c := FHE_Q) h2
     omega
-  have hxx_bd : ctXX.noiseBound ≤ 53768201 :=
+  have hxx_bd : ctXX.noiseBound ≤ 176010989742081 :=
     Nat.le_trans hxxNoise (Nat.le_trans (hmono _ _ hxFresh hxFresh) (by omega))
-  have hxy_bd : ctXY.noiseBound ≤ 53768201 :=
+  have hxy_bd : ctXY.noiseBound ≤ 176010989742081 :=
     Nat.le_trans hxyNoise (Nat.le_trans (hmono _ _ hxFresh hyFresh) (by omega))
-  have ha_bd : (centerScalarT a).natAbs ≤ 128 := by
+  have ha_bd : (centerScalarT a).natAbs ≤ 32768 := by
     unfold centerScalarT FHE_HALF_T FHE_T at *; split <;> omega
-  have hb_bd : (centerScalarT b).natAbs ≤ 128 := by
+  have hb_bd : (centerScalarT b).natAbs ≤ 32768 := by
     unfold centerScalarT FHE_HALF_T FHE_T at *; split <;> omega
-  have hc_bd : (centerScalarT c).natAbs ≤ 128 := by
+  have hc_bd : (centerScalarT c).natAbs ≤ 32768 := by
     unfold centerScalarT FHE_HALF_T FHE_T at *; split <;> omega
-  have hy_bd : ctY.noiseBound ≤ 162 := by
+  have hy_bd : ctY.noiseBound ≤ 163860 := by
     unfold FHE_E_FRESH at hyFresh; exact hyFresh
-  have hm1 : (centerScalarT c).natAbs * ctY.noiseBound ≤ 128 * 162 :=
+  have hm1 : (centerScalarT c).natAbs * ctY.noiseBound ≤ 32768 * 163860 :=
     Nat.mul_le_mul hc_bd hy_bd
-  have hm2 : (centerScalarT a).natAbs * ctXX.noiseBound ≤ 128 * 53768201 :=
+  have hm2 : (centerScalarT a).natAbs * ctXX.noiseBound ≤ 32768 * 176010989742081 :=
     Nat.mul_le_mul ha_bd hxx_bd
-  have hm3 : (centerScalarT b).natAbs * ctXY.noiseBound ≤ 128 * 53768201 :=
+  have hm3 : (centerScalarT b).natAbs * ctXY.noiseBound ≤ 32768 * 176010989742081 :=
     Nat.mul_le_mul hb_bd hxy_bd
   have hnoise_out : (evalAddConst
       (evalAdd
         (evalAdd (evalConstMul ctY c) (evalConstMul ctXX a))
         (evalConstMul ctXY b))
-      d).noiseBound ≤ 13800000000 := by
+      d).noiseBound ≤ 12000000000000000000 := by
     unfold evalAddConst evalAdd evalConstMul
     dsimp only
-    have hc_le : (if (centerScalarT c).natAbs = 0 then 0 else (centerScalarT c).natAbs * ctY.noiseBound + (centerScalarT c).natAbs) ≤ 128 * 162 + 128 := by
+    have hc_le : (if (centerScalarT c).natAbs = 0 then 0 else (centerScalarT c).natAbs * ctY.noiseBound + (centerScalarT c).natAbs) ≤ 32768 * 163860 + 32768 := by
       split <;> omega
-    have ha_le : (if (centerScalarT a).natAbs = 0 then 0 else (centerScalarT a).natAbs * ctXX.noiseBound + (centerScalarT a).natAbs) ≤ 128 * 53768201 + 128 := by
+    have ha_le : (if (centerScalarT a).natAbs = 0 then 0 else (centerScalarT a).natAbs * ctXX.noiseBound + (centerScalarT a).natAbs) ≤ 32768 * 176010989742081 + 32768 := by
       split <;> omega
-    have hb_le : (if (centerScalarT b).natAbs = 0 then 0 else (centerScalarT b).natAbs * ctXY.noiseBound + (centerScalarT b).natAbs) ≤ 128 * 53768201 + 128 := by
+    have hb_le : (if (centerScalarT b).natAbs = 0 then 0 else (centerScalarT b).natAbs * ctXY.noiseBound + (centerScalarT b).natAbs) ≤ 32768 * 176010989742081 + 32768 := by
       split <;> omega
     have hd_le : (if d = 0 then 0 else 1) ≤ 1 := by split <;> omega
     omega
@@ -1023,7 +1348,7 @@ theorem bfv_eval_quad_poly_exact
         (evalAdd (evalConstMul ctY c) (evalConstMul ctXX a))
         (evalConstMul ctXY b))
       d).noiseBound ≤ FHE_MAX_NOISE := by
-    have : 13800000000 ≤ FHE_MAX_NOISE := by decide
+    have : 12000000000000000000 ≤ FHE_MAX_NOISE := by decide
     omega
   have hinv_out : BFVInv sk
       (evalAddConst
@@ -1042,84 +1367,101 @@ theorem bfv_eval_quad_poly_exact
   exact ⟨hnoise_out, hnoise_max, bfv_decrypt_of_inv sk _ _ hinv_out hnoise_max⟩
 
 -- =========================================================================
--- Section 5: Fail-Closed Container Gate & Concrete `decide` Negative Controls
+-- Section 6: Fail-Closed OMFHE1 v2 Gate & Concrete `decide` Controls
 -- =========================================================================
 
 structure OmfheContainerCheck where
   magicOk      : Bool
   version      : Nat
   ringN        : Nat
-  modQ         : Nat
+  modQ1        : Nat
+  modQ2        : Nat
   plainT       : Nat
+  rnsLimbs     : Nat
   domainOk     : Bool
   sha256Ok     : Bool
   ed25519Ok    : Bool
   exactByteLen : Bool
-  allCoeffsLtQ : Bool
+  allCoeffsOk  : Bool
   noiseBound   : Nat
   noiseBudget  : Nat
   deriving DecidableEq, Repr
 
 def verifyOmfheContainer (c : OmfheContainerCheck) : Bool :=
   c.magicOk &&
-  decide (c.version = 1) &&
-  decide (c.ringN = FHE_N) &&
-  decide (c.modQ = FHE_Q) &&
-  decide (c.plainT = FHE_T) &&
+  decide (c.version = 2) &&
   c.domainOk &&
   c.sha256Ok &&
   c.ed25519Ok &&
+  heStd128Valid c.ringN (c.modQ1 * c.modQ2) &&
+  decide (c.ringN = FHE_N) &&
+  decide (c.modQ1 = FHE_Q1) &&
+  decide (c.modQ2 = FHE_Q2) &&
+  decide (c.plainT = FHE_T) &&
+  decide (c.rnsLimbs = 2) &&
   c.exactByteLen &&
-  c.allCoeffsLtQ &&
+  c.allCoeffsOk &&
   decide (c.noiseBound ≤ FHE_MAX_NOISE) &&
   decide (c.noiseBudget = FHE_MAX_NOISE - c.noiseBound)
 
 def validSampleCt : OmfheContainerCheck :=
-  { magicOk := true, version := 1, ringN := 64, modQ := FHE_Q, plainT := FHE_T,
-    domainOk := true, sha256Ok := true, ed25519Ok := true, exactByteLen := true,
-    allCoeffsLtQ := true, noiseBound := 1075365184,
-    noiseBudget := FHE_MAX_NOISE - 1075365184 }
+  { magicOk := true, version := 2, ringN := 4096, modQ1 := FHE_Q1, modQ2 := FHE_Q2,
+    plainT := FHE_T, rnsLimbs := 2, domainOk := true, sha256Ok := true, ed25519Ok := true,
+    exactByteLen := true, allCoeffsOk := true, noiseBound := 176010989742081,
+    noiseBudget := FHE_MAX_NOISE - 176010989742081 }
 
-/-- Positive control: exact BFV decryption at boundary noise `±FHE_MAX_NOISE`, depth-2 budget, & valid container. -/
 theorem pos_ctrl_bfv_exact_and_depth2 :
     verifyOmfheContainer validSampleCt = true ∧
     bfvDecodeCoeff (FHE_Q - FHE_MAX_NOISE) = 0 ∧
-    bfvDecodeCoeff (256 * FHE_DELTA - FHE_MAX_NOISE) = 256 ∧
-    bfvDecodeCoeff (256 * FHE_DELTA + FHE_MAX_NOISE) = 256 ∧
-    calcMulNoise FHE_E_FRESH FHE_E_FRESH = 53768201 ∧
-    calcMulNoise 53768201 FHE_E_FRESH ≤ FHE_MAX_NOISE := by
+    bfvDecodeCoeff (65536 * FHE_DELTA - FHE_MAX_NOISE) = 65536 ∧
+    bfvDecodeCoeff (65536 * FHE_DELTA + FHE_MAX_NOISE) = 65536 ∧
+    calcMulNoise FHE_E_FRESH FHE_E_FRESH = 176010989742081 ∧
+    calcMulNoise 176010989742081 FHE_E_FRESH ≤ FHE_MAX_NOISE ∧
+    calcMulNoise 176010989742081 176010989742081 ≤ FHE_MAX_NOISE := by
   decide
 
-/-- Negative Control 1 (`NC-1`): Non-canonical coefficient `>= FHE_Q` rejected (zero wraparound alias). -/
 theorem neg_ctrl_1_noncanon_rejected :
     fheIsCanon FHE_Q = false ∧
     fheIsCanon (FHE_Q + 1) = false ∧
-    fheIsCanon (2 ^ 64 - 1) = false ∧
-    verifyOmfheContainer { validSampleCt with allCoeffsLtQ := false } = false := by
+    fheIsCanonRns FHE_Q1 0 = false ∧
+    fheIsCanonRns 0 FHE_Q2 = false ∧
+    verifyOmfheContainer { validSampleCt with allCoeffsOk := false } = false := by
   decide
 
-/-- Negative Control 2 (`NC-4`): Exceeding `FHE_MAX_NOISE` corrupts `bfvDecodeCoeff` (`256 -> 255`) and fails gate. -/
 theorem neg_ctrl_2_noise_budget_exceeded :
-    bfvDecodeCoeff (256 * FHE_DELTA - (FHE_MAX_NOISE + 1)) ≠ 256 ∧
+    bfvDecodeCoeff (65536 * FHE_DELTA - (FHE_MAX_NOISE + 1)) ≠ 65536 ∧
     calcMulNoise (calcMulNoise (calcMulNoise FHE_E_FRESH FHE_E_FRESH) FHE_E_FRESH) FHE_E_FRESH > FHE_MAX_NOISE ∧
     verifyOmfheContainer { validSampleCt with noiseBound := FHE_MAX_NOISE + 1, noiseBudget := 0 } = false := by
   decide
 
-/-- Negative Control 3 (`NC-5..7`): Header magic, version, domain, SHA-256, Ed25519, or trailing-byte tamper fails closed. -/
-theorem neg_ctrl_3_container_tamper_rejected :
+theorem neg_ctrl_3_container_and_param_rejected :
     verifyOmfheContainer { validSampleCt with magicOk := false } = false ∧
-    verifyOmfheContainer { validSampleCt with version := 2 } = false ∧
+    verifyOmfheContainer { validSampleCt with version := 1 } = false ∧
     verifyOmfheContainer { validSampleCt with domainOk := false } = false ∧
     verifyOmfheContainer { validSampleCt with sha256Ok := false } = false ∧
     verifyOmfheContainer { validSampleCt with ed25519Ok := false } = false ∧
-    verifyOmfheContainer { validSampleCt with exactByteLen := false } = false := by
+    verifyOmfheContainer { validSampleCt with exactByteLen := false } = false ∧
+    verifyOmfheContainer { validSampleCt with ringN := 1024 } = false ∧
+    verifyOmfheContainer { validSampleCt with ringN := 3072 } = false ∧
+    verifyOmfheContainer { validSampleCt with modQ1 := 2 ^ 55, modQ2 := 2 ^ 55 } = false := by
   decide
 
 -- =========================================================================
--- Section 6: Axiom Audit (Standard Core Axioms Only, Zero `sorry`/`native_decide`)
+-- Section 7: Axiom Audit (Standard Core Axioms Only, Zero `sorry`/`native_decide`)
 -- =========================================================================
 
+#print axioms modPow_eq_pow_mod
 #print axioms fhe_params_verified
+#print axioms fhe_ntt_roots_modpow
+#print axioms fhe_ntt_roots_pow_exact
+#print axioms crt2_bounds_and_mod
+#print axioms rns2_injective
+#print axioms crt2_roundtrip
+#print axioms rns4_injective
+#print axioms heStd128_fhe_valid
+#print axioms nc_param_n_below_min
+#print axioms nc_param_n_nonpow2
+#print axioms nc_param_q_exceeds_bound
 #print axioms fhe_canon_unique
 #print axioms fhe_noncanon_rejected
 #print axioms fhe_noncanon_aliases_zero
@@ -1141,6 +1483,6 @@ theorem neg_ctrl_3_container_tamper_rejected :
 #print axioms pos_ctrl_bfv_exact_and_depth2
 #print axioms neg_ctrl_1_noncanon_rejected
 #print axioms neg_ctrl_2_noise_budget_exceeded
-#print axioms neg_ctrl_3_container_tamper_rejected
+#print axioms neg_ctrl_3_container_and_param_rejected
 
 end OmegaFheSoundness
