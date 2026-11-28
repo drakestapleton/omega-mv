@@ -1,44 +1,36 @@
-# `apps/omega-zk`: Pure Seeded-Omega Goldilocks Fiat-Shamir STARK / FRI (`OMZK01`)
+# `apps/omega-zk`: Pure Seeded-Omega Goldilocks $F_{p^2}$ 128-Bit STARK / FRI (`OMZK01` v2)
 
-> **Plain-English Summary:** Imagine checking a 32-step math ledger without re-running all 32 steps from scratch—or letting someone hide a bogus step in the middle. `omega-zk` acts like a tamper-evident sealed receipt for an entire calculation: it encodes the computation table as low-degree polynomials over the 64-bit Goldilocks prime field (`p = 2^64 - 2^32 + 1`), locks every trace and constraint column inside SHA-256 Merkle trees, derives non-interactive verifier challenges strictly from a domain-separated Fiat-Shamir transcript hash chain, and folds the combined polynomial down 6 rounds via FRI until only a single constant remains. Any non-canonical field value (`>= p`), wrong output claim, altered intermediate step, degree cheat, forged Merkle sibling, or transcript swap is rejected fail-closed by an independent verifier binary that holds zero prover state.
+> **Plain-English Summary:** Imagine checking a 32-step math ledger without re-running all 32 steps from scratch—or letting someone hide a bogus step or brute-force a lucky spot check. `omega-zk` acts like a tamper-evident sealed receipt for an entire calculation: it encodes the 32-step cubic MiMC-Fibonacci trace over the 64-bit Goldilocks prime field (`p = 2^64 - 2^32 + 1`), lifts all verifier randomness, out-of-domain checks, composition polynomials, and 6-round FRI folding into the **128-bit quadratic extension field `F_{p^2} = F_p[x]/(x^2 - 7)`**, stamps a **20-bit Proof-of-Work (`pow_nonce`)** before sampling query positions, and opens **`36` queries** by default (`128`-bit conjectured soundness) or **`67` queries** under `--johnson-120` (`120.5`-bit proven Johnson-bound soundness). An independent verifier binary with zero prover state rejects any non-canonical field element (`>= p`), weak security parameter (`76`), failed PoW (`77`), base-field challenge downgrade (`77`), domain mismatch (`77`), forged Merkle sibling (`64`), OOD mismatch (`63`), or FRI degree cheat (`65`) fail-closed.
 
 ---
 
 ## Side-by-Side Comparison
 
-| Property | Ad-Hoc Execution Check | `omega-zk` (`goldilocks_stark.om`) |
+| Property | Wave 4 (`OMZK01` v1) | Wave 6 (`OMZK01` v2, 128-bit security) |
 |---|---|---|
-| **Arithmetic Field** | 64-bit wrapping integers (overflows silently) | Exact 128-bit modular multiplication in Goldilocks prime field `p = 2^64 - 2^32 + 1` (`18446744069414584321`), canonical `< p` enforced on every word |
-| **Computation Model** | Re-run raw steps imperatively | 32-step cubic MiMC-Fibonacci AIR (`x_{t+1} = y_t`, `y_{t+1} = y_t^3 + x_t + rc_t mod p`) with boundary + transition quotient constraints over coset domain `D` (`256` points, `8x` blowup) |
-| **Commitments** | Unhashed / mutable trace buffers | Domain-separated FIPS 180-4 SHA-256 Merkle trees (`trace_root`, `comp_root`, `fri_root[1..5]`) with depth-prefixed sibling paths |
-| **Verifier Randomness** | Interactive or hardcoded test vectors | Tagged injective Fiat-Shamir SHA-256 chain (`"OMEGA-ZK-STARK-GL64-V1"`) absorbing public statement + roots + OOD values before every challenge squeeze |
-| **Low-Degree Proof** | None (trusts trace degree) | DEEP-ALI out-of-domain evaluation at `zeta ∉ H ∪ D` + 6-round FRI `2-to-1` folding (`256 -> 128 -> 64 -> 32 -> 16 -> 8 -> 4`) + `16` query openings |
-| **Container Format** | Unframed / variable ad-hoc blobs | Fixed `44,408 B` `OMZK01` binary container; exact length + version + domain check + `< p` range check on all field words |
-| **Implementation Stack** | Rust/C++/Python ZK libraries | **100% pure seeded OM-2** (`seed/out/omc`) + **Lean 4.36.0** formal soundness (`0` warnings, `0 sorry`, standard axioms only) |
+| **Base & Challenge Field** | `F_p` (`p = 2^64 - 2^32 + 1`, ~64-bit challenges) | **`F_{p^2} = F_p[x]/(x^2 - 7)`** (`ext_deg = 2`, `log2(p^2) = 127.9999999993`, `c1 != 0` strictly enforced on all challenges `alpha_0..5`, `zeta`, `gamma_0..4`, `beta_0..5`) |
+| **Domain Separation** | `"OMEGA-ZK-STARK-GL64-V1"` | **`"OMEGA-ZK-STARK-GL64-EXT2-X1"`** stored in header (`48..79`) and absorbed via `FS_TAG_DOMAIN = 0` |
+| **PoW Grinding** | None | **20-bit Proof-of-Work** (`SHA256("OMEGA-ZK-POW-V2" \|\| fs_state[32] \|\| le64(pow_nonce))` with `>= 20` leading zero bits) absorbed via `FS_TAG_POW = 21` before query sampling |
+| **Soundness Modes** | Fixed `16` queries | **Default (`36` queries, `103,128 B`):** `128`-bit conjectured (`74.0`-bit proven Johnson); **`--johnson-120` (`67` queries, `191,416 B`):** `221`-bit conjectured (`120.5`-bit proven Johnson) |
+| **Timing & Purity** | Zero floats | Integer `monons` timing (`prove_ms`, `verify_ms`), **100% pure seeded OM-2** (zero C, zero libc, zero floats) + **Lean 4.36.0** |
+| **Attack & Mutant Gate** | `18` attack controls (`ATK1..ATK7`), `5` mutants | **`32` attack controls (`ATK1..ATK10`)** + **`8` live OMC mutants** (`exit 76` `WEAK_PARAM`, `exit 77` `POW_FAIL` / `TRANSCRIPT_TAMPER`) |
 
 ---
 
 ## Files Owned by `omega-zk`
 
-- [`apps/omega-zk/goldilocks_stark.om`](goldilocks_stark.om): Standalone pure-OM-2 Goldilocks STARK/FRI prover, fail-closed verifier, container inspector, and field/NTT self-test (`selftest`, `prove`, `verify`, `inspect`).
-- [`apps/omega-zk/gate_zk.om`](gate_zk.om): Pure-OM-2 verification harness checking `omc` SHA-256 pin (`exit 69` on mismatch), `2x` deterministic `omc` builds, static ELF64 verification (zero `PT_DYNAMIC`), cross-run verification independence (`stark_1` proves, separate `stark_2` verifies), parameterized proofs, `18` attack controls across `7` threat classes, and `5` live `omc`-recompiled prover/verifier mutants.
-- [`seed/helix/proofs/ZkTranscriptSoundness.lean`](../../seed/helix/proofs/ZkTranscriptSoundness.lean): Machine-checked Lean 4.36.0 proof (`-DwarningAsError=true`, `0` warnings, `0 sorry`, standard axioms only) covering Goldilocks modulus identities (`2^64 ≡ 2^32 - 1`, `2^96 ≡ -1`), 128-bit reduction congruence, overflow-safe `glAdd`/`glSub`, canonical uniqueness `< p`, inverse uniqueness, injective Fiat-Shamir frame & multi-frame absorption, FRI `2-to-1` folding preservation, AIR quotient soundness, and concrete `decide` negative witnesses.
-- [`evidence/WAVE4-ZK-STARK-20261127/`](../../evidence/WAVE4-ZK-STARK-20261127/RECEIPT.txt): Content-addressed verification receipt (`RECEIPT.txt` and `SHA256SUMS.txt`).
+- [`apps/omega-zk/goldilocks_stark.om`](goldilocks_stark.om): Standalone pure-OM-2 Goldilocks `F_{p^2}` STARK/FRI prover, fail-closed verifier, container inspector, and field/NTT/PoW self-test (`selftest`, `prove`, `verify`, `inspect`, `--johnson-120`).
+- [`apps/omega-zk/gate_zk.om`](gate_zk.om): Pure-OM-2 verification harness checking `omc` SHA-256 pin (`exit 69` on mismatch), `2x` deterministic `omc` builds, static ELF64 verification (zero `PT_DYNAMIC`), cross-run verification across `stark_1` / `stark_2` in both default (36-query) and `--johnson-120` (67-query) modes, `32` attack controls across `ATK1..ATK10`, and `8` live `omc`-recompiled mutants.
+- [`seed/helix/proofs/ZkTranscriptSoundness.lean`](../../seed/helix/proofs/ZkTranscriptSoundness.lean): Machine-checked Lean 4.36.0 proof (`-DwarningAsError=true`, `0` warnings, `0 sorry`, `0 native_decide`, standard axioms only) with structural-fuel `modPow` + proved `modPow_eq_pow_mod`, `by decide` Euler witness `7^((GL_P-1)/2) ≡ -1 (mod GL_P)`, `Fp2` canonicality and ring/inverse identities, `fp2_fri_fold_preserves_eval_pair`, `FS_TAG_DOMAIN` + `FS_TAG_POW` transcript injectivity, `verifyStarkModel` with `NC-1..NC-10`, and broken-model controls.
+- [`evidence/WAVE6-ZK-STARK-128B-20261128/`](../../evidence/WAVE6-ZK-STARK-128B-20261128/RECEIPT.txt): Content-addressed verification receipt (`RECEIPT.txt` and `SHA256SUMS.txt`).
 
 ---
 
-## How Each Layer Works
+## `OMZK01` v2 Wire Layout & Exit Codes
 
-1. **Goldilocks Field (`p = 2^64 - 2^32 + 1`):**
-   - Multiplication splits two `64`-bit inputs into `32`-bit limbs, builds the exact `128`-bit product `(hi, lo)` without 64-bit overflow, and reduces `(h1 * 2^96 + h0 * 2^64 + lo)` using `2^96 ≡ -1 (mod p)` and `2^64 ≡ 2^32 - 1 (mod p)`.
-   - Notice `(2^32 - 1)^2 < p`, so `h0 * (2^32 - 1)` never needs a second reduction, and `gl_add` subtracts `p - b` cleanly whenever `a >= p - b` so `a + b` never wraps `2^64`.
-   - Every deserialized word is checked `< GL_P` (`ZK_ERR_NONCANON = 61`) before any arithmetic so `val = GL_P` can never impersonate `0`.
-2. **AIR & DEEP-ALI Composition (`N = 32`, `D = 256`):**
-   - Interpolates trace columns `X, Y` and round constants `RC` over primitive `32`-nd root `ZK_G32 = 70368744161280` (`INTT`), evaluates on coset `7 * <ZK_W256>` (`ZK_W256 = 13797081185216407910`, `7^256 != 1 mod p` so `D ∩ H = ∅`).
-   - Forms degree-`< 64` composition polynomial `C(z)` from `4` boundary constraints and `2` cubic transition constraints, commits `trace_root` and `comp_root`, samples `zeta ∉ H ∪ D`, verifies `C(zeta) == AIR(zeta)`, and constructs the degree-`< 64` DEEP quotient `F_0(z)`.
-3. **6-Round FRI & `OMZK01` Container (`44,408` bytes):**
-   - Folds `F_0 -> F_1 -> ... -> F_6` (`256 -> 128 -> 64 -> 32 -> 16 -> 8 -> 4`), committing `fri_root[1..5]` to Fiat-Shamir before squeezing each next folding challenge `gamma_r`, then absorbs `fri_final[0..3]` before squeezing `16` query indices.
-   - `verify` loads the `44,408`-byte `OMZK01` file with zero prover state, verifies all header/canonical bounds (`60`/`61`), public statement flags (`62`), constant `fri_final` (`65`), OOD identity (`63`), all `16` Merkle opening paths across `7` trees (`64`), and every FRI fold consistency check (`65`).
+- **Header (`600` bytes):** `magic="OMZK01"` (`0..5`), `version=2` (`6..7`), `steps=32` (`8..11`), `domain=256` (`12..15`), `fri_rounds=6` (`16..19`), `queries` (`36`/`67`, `20..23`), `ext_deg=2` (`24..27`), `pow_bits=20` (`28..31`), `mode_flags` (`0`/`1`, `32..35`), `reserved=0` (`36..39`), `coset_s=7` (`40..47`), `domain_sep[32]` (`48..79`), `pow_nonce` (`80..87`), `stmt[6]` (`88..135`), `roots[7*32]` (`136..359`), `ood[5*2]` in `F_{p^2}` (`360..439`), `fri_betas[6*2]` in `F_{p^2}` (`440..535`), `fri_final[4*2]` in `F_{p^2}` (`536..599`).
+- **Query Openings (`2,848` bytes/query):** Round-0 trace/comp leaves (`64 B`) + 4 Merkle depth-8 paths (`1,024 B`) + Rounds `1..5` `F_{p^2}` FRI pairs (`160 B`) + 10 Merkle paths of depths `7..3` (`1,600 B`). Total: `103,128 B` (36 queries) or `191,416 B` (67 queries).
+- **Exit Codes:** `0` PASS, `1` I/O/CLI, `60` `FORMAT`, `61` `NONCANON`, `62` `STMT`, `63` `OOD`, `64` `MERKLE`, `65` `FRI`, `66` `PROVE`, `76` `WEAK_PARAM`, `77` `POW_FAIL` / `TRANSCRIPT_TAMPER` (prints `reason=POW_FAIL` or `reason=TRANSCRIPT_TAMPER`).
 
 ---
 
@@ -52,14 +44,17 @@ git -C ~/git/omega-mv.git show main:seed/out/omc > /tmp/zk-omc && chmod +x /tmp/
 cat si/directives/om2.om seed/ng/sha256.om apps/omega-zk/goldilocks_stark.om | /tmp/zk-omc > /tmp/zk-stark && chmod +x /tmp/zk-stark
 cat si/directives/om2.om seed/ng/sha256.om apps/omega-zk/gate_zk.om | /tmp/zk-omc > /tmp/zk-gate && chmod +x /tmp/zk-gate
 
-# 3. Run standalone prover, verifier, and container inspector
+# 3. Run standalone prover, verifier, and container inspector (default 128-bit & --johnson-120)
 /tmp/zk-stark selftest
-/tmp/zk-stark prove --out /tmp/proof.omzk
-/tmp/zk-stark verify --in /tmp/proof.omzk --x0 3 --y0 5 --c0 11 --delta 7 \
+/tmp/zk-stark prove --out /tmp/proof36.omzk
+/tmp/zk-stark verify --in /tmp/proof36.omzk --x0 3 --y0 5 --c0 11 --delta 7 \
   --out-x 11405389917247412905 --out-y 13819602497355422025
-/tmp/zk-stark inspect --in /tmp/proof.omzk
+/tmp/zk-stark prove --johnson-120 --out /tmp/proof67.omzk
+/tmp/zk-stark verify --johnson-120 --in /tmp/proof67.omzk --x0 3 --y0 5 --c0 11 --delta 7 \
+  --out-x 11405389917247412905 --out-y 13819602497355422025
+/tmp/zk-stark inspect --in /tmp/proof67.omzk
 
-# 4. Run full pure-OM-2 gate (2x deterministic omc build + 18 attack controls + 5 OMC mutants)
+# 4. Run full pure-OM-2 gate (2x deterministic omc build + 32 attack controls + 8 OMC mutants)
 /tmp/zk-gate /tmp/zk-omc . /tmp/zk-gate-scratch
 
 # 5. Machine-checked Lean 4.36.0 proof verification
@@ -72,8 +67,9 @@ cat si/directives/om2.om seed/ng/sha256.om apps/omega-zk/gate_zk.om | /tmp/zk-om
 
 | Target / Check | Verdict | Scope / Notes |
 |---|---|---|
-| `seed/out/omc` 2x deterministic build (`goldilocks_stark`, `gate_zk`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, zero stderr, `readelf -d` reports `no dynamic section`, pinned `85b84c6d...` |
-| `gate_zk` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=29`, `attack_controls=18`, `caught=18`, `mutants_killed=5`, `cmp_eq=1`, `hw_writes=0` |
-| `seed/helix/proofs/ZkTranscriptSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0` `sorry`, standard axioms only |
-| `tests/gates/run.sh zero-disk-secrets` | **HOST-VERIFIED** | `0` plaintext `.env` findings |
-| GB10 Physical GPU Silicon | **`NOT_RUN`** | Zero GPU device writes (`hw_writes=0`); no UEFI/SPI/driver changes |
+| `seed/out/omc` 2x deterministic build (`goldilocks_stark`, `gate_zk`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, `0 B` stderr, `readelf -d` reports `no dynamic section`, pinned `85b84c6d...` |
+| Strict Johnson-120 mode (`--johnson-120`, `fri_queries=67`, `blowup_factor=8`, `pow_grinding_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `conjectured_soundness_bits=128` (field-capped `F_{p^2}`, raw query+PoW `221`), `proven_johnson_bits=120.5`, `prove_ms=1808`, `verify_ms=27`, `bytes=191416` |
+| Fast default mode (`36` queries, `pow_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `128`-bit conjectured / `74.0`-bit proven Johnson (`prove_ms=127`, `verify_ms=8`, `bytes=103128`; use `--johnson-120` for `>= 100`-bit proven Johnson soundness) |
+| `gate_zk` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=45`, `attack_controls=32`, `caught=32`, `mutants_killed=8`, `cmp_eq=1`, `hw_writes=0` |
+| `seed/helix/proofs/ZkTranscriptSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0 sorry`, `0 native_decide`, `axioms: [propext, Classical.choice, Quot.sound]`, `broken_model_controls: neg_ctrl_1..10 & broken_models_fail_closed_comparison rejected` |
+| GB10 Physical GPU Silicon | GPU Verdict: NOT_RUN | Zero GPU device writes (`hw_writes=0`); no UEFI/SPI/driver changes |
