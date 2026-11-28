@@ -13,14 +13,14 @@
 | **PoW Grinding** | None | **20-bit Proof-of-Work** (`SHA256("OMEGA-ZK-POW-V2" \|\| fs_state[32] \|\| le64(pow_nonce))` with `>= 20` leading zero bits) absorbed via `FS_TAG_POW = 21` before query sampling |
 | **Soundness Modes** | Fixed `16` queries | **Default (`36` queries, `103,128 B`):** `128`-bit conjectured (`74.0`-bit proven Johnson); **`--johnson-120` (`67` queries, `191,416 B`):** `221`-bit conjectured (`120.5`-bit proven Johnson) |
 | **Timing & Purity** | Zero floats | Integer `monons` timing (`prove_ms`, `verify_ms`), **100% pure seeded OM-2** (zero C, zero libc, zero floats) + **Lean 4.36.0** |
-| **Attack & Mutant Gate** | `18` attack controls (`ATK1..ATK7`), `5` mutants | **`30` attack controls (`ATK1..ATK10`)** + **`8` live OMC mutants** (`exit 76` `WEAK_PARAM`, `exit 77` `POW_FAIL` / `TRANSCRIPT_TAMPER`) |
+| **Attack & Mutant Gate** | `18` attack controls (`ATK1..ATK7`), `5` mutants | **`32` attack controls (`ATK1..ATK10`)** + **`8` live OMC mutants** (`exit 76` `WEAK_PARAM`, `exit 77` `POW_FAIL` / `TRANSCRIPT_TAMPER`) |
 
 ---
 
 ## Files Owned by `omega-zk`
 
 - [`apps/omega-zk/goldilocks_stark.om`](goldilocks_stark.om): Standalone pure-OM-2 Goldilocks `F_{p^2}` STARK/FRI prover, fail-closed verifier, container inspector, and field/NTT/PoW self-test (`selftest`, `prove`, `verify`, `inspect`, `--johnson-120`).
-- [`apps/omega-zk/gate_zk.om`](gate_zk.om): Pure-OM-2 verification harness checking `omc` SHA-256 pin (`exit 69` on mismatch), `2x` deterministic `omc` builds, static ELF64 verification (zero `PT_DYNAMIC`), cross-run verification across `stark_1` / `stark_2` in both default (36-query) and `--johnson-120` (67-query) modes, `30` attack controls across `ATK1..ATK10`, and `8` live `omc`-recompiled mutants.
+- [`apps/omega-zk/gate_zk.om`](gate_zk.om): Pure-OM-2 verification harness checking `omc` SHA-256 pin (`exit 69` on mismatch), `2x` deterministic `omc` builds, static ELF64 verification (zero `PT_DYNAMIC`), cross-run verification across `stark_1` / `stark_2` in both default (36-query) and `--johnson-120` (67-query) modes, `32` attack controls across `ATK1..ATK10`, and `8` live `omc`-recompiled mutants.
 - [`seed/helix/proofs/ZkTranscriptSoundness.lean`](../../seed/helix/proofs/ZkTranscriptSoundness.lean): Machine-checked Lean 4.36.0 proof (`-DwarningAsError=true`, `0` warnings, `0 sorry`, `0 native_decide`, standard axioms only) with structural-fuel `modPow` + proved `modPow_eq_pow_mod`, `by decide` Euler witness `7^((GL_P-1)/2) ≡ -1 (mod GL_P)`, `Fp2` canonicality and ring/inverse identities, `fp2_fri_fold_preserves_eval_pair`, `FS_TAG_DOMAIN` + `FS_TAG_POW` transcript injectivity, `verifyStarkModel` with `NC-1..NC-10`, and broken-model controls.
 - [`evidence/WAVE6-ZK-STARK-128B-20261128/`](../../evidence/WAVE6-ZK-STARK-128B-20261128/RECEIPT.txt): Content-addressed verification receipt (`RECEIPT.txt` and `SHA256SUMS.txt`).
 
@@ -54,7 +54,7 @@ cat si/directives/om2.om seed/ng/sha256.om apps/omega-zk/gate_zk.om | /tmp/zk-om
   --out-x 11405389917247412905 --out-y 13819602497355422025
 /tmp/zk-stark inspect --in /tmp/proof67.omzk
 
-# 4. Run full pure-OM-2 gate (2x deterministic omc build + 30 attack controls + 8 OMC mutants)
+# 4. Run full pure-OM-2 gate (2x deterministic omc build + 32 attack controls + 8 OMC mutants)
 /tmp/zk-gate /tmp/zk-omc . /tmp/zk-gate-scratch
 
 # 5. Machine-checked Lean 4.36.0 proof verification
@@ -68,8 +68,8 @@ cat si/directives/om2.om seed/ng/sha256.om apps/omega-zk/gate_zk.om | /tmp/zk-om
 | Target / Check | Verdict | Scope / Notes |
 |---|---|---|
 | `seed/out/omc` 2x deterministic build (`goldilocks_stark`, `gate_zk`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, `0 B` stderr, `readelf -d` reports `no dynamic section`, pinned `85b84c6d...` |
-| Default 128-bit mode (`queries=36`, `pow_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `conjectured_soundness_bits=128`, `proven_johnson_bits=74.0`, `prove_ms=148`, `verify_ms=8`, `bytes=103128` |
-| Strict Johnson-120 mode (`--johnson-120`, `queries=67`, `pow_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `conjectured_soundness_bits=221`, `proven_johnson_bits=120.5`, `prove_ms=1811`, `verify_ms=16`, `bytes=191416` |
-| `gate_zk` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=44`, `attack_controls=30`, `caught=30`, `mutants_killed=8`, `cmp_eq=1`, `hw_writes=0` |
+| Default 128-bit mode (`queries=36`, `pow_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `conjectured_soundness_bits=128`, `proven_johnson_bits=74.0`, `prove_ms=127`, `verify_ms=8`, `bytes=103128` |
+| Strict Johnson-120 mode (`--johnson-120`, `queries=67`, `pow_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `conjectured_soundness_bits=221`, `proven_johnson_bits=120.5`, `prove_ms=1808`, `verify_ms=27`, `bytes=191416` |
+| `gate_zk` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=45`, `attack_controls=32`, `caught=32`, `mutants_killed=8`, `cmp_eq=1`, `hw_writes=0` |
 | `seed/helix/proofs/ZkTranscriptSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0 sorry`, `0 native_decide`, standard axioms only |
 | GB10 Physical GPU Silicon | **`NOT_RUN`** | Zero GPU device writes (`hw_writes=0`); no UEFI/SPI/driver changes |
