@@ -68,8 +68,8 @@ cat si/directives/om2.om seed/ng/sha256.om apps/omega-zk/gate_zk.om | /tmp/zk-om
 | Target / Check | Verdict | Scope / Notes |
 |---|---|---|
 | `seed/out/omc` 2x deterministic build (`goldilocks_stark`, `gate_zk`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, `0 B` stderr, `readelf -d` reports `no dynamic section`, pinned `85b84c6d...` |
-| Default 128-bit mode (`queries=36`, `pow_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `conjectured_soundness_bits=128`, `proven_johnson_bits=74.0`, `prove_ms=127`, `verify_ms=8`, `bytes=103128` |
-| Strict Johnson-120 mode (`--johnson-120`, `queries=67`, `pow_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `conjectured_soundness_bits=221`, `proven_johnson_bits=120.5`, `prove_ms=1808`, `verify_ms=27`, `bytes=191416` |
+| Strict Johnson-120 mode (`--johnson-120`, `fri_queries=67`, `blowup_factor=8`, `pow_grinding_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `conjectured_soundness_bits=128` (field-capped `F_{p^2}`, raw query+PoW `221`), `proven_johnson_bits=120.5`, `prove_ms=1808`, `verify_ms=27`, `bytes=191416` |
+| Fast default mode (`36` queries, `pow_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `128`-bit conjectured / `74.0`-bit proven Johnson (`prove_ms=127`, `verify_ms=8`, `bytes=103128`; use `--johnson-120` for `>= 100`-bit proven Johnson soundness) |
 | `gate_zk` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=45`, `attack_controls=32`, `caught=32`, `mutants_killed=8`, `cmp_eq=1`, `hw_writes=0` |
-| `seed/helix/proofs/ZkTranscriptSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0 sorry`, `0 native_decide`, standard axioms only |
-| GB10 Physical GPU Silicon | **`NOT_RUN`** | Zero GPU device writes (`hw_writes=0`); no UEFI/SPI/driver changes |
+| `seed/helix/proofs/ZkTranscriptSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0 sorry`, `0 native_decide`, `axioms: [propext, Classical.choice, Quot.sound]`, `broken_model_controls: neg_ctrl_1..10 & broken_models_fail_closed_comparison rejected` |
+| GB10 Physical GPU Silicon | GPU Verdict: NOT_RUN | Zero GPU device writes (`hw_writes=0`); no UEFI/SPI/driver changes |

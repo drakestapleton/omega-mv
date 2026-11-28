@@ -1,14 +1,14 @@
 # `apps/omega-fhe`: Pure Seeded-Omega 128-bit Security RNS/CRT-NTT Ring-LWE / Leveled BFV (`OMFHE1` v2)
 
-> **Plain-English Summary:** Think of a locked glass glovebox where an untrusted worker can add and multiply encrypted numbers without ever opening the lock or holding the key. Wave 6 upgrades `omega-fhe` from its `N = 64` Wave 5 prototype to full **128-bit classical security** (`N = 4096`, `log2(Q) = 108.0 <= 109` HE Standard 128-bit bound) using a 2-prime Residue Number System (`Q = q_1 * q_2`) modulo `t = 65537` (`Delta = floor(Q / 65537)`), 4-prime auxiliary CRT-NTT tensor scaling (`P = p_1*p_2*p_3*p_4`, `240` bits `> 228` bits), centered binomial noise `Binomial(40, 1/2) - 20` (`|e_i| <= 20`), and balanced base-`2^18` relinearization (`K = 6`). An independent schoolbook verifier (`fhe_check`) and a machine-checked Lean 4.36.0 proof (`OmegaFheSoundness.lean`) verify canonical `< q_1, < q_2` bounds, 128-bit noise budget accounting, HE Standard 128-bit parameter floors (`exit 76` on weak `N` or oversized `Q`), blind subprocess isolation, and byte-exact decryption modulo `65537`.
+> **Plain-English Summary:** Think of a locked glass glovebox where an untrusted worker can add and multiply encrypted numbers without ever opening the lock or holding the key. Wave 6 upgrades `omega-fhe` from its Wave 5 64-degree algebraic prototype to full **128-bit classical security** (`N = 4096`, `log2(Q) = 108.0 <= 109` HE Standard 128-bit bound) using a 2-prime Residue Number System (`Q = q_1 * q_2`) modulo `t = 65537` (`Delta = floor(Q / 65537)`), 4-prime auxiliary CRT-NTT tensor scaling (`P = p_1*p_2*p_3*p_4`, `240` bits `> 228` bits), centered binomial noise `Binomial(40, 1/2) - 20` (`|e_i| <= 20`), and balanced base-`2^18` relinearization (`K = 6`). An independent schoolbook verifier (`fhe_check`) and a machine-checked Lean 4.36.0 proof (`OmegaFheSoundness.lean`) verify canonical `< q_1, < q_2` bounds, 128-bit noise budget accounting, HE Standard 128-bit parameter floors (`exit 76` on weak `N` or oversized `Q`), blind subprocess isolation, and byte-exact decryption modulo `65537`.
 
 ---
 
 ## Side-by-Side Comparison
 
-| Property | Wave 5 Prototype (`N=64`) | Wave 6 128-bit Upgrade (`apps/omega-fhe/`) |
+| Property | Wave 5 Prototype (algebraic, non-cryptographic) | Wave 6 128-bit Upgrade (`apps/omega-fhe/`) |
 |---|---|---|
-| **Classical Security** | Toy prototype (`N=64`, 56-bit `q`) | **128-bit HE Standard** (`N = 4096`, `log2(Q) = 107.999998 <= 109`) |
+| **Classical Security** | Toy algebraic prototype (degree 64, 56-bit `q`) | **128-bit HE Standard** (`N = 4096`, `log2(Q) = 107.999998 <= 109`) |
 | **Plaintext Space** | `Z_257[X]/(X^64 + 1)` | **`Z_65537[X]/(X^4096 + 1)`** (`t = 65537`, `16`-bit prime) |
 | **Ciphertext Modulus** | Single 56-bit prime `q` | **2-prime RNS `Q = q_1 * q_2`** (`q_1, q_2 ≡ 1 mod 8192 * 65537`, `54`-bit primes) |
 | **Tensor Scaling** | 2-prime CRT (`~123` bits) | **4-prime auxiliary CRT-NTT `P = p_1*p_2*p_3*p_4`** (`240` bits `> 228` bits), exact 256-bit Garner + div-by-`Q` |
@@ -84,6 +84,6 @@ cat si/directives/om2.om seed/ng/sha256.om protocol/omnet/om/sha512/sha512.om \
 |---|---|---|
 | `seed/out/omc` 2x deterministic build (`fhe_rlwe`, `fhe_check`, `gate_fhe`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, zero stderr, `readelf -d` reports `no dynamic section`, pinned `85b84c6d...` |
 | `gate_fhe` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=23`, `attack_controls=31`, `caught=31`, `mutants_killed=6`, `cmp_eq=1`, `hw_writes=0` |
-| `seed/helix/proofs/OmegaFheSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0 sorry`, `0 native_decide`, standard axioms only |
+| `seed/helix/proofs/OmegaFheSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0 sorry`, `0 native_decide`, `axioms: [propext, Classical.choice, Quot.sound]`, `broken_model_controls: neg_ctrl_1..3 & nc_param_* rejected` |
 | `tests/gates/run.sh zero-disk-secrets` | **HOST-VERIFIED** | `0` plaintext `.env` findings across `32391` paths |
 | GB10 Physical GPU Silicon | **`NOT_RUN`** | Zero GPU device writes (`hw_writes=0`); no UEFI/SPI/driver changes |
