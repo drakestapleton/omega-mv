@@ -115,3 +115,17 @@ NVIDIA's disassembler (`nvdisasm` 13.0, used only to read my bits back, never to
 224 are the floating-point compare with a made-up condition word (item 4). Of 68 instruction forms, 59 got the
 same name from the disassembler as from my C code; the 9 others are the items above plus naming detail
 (for example `IMAD.MOV` is how the disassembler shows a multiply-add whose inputs make it a plain copy).
+
+## `irsm121.om`: OSC IR v1 scalar to Blackwell `sm_121` SASS
+
+`irsm121.om` is a handwritten, portable OM-1 seeded-Omega compiler backend that reads an `OSC1IR v1` unit
+(`spec/one-layer-format.md`) on stdin and emits raw 128-bit Blackwell `sm_121` SASS machine words on stdout:
+
+```sh
+{ printf 'ir\n'; cat kernel.om; } | seed/out/omc > kernel.ir
+./irsm121 [FUNCNAME] < kernel.ir > kernel.sass
+```
+
+- **Scope & ABI:** Lowers the full scalar `OSC1IR v1` subset (types `void`/`bool`/`u8..u64`/`i8..i64`, `CONST`, `MOV`, `BIN` `add`/`sub`/`mul`/`div`/`rem`/`and`/`or`/`xor`/`shl`/`shr`, `UN`, `CMP`, checked `CAST`, non-recursive `CALL` inlining, `TRAP`, `BR`, `CBR`, `RET`, with exact Omega trap codes `101..114`) to the GB10 `VECTOR_1D` constant-bank ABI (`c[0x0][0x358]` descriptor, `0x360` block size, `0x37c` stack top, `0x380` `in_ptr`, `0x388` `out_ptr`, `0x398` `n_threads`).
+- **Verification (`sh seed/sm121/gate-irsm121.sh`):** 100% pure seeded Omega host gate (zero C, zero `gcc`, zero Python). Compiles `irsm121.om`, independent 128-bit SASS warp/grid simulator `sim_sm121.om`, `tools/sm121dis/sm121dis.om`, `bwhz_cli.om` (`gpu/nvidia/om/codegen/bw_hazard.om`), `hxp1_id.om`, and `seed/helix/monk_check.om`. Checks 2x determinism across all 17 units, exact 64-bit `(result, status)` differential parity against native `omc` across all `129/129` rows of `seed/wasm/cases.tsv` + `3/3` `demo.tsv` + `8/8` `regression.tsv`, `/lab/` `axpy.om` (`run 3 0 1000 = 2498500`, 1024-thread SIMT grid over `1,048,576` elements = `2748777496576`, `add -> sub` control = `549754241024`), `monk_check` (`MONK PASS hazards=0` + tamper/wait-shave negative controls), and 17 refusal cases (`20..30`).
+- **Honest hardware boundary:** `HOST_VERIFIED` on Linux AArch64 (DGX Spark CPU) and Apple Silicon (`target a64macos`). Physical GB10 GPU execution of `irsm121` output is `NOT_RUN` pending an authorized GPU window.

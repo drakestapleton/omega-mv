@@ -8,8 +8,8 @@ as a builder.
 The current completeness audit (implemented areas, open compiler work, and what is blocked on a
 decision or an external store) is `docs/one_layer/OM_COMPLETION.md`.
 
-The scalar OSC IR backends are `wasm/irwasm.om` (WebAssembly MVP) and
-`spirv/irspirv.om` (SPIR-V 1.0 OpenCL Kernel). Both are compiled by seeded omc.
+The scalar OSC IR backends are `wasm/irwasm.om` (WebAssembly MVP),
+`spirv/irspirv.om` (SPIR-V 1.0 OpenCL Kernel), and `sm121/irsm121.om` (Blackwell `sm_121` SASS). All three are compiled by seeded omc.
 IR mode casts (`TYPE value`) read the operand at its own type and convert it, the same as the
 AArch64 path, so `ret ulong sub c 48` with `c` a `uchar` compiles. A bare number in the cast is
 range-checked against the cast's type (error 8) and a bool converts to or from a number only by
