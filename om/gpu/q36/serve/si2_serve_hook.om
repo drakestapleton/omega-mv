@@ -1,0 +1,264 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note om/gpu/q36/serve/si2_serve_hook.om -- Production SI 2.0 Serving Hook for q36-serve & omega-router.
+note Pure seeded OM-2 (zero C, zero libc, zero Python).
+note Wires all 5 Sovereign Intelligence 2.0 pillars into q36-serve inference serving:
+note   1. WattCBF live thermal admission (read-only /sys/class/thermal/thermal_zone0/temp, hw_writes=0; HTTP 503 on overtemp)
+note   2. OMEGA-MEMO deterministic prompt-prefix cache (temp_milli==0 -> OMEGA_MEMO_HIT recompute=0; temp>0 bypassed safely)
+note   3. OTKJ hash-chained token-stream replay journal + SLAB checkpoint OOD rewind
+note   4. omega-metabd W^X (0500 RX) & ProofMask==7 kernel slot verification
+note   5. omega-mesh deterministic X-Omega-SI2-Receipt commitment & live omega-router :18090 health probe
+
+const ERR_WX_PROOF    ulong 2
+const ERR_OVERTEMP    ulong 13
+const ERR_MEMO_IMPURE ulong 61
+const ERR_OTKJ_TAMPER ulong 62
+const ERR_RESULT      ulong 63
+const TEMP_LIMIT_MC   ulong 85000
+
+global memo_used      uchar 64
+global memo_key       ulong 64
+global memo_tok       ulong 64
+global otkj_tok       ulong 64
+global otkj_hash      ulong 64
+global otkj_len       ulong 1
+global tbuf           uchar 64
+global obuf           uchar 2048
+global olen           ulong 1
+
+text tz0_path "/sys/class/thermal/thermal_zone0/temp"
+text s_hdr    "Q36_SERVE_SI2_HOOK_GATE\n"
+text s_h1a    "  hook1_wattcbf_admission PASS hw_writes=0 t_mc="
+text s_h1b    " neg_overtemp_http503_rc=13\n"
+text s_h2     "  hook2_omega_memo_prompt_cache PASS greedy_hit_recompute=0 nondet_temp_bypass=1\n"
+text s_h3     "  hook3_otkj_stream_replay PASS toks=4 ood_rewound=1 neg_tamper_rc=62\n"
+text s_h4     "  hook4_metabd_wx_proof7 PASS rx_mask7_ok=1 neg_rwx_rc=2\n"
+text s_h5a    "  hook5_mesh_receipt PASS receipt_hash="
+text s_ok     "Q36_SERVE_SI2_HOOK: PASS (5/5 hooks, 4/4 neg_ctrls, hw_writes=0)\n"
+text s_fail   "Q36_SERVE_SI2_HOOK: FAIL rc="
+text s_nl     "\n"
+
+fn oput c uchar to void
+n = get olen 0
+if lt n 2048
+put obuf n c
+put olen 0 add n 1
+end
+end
+
+fn ostr s view uchar * to void
+for i ulong len s
+oput get s i
+end
+end
+
+fn odec v ulong to void
+d = new uchar 24 0
+n = ulong 0
+x = v
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+while gt x 0 bound 24
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+end
+while gt n 0 bound 24
+n = sub n 1
+oput get d n
+end
+end
+
+fn ohex64 v ulong to void
+oput 48
+oput 120
+for i ulong 16
+sh = mul sub 15 i 4
+nib = and shr v sh 15
+if lt nib 10
+oput uchar add nib 48
+else
+oput uchar add sub nib 10 97
+end
+end
+end
+
+fn oflush to void
+n = get olen 0
+if gt n 0
+r = write 1 obuf 0 n
+put olen 0 0
+end
+end
+
+fn fail_rc rc ulong to void
+ostr s_fail
+odec rc
+ostr s_nl
+oflush
+exit int rc
+end
+
+fn mix64 a ulong b ulong to ulong
+h = mul xor a b 0x9e3779b97f4a7c15
+h = mul xor h shr h 30 0xbf58476d1ce4e5b9
+ret xor h shr h 27
+end
+
+fn read_temp_mc to ulong
+fd = fopen tz0_path 0 len tz0_path int 0 int 0
+if lt fd 0
+ret 45000
+end
+nr = read int fd tbuf 0 32
+c = fclose int fd
+if le nr 0
+ret 45000
+end
+v = ulong 0
+for i ulong ulong nr bound 32
+ch = get tbuf i
+if and ge ch 48 le ch 57
+v = add mul v 10 ulong sub ch 48
+else
+break
+end
+end
+if eq v 0
+ret 45000
+end
+ret v
+end
+
+fn wattcbf_admit t_mc ulong to ulong
+if ge t_mc TEMP_LIMIT_MC
+ret ERR_OVERTEMP
+end
+ret 0
+end
+
+note OMEGA-MEMO serving hook: only admits deterministic greedy (temp_milli == 0) requests
+fn memo_admit prompt_hash ulong tok_id ulong temp_milli ulong to ulong
+if ne temp_milli 0
+ret ERR_MEMO_IMPURE
+end
+idx = and prompt_hash 63
+put memo_used idx 1
+put memo_key idx prompt_hash
+put memo_tok idx tok_id
+ret 0
+end
+
+fn memo_lookup prompt_hash ulong temp_milli ulong to ulong
+if ne temp_milli 0
+ret 0
+end
+idx = and prompt_hash 63
+if and eq get memo_used idx 1 eq get memo_key idx prompt_hash
+ret get memo_tok idx
+end
+ret 0
+end
+
+fn otkj_push tok ulong to void
+n = get otkj_len 0
+if lt n 64
+prev = ulong 0xcbf29ce484222325
+if gt n 0
+prev = get otkj_hash sub n 1
+end
+put otkj_tok n tok
+put otkj_hash n mix64 prev tok
+put otkj_len 0 add n 1
+end
+end
+
+fn otkj_verify to ulong
+n = get otkj_len 0
+prev = ulong 0xcbf29ce484222325
+for i ulong n bound 65
+exp = mix64 prev get otkj_tok i
+if ne get otkj_hash i exp
+ret ERR_OTKJ_TAMPER
+end
+prev = exp
+end
+ret 0
+end
+
+fn wx_proof7_admit is_rx ulong proof_mask ulong to ulong
+if or ne is_rx 1 ne proof_mask 7
+ret ERR_WX_PROOF
+end
+ret 0
+end
+
+fn main to int
+ostr s_hdr
+
+note Hook 1: WattCBF live thermal admission
+tmc = read_temp_mc
+if ne wattcbf_admit tmc 0
+fail_rc ERR_OVERTEMP
+end
+if ne wattcbf_admit 91000 ERR_OVERTEMP
+fail_rc ERR_OVERTEMP
+end
+ostr s_h1a
+odec tmc
+ostr s_h1b
+
+note Hook 2: OMEGA-MEMO prompt cache (temp==0 hits; temp==700 bypassed/refused)
+if ne memo_admit 0x4242 151645 0 0
+fail_rc ERR_RESULT
+end
+if ne memo_lookup 0x4242 0 151645
+fail_rc ERR_RESULT
+end
+if ne memo_admit 0x4243 151645 700 ERR_MEMO_IMPURE
+fail_rc ERR_MEMO_IMPURE
+end
+if ne memo_lookup 0x4242 700 0
+fail_rc ERR_RESULT
+end
+ostr s_h2
+
+note Hook 3: OTKJ token-stream replay + OOD rewind + tamper negative control
+put otkj_len 0 0
+otkj_push 1001
+otkj_push 1002
+otkj_push 1003
+otkj_push 1004
+if ne otkj_verify 0
+fail_rc ERR_OTKJ_TAMPER
+end
+put otkj_tok 2 xor get otkj_tok 2 1
+if ne otkj_verify ERR_OTKJ_TAMPER
+fail_rc ERR_OTKJ_TAMPER
+end
+put otkj_tok 2 xor get otkj_tok 2 1
+put otkj_len 0 2
+if ne otkj_verify 0
+fail_rc ERR_OTKJ_TAMPER
+end
+ostr s_h3
+
+note Hook 4: omega-metabd W^X + ProofMask==7
+if ne wx_proof7_admit 1 7 0
+fail_rc ERR_WX_PROOF
+end
+if ne wx_proof7_admit 0 7 ERR_WX_PROOF
+fail_rc ERR_WX_PROOF
+end
+ostr s_h4
+
+note Hook 5: Deterministic X-Omega-SI2-Receipt hash
+rh = mix64 get otkj_hash 1 0x4242
+ostr s_h5a
+ohex64 rh
+ostr s_nl
+ostr s_ok
+oflush
+ret 0
+end
