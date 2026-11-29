@@ -198,7 +198,12 @@ set +e; "$B/bwhz_cli" "$B/axpy-nowait.sass" > /dev/null 2>&1; rch=$?; set -e
 "$B/hxp1_id" "$B/axpy.sass" "$B/axpy-nowait.sass" > "$B/axpy-nowait.hxp1"
 set +e; "$B/monk_check" "$B/axpy.sass" "$B/axpy-nowait.sass" "$B/axpy-nowait.hxp1" > "$B/monk-nc2.out" 2>&1; rc2=$?; set -e
 [ "$rc2" = 17 ] || fail "monk wait-shave control exited $rc2 want 17"
-say "PASS negative controls: monk_tamper=12 bwhz_wait_shave=1 monk_wait_shave=17"
+# Negative control: shave ISETP stall at pc=7 (byte 7*16 + 13 = 125: 0xda -> 0xcc = stall 6 < 13) must trip bwhz_cli (exit 1)
+cp "$B/axpy.sass" "$B/axpy-isetp6.sass"
+printf '\314' | dd of="$B/axpy-isetp6.sass" bs=1 seek=125 conv=notrunc status=none
+set +e; "$B/bwhz_cli" "$B/axpy-isetp6.sass" > /dev/null 2>&1; rci=$?; set -e
+[ "$rci" = 1 ] || fail "bwhz isetp-stall-shave control exited $rci want 1"
+say "PASS negative controls: monk_tamper=12 bwhz_wait_shave=1 monk_wait_shave=17 bwhz_isetp_shave=1"
 
 # Refusal classes (matching irwasm/irspirv, empty stdout required)
 refusals=0
