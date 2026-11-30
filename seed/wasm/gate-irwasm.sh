@@ -189,6 +189,33 @@ done
 lines=$(cat "$V"/rc/*.oracle | wc -l)
 traps=$(cat "$V"/rc/*.oracle | grep -c ' TRAP$')
 echo "PASS v7 run parity cases=$runs lines=$lines traps=$traps"
+# Lower only the emitted block budget for a focused self-loop control. One
+# ordinary block must return; a second dispatcher turn must trap before the
+# branch can run forever.
+[ "$(grep -c '^con 4294967296$' seed/wasm/irwasm.om)" = 1 ] || fail 'fuel constant site changed'
+node - "$V/fuel.unit" <<'NODE'
+const fs = require('fs');
+const { encode } = require('./seed/wasm/v7/writer.js');
+const unit = { version: 1, funcs: [
+  { name: 'ok', ret: 'u32', regs: ['u32'], blocks: [[['const', 0, 7], ['ret', 0]]] },
+  { name: 'spin', ret: 'void', blocks: [[['br', 0]]] },
+] };
+fs.writeFileSync(process.argv[2], encode(unit));
+NODE
+sed 's/^con 4294967296$/con 1/' seed/wasm/irwasm.om > "$V/fuel1.om"
+nice -n 19 "$OMC" < "$V/fuel1.om" > "$V/fuel1" 2> "$V/fuel1.err"
+[ ! -s "$V/fuel1.err" ] || fail 'fuel control translator compile stderr'
+chmod +x "$V/fuel1"
+"$V/fuel1" < "$V/fuel.unit" > "$V/fuel.wasm"
+node - "$V/fuel.wasm" <<'NODE'
+const fs = require('fs');
+const instance = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(process.argv[2])));
+if (instance.exports.ok() !== 7) throw new Error('acyclic fuel control changed result');
+let trapped = false;
+try { instance.exports.spin(); } catch (e) { trapped = e instanceof WebAssembly.RuntimeError; }
+if (!trapped) throw new Error('self-loop did not exhaust block fuel');
+NODE
+echo 'PASS WebAssembly block fuel preserves return and traps self-loop'
 # RGBX gradient: the framebuffer bytes after fill() hash the same in wasm and the
 # oracle, and a one-channel mutant and a channel-order mutant hash differently.
 fbsum() {

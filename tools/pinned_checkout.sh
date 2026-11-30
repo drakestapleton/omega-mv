@@ -9,6 +9,9 @@ set -euo pipefail
 unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
 unset GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
 unset GIT_TEMPLATE_DIR GIT_SSH_COMMAND GIT_EXTERNAL_DIFF
+# Pins must be complete locally. Prohibit all Git transports, including file
+# and external helpers, even on versions that ignore GIT_NO_LAZY_FETCH.
+export GIT_ALLOW_PROTOCOL= GIT_NO_LAZY_FETCH=1
 export GIT_NO_REPLACE_OBJECTS=1
 export GIT_GRAFT_FILE=/nonexistent/omega-pinned-checkout-grafts
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
@@ -26,7 +29,6 @@ gitc() {
         -c core.fsmonitor= \
         -c core.fsmonitorHookVersion= \
         -c uploadpack.packObjectsHook= \
-        -c protocol.file.allow=always \
         "$@"
 }
 
