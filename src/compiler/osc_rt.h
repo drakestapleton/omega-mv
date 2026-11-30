@@ -47,6 +47,9 @@
 
 #define OSC_RT_SLOTS     64
 #define OSC_RT_EVENTS  4096
+/* Defensive native execution budget, matching the reference interpreter's
+ * 2^32-step ceiling. Every generated basic-block entry consumes one unit. */
+#define OSC_NATIVE_MAX_BLOCKS (1ULL << 32)
 
 typedef enum {
     OSC_RT_EV_ALLOC = 1,
@@ -113,6 +116,7 @@ struct OscRt {
     void     (*h_free)(OscRt *rt, uint64_t p, uint64_t slot, uint64_t gen);         /* offset 80 */
     uint64_t (*h_load)(OscRt *rt, uint64_t p, uint64_t slot, uint64_t gen);         /* offset 88 */
     void     (*h_store)(OscRt *rt, uint64_t p, uint64_t slot, uint64_t gen, uint64_t v); /* offset 96 */
+    uint64_t native_blocks_left; /* offset 104; generated code traps before underflow */
     /* Host-side state. */
     uint64_t cells[OSC_RT_SLOTS][OSC_MAX_ARRAY_LEN];
     uint8_t  live[OSC_RT_SLOTS];
@@ -159,8 +163,9 @@ void osc_rt_trap(OscRt *rt, uint64_t code);
 void osc_rt_reset(OscRt *rt);
 
 /* Run natively compiled code: args in x0..x5 (missing ones 0), x6 = 0,
- * rt in x7. setjmps on rt->jb so osc_rt_trap returns here. Returns the trap
- * code (0 = normal return, *ret set), or -1 on bad arguments. */
+ * rt in x7. Resets native_blocks_left to OSC_NATIVE_MAX_BLOCKS and setjmps on
+ * rt->jb so osc_rt_trap returns here. Returns the trap code (0 = normal return,
+ * *ret set), or -1 on bad arguments. */
 int osc_rt_call_native(OscRt *rt, void *entry, const uint64_t *args, unsigned nargs, uint64_t *ret);
 
 /* 1 if the observable pool state of a and b is identical: trap code, live

@@ -28,6 +28,7 @@
  */
 #include "osc_cg.h"
 #include "osc_a64.h"
+#include "osc_rt.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -175,6 +176,18 @@ static void trap_seq(Cg *g, int code) {
     mat(g, 1, (uint64_t)code);
     rt_call(g, 16);
     E(g, osc_a64_brk(code)); /* never reached: osc_rt_trap does not return */
+}
+
+/* Every branch fixup lands on this guard at the start of its target block.
+ * A zero budget underflows SUBS, takes B.LO to the runtime trap stub and never
+ * reaches the block body; internal CALLs share the caller's OscRt budget. */
+static void block_fuel(Cg *g) {
+    const int64_t off = (int64_t)offsetof(OscRt, native_blocks_left);
+    load_rt(g, 9);
+    E(g, osc_a64_mem(OSC_A64_LDR_UOFF, 10, 9, off));
+    E(g, osc_a64_ri(OSC_A64_SUBS_IMM, 10, 10, 1, 0));
+    trap_if(g, OSC_A64_LO, OSC_TRAP_RUNTIME);
+    E(g, osc_a64_mem(OSC_A64_STR_UOFF, 10, 9, off));
 }
 
 static OscA64Cond cc_of(unsigned cc, bool s) {
@@ -358,6 +371,7 @@ static void gen_func(Cg *g, const OscUnit *u, int fi) {
 
     for (int b = 0; b < f->nblocks; b++) {
         g->blk[b] = (int64_t)here(g);
+        block_fuel(g);
         const OscBlock *bl = &f->blocks[b];
         for (uint32_t i = bl->first; i < bl->first + bl->count; i++) {
             const OscInsn *in = &f->insns[i];

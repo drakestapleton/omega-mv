@@ -38,6 +38,7 @@ _Static_assert(offsetof(OscRt, h_gen) == 72, "OscRt.h_gen must be at offset 72")
 _Static_assert(offsetof(OscRt, h_free) == 80, "OscRt.h_free must be at offset 80");
 _Static_assert(offsetof(OscRt, h_load) == 88, "OscRt.h_load must be at offset 88");
 _Static_assert(offsetof(OscRt, h_store) == 96, "OscRt.h_store must be at offset 96");
+_Static_assert(offsetof(OscRt, native_blocks_left) == 104, "OscRt.native_blocks_left must be at offset 104");
 _Static_assert(sizeof(void (*)(void)) == 8, "64-bit function pointers");
 
 #define FNV_OFF 1469598103934665603ULL
@@ -61,6 +62,7 @@ void osc_rt_init(OscRt *rt) {
     rt->arena_open = osc_rt_arena_open;
     rt->arena_alloc = osc_rt_arena_alloc;
     rt->arena_destroy = osc_rt_arena_destroy;
+    rt->native_blocks_left = OSC_NATIVE_MAX_BLOCKS;
     rt->ev_hash = FNV_OFF;
     set_pool_fns(rt);
 }
@@ -84,6 +86,7 @@ void osc_rt_reset(OscRt *rt) {
     rt->arena_open = osc_rt_arena_open;
     rt->arena_alloc = osc_rt_arena_alloc;
     rt->arena_destroy = osc_rt_arena_destroy;
+    rt->native_blocks_left = OSC_NATIVE_MAX_BLOCKS;
     memset(rt->pools, 0, sizeof rt->pools);
     rt->pool_serial = 0;
     rt->trap_op = rt->trap_pool = rt->trap_slot = rt->trap_rights = 0;
@@ -320,6 +323,7 @@ int osc_rt_call_native(OscRt *rt, void *entry, const uint64_t *args, unsigned na
     union { void *p; OscNativeFn f; } u;
     u.p = entry;
     rt->trap_code = 0;
+    rt->native_blocks_left = OSC_NATIVE_MAX_BLOCKS;
     if (setjmp(rt->jb) != 0) return (int)rt->trap_code;
     uint64_t r = u.f(a[0], a[1], a[2], a[3], a[4], a[5], 0, rt);
     *ret = r;

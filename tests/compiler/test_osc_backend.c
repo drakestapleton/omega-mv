@@ -823,6 +823,43 @@ static void test_encoder(void) {
     check(osc_a64_decode(0xD503201Fu, &d) != 0, "decoder accepted nop (not emitted)");
 }
 
+/* A canonical self-loop is structurally valid. Its backedge must target the
+ * block-entry fuel sequence, so native execution cannot bypass the budget. */
+static void test_native_fuel(void) {
+    OscUnit *u = unit_new();
+    B b;
+    fn(&b, u, "spin", TVOID, 0, NULL);
+    k_br(&b, 0);
+    char err[256] = {0};
+    check(osc_ir_validate(u, err, sizeof err) == 0, "fuel self-loop invalid: %s", err);
+
+    OscCode c = {0};
+    int rc = osc_cg_compile(u, &c, err, sizeof err);
+    check(rc == 0, "fuel self-loop codegen: %s", err);
+    int guarded = 0;
+    const int64_t fuel_off = (int64_t)offsetof(OscRt, native_blocks_left);
+    for (size_t wi = 0; rc == 0 && wi + 5 < c.len / 4; wi++) {
+        OscA64Insn d[6];
+        int decoded = 1;
+        for (size_t j = 0; j < 6; j++) {
+            size_t p = 4 * (wi + j);
+            uint32_t w = (uint32_t)c.code[p] | ((uint32_t)c.code[p + 1] << 8) |
+                         ((uint32_t)c.code[p + 2] << 16) | ((uint32_t)c.code[p + 3] << 24);
+            decoded &= osc_a64_decode(w, &d[j]) == 0;
+        }
+        if (decoded && d[0].op == OSC_A64_LDR_UOFF && d[0].rd == 9 && d[0].rn == OSC_A64_SP && d[0].imm == 0 &&
+            d[1].op == OSC_A64_LDR_UOFF && d[1].rd == 10 && d[1].rn == 9 && d[1].imm == fuel_off &&
+            d[2].op == OSC_A64_SUBS_IMM && d[2].rd == 10 && d[2].rn == 10 && d[2].imm == 1 &&
+            d[3].op == OSC_A64_BCOND && d[3].cond == OSC_A64_LO &&
+            d[4].op == OSC_A64_STR_UOFF && d[4].rd == 10 && d[4].rn == 9 && d[4].imm == fuel_off &&
+            d[5].op == OSC_A64_B && (int64_t)wi + d[5].imm / 4 == (int64_t)wi)
+            guarded++;
+    }
+    check(guarded == 1, "self-loop backedge has %d native fuel guards, want 1", guarded);
+    osc_cg_free(&c);
+    free(u);
+}
+
 /* ---- (e) validator ------------------------------------------------------ */
 static OscUnit *base_unit(void) {
     /* f0(a: i32, b: i32) -> i32 { return a + b }  ;  f1(x: i32) -> i32 { return f0(x, x) } */
@@ -1050,6 +1087,7 @@ int main(void) {
     osc_rt_init(rtN);
 
     test_encoder();
+    test_native_fuel();
     test_validator();
     sm_state = 0x05C1B4C4ULL;
     gen_ops();
