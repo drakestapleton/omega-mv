@@ -49,16 +49,17 @@ one per line, until end of file (the stdin channel).
 
 ### Model backend
 
-Any OpenAI-compatible chat completions endpoint reached over plain HTTP at an IPv4 literal
-or `localhost`. The request is `{"model":..,"stream":true,"tools":[..],"messages":[..]}`
+Any OpenAI-compatible chat completions endpoint reached over plain HTTP in the IPv4 loopback
+block (`127.0.0.0/8`) or at `localhost`. The request is
+`{"model":..,"stream":true,"tools":[..],"messages":[..]}`
 with `Content-Length`, `Accept: text/event-stream` and, when a key is present,
 `Authorization: Bearer KEY`. A `text/event-stream` reply is parsed as SSE until `[DONE]`.
 Any other content type is read as one JSON document (`choices[0].message`), which covers
 servers that ignore `stream`.
 
-`https://` is refused with exit 2: this build carries no TLS client. Wiring `om/tls` in is
-proposed and NOT_RUN. Point omagent only at a model server you run. The resident server on
-127.0.0.1:18091 must not be used for tests.
+`https://` and non-loopback model addresses are refused with exit 2 before the API key is
+loaded or a connection is opened: this build carries no TLS client. Wiring `om/tls` in is
+proposed and NOT_RUN. The resident server on 127.0.0.1:18091 must not be used for tests.
 
 ### Tool protocol
 
@@ -141,7 +142,7 @@ Adapters need TLS and are the natural home for omega-bridge or other universal a
 ## CLI
 
 ```
-omagent --url http://IP:PORT/PATH --model NAME [-p PROMPT] [--workdir DIR]
+omagent --url http://LOOPBACK:PORT/PATH --model NAME [-p PROMPT] [--workdir DIR]
   [--session FILE] [--memory FILE] [--allow-cmd /ABS/PATH]... [--allow-write]
   [--allow-fetch HOST:PORT]... [--timeout S] [--cmd-timeout S] [--max-rounds N]
   [--key-env NAME] | --version | --help
@@ -168,7 +169,7 @@ nice -n 19 ionice -c3 python3 seed/agent/tests/check.py
 ```
 
 The test builds omagent with `seed/out/omc` and starts a scripted mock model server on a
-kernel-chosen 127.0.0.1 port. It then runs 32 conversations:
+kernel-chosen 127.0.0.1 port. It then runs 34 conversations:
 
 - plain SSE and JSON replies
 - every tool, plus two calls in one reply
@@ -177,11 +178,12 @@ kernel-chosen 127.0.0.1 port. It then runs 32 conversations:
 - malformed output: a bad event, a truncated stream, an error object, a bad call index,
   HTTP 500
 - a model timeout, a command timeout and the round limit
-- session reload, a corrupt session line, no key, two stdin lines, connection refused
+- session reload, a corrupt session line, HTTPS and non-loopback model refusals, the
+  `localhost` model alias, no key, two stdin lines, connection refused
 
 Negative controls follow. Two wrong expectations must fail. Six source mutants must each be
 caught: allowlist bypass, `..` allowed, symlink followed, fetch allowlist bypass, write flag
-ignored, end of stream without `[DONE]` accepted. Output: `AGENT-CHECK PASS cases=32 mutants=6`.
+ignored, end of stream without `[DONE]` accepted. Output: `AGENT-CHECK PASS cases=34 mutants=6`.
 Exit 0 means PASS, 1 FAIL, and 3 NOT_RUN (no compiler).
 
 ## Host dependencies
@@ -218,7 +220,7 @@ lines at this commit). Status: HAS (equivalent), PARTIAL (narrower), MISSING (ab
 | long-term memory and Dream | `memory/MEMORY.md`, `DreamConfig` `schema.py:53` (gateway only) | PARTIAL: read-only `--memory` file, nothing written back | `agmemload` :755 |
 | system prompt from workspace templates and skills | `cli/agent.py:154`, `skills/` (11 built-in) | MISSING (fixed system prompt plus memory file) | `agsysmsg` :1093 |
 | skills | `skills/`, `disabledSkills` `schema.py:146` | MISSING | |
-| providers, presets, fallback models | about 46 providers `schema.py:240`, `fallbackModels` `:128` | PARTIAL: one OpenAI-compatible endpoint, plain HTTP only, Bearer key | `agurl` :420, `agkeyload` :720 |
+| providers, presets, fallback models | about 46 providers `schema.py:240`, `fallbackModels` `:128` | PARTIAL: one loopback OpenAI-compatible endpoint, plain HTTP only, Bearer key | `agurl` :420, `agkeyload` :720 |
 | subagents | `spawn` `agent/tools/spawn.py:63`, `agent/subagent.py:100` | MISSING | |
 | messages and session tools, goals | `message.py:117`, `session_messages.py:81,153`, `sessions.py:88,165`, `long_task.py:159,290` | MISSING | |
 | chat channels | 17 channels in `channels/` (Telegram, Slack, Discord, ...) | MISSING (CLI only: `-p` or stdin lines) | `agline` :2289 |
