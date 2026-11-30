@@ -761,6 +761,45 @@ static void cf_cat(char *b, size_t cap, const char *fmt, ...)
     va_end(ap);
 }
 
+/* The parser must bound the expression-tree height that recursive checker and
+ * lowering helpers receive, including syntax whose parser itself is iterative. */
+static void expression_depth_guard(void)
+{
+    char src[4096];
+    OscDiag d;
+    int rc;
+
+    snprintf(src, sizeof src, "fn f(a: &[u64; 1]) -> u64 { return ");
+    for (int i = 0; i < OSC_AST_MAX_DEPTH - 1; i++) cf_cat(src, sizeof src, "a[");
+    cf_cat(src, sizeof src, "0");
+    for (int i = 0; i < OSC_AST_MAX_DEPTH - 1; i++) cf_cat(src, sizeof src, "]");
+    cf_cat(src, sizeof src, "; }\n");
+    rc = osc_compile(src, strlen(src), U1, &d, NULL);
+    CHECK(rc == 0, "expression depth: %d nested indexes refused: %s", OSC_AST_MAX_DEPTH - 1, d.message);
+
+    snprintf(src, sizeof src, "fn f(a: &[u64; 1]) -> u64 { return ");
+    for (int i = 0; i < OSC_AST_MAX_DEPTH; i++) cf_cat(src, sizeof src, "a[");
+    cf_cat(src, sizeof src, "0");
+    for (int i = 0; i < OSC_AST_MAX_DEPTH; i++) cf_cat(src, sizeof src, "]");
+    cf_cat(src, sizeof src, "; }\n");
+    rc = osc_compile(src, strlen(src), U1, &d, NULL);
+    CHECK(rc == -1 && d.kind == OSC_DIAG_CAPACITY && strstr(d.transition, "nesting depth"),
+          "expression depth: %d nested indexes were not a CAPACITY refusal", OSC_AST_MAX_DEPTH);
+
+    snprintf(src, sizeof src, "fn f(a: u64) -> u64 { return a");
+    for (int i = 1; i < OSC_AST_MAX_DEPTH; i++) cf_cat(src, sizeof src, " + a");
+    cf_cat(src, sizeof src, "; }\n");
+    rc = osc_compile(src, strlen(src), U1, &d, NULL);
+    CHECK(rc == 0, "expression depth: %d-term operator chain refused: %s", OSC_AST_MAX_DEPTH, d.message);
+
+    snprintf(src, sizeof src, "fn f(a: u64) -> u64 { return a");
+    for (int i = 1; i <= OSC_AST_MAX_DEPTH; i++) cf_cat(src, sizeof src, " + a");
+    cf_cat(src, sizeof src, "; }\n");
+    rc = osc_compile(src, strlen(src), U1, &d, NULL);
+    CHECK(rc == -1 && d.kind == OSC_DIAG_CAPACITY && strstr(d.transition, "nesting depth"),
+          "expression depth: %d-term operator chain was not a CAPACITY refusal", OSC_AST_MAX_DEPTH + 1);
+}
+
 /* an atom of type T over the names in scope */
 static void cf_atom(char *o, size_t cap, int with_result)
 {
@@ -2147,6 +2186,7 @@ int main(int argc, char **argv)
     printf("golden programs (%d), fuzz=%u per entry:\n", np, fuzz);
     for (int i = 0; i < np; i++) golden(pdir, pv[i], fuzz);
     for (int i = 0; i < nn; i++) negative(ndir, nv[i]);
+    expression_depth_guard();
     unsigned muts = fuzz / 4 ? fuzz / 4 : 1;
     for (int i = 0; i < np; i++) mutate_fuzz(pdir, pv[i], muts);
     printf("front-end mutants: %lu (accepted %lu, refused %lu)\n", mut_total, mut_accepted, mut_refused);

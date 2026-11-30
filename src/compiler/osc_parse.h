@@ -32,7 +32,7 @@
 #include "osc_lex.h"
 
 #define OSC_AST_MAX_NODES 16384
-#define OSC_AST_MAX_DEPTH 64       /* nesting of blocks + expressions */
+#define OSC_AST_MAX_DEPTH 64       /* parser nesting and expression-tree height */
 #define OSC_AST_MAX_REL   16384    /* release-list entries (checker) */
 #define OSC_ARENA_MAX_CELLS OSC_MAX_ARRAY_LEN  /* arena bound K: 1..64 cells (one pool slot) */
 #define OSC_POOL_MAX_SLOTS  16  /* pool K: 1..16 slots (OSC-0B model slot capacity) */
@@ -117,6 +117,7 @@ typedef struct {
     uint8_t dflag;      /* OSC-3 item 3, checker: an owner declaration (ON_LET_ALLOC,
                          * ON_LET_MOVE, own parameter) whose owner may be moved on
                          * only some paths; the lowerer gives it a drop flag */
+    uint8_t expr_depth; /* parser: 1-based expression-tree height (bounded before checking) */
     /* checker annotations */
     uint8_t is_const;   /* expression folded to cval (already canonical for ty) */
     uint64_t cval;

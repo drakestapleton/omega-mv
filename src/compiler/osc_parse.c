@@ -81,9 +81,26 @@ static int new_node(P *p, int kind, const OscToken *t)
     n->a = n->b = n->c = n->next = -1;
     n->sym = n->sym2 = -1;
     n->tok = (uint32_t)(t - a->toks);
+    n->expr_depth = 1;
     return i;
 }
 #define N(i) (&p->ast->nodes[(i)])
+
+/* Record an edge followed recursively by the checker or lowerer.  The parser
+ * builds some parents before their children (indexes and calls) and some after
+ * them (operators), so update the parent whenever an edge is attached. */
+static int expr_child(P *p, int parent, int child)
+{
+    unsigned depth = (unsigned)N(child)->expr_depth + 1;
+    if (depth > OSC_AST_MAX_DEPTH) {
+        const OscNode *n = N(parent);
+        osc_diag_set(p->d, OSC_DIAG_CAPACITY, n->line, n->col, "unit", 0, NULL, "nesting depth",
+                     "expression nesting deeper than %d", OSC_AST_MAX_DEPTH);
+        return -1;
+    }
+    if (depth > N(parent)->expr_depth) N(parent)->expr_depth = (uint8_t)depth;
+    return 0;
+}
 
 static int enter(P *p)
 {
@@ -454,9 +471,12 @@ static int parse_field_ref(P *p, int kind)
     adv(p);
     if (at(p, OT_LBRACK)) {
         adv(p);
+        if (enter(p)) return -1;
         int ix = parse_expr(p);
+        leave(p);
         if (ix < 0) return -1;
         N(n)->a = ix;
+        if (kind == ON_FIELD && expr_child(p, n, ix)) return -1;
         if (expect(p, OT_RBRACK)) return -1;
     }
     return n;
@@ -492,6 +512,7 @@ static int parse_call(P *p)
         for (;;) {
             int a = at(p, OT_AMP) ? parse_borrow(p) : parse_expr(p);
             if (a < 0) return -1;
+            if (expr_child(p, n, a)) return -1;
             if (last < 0) N(n)->a = a; else N(last)->next = a;
             last = a;
             if (at(p, OT_COMMA)) { adv(p); continue; }
@@ -532,6 +553,7 @@ static int parse_primary(P *p)
             leave(p);
             if (e0 < 0) return -1;
             N(n)->a = e0;
+            if (expr_child(p, n, e0)) return -1;
             if (expect(p, OT_RPAREN)) return -1;
             return n;
         }
@@ -540,9 +562,12 @@ static int parse_primary(P *p)
             n = new_node(p, ON_INDEX, t);
             if (n < 0) return -1;
             adv(p); adv(p);
+            if (enter(p)) return -1;
             int ix = parse_expr(p);
+            leave(p);
             if (ix < 0) return -1;
             N(n)->a = ix;
+            if (expr_child(p, n, ix)) return -1;
             if (expect(p, OT_RBRACK)) return -1;
             return n;
         }
@@ -580,6 +605,7 @@ static int parse_postfix(P *p)
         N(n)->a = e;
         N(n)->line = N(e)->line;
         N(n)->col = N(e)->col;
+        if (expr_child(p, n, e)) return -1;
         if (at(p, OT_AS)) return syntax(p, "';' (chained 'as' needs parentheses)");
         return n;
     }
@@ -599,6 +625,7 @@ static int parse_unary(P *p)
         if (a < 0) return -1;
         N(n)->op = (uint16_t)k;
         N(n)->a = a;
+        if (expr_child(p, n, a)) return -1;
         return n;
     }
     return parse_postfix(p);
@@ -629,6 +656,7 @@ static int parse_level(P *p, int lv)
             if (r < 0) return -1;
             N(n)->a = l;
             N(n)->b = r;
+            if (expr_child(p, n, l) || expr_child(p, n, r)) return -1;
             l = n;
             if (is_cmp(cur(p)->kind)) return syntax(p, "no second comparison (comparisons do not chain)");
         }
@@ -645,6 +673,7 @@ static int parse_level(P *p, int lv)
         if (r < 0) return -1;
         N(n)->a = l;
         N(n)->b = r;
+        if (expr_child(p, n, l) || expr_child(p, n, r)) return -1;
         l = n;
     }
     return l;
