@@ -96,3 +96,12 @@ setsid -f /home/drakestapleton/.local/bin/om-strand-hub \
   /home/drakestapleton/.local/share/omega-strand-hub 18491 33554432 \
   >/tmp/om-strand-hub.log 2>&1 </dev/null
 ```
+
+## Open-Internet `.omp` Witness Relay (Zero-IP, Pure OM-2)
+
+When `<data_dir>/omp_canon.bin` (concatenation of the canonical 672-byte `OMSC01` `.omp` capsules) is present, `om-strand-hub` also serves an opt-in, zero-IP, challenge-response open-internet verification relay:
+
+- `GET /strands/witness/challenge`: emits `CHAL <32-hex-nonce> <offset> 64` (single-use 120s TTL ring).
+- `POST /strands/witness`: verifies `SHA-256(nonce ":" node_id ":" omp_canon[offset..offset+64])` and `agg_sha256`, rejects replayed nonces or 1-bit forged proofs with HTTP `403`, and persists only `(node_id, os_arch, capsules, agg_sha256, proof, attested_ns)` in `<data_dir>/witnesses.tsv` (never reads or stores client IP addresses).
+- `GET /strands/witness.json`: live machine-readable count (`verified_nodes`, `capsules`, `agg_sha256`, `nodes[]`).
+- `GET /strands/witness`: zero-JS HTML dashboard of attested open-internet nodes.
