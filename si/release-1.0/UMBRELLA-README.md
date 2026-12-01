@@ -2,11 +2,13 @@
 
 > **Sovereign, not super:** intelligence you own, run on hardware you own, and can check yourself.
 
+Sovereign Intelligence 1.0 and AienOS are built in **Omega — the language of intelligence**: one shared tongue connecting human-readable Omega NG infix and Lean 4 proofs for people, compact prefix and Omegese for agents, and bare CPU/GPU silicon grown from a 408-byte seed with zero hidden runtimes.
+
 ---
 
 ## Why Omega NG Exists: Never Take an Agent's Word for It
 
-We get it — canonical prefix Omega isn't easy for humans to read. You shouldn't have to take an agent's word for what it wrote. **Omega NG** gives humans a clean, readable, Lean 4–verified infix language attached directly to canonical Omega **bit for bit** — identical ΩIR, identical `SEMANTIC_ID`, and identical verified binary output, down to the last instruction byte.
+I get it — canonical prefix Omega isn't easy for humans to read. You shouldn't have to take an agent's word for what it wrote. **Omega NG** gives humans a clean, readable, Lean 4–verified infix surface attached directly to canonical Omega **bit for bit** — identical ΩIR, identical `SEMANTIC_ID`, and identical verified binary output, down to the last instruction byte.
 
 ---
 

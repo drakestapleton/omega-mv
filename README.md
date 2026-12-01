@@ -1,11 +1,10 @@
-# Omega
+# Omega — The Language of Intelligence
 
 ![Omega logo: braided strands forming the Omega symbol above the word OMEGA](docs/img/omega-logo.png) ![Sovereign Intelligence wordmark: a small ember square before the name](docs/img/sovereign-intelligence-logo.png)
 
-**No more out-of-memory. A 35B model up in about a minute. Straight to the metal.**
+**One shared tongue for humans, agents, proofs, and silicon. No more out-of-memory. A 35B model up in about a minute. Straight to the metal.**
 
-Omega is a programming language, and a compiler for it that is written in Omega itself. It compiles a model
-server into one small static file that drives the GPU directly. This is why you would want it:
+Omega is the language of intelligence — and a self-hosting compiler written in Omega itself. Readable infix and Lean 4 proofs for humans, compact prefix and Omegese for agents, and direct CPU/GPU machine code share one exact semantic identity. It compiles a model server into one small static file that drives the GPU directly. This is why you would want it:
 
 | What you get | What was measured | Record |
 | --- | --- | --- |
@@ -71,8 +70,7 @@ makes programs for 64-bit Arm Linux. The website has the prebuilt compiler and a
 
 ## What Omega is
 
-Omega is the language of Sovereign Intelligence (SI), my name for the whole stack: the language, the runtime,
-the GPU layer and the models that run on them.
+Omega is the language of intelligence — the shared foundation of AienOS and Sovereign Intelligence (SI): the language, the runtime, the GPU layer, and the models that run on them.
 
 The aim is one path a person can inspect from start to finish. A hand-written seed of a few hundred bytes grows,
 one small step at a time, into the compiler. That compiler is meant to build everything else, with no step
