@@ -1,0 +1,598 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note om/gpu/engine/emit_hc_fused.om: Pure Seeded-OM-2 Blackwell SM121 Fused Hyper-Connection Mega-Kernels
+note Eliminates serialized HC launch & DRAM overhead across Qwen4-35B-A3B B=1, M=4 MTP, and B=8 OMMA pipelines:
+note   - Mode 464 (kid 70, SMEM=64):   uHcInjectNorm       -- Fused uHcInjectAdd + uGroupedRmsNorm (0 HC_X re-read)
+note   - Mode 465 (kid 71, SMEM=528):  uHcDnSiluBf16       -- Fused BF16 W_dn GEMV + ScaleSilu(1/G)
+note   - Mode 466 (kid 72, SMEM=1024): uHcUpMixReduceBf16  -- Fused BF16 W_up + sigmoid + EW_HC_NORM reduce (0 EW_HC_UP DRAM)
+note   - Mode 467 (kid 73, SMEM=2112): uHcDnSiluNv4        -- 32-CTA (1 row/warp) Fused NVFP4 W_dn + ScaleSilu(1/G)
+note   - Mode 468 (kid 74, SMEM=1088): uHcUpMixReduceNv4   -- Zero-Loop NVFP4 W_up[G*H, 256] + sigmoid + reduce -> EW_XN
+note   - Mode 469 (kid 75, SMEM=64):   uHcInjectNormB8     -- Batched Fused uHcInjectAddB8 + uGroupedRmsNormB8 (M=4 / B=8)
+note All kernels keep GPU SASS registers strictly <= R60, 0 active rd_bar=1 hazards, 0 nested qBssy.
+
+note =========================================================================
+note Fused Hyper-Connection Mega-Kernels (Pure Seeded-OM-2 / SM121 Blackwell)
+note   Mode 464 (kid 70): uHcInjectNorm       -- Fused uHcInjectAdd + uGroupedRmsNorm (0 HC_X re-read!)
+note   Mode 465 (kid 71): uHcDnSiluBf16       -- Fused uBf16Gemv4R + uScaleSilu(1/G)
+note   Mode 466 (kid 72): uHcUpMixReduceBf16  -- Fused W_up[G*H,lr] + sigmoid + x_norm reduce (0 EW_HC_UP DRAM!)
+note =========================================================================
+
+fn uHcInjectNorm to void
+H = get engSpec MS_H
+hc = get engSpec MS_HC_COUNT
+nIter = div H 256
+invHc = div f32 1.0f32 f32 hc
+invH = div f32 1.0f32 f32 H
+eps = mul f32 get engSpec MS_EPS_E6 f32 0.000001f32
+qStart 5
+qMad 19 15 H QZ
+qicImm 9 16 15 4 4 qW1
+qic 11 20 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qNum 21 invHc
+qic 32 20 20 21 0 qAlu4
+qNum 30 -1.4426950408889634f32
+qNum 31 1.0f32
+qSig 20 20 30 31
+qNum 21 2.0f32
+qic 32 20 20 21 0 qAlu4
+qNum 48 0.0f32
+for k ulong nIter bound 16
+qLit 52 mul k 256
+qIadd 52 52 14
+qIadd 53 52 19
+qicImm 9 16 53 0 4 qW1
+qic 11 add 24 k 16 QZ 0 qLd
+qicImm 9 40 52 2 4 qW1
+qic 11 42 40 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic4 33 add 24 k 42 20 add 24 k qAlu4
+qic 12 QZ 16 add 24 k 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic4 33 48 add 24 k add 24 k 48 qAlu4
+end
+qWarpRedSum 48 52 16
+qic 18 52 14 QZ 31 qAlu1
+qic 17 53 14 QZ 5 qAlu4
+qLit 22 1
+bW = qBssy
+qic 28 QZ 52 22 0 qCmp
+skW = qBraFwd 1
+qMad 53 53 4 QZ
+qic 50 QZ 53 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skW 1
+qBsync bW
+qBar
+qNum 48 0.0f32
+for w ulong 8
+qLit 55 mul w 4
+qic 49 49 55 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 30 48 48 49 0 qAlu4
+end
+qNum 49 invH
+qNum 50 eps
+qic4 33 48 48 49 50 qAlu4
+qic 41 49 48 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+qNum 50 1.0f32
+for k ulong nIter bound 16
+qLit 52 mul k 256
+qIadd 52 52 14
+qIadd 53 52 19
+qicImm 9 16 53 6 4 qW1
+qic 11 42 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 30 42 42 50 0 qAlu4
+qic 32 43 add 24 k 49 0 qAlu4
+qic 32 43 43 42 0 qAlu4
+qicImm 9 16 53 8 4 qW1
+qic 12 QZ 16 43 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+end
+
+fn uHcDnBf16Mac4 to void
+for r ulong 4
+w0 = add 24 mul r 2
+w1 = add 25 mul r 2
+acc = add 48 r
+qicImm 8 52 w0 QZ 65536 qAlu1
+qic 18 53 w0 QZ 0xffff0000 qAlu1
+qicImm 8 54 w1 QZ 65536 qAlu1
+qic 18 55 w1 QZ 0xffff0000 qAlu4
+qic4 33 acc 52 40 acc qAlu4
+qic4 33 acc 53 41 acc qAlu4
+qic4 33 acc 54 42 acc qAlu4
+qic4 33 acc 55 43 acc qAlu4
+end
+end
+
+fn uHcDnBf16Epilogue invHc f32 to void
+for r ulong 4
+qWarpRedSum add 48 r 52 16
+end
+qic 28 QZ 11 23 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qNum 26 invHc
+qNum 30 -1.4426950408889634f32
+qNum 31 1.0f32
+for r ulong 4
+qic 32 add 48 r add 48 r 26 0 qAlu4
+qSig 35 add 48 r 30 31
+qic 32 add 48 r add 48 r 35 0 qAlu4
+qLit 52 r
+qIadd 52 18 52
+qic 28 QZ 52 19 0 qCmp
+skO = qBraFwd 1
+qicImm 9 54 52 8 4 qAlu4
+qic 12 QZ 54 add 48 r 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skO 1
+end
+end
+
+fn uHcDnSiluBf16 to void
+hc = get engSpec MS_HC_COUNT
+invHc = div f32 1.0f32 f32 hc
+qStart 3
+qParam 20 24
+qParam 19 28
+qLit 54 1
+bSv = qBssy
+qic 28 QZ 14 54 0 qCmp
+skSv = qBraFwd 1
+qLit 52 512
+qLit 53 516
+qic 50 QZ 52 2 0 qSt
+qic 50 QZ 53 3 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skSv 1
+qBsync bSv
+qBar
+qicImm 8 8 4 QZ 1 qAlu1
+qicImm 8 9 5 QZ 1 qAlu1
+qicImm 8 12 0 QZ 1 qAlu1
+qicImm 8 13 1 QZ 1 qAlu4
+qic 17 52 14 QZ 5 qAlu1
+qic 18 11 14 QZ 31 qAlu4
+qMad 18 15 32 QZ
+qMad 18 52 4 18
+qic 17 24 20 QZ 1 qAlu1
+qic 17 22 20 QZ 7 qAlu4
+qLit 59 0xffffffff
+qIadd 59 19 59
+qMad 58 11 2 QZ
+for r ulong 4
+qLit 52 r
+qIadd 52 18 52
+qic 28 QZ 52 19 0 qCmp
+put q36Guard 0 1
+qicImm 8 52 59 QZ 1 qAlu4
+qMadReg 53 52 24 58
+qicImm 9 mul r 2 53 12 4 qAlu4
+end
+qMad 10 11 16 QZ
+qLit 21 0
+qLit 23 1
+for r ulong 4
+qNum add 48 r 0.0f32
+end
+mLoop = get q36Pc 0
+qLit 59 64
+bLd = qBssy
+qic 28 QZ 14 59 0 qCmp
+skLd = qBraFwd 1
+qLit 54 512
+qLit 55 516
+qic 49 52 54 QZ 0 qLd
+qic 49 53 55 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qMad 54 21 128 QZ
+qMad 54 14 2 54
+qicImm 9 56 54 52 4 qAlu4
+qic 56 24 56 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qMad 54 14 8 QZ
+qic 50 QZ 54 24 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 59 4
+qIadd 54 54 59
+qic 50 QZ 54 25 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skLd 1
+qBsync bLd
+qBar
+qic 56 24 0 QZ 0 qLd
+qic 56 26 2 QZ 0 qLd
+qic 56 28 4 QZ 0 qLd
+qic 56 30 6 QZ 0 qLd
+qic 58 40 10 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+uHcDnBf16Mac4
+qicImm 9 0 23 0 256 qAlu1
+qicImm 9 2 23 2 256 qAlu1
+qicImm 9 4 23 4 256 qAlu1
+qicImm 9 6 23 6 256 qAlu4
+qIadd 21 21 23
+qBar
+qic 28 QZ 21 22 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mLoop get q36Pc 0 qAlu4
+uHcDnBf16Epilogue invHc
+end
+
+fn uHcUpMixChunk k ulong wStride ulong to void
+qic 58 40 10 QZ mul k 512 qLd
+qMad 58 11 2 QZ
+if gt k 0
+qLit 59 mul k 64
+qIadd 58 58 59
+end
+for r ulong 4
+aR = add 32 mul r 2
+if eq r 3
+aR = ulong 54
+end
+qLit 52 r
+qIadd 52 19 52
+qMad 53 52 wStride 58
+qicImm 9 aR 53 0 4 qAlu4
+qic 56 add 24 mul r 2 aR QZ 0 qLd
+end
+qic 0 QZ QZ QZ 0 qW0
+for r ulong 4
+w0 = add 24 mul r 2
+w1 = add 25 mul r 2
+acc = add 48 r
+qicImm 8 52 w0 QZ 65536 qAlu1
+qic 18 53 w0 QZ 0xffff0000 qAlu1
+qicImm 8 54 w1 QZ 65536 qAlu1
+qic 18 55 w1 QZ 0xffff0000 qAlu4
+qic4 33 acc 52 40 acc qAlu4
+qic4 33 acc 53 41 acc qAlu4
+qic4 33 acc 54 42 acc qAlu4
+qic4 33 acc 55 43 acc qAlu4
+end
+end
+
+fn uHcUpMixStageDown nLd ulong to void
+for i ulong nLd bound 4
+qLit 52 mul i 256
+qIadd 52 52 14
+qicImm 9 16 52 2 4 qW1
+qic 11 24 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qMad 53 52 4 QZ
+qic 50 QZ 53 24 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+qBar
+end
+
+fn uHcUpMixStream c ulong H ulong wStride ulong nChunks ulong to void
+qLit 19 mul c H
+qIadd 19 19 18
+for r ulong 4
+qNum add 48 r 0.0f32
+end
+for k ulong nChunks bound 4
+uHcUpMixChunk k wStride
+end
+for r ulong 4
+qWarpRedSum add 48 r 52 16
+end
+qLit 57 1
+bL0 = qBssy
+qic 28 QZ 11 57 0 qCmp
+skL0 = qBraFwd 1
+qNum 30 -1.4426950408889634f32
+qNum 31 1.0f32
+for r ulong 4
+acc = add 20 r
+qSig 35 add 48 r 30 31
+qLit 52 r
+qIadd 52 19 52
+qicImm 9 16 52 4 4 qW1
+qic 11 36 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic4 33 acc 35 36 acc qAlu4
+end
+qPatch skL0 1
+qBsync bL0
+end
+
+fn uHcUpMixReduceBf16 to void
+H = get engSpec MS_H
+hc = get engSpec MS_HC_COUNT
+lr = get engSpec MS_HC_LOWRANK
+qStart 4
+uHcUpMixStageDown div lr 256
+qic 17 52 14 QZ 5 qAlu1
+qic 18 11 14 QZ 31 qAlu4
+qMad 18 15 32 QZ
+qMad 18 52 4 18
+qMad 10 11 16 QZ
+for r ulong 4
+qNum add 20 r 0.0f32
+end
+for c ulong hc bound 8
+uHcUpMixStream c H div lr 2 div lr 128
+end
+qLit 57 1
+qic 28 QZ 11 57 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qNum 26 div f32 1.0f32 f32 hc
+for r ulong 4
+acc = add 20 r
+qic 32 acc acc 26 0 qAlu4
+qLit 52 r
+qIadd 52 18 52
+qicImm 9 16 52 6 4 qW1
+qic 12 QZ 16 acc 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+end
+
+note =========================================================================
+note Mode 467 (kid 73): uHcDnSiluNv4 -- 32-CTA (1 row/warp) Fused NVFP4 W_dn + ScaleSilu(1/G)
+note Args: X[K] (R0:1), W_nv4[N,K/8] (R2:3), S_nv4[N,K/64] (R4:5), Y[N] (R6:7), K (32), N (36).
+note Grid: (ceil(N/8), 1, 1), Block: 256, SMEM: 2112 (0..2047=512 f32 X, 2048..2111=NVFP4 LUT).
+note =========================================================================
+fn uHcDnSiluNv4 to void
+hc = get engSpec MS_HC_COUNT
+invHc = div f32 1.0f32 f32 hc
+qStart 4
+qParam 20 32
+qParam 26 36
+uNvfp4InitLut 2048
+qic 17 52 14 QZ 5 qAlu1
+qic 18 11 14 QZ 31 qAlu4
+qMad 18 15 8 52
+qLit 59 0xffffffff
+qIadd 59 26 59
+qicImm 8 19 18 QZ 1 qAlu4
+qic 28 QZ 19 26 0 qCmp
+put q36Guard 0 1
+qicImm 8 19 59 QZ 1 qAlu4
+qic 17 24 20 QZ 3 qAlu1
+qic 17 22 20 QZ 9 qAlu1
+qic 17 20 20 QZ 6 qAlu4
+qMad 58 11 2 QZ
+qMadReg 53 19 24 58
+qicImm 9 12 53 2 4 qAlu4
+qic 17 58 11 QZ 2 qAlu4
+qMadReg 28 19 20 58
+qMad 10 11 64 QZ
+qLit 21 0
+qLit 23 1
+qNum 48 0.0f32
+mLoop = get q36Pc 0
+qMad 54 21 512 QZ
+qMad 54 14 2 54
+qicImm 9 56 54 0 4 qAlu4
+qic 56 24 56 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qMad 54 14 8 QZ
+qic 50 QZ 54 24 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 59 4
+qIadd 54 54 59
+qic 50 QZ 54 25 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+qic 56 24 12 QZ 0 qLd
+qicImm 9 52 28 4 4 qAlu4
+qic 11 27 52 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+uPickNvfp4Scale 27 27 11
+qNum 36 0.0f32
+uNvfp4Mac8Smem 24 10 0 2048 36
+uNvfp4Mac8Smem 25 10 32 2048 36
+qic4 33 48 36 27 48 qAlu4
+qicImm 9 12 23 12 256 qAlu4
+qLit 59 8
+qIadd 28 28 59
+qIadd 21 21 23
+qBar
+qic 28 QZ 21 22 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mLoop get q36Pc 0 qAlu4
+qWarpRedSum 48 52 16
+qic 28 QZ 11 23 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qic 28 QZ 18 26 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qNum 29 invHc
+qic 32 48 48 29 0 qAlu4
+qNum 30 -1.4426950408889634f32
+qNum 31 1.0f32
+qSig 35 48 30 31
+qic 32 48 48 35 0 qAlu4
+qicImm 9 54 18 6 4 qAlu4
+qic 12 QZ 54 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note =========================================================================
+note Mode 468 (kid 74): uHcUpMixReduceNv4 -- Zero-Loop NVFP4 W_up[G*H, 256] + Sigmoid + Reduce
+note Args: W_up_nv4 (R0:1), S_up_nv4 (R2:3), EW_HC_DOWN[256] (R4:5), EW_HC_NORM[G,H] (R6:7), EW_XN[H] (R8:9).
+note Grid: (H/32, 1, 1), Block: 256, SMEM: 1088 (0..1023=EW_HC_DOWN, 1024..1087=NVFP4 LUT).
+note =========================================================================
+fn uHcUpNv4Stream c ulong H ulong to void
+qLit 19 mul c H
+qIadd 19 19 18
+for r ulong 4
+qLit 52 r
+qIadd 52 19 52
+qMad 53 52 32 11
+qicImm 9 16 53 0 4 qW1
+qic 11 add 24 r 16 QZ 0 qLd
+qMad 53 52 4 13
+qicImm 9 16 53 2 4 qW1
+qic 11 add 28 r 16 QZ 0 qLd
+end
+qic 0 QZ QZ QZ 0 qW0
+for r ulong 4
+uPickNvfp4Scale add 28 r add 28 r 12
+qNum 36 0.0f32
+uNvfp4Unpack4 add 24 r 40 1024 36
+qic 17 37 add 24 r QZ 16 qAlu4
+uNvfp4Unpack4 37 44 1024 36
+qic 32 add 48 r 36 add 28 r 0 qAlu4
+end
+for r ulong 4
+qWarpRedSum add 48 r 52 16
+end
+qLit 57 1
+bL0 = qBssy
+qic 28 QZ 11 57 0 qCmp
+skL0 = qBraFwd 1
+qNum 30 -1.4426950408889634f32
+qNum 31 1.0f32
+for r ulong 4
+acc = add 20 r
+qSig 35 add 48 r 30 31
+qLit 52 r
+qIadd 52 19 52
+qicImm 9 16 52 6 4 qW1
+qic 11 36 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic4 33 acc 35 36 acc qAlu4
+end
+qPatch skL0 1
+qBsync bL0
+end
+
+fn uHcUpMixReduceNv4 to void
+H = get engSpec MS_H
+hc = get engSpec MS_HC_COUNT
+qStart 5
+qicImm 9 16 14 4 4 qW1
+qic 11 24 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qMad 53 14 4 QZ
+qic 50 QZ 53 24 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+uNvfp4InitLut 1024
+qic 17 52 14 QZ 5 qAlu1
+qic 18 11 14 QZ 31 qAlu4
+qMad 18 15 32 QZ
+qMad 18 52 4 18
+qic 17 12 11 QZ 1 qAlu1
+qic 17 13 11 QZ 3 qAlu4
+qMad 10 11 32 QZ
+qic 58 40 10 QZ 0 qLd
+qic 58 44 10 QZ 16 qLd
+qic 0 QZ QZ QZ 0 qW0
+for r ulong 4
+qNum add 20 r 0.0f32
+end
+for c ulong hc bound 8
+uHcUpNv4Stream c H
+end
+qLit 57 1
+qic 28 QZ 11 57 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qNum 26 div f32 1.0f32 f32 hc
+for r ulong 4
+acc = add 20 r
+qic 32 acc acc 26 0 qAlu4
+qLit 52 r
+qIadd 52 18 52
+qicImm 9 16 52 8 4 qW1
+qic 12 QZ 16 acc 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+end
+
+note =========================================================================
+note Mode 469 (kid 75): uHcInjectNormB8 -- Batched Fused uHcInjectAddB8 + uGroupedRmsNormB8
+note Args: B8_HC_X[B,G,H] (R0:1), B8_AOUT[B,H] (R2:3), B8_HC_INJ[B,G] (R4:5), norm_w[G,H] (R6:7), B8_HC_NORM[B,G,H] (R8:9).
+note Grid: (G, B, 1), Block: 256, SMEM: 64.
+note =========================================================================
+fn uHcInjectNormB8 to void
+H = get engSpec MS_H
+hc = get engSpec MS_HC_COUNT
+hcH = mul hc H
+nIter = div H 256
+qStart 5
+qMad 19 15 H QZ
+qMad 23 18 hcH 19
+qMad 38 18 H QZ
+qMad 39 18 hc 15
+qicImm 9 16 39 4 4 qW1
+qic 11 20 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qNum 21 div f32 1.0f32 f32 hc
+qic 32 20 20 21 0 qAlu4
+qNum 30 -1.4426950408889634f32
+qNum 31 1.0f32
+qSig 20 20 30 31
+qNum 21 2.0f32
+qic 32 20 20 21 0 qAlu4
+qNum 48 0.0f32
+for k ulong nIter bound 16
+qLit 52 mul k 256
+qIadd 52 52 14
+qIadd 53 52 23
+qIadd 54 52 38
+qicImm 9 16 53 0 4 qW1
+qic 11 add 24 k 16 QZ 0 qLd
+qicImm 9 40 54 2 4 qW1
+qic 11 42 40 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic4 33 add 24 k 42 20 add 24 k qAlu4
+qic 12 QZ 16 add 24 k 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic4 33 48 add 24 k add 24 k 48 qAlu4
+end
+qWarpRedSum 48 52 16
+qic 18 52 14 QZ 31 qAlu1
+qic 17 53 14 QZ 5 qAlu4
+qLit 22 1
+bW = qBssy
+qic 28 QZ 52 22 0 qCmp
+skW = qBraFwd 1
+qMad 53 53 4 QZ
+qic 50 QZ 53 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skW 1
+qBsync bW
+qBar
+qNum 48 0.0f32
+for w ulong 8
+qLit 55 mul w 4
+qic 49 49 55 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 30 48 48 49 0 qAlu4
+end
+qNum 49 div f32 1.0f32 f32 H
+qNum 50 mul f32 get engSpec MS_EPS_E6 f32 0.000001f32
+qic4 33 48 48 49 50 qAlu4
+qic 41 49 48 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+qNum 50 1.0f32
+for k ulong nIter bound 16
+qLit 52 mul k 256
+qIadd 52 52 14
+qIadd 53 52 23
+qIadd 54 52 19
+qicImm 9 16 54 6 4 qW1
+qic 11 42 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 30 42 42 50 0 qAlu4
+qic 32 43 add 24 k 49 0 qAlu4
+qic 32 43 43 42 0 qAlu4
+qicImm 9 16 53 8 4 qW1
+qic 12 QZ 16 43 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+end
+
+
