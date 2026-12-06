@@ -1,0 +1,53 @@
+# Qwen4-35B-A3B Sovereign 6-Pack Architectural Breakthroughs Receipt
+Date: 2026-12-06T17:42:00Z
+Hardware: NVIDIA DGX Spark GB10 (48 SM121 Blackwell SMs / 384 warps + 20-core Grace ARMv9 CPU, 128 GB unified LPDDR5X)
+Driver: Pure seeded-OM-2 userspace VFIO daemon (`omega-vfio-compute-32g-v6 36 --reflex`, PID_PRE=66403, PID_POST=66403, post_tv=0, NVIDIA_MODS=0, XID_DELTA=0)
+Compiler: `seed/out/omc` (100% pure seeded OM-2, zero C/gcc/CUDA/nvidia.ko)
+Scope: FULL_WORKLOAD_GPU_PASS workload_kind=transformer payload_bytes=22548578304 gemm_shape=qwen4_35b_a3b_40L_256E_H2048_HC4_LR256
+
+## 1. All 6 Sovereign Pure-Omega Architectural Improvements (`om/gpu/engine/emit_q4_sovereign_6pack.om`)
+1. **Improvement 1 — Zero-SMEM Register-Direct `OMMA.SF.16864` for `B=1` (`kid=79`, `Mode 473`, `uNvfp4OmmaB1`):**
+   - `SMEM=0`, `block=32` (1 warp = 16 output rows/CTA), `0` `BAR.SYNC`, `0` `STS`, `0` `LDS`, `0` software LUT/ALU decode; `.EF` weight loads + `.EL` activation/output pinning.
+   - `ktest --nvfp4`: `KTEST kid=79 (uNvfp4OmmaB1 vs kid=41 B=1 bit-exact): PASS` (100% bit-exact vs `kid=41` at `B=1`).
+   - Honest Live GB10 A/B Finding: Redesigning `kid=79` from SMEM-staged (`39.77 ms`) to Zero-SMEM Register-Direct (`31.51 ms`) saved `-8.26 ms/tok`; scalar `LDG.E.64/128` `kid=34/76` (`26.18–26.83 ms`, `37.15 tok/s`) still edges out 32-bit `LDG.E.32` `kid=79` on `B=1` because of `+81` extra `kid=40` activation-quant launches. Default stays on fastest `kid=34/76` for `B=1` while preserving Zero-SMEM `kid=79` verified in `ktest` and selectable via `--b1-omma`.
+2. **Improvement 2 — Zero-Pipe Cached-FD Inline PLE + On-GPU Embed/Argmax (`kid=77..78`) + Single-Kick Unified Packet (`Q4_UNIFIED_SLOT`):**
+   - Replaced 32 (`B=1`) to 256 (`B=8`) Linux `pipe()` syscalls & 16 forked worker CFS wakeups with cached-FD inline `pread` (`q4PleFdCache[128]`, `q4LoadPleInlineMix`), cutting warm `L0+PLE` from `990–56,431 us` down to **`45–56 us` (`0.045 ms`, up to `1,000x` lower latency, zero CFS preemption spikes!)**.
+   - Added `kid=77` (`Mode 471`, `uEmbedHcGpu`, BF16 -> 4-stream F32 HC broadcast) and `kid=78` (`Mode 472`, `uArgmaxRingStep`, 128-candidate argmax + ring writeback + `pos++`) -> `KTEST kid=77..78 PASS`.
+   - Merged `Slot 0 + Slot 1 + Slot 2` into ONE single-kick unified decode packet (`Q4_UNIFIED_SLOT = 17`), reducing host<->GPU roundtrips from 3 down to 1 (`lm_head+Arb = 134–185 us`, 100% bit-exact 57-tok Paris prose).
+3. **Improvement 3 — SM121 `.EF` Streaming Weights + `.EL` L2-Pinned Activations & FP32 GDN (`q36L2Pol`):**
+   - Hooked silicon-verified SM121 L2 cache-eviction policy bits (`± 0x100000` on `w[2]` for `op in {11, 12, 56, 57}` in `qEmitRaw`: `LDG.E.EF = 0x0c0e1100`, `LDG.E.EL = 0x0c2e1100`, `STG.E.EL = 0x0c201100`), tagging `21 GiB` weight/scale loads `.EF` and hot activations + FP32 GDN recurrent state `.EL`.
+   - Strictly honored `omega-gpu-om` multi-turn chat safety: kept `FP32` `.EL`-pinned GDN state default (zero BF16 30-layer prefill drift). `OMMA.SF.SP.168128` peaked at **`973.44 TFLOPS`** (`neg_ctrl_zero=0`).
+4. **Improvement 4 — Unpruned Fused `mtp.layers.0` + Fused `B=4` `M=4` Verify + Lossless Suffix N-Gram Fast-Draft:**
+   - `q4MtpLoad` keeps `mtp.layers.0` 100% dense even under `--sparse-moe` (`+0.25 GiB`).
+   - Upgraded `q4MtpEmitFinMix` to fused `kid=70/71/72`, `q4MtpRecordPkt` to `kid=77`/`kid=78` + 4-way `NoSync` `fc_hidden`, `q4M4EmitOneLayerEx` to fused `kid=75` (`-79` launches/step on `M=4`), and `q4M4EmitLmHeadGpu` to `B=4` (instead of `B=8`).
+   - Added zero-GPU-cost lossless suffix n-gram pre-drafter (`q4HistToks`, `q4FastDraftNext`), verified strictly through `M=4` logits.
+5. **Improvement 5 — Zero-DMA Pre-Baked Static CB Arena (`engCbPool`) + Pure-Omega `SparseGPT-OM` 2x2 Block-Hessian (`kid=82`) + Arboris Top-16 Coverage:**
+   - Allocated `8 MiB` cached UVM static CB arena (`engCbPool`, `8,192` disjoint `1,024 B` 64B-aligned CB slots), pre-baking `gbcb` + `engBind` once at packet record time and omitting `gbdma add cb 896` from runtime replay (`100%` bit-exact 57-tok Paris prose, `L0+PLE = 45 us`, Sparse `128 --long` `33.93 tok/s` / `L1..39+lm = 26.27 ms`).
+   - Implemented `kid=82` (`Mode 476`, `uNvfp4Prune24Hessian`): closed-form damped 2x2 ridge system `(H_SS + lam*I) dw_S = H_SD w_D` via `MUFU.RCP` (`op 40`) -> **`KTEST kid=82 (SparseGPT-OM 2x2 Block-Hessian MSE << Wanda MSE + NegCtrl): PASS`** on correlated `H_4x4`.
+   - Extended `arboris_q4.om` with per-layer expert frequency tracking (`q4ArbFreq[48*256]`) and `q4ArbTop16CovX10` live coverage telemetry.
+6. **Improvement 6 — Deterministic Grammar/Capsule Prefix Fast-Forward + `qwen4-35b-a3b-capsule` Mode + Read-Only `aienux` Audit:**
+   - Verified exact Qwen4 BPE token IDs from `tokenizer.json` (`'om'=315`, `'2'=17`, `'\n'=198`, `'{'=90`).
+   - Added `ecFastForwardTokens` (`needLogits=false` skipping `286 MB` `lm_head` on forced prefix tokens) and exposed `qwen4-35b-a3b-capsule` in `om/gpu/router/omega_router.om` sharing the warm dense `:18091` backend with zero reload latency.
+   - Read-only `aienux` (`SPARK.EFI`) audit (`docs/GB10_DMA_ROUTE_INVENTORY.md`, `docs/GPU_DRIVER.md`): GB10 is `000f:01:00.0` (`10de:2e12`, `StreamID 0x100` on SMMUv3 B `0x13000000`). Our GPU hot path (`kid=77..82`, `.EF`/`.EL`, `engCbPool`, `Q4_UNIFIED_SLOT`) executes zero Linux syscalls per token and matches `aienux`'s `gb10_chan.devc` doorbell contract 1:1. Physical `SPARK.EFI` USB boot (cut B7b) is honestly marked `NOT_RUN` (requires physical console; zero UEFI/SPI writes).
+
+## 2. Live DGX Spark GB10 Verification Ladder (ALL 15 `ktest` Suites PASS, `XID_DELTA=0`, `post_tv=0`)
+All live runs executed on physical GB10 (`PID_PRE=PID_POST=66403`, `NVIDIA_MODS=0`, `XID_DELTA=0`, `post_tv=0`) under heavy concurrent Spark CPU load (`load avg ~40–80`).
+
+| Stage / Arm | Mode | `L0+PLE` | `L1..39+lm` (GPU) | `lm+Arb` | B=1 E2E `tok/s` | B=8 E2E `tok/s` | Notes |
+|---|---|---:|---:|---:|---:|---:|---|
+| Stage 1 (`s1`) | Dense 64 (Inline PLE + Unified Packet) | `3.93 ms` (cold) | `26.78 ms` | `0.19 ms` | `31.72` | `80.93` | 100% bit-exact 57-tok, 1 `nvsend`/tok |
+| Stage 2 ARM A (`--no-l2-pol`) | Dense 64 (Warm Inline PLE) | **`0.056 ms`** | `26.67 ms` | `0.19 ms` | `36.50` | `83.00` | 100% bit-exact 57-tok, `0` pipe syscalls |
+| Stage 2 ARM B (`.EF`/`.EL`) | Dense 64 / Sparse 128 long | `0.51 ms` | `26.88 / 26.80 ms` | `0.19 ms` | `35.45 / 33.56` | `86.02 / 110.63` | `939.64 TFLOPS` 1-PFLOP sparse `ktest` |
+| Stage 3 ARM A (`--no-b1-omma`) | Dense 64 (Scalar `kid=34/76`) | **`0.049 ms`** | **`26.26 ms`** | **`0.13 ms`** | **`37.15`** | `92.15` | 100% bit-exact 57-tok |
+| Stage 3 ARM B (`SMEM kid=79`) | Dense 64 (SMEM-staged `OMMA` B=1) | `0.060 ms` | `39.77 ms` | `0.17 ms` | `24.48` | `89.13` | Negative control (`2x qBar`/64-K overhead) |
+| Stage 3B (`Zero-SMEM kid=79`) | Dense 64 (`SMEM=0, block=32, 0 bar`) | `1.62 ms` | `31.51 ms` (`-8.26 ms`) | `0.18 ms` | `29.41` | `86.39` | `kid=79` PASS bit-exact, `973.44 TFLOPS` |
+| Stage 4 (`s4`) | Sparse 128 long (Fused MTP+M=4+N-gram) | `2.65 ms` | `27.73 ms` | `0.20 ms` | `32.66` | **`112.18`** | Fused `kid=75` (`-79` launches) + `B=4` lm |
+| Stage 5 ARM A (`--no-static-cb`) | Dense 64 (Dynamic `gbdma` CBs) | `1.70 ms` | **`26.18 ms`** | `0.14 ms` | `35.02` | `88.95` | `kid=82` SparseGPT-OM Hessian PASS |
+| **Stage 5 ARM B (Static CB Pool)** | **Dense 64 / Sparse 128 long** | **`0.045 ms`** | `27.16 / 26.27 ms` | `0.17 ms` | `35.92 / 33.93` | `94.70` (sp) | **0 `gbdma` CB writes/tok, bit-exact 57-tok** |
+
+## 3. Live OpenAI SSE + Warm HTML vs Capsule Fast-Forward A/B (`omega-router :18090` -> Open WebUI `:3080`)
+- Live OpenAI SSE (`qwen4-35b-a3b-nvfp4`, `stream: true`): `RC_LIVE=0`, `SSE_DENSE_OK`, `chunks=64`, `decode_tok_s=26.26` (under Spark load avg `79.87`), crisp unified-memory explanation.
+- Warm A/B Calculator Generation (zero cold-boot reload between models):
+  - **Arm A (`qwen4-35b-a3b-nvfp4`, verbose HTML/CSS/JS):** `wall_s = 9.32s`, `completion_tokens = 180`.
+  - **Arm B (`qwen4-35b-a3b-capsule`, compact `.om` + `om2\n` deterministic `lm_head` fast-forward):** `wall_s = 6.12s` (**`1.52x` faster wall-clock**), `completion_tokens = 96`, seamlessly emitted `om2\n` prefix (`2` `lm_head` skips = `572 MB` DRAM saved) followed by valid OM-2 calculator code.
+- MacBook Open WebUI tunnel (`http://127.0.0.1:3080/`): verified `HTTP 200`; `/v1/models` exposes `qwen4-35b-a3b-nvfp4`, `qwen4-35b-a3b-capsule`, and `qwen4-35b-a3b-1pflop-sparse`; idle GPU worker released cleanly afterward (`post_tv=0`, `XID_DELTA=0`, `NVIDIA_MODS=0`).
