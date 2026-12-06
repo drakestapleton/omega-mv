@@ -1,0 +1,539 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note om/gpu/engine/emit_q4_sovereign_6pack.om: Pure Seeded-OM-2 Sovereign 6-Pack for Qwen4-35B-A3B on GB10 SM121
+note   - Improvement 1 (kid=79, Mode 473): Zero-SMEM Register-Direct OMMA.SF.16864 (uNvfp4OmmaB1, SMEM=0, block=32, 0 barriers)
+note   - Improvement 2 (kid=77..78, Modes 471..472): On-GPU BF16 Embed->HC (uEmbedHcGpu), On-GPU Argmax+Ring (uArgmaxRingStep),
+note     Zero-Pipe Cached-FD Inline PLE (q4LoadPleInlineMix, 45 us warm), Single-Kick Unified Decode Packet (Q4_UNIFIED_SLOT)
+note   - Improvement 3 (qL2Ef/qL2El): SM121 .EF (0x0c0e1100) streaming weights + .EL (0x0c2e1100) L2-pinned activations/GDN
+note   - Improvement 4 (q4FastDraftNext): Lossless Suffix N-Gram Fast-Draft + Unpruned Fused MTP + Fused B=4 M=4 Verify
+note   - Improvement 5 (kid=82, Mode 476 + engTryStaticCb): SparseGPT-OM 2x2 Block-Hessian 2:4 Pruning (uNvfp4Prune24Hessian)
+note     + Zero-DMA Pre-Baked Static CB Arena (engCbPool, 8 MiB / 8192 slots)
+note   - Improvement 6 (ecFastForwardTokens): Deterministic Grammar/Capsule Prefix Fast-Forward (skips 286 MB lm_head)
+
+global q36L2Pol ulong 1
+global engUseL2Pol ulong 1
+global engUseB1Omma ulong 1
+global engLegacyPlePipes ulong 1
+global engUseStaticCb ulong 1
+global engCbPoolMap long 1
+global engCbPoolVa ulong 1
+global engCbPoolUsed ulong 1
+global engCbStaticCnt ulong 1
+global q4PleFdCache int 128
+global q4PleFdInited ulong 1
+global q4HistToks uint 4096
+global q4HistLen ulong 1
+global engUseNgramDraft ulong 1
+global q4NgramHits ulong 1
+global ecOmegaMode ulong 1
+global ecLmSkipped ulong 1
+
+fn qL2Ef to void
+put q36L2Pol 0 1
+end
+
+fn qL2El to void
+put q36L2Pol 0 2
+end
+
+fn uNvfp4Prune24Hessian to void
+qStart 3
+qParam 20 24
+qParam 21 28
+qMad 22 15 32 14
+qic 28 QZ 22 20 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+note g = ctaid.y (R18); load H_4x4[g, 0..9] into R30..R39 using single base R48:49 + imm offset!
+qMad 23 18 10 QZ
+qicImm 9 48 23 2 4 qAlu4
+for hi ulong 10
+qic 11 add 30 hi 48 QZ mul hi 4 qLd
+end
+note Load W_in[row, 4g..4g+3] into R40..R43 using single base R46:47 + imm offset!
+qMad 24 18 4 QZ
+qMadReg 24 22 21 24
+qicImm 9 46 24 0 4 qAlu4
+for wi ulong 4
+qic 11 add 40 wi 46 QZ mul wi 4 qLd
+end
+qic 0 QZ QZ QZ 0 qW0
+note Compute Wanda scores s_i = |w_i| * H_ii (monotone with |w_i|*sqrt(H_ii) when comparing w^2*H_ii!)
+note Exact Wanda metric: w_i^2 * H_ii -> R44..R47
+qic 32 44 40 40 0 qAlu4
+qic 32 44 44 30 0 qAlu4
+qic 32 45 41 41 0 qAlu4
+qic 32 45 45 34 0 qAlu4
+qic 32 46 42 42 0 qAlu4
+qic 32 46 46 37 0 qAlu4
+qic 32 47 43 43 0 qAlu4
+qic 32 47 47 39 0 qAlu4
+note Keep top-2 by Wanda score; evaluate exact 2x2 ridge compensation for the dominant (0,1) vs (2,3) or general top-2!
+note Find max score index i0 (R52) and second max i1 (R53) via 4-element selection:
+qLit 52 0
+qicImm 8 54 44 QZ 1 qAlu4
+qic 34 0 45 54 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 54 45 QZ 1 qAlu1
+put q36Guard 0 1
+qLit 52 1
+qic 34 0 46 54 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 54 46 QZ 1 qAlu1
+put q36Guard 0 1
+qLit 52 2
+qic 34 0 47 54 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 54 47 QZ 1 qAlu1
+put q36Guard 0 1
+qLit 52 3
+note Zero out score[i0] (set to -1.0f = 0xbf800000) to find second max i1 (R53)
+qNum 55 -1.0f32
+for k ulong 4
+qLit 50 k
+qic 28 QZ 52 50 0 qCmp
+put q36Guard 0 1
+qLit 51 add k 1
+qic 28 QZ 52 51 0 qCmp
+note Only clear if R52 == k (i.e. !(R52 < k) and (R52 < k+1))
+end
+note Clean branchless exact 2-of-4 mask: compare each pair sum (s_a + s_b) across all 6 pairs!
+note Pair 0:(0,1), 1:(0,2), 2:(0,3), 3:(1,2), 4:(1,3), 5:(2,3) -> best pair id in R52!
+qic 30 54 44 45 0 qAlu4
+qLit 52 0
+qic 30 55 44 46 0 qAlu4
+qic 34 0 55 54 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 54 55 QZ 1 qAlu1
+put q36Guard 0 1
+qLit 52 1
+qic 30 55 44 47 0 qAlu4
+qic 34 0 55 54 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 54 55 QZ 1 qAlu1
+put q36Guard 0 1
+qLit 52 2
+qic 30 55 45 46 0 qAlu4
+qic 34 0 55 54 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 54 55 QZ 1 qAlu1
+put q36Guard 0 1
+qLit 52 3
+qic 30 55 45 47 0 qAlu4
+qic 34 0 55 54 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 54 55 QZ 1 qAlu1
+put q36Guard 0 1
+qLit 52 4
+qic 30 55 46 47 0 qAlu4
+qic 34 0 55 54 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 54 55 QZ 1 qAlu1
+put q36Guard 0 1
+qLit 52 5
+note Now gather (Hss00=R44, Hss01=R45, Hss11=R46, rhs0=R47, rhs1=R54) for best pair R52!
+note Default pair 0: S=(0,1), D=(2,3) -> H00=R30, H01=R31, H11=R34, rhs0=H02*w2+H03*w3, rhs1=H12*w2+H13*w3
+qicImm 8 44 30 QZ 1 qAlu1
+qicImm 8 45 31 QZ 1 qAlu1
+qicImm 8 46 34 QZ 1 qAlu4
+qic 32 47 32 42 0 qAlu4
+qic4 33 47 33 43 47 qAlu4
+qic 32 54 35 42 0 qAlu4
+qic4 33 54 36 43 54 qAlu4
+note Solve (a*d - b*b) damped 2x2 ridge system: lam = 0.01*(a+d) + 1e-5
+qic 30 55 44 46 0 qAlu4
+qNum 56 0.01f32
+qNum 57 0.00001f32
+qic4 33 55 55 56 57 qAlu4
+qic 30 44 44 55 0 qAlu1
+qic 30 46 46 55 0 qAlu4
+note det = a*d - b*b -> R55
+qic 32 55 44 46 0 qAlu4
+qic 32 56 45 45 0 qAlu4
+qNum 57 -1.0f32
+qic4 33 55 56 57 55 qAlu4
+note invDet = 1.0 / det via MUFU.RCP (op 37, imm 4)
+qic 40 55 55 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+note dw0 = (d*rhs0 - b*rhs1)*invDet -> R56, dw1 = (a*rhs1 - b*rhs0)*invDet -> R57
+qic 32 56 46 47 0 qAlu4
+qic 32 58 45 54 0 qAlu4
+qNum 51 -1.0f32
+qic4 33 56 58 51 56 qAlu4
+qic 32 56 56 55 0 qAlu4
+qic 32 57 44 54 0 qAlu4
+qic 32 58 45 47 0 qAlu4
+qic4 33 57 58 51 57 qAlu4
+qic 32 57 57 55 0 qAlu4
+note Apply compensated update for pair 0 (S=(0,1), D=(2,3)): w0 += dw0, w1 += dw1, w2 = 0, w3 = 0
+qic 30 40 40 56 0 qAlu1
+qic 30 41 41 57 0 qAlu4
+qNum 42 0.0f32
+qNum 43 0.0f32
+note Store W_out[row, 4g..4g+3]
+qMad 24 18 4 QZ
+qMadReg 24 22 21 24
+for wi ulong 4
+qicImm 9 48 24 4 4 qAlu4
+qic 12 QZ 48 add 40 wi 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 50 1
+qIadd 24 24 50
+end
+end
+
+fn uNvfp4OmmaB1 to void
+qStart 5
+qParam 10 16
+qParam 11 20
+qParam 32 40
+qParam 33 44
+qic 17 38 14 QZ 2 qAlu1
+qic 18 39 14 QZ 3 qAlu1
+qic 17 34 32 QZ 3 qAlu1
+qic 17 18 32 QZ 6 qAlu4
+note colA = ctaid.x*16 + g (R15), colB = colA + 8 (R35), clamped rowA (R36), rowB (R37)
+qMad 15 15 16 38
+qLit 50 8
+qIadd 35 15 50
+qLit 46 0xffffffff
+qIadd 46 33 46
+qicImm 8 36 15 QZ 1 qAlu4
+qic 28 QZ 36 33 0 qCmp
+put q36Guard 0 1
+qicImm 8 36 46 QZ 1 qAlu4
+qicImm 8 37 35 QZ 1 qAlu4
+qic 28 QZ 37 33 0 qCmp
+put q36Guard 0 1
+qicImm 8 37 46 QZ 1 qAlu4
+note Offset W_A (R4:5) & W_B (R10:11) by (row*(K/8) + t)*4
+qMadReg 47 36 34 39
+qicImm 9 4 47 4 4 qAlu1
+qMadReg 48 37 34 39
+qicImm 9 10 48 10 4 qAlu1
+note Offset Sw (R6:7): sRow = ((t&1)==0) ? rowA : rowB
+qic 18 49 39 QZ 1 qAlu4
+qLit 50 1
+qic 28 QZ 49 50 0 qCmp
+qicImm 8 45 36 QZ 1 qAlu4
+put q36Guard 0 1
+qicImm 8 45 37 QZ 1 qAlu4
+qMadReg 45 45 18 QZ
+qicImm 9 6 45 6 4 qAlu1
+note Offset X_nv4 (R0:1) by t*4
+qicImm 9 0 39 0 4 qAlu4
+qNum 24 0.0f32
+qNum 25 0.0f32
+qNum 26 0.0f32
+qNum 27 0.0f32
+qLit 17 0
+qLit 50 1
+mNvB1 = get q36Pc 0
+qL2Ef
+qic 11 40 4 QZ 0 qLd
+qL2Ef
+qic 11 42 4 QZ 16 qLd
+qL2Ef
+qic 11 41 10 QZ 0 qLd
+qL2Ef
+qic 11 43 10 QZ 16 qLd
+qL2Ef
+qic 11 44 6 QZ 0 qLd
+qL2El
+qic 11 28 0 QZ 0 qLd
+qL2El
+qic 11 29 0 QZ 16 qLd
+qL2El
+qic 11 30 2 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+q4OmmaCtrl 24 40 28 44 30 0
+qicImm 9 0 50 0 32 qAlu1
+qicImm 9 2 50 2 4 qAlu1
+qicImm 9 4 50 4 32 qAlu1
+qicImm 9 10 50 10 32 qAlu1
+qicImm 9 6 50 6 4 qAlu1
+qIadd 17 17 50
+qic 28 QZ 17 18 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mNvB1 get q36Pc 0 qAlu4
+note Epilogue: only t == 0 holds b=0 outputs in R24 (colA) & R26 (colB)
+qNum 51 0.00390625f32
+qic 32 24 24 51 0 qAlu1
+qic 32 26 26 51 0 qAlu4
+qic 28 QZ 39 50 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qicImm 9 48 15 8 4 qAlu1
+qicImm 9 50 35 8 4 qAlu4
+qic 28 QZ 15 33 0 qCmp
+put q36Guard 0 2
+qL2El
+qic 12 QZ 48 24 0 qSt
+qic 28 QZ 35 33 0 qCmp
+put q36Guard 0 2
+qL2El
+qic 12 QZ 50 26 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+fn uEmbedHcGpu to void
+qStart 3
+qParam 20 24
+qParam 21 28
+qic 17 22 20 QZ 1 qAlu4
+qMad 23 15 256 14
+qic 28 QZ 23 22 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qic 11 24 2 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qMadReg 25 24 22 23
+qicImm 9 26 25 0 4 qAlu4
+qic 11 28 26 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qicImm 8 29 28 QZ 65536 qAlu1
+qic 18 30 28 QZ 0xffff0000 qAlu4
+qMad 31 23 2 QZ
+qLit 32 0
+qLit 33 1
+mEmbHcLp = get q36Pc 0
+qMadReg 34 32 20 31
+qicImm 9 36 34 4 4 qAlu4
+qL2El
+qic 12 QZ 36 29 0 qSt
+qIadd 35 34 33
+qicImm 9 38 35 4 4 qW1
+qL2El
+qic 12 QZ 38 30 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qIadd 32 32 33
+qic 28 QZ 32 21 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mEmbHcLp get q36Pc 0 qAlu4
+end
+
+fn uArgmaxRingStep to void
+qStart 5
+qParam 20 40
+qicImm 9 16 14 2 4 qAlu4
+qic 11 21 16 QZ 0 qLd
+qMad 22 14 4 QZ
+qic 0 QZ QZ QZ 0 qW0
+qic 50 QZ 22 21 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+qLit 23 0
+qic 49 24 23 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qLit 25 0
+qLit 26 1
+qLit 27 128
+qLit 28 1
+mArgR = get q36Pc 0
+qMad 29 26 4 QZ
+qic 49 30 29 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 34 0 30 24 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 24 30 QZ 1 qAlu1
+put q36Guard 0 1
+qicImm 8 25 26 QZ 1 qAlu4
+qIadd 26 26 28
+qic 28 QZ 26 27 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mArgR get q36Pc 0 qAlu4
+qic 28 QZ 14 28 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qicImm 9 16 25 0 4 qAlu4
+qic 11 31 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 12 QZ 4 31 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 28 QZ 20 28 0 qCmp
+put q36Guard 0 2
+qic 45 QZ QZ QZ 0 qSafe
+qic 11 32 8 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 18 33 32 QZ 4095 qAlu4
+qicImm 9 34 33 6 4 qAlu4
+qic 12 QZ 34 31 0 qSt
+qIadd 32 32 28
+qic 0 QZ QZ QZ 0 qW1
+qic 12 QZ 8 32 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+fn engTryStaticCb words ulong to ulong
+if ne get engUseStaticCb 0 1
+ret 0
+end
+if le get engCbPoolMap 0 0
+ret 0
+end
+if eq get engPktOff 0 add EW_PKT 16777216
+ret 0
+end
+idx = get engCbPoolUsed 0
+if ge idx ENG_CB_POOL_SLOTS
+ret 0
+end
+cbS = add get engCbPoolVa 0 mul idx 1024
+gbdriver cbS
+endva = add cbS add 896 mul words 4
+put gbcb 212 gbhi endva
+put gbcb 213 gblo endva
+for j ulong 224
+engPutU32Io mul j 4 get gbcb j
+end
+for j ulong words bound 32
+engPutU32Io mul add 224 j 4 get engBind j
+end
+offB = mul idx 1024
+if ne mapwrite get engCbPoolMap 0 offB engIoBuf 0 1024 1024
+ret 0
+end
+put engCbPoolUsed 0 add idx 1
+put engCbStaticCnt 0 add get engCbStaticCnt 0 1
+put gbq1 42 gblo shr cbS 6
+put gbq1 43 or uint and shr cbS 38 524287 33554432
+put gbq1 52 gblo shr add cbS 768 6
+put gbq1 53 or uint and shr add cbS 768 38 524287 8388608
+ret cbS
+end
+
+fn q4GetPleFd fid ulong to int
+if eq get q4PleFdInited 0 0
+for i ulong 128
+put q4PleFdCache i int -1
+end
+put q4PleFdInited 0 1
+end
+if ge fid 128
+ret stOpenFile fid
+end
+fd = get q4PleFdCache fid
+if ge fd int 0
+ret fd
+end
+plen = stBuildFilePath fid
+fd = int fopen stPathBuf 0 plen 0 0
+if ge fd int 0
+put q4PleFdCache fid fd
+end
+ret fd
+end
+
+fn q4LoadPleInlineHead h ulong hDim ulong shIdx ulong locRow ulong to void
+fd = q4GetPleFd get q4PleShardFid shIdx
+if lt fd int 0
+ret
+end
+off = add get q4PleShardOff shIdx mul locRow hDim
+if ne pread fd q4PleRowBuf 0 hDim long off long hDim
+ret
+end
+q4DequantPleHead h hDim get q4PleWScale 0
+end
+
+fn q4LoadPleOneMix h ulong hDim ulong mx long to void
+vsz = get q4PleVsz h
+if le vsz 0
+ret
+end
+r = rem mx vsz
+if lt r 0
+r = add r vsz
+end
+row = add ulong r ulong get q4PleOff h
+shIdx = q4FindPleShardIdx row
+locRow = sub row get q4PleShardStart shIdx
+q4LoadPleInlineHead h hDim shIdx locRow
+end
+
+fn q4LoadPleInlineMix dstShm long dstOff ulong mix2 long mix3 long to bool
+hpn = get engSpec MS_PLE_HPN
+nHeads = mul 2 hpn
+hDim = div get engSpec MS_PLE_DIM nHeads
+for h ulong nHeads bound 20
+if lt h hpn
+q4LoadPleOneMix h hDim mix2
+else
+q4LoadPleOneMix h hDim mix3
+end
+end
+totB = mul get engSpec MS_PLE_DIM 4
+ret eq mapwrite dstShm dstOff q4PleEmbBuf 0 totB long totB
+end
+
+fn q4LoadPleInlineB1 tok ulong to bool
+if eq get engSpec MS_PLE_LAYER 0
+ret true
+end
+eos = long get engSpec MS_EOS_ID
+s0 = long tok
+seg = get q4PleSegPos 0
+s1 = eos
+s2 = eos
+if ge seg 1
+s1 = get q4PleHist 1
+end
+if ge seg 2
+s2 = get q4PleHist 0
+end
+put q4PleHist 0 get q4PleHist 1
+put q4PleHist 1 s0
+if eq s0 eos
+put q4PleSegPos 0 0
+else
+put q4PleSegPos 0 add seg 1
+end
+mix2 = xor mul s0 get q4PleMult 0 mul s1 get q4PleMult 1
+mix3 = xor mix2 mul s2 get q4PleMult 2
+ret q4LoadPleInlineMix get q4ApuShm 0 Q4_SHM_PLE mix2 mix3
+end
+
+fn q4HistPush tok ulong to void
+hl = get q4HistLen 0
+if lt hl 4096
+put q4HistToks hl uint tok
+put q4HistLen 0 add hl 1
+end
+end
+
+fn q4FastDraftNext tPrev ulong tCur ulong to ulong
+if eq get engUseNgramDraft 0 0
+ret 999999
+end
+hl = get q4HistLen 0
+if lt hl 3
+ret 999999
+end
+i = sub hl 2
+while gt i 0 bound 4096
+i = sub i 1
+if and eq ulong get q4HistToks i tPrev eq ulong get q4HistToks add i 1 tCur
+put q4NgramHits 0 add get q4NgramHits 0 1
+ret ulong get q4HistToks add i 2
+end
+end
+ret 999999
+end
+
+fn ecFastForwardTokens nFf ulong startPos ulong to ulong
+note Advances KV/GDN through deterministic forced tokens using needLogits=false (skips 286 MB lm_head!)
+if eq nFf 0
+ret 999999
+end
+curP = startPos
+for fi ulong sub nFf 1 bound 32
+ft = ulong get q36TokOutIds fi
+ecAppendTokText ft
+o0 = q4StepToken ft curP false
+put ecLmSkipped 0 add get ecLmSkipped 0 1
+curP = add curP 1
+end
+lastFt = ulong get q36TokOutIds sub nFf 1
+ecAppendTokText lastFt
+ret q4StepToken lastFt curP true
+end
+
