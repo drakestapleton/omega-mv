@@ -147,7 +147,7 @@ kfd = fn_span(cur, 'kfdreg', 'hostval')
 mnew = fn_span(cur, 'mnew')
 xhmnew = fn_span(cur, 'xhmnew')
 aret = fn_span(cur, 'aret', 'aefival')
-aefival = fn_span(cur, 'aefival', 'afw')
+aefival = fn_span(cur, 'aefival', 'afw').replace('mul sub f 1 8', 'mul sub f 1 6')
 kwa = fn_span(cur, 'kwa')
 kwx = fn_span(cur, 'kwx')
 assert 'fn kxezero ' in kfd
