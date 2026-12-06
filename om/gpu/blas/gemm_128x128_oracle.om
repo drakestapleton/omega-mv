@@ -1,0 +1,706 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/gpu/blas/gemm_128x128_oracle.om: Standalone independent pure-OM-2 CPU reference
+note oracles for SM121 BF16/NVFP4/Ternary training GEMMs (FWD/DX/DW) and Byte-Traceability Lock 1:
+note   - blas_f64_to_bf16_rne: exact IEEE-754 single-round f64 -> BF16 round-to-nearest-even
+note   - blas_ref_gemm_bf16 / _dx / _dw: independent BF16 FWD, dX, dW with FP32 FMA accumulation
+note   - blas_ref_gemm_nvfp4_fwd / _dx / _dw: independent direct-UE4M3 + E2M1 + Sylvester D*H16*D + Philox SR
+note   - blas_ref_splitk_check: deterministic split-K tree reduction check (S=1 vs S=2 vs S=4)
+note   - blas_ref_splitk_repeat_bits: bit-identical repetition check for fixed split-K config (0-bit XOR)
+note   - blas_ref_splitk_cross_cfg: cross-config FP32 numerical agreement & ULP delta (S=1 vs S=2 vs S=4)
+note   - blas_ref_ternary_pack5 / blas_ref_ternary_unpack5: exact 5-trits/byte base-3 codec
+note Zero globals: compiles cleanly as both bare OM-2 function unit and program-mode module.
+
+const ORA_F64_SIGN ulong 9223372036854775808
+const ORA_F64_INF ulong 9218868437227405312
+const ORA_F64_QNAN ulong 2251799813685248
+const ORA_F64_IMP1 ulong 4503599627370496
+const ORA_F64_FRAC_MASK ulong 4503599627370495
+const ORA_BF16_LOW45_MASK ulong 35184372088831
+const ORA_BF16_HALF45 ulong 17592186044416
+const ORA_BF16_MIN_SUB_BITS ulong 4008203668359741440
+
+fn ora_bf16_subnorm sign_bit ulong exp64 ulong frac64 ulong to f64
+shift = sub ulong 942 exp64
+sig = or frac64 ORA_F64_IMP1
+q = shr sig shift
+half = shl ulong 1 sub shift 1
+rem_v = and sig sub shl ulong 1 shift 1
+if or gt rem_v half and eq rem_v half eq and q 1 1
+q = add q 1
+end
+if eq q 0
+ret bitcast f64 sign_bit
+end
+unit = bitcast f64 ORA_BF16_MIN_SUB_BITS
+val = mul f64 q unit
+ret bitcast f64 or sign_bit bitcast ulong val
+end
+
+fn ora_bf16_norm sign_bit ulong exp64 ulong frac64 ulong to f64
+low45 = and frac64 ORA_BF16_LOW45_MASK
+m7 = shr frac64 45
+top = or shl exp64 7 m7
+if or gt low45 ORA_BF16_HALF45 and eq low45 ORA_BF16_HALF45 eq and m7 1 1
+top = add top 1
+end
+exp_out = shr top 7
+if ge exp_out 1151
+ret bitcast f64 or sign_bit ORA_F64_INF
+end
+frac_out = shl and top 127 45
+ret bitcast f64 or sign_bit or shl exp_out 52 frac_out
+end
+
+note Exact single-rounding IEEE-754 f64 -> BF16 round-to-nearest-even (returned as f64)
+fn blas_f64_to_bf16_rne x f64 to f64
+bits = bitcast ulong x
+sign_bit = and bits ORA_F64_SIGN
+exp64 = and shr bits 52 2047
+frac64 = and bits ORA_F64_FRAC_MASK
+if eq exp64 2047
+if ne frac64 0
+ret bitcast f64 or bits ORA_F64_QNAN
+end
+ret x
+end
+if ge exp64 1151
+ret bitcast f64 or sign_bit ORA_F64_INF
+end
+if ge exp64 897
+ret ora_bf16_norm sign_bit exp64 frac64
+end
+if ge exp64 889
+ret ora_bf16_subnorm sign_bit exp64 frac64
+end
+ret bitcast f64 sign_bit
+end
+
+fn ora_dot_bf16_f32 a view f64 256 b view f64 256 row_off ulong col ulong k ulong n ulong to f64
+acc = f32 0.0
+for p ulong k bound 16
+av = f32 blas_f64_to_bf16_rne get a add row_off p
+bv = f32 blas_f64_to_bf16_rne get b add mul p n col
+acc = add acc mul av bv
+end
+ret f64 acc
+end
+
+note Reference BF16 GEMM (m, n, k <= 16): BF16-rounded inputs, FP32-accurate FMA accumulation
+fn blas_ref_gemm_bf16 a view f64 256 b view f64 256 c edit f64 256 m ulong n ulong k ulong to void
+if or gt m 16 or gt n 16 gt k 16
+ret
+end
+for i ulong m bound 16
+row_off = mul i k
+out_off = mul i n
+for j ulong n bound 16
+v = ora_dot_bf16_f32 view a view b row_off j k n
+put c add out_off j v
+end
+end
+end
+
+fn ora_dot_slice_f64 a view f64 256 b view f64 256 row_off ulong col ulong n ulong rng ulong to f64
+p = shr rng 32
+k_end = and rng 4294967295
+acc = f64 0.0
+while lt p k_end bound 16
+av = blas_f64_to_bf16_rne get a add row_off p
+bv = blas_f64_to_bf16_rne get b add mul p n col
+acc = add acc mul av bv
+p = add p 1
+end
+ret acc
+end
+
+fn ora_splitk_s2 a view f64 256 b view f64 256 row_off ulong col ulong n ulong k ulong to f64
+q2 = div k 2
+s2a = ora_dot_slice_f64 view a view b row_off col n q2
+s2b = ora_dot_slice_f64 view a view b row_off col n or shl q2 32 k
+ret add s2a s2b
+end
+
+fn ora_splitk_s4 a view f64 256 b view f64 256 row_off ulong col ulong n ulong k ulong to f64
+q1 = div k 4
+q2 = div k 2
+q3 = div mul k 3 4
+p0 = ora_dot_slice_f64 view a view b row_off col n q1
+p1 = ora_dot_slice_f64 view a view b row_off col n or shl q1 32 q2
+t01 = add p0 p1
+p2 = ora_dot_slice_f64 view a view b row_off col n or shl q2 32 q3
+p3 = ora_dot_slice_f64 view a view b row_off col n or shl q3 32 k
+ret add t01 add p2 p3
+end
+
+fn ora_splitk_elem_err a view f64 256 b view f64 256 row_off ulong col ulong n ulong k ulong to f64
+s1 = ora_dot_slice_f64 view a view b row_off col n k
+s2 = ora_splitk_s2 view a view b row_off col n k
+s4 = ora_splitk_s4 view a view b row_off col n k
+e12 = fabs sub s1 s2
+e14 = fabs sub s1 s4
+e24 = fabs sub s2 s4
+ret fmax e12 fmax e14 e24
+end
+
+note Verify deterministic split-K tree reduction (S=1 vs S=2 vs S=4 in fixed slice order, Lock 1)
+fn blas_ref_splitk_check a view f64 256 b view f64 256 m ulong n ulong k ulong to f64
+if or gt m 16 or gt n 16 gt k 16
+ret f64 1.0
+end
+max_err = f64 0.0
+for i ulong m bound 16
+row_off = mul i k
+for j ulong n bound 16
+e = ora_splitk_elem_err view a view b row_off j n k
+max_err = fmax max_err e
+end
+end
+ret max_err
+end
+
+fn ora_trit_digit t long to ulong
+if lt t 0
+ret 0
+end
+if gt t 0
+ret 2
+end
+ret 1
+end
+
+note Pack 5 trits (t0..t4 in {-1, 0, +1}) into one base-3 byte in 0..242 (243 states < 256)
+fn blas_ref_ternary_pack5 t0 long t1 long t2 long t3 long t4 long to ulong
+v = ora_trit_digit t4
+v = add mul v 3 ora_trit_digit t3
+v = add mul v 3 ora_trit_digit t2
+v = add mul v 3 ora_trit_digit t1
+ret add mul v 3 ora_trit_digit t0
+end
+
+note Unpack trit idx (0..4) from base-3 packed byte (0..242) to {-1, 0, +1}
+fn blas_ref_ternary_unpack5 packed ulong idx ulong to long
+if or ge packed 243 ge idx 5
+ret 0
+end
+v = packed
+for i ulong idx bound 5
+v = div v 3
+end
+ret sub long rem v 3 1
+end
+
+note ---- Independent BF16 DX (dY @ W^T) & DW (X^T @ dY) Oracles (Experiment N3) ----
+
+fn ora_dot_bf16_dx dy view f64 256 w view f64 256 dy_row ulong w_row ulong n ulong to f64
+acc = f32 0.0
+for j ulong n bound 16
+dv = f32 blas_f64_to_bf16_rne get dy add dy_row j
+wv = f32 blas_f64_to_bf16_rne get w add w_row j
+acc = add acc mul dv wv
+end
+ret f64 acc
+end
+
+note Independent BF16 input-gradient dX[m,k] = dY[m,n] @ W[k,n]^T with FP32 FMA accumulation.
+fn blas_ref_gemm_bf16_dx dy view f64 256 w view f64 256 dx edit f64 256 m ulong k ulong n ulong to void
+if or gt m 16 or gt k 16 gt n 16
+ret
+end
+for i ulong m bound 16
+dy_r = mul i n
+dx_r = mul i k
+for p ulong k bound 16
+put dx add dx_r p ora_dot_bf16_dx view dy view w dy_r mul p n n
+end
+end
+end
+
+fn ora_dot_bf16_dw x view f64 256 dy view f64 256 p ulong j ulong m ulong kn ulong to f64
+k = shr kn 16
+n = and kn 65535
+acc = f32 0.0
+for i ulong m bound 16
+xv = f32 blas_f64_to_bf16_rne get x add mul i k p
+dv = f32 blas_f64_to_bf16_rne get dy add mul i n j
+acc = add acc mul xv dv
+end
+ret f64 acc
+end
+
+note Independent BF16 weight-gradient dW[k,n] = X[m,k]^T @ dY[m,n] with FP32 FMA accumulation.
+fn blas_ref_gemm_bf16_dw x view f64 256 dy view f64 256 dw edit f64 256 m ulong k ulong n ulong to void
+if or gt m 16 or gt k 16 gt n 16
+ret
+end
+kn = or shl k 16 n
+for p ulong k bound 16
+row_o = mul p n
+for j ulong n bound 16
+put dw add row_o j ora_dot_bf16_dw view x view dy p j m kn
+end
+end
+end
+
+note ---- Independent NVFP4 Code Path (Direct UE4M3 Grid + E2M1 + Sylvester D*H16*D + Philox SR) ----
+
+fn ora_pop4 x ulong to ulong
+c = ulong 0
+v = x
+for b ulong 4
+c = add c and v 1
+v = shr v 1
+end
+ret c
+end
+
+note Independent direct UE4M3 scale lookup via exhaustive 126-level representable grid (no shared encoder code).
+fn ora_nv4_ue4m3_direct amax f64 to f64
+if le amax 0.0f64
+ret 0.0f64
+end
+s = div fabs amax 6.0f64
+if le s 0.001953125f64
+ret 0.001953125f64
+end
+if ge s 448.0f64
+ret 448.0f64
+end
+best = 0.001953125f64
+best_d = 1.0e30f64
+for code ulong 126
+c = add code 1
+e = shr c 3
+m = and c 7
+cand = 0.0f64
+if eq e 0
+cand = mul f64 m 0.001953125f64
+else
+cand = mul bitcast f64 shl add e 1016 52 add 1.0f64 div f64 m 8.0f64
+end
+d = fabs sub s cand
+if lt d best_d
+best_d = d
+best = cand
+else
+if and eq d best_d eq and c 1 0
+best = cand
+end
+end
+end
+ret best
+end
+
+fn ora_nv4_e2m1_tbl idx ulong to f64
+if eq idx 0
+ret 0.0f64
+end
+if eq idx 1
+ret 0.5f64
+end
+if eq idx 2
+ret 1.0f64
+end
+if eq idx 3
+ret 1.5f64
+end
+if eq idx 4
+ret 2.0f64
+end
+if eq idx 5
+ret 3.0f64
+end
+if eq idx 6
+ret 4.0f64
+end
+ret 6.0f64
+end
+
+fn ora_nv4_e2m1_rne x f64 to f64
+a = fabs x
+best = 0.0f64
+best_d = 1.0e30f64
+for k ulong 8
+cand = ora_nv4_e2m1_tbl k
+d = fabs sub a cand
+if lt d best_d
+best_d = d
+best = cand
+else
+if and eq d best_d eq and k 1 0
+best = cand
+end
+end
+end
+if and lt x 0.0f64 gt best 0.0f64
+ret neg best
+end
+ret best
+end
+
+fn ora_philox32 ctr ulong key ulong to ulong
+c0 = and ctr 4294967295
+c1 = and shr ctr 32 4294967295
+c2 = ulong 0
+c3 = ulong 0
+k0 = and key 4294967295
+k1 = and shr key 32 4294967295
+for r ulong 10
+p0 = mul 3528531795 c0
+p1 = mul 3449720151 c2
+n0 = and xor xor shr p1 32 c1 k0 4294967295
+n1 = and p1 4294967295
+n2 = and xor xor shr p0 32 c3 k1 4294967295
+n3 = and p0 4294967295
+c0 = n0
+c1 = n1
+c2 = n2
+c3 = n3
+k0 = and add k0 2654435769 4294967295
+k1 = and add k1 3144134277 4294967295
+end
+ret c0
+end
+
+fn ora_nv4_e2m1_sr x f64 ctr ulong key ulong to f64
+a = fabs x
+res = 6.0f64
+if lt a 6.0f64
+lo = 0.0f64
+hi = 0.5f64
+for k ulong 7
+vk = ora_nv4_e2m1_tbl k
+vn = ora_nv4_e2m1_tbl add k 1
+if and ge a vk lt a vn
+lo = vk
+hi = vn
+end
+end
+u = div add f64 ora_philox32 ctr key 0.5f64 4294967296.0f64
+if lt mul u sub hi lo sub a lo
+res = hi
+else
+res = lo
+end
+end
+if and lt x 0.0f64 gt res 0.0f64
+ret neg res
+end
+ret res
+end
+
+note Independent Sylvester-Hadamard symmetric transform (D * H16 * D) via explicit (-1)^popcnt(i&j) sum.
+fn ora_rht16_sylvester inp view f64 16 dst edit f64 16 sgn_mask ulong to void
+for i ulong 16
+di = 1.0f64
+if ne and shr sgn_mask i 1 0
+di = -1.0f64
+end
+acc = 0.0f64
+for j ulong 16
+dj = 1.0f64
+if ne and shr sgn_mask j 1 0
+dj = -1.0f64
+end
+h = 1.0f64
+if ne and ora_pop4 and i j 1 0
+h = -1.0f64
+end
+acc = add acc mul mul h dj get inp j
+end
+put dst i mul mul 0.25f64 di acc
+end
+end
+
+fn ora_nv4_quant_1d_to_qa x view f64 256 qa edit f64 256 rc_pk ulong sr ulong key ulong to void
+rows = shr rc_pk 16
+cols = and rc_pk 65535
+for r ulong rows bound 16
+ro = mul r cols
+am = 0.0f64
+for c ulong cols bound 16
+am = fmax am fabs get x add ro c
+end
+sc = ora_nv4_ue4m3_direct am
+for c2 ulong cols bound 16
+qv = 0.0f64
+if gt sc 0.0f64
+sv = div get x add ro c2 sc
+if eq sr 0
+qv = mul ora_nv4_e2m1_rne sv sc
+else
+qv = mul ora_nv4_e2m1_sr sv add ro c2 key sc
+end
+end
+put qa add ro c2 qv
+end
+end
+end
+
+fn ora_nv4_quant_2d_to_qb w view f64 256 qb edit f64 256 rows ulong cols ulong to void
+tot = mul rows cols
+am = 0.0f64
+for i ulong tot bound 256
+am = fmax am fabs get w i
+end
+sc = ora_nv4_ue4m3_direct am
+for i2 ulong tot bound 256
+qv = 0.0f64
+if gt sc 0.0f64
+qv = mul ora_nv4_e2m1_rne div get w i2 sc sc
+end
+put qb i2 qv
+end
+end
+
+fn ora_nv4_dot_fwd qa view f64 256 qb view f64 256 xr ulong j ulong k ulong n ulong to f64
+acc = f32 0.0
+for p ulong k bound 16
+acc = add acc mul f32 get qa add xr p f32 get qb add mul p n j
+end
+ret f64 acc
+end
+
+note Independent NVFP4 FWD GEMM Y[m,n] = Q_1D(X[m,k]) @ Q_2D(W[k,n]) with FP32 accumulation.
+fn blas_ref_gemm_nvfp4_fwd x view f64 256 w view f64 256 y edit f64 256 m ulong k ulong n ulong to void
+qa = new f64 256 0.0
+qb = new f64 256 0.0
+if or gt m 16 or gt k 16 gt n 16
+ret
+end
+ora_nv4_quant_1d_to_qa view x edit qa or shl m 16 k 0 42
+ora_nv4_quant_2d_to_qb view w edit qb k n
+for i ulong m bound 16
+xr = mul i k
+yr = mul i n
+for j ulong n bound 16
+put y add yr j ora_nv4_dot_fwd view qa view qb xr j k n
+end
+end
+end
+
+fn ora_nv4_dot_dx qa view f64 256 qb view f64 256 dr ulong wr ulong n ulong to f64
+acc = f32 0.0
+for j ulong n bound 16
+acc = add acc mul f32 get qa add dr j f32 get qb add wr j
+end
+ret f64 acc
+end
+
+note Independent NVFP4 DX GEMM dX[m,k] = Q_1D_SR(dY[m,n]) @ Q_2D(W[k,n])^T with FP32 accumulation.
+fn blas_ref_gemm_nvfp4_dx dy view f64 256 w view f64 256 dx edit f64 256 m ulong k ulong n ulong to void
+qa = new f64 256 0.0
+qb = new f64 256 0.0
+if or gt m 16 or gt k 16 gt n 16
+ret
+end
+ora_nv4_quant_1d_to_qa view dy edit qa or shl m 16 n 1 77
+ora_nv4_quant_2d_to_qb view w edit qb k n
+for i ulong m bound 16
+dr = mul i n
+xr = mul i k
+for p ulong k bound 16
+put dx add xr p ora_nv4_dot_dx view qa view qb dr mul p n n
+end
+end
+end
+
+fn ora_nv4_rht_qstore v_out view f64 16 qdst edit f64 256 sc f64 base ulong sr ulong to void
+for j ulong 16
+qv = 0.0f64
+if gt sc 0.0f64
+sv = div get v_out j sc
+if eq sr 0
+qv = mul ora_nv4_e2m1_rne sv sc
+else
+qv = mul ora_nv4_e2m1_sr sv add base j 77 sc
+end
+end
+put qdst add base j qv
+end
+end
+
+fn ora_nv4_rht_col src view f64 256 qdst edit f64 256 mn_pk ulong c ulong sr ulong to void
+v_in = new f64 16 0.0
+v_out = new f64 16 0.0
+m = shr mn_pk 16
+ncols = and mn_pk 65535
+for r ulong 16
+if lt r m
+put v_in r get src add mul r ncols c
+else
+put v_in r 0.0f64
+end
+end
+ora_rht16_sylvester v_in edit v_out 43690
+am = 0.0f64
+for i ulong 16
+am = fmax am fabs get v_out i
+end
+sc = ora_nv4_ue4m3_direct am
+ora_nv4_rht_qstore view v_out edit qdst sc mul c 16 sr
+end
+
+fn ora_nv4_dot_dw qa view f64 256 qb view f64 256 ab ulong bb ulong to f64
+acc = f32 0.0
+for q ulong 16
+acc = add acc mul f32 get qa add ab q f32 get qb add bb q
+end
+ret f64 acc
+end
+
+fn ora_nv4_dw_mm qa view f64 256 qb view f64 256 dw edit f64 256 k ulong n ulong to void
+for p2 ulong k bound 16
+ab = mul p2 16
+wr = mul p2 n
+for j2 ulong n bound 16
+put dw add wr j2 ora_nv4_dot_dw view qa view qb ab mul j2 16
+end
+end
+end
+
+note Independent NVFP4 DW GEMM dW[k,n] = (H*X)^T @ (H*dY) with Sylvester RHT16 + Philox SR + FP32 accumulation.
+fn blas_ref_gemm_nvfp4_dw x view f64 256 dy view f64 256 dw edit f64 256 m ulong k ulong n ulong to void
+qa = new f64 256 0.0
+qb = new f64 256 0.0
+if or gt m 16 or gt k 16 gt n 16
+ret
+end
+for p ulong k bound 16
+ora_nv4_rht_col view x edit qa or shl m 16 k p 0
+end
+for j ulong n bound 16
+ora_nv4_rht_col view dy edit qb or shl m 16 n j 1
+end
+ora_nv4_dw_mm view qa view qb edit dw k n
+end
+
+note ---- Explicit Two-Part Split-K Oracle: (a) Fixed-Config Bit Identity vs (b) Cross-Config FP32 Diff ----
+
+fn ora_dot_slice_f32 a view f64 256 b view f64 256 row_off ulong col ulong n ulong rng ulong to f32
+p = shr rng 32
+k_end = and rng 4294967295
+acc = f32 0.0
+while lt p k_end bound 16
+av = f32 blas_f64_to_bf16_rne get a add row_off p
+bv = f32 blas_f64_to_bf16_rne get b add mul p n col
+acc = add acc mul av bv
+p = add p 1
+end
+ret acc
+end
+
+fn ora_splitk_f32_s4 a view f64 256 b view f64 256 row_off ulong col ulong n ulong k ulong to f32
+q1 = div k 4
+q2 = div k 2
+q3 = div mul k 3 4
+p0 = ora_dot_slice_f32 view a view b row_off col n q1
+p1 = ora_dot_slice_f32 view a view b row_off col n or shl q1 32 q2
+p2 = ora_dot_slice_f32 view a view b row_off col n or shl q2 32 q3
+p3 = ora_dot_slice_f32 view a view b row_off col n or shl q3 32 k
+ret add add p0 p1 add p2 p3
+end
+
+fn ora_splitk_f32_cfg a view f64 256 b view f64 256 row_off ulong col ulong n ulong k_sp ulong to f32
+k = and k_sp 65535
+sp = shr k_sp 16
+if eq sp 1
+ret ora_dot_slice_f32 view a view b row_off col n k
+end
+if eq sp 2
+q2 = div k 2
+s0 = ora_dot_slice_f32 view a view b row_off col n q2
+s1 = ora_dot_slice_f32 view a view b row_off col n or shl q2 32 k
+ret add s0 s1
+end
+ret ora_splitk_f32_s4 view a view b row_off col n k
+end
+
+fn ora_pop32 x uint to ulong
+c = ulong 0
+v = x
+for i ulong 32
+c = add c ulong and v 1
+v = shr v 1
+end
+ret c
+end
+
+note (a) Bit-identical repetition check with fixed split-K config (splits in {1, 2, 4}). Returns total differing bits (0).
+fn blas_ref_splitk_repeat_bits a view f64 256 b view f64 256 m ulong n ulong k ulong splits ulong to ulong
+if or gt m 16 or gt n 16 gt k 16
+ret 999
+end
+k_sp = or shl splits 16 k
+diff = ulong 0
+for i ulong m bound 16
+row_o = mul i k
+for j ulong n bound 16
+v1 = ora_splitk_f32_cfg view a view b row_o j n k_sp
+v2 = ora_splitk_f32_cfg view a view b row_o j n k_sp
+diff = add diff ora_pop32 xor bitcast uint v1 bitcast uint v2
+end
+end
+ret diff
+end
+
+fn ora_u32_abs_diff a uint b uint to ulong
+if ge a b
+ret ulong sub a b
+end
+ret ulong sub b a
+end
+
+fn ora_sk_pair_abs a view f64 256 b view f64 256 row_o ulong j ulong n ulong k ulong to f64
+s1 = ora_splitk_f32_cfg view a view b row_o j n or shl ulong 1 16 k
+s2 = ora_splitk_f32_cfg view a view b row_o j n or shl ulong 2 16 k
+s4 = ora_splitk_f32_cfg view a view b row_o j n or shl ulong 4 16 k
+d12 = fabs sub f64 s1 f64 s2
+d14 = fabs sub f64 s1 f64 s4
+d24 = fabs sub f64 s2 f64 s4
+ret fmax d12 fmax d14 d24
+end
+
+fn ora_sk_pair_ulp a view f64 256 b view f64 256 row_o ulong j ulong n ulong k ulong to ulong
+s1 = ora_splitk_f32_cfg view a view b row_o j n or shl ulong 1 16 k
+s2 = ora_splitk_f32_cfg view a view b row_o j n or shl ulong 2 16 k
+s4 = ora_splitk_f32_cfg view a view b row_o j n or shl ulong 4 16 k
+u12 = ora_u32_abs_diff bitcast uint s1 bitcast uint s2
+u14 = ora_u32_abs_diff bitcast uint s1 bitcast uint s4
+if gt u14 u12
+ret u14
+end
+ret u12
+end
+
+note (b) Cross-config FP32 split-K max abs difference (S=1 vs S=2 vs S=4).
+fn blas_ref_splitk_cross_cfg a view f64 256 b view f64 256 m ulong n ulong k ulong to f64
+if or gt m 16 or gt n 16 gt k 16
+ret 1.0f64
+end
+mx = 0.0f64
+for i ulong m bound 16
+row_o = mul i k
+for j ulong n bound 16
+mx = fmax mx ora_sk_pair_abs view a view b row_o j n k
+end
+end
+ret mx
+end
+
+note (b2) Cross-config FP32 split-K max ULP difference (S=1 vs S=2 vs S=4).
+fn blas_ref_splitk_cross_ulp a view f64 256 b view f64 256 m ulong n ulong k ulong to ulong
+if or gt m 16 or gt n 16 gt k 16
+ret 999
+end
+mu = ulong 0
+for i ulong m bound 16
+row_o = mul i k
+for j ulong n bound 16
+u = ora_sk_pair_ulp view a view b row_o j n k
+if gt u mu
+mu = u
+end
+end
+end
+ret mu
+end
