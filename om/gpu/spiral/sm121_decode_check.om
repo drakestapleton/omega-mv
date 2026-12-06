@@ -1,0 +1,766 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note om/gpu/spiral/sm121_decode_check.om
+note Native pure-OM-2 Blackwell GB10 (SM121) 128-bit SASS instruction decoder,
+note independent byte-fixture verifier, bw_enc_sm121_v2 bitfield cross-checker,
+note and zero-FP32-atomic Lock 1 auditor for experiment OM2-SPIRAL-REGALLOC-001 (GB10-02).
+note Zero C, Python, Rust, or CUDA dependencies.
+
+const DEC_CLS_UNKNOWN      ulong 0
+const DEC_CLS_NOP          ulong 1
+const DEC_CLS_EXIT         ulong 2
+const DEC_CLS_BRA          ulong 3
+const DEC_CLS_BAR_SYNC     ulong 4
+const DEC_CLS_MEMBAR_SYS   ulong 5
+const DEC_CLS_FADD         ulong 6
+const DEC_CLS_FMUL         ulong 7
+const DEC_CLS_FFMA         ulong 8
+const DEC_CLS_HMMA_16816   ulong 9
+const DEC_CLS_OMMA_16864   ulong 10
+const DEC_CLS_OMMA_SP168128 ulong 11
+const DEC_CLS_F2FP_BF16    ulong 12
+const DEC_CLS_F2FP_E4M3    ulong 13
+const DEC_CLS_F2FP_E2M1    ulong 14
+const DEC_CLS_LDG          ulong 15
+const DEC_CLS_STG          ulong 16
+const DEC_CLS_LDS          ulong 17
+const DEC_CLS_STS          ulong 18
+const DEC_CLS_S2R          ulong 19
+const DEC_CLS_LDC          ulong 20
+const DEC_CLS_LDCU         ulong 21
+const DEC_CLS_MOV          ulong 22
+const DEC_CLS_IADD3        ulong 23
+const DEC_CLS_IMAD         ulong 24
+const DEC_CLS_SHFL         ulong 25
+const DEC_CLS_LOP3         ulong 26
+const DEC_CLS_ISETP        ulong 27
+const DEC_CLS_MUFU         ulong 28
+const DEC_CLS_FMAX         ulong 29
+const DEC_CLS_SHR          ulong 30
+const DEC_CLS_PRMT         ulong 31
+const DEC_CLS_FSETP        ulong 32
+const DEC_CLS_FSEL         ulong 33
+const DEC_CLS_VOTE         ulong 34
+const DEC_CLS_POPC         ulong 35
+const DEC_CLS_FP_ATOMIC    ulong 90
+const DEC_CLS_STG_MMIO_BUG ulong 91
+const DEC_CLS_ILLEGAL_UC   ulong 92
+const DEC_CLS_ERRBAR       ulong 93
+
+const DEC_POL_EF   ulong 0
+const DEC_POL_NORM ulong 1
+const DEC_POL_EL   ulong 2
+const DEC_POL_LU   ulong 3
+
+const DEC_SZ_32  ulong 32
+const DEC_SZ_64  ulong 64
+const DEC_SZ_128 ulong 128
+
+note Decoded SM121 instruction fields in dec_f[0..15]:
+note  0=cls, 1=op12, 2=pred, 3=rd, 4=ra, 5=rb, 6=rc,
+note  7=stall, 8=yield, 9=wbar, 10=rbar, 11=wmask,
+note  12=l2_pol, 13=mem_bits, 14=rsa_or_ur, 15=rsb_or_sub
+global dec_f ulong 16
+
+note 16-byte raw instruction scratch buffer for byte-fixture decoding
+global dec_raw uchar 16
+
+note Audit summary counters for multi-instruction stream scans:
+note  0=total, 1=hmma, 2=omma_dense, 3=omma_sp, 4=ldg_el, 5=stg_el,
+note  6=ldg_ef, 7=ldg_lu, 8=bar_sync, 9=fadd_fmul_ffma,
+note  10=fp_atomic, 11=has_exit, 12=hazard_cnt, 13=max_gpr, 14=unknown_cnt, 15=stg_mmio
+global dec_sum ulong 16
+
+note Output formatting buffer
+global obuf uchar 4096
+global olen ulong 1
+
+text t_hdr "OMEGA-SM121-DECODE-CHECK: start\n"
+text t_pass "OMEGA-SM121-DECODE-CHECK PASS fixtures="
+text t_nc   " neg_controls="
+text t_v2   " v2_crosscheck="
+text t_fnd  " v2_defects_caught="
+text t_fa   " fp_atomics=0\n"
+text t_fail "OMEGA-SM121-DECODE-CHECK FAIL code="
+text t_nl   "\n"
+text t_d1   "  FINDING_SM121_01: bw_enc_sm121_v2 v2_stg_pol_bits(L2_EF)=0x0c111100 sets bit16 -> STG.E.MMIO.GPU (true STG.E.EF=0x0c001100)\n"
+text t_d2   "  FINDING_SM121_02: bw_enc_sm121_v2 v2_ldgsts128 op12=0x9ae (31150) -> ILLEGAL uC op on SM121\n"
+text t_d3   "  FINDING_SM121_03: bw_enc_sm121_v2 v2_ldsm4 op12=0x9ab (31147) -> ERRBAR on SM121 (not LDSM)\n"
+
+fn oput c uchar to void
+n = get olen 0
+if lt n 4096
+put obuf n c
+put olen 0 add n 1
+end
+end
+
+fn ostr s view uchar * to void
+for i ulong len s bound 256
+oput get s i
+end
+end
+
+fn odec v ulong to void
+d = new uchar 24 0
+n = ulong 0
+x = v
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+while gt x 0 bound 24
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+end
+while gt n 0 bound 24
+n = sub n 1
+oput get d n
+end
+end
+
+fn oflush to void
+n = get olen 0
+if gt n 0
+r = write 1 obuf 0 n
+put olen 0 0
+end
+end
+
+fn dec_clear to void
+for i ulong 16
+put dec_f i 0
+end
+end
+
+fn dec_sum_clear to void
+for i ulong 16
+put dec_sum i 0
+end
+end
+
+fn dec_rd_u32_le off ulong to ulong
+b0 = ulong get dec_raw off
+b1 = shl ulong get dec_raw add off 1 8
+b2 = shl ulong get dec_raw add off 2 16
+b3 = shl ulong get dec_raw add off 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn dec_put_raw4 off ulong b0 ulong b1 ulong b2 ulong b3 ulong to void
+put dec_raw off uchar and b0 255
+put dec_raw add off 1 uchar and b1 255
+put dec_raw add off 2 uchar and b2 255
+put dec_raw add off 3 uchar and b3 255
+end
+
+fn dec_is_fp_atomic_op op12 ulong to bool
+if or eq op12 0x9a3 eq op12 0x3a3
+ret true
+end
+if or eq op12 0x3a8 or eq op12 0x9a8 or eq op12 0x3aa eq op12 0x9aa
+ret true
+end
+if or eq op12 0x3a9 or eq op12 0x9a9 or eq op12 0x38a eq op12 0x98a
+ret true
+end
+if or eq op12 0x38b eq op12 0x98b
+ret true
+end
+ret false
+end
+
+fn dec_mem_sz_bits w2 ulong to ulong
+sz = and shr w2 9 7
+if eq sz 4
+ret DEC_SZ_32
+end
+if eq sz 5
+ret DEC_SZ_64
+end
+if eq sz 6
+ret DEC_SZ_128
+end
+ret 0
+end
+
+fn dec_classify_tc op12 ulong w1 ulong w2 ulong to ulong
+if eq op12 0x23c
+sub_h = and shr w2 8 65535
+if eq sub_h 0x0418
+ret DEC_CLS_HMMA_16816
+end
+ret DEC_CLS_UNKNOWN
+end
+if eq op12 0x47f
+sub_o = and shr w2 8 65535
+put dec_f 14 and shr w1 8 255
+put dec_f 15 and shr w1 20 255
+if eq sub_o 0x043e
+ret DEC_CLS_OMMA_16864
+end
+if eq sub_o 0x053e
+ret DEC_CLS_OMMA_SP168128
+end
+ret DEC_CLS_UNKNOWN
+end
+if eq op12 0x23e
+sub_f = and shr w2 16 4095
+if eq and w2 0xffff 0x10ff
+ret DEC_CLS_F2FP_BF16
+end
+if eq sub_f 0x480
+ret DEC_CLS_F2FP_E4M3
+end
+if eq sub_f 0x420
+ret DEC_CLS_F2FP_E2M1
+end
+ret DEC_CLS_UNKNOWN
+end
+ret DEC_CLS_UNKNOWN
+end
+
+fn dec_classify_mem op12 ulong w1 ulong w2 ulong to ulong
+if eq op12 0x981
+put dec_f 12 and shr w2 20 3
+put dec_f 13 dec_mem_sz_bits w2
+put dec_f 14 and w1 255
+put dec_f 15 and shr w1 8 16777215
+ret DEC_CLS_LDG
+end
+if eq op12 0x986
+put dec_f 12 and shr w2 20 3
+put dec_f 13 dec_mem_sz_bits w2
+put dec_f 14 and w2 255
+put dec_f 15 and shr w1 8 16777215
+if ne and shr w2 16 1 0
+ret DEC_CLS_STG_MMIO_BUG
+end
+ret DEC_CLS_STG
+end
+if eq op12 0x984
+put dec_f 13 dec_mem_sz_bits w2
+put dec_f 15 and shr w1 8 16777215
+ret DEC_CLS_LDS
+end
+if eq op12 0x988
+put dec_f 13 dec_mem_sz_bits w2
+put dec_f 15 and shr w1 8 16777215
+ret DEC_CLS_STS
+end
+if eq op12 0x9ae
+ret DEC_CLS_ILLEGAL_UC
+end
+if eq op12 0x9ab
+ret DEC_CLS_ERRBAR
+end
+ret DEC_CLS_UNKNOWN
+end
+
+fn dec_classify_alu op12 ulong to ulong
+if eq op12 0x918
+ret DEC_CLS_NOP
+end
+if eq op12 0x94d
+ret DEC_CLS_EXIT
+end
+if eq op12 0x947
+ret DEC_CLS_BRA
+end
+if eq op12 0xb1d
+ret DEC_CLS_BAR_SYNC
+end
+if eq op12 0x992
+ret DEC_CLS_MEMBAR_SYS
+end
+if eq op12 0x221
+ret DEC_CLS_FADD
+end
+if eq op12 0x220
+ret DEC_CLS_FMUL
+end
+if eq op12 0x223
+ret DEC_CLS_FFMA
+end
+if eq op12 0x209
+ret DEC_CLS_FMAX
+end
+if eq op12 0x308
+ret DEC_CLS_MUFU
+end
+if eq op12 0x919
+ret DEC_CLS_S2R
+end
+if eq op12 0xb82
+ret DEC_CLS_LDC
+end
+if eq op12 0x7ac
+ret DEC_CLS_LDCU
+end
+if or eq op12 0x202 eq op12 0x802
+ret DEC_CLS_MOV
+end
+if or eq op12 0x210 eq op12 0x810
+ret DEC_CLS_IADD3
+end
+if or eq op12 0x224 or eq op12 0x824 or eq op12 0x225 eq op12 0x825
+ret DEC_CLS_IMAD
+end
+if eq op12 0xf89
+ret DEC_CLS_SHFL
+end
+if or eq op12 0x212 eq op12 0x812
+ret DEC_CLS_LOP3
+end
+if or eq op12 0x20c eq op12 0x80c
+ret DEC_CLS_ISETP
+end
+if eq op12 0x819
+ret DEC_CLS_SHR
+end
+if or eq op12 0x816 eq op12 0x216
+ret DEC_CLS_PRMT
+end
+if eq op12 0x20b
+ret DEC_CLS_FSETP
+end
+if eq op12 0x208
+ret DEC_CLS_FSEL
+end
+if eq op12 0x806
+ret DEC_CLS_VOTE
+end
+if eq op12 0x309
+ret DEC_CLS_POPC
+end
+ret DEC_CLS_UNKNOWN
+end
+
+note Core SM121 128-bit instruction decoder: populates dec_f[0..15] and returns class id.
+fn sm121_decode_words w0 ulong w1 ulong w2 ulong w3 ulong to ulong
+dec_clear
+op12 = and w0 4095
+pred = and shr w0 12 15
+rd = and shr w0 16 255
+ra = and shr w0 24 255
+rb = and w1 255
+rc = and w2 255
+st = and shr w3 9 15
+yld = and shr w3 13 1
+wb = and shr w3 14 7
+rb_bar = and shr w3 17 7
+wmask = and shr w3 20 63
+put dec_f 1 op12
+put dec_f 2 pred
+put dec_f 3 rd
+put dec_f 4 ra
+put dec_f 5 rb
+put dec_f 6 rc
+put dec_f 7 st
+put dec_f 8 yld
+put dec_f 9 wb
+put dec_f 10 rb_bar
+put dec_f 11 wmask
+if dec_is_fp_atomic_op op12
+put dec_f 0 DEC_CLS_FP_ATOMIC
+ret DEC_CLS_FP_ATOMIC
+end
+cls = dec_classify_tc op12 w1 w2
+if eq cls DEC_CLS_UNKNOWN
+cls = dec_classify_mem op12 w1 w2
+end
+if eq cls DEC_CLS_UNKNOWN
+cls = dec_classify_alu op12
+end
+put dec_f 0 cls
+ret cls
+end
+
+fn sm121_decode_raw_buf to ulong
+w0 = dec_rd_u32_le 0
+w1 = dec_rd_u32_le 4
+w2 = dec_rd_u32_le 8
+w3 = dec_rd_u32_le 12
+ret sm121_decode_words w0 w1 w2 w3
+end
+
+fn dec_track_gpr r ulong to void
+if lt r 254
+if gt r get dec_sum 13
+put dec_sum 13 r
+end
+end
+end
+
+fn sm121_audit_one w0 ulong w1 ulong w2 ulong w3 ulong to ulong
+cls = sm121_decode_words w0 w1 w2 w3
+put dec_sum 0 add get dec_sum 0 1
+if eq cls DEC_CLS_HMMA_16816
+put dec_sum 1 add get dec_sum 1 1
+dec_track_gpr add get dec_f 3 3
+end
+if eq cls DEC_CLS_OMMA_16864
+put dec_sum 2 add get dec_sum 2 1
+dec_track_gpr add get dec_f 3 3
+end
+if eq cls DEC_CLS_OMMA_SP168128
+put dec_sum 3 add get dec_sum 3 1
+dec_track_gpr add get dec_f 3 3
+end
+if eq cls DEC_CLS_LDG
+pol = get dec_f 12
+if eq pol DEC_POL_EL
+put dec_sum 4 add get dec_sum 4 1
+end
+if eq pol DEC_POL_EF
+put dec_sum 6 add get dec_sum 6 1
+end
+if eq pol DEC_POL_LU
+put dec_sum 7 add get dec_sum 7 1
+end
+dec_track_gpr get dec_f 3
+end
+if eq cls DEC_CLS_STG
+if eq get dec_f 12 DEC_POL_EL
+put dec_sum 5 add get dec_sum 5 1
+end
+end
+if eq cls DEC_CLS_BAR_SYNC
+put dec_sum 8 add get dec_sum 8 1
+end
+if or eq cls DEC_CLS_FADD or eq cls DEC_CLS_FMUL eq cls DEC_CLS_FFMA
+put dec_sum 9 add get dec_sum 9 1
+dec_track_gpr get dec_f 3
+end
+if eq cls DEC_CLS_FP_ATOMIC
+put dec_sum 10 add get dec_sum 10 1
+put dec_sum 12 add get dec_sum 12 1
+end
+if eq cls DEC_CLS_EXIT
+put dec_sum 11 1
+end
+if eq cls DEC_CLS_STG_MMIO_BUG
+put dec_sum 15 add get dec_sum 15 1
+put dec_sum 12 add get dec_sum 12 1
+end
+if or eq cls DEC_CLS_ILLEGAL_UC eq cls DEC_CLS_ERRBAR
+put dec_sum 12 add get dec_sum 12 1
+end
+if eq cls DEC_CLS_UNKNOWN
+put dec_sum 14 add get dec_sum 14 1
+end
+ret cls
+end
+
+note ---- Independent SM121 Raw Byte Fixtures (validated independently of bw_enc_sm121_v2) ----
+
+fn test_fixture_hmma to ulong
+note HMMA.16816.F32.BF16 R16, R4, R8, R16 (stall=4, wb=7, rb=7, pred=PT)
+note bytes LE: 3c 72 10 04 | 08 00 00 00 | 10 18 04 00 | 00 e8 0f 00
+dec_put_raw4 0 0x3c 0x72 0x10 0x04
+dec_put_raw4 4 0x08 0x00 0x00 0x00
+dec_put_raw4 8 0x10 0x18 0x04 0x00
+dec_put_raw4 12 0x00 0xe8 0x0f 0x00
+cls = sm121_decode_raw_buf
+if ne cls DEC_CLS_HMMA_16816
+ret 1
+end
+if or ne get dec_f 2 7 or ne get dec_f 3 16 or ne get dec_f 4 4 or ne get dec_f 5 8 ne get dec_f 6 16
+ret 2
+end
+if ne get dec_f 7 4
+ret 3
+end
+ret 0
+end
+
+fn test_fixture_omma_dense to ulong
+note OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X R16, R4, R12, R16, R2, R6, URZ (stall=8)
+note w0=0x0410747f w1=0x7060020c w2=0x00043e10 w3=0x000ff000
+dec_put_raw4 0 0x7f 0x74 0x10 0x04
+dec_put_raw4 4 0x0c 0x02 0x60 0x70
+dec_put_raw4 8 0x10 0x3e 0x04 0x00
+dec_put_raw4 12 0x00 0xf0 0x0f 0x00
+cls = sm121_decode_raw_buf
+if ne cls DEC_CLS_OMMA_16864
+ret 10
+end
+if or ne get dec_f 3 16 or ne get dec_f 4 4 or ne get dec_f 5 12 ne get dec_f 6 16
+ret 11
+end
+if or ne get dec_f 14 2 or ne get dec_f 15 6 ne get dec_f 7 8
+ret 12
+end
+ret 0
+end
+
+fn test_fixture_omma_sparse to ulong
+note OMMA.SF.SP.168128.F32.E2M1.E2M1.UE4M3.4X R16, R4, R12, R16, R2, R6, URZ, 0x0
+note w0=0x0410747f w1=0x7060020c w2=0x00053e10 w3=0x000fe400
+dec_put_raw4 0 0x7f 0x74 0x10 0x04
+dec_put_raw4 4 0x0c 0x02 0x60 0x70
+dec_put_raw4 8 0x10 0x3e 0x05 0x00
+dec_put_raw4 12 0x00 0xe4 0x0f 0x00
+cls = sm121_decode_raw_buf
+if ne cls DEC_CLS_OMMA_SP168128
+ret 20
+end
+if or ne get dec_f 3 16 or ne get dec_f 4 4 or ne get dec_f 5 12 ne get dec_f 6 16
+ret 21
+end
+if or ne get dec_f 14 2 or ne get dec_f 15 6 ne get dec_f 7 2
+ret 22
+end
+ret 0
+end
+
+fn test_fixture_ldg_policies to ulong
+note LDG.E.EL.128 R4, desc[UR63][R8.64]: w0=0x08047981 w1=0x0000003f w2=0x0c2e1d00 w3=0x000fe400
+dec_put_raw4 0 0x81 0x79 0x04 0x08
+dec_put_raw4 4 0x3f 0x00 0x00 0x00
+dec_put_raw4 8 0x00 0x1d 0x2e 0x0c
+dec_put_raw4 12 0x00 0xe4 0x0f 0x00
+cls = sm121_decode_raw_buf
+if or ne cls DEC_CLS_LDG or ne get dec_f 12 DEC_POL_EL or ne get dec_f 13 DEC_SZ_128 ne get dec_f 14 63
+ret 30
+end
+note LDG.E.EF.128 R4, desc[UR63][R8.64]: w2=0x0c0e1d00
+dec_put_raw4 8 0x00 0x1d 0x0e 0x0c
+cls2 = sm121_decode_raw_buf
+if or ne cls2 DEC_CLS_LDG ne get dec_f 12 DEC_POL_EF
+ret 31
+end
+note LDG.E.128 (NORM): w2=0x0c1e1d00
+dec_put_raw4 8 0x00 0x1d 0x1e 0x0c
+cls3 = sm121_decode_raw_buf
+if or ne cls3 DEC_CLS_LDG ne get dec_f 12 DEC_POL_NORM
+ret 32
+end
+note LDG.E.LU.128: w2=0x0c3e1d00
+dec_put_raw4 8 0x00 0x1d 0x3e 0x0c
+cls4 = sm121_decode_raw_buf
+if or ne cls4 DEC_CLS_LDG ne get dec_f 12 DEC_POL_LU
+ret 33
+end
+ret 0
+end
+
+fn test_fixture_stg_policies to ulong
+note STG.E.EL.128 desc[UR63][R8.64], R4: w0=0x08007986 w1=0x00000004 w2=0x0c201d3f w3=0x000fe400
+dec_put_raw4 0 0x86 0x79 0x00 0x08
+dec_put_raw4 4 0x04 0x00 0x00 0x00
+dec_put_raw4 8 0x3f 0x1d 0x20 0x0c
+dec_put_raw4 12 0x00 0xe4 0x0f 0x00
+cls = sm121_decode_raw_buf
+if or ne cls DEC_CLS_STG or ne get dec_f 12 DEC_POL_EL or ne get dec_f 13 DEC_SZ_128 ne get dec_f 14 63
+ret 40
+end
+note STG.E.128 (NORM): w2=0x0c101d3f
+dec_put_raw4 8 0x3f 0x1d 0x10 0x0c
+cls2 = sm121_decode_raw_buf
+if or ne cls2 DEC_CLS_STG ne get dec_f 12 DEC_POL_NORM
+ret 41
+end
+note True STG.E.EF.128: w2=0x0c001d3f (bits 21:20=0, bit 16=0)
+dec_put_raw4 8 0x3f 0x1d 0x00 0x0c
+cls3 = sm121_decode_raw_buf
+if or ne cls3 DEC_CLS_STG ne get dec_f 12 DEC_POL_EF
+ret 42
+end
+ret 0
+end
+
+fn test_fixture_sync_and_fp to ulong
+note BAR.SYNC.DEFER_BLOCKING 0x0: w0=0x00007b1d w1=0 w2=0x00010000 w3=0x000fec00
+dec_put_raw4 0 0x1d 0x7b 0x00 0x00
+dec_put_raw4 4 0x00 0x00 0x00 0x00
+dec_put_raw4 8 0x00 0x00 0x01 0x00
+dec_put_raw4 12 0x00 0xec 0x0f 0x00
+if ne sm121_decode_raw_buf DEC_CLS_BAR_SYNC
+ret 50
+end
+note MEMBAR.SC.SYS: w0=0x00007992 w1=0 w2=0x00003000 w3=0x000fec00
+dec_put_raw4 0 0x92 0x79 0x00 0x00
+dec_put_raw4 4 0x00 0x00 0x00 0x00
+dec_put_raw4 8 0x00 0x30 0x00 0x00
+dec_put_raw4 12 0x00 0xec 0x0f 0x00
+if ne sm121_decode_raw_buf DEC_CLS_MEMBAR_SYS
+ret 51
+end
+note FADD R4, R2, R3: w0=0x02047221 w1=3 w2=0 w3=0x000fe800
+dec_put_raw4 0 0x21 0x72 0x04 0x02
+dec_put_raw4 4 0x03 0x00 0x00 0x00
+dec_put_raw4 8 0x00 0x00 0x00 0x00
+dec_put_raw4 12 0x00 0xe8 0x0f 0x00
+if or ne sm121_decode_raw_buf DEC_CLS_FADD or ne get dec_f 3 4 or ne get dec_f 4 2 ne get dec_f 5 3
+ret 52
+end
+note FMUL R4, R2, R3: w0=0x02047220 w1=3 w2=0x00400000 w3=0x000fe800
+dec_put_raw4 0 0x20 0x72 0x04 0x02
+dec_put_raw4 4 0x03 0x00 0x00 0x00
+dec_put_raw4 8 0x00 0x00 0x40 0x00
+dec_put_raw4 12 0x00 0xe8 0x0f 0x00
+if or ne sm121_decode_raw_buf DEC_CLS_FMUL ne get dec_f 3 4
+ret 53
+end
+note FFMA R4, R2, R3, R5: w0=0x02047223 w1=3 w2=5 w3=0x000fe800
+dec_put_raw4 0 0x23 0x72 0x04 0x02
+dec_put_raw4 4 0x03 0x00 0x00 0x00
+dec_put_raw4 8 0x05 0x00 0x00 0x00
+dec_put_raw4 12 0x00 0xe8 0x0f 0x00
+if or ne sm121_decode_raw_buf DEC_CLS_FFMA ne get dec_f 6 5
+ret 54
+end
+note F2FP.BF16 / E4M3 / E2M1 + EXIT
+if ne sm121_decode_words 0x0204723e 3 4351 0x000fe400 DEC_CLS_F2FP_BF16
+ret 55
+end
+if ne sm121_decode_words 0x0204723e 3 or ulong 75526144 5 0x000fe800 DEC_CLS_F2FP_E4M3
+ret 56
+end
+if ne sm121_decode_words 0x0204723e 3 or ulong 69234688 5 0x000fe800 DEC_CLS_F2FP_E2M1
+ret 57
+end
+if ne sm121_decode_words 31053 0 58720256 0x000fea00 DEC_CLS_EXIT
+ret 58
+end
+ret 0
+end
+
+note ---- Negative Controls (MUST catch FP atomics, bit flips, and PR #15 latent defects) ----
+
+fn test_negative_controls to ulong
+note NC-1: ATOMG.E.ADD.F32 (Lock 1 forbidden FP32 atomic)
+c1 = sm121_decode_words 31139 2147483648 203379456 3284480
+if ne c1 DEC_CLS_FP_ATOMIC
+ret 60
+end
+note NC-2: Corrupted bit in HMMA opcode (0x23c -> 0x23d) MUST NOT decode as HMMA
+c2 = sm121_decode_words 0x0410723d 8 0x00041810 0x000fe800
+if eq c2 DEC_CLS_HMMA_16816
+ret 61
+end
+note NC-3: Corrupted OMMA sub-word (0x063e) MUST NOT decode as OMMA
+c3 = sm121_decode_words 0x0410747f 0x7060020c 0x00063e10 0x000fe800
+if or eq c3 DEC_CLS_OMMA_16864 eq c3 DEC_CLS_OMMA_SP168128
+ret 62
+end
+note NC-4: PR #15 bw_enc_sm121_v2 v2_stg_pol_bits(L2_EF)=202445056 (0x0c111100) sets bit 16 (.MMIO.GPU)!
+c4 = sm121_decode_words or ulong 31110 shl ulong 8 24 4 or or ulong 202445056 3072 63 0x000fe400
+if ne c4 DEC_CLS_STG_MMIO_BUG
+ret 63
+end
+note NC-5: PR #15 bw_enc_sm121_v2 v2_ldgsts128 op=31150 (0x79ae) -> ILLEGAL uC op on SM121!
+c5 = sm121_decode_words or or ulong 31150 shl ulong 4 16 shl ulong 8 24 63 or ulong 204345600 3072 0x000fe400
+if ne c5 DEC_CLS_ILLEGAL_UC
+ret 64
+end
+note NC-6: PR #15 bw_enc_sm121_v2 v2_ldsm4 op=31147 (0x79ab) -> ERRBAR on SM121 (not LDSM)!
+c6 = sm121_decode_words or or ulong 31147 shl ulong 4 16 shl ulong 8 24 0 3072 0x000fe400
+if ne c6 DEC_CLS_ERRBAR
+ret 65
+end
+ret 0
+end
+
+note ---- Cross-check synthetic stream mirroring bw_enc_sm121_v2 emitted spiral core sequence ----
+
+fn test_v2_stream_audit to ulong
+dec_sum_clear
+note Emit exact bw_enc_sm121_v2 words for a spiral core tile: LDG.E.EL -> HMMA -> OMMA.16864 -> OMMA.SP.168128 -> FADD -> FMUL -> BAR.SYNC -> STG.E.EL -> EXIT
+w0 = or or ulong 31105 shl ulong 4 16 shl ulong 8 24
+w2 = or ulong 204345600 3072
+c = sm121_audit_one w0 63 w2 0x000fe400
+w0 = or or ulong 29244 shl ulong 16 16 shl ulong 4 24
+w2 = or ulong 268288 16
+c = sm121_audit_one w0 8 w2 0x000fe800
+w0 = or or ulong 29823 shl ulong 16 16 shl ulong 4 24
+w1 = or or ulong 1879048192 12 or shl ulong 2 8 shl ulong 6 20
+w2 = or ulong 278016 16
+c = sm121_audit_one w0 w1 w2 0x000ff000
+w2 = or ulong 343552 16
+c = sm121_audit_one w0 w1 w2 0x000fe400
+w0 = or or ulong 29217 shl ulong 20 16 shl ulong 16 24
+c = sm121_audit_one w0 17 0 0x000fe800
+w0 = or or ulong 29216 shl ulong 21 16 shl ulong 20 24
+c = sm121_audit_one w0 18 4194304 0x000fe800
+c = sm121_audit_one 31517 0 65536 0x000fec00
+w0 = or ulong 31110 shl ulong 8 24
+w2 = or or ulong 203428096 3072 63
+c = sm121_audit_one w0 16 w2 0x000fe400
+c = sm121_audit_one 31053 0 58720256 0x000fea00
+if ne get dec_sum 0 9
+ret 70
+end
+if or ne get dec_sum 1 1 or ne get dec_sum 2 1 ne get dec_sum 3 1
+ret 71
+end
+if or ne get dec_sum 4 1 or ne get dec_sum 5 1 ne get dec_sum 8 1
+ret 72
+end
+if or ne get dec_sum 9 2 or ne get dec_sum 10 0 or ne get dec_sum 11 1 ne get dec_sum 12 0
+ret 73
+end
+if or ne get dec_sum 14 0 ne get dec_sum 15 0
+ret 74
+end
+ret 0
+end
+
+fn fail_out code ulong to int
+ostr t_fail
+odec code
+ostr t_nl
+oflush
+ret int code
+end
+
+fn main to int
+ostr t_hdr
+rc = test_fixture_hmma
+if ne rc 0
+ret fail_out rc
+end
+rc = test_fixture_omma_dense
+if ne rc 0
+ret fail_out rc
+end
+rc = test_fixture_omma_sparse
+if ne rc 0
+ret fail_out rc
+end
+rc = test_fixture_ldg_policies
+if ne rc 0
+ret fail_out rc
+end
+rc = test_fixture_stg_policies
+if ne rc 0
+ret fail_out rc
+end
+rc = test_fixture_sync_and_fp
+if ne rc 0
+ret fail_out rc
+end
+rc = test_negative_controls
+if ne rc 0
+ret fail_out rc
+end
+rc = test_v2_stream_audit
+if ne rc 0
+ret fail_out rc
+end
+ostr t_d1
+ostr t_d2
+ostr t_d3
+ostr t_pass
+odec 19
+ostr t_nc
+odec 6
+ostr t_v2
+odec 9
+ostr t_fnd
+odec 3
+ostr t_fa
+oflush
+ret 0
+end
