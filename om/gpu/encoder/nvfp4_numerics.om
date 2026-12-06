@@ -6,14 +6,20 @@ note   - nv4_emit_rht16: 4-stage SHFL.BFLY 16x16 symmetric Random Hadamard Trans
 note   - nv4_emit_philox_sr_e2m1: counter-based Philox4x32 dither + block-16 absmax + F2FP E4M3/E2M1 pack
 note   - nv4_emit_quant_2d_16x16: full 256-thread 1024B-SMEM 2D 16x16 NVFP4 weight quantizer (L2_EF->L2_EL)
 note   - CPU f64 references: nv4_ref_philox_u32, nv4_ref_rht16, nv4_ref_rht16_asym (neg-ctrl),
-note     nv4_ref_rht16_tiled (M=16..128), nv4_ref_e2m1_sr, nv4_ref_ue4m3_quant,
+note     nv4_ref_rht16_tiled (M=16..512), nv4_ref_e2m1_sr, nv4_ref_ue4m3_quant,
 note     nv4_ref_ue4m3_encode/decode, nv4_ref_e2m1_encode/decode, nv4_ref_quant_2d_16x16,
-note     nv4_ref_quant_2d_16x16_sr, nv4_ref_quant_1d_blk16_sr
+note     nv4_ref_quant_2d_16x16_sr, nv4_ref_quant_1d_blk16_sr,
+note     two-level Blackwell FP32 tensor alpha + UE4M3 block scaling:
+note     nv4_ref_tensor_alpha, nv4_ref_ue4m3_blk_scale, nv4_ref_alpha_prod,
+note     nv4_ref_quant_1d_blk16_alpha, nv4_ref_quant_2d_16x16_alpha
 
 const NV4_PHILOX_M0 ulong 0xd2511f53
 const NV4_PHILOX_M1 ulong 0xcd9e8d57
 const NV4_PHILOX_W0 ulong 0x9e3779b9
 const NV4_PHILOX_W1 ulong 0xbb67ae85
+
+const NV4_F64_ALPHA_DIV f64 2688.0
+const NV4_F64_F32_MIN_NORM f64 1.1754943508222875e-38
 
 const NV4_F32_QUARTER ulong 0x3e800000
 const NV4_F32_INV6 ulong 0x3e2aaaab
@@ -561,12 +567,12 @@ put dst i mul get dst i 0.25f64
 end
 end
 
-note Block-tiled symmetric RHT16 (diag(D*H16*D, ...)) for M = 16, 32, 64, 128 rows (M multiple of 16, <= 128).
+note Block-tiled symmetric RHT16 (diag(D*H16*D, ...)) for M = 16, 32, 64, 128, 256, 512 rows (M multiple of 16, <= 512).
 fn nv4_ref_rht16_tiled inp view f64 * dst edit f64 * m ulong sgn_mask ulong to void
 tb = new f64 16 0.0
 to_b = new f64 16 0.0
 nblk = div m 16
-for b ulong nblk bound 16
+for b ulong nblk bound 32
 base = mul b 16
 for i ulong 16
 put tb i get inp add base i
@@ -635,6 +641,115 @@ if ge fabs div v sc 6.0f64
 sat = add sat 1
 end
 put w_out i nv4_ref_q_elem v sc or shl tile_id 8 i seed sr
+end
+ret sat
+end
+
+note ---- Two-Level Blackwell SM121 NVFP4 Scaling: FP32 Tensor Alpha + UE4M3 Block Scales ----
+
+note Compute FP32 tensor-level alpha_X = f32(amax(X) / (6.0 * 448.0)).
+note Maps global tensor amax / 6.0 to UE4M3 max (448.0) so all non-zero blocks land in normal [2^-6, 448.0].
+fn nv4_ref_tensor_alpha amax f64 to f64
+a = fabs amax
+if le a 0.0f64
+ret 0.0f64
+end
+af = f64 f32 div a NV4_F64_ALPHA_DIV
+if le af 0.0f64
+ret NV4_F64_F32_MIN_NORM
+end
+ret af
+end
+
+note Compute normalized UE4M3 block scale s_blk = ue4m3(amax_blk / (6.0 * alpha_X)) in [2^-9, 448.0].
+fn nv4_ref_ue4m3_blk_scale blk_amax f64 alpha f64 to f64
+ba = fabs blk_amax
+if or le ba 0.0f64 le alpha 0.0f64
+ret 0.0f64
+end
+raw = div ba mul 6.0f64 alpha
+code = nv4_ref_ue4m3_encode raw
+if eq code 0
+code = ulong 1
+end
+ret nv4_ref_ue4m3_decode code
+end
+
+note Compute combined GEMM epilogue FP32 dequantization scale alpha_AB = f32(alpha_A) * f32(alpha_B).
+fn nv4_ref_alpha_prod alpha_a f64 alpha_b f64 to f64
+if or le alpha_a 0.0f64 le alpha_b 0.0f64
+ret 0.0f64
+end
+ab = f64 mul f32 alpha_a f32 alpha_b
+if le ab 0.0f64
+ret mul alpha_a alpha_b
+end
+ret ab
+end
+
+fn nv4_ref_q_elem_2l v f64 s_blk f64 alpha f64 ctr_sr ulong seed ulong to f64
+seff = mul alpha s_blk
+sv = div v seff
+sr = and ctr_sr 1
+ctr = shr ctr_sr 1
+q = 0.0f64
+if eq sr 0
+q = nv4_ref_e2m1_rtn sv
+else
+q = nv4_ref_e2m1_sr sv nv4_ref_philox_u32 ctr seed
+end
+ret mul nv4_ref_e2m1_decode nv4_ref_e2m1_encode q s_blk
+end
+
+note Two-level 1D block-16 quantizer: writes OMMA.SF block-scaled values (q_i * s_blk) into x_out.
+note Caller multiplies accumulated GEMM output by alpha_A * alpha_B in FP32 epilogue.
+fn nv4_ref_quant_1d_blk16_alpha x_in view f64 16 x_out edit f64 16 alpha f64 seed ulong blk_id ulong sr ulong to ulong
+amax = 0.0f64
+for i ulong 16
+amax = fmax amax fabs get x_in i
+end
+if or le amax 0.0f64 le alpha 0.0f64
+for i ulong 16
+put x_out i 0.0f64
+end
+ret 0
+end
+s_blk = nv4_ref_ue4m3_blk_scale amax alpha
+seff = mul alpha s_blk
+sat = ulong 0
+for i ulong 16
+v = get x_in i
+if ge fabs div v seff 6.0f64
+sat = add sat 1
+end
+ctr_sr = or shl or shl blk_id 4 i 1 and sr 1
+put x_out i nv4_ref_q_elem_2l v s_blk alpha ctr_sr seed
+end
+ret sat
+end
+
+note Two-level 2D 16x16 weight tile quantizer (RNE): writes OMMA.SF block-scaled values (q_i * s_blk) into w_out.
+fn nv4_ref_quant_2d_16x16_alpha w_in view f64 256 w_out edit f64 256 alpha f64 to ulong
+amax = 0.0f64
+for i ulong 256
+amax = fmax amax fabs get w_in i
+end
+if or le amax 0.0f64 le alpha 0.0f64
+for i ulong 256
+put w_out i 0.0f64
+end
+ret 0
+end
+s_blk = nv4_ref_ue4m3_blk_scale amax alpha
+seff = mul alpha s_blk
+sat = ulong 0
+for i ulong 256
+v = get w_in i
+if ge fabs div v seff 6.0f64
+sat = add sat 1
+end
+q = nv4_ref_e2m1_rtn div v seff
+put w_out i mul nv4_ref_e2m1_decode nv4_ref_e2m1_encode q s_blk
 end
 ret sat
 end

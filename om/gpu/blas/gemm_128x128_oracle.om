@@ -4,6 +4,8 @@ note oracles for SM121 BF16/NVFP4/Ternary training GEMMs (FWD/DX/DW) and Byte-Tr
 note   - blas_f64_to_bf16_rne: exact IEEE-754 single-round f64 -> BF16 round-to-nearest-even
 note   - blas_ref_gemm_bf16 / _dx / _dw: independent BF16 FWD, dX, dW with FP32 FMA accumulation
 note   - blas_ref_gemm_nvfp4_fwd / _dx / _dw: independent direct-UE4M3 + E2M1 + Sylvester D*H16*D + Philox SR
+note   - blas_ref_gemm_nvfp4_2l_fwd / _dx / _dw: two-level Blackwell FP32 tensor alpha + UE4M3 block scaling
+note   - blas_ref_gemm_nvfp4_tiled_fwd / _dx / _dw: tiled D<=512 matrix/block NVFP4 oracle (1L/2L/alpha-mut)
 note   - blas_ref_splitk_check: deterministic split-K tree reduction check (S=1 vs S=2 vs S=4)
 note   - blas_ref_splitk_repeat_bits: bit-identical repetition check for fixed split-K config (0-bit XOR)
 note   - blas_ref_splitk_cross_cfg: cross-config FP32 numerical agreement & ULP delta (S=1 vs S=2 vs S=4)
@@ -703,4 +705,214 @@ end
 end
 end
 ret mu
+end
+
+note ---- Independent Two-Level Blackwell FP32 Tensor Alpha + UE4M3 Tile & GEMM Oracles ----
+
+note Independent FP32 tensor alpha = f32(amax / (6.0 * 448.0)). Zero shared code with spiral_train/nvfp4_numerics.
+fn ora_nv4_tensor_alpha amax f64 to f64
+a = fabs amax
+if le a 0.0f64
+ret 0.0f64
+end
+af = f64 f32 div a 2688.0f64
+if le af 0.0f64
+ret 1.1754943508222875e-38f64
+end
+ret af
+end
+
+note Independent exhaustive 126-level UE4M3 lookup for normalized block scale blk_amax / (6.0 * alpha).
+fn ora_nv4_ue4m3_2l blk_amax f64 alpha f64 to f64
+if or le blk_amax 0.0f64 le alpha 0.0f64
+ret 0.0f64
+end
+ret ora_nv4_ue4m3_direct div fabs blk_amax alpha
+end
+
+note Independent combined FP32 epilogue scale alpha_AB with explicit negative-control modes:
+note mode=0: single-level (1.0), mode=1: exact f32(alpha_A)*f32(alpha_B), mode=2: 2.0x mismatch, mode=3: missing (=1.0).
+fn ora_nv4_alpha_ab alpha_a f64 alpha_b f64 mode ulong to f64
+if or eq mode 0 eq mode 3
+ret 1.0f64
+end
+if or le alpha_a 0.0f64 le alpha_b 0.0f64
+ret 0.0f64
+end
+ab = f64 mul f32 alpha_a f32 alpha_b
+if le ab 0.0f64
+ab = mul alpha_a alpha_b
+end
+if eq mode 2
+ret mul 2.0f64 ab
+end
+ret ab
+end
+
+fn ora_amax_256 arr view f64 256 cnt ulong to f64
+am = 0.0f64
+for i ulong cnt bound 256
+am = fmax am fabs get arr i
+end
+ret am
+end
+
+fn ora_qval_2l v f64 sblk f64 seff f64 ctr ulong sr_key ulong to f64
+if le seff 0.0f64
+ret 0.0f64
+end
+sv = div v seff
+if eq and sr_key 1 0
+ret mul ora_nv4_e2m1_rne sv sblk
+end
+ret mul ora_nv4_e2m1_sr sv ctr shr sr_key 1 sblk
+end
+
+note Quantize 16x16 tile row-wise (16 independent 1D block-16 rows) into q_out[256] as OMMA.SF q_i * s_blk.
+fn ora_tile_q1d_row x_in view f64 256 q_out edit f64 256 r ulong alp f64 sr_key ulong ctr_base ulong to void
+ro = mul r 16
+am = 0.0f64
+for c ulong 16
+am = fmax am fabs get x_in add ro c
+end
+sblk = ora_nv4_ue4m3_2l am alp
+seff = mul alp sblk
+for c2 ulong 16
+qv = ora_qval_2l get x_in add ro c2 sblk seff add add ctr_base ro c2 sr_key
+put q_out add ro c2 qv
+end
+end
+
+fn blas_ref_nvfp4_q1d_tile x_in view f64 256 q_out edit f64 256 alp f64 sr_key ulong ctr_base ulong to void
+for r ulong 16
+ora_tile_q1d_row view x_in edit q_out r alp sr_key ctr_base
+end
+end
+
+note Quantize 2D 16x16 weight tile into q_out[256] as OMMA.SF q_i * s_blk (RNE).
+fn blas_ref_nvfp4_q2d_tile w_in view f64 256 q_out edit f64 256 alp f64 to void
+am = ora_amax_256 view w_in 256
+sblk = ora_nv4_ue4m3_2l am alp
+seff = mul alp sblk
+for i ulong 256
+put q_out i ora_qval_2l get w_in i sblk seff 0 0
+end
+end
+
+note Sylvester RHT16 + 1D block-16 quantize on 16 columns (each column stored as a 16-element row of x_in[256]).
+fn ora_tile_rht_1row x_in view f64 256 q_out edit f64 256 lc ulong alp f64 sr_key ulong to void
+vin = new f64 16 0.0
+vout = new f64 16 0.0
+ro = mul lc 16
+for i ulong 16
+put vin i get x_in add ro i
+end
+ora_rht16_sylvester view vin edit vout 43690
+am = 0.0f64
+for i2 ulong 16
+am = fmax am fabs get vout i2
+end
+sblk = ora_nv4_ue4m3_2l am alp
+seff = mul alp sblk
+for j ulong 16
+put q_out add ro j ora_qval_2l get vout j sblk seff add ro j sr_key
+end
+end
+
+fn blas_ref_nvfp4_rht_tile x_in view f64 256 q_out edit f64 256 alp f64 sr_key ulong to void
+for lc ulong 16
+ora_tile_rht_1row view x_in edit q_out lc alp sr_key
+end
+end
+
+note Compute max |H16 * col| over a 16x16 tile of 16 columns (each column stored as a 16-element row).
+fn blas_ref_nvfp4_rht_tile_amax x_in view f64 256 to f64
+vin = new f64 16 0.0
+vout = new f64 16 0.0
+tam = 0.0f64
+for lc ulong 16
+ro = mul lc 16
+for i ulong 16
+put vin i get x_in add ro i
+end
+ora_rht16_sylvester view vin edit vout 43690
+for j ulong 16
+tam = fmax tam fabs get vout j
+end
+end
+ret tam
+end
+
+note FP32 OMMA.SF 16x16x16 tile accumulate: op=0 FWD (qa @ qb), op=1 DX/DW (qa @ qb^T).
+fn blas_ref_nvfp4_mma16_acc qa view f64 256 qb view f64 256 acc edit f64 256 op ulong to void
+for r ulong 16
+ro = mul r 16
+for j ulong 16
+s = f32 get acc add ro j
+for p ulong 16
+bv = f32 0.0
+if eq op 0
+bv = f32 get qb add mul p 16 j
+else
+bv = f32 get qb add mul j 16 p
+end
+s = add s mul f32 get qa add ro p bv
+end
+put acc add ro j f64 s
+end
+end
+end
+
+note ---- 16x16 Two-Level NVFP4 FWD Oracle (supports exact 2L and 2.0x alpha-mismatch neg-ctrl) ----
+
+fn ora_16_q1d_row x view f64 256 qa edit f64 256 r ulong cols ulong alp f64 to void
+ro = mul r cols
+am = 0.0f64
+for c ulong cols bound 16
+am = fmax am fabs get x add ro c
+end
+sblk = ora_nv4_ue4m3_2l am alp
+seff = mul alp sblk
+for c2 ulong cols bound 16
+put qa add ro c2 ora_qval_2l get x add ro c2 sblk seff 0 0
+end
+end
+
+fn ora_16_q2d w view f64 256 qb edit f64 256 tot ulong alp f64 to void
+am = ora_amax_256 view w tot
+sblk = ora_nv4_ue4m3_2l am alp
+seff = mul alp sblk
+for i ulong tot bound 256
+put qb i ora_qval_2l get w i sblk seff 0 0
+end
+end
+
+fn ora_16_mm_2l qa view f64 256 qb view f64 256 y edit f64 256 mkn ulong alp_ab f64 to void
+m = shr mkn 32
+k = and shr mkn 16 65535
+n = and mkn 65535
+for i ulong m bound 16
+xr = mul i k
+yr = mul i n
+for j ulong n bound 16
+put y add yr j mul ora_nv4_dot_fwd view qa view qb xr j k n alp_ab
+end
+end
+end
+
+note 16x16 independent two-level NVFP4 FWD GEMM (mode: 0=1L, 1=2L exact, 2=2.0x alpha-mismatch neg-ctrl, 3=missing alpha).
+fn blas_ref_gemm_nvfp4_2l_fwd x view f64 256 w view f64 256 y edit f64 256 mkn ulong mode ulong to void
+qa = new f64 256 0.0
+qb = new f64 256 0.0
+aa = 1.0f64
+ab = 1.0f64
+if ne mode 0
+aa = ora_nv4_tensor_alpha ora_amax_256 view x mul shr mkn 32 and shr mkn 16 65535
+ab = ora_nv4_tensor_alpha ora_amax_256 view w mul and shr mkn 16 65535 and mkn 65535
+end
+for r ulong shr mkn 32 bound 16
+ora_16_q1d_row view x edit qa r and shr mkn 16 65535 aa
+end
+ora_16_q2d view w edit qb mul and shr mkn 16 65535 and mkn 65535 ab
+ora_16_mm_2l view qa view qb edit y mkn ora_nv4_alpha_ab aa ab mode
 end

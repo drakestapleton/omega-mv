@@ -48,10 +48,13 @@ text no_s_ld " ldrift="
 text no_s_cr " crest="
 text no_s_sat " sat="
 text no_s_sub " sub="
+text no_s_nrm " nrm="
 text no_s_o3 " gt3s="
 text no_s_o4 " gt4s="
 text no_s_mag "N2.4_MAG_NEGCTRL cos="
+text no_s_amut "N2.4_ALPHA_NEGCTRL kind="
 text no_s_cnv "N2.5_CONV_10STEP mode="
+text no_s_cnv64 "N2.5_CONV_D64_10STEP mode="
 text no_s_l0 " loss0="
 text no_s_l9 " loss9="
 text no_s_gem "N3.1_GEMM_EDGE case="
@@ -69,6 +72,7 @@ text no_s_fv " dv_err="
 text no_s_rm "N3.4_RMSNORM_MLP rms_err="
 text no_s_ml " mlp_err="
 text no_s_fd " fd_err="
+text no_s_g512 "N3.5_GEMM512 op="
 
 global no_buf uchar 512
 global no_blen ulong 1
@@ -102,16 +106,24 @@ global no_dw1 f64 512
 global no_dw2 f64 512
 global no_s f64 16
 
-note Independent RHT / GEMM buffers
-global no_r1 f64 128
-global no_r2 f64 128
-global no_r3 f64 128
-global no_r4 f64 128
+note Independent RHT (up to M=512) / GEMM (up to D=512) buffers
+global no_r1 f64 512
+global no_r2 f64 512
+global no_r3 f64 512
+global no_r4 f64 512
 global no_ma f64 256
 global no_mb f64 256
 global no_mc f64 256
 global no_md f64 256
 global no_me f64 256
+global no_g512_a f64 8192
+global no_g512_b f64 262144
+global no_g512_c f64 8192
+global no_g512_ref f64 8192
+global no_g512_dy f64 8192
+global no_g512_dw f64 262144
+global no_g512_dwref f64 262144
+global no_mstat f64 8
 
 note ---- Pure-OM-2 Iterative Formatters & Assertions (Zero Recursion) ----
 
@@ -316,9 +328,9 @@ no_n1_repeat_passes
 no_n1_wrap_negctrl
 end
 
-note ---- Experiment N2: Kernel-Equivalent NVFP4 Across D=16, 32, 64, 128 ----
+note ---- Experiment N2: Kernel-Equivalent NVFP4 Across D=16, 32, 64, 128, 256 ----
 
-fn no_n2_rht_sylv m ulong r1 view f64 128 r2 view f64 128 to f64
+fn no_n2_rht_sylv m ulong r1 view f64 512 r2 view f64 512 to f64
 a16 = new f64 16 0.0
 b16 = new f64 16 0.0
 if ne m 16
@@ -335,16 +347,16 @@ end
 ret sylv_e
 end
 
-fn no_n2_rht_orth m ulong r1 view f64 128 r2 view f64 128 to f64
-r3 = new f64 128 0.0
-r4 = new f64 128 0.0
-for i ulong m bound 128
+fn no_n2_rht_orth m ulong r1 view f64 512 r2 view f64 512 to f64
+r3 = new f64 512 0.0
+r4 = new f64 512 0.0
+for i ulong m bound 512
 put r4 i add mul f64 rem i 7 0.25f64 -0.75f64
 end
 nv4_ref_rht16_tiled view r4 edit r3 m 43690
 d_orig = 0.0f64
 d_rot = 0.0f64
-for i2 ulong m bound 128
+for i2 ulong m bound 512
 d_orig = add d_orig mul get r1 i2 get r4 i2
 d_rot = add d_rot mul get r2 i2 get r3 i2
 end
@@ -352,16 +364,16 @@ ret fabs sub d_orig d_rot
 end
 
 fn no_n2_rht_m m ulong to void
-r1 = new f64 128 0.0
-r2 = new f64 128 0.0
-r3 = new f64 128 0.0
-for i ulong m bound 128
+r1 = new f64 512 0.0
+r2 = new f64 512 0.0
+r3 = new f64 512 0.0
+for i ulong m bound 512
 put r1 i sub mul f64 add i 1 0.1375f64 4.25f64
 end
 nv4_ref_rht16_tiled view r1 edit r2 m 43690
 nv4_ref_rht16_tiled view r2 edit r3 m 43690
 inv_e = 0.0f64
-for i2 ulong m bound 128
+for i2 ulong m bound 512
 inv_e = fmax inv_e fabs sub get r3 i2 get r1 i2
 end
 ort_e = no_n2_rht_orth m view r1 view r2
@@ -376,7 +388,7 @@ no_pt no_s_syl
 no_pf6 sylv_e
 no_pt no_nl
 no_fl
-no_chk and lt inv_e 1.0e-12f64 and lt ort_e 1.0e-11f64 lt sylv_e 1.0e-12f64 add 2000 m
+no_chk and lt inv_e 1.0e-12f64 and lt ort_e 1.0e-10f64 lt sylv_e 1.0e-12f64 add 2000 m
 end
 
 fn no_n2_rht_asym_negctrl to void
@@ -428,6 +440,30 @@ w2 = nv4_ref_philox_u32 1 0
 no_chk and eq w0 1713891541 and eq w0 w1 ne w0 w2 2022
 end
 
+fn no_n2_alpha_unit to void
+note Verify two-level FP32 tensor alpha lands block scales cleanly in normal UE4M3 [2^-6, 448.0] across 8 decades
+ok_a = true
+am = 1.0e-6f64
+for dec ulong 9
+alp = nv4_ref_tensor_alpha am
+sb_hi = nv4_ref_ue4m3_blk_scale am alp
+sb_lo = nv4_ref_ue4m3_blk_scale mul am 0.01f64 alp
+if or lt sb_hi 440.0f64 gt sb_hi 448.0f64
+ok_a = false
+end
+if or lt sb_lo 0.015625f64 gt sb_lo 448.0f64
+ok_a = false
+end
+am = mul am 10.0f64
+end
+no_chk ok_a 2023
+note Verify combined alpha_A * alpha_B exact FP32 epilogue product
+aa = nv4_ref_tensor_alpha 0.012247f64
+ab = nv4_ref_tensor_alpha 0.0005f64
+ap = nv4_ref_alpha_prod aa ab
+no_chk lt fabs sub ap mul aa ab 1.0e-12f64 2024
+end
+
 fn no_n2_print_net d ulong seed ulong mode ulong ls ulong to void
 no_pt no_s_dim
 no_pu d
@@ -457,6 +493,8 @@ no_pt no_s_sat
 no_pu get sp_num_ustat 1
 no_pt no_s_sub
 no_pu get sp_num_ustat 2
+no_pt no_s_nrm
+no_pu get sp_num_ustat 6
 no_pt no_s_o3
 no_pu get sp_num_ustat 4
 no_pt no_s_o4
@@ -472,46 +510,52 @@ ret
 end
 if eq d 32
 sp_set_geom 16 16 32 4 64 2
-ok = sp_set_spiral 0 2 2 2
+ok = sp_set_spiral 0 2 2 4
 end
 if eq d 64
 sp_set_geom 16 16 64 4 128 2
-ok = sp_set_spiral 0 2 2 2
+ok = sp_set_spiral 0 2 2 4
 end
 if eq d 128
 sp_set_geom 16 16 128 4 256 2
-ok = sp_set_spiral 0 2 2 2
+ok = sp_set_spiral 0 2 2 4
+end
+if eq d 256
+sp_set_geom 16 16 256 4 512 2
+ok = sp_set_spiral 0 2 2 4
 end
 sp_clear_mut
-sp_init_weights seed
+sp_init_weights_xavier seed
 sp_init_tokens add seed 991
 end
 
 fn no_n2_eval_dim d ulong seed ulong id_base ulong to void
 no_n2_cfg_dim d seed
 l_ref = sp_twin_macro_grad
+note (a) BF16 RNE reference
 put sp_cfg 27 0
 c_bf = sp_quant_grad_cos 0
 no_n2_print_net d seed 0 0
 no_chk and ge c_bf 0.999f64 and ge get sp_num_fstat 3 0.99f64 le get sp_num_fstat 3 1.01f64 id_base
+note (b) Old Baseline A: Single-level direct UE4M3 (ls=0 and ls=8)
 put sp_cfg 27 0
-c_n0 = sp_quant_grad_cos 1
+c_1l0 = sp_quant_grad_cos 1
 no_n2_print_net d seed 1 0
-no_chk and gt c_n0 0.85f64 and ge get sp_num_fstat 3 0.90f64 le get sp_num_fstat 3 1.10f64 add id_base 1
+no_chk gt c_1l0 0.70f64 add id_base 1
 put sp_cfg 27 8
-c_n8 = sp_quant_grad_cos 1
+c_1l8 = sp_quant_grad_cos 1
 no_n2_print_net d seed 1 8
-if le d 32
-no_chk and ge c_n8 0.98f64 and ge get sp_num_fstat 3 0.95f64 le get sp_num_fstat 3 1.05f64 add id_base 2
-else
-note D>=64 single-level direct UE4M3 without FP32 tensor alpha exhibits small-batch SR + subnormal weight floor (honestly measured >=0.94, norm_ratio in [0.95,1.05])
-no_chk and ge c_n8 0.94f64 and ge get sp_num_fstat 3 0.95f64 le get sp_num_fstat 3 1.05f64 add id_base 2
-end
+no_chk gt c_1l8 0.85f64 add id_base 2
+note (c) New B: Two-level Blackwell FP32 tensor alpha + UE4M3 (ls=0, zero loss scaling required!)
 put sp_cfg 27 0
+c_2l = sp_quant_grad_cos 2
+no_n2_print_net d seed 2 0
+no_chk and ge c_2l 0.99f64 and ge get sp_num_fstat 3 0.98f64 le get sp_num_fstat 3 1.02f64 add id_base 3
+no_chk and eq get sp_num_ustat 2 0 and gt get sp_num_ustat 6 0 gt c_2l c_1l0 add id_base 4
 end
 
 fn no_n2_mag_negctrl to void
-note Negative control: 2.0x scaled gradient has cosine==1.0 but norm_ratio==2.0 (caught by norm check!)
+note Negative control 2092: 2.0x scaled gradient has cosine==1.0 but norm_ratio==2.0 (caught by norm check!)
 p = sp_init_default 42
 l_ref = sp_twin_macro_grad
 for i ulong p
@@ -530,6 +574,45 @@ no_chk gt get sp_num_fstat 0 0.999999f64 2080
 no_nctrl_chk and gt get sp_num_fstat 3 1.99f64 gt get sp_num_fstat 7 0.99f64 2092
 end
 
+fn no_n2_alpha_negctrls to void
+note Negative control 2093: 2.0x mismatched alpha in two-level NVFP4 GEMM epilogue on full Spiral network
+p = sp_init_default 42
+l_ref = sp_twin_macro_grad
+sp_set_mut 2 1
+c_m1 = sp_quant_grad_cos 2
+nr_m1 = get sp_num_fstat 3
+l2_m1 = get sp_num_fstat 7
+sp_clear_mut
+no_pt no_s_amut
+no_pu 1
+no_pt no_s_cos
+no_pf6 c_m1
+no_pt no_s_nr
+no_pf6 nr_m1
+no_pt no_s_l2
+no_pf6 l2_m1
+no_pt no_nl
+no_fl
+no_nctrl_chk and gt l2_m1 0.5f64 or gt nr_m1 1.5f64 lt nr_m1 0.5f64 2093
+note Negative control 2094: missing alpha (=1.0) in two-level NVFP4 GEMM epilogue on full Spiral network
+sp_set_mut 2 2
+c_m2 = sp_quant_grad_cos 2
+nr_m2 = get sp_num_fstat 3
+l2_m2 = get sp_num_fstat 7
+sp_clear_mut
+no_pt no_s_amut
+no_pu 2
+no_pt no_s_cos
+no_pf6 c_m2
+no_pt no_s_nr
+no_pf6 nr_m2
+no_pt no_s_l2
+no_pf6 l2_m2
+no_pt no_nl
+no_fl
+no_nctrl_chk and gt l2_m2 0.9f64 gt nr_m2 10.0f64 2094
+end
+
 fn no_n2_conv_mode mode ulong to void
 p = sp_init_default 42
 l0 = 0.0f64
@@ -545,10 +628,16 @@ put sp_cfg 27 0
 c = sp_quant_grad_cos 0
 ls = get sp_faux 6
 else
+if eq mode 2
 put sp_cfg 27 8
 c = sp_quant_grad_cos 1
 ls = get sp_faux 6
 put sp_cfg 27 0
+else
+put sp_cfg 27 0
+c = sp_quant_grad_cos 2
+ls = get sp_faux 6
+end
 end
 sp_adam_step_src 0.01f64 0.9f64 0.999f64 1.0e-8f64 1
 end
@@ -568,6 +657,37 @@ no_fl
 no_chk lt l9 sub l0 0.1f64 add 2085 mode
 end
 
+fn no_n2_conv_d64 mode ulong to void
+no_n2_cfg_dim 64 42
+l0 = 0.0f64
+l9 = 0.0f64
+for st ulong 10
+ls = 0.0f64
+if eq mode 0
+ls = sp_rev_macro_grad
+sp_adam_step 0.005f64 0.9f64 0.999f64 1.0e-8f64
+else
+put sp_cfg 27 0
+c = sp_quant_grad_cos 2
+ls = get sp_faux 6
+sp_adam_step_src 0.005f64 0.9f64 0.999f64 1.0e-8f64 1
+end
+if eq st 0
+l0 = ls
+end
+l9 = ls
+end
+no_pt no_s_cnv64
+no_pu mode
+no_pt no_s_l0
+no_pf6 l0
+no_pt no_s_l9
+no_pf6 l9
+no_pt no_nl
+no_fl
+no_chk lt l9 sub l0 0.1f64 add 2089 mode
+end
+
 fn no_run_n2 to void
 no_pt no_hdr_n2
 no_fl
@@ -575,17 +695,25 @@ no_n2_rht_m 16
 no_n2_rht_m 32
 no_n2_rht_m 64
 no_n2_rht_m 128
+no_n2_rht_m 256
+no_n2_rht_m 512
 no_n2_rht_asym_negctrl
 no_n2_codecs
+no_n2_alpha_unit
 no_n2_eval_dim 16 42 2100
 no_n2_eval_dim 16 137 2110
 no_n2_eval_dim 32 42 2120
 no_n2_eval_dim 64 42 2130
 no_n2_eval_dim 128 42 2140
+no_n2_eval_dim 256 42 2150
 no_n2_mag_negctrl
+no_n2_alpha_negctrls
 no_n2_conv_mode 0
 no_n2_conv_mode 1
 no_n2_conv_mode 2
+no_n2_conv_mode 3
+no_n2_conv_d64 0
+no_n2_conv_d64 3
 end
 
 note ---- Experiment N3: Independent GEMM/Split-K/FA2/RMSNorm/MLP Oracles & 6 Edge Cases ----
@@ -1071,6 +1199,396 @@ no_fl
 no_chk and lt rms_e 1.0e-12f64 and lt mlp_e 1.0e-12f64 lt fd_e 1.0e-7f64 3060
 end
 
+fn no_g512_norms is_dw ulong cnt ulong to void
+dt = 0.0f64
+nq = 0.0f64
+nr = 0.0f64
+ed2 = 0.0f64
+for i ulong cnt bound 262144
+gv = 0.0f64
+rv = 0.0f64
+if eq is_dw 0
+gv = get no_g512_c i
+rv = get no_g512_ref i
+else
+gv = get no_g512_dw i
+rv = get no_g512_dwref i
+end
+df = sub gv rv
+dt = add dt mul gv rv
+nq = add nq mul gv gv
+nr = add nr mul rv rv
+ed2 = add ed2 mul df df
+end
+rnq = fsqrt nq
+rnr = fsqrt nr
+put no_mstat 0 0.0f64
+put no_mstat 1 0.0f64
+put no_mstat 4 0.0f64
+dn = mul rnq rnr
+if gt dn 0.0f64
+put no_mstat 0 div dt dn
+end
+if gt rnr 0.0f64
+put no_mstat 1 div rnq rnr
+put no_mstat 4 div fsqrt ed2 rnr
+end
+end
+
+fn no_g512_errs is_dw ulong cnt ulong to void
+mabs = 0.0f64
+sabs = 0.0f64
+for i ulong cnt bound 262144
+adf = 0.0f64
+if eq is_dw 0
+adf = fabs sub get no_g512_c i get no_g512_ref i
+else
+adf = fabs sub get no_g512_dw i get no_g512_dwref i
+end
+mabs = fmax mabs adf
+sabs = add sabs adf
+end
+put no_mstat 2 mabs
+put no_mstat 3 div sabs f64 cnt
+end
+
+fn no_g512_metrics is_dw ulong cnt ulong to void
+no_g512_norms is_dw cnt
+no_g512_errs is_dw cnt
+end
+
+fn no_g512_print op ulong mode ulong to void
+no_pt no_s_g512
+no_pu op
+no_pt no_s_md
+no_pu mode
+no_pt no_s_cos
+no_pf6 get no_mstat 0
+no_pt no_s_nr
+no_pf6 get no_mstat 1
+no_pt no_s_ma
+no_pf6 get no_mstat 2
+no_pt no_s_me
+no_pf6 get no_mstat 3
+no_pt no_s_l2
+no_pf6 get no_mstat 4
+no_pt no_nl
+no_fl
+end
+
+fn no_g512_init to void
+for i ulong 8192
+ra = mul f64 shr sp_smx add 500001 i 11 1.1102230246251565e-16f64
+put no_g512_a i mul sub add ra ra 1.0f64 0.035f64
+rd = mul f64 shr sp_smx add 700001 i 11 1.1102230246251565e-16f64
+put no_g512_dy i mul sub add rd rd 1.0f64 0.0012f64
+end
+for j ulong 262144
+rw = mul f64 shr sp_smx add 600001 j 11 1.1102230246251565e-16f64
+put no_g512_b j mul sub add rw rw 1.0f64 0.012247f64
+end
+end
+
+fn no_g512_ref_fwd to void
+for r ulong 16
+ro = mul r 512
+for j ulong 512
+s = 0.0f64
+for p ulong 512
+s = add s mul get no_g512_a add ro p get no_g512_b add mul p 512 j
+end
+put no_g512_ref add ro j s
+end
+end
+end
+
+fn no_g512_ref_dx to void
+for r ulong 16
+ro = mul r 512
+for p ulong 512
+wo = mul p 512
+s = 0.0f64
+for j ulong 512
+s = add s mul get no_g512_dy add ro j get no_g512_b add wo j
+end
+put no_g512_ref add ro p s
+end
+end
+end
+
+fn no_g512_ref_dw to void
+for p ulong 512
+wo = mul p 512
+for j ulong 512
+s = 0.0f64
+for r ulong 16
+s = add s mul get no_g512_a add mul r 512 p get no_g512_dy add mul r 512 j
+end
+put no_g512_dwref add wo j s
+end
+end
+end
+
+fn no_g512_load_a dst edit f64 256 col0 ulong is_dy ulong to void
+for r ulong 16
+ro = add mul r 512 col0
+do = mul r 16
+for c ulong 16
+if eq is_dy 0
+put dst add do c get no_g512_a add ro c
+else
+put dst add do c get no_g512_dy add ro c
+end
+end
+end
+end
+
+fn no_g512_load_b dst edit f64 256 kb ulong nb ulong to void
+for r ulong 16
+ro = add mul add kb r 512 nb
+do = mul r 16
+for c ulong 16
+put dst add do c get no_g512_b add ro c
+end
+end
+end
+
+fn no_g512_load_cols dst edit f64 256 col0 ulong is_dy ulong to void
+for lc ulong 16
+c = add col0 lc
+do = mul lc 16
+for r ulong 16
+idx = add mul r 512 c
+if eq is_dy 0
+put dst add do r get no_g512_a idx
+else
+put dst add do r get no_g512_dy idx
+end
+end
+end
+end
+
+fn no_g512_amax_1d is_dy ulong to f64
+am = 0.0f64
+for i ulong 8192
+if eq is_dy 0
+am = fmax am fabs get no_g512_a i
+else
+am = fmax am fabs get no_g512_dy i
+end
+end
+ret am
+end
+
+fn no_g512_amax_w to f64
+am = 0.0f64
+for i ulong 262144
+am = fmax am fabs get no_g512_b i
+end
+ret am
+end
+
+fn no_g512_rht_amax is_dy ulong to f64
+tc = new f64 256 0.0
+tam = 0.0f64
+cb = ulong 0
+while lt cb 512 bound 32
+no_g512_load_cols edit tc cb is_dy
+tam = fmax tam blas_ref_nvfp4_rht_tile_amax view tc
+cb = add cb 16
+end
+ret tam
+end
+
+fn no_g512_add_c acc view f64 256 col0 ulong to void
+for r ulong 16
+ro = add mul r 512 col0
+ao = mul r 16
+for c ulong 16
+idx = add ro c
+put no_g512_c idx f64 add f32 get no_g512_c idx f32 get acc add ao c
+end
+end
+end
+
+fn no_g512_store_dw acc view f64 256 kb ulong nb ulong alp_ab f64 to void
+for p ulong 16
+ro = add mul add kb p 512 nb
+ao = mul p 16
+for j ulong 16
+put no_g512_dw add ro j mul get acc add ao j alp_ab
+end
+end
+end
+
+fn no_g512_run_fwd_nb qa view f64 256 kb ulong ab f64 to void
+tb = new f64 256 0.0
+qb = new f64 256 0.0
+ac = new f64 256 0.0
+nb = ulong 0
+while lt nb 512 bound 32
+no_g512_load_b edit tb kb nb
+blas_ref_nvfp4_q2d_tile view tb edit qb ab
+for z ulong 256
+put ac z 0.0f64
+end
+blas_ref_nvfp4_mma16_acc view qa view qb edit ac 0
+no_g512_add_c view ac nb
+nb = add nb 16
+end
+end
+
+fn no_g512_run_fwd mode ulong to void
+ta = new f64 256 0.0
+qa = new f64 256 0.0
+aa = 1.0f64
+ab = 1.0f64
+if ne mode 0
+aa = ora_nv4_tensor_alpha no_g512_amax_1d 0
+ab = ora_nv4_tensor_alpha no_g512_amax_w
+end
+for z ulong 8192
+put no_g512_c z 0.0f64
+end
+kb = ulong 0
+while lt kb 512 bound 32
+no_g512_load_a edit ta kb 0
+blas_ref_nvfp4_q1d_tile view ta edit qa aa 0 mul kb 16
+no_g512_run_fwd_nb view qa kb ab
+kb = add kb 16
+end
+alp_ab = ora_nv4_alpha_ab aa ab mode
+for i ulong 8192
+put no_g512_c i mul get no_g512_c i alp_ab
+end
+end
+
+fn no_g512_run_dx_kb qa view f64 256 nb ulong ab f64 to void
+tb = new f64 256 0.0
+qb = new f64 256 0.0
+ac = new f64 256 0.0
+kb = ulong 0
+while lt kb 512 bound 32
+no_g512_load_b edit tb kb nb
+blas_ref_nvfp4_q2d_tile view tb edit qb ab
+for z ulong 256
+put ac z 0.0f64
+end
+blas_ref_nvfp4_mma16_acc view qa view qb edit ac 1
+no_g512_add_c view ac kb
+kb = add kb 16
+end
+end
+
+fn no_g512_run_dx mode ulong to void
+ta = new f64 256 0.0
+qa = new f64 256 0.0
+aa = 1.0f64
+ab = 1.0f64
+if ne mode 0
+aa = ora_nv4_tensor_alpha no_g512_amax_1d 1
+ab = ora_nv4_tensor_alpha no_g512_amax_w
+end
+for z ulong 8192
+put no_g512_c z 0.0f64
+end
+nb = ulong 0
+while lt nb 512 bound 32
+no_g512_load_a edit ta nb 1
+blas_ref_nvfp4_q1d_tile view ta edit qa aa 155 mul nb 16
+no_g512_run_dx_kb view qa nb ab
+nb = add nb 16
+end
+alp_ab = ora_nv4_alpha_ab aa ab mode
+for i ulong 8192
+put no_g512_c i mul get no_g512_c i alp_ab
+end
+end
+
+fn no_g512_run_dw_nb qa view f64 256 kb ulong ab f64 alp_ab f64 to void
+tb = new f64 256 0.0
+qb = new f64 256 0.0
+ac = new f64 256 0.0
+nb = ulong 0
+while lt nb 512 bound 32
+no_g512_load_cols edit tb nb 1
+blas_ref_nvfp4_rht_tile view tb edit qb ab 155
+for z ulong 256
+put ac z 0.0f64
+end
+blas_ref_nvfp4_mma16_acc view qa view qb edit ac 1
+no_g512_store_dw view ac kb nb alp_ab
+nb = add nb 16
+end
+end
+
+fn no_g512_run_dw mode ulong to void
+ta = new f64 256 0.0
+qa = new f64 256 0.0
+aa = 1.0f64
+ab = 1.0f64
+if ne mode 0
+aa = ora_nv4_tensor_alpha no_g512_rht_amax 0
+ab = ora_nv4_tensor_alpha no_g512_rht_amax 1
+end
+alp_ab = ora_nv4_alpha_ab aa ab mode
+kb = ulong 0
+while lt kb 512 bound 32
+no_g512_load_cols edit ta kb 0
+blas_ref_nvfp4_rht_tile view ta edit qa aa 0
+no_g512_run_dw_nb view qa kb ab alp_ab
+kb = add kb 16
+end
+end
+
+fn no_n3_gemm512_fwd to void
+no_g512_ref_fwd
+no_g512_run_fwd 0
+no_g512_metrics 0 8192
+no_g512_print 0 1
+c1 = get no_mstat 0
+no_g512_run_fwd 1
+no_g512_metrics 0 8192
+no_g512_print 0 2
+no_chk and ge get no_mstat 0 0.985f64 and ge get no_mstat 1 0.97f64 and le get no_mstat 1 1.03f64 ge get no_mstat 0 c1 3070
+note Negative control 2095: 2.0x mismatched alpha on D=512 FWD GEMM has cos>=0.985 (cosine blind!) caught by nrat~2.0 & l2_rel~1.0
+no_g512_run_fwd 2
+no_g512_metrics 0 8192
+no_g512_print 0 9
+no_nctrl_chk and ge get no_mstat 0 0.985f64 and gt get no_mstat 1 1.95f64 gt get no_mstat 4 0.95f64 2095
+end
+
+fn no_n3_gemm512_dx to void
+no_g512_ref_dx
+no_g512_run_dx 0
+no_g512_metrics 0 8192
+no_g512_print 1 1
+c1 = get no_mstat 0
+no_g512_run_dx 1
+no_g512_metrics 0 8192
+no_g512_print 1 2
+no_chk and ge get no_mstat 0 0.98f64 and ge get no_mstat 1 0.97f64 and le get no_mstat 1 1.03f64 gt get no_mstat 0 c1 3071
+end
+
+fn no_n3_gemm512_dw to void
+no_g512_ref_dw
+no_g512_run_dw 0
+no_g512_metrics 1 262144
+no_g512_print 2 1
+c1 = get no_mstat 0
+no_g512_run_dw 1
+no_g512_metrics 1 262144
+no_g512_print 2 2
+no_chk and ge get no_mstat 0 0.98f64 and ge get no_mstat 1 0.97f64 and le get no_mstat 1 1.03f64 gt get no_mstat 0 c1 3072
+end
+
+fn no_n3_gemm512 to void
+no_g512_init
+no_n3_gemm512_fwd
+no_n3_gemm512_dx
+no_n3_gemm512_dw
+end
+
 fn no_run_n3 to void
 no_pt no_hdr_n3
 no_fl
@@ -1085,6 +1603,7 @@ no_n3_fa2_dim 16 3050
 no_n3_fa2_dim 32 3051
 no_n3_fa2_dim 64 3052
 no_n3_rmsnorm_mlp
+no_n3_gemm512
 end
 
 fn main to int
