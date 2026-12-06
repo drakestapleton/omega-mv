@@ -584,6 +584,10 @@ Boolean struct-field execution regressions, exact expected outcomes, scalar cont
 
 Seeded Omega SM121 kernel emitters, their byte-level ABI, the native final-head executor, and single-Spark numerical checks for the original DeepSeek-V4.1-Flash text checkpoint.
 
+## `om/gpu/spiral/` (and `om/gpu/{encoder,qmd,blas,dnn}/`)
+
+First-party pure seeded-OM-2 GB10 (`sm_121`) L2-pinned reversible looped spiral compute stack (relocated under `om/gpu/` per DRA-1039 H1 rather than `gpu/nvidia/om/`, leaving CUDApp-imported files, `seed/ng/cudapp.lock`, and `gpu/units.tsv` untouched; gated via `gpu/extra-units.tsv`): SM121 v2 encoder (`om/gpu/encoder/bw_enc_sm121_v2.om`), NVFP4 numerics (`om/gpu/encoder/nvfp4_numerics.om`), 24 MiB L2 persistence policy & zero-flush pushbuffer chainer (`om/gpu/qmd/l2_policy.om`), 128x128 BF16/NVFP4/Ternary training BLAS & oracles (`om/gpu/blas/gemm_128x128_{bf16,nvfp4,oracle}.om`), zero-OPA HMMA Flash-Attention-2 & fused RMSNorm+QKV / MLP+Reversible Residual (`om/gpu/dnn/{fa2_hmma_train,fused_norm_mlp}.om`), and the 22 MiB fail-closed L2 working-set / roofline planner, reversible spiral core, and host boundary/test suites (`om/gpu/spiral/{l2_budget,l2_budget_test,spiral_train,spiral_test}.om`).
+
 ## `gpu/nvidia/native/arboris/`
 
 Native Blackwell Arboris arena importer, compute lock, sparse/gated QMD step executors, signed receipt commitment, and query router in seeded Omega.
