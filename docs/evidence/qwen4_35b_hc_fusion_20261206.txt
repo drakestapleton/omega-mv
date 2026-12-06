@@ -32,3 +32,32 @@ All runs executed on physical GB10 silicon under active Spark CPU background loa
 - Phase 2 dense NVFP4-HC (`qwen4_nvfp4.omnv4`): crisp 45-tok EOS Paris prose + crisp 128-tok `--long` warp-scheduler prose (`mean_acc=2.15` on `M=4`).
 - Phase 2 Wanda-2:4 1-PFLOP sparse NVFP4-HC (`qwen4_sp24.omnv4`, `14 GiB`, 6 slabs, `2.75s` cold boot): crisp 52-tok EOS Paris prose (`34.76 tok/s`) + crisp 128-tok `--long` prose (`35.89 tok/s`, `119.68 tok/s` B=8). Honest caveat: `M=4` MTP acceptance on 50%-pruned `mtp.layers.0` drops to `1.16` vs `2.15` on dense, so `B=1` / `B=8` is preferred for sparse and `M=4` for dense.
 - Live OpenAI SSE check (`http://127.0.0.1:18090/v1/chat/completions`, `qwen4-35b-a3b-1pflop-sparse`, `stream: true`): `RC=0`, `cold_ttfb_s=5.34`, `chunks=64`, `decode_tok_s=36.22`, idle GPU worker released cleanly afterward.
+
+## 4. `FAST-003` -> Qwen4-35B-A3B Port (`f003d-wfi4096`): On-Chip `WFI + Data-L1-Only (0x1000)` + Zero-Bubble SM121 NVFP4/BF16-HMMA + 64-CTA `uNvfp4Gemv1R512` (`kid=76`)
+Date: 2026-12-06T16:40:00Z
+Driver: Pure seeded-OM-2 userspace VFIO daemon (`omega-vfio-compute-32g-v6 36 --reflex`, `PID_PRE=66403`, `PID_POST=66403`, `post_tv=0`, `NVIDIA_MODS=0`, `XID_DELTA=0`)
+Scope: FULL_WORKLOAD_GPU_PASS workload_kind=transformer payload_bytes=22548578304 gemm_shape=qwen4_35b_a3b_40L_256E_H2048_HC4_LR256
+
+### 4.1 Key Hardware & SASS Engineering Findings (Empirically Proven on Live GB10 Silicon)
+1. **SM121 Cache-Invalidation Mask (`gbmth 1 540 1`):**
+   - `4113` (`0x1011`, `I$ + C$ + Data L1`, ported verbatim from single-kernel `FAST-003`) regressed multi-kernel Qwen4 by `+0.49 ms/tok` on dense `B=1` (`24.07 ms` vs `23.58 ms` Phase 2) and `+3.33 ms/step` on sparse `B=8` (`61.84 ms` vs `58.51 ms`) because invalidating SM instruction/constant caches ~530 times/tok thrashed Qwen4's 30-kernel instruction footprint.
+   - Switching to **`4096` (`0x1000` — Data-L1-only invalidate, preserving SM `I$`, `C$`, AND 24 MiB `L2`)** paired with on-chip `WAIT_FOR_IDLE` (`gbmth 1 272 1 / 0`) eliminated per-QMD host `gbrel` stalls and beat `gbrel` by **`-1.03 ms/tok`** on dense `B=1` (`23.55 -> 22.52 ms`, 100% bit-exact 57-tok output), **`-0.93 ms/step`** on dense `M=4` (`55.09 -> 54.16 ms`), and **`-2.32 ms/step`** on sparse `B=8` (`60.54 -> 58.22 ms`), while keeping `engUseStrictSync=1` as full `WFI + gbrel + 4113`.
+2. **SM121 Pipeline Latency Floor & Zero-Bubble NVFP4/BF16-HMMA (`emit_q4_nvfp4.om`, `emit_bf16_hmma.om`):**
+   - Controlled silicon forensics proved SM121 integer ALU/MOV/IMAD/LOP3 producer->consumer latency is **6 cycles (`qAlu4`)** (not 4 cycles) and `ISETP -> @P0` latency is **14 cycles (`qCmp`)**. Independent ALU ops safely issue at `stall=1` (`qS1`).
+   - Hardened `uNvfp4DecodeE4M3`, `uPickNvfp4Scale`, `uNvfp4PrepAddr4`, `uNvfp4LdMac4`, and `uNvfp4Mac8Smem` (`qS1` between independent ops, `qAlu4` on every producer->consumer dependency, `qCmp` on every `ISETP`, 1-inst `IMAD` LUT address calc saving 37 cyc/4w, `uNvfp4PrepAddr4` overlapped with `LDS.128`), and upgraded `emit_bf16_hmma.om` (`qBfHmma4` between independent accumulators `R24..27` & `R28..31`, `qBfHmma12` `stall=10`).
+3. **64-CTA 1-Row/Warp NVFP4 GEMV (`emit_hc_fused.om`, `kid=76`, `Mode 470`, SMEM=2112):**
+   - `uNvfp4Gemv1R512` dispatches 1 output row per warp (64 CTAs for `N <= 512, K % 512 == 0` -> `4x` higher SM occupancy on `K`, `V`, `sh_gate`, `sh_up`, `sh_dn`).
+
+### 4.2 `FAST-003` -> Qwen4 (`f003d`) Live GB10 A/B Verification (`XID_DELTA=0`, `post_tv=0`)
+- Kernel unit & parity suite (`ktest --nvfp4`): **`RC=0` ALL PASS** (`kid=34/35/41/27/28/42/52..55/56..57/58..63/64+NoSync/65..67`, `KTEST_ACC bf16=-14252 w4=-13540 nvfp4=-15182`, `fp8_w4=31 fp8_nvfp4=31`, `OMMA.SF.SP.168128 799.06 TFLOPS neg_ctrl_zero=0`).
+- Static verification: `omega-inspector scan --strict` `CLEAN` (`rc=0`, `reg_over=0`, `spill_regs=0`) on all 4 modular Qwen4/NVFP4/HC/HMMA/NoSync `.om` files (`emit_bf16_hmma.om`, `emit_q4_nvfp4.om`, `emit_hc_fused.om`, `emit_sh_omma.om`); `runtime.om` updated cleanly with zero new warnings.
+
+| Variant | Mode | Boot | B=1 `L1..39` (GPU) | B=1 E2E `tok/s` | M=4 `L1..39+lm` (GPU) | M=4 E2E `tok/s` (`mean_acc`) | B=8 `L1..39` (GPU) | B=8 E2E `tok/s` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `f003a` (`WFI + 4113`) | Dense NVFP4 (A/B negative) | `15.45s` | `24.07 ms` | `27.35` (`L0=8.73 ms`) | `56.87 ms` | `29.06` (`2.42`) | `67.27 ms` | `82.95` (`L0=24.75 ms`) |
+| `f003d-gbrel` (host `gbrel`) | Dense NVFP4 | `11.51s` | `23.55 ms` | `21.43` (`L0=19.34 ms`) | `55.09 ms` | `29.76` (`2.00`) | **`64.56 ms`** | **`108.70` (new dense record)** |
+| **`f003d-wfi4096` (WINNER)** | **Dense NVFP4** | **`3.57s`** | **`22.52 ms` (`1.48x` vs baseline)** | **`37.33` (`+40.9%` vs `26.50`, bit-exact)** | **`54.16 ms` (`-9.24 ms`)** | **`34.61` (`2.31`, new dense record)** | `65.54 ms` | `79.65` (`L0=29.79 ms` CPU spike) |
+| `f003d-gbrel` (host `gbrel`) | Wanda-2:4 Sparse (`128 --long`) | `11.16s` | `23.13 ms` | `34.58` (long) | `52.28 ms` | `20.36` (`1.81`) | `60.54 ms` | `109.96` |
+| **`f003d-wfi4096` (WINNER)** | **Wanda-2:4 Sparse (`128 --long`)** | **`5.04s`** | `23.74 ms` | `29.23` (`L0=5.56 ms`) | `52.74 ms` | `21.52` (`1.86`) | **`58.22 ms`** | **`118.95` (new sparse `L1..39` record)** |
+
+- Live OpenAI SSE check (`http://127.0.0.1:18090/v1/chat/completions`, `qwen4-35b-a3b-nvfp4`, `stream: true`) after atomic install of `f003d-wfi4096` to `~/.local/bin/qwen4-35b-vfio`: `RC_SSE=0`, `cold_ttfb_s=7.41`, `total_s=9.20`, `chunks=64`, `decode_tok_s=35.83`, crisp prose, `post_tv=0`, `XID_DELTA=0`, idle GPU worker released cleanly afterward.
