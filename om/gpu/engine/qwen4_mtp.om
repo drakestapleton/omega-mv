@@ -1,0 +1,213 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure Seeded-OM-2 Qwen4-35B-A3B Native MTP-1 Drafter (mtp.layers.0 -> Layer Slot 40, faIdx=10)
+note Reuses 100% of Qwen4 FA + NVFP4 MoE + Hyper-Connection kernels on live Zero-NVIDIA VFIO GB10.
+
+const Q4_SHM_MTP_E ulong 106496
+const Q4_MTP_SLOT ulong 11
+const Q4_MTP_PKT_OFF ulong 71303168
+
+global q4MtpReady ulong 1
+global q4MtpLayer ulong 1
+global q4MtpFaIdx ulong 1
+global q4MtpPreNormEmbVa ulong 1
+global q4MtpPreNormHidVa ulong 1
+global q4MtpFcEmbVa ulong 1
+global q4MtpFcHidVa ulong 1
+global q4MtpFinNormVa ulong 1
+global q4MtpFinDnVa ulong 1
+global q4MtpFinUpVa ulong 1
+global q4MtpStats ulong 4
+
+text q4NmMtpPreEmb "mtp.pre_fc_norm_embedding.weight"
+text q4NmMtpPreHid "mtp.pre_fc_norm_hidden.weight"
+text q4NmMtpFcEmb  "mtp.fc_embedding.weight"
+text q4NmMtpFcHid  "mtp.fc_hidden.weight"
+text q4NmMtpFinN   "mtp.hyper_connection_mixer.hc_norm.weight"
+text q4NmMtpFinD   "mtp.hyper_connection_mixer.input_mix_weight_down.weight"
+text q4NmMtpFinU   "mtp.hyper_connection_mixer.input_mix_weight_up.weight"
+text q4MsgMtpOk    "  [qwen4_mtp] Loaded native mtp.layers.0 (256E NVFP4 + FA KV + HC) in ms="
+text q4MsgMtpStat  "OMEGA_QWEN4_MTP1_ACCEPT: drafts="
+text q4MsgMtpHits  " exact_hits="
+text q4MsgMtpPct   " accept_pct_x10="
+text q4MsgMtpUs    " draft_us="
+
+fn q4MtpEmitFinMix to bool
+H = get engSpec MS_H
+hc = get engSpec MS_HC_COUNT
+hcH = mul hc H
+lr = get engSpec MS_HC_LOWRANK
+engPtr add get q4ApuShmVa 0 Q4_SHM_HC_X
+engPtr get q4MtpFinNormVa 0
+engPtr engW EW_HC_NORM
+if not engPktEmitGy 17 uint hc 1 256
+ret false
+end
+if not q4EmitBf16Gemv get q4MtpFinDnVa 0 engW EW_HC_NORM engW EW_HC_DOWN hcH lr
+ret false
+end
+engPtr engW EW_HC_DOWN
+engArg uint lr
+if not engPktEmitGy 18 uint div add lr 255 256 1 256
+ret false
+end
+if not q4EmitBf16Gemv get q4MtpFinUpVa 0 engW EW_HC_DOWN engW EW_HC_UP lr hcH
+ret false
+end
+engPtr engW EW_HC_UP
+engPtr engW EW_HC_NORM
+engPtr add get q4ApuShmVa 0 Q4_SHM_XN
+ret engPktEmitGy 19 uint div H 256 1 256
+end
+
+fn q4MtpRecordPkt to bool
+H = get engSpec MS_H
+hc = get engSpec MS_HC_COUNT
+hcH = mul hc H
+L = get q4MtpLayer 0
+faIdx = get q4MtpFaIdx 0
+engPktStartAt Q4_MTP_PKT_OFF
+note 1. e_norm = RMSNorm_1pw(Q4_SHM_MTP_E, pre_fc_norm_embedding) -> EW_XN
+engPtr add get q4ApuShmVa 0 Q4_SHM_MTP_E
+engPtr engW EW_AOUT
+engPtr get q4MtpPreNormEmbVa 0
+engPtr engW EW_XN
+engArg 0
+if not engPktEmitGy 1 1 1 256
+ret false
+end
+note 2. e_proj = fc_embedding @ e_norm -> EW_AOUT
+if not q4EmitBf16Gemv get q4MtpFcEmbVa 0 engW EW_XN engW EW_AOUT H H
+ret false
+end
+note 3. h_norm[0..3] = GroupedRMSNorm_1pw(Q4_SHM_HC_X, pre_fc_norm_hidden) -> EW_HC_NORM
+engPtr add get q4ApuShmVa 0 Q4_SHM_HC_X
+engPtr get q4MtpPreNormHidVa 0
+engPtr engW EW_HC_NORM
+if not engPktEmitGy 17 uint hc 1 256
+ret false
+end
+note 4. For each stream c=0..3: EW_HC_UP[c] = fc_hidden @ h_norm[c]
+for c ulong hc bound 8
+off = mul c mul H 4
+if not q4EmitBf16Gemv get q4MtpFcHidVa 0 add engW EW_HC_NORM off add engW EW_HC_UP off H H
+ret false
+end
+end
+note 5. Q4_SHM_HC_X[c,j] = EW_HC_UP[c,j] + EW_AOUT[j] (Mode 443, kid 39)
+engPtr engW EW_HC_UP
+engPtr engW EW_AOUT
+engPtr add get q4ApuShmVa 0 Q4_SHM_HC_X
+if not engPktEmitGy 39 uint div hcH 256 1 256
+ret false
+end
+note 6. Run mtp.layers.0 (Full Attention faIdx=10 + 256E NVFP4 MoE + HC) in Slot L=40!
+if not q4EmitOneLayer L faIdx 0
+ret false
+end
+note 7. mtp.hyper_connection_mixer -> Q4_SHM_XN + GPU NVFP4 lm_head!
+if not q4MtpEmitFinMix
+ret false
+end
+if not q4EmitLmHeadGpu
+ret false
+end
+ret engPktFinish Q4_MTP_SLOT
+end
+
+fn q4MtpLoad to bool
+put q4MtpReady 0 0
+tPE = stFindCanon q4NmMtpPreEmb len q4NmMtpPreEmb
+if lt tPE 0
+ret true
+end
+t0 = ulong monons
+tPH = stFindCanon q4NmMtpPreHid len q4NmMtpPreHid
+tFE = stFindCanon q4NmMtpFcEmb len q4NmMtpFcEmb
+tFH = stFindCanon q4NmMtpFcHid len q4NmMtpFcHid
+tFN = stFindCanon q4NmMtpFinN len q4NmMtpFinN
+tFD = stFindCanon q4NmMtpFinD len q4NmMtpFinD
+tFU = stFindCanon q4NmMtpFinU len q4NmMtpFinU
+if or lt tPH 0 or lt tFE 0 lt tFH 0
+ret false
+end
+if or lt tFN 0 or lt tFD 0 lt tFU 0
+ret false
+end
+put q4MtpPreNormEmbVa 0 engLoadTensorF32 ulong tPE
+put q4MtpPreNormHidVa 0 engLoadTensorF32 ulong tPH
+put q4MtpFcEmbVa 0 q4LoadTensorBf16 tFE
+put q4MtpFcHidVa 0 q4LoadTensorBf16 tFH
+put q4MtpFinNormVa 0 engLoadTensorF32 ulong tFN
+put q4MtpFinDnVa 0 q4LoadTensorBf16 tFD
+put q4MtpFinUpVa 0 q4LoadTensorBf16 tFU
+L = get engSpec MS_LAYERS
+faIdx = get engSpec MS_N_FA
+put q4MtpLayer 0 L
+put q4MtpFaIdx 0 faIdx
+put engLayerKind L 0
+kvBytes = get engKvSlabBytes 0
+km = nvalloc kvBytes true
+if le km 0
+ret false
+end
+put engKvMap faIdx km
+put engKvVa faIdx nvva km
+put stMtpMode 0 1
+okH = q4LoadLayerHc L
+okF = engLoadFaLayer L
+okM = q4LoadLayerMoe L
+put stMtpMode 0 0
+stCloseCached
+if or not okH or not okF not okM
+ret false
+end
+if not q4MtpRecordPkt
+ret false
+end
+put q4MtpReady 0 1
+engPrint q4MsgMtpOk
+engPrintU div sub ulong monons t0 1000000
+engPrint q4MsgNl
+ret true
+end
+
+fn q4MtpDraftOne tok ulong pos ulong to ulong
+H = get engSpec MS_H
+b2 = mul H 2
+if ne mapread get engEmbBf16 0 mul tok b2 engIoBuf 0 b2 long b2
+ret 999999
+end
+engWidenBuf H
+hBytes = mul H 4
+if ne mapwrite get q4ApuShm 0 Q4_SHM_MTP_E engWideBuf 0 hBytes long hBytes
+ret 999999
+end
+if not engSetPos pos
+ret 999999
+end
+t0 = ulong monons
+if not engReplayPre Q4_MTP_SLOT
+ret 999999
+end
+dt = sub ulong monons t0
+put q4MtpStats 2 add get q4MtpStats 2 dt
+if ne mapread get engWork 0 EW_CIDS engIoBuf 0 512 512
+ret 999999
+end
+for i ulong 128
+put engCandIds i engGetU32Io mul i 4
+end
+if ne mapread get engWork 0 EW_CLOG engIoBuf 0 512 512
+ret 999999
+end
+bestV = f32 -1000000000.0f32
+bestTok = ulong 0
+for i ulong 128
+v = bitcast f32 engGetU32Io mul i 4
+if gt v bestV
+bestV = v
+bestTok = ulong get engCandIds i
+end
+end
+ret bestTok
+end

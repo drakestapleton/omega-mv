@@ -1,0 +1,513 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure Seeded-OM-2 Blackwell SM121 Batched Full-Attention & LM-Head Suite (B <= 8 / M <= 4)
+note Collapses 320 serial Full-Attention launches -> 40 and 16 serial lm_head top64/rescore launches -> 2!
+note
+note Kernels (Modes 452..457, kid=58..63):
+note   Mode 452 (kid 58, SMEM=1088): uFaPrepKvB8      -- Batched KV norm + RoPE + KV cache store (causal & non-causal)
+note   Mode 453 (kid 59, SMEM=1088): uFaPrepQB8       -- Batched Q norm + RoPE + 1/sqrt(hd) scale -> B8_QROT
+note   Mode 454 (kid 60, SMEM=0)   : uFaAttendSplitB8 -- Batched Split-K (S=8) F32 Flash-Decoding (causal & non-causal)
+note   Mode 455 (kid 61, SMEM=0)   : uFaReduceGateB8  -- Batched Split-K combine + optional sigmoid(gate) -> B8_Y
+note   Mode 456 (kid 62, SMEM=2048): uVocabTop64B8    -- Batched 64-chunk top-2 (128 cand) vocab screener -> B8_SHM_CIDS
+note   Mode 457 (kid 63, SMEM=0)   : uBf16RescoreB8   -- Batched exact BF16 128-cand rescore -> B8_SHM_CLOG
+note
+note =========================================================================
+note WORKSPACE OFFSETS IN q4B8Work (32 MiB = 33554432; B8_MOE_PART ends <= 22 MiB):
+note   const B8_QROT   ulong 23068672   (22 MiB, 1 MiB slot: B*nQ*hd*4 <= 256 KiB for B=8,nQ=32,hd=256)
+note   const B8_OPART  ulong 24117248   (23 MiB, 4 MiB slot: B*nQ*8*hd*4 <= 2 MiB for B=8,nQ=32,hd=256)
+note   const B8_MLPART ulong 28311552   (27 MiB, 1 MiB slot: B*nQ*8*2*4 <= 16 KiB for B=8,nQ=32)
+note   (28..32 MiB = 4 MiB still free; zero overlap with B8_HC_X..B8_MOE_PART!)
+note
+note =========================================================================
+note GRID / BLOCK / SMEM SUMMARY (all fit engPktEmitGy gx gy bx with gz=1):
+note   kid 58 uFaPrepKvB8     : Grid=(nKV, B, 1),   Block=hd (128|256), SMEM=1088
+note   kid 59 uFaPrepQB8      : Grid=(nQ,  B, 1),   Block=hd (128|256), SMEM=1088
+note   kid 60 uFaAttendSplitB8: Grid=(nQ,  B*8, 1), Block=32,           SMEM=0
+note   kid 61 uFaReduceGateB8 : Grid=(nQ,  B, 1),   Block=hd (128|256), SMEM=0
+note   kid 62 uVocabTop64B8   : Grid=(64,  B, 1),   Block=256,          SMEM=2048
+note   kid 63 uBf16RescoreB8  : Grid=(128, B, 1),   Block=32,           SMEM=0
+note
+note =========================================================================
+note WIRING NOTES FOR omega-engine-vfio.om:
+note 1. Include this file before fn engNvfp4Kernel (alongside emit_moe_omma.om).
+note 2. Add to fn engNvfp4Kernel:
+note      if eq mode 452: uFaPrepKvB8; ret true
+note      if eq mode 453: uFaPrepQB8; ret true
+note      if eq mode 454: uFaAttendSplitB8; ret true
+note      if eq mode 455: uFaReduceGateB8; ret true
+note      if eq mode 456: uVocabTop64B8; ret true
+note      if eq mode 457: uBf16RescoreB8; ret true
+note 3. Register in fn engEmitAll (after bumping engEntry/engSmem to 128):
+note      engRegKernel 58 1 452 1088
+note      engRegKernel 59 1 453 1088
+note      engRegKernel 60 1 454 0
+note      engRegKernel 61 1 455 0
+note      engRegKernel 62 1 456 2048
+note      engRegKernel 63 1 457 0
+note 4. Add B8_QROT (23068672), B8_OPART (24117248), B8_MLPART (28311552) after B8_MOE_PART.
+note 5. Replace serial FA loop in q4B8EmitFaLayer (B=Q4_B8) & q4M4EmitFaLayer (B=Q4_M4_B, causal=true)
+note    when engUseFaB8 == 1:
+note      kBase0 = get engKvVa faIdx
+note      vBase0 = add kBase0 div get engKvSlabBytes 0 2
+note      posArr = add get q4B8ShmVa 0 B8_SHM_POS
+note      kvStreamBytes = div get engKvSlabBytes 0 16
+note      if causal: kvStreamBytes = ulong 0
+note      kid 58: (B8_K, B8_V, kNorm, rope, kBase0, vBase0, posArr, uint kvStreamBytes) Grid=(nKV,B,1) Bx=hd
+note      kid 59: (B8_QKV, qNorm, rope, B8_QROT, posArr)                               Grid=(nQ,B,1)  Bx=hd
+note      kid 60: (B8_QROT, kBase0, vBase0, B8_OPART, B8_MLPART, posArr, uint kvStreamBytes) Grid=(nQ,B*8,1) Bx=32
+note      kid 61: (B8_OPART, B8_MLPART, B8_QKV, B8_Y, uint 8)                          Grid=(nQ,B,1)  Bx=hd
+note    Note on causal shared KV cache (kvStreamBytes == 0, M=4 verify & B=8 prefill):
+note      pos[b] = pos0 + b are strictly increasing distinct slots; kid 58 writes all B slots
+note      disjointly in parallel; kid 60 attends strictly t < pos[b]+1 per stream b -> exact causal parity!
+note 6. Replace serial lm_head top64/rescore loop in q4B8EmitLmHeadGpu (B=Q4_B8) & q4M4EmitLmHeadGpu (B=Q4_M4_B)
+note    when engUseFaB8 == 1:
+note      kid 62: (B8_LOGW4, B8_SHM_CIDS)                                         Grid=(64,B,1)  Bx=256
+note      kid 63: (engLmBf16, B8_SHM_XN, B8_SHM_CIDS, B8_SHM_CLOG, uint 128)      Grid=(128,B,1) Bx=32
+note
+note =========================================================================
+note KTEST PARITY SPEC (ecKtCheckFaLmB8 vs single-stream kids 7, 8, 9, 10, 12, 5):
+note   Using GPU-coherent ecKtUpload / ecKtRead256 on B=4 streams:
+note   1. FA Non-Causal Parity (kvStreamBytes = 65536, pos = [0, 3, 7, 11]):
+note      - Seed deterministic K_in[4,nKV,hd], V_in[4,nKV,hd], Q_in[4,qN], kNorm, qNorm, rope,
+note        and two identical copies of per-stream KV cache (ref vs batched).
+note      - Run single-stream kids 7, 8, 9, 10 serially for b=0..3 -> ref Y[4,nQ,hd] & ref KV.
+note      - Run batched kids 58, 59, 60, 61 with B=4, kvStreamBytes=65536 -> got Y[4,nQ,hd] & got KV.
+note      - Assert bit-exact u32 equality (max_abs_diff == 0.0f32) on Y, Q_rot, K_cache, V_cache!
+note   2. FA Causal Shared-KV Parity (kvStreamBytes = 0, pos = [4, 5, 6, 7]):
+note      - Pre-fill shared KV slots 0..3 identically in ref and batched caches.
+note      - Run single-stream kids 7, 8, 9, 10 serially for b=0..3 on shared cache -> ref Y[4,nQ,hd].
+note      - Run batched kids 58, 59, 60, 61 with B=4, kvStreamBytes=0 on shared cache -> got Y[4,nQ,hd].
+note      - Assert bit-exact u32 equality across all 4 streams (proves zero future-token leakage)!
+note   3. LM Head Top-64 + BF16 Rescore Parity (B=4, V=MS_VOCAB, M=128):
+note      - Seed deterministic logits[4,V], xn[4,H], and W_bf16[V,H/2] (or test slab).
+note      - Run single-stream kids 12 & 5 serially for b=0..3 -> ref cids[4,128], ref clog[4,128].
+note      - Run batched kids 62 & 63 with B=4 -> got cids[4,128], got clog[4,128].
+note      - Assert exact u32 equality on all 4*128 cids AND bit-exact f32 equality on all 4*128 clog!
+note =========================================================================
+
+note =========================================================================
+note Mode 452 (kid 58): uFaPrepKvB8 -- Batched KV prep across B streams
+note Args: K_in[B,nKV,hd] (R0:1), V_in[B,nKV,hd] (R2:3), k_norm[hd] (R4:5),
+note       rope (R6:7), K_cache0 (R8:9), V_cache0 (R10:11),
+note       posArr (R12:13, 4096 B stride = 1024 u32/stream), kvStreamBytes (56).
+note Grid: (nKV, B, 1), Block: hd (128 or 256), SMEM: 1088.
+note =========================================================================
+fn uFaPrepKvB8 to void
+hd = get engSpec MS_HD
+kvRowStride = mul get engSpec MS_NKV hd
+qStart 7
+qMad 52 18 1024 QZ
+qicImm 9 16 52 12 4 qAlu4
+qic 11 20 16 QZ 0 qLd
+qMad 24 15 hd 14
+qMad 35 18 kvRowStride 24
+qicImm 9 40 35 0 4 qAlu4
+qic 11 21 40 QZ 0 qLd
+qicImm 9 42 35 2 4 qAlu4
+qic 11 22 42 QZ 0 qLd
+if eq get engSpec MS_QK_NORM 1
+qicImm 9 44 14 4 4 qAlu4
+qic 11 23 44 QZ 0 qLd
+end
+qic 0 QZ QZ QZ 0 qW0
+if eq get engSpec MS_QK_NORM 1
+uEmitQkNormBlock
+end
+uEmitRopeBlock 6
+qParam 36 56
+qic 17 36 36 QZ 2 qAlu4
+qMad 25 20 kvRowStride 24
+qMadReg 25 18 36 25
+qicImm 9 16 25 8 4 qAlu4
+qic 12 QZ 16 21 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qicImm 9 16 25 10 4 qAlu4
+qic 12 QZ 16 22 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note =========================================================================
+note Mode 453 (kid 59): uFaPrepQB8 -- Batched Q prep across B streams
+note Args: Q_in[B,qN] (R0:1), q_norm[hd] (R2:3), rope (R4:5),
+note       Q_rot[B,nQ,hd] (R6:7), posArr (R8:9, 4096 B stride = 1024 u32/stream).
+note Grid: (nQ, B, 1), Block: hd (128 or 256), SMEM: 1088.
+note =========================================================================
+fn uFaPrepQB8 to void
+hd = get engSpec MS_HD
+qInStride = hd
+if eq get engSpec MS_ATTN_GATE 1
+qInStride = mul hd 2
+end
+qN = mul get engSpec MS_NQ qInStride
+qOutN = mul get engSpec MS_NQ hd
+scaleQ = f32 0.0625f32
+if eq hd 128
+scaleQ = f32 0.0883883476f32
+end
+qStart 5
+qMad 52 18 1024 QZ
+qicImm 9 16 52 8 4 qAlu4
+qic 11 20 16 QZ 0 qLd
+qMad 24 15 qInStride 14
+qMad 24 18 qN 24
+qicImm 9 40 24 0 4 qAlu4
+qic 11 21 40 QZ 0 qLd
+if eq get engSpec MS_QK_NORM 1
+qicImm 9 42 14 2 4 qAlu4
+qic 11 23 42 QZ 0 qLd
+end
+qic 0 QZ QZ QZ 0 qW0
+if eq get engSpec MS_QK_NORM 1
+uEmitQkNormBlock
+end
+uEmitRopeBlock 4
+qNum 50 scaleQ
+qic 32 21 21 50 0 qAlu4
+qMad 25 15 hd 14
+qMad 25 18 qOutN 25
+qicImm 9 16 25 6 4 qAlu4
+qic 12 QZ 16 21 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note =========================================================================
+note Mode 454 (kid 60): uFaAttendSplitB8 -- Batched Split-K (S=8) F32 Flash-Decoding
+note Args: Q_rot[B,nQ,hd] (R0:1), K_cache0 (R2:3), V_cache0 (R4:5),
+note       O_part[B,nQ,8,hd] (R6:7), ml_part[B,nQ,8,2] (R8:9),
+note       posArr (R10:11, 4096 B stride = 1024 u32/stream), kvStreamBytes (48).
+note Grid: (nQ, B*8, 1) where ctaid.x=h, ctaid.y=b*8+s (b=ctaid.y>>3, s=ctaid.y&7).
+note Block: 32 (1 warp), SMEM: 0.
+note =========================================================================
+fn uFaAttendSplitB8Loop epLane ulong kvRowStride ulong to void
+bSkip = qBssy
+qic 28 QZ 0 13 0 qCmp
+skSkip = qBraFwd 1
+mTok = get q36Pc 0
+uFaSplitInner epLane mul kvRowStride 4
+qIadd 0 0 1
+qic 28 QZ 0 13 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mTok get q36Pc 0 qAlu4
+qPatch skSkip 1
+qBsync bSkip
+end
+
+fn uFaAttendSplitB8Store epLane ulong hd ulong nQ ulong to void
+qMad 52 19 nQ 15
+qMad 52 52 8 39
+qMad 53 52 hd QZ
+qMad 53 14 epLane 53
+for j ulong epLane bound 8
+qLit 54 j
+qIadd 54 53 54
+qicImm 9 16 54 6 4 qAlu4
+qic 12 QZ 16 add 28 j 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+qLit 57 1
+qic 28 QZ 14 57 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qMad 53 52 2 QZ
+qicImm 9 16 53 8 4 qAlu4
+qic 12 QZ 16 36 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qIadd 53 53 57
+qicImm 9 16 53 8 4 qAlu4
+qic 12 QZ 16 37 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+fn uFaAttendSplitB8 to void
+hd = get engSpec MS_HD
+epLane = div hd 32
+nQ = get engSpec MS_NQ
+kvRowStride = mul get engSpec MS_NKV hd
+qStart 6
+qic 17 19 18 QZ 3 qAlu4
+qic 18 39 18 QZ 7 qAlu4
+uEmitDivByG 12 15 div nQ get engSpec MS_NKV
+qMad 52 19 1024 QZ
+qicImm 9 16 52 10 4 qAlu4
+qic 11 13 16 QZ 0 qLd
+qMad 53 19 nQ 15
+qMad 53 53 hd QZ
+qMad 53 14 epLane 53
+qicImm 9 40 53 0 4 qAlu4
+qic 57 20 40 QZ 0 qLd
+if eq epLane 8
+qic 57 24 40 QZ 16 qLd
+end
+qic 0 QZ QZ QZ 0 qW0
+qLit 52 1
+qIadd 13 13 52
+qParam 55 48
+qic 17 55 55 QZ 2 qAlu4
+qMad 54 39 kvRowStride QZ
+qMad 54 12 hd 54
+qMad 54 14 epLane 54
+qMadReg 54 19 55 54
+qicImm 9 48 54 2 4 qAlu4
+qicImm 9 50 54 4 4 qAlu4
+for j ulong epLane bound 8
+qNum add 28 j 0.0f32
+end
+qNum 36 -1000000000.0f32
+qNum 37 0.0f32
+qNum 38 1.4426950408889634f32
+qicImm 8 0 39 QZ 1 qAlu4
+qLit 1 8
+uFaAttendSplitB8Loop epLane kvRowStride
+uFaAttendSplitB8Store epLane hd nQ
+end
+
+note =========================================================================
+note Mode 455 (kid 61): uFaReduceGateB8 -- Batched Split-K combine + optional sigmoid(gate)
+note Args: O_part[B,nQ,S,hd] (R0:1), ml_part[B,nQ,S,2] (R2:3),
+note       Q_in[B,qN] (R4:5), Y_out[B,nQ,hd] (R6:7), S (32).
+note Grid: (nQ, B, 1), Block: hd (128 or 256), SMEM: 0.
+note =========================================================================
+fn uFaReduceGateB8 to void
+hd = get engSpec MS_HD
+nQ = get engSpec MS_NQ
+attnGate = get engSpec MS_ATTN_GATE
+qStart 4
+qParam 20 32
+qMad 19 18 nQ 15
+qMadReg 21 19 20 QZ
+qNum 22 -1000000000.0f32
+qLit 23 0
+qLit 24 1
+mMax = get q36Pc 0
+qIadd 25 21 23
+qMad 25 25 2 QZ
+qicImm 9 16 25 2 4 qAlu4
+qic 11 52 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 37 22 22 52 0 qAlu4
+qIadd 23 23 24
+qic 28 QZ 23 20 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mMax get q36Pc 0 qAlu4
+qNum 26 0.0f32
+qNum 27 0.0f32
+qNum 28 1.4426950408889634f32
+qLit 23 0
+mComb = get q36Pc 0
+qIadd 25 21 23
+qMad 29 25 2 QZ
+qicImm 9 16 29 2 4 qAlu4
+qic 11 30 16 QZ 0 qLd
+qIadd 38 29 24
+qicImm 9 40 38 2 4 qAlu4
+qic 11 31 40 QZ 0 qLd
+qMad 39 25 hd 14
+qicImm 9 42 39 0 4 qAlu4
+qic 11 32 42 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 31 33 30 22 0 qAlu4
+qExp 33 33 28
+qic4 33 27 31 33 27 qAlu4
+qic4 33 26 32 33 26 qAlu4
+qIadd 23 23 24
+qic 28 QZ 23 20 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mComb get q36Pc 0 qAlu4
+qic 40 27 27 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+qic 32 26 26 27 0 qAlu4
+if eq attnGate 1
+qMad 33 19 mul hd 2 QZ
+qLit 37 hd
+qIadd 33 33 37
+qIadd 33 33 14
+qicImm 9 16 33 4 4 qAlu4
+qic 11 34 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qNum 35 -1.4426950408889634f32
+qNum 36 1.0f32
+qSig 34 34 35 36
+qic 32 26 26 34 0 qAlu4
+end
+qMad 29 19 hd 14
+qicImm 9 16 29 6 4 qAlu4
+qic 12 QZ 16 26 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note =========================================================================
+note Mode 456 (kid 62): uVocabTop64B8 -- Batched 64-chunk top-2 (128 cand) screener
+note Args: logits[B,V] (R0:1), cand_ids[B,128] (R2:3, 512 B/stream in B8_SHM_CIDS).
+note Grid: (64, B, 1), Block: 256, SMEM: 2048 (vals[256] at 0, ids[256] at 1024).
+note =========================================================================
+fn uVocabTop64B8Scan V ulong chunkSz ulong to void
+qMad 20 15 chunkSz QZ
+qLit 25 chunkSz
+qIadd 25 20 25
+qMad 34 18 V QZ
+qNum 22 -1000000000.0f32
+qicImm 8 36 20 QZ 1 qAlu4
+if ne rem V 64 0
+qLit 35 V
+qic 28 QZ 35 25 0 qCmp
+put q36Guard 0 2
+qicImm 8 25 35 QZ 1 qAlu4
+qic 28 QZ 20 35 0 qCmp
+put q36Guard 0 1
+qicImm 8 36 QZ QZ 1 qAlu4
+end
+qicImm 8 23 36 QZ 1 qAlu4
+qicImm 8 24 20 QZ 1 qAlu4
+qLit 26 256
+mVc = get q36Pc 0
+qIadd 28 24 14
+bVc = qBssy
+qic 28 QZ 28 25 0 qCmp
+skVc = qBraFwd 1
+qIadd 33 34 28
+qicImm 9 16 33 0 4 qAlu4
+qic 11 29 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 34 0 29 22 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 22 29 QZ 1 qAlu1
+put q36Guard 0 1
+qicImm 8 23 28 QZ 1 qAlu4
+qPatch skVc 1
+qBsync bVc
+qIadd 24 24 26
+qic 28 QZ 24 25 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mVc get q36Pc 0 qAlu4
+qMad 53 14 4 QZ
+qic 50 QZ 53 22 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 54 1024
+qIadd 55 53 54
+qic 50 QZ 55 23 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+end
+
+fn uVocabTop64B8Reduce to void
+qLit 57 1
+qic 28 QZ 14 57 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qNum 22 -1000000000.0f32
+qicImm 8 23 36 QZ 1 qAlu4
+qLit 32 0
+qLit 24 0
+qLit 25 256
+qLit 26 1
+qLit 54 1024
+mRd = get q36Pc 0
+qMad 53 24 4 QZ
+qIadd 55 53 54
+qic 49 29 53 QZ 0 qLd
+qic 49 28 55 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 34 0 29 22 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 22 29 QZ 1 qAlu1
+put q36Guard 0 1
+qicImm 8 23 28 QZ 1 qAlu1
+put q36Guard 0 1
+qicImm 8 32 24 QZ 1 qAlu4
+qIadd 24 24 26
+qic 28 QZ 24 25 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mRd get q36Pc 0 qAlu4
+qMad 35 18 128 15
+qicImm 9 16 35 2 4 qAlu4
+qic 12 QZ 16 23 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qNum 30 -1000000000.0f32
+qMad 53 32 4 QZ
+qic 50 QZ 53 30 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qicImm 8 31 36 QZ 1 qAlu4
+qLit 24 0
+mRd2 = get q36Pc 0
+qMad 53 24 4 QZ
+qIadd 55 53 54
+qic 49 29 53 QZ 0 qLd
+qic 49 28 55 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 34 0 29 30 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 30 29 QZ 1 qAlu1
+put q36Guard 0 1
+qicImm 8 31 28 QZ 1 qAlu4
+qIadd 24 24 26
+qic 28 QZ 24 25 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mRd2 get q36Pc 0 qAlu4
+qLit 57 64
+qIadd 57 35 57
+qicImm 9 16 57 2 4 qAlu4
+qic 12 QZ 16 31 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+fn uVocabTop64B8 to void
+V = get engSpec MS_VOCAB
+chunkSz = div add V 63 64
+qStart 2
+uVocabTop64B8Scan V chunkSz
+uVocabTop64B8Reduce
+end
+
+note =========================================================================
+note Mode 457 (kid 63): uBf16RescoreB8 -- Batched exact BF16 candidate rescoring
+note Args: W_bf16[V,H/2] u32 (R0:1), x[B,H] (R2:3), cand_ids[B,M] (R4:5),
+note       out_logits[B,M] (R6:7), M (32).
+note Grid: (M, B, 1), Block: 32 (1 warp), SMEM: 0.
+note =========================================================================
+fn uBf16RescoreB8 to void
+H = get engSpec MS_H
+halfH = div H 2
+nIter = div H 256
+qStart 4
+qParam 10 32
+qic 28 QZ 15 10 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qMadReg 19 18 10 15
+qicImm 9 16 19 4 4 qAlu4
+qic 11 11 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qMad 12 11 halfH QZ
+qMad 12 14 4 12
+qicImm 9 20 12 0 4 qAlu4
+qMad 13 18 H QZ
+qMad 13 14 8 13
+qicImm 9 22 13 2 4 qAlu4
+qNum 48 0.0f32
+qLit 56 0
+qLit 57 nIter
+qLit 58 1
+mRes = get q36Pc 0
+qic 57 24 20 QZ 0 qLd
+qic 57 28 22 QZ 0 qLd
+qic 57 32 22 QZ 16 qLd
+qic 0 QZ QZ QZ 0 qW0
+for j ulong 4
+qicImm 8 52 add 24 j QZ 65536 qAlu4
+qic 18 53 add 24 j QZ 0xffff0000 qAlu4
+qic4 33 48 52 add 28 mul j 2 48 qAlu4
+qic4 33 48 53 add 29 mul j 2 48 qAlu4
+end
+qicImm 9 20 58 20 512 qAlu4
+qicImm 9 22 58 22 1024 qAlu4
+qIadd 56 56 58
+qic 28 QZ 56 57 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mRes get q36Pc 0 qAlu4
+qWarpRedSum 48 52 16
+qic 28 QZ 14 58 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qicImm 9 16 19 6 4 qAlu4
+qic 12 QZ 16 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end

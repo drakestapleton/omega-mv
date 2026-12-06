@@ -1,0 +1,706 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure Seeded-OM-2 Blackwell SM121 Shared-Expert Fused OMMA + Zero-Sync Sibling Emission
+note   Mode 458 (kid 64, SMEM=2816, Regs=64): fn uShGuOmma
+note     Fused Shared-Expert Gate+Up+SwiGLU on Blackwell OMMA.SF.16864 Tensor Cores.
+note     Reuses X_nv4 (R28..29) and Sx_nv4 (R30) in registers across BOTH Gate (R24..27) and Up (R32..35)
+note     passes, scales by 2^-8, computes silu(gate) * up in registers, and stores directly to SwOut[B, N].
+note   Zero-Sync Sibling Projection Emission: fn engPktEmitGyNoSync + fn engPktSyncBarrier
+note     4-slot hardware-disjoint CB (gbmem[1], 1024 B/slot) + QMD/semaphore (gbmem[2], 512 B/QMD, 256 B/sem)
+note     dispatch with zero inter-sibling WFI/gbrel, auto-barrier on slot wrap, and lazy per-packet CB init.
+note   Zero-Second-Quantization MoE Helpers:
+note     q4B8QuantActNv4To / q4B8EmitNv4GemmFrom / q4B8EmitShGuOmma / q4B8EmitMoeOmmaFused
+note     Quantizes B8_SW into B8_MOE_MID_NV4/SNV4 so B8_X_NV4/B8_SX_NV4 stays intact for uMoeNvfp4GuOmma.
+note
+note =========================================================================
+note WIRING & INTEGRATION SPEC (for omega-engine-vfio.om)
+note =========================================================================
+note 1. Placement:
+note    Concatenate this file as ONE intact block after fn q4EmitMoeOmmaCore (before fn q4B8EmitMoeLayer),
+note    so all gb*, eng*, B8_*, and q4* globals/consts are already declared in OM-2 lexical order.
+note    Earlier functions (engNvfp4Kernel, engPktStartAt, engPktEmitGy, main) safely forward-call our fns.
+note 2. Kernel Dispatch & Registration:
+note    - Bump `global engEntry ulong 64` and `global engSmem ulong 64` -> `128`.
+note    - In `engNvfp4Kernel`:
+note        if eq mode 458
+note        uShGuOmma
+note        ret true
+note        end
+note    - In `engEmitAll`:
+note        engRegKernel 64 1 458 2816
+note      (Live SMEM used is bytes 0..2687: X_nv4[0..255], Sx_nv4[256..287], W_nv4[384..2431], Sw_nv4[2432..2687];
+note       registered as 2816 B matching kid=53/54 for uniform 128B block rounding with zero OOB.)
+note 3. Runtime Toggles & Packet Lifecycle Hooks:
+note    - In `main` / init (next to `put engUseMoeOmma 0 1`): call `engInitShNoSyncDefaults`
+note      (sets engUseShOmma=1, engUseNoSync=1, engNoSyncSlot=0, engCbSlotReady=1).
+note    - Optional CLI flags: `--no-sh-omma` (`put engUseShOmma 0 0`), `--no-nosync` (`put engUseNoSync 0 0`).
+note    - In `engPktStartAt`: call `engNoSyncReset` right after writing slot-0 gbcb.
+note    - At the top of `engPktEmitGy`:
+note        if not engPktFlushNoSyncIfPending
+note        ret false
+note        end
+note      (Guarantees 100% order & QMD/CB safety even if a caller mixes NoSync and synced calls.)
+note 4. Qwen4 B=8 Pipeline Wiring:
+note    - In `q4B8EmitFaLayer` (when `useNvOmma` is true): replace Q/K/V sequence with
+note        if not q4B8EmitFaProjsNoSync L qN kvN
+note    - In `q4B8EmitGdnLayer` (when `useNvOmma` is true): replace QuantX+QKV+Z+AB sequence with
+note        if not q4B8EmitGdnProjsNoSync L qkvN zN nV
+note    - In `q4B8EmitMoeLayer`: when `engUseNvfp4==1`, `engUseMoeOmma==1`, `engUseShOmma==1`,
+note      `H%64==0`, `moeI%64==0`, `shI%64==0`, `q4ShGateSVa2[L]!=0`, `q4ShDnSVa[L]!=0`,
+note      and `shI <= topK * moeI`:
+note        ret q4B8EmitMoeOmmaFused L ids0Va idsStride
+note      (If `--sparse-moe` is enabled, Wave 4 kid=53 and Wave 6 kid=54 can dispatch to kid=66/67.)
+note 5. KTEST PARITY SPEC (ecKtCheckShOmma + NoSync Parity):
+note    - Test A (Mode 458 kid=64 parity vs kid=41 + kid=41 + kid=43):
+note      Cases: (1) B=8, K=128, N=128 (full aligned tile, 2 K-tiles, 2 N-CTAs);
+note             (2) B=5, K=64, N=80 (non-multiple-of-64 N + partial batch B<8 tail-guard check!).
+note      Inputs (uploaded via GPU-coherent ecKtUpload):
+note        X_f32[B, K], ShGateW_nv4[N, K/8], ShGateS_nv4[N, K/64], ShUpW_nv4[N, K/8], ShUpS_nv4[N, K/64].
+note      Reference path:
+note        1. kid=40 (grid=(B,1,1), block=256): quantize X_f32 -> X_nv4, Sx_nv4.
+note        2. kid=41 (grid=(ceil(N/64),1,1), block=128): X_nv4 * ShGateW -> RefGate[B, N].
+note        3. kid=41 (grid=(ceil(N/64),1,1), block=128): X_nv4 * ShUpW -> RefUp[B, N].
+note        4. kid=43 (grid=(ceil(N/256),B,1), block=256): SwiGLU(RefGate, RefUp) -> RefSw[B, N].
+note      Candidate path:
+note        1. Reuse X_nv4, Sx_nv4 from step 1.
+note        2. kid=64 (grid=(ceil(N/64),1,1), block=128): uShGuOmma -> CandSw[B, N].
+note      Pass criterion: max_abs_err(CandSw, RefSw) <= 1e-4f32 (same OMMA accumulator + identical qSig
+note      rational/EX2 formula, so expected max diff is <= 1e-5f32 / few ULPs) and zero NaN/Inf.
+note      Negative control: flip 1 byte in ShUpW -> verify max_abs_err > 1e-2f32 (detects mismatch).
+note    - Test B (Zero-Sync Sibling Emission parity):
+note      Run 3 independent kid=41 GEMMs reading shared X_nv4/Sx_nv4 into 3 disjoint outputs (C0, C1, C2):
+note        Reference: 3x engPktEmitGy (engUseNoSync=0) -> Ref0, Ref1, Ref2.
+note        Candidate: 3x engPktEmitGyNoSync (slots 0, 1, 2) + engPktSyncBarrier -> Cand0, Cand1, Cand2.
+note      Also test 5x back-to-back engPktEmitGyNoSync (exercising auto-barrier wrap at slot 4 -> slot 0).
+note      Pass criterion: BIT-EXACT (0 ULP, memcmp == 0) across all outputs, XID_DELTA == 0.
+note =========================================================================
+
+global engUseShOmma ulong 1
+global engUseNoSync ulong 1
+global engNoSyncSlot ulong 1
+global engCbSlotReady ulong 1
+
+note =========================================================================
+note Helper: uShOmmaStorePair -- Guarded epilogue store for uShGuOmma (kid 64)
+note Stores accA -> SwOut[bReg, R15] and accB -> SwOut[bReg, R37] if bReg < R19 (B) and col < R32 (N).
+note Flat single qBssy/qBsync; R8:9 = SwOut base ptr; R48:49 & R50:51 = 64-bit dst addrs; qW1 after STG.
+note =========================================================================
+fn uShOmmaStorePair bReg ulong accA ulong accB ulong to void
+bEt = qBssy
+qic 28 QZ bReg 19 0 qCmp
+skEt = qBraFwd 1
+qMadReg 56 bReg 32 15
+qicImm 9 48 56 8 4 qAlu4
+qMadReg 57 bReg 32 37
+qicImm 9 50 57 8 4 qAlu4
+qic 28 QZ 15 32 0 qCmp
+put q36Guard 0 2
+qic 12 QZ 48 accA 0 qSt
+qic 28 QZ 37 32 0 qCmp
+put q36Guard 0 2
+qic 12 QZ 50 accB 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skEt 1
+qBsync bEt
+end
+
+note =========================================================================
+note Mode 458 (kid 64): uShGuOmma -- Fused Shared-Expert Gate+Up+SwiGLU (OMMA.SF.16864)
+note Args (CB0 byte offsets):
+note   0:4   X_nv4[B, K/8]      -> R0:1  (via qStart 5)
+note   8:12  Sx_nv4[B, K/64]    -> R2:3  (via qStart 5)
+note   16:20 ShGateW[N, K/8]    -> R4:5  (via qStart 5)
+note   24:28 ShGateS[N, K/64]   -> R6:7  (via qStart 5)
+note   32:36 ShUpW[N, K/8]      -> R8:9  (via qStart 5)
+note   40:44 ShUpS[N, K/64]     -> R46:47 (2-aligned, preserved across K-loop)
+note   48:52 SwOut[B, N]        -> loaded into R8:9 in epilogue
+note   56    K (u32, %64 == 0)  -> R32 (K/8 -> R34, K/64 -> R18)
+note   60    N (u32)            -> R33 (reloaded into R32 in epilogue)
+note   64    B (u32, 1..8)      -> R19
+note Grid: (ceil(N/64), 1, 1), Block: 128 (4 warps), SMEM: 2816 (live 0..2687), Regs: 64 (max R61).
+note =========================================================================
+fn uShGuOmma to void
+qStart 5
+qParam 46 40
+qParam 47 44
+qParam 32 56
+qParam 33 60
+qParam 19 64
+note Thread/lane indices matching silicon-verified uNvfp4GemmM8Omma (kid 41)
+qic 17 20 14 QZ 3 qAlu1
+qic 18 36 14 QZ 7 qAlu1
+qic 18 21 14 QZ 1 qAlu1
+qic 17 37 14 QZ 1 qAlu4
+qic 17 34 32 QZ 3 qAlu1
+qic 17 18 32 QZ 6 qAlu4
+note Clamp X_nv4 (R0:1) and Sx_nv4 (R2:3) loader rows to B - 1
+qLit 38 0xffffffff
+qIadd 38 19 38
+qicImm 8 39 20 QZ 1 qAlu4
+qic 28 QZ 39 19 0 qCmp
+put q36Guard 0 1
+qicImm 8 39 38 QZ 1 qAlu4
+qMadReg 39 39 34 36
+qicImm 9 0 39 0 4 qAlu1
+qicImm 8 39 14 QZ 1 qAlu4
+qic 28 QZ 39 19 0 qCmp
+put q36Guard 0 1
+qicImm 8 39 38 QZ 1 qAlu4
+qMadReg 39 39 18 QZ
+qicImm 9 2 39 2 4 qAlu4
+note Clamp output row (ctaid.x*64 + tid/2) to N - 1 and offset Gate (R4:5, R6:7) & Up (R8:9, R46:47)
+qMad 38 15 64 37
+qLit 39 0xffffffff
+qIadd 39 33 39
+qic 28 QZ 38 33 0 qCmp
+put q36Guard 0 1
+qicImm 8 38 39 QZ 1 qAlu4
+qMad 40 21 4 QZ
+qMadReg 40 38 34 40
+qicImm 9 4 40 4 4 qAlu1
+qicImm 9 8 40 8 4 qAlu1
+qMadReg 41 38 18 QZ
+qicImm 9 6 41 6 4 qAlu1
+qicImm 9 46 41 46 4 qAlu4
+note SMEM write offsets: W -> R10 (384 + tid*16), S -> R11 (2432 + (tid>>1)*4)
+qLit 40 384
+qMad 10 14 16 40
+qLit 40 2432
+qMad 11 37 4 40
+note Warp/lane fragment geometry: warp=R36, lane=R37, g=R38, t=R39, col0=R15
+qic 17 36 14 QZ 5 qAlu1
+qic 18 37 14 QZ 31 qAlu4
+qic 17 38 37 QZ 2 qAlu1
+qic 18 39 37 QZ 3 qAlu4
+qMad 37 36 16 38
+qMad 15 15 64 37
+note SMEM read offsets: W -> R13, Sw -> R16, X -> R12, Sx -> R22
+qLit 40 384
+qMad 13 37 32 40
+qMad 13 39 4 13
+qic 18 40 39 QZ 1 qAlu4
+qMad 40 40 8 37
+qLit 41 2432
+qMad 16 40 4 41
+qMad 12 38 32 QZ
+qMad 12 39 4 12
+qLit 40 256
+qMad 22 38 4 40
+note Zero Gate accumulators (R24..27) and Up accumulators (R32..35)
+qNum 24 0.0f32
+qNum 25 0.0f32
+qNum 26 0.0f32
+qNum 27 0.0f32
+qNum 32 0.0f32
+qNum 33 0.0f32
+qNum 34 0.0f32
+qNum 35 0.0f32
+qLit 17 0
+mShGu = get q36Pc 0
+note Pass 1: Load Gate W (R4:5), Gate S (R6:7), X (R0:1), Sx (R2:3) into SMEM
+qic 57 48 4 QZ 0 qLd
+qLit 60 1
+qic 28 QZ 21 60 0 qCmp
+put q36Guard 0 2
+qic 11 52 6 QZ 0 qLd
+qLit 53 0
+qic 28 QZ 20 19 0 qCmp
+put q36Guard 0 2
+qic 11 53 0 QZ 0 qLd
+qLit 54 0
+qic 28 QZ 14 19 0 qCmp
+put q36Guard 0 2
+qic 11 54 2 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qLit 60 4
+qIadd 58 10 60
+qIadd 59 58 60
+qIadd 60 59 60
+qic 50 QZ 10 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 58 49 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 59 50 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 60 51 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 60 64
+qic 28 QZ 14 60 0 qCmp
+qMad 58 14 4 QZ
+put q36Guard 0 2
+qic 50 QZ 58 53 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 60 8
+qic 28 QZ 14 60 0 qCmp
+qLit 61 256
+qMad 59 14 4 61
+put q36Guard 0 2
+qic 50 QZ 59 54 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 60 1
+qic 28 QZ 21 60 0 qCmp
+put q36Guard 0 2
+qic 50 QZ 11 52 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+note Load Gate A-frag (R40..43, R44) and X B-frag (R28..29, R30) from SMEM -> Gate OMMA
+qLit 60 256
+qIadd 56 13 60
+qLit 60 16
+qIadd 57 13 60
+qIadd 58 56 60
+qIadd 59 12 60
+qic 49 40 13 QZ 0 qLd
+qic 49 41 56 QZ 0 qLd
+qic 49 42 57 QZ 0 qLd
+qic 49 43 58 QZ 0 qLd
+qic 49 44 16 QZ 0 qLd
+qic 49 28 12 QZ 0 qLd
+qic 49 29 59 QZ 0 qLd
+qic 49 30 22 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+q4OmmaCtrl 24 40 28 44 30 0
+qBar
+note Pass 2: Load Up W (R8:9) + Up S (R46:47) into SMEM, REUSE X B-frag (R28..29, R30) in regs!
+qic 57 48 8 QZ 0 qLd
+qLit 60 1
+qic 28 QZ 21 60 0 qCmp
+put q36Guard 0 2
+qic 11 52 46 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qLit 60 4
+qIadd 58 10 60
+qIadd 59 58 60
+qIadd 60 59 60
+qic 50 QZ 10 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 58 49 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 59 50 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 60 51 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 60 1
+qic 28 QZ 21 60 0 qCmp
+put q36Guard 0 2
+qic 50 QZ 11 52 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+qLit 60 256
+qIadd 56 13 60
+qLit 60 16
+qIadd 57 13 60
+qIadd 58 56 60
+qic 49 40 13 QZ 0 qLd
+qic 49 41 56 QZ 0 qLd
+qic 49 42 57 QZ 0 qLd
+qic 49 43 58 QZ 0 qLd
+qic 49 44 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+q4OmmaCtrl 32 40 28 44 30 0
+qBar
+note Advance all 6 running pointers by 1 K-tile (32 B NVFP4, 4 B UE4M3 scales)
+qLit 60 1
+qicImm 9 0 60 0 32 qAlu1
+qicImm 9 2 60 2 4 qAlu1
+qicImm 9 4 60 4 32 qAlu1
+qicImm 9 6 60 6 4 qAlu1
+qicImm 9 8 60 8 32 qAlu1
+qicImm 9 46 60 46 4 qAlu4
+qIadd 17 17 60
+qic 28 QZ 17 18 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mShGu get q36Pc 0 qAlu4
+note Fused SwiGLU epilogue: scale by 2^-8, compute silu(gate) * up in registers!
+qNum 60 0.00390625f32
+qNum 58 -1.4426950408889634f32
+qNum 59 1.0f32
+for r ulong 4
+qic 32 add 24 r add 24 r 60 0 qAlu1
+qic 32 add 32 r add 32 r 60 0 qAlu4
+qSig 56 add 24 r 58 59
+qic 32 add 24 r add 24 r 56 0 qAlu4
+qic 32 add 24 r add 24 r add 32 r 0 qAlu4
+end
+note Load SwOut ptr (params 48:52 -> R8:9) and N (param 60 -> R32) and store 2x2 tile
+qParam 8 48
+qParam 9 52
+qParam 32 60
+qic 18 35 14 QZ 3 qAlu4
+qMad 35 35 2 QZ
+qLit 60 1
+qIadd 36 35 60
+qLit 60 8
+qIadd 37 15 60
+uShOmmaStorePair 35 24 26
+uShOmmaStorePair 36 25 27
+end
+
+note =========================================================================
+note Zero-Sync Sibling Projection Emission (4-slot disjoint CB + QMD/Sem)
+note Hardware Concurrency Proof (zero extra GPU allocations):
+note   gbmem[1] (4096 B) -> 4 disjoint 1024-byte CB slots: cbS = cb + slot * 1024
+note     - cbS + 0..895   (896 B): driver header gbcb[0..223] (lazily DMA'd once per packet per slot)
+note     - cbS + 896..1023 (128 B): kernel args engBind[0..words-1] (max 32 u32 words)
+note     - 1024 B is 64-byte aligned (exact for QMD shr 6) and 128B cache-line disjoint!
+note   gbmem[2] (65536 B) -> 4 disjoint QMD/semaphore slots (scratch at q+16384 untouched):
+note     - q0S  = q + slot * 512           (384 B in q+0..1919, 256B aligned)
+note     - q1S  = q + 4096 + slot * 512    (384 B in q+4096..6015, 256B aligned)
+note     - semS = q + 8192 + slot * 256    (4 B in q+8192..8963, 256B cache-line disjoint!)
+note   Slot 0 addresses are bit-identical to original engPktEmitGy.
+note   engPktSyncBarrier emits channel-wide gbrel (WFI) draining ALL in-flight slots and resets slot=0.
+note =========================================================================
+fn engInitShNoSyncDefaults to void
+put engUseShOmma 0 1
+put engUseNoSync 0 0
+put engNoSyncSlot 0 0
+put engCbSlotReady 0 1
+end
+
+fn engNoSyncReset to void
+put engNoSyncSlot 0 0
+put engCbSlotReady 0 1
+end
+
+fn engPktAppendCmd to bool
+n = get gbused 0
+pos = get engPktPos 0
+if gt add pos n 4000000
+ret false
+end
+dstOff = add get engPktOff 0 pos
+if ne mapwrite get engPktMap 0 dstOff gbcmd 0 n long n
+ret false
+end
+put engPktPos 0 add pos n
+ret true
+end
+
+fn engPktSyncBarrier to bool
+if eq get engNoSyncSlot 0 0
+ret true
+end
+put gbused 0 0
+if eq get engUseStrictSync 0 1
+gbmth 1 272 1
+gbemit 0
+end
+gbrel add nvva get gbmem 3 32 6
+if eq get engUseStrictSync 0 1
+gbmth 1 540 1
+gbemit 4113
+end
+put engNoSyncSlot 0 0
+ret engPktAppendCmd
+end
+
+fn engPktFlushNoSyncIfPending to bool
+if gt get engNoSyncSlot 0 0
+ret engPktSyncBarrier
+end
+ret true
+end
+
+fn engPatchQmdSlot slot ulong to void
+if eq slot 0
+ret
+end
+cbS = add nvva get gbmem 1 mul slot 1024
+q0S = add nvva get gbmem 2 mul slot 512
+q1S = add q0S 4096
+semS = add nvva get gbmem 2 add 8192 mul slot 256
+put gbq0 12 gblo shr q1S 8
+put gbq1 12 gblo shr q0S 8
+put gbq1 15 gblo semS
+put gbq1 16 gbhi semS
+put gbq1 42 gblo shr cbS 6
+put gbq1 43 or uint and shr cbS 38 524287 33554432
+put gbq1 52 gblo shr add cbS 768 6
+put gbq1 53 or uint and shr add cbS 768 38 524287 8388608
+gbdriver cbS
+end
+
+fn engEnsureCbSlot cbS ulong slot ulong to void
+mask = shl ulong 1 slot
+if eq and get engCbSlotReady 0 mask 0
+gbdma cbS 224
+for j ulong 224
+gbemit get gbcb j
+end
+put engCbSlotReady 0 or get engCbSlotReady 0 mask
+end
+end
+
+fn engEmitSlotCmds slot ulong to void
+cbS = add nvva get gbmem 1 mul slot 1024
+words = get engBindN 0
+put gbcb 212 gbhi add cbS add 896 mul words 4
+put gbcb 213 gblo add cbS add 896 mul words 4
+put gbused 0 0
+engEnsureCbSlot cbS slot
+if ne slot 0
+gbdma add cbS 848 11
+for j ulong 11
+gbemit get gbcb add 212 j
+end
+end
+gbdma add cbS 896 uint words
+for j ulong words bound 64
+gbemit get engBind j
+end
+q0S = add nvva get gbmem 2 mul slot 512
+gbinline q0S false
+gbdma add nvva get gbmem 2 add 8192 mul slot 256 1
+gbemit 1
+gbinline add q0S 4096 true
+end
+
+fn engPktEmitGyNoSync kid ulong gx uint gy uint bx uint to bool
+if or eq get engUseNoSync 0 0 eq get engUseStrictSync 0 1
+ret engPktEmitGy kid gx gy bx
+end
+if ge get engNoSyncSlot 0 4
+if not engPktSyncBarrier
+ret false
+end
+end
+slot = get engNoSyncSlot 0
+engPrepQmdGy kid gx gy bx
+engPatchQmdSlot slot
+if ne slot 0
+put gbcb 216 bx
+put gbcb 220 gx
+put gbcb 221 gy
+put gbcb 222 1
+end
+engEmitSlotCmds slot
+put engBindN 0 0
+put engNoSyncSlot 0 add slot 1
+ret engPktAppendCmd
+end
+
+note =========================================================================
+note Zero-Second-Quantization Helpers + Concurrent Sibling Wave Emitters
+note =========================================================================
+fn q4B8QuantActNv4To xVa ulong dstNv4 ulong dstSNv4 ulong K ulong B ulong to bool
+engPtr xVa
+engPtr nvva get engLut 0
+engPtr dstNv4
+engPtr dstSNv4
+engArg uint K
+ret engPktEmitGy 40 uint B 1 256
+end
+
+fn q4B8QuantActNv4ToNoSync xVa ulong dstNv4 ulong dstSNv4 ulong K ulong B ulong to bool
+engPtr xVa
+engPtr nvva get engLut 0
+engPtr dstNv4
+engPtr dstSNv4
+engArg uint K
+ret engPktEmitGyNoSync 40 uint B 1 256
+end
+
+fn q4B8EmitNv4GemmFromSrc xNv4 ulong sxNv4 ulong wVa ulong sVa ulong cVa ulong to void
+engPtr xNv4
+engPtr sxNv4
+engPtr wVa
+engPtr sVa
+engPtr cVa
+end
+
+fn q4B8LaunchNv4Gemm K ulong N ulong B ulong noSync bool to bool
+engArg uint K
+engArg uint N
+engArg uint B
+if noSync
+ret engPktEmitGyNoSync 41 uint div add N 63 64 1 128
+end
+ret engPktEmitGy 41 uint div add N 63 64 1 128
+end
+
+fn q4B8EmitNv4GemmFrom wVa ulong sVa ulong cVa ulong K ulong N ulong useMid bool to bool
+if useMid
+q4B8EmitNv4GemmFromSrc b8W B8_MOE_MID_NV4 b8W B8_MOE_MID_SNV4 wVa sVa cVa
+else
+q4B8EmitNv4GemmFromSrc b8W B8_X_NV4 b8W B8_SX_NV4 wVa sVa cVa
+end
+ret q4B8LaunchNv4Gemm K N Q4_B8 false
+end
+
+fn q4B8EmitNv4GemmFromNoSync wVa ulong sVa ulong cVa ulong K ulong N ulong useMid bool to bool
+if useMid
+q4B8EmitNv4GemmFromSrc b8W B8_MOE_MID_NV4 b8W B8_MOE_MID_SNV4 wVa sVa cVa
+else
+q4B8EmitNv4GemmFromSrc b8W B8_X_NV4 b8W B8_SX_NV4 wVa sVa cVa
+end
+ret q4B8LaunchNv4Gemm K N Q4_B8 true
+end
+
+fn q4B8EmitNv4GemmCachedNoSync wVa ulong sVa ulong cVa ulong K ulong N ulong to bool
+q4B8EmitNv4GemmFromSrc b8W B8_X_NV4 b8W B8_SX_NV4 wVa sVa cVa
+ret q4B8LaunchNv4Gemm K N Q4_B8 true
+end
+
+fn q4B8EmitBf16GemmNoSync wVa ulong xVa ulong cVa ulong K ulong N ulong to bool
+engPtr wVa
+engPtr xVa
+engPtr cVa
+engArg uint K
+engArg uint N
+ret engPktEmitGyNoSync 31 uint div add N 7 8 1 256
+end
+
+fn q4B8EmitShGuOmma L ulong B ulong noSync bool to bool
+H = get engSpec MS_H
+shI = get engSpec MS_SH_I
+engPtr b8W B8_X_NV4
+engPtr b8W B8_SX_NV4
+engPtr get q4ShGateWVa L
+engPtr get q4ShGateSVa2 L
+engPtr get q4ShUpWVa L
+engPtr get q4ShUpSVa L
+engPtr b8W B8_SW
+engArg uint H
+engArg uint shI
+engArg uint B
+if noSync
+ret engPktEmitGyNoSync 64 uint div add shI 63 64 1 128
+end
+ret engPktEmitGy 64 uint div add shI 63 64 1 128
+end
+
+note FA concurrent sibling projections: QuantX -> [Q || K || V] -> Barrier (1 barrier vs 3)
+fn q4B8EmitFaProjsNoSync L ulong qN ulong kvN ulong to bool
+H = get engSpec MS_H
+if not q4B8QuantActNv4 b8W B8_XN H
+ret false
+end
+if not q4B8EmitNv4GemmCachedNoSync get engLA1WVa L get engLA1SVa L b8W B8_QKV H qN
+ret false
+end
+if not q4B8EmitNv4GemmCachedNoSync get engLA2WVa L get engLA2SVa L b8W B8_K H kvN
+ret false
+end
+if not q4B8EmitNv4GemmCachedNoSync get engLA3WVa L get engLA3SVa L b8W B8_V H kvN
+ret false
+end
+ret engPktSyncBarrier
+end
+
+note GDN concurrent sibling projections: [QuantX || AB] -> Barrier -> [QKV || Z] -> Barrier (2 barriers vs 4)
+fn q4B8EmitGdnProjsNoSync L ulong qkvN ulong zN ulong nV ulong to bool
+H = get engSpec MS_H
+if not q4B8QuantActNv4ToNoSync b8W B8_XN b8W B8_X_NV4 b8W B8_SX_NV4 H Q4_B8
+ret false
+end
+if not q4B8EmitBf16GemmNoSync get engLA4WVa L b8W B8_XN b8W B8_AB H mul nV 2
+ret false
+end
+if not engPktSyncBarrier
+ret false
+end
+if not q4B8EmitNv4GemmCachedNoSync get engLA1WVa L get engLA1SVa L b8W B8_QKV H qkvN
+ret false
+end
+if not q4B8EmitNv4GemmCachedNoSync get engLA2WVa L get engLA2SVa L b8W B8_Z H zN
+ret false
+end
+ret engPktSyncBarrier
+end
+
+note MoE Waves 1-2: [Router || ShGateS || QuantX] -> Barrier -> [TopK || ShGuOmma] -> Barrier
+fn q4B8EmitMoeWave12 L ulong ids0Va ulong idsStride ulong to bool
+H = get engSpec MS_H
+if not q4B8EmitBf16GemmNoSync get q4RouterWVa L b8W B8_XN b8W B8_MOE_LOG H get engSpec MS_NEXP
+ret false
+end
+if not q4B8EmitBf16GemmNoSync get q4ShGateSVa L b8W B8_XN b8W B8_SH_GATE H 1
+ret false
+end
+if not q4B8QuantActNv4ToNoSync b8W B8_XN b8W B8_X_NV4 b8W B8_SX_NV4 H Q4_B8
+ret false
+end
+if not engPktSyncBarrier
+ret false
+end
+engPtr b8W B8_MOE_LOG
+engPtr ids0Va
+engPtr b8W B8_MOE_W
+engArg uint idsStride
+if not engPktEmitGyNoSync 47 uint Q4_B8 1 32
+ret false
+end
+if not q4B8EmitShGuOmma L Q4_B8 true
+ret false
+end
+ret engPktSyncBarrier
+end
+
+note MoE Waves 3-4: [MoeGroup || QuantSw->MID_NV4] -> Barrier -> [ShDn(MID_NV4) || MoeGuOmma(X_NV4)] -> Barrier
+note Zero second quantization of B8_XN because B8_X_NV4/B8_SX_NV4 is never clobbered by ShDn!
+fn q4B8EmitMoeWave34 L ulong ids0Va ulong idsStride ulong to bool
+shI = get engSpec MS_SH_I
+moeI = get engSpec MS_MOE_I
+totSlots = mul Q4_B8 get engSpec MS_TOPK
+engPtr ids0Va
+engPtr b8W B8_MOE_GRP
+engArg uint Q4_B8
+engArg uint idsStride
+if not engPktEmitGyNoSync 52 1 1 32
+ret false
+end
+if not q4B8QuantActNv4ToNoSync b8W B8_SW b8W B8_MOE_MID_NV4 b8W B8_MOE_MID_SNV4 shI Q4_B8
+ret false
+end
+if not engPktSyncBarrier
+ret false
+end
+if not q4B8EmitNv4GemmFromNoSync get q4ShDnWVa L get q4ShDnSVa L b8W B8_SH_OUT shI get engSpec MS_H true
+ret false
+end
+engPtr b8W B8_X_NV4
+engPtr b8W B8_SX_NV4
+engPtr get q4ExpGuWVa L
+engPtr get q4ExpGuSVa L
+engPtr b8W B8_MOE_GRP
+engPtr b8W B8_MOE_MID
+if not engPktEmitGyNoSync 53 uint div add moeI 63 64 uint totSlots 128
+ret false
+end
+ret engPktSyncBarrier
+end
+
+note MoE Waves 5-7: QuantMid -> MoeDnOmma -> MoeReduceAdd
+fn q4B8EmitMoeWave57 L ulong to bool
+H = get engSpec MS_H
+moeI = get engSpec MS_MOE_I
+totSlots = mul Q4_B8 get engSpec MS_TOPK
+if not q4B8QuantActNv4To b8W B8_MOE_MID b8W B8_MOE_MID_NV4 b8W B8_MOE_MID_SNV4 moeI totSlots
+ret false
+end
+engPtr b8W B8_MOE_MID_NV4
+engPtr b8W B8_MOE_MID_SNV4
+engPtr get q4ExpDnWVa L
+engPtr get q4ExpDnSVa L
+engPtr b8W B8_MOE_GRP
+engPtr b8W B8_MOE_PART
+if not engPktEmitGy 54 uint div add H 63 64 uint totSlots 128
+ret false
+end
+engPtr b8W B8_MOE_PART
+engPtr b8W B8_MOE_W
+engPtr b8W B8_SH_OUT
+engPtr b8W B8_SH_GATE
+engPtr b8W B8_AOUT
+ret engPktEmitGy 55 uint div add H 255 256 uint Q4_B8 256
+end
+
+note Full 7-wave fused MoE layer (11 launches vs 15, 7 GPU barriers vs 15, 0 redundant X quant)
+fn q4B8EmitMoeOmmaFused L ulong ids0Va ulong idsStride ulong to bool
+if not q4B8EmitMoeWave12 L ids0Va idsStride
+ret false
+end
+if not q4B8EmitMoeWave34 L ids0Va idsStride
+ret false
+end
+ret q4B8EmitMoeWave57 L
+end
