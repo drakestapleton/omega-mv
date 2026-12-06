@@ -1,0 +1,312 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure Seeded-OM-2 Blackwell SM121 Tensor Core BF16 GEMM Kernels (HMMA.16816.F32.BF16)
+note   Mode 450 (kid 56): uBf16GemmHmma      -- Batched B<=8 BF16 GEMM (W_bf16[N,K] x X_f32[B,K] -> Y_f32[B,N])
+note   Mode 451 (kid 57): uHcDownSiluUpHmma  -- Fused BF16 GEMM + Scale(1/hc_count) + FP32 SiLU (matches kid=31 + kid=18 uScaleSilu)
+note
+note =========================================================================
+note Hardware & Resource Spec (SM121 / GB10, 100% Pure Seeded OM-2):
+note   - Block: 128 threads (4 warps x 32 lanes; 16 output rows/warp = 64 rows/CTA)
+note   - Grid:  (ceil(N / 64), 1, 1)   [i.e. div add N 63 64, 1, 1]
+note   - SMEM:  1024 bytes (<= 4096 B; 8 toks x 64 BF16 = 1024 B swizzled for bank-conflict-free LDS.128)
+note   - Regs:  <= 64 regs/thr (peak R57 <= R61; R62/R63 reserved for SM121 B0)
+note   - Args (identical for Modes 450 & 451, drop-in compatible with uBf16GemmB8 + explicit B):
+note       R0:1  (off  0): W_bf16[N, K/2] u32 ptr (row-major packed BF16: lo16=k_even, hi16=k_odd)
+note       R2:3  (off  8): X_f32[B, K]    f32 ptr (16B-aligned per row since K % 64 == 0)
+note       R4:5  (off 16): Y_f32[B, N]    f32 ptr
+note       u32   (off 24): K  (K >= 64, K % 64 == 0; covers K=256, 2048, 2560, 8192, 10240)
+note       u32   (off 28): N  (ANY N >= 1; covers N=1, 4, 64, 96, 256, 2048, 8192, 10240)
+note       u32   (off 32): B  (1 <= B <= 8; covers B=1, B=4 M4-MTP, B=8 decode)
+note
+note Key SM121 Safety & Determinism Guarantees:
+note   - Dual FP32 HMMA accumulators (acc0=R24..27 for k=0..15/32..47, acc1=R28..31 for k=16..31/48..63)
+note     interleaved with qBfHmma12 (stall=12): >= 48 cycles between same-accumulator HMMAs (>> 22-cyc floor).
+note   - ZERO rd_bar=1 hazards: LDG address regs (R2:3, R6:7, R8:9) are ONLY advanced after qW0 + qBar;
+note     STS/LDS address regs (R10, R11, R12) are loop-invariant; STG address regs (R48:49, R50:51) wait on qW1.
+note   - Flat non-nested qBssy/qBsync only (epilogue store guards only; zero BSSY in K-loop).
+note   - Out-of-bounds safety: W rows clamped to min(r, N-1), X rows clamped to min(tok, B-1) with @P0 (tok<B)
+note     predicated LDG.E.128 and zero-padded SMEM for tok>=B; Y stores guarded by (b<B) & (r<N).
+note
+note Wiring Notes (omega-engine-vfio.om):
+note   1. engNvfp4Kernel dispatch:
+note        if eq mode 450: uBf16GemmHmma
+note        if eq mode 451: uHcDownSiluUpHmma
+note   2. engEmitAll registration (requires engEntry/engSmem >= 64 -> bump to 128):
+note        kid 56 -> mode 450, smem 1024  (uBf16GemmHmma)
+note        kid 57 -> mode 451, smem 1024  (uHcDownSiluUpHmma)
+note   3. Runtime toggle: engUseBf16Hmma (default 1; --no-bf16-hmma sets 0 -> scalar kid 31).
+note   4. q4B8EmitBf16Gemm(wVa, xVa, yVa, K, N) [and M4 variant with B=4]:
+note        When engUseBf16Hmma == 1 and K >= 64 and K % 64 == 0:
+note          engPtr wVa; engPtr xVa; engPtr yVa
+note          engArg uint K; engArg uint N; engArg uint B
+note          engPktEmitGy 56 uint div add N 63 64 1 128
+note   5. q4B8EmitHcPrep & final HC (when dnSVa == 0 and engUseBf16Hmma == 1):
+note        Replace BOTH q4B8EmitHcDn (kid 31/56) AND engPktEmitGy 18 (uSilu) with ONE launch:
+note          engPtr dnVa; engPtr b8W B8_HC_NORM; engPtr b8W B8_HC_DOWN
+note          engArg uint hcH; engArg uint lr; engArg uint B
+note          engPktEmitGy 57 uint div add lr 63 64 1 128
+note        (B8_HC_DOWN is 8*256*4 = 8 KiB -> stays L2-hot directly into kid=56 hc_up!)
+note        (If dnSVa != 0, keep existing W4 hc_dn + kid=18 uSilu path unchanged.)
+note
+note Ktest Parity Spec (ecRunKtest, using GPU-coherent ecKtUpload / ecKtRead256):
+note   - Test 1 (Mode 450 kid=56 vs scalar kid=31, BF16-exact X_f32):
+note       Shapes: (K=64, N=1, B=8), (K=64, N=4, B=8), (K=256, N=64, B=8),
+note               (K=256, N=256, B=8), (K=256, N=70, B=5), (K=256, N=64, B=1).
+note       Initialize X_f32 with exact BF16 values (lo16 = 0) and non-trivial W_bf16 (+/- weights).
+note       Verify max |Y_hmma - Y_ref| < 1e-4 across all B*N outputs (and zero OOB overwrite beyond B*N).
+note   - Test 2 (Mode 450 kid=56 vs scalar kid=31, general FP32 X_f32):
+note       Shape: (K=256, N=256, B=8), smooth FP32 X_f32 -> verify rel_err < 1e-2 (BF16 RNE input bound).
+note   - Test 3 (Mode 451 kid=57 vs kid=56 + kid=18 uScaleSilu):
+note       Shapes: (K=256, N=256, B=8) and (K=256, N=70, B=5).
+note       Verify max |Y_fused - silu(Y_hmma / hc_count)| < 1e-5 across all B*N outputs.
+note =========================================================================
+
+fn qBfHmma12 to ulong
+ret qcw 12 7 7 0 0
+end
+
+note =========================================================================
+note Prologue: load params, guard B/N/K>=1, compute X_f32/W_bf16 pointers,
+note           bank-conflict-free SMEM X swizzle offsets, and zero R24..R31.
+note =========================================================================
+fn qBfHmmaPrologue to void
+qStart 3
+qParam 21 24
+qParam 20 28
+qParam 19 32
+qLit 23 1
+qic 17 18 21 QZ 6 qAlu1
+qic 17 22 21 QZ 1 qAlu4
+note Early exit if B == 0, N == 0, or K < 64
+qic 28 QZ 19 23 0 qCmp
+put q36Guard 0 2
+qic 45 QZ QZ QZ 0 qSafe
+qic 28 QZ 20 23 0 qCmp
+put q36Guard 0 2
+qic 45 QZ QZ QZ 0 qSafe
+qic 28 QZ 18 23 0 qCmp
+put q36Guard 0 2
+qic 45 QZ QZ QZ 0 qSafe
+note X loader coords: R13 = tok = tid>>4 (0..7), R36 = kGrp = tid&15 (0..15)
+qic 17 13 14 QZ 4 qAlu1
+qic 18 36 14 QZ 15 qAlu4
+note Precompute thread X_f32 ptr (R2:3) = X + (min(tok, B-1)*K + kGrp*4)*4
+qLit 37 4294967295
+qIadd 37 19 37
+qicImm 8 38 13 QZ 1 qAlu4
+qic 28 QZ 38 19 0 qCmp
+put q36Guard 0 1
+qicImm 8 38 37 QZ 1 qAlu4
+qMad 39 36 4 QZ
+qMadReg 39 38 21 39
+qicImm 9 2 39 2 4 qAlu4
+note Precompute SMEM X store offsets: R10=smXEven, R11=smXEven+16 (0..1020)
+note   smXEven = (kGrp>>3)*512 + tok*64 + (kGrp&1)*32 + (kGrp&6)*2
+qic 17 37 36 QZ 3 qAlu1
+qic 18 38 36 QZ 1 qAlu1
+qic 18 39 36 QZ 6 qAlu4
+qMad 10 37 512 QZ
+qMad 10 13 64 10
+qMad 10 38 32 10
+qMad 10 39 2 10
+qLit 40 16
+qIadd 11 10 40
+note Warp/lane HMMA coords: warp=tid>>5, lane=tid&31, g=lane>>2, t=lane&3
+qic 17 36 14 QZ 5 qAlu1
+qic 18 37 14 QZ 31 qAlu4
+qic 17 38 37 QZ 2 qAlu1
+qic 18 39 37 QZ 3 qAlu4
+note R12 = smBaseB = g*64 + t*16 (LDS.128 reads +0 for k=0..31, +512 for k=32..63)
+qMad 12 38 64 QZ
+qMad 12 39 16 12
+note Output rows: R15 = rA = bid*64 + warp*16 + g, R16 = rB = rA + 8 (unclamped)
+qMad 36 36 16 38
+qMad 15 15 64 36
+qLit 40 8
+qIadd 16 15 40
+note Precompute clamped W_bf16 ptrs: R6:7 = &W[min(rA,N-1), 2*t], R8:9 = &W[min(rB,N-1), 2*t]
+qLit 41 4294967295
+qIadd 41 20 41
+qicImm 8 42 15 QZ 1 qAlu4
+qic 28 QZ 42 20 0 qCmp
+put q36Guard 0 1
+qicImm 8 42 41 QZ 1 qAlu4
+qMadReg 42 42 22 39
+qicImm 9 6 42 0 4 qAlu4
+qicImm 8 43 16 QZ 1 qAlu4
+qic 28 QZ 43 20 0 qCmp
+put q36Guard 0 1
+qicImm 8 43 41 QZ 1 qAlu4
+qMadReg 43 43 22 39
+qicImm 9 8 43 0 4 qAlu4
+note Zero dual FP32 accumulators R24..27 (acc0) and R28..31 (acc1), init kIter (R17) = 0
+for d ulong 8
+qNum add 24 d 0.0f32
+end
+qLit 17 0
+end
+
+note =========================================================================
+note Main K-Loop (K/64 iterations, 64 elements/iter = 4x HMMA.16816.F32.BF16)
+note =========================================================================
+fn qBfHmmaLoop to void
+mLoop = get q36Pc 0
+note 1. Overlapped LDG Wave 1: X_f32 (LDG.E.128, @P0 tok<B) + W_bf16 k=0..31 (8x LDG.E.32)
+qLit 48 0
+qLit 49 0
+qLit 50 0
+qLit 51 0
+qic 28 QZ 13 19 0 qCmp
+put q36Guard 0 2
+qic 57 48 2 QZ 0 qLd
+qic 11 40 6 QZ 0 qLd
+qic 11 41 8 QZ 0 qLd
+qic 11 42 6 QZ 16 qLd
+qic 11 43 8 QZ 16 qLd
+qic 11 44 6 QZ 32 qLd
+qic 11 45 8 QZ 32 qLd
+qic 11 46 6 QZ 48 qLd
+qic 11 47 8 QZ 48 qLd
+qic 0 QZ QZ QZ 0 qW0
+note 2. Convert 4x FP32 (R48..51) -> 2x packed BF16 (R52..53) via F2FP.BF16.F32.PACK_AB, STS to SMEM
+qic 61 52 49 48 0 qAlu1
+qic 61 53 51 50 0 qAlu4
+qic 50 QZ 10 52 0 qSt
+qic 50 QZ 11 53 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+note 3. Wave 1 Compute (k=0..31): LDS.128 B_frag (R32..35) + 2x HMMA.16816 (acc0, acc1)
+qic 58 32 12 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic4 16 24 40 32 24 qBfHmma12
+qic4 16 28 44 34 28 qBfHmma12
+note 4. Wave 2 Load+Compute (k=32..63): 8x LDG.E.32 W_bf16 (+64..+112) + LDS.128 B_frag (+512) + 2x HMMA
+qic 11 40 6 QZ 64 qLd
+qic 11 41 8 QZ 64 qLd
+qic 11 42 6 QZ 80 qLd
+qic 11 43 8 QZ 80 qLd
+qic 11 44 6 QZ 96 qLd
+qic 11 45 8 QZ 96 qLd
+qic 11 46 6 QZ 112 qLd
+qic 11 47 8 QZ 112 qLd
+qic 58 32 12 QZ 512 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic4 16 24 40 32 24 qBfHmma12
+qic4 16 28 44 34 28 qBfHmma12
+note 5. Sync SMEM before next iter STS, then advance X (+256B) and W (+128B) pointers
+qBar
+qicImm 9 2 23 2 256 qAlu1
+qicImm 9 6 23 6 128 qAlu1
+qicImm 9 8 23 8 128 qAlu4
+qIadd 17 17 23
+qic 28 QZ 17 18 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mLoop get q36Pc 0 qAlu4
+end
+
+note =========================================================================
+note Pipelined 4-way FP32 Scale(1/hc_count) + SiLU on R24..27 (matches kid=18 uScaleSilu):
+note   ys = y * (1.0 / hc_count);  out = ys / (1 + 2^(-ys * log2(e)))
+note =========================================================================
+fn qBfHmmaSilu4 to void
+hc = get engSpec MS_HC_COUNT
+if eq hc 0
+hc = ulong 1
+end
+invHc = div f32 1.0f32 f32 hc
+qNum 42 invHc
+qNum 40 -1.4426950408889634f32
+qNum 41 1.0f32
+qic 32 24 24 42 0 qAlu1
+qic 32 25 25 42 0 qAlu1
+qic 32 26 26 42 0 qAlu1
+qic 32 27 27 42 0 qAlu4
+qic 32 44 24 40 0 qAlu1
+qic 32 45 25 40 0 qAlu1
+qic 32 46 26 40 0 qAlu1
+qic 32 47 27 40 0 qAlu4
+qic 47 44 44 QZ 0 qMufu
+qic 47 45 45 QZ 0 qMufu
+qic 47 46 46 QZ 0 qMufu
+qic 47 47 47 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+qic 30 44 44 41 0 qAlu1
+qic 30 45 45 41 0 qAlu1
+qic 30 46 46 41 0 qAlu1
+qic 30 47 47 41 0 qAlu4
+qic 40 44 44 QZ 0 qMufu
+qic 40 45 45 QZ 0 qMufu
+qic 40 46 46 QZ 0 qMufu
+qic 40 47 47 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+qic 32 24 24 44 0 qAlu1
+qic 32 25 25 45 0 qAlu1
+qic 32 26 26 46 0 qAlu1
+qic 32 27 27 47 0 qAlu4
+end
+
+note =========================================================================
+note Epilogue helper: store (accA -> Y[tReg, rA], accB -> Y[tReg, rB]) guarded by tReg<B & r<N
+note =========================================================================
+fn qBfHmmaStorePair tReg ulong accA ulong accB ulong to void
+bEt = qBssy
+qic 28 QZ tReg 19 0 qCmp
+skEt = qBraFwd 1
+qMadReg 56 tReg 20 QZ
+qIadd 57 56 15
+qicImm 9 48 57 4 4 qAlu4
+qIadd 57 56 16
+qicImm 9 50 57 4 4 qAlu4
+qic 28 QZ 15 20 0 qCmp
+put q36Guard 0 2
+qic 12 QZ 48 accA 0 qSt
+qic 28 QZ 16 20 0 qCmp
+put q36Guard 0 2
+qic 12 QZ 50 accB 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skEt 1
+qBsync bEt
+end
+
+note =========================================================================
+note Epilogue: combine acc0 += acc1, optional FP32 SiLU, store Y_f32[b, n]
+note =========================================================================
+fn qBfHmmaEpilogue withSilu ulong to void
+qic 0 QZ QZ QZ 0 qSafe
+qic 30 24 24 28 0 qAlu1
+qic 30 25 25 29 0 qAlu1
+qic 30 26 26 30 0 qAlu1
+qic 30 27 27 31 0 qAlu4
+if eq withSilu 1
+qBfHmmaSilu4
+end
+qic 18 35 14 QZ 3 qAlu4
+qMad 35 35 2 QZ
+qIadd 36 35 23
+qBfHmmaStorePair 35 24 26
+qBfHmmaStorePair 36 25 27
+end
+
+note =========================================================================
+note Mode 450 (kid 56): uBf16GemmHmma
+note   Batched B<=8 BF16 GEMM on SM121 HMMA.16816.F32.BF16 Tensor Cores.
+note   Args: W_bf16[N,K/2] (R0:1), X_f32[B,K] (R2:3), Y_f32[B,N] (R4:5), K (24), N (28), B (32).
+note   Grid: (ceil(N/64), 1, 1), Block: 128, SMEM: 1024, Regs: 64.
+note =========================================================================
+fn uBf16GemmHmma to void
+qBfHmmaPrologue
+qBfHmmaLoop
+qBfHmmaEpilogue 0
+end
+
+note =========================================================================
+note Mode 451 (kid 57): uHcDownSiluUpHmma
+note   Fused BF16 GEMM + Scale(1/hc_count) + FP32 SiLU on SM121 HMMA.16816.F32.BF16 Tensor Cores.
+note   Replaces HC down_proj (hcH->lr) + separate kid=18 uScaleSilu launch in 1 pass.
+note   Args: W_bf16[N,K/2] (R0:1), X_f32[B,K] (R2:3), Y_f32[B,N] (R4:5), K (24), N (28), B (32).
+note   Grid: (ceil(N/64), 1, 1), Block: 128, SMEM: 1024, Regs: 64.
+note =========================================================================
+fn uHcDownSiluUpHmma to void
+qBfHmmaPrologue
+qBfHmmaLoop
+qBfHmmaEpilogue 1
+end

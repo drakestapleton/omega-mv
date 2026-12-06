@@ -1,0 +1,387 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure Seeded-OM-2 VFIO drop-in replacement for gpu/nvidia/native/nvrm/context.om.
+note ZERO nvidia.ko, ZERO /dev/nvidia*, ZERO CUDA, ZERO C.
+note Talks directly to live omega-vfio-compute-32g-v3 over /tmp/omega_vfio_kern.shm
+note and maps GPU VRAM slices from /dev/shm/omega_vfio_vram.bin via KRN_OP_SHM_INFO + KRN_OP_RAW_PB.
+
+global nvfd int 4
+global nvobj uint 16
+global nvhdr uchar 32
+global nvpar uchar 16384
+global nvcard uchar 4608
+global nvseq uint 1
+global nverr long 1
+global nvstage uint 1
+global nvid uint 1
+global nvinst uint 1
+global nvsm uint 1
+global nvcls uint 3
+global nvuuid uchar 16
+global nvreg uchar 2
+global nvstate uchar 1
+global nvmm uint 1
+global nvfault uchar 1
+global nvnext ulong 1
+global nvbar long 1
+global nvfifo long 1
+global nvnotify long 1
+global nvchva long 1
+global nvunpub long 1
+global nvtoken uint 1
+global nvchreg uchar 1
+global nvsched uchar 1
+global nvput ulong 1
+global nvret ulong 1
+global nvretry uint 1
+global nvmobj uint 256
+global nvmmap long 256
+global nvmaddr ulong 256
+global nvmlen ulong 256
+global nvmflag uchar 256
+
+note VFIO IPC & bump-allocator state:
+note vf_st: 0=ksh_map, 1=vram_fd, 2=p_va, 3=cap, 4=persist_off, 5=bump_off, 6=ready
+global vf_st ulong 10
+text vf_kshm "/tmp/omega_vfio_kern.shm"
+text vf_vram "/dev/shm/omega_vfio_vram.bin"
+const VF_KRN_MAGIC ulong 5714301938159472177
+const VF_SZ_KSHM ulong 2097152
+const VF_OP_SHM_INFO ulong 6
+const VF_OP_RAW_PB ulong 7
+
+fn vf_ipc op ulong a0 ulong a1 ulong a2 ulong a3 ulong to bool
+ksh = long get vf_st 0
+if le ksh 0
+put nverr 0 neg long 9
+ret false
+end
+ack = mapget ksh 16 8
+req = add ack 1
+if eq req 0
+req = 1
+end
+r = mapset ksh 96 8 op
+r = mapset ksh 104 8 a0
+r = mapset ksh 112 8 a1
+r = mapset ksh 120 8 a2
+r = mapset ksh 128 8 a3
+cpufence
+r = mapset ksh 8 8 req
+cpufence
+t0 = monons
+for p ulong 2000000000
+if eq mapget ksh 16 8 req
+st = mapget ksh 80 8
+if ne st 0
+put nverr 0 neg long st
+ret false
+end
+ret true
+end
+now = monons
+if gt sub now t0 long 10000000000
+put nverr 0 neg long 110
+put nvfault 0 1
+ret false
+end
+cpurelax
+end
+ret false
+end
+
+fn nvfull to bool
+if eq get vf_st 6 1
+ret true
+end
+put nvfault 0 0
+put nverr 0 0
+put nvput 0 0
+put nvret 0 0
+for i ulong 256
+put nvmmap i 0
+put nvmaddr i 0
+put nvmlen i 0
+put nvmflag i 0
+end
+kfd = int fopen vf_kshm 0 len vf_kshm 2 0
+if lt kfd 0
+put nverr 0 long kfd
+ret false
+end
+ksh = mapnew kfd 0 VF_SZ_KSHM 3 1
+ri = fclose kfd
+if le ksh 0
+put nverr 0 ksh
+ret false
+end
+if ne mapget ksh 0 8 VF_KRN_MAGIC
+r = mapdrop ksh
+put nverr 0 neg long 19
+ret false
+end
+put vf_st 0 ulong ksh
+if not vf_ipc VF_OP_SHM_INFO 0 0 0 0
+r = mapdrop ksh
+put vf_st 0 0
+ret false
+end
+pva = mapget ksh 120 8
+cap = mapget ksh 128 8
+poff = mapget ksh 136 8
+has_shm = mapget ksh 144 8
+if or eq has_shm 0 or eq cap 0 eq pva 0
+r = mapdrop ksh
+put vf_st 0 0
+put nverr 0 neg long 19
+ret false
+end
+vfd = int fopen vf_vram 0 len vf_vram 2 0
+if lt vfd 0
+r = mapdrop ksh
+put vf_st 0 0
+put nverr 0 long vfd
+ret false
+end
+put vf_st 1 ulong vfd
+put vf_st 2 pva
+put vf_st 3 cap
+put vf_st 4 poff
+note Reserve first 64 MiB of persist arena for other VFIO burst clients if needed; start q36 at +64 MiB when cap > 8 GiB, else +4 MiB
+put vf_st 5 ulong 4194304
+cbase_off = ulong 100663296
+if le cap 100663296
+cbase_off = ulong 4194304
+end
+put vf_st 7 cbase_off
+put vf_st 6 1
+put nvsm 0 48
+put nvcls 0 52928
+put nvcls 1 51823
+put nvsched 0 1
+put nvstate 0 1
+ret true
+end
+
+fn nvstart to bool
+ret nvfull
+end
+
+fn nvchan to bool
+ret nvfull
+end
+
+fn nvstop to bool
+for i ulong 256
+m = get nvmmap i
+if gt m 0
+r = mapdrop m
+put nvmmap i 0
+put nvmaddr i 0
+put nvmlen i 0
+put nvmflag i 0
+end
+end
+vfd = int get vf_st 1
+if gt vfd 0
+ri = fclose vfd
+put vf_st 1 0
+end
+ksh = long get vf_st 0
+if gt ksh 0
+r = mapdrop ksh
+put vf_st 0 0
+end
+put vf_st 6 0
+put nvsched 0 0
+ret true
+end
+
+fn nvfind m long to ulong
+if le m 0
+ret 256
+end
+for i ulong 256
+if eq get nvmmap i m
+ret i
+end
+end
+ret 256
+end
+
+fn nvva m long to ulong
+s = nvfind m
+if eq s 256
+ret 0
+end
+ret get nvmaddr s
+end
+
+fn nvdrop m long to bool
+s = nvfind m
+if eq s 256
+ret false
+end
+r = mapdrop m
+put nvmmap s 0
+put nvmaddr s 0
+put nvmlen s 0
+put nvmflag s 0
+ret true
+end
+
+fn nvalloc want ulong cached bool to long
+if eq get vf_st 6 0
+if not nvfull
+ret neg long 19
+end
+end
+if eq want 0
+put nverr 0 neg long 22
+ret neg long 22
+end
+note 64 KiB alignment for GPU buffers, QMDs, and pushbuffers
+sz = and add want 65535 18446744073709486080
+slot = ulong 256
+for i ulong 256
+if eq get nvmmap i 0
+slot = i
+break
+end
+end
+if eq slot 256
+put nverr 0 neg long 12
+ret neg long 12
+end
+cap = get vf_st 3
+cur = get vf_st 5
+lim = ulong 88080384
+use_hi_uc = false
+if and not cached gt cap 100663296
+cur = get vf_st 8
+if eq cur 0
+cur = ulong 32212254720
+end
+lim = cap
+use_hi_uc = true
+else
+if or cached le cap 100663296
+cur = get vf_st 7
+lim = ulong 32078036992
+if lt cap lim
+lim = cap
+end
+end
+end
+if or gt cur lim gt sz sub lim cur
+put nverr 0 neg long 12
+ret neg long 12
+end
+vfd = int get vf_st 1
+foff = add get vf_st 4 cur
+m = mapnew vfd foff sz 3 1
+if le m 0
+put nverr 0 m
+ret m
+end
+va = add get vf_st 2 cur
+if use_hi_uc
+put vf_st 8 add cur sz
+else
+if or cached le cap 100663296
+put vf_st 7 add cur sz
+else
+put vf_st 5 add cur sz
+end
+end
+put nvmmap slot m
+put nvmaddr slot va
+put nvmlen slot sz
+put nvmflag slot 1
+ret m
+end
+
+fn nvallocgranule want ulong cached bool small bool to long
+ret nvalloc want cached
+end
+
+fn nvsend m long off ulong words uint to bool
+if or ne get nvfault 0 0 eq get nvsched 0 0
+put nverr 0 neg long 5
+ret false
+end
+s = nvfind m
+if eq s 256
+put nverr 0 neg long 22
+ret false
+end
+if or or eq words 0 gt words 2097151 ne and off 3 0
+put nverr 0 neg long 22
+ret false
+end
+size = get nvmlen s
+if or gt off size gt mul ulong words 4 sub size off
+put nverr 0 neg long 22
+ret false
+end
+va = add get nvmaddr s off
+cpufence
+if not vf_ipc VF_OP_RAW_PB va ulong words 0 0
+put nvfault 0 1
+ret false
+end
+put nvput 0 add get nvput 0 1
+ret true
+end
+
+fn nvwait m long off ulong value uint budget ulong to bool
+if or ne get nvfault 0 0 eq get nvsched 0 0
+put nverr 0 neg long 22
+ret false
+end
+if eq get nvput 0 get nvret 0
+put nverr 0 neg long 22
+ret false
+end
+s = nvfind m
+if or eq s 256 or eq budget 0 gt budget 30000000000
+put nverr 0 neg long 22
+ret false
+end
+size = get nvmlen s
+if or gt off sub size 4 ne and off 3 0
+put nverr 0 neg long 22
+ret false
+end
+start = monons
+if lt start 0
+put nverr 0 start
+put nvfault 0 1
+ret false
+end
+for p ulong 2000000000
+if eq mapget m off 4 ulong value
+put nvret 0 get nvput 0
+ret true
+end
+now = monons
+if or lt now start ge sub now start long budget
+put nverr 0 neg long 110
+put nvfault 0 1
+ret false
+end
+cpurelax
+end
+ret false
+end
+
+fn nvos r long status uint to bool
+ret and eq r 0 eq status 0
+end
+
+fn nvmclose to bool
+ret nvstop
+end
+
+fn nvmforce to bool
+ret nvstop
+end

@@ -1,0 +1,860 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure Seeded-OM-2 Blackwell SM121 1.0-PFLOP 2:4 Sparse NVFP4 MoE Kernels (Modes 459..461, kid 65..67)
+note   Mode 459 (kid 65, SMEM=0):    uNvfp4Prune24Pack  -- On-GPU 2:4 pair-wise pruner, VS=16->VS=32 scale fuser & metadata packer
+note   Mode 460 (kid 66, SMEM=2816): uMoeNvfp4SpGuOmma  -- Fused 2:4 Sparse MoE Gate+Up+SwiGLU on OMMA.SF.SP.168128 (K/128 tiles!)
+note   Mode 461 (kid 67, SMEM=2816): uMoeNvfp4SpDnOmma  -- 2:4 Sparse MoE down_proj on OMMA.SF.SP.168128 (4 K-tiles for moeI=512!)
+note
+note =========================================================================
+note SILICON-VERIFIED OMMA.SF.SP.168128 PROOF (from kid=42 q4OmmaSpCtrl + ecKtCheckOmmaSp1Pflop + CUTLASS SM120):
+note   Instruction: OMMA.SF.SP.168128.F32.E2M1.E2M1.UE4M3.4X (q4OmmaSpCtrl rD rA rB rE rSb isFast)
+note     w0 = 29823 | (rD<<16) | (rA<<24)
+note     w1 = 1879048192 | rB | (rE<<8) | (rSb<<20)
+note     w2 = 343552 | rD                 (bit 16 set vs dense 278016)
+note   Register pairs & alignments:
+note     rD  = 4-aligned (rD..rD+3): 4 FP32 accumulators (identical to dense 16x8 output layout)
+note     rA  = 4-aligned (rA..rA+3): 4 u32 compressed sparse A (32 physical E2M1 nibbles = 64 logical elements)
+note     rB  = 4-aligned (rB..rB+3): 4 u32 dense B (32 E2M1 nibbles = 128 elements across 4-thread quad)
+note     rE  = EVEN-aligned (rE, rE+1):
+note       rE     = 32-bit 2:4 sparsity metadata (8 x 4-bit ordered pair indices)
+note       rE + 1 = 32-bit UE4M3 scale register rSa (IMPLICIT second register of pair! Verified by probe_sp_main T7 & kid=42 Case 5)
+note     rSb = 32-bit UE4M3 scale register for B (4 x UE4M3 bytes, VS=32 elements per scale)
+note   Sparsity granularity (verified by kid=42 Cases 2/3/4 & CUTLASS MMA_Traits<SM120_SPARSE_16x8x128_TN_VS>):
+note     2:4 BLOCK-PAIR (4:8 nibble = 2 surviving bytes out of 4 bytes per dense u32 word):
+note       - Each dense u32 word holds 4 pairs (bytes P0..P3, each byte = 2 E2M1 nibbles).
+note       - Surviving pair indices (i0, i1) with 0 <= i0 < i1 <= 3 (sp::ordered_metadata) encode into 4-bit nibble:
+note           meta4 = i0 | (i1 << 2)   => valid codes: {0,1}=0x4, {0,2}=0x8, {0,3}=0xC, {1,2}=0x9, {1,3}=0xD, {2,3}=0xE
+note           Verified on GB10 silicon: e01=0x44444444 (Case 1/2), e02=0x88888888 (Case 3), e23=0xeeeeeeee (Case 4)!
+note       - Surviving 2 bytes pack into lo16/hi16 of W_sp u32: sp16 = P[i0] | (P[i1] << 8).
+note       - 16 dense u32 (K=128) -> 8 W_sp u32 (32 B, 50% weight bytes) + 2 E_sp u32 (8 B) + 1 S_sp u32 (4 B, VS=32).
+note   Thread-to-fragment mapping (g = lane>>2 in 0..7, t = lane&3 in 0..3, w = tid>>5 in 0..3):
+note     rA (4 u32): [W_sp[w*16+g, t], W_sp[w*16+g+8, t], W_sp[w*16+g, t+4], W_sp[w*16+g+8, t+4]]
+note     rB (4 u32): [X_nv4[g, t], X_nv4[g, t+4], X_nv4[g, t+8], X_nv4[g, t+12]]
+note     rE (1 u32): E_sp[w*16 + g + (t&1)*8, (t>>1)]     (direct LDG.E, 0 SMEM!)
+note     rSa (rE+1): S_sp[w*16 + g + (t&1)*8]             (direct LDG.E, 0 SMEM!, VS=32)
+note     rSb (1 u32): Sx_32[g]                            (from SMEM[512 + g*4], VS=32)
+note
+note =========================================================================
+note SMEM LAYOUT FOR MODES 460 & 461 (2816 bytes total, max byte written = 2751):
+note   SMEM[   0.. 511] ( 512 B): X_nv4 (8 rows x 64 B/row, VS=32-reconciled dense K=128 tile)
+note   SMEM[ 512.. 543] (  32 B): Sx_32 (8 rows x 4 B/row, unified VS=32 UE4M3 scales)
+note   SMEM[ 544.. 607] (  64 B): Sx_16 raw staging (8 rows x 8 B/row, input VS=16 scales)
+note   SMEM[ 608.. 639] (  32 B): alignment pad (640 = 5 * 128)
+note   SMEM[ 640..2687] (2048 B): W_sp  (64 rows x 32 B/row, 2:4 sparse K=128 weight tile)
+note   SMEM[2688..2719] (  32 B): grpTok[0..7]  (matches emit_moe_omma.om!)
+note   SMEM[2720..2751] (  32 B): grpSlot[0..7] (matches emit_moe_omma.om!)
+note   SMEM[2752..2815] (  64 B): trailing pad to 2816 B
+note
+note =========================================================================
+note INTEGRATION & --sparse-moe WIRING NOTES (for omega-engine-vfio.om):
+note   1. Runtime toggle: global engUseSparseMoe ulong 1 (default 0 = dense OMMA.SF.16864 lossless!).
+note      CLI flag: --sparse-moe sets engUseSparseMoe = 1.
+note   2. Mode dispatch in engNvfp4Kernel:
+note        mode == 459 -> uNvfp4Prune24Pack  (kid=65, SMEM=0,    Regs=64)
+note        mode == 460 -> uMoeNvfp4SpGuOmma  (kid=66, SMEM=2816, Regs=64)
+note        mode == 461 -> uMoeNvfp4SpDnOmma  (kid=67, SMEM=2816, Regs=64)
+note   3. One-time weight pruning at model load (when engUseSparseMoe == 1):
+note      For each layer L, allocate per-layer sparse buffers:
+note        ExpGuSpW: nExp * 2*moeI * (H/4)  B,  ExpGuSpE: nExp * 2*moeI * (H/16) B,  ExpGuSpS: nExp * 2*moeI * (H/32) B
+note        ExpDnSpW: nExp * H * (moeI/4)    B,  ExpDnSpE: nExp * H * (moeI/16)   B,  ExpDnSpS: nExp * H * (moeI/32)   B
+note      Launch kid=65 (uNvfp4Prune24Pack):
+note        Gate+Up: args=(ExpGuW, ExpGuS, ExpGuSpW, ExpGuSpE, ExpGuSpS, N=nExp*2*moeI, K=H)
+note                 Grid=(H/128, (nExp*2*moeI + 127)/128, 1), Block=128
+note        Down:    args=(ExpDnW, ExpDnS, ExpDnSpW, ExpDnSpE, ExpDnSpS, N=nExp*H, K=moeI)
+note                 Grid=(moeI/128, (nExp*H + 127)/128, 1), Block=128
+note   4. Per-layer MoE execution (when engUseSparseMoe == 1, replacing kid=53/54 only):
+note        Step A: kid=52 uMoeGroup (unchanged!) -> grpBuf
+note        Step B: kid=66 uMoeNvfp4SpGuOmma:
+note                args=(X_nv4, Sx_nv4, ExpGuSpW, ExpGuSpE, ExpGuSpS, grpBuf, B8_MOE_MID)
+note                Grid=(moeI/64, B*topK, 1), Block=128, SMEM=2816
+note        Step C: quantize B8_MOE_MID -> B8_MOE_MID_NV4 + B8_MOE_SMID (unchanged!)
+note        Step D: kid=67 uMoeNvfp4SpDnOmma:
+note                args=(Mid_nv4, Smid_nv4, ExpDnSpW, ExpDnSpE, ExpDnSpS, grpBuf, B8_MOE_PART)
+note                Grid=(H/64, B*topK, 1), Block=128, SMEM=2816
+note        Step E: kid=55 uMoeReduceAdd (unchanged!)
+note   5. KTEST UNIT PARITY SPEC (ecKtCheckMoeSp1Pflop):
+note      - Build a 2:4-pair-sparse dense weight matrix where every dense u32 word has 2 zero bytes and
+note        2 non-zero E2M1 bytes across all 6 ordered patterns ({0,1}=0x4, {0,2}=0x8, {0,3}=0xC, {1,2}=0x9,
+note        {1,3}=0xD, {2,3}=0xE), e.g. Gate+Up words cycling 0x00002112 / 0x00210012 / 0x21000012 / 0x00211200 /
+note        0x21001200 / 0x21120000, uniform scales S=0x38383838 (plus a mixed-scale case with VS=32 aligned pairs
+note        s0==s1=0x38, s2==s3=0x40), and identical B=4 inputs/routing as ecKtStageMoeOmma.
+note      - Run kid=65 (uNvfp4Prune24Pack) on Gate+Up and Down dense matrices -> (W_sp, E_sp, S_sp).
+note      - Verify E_sp words match expected 0x4/0x8/0xC/0x9/0xD/0xE metadata nibbles bit-for-bit!
+note      - Run dense reference kid=52 -> kid=53 -> quant -> kid=54 -> kid=55 -> refOut[4, H].
+note      - Run sparse path    kid=52 -> kid=66 -> quant -> kid=67 -> kid=55 -> spOut[4, H].
+note      - Assert |spOut[i] - refOut[i]| <= 1e-3f32 (bit-exact on uniform-scale X, within FP32 tolerance on VS=16 X).
+note      - Negative control: flip E_sp to 0x44444444 on a {2,3}-only weight matrix -> assert spOut == 0.0f32!
+note =========================================================================
+
+note Helper: Decode UE4M3 byte in rIn (0..126) -> IEEE-754 f32 in rDst (exact for all 127 finite values, 0 SMEM).
+note Clobbers rTmp, rCst, P0. Caller guarantees rDst, rIn, rTmp, rCst are distinct!
+fn uSpUe4m3ToF32 rDst ulong rIn ulong rTmp ulong rCst ulong to void
+qLit rCst 0x3c000000
+qMad rDst rIn 1048576 rCst
+qic 38 rTmp rIn QZ 0 qAlu4
+qNum rCst 0.001953125f32
+qic 32 rTmp rTmp rCst 0 qAlu4
+qLit rCst 8
+qic 28 QZ rIn rCst 0 qCmp
+put q36Guard 0 2
+qicImm 8 rDst rTmp QZ 1 qAlu4
+end
+
+note Helper: Decode E2M1 nibble in rNib (0..15) -> IEEE-754 f32 in rDst (exact for all 16 nibbles, 0 SMEM).
+note Clobbers rTmp, rCst, P0. Caller guarantees rDst, rNib, rTmp, rCst are distinct!
+fn uSpE2m1ToF32 rDst ulong rNib ulong rTmp ulong rCst ulong to void
+qic 18 rTmp rNib QZ 7 qAlu4
+qLit rCst 0x3f000000
+qMad rDst rTmp 4194304 rCst
+qLit rCst 2
+qic 28 QZ rTmp rCst 0 qCmp
+qLit rCst 0x3f000000
+put q36Guard 0 2
+qicImm 8 rDst rCst QZ 1 qAlu4
+qLit rCst 1
+qic 28 QZ rTmp rCst 0 qCmp
+put q36Guard 0 2
+qic 2 rDst QZ QZ 0 qAlu4
+qic 18 rTmp rNib QZ 8 qAlu4
+qMad rTmp rTmp 268435456 QZ
+qic 51 rDst rDst rTmp 252 qAlu4
+end
+
+note Helper: Rescale 8 E2M1 nibbles in rWord by f32 rRatio into rOut via F2FP.SATFINITE.E2M1 (op 66).
+note Uses scratch regs R55..R61 (caller must keep rWord, rRatio, rOut outside 55..61!).
+note Zero qBssy (uniform 4-iteration loop sh=0,8,16,24; safe inside a parent flat qBssy!).
+fn uSpRescaleWord rWord ulong rRatio ulong rOut ulong to void
+qic 2 rOut QZ QZ 0 qAlu4
+qicImm 8 55 rWord QZ 1 qAlu4
+qLit 61 0
+mSpRs = get q36Pc 0
+qic 18 56 55 QZ 15 qAlu4
+uSpE2m1ToF32 57 56 59 60
+qic 32 57 57 rRatio 0 qAlu4
+qic 17 56 55 QZ 4 qAlu4
+qic 18 56 56 QZ 15 qAlu4
+uSpE2m1ToF32 58 56 59 60
+qic 32 58 58 rRatio 0 qAlu4
+qic 66 56 58 57 0 qAlu4
+qic 18 56 56 QZ 255 qAlu4
+qic4 52 56 56 61 QZ qAlu4
+qic 51 rOut rOut 56 252 qAlu4
+qic 17 55 55 QZ 8 qAlu4
+qLit 59 8
+qIadd 61 61 59
+qLit 59 32
+qic 28 QZ 61 59 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mSpRs get q36Pc 0 qAlu4
+end
+
+note Helper: Compute L2 pair energy key[p] = ((mag_lo^2 + mag_hi^2) << 2) | (3 - p) using LUT in R48, 28 in R55.
+note Clobbers R53, R54.
+fn uSpKey4 p ulong bReg ulong kReg ulong to void
+qic 18 53 bReg QZ 7 qAlu4
+qMad 53 53 0xfffffffc 55
+qic4 52 53 48 53 QZ qAlu4
+qic 17 53 53 QZ 28 qAlu4
+qMadReg 54 53 53 QZ
+qic 17 53 bReg QZ 4 qAlu4
+qic 18 53 53 QZ 7 qAlu4
+qMad 53 53 0xfffffffc 55
+qic4 52 53 48 53 QZ qAlu4
+qic 17 53 53 QZ 28 qAlu4
+qMadReg 54 53 53 54
+qLit 53 sub 3 p
+qMad kReg 54 4 53
+end
+
+note Helper: If idxReg == p (via unsigned (idxReg - p) < 1), copy valReg -> dstReg (valReg=QZ writes 0).
+note Clobbers R53, R54, P0.
+fn uSpSelEq idxReg ulong p ulong dstReg ulong valReg ulong to void
+if eq p 0
+qicImm 8 53 idxReg QZ 1 qAlu4
+else
+qLit 54 sub 0x100000000 p
+qIadd 53 idxReg 54
+end
+qLit 54 1
+qic 28 QZ 53 54 0 qCmp
+put q36Guard 0 2
+if eq valReg QZ
+qic 2 dstReg QZ QZ 0 qAlu4
+else
+qicImm 8 dstReg valReg QZ 1 qAlu4
+end
+end
+
+note Helper: 2:4 Pair-Wise Pruner & SM121 Ordered Metadata Packer (0 branches, 0 qBssy, 0 SMEM).
+note Input:  rIn = dense u32 word (4 byte-pairs P0..P3, 8 E2M1 nibbles).
+note Output: rSp16 = P[i0] | (P[i1] << 8), rMeta4 = i0 | (i1 << 2) with 0 <= i0 < i1 <= 3.
+note Uses scratch regs R40..R57 (caller keeps live state outside 40..57!).
+fn uSpPruneWord rIn ulong rSp16 ulong rMeta4 ulong to void
+qic 18 40 rIn QZ 255 qAlu4
+qic 17 41 rIn QZ 8 qAlu4
+qic 18 41 41 QZ 255 qAlu4
+qic 17 42 rIn QZ 16 qAlu4
+qic 18 42 42 QZ 255 qAlu4
+qic 17 43 rIn QZ 24 qAlu4
+qLit 48 0xc8643210
+qLit 55 28
+for p ulong 4
+uSpKey4 p add 40 p add 44 p
+end
+note 1st argmax over k0..k3 (R44..R47) -> b1 (R49), v1 (R50)
+qLit 49 0
+qicImm 8 50 44 QZ 1 qAlu4
+for p ulong 3
+qic 28 QZ add 45 p 50 0 qCmp
+put q36Guard 0 1
+qicImm 8 50 add 45 p QZ 1 qAlu4
+put q36Guard 0 1
+qic 2 49 QZ QZ add p 1 qAlu4
+end
+note Mask k[b1] = 0 so 2nd argmax strictly selects b2 != b1
+for p ulong 4
+uSpSelEq 49 p add 44 p QZ
+end
+note 2nd argmax over remaining k0..k3 -> b2 (R51), v2 (R52)
+qLit 51 0
+qicImm 8 52 44 QZ 1 qAlu4
+for p ulong 3
+qic 28 QZ add 45 p 52 0 qCmp
+put q36Guard 0 1
+qicImm 8 52 add 45 p QZ 1 qAlu4
+put q36Guard 0 1
+qic 2 51 QZ QZ add p 1 qAlu4
+end
+note Order (i0, i1) = (min(b1, b2), max(b1, b2)) -> guaranteed 0 <= i0 < i1 <= 3
+qic 28 QZ 49 51 0 qCmp
+qicImm 8 53 49 QZ 1 qAlu4
+qicImm 8 54 51 QZ 1 qAlu4
+put q36Guard 0 1
+qicImm 8 49 54 QZ 1 qAlu4
+put q36Guard 0 1
+qicImm 8 51 53 QZ 1 qAlu4
+qMad rMeta4 51 4 49
+note Select byte0 = P[i0] -> R56, byte1 = P[i1] -> R57 (uses R53..R54 inside uSpSelEq)
+qicImm 8 56 40 QZ 1 qAlu4
+for p ulong 3
+uSpSelEq 49 add p 1 56 add 41 p
+end
+qicImm 8 57 40 QZ 1 qAlu4
+for p ulong 3
+uSpSelEq 51 add p 1 57 add 41 p
+end
+qMad rSp16 57 256 56
+end
+
+note Helper: Unsigned max of two u8 values in rA, rB -> rDst (rDst may alias rA, distinct from rB).
+fn uSpMaxU8 rDst ulong rA ulong rB ulong to void
+qic 28 QZ rB rA 0 qCmp
+if ne rDst rA
+qicImm 8 rDst rA QZ 1 qAlu4
+end
+put q36Guard 0 1
+qicImm 8 rDst rB QZ 1 qAlu4
+end
+
+note =========================================================================
+note Mode 459 (kid=65): uNvfp4Prune24Pack -- On-GPU 2:4 Pruner + VS=16->VS=32 Scale Fuser + Metadata Packer
+note Args: W_nv4[N, K/8] (R0:1), S_nv4[N, K/64] (R2:3), W_sp[N, K/16] (R4:5),
+note       E_sp[N, K/64] (R6:7), S_sp[N, K/128] (R8:9), N (param 40), K (param 44).
+note Grid: (K/128, (N + 127)/128, 1), Block: 128, SMEM: 0, Regs: 64.
+note =========================================================================
+fn uNvfp4Prune24Pack to void
+qStart 5
+qParam 20 40
+qParam 21 44
+note row (R23) = ctaid.y * 128 + tid.x; kt (R15) = ctaid.x
+qMad 23 18 128 14
+qic 28 QZ 23 20 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+note Offset all 5 row pointers to (row, kt) tile start:
+note   W_nv4 += (row*(K/8) + kt*16)*4;   S_nv4 += (row*(K/64) + kt*2)*4
+note   W_sp  += (row*(K/16) + kt*8)*4;   E_sp  += (row*(K/64) + kt*2)*4
+note   S_sp  += (row*(K/128) + kt)*4
+qic 17 38 21 QZ 3 qAlu4
+qMad 39 15 16 QZ
+qMadReg 39 23 38 39
+qicImm 9 0 39 0 4 qAlu1
+qic 17 38 21 QZ 6 qAlu4
+qMad 39 15 2 QZ
+qMadReg 39 23 38 39
+qicImm 9 2 39 2 4 qAlu1
+qicImm 9 6 39 6 4 qAlu1
+qic 17 38 21 QZ 4 qAlu4
+qMad 39 15 8 QZ
+qMadReg 39 23 38 39
+qicImm 9 4 39 4 4 qAlu1
+qic 17 38 21 QZ 7 qAlu4
+qMadReg 39 23 38 15
+qicImm 9 8 39 8 4 qAlu4
+note Load S_nv4[row, kt*2 + 0..1] into R24 (k=0..63), R25 (k=64..127)
+qLit 39 1
+qicImm 9 40 39 2 4 qAlu4
+qic 11 24 2 QZ 0 qLd
+qic 11 25 40 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qLit 26 0
+qLit 27 0
+qLit 28 0
+qLit 22 0
+mPrLp = get q36Pc 0
+note Load dense pair of words w_a (R29) = W_nv4[2*wIdx], w_b (R30) = W_nv4[2*wIdx + 1]
+qMad 38 22 2 QZ
+qicImm 9 40 38 0 4 qAlu1
+qLit 39 1
+qIadd 38 38 39
+qicImm 9 42 38 0 4 qAlu4
+qic 11 29 40 QZ 0 qLd
+qic 11 30 42 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+note Extract VS=16 scale pair (s0 -> R38, s1 -> R39) for blk32 = wIdx >> 1
+qic 17 40 22 QZ 1 qAlu4
+qicImm 8 41 24 QZ 1 qAlu4
+qLit 42 2
+qic 28 QZ 40 42 0 qCmp
+put q36Guard 0 1
+qicImm 8 41 25 QZ 1 qAlu4
+qic 18 42 40 QZ 1 qAlu4
+qLit 43 1
+qic 28 QZ 42 43 0 qCmp
+put q36Guard 0 1
+qic 17 41 41 QZ 16 qAlu4
+qic 18 38 41 QZ 255 qAlu4
+qic 17 39 41 QZ 8 qAlu4
+qic 18 39 39 QZ 255 qAlu4
+note s_max -> R36; pack s_max into byte blk32 of R26 when (wIdx & 1) == 0
+uSpMaxU8 36 38 39
+qic 18 42 22 QZ 1 qAlu4
+qLit 43 1
+qic 28 QZ 42 43 0 qCmp
+qMad 41 40 8 QZ
+qic4 52 43 36 41 QZ qAlu4
+put q36Guard 0 2
+qic 51 26 26 43 252 qAlu4
+note s_cur (R35) = (half == 0) ? s0 (R38) : s1 (R39)
+qicImm 8 35 38 QZ 1 qAlu4
+qLit 43 1
+qic 28 QZ 42 43 0 qCmp
+put q36Guard 0 1
+qicImm 8 35 39 QZ 1 qAlu4
+note Flat qBssy: rescale w_a (R29) & w_b (R30) ONLY if s_cur < s_max (bit-exact skip when equal!)
+bPrRs = qBssy
+qic 28 QZ 35 36 0 qCmp
+skPrRs = qBraFwd 1
+uSpUe4m3ToF32 40 35 42 43
+uSpUe4m3ToF32 41 36 42 43
+qic 40 41 41 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+qic 32 37 40 41 0 qAlu4
+uSpRescaleWord 29 37 52
+qicImm 8 29 52 QZ 1 qAlu4
+uSpRescaleWord 30 37 52
+qicImm 8 30 52 QZ 1 qAlu4
+qPatch skPrRs 1
+qBsync bPrRs
+note 2:4 pair-wise prune w_a (R29) -> (R31, R32) and w_b (R30) -> (R33, R34)
+uSpPruneWord 29 31 32
+uSpPruneWord 30 33 34
+note Pack w_sp = sp16_a | (sp16_b << 16) -> R38 and store W_sp[wIdx]
+qMad 38 33 65536 31
+qicImm 9 40 22 4 4 qAlu4
+qic 12 QZ 40 38 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+note Pack meta8 = meta4_a | (meta4_b << 4) -> byte (wIdx & 3) of e_lo (R27) or e_hi (R28)
+qMad 38 34 16 32
+qic 18 39 22 QZ 3 qAlu4
+qMad 39 39 8 QZ
+qic4 52 38 38 39 QZ qAlu4
+qLit 39 4
+qic 28 QZ 22 39 0 qCmp
+put q36Guard 0 2
+qic 51 27 27 38 252 qAlu4
+put q36Guard 0 1
+qic 51 28 28 38 252 qAlu4
+note Loop wIdx = 0..7
+qLit 39 1
+qIadd 22 22 39
+qLit 39 8
+qic 28 QZ 22 39 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mPrLp get q36Pc 0 qAlu4
+note Store E_sp[row, kt*2 + 0..1] (R27, R28) and S_sp[row, kt] (R26)
+qLit 39 1
+qicImm 9 40 39 6 4 qAlu4
+qic 12 QZ 6 27 0 qSt
+qic 12 QZ 40 28 0 qSt
+qic 12 QZ 8 26 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note =========================================================================
+note Shared Helpers for Modes 460 & 461 (uMoeNvfp4SpGuOmma & uMoeNvfp4SpDnOmma)
+note =========================================================================
+
+note Helper: Epilogue store pair using slotIdx from SMEM[2720 + tReg*4], outPtr in R8:9.
+note Distinct dst!=addr on LDS + qWall -> zero rd_bar=1 hazards!
+fn uSpMoeStorePair tReg ulong accA ulong accB ulong outStride ulong to void
+bSpSt = qBssy
+qic 28 QZ tReg 19 0 qCmp
+skSpSt = qBraFwd 1
+qLit 55 2720
+qMad 55 tReg 4 55
+qic 49 56 55 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qMad 56 56 outStride QZ
+qIadd 57 56 15
+qicImm 9 48 57 8 4 qAlu4
+qIadd 57 56 37
+qicImm 9 50 57 8 4 qAlu4
+qic 28 QZ 15 32 0 qCmp
+put q36Guard 0 2
+qic 12 QZ 48 accA 0 qSt
+qic 28 QZ 37 32 0 qCmp
+put q36Guard 0 2
+qic 12 QZ 50 accB 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skSpSt 1
+qBsync bSpSt
+end
+
+note Helper: Prologue Step 1 -- Load grpBuf (param 40:44), guard ctaid.y < G, load e -> R58, M -> R19,
+note stage grpTok -> SMEM[2688] & grpSlot -> SMEM[2720].
+fn uSpMoeLoadGrp to void
+qStart 5
+qParam 46 40
+qParam 47 44
+qic 11 57 46 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qic 28 QZ 18 57 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qLit 58 4
+qIadd 56 18 58
+qicImm 9 48 56 46 4 qAlu4
+qic 11 58 48 QZ 0 qLd
+qLit 59 68
+qIadd 56 18 59
+qicImm 9 50 56 46 4 qAlu4
+qic 11 19 50 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qLit 59 8
+bSpG = qBssy
+qic 28 QZ 14 59 0 qCmp
+skSpG = qBraFwd 1
+qMad 56 18 8 14
+qLit 59 132
+qIadd 57 56 59
+qicImm 9 48 57 46 4 qAlu4
+qic 11 52 48 QZ 0 qLd
+qLit 59 644
+qIadd 57 56 59
+qicImm 9 50 57 46 4 qAlu4
+qic 11 53 50 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qLit 59 2688
+qMad 57 14 4 59
+qic 50 QZ 57 52 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 59 2720
+qMad 57 14 4 59
+qic 50 QZ 57 53 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skSpG 1
+qBsync bSpG
+qBar
+end
+
+note Helper: Prologue Step 2 -- Offset expert W/E/S pointers by e (R58) and compute all thread ptrs & SMEM offsets.
+note Input: e in R58, M in R19, tid in R14, ctaid.x in R15.
+note Output persistent regs: R0:1 (X_nv4), R2:3 (Sx_nv4), R4:5 (ExpW), R6:7 (ExpE), R8:9 (ExpS),
+note   R10 (W SMEM wr), R11 (X SMEM wr), R12 (X SMEM rd), R13 (W SMEM rd), R15 (out rowA),
+note   R16 (Sx_32 SMEM rd), R18 (K/128), R19 (M), R20 (xRow), R21 (sRow), R22 (xWord), R23 (Sx_16 SMEM wr).
+fn uSpMoeSetupPtrs K ulong N ulong expWBytes ulong inSmBase ulong to void
+qicImm 9 4 58 4 expWBytes qAlu1
+qicImm 9 6 58 6 div expWBytes 4 qAlu1
+qicImm 9 8 58 8 div expWBytes 8 qAlu4
+qic 17 20 14 QZ 4 qAlu1
+qic 18 22 14 QZ 15 qAlu1
+qic 17 21 14 QZ 1 qAlu1
+qic 18 36 14 QZ 1 qAlu4
+qLit 34 div K 8
+qLit 35 div K 64
+qLit 18 div K 128
+qLit 38 0xffffffff
+qIadd 38 19 38
+note X_nv4 ptr (R0:1): row = SMEM[inSmBase + min(xRow, M-1)*4], col = xWord
+qicImm 8 39 20 QZ 1 qAlu4
+qic 28 QZ 39 19 0 qCmp
+put q36Guard 0 1
+qicImm 8 39 38 QZ 1 qAlu4
+qLit 40 inSmBase
+qMad 40 39 4 40
+qic 49 41 40 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qMadReg 41 41 34 22
+qicImm 9 0 41 0 4 qAlu1
+note Sx_nv4 ptr (R2:3): row = SMEM[inSmBase + min(sRow, M-1)*4], half = tid & 1
+qicImm 8 39 21 QZ 1 qAlu4
+qic 28 QZ 39 19 0 qCmp
+put q36Guard 0 1
+qicImm 8 39 38 QZ 1 qAlu4
+qLit 40 inSmBase
+qMad 40 39 4 40
+qic 49 41 40 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qMadReg 41 41 35 36
+qicImm 9 2 41 2 4 qAlu4
+note ExpW ptr (R4:5): 128 threads x 16 B = 64 rows x 32 B (wRow=R21, wHalf=R36)
+qLit 33 N
+qLit 39 0xffffffff
+qIadd 39 33 39
+qMad 38 15 64 21
+qic 28 QZ 38 33 0 qCmp
+put q36Guard 0 1
+qicImm 8 38 39 QZ 1 qAlu4
+qMad 40 36 4 QZ
+qLit 41 div K 16
+qMadReg 40 38 41 40
+qicImm 9 4 40 4 4 qAlu4
+note Warp/lane geometry: w=R36, lane=R37, g=R38, t=R39, rowA_local=R37, eLocalRow=R40
+qic 17 36 14 QZ 5 qAlu1
+qic 18 37 14 QZ 31 qAlu4
+qic 17 38 37 QZ 2 qAlu1
+qic 18 39 37 QZ 3 qAlu4
+qMad 37 36 16 38
+qic 18 40 39 QZ 1 qAlu4
+qMad 40 40 8 37
+qMad 41 15 64 40
+qLit 42 0xffffffff
+qIadd 42 33 42
+qic 28 QZ 41 33 0 qCmp
+put q36Guard 0 1
+qicImm 8 41 42 QZ 1 qAlu4
+note ExpE DIRECT ptr (R6:7): gERow * (K/64) + (t >> 1)
+qic 17 43 39 QZ 1 qAlu4
+qMadReg 43 41 35 43
+qicImm 9 6 43 6 4 qAlu1
+note ExpS DIRECT ptr (R8:9): gERow * (K/128)
+qMadReg 43 41 18 QZ
+qicImm 9 8 43 8 4 qAlu4
+note Save global output rowA -> R15 and precompute SMEM addresses
+qMad 15 15 64 37
+qLit 40 640
+qMad 10 14 16 40
+qMad 11 14 4 QZ
+qMad 12 38 64 QZ
+qMad 12 39 4 12
+qLit 40 640
+qMad 13 37 32 40
+qMad 13 39 4 13
+qLit 40 512
+qMad 16 38 4 40
+qLit 40 544
+qMad 23 14 4 40
+end
+
+note Helper: Pack one VS=32 byte (max of byte 2*b and 2*b+1 of rSrc) into byte shift shByte of rDst.
+note Clobbers R58, R59, R60, P0.
+fn uSpPackSx32Byte rDst ulong rSrc ulong srcSh ulong dstSh ulong to void
+if eq srcSh 0
+qic 18 58 rSrc QZ 255 qAlu4
+qic 17 59 rSrc QZ 8 qAlu4
+qic 18 59 59 QZ 255 qAlu4
+else
+qic 17 58 rSrc QZ srcSh qAlu4
+qic 18 58 58 QZ 255 qAlu4
+qic 17 59 rSrc QZ add srcSh 8 qAlu4
+qic 18 59 59 QZ 255 qAlu4
+end
+uSpMaxU8 60 58 59
+if eq dstSh 0
+qic 51 rDst rDst 60 252 qAlu4
+else
+qLit 58 dstSh
+qic4 52 60 60 58 QZ qAlu4
+qic 51 rDst rDst 60 252 qAlu4
+end
+end
+
+note Helper: Stage Gate/Down W_sp->SMEM[640..2687], direct E_sp->R44 & S_sp->R45,
+note load dense X_nv4 & Sx_nv4, unify VS=16->VS=32 scales into SMEM[0..511] & SMEM[512..543]!
+note Preserves R0..R27, R32..R35, R44..R45. Zero nested qBssy, zero rd_bar=1 hazards.
+fn uSpMoeStageX to void
+note 1. Coalesced global load batch: W_sp (128b), E_sp (32b -> R44), S_sp (32b -> R45), X_nv4 (-> R53), Sx_nv4 (-> R54)
+qic 57 48 4 QZ 0 qLd
+qic 11 44 6 QZ 0 qLd
+qic 11 45 8 QZ 0 qLd
+qLit 53 0
+qic 28 QZ 20 19 0 qCmp
+put q36Guard 0 2
+qic 11 53 0 QZ 0 qLd
+qLit 54 0x38383838
+qic 28 QZ 21 19 0 qCmp
+put q36Guard 0 2
+qic 11 54 2 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+note 2. Store W_sp -> SMEM[640..2687] and raw Sx_16 -> SMEM[544..607] (tid < 16)
+qLit 60 4
+qIadd 58 10 60
+qIadd 59 58 60
+qIadd 60 59 60
+qic 50 QZ 10 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 58 49 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 59 50 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 60 51 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 60 16
+qic 28 QZ 14 60 0 qCmp
+put q36Guard 0 2
+qic 50 QZ 23 54 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+note 3. On-the-fly VS=16 -> VS=32 reconciliation on X_nv4 (R53): skip if s_cur == s_max (0 overhead on uniform scales!)
+note    blk32 = xWord >> 2 (R46); sxOff = 544 + xRow*8 + (blk32>>1)*4 (R47)
+qic 17 46 22 QZ 2 qAlu4
+qic 17 47 46 QZ 1 qAlu4
+qLit 48 544
+qMad 48 20 8 48
+qMad 47 47 4 48
+qic 49 48 47 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qic 18 49 46 QZ 1 qAlu4
+qLit 50 1
+qic 28 QZ 49 50 0 qCmp
+put q36Guard 0 1
+qic 17 48 48 QZ 16 qAlu4
+qic 18 49 48 QZ 255 qAlu4
+qic 17 50 48 QZ 8 qAlu4
+qic 18 50 50 QZ 255 qAlu4
+uSpMaxU8 51 49 50
+note half16 = (xWord >> 1) & 1 -> s_cur (R48) = (half16 == 0) ? s0 (R49) : s1 (R50)
+qic 17 47 22 QZ 1 qAlu4
+qic 18 47 47 QZ 1 qAlu4
+qicImm 8 48 49 QZ 1 qAlu4
+qLit 46 1
+qic 28 QZ 47 46 0 qCmp
+put q36Guard 0 1
+qicImm 8 48 50 QZ 1 qAlu4
+note Flat qBssy: rescale R53 ONLY when s_cur (R48) < s_max (R51)
+bXRs = qBssy
+qic 28 QZ 48 51 0 qCmp
+skXRs = qBraFwd 1
+uSpUe4m3ToF32 46 48 56 57
+uSpUe4m3ToF32 47 51 56 57
+qic 40 47 47 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+qic 32 54 46 47 0 qAlu4
+uSpRescaleWord 53 54 52
+qicImm 8 53 52 QZ 1 qAlu4
+qPatch skXRs 1
+qBsync bXRs
+note Store unified X_nv4 (R53) -> SMEM[0..511]
+qic 50 QZ 11 53 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+note 4. Flat sequential qBssy: lanes 0..7 pack Sx_32[0..7] -> SMEM[512..543]
+qLit 60 8
+bSxP = qBssy
+qic 28 QZ 14 60 0 qCmp
+skSxP = qBraFwd 1
+qLit 55 544
+qMad 55 14 8 55
+qLit 60 4
+qIadd 56 55 60
+qic 49 48 55 QZ 0 qLd
+qic 49 49 56 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qLit 57 0
+uSpPackSx32Byte 57 48 0 0
+uSpPackSx32Byte 57 48 16 8
+uSpPackSx32Byte 57 49 0 16
+uSpPackSx32Byte 57 49 16 24
+qLit 55 512
+qMad 55 14 4 55
+qic 50 QZ 55 57 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skSxP 1
+qBsync bSxP
+qBar
+end
+
+note Helper: Load rA (R40..R43) from SMEM[640..2687], rB (R28..R31) from SMEM[0..511], rSb (R36) from SMEM[512..543].
+fn uSpMoeLoadAbFromSmem to void
+qLit 60 256
+qIadd 56 13 60
+qLit 60 16
+qIadd 57 13 60
+qIadd 58 56 60
+qIadd 59 12 60
+qLit 60 32
+qIadd 61 12 60
+qLit 60 48
+qIadd 46 12 60
+qic 49 40 13 QZ 0 qLd
+qic 49 41 56 QZ 0 qLd
+qic 49 42 57 QZ 0 qLd
+qic 49 43 58 QZ 0 qLd
+qic 49 28 12 QZ 0 qLd
+qic 49 29 59 QZ 0 qLd
+qic 49 30 61 QZ 0 qLd
+qic 49 31 46 QZ 0 qLd
+qic 49 36 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+end
+
+note Helper: Load Up W_sp/E_sp/S_sp (+upWBytes, +upWBytes/4, +upWBytes/8) -> SMEM W_sp, direct R44/R45, load rA (R40..R43).
+fn uSpMoeLoadUpA upWBytes ulong to void
+qLit 47 1
+qicImm 9 56 47 4 upWBytes qAlu1
+qicImm 9 58 47 6 div upWBytes 4 qAlu1
+qicImm 9 60 47 8 div upWBytes 8 qAlu4
+qic 57 48 56 QZ 0 qLd
+qic 11 44 58 QZ 0 qLd
+qic 11 45 60 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+qLit 60 4
+qIadd 58 10 60
+qIadd 59 58 60
+qIadd 60 59 60
+qic 50 QZ 10 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 58 49 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 59 50 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qic 50 QZ 60 51 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+qLit 60 256
+qIadd 56 13 60
+qLit 60 16
+qIadd 57 13 60
+qIadd 58 56 60
+qic 49 40 13 QZ 0 qLd
+qic 49 41 56 QZ 0 qLd
+qic 49 42 57 QZ 0 qLd
+qic 49 43 58 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qWall
+end
+
+note =========================================================================
+note Mode 460 (kid=66): uMoeNvfp4SpGuOmma -- Fused 2:4 Sparse MoE Gate+Up+SwiGLU (1.0-PFLOP OMMA.SF.SP.168128!)
+note Args: X_nv4 (R0:1), Sx_nv4 (R2:3), ExpGuSpW (R4:5), ExpGuSpE (R6:7), ExpGuSpS (R8:9),
+note       grpBuf (param 40:44), outMid (param 48:52).
+note Grid: (moeI/64, B*topK, 1), Block: 128, SMEM: 2816, Regs: 64.
+note =========================================================================
+fn uMoeNvfp4SpGuOmma to void
+H = get engSpec MS_H
+moeI = get engSpec MS_MOE_I
+upWBytes = mul moeI div H 4
+uSpMoeLoadGrp
+uSpMoeSetupPtrs H moeI mul 2 upWBytes 2688
+qNum 24 0.0f32
+qNum 25 0.0f32
+qNum 26 0.0f32
+qNum 27 0.0f32
+qNum 32 0.0f32
+qNum 33 0.0f32
+qNum 34 0.0f32
+qNum 35 0.0f32
+qLit 17 0
+mSpGu = get q36Pc 0
+note 1. Stage Gate W_sp + direct Gate E_sp (R44)/S_sp (R45) + VS=32 unified X_nv4/Sx_32 -> Gate OMMA.SF.SP.168128
+uSpMoeStageX
+uSpMoeLoadAbFromSmem
+q4OmmaSpCtrl 24 40 28 44 36 0
+qBar
+note 2. Load Up W_sp + direct Up E_sp (R44)/S_sp (R45) and REUSE rB (R28..R31) & rSb (R36) in registers!
+uSpMoeLoadUpA upWBytes
+q4OmmaSpCtrl 32 40 28 44 36 0
+qBar
+note 3. Advance K=128 pointers (X +64 B, Sx +8 B, W_sp +32 B, E_sp +8 B, S_sp +4 B) & loop K/128 iterations!
+qLit 60 1
+qicImm 9 0 60 0 64 qAlu1
+qicImm 9 2 60 2 8 qAlu1
+qicImm 9 4 60 4 32 qAlu1
+qicImm 9 6 60 6 8 qAlu1
+qicImm 9 8 60 8 4 qAlu4
+qIadd 17 17 60
+qic 28 QZ 17 18 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mSpGu get q36Pc 0 qAlu4
+note 4. Fused SwiGLU epilogue: scale by 2^-8, compute silu(gate) * up in registers, store to B8_MOE_MID[slot, moeI]!
+qNum 60 0.00390625f32
+qNum 58 -1.4426950408889634f32
+qNum 59 1.0f32
+for r ulong 4
+qic 32 add 24 r add 24 r 60 0 qAlu1
+qic 32 add 32 r add 32 r 60 0 qAlu4
+qSig 56 add 24 r 58 59
+qic 32 add 24 r add 24 r 56 0 qAlu4
+qic 32 add 24 r add 24 r add 32 r 0 qAlu4
+end
+note Load outMid into R8:9 from param 48:52 (ExpGuSpS no longer live!)
+qParam 8 48
+qParam 9 52
+qLit 32 moeI
+qic 18 35 14 QZ 3 qAlu4
+qMad 35 35 2 QZ
+qLit 60 1
+qIadd 36 35 60
+qLit 60 8
+qIadd 37 15 60
+uSpMoeStorePair 35 24 26 moeI
+uSpMoeStorePair 36 25 27 moeI
+end
+
+note =========================================================================
+note Mode 461 (kid=67): uMoeNvfp4SpDnOmma -- 2:4 Sparse MoE down_proj (1.0-PFLOP OMMA.SF.SP.168128!)
+note Args: Mid_nv4 (R0:1), Smid_nv4 (R2:3), ExpDnSpW (R4:5), ExpDnSpE (R6:7), ExpDnSpS (R8:9),
+note       grpBuf (param 40:44), outPart (param 48:52).
+note Grid: (H/64, B*topK, 1), Block: 128, SMEM: 2816, Regs: 64. (Only 4 K-tiles for moeI=512!)
+note =========================================================================
+fn uMoeNvfp4SpDnOmma to void
+H = get engSpec MS_H
+moeI = get engSpec MS_MOE_I
+uSpMoeLoadGrp
+uSpMoeSetupPtrs moeI H mul H div moeI 4 2720
+qNum 24 0.0f32
+qNum 25 0.0f32
+qNum 26 0.0f32
+qNum 27 0.0f32
+qLit 17 0
+mSpDn = get q36Pc 0
+uSpMoeStageX
+uSpMoeLoadAbFromSmem
+q4OmmaSpCtrl 24 40 28 44 36 0
+qBar
+qLit 60 1
+qicImm 9 0 60 0 64 qAlu1
+qicImm 9 2 60 2 8 qAlu1
+qicImm 9 4 60 4 32 qAlu1
+qicImm 9 6 60 6 8 qAlu1
+qicImm 9 8 60 8 4 qAlu4
+qIadd 17 17 60
+qic 28 QZ 17 18 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mSpDn get q36Pc 0 qAlu4
+qNum 60 0.00390625f32
+qic 32 24 24 60 0 qAlu1
+qic 32 25 25 60 0 qAlu1
+qic 32 26 26 60 0 qAlu1
+qic 32 27 27 60 0 qAlu4
+note Load outPart into R8:9 from param 48:52 -> outputs B8_MOE_PART[slot, H] directly into uMoeReduceAdd (kid=55)!
+qParam 8 48
+qParam 9 52
+qLit 32 H
+qic 18 35 14 QZ 3 qAlu4
+qMad 35 35 2 QZ
+qLit 60 1
+qIadd 36 35 60
+qLit 60 8
+qIadd 37 15 60
+uSpMoeStorePair 35 24 26 H
+uSpMoeStorePair 36 25 27 H
+end
