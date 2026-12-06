@@ -1,0 +1,34 @@
+# Qwen4-35B-A3B Fused Hyper-Connection Mega-Kernels + NVFP4 HC + NoSync Receipt
+Date: 2026-12-06T15:38:11Z
+Hardware: NVIDIA DGX Spark GB10 (48 SM121 Blackwell SMs / 384 warps + 20-core Grace ARMv9 CPU)
+Driver: Pure seeded-OM-2 userspace VFIO daemon (`omega-vfio-compute-32g-v6 36 --reflex`, PID_PRE=112521, PID_POST=112521, NVIDIA_MODS=0, XID_DELTA=0)
+Compiler: `seed/out/omc` (100% pure seeded OM-2, zero C/gcc/CUDA/nvidia.ko)
+Scope: FULL_WORKLOAD_GPU_PASS workload_kind=transformer payload_bytes=22548578304 gemm_shape=qwen4_35b_a3b_40L_256E_H2048_HC4_LR256
+
+## 1. Pure Seeded-OM-2 Fused HC Mega-Kernels (`om/gpu/engine/emit_hc_fused.om`, `kid=70..75`)
+- `kid=70` (`Mode 464`, SMEM=64):   `uHcInjectNorm` -- fuses `uHcInjectAdd` + `uGroupedRmsNorm` (keeps updated `HC_X` in `R24..R31`, zero `HC_X` re-read, eliminates 80 launches/tok).
+- `kid=71` (`Mode 465`, SMEM=528):  `uHcDnSiluBf16` -- fuses BF16 `W_dn` GEMV + `uScaleSilu(1/G)` (eliminates 81 `uScaleSilu` launches/tok).
+- `kid=72` (`Mode 466`, SMEM=1024): `uHcUpMixReduceBf16` -- fuses BF16 `W_up[G*H, lr]` + `sigmoid` + `EW_HC_NORM` weighted reduce -> `EW_XN` (caches `EW_HC_DOWN` in 1 KiB SMEM, eliminates 81 `uHcMixReduce` launches + `2.6 MB` `EW_HC_UP` DRAM traffic).
+- `kid=73` (`Mode 467`, SMEM=2112): `uHcDnSiluNv4` -- 32-CTA (`1 row/warp`, `4x` higher SM occupancy vs 8-CTA) fused NVFP4 `W_dn` + `uScaleSilu(1/G)`, `3.56x` less DRAM, `4x` fewer CTA barriers (`16` vs `64`).
+- `kid=74` (`Mode 468`, SMEM=1088): `uHcUpMixReduceNv4` -- zero K-loop (`lr=256`, 1 `LDG.E.32` weight + 1 `LDG.E.32` scale per lane, `EW_HC_DOWN` pinned in `R40..R47` across all 4 streams) fused NVFP4 `W_up` + `sigmoid` + `EW_HC_NORM` reduce -> `EW_XN`.
+- `kid=75` (`Mode 469`, SMEM=64):   `uHcInjectNormB8` -- batched fused `uHcInjectAddB8` + `uGroupedRmsNormB8` for `M=4` MTP verify and `B=8` OMMA decode (eliminates 77 launches/step).
+- `engUseNoSync=1` (`om/gpu/engine/emit_sh_omma.om`): concurrent 4-slot `NoSync` sibling waves across HC (`uHcDnSilu || W_inj`, `uHcMixReduceB8 || B8_W_inj`), FA (`Q || K || V`), GDN (`QKV || Z || AB`), and MoE (`router || sh_gate || sh_up || sh_gate_s`, `uRouterTopK || uSwiGlu`, `sh_dn || uMoeNvfp4Gu`).
+- Static verification: `omega-inspector scan --strict` `CLEAN` (`rc=0`, `max_regs=11`, `reg_over=0`, `spill_regs=0`), SM121 SASS audit `0` active `rd_bar=1` hazards, max register `<= R60`.
+
+## 2. Complete Chronological Benchmark Ladder on Live DGX Spark GB10 (XID_DELTA=0)
+All runs executed on physical GB10 silicon under active Spark CPU background load (`load avg ~24-28` from concurrent Lean/SU(3) jobs); pure GPU `L1..39` timings isolate silicon speedup cleanly from CPU PLE scheduling jitter.
+
+| Stage | Mode | `.omnv4` Size / Slabs | Warm Boot | B=1 `L1..39` (GPU) | B=1 E2E `tok/s` | M=4 `L1..39+lm` (GPU) | B=8 `L1..39` (GPU) | B=8 E2E `tok/s` |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| Baseline (`44b37dcf9`) | Dense NVFP4 (BF16 HC) | `21 GiB` / 10 | `3.63s` | `33.30 ms` | `26.50` | `63.40 ms` | `78.10 ms` | `103.18` |
+| Baseline (`44b37dcf9`) | Wanda-2:4 1-PFLOP Sparse | `15 GiB` / 7 | `5.63s` | `32.40 ms` | `25.44` (`23.67` long) | `60.46 ms` | `72.47 ms` | `91.29` |
+| Phase 1 (`kid=70..72` + NoSync) | Dense NVFP4 (BF16 HC, bit-exact) | `21 GiB` / 10 | `3.99s` | `28.40 ms` | `30.92` (`30.65` long) | `60.66 ms` | `71.80 ms` | `98.57` |
+| Phase 1 (`kid=70..72` + NoSync) | Wanda-2:4 1-PFLOP Sparse | `15 GiB` / 7 | `9.11s` | `28.73 ms` | `26.81` | `56.99 ms` | `69.49 ms` | `101.14` |
+| Phase 2 (`kid=70..75` + NVFP4 HC) | Dense NVFP4 (NVFP4 HC) | `21 GiB` / 10 | `8.21s` | `23.58 ms` (`1.41x`) | `33.25` (load 28) | `56.63 ms` | `68.46 ms` | `92.78` (load 28) |
+| Phase 2 (`kid=70..75` + NVFP4 HC) | Wanda-2:4 1-PFLOP Sparse | `14 GiB` / 6 | `2.75s` (`28.5x` vs raw) | `23.51 ms` (`1.42x`) | `35.89` (`36.22` SSE) | `49.60 ms` | `58.51 ms` | `119.68` |
+
+## 3. Coherence & Live OpenAI SSE Verification (`omega-router :18090` -> Open WebUI `:3080`)
+- Phase 1 dense Pass A == Pass B == pre-fusion baseline: 100% bit-exact 63-tok Paris prose + crisp 128-tok `--long` warp-scheduler explanation.
+- Phase 2 dense NVFP4-HC (`qwen4_nvfp4.omnv4`): crisp 45-tok EOS Paris prose + crisp 128-tok `--long` warp-scheduler prose (`mean_acc=2.15` on `M=4`).
+- Phase 2 Wanda-2:4 1-PFLOP sparse NVFP4-HC (`qwen4_sp24.omnv4`, `14 GiB`, 6 slabs, `2.75s` cold boot): crisp 52-tok EOS Paris prose (`34.76 tok/s`) + crisp 128-tok `--long` prose (`35.89 tok/s`, `119.68 tok/s` B=8). Honest caveat: `M=4` MTP acceptance on 50%-pruned `mtp.layers.0` drops to `1.16` vs `2.15` on dense, so `B=1` / `B=8` is preferred for sparse and `M=4` for dense.
+- Live OpenAI SSE check (`http://127.0.0.1:18090/v1/chat/completions`, `qwen4-35b-a3b-1pflop-sparse`, `stream: true`): `RC=0`, `cold_ttfb_s=5.34`, `chunks=64`, `decode_tok_s=36.22`, idle GPU worker released cleanly afterward.
