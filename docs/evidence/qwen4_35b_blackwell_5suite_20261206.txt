@@ -28,3 +28,23 @@ Scope: FULL_WORKLOAD_GPU_PASS workload_kind=transformer payload_bytes=2953963110
   - Load + on-GPU 2:4 prune time: `78,379 ms` (faster than dense `84,343 ms`) with `~10.6 GiB` MoE VRAM (`-7.57 GiB` saved vs dense `18.1 GiB`, fits inside 36 GiB VFIO daemon with ~10 GiB headroom).
   - GPU compute times: `B=8 L1..39 = 72.47 ms` (fastest recorded, `-5.64 ms` vs dense OMMA MoE), `M=4 L1..39+lm = 60.46 ms` (fastest recorded, `mean_acc=2.86`, `27.89 tok/s` under heavy YM CPU load; `47.3 tok/s` GPU-only).
   - Quality note (honest boundary): zero-shot uncalibrated 50% magnitude 2:4 pruning degrades factual prose recall (`"The capital of France is a **1973-5555..."` / repetition); dense NVFP4 remains the lossless default while `--sparse-moe` is ready for Wanda/SparseGPT-calibrated or 2:4-trained checkpoints.
+
+## 4. Forward-Pass Determinism, `uPleGate` `R19` Clobber & SM121 `rd_bar=1` Fixes (`2026-12-06T14:47Z`, PID=112534, NVIDIA_MODS=0, XID_DELTA=0)
+- **`uPleGate` (`emit_qwen4.om`, `kid=24`) root cause & fix:** `qicImm 9 18 52 2 4 qW1` (`IMAD.WIDE R18:R19`) clobbered live `R19 = ctaid.x * H` on iteration 0 with the upper 32 bits of the 64-bit GPU VA, causing a 4-CTA data race on `EW_PLE_GV[0, 7..2054]` and leaving Hyper-Connection streams 1..3 uninitialized. Fixed to `R26:R27` + logical sign-bit shift `qic 17 50 48 QZ 31 qAlu4`.
+- **7 active SM121 `STG`/`STS` `rd_bar=1` hazards fixed (`ACTIVE_QWEN4_HAZARDS=0`):** `uRouterTopK` (`emit_qwen4.om`), `uRouterTopKB8` (`emit_qwen4.om`), `uMoeGroup` 3x `STG` (`emit_moe_omma.om`), `uMoeOmmaPrologue` `STS` (`emit_moe_omma.om`), and `uArgmaxEmbedStep` (`emit_generic.om`).
+- **VFIO coherency & Qwen4 template fixes:** switched `engBuildFp8Lut` (`runtime.om`) to uncached host-coherent `nvalloc 4096 false`, and updated `ecEncodeMessagesHttp` (`cli.om`) to exact Qwen4 non-thinking suffix `<|im_start|>assistant\n<think></think>` (`248045, 74455, 198, 248068, 248069`) plus SSE streaming (`text/event-stream`), CORS `OPTIONS`, and multi-turn parts arrays.
+
+## 5. Pure Seeded-OM-2 `.omnv4` Coherent UVM Slab Cache (`runtime_qwen4_omnv4.om`, Scope: FULL_WORKLOAD_GPU_PASS)
+- Relocatable `(slabIdx << 48) | off` pointer tables for all 17 scalar + 48 per-layer VA arrays (40L + `mtp.layers.0`), bounced through uncached `engScratch` + 250 GB/s `engGpuCopy` for 100% VFIO L2 coherency, atomic `"NV41"` header commit, and `--no-cache` escape hatch.
+- **Dense NVFP4 (`qwen4_nvfp4.omnv4`, `21 GiB`, 10 slabs, `RC=0`):**
+  - Cold-boot load time: `83,427 ms` -> `10,502 ms` NVMe cold / `3,632–3,896 ms` warm (`23x` faster).
+  - Back-to-back 64-tok greedy parity (Pass A == Pass B 100% bit-exact, `Arboris=46.1% == 46.1%`, `26.50 tok/s` B=1, `103.18 tok/s` B=8): `"The capital of France is **Paris**.\n\nIt is the country's largest city and serves as its major global center for commerce, culture, fashion, cuisine, and the arts..."`
+  - 128-tok `--long` technical coherence (`26.50 tok/s`, zero drift): `"GPU warp schedulers hide memory latency in Transformer inference by overlapping the execution of many threads..."`
+
+## 6. Wanda-2:4 Activation-Aware 1-PFLOP Sparse MoE (`emit_moe_sp1p.om`, `kid=68/69`, Scope: FULL_WORKLOAD_GPU_PASS)
+- One-pass `--calibrate-wanda` (`uAccumSqRows`, `kid=69`) captured per-layer activation norms across all 40 layers (`185` tokens -> `wanda_24_norms.bin`, `204,816` bytes, `7x–11x` channel outlier ratios); `uNvfp4Prune24Wanda` (`kid=68`) scores `|w| * rms(x)` on-GPU before packing 2:4 metadata for `OMMA.SF.SP.168128`.
+- **Post-fix live GB10 verification (`qwen4_sp24.omnv4`, `15 GiB`, 7 slabs, `~10.6 GiB` MoE VRAM, `RC1=0`, `RC2=0`, `PID=112534`, `XID_DELTA=0`):**
+  - Instant cold-boot load time: `5,634 ms` (`7` slabs).
+  - 64-tok prose (`53` tok clean EOS, `25.44 tok/s` B=1, `91.29 tok/s` B=8): `"The capital of France is **Paris**.\n\nParis is the largest city in France and serves as the political, cultural, and economic center of the country. It is famous for landmarks like the Eiffel Tower, the Louvre Museum, and Notre-Dame Cathedral."`
+  - 128-tok `--long` GPU architecture prose (`23.67 tok/s`, zero drift across all 128 tokens).
+  - Live OpenAI SSE streaming via `omega-router` (`:18090` -> Open WebUI `:3080`, `qwen4-35b-a3b-1pflop-sparse` & `qwen4-35b-a3b-nvfp4`): `9.71 s` cold TTFB, clean HTML/CSS/JS single-file calculator generation across 900+ tokens with zero degeneration.
