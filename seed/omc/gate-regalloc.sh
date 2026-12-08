@@ -245,6 +245,40 @@ EOF
   printf 'ret s\nend\nfn main to int\nif ne sim100 5050\nret 1\nend\nret 0\nend\n'
 } > "$TMP/sim100.body"
 
+# 2b. Small OM-2 function with 4-way f64 literal comparison (x86linux xfbinop matreg budget regression)
+cat > "$TMP/f64_cmp_or.body" << 'EOF'
+om2
+global gW f64 8
+
+fn cur_guard r ulong t ulong to f64
+w11 = get gW add mul r 2 t
+w00 = get gW add mul r 2 add t 1
+w10 = get gW add mul add r 1 2 t
+w01 = get gW add mul add r 1 2 add t 1
+if or le w11 0.0f64 or le w00 0.0f64 or le w10 0.0f64 le w01 0.0f64
+ret neg 999.0f64
+end
+ret div mul w11 w00 mul w10 w01
+end
+
+fn main to int
+put gW 0 2.0f64
+put gW 1 3.0f64
+put gW 2 1.5f64
+put gW 3 4.0f64
+v1 = cur_guard 0 0
+if ne v1 1.0f64
+ret 1
+end
+put gW 3 0.0f64
+v2 = cur_guard 0 0
+if ne v2 neg 999.0f64
+ret 2
+end
+ret 0
+end
+EOF
+
 # 3. Negative control: OM-1 must still refuse 17 simultaneously live locals with error 12
 {
   [ -n "$TARGET_HDR" ] && printf '%s\n' "$TARGET_HDR"
@@ -270,6 +304,16 @@ printf 'PASS regalloc native (seq50 + sim40 + sim_floats + 12-deep expr + spille
 compile_run sim100 "$TARGET_HDR" ""
 printf 'PASS sim100 native (100 simultaneously live ulong locals, sum=5050)\n'
 
+compile_run f64_cmp_or "$TARGET_HDR" ""
+printf 'PASS f64_cmp_or native (small fn 4-way f64 literal compare)\n'
+
+# Always cross-compile f64_cmp_or for target x86linux (catches x86 sp_fin Regime-1 error 12 even without qemu)
+{ printf 'target x86linux\n'; cat "$TMP/f64_cmp_or.body"; } | "$OMC" > "$TMP/f64_cmp_or_x86.bin" 2> "$TMP/f64_cmp_or_x86.err" || {
+  printf 'FAIL f64_cmp_or x86linux cross-compile: %s\n' "$(head -1 "$TMP/f64_cmp_or_x86.err")" >&2
+  exit 1
+}
+printf 'PASS f64_cmp_or x86linux cross-compile\n'
+
 set +e
 "$OMC" < "$TMP/om1_e12.om" > /dev/null 2> "$TMP/om1_e12.err"
 RC=$?
@@ -281,7 +325,8 @@ if command -v qemu-x86_64 >/dev/null 2>&1; then
   XOUT=$(compile_run regalloc "target x86linux" "qemu-x86_64")
   [ "$XOUT" = "OO" ] || { printf 'FAIL regalloc x86linux stdout=%s want=OO\n' "$XOUT" >&2; exit 1; }
   compile_run sim100 "target x86linux" "qemu-x86_64"
-  printf 'PASS regalloc + sim100 x86linux (qemu-x86_64)\n'
+  compile_run f64_cmp_or "target x86linux" "qemu-x86_64"
+  printf 'PASS regalloc + sim100 + f64_cmp_or x86linux (qemu-x86_64)\n'
 fi
 
 printf 'GATE-REGALLOC PASS\n'
