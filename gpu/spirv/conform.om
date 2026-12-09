@@ -7,13 +7,22 @@ note fsum16 is the frozen left-to-right row sum of 16 floats over 65536 rows; it
 note magnitudes (every fifth column scaled by 65536) so that a different summation order changes bits:
 note   x[16r+k] = f32((31r + 17k) % 101) * 0.37 - 18.0, times 65536.0 when k % 5 == 0
 note   o[r] = (((x[16r] + x[16r+1]) + x[16r+2]) ... ) + x[16r+15]
-note rmsnorm is that same x, one row of 16 per work-item, 65536 rows (1048576 outputs, same length as vadd):
-note   w[k] = f32(k + 1) * 0.5
+note rmsnorm is one row of 16 per work-item, 65536 rows (1048576 outputs, same length as vadd). Its input is
+note NOT fsum16's x: squaring doubles a magnitude gap, and fsum16's 2^16 column gap becomes 2^32 in the
+note squares, past binary32's 24-bit significand, so 12 of the 16 squares and the 0.000001 epsilon rounded
+note away and a kernel that dropped them still matched. rmsnorm uses its own xr instead:
+note   xr[16r+k] = f32((31r + 17k) % 101) * 0.37 - 18.0, times 8.0 when k % 5 == 0,
+note               then times 0.125 (r % 4) times      (row scales 1, 2^-3, 2^-6, 2^-9; all exact)
+note The 2^6 square gap keeps every square inside the significand while a different summation order still
+note changes bits; the small rows make the epsilon visible. No input or output is subnormal.
+note   w[k] = f32(k + 1) * 0.375                          (no weight is 1.0, so y*w and y/w always differ)
 note   ss = (((x0*x0 + x1*x1) + ...) + x15*x15)          left to right, one rounding each square and add
 note   y[16r+k] = (x[16r+k] * (1 / fsqrt(ss * 0.0625 + 0.000001))) * w[k]
 note 0.0625 is 1/16 and is exact. 0.000001f32 is bits 0x358637BD. The square root is fsqrt (IEEE sqrt)
 note and the reciprocal is a separate div. No rsqrt, no fma. Tolerance is 0 ulp: a tree sum or a contracted
-note multiply-add is a mismatch, which is why the sum-order mutant must not match.
+note multiply-add is a mismatch, which is why the sum-order mutant must not match. gpu/spirv/mut.om flips each
+note of the kernel's 66 float operations in turn (add <-> sub, mul <-> div); spirv-check requires every one
+note of those mutants to mismatch this reference.
 note gemm16 is 4096 independent 16x16 f32 tiles (1048576 outputs, same length as vadd). One element:
 note   tile = i / 256, rem = i % 256, row = rem / 16, col = rem % 16
 note   A[tile,row,k] = f32((31*row + 17*k + tile) % 101) * 0.37 - 18, times 65536 when k % 5 == 0
@@ -352,6 +361,19 @@ end
 ret v
 end
 
+fn vr i ulong to f32
+r = div i 16
+k = rem i 16
+v = sub mul f32 rem add mul r 31 mul k 17 101 0.37f32 18.0f32
+if eq rem k 5 0
+v = mul v 8.0f32
+end
+for j ulong rem r 4
+v = mul v 0.125f32
+end
+ret v
+end
+
 fn rsum r ulong to f32
 b = mul r 16
 acc = vx b
@@ -428,15 +450,15 @@ ret gdot t div rm 16 rem rm 16
 end
 
 fn ww k ulong to f32
-ret mul f32 add k 1 0.5f32
+ret mul f32 add k 1 0.375f32
 end
 
 fn ssq r ulong to f32
 b = mul r 16
-v = vx b
+v = vr b
 acc = mul v v
 for k ulong 15
-v = vx add b add k 1
+v = vr add b add k 1
 acc = add acc mul v v
 end
 ret acc
@@ -450,7 +472,7 @@ end
 fn rmsat i ulong to f32
 r = div i 16
 k = rem i 16
-ret mul mul vx i rscale r ww k
+ret mul mul vr i rscale r ww k
 end
 
 fn putu i ulong v uint to void
@@ -570,7 +592,7 @@ end
 for h ulong div NVADD 4096
 for l ulong 4096
 i = add mul h 4096 l
-putu i bitcast uint vx i
+putu i bitcast uint vr i
 end
 end
 wfile 3 mul NVADD 4
