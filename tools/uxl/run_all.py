@@ -317,7 +317,7 @@ def level2_stage():
             arm = ("SKIP", "1 arm64-only test(s) not run", 0, 0, 1)
         return ("NOT_RUN", hint, 0, 0, 0), arm
     print("driver tests/amd-kfd-launch/check.py")
-    print("hashes gpu/amd/card.tsv, cross-checked against Zenodo %s for launch-x86 and vadd" % ZENODO_DOI)
+    print("hashes gpu/amd/card.tsv (Zenodo %s kept as historical 13 Nov brief for 08a50491... and vadd)" % ZENODO_DOI)
     proc = subprocess.Popen(
         [sys.executable, str(ROOT / "tests/amd-kfd-launch/check.py")],
         cwd=str(ROOT),

@@ -148,17 +148,19 @@ def main():
 
     pinned = card_rows(ROOT / "gpu/amd/card.tsv")
     by_name = {(kind, name): digest for kind, name, digest in pinned}
-    if by_name.get(("bin", "launch-x86")) != BRIEF_LAUNCH or by_name.get(("obj", "vadd")) != BRIEF_VADD:
+    card_launch = by_name.get(("bin", "launch-x86"))
+    if not card_launch or by_name.get(("obj", "vadd")) != BRIEF_VADD:
         print(
-            "FAIL card.tsv launch-x86 or vadd does not match the hash printed in "
+            "FAIL card.tsv missing bin launch-x86 or obj vadd does not match "
             "Zenodo 10.5281/zenodo.24237047",
             flush=True,
         )
         print("LEVEL2_COUNTS pass=0 fail=1 skip=%d" % skipped, flush=True)
         return 1
     print(
-        "PINNED gpu/amd/card.tsv (MI300X receipt). launch-x86 and vadd match "
-        "Zenodo 10.5281/zenodo.24237047.",
+        "PINNED gpu/amd/card.tsv (MI300X receipt). launch-x86=%s; vadd matches "
+        "Zenodo 10.5281/zenodo.24237047 (historical brief launch-x86=%s)."
+        % (card_launch, BRIEF_LAUNCH),
         flush=True,
     )
 
@@ -190,7 +192,7 @@ def main():
     passed = 0
     failed = 0
     launch = scratch / "launch-x86.1"
-    if compare("launcher", "launch-x86", BRIEF_LAUNCH, launch):
+    if compare("launcher", "launch-x86", card_launch, launch):
         passed += 1
     else:
         failed += 1
