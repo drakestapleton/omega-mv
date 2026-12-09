@@ -816,7 +816,7 @@ def spirv_rmsnorm_stage():
     stage("6. SPIR-V RMSNorm (gpu/spirv/intel-rmsnorm.tsv)")
     path = ROOT / "gpu/spirv/intel-rmsnorm.tsv"
     print(
-        "reference sha256 144c89820d5d005af741dfcace8f9882bae481d72f1745aef36b5014cbaadb46"
+        "reference sha256 00d33a4048f4f0a477fa9ed80d9bed024f7cea01b6cb818c3d081be37263cb45"
     )
     if not path.is_file():
         print("MISSING gpu/spirv/intel-rmsnorm.tsv")
