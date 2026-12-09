@@ -616,9 +616,9 @@ Omega 1.0 compiler trust, separate compilation, and stability gates in pure seed
 
 RM7 `omega-bridge` ABI v2 formal contract & multi-language qualification (`bridge/abi-v2-spec/`: normative `ABI-V2-SPEC.md`, 22-export `abi_v2_qual.om`, 6-language + C-BTI + FR-7 `shlib`/`dlvsym` `gate_abi_v2.sh` & pure OM-2 `gate_abi_v2.om`), universal byte-traceable `#![forbid(unsafe_code)]` Rust FFI hook (`bridge/rust-trace/` + `proof/TraceBridge.lean`), and zero-touch Zig ABI v2 TensorFold plugin (`bridge/tensorfold-omega/`).
 
-## `apps/om-codemode/`, `apps/om-route/`, `apps/omega-hive-feed/` & `apps/omega-wattd/`
+## `apps/om-codemode/`, `apps/om-route/`, `apps/omega-hive-feed/`, `apps/omega-wattd/` & `apps/om-agent-check/`
 
-Standalone pure seeded OM-2 Sovereign Intelligence applications: `apps/om-codemode/` (`execpure` Landlock+seccomp sub-ms compute sandbox + credential redactor + x86-64 BPF spec), `apps/om-route/` (dual OpenAI + Anthropic loopback router with live Spark thermal admission), `apps/omega-hive-feed/` (zero-JS CSP-safe live public hive pulse & historical model-usage SVG engine), and `apps/omega-wattd/` (whole-unit thermal/power Control Barrier Function planner paired with `WattCBF.lean`, strictly read-only dry-run on actuators).
+Standalone pure seeded OM-2 Sovereign Intelligence applications: `apps/om-codemode/` (`execpure` Landlock+seccomp sub-ms compute sandbox + credential redactor + x86-64 BPF spec), `apps/om-route/` (dual OpenAI + Anthropic loopback router with live Spark thermal admission), `apps/omega-hive-feed/` (zero-JS CSP-safe live public hive pulse & historical model-usage SVG engine), `apps/omega-wattd/` (whole-unit thermal/power Control Barrier Function planner paired with `WattCBF.lean`, strictly read-only dry-run on actuators), and `apps/om-agent-check/` (agent-first pure seeded OM-2 compiler diagnostic engine, span mapper, runtime trap decoder, public-example verifier, patcher, and `om2.agent.check.v1` JSON interface across `a64linux` and `a64macos`, gated via `apps/units.tsv`, paired with the agent tool/MLX repair harness in `tools/om-agent-check/`).
 
 ## `si/release-1.0/`
 
