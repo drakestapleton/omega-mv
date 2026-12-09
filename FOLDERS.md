@@ -203,7 +203,7 @@ Rules:
 
 ## `gpu/spirv/`, `gpu/intel/`, and `gpu/hw/`
 
-Seeded-Omega SPIR-V and Intel Xe GPU units: `gpu/spirv/` holds the pure-Omega SPIR-V emitter (`emit.om`), validator (`val.om`), compute executor (`run.om`), bit-exact 0-ulp reference/checker with SHA-256 (`conform.om`), and `omega-run.sh` / `check.sh` (replacing Vulkan/lavapipe, external `spirv-val`, and Python OpenCL/Level Zero runners). `gpu/intel/` holds the pure-Omega Intel Xe2/Xe3 (Panther Lake) direct `drm/xe` backend (`xe/requests.tsv`, `records.om`, `batch.om`, `isa.om`, `plan.om`, `launch.om`, and `gate.sh`). `gpu/hw/` holds `hwman`, the hardware capability manifest (`gpu/hw/*.om` with `gpu/hw/manifest.tsv`).
+Seeded-Omega SPIR-V and Intel Xe GPU units: `gpu/spirv/` holds the pure-Omega SPIR-V emitter (`emit.om`), validator (`val.om`), compute executor (`run.om`), bit-exact 0-ulp reference/checker with SHA-256 (`conform.om`), single-instruction float-operation mutant generator (`mut.om`; `om-gpucoord spirv-check` requires every flipped add/sub/mul/div of `rmsnorm` and `fsum16` to be rejected, `spirv-sweep K` runs one kernel), and `omega-run.sh` / `check.sh` (replacing Vulkan/lavapipe, external `spirv-val`, and Python OpenCL/Level Zero runners). `gpu/intel/` holds the pure-Omega Intel Xe2/Xe3 (Panther Lake) direct `drm/xe` backend (`xe/requests.tsv`, `records.om`, `batch.om`, `isa.om`, `plan.om`, `launch.om`, and `gate.sh`). `gpu/hw/` holds `hwman`, the hardware capability manifest (`gpu/hw/*.om` with `gpu/hw/manifest.tsv`).
 
 ## `gpu/kernels/`
 
