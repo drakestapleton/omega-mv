@@ -3,6 +3,7 @@ note seed/build/gpucoord.om: Pure seeded-Omega GPU SPIR-V, Intel Xe & Model Pack
 note Replaces:
 note   gpu/spirv/omega-run.sh     -> om-gpucoord spirv-run KERNEL ENV
 note   gpu/spirv/check.sh         -> om-gpucoord spirv-check
+note   (new)                      -> om-gpucoord spirv-sweep KERNEL   (every float op flipped; each must be rejected)
 note   gpu/intel/gate.sh          -> om-gpucoord intel-gate
 note   om/gpu/spec/build.sh       -> om-gpucoord build-spec OUTDIR
 note   om/gpu/dsv41/build.sh      -> om-gpucoord build-dsv41 OUTDIR
@@ -10,9 +11,10 @@ note   om/gpu/inkling2/build.sh   -> om-gpucoord build-inkling2 OUTDIR
 note Zero shell, zero Python, zero sed/dd/mktemp.
 note Build: cat seed/build/common.om seed/build/gpucoord.om | seed/out/omc > build/om-gpucoord
 
-text gc_usage "usage: om-gpucoord spirv-run K E | spirv-check | intel-gate | build-spec OUT | build-dsv41 OUT | build-inkling2 OUT | build-q36 OUT\n"
+text gc_usage "usage: om-gpucoord spirv-run K E | spirv-check | spirv-sweep K | intel-gate | build-spec OUT | build-dsv41 OUT | build-inkling2 OUT | build-q36 OUT\n"
 text gc_c_srun "spirv-run"
 text gc_c_schk "spirv-check"
+text gc_c_sswp "spirv-sweep"
 text gc_c_xe "intel-gate"
 text gc_c_spec "build-spec"
 text gc_c_dsv "build-dsv41"
@@ -28,6 +30,7 @@ text gc_spv_emit "gpu/spirv/emit.om"
 text gc_spv_val "gpu/spirv/val.om"
 text gc_spv_run "gpu/spirv/run.om"
 text gc_spv_conf "gpu/spirv/conform.om"
+text gc_spv_mutom "gpu/spirv/mut.om"
 text gc_k_vadd "vadd"
 text gc_k_vmul "vmul"
 text gc_k_vsub "vsub"
@@ -51,6 +54,8 @@ text gc_p_emit "/emit"
 text gc_p_val "/val"
 text gc_p_run "/run"
 text gc_p_conf "/conform"
+text gc_p_mutx "/mut"
+text gc_p_fspv "/flip.spv"
 text gc_p_spv "/cur.spv"
 text gc_p_mspv "/cur.mut.spv"
 text gc_p_badspv "/bad.spv"
@@ -71,6 +76,13 @@ text gc_m_om " omega-"
 text gc_m_n " n="
 text gc_m_w0 " wrong=0 sha256="
 text gc_spv_ok "SPIRV-CHECK PASS\n"
+text gc_m_sweep "sweep "
+text gc_m_flips " cl flips="
+text gc_m_rej " rejected="
+text gc_m_flip " flip="
+text gc_m_notrej " not rejected\n"
+text gc_m_runf " mutant did not run\n"
+text gc_m_mutf " mut.om failed\n"
 text gc_spv_bad "SPIRV-CHECK FAIL\n"
 
 note Intel Xe strings
@@ -241,6 +253,7 @@ global gc_klen ulong 1
 global gc_ebuf uchar 16
 global gc_elen ulong 1
 global gc_fail ulong 1
+global gc_spv_ready ulong 2
 global gc_list uchar *
 global gc_listn ulong 1
 global gc_tok uchar 256
@@ -370,6 +383,9 @@ end
 
 note ---- SPIR-V helpers ----
 fn gc_spv_compile_tools to bool
+if eq get gc_spv_ready 0 1
+ret true
+end
 if not gc_compile gc_spv_emit gc_p_emit
 ret false
 end
@@ -379,7 +395,22 @@ end
 if not gc_compile gc_spv_run gc_p_run
 ret false
 end
-ret gc_compile gc_spv_conf gc_p_conf
+if not gc_compile gc_spv_conf gc_p_conf
+ret false
+end
+put gc_spv_ready 0 1
+ret true
+end
+
+fn gc_spv_compile_mut to bool
+if eq get gc_spv_ready 1 1
+ret true
+end
+if not gc_compile gc_spv_mutom gc_p_mutx
+ret false
+end
+put gc_spv_ready 1 1
+ret true
 end
 
 fn gc_spv_run_one k view uchar * e view uchar * to int
@@ -588,6 +619,181 @@ put gc_fail 0 1
 end
 end
 
+note ---- float-operation mutation sweep ----
+note Every OpFAdd/OpFSub/OpFMul/OpFDiv of the kernel's OpenCL module is flipped in turn by mut.om
+note (add <-> sub, mul <-> div) and executed by run.om on the conform inputs; conform check must report a
+note mismatch (exit 1) for every one. A flip that still matches is an operation the test cannot see.
+note One line: PASS|FAIL sweep K cl flips=F rejected=R, plus one FAIL line per surviving mutant.
+fn gc_pa_num v ulong to void
+cb_pa_clr
+x = v
+k = ulong 32
+for j ulong 21
+k = sub k 1
+put cb_numbuf k uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+for j ulong sub 32 k bound 32
+cb_pa_ch get cb_numbuf add k j
+end
+end
+
+fn gc_spv_sweep k view uchar * to int
+if not gc_spv_compile_tools
+cb_out gc_m_fail
+cb_out k
+cb_out cb_nl
+ret 1
+end
+if not gc_spv_compile_mut
+cb_out gc_m_fail
+cb_out k
+cb_out gc_m_mutf
+ret 1
+end
+nin = ulong 2
+nwork_is_64k = false
+nout_is_64k = false
+if eq len k 6
+if and eq get k 0 102 eq get k 1 115
+nin = 1
+nwork_is_64k = true
+nout_is_64k = true
+end
+end
+if eq len k 7
+if and eq get k 0 114 eq get k 1 109
+nwork_is_64k = true
+end
+end
+note emit the cl module
+cb_av_clr
+gc_tp gc_p_emit
+cb_av_push_pa
+cb_av_push_tx k
+cb_av_push_tx gc_e_cl
+if ne gc_run_to_file gc_p_spv false 0
+ret 1
+end
+note conform inputs
+cb_av_clr
+gc_tp gc_p_conf
+cb_av_push_pa
+cb_av_push_tx gc_in
+cb_av_push_tx k
+gc_tp gc_p_in0
+cb_av_push_pa
+if eq nin 2
+gc_tp gc_p_in1
+cb_av_push_pa
+end
+if ne gc_run_quiet true false 0
+ret 1
+end
+flips = ulong 0
+caught = ulong 0
+bad = false
+saw_end = false
+for n ulong 4096
+cb_av_clr
+gc_tp gc_p_mutx
+cb_av_push_pa
+gc_tp gc_p_spv
+cb_av_push_pa
+gc_tp gc_p_fspv
+cb_av_push_pa
+gc_pa_num n
+cb_av_push_pa
+mrc = gc_run_quiet true false
+if eq mrc 5
+saw_end = true
+break
+end
+if ne mrc 0
+cb_out gc_m_fail
+cb_out gc_m_sweep
+cb_out k
+cb_out gc_m_mutf
+bad = true
+break
+end
+flips = add flips 1
+note run the mutant
+cb_av_clr
+gc_tp gc_p_run
+cb_av_push_pa
+gc_tp gc_p_fspv
+cb_av_push_pa
+if nwork_is_64k
+cb_av_push_tx gc_n64k
+else
+cb_av_push_tx gc_n1m
+end
+if nout_is_64k
+cb_av_push_tx gc_n64k
+else
+cb_av_push_tx gc_n1m
+end
+gc_tp gc_p_out
+cb_av_push_pa
+gc_tp gc_p_in0
+cb_av_push_pa
+if eq nin 2
+gc_tp gc_p_in1
+cb_av_push_pa
+end
+if ne gc_run_quiet true false 0
+cb_out gc_m_fail
+cb_out gc_m_sweep
+cb_out k
+cb_out gc_m_flip
+cb_wnum 1 n
+cb_out gc_m_runf
+bad = true
+else
+note conform check must mismatch
+cb_av_clr
+gc_tp gc_p_conf
+cb_av_push_pa
+cb_av_push_tx gc_chk
+cb_av_push_tx k
+gc_tp gc_p_out
+cb_av_push_pa
+if eq gc_run_quiet true true 1
+caught = add caught 1
+else
+cb_out gc_m_fail
+cb_out gc_m_sweep
+cb_out k
+cb_out gc_m_flip
+cb_wnum 1 n
+cb_out gc_m_notrej
+bad = true
+end
+end
+end
+ok = and saw_end and not bad and gt flips 0 eq caught flips
+if ok
+cb_out gc_m_pass
+else
+cb_out gc_m_fail
+end
+cb_out gc_m_sweep
+cb_out k
+cb_out gc_m_flips
+cb_wnum 1 flips
+cb_out gc_m_rej
+cb_wnum 1 caught
+cb_out cb_nl
+if ok
+ret 0
+end
+ret 1
+end
+
 fn gc_spv_check_all to int
 put gc_fail 0 0
 if not gc_spv_compile_tools
@@ -716,6 +922,13 @@ cb_av_push_tx gc_k_rms
 gc_tp gc_p_out
 cb_av_push_pa
 if eq gc_run_quiet true true 0
+put gc_fail 0 1
+end
+note Negative control 6: every float operation of both reductions is observable (mut.om sweep)
+if ne gc_spv_sweep gc_k_rms 0
+put gc_fail 0 1
+end
+if ne gc_spv_sweep gc_k_fsum 0
 put gc_fail 0 1
 end
 
@@ -1830,6 +2043,49 @@ ret 2
 end
 if cb_pa_eq gc_c_schk
 rc = gc_spv_check_all
+gc_cleanup
+ret rc
+end
+if cb_pa_eq gc_c_sswp
+if ne ac 3
+cb_err gc_usage
+gc_cleanup
+ret 2
+end
+if not cb_pa_arg 2
+gc_cleanup
+ret 2
+end
+if cb_pa_eq gc_k_vadd
+rc = gc_spv_sweep gc_k_vadd
+else
+if cb_pa_eq gc_k_vmul
+rc = gc_spv_sweep gc_k_vmul
+else
+if cb_pa_eq gc_k_vsub
+rc = gc_spv_sweep gc_k_vsub
+else
+if cb_pa_eq gc_k_vmax
+rc = gc_spv_sweep gc_k_vmax
+else
+if cb_pa_eq gc_k_fsum
+rc = gc_spv_sweep gc_k_fsum
+else
+if cb_pa_eq gc_k_gemm
+rc = gc_spv_sweep gc_k_gemm
+else
+if cb_pa_eq gc_k_rms
+rc = gc_spv_sweep gc_k_rms
+end
+end
+end
+end
+end
+end
+end
+if eq rc 2
+cb_err gc_usage
+end
 gc_cleanup
 ret rc
 end
