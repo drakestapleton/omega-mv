@@ -2,9 +2,9 @@
 
 ![Omega logo: braided strands forming the Omega symbol above the word OMEGA](docs/img/omega-logo.png) ![Sovereign Intelligence wordmark: a small ember square before the name](docs/img/sovereign-intelligence-logo.png)
 
-**One shared tongue for humans, agents, proofs, and silicon. No more out-of-memory. A 35B model up in about a minute. Straight to the metal.**
+**One shared tongue for humans, agents, proofs, and bare silicon — the unforgiving machine-native binary contract for deterministic self-play.**
 
-Omega is the language of intelligence — and a self-hosting compiler written in Omega itself. Readable infix and Lean 4 proofs for humans, compact prefix and Omegese for agents, and direct CPU/GPU machine code share one exact semantic identity. It compiles a model server into one small static file that drives the GPU directly. This is why you would want it:
+Omega is the language of intelligence — a pure seeded (`OM-2`) self-hosting compiler and binary contract built as an AlphaZero-style deterministic habitat for AI agents on bare silicon, not a library chasing Python, C++, or CUDA developer adoption. Readable infix and Lean 4 proofs for humans, compact prefix and Omegese for agents, and direct CPU/GPU machine code share one exact semantic identity: every wrong bit, missing bound, or unverified claim fails closed at compile or gate time. It compiles a model server into one small static file that drives the GPU directly. This is what was measured:
 
 | What you get | What was measured | Record |
 | --- | --- | --- |
@@ -156,18 +156,14 @@ These are what the project is built toward. The notes under each say how far it 
   needs a stated permission and leaves a receipt, a saved record of what was done. Programs built with
   `seed/out/omc` do not produce such receipts yet.
 
-## Rules I keep
+## Rules I keep (Non-Negotiable Epistemic Floor)
 
-- Omega is the only language for new work here. Code in C, Rust or shell that remains is unfinished migration,
-  not the plan.
-- A claim counts only with the exact command, its result and a fingerprint of what it produced.
-- Evidence is never edited or overwritten. Failed experiments stay.
-- A result from a run that did not use the target chip, or from an emulator, is never reported as a hardware
-  result.
-- Results use fixed words: PASS, FAIL, NOT_RUN (the check was not run), BLOCKED_HARDWARE (it needs a machine
-  that was not available), BLOCKED_OPERATOR (it needs a decision from me), MISSING_IMPLEMENTATION (the code
-  does not exist yet).
-- Builds are offline and in-house.
+- **Pure seeded `OM-2` only for new work:** Code in C, Rust, or shell that remains is unfinished migration, not the plan.
+- **Formal Lean 4 floor (`0 sorry`, `0 native_decide`, `-DwarningAsError=true`):** Every machine-checked proof in the Omega stack enforces `sorry_count: 0`, `native_decide_count: 0`, standard core axioms (`axioms: [propext, Classical.choice, Quot.sound]`), and mandatory load-bearing broken-model negative controls (`negative_control: "refuted"`, e.g. Trickster `seedC0` adversarial checks and `neg_ctrl_*` broken-model refutations) so vacuous theorems fail closed.
+- **Deterministic silicon & multi-node parity:** A claim counts only with the exact command, its result, a SHA-256 fingerprint of what it produced, multi-node bit-exact parity where applicable, and `XID_DELTA=0` on live Blackwell GB10 silicon.
+- **Immutable receipts & honest boundaries:** Evidence is never edited or overwritten; failed experiments stay. A result from a run that did not use the target chip, or from an emulator, is never reported as a hardware result.
+- **Fixed status vocabulary:** `PASS`, `FAIL`, `OPEN`, `NOT_RUN` (the check was not run), `NOT_QUALIFIED` (not qualified for target hardware/security claims), `BLOCKED_HARDWARE` (target chip unavailable), `BLOCKED_OPERATOR` (needs operator decision), `MISSING_IMPLEMENTATION` (code does not exist yet).
+- **Offline, zero-ask builds:** No SaaS lock-in, no telemetry, no external runtime dependencies; builds run offline and in-house.
 
 ## What is in each folder
 
