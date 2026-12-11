@@ -29,7 +29,7 @@ fi
 
 BUNDLE="$OUT_DIR/amd-session-a-bundle"
 rm -rf "$BUNDLE" "$OUT_DIR/amd-session-a-bundle.tar.gz"
-mkdir -p "$BUNDLE/bin" "$BUNDLE/hsaco/base" "$BUNDLE/hsaco/e2" "$BUNDLE/fp8gemv"
+mkdir -p "$BUNDLE/bin" "$BUNDLE/hsaco/base" "$BUNDLE/hsaco/e2" "$BUNDLE/hsaco/barrier" "$BUNDLE/fp8gemv"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -100,6 +100,10 @@ build_om "$BUNDLE/bin/fp8gemv_check" "$work/fp8gemv_check_x86.om"
 { printf 'target x86linux\n'; cat "$ROOT/gpu/amd/plan-gen/emit_plan.om"; } > "$work/emit_plan_x86.om"
 build_om "$BUNDLE/bin/emit-plan-x86" "$work/emit_plan_x86.om"
 
+# 8. live-barrier-x86 (Session C persistent grid barrier vs AQL dispatch benchmark)
+{ printf 'target x86linux\n'; cat "$ROOT/gpu/amd/bench/barrier/live_barrier.om"; } > "$work/live_barrier_x86.om"
+build_om "$BUNDLE/bin/live-barrier-x86" "$work/live_barrier_x86.om"
+
 echo "[pack] emitting & verifying gfx942 .hsaco objects"
 "$work/hsaco" "$ROOT/gpu/amd/gfx942/vadd.isa" > "$BUNDLE/hsaco/vadd.hsaco" 2>"$work/err"
 test ! -s "$work/err"
@@ -140,8 +144,15 @@ awk '$1=="obj" {print $2, $3}' "$ROOT/gpu/amd/gfx942/e2/card-e2.tsv" | while rea
   fi
 done
 
+# Persistent grid barrier & 576 MiB flush HSACOs (Session C)
+for bname in nop_barrier barrier_persist_agent barrier_persist_agent_nt barrier_persist_sys flush576; do
+  "$work/hsaco" "$ROOT/gpu/amd/bench/barrier/$bname.isa" > "$BUNDLE/hsaco/barrier/$bname.hsaco" 2>"$work/err"
+  if [ -s "$work/err" ]; then cat "$work/err" >&2; exit 1; fi
+done
+
 cp "$HERE/run-session-a.sh" "$BUNDLE/run-session-a.sh"
-chmod 755 "$BUNDLE/run-session-a.sh"
+cp "$HERE/run-session-c.sh" "$BUNDLE/run-session-c.sh"
+chmod 755 "$BUNDLE/run-session-a.sh" "$BUNDLE/run-session-c.sh"
 
 src_rev=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "unknown")
 cat > "$BUNDLE/MANIFEST.txt" <<EOF
@@ -151,6 +162,7 @@ omc_sha256=$got_omc
 launch_base_x86_sha256=$got_base
 launch_e2_x86_sha256=$(sha256sum "$BUNDLE/bin/launch-e2-x86" | awk '{print $1}')
 emit_plan_x86_sha256=$(sha256sum "$BUNDLE/bin/emit-plan-x86" | awk '{print $1}')
+live_barrier_x86_sha256=$(sha256sum "$BUNDLE/bin/live-barrier-x86" | awk '{print $1}')
 vadd_hsaco_sha256=$got_vadd
 fp8gemv_stream_hsaco_sha256=$(sha256sum "$BUNDLE/hsaco/fp8gemv_stream.hsaco" | awk '{print $1}')
 EOF

@@ -238,7 +238,7 @@ case "$step" in
     rc=0; "$OUT_DIR/gate" seed/out/omc "$OUT_DIR/work" > "$OUT_DIR/gate.log" || rc=$?
     cat "$OUT_DIR/gate.log"
     [ "$rc" -eq 0 ] || exit "$rc"
-    grep -qx 'OMEGA-GPU-AMD-PLANGEN PASS units=4 plans=2 controls=9 caught=9 hardware=NOT_RUN' "$OUT_DIR/gate.log" ||
+    grep -qx 'OMEGA-GPU-AMD-PLANGEN PASS units=4 plans=3 controls=10 caught=10 hardware=NOT_RUN' "$OUT_DIR/gate.log" ||
       { echo "OMEGA-GPU-AMD-PLANGEN FAIL: the summary line does not show the expected units, plans and controls" >&2; exit 1; } ;;
   # Omega GPU units (gpu/units.tsv, moved from CUDApp om/ and backend/): the gate is seeded Omega, gpu/units-gate.om,
   # Omega GPU units (gpu/units.tsv, moved from CUDApp om/, backend/ and native/): the gate is seeded Omega, gpu/units-gate.om,
