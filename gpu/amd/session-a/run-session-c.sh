@@ -248,6 +248,11 @@ else
   echo "STAGE_C4_ROCM_H2H=NOT_RUN dry=$DRY" | tee -a "$OUT/summary.log"
 fi
 
+if [ -f "$HERE/MANIFEST.txt" ]; then
+  cp "$HERE/MANIFEST.txt" "$OUT/bundle-MANIFEST.txt"
+else
+  echo "STAGE_PROVENANCE=FAIL bundle MANIFEST.txt missing" | tee -a "$OUT/summary.log"
+fi
 echo "=== Stage C5: Seal results tarball & SHA256SUMS ===" | tee -a "$OUT/summary.log"
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS)
 tar -czf "$HERE/amd-session-c-results.tar.gz" -C "$HERE" results-c

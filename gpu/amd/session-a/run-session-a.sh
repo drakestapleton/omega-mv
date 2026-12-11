@@ -279,6 +279,11 @@ else
   echo "STAGE5_E2_INTERLEAVED=NOT_RUN reason=dry_or_weights_unset" | tee -a "$OUT/summary.log"
 fi
 
+if [ -f "$HERE/MANIFEST.txt" ]; then
+  cp "$HERE/MANIFEST.txt" "$OUT/bundle-MANIFEST.txt"
+else
+  echo "STAGE_PROVENANCE=FAIL bundle MANIFEST.txt missing" | tee -a "$OUT/summary.log"
+fi
 echo "=== Stage 6: Seal results tarball & SHA256SUMS ===" | tee -a "$OUT/summary.log"
 rm -f "$OUT/plain_ref_test" "$OUT/time_fp8gemv"
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS)

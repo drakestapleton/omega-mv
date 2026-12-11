@@ -10,7 +10,11 @@
 #       - E3 coding24 (24/24 golden parity)
 #       - E3 256-token batched prefill scaling test
 #   D3: Seal amd-session-d-results.tar.gz + SHA256SUMS
+# Exit status: 0 only when every arm launched cleanly and every arm with a golden matched it.
+# A failed or mismatched arm is still recorded and sealed, then the session exits 1.
 set -eu
+ARM_FAILED=0
+GOLDEN_MISMATCH=0
 
 DRY=0
 if [ "${1:-}" = "--dry" ]; then
@@ -133,6 +137,7 @@ if [ "$DRY" -eq 0 ] && [ -e /dev/kfd ] && [ -n "${AMDSERVE_WEIGHTS:-}" ] && [ -d
     if [ "$rc" -ne 0 ]; then
       echo "STAGE_D2_ARM_$lbl=FAIL rc=$rc" | tee -a "$OUT/summary.log"
       tail -n 20 "$OUT/arm-$lbl.stdout" "$OUT/arm-$lbl.stderr" | tee -a "$OUT/summary.log"
+      ARM_FAILED=$((ARM_FAILED + 1))
       return 0
     fi
     match="SKIP"
@@ -142,6 +147,7 @@ if [ "$DRY" -eq 0 ] && [ -e /dev/kfd ] && [ -n "${AMDSERVE_WEIGHTS:-}" ] && [ -d
         match="EXACT"
       else
         match="MISMATCH"
+        GOLDEN_MISMATCH=$((GOLDEN_MISMATCH + 1))
         echo "  GOT=$ids_line" | tee -a "$OUT/summary.log"
       fi
     fi
@@ -168,7 +174,9 @@ if [ "$DRY" -eq 0 ] && [ -e /dev/kfd ] && [ -n "${AMDSERVE_WEIGHTS:-}" ] && [ -d
         }
       }
     ' "$OUT/arm-$lbl.stdout")
-    echo "STAGE_D2_ARM_$lbl=PASS golden=$match $stats" | tee -a "$OUT/summary.log"
+    verdict=PASS
+    if [ "$match" = "MISMATCH" ]; then verdict=FAIL; fi
+    echo "STAGE_D2_ARM_$lbl=$verdict golden=$match $stats" | tee -a "$OUT/summary.log"
   }
 
   # Warmup + Anchor
@@ -190,8 +198,22 @@ else
   echo "STAGE_D2_27B=NOT_RUN dry=$DRY" | tee -a "$OUT/summary.log"
 fi
 
+if [ -f "$HERE/MANIFEST.txt" ]; then
+  cp "$HERE/MANIFEST.txt" "$OUT/bundle-MANIFEST.txt"
+else
+  echo "STAGE_D3_PROVENANCE=FAIL bundle MANIFEST.txt missing" | tee -a "$OUT/summary.log"
+  ARM_FAILED=$((ARM_FAILED + 1))
+fi
+SESSION_VERDICT=PASS
+if [ "$ARM_FAILED" -ne 0 ] || [ "$GOLDEN_MISMATCH" -ne 0 ]; then SESSION_VERDICT=FAIL; fi
+echo "SESSION_D_VERDICT=$SESSION_VERDICT arms_failed=$ARM_FAILED golden_mismatch=$GOLDEN_MISMATCH" | tee -a "$OUT/summary.log"
+
 echo "=== Stage D3: Seal amd-session-d-results.tar.gz ===" | tee -a "$OUT/summary.log"
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS)
 tar -czf "$HERE/amd-session-d-results.tar.gz" -C "$HERE" results-d
 rsha=$(sha256sum "$HERE/amd-session-d-results.tar.gz" | awk '{print $1}')
-echo "SESSION_D_COMPLETE tarball=$HERE/amd-session-d-results.tar.gz sha256=$rsha" | tee -a "$OUT/summary.log"
+# Printed only: summary.log is already hashed into SHA256SUMS and the sealed tarball.
+echo "SESSION_D_COMPLETE verdict=$SESSION_VERDICT tarball=$HERE/amd-session-d-results.tar.gz sha256=$rsha"
+if [ "$SESSION_VERDICT" != "PASS" ]; then
+  exit 1
+fi

@@ -21,6 +21,7 @@ Before writing any plan bytes, `emit_plan.om` validates:
 - `config.json`: `hidden_size == 5120`, `head_dim == 256`, `layer_types` has 64 entries (`linear_attention` / `full_attention`).
 - `model.safetensors.index.json`: `weight_map` entries filtered to language-model tensors, refusing duplicate keys (`exit 65`).
 - Every shard `.safetensors` header: 8-byte little-endian header length `2 <= hlen <= file_size - 8` (overflow-safe), duplicate tensor refusal (`exit 65`), strict dtype check (`BF16`, `F8_E4M3`, `F32` only; `exit 65`), overflow-safe shape element count, `o0 <= o1 <= file_size - 8 - hlen`, and `o1 - o0 == elems * elem_bytes` (`exit 65`).
+- Tensor contract: every tensor the plan consumes (`lm_head`, `embed_tokens`, norms, `A_log`, `dt_bias`, `conv1d`, `in_proj_a/b`, and each FP8 projection with its `weight_scale_inv`) must have the dtype and dims its kernel is launched with, before its buffer is registered; anything else refuses with `OMEGA-PLAN-GEN REFUSE tensor-shape` (`exit 65`). Consistent offsets alone are not enough: a BF16 `lm_head` shaped `[1,5120]` used to pass and launch `bf16gemv2` over 248,320 rows.
 
 ## Equivalence Against the Canonical `real2.plan` Oracle
 
