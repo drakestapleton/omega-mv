@@ -54,6 +54,24 @@ printf '0x038000\n' > "$WORK/fix-amd/sys/bus/pci/devices/0000:c1:00.0/class"
 "$NNQ" --root "$WORK/fix-amd" > "$WORK/amd.out"
 grep -q 'VERDICT=NON_NVIDIA_HARDWARE_PRESENT' "$WORK/amd.out"
 
+# Containerized AMD MI300X (no /sys/bus/pci/devices, KFD topology node with vendor_id 4098 + simd_count > 0)
+mkdir -p "$WORK/fix-amd-kfd/sys/class/kfd/kfd/topology/nodes/3" "$WORK/fix-amd-kfd/dev"
+printf 'cpu_cores_count 0\nsimd_count 1216\nvendor_id 4098\n' > "$WORK/fix-amd-kfd/sys/class/kfd/kfd/topology/nodes/3/properties"
+: > "$WORK/fix-amd-kfd/dev/kfd"
+"$NNQ" --root "$WORK/fix-amd-kfd" > "$WORK/amd-kfd.out"
+grep -q 'GPU_AMD_KFD_NODES count=1' "$WORK/amd-kfd.out"
+grep -q 'VERDICT=NON_NVIDIA_HARDWARE_PRESENT' "$WORK/amd-kfd.out"
+
+# Negative control: CPU-only KFD topology node (simd_count 0) must exit 3 (BLOCKED_HARDWARE)
+mkdir -p "$WORK/fix-amd-kfd-cpu/sys/class/kfd/kfd/topology/nodes/0" "$WORK/fix-amd-kfd-cpu/dev"
+printf 'cpu_cores_count 64\nsimd_count 0\nvendor_id 4098\n' > "$WORK/fix-amd-kfd-cpu/sys/class/kfd/kfd/topology/nodes/0/properties"
+: > "$WORK/fix-amd-kfd-cpu/dev/kfd"
+rc=0
+"$NNQ" --root "$WORK/fix-amd-kfd-cpu" > "$WORK/amd-kfd-cpu.out" || rc=$?
+[ "$rc" -eq 3 ] || { echo "FAIL: CPU-only KFD node returned $rc, expected 3" >&2; exit 1; }
+grep -q 'GPU_AMD_KFD_NODES count=0' "$WORK/amd-kfd-cpu.out"
+grep -q 'VERDICT=BLOCKED_HARDWARE' "$WORK/amd-kfd-cpu.out"
+
 mkdir -p "$WORK/fix-intel/sys/bus/pci/devices/0000:00:02.0" "$WORK/fix-intel/dev/dri"
 printf '0x8086\n' > "$WORK/fix-intel/sys/bus/pci/devices/0000:00:02.0/vendor"
 printf '0xb080\n' > "$WORK/fix-intel/sys/bus/pci/devices/0000:00:02.0/device"

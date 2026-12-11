@@ -167,8 +167,15 @@ if [ "$DRY" -eq 0 ] && [ -e /dev/kfd ]; then
     g++ -O2 -std=c++17 -ffp-contract=off -o "$OUT/plain_ref_test" "$HERE/fp8gemv/plain_ref_test.cpp"
     "$OUT/plain_ref_test" > "$OUT/plain_ref_test.stdout" 2>&1
     if "$HIPCC" -O2 -std=c++17 -ffp-contract=off -o "$OUT/time_fp8gemv" "$HERE/fp8gemv/time_fp8gemv.cpp" -lhipblaslt > "$OUT/hipcc.log" 2>&1; then
+      set +e
       "$OUT/time_fp8gemv" "$HERE/hsaco/fp8gemv_stream.hsaco" > "$OUT/fp8gemv_bench.stdout" 2> "$OUT/fp8gemv_bench.stderr"
-      echo "STAGE4_FP8GEMV_GPU=PASS" | tee -a "$OUT/summary.log"
+      frc=$?
+      set -e
+      if [ "$frc" -eq 0 ]; then
+        echo "STAGE4_FP8GEMV_GPU=PASS" | tee -a "$OUT/summary.log"
+      else
+        echo "STAGE4_FP8GEMV_GPU=FAIL rc=$frc" | tee -a "$OUT/summary.log"
+      fi
     else
       echo "STAGE4_FP8GEMV_GPU=BLOCKED_TOOLCHAIN hipcc_link_failed" | tee -a "$OUT/summary.log"
     fi
@@ -179,26 +186,97 @@ else
   echo "STAGE4_FP8GEMV_GPU=NOT_RUN dry=$DRY" | tee -a "$OUT/summary.log"
 fi
 
-echo "=== Stage 5: Optional E2 vs Baseline full-model interleaved run ===" | tee -a "$OUT/summary.log"
-if [ "$DRY" -eq 0 ] && [ -e /dev/kfd ] && [ -n "${AMDSERVE_PLAN:-}" ] && [ -n "${AMDSERVE_WEIGHTS:-}" ]; then
-  if [ ! -f "$AMDSERVE_PLAN" ]; then
-    echo "STAGE5_E2=FAIL missing AMDSERVE_PLAN=$AMDSERVE_PLAN" | tee -a "$OUT/summary.log"
+echo "=== Stage 5: Optional E2 vs Baseline full-model interleaved run (DRA-523 + DRA-534 + DRA-601) ===" | tee -a "$OUT/summary.log"
+if [ "$DRY" -eq 0 ] && [ -e /dev/kfd ] && [ -n "${AMDSERVE_WEIGHTS:-}" ] && [ -d "${AMDSERVE_WEIGHTS:-}" ]; then
+  PROMPT_CSV="${AMDSERVE_PROMPT_CSV:-248045,846,198,7734,264,11346,8627,883,279,3712,314,324,21204,19154,11,494,13437,2942,310,3242,13,248046,198,248045,74455,198,248068,271,248069,271}"
+  PLAN_CAP="${AMDSERVE_CAP:-131072}"
+  PLAN_NGEN="${AMDSERVE_NGEN:-256}"
+  PLAN_PATH="${AMDSERVE_PLAN:-}"
+  CTRL_PATH="${AMDSERVE_CONTROL_PLAN:-}"
+
+  if [ -z "$PLAN_PATH" ]; then
+    PLAN_PATH="$OUT/real2.plan"
+    t0=$(date +%s%N)
+    env -i "$HERE/bin/emit-plan-x86" "$AMDSERVE_WEIGHTS" "$PLAN_PATH" "$PLAN_CAP" "$PLAN_NGEN" omega "$PROMPT_CSV" \
+      > "$OUT/emit-plan-omega.stdout" 2> "$OUT/emit-plan-omega.stderr"
+    t1=$(date +%s%N)
+    ms=$(( (t1 - t0) / 1000000 ))
+    psha=$(sha256sum "$PLAN_PATH" | awk '{print $1}')
+    psz=$(wc -c < "$PLAN_PATH" | tr -d ' ')
+    echo "STAGE5_EMIT_PLAN_OMEGA=PASS ms=$ms bytes=$psz sha256=$psha" | tee -a "$OUT/summary.log"
+  fi
+  if [ -z "$CTRL_PATH" ]; then
+    CTRL_PATH="$OUT/real2-controls.plan"
+    t0=$(date +%s%N)
+    env -i "$HERE/bin/emit-plan-x86" "$AMDSERVE_WEIGHTS" "$CTRL_PATH" "$PLAN_CAP" "$PLAN_NGEN" controls "$PROMPT_CSV" \
+      > "$OUT/emit-plan-controls.stdout" 2> "$OUT/emit-plan-controls.stderr"
+    t1=$(date +%s%N)
+    ms=$(( (t1 - t0) / 1000000 ))
+    csha=$(sha256sum "$CTRL_PATH" | awk '{print $1}')
+    csz=$(wc -c < "$CTRL_PATH" | tr -d ' ')
+    echo "STAGE5_EMIT_PLAN_CONTROLS=PASS ms=$ms bytes=$csz sha256=$csha" | tee -a "$OUT/summary.log"
+  fi
+
+  if [ ! -f "$PLAN_PATH" ]; then
+    echo "STAGE5_E2=FAIL missing PLAN_PATH=$PLAN_PATH" | tee -a "$OUT/summary.log"
     exit 1
   fi
-  # Interleaved 3x E2 (plan3 + hsaco/e2) vs Baseline (plan + hsaco/base), positive 10 s wait timeout
+
+  KERNELS="argmax_final argmax_part attn256_gate attn256_merge_step attn256_part_step attn256_prep_step bf16gemv2 embed5120_step fp8gemv_b128f gdnconv4_step gdnparams gdnqknorm gdnrmsgate gdnstate_step mlpsilu residual5120 rmsnorm5120 step_advance"
+  run_model_arm() {
+    arm_mode=$1; plan_file=$2; kdir=$3; out_base=$4
+    set -- "$arm_mode" "$plan_file"
+    for k in $KERNELS; do
+      set -- "$@" "$kdir/$k.hsaco"
+    done
+    for sf in $(LC_ALL=C ls "$AMDSERVE_WEIGHTS"/*.safetensors | grep -v '/mtp\.safetensors$' | LC_ALL=C sort); do
+      set -- "$@" "$sf"
+    done
+    set -- "$@" 10000000000
+    env -i OMEGA_KFD_NODE="$PIN_NODE" "$HERE/bin/launch-e2-x86" "$@" \
+      > "$out_base.stdout" 2> "$out_base.stderr"
+  }
+
+  # Warmup (E2 plan3)
+  run_model_arm plan3 "$PLAN_PATH" "$HERE/hsaco/e2" "$OUT/e2-plan3-warmup"
+  # Interleaved 3x E2 (plan3 + hsaco/e2) vs Baseline (plan + hsaco/base), both pinned to OMEGA_KFD_NODE
   for rep in 1 2 3; do
-    env -i OMEGA_KFD_NODE="$PIN_NODE" "$HERE/bin/launch-e2-x86" plan3 "$AMDSERVE_PLAN" "$HERE/hsaco/e2" "$AMDSERVE_WEIGHTS" 10000000000 \
-      > "$OUT/e2-plan3-rep$rep.stdout" 2> "$OUT/e2-plan3-rep$rep.stderr"
-    env -i "$HERE/bin/launch-base-x86" plan "$AMDSERVE_PLAN" "$HERE/hsaco/base" "$AMDSERVE_WEIGHTS" 10000000000 \
-      > "$OUT/base-plan-rep$rep.stdout" 2> "$OUT/base-plan-rep$rep.stderr"
+    run_model_arm plan3 "$PLAN_PATH" "$HERE/hsaco/e2" "$OUT/e2-plan3-rep$rep"
+    run_model_arm plan  "$PLAN_PATH" "$HERE/hsaco/base" "$OUT/base-plan-rep$rep"
   done
-  if [ -n "${AMDSERVE_CONTROL_PLAN:-}" ] && [ -f "$AMDSERVE_CONTROL_PLAN" ]; then
-    env -i OMEGA_KFD_NODE="$PIN_NODE" "$HERE/bin/launch-e2-x86" plan3 "$AMDSERVE_CONTROL_PLAN" "$HERE/hsaco/e2" "$AMDSERVE_WEIGHTS" 10000000000 \
-      > "$OUT/e2-plan3-control.stdout" 2> "$OUT/e2-plan3-control.stderr"
+  if [ -n "$CTRL_PATH" ] && [ -f "$CTRL_PATH" ]; then
+    run_model_arm plan3 "$CTRL_PATH" "$HERE/hsaco/e2" "$OUT/e2-plan3-control"
   fi
+
+  GOLDEN_IDS="OMEGA_PLAN ids=[2,2732,3986,303,279,11908,25,357,10776,314,436,21204,19154,271,2381,92325,11,279,9117,682,978,2107,21265,725,11848,25882,321,1141,1379,39888,31126,13,1946,20239,279,4118,10685,757,13255,7718,11,53653,69090,1091,11,321,30787,66725,11,66509,599,38589,383,799,314,279,1379,25438,13976,303,3611,3712,25,279,324,55965,13,13065,777,1056,4145,38409,314,9506,11,324,21204,19154,3875,264,18677,4368,314,28069,18204,11,41052,43136,11,321,3611,53113,13,10643,3712,369,264,58170,310,279,50032,12229,310,48827,279,9496,11,39577,494,13437,25250,383,82884,310,25924,11,26606,7143,3106,258,1943,13,271,13962,561,35725,67139,25,6438,321,31860,271,760,7059,314,48559,17199,440,3000,369,430,2235,430,500,2492,3144,4924,13,5546,1518,279,4496,328,75,55965,1,23533,11,13437,82517,1429,5629,57902,321,19820,25250,310,1804,5902,66148,1052,13,733,63490,725,348,64071,51458,11961,279,11482,369,31511,539,279,328,10479,314,279,2274,5734,565,5212,1288,21861,421,49577,25250,998,264,3750,32306,1605,11944,303,279,220,23,337,9018,75887,13,271,10883,11,279,1379,10919,321,28689,25530,324,55965,369,279,2972,3248,240424,314,54248,93868,5617,303,14437,2094,220,17,23,15,75887,2261,279,387,951,273,1667,291,64588,13,43718,383,279,12552,314,84552,428]"
+  for rep in 1 2 3; do
+    e2_ids=$(grep '^OMEGA_PLAN ids=' "$OUT/e2-plan3-rep$rep.stdout" | tail -n 1)
+    bs_ids=$(grep '^OMEGA_PLAN ids=' "$OUT/base-plan-rep$rep.stdout" | tail -n 1)
+    if [ "$e2_ids" != "$GOLDEN_IDS" ]; then
+      echo "STAGE5_GOLDEN_MATCH=FAIL rep=$rep arm=e2" | tee -a "$OUT/summary.log"
+      exit 1
+    fi
+    if [ "$bs_ids" != "$GOLDEN_IDS" ]; then
+      echo "STAGE5_GOLDEN_MATCH=FAIL rep=$rep arm=base" | tee -a "$OUT/summary.log"
+      exit 1
+    fi
+  done
+  echo "STAGE5_GOLDEN_MATCH=PASS reps=3 tokens=256" | tee -a "$OUT/summary.log"
+
+  if [ -f "$OUT/e2-plan3-control.stdout" ]; then
+    ctl_ids=$(grep '^OMEGA_PLAN ids=' "$OUT/e2-plan3-control.stdout" | tail -n 1)
+    if [ -z "$ctl_ids" ] || [ "$ctl_ids" = "$GOLDEN_IDS" ]; then
+      echo "STAGE5_CONTROL_CAUGHT=FAIL" | tee -a "$OUT/summary.log"
+      exit 1
+    fi
+    echo "STAGE5_CONTROL_CAUGHT=PASS" | tee -a "$OUT/summary.log"
+  fi
+
+  # Remove large generated plan binaries before sealing tarball (hashes already logged above)
+  rm -f "$OUT/real2.plan" "$OUT/real2-controls.plan"
   echo "STAGE5_E2_INTERLEAVED=PASS reps=3" | tee -a "$OUT/summary.log"
 else
-  echo "STAGE5_E2_INTERLEAVED=NOT_RUN reason=dry_or_plan_unset" | tee -a "$OUT/summary.log"
+  echo "STAGE5_E2_INTERLEAVED=NOT_RUN reason=dry_or_weights_unset" | tee -a "$OUT/summary.log"
 fi
 
 echo "=== Stage 6: Seal results tarball & SHA256SUMS ===" | tee -a "$OUT/summary.log"
