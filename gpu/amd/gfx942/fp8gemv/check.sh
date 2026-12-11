@@ -8,7 +8,15 @@ set -eu
 HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../../../.." && pwd)
 OMC=$ROOT/seed/out/omc
-QEMU=/usr/bin/qemu-aarch64-static
+ARCH=$(uname -m)
+if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+  run_a64() { env -i "$@"; }
+  CHECK_PRELUDE='om2\n'
+else
+  QEMU=/usr/bin/qemu-aarch64-static
+  run_a64() { env -i "$QEMU" "$@"; }
+  CHECK_PRELUDE='target x86linux\nom2\n'
+fi
 MC=/usr/bin/llvm-mc-18
 OBJCOPY=/usr/bin/llvm-objcopy-18
 SUM=/usr/bin/sha256sum
@@ -26,7 +34,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 echo "compile hsaco.om"
-env -i "$QEMU" "$OMC" < "$ROOT/gpu/amd/gfx942/hsaco.om" > "$work/hsaco" 2>"$work/hsaco.err"
+run_a64 "$OMC" < "$ROOT/gpu/amd/gfx942/hsaco.om" > "$work/hsaco" 2>"$work/hsaco.err"
 if [ -s "$work/hsaco.err" ]; then
   cat "$work/hsaco.err" >&2
   exit 1
@@ -40,7 +48,7 @@ cmp_one() {
   "$MC" -triple=amdgcn -mcpu=gfx942 -filetype=obj -o "$work/$stem.o" "$HERE/$stem.s"
   "$OBJCOPY" -O binary --only-section=.text "$work/$stem.o" "$work/$stem.mc"
   echo "hsaco $stem"
-  env -i "$QEMU" "$work/hsaco" "$HERE/$stem.isa" > "$work/$stem.hsaco" 2>"$work/$stem.herr"
+  run_a64 "$work/hsaco" "$HERE/$stem.isa" > "$work/$stem.hsaco" 2>"$work/$stem.herr"
   if [ -s "$work/$stem.herr" ]; then
     cat "$work/$stem.herr" >&2
     exit 1
@@ -108,8 +116,8 @@ if "00805edc" not in open(sys.argv[1].rsplit("/", 1)[0] + "/fp8gemv_stream.golde
 PY
 
 echo "cpu reference"
-{ printf 'target x86linux\nom2\n'; cat "$ROOT/gpu/amd/gfx942/exec/fma.om" "$HERE/check.om"; } \
-  | env -i "$QEMU" "$OMC" > "$work/check" 2>"$work/check.err"
+{ printf "$CHECK_PRELUDE"; cat "$ROOT/gpu/amd/gfx942/exec/fma.om" "$HERE/check.om"; } \
+  | run_a64 "$OMC" > "$work/check" 2>"$work/check.err"
 if [ -s "$work/check.err" ]; then
   cat "$work/check.err" >&2
   exit 1

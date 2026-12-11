@@ -220,6 +220,16 @@ case "$step" in
     [ "$rc" -eq 0 ] || exit "$rc"
     grep -qx 'OMEGA-GPU-AMD-REST PASS sections=34 objects=34 verdicts=377 not_run=120 writer=19 kfd=103 plan=200 controls=14 caught=14 hardware=NOT_RUN' "$OUT_DIR/gate.log" ||
       { echo "OMEGA-GPU-AMD-REST FAIL: the summary line does not show the expected sections, verdicts, plan rows and controls" >&2; exit 1; } ;;
+  gpu-amd-e2)
+    sha256sum -c --quiet seed/out/omc.sha256 || { echo "OMEGA-GPU-AMD-E2 REFUSED: seed/out/omc differs from seed/out/omc.sha256" >&2; exit 69; }
+    rm -rf "$OUT_DIR/gate" "$OUT_DIR/work"
+    { printf 'om2\n'; cat seed/ng/sha256.om gpu/amd/e2/gate.om; } | seed/out/omc > "$OUT_DIR/gate"
+    chmod 700 "$OUT_DIR/gate"
+    rc=0; "$OUT_DIR/gate" seed/out/omc "$OUT_DIR/work" > "$OUT_DIR/gate.log" || rc=$?
+    cat "$OUT_DIR/gate.log"
+    [ "$rc" -eq 0 ] || exit "$rc"
+    grep -qx 'OMEGA-GPU-AMD-E2 PASS units=4 objects=3 controls=7 caught=7 hardware=NOT_RUN' "$OUT_DIR/gate.log" ||
+      { echo "OMEGA-GPU-AMD-E2 FAIL: the summary line does not show the expected units, objects and controls" >&2; exit 1; } ;;
   # Omega GPU units (gpu/units.tsv, moved from CUDApp om/ and backend/): the gate is seeded Omega, gpu/units-gate.om,
   # Omega GPU units (gpu/units.tsv, moved from CUDApp om/, backend/ and native/): the gate is seeded Omega, gpu/units-gate.om,
   # built with seed/ng/sha256.om by seed/out/omc after that compiler's digest is checked; the gate checks it again.
