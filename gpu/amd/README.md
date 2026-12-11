@@ -14,7 +14,8 @@ ROCr or HIP in the production path.
 | `kfd/launch-e2/` | Candidate pin-to-node (`OMEGA_KFD_NODE`, `discover`) + staged E2 (`plan2`/`plan3*`) launcher with 10 s alarm diagnostics. |
 | `gfx942/e2/` | The three E2 optimized `gfx942` `.isa` tables (`rmsnorm5120`, `gdnstate_step`, `fp8gemv_b128f`) and `card-e2.tsv`. |
 | `e2/gate.om` | Seeded Omega host gate (`tests/gates/run.sh gpu-amd-e2`) for `launch-e2` and the three E2 kernels (`hardware=NOT_RUN`). |
-| `session-a/` | Self-contained x86-64 MI300X Session A bundle packager (`pack.sh`) and single-pass runner (`run-session-a.sh`). |
+| `plan-gen/` | Pure-Omega `safetensors` → `OMPLAN01` plan generator (`emit_plan.om`, DRA-601) and host gate (`tests/gates/run.sh gpu-amd-plangen`). |
+| `session-a/` | Self-contained x86-64 MI300X Session A bundle packager (`pack.sh`) and single-pass runner (`run-session-a.sh`); `2026-12-11` MI300X receipt in `evidence/amd-session-a-20261211/`. |
 | `tests/amd-exec/*-probe.om` | Probe programs for the executor (semantics, rows, FMA, transcendental, rope frequencies). |
 | `bench/barrier/` | Host bench for a persistent grid barrier against AQL dispatch. No packet is submitted. `bench/barrier/README.md`. |
 | `gate.om`, `card.tsv` | The gate and the receipt-recorded bytes it checks. |
