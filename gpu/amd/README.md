@@ -10,7 +10,11 @@ ROCr or HIP in the production path.
 | `gfx942/exec/` | A host executor for the gfx942 instructions the kernels use (`fp.om`, `fma.om`, `main.om`), so kernels can be checked on a CPU. |
 | `gfx942/rope.om` | Rotary position tables for the Qwen3.8-27B configuration: one u32 position in, 32 cos and 32 sin binary32 words out. |
 | `kfd/` | KFD ioctl requests, AQL dispatch packets, kernel arguments, records and the queue ring, with a shared CLI (`kfd/cli.om`); `kfd/requests.tsv` is the request table they read. |
-| `kfd/launch/` | The direct-KFD launcher (`omega-launch`); its x86-64 build ran Qwen3.8-27B-FP8 on an MI300X. |
+| `kfd/launch/` | The direct-KFD launcher (`omega-launch`); its x86-64 build ran Qwen3.8-27B-FP8 on an MI300X (`2026-12-09`). |
+| `kfd/launch-e2/` | Candidate pin-to-node (`OMEGA_KFD_NODE`, `discover`) + staged E2 (`plan2`/`plan3*`) launcher with 10 s alarm diagnostics. |
+| `gfx942/e2/` | The three E2 optimized `gfx942` `.isa` tables (`rmsnorm5120`, `gdnstate_step`, `fp8gemv_b128f`) and `card-e2.tsv`. |
+| `e2/gate.om` | Seeded Omega host gate (`tests/gates/run.sh gpu-amd-e2`) for `launch-e2` and the three E2 kernels (`hardware=NOT_RUN`). |
+| `session-a/` | Self-contained x86-64 MI300X Session A bundle packager (`pack.sh`) and single-pass runner (`run-session-a.sh`). |
 | `tests/amd-exec/*-probe.om` | Probe programs for the executor (semantics, rows, FMA, transcendental, rope frequencies). |
 | `bench/barrier/` | Host bench for a persistent grid barrier against AQL dispatch. No packet is submitted. `bench/barrier/README.md`. |
 | `gate.om`, `card.tsv` | The gate and the receipt-recorded bytes it checks. |
@@ -43,11 +47,14 @@ It ends with `OMEGA-GPU-AMD PASS ... hardware=NOT_RUN`. It opens no device.
 
 ## What ran on hardware
 
-The receipt for the MI300X run stays in CUDApp where it was written:
-`evidence/amd-qwen38-native-refusal-20261113/` (Qwen3.8-27B-FP8 through the direct-KFD launcher on an
-x86-64 host). Its `native/MANIFEST.json` records the x86-64 launcher (`omega-launch`), `vadd.hsaco` and the
-18 model kernel objects. Those results carry over to this code only through byte identity, which the gate
-checks for each of them. The AArch64 launcher never ran on the card.
+The current pinned-compiler MI300X receipt lives in this repository at
+`evidence/amd-qwen38-native-20261209/` (Qwen3.8-27B-FP8 through the direct-KFD launcher `launch-x86`
+`4e5aeb0a…` built by `seed/out/omc` `6ac2b1e7…` on an x86-64 host; `coding24` 24/24 + `lighthouse-five`
+256/256 HIP-matched IDs, 27.097 ms/tok median decode). The earlier historical receipt stays in CUDApp at
+`evidence/amd-qwen38-native-refusal-20261113/` (Zenodo `10.5281/zenodo.24237047`); `vadd.hsaco` and all 18
+model kernel objects are byte-identical across both receipts. Those results carry over to this code only
+through byte identity, which `gpu/amd/gate.om` checks for each row of `card.tsv`. The AArch64 launcher
+(`launch-a64`) and the candidate `launch-e2` binary have not run on an MI300X card (`hardware=NOT_RUN`).
 
 ## Not yet Omega (still in CUDApp)
 
