@@ -59,6 +59,7 @@ through byte identity, which `gpu/amd/gate.om` checks for each row of `card.tsv`
 Subsequent 2026-12-11 MI300X receipts in this repository:
 - `evidence/amd-session-a-20261211/`: `OMEGA-X86LINUX-QUAL v1` (`PHYSICAL_X86_64 PASS`), `DRA-523` pinned `node=3` `vadd` `HARDWARE_PASS` with all 3 node-guard controls caught, and first-contact `fp8gemv_stream` silicon finding.
 - `evidence/amd-session-b-20261211/`: fixed `non_nvidia_qual` (`rc=0`, `GPU_AMD_KFD_NODES count=1`), fixed `fp8gemv_stream` (`16/16 device check PASS` + full hot/cold benchmark vs `hipblasLtMatmul`), pure-Omega `emit-plan-x86` (`DRA-601`, `1.064 s` on-target plan generation), and 3x interleaved E2 `plan3` (**16.597 ms/tok** / **60.252 tok/s**) vs baseline `plan` (**27.074 ms/tok** / **36.936 tok/s**) pinned to `OMEGA_KFD_NODE=2` with zero unpinned node reads, **256/256** golden token match, and changed-weights negative control caught (`DRA-523`, `DRA-534`, `DRA-601`).
+- `evidence/amd-session-c-20261211/`: 11-arm causal ablation (`26.907 -> 16.011 ms/tok` / **62.457 tok/s** on `plan3` `cap=286`, `1.681x` speedup, 256/256 golden match across all 11 arms, plus `coding24` 24/24 + control caught), `plan3t` nanosecond telemetry (`229.16 us` host publish vs `16,392.60 us` GPU completion), `plan3v` VRAM BAR token cell (`omega-vram`), and live MI300X persistent grid-barrier benchmark across 304 CUs / 8 XCDs (`12.16–13.32 us` software grid barrier vs `4.94 us` hardware AQL barrier).
 
 The AArch64 launcher (`launch-a64`) has not run on an MI300X card (`hardware=NOT_RUN`).
 
