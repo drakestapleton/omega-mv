@@ -96,6 +96,10 @@ build_om "$BUNDLE/bin/targets" "$work/targets_x86.om"
 { printf 'target x86linux\nom2\n'; cat "$ROOT/gpu/amd/gfx942/exec/fma.om" "$ROOT/gpu/amd/gfx942/fp8gemv/check.om"; } > "$work/fp8gemv_check_x86.om"
 build_om "$BUNDLE/bin/fp8gemv_check" "$work/fp8gemv_check_x86.om"
 
+# 7. emit-plan-x86 (DRA-601 pure-Omega OMPLAN01 plan generator; zero Python/PyTorch/safetensors)
+{ printf 'target x86linux\n'; cat "$ROOT/gpu/amd/plan-gen/emit_plan.om"; } > "$work/emit_plan_x86.om"
+build_om "$BUNDLE/bin/emit-plan-x86" "$work/emit_plan_x86.om"
+
 echo "[pack] emitting & verifying gfx942 .hsaco objects"
 "$work/hsaco" "$ROOT/gpu/amd/gfx942/vadd.isa" > "$BUNDLE/hsaco/vadd.hsaco" 2>"$work/err"
 test ! -s "$work/err"
@@ -146,6 +150,7 @@ source_commit=$src_rev
 omc_sha256=$got_omc
 launch_base_x86_sha256=$got_base
 launch_e2_x86_sha256=$(sha256sum "$BUNDLE/bin/launch-e2-x86" | awk '{print $1}')
+emit_plan_x86_sha256=$(sha256sum "$BUNDLE/bin/emit-plan-x86" | awk '{print $1}')
 vadd_hsaco_sha256=$got_vadd
 fp8gemv_stream_hsaco_sha256=$(sha256sum "$BUNDLE/hsaco/fp8gemv_stream.hsaco" | awk '{print $1}')
 EOF

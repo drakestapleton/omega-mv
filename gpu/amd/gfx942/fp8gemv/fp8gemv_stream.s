@@ -46,6 +46,7 @@ global_load_dwordx4 v[16:19], v3, s[24:25]
 global_load_dwordx4 v[20:23], v3, s[24:25] offset:16
 global_load_dwordx4 v[24:27], v3, s[24:25] offset:32
 global_load_dwordx4 v[28:31], v3, s[24:25] offset:48
+s_waitcnt vmcnt(0)
 s_add_u32 s30, s21, s31
 s_mul_i32 s22, s20, s18
 s_mul_hi_u32 s23, s20, s18
@@ -62,7 +63,6 @@ global_load_dwordx4 v[36:39], v3, s[24:25]
 global_load_dwordx4 v[40:43], v3, s[24:25] offset:16
 global_load_dwordx4 v[44:47], v3, s[24:25] offset:32
 global_load_dwordx4 v[48:51], v3, s[24:25] offset:48
-s_waitcnt vmcnt(5)
 v_cvt_pk_f32_fp8_e32 v[6:7], v8
 v_fma_f32 v4, v6, v16, v4
 v_fma_f32 v4, v7, v17, v4
@@ -204,10 +204,15 @@ s_mov_b64 exec, s[26:27]
 s_add_u32 s28, s28, 1
 s_branch tloop
 reduce:
+s_nop 1
 v_add_f32_dpp v4, v4, v4 row_shr:8 row_mask:0xf bank_mask:0xf
+s_nop 1
 v_add_f32_dpp v4, v4, v4 row_shr:4 row_mask:0xf bank_mask:0xf
+s_nop 1
 v_add_f32_dpp v4, v4, v4 row_shr:2 row_mask:0xf bank_mask:0xf
+s_nop 1
 v_add_f32_dpp v4, v4, v4 row_shr:1 row_mask:0xf bank_mask:0xf
+s_nop 1
 v_readlane_b32 s28, v4, 15
 v_readlane_b32 s29, v4, 31
 v_readlane_b32 s30, v4, 47
