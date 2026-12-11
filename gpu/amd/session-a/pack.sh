@@ -29,7 +29,7 @@ fi
 
 BUNDLE="$OUT_DIR/amd-session-a-bundle"
 rm -rf "$BUNDLE" "$OUT_DIR/amd-session-a-bundle.tar.gz"
-mkdir -p "$BUNDLE/bin" "$BUNDLE/hsaco/base" "$BUNDLE/hsaco/e2" "$BUNDLE/hsaco/barrier" "$BUNDLE/fp8gemv"
+mkdir -p "$BUNDLE/bin" "$BUNDLE/hsaco/base" "$BUNDLE/hsaco/e2" "$BUNDLE/hsaco/e3" "$BUNDLE/hsaco/barrier" "$BUNDLE/fp8gemv"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -150,9 +150,20 @@ for bname in nop_barrier barrier_persist_agent barrier_persist_agent_nt barrier_
   if [ -s "$work/err" ]; then cat "$work/err" >&2; exit 1; fi
 done
 
+# E3 decode + batched prefill HSACOs (Session D)
+cp "$BUNDLE/hsaco/e2/"*.hsaco "$BUNDLE/hsaco/e3/"
+for e3name in fp8gemv_b128f_e3 fp8gemv_gate_up_silu bf16gemv_e3 addnorm5120_e3 gdnstate_step_e3 gdnconv4_qknorm_step \
+              fp8gemm_b128f_e3 fp8gemm_mfma64_e3 bf16gemm_e3 embed5120_batch gdnparams_batch gdnconv4_prefill \
+              gdnqknorm_batch gdnstate_prefill gdnrmsgate_batch mlpsilu_batch \
+              attn256_prep_batch attn256_causal_prefill attn256_gate_batch pos_set; do
+  "$work/hsaco" "$ROOT/gpu/amd/gfx942/e3/$e3name.isa" > "$BUNDLE/hsaco/e3/$e3name.hsaco" 2>"$work/err"
+  if [ -s "$work/err" ]; then cat "$work/err" >&2; exit 1; fi
+done
+
 cp "$HERE/run-session-a.sh" "$BUNDLE/run-session-a.sh"
 cp "$HERE/run-session-c.sh" "$BUNDLE/run-session-c.sh"
-chmod 755 "$BUNDLE/run-session-a.sh" "$BUNDLE/run-session-c.sh"
+cp "$HERE/run-session-d.sh" "$BUNDLE/run-session-d.sh"
+chmod 755 "$BUNDLE/run-session-a.sh" "$BUNDLE/run-session-c.sh" "$BUNDLE/run-session-d.sh"
 
 src_rev=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "unknown")
 cat > "$BUNDLE/MANIFEST.txt" <<EOF
