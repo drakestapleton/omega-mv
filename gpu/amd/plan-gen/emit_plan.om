@@ -1,0 +1,2060 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/amd/plan-gen/emit_plan.om: Pure seeded OM-2 MI300X (gfx942) OMPLAN01 plan generator (DRA-601).
+note Eliminates Python, PyTorch, and safetensors from Level 3 plan preparation.
+note Usage:
+note   emit_plan WEIGHTS_DIR OUT_PLAN CAPACITY N_GEN MODE PROMPT_CSV
+note   MODE: omega | controls
+note   PROMPT_CSV: comma-separated non-negative token ids (< 248320)
+note Exit codes: 0 PASS, 64 CLI/contract error, 65 safetensors/config/schema refusal, 74 I/O error.
+
+const MAX_FILES ulong 128
+const MAX_WT ulong 2048
+const MAX_BUFS ulong 2048
+const MAX_DISP ulong 2048
+const MAX_RELOC ulong 16384
+const MAX_PROMPT ulong 4096
+const MAX_HDR ulong 1048576
+const MAX_IDX ulong 4194304
+const MAX_CFG ulong 262144
+const MAX_LAYERS ulong 64
+
+const DT_BF16 ulong 0
+const DT_F8 ulong 1
+const DT_F32 ulong 2
+
+note ---- CLI & paths
+global g_wdir uchar 1024
+global g_outp uchar 1024
+global g_path uchar 2048
+global g_pcsv uchar 65536
+global g_n ulong 32
+note g_n: 0 wdir_len, 1 outp_len, 2 cap, 3 ngen, 4 mode(0=omega,1=controls), 5 n_prompt,
+note 6 n_files, 7 n_wm, 8 n_wt, 9 n_buf, 10 n_disp, 11 n_reloc, 12 kblob_used,
+note 13 wbuf_used, 14 total_written, 15 out_fd, 16 ctrl_cnt, 17 ctrl_bytes,
+note 18 rope_buf, 19 tok_buf, 20 str_len, 21 n_layers, 22 err_code, 23 cur_fi
+
+global g_prompt uint 4096
+global g_lkind uchar 64
+
+note ---- config / index / header buffers
+global g_cfg uchar 262144
+global g_idx uchar 4194304
+global g_hdr uchar 1048576
+
+note ---- weight_map entries (kept tensors only)
+global wm_npool uchar 262144
+global wm_npused ulong 1
+global wm_noff ulong 2048
+global wm_nlen ulong 2048
+global wm_fidx ulong 2048
+global wm_bidx ulong 2048
+
+note ---- unique shard filenames (sorted lexicographically)
+global fn_pool uchar 8192
+global fn_pused ulong 1
+global fn_off ulong 128
+global fn_len ulong 128
+global fn_order ulong 128
+global fn_rank ulong 128
+
+note ---- per-shard parsed header tensors (cleared per shard)
+global sh_npool uchar 262144
+global sh_npused ulong 1
+global sh_noff ulong 2048
+global sh_nlen ulong 2048
+global sh_dt ulong 2048
+global sh_ndim ulong 2048
+global sh_d0 ulong 2048
+global sh_d1 ulong 2048
+global sh_d2 ulong 2048
+global sh_o0 ulong 2048
+global sh_o1 ulong 2048
+global sh_cnt ulong 1
+
+note ---- OMPLAN01 buffers (max 2048)
+global b_bytes ulong 2048
+global b_kind ulong 2048
+global b_fidx ulong 2048
+global b_foff ulong 2048
+global b_flen ulong 2048
+global b_flags ulong 2048
+
+note ---- controls mutation list (max 256 norm vectors)
+global ct_fidx ulong 256
+global ct_foff ulong 256
+global ct_flen ulong 256
+
+note ---- activation buffer IDs (0 = not yet registered)
+note 0:h 1:tok 2:xn 3:qkv 4:z 5:a 6:b 7:dec 8:beta 9:co 10:pos 11:qkn 12:core 13:gout
+note 14:pj 15:h2 16:g 17:u 18:act 19:qg 20:kr 21:vr 22:q 23:parts 24:ao 25:go 26:logits 27:argp
+global act_id ulong 32
+note per-layer state buffer IDs (up to 4 per layer -> 256)
+global st_id ulong 256
+
+note ---- OMPLAN01 dispatches & relocations
+global d_code uint 2048
+global d_gx uint 2048
+global d_gy uint 2048
+global d_koff ulong 2048
+global d_klen uint 2048
+global d_roff ulong 2048
+global d_rcnt uint 2048
+global k_blob uchar 131072
+global r_koff uint 16384
+global r_bidx uint 16384
+global r_boff ulong 16384
+
+note ---- scratch & buffered writer
+global g_tmp uchar 512
+global g_tmp2 uchar 512
+global g_wbuf uchar 65536
+global g_bf16 uchar 32768
+global g_f32 uchar 65536
+global g_rope_row uchar 256
+global g_trig f64 2
+global g_rfreq f64 32
+global g_out uchar 512
+global g_olen ulong 1
+
+note ---- static texts
+text t_usage "usage: emit_plan WEIGHTS_DIR OUT_PLAN CAPACITY N_GEN MODE PROMPT_CSV\n"
+text t_omega "omega"
+text t_controls "controls"
+text t_magic "OMPLAN01"
+text t_cfg "/config.json"
+text t_idx "/model.safetensors.index.json"
+text t_k_tcfg "\"text_config\""
+text t_k_hs "\"hidden_size\""
+text t_k_hd "\"head_dim\""
+text t_k_lt "\"layer_types\""
+text t_lin "linear_attention"
+text t_full "full_attention"
+text t_k_wmap "\"weight_map\""
+text t_k_meta "__metadata__"
+text t_k_dt "\"dtype\""
+text t_k_sh "\"shape\""
+text t_k_do "\"data_offsets\""
+text t_dt_bf16 "BF16"
+text t_dt_f8 "F8_E4M3"
+text t_dt_f32 "F32"
+text t_lmhead "lm_head.weight"
+text t_pfx "model.language_model."
+text t_mtp ".mtp."
+text t_norm_top "model.language_model.norm.weight"
+text t_embed "model.language_model.embed_tokens.weight"
+text t_s_inln "input_layernorm.weight"
+text t_s_paln "post_attention_layernorm.weight"
+text t_s_qn "self_attn.q_norm.weight"
+text t_s_kn "self_attn.k_norm.weight"
+text t_s_wt ".weight"
+text t_s_sc ".weight_scale_inv"
+text t_lpre "model.language_model.layers."
+text t_la_qkv ".linear_attn.in_proj_qkv"
+text t_la_z ".linear_attn.in_proj_z"
+text t_la_a ".linear_attn.in_proj_a"
+text t_la_b ".linear_attn.in_proj_b"
+text t_la_alog ".linear_attn.A_log"
+text t_la_dtb ".linear_attn.dt_bias"
+text t_la_conv ".linear_attn.conv1d.weight"
+text t_la_norm ".linear_attn.norm.weight"
+text t_la_out ".linear_attn.out_proj"
+text t_sa_q ".self_attn.q_proj"
+text t_sa_k ".self_attn.k_proj"
+text t_sa_v ".self_attn.v_proj"
+text t_sa_qn ".self_attn.q_norm.weight"
+text t_sa_kn ".self_attn.k_norm.weight"
+text t_sa_o ".self_attn.o_proj"
+text t_inln ".input_layernorm.weight"
+text t_paln ".post_attention_layernorm.weight"
+text t_mlp_g ".mlp.gate_proj"
+text t_mlp_u ".mlp.up_proj"
+text t_mlp_d ".mlp.down_proj"
+text t_lm_base "lm_head"
+
+note 18 kernel symbols in alphabetical order (matches emit-plan.py sorted code table)
+text k_syms "argmax_final|argmax_part|attn256_gate|attn256_merge_step|attn256_part_step|attn256_prep_step|bf16gemv2|embed5120_step|fp8gemv_b128f|gdnconv4_step|gdnparams|gdnqknorm|gdnrmsgate|gdnstate_step|mlpsilu|residual5120|rmsnorm5120|step_advance"
+global k_soff ulong 18
+global k_slen ulong 18
+global k_ksiz uint 18
+
+text t_err_cli "OMEGA-PLAN-GEN REFUSE cli\n"
+text t_err_cfg "OMEGA-PLAN-GEN REFUSE config\n"
+text t_err_idx "OMEGA-PLAN-GEN REFUSE index\n"
+text t_err_dup "OMEGA-PLAN-GEN REFUSE duplicate-tensor\n"
+text t_err_hdr "OMEGA-PLAN-GEN REFUSE safetensors-header\n"
+text t_err_off "OMEGA-PLAN-GEN REFUSE safetensors-offset\n"
+text t_err_dt  "OMEGA-PLAN-GEN REFUSE safetensors-dtype\n"
+text t_err_mis "OMEGA-PLAN-GEN REFUSE missing-tensor\n"
+text t_err_shp "OMEGA-PLAN-GEN REFUSE tensor-shape\n"
+text t_err_io  "OMEGA-PLAN-GEN ERROR io\n"
+text t_pass1   "OMEGA-PLAN-GEN PASS bytes="
+text t_pass2   " files="
+text t_pass3   " buffers="
+text t_pass4   " dispatches="
+text t_pass5   " prompt="
+text t_pass6   " gen="
+text t_pass7   " cap="
+text t_pass8   " tok_buf="
+text t_pass9   " rope_buf="
+
+fn fail rc int msg view uchar * to void
+r = write 2 msg 0 len msg
+exit rc
+end
+
+fn oc c ulong to void
+p = get g_olen 0
+if lt p len g_out
+put g_out p uchar c
+put g_olen 0 add p 1
+end
+end
+
+fn ot s view uchar * to void
+for i ulong len s bound 256
+oc ulong get s i
+end
+end
+
+fn onum v ulong to void
+b = new uchar 24 0
+p = ulong 24
+x = v
+while ge x 10 bound 24
+p = sub p 1
+put b p uchar add 48 rem x 10
+x = div x 10
+end
+p = sub p 1
+put b p uchar add 48 x
+while lt p 24 bound 24
+oc ulong get b p
+p = add p 1
+end
+end
+
+fn eq_txt a view uchar * alen ulong b view uchar * to bool
+if ne alen len b
+ret false
+end
+for i ulong alen bound 512
+if ne get a i get b i
+ret false
+end
+end
+ret true
+end
+
+fn parse_u64 buf view uchar * n ulong to ulong
+if or eq n 0 gt n 20
+fail 64 t_err_cli
+end
+v = ulong 0
+for i ulong n bound 20
+c = get buf i
+if or lt c 48 gt c 57
+fail 64 t_err_cli
+end
+d = ulong sub c 48
+if gt v div sub ulong 18446744073709551615 d 10
+fail 64 t_err_cli
+end
+v = add mul v 10 d
+end
+ret v
+end
+
+fn build_wpath suf view uchar * to ulong
+n = get g_n 0
+if gt add n len suf 2040
+fail 64 t_err_cli
+end
+for i ulong n bound 1024
+put g_path i get g_wdir i
+end
+for i ulong len suf bound 1024
+put g_path add n i get suf i
+end
+ret add n len suf
+end
+
+fn build_shard_path fi ulong to ulong
+n = get g_n 0
+off = get fn_off fi
+fl = get fn_len fi
+if gt add add n 1 fl 2040
+fail 64 t_err_cli
+end
+for i ulong n bound 1024
+put g_path i get g_wdir i
+end
+put g_path n 47
+for i ulong fl bound 256
+put g_path add add n 1 i get fn_pool add off i
+end
+ret add add n 1 fl
+end
+
+fn read_cfg plen ulong to ulong
+fd = int fopen g_path 0 plen 0 0
+if lt fd 0
+fail 74 t_err_io
+end
+n = ulong 0
+while true bound 5000000
+x = read fd g_cfg n sub MAX_CFG n
+if lt x 0
+r = fclose fd
+fail 74 t_err_io
+end
+if eq x 0
+break
+end
+n = add n ulong x
+if ge n MAX_CFG
+r = fclose fd
+fail 65 t_err_idx
+end
+end
+r = fclose fd
+ret n
+end
+
+fn read_idx plen ulong to ulong
+fd = int fopen g_path 0 plen 0 0
+if lt fd 0
+fail 74 t_err_io
+end
+n = ulong 0
+while true bound 5000000
+x = read fd g_idx n sub MAX_IDX n
+if lt x 0
+r = fclose fd
+fail 74 t_err_io
+end
+if eq x 0
+break
+end
+n = add n ulong x
+if ge n MAX_IDX
+r = fclose fd
+fail 65 t_err_idx
+end
+end
+r = fclose fd
+ret n
+end
+
+fn fsize_fd fd int to ulong
+e = fseek fd 0 2
+if lt e 0
+fail 74 t_err_io
+end
+r = fseek fd 0 0
+if lt r 0
+fail 74 t_err_io
+end
+ret ulong e
+end
+
+fn read_exact_tmp fd int want ulong to void
+got = ulong 0
+while lt got want bound 2000000
+x = read fd g_tmp got sub want got
+if le x 0
+fail 74 t_err_io
+end
+got = add got ulong x
+end
+end
+
+fn read_exact_hdr fd int want ulong to void
+got = ulong 0
+while lt got want bound 2000000
+x = read fd g_hdr got sub want got
+if le x 0
+fail 74 t_err_io
+end
+got = add got ulong x
+end
+end
+
+fn read_exact_bf16 fd int want ulong to void
+got = ulong 0
+while lt got want bound 2000000
+x = read fd g_bf16 got sub want got
+if le x 0
+fail 74 t_err_io
+end
+got = add got ulong x
+end
+end
+
+note ---- JSON helpers over a view buffer
+fn is_ws c uchar to bool
+ret or eq c 32 or eq c 9 or eq c 10 eq c 13
+end
+
+fn skip_ws b view uchar * p ulong lim ulong to ulong
+while lt p lim bound 4194304
+if not is_ws get b p
+break
+end
+p = add p 1
+end
+ret p
+end
+
+fn find_key b view uchar * p ulong lim ulong key view uchar * to ulong
+kl = len key
+if lt lim kl
+ret lim
+end
+endp = add sub lim kl 1
+while lt p endp bound 4194304
+if eq get b p get key 0
+ok = true
+for j ulong kl bound 64
+if ne get b add p j get key j
+ok = false
+break
+end
+end
+if ok
+ret add p kl
+end
+end
+p = add p 1
+end
+ret lim
+end
+
+fn skip_str b view uchar * p ulong lim ulong to ulong
+if or ge p lim ne get b p 34
+fail 65 t_err_hdr
+end
+p = add p 1
+while lt p lim bound 1048576
+c = get b p
+if eq c 92
+p = add p 2
+continue
+end
+if eq c 34
+ret add p 1
+end
+p = add p 1
+end
+fail 65 t_err_hdr
+ret lim
+end
+
+fn skip_val b view uchar * p ulong lim ulong to ulong
+p = skip_ws b p lim
+if ge p lim
+fail 65 t_err_hdr
+end
+c = get b p
+if eq c 34
+ret skip_str b p lim
+end
+if or eq c 123 eq c 91
+dep = ulong 1
+p = add p 1
+while and lt p lim gt dep 0 bound 1048576
+ch = get b p
+if eq ch 34
+p = skip_str b p lim
+continue
+end
+if or eq ch 123 eq ch 91
+dep = add dep 1
+else
+if or eq ch 125 eq ch 93
+dep = sub dep 1
+end
+end
+p = add p 1
+end
+if ne dep 0
+fail 65 t_err_hdr
+end
+ret p
+end
+while lt p lim bound 1048576
+ch = get b p
+if or is_ws ch or eq ch 44 or eq ch 125 eq ch 93
+break
+end
+p = add p 1
+end
+ret p
+end
+
+fn json_u64 b view uchar * p ulong lim ulong to ulong
+p = skip_ws b p lim
+if ge p lim
+fail 65 t_err_hdr
+end
+c = get b p
+if or lt c 48 gt c 57
+fail 65 t_err_hdr
+end
+v = ulong 0
+while lt p lim bound 24
+c = get b p
+if or lt c 48 gt c 57
+break
+end
+d = ulong sub c 48
+if gt v div sub ulong 18446744073709551615 d 10
+fail 65 t_err_off
+end
+v = add mul v 10 d
+p = add p 1
+end
+ret v
+end
+
+fn json_u64_end b view uchar * p ulong lim ulong to ulong
+p = skip_ws b p lim
+while lt p lim bound 24
+c = get b p
+if or lt c 48 gt c 57
+break
+end
+p = add p 1
+end
+ret p
+end
+
+note ---- Step 1: Parse config.json (validate hidden_size=5120, head_dim=256, 64 layer_types)
+fn parse_config to void
+pl = build_wpath t_cfg
+n = read_cfg pl
+p = find_key g_cfg 0 n t_k_tcfg
+if ge p n
+p = ulong 0
+end
+q = find_key g_cfg p n t_k_hs
+if ge q n
+fail 65 t_err_cfg
+end
+q = skip_ws g_cfg q n
+if or ge q n ne get g_cfg q 58
+fail 65 t_err_cfg
+end
+hs = json_u64 g_cfg add q 1 n
+if ne hs 5120
+fail 65 t_err_cfg
+end
+q = find_key g_cfg p n t_k_hd
+if ge q n
+fail 65 t_err_cfg
+end
+q = skip_ws g_cfg q n
+if or ge q n ne get g_cfg q 58
+fail 65 t_err_cfg
+end
+hd = json_u64 g_cfg add q 1 n
+if ne hd 256
+fail 65 t_err_cfg
+end
+q = find_key g_cfg p n t_k_lt
+if ge q n
+fail 65 t_err_cfg
+end
+q = skip_ws g_cfg q n
+if or ge q n ne get g_cfg q 58
+fail 65 t_err_cfg
+end
+q = skip_ws g_cfg add q 1 n
+if or ge q n ne get g_cfg q 91
+fail 65 t_err_cfg
+end
+q = add q 1
+nl = ulong 0
+while lt q n bound 1024
+q = skip_ws g_cfg q n
+if ge q n
+fail 65 t_err_cfg
+end
+if eq get g_cfg q 93
+break
+end
+if ne get g_cfg q 34
+fail 65 t_err_cfg
+end
+s = add q 1
+e = skip_str g_cfg q n
+sl = sub sub e 1 s
+if ge nl MAX_LAYERS
+fail 65 t_err_cfg
+end
+for i ulong sl bound 32
+put g_tmp i get g_cfg add s i
+end
+if eq_txt g_tmp sl t_lin
+put g_lkind nl 0
+else
+if eq_txt g_tmp sl t_full
+put g_lkind nl 1
+else
+fail 65 t_err_cfg
+end
+end
+nl = add nl 1
+q = skip_ws g_cfg e n
+if and lt q n eq get g_cfg q 44
+q = add q 1
+end
+end
+if ne nl 64
+fail 65 t_err_cfg
+end
+put g_n 21 nl
+end
+
+note ---- Step 2: Parse model.safetensors.index.json
+fn has_sub b view uchar * off ulong n ulong sub_s view uchar * to bool
+m = len sub_s
+if lt n m
+ret false
+end
+lim = add sub n m 1
+for i ulong lim bound 256
+ok = true
+for j ulong m bound 32
+if ne get b add add off i j get sub_s j
+ok = false
+break
+end
+end
+if ok
+ret true
+end
+end
+ret false
+end
+
+fn starts_with b view uchar * off ulong n ulong pre view uchar * to bool
+m = len pre
+if lt n m
+ret false
+end
+for j ulong m bound 64
+if ne get b add off j get pre j
+ret false
+end
+end
+ret true
+end
+
+fn ends_with b view uchar * off ulong n ulong suf view uchar * to bool
+m = len suf
+if lt n m
+ret false
+end
+st = sub n m
+for j ulong m bound 64
+if ne get b add add off st j get suf j
+ret false
+end
+end
+ret true
+end
+
+fn keep_tensor b view uchar * off ulong n ulong to bool
+if eq n len t_lmhead
+ok = true
+for j ulong n bound 32
+if ne get b add off j get t_lmhead j
+ok = false
+break
+end
+end
+if ok
+ret true
+end
+end
+if not starts_with b off n t_pfx
+ret false
+end
+if has_sub b off n t_mtp
+ret false
+end
+ret true
+end
+
+fn add_shard b view uchar * off ulong n ulong to ulong
+cnt = get g_n 6
+for i ulong cnt bound 128
+if eq get fn_len i n
+fo = get fn_off i
+same = true
+for j ulong n bound 128
+if ne get fn_pool add fo j get b add off j
+same = false
+break
+end
+end
+if same
+ret i
+end
+end
+end
+if ge cnt MAX_FILES
+fail 65 t_err_idx
+end
+pu = get fn_pused 0
+if gt add pu n len fn_pool
+fail 65 t_err_idx
+end
+for j ulong n bound 128
+put fn_pool add pu j get b add off j
+end
+put fn_off cnt pu
+put fn_len cnt n
+put fn_pused 0 add pu n
+put g_n 6 add cnt 1
+ret cnt
+end
+
+fn wm_exists b view uchar * off ulong n ulong to bool
+cnt = get g_n 7
+for i ulong cnt bound 2048
+if eq get wm_nlen i n
+wo = get wm_noff i
+same = true
+for j ulong n bound 256
+if ne get wm_npool add wo j get b add off j
+same = false
+break
+end
+end
+if same
+ret true
+end
+end
+end
+ret false
+end
+
+fn shard_lt a ulong b ulong to bool
+oa = get fn_off a
+la = get fn_len a
+ob = get fn_off b
+lb = get fn_len b
+m = la
+if lt lb m
+m = lb
+end
+for j ulong m bound 128
+ca = get fn_pool add oa j
+cb = get fn_pool add ob j
+if ne ca cb
+ret lt ca cb
+end
+end
+ret lt la lb
+end
+
+fn parse_index to void
+pl = build_wpath t_idx
+n = read_idx pl
+p = find_key g_idx 0 n t_k_wmap
+if ge p n
+fail 65 t_err_idx
+end
+p = skip_ws g_idx p n
+if or ge p n ne get g_idx p 58
+fail 65 t_err_idx
+end
+p = skip_ws g_idx add p 1 n
+if or ge p n ne get g_idx p 123
+fail 65 t_err_idx
+end
+p = add p 1
+while lt p n bound 65536
+p = skip_ws g_idx p n
+if ge p n
+fail 65 t_err_idx
+end
+if eq get g_idx p 125
+break
+end
+if ne get g_idx p 34
+fail 65 t_err_idx
+end
+ks = add p 1
+ke = skip_str g_idx p n
+kl = sub sub ke 1 ks
+p = skip_ws g_idx ke n
+if or ge p n ne get g_idx p 58
+fail 65 t_err_idx
+end
+p = skip_ws g_idx add p 1 n
+if or ge p n ne get g_idx p 34
+fail 65 t_err_idx
+end
+vs = add p 1
+ve = skip_str g_idx p n
+vl = sub sub ve 1 vs
+if keep_tensor g_idx ks kl
+if wm_exists g_idx ks kl
+fail 65 t_err_dup
+end
+fi = add_shard g_idx vs vl
+idx = get g_n 7
+if ge idx MAX_WT
+fail 65 t_err_idx
+end
+pu = get wm_npused 0
+if gt add pu kl len wm_npool
+fail 65 t_err_idx
+end
+for j ulong kl bound 256
+put wm_npool add pu j get g_idx add ks j
+end
+put wm_noff idx pu
+put wm_nlen idx kl
+put wm_fidx idx fi
+put wm_bidx idx ulong 999999
+put wm_npused 0 add pu kl
+put g_n 7 add idx 1
+end
+p = skip_ws g_idx ve n
+if and lt p n eq get g_idx p 44
+p = add p 1
+end
+end
+nf = get g_n 6
+if eq nf 0
+fail 65 t_err_idx
+end
+for i ulong nf bound 128
+put fn_order i i
+end
+for i ulong nf bound 128
+j = i
+while gt j 0 bound 128
+a = get fn_order sub j 1
+b = get fn_order j
+if shard_lt b a
+put fn_order sub j 1 b
+put fn_order j a
+j = sub j 1
+else
+break
+end
+end
+end
+for r ulong nf bound 128
+put fn_rank get fn_order r r
+end
+end
+
+note ---- Step 3: Parse each sorted shard's safetensors header (strict fail-closed)
+fn sh_dup b view uchar * off ulong n ulong to bool
+cnt = get sh_cnt 0
+for i ulong cnt bound 2048
+if eq get sh_nlen i n
+so = get sh_noff i
+same = true
+for j ulong n bound 256
+if ne get sh_npool add so j get b add off j
+same = false
+break
+end
+end
+if same
+ret true
+end
+end
+end
+ret false
+end
+
+fn sh_find b view uchar * off ulong n ulong to ulong
+cnt = get sh_cnt 0
+for i ulong cnt bound 2048
+if eq get sh_nlen i n
+so = get sh_noff i
+same = true
+for j ulong n bound 256
+if ne get sh_npool add so j get b add off j
+same = false
+break
+end
+end
+if same
+ret i
+end
+end
+end
+ret cnt
+end
+
+fn is_ctrl_norm b view uchar * off ulong n ulong to bool
+if eq n len t_norm_top
+ok = true
+for j ulong n bound 64
+if ne get b add off j get t_norm_top j
+ok = false
+break
+end
+end
+if ok
+ret true
+end
+end
+if ends_with b off n t_s_inln
+ret true
+end
+if ends_with b off n t_s_paln
+ret true
+end
+if ends_with b off n t_s_qn
+ret true
+end
+if ends_with b off n t_s_kn
+ret true
+end
+ret false
+end
+
+fn parse_one_shard rank ulong to void
+fi = get fn_order rank
+pl = build_shard_path fi
+fd = int fopen g_path 0 pl 0 0
+if lt fd 0
+fail 74 t_err_io
+end
+fsz = fsize_fd fd
+if lt fsz 10
+r = fclose fd
+fail 65 t_err_hdr
+end
+read_exact_tmp fd 8
+hlen = ulong 0
+for j ulong 8
+hlen = or hlen shl ulong get g_tmp j mul j 8
+end
+if or lt hlen 2 or gt hlen MAX_HDR gt hlen sub fsz 8
+r = fclose fd
+fail 65 t_err_hdr
+end
+read_exact_hdr fd hlen
+r = fclose fd
+data_base = add 8 hlen
+data_max = sub fsz data_base
+
+put sh_cnt 0 0
+put sh_npused 0 0
+p = skip_ws g_hdr 0 hlen
+if or ge p hlen ne get g_hdr p 123
+fail 65 t_err_hdr
+end
+p = add p 1
+while lt p hlen bound 8192
+p = skip_ws g_hdr p hlen
+if ge p hlen
+fail 65 t_err_hdr
+end
+if eq get g_hdr p 125
+break
+end
+if ne get g_hdr p 34
+fail 65 t_err_hdr
+end
+ks = add p 1
+ke = skip_str g_hdr p hlen
+kl = sub sub ke 1 ks
+p = skip_ws g_hdr ke hlen
+if or ge p hlen ne get g_hdr p 58
+fail 65 t_err_hdr
+end
+p = skip_ws g_hdr add p 1 hlen
+if ge p hlen
+fail 65 t_err_hdr
+end
+if and eq kl len t_k_meta starts_with g_hdr ks kl t_k_meta
+p = skip_val g_hdr p hlen
+p = skip_ws g_hdr p hlen
+if and lt p hlen eq get g_hdr p 44
+p = add p 1
+end
+continue
+end
+if ne get g_hdr p 123
+fail 65 t_err_hdr
+end
+if sh_dup g_hdr ks kl
+fail 65 t_err_dup
+end
+obj_end = skip_val g_hdr p hlen
+q = add p 1
+dt = ulong 99
+ndim = ulong 0
+elems = ulong 1
+d0 = ulong 0
+d1 = ulong 0
+d2 = ulong 0
+o0 = ulong 0
+o1 = ulong 0
+got_dt = false
+got_sh = false
+got_do = false
+while lt q obj_end bound 64
+q = skip_ws g_hdr q obj_end
+if or ge q obj_end eq get g_hdr q 125
+break
+end
+if ne get g_hdr q 34
+fail 65 t_err_hdr
+end
+fks = q
+fke = skip_str g_hdr q obj_end
+fkl = sub fke fks
+q = skip_ws g_hdr fke obj_end
+if or ge q obj_end ne get g_hdr q 58
+fail 65 t_err_hdr
+end
+q = skip_ws g_hdr add q 1 obj_end
+if and eq fkl len t_k_dt starts_with g_hdr fks fkl t_k_dt
+if or ge q obj_end ne get g_hdr q 34
+fail 65 t_err_dt
+end
+ds = add q 1
+de = skip_str g_hdr q obj_end
+dl = sub sub de 1 ds
+if and eq dl len t_dt_bf16 starts_with g_hdr ds dl t_dt_bf16
+dt = DT_BF16
+else
+if and eq dl len t_dt_f8 starts_with g_hdr ds dl t_dt_f8
+dt = DT_F8
+else
+if and eq dl len t_dt_f32 starts_with g_hdr ds dl t_dt_f32
+dt = DT_F32
+else
+fail 65 t_err_dt
+end
+end
+end
+got_dt = true
+q = de
+else
+if and eq fkl len t_k_sh starts_with g_hdr fks fkl t_k_sh
+if or ge q obj_end ne get g_hdr q 91
+fail 65 t_err_hdr
+end
+q = add q 1
+ndim = ulong 0
+elems = ulong 1
+while lt q obj_end bound 16
+q = skip_ws g_hdr q obj_end
+if or ge q obj_end eq get g_hdr q 93
+q = add q 1
+break
+end
+dv = json_u64 g_hdr q obj_end
+q = json_u64_end g_hdr q obj_end
+if eq ndim 0
+d0 = dv
+else
+if eq ndim 1
+d1 = dv
+else
+if eq ndim 2
+d2 = dv
+end
+end
+end
+if and gt dv 0 gt elems div ulong 18446744073709551615 dv
+fail 65 t_err_off
+end
+elems = mul elems dv
+ndim = add ndim 1
+q = skip_ws g_hdr q obj_end
+if and lt q obj_end eq get g_hdr q 44
+q = add q 1
+end
+end
+got_sh = true
+else
+if and eq fkl len t_k_do starts_with g_hdr fks fkl t_k_do
+if or ge q obj_end ne get g_hdr q 91
+fail 65 t_err_off
+end
+q = add q 1
+o0 = json_u64 g_hdr q obj_end
+q = json_u64_end g_hdr q obj_end
+q = skip_ws g_hdr q obj_end
+if or ge q obj_end ne get g_hdr q 44
+fail 65 t_err_off
+end
+q = add q 1
+o1 = json_u64 g_hdr q obj_end
+q = json_u64_end g_hdr q obj_end
+q = skip_ws g_hdr q obj_end
+if or ge q obj_end ne get g_hdr q 93
+fail 65 t_err_off
+end
+q = add q 1
+got_do = true
+else
+q = skip_val g_hdr q obj_end
+end
+end
+end
+q = skip_ws g_hdr q obj_end
+if and lt q obj_end eq get g_hdr q 44
+q = add q 1
+end
+end
+if or not got_dt or not got_sh not got_do
+fail 65 t_err_hdr
+end
+if or gt o0 o1 gt o1 data_max
+fail 65 t_err_off
+end
+if eq ndim 0
+elems = ulong 1
+end
+esz = ulong 2
+if eq dt DT_F8
+esz = ulong 1
+else
+if eq dt DT_F32
+esz = ulong 4
+end
+end
+if ne sub o1 o0 mul elems esz
+fail 65 t_err_off
+end
+si = get sh_cnt 0
+if ge si MAX_WT
+fail 65 t_err_hdr
+end
+pu = get sh_npused 0
+if gt add pu kl len sh_npool
+fail 65 t_err_hdr
+end
+for j ulong kl bound 256
+put sh_npool add pu j get g_hdr add ks j
+end
+put sh_noff si pu
+put sh_nlen si kl
+put sh_dt si dt
+put sh_ndim si ndim
+put sh_d0 si d0
+put sh_d1 si d1
+put sh_d2 si d2
+put sh_o0 si add data_base o0
+put sh_o1 si sub o1 o0
+put sh_npused 0 add pu kl
+put sh_cnt 0 add si 1
+p = skip_ws g_hdr obj_end hlen
+if and lt p hlen eq get g_hdr p 44
+p = add p 1
+end
+end
+
+note Register weight buffers in exact weight_map order for this shard
+nwm = get g_n 7
+for i ulong nwm bound 2048
+if eq get wm_fidx i fi
+wo = get wm_noff i
+wl = get wm_nlen i
+si = sh_find wm_npool wo wl
+if ge si get sh_cnt 0
+fail 65 t_err_mis
+end
+bi = get g_n 9
+if ge bi MAX_BUFS
+fail 65 t_err_hdr
+end
+dt = get sh_dt si
+ndim = get sh_ndim si
+foff = get sh_o0 si
+flen = get sh_o1 si
+if or eq ndim 1 eq dt DT_F32
+if or ne dt DT_BF16 ne ndim 1
+fail 65 t_err_dt
+end
+if and eq get g_n 4 1 is_ctrl_norm wm_npool wo wl
+ci = get g_n 16
+co = get g_n 17
+put ct_fidx ci fi
+put ct_foff ci foff
+put ct_flen ci flen
+put g_n 16 add ci 1
+put b_bytes bi mul flen 2
+put b_kind bi 3
+put b_fidx bi 0
+put b_foff bi co
+put b_flen bi mul flen 2
+put b_flags bi 1
+put g_n 17 add co mul flen 2
+else
+put b_bytes bi mul flen 2
+put b_kind bi 2
+put b_fidx bi rank
+put b_foff bi foff
+put b_flen bi flen
+put b_flags bi 1
+end
+else
+put b_bytes bi flen
+put b_kind bi 1
+put b_fidx bi rank
+put b_foff bi foff
+put b_flen bi flen
+put b_flags bi 1
+end
+put wm_bidx i bi
+put g_n 9 add bi 1
+end
+end
+end
+
+note ---- Buffer lookup & activation allocation
+fn find_wt_buf name view uchar * nlen ulong to ulong
+nwm = get g_n 7
+for i ulong nwm bound 2048
+if eq get wm_nlen i nlen
+wo = get wm_noff i
+same = true
+for j ulong nlen bound 256
+if ne get wm_npool add wo j get name j
+same = false
+break
+end
+end
+if same
+ret get wm_bidx i
+end
+end
+end
+fail 65 t_err_mis
+ret 0
+end
+
+fn add_zero_buf bytes ulong flags ulong to ulong
+bi = get g_n 9
+if ge bi MAX_BUFS
+fail 65 t_err_hdr
+end
+put b_bytes bi bytes
+put b_kind bi 0
+put b_fidx bi 0
+put b_foff bi 0
+put b_flen bi 0
+put b_flags bi flags
+put g_n 9 add bi 1
+ret bi
+end
+
+fn get_act slot ulong bytes ulong flags ulong to ulong
+v = get act_id slot
+if ne v 0
+ret sub v 1
+end
+bi = add_zero_buf bytes flags
+put act_id slot add bi 1
+if eq slot 1
+put g_n 19 bi
+end
+ret bi
+end
+
+fn get_st l ulong s ulong bytes ulong to ulong
+idx = add mul l 4 s
+v = get st_id idx
+if ne v 0
+ret sub v 1
+end
+bi = add_zero_buf bytes 1
+put st_id idx add bi 1
+ret bi
+end
+
+note ---- Name builders into g_tmp
+fn t_put pos ulong s view uchar * to ulong
+for i ulong len s bound 128
+put g_tmp add pos i get s i
+end
+ret add pos len s
+end
+
+fn t_put_u64 pos ulong v ulong to ulong
+b = new uchar 24 0
+p = ulong 24
+x = v
+while ge x 10 bound 24
+p = sub p 1
+put b p uchar add 48 rem x 10
+x = div x 10
+end
+p = sub p 1
+put b p uchar add 48 x
+while lt p 24 bound 24
+put g_tmp pos get b p
+pos = add pos 1
+p = add p 1
+end
+ret pos
+end
+
+fn lname l ulong suf view uchar * to ulong
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p suf
+ret find_wt_buf g_tmp p
+end
+
+note ---- Dispatch & kernarg recorder
+fn k_u32 v ulong to void
+p = get g_n 12
+put k_blob p uchar and v 255
+put k_blob add p 1 uchar and shr v 8 255
+put k_blob add p 2 uchar and shr v 16 255
+put k_blob add p 3 uchar and shr v 24 255
+put g_n 12 add p 4
+end
+
+fn k_ptr bi ulong boff ulong d_start ulong to void
+p = get g_n 12
+rel = sub p d_start
+rem8 = and rel 7
+if ne rem8 0
+pad = sub 8 rem8
+for j ulong pad bound 8
+put k_blob add p j 0
+end
+p = add p pad
+rel = add rel pad
+end
+ri = get g_n 11
+put r_koff ri uint rel
+put r_bidx ri uint bi
+put r_boff ri boff
+put g_n 11 add ri 1
+for j ulong 8
+put k_blob add p j 0
+end
+put g_n 12 add p 8
+end
+
+fn d_begin code uint gx ulong gy ulong to ulong
+di = get g_n 10
+put d_code di code
+put d_gx di uint gx
+put d_gy di uint gy
+ko = get g_n 12
+put d_koff di ko
+put d_roff di get g_n 11
+ret ko
+end
+
+fn d_end ko ulong to void
+di = get g_n 10
+code = ulong get d_code di
+want = ulong get k_ksiz code
+used = sub get g_n 12 ko
+if gt used want
+fail 65 t_err_hdr
+end
+while lt used want bound 128
+put k_blob add ko used 0
+used = add used 1
+end
+put g_n 12 add ko want
+put d_klen di uint want
+put d_rcnt di uint sub get g_n 11 get d_roff di
+put g_n 10 add di 1
+end
+
+fn emit_bf16_gv wb ulong xb ulong yb ulong m ulong k ulong to void
+ko = d_begin uint 6 m 1
+k_ptr wb 0 ko
+k_ptr xb 0 ko
+k_ptr yb 0 ko
+k_u32 m
+k_u32 k
+d_end ko
+end
+
+fn emit_fp8_gv wb ulong sb ulong xb ulong yb ulong m ulong k ulong to void
+ko = d_begin uint 8 m 1
+k_ptr wb 0 ko
+k_ptr xb 0 ko
+k_ptr sb 0 ko
+k_ptr yb 0 ko
+k_u32 m
+k_u32 k
+d_end ko
+end
+
+fn emit_layer_fp8 l ulong suf view uchar * xb ulong yb ulong m ulong k ulong to void
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p suf
+p1 = t_put p t_s_wt
+wb = find_wt_buf g_tmp p1
+p2 = t_put p t_s_sc
+sb = find_wt_buf g_tmp p2
+emit_fp8_gv wb sb xb yb m k
+end
+
+fn emit_layer_bf16 l ulong suf view uchar * xb ulong yb ulong m ulong k ulong to void
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p suf
+p1 = t_put p t_s_wt
+wb = find_wt_buf g_tmp p1
+emit_bf16_gv wb xb yb m k
+end
+
+fn emit_rmsnorm xb ulong wb ulong ob ulong to void
+ko = d_begin uint 16 1 1
+k_ptr xb 0 ko
+k_ptr wb 0 ko
+k_ptr ob 0 ko
+k_u32 1
+d_end ko
+end
+
+fn emit_residual ab ulong bb ulong ob ulong to void
+ko = d_begin uint 15 80 1
+k_ptr ab 0 ko
+k_ptr bb 0 ko
+k_ptr ob 0 ko
+d_end ko
+end
+
+fn emit_linear_layer l ulong h ulong xn ulong to void
+qkv = get_act 3 40960 1
+emit_layer_fp8 l t_la_qkv xn qkv 10240 5120
+zb = get_act 4 24576 1
+emit_layer_fp8 l t_la_z xn zb 6144 5120
+ab = get_act 5 192 1
+emit_layer_bf16 l t_la_a xn ab 48 5120
+bb = get_act 6 192 1
+emit_layer_bf16 l t_la_b xn bb 48 5120
+dec = get_act 7 192 1
+beta = get_act 8 192 1
+ko = d_begin uint 10 1 1
+k_ptr ab 0 ko
+k_ptr bb 0 ko
+k_ptr lname l t_la_alog 0 ko
+k_ptr lname l t_la_dtb 0 ko
+k_ptr dec 0 ko
+k_ptr beta 0 ko
+d_end ko
+s0 = get_st l 0 81920
+s1 = get_st l 1 81920
+co = get_act 9 40960 1
+pos = get_act 10 4 1
+ko = d_begin uint 9 160 1
+k_ptr qkv 0 ko
+k_ptr lname l t_la_conv 0 ko
+k_ptr s0 0 ko
+k_ptr s1 0 ko
+k_ptr co 0 ko
+k_ptr pos 0 ko
+d_end ko
+qkn = get_act 11 16384 1
+ko = d_begin uint 11 32 1
+k_ptr co 0 ko
+k_ptr qkn 0 ko
+d_end ko
+s2 = get_st l 2 3145728
+s3 = get_st l 3 3145728
+core = get_act 12 24576 1
+ko = d_begin uint 13 3 16
+k_ptr qkn 0 ko
+k_ptr co 16384 ko
+k_ptr s2 0 ko
+k_ptr s3 0 ko
+k_ptr core 0 ko
+k_ptr dec 0 ko
+k_ptr beta 0 ko
+k_ptr pos 0 ko
+d_end ko
+gout = get_act 13 24576 1
+ko = d_begin uint 12 48 1
+k_ptr core 0 ko
+k_ptr lname l t_la_norm 0 ko
+k_ptr zb 0 ko
+k_ptr gout 0 ko
+d_end ko
+pj = get_act 14 20480 1
+emit_layer_fp8 l t_la_out gout pj 5120 6144
+end
+
+fn emit_full_layer l ulong xn ulong to void
+cap = get g_n 2
+npart = div add cap 63 64
+qg = get_act 19 49152 1
+emit_layer_fp8 l t_sa_q xn qg 12288 5120
+kr = get_act 20 4096 1
+emit_layer_fp8 l t_sa_k xn kr 1024 5120
+vr = get_act 21 4096 1
+emit_layer_fp8 l t_sa_v xn vr 1024 5120
+qb = get_act 22 24576 1
+kvsz = mul cap 2048
+kbuf = get_st l 0 kvsz
+vbuf = get_st l 1 kvsz
+pos = get_act 10 4 1
+rope = get g_n 18
+ko = d_begin uint 5 24 1
+k_ptr qg 0 ko
+k_ptr kr 0 ko
+k_ptr vr 0 ko
+k_ptr lname l t_sa_qn 0 ko
+k_ptr lname l t_sa_kn 0 ko
+k_ptr rope 0 ko
+k_ptr qb 0 ko
+k_ptr kbuf 0 ko
+k_ptr vbuf 0 ko
+k_ptr pos 0 ko
+k_u32 cap
+d_end ko
+parts = get_act 23 mul mul 24 npart 1040 1
+ao = get_act 24 24576 1
+ko = d_begin uint 4 npart 24
+k_ptr qb 0 ko
+k_ptr kbuf 0 ko
+k_ptr vbuf 0 ko
+k_ptr parts 0 ko
+k_ptr ao 0 ko
+k_ptr pos 0 ko
+k_u32 cap
+d_end ko
+ko = d_begin uint 3 1 24
+k_ptr qb 0 ko
+k_ptr kbuf 0 ko
+k_ptr vbuf 0 ko
+k_ptr parts 0 ko
+k_ptr ao 0 ko
+k_ptr pos 0 ko
+k_u32 cap
+d_end ko
+gob = get_act 25 24576 1
+ko = d_begin uint 2 96 1
+k_ptr qg 0 ko
+k_ptr ao 0 ko
+k_ptr gob 0 ko
+d_end ko
+pj = get_act 14 20480 1
+emit_layer_fp8 l t_sa_o gob pj 5120 6144
+end
+
+fn emit_all_dispatches to void
+cap = get g_n 2
+note 1. embed5120_step
+emb = find_wt_buf t_embed len t_embed
+h = get_act 0 20480 1
+tok = get_act 1 4 2
+ko = d_begin uint 7 80 1
+k_ptr emb 0 ko
+k_ptr h 0 ko
+k_ptr tok 0 ko
+k_u32 248320
+d_end ko
+note 2. 64 transformer layers
+for l ulong 64
+xn = get_act 2 20480 1
+emit_rmsnorm h lname l t_inln xn
+if eq get g_lkind l 0
+emit_linear_layer l h xn
+else
+emit_full_layer l xn
+end
+pj = get_act 14 20480 1
+h2 = get_act 15 20480 1
+emit_residual h pj h2
+emit_rmsnorm h2 lname l t_paln xn
+gb = get_act 16 69632 1
+emit_layer_fp8 l t_mlp_g xn gb 17408 5120
+ub = get_act 17 69632 1
+emit_layer_fp8 l t_mlp_u xn ub 17408 5120
+act = get_act 18 69632 1
+ko = d_begin uint 14 272 1
+k_ptr gb 0 ko
+k_ptr ub 0 ko
+k_ptr act 0 ko
+k_u32 17408
+d_end ko
+emit_layer_fp8 l t_mlp_d act pj 5120 17408
+emit_residual h2 pj h
+end
+note 3. final rmsnorm, lm_head, argmax_part, argmax_final, step_advance
+xn = get_act 2 20480 1
+emit_rmsnorm h find_wt_buf t_norm_top len t_norm_top xn
+logits = get_act 26 993280 1
+lmw = find_wt_buf t_lmhead len t_lmhead
+emit_bf16_gv lmw xn logits 248320 5120
+argp = get_act 27 31040 1
+ko = d_begin uint 1 3880 1
+k_ptr logits 0 ko
+k_ptr argp 0 ko
+d_end ko
+ko = d_begin uint 0 1 1
+k_ptr argp 0 ko
+k_ptr tok 0 ko
+d_end ko
+pos = get_act 10 4 1
+ko = d_begin uint 17 1 1
+k_ptr pos 0 ko
+k_u32 cap
+d_end ko
+end
+
+note ---- Buffered writer
+fn wflush to void
+n = get g_n 13
+if eq n 0
+ret
+end
+fd = int get g_n 15
+o = ulong 0
+while lt o n bound 65536
+x = write fd g_wbuf o sub n o
+if le x 0
+fail 74 t_err_io
+end
+o = add o ulong x
+end
+put g_n 14 add get g_n 14 n
+put g_n 13 0
+end
+
+fn wbyte b uchar to void
+p = get g_n 13
+if ge p len g_wbuf
+wflush
+p = ulong 0
+end
+put g_wbuf p b
+put g_n 13 add p 1
+end
+
+fn wbytes src view uchar * off ulong n ulong to void
+for i ulong n bound 131072
+wbyte get src add off i
+end
+end
+
+fn wu32 v ulong to void
+wbyte uchar and v 255
+wbyte uchar and shr v 8 255
+wbyte uchar and shr v 16 255
+wbyte uchar and shr v 24 255
+end
+
+fn wu64 v ulong to void
+for j ulong 8
+wbyte uchar and shr v mul j 8 255
+end
+end
+
+fn wpad8 to void
+tot = add get g_n 14 get g_n 13
+rem8 = and tot 7
+if ne rem8 0
+pad = sub 8 rem8
+for j ulong pad bound 8
+wbyte 0
+end
+end
+end
+
+note ---- Binary64 RoPE cos/sin generator (matches Card.cs: float64 angles -> float32 cos/sin)
+fn rexp x f64 to f64
+n = uint div x 0.6931471805599453f64
+r = sub x mul f64 n 0.6931471805599453f64
+t = 1.0f64
+y = 1.0f64
+for j ulong 18
+t = div mul t r f64 add j 1
+y = add y t
+end
+scale = bitcast f64 shl add ulong n 1023 52
+ret mul y scale
+end
+
+fn init_rfreq to void
+for i ulong 32
+x = div mul f64 i 16.11809565095832f64 32.0f64
+put g_rfreq i rexp x
+end
+end
+
+fn rtrig x f64 to void
+n = ulong add mul x 0.6366197723675813f64 0.5f64
+r = sub x mul f64 n 1.570796012878418f64
+r = sub r mul f64 n bitcast f64 ulong 0x3e95110b4611a626
+r = sub r mul f64 n bitcast f64 ulong 0x3b298a2e03707345
+z = neg mul r r
+st = r
+sv = r
+ct = 1.0f64
+cv = 1.0f64
+for j ulong 10
+k = add mul j 2 2
+st = div mul st z f64 mul k add k 1
+ct = div mul ct z f64 mul k sub k 1
+sv = add sv st
+cv = add cv ct
+end
+q = and n 3
+if eq q 0
+put g_trig 0 cv
+put g_trig 1 sv
+end
+if eq q 1
+put g_trig 0 neg sv
+put g_trig 1 cv
+end
+if eq q 2
+put g_trig 0 neg cv
+put g_trig 1 neg sv
+end
+if eq q 3
+put g_trig 0 sv
+put g_trig 1 neg cv
+end
+end
+
+fn rput_row pos ulong to void
+for i ulong 32
+angle = div f64 pos get g_rfreq i
+rtrig angle
+bc = ulong bitcast uint f32 get g_trig 0
+bs = ulong bitcast uint f32 get g_trig 1
+offc = mul i 4
+offs = add 128 offc
+for j ulong 4
+put g_rope_row add offc j uchar and shr bc mul j 8 255
+put g_rope_row add offs j uchar and shr bs mul j 8 255
+end
+end
+wbytes g_rope_row 0 256
+end
+
+fn write_ctrl_vectors to void
+cnt = get g_n 16
+for ci ulong cnt bound 256
+fi = get ct_fidx ci
+foff = get ct_foff ci
+flen = get ct_flen ci
+if gt flen len g_bf16
+fail 65 t_err_hdr
+end
+pl = build_shard_path fi
+fd = int fopen g_path 0 pl 0 0
+if lt fd 0
+fail 74 t_err_io
+end
+sr = fseek fd long foff 0
+if lt sr 0
+r = fclose fd
+fail 74 t_err_io
+end
+read_exact_bf16 fd flen
+r = fclose fd
+nelem = div flen 2
+for e ulong nelem bound 16384
+lo = ulong get g_bf16 mul e 2
+hi = ulong get g_bf16 add mul e 2 1
+u = shl or lo shl hi 8 16
+fv = sub bitcast f32 uint u 1.0f32
+fu = ulong bitcast uint fv
+for j ulong 4
+put g_f32 add mul e 4 j uchar and shr fu mul j 8 255
+end
+end
+wbytes g_f32 0 mul flen 2
+end
+end
+
+fn init_code_table to void
+put k_ksiz 0 16
+put k_ksiz 1 16
+put k_ksiz 2 24
+put k_ksiz 3 52
+put k_ksiz 4 52
+put k_ksiz 5 84
+put k_ksiz 6 32
+put k_ksiz 7 28
+put k_ksiz 8 40
+put k_ksiz 9 48
+put k_ksiz 10 48
+put k_ksiz 11 16
+put k_ksiz 12 32
+put k_ksiz 13 64
+put k_ksiz 14 28
+put k_ksiz 15 24
+put k_ksiz 16 28
+put k_ksiz 17 12
+idx = ulong 0
+so = ulong 0
+i = ulong 0
+while lt i len k_syms bound 512
+j = i
+while lt j len k_syms bound 512
+if eq get k_syms j 124
+break
+end
+j = add j 1
+end
+sl = sub j i
+put k_soff idx so
+put k_slen idx sl
+so = add so sl
+idx = add idx 1
+i = add j 1
+end
+put g_n 20 so
+end
+
+fn write_plan to void
+fd = int fopen g_outp 0 get g_n 1 524865 420
+if lt fd 0
+fail 74 t_err_io
+end
+put g_n 15 ulong fd
+put g_n 13 0
+put g_n 14 0
+
+note 1. Header (64 bytes)
+wbytes t_magic 0 8
+wu64 18
+wu64 get g_n 6
+wu64 get g_n 9
+wu64 get g_n 10
+wu64 get g_n 5
+wu64 get g_n 3
+wu64 get g_n 19
+
+note 2. Code table (18 x 16)
+for i ulong 18
+wu64 get k_soff i
+wu64 get k_slen i
+end
+
+note 3. Buffer table (n_buf x 48)
+nb = get g_n 9
+for i ulong nb bound 2048
+wu64 get b_bytes i
+wu64 get b_kind i
+wu64 get b_fidx i
+wu64 get b_foff i
+wu64 get b_flen i
+wu64 get b_flags i
+end
+
+note 4. Prompt IDs (n_prompt x i32, padded to 8)
+np = get g_n 5
+for i ulong np bound 4096
+wu32 ulong get g_prompt i
+end
+wpad8
+
+note 5. Dispatch table (n_disp entries)
+nd = get g_n 10
+for i ulong nd bound 2048
+wu32 ulong get d_code i
+wu32 ulong get d_gx i
+wu32 ulong get d_gy i
+wu32 1
+wu32 64
+wu32 ulong get d_klen i
+wu32 ulong get d_rcnt i
+wu32 0
+wbytes k_blob get d_koff i ulong get d_klen i
+ro = get d_roff i
+rc = ulong get d_rcnt i
+for j ulong rc bound 32
+wu32 ulong get r_koff add ro j
+wu32 ulong get r_bidx add ro j
+wu64 get r_boff add ro j
+end
+wpad8
+end
+
+note 6. String pool
+spool = add get g_n 14 get g_n 13
+for i ulong len k_syms bound 512
+c = get k_syms i
+if ne c 124
+wbyte c
+end
+end
+
+note 7. Data pool (control vectors + streamed RoPE table)
+dpool = add get g_n 14 get g_n 13
+if eq get g_n 4 1
+write_ctrl_vectors
+end
+init_rfreq
+cap = get g_n 2
+for pos ulong cap bound 1048576
+rput_row pos
+end
+dlen = sub add get g_n 14 get g_n 13 dpool
+
+note 8. 32-byte trailer
+wu64 spool
+wu64 get g_n 20
+wu64 dpool
+wu64 dlen
+wflush
+r = fclose fd
+if lt r 0
+fail 74 t_err_io
+end
+end
+
+fn parse_prompt_csv n ulong to void
+if eq n 0
+fail 64 t_err_cli
+end
+i = ulong 0
+cnt = ulong 0
+while lt i n bound 65536
+j = i
+while lt j n bound 65536
+if eq get g_pcsv j 44
+break
+end
+j = add j 1
+end
+tl = sub j i
+if or eq tl 0 gt tl 10
+fail 64 t_err_cli
+end
+v = ulong 0
+for k ulong tl bound 10
+c = get g_pcsv add i k
+if or lt c 48 gt c 57
+fail 64 t_err_cli
+end
+v = add mul v 10 ulong sub c 48
+end
+if ge v 248320
+fail 64 t_err_cli
+end
+if ge cnt MAX_PROMPT
+fail 64 t_err_cli
+end
+put g_prompt cnt uint v
+cnt = add cnt 1
+if ge j n
+break
+end
+i = add j 1
+end
+if eq cnt 0
+fail 64 t_err_cli
+end
+put g_n 5 cnt
+end
+
+fn main to int
+if ne argcnt 7
+r = write 2 t_usage 0 len t_usage
+ret 64
+end
+n = argread 1 g_wdir 0 len g_wdir
+if or le n 0 gt n 1000
+fail 64 t_err_cli
+end
+put g_n 0 ulong n
+n = argread 2 g_outp 0 len g_outp
+if or le n 0 gt n 1000
+fail 64 t_err_cli
+end
+put g_n 1 ulong n
+n = argread 3 g_tmp 0 len g_tmp
+if le n 0
+fail 64 t_err_cli
+end
+cap = parse_u64 g_tmp ulong n
+put g_n 2 cap
+n = argread 4 g_tmp 0 len g_tmp
+if le n 0
+fail 64 t_err_cli
+end
+ngen = parse_u64 g_tmp ulong n
+put g_n 3 ngen
+n = argread 5 g_tmp 0 len g_tmp
+if le n 0
+fail 64 t_err_cli
+end
+if eq_txt g_tmp ulong n t_omega
+put g_n 4 0
+else
+if eq_txt g_tmp ulong n t_controls
+put g_n 4 1
+else
+fail 64 t_err_cli
+end
+end
+n = argread 6 g_pcsv 0 len g_pcsv
+if le n 0
+fail 64 t_err_cli
+end
+parse_prompt_csv ulong n
+np = get g_n 5
+if or eq ngen 0 or gt cap 1048576 lt cap add np ngen
+fail 64 t_err_cli
+end
+
+init_code_table
+parse_config
+parse_index
+nf = get g_n 6
+for rank ulong nf bound 128
+parse_one_shard rank
+end
+
+note Register RoPE table buffer (kind=3, right after weight buffers)
+rbi = get g_n 9
+put b_bytes rbi mul cap 256
+put b_kind rbi 3
+put b_fidx rbi 0
+put b_foff rbi get g_n 17
+put b_flen rbi mul cap 256
+put b_flags rbi 1
+put g_n 18 rbi
+put g_n 9 add rbi 1
+
+emit_all_dispatches
+write_plan
+
+ot t_pass1
+onum get g_n 14
+ot t_pass2
+onum get g_n 6
+ot t_pass3
+onum get g_n 9
+ot t_pass4
+onum get g_n 10
+ot t_pass5
+onum get g_n 5
+ot t_pass6
+onum get g_n 3
+ot t_pass7
+onum get g_n 2
+ot t_pass8
+onum get g_n 19
+ot t_pass9
+onum get g_n 18
+oc 10
+r = write 1 g_out 0 get g_olen 0
+ret 0
+end
