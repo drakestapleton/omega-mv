@@ -54,8 +54,13 @@ The current pinned-compiler MI300X receipt lives in this repository at
 256/256 HIP-matched IDs, 27.097 ms/tok median decode). The earlier historical receipt stays in CUDApp at
 `evidence/amd-qwen38-native-refusal-20261113/` (Zenodo `10.5281/zenodo.24237047`); `vadd.hsaco` and all 18
 model kernel objects are byte-identical across both receipts. Those results carry over to this code only
-through byte identity, which `gpu/amd/gate.om` checks for each row of `card.tsv`. The AArch64 launcher
-(`launch-a64`) and the candidate `launch-e2` binary have not run on an MI300X card (`hardware=NOT_RUN`).
+through byte identity, which `gpu/amd/gate.om` checks for each row of `card.tsv`.
+
+Subsequent 2026-12-11 MI300X receipts in this repository:
+- `evidence/amd-session-a-20261211/`: `OMEGA-X86LINUX-QUAL v1` (`PHYSICAL_X86_64 PASS`), `DRA-523` pinned `node=3` `vadd` `HARDWARE_PASS` with all 3 node-guard controls caught, and first-contact `fp8gemv_stream` silicon finding.
+- `evidence/amd-session-b-20261211/`: fixed `non_nvidia_qual` (`rc=0`, `GPU_AMD_KFD_NODES count=1`), fixed `fp8gemv_stream` (`16/16 device check PASS` + full hot/cold benchmark vs `hipblasLtMatmul`), pure-Omega `emit-plan-x86` (`DRA-601`, `1.064 s` on-target plan generation), and 3x interleaved E2 `plan3` (**16.597 ms/tok** / **60.252 tok/s**) vs baseline `plan` (**27.074 ms/tok** / **36.936 tok/s**) pinned to `OMEGA_KFD_NODE=2` with zero unpinned node reads, **256/256** golden token match, and changed-weights negative control caught (`DRA-523`, `DRA-534`, `DRA-601`).
+
+The AArch64 launcher (`launch-a64`) has not run on an MI300X card (`hardware=NOT_RUN`).
 
 ## Not yet Omega (still in CUDApp)
 

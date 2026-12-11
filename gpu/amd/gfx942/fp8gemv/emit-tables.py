@@ -309,9 +309,9 @@ def build_kernel():
     sopce(p, 8, 22, 18, "s_cmp_gt_u32 s22, s18")
     p.branch(5, "single", "s_cbranch_scc1")
     issue_tile(p, 21, 8, 16)
+    wait(p, 0x0F70, "s_waitcnt vmcnt(0)")
     sop2e(p, SOP2_ADD, 21, 31, 30, "s_add_u32 s30, s21, s31")
     issue_tile(p, 30, 32, 36)
-    wait(p, 0x0F75, "s_waitcnt vmcnt(5)")
     compute_tile(p, 8, 16)
     wait(p, 0x0F70, "s_waitcnt vmcnt(0)")
     compute_tile(p, 32, 36)
@@ -359,7 +359,9 @@ def build_kernel():
     p.branch(2, "tloop", "s_branch")
     p.label("reduce")
     for ctrl, n in ((0x118, 8), (0x114, 4), (0x112, 2), (0x111, 1)):
+        p.add(sopp(0, 1), "s_nop 1", "isa", "I 4 1 0")
         dppe(p, 4, 4, 1, 4, ctrl, "v_add_f32_dpp v4, v4, v4 row_shr:%d row_mask:0xf bank_mask:0xf" % n)
+    p.add(sopp(0, 1), "s_nop 1", "isa", "I 4 1 0")
     for lane, reg in ((15, 143), (31, 159), (47, 175), (63, 191)):
         v3e(p, 28 + lane // 16, 649, 260, reg, 0, "v_readlane_b32 s%d, v4, %d" % (28 + lane // 16, lane))
     v1e(p, 28, 1, 5, "v_mov_b32_e32 v5, s28")

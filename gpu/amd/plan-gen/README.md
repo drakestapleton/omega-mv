@@ -32,6 +32,8 @@ Measured on DGX Spark against the pinned 68-file `Qwen3.8-27B-FP8` (`017b9c7a`) 
 - **Cross-ISA parity:** `emit_plan_a64` and `emit_plan_x86` (`qemu-x86_64`) produce bit-identical plans.
 - **Launcher preflight:** `launch-e2-a64 plan3` accepts the generated `real2.plan` cleanly through all header, ELF, file-size, buffer, and relocation checks (`exit 77` `OMEGA device=absent errno=2` on host without `/dev/kfd`).
 
+- **Live MI300X verification (`2026-12-11`, Session B):** [evidence/amd-session-b-20261211/README.md](../../../evidence/amd-session-b-20261211/README.md) — `emit-plan-x86` emitted `real2.plan` (`33,777,539 B`) in `1.064 s` and `real2-controls.plan` (`36,452,227 B`) in `1.134 s` directly on the MI300X host; `launch-e2-x86 plan3` (`OMEGA_KFD_NODE=2`) matched all **256/256 golden token IDs** across 3 interleaved reps (**16.597 ms/tok** / **60.252 tok/s** vs baseline **27.074 ms/tok** / **36.936 tok/s**) and caught the changed-weights negative control (`STAGE5_CONTROL_CAUGHT=PASS`).
+
 ## Host Gate
 
 ```sh
