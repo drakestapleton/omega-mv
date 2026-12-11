@@ -11,8 +11,8 @@ note Exit codes: 0 PASS, 64 CLI/contract error, 65 safetensors/config/schema ref
 const MAX_FILES ulong 128
 const MAX_WT ulong 2048
 const MAX_BUFS ulong 2048
-const MAX_DISP ulong 2048
-const MAX_RELOC ulong 16384
+const MAX_DISP ulong 4096
+const MAX_RELOC ulong 32768
 const MAX_PROMPT ulong 4096
 const MAX_HDR ulong 1048576
 const MAX_IDX ulong 4194304
@@ -29,10 +29,11 @@ global g_outp uchar 1024
 global g_path uchar 2048
 global g_pcsv uchar 65536
 global g_n ulong 32
-note g_n: 0 wdir_len, 1 outp_len, 2 cap, 3 ngen, 4 mode(0=omega,1=controls), 5 n_prompt,
+note g_n: 0 wdir_len, 1 outp_len, 2 cap, 3 ngen, 4 mode(0=omega,1=controls,2=omega-vram,3=omega-e3-dec,4=omega-e3), 5 n_prompt,
 note 6 n_files, 7 n_wm, 8 n_wt, 9 n_buf, 10 n_disp, 11 n_reloc, 12 kblob_used,
 note 13 wbuf_used, 14 total_written, 15 out_fd, 16 ctrl_cnt, 17 ctrl_bytes,
-note 18 rope_buf, 19 tok_buf, 20 str_len, 21 n_layers, 22 err_code, 23 cur_fi
+note 18 rope_buf, 19 tok_buf, 20 str_len, 21 n_layers, 22 err_code, 23 cur_fi,
+note 24 n_code, 25 n_prefill_disp, 26 ptok_buf, 27 act_mul
 
 global g_prompt uint 4096
 global g_lkind uchar 64
@@ -92,18 +93,20 @@ global act_id ulong 32
 note per-layer state buffer IDs (up to 4 per layer -> 256)
 global st_id ulong 256
 
-note ---- OMPLAN01 dispatches & relocations
-global d_code uint 2048
-global d_gx uint 2048
-global d_gy uint 2048
-global d_koff ulong 2048
-global d_klen uint 2048
-global d_roff ulong 2048
-global d_rcnt uint 2048
-global k_blob uchar 131072
-global r_koff uint 16384
-global r_bidx uint 16384
-global r_boff ulong 16384
+note ---- OMPLAN01/02 dispatches & relocations
+global d_code uint 4096
+global d_gx uint 4096
+global d_gy uint 4096
+global d_wg uint 4096
+global d_flags uint 4096
+global d_koff ulong 4096
+global d_klen uint 4096
+global d_roff ulong 4096
+global d_rcnt uint 4096
+global k_blob uchar 262144
+global r_koff uint 32768
+global r_bidx uint 32768
+global r_boff ulong 32768
 
 note ---- scratch & buffered writer
 global g_tmp uchar 512
@@ -121,8 +124,11 @@ note ---- static texts
 text t_usage "usage: emit_plan WEIGHTS_DIR OUT_PLAN CAPACITY N_GEN MODE PROMPT_CSV\n"
 text t_omega "omega"
 text t_omega_vram "omega-vram"
+text t_omega_e3_dec "omega-e3-dec"
+text t_omega_e3 "omega-e3"
 text t_controls "controls"
 text t_magic "OMPLAN01"
+text t_magic2 "OMPLAN02"
 text t_cfg "/config.json"
 text t_idx "/model.safetensors.index.json"
 text t_k_tcfg "\"text_config\""
@@ -175,9 +181,11 @@ text t_lm_base "lm_head"
 
 note 18 kernel symbols in alphabetical order (matches emit-plan.py sorted code table)
 text k_syms "argmax_final|argmax_part|attn256_gate|attn256_merge_step|attn256_part_step|attn256_prep_step|bf16gemv2|embed5120_step|fp8gemv_b128f|gdnconv4_step|gdnparams|gdnqknorm|gdnrmsgate|gdnstate_step|mlpsilu|residual5120|rmsnorm5120|step_advance"
-global k_soff ulong 18
-global k_slen ulong 18
-global k_ksiz uint 18
+text k_syms_e3d "addnorm5120_e3|argmax_final|argmax_part|attn256_gate|attn256_merge_step|attn256_part_step|attn256_prep_step|bf16gemv_e3|embed5120_step|fp8gemv_b128f_e3|fp8gemv_gate_up_silu|gdnconv4_qknorm_step|gdnrmsgate|gdnstate_step_e3|rmsnorm5120|step_advance"
+text k_syms_e3 "addnorm5120_e3|argmax_final|argmax_part|attn256_causal_prefill|attn256_gate|attn256_gate_batch|attn256_merge_step|attn256_part_step|attn256_prep_batch|attn256_prep_step|bf16gemm_e3|bf16gemv_e3|embed5120_batch|embed5120_step|fp8gemm_b128f_e3|fp8gemm_mfma64_e3|fp8gemv_b128f_e3|fp8gemv_gate_up_silu|gdnconv4_prefill|gdnconv4_qknorm_step|gdnparams_batch|gdnqknorm_batch|gdnrmsgate|gdnrmsgate_batch|gdnstate_prefill|gdnstate_step_e3|mlpsilu_batch|pos_set|rmsnorm5120|step_advance"
+global k_soff ulong 32
+global k_slen ulong 32
+global k_ksiz uint 32
 
 text t_err_cli "OMEGA-PLAN-GEN REFUSE cli\n"
 text t_err_cfg "OMEGA-PLAN-GEN REFUSE config\n"
@@ -1266,7 +1274,13 @@ fl = flags
 if and eq slot 1 eq get g_n 4 2
 fl = ulong 1
 end
-bi = add_zero_buf bytes fl
+sz = bytes
+if eq get g_n 4 4
+if and ne slot 1 and ne slot 10 and ne slot 23 and ne slot 26 ne slot 27
+sz = mul bytes get g_n 5
+end
+end
+bi = add_zero_buf sz fl
 put act_id slot add bi 1
 if eq slot 1
 put g_n 19 bi
@@ -1357,10 +1371,29 @@ di = get g_n 10
 put d_code di code
 put d_gx di uint gx
 put d_gy di uint gy
+put d_wg di uint 64
+put d_flags di uint 0
 ko = get g_n 12
 put d_koff di ko
 put d_roff di get g_n 11
 ret ko
+end
+
+fn d_begin_par code uint gx ulong gy ulong to ulong
+di = get g_n 10
+put d_code di code
+put d_gx di uint gx
+put d_gy di uint gy
+put d_wg di uint 64
+put d_flags di uint 1
+ko = get g_n 12
+put d_koff di ko
+put d_roff di get g_n 11
+ret ko
+end
+
+fn d_set_wg w uint to void
+put d_wg get g_n 10 w
 end
 
 fn d_end ko ulong to void
@@ -1557,7 +1590,600 @@ pj = get_act 14 20480 1
 emit_layer_fp8 l t_sa_o gob pj 5120 6144
 end
 
+fn e3_code_dec idx ulong to uint
+note Maps logical E3v3-decode kernel id (0..15) to table index in mode 3 (16) vs mode 4 (30).
+if eq get g_n 4 3
+ret uint idx
+end
+if eq idx 0
+ret uint 0
+end
+if eq idx 1
+ret uint 1
+end
+if eq idx 2
+ret uint 2
+end
+if eq idx 3
+ret uint 4
+end
+if eq idx 4
+ret uint 6
+end
+if eq idx 5
+ret uint 7
+end
+if eq idx 6
+ret uint 9
+end
+if eq idx 7
+ret uint 11
+end
+if eq idx 8
+ret uint 13
+end
+if eq idx 9
+ret uint 16
+end
+if eq idx 10
+ret uint 17
+end
+if eq idx 11
+ret uint 19
+end
+if eq idx 12
+ret uint 22
+end
+if eq idx 13
+ret uint 25
+end
+if eq idx 14
+ret uint 28
+end
+ret uint 29
+end
+
+fn emit_e3_fp8 l ulong suf view uchar * xb ulong yb ulong mk ulong to void
+m = shr mk 32
+k = and mk 4294967295
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p suf
+p1 = t_put p t_s_wt
+wb = find_wt_buf g_tmp p1
+p2 = t_put p t_s_sc
+sb = find_wt_buf g_tmp p2
+gx = div add m 3 4
+ko = d_begin e3_code_dec 9 gx 1
+d_set_wg uint 256
+k_ptr wb 0 ko
+k_ptr xb 0 ko
+k_ptr sb 0 ko
+k_ptr yb 0 ko
+k_u32 m
+k_u32 k
+d_end ko
+end
+
+fn emit_e3_fp8_par l ulong suf view uchar * xb ulong yb ulong mk ulong to void
+m = shr mk 32
+k = and mk 4294967295
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p suf
+p1 = t_put p t_s_wt
+wb = find_wt_buf g_tmp p1
+p2 = t_put p t_s_sc
+sb = find_wt_buf g_tmp p2
+gx = div add m 3 4
+ko = d_begin_par e3_code_dec 9 gx 1
+d_set_wg uint 256
+k_ptr wb 0 ko
+k_ptr xb 0 ko
+k_ptr sb 0 ko
+k_ptr yb 0 ko
+k_u32 m
+k_u32 k
+d_end ko
+end
+
+fn emit_e3_bf16_par l ulong suf view uchar * xb ulong yb ulong mk ulong to void
+m = shr mk 32
+k = and mk 4294967295
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p suf
+p1 = t_put p t_s_wt
+wb = find_wt_buf g_tmp p1
+gx = div add m 3 4
+ko = d_begin_par e3_code_dec 7 gx 1
+k_ptr wb 0 ko
+k_ptr xb 0 ko
+k_ptr yb 0 ko
+k_u32 m
+k_u32 k
+d_end ko
+end
+
+fn emit_e3_gate_up_silu l ulong xb ulong act ulong to void
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p t_mlp_g
+wg = find_wt_buf g_tmp t_put p t_s_wt
+sg = find_wt_buf g_tmp t_put p t_s_sc
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p t_mlp_u
+wu = find_wt_buf g_tmp t_put p t_s_wt
+su = find_wt_buf g_tmp t_put p t_s_sc
+ko = d_begin e3_code_dec 10 8704 1
+k_ptr wg 0 ko
+k_ptr sg 0 ko
+k_ptr wu 0 ko
+k_ptr su 0 ko
+k_ptr xb 0 ko
+k_ptr act 0 ko
+k_u32 17408
+k_u32 5120
+d_end ko
+end
+
+fn emit_addnorm_e3 hb ulong db ulong wb ulong hnb ulong yb ulong rows ulong to void
+ko = d_begin e3_code_dec 0 rows 1
+k_ptr hb 0 ko
+k_ptr db 0 ko
+k_ptr wb 0 ko
+k_ptr hnb 0 ko
+k_ptr yb 0 ko
+k_u32 rows
+d_end ko
+end
+
+fn emit_e3_dec_linear l ulong xn ulong to void
+qkv = get_act 3 40960 1
+emit_e3_fp8 l t_la_qkv xn qkv or shl ulong 10240 32 5120
+zb = get_act 4 24576 1
+emit_e3_fp8_par l t_la_z xn zb or shl ulong 6144 32 5120
+ab = get_act 5 192 1
+emit_e3_bf16_par l t_la_a xn ab or shl ulong 48 32 5120
+bb = get_act 6 192 1
+emit_e3_bf16_par l t_la_b xn bb or shl ulong 48 32 5120
+s0 = get_st l 0 81920
+s1 = get_st l 1 81920
+co = get_act 9 40960 1
+qkn = get_act 11 16384 1
+pos = get_act 10 4 1
+ko = d_begin e3_code_dec 11 80 1
+k_ptr qkv 0 ko
+k_ptr lname l t_la_conv 0 ko
+k_ptr s0 0 ko
+k_ptr s1 0 ko
+k_ptr qkn 0 ko
+k_ptr co 0 ko
+k_ptr pos 0 ko
+d_end ko
+s2 = get_st l 2 3145728
+s3 = get_st l 3 3145728
+core = get_act 12 24576 1
+ko = d_begin e3_code_dec 13 48 8
+k_ptr qkn 0 ko
+k_ptr co 16384 ko
+k_ptr s2 0 ko
+k_ptr s3 0 ko
+k_ptr core 0 ko
+k_ptr ab 0 ko
+k_ptr bb 0 ko
+k_ptr lname l t_la_alog 0 ko
+k_ptr lname l t_la_dtb 0 ko
+k_ptr pos 0 ko
+d_end ko
+gout = get_act 13 24576 1
+ko = d_begin e3_code_dec 12 48 1
+k_ptr core 0 ko
+k_ptr lname l t_la_norm 0 ko
+k_ptr zb 0 ko
+k_ptr gout 0 ko
+d_end ko
+pj = get_act 14 20480 1
+emit_e3_fp8 l t_la_out gout pj or shl ulong 5120 32 6144
+end
+
+fn emit_e3_dec_full l ulong xn ulong to void
+cap = get g_n 2
+npart = div add cap 63 64
+qg = get_act 19 49152 1
+emit_e3_fp8 l t_sa_q xn qg or shl ulong 12288 32 5120
+kr = get_act 20 4096 1
+emit_e3_fp8_par l t_sa_k xn kr or shl ulong 1024 32 5120
+vr = get_act 21 4096 1
+emit_e3_fp8_par l t_sa_v xn vr or shl ulong 1024 32 5120
+qb = get_act 22 24576 1
+kvsz = mul cap 2048
+kbuf = get_st l 0 kvsz
+vbuf = get_st l 1 kvsz
+pos = get_act 10 4 1
+rope = get g_n 18
+ko = d_begin e3_code_dec 6 24 1
+k_ptr qg 0 ko
+k_ptr kr 0 ko
+k_ptr vr 0 ko
+k_ptr lname l t_sa_qn 0 ko
+k_ptr lname l t_sa_kn 0 ko
+k_ptr rope 0 ko
+k_ptr qb 0 ko
+k_ptr kbuf 0 ko
+k_ptr vbuf 0 ko
+k_ptr pos 0 ko
+k_u32 cap
+d_end ko
+parts = get_act 23 mul mul 24 npart 1040 1
+ao = get_act 24 24576 1
+ko = d_begin e3_code_dec 5 npart 24
+k_ptr qb 0 ko
+k_ptr kbuf 0 ko
+k_ptr vbuf 0 ko
+k_ptr parts 0 ko
+k_ptr ao 0 ko
+k_ptr pos 0 ko
+k_u32 cap
+d_end ko
+ko = d_begin e3_code_dec 4 1 24
+k_ptr qb 0 ko
+k_ptr kbuf 0 ko
+k_ptr vbuf 0 ko
+k_ptr parts 0 ko
+k_ptr ao 0 ko
+k_ptr pos 0 ko
+k_u32 cap
+d_end ko
+gob = get_act 25 24576 1
+ko = d_begin e3_code_dec 3 96 1
+k_ptr qg 0 ko
+k_ptr ao 0 ko
+k_ptr gob 0 ko
+d_end ko
+pj = get_act 14 20480 1
+emit_e3_fp8 l t_sa_o gob pj or shl ulong 5120 32 6144
+end
+
+fn emit_all_e3_dec to void
+cap = get g_n 2
+emb = find_wt_buf t_embed len t_embed
+h = get_act 0 20480 1
+tok = get_act 1 4 2
+ko = d_begin e3_code_dec 8 80 1
+k_ptr emb 0 ko
+k_ptr h 0 ko
+k_ptr tok 0 ko
+k_u32 248320
+d_end ko
+xn = get_act 2 20480 1
+ko = d_begin e3_code_dec 14 1 1
+k_ptr h 0 ko
+k_ptr lname 0 t_inln 0 ko
+k_ptr xn 0 ko
+k_u32 1
+d_end ko
+for l ulong 64
+if eq get g_lkind l 0
+emit_e3_dec_linear l xn
+else
+emit_e3_dec_full l xn
+end
+pj = get_act 14 20480 1
+h2 = get_act 15 20480 1
+emit_addnorm_e3 h pj lname l t_paln h2 xn 1
+act = get_act 18 69632 1
+emit_e3_gate_up_silu l xn act
+emit_e3_fp8 l t_mlp_d act pj or shl ulong 5120 32 17408
+if lt l 63
+emit_addnorm_e3 h2 pj lname add l 1 t_inln h xn 1
+else
+emit_addnorm_e3 h2 pj find_wt_buf t_norm_top len t_norm_top h xn 1
+end
+end
+logits = get_act 26 993280 1
+lmw = find_wt_buf t_lmhead len t_lmhead
+ko = d_begin e3_code_dec 7 62080 1
+k_ptr lmw 0 ko
+k_ptr xn 0 ko
+k_ptr logits 0 ko
+k_u32 248320
+k_u32 5120
+d_end ko
+argp = get_act 27 31040 1
+ko = d_begin e3_code_dec 2 3880 1
+k_ptr logits 0 ko
+k_ptr argp 0 ko
+d_end ko
+ko = d_begin e3_code_dec 1 1 1
+k_ptr argp 0 ko
+k_ptr tok 0 ko
+d_end ko
+pos = get_act 10 4 1
+ko = d_begin e3_code_dec 15 1 1
+k_ptr pos 0 ko
+k_u32 cap
+d_end ko
+end
+
+fn emit_e3_pre_fp8 l ulong suf view uchar * xb ulong yb ulong mk ulong to void
+m = shr mk 32
+k = and mk 4294967295
+b = get g_n 5
+gx = div add m 63 64
+cid = uint 14
+gy = div add b 31 32
+if gt b 32
+cid = uint 15
+gy = div add b 63 64
+end
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p suf
+wb = find_wt_buf g_tmp t_put p t_s_wt
+sb = find_wt_buf g_tmp t_put p t_s_sc
+ko = d_begin cid gx gy
+d_set_wg uint 256
+k_ptr wb 0 ko
+k_ptr xb 0 ko
+k_ptr sb 0 ko
+k_ptr yb 0 ko
+k_u32 m
+k_u32 k
+k_u32 b
+d_end ko
+end
+
+fn emit_e3_pre_fp8_par l ulong suf view uchar * xb ulong yb ulong mk ulong to void
+m = shr mk 32
+k = and mk 4294967295
+b = get g_n 5
+gx = div add m 63 64
+cid = uint 14
+gy = div add b 31 32
+if gt b 32
+cid = uint 15
+gy = div add b 63 64
+end
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p suf
+wb = find_wt_buf g_tmp t_put p t_s_wt
+sb = find_wt_buf g_tmp t_put p t_s_sc
+ko = d_begin_par cid gx gy
+d_set_wg uint 256
+k_ptr wb 0 ko
+k_ptr xb 0 ko
+k_ptr sb 0 ko
+k_ptr yb 0 ko
+k_u32 m
+k_u32 k
+k_u32 b
+d_end ko
+end
+
+fn emit_e3_pre_bf16_par l ulong suf view uchar * xb ulong yb ulong mk ulong to void
+m = shr mk 32
+k = and mk 4294967295
+b = get g_n 5
+gy = div add b 31 32
+p = t_put 0 t_lpre
+p = t_put_u64 p l
+p = t_put p suf
+wb = find_wt_buf g_tmp t_put p t_s_wt
+ko = d_begin_par uint 10 m gy
+k_ptr wb 0 ko
+k_ptr xb 0 ko
+k_ptr yb 0 ko
+k_u32 m
+k_u32 k
+k_u32 b
+d_end ko
+end
+
+fn emit_e3_pre_linear l ulong xn ulong to void
+b = get g_n 5
+qkv = get_act 3 40960 1
+emit_e3_pre_fp8 l t_la_qkv xn qkv or shl ulong 10240 32 5120
+zb = get_act 4 24576 1
+emit_e3_pre_fp8_par l t_la_z xn zb or shl ulong 6144 32 5120
+ab = get_act 5 192 1
+emit_e3_pre_bf16_par l t_la_a xn ab or shl ulong 48 32 5120
+bb = get_act 6 192 1
+emit_e3_pre_bf16_par l t_la_b xn bb or shl ulong 48 32 5120
+dec = get_act 7 192 1
+beta = get_act 8 192 1
+ko = d_begin uint 20 1 b
+k_ptr ab 0 ko
+k_ptr bb 0 ko
+k_ptr lname l t_la_alog 0 ko
+k_ptr lname l t_la_dtb 0 ko
+k_ptr dec 0 ko
+k_ptr beta 0 ko
+k_u32 b
+d_end ko
+s0 = get_st l 0 81920
+s1 = get_st l 1 81920
+co = get_act 9 40960 1
+ko = d_begin_par uint 18 160 1
+k_ptr qkv 0 ko
+k_ptr lname l t_la_conv 0 ko
+k_ptr s0 0 ko
+k_ptr s1 0 ko
+k_ptr co 0 ko
+k_u32 b
+d_end ko
+qkn = get_act 11 16384 1
+ko = d_begin uint 21 32 b
+k_ptr co 0 ko
+k_ptr qkn 0 ko
+k_u32 b
+d_end ko
+s2 = get_st l 2 3145728
+s3 = get_st l 3 3145728
+core = get_act 12 24576 1
+ko = d_begin uint 24 48 2
+k_ptr qkn 0 ko
+k_ptr co 16384 ko
+k_ptr s2 0 ko
+k_ptr s3 0 ko
+k_ptr core 0 ko
+k_ptr dec 0 ko
+k_ptr beta 0 ko
+k_u32 b
+d_end ko
+gout = get_act 13 24576 1
+ko = d_begin uint 23 48 b
+k_ptr core 0 ko
+k_ptr lname l t_la_norm 0 ko
+k_ptr zb 0 ko
+k_ptr gout 0 ko
+k_u32 b
+d_end ko
+pj = get_act 14 20480 1
+emit_e3_pre_fp8 l t_la_out gout pj or shl ulong 5120 32 6144
+end
+
+fn emit_e3_pre_full l ulong xn ulong to void
+b = get g_n 5
+cap = get g_n 2
+qg = get_act 19 49152 1
+emit_e3_pre_fp8 l t_sa_q xn qg or shl ulong 12288 32 5120
+kr = get_act 20 4096 1
+emit_e3_pre_fp8_par l t_sa_k xn kr or shl ulong 1024 32 5120
+vr = get_act 21 4096 1
+emit_e3_pre_fp8_par l t_sa_v xn vr or shl ulong 1024 32 5120
+qb = get_act 22 24576 1
+kvsz = mul cap 2048
+kbuf = get_st l 0 kvsz
+vbuf = get_st l 1 kvsz
+rope = get g_n 18
+ko = d_begin uint 8 24 b
+k_ptr qg 0 ko
+k_ptr kr 0 ko
+k_ptr vr 0 ko
+k_ptr lname l t_sa_qn 0 ko
+k_ptr lname l t_sa_kn 0 ko
+k_ptr rope 0 ko
+k_ptr qb 0 ko
+k_ptr kbuf 0 ko
+k_ptr vbuf 0 ko
+k_u32 cap
+k_u32 b
+d_end ko
+ao = get_act 24 24576 1
+ko = d_begin uint 3 24 b
+k_ptr qb 0 ko
+k_ptr kbuf 0 ko
+k_ptr vbuf 0 ko
+k_ptr ao 0 ko
+k_u32 cap
+k_u32 b
+d_end ko
+gob = get_act 25 24576 1
+ko = d_begin uint 5 96 b
+k_ptr qg 0 ko
+k_ptr ao 0 ko
+k_ptr gob 0 ko
+k_u32 b
+d_end ko
+pj = get_act 14 20480 1
+emit_e3_pre_fp8 l t_sa_o gob pj or shl ulong 5120 32 6144
+end
+
+fn emit_all_e3_prefill to void
+b = get g_n 5
+emb = find_wt_buf t_embed len t_embed
+h = get_act 0 20480 1
+tok = get_act 1 4 2
+ptok = get g_n 26
+ko = d_begin uint 12 80 b
+k_ptr emb 0 ko
+k_ptr h 0 ko
+k_ptr ptok 0 ko
+k_u32 248320
+k_u32 b
+d_end ko
+xn = get_act 2 20480 1
+ko = d_begin uint 28 b 1
+k_ptr h 0 ko
+k_ptr lname 0 t_inln 0 ko
+k_ptr xn 0 ko
+k_u32 b
+d_end ko
+for l ulong 64
+if eq get g_lkind l 0
+emit_e3_pre_linear l xn
+else
+emit_e3_pre_full l xn
+end
+pj = get_act 14 20480 1
+h2 = get_act 15 20480 1
+emit_addnorm_e3 h pj lname l t_paln h2 xn b
+gb = get_act 16 69632 1
+emit_e3_pre_fp8 l t_mlp_g xn gb or shl ulong 17408 32 5120
+ub = get_act 17 69632 1
+emit_e3_pre_fp8_par l t_mlp_u xn ub or shl ulong 17408 32 5120
+act = get_act 18 69632 1
+ko = d_begin uint 26 272 b
+k_ptr gb 0 ko
+k_ptr ub 0 ko
+k_ptr act 0 ko
+k_u32 17408
+k_u32 b
+d_end ko
+emit_e3_pre_fp8 l t_mlp_d act pj or shl ulong 5120 32 17408
+if lt l 63
+emit_addnorm_e3 h2 pj lname add l 1 t_inln h xn b
+else
+last_off = mul sub b 1 20480
+ko = d_begin uint 0 1 1
+k_ptr h2 last_off ko
+k_ptr pj last_off ko
+k_ptr find_wt_buf t_norm_top len t_norm_top 0 ko
+k_ptr h last_off ko
+k_ptr xn 0 ko
+k_u32 1
+d_end ko
+end
+end
+logits = get_act 26 993280 1
+lmw = find_wt_buf t_lmhead len t_lmhead
+ko = d_begin uint 11 62080 1
+k_ptr lmw 0 ko
+k_ptr xn 0 ko
+k_ptr logits 0 ko
+k_u32 248320
+k_u32 5120
+d_end ko
+argp = get_act 27 31040 1
+ko = d_begin uint 2 3880 1
+k_ptr logits 0 ko
+k_ptr argp 0 ko
+d_end ko
+ko = d_begin uint 1 1 1
+k_ptr argp 0 ko
+k_ptr tok 0 ko
+d_end ko
+pos = get_act 10 4 1
+ko = d_begin uint 27 1 1
+k_ptr pos 0 ko
+k_u32 b
+d_end ko
+put g_n 25 get g_n 10
+end
+
 fn emit_all_dispatches to void
+if eq get g_n 4 3
+emit_all_e3_dec
+ret
+end
+if eq get g_n 4 4
+emit_all_e3_prefill
+emit_all_e3_dec
+ret
+end
 cap = get g_n 2
 note 1. embed5120_step
 emb = find_wt_buf t_embed len t_embed
@@ -1786,7 +2412,92 @@ wbytes g_f32 0 mul flen 2
 end
 end
 
+fn init_syms s view uchar * to void
+idx = ulong 0
+so = ulong 0
+i = ulong 0
+while lt i len s bound 1024
+j = i
+while lt j len s bound 1024
+if eq get s j 124
+break
+end
+j = add j 1
+end
+sl = sub j i
+put k_soff idx so
+put k_slen idx sl
+so = add so sl
+idx = add idx 1
+i = add j 1
+end
+put g_n 20 so
+put g_n 24 idx
+end
+
+fn init_code_e3d to void
+put k_ksiz 0 44
+put k_ksiz 1 16
+put k_ksiz 2 16
+put k_ksiz 3 24
+put k_ksiz 4 52
+put k_ksiz 5 52
+put k_ksiz 6 84
+put k_ksiz 7 32
+put k_ksiz 8 28
+put k_ksiz 9 40
+put k_ksiz 10 56
+put k_ksiz 11 56
+put k_ksiz 12 32
+put k_ksiz 13 80
+put k_ksiz 14 28
+put k_ksiz 15 12
+init_syms k_syms_e3d
+end
+
+fn init_code_e3 to void
+put k_ksiz 0 44
+put k_ksiz 1 16
+put k_ksiz 2 16
+put k_ksiz 3 40
+put k_ksiz 4 24
+put k_ksiz 5 28
+put k_ksiz 6 52
+put k_ksiz 7 52
+put k_ksiz 8 80
+put k_ksiz 9 84
+put k_ksiz 10 36
+put k_ksiz 11 32
+put k_ksiz 12 32
+put k_ksiz 13 28
+put k_ksiz 14 44
+put k_ksiz 15 44
+put k_ksiz 16 40
+put k_ksiz 17 56
+put k_ksiz 18 44
+put k_ksiz 19 56
+put k_ksiz 20 52
+put k_ksiz 21 20
+put k_ksiz 22 32
+put k_ksiz 23 36
+put k_ksiz 24 60
+put k_ksiz 25 80
+put k_ksiz 26 32
+put k_ksiz 27 12
+put k_ksiz 28 28
+put k_ksiz 29 12
+init_syms k_syms_e3
+end
+
 fn init_code_table to void
+if eq get g_n 4 3
+init_code_e3d
+ret
+end
+if eq get g_n 4 4
+init_code_e3
+ret
+end
 put k_ksiz 0 16
 put k_ksiz 1 16
 put k_ksiz 2 24
@@ -1805,25 +2516,16 @@ put k_ksiz 14 28
 put k_ksiz 15 24
 put k_ksiz 16 28
 put k_ksiz 17 12
-idx = ulong 0
-so = ulong 0
-i = ulong 0
-while lt i len k_syms bound 512
-j = i
-while lt j len k_syms bound 512
-if eq get k_syms j 124
-break
+init_syms k_syms
 end
-j = add j 1
+
+fn write_syms s view uchar * to void
+for i ulong len s bound 1024
+c = get s i
+if ne c 124
+wbyte c
 end
-sl = sub j i
-put k_soff idx so
-put k_slen idx sl
-so = add so sl
-idx = add idx 1
-i = add j 1
 end
-put g_n 20 so
 end
 
 fn write_plan to void
@@ -1835,18 +2537,26 @@ put g_n 15 ulong fd
 put g_n 13 0
 put g_n 14 0
 
-note 1. Header (64 bytes)
+note 1. Header (64 bytes for OMPLAN01, 72 bytes for OMPLAN02)
+if eq get g_n 4 4
+wbytes t_magic2 0 8
+else
 wbytes t_magic 0 8
-wu64 18
+end
+nc = get g_n 24
+wu64 nc
 wu64 get g_n 6
 wu64 get g_n 9
 wu64 get g_n 10
 wu64 get g_n 5
 wu64 get g_n 3
 wu64 get g_n 19
+if eq get g_n 4 4
+wu64 get g_n 25
+end
 
-note 2. Code table (18 x 16)
-for i ulong 18
+note 2. Code table (nc x 16)
+for i ulong nc bound 32
 wu64 get k_soff i
 wu64 get k_slen i
 end
@@ -1871,15 +2581,15 @@ wpad8
 
 note 5. Dispatch table (n_disp entries)
 nd = get g_n 10
-for i ulong nd bound 2048
+for i ulong nd bound 4096
 wu32 ulong get d_code i
 wu32 ulong get d_gx i
 wu32 ulong get d_gy i
 wu32 1
-wu32 64
+wu32 ulong get d_wg i
 wu32 ulong get d_klen i
 wu32 ulong get d_rcnt i
-wu32 0
+wu32 ulong get d_flags i
 wbytes k_blob get d_koff i ulong get d_klen i
 ro = get d_roff i
 rc = ulong get d_rcnt i
@@ -1893,14 +2603,17 @@ end
 
 note 6. String pool
 spool = add get g_n 14 get g_n 13
-for i ulong len k_syms bound 512
-c = get k_syms i
-if ne c 124
-wbyte c
+if eq get g_n 4 3
+write_syms k_syms_e3d
+else
+if eq get g_n 4 4
+write_syms k_syms_e3
+else
+write_syms k_syms
 end
 end
 
-note 7. Data pool (control vectors + streamed RoPE table)
+note 7. Data pool (control vectors + streamed RoPE table + prompt tokens in OMPLAN02)
 dpool = add get g_n 14 get g_n 13
 if eq get g_n 4 1
 write_ctrl_vectors
@@ -1909,6 +2622,11 @@ init_rfreq
 cap = get g_n 2
 for pos ulong cap bound 1048576
 rput_row pos
+end
+if eq get g_n 4 4
+for i ulong np bound 4096
+wu32 ulong get g_prompt i
+end
 end
 dlen = sub add get g_n 14 get g_n 13 dpool
 
@@ -2009,7 +2727,15 @@ else
 if eq_txt g_tmp ulong n t_omega_vram
 put g_n 4 2
 else
+if eq_txt g_tmp ulong n t_omega_e3_dec
+put g_n 4 3
+else
+if eq_txt g_tmp ulong n t_omega_e3
+put g_n 4 4
+else
 fail 64 t_err_cli
+end
+end
 end
 end
 end
@@ -2041,6 +2767,17 @@ put b_flen rbi mul cap 256
 put b_flags rbi 1
 put g_n 18 rbi
 put g_n 9 add rbi 1
+if eq get g_n 4 4
+pbi = get g_n 9
+put b_bytes pbi mul np 4
+put b_kind pbi 3
+put b_fidx pbi 0
+put b_foff pbi add get g_n 17 mul cap 256
+put b_flen pbi mul np 4
+put b_flags pbi 1
+put g_n 26 pbi
+put g_n 9 add pbi 1
+end
 
 emit_all_dispatches
 write_plan
