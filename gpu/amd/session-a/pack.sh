@@ -166,9 +166,18 @@ cp "$HERE/run-session-d.sh" "$BUNDLE/run-session-d.sh"
 chmod 755 "$BUNDLE/run-session-a.sh" "$BUNDLE/run-session-c.sh" "$BUNDLE/run-session-d.sh"
 
 src_rev=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "unknown")
+if [ "$src_rev" = "unknown" ]; then
+  echo "SESSION-A-PACK REFUSED: source commit unknown (not a git checkout)" >&2
+  exit 69
+fi
+if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then
+  echo "SESSION-A-PACK REFUSED: dirty tree at $src_rev; receipts must name a clean commit" >&2
+  exit 69
+fi
 cat > "$BUNDLE/MANIFEST.txt" <<EOF
 OMEGA_AMD_SESSION_A_BUNDLE v1
 source_commit=$src_rev
+source_tree=clean
 omc_sha256=$got_omc
 launch_base_x86_sha256=$got_base
 launch_e2_x86_sha256=$(sha256sum "$BUNDLE/bin/launch-e2-x86" | awk '{print $1}')
