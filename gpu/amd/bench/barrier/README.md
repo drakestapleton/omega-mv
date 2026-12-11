@@ -4,7 +4,7 @@ Host-side micro-benchmark for one question: what does a grid-wide barrier inside
 
 Motivation from an earlier, separate MI300X session, not reproduced by this PR: about 1,126 barrier-ordered AQL dispatches per token, at about 1.54 µs each. Those two figures are motivation only. This tree does not present them as results. A persistent megakernel would replace those dispatches with in-kernel grid barriers. Eighteen kernels are not worth porting until that barrier's cost is known on a warm L2 and after the L2 has been flushed.
 
-This directory does not submit work to a GPU. Every timing it prints is `source=model` or `NOT_RUN`.
+This directory's `gate.om` remains a host-only check (`source=model`, `hardware=NOT_RUN`). For live MI300X silicon measurements (304 CUs / 8 XCDs, 100 MHz `s_memrealtime` watchdog, warm + 576 MiB MALL+L2 cold flush), see `live_barrier.om`, `barrier_persist_{agent,agent_nt,sys}.{s,isa}`, and the sealed receipt in `evidence/amd-session-c-20261211/README.md` (`12.16–13.32 us` persistent grid barrier vs `4.94 us` hardware AQL barrier).
 
 ## The two arms
 
