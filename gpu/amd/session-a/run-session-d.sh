@@ -26,8 +26,19 @@ fi
 
 HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 OUT="$HERE/results-d"
-rm -rf "$OUT" "$HERE/amd-session-d-results.tar.gz"
-mkdir -p "$OUT"
+# Never delete an earlier run (AGENTS.md: never overwrite failed experiments or old receipts).
+# Its results, sealed archive and digest move to prior-runs/<UTC>-<pid>/ before this run starts.
+PRIOR=""
+if [ -e "$OUT" ] || [ -e "$HERE/amd-session-d-results.tar.gz" ] || [ -e "$HERE/amd-session-d-results.tar.gz.sha256" ]; then
+  PRIOR="$HERE/prior-runs/session-d-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  mkdir -p "$HERE/prior-runs"
+  mkdir "$PRIOR"
+  for f in "$OUT" "$HERE/amd-session-d-results.tar.gz" "$HERE/amd-session-d-results.tar.gz.sha256"; do
+    if [ -e "$f" ]; then mv "$f" "$PRIOR/"; fi
+  done
+  echo "PRIOR_RUN_KEPT=$PRIOR" >&2
+fi
+mkdir "$OUT"
 
 if [ "$DRY" -eq 1 ]; then
   ARCH=$(uname -m)
@@ -46,6 +57,7 @@ else
 fi
 
 echo "=== Stage D0: Verify bundle SHA256SUMS & E3 HSACO load ===" | tee "$OUT/summary.log"
+if [ -n "$PRIOR" ]; then echo "PRIOR_RUN_KEPT=$PRIOR" | tee -a "$OUT/summary.log"; fi
 (cd "$HERE" && sha256sum -c --quiet SHA256SUMS)
 echo "STAGE_D0_SHA256SUMS=PASS" | tee -a "$OUT/summary.log"
 
@@ -212,6 +224,7 @@ echo "=== Stage D3: Seal amd-session-d-results.tar.gz ===" | tee -a "$OUT/summar
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS)
 tar -czf "$HERE/amd-session-d-results.tar.gz" -C "$HERE" results-d
 rsha=$(sha256sum "$HERE/amd-session-d-results.tar.gz" | awk '{print $1}')
+echo "$rsha  amd-session-d-results.tar.gz" > "$HERE/amd-session-d-results.tar.gz.sha256"
 # Printed only: summary.log is already hashed into SHA256SUMS and the sealed tarball.
 echo "SESSION_D_COMPLETE verdict=$SESSION_VERDICT tarball=$HERE/amd-session-d-results.tar.gz sha256=$rsha"
 if [ "$SESSION_VERDICT" != "PASS" ]; then
