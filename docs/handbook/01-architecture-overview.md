@@ -43,7 +43,7 @@ flowchart TD
         TRAIN["train/ (81 units)<br/>Omega LLM (ollm) · RLVR · BLAS/DNN"]
         BRIDGE["bridge/ (176 units)<br/>omega-bridge · ELF shlib · Compat"]
         APPS["apps/ (131 units)<br/>Forge · Sites · FHE · ZK · SAT · VSA · MindMesh"]
-        SI["si/ (501 units)<br/>STACK.tsv · MCP · Harness · Rosetta · Editors"]
+        SI["si/ (503 units)<br/>STACK.tsv · MCP · Harness · Rosetta · Editors"]
     end
 
     A64 --> Stack
@@ -96,7 +96,7 @@ All public Sovereign Intelligence repositories are indexed in [`si/STACK.tsv`](.
 | `train/` | Neural training & Omega LLM | `81` | `train/omega-llm/` (`ollm` training/inference + frozen 165-task coding benchmark), `dnn/`, `blas/`, `openaccel-lab/`. |
 | `bridge/` | Foreign interoperability | `176` | `omega-bridge` (ABI v2 bindings), `bridge/shlib/` (pure-Omega ELF shared library builder without `gcc`/`ld`), `bridge/cuda/`, `bridge/nvml/`, `ggml/`, `babel/`. |
 | `apps/` | User-facing & frontier apps | `131` | Interplane Forge, `aienos.com`/`interplane.io` static generators, `hop`, `omtex`, plus frontier apps: `omega-fhe` (BFV), `omega-zk` (Goldilocks STARK), `omega-sat` (CDCL+DRAT), `omega-vsa`, `omega-ca`, `omega-chrono`, `omega-mindmesh`, `omega-morph`. |
-| `si/` | Front door & tooling | `501` | Master ledger (`STACK.tsv`), `omega-mcp`, `omega-harness`, `omega-rosetta`, `benchmarks/`, `architecture/`, `inquisitor/`, Tree-sitter/VS Code fixtures, Homebrew packaging. |
+| `si/` | Front door & tooling | `503` | Master ledger (`STACK.tsv`), `omega-mcp`, `omega-harness`, `omega-rosetta`, `benchmarks/`, `architecture/`, `inquisitor/`, Tree-sitter/VS Code fixtures, Homebrew packaging. |
 
 ---
 

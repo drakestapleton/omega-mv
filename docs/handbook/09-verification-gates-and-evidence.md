@@ -62,7 +62,7 @@ sh seed/helix/cold-regrowth.sh --lean
 sh seed/helix/rsi-loop1.sh --lean
 PATH="$HOME/.elan/bin:$PATH" sh seed/helix/hive_shield/hive_shield_gate.sh
 
-# Pure-Omega SI layer unit gates (example: si/ 501 units)
+# Pure-Omega SI layer unit gates (example: si/ 503 units)
 { printf 'om2\n'; cat seed/ng/sha256.om si/units-gate.om; } | seed/out/omc > /tmp/si-gate
 chmod +x /tmp/si-gate && /tmp/si-gate seed/out/omc /tmp/si-scratch
 ```
