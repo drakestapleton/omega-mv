@@ -1,0 +1,1043 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure-OM-2 DigitalOcean GPU ephemeral droplet runner CLI.
+note Composed after budget.om and api.om via om/tls/build.sh.
+
+text DO_CMD_LIST "list"
+text DO_CMD_BCHK "budget-check"
+text DO_CMD_DESTROY "destroy"
+text DO_CMD_SWEEP "sweep"
+text DO_CMD_RUN "run"
+
+text DO_FL_SLUG "--slug"
+text DO_FL_REG "--region"
+text DO_FL_IMG "--image"
+text DO_FL_SSH "--ssh-key"
+text DO_FL_TTL "--ttl"
+text DO_FL_MAX "--max-cents"
+text DO_FL_BUNDLE "--bundle"
+text DO_FL_CMD "--remote-cmd"
+text DO_FL_OUT "--out"
+text DO_FL_HOST "--host"
+text DO_FL_PORT "--port"
+text DO_FL_CONN "--connect"
+text DO_FL_CA "--ca"
+text DO_FL_TOK "--token-file"
+text DO_FL_LED "--ledger"
+text DO_FL_MOCK "--mock-exec"
+text DO_FL_TAG "--tagged"
+
+text DO_BIN_SSH "/usr/bin/ssh"
+text DO_BIN_SCP "/usr/bin/scp"
+text DO_SSH_O "-o"
+text DO_SSH_BATCH "BatchMode=yes"
+text DO_SSH_HK "StrictHostKeyChecking=accept-new"
+text DO_SSH_CT "ConnectTimeout=15"
+text DO_SCP_PRE "root@"
+text DO_SCP_REM ":/tmp/omega-bundle.tar.gz"
+text DO_SCP_RES ":/tmp/omega-results.tar.gz"
+text DO_REM_RUN "mkdir -p /tmp/omega-run && tar -xzf /tmp/omega-bundle.tar.gz -C /tmp/omega-run && cd /tmp/omega-run && "
+text DO_NAME_PRE "omega-gpu-"
+text DO_ST_ACTIVE "active"
+
+text DO_MSG_USAGE "usage: omega-do-gpu list|budget-check|destroy|sweep|run ...\n"
+text DO_MSG_TOKERR "ERR token_load_failed rc=65\n"
+text DO_MSG_TLSERR "ERR trust_store_failed\n"
+text DO_MSG_LIST0 "DROPLETS count="
+text DO_MSG_DID "DROPLET_ID="
+text DO_MSG_BOK "BUDGET_OK spent="
+text DO_MSG_BEST " est="
+text DO_MSG_BMAX " max="
+text DO_MSG_BREF "BUDGET_REFUSE rc="
+text DO_MSG_DELOK "DESTROYED id="
+text DO_MSG_DELFL "DESTROY_FAILED id="
+text DO_MSG_DONE1 "RUN_DONE droplet="
+text DO_MSG_DONE2 " remote_rc="
+text DO_MSG_DONE3 " destroyed="
+text DO_MSG_DONE4 " actual_cents="
+text DO_MSG_API1 "ERR api_rc="
+text DO_MSG_API2 " http_code="
+text DO_MSG_API3 " tls_detail="
+text DO_MSG_NL "\n"
+
+note g_cfg byte offsets:
+note 0:slug(256) 256:reg(256) 512:img(256) 768:ssh(256) 1024:bundle(1024)
+note 2048:remcmd(2048) 4096:out(1024) 5120:tokfile(1024) 6144:ledfile(1024)
+note 7168:mock(1024) 8192:name(256) 8448:ip(64) 8512:status(64) 8576:argtmp(2048)
+global g_cfg uchar 12288
+note g_cnum indices:
+note 0:slugL 1:regL 2:imgL 3:sshL 4:bunL 5:cmdL 6:outL 7:tokL 8:ledL 9:mockL
+note 10:nameL 11:ipL 12:statL 13:ttl 14:max_cents 15:tagged 16:did 17:run_id 18:rate
+global g_cnum ulong 24
+global g_wstat uchar 8
+global g_pfd uchar 8
+global g_line uchar 4096
+
+fn do_wstr fd int s view uchar * to void
+z = write fd s 0 len s
+end
+
+fn do_wu64 fd int v ulong to void
+b = new uchar 24 0
+n = do_fmt_u64 v b
+z = write fd b 0 n
+end
+
+fn do_arg_get idx ulong dst edit uchar * to ulong
+n = argread idx dst 0 len dst
+if lt n 0
+ret 0
+end
+ret ulong n
+end
+
+fn do_cfg_put off ulong cap ulong src view uchar * to ulong
+n = len src
+if gt n cap
+ret 0
+end
+for i ulong n bound 2048
+put g_cfg add off i get src i
+end
+ret n
+end
+
+fn do_cfg_eq idx ulong off ulong lit view uchar * to bool
+ln = get g_cnum idx
+if ne ln len lit
+ret false
+end
+for i ulong ln bound 256
+if ne get g_cfg add off i get lit i
+ret false
+end
+end
+ret true
+end
+
+fn do_arg_to_cfg idx ulong off ulong cap ulong numi ulong to bool
+tmp = new uchar 2048 0
+n = argread idx tmp 0 len tmp
+if le n 0
+ret false
+end
+un = ulong n
+if gt un cap
+ret false
+end
+for i ulong un bound 2048
+put g_cfg add off i get tmp i
+end
+put g_cnum numi un
+ret true
+end
+
+fn do_arg_u64 idx ulong ok edit ulong * to ulong
+tmp = new uchar 64 0
+n = argread idx tmp 0 len tmp
+if le n 0
+put ok 0 0
+ret 0
+end
+ret do_parse_u64 part tmp 0 ulong n ok
+end
+
+fn do_parse_flag a view uchar * t view uchar * to bool
+ok = new ulong 1 0
+if do_streq a DO_FL_HOST
+ret do_api_set_host t
+end
+if do_streq a DO_FL_CONN
+ret do_api_set_chost t
+end
+if do_streq a DO_FL_PORT
+pv = do_parse_u64 t ok
+if eq get ok 0 0
+ret false
+end
+ret do_api_set_port pv
+end
+if do_streq a DO_FL_CA
+ret do_api_set_ca t
+end
+if do_streq a DO_FL_TOK
+if eq do_cfg_put 5120 1024 t 0
+ret false
+end
+put g_cnum 7 len t
+ret true
+end
+if do_streq a DO_FL_LED
+if eq do_cfg_put 6144 1024 t 0
+ret false
+end
+put g_cnum 8 len t
+ret true
+end
+if do_streq a DO_FL_SLUG
+put g_cnum 0 do_cfg_put 0 256 t
+ret true
+end
+if do_streq a DO_FL_REG
+put g_cnum 1 do_cfg_put 256 256 t
+ret true
+end
+if do_streq a DO_FL_IMG
+put g_cnum 2 do_cfg_put 512 256 t
+ret true
+end
+if do_streq a DO_FL_SSH
+put g_cnum 3 do_cfg_put 768 256 t
+ret true
+end
+if do_streq a DO_FL_BUNDLE
+put g_cnum 4 do_cfg_put 1024 1024 t
+ret true
+end
+if do_streq a DO_FL_CMD
+put g_cnum 5 do_cfg_put 2048 2048 t
+ret true
+end
+if do_streq a DO_FL_OUT
+put g_cnum 6 do_cfg_put 4096 1024 t
+ret true
+end
+if do_streq a DO_FL_MOCK
+put g_cnum 9 do_cfg_put 7168 1024 t
+ret true
+end
+if do_streq a DO_FL_TTL
+tv = do_parse_u64 t ok
+if eq get ok 0 0
+ret false
+end
+put g_cnum 13 tv
+ret true
+end
+if do_streq a DO_FL_MAX
+mv = do_parse_u64 t ok
+if eq get ok 0 0
+ret false
+end
+put g_cnum 14 mv
+ret true
+end
+ret false
+end
+
+fn do_parse_common i ulong na ulong to ulong
+note parse common API/auth flags starting at arg index i; returns next index or 9999 on error
+a = new uchar 2048 0
+t = new uchar 2048 0
+while lt i na bound 128
+an = do_arg_get i a
+if eq an 0
+ret 9999
+end
+if do_streq part a 0 an DO_FL_TAG
+put g_cnum 15 1
+i = add i 1
+continue
+end
+if ge add i 1 na
+ret 9999
+end
+tn = do_arg_get add i 1 t
+if eq tn 0
+ret 9999
+end
+if eq do_parse_flag part a 0 an part t 0 tn false
+ret 9999
+end
+i = add i 2
+end
+ret i
+end
+
+fn do_init_paths_and_tok to bool
+tp = new uchar 1024 0
+lp = new uchar 1024 0
+tk = new uchar 256 0
+tl = ulong 0
+ll = ulong 0
+if eq get g_cnum 7 0
+tl = do_default_token_path tp
+if eq tl 0
+ret false
+end
+for i ulong tl bound 1024
+put g_cfg add 5120 i get tp i
+end
+put g_cnum 7 tl
+else
+tl = get g_cnum 7
+for i ulong tl bound 1024
+put tp i get g_cfg add 5120 i
+end
+end
+if eq get g_cnum 8 0
+ll = do_default_ledger_path lp
+if eq ll 0
+ret false
+end
+for j ulong ll bound 1024
+put g_cfg add 6144 j get lp j
+end
+put g_cnum 8 ll
+else
+ll = get g_cnum 8
+for j ulong ll bound 1024
+put lp j get g_cfg add 6144 j
+end
+end
+if eq do_set_lpath part lp 0 ll false
+ret false
+end
+tlen = do_load_token part tp 0 tl tk
+if eq tlen 0
+ret false
+end
+ret do_api_set_tok part tk 0 tlen
+end
+
+fn do_run_bchk_cfg to ulong
+sl = new uchar 256 0
+rg = new uchar 256 0
+s0 = get g_cnum 0
+r0 = get g_cnum 1
+for i ulong s0 bound 256
+put sl i get g_cfg i
+end
+for j ulong r0 bound 256
+put rg j get g_cfg add 256 j
+end
+v = new ulong 2 0
+put v 0 get g_cnum 13
+put v 1 get g_cnum 14
+ret do_budget_check v part sl 0 s0 part rg 0 r0
+end
+
+fn do_print_api_err rc ulong cs view uchar * to void
+do_wstr 2 DO_MSG_API1
+do_wu64 2 rc
+do_wstr 2 DO_MSG_API2
+do_wu64 2 get g_http_code 0
+do_wstr 2 DO_MSG_API3
+do_wu64 2 tls_detail cs
+do_wstr 2 DO_MSG_NL
+end
+
+fn do_cmd_list cs edit uchar * st edit uchar * to int
+if eq do_init_paths_and_tok false
+do_wstr 2 DO_MSG_TOKERR
+ret int DO_ERR_TOKEN
+end
+if ne do_trust_load st 0
+do_wstr 2 DO_MSG_TLSERR
+ret 70
+end
+rc = do_api_list cs st ne get g_cnum 15 0
+if ne rc 0
+do_print_api_err rc cs
+ret 71
+end
+cnt = do_json_list_droplets
+do_wstr 1 DO_MSG_LIST0
+do_wu64 1 cnt
+do_wstr 1 DO_MSG_NL
+for i ulong cnt bound 64
+do_wstr 1 DO_MSG_DID
+do_wu64 1 get g_dids i
+do_wstr 1 DO_MSG_NL
+end
+ret 0
+end
+
+fn do_bchk_report ttl ulong mc ulong to void
+rate = do_cfg_rate
+est = do_est_cents rate ttl
+spent = do_ledger_spent_g
+do_wstr 1 DO_MSG_BOK
+do_wu64 1 spent
+do_wstr 1 DO_MSG_BEST
+do_wu64 1 est
+do_wstr 1 DO_MSG_BMAX
+do_wu64 1 mc
+do_wstr 1 DO_MSG_NL
+end
+
+fn do_cmd_bchk na ulong to int
+if lt na 6
+do_wstr 2 DO_MSG_USAGE
+ret 2
+end
+if eq do_arg_to_cfg 2 0 256 0 false
+ret 2
+end
+if eq do_arg_to_cfg 3 256 256 1 false
+ret 2
+end
+ok = new ulong 1 0
+ttl = do_arg_u64 4 ok
+if eq get ok 0 0
+ret 2
+end
+mc = do_arg_u64 5 ok
+if eq get ok 0 0
+ret 2
+end
+put g_cnum 13 ttl
+put g_cnum 14 mc
+lp = new uchar 1024 0
+ll = ulong 0
+if ge na 7
+ll = do_arg_get 6 lp
+else
+ll = do_default_ledger_path lp
+end
+if eq do_set_lpath part lp 0 ll false
+ret 2
+end
+rc = do_run_bchk_cfg
+if ne rc 0
+do_wstr 2 DO_MSG_BREF
+do_wu64 2 rc
+do_wstr 2 DO_MSG_NL
+ret int rc
+end
+do_bchk_report ttl mc
+ret 0
+end
+
+fn do_cmd_destroy cs edit uchar * st edit uchar * na ulong to int
+if lt na 3
+do_wstr 2 DO_MSG_USAGE
+ret 2
+end
+ok = new ulong 1 0
+did = do_arg_u64 2 ok
+if or eq get ok 0 0 eq did 0
+ret 2
+end
+if eq do_parse_common 3 na 9999
+do_wstr 2 DO_MSG_USAGE
+ret 2
+end
+if eq do_init_paths_and_tok false
+do_wstr 2 DO_MSG_TOKERR
+ret int DO_ERR_TOKEN
+end
+if ne do_trust_load st 0
+do_wstr 2 DO_MSG_TLSERR
+ret 70
+end
+if do_api_delete_wait cs st did
+do_wstr 1 DO_MSG_DELOK
+do_wu64 1 did
+do_wstr 1 DO_MSG_NL
+ret 0
+end
+do_wstr 2 DO_MSG_DELFL
+do_wu64 2 did
+do_wstr 2 DO_MSG_NL
+ret 72
+end
+
+fn do_cmd_sweep cs edit uchar * st edit uchar * to int
+if eq do_init_paths_and_tok false
+do_wstr 2 DO_MSG_TOKERR
+ret int DO_ERR_TOKEN
+end
+if ne do_trust_load st 0
+do_wstr 2 DO_MSG_TLSERR
+ret 70
+end
+rc = do_api_list cs st true
+if ne rc 0
+ret 71
+end
+cnt = do_json_list_droplets
+ids = new ulong 64 0
+for i ulong cnt bound 64
+put ids i get g_dids i
+end
+fail = ulong 0
+for j ulong cnt bound 64
+did = get ids j
+if do_api_delete_wait cs st did
+do_wstr 1 DO_MSG_DELOK
+do_wu64 1 did
+do_wstr 1 DO_MSG_NL
+else
+do_wstr 2 DO_MSG_DELFL
+do_wu64 2 did
+do_wstr 2 DO_MSG_NL
+fail = 1
+end
+end
+rc2 = do_api_list cs st true
+if ne rc2 0
+ret 71
+end
+remc = do_json_list_droplets
+do_wstr 1 DO_MSG_LIST0
+do_wu64 1 remc
+do_wstr 1 DO_MSG_NL
+if or ne fail 0 ne remc 0
+ret 72
+end
+ret 0
+end
+
+fn do_line_reset to void
+put g_cnum 20 0
+end
+
+fn do_line_put b uchar to void
+p = get g_cnum 20
+if lt p len g_line
+put g_line p b
+put g_cnum 20 add p 1
+end
+end
+
+fn do_line_str s view uchar * to void
+for i ulong len s bound 2048
+do_line_put get s i
+end
+end
+
+fn do_line_cfg off ulong n ulong to void
+for i ulong n bound 2048
+do_line_put get g_cfg add off i
+end
+end
+
+fn do_line_u64 v ulong to void
+t = new uchar 24 0
+n = do_fmt_u64 v t
+for i ulong n bound 24
+do_line_put get t i
+end
+end
+
+fn do_append_ledger_row act view uchar * cents ulong did ulong sttxt view uchar * to bool
+ep = ulong 0
+rn = realns
+if gt rn 0
+ep = div ulong rn 1000000000
+end
+do_line_reset
+do_line_u64 ep
+do_line_put 9
+do_line_str act
+do_line_put 9
+do_line_u64 get g_cnum 17
+do_line_put 9
+do_line_cfg 0 get g_cnum 0
+do_line_put 9
+do_line_cfg 256 get g_cnum 1
+do_line_put 9
+do_line_u64 get g_cnum 13
+do_line_put 9
+do_line_u64 cents
+do_line_put 9
+do_line_u64 did
+do_line_put 9
+do_line_str sttxt
+do_line_put 10
+lp = new uchar 1024 0
+ll = get g_cnum 8
+for i ulong ll bound 1024
+put lp i get g_cfg add 6144 i
+end
+ln = get g_cnum 20
+rb = new uchar 4096 0
+for j ulong ln bound 4096
+put rb j get g_line j
+end
+ret do_ledger_append part lp 0 ll part rb 0 ln
+end
+
+fn do_jb_safe_cfg off ulong n ulong to void
+for i ulong n bound 1024
+ch = get g_cfg add off i
+if and ne ch 34 ne ch 92
+if ge ch 32
+do_jb_put ch
+end
+end
+end
+end
+
+fn do_prep_create_json to bool
+nm = new uchar 256 0
+t = new uchar 24 0
+for i ulong len DO_NAME_PRE bound 32
+put nm i get DO_NAME_PRE i
+end
+dn = do_fmt_u64 get g_cnum 17 t
+for j ulong dn bound 24
+put nm add len DO_NAME_PRE j get t j
+end
+nl = add len DO_NAME_PRE dn
+do_jb_reset
+do_jb_str DO_J_NAME
+do_jb_safe part nm 0 nl
+do_jb_str DO_J_REG
+do_jb_safe_cfg 256 get g_cnum 1
+do_jb_str DO_J_SIZE
+do_jb_safe_cfg 0 get g_cnum 0
+do_jb_str DO_J_IMG
+do_jb_safe_cfg 512 get g_cnum 2
+do_jb_str DO_J_SSH
+do_jb_safe_cfg 768 get g_cnum 3
+do_jb_str DO_J_TAGS
+ret lt get g_jblen 0 sub len g_jbody 1
+end
+
+fn do_pkt_reset pkt edit uchar * pos edit ulong * to void
+put pkt 0 0
+put pkt 1 0
+put pos 0 2
+put pos 1 0
+end
+
+fn do_pkt_push pkt edit uchar * pos edit ulong * arg view uchar * to bool
+p = get pos 0
+c = get pos 1
+n = len arg
+if gt add add p 2 n len pkt
+ret false
+end
+put pkt p uchar and n 255
+put pkt add p 1 uchar shr n 8
+for i ulong n bound 4096
+put pkt add add p 2 i get arg i
+end
+put pos 0 add add p 2 n
+c = add c 1
+put pos 1 c
+put pkt 0 uchar and c 255
+put pkt 1 uchar shr c 8
+ret true
+end
+
+fn do_spawn_bounded pkt view uchar * plen ulong dlns long to ulong
+pid = fork
+if lt pid 0
+ret 512
+end
+if eq pid 0
+r = execprog pkt 0 plen
+exit 127
+end
+while true bound 36000
+w = waitpid int pid g_wstat 0 4 1
+if eq w pid
+if ne get g_wstat 0 0
+ret add 256 ulong get g_wstat 0
+end
+ret ulong get g_wstat 1
+end
+if lt w 0
+ret 512
+end
+if ge monons dlns
+kz = killpid int pid 9
+w2 = waitpid int pid g_wstat 0 4 0
+ret 124
+end
+sz = sleepns 200000000
+end
+kz2 = killpid int pid 9
+w3 = waitpid int pid g_wstat 0 4 0
+ret 124
+end
+
+fn do_pkt_push_cfg pkt edit uchar * pos edit ulong * off ulong n ulong to bool
+t = new uchar 2048 0
+for i ulong n bound 2048
+put t i get g_cfg add off i
+end
+ret do_pkt_push pkt pos part t 0 n
+end
+
+fn do_exec_mock ip view uchar * dlns long to ulong
+pkt = new uchar 8192 0
+pos = new ulong 2 0
+do_pkt_reset pkt pos
+z0 = do_pkt_push_cfg pkt pos 7168 get g_cnum 9
+z1 = do_pkt_push pkt pos ip
+z2 = do_pkt_push_cfg pkt pos 1024 get g_cnum 4
+z3 = do_pkt_push_cfg pkt pos 2048 get g_cnum 5
+z4 = do_pkt_push_cfg pkt pos 4096 get g_cnum 6
+ret do_spawn_bounded pkt get pos 0 dlns
+end
+
+fn do_ssh_opts pkt edit uchar * pos edit ulong * to void
+z0 = do_pkt_push pkt pos DO_SSH_O
+z1 = do_pkt_push pkt pos DO_SSH_BATCH
+z2 = do_pkt_push pkt pos DO_SSH_O
+z3 = do_pkt_push pkt pos DO_SSH_HK
+z4 = do_pkt_push pkt pos DO_SSH_O
+z5 = do_pkt_push pkt pos DO_SSH_CT
+end
+
+fn do_build_target dst edit uchar * ip view uchar * suf view uchar * to ulong
+p = ulong 0
+for i0 ulong len DO_SCP_PRE bound 16
+put dst p get DO_SCP_PRE i0
+p = add p 1
+end
+for i1 ulong len ip bound 64
+put dst p get ip i1
+p = add p 1
+end
+for i2 ulong len suf bound 128
+put dst p get suf i2
+p = add p 1
+end
+ret p
+end
+
+fn do_ssh_scp_up ip view uchar * dlns long to ulong
+pkt = new uchar 8192 0
+pos = new ulong 2 0
+tgt = new uchar 256 0
+bn = new uchar 1024 0
+for i0 ulong get g_cnum 4 bound 1024
+put bn i0 get g_cfg add 1024 i0
+end
+tl = do_build_target tgt ip DO_SCP_REM
+do_pkt_reset pkt pos
+z0 = do_pkt_push pkt pos DO_BIN_SCP
+do_ssh_opts pkt pos
+z1 = do_pkt_push pkt pos part bn 0 get g_cnum 4
+z2 = do_pkt_push pkt pos part tgt 0 tl
+ret do_spawn_bounded pkt get pos 0 dlns
+end
+
+fn do_ssh_run_cmd ip view uchar * dlns long to ulong
+pkt = new uchar 8192 0
+pos = new ulong 2 0
+tgt = new uchar 256 0
+rcmd = new uchar 3072 0
+rp = ulong 0
+for i1 ulong len DO_REM_RUN bound 256
+put rcmd rp get DO_REM_RUN i1
+rp = add rp 1
+end
+for i2 ulong get g_cnum 5 bound 2048
+put rcmd rp get g_cfg add 2048 i2
+rp = add rp 1
+end
+tl2 = do_build_target tgt ip part DO_SCP_REM 0 0
+do_pkt_reset pkt pos
+z3 = do_pkt_push pkt pos DO_BIN_SSH
+do_ssh_opts pkt pos
+z4 = do_pkt_push pkt pos part tgt 0 tl2
+z5 = do_pkt_push pkt pos part rcmd 0 rp
+ret do_spawn_bounded pkt get pos 0 dlns
+end
+
+fn do_ssh_scp_down ip view uchar * dlns long to ulong
+pkt = new uchar 8192 0
+pos = new ulong 2 0
+tgt = new uchar 256 0
+ob = new uchar 1024 0
+for i3 ulong get g_cnum 6 bound 1024
+put ob i3 get g_cfg add 4096 i3
+end
+tl3 = do_build_target tgt ip DO_SCP_RES
+do_pkt_reset pkt pos
+z6 = do_pkt_push pkt pos DO_BIN_SCP
+do_ssh_opts pkt pos
+z7 = do_pkt_push pkt pos part tgt 0 tl3
+z8 = do_pkt_push pkt pos part ob 0 get g_cnum 6
+ret do_spawn_bounded pkt get pos 0 dlns
+end
+
+fn do_exec_ssh_all ip view uchar * dlns long to ulong
+rc = do_ssh_scp_up ip dlns
+if ne rc 0
+ret rc
+end
+rc = do_ssh_run_cmd ip dlns
+if ne rc 0
+ret rc
+end
+ret do_ssh_scp_down ip dlns
+end
+
+fn do_poll_once cs edit uchar * st view uchar * did ulong to ulong
+rc = do_api_get cs st did
+if ne rc 0
+ret 0
+end
+if ne get g_http_code 0 200
+ret 0
+end
+sb = new uchar 64 0
+sl = do_json_droplet_status sb
+if ne sl len DO_ST_ACTIVE
+ret 0
+end
+if eq do_streq part sb 0 sl DO_ST_ACTIVE false
+ret 0
+end
+ip = new uchar 64 0
+il = do_json_pub_ip ip
+if eq il 0
+ret 0
+end
+for j ulong il bound 64
+put g_cfg add 8448 j get ip j
+end
+put g_cnum 11 il
+ret il
+end
+
+fn do_wait_active cs edit uchar * st view uchar * did ulong to ulong
+dlns = add monons 240000000000
+for p ulong 120 bound 120
+if ge monons dlns
+ret 0
+end
+il = do_poll_once cs st did
+if gt il 0
+ret il
+end
+sz = sleepns 2000000000
+end
+ret 0
+end
+
+fn do_fdword off ulong to int
+x = ulong 0
+for i ulong 4
+v = ulong get g_pfd add off i
+x = or x shl v mul i 8
+end
+ret int x
+end
+
+fn do_watchdog_loop rfd int ppid int cs edit uchar * st view uchar * to void
+did = get g_cnum 16
+dlns = add monons long mul add get g_cnum 13 2 1000000000
+while true bound 10000
+w = waitio rfd 1 1000000000
+if lt w 0
+break
+end
+if ne and w 24 0
+z0 = do_api_delete_wait cs st did
+break
+end
+if ge monons dlns
+z1 = do_api_delete_wait cs st did
+k0 = killpid ppid 15
+break
+end
+end
+z2 = fclose rfd
+exit 0
+end
+
+fn do_cfg_rate to ulong
+sl = new uchar 256 0
+rg = new uchar 256 0
+for i0 ulong get g_cnum 0 bound 256
+put sl i0 get g_cfg i0
+end
+for i1 ulong get g_cnum 1 bound 256
+put rg i1 get g_cfg add 256 i1
+end
+ret do_slug_rate part sl 0 get g_cnum 0 part rg 0 get g_cnum 1
+end
+
+fn do_run_preflight cs edit uchar * st edit uchar * na ulong to int
+put g_cnum 14 DO_MAX_CENTS_CAP
+if eq do_parse_common 2 na 9999
+do_wstr 2 DO_MSG_USAGE
+ret 2
+end
+if or eq get g_cnum 0 0 or eq get g_cnum 1 0 or eq get g_cnum 2 0 or eq get g_cnum 3 0 or eq get g_cnum 4 0 or eq get g_cnum 5 0 eq get g_cnum 6 0
+do_wstr 2 DO_MSG_USAGE
+ret 2
+end
+if eq do_init_paths_and_tok false
+do_wstr 2 DO_MSG_TOKERR
+ret int DO_ERR_TOKEN
+end
+brc = do_run_bchk_cfg
+if ne brc 0
+do_wstr 2 DO_MSG_BREF
+do_wu64 2 brc
+do_wstr 2 DO_MSG_NL
+ret int brc
+end
+if ne do_trust_load st 0
+do_wstr 2 DO_MSG_TLSERR
+ret 70
+end
+rid = ulong 1
+rn = realns
+if gt rn 0
+rid = add mul ulong rn 100 ulong getpid
+end
+put g_cnum 17 rid
+rate = do_cfg_rate
+put g_cnum 18 rate
+est = do_est_cents rate get g_cnum 13
+z0 = do_append_ledger_row DO_ACT_RESERVE est 0 DO_ACT_RESERVE
+if eq do_prep_create_json false
+z1 = do_append_ledger_row DO_ACT_DESTROYED 0 0 DO_MSG_DELFL
+ret 71
+end
+if ne do_api_create cs st 0
+do_print_api_err 71 cs
+z2 = do_append_ledger_row DO_ACT_DESTROYED 0 0 DO_MSG_DELFL
+ret 71
+end
+put g_cnum 16 do_json_droplet_id
+ret 0
+end
+
+fn do_run_print_done did ulong remrc ulong delok bool act_c ulong to void
+do_wstr 1 DO_MSG_DONE1
+do_wu64 1 did
+do_wstr 1 DO_MSG_DONE2
+do_wu64 1 remrc
+do_wstr 1 DO_MSG_DONE3
+if delok
+do_wu64 1 1
+else
+do_wu64 1 0
+end
+do_wstr 1 DO_MSG_DONE4
+do_wu64 1 act_c
+do_wstr 1 DO_MSG_NL
+end
+
+fn do_run_worker cs edit uchar * st view uchar * did ulong dlns long to ulong
+ipl = do_wait_active cs st did
+if eq ipl 0
+ret 73
+end
+ip = new uchar 64 0
+for i ulong ipl bound 64
+put ip i get g_cfg add 8448 i
+end
+if gt get g_cnum 9 0
+ret do_exec_mock part ip 0 ipl dlns
+end
+ret do_exec_ssh_all part ip 0 ipl dlns
+end
+
+fn do_start_watchdog cs edit uchar * st view uchar * wfd_out edit int * to long
+pr = pipefds g_pfd 0 len g_pfd 524288
+if ne pr 0
+put wfd_out 0 int -1
+ret -1
+end
+rfd = do_fdword 0
+wfd = do_fdword 4
+wpid = fork
+if eq wpid 0
+zc = fclose wfd
+do_watchdog_loop rfd int getppid cs st
+end
+zc2 = fclose rfd
+if gt wpid 0
+put wfd_out 0 wfd
+ret wpid
+end
+zc3 = fclose wfd
+put wfd_out 0 int -1
+ret -1
+end
+
+fn do_stop_watchdog wpid long wfd int to void
+if ge wpid 0
+kz = killpid int wpid 15
+wz = waitpid int wpid g_wstat 0 4 0
+end
+if ge wfd 0
+zc = fclose wfd
+end
+end
+
+fn do_run_finish t0 long did ulong remrc ulong delok bool to int
+el_s = ulong 1
+if gt sub monons t0 1000000000
+el_s = div ulong sub monons t0 1000000000
+end
+act_c = do_est_cents get g_cnum 18 el_s
+z3 = do_append_ledger_row DO_ACT_DESTROYED act_c did DO_ACT_DESTROYED
+do_run_print_done did remrc delok act_c
+if eq delok false
+ret 72
+end
+ret int remrc
+end
+
+fn do_cmd_run cs edit uchar * st edit uchar * na ulong to int
+prc = do_run_preflight cs st na
+if ne prc 0
+ret prc
+end
+did = get g_cnum 16
+t0 = monons
+dlns = add t0 long mul get g_cnum 13 1000000000
+wfd_out = new int 1 0
+put wfd_out 0 int -1
+wpid = do_start_watchdog cs st wfd_out
+remrc = do_run_worker cs st did dlns
+delok = do_api_delete_wait cs st did
+do_stop_watchdog wpid get wfd_out 0
+ret do_run_finish t0 did remrc delok
+end
+
+fn do_is_cmd cn ulong cmd view uchar * lit view uchar * to bool
+if ne cn len lit
+ret false
+end
+ret do_streq part cmd 0 cn lit
+end
+
+fn main to int
+na = argcnt
+if lt na 2
+do_wstr 2 DO_MSG_USAGE
+ret 2
+end
+cmd = new uchar 64 0
+cn = do_arg_get 1 cmd
+cs = new uchar TLCSZ 0
+st = new uchar 262144 0
+do_api_defaults
+if do_is_cmd cn cmd DO_CMD_BCHK
+ret do_cmd_bchk ulong na
+end
+if do_is_cmd cn cmd DO_CMD_LIST
+if eq do_parse_common 2 ulong na 9999
+do_wstr 2 DO_MSG_USAGE
+ret 2
+end
+ret do_cmd_list cs st
+end
+if do_is_cmd cn cmd DO_CMD_DESTROY
+ret do_cmd_destroy cs st ulong na
+end
+if do_is_cmd cn cmd DO_CMD_SWEEP
+if eq do_parse_common 2 ulong na 9999
+ret 2
+end
+ret do_cmd_sweep cs st
+end
+if do_is_cmd cn cmd DO_CMD_RUN
+ret do_cmd_run cs st ulong na
+end
+do_wstr 2 DO_MSG_USAGE
+ret 2
+end
