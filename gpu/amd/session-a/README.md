@@ -19,7 +19,7 @@ sh /tmp/session-a-out/amd-session-a-bundle/run-session-a.sh --dry
    sh run-session-a.sh
    ```
    To include Stage 5 (interleaved 3x E2 `plan3` vs. baseline `plan` + control), export `AMDSERVE_WEIGHTS`, `AMDSERVE_PLAN`, and optionally `AMDSERVE_CONTROL_PLAN` (and `OMEGA_KFD_NODE=<N>` if already known).
-3. Pull `amd-session-a-results.tar.gz` and verify its SHA-256 against the final line of `results/summary.log`.
+3. Pull `amd-session-a-results.tar.gz` and verify it with `sha256sum -c amd-session-a-results.tar.gz.sha256` (the runner also prints the digest on its last line). A rerun never deletes an earlier run: its `results/`, archive and digest move to `prior-runs/` first.
 
 ## Stages
 
