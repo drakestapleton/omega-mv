@@ -63,7 +63,7 @@ Beyond the compiler (`seed/`) and GPU layer (`gpu/`), `omega-mv` integrates the 
 
 ---
 
-## 8.7 `si/` — Front Door, Tooling, Ledger & Editors (`501` Gated Units)
+## 8.7 `si/` — Front Door, Tooling, Ledger & Editors (`503` Gated Units)
 
 - **Master Ledger (`si/STACK.tsv`):** Canonical index of every SI repository, Radicle/Interplane ID, commit hash, and integration status.
 - **Developer & Agent Tooling:** `si/mcp/` (Omega MCP server), `si/harness/` & `si/aien-harness/` (workflow/eval gates), `si/inquisitor/` (code gatekeeper & secrets scanner), `si/agent-archive/` (hash-chained provenance archive), `si/harvester/`.

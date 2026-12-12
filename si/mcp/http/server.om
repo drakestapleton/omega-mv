@@ -1,0 +1,2052 @@
+note si/mcp/http/server.om -- omega-mcp-http: the Omega MCP server over HTTP for claude.ai (DRA-945).
+note Compose (one unit; no om2 line here):
+note   { printf 'om2\n'; cat om/tls/sha2.om om/tls/hkdf.om seed/net/http.om seed/net/notls.om \
+note     si/mcp/http/server.om; } | seed/out/omc > omega-mcp-http
+note Run: omega-mcp-http CONFIG   (format: si/mcp/http/omega-mcp-http.conf.example)
+note
+note What it is. A plain HTTP/1.1 server on a loopback address, meant to sit behind the HTTPS front
+note that already serves the host (TLS ends there). It speaks MCP Streamable HTTP on POST /mcp and
+note forwards each JSON-RPC message, as one line, to a fresh copy of the stdio omega-mcp server
+note (mcp_exec + mcp_arg from the config), which keeps its own bwrap/prlimit sandbox per tool call.
+note The child's answer line comes back as application/json; no answer (a notification) is 202.
+note
+note Sign-in. Every /mcp request needs `Authorization: Bearer <access token>`; without one the answer
+note is 401 with a WWW-Authenticate header that points at the protected-resource metadata, which is
+note how claude.ai finds the sign-in. This program is its own OAuth 2.1 authorization server for one
+note pre-registered client (client_id + client secret, entered in claude.ai's custom connector
+note dialog): GET /authorize shows a passphrase page, POST /authorize checks the passphrase and
+note redirects back with a code, POST /token swaps the code (PKCE S256 required) or a refresh token
+note for tokens. Tokens are HMAC-SHA256 signed with a 32-byte key drawn from getrandom at start-up
+note and never written anywhere, so a restart signs everyone out. The config holds only SHA-256
+note hashes of the client secret and of the passphrase.
+note
+note Limits. At most max_conn connections are served at once (one forked worker each; more get 503).
+note All requests share one token bucket (rate_per_min, burst; empty -> 429 + Retry-After). Wrong
+note passphrases count in a window (signin_fail_max per signin_window_s; then 429 for the rest of
+note the window). An authorization code works once. Shared counters live in state_file under flock.
+note
+note Routes
+note   POST /mcp                                      bearer token -> MCP (200 JSON / 202)
+note   GET|DELETE /mcp                                bearer token -> 405 (no server-sent stream)
+note   GET /.well-known/oauth-protected-resource[/mcp]  RFC 9728 metadata
+note   GET /.well-known/oauth-authorization-server     RFC 8414 metadata
+note   GET|POST /authorize                            passphrase page / code redirect
+note   POST /token                                    authorization_code and refresh_token grants
+note   GET /health                                    {"ok":true}
+
+note ---- globals (only what host words touch directly, or what main fills once before forking)
+global gv ulong 64
+note gs: 0..32 sha256(client secret), 32..64 sha256(passphrase), config strings from 64
+global gs uchar 8192
+global gkey uchar 32
+global pk uchar 4096
+global wst uchar 8
+global fds uchar 8
+global kids ulong 64
+global st uchar 1088
+global rnd uchar 16
+
+const G_PORT ulong 0
+const G_IP ulong 1
+const G_MAXC ulong 2
+const G_RATE ulong 3
+const G_BURST ulong 4
+const G_FMAX ulong 5
+const G_FWIN ulong 6
+const G_ATTL ulong 7
+const G_RTTL ulong 8
+const G_MTMO ulong 9
+const G_PKL ulong 10
+const G_PKN ulong 11
+const G_PKOV ulong 12
+const G_HSEC ulong 13
+const G_HPW ulong 14
+const G_GSP ulong 15
+const G_PUBO ulong 16
+const G_PUBL ulong 17
+const G_CIDO ulong 18
+const G_CIDL ulong 19
+const G_REDO ulong 20
+const G_REDL ulong 21
+const G_STFO ulong 22
+const G_STFL ulong 23
+const G_IPSET ulong 24
+
+note state file layout (little-endian u64): 0 bucket milli-tokens, 8 bucket time (ms of monons),
+note 16 failed sign-ins, 24 window start (ms), 32 ring index, 64.. 32 used-code tags of 32 bytes
+const STLEN ulong 1088
+const ofrd int 557056
+const ofst int 557122
+const ofstn int 557634
+
+note ---- config keys
+text k_port "port"
+text k_bind "bind"
+text k_pub "public_url"
+text k_cid "client_id"
+text k_csec "client_secret_sha256"
+text k_pw "passphrase_sha256"
+text k_stf "state_file"
+text k_exe "mcp_exec"
+text k_arg "mcp_arg"
+text k_red "redirect_uri"
+text k_maxc "max_conn"
+text k_rate "rate_per_min"
+text k_burst "burst"
+text k_fmax "signin_fail_max"
+text k_fwin "signin_window_s"
+text k_attl "access_ttl_s"
+text k_rttl "refresh_ttl_s"
+text k_mtmo "mcp_timeout_s"
+text d_red "https://claude.ai/api/mcp/auth_callback"
+text t_https "https://"
+text t_http "http://"
+
+note ---- routes and header names
+text p_mcp "/mcp"
+text p_prm "/.well-known/oauth-protected-resource"
+text p_prm2 "/.well-known/oauth-protected-resource/mcp"
+text p_asm "/.well-known/oauth-authorization-server"
+text p_auth "/authorize"
+text p_tok "/token"
+text p_health "/health"
+text m_get "GET"
+text m_post "POST"
+text m_head "HEAD"
+text m_del "DELETE"
+text n_authz "authorization"
+text n_origin "origin"
+text v_bearer "bearer "
+text v_basic "basic "
+text o_ai "https://claude.ai"
+text o_com "https://claude.com"
+
+note ---- response pieces
+text h_ctype "Content-Type"
+text h_cache "Cache-Control"
+text h_retry "Retry-After"
+text h_wwwa "WWW-Authenticate"
+text h_loc "Location"
+text h_allow "Allow"
+text h_xfo "X-Frame-Options"
+text h_csp "Content-Security-Policy"
+text h_ref "Referrer-Policy"
+text h_nosniff "X-Content-Type-Options"
+text v_json "application/json"
+text v_html "text/html; charset=utf-8"
+text v_text "text/plain; charset=utf-8"
+text v_nostore "no-store"
+text v_deny "DENY"
+text v_csp "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+text v_noref "no-referrer"
+text v_nosniff "nosniff"
+text v_post "POST"
+text v_basicr "Basic realm=\"omega-mcp\""
+text w_rm1 "Bearer resource_metadata=\""
+text w_rm2 "/.well-known/oauth-protected-resource\""
+text w_inv "\", error=\"invalid_token\""
+text b_ok "{\"ok\":true}"
+text b_unauth "{\"error\":\"unauthorized\",\"error_description\":\"sign in first: send Authorization: Bearer <token>\"}"
+text b_toomany "too many requests; try again shortly\n"
+text b_busy "busy; try again shortly\n"
+text b_forbid "origin not allowed\n"
+text b_badreq "bad request\n"
+text b_toobig "request too large\n"
+text b_nostate "server state unavailable\n"
+text b_gw "the MCP server did not answer\n"
+text b_gwto "the MCP server took too long\n"
+text b_badauth "This sign-in request is not valid for this server. Start again from Claude.\n"
+text b_locked "Too many wrong passphrases. Wait a while, then start again from Claude.\n"
+text b_notfound "not found\n"
+
+note ---- JSON documents
+text j_prm1 "{\"resource\":\""
+text j_prm2 "/mcp\",\"authorization_servers\":[\""
+text j_prm3 "\"],\"bearer_methods_supported\":[\"header\"],\"scopes_supported\":[\"omega\"],\"resource_name\":\"Omega MCP\"}"
+text j_as1 "{\"issuer\":\""
+text j_as2 "\",\"authorization_endpoint\":\""
+text j_as3 "/authorize\",\"token_endpoint\":\""
+text j_as4 "/token\",\"response_types_supported\":[\"code\"],\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],\"code_challenge_methods_supported\":[\"S256\"],\"token_endpoint_auth_methods_supported\":[\"client_secret_post\",\"client_secret_basic\"],\"scopes_supported\":[\"omega\"]}"
+text j_tk1 "{\"access_token\":\""
+text j_tk2 "\",\"token_type\":\"Bearer\",\"expires_in\":"
+text j_tk3 ",\"refresh_token\":\""
+text j_tk4 "\",\"scope\":\"omega\"}"
+text j_err1 "{\"error\":\""
+text j_err2 "\"}"
+text e_req "invalid_request"
+text e_cli "invalid_client"
+text e_grant "invalid_grant"
+text e_ugt "unsupported_grant_type"
+
+note ---- sign-in page
+text g_1 "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Omega MCP sign-in</title></head><body style=\"font-family:system-ui,sans-serif;max-width:30em;margin:4em auto;padding:0 1em\"><h1>Omega MCP</h1><p>Claude is asking to use your Omega MCP server. Enter your passphrase to allow it.</p>"
+text g_wrong "<p style=\"color:#b00\">That passphrase is not right.</p>"
+text g_2 "<form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"q\" value=\""
+text g_3 "\"><p><input type=\"password\" name=\"pw\" autocomplete=\"current-password\" autofocus required style=\"width:100%;padding:.5em\"></p><p><button type=\"submit\" style=\"padding:.5em 1.5em\">Allow</button></p></form></body></html>"
+
+note ---- form and query parameter names, grant values
+text q_q "q"
+text q_pw "pw"
+text q_cid "client_id"
+text q_red "redirect_uri"
+text q_rt "response_type"
+text q_cc "code_challenge"
+text q_ccm "code_challenge_method"
+text q_state "state"
+text q_res "resource"
+text q_gt "grant_type"
+text q_code "code"
+text q_cv "code_verifier"
+text q_csec "client_secret"
+text q_rtok "refresh_token"
+text v_code "code"
+text v_s256 "S256"
+text v_gac "authorization_code"
+text v_grt "refresh_token"
+text l_code "?code="
+text l_code2 "&code="
+text l_state "&state="
+text t_mfd "omega-mcp-http-req"
+text t_portl "PORT "
+text t_usage "usage: omega-mcp-http CONFIG\n"
+text t_cfgbad "omega-mcp-http: config error on line "
+text t_cfgmiss "omega-mcp-http: config is missing a required key or a value is out of range\n"
+text t_rnd "omega-mcp-http: getrandom failed\n"
+text t_stf "omega-mcp-http: cannot create state_file\n"
+text t_lis "omega-mcp-http: cannot listen\n"
+text t_cfgopen "omega-mcp-http: cannot read the config file\n"
+
+note ======== small helpers
+fn umin a ulong b ulong to ulong
+if lt a b
+ret a
+end
+ret b
+end
+
+fn wfd fd int b view uchar * to void
+p = ulong 0
+for it ulong 4096
+if ge p len b
+ret
+end
+w = write fd b p sub len b p
+if le w 0
+ret
+end
+p = add p ulong w
+end
+end
+
+note decw: decimal digits of v into o at p; returns the new p (o must have room)
+fn decw o edit uchar * p ulong v ulong to ulong
+d = new uchar 20 0
+i = ulong 20
+x = v
+for it ulong 20
+i = sub i 1
+put d i uchar add rem x 10 48
+x = div x 10
+if eq x 0
+break
+end
+end
+q = p
+for k ulong sub 20 i
+if lt q len o
+put o q get d add i k
+end
+q = add q 1
+end
+ret q
+end
+
+note app: append s to o at p; returns the new p (past len o means it did not fit)
+fn app o edit uchar * p ulong s view uchar * to ulong
+q = p
+for i ulong len s
+if lt q len o
+put o q get s i
+end
+q = add q 1
+end
+ret q
+end
+
+note appgs: append gs[off, off+n) to o at p
+fn appgs o edit uchar * p ulong off ulong n ulong to ulong
+q = p
+for i ulong n
+if lt q len o
+put o q get gs add off i
+end
+q = add q 1
+end
+ret q
+end
+
+note gseq: a equals gs[off, off+n)
+fn gseq a view uchar * off ulong n ulong to bool
+if ne len a n
+ret false
+end
+for i ulong n
+if ne get a i get gs add off i
+ret false
+end
+end
+ret true
+end
+
+note gseqh: constant-time equality of a 32-byte digest with gs[off, off+32)
+fn gseqh d view uchar * off ulong to bool
+x = uchar 0
+for i ulong 32
+x = or x xor get d i get gs add off i
+end
+ret eq x 0
+end
+
+note pubis: a equals public_url followed by suffix s
+fn pubis a view uchar * s view uchar * to bool
+o = get gv G_PUBO
+n = get gv G_PUBL
+if ne len a add n len s
+ret false
+end
+if not gseq view part a 0 n o n
+ret false
+end
+ret heq view part a n len s s
+end
+
+note unres: an RFC 3986 unreserved byte (A-Z a-z 0-9 - . _ ~)
+fn unres c uchar to bool
+if and ge c 65 le c 90
+ret true
+end
+if and ge c 97 le c 122
+ret true
+end
+if and ge c 48 le c 57
+ret true
+end
+ret or or eq c 45 eq c 46 or eq c 95 eq c 126
+end
+
+note hexu: an uppercase hex digit
+fn hexu v ulong to uchar
+if lt v 10
+ret uchar add v 48
+end
+ret uchar add v 55
+end
+
+note pctw: append s percent-encoded (unreserved bytes kept) to o at p
+fn pctw o edit uchar * p ulong s view uchar * to ulong
+q = p
+for i ulong len s
+c = get s i
+if unres c
+if lt q len o
+put o q c
+end
+q = add q 1
+else
+if lt add q 2 len o
+put o q 37
+put o add q 1 hexu ulong shr c 4
+put o add q 2 hexu ulong and c 15
+end
+q = add q 3
+end
+end
+ret q
+end
+
+note ======== percent-decoding and parameter lookup (application/x-www-form-urlencoded)
+note pdec: decode s[p, e) into o; returns the length, or -3 (bad escape / does not fit)
+fn pdec s view uchar * p ulong e ulong o edit uchar * to long
+k = ulong 0
+i = p
+while lt i e bound 1048576
+if ge k len o
+ret -3
+end
+c = get s i
+if eq c 43
+put o k 32
+i = add i 1
+else
+if eq c 37
+if ge add i 2 e
+ret -3
+end
+a = hhexv get s add i 1
+b = hhexv get s add i 2
+if or gt a 15 gt b 15
+ret -3
+end
+put o k uchar or shl a 4 b
+i = add i 3
+else
+put o k c
+i = add i 1
+end
+end
+k = add k 1
+end
+ret long k
+end
+
+note fchr: first index of c in s[p, e), or e
+fn fchr s view uchar * p ulong e ulong c uchar to ulong
+for i ulong sub e p
+if eq get s add p i c
+ret add p i
+end
+end
+ret e
+end
+
+note pfind: value of parameter nm in q (a query or form body), decoded into o.
+note -1 absent, -2 given twice, -3 bad encoding or too long; else the length.
+fn pfind q view uchar * nm view uchar * o edit uchar * to long
+n = len q
+r = long -1
+p = ulong 0
+while le p n bound 1048576
+e = fchr q p n 38
+k = fchr q p e 61
+if heq view part q p sub k p nm
+if ne r -1
+ret -2
+end
+v = ulong k
+if lt k e
+v = add k 1
+end
+r = pdec q v e o
+if lt r 0
+ret -3
+end
+end
+p = add e 1
+end
+ret r
+end
+
+note ======== config
+fn isnum a view uchar * to bool
+if or eq len a 0 gt len a 18
+ret false
+end
+ret hdigits a
+end
+
+note hex64: 64 hex digits into gs[off, off+32)
+fn hex64 a view uchar * off ulong to bool
+if ne len a 64
+ret false
+end
+for i ulong 32
+h = hhexv get a mul i 2
+l = hhexv get a add mul i 2 1
+if or gt h 15 gt l 15
+ret false
+end
+put gs add off i uchar or shl h 4 l
+end
+ret true
+end
+
+note ipv4: dotted quad, or -1
+fn ipv4 a view uchar * to long
+v = ulong 0
+pt = ulong 0
+dig = ulong 0
+dots = ulong 0
+for i ulong len a
+c = get a i
+if eq c 46
+if eq dig 0
+ret -1
+end
+v = or shl v 8 pt
+pt = 0
+dig = 0
+dots = add dots 1
+else
+if or lt c 48 gt c 57
+ret -1
+end
+pt = add mul pt 10 ulong sub c 48
+dig = add dig 1
+if or gt pt 255 gt dig 3
+ret -1
+end
+end
+end
+if or ne dots 3 eq dig 0
+ret -1
+end
+ret long or shl v 8 pt
+end
+
+note gsput: copy a into gs at the cursor; record offset and length in gv slots so and sl
+fn gsput a view uchar * so ulong sl ulong to bool
+p = get gv G_GSP
+if gt add p len a 8192
+ret false
+end
+for i ulong len a
+put gs add p i get a i
+end
+put gv so p
+put gv sl len a
+put gv G_GSP add p len a
+ret true
+end
+
+fn pkreset to void
+put pk 0 0
+put pk 1 0
+put gv G_PKN 0
+put gv G_PKL 2
+put gv G_PKOV 0
+end
+
+fn pkadd s view uchar * to void
+l = get gv G_PKL
+n = len s
+if or gt add add l n 2 4096 ge get gv G_PKN 63
+put gv G_PKOV 1
+ret
+end
+put pk l uchar and n 255
+put pk add l 1 uchar shr n 8
+for i ulong n
+put pk add add l 2 i get s i
+end
+c = add get gv G_PKN 1
+put gv G_PKN c
+put pk 0 uchar and c 255
+put pk 1 uchar shr c 8
+put gv G_PKL add add l 2 n
+end
+
+note cfgnum: a positive decimal value for slot g within [lo, hi]
+fn cfgnum v view uchar * g ulong lo ulong hi ulong to bool
+if not isnum v
+ret false
+end
+x = hdecv v
+if or lt x lo gt x hi
+ret false
+end
+put gv g x
+ret true
+end
+
+note cfgkv: one `key value` line; false when the key is unknown or the value is bad
+fn cfgkv k view uchar * v view uchar * to bool
+if heq k k_port
+ret cfgnum v G_PORT 0 65535
+end
+if heq k k_bind
+r = ipv4 v
+if lt r 0
+ret false
+end
+put gv G_IP ulong r
+ret true
+end
+if heq k k_pub
+n = len v
+if gt n 0
+if eq get v sub n 1 47
+ret false
+end
+end
+s = ulong 0
+if ge n 9
+if heq view part v 0 8 t_https
+s = 8
+end
+end
+if and eq s 0 ge n 8
+if heq view part v 0 7 t_http
+s = 7
+end
+end
+if eq s 0
+ret false
+end
+for i ulong sub n s
+c = get v add s i
+if or or eq c 47 eq c 63 or eq c 35 le c 32
+ret false
+end
+end
+ret gsput v G_PUBO G_PUBL
+end
+if heq k k_cid
+if or eq len v 0 gt len v 200
+ret false
+end
+ret gsput v G_CIDO G_CIDL
+end
+if heq k k_red
+if eq len v 0
+ret false
+end
+ret gsput v G_REDO G_REDL
+end
+if heq k k_stf
+if eq len v 0
+ret false
+end
+ret gsput v G_STFO G_STFL
+end
+if heq k k_csec
+put gv G_HSEC 1
+ret hex64 v 0
+end
+if heq k k_pw
+put gv G_HPW 1
+ret hex64 v 32
+end
+if heq k k_exe
+if eq len v 0
+ret false
+end
+pkreset
+pkadd v
+ret eq get gv G_PKOV 0
+end
+if heq k k_arg
+if or eq get gv G_PKN 0 eq len v 0
+ret false
+end
+pkadd v
+ret eq get gv G_PKOV 0
+end
+if heq k k_maxc
+ret cfgnum v G_MAXC 1 64
+end
+if heq k k_rate
+ret cfgnum v G_RATE 1 100000
+end
+if heq k k_burst
+ret cfgnum v G_BURST 1 100000
+end
+if heq k k_fmax
+ret cfgnum v G_FMAX 1 1000
+end
+if heq k k_fwin
+ret cfgnum v G_FWIN 1 86400
+end
+if heq k k_attl
+ret cfgnum v G_ATTL 60 86400
+end
+if heq k k_rttl
+ret cfgnum v G_RTTL 60 31536000
+end
+if heq k k_mtmo
+ret cfgnum v G_MTMO 1 3600
+end
+ret false
+end
+
+note cfgparse: returns 0, or the 1-based number of the first bad line
+fn cfgparse cf view uchar * n ulong to ulong
+put gv G_GSP 64
+put gv G_PORT 18494
+put gv G_IP 2130706433
+put gv G_MAXC 8
+put gv G_RATE 120
+put gv G_BURST 30
+put gv G_FMAX 5
+put gv G_FWIN 900
+put gv G_ATTL 3600
+put gv G_RTTL 2592000
+put gv G_MTMO 180
+put gv G_HSEC 0
+put gv G_HPW 0
+put gv G_PUBL 0
+put gv G_CIDL 0
+put gv G_STFL 0
+put gv G_PKN 0
+put gv G_PKL 2
+put gv G_PKOV 0
+x = gsput d_red G_REDO G_REDL
+p = ulong 0
+line = ulong 0
+while lt p n bound 65536
+e = fchr cf p n 10
+line = add line 1
+a = p
+b = e
+for t ulong sub e p
+if or eq get cf sub b 1 32 or eq get cf sub b 1 13 eq get cf sub b 1 9
+b = sub b 1
+else
+break
+end
+end
+for t2 ulong sub b a
+if or eq get cf a 32 eq get cf a 9
+a = add a 1
+else
+break
+end
+end
+if lt a b
+if ne get cf a 35
+k = a
+for t3 ulong sub b a
+if or eq get cf k 32 eq get cf k 9
+break
+end
+k = add k 1
+end
+v = k
+for t4 ulong sub b k
+if or eq get cf v 32 eq get cf v 9
+v = add v 1
+else
+break
+end
+end
+if not cfgkv view part cf a sub k a view part cf v sub b v
+ret line
+end
+end
+end
+p = add e 1
+end
+ret 0
+end
+
+note cfgok: every required key is present
+fn cfgok to bool
+ok = and ne get gv G_HSEC 0 ne get gv G_HPW 0
+ok = and ok and ne get gv G_PUBL 0 ne get gv G_CIDL 0
+ok = and ok and ne get gv G_STFL 0 ne get gv G_PKN 0
+ret ok
+end
+
+note ======== shared state file (flock)
+fn stget o ulong to ulong
+v = ulong 0
+for i ulong 8
+v = or v shl ulong get st add o i mul i 8
+end
+ret v
+end
+
+fn stput o ulong v ulong to void
+for i ulong 8
+put st add o i uchar and shr v mul i 8 255
+end
+end
+
+note stopen: open and lock the state file and read it into st; -1 on failure
+fn stopen to long
+f = fopen gs get gv G_STFO get gv G_STFL ofst 384
+if lt f 0
+ret -1
+end
+r = flock int f 2
+if ne r 0
+c = fclose int f
+ret -1
+end
+n = pread int f st 0 STLEN 0
+if ne n long STLEN
+u = flock int f 8
+c2 = fclose int f
+ret -1
+end
+ret f
+end
+
+fn stclose f long to bool
+n = pwrite int f st 0 STLEN 0
+u = flock int f 8
+c = fclose int f
+ret eq n long STLEN
+end
+
+note stinit: create the state file with a full bucket
+fn stinit to bool
+for i ulong STLEN
+put st i 0
+end
+f = fopen gs get gv G_STFO get gv G_STFL ofstn 384
+if lt f 0
+ret false
+end
+stput 0 mul get gv G_BURST 1000
+stput 8 div ulong monons 1000000
+n = pwrite int f st 0 STLEN 0
+c = fclose int f
+ret eq n long STLEN
+end
+
+note ratetake: take one request token. 0 = go, >0 = seconds to wait, <0 = state unavailable
+fn ratetake to long
+f = stopen
+if lt f 0
+ret -1
+end
+now = div ulong monons 1000000
+tok = stget 0
+last = stget 8
+if lt now last
+last = now
+end
+el = umin sub now last 600000
+rate = get gv G_RATE
+cap = mul get gv G_BURST 1000
+add1 = div mul el mul rate 1000 60000
+tok = umin add tok add1 cap
+if ge tok cap
+last = now
+else
+last = add last el
+end
+r = long 0
+if ge tok 1000
+tok = sub tok 1000
+else
+r = long add div mul sub 1000 tok 60 rate 1
+end
+stput 0 tok
+stput 8 last
+if not stclose f
+ret -1
+end
+ret r
+end
+
+note signin: mode 0 asks whether sign-in is locked (seconds left, 0 = open); mode 1 records a
+note failure and answers the same question afterwards. <0 = state unavailable
+fn signin mode ulong to long
+f = stopen
+if lt f 0
+ret -1
+end
+now = div ulong monons 1000000
+cnt = stget 16
+ws = stget 24
+win = mul get gv G_FWIN 1000
+if or lt now ws ge sub now ws win
+if eq mode 1
+cnt = 0
+ws = now
+end
+if eq mode 0
+cnt = 0
+end
+end
+if eq mode 1
+cnt = add cnt 1
+stput 16 cnt
+stput 24 ws
+end
+r = long 0
+if ge cnt get gv G_FMAX
+left = ulong 0
+if and ge now ws lt sub now ws win
+left = sub win sub now ws
+end
+r = long add div left 1000 1
+end
+if not stclose f
+ret -1
+end
+ret r
+end
+
+note codeuse: record a code's tag (32 bytes); true when it was not seen before
+fn codeuse tag view uchar * to long
+f = stopen
+if lt f 0
+ret -1
+end
+seen = false
+for e ulong 32
+o = add 64 mul e 32
+same = true
+for i ulong 32
+if ne get st add o i get tag i
+same = false
+end
+end
+if same
+seen = true
+end
+end
+if not seen
+ix = rem stget 32 32
+o2 = add 64 mul ix 32
+for j ulong 32
+put st add o2 j get tag j
+end
+stput 32 add ix 1
+end
+if not stclose f
+ret -1
+end
+if seen
+ret 0
+end
+ret 1
+end
+
+note ======== tokens: kind (1 byte) + expiry (16 hex, unix seconds) + payload + HMAC (64 hex)
+fn nowsec to ulong
+ret div ulong realns 1000000000
+end
+
+fn tokmac t view uchar * mac edit uchar * to void
+k = new uchar 32 0
+for i ulong 32
+put k i get gkey i
+end
+c = new ulong 96 0
+hmac_init 256 c k
+hmac_update c t
+x = hmac_final c mac
+end
+
+fn hexw o edit uchar * p ulong v view uchar * to ulong
+q = p
+for i ulong len v
+c = get v i
+put o q hhexd ulong shr c 4
+put o add q 1 hhexd ulong and c 15
+q = add q 2
+end
+ret q
+end
+
+note tokmake: o (256 bytes) gets the token; returns its length
+fn tokmake kind uchar ttl ulong pay view uchar * o edit uchar 256 to ulong
+exp = add nowsec ttl
+put o 0 kind
+for i ulong 16
+put o add 1 i hhexd and shr exp mul sub 15 i 4 15
+end
+p = app o 17 pay
+mac = new uchar 32 0
+tokmac view part o 0 p mac
+ret hexw o p mac
+end
+
+note tokok: the token is well formed, of this kind, signed by us and not expired
+fn tokok t view uchar * kind uchar to bool
+n = len t
+if or lt n 81 gt n 256
+ret false
+end
+if ne get t 0 kind
+ret false
+end
+m = sub n 64
+mac = new uchar 32 0
+tokmac view part t 0 m mac
+hx = new uchar 64 0
+x = hexw hx 0 mac
+d = uchar 0
+for i ulong 64
+d = or d xor get hx i get t add m i
+end
+if ne d 0
+ret false
+end
+exp = ulong 0
+for j ulong 16
+h = hhexv get t add 1 j
+if gt h 15
+ret false
+end
+exp = or shl exp 4 h
+end
+ret gt exp nowsec
+end
+
+note newpay: 32 hex digits of fresh randomness into o; false if getrandom failed
+fn newpay o edit uchar 32 to bool
+r = random rnd 0 16 0
+if ne r 16
+ret false
+end
+for i ulong 16
+c = get rnd i
+put o mul i 2 hhexd ulong shr c 4
+put o add mul i 2 1 hhexd ulong and c 15
+end
+ret true
+end
+
+note ======== base64
+fn b64v c uchar to ulong
+if and ge c 65 le c 90
+ret ulong sub c 65
+end
+if and ge c 97 le c 122
+ret ulong add sub c 97 26
+end
+if and ge c 48 le c 57
+ret ulong add sub c 48 52
+end
+if or eq c 43 eq c 45
+ret 62
+end
+if or eq c 47 eq c 95
+ret 63
+end
+ret 64
+end
+
+fn b64c v ulong to uchar
+if lt v 26
+ret uchar add v 65
+end
+if lt v 52
+ret uchar add sub v 26 97
+end
+if lt v 62
+ret uchar add sub v 52 48
+end
+if eq v 62
+ret 45
+end
+ret 95
+end
+
+note b64dec: standard or url alphabet, '=' padding allowed at the end; -1 when malformed
+fn b64dec s view uchar * o edit uchar * to long
+acc = ulong 0
+bits = ulong 0
+k = ulong 0
+pad = false
+for i ulong len s
+c = get s i
+if eq c 61
+pad = true
+else
+if pad
+ret -1
+end
+v = b64v c
+if gt v 63
+ret -1
+end
+acc = or and shl acc 6 16777215 v
+bits = add bits 6
+if ge bits 8
+bits = sub bits 8
+if ge k len o
+ret -1
+end
+put o k uchar and shr acc bits 255
+k = add k 1
+end
+end
+end
+ret long k
+end
+
+note s256: base64url (no padding) of sha256(v) into o (43 bytes)
+fn s256 v view uchar * o edit uchar 43 to void
+d = new uchar 32 0
+x = sha2_digest 256 v d
+acc = ulong 0
+bits = ulong 0
+k = ulong 0
+for i ulong 32
+acc = or and shl acc 8 65535 ulong get d i
+bits = add bits 8
+for j ulong 2
+if ge bits 6
+bits = sub bits 6
+put o k b64c and shr acc bits 63
+k = add k 1
+end
+end
+end
+if gt bits 0
+put o k b64c and shl acc sub 6 bits 63
+end
+end
+
+note ======== responses
+fn sendb cs edit ulong 320 io edit uchar 131072 ct view uchar * b view uchar * to long
+r = hhname cs io h_ctype
+r = hfe r hhval cs io ct
+r = hfe r hhname cs io h_nosniff
+r = hfe r hhval cs io v_nosniff
+r = hfe r hhend cs io 0 len b
+r = hfe r hput cs io b
+ret hfe r hwfin cs io
+end
+
+fn rtext cs edit ulong 320 io edit uchar 131072 code ulong b view uchar * to long
+r = hrspst cs io code
+if lt r 0
+ret r
+end
+ret sendb cs io v_text b
+end
+
+fn r429 cs edit ulong 320 io edit uchar 131072 secs ulong to long
+r = hrspst cs io 429
+r = hfe r hhname cs io h_retry
+r = hfe r hhnum cs io secs
+if lt r 0
+ret r
+end
+ret sendb cs io v_text b_toomany
+end
+
+fn r401 cs edit ulong 320 io edit uchar 131072 bad bool to long
+w = new uchar 512 0
+p = app w 0 w_rm1
+p = appgs w p get gv G_PUBO get gv G_PUBL
+p = app w p w_rm2
+if bad
+p = sub p 1
+p = app w p w_inv
+end
+r = hrspst cs io 401
+r = hfe r hhname cs io h_wwwa
+r = hfe r hhval cs io view part w 0 umin p 512
+if lt r 0
+ret r
+end
+ret sendb cs io v_json b_unauth
+end
+
+fn rjerr cs edit ulong 320 io edit uchar 131072 code ulong e view uchar * basic bool to long
+w = new uchar 128 0
+p = app w 0 j_err1
+p = app w p e
+p = app w p j_err2
+r = hrspst cs io code
+r = hfe r hhname cs io h_cache
+r = hfe r hhval cs io v_nostore
+if basic
+r = hfe r hhname cs io h_wwwa
+r = hfe r hhval cs io v_basicr
+end
+if lt r 0
+ret r
+end
+ret sendb cs io v_json view part w 0 p
+end
+
+fn rhealth cs edit ulong 320 io edit uchar 131072 to long
+r = hrspst cs io 200
+if lt r 0
+ret r
+end
+ret sendb cs io v_json b_ok
+end
+
+fn rprm cs edit ulong 320 io edit uchar 131072 to long
+w = new uchar 2048 0
+po = get gv G_PUBO
+pl = get gv G_PUBL
+p = app w 0 j_prm1
+p = appgs w p po pl
+p = app w p j_prm2
+p = appgs w p po pl
+p = app w p j_prm3
+r = hrspst cs io 200
+if lt r 0
+ret r
+end
+ret sendb cs io v_json view part w 0 umin p 2048
+end
+
+fn rasm cs edit ulong 320 io edit uchar 131072 to long
+w = new uchar 2048 0
+po = get gv G_PUBO
+pl = get gv G_PUBL
+p = app w 0 j_as1
+p = appgs w p po pl
+p = app w p j_as2
+p = appgs w p po pl
+p = app w p j_as3
+p = appgs w p po pl
+p = app w p j_as4
+r = hrspst cs io 200
+if lt r 0
+ret r
+end
+ret sendb cs io v_json view part w 0 umin p 2048
+end
+
+note ======== the sign-in page
+note escw: HTML-attribute-escape s into o at p
+fn escw o edit uchar * p ulong s view uchar * to ulong
+q = p
+for i ulong len s
+c = get s i
+if or or eq c 38 eq c 60 or or eq c 62 eq c 34 eq c 39
+if lt add q 5 len o
+put o q 38
+put o add q 1 35
+put o add q 2 uchar add div c 10 48
+put o add q 3 uchar add rem c 10 48
+put o add q 4 59
+end
+q = add q 5
+else
+if lt q len o
+put o q c
+end
+q = add q 1
+end
+end
+ret q
+end
+
+fn rpage cs edit ulong 320 io edit uchar 131072 code ulong q view uchar * wrong bool to long
+w = new uchar 65536 0
+p = app w 0 g_1
+if wrong
+p = app w p g_wrong
+end
+p = app w p g_2
+p = escw w p q
+p = app w p g_3
+if gt p 65536
+ret rtext cs io 414 b_badreq
+end
+r = hrspst cs io code
+r = hfe r hhname cs io h_cache
+r = hfe r hhval cs io v_nostore
+r = hfe r hhname cs io h_xfo
+r = hfe r hhval cs io v_deny
+r = hfe r hhname cs io h_csp
+r = hfe r hhval cs io v_csp
+r = hfe r hhname cs io h_ref
+r = hfe r hhval cs io v_noref
+if lt r 0
+ret r
+end
+ret sendb cs io v_html view part w 0 p
+end
+
+note authchk: the authorization request in q is for our client, our redirect, code + S256.
+note ch gets the 43-byte challenge; sl gets the state length into stb (-1 = none). 0 = valid.
+fn authchk q view uchar * ch edit uchar 64 stb edit uchar 1024 sl edit long 1 to long
+b = new uchar 2048 0
+n = pfind q q_cid b
+if lt n 0
+ret -1
+end
+if not gseq view part b 0 ulong n get gv G_CIDO get gv G_CIDL
+ret -1
+end
+n = pfind q q_red b
+if lt n 0
+ret -2
+end
+if not gseq view part b 0 ulong n get gv G_REDO get gv G_REDL
+ret -2
+end
+n = pfind q q_rt b
+if lt n 0
+ret -3
+end
+if not heq view part b 0 ulong n v_code
+ret -3
+end
+n = pfind q q_ccm b
+if lt n 0
+ret -4
+end
+if not heq view part b 0 ulong n v_s256
+ret -4
+end
+n = pfind q q_cc ch
+if ne n 43
+ret -5
+end
+for i ulong 43
+if not unres get ch i
+ret -5
+end
+end
+n = pfind q q_res b
+if eq n -2
+ret -6
+end
+if ge n 0
+if not pubis view part b 0 ulong n p_mcp
+if not pubis view part b 0 ulong n view part p_mcp 0 0
+ret -6
+end
+end
+end
+s = pfind q q_state stb
+if or eq s -2 eq s -3
+ret -7
+end
+put sl 0 s
+ret 0
+end
+
+note query: the request target after '?', as (offset, length) in qv
+fn query cs edit ulong 320 io edit uchar 131072 qv edit ulong 2 to void
+t = get cs HTOFF
+n = get cs HTLEN
+k = hplen cs io
+put qv 0 t
+put qv 1 0
+if lt k n
+put qv 0 add t add k 1
+put qv 1 sub n add k 1
+end
+end
+
+fn rauthget cs edit ulong 320 io edit uchar 131072 to long
+qv = new ulong 2 0
+query cs io qv
+ch = new uchar 64 0
+stb = new uchar 1024 0
+sl = new long 1 0
+qo = get qv 0
+ql = get qv 1
+c = authchk view part io qo ql ch stb sl
+if ne c 0
+ret rtext cs io 400 b_badauth
+end
+lk = signin 0
+if lt lk 0
+ret rtext cs io 503 b_nostate
+end
+if gt lk 0
+ret rtext cs io 429 b_locked
+end
+if gt ql 16384
+ret rtext cs io 414 b_badreq
+end
+qc = new uchar 16384 0
+for i ulong ql
+put qc i get io add qo i
+end
+ret rpage cs io 200 view part qc 0 ql false
+end
+
+note formbody: read an urlencoded body of at most 16 KiB into bd; its length, or -1
+fn formbody cs edit ulong 320 io edit uchar 131072 bd edit uchar 1048576 to long
+put cs HBCAP 16384
+n = hbodyall cs io part bd 0 16384
+if lt n 0
+ret -1
+end
+ret n
+end
+
+note rcode: the passphrase was right; redirect back to the client with a one-use code
+fn rcode cs edit ulong 320 io edit uchar 131072 ch view uchar 64 stb view uchar 1024 s long to long
+code = new uchar 256 0
+cl = tokmake 99 300 view part ch 0 43 code
+w = new uchar 4096 0
+p = appgs w 0 get gv G_REDO get gv G_REDL
+hasq = false
+for i ulong get gv G_REDL
+if eq get gs add get gv G_REDO i 63
+hasq = true
+end
+end
+if hasq
+p = app w p l_code2
+else
+p = app w p l_code
+end
+p = app w p view part code 0 cl
+if ge s 0
+p = app w p l_state
+p = pctw w p view part stb 0 ulong s
+end
+if gt p 4096
+ret rtext cs io 400 b_badauth
+end
+r = hrspst cs io 302
+r = hfe r hhname cs io h_loc
+r = hfe r hhval cs io view part w 0 p
+r = hfe r hhname cs io h_cache
+r = hfe r hhval cs io v_nostore
+r = hfe r hhend cs io 0 0
+ret hfe r hwfin cs io
+end
+
+fn rauthpost cs edit ulong 320 io edit uchar 131072 bd edit uchar 1048576 to long
+lk = signin 0
+if lt lk 0
+ret rtext cs io 503 b_nostate
+end
+if gt lk 0
+put cs HKEEP 0
+ret rtext cs io 429 b_locked
+end
+n = formbody cs io bd
+if lt n 0
+ret rtext cs io 400 b_badreq
+end
+qb = new uchar 16384 0
+pw = new uchar 1024 0
+ql = pfind view part bd 0 ulong n q_q qb
+pl = pfind view part bd 0 ulong n q_pw pw
+if or lt ql 0 lt pl 0
+ret rtext cs io 400 b_badauth
+end
+ch = new uchar 64 0
+stb = new uchar 1024 0
+sl = new long 1 0
+c = authchk view part qb 0 ulong ql ch stb sl
+if ne c 0
+ret rtext cs io 400 b_badauth
+end
+d = new uchar 32 0
+x = sha2_digest 256 view part pw 0 ulong pl d
+if not gseqh d 32
+f = signin 1
+if lt f 0
+ret rtext cs io 503 b_nostate
+end
+if gt f 0
+put cs HKEEP 0
+ret rtext cs io 429 b_locked
+end
+ret rpage cs io 200 view part qb 0 ulong ql true
+end
+ret rcode cs io ch stb get sl 0
+end
+
+note ======== the token endpoint
+note cliauth: 1 client ok, 0 bad client, -1 malformed; bas[0] = 1 when HTTP Basic was used
+fn cliauth cs edit ulong 320 io edit uchar 131072 fv view uchar * bas edit ulong 1 to long
+id = new uchar 512 0
+sc = new uchar 512 0
+raw = new uchar 1100 0
+il = long -1
+sn = long -1
+put bas 0 0
+i = hhfind cs io n_authz
+if ge i 0
+o = hhvoff cs ulong i
+l = hhvlen cs ulong i
+if or lt l 7 not hieq view part io o 6 v_basic
+ret -1
+end
+put bas 0 1
+k = b64dec view part io add o 6 sub l 6 raw
+if lt k 0
+ret -1
+end
+cpos = fchr raw 0 ulong k 58
+if ge cpos ulong k
+ret -1
+end
+il = pdec raw 0 cpos id
+sn = pdec raw add cpos 1 ulong k sc
+if or lt il 0 lt sn 0
+ret -1
+end
+x = pfind fv q_csec sc
+if ne x -1
+ret -1
+end
+else
+il = pfind fv q_cid id
+sn = pfind fv q_csec sc
+if or eq il -1 eq sn -1
+ret 0
+end
+if or lt il 0 lt sn 0
+ret -1
+end
+end
+if not gseq view part id 0 ulong il get gv G_CIDO get gv G_CIDL
+ret 0
+end
+d = new uchar 32 0
+y = sha2_digest 256 view part sc 0 ulong sn d
+if not gseqh d 0
+ret 0
+end
+ret 1
+end
+
+note issue: a JSON token response with a new access and refresh token
+fn issue cs edit ulong 320 io edit uchar 131072 to long
+pa = new uchar 32 0
+pr = new uchar 32 0
+if not and newpay pa newpay pr
+ret rtext cs io 503 b_nostate
+end
+atk = new uchar 256 0
+rtk = new uchar 256 0
+al = tokmake 97 get gv G_ATTL pa atk
+rl = tokmake 114 get gv G_RTTL pr rtk
+w = new uchar 1024 0
+p = app w 0 j_tk1
+p = app w p view part atk 0 al
+p = app w p j_tk2
+p = decw w p get gv G_ATTL
+p = app w p j_tk3
+p = app w p view part rtk 0 rl
+p = app w p j_tk4
+r = hrspst cs io 200
+r = hfe r hhname cs io h_cache
+r = hfe r hhval cs io v_nostore
+if lt r 0
+ret r
+end
+ret sendb cs io v_json view part w 0 p
+end
+
+note codegrant: check an authorization_code grant in the form fv.
+note 0 good, 1 invalid_request, 2 invalid_grant, 3 state unavailable
+fn codegrant fv view uchar * to ulong
+cb = new uchar 512 0
+vb = new uchar 512 0
+rd = new uchar 2048 0
+ch = new uchar 43 0
+cn = pfind fv q_code cb
+vn = pfind fv q_cv vb
+if or lt cn 0 lt vn 0
+ret 1
+end
+rn = pfind fv q_red rd
+if eq rn -2
+ret 1
+end
+if ge rn 0
+if not gseq view part rd 0 ulong rn get gv G_REDO get gv G_REDL
+ret 2
+end
+end
+if ne cn 124
+ret 2
+end
+if not tokok view part cb 0 124 99
+ret 2
+end
+if or lt vn 43 gt vn 128
+ret 2
+end
+for i ulong ulong vn
+if not unres get vb i
+ret 2
+end
+end
+s256 view part vb 0 ulong vn ch
+dd = uchar 0
+for j ulong 43
+dd = or dd xor get ch j get cb add 17 j
+end
+if ne dd 0
+ret 2
+end
+u = codeuse view part cb 60 32
+if lt u 0
+ret 3
+end
+if eq u 0
+ret 2
+end
+ret 0
+end
+
+note refgrant: check a refresh_token grant; 0 good, 1 invalid_request, 2 invalid_grant
+fn refgrant fv view uchar * to ulong
+rb = new uchar 512 0
+rn = pfind fv q_rtok rb
+if lt rn 0
+ret 1
+end
+if not tokok view part rb 0 ulong rn 114
+ret 2
+end
+ret 0
+end
+
+fn rtoken cs edit ulong 320 io edit uchar 131072 bd edit uchar 1048576 to long
+bas = new ulong 1 0
+b = new uchar 512 0
+n = formbody cs io bd
+if lt n 0
+ret rjerr cs io 400 e_req false
+end
+ca = cliauth cs io view part bd 0 ulong n bas
+if lt ca 0
+ret rjerr cs io 400 e_req false
+end
+if eq ca 0
+ret rjerr cs io 401 e_cli eq get bas 0 1
+end
+g = pfind view part bd 0 ulong n q_gt b
+if lt g 0
+ret rjerr cs io 400 e_req false
+end
+v = ulong 9
+if heq view part b 0 ulong g v_grt
+v = refgrant view part bd 0 ulong n
+end
+if heq view part b 0 ulong g v_gac
+v = codegrant view part bd 0 ulong n
+end
+if eq v 9
+ret rjerr cs io 400 e_ugt false
+end
+if eq v 1
+ret rjerr cs io 400 e_req false
+end
+if eq v 2
+ret rjerr cs io 400 e_grant false
+end
+if eq v 3
+ret rtext cs io 503 b_nostate
+end
+ret issue cs io
+end
+
+note ======== MCP forwarding
+note bearer: 0 no Authorization header, 1 a valid access token, 2 something else
+fn bearer cs edit ulong 320 io edit uchar 131072 to ulong
+i = hhfind cs io n_authz
+if lt i 0
+ret 0
+end
+o = hhvoff cs ulong i
+l = hhvlen cs ulong i
+if lt l 8
+ret 2
+end
+if not hieq view part io o 7 v_bearer
+ret 2
+end
+if tokok view part io add o 7 sub l 7 97
+ret 1
+end
+ret 2
+end
+
+note originok: no Origin header, or claude.ai / claude.com / this server's own origin
+fn originok cs edit ulong 320 io edit uchar 131072 to bool
+i = hhfind cs io n_origin
+if lt i 0
+ret true
+end
+if or heq view part io hhvoff cs ulong i hhvlen cs ulong i o_ai heq view part io hhvoff cs ulong i hhvlen cs ulong i o_com
+ret true
+end
+ret pubis view part io hhvoff cs ulong i hhvlen cs ulong i view part p_mcp 0 0
+end
+
+note mcpcall: run one omega-mcp child on the line bd[0, n) + LF; its stdout into ob.
+note >= 0 bytes of answer (trailing whitespace dropped), -1 could not start, -2 timeout,
+note -3 answer too large
+fn mcpcall bd edit uchar 1048576 n ulong ob edit uchar 1048576 to long
+for i ulong n
+c = get bd i
+if or eq c 10 eq c 13
+put bd i 32
+end
+end
+mf = memfd t_mfd 0 len t_mfd 1
+if lt mf 0
+ret -1
+end
+p = ulong 0
+for it ulong 4096
+if ge p n
+break
+end
+w = write int mf bd p sub n p
+if le w 0
+c1 = fclose int mf
+ret -1
+end
+p = add p ulong w
+end
+nl = new uchar 1 10
+w2 = write int mf nl 0 1
+s = fseek int mf 0 0
+if or ne w2 1 ne s 0
+c2 = fclose int mf
+ret -1
+end
+r = pipefds fds 0 8 524288
+if ne r 0
+c3 = fclose int mf
+ret -1
+end
+rd = ulong 0
+wr = ulong 0
+for k ulong 4
+rd = or rd shl ulong get fds k mul k 8
+wr = or wr shl ulong get fds add 4 k mul k 8
+end
+pid = fork
+if eq pid 0
+z1 = dupfd int mf 100 524288
+z2 = dupfd int wr 101 524288
+z3 = dupfd 100 0 0
+z4 = dupfd 101 1 0
+z5 = execprog pk 0 get gv G_PKL
+exit 127
+end
+c4 = fclose int mf
+c5 = fclose int wr
+if lt pid 0
+c6 = fclose int rd
+ret -1
+end
+dl = add monons mul long get gv G_MTMO 1000000000
+got = ulong 0
+res = long 0
+cap = len ob
+for it2 ulong 100000000
+left = sub dl monons
+if le left 0
+res = -2
+break
+end
+q = waitio int rd 1 left
+if eq q 0
+res = -2
+break
+end
+if lt q 0
+if eq q -4
+continue
+end
+res = -1
+break
+end
+if ge got cap
+res = -3
+break
+end
+m = read int rd ob got sub cap got
+if eq m 0
+break
+end
+if lt m 0
+if or eq m -4 eq m -11
+continue
+end
+res = -1
+break
+end
+got = add got ulong m
+end
+if lt res 0
+k9 = killpid int pid 9
+end
+c7 = fclose int rd
+wp = waitpid int pid wst 0 4 0
+if lt res 0
+ret res
+end
+e = got
+for t ulong got
+c8 = get ob sub e 1
+if or or eq c8 10 eq c8 13 or eq c8 32 eq c8 9
+e = sub e 1
+else
+break
+end
+end
+ret long e
+end
+
+fn rmcp cs edit ulong 320 io edit uchar 131072 bd edit uchar 1048576 ob edit uchar 1048576 to long
+b = bearer cs io
+if ne b 1
+ret r401 cs io eq b 2
+end
+if not originok cs io
+ret rtext cs io 403 b_forbid
+end
+if not hismeth cs io m_post
+r = hrspst cs io 405
+r = hfe r hhname cs io h_allow
+r = hfe r hhval cs io v_post
+r = hfe r hhend cs io 0 0
+ret hfe r hwfin cs io
+end
+put cs HBCAP 1048576
+n = hbodyall cs io bd
+if lt n 0
+if eq n HEBIG
+ret rtext cs io 413 b_toobig
+end
+put cs HKEEP 0
+ret rtext cs io 400 b_badreq
+end
+if eq n 0
+ret rtext cs io 400 b_badreq
+end
+m = mcpcall bd ulong n ob
+hsetdl cs 30000000000
+if eq m -2
+ret rtext cs io 504 b_gwto
+end
+if lt m 0
+ret rtext cs io 502 b_gw
+end
+if eq m 0
+ret hrspempty cs io 202
+end
+r2 = hrspst cs io 200
+if lt r2 0
+ret r2
+end
+ret sendb cs io v_json view part ob 0 ulong m
+end
+
+note ======== routing and connections
+fn route cs edit ulong 320 io edit uchar 131072 bd edit uchar 1048576 ob edit uchar 1048576 to long
+rt = ratetake
+if lt rt 0
+ret rtext cs io 503 b_nostate
+end
+if gt rt 0
+ret r429 cs io ulong rt
+end
+isget = or hismeth cs io m_get hismeth cs io m_head
+if hispath cs io p_mcp
+ret rmcp cs io bd ob
+end
+if or hispath cs io p_prm hispath cs io p_prm2
+if isget
+ret rprm cs io
+end
+ret hrspempty cs io 405
+end
+if hispath cs io p_asm
+if isget
+ret rasm cs io
+end
+ret hrspempty cs io 405
+end
+if hispath cs io p_auth
+if not originok cs io
+ret rtext cs io 403 b_forbid
+end
+if isget
+ret rauthget cs io
+end
+if hismeth cs io m_post
+ret rauthpost cs io bd
+end
+ret hrspempty cs io 405
+end
+if hispath cs io p_tok
+if hismeth cs io m_post
+ret rtoken cs io bd
+end
+ret hrspempty cs io 405
+end
+if hispath cs io p_health
+if isget
+ret rhealth cs io
+end
+ret hrspempty cs io 405
+end
+ret rtext cs io 404 b_notfound
+end
+
+fn serve fd int cs edit ulong 320 io edit uchar 131072 bd edit uchar 1048576 ob edit uchar 1048576 to void
+r = hinit cs io fd 1
+if lt r 0
+x = fclose fd
+ret
+end
+hsettmo cs 5000000000 10000000000
+hsetbdl cs add mul long get gv G_MTMO 1000000000 30000000000
+for k ulong 100
+q = hreqrd cs io
+if le q 0
+if lt q 0
+y = hreject cs io q
+end
+break
+end
+s = route cs io bd ob
+if lt s 0
+break
+end
+if eq hnext cs io 0
+break
+end
+end
+z = hclose cs
+end
+
+note busy: over max_conn; read the request head (2 s at most) and answer 503
+fn busy fd int cs edit ulong 320 io edit uchar 131072 to void
+r = hinit cs io fd 1
+if lt r 0
+x = fclose fd
+ret
+end
+hsettmo cs 2000000000 2000000000
+hsetbdl cs 2000000000
+q = hreqrd cs io
+if gt q 0
+put cs HKEEP 0
+r2 = hrspst cs io 503
+r2 = hfe r2 hhname cs io h_retry
+r2 = hfe r2 hhnum cs io 1
+r2 = hfe r2 sendb cs io v_text b_busy
+end
+z = hclose cs
+end
+
+note reap: collect finished workers; returns how many are still running
+fn reap to ulong
+live = ulong 0
+for i ulong 64
+p = get kids i
+if ne p 0
+r = waitpid int p wst 0 4 1
+if or eq r long p lt r 0
+put kids i 0
+else
+live = add live 1
+end
+end
+end
+ret live
+end
+
+fn addkid p ulong to void
+for i ulong 64
+if eq get kids i 0
+put kids i p
+ret
+end
+end
+end
+
+note readcfg: the config file named by argv[1] into cf; its length or -1
+fn readcfg cf edit uchar 65536 to long
+pa = new uchar 4096 0
+n = argread 1 pa 0 4096
+if le n 0
+ret -1
+end
+f = fopen pa 0 ulong n ofrd 0
+if lt f 0
+ret -1
+end
+got = ulong 0
+for it ulong 65536
+if ge got 65536
+c = fclose int f
+ret -1
+end
+r = read int f cf got sub 65536 got
+if eq r 0
+break
+end
+if lt r 0
+c2 = fclose int f
+ret -1
+end
+got = add got ulong r
+end
+c3 = fclose int f
+ret long got
+end
+
+fn main to int
+cs = new ulong 320 0
+io = new uchar 131072 0
+bd = new uchar 1048576 0
+ob = new uchar 1048576 0
+cf = new uchar 65536 0
+lb = new uchar 128 0
+if ne argcnt 2
+wfd 2 t_usage
+ret 2
+end
+cn = readcfg cf
+if lt cn 0
+wfd 2 t_cfgopen
+ret 2
+end
+bad = cfgparse cf ulong cn
+for z ulong 65536
+put cf z 0
+end
+if ne bad 0
+p = app lb 0 t_cfgbad
+p = decw lb p bad
+put lb p 10
+wfd 2 view part lb 0 add p 1
+ret 2
+end
+if not cfgok
+wfd 2 t_cfgmiss
+ret 2
+end
+rr = random gkey 0 32 0
+if ne rr 32
+wfd 2 t_rnd
+ret 3
+end
+if not stinit
+wfd 2 t_stf
+ret 3
+end
+for k ulong 64
+put kids k 0
+end
+a = new uchar 16 0
+h = haddr4 a uint get gv G_IP get gv G_PORT
+lf = hlisten a 64
+if or lt h 0 lt lf 0
+wfd 2 t_lis
+ret 3
+end
+p2 = app lb 0 t_portl
+p2 = decw lb p2 hport a
+put lb p2 10
+wfd 1 view part lb 0 add p2 1
+for it ulong 9000000000000000000
+c = haccept int lf 1000000000
+live = reap
+if lt c 0
+continue
+end
+if ge live get gv G_MAXC
+busy int c cs io
+continue
+end
+pid = fork
+if eq pid 0
+x = fclose int lf
+serve int c cs io bd ob
+exit 0
+end
+y = fclose int c
+if gt pid 0
+addkid ulong pid
+end
+end
+ret 0
+end
+
