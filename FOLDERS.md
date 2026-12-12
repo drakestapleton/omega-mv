@@ -623,3 +623,7 @@ Standalone pure seeded OM-2 Sovereign Intelligence applications: `apps/om-codemo
 ## `si/release-1.0/`
 
 Sovereign Intelligence 1.0 Umbrella Release Toolkit, Operator Runbook Pack & Launch Media Kit: `MANIFEST-1.0.tsv` + `si_release_gate.om` (fail-closed Big-Bang 1.0 hold until all 10 repos pass), `STANDALONE-REPOS.tsv` + `export_standalone.om`, `install-si-1.0.sh` + `gate_installer.om`, `UMBRELLA-README.md` (with Omega NG & Sovereign Intelligent Agent Manifesto), `aienux_boot_audit.md` + `PHYSICAL-BOOT-RUNBOOK.md` (`DRA-938` console-only checklist), `gate_si_1_0.om`, and `launch-kit/` (`LAUNCH-KIT.md`, `llms.txt`, `orca-automations.tsv`, 6 `< 1 MB` JPEG assets, `SHA256SUMS.txt`, `gate_launch_kit.om`).
+
+## `si/release-2.0/`
+
+Sovereign Intelligence 2.0 release kit: `MANIFEST-2.0.tsv` + `si_release_2_0_gate.om` (fail-closed 2.0-READY stamp), `RECEIPTS-2.0.md`, `UMBRELLA-README.md`, `launch-kit/`, and the installer. `si_install_2_0.om` is the installer and fail-closed bundle verifier in OM-2; `install-si-2.0.sh` is the POSIX bootstrap for hosts that do not have `omc` yet and stays until the OM-2 installer is qualified on each supported host and ships as a verified binary. The two must give the same output: `tests/installer_parity.sh [SI_INSTALL_2_0_BINARY]` runs every case on both and compares them byte for byte. `SHA256SUMS-2.0.txt` lists every file in the folder except itself; regenerate it when a file changes.
