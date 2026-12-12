@@ -1,0 +1,1261 @@
+note SPDX-License-Identifier: Apache-2.0
+note apps/om-agent-check/agent_tool.om
+note om-agent-tool: the agent-callable interface of the OM-2 checker, in Omega. It replaces
+note tools/om-agent-check/om_agent_tool.py with the same commands, JSON and protocol:
+note   om-agent-tool [--omc OMC] check --spec SPEC --source FILE|- [--mode structured|raw] [--patch FILE]
+note                 [--timeout SECONDS]
+note   om-agent-tool [--omc OMC] grade-sealed --sealed-spec SPEC --source FILE|- [--timeout SECONDS]
+note   om-agent-tool [--omc OMC] --stdio            JSON-RPC 2.0 / MCP over stdin and stdout, one request a line
+note   om-agent-tool [--omc OMC] --serve 127.0.0.1:PORT   loopback HTTP: GET /health, POST /v1/check,
+note                                                     POST /v1/patch_and_check (one connection at a time)
+note The check runs in this process (lib_diag.om): patch, wrap, omc, run the candidate, diagnose. omc is
+note --omc, else $OMC, else seed/out/omc under the current directory, else omc on PATH.
+note Build (Linux AArch64; for x86-64 put si/directives/target-x86linux.om first and host-x86linux.om):
+note   cat si/directives/om2.om seed/json/json.om seed/net/http.om seed/net/notls.om \
+note       apps/om-agent-check/lib_diag.om apps/om-agent-check/host-a64linux.om \
+note       apps/om-agent-check/host.om apps/om-agent-check/agent_tool.om | seed/out/omc > om-agent-tool
+note Exit 0 done, 1 the check could not run (message on stderr), 2 bad usage.
+
+global at_av uchar 65536
+global at_ao ulong 256
+global at_al ulong 256
+global at_ac ulong 1
+global at_pb uchar 4096
+global at_pbl ulong 1
+global at_ln uchar 4194304
+global at_lnl ulong 1
+
+text at_usage "usage: om-agent-tool [-h] [--omc OMC] [--stdio] [--serve SERVE] {check,grade-sealed} ...\n"
+text at_help "\nAgent-callable OM-2 compiler diagnostic & check tool\n\npositional arguments:\n  {check,grade-sealed}\n    check               Check submitted OM-2 source against a public spec\n    grade-sealed        Grade submitted OM-2 source against a sealed hidden spec\n\noptions:\n  -h, --help            show this help message and exit\n  --omc OMC             Explicit path to omc compiler\n  --stdio               Run JSON-RPC 2.0 / MCP-compatible server over stdio\n  --serve SERVE         Run loopback HTTP server (e.g. 127.0.0.1:18120)\n"
+text at_errpre "om-agent-tool: error: "
+text at_nl "\n"
+text at_o_omc "--omc"
+text at_o_stdio "--stdio"
+text at_o_serve "--serve"
+text at_o_h "-h"
+text at_o_help "--help"
+text at_c_check "check"
+text at_c_grade "grade-sealed"
+text at_o_spec "--spec"
+text at_o_sspec "--sealed-spec"
+text at_o_source "--source"
+text at_o_mode "--mode"
+text at_o_patch "--patch"
+text at_o_timeout "--timeout"
+text at_v_struct "structured"
+text at_v_raw "raw"
+text at_dash "-"
+text at_e_unrec "unrecognized arguments: "
+text at_e_needv "expected one argument: "
+text at_e_mode "argument --mode: invalid choice (choose from 'structured', 'raw')"
+text at_e_tmo "argument --timeout: invalid float value: "
+text at_e_req "the following arguments are required: "
+text at_e_spec_src "--spec, --source"
+text at_e_sspec_src "--sealed-spec, --source"
+text at_e_read "cannot read "
+text at_e_big " (over 65536 bytes)"
+text at_e_omc "Could not find omc binary (set OMC=/path/to/omc)\n"
+text at_e_bind "Expected host:port, e.g. 127.0.0.1:18120\n"
+text at_e_loop "Refusing to bind non-loopback address; use 127.0.0.1:<port>\n"
+text at_e_v6 "IPv6 loopback (::1) is not supported by this server; use 127.0.0.1:<port>\n"
+text at_e_listen "om-agent-tool: cannot listen on the address (errno "
+text at_e_listen2 ")\n"
+text at_serving "om-agent-tool: serving http://127.0.0.1:"
+text at_h_local "localhost"
+text at_h_v4 "127.0.0.1"
+text at_h_v6 "::1"
+
+note JSON-RPC texts
+text at_m_init "initialize"
+text at_m_initd "notifications/initialized"
+text at_m_list "tools/list"
+text at_m_call "tools/call"
+text at_m_check "om2/check"
+text at_m_pcheck "om2/patch_and_check"
+text at_t_check "om2_check"
+text at_t_pcheck "om2_patch_and_check"
+text at_k_id "id"
+text at_k_method "method"
+text at_k_params "params"
+text at_k_name "name"
+text at_k_args "arguments"
+text at_k_spec "spec_path"
+text at_k_source "source"
+text at_k_patch "patch"
+text at_k_mode "mode"
+text at_k_tmo "timeout_s"
+text at_r1 "{\"jsonrpc\":\"2.0\",\"id\":"
+text at_r_res ",\"result\":"
+text at_r_err ",\"error\":{\"code\":"
+text at_r_msg ",\"message\":"
+text at_r_end "}}"
+text at_r_null "null"
+text at_r_init "{\"protocolVersion\":\"2024-11-05\",\"serverInfo\":{\"name\":\"om-agent-check\",\"version\":\"1.0.0\"},\"capabilities\":{\"tools\":{}}}"
+text at_r_tools "{\"tools\":[{\"name\":\"om2_check\",\"description\":\"Compile and check an OM-2 function against public examples, returning line-mapped om2.agent.check.v1 JSON diagnostics or public example mismatches.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"spec_path\":{\"type\":\"string\",\"description\":\"Path to public task .spec file\"},\"source\":{\"type\":\"string\",\"description\":\"Submitted OM-2 function source\"},\"mode\":{\"type\":\"string\",\"enum\":[\"structured\",\"raw\"],\"default\":\"structured\"}},\"required\":[\"spec_path\",\"source\"]}},{\"name\":\"om2_patch_and_check\",\"description\":\"Apply a deterministic REPLACE_LINES or REPLACE_ALL patch to OM-2 source and run om2_check.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"spec_path\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"},\"patch\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"structured\",\"raw\"],\"default\":\"structured\"}},\"required\":[\"spec_path\",\"source\",\"patch\"]}}]}"
+text at_r_call1 "{\"content\":[{\"type\":\"text\",\"text\":"
+text at_r_call2 "}],\"structuredContent\":"
+text at_e_unktool "Unknown tool: "
+text at_e_unkmeth "Method not found: "
+text at_e_parse "Parse error: JSON refusal "
+text at_e_parse2 " at byte "
+text at_e_invreq "Invalid Request: the request is not a JSON object"
+text at_e_nstr " must be a string"
+
+note HTTP texts
+text at_p_health "/health"
+text at_p_check "/v1/check"
+text at_p_pcheck "/v1/patch_and_check"
+text at_mget "GET"
+text at_mpost "POST"
+text at_ctype "Content-Type"
+text at_json "application/json"
+text at_hs1 "{\"status\":\"ok\",\"schema\":\"om2.agent.check.v1\",\"target\":\""
+text at_hs2 "\"}"
+text at_nf "{\"error\":\"not_found\"}"
+text at_e1 "{\"error\":"
+text at_bad1 "bad_json: JSON refusal "
+text at_empty "{}"
+text at_e_float "could not convert string to float"
+text at_e_body "the request body is not a JSON object"
+
+note ---- arguments ----
+
+fn at_loadargs to bool
+  n = ulong argcnt
+  if gt n 256
+    ret false
+  end
+  p = ulong 0
+  for i ulong n bound 256
+    if ge p 65536
+      ret false
+    end
+    r = argread i at_av p sub 65536 p
+    if lt r 0
+      ret false
+    end
+    put at_ao i p
+    put at_al i ulong r
+    p = add p ulong r
+  end
+  put at_ac 0 n
+  ret true
+end
+
+fn at_argeq i ulong t view uchar * to bool
+  if ne get at_al i len t
+    ret false
+  end
+  o = get at_ao i
+  for k ulong len t bound 65536
+    if ne get at_av add o k get t k
+      ret false
+    end
+  end
+  ret true
+end
+
+note argument i is "OPT=..." for option t: returns the offset of the value, else 0
+fn at_argeqv i ulong t view uchar * to ulong
+  l = get at_al i
+  if le l len t
+    ret 0
+  end
+  o = get at_ao i
+  for k ulong len t bound 65536
+    if ne get at_av add o k get t k
+      ret 0
+    end
+  end
+  if ne get at_av add o len t 61
+    ret 0
+  end
+  ret add o add len t 1
+end
+
+fn at_wr t view uchar * to void
+  ign = ah_wall 2 t len t
+end
+
+fn at_usage_err to int
+  ign = ah_wall 2 at_usage len at_usage
+  at_wr at_errpre
+  ign = ah_wall 2 ah_err get ah_errl 0
+  at_wr at_nl
+  ret 2
+end
+
+fn at_argerr i ulong to void
+  ah_es at_av get at_ao i get at_al i
+end
+
+note copy (o, n) of at_av to at_pb
+fn at_topb o ulong n ulong to bool
+  if or eq n 0 gt n 4095
+    ret false
+  end
+  for k ulong n bound 4096
+    put at_pb k get at_av add o k
+  end
+  put at_pbl 0 n
+  ret true
+end
+
+fn at_tospec o ulong n ulong to bool
+  if or eq n 0 gt n 4095
+    ret false
+  end
+  for k ulong n bound 4096
+    put ah_spath k get at_av add o k
+  end
+  put ah_spathl 0 n
+  ret true
+end
+
+note "2", "2.0", ".5", "0.25" seconds to ms (at most 3 fraction digits are used); 2^64-1 when invalid
+fn at_secs s view uchar * o ulong n ulong to ulong
+  ip = ulong 0
+  fr = ulong 0
+  fd = ulong 0
+  dot = false
+  nd = ulong 0
+  for k ulong n bound 65536
+    c = get s add o k
+    if eq c 46
+      if dot
+        ret 18446744073709551615
+      end
+      dot = true
+    else
+      if or lt c 48 gt c 57
+        ret 18446744073709551615
+      end
+      nd = add nd 1
+      if dot
+        if lt fd 3
+          fr = add mul fr 10 ulong sub c 48
+          fd = add fd 1
+        end
+      else
+        if gt ip 1000000000
+          ret 18446744073709551615
+        end
+        ip = add mul ip 10 ulong sub c 48
+      end
+    end
+  end
+  if eq nd 0
+    ret 18446744073709551615
+  end
+  for k ulong sub 3 fd
+    fr = mul fr 10
+  end
+  ret add mul ip 1000 fr
+end
+
+note ---- reading a source ----
+
+fn at_readfd fd int to long
+  one = new uchar 1 0
+  tot = ulong 0
+  for k ulong 100000
+    if ge tot 65537
+      break
+    end
+    r = read fd ah_in tot sub 65536 tot
+    if lt r 0
+      ret r
+    end
+    if eq r 0
+      put ah_inl 0 tot
+      ret long tot
+    end
+    tot = add tot ulong r
+    if eq tot 65536
+      r2 = read fd one 0 1
+      if gt r2 0
+        ret -27
+      end
+      put ah_inl 0 tot
+      ret long tot
+    end
+  end
+  put ah_inl 0 tot
+  ret long tot
+end
+
+note source from argument (o, n): "-" is stdin
+fn at_loadsrc o ulong n ulong to bool
+  if and eq n 1 eq get at_av o 45
+    r = at_readfd 0
+    if lt r 0
+      ah_ereset
+      ah_et at_e_read
+      ah_et at_dash
+      if eq r -27
+        ah_et at_e_big
+      end
+      ret false
+    end
+    ret true
+  end
+  if not at_topb o n
+    ah_ereset
+    ah_et at_e_read
+    ah_es at_av o n
+    ret false
+  end
+  f = fopen at_pb 0 n 0 0
+  if lt f 0
+    ah_ereset
+    ah_et ah_e_nofile
+    ah_es at_av o n
+    ah_et ah_e_q
+    ret false
+  end
+  r = at_readfd int f
+  ign = fclose int f
+  if lt r 0
+    ah_ereset
+    ah_et at_e_read
+    ah_es at_av o n
+    if eq r -27
+      ah_et at_e_big
+    end
+    ret false
+  end
+  ret true
+end
+
+fn at_loadpatch o ulong n ulong to bool
+  if not at_topb o n
+    ah_ereset
+    ah_et at_e_read
+    ah_es at_av o n
+    ret false
+  end
+  f = fopen at_pb 0 n 0 0
+  if lt f 0
+    ah_ereset
+    ah_et ah_e_nofile
+    ah_es at_av o n
+    ah_et ah_e_q
+    ret false
+  end
+  ign = fclose int f
+  r = ac_read_file_slot at_pb n 6
+  if lt r 0
+    ah_ereset
+    ah_et at_e_read
+    ah_es at_av o n
+    ret false
+  end
+  put ac_patch_len 0 ulong r
+  put ah_haspatch 0 1
+  ret true
+end
+
+note ---- output ----
+
+fn at_print_res to int
+  ah_ob_reset
+  if not ah_render ah_res get ah_resl 0 1
+    ah_ereset
+    ah_et ah_e_json
+    ret 1
+  end
+  ah_ob_b 10
+  if not ah_ob_flush 1
+    ret 1
+  end
+  ret 0
+end
+
+fn at_fail to int
+  at_wr at_errpre
+  ign = ah_wall 2 ah_err get ah_errl 0
+  n = get ah_errl 0
+  if gt n 0
+    if ne get ah_err sub n 1 10
+      at_wr at_nl
+    end
+  end
+  ret 1
+end
+
+note ---- JSON-RPC (handle_jsonrpc_request) ----
+
+note decode the JSON string token t of ah_js into ah_in (true) or fail when it is not a string or too long
+fn at_str_in tape view uint * t ulong to bool
+  if ne js_type tape t 6
+    ret false
+  end
+  if gt js_slen tape t 65536
+    ret false
+  end
+  sb = new uchar 65536 0
+  m = js_sget ah_js js_off tape t sb
+  if lt m 0
+    ret false
+  end
+  for i ulong ulong m bound 65536
+    put ah_in i get sb i
+  end
+  put ah_inl 0 ulong m
+  ret true
+end
+
+fn at_str_spec tape view uint * t ulong to bool
+  if ne js_type tape t 6
+    ret false
+  end
+  if gt js_slen tape t 4095
+    ret false
+  end
+  sb = new uchar 4096 0
+  m = js_sget ah_js js_off tape t sb
+  if le m 0
+    ret false
+  end
+  for i ulong ulong m bound 4096
+    put ah_spath i get sb i
+  end
+  put ah_spathl 0 ulong m
+  ret true
+end
+
+fn at_str_patch tape view uint * t ulong to bool
+  if ne js_type tape t 6
+    ret false
+  end
+  if gt js_slen tape t 65536
+    ret false
+  end
+  sb = new uchar 65536 0
+  m = js_sget ah_js js_off tape t sb
+  if lt m 0
+    ret false
+  end
+  ac_load_slot 6 view part sb 0 ulong m
+  put ah_haspatch 0 1
+  ret true
+end
+
+fn at_keyerr k view uchar * to void
+  ah_ereset
+  ah_et ah_e_q
+  ah_et k
+  ah_et ah_e_q
+end
+
+fn at_typeerr k view uchar * to void
+  ah_ereset
+  ah_et ah_e_q
+  ah_et k
+  ah_et ah_e_q
+  ah_et at_e_nstr
+end
+
+note run one check from the members of object obj of the tape over ah_js (spec_path, source, mode,
+note patch when withpatch, timeout_s when withtmo). The result is in ah_res, else the message in ah_err.
+fn at_call tape view uint * obj ulong withpatch bool withtmo bool to bool
+  put ah_haspatch 0 0
+  ks = ah_jkey tape obj at_k_spec
+  if eq ks 4294967295
+    at_keyerr at_k_spec
+    ret false
+  end
+  ksrc = ah_jkey tape obj at_k_source
+  if eq ksrc 4294967295
+    at_keyerr at_k_source
+    ret false
+  end
+  mode = ulong 0
+  km = ah_jkey tape obj at_k_mode
+  if ne km 4294967295
+    if eq js_type tape km 6
+      if js_streq ah_js js_off tape km at_v_raw
+        mode = 1
+      end
+    end
+  end
+  tmo = ulong 2000
+  if withtmo
+    kt = ah_jkey tape obj at_k_tmo
+    if ne kt 4294967295
+      ty = js_type tape kt
+      if or eq ty 6 eq ty 7
+        o = js_off tape kt
+        l = js_span tape kt
+        if eq ty 6
+          o = add o 1
+          l = sub l 2
+        end
+        tmo = at_secs ah_js o l
+        if eq tmo 18446744073709551615
+          ah_ereset
+          ah_et at_e_float
+          ret false
+        end
+      else
+        ah_ereset
+        ah_et at_e_float
+        ret false
+      end
+    end
+  end
+  if withpatch
+    kp = ah_jkey tape obj at_k_patch
+    if eq kp 4294967295
+      at_keyerr at_k_patch
+      ret false
+    end
+    if not at_str_patch tape kp
+      at_typeerr at_k_patch
+      ret false
+    end
+  end
+  if not at_str_spec tape ks
+    at_typeerr at_k_spec
+    ret false
+  end
+  if not at_str_in tape ksrc
+    at_typeerr at_k_source
+    ret false
+  end
+  ret ah_check mode tmo
+end
+
+note response head {"jsonrpc":"2.0","id":ID into ah_bd
+fn at_rhead tape view uint * idt ulong to void
+  put ah_bdl 0 0
+  ah_bt at_r1
+  if eq idt 4294967295
+    ah_bt at_r_null
+  else
+    ah_bs ah_js js_off tape idt js_span tape idt
+  end
+end
+
+note error response from ah_err (or text m when m is not empty)
+fn at_rerr tape view uint * idt ulong code long to void
+  at_rhead tape idt
+  ah_bt at_r_err
+  ah_bl code
+  ah_bt at_r_msg
+  ah_bjs ah_err 0 get ah_errl 0
+  ah_bt at_r_end
+end
+
+fn at_emit to void
+  ah_ob_reset
+  if ah_render ah_bd get ah_bdl 0 0
+    ah_ob_b 10
+    ign = ah_ob_flush 1
+  end
+end
+
+fn at_rpc_line to void
+  tape = new uint 262160 0
+  sb = new uchar 4096 0
+  sb2 = new uchar 4096 0
+  ign = js_init tape 16777216 512
+  r = js_parse ah_js tape get ah_jsl 0
+  if lt r 0
+    ah_ereset
+    ah_et at_e_parse
+    ah_eu js_err tape
+    ah_et at_e_parse2
+    ah_eu js_epos tape
+    at_rerr tape 4294967295 -32700
+    at_emit
+    ret
+  end
+  if ne js_type tape 0 1
+    ah_ereset
+    ah_et at_e_invreq
+    at_rerr tape 4294967295 -32600
+    at_emit
+    ret
+  end
+  idt = ah_jkey tape 0 at_k_id
+  km = ah_jkey tape 0 at_k_method
+  kp = ah_jkey tape 0 at_k_params
+  pobj = ulong 4294967295
+  if ne kp 4294967295
+    if eq js_type tape kp 1
+      pobj = kp
+    end
+  end
+  ismeth = false
+  if ne km 4294967295
+    ismeth = eq js_type tape km 6
+  end
+  if ismeth
+    if js_streq ah_js js_off tape km at_m_initd
+      ret
+    end
+    if js_streq ah_js js_off tape km at_m_init
+      at_rhead tape idt
+      ah_bt at_r_res
+      ah_bt at_r_init
+      ah_bb 125
+      at_emit
+      ret
+    end
+    if js_streq ah_js js_off tape km at_m_list
+      at_rhead tape idt
+      ah_bt at_r_res
+      ah_bt at_r_tools
+      ah_bb 125
+      at_emit
+      ret
+    end
+    if js_streq ah_js js_off tape km at_m_call
+      kn = ulong 4294967295
+      ka = ulong 4294967295
+      if ne pobj 4294967295
+        kn = ah_jkey tape pobj at_k_name
+        ka = ah_jkey tape pobj at_k_args
+      end
+      isck = false
+      ispck = false
+      if ne kn 4294967295
+        if eq js_type tape kn 6
+          isck = js_streq ah_js js_off tape kn at_t_check
+          ispck = js_streq ah_js js_off tape kn at_t_pcheck
+        end
+      end
+      if not or isck ispck
+        ah_ereset
+        ah_et at_e_unktool
+        if ne kn 4294967295
+          if eq js_type tape kn 6
+            if le js_slen tape kn 4096
+              m = js_sget ah_js js_off tape kn sb
+              if gt m 0
+                ah_es sb 0 ulong m
+              end
+            end
+          end
+        end
+        at_rerr tape idt -32601
+        at_emit
+        ret
+      end
+      aobj = ulong 4294967295
+      if ne ka 4294967295
+        if eq js_type tape ka 1
+          aobj = ka
+        end
+      end
+      ok = false
+      if eq aobj 4294967295
+        at_keyerr at_k_spec
+      else
+        ok = at_call tape aobj ispck false
+      end
+      if not ok
+        at_rerr tape idt -32000
+        at_emit
+        ret
+      end
+      ah_ob_reset
+      if not ah_render ah_res get ah_resl 0 0
+        ah_ereset
+        ah_et ah_e_json
+        at_rerr tape idt -32000
+        at_emit
+        ret
+      end
+      at_rhead tape idt
+      ah_bt at_r_res
+      ah_bt at_r_call1
+      ah_bjs ah_ob 0 get ah_obl 0
+      ah_bt at_r_call2
+      ah_bs ah_res 0 get ah_resl 0
+      ah_bt at_r_end
+      at_emit
+      ret
+    end
+    isc = js_streq ah_js js_off tape km at_m_check
+    ispc = js_streq ah_js js_off tape km at_m_pcheck
+    if or isc ispc
+      ok2 = false
+      if eq pobj 4294967295
+        at_keyerr at_k_spec
+      else
+        ok2 = at_call tape pobj ispc false
+      end
+      if not ok2
+        at_rerr tape idt -32000
+        at_emit
+        ret
+      end
+      at_rhead tape idt
+      ah_bt at_r_res
+      ah_bs ah_res 0 get ah_resl 0
+      ah_bb 125
+      at_emit
+      ret
+    end
+  end
+  ah_ereset
+  ah_et at_e_unkmeth
+  if ismeth
+    if le js_slen tape km 4096
+      m2 = js_sget ah_js js_off tape km sb2
+      if gt m2 0
+        ah_es sb2 0 ulong m2
+      end
+    end
+  end
+  at_rerr tape idt -32601
+  at_emit
+end
+
+note one stdin line at_ln[0, n): strip white space, skip when empty
+fn at_rpc_raw n ulong to void
+  a = ulong 0
+  while ah_wsat at_ln a n bound 4194304
+    a = add a 1
+  end
+  z = n
+  while ah_wsbk at_ln z a bound 4194304
+    z = sub z 1
+  end
+  if eq z a
+    ret
+  end
+  for i ulong sub z a bound 4194304
+    put ah_js i get at_ln add a i
+  end
+  put ah_jsl 0 sub z a
+  at_rpc_line
+end
+
+fn at_stdio to int
+  ck = new uchar 65536 0
+  put at_lnl 0 0
+  over = false
+  while true bound 9223372036854775807
+    r = read 0 ck 0 65536
+    if le r 0
+      if not over
+        at_rpc_raw get at_lnl 0
+      end
+      ret 0
+    end
+    for i ulong ulong r bound 65536
+      c = get ck i
+      if eq c 10
+        if over
+          ah_ereset
+          ah_et at_e_parse
+          ah_eu 5
+          put ah_bdl 0 0
+          ah_bt at_r1
+          ah_bt at_r_null
+          ah_bt at_r_err
+          ah_bl -32700
+          ah_bt at_r_msg
+          ah_bjs ah_err 0 get ah_errl 0
+          ah_bt at_r_end
+          at_emit
+        else
+          at_rpc_raw get at_lnl 0
+        end
+        put at_lnl 0 0
+        over = false
+      else
+        l = get at_lnl 0
+        if lt l 4194304
+          put at_ln l c
+          put at_lnl 0 add l 1
+        else
+          over = true
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+note ---- loopback HTTP (run_http_server) ----
+
+fn at_send cs edit ulong 320 io edit uchar 131072 code ulong b view uchar * n ulong to long
+  r = hrspst cs io code
+  r = hfe r hhname cs io at_ctype
+  r = hfe r hhval cs io at_json
+  r = hfe r hhend cs io 0 n
+  r = hfe r hput cs io view part b 0 n
+  ret hfe r hwfin cs io
+end
+
+fn at_send_bd cs edit ulong 320 io edit uchar 131072 code ulong to long
+  ah_ob_reset
+  if not ah_render ah_bd get ah_bdl 0 0
+    ret hrsperr cs io 500
+  end
+  ah_ob_b 10
+  ret at_send cs io code ah_ob get ah_obl 0
+end
+
+fn at_send_err cs edit ulong 320 io edit uchar 131072 code ulong to long
+  put ah_bdl 0 0
+  ah_bt at_e1
+  ah_bjs ah_err 0 get ah_errl 0
+  ah_bb 125
+  ret at_send_bd cs io code
+end
+
+fn at_post cs edit ulong 320 io edit uchar 131072 body edit uchar 1048576 to long
+  put cs HBCAP 1048576
+  n = hbodyall cs io body
+  if lt n 0
+    if eq n HEBIG
+      ret hrsperr cs io 413
+    end
+    ret hrsperr cs io 400
+  end
+  if eq n 0
+    ign = ah_js_set at_empty 2
+  else
+    ign = ah_js_set body ulong n
+  end
+  tape = new uint 65552 0
+  ign2 = js_init tape 16777216 512
+  r = js_parse ah_js tape get ah_jsl 0
+  if lt r 0
+    ah_ereset
+    ah_et at_bad1
+    ah_eu js_err tape
+    ah_et at_e_parse2
+    ah_eu js_epos tape
+    ret at_send_err cs io 400
+  end
+  isc = hispath cs io at_p_check
+  ispc = hispath cs io at_p_pcheck
+  if not or isc ispc
+    put ah_bdl 0 0
+    ah_bt at_nf
+    ret at_send_bd cs io 404
+  end
+  if ne js_type tape 0 1
+    ah_ereset
+    ah_et at_e_body
+    ret at_send_err cs io 400
+  end
+  if not at_call tape 0 ispc true
+    ret at_send_err cs io 400
+  end
+  put ah_bdl 0 0
+  ah_bs ah_res 0 get ah_resl 0
+  ret at_send_bd cs io 200
+end
+
+fn at_route cs edit ulong 320 io edit uchar 131072 body edit uchar 1048576 to long
+  if hismeth cs io at_mget
+    put ah_bdl 0 0
+    if hispath cs io at_p_health
+      ah_bt at_hs1
+      ah_bt ah_target
+      ah_bt at_hs2
+      ret at_send_bd cs io 200
+    end
+    ah_bt at_nf
+    ret at_send_bd cs io 404
+  end
+  if hismeth cs io at_mpost
+    ret at_post cs io body
+  end
+  ret hrspempty cs io 501
+end
+
+fn at_serve1 lf int cs edit ulong 320 io edit uchar 131072 body edit uchar 1048576 to long
+  c = haccept lf -1
+  if lt c 0
+    ret c
+  end
+  r = hinit cs io int c 1
+  if lt r 0
+    x = hclose cs
+    ret 0
+  end
+  hsettmo cs 30000000000 30000000000
+  hsetbdl cs 600000000000
+  for k ulong 1000
+    r = hreqrd cs io
+    if le r 0
+      if lt r 0
+        x = hreject cs io r
+      end
+      break
+    end
+    r = at_route cs io body
+    if lt r 0
+      break
+    end
+    if eq hnext cs io 0
+      break
+    end
+  end
+  r = hclose cs
+  ret 0
+end
+
+note the value of argument (o, n): host:port, loopback only
+fn at_serve o ulong n ulong to int
+  cs = new ulong 320 0
+  io = new uchar 131072 0
+  body = new uchar 1048576 0
+  a = new uchar 16 0
+  co = ulong 18446744073709551615
+  for k ulong n bound 65536
+    if eq get at_av add o k 58
+      co = k
+    end
+  end
+  if eq co 18446744073709551615
+    at_wr at_e_bind
+    ret 2
+  end
+  hl = co
+  islocal = false
+  if eq hl len at_h_v4
+    islocal = true
+    for k ulong hl bound 64
+      if ne get at_av add o k get at_h_v4 k
+        islocal = false
+      end
+    end
+  end
+  if and not islocal eq hl len at_h_local
+    islocal = true
+    for k ulong hl bound 64
+      if ne get at_av add o k get at_h_local k
+        islocal = false
+      end
+    end
+  end
+  if eq hl len at_h_v6
+    isv6 = true
+    for k ulong hl bound 64
+      if ne get at_av add o k get at_h_v6 k
+        isv6 = false
+      end
+    end
+    if isv6
+      at_wr at_e_v6
+      ret 2
+    end
+  end
+  if not islocal
+    at_wr at_e_loop
+    ret 2
+  end
+  ps = add co 1
+  pn = sub n ps
+  if or eq pn 0 gt pn 5
+    at_wr at_e_bind
+    ret 2
+  end
+  port = ulong 0
+  for k ulong pn bound 8
+    c = get at_av add o add ps k
+    if or lt c 48 gt c 57
+      at_wr at_e_bind
+      ret 2
+    end
+    port = add mul port 10 ulong sub c 48
+  end
+  if gt port 65535
+    at_wr at_e_bind
+    ret 2
+  end
+  r = haddr4 a 2130706433 port
+  lf = hlisten a 16
+  if lt lf 0
+    at_wr at_e_listen
+    ah_ereset
+    ah_eu ulong neg lf
+    ign = ah_wall 2 ah_err get ah_errl 0
+    at_wr at_e_listen2
+    ret 1
+  end
+  ah_ereset
+  ah_et at_serving
+  ah_eu hport a
+  ah_eb 10
+  ign = ah_wall 2 ah_err get ah_errl 0
+  while true bound 9223372036854775807
+    r2 = at_serve1 int lf cs io body
+    if lt r2 0
+      if ne r2 -4
+        break
+      end
+    end
+  end
+  c2 = fclose int lf
+  ret 1
+end
+
+note ---- main ----
+
+fn main to int
+  if not at_loadargs
+    ret 2
+  end
+  ac = get at_ac 0
+  omco = ulong 0
+  omcl = ulong 0
+  hasomc = false
+  stdio = false
+  sro = ulong 0
+  srl = ulong 0
+  hasserve = false
+  cmd = ulong 0
+  so = ulong 0
+  sl = ulong 0
+  hasspec = false
+  xo = ulong 0
+  xl = ulong 0
+  hassrc = false
+  mode = ulong 0
+  po = ulong 0
+  pl = ulong 0
+  haspatch = false
+  tmo = ulong 2000
+  i = ulong 1
+  ah_ereset
+  while lt i ac bound 256
+    v = ulong 0
+    vl = ulong 0
+    hasv = false
+    w = ulong 0
+    if or at_argeq i at_o_h at_argeq i at_o_help
+      ign = ah_wall 1 at_usage len at_usage
+      ign2 = ah_wall 1 at_help len at_help
+      ret 0
+    end
+    note options that take a value: which = 1 omc, 2 serve, 3 spec, 4 source, 5 mode, 6 patch, 7 timeout
+    if at_argeq i at_o_omc
+      w = 1
+    end
+    if at_argeq i at_o_serve
+      w = 2
+    end
+    if and eq cmd 1 at_argeq i at_o_spec
+      w = 3
+    end
+    if and eq cmd 2 at_argeq i at_o_sspec
+      w = 3
+    end
+    if and ne cmd 0 at_argeq i at_o_source
+      w = 4
+    end
+    if and eq cmd 1 at_argeq i at_o_mode
+      w = 5
+    end
+    if and eq cmd 1 at_argeq i at_o_patch
+      w = 6
+    end
+    if and ne cmd 0 at_argeq i at_o_timeout
+      w = 7
+    end
+    if ne w 0
+      if ge add i 1 ac
+        ah_et at_e_needv
+        at_argerr i
+        ret at_usage_err
+      end
+      i = add i 1
+      v = get at_ao i
+      vl = get at_al i
+      hasv = true
+    else
+      q = at_argeqv i at_o_omc
+      if ne q 0
+        w = 1
+      end
+      if eq w 0
+        q = at_argeqv i at_o_serve
+        if ne q 0
+          w = 2
+        end
+      end
+      if and eq w 0 eq cmd 1
+        q = at_argeqv i at_o_spec
+        if ne q 0
+          w = 3
+        end
+      end
+      if and eq w 0 eq cmd 2
+        q = at_argeqv i at_o_sspec
+        if ne q 0
+          w = 3
+        end
+      end
+      if and eq w 0 ne cmd 0
+        q = at_argeqv i at_o_source
+        if ne q 0
+          w = 4
+        end
+      end
+      if and eq w 0 eq cmd 1
+        q = at_argeqv i at_o_mode
+        if ne q 0
+          w = 5
+        end
+      end
+      if and eq w 0 eq cmd 1
+        q = at_argeqv i at_o_patch
+        if ne q 0
+          w = 6
+        end
+      end
+      if and eq w 0 ne cmd 0
+        q = at_argeqv i at_o_timeout
+        if ne q 0
+          w = 7
+        end
+      end
+      if ne w 0
+        v = q
+        vl = sub add get at_ao i get at_al i q
+        hasv = true
+      end
+    end
+    if hasv
+      if eq w 1
+        omco = v
+        omcl = vl
+        hasomc = true
+      end
+      if eq w 2
+        sro = v
+        srl = vl
+        hasserve = true
+      end
+      if eq w 3
+        so = v
+        sl = vl
+        hasspec = true
+      end
+      if eq w 4
+        xo = v
+        xl = vl
+        hassrc = true
+      end
+      if eq w 5
+        if ah_pre view part at_av v vl at_v_raw
+          if eq vl len at_v_raw
+            mode = 1
+          end
+        end
+        isstr = and eq vl len at_v_struct ah_pre view part at_av v vl at_v_struct
+        if eq mode 0
+          if not isstr
+            ah_et at_e_mode
+            ret at_usage_err
+          end
+        else
+          if isstr
+            mode = 0
+          end
+        end
+      end
+      if eq w 6
+        po = v
+        pl = vl
+        haspatch = true
+      end
+      if eq w 7
+        tmo = at_secs at_av v vl
+        if eq tmo 18446744073709551615
+          ah_et at_e_tmo
+          ah_et ah_e_q
+          ah_es at_av v vl
+          ah_et ah_e_q
+          ret at_usage_err
+        end
+      end
+    else
+      if at_argeq i at_o_stdio
+        stdio = true
+      else
+        if and eq cmd 0 at_argeq i at_c_check
+          cmd = 1
+        else
+          if and eq cmd 0 at_argeq i at_c_grade
+            cmd = 2
+          else
+            ah_et at_e_unrec
+            at_argerr i
+            ret at_usage_err
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+
+  if hasomc
+    if or eq omcl 0 gt omcl 4095
+      ah_et at_e_unrec
+      ret at_usage_err
+    end
+    ah_setomc at_av omco omcl
+  else
+    if not ah_findomc
+      at_wr at_e_omc
+      ret 1
+    end
+  end
+  if stdio
+    ret at_stdio
+  end
+  if hasserve
+    ret at_serve sro srl
+  end
+  if eq cmd 0
+    ign = ah_wall 1 at_usage len at_usage
+    ign2 = ah_wall 1 at_help len at_help
+    ret 2
+  end
+  if not and hasspec hassrc
+    ah_et at_e_req
+    if eq cmd 1
+      ah_et at_e_spec_src
+    else
+      ah_et at_e_sspec_src
+    end
+    ret at_usage_err
+  end
+  if not at_tospec so sl
+    ah_ereset
+    ah_et ah_e_nofile
+    ah_es at_av so sl
+    ah_et ah_e_q
+    ret at_fail
+  end
+  put ah_haspatch 0 0
+  if haspatch
+    if not at_loadpatch po pl
+      ret at_fail
+    end
+  end
+  if not at_loadsrc xo xl
+    ret at_fail
+  end
+  if eq cmd 1
+    if not ah_check mode tmo
+      ret at_fail
+    end
+  else
+    if not ah_grade tmo
+      ret at_fail
+    end
+  end
+  ret at_print_res
+end

@@ -1,0 +1,1330 @@
+note SPDX-License-Identifier: Apache-2.0
+note apps/om-agent-check/host.om
+note Shared host layer of the Omega agent-check tools (agent_tool.om, repair.om, gate.om): finding omc,
+note one private temporary directory per check, child processes with a deadline, the in-process check
+note pipeline over lib_diag.om (patch, wrap, compile, run, diagnose), the sealed grader, and a JSON
+note renderer that writes the layouts of Python json.dumps (the inline default and indent=2).
+note Compose after seed/json/json.om, seed/net/http.om, seed/net/notls.om, lib_diag.om and one
+note host-<target>.om unit (it defines the text ah_target, which must come before its first use), and
+note before the program unit.
+note Linux only (a64linux, x86linux): fork, execprog, execenv, waitpid and dupfd are refused by omc
+note under target a64macos (error 25).
+
+global ah_omc uchar 4096
+global ah_omcl ulong 1
+global ah_tdir uchar 256
+global ah_tdirl ulong 1
+global ah_tseq ulong 1
+global ah_pth uchar 4608
+global ah_pthl ulong 1
+global ah_pk uchar 8192
+global ah_pkl ulong 1
+global ah_envp uchar 64
+global ah_spath uchar 4096
+global ah_spathl ulong 1
+global ah_in uchar 65536
+global ah_inl ulong 1
+global ah_haspatch ulong 1
+global ah_psrc uchar 65536
+global ah_psrcl ulong 1
+global ah_err uchar 4096
+global ah_errl ulong 1
+global ah_res uchar 1048576
+global ah_resl ulong 1
+global ah_bd uchar 4194304
+global ah_bdl ulong 1
+global ah_ob uchar 8388608
+global ah_obl ulong 1
+global ah_js uchar 4194304
+global ah_jsl ulong 1
+
+text ah_hex "0123456789abcdef"
+text ah_tpre "/tmp/om-agent-check-"
+text ah_n_null "/dev/null"
+text ah_n_wrap "wrapped.om"
+text ah_n_bin "cand.bin"
+text ah_n_cerr "omc.err"
+text ah_n_rout "run.out"
+text ah_n_rerr "run.err"
+text ah_envd "OMC_DIAGNOSTICS=2"
+text ah_omc_rel "seed/out/omc"
+text ah_omc_env "OMC="
+text ah_path_env "PATH="
+text ah_omc_base "/omc"
+text ah_kw_target "target "
+text ah_kw_task "task "
+text ah_a64linux "a64linux"
+text ah_true "true"
+text ah_false "false"
+text ah_null "null"
+text ah_e_patch "om-agent-check patch failed: rc=4 err=om-agent-check: I/O or parse error\n"
+text ah_e_wrap "om-agent-check wrap failed: rc=4 err=om-agent-check: I/O or parse error\n"
+text ah_e_diag "om-agent-check diagnose failed: rc=4 err=om-agent-check: I/O or parse error\n"
+text ah_e_nofile "[Errno 2] No such file or directory: '"
+text ah_e_open "cannot open file (errno "
+text ah_e_open2 "): '"
+text ah_e_q "'"
+text ah_e_src "source is over 65536 bytes"
+text ah_e_psrc "patched source is over 65536 bytes"
+text ah_e_spec "spec is over 65536 bytes after the target rewrite"
+text ah_e_tmp "cannot create a temporary directory under /tmp"
+text ah_e_wfile "cannot write the wrapped source"
+text ah_e_omcto "omc timed out after "
+text ah_e_ms " ms"
+text ah_e_omcrun "could not start omc: "
+text ah_e_omcx "omc is not an executable file: "
+text ah_e_nomc "Could not find omc binary (set OMC=/path/to/omc)"
+text ah_e_json "the checker result is not valid JSON"
+text ah_raw1 "{\"schema\":\"om2.agent.raw.v1\",\"compiled\":"
+text ah_raw2 ",\"omc_rc\":"
+text ah_raw3 ",\"stderr\":"
+text ah_ps1 ",\"patched_source\":"
+text ah_g1 "{\"schema\":\"om2.sealed.grade.v1\",\"task\":"
+text ah_g2 ",\"compiled\":"
+text ah_g3 ",\"hidden_passed\":"
+text ah_g4 ",\"hidden_total\":"
+text ah_g5 ",\"all_hidden_pass\":"
+text ah_g6 ",\"status\":"
+text ah_k_task "task"
+text ah_k_compiled "compiled"
+text ah_k_ppassed "public_passed"
+text ah_k_ptotal "public_total"
+text ah_k_status "status"
+text ah_s_empty "\"\""
+text ah_s_unknown "\"unknown\""
+text ah_s_pass "pass"
+
+note ---- small helpers ----
+
+fn ah_isws c uchar to bool
+  if and ge c 9 le c 13
+    ret true
+  end
+  if and ge c 28 le c 32
+    ret true
+  end
+  ret false
+end
+
+fn ah_wsat b view uchar * i ulong e ulong to bool
+  if ge i e
+    ret false
+  end
+  ret ah_isws get b i
+end
+
+fn ah_wsbk b view uchar * z ulong a ulong to bool
+  if le z a
+    ret false
+  end
+  ret ah_isws get b sub z 1
+end
+
+fn ah_dig v ulong d edit uchar 20 to ulong
+  i = ulong 20
+  x = v
+  for k ulong 20
+    i = sub i 1
+    put d i uchar add rem x 10 48
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  ret i
+end
+
+fn ah_eqv a view uchar * b view uchar * to bool
+  if ne len a len b
+    ret false
+  end
+  for i ulong len a bound 4194304
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ah_pre a view uchar * p view uchar * to bool
+  if lt len a len p
+    ret false
+  end
+  for i ulong len p bound 4096
+    if ne get a i get p i
+      ret false
+    end
+  end
+  ret true
+end
+
+note ---- builder ah_bd ----
+
+fn ah_bb c uchar to void
+  n = get ah_bdl 0
+  if lt n 4194304
+    put ah_bd n c
+    put ah_bdl 0 add n 1
+  end
+end
+
+fn ah_bt s view uchar * to void
+  for i ulong len s bound 4194304
+    ah_bb get s i
+  end
+end
+
+fn ah_bs s view uchar * off ulong n ulong to void
+  for i ulong n bound 8388608
+    ah_bb get s add off i
+  end
+end
+
+fn ah_bu v ulong to void
+  d = new uchar 20 0
+  i = ah_dig v d
+  for k ulong sub 20 i
+    ah_bb get d add i k
+  end
+end
+
+fn ah_bl v long to void
+  if lt v 0
+    ah_bb 45
+    ah_bu ulong neg v
+  else
+    ah_bu ulong v
+  end
+end
+
+fn ah_bbool b bool to void
+  if b
+    ah_bt ah_true
+  else
+    ah_bt ah_false
+  end
+end
+
+note UTF-8 sequence length at s[i] below e, 0 when ill-formed (RFC 3629)
+fn ah_u8n s view uchar * i ulong e ulong to ulong
+  b = get s i
+  if lt b 128
+    ret 1
+  end
+  k = ulong 0
+  lo = uchar 128
+  hi = uchar 191
+  if and ge b 194 le b 223
+    k = 1
+  end
+  if eq b 224
+    k = 2
+    lo = 160
+  end
+  if or and ge b 225 le b 236 and ge b 238 le b 239
+    k = 2
+  end
+  if eq b 237
+    k = 2
+    hi = 159
+  end
+  if eq b 240
+    k = 3
+    lo = 144
+  end
+  if and ge b 241 le b 243
+    k = 3
+  end
+  if eq b 244
+    k = 3
+    hi = 143
+  end
+  if eq k 0
+    ret 0
+  end
+  if ge add i k e
+    ret 0
+  end
+  c = get s add i 1
+  if or lt c lo gt c hi
+    ret 0
+  end
+  for j ulong sub k 1
+    c2 = get s add i add 2 j
+    if or lt c2 128 gt c2 191
+      ret 0
+    end
+  end
+  ret add k 1
+end
+
+note JSON string body (no quotes) from raw bytes; ill-formed UTF-8 bytes become U+FFFD
+fn ah_bjr s view uchar * off ulong n ulong to void
+  i = off
+  e = add off n
+  while lt i e bound 8388608
+    b = get s i
+    if eq b 34
+      ah_bb 92
+      ah_bb 34
+      i = add i 1
+    else
+      if eq b 92
+        ah_bb 92
+        ah_bb 92
+        i = add i 1
+      else
+        if lt b 32
+          ah_bb 92
+          ah_bb 117
+          ah_bb 48
+          ah_bb 48
+          ah_bb get ah_hex ulong shr b 4
+          ah_bb get ah_hex ulong and b 15
+          i = add i 1
+        else
+          k = ah_u8n s i e
+          if eq k 0
+            ah_bb 92
+            ah_bb 117
+            ah_bb 102
+            ah_bb 102
+            ah_bb 102
+            ah_bb 100
+            i = add i 1
+          else
+            for j ulong k
+              ah_bb get s add i j
+            end
+            i = add i k
+          end
+        end
+      end
+    end
+  end
+end
+
+fn ah_bjs s view uchar * off ulong n ulong to void
+  ah_bb 34
+  ah_bjr s off n
+  ah_bb 34
+end
+
+fn ah_bjt s view uchar * to void
+  ah_bjs s 0 len s
+end
+
+note ---- error text ah_err ----
+
+fn ah_ereset to void
+  put ah_errl 0 0
+end
+
+fn ah_eb c uchar to void
+  n = get ah_errl 0
+  if lt n 4096
+    put ah_err n c
+    put ah_errl 0 add n 1
+  end
+end
+
+fn ah_et s view uchar * to void
+  for i ulong len s bound 4096
+    ah_eb get s i
+  end
+end
+
+fn ah_es s view uchar * off ulong n ulong to void
+  for i ulong n bound 4096
+    ah_eb get s add off i
+  end
+end
+
+fn ah_eu v ulong to void
+  d = new uchar 20 0
+  i = ah_dig v d
+  for k ulong sub 20 i
+    ah_eb get d add i k
+  end
+end
+
+note ---- renderer sink ah_ob ----
+
+fn ah_ob_reset to void
+  put ah_obl 0 0
+end
+
+fn ah_ob_b c uchar to void
+  n = get ah_obl 0
+  if lt n 8388608
+    put ah_ob n c
+    put ah_obl 0 add n 1
+  end
+end
+
+fn ah_ob_t s view uchar * to void
+  for i ulong len s bound 8388608
+    ah_ob_b get s i
+  end
+end
+
+fn ah_ob_s s view uchar * off ulong n ulong to void
+  for i ulong n bound 8388608
+    ah_ob_b get s add off i
+  end
+end
+
+fn ah_ob_u v ulong to void
+  d = new uchar 20 0
+  i = ah_dig v d
+  for k ulong sub 20 i
+    ah_ob_b get d add i k
+  end
+end
+
+fn ah_ob_x4 v ulong to void
+  ah_ob_b 92
+  ah_ob_b 117
+  ah_ob_b get ah_hex and shr v 12 15
+  ah_ob_b get ah_hex and shr v 8 15
+  ah_ob_b get ah_hex and shr v 4 15
+  ah_ob_b get ah_hex and v 15
+end
+
+fn ah_wall fd int b view uchar * n ulong to bool
+  off = ulong 0
+  while lt off n bound 100000000
+    w = write fd b off sub n off
+    if le w 0
+      ret false
+    end
+    off = add off ulong w
+  end
+  ret true
+end
+
+fn ah_ob_flush fd int to bool
+  ok = ah_wall fd ah_ob get ah_obl 0
+  put ah_obl 0 0
+  ret ok
+end
+
+note ensure_ascii string from decoded UTF-8 bytes sb[0, n), as Python json.dumps writes it
+fn ah_ob_jstr sb view uchar * n ulong to void
+  ah_ob_b 34
+  i = ulong 0
+  while lt i n bound 8388608
+    b = get sb i
+    if lt b 128
+      if eq b 34
+        ah_ob_b 92
+        ah_ob_b 34
+      else
+        if eq b 92
+          ah_ob_b 92
+          ah_ob_b 92
+        else
+          if eq b 10
+            ah_ob_b 92
+            ah_ob_b 110
+          else
+            if eq b 13
+              ah_ob_b 92
+              ah_ob_b 114
+            else
+              if eq b 9
+                ah_ob_b 92
+                ah_ob_b 116
+              else
+                if eq b 8
+                  ah_ob_b 92
+                  ah_ob_b 98
+                else
+                  if eq b 12
+                    ah_ob_b 92
+                    ah_ob_b 102
+                  else
+                    if or lt b 32 eq b 127
+                      ah_ob_x4 ulong b
+                    else
+                      ah_ob_b b
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      i = add i 1
+    else
+      cp = ulong 0
+      k = ulong 1
+      if lt b 224
+        cp = ulong and b 31
+        k = 2
+      else
+        if lt b 240
+          cp = ulong and b 15
+          k = 3
+        else
+          cp = ulong and b 7
+          k = 4
+        end
+      end
+      for j ulong sub k 1
+        cp = or shl cp 6 ulong and get sb add i add j 1 63
+      end
+      if lt cp 65536
+        ah_ob_x4 cp
+      else
+        v = sub cp 65536
+        ah_ob_x4 add 55296 shr v 10
+        ah_ob_x4 add 56320 and v 1023
+      end
+      i = add i k
+    end
+  end
+  ah_ob_b 34
+end
+
+fn ah_ob_nl mode ulong d ulong to void
+  if eq mode 1
+    ah_ob_b 10
+    for i ulong mul d 2 bound 1000000
+      ah_ob_b 32
+    end
+  end
+end
+
+note Render the JSON text src[0, n) into ah_ob as Python json.dumps does: mode 0 the inline default
+note (", " and ": "), mode 1 indent=2. Numbers keep their lexeme. False when src is not one JSON text.
+fn ah_render src view uchar * n ulong mode ulong to bool
+  tape = new uint 524304 0
+  sb = new uchar 1048576 0
+  ign = js_init tape 16777216 512
+  r = js_parse src tape n
+  if lt r 0
+    ret false
+  end
+  nt = ulong r
+  d = ulong 0
+  pv = ulong 0
+  for t ulong nt bound 131072
+    ty = js_type tape t
+    if or eq ty 2 eq ty 4
+      d = sub d 1
+      if not or eq pv 1 eq pv 3
+        ah_ob_nl mode d
+      end
+      if eq ty 2
+        ah_ob_b 125
+      else
+        ah_ob_b 93
+      end
+    else
+      if and ne pv 5 ne pv 0
+        if or eq pv 1 eq pv 3
+          ah_ob_nl mode d
+        else
+          ah_ob_b 44
+          if eq mode 0
+            ah_ob_b 32
+          else
+            ah_ob_nl mode d
+          end
+        end
+      end
+      if eq ty 1
+        ah_ob_b 123
+        d = add d 1
+      end
+      if eq ty 3
+        ah_ob_b 91
+        d = add d 1
+      end
+      if or eq ty 5 eq ty 6
+        m = js_sget src js_off tape t sb
+        if lt m 0
+          ret false
+        end
+        ah_ob_jstr sb ulong m
+        if eq ty 5
+          ah_ob_b 58
+          ah_ob_b 32
+        end
+      end
+      if eq ty 7
+        ah_ob_s src js_off tape t js_span tape t
+      end
+      if eq ty 8
+        ah_ob_t ah_true
+      end
+      if eq ty 9
+        ah_ob_t ah_false
+      end
+      if eq ty 10
+        ah_ob_t ah_null
+      end
+    end
+    pv = ty
+  end
+  ret true
+end
+
+note ---- JSON input ah_js ----
+
+fn ah_js_set s view uchar * n ulong to bool
+  if gt n 4194304
+    ret false
+  end
+  for i ulong n bound 4194304
+    put ah_js i get s i
+  end
+  put ah_jsl 0 n
+  ret true
+end
+
+note value token of member key in object obj of the tape over ah_js, or 4294967295
+fn ah_jkey tape view uint * obj ulong key view uchar * to ulong
+  if ne js_type tape obj 1
+    ret 4294967295
+  end
+  k = js_first tape obj
+  for i ulong 16777216
+    if eq k 4294967295
+      ret k
+    end
+    if js_streq ah_js js_off tape k key
+      ret add k 1
+    end
+    k = js_mnext tape k
+  end
+  ret 4294967295
+end
+
+note copy the lexeme of token t of ah_js into ah_bd
+fn ah_bd_lex tape view uint * t ulong to void
+  ah_bs ah_js js_off tape t js_span tape t
+end
+
+note ---- paths and the temporary directory ----
+
+fn ah_pcat s view uchar * off ulong n ulong to void
+  for i ulong n bound 4608
+    p = get ah_pthl 0
+    if lt p 4607
+      put ah_pth p get s add off i
+      put ah_pthl 0 add p 1
+    end
+  end
+end
+
+note ah_pth = the file `code` of the check directory: 0 /dev/null, 1 wrapped.om, 2 cand.bin, 3 omc.err,
+note 4 run.out, 5 run.err. Returns its length.
+fn ah_pset code ulong to ulong
+  put ah_pthl 0 0
+  if eq code 0
+    ah_pcat ah_n_null 0 len ah_n_null
+    ret get ah_pthl 0
+  end
+  ah_pcat ah_tdir 0 get ah_tdirl 0
+  p = get ah_pthl 0
+  put ah_pth p 47
+  put ah_pthl 0 add p 1
+  if eq code 1
+    ah_pcat ah_n_wrap 0 len ah_n_wrap
+  end
+  if eq code 2
+    ah_pcat ah_n_bin 0 len ah_n_bin
+  end
+  if eq code 3
+    ah_pcat ah_n_cerr 0 len ah_n_cerr
+  end
+  if eq code 4
+    ah_pcat ah_n_rout 0 len ah_n_rout
+  end
+  if eq code 5
+    ah_pcat ah_n_rerr 0 len ah_n_rerr
+  end
+  ret get ah_pthl 0
+end
+
+fn ah_mktmp to bool
+  d = new uchar 20 0
+  pid = ulong getpid
+  for tries ulong 1000
+    put ah_pthl 0 0
+    ah_pcat ah_tpre 0 len ah_tpre
+    i = ah_dig pid d
+    ah_pcat d i sub 20 i
+    p = get ah_pthl 0
+    put ah_pth p 45
+    put ah_pthl 0 add p 1
+    sq = get ah_tseq 0
+    put ah_tseq 0 add sq 1
+    i = ah_dig sq d
+    ah_pcat d i sub 20 i
+    n = get ah_pthl 0
+    r = makedir ah_pth 0 n 448
+    if eq r 0
+      for j ulong n bound 256
+        put ah_tdir j get ah_pth j
+      end
+      put ah_tdirl 0 n
+      ret true
+    end
+    if ne r -17
+      ret false
+    end
+  end
+  ret false
+end
+
+fn ah_rmtmp to void
+  for c ulong 5
+    pl = ah_pset add c 1
+    ign = unlink ah_pth 0 pl
+  end
+  ign = rmdir ah_tdir 0 get ah_tdirl 0
+end
+
+note ---- child processes ----
+
+fn ah_pkpath s view uchar * off ulong n ulong to void
+  put ah_pk 0 1
+  put ah_pk 1 0
+  put ah_pk 2 uchar and n 255
+  put ah_pk 3 uchar shr n 8
+  for i ulong n bound 4096
+    put ah_pk add 4 i get s add off i
+  end
+  put ah_pkl 0 add n 4
+end
+
+fn ah_redir code ulong fd int wr bool to bool
+  pl = ah_pset code
+  fl = int 0
+  if wr
+    fl = 577
+  end
+  f = fopen ah_pth 0 pl fl 420
+  if lt f 0
+    ret false
+  end
+  if eq f long fd
+    ret true
+  end
+  r = dupfd int f fd 0
+  if lt r 0
+    ret false
+  end
+  ign = fclose int f
+  ret true
+end
+
+fn ah_child inf ulong outf ulong errf ulong envd bool to void
+  if not ah_redir inf 0 false
+    ret
+  end
+  if not ah_redir outf 1 true
+    ret
+  end
+  if not ah_redir errf 2 true
+    ret
+  end
+  if envd
+    ign = execenv ah_pk 0 get ah_pkl 0 ah_envp 0 21
+  else
+    ign = execprog ah_pk 0 get ah_pkl 0
+  end
+end
+
+note Run prog (0 omc, 1 cand.bin of the check directory) with stdin, stdout and stderr on the check
+note files inf, outf, errf and an environment of only OMC_DIAGNOSTICS=2 when envd (else empty).
+note Returns the exit status (128 + signal when killed), -124 when tmo ms passed (the child is killed
+note and reaped), -2 when fork failed, -3 when waitpid failed. A failed exec exits 127.
+fn ah_run prog ulong inf ulong outf ulong errf ulong envd bool tmo ulong to long
+  if eq prog 0
+    ah_pkpath ah_omc 0 get ah_omcl 0
+  else
+    pl = ah_pset 2
+    ah_pkpath ah_pth 0 pl
+  end
+  put ah_envp 0 1
+  put ah_envp 1 0
+  put ah_envp 2 17
+  put ah_envp 3 0
+  for i ulong len ah_envd
+    put ah_envp add 4 i get ah_envd i
+  end
+  pid = fork
+  if eq pid 0
+    ah_child inf outf errf envd
+    exit 127
+  end
+  if lt pid 0
+    ret -2
+  end
+  st = new uchar 8 0
+  dl = add monons long mul tmo 1000000
+  for k ulong 2000000000
+    w = waitpid int pid st 0 4 1
+    if eq w pid
+      s = or or ulong get st 0 shl ulong get st 1 8 or shl ulong get st 2 16 shl ulong get st 3 24
+      sg = and s 127
+      if eq sg 0
+        ret long and shr s 8 255
+      end
+      ret long add 128 sg
+    end
+    if lt w 0
+      ret -3
+    end
+    if gt monons dl
+      ign = killpid int pid 9
+      ign = waitpid int pid st 0 4 0
+      ret -124
+    end
+    ign = sleepns 1000000
+  end
+  ret -3
+end
+
+note ---- finding omc ----
+
+fn ah_isexec s view uchar * off ulong n ulong to bool
+  if or eq n 0 gt n 4095
+    ret false
+  end
+  for i ulong n bound 4096
+    put ah_pth i get s add off i
+  end
+  r = faccess ah_pth 0 n 1
+  if ne r 0
+    ret false
+  end
+  f = fopen ah_pth 0 n 0 0
+  if lt f 0
+    ret false
+  end
+  ign = fclose int f
+  ret true
+end
+
+fn ah_setomc s view uchar * off ulong n ulong to void
+  for i ulong n bound 4096
+    put ah_omc i get s add off i
+  end
+  put ah_omcl 0 n
+end
+
+note ah_omc from OMC (when it names an executable), then seed/out/omc under the current directory, then
+note the PATH directories. An explicit --omc is set by the caller with ah_setomc and skips this.
+fn ah_findomc to bool
+  eb = new uchar 65536 0
+  ne1 = envcnt
+  for i ulong ulong ne1 bound 4096
+    n = envread i eb 0 65535
+    if gt n 4
+      un = ulong n
+      if ah_pre view part eb 0 un ah_omc_env
+        if ah_isexec eb 4 sub un 4
+          ah_setomc eb 4 sub un 4
+          ret true
+        end
+      end
+    end
+  end
+  if ah_isexec ah_omc_rel 0 len ah_omc_rel
+    ah_setomc ah_omc_rel 0 len ah_omc_rel
+    ret true
+  end
+  cb = new uchar 4096 0
+  for i ulong ulong ne1 bound 4096
+    n = envread i eb 0 65535
+    if gt n 5
+      un = ulong n
+      if ah_pre view part eb 0 un ah_path_env
+        s = ulong 5
+        for q ulong 4096
+          if gt s un
+            break
+          end
+          e = s
+          for w ulong 65536
+            if ge e un
+              break
+            end
+            if eq get eb e 58
+              break
+            end
+            e = add e 1
+          end
+          dl = sub e s
+          if and gt dl 0 lt dl 4000
+            for j ulong dl bound 4000
+              put cb j get eb add s j
+            end
+            for j ulong len ah_omc_base
+              put cb add dl j get ah_omc_base j
+            end
+            cl = add dl len ah_omc_base
+            if ah_isexec cb 0 cl
+              ah_setomc cb 0 cl
+              ret true
+            end
+          end
+          s = add e 1
+        end
+      end
+    end
+  end
+  ret false
+end
+
+note ---- spec target rewrite (om_agent_tool.py _rewrite_spec_target) ----
+
+fn ah_lnend b view uchar * i ulong n ulong to ulong
+  j = i
+  while lt j n bound 65536
+    c = get b j
+    if or eq c 10 eq c 13
+      ret j
+    end
+    j = add j 1
+  end
+  ret n
+end
+
+note the line b[s, e) is a target line: after leading white space it starts "target " and holds more
+fn ah_istarget b view uchar * s ulong e ulong to bool
+  i = s
+  while ah_wsat b i e bound 65536
+    i = add i 1
+  end
+  if lt sub e i 8
+    ret false
+  end
+  for k ulong 7
+    if ne get b add i k get ah_kw_target k
+      ret false
+    end
+  end
+  for k ulong sub e add i 7 bound 65536
+    if not ah_isws get b add i add 7 k
+      ret true
+    end
+  end
+  ret false
+end
+
+fn ah_istask b view uchar * s ulong e ulong to bool
+  i = s
+  while ah_wsat b i e bound 65536
+    i = add i 1
+  end
+  if lt sub e i 6
+    ret false
+  end
+  for k ulong 5
+    if ne get b add i k get ah_kw_task k
+      ret false
+    end
+  end
+  for k ulong sub e add i 5 bound 65536
+    if not ah_isws get b add i add 5 k
+      ret true
+    end
+  end
+  ret false
+end
+
+fn ah_out_tline o edit uchar 65536 p ulong to ulong
+  q = p
+  for k ulong len ah_kw_target
+    if lt q 65536
+      put o q get ah_kw_target k
+    end
+    q = add q 1
+  end
+  for k ulong len ah_target
+    if lt q 65536
+      put o q get ah_target k
+    end
+    q = add q 1
+  end
+  ret q
+end
+
+note the line after the one ending at e (skips CR, LF or CR LF)
+fn ah_lnext b view uchar * e ulong n ulong to ulong
+  if ge e n
+    ret n
+  end
+  if eq get b e 13
+    if lt add e 1 n
+      if eq get b add e 1 10
+        ret add e 2
+      end
+    end
+  end
+  ret add e 1
+end
+
+fn ah_ocat o edit uchar 65536 p ulong b view uchar * s ulong e ulong to ulong
+  q = p
+  for k ulong sub e s bound 65536
+    if lt q 65536
+      put o q get b add s k
+    end
+    q = add q 1
+  end
+  ret q
+end
+
+fn ah_oelem o edit uchar 65536 p ulong cnt ulong to ulong
+  if eq cnt 0
+    ret p
+  end
+  if lt p 65536
+    put o p 10
+  end
+  ret add p 1
+end
+
+fn ah_retarget to bool
+  n = get ac_spec_len 0
+  cp = new uchar 65536 0
+  o = new uchar 65536 0
+  for i ulong n bound 65536
+    put cp i get ac_spec i
+  end
+  has = false
+  nlines = ulong 0
+  i = ulong 0
+  while lt i n bound 65536
+    e = ah_lnend cp i n
+    if ah_istarget cp i e
+      has = true
+    end
+    nlines = add nlines 1
+    i = ah_lnext cp e n
+  end
+  idx = ulong 4294967295
+  if and not ah_eqv ah_target ah_a64linux not has
+    idx = 0
+    if gt nlines 0
+      e0 = ah_lnend cp 0 n
+      if ah_istask cp 0 e0
+        idx = 1
+      end
+    end
+  end
+  p = ulong 0
+  cnt = ulong 0
+  li = ulong 0
+  i = 0
+  while lt i n bound 65536
+    e = ah_lnend cp i n
+    if eq li idx
+      p = ah_oelem o p cnt
+      p = ah_out_tline o p
+      cnt = add cnt 1
+    end
+    p = ah_oelem o p cnt
+    if ah_istarget cp i e
+      p = ah_out_tline o p
+    else
+      p = ah_ocat o p cp i e
+    end
+    cnt = add cnt 1
+    li = add li 1
+    i = ah_lnext cp e n
+  end
+  if eq li idx
+    p = ah_oelem o p cnt
+    p = ah_out_tline o p
+  end
+  if lt p 65536
+    put o p 10
+  end
+  p = add p 1
+  if gt p 65536
+    ret false
+  end
+  for k ulong p bound 65536
+    put ac_spec k get o k
+  end
+  put ac_spec_len 0 p
+  ret true
+end
+
+note ---- the check pipeline (om_agent_tool.py check_candidate) ----
+
+fn ah_res_from_bd to bool
+  n = get ah_bdl 0
+  if gt n 1048576
+    ret false
+  end
+  for i ulong n bound 1048576
+    put ah_res i get ah_bd i
+  end
+  put ah_resl 0 n
+  ret true
+end
+
+fn ah_spec_err r long to void
+  ah_ereset
+  if eq r -2
+    ah_et ah_e_nofile
+  else
+    ah_et ah_e_open
+    ah_eu ulong neg r
+    ah_et ah_e_open2
+  end
+  ah_es ah_spath 0 get ah_spathl 0
+  ah_et ah_e_q
+end
+
+fn ah_load_file code ulong slot ulong to void
+  pl = ah_pset code
+  r = ac_read_file_slot ah_pth pl slot
+  n = ulong 0
+  if gt r 0
+    n = ulong r
+  end
+  if eq slot 3
+    put ac_cerr_len 0 n
+  end
+  if eq slot 4
+    put ac_rout_len 0 n
+  end
+  if eq slot 5
+    put ac_rerr_len 0 n
+  end
+end
+
+note Check the source ah_in[0, ah_inl) against the spec file ah_spath (with the patch in ac_patch_buf when
+note ah_haspatch is 1). mode 0 structured, 1 raw; tmo the run limit in ms (omc gets at least 5000).
+note True: the result JSON (compact) is in ah_res. False: the error message is in ah_err.
+fn ah_check mode ulong tmo ulong to bool
+  ah_ereset
+  put ah_resl 0 0
+  sl = get ah_inl 0
+  for i ulong sl bound 65536
+    put ac_sub i get ah_in i
+  end
+  put ac_sub_len 0 sl
+  hp = eq get ah_haspatch 0 1
+  if hp
+    if not ac_apply_patch
+      ah_et ah_e_patch
+      ret false
+    end
+    ol = get ac_out_len 0
+    if gt ol 65536
+      ah_et ah_e_psrc
+      ret false
+    end
+    for i ulong ol bound 65536
+      b = get ac_out i
+      put ac_sub i b
+      put ah_psrc i b
+    end
+    put ac_sub_len 0 ol
+    put ah_psrcl 0 ol
+  end
+  spl = get ah_spathl 0
+  f = fopen ah_spath 0 spl 0 0
+  if lt f 0
+    ah_spec_err f
+    ret false
+  end
+  ign = fclose int f
+  r = ac_read_file_slot ah_spath spl 0
+  if lt r 0
+    ah_spec_err -5
+    ret false
+  end
+  put ac_spec_len 0 ulong r
+  if not ah_retarget
+    ah_et ah_e_spec
+    ret false
+  end
+  if not ac_build_wrap
+    ah_et ah_e_wrap
+    ret false
+  end
+  ac_copy_out_to_map
+  if not ah_isexec ah_omc 0 get ah_omcl 0
+    ah_et ah_e_omcx
+    ah_es ah_omc 0 get ah_omcl 0
+    ret false
+  end
+  if not ah_mktmp
+    ah_et ah_e_tmp
+    ret false
+  end
+  pl = ah_pset 1
+  if not ac_write_file ah_pth pl ac_wrap_buf get ac_wrap_len 0
+    ah_rmtmp
+    ah_et ah_e_wfile
+    ret false
+  end
+  ct = tmo
+  if lt ct 5000
+    ct = 5000
+  end
+  rc = ah_run 0 1 2 3 eq mode 0 ct
+  if eq rc -124
+    ah_rmtmp
+    ah_et ah_e_omcto
+    ah_eu ct
+    ah_et ah_e_ms
+    ret false
+  end
+  if lt rc 0
+    ah_rmtmp
+    ah_et ah_e_omcrun
+    ah_es ah_omc 0 get ah_omcl 0
+    ret false
+  end
+  ah_load_file 3 3
+  if eq mode 1
+    put ah_bdl 0 0
+    ah_bt ah_raw1
+    ah_bbool eq rc 0
+    ah_bt ah_raw2
+    ah_bu ulong rc
+    ah_bt ah_raw3
+    cn = get ac_cerr_len 0
+    a = ulong 0
+    while ah_wsat ac_cerr a cn bound 32768
+      a = add a 1
+    end
+    z = cn
+    while ah_wsbk ac_cerr z a bound 32768
+      z = sub z 1
+    end
+    ah_bjs ac_cerr a sub z a
+    ah_bb 125
+    ah_rmtmp
+    ret ah_res_from_bd
+  end
+  run_rc = ulong 0
+  if eq rc 0
+    pl = ah_pset 2
+    ign = chmod ah_pth 0 pl 493
+    rr = ah_run 1 0 4 5 false tmo
+    if eq rr -124
+      run_rc = 124
+    else
+      if lt rr 0
+        run_rc = 127
+      else
+        run_rc = ulong rr
+      end
+    end
+    ah_load_file 4 4
+    ah_load_file 5 5
+  else
+    put ac_rout_len 0 0
+    put ac_rerr_len 0 0
+  end
+  ah_rmtmp
+  if not ac_build_diagnose ulong rc run_rc
+    ah_et ah_e_diag
+    ret false
+  end
+  on = get ac_out_len 0
+  while ah_wsbk ac_out on 0 bound 131072
+    on = sub on 1
+  end
+  if or eq on 0 ne get ac_out sub on 1 125
+    ah_et ah_e_json
+    ret false
+  end
+  put ah_bdl 0 0
+  if hp
+    ah_bs ac_out 0 sub on 1
+    ah_bt ah_ps1
+    ah_bjs ah_psrc 0 get ah_psrcl 0
+    ah_bb 125
+  else
+    ah_bs ac_out 0 on
+  end
+  ret ah_res_from_bd
+end
+
+note ---- sealed grade (om_agent_tool.py grade_sealed) ----
+
+fn ah_grade tmo ulong to bool
+  put ah_haspatch 0 0
+  if not ah_check 0 tmo
+    ret false
+  end
+  tape = new uint 65552 0
+  ign = js_init tape 16777216 512
+  if not ah_js_set ah_res get ah_resl 0
+    ah_et ah_e_json
+    ret false
+  end
+  r = js_parse ah_js tape get ah_jsl 0
+  if lt r 0
+    ah_et ah_e_json
+    ret false
+  end
+  tk = ah_jkey tape 0 ah_k_task
+  cp = ah_jkey tape 0 ah_k_compiled
+  pp = ah_jkey tape 0 ah_k_ppassed
+  pt = ah_jkey tape 0 ah_k_ptotal
+  sv = ah_jkey tape 0 ah_k_status
+  passed = long 0
+  total = long 0
+  if ne pp 4294967295
+    if js_isl ah_js js_off tape pp
+      passed = js_tol ah_js js_off tape pp
+    end
+  end
+  if ne pt 4294967295
+    if js_isl ah_js js_off tape pt
+      total = js_tol ah_js js_off tape pt
+    end
+  end
+  compiled = false
+  if ne cp 4294967295
+    if eq js_type tape cp 8
+      compiled = true
+    end
+  end
+  ispass = false
+  if ne sv 4294967295
+    if eq js_type tape sv 6
+      ispass = js_streq ah_js js_off tape sv ah_s_pass
+    end
+  end
+  put ah_bdl 0 0
+  ah_bt ah_g1
+  if eq tk 4294967295
+    ah_bt ah_s_empty
+  else
+    ah_bd_lex tape tk
+  end
+  ah_bt ah_g2
+  ah_bbool compiled
+  ah_bt ah_g3
+  ah_bl passed
+  ah_bt ah_g4
+  ah_bl total
+  ah_bt ah_g5
+  ah_bbool and and ispass gt total 0 eq passed total
+  ah_bt ah_g6
+  if eq sv 4294967295
+    ah_bt ah_s_unknown
+  else
+    ah_bd_lex tape sv
+  end
+  ah_bb 125
+  ret ah_res_from_bd
+end

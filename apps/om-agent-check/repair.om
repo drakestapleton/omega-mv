@@ -1,0 +1,1928 @@
+note SPDX-License-Identifier: Apache-2.0
+note apps/om-agent-check/repair.om
+note om-repair: the frozen-model OM-2 repair experiment, in Omega. It replaces
+note tools/om-agent-check/run_repair.py: for each task it checks the archived first attempt, then for up
+note to --max-turns turns asks the model for a repaired function, checks it again, and finally grades it
+note against the sealed hidden spec. It runs two arms per task, raw (compiler stderr only) and structured
+note (om2.agent.check.v1 JSON), and writes the same om2.repair.experiment.v1 report.
+note The Python runner loaded the MLX model in its own process. Omega cannot, so this runner asks a model
+note server over HTTP instead: any OpenAI-compatible POST /v1/chat/completions, such as
+note   mlx_lm.server --model <MLX model path> --port 8080
+note with temperature 0.0 (greedy, as before), the same system prompt and the same messages. The server
+note applies the chat template. --model is sent as the request's model field and named in the report.
+note   om-repair [--archive FILE] [--tasks a,b] [--model M] [--endpoint HOST:PORT] [--max-turns N]
+note             [--max-tokens N] [--omc OMC] [--out FILE]
+note Run from the repository root: without --archive the tasks are tools/om-agent-check/tasks/manifest.json.
+note Build: as agent_tool.om, with this unit last in place of agent_tool.om.
+note Exit 0 done, 1 a check or the model server failed, 2 bad usage or no tasks.
+
+global rp_av uchar 65536
+global rp_ao ulong 256
+global rp_al ulong 256
+global rp_ac ulong 1
+
+note options: model, endpoint (host part and port), out, omc
+global rp_model uchar 4096
+global rp_modell ulong 1
+global rp_hostv uchar 256
+global rp_hostl ulong 1
+global rp_ip ulong 1
+global rp_port ulong 1
+global rp_out uchar 4096
+global rp_outl ulong 1
+global rp_turns ulong 1
+global rp_toks ulong 1
+
+note tasks: strings in the pool rp_pl, offsets and lengths per task
+global rp_pl uchar 16777216
+global rp_pll ulong 1
+global rp_nt ulong 1
+global rp_tno ulong 256
+global rp_tnl ulong 256
+global rp_tdo ulong 256
+global rp_tdl ulong 256
+global rp_tpo ulong 256
+global rp_tpl ulong 256
+global rp_tso ulong 256
+global rp_tsl ulong 256
+global rp_tfo ulong 256
+global rp_tfl ulong 256
+global rp_base uchar 4096
+global rp_basel ulong 1
+
+note the source under repair, the model's raw answer, a message's content, the message list,
+note the trace of one arm, the two result lists and the report
+global rp_cur uchar 65536
+global rp_curl ulong 1
+global rp_gen uchar 1048576
+global rp_genl ulong 1
+global rp_rc uchar 1048576
+global rp_rcl ulong 1
+global rp_ms uchar 4194304
+global rp_msl ulong 1
+global rp_tr uchar 4194304
+global rp_trl ulong 1
+global rp_rr uchar 8388608
+global rp_rrl ulong 1
+global rp_rs uchar 8388608
+global rp_rsl ulong 1
+global rp_fin uchar 16777216
+global rp_finl ulong 1
+note per arm (0 raw, 1 structured): tasks, compiled, hidden_pass, tool calls
+global rp_sum ulong 8
+note the last check and grade
+global rp_fbcomp ulong 1
+global rp_fbpass ulong 1
+global rp_gcomp ulong 1
+global rp_gall ulong 1
+global rp_gpass ulong 1
+global rp_gtot ulong 1
+global rp_lnb ulong 65536
+global rp_lne ulong 65536
+
+text rp_usage "usage: om-repair [-h] [--milestone1] [--archive ARCHIVE] [--tasks TASKS] [--model MODEL] [--endpoint ENDPOINT] [--max-turns MAX_TURNS] [--max-tokens MAX_TOKENS] [--omc OMC] [--out OUT]\n"
+text rp_help "\nFrozen-model OM-2 autonomous repair experiment runner\n\noptions:\n  -h, --help            show this help message and exit\n  --milestone1          Run built-in Milestone 1 suite (anchored on add2)\n  --archive ARCHIVE     Path to archived first-attempts manifest JSON (e.g. 16 tasks)\n  --tasks TASKS         Comma-separated subset of task names to run\n  --model MODEL         Model name or local MLX model path sent to the model server\n  --endpoint ENDPOINT   Model server HOST:PORT for POST /v1/chat/completions (default 127.0.0.1:8080)\n  --max-turns MAX_TURNS\n                        Max repair retries per task\n  --max-tokens MAX_TOKENS\n                        Max generated tokens per repair turn\n  --omc OMC             Explicit omc path\n  --out OUT             Write full JSON report to this path\n"
+text rp_errpre "om-repair: error: "
+text rp_nl "\n"
+text rp_o_h "-h"
+text rp_o_help "--help"
+text rp_o_m1 "--milestone1"
+text rp_o_archive "--archive"
+text rp_o_tasks "--tasks"
+text rp_o_model "--model"
+text rp_o_endpoint "--endpoint"
+text rp_o_turns "--max-turns"
+text rp_o_toks "--max-tokens"
+text rp_o_omc "--omc"
+text rp_o_out "--out"
+text rp_e_unrec "unrecognized arguments: "
+text rp_e_needv "expected one argument: "
+text rp_e_int "invalid int value: "
+text rp_e_ep "argument --endpoint: expected IPV4:PORT or localhost:PORT"
+text rp_e_long "argument too long: "
+text rp_e_notasks "No tasks selected.\n"
+text rp_def_model "/Users/drakestapleton/.cache/huggingface/hub/models--mlx-community--Qwen2.5-3B-Instruct-4bit/snapshots/4f83f8f146fdf28b512a06562b671d7af4fab457"
+text rp_def_manifest "tools/om-agent-check/tasks/manifest.json"
+text rp_def_base "tools/om-agent-check"
+text rp_localhost "localhost"
+text rp_e_mf "cannot read the task manifest "
+text rp_e_mfjson "the task manifest is not valid JSON: "
+text rp_e_mfshape "the task manifest must be a JSON list of tasks or an object with \"tasks\""
+text rp_e_mfent "a task entry needs string fields task, public_spec, sealed_spec and first_attempt or first_attempt_source"
+text rp_e_many "more than 256 tasks"
+text rp_e_pool "the tasks are too large to hold"
+text rp_e_att "cannot read the first attempt "
+text rp_e_dial "cannot connect to the model server at "
+text rp_e_http "the model server request failed (code "
+text rp_e_status "the model server answered HTTP "
+text rp_e_resp "the model server's answer has no choices[0].message.content string"
+text rp_e_big "the model request is too large"
+text rp_e_out "cannot write the report to "
+text rp_e_render "the report is not valid JSON"
+text rp_close ")"
+text rp_k_tasks "tasks"
+text rp_k_task "task"
+text rp_k_desc "description"
+text rp_k_pub "public_spec"
+text rp_k_sealed "sealed_spec"
+text rp_k_fa "first_attempt"
+text rp_k_fas "first_attempt_source"
+text rp_k_compiled "compiled"
+text rp_k_status "status"
+text rp_k_all "all_hidden_pass"
+text rp_k_hp "hidden_passed"
+text rp_k_ht "hidden_total"
+text rp_k_choices "choices"
+text rp_k_message "message"
+text rp_k_content "content"
+text rp_s_pass "pass"
+text rp_desc1 "Implement OM-2 function for task "
+text rp_desc2 "."
+text rp_sys "You are an autonomous coding agent repairing a single OM-2 function.\nOM-2 syntax rules (STRICTLY one statement per line; NEVER put multiple statements on one line):\n- Function header has NO parentheses, NO commas, NO braces:\n  fn example_fn a long b long to long\n  k = long 1\n  if gt a b\n  ret add a k\n  else\n  ret sub b a\n  end\n  end\n- Prefix operators ONLY (no infix + - * /): add a b, sub a b, mul a b, div a b, rem a b, eq a b, ne a b, lt a b, le a b, gt a b, ge a b\n- Return with 'ret <expr>' (NEVER 'return')\n- Bind bare numeric literals with explicit type: k = long 1 (NEVER 'let'/'var')\n- Explicit type casts (no implicit conversions): ulong x, long x\n\nOutput ONLY the complete multi-line repaired OM-2 function inside a single ```om code block. Every statement MUST be on its own line. No explanation."
+text rp_u1 "Task: "
+text rp_u2 "\n\nCurrent OM-2 source:\n```om\n"
+text rp_u3 "\n```\n\nCompiler/checker tool result (JSON):\n```json\n"
+text rp_u4 "\n```\n\nFix the bug and output the repaired multi-line OM-2 function."
+text rp_a1 "```om\n"
+text rp_a2 "\n```"
+text rp_n1 "Tool result for your revision (JSON):\n```json\n"
+text rp_n2 "\n```\n\nTry again and output the repaired multi-line OM-2 function."
+text rp_m_sys "{\"role\":\"system\",\"content\":"
+text rp_m_user "{\"role\":\"user\",\"content\":"
+text rp_m_asst "{\"role\":\"assistant\",\"content\":"
+text rp_q1 "{\"model\":"
+text rp_q2 ",\"messages\":["
+text rp_q3 "],\"temperature\":0.0,\"max_tokens\":"
+text rp_q4 ",\"stream\":false}"
+text rp_mpost "POST"
+text rp_path "/v1/chat/completions"
+text rp_hhost "Host"
+text rp_hct "Content-Type"
+text rp_hjson "application/json"
+text rp_hacc "Accept"
+text rp_tr1 "{\"turn\":"
+text rp_tr2 ",\"source\":"
+text rp_tr3 ",\"feedback\":"
+text rp_tr4 ",\"raw_generation\":"
+text rp_r1 "{\"task\":"
+text rp_r2 ",\"arm\":"
+text rp_r3 ",\"compiled\":"
+text rp_r4 ",\"all_hidden_pass\":"
+text rp_r5 ",\"hidden_passed\":"
+text rp_r6 ",\"hidden_total\":"
+text rp_r7 ",\"tool_calls\":"
+text rp_r8 ",\"elapsed_s\":"
+text rp_r9 ",\"final_source\":"
+text rp_r10 ",\"sealed_grade\":"
+text rp_r11 ",\"trace\":["
+text rp_r12 "]}"
+text rp_arm_raw "\"raw\""
+text rp_arm_str "\"structured\""
+text rp_f1 "{\"schema\":\"om2.repair.experiment.v1\",\"model\":"
+text rp_f2 ",\"sampler\":\"greedy(temp=0.0)\",\"max_turns\":"
+text rp_f3 ",\"max_tokens\":"
+text rp_f4 ",\"host_target\":\""
+text rp_f5 "\",\"summary\":"
+text rp_f6 ",\"raw\":["
+text rp_f7 "],\"structured\":["
+text rp_f8 "]}"
+text rp_s1 "{\"raw\":"
+text rp_s2 ",\"structured\":"
+text rp_s3 "{\"tasks\":"
+text rp_s4 ",\"compiled\":"
+text rp_s5 ",\"hidden_pass\":"
+text rp_s6 ",\"total_tool_calls\":"
+text rp_s7 ",\"avg_tool_calls\":"
+text rp_p_task "TASK "
+text rp_p_raw " | RAW: comp="
+text rp_p_pass " pass="
+text rp_p_calls " calls="
+text rp_p_str " | STRUCT: comp="
+text rp_p_sum "\n=== SUMMARY ===\n"
+text rp_p_wrote "Wrote report to "
+text rp_p_srv "Model server: http://"
+text rp_p_srv2 "/v1/chat/completions, model "
+text rp_fn "fn "
+text rp_end "end"
+text rp_bt3 "```"
+
+note ---- small helpers ----
+
+fn rp_wr t view uchar * to void
+  ign = ah_wall 2 t len t
+end
+
+fn rp_fail to int
+  rp_wr rp_errpre
+  ign = ah_wall 2 ah_err get ah_errl 0
+  n = get ah_errl 0
+  if gt n 0
+    if ne get ah_err sub n 1 10
+      rp_wr rp_nl
+    end
+  end
+  ret 1
+end
+
+fn rp_usage_err to int
+  ign = ah_wall 2 rp_usage len rp_usage
+  rp_wr rp_errpre
+  ign2 = ah_wall 2 ah_err get ah_errl 0
+  rp_wr rp_nl
+  ret 2
+end
+
+fn rp_lower c uchar to uchar
+  if and ge c 65 le c 90
+    ret add c 32
+  end
+  ret c
+end
+
+note 10^d
+fn rp_p10 d ulong to ulong
+  v = ulong 1
+  for k ulong d bound 20
+    v = mul v 10
+  end
+  ret v
+end
+
+note a value scaled by 10^d as Python prints the float: at least one fraction digit, no trailing zeros
+fn rp_bdec v ulong d ulong to void
+  p = rp_p10 d
+  ah_bu div v p
+  ah_bb 46
+  f = rem v p
+  dd = d
+  for k ulong d bound 20
+    if gt dd 1
+      if eq rem f 10 0
+        f = div f 10
+        dd = sub dd 1
+      end
+    end
+  end
+  dg = new uchar 20 0
+  for k ulong dd bound 20
+    put dg sub sub dd 1 k uchar add rem f 10 48
+    f = div f 10
+  end
+  for k ulong dd bound 20
+    ah_bb get dg k
+  end
+end
+
+note ---- appending ah_bd to the other buffers ----
+
+fn rp_bd_to_ms to bool
+  n = get ah_bdl 0
+  m = get rp_msl 0
+  if gt add m add n 1 4194304
+    ret false
+  end
+  if gt m 0
+    put rp_ms m 44
+    m = add m 1
+  end
+  for i ulong n bound 4194304
+    put rp_ms add m i get ah_bd i
+  end
+  put rp_msl 0 add m n
+  ret true
+end
+
+fn rp_bd_to_tr to bool
+  n = get ah_bdl 0
+  m = get rp_trl 0
+  if gt add m add n 1 4194304
+    ret false
+  end
+  if gt m 0
+    put rp_tr m 44
+    m = add m 1
+  end
+  for i ulong n bound 4194304
+    put rp_tr add m i get ah_bd i
+  end
+  put rp_trl 0 add m n
+  ret true
+end
+
+fn rp_bd_to_res arm ulong to bool
+  n = get ah_bdl 0
+  if eq arm 0
+    m = get rp_rrl 0
+    if gt add m add n 1 8388608
+      ret false
+    end
+    if gt m 0
+      put rp_rr m 44
+      m = add m 1
+    end
+    for i ulong n bound 4194304
+      put rp_rr add m i get ah_bd i
+    end
+    put rp_rrl 0 add m n
+  else
+    m2 = get rp_rsl 0
+    if gt add m2 add n 1 8388608
+      ret false
+    end
+    if gt m2 0
+      put rp_rs m2 44
+      m2 = add m2 1
+    end
+    for i ulong n bound 4194304
+      put rp_rs add m2 i get ah_bd i
+    end
+    put rp_rsl 0 add m2 n
+  end
+  ret true
+end
+
+fn rp_fin_s s view uchar * off ulong n ulong to bool
+  m = get rp_finl 0
+  if gt add m n 16777216
+    ret false
+  end
+  for i ulong n bound 16777216
+    put rp_fin add m i get s add off i
+  end
+  put rp_finl 0 add m n
+  ret true
+end
+
+note ---- the content buffer rp_rc ----
+
+fn rp_rc_s s view uchar * off ulong n ulong to void
+  m = get rp_rcl 0
+  for i ulong n bound 1048576
+    if lt m 1048576
+      put rp_rc m get s add off i
+      m = add m 1
+    end
+  end
+  put rp_rcl 0 m
+end
+
+fn rp_rc_t s view uchar * to void
+  rp_rc_s s 0 len s
+end
+
+note length of s[0, n) without trailing white space (str.rstrip)
+fn rp_rstrip s view uchar * n ulong to ulong
+  z = n
+  while ah_wsbk s z 0 bound 16777216
+    z = sub z 1
+  end
+  ret z
+end
+
+note the JSON message {"role":R,"content":rp_rc} appended to the message list
+fn rp_msg role view uchar * to bool
+  put ah_bdl 0 0
+  ah_bt role
+  ah_bjs rp_rc 0 get rp_rcl 0
+  ah_bb 125
+  ret rp_bd_to_ms
+end
+
+note the last check result (ah_res) rendered as json.dumps(indent=2) into the content
+fn rp_rc_fb to bool
+  ah_ob_reset
+  if not ah_render ah_res get ah_resl 0 1
+    ret false
+  end
+  rp_rc_s ah_ob 0 get ah_obl 0
+  ret true
+end
+
+note ---- arguments ----
+
+fn rp_loadargs to bool
+  n = ulong argcnt
+  if gt n 256
+    ret false
+  end
+  p = ulong 0
+  for i ulong n bound 256
+    if ge p 65536
+      ret false
+    end
+    r = argread i rp_av p sub 65536 p
+    if lt r 0
+      ret false
+    end
+    put rp_ao i p
+    put rp_al i ulong r
+    p = add p ulong r
+  end
+  put rp_ac 0 n
+  ret true
+end
+
+fn rp_argeq i ulong t view uchar * to bool
+  if ne get rp_al i len t
+    ret false
+  end
+  o = get rp_ao i
+  for k ulong len t bound 65536
+    if ne get rp_av add o k get t k
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rp_argeqv i ulong t view uchar * to ulong
+  l = get rp_al i
+  if le l len t
+    ret 0
+  end
+  o = get rp_ao i
+  for k ulong len t bound 65536
+    if ne get rp_av add o k get t k
+      ret 0
+    end
+  end
+  if ne get rp_av add o len t 61
+    ret 0
+  end
+  ret add o add len t 1
+end
+
+note a decimal int at rp_av[o, o+n), or 2^64-1
+fn rp_int o ulong n ulong to ulong
+  if or eq n 0 gt n 9
+    ret 18446744073709551615
+  end
+  v = ulong 0
+  for k ulong n bound 16
+    c = get rp_av add o k
+    if or lt c 48 gt c 57
+      ret 18446744073709551615
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+note --endpoint HOST:PORT with HOST a dotted IPv4 address or localhost
+fn rp_endpoint o ulong n ulong to bool
+  co = ulong 18446744073709551615
+  for k ulong n bound 65536
+    if eq get rp_av add o k 58
+      co = k
+    end
+  end
+  if or eq co 18446744073709551615 or eq co 0 gt co 255
+    ret false
+  end
+  port = rp_int add o add co 1 sub n add co 1
+  if or eq port 0 gt port 65535
+    ret false
+  end
+  isloc = false
+  if eq co len rp_localhost
+    isloc = true
+    for k ulong co bound 64
+      if ne rp_lower get rp_av add o k get rp_localhost k
+        isloc = false
+      end
+    end
+  end
+  ip = ulong 0
+  if isloc
+    ip = 2130706433
+  else
+    oct = ulong 0
+    nd = ulong 0
+    np = ulong 0
+    for k ulong add co 1 bound 256
+      c = uchar 46
+      if lt k co
+        c = get rp_av add o k
+      end
+      if eq c 46
+        if or eq nd 0 gt oct 255
+          ret false
+        end
+        ip = add mul ip 256 oct
+        np = add np 1
+        oct = 0
+        nd = 0
+      else
+        if or lt c 48 gt c 57
+          ret false
+        end
+        if ge nd 3
+          ret false
+        end
+        oct = add mul oct 10 ulong sub c 48
+        nd = add nd 1
+      end
+    end
+    if ne np 4
+      ret false
+    end
+  end
+  put rp_ip 0 ip
+  put rp_port 0 port
+  for k ulong n bound 256
+    put rp_hostv k get rp_av add o k
+  end
+  put rp_hostl 0 n
+  ret true
+end
+
+note ---- tasks ----
+
+fn rp_pool_s s view uchar * off ulong n ulong to bool
+  m = get rp_pll 0
+  if gt add m n 16777216
+    ret false
+  end
+  for i ulong n bound 16777216
+    put rp_pl add m i get s add off i
+  end
+  put rp_pll 0 add m n
+  ret true
+end
+
+note decode the JSON string token t of ah_js into the pool; its pool offset, or 2^64-1
+fn rp_pool_str tape view uint * t ulong to ulong
+  sb = new uchar 1048576 0
+  if ne js_type tape t 6
+    ret 18446744073709551615
+  end
+  if gt js_slen tape t 1048576
+    ret 18446744073709551615
+  end
+  m = js_sget ah_js js_off tape t sb
+  if lt m 0
+    ret 18446744073709551615
+  end
+  o = get rp_pll 0
+  if not rp_pool_s sb 0 ulong m
+    ret 18446744073709551615
+  end
+  ret o
+end
+
+note a path from the pool [o, o+n) resolved against the base directory, appended to the pool
+fn rp_pool_path o ulong n ulong to ulong
+  sl = new uchar 1 47
+  tmp = new uchar 4096 0
+  r = get rp_pll 0
+  isabs = false
+  if gt n 0
+    isabs = eq get rp_pl o 47
+  end
+  if not isabs
+    if not rp_pool_s rp_base 0 get rp_basel 0
+      ret 18446744073709551615
+    end
+    if not rp_pool_s sl 0 1
+      ret 18446744073709551615
+    end
+  end
+  if gt n 4096
+    ret 18446744073709551615
+  end
+  for i ulong n bound 4096
+    put tmp i get rp_pl add o i
+  end
+  if not rp_pool_s tmp 0 n
+    ret 18446744073709551615
+  end
+  ret r
+end
+
+note read the file at pool [o, o+n) into the pool; its offset (length in rp_fl), or 2^64-1
+global rp_fl ulong 1
+fn rp_pool_file o ulong n ulong to ulong
+  pb = new uchar 4097 0
+  buf = new uchar 65536 0
+  if or eq n 0 gt n 4096
+    ret 18446744073709551615
+  end
+  for i ulong n bound 4096
+    put pb i get rp_pl add o i
+  end
+  f = fopen pb 0 n 0 0
+  if lt f 0
+    ret 18446744073709551615
+  end
+  tot = ulong 0
+  for k ulong 100000
+    if ge tot 65536
+      break
+    end
+    r = read int f buf tot sub 65536 tot
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  c = fclose int f
+  r2 = get rp_pll 0
+  if not rp_pool_s buf 0 tot
+    ret 18446744073709551615
+  end
+  put rp_fl 0 tot
+  ret r2
+end
+
+note read the manifest at rp_av[o, o+n) (or the default when n is 0) into ah_js
+fn rp_readmf o ulong n ulong to bool
+  pb = new uchar 4097 0
+  l = n
+  if eq n 0
+    l = len rp_def_manifest
+    for i ulong l bound 4096
+      put pb i get rp_def_manifest i
+    end
+  else
+    if gt n 4096
+      ret false
+    end
+    for i ulong n bound 4096
+      put pb i get rp_av add o i
+    end
+  end
+  f = fopen pb 0 l 0 0
+  if lt f 0
+    ret false
+  end
+  tot = ulong 0
+  for k ulong 1000000
+    if ge tot 4194304
+      break
+    end
+    r = read int f ah_js tot sub 4194304 tot
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  c = fclose int f
+  put ah_jsl 0 tot
+  note the base directory: the manifest's directory for an archive, else tools/om-agent-check
+  if eq n 0
+    for i ulong len rp_def_base bound 4096
+      put rp_base i get rp_def_base i
+    end
+    put rp_basel 0 len rp_def_base
+  else
+    sl = ulong 18446744073709551615
+    for i ulong n bound 4096
+      if eq get rp_av add o i 47
+        sl = i
+      end
+    end
+    if eq sl 18446744073709551615
+      put rp_base 0 46
+      put rp_basel 0 1
+    else
+      if eq sl 0
+        put rp_base 0 47
+        put rp_basel 0 1
+      else
+        for i ulong sl bound 4096
+          put rp_base i get rp_av add o i
+        end
+        put rp_basel 0 sl
+      end
+    end
+  end
+  ret true
+end
+
+note is task name pool [no, no+nl) in the comma list rp_av[fo, fo+fl) (entries stripped, empty ones skipped)
+fn rp_wanted no ulong nl ulong fo ulong fl ulong to bool
+  a = ulong 0
+  for k ulong add fl 1 bound 65536
+    atend = ge k fl
+    c = uchar 44
+    if not atend
+      c = get rp_av add fo k
+    end
+    if eq c 44
+      s = a
+      e = k
+      while ah_wsat rp_av add fo s add fo e bound 65536
+        s = add s 1
+      end
+      while ah_wsbk rp_av add fo e add fo s bound 65536
+        e = sub e 1
+      end
+      if eq sub e s nl
+        same = true
+        for j ulong nl bound 65536
+          if ne get rp_av add fo add s j get rp_pl add no j
+            same = false
+          end
+        end
+        if and same gt nl 0
+          ret true
+        end
+      end
+      a = add k 1
+    end
+  end
+  ret false
+end
+
+fn rp_mferr t view uchar * to bool
+  ah_ereset
+  ah_et t
+  ret false
+end
+
+note parse the manifest in ah_js and fill the task table (filtered by --tasks when ft is true)
+fn rp_tasks ft bool fo ulong fl ulong to bool
+  tape = new uint 262160 0
+  tmpn = new uchar 4096 0
+  ign = js_init tape 16777216 512
+  r = js_parse ah_js tape get ah_jsl 0
+  if lt r 0
+    ah_ereset
+    ah_et rp_e_mfjson
+    ah_eu js_err tape
+    ret false
+  end
+  arr = ulong 0
+  if eq js_type tape 0 1
+    arr = ah_jkey tape 0 rp_k_tasks
+    if eq arr 4294967295
+      ret rp_mferr rp_e_mfshape
+    end
+  end
+  if ne js_type tape arr 3
+    ret rp_mferr rp_e_mfshape
+  end
+  nt = ulong 0
+  e = js_first tape arr
+  for it ulong 16777216
+    if eq e 4294967295
+      break
+    end
+    if ne js_type tape e 1
+      ret rp_mferr rp_e_mfent
+    end
+    kt = ah_jkey tape e rp_k_task
+    kd = ah_jkey tape e rp_k_desc
+    kp = ah_jkey tape e rp_k_pub
+    ks = ah_jkey tape e rp_k_sealed
+    kfs = ah_jkey tape e rp_k_fas
+    kf = ah_jkey tape e rp_k_fa
+    if or or eq kt 4294967295 eq kp 4294967295 eq ks 4294967295
+      ret rp_mferr rp_e_mfent
+    end
+    if and eq kfs 4294967295 eq kf 4294967295
+      ret rp_mferr rp_e_mfent
+    end
+    mark = get rp_pll 0
+    no = rp_pool_str tape kt
+    if eq no 18446744073709551615
+      ret rp_mferr rp_e_mfent
+    end
+    nl = sub get rp_pll 0 no
+    keep = true
+    if ft
+      keep = rp_wanted no nl fo fl
+    end
+    if keep
+      if ge nt 256
+        ret rp_mferr rp_e_many
+      end
+      put rp_tno nt no
+      put rp_tnl nt nl
+      if eq kd 4294967295
+        dop = get rp_pll 0
+        ok = rp_pool_s rp_desc1 0 len rp_desc1
+        for i ulong nl bound 4096
+          put tmpn i get rp_pl add no i
+        end
+        ok2 = rp_pool_s tmpn 0 nl
+        ok3 = rp_pool_s rp_desc2 0 len rp_desc2
+        if not and and ok ok2 ok3
+          ret rp_mferr rp_e_pool
+        end
+        put rp_tdo nt dop
+        put rp_tdl nt sub get rp_pll 0 dop
+      else
+        dop2 = rp_pool_str tape kd
+        if eq dop2 18446744073709551615
+          ret rp_mferr rp_e_mfent
+        end
+        put rp_tdo nt dop2
+        put rp_tdl nt sub get rp_pll 0 dop2
+      end
+      po = rp_pool_str tape kp
+      if eq po 18446744073709551615
+        ret rp_mferr rp_e_mfent
+      end
+      ppo = rp_pool_path po sub get rp_pll 0 po
+      if eq ppo 18446744073709551615
+        ret rp_mferr rp_e_pool
+      end
+      put rp_tpo nt ppo
+      put rp_tpl nt sub get rp_pll 0 ppo
+      so = rp_pool_str tape ks
+      if eq so 18446744073709551615
+        ret rp_mferr rp_e_mfent
+      end
+      spo = rp_pool_path so sub get rp_pll 0 so
+      if eq spo 18446744073709551615
+        ret rp_mferr rp_e_pool
+      end
+      put rp_tso nt spo
+      put rp_tsl nt sub get rp_pll 0 spo
+      if ne kfs 4294967295
+        fo2 = rp_pool_str tape kfs
+        if eq fo2 18446744073709551615
+          ret rp_mferr rp_e_mfent
+        end
+        put rp_tfo nt fo2
+        put rp_tfl nt sub get rp_pll 0 fo2
+      else
+        ao = rp_pool_str tape kf
+        if eq ao 18446744073709551615
+          ret rp_mferr rp_e_mfent
+        end
+        apo = rp_pool_path ao sub get rp_pll 0 ao
+        if eq apo 18446744073709551615
+          ret rp_mferr rp_e_pool
+        end
+        fo3 = rp_pool_file apo sub get rp_pll 0 apo
+        if eq fo3 18446744073709551615
+          ah_ereset
+          ah_et rp_e_att
+          ah_es rp_pl apo sub get rp_pll 0 apo
+          ret false
+        end
+        put rp_tfo nt fo3
+        put rp_tfl nt get rp_fl 0
+      end
+      nt = add nt 1
+    else
+      put rp_pll 0 mark
+    end
+    e = js_enext tape e
+  end
+  put rp_nt 0 nt
+  ret true
+end
+
+note ---- extract_om_code: rp_gen into rp_cur ----
+
+fn rp_isbt i ulong n ulong to bool
+  if gt add i 3 n
+    ret false
+  end
+  b0 = eq get rp_gen i 96
+  b1 = eq get rp_gen add i 1 96
+  b2 = eq get rp_gen add i 2 96
+  ret and and b0 b1 b2
+end
+
+note does rp_gen at q start with option k (0 om, 1 om2, 2 omega, 3 nothing), case-insensitive; its length or 2^64-1
+fn rp_lang q ulong n ulong k ulong to ulong
+  l = ulong 0
+  if eq k 0
+    l = 2
+  end
+  if eq k 1
+    l = 3
+  end
+  if eq k 2
+    l = 5
+  end
+  if gt add q l n
+    ret 18446744073709551615
+  end
+  for i ulong l bound 8
+    c = rp_lower get rp_gen add q i
+    want = uchar 0
+    if eq i 0
+      want = 111
+    end
+    if eq i 1
+      want = 109
+    end
+    if eq i 2
+      if eq k 1
+        want = 50
+      else
+        want = 101
+      end
+    end
+    if eq i 3
+      want = 103
+    end
+    if eq i 4
+      want = 97
+    end
+    if ne c want
+      ret 18446744073709551615
+    end
+  end
+  ret l
+end
+
+note the code block, as re.search(r"```(?:om|om2|omega)?\s*\n(.*?)```", DOTALL|IGNORECASE): sets [cs, ce)
+global rp_cs ulong 1
+global rp_ce ulong 1
+fn rp_match n ulong to bool
+  for p ulong n bound 1048576
+    if rp_isbt p n
+      q = add p 3
+      for k ulong 4 bound 4
+        l = rp_lang q n k
+        if ne l 18446744073709551615
+          r = add q l
+          w = r
+          while ah_wsat rp_gen w n bound 1048576
+            w = add w 1
+          end
+          ln = ulong 18446744073709551615
+          for j ulong sub w r bound 1048576
+            if eq get rp_gen add r j 10
+              ln = add r j
+            end
+          end
+          if ne ln 18446744073709551615
+            cs = add ln 1
+            for e ulong add sub n cs 1 bound 1048576
+              if rp_isbt add cs e n
+                put rp_cs 0 cs
+                put rp_ce 0 add cs e
+                ret true
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  ret false
+end
+
+note a line break at i below e (str.splitlines, ASCII): its length, else 0
+fn rp_lbrk i ulong e ulong to ulong
+  if ge i e
+    ret 0
+  end
+  c = get rp_gen i
+  if eq c 13
+    if lt add i 1 e
+      if eq get rp_gen add i 1 10
+        ret 2
+      end
+    end
+    ret 1
+  end
+  if or or eq c 10 eq c 11 eq c 12
+    ret 1
+  end
+  if and ge c 28 le c 30
+    ret 1
+  end
+  ret 0
+end
+
+note does line [s, e) of rp_gen, stripped, start with t (start) or equal t (not start)
+fn rp_lnis s ulong e ulong t view uchar * start bool to bool
+  a = s
+  while ah_wsat rp_gen a e bound 1048576
+    a = add a 1
+  end
+  z = e
+  while ah_wsbk rp_gen z a bound 1048576
+    z = sub z 1
+  end
+  if lt sub z a len t
+    ret false
+  end
+  if not start
+    if ne sub z a len t
+      ret false
+    end
+  end
+  for k ulong len t bound 16
+    if ne get rp_gen add a k get t k
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rp_extract to void
+  n = get rp_genl 0
+  cs = ulong 0
+  ce = n
+  if rp_match n
+    cs = get rp_cs 0
+    ce = get rp_ce 0
+  end
+  note split into lines, each without trailing white space
+  nl = ulong 0
+  i = cs
+  while lt i ce bound 1048576
+    s = i
+    while eq rp_lbrk i ce 0 bound 1048576
+      if ge i ce
+        break
+      end
+      i = add i 1
+    end
+    b = rp_lbrk i ce
+    if lt nl 65536
+      put rp_lnb nl s
+      put rp_lne nl s
+      z = i
+      while ah_wsbk rp_gen z s bound 1048576
+        z = sub z 1
+      end
+      put rp_lne nl z
+      nl = add nl 1
+    end
+    i = add i b
+  end
+  first = ulong 0
+  for k ulong nl bound 65536
+    if rp_lnis get rp_lnb k get rp_lne k rp_fn true
+      first = k
+      break
+    end
+  end
+  last = nl
+  for k ulong sub nl first bound 65536
+    j = add first k
+    if rp_lnis get rp_lnb j get rp_lne j rp_end false
+      last = add j 1
+    end
+  end
+  note join with "\n", strip, add "\n"
+  m = ulong 0
+  for k ulong sub last first bound 65536
+    j = add first k
+    if gt k 0
+      if lt m 65535
+        put rp_cur m 10
+        m = add m 1
+      end
+    end
+    for t ulong sub get rp_lne j get rp_lnb j bound 1048576
+      if lt m 65535
+        put rp_cur m get rp_gen add get rp_lnb j t
+        m = add m 1
+      end
+    end
+  end
+  a = ulong 0
+  while ah_wsat rp_cur a m bound 65536
+    a = add a 1
+  end
+  z = m
+  while ah_wsbk rp_cur z a bound 65536
+    z = sub z 1
+  end
+  for k ulong sub z a bound 65536
+    put rp_cur k get rp_cur add a k
+  end
+  put rp_cur sub z a 10
+  put rp_curl 0 add sub z a 1
+end
+
+note ---- the model server ----
+
+fn rp_el v long to void
+  if lt v 0
+    ah_eb 45
+    ah_eu ulong neg v
+  else
+    ah_eu ulong v
+  end
+end
+
+fn rp_put cs edit ulong 320 io edit uchar 131072 b view uchar * n ulong to long
+  ret hput cs io view part b 0 n
+end
+
+fn rp_hostval cs edit ulong 320 io edit uchar 131072 b view uchar * n ulong to long
+  ret hhval cs io view part b 0 n
+end
+
+note one chat completion over the messages in rp_ms; the answer's content in rp_gen
+fn rp_llm to bool
+  cs = new ulong 320 0
+  io = new uchar 131072 0
+  body = new uchar 1048576 0
+  sb = new uchar 1048576 0
+  a = new uchar 16 0
+  tape = new uint 65552 0
+  put ah_bdl 0 0
+  ah_bt rp_q1
+  ah_bjs rp_model 0 get rp_modell 0
+  ah_bt rp_q2
+  ah_bs rp_ms 0 get rp_msl 0
+  ah_bt rp_q3
+  ah_bu get rp_toks 0
+  ah_bt rp_q4
+  n = get ah_bdl 0
+  if ge n 4194304
+    ah_ereset
+    ah_et rp_e_big
+    ret false
+  end
+  r = haddr4 a uint get rp_ip 0 get rp_port 0
+  fd = hdial a 10000000000
+  if lt fd 0
+    ah_ereset
+    ah_et rp_e_dial
+    ah_es rp_hostv 0 get rp_hostl 0
+    ret false
+  end
+  r = hinit cs io int fd 0
+  hsettmo cs 600000000000 600000000000
+  hsetbdl cs 0
+  r = hreqst cs io rp_mpost
+  r = hfe r hreqtg cs io rp_path
+  r = hfe r hhname cs io rp_hhost
+  r = hfe r rp_hostval cs io rp_hostv get rp_hostl 0
+  r = hfe r hhname cs io rp_hct
+  r = hfe r hhval cs io rp_hjson
+  r = hfe r hhname cs io rp_hacc
+  r = hfe r hhval cs io rp_hjson
+  r = hfe r hhend cs io 0 n
+  r = hfe r rp_put cs io ah_bd n
+  r = hfe r hwfin cs io
+  if lt r 0
+    c = hclose cs
+    ah_ereset
+    ah_et rp_e_http
+    rp_el r
+    ah_et rp_close
+    ret false
+  end
+  st = hrsprd cs io
+  if lt st 0
+    c2 = hclose cs
+    ah_ereset
+    ah_et rp_e_http
+    rp_el st
+    ah_et rp_close
+    ret false
+  end
+  put cs HBCAP 1048576
+  bn = hbodyall cs io body
+  c3 = hclose cs
+  if lt bn 0
+    ah_ereset
+    ah_et rp_e_http
+    rp_el bn
+    ah_et rp_close
+    ret false
+  end
+  if ne st 200
+    ah_ereset
+    ah_et rp_e_status
+    ah_eu ulong st
+    ah_eb 58
+    ah_eb 32
+    shown = ulong bn
+    if gt shown 512
+      shown = 512
+    end
+    ah_es body 0 shown
+    ret false
+  end
+  ign = ah_js_set body ulong bn
+  ign2 = js_init tape 16777216 512
+  pr = js_parse ah_js tape get ah_jsl 0
+  if lt pr 0
+    ret rp_mferr rp_e_resp
+  end
+  kc = ah_jkey tape 0 rp_k_choices
+  if eq kc 4294967295
+    ret rp_mferr rp_e_resp
+  end
+  if ne js_type tape kc 3
+    ret rp_mferr rp_e_resp
+  end
+  e = js_first tape kc
+  if eq e 4294967295
+    ret rp_mferr rp_e_resp
+  end
+  km = ah_jkey tape e rp_k_message
+  if eq km 4294967295
+    ret rp_mferr rp_e_resp
+  end
+  kt = ah_jkey tape km rp_k_content
+  if eq kt 4294967295
+    ret rp_mferr rp_e_resp
+  end
+  if ne js_type tape kt 6
+    ret rp_mferr rp_e_resp
+  end
+  if gt js_slen tape kt 1048576
+    ret rp_mferr rp_e_resp
+  end
+  m = js_sget ah_js js_off tape kt sb
+  if lt m 0
+    ret rp_mferr rp_e_resp
+  end
+  for i ulong ulong m bound 1048576
+    put rp_gen i get sb i
+  end
+  put rp_genl 0 ulong m
+  ret true
+end
+
+note ---- checks ----
+
+fn rp_setspec o ulong n ulong to void
+  for i ulong n bound 4096
+    put ah_spath i get rp_pl add o i
+  end
+  put ah_spathl 0 n
+end
+
+fn rp_setsrc to void
+  n = get rp_curl 0
+  for i ulong n bound 65536
+    put ah_in i get rp_cur i
+  end
+  put ah_inl 0 n
+end
+
+note check rp_cur against the public spec of task t in arm (0 raw, 1 structured); sets rp_fbcomp, rp_fbpass
+fn rp_check t ulong arm ulong to bool
+  tape = new uint 65552 0
+  rp_setspec get rp_tpo t get rp_tpl t
+  rp_setsrc
+  put ah_haspatch 0 0
+  if not ah_check sub 1 arm 2000
+    ret false
+  end
+  put rp_fbcomp 0 0
+  put rp_fbpass 0 0
+  if not ah_js_set ah_res get ah_resl 0
+    ret rp_mferr ah_e_json
+  end
+  ign = js_init tape 16777216 512
+  r = js_parse ah_js tape get ah_jsl 0
+  if lt r 0
+    ret rp_mferr ah_e_json
+  end
+  kc = ah_jkey tape 0 rp_k_compiled
+  if ne kc 4294967295
+    if eq js_type tape kc 8
+      put rp_fbcomp 0 1
+    end
+  end
+  ks = ah_jkey tape 0 rp_k_status
+  if ne ks 4294967295
+    if eq js_type tape ks 6
+      if js_streq ah_js js_off tape ks rp_s_pass
+        put rp_fbpass 0 1
+      end
+    end
+  end
+  ret true
+end
+
+fn rp_numfield tape view uint * k ulong to ulong
+  if eq k 4294967295
+    ret 0
+  end
+  if not js_isl ah_js js_off tape k
+    ret 0
+  end
+  v = js_tol ah_js js_off tape k
+  if lt v 0
+    ret 0
+  end
+  ret ulong v
+end
+
+fn rp_grade t ulong to bool
+  tape = new uint 65552 0
+  rp_setspec get rp_tso t get rp_tsl t
+  rp_setsrc
+  if not ah_grade 2000
+    ret false
+  end
+  if not ah_js_set ah_res get ah_resl 0
+    ret rp_mferr ah_e_json
+  end
+  ign = js_init tape 16777216 512
+  r = js_parse ah_js tape get ah_jsl 0
+  if lt r 0
+    ret rp_mferr ah_e_json
+  end
+  kc = ah_jkey tape 0 rp_k_compiled
+  ka = ah_jkey tape 0 rp_k_all
+  put rp_gcomp 0 0
+  put rp_gall 0 0
+  if ne kc 4294967295
+    if eq js_type tape kc 8
+      put rp_gcomp 0 1
+    end
+  end
+  if ne ka 4294967295
+    if eq js_type tape ka 8
+      put rp_gall 0 1
+    end
+  end
+  put rp_gpass 0 rp_numfield tape ah_jkey tape 0 rp_k_hp
+  put rp_gtot 0 rp_numfield tape ah_jkey tape 0 rp_k_ht
+  ret true
+end
+
+note the trace entry {"turn":k,"source":rp_cur,"feedback":ah_res[,"raw_generation":rp_gen]}
+fn rp_trace k ulong withgen bool to bool
+  put ah_bdl 0 0
+  ah_bt rp_tr1
+  ah_bu k
+  ah_bt rp_tr2
+  ah_bjs rp_cur 0 get rp_curl 0
+  ah_bt rp_tr3
+  ah_bs ah_res 0 get ah_resl 0
+  if withgen
+    ah_bt rp_tr4
+    ah_bjs rp_gen 0 get rp_genl 0
+  end
+  ah_bb 125
+  ret rp_bd_to_tr
+end
+
+note ---- one arm on one task (run_arm_on_task) ----
+
+fn rp_arm t ulong arm ulong to bool
+  t0 = monons
+  fo = get rp_tfo t
+  fl = get rp_tfl t
+  if gt fl 65536
+    ah_ereset
+    ah_et ah_e_src
+    ret false
+  end
+  for i ulong fl bound 65536
+    put rp_cur i get rp_pl add fo i
+  end
+  put rp_curl 0 fl
+  put rp_trl 0 0
+  put rp_msl 0 0
+  calls = ulong 0
+  if not rp_check t arm
+    ret false
+  end
+  calls = add calls 1
+  if not rp_trace 0 false
+    ret rp_mferr rp_e_pool
+  end
+  put rp_rcl 0 0
+  rp_rc_t rp_sys
+  ok = rp_msg rp_m_sys
+  put rp_rcl 0 0
+  rp_rc_t rp_u1
+  rp_rc_s rp_pl get rp_tdo t get rp_tdl t
+  rp_rc_t rp_u2
+  rp_rc_s rp_cur 0 rp_rstrip rp_cur get rp_curl 0
+  rp_rc_t rp_u3
+  if not rp_rc_fb
+    ret rp_mferr ah_e_json
+  end
+  rp_rc_t rp_u4
+  ok2 = rp_msg rp_m_user
+  if not and ok ok2
+    ret rp_mferr rp_e_big
+  end
+  for k ulong get rp_turns 0 bound 1000000
+    if and eq arm 0 eq get rp_fbcomp 0 1
+      break
+    end
+    if and eq arm 1 eq get rp_fbpass 0 1
+      break
+    end
+    if not rp_llm
+      ret false
+    end
+    rp_extract
+    if not rp_check t arm
+      ret false
+    end
+    calls = add calls 1
+    if not rp_trace add k 1 true
+      ret rp_mferr rp_e_pool
+    end
+    put rp_rcl 0 0
+    rp_rc_t rp_a1
+    rp_rc_s rp_cur 0 rp_rstrip rp_cur get rp_curl 0
+    rp_rc_t rp_a2
+    ok3 = rp_msg rp_m_asst
+    put rp_rcl 0 0
+    rp_rc_t rp_n1
+    if not rp_rc_fb
+      ret rp_mferr ah_e_json
+    end
+    rp_rc_t rp_n2
+    ok4 = rp_msg rp_m_user
+    if not and ok3 ok4
+      ret rp_mferr rp_e_big
+    end
+  end
+  if not rp_grade t
+    ret false
+  end
+  dt = sub monons t0
+  ms = div add ulong dt 500000 1000000
+  put ah_bdl 0 0
+  ah_bt rp_r1
+  ah_bjs rp_pl get rp_tno t get rp_tnl t
+  ah_bt rp_r2
+  if eq arm 0
+    ah_bt rp_arm_raw
+  else
+    ah_bt rp_arm_str
+  end
+  ah_bt rp_r3
+  ah_bbool eq get rp_gcomp 0 1
+  ah_bt rp_r4
+  ah_bbool eq get rp_gall 0 1
+  ah_bt rp_r5
+  ah_bu get rp_gpass 0
+  ah_bt rp_r6
+  ah_bu get rp_gtot 0
+  ah_bt rp_r7
+  ah_bu calls
+  ah_bt rp_r8
+  rp_bdec ms 3
+  ah_bt rp_r9
+  ah_bjs rp_cur 0 get rp_curl 0
+  ah_bt rp_r10
+  ah_bs ah_res 0 get ah_resl 0
+  ah_bt rp_r11
+  ah_bs rp_tr 0 get rp_trl 0
+  ah_bt rp_r12
+  if not rp_bd_to_res arm
+    ret rp_mferr rp_e_pool
+  end
+  b = mul arm 4
+  put rp_sum b add get rp_sum b 1
+  put rp_sum add b 1 add get rp_sum add b 1 get rp_gcomp 0
+  put rp_sum add b 2 add get rp_sum add b 2 get rp_gall 0
+  put rp_sum add b 3 add get rp_sum add b 3 calls
+  put rp_fbcomp 0 calls
+  ret true
+end
+
+note ---- output ----
+
+fn rp_ob_bd to void
+  ah_ob_reset
+  ah_ob_s ah_bd 0 get ah_bdl 0
+end
+
+fn rp_sumarm arm ulong to void
+  b = mul arm 4
+  n = get rp_sum b
+  calls = get rp_sum add b 3
+  ah_bt rp_s3
+  ah_bu n
+  ah_bt rp_s4
+  ah_bu get rp_sum add b 1
+  ah_bt rp_s5
+  ah_bu get rp_sum add b 2
+  ah_bt rp_s6
+  ah_bu calls
+  ah_bt rp_s7
+  if eq n 0
+    rp_bdec 0 1
+  else
+    q = div mul calls 100 n
+    rr = rem mul calls 100 n
+    if gt mul rr 2 n
+      q = add q 1
+    end
+    if eq mul rr 2 n
+      if eq rem q 2 1
+        q = add q 1
+      end
+    end
+    rp_bdec q 2
+  end
+  ah_bb 125
+end
+
+fn rp_summary to void
+  put ah_bdl 0 0
+  ah_bt rp_s1
+  rp_sumarm 0
+  ah_bt rp_s2
+  rp_sumarm 1
+  ah_bb 125
+end
+
+fn rp_taskline t ulong rcalls ulong scalls ulong rcomp ulong rpass ulong to void
+  ah_ob_reset
+  ah_ob_t rp_p_task
+  ah_ob_s rp_pl get rp_tno t get rp_tnl t
+  for k ulong 16
+    if lt add get rp_tnl t k 16
+      ah_ob_b 32
+    end
+  end
+  ah_ob_t rp_p_raw
+  ah_ob_u rcomp
+  ah_ob_t rp_p_pass
+  ah_ob_u rpass
+  ah_ob_t rp_p_calls
+  ah_ob_u rcalls
+  ah_ob_t rp_p_str
+  ah_ob_u get rp_gcomp 0
+  ah_ob_t rp_p_pass
+  ah_ob_u get rp_gall 0
+  ah_ob_t rp_p_calls
+  ah_ob_u scalls
+  ah_ob_b 10
+  ign = ah_ob_flush 1
+end
+
+fn rp_writeout to bool
+  pb = new uchar 4097 0
+  n = get rp_outl 0
+  for i ulong n bound 4096
+    put pb i get rp_out i
+  end
+  f = fopen pb 0 n 577 420
+  if lt f 0
+    ret false
+  end
+  ok = ah_wall int f ah_ob get ah_obl 0
+  c = fclose int f
+  ret ok
+end
+
+note ---- main ----
+
+global rp_oo ulong 9
+global rp_ol ulong 9
+global rp_os ulong 9
+global rp_vq ulong 1
+
+note which option argument i is: w (1..8) for "--opt" (value in the next argument), 16 + w for
+note "--opt=value" (value offset in rp_vq), 9 for --milestone1, 10 for -h/--help, 0 unknown
+fn rp_which i ulong to ulong
+  if or rp_argeq i rp_o_h rp_argeq i rp_o_help
+    ret 10
+  end
+  if rp_argeq i rp_o_m1
+    ret 9
+  end
+  for w ulong 8
+    if rp_optis i add w 1
+      ret add w 1
+    end
+    q = rp_optv i add w 1
+    if ne q 0
+      put rp_vq 0 q
+      ret add 17 w
+    end
+  end
+  ret 0
+end
+
+note argument i is option w exactly (eq) or as --opt=value (offset, else 0)
+fn rp_optis i ulong w ulong to bool
+  if eq w 1
+    ret rp_argeq i rp_o_archive
+  end
+  if eq w 2
+    ret rp_argeq i rp_o_tasks
+  end
+  if eq w 3
+    ret rp_argeq i rp_o_model
+  end
+  if eq w 4
+    ret rp_argeq i rp_o_endpoint
+  end
+  if eq w 5
+    ret rp_argeq i rp_o_turns
+  end
+  if eq w 6
+    ret rp_argeq i rp_o_toks
+  end
+  if eq w 7
+    ret rp_argeq i rp_o_omc
+  end
+  if eq w 8
+    ret rp_argeq i rp_o_out
+  end
+  ret false
+end
+
+fn rp_optv i ulong w ulong to ulong
+  if eq w 1
+    ret rp_argeqv i rp_o_archive
+  end
+  if eq w 2
+    ret rp_argeqv i rp_o_tasks
+  end
+  if eq w 3
+    ret rp_argeqv i rp_o_model
+  end
+  if eq w 4
+    ret rp_argeqv i rp_o_endpoint
+  end
+  if eq w 5
+    ret rp_argeqv i rp_o_turns
+  end
+  if eq w 6
+    ret rp_argeqv i rp_o_toks
+  end
+  if eq w 7
+    ret rp_argeqv i rp_o_omc
+  end
+  if eq w 8
+    ret rp_argeqv i rp_o_out
+  end
+  ret 0
+end
+
+note parse the arguments into rp_oo/rp_ol/rp_os; 0 go on, 1 help printed, 2 usage error printed
+fn rp_args to ulong
+  ac = get rp_ac 0
+  i = ulong 1
+  while lt i ac bound 256
+    w = rp_which i
+    if eq w 10
+      ign = ah_wall 1 rp_usage len rp_usage
+      ign2 = ah_wall 1 rp_help len rp_help
+      ret 1
+    end
+    if eq w 0
+      ah_et rp_e_unrec
+      ah_es rp_av get rp_ao i get rp_al i
+      ign3 = rp_usage_err
+      ret 2
+    end
+    if and ge w 1 le w 8
+      if ge add i 1 ac
+        ah_et rp_e_needv
+        ah_es rp_av get rp_ao i get rp_al i
+        ign4 = rp_usage_err
+        ret 2
+      end
+      i = add i 1
+      put rp_oo w get rp_ao i
+      put rp_ol w get rp_al i
+      put rp_os w 1
+    end
+    if ge w 17
+      k = sub w 16
+      q = get rp_vq 0
+      put rp_oo k q
+      put rp_ol k sub add get rp_ao i get rp_al i q
+      put rp_os k 1
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn rp_copyopt w ulong to void
+  v = get rp_oo w
+  vl = get rp_ol w
+  if eq w 3
+    for k ulong vl bound 4096
+      put rp_model k get rp_av add v k
+    end
+    put rp_modell 0 vl
+  end
+  if eq w 8
+    for k ulong vl bound 4096
+      put rp_out k get rp_av add v k
+    end
+    put rp_outl 0 vl
+  end
+end
+
+note apply the parsed options; false after printing a usage error
+fn rp_apply to bool
+  put rp_turns 0 3
+  put rp_toks 0 256
+  for i ulong len rp_def_model bound 4096
+    put rp_model i get rp_def_model i
+  end
+  put rp_modell 0 len rp_def_model
+  put rp_outl 0 0
+  for w ulong 9
+    if and eq get rp_os w 1 gt get rp_ol w 4095
+      ah_et rp_e_long
+      ah_es rp_av get rp_oo w 64
+      ign = rp_usage_err
+      ret false
+    end
+  end
+  if eq get rp_os 3 1
+    rp_copyopt 3
+  end
+  if eq get rp_os 8 1
+    rp_copyopt 8
+  end
+  for j ulong 2
+    w = add j 5
+    if eq get rp_os w 1
+      x = rp_int get rp_oo w get rp_ol w
+      if eq x 18446744073709551615
+        ah_et rp_e_int
+        ah_et ah_e_q
+        ah_es rp_av get rp_oo w get rp_ol w
+        ah_et ah_e_q
+        ign2 = rp_usage_err
+        ret false
+      end
+      if eq w 5
+        put rp_turns 0 x
+      else
+        put rp_toks 0 x
+      end
+    end
+  end
+  if eq get rp_os 4 1
+    if not rp_endpoint get rp_oo 4 get rp_ol 4
+      ah_et rp_e_ep
+      ign3 = rp_usage_err
+      ret false
+    end
+  else
+    rp_defep
+  end
+  ret true
+end
+
+fn rp_defep to void
+  dflt = new uchar 14 0
+  put rp_ip 0 2130706433
+  put rp_port 0 8080
+  put dflt 0 49
+  put dflt 1 50
+  put dflt 2 55
+  put dflt 3 46
+  put dflt 4 48
+  put dflt 5 46
+  put dflt 6 48
+  put dflt 7 46
+  put dflt 8 49
+  put dflt 9 58
+  put dflt 10 56
+  put dflt 11 48
+  put dflt 12 56
+  put dflt 13 48
+  for k ulong 14
+    put rp_hostv k get dflt k
+  end
+  put rp_hostl 0 14
+end
+
+fn rp_arms to bool
+  for t ulong get rp_nt 0 bound 256
+    if not rp_arm t 0
+      ret false
+    end
+    rcalls = get rp_fbcomp 0
+    rcomp = get rp_gcomp 0
+    rpass = get rp_gall 0
+    if not rp_arm t 1
+      ret false
+    end
+    scalls = get rp_fbcomp 0
+    rp_taskline t rcalls scalls rcomp rpass
+  end
+  ret true
+end
+
+fn main to int
+  if not rp_loadargs
+    ret 2
+  end
+  ah_ereset
+  pa = rp_args
+  if eq pa 1
+    ret 0
+  end
+  if eq pa 2
+    ret 2
+  end
+  if not rp_apply
+    ret 2
+  end
+  ao = get rp_oo 1
+  al = ulong 0
+  if eq get rp_os 1 1
+    al = get rp_ol 1
+  end
+  hasf = eq get rp_os 2 1
+  fo = get rp_oo 2
+  fl = get rp_ol 2
+  hasomc = eq get rp_os 7 1
+  oo = get rp_oo 7
+  ol = get rp_ol 7
+
+  if not rp_readmf ao al
+    ah_ereset
+    ah_et rp_e_mf
+    if eq al 0
+      ah_et rp_def_manifest
+    else
+      ah_es rp_av ao al
+    end
+    ret rp_fail
+  end
+  if not rp_tasks hasf fo fl
+    ret rp_fail
+  end
+  if eq get rp_nt 0 0
+    rp_wr rp_e_notasks
+    ret 2
+  end
+  if hasomc
+    ah_setomc rp_av oo ol
+  else
+    if not ah_findomc
+      ah_ereset
+      ah_et ah_e_nomc
+      ret rp_fail
+    end
+  end
+  ah_ereset
+  ah_et rp_p_srv
+  ah_es rp_hostv 0 get rp_hostl 0
+  ah_et rp_p_srv2
+  ah_es rp_model 0 get rp_modell 0
+  ah_eb 10
+  ign3 = ah_wall 2 ah_err get ah_errl 0
+
+  if not rp_arms
+    ret rp_fail
+  end
+
+  rp_summary
+  ah_ob_reset
+  if not ah_render ah_bd get ah_bdl 0 1
+    ah_ereset
+    ah_et rp_e_render
+    ret rp_fail
+  end
+  ign4 = ah_wall 1 rp_p_sum len rp_p_sum
+  ah_ob_b 10
+  ign5 = ah_ob_flush 1
+  if eq get rp_outl 0 0
+    ret 0
+  end
+
+  put rp_finl 0 0
+  put ah_bdl 0 0
+  ah_bt rp_f1
+  ah_bjs rp_model 0 get rp_modell 0
+  ah_bt rp_f2
+  ah_bu get rp_turns 0
+  ah_bt rp_f3
+  ah_bu get rp_toks 0
+  ah_bt rp_f4
+  ah_bt ah_target
+  ah_bt rp_f5
+  ok1 = rp_fin_s ah_bd 0 get ah_bdl 0
+  rp_summary
+  ok2 = rp_fin_s ah_bd 0 get ah_bdl 0
+  ok3 = rp_fin_s rp_f6 0 len rp_f6
+  ok4 = rp_fin_s rp_rr 0 get rp_rrl 0
+  ok5 = rp_fin_s rp_f7 0 len rp_f7
+  ok6 = rp_fin_s rp_rs 0 get rp_rsl 0
+  ok7 = rp_fin_s rp_f8 0 len rp_f8
+  okall = and and and ok1 ok2 and ok3 ok4 and and ok5 ok6 ok7
+  ah_ob_reset
+  if not and okall ah_render rp_fin get rp_finl 0 1
+    ah_ereset
+    ah_et rp_e_render
+    ret rp_fail
+  end
+  ah_ob_b 10
+  if not rp_writeout
+    ah_ereset
+    ah_et rp_e_out
+    ah_es rp_out 0 get rp_outl 0
+    ret rp_fail
+  end
+  ah_ob_reset
+  ah_ob_t rp_p_wrote
+  ah_ob_s rp_out 0 get rp_outl 0
+  ah_ob_b 10
+  ign6 = ah_ob_flush 1
+  ret 0
+end
