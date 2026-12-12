@@ -1,0 +1,397 @@
+note SPDX-License-Identifier: Apache-2.0
+note src/physics0/c2s0/c2s0_learner.om: Pure seeded OM-2 C2S-0 autonomous candidate.
+note Candidate-side only: reads neutral observation/action streams and chooses minimal adequate class.
+note Zero generator, world, scorer, truth, oracle, file I/O, or process symbols; zero L16 leaks.
+
+const C2L_ADQ_THRESH f64 0.08
+const C2L_NULL_THRESH f64 0.25
+const C2L_COMM_THRESH f64 0.05
+
+note ---- Decoded request globals ----
+global c2l_sigma long 1
+global c2l_tr_u0 long 42
+global c2l_tr_len uint 42
+global c2l_tr_seq uchar 168
+global c2l_tr_y long 42
+global c2l_ho_u0 long 16
+global c2l_ho_len uint 16
+global c2l_ho_seq uchar 128
+
+note ---- Estimated word responses (14 canonical words of len 1..3) ----
+global c2l_hhat f64 14
+global c2l_wsum_xy f64 14
+global c2l_wsum_xx f64 14
+
+note ---- Class 2 (R2, 2-comp commuting) parameters ----
+global c2l_r2_p f64 2
+global c2l_r2_q f64 2
+
+note ---- Class 3 (R3, 2-comp noncommuting) parameters ----
+global c2l_r3_ok int 1
+global c2l_r3_a f64 2
+global c2l_r3_b f64 2
+global c2l_r3_c f64 2
+global c2l_r3_d f64 2
+
+note ---- Fitted class errors and held-out predictions ----
+global c2l_nrmse f64 4
+global c2l_comm_gap f64 1
+global c2l_pred_tmp f64 16
+
+fn c2l_decode_req buf view uchar 1368 to int
+if ne get buf 0 uchar 67
+ret -1
+end
+if ne get buf 1 uchar 50
+ret -1
+end
+if ne get buf 2 uchar 83
+ret -1
+end
+if ne get buf 3 uchar 48
+ret -1
+end
+if ne c2p_get_u32 buf ulong 4 uint 1
+ret -1
+end
+if ne c2p_get_u32 buf ulong 8 uint 42
+ret -1
+end
+if ne c2p_get_u32 buf ulong 12 uint 16
+ret -1
+end
+put c2l_sigma 0 c2p_get_i64 buf ulong 16
+for i ulong 42
+base = add ulong 24 mul i ulong 24
+put c2l_tr_u0 i c2p_get_i64 buf base
+put c2l_tr_len i c2p_get_u32 buf add base ulong 8
+for k ulong 4
+put c2l_tr_seq add mul i ulong 4 k get buf add base add ulong 12 k
+end
+put c2l_tr_y i c2p_get_i64 buf add base ulong 16
+end
+for i ulong 16
+base = add ulong 1032 mul i ulong 20
+put c2l_ho_u0 i c2p_get_i64 buf base
+put c2l_ho_len i c2p_get_u32 buf add base ulong 8
+for k ulong 8
+put c2l_ho_seq add mul i ulong 8 k get buf add base add ulong 12 k
+end
+end
+ret 0
+end
+
+fn c2l_fit_words to void
+for w ulong 14
+put c2l_wsum_xy w 0.0f64
+put c2l_wsum_xx w 0.0f64
+put c2l_hhat w 0.0f64
+end
+for i ulong 42
+soff = mul i ulong 4
+w = c2p_word_idx get c2l_tr_len i get c2l_tr_seq soff get c2l_tr_seq add soff 1 get c2l_tr_seq add soff 2
+u0 = mul f64 get c2l_tr_u0 i 0.000001f64
+yv = mul f64 get c2l_tr_y i 0.000001f64
+put c2l_wsum_xy w add get c2l_wsum_xy w mul u0 yv
+put c2l_wsum_xx w add get c2l_wsum_xx w mul u0 u0
+end
+for w ulong 14
+den = get c2l_wsum_xx w
+if gt den 1.0e-12f64
+put c2l_hhat w div get c2l_wsum_xy w den
+end
+end
+ret
+end
+
+fn c2l_fit_r2 to void
+p0 = get c2l_hhat 0
+p1 = get c2l_hhat 1
+put c2l_r2_p 0 p0
+put c2l_r2_p 1 p1
+q0sq = fmax 0.0f64 sub mul p0 p0 get c2l_hhat 2
+q1sq = fmax 0.0f64 sub mul p1 p1 get c2l_hhat 5
+put c2l_r2_q 0 fsqrt q0sq
+q1a = fsqrt q1sq
+h01m = mul 0.5f64 add get c2l_hhat 3 get c2l_hhat 4
+cross = sub mul p0 p1 h01m
+if ge cross 0.0f64
+put c2l_r2_q 1 q1a
+else
+put c2l_r2_q 1 neg q1a
+end
+ret
+end
+
+fn c2l_idx2 a ulong b ulong to ulong
+ret add ulong 2 add mul a 2 b
+end
+
+fn c2l_idx3 a ulong b ulong c ulong to ulong
+ret add ulong 6 add add mul a 4 mul b 2 c
+end
+
+fn c2l_fit_r3 to void
+h0 = get c2l_hhat 0
+h1 = get c2l_hhat 1
+b0 = sub get c2l_hhat 2 mul h0 h0
+b1 = sub get c2l_hhat 5 mul h1 h1
+ab0 = fabs b0
+ab1 = fabs b1
+piv = ulong 0
+if gt ab1 ab0
+piv = ulong 1
+else
+if eq ab1 ab0
+if gt fabs h1 fabs h0
+piv = ulong 1
+end
+end
+end
+oth = sub ulong 1 piv
+bp = b0
+if eq piv ulong 1
+bp = b1
+end
+if lt fabs bp 1.0e-6f64
+put c2l_r3_ok 0 0
+ret
+end
+ap = get c2l_hhat piv
+ao = get c2l_hhat oth
+hpp = get c2l_hhat c2l_idx2 piv piv
+hpo = get c2l_hhat c2l_idx2 piv oth
+hop = get c2l_hhat c2l_idx2 oth piv
+hppp = get c2l_hhat c2l_idx3 piv piv piv
+hpop = get c2l_hhat c2l_idx3 piv oth piv
+bo = sub hpo mul ao ap
+co = div sub hop mul ap ao bp
+dp = sub div sub hppp mul ap hpp bp ap
+do = sub div sub hpop mul ap hpo bp mul co ap
+put c2l_r3_ok 0 1
+put c2l_r3_a piv ap
+put c2l_r3_b piv bp
+put c2l_r3_c piv 1.0f64
+put c2l_r3_d piv dp
+put c2l_r3_a oth ao
+put c2l_r3_b oth bo
+put c2l_r3_c oth co
+put c2l_r3_d oth do
+ret
+end
+
+fn c2l_roll_tr_r1 i ulong to f64
+z = mul f64 get c2l_tr_u0 i 0.000001f64
+sl = ulong get c2l_tr_len i
+soff = mul i ulong 4
+c0 = get c2l_hhat 0
+c1 = get c2l_hhat 1
+for t ulong sl bound 8
+act = get c2l_tr_seq add soff t
+if eq act uchar 0
+z = mul z c0
+else
+z = mul z c1
+end
+end
+ret z
+end
+
+fn c2l_roll_tr_r2 i ulong to f64
+z0 = mul f64 get c2l_tr_u0 i 0.000001f64
+z1 = 0.0f64
+sl = ulong get c2l_tr_len i
+soff = mul i ulong 4
+for t ulong sl bound 8
+act = ulong get c2l_tr_seq add soff t
+pa = get c2l_r2_p act
+qa = get c2l_r2_q act
+nz0 = sub mul pa z0 mul qa z1
+nz1 = add mul qa z0 mul pa z1
+z0 = nz0
+z1 = nz1
+end
+ret z0
+end
+
+fn c2l_roll_tr_r3 i ulong to f64
+z0 = mul f64 get c2l_tr_u0 i 0.000001f64
+z1 = 0.0f64
+sl = ulong get c2l_tr_len i
+soff = mul i ulong 4
+for t ulong sl bound 8
+act = ulong get c2l_tr_seq add soff t
+aa = get c2l_r3_a act
+ba = get c2l_r3_b act
+ca = get c2l_r3_c act
+da = get c2l_r3_d act
+nz0 = add mul aa z0 mul ba z1
+nz1 = add mul ca z0 mul da z1
+z0 = nz0
+z1 = nz1
+end
+ret z0
+end
+
+fn c2l_roll_ho_r1 i ulong to f64
+z = mul f64 get c2l_ho_u0 i 0.000001f64
+sl = ulong get c2l_ho_len i
+soff = mul i ulong 8
+c0 = get c2l_hhat 0
+c1 = get c2l_hhat 1
+for t ulong sl bound 8
+act = get c2l_ho_seq add soff t
+if eq act uchar 0
+z = mul z c0
+else
+z = mul z c1
+end
+end
+ret z
+end
+
+fn c2l_roll_ho_r2 i ulong to f64
+z0 = mul f64 get c2l_ho_u0 i 0.000001f64
+z1 = 0.0f64
+sl = ulong get c2l_ho_len i
+soff = mul i ulong 8
+for t ulong sl bound 8
+act = ulong get c2l_ho_seq add soff t
+pa = get c2l_r2_p act
+qa = get c2l_r2_q act
+nz0 = sub mul pa z0 mul qa z1
+nz1 = add mul qa z0 mul pa z1
+z0 = nz0
+z1 = nz1
+end
+ret z0
+end
+
+fn c2l_roll_ho_r3 i ulong to f64
+z0 = mul f64 get c2l_ho_u0 i 0.000001f64
+z1 = 0.0f64
+sl = ulong get c2l_ho_len i
+soff = mul i ulong 8
+for t ulong sl bound 8
+act = ulong get c2l_ho_seq add soff t
+aa = get c2l_r3_a act
+ba = get c2l_r3_b act
+ca = get c2l_r3_c act
+da = get c2l_r3_d act
+nz0 = add mul aa z0 mul ba z1
+nz1 = add mul ca z0 mul da z1
+z0 = nz0
+z1 = nz1
+end
+ret z0
+end
+
+fn c2l_eval_train to void
+s1 = 0.0f64
+s2 = 0.0f64
+s3 = 0.0f64
+sy = 0.0f64
+for i ulong 42
+yv = mul f64 get c2l_tr_y i 0.000001f64
+e1 = sub c2l_roll_tr_r1 i yv
+e2 = sub c2l_roll_tr_r2 i yv
+e3 = sub c2l_roll_tr_r3 i yv
+s1 = add s1 mul e1 e1
+s2 = add s2 mul e2 e2
+s3 = add s3 mul e3 e3
+sy = add sy mul yv yv
+end
+if le sy 1.0e-12f64
+put c2l_nrmse 1 1.0f64
+put c2l_nrmse 2 1.0f64
+put c2l_nrmse 3 1.0f64
+ret
+end
+put c2l_nrmse 1 fsqrt div s1 sy
+put c2l_nrmse 2 fsqrt div s2 sy
+if eq get c2l_r3_ok 0 1
+put c2l_nrmse 3 fsqrt div s3 sy
+else
+put c2l_nrmse 3 10.0f64
+end
+put c2l_comm_gap 0 fabs sub get c2l_hhat 3 get c2l_hhat 4
+ret
+end
+
+fn c2l_fill_ho cls uint to void
+for i ulong 16
+if eq cls C2S0_CLS_NONE
+put c2l_pred_tmp i 0.0f64
+else
+if eq cls C2S0_CLS_R1
+put c2l_pred_tmp i c2l_roll_ho_r1 i
+else
+if eq cls C2S0_CLS_R2
+put c2l_pred_tmp i c2l_roll_ho_r2 i
+else
+put c2l_pred_tmp i c2l_roll_ho_r3 i
+end
+end
+end
+end
+ret
+end
+
+fn c2l_emit_resp resp edit uchar 200 cls uint adq1 uint adqc uint cri uint wit long bits uint to void
+for i ulong 200
+put resp i uchar 0
+end
+c2p_put_u32 resp ulong 8 cls
+c2p_put_u32 resp ulong 12 adq1
+c2p_put_u32 resp ulong 16 adqc
+c2p_put_u32 resp ulong 20 cri
+c2p_put_i64 resp ulong 24 wit
+c2p_put_u32 resp ulong 32 bits
+c2p_put_u32 resp ulong 36 uint 0
+for i ulong 16
+v = pd0_llround mul get c2l_pred_tmp i 1000000.0f64
+c2p_put_i64 resp add ulong 40 mul i ulong 8 v
+end
+c2p_resp_seal resp
+ret
+end
+
+fn c2l_solve req view uchar 1368 resp edit uchar 200 to int
+if ne c2l_decode_req req 0
+ret -1
+end
+c2l_fit_words
+c2l_fit_r2
+c2l_fit_r3
+c2l_eval_train
+e1 = get c2l_nrmse 1
+e2 = get c2l_nrmse 2
+e3 = get c2l_nrmse 3
+eb = fmin e1 fmin e2 e3
+gap = get c2l_comm_gap 0
+if gt eb C2L_NULL_THRESH
+c2l_fill_ho C2S0_CLS_NONE
+c2l_emit_resp resp C2S0_CLS_NONE C2S0_ADQ_UNKNOWN C2S0_ADQ_UNKNOWN C2S0_CRISIS_NONE long 0 C2S0_BITS_NONE
+ret 0
+end
+if le e1 C2L_ADQ_THRESH
+c2l_fill_ho C2S0_CLS_R1
+c2l_emit_resp resp C2S0_CLS_R1 C2S0_ADQ_ADEQUATE C2S0_ADQ_ADEQUATE C2S0_CRISIS_NONE long 0 C2S0_BITS_R1
+ret 0
+end
+if and le e2 C2L_ADQ_THRESH le gap C2L_COMM_THRESH
+c2l_fill_ho C2S0_CLS_R2
+w1 = pd0_llround mul e1 1000000.0f64
+c2l_emit_resp resp C2S0_CLS_R2 C2S0_ADQ_INADEQUATE C2S0_ADQ_ADEQUATE C2S0_CRISIS_R1_FAIL w1 C2S0_BITS_R2
+ret 0
+end
+if le e3 C2L_ADQ_THRESH
+c2l_fill_ho C2S0_CLS_R3
+wg = pd0_llround mul gap 1000000.0f64
+c2l_emit_resp resp C2S0_CLS_R3 C2S0_ADQ_INADEQUATE C2S0_ADQ_INADEQUATE C2S0_CRISIS_ORDER_FAIL wg C2S0_BITS_R3
+ret 0
+end
+c2l_fill_ho C2S0_CLS_NONE
+c2l_emit_resp resp C2S0_CLS_NONE C2S0_ADQ_UNKNOWN C2S0_ADQ_UNKNOWN C2S0_CRISIS_NONE long 0 C2S0_BITS_NONE
+ret 0
+end
