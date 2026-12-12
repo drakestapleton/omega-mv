@@ -18,7 +18,7 @@ Everything under `apps/` is pure seeded Omega (`.om`) built by `omega-mv`'s own 
 | `apps/readings-window/` | `readings-window` (`rad:z2Jhza2V51dFcMFUhNiFcXHpE5Ewy`) | `1f2f34702c2a` | 3 | converted | 22 |
 | `apps/translate/` | `aien-translate` (`rad:z49FTK9M33MFjenns3vqDqqN66zj7`) | `cfcd35fbd150` | 3 | converted | 33 |
 
-Total in `apps/`: **407 `.om` files** imported/converted across upstream SI apps, plus native pure-Omega additions under `apps/core/`, `apps/site_builder/`, `apps/lean-opt/`, and `apps/om-agent-check/` (`133` units in `apps/units.tsv`, gated by `apps/units-gate.om`; non-`.om` upstream files for the imported repos are listed in [`apps/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
+Total in `apps/`: **407 `.om` files** imported/converted across upstream SI apps, plus native pure-Omega additions under `apps/core/`, `apps/site_builder/`, `apps/lean-opt/`, and `apps/om-agent-check/` (`136` units in `apps/units.tsv`, gated by `apps/units-gate.om`; non-`.om` upstream files for the imported repos are listed in [`apps/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
 
 ## One compiler
 
