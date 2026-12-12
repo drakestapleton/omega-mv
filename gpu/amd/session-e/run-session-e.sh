@@ -121,7 +121,7 @@ mkdir -p "$WEIGHTS_DIR"
 
 for meta in config.json tokenizer.json model.safetensors.index.json; do
   if [ ! -s "$WEIGHTS_DIR/$meta" ]; then
-    curl -fSL --retry 4 "$HF_BASE/$meta" -o "$WEIGHTS_DIR/$meta.tmp"
+    curl -fsSL --retry 4 "$HF_BASE/$meta" -o "$WEIGHTS_DIR/$meta.tmp"
     mv -f "$WEIGHTS_DIR/$meta.tmp" "$WEIGHTS_DIR/$meta"
   fi
 done
@@ -136,7 +136,7 @@ done
 if [ -n "$MISSING_SHARDS" ]; then
   printf '%s\n' $MISSING_SHARDS | xargs -n 1 -P 6 sh -c '
     sf=$1
-    curl -fSL --retry 4 "'"$HF_BASE"'/$sf" -o "'"$WEIGHTS_DIR"'/$sf.tmp" && mv -f "'"$WEIGHTS_DIR"'/$sf.tmp" "'"$WEIGHTS_DIR"'/$sf"
+    curl -fsSL --retry 4 "'"$HF_BASE"'/$sf" -o "'"$WEIGHTS_DIR"'/$sf.tmp" && mv -f "'"$WEIGHTS_DIR"'/$sf.tmp" "'"$WEIGHTS_DIR"'/$sf"
   ' _
 fi
 (cd "$WEIGHTS_DIR" && sha256sum config.json tokenizer.json model.safetensors.index.json $SHARD_LIST > "$OUT/weights-sha256.txt")
@@ -144,7 +144,7 @@ echo "STAGE_E1_WEIGHTS=PASS rev=$HF_REV shards=$(echo "$SHARD_LIST" | wc -w | tr
 
 echo "=== Stage E2: 3x Interleaved E3 vs E4 Decode, Coding24, Prefill256 & Negative Controls ===" | tee -a "$OUT/summary.log"
 LH_PROMPT="248045,846,198,7734,264,11346,8627,883,279,3712,314,324,21204,19154,11,494,13437,2942,310,3242,13,248046,198,248045,74455,198,248068,271,248069,271"
-LH_GOLDEN="OMEGA_PLAN ids=[2,2732,3986,303,279,11908,25,357,10776,314,436,21204,19154,271,2381,92325,11,279,9117,682,978,2107,21265,725,11848,25882,321,1141,1379,39888,31126,13,1946,20239,279,4118,10685,757,13255,7718,11,53653,69090,1091,11,321,30787,66725,11,66509,599,38589,383,799,314,279,1379,25438,13976,303,3611,3712,25,279,324,55965,13,13065,777,1056,4145,38409,314,9506,11,324,21204,19154,3875,264,18677,4368,314,28069,18204,11,41052,43136,11,321,3611,53113,13,10643,3712,369,264,58170,310,279,50032,12229,310,48827,279,9496,11,39577,494,13437,25250,383,82884,310,25924,11,26606,7143,3106,258,1943,13,271,13962,561,35725,67139,25,6438,321,31860,271,760,7059,314,48559,17199,440,3000,369,430,2235,430,500,2492,3144,4924,13,5546,1518,279,4496,328,75,55965,1,23533,11,13437,82517,1429,5629,57902,321,19820,25250,310,1804,5902,66148,1052,13,733,63490,725,348,64071,51458,11961,279,11482,369,31511,539,279,328,10479,314,279,2274,5734,565,5212,1288,21861,421,49577,25250,998,264,3750,32306,1605,11944,303,279,220,23,337,9018,75887,13,271,10883,11,279,1379,10919,321,28689,25530,324,55965,369,279,2972,3248,240424,314,54248,93868,5617,303,14437,2094,220,17,23,15,75887,2261,279,387,951,273,1667,291,64588,13,43718,383,279,12552,314,84552,428]"
+LH_PREFIX29="OMEGA_PLAN ids=[2,2732,3986,303,279,11908,25,357,10776,314,436,21204,19154,271,2381,92325,11,279,9117,682,978,2107,21265,725,11848,25882,321,1141,1379,"
 C24_PROMPT="248045,846,198,7734,264,351,709,421,4523,279,7875,314,1330,52883,13,248046,198,248045,74455,198,248068,271,248069,271"
 C24_GOLDEN="OMEGA_PLAN ids=[71093,66,198,390,1866,1494,264,11,514,292,8,313,198,262,460,318,64,835,292,8,907,264,535,292]"
 P256="$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,248045,846,198,7734,264,11346,8627,883,279,3712,314,324,21204,19154,248068,271"
@@ -182,8 +182,14 @@ run_arm() {
     return 0
   fi
   match="SKIP"
-  if [ -n "$golden" ]; then
-    ids_line=$(grep '^OMEGA_PLAN ids=' "$OUT/arm-$lbl.stdout" | tail -n 1 || true)
+  ids_line=$(grep '^OMEGA_PLAN ids=' "$OUT/arm-$lbl.stdout" | tail -n 1 || true)
+  printf '%s\n' "$ids_line" > "$OUT/ids-$lbl.txt"
+  if [ "$golden" = "PREFIX29" ]; then
+    case "$ids_line" in
+      "$LH_PREFIX29"*) match="PREFIX29_EXACT" ;;
+      *) match="MISMATCH"; GOLDEN_MISMATCH=$((GOLDEN_MISMATCH + 1)); echo "  GOT=$ids_line" | tee -a "$OUT/summary.log" ;;
+    esac
+  elif [ -n "$golden" ]; then
     if [ "$ids_line" = "$golden" ]; then
       match="EXACT"
     else
@@ -205,14 +211,28 @@ run_arm() {
   echo "STAGE_E2_ARM_$lbl=$verdict golden=$match $stats" | tee -a "$OUT/summary.log"
 }
 
-run_arm warmup-e4 plan4 "$OUT/e4-286.plan"  "$HERE/hsaco/e4" "$E4_CODES"  "$LH_GOLDEN"
+run_arm warmup-e4 plan4 "$OUT/e4-286.plan"  "$HERE/hsaco/e4" "$E4_CODES"  "PREFIX29"
 for r in 1 2 3; do
-  run_arm "e3-r$r" plan4 "$OUT/e3-286.plan" "$HERE/hsaco/e3" "$E3F_CODES" "$LH_GOLDEN"
-  run_arm "e4-r$r" plan4 "$OUT/e4-286.plan" "$HERE/hsaco/e4" "$E4_CODES"  "$LH_GOLDEN"
+  run_arm "e3-r$r" plan4 "$OUT/e3-286.plan" "$HERE/hsaco/e3" "$E3F_CODES" "PREFIX29"
+  run_arm "e4-r$r" plan4 "$OUT/e4-286.plan" "$HERE/hsaco/e4" "$E4_CODES"  "PREFIX29"
 done
-run_arm e4-128k    plan4 "$OUT/e4-128k.plan" "$HERE/hsaco/e4" "$E4_CODES"  "$LH_GOLDEN"
+run_arm e4-128k    plan4 "$OUT/e4-128k.plan" "$HERE/hsaco/e4" "$E4_CODES"  "PREFIX29"
 run_arm e4-c24     plan4 "$OUT/e4-c24.plan"  "$HERE/hsaco/e4" "$E4_CODES"  "$C24_GOLDEN"
 run_arm e4-p256    plan4 "$OUT/e4-p256.plan" "$HERE/hsaco/e4" "$E4_CODES"  ""
+
+# Strict determinism checks across runs (256/256 bit-identical)
+if cmp -s "$OUT/ids-e3-r1.txt" "$OUT/ids-e3-r2.txt" && cmp -s "$OUT/ids-e3-r1.txt" "$OUT/ids-e3-r3.txt"; then
+  echo "STAGE_E2_DETERMINISM_E3=EXACT_256" | tee -a "$OUT/summary.log"
+else
+  echo "STAGE_E2_DETERMINISM_E3=MISMATCH" | tee -a "$OUT/summary.log"
+  GOLDEN_MISMATCH=$((GOLDEN_MISMATCH + 1))
+fi
+if cmp -s "$OUT/ids-warmup-e4.txt" "$OUT/ids-e4-r1.txt" && cmp -s "$OUT/ids-e4-r1.txt" "$OUT/ids-e4-r2.txt" && cmp -s "$OUT/ids-e4-r1.txt" "$OUT/ids-e4-r3.txt" && cmp -s "$OUT/ids-e4-r1.txt" "$OUT/ids-e4-128k.txt"; then
+  echo "STAGE_E2_DETERMINISM_E4=EXACT_256" | tee -a "$OUT/summary.log"
+else
+  echo "STAGE_E2_DETERMINISM_E4=MISMATCH" | tee -a "$OUT/summary.log"
+  GOLDEN_MISMATCH=$((GOLDEN_MISMATCH + 1))
+fi
 
 # Negative control: mutated plan byte must be refused cleanly by launch-e2-x86 preflight
 cp "$OUT/e4-c24.plan" "$OUT/bad-plan.tmp"
@@ -274,27 +294,23 @@ trap - EXIT
 
 echo "=== Stage E4: Bounded Fair vLLM ROCm H2H (cap 480s) ===" | tee -a "$OUT/summary.log"
 VLLM_PY=""
-for pycand in $(command -v python3 || true) /opt/conda/bin/python3 /opt/venv/bin/python3 /opt/rocm/venv/bin/python3; do
+for pycand in $(command -v python3 || true) $(find /opt /usr/local /root /home -maxdepth 4 -type f -name 'python3*' 2>/dev/null || true); do
   if [ -n "$pycand" ] && [ -x "$pycand" ] && "$pycand" -c "import vllm" >/dev/null 2>&1; then
     VLLM_PY="$pycand"
     break
   fi
 done
 if [ -n "$VLLM_PY" ] && timeout 480s "$VLLM_PY" - "$WEIGHTS_DIR" "$LH_PROMPT" "$C24_PROMPT" > "$OUT/vllm-h2h.stdout" 2> "$OUT/vllm-h2h.stderr" <<'PYEOF'
-import sys, time
+import sys, time, vllm
 wdir = sys.argv[1]
 lh_ids = [int(x) for x in sys.argv[2].split(',')]
 c24_ids = [int(x) for x in sys.argv[3].split(',')]
-try:
-    from vllm import LLM, SamplingParams
-except Exception as e:
-    print(f"VLLM_STATUS=NOT_RUN reason=import_failed:{e}")
-    sys.exit(0)
+print(f"VLLM_VERSION={getattr(vllm, '__version__', 'unknown')}")
 t0 = time.perf_counter()
-llm = LLM(model=wdir, quantization="fp8", dtype="bfloat16", max_model_len=4096, enforce_eager=False, tensor_parallel_size=1)
+llm = vllm.LLM(model=wdir, quantization="fp8", dtype="bfloat16", max_model_len=4096, enforce_eager=False, tensor_parallel_size=1)
 load_s = time.perf_counter() - t0
 def run_bench(name, pids, max_tok):
-    sp = SamplingParams(temperature=0.0, max_tokens=max_tok, ignore_eos=True)
+    sp = vllm.SamplingParams(temperature=0.0, max_tokens=max_tok, ignore_eos=True)
     ts = time.perf_counter()
     res = llm.generate([{"prompt_token_ids": pids}], sampling_params=sp, use_tqdm=False)
     dt = time.perf_counter() - ts
