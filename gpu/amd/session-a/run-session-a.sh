@@ -21,8 +21,19 @@ fi
 
 HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 OUT="$HERE/results"
-rm -rf "$OUT" "$HERE/amd-session-a-results.tar.gz"
-mkdir -p "$OUT"
+# Never delete an earlier run (AGENTS.md: never overwrite failed experiments or old receipts).
+# Its results, sealed archive and digest move to prior-runs/<UTC>-<pid>/ before this run starts.
+PRIOR=""
+if [ -e "$OUT" ] || [ -e "$HERE/amd-session-a-results.tar.gz" ] || [ -e "$HERE/amd-session-a-results.tar.gz.sha256" ]; then
+  PRIOR="$HERE/prior-runs/session-a-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  mkdir -p "$HERE/prior-runs"
+  mkdir "$PRIOR"
+  for f in "$OUT" "$HERE/amd-session-a-results.tar.gz" "$HERE/amd-session-a-results.tar.gz.sha256"; do
+    if [ -e "$f" ]; then mv "$f" "$PRIOR/"; fi
+  done
+  echo "PRIOR_RUN_KEPT=$PRIOR" >&2
+fi
+mkdir "$OUT"
 
 if [ "$DRY" -eq 1 ]; then
   ARCH=$(uname -m)
@@ -41,6 +52,7 @@ else
 fi
 
 echo "=== Stage 0: Verify bundle SHA256SUMS ===" | tee "$OUT/summary.log"
+if [ -n "$PRIOR" ]; then echo "PRIOR_RUN_KEPT=$PRIOR" | tee -a "$OUT/summary.log"; fi
 (cd "$HERE" && sha256sum -c --quiet SHA256SUMS)
 echo "STAGE0_SHA256SUMS=PASS" | tee -a "$OUT/summary.log"
 
@@ -289,8 +301,10 @@ rm -f "$OUT/plain_ref_test" "$OUT/time_fp8gemv"
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS)
 tar -czf "$HERE/amd-session-a-results.tar.gz" -C "$HERE" results
 res_sha=$(sha256sum "$HERE/amd-session-a-results.tar.gz" | awk '{print $1}')
+# summary.log is already sealed above, so the digest goes to a sidecar and the console only.
+echo "$res_sha  amd-session-a-results.tar.gz" > "$HERE/amd-session-a-results.tar.gz.sha256"
 if [ "$DRY" -eq 1 ]; then
-  echo "SESSION-A-DRY PASS results=$HERE/amd-session-a-results.tar.gz sha256=$res_sha hardware=NOT_RUN" | tee -a "$OUT/summary.log"
+  echo "SESSION-A-DRY PASS results=$HERE/amd-session-a-results.tar.gz sha256=$res_sha hardware=NOT_RUN"
 else
-  echo "SESSION-A COMPLETE results=$HERE/amd-session-a-results.tar.gz sha256=$res_sha" | tee -a "$OUT/summary.log"
+  echo "SESSION-A COMPLETE results=$HERE/amd-session-a-results.tar.gz sha256=$res_sha"
 fi
