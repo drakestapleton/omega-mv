@@ -65,6 +65,12 @@ sh install-si-2.0.sh --profile full --dry-run
 sh install-si-2.0.sh --profile full --dry-run --json
 ```
 
+Once `omc` is installed, the same installer is also a native OM-2 program with the same options and output:
+```sh
+omc < si_install_2_0.om > si_install_2_0 && chmod +x si_install_2_0
+./si_install_2_0 --profile full --dry-run --json
+```
+
 ### 2. Verify the Pinned Compiler and Rebuild From the 408-Byte Seed
 ```sh
 git clone https://interplane.io/drakestapleton/omega-mv.git
@@ -115,8 +121,9 @@ I keep unrun physical hardware checks clearly labeled so nothing is overstated:
 
 - [`MANIFEST-2.0.tsv`](MANIFEST-2.0.tsv): Machine-verified 7-repo Sovereign Intelligence 2.0 release manifest (`STAMP 2.0-READY`)
 - [`evidence/RECEIPTS-2.0.md`](evidence/RECEIPTS-2.0.md): Master cryptographically pinned SI 2.0 receipt index and honest hardware boundaries
-- [`install-si-2.0.sh`](install-si-2.0.sh): Cross-platform POSIX installer and fail-closed bundle verifier (valid `--json` on success and failure)
-- [`SHA256SUMS-2.0.txt`](SHA256SUMS-2.0.txt): SHA-256 verification manifest for all SI 2.0 release files
+- [`install-si-2.0.sh`](install-si-2.0.sh): Cross-platform POSIX bootstrap installer and fail-closed bundle verifier (valid `--json` on success and failure), for hosts without `omc` yet
+- [`si_install_2_0.om`](si_install_2_0.om): The same installer and verifier in OM-2 (Linux); byte-identical output to the shell bootstrap, checked by [`tests/installer_parity.sh`](tests/installer_parity.sh)
+- [`SHA256SUMS-2.0.txt`](SHA256SUMS-2.0.txt): SHA-256 verification manifest for every file in this release directory
 - [`launch-kit/LAUNCH-KIT-2.0.md`](launch-kit/LAUNCH-KIT-2.0.md) & [`launch-kit/llms.txt`](launch-kit/llms.txt): SI 2.0 launch playbook, AIO manifest, and verified `< 1 MB` banners
 - [`PHYSICAL-BOOT-RUNBOOK.md`](PHYSICAL-BOOT-RUNBOOK.md): Console-only physical DGX Spark cold-boot checklist (`DRA-938`)
 - [`docs/OM-1.0-PROFILE.md`](docs/OM-1.0-PROFILE.md), [`docs/ABI-V2-SPEC.md`](docs/ABI-V2-SPEC.md), [`docs/DDC-INDEPENDENCE.md`](docs/DDC-INDEPENDENCE.md): Language profile, 6-language ABI v2 contract, and 3-path Diverse Double Compilation specs

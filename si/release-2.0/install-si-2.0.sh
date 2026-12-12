@@ -30,8 +30,43 @@ for _arg in "$@"; do
     fi
 done
 
+# JSON string body for any byte string: quote, backslash and every control byte
+# (0x00-0x1f, 0x7f) are escaped; valid UTF-8 passes through; each byte of an
+# invalid UTF-8 sequence becomes U+FFFD, so the output is always valid JSON.
 json_escape() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+    printf '%s' "$1" | od -An -v -tu1 | LC_ALL=C awk '
+{ for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
+END {
+    out = ""
+    i = 0
+    while (i < n) {
+        c = b[i]
+        if (c == 34) { out = out "\\\""; i++; continue }
+        if (c == 92) { out = out "\\\\"; i++; continue }
+        if (c == 8) { out = out "\\b"; i++; continue }
+        if (c == 9) { out = out "\\t"; i++; continue }
+        if (c == 10) { out = out "\\n"; i++; continue }
+        if (c == 12) { out = out "\\f"; i++; continue }
+        if (c == 13) { out = out "\\r"; i++; continue }
+        if (c < 32 || c == 127) { out = out sprintf("\\u%04x", c); i++; continue }
+        if (c < 128) { out = out sprintf("%c", c); i++; continue }
+        len = 0; lo = 128; hi = 191
+        if (c >= 194 && c <= 223) len = 2
+        else if (c == 224) { len = 3; lo = 160 }
+        else if ((c >= 225 && c <= 236) || c == 238 || c == 239) len = 3
+        else if (c == 237) { len = 3; hi = 159 }
+        else if (c == 240) { len = 4; lo = 144 }
+        else if (c >= 241 && c <= 243) len = 4
+        else if (c == 244) { len = 4; hi = 143 }
+        ok = (len > 0 && i + len <= n)
+        if (ok && (b[i + 1] < lo || b[i + 1] > hi)) ok = 0
+        for (k = 2; ok && k < len; k++) if (b[i + k] < 128 || b[i + k] > 191) ok = 0
+        if (!ok) { out = out "\\ufffd"; i++; continue }
+        for (k = 0; k < len; k++) out = out sprintf("%c", b[i + k])
+        i += len
+    }
+    printf "%s", out
+}'
 }
 
 usage() {
@@ -225,13 +260,25 @@ case "$HOST_OS:$HOST_ARCH" in
         ;;
 esac
 
-sha256_of_file() {
+SHA256_TOOL=""
+
+# Pick the hashing tool once, in this shell, so a missing tool fails with the
+# normal error line instead of inside a command substitution.
+pick_sha256_tool() {
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
+        SHA256_TOOL="sha256sum"
     elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | awk '{print $1}'
+        SHA256_TOOL="shasum"
     else
         die "missing_sha256_tool" 2
+    fi
+}
+
+sha256_of_file() {
+    if [ "$SHA256_TOOL" = "shasum" ]; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        sha256sum "$1" | awk '{print $1}'
     fi
 }
 
@@ -246,28 +293,57 @@ is_hex64() {
     esac
 }
 
+# Bundle names: every path component may use only these bytes. Anything else
+# (space, tab, newline, quotes, glob or shell characters, non-ASCII) is refused
+# before any line of SHA256SUMS.txt is read, so no name can be split or expanded.
+SAFE_NAME_BYTES='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+@=,:-'
+NL='
+'
+
 is_safe_relpath() {
     case "$1" in
-        ""|/*|*..*|*" "*|*"	"*|*"*"*|*"?"*|*";"*|*"|"*|*"&"*|*"$"*|*"\`"*)
-            return 1
-            ;;
-        *)
-            return 0
-            ;;
+        ""|/*|*/|*//*|*..*|.|./*|*/./*|*/.) return 1 ;;
+        *[!"$SAFE_NAME_BYTES"/]*) return 1 ;;
     esac
+    return 0
 }
 
 VERIFIED_COUNT=0
 VERIFIED_LIST=""
+VERIFIED_PAIRS=""
+BUNDLE_FILES=""
+
+# Walk the whole bundle before trusting anything in it: refuse unsafe names,
+# refuse every entry that is not a regular file or a directory (symbolic links,
+# devices, FIFOs, sockets), and record the regular files, one per line.
+scan_bundle() {
+    bdir="$1"
+    bad=$(cd "$bdir" && LC_ALL=C find . ! -name . -name "*[!$SAFE_NAME_BYTES]*" -print) || die "bundle_scan_failed" 1
+    # The offending name is not echoed: it is untrusted bytes, and a name with a
+    # newline cannot be printed one per line anyway.
+    [ -z "$bad" ] || die "unsafe_bundle_name" 1
+    odd=$(cd "$bdir" && LC_ALL=C find . ! -type f ! -type d -print) || die "bundle_scan_failed" 1
+    if [ -n "$odd" ]; then
+        first=$(printf '%s\n' "$odd" | sed 's|^\./||' | LC_ALL=C sort | sed -n 1p)
+        die "unsupported_bundle_entry:$first" 1
+    fi
+    raw=$(cd "$bdir" && LC_ALL=C find . -type f -print) || die "bundle_scan_failed" 1
+    BUNDLE_FILES=$(printf '%s\n' "$raw" | sed 's|^\./||' | LC_ALL=C sort)
+}
 
 verify_bundle() {
     bdir="$1"
     [ -d "$bdir" ] || die "bundle_dir_missing:$bdir" 1
+    pick_sha256_tool
     sums="$bdir/SHA256SUMS.txt"
-    [ -r "$sums" ] || die "missing_SHA256SUMS.txt" 1
+    [ -e "$sums" ] || die "missing_SHA256SUMS.txt" 1
+
+    scan_bundle "$bdir"
+    [ -f "$sums" ] && [ -r "$sums" ] || die "missing_SHA256SUMS.txt" 1
 
     VERIFIED_COUNT=0
     VERIFIED_LIST=""
+    VERIFIED_PAIRS=""
 
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
@@ -280,68 +356,106 @@ verify_bundle() {
         is_hex64 "$want_hash" || die "malformed_sha256_hex" 1
         is_safe_relpath "$rel_path" || die "unsafe_bundle_path:$rel_path" 1
         [ "$rel_path" != "SHA256SUMS.txt" ] || die "self_referential_sums" 1
-
-        target="$bdir/$rel_path"
-        [ -f "$target" ] || die "missing_bundle_file:$rel_path" 1
-        got_hash=$(sha256_of_file "$target")
+        case "$NL$BUNDLE_FILES$NL" in
+            *"$NL$rel_path$NL"*) ;;
+            *) die "missing_bundle_file:$rel_path" 1 ;;
+        esac
+        case "$VERIFIED_LIST$NL" in
+            *"$NL$rel_path$NL"*) die "duplicate_bundle_path:$rel_path" 1 ;;
+        esac
+        got_hash=$(sha256_of_file "$bdir/$rel_path")
         if [ "$got_hash" != "$want_hash" ]; then
             die "sha256_mismatch:$rel_path" 1
         fi
         VERIFIED_COUNT=$((VERIFIED_COUNT + 1))
-        VERIFIED_LIST="${VERIFIED_LIST}
-${rel_path}"
+        VERIFIED_LIST="${VERIFIED_LIST}${NL}${rel_path}"
+        VERIFIED_PAIRS="${VERIFIED_PAIRS}${NL}${want_hash} ${rel_path}"
     done < "$sums"
 
     [ "$VERIFIED_COUNT" -gt 0 ] || die "empty_SHA256SUMS.txt" 1
 
     # Fail closed if any regular file in the bundle is omitted from SHA256SUMS.txt.
-    for candidate in $(cd "$bdir" && find . -type f | sed 's|^\./||' | LC_ALL=C sort); do
+    # Names are one per line and already checked safe, so nothing is split or expanded.
+    while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
         [ "$candidate" = "SHA256SUMS.txt" ] && continue
-        found=0
-        old_ifs="$IFS"
-        IFS='
-'
-        for listed in $VERIFIED_LIST; do
-            [ -z "$listed" ] && continue
-            if [ "$candidate" = "$listed" ]; then
-                found=1
-                break
-            fi
-        done
-        IFS="$old_ifs"
-        [ "$found" -eq 1 ] || die "unverified_extra_file:$candidate" 1
-    done
+        case "$VERIFIED_LIST$NL" in
+            *"$NL$candidate$NL"*) ;;
+            *) die "unverified_extra_file:$candidate" 1 ;;
+        esac
+    done <<EOF
+$BUNDLE_FILES
+EOF
+}
+
+# Destination of a verified file: executables go to bin/, everything else to
+# share/si-2.0/. Prints the path relative to the prefix.
+install_dest() {
+    if [ -x "$1/$2" ]; then
+        printf 'bin/%s' "${2##*/}"
+    else
+        printf 'share/si-2.0/%s' "${2##*/}"
+    fi
 }
 
 install_verified_bundle() {
     bdir="$1"
     pfx="$2"
-    mkdir -p "$pfx/bin" "$pfx/share/si-2.0"
-    cp "$bdir/SHA256SUMS.txt" "$pfx/share/si-2.0/SHA256SUMS.txt"
-    old_ifs="$IFS"
-    IFS='
-'
-    for rel in $VERIFIED_LIST; do
-        [ -z "$rel" ] && continue
-        src="$bdir/$rel"
-        base=$(basename "$rel")
-        if [ -x "$src" ]; then
-            dst="$pfx/bin/$base"
-            cp "$src" "$dst.tmp"
-            chmod 755 "$dst.tmp"
-            mv -f "$dst.tmp" "$dst"
-            if [ "$TOPOLOGY" = "macos-arm64" ] && [ "$DRY_RUN" -eq 0 ]; then
-                command -v xattr >/dev/null 2>&1 && xattr -d com.apple.quarantine "$dst" 2>/dev/null || true
-                command -v codesign >/dev/null 2>&1 && codesign -s - -f "$dst" >/dev/null 2>&1 || true
-            fi
-        else
-            dst="$pfx/share/si-2.0/$base"
-            cp "$src" "$dst.tmp"
-            chmod 644 "$dst.tmp"
-            mv -f "$dst.tmp" "$dst"
+    # Two verified files must never land on the same destination, and none may
+    # replace the installed copy of SHA256SUMS.txt.
+    dests="${NL}share/si-2.0/SHA256SUMS.txt"
+    while IFS=' ' read -r want rel; do
+        [ -n "$rel" ] || continue
+        d=$(install_dest "$bdir" "$rel")
+        case "$dests$NL" in
+            *"$NL$d$NL"*) die "install_name_collision:$d" 1 ;;
+        esac
+        dests="${dests}${NL}${d}"
+    done <<EOF
+$VERIFIED_PAIRS
+EOF
+
+    mkdir -p "$pfx/bin" "$pfx/share/si-2.0" 2>/dev/null || die "install_failed:mkdir" 1
+    install_copy "$bdir/SHA256SUMS.txt" "$pfx/share/si-2.0/SHA256SUMS.txt" 644 ""
+    while IFS=' ' read -r want rel; do
+        [ -n "$rel" ] || continue
+        d=$(install_dest "$bdir" "$rel")
+        case "$d" in
+            bin/*) install_copy "$bdir/$rel" "$pfx/$d" 755 "$want" ;;
+            *) install_copy "$bdir/$rel" "$pfx/$d" 644 "$want" ;;
+        esac
+        if [ "$TOPOLOGY" = "macos-arm64" ]; then
+            case "$d" in
+                bin/*)
+                    command -v xattr >/dev/null 2>&1 && xattr -d com.apple.quarantine "$pfx/$d" 2>/dev/null || true
+                    command -v codesign >/dev/null 2>&1 && codesign -s - -f "$pfx/$d" >/dev/null 2>&1 || true
+                    ;;
+            esac
         fi
-    done
-    IFS="$old_ifs"
+    done <<EOF
+$VERIFIED_PAIRS
+EOF
+}
+
+# Copy src to a temporary file beside dst, check the copy against the hash that
+# was verified (the bundle could change between verify and copy), then rename.
+install_copy() {
+    src="$1"
+    dst="$2"
+    mode="$3"
+    want="$4"
+    tmp="$dst.si2-tmp.$$"
+    rm -f "$tmp" 2>/dev/null || die "install_failed:${dst#"$PREFIX"/}" 1
+    cp "$src" "$tmp" 2>/dev/null || { rm -f "$tmp"; die "install_failed:${dst#"$PREFIX"/}" 1; }
+    if [ -n "$want" ]; then
+        got=$(sha256_of_file "$tmp")
+        if [ "$got" != "$want" ]; then
+            rm -f "$tmp"
+            die "install_hash_changed:${dst#"$PREFIX"/}" 1
+        fi
+    fi
+    chmod "$mode" "$tmp" 2>/dev/null || { rm -f "$tmp"; die "install_failed:${dst#"$PREFIX"/}" 1; }
+    mv -f "$tmp" "$dst" 2>/dev/null || { rm -f "$tmp"; die "install_failed:${dst#"$PREFIX"/}" 1; }
 }
 
 profile_components() {
