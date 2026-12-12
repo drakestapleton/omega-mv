@@ -46,7 +46,7 @@ Verified on DGX Spark with standalone `~/.elan/bin/lean` (`Lean 4.36.0`). Verifi
 
 ## 3. Pure Seeded-OM-2 Full-Stack Gates (10/10 PASS on Pinned `omc` `6ac2b1e7...`)
 
-Full immutable log recorded in `omega-mv` at `evidence/SI2-RELEASE-2.0-20261210/RECEIPT.txt`:
+Full immutable log recorded in `omega-mv` at `evidence/SI2-RELEASE-2.0-20261210/RECEIPT.txt` (SHA-256 `f57be819...`), with its content-addressed index `evidence/SI2-RELEASE-2.0-20261210/SI2-RELEASE-2.0-20261210.1ac75419a2bb3945ab04fe57ba448908f244f2cc0174de645c513de0049a8fa1.json`:
 
 | # | Gate | Scope | Exact Observed Verdict |
 |---:|---|---|---|
