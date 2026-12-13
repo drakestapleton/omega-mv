@@ -3,6 +3,8 @@ note Pure-OM-2 DigitalOcean API v2 HTTPS client over om/tls/.
 note Composed after budget.om and before runner.om via om/tls/build.sh.
 
 text DO_API_HOST "api.digitalocean.com"
+text DO_OAUTH_HOST "cloud.digitalocean.com"
+text DO_OAUTH_PATH "/v1/oauth/token"
 text DO_GET "GET"
 text DO_POST "POST"
 text DO_DELETE "DELETE"
@@ -14,6 +16,11 @@ text DO_HTTP_11 " HTTP/1.1\nHost: "
 text DO_HTTP_AUTH "\nAuthorization: Bearer "
 text DO_HTTP_UA "\nUser-Agent: omega-do-gpu/1\nAccept: application/json\nConnection: close\n\n"
 text DO_HTTP_CL "\nContent-Type: application/json\nContent-Length: "
+text DO_HTTP_FORM "\nContent-Type: application/x-www-form-urlencoded\nContent-Length: "
+text DO_OAUTH_B1 "grant_type=refresh_token&refresh_token="
+text DO_OAUTH_B2 "&client_id="
+text DO_K_ATOK "access_token"
+text DO_K_RTOK "refresh_token"
 text DO_HDR_TE "transfer-encoding"
 text DO_HDR_CHK "chunked"
 text DO_HDR_CL "content-length"
@@ -39,6 +46,11 @@ global g_req uchar 16384
 global g_resp uchar 131072
 global g_body uchar 131072
 global g_tok uchar 256
+global g_rtok uchar 256
+global g_cid uchar 128
+global g_obody uchar 1024
+note g_authnum: 0:rtok_len 1:cid_len 2:obody_len 3:refresh_cnt
+global g_authnum ulong 4
 global g_host uchar 256
 global g_chost uchar 256
 global g_ca uchar 512
@@ -114,6 +126,27 @@ put g_tok i get s i
 end
 put g_apinum 0 n
 ret true
+end
+
+fn do_api_set_oauth rtok view uchar * cid view uchar * to void
+rl = len rtok
+cl = len cid
+put g_authnum 0 0
+put g_authnum 1 0
+if or lt rl 16 gt rl 255
+ret
+end
+if or lt cl 16 gt cl 127
+ret
+end
+for i ulong rl bound 256
+put g_rtok i get rtok i
+end
+for j ulong cl bound 128
+put g_cid j get cid j
+end
+put g_authnum 0 rl
+put g_authnum 1 cl
 end
 
 fn do_api_defaults to void
@@ -919,19 +952,163 @@ end
 ret add add n 1 m
 end
 
-fn do_api_list cs edit uchar * st view uchar * tagged bool to ulong
-pl = ulong 0
-res = ulong 0
+fn do_ob_put b uchar to void
+p = get g_authnum 2
+if lt p len g_obody
+put g_obody p b
+put g_authnum 2 add p 1
+end
+end
+
+fn do_ob_str s view uchar * to void
+for i ulong len s bound 512
+do_ob_put get s i
+end
+end
+
+fn do_build_oauth_body to bool
+put g_authnum 2 0
+do_ob_str DO_OAUTH_B1
+rl = get g_authnum 0
+for i ulong rl bound 256
+do_ob_put get g_rtok i
+end
+do_ob_str DO_OAUTH_B2
+cl = get g_authnum 1
+for j ulong cl bound 128
+do_ob_put get g_cid j
+end
+ret lt get g_authnum 2 len g_obody
+end
+
+fn do_http_build_oauth to bool
+put g_apinum 5 0
+do_req_crlf_str DO_POST
+do_req_put 32
+do_req_crlf_str DO_OAUTH_PATH
+do_req_crlf_str DO_HTTP_11
+do_req_host
+do_req_crlf_str DO_HTTP_FORM
+do_req_u64 get g_authnum 2
+do_req_crlf_str DO_HTTP_UA
+ol = get g_authnum 2
+for i ulong ol bound 1024
+do_req_put get g_obody i
+end
+ret lt get g_apinum 5 len g_req
+end
+
+fn do_is_live_api_host to bool
+if ne get g_apinum 4 0
+ret false
+end
+hl = get g_apinum 1
+if ne hl len DO_API_HOST
+ret false
+end
+for i ulong hl bound 64
+if ne get g_host i get DO_API_HOST i
+ret false
+end
+end
+ret true
+end
+
+fn do_oauth_xfer_post cs edit uchar * st view uchar * to ulong
+sh = new uchar 256 0
+sc = new uchar 256 0
+hl0 = get g_apinum 1
+scl = get g_apinum 2
+sp = get g_apinum 3
+for i ulong hl0 bound 256
+put sh i get g_host i
+end
+for i ulong scl bound 256
+put sc i get g_chost i
+end
+z = false
+if do_is_live_api_host
+z = do_api_set_host DO_OAUTH_HOST
+z = do_api_set_chost DO_OAUTH_HOST
+z = do_api_set_port 443
+end
+rc = ulong 1
+if do_http_build_oauth
+rc = do_http_xfer cs st
+end
+z = do_api_set_host part sh 0 hl0
+z = do_api_set_chost part sc 0 scl
+z = do_api_set_port sp
+ret rc
+end
+
+fn do_oauth_apply_resp to bool
+bl = get g_apinum 7
+pa = do_json_find_in 0 bl DO_K_ATOK
+if ge pa bl
+ret false
+end
+nat = new uchar 256 0
+al = do_json_read_str pa bl nat
+if eq do_api_set_tok part nat 0 al false
+ret false
+end
+nrt = new uchar 256 0
+pr = do_json_find_in 0 bl DO_K_RTOK
+rl2 = ulong 0
+if lt pr bl
+rl2 = do_json_read_str pr bl nrt
+if and ge rl2 16 le rl2 255
+for j ulong rl2 bound 256
+put g_rtok j get nrt j
+end
+put g_authnum 0 rl2
+end
+end
+zp = do_persist_oauth_tokens part nat 0 al part nrt 0 rl2
+put g_authnum 3 add get g_authnum 3 1
+ret true
+end
+
+fn do_api_oauth_refresh cs edit uchar * st view uchar * to bool
+if or lt get g_authnum 0 16 lt get g_authnum 1 16
+ret false
+end
+if eq do_build_oauth_body false
+ret false
+end
+rc = do_oauth_xfer_post cs st
+if or ne rc 0 ne get g_http_code 0 200
+ret false
+end
+ret do_oauth_apply_resp
+end
+
+fn do_api_should_retry cs edit uchar * st view uchar * res ulong to bool
+if and eq res 0 and eq get g_http_code 0 401 ge get g_authnum 0 16
+ret do_api_oauth_refresh cs st
+end
+ret false
+end
+
+fn do_api_list_build tagged bool to bool
 if tagged
-if eq do_http_build DO_GET DO_PATH_TAG false false
-ret 1
+ret do_http_build DO_GET DO_PATH_TAG false
 end
-else
-if eq do_http_build DO_GET DO_PATH_LIST false false
-ret 1
+ret do_http_build DO_GET DO_PATH_LIST false
 end
+
+fn do_api_list cs edit uchar * st view uchar * tagged bool to ulong
+if eq do_api_list_build tagged false
+ret 1
 end
 res = do_http_xfer cs st
+if do_api_should_retry cs st res
+if eq do_api_list_build tagged false
+ret 1
+end
+res = do_http_xfer cs st
+end
 if ne res 0
 ret res
 end
@@ -948,6 +1125,12 @@ if eq do_http_build DO_GET part pb 0 pn false false
 ret 1
 end
 res = do_http_xfer cs st
+if do_api_should_retry cs st res
+if eq do_http_build DO_GET part pb 0 pn false false
+ret 1
+end
+res = do_http_xfer cs st
+end
 if ne res 0
 ret res
 end
@@ -959,6 +1142,12 @@ if eq do_http_build DO_POST DO_PATH_BASE true false
 ret 1
 end
 res = do_http_xfer cs st
+if do_api_should_retry cs st res
+if eq do_http_build DO_POST DO_PATH_BASE true false
+ret 1
+end
+res = do_http_xfer cs st
+end
 if ne res 0
 ret res
 end
@@ -980,6 +1169,12 @@ if eq do_http_build DO_DELETE part pb 0 pn false false
 ret 1
 end
 res = do_http_xfer cs st
+if do_api_should_retry cs st res
+if eq do_http_build DO_DELETE part pb 0 pn false false
+ret 1
+end
+res = do_http_xfer cs st
+end
 if ne res 0
 ret res
 end
