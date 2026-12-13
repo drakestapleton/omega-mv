@@ -25,7 +25,7 @@ chmod 755 "$WORK/hsaco"
 "$OMC" < "$ROOT/gpu/targets.om" > "$WORK/targets"
 chmod 755 "$WORK/targets"
 
-KERNELS="bf16gemv_k5120_e4 fp8gemv_b128f_k17408_e4 fp8gemv_b128f_k5120_e4 fp8gemv_b128f_k6144_e4 fp8gemv_gate_up_silu_k5120_e4"
+KERNELS="bf16gemv_k5120_e4 fp8gemv_b128f_k17408_e4 fp8gemv_b128f_k5120_e4 fp8gemv_b128f_k6144_e4 fp8gemv_gate_up_silu_k5120_e4 gdnconv4_chunk gdnstate_chunk attn256_prep_chunk attn256_causal_chunk"
 COUNT=0
 
 for k in $KERNELS; do
