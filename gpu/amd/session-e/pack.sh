@@ -118,9 +118,9 @@ for e3name in fp8gemv_b128f_e3 fp8gemv_gate_up_silu bf16gemv_e3 addnorm5120_e3 g
   if [ -s "$work/err" ]; then cat "$work/err" >&2; exit 1; fi
 done
 
-# 35 E4 HSACOs (30 E3 + 5 E4 Split-K kernels)
+# 39 E4 HSACOs (30 E3 + 5 E4 Split-K + 4 E4 pos-aware chunk kernels)
 cp "$BUNDLE/hsaco/e3/"*.hsaco "$BUNDLE/hsaco/e4/"
-for e4name in bf16gemv_k5120_e4 fp8gemv_b128f_k17408_e4 fp8gemv_b128f_k5120_e4 fp8gemv_b128f_k6144_e4 fp8gemv_gate_up_silu_k5120_e4; do
+for e4name in bf16gemv_k5120_e4 fp8gemv_b128f_k17408_e4 fp8gemv_b128f_k5120_e4 fp8gemv_b128f_k6144_e4 fp8gemv_gate_up_silu_k5120_e4 gdnconv4_chunk gdnstate_chunk attn256_prep_chunk attn256_causal_chunk; do
   "$work/hsaco" "$ROOT/gpu/amd/gfx942/e4/$e4name.isa" > "$BUNDLE/hsaco/e4/$e4name.hsaco" 2>"$work/err"
   if [ -s "$work/err" ]; then cat "$work/err" >&2; exit 1; fi
 done

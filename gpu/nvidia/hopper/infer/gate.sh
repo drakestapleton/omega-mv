@@ -23,6 +23,7 @@ for f in \
   "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k2.om" \
   "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k3.om" \
   "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k4.om" \
+  "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v3_chunk.om" \
   "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_table.om" \
   "$ROOT/gpu/nvidia/hopper/infer/launch_nv.om" \
   "$ROOT/gpu/nvidia/hopper/serve/omega_serve_nv.om"; do
@@ -42,6 +43,7 @@ echo "[3/6] Build static x86-64 ELFs (launch-nv-x86, omega-serve-nv, emit-plan-x
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k2.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k3.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k4.om" \
+    "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v3_chunk.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_table.om" \
     "$ROOT/gpu/nvidia/hopper/infer/launch_nv.om"
 } | "$OMC" > "$TMP/launch-nv-x86"
@@ -84,7 +86,7 @@ set -e
 test "$zrc" -eq 64
 qemu-x86_64 "$TMP/omega-serve-nv" --dry-http-test | grep -q "OMEGA_SERVE_NV_DRY_TEST PASS"
 
-echo "[5/6] nvdisasm --binary SM90 check across all 43 dumped kernels"
+echo "[5/6] nvdisasm --binary SM90 check across all 47 dumped kernels"
 mkdir -p "$TMP/sass"
 qemu-x86_64 "$TMP/launch-nv-x86" --dump-sass "$TMP/sass"
 cnt=0
@@ -96,8 +98,8 @@ for b in "$TMP/sass/"*.bin; do
   fi
   cnt=$((cnt + 1))
 done
-test "$cnt" -eq 43
+test "$cnt" -eq 47
 
 echo "[6/6] Verify pinned cudapp.lock files untouched"
 (cd "$ROOT" && git diff --exit-code seed/ng/cudapp.lock >/dev/null)
-echo "HOPPER_INFER_GATE=PASS units=12 kernels=43 neg_controls=2"
+echo "HOPPER_INFER_GATE=PASS units=13 kernels=47 neg_controls=2"
