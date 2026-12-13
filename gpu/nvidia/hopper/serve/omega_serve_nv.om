@@ -1,0 +1,2065 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/nvidia/hopper/serve/omega_serve_nv.om: Pure seeded OM-2 x86-64 OpenAI HTTP/SSE server for NVIDIA Hopper (sm_90).
+note Zero Python, zero C, zero libcuda.so. Executes emit-plan-x86 + launch-nv-x86 via execprog/execenv.
+note Usage:
+note   omega-serve-amd [--port N] [--model-dir DIR] [--bin-dir DIR] [--hsaco-dir DIR]
+note                   [--mode omega-e4|omega-e3] [--node N] [--dry-http-test] [--self-test]
+
+const SRV_PORT_DEF ulong 18099
+const SRV_MAX_SLOTS ulong 4
+const SRV_AF_INET ulong 2
+const SRV_SOCK_CLOEXEC ulong 524289
+const SRV_ACCEPT_CLOEXEC ulong 524288
+const SRV_SOL_SOCKET ulong 1
+const SRV_SO_REUSEADDR ulong 2
+const SRV_VOCAB_MAX ulong 248320
+const SRV_REQ_CAP ulong 262144
+const SRV_RESP_CAP ulong 262144
+const SRV_JSON_POOL ulong 4194304
+const SRV_TOK_FCAP ulong 16777216
+const SRV_IDX_FCAP ulong 1048576
+
+note g_cfg: 0 port, 1 dry_mode, 2 self_test, 3 pin_node, 4 has_node, 5 mode_e4, 6 shm_h,
+note        7 reserved, 8 tok_file_len, 9 reserved, 10 tok_pool_pos, 11 vocab_loaded, 12 shards_cnt,
+note        13 mdir_len, 14 bdir_len, 15 hdir_len, 16 seq_id, 17 listen_fd
+global g_cfg ulong 24
+global g_tokfile uchar 16777216
+global g_idxbuf uchar 1048576
+global g_tokoff uint 248320
+global g_toklen ushort 248320
+global g_tokpool uchar 4194304
+global g_mdir uchar 512
+global g_bdir uchar 512
+global g_hdir uchar 512
+global g_req uchar 262144
+global g_resp uchar 262144
+global g_rlen ulong 1
+global g_pcsv uchar 65536
+global g_plen ulong 1
+global g_pids ulong 8192
+global g_npids ulong 1
+global g_genids ulong 2048
+global g_ngen ulong 1
+global g_gen_meta ulong 4
+global g_txt uchar 131072
+global g_tlen ulong 1
+global g_shards uchar 32768
+global g_s_off ulong 128
+global g_s_len ulong 128
+global g_argv uchar 16384
+global g_argv_pos ulong 2
+global g_envp uchar 512
+global g_envp_pos ulong 2
+global g_wstat uchar 4
+global g_tmp uchar 4096
+global g_stdout uchar 131072
+global g_solen ulong 1
+global g_pbuf uchar 1024
+
+text t_def_mdir "/tmp/weights"
+text t_def_bdir "/tmp/bin"
+text t_def_hdir "/tmp/hsaco/e4"
+text t_flag_port "--port"
+text t_flag_mdir "--model-dir"
+text t_flag_bdir "--bin-dir"
+text t_flag_hdir "--hsaco-dir"
+text t_flag_mode "--mode"
+text t_flag_node "--node"
+text t_flag_dry "--dry-http-test"
+text t_flag_self "--self-test"
+text t_mode_e4 "omega"
+text t_mode_e3 "omega"
+text t_emit_bin "/emit-plan-x86"
+text t_launch_bin "/launch-nv-x86"
+text t_plan4 "plan"
+text t_cap "120000000000"
+text t_env_node "OMEGA_KFD_NODE="
+text t_suf_hsaco ".hsaco"
+text t_suf_idx "/model.safetensors.index.json"
+text t_suf_tok "/tokenizer.json"
+text t_suf_mtp "mtp.safetensors"
+text t_suf_st ".safetensors"
+text t_key_wmap "\"weight_map\""
+text t_key_vocab "\"vocab\""
+text t_plan_pfx "/tmp/omega-srv-"
+text t_plan_sfx ".plan"
+
+text t_syms_e3 "addnorm5120_e3|argmax_final|argmax_part|attn256_causal_prefill|attn256_gate|attn256_gate_batch|attn256_merge_step|attn256_part_step|attn256_prep_batch|attn256_prep_step|bf16gemm_e3|bf16gemv_e3|embed5120_batch|embed5120_step|fp8gemm_b128f_e3|fp8gemm_mfma64_e3|fp8gemv_b128f_e3|fp8gemv_gate_up_silu|gdnconv4_prefill|gdnconv4_qknorm_step|gdnparams_batch|gdnqknorm_batch|gdnrmsgate|gdnrmsgate_batch|gdnstate_prefill|gdnstate_step_e3|mlpsilu_batch|pos_set|rmsnorm5120|step_advance"
+text t_syms_e4_extra "bf16gemv_k5120_e4|fp8gemv_b128f_k17408_e4|fp8gemv_b128f_k5120_e4|fp8gemv_b128f_k6144_e4|fp8gemv_gate_up_silu_k5120_e4"
+
+text t_h200_j "HTTP/1.1 200 OK\nContent-Type: application/json\nConnection: close\n\n"
+text t_h200_s "HTTP/1.1 200 OK\nContent-Type: text/event-stream\nCache-Control: no-cache\nConnection: close\n\n"
+text t_h404 "HTTP/1.1 404 Not Found\nContent-Type: application/json\nConnection: close\n\n{\"error\":{\"type\":\"not_found\"}}\n"
+text t_h503 "HTTP/1.1 503 Service Unavailable\nContent-Type: application/json\nConnection: close\nRetry-After: 1\n\n{\"error\":{\"message\":\"server_busy\",\"type\":\"server_busy\",\"code\":\"server_busy\"}}\n"
+text t_h500 "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\nConnection: close\n\n{\"error\":{\"message\":\"inference_failed\",\"type\":\"internal_error\"}}\n"
+
+text t_hlth_a "{\"status\":\"ok\",\"engine\":\""
+text t_eng_e4 "omega-nv-sm90"
+text t_eng_e3 "omega-nv-sm90"
+text t_hlth_b "\",\"model\":\"Qwen/Qwen3.8-27B-FP8\",\"slots_busy\":"
+text t_hlth_c ",\"slots_max\":4,\"vocab_loaded\":"
+text t_hlth_d "}\n"
+text t_models "{\"object\":\"list\",\"data\":[{\"id\":\"Qwen/Qwen3.8-27B-FP8\",\"object\":\"model\",\"owned_by\":\"omega-nv\",\"context_window\":131072}]}\n"
+
+text t_chat_a "{\"id\":\"cmpl-omega-nv-"
+text t_chat_b "\",\"object\":\"chat.completion\",\"model\":\"Qwen/Qwen3.8-27B-FP8\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
+text t_chat_c "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":"
+text t_chat_d ",\"completion_tokens\":"
+text t_chat_e ",\"total_tokens\":"
+text t_chat_f "},\"tokens\":["
+text t_chat_g "],\"timings\":{\"prefill_ms\":"
+text t_chat_h ",\"decode_ms\":"
+text t_chat_i "}}\n"
+
+text t_sse_p1 "data: {\"id\":\"cmpl-omega-nv-"
+text t_sse_p2 "\",\"object\":\"chat.completion.chunk\",\"model\":\"Qwen/Qwen3.8-27B-FP8\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\""
+text t_sse_p3 "\"},\"finish_reason\":null}]}\n\n"
+text t_sse_end1 "\",\"object\":\"chat.completion.chunk\",\"model\":\"Qwen/Qwen3.8-27B-FP8\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":"
+text t_sse_end2 "},\"tokens\":["
+text t_sse_end3 "]}\n\ndata: [DONE]\n\n"
+
+text t_k_pids "\"prompt_ids\""
+text t_k_max "\"max_tokens\""
+text t_k_str "\"stream\""
+text t_k_busy "\"simulate_busy\""
+text t_k_hold "\"hold_ms\""
+text t_k_true "true"
+text t_k_clen "content-length:"
+text t_get_h "/health"
+text t_get_m "/v1/models"
+text t_post_c "/v1/chat/completions"
+text t_prefill_tag "OMEGA_PREFILL "
+text t_step_tag "OMEGA_STEP "
+text t_ids_tag "OMEGA_PLAN ids=["
+
+text t_dry_hdr "=== OMEGA-SERVE-NV DRY HTTP/SSE TEST ===\n"
+text t_dry_ok "OMEGA_SERVE_NV_DRY_TEST PASS\n"
+text t_dry_bad "OMEGA_SERVE_NV_DRY_TEST FAIL\n"
+text t_nl "\n"
+text t_srv_listen "OMEGA_SERVE_NV LISTEN port="
+text t_def_p_0 "248045,846,198,248046,198,248045,74455,198"
+text t_dry_tok_word "dry_tok_"
+
+text t_q_h "GET /health HTTP/1.1\nHost: 127.0.0.1\nConnection: close\n\n"
+text t_q_m "GET /v1/models HTTP/1.1\nHost: 127.0.0.1\nConnection: close\n\n"
+text t_q_j "POST /v1/chat/completions HTTP/1.1\nHost: 127.0.0.1\nContent-Type: application/json\nContent-Length: 58\nConnection: close\n\n{\"prompt_ids\":[248045,846],\"max_tokens\":4,\"stream\":false}\n"
+text t_q_s "POST /v1/chat/completions HTTP/1.1\nHost: 127.0.0.1\nContent-Type: application/json\nContent-Length: 57\nConnection: close\n\n{\"prompt_ids\":[248045,846],\"max_tokens\":4,\"stream\":true}\n"
+text t_q_b "POST /v1/chat/completions HTTP/1.1\nHost: 127.0.0.1\nContent-Type: application/json\nContent-Length: 64\nConnection: close\n\n{\"prompt_ids\":[248045,846],\"max_tokens\":4,\"simulate_busy\":true}\n"
+text t_q_hld "POST /v1/chat/completions HTTP/1.1\nHost: 127.0.0.1\nContent-Type: application/json\nContent-Length: 57\nConnection: close\n\n{\"prompt_ids\":[248045,846],\"max_tokens\":2,\"hold_ms\":350}\n"
+
+text t_ex_200 "HTTP/1.1 200"
+text t_ex_ok "\"status\":\"ok\""
+text t_ex_mod "Qwen/Qwen3.8-27B-FP8"
+text t_ex_ctok "\"completion_tokens\":4"
+text t_ex_done "data: [DONE]"
+text t_ex_503 "HTTP/1.1 503"
+text t_ex_busy "server_busy"
+
+fn r_reset to void
+put g_rlen 0 0
+end
+
+fn r_byte c uchar to void
+p = get g_rlen 0
+if lt p SRV_RESP_CAP
+put g_resp p c
+put g_rlen 0 add p 1
+end
+end
+
+fn r_txt s view uchar * to void
+for i ulong len s bound 512
+r_byte get s i
+end
+end
+
+fn r_u64 v ulong to void
+b = new uchar 24 0
+p = ulong 24
+x = v
+while ge x 10 bound 24
+p = sub p 1
+put b p uchar add 48 rem x 10
+x = div x 10
+end
+p = sub p 1
+put b p uchar add 48 x
+while lt p 24 bound 24
+r_byte get b p
+p = add p 1
+end
+end
+
+fn r_json_esc_byte b uchar to void
+if eq b 34
+r_byte 92
+r_byte 34
+ret
+end
+if eq b 92
+r_byte 92
+r_byte 92
+ret
+end
+if eq b 10
+r_byte 92
+r_byte 110
+ret
+end
+if eq b 13
+r_byte 92
+r_byte 114
+ret
+end
+if eq b 9
+r_byte 92
+r_byte 116
+ret
+end
+if lt b 32
+r_byte 32
+ret
+end
+r_byte b
+end
+
+fn eq_txt a view uchar * alen ulong b view uchar * to bool
+if ne alen len b
+ret false
+end
+for i ulong alen bound 512
+if ne get a i get b i
+ret false
+end
+end
+ret true
+end
+
+fn lower_ch c uchar to uchar
+if ge c 65
+if le c 90
+ret add c 32
+end
+end
+ret c
+end
+
+fn copy_text_to dst edit uchar * s view uchar * maxn ulong to ulong
+if gt len s maxn
+ret 0
+end
+for i ulong len s bound 512
+put dst i get s i
+end
+ret len s
+end
+
+fn parse_u64 s view uchar * n ulong dflt ulong to ulong
+if eq n 0
+ret dflt
+end
+acc = ulong 0
+for i ulong n bound 20
+c = get s i
+if or lt c 48 gt c 57
+ret dflt
+end
+acc = add mul acc 10 ulong sub c 48
+end
+ret acc
+end
+
+fn req_has_at off ulong pat view uchar * tot ulong to bool
+if gt add off len pat tot
+ret false
+end
+for i ulong len pat bound 256
+if ne get g_req add off i get pat i
+ret false
+end
+end
+ret true
+end
+
+fn req_has_ci_at off ulong pat view uchar * tot ulong to bool
+if gt add off len pat tot
+ret false
+end
+for i ulong len pat bound 64
+if ne lower_ch get g_req add off i lower_ch get pat i
+ret false
+end
+end
+ret true
+end
+
+fn req_find pat view uchar * start ulong tot ulong to ulong
+if or eq len pat 0 gt len pat tot
+ret tot
+end
+lim = add sub tot len pat 1
+i = start
+while lt i lim bound 262144
+if eq get g_req i get pat 0
+if req_has_at i pat tot
+ret i
+end
+end
+i = add i 1
+end
+ret 0
+end
+
+fn req_find_ci pat view uchar * start ulong tot ulong to ulong
+if or eq len pat 0 gt len pat tot
+ret tot
+end
+lim = add sub tot len pat 1
+i = start
+while lt i lim bound 16384
+if eq lower_ch get g_req i get pat 0
+if req_has_ci_at i pat tot
+ret i
+end
+end
+i = add i 1
+end
+ret 0
+end
+
+fn buf_has_at buf view uchar * n ulong pat view uchar * to bool
+if gt len pat n
+ret false
+end
+lim = add sub n len pat 1
+i = ulong 0
+while lt i lim bound 262144
+ok = true
+for j ulong len pat bound 128
+if ne get buf add i j get pat j
+ok = false
+break
+end
+end
+if ok
+ret true
+end
+i = add i 1
+end
+ret false
+end
+
+fn req_skip_ws p ulong tot ulong to ulong
+while lt p tot bound 262144
+c = get g_req p
+if ne c 32
+if ne c 9
+if ne c 10
+if ne c 13
+ret p
+end
+end
+end
+end
+p = add p 1
+end
+ret p
+end
+
+fn req_find_body_start tot ulong to ulong
+i = ulong 0
+while lt add i 1 tot bound 8192
+if lt add i 3 tot
+if eq get g_req i 13
+if eq get g_req add i 1 10
+if eq get g_req add i 2 13
+if eq get g_req add i 3 10
+ret add i 4
+end
+end
+end
+end
+end
+if eq get g_req i 10
+if eq get g_req add i 1 10
+ret add i 2
+end
+end
+i = add i 1
+end
+ret 0
+end
+
+fn req_content_len hdr_end ulong to ulong
+p = req_find_ci t_k_clen 0 hdr_end
+if ge p hdr_end
+ret 0
+end
+p = req_skip_ws add p len t_k_clen hdr_end
+v = ulong 0
+while lt p hdr_end bound 16
+c = get g_req p
+if or lt c 48 gt c 57
+break
+end
+v = add mul v 10 ulong sub c 48
+p = add p 1
+end
+ret v
+end
+
+fn read_http_req fd int to ulong
+tot = ulong 0
+hdr_end = ulong 0
+clen = ulong 0
+done = false
+for iter ulong 256
+if ge tot SRV_REQ_CAP
+break
+end
+r = recv fd g_req tot sub SRV_REQ_CAP tot 0
+if le r 0
+break
+end
+tot = add tot ulong r
+if eq hdr_end 0
+b = req_find_body_start tot
+if gt b 0
+hdr_end = b
+clen = req_content_len hdr_end
+if ge sub tot hdr_end clen
+done = true
+break
+end
+else
+if gt clen 0
+slw = sleepns 100000
+end
+end
+else
+if ge sub tot hdr_end clen
+done = true
+break
+end
+end
+if done
+break
+end
+end
+ret tot
+end
+
+note ---- Concurrency 4-slot shared memory admission control ----
+fn shm_init to void
+h = mapnew -1 0 4096 3 33
+if lt h 0
+exit 74
+end
+put g_cfg 6 ulong h
+for i ulong 8
+w = mapset h mul i 8 8 0
+end
+end
+
+fn shm_slot_get idx ulong to ulong
+h = long get g_cfg 6
+ret mapget h mul idx 8 8
+end
+
+fn shm_slot_set idx ulong val ulong to void
+h = long get g_cfg 6
+w = mapset h mul idx 8 8 val
+end
+
+fn shm_reap_children to void
+st = new uchar 4 0
+for s ulong SRV_MAX_SLOTS
+v = shm_slot_get s
+if ne v 0
+w = waitpid int v st 0 4 1
+if eq w long v
+shm_slot_set s 0
+end
+end
+end
+end
+
+fn shm_busy_count to ulong
+c = ulong 0
+for s ulong SRV_MAX_SLOTS
+if ne shm_slot_get s 0
+c = add c 1
+end
+end
+ret c
+end
+
+fn shm_find_free to ulong
+for s ulong SRV_MAX_SLOTS
+if eq shm_slot_get s 0
+ret s
+end
+end
+ret SRV_MAX_SLOTS
+end
+
+note ---- JSON request field extraction ----
+fn req_json_u64 k view uchar * bstart ulong tot ulong dflt ulong to ulong
+p = req_find k bstart tot
+if ge p tot
+ret dflt
+end
+p = req_skip_ws add p len k tot
+if ge p tot
+ret dflt
+end
+if ne get g_req p 58
+ret dflt
+end
+p = req_skip_ws add p 1 tot
+if ge p tot
+ret dflt
+end
+c0 = get g_req p
+if or lt c0 48 gt c0 57
+ret dflt
+end
+v = ulong 0
+while lt p tot bound 20
+c = get g_req p
+if or lt c 48 gt c 57
+break
+end
+v = add mul v 10 ulong sub c 48
+p = add p 1
+end
+ret v
+end
+
+fn req_json_bool k view uchar * bstart ulong tot ulong to bool
+p = req_find k bstart tot
+if ge p tot
+ret false
+end
+p = req_skip_ws add p len k tot
+if ge p tot
+ret false
+end
+if ne get g_req p 58
+ret false
+end
+p = req_skip_ws add p 1 tot
+ret req_has_at p t_k_true tot
+end
+
+fn req_parse_prompt_ids bstart ulong tot ulong to ulong
+put g_npids 0 0
+p = req_find t_k_pids bstart tot
+if ge p tot
+ret 0
+end
+p = req_skip_ws add p len t_k_pids tot
+if ge p tot
+ret 0
+end
+if ne get g_req p 58
+ret 0
+end
+p = req_skip_ws add p 1 tot
+if ge p tot
+ret 0
+end
+if ne get g_req p 91
+ret 0
+end
+p = add p 1
+n = ulong 0
+while lt p tot bound 65536
+p = req_skip_ws p tot
+if ge p tot
+break
+end
+c = get g_req p
+if eq c 93
+break
+end
+if eq c 44
+p = add p 1
+continue
+end
+if or lt c 48 gt c 57
+break
+end
+v = ulong 0
+while lt p tot bound 16
+d = get g_req p
+if or lt d 48 gt d 57
+break
+end
+v = add mul v 10 ulong sub d 48
+p = add p 1
+end
+if lt n 4096
+put g_pids n v
+n = add n 1
+end
+end
+put g_npids 0 n
+ret n
+end
+
+fn pcsv_put_u64 v ulong to void
+b = new uchar 24 0
+bp = ulong 24
+x = v
+while ge x 10 bound 24
+bp = sub bp 1
+put b bp uchar add 48 rem x 10
+x = div x 10
+end
+bp = sub bp 1
+put b bp uchar add 48 x
+while lt bp 24 bound 24
+gp = get g_plen 0
+if lt gp 65500
+put g_pcsv gp get b bp
+put g_plen 0 add gp 1
+end
+bp = add bp 1
+end
+end
+
+fn build_prompt_csv bstart ulong tot ulong to ulong
+n = req_parse_prompt_ids bstart tot
+put g_plen 0 0
+if gt n 0
+for i ulong n bound 4096
+if gt i 0
+p = get g_plen 0
+if lt p 65500
+put g_pcsv p 44
+put g_plen 0 add p 1
+end
+end
+pcsv_put_u64 get g_pids i
+end
+ret n
+end
+for j ulong len t_def_p_0 bound 128
+put g_pcsv j get t_def_p_0 j
+end
+put g_plen 0 len t_def_p_0
+ret 8
+end
+
+note ---- Optional tokenizer.json vocab loader for readable decode ----
+fn tok_path_join to ulong
+l = get g_cfg 13
+for i ulong l bound 512
+put g_tmp i get g_mdir i
+end
+for j ulong len t_suf_tok bound 32
+put g_tmp add l j get t_suf_tok j
+end
+ret add l len t_suf_tok
+end
+
+fn tok_find_vocab sz ulong to ulong
+pos = ulong 0
+while lt add pos 8 sz bound 16777216
+if eq get g_tokfile pos 34
+ok = true
+for k ulong len t_key_vocab bound 16
+if ne get g_tokfile add pos k get t_key_vocab k
+ok = false
+break
+end
+end
+if ok
+q = add pos len t_key_vocab
+while lt q sz bound 64
+if eq get g_tokfile q 123
+ret add q 1
+end
+q = add q 1
+end
+end
+end
+pos = add pos 1
+end
+ret sz
+end
+
+fn tok_hex_nib hc uchar to ulong
+if ge hc 48
+if le hc 57
+ret ulong sub hc 48
+end
+end
+if ge hc 97
+if le hc 102
+ret add 10 ulong sub hc 97
+end
+end
+if ge hc 65
+if le hc 70
+ret add 10 ulong sub hc 65
+end
+end
+ret 0
+end
+
+fn tok_parse_esc sz ulong pos edit ulong * to uchar
+p = get pos 0
+if ge p sz
+ret uchar 32
+end
+esc = get g_tokfile p
+put pos 0 add p 1
+if eq esc 110
+ret uchar 10
+end
+if eq esc 114
+ret uchar 13
+end
+if eq esc 116
+ret uchar 9
+end
+if ne esc 117
+ret esc
+end
+p = get pos 0
+if gt add p 4 sz
+ret uchar 32
+end
+val = ulong 0
+for h ulong 4
+val = add shl val 4 tok_hex_nib get g_tokfile add p h
+end
+put pos 0 add p 4
+if eq val 288
+ret uchar 32
+end
+if eq val 266
+ret uchar 10
+end
+if lt val 128
+ret uchar val
+end
+ret uchar 32
+end
+
+fn tok_parse_str sz ulong pos edit ulong * to ulong
+poolp = get g_cfg 10
+kstart = poolp
+p = get pos 0
+while lt p sz bound 4096
+ch = get g_tokfile p
+if eq ch 34
+p = add p 1
+break
+end
+if eq ch 92
+p = add p 1
+put pos 0 p
+ch = tok_parse_esc sz pos
+p = get pos 0
+else
+p = add p 1
+if eq ch 196
+if lt p sz
+nx = get g_tokfile p
+if eq nx 160
+ch = uchar 32
+p = add p 1
+else
+if eq nx 138
+ch = uchar 10
+p = add p 1
+end
+end
+end
+end
+end
+if lt poolp SRV_JSON_POOL
+put g_tokpool poolp ch
+poolp = add poolp 1
+end
+end
+put pos 0 p
+put g_cfg 10 poolp
+ret kstart
+end
+
+fn tok_parse_entries sz ulong start ulong to void
+pbox = new ulong 2 0
+pos = start
+for entry ulong 300000
+while lt pos sz bound 256
+c = get g_tokfile pos
+if and ne c 32 and ne c 9 and ne c 10 and ne c 13 ne c 44
+break
+end
+pos = add pos 1
+end
+if ge pos sz
+break
+end
+if ne get g_tokfile pos 34
+break
+end
+pos = add pos 1
+put pbox 0 pos
+kstart = tok_parse_str sz pbox
+pos = get pbox 0
+klen = sub get g_cfg 10 kstart
+while lt pos sz bound 64
+if eq get g_tokfile pos 58
+pos = add pos 1
+break
+end
+pos = add pos 1
+end
+while lt pos sz bound 64
+c = get g_tokfile pos
+if and ne c 32 and ne c 9 and ne c 10 ne c 13
+break
+end
+pos = add pos 1
+end
+tid = ulong 0
+while lt pos sz bound 16
+c = get g_tokfile pos
+if or lt c 48 gt c 57
+break
+end
+tid = add mul tid 10 ulong sub c 48
+pos = add pos 1
+end
+if lt tid SRV_VOCAB_MAX
+put g_tokoff tid uint kstart
+put g_toklen tid ushort klen
+end
+end
+end
+
+fn tok_init to void
+tlen = tok_path_join
+fd = int fopen g_tmp 0 tlen 0 0
+if lt fd 0
+ret
+end
+tot = ulong 0
+while lt tot SRV_TOK_FCAP bound 16777216
+n = read fd g_tokfile tot sub SRV_TOK_FCAP tot
+if le n 0
+break
+end
+tot = add tot ulong n
+end
+r = fclose fd
+if eq tot 0
+ret
+end
+put g_cfg 10 1
+pos = tok_find_vocab tot
+if lt pos tot
+tok_parse_entries tot pos
+put g_cfg 11 1
+end
+end
+
+fn decode_tok_to_txt tid ulong to void
+b = new uchar 24 0
+if eq get g_cfg 1 1
+for j ulong len t_dry_tok_word bound 16
+p = get g_tlen 0
+if lt p 131000
+put g_txt p get t_dry_tok_word j
+put g_tlen 0 add p 1
+end
+end
+bp = ulong 24
+x = tid
+while ge x 10 bound 24
+bp = sub bp 1
+put b bp uchar add 48 rem x 10
+x = div x 10
+end
+bp = sub bp 1
+put b bp uchar add 48 x
+while lt bp 24 bound 24
+p = get g_tlen 0
+if lt p 131000
+put g_txt p get b bp
+put g_tlen 0 add p 1
+end
+bp = add bp 1
+end
+ret
+end
+if eq get g_cfg 11 1
+if lt tid SRV_VOCAB_MAX
+soff = ulong get g_tokoff tid
+slen = ulong get g_toklen tid
+if ne soff 0
+if gt slen 0
+for i ulong slen bound 512
+p = get g_tlen 0
+if lt p 131000
+put g_txt p get g_tokpool add soff i
+put g_tlen 0 add p 1
+end
+end
+ret
+end
+end
+end
+end
+end
+
+note ---- Safetensors shard discovery from model.safetensors.index.json ----
+fn shard_exists s view uchar * n ulong to bool
+cnt = get g_cfg 12
+for i ulong cnt bound 128
+sl = get g_s_len i
+if eq sl n
+so = get g_s_off i
+same = true
+for j ulong sl bound 256
+if ne get g_shards add so j get s j
+same = false
+break
+end
+end
+if same
+ret true
+end
+end
+end
+ret false
+end
+
+fn add_shard s view uchar * n ulong to void
+if or eq n 0 gt n 250
+ret
+end
+if eq_txt s n t_suf_mtp
+ret
+end
+if shard_exists s n
+ret
+end
+cnt = get g_cfg 12
+if ge cnt 127
+ret
+end
+pos = ulong 0
+if gt cnt 0
+pos = add get g_s_off sub cnt 1 get g_s_len sub cnt 1
+end
+if gt add pos n 32700
+ret
+end
+for i ulong n bound 256
+put g_shards add pos i get s i
+end
+put g_s_off cnt pos
+put g_s_len cnt n
+put g_cfg 12 add cnt 1
+end
+
+fn cmp_shards ia ulong ib ulong to bool
+oa = get g_s_off ia
+la = get g_s_len ia
+ob = get g_s_off ib
+lb = get g_s_len ib
+mn = la
+if lt lb la
+mn = lb
+end
+for i ulong mn bound 256
+ca = get g_shards add oa i
+cb = get g_shards add ob i
+if ne ca cb
+ret gt ca cb
+end
+end
+ret gt la lb
+end
+
+fn sort_shards to void
+cnt = get g_cfg 12
+for i ulong cnt bound 128
+j = add i 1
+while lt j cnt bound 128
+if cmp_shards i j
+tmp_off = get g_s_off i
+tmp_len = get g_s_len i
+put g_s_off i get g_s_off j
+put g_s_len i get g_s_len j
+put g_s_off j tmp_off
+put g_s_len j tmp_len
+end
+j = add j 1
+end
+end
+end
+
+fn discover_find_wmap sz ulong to ulong
+pos = ulong 0
+while lt add pos 12 sz bound 1048576
+if eq get g_idxbuf pos 34
+ok = true
+for k ulong len t_key_wmap bound 16
+if ne get g_idxbuf add pos k get t_key_wmap k
+ok = false
+break
+end
+end
+if ok
+q = add pos len t_key_wmap
+while lt q sz bound 64
+if eq get g_idxbuf q 123
+ret add q 1
+end
+q = add q 1
+end
+end
+end
+pos = add pos 1
+end
+ret sz
+end
+
+fn discover_shards to void
+name = new uchar 256 0
+l = get g_cfg 13
+for i ulong l bound 512
+put g_tmp i get g_mdir i
+end
+for j ulong len t_suf_idx bound 64
+put g_tmp add l j get t_suf_idx j
+end
+fd = int fopen g_tmp 0 add l len t_suf_idx 0 0
+if lt fd 0
+ret
+end
+tot = ulong 0
+while lt tot SRV_IDX_FCAP bound 1048576
+n = read fd g_idxbuf tot sub SRV_IDX_FCAP tot
+if le n 0
+break
+end
+tot = add tot ulong n
+end
+r = fclose fd
+if eq tot 0
+ret
+end
+pos = discover_find_wmap tot
+while lt pos tot bound 1048576
+c = get g_idxbuf pos
+if eq c 125
+break
+end
+if eq c 34
+pos = add pos 1
+nl = ulong 0
+while lt pos tot bound 256
+ch = get g_idxbuf pos
+if eq ch 34
+pos = add pos 1
+break
+end
+put name nl ch
+nl = add nl 1
+pos = add pos 1
+end
+if ge nl len t_suf_st
+isf = true
+st0 = sub nl len t_suf_st
+for k ulong len t_suf_st bound 16
+if ne get name add st0 k get t_suf_st k
+isf = false
+break
+end
+end
+if isf
+add_shard name nl
+end
+end
+else
+pos = add pos 1
+end
+end
+r = fclose fd
+sort_shards
+end
+
+note ---- Subprocess packet builder + runner (emit-plan-x86 + launch-e2-x86) ----
+fn pkt_reset pos edit ulong * to void
+put pos 0 2
+put pos 1 0
+end
+
+fn argv_reset to void
+put g_argv_pos 0 2
+put g_argv_pos 1 0
+end
+
+fn argv_add_byte_slice src_kind ulong n ulong to bool
+p = get g_argv_pos 0
+c = get g_argv_pos 1
+if gt add add p 2 n len g_argv
+ret false
+end
+put g_argv p uchar and n 255
+put g_argv add p 1 uchar shr n 8
+for i ulong n bound 8192
+b = uchar 0
+if eq src_kind 0
+b = get g_tmp i
+else
+if eq src_kind 1
+b = get g_mdir i
+else
+if eq src_kind 2
+b = get g_pbuf i
+else
+b = get g_pcsv i
+end
+end
+end
+put g_argv add add p 2 i b
+end
+put g_argv_pos 0 add add p 2 n
+c = add c 1
+put g_argv_pos 1 c
+put g_argv 0 uchar and c 255
+put g_argv 1 uchar shr c 8
+ret true
+end
+
+fn argv_add_text s view uchar * to bool
+n = len s
+p = get g_argv_pos 0
+c = get g_argv_pos 1
+if gt add add p 2 n len g_argv
+ret false
+end
+put g_argv p uchar and n 255
+put g_argv add p 1 uchar shr n 8
+for i ulong n bound 512
+put g_argv add add p 2 i get s i
+end
+put g_argv_pos 0 add add p 2 n
+c = add c 1
+put g_argv_pos 1 c
+put g_argv 0 uchar and c 255
+put g_argv 1 uchar shr c 8
+ret true
+end
+
+fn build_bdir_sub sfx view uchar * to ulong
+blen = get g_cfg 14
+for i ulong blen bound 512
+put g_tmp i get g_bdir i
+end
+for j ulong len sfx bound 128
+put g_tmp add blen j get sfx j
+end
+ret add blen len sfx
+end
+
+fn build_num_str n ulong to ulong
+b = new uchar 24 0
+bp = ulong 24
+x = n
+while ge x 10 bound 24
+bp = sub bp 1
+put b bp uchar add 48 rem x 10
+x = div x 10
+end
+bp = sub bp 1
+put b bp uchar add 48 x
+k = ulong 0
+while lt bp 24 bound 24
+put g_tmp k get b bp
+k = add k 1
+bp = add bp 1
+end
+ret k
+end
+
+fn build_plan_path seq ulong to ulong
+b = new uchar 24 0
+p = ulong 0
+for i ulong len t_plan_pfx bound 64
+put g_pbuf p get t_plan_pfx i
+p = add p 1
+end
+bp = ulong 24
+x = seq
+while ge x 10 bound 24
+bp = sub bp 1
+put b bp uchar add 48 rem x 10
+x = div x 10
+end
+bp = sub bp 1
+put b bp uchar add 48 x
+while lt bp 24 bound 24
+put g_pbuf p get b bp
+p = add p 1
+bp = add bp 1
+end
+for j ulong len t_plan_sfx bound 16
+put g_pbuf p get t_plan_sfx j
+p = add p 1
+end
+ret p
+end
+
+fn run_capture use_env bool envlen ulong to ulong
+fds = new uchar 8 0
+junk = new uchar 512 0
+plen = get g_argv_pos 0
+if ne pipefds fds 0 8 524288 0
+ret 512
+end
+rd = int or or or ulong get fds 0 shl ulong get fds 1 8 shl ulong get fds 2 16 shl ulong get fds 3 24
+wr = int or or or ulong get fds 4 shl ulong get fds 5 8 shl ulong get fds 6 16 shl ulong get fds 7 24
+pid = fork
+if lt pid 0
+c0 = fclose rd
+c1 = fclose wr
+ret 512
+end
+if eq pid 0
+c2 = fclose rd
+d1 = dupfd wr 1 0
+d2 = dupfd wr 2 0
+if use_env
+r0 = execenv g_argv 0 plen g_envp 0 envlen
+else
+r1 = execprog g_argv 0 plen
+end
+exit 127
+end
+c3 = fclose wr
+put g_solen 0 0
+k = long 1
+while gt k 0 bound 65536
+off = get g_solen 0
+if lt off 131000
+k = read rd g_stdout off sub 131000 off
+if gt k 0
+put g_solen 0 add off ulong k
+end
+else
+k = read rd junk 0 512
+end
+end
+c4 = fclose rd
+w = waitpid int pid g_wstat 0 4 0
+if ne w pid
+ret 513
+end
+if ne get g_wstat 0 0
+ret add 256 ulong get g_wstat 0
+end
+ret ulong get g_wstat 1
+end
+
+fn match_so_tag off ulong tag view uchar * line_end ulong to bool
+if gt add off len tag line_end
+ret false
+end
+for k ulong len tag bound 32
+if ne get g_stdout add off k get tag k
+ret false
+end
+end
+ret true
+end
+
+fn parse_us_val off ulong line_end ulong to ulong
+p = off
+while lt add p 3 line_end bound 4096
+if eq get g_stdout p 117
+if eq get g_stdout add p 1 115
+if eq get g_stdout add p 2 61
+p = add p 3
+v = ulong 0
+while lt p line_end bound 20
+c = get g_stdout p
+if or lt c 48 gt c 57
+break
+end
+v = add mul v 10 ulong sub c 48
+p = add p 1
+end
+ret v
+end
+end
+end
+p = add p 1
+end
+ret 0
+end
+
+fn parse_ids_line off ulong line_end ulong to void
+p = add off len t_ids_tag
+ng = ulong 0
+while lt p line_end bound 4096
+c = get g_stdout p
+if eq c 93
+break
+end
+if or eq c 44 eq c 32
+p = add p 1
+continue
+end
+if or lt c 48 gt c 57
+break
+end
+v = ulong 0
+while lt p line_end bound 16
+d = get g_stdout p
+if or lt d 48 gt d 57
+break
+end
+v = add mul v 10 ulong sub d 48
+p = add p 1
+end
+if lt ng 2048
+put g_genids ng v
+ng = add ng 1
+end
+end
+put g_ngen 0 ng
+end
+
+fn parse_launch_output to void
+put g_ngen 0 0
+put g_gen_meta 0 0
+put g_gen_meta 1 0
+tot = get g_solen 0
+pref_us = ulong 0
+dec_us = ulong 0
+dec_n = ulong 0
+i = ulong 0
+while lt i tot bound 131072
+line_end = i
+while lt line_end tot bound 4096
+if eq get g_stdout line_end 10
+break
+end
+line_end = add line_end 1
+end
+if match_so_tag i t_prefill_tag line_end
+pref_us = parse_us_val i line_end
+else
+if match_so_tag i t_step_tag line_end
+dec_us = add dec_us parse_us_val i line_end
+dec_n = add dec_n 1
+else
+if match_so_tag i t_ids_tag line_end
+parse_ids_line i line_end
+end
+end
+end
+i = add line_end 1
+end
+put g_gen_meta 0 div add pref_us 500 1000
+if gt dec_n 0
+put g_gen_meta 1 div add div dec_us dec_n 500 1000
+end
+end
+
+fn run_live_emit planlen ulong max_tok ulong nprompt ulong to bool
+argv_reset
+el = build_bdir_sub t_emit_bin
+if not argv_add_byte_slice 0 el
+ret false
+end
+if not argv_add_byte_slice 1 get g_cfg 13
+ret false
+end
+if not argv_add_byte_slice 2 planlen
+ret false
+end
+cap_n = add nprompt max_tok
+if lt cap_n 512
+cap_n = ulong 512
+end
+cl = build_num_str cap_n
+if not argv_add_byte_slice 0 cl
+ret false
+end
+gl = build_num_str max_tok
+if not argv_add_byte_slice 0 gl
+ret false
+end
+if eq get g_cfg 5 1
+if not argv_add_text t_mode_e4
+ret false
+end
+else
+if not argv_add_text t_mode_e3
+ret false
+end
+end
+if not argv_add_byte_slice 3 get g_plen 0
+ret false
+end
+rc = run_capture false 0
+ret eq rc 0
+end
+
+fn pack_node_env to ulong
+nb = new uchar 24 0
+for i ulong len t_env_node bound 32
+put g_tmp i get t_env_node i
+end
+p4 = len t_env_node
+nbp = ulong 24
+nx = get g_cfg 3
+while ge nx 10 bound 24
+nbp = sub nbp 1
+put nb nbp uchar add 48 rem nx 10
+nx = div nx 10
+end
+nbp = sub nbp 1
+put nb nbp uchar add 48 nx
+while lt nbp 24 bound 24
+put g_tmp p4 get nb nbp
+p4 = add p4 1
+nbp = add nbp 1
+end
+if gt add 4 p4 len g_envp
+ret 0
+end
+put g_envp 0 1
+put g_envp 1 0
+put g_envp 2 uchar and p4 255
+put g_envp 3 uchar shr p4 8
+for j ulong p4 bound 256
+put g_envp add 4 j get g_tmp j
+end
+ret add 4 p4
+end
+
+fn add_hsaco_list syms view uchar * to bool
+hl = get g_cfg 15
+sp = ulong 0
+while lt sp len syms bound 2048
+ep = sp
+while lt ep len syms bound 2048
+if eq get syms ep 124
+break
+end
+ep = add ep 1
+end
+for i ulong hl bound 512
+put g_tmp i get g_hdir i
+end
+put g_tmp hl 47
+p2 = add hl 1
+for j ulong sub ep sp bound 128
+put g_tmp add p2 j get syms add sp j
+end
+p2 = add p2 sub ep sp
+for k ulong len t_suf_hsaco bound 16
+put g_tmp add p2 k get t_suf_hsaco k
+end
+p2 = add p2 len t_suf_hsaco
+if not argv_add_byte_slice 0 p2
+ret false
+end
+sp = add ep 1
+end
+ret true
+end
+
+fn run_live_launch planlen ulong to ulong
+argv_reset
+ll = build_bdir_sub t_launch_bin
+if not argv_add_byte_slice 0 ll
+ret 500
+end
+if not argv_add_text t_plan4
+ret 500
+end
+if not argv_add_byte_slice 2 planlen
+ret 500
+end
+scnt = get g_cfg 12
+ml = get g_cfg 13
+for si ulong scnt bound 128
+for i ulong ml bound 512
+put g_tmp i get g_mdir i
+end
+put g_tmp ml 47
+p3 = add ml 1
+so = get g_s_off si
+sl = get g_s_len si
+for j ulong sl bound 256
+put g_tmp add p3 j get g_shards add so j
+end
+if not argv_add_byte_slice 0 add p3 sl
+ret 500
+end
+end
+if not argv_add_text t_cap
+ret 500
+end
+ret run_capture false 0
+end
+
+fn run_inference max_tok ulong nprompt ulong seq ulong hold_ms ulong to bool
+put g_tlen 0 0
+if eq get g_cfg 1 1
+if gt hold_ms 0
+w = sleepns long mul hold_ms 1000000
+end
+put g_ngen 0 max_tok
+for i ulong max_tok bound 256
+tid = add 1000 i
+put g_genids i tid
+decode_tok_to_txt tid
+end
+put g_gen_meta 0 12
+put g_gen_meta 1 9
+ret true
+end
+planlen = build_plan_path seq
+if not run_live_emit planlen max_tok nprompt
+ret false
+end
+rc2 = run_live_launch planlen
+rm = unlink g_pbuf 0 planlen
+if ne rc2 0
+ret false
+end
+parse_launch_output
+ng = get g_ngen 0
+for gi ulong ng bound 2048
+decode_tok_to_txt get g_genids gi
+end
+ret gt ng 0
+end
+
+note ---- HTTP Response Formatting ----
+fn write_resp_json fd int seq ulong nprompt ulong to void
+r_reset
+r_txt t_h200_j
+r_txt t_chat_a
+r_u64 seq
+r_txt t_chat_b
+tl = get g_tlen 0
+for i ulong tl bound 131072
+r_json_esc_byte get g_txt i
+end
+r_txt t_chat_c
+r_u64 nprompt
+r_txt t_chat_d
+ng = get g_ngen 0
+r_u64 ng
+r_txt t_chat_e
+r_u64 add nprompt ng
+r_txt t_chat_f
+for j ulong ng bound 2048
+if gt j 0
+r_byte 44
+end
+r_u64 get g_genids j
+end
+r_txt t_chat_g
+r_u64 get g_gen_meta 0
+r_txt t_chat_h
+r_u64 get g_gen_meta 1
+r_txt t_chat_i
+w = write fd g_resp 0 get g_rlen 0
+end
+
+fn write_resp_sse fd int seq ulong nprompt ulong to void
+r_reset
+r_txt t_h200_s
+r_txt t_sse_p1
+r_u64 seq
+r_txt t_sse_p2
+tl = get g_tlen 0
+for i ulong tl bound 131072
+r_json_esc_byte get g_txt i
+end
+r_txt t_sse_p3
+r_txt t_sse_p1
+r_u64 seq
+r_txt t_sse_end1
+r_u64 nprompt
+r_txt t_chat_d
+ng = get g_ngen 0
+r_u64 ng
+r_txt t_chat_e
+r_u64 add nprompt ng
+r_txt t_sse_end2
+for j ulong ng bound 2048
+if gt j 0
+r_byte 44
+end
+r_u64 get g_genids j
+end
+r_txt t_sse_end3
+w = write fd g_resp 0 get g_rlen 0
+end
+
+fn write_health fd int to void
+shm_reap_children
+r_reset
+r_txt t_h200_j
+r_txt t_hlth_a
+if eq get g_cfg 5 1
+r_txt t_eng_e4
+else
+r_txt t_eng_e3
+end
+r_txt t_hlth_b
+r_u64 shm_busy_count
+r_txt t_hlth_c
+r_u64 get g_cfg 11
+r_txt t_hlth_d
+w = write fd g_resp 0 get g_rlen 0
+end
+
+fn is_get_req tot ulong to bool
+if lt tot 5
+ret false
+end
+if eq get g_req 0 71
+if eq get g_req 4 47
+ret true
+end
+end
+ret false
+end
+
+fn is_post_req tot ulong to bool
+if lt tot 6
+ret false
+end
+if eq get g_req 0 80
+if eq get g_req 5 47
+ret true
+end
+end
+ret false
+end
+
+fn handle_conn_parent fd int to void
+tot = read_http_req fd
+if le tot 4
+ret
+end
+if is_get_req tot
+if req_has_at 4 t_get_h tot
+write_health fd
+ret
+end
+if req_has_at 4 t_get_m tot
+r_reset
+r_txt t_h200_j
+r_txt t_models
+w = write fd g_resp 0 get g_rlen 0
+ret
+end
+w4 = write fd t_h404 0 len t_h404
+ret
+end
+if not is_post_req tot
+w4 = write fd t_h404 0 len t_h404
+ret
+end
+if not req_has_at 5 t_post_c tot
+w4 = write fd t_h404 0 len t_h404
+ret
+end
+bstart = req_find_body_start tot
+if req_json_bool t_k_busy bstart tot
+w5 = write fd t_h503 0 len t_h503
+ret
+end
+shm_reap_children
+slot = shm_find_free
+if ge slot SRV_MAX_SLOTS
+w5 = write fd t_h503 0 len t_h503
+ret
+end
+seq = add get g_cfg 16 1
+put g_cfg 16 seq
+max_tok = req_json_u64 t_k_max bstart tot 32
+if eq max_tok 0
+max_tok = ulong 1
+end
+if gt max_tok 2048
+max_tok = ulong 2048
+end
+is_sse = req_json_bool t_k_str bstart tot
+hold_ms = ulong 0
+if eq get g_cfg 1 1
+hold_ms = req_json_u64 t_k_hold bstart tot 0
+end
+np = build_prompt_csv bstart tot
+pid = fork
+if lt pid 0
+w0 = write fd t_h500 0 len t_h500
+ret
+end
+if eq pid 0
+c_lfd = fclose int get g_cfg 17
+ok = run_inference max_tok np seq hold_ms
+if not ok
+w2 = write fd t_h500 0 len t_h500
+exit 1
+end
+if is_sse
+write_resp_sse fd seq np
+else
+write_resp_json fd seq np
+end
+exit 0
+end
+shm_slot_set slot ulong pid
+ret
+end
+
+fn srv_listen port ulong to long
+addr = new uchar 16 0
+one = new uchar 4 0
+put addr 0 2
+put addr 2 uchar shr port 8
+put addr 3 uchar and port 255
+put one 0 1
+fd = socknew int SRV_AF_INET int SRV_SOCK_CLOEXEC 0
+if lt fd 0
+ret fd
+end
+r = sockopt int fd int SRV_SOL_SOCKET int SRV_SO_REUSEADDR one 0 4
+if eq r 0
+r = bind int fd addr 0 16
+end
+if eq r 0
+r = listen int fd 32
+end
+if ne r 0
+c = fclose int fd
+ret -1
+end
+ret fd
+end
+
+fn dry_client_round port ulong req view uchar * ex1 view uchar * ex2 view uchar * to bool
+addr = new uchar 16 0
+rbuf = new uchar 65536 0
+put addr 0 2
+put addr 2 uchar shr port 8
+put addr 3 uchar and port 255
+put addr 4 127
+put addr 7 1
+fd = socknew int SRV_AF_INET int SRV_SOCK_CLOEXEC 0
+if lt fd 0
+ret false
+end
+rc = connect int fd addr 0 16
+if ne rc 0
+c0 = fclose int fd
+ret false
+end
+w = write int fd req 0 len req
+tot = ulong 0
+for iter ulong 128
+if ge tot 65000
+break
+end
+r = recv int fd rbuf tot sub 65000 tot 0
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+c1 = fclose int fd
+if not buf_has_at rbuf tot ex1
+ret false
+end
+if gt len ex2 0
+if not buf_has_at rbuf tot ex2
+ret false
+end
+end
+ret true
+end
+
+fn dry_open_nonblock port ulong req view uchar * to long
+addr = new uchar 16 0
+put addr 0 2
+put addr 2 uchar shr port 8
+put addr 3 uchar and port 255
+put addr 4 127
+put addr 7 1
+fd = socknew int SRV_AF_INET int SRV_SOCK_CLOEXEC 0
+if lt fd 0
+ret -1
+end
+if ne connect int fd addr 0 16 0
+c = fclose int fd
+ret -1
+end
+w = write int fd req 0 len req
+ret fd
+end
+
+fn dry_finish_fd fd long ex view uchar * to bool
+rbuf = new uchar 16384 0
+if lt fd 0
+ret false
+end
+tot = ulong 0
+for iter ulong 128
+if ge tot 16000
+break
+end
+r = recv int fd rbuf tot sub 16000 tot 0
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+c = fclose int fd
+ret buf_has_at rbuf tot ex
+end
+
+fn dry_client_suite port ulong to int
+w = sleepns 40000000
+if not dry_client_round port t_q_h t_ex_200 t_ex_ok
+ret 1
+end
+if not dry_client_round port t_q_m t_ex_200 t_ex_mod
+ret 2
+end
+if not dry_client_round port t_q_j t_ex_200 t_ex_ctok
+ret 3
+end
+if not dry_client_round port t_q_s t_ex_200 t_ex_done
+ret 4
+end
+if not dry_client_round port t_q_b t_ex_503 t_ex_busy
+ret 5
+end
+f0 = dry_open_nonblock port t_q_hld
+f1 = dry_open_nonblock port t_q_hld
+f2 = dry_open_nonblock port t_q_hld
+f3 = dry_open_nonblock port t_q_hld
+w2 = sleepns 80000000
+ok5 = dry_client_round port t_q_j t_ex_503 t_ex_busy
+b0 = dry_finish_fd f0 t_ex_200
+b1 = dry_finish_fd f1 t_ex_200
+b2 = dry_finish_fd f2 t_ex_200
+b3 = dry_finish_fd f3 t_ex_200
+if not ok5
+ret 6
+end
+if not b0
+ret 7
+end
+if not b1
+ret 8
+end
+if not b2
+ret 9
+end
+if not b3
+ret 10
+end
+ret 0
+end
+
+fn run_dry_test to int
+st = new uchar 4 0
+wr = write 1 t_dry_hdr 0 len t_dry_hdr
+put g_cfg 1 1
+lfd = long -1
+port = ulong 18199
+for k ulong 32
+cand = add 18199 k
+f = srv_listen cand
+if ge f 0
+lfd = f
+port = cand
+break
+end
+end
+if lt lfd 0
+ret 41
+end
+put g_cfg 17 ulong lfd
+pid = fork
+if lt pid 0
+c = fclose int lfd
+ret 42
+end
+if eq pid 0
+c2 = fclose int lfd
+rc = dry_client_suite port
+exit rc
+end
+for iter ulong 2000
+shm_reap_children
+w3 = waitpid int pid st 0 4 1
+if eq w3 pid
+break
+end
+ev = waitio int lfd 1 50000000
+if gt ev 0
+cfd = accept int lfd int SRV_ACCEPT_CLOEXEC
+if ge cfd 0
+handle_conn_parent int cfd
+c3 = fclose int cfd
+end
+end
+end
+shm_reap_children
+c4 = fclose int lfd
+w5 = waitpid int pid st 0 4 0
+if or ne get st 0 0 ne get st 1 0
+wbad = write 1 t_dry_bad 0 len t_dry_bad
+ret 43
+end
+wok = write 1 t_dry_ok 0 len t_dry_ok
+ret 0
+end
+
+fn parse_cli to bool
+abuf = new uchar 512 0
+vbuf = new uchar 512 0
+put g_cfg 0 SRV_PORT_DEF
+put g_cfg 1 0
+put g_cfg 2 0
+put g_cfg 3 0
+put g_cfg 4 0
+put g_cfg 5 1
+for dm ulong len t_def_mdir bound 512
+put g_mdir dm get t_def_mdir dm
+end
+put g_cfg 13 len t_def_mdir
+for db ulong len t_def_bdir bound 512
+put g_bdir db get t_def_bdir db
+end
+put g_cfg 14 len t_def_bdir
+for dh ulong len t_def_hdir bound 512
+put g_hdir dh get t_def_hdir dh
+end
+put g_cfg 15 len t_def_hdir
+nargs = ulong argcnt
+i = ulong 1
+while lt i nargs bound 64
+al = argread i abuf 0 len abuf
+if le al 0
+ret false
+end
+ual = ulong al
+if eq_txt abuf ual t_flag_dry
+put g_cfg 2 1
+i = add i 1
+continue
+end
+if eq_txt abuf ual t_flag_self
+put g_cfg 2 1
+i = add i 1
+continue
+end
+next_i = add i 1
+if ge next_i nargs
+ret false
+end
+vl = argread next_i vbuf 0 len vbuf
+if le vl 0
+ret false
+end
+uvl = ulong vl
+if eq_txt abuf ual t_flag_port
+put g_cfg 0 parse_u64 vbuf uvl SRV_PORT_DEF
+else
+if eq_txt abuf ual t_flag_mdir
+for j ulong uvl bound 512
+put g_mdir j get vbuf j
+end
+put g_cfg 13 uvl
+else
+if eq_txt abuf ual t_flag_bdir
+for j ulong uvl bound 512
+put g_bdir j get vbuf j
+end
+put g_cfg 14 uvl
+else
+if eq_txt abuf ual t_flag_hdir
+for j ulong uvl bound 512
+put g_hdir j get vbuf j
+end
+put g_cfg 15 uvl
+else
+if eq_txt abuf ual t_flag_mode
+if eq_txt vbuf uvl t_mode_e3
+put g_cfg 5 0
+else
+put g_cfg 5 1
+end
+else
+if eq_txt abuf ual t_flag_node
+put g_cfg 3 parse_u64 vbuf uvl 0
+put g_cfg 4 1
+else
+ret false
+end
+end
+end
+end
+end
+end
+i = add i 2
+end
+ret true
+end
+
+fn main to int
+shm_init
+if not parse_cli
+ret 64
+end
+if eq get g_cfg 2 1
+ret run_dry_test
+end
+discover_shards
+tok_init
+port = get g_cfg 0
+lfd = srv_listen port
+if lt lfd 0
+ret 40
+end
+put g_cfg 17 ulong lfd
+r_reset
+r_txt t_srv_listen
+r_u64 port
+r_txt t_nl
+w = write 1 g_resp 0 get g_rlen 0
+for conn ulong 1000000
+shm_reap_children
+cfd = accept int lfd int SRV_ACCEPT_CLOEXEC
+if ge cfd 0
+handle_conn_parent int cfd
+c = fclose int cfd
+end
+end
+c2 = fclose int lfd
+ret 0
+end
