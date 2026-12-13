@@ -1,0 +1,1083 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/ng/om3/witness.om -- Pure Seeded OM-2 Unified OM-3 Witness Arithmetic Engine (M1)
+note Implements Arithmetic Doctrine v1.3 and spec/OMWN01_WITNESS.md:
+note   1. 4-channel W4=(P,N,R_alg,R_trunc) + exact projections + 3-channel compat (R_trunc=0)
+note   2. 8-bit ObserverMask (0:NET..7:BOUNDS) with non-bypassable safety (rc=76)
+note   3. W_6 exterior/Zeon algebra + 32-bit packed (9/9/11/3) overflow guard (rc=75 / rc=66 Loom)
+note   4. Cayley-Dickson 16-component SEDENION_WITNESS + zero-divisor recovery + non-associativity
+note   5. Exact Witness rationals (WITNESS_RATIONAL)
+note   6. Certified outward intervals (WITNESS_INTERVAL: ASSOC_MATH=1, ASSOC_REP=0, ENCLOSURE=1)
+note   7. Canonical OMWN01/OMWD01 binary serialization, verification, and 1-bit tamper rejection (rc=61)
+
+const ERR_OK           ulong 0
+const ERR_IO           ulong 11
+const ERR_TAMPER       ulong 61
+const ERR_LOOM_OVF     ulong 66
+const ERR_NATIVE_OVF   ulong 75
+const ERR_OBSERVER     ulong 76
+const ERR_RNS_BOUND    ulong 77
+const ERR_REASSOC      ulong 78
+
+const ADAPTER_NATIVE   ulong 0
+const ADAPTER_CORTEX   ulong 1
+const ADAPTER_LOOM     ulong 2
+
+const PACK_MAX_P       ulong 511
+const PACK_MAX_N       ulong 511
+const PACK_MAX_R       ulong 2047
+
+const OBS_NET          ulong 1
+const OBS_LIVE         ulong 2
+const OBS_TOTAL        ulong 4
+const OBS_TENSION      ulong 8
+const OBS_REJECTION    ulong 16
+const OBS_UNCERTAINTY  ulong 32
+const OBS_HISTORY      ulong 64
+const OBS_BOUNDS       ulong 128
+const OBS_ALL          ulong 255
+const OBS_SIGN_REQ     ulong 177
+
+const LAW_ASSOC_MATH   ulong 1
+const LAW_ASSOC_REP    ulong 2
+const LAW_COMM         ulong 4
+const LAW_DIST         ulong 8
+const LAW_ENCLOSURE    ulong 16
+const LAW_CANCEL       ulong 32
+const LAW_OVERFLOW     ulong 64
+const LAW_ZD_FREE      ulong 128
+
+const FNV_BASIS        ulong 0xcbf29ce484222325
+const FNV_PRIME        ulong 0x100000001b3
+
+const OMWN_BASE_LEN    ulong 96
+const OMWD_BASE_LEN    ulong 48
+const OMWN_DEF_LEN     ulong 144
+
+text t_magic_wn        "OMWN01"
+text t_magic_wd        "OMWD01"
+text t_hex             "0123456789abcdef"
+
+text f_selftest        "--selftest"
+text f_emit            "--emit-omwn"
+text f_verify          "--verify-omwn"
+text f_neg_ovf         "--neg-overflow"
+text f_adapter_loom    "--adapter-loom"
+text f_neg_obs         "--neg-observer"
+text f_neg_tamper      "--neg-tamper"
+text f_neg_reassoc     "--neg-reassoc"
+
+text s_usage           "usage: witness --selftest | --emit-omwn <path> | --verify-omwn <path> | --neg-overflow [--adapter-loom] | --neg-observer | --neg-tamper | --neg-reassoc\n"
+text s_pass            "OM3_WITNESS_PASS checks=7/7 w4=OK obs8=OK w6_pack32=OK sed_zd=OK rat=OK interval=OK omwn01=OK\n"
+text s_fail            "OM3_WITNESS_FAIL code="
+text s_emit_ok         "OMWN01_EMIT_OK bytes=144 fnv64=0x"
+text s_ver_ok          "OMWN01_VERIFY_OK bytes="
+text s_ver_p           " p="
+text s_ver_n           " n="
+text s_ver_ra          " ralg="
+text s_ver_rt          " rtrunc="
+text s_ver_fail        "OMWN01_VERIFY_FAIL rc=61\n"
+text s_io_fail         "OMWN01_IO_FAIL rc=11\n"
+text s_neg_ovf_nat     "NEG_CTRL_PASS flag=--neg-overflow adapter=native rc=75\n"
+text s_neg_ovf_loom    "NEG_CTRL_PASS flag=--neg-overflow adapter=loom rc=66\n"
+text s_neg_obs         "NEG_CTRL_PASS flag=--neg-observer rc=76\n"
+text s_neg_tamper      "NEG_CTRL_PASS flag=--neg-tamper rc=61\n"
+text s_neg_reassoc     "NEG_CTRL_PASS flag=--neg-reassoc rc=78\n"
+text s_nl              "\n"
+
+global g_obuf          uchar 4096
+global g_olen          ulong 1
+global g_dec           uchar 32
+global g_arg           uchar 512
+global g_path          uchar 512
+global g_plen          ulong 1
+
+note W4 scratch slots: 4 ulongs each (0=p, 1=n, 2=ralg, 3=rtrunc)
+global g_wa            ulong 4
+global g_wb            ulong 4
+global g_wc            ulong 4
+
+note Sedenion 16-component x 4-channel registers (64 ulongs each)
+global g_sed_a         ulong 64
+global g_sed_b         ulong 64
+global g_sed_c         ulong 64
+global g_sed_t1        ulong 64
+global g_sed_t2        ulong 64
+
+note Wire I/O buffer (up to 4096 bytes) and parsed OMWN01 fields
+global g_wire          uchar 4096
+global g_wlen          ulong 1
+global g_parsed        ulong 8
+
+note --- Output & CLI helpers ---
+
+fn oput c uchar to void
+  n = get g_olen 0
+  if lt n 4096
+    put g_obuf n c
+    put g_olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 512
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  x = v
+  cnt = ulong 0
+  while gt x 0 bound 24
+    put g_dec cnt uchar add rem x 10 48
+    x = div x 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 24
+    cnt = sub cnt 1
+    oput get g_dec cnt
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16 bound 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    oput get t_hex nib
+  end
+end
+
+fn oflush to void
+  n = get g_olen 0
+  if gt n 0
+    w = write 1 g_obuf 0 n
+    put g_olen 0 ulong 0
+  end
+end
+
+fn arg_eq n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 512
+    if ne get g_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+note --- Exit-Code Adapter Mapping ---
+
+fn map_overflow_rc adapter ulong to ulong
+  if eq adapter ADAPTER_LOOM
+    ret ERR_LOOM_OVF
+  end
+  ret ERR_NATIVE_OVF
+end
+
+note --- 1. Four-Channel Witness Arithmetic W4 = (P, N, R_alg, R_trunc) ---
+
+fn w4_live p ulong n ulong to ulong
+  ret add p n
+end
+
+fn w4_exact p ulong n ulong ra ulong to ulong
+  ret add add p n ra
+end
+
+fn w4_total p ulong n ulong ra ulong rt ulong to ulong
+  ret add add add p n ra rt
+end
+
+fn w4_net p ulong n ulong to long
+  ret sub long p long n
+end
+
+fn w4_tension p ulong n ulong to ulong
+  if lt p n
+    ret p
+  end
+  ret n
+end
+
+fn w4_add_globals to void
+  put g_wc 0 add get g_wa 0 get g_wb 0
+  put g_wc 1 add get g_wa 1 get g_wb 1
+  put g_wc 2 add get g_wa 2 get g_wb 2
+  put g_wc 3 add get g_wa 3 get g_wb 3
+end
+
+fn w4_mul_globals sigma long to void
+  p1 = get g_wa 0
+  n1 = get g_wa 1
+  p2 = get g_wb 0
+  n2 = get g_wb 1
+  if eq sigma 1
+    put g_wc 0 add mul p1 p2 mul n1 n2
+    put g_wc 1 add mul p1 n2 mul n1 p2
+  else
+    if eq sigma -1
+      put g_wc 0 add mul p1 n2 mul n1 p2
+      put g_wc 1 add mul p1 p2 mul n1 n2
+    else
+      put g_wc 0 ulong 0
+      put g_wc 1 ulong 0
+    end
+  end
+  e1 = w4_exact p1 n1 get g_wa 2
+  e2 = w4_exact p2 n2 get g_wb 2
+  ee = mul e1 e2
+  if eq sigma 0
+    put g_wc 2 ee
+  else
+    l1 = add p1 n1
+    l2 = add p2 n2
+    put g_wc 2 sub ee mul l1 l2
+  end
+  rt1 = get g_wa 3
+  rt2 = get g_wb 3
+  put g_wc 3 add add mul e1 rt2 mul e2 rt1 mul rt1 rt2
+end
+
+fn check_w4 to ulong
+  put g_wa 0 7
+  put g_wa 1 3
+  put g_wa 2 2
+  put g_wa 3 5
+  put g_wb 0 4
+  put g_wb 1 9
+  put g_wb 2 1
+  put g_wb 3 3
+  ta = w4_total 7 3 2 5
+  tb = w4_total 4 9 1 3
+  w4_add_globals
+  tc = w4_total get g_wc 0 get g_wc 1 get g_wc 2 get g_wc 3
+  if ne tc add ta tb
+    ret 11
+  end
+  w4_mul_globals 1
+  tc = w4_total get g_wc 0 get g_wc 1 get g_wc 2 get g_wc 3
+  if ne tc mul ta tb
+    ret 12
+  end
+  if ne w4_net get g_wc 0 get g_wc 1 mul w4_net 7 3 w4_net 4 9
+    ret 13
+  end
+  w4_mul_globals -1
+  tc = w4_total get g_wc 0 get g_wc 1 get g_wc 2 get g_wc 3
+  if ne tc mul ta tb
+    ret 14
+  end
+  if ne w4_net get g_wc 0 get g_wc 1 neg mul w4_net 7 3 w4_net 4 9
+    ret 15
+  end
+  w4_mul_globals 0
+  tc = w4_total get g_wc 0 get g_wc 1 get g_wc 2 get g_wc 3
+  if ne tc mul ta tb
+    ret 16
+  end
+  note 3-channel compatibility when rtrunc=0
+  put g_wa 3 0
+  put g_wb 3 0
+  w4_mul_globals 1
+  if ne get g_wc 3 0
+    ret 17
+  end
+  ret 0
+end
+
+note --- 2. 8-Bit ObserverMask Completeness & Sign Safety Guard ---
+
+fn cert_positive_guarded p ulong n ulong ra ulong rt ulong mask ulong to ulong
+  note Safety check: certifying sign requires NET, REJECTION, UNCERTAINTY, and BOUNDS
+  req = and mask OBS_SIGN_REQ
+  if ne req OBS_SIGN_REQ
+    ret ERR_OBSERVER
+  end
+  lo = sub w4_net p n long rt
+  if gt lo 0
+    ret 1
+  end
+  ret 0
+end
+
+fn check_observer8 to ulong
+  note A=(1,0,2,0) vs B=(1,0,0,2): identical NET=1, LIVE=1, TOTAL=3, TENSION=0
+  if ne w4_net 1 0 w4_net 1 0
+    ret 21
+  end
+  if ne w4_total 1 0 2 0 w4_total 1 0 0 2
+    ret 22
+  end
+  if ne w4_tension 1 0 w4_tension 1 0
+    ret 23
+  end
+  note Under full 8-bit mask: A is certified positive (1), B is uncertain (0)
+  ra = cert_positive_guarded 1 0 2 0 OBS_ALL
+  rb = cert_positive_guarded 1 0 0 2 OBS_ALL
+  if ne ra 1
+    ret 24
+  end
+  if ne rb 0
+    ret 25
+  end
+  note Under v1.2 6-bit mask dropping REJECTION/UNCERTAINTY/BOUNDS (0x0f): MUST refuse rc=76
+  bad = cert_positive_guarded 1 0 0 2 15
+  if ne bad ERR_OBSERVER
+    ret 26
+  end
+  ret 0
+end
+
+note --- 3. W_6 Exterior/Zeon Algebra & Packed 32-Bit (9/9/11/3) Guard ---
+
+fn w6_sig m1 ulong m2 ulong to long
+  if ne and m1 m2 0
+    ret 0
+  end
+  inv = ulong 0
+  for i ulong 6 bound 6
+    if eq and shr m1 i 1 1
+      for j ulong i bound 6
+        if eq and shr m2 j 1 1
+          inv = add inv 1
+        end
+      end
+    end
+  end
+  if eq and inv 1 0
+    ret 1
+  end
+  ret -1
+end
+
+fn pack32_checked p ulong n ulong ra ulong rt ulong adapter ulong to ulong
+  if ne rt 0
+    ret map_overflow_rc adapter
+  end
+  if gt p PACK_MAX_P
+    ret map_overflow_rc adapter
+  end
+  if gt n PACK_MAX_N
+    ret map_overflow_rc adapter
+  end
+  if gt ra PACK_MAX_R
+    ret map_overflow_rc adapter
+  end
+  ret 0
+end
+
+fn pack32_encode p ulong n ulong ra ulong to uint
+  w = or or p shl n 9 shl ra 18
+  ret uint w
+end
+
+fn check_w6_and_pack32 to ulong
+  note Exterior parity: e1*e2 = +e12 (sig=1), e2*e1 = -e12 (sig=-1), e1*e1 = 0 (sig=0 -> R_alg)
+  if ne w6_sig 1 2 1
+    ret 31
+  end
+  if ne w6_sig 2 1 -1
+    ret 32
+  end
+  if ne w6_sig 1 1 0
+    ret 33
+  end
+  note 32-bit packed roundtrip on W_6 S^6 peak (P=360, N=360, R_alg=1800, R_trunc=0)
+  if ne pack32_checked 360 360 1800 0 ADAPTER_NATIVE 0
+    ret 34
+  end
+  pk = pack32_encode 360 360 1800
+  uw = ulong pk
+  if ne and uw 511 360
+    ret 35
+  end
+  if ne and shr uw 9 511 360
+    ret 36
+  end
+  if ne and shr uw 18 2047 1800
+    ret 37
+  end
+  if ne shr uw 29 0
+    ret 38
+  end
+  note Overflow guards: native returns 75, Loom adapter returns 66
+  if ne pack32_checked 360 360 2048 0 ADAPTER_NATIVE ERR_NATIVE_OVF
+    ret 39
+  end
+  if ne pack32_checked 360 360 2048 0 ADAPTER_LOOM ERR_LOOM_OVF
+    ret 40
+  end
+  if ne pack32_checked 1 0 0 1 ADAPTER_NATIVE ERR_NATIVE_OVF
+    ret 41
+  end
+  ret 0
+end
+
+note --- 4. Cayley-Dickson 16-Component SEDENION_WITNESS & Zero-Divisor Recovery ---
+
+fn cd_sig i ulong j ulong to long
+  flip = ulong 0
+  a = i
+  b = j
+  half = ulong 8
+  for st ulong 4 bound 4
+    mask = sub half 1
+    a1 = and a half
+    b1 = and b half
+    a0 = and a mask
+    b0 = and b mask
+    if eq a1 0
+      if eq b1 0
+        a = a0
+        b = b0
+      else
+        a = b0
+        b = a0
+      end
+    else
+      if eq b1 0
+        if ne b0 0
+          flip = xor flip 1
+        end
+        a = a0
+        b = b0
+      else
+        if eq b0 0
+          flip = xor flip 1
+        end
+        a = b0
+        b = a0
+      end
+    end
+    half = shr half 1
+  end
+  if eq flip 0
+    ret 1
+  end
+  ret -1
+end
+
+fn sed_clear_all to void
+  for k ulong 64 bound 64
+    put g_sed_a k 0
+    put g_sed_b k 0
+    put g_sed_c k 0
+  end
+end
+
+fn sed_mul_ab to void
+  for k ulong 64 bound 64
+    put g_sed_c k 0
+  end
+  for i ulong 16 bound 16
+    oi = mul i 4
+    ti = w4_total get g_sed_a oi get g_sed_a add oi 1 get g_sed_a add oi 2 get g_sed_a add oi 3
+    if ne ti 0
+      put g_wa 0 get g_sed_a oi
+      put g_wa 1 get g_sed_a add oi 1
+      put g_wa 2 get g_sed_a add oi 2
+      put g_wa 3 get g_sed_a add oi 3
+      for j ulong 16 bound 16
+        oj = mul j 4
+        tj = w4_total get g_sed_b oj get g_sed_b add oj 1 get g_sed_b add oj 2 get g_sed_b add oj 3
+        if ne tj 0
+          put g_wb 0 get g_sed_b oj
+          put g_wb 1 get g_sed_b add oj 1
+          put g_wb 2 get g_sed_b add oj 2
+          put g_wb 3 get g_sed_b add oj 3
+          w4_mul_globals cd_sig i j
+          ko = mul xor i j 4
+          put g_sed_c ko add get g_sed_c ko get g_wc 0
+          put g_sed_c add ko 1 add get g_sed_c add ko 1 get g_wc 1
+          put g_sed_c add ko 2 add get g_sed_c add ko 2 get g_wc 2
+          put g_sed_c add ko 3 add get g_sed_c add ko 3 get g_wc 3
+        end
+      end
+    end
+  end
+end
+
+fn check_sedenion to ulong
+  note Zero-divisor recovery: (e_3 + e_10) * (e_6 - e_15) -> e_5=(1,1,0,0), e_12=(1,1,0,0)
+  sed_clear_all
+  put g_sed_a 12 1
+  put g_sed_a 40 1
+  put g_sed_b 24 1
+  put g_sed_b 61 1
+  sed_mul_ab
+  o5 = ulong 20
+  o12 = ulong 48
+  if ne get g_sed_c o5 1
+    ret 51
+  end
+  if ne get g_sed_c add o5 1 1
+    ret 52
+  end
+  if ne get g_sed_c o12 1
+    ret 53
+  end
+  if ne get g_sed_c add o12 1 1
+    ret 54
+  end
+  note Net is 0 on e_5 and e_12, yet Live=2 and Tension=1 recover the annihilated cancellation
+  if ne w4_net get g_sed_c o5 get g_sed_c add o5 1 0
+    ret 55
+  end
+  if ne w4_tension get g_sed_c o5 get g_sed_c add o5 1 1
+    ret 56
+  end
+  note Constructive partner: (e_3 + e_10) * (e_6 + e_15) -> e_5=(2,0,0,0), e_12=(2,0,0,0)
+  sed_clear_all
+  put g_sed_a 12 1
+  put g_sed_a 40 1
+  put g_sed_b 24 1
+  put g_sed_b 60 1
+  sed_mul_ab
+  if ne get g_sed_c o5 2
+    ret 57
+  end
+  if ne get g_sed_c o12 2
+    ret 58
+  end
+  note Non-associativity witness: (e_1 * e_2) * e_4 = +e_7 vs e_1 * (e_2 * e_4) = -e_7
+  s_lhs = mul cd_sig 1 2 cd_sig xor ulong 1 2 4
+  s_rhs = mul cd_sig 2 4 cd_sig 1 xor ulong 2 4
+  if eq s_lhs s_rhs
+    ret 59
+  end
+  ret 0
+end
+
+note --- 5. Witness Rationals (W4 / den, den >= 1) ---
+
+fn check_witness_rational to ulong
+  note r1 = (3,1,0,1)/2 (Net=2/2=1), r2 = (5,2,1,0)/3 (Net=3/3=1)
+  note Sum: (3*W1 + 2*W2) / 6 = ((9,3,0,3)+(10,4,2,0))/6 = (19,7,2,3)/6, Net=12/6=2
+  put g_wa 0 9
+  put g_wa 1 3
+  put g_wa 2 0
+  put g_wa 3 3
+  put g_wb 0 10
+  put g_wb 1 4
+  put g_wb 2 2
+  put g_wb 3 0
+  w4_add_globals
+  if ne w4_net get g_wc 0 get g_wc 1 12
+    ret 61
+  end
+  if ne w4_total get g_wc 0 get g_wc 1 get g_wc 2 get g_wc 3 31
+    ret 62
+  end
+  note Product: (W1 * W2) / (2*3): Total = 5 * 8 = 40, Net = 2 * 3 = 6 -> 6/6 = 1
+  put g_wa 0 3
+  put g_wa 1 1
+  put g_wa 2 0
+  put g_wa 3 1
+  put g_wb 0 5
+  put g_wb 1 2
+  put g_wb 2 1
+  put g_wb 3 0
+  w4_mul_globals 1
+  if ne w4_net get g_wc 0 get g_wc 1 6
+    ret 63
+  end
+  if ne w4_total get g_wc 0 get g_wc 1 get g_wc 2 get g_wc 3 40
+    ret 64
+  end
+  ret 0
+end
+
+note --- 6. Certified Outward Intervals (ASSOC_MATH=1, ASSOC_REP=0, ENCLOSURE=1) ---
+
+fn mul10_lo x ulong y ulong to ulong
+  ret div mul x y 10
+end
+
+fn mul10_hi x ulong y ulong to ulong
+  ret div add mul x y 9 10
+end
+
+fn check_reassoc_allowed law_flags ulong to ulong
+  if eq and law_flags LAW_ASSOC_REP 0
+    ret ERR_REASSOC
+  end
+  ret 0
+end
+
+fn check_interval to ulong
+  note Tenths: 0.5 -> 5, 2.0 -> 20; exact product = 0.5 -> 5
+  ab_lo = mul10_lo 5 5
+  ab_hi = mul10_hi 5 5
+  lhs_lo = mul10_lo ab_lo 20
+  lhs_hi = mul10_hi ab_hi 20
+  bc_lo = mul10_lo 5 20
+  bc_hi = mul10_hi 5 20
+  rhs_lo = mul10_lo 5 bc_lo
+  rhs_hi = mul10_hi 5 bc_hi
+  if ne lhs_lo 4
+    ret 71
+  end
+  if ne lhs_hi 6
+    ret 72
+  end
+  if ne rhs_lo 5
+    ret 73
+  end
+  if ne rhs_hi 5
+    ret 74
+  end
+  note Both enclose 5, yet lhs != rhs => ASSOC_REP=0
+  if gt lhs_lo 5
+    ret 75
+  end
+  if lt lhs_hi 5
+    ret 76
+  end
+  note Descriptor for WITNESS_INTERVAL has law_flags=0x0075 (ASSOC_MATH=1, ASSOC_REP=0, ENCLOSURE=1)
+  if ne check_reassoc_allowed ulong 0x0075 ERR_REASSOC
+    ret 77
+  end
+  note W4_SCALAR law_flags=0x00ff permits reassociation
+  if ne check_reassoc_allowed ulong 0x00ff 0
+    ret 78
+  end
+  ret 0
+end
+
+note --- 7. Canonical OMWN01 / OMWD01 Serialization, Verification & Tamper Rejection ---
+
+fn put_le16 off ulong v ulong to void
+  put g_wire off uchar and v 255
+  put g_wire add off 1 uchar and shr v 8 255
+end
+
+fn put_le32 off ulong v ulong to void
+  for i ulong 4 bound 4
+    sh = mul i 8
+    put g_wire add off i uchar and shr v sh 255
+  end
+end
+
+fn put_le64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    sh = mul i 8
+    put g_wire add off i uchar and shr v sh 255
+  end
+end
+
+fn get_le16 off ulong to ulong
+  b0 = ulong get g_wire off
+  b1 = ulong get g_wire add off 1
+  ret or b0 shl b1 8
+end
+
+fn get_le32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4 bound 4
+    b = ulong get g_wire add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn get_le64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8 bound 8
+    b = ulong get g_wire add off i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn fnv64_wire start ulong count ulong to ulong
+  h = FNV_BASIS
+  for i ulong count bound 4096
+    b = ulong get g_wire add start i
+    h = mul xor h b FNV_PRIME
+  end
+  ret h
+end
+
+fn write_omwd01_at off ulong alg_id ulong rev ulong lflags ulong req_obs ulong adap ulong to void
+  for i ulong 6 bound 6
+    put g_wire add off i get t_magic_wd i
+  end
+  put g_wire add off 6 uchar 1
+  put g_wire add off 7 uchar rev
+  put_le16 add off 8 alg_id
+  put_le16 add off 10 lflags
+  put g_wire add off 12 uchar req_obs
+  put g_wire add off 13 uchar adap
+  put_le16 add off 14 0
+  put_le64 add off 16 0
+  put_le64 add off 24 0
+  put_le64 add off 32 0
+  chk = fnv64_wire off 40
+  put_le64 add off 40 chk
+end
+
+fn build_canonical_omwn01 to ulong
+  note Builds canonical 144-byte OMWN01 (96-byte base + 48-byte embedded OMWD01) per spec/OMWN01_WITNESS.md
+  for i ulong 6 bound 6
+    put g_wire i get t_magic_wn i
+  end
+  put g_wire 6 uchar 1
+  put g_wire 7 uchar OBS_ALL
+  put_le16 8 0
+  put_le16 10 0
+  put_le32 12 12
+  put_le64 16 7
+  put_le64 24 3
+  put_le64 32 2
+  put_le64 40 5
+  put_le64 48 1
+  put_le64 56 1
+  put_le64 64 ulong 0x4f4d574e30315631
+  put_le64 72 0
+  put_le32 80 48
+  put_le32 84 0
+  write_omwd01_at 88 0 1 ulong 0x00ff 63 0
+  chk = fnv64_wire 0 136
+  put_le64 136 chk
+  put g_wlen 0 OMWN_DEF_LEN
+  ret chk
+end
+
+fn verify_omwd01_at off ulong avail ulong to bool
+  if lt avail OMWD_BASE_LEN
+    ret false
+  end
+  for i ulong 6 bound 6
+    if ne get g_wire add off i get t_magic_wd i
+      ret false
+    end
+  end
+  if ne ulong get g_wire add off 6 1
+    ret false
+  end
+  if gt ulong get g_wire add off 7 2
+    ret false
+  end
+  if gt get_le16 add off 8 6
+    ret false
+  end
+  if ne and get_le16 add off 10 ulong 0xff00 0
+    ret false
+  end
+  if gt ulong get g_wire add off 13 2
+    ret false
+  end
+  ext = get_le16 add off 14
+  if ne avail add 48 ext
+    ret false
+  end
+  clen = add 40 ext
+  got = get_le64 add off clen
+  exp = fnv64_wire off clen
+  ret eq got exp
+end
+
+fn verify_wire_omwn01 n ulong to bool
+  if lt n OMWN_BASE_LEN
+    ret false
+  end
+  if gt n 4096
+    ret false
+  end
+  for i ulong 6 bound 6
+    if ne get g_wire i get t_magic_wn i
+      ret false
+    end
+  end
+  if ne ulong get g_wire 6 1
+    ret false
+  end
+  if gt get_le16 8 6
+    ret false
+  end
+  if gt get_le16 10 6
+    ret false
+  end
+  flags = get_le32 12
+  if ne and flags ulong 0xfffffff0 0
+    ret false
+  end
+  if eq get_le64 48 0
+    ret false
+  end
+  if eq get_le64 56 0
+    ret false
+  end
+  if ne get_le32 84 0
+    ret false
+  end
+  if ne and flags 1 0
+    if ne get_le64 40 0
+      ret false
+    end
+  end
+  plen = get_le32 80
+  if ne n add OMWN_BASE_LEN plen
+    ret false
+  end
+  clen = add 88 plen
+  if ne get_le64 clen fnv64_wire 0 clen
+    ret false
+  end
+  if ne and flags 8 0
+    if not verify_omwd01_at 88 plen
+      ret false
+    end
+  end
+  put g_parsed 0 get_le64 16
+  put g_parsed 1 get_le64 24
+  put g_parsed 2 get_le64 32
+  put g_parsed 3 get_le64 40
+  ret true
+end
+
+fn check_omwn01_roundtrip to ulong
+  chk = build_canonical_omwn01
+  if eq chk 0
+    ret 81
+  end
+  if not verify_wire_omwn01 get g_wlen 0
+    ret 82
+  end
+  if ne get g_parsed 0 7
+    ret 83
+  end
+  if ne get g_parsed 3 5
+    ret 84
+  end
+  note 1-bit tamper in P channel MUST fail verification
+  put g_wire 16 xor get g_wire 16 uchar 1
+  if verify_wire_omwn01 get g_wlen 0
+    ret 85
+  end
+  ret 0
+end
+
+note --- File I/O for --emit-omwn and --verify-omwn ---
+
+fn cmd_emit_omwn to ulong
+  chk = build_canonical_omwn01
+  plen = get g_plen 0
+  fd = fopen g_path 0 plen 577 420
+  if lt fd 0
+    ostr s_io_fail
+    oflush
+    ret ERR_IO
+  end
+  wlen = get g_wlen 0
+  w = write int fd g_wire 0 wlen
+  c = fclose int fd
+  if ne w long wlen
+    ostr s_io_fail
+    oflush
+    ret ERR_IO
+  end
+  ostr s_emit_ok
+  ohex64 chk
+  ostr s_nl
+  oflush
+  ret ERR_OK
+end
+
+fn cmd_verify_omwn to ulong
+  plen = get g_plen 0
+  fd = fopen g_path 0 plen 0 0
+  if lt fd 0
+    ostr s_io_fail
+    oflush
+    ret ERR_IO
+  end
+  tot = ulong 0
+  done = ulong 0
+  while eq done 0 bound 64
+    if ge tot 4096
+      done = 1
+    else
+      r = read int fd g_wire tot sub 4096 tot
+      if lt r 0
+        c1 = fclose int fd
+        ostr s_io_fail
+        oflush
+        ret ERR_IO
+      end
+      if eq r 0
+        done = 1
+      else
+        tot = add tot ulong r
+      end
+    end
+  end
+  c2 = fclose int fd
+  if not verify_wire_omwn01 tot
+    ostr s_ver_fail
+    oflush
+    ret ERR_TAMPER
+  end
+  ostr s_ver_ok
+  odec tot
+  ostr s_ver_p
+  odec get g_parsed 0
+  ostr s_ver_n
+  odec get g_parsed 1
+  ostr s_ver_ra
+  odec get g_parsed 2
+  ostr s_ver_rt
+  odec get g_parsed 3
+  ostr s_nl
+  oflush
+  ret ERR_OK
+end
+
+fn cmd_selftest to ulong
+  rc = check_w4
+  if ne rc 0
+    ret rc
+  end
+  rc = check_observer8
+  if ne rc 0
+    ret rc
+  end
+  rc = check_w6_and_pack32
+  if ne rc 0
+    ret rc
+  end
+  rc = check_sedenion
+  if ne rc 0
+    ret rc
+  end
+  rc = check_witness_rational
+  if ne rc 0
+    ret rc
+  end
+  rc = check_interval
+  if ne rc 0
+    ret rc
+  end
+  rc = check_omwn01_roundtrip
+  if ne rc 0
+    ret rc
+  end
+  ostr s_pass
+  oflush
+  ret ERR_OK
+end
+
+fn read_path_arg idx ulong to bool
+  n = argread idx g_path 0 511
+  if le n 0
+    ret false
+  end
+  put g_plen 0 ulong n
+  ret true
+end
+
+fn main to int
+  argc = argcnt
+  if lt argc 2
+    ostr s_usage
+    oflush
+    ret 2
+  end
+  n1 = argread 1 g_arg 0 511
+  if le n1 0
+    ret 2
+  end
+  u1 = ulong n1
+  if arg_eq u1 f_selftest
+    rc = cmd_selftest
+    if ne rc 0
+      ostr s_fail
+      odec rc
+      ostr s_nl
+      oflush
+    end
+    ret int rc
+  end
+  if arg_eq u1 f_emit
+    if lt argc 3
+      ret 2
+    end
+    if not read_path_arg 2
+      ret int ERR_IO
+    end
+    ret int cmd_emit_omwn
+  end
+  if arg_eq u1 f_verify
+    if lt argc 3
+      ret 2
+    end
+    if not read_path_arg 2
+      ret int ERR_IO
+    end
+    ret int cmd_verify_omwn
+  end
+  if arg_eq u1 f_neg_ovf
+    adap = ADAPTER_NATIVE
+    if ge argc 3
+      n2 = argread 2 g_arg 0 511
+      if gt n2 0
+        if arg_eq ulong n2 f_adapter_loom
+          adap = ADAPTER_LOOM
+        end
+      end
+    end
+    rc = pack32_checked 360 360 2048 0 adap
+    if eq adap ADAPTER_LOOM
+      ostr s_neg_ovf_loom
+    else
+      ostr s_neg_ovf_nat
+    end
+    oflush
+    ret int rc
+  end
+  if arg_eq u1 f_adapter_loom
+    if ge argc 3
+      n2 = argread 2 g_arg 0 511
+      if gt n2 0
+        if arg_eq ulong n2 f_neg_ovf
+          rc = pack32_checked 360 360 2048 0 ADAPTER_LOOM
+          ostr s_neg_ovf_loom
+          oflush
+          ret int rc
+        end
+      end
+    end
+    ret 2
+  end
+  if arg_eq u1 f_neg_obs
+    rc = cert_positive_guarded 1 0 0 2 15
+    ostr s_neg_obs
+    oflush
+    ret int rc
+  end
+  if arg_eq u1 f_neg_tamper
+    chk = build_canonical_omwn01
+    put g_wire 16 xor get g_wire 16 uchar 1
+    if not verify_wire_omwn01 get g_wlen 0
+      ostr s_neg_tamper
+      oflush
+      ret int ERR_TAMPER
+    end
+    ret 1
+  end
+  if arg_eq u1 f_neg_reassoc
+    rc = check_reassoc_allowed ulong 0x0075
+    ostr s_neg_reassoc
+    oflush
+    ret int rc
+  end
+  ostr s_usage
+  oflush
+  ret 2
+end

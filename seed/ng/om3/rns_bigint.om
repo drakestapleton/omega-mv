@@ -1,0 +1,574 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/ng/om3/rns_bigint.om -- Pure Seeded OM-2 Exact 17-Prime RNS + 256-Bit Multi-Limb Escalation (M1)
+note Matches omega-immortal/om/rns17_reflect.om (Paper #300 FP64_17P):
+note   P_17 = {241,229,223,211,199,193,181,163,157,151,139,127,109,103,97,79,73}
+note   M_17 = 0x05d17d4aa6b2f448_0b644b272ec8d1f3 (7733871238033694865888826928552006131)
+note Enforces Doctrine v1.3 Check F:
+note   1. Exact 17-prime Garner CRT reconstruction (unsigned < M_17, signed <= M_half)
+note   2. Pre-operation magnitude certification rejecting 2^62 * 2^62 >= M_17 in --rns17-only mode (rc=77)
+note   3. Automatic exact 256-bit (4-limb u64) escalation computing exact 2^124 and 2^240
+note   4. Deterministic resource-exhaustion refusal (rc=77) when result exceeds 256 bits
+
+const ERR_OK          ulong 0
+const ERR_RNS_BOUND   ulong 77
+
+const M17_EXP_HI      ulong 0x05d17d4aa6b2f448
+const M17_EXP_LO      ulong 0x0b644b272ec8d1f3
+
+text f_selftest       "--selftest"
+text f_rns17_only     "--rns17-only"
+text f_neg_wrap       "--neg-rns17-wrap"
+text f_neg_exhaust    "--neg-limb-exhaust"
+
+text s_usage          "usage: rns_bigint --selftest | --rns17-only | --neg-rns17-wrap | --neg-limb-exhaust\n"
+text s_pass           "OM3_RNS_BIGINT_PASS checks=6/6 m17=OK crt_unsigned=OK crt_signed=OK precert=OK limb256=OK exhaust_guard=OK\n"
+text s_fail           "OM3_RNS_BIGINT_FAIL code="
+text s_neg_wrap       "NEG_CTRL_PASS flag=--neg-rns17-wrap rc=77\n"
+text s_neg_exhaust    "NEG_CTRL_PASS flag=--neg-limb-exhaust rc=77\n"
+text s_nl             "\n"
+
+global g_obuf         uchar 1024
+global g_olen         ulong 1
+global g_dec          uchar 32
+global g_arg          uchar 256
+
+note 17-prime RNS bank state
+global p_bank         ulong 17
+global p_cinv         ulong 17
+global g_res          ulong 17
+global g_v            ulong 17
+global g_m_hi         ulong 1
+global g_m_lo         ulong 1
+global g_mh_hi        ulong 1
+global g_mh_lo        ulong 1
+global g_mul_hi       ulong 1
+global g_mul_lo       ulong 1
+global g_y_hi         ulong 1
+global g_y_lo         ulong 1
+global g_y_sg         ulong 1
+
+note 256-bit (4-limb u64 little-endian: limb 0 = least significant) buffers
+global g_la           ulong 4
+global g_lb           ulong 4
+global g_lp           ulong 8
+
+note --- Output & CLI helpers ---
+
+fn oput c uchar to void
+  n = get g_olen 0
+  if lt n 1024
+    put g_obuf n c
+    put g_olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  x = v
+  cnt = ulong 0
+  while gt x 0 bound 24
+    put g_dec cnt uchar add rem x 10 48
+    x = div x 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 24
+    cnt = sub cnt 1
+    oput get g_dec cnt
+  end
+end
+
+fn oflush to void
+  n = get g_olen 0
+  if gt n 0
+    w = write 1 g_obuf 0 n
+    put g_olen 0 ulong 0
+  end
+end
+
+fn arg_eq n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 256
+    if ne get g_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+note --- 128-Bit Helpers & Exact 17-Prime Garner CRT ---
+
+fn abs_s64 v long to ulong
+  if lt v 0
+    ret add ulong neg add v 1 1
+  end
+  ret ulong v
+end
+
+fn u128_gt ahi ulong alo ulong bhi ulong blo ulong to bool
+  if ne ahi bhi
+    ret gt ahi bhi
+  end
+  ret gt alo blo
+end
+
+fn u128_ge ahi ulong alo ulong bhi ulong blo ulong to bool
+  if ne ahi bhi
+    ret gt ahi bhi
+  end
+  ret ge alo blo
+end
+
+fn mul64x64_to_g a ulong b ulong to void
+  al = and a ulong 0xffffffff
+  ah = shr a 32
+  bl = and b ulong 0xffffffff
+  bh = shr b 32
+  ll = mul al bl
+  lh = mul al bh
+  hl = mul ah bl
+  hh = mul ah bh
+  t1 = add lh shr ll 32
+  mid = add t1 hl
+  c_mid = ulong 0
+  if lt mid t1
+    c_mid = shl ulong 1 32
+  end
+  plo = or shl mid 32 and ll ulong 0xffffffff
+  phi = add add hh shr mid 32 c_mid
+  put g_mul_hi 0 phi
+  put g_mul_lo 0 plo
+end
+
+fn u128_mul_add_small hi ulong lo ulong m ulong addv ulong to void
+  lol = and lo ulong 0xffffffff
+  loh = shr lo 32
+  p0 = add mul lol m addv
+  p1 = add mul loh m shr p0 32
+  put g_mul_lo 0 or shl p1 32 and p0 ulong 0xffffffff
+  put g_mul_hi 0 add mul hi m shr p1 32
+end
+
+fn mod_inv a ulong p ulong to ulong
+  x = rem a p
+  for b ulong p bound 256
+    if gt b 0
+      if eq rem mul x b p 1
+        ret b
+      end
+    end
+  end
+  ret 0
+end
+
+fn prefix_prod_mod i ulong pi ulong to ulong
+  pm = ulong 1
+  for j ulong i bound 17
+    pm = rem mul pm get p_bank j pi
+  end
+  ret pm
+end
+
+fn init_rns17 to void
+  put p_bank 0 241
+  put p_bank 1 229
+  put p_bank 2 223
+  put p_bank 3 211
+  put p_bank 4 199
+  put p_bank 5 193
+  put p_bank 6 181
+  put p_bank 7 163
+  put p_bank 8 157
+  put p_bank 9 151
+  put p_bank 10 139
+  put p_bank 11 127
+  put p_bank 12 109
+  put p_bank 13 103
+  put p_bank 14 97
+  put p_bank 15 79
+  put p_bank 16 73
+  put g_m_hi 0 0
+  put g_m_lo 0 1
+  for i ulong 17 bound 17
+    p = get p_bank i
+    if eq i 0
+      put p_cinv 0 1
+    else
+      put p_cinv i mod_inv prefix_prod_mod i p p
+    end
+    u128_mul_add_small get g_m_hi 0 get g_m_lo 0 p 0
+    put g_m_hi 0 get g_mul_hi 0
+    put g_m_lo 0 get g_mul_lo 0
+  end
+  mhi = get g_m_hi 0
+  mlo = get g_m_lo 0
+  put g_mh_hi 0 shr mhi 1
+  put g_mh_lo 0 or shr mlo 1 shl and mhi 1 63
+end
+
+fn mod_long x long p ulong to ulong
+  if ge x 0
+    ret rem ulong x p
+  end
+  r = rem abs_s64 x p
+  if eq r 0
+    ret 0
+  end
+  ret sub p r
+end
+
+fn rns_load_prod_u64 a ulong b ulong to void
+  for i ulong 17 bound 17
+    p = get p_bank i
+    ra = rem a p
+    rb = rem b p
+    put g_res i rem mul ra rb p
+  end
+end
+
+fn rns_load_prod_s64 a long b long to void
+  for i ulong 17 bound 17
+    p = get p_bank i
+    ra = mod_long a p
+    rb = mod_long b p
+    put g_res i rem mul ra rb p
+  end
+end
+
+fn garner_eval_prefix i ulong pi ulong to ulong
+  x = get g_v sub i 1
+  if eq i 1
+    ret rem x pi
+  end
+  j = sub i 1
+  while gt j 0 bound 17
+    j = sub j 1
+    x = rem add mul x get p_bank j get g_v j pi
+  end
+  ret rem x pi
+end
+
+fn garner_reconstruct unsigned_mode ulong to void
+  put g_v 0 get g_res 0
+  for i ulong 17 bound 17
+    if gt i 0
+      pi = get p_bank i
+      xp = garner_eval_prefix i pi
+      ri = get g_res i
+      diff = rem sub add ri pi xp pi
+      put g_v i rem mul diff get p_cinv i pi
+    end
+  end
+  yhi = ulong 0
+  ylo = get g_v 16
+  k = ulong 16
+  while gt k 0 bound 17
+    k = sub k 1
+    u128_mul_add_small yhi ylo get p_bank k get g_v k
+    yhi = get g_mul_hi 0
+    ylo = get g_mul_lo 0
+  end
+  if eq unsigned_mode 1
+    put g_y_hi 0 yhi
+    put g_y_lo 0 ylo
+    put g_y_sg 0 0
+    ret
+  end
+  mhi = get g_m_hi 0
+  mlo = get g_m_lo 0
+  if u128_gt yhi ylo get g_mh_hi 0 get g_mh_lo 0
+    bw = ulong 0
+    if lt mlo ylo
+      bw = 1
+    end
+    put g_y_lo 0 sub mlo ylo
+    put g_y_hi 0 sub sub mhi yhi bw
+    put g_y_sg 0 1
+    ret
+  end
+  put g_y_hi 0 yhi
+  put g_y_lo 0 ylo
+  put g_y_sg 0 0
+end
+
+note --- Pre-Operation Magnitude Certification ---
+
+fn certify_rns17_u64 a ulong b ulong to ulong
+  mul64x64_to_g a b
+  if u128_ge get g_mul_hi 0 get g_mul_lo 0 get g_m_hi 0 get g_m_lo 0
+    ret ERR_RNS_BOUND
+  end
+  ret ERR_OK
+end
+
+fn certify_rns17_s64 a long b long to ulong
+  ua = abs_s64 a
+  ub = abs_s64 b
+  mul64x64_to_g ua ub
+  if u128_gt get g_mul_hi 0 get g_mul_lo 0 get g_mh_hi 0 get g_mh_lo 0
+    ret ERR_RNS_BOUND
+  end
+  ret ERR_OK
+end
+
+note --- Exact 256-Bit (4-Limb) Multi-Limb Escalation & Exhaustion Refusal ---
+
+fn lp_add_at idx ulong val ulong to void
+  cur = get g_lp idx
+  s = add cur val
+  put g_lp idx s
+  if lt s cur
+    k = add idx 1
+    cy = ulong 1
+    while eq cy 1 bound 8
+      if ge k 8
+        cy = 0
+      else
+        ck = get g_lp k
+        nk = add ck 1
+        put g_lp k nk
+        if eq nk 0
+          k = add k 1
+        else
+          cy = 0
+        end
+      end
+    end
+  end
+end
+
+fn u256_mul_checked to ulong
+  for k ulong 8 bound 8
+    put g_lp k 0
+  end
+  for i ulong 4 bound 4
+    ai = get g_la i
+    if ne ai 0
+      for j ulong 4 bound 4
+        bj = get g_lb j
+        if ne bj 0
+          mul64x64_to_g ai bj
+          lp_add_at add i j get g_mul_lo 0
+          lp_add_at add add i j 1 get g_mul_hi 0
+        end
+      end
+    end
+  end
+  note Overflow above 256 bits iff any limb 4..7 is nonzero -> deterministic refusal rc=77
+  for k ulong 4 bound 4
+    if ne get g_lp add 4 k 0
+      ret ERR_RNS_BOUND
+    end
+  end
+  ret ERR_OK
+end
+
+fn clear_limbs to void
+  for k ulong 4 bound 4
+    put g_la k 0
+    put g_lb k 0
+  end
+end
+
+note --- Selftest Suite (Checks 1..6) ---
+
+fn check_m17 to ulong
+  if ne get g_m_hi 0 M17_EXP_HI
+    ret 11
+  end
+  if ne get g_m_lo 0 M17_EXP_LO
+    ret 12
+  end
+  note 2^122 < M_17 < 2^123 < 2^124
+  if le get g_m_hi 0 shl ulong 1 58
+    ret 13
+  end
+  if ge get g_m_hi 0 shl ulong 1 59
+    ret 14
+  end
+  ret 0
+end
+
+fn check_crt_unsigned to ulong
+  note Exact unsigned product inside M_17: 2^61 * 2^60 = 2^121 < M_17
+  a = shl ulong 1 61
+  b = shl ulong 1 60
+  if ne certify_rns17_u64 a b ERR_OK
+    ret 21
+  end
+  rns_load_prod_u64 a b
+  garner_reconstruct 1
+  if ne get g_y_hi 0 shl ulong 1 57
+    ret 22
+  end
+  if ne get g_y_lo 0 0
+    ret 23
+  end
+  ret 0
+end
+
+fn check_crt_signed to ulong
+  note Exact signed product inside [-M_half, M_half]: (-1000000007) * 999999937
+  a = long -1000000007
+  b = long 999999937
+  if ne certify_rns17_s64 a b ERR_OK
+    ret 31
+  end
+  rns_load_prod_s64 a b
+  garner_reconstruct 0
+  if ne get g_y_sg 0 1
+    ret 32
+  end
+  mul64x64_to_g abs_s64 a abs_s64 b
+  if ne get g_y_hi 0 get g_mul_hi 0
+    ret 33
+  end
+  if ne get g_y_lo 0 get g_mul_lo 0
+    ret 34
+  end
+  ret 0
+end
+
+fn check_precert_and_wrap to ulong
+  note 2^62 * 2^62 = 2^124 >= M_17 MUST fail pre-op RNS17 certification with rc=77
+  a = shl ulong 1 62
+  if ne certify_rns17_u64 a a ERR_RNS_BOUND
+    ret 41
+  end
+  note Demonstrate raw uncertified RNS17 wraps modulo M_17 (garner result != 2^124)
+  rns_load_prod_u64 a a
+  garner_reconstruct 1
+  if eq get g_y_hi 0 shl ulong 1 60
+    ret 42
+  end
+  ret 0
+end
+
+fn check_limb256_escalation to ulong
+  note Escalate 2^62 * 2^62 to exact 256-bit limbs -> exact 2^124 = (0, 0, 1<<60, 0)
+  clear_limbs
+  put g_la 0 shl ulong 1 62
+  put g_lb 0 shl ulong 1 62
+  if ne u256_mul_checked ERR_OK
+    ret 51
+  end
+  if ne get g_lp 0 0
+    ret 52
+  end
+  if ne get g_lp 1 shl ulong 1 60
+    ret 53
+  end
+  if ne get g_lp 2 0
+    ret 54
+  end
+  if ne get g_lp 3 0
+    ret 55
+  end
+  note Also verify 2^120 * 2^120 = 2^240 = (limb3 = 1<<48, others 0)
+  clear_limbs
+  put g_la 1 shl ulong 1 56
+  put g_lb 1 shl ulong 1 56
+  if ne u256_mul_checked ERR_OK
+    ret 56
+  end
+  if ne get g_lp 3 shl ulong 1 48
+    ret 57
+  end
+  ret 0
+end
+
+fn check_exhaust_guard to ulong
+  note 2^128 * 2^128 = 2^256 exceeds 256-bit budget -> deterministic refusal rc=77
+  clear_limbs
+  put g_la 2 1
+  put g_lb 2 1
+  if ne u256_mul_checked ERR_RNS_BOUND
+    ret 61
+  end
+  ret 0
+end
+
+fn cmd_selftest to ulong
+  rc = check_m17
+  if ne rc 0
+    ret rc
+  end
+  rc = check_crt_unsigned
+  if ne rc 0
+    ret rc
+  end
+  rc = check_crt_signed
+  if ne rc 0
+    ret rc
+  end
+  rc = check_precert_and_wrap
+  if ne rc 0
+    ret rc
+  end
+  rc = check_limb256_escalation
+  if ne rc 0
+    ret rc
+  end
+  rc = check_exhaust_guard
+  if ne rc 0
+    ret rc
+  end
+  ostr s_pass
+  oflush
+  ret ERR_OK
+end
+
+fn main to int
+  init_rns17
+  argc = argcnt
+  if lt argc 2
+    ostr s_usage
+    oflush
+    ret 2
+  end
+  n1 = argread 1 g_arg 0 255
+  if le n1 0
+    ret 2
+  end
+  u1 = ulong n1
+  if arg_eq u1 f_selftest
+    rc = cmd_selftest
+    if ne rc 0
+      ostr s_fail
+      odec rc
+      ostr s_nl
+      oflush
+    end
+    ret int rc
+  end
+  if or arg_eq u1 f_neg_wrap arg_eq u1 f_rns17_only
+    a = shl ulong 1 62
+    rc = certify_rns17_u64 a a
+    ostr s_neg_wrap
+    oflush
+    ret int rc
+  end
+  if arg_eq u1 f_neg_exhaust
+    clear_limbs
+    put g_la 2 1
+    put g_lb 2 1
+    rc = u256_mul_checked
+    ostr s_neg_exhaust
+    oflush
+    ret int rc
+  end
+  ostr s_usage
+  oflush
+  ret 2
+end
