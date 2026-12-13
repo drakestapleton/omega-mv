@@ -36,7 +36,7 @@ echo "STAGE_H2_0_SHA256SUMS=PASS" | tee -a "$OUT/summary.log"
 
 if [ "$MODE" = "dry" ]; then
   run_x86 "$HERE/bin/launch-nv-x86" --dry > "$OUT/launch-dry.stdout" 2>&1
-  grep -q "LAUNCH_NV_DRY=PASS kernels=18 bytes=49408" "$OUT/launch-dry.stdout"
+  grep -q "LAUNCH_NV_DRY=PASS kernels=43 bytes=214144" "$OUT/launch-dry.stdout"
   if run_x86 "$HERE/bin/emit-plan-x86" >/dev/null 2>&1; then
     echo "STAGE_H2_0_EMIT_NEG=FAIL" | tee -a "$OUT/summary.log"
     exit 1
@@ -71,19 +71,19 @@ fi
   cat /proc/driver/nvidia/version 2>/dev/null || true
 } > "$OUT/env.txt" 2>&1
 
-echo "=== Stage H2-0b: 18-Kernel SM90 Live VRAM Unit Gate ===" | tee -a "$OUT/summary.log"
+echo "=== Stage H2-0b: 43-Kernel SM90 Live VRAM Unit Gate + HBM BW ===" | tee -a "$OUT/summary.log"
 set +e
 "$HERE/bin/launch-nv-x86" --kernel-test > "$OUT/ktest.stdout" 2> "$OUT/ktest.stderr"
 ktrc=$?
 set -e
 cat "$OUT/ktest.stdout" | tee -a "$OUT/summary.log"
 KTEST_OK=1
-if [ "$ktrc" -ne 0 ] || ! grep -q '^KTEST_SUMMARY=PASS passed=18/18$' "$OUT/ktest.stdout"; then
+if [ "$ktrc" -ne 0 ] || ! grep -q '^KTEST_SUMMARY=PASS passed=43/43$' "$OUT/ktest.stdout"; then
   echo "STAGE_H2_KTEST=FAIL rc=$ktrc" | tee -a "$OUT/summary.log"
   cat "$OUT/ktest.stderr" | tee -a "$OUT/summary.log" || true
   KTEST_OK=0
 else
-  echo "STAGE_H2_KTEST=PASS passed=18/18" | tee -a "$OUT/summary.log"
+  echo "STAGE_H2_KTEST=PASS passed=43/43" | tee -a "$OUT/summary.log"
 fi
 
 if [ "$MODE" = "ktest" ] || [ "$KTEST_OK" -eq 0 ]; then
@@ -141,17 +141,18 @@ C24_GOLDEN="OMEGA_PLAN ids=[71093,66,198,390,1866,1494,264,11,514,292,8,313,198,
 P256="$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,$LH_PROMPT,248045,846,198,7734,264,11346,8627,883,279,3712,314,324,21204,19154,248068,271"
 
 emit_one() {
-  lbl=$1; pfile=$2; cap=$3; ngen=$4; pcsv=$5
-  env -i "$HERE/bin/emit-plan-x86" "$WEIGHTS_DIR" "$pfile" "$cap" "$ngen" omega "$pcsv" \
+  lbl=$1; pfile=$2; cap=$3; ngen=$4; pmode=$5; pcsv=$6
+  env -i "$HERE/bin/emit-plan-x86" "$WEIGHTS_DIR" "$pfile" "$cap" "$ngen" "$pmode" "$pcsv" \
     > "$OUT/emit-$lbl.stdout" 2> "$OUT/emit-$lbl.stderr"
   psz=$(wc -c < "$pfile" | tr -d ' ')
-  echo "STAGE_H2_EMIT_$lbl=PASS bytes=$psz" | tee -a "$OUT/summary.log"
+  echo "STAGE_H2_EMIT_$lbl=PASS mode=$pmode bytes=$psz" | tee -a "$OUT/summary.log"
 }
 
-emit_one nv-286  "$OUT/nv-286.plan"  286    256 "$LH_PROMPT"
-emit_one nv-128k "$OUT/nv-128k.plan" 131072 256 "$LH_PROMPT"
-emit_one nv-c24  "$OUT/nv-c24.plan"  64     24  "$C24_PROMPT"
-emit_one nv-p256 "$OUT/nv-p256.plan" 512    16  "$P256"
+emit_one v1-c24  "$OUT/v1-c24.plan"  64     24  omega    "$C24_PROMPT"
+emit_one e4-c24  "$OUT/e4-c24.plan"  64     24  omega-e4 "$C24_PROMPT"
+emit_one e4-286  "$OUT/e4-286.plan"  286    256 omega-e4 "$LH_PROMPT"
+emit_one e4-128k "$OUT/e4-128k.plan" 131072 256 omega-e4 "$LH_PROMPT"
+emit_one e4-p256 "$OUT/e4-p256.plan" 512    16  omega-e4 "$P256"
 
 SHARDS=$(for sf in $SHARD_LIST; do printf ' %s' "$WEIGHTS_DIR/$sf"; done)
 ARM_FAILED=0
@@ -201,22 +202,22 @@ run_arm() {
   echo "STAGE_H2_ARM_$lbl=$verdict golden=$match $stats" | tee -a "$OUT/summary.log"
 }
 
-run_arm warmup-c24 "$OUT/nv-c24.plan" "$C24_GOLDEN"
+run_arm v1-c24  "$OUT/v1-c24.plan"  "$C24_GOLDEN"
+run_arm e4-c24  "$OUT/e4-c24.plan"  "$C24_GOLDEN"
 for r in 1 2 3; do
-  run_arm "nv-r$r" "$OUT/nv-286.plan" "PREFIX29"
+  run_arm "e4-r$r" "$OUT/e4-286.plan" "PREFIX29"
 done
-run_arm nv-128k "$OUT/nv-128k.plan" "PREFIX29"
-run_arm nv-c24  "$OUT/nv-c24.plan"  "$C24_GOLDEN"
-run_arm nv-p256 "$OUT/nv-p256.plan" ""
+run_arm e4-128k "$OUT/e4-128k.plan" "PREFIX29"
+run_arm e4-p256 "$OUT/e4-p256.plan" ""
 
-if cmp -s "$OUT/ids-nv-r1.txt" "$OUT/ids-nv-r2.txt" && cmp -s "$OUT/ids-nv-r1.txt" "$OUT/ids-nv-r3.txt" && cmp -s "$OUT/ids-nv-r1.txt" "$OUT/ids-nv-128k.txt"; then
+if cmp -s "$OUT/ids-e4-r1.txt" "$OUT/ids-e4-r2.txt" && cmp -s "$OUT/ids-e4-r1.txt" "$OUT/ids-e4-r3.txt" && cmp -s "$OUT/ids-e4-r1.txt" "$OUT/ids-e4-128k.txt"; then
   echo "STAGE_H2_DETERMINISM=EXACT_256" | tee -a "$OUT/summary.log"
 else
   echo "STAGE_H2_DETERMINISM=MISMATCH" | tee -a "$OUT/summary.log"
   GOLDEN_MISMATCH=$((GOLDEN_MISMATCH + 1))
 fi
 
-cp "$OUT/nv-c24.plan" "$OUT/bad-plan.tmp"
+cp "$OUT/e4-c24.plan" "$OUT/bad-plan.tmp"
 printf '\377' | dd of="$OUT/bad-plan.tmp" bs=1 seek=0 count=1 conv=notrunc status=none
 set +e
 # shellcheck disable=SC2086
