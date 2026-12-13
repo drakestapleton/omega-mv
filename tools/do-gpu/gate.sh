@@ -82,16 +82,28 @@ chmod +x "$TMP/mock_ok.sh" "$TMP/mock_fail42.sh" "$TMP/mock_sleep10.sh"
 cat > "$TMP/mock_do_srv.py" <<'EOF'
 import json, ssl, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs
 
 CERT, KEY, PORT_FILE, REQ_LOG, EXP_TOK = sys.argv[1:6]
-STATE = {"next_id": 9000, "droplets": {}}
+STATE = {
+    "next_id": 9000,
+    "droplets": {},
+    "valid_toks": {EXP_TOK},
+    "oauth_rtok": "dor_v1_test_refresh_00000000000000000001",
+    "oauth_cid": "cid_test_00000000000000000000000000000001",
+    "oauth_gen": 0,
+    "expire_on_delete_did": None,
+}
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, fmt, *args):
         pass
     def _auth_ok(self):
-        return self.headers.get("Authorization") == f"Bearer {EXP_TOK}"
+        auth = self.headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            return False
+        return auth[7:] in STATE["valid_toks"]
     def _send(self, code, obj=None):
         body = b"" if obj is None else json.dumps(obj).encode()
         self.send_response(code)
@@ -116,9 +128,24 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"id": "not_found"})
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(n) if n > 0 else b"{}"
+        raw = self.rfile.read(n) if n > 0 else b""
         with open(REQ_LOG, "a") as f:
             f.write(f"POST {self.path}\n")
+        if self.path == "/v1/oauth/token":
+            qs = parse_qs(raw.decode("utf-8", "replace"))
+            if (
+                qs.get("grant_type") == ["refresh_token"]
+                and qs.get("refresh_token") == [STATE["oauth_rtok"]]
+                and qs.get("client_id") == [STATE["oauth_cid"]]
+            ):
+                STATE["oauth_gen"] += 1
+                g = STATE["oauth_gen"]
+                new_at = f"dop_v1_test_refreshed_{g:02d}_0000000000000000"
+                new_rt = f"dor_v1_test_refresh_{g:02d}_000000000000000001"
+                STATE["valid_toks"].add(new_at)
+                STATE["oauth_rtok"] = new_rt
+                return self._send(200, {"access_token": new_at, "refresh_token": new_rt, "token_type": "bearer"})
+            return self._send(400, {"error": "invalid_grant"})
         if not self._auth_ok():
             return self._send(401, {"id": "unauthorized"})
         if self.path == "/v2/droplets":
@@ -132,11 +159,21 @@ class Handler(BaseHTTPRequestHandler):
                 "tags": data.get("tags", []),
                 "networks": {"v4": [{"ip_address": "127.0.0.1", "type": "public"}]},
             }
+            if data.get("image") == "expire-before-delete":
+                STATE["expire_on_delete_did"] = did
             return self._send(202, {"droplet": STATE["droplets"][did]})
         self._send(404, {"id": "not_found"})
     def do_DELETE(self):
         with open(REQ_LOG, "a") as f:
             f.write(f"DELETE {self.path}\n")
+        if self.path.startswith("/v2/droplets/"):
+            did = self.path.split("/")[-1].split("?")[0]
+            if STATE["expire_on_delete_did"] == did:
+                STATE["expire_on_delete_did"] = None
+                auth = self.headers.get("Authorization", "")
+                if auth.startswith("Bearer "):
+                    STATE["valid_toks"].discard(auth[7:])
+                return self._send(401, {"id": "unauthorized"})
         if not self._auth_ok():
             return self._send(401, {"id": "unauthorized"})
         if self.path.startswith("/v2/droplets/"):
@@ -221,9 +258,105 @@ timeout 15s "$ROOT/build/omega-do-gpu" list \
 grep -q "^DROPLETS count=0$" "$TMP/mock_list.stdout"
 echo "PASS loopback_ttl2_destroys droplet=9003 rc=$rcC remaining=0"
 
-# Case D: Zero token leak across stdout, stderr, request log, and spend ledger
-if grep -q "$TEST_TOK" "$TMP"/case*.stdout "$TMP"/case*.stderr "$TMP/mock_list.stdout" "$REQ_LOG" "$LEDGER"; then
-  echo "FAIL token leaked into logs or ledger!" >&2
+# Case D: OAuth2 expired-token 401 -> refresh -> retry + atomic 0600 persist
+OLD_AT="dop_v1_test_expired_0000000000000000000"
+OLD_RT="dor_v1_test_refresh_00000000000000000001"
+CID="cid_test_00000000000000000000000000000001"
+cat > "$TMP/tok_oauth.yaml" <<EOF
+access-token: $OLD_AT
+context: default
+oauth-tokens:
+  default:
+    client-id: $CID
+    refresh-token: $OLD_RT
+EOF
+chmod 600 "$TMP/tok_oauth.yaml"
+
+timeout 30s "$ROOT/build/omega-do-gpu" list \
+  --host mock-do.local --connect 127.0.0.1 --port "$PORT" --ca "$TMP/tls/ca.crt" \
+  --token-file "$TMP/tok_oauth.yaml" > "$TMP/caseD_list.stdout" 2> "$TMP/caseD_list.stderr"
+grep -q "^DROPLETS count=0$" "$TMP/caseD_list.stdout"
+grep -q "POST /v1/oauth/token" "$REQ_LOG"
+grep -q "access-token: dop_v1_test_refreshed_01_0000000000000000" "$TMP/tok_oauth.yaml"
+grep -q "    refresh-token: dor_v1_test_refresh_01_000000000000000001" "$TMP/tok_oauth.yaml"
+[ "$(stat -c '%a' "$TMP/tok_oauth.yaml")" = "600" ]
+echo "PASS oauth2_refresh_on_401_list persisted=0600"
+
+# Case E: Mid-run token expiration right before DELETE still refreshes and destroys droplet
+timeout 30s "$ROOT/build/omega-do-gpu" run \
+  --host mock-do.local --connect 127.0.0.1 --port "$PORT" --ca "$TMP/tls/ca.crt" \
+  --token-file "$TMP/tok_oauth.yaml" --ledger "$LEDGER" \
+  --slug gpu-mi300x1-192gb --region atl1 --image expire-before-delete --ssh-key 61515889 \
+  --ttl 30 --max-cents 5000 --bundle "$TMP/dummy_bundle.tar.gz" \
+  --remote-cmd ok --out "$TMP/resE.tar.gz" --mock-exec "$TMP/mock_ok.sh" \
+  > "$TMP/caseE.stdout" 2> "$TMP/caseE.stderr"
+grep -q "RUN_DONE droplet=9004 remote_rc=0 destroyed=1" "$TMP/caseE.stdout"
+grep -q "access-token: dop_v1_test_refreshed_02_0000000000000000" "$TMP/tok_oauth.yaml"
+grep -q "    refresh-token: dor_v1_test_refresh_02_000000000000000001" "$TMP/tok_oauth.yaml"
+[ "$(stat -c '%a' "$TMP/tok_oauth.yaml")" = "600" ]
+echo "PASS oauth2_refresh_on_401_delete droplet=9004 destroyed=1"
+
+# Case F: Banner-safe SSH streaming upload/run/download + missing-results negative control
+mkdir -p "$TMP/remroot" "$TMP/bsrc"
+cat > "$TMP/bsrc/run.sh" <<'EOF'
+#!/bin/sh
+set -eu
+mkdir -p out_payload
+printf 'omega-banner-safe-verified-payload\n' > out_payload/ok.txt
+dd if=/dev/zero bs=1024 count=80 status=none >> out_payload/ok.txt
+tar -czf ../omega-results.tar.gz out_payload
+EOF
+chmod +x "$TMP/bsrc/run.sh"
+tar -czf "$TMP/real_bundle.tar.gz" -C "$TMP/bsrc" run.sh
+
+cat > "$TMP/fake_noisy_ssh.sh" <<EOF
+#!/bin/sh
+set -eu
+# Emit noisy marketplace MOTD banner on stdout before executing the remote command
+printf '=== WELCOME TO NOISY MARKETPLACE GPU IMAGE ===\n'
+printf 'ROCm / vLLM / MOTD banner line 2\n'
+printf 'Line 3 with __OMEGA_RES_FAKE__ decoy\n'
+cmd=""
+for a do cmd="\$a"; done
+rewritten=\$(printf '%s' "\$cmd" | sed \
+  -e "s|/tmp/omega-bundle.tar.gz|$TMP/remroot/omega-bundle.tar.gz|g" \
+  -e "s|/tmp/omega-results.tar.gz|$TMP/remroot/omega-results.tar.gz|g" \
+  -e "s|/tmp/omega-run|$TMP/remroot/omega-run|g")
+exec /bin/sh -c "\$rewritten"
+EOF
+chmod +x "$TMP/fake_noisy_ssh.sh"
+
+timeout 30s "$ROOT/build/omega-do-gpu" run \
+  --host mock-do.local --connect 127.0.0.1 --port "$PORT" --ca "$TMP/tls/ca.crt" \
+  --token-file "$TMP/tok600.yaml" --ledger "$LEDGER" \
+  --slug gpu-b300x1-288gb-spot --region ric1 --image gpu-h100x1-base --ssh-key 61515889 \
+  --ttl 30 --max-cents 5000 --bundle "$TMP/real_bundle.tar.gz" \
+  --remote-cmd "sh run.sh" --out "$TMP/resF.tar.gz" --ssh-bin "$TMP/fake_noisy_ssh.sh" \
+  > "$TMP/caseF.stdout" 2> "$TMP/caseF.stderr"
+grep -q "RUN_DONE droplet=9005 remote_rc=0 destroyed=1" "$TMP/caseF.stdout"
+cmp "$TMP/remroot/omega-results.tar.gz" "$TMP/resF.tar.gz"
+echo "PASS noisy_banner_ssh_roundtrip droplet=9005 cmp=EXACT"
+
+# Case G: Negative control - remote exits 0 without producing /tmp/omega-results.tar.gz
+rm -f "$TMP/remroot/omega-results.tar.gz"
+set +e
+timeout 30s "$ROOT/build/omega-do-gpu" run \
+  --host mock-do.local --connect 127.0.0.1 --port "$PORT" --ca "$TMP/tls/ca.crt" \
+  --token-file "$TMP/tok600.yaml" --ledger "$LEDGER" \
+  --slug gpu-b300x1-288gb-spot --region ric1 --image gpu-h100x1-base --ssh-key 61515889 \
+  --ttl 30 --max-cents 5000 --bundle "$TMP/real_bundle.tar.gz" \
+  --remote-cmd "true" --out "$TMP/resG.tar.gz" --ssh-bin "$TMP/fake_noisy_ssh.sh" \
+  > "$TMP/caseG.stdout" 2> "$TMP/caseG.stderr"
+rcG=$?
+set -e
+[ "$rcG" -ne 0 ]
+grep -q "RUN_DONE droplet=9006 remote_rc=1 destroyed=1" "$TMP/caseG.stdout"
+echo "PASS noisy_banner_missing_results_neg droplet=9006 rc=$rcG destroyed=1"
+
+# Case H: Zero token / refresh-token leak across stdout, stderr, request log, and spend ledger
+if grep -qE "$TEST_TOK|$OLD_AT|$OLD_RT|dop_v1_test_refreshed_|dor_v1_test_refresh_" \
+    "$TMP"/case*.stdout "$TMP"/case*.stderr "$TMP/mock_list.stdout" "$REQ_LOG" "$LEDGER"; then
+  echo "FAIL token or refresh-token leaked into logs or ledger!" >&2
   exit 1
 fi
 echo "PASS zero_token_leak"
