@@ -52,6 +52,10 @@ echo "[pack] compiling static x86-64 Hopper infer + serve + emit-plan binaries"
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_k1.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_k2.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_k3.om" \
+    "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k1.om" \
+    "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k2.om" \
+    "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k3.om" \
+    "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k4.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_table.om" \
     "$ROOT/gpu/nvidia/hopper/infer/launch_nv.om"
 } > "$work/launch_nv_all.om"
@@ -83,7 +87,7 @@ if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then
 fi
 
 cat > "$BUNDLE/MANIFEST.txt" <<EOF
-OMEGA_HOPPER_SESSION_H2_BUNDLE v1
+OMEGA_HOPPER_SESSION_H2_BUNDLE v2
 source_commit=$src_rev
 source_tree=$tree_state
 omc_sha256=$got_omc
