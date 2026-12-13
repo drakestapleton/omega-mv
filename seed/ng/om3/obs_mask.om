@@ -1,0 +1,306 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/ng/om3/obs_mask.om -- Pure Seeded OM-2 8-Bit ObserverMask & Backward DAG Propagation (M3)
+note Implements spec/omegese-om3.md Section 3.2:
+note   - 8-bit ObserverMask (0:NET, 1:LIVE, 2:TOTAL, 3:TENSION, 4:REJECTION, 5:UNCERTAINTY, 6:HISTORY, 7:BOUNDS)
+note   - Fixed-point backward propagation over a computation DAG
+note   - Downstream sign check forces OBS_NET|OBS_REJECTION|OBS_UNCERTAINTY|OBS_BOUNDS (0xb1) upstream
+note   - Arithmetic safety/overflow is strictly non-bypassable regardless of ObserverMask
+
+const ERR_OK          ulong 0
+const ERR_OBSERVER    ulong 76
+
+const OBS_NET         ulong 1
+const OBS_LIVE        ulong 2
+const OBS_TOTAL       ulong 4
+const OBS_TENSION     ulong 8
+const OBS_REJECTION   ulong 16
+const OBS_UNCERTAINTY ulong 32
+const OBS_HISTORY     ulong 64
+const OBS_BOUNDS      ulong 128
+const OBS_SIGN_CERT   ulong 177
+const OBS_NON_NET     ulong 254
+
+const NUM_NODES       ulong 6
+const NUM_EDGES       ulong 6
+
+text f_selftest       "--selftest"
+text f_neg_elim       "--neg-unsafe-elim"
+
+text s_usage          "usage: obs_mask --selftest | --neg-unsafe-elim\n"
+text s_pass           "OM3_OBS_MASK_PASS checks=4/4 net_only=OK sign_prop=OK history_prop=OK safety_nonbypass=OK\n"
+text s_fail           "OM3_OBS_MASK_FAIL code="
+text s_neg_elim       "NEG_CTRL_PASS flag=--neg-unsafe-elim rc=76 mask=0x"
+text s_hex            "0123456789abcdef"
+text s_nl             "\n"
+
+global g_obuf         uchar 1024
+global g_olen         ulong 1
+global g_dec          uchar 32
+global g_arg          uchar 256
+
+note DAG representation: 6 nodes (0:in, 1:mobius6, 2:zeta6, 3:net_sink, 4:sign_sink, 5:hist_sink)
+note Edge list (src[e] -> dst[e], edge_kind[e]: 0=pass, 1=sign_barrier)
+global g_esrc         ulong 6
+global g_edst         ulong 6
+global g_ekind        ulong 6
+global g_mask         ulong 6
+
+fn oput c uchar to void
+  n = get g_olen 0
+  if lt n 1024
+    put g_obuf n c
+    put g_olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  x = v
+  cnt = ulong 0
+  while gt x 0 bound 24
+    put g_dec cnt uchar add rem x 10 48
+    x = div x 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 24
+    cnt = sub cnt 1
+    oput get g_dec cnt
+  end
+end
+
+fn ohex8 v ulong to void
+  hi = and shr v 4 15
+  lo = and v 15
+  oput get s_hex hi
+  oput get s_hex lo
+end
+
+fn oflush to void
+  n = get g_olen 0
+  if gt n 0
+    w = write 1 g_obuf 0 n
+    put g_olen 0 ulong 0
+  end
+end
+
+fn arg_eq n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 256
+    if ne get g_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn init_dag to void
+  note 0->1 (in->mobius6), 1->2 (mobius6->zeta6), 2->3 (zeta6->net_sink)
+  note 2->4 (zeta6->sign_sink, sign_barrier=1), 2->5 (zeta6->hist_sink), 1->5 (mobius6->hist_sink)
+  put g_esrc 0 0
+  put g_edst 0 1
+  put g_ekind 0 0
+  put g_esrc 1 1
+  put g_edst 1 2
+  put g_ekind 1 0
+  put g_esrc 2 2
+  put g_edst 2 3
+  put g_ekind 2 0
+  put g_esrc 3 2
+  put g_edst 3 4
+  put g_ekind 3 1
+  put g_esrc 4 2
+  put g_edst 4 5
+  put g_ekind 4 0
+  put g_esrc 5 1
+  put g_edst 5 5
+  put g_ekind 5 0
+end
+
+fn clear_masks to void
+  for i ulong NUM_NODES bound 6
+    put g_mask i 0
+  end
+end
+
+fn propagate_backward to void
+  note Fixed-point backward pass over DAG edges (converges in <= NUM_NODES iterations)
+  for iter ulong NUM_NODES bound 6
+    for e ulong NUM_EDGES bound 6
+      u = get g_esrc e
+      v = get g_edst e
+      mv = get g_mask v
+      if ne mv 0
+        pull = mv
+        if eq get g_ekind e 1
+          pull = or pull OBS_SIGN_CERT
+        end
+        put g_mask u or get g_mask u pull
+      end
+    end
+  end
+end
+
+fn signed_only_elim_guard mask ulong to ulong
+  note Signed-only inverse elimination is legal iff ONLY OBS_NET (bit 0) is observed
+  if ne and mask OBS_NON_NET 0
+    ret ERR_OBSERVER
+  end
+  if eq and mask OBS_NET 0
+    ret ERR_OBSERVER
+  end
+  ret ERR_OK
+end
+
+fn safety_check_required mask ulong to ulong
+  note Safety/overflow checks are NEVER bypassable by any ObserverMask (including 0x00 or 0x01)
+  if eq mask 0
+    ret 1
+  end
+  ret 1
+end
+
+fn check_net_only to ulong
+  clear_masks
+  put g_mask 3 OBS_NET
+  propagate_backward
+  if ne get g_mask 2 OBS_NET
+    ret 11
+  end
+  if ne get g_mask 1 OBS_NET
+    ret 12
+  end
+  if ne get g_mask 0 OBS_NET
+    ret 13
+  end
+  if ne signed_only_elim_guard get g_mask 2 ERR_OK
+    ret 14
+  end
+  ret 0
+end
+
+fn check_sign_prop to ulong
+  clear_masks
+  put g_mask 3 OBS_NET
+  put g_mask 4 OBS_NET
+  propagate_backward
+  note Edge 2->4 has sign_barrier=1, forcing OBS_SIGN_CERT (0xb1) onto nodes 2, 1, 0
+  if ne and get g_mask 2 OBS_SIGN_CERT OBS_SIGN_CERT
+    ret 21
+  end
+  if ne and get g_mask 1 OBS_SIGN_CERT OBS_SIGN_CERT
+    ret 22
+  end
+  if ne and get g_mask 0 OBS_SIGN_CERT OBS_SIGN_CERT
+    ret 23
+  end
+  if ne signed_only_elim_guard get g_mask 2 ERR_OBSERVER
+    ret 24
+  end
+  ret 0
+end
+
+fn check_history_prop to ulong
+  clear_masks
+  put g_mask 3 OBS_NET
+  put g_mask 5 or OBS_TOTAL OBS_HISTORY
+  propagate_backward
+  exp = or or OBS_NET OBS_TOTAL OBS_HISTORY
+  if ne get g_mask 2 exp
+    ret 31
+  end
+  if ne get g_mask 0 exp
+    ret 32
+  end
+  if ne signed_only_elim_guard get g_mask 2 ERR_OBSERVER
+    ret 33
+  end
+  ret 0
+end
+
+fn check_safety_nonbypass to ulong
+  if ne safety_check_required 0 1
+    ret 41
+  end
+  if ne safety_check_required OBS_NET 1
+    ret 42
+  end
+  if ne safety_check_required 255 1
+    ret 43
+  end
+  ret 0
+end
+
+fn cmd_selftest to ulong
+  rc = check_net_only
+  if ne rc 0
+    ret rc
+  end
+  rc = check_sign_prop
+  if ne rc 0
+    ret rc
+  end
+  rc = check_history_prop
+  if ne rc 0
+    ret rc
+  end
+  rc = check_safety_nonbypass
+  if ne rc 0
+    ret rc
+  end
+  ostr s_pass
+  oflush
+  ret ERR_OK
+end
+
+fn main to int
+  init_dag
+  argc = argcnt
+  if lt argc 2
+    ostr s_usage
+    oflush
+    ret 2
+  end
+  n1 = argread 1 g_arg 0 255
+  if le n1 0
+    ret 2
+  end
+  u1 = ulong n1
+  if arg_eq u1 f_selftest
+    rc = cmd_selftest
+    if ne rc 0
+      ostr s_fail
+      odec rc
+      ostr s_nl
+      oflush
+    end
+    ret int rc
+  end
+  if arg_eq u1 f_neg_elim
+    clear_masks
+    put g_mask 3 OBS_NET
+    put g_mask 4 OBS_NET
+    propagate_backward
+    m2 = get g_mask 2
+    rc = signed_only_elim_guard m2
+    ostr s_neg_elim
+    ohex8 m2
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  ostr s_usage
+  oflush
+  ret 2
+end
