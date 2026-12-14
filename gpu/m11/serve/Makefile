@@ -172,3 +172,5 @@ preflight: plans
 	    done; \
 	  done
 	@echo M11_LAUNCH_PREFLIGHT_PASS
+
+include meter.mk
