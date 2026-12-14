@@ -1,0 +1,520 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note DigitalOcean single-GPU admission. Accept the complete size array from
+note doctl compute size list -o json. Never copy provider strings into argv.
+note Share rates.om and seed/json/json.om between the portable and live CLIs.
+text dq_slug "slug"
+text dq_available "available"
+text dq_regions "regions"
+text dq_price "price_hourly"
+text dq_info "gpu_info"
+text dq_model "model"
+text dq_vram "vram"
+text dq_count "count"
+text dq_amount "amount"
+text dq_unit "unit"
+text dq_gib "gib"
+text dq_mi300 "amd_mi300x"
+text dq_mi325 "amd_mi325x"
+text dq_h200 "nvidia_h200"
+text dq_b300 "nvidia_b300"
+text dq_portable "portable"
+text dq_amd "amd"
+text dq_hopper "h200"
+text dq_spot "spot"
+text dq_mi325only "mi325x"
+text dq_mi300only "mi300x"
+text dq_cmd "quote"
+text dq_burst "burst"
+text dq_tab "\t"
+text dq_lf "\n"
+text dq_header "slug\tregion\tmarket\tvram_gib\tcents_per_hour\tttl_sec\thold_cents\n"
+text dq_ondemand "on-demand"
+text dq_usage "quote MODE MIN_GIB HOURLY_CENTS JOB_CENTS TTL_SEC < sizes.json\n"
+text dq_empty "NO_ELIGIBLE_OFFER\n"
+note Request = mode, minimum GiB, maximum hourly cents, maximum job cents, TTL.
+note Selection = stable option number, hourly cents, reservation, GiB.
+global dq_req ulong 5
+global dq_best ulong 4
+global dq_seen uchar 5
+global dq_options ulong 2
+const DQ_SLUG ulong 1
+const DQ_AVAILABLE ulong 2
+const DQ_REGIONS ulong 3
+const DQ_PRICE ulong 4
+const DQ_INFO ulong 5
+const DQ_MODEL ulong 6
+const DQ_VRAM ulong 7
+const DQ_COUNT ulong 8
+const DQ_AMOUNT ulong 9
+const DQ_UNIT ulong 10
+
+
+fn dq_emit s view uchar * to void
+if ne write 1 s 0 len s long len s
+exit 74
+end
+end
+
+fn dq_decimal v ulong to void
+buf = new uchar 24 0
+n = do_fmt_u64 v buf
+dq_emit part buf 0 n
+end
+
+fn dq_mode s view uchar * to ulong
+if do_streq s dq_portable
+ret 1
+end
+if do_streq s dq_amd
+ret 2
+end
+if do_streq s dq_hopper
+ret 3
+end
+if do_streq s dq_spot
+ret 4
+end
+if do_streq s dq_mi325only
+ret 5
+end
+if do_streq s dq_mi300only
+ret 6
+end
+ret 0
+end
+
+fn dq_args to bool
+buf = new uchar 64 0
+ok = new ulong 1 0
+for i ulong 5
+n = argread add 2 i buf 0 64
+if or le n 0 ge n 64
+ret false
+end
+if eq i 0
+put dq_req 0 dq_mode part buf 0 ulong n
+else
+v = do_parse_u64 part buf 0 ulong n ok
+if eq get ok 0 0
+ret false
+end
+put dq_req i v
+end
+if eq get dq_req i 0
+ret false
+end
+end
+if gt get dq_req 1 288
+ret false
+end
+if or gt get dq_req 2 DO_MAX_CENTS_CAP gt get dq_req 3 DO_MAX_CENTS_CAP
+ret false
+end
+note Keep a full guard interval within the first hour.
+ret le get dq_req 4 sub 3600 DO_GUARD_SEC
+end
+
+fn dq_read src edit uchar * to ulong
+n = ulong 0
+while lt n len src bound 262144
+r = read 0 src n sub len src n
+if lt r 0
+exit 74
+end
+if eq r 0
+ret n
+end
+n = add n ulong r
+end
+exit 65
+end
+
+note Return the value token. Duplicate decision fields are ambiguous,
+note including JSON keys encoded with different escape sequences.
+fn dq_key src view uchar * pos ulong tag ulong to bool
+if eq tag DQ_SLUG
+ret js_streq src pos dq_slug
+end
+if eq tag DQ_AVAILABLE
+ret js_streq src pos dq_available
+end
+if eq tag DQ_REGIONS
+ret js_streq src pos dq_regions
+end
+if eq tag DQ_PRICE
+ret js_streq src pos dq_price
+end
+if eq tag DQ_INFO
+ret js_streq src pos dq_info
+end
+if eq tag DQ_MODEL
+ret js_streq src pos dq_model
+end
+if eq tag DQ_VRAM
+ret js_streq src pos dq_vram
+end
+if eq tag DQ_COUNT
+ret js_streq src pos dq_count
+end
+if eq tag DQ_AMOUNT
+ret js_streq src pos dq_amount
+end
+if eq tag DQ_UNIT
+ret js_streq src pos dq_unit
+end
+ret false
+end
+
+fn dq_field src view uchar * tape view uint * obj ulong tag ulong to ulong
+if ne js_type tape obj jsobj
+exit 65
+end
+k = js_first tape obj
+value = jsnone
+while ne k jsnone bound 65536
+pos = js_off tape k
+if dq_key src pos tag
+if ne value jsnone
+exit 65
+end
+value = add k 1
+end
+k = js_mnext tape k
+end
+if and eq value jsnone ne tag DQ_REGIONS
+exit 65
+end
+ret value
+end
+
+fn dq_number src view uchar * tape view uint * node ulong to ulong
+if ne js_type tape node jsnum
+exit 65
+end
+pos = js_off tape node
+if not js_isu src pos
+exit 65
+end
+ret js_tou src pos
+end
+
+note Parse cents directly from the JSON lexeme. Never truncate fractions.
+fn dq_cents src view uchar * tape view uint * node ulong to ulong
+if ne js_type tape node jsnum
+ret 0
+end
+n = js_span tape node
+if or eq n 0 gt n 10
+ret 0
+end
+p = js_off tape node
+v = ulong 0
+dec = false
+places = ulong 0
+for i ulong n bound 10
+c = ulong get src add p i
+if eq c 46
+dec = true
+else
+if or lt c 48 gt c 57
+ret 0
+end
+if dec
+places = add places 1
+end
+if le places 2
+v = add mul v 10 sub c 48
+else
+if ne c 48
+ret 0
+end
+end
+end
+end
+if eq places 0
+ret mul v 100
+end
+if eq places 1
+ret mul v 10
+end
+ret v
+end
+
+fn dq_gpu src view uchar * tape view uint * item ulong to ulong
+s = dq_field src tape item DQ_SLUG
+if ne js_type tape s jsstr
+exit 65
+end
+p = js_off tape s
+if js_streq src p DO_SLUG_MI300
+ret 1
+end
+if js_streq src p DO_SLUG_MI325
+ret 2
+end
+if js_streq src p DO_SLUG_H200
+ret 3
+end
+if js_streq src p DO_SLUG_B300
+ret 4
+end
+ret 0
+end
+
+fn dq_compatible id ulong to bool
+mode = get dq_req 0
+if eq mode 1
+ret true
+end
+if eq mode 2
+ret le id 2
+end
+if eq mode 5
+ret eq id 2
+end
+if eq mode 6
+ret eq id 1
+end
+ret eq id mode
+end
+
+fn dq_card id ulong src view uchar * pos ulong to ulong
+if and eq id 1 js_streq src pos dq_mi300
+ret 192
+end
+if and eq id 2 js_streq src pos dq_mi325
+ret 256
+end
+if and eq id 3 js_streq src pos dq_h200
+ret 141
+end
+if and eq id 4 js_streq src pos dq_b300
+ret 288
+end
+ret 0
+end
+
+fn dq_capacity src view uchar * tape view uint * info ulong id ulong to ulong
+nt = dq_field src tape info DQ_COUNT
+if ne dq_number src tape nt 1
+ret 0
+end
+model = dq_field src tape info DQ_MODEL
+if ne js_type tape model jsstr
+ret 0
+end
+expected = dq_card id src js_off tape model
+vram = dq_field src tape info DQ_VRAM
+unit = dq_field src tape vram DQ_UNIT
+if not js_streq src js_off tape unit dq_gib
+ret 0
+end
+amount = dq_field src tape vram DQ_AMOUNT
+if ne dq_number src tape amount expected
+ret 0
+end
+ret expected
+end
+
+fn dq_offer idx ulong rate ulong gib ulong quoted ulong to void
+if or eq rate 0 ne rate quoted
+ret
+end
+if or gt rate get dq_req 2 lt gib get dq_req 1
+ret
+end
+cost = do_hold_cents rate get dq_req 4
+if or eq cost 0 gt cost get dq_req 3
+ret
+end
+if ne get dq_best 0 0
+if gt rate get dq_best 1
+ret
+end
+if and eq rate get dq_best 1 ge idx get dq_best 0
+ret
+end
+end
+put dq_best 0 idx
+put dq_best 1 rate
+put dq_best 2 cost
+put dq_best 3 gib
+end
+
+fn dq_region src view uchar * pos ulong id ulong gib ulong price ulong to void
+if eq id 1
+if js_streq src pos DO_REG_ATL1
+dq_offer 1 do_slug_rate DO_SLUG_MI300 DO_REG_ATL1 gib price
+end
+end
+if eq id 2
+if js_streq src pos DO_REG_NYC2
+dq_offer 2 do_slug_rate DO_SLUG_MI325 DO_REG_NYC2 gib price
+end
+if js_streq src pos DO_REG_TOR1
+dq_offer 3 do_slug_rate DO_SLUG_MI325 DO_REG_TOR1 gib price
+end
+end
+if eq id 3
+if js_streq src pos DO_REG_ATL1
+dq_offer 4 do_slug_rate DO_SLUG_H200 DO_REG_ATL1 gib price
+end
+if js_streq src pos DO_REG_NYC2
+dq_offer 5 do_slug_rate DO_SLUG_H200 DO_REG_NYC2 gib price
+end
+end
+if eq id 4
+if js_streq src pos DO_REG_RIC1
+dq_offer 6 do_slug_rate DO_SLUG_B300 DO_REG_RIC1 gib price
+end
+end
+end
+
+fn dq_regions_in src view uchar * tape view uint * node ulong id ulong to void
+if eq js_type tape node jsnull
+ret
+end
+if ne js_type tape node jsarr
+exit 65
+end
+r = js_first tape node
+while ne r jsnone bound 65536
+if ne js_type tape r jsstr
+exit 65
+end
+p = js_off tape r
+dq_region src p id get dq_options 0 get dq_options 1
+r = js_enext tape r
+end
+end
+
+fn dq_item src view uchar * tape view uint * item ulong to void
+id = dq_gpu src tape item
+if eq id 0
+ret
+end
+if ne get dq_seen id 0
+exit 65
+end
+put dq_seen id 1
+if not dq_compatible id
+ret
+end
+a = dq_field src tape item DQ_AVAILABLE
+if ne js_type tape a jstrue
+ret
+end
+info = dq_field src tape item DQ_INFO
+put dq_options 0 dq_capacity src tape info id
+p = dq_field src tape item DQ_PRICE
+put dq_options 1 dq_cents src tape p
+r = dq_field src tape item DQ_REGIONS
+if eq r jsnone
+ret
+end
+dq_regions_in src tape r id
+end
+
+fn dq_choose to int
+if not dq_args
+exit 2
+end
+src = new uchar 262144 0
+tape = new uint 262160 0
+n = dq_read src
+if ne js_init tape 262144 32 0
+ret 65
+end
+if le js_parse src tape n 0
+ret 65
+end
+if ne js_type tape 0 jsarr
+ret 65
+end
+for i ulong 5
+put dq_seen i 0
+end
+put dq_best 0 0
+k = js_first tape 0
+while ne k jsnone bound 65536
+dq_item src tape k
+k = js_enext tape k
+end
+if eq get dq_best 0 0
+w = write 2 dq_empty 0 len dq_empty
+ret 67
+end
+ret 0
+end
+
+fn dq_copy dst edit uchar * src view uchar * to ulong
+for i ulong len src bound 64
+put dst i get src i
+end
+ret len src
+end
+
+fn dq_slug_out dst edit uchar * to ulong
+i = get dq_best 0
+if eq i 1
+ret dq_copy dst DO_SLUG_MI300
+end
+if or eq i 2 eq i 3
+ret dq_copy dst DO_SLUG_MI325
+end
+if or eq i 4 eq i 5
+ret dq_copy dst DO_SLUG_H200
+end
+ret dq_copy dst DO_SLUG_B300
+end
+
+fn dq_region_out dst edit uchar * to ulong
+i = get dq_best 0
+if or eq i 1 eq i 4
+ret dq_copy dst DO_REG_ATL1
+end
+if or eq i 2 eq i 5
+ret dq_copy dst DO_REG_NYC2
+end
+if eq i 3
+ret dq_copy dst DO_REG_TOR1
+end
+ret dq_copy dst DO_REG_RIC1
+end
+
+fn dq_print to void
+buf = new uchar 64 0
+dq_emit dq_header
+n = dq_slug_out buf
+dq_emit part buf 0 n
+dq_emit dq_tab
+n = dq_region_out buf
+dq_emit part buf 0 n
+dq_emit dq_tab
+if eq get dq_best 0 6
+dq_emit dq_spot
+else
+dq_emit dq_ondemand
+end
+dq_emit dq_tab
+dq_decimal get dq_best 3
+dq_emit dq_tab
+dq_decimal get dq_best 1
+dq_emit dq_tab
+dq_decimal get dq_req 4
+dq_emit dq_tab
+dq_decimal get dq_best 2
+dq_emit dq_lf
+end
+
+fn dq_quote to int
+if ne argcnt 7
+w = write 2 dq_usage 0 len dq_usage
+ret 2
+end
+rc = dq_choose
+if eq rc 0
+dq_print
+end
+ret rc
+end
