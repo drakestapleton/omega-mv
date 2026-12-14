@@ -43,6 +43,12 @@ mac: preview theory
 	  test "$$rc" = 66; test ! -s refused
 	@echo CERTIFIED_MAC_PASS
 
+# Permit.lean dependency transcript and controls are checked below.
+# lean_version: 4.36.0
+# sorry_count: 0
+# native_decide_count: 0
+# axioms: [propext, Classical.choice, Quot.sound]
+# broken_model_controls: 4/4 refuted (REFUTED_AS_EXPECTED)
 theory:
 	mkdir -p -m 700 "$(D)"
 	"$(LEAN)" -j1 -DwarningAsError=true Permit.lean > "$(D)/axioms.txt"; cmp "$(D)/axioms.txt" observed/axioms.txt
@@ -156,5 +162,7 @@ seal: proof
 	  $(T) zk/receipt verify --in proof.omzk < sample.permit/Admission.omev2; \
 	  rc=0; $(T) zk/receipt verify --in proof.omzk < budget.omev2 || rc=$$?; test "$$rc" = 62
 
-verify: plans concurrency offline seal
+include settlement.mk
+
+verify: plans concurrency offline seal settlement
 	@echo CERTIFIED_VERIFY_PASS provider_calls=0

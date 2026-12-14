@@ -7,6 +7,9 @@ qualified size, rate and region table. It requires one eligible card,
 the minimum VRAM, the requested family, an hourly ceiling and a per-job
 ceiling. An unavailable or changed offer is refused.
 
+The [settlement build](SETTLEMENT.md) adds an opt-in runner that seals the
+result after confirmed teardown and checks the two archived pilots offline.
+
 ## Offline verification
 
 Use a private checkout and a new empty output directory. The build
