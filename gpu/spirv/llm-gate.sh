@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Build shim. All case selection, execution and verdicts live in kit.om.
+# Build shim. Test cases, OpenCL calls and verdicts live in the seeded Omega units.
 set -eu
 case "$0" in
   */run-intel-uxl-kit.sh|run-intel-uxl-kit.sh)
@@ -13,8 +13,10 @@ mode=${1:---omega}
 if [ "$#" -gt 0 ]; then shift; fi
 case "$mode" in
   --omega) test "$#" = 0 ;;
+  --opencl) test "$#" = 3 || { test "$#" = 4 && test "$4" = --sweep; } || exit 1 ;;
+  --opencl-controls) test "$#" = 3 && test "$1" = pocl-exercise || exit 1 ;;
   --preflight|--xe-probe) ;;
-  *) echo "Unknown mode. This host build supports --omega, --preflight and --xe-probe." >&2; exit 1 ;;
+  *) echo "Use --omega, --opencl PROFILE PLATFORM DEVICE [--sweep], --opencl-controls pocl-exercise PLATFORM DEVICE, --preflight or --xe-probe." >&2; exit 1 ;;
 esac
 case "${OMEGA_KIT_TARGET:-$(uname -m)}" in
   aarch64|arm64) compiler=seed/out/omc; pin=df7fc6588cb997b19993179271e9563af0fbc75ca4e87d600138fd0c57a0e26b; target= ;;
@@ -42,17 +44,45 @@ case "$mode" in
     exit $?
     ;;
 esac
-for unit in llm_emit llm_conform llm_run verify isa batch launch sync preflight kit; do
-  case "$unit" in
-    launch|isa|batch) set -- gpu/intel/xe/encode.om "gpu/intel/xe/$unit.om" ;;
-    sync) set -- gpu/intel/xe/tests/sync.om ;;
-    kit) set -- seed/build/common.om gpu/spirv/kit.om ;;
-    *) set -- "gpu/spirv/$unit.om" ;;
-  esac
+build_omega_unit() {
+  unit=$1
+  shift
   { if [ -n "$target" ]; then echo "$target"; fi; cat "$@"; } > "$work/unit.om"
   "$compiler" < "$work/unit.om" > "$work/$unit"
   "$compiler" < "$work/unit.om" > "$work/rebuilt"
   cmp "$work/$unit" "$work/rebuilt"
   chmod 755 "$work/$unit"
+}
+for unit in llm_emit llm_conform llm_run verify icd_link; do
+  build_omega_unit "$unit" "gpu/spirv/$unit.om"
 done
-timeout 600 "$work/kit" "$work"
+build_omega_unit kit seed/build/common.om gpu/spirv/kit.om
+# Only the import slot may be first. Remove the second om2 directive.
+sed '1d' seed/build/common.om > "$work/common.om"
+entry=gpu/spirv/opencl_main.om
+if [ "$mode" = --opencl-controls ]; then entry=gpu/spirv/tests/icd_live.om; fi
+build_omega_unit opencl.raw gpu/spirv/icd_slot.om "$work/common.om" gpu/spirv/opencl.om "$entry"
+"$work/icd_link" < "$work/opencl.raw" > "$work/opencl"
+"$work/icd_link" < "$work/rebuilt" > "$work/linked-again"
+cmp "$work/opencl" "$work/linked-again"
+chmod 755 "$work/opencl"
+linked_digest=$(sha256sum "$work/opencl")
+echo "linked_opencl_sha256=${linked_digest%% *}"
+timeout -k 10 600 "$work/kit" "$work" prepare
+if [ "$mode" != --omega ]; then
+  timeout -k 10 1800 "$work/opencl" "$work" "$@"
+  exit $?
+fi
+# Host checks never execute a linked binary or load the vendor runtime.
+build_omega_unit opencl_test seed/build/common.om gpu/spirv/opencl.om gpu/spirv/tests/icd_mock.om gpu/spirv/tests/opencl_test.om
+if ! timeout -k 10 120 "$work/opencl_test" "$work" > "$work/controls.log" 2>&1; then
+  cat "$work/controls.log" >&2
+  exit 1
+fi
+tail -1 "$work/controls.log"
+for unit in isa batch launch; do
+  build_omega_unit "$unit" gpu/intel/xe/encode.om "gpu/intel/xe/$unit.om"
+done
+build_omega_unit sync gpu/intel/xe/tests/sync.om
+build_omega_unit preflight gpu/spirv/preflight.om
+timeout -k 10 600 "$work/kit" "$work"
