@@ -1,10 +1,12 @@
-# Omega — The Language of Intelligence
+# Omega, the language of *Open Intelligence.*
 
 ![Omega logo: braided strands forming the Omega symbol above the word OMEGA](docs/img/omega-logo.png) ![Sovereign Intelligence wordmark: a small ember square before the name](docs/img/sovereign-intelligence-logo.png)
 
-**One shared tongue for humans, agents, proofs, and bare silicon — the unforgiving machine-native binary contract for deterministic self-play.**
+**Write a model operation once. Inspect the instructions a machine will run.**
 
-Omega is the language of intelligence — a pure seeded (`OM-2`) self-hosting compiler and binary contract built as an AlphaZero-style deterministic habitat for AI agents on bare silicon, not a library chasing Python, C++, or CUDA developer adoption. Readable infix and Lean 4 proofs for humans, compact prefix and Omegese for agents, and direct CPU/GPU machine code share one exact semantic identity: every wrong bit, missing bound, or unverified claim fails closed at compile or gate time. It compiles a model server into one small static file that drives the GPU directly. This is what was measured:
+Omega grows its own compiler from a small seed. Its [tile compiler](gpu/tile/README.md) turns model operations into code for CPUs and GPUs. It checks the schedule against the target's resources and emits a certificate you can inspect. [Open Intelligence](https://interplane.io/drakestapleton/open-intelligence) uses Omega to let people choose which computers can work together in a private pool.
+
+Omega also compiles a model server into a single static executable. These measurements come from the linked runs on one NVIDIA GB10.
 
 | What you get | What was measured | Record |
 | --- | --- | --- |
@@ -70,7 +72,7 @@ makes programs for 64-bit Arm Linux. The website has the prebuilt compiler and a
 
 ## What Omega is
 
-Omega is the language of intelligence — the shared foundation of AienOS and Sovereign Intelligence (SI): the language, the runtime, the GPU layer, and the models that run on them.
+Omega provides the language, runtime, and GPU layer used by AienOS and Sovereign Intelligence (SI). People and agents can follow an operation from its source through the compiler to the machine instructions and the checks that accompany them.
 
 The aim is one path a person can inspect from start to finish. A hand-written seed of a few hundred bytes grows,
 one small step at a time, into the compiler. That compiler is meant to build everything else, with no step
