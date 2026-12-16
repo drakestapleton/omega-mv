@@ -377,9 +377,9 @@ new_sg = (
 )
 assert s.count(old_sg) == 1
 s = s.replace(old_sg, new_sg, 1)
-assert sha(s.encode()) == 'e1b19576c759b78cb3febb761e1e6409ea29694dfe7abda9d20248db433f5852'
+assert sha(s.encode()) == 'fade440bf294a579063046d9bcea980e47d947872d64b99ed05535faebaa0ffc'
 image = subprocess.run([raw], input=s.encode(), capture_output=True, check=True, timeout=180).stdout
-assert sha(image) == '58f91dbdebf6ba0d4d17a12372897916dbf3b7d6cb62a3d17a607d91b21ba766'
+assert sha(image) == '6ce6b19fc4eb3ddf80e0ef94b3fd68b920795da762c2586a0d0538987e32cb77'
 out.write_bytes(image); out.chmod(0o700)
 p = subprocess.run([out], input=probe, capture_output=True, check=True, timeout=60)
 exe = out.with_name('bool-probe-final')
