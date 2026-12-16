@@ -1,0 +1,492 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/ir.om: Pure seeded OM-2 Composable Tile IR + Order-Independent SEMANTIC_ID + SSA Interval Lowering.
+note Library unit (no om2 header, no fn main; prefix ti_ / TI_).
+note Composes after: seed/ng/sha256.om + seed/ng/target/target_desc.om + seed/ng/target/chips_tsv.om + seed/ng/target/regalloc.om.
+note Compatible with a64macos (Apple Silicon), a64linux (DGX Spark), and x86linux.
+
+const TI_MAX_NODES ulong 16
+const TI_NO_DEP ulong 255
+
+note Four composable Tile IR primitives
+const TI_PRIM_BIT_UNPACK ulong 1
+const TI_PRIM_SYSTOLIC_MMA ulong 2
+const TI_PRIM_ORDERED_REDUCE ulong 3
+const TI_PRIM_PERSISTENT_LOOP ulong 4
+
+note Seven canonical inference recipes unified onto the 4 primitives
+const TI_OP_NONE ulong 0
+const TI_OP_FP8_GEMV ulong 1
+const TI_OP_MXFP4_GEMV ulong 2
+const TI_OP_ROPE_F32 ulong 3
+const TI_OP_SDPA_TILE ulong 4
+const TI_OP_XMX_DPAS_BF16 ulong 5
+const TI_OP_GDN_STEP ulong 6
+const TI_OP_MXFP4_MOE_GEMM ulong 7
+const TI_OP_COUNT ulong 7
+
+note Node semantic flags
+const TI_NF_BITSHIFT ulong 1
+const TI_NF_CAUSAL ulong 2
+const TI_NF_ALIBI ulong 4
+const TI_NF_CONTRACTION_OFF ulong 8
+const TI_NF_PERSISTENT ulong 16
+const TI_NF_XMX ulong 32
+const TI_NF_GDN_STATE ulong 64
+const TI_NF_MSDF_PRUNE ulong 128
+
+note Active Tile IR graph state
+global ti_op_id ulong 1
+global ti_ncnt ulong 1
+global ti_nprim ulong 16
+global ti_nstage ulong 16
+global ti_nm ulong 16
+global ti_nn ulong 16
+global ti_nk ulong 16
+global ti_nregs ulong 16
+global ti_nsmem ulong 16
+global ti_nflags ulong 16
+global ti_ndep ulong 16
+global ti_ord ulong 16
+
+note Kernel-level physical & OM-3 contract requirements
+global ti_acc_regs ulong 1
+global ti_req_smem ulong 1
+global ti_req_l2_kb ulong 1
+global ti_req_subg ulong 1
+global ti_req_mma ulong 1
+global ti_req_feat ulong 1
+global ti_cryst_bytes ulong 1
+global ti_obs_mask ulong 1
+global ti_dom_units ulong 1
+global ti_extra_regs ulong 1
+
+note Canonical 32-byte order-independent SEMANTIC_ID (FIPS 180-4 SHA-256)
+global ti_sem_id uchar 32
+global ti_ser_pos ulong 1
+
+text ti_s_op1 "fp8_gemv"
+text ti_s_op2 "mxfp4_gemv"
+text ti_s_op3 "rope_f32"
+text ti_s_op4 "sdpa_tile"
+text ti_s_op5 "xmx_dpas_bf16"
+text ti_s_op6 "gdn_step"
+text ti_s_op7 "mxfp4_moe_gemm"
+text ti_s_unk "unknown"
+text ti_s_oxir "OXIR1"
+
+fn tiReset to void
+  put ti_op_id 0 0
+  put ti_ncnt 0 0
+  put ti_acc_regs 0 0
+  put ti_req_smem 0 0
+  put ti_req_l2_kb 0 0
+  put ti_req_subg 0 0
+  put ti_req_mma 0 0
+  put ti_req_feat 0 0
+  put ti_cryst_bytes 0 0
+  put ti_obs_mask 0 1
+  put ti_dom_units 0 1
+  put ti_extra_regs 0 0
+  for i ulong 16
+    put ti_nprim i 0
+    put ti_nstage i 0
+    put ti_nm i 0
+    put ti_nn i 0
+    put ti_nk i 0
+    put ti_nregs i 0
+    put ti_nsmem i 0
+    put ti_nflags i 0
+    put ti_ndep i TI_NO_DEP
+    put ti_ord i i
+  end
+  for j ulong 32
+    put ti_sem_id j uchar 0
+  end
+end
+
+fn ti_add_node prim ulong stage ulong m ulong n ulong k ulong to ulong
+  id = get ti_ncnt 0
+  if ge id TI_MAX_NODES
+    ret TI_NO_DEP
+  end
+  put ti_nprim id prim
+  put ti_nstage id stage
+  put ti_nm id m
+  put ti_nn id n
+  put ti_nk id k
+  put ti_nregs id 0
+  put ti_nsmem id 0
+  put ti_nflags id 0
+  put ti_ndep id TI_NO_DEP
+  put ti_ncnt 0 add id 1
+  ret id
+end
+
+fn ti_set_node_meta id ulong regs ulong smem ulong flags ulong dep ulong to void
+  if ge id TI_MAX_NODES
+    ret
+  end
+  put ti_nregs id regs
+  put ti_nsmem id smem
+  put ti_nflags id flags
+  put ti_ndep id dep
+end
+
+fn ti_set_reqs smem ulong l2kb ulong subg ulong mma ulong cryst ulong to void
+  put ti_req_smem 0 smem
+  put ti_req_l2_kb 0 l2kb
+  put ti_req_subg 0 subg
+  put ti_req_mma 0 mma
+  put ti_cryst_bytes 0 cryst
+end
+
+fn ti_str_eq buf view uchar * blen ulong pat view uchar * to bool
+  if ne blen len pat
+    ret false
+  end
+  for i ulong blen bound 64
+    if ne get buf i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tiFindOp buf view uchar * blen ulong to ulong
+  if ti_str_eq buf blen ti_s_op1
+    ret TI_OP_FP8_GEMV
+  end
+  if ti_str_eq buf blen ti_s_op2
+    ret TI_OP_MXFP4_GEMV
+  end
+  if ti_str_eq buf blen ti_s_op3
+    ret TI_OP_ROPE_F32
+  end
+  if ti_str_eq buf blen ti_s_op4
+    ret TI_OP_SDPA_TILE
+  end
+  if ti_str_eq buf blen ti_s_op5
+    ret TI_OP_XMX_DPAS_BF16
+  end
+  if ti_str_eq buf blen ti_s_op6
+    ret TI_OP_GDN_STEP
+  end
+  if ti_str_eq buf blen ti_s_op7
+    ret TI_OP_MXFP4_MOE_GEMM
+  end
+  ret TI_OP_NONE
+end
+
+fn tiWriteOpName fd int opId ulong to void
+  if eq opId TI_OP_FP8_GEMV
+    ctWriteAll fd ti_s_op1
+    ret
+  end
+  if eq opId TI_OP_MXFP4_GEMV
+    ctWriteAll fd ti_s_op2
+    ret
+  end
+  if eq opId TI_OP_ROPE_F32
+    ctWriteAll fd ti_s_op3
+    ret
+  end
+  if eq opId TI_OP_SDPA_TILE
+    ctWriteAll fd ti_s_op4
+    ret
+  end
+  if eq opId TI_OP_XMX_DPAS_BF16
+    ctWriteAll fd ti_s_op5
+    ret
+  end
+  if eq opId TI_OP_GDN_STEP
+    ctWriteAll fd ti_s_op6
+    ret
+  end
+  if eq opId TI_OP_MXFP4_MOE_GEMM
+    ctWriteAll fd ti_s_op7
+    ret
+  end
+  ctWriteAll fd ti_s_unk
+end
+
+fn ti_build_fp8_gemv to void
+  put ti_op_id 0 TI_OP_FP8_GEMV
+  put ti_acc_regs 0 12
+  ti_set_reqs 4096 256 0 0 1536
+  n0 = ti_add_node TI_PRIM_BIT_UNPACK 0 1 16 64
+  ti_set_node_meta n0 8 2048 or TI_NF_BITSHIFT TI_NF_CONTRACTION_OFF TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_ORDERED_REDUCE 1 1 16 64
+  ti_set_node_meta n1 4 2048 TI_NF_CONTRACTION_OFF n0
+end
+
+fn ti_build_mxfp4_gemv to void
+  put ti_op_id 0 TI_OP_MXFP4_GEMV
+  put ti_acc_regs 0 12
+  ti_set_reqs 4096 256 0 0 1792
+  n0 = ti_add_node TI_PRIM_BIT_UNPACK 0 1 16 64
+  ti_set_node_meta n0 10 2048 or TI_NF_BITSHIFT TI_NF_CONTRACTION_OFF TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_ORDERED_REDUCE 1 1 16 64
+  ti_set_node_meta n1 4 2048 TI_NF_CONTRACTION_OFF n0
+end
+
+fn ti_build_rope_f32 to void
+  put ti_op_id 0 TI_OP_ROPE_F32
+  put ti_acc_regs 0 8
+  ti_set_reqs 2048 128 0 0 1024
+  n0 = ti_add_node TI_PRIM_PERSISTENT_LOOP 0 1 64 2
+  ti_set_node_meta n0 4 0 TI_NF_PERSISTENT TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_ORDERED_REDUCE 1 1 64 2
+  ti_set_node_meta n1 6 2048 TI_NF_CONTRACTION_OFF n0
+end
+
+fn ti_build_sdpa_tile swapOrd ulong to void
+  put ti_op_id 0 TI_OP_SDPA_TILE
+  put ti_acc_regs 0 16
+  ti_set_reqs 16384 1024 0 0 3072
+  n0 = ti_add_node TI_PRIM_PERSISTENT_LOOP 0 16 16 64
+  ti_set_node_meta n0 4 0 or TI_NF_PERSISTENT TI_NF_CAUSAL TI_NO_DEP
+  n1 = ulong 0
+  n2 = ulong 0
+  if eq swapOrd 0
+    n1 = ti_add_node TI_PRIM_SYSTOLIC_MMA 1 16 16 64
+    ti_set_node_meta n1 12 8192 or TI_NF_CAUSAL TI_NF_CONTRACTION_OFF n0
+    n2 = ti_add_node TI_PRIM_ORDERED_REDUCE 1 16 16 1
+    ti_set_node_meta n2 8 4096 or TI_NF_ALIBI TI_NF_CONTRACTION_OFF n0
+  else
+    n2 = ti_add_node TI_PRIM_ORDERED_REDUCE 1 16 16 1
+    ti_set_node_meta n2 8 4096 or TI_NF_ALIBI TI_NF_CONTRACTION_OFF n0
+    n1 = ti_add_node TI_PRIM_SYSTOLIC_MMA 1 16 16 64
+    ti_set_node_meta n1 12 8192 or TI_NF_CAUSAL TI_NF_CONTRACTION_OFF n0
+  end
+  n3 = ti_add_node TI_PRIM_ORDERED_REDUCE 2 16 16 64
+  ti_set_node_meta n3 4 4096 TI_NF_CONTRACTION_OFF n1
+end
+
+fn ti_build_xmx_dpas to void
+  put ti_op_id 0 TI_OP_XMX_DPAS_BF16
+  put ti_acc_regs 0 16
+  ti_set_reqs 8192 512 16 128 1536
+  n0 = ti_add_node TI_PRIM_BIT_UNPACK 0 8 16 16
+  ti_set_node_meta n0 6 4096 TI_NF_XMX TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_SYSTOLIC_MMA 1 8 16 16
+  ti_set_node_meta n1 10 4096 or TI_NF_XMX TI_NF_CONTRACTION_OFF n0
+end
+
+fn ti_build_gdn_step to void
+  put ti_op_id 0 TI_OP_GDN_STEP
+  put ti_acc_regs 0 14
+  ti_set_reqs 12288 512 0 0 2304
+  n0 = ti_add_node TI_PRIM_PERSISTENT_LOOP 0 16 16 32
+  ti_set_node_meta n0 4 0 or TI_NF_PERSISTENT TI_NF_GDN_STATE TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_BIT_UNPACK 1 16 16 32
+  ti_set_node_meta n1 8 4096 or TI_NF_BITSHIFT TI_NF_GDN_STATE n0
+  n2 = ti_add_node TI_PRIM_ORDERED_REDUCE 2 16 16 32
+  ti_set_node_meta n2 8 8192 or TI_NF_GDN_STATE TI_NF_CONTRACTION_OFF n1
+end
+
+fn ti_build_mxfp4_moe swapOrd ulong to void
+  put ti_op_id 0 TI_OP_MXFP4_MOE_GEMM
+  put ti_acc_regs 0 20
+  ti_set_reqs 32768 4096 0 0 3584
+  n0 = ti_add_node TI_PRIM_PERSISTENT_LOOP 0 16 32 64
+  ti_set_node_meta n0 6 4096 or TI_NF_PERSISTENT TI_NF_MSDF_PRUNE TI_NO_DEP
+  n1 = ulong 0
+  n2 = ulong 0
+  if eq swapOrd 0
+    n1 = ti_add_node TI_PRIM_BIT_UNPACK 1 16 32 64
+    ti_set_node_meta n1 12 8192 or TI_NF_BITSHIFT TI_NF_CONTRACTION_OFF n0
+    n2 = ti_add_node TI_PRIM_ORDERED_REDUCE 1 16 32 1
+    ti_set_node_meta n2 6 4096 or TI_NF_MSDF_PRUNE TI_NF_CONTRACTION_OFF n0
+  else
+    n2 = ti_add_node TI_PRIM_ORDERED_REDUCE 1 16 32 1
+    ti_set_node_meta n2 6 4096 or TI_NF_MSDF_PRUNE TI_NF_CONTRACTION_OFF n0
+    n1 = ti_add_node TI_PRIM_BIT_UNPACK 1 16 32 64
+    ti_set_node_meta n1 12 8192 or TI_NF_BITSHIFT TI_NF_CONTRACTION_OFF n0
+  end
+  n3 = ti_add_node TI_PRIM_SYSTOLIC_MMA 2 16 32 64
+  ti_set_node_meta n3 10 16384 TI_NF_CONTRACTION_OFF n1
+end
+
+fn tiBuildRecipe opId ulong swapOrd ulong to bool
+  tiReset
+  if eq opId TI_OP_FP8_GEMV
+    ti_build_fp8_gemv
+    ret true
+  end
+  if eq opId TI_OP_MXFP4_GEMV
+    ti_build_mxfp4_gemv
+    ret true
+  end
+  if eq opId TI_OP_ROPE_F32
+    ti_build_rope_f32
+    ret true
+  end
+  if eq opId TI_OP_SDPA_TILE
+    ti_build_sdpa_tile swapOrd
+    ret true
+  end
+  if eq opId TI_OP_XMX_DPAS_BF16
+    ti_build_xmx_dpas
+    ret true
+  end
+  if eq opId TI_OP_GDN_STEP
+    ti_build_gdn_step
+    ret true
+  end
+  if eq opId TI_OP_MXFP4_MOE_GEMM
+    ti_build_mxfp4_moe swapOrd
+    ret true
+  end
+  ret false
+end
+
+note Canonical comparator for order-independent Omega X SEMANTIC_ID hashing
+fn ti_node_gt a ulong b ulong to bool
+  if ne get ti_nstage a get ti_nstage b
+    ret gt get ti_nstage a get ti_nstage b
+  end
+  if ne get ti_nprim a get ti_nprim b
+    ret gt get ti_nprim a get ti_nprim b
+  end
+  if ne get ti_nm a get ti_nm b
+    ret gt get ti_nm a get ti_nm b
+  end
+  if ne get ti_nn a get ti_nn b
+    ret gt get ti_nn a get ti_nn b
+  end
+  if ne get ti_nk a get ti_nk b
+    ret gt get ti_nk a get ti_nk b
+  end
+  if ne get ti_nflags a get ti_nflags b
+    ret gt get ti_nflags a get ti_nflags b
+  end
+  if ne get ti_nregs a get ti_nregs b
+    ret gt get ti_nregs a get ti_nregs b
+  end
+  ret gt get ti_nsmem a get ti_nsmem b
+end
+
+fn ti_sort_nodes to void
+  n = get ti_ncnt 0
+  for i ulong n bound 16
+    put ti_ord i i
+  end
+  for i ulong n bound 16
+    if gt i 0
+      j = i
+      while gt j 0 bound 16
+        jm = sub j 1
+        ojm = get ti_ord jm
+        oj = get ti_ord j
+        if not ti_node_gt ojm oj
+          break
+        end
+        put ti_ord jm oj
+        put ti_ord j ojm
+        j = jm
+      end
+    end
+  end
+end
+
+fn ti_ser_u8 v ulong to void
+  p = get ti_ser_pos 0
+  if lt p 4096
+    put sh_dat p uchar and v 255
+    put ti_ser_pos 0 add p 1
+  end
+end
+
+fn ti_ser_u64 v ulong to void
+  for i ulong 8 bound 8
+    ti_ser_u8 shr v mul i 8
+  end
+end
+
+fn tiComputeSemanticId to void
+  ti_sort_nodes
+  put ti_ser_pos 0 0
+  for i ulong len ti_s_oxir bound 8
+    ti_ser_u8 ulong get ti_s_oxir i
+  end
+  ti_ser_u8 1
+  ti_ser_u64 get ti_op_id 0
+  ti_ser_u64 get ti_acc_regs 0
+  ti_ser_u64 get ti_req_smem 0
+  ti_ser_u64 get ti_req_l2_kb 0
+  ti_ser_u64 get ti_req_subg 0
+  ti_ser_u64 get ti_req_mma 0
+  ti_ser_u64 get ti_req_feat 0
+  ti_ser_u64 get ti_obs_mask 0
+  ti_ser_u64 get ti_ncnt 0
+  n = get ti_ncnt 0
+  for k ulong n bound 16
+    id = get ti_ord k
+    ti_ser_u64 get ti_nstage id
+    ti_ser_u64 get ti_nprim id
+    ti_ser_u64 get ti_nm id
+    ti_ser_u64 get ti_nn id
+    ti_ser_u64 get ti_nk id
+    ti_ser_u64 get ti_nregs id
+    ti_ser_u64 get ti_nsmem id
+    ti_ser_u64 get ti_nflags id
+  end
+  sh_all get ti_ser_pos 0
+  for j ulong 32 bound 32
+    put ti_sem_id j get sh_dig j
+  end
+end
+
+fn tiSemIdEq a view uchar * to bool
+  if lt len a 32
+    ret false
+  end
+  for i ulong 32 bound 32
+    if ne get ti_sem_id i get a i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tiSemIdLe64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8 bound 8
+    v = or v shl ulong get ti_sem_id add off i mul i 8
+  end
+  ret v
+end
+
+fn tiWriteSemIdHex fd int to void
+  for i ulong 32 bound 32
+    b = uint get ti_sem_id i
+    put ct_numbuf 0 sh_hexd and shr b 4 15
+    put ct_numbuf 1 sh_hexd and b 15
+    k = write fd ct_numbuf 0 2
+  end
+end
+
+note Concrete SSA live-interval lowering into seed/ng/target/regalloc.om
+note Persistent accumulators live [0..70]; stage-s nodes live [s*10 .. s*10+14] (adjacent pipeline overlap).
+fn tiLowerIntervals to ulong
+  raReset
+  acc = get ti_acc_regs 0
+  for a ulong acc bound 128
+    z = raAddInterval 0 70 RA_SPILL
+  end
+  n = get ti_ncnt 0
+  for i ulong n bound 16
+    st = get ti_nstage i
+    nr = get ti_nregs i
+    s0 = mul st 10
+    e0 = add s0 14
+    for r ulong nr bound 64
+      z = raAddInterval s0 e0 RA_SPILL
+    end
+  end
+  ex = get ti_extra_regs 0
+  for x ulong ex bound 128
+    z = raAddInterval 10 24 RA_SPILL
+  end
+  ret raComputePeakLive
+end
