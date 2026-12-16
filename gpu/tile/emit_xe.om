@@ -7,7 +7,6 @@ note shl 0x69, math 0x38, send.ugm/gtwy 0x31, sync.nop 0x01, dpas 0x59) for all 
 note and runs an independent SWSB scoreboard, GRF-ceiling, L0I-cap, and EOT verifier before writing output.
 note Scope: ISA-VALIDATED / HOST_VERIFIED; physical_intel_gpu=NOT_RUN.
 
-const TX_MAX_BYTES ulong 16384
 const TX_OK ulong 0
 const TX_ERR_TARGET ulong 1
 const TX_ERR_ALIGN ulong 2
@@ -16,7 +15,11 @@ const TX_ERR_SWSB ulong 4
 const TX_ERR_EOT ulong 5
 const TX_ERR_ICAP ulong 6
 
-global tx_bin uchar 16384
+const TX_FAST_CAP ulong 4096
+
+global tx_fast uchar 4096
+global tx_bin uchar *
+global tx_use_dyn ulong 1
 global tx_len ulong 1
 global tx_ninst ulong 1
 global tx_max_grf ulong 1
@@ -36,25 +39,67 @@ text tx_s_eswsb "SWSB_SCOREBOARD_HAZARD"
 text tx_s_eeot "MISSING_EOT_SEND"
 text tx_s_eicap "L0I_CAP_BREACH"
 
+fn tx_put8 off ulong b uchar to void inline
+  if eq get tx_use_dyn 0 0
+    put tx_fast off b
+  else
+    put tx_bin off b
+  end
+end
+
+fn tx_get8 off ulong to uchar inline
+  if eq get tx_use_dyn 0 0
+    ret get tx_fast off
+  end
+  ret get tx_bin off
+end
+
 fn tx_put32 off ulong v ulong to void
   for i ulong 4
-    put tx_bin add off i uchar and shr v mul i 8 255
+    tx_put8 add off i uchar and shr v mul i 8 255
   end
 end
 
 fn tx_get32 off ulong to ulong
   v = ulong 0
   for i ulong 4
-    v = or v shl ulong get tx_bin add off i mul i 8
+    v = or v shl ulong tx_get8 add off i mul i 8
   end
   ret v
 end
 
+fn tx_ensure_bin need ulong to void
+  if eq get tx_use_dyn 0 0
+    if le need TX_FAST_CAP
+      ret
+    end
+  end
+  cur = len tx_bin
+  if gt need cur
+    nc = mul cur 2
+    if lt nc mul TX_FAST_CAP 2
+      nc = mul TX_FAST_CAP 2
+    end
+    if lt nc need
+      nc = need
+    end
+    r = enlarge tx_bin nc
+    if lt r 0
+      trap 11
+    end
+  end
+  if eq get tx_use_dyn 0 0
+    n = get tx_len 0
+    for i ulong n bound 4096
+      put tx_bin i get tx_fast i
+    end
+    put tx_use_dyn 0 1
+  end
+end
+
 fn tx_inst a ulong b ulong c ulong d ulong to void
   p = get tx_len 0
-  if gt add p 16 TX_MAX_BYTES
-    ret
-  end
+  tx_ensure_bin add p 16
   tx_put32 p a
   tx_put32 add p 4 b
   tx_put32 add p 8 c
@@ -306,6 +351,53 @@ fn tx_body_mxfp4_moe to void
   tx_store 22
 end
 
+note Op 8 (Composite Frontier): Fused RMSNorm + 2-Expert MXFP4 MoE GEMM (composed from RMSNorm + MoE stages)
+fn tx_body_rmsnorm_moe to void
+  tx_lanes 4 2 2
+  tx_addr 6 0 4
+  tx_addr 8 1 4
+  tx_addr 10 2 4
+  for k ulong 16
+    tx_fetch add 24 k 8
+    tx_step 8 64
+  end
+  tx_fetch 42 8
+  tx_step 8 64
+  tx_fetch 43 8
+  tx_zero 44
+  for k ulong 16
+    tx_fp 0x41 45 add 24 k add 24 k
+    tx_fp 0x40 44 44 45
+  end
+  note Hardware Xe2 math.rsqt (inv-sqrt opcode 0x38, SBID.0) + SWSB sync.nop -> normalize register-resident x[24..39]
+  tx_inst 0x80102038 0x2d050a20 0x2c100004 0
+  tx_waitdst 0
+  for k ulong 16
+    tx_fp 0x41 add 24 k add 24 k 45
+  end
+  tx_zero 40
+  for k ulong 16
+    tx_fetch 20 6
+    tx_plusprod 40 20 add 24 k
+    tx_step 6 64
+  end
+  tx_fetch 20 6
+  tx_step 6 64
+  tx_fp 0x41 40 40 20
+  tx_fp 0x41 40 40 42
+  tx_zero 41
+  for k ulong 16
+    tx_fetch 20 6
+    tx_plusprod 41 20 add 24 k
+    tx_step 6 64
+  end
+  tx_fetch 20 6
+  tx_fp 0x41 41 41 20
+  tx_fp 0x41 41 41 43
+  tx_fp 0x40 22 40 41
+  tx_store 22
+end
+
 note Independent 128-bit Xe2/Xe3/Xe3P EU ISA + SWSB Scoreboard + GRF Ceiling + EOT Auditor
 fn txAuditXeIsa cid ulong to ulong
   put tx_audit_err 0 TX_OK
@@ -334,7 +426,7 @@ fn txAuditXeIsa cid ulong to ulong
     put tx_audit_err 0 TX_ERR_EOT
     ret TB_ERR_BUDGET
   end
-  for i ulong ni bound 1024
+  for i ulong ni bound 1048576
     off = mul i 16
     dw0 = tx_get32 off
     dw1 = tx_get32 add off 4
@@ -399,8 +491,9 @@ end
 
 fn tx_hash_bin to void
   nb = get tx_len 0
-  for i ulong nb bound 16384
-    put sh_dat i get tx_bin i
+  shEnsure nb
+  for i ulong nb bound 1048576
+    put sh_dat i tx_get8 i
   end
   sh_all nb
   for j ulong 32 bound 32
@@ -446,8 +539,9 @@ fn txWriteAuditErr fd int code ulong to void
 end
 
 note Proof-gated native Xe2/Xe3/Xe3P 128-bit EU ISA emission + independent SWSB audit
-fn txEmitToBuf cid ulong opId ulong mutNoSwsb ulong to ulong
+fn txEmitToBufOpt cid ulong opId ulong mutNoSwsb ulong needSha ulong to ulong
   put tx_len 0 0
+  put tx_use_dyn 0 0
   put tx_audit_err 0 TX_OK
   put tx_mut_noswsb 0 mutNoSwsb
   if ge cid ctCount
@@ -491,6 +585,9 @@ fn txEmitToBuf cid ulong opId ulong mutNoSwsb ulong to ulong
   if eq opId TI_OP_MXFP4_MOE_GEMM
     tx_body_mxfp4_moe
   end
+  if eq opId TI_OP_RMSNORM_MOE
+    tx_body_rmsnorm_moe
+  end
   note EOT thread-spawner epilogue
   tx_inst 0x80100961 0x7f050220 0x00100004 0
   tx_inst 0x80012531 4 0x30207f0c 0
@@ -499,8 +596,14 @@ fn txEmitToBuf cid ulong opId ulong mutNoSwsb ulong to ulong
     put tb_last_rsn 0 TB_RSN_COLOR_INVALID
     ret arc
   end
-  tx_hash_bin
+  if ne needSha 0
+    tx_hash_bin
+  end
   ret TB_OK
+end
+
+fn txEmitToBuf cid ulong opId ulong mutNoSwsb ulong to ulong
+  ret txEmitToBufOpt cid opId mutNoSwsb 1
 end
 
 fn txWriteBinFile path view uchar * plen ulong to ulong
@@ -508,20 +611,34 @@ fn txWriteBinFile path view uchar * plen ulong to ulong
   if or eq plen 0 or gt plen len path eq nb 0
     ret TB_ERR_IO
   end
-  fd = fopen path 0 plen 577 420
-  if lt fd 0
-    ret TB_ERR_IO
+  isOut = and eq plen 1 eq get path 0 uchar 45
+  ifd = int 1
+  if not isOut
+    fd = fopen path 0 plen 577 420
+    if lt fd 0
+      ret TB_ERR_IO
+    end
+    ifd = int fd
   end
-  ifd = int fd
   p = ulong 0
-  while lt p nb bound 256
-    w = write ifd tx_bin p sub nb p
+  useDyn = get tx_use_dyn 0
+  while lt p nb bound 65536
+    w = long 0
+    if eq useDyn 0
+      w = write ifd tx_fast p sub nb p
+    else
+      w = write ifd tx_bin p sub nb p
+    end
     if le w 0
-      z = fclose ifd
+      if not isOut
+        z = fclose ifd
+      end
       ret TB_ERR_IO
     end
     p = add p ulong w
   end
-  z = fclose ifd
+  if not isOut
+    z = fclose ifd
+  end
   ret TB_OK
 end

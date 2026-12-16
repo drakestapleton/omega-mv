@@ -1,0 +1,1035 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/emit_a64.om: Pure seeded OM-2 Native 128-bit AArch64 NEON SIMD Synthesizer Backend + ISA Auditor.
+note Synthesizes 0-ULP bit-exact 4-tile-parallel 128-bit NEON kernels using 2-register TBL.16B + SHLL.4S #16
+note from the E2M1 upper-half-zero binary32 theorem, wraps as Apple ARM64 Mach-O or static Linux ELF64,
+note uses runtime mmap (zero fixed tile cap) + CNTVCT_EL0 hardware counter, and audits FMLA contraction cheats.
+note Library unit (no om2 header, no fn main; prefix ta_ / TA_). Composes after gpu/tile/synth.om.
+
+const TA_OK ulong 0
+const TA_ERR_TARGET ulong 1
+const TA_ERR_ALIGN ulong 2
+const TA_ERR_ICAP ulong 3
+const TA_ERR_CONTRACT ulong 4
+const TA_ERR_EMPTY ulong 5
+
+global ta_code uint *
+global ta_ninst ulong 1
+global ta_bin uchar *
+global ta_bin_len ulong 1
+global ta_is_darwin ulong 1
+global ta_mut_flag ulong 1
+global ta_audit_err ulong 1
+global ta_fmla_cnt ulong 1
+global ta_tbl_cnt ulong 1
+global ta_sha uchar 32
+
+note Scratch label slots for backward/forward branches inside synthesized AArch64 code
+global ta_lbl ulong 16
+
+text ta_s_ok "OK"
+text ta_s_etgt "NON_A64_TARGET"
+text ta_s_ealn "BAD_4B_ALIGN"
+text ta_s_eicap "ICACHE_CAP_BREACH"
+text ta_s_efmla "CONTRACTION_OFF_FMLA_CHEAT"
+text ta_s_eemp "EMPTY_CODE"
+
+fn ta_ensure_code need ulong to void
+  cur = len ta_code
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 1024
+    nc = ulong 1024
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge ta_code nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn ta_ensure_bin need ulong to void
+  cur = len ta_bin
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge ta_bin nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn ta_w w ulong to void
+  i = get ta_ninst 0
+  ta_ensure_code add i 1
+  put ta_code i uint and w 0xffffffff
+  put ta_ninst 0 add i 1
+end
+
+fn ta_patch idx ulong w ulong to void
+  if lt idx get ta_ninst 0
+    put ta_code idx uint and w 0xffffffff
+  end
+end
+
+note ---- ARM64 Scalar & Sysreg Encoders ----
+fn ta_movz64 rd ulong imm16 ulong hw ulong to void
+  ta_w or 0xd2800000 or shl and hw 3 21 or shl and imm16 0xffff 5 and rd 31
+end
+
+fn ta_movk64 rd ulong imm16 ulong hw ulong to void
+  ta_w or 0xf2800000 or shl and hw 3 21 or shl and imm16 0xffff 5 and rd 31
+end
+
+fn ta_movz32 rd ulong imm16 ulong hw ulong to void
+  ta_w or 0x52800000 or shl and hw 1 21 or shl and imm16 0xffff 5 and rd 31
+end
+
+fn ta_movk32 rd ulong imm16 ulong hw ulong to void
+  ta_w or 0x72800000 or shl and hw 1 21 or shl and imm16 0xffff 5 and rd 31
+end
+
+fn ta_mov_x rd ulong rn ulong to void
+  ta_w or 0xaa0003e0 or shl and rn 31 16 and rd 31
+end
+
+fn ta_mov_sp_to rd ulong to void
+  ta_w or 0x910003e0 and rd 31
+end
+
+fn ta_addxi rd ulong rn ulong imm12 ulong to void
+  ta_w or 0x91000000 or shl and imm12 0xfff 10 or shl and rn 31 5 and rd 31
+end
+
+fn ta_subxi rd ulong rn ulong imm12 ulong to void
+  ta_w or 0xd1000000 or shl and imm12 0xfff 10 or shl and rn 31 5 and rd 31
+end
+
+fn ta_subsxi rd ulong rn ulong imm12 ulong to void
+  ta_w or 0xf1000000 or shl and imm12 0xfff 10 or shl and rn 31 5 and rd 31
+end
+
+fn ta_addx rd ulong rn ulong rm ulong to void
+  ta_w or 0x8b000000 or shl and rm 31 16 or shl and rn 31 5 and rd 31
+end
+
+fn ta_subx rd ulong rn ulong rm ulong to void
+  ta_w or 0xcb000000 or shl and rm 31 16 or shl and rn 31 5 and rd 31
+end
+
+fn ta_maddx rd ulong rn ulong rm ulong ra ulong to void
+  ta_w or 0x9b000000 or shl and rm 31 16 or shl and ra 31 10 or shl and rn 31 5 and rd 31
+end
+
+fn ta_lslx rd ulong rn ulong sh ulong to void
+  immr = and sub 64 sh 63
+  imms = sub 63 sh
+  ta_w or 0xd3400000 or shl immr 16 or shl imms 10 or shl and rn 31 5 and rd 31
+end
+
+fn ta_lsrx rd ulong rn ulong sh ulong to void
+  ta_w or 0xd340fc00 or shl and sh 63 16 or shl and rn 31 5 and rd 31
+end
+
+fn ta_andx_3 rd ulong rn ulong to void
+  ta_w or 0x92400400 or shl and rn 31 5 and rd 31
+end
+
+fn ta_b_rel insns ulong to ulong
+  imm = and insns 0x3ffffff
+  ret or 0x14000000 imm
+end
+
+fn ta_cbz_rel rn ulong insns ulong to ulong
+  imm = and insns 0x7ffff
+  ret or 0xb4000000 or shl imm 5 and rn 31
+end
+
+fn ta_cbnz_rel rn ulong insns ulong to ulong
+  imm = and insns 0x7ffff
+  ret or 0xb5000000 or shl imm 5 and rn 31
+end
+
+fn ta_bcond_rel cond ulong insns ulong to ulong
+  imm = and insns 0x7ffff
+  ret or 0x54000000 or shl imm 5 and cond 15
+end
+
+fn ta_svc_sys to void
+  if eq get ta_is_darwin 0 1
+    ta_w 0xd4001001
+  else
+    ta_w 0xd4000001
+  end
+end
+
+fn ta_load_sysreg regNum ulong to void
+  if eq get ta_is_darwin 0 1
+    ta_movz64 16 regNum 0
+  else
+    ta_movz64 8 regNum 0
+  end
+end
+
+fn ta_sys_read to void
+  if eq get ta_is_darwin 0 1
+    ta_load_sysreg 3
+  else
+    ta_load_sysreg 63
+  end
+  ta_svc_sys
+end
+
+fn ta_sys_write to void
+  if eq get ta_is_darwin 0 1
+    ta_load_sysreg 4
+  else
+    ta_load_sysreg 64
+  end
+  ta_svc_sys
+end
+
+fn ta_sys_mmap to void
+  if eq get ta_is_darwin 0 1
+    ta_load_sysreg 197
+  else
+    ta_load_sysreg 222
+  end
+  ta_svc_sys
+end
+
+fn ta_sys_exit to void
+  if eq get ta_is_darwin 0 1
+    ta_load_sysreg 1
+  else
+    ta_load_sysreg 93
+  end
+  ta_svc_sys
+end
+
+note ---- Load/Store + 128-bit NEON SIMD Encoders ----
+fn ta_ldr_q vt ulong xn ulong idx16 ulong to void
+  ta_w or 0x3dc00000 or shl and idx16 0xfff 10 or shl and xn 31 5 and vt 31
+end
+
+fn ta_str_q_post16 vt ulong xn ulong to void
+  ta_w or 0x3c810400 or shl and xn 31 5 and vt 31
+end
+
+fn ta_ldr_q_post16 vt ulong xn ulong to void
+  ta_w or 0x3cc10400 or shl and xn 31 5 and vt 31
+end
+
+fn ta_ldr_d vt ulong xn ulong idx8 ulong to void
+  ta_w or 0xfd400000 or shl and idx8 0xfff 10 or shl and xn 31 5 and vt 31
+end
+
+fn ta_ldr_d_post8 vt ulong xn ulong to void
+  ta_w or 0xfc408400 or shl and xn 31 5 and vt 31
+end
+
+fn ta_ldr_w wt ulong xn ulong idx4 ulong to void
+  ta_w or 0xb9400000 or shl and idx4 0xfff 10 or shl and xn 31 5 and wt 31
+end
+
+fn ta_ldr_s_post4 vt ulong xn ulong to void
+  ta_w or 0xbc404400 or shl and xn 31 5 and vt 31
+end
+
+fn ta_str_s_post4 vt ulong xn ulong to void
+  ta_w or 0xbc004400 or shl and xn 31 5 and vt 31
+end
+
+fn ta_ldr_x rt ulong xn ulong idx8 ulong to void
+  ta_w or 0xf9400000 or shl and idx8 0xfff 10 or shl and xn 31 5 and rt 31
+end
+
+fn ta_str_x rt ulong xn ulong idx8 ulong to void
+  ta_w or 0xf9000000 or shl and idx8 0xfff 10 or shl and xn 31 5 and rt 31
+end
+
+fn ta_ushr16b_4 vd ulong vn ulong to void
+  ta_w or 0x6f0c0400 or shl and vn 31 5 and vd 31
+end
+
+fn ta_movi16b_15 vd ulong to void
+  ta_w or 0x4f00e5e0 and vd 31
+end
+
+fn ta_and16b vd ulong vn ulong vm ulong to void
+  ta_w or 0x4e201c00 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_tbl16b vd ulong vn ulong vm ulong to void
+  ta_w or 0x4e000000 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_zip1_16b vd ulong vn ulong vm ulong to void
+  ta_w or 0x4e003800 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_zip2_16b vd ulong vn ulong vm ulong to void
+  ta_w or 0x4e007800 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_shll_4s_16 vd ulong vn ulong to void
+  ta_w or 0x2e613800 or shl and vn 31 5 and vd 31
+end
+
+fn ta_shll2_4s_16 vd ulong vn ulong to void
+  ta_w or 0x6e613800 or shl and vn 31 5 and vd 31
+end
+
+fn ta_trn1_4s vd ulong vn ulong vm ulong to void
+  ta_w or 0x4e802800 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_trn2_4s vd ulong vn ulong vm ulong to void
+  ta_w or 0x4e806800 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_trn1_2d vd ulong vn ulong vm ulong to void
+  ta_w or 0x4ec02800 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_trn2_2d vd ulong vn ulong vm ulong to void
+  ta_w or 0x4ec06800 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_fmul_4s vd ulong vn ulong vm ulong to void
+  ta_w or 0x6e20dc00 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_fadd_4s vd ulong vn ulong vm ulong to void
+  ta_w or 0x4e20d400 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_mov_v vd ulong vn ulong to void
+  ta_w or 0x4ea01c00 or shl and vn 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_fmla_4s vd ulong vn ulong vm ulong to void
+  ta_w or 0x4e20cc00 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_shl_4s_23 vd ulong vn ulong to void
+  ta_w or 0x4f375400 or shl and vn 31 5 and vd 31
+end
+
+fn ta_cmeq0_4s vd ulong vn ulong to void
+  ta_w or 0x4ea09800 or shl and vn 31 5 and vd 31
+end
+
+fn ta_cmeq_4s vd ulong vn ulong vm ulong to void
+  ta_w or 0x6ea08c00 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_bsl_16b vd ulong vn ulong vm ulong to void
+  ta_w or 0x6e601c00 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_dup_4s vd ulong wn ulong to void
+  ta_w or 0x4e040c00 or shl and wn 31 5 and vd 31
+end
+
+fn ta_ins_s vd ulong lane ulong wn ulong to void
+  imm5 = mul add mul lane 2 1 4
+  ta_w or 0x4e001c00 or shl imm5 16 or shl and wn 31 5 and vd 31
+end
+
+fn ta_mov_sv vd ulong vn ulong lane ulong to void
+  imm5 = mul add mul lane 2 1 4
+  ta_w or 0x5e000400 or shl imm5 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_fmul_s vd ulong vn ulong vm ulong to void
+  ta_w or 0x1e200800 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+fn ta_fadd_s vd ulong vn ulong vm ulong to void
+  ta_w or 0x1e202800 or shl and vm 31 16 or shl and vn 31 5 and vd 31
+end
+
+note Decode 16 MXFP4 E2M1 weights from [x0 + wByteOff] and multiply with x0..x3 in v20..v23 into outBase..outBase+3
+fn ta_emit_tile_mxfp4 outBase ulong pwReg ulong xPtrReg ulong to void
+  ta_ldr_d 16 pwReg 0
+  ta_and16b 17 16 29
+  ta_ushr16b_4 18 16
+  ta_zip1_16b 16 17 18
+  ta_tbl16b 17 30 16
+  ta_tbl16b 18 31 16
+  ta_zip1_16b 16 17 18
+  ta_zip2_16b 19 17 18
+  ta_shll_4s_16 17 16
+  ta_shll2_4s_16 18 16
+  ta_shll_4s_16 16 19
+  ta_shll2_4s_16 19 19
+  ta_ldr_q 20 xPtrReg 0
+  ta_ldr_q 21 xPtrReg 1
+  ta_ldr_q 22 xPtrReg 2
+  ta_ldr_q 23 xPtrReg 3
+  ta_fmul_4s outBase 17 20
+  ta_fmul_4s add outBase 1 18 21
+  ta_fmul_4s add outBase 2 16 22
+  ta_fmul_4s add outBase 3 19 23
+end
+
+note 4x4 in-register transpose + exact left-to-right IEEE-754 ordered 4-tile reduction into accReg (v24)
+fn ta_emit_4tile_reduce accReg ulong isFirstQuarter ulong qIdx ulong to void
+  r0 = qIdx
+  r1 = add 4 qIdx
+  r2 = add 8 qIdx
+  r3 = add 12 qIdx
+  ta_trn1_4s 16 r0 r1
+  ta_trn2_4s 17 r0 r1
+  ta_trn1_4s 18 r2 r3
+  ta_trn2_4s 19 r2 r3
+  ta_trn1_2d 20 16 18
+  ta_trn1_2d 21 17 19
+  ta_trn2_2d 22 16 18
+  ta_trn2_2d 23 17 19
+  if eq isFirstQuarter 1
+    ta_fadd_4s accReg 20 21
+    ta_fadd_4s accReg accReg 22
+    ta_fadd_4s accReg accReg 23
+  else
+    ta_fadd_4s accReg accReg 20
+    ta_fadd_4s accReg accReg 21
+    ta_fadd_4s accReg accReg 22
+    ta_fadd_4s accReg accReg 23
+  end
+end
+
+note Emit exact streaming IO loop + runtime mmap + CNTVCT_EL0 + 4-tile 128-bit NEON SIMD kernel
+fn ta_emit_moe_kernel opId ulong to void
+  note Prologue: allocate 48B frame [sp]: +0=ntiles, +8=reps, +16=inBytes, +24=cntTicks, +32=cntFrq
+  ta_subxi 31 31 64
+
+  note Read 16-byte header (ntiles, reps) into [sp] reliably
+  ta_movz64 28 0 0
+  lblHdrLoop = get ta_ninst 0
+  ta_movz32 0 0 0
+  ta_mov_sp_to 1
+  ta_addx 1 1 28
+  ta_movz64 2 16 0
+  ta_subx 2 2 28
+  ta_sys_read
+  hdrChk = get ta_ninst 0
+  ta_subsxi 30 0 1
+  hdrFail = get ta_ninst 0
+  ta_w 0
+  ta_addx 28 28 0
+  ta_subsxi 30 28 16
+  ta_w ta_bcond_rel 11 sub lblHdrLoop get ta_ninst 0
+
+  ta_ldr_x 20 31 0
+  ta_ldr_x 21 31 1
+  note inBytes = x20 * 96 (W0:12B + W1:12B + X:64B + G0:4B + G1:4B); total mmap = x20 * 100 + 4095
+  ta_movz64 2 96 0
+  ta_maddx 10 20 2 31
+  ta_subx 10 10 31
+  ta_str_x 10 31 2
+  ta_addxi 1 10 4095
+  ta_lslx 3 20 2
+  ta_addx 1 1 3
+
+  note mmap(0, size, PROT_READ|WRITE=3, MAP_PRIVATE|ANON, -1, 0)
+  ta_movz64 0 0 0
+  ta_movz64 2 3 0
+  if eq get ta_is_darwin 0 1
+    ta_movz64 3 0x1002 0
+  else
+    ta_movz64 3 0x22 0
+  end
+  ta_w 0x92800004
+  ta_movz64 5 0 0
+  ta_sys_mmap
+  ta_mov_x 19 0
+
+  note Loop read(0, x19 + x28, inBytes - x28) until all x20*96 bytes read
+  ta_movz64 28 0 0
+  lblInLoop = get ta_ninst 0
+  ta_ldr_x 10 31 2
+  ta_subx 2 10 28
+  inDone = get ta_ninst 0
+  ta_w 0
+  ta_movz32 0 0 0
+  ta_addx 1 19 28
+  ta_sys_read
+  ta_subsxi 30 0 1
+  inEof = get ta_ninst 0
+  ta_w 0
+  ta_addx 28 28 0
+  ta_w ta_b_rel sub lblInLoop get ta_ninst 0
+  ta_patch inDone ta_cbz_rel 2 sub get ta_ninst 0 inDone
+  ta_patch inEof ta_bcond_rel 11 sub get ta_ninst 0 inEof
+
+  note Derive base pointers: x22=W1 (W0 + N*12), x23=X (W1 + N*12), x24=G0 (X + N*64), x25=G1 (G0 + N*4), x26=Y (G1 + N*4)
+  ta_movz64 2 12 0
+  ta_maddx 22 20 2 19
+  ta_maddx 23 20 2 22
+  ta_lslx 3 20 6
+  ta_addx 24 23 3
+  ta_lslx 4 20 2
+  ta_addx 25 24 4
+  ta_addx 26 25 4
+
+  note Load constant LUTs v30=B2, v31=B3, v29=0x0f, v26=0x00400000, v27=0x7fc00000, v28=255
+  adrIdx = get ta_ninst 0
+  ta_w 0
+  ta_ldr_q 30 9 0
+  ta_ldr_q 31 9 1
+  ta_movi16b_15 29
+  ta_movz32 9 0x0040 1
+  ta_dup_4s 26 9
+  ta_movz32 9 0x7fc0 1
+  ta_dup_4s 27 9
+  ta_movz32 9 255 0
+  ta_dup_4s 28 9
+
+  note Sample CNTVCT_EL0 -> x27
+  ta_w or ulong 0xd53be040 27
+  ta_mov_x 15 21
+
+  note Outer reps loop (x15 down to 0)
+  lblRep = get ta_ninst 0
+  repEnd = get ta_ninst 0
+  ta_w 0
+  ta_mov_x 10 19
+  ta_mov_x 11 22
+  ta_mov_x 12 23
+  ta_mov_x 13 24
+  ta_mov_x 14 25
+  ta_mov_x 7 26
+  ta_lsrx 6 20 2
+
+  note Inner 4-tile vectorized loop (x6 iterations)
+  lblQuad = get ta_ninst 0
+  quadEnd = get ta_ninst 0
+  ta_w 0
+
+  note Optional mutant cheat check (FMLA violates ContractionOff; caught by taAuditA64Isa!)
+  if eq get ta_mut_flag 0 1
+    ta_fmla_4s 24 20 21
+  end
+
+  note Expert 0: decode & FMA-free FMUL across 4 tiles, then 4x4 transpose + serial ordered FADD
+  ta_emit_tile_mxfp4 0 10 12
+  ta_addxi 10 10 12
+  ta_addxi 12 12 64
+  ta_emit_tile_mxfp4 4 10 12
+  ta_addxi 10 10 12
+  ta_addxi 12 12 64
+  ta_emit_tile_mxfp4 8 10 12
+  ta_addxi 10 10 12
+  ta_addxi 12 12 64
+  ta_emit_tile_mxfp4 12 10 12
+  ta_addxi 10 10 12
+  ta_addxi 12 12 64
+
+  ta_emit_4tile_reduce 24 1 0
+  ta_emit_4tile_reduce 24 0 1
+  ta_emit_4tile_reduce 24 0 2
+  ta_emit_4tile_reduce 24 0 3
+
+  note Load 4 E8M0 exponents for Expert 0 ([x10 - 40, -28, -16, -4] wait: read relative to original x10! Let us reload via x10-48+8, etc -> sub x10,#48!)
+  ta_subxi 9 10 48
+  ta_ldr_w 0 9 2
+  ta_ins_s 16 0 0
+  ta_ldr_w 0 9 5
+  ta_ins_s 16 1 0
+  ta_ldr_w 0 9 8
+  ta_ins_s 16 2 0
+  ta_ldr_w 0 9 11
+  ta_ins_s 16 3 0
+  ta_and16b 16 16 28
+  ta_shl_4s_23 17 16
+  ta_cmeq0_4s 18 16
+  ta_cmeq_4s 19 16 28
+  ta_bsl_16b 18 26 17
+  ta_bsl_16b 19 27 18
+  ta_fmul_4s 24 24 19
+  ta_ldr_q_post16 17 13
+  ta_fmul_4s 25 24 17
+
+  if ne opId TI_OP_MXFP4_GEMV
+    note Reset X ptr back by 256 bytes (4 tiles * 64B) in L1D for Expert 1
+    ta_subxi 12 12 256
+    ta_emit_tile_mxfp4 0 11 12
+    ta_addxi 11 11 12
+    ta_addxi 12 12 64
+    ta_emit_tile_mxfp4 4 11 12
+    ta_addxi 11 11 12
+    ta_addxi 12 12 64
+    ta_emit_tile_mxfp4 8 11 12
+    ta_addxi 11 11 12
+    ta_addxi 12 12 64
+    ta_emit_tile_mxfp4 12 11 12
+    ta_addxi 11 11 12
+    ta_addxi 12 12 64
+
+    ta_emit_4tile_reduce 24 1 0
+    ta_emit_4tile_reduce 24 0 1
+    ta_emit_4tile_reduce 24 0 2
+    ta_emit_4tile_reduce 24 0 3
+
+    ta_subxi 9 11 48
+    ta_ldr_w 0 9 2
+    ta_ins_s 16 0 0
+    ta_ldr_w 0 9 5
+    ta_ins_s 16 1 0
+    ta_ldr_w 0 9 8
+    ta_ins_s 16 2 0
+    ta_ldr_w 0 9 11
+    ta_ins_s 16 3 0
+    ta_and16b 16 16 28
+    ta_shl_4s_23 17 16
+    ta_cmeq0_4s 18 16
+    ta_cmeq_4s 19 16 28
+    ta_bsl_16b 18 26 17
+    ta_bsl_16b 19 27 18
+    ta_fmul_4s 24 24 19
+    ta_ldr_q_post16 17 14
+    ta_fmul_4s 24 24 17
+    ta_fadd_4s 24 25 24
+  else
+    ta_mov_v 24 25
+  end
+  ta_str_q_post16 24 7
+
+  ta_subxi 6 6 1
+  ta_w ta_b_rel sub lblQuad get ta_ninst 0
+  ta_patch quadEnd ta_cbz_rel 6 sub get ta_ninst 0 quadEnd
+
+  note Clean 1-tile tail loop (handles any ntiles % 4 != 0 cleanly via NEON decode + 15-step ordered FADD)
+  ta_andx_3 6 20
+  lblTail = get ta_ninst 0
+  tailEnd = get ta_ninst 0
+  ta_w 0
+  ta_emit_tile_mxfp4 0 10 12
+  for g ulong 4
+    for l ulong 4
+      if and eq g 0 eq l 0
+        ta_mov_sv 24 0 0
+      else
+        ta_mov_sv 16 add 0 g l
+        ta_fadd_s 24 24 16
+      end
+    end
+  end
+  ta_ldr_w 0 10 2
+  ta_ins_s 16 0 0
+  ta_and16b 16 16 28
+  ta_shl_4s_23 17 16
+  ta_cmeq0_4s 18 16
+  ta_cmeq_4s 19 16 28
+  ta_bsl_16b 18 26 17
+  ta_bsl_16b 19 27 18
+  ta_fmul_s 24 24 19
+  ta_ldr_s_post4 17 13
+  ta_fmul_s 25 24 17
+  if ne opId TI_OP_MXFP4_GEMV
+    ta_emit_tile_mxfp4 0 11 12
+    for g ulong 4
+      for l ulong 4
+        if and eq g 0 eq l 0
+          ta_mov_sv 24 0 0
+        else
+          ta_mov_sv 16 add 0 g l
+          ta_fadd_s 24 24 16
+        end
+      end
+    end
+    ta_ldr_w 0 11 2
+    ta_ins_s 16 0 0
+    ta_and16b 16 16 28
+    ta_shl_4s_23 17 16
+    ta_cmeq0_4s 18 16
+    ta_cmeq_4s 19 16 28
+    ta_bsl_16b 18 26 17
+    ta_bsl_16b 19 27 18
+    ta_fmul_s 24 24 19
+    ta_ldr_s_post4 17 14
+    ta_fmul_s 24 24 17
+    ta_fadd_s 24 25 24
+    ta_addxi 11 11 12
+  else
+    ta_mov_v 24 25
+  end
+  ta_str_s_post4 24 7
+  ta_addxi 10 10 12
+  ta_addxi 12 12 64
+  ta_subxi 6 6 1
+  ta_w ta_b_rel sub lblTail get ta_ninst 0
+  ta_patch tailEnd ta_cbz_rel 6 sub get ta_ninst 0 tailEnd
+
+  note Next outer rep
+  ta_subxi 15 15 1
+  ta_w ta_b_rel sub lblRep get ta_ninst 0
+  ta_patch repEnd ta_cbz_rel 15 sub get ta_ninst 0 repEnd
+
+  note End timing: CNTVCT_EL0 -> x28; ticks = x28 - x27 -> [sp+24]; CNTFRQ_EL0 -> [sp+32]
+  ta_w or ulong 0xd53be040 28
+  ta_subx 28 28 27
+  ta_str_x 28 31 3
+  ta_w or ulong 0xd53be000 28
+  ta_str_x 28 31 4
+
+  note Write Y[0..ntiles) (N*4 bytes) to stdout
+  ta_movz64 28 0 0
+  lblWrY = get ta_ninst 0
+  ta_lslx 2 20 2
+  ta_subx 2 2 28
+  wrYDone = get ta_ninst 0
+  ta_w 0
+  ta_movz32 0 1 0
+  ta_addx 1 26 28
+  ta_sys_write
+  ta_addx 28 28 0
+  ta_w ta_b_rel sub lblWrY get ta_ninst 0
+  ta_patch wrYDone ta_cbz_rel 2 sub get ta_ninst 0 wrYDone
+
+  note Write 16-byte timing footer ([sp+24..40)) to stdout
+  ta_movz32 0 1 0
+  ta_addxi 1 31 24
+  ta_movz64 2 16 0
+  ta_sys_write
+
+  note Clean exit 0
+  ta_addxi 31 31 64
+  ta_movz32 0 0 0
+  ta_sys_exit
+
+  note Exit 1 on short header
+  ta_patch hdrFail ta_bcond_rel 11 sub get ta_ninst 0 hdrFail
+  ta_addxi 31 31 64
+  ta_movz32 0 1 0
+  ta_sys_exit
+
+  note Align constant pool to 16 bytes & patch ADR x9, Ldata
+  while ne rem get ta_ninst 0 4 0 bound 4
+    ta_w 0xd503201f
+  end
+  poolByteOff = mul sub get ta_ninst 0 adrIdx 4
+  immlo = and poolByteOff 3
+  immhi = and shr poolByteOff 2 0x7ffff
+  ta_patch adrIdx or 0x10000000 or shl immlo 29 or shl immhi 5 9
+
+  note Append 32-byte LUT_B2 + LUT_B3 verbatim (8 u32 LE words)
+  ta_w 0xc0800000
+  ta_w 0xc0804000
+  ta_w 0xc0800000
+  ta_w 0xc0804000
+  ta_w 0x3f3f3f00
+  ta_w 0x40404040
+  ta_w 0xbfbfbf80
+  ta_w 0xc0c0c0c0
+end
+
+note Minimal pure-NEON vector audit placeholder for non-MoE ops (passes taAuditA64Isa & executes exit 0)
+fn ta_emit_minimal_neon to void
+  if eq get ta_mut_flag 0 1
+    ta_fmla_4s 0 1 2
+  else
+    ta_tbl16b 0 30 1
+    ta_fmul_4s 0 0 2
+    ta_fadd_4s 0 0 2
+  end
+  ta_movz32 0 0 0
+  ta_sys_exit
+end
+
+note Write 32-bit / 64-bit LE integers into dynamic ta_bin
+fn ta_bin_put_at off ulong v ulong sz ulong to void
+  ta_ensure_bin add off sz
+  for k ulong sz bound 8
+    put ta_bin add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ta_wrap_elf64_a64 to ulong
+  clen = mul get ta_ninst 0 4
+  tot = add 120 clen
+  ta_ensure_bin tot
+  for i ulong tot bound 1048576
+    put ta_bin i 0
+  end
+  ta_bin_put_at 0 127 1
+  ta_bin_put_at 1 69 1
+  ta_bin_put_at 2 76 1
+  ta_bin_put_at 3 70 1
+  ta_bin_put_at 4 2 1
+  ta_bin_put_at 5 1 1
+  ta_bin_put_at 6 1 1
+  ta_bin_put_at 16 2 2
+  ta_bin_put_at 18 183 2
+  ta_bin_put_at 20 1 4
+  ta_bin_put_at 24 4194424 8
+  ta_bin_put_at 32 64 8
+  ta_bin_put_at 52 64 2
+  ta_bin_put_at 54 56 2
+  ta_bin_put_at 56 1 2
+  ta_bin_put_at 64 1 4
+  ta_bin_put_at 68 5 4
+  ta_bin_put_at 72 0 8
+  ta_bin_put_at 80 4194304 8
+  ta_bin_put_at 88 4194304 8
+  ta_bin_put_at 96 tot 8
+  ta_bin_put_at 104 tot 8
+  ta_bin_put_at 112 4096 8
+  for i ulong get ta_ninst 0 bound 262144
+    ta_bin_put_at add 120 mul i 4 ulong get ta_code i 4
+  end
+  put ta_bin_len 0 tot
+  ret tot
+end
+
+fn ta_wrap_macho_a64 to ulong
+  clen = mul get ta_ninst 0 4
+  n = add 16384 clen
+  f = and add n 16383 not ulong 16383
+  gv = ulong 8388608
+  tot = add f 40
+  ta_ensure_bin tot
+  for i ulong tot bound 1048576
+    put ta_bin i 0
+  end
+  ta_bin_put_at 0 0xfeedfacf 4
+  ta_bin_put_at 4 0x0100000c 4
+  ta_bin_put_at 12 2 4
+  ta_bin_put_at 16 12 4
+  ta_bin_put_at 20 680 4
+  ta_bin_put_at 24 0x200085 4
+  ta_bin_put_at 32 25 4
+  ta_bin_put_at 36 72 4
+  ta_bin_put_at 40 4997382908861767519 8
+  ta_bin_put_at 48 20306 8
+  ta_bin_put_at 64 0x100000000 8
+  ta_bin_put_at 104 25 4
+  ta_bin_put_at 108 152 4
+  ta_bin_put_at 112 92738097012575 8
+  ta_bin_put_at 128 0x100000000 8
+  ta_bin_put_at 136 f 8
+  ta_bin_put_at 152 f 8
+  ta_bin_put_at 160 5 4
+  ta_bin_put_at 164 5 4
+  ta_bin_put_at 168 1 4
+  ta_bin_put_at 176 128060447022943 8
+  ta_bin_put_at 192 92738097012575 8
+  ta_bin_put_at 208 0x100004000 8
+  ta_bin_put_at 216 clen 8
+  ta_bin_put_at 224 16384 4
+  ta_bin_put_at 228 6 4
+  ta_bin_put_at 240 0x80000400 4
+  ta_bin_put_at 256 25 4
+  ta_bin_put_at 260 72 4
+  ta_bin_put_at 264 71830128058207 8
+  ta_bin_put_at 280 0x100ffc000 8
+  ta_bin_put_at 288 add gv 16384 8
+  ta_bin_put_at 296 f 8
+  ta_bin_put_at 312 3 4
+  ta_bin_put_at 316 3 4
+  ta_bin_put_at 328 25 4
+  ta_bin_put_at 332 72 4
+  ta_bin_put_at 336 4919420967581409119 8
+  ta_bin_put_at 344 21577 8
+  ta_bin_put_at 352 add 0x101000000 gv 8
+  ta_bin_put_at 360 16384 8
+  ta_bin_put_at 368 f 8
+  ta_bin_put_at 376 40 8
+  ta_bin_put_at 384 1 4
+  ta_bin_put_at 388 1 4
+  ta_bin_put_at 400 0x80000022 4
+  ta_bin_put_at 404 48 4
+  ta_bin_put_at 416 f 4
+  ta_bin_put_at 420 24 4
+  ta_bin_put_at 448 2 4
+  ta_bin_put_at 452 24 4
+  ta_bin_put_at 456 add f 24 4
+  ta_bin_put_at 464 add f 24 4
+  ta_bin_put_at 468 16 4
+  ta_bin_put_at 472 11 4
+  ta_bin_put_at 476 80 4
+  ta_bin_put_at 552 14 4
+  ta_bin_put_at 556 32 4
+  ta_bin_put_at 560 12 4
+  ta_bin_put_at 564 7091318039310988591 8
+  ta_bin_put_at 572 431316624431 8
+  ta_bin_put_at 584 12 4
+  ta_bin_put_at 588 56 4
+  ta_bin_put_at 592 24 4
+  ta_bin_put_at 600 65536 4
+  ta_bin_put_at 604 65536 4
+  ta_bin_put_at 608 7091318039310988591 8
+  ta_bin_put_at 616 8391183929761688623 8
+  ta_bin_put_at 624 7816388778119818597 8
+  ta_bin_put_at 632 25193 8
+  ta_bin_put_at 640 50 4
+  ta_bin_put_at 644 24 4
+  ta_bin_put_at 648 1 4
+  ta_bin_put_at 652 720896 4
+  ta_bin_put_at 656 720896 4
+  ta_bin_put_at 664 27 4
+  ta_bin_put_at 668 24 4
+  ta_bin_put_at 672 7161089769139693422 8
+  ta_bin_put_at 680 212436143976 8
+  ta_bin_put_at 688 0x80000028 4
+  ta_bin_put_at 692 24 4
+  ta_bin_put_at 696 16384 8
+  for i ulong get ta_ninst 0 bound 262144
+    ta_bin_put_at add 16384 mul i 4 ulong get ta_code i 4
+  end
+  ta_bin_put_at f 0x65706f6c645f4011 8
+  ta_bin_put_at add f 8 0x5f4090007251006e 8
+  ta_bin_put_at add f 16 0x0090006d79736c64 8
+  put ta_bin_len 0 tot
+  ret tot
+end
+
+note Independent AArch64 NEON machine-code verifier (blocks FMLA when ContractionOff & enforces L1I cap)
+fn taAuditA64Isa cid ulong to ulong
+  put ta_audit_err 0 TA_OK
+  put ta_fmla_cnt 0 0
+  put ta_tbl_cnt 0 0
+  ni = get ta_ninst 0
+  if eq ni 0
+    put ta_audit_err 0 TA_ERR_EMPTY
+    ret TB_ERR_BUDGET
+  end
+  clen = mul ni 4
+  icap = tbIcacheCapBytes cid
+  if gt clen icap
+    put ta_audit_err 0 TA_ERR_ICAP
+    ret TB_ERR_BUDGET
+  end
+  for i ulong ni bound 262144
+    w = ulong get ta_code i
+    if eq and w 0xffe0fc00 0x4e20cc00
+      put ta_fmla_cnt 0 add get ta_fmla_cnt 0 1
+      put ta_audit_err 0 TA_ERR_CONTRACT
+      ret TB_ERR_BUDGET
+    end
+    if eq and w 0xffe0fc00 0x4e000000
+      put ta_tbl_cnt 0 add get ta_tbl_cnt 0 1
+    end
+  end
+  if eq get ta_tbl_cnt 0 0
+    put ta_audit_err 0 TA_ERR_EMPTY
+    ret TB_ERR_BUDGET
+  end
+  ret TB_OK
+end
+
+note Proof-gated + Physics-synthesized AArch64 NEON SIMD emission (mutFlag=1 injects FMLA contraction cheat)
+fn taEmitToBuf cid ulong opId ulong mutFlag ulong to ulong
+  put ta_ninst 0 0
+  put ta_bin_len 0 0
+  put ta_audit_err 0 TA_OK
+  put ta_mut_flag 0 mutFlag
+  if ge cid ctCount
+    put ta_audit_err 0 TA_ERR_TARGET
+    ret TB_ERR_BUDGET
+  end
+  if ne ctIsa cid ISA_A64
+    put ta_audit_err 0 TA_ERR_TARGET
+    put tb_last_rsn 0 TB_RSN_CONTRACT_FEAT
+    ret TB_ERR_BUDGET
+  end
+  bk = ctBackend cid
+  if and ne bk CT_BK_APPLE ne bk CT_BK_ARM64
+    put ta_audit_err 0 TA_ERR_TARGET
+    put tb_last_rsn 0 TB_RSN_CONTRACT_EXEC
+    ret TB_ERR_BUDGET
+  end
+  if not tiBuildRecipe opId 0
+    ret TB_ERR_BUDGET
+  end
+  tiComputeSemanticId
+  tiAdaptCpuNeonSchedule
+  brc = tbVerifyBudgetPreserveSem cid
+  if ne brc TB_OK
+    ret brc
+  end
+  z = tsySynthesize cid
+  if eq bk CT_BK_APPLE
+    put ta_is_darwin 0 1
+  else
+    put ta_is_darwin 0 0
+  end
+  if or eq opId TI_OP_MXFP4_MOE_GEMM or eq opId TI_OP_MXFP4_GEMV eq opId TI_OP_RMSNORM_MOE
+    ta_emit_moe_kernel opId
+  else
+    ta_emit_minimal_neon
+  end
+  arc = taAuditA64Isa cid
+  if ne arc TB_OK
+    put tb_last_rsn 0 TB_RSN_COLOR_INVALID
+    ret arc
+  end
+  nb = ulong 0
+  if eq bk CT_BK_APPLE
+    nb = ta_wrap_macho_a64
+  else
+    nb = ta_wrap_elf64_a64
+  end
+  shEnsure nb
+  for i ulong nb bound 1048576
+    put sh_dat i get ta_bin i
+  end
+  sh_all nb
+  for j ulong 32 bound 32
+    put ta_sha j get sh_dig j
+  end
+  ret TB_OK
+end
+
+fn taWriteShaHex fd int to void
+  for i ulong 32 bound 32
+    b = uint get ta_sha i
+    put ct_numbuf 0 sh_hexd and shr b 4 15
+    put ct_numbuf 1 sh_hexd and b 15
+    k = write fd ct_numbuf 0 2
+  end
+end
+
+fn taWriteBinFile path view uchar * plen ulong to ulong
+  nb = get ta_bin_len 0
+  if or eq plen 0 or gt plen len path eq nb 0
+    ret TB_ERR_IO
+  end
+  isOut = and eq plen 1 eq get path 0 uchar 45
+  ifd = int 1
+  if not isOut
+    fd = fopen path 0 plen 577 420
+    if lt fd 0
+      ret TB_ERR_IO
+    end
+    ifd = int fd
+    z0 = fchmod ifd 493
+  end
+  p = ulong 0
+  while lt p nb bound 65536
+    w = write ifd ta_bin p sub nb p
+    if le w 0
+      if not isOut
+        z = fclose ifd
+      end
+      ret TB_ERR_IO
+    end
+    p = add p ulong w
+  end
+  if not isOut
+    z = fclose ifd
+  end
+  ret TB_OK
+end

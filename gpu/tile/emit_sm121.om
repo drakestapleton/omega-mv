@@ -10,10 +10,10 @@ const TM_RZ ulong 255
 const TM_SR_TID_X ulong 33
 const TM_SR_CTAID_X ulong 37
 
-global tm_ins ulong 8192
-global tm_phys ulong 288
-global tm_code uchar 16384
-global tm_hxp uchar 8192
+global tm_ins ulong *
+global tm_phys ulong *
+global tm_code uchar *
+global tm_hxp uchar *
 global tm_ninst ulong 1
 global tm_nbytes ulong 1
 global tm_hxp_len ulong 1
@@ -30,12 +30,43 @@ fn tm_qcw st ulong wb ulong rbar ulong wt ulong yld ulong to ulong
   ret or or a b shl wt 20
 end
 
+fn tm_ensure_ins need ulong to void
+  cur = len tm_ins
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 8192
+    nc = ulong 8192
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge tm_ins nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn tm_ensure_out nbytes ulong hxpbytes ulong to void
+  if lt len tm_code nbytes
+    r0 = enlarge tm_code nbytes
+    if lt r0 0
+      trap 11
+    end
+  end
+  if lt len tm_hxp hxpbytes
+    r1 = enlarge tm_hxp hxpbytes
+    if lt r1 0
+      trap 11
+    end
+  end
+end
+
 fn tm_emit op ulong d ulong s1 ulong s2 ulong s3 ulong to ulong
   idx = get tm_ninst 0
-  if ge idx 1024
-    ret idx
-  end
   b = mul idx 8
+  tm_ensure_ins add b 8
   put tm_ins b op
   put tm_ins add b 1 d
   put tm_ins add b 2 s1
@@ -52,7 +83,7 @@ fn tm_emit op ulong d ulong s1 ulong s2 ulong s3 ulong to ulong
 end
 
 fn tm_set_extra idx ulong uregv ulong immv ulong ctw ulong flg ulong to void
-  if ge idx 1024
+  if ge idx get tm_ninst 0
     ret
   end
   b = mul idx 8
@@ -264,6 +295,41 @@ fn tm_body_mxfp4_gemv to void
   tm_emit_epilogue 34
 end
 
+note Op 8 (Composite Frontier): RMSNorm + 2-Expert MXFP4 MoE GEMM on SM121 Blackwell
+fn tm_body_rmsnorm_moe to void
+  tm_emit_prologue 24 72 4
+  tm_movi 48 126
+  tm_movi 49 0x00400000
+  tm_movi 50 0x7fc00000
+  tm_movi 51 1
+  tm_movi 52 255
+  for k ulong 16
+    tm_ldg add 16 k 12 mul k 4
+  end
+  tm_ldg 32 12 64
+  tm_ldg 33 12 68
+  tm_wait_b0
+  note RMSNorm sum-of-squares accumulation + normalized register scaling
+  tm_movi 36 0
+  for k ulong 16
+    zs = tm_emit 32 37 add 16 k add 16 k TM_NONE
+    za = tm_emit 30 36 36 37 TM_NONE
+  end
+  tm_movi 37 0x3d800000
+  zm = tm_emit 32 36 36 37 TM_NONE
+  for k ulong 16
+    zn = tm_emit 32 add 16 k add 16 k 36 TM_NONE
+  end
+  tm_emit_moe_expert 0 34 32
+  tm_emit_moe_expert 12 35 33
+  if eq get tm_mut_mode 0 1
+    zf = tm_emit 31 34 34 35 TM_NONE
+  else
+    zf = tm_emit 30 34 34 35 TM_NONE
+  end
+  tm_emit_epilogue 34
+end
+
 note Op 3: rope_f32 on SM121 Blackwell (0-ULP bit-exact!)
 fn tm_body_rope to void
   tm_emit_prologue 8 8 8
@@ -297,6 +363,8 @@ end
 
 fn tm_build_hxp to void
   ni = div get tm_nbytes 0 16
+  hn = add 72 mul ni 4
+  tm_ensure_out get tm_nbytes 0 hn
   for i ulong 4
     put tm_hxp i get tm_s_hxp i
   end
@@ -305,32 +373,46 @@ fn tm_build_hxp to void
     put tm_hxp add 8 i get tm_sha i
     put tm_hxp add 40 i get tm_sha i
   end
-  for i ulong ni bound 1024
+  for i ulong ni bound 1048576
     tm_hxp_u32 add 72 mul i 4 i
   end
-  put tm_hxp_len 0 add 72 mul ni 4
+  put tm_hxp_len 0 hn
 end
 
 fn tm_encode_buf n ulong to ulong
   lins = new ulong 8192 0
   lphys = new ulong 288 0
   lcode = new uchar 16384 0
-  for i ulong mul n 8 bound 8192
-    put lins i get tm_ins i
-  end
   for i ulong 288
     put lphys i i
   end
-  nb = bw_enc_sm121 lins lphys n 1 lcode
-  if eq nb 0
-    ret 0
+  tot = ulong 0
+  off = ulong 0
+  while lt off n bound 1024
+    chunk = sub n off
+    isLast = ulong 1
+    if gt chunk 1024
+      chunk = ulong 1024
+      isLast = ulong 0
+    end
+    for k ulong mul chunk 8 bound 8192
+      put lins k get tm_ins add mul off 8 k
+    end
+    nb = bw_enc_sm121 lins lphys chunk isLast lcode
+    if eq nb 0
+      ret 0
+    end
+    tm_ensure_out add tot nb 72
+    shEnsure add tot nb
+    for i ulong nb bound 16384
+      b = get lcode i
+      put tm_code add tot i b
+      put sh_dat add tot i b
+    end
+    tot = add tot nb
+    off = add off chunk
   end
-  for i ulong nb bound 16384
-    b = get lcode i
-    put tm_code i b
-    put sh_dat i b
-  end
-  ret nb
+  ret tot
 end
 
 note Proof-gated SM121 Blackwell SASS emission (mutMode: 0=clean, 1=compute mutant, 2=zero-stall hazard mutant)
@@ -347,7 +429,7 @@ fn tmEmitToBuf cid ulong opId ulong mutMode ulong to ulong
     put tb_last_rsn 0 TB_RSN_CONTRACT_EXEC
     ret TB_ERR_BUDGET
   end
-  if and ne opId TI_OP_MXFP4_MOE_GEMM and ne opId TI_OP_MXFP4_GEMV ne opId TI_OP_ROPE_F32
+  if and ne opId TI_OP_MXFP4_MOE_GEMM and ne opId TI_OP_MXFP4_GEMV and ne opId TI_OP_ROPE_F32 ne opId TI_OP_RMSNORM_MOE
     put tb_last_rsn 0 TB_RSN_CONTRACT_FEAT
     ret TB_ERR_BUDGET
   end
@@ -372,6 +454,9 @@ fn tmEmitToBuf cid ulong opId ulong mutMode ulong to ulong
   end
   if eq opId TI_OP_ROPE_F32
     tm_body_rope
+  end
+  if eq opId TI_OP_RMSNORM_MOE
+    tm_body_rmsnorm_moe
   end
   nb = tm_encode_buf get tm_ninst 0
   if eq nb 0
@@ -400,21 +485,29 @@ fn tmWriteSassFile path view uchar * plen ulong to ulong
   if or eq plen 0 or gt plen len path eq nb 0
     ret TB_ERR_IO
   end
-  fd = fopen path 0 plen 577 420
-  if lt fd 0
-    ret TB_ERR_IO
+  isOut = and eq plen 1 eq get path 0 uchar 45
+  ifd = int 1
+  if not isOut
+    fd = fopen path 0 plen 577 420
+    if lt fd 0
+      ret TB_ERR_IO
+    end
+    ifd = int fd
   end
-  ifd = int fd
   p = ulong 0
-  while lt p nb bound 256
+  while lt p nb bound 65536
     w = write ifd tm_code p sub nb p
     if le w 0
-      z = fclose ifd
+      if not isOut
+        z = fclose ifd
+      end
       ret TB_ERR_IO
     end
     p = add p ulong w
   end
-  z = fclose ifd
+  if not isOut
+    z = fclose ifd
+  end
   ret TB_OK
 end
 
@@ -429,7 +522,7 @@ fn tmWriteHxpFile path view uchar * plen ulong to ulong
   end
   ifd = int fd
   p = ulong 0
-  while lt p nb bound 256
+  while lt p nb bound 65536
     w = write ifd tm_hxp p sub nb p
     if le w 0
       z = fclose ifd

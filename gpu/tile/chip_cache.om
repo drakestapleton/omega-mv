@@ -1,0 +1,529 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/chip_cache.om: Pure seeded OM-2 Binary Chip Cache (OMCH01) + Proof-Gated Realization Cache (OMEM).
+note Library unit (no om2 header, no fn main; prefix cc_ / CC_).
+note Composes directly after gpu/tile/budget.om.
+note Compatible with a64macos (Apple Silicon), a64linux (DGX Spark), and x86linux.
+
+const CC_HDR_LEN ulong 32
+const CC_ROW_LEN ulong 192
+const CC_OMEM_HDR ulong 176
+const CC_OMCH_VER ulong 1
+const CC_OMEM_VER ulong 1
+
+global cc_buf uchar *
+global cc_path uchar 1024
+global cc_path_len ulong 1
+global cc_mpath uchar 1024
+global cc_mpath_len ulong 1
+global cc_mdir uchar 512
+global cc_mdir_len ulong 1
+global cc_key uchar 32
+global cc_payload_sha uchar 32
+global cc_last_hit ulong 1
+
+text cc_magic_omch "OMCH01"
+text cc_magic_omem "OMEM"
+text cc_tmp_pre "/tmp/omega_omch_"
+text cc_tmp_suf ".bin"
+text cc_memo_pfx "omega.tile.memo.v2\n"
+text cc_memo_ext ".omem"
+text cc_slash "/"
+
+fn cc_ensure need ulong to void
+  cur = len cc_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 16384
+    nc = ulong 16384
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge cc_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn cc_put64 off ulong v ulong to void
+  for k ulong 8 bound 8
+    put cc_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn cc_get64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    v = or v shl ulong get cc_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn cc_put32 off ulong v ulong to void
+  for k ulong 4 bound 4
+    put cc_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn cc_get32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4 bound 4
+    v = or v shl ulong get cc_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn cc_fnv_slice buf view uchar * n ulong to ulong
+  h = TB_FNV_BASIS
+  for i ulong n bound 1048576
+    h = tb_fnv_byte h ulong get buf i
+  end
+  ret h
+end
+
+fn cc_build_omch_path p view uchar * plen ulong to void
+  h = cc_fnv_slice p plen
+  pos = ulong 0
+  for i ulong len cc_tmp_pre bound 32
+    put cc_path pos get cc_tmp_pre i
+    pos = add pos 1
+  end
+  for i ulong 16 bound 16
+    nib = and shr h mul sub 15 i 4 15
+    put cc_path pos sh_hexd uint nib
+    pos = add pos 1
+  end
+  for i ulong len cc_tmp_suf bound 16
+    put cc_path pos get cc_tmp_suf i
+    pos = add pos 1
+  end
+  put cc_path_len 0 pos
+end
+
+fn cc_write_fd_range fd int off ulong tot ulong to bool
+  p = ulong 0
+  while lt p tot bound 1048576
+    w = write fd cc_buf add off p sub tot p
+    if le w 0
+      ret false
+    end
+    p = add p ulong w
+  end
+  ret true
+end
+
+fn cc_write_fd_buf fd int n ulong to bool
+  ret cc_write_fd_range fd 0 n
+end
+
+fn cc_read_fd_buf fd int maxCap ulong to ulong
+  tot = ulong 0
+  done = false
+  while not done bound 1048576
+    cc_ensure add tot 16384
+    rem_ = sub len cc_buf tot
+    r = read fd cc_buf tot rem_
+    if lt r 0
+      ret 0
+    end
+    if eq r 0
+      done = true
+    else
+      tot = add tot ulong r
+      if ge tot maxCap
+        ret 0
+      end
+    end
+  end
+  ret tot
+end
+
+fn cc_pack_row cid ulong rowOff ulong to void
+  b = mul cid 32
+  for i ulong 32 bound 32
+    put cc_buf add rowOff i get ct_id add b i
+    put cc_buf add add rowOff 40 i get ct_vend add b i
+    put cc_buf add add rowOff 72 i get ct_fam add b i
+  end
+  put cc_buf add rowOff 32 uchar and get ct_idlen cid 255
+  put cc_buf add rowOff 33 uchar and get ct_vlen cid 255
+  put cc_buf add rowOff 34 uchar and get ct_flen cid 255
+  for z ulong 5
+    put cc_buf add add rowOff 35 z 0
+  end
+  cc_put64 add rowOff 104 get ct_exec cid
+  cc_put64 add rowOff 112 get ct_isa cid
+  cc_put64 add rowOff 120 get ct_bk cid
+  cc_put64 add rowOff 128 get ct_ngpr cid
+  cc_put64 add rowOff 136 get ct_nvec cid
+  cc_put64 add rowOff 144 get ct_smem cid
+  cc_put64 add rowOff 152 get ct_subg cid
+  cc_put64 add rowOff 160 get ct_l1 cid
+  cc_put64 add rowOff 168 get ct_l2 cid
+  cc_put64 add rowOff 176 get ct_mma cid
+  cc_put64 add rowOff 184 get ct_feat cid
+end
+
+fn cc_omch_byte fromTsv ulong idx ulong to uchar inline
+  if ne fromTsv 0
+    ret get ct_tsv idx
+  end
+  ret get cc_buf idx
+end
+
+fn cc_omch_u64 fromTsv ulong off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    v = or v shl ulong cc_omch_byte fromTsv add off k mul k 8
+  end
+  ret v
+end
+
+fn cc_unpack_row_src fromTsv ulong cid ulong rowOff ulong to void
+  b = mul cid 32
+  for i ulong 32 bound 32
+    put ct_id add b i cc_omch_byte fromTsv add rowOff i
+    put ct_vend add b i cc_omch_byte fromTsv add add rowOff 40 i
+    put ct_fam add b i cc_omch_byte fromTsv add add rowOff 72 i
+  end
+  put ct_idlen cid ulong cc_omch_byte fromTsv add rowOff 32
+  put ct_vlen cid ulong cc_omch_byte fromTsv add rowOff 33
+  put ct_flen cid ulong cc_omch_byte fromTsv add rowOff 34
+  put ct_exec cid cc_omch_u64 fromTsv add rowOff 104
+  put ct_isa cid cc_omch_u64 fromTsv add rowOff 112
+  put ct_bk cid cc_omch_u64 fromTsv add rowOff 120
+  put ct_ngpr cid cc_omch_u64 fromTsv add rowOff 128
+  put ct_nvec cid cc_omch_u64 fromTsv add rowOff 136
+  put ct_smem cid cc_omch_u64 fromTsv add rowOff 144
+  put ct_subg cid cc_omch_u64 fromTsv add rowOff 152
+  put ct_l1 cid cc_omch_u64 fromTsv add rowOff 160
+  put ct_l2 cid cc_omch_u64 fromTsv add rowOff 168
+  put ct_mma cid cc_omch_u64 fromTsv add rowOff 176
+  put ct_feat cid cc_omch_u64 fromTsv add rowOff 184
+end
+
+fn cc_write_omch tsvLen ulong tsvFnv ulong to void
+  cnt = get ct_cnt 0
+  if or eq cnt 0 gt cnt CT_MAX_CHIPS
+    ret
+  end
+  tot = add CC_HDR_LEN mul cnt CC_ROW_LEN
+  cc_ensure tot
+  for i ulong 6 bound 6
+    put cc_buf i get cc_magic_omch i
+  end
+  put cc_buf 6 uchar and CC_OMCH_VER 255
+  put cc_buf 7 0
+  cc_put64 8 tsvLen
+  cc_put64 16 tsvFnv
+  cc_put64 24 cnt
+  for c ulong cnt bound 64
+    cc_pack_row c add CC_HDR_LEN mul c CC_ROW_LEN
+  end
+  fd = fopen cc_path 0 get cc_path_len 0 577 420
+  if lt fd 0
+    ret
+  end
+  ok = cc_write_fd_buf int fd tot
+  z = fclose int fd
+end
+
+fn cc_unpack_omch_src fromTsv ulong n ulong checkHash ulong tsvLen ulong tsvFnv ulong to bool
+  if lt n CC_HDR_LEN
+    ret false
+  end
+  for i ulong 6 bound 6
+    if ne cc_omch_byte fromTsv i get cc_magic_omch i
+      ret false
+    end
+  end
+  if ne ulong cc_omch_byte fromTsv 6 CC_OMCH_VER
+    ret false
+  end
+  if ne checkHash 0
+    if ne cc_omch_u64 fromTsv 8 tsvLen
+      ret false
+    end
+    if ne cc_omch_u64 fromTsv 16 tsvFnv
+      ret false
+    end
+  end
+  cnt = cc_omch_u64 fromTsv 24
+  if or eq cnt 0 gt cnt CT_MAX_CHIPS
+    ret false
+  end
+  if ne n add CC_HDR_LEN mul cnt CC_ROW_LEN
+    ret false
+  end
+  put ct_cnt 0 cnt
+  for c ulong cnt bound 64
+    cc_unpack_row_src fromTsv c add CC_HDR_LEN mul c CC_ROW_LEN
+  end
+  ret true
+end
+
+fn cc_try_read_omch tsvLen ulong tsvFnv ulong to bool
+  fd = fopen cc_path 0 get cc_path_len 0 0 0
+  if lt fd 0
+    ret false
+  end
+  n = cc_read_fd_buf int fd 131072
+  z = fclose int fd
+  ret cc_unpack_omch_src 0 n 1 tsvLen tsvFnv
+end
+
+fn cc_read_tsv_fast fd int to ulong
+  tot = ulong 0
+  done = false
+  while not done bound 1024
+    if ge tot 65535
+      ret 0
+    end
+    r = read fd ct_tsv tot sub 65535 tot
+    if lt r 0
+      ret 0
+    end
+    if eq r 0
+      done = true
+    else
+      tot = add tot ulong r
+      if ge tot CC_HDR_LEN
+        if eq get ct_tsv 0 get cc_magic_omch 0
+          cnt = cc_omch_u64 1 24
+          if and ge cnt 1 le cnt CT_MAX_CHIPS
+            if eq tot add CC_HDR_LEN mul cnt CC_ROW_LEN
+              done = true
+            end
+          end
+        end
+      end
+    end
+  end
+  ret tot
+end
+
+note Fast content-verified chip loader: 0-mmap 1-read OMCH01 binary load or cached TSV
+fn ccLoadChipsFast path view uchar * plen ulong to int
+  put cc_last_hit 0 0
+  put ct_cnt 0 0
+  put ct_tsv_len 0 0
+  if or eq plen 0 or gt plen len path gt plen 900
+    ret CT_ERR_TSV
+  end
+  fd = fopen path 0 plen 0 0
+  if lt fd 0
+    ret CT_ERR_TSV
+  end
+  n = cc_read_tsv_fast int fd
+  z = fclose int fd
+  if eq n 0
+    ret CT_ERR_TSV
+  end
+  if cc_unpack_omch_src 1 n 0 0 0
+    put cc_last_hit 0 1
+    ret 0
+  end
+  put ct_tsv_len 0 n
+  tfnv = cc_fnv_slice ct_tsv n
+  cc_build_omch_path path plen
+  if cc_try_read_omch n tfnv
+    put cc_last_hit 0 1
+    ret 0
+  end
+  rc = ct_parse_tsv
+  if eq rc 0
+    cc_write_omch n tfnv
+  end
+  ret rc
+end
+
+note Bake chips.tsv to OMCH01 explicitly
+fn ccBakeChips path view uchar * plen ulong outPath view uchar * outLen ulong to int
+  rc = ctLoadFile path plen
+  if ne rc 0
+    ret rc
+  end
+  tlen = get ct_tsv_len 0
+  tfnv = cc_fnv_slice ct_tsv tlen
+  if or eq outLen 0 gt outLen len cc_path
+    ret CT_ERR_TSV
+  end
+  for i ulong outLen bound 1024
+    put cc_path i get outPath i
+  end
+  put cc_path_len 0 outLen
+  cc_write_omch tlen tfnv
+  ret 0
+end
+
+note Compute canonical 32-byte memoization key from active ti_sem_id + chipTag + backend + mutFlag
+fn ccComputeMemoKey cid ulong backend ulong mutFlag ulong to void
+  shEnsure 96
+  pos = ulong 0
+  for i ulong len cc_memo_pfx bound 32
+    put sh_dat pos get cc_memo_pfx i
+    pos = add pos 1
+  end
+  for i ulong 32 bound 32
+    put sh_dat pos get ti_sem_id i
+    pos = add pos 1
+  end
+  ctag = tbComputeChipTag cid
+  for k ulong 8 bound 8
+    put sh_dat pos uchar and shr ctag mul k 8 255
+    pos = add pos 1
+  end
+  for k ulong 8 bound 8
+    put sh_dat pos uchar and shr backend mul k 8 255
+    pos = add pos 1
+  end
+  for k ulong 8 bound 8
+    put sh_dat pos uchar and shr mutFlag mul k 8 255
+    pos = add pos 1
+  end
+  sh_all pos
+  for j ulong 32 bound 32
+    put cc_key j get sh_dig j
+  end
+end
+
+fn ccSetMemoDir dir view uchar * dlen ulong to bool
+  if or eq dlen 0 or gt dlen len dir gt dlen 500
+    put cc_mdir_len 0 0
+    ret false
+  end
+  for i ulong dlen bound 512
+    put cc_mdir i get dir i
+  end
+  put cc_mdir_len 0 dlen
+  ret true
+end
+
+fn cc_build_memo_path to bool
+  dlen = get cc_mdir_len 0
+  if eq dlen 0
+    ret false
+  end
+  pos = ulong 0
+  for i ulong dlen bound 512
+    put cc_mpath pos get cc_mdir i
+    pos = add pos 1
+  end
+  if ne get cc_mpath sub pos 1 uchar 47
+    put cc_mpath pos uchar 47
+    pos = add pos 1
+  end
+  for i ulong 12 bound 12
+    b = uint get cc_key i
+    put cc_mpath pos sh_hexd and shr b 4 15
+    put cc_mpath add pos 1 sh_hexd and b 15
+    pos = add pos 2
+  end
+  for i ulong len cc_memo_ext bound 16
+    put cc_mpath pos get cc_memo_ext i
+    pos = add pos 1
+  end
+  put cc_mpath_len 0 pos
+  ret true
+end
+
+note Store verified artifact already staged in sh_dat[0..plen) + sh_dig[0..32) into ccSetMemoDir directory
+fn ccMemoStore cid ulong backend ulong mutFlag ulong plen ulong to ulong
+  if not cc_build_memo_path
+    note Compute path after key; ensure dir is set first
+    if eq get cc_mdir_len 0 0
+      ret TB_ERR_IO
+    end
+  end
+  if gt plen len sh_dat
+    ret TB_ERR_IO
+  end
+  tot = add CC_OMEM_HDR plen
+  cc_ensure tot
+  for j ulong 32 bound 32
+    put cc_payload_sha j get sh_dig j
+    put cc_buf add 48 j get sh_dig j
+  end
+  for i ulong plen bound 16777216
+    put cc_buf add CC_OMEM_HDR i get sh_dat i
+  end
+  ccComputeMemoKey cid backend mutFlag
+  if not cc_build_memo_path
+    ret TB_ERR_IO
+  end
+  for i ulong 4 bound 4
+    put cc_buf i get cc_magic_omem i
+  end
+  cc_put32 4 CC_OMEM_VER
+  cc_put64 8 plen
+  for i ulong 32 bound 32
+    put cc_buf add 16 i get cc_key i
+  end
+  for i ulong TB_CERT_LEN bound 96
+    put cc_buf add 80 i get tb_cert i
+  end
+  fd = fopen cc_mpath 0 get cc_mpath_len 0 577 420
+  if lt fd 0
+    ret TB_ERR_IO
+  end
+  ok = cc_write_fd_buf int fd tot
+  z = fclose int fd
+  if not ok
+    ret TB_ERR_IO
+  end
+  ret TB_OK
+end
+
+note Lookup & fail-closed verify OMEM cache hit (1-bit tamper -> TB_ERR_TAMPER; miss -> TB_ERR_IO)
+fn ccMemoLookup cid ulong backend ulong mutFlag ulong to ulong
+  ccComputeMemoKey cid backend mutFlag
+  if not cc_build_memo_path
+    ret TB_ERR_IO
+  end
+  fd = fopen cc_mpath 0 get cc_mpath_len 0 0 0
+  if lt fd 0
+    ret TB_ERR_IO
+  end
+  n = cc_read_fd_buf int fd 33554432
+  z = fclose int fd
+  if lt n CC_OMEM_HDR
+    ret TB_ERR_TAMPER
+  end
+  for i ulong 4 bound 4
+    if ne get cc_buf i get cc_magic_omem i
+      ret TB_ERR_TAMPER
+    end
+  end
+  if ne cc_get32 4 CC_OMEM_VER
+    ret TB_ERR_TAMPER
+  end
+  plen = cc_get64 8
+  if ne n add CC_OMEM_HDR plen
+    ret TB_ERR_TAMPER
+  end
+  for i ulong 32 bound 32
+    if ne get cc_buf add 16 i get cc_key i
+      ret TB_ERR_TAMPER
+    end
+  end
+  for i ulong TB_CERT_LEN bound 96
+    put tb_cert i get cc_buf add 80 i
+  end
+  if ne tbVerifyCertBuf TB_CERT_LEN TB_OK
+    ret TB_ERR_TAMPER
+  end
+  shEnsure plen
+  for i ulong plen bound 16777216
+    put sh_dat i get cc_buf add CC_OMEM_HDR i
+  end
+  sh_all plen
+  for j ulong 32 bound 32
+    put cc_payload_sha j get sh_dig j
+    if ne get sh_dig j get cc_buf add 48 j
+      ret TB_ERR_TAMPER
+    end
+  end
+  ret TB_OK
+end
