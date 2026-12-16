@@ -4,14 +4,16 @@
 
 Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, zero Python scaffolding).
 
-## Architecture (Milestone 1: IR + Hardware Table + Static Zero-Spill Budget Proof)
+## Architecture (Milestones 1-2: IR + Budget Proof + Tile-to-SPIR-V 1.2 + 0-ULP Oracle)
 
 | Unit | Role |
 | --- | --- |
 | `seed/ng/target/chips.tsv` | Runtime 27-chip hardware dictionary including `intel-xe-alchemist` (SG=8, 128 GRF), `intel-xe2` (Battlemage B580, SG=16, 128 GRF), `intel-xe2-b60` (Arc Pro B60, SG=16, 256 GRF), `intel-xe3-ptl` (Panther Lake Xe3), `intel-xe3p-cri` (Crescent Island Xe3P, 256 GRF, 32 MiB L2), `sm121` (GB10, 64 regs / 2 scratch, 24 MiB L2), and `amd-mi300x` (`gfx942`). |
 | `gpu/tile/ir.om` | Four composable Tile IR primitives (`BIT_UNPACK`, `SYSTOLIC_MMA`, `ORDERED_REDUCE`, `PERSISTENT_LOOP`), seven unified inference recipes (`fp8_gemv`, `mxfp4_gemv`, `rope_f32`, `sdpa_tile`, `xmx_dpas_bf16`, `gdn_step`, `mxfp4_moe_gemm`), order-independent FIPS 180-4 SHA-256 `SEMANTIC_ID`, and concrete SSA live-interval lowering into `seed/ng/target/regalloc.om`. |
 | `gpu/tile/budget.om` | Static zero-spill register-budget verifier (`raRunWithBudget` + `raVerifyComplete`), physical contract gate (`SMEM`, `NGPR`, `SUBGROUP`, `MMA`, `L2`, Omega X `<= 25%` L0I crystallization cap, OM-3 `ObserverMask=0x01` + unit-domain checks), and 96-byte `OM3C01` certificate emitter/verifier (`rc=61` on any 1-bit tamper or invariant breach). |
-| `gpu/tile/tilec.om` | Standalone CLI (`check`, `verify-cert`, `matrix`, `selftest`) runnable on Linux AArch64, Apple Silicon macOS, and static Linux x86-64. |
+| `gpu/tile/emit_spv.om` | Proof-gated Tile-to-SPIR-V 1.2 OpenCL backend for all 7 unified recipes, including flagship fused 2-expert top-2 gated `mxfp4_moe_gemm` (single-pass register-resident `x[0..15]`, register-only E2M1+E8M0 bit-shift unpack, `ContractionOff`, chip-table `SubgroupSize=8/16`). Refuses fail-closed (`rc=72`) before emission if any physical budget fails. |
+| `gpu/tile/oracle.om` | Standalone 0-ULP IEEE-754 CPU reference oracle and bit-exact comparator (`tile_oracle`) for `mxfp4_moe_gemm` (`4096` tiles, `67/67` + `1/1` mutant extinction). |
+| `gpu/tile/tilec.om` | Standalone CLI (`check`, `emit-spv`, `verify-cert`, `matrix`, `selftest`) runnable on Linux AArch64, Apple Silicon macOS, and static Linux x86-64. |
 
 ## Build & Verify
 
@@ -25,12 +27,14 @@ cat si/directives/om2.om \
   seed/ng/target/regalloc.om \
   gpu/tile/ir.om \
   gpu/tile/budget.om \
+  gpu/tile/emit_spv.om \
   gpu/tile/tilec.om | seed/out/omc > /tmp/tilec
-chmod +x /tmp/tilec
+cat si/directives/om2.om seed/ng/sha256.om gpu/tile/oracle.om | seed/out/omc > /tmp/tile_oracle
+chmod +x /tmp/tilec /tmp/tile_oracle
 /tmp/tilec selftest --chips seed/ng/target/chips.tsv
-/tmp/tilec check --chips seed/ng/target/chips.tsv --chip intel-xe2 --op mxfp4_moe_gemm --cert /tmp/moe.om3c
+/tmp/tilec emit-spv --chips seed/ng/target/chips.tsv --chip intel-xe2 --op mxfp4_moe_gemm --out /tmp/moe_xe2.spv --cert /tmp/moe.om3c
 /tmp/tilec verify-cert /tmp/moe.om3c
-/tmp/tilec matrix --chips seed/ng/target/chips.tsv --op mxfp4_moe_gemm
+/tmp/tile_oracle selftest
 ```
 
 ### Apple Silicon macOS (`~/.local/bin/omc`)
@@ -43,6 +47,7 @@ chmod +x /tmp/tilec
   seed/ng/target/regalloc.om \
   gpu/tile/ir.om \
   gpu/tile/budget.om \
+  gpu/tile/emit_spv.om \
   gpu/tile/tilec.om; } | ~/.local/bin/omc > /tmp/tilec
 chmod +x /tmp/tilec && codesign -s - -f /tmp/tilec
 /tmp/tilec selftest --chips seed/ng/target/chips.tsv
@@ -59,9 +64,9 @@ chmod +x /tmp/tilec && codesign -s - -f /tmp/tilec
 | `75` | OM-3 unit-domain overflow (`dom_units > 1`). |
 | `76` | OM-3 `ObserverMask` violation (`obs_mask != 0x01`). |
 
-## Honest Hardware Scope (Milestone 1)
+## Honest Hardware Scope (Milestones 1-2)
 
-- Milestone 1 (`gpu/tile/{ir,budget,tilec}.om`) is `HOST_VERIFIED` across Apple Silicon macOS (`a64macos`) and DGX Spark Linux (`a64linux`).
+- Milestones 1-2 (`gpu/tile/{ir,budget,emit_spv,oracle,tilec}.om`) are `HOST_VERIFIED` across Apple Silicon macOS (`a64macos`), DGX Spark Linux (`a64linux`), and `EXERCISED_EMULATED` static `x86linux` ELF (`qemu-x86_64`).
 - Physical Intel GPU execution: `NOT_RUN`.
 - Physical AMD GPU execution: `NOT_RUN`.
-- Physical NVIDIA GB10 SM121 GPU execution of emitted tile kernels: `NOT_RUN` in Milestone 1 (scheduled for Milestone 4).
+- Physical NVIDIA GB10 SM121 GPU execution of emitted tile kernels: `NOT_RUN` in Milestones 1-2 (scheduled for Milestone 4).
