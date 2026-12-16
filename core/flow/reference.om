@@ -1,0 +1,703 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/flow/reference.om: Isolated permanent M0 reference state tables and Track A/B/C deterministic evaluators.
+note Library unit (no om2 header, no fn main; prefix fr_ / FR_).
+note Composes after seed/ng/flow/validate.om and gpu/tsnc/{tsnc_codec,tsnc_bc1,tsnc_mlp}.om.
+
+const FR_I_STRIDE ulong 14
+const FR_BC_STRIDE ulong 8
+
+note Terminal dispositions (0 = IN_FLIGHT, 1..6 = terminal)
+const FR_ST_INFLIGHT ulong 0
+const FR_ST_DELIVERED ulong 1
+const FR_ST_REJECTED ulong 2
+const FR_ST_QUARANTINED ulong 3
+const FR_ST_DROPPED_AUTH ulong 4
+const FR_ST_CANCELLED ulong 5
+const FR_ST_PAUSED ulong 6
+
+note OI-tiny-1 constants (matching open-intelligence de1db19 0-ULP reference)
+const FR_OI_PI f64 3.141592653589793
+const FR_OI_TWO_PI f64 6.283185307179586
+const FR_OI_HALF_PI f64 1.5707963267948966
+const FR_OI_LAYERS ulong 4
+const FR_OI_FILE ulong 2984
+const FR_OI_HDR ulong 264
+const FR_OI_BODY ulong 2720
+
+global fr_items ulong *
+global fr_nitems ulong 1
+global fr_bcred ulong *
+global fr_nbelts ulong 1
+global fr_stat ulong 16
+global fr_in uchar *
+global fr_in_len ulong 1
+global fr_out uchar *
+global fr_out_len ulong 1
+global fr_trace uchar *
+global fr_trace_len ulong 1
+
+note OI-tiny-1 deterministic reference buffers (4 layers x 2720 bytes + KV caches + tables)
+global fr_oi_w uchar 10880
+global fr_oi_k f32 4096
+global fr_oi_v f32 4096
+global fr_oi_e2m1 uint 16
+global fr_oi_e4m3 uint 256
+global fr_oi_inited ulong 1
+global fr_oi_x f32 16
+global fr_oi_norm f32 16
+global fr_oi_q f32 16
+global fr_oi_kv_k f32 16
+global fr_oi_kv_v f32 16
+global fr_oi_mix f32 16
+global fr_oi_res f32 16
+global fr_oi_gate f32 16
+global fr_oi_up f32 16
+global fr_oi_scores f32 64
+global fr_oi_logits f32 32
+global fr_oi_row f32 16
+
+note Track B TSNC scratch buffers
+global fr_tsnc_lat f32 12
+global fr_tsnc_out f32 16
+
+fn fr_grow_u8_out need ulong to void
+  cur = len fr_out
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fr_out nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fr_grow_u8_in need ulong to void
+  cur = len fr_in
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fr_in nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fr_grow_trace need ulong to void
+  cur = len fr_trace
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 8192
+    nc = ulong 8192
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fr_trace nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fr_grow_items need ulong to void
+  cur = len fr_items
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 512
+    nc = ulong 512
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fr_items nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fr_grow_bcred need ulong to void
+  cur = len fr_bcred
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 256
+    nc = ulong 256
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fr_bcred nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fr_out_push8 b uchar to void
+  p = get fr_out_len 0
+  fr_grow_u8_out add p 1
+  put fr_out p b
+  put fr_out_len 0 add p 1
+end
+
+fn fr_out_push32 v ulong to void
+  for k ulong 4 bound 4
+    fr_out_push8 uchar and shr v mul k 8 255
+  end
+end
+
+fn fr_out_push64 v ulong to void
+  for k ulong 8 bound 8
+    fr_out_push8 uchar and shr v mul k 8 255
+  end
+end
+
+fn fr_out_pushf32 x f32 to void
+  fr_out_push32 ulong bitcast uint x
+end
+
+fn fr_reset_state nb ulong to void
+  put fr_nitems 0 0
+  put fr_out_len 0 0
+  put fr_trace_len 0 0
+  for i ulong 16
+    put fr_stat i 0
+  end
+  put fr_stat 14 1
+  put fr_nbelts 0 nb
+  fr_grow_bcred mul add nb 1 FR_BC_STRIDE
+  for b ulong nb bound 65536
+    base = mul b FR_BC_STRIDE
+    cap = fi_b_get b 2
+    put fr_bcred base cap
+    put fr_bcred add base 1 cap
+    put fr_bcred add base 2 0
+    put fr_bcred add base 3 0
+    put fr_bcred add base 4 0
+    put fr_bcred add base 5 0
+    put fr_bcred add base 6 0
+    put fr_bcred add base 7 0
+  end
+end
+
+note ---------- OI-tiny-1 4-layer MXFP4 0-ULP reference evaluator (Track A & Factory 08) ----------
+
+fn fr_oi_step st uint to uint inline
+  x = xor st shl st 13
+  x = xor x shr x 17
+  ret xor x shl x 5
+end
+
+fn fr_oi_init_e2m1 to void
+  put fr_oi_e2m1 0 bitcast uint 0.0f32
+  put fr_oi_e2m1 1 bitcast uint 0.5f32
+  put fr_oi_e2m1 2 bitcast uint 1.0f32
+  put fr_oi_e2m1 3 bitcast uint 1.5f32
+  put fr_oi_e2m1 4 bitcast uint 2.0f32
+  put fr_oi_e2m1 5 bitcast uint 3.0f32
+  put fr_oi_e2m1 6 bitcast uint 4.0f32
+  put fr_oi_e2m1 7 bitcast uint 6.0f32
+  put fr_oi_e2m1 8 or 0x80000000 bitcast uint 0.0f32
+  put fr_oi_e2m1 9 bitcast uint -0.5f32
+  put fr_oi_e2m1 10 bitcast uint -1.0f32
+  put fr_oi_e2m1 11 bitcast uint -1.5f32
+  put fr_oi_e2m1 12 bitcast uint -2.0f32
+  put fr_oi_e2m1 13 bitcast uint -3.0f32
+  put fr_oi_e2m1 14 bitcast uint -4.0f32
+  put fr_oi_e2m1 15 bitcast uint -6.0f32
+end
+
+fn fr_oi_init_e4m3 to void
+  for q ulong 256 bound 256
+    sgn = shl and uint q 128 24
+    exp = and shr uint q 3 15
+    man = and uint q 7
+    bits = uint 0
+    if eq exp 0
+      if eq man 0
+        bits = sgn
+      else
+        fv = mul f32 man 0.001953125f32
+        bits = or sgn bitcast uint fv
+      end
+    else
+      if and eq exp 15 eq man 7
+        bits = or sgn 0x7fc00000
+      else
+        e32 = add sub exp 7 127
+        bits = or or sgn shl e32 23 shl man 20
+      end
+    end
+    put fr_oi_e4m3 q bits
+  end
+end
+
+fn fr_oi_init_weights to void
+  for layer ulong 4 bound 4
+    wbase = mul layer FR_OI_BODY
+    s = fr_oi_step add uint layer 0x71b0d91e
+    for i ulong 224 bound 224
+      p = add wbase mul i 12
+      for j ulong 8 bound 8
+        s = fr_oi_step s
+        put fr_oi_w add p j uchar and s 255
+      end
+      s = fr_oi_step s
+      put fr_oi_w add p 8 uchar add 122 and s 1
+      put fr_oi_w add p 9 0
+      put fr_oi_w add p 10 0
+      put fr_oi_w add p 11 0
+    end
+    for j ulong 32 bound 32
+      s = fr_oi_step s
+      put fr_oi_w add add wbase 2688 j uchar add 54 rem s 5
+    end
+  end
+end
+
+fn fr_oi_init_tables to void
+  if ne get fr_oi_inited 0 0
+    ret
+  end
+  put fr_oi_inited 0 1
+  fr_oi_init_e2m1
+  fr_oi_init_e4m3
+  fr_oi_init_weights
+end
+
+fn fr_oi_reset_kv to void
+  fr_oi_init_tables
+  for i ulong 4096 bound 4096
+    put fr_oi_k i 0.0f32
+    put fr_oi_v i 0.0f32
+  end
+end
+
+fn fr_oi_floor x f64 to f64
+  i = long x
+  fi = f64 i
+  if lt x fi
+    ret sub fi 1.0f64
+  end
+  ret fi
+end
+
+fn fr_oi_sin_core x f64 to f64
+  x2 = mul x x
+  t = x
+  s = x
+  t = div mul t neg x2 6.0f64
+  s = add s t
+  t = div mul t neg x2 20.0f64
+  s = add s t
+  t = div mul t neg x2 42.0f64
+  s = add s t
+  t = div mul t neg x2 72.0f64
+  s = add s t
+  t = div mul t neg x2 110.0f64
+  s = add s t
+  t = div mul t neg x2 156.0f64
+  s = add s t
+  t = div mul t neg x2 210.0f64
+  s = add s t
+  t = div mul t neg x2 272.0f64
+  ret add s t
+end
+
+fn fr_oi_cos_core x f64 to f64
+  x2 = mul x x
+  t = 1.0f64
+  s = 1.0f64
+  t = div mul t neg x2 2.0f64
+  s = add s t
+  t = div mul t neg x2 12.0f64
+  s = add s t
+  t = div mul t neg x2 30.0f64
+  s = add s t
+  t = div mul t neg x2 56.0f64
+  s = add s t
+  t = div mul t neg x2 90.0f64
+  s = add s t
+  t = div mul t neg x2 132.0f64
+  s = add s t
+  t = div mul t neg x2 182.0f64
+  s = add s t
+  t = div mul t neg x2 240.0f64
+  ret add s t
+end
+
+fn fr_oi_sin x f64 to f64
+  k = fr_oi_floor add div x FR_OI_TWO_PI 0.5f64
+  r = sub x mul k FR_OI_TWO_PI
+  if gt r FR_OI_HALF_PI
+    ret fr_oi_sin_core sub FR_OI_PI r
+  end
+  if lt r neg FR_OI_HALF_PI
+    ret fr_oi_sin_core sub neg FR_OI_PI r
+  end
+  ret fr_oi_sin_core r
+end
+
+fn fr_oi_cos x f64 to f64
+  k = fr_oi_floor add div x FR_OI_TWO_PI 0.5f64
+  r = sub x mul k FR_OI_TWO_PI
+  if gt r FR_OI_HALF_PI
+    ret neg fr_oi_cos_core sub FR_OI_PI r
+  end
+  if lt r neg FR_OI_HALF_PI
+    ret neg fr_oi_cos_core sub neg FR_OI_PI r
+  end
+  ret fr_oi_cos_core r
+end
+
+fn fr_oi_exp x f32 to f32
+  v = x
+  if gt v 80.0f32
+    v = f32 80.0f32
+  end
+  if lt v neg 80.0f32
+    ret 0.0f32
+  end
+  kf = mul v 1.44269504f32
+  ki = int 0
+  if ge kf 0.0f32
+    ki = int add kf 0.5f32
+  else
+    ki = int sub kf 0.5f32
+  end
+  r = sub v mul f32 ki 0.69314718f32
+  p = f32 1.0f32
+  p = add 1.0f32 mul r mul p 0.16666667f32
+  p = add 1.0f32 mul r mul p 0.2f32
+  p = add 1.0f32 mul r mul p 0.25f32
+  p = add 1.0f32 mul r mul p 0.33333333f32
+  p = add 1.0f32 mul r mul p 0.5f32
+  p = add 1.0f32 mul r p
+  eb = shl uint add ki 127 23
+  ret mul p bitcast f32 eb
+end
+
+fn fr_oi_sigmoid x f32 to f32
+  if ge x 0.0f32
+    e = fr_oi_exp neg x
+    ret div 1.0f32 add 1.0f32 e
+  end
+  e = fr_oi_exp x
+  ret div e add 1.0f32 e
+end
+
+fn fr_oi_scale e uchar to f32
+  if eq e 0
+    ret bitcast f32 uint 0x00400000
+  end
+  if eq e 255
+    ret bitcast f32 uint 0x7fc00000
+  end
+  ret bitcast f32 shl uint e 23
+end
+
+fn fr_oi_embed_x token ulong to void
+  s = fr_oi_step add 0x526f5045 uint token
+  for i ulong 16 bound 16
+    s = fr_oi_step s
+    put fr_oi_x i mul sub f32 and s 255 127.5f32 0.0078125f32
+  end
+end
+
+fn fr_oi_embed_row token ulong to void
+  s = fr_oi_step add 0x526f5045 uint token
+  for i ulong 16 bound 16
+    s = fr_oi_step s
+    put fr_oi_row i mul sub f32 and s 255 127.5f32 0.0078125f32
+  end
+end
+
+fn fr_oi_norm_x_to_norm woff ulong hasW ulong to void
+  sum = 0.0f32
+  for i ulong 16 bound 16
+    v = get fr_oi_x i
+    sum = add sum mul v v
+  end
+  inv = div 1.0f32 fsqrt add mul sum 0.0625f32 0.00001f32
+  for j ulong 16 bound 16
+    sc = 1.0f32
+    if ne hasW 0
+      sc = bitcast f32 get fr_oi_e4m3 ulong get fr_oi_w add woff j
+    end
+    put fr_oi_norm j mul mul get fr_oi_x j inv sc
+  end
+end
+
+fn fr_oi_dot_norm boff ulong to f32
+  acc = 0.0f32
+  for k ulong 16 bound 16
+    pair = get fr_oi_w add boff shr k 1
+    nib = and shr pair uchar mul and k 1 4 15
+    w = bitcast f32 get fr_oi_e2m1 ulong nib
+    prod = mul w get fr_oi_norm k
+    if eq k 0
+      acc = prod
+    else
+      acc = add acc prod
+    end
+  end
+  ret mul acc fr_oi_scale get fr_oi_w add boff 8
+end
+
+fn fr_oi_dot_mix boff ulong to f32
+  acc = 0.0f32
+  for k ulong 16 bound 16
+    pair = get fr_oi_w add boff shr k 1
+    nib = and shr pair uchar mul and k 1 4 15
+    w = bitcast f32 get fr_oi_e2m1 ulong nib
+    prod = mul w get fr_oi_mix k
+    if eq k 0
+      acc = prod
+    else
+      acc = add acc prod
+    end
+  end
+  ret mul acc fr_oi_scale get fr_oi_w add boff 8
+end
+
+fn fr_oi_dot_up boff ulong to f32
+  acc = 0.0f32
+  for k ulong 16 bound 16
+    pair = get fr_oi_w add boff shr k 1
+    nib = and shr pair uchar mul and k 1 4 15
+    w = bitcast f32 get fr_oi_e2m1 ulong nib
+    prod = mul w get fr_oi_up k
+    if eq k 0
+      acc = prod
+    else
+      acc = add acc prod
+    end
+  end
+  ret mul acc fr_oi_scale get fr_oi_w add boff 8
+end
+
+fn fr_oi_proj_norm wbase ulong m ulong dstKind ulong to void
+  a = fr_oi_sigmoid get fr_oi_norm m
+  b = sub 1.0f32 a
+  mb = add wbase mul m 384
+  for i ulong 16 bound 16
+    rb = add mb mul i 24
+    v = add mul fr_oi_dot_norm rb a mul fr_oi_dot_norm add rb 12 b
+    if eq dstKind 0
+      put fr_oi_q i v
+    end
+    if eq dstKind 1
+      put fr_oi_kv_k i v
+    end
+    if eq dstKind 2
+      put fr_oi_kv_v i v
+    end
+    if eq dstKind 3
+      put fr_oi_gate i v
+    end
+    if eq dstKind 4
+      put fr_oi_up i v
+    end
+  end
+end
+
+fn fr_oi_proj_mix_to_res wbase ulong to void
+  a = fr_oi_sigmoid get fr_oi_mix 3
+  b = sub 1.0f32 a
+  mb = add wbase 1152
+  for i ulong 16 bound 16
+    rb = add mb mul i 24
+    v = add mul fr_oi_dot_mix rb a mul fr_oi_dot_mix add rb 12 b
+    put fr_oi_res i v
+  end
+end
+
+fn fr_oi_proj_up_to_res wbase ulong to void
+  a = fr_oi_sigmoid get fr_oi_up 6
+  b = sub 1.0f32 a
+  mb = add wbase 2304
+  for i ulong 16 bound 16
+    rb = add mb mul i 24
+    v = add mul fr_oi_dot_up rb a mul fr_oi_dot_up add rb 12 b
+    put fr_oi_res i v
+  end
+end
+
+fn fr_oi_rope_q pos ulong to void
+  for head ulong 2 bound 2
+    ang = f64 pos
+    for k ulong 4 bound 4
+      i = add mul head 8 k
+      j = add i 4
+      c = f32 fr_oi_cos ang
+      s = f32 fr_oi_sin ang
+      lv = get fr_oi_q i
+      rv = get fr_oi_q j
+      put fr_oi_q i sub mul c lv mul s rv
+      put fr_oi_q j add mul s lv mul c rv
+      ang = div ang 10.0f64
+    end
+  end
+end
+
+fn fr_oi_rope_k pos ulong to void
+  for head ulong 2 bound 2
+    ang = f64 pos
+    for k ulong 4 bound 4
+      i = add mul head 8 k
+      j = add i 4
+      c = f32 fr_oi_cos ang
+      s = f32 fr_oi_sin ang
+      lv = get fr_oi_kv_k i
+      rv = get fr_oi_kv_k j
+      put fr_oi_kv_k i sub mul c lv mul s rv
+      put fr_oi_kv_k j add mul s lv mul c rv
+      ang = div ang 10.0f64
+    end
+  end
+end
+
+fn fr_oi_score_head layer ulong pos ulong head ulong to void
+  n = add pos 1
+  base = mul layer 1024
+  first = mul head 8
+  for i ulong n bound 64
+    addr = add base mul i 16
+    sum = 0.0f32
+    for j ulong 8 bound 8
+      idx = add first j
+      sum = add sum mul get fr_oi_q idx get fr_oi_k add addr idx
+    end
+    put fr_oi_scores i mul sum 0.3535533905932738f32
+  end
+end
+
+fn fr_oi_softmax_head n ulong to void
+  hi = get fr_oi_scores 0
+  for i ulong n bound 64
+    hi = fmax hi get fr_oi_scores i
+  end
+  z = 0.0f32
+  for i ulong n bound 64
+    e = fr_oi_exp sub get fr_oi_scores i hi
+    put fr_oi_scores i e
+    z = add z e
+  end
+  for i ulong n bound 64
+    put fr_oi_scores i div get fr_oi_scores i z
+  end
+end
+
+fn fr_oi_mix_head layer ulong pos ulong head ulong to void
+  n = add pos 1
+  base = mul layer 1024
+  first = mul head 8
+  for k ulong 8 bound 8
+    d = add first k
+    sum = 0.0f32
+    for i ulong n bound 64
+      sum = add sum mul get fr_oi_scores i get fr_oi_v add add base mul i 16 d
+    end
+    put fr_oi_mix d sum
+  end
+end
+
+fn fr_oi_attend_head layer ulong pos ulong head ulong to void
+  fr_oi_score_head layer pos head
+  fr_oi_softmax_head add pos 1
+  fr_oi_mix_head layer pos head
+end
+
+fn fr_oi_run_layer layer ulong pos ulong to void
+  wbase = mul layer FR_OI_BODY
+  fr_oi_norm_x_to_norm add wbase 2688 1
+  fr_oi_proj_norm wbase 0 0
+  fr_oi_proj_norm wbase 1 1
+  fr_oi_proj_norm wbase 2 2
+  fr_oi_rope_q pos
+  fr_oi_rope_k pos
+  addr = add mul layer 1024 mul pos 16
+  for d ulong 16 bound 16
+    put fr_oi_k add addr d get fr_oi_kv_k d
+    put fr_oi_v add addr d get fr_oi_kv_v d
+  end
+  fr_oi_attend_head layer pos 0
+  fr_oi_attend_head layer pos 1
+  fr_oi_proj_mix_to_res wbase
+  for i ulong 16 bound 16
+    put fr_oi_x i add get fr_oi_x i get fr_oi_res i
+  end
+  fr_oi_norm_x_to_norm add wbase 2704 1
+  fr_oi_proj_norm wbase 4 3
+  fr_oi_proj_norm wbase 5 4
+  for i ulong 16 bound 16
+    g = get fr_oi_gate i
+    silu = mul g fr_oi_sigmoid g
+    put fr_oi_up i mul silu get fr_oi_up i
+  end
+  fr_oi_proj_up_to_res wbase
+  for i ulong 16 bound 16
+    put fr_oi_x i add get fr_oi_x i get fr_oi_res i
+  end
+end
+
+fn fr_oi_emit_logits to ulong
+  fr_oi_norm_x_to_norm 0 0
+  best = ulong 0
+  for j ulong 32 bound 32
+    fr_oi_embed_row add 1024 j
+    sum = 0.0f32
+    for k ulong 16 bound 16
+      sum = add sum mul get fr_oi_row k get fr_oi_norm k
+    end
+    put fr_oi_logits j sum
+    fr_out_pushf32 sum
+    if gt sum get fr_oi_logits best
+      best = j
+    end
+  end
+  ret best
+end
+
+note ---------- Track B TSNC Block Decode & Bounded Feedback Refinement ----------
+
+fn fr_tsnc_eval_block blkId ulong iter ulong to ulong
+  note Deterministic 4x4 BC1-style block + real gpu/tsnc f16 round-trip + MLP refinement step returning scaled MSE
+  for i ulong 12 bound 12
+    seed = add add mul blkId 31 mul iter 17 mul i 13
+    rawf = mul sub f32 rem seed 251 125.0f32 0.0078125f32
+    qf16 = tsnc_f32_to_f16 rawf
+    put fr_tsnc_lat i tsnc_f16_to_f32 qf16
+  end
+  target = mul f32 rem add mul blkId 19 7 64 0.015625f32
+  acc = 0.0f32
+  for k ulong 12 bound 12
+    w = mul f32 add rem add k blkId 7 1 0.0625f32
+    v = mul get fr_tsnc_lat k w
+    if lt v 0.0f32
+      v = mul v 0.25f32
+    end
+    acc = add acc v
+  end
+  step_scale = div 1.0f32 f32 add iter 1
+  err = fabs sub mul acc step_scale target
+  mse_u64 = ulong mul mul err err 1000000.0f32
+  ret mse_u64
+end

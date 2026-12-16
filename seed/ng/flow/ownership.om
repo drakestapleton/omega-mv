@@ -1,0 +1,214 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/ng/flow/ownership.om: Flow ownership, capability, replication, and Lift-FSM static verifier (F02, F04, F08).
+note Library unit (no om2 header, no fn main; prefix fo_ / FO_). Composes after seed/ng/flow/canonical.om.
+
+const FO_OK ulong 0
+const FO_ERR_DOUBLE_CONSUMER ulong 70
+const FO_ERR_MUTATE_SHARED ulong 71
+const FO_ERR_USE_AFTER_MOVE ulong 72
+const FO_ERR_REPLICATE_FORBIDDEN ulong 73
+const FO_ERR_UNLIFTED_DOMAIN ulong 74
+const FO_ERR_INFLIGHT_FREE ulong 75
+
+note 7-state Lift FSM constants
+const FO_LIFT_OWNED ulong 0
+const FO_LIFT_RESERVED ulong 1
+const FO_LIFT_IN_FLIGHT ulong 2
+const FO_LIFT_COMPLETED ulong 3
+const FO_LIFT_VERIFIED ulong 4
+const FO_LIFT_TRANSFERRED ulong 5
+const FO_LIFT_RELEASABLE ulong 6
+
+global fo_err_comp ulong 1
+global fo_err_edge ulong 1
+global fo_out_cnt ulong *
+global fo_shared_in ulong *
+
+fn fo_ensure_tables n ulong to void
+  cur = len fo_out_cnt
+  if le n cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 256
+    nc = ulong 256
+  end
+  if lt nc n
+    nc = n
+  end
+  r1 = enlarge fo_out_cnt nc
+  if lt r1 0
+    trap 11
+  end
+  r2 = enlarge fo_shared_in nc
+  if lt r2 0
+    trap 11
+  end
+end
+
+fn fo_lift_can_reclaim st ulong to bool
+  ret eq st FO_LIFT_RELEASABLE
+end
+
+fn fo_lift_valid_step cur ulong nxt ulong to bool
+  if eq nxt add cur 1
+    if le nxt FO_LIFT_RELEASABLE
+      ret true
+    end
+  end
+  if eq cur FO_LIFT_RESERVED
+    if eq nxt FO_LIFT_OWNED
+      ret true
+    end
+  end
+  ret false
+end
+
+fn fo_check_use_after_move to ulong
+  nc = get fi_hdr 7
+  for i ulong nc bound 65536
+    fl = fi_c_get i 9
+    if ne and fl FI_CF_USE_AFTER_MOVE 0
+      put fo_err_comp 0 fi_c_get i 0
+      put fo_err_edge 0 0
+      ret FO_ERR_USE_AFTER_MOVE
+    end
+  end
+  ret FO_OK
+end
+
+fn fo_is_multi_out_kind sk ulong to bool
+  if eq sk FI_K_SPLITTER
+    ret true
+  end
+  if eq sk FI_K_SMART_SPLIT
+    ret true
+  end
+  if eq sk FI_K_VERIFIER
+    ret true
+  end
+  if eq sk FI_K_GATE
+    ret true
+  end
+  if eq sk FI_K_FEEDBACK
+    ret true
+  end
+  ret false
+end
+
+fn fo_check_one_edge e ulong si ulong di ulong to ulong
+  sk = fi_c_get si 1
+  dk = fi_c_get di 1
+  omode = fi_e_get e 5
+  cap = fi_e_get e 6
+  if ne fi_c_get si 5 fi_c_get di 5
+    if ne sk FI_K_LIFT
+      if ne dk FI_K_LIFT
+        if ne fi_e_get e 7 FI_EK_TELEMETRY
+          put fo_err_comp 0 fi_e_get e 0
+          put fo_err_edge 0 e
+          ret FO_ERR_UNLIFTED_DOMAIN
+        end
+      end
+    end
+  end
+  if eq omode FI_OWN_SHARE
+    if or eq cap FI_CAP_OWNED eq cap FI_CAP_EDIT
+      put fo_err_comp 0 fi_e_get e 3
+      put fo_err_edge 0 e
+      ret FO_ERR_MUTATE_SHARED
+    end
+    put fo_shared_in di 1
+  end
+  if eq sk FI_K_REPLICATOR
+    if eq omode FI_OWN_MOVE
+      put fo_err_comp 0 fi_e_get e 0
+      put fo_err_edge 0 e
+      ret FO_ERR_DOUBLE_CONSUMER
+    end
+    if ne and fi_c_get si 9 FI_CF_NO_REPLICATE 0
+      put fo_err_comp 0 fi_e_get e 0
+      put fo_err_edge 0 e
+      ret FO_ERR_REPLICATE_FORBIDDEN
+    end
+  end
+  if eq dk FI_K_REPLICATOR
+    if ne and fi_c_get si 9 FI_CF_NO_REPLICATE 0
+      put fo_err_comp 0 fi_e_get e 3
+      put fo_err_edge 0 e
+      ret FO_ERR_REPLICATE_FORBIDDEN
+    end
+  end
+  sp = fi_e_get e 1
+  if lt sp 8
+    slot = add mul si 8 sp
+    prev = get fo_out_cnt slot
+    put fo_out_cnt slot add prev 1
+    if ge prev 1
+      if eq fi_e_get e 7 FI_EK_DATA
+        if eq omode FI_OWN_MOVE
+          if not fo_is_multi_out_kind sk
+            put fo_err_comp 0 fi_e_get e 0
+            put fo_err_edge 0 e
+            ret FO_ERR_DOUBLE_CONSUMER
+          end
+        end
+      end
+    end
+  end
+  ret FO_OK
+end
+
+fn fo_check_shared_downstream to ulong
+  ne_ = get fi_hdr 9
+  for e ulong ne_ bound 65536
+    si = fi_find_comp fi_e_get e 0
+    if ne si 18446744073709551615
+      if ne get fo_shared_in si 0
+        omode = fi_e_get e 5
+        cap = fi_e_get e 6
+        if eq omode FI_OWN_MOVE
+          if or eq cap FI_CAP_OWNED eq cap FI_CAP_EDIT
+            put fo_err_comp 0 fi_e_get e 0
+            put fo_err_edge 0 e
+            ret FO_ERR_MUTATE_SHARED
+          end
+        end
+      end
+    end
+  end
+  ret FO_OK
+end
+
+fn fo_check_fanout_and_caps to ulong
+  nc = get fi_hdr 7
+  ne_ = get fi_hdr 9
+  fo_ensure_tables mul nc 8
+  for i ulong mul nc 8 bound 65536
+    put fo_out_cnt i 0
+    put fo_shared_in i 0
+  end
+  for e ulong ne_ bound 65536
+    si = fi_find_comp fi_e_get e 0
+    di = fi_find_comp fi_e_get e 3
+    if ne si 18446744073709551615
+      if ne di 18446744073709551615
+        rc = fo_check_one_edge e si di
+        if ne rc FO_OK
+          ret rc
+        end
+      end
+    end
+  end
+  ret fo_check_shared_downstream
+end
+
+fn fo_validate_ownership to ulong
+  put fo_err_comp 0 0
+  put fo_err_edge 0 0
+  rc = fo_check_use_after_move
+  if ne rc FO_OK
+    ret rc
+  end
+  ret fo_check_fanout_and_caps
+end

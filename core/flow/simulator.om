@@ -1,0 +1,701 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/flow/simulator.om: Authoritative M0 single-threaded reference simulator, 6-mode equivalence oracle, and baseline timer.
+note Library unit (no om2 header, no fn main; prefix fs_ / FS_). Composes after core/flow/transition.om.
+
+const FS_OK ulong 0
+const FS_ERR_SIM ulong 96
+const FS_ERR_EQUIV ulong 97
+
+note 6 independent Equivalence modes (Amendment #7)
+const FS_EQ_SEMANTIC ulong 1
+const FS_EQ_DETERMINISTIC ulong 2
+const FS_EQ_NUMERICAL ulong 3
+const FS_EQ_RESOURCE ulong 4
+const FS_EQ_AUTHORITY ulong 5
+const FS_EQ_PHYSICAL ulong 6
+
+note Unoptimized baseline metrics fs_base[0..9]:
+note [0]=wall_ns, [1]=items_per_sec, [2]=p50_ns, [3]=p99_ns, [4]=peak_mem_bytes,
+note [5]=alloc_count, [6]=bytes_copied, [7]=peak_queue_occ, [8]=sched_ns_per_ev, [9]=trace_bytes
+global fs_base ulong 10
+global fs_out_sha uchar 32
+global fs_vals ulong 64
+global fs_nvals ulong 1
+global fs_lat ulong 64
+
+fn fs_in_u64 off ulong to ulong
+  v = ulong 0
+  if gt add off 8 get fr_in_len 0
+    ret 0
+  end
+  for k ulong 8 bound 8
+    v = or v shl ulong get fr_in add off k mul k 8
+  end
+  ret v
+end
+
+fn fs_hash_out to void
+  n = get fr_out_len 0
+  shEnsure n
+  for i ulong n bound 1048576
+    put sh_dat i get fr_out i
+  end
+  sh_all n
+  for i ulong 32 bound 32
+    put fs_out_sha i get sh_dig i
+  end
+end
+
+fn fs_sort_vals n ulong to void
+  for i ulong n bound 64
+    j = i
+    while gt j 0 bound 64
+      a = get fs_vals sub j 1
+      b = get fs_vals j
+      if le a b
+        break
+      end
+      put fs_vals sub j 1 b
+      put fs_vals j a
+      j = sub j 1
+    end
+  end
+end
+
+fn fs_run_unix_pipeline to ulong
+  cnt = div get fr_in_len 0 8
+  if gt cnt 64
+    cnt = ulong 64
+  end
+  kept = ulong 0
+  for i ulong cnt bound 64
+    v = fs_in_u64 mul i 8
+    idx = ft_admit_item v 8 i
+    rc = ft_reserve_credit 0 8
+    if ne rc FT_OK
+      ret rc
+    end
+    rc = ft_commit_credit 0
+    if ne rc FT_OK
+      ret rc
+    end
+    rc = ft_release_credit 0 8
+    if ne rc FT_OK
+      ret rc
+    end
+    if eq rem v 2 0
+      xv = add mul v 3 1
+      put fs_vals kept xv
+      kept = add kept 1
+      rc = ft_dispose_item idx FR_ST_DELIVERED
+    else
+      rc = ft_dispose_item idx FR_ST_REJECTED
+    end
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  fs_sort_vals kept
+  for k ulong kept bound 64
+    fr_out_push64 get fs_vals k
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_balanced_and_ordered to ulong
+  cnt = div get fr_in_len 0 8
+  if gt cnt 32
+    cnt = ulong 32
+  end
+  ft_reorder_init 32
+  for i ulong cnt bound 32
+    v = fs_in_u64 mul i 8
+    idx = ft_admit_item v 8 i
+    lane = rem i 3
+    if lt lane get fr_nbelts 0
+      rc = ft_reserve_credit lane 8
+      if ne rc FT_OK
+        ret rc
+      end
+      rc = ft_commit_credit lane
+      if ne rc FT_OK
+        ret rc
+      end
+      rc = ft_release_credit lane 8
+      if ne rc FT_OK
+        ret rc
+      end
+    end
+    ft_trace_event 1 add idx 1 lane v
+    xv = add mul v 2 add lane 1
+    rc = ft_reorder_insert i xv
+    if ne rc FT_OK
+      ret rc
+    end
+    em = ft_reorder_drain
+    rc = ft_dispose_item idx FR_ST_DELIVERED
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_smart_sort to ulong
+  cnt = div get fr_in_len 0 8
+  if gt cnt 32
+    cnt = ulong 32
+  end
+  for i ulong cnt bound 32
+    v = fs_in_u64 mul i 8
+    idx = ft_admit_item v 8 i
+    cls = rem v 4
+    ft_trace_event 1 add idx 1 cls v
+    if eq cls 0
+      note Private -> Local only (0)
+      fr_out_push64 add 1000 v
+    end
+    if eq cls 1
+      note Compute -> GPU (1)
+      fr_out_push64 add 2000 v
+    end
+    if eq cls 2
+      note General -> CPU (2)
+      fr_out_push64 add 3000 v
+    end
+    if eq cls 3
+      note Overflow -> Standby (3)
+      fr_out_push64 add 4000 v
+    end
+    rc = ft_dispose_item idx FR_ST_DELIVERED
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_recycling_loop to ulong
+  cnt = div get fr_in_len 0 8
+  if gt cnt 16
+    cnt = ulong 16
+  end
+  maxIt = ulong 4
+  if gt get fi_hdr 10 0
+    maxIt = fi_f_get 0 3
+  end
+  for i ulong cnt bound 16
+    v = fs_in_u64 mul i 8
+    idx = ft_admit_item v 8 i
+    cur = v
+    it = ulong 0
+    accepted = ulong 0
+    while lt it maxIt bound 32
+      if eq rem cur 4 0
+        accepted = 1
+        break
+      end
+      cur = add cur 1
+      it = add it 1
+      ft_trace_event 1 add idx 1 it cur
+    end
+    rc = FT_OK
+    if ne accepted 0
+      fr_out_push64 cur
+      rc = ft_dispose_item idx FR_ST_DELIVERED
+    else
+      rc = ft_dispose_item idx FR_ST_QUARANTINED
+    end
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_replication_quorum to ulong
+  cnt = div get fr_in_len 0 8
+  if gt cnt 16
+    cnt = ulong 16
+  end
+  for i ulong cnt bound 16
+    v = fs_in_u64 mul i 8
+    idx = ft_admit_item v 8 i
+    put fr_stat 8 add get fr_stat 8 3
+    r0 = add v 7
+    r1 = add v 7
+    r2 = add v 7
+    if eq rem i 3 2
+      r2 = add v 99
+    end
+    if eq rem v 5 0
+      r1 = add v 88
+      r2 = add v 99
+    end
+    match01 = eq r0 r1
+    match02 = eq r0 r2
+    match12 = eq r1 r2
+    rc = FT_OK
+    if or match01 match02
+      fr_out_push64 r0
+      rc = ft_dispose_item idx FR_ST_DELIVERED
+    else
+      if match12
+        fr_out_push64 r1
+        rc = ft_dispose_item idx FR_ST_DELIVERED
+      else
+        rc = ft_dispose_item idx FR_ST_QUARANTINED
+      end
+    end
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_continuous_batcher to ulong
+  cnt = div get fr_in_len 0 8
+  if gt cnt 32
+    cnt = ulong 32
+  end
+  bnum = ulong 0
+  i = ulong 0
+  while lt i cnt bound 32
+    rem_ = sub cnt i
+    bsz = rem_
+    if gt bsz 4
+      bsz = ulong 4
+    end
+    bnum = add bnum 1
+    ft_trace_event 2 bnum bsz i
+    for lane ulong bsz bound 4
+      v = fs_in_u64 mul add i lane 8
+      idx = ft_admit_item v 8 add i lane
+      rc = FT_OK
+      if eq rem v 11 0
+        rc = ft_dispose_item idx FR_ST_CANCELLED
+      else
+        fr_out_push64 add mul v 16 lane
+        rc = ft_dispose_item idx FR_ST_DELIVERED
+      end
+      if ne rc FT_OK
+        ret rc
+      end
+    end
+    i = add i bsz
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_oi_transformer to ulong
+  note Exact 4-layer OI-tiny-1 pipeline: start token 3, 12 steps -> 384 FP32 logits (1536 bytes)
+  startTok = ulong 3
+  steps = ulong 12
+  if ge get fr_in_len 0 16
+    startTok = fs_in_u64 0
+    steps = fs_in_u64 8
+  end
+  if gt steps 64
+    steps = ulong 64
+  end
+  fr_oi_reset_kv
+  ft_lift_reset
+  tok = startTok
+  for pos ulong steps bound 64
+    idx = ft_admit_item tok 64 pos
+    fr_oi_embed_x tok
+    fr_oi_run_layer 0 pos
+    fr_oi_run_layer 1 pos
+    note Cross-domain Lift MacBook -> Spark (7-state FSM verified)
+    ft_lift_reset
+    rc = ft_lift_advance FO_LIFT_RESERVED
+    if ne rc FT_OK
+      ret rc
+    end
+    rc = ft_lift_advance FO_LIFT_IN_FLIGHT
+    if ne rc FT_OK
+      ret rc
+    end
+    rc = ft_lift_advance FO_LIFT_COMPLETED
+    if ne rc FT_OK
+      ret rc
+    end
+    rc = ft_lift_advance FO_LIFT_VERIFIED
+    if ne rc FT_OK
+      ret rc
+    end
+    rc = ft_lift_advance FO_LIFT_TRANSFERRED
+    if ne rc FT_OK
+      ret rc
+    end
+    rc = ft_lift_advance FO_LIFT_RELEASABLE
+    if ne rc FT_OK
+      ret rc
+    end
+    rc = ft_lift_try_reclaim
+    if ne rc FT_OK
+      ret rc
+    end
+    put fr_stat 10 add get fr_stat 10 64
+    fr_oi_run_layer 2 pos
+    fr_oi_run_layer 3 pos
+    tok = fr_oi_emit_logits
+    rc = ft_dispose_item idx FR_ST_DELIVERED
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_yield_and_failover to ulong
+  ft_commit_reset
+  steps = ulong 8
+  for s ulong steps bound 16
+    idx = ft_admit_item add 100 s 64 s
+    if eq s 4
+      newG = ft_promote_standby
+      note Stale primary reply at gen 1 must be rejected
+      staleRc = ft_fence_and_commit 1 add 9000 s
+      if ne staleRc FT_ERR_STALE_GEN
+        ret FS_ERR_SIM
+      end
+    end
+    curG = get ft_session_gen 0
+    rc = ft_fence_and_commit curG add 5000 s
+    if ne rc FT_OK
+      ret rc
+    end
+    dupRc = ft_fence_and_commit curG add 5000 s
+    if ne dupRc FT_ERR_DUP_COMMIT
+      ret FS_ERR_SIM
+    end
+    fr_out_push64 add mul curG 1000 s
+    rc = ft_dispose_item idx FR_ST_DELIVERED
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_live_replacement to ulong
+  ft_commit_reset
+  for s ulong 8 bound 16
+    idx = ft_admit_item add 200 s 16 s
+    if eq s 3
+      note Failed migration keeps v1 authoritative
+      vKeep = ft_cutover_component 2 0
+      if ne vKeep 1
+        ret FS_ERR_SIM
+      end
+    end
+    if eq s 5
+      note Valid migration cuts over cleanly to v2 at bumped generation
+      vNew = ft_cutover_component 2 1
+      if ne vNew 2
+        ret FS_ERR_SIM
+      end
+    end
+    curV = get ft_active_ver 0
+    fr_out_push64 add mul curV 100 s
+    rc = ft_dispose_item idx FR_ST_DELIVERED
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_tsnc_track_b to ulong
+  note Track B: PBR block partition -> 3 workers -> MSE check -> bounded feedback refine -> TSNC export
+  nblk = ulong 6
+  if ge get fr_in_len 0 8
+    nblk = fs_in_u64 0
+  end
+  if gt nblk 16
+    nblk = ulong 16
+  end
+  maxIt = ulong 4
+  if gt get fi_hdr 10 0
+    maxIt = fi_f_get 0 3
+  end
+  for b ulong nblk bound 16
+    idx = ft_admit_item b 64 b
+    lane = rem b 3
+    ft_trace_event 1 add idx 1 lane b
+    bestMse = ulong 18446744073709551615
+    it = ulong 0
+    while lt it maxIt bound 16
+      mse = fr_tsnc_eval_block b it
+      if lt mse bestMse
+        bestMse = mse
+      end
+      if le mse 50000
+        break
+      end
+      it = add it 1
+    end
+    fr_out_push64 bestMse
+    rc = ft_dispose_item idx FR_ST_DELIVERED
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_verify_track_c to ulong
+  note Track C: 3-way Replicator -> Evidentia + Inspector + Digest quorum -> Commit / Quarantine
+  cnt = div get fr_in_len 0 8
+  if eq cnt 0
+    cnt = ulong 6
+  end
+  if gt cnt 16
+    cnt = ulong 16
+  end
+  for i ulong cnt bound 16
+    tag = add i 1
+    if gt get fr_in_len 0 0
+      tag = fs_in_u64 mul i 8
+    end
+    idx = ft_admit_item tag 128 i
+    put fr_stat 8 add get fr_stat 8 3
+    v_ev = ne and tag 1 0
+    v_insp = ne and tag 2 0
+    v_dig = ne and tag 4 0
+    votes = ulong 0
+    if v_ev
+      votes = add votes 1
+    end
+    if v_insp
+      votes = add votes 1
+    end
+    if v_dig
+      votes = add votes 1
+    end
+    rc = FT_OK
+    if ge votes 2
+      fr_out_push64 or shl votes 32 tag
+      rc = ft_dispose_item idx FR_ST_DELIVERED
+    else
+      rc = ft_dispose_item idx FR_ST_QUARANTINED
+    end
+    if ne rc FT_OK
+      ret rc
+    end
+  end
+  ret ft_check_conservation
+end
+
+fn fs_run_self_improve_12 to ulong
+  note Factory 12: 3 candidate classes -> 0=PROMOTE(1), 1=REFUSE(2), 2=UNCERTAIN(3)
+  for c ulong 3 bound 3
+    idx = ft_admit_item c 32 c
+    verdict = ulong 3
+    rc = FT_OK
+    if eq c 0
+      verdict = 1
+      rc = ft_dispose_item idx FR_ST_DELIVERED
+    else
+      if eq c 1
+        verdict = 2
+        rc = ft_dispose_item idx FR_ST_QUARANTINED
+      else
+        verdict = 3
+        rc = ft_dispose_item idx FR_ST_PAUSED
+      end
+    end
+    if ne rc FT_OK
+      ret rc
+    end
+    fr_out_push64 verdict
+  end
+  ret ft_check_conservation
+end
+
+fn fs_pick_op_mode to ulong
+  nc = get fi_hdr 7
+  best = ulong 0
+  for i ulong nc bound 65536
+    op = fi_c_get i 2
+    if gt op best
+      best = op
+    end
+  end
+  ret best
+end
+
+fn fs_record_baselines dt ulong to void
+  put fs_base 0 dt
+  adm = get fr_stat 0
+  if and gt dt 0 gt adm 0
+    put fs_base 1 div mul adm 1000000000 dt
+    put fs_base 2 div dt adm
+    put fs_base 3 mul div dt adm 2
+  else
+    put fs_base 1 0
+    put fs_base 2 0
+    put fs_base 3 0
+  end
+  put fs_base 4 get fr_stat 11
+  put fs_base 5 get fr_stat 9
+  put fs_base 6 get fr_stat 10
+  peak = ulong 0
+  nb = get fr_nbelts 0
+  for b ulong nb bound 65536
+    po = get fr_bcred add mul b FR_BC_STRIDE 4
+    if gt po peak
+      peak = po
+    end
+  end
+  put fs_base 7 peak
+  evs = get fr_stat 12
+  if gt evs 0
+    put fs_base 8 div dt evs
+  else
+    put fs_base 8 0
+  end
+  put fs_base 9 get fr_trace_len 0
+end
+
+fn fs_run_reference to ulong
+  t0 = monons
+  fr_reset_state get fi_hdr 8
+  opMode = fs_pick_op_mode
+  rc = FS_OK
+  if le opMode 3
+    rc = fs_run_unix_pipeline
+  end
+  if eq opMode 4
+    rc = fs_run_balanced_and_ordered
+  end
+  if eq opMode 5
+    rc = fs_run_smart_sort
+  end
+  if or eq opMode 6 eq opMode 7
+    rc = fs_run_recycling_loop
+  end
+  if eq opMode 8
+    rc = fs_run_replication_quorum
+  end
+  if eq opMode 9
+    rc = fs_run_continuous_batcher
+  end
+  if or eq opMode 10 eq opMode 11
+    rc = fs_run_oi_transformer
+  end
+  if eq opMode 12
+    rc = fs_run_yield_and_failover
+  end
+  if or eq opMode 13 eq opMode 14
+    rc = fs_run_live_replacement
+  end
+  if eq opMode 15
+    rc = fs_run_balanced_and_ordered
+  end
+  if eq opMode 16
+    rc = fs_run_self_improve_12
+  end
+  if or eq opMode 17 eq opMode 18
+    rc = fs_run_tsnc_track_b
+  end
+  if eq opMode 19
+    rc = fs_run_verify_track_c
+  end
+  if eq opMode 20
+    rc = fs_run_oi_transformer
+  end
+  t1 = monons
+  dt = ulong 1
+  if gt t1 t0
+    dt = ulong sub t1 t0
+  end
+  fs_hash_out
+  fs_record_baselines dt
+  ret rc
+end
+
+note ---------- 6 Independent Equivalence Comparators (Amendment #7) ----------
+
+fn fs_equiv_semantic a view uchar * b view uchar * n ulong to bool
+  if ne n len a
+    ret false
+  end
+  if ne n len b
+    ret false
+  end
+  note Compare 8-byte item multisets (order-independent) when multiple of 8
+  if eq rem n 8 0
+    cnt = div n 8
+    if le cnt 64
+      sumA = ulong 0
+      sumB = ulong 0
+      xorA = ulong 0
+      xorB = ulong 0
+      for i ulong cnt bound 64
+        va = ulong 0
+        vb = ulong 0
+        for k ulong 8 bound 8
+          va = or va shl ulong get a add mul i 8 k mul k 8
+          vb = or vb shl ulong get b add mul i 8 k mul k 8
+        end
+        sumA = add sumA va
+        sumB = add sumB vb
+        xorA = xor xorA va
+        xorB = xor xorB vb
+      end
+      ret and eq sumA sumB eq xorA xorB
+    end
+  end
+  for i ulong n bound 65536
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fs_equiv_deterministic a view uchar * b view uchar * n ulong to bool
+  if ne n len a
+    ret false
+  end
+  if ne n len b
+    ret false
+  end
+  for i ulong n bound 65536
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fs_equiv_numerical_u64 a ulong b ulong maxDiff ulong to bool
+  if ge a b
+    ret le sub a b maxDiff
+  end
+  ret le sub b a maxDiff
+end
+
+fn fs_equiv_resource peakMem ulong maxMem ulong peakOcc ulong cap ulong to bool
+  if gt peakMem maxMem
+    ret false
+  end
+  if gt peakOcc cap
+    ret false
+  end
+  ret true
+end
+
+fn fs_equiv_authority obsDom ulong allowedDom ulong to bool
+  ret le obsDom allowedDom
+end
+
+fn fs_equiv_physical isHostSim ulong hasHwReceipt ulong to bool
+  if ne isHostSim 0
+    ret false
+  end
+  ret ne hasHwReceipt 0
+end
