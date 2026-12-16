@@ -46,10 +46,24 @@ skip=0
 mkdir -p $B/real $B/scale
 cp seed/omc/omc.om $B/real/omc.om
 if [ -f "$P/omega-mcp/src/UNITS" ]; then
+  # Resolve shared modules at the same revision as the sibling's own build.
+  # Keep generated pin metadata and imported sources in this gate's scratch directory.
   ( cd "$P/omega-mcp" && { printf 'om2\n'; first=1
-    while read -r f; do case "$f" in ''|'#'*) continue ;; esac
+    if grep -q '^omega-mv:' src/UNITS; then
+      rev=$(sed -n 's/^omega-mv //p' PIN)
+      sha=$(sed -n 's/^omc-sha256 //p' PIN)
+      git -C "$R" cat-file blob "$rev:seed/out/omc" > "$B/pin.omc"
+      [ "$(sha256sum "$B/pin.omc" | cut -d' ' -f1)" = "$sha" ] || bad "omega-mcp: compiler pin mismatch"
+      printf 'text kpin "%s"\ntext kmv "%.8s"\n' "$sha" "$rev" > "$B/pin.om"
+    fi
+    while IFS= read -r f; do
+      case "$f" in
+        ''|'#'*) continue ;;
+        omega-mv:*) git -C "$R" cat-file blob "$rev:${f#omega-mv:}" > "$B/import.om" || exit 1; f=$B/import.om ;;
+        build/pin.om) f=$B/pin.om ;;
+      esac
       if [ $first = 1 ]; then sed 's/^export fn /fn /' "$f" | grep -v '^om2$'; first=0; else cat "$f"; fi
-    done < src/UNITS; } ) > $B/real/omega-mcp.om
+    done < src/UNITS; } ) > "$B/real/omega-mcp.om"
 else say "NOT_RUN omega-mcp: no sibling checkout $P/omega-mcp"; skip=$((skip + 1)); fi
 if [ -f "$P/cortex/build.sh" ]; then
   mods=$(sed -n 's/^SERVER="\(.*\)"$/\1/p' "$P/cortex/build.sh")
@@ -57,9 +71,17 @@ if [ -f "$P/cortex/build.sh" ]; then
   { echo om2; for m in $mods; do cat "$P/cortex/om/$m.om"; done; } > $B/real/cortex.om
 else say "NOT_RUN cortex: no sibling checkout $P/cortex"; skip=$((skip + 1)); fi
 if [ -f "$P/interplane-forge/run.sh" ]; then
-  sed -n '/^units()/,/^}/p' "$P/interplane-forge/run.sh" > $B/units.sh
-  [ -s $B/units.sh ] || bad "forged: no units() in $P/interplane-forge/run.sh"
-  ( cd "$P/interplane-forge" && ROOT=$P/interplane-forge && OMV=$R && . $B/units.sh && { printf 'om2\n'; cat $(units); } ) > $B/real/forged.om
+  # The public composition command also generates chrome and the route table.
+  # Forge verifies its own compiler pin. The measured build still uses $S.
+  ( cd "$P/interplane-forge" && OMV="$R" OMC="${FORGE_OMC:-$R/seed/out/omc}" sh ./run.sh units ) > "$B/forge.list"
+  [ -s "$B/forge.list" ] || bad "forged: empty source list"
+  ( cd "$P/interplane-forge" && {
+    printf 'om2\n'
+    while IFS= read -r src; do
+      [ -n "$src" ] || continue
+      cat -- "$src" || exit 1
+    done < "$B/forge.list"
+  } ) > "$B/real/forged.om"
 else say "NOT_RUN forged: no sibling checkout $P/interplane-forge"; skip=$((skip + 1)); fi
 sh seed/omc/tests/nocaps/gen.sh $B/gen
 for u in texts100k globals100k fns50k calls100k view100k traps100k longnames20k in64m; do

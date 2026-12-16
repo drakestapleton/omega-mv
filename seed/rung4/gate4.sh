@@ -1,6 +1,6 @@
 #!/bin/sh
 # gate4.sh -- the checks of rung 4 (seed/README.md). Run from the repo root:  sh seed/rung4/gate4.sh
-# Needs build/omegese/omegese and build/omega_emit/omega_emit (the C path, built by make through
+# Needs build/omegese/omegese and build/omega_emit/omega_emit (the OM-2 op-list route, built by make through
 # quiet-build), cc for the reference runner and committed expected outputs for the program tests. Oracles only:
 # none of them writes a byte of seed/; om4.bin is made by asm2 alone. Results: build/seed/r4/evidence/. The
 # recorded receipt evidence/SEED-0/rung4/ (and seed/rung4/om4.audit) is only read: the results are compared
@@ -35,9 +35,19 @@ for c in 's/^  movz.x x25 0x181 1$/  movz.x x26 0x181 1/' 's/^  b.hs BO_SDIV$/  
   else say "PASS audit control caught ($c): $(tail -1 $B/bad.audit)"; fi
 done
 
-# 3. the reference runner (seed/check/runner.c, links the repo C path)
-cc -O1 -Isrc -Isrc/compiler -o $B/runner seed/check/runner.c \
-  $(ls src/compiler/*.c | grep -v oscc_main.c) src/omega_om_units.c
+# 3. Keep the independent AArch64 C code generator as a test oracle only. It was
+# removed from the active tree. Extract exactly the last pre-retirement revision
+# into a private build directory, without fetching or changing any source file.
+oracle=6e61023e4b5024f001254c87388520af9e20661c
+ref=$(mktemp -d "$B/runner.XXXXXXXX")
+GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 git archive --format=tar "$oracle" \
+  seed/check/runner.c src/compiler src/sha256.h src/omega_api_decl.h src/omega_native.h \
+  src/omega_om_units.c > "$ref/oracle.tar"
+tar -xf "$ref/oracle.tar" -C "$ref"
+( cd "$ref" && cc -O1 -Isrc -Isrc/compiler -o runner seed/check/runner.c \
+    $(ls src/compiler/*.c | grep -v oscc_main.c) src/omega_om_units.c )
+mv "$ref/runner" "$B/runner"
+say "reference runner from $oracle"
 [ -x build/omegese/omegese ] && [ -x build/omega_emit/omega_emit ] || { bad "C path tools not built"; exit 1; }
 
 # 4. the 10 dev tasks (gate 3) under om4: the same words as om3, the same results as the C path and the

@@ -1,7 +1,13 @@
 # Op-list schema v1 (omega_emit input)
 
-You describe a program as one JSON object. `omega_emit` checks every op as it reads it and refuses
-the first invalid one with a reason; a fully valid list becomes canonical OSC binary IR.
+Build the seeded encoder with `make OUT_DIR=build omega-emit` and run
+`build/omega_emit/omega_emit emit input.json output.oscir`. It accepts one JSON object
+up to 1 MiB, 131072 tokens and depth 12. It checks field sets, values, operand types,
+block structure and definite assignment before opening the output. The result is canonical
+version 1 OSC binary IR. Run checker2 separately for termination and ownership checks.
+
+`make OUT_DIR=build test-omega-emit-seeded` exercises positive and negative inputs.
+The retired OSC compiler's `lift`, x445 experiments and legacy test targets remain separate.
 
 ## Shape
 
@@ -30,7 +36,7 @@ Fields are register numbers unless stated. `dst` is written; the others are read
 
 | op | fields | meaning |
 |---|---|---|
-| `const` | `dst`, `value` | dst = value (a whole decimal number that fits dst's type; `true`/`false` for bool) |
+| `const` | `dst`, `value` | dst = value (a whole decimal number that fits dst's type; `true`/`false` or `1`/`0` for bool) |
 | `mov` | `dst`, `a` | dst = a: the same scalar type; or, for an array dst, an array of the same element type and length: `own:` from `own:` (a move), `mut:` from `own:` or `mut:`, `shared:` from any |
 | `add` `sub` `mul` `div` `rem` | `dst`, `a`, `b` | dst = a op b; dst, a, b the same integer type |
 | `and` `or` `xor` | `dst`, `a`, `b` | bitwise (or logical, on bool); dst, a, b the same type |

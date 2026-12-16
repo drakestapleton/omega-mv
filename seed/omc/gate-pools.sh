@@ -2,7 +2,9 @@
 # gate-pools.sh [OMC] -- run-time pools (docs/RUNTIME-POOLS.md sections 3, 4, 5, 7 and 11). The compiler
 # under test is the argument, else $OMC, else seed/out/omc. The control CTRL (environment) defaults to the
 # base omc 1e628c80..., read from history (f615b139), with the pinned bool-field correction and the rules
-# copied from the current compiler below. Cases: seed/omc/tests/pools
+# copied from the current compiler below. Run the historical control and a second compiler
+# frozen after register recycling and the language extensions. Only the latter can serve as
+# the byte-for-byte reference for today's non-pool language. Cases: seed/omc/tests/pools
 # (NAME.om, NAME.want: stdout, then `status N`). One line per check; last line RC=0 when all passed.
 #  0. Controls: CTRL refuses `global P ulong *` (error 16) and `enlarge` (error 3), and every pools case.
 #     The cases are generated: `python3 seed/omc/tests/pools/mk.py DIR` gives every committed NAME.om and
@@ -31,8 +33,8 @@
 #     touching 1024 more pages adds at least 3584 kB.
 # 10. Refusals (err-*.om, exact `omc: line N: error K`, N `*` = any line); for the host-word and target
 #     cases, the same unit with a sized global compiles (the pool is what is refused).
-# 11. Byte identity: `git grep -nw enlarge` names no tracked unit outside tests/pools except in `note`
-#     lines (comments, listed: omc.om documents its own keyword); every other tracked
+# 11. Byte identity: each tracked pool user outside tests/pools must be named explicitly in
+#     enlarge-users.txt. Every other tracked
 #     .om gives the same status, stdout and stderr under OMC and CTRL. POOLS_SKIP_EQUIV=1 skips the
 #     comparison (NOT_RUN); POOLS_EQUIV_MAX=N compares only the first N files.
 #  S. Server (design 11, srv): 2000 requests of growing and shrinking size from one pool; enlarge calls
@@ -64,13 +66,14 @@ trap 'rm -rf "$B"' EXIT HUP INT TERM
 bad() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 on() { [ -z "${POOLS_ONLY:-}" ] && return 0; case " $POOLS_ONLY " in *" $1 "*) return 0 ;; esac; return 1; }
-for t in python3 objdump strace prlimit timeout; do command -v $t > /dev/null || bad "$t not found"; done
+for t in python3 objdump strace prlimit timeout patch; do command -v $t > /dev/null || bad "$t not found"; done
 printf abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN > $B/letters
 seq 1 200000 > $B/seqin
 { cat $B/seqin; wc -c < $B/seqin; echo "status 0"; } > $B/gr.want
 FUZZOPS=400
 say "compiler under test $S $(sha256sum "$S" | cut -c1-16)"
 
+historical=
 BASE=1e628c80d5bd2ad0b08eb46d8abff66eff284a74e5a302e589c2d61cfe9f7347
 if [ -n "${CTRL:-}" ]; then
   case $CTRL in /*) ;; *) CTRL=$O0/$CTRL ;; esac
@@ -388,7 +391,18 @@ result = subprocess.run([exe], capture_output=True, timeout=10)
 assert result.returncode == 7, result.returncode
 print('PASS historical control a64efi refusals, KFD words, xe allowlist and pool-without-main: source and image pins match')
 PYBOOL
-  CTRL=$B/ctrl
+  # Keep the original historical checks. Rebuild the differential reference independently
+  # with the pinned rung below omc. No source from the compiler being tested enters here.
+  historical=$B/ctrl
+  git cat-file blob b935ae5481c67804e2610fdf124bd828b115ef47:seed/omc/omc.om > "$B/frozen.om"
+  printf '%s  %s\n' 00dfd741630151f50cec7f7d609991fd325862eb1d82d11a8ef7711f7c7e9cb6 "$B/frozen.om" \
+    69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77 seed/rung4/om4.bin | sha256sum -c --quiet -
+  patch --batch --fuzz=0 "$B/frozen.om" < "$T/no-pools.patch"
+  printf '%s  %s\n' 5c51e0f2ede50d481a4c3448eefa3daae7b1f7ff16928af04b6b047b420584fe "$B/frozen.om" | sha256sum -c --quiet -
+  CTRL=$B/no-pools
+  seed/rung4/om4.bin < "$B/frozen.om" > "$CTRL"
+  printf '%s  %s\n' 207f2d655b8cca9704981284c8b51f9654934e51d2b651b5f67c460437773c25 "$CTRL" | sha256sum -c --quiet -
+  chmod 700 "$CTRL"
 fi
 say "control $CTRL $(sha256sum "$CTRL" | cut -c1-16)"
 
@@ -439,7 +453,10 @@ run() { # run NAME: ck with the compiler under test, or fail the gate
   ck "$S" $1 || bad "$(cat $B/why)"
 }
 
-# 0. controls: the base compiler does not know the new words
+# 0. Run all the refusal checks against both controls when using the default.
+reference=$CTRL
+for CTRL in ${historical:+"$historical"} "$reference"; do
+say "checking no-pools control $(sha256sum "$CTRL" | cut -c1-16)"
 printf 'global P ulong *\nfn main to int\nret 0\nend\n' > $B/w.om
 "$CTRL" < $B/w.om > /dev/null 2> $B/w.err && bad "control: CTRL accepted 'global P ulong *'"
 [ "$(head -1 $B/w.err)" = "omc: line 1: error 16" ] || bad "control: CTRL on 'global P ulong *': $(head -1 $B/w.err)"
@@ -464,6 +481,8 @@ for f in $T/g*.om $T/srv.om; do
   n=$((n + 1))
 done
 say "PASS control: CTRL refuses all $n pools cases (error 16 or 3)"
+done
+CTRL=$reference
 
 # 1. growth and contents
 if on 1; then
