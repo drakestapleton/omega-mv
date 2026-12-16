@@ -1,0 +1,1056 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note llm_conform.om: pure seeded-Omega host reference and bit-exact 0-ULP comparator for llm_emit.om kernels.
+note Kernels:
+note   fp8_gemv       nrows=16384; W=5*u32/row (16 OCP FP8 E4M3 weights + f32 scale), X=16*f32/row, Y=16384 f32
+note   mxfp4_gemv     nrows=16384; W=3*u32/row (16 OCP MXFP4 E2M1 nibbles + E8M0 exp), X=16*f32/row, Y=16384 f32
+note   rope_f32       npairs=65536; X=131072 f32, CS=131072 f32, Y=131072 f32
+note   sdpa_tile      ntiles=4096; QKV=36*f32/tile, MASK=4*f32/tile (includes -inf causal masks), OUT=16384 f32
+note   xmx_dpas_bf16  ntiles=1024 (16384 SIMD16 lanes); A=8*u16/lane, B=8*u32/lane, C=8*f32/lane -> D=131072 f32
+note
+note Usage:
+note   llm_conform in fp8_gemv|mxfp4_gemv|rope_f32|sdpa_tile IN0.bin IN1.bin
+note   llm_conform in xmx_dpas_bf16 A.bin B.bin C.bin
+note   llm_conform ref <kernel> OUT.bin
+note   llm_conform check <kernel> OUT.bin
+note Exit: 0 match/ok; 1 mismatch; 2 usage; 3 I/O error. Traps exit 100 + code.
+om2
+
+text tuse "usage: llm_conform in K IN0 IN1 [IN2] | ref K OUT | check K OUT\n"
+text tio "llm_conform: I/O error or wrong file size\n"
+text tin "in"
+text tref "ref"
+text tchk "check"
+text k_fp8 "fp8_gemv"
+text k_mx4 "mxfp4_gemv"
+text k_rope "rope_f32"
+text k_sdpa "sdpa_tile"
+text k_xmx "xmx_dpas_bf16"
+text tcf "CONFORM "
+text tn " n="
+text twr " wrong="
+text tun " unwritten="
+text tfi " first="
+text tnone "none"
+text tsha " sha256="
+text thex "0123456789abcdef"
+text tnl "\n"
+
+const NFP8 ulong 16384
+const NMX4 ulong 16384
+const NROPE ulong 65536
+const NSDPA ulong 4096
+const NXMX_TILES ulong 1024
+const POISON uint 4290838510
+
+global gio uchar 2097152
+global gpath uchar 4096
+global garg uchar 32
+global gob uchar 256
+global gsh uint 8
+global gsw uint 64
+global gsk uint 64
+global gsb uchar 64
+note gst: 0 kernel (0 fp8, 1 mx4, 2 rope, 3 sdpa, 4 xmx), 1 output fill
+global gst ulong 4
+note gtile_a: 128 f32 (8x16), gtile_b: 256 f32 (16x16), goa: 4 f32 sdpa scratch
+global gtile_a f32 128
+global gtile_b f32 256
+global goa f32 4
+global gsc f32 4
+global gwt f32 4
+
+fn fail code int msg view uchar * to void
+n = write 2 msg 0 len msg
+exit code
+end
+
+fn argis i ulong t view uchar * to bool
+n = argread i garg 0 len garg
+if ne n long len t
+ret false
+end
+for k ulong len t
+if ne get garg k get t k
+ret false
+end
+end
+ret true
+end
+
+fn oc b uchar to void
+f = get gst 1
+put gob f b
+put gst 1 add f 1
+end
+
+fn ot t view uchar * to void
+for i ulong len t
+oc get t i
+end
+end
+
+fn odec v ulong to void
+d = new uchar 20 0
+k = ulong 0
+x = v
+while true bound 21
+put d k uchar add rem x 10 48
+k = add k 1
+x = div x 10
+if eq x 0
+break
+end
+end
+while gt k 0 bound 21
+k = sub k 1
+oc get d k
+end
+end
+
+fn skinit to void
+put gsk 0 0x428a2f98
+put gsk 1 0x71374491
+put gsk 2 0xb5c0fbcf
+put gsk 3 0xe9b5dba5
+put gsk 4 0x3956c25b
+put gsk 5 0x59f111f1
+put gsk 6 0x923f82a4
+put gsk 7 0xab1c5ed5
+put gsk 8 0xd807aa98
+put gsk 9 0x12835b01
+put gsk 10 0x243185be
+put gsk 11 0x550c7dc3
+put gsk 12 0x72be5d74
+put gsk 13 0x80deb1fe
+put gsk 14 0x9bdc06a7
+put gsk 15 0xc19bf174
+put gsk 16 0xe49b69c1
+put gsk 17 0xefbe4786
+put gsk 18 0x0fc19dc6
+put gsk 19 0x240ca1cc
+put gsk 20 0x2de92c6f
+put gsk 21 0x4a7484aa
+put gsk 22 0x5cb0a9dc
+put gsk 23 0x76f988da
+put gsk 24 0x983e5152
+put gsk 25 0xa831c66d
+put gsk 26 0xb00327c8
+put gsk 27 0xbf597fc7
+put gsk 28 0xc6e00bf3
+put gsk 29 0xd5a79147
+put gsk 30 0x06ca6351
+put gsk 31 0x14292967
+put gsk 32 0x27b70a85
+put gsk 33 0x2e1b2138
+put gsk 34 0x4d2c6dfc
+put gsk 35 0x53380d13
+put gsk 36 0x650a7354
+put gsk 37 0x766a0abb
+put gsk 38 0x81c2c92e
+put gsk 39 0x92722c85
+put gsk 40 0xa2bfe8a1
+put gsk 41 0xa81a664b
+put gsk 42 0xc24b8b70
+put gsk 43 0xc76c51a3
+put gsk 44 0xd192e819
+put gsk 45 0xd6990624
+put gsk 46 0xf40e3585
+put gsk 47 0x106aa070
+put gsk 48 0x19a4c116
+put gsk 49 0x1e376c08
+put gsk 50 0x2748774c
+put gsk 51 0x34b0bcb5
+put gsk 52 0x391c0cb3
+put gsk 53 0x4ed8aa4a
+put gsk 54 0x5b9cca4f
+put gsk 55 0x682e6ff3
+put gsk 56 0x748f82ee
+put gsk 57 0x78a5636f
+put gsk 58 0x84c87814
+put gsk 59 0x8cc70208
+put gsk 60 0x90befffa
+put gsk 61 0xa4506ceb
+put gsk 62 0xbef9a3f7
+put gsk 63 0xc67178f2
+put gsh 0 0x6a09e667
+put gsh 1 0xbb67ae85
+put gsh 2 0x3c6ef372
+put gsh 3 0xa54ff53a
+put gsh 4 0x510e527f
+put gsh 5 0x9b05688c
+put gsh 6 0x1f83d9ab
+put gsh 7 0x5be0cd19
+end
+
+fn sch e uint f uint g uint to uint
+ret xor and e f and xor e 0xffffffff g
+end
+
+fn smaj a uint b uint c uint to uint
+ret xor xor and a b and a c and b c
+end
+
+fn sbs0 x uint to uint
+ret xor xor rotr x 2 rotr x 13 rotr x 22
+end
+
+fn sbs1 x uint to uint
+ret xor xor rotr x 6 rotr x 11 rotr x 25
+end
+
+fn sss0 x uint to uint
+ret xor xor rotr x 7 rotr x 18 shr x 3
+end
+
+fn sss1 x uint to uint
+ret xor xor rotr x 17 rotr x 19 shr x 10
+end
+
+fn sblk_sched to void
+for i ulong 16
+v = uint 0
+for j ulong 4
+v = or shl v 8 uint get gsb add mul i 4 j
+end
+put gsw i v
+end
+for i ulong 48
+j = add i 16
+v = add sss1 get gsw sub j 2 get gsw sub j 7
+v = add v add sss0 get gsw sub j 15 get gsw sub j 16
+put gsw j v
+end
+end
+
+fn sblk_comp to void
+sblk_sched
+a = get gsh 0
+b = get gsh 1
+c = get gsh 2
+d = get gsh 3
+e = get gsh 4
+f = get gsh 5
+g = get gsh 6
+hh = get gsh 7
+for i ulong 64
+x = sch e f g
+x = add x get gsk i
+x = add x get gsw i
+x = add x sbs1 e
+x = add x hh
+t1 = x
+x = smaj a b c
+x = add sbs0 a x
+hh = g
+g = f
+f = e
+e = add d t1
+d = c
+c = b
+b = a
+a = add t1 x
+end
+put gsh 0 add get gsh 0 a
+put gsh 1 add get gsh 1 b
+put gsh 2 add get gsh 2 c
+put gsh 3 add get gsh 3 d
+put gsh 4 add get gsh 4 e
+put gsh 5 add get gsh 5 f
+put gsh 6 add get gsh 6 g
+put gsh 7 add get gsh 7 hh
+end
+
+fn osha_blk base ulong to void
+for k ulong 64
+put gsb k get gio add base k
+end
+sblk_comp
+end
+
+fn osha_hex to void
+ot tsha
+for i ulong 8
+v = get gsh i
+for j ulong 8
+sh = mul uint sub 7 j 4
+nib = and shr v sh 15
+oc get thex ulong nib
+end
+end
+end
+
+fn osha nb ulong to void
+skinit
+full = div nb 64
+pos = ulong 0
+while lt pos full bound 40
+step = sub full pos
+if gt step 4096
+step = 4096
+end
+for i ulong step bound 4096
+osha_blk mul add pos i 64
+end
+pos = add pos step
+end
+rm = rem nb 64
+for k ulong 64
+put gsb k 0
+end
+for k ulong rm bound 64
+put gsb k get gio add mul full 64 k
+end
+put gsb rm 0x80
+if gt rm 55
+sblk_comp
+for k ulong 64
+put gsb k 0
+end
+end
+bits = mul nb 8
+for k ulong 8
+sh = mul sub 7 k 8
+put gsb add 56 k uchar and shr bits sh 255
+end
+sblk_comp
+osha_hex
+end
+
+fn putu16 i ulong v uint to void
+o = mul i 2
+put gio o uchar and v 255
+put gio add o 1 uchar and shr v 8 255
+end
+
+fn putu32 i ulong v uint to void
+o = mul i 4
+for k ulong 4
+put gio add o k uchar and shr v mul uint k 8 255
+end
+end
+
+fn putf32 i ulong v f32 to void
+putu32 i bitcast uint v
+end
+
+fn getu32 i ulong to uint
+o = mul i 4
+v = uint 0
+for k ulong 4
+v = or v shl uint get gio add o k mul uint k 8
+end
+ret v
+end
+
+fn wrfile ai ulong nb ulong to void
+n = argread ai gpath 0 len gpath
+if le n 0
+fail 2 tuse
+end
+fd = fopen gpath 0 ulong n 577 420
+if lt fd 0
+fail 3 tio
+end
+pos = ulong 0
+while lt pos nb bound 256
+step = sub nb pos
+if gt step 65536
+step = 65536
+end
+r = write int fd gio pos step
+if ne r long step
+c = fclose int fd
+fail 3 tio
+end
+pos = add pos step
+end
+c = fclose int fd
+end
+
+fn rdfile ai ulong nb ulong to void
+n = argread ai gpath 0 len gpath
+if le n 0
+fail 2 tuse
+end
+fd = fopen gpath 0 ulong n 0 0
+if lt fd 0
+fail 3 tio
+end
+sz = fseek int fd 0 2
+if ne sz long nb
+c = fclose int fd
+fail 3 tio
+end
+pos = ulong 0
+while lt pos nb bound 256
+step = sub nb pos
+if gt step 65536
+step = 65536
+end
+r = pread int fd gio pos step long pos
+if ne r long step
+c = fclose int fd
+fail 3 tio
+end
+pos = add pos step
+end
+c = fclose int fd
+end
+
+note ---- OCP FP8 E4M3 generator & exact decoder ----
+fn fp8_byte r ulong k ulong to uint
+note Avoid 0x7f / 0xff (NaN in E4M3); cover normals exp 1..14, subnormals exp 0, both signs
+v = rem add mul 19 r mul 13 k 120
+sgn = and uint rem add r k 2 1
+ret or shl sgn 7 uint v
+end
+
+fn fp8_decode b uint to f32
+sgn = and shr b 7 1
+s31 = shl sgn 31
+exp = and shr b 3 15
+mnt = and b 7
+if eq exp 0
+sf = mul f32 mnt bitcast f32 uint 0x3b000000
+su = or bitcast uint sf s31
+ret bitcast f32 su
+end
+nb = or s31 or shl add exp 120 23 shl mnt 20
+ret bitcast f32 nb
+end
+
+fn fp8_scale r ulong to f32
+ret mul 0.125f32 f32 add 1 rem r 7
+end
+
+fn act_x r ulong k ulong to f32
+v = sub mul f32 rem add mul 31 r mul 17 k 101 0.37f32 18.0f32
+if eq rem k 5 0
+v = mul v 8.0f32
+end
+ret v
+end
+
+fn fp8_ref r ulong to f32
+acc = 0.0f32
+for k ulong 16
+wf = fp8_decode fp8_byte r k
+xv = act_x r k
+prod = mul wf xv
+if eq k 0
+acc = prod
+else
+acc = add acc prod
+end
+end
+ret mul acc fp8_scale r
+end
+
+note ---- OCP MXFP4 E2M1 + E8M0 generator & exact decoder ----
+fn mx4_nib r ulong k ulong to uint
+ret uint rem add mul 7 r mul 5 k 16
+end
+
+fn mx4_decode q uint to f32
+sgn = and shr q 3 1
+s31 = shl sgn 31
+exp = and shr q 1 3
+mnt = and q 1
+if eq exp 0
+mag = uint 0
+if eq mnt 1
+mag = 0x3f000000
+end
+ret bitcast f32 or s31 mag
+end
+nb = or s31 or shl add exp 126 23 shl mnt 22
+ret bitcast f32 nb
+end
+
+fn mx4_e8m0 r ulong to uint
+note 122..130 excluding 127 (scale 1.0) so *scale vs /scale always differs
+s = rem r 8
+e = add 122 s
+if ge e 127
+e = add e 1
+end
+ret uint e
+end
+
+fn mx4_ref r ulong to f32
+acc = 0.0f32
+for k ulong 16
+wf = mx4_decode mx4_nib r k
+xv = act_x r k
+prod = mul wf xv
+if eq k 0
+acc = prod
+else
+acc = add acc prod
+end
+end
+sf = bitcast f32 shl mx4_e8m0 r 23
+ret mul acc sf
+end
+
+note ---- RoPE generator & exact reference ----
+fn rope_x0 i ulong to f32
+ret sub mul f32 add 1 rem mul 29 i 97 0.25f32 12.0f32
+end
+
+fn rope_x1 i ulong to f32
+ret sub mul f32 add 1 rem add mul 17 i 11 89 0.25f32 11.0f32
+end
+
+fn rope_c i ulong to f32
+ret sub mul f32 add 1 rem add mul 13 i 3 59 0.03125f32 0.9f32
+end
+
+fn rope_s i ulong to f32
+ret sub mul f32 add 1 rem add mul 11 i 7 53 0.03125f32 0.8f32
+end
+
+note ---- SDPA causal/masked tile generator & exact 0-ULP reference ----
+fn sdpa_q t ulong d ulong to f32
+ret sub mul f32 rem add mul 13 t mul 7 d 31 0.125f32 1.875f32
+end
+
+fn sdpa_k t ulong j ulong d ulong to f32
+ret sub mul f32 rem add mul 17 t add mul 11 j mul 5 d 29 0.125f32 1.75f32
+end
+
+fn sdpa_v t ulong j ulong d ulong to f32
+ret sub mul f32 rem add mul 23 t add mul 3 j mul 19 d 41 0.125f32 2.5f32
+end
+
+fn sdpa_mask t ulong j ulong to f32
+note Causal mask with real IEEE -inf (0xff800000) when j > (t % 4), and ALiBi-style non-zero bias on unmasked keys
+lim = rem t 4
+if gt j lim
+ret bitcast f32 uint 0xff800000
+end
+ret mul -0.0625f32 f32 add 1 rem add t j 3
+end
+
+fn sdpa_ref t ulong to void
+for j ulong 4
+acc = 0.0f32
+for d ulong 4
+prod = mul sdpa_q t d sdpa_k t j d
+if eq d 0
+acc = prod
+else
+acc = add acc prod
+end
+end
+s = add mul acc 0.5f32 sdpa_mask t j
+put gsc j s
+end
+m01 = get gsc 0
+if gt get gsc 1 m01
+m01 = get gsc 1
+end
+m23 = get gsc 2
+if gt get gsc 3 m23
+m23 = get gsc 3
+end
+mmax = m01
+if gt m23 mmax
+mmax = m23
+end
+for j ulong 4
+dj = sub get gsc j mmax
+if lt dj -16.0f32
+put gwt j 0.0f32
+else
+d2 = mul dj dj
+hd2 = mul 0.5f32 d2
+den = add sub 1.0f32 dj hd2
+put gwt j div 1.0f32 den
+end
+end
+wsum = add add add get gwt 0 get gwt 1 get gwt 2 get gwt 3
+inv = div 1.0f32 wsum
+for d ulong 4
+vacc = 0.0f32
+for j ulong 4
+prod = mul get gwt j sdpa_v t j d
+if eq j 0
+vacc = prod
+else
+vacc = add vacc prod
+end
+end
+put goa d mul vacc inv
+end
+end
+
+note ---- XMX DPAS BF16 M=8, N=16, K=16, SG=16 exact dyadic generator & reference ----
+note Exact dyadic BF16 values {-2.0, -1.5, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0} -> 0-ULP order-independent!
+fn dyadic_bf16 idx ulong to uint
+r = rem idx 8
+if eq r 0
+ret uint 0xc000
+end
+if eq r 1
+ret uint 0xbfc0
+end
+if eq r 2
+ret uint 0xbf80
+end
+if eq r 3
+ret uint 0xbf00
+end
+if eq r 4
+ret uint 0x3f00
+end
+if eq r 5
+ret uint 0x3f80
+end
+if eq r 6
+ret uint 0x3fc0
+end
+ret uint 0x4000
+end
+
+fn bf16_to_f32 u uint to f32
+ret bitcast f32 shl u 16
+end
+
+fn xmx_a_u16 tile ulong m ulong k ulong to uint
+ret dyadic_bf16 add mul 13 tile add mul 5 m mul 3 k
+end
+
+fn xmx_b_u16 tile ulong k ulong n ulong to uint
+ret dyadic_bf16 add mul 17 tile add mul 7 k mul 11 n
+end
+
+fn xmx_c_f32 tile ulong m ulong n ulong to f32
+r = rem add mul 19 tile add mul 3 m n 11
+ret mul 0.25f32 sub f32 r 5.0f32
+end
+
+fn xmx_load_tile tile ulong to void
+for m ulong 8
+for k ulong 16
+put gtile_a add mul m 16 k bf16_to_f32 xmx_a_u16 tile m k
+end
+end
+for k ulong 16
+for n ulong 16
+put gtile_b add mul k 16 n bf16_to_f32 xmx_b_u16 tile k n
+end
+end
+end
+
+fn xmx_d_elem tile ulong m ulong n ulong to f32
+acc = xmx_c_f32 tile m n
+for k ulong 16
+acc = add acc mul get gtile_a add mul m 16 k get gtile_b add mul k 16 n
+end
+ret acc
+end
+
+note ---- Kernel dispatch: inputs ----
+fn do_in to int
+k = get gst 0
+if eq k 0
+note fp8_gemv: IN0=W(5*NFP8 u32), IN1=X(16*NFP8 f32)
+for r ulong NFP8 bound 16384
+for wi ulong 4
+wval = uint 0
+for bi ulong 4
+b = fp8_byte r add mul wi 4 bi
+wval = or wval shl b mul uint bi 8
+end
+putu32 add mul r 5 wi wval
+end
+putu32 add mul r 5 4 bitcast uint fp8_scale r
+end
+wrfile 3 mul mul NFP8 5 4
+for r ulong NFP8 bound 16384
+for c ulong 16
+putf32 add mul r 16 c act_x r c
+end
+end
+wrfile 4 mul mul NFP8 16 4
+ret 0
+end
+if eq k 1
+note mxfp4_gemv: IN0=W(3*NMX4 u32), IN1=X(16*NMX4 f32)
+for r ulong NMX4 bound 16384
+for wi ulong 2
+wval = uint 0
+for ni ulong 8
+q = mx4_nib r add mul wi 8 ni
+wval = or wval shl q mul uint ni 4
+end
+putu32 add mul r 3 wi wval
+end
+putu32 add mul r 3 2 mx4_e8m0 r
+end
+wrfile 3 mul mul NMX4 3 4
+for r ulong NMX4 bound 16384
+for c ulong 16
+putf32 add mul r 16 c act_x r c
+end
+end
+wrfile 4 mul mul NMX4 16 4
+ret 0
+end
+if eq k 2
+note rope_f32: IN0=X(2*NROPE f32), IN1=CS(2*NROPE f32)
+for i ulong NROPE bound 65536
+putf32 mul i 2 rope_x0 i
+putf32 add mul i 2 1 rope_x1 i
+end
+wrfile 3 mul mul NROPE 2 4
+for i ulong NROPE bound 65536
+putf32 mul i 2 rope_c i
+putf32 add mul i 2 1 rope_s i
+end
+wrfile 4 mul mul NROPE 2 4
+ret 0
+end
+if eq k 3
+note sdpa_tile: IN0=QKV(36*NSDPA f32), IN1=MASK(4*NSDPA f32)
+for t ulong NSDPA bound 4096
+base = mul t 36
+for d ulong 4
+putf32 add base d sdpa_q t d
+end
+for j ulong 4
+for d ulong 4
+putf32 add base add 4 add mul j 4 d sdpa_k t j d
+end
+end
+for j ulong 4
+for d ulong 4
+putf32 add base add 20 add mul j 4 d sdpa_v t j d
+end
+end
+end
+wrfile 3 mul mul NSDPA 36 4
+for t ulong NSDPA bound 4096
+for j ulong 4
+putf32 add mul t 4 j sdpa_mask t j
+end
+end
+wrfile 4 mul mul NSDPA 4 4
+ret 0
+end
+note xmx_dpas_bf16: A(8*16*NXMX u16), B(8*16*NXMX u32), C(8*16*NXMX f32)
+for t ulong NXMX_TILES bound 1024
+for l ulong 16
+gid = add mul t 16 l
+for m ulong 8
+putu16 add mul gid 8 m xmx_a_u16 t m l
+end
+end
+end
+wrfile 3 mul mul mul NXMX_TILES 16 8 2
+for t ulong NXMX_TILES bound 1024
+for l ulong 16
+gid = add mul t 16 l
+for p ulong 8
+lo = xmx_b_u16 t mul p 2 l
+hi = xmx_b_u16 t add mul p 2 1 l
+putu32 add mul gid 8 p or lo shl hi 16
+end
+end
+end
+wrfile 4 mul mul mul NXMX_TILES 16 8 4
+for t ulong NXMX_TILES bound 1024
+for l ulong 16
+gid = add mul t 16 l
+for m ulong 8
+putf32 add mul gid 8 m xmx_c_f32 t m l
+end
+end
+end
+wrfile 5 mul mul mul NXMX_TILES 16 8 4
+ret 0
+end
+
+fn out_count to ulong
+k = get gst 0
+if eq k 0
+ret NFP8
+end
+if eq k 1
+ret NMX4
+end
+if eq k 2
+ret mul NROPE 2
+end
+if eq k 3
+ret mul NSDPA 4
+end
+ret mul mul NXMX_TILES 16 8
+end
+
+fn kname_out to void
+k = get gst 0
+if eq k 0
+ot k_fp8
+ret
+end
+if eq k 1
+ot k_mx4
+ret
+end
+if eq k 2
+ot k_rope
+ret
+end
+if eq k 3
+ot k_sdpa
+ret
+end
+ot k_xmx
+end
+
+fn fill_ref to void
+k = get gst 0
+if eq k 0
+for r ulong NFP8 bound 16384
+putf32 r fp8_ref r
+end
+ret
+end
+if eq k 1
+for r ulong NMX4 bound 16384
+putf32 r mx4_ref r
+end
+ret
+end
+if eq k 2
+for i ulong NROPE bound 65536
+x0 = rope_x0 i
+x1 = rope_x1 i
+c0 = rope_c i
+s0 = rope_s i
+putf32 mul i 2 sub mul x0 c0 mul x1 s0
+putf32 add mul i 2 1 add mul x0 s0 mul x1 c0
+end
+ret
+end
+if eq k 3
+for t ulong NSDPA bound 4096
+sdpa_ref t
+for d ulong 4
+putf32 add mul t 4 d get goa d
+end
+end
+ret
+end
+for t ulong NXMX_TILES bound 1024
+xmx_load_tile t
+for l ulong 16
+gid = add mul t 16 l
+for m ulong 8
+putf32 add mul gid 8 m xmx_d_elem t m l
+end
+end
+end
+end
+
+fn do_ref to int
+n = out_count
+fill_ref
+wrfile 3 mul n 4
+ret 0
+end
+
+fn do_check to int
+n = out_count
+rdfile 3 mul n 4
+wrong = ulong 0
+unwr = ulong 0
+first = ulong 0
+hasf = false
+k = get gst 0
+if eq k 0
+for r ulong NFP8 bound 16384
+got = getu32 r
+want = bitcast uint fp8_ref r
+if eq got POISON
+unwr = add unwr 1
+end
+if ne got want
+if not hasf
+first = r
+hasf = true
+end
+wrong = add wrong 1
+end
+end
+end
+if eq k 1
+for r ulong NMX4 bound 16384
+got = getu32 r
+want = bitcast uint mx4_ref r
+if eq got POISON
+unwr = add unwr 1
+end
+if ne got want
+if not hasf
+first = r
+hasf = true
+end
+wrong = add wrong 1
+end
+end
+end
+if eq k 2
+for i ulong NROPE bound 65536
+x0 = rope_x0 i
+x1 = rope_x1 i
+c0 = rope_c i
+s0 = rope_s i
+w0 = bitcast uint sub mul x0 c0 mul x1 s0
+w1 = bitcast uint add mul x0 s0 mul x1 c0
+g0 = getu32 mul i 2
+g1 = getu32 add mul i 2 1
+if eq g0 POISON
+unwr = add unwr 1
+end
+if ne g0 w0
+if not hasf
+first = mul i 2
+hasf = true
+end
+wrong = add wrong 1
+end
+if eq g1 POISON
+unwr = add unwr 1
+end
+if ne g1 w1
+if not hasf
+first = add mul i 2 1
+hasf = true
+end
+wrong = add wrong 1
+end
+end
+end
+if eq k 3
+for t ulong NSDPA bound 4096
+sdpa_ref t
+for d ulong 4
+idx = add mul t 4 d
+got = getu32 idx
+want = bitcast uint get goa d
+if eq got POISON
+unwr = add unwr 1
+end
+if ne got want
+if not hasf
+first = idx
+hasf = true
+end
+wrong = add wrong 1
+end
+end
+end
+end
+if eq k 4
+for t ulong NXMX_TILES bound 1024
+xmx_load_tile t
+for l ulong 16
+gid = add mul t 16 l
+for m ulong 8
+idx = add mul gid 8 m
+got = getu32 idx
+want = bitcast uint xmx_d_elem t m l
+if eq got POISON
+unwr = add unwr 1
+end
+if ne got want
+if not hasf
+first = idx
+hasf = true
+end
+wrong = add wrong 1
+end
+end
+end
+end
+end
+put gst 1 0
+ot tcf
+kname_out
+ot tn
+odec n
+ot twr
+odec wrong
+ot tun
+odec unwr
+ot tfi
+if hasf
+odec first
+else
+ot tnone
+end
+osha mul n 4
+ot tnl
+r = write 1 gob 0 get gst 1
+if or ne wrong 0 ne unwr 0
+ret 1
+end
+ret 0
+end
+
+fn parse_kernel ai ulong to ulong
+if argis ai k_fp8
+ret 0
+end
+if argis ai k_mx4
+ret 1
+end
+if argis ai k_rope
+ret 2
+end
+if argis ai k_sdpa
+ret 3
+end
+if argis ai k_xmx
+ret 4
+end
+fail 2 tuse
+ret 99
+end
+
+fn main to int
+if lt argcnt 4
+fail 2 tuse
+end
+k = parse_kernel 2
+put gst 0 k
+if argis 1 tin
+if eq k 4
+if ne argcnt 6
+fail 2 tuse
+end
+else
+if ne argcnt 5
+fail 2 tuse
+end
+end
+ret do_in
+end
+if argis 1 tref
+if ne argcnt 4
+fail 2 tuse
+end
+ret do_ref
+end
+if argis 1 tchk
+if ne argcnt 4
+fail 2 tuse
+end
+ret do_check
+end
+fail 2 tuse
+ret 2
+end

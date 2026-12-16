@@ -1,0 +1,832 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note llm_run.om: pure seeded-Omega SPIR-V 1.2 OpenCL compute binary executor with Intel XMX DPAS support.
+note Decodes and executes SPIR-V 1.0/1.2 OpenCL Kernel binaries directly in seeded Omega with 0-ULP IEEE f32,
+note integer bit-unpacking (FP8 E4M3, MXFP4 E2M1/E8M0), causal -inf comparisons, and SIMD16 cooperative
+note OpSubgroupMatrixMultiplyAccumulateINTEL (opcode 6237, K=16 BF16xBF16->FP32).
+note
+note Usage:
+note   llm_run MODULE.spv N_WORK N_OUT OUT.bin IN0.bin IN1.bin [IN2_INIT.bin]
+note   - IN0.bin -> param 0 (u16 or u32 or f32 bytes), IN1.bin -> param 1 (u32 or f32 bytes)
+note   - OUT.bin -> param 2 (initialized to POISON unless IN2_INIT.bin is given for in-place C+=A*B)
+note Exit: 0 ok; 2 usage; 3 I/O error; 4 invalid or unsupported SPIR-V module. Traps exit 100 + code.
+om2
+
+text tuse "usage: llm_run MODULE.spv N_WORK N_OUT OUT.bin IN0.bin IN1.bin [IN2_INIT.bin]\n"
+text tio "llm_run: I/O error or size limit exceeded\n"
+text tbad "llm_run: invalid or unsupported SPIR-V module\n"
+
+const MAXBYTES ulong 2097152
+const MAXIDS ulong 4096
+const MAXINST ulong 4096
+const POISON uint 4290838510
+
+global gspv uchar 65536
+global gw uint 16384
+global gbuf0 uchar 2097152
+global gbuf1 uchar 2097152
+global gbuf2 uchar 2097152
+global gblen ulong 4
+note Per-SSA-id value (scalar u64 / f32 bits / pointer encoded as (slot<<32)|elem_idx)
+global gval ulong 4096
+note Vector storage: up to 16 vector ids, each 8 u32 slots -> gvidx[id]=slot+1, gvdata[slot*8 + k]
+global gvidx uint 4096
+global gvdata uint 256
+note Parameter slot mapping and type width (1=u8, 2=u16, 4=u32/f32)
+global gtype_w uchar 4096
+global gptr_w uchar 4096
+global gparam_slot uchar 4096
+note Decoded instructions in entry function
+global giop uint 4096
+global giwc uint 4096
+global gipos uint 4096
+global glabel uint 4096
+note Subgroup-16 XMX staging buffers (16 lanes x 8 elems) + per-lane SSA save (16 x 512)
+global gsg_a uint 128
+global gsg_b uint 128
+global gsg_c uint 128
+global gsg_d uint 128
+global gsg_val ulong 8192
+global gpath uchar 4096
+global garg uchar 64
+note gst:
+note   0 nwords, 1 id_bound, 2 entry_fn, 3 gid_var, 4 n_work, 5 n_out, 6 n_inst,
+note   7 n_params, 8 n_param_id, 9 in_entry, 10 vslot_next, 11 xmx_inst_idx (MAXINST if none),
+note   12 cur_lane (0..15)
+global gst ulong 16
+
+fn fail code int msg view uchar * to void
+n = write 2 msg 0 len msg
+exit code
+end
+
+fn parseu ai ulong to ulong
+n = argread ai garg 0 len garg
+if or le n 0 gt n 20
+fail 2 tuse
+end
+v = ulong 0
+for i ulong ulong n bound 20
+c = get garg i
+if or lt c 48 gt c 57
+fail 2 tuse
+end
+v = add mul v 10 ulong sub c 48
+end
+ret v
+end
+
+fn spvu32 i ulong to uint
+o = mul i 4
+v = uint 0
+for k ulong 4
+v = or v shl uint get gspv add o k mul uint k 8
+end
+ret v
+end
+
+fn rdbuf ai ulong slot ulong to ulong
+n = argread ai gpath 0 len gpath
+if le n 0
+fail 2 tuse
+end
+fd = fopen gpath 0 ulong n 0 0
+if lt fd 0
+fail 3 tio
+end
+sz = fseek int fd 0 2
+if or lt sz 0 gt sz long MAXBYTES
+c = fclose int fd
+fail 3 tio
+end
+nb = ulong sz
+pos = ulong 0
+while lt pos nb bound 256
+step = sub nb pos
+if gt step 65536
+step = 65536
+end
+r = long 0
+if eq slot 0
+r = pread int fd gbuf0 pos step long pos
+end
+if eq slot 1
+r = pread int fd gbuf1 pos step long pos
+end
+if eq slot 2
+r = pread int fd gbuf2 pos step long pos
+end
+if ne r long step
+c = fclose int fd
+fail 3 tio
+end
+pos = add pos step
+end
+c = fclose int fd
+put gblen slot nb
+ret nb
+end
+
+fn wrout ai ulong nb ulong to void
+n = argread ai gpath 0 len gpath
+if le n 0
+fail 2 tuse
+end
+fd = fopen gpath 0 ulong n 577 420
+if lt fd 0
+fail 3 tio
+end
+pos = ulong 0
+while lt pos nb bound 256
+step = sub nb pos
+if gt step 65536
+step = 65536
+end
+r = write int fd gbuf2 pos step
+if ne r long step
+c = fclose int fd
+fail 3 tio
+end
+pos = add pos step
+end
+c = fclose int fd
+end
+
+fn rd_spv ai ulong to void
+n = argread ai gpath 0 len gpath
+if le n 0
+fail 2 tuse
+end
+fd = fopen gpath 0 ulong n 0 0
+if lt fd 0
+fail 3 tio
+end
+sz = fseek int fd 0 2
+if or lt sz 20 gt sz 65536
+c = fclose int fd
+fail 4 tbad
+end
+if ne rem ulong sz 4 0
+c = fclose int fd
+fail 4 tbad
+end
+r = pread int fd gspv 0 ulong sz 0
+c = fclose int fd
+if ne r sz
+fail 3 tio
+end
+nw = div ulong sz 4
+put gst 0 nw
+for i ulong nw bound 16384
+put gw i spvu32 i
+end
+end
+
+fn buf_ld16 slot ulong idx ulong to uint
+off = mul idx 2
+if gt add off 2 get gblen slot
+fail 4 tbad
+end
+lo = uint 0
+hi = uint 0
+if eq slot 0
+lo = uint get gbuf0 off
+hi = uint get gbuf0 add off 1
+end
+if eq slot 1
+lo = uint get gbuf1 off
+hi = uint get gbuf1 add off 1
+end
+if eq slot 2
+lo = uint get gbuf2 off
+hi = uint get gbuf2 add off 1
+end
+ret or lo shl hi 8
+end
+
+fn buf_ld32 slot ulong idx ulong to uint
+off = mul idx 4
+if gt add off 4 get gblen slot
+fail 4 tbad
+end
+v = uint 0
+for k ulong 4
+b = uchar 0
+if eq slot 0
+b = get gbuf0 add off k
+end
+if eq slot 1
+b = get gbuf1 add off k
+end
+if eq slot 2
+b = get gbuf2 add off k
+end
+v = or v shl uint b mul uint k 8
+end
+ret v
+end
+
+fn buf_st32 slot ulong idx ulong v uint to void
+off = mul idx 4
+if gt add off 4 get gblen slot
+fail 4 tbad
+end
+for k ulong 4
+b = uchar and shr v mul uint k 8 255
+if eq slot 2
+put gbuf2 add off k b
+end
+end
+end
+
+fn parse_module to void
+nw = get gst 0
+if ne get gw 0 0x07230203
+fail 4 tbad
+end
+bnd = ulong get gw 3
+if or eq bnd 0 gt bnd MAXIDS
+fail 4 tbad
+end
+put gst 1 bnd
+put gst 11 MAXINST
+p = ulong 5
+while lt p nw bound 16384
+hd = get gw p
+wc = ulong shr hd 16
+op = and hd 65535
+if or eq wc 0 gt add p wc nw
+fail 4 tbad
+end
+if eq op 15
+note OpEntryPoint
+put gst 2 ulong get gw add p 2
+end
+if eq op 71
+note OpDecorate BuiltIn GlobalInvocationId
+if and ge wc 4 and eq get gw add p 2 11 eq get gw add p 3 28
+put gst 3 ulong get gw add p 1
+end
+end
+if eq op 21
+note OpTypeInt
+tid = ulong get gw add p 1
+w = get gw add p 2
+if eq w 16
+put gtype_w tid 2
+else
+if eq w 32
+put gtype_w tid 4
+else
+put gtype_w tid 8
+end
+end
+end
+if eq op 22
+note OpTypeFloat
+tid = ulong get gw add p 1
+put gtype_w tid 4
+end
+if eq op 32
+note OpTypePointer
+tid = ulong get gw add p 1
+elem = ulong get gw add p 3
+put gptr_w tid get gtype_w elem
+end
+if eq op 43
+note OpConstant
+ty = ulong get gw add p 1
+id = ulong get gw add p 2
+if eq wc 4
+put gval id ulong get gw add p 3
+else
+if eq wc 5
+lo = ulong get gw add p 3
+hi = ulong get gw add p 4
+put gval id or lo shl hi 32
+end
+end
+end
+if eq op 46
+note OpConstantNull
+id = ulong get gw add p 2
+put gval id 0
+end
+if eq op 54
+note OpFunction
+fnid = ulong get gw add p 2
+if eq fnid get gst 2
+put gst 9 1
+put gst 7 0
+put gst 6 0
+end
+end
+if eq op 55
+note OpFunctionParameter
+if eq get gst 9 1
+ty = ulong get gw add p 1
+id = ulong get gw add p 2
+np = get gst 7
+if lt np 3
+put gparam_slot id uchar add np 1
+put gval id shl np 32
+else
+put gst 8 id
+end
+put gst 7 add np 1
+end
+end
+if eq op 56
+note OpFunctionEnd
+if eq get gst 9 1
+put gst 9 0
+end
+end
+if eq get gst 9 1
+if and ne op 54 ne op 55
+ni = get gst 6
+if ge ni MAXINST
+fail 4 tbad
+end
+put giop ni op
+put giwc ni uint wc
+put gipos ni uint p
+if eq op 248
+lbl = ulong get gw add p 1
+put glabel lbl uint ni
+end
+if eq op 6237
+put gst 11 ni
+end
+put gst 6 add ni 1
+end
+end
+p = add p wc
+end
+if eq get gst 6 0
+fail 4 tbad
+end
+end
+
+fn bf16_f32 u uint to f32
+ret bitcast f32 shl u 16
+end
+
+fn exec_xmx_coop to void
+note Cooperative SIMD16 XMX DPAS: D[m, l] = C[m, l] + sum_{k=0..15} bf16(A[m, k]) * bf16(B[k, l])
+for l ulong 16
+for m ulong 8
+acc = bitcast f32 get gsg_c add mul l 8 m
+for k ulong 16
+au16 = get gsg_a add mul k 8 m
+p = div k 2
+bw = get gsg_b add mul l 8 p
+bu16 = uint 0
+if eq rem k 2 0
+bu16 = and bw 65535
+else
+bu16 = and shr bw 16 65535
+end
+acc = add acc mul bf16_f32 au16 bf16_f32 bu16
+end
+put gsg_d add mul l 8 m bitcast uint acc
+end
+end
+end
+
+note Execute work-item gid from start_pc to stop_pc (or OpReturn).
+note mode 0=full, 1=stop before xmx_inst (capture A/B/C), 2=resume after xmx_inst (inject D)
+fn run_item gid ulong mode ulong to void
+ni = get gst 6
+xpc = get gst 11
+lane = get gst 12
+if eq mode 0
+put gst 10 0
+end
+if eq mode 1
+put gst 10 0
+end
+if ne get gst 8 0
+put gval get gst 8 get gst 4
+end
+pc = ulong 0
+if eq mode 2
+bnd = get gst 1
+if gt bnd 512
+fail 4 tbad
+end
+for si ulong bnd bound 512
+put gval si get gsg_val add mul lane 512 si
+end
+put gst 10 0
+pc = add xpc 1
+note Inject D vector from gsg_d[lane*8..lane*8+7] into xmx result id
+xp = ulong get gipos xpc
+rid = ulong get gw add xp 2
+vs = get gst 10
+put gst 10 add vs 1
+put gvidx rid uint add vs 1
+for k ulong 8
+put gvdata add mul vs 8 k get gsg_d add mul lane 8 k
+end
+end
+while lt pc ni bound 8192
+if and eq mode 1 eq pc xpc
+bnd = get gst 1
+if gt bnd 512
+fail 4 tbad
+end
+for si ulong bnd bound 512
+put gsg_val add mul lane 512 si get gval si
+end
+xp = ulong get gipos xpc
+aid = ulong get gw add xp 4
+bid = ulong get gw add xp 5
+cid = ulong get gw add xp 6
+aslot = ulong sub get gvidx aid 1
+bslot = ulong sub get gvidx bid 1
+cslot = ulong sub get gvidx cid 1
+for k ulong 8
+put gsg_a add mul lane 8 k get gvdata add mul aslot 8 k
+put gsg_b add mul lane 8 k get gvdata add mul bslot 8 k
+put gsg_c add mul lane 8 k get gvdata add mul cslot 8 k
+end
+ret
+end
+op = get giop pc
+p = ulong get gipos pc
+if eq op 248
+pc = add pc 1
+continue
+end
+if eq op 253
+ret
+end
+if eq op 249
+tgt = ulong get gw add p 1
+pc = ulong get glabel tgt
+continue
+end
+if eq op 250
+cid = ulong get gw add p 1
+tl = ulong get gw add p 2
+fl = ulong get gw add p 3
+if ne get gval cid 0
+pc = ulong get glabel tl
+else
+pc = ulong get glabel fl
+end
+continue
+end
+if eq op 61
+note OpLoad
+rty = ulong get gw add p 1
+rid = ulong get gw add p 2
+pid = ulong get gw add p 3
+if eq pid get gst 3
+put gval rid gid
+else
+pv = get gval pid
+slot = shr pv 32
+idx = and pv 0xffffffff
+tw = get gtype_w rty
+if eq tw 2
+put gval rid ulong buf_ld16 slot idx
+else
+put gval rid ulong buf_ld32 slot idx
+end
+end
+pc = add pc 1
+continue
+end
+if eq op 62
+note OpStore
+pid = ulong get gw add p 1
+vid = ulong get gw add p 2
+pv = get gval pid
+slot = shr pv 32
+idx = and pv 0xffffffff
+buf_st32 slot idx uint and get gval vid 0xffffffff
+pc = add pc 1
+continue
+end
+if eq op 70
+note OpInBoundsPtrAccessChain
+rid = ulong get gw add p 2
+bid = ulong get gw add p 3
+iid = ulong get gw add p 4
+bv = get gval bid
+slot = shr bv 32
+base_i = and bv 0xffffffff
+off = and get gval iid 0xffffffff
+put gval rid or shl slot 32 add base_i off
+pc = add pc 1
+continue
+end
+if eq op 80
+note OpCompositeConstruct (v8)
+rid = ulong get gw add p 2
+vs = get gst 10
+put gst 10 add vs 1
+put gvidx rid uint add vs 1
+for k ulong 8
+eid = ulong get gw add p add 3 k
+put gvdata add mul vs 8 k uint and get gval eid 0xffffffff
+end
+pc = add pc 1
+continue
+end
+if eq op 81
+note OpCompositeExtract
+rid = ulong get gw add p 2
+cid = ulong get gw add p 3
+idx = ulong get gw add p 4
+vs = get gvidx cid
+if ne vs 0
+sl = ulong sub vs 1
+put gval rid ulong get gvdata add mul sl 8 idx
+else
+if eq idx 0
+put gval rid get gval cid
+else
+put gval rid 0
+end
+end
+pc = add pc 1
+continue
+end
+if eq op 112
+note OpConvertUToF
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+av = uint and get gval aid 0xffffffff
+put gval rid ulong bitcast uint f32 av
+pc = add pc 1
+continue
+end
+if eq op 113
+note OpUConvert
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+put gval rid get gval aid
+pc = add pc 1
+continue
+end
+if eq op 124
+note OpBitcast
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+put gval rid and get gval aid 0xffffffff
+pc = add pc 1
+continue
+end
+if eq op 127
+note OpFNegate
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+av = uint and get gval aid 0xffffffff
+put gval rid ulong xor av 0x80000000
+pc = add pc 1
+continue
+end
+if eq op 128
+note OpIAdd
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+put gval rid add get gval aid get gval bid
+pc = add pc 1
+continue
+end
+if eq op 129
+note OpFAdd
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+af = bitcast f32 uint and get gval aid 0xffffffff
+bf = bitcast f32 uint and get gval bid 0xffffffff
+put gval rid ulong bitcast uint add af bf
+pc = add pc 1
+continue
+end
+if eq op 130
+note OpISub
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+put gval rid sub get gval aid get gval bid
+pc = add pc 1
+continue
+end
+if eq op 131
+note OpFSub
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+af = bitcast f32 uint and get gval aid 0xffffffff
+bf = bitcast f32 uint and get gval bid 0xffffffff
+put gval rid ulong bitcast uint sub af bf
+pc = add pc 1
+continue
+end
+if eq op 132
+note OpIMul
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+put gval rid mul get gval aid get gval bid
+pc = add pc 1
+continue
+end
+if eq op 133
+note OpFMul
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+af = bitcast f32 uint and get gval aid 0xffffffff
+bf = bitcast f32 uint and get gval bid 0xffffffff
+put gval rid ulong bitcast uint mul af bf
+pc = add pc 1
+continue
+end
+if eq op 136
+note OpFDiv
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+af = bitcast f32 uint and get gval aid 0xffffffff
+bf = bitcast f32 uint and get gval bid 0xffffffff
+put gval rid ulong bitcast uint div af bf
+pc = add pc 1
+continue
+end
+if eq op 169
+note OpSelect
+rid = ulong get gw add p 2
+cid = ulong get gw add p 3
+aid = ulong get gw add p 4
+bid = ulong get gw add p 5
+if ne get gval cid 0
+put gval rid get gval aid
+else
+put gval rid get gval bid
+end
+pc = add pc 1
+continue
+end
+if eq op 170
+note OpIEqual
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+if eq get gval aid get gval bid
+put gval rid 1
+else
+put gval rid 0
+end
+pc = add pc 1
+continue
+end
+if eq op 176
+note OpULessThan
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+if lt get gval aid get gval bid
+put gval rid 1
+else
+put gval rid 0
+end
+pc = add pc 1
+continue
+end
+if eq op 184
+note OpFOrdLessThan
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+af = bitcast f32 uint and get gval aid 0xffffffff
+bf = bitcast f32 uint and get gval bid 0xffffffff
+if lt af bf
+put gval rid 1
+else
+put gval rid 0
+end
+pc = add pc 1
+continue
+end
+if eq op 186
+note OpFOrdGreaterThan
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+af = bitcast f32 uint and get gval aid 0xffffffff
+bf = bitcast f32 uint and get gval bid 0xffffffff
+if gt af bf
+put gval rid 1
+else
+put gval rid 0
+end
+pc = add pc 1
+continue
+end
+if eq op 194
+note OpShiftRightLogical (32-bit)
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+av = uint and get gval aid 0xffffffff
+sh = uint and get gval bid 31
+put gval rid ulong shr av sh
+pc = add pc 1
+continue
+end
+if eq op 196
+note OpShiftLeftLogical (32-bit)
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+av = uint and get gval aid 0xffffffff
+sh = uint and get gval bid 31
+put gval rid ulong shl av sh
+pc = add pc 1
+continue
+end
+if eq op 197
+note OpBitwiseOr
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+put gval rid or get gval aid get gval bid
+pc = add pc 1
+continue
+end
+if eq op 198
+note OpBitwiseXor
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+put gval rid xor get gval aid get gval bid
+pc = add pc 1
+continue
+end
+if eq op 199
+note OpBitwiseAnd
+rid = ulong get gw add p 2
+aid = ulong get gw add p 3
+bid = ulong get gw add p 4
+put gval rid and get gval aid get gval bid
+pc = add pc 1
+continue
+end
+fail 4 tbad
+end
+end
+
+fn main to int
+if or lt argcnt 7 gt argcnt 8
+fail 2 tuse
+end
+rd_spv 1
+nw = parseu 2
+nout = parseu 3
+if gt mul nout 4 MAXBYTES
+fail 3 tio
+end
+put gst 4 nw
+put gst 5 nout
+n0 = rdbuf 5 0
+n1 = rdbuf 6 1
+if eq argcnt 8
+n2 = rdbuf 7 2
+if ne n2 mul nout 4
+fail 3 tio
+end
+else
+put gblen 2 mul nout 4
+for i ulong nout bound 524288
+buf_st32 2 i POISON
+end
+end
+parse_module
+if ne get gst 11 MAXINST
+note SIMD16 cooperative XMX execution
+nsg = div nw 16
+for sg ulong nsg bound 65536
+for l ulong 16
+put gst 12 l
+run_item add mul sg 16 l 1
+end
+exec_xmx_coop
+for l ulong 16
+put gst 12 l
+run_item add mul sg 16 l 2
+end
+end
+else
+for g ulong nw bound 262144
+run_item g 0
+end
+end
+wrout 4 mul nout 4
+ret 0
+end
