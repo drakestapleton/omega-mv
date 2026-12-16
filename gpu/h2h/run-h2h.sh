@@ -45,7 +45,7 @@ echo "STAGE_H2H_0_SHA256SUMS=PASS" | tee -a "$OUT/summary.log"
 if [ "$DRY" -eq 1 ]; then
   if [ "$ARCH" = "nv" ]; then
     run_x86 "$HERE/bin/launch-nv-x86" --dry > "$OUT/dry.stdout" 2>&1
-    grep -q "LAUNCH_NV_DRY=PASS kernels=43 bytes=214144" "$OUT/dry.stdout"
+    grep -q "LAUNCH_NV_DRY=PASS kernels=47 bytes=245888" "$OUT/dry.stdout"
   else
     set +e
     run_x86 "$HERE/bin/x86linux_qual" > "$OUT/dry.stdout" 2>&1
@@ -204,7 +204,34 @@ if cmp -s "$OUT/ids-om-lh_r1.txt" "$OUT/ids-om-lh_r2.txt" && cmp -s "$OUT/ids-om
 else
   echo "H2H_OMEGA_DETERMINISM=MISMATCH" | tee -a "$OUT/summary.log"
 fi
+if [ "${H2H_PROF_C24:-0}" = "1" ] && [ "$ARCH" = "nv" ]; then
+  # shellcheck disable=SC2086
+  env -i "$OM_BIN" prof-plan "$OUT/e4-c24.plan" $SHARDS 120000000000 > "$OUT/om-c24-prof.stdout" 2> "$OUT/om-c24-prof.stderr" || true
+  grep '^PROF_TOTAL_US=' "$OUT/om-c24-prof.stdout" | tee -a "$OUT/summary.log" || true
+fi
 rm -f "$OUT"/*.plan
+if [ -n "${H2H_MIN_C24_TPS:-}" ]; then
+  c24_line=$(grep '^H2H_OMEGA arm=c24 ' "$OUT/summary.log" | tail -n 1 || true)
+  c24_ok=$(printf '%s\n' "$c24_line" | awk -v min="$H2H_MIN_C24_TPS" '
+    {
+      g=""; t=0;
+      for (i=1; i<=NF; i++) {
+        if ($i ~ /^golden=/) g=substr($i, 8);
+        if ($i ~ /^decode_tps=/) t=substr($i, 12) + 0;
+      }
+      print (g == "EXACT" && t >= (min + 0)) ? "PASS" : "FAIL";
+    }')
+  if [ "$c24_ok" != "PASS" ]; then
+    echo "H2H_FAST_GATE=FAIL min_tps=$H2H_MIN_C24_TPS line=$c24_line" | tee -a "$OUT/summary.log"
+    if [ -f /tmp/ktest-tile-sm90.stdout ]; then
+      cp /tmp/ktest-tile-sm90.stdout "$OUT/ktest-tile-sm90.stdout"
+    fi
+    (cd "$OUT" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS)
+    tar -czf "/tmp/omega-results.tar.gz" -C "$HERE" results-h2h
+    exit 74
+  fi
+  echo "H2H_FAST_GATE=PASS min_tps=$H2H_MIN_C24_TPS" | tee -a "$OUT/summary.log"
+fi
 
 # Helper: measure HTTP SSE streaming latency using bash EPOCHREALTIME
 # $1=engine $2=arm $3=url $4=payload $5=ngen
