@@ -1,0 +1,398 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Single SIMD16 group, 64-byte GRFs. r1 contains inline A,B,C base qwords.
+note Concatenate before the isa, batch, plan or launch front end.
+om2
+text tvadd "vadd"
+text tfsum "fsum16"
+text tgemm "gemm16"
+text trms "rmsnorm"
+text tfp8 "fp8_gemv"
+text tdpas "dpas_bf16"
+text temit "emit"
+text tcheck "check"
+text tfenceonly "fence"
+global gpath uchar 4096
+global garg uchar 32
+global gkbin uchar 65536
+global gbatch uchar 320
+global size ulong 1
+global data uchar 65537
+
+fn argis i ulong t view uchar * to bool
+n = argread i garg 0 len garg
+if ne n long len t
+ret false
+end
+for k ulong len t
+if ne get garg k get t k
+ret false
+end
+end
+ret true
+end
+
+fn put16 a edit uchar * off ulong v ulong to void
+put a off uchar and v 255
+put a add off 1 uchar and shr v 8 255
+end
+
+fn put32 a edit uchar * off ulong v ulong to void
+for k ulong 4
+put a add off k uchar and shr v mul k 8 255
+end
+end
+
+fn put64 a edit uchar * off ulong v ulong to void
+for k ulong 8
+put a add off k uchar and shr v mul k 8 255
+end
+end
+
+fn get16 a view uchar * off ulong to ulong
+ret or ulong get a off shl ulong get a add off 1 8
+end
+
+fn get32 a view uchar * off ulong to ulong
+v = ulong 0
+for k ulong 4
+v = or v shl ulong get a add off k mul k 8
+end
+ret v
+end
+
+fn get64 a view uchar * off ulong to ulong
+v = ulong 0
+for k ulong 8
+v = or v shl ulong get a add off k mul k 8
+end
+ret v
+end
+
+
+fn kernel i ulong to ulong
+if argis i tvadd
+ret 1
+end
+if argis i tfsum
+ret 2
+end
+if argis i tgemm
+ret 3
+end
+if argis i trms
+ret 4
+end
+if argis i tfp8
+ret 5
+end
+if argis i tdpas
+ret 6
+end
+ret 0
+end
+
+fn readfile ai ulong to long
+n = argread ai gpath 0 len gpath
+if le n 0
+ret -1
+end
+fd = fopen gpath 0 ulong n 0 0
+if lt fd 0
+ret -1
+end
+sz = fseek int fd 0 2
+if or le sz 0 gt sz 65536
+c = fclose int fd
+ret -1
+end
+z = pread int fd data 0 ulong sz 0
+c = fclose int fd
+if ne z sz
+ret -1
+end
+ret sz
+end
+
+fn same n ulong to bool
+for i ulong n bound 65536
+if ne get gkbin i get data i
+ret false
+end
+end
+ret true
+end
+
+fn eu32 off ulong v ulong to void
+for i ulong 4
+put gkbin add off i uchar and shr v mul i 8 255
+end
+end
+
+fn inst a ulong b ulong c ulong d ulong to void
+p = get size 0
+eu32 p a
+eu32 add p 4 b
+eu32 add p 8 c
+eu32 add p 12 d
+put size 0 add p 16
+end
+
+fn lanes dst ulong src ulong bits ulong to void
+inst 0x80100969 or shl dst 24 0x058270 or shl src 8 0x05100004 mul bits 65537
+end
+
+fn addr dst ulong ptr ulong idx ulong to void
+inst 0x80100940 or shl dst 24 0x050770 or shl idx 8 0x07100004 add 0x104 mul ptr 32
+end
+
+fn broadcast dst ulong ptr ulong to void
+inst 0x80100961 or shl dst 24 0x050770 add 0x104 mul ptr 32 0
+end
+
+fn stepaddr reg ulong inc ulong to void
+inst 0x80100940 or shl reg 24 0x058770 or shl reg 8 0x06100004 inc
+end
+
+fn waitdst token ulong to void
+inst add 0x8001 shl token 8 0x10000 0 0
+end
+
+note UGM A64 uses two address GRFs. The descriptor is split across DW1..3.
+note Wait per transfer before recycling address, payload or SBID.
+fn fetch dst ulong a ulong to void
+inst 0x80112031 or shl dst 24 0x0c0000 or shl a 8 0xfb000014 0
+waitdst 0
+end
+
+fn storevec reg ulong to void
+inst 0x80112231 0 0xfb080a14 or shl reg 8 12
+inst 0xa201 0x10000 0 0
+end
+
+fn fp op ulong dst ulong x ulong y ulong to void
+inst add 0x80100900 op or shl dst 24 0x050aa0 or shl x 8 0x0a100004 or shl y 8 0x00100004
+end
+
+fn zeroacc to void
+inst 0x80100961 0x16054aa0 0 0
+end
+
+fn plusproduct to void
+fp 0x41 23 20 21
+fp 0x40 22 22 23
+end
+
+note vadd.iga is an independent assembler fixture. Keep two loads in flight.
+fn vadd to void
+inst 0x80101969 0x04058270 0x05100204 0x00020002
+inst 0x80101940 0x06050770 0x07100404 0x104
+inst 0x80132031 0x140c0000 0xfb000614 0
+inst 0x80101940 0x08050770 0x07100404 0x124
+inst 0x80132131 0x150c0000 0xfb000814 0
+inst 0x80101940 0x0a050770 0x07100404 0x144
+waitdst 0
+waitdst 1
+fp 0x40 22 20 21
+storevec 22
+end
+
+note Sixteen independent sums, or RMS normalization with per-element gamma.
+note strided input A[k,lane]. Hardware rsqt is approximate.
+fn reduce rms bool to void
+lanes 4 2 2
+addr 6 0 4
+addr 10 2 4
+zeroacc
+for k ulong 16
+fetch 20 6
+if rms
+fp 0x41 20 20 20
+end
+fp 0x40 22 22 20
+stepaddr 6 64
+end
+if not rms
+storevec 22
+ret
+end
+inst 0x80100941 0x16058aa0 0x0a101604 0x3d800000
+inst 0x80100940 0x16058aa0 0x0a101604 0x3727c5ac
+inst 0x901 0x10000 0 0
+inst 0x8010c338 0x17050aa0 0x50101604 0
+waitdst 3
+addr 6 0 4
+addr 8 1 4
+for k ulong 16
+fetch 20 6
+fetch 21 8
+fp 0x41 22 20 23
+fp 0x41 22 22 21
+storevec 22
+stepaddr 6 64
+stepaddr 8 64
+stepaddr 10 64
+end
+end
+
+note 16x16 row-major. Broadcast A[i,k] and fetch a row of B at each k.
+fn gemm to void
+lanes 4 2 2
+broadcast 6 0
+addr 10 2 4
+for row ulong 16
+addr 8 1 4
+zeroacc
+for k ulong 16
+fetch 20 6
+fetch 21 8
+plusproduct
+stepaddr 6 4
+stepaddr 8 64
+end
+storevec 22
+stepaddr 10 64
+end
+end
+
+note A = 256 E4M3 bytes in k-major order, then 256 FP32 decode values
+note and 16 FP32 row scales. B is a shared 16-float vector.
+fn fp8 to void
+lanes 4 2 0
+addr 6 0 4
+broadcast 8 1
+zeroacc
+for k ulong 16
+inst 0x80112031 0x140c0000 0xf3000614 0x20000
+waitdst 0
+lanes 12 20 2
+addr 14 0 12
+stepaddr 14 256
+fetch 20 14
+fetch 21 8
+plusproduct
+stepaddr 6 16
+stepaddr 8 4
+end
+lanes 4 2 2
+addr 6 0 4
+stepaddr 6 1280
+fetch 20 6
+fp 0x41 22 22 20
+addr 10 2 4
+storevec 22
+end
+
+note DPAS GRF layout: A in four packed GRFs, B and C in eight each.
+note Each dword plane is contiguous across the sixteen lanes.
+fn matrix to void
+lanes 4 2 2
+addr 6 0 4
+addr 8 1 4
+addr 10 2 4
+for i ulong 4
+fetch add 24 i 6
+stepaddr 6 64
+end
+for i ulong 8
+fetch add 32 i 8
+stepaddr 8 64
+fetch add 40 i 10
+stepaddr 10 64
+end
+inst 0x8010c359 0x38073aa0 0x05052804 0x18042004
+waitdst 3
+addr 10 2 4
+for i ulong 8
+storevec add 56 i
+stepaddr 10 64
+end
+end
+
+fn encode k ulong to ulong
+put size 0 0
+inst 0x800c0061 0x02054020 0 0x76543210
+inst 0x800c1940 0x02858220 0x02100204 8
+if eq k 1
+vadd
+end
+if or eq k 2 eq k 4
+reduce eq k 4
+end
+if eq k 3
+gemm
+end
+if eq k 5
+fp8
+end
+if eq k 6
+matrix
+end
+inst 0x80100961 0x7f050220 0x00100004 0
+inst 0x80012531 4 0x30207f0c 0
+ret get size 0
+end
+
+note All objects use 64 KiB system-memory slots. Reject larger alignment.
+const SLOT ulong 65536
+const FENCE_MAGIC ulong 0x12345678
+fn va i ulong to ulong
+ret add 4294967296 mul i SLOT
+end
+
+fn gb32 off ulong v ulong to void
+for k ulong 4
+put gbatch add off k uchar and shr v mul k 8 255
+end
+end
+
+fn gb64 off ulong v ulong to void
+for k ulong 8
+put gbatch add off k uchar and shr v mul k 8 255
+end
+end
+
+fn gbatch_u32 dw_idx ulong to uint
+off = mul dw_idx 4
+v = uint 0
+for k ulong 4
+v = or v shl uint get gbatch add off k mul uint k 8
+end
+ret v
+end
+
+
+fn build_batch walker bool to ulong
+for i ulong 320
+put gbatch i 0
+end
+p = ulong 0
+if walker
+gb32 0 0x69040302
+gb32 4 0x61010014
+gb64 44 or va 2 1
+gb32 64 0x10001
+gb32 92 0x61050001
+gb32 96 0x80000000
+gb32 100 0x00400040
+gb32 104 0x72000004
+gb32 116 0x00010000
+note Walker DW0,4,5,6,7..9,24. No indirect data or secondary post-sync.
+gb32 128 0x72080026
+gb32 144 0x42020000
+gb32 148 65535
+gb32 152 15
+for i ulong 3
+gb32 add 156 mul i 4 1
+gb64 add 256 mul i 8 add va add i 3 64
+end
+gb32 280 16
+gb32 224 1
+p = 288
+end
+gb32 p 0x7a000a04
+gb32 add p 4 0x00104020
+gb64 add p 8 va 1
+gb64 add p 16 FENCE_MAGIC
+gb32 add p 24 0x05000000
+ret add p 32
+end

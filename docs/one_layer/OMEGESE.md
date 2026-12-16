@@ -1413,6 +1413,9 @@ The suffix depends on the request:
 | ALLOC_MEMORY_OF_GPU | `R`: live reservation handle; requested size must fit; USERPTR flag refused |
 | SET_SCRATCH_BACKING_VA | `R`: live reservation handle |
 | CREATE_QUEUE | `ring wptr rptr eop ctx`: live read/write handles; ring size at least 1024 and a power of two, ring/eop/context declared sizes fit; distinct `wptr` and `rptr` handles each hold at least 8 bytes and bind at their base; the same handle in both positions selects the AMD queue object (queue type 2, at least 2304 bytes, write pointer at base+56, read pointer at base+128); zero eop/context handles require zero declared sizes |
+| DRM_VERSION | Name span only. The header has zero date and description pointers and sizes. |
+| DRM_SYNCOBJ_WAIT | Writable handle array, four bytes per entry at count offset 16. |
+| XE_VM_BIND and XE_EXEC | One 48-byte binary SYNCOBJ signal, with no extensions or timeline. The caller leaves the pointer zero. Only one inline GEM MAP or one batch address is accepted. |
 | Other requests | No suffix; ACQUIRE_VM verifies its `drm_fd` with fstat as a DRM render character descriptor (major 226, minor at least 128) |
 
 **Address-binding rule:** every caller-supplied address field must be zero.
