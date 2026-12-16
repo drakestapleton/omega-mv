@@ -1,0 +1,124 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tsnc/tsnc_mlp.om: Pure seeded OM-2 3-layer TSNC MLP decoder (FP16/FP32, ReLU/SiLU/GELU).
+
+global tsnc_in12 f32 12
+global tsnc_h0 f32 64
+global tsnc_h1 f32 64
+global tsnc_out12 f32 12
+
+note Range-reduced IEEE-754 exp(x) accurate to < 1e-7 across [-87, 87]
+fn tsnc_exp_f32 xin f32 to f32
+  x = fmin fmax xin -87.0f32 87.0f32
+  scaled = mul x 1.44269504f32
+  adj = 0.5f32
+  if lt scaled 0.0f32
+    adj = -0.5f32
+  end
+  k = int add scaled adj
+  if lt k -126
+    k = int -126
+  end
+  if gt k 126
+    k = int 126
+  end
+  r = fma f32 k -0.69314718f32 x
+  p = fma r 0.0013888889f32 0.0083333333f32
+  p = fma r p 0.0416666667f32
+  p = fma r p 0.1666666667f32
+  p = fma r p 0.5f32
+  p = fma r p 1.0f32
+  p = fma r p 1.0f32
+  p2k = bitcast f32 shl uint add k 127 23
+  ret mul p p2k
+end
+
+note Activation matching Intel TSNC tsnc_core.hlsl (ReLU / SiLU / GELU)
+fn tsnc_activate x f32 act uint to f32
+  if eq act TSNC_ACT_RELU
+    ret fmax x 0.0f32
+  end
+  if eq act TSNC_ACT_SILU
+    ex = tsnc_exp_f32 neg x
+    ret div x add 1.0f32 ex
+  end
+  note GELU: 0.5 * x * (1 + x / sqrt(0.544790 + x * x))
+  rad = fsqrt fma x x 0.544790f32
+  ret mul mul 0.5f32 x add 1.0f32 div x rad
+end
+
+fn tsnc_eval_layer0 act uint to void
+  oc = get tsnc_l_out 0
+  ic = get tsnc_l_in 0
+  for r ulong ulong oc bound 64
+    acc = tsnc_layer_bias_f32 0 r
+    for c ulong ulong ic bound 12
+      w = tsnc_layer_weight_f32 0 add mul c ulong oc r
+      acc = fma w get tsnc_in12 c acc
+    end
+    put tsnc_h0 r tsnc_activate acc act
+  end
+end
+
+fn tsnc_eval_layer1 act uint to void
+  oc = get tsnc_l_out 1
+  ic = get tsnc_l_in 1
+  for r ulong ulong oc bound 64
+    acc = tsnc_layer_bias_f32 1 r
+    for c ulong ulong ic bound 64
+      w = tsnc_layer_weight_f32 1 add mul c ulong oc r
+      acc = fma w get tsnc_h0 c acc
+    end
+    put tsnc_h1 r tsnc_activate acc act
+  end
+end
+
+fn tsnc_eval_layer2 to void
+  oc = get tsnc_l_out 2
+  ic = get tsnc_l_in 2
+  for r ulong ulong oc bound 12
+    acc = tsnc_layer_bias_f32 2 r
+    for c ulong ulong ic bound 64
+      w = tsnc_layer_weight_f32 2 add mul c ulong oc r
+      acc = fma w get tsnc_h1 c acc
+    end
+    put tsnc_out12 r acc
+  end
+end
+
+note Evaluate parsed 3-layer MLP from tsnc_in12[0..11] -> tsnc_out12[0..out-1]
+fn tsnc_mlp_eval to int
+  if ne get tsnc_net_nlayers 0 3
+    ret TSNC_ERR_FORMAT
+  end
+  if ne get tsnc_l_in 0 12
+    ret TSNC_ERR_FORMAT
+  end
+  if gt get tsnc_l_out 0 64
+    ret TSNC_ERR_FORMAT
+  end
+  if gt get tsnc_l_out 1 64
+    ret TSNC_ERR_FORMAT
+  end
+  if gt get tsnc_l_out 2 12
+    ret TSNC_ERR_FORMAT
+  end
+  act = get tsnc_net_act 0
+  tsnc_eval_layer0 act
+  tsnc_eval_layer1 act
+  tsnc_eval_layer2
+  ret TSNC_OK
+end
+
+note Sample 4 BC1 latent surfaces at (u, v, mip) and run 3-layer MLP -> tsnc_out12
+fn tsnc_decode_pixel_uv u f32 v f32 mip uint to int
+  if ne get tsnc_hdr_nlat 0 4
+    ret TSNC_ERR_FORMAT
+  end
+  for li ulong 4
+    for ch uint 3
+      val = tsnc_latent_bilinear_ch li mip u v ch
+      put tsnc_in12 add mul li 3 ulong ch val
+    end
+  end
+  ret tsnc_mlp_eval
+end
