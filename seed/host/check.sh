@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 if [ ! -x build/omegese/omegese ] || [ ! -x build/omega_emit/omega_emit ] || [ ! -x build/checker2/checker2 ]; then
-    printf 'NOT_RUN gate-ir: required C oracles not built\n' >&2
+    printf 'NOT_RUN gate-ir: required IR tools not built\n' >&2
     printf '  make build/omegese/omegese build/omega_emit/omega_emit build/checker2/checker2\n' >&2
     exit 3
 fi

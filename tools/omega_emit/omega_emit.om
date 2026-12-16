@@ -1,0 +1,540 @@
+note SPDX-License-Identifier: Apache-2.0
+note Independent op-list v1 frontend for the seed differential. It never reads .om source
+note or calls the compiler under test. See SCHEMA.md for valid fields and type rules.
+note Compose c2_om2_hdr.om, seed/json/json.om, c2_ir.om, c2_check.om and this file.
+text em_command "emit"
+text em_usage "usage: omega_emit emit input.json output.oscir\n"
+text em_io "omega_emit: input/output error or file too large\n"
+text em_badjson "REFUSED invalid JSON or token capacity exceeded\n"
+text em_badobj "REFUSED missing, duplicate or unexpected field\n"
+text em_badtype "REFUSED invalid type\n"
+text em_badname "REFUSED invalid, duplicate or unknown function name\n"
+text em_badop "REFUSED unknown op or invalid operand\n"
+text em_badnum "REFUSED invalid integer or out of range\n"
+text em_badarr "REFUSED invalid array or length\n"
+text em_badcfg "REFUSED invalid block layout or terminator\n"
+text em_baddef "REFUSED register not defined on every incoming path\n"
+text em_badir "REFUSED binary IR capacity exceeded\n"
+text em_types "void bool u8 u16 u32 u64 i8 i16 i32 i64 "
+text em_refs "invalid own shared mut "
+text em_ops "const mov add sub mul div rem and or xor shl shr neg bnot not eq ne lt le gt ge cast alloc release load store call trap br cbr ret "
+text em_functions "functions"
+text em_name "name"
+text em_params "params"
+text em_ret "ret"
+text em_locals "locals"
+text em_blocks "blocks"
+text em_op "op"
+text em_dst "dst"
+text em_a "a"
+text em_b "b"
+text em_val "value"
+text em_init "init"
+text em_arr "arr"
+text em_idx "index"
+text em_func "func"
+text em_args "args"
+text em_code "code"
+text em_to "to"
+text em_cond "cond"
+text em_then "then"
+text em_else "else"
+
+note Parsed, decoded tokens. Skip points one after a whole value. Store integers
+note with their original sign until the destination type and width are known.
+const EM_LIMIT ulong 131072
+global em_kind uchar 131072
+global em_skip uint 131072
+global em_size uint 131072
+global em_number ulong 131072
+global em_negative uchar 131072
+global em_bytes uchar 8388608
+global em_path uchar 4096
+
+fn em_need good bool message view uchar * to void
+  if not good
+    w = write 2 message 0 len message
+    exit 1
+  end
+end
+
+fn em_copytext src view uchar * p ulong t ulong to void
+  buf = new uchar 64 0
+  n = js_sget src p edit buf
+  em_need and gt n 0 le n 63 em_badobj
+  put em_size t uint n
+  for j ulong ulong n bound 63
+    put em_bytes add mul t 64 j get buf j
+  end
+end
+
+fn em_token src view uchar * tape view uint * t ulong to void
+  ty = js_type tape t
+  put em_kind t uchar ty
+  put em_skip t uint add js_last tape t 1
+  put em_size t uint js_nkids tape t
+  p = js_off tape t
+  if or eq ty jsstr eq ty jskey
+    em_copytext src p t
+  end
+  if eq ty jsnum
+    em_need eq js_ilex src p 1 em_badnum
+    if js_isu src p
+      put em_number t js_tou src p
+    else
+      em_need js_isl src p em_badnum
+      put em_negative t 1
+      put em_number t bitcast ulong js_tol src p
+    end
+  end
+end
+
+fn em_read fd int to void
+  src = new uchar 1048577 0
+  tape = new uint 524304 0
+  n = ulong 0
+  while lt n len src bound 1048577
+    z = read fd src n sub len src n
+    em_need ge z 0 em_io
+    if eq z 0
+      break
+    end
+    n = add n ulong z
+  end
+  em_need and eq fclose fd 0 lt n len src em_io
+  em_need eq js_init edit tape 1048576 12 0 em_badjson
+  nt = js_parse view src edit tape n
+  em_need and gt nt 0 le nt long EM_LIMIT em_badjson
+  for t ulong ulong nt bound 131072
+    em_token view src view tape t
+  end
+end
+
+fn em_count t ulong to ulong
+  ret ulong get em_size t
+end
+fn em_next t ulong to ulong
+  ret ulong get em_skip t
+end
+fn em_string t ulong to ulong
+  em_need eq ulong get em_kind t jsstr em_badtype
+  ret mul t 64
+end
+fn em_array t ulong lo ulong hi ulong to ulong
+  em_need eq ulong get em_kind t jsarr em_badarr
+  n = em_count t
+  em_need and ge n lo le n hi em_badarr
+  ret n
+end
+fn em_obj t ulong count ulong to void
+  em_need and eq ulong get em_kind t jsobj eq em_count t count em_badobj
+end
+fn em_matches t ulong key view uchar * to bool
+  if ne em_count t len key
+    ret false
+  end
+  for j ulong len key bound 63
+    if ne get em_bytes add mul t 64 j get key j
+      ret false
+    end
+  end
+  ret true
+end
+
+note Every object has its exact field count checked, and every required field is looked up.
+fn em_field t ulong key view uchar * to ulong
+  em_need and eq ulong get em_kind t jsobj le em_count t 5 em_badobj
+  k = add t 1
+  found = ulong 0
+  for i ulong em_count t bound 5
+    if em_matches k key
+      em_need eq found 0 em_badobj
+      found = add k 1
+    end
+    k = em_next add k 1
+  end
+  em_need ne found 0 em_badobj
+  ret found
+end
+
+fn em_unsigned t ulong limit ulong to ulong
+  em_need and eq ulong get em_kind t jsnum eq get em_negative t 0 em_badnum
+  x = get em_number t
+  em_need lt x limit em_badnum
+  ret x
+end
+
+fn em_equal p ulong words view uchar * start ulong n ulong to bool
+  for j ulong n bound 63
+    if ne get em_bytes add p j get words add start j
+      ret false
+    end
+  end
+  ret true
+end
+fn em_dict p ulong n ulong words view uchar * to ulong
+  start = ulong 0
+  id = ulong 0
+  for i ulong len words bound 256
+    if eq get words i 32
+      if eq sub i start n
+        if em_equal p words start n
+          ret id
+        end
+      end
+      start = add i 1
+      id = add id 1
+    end
+  end
+  ret jsnone
+end
+
+fn em_scalar t ulong to uchar
+  v = em_dict em_string t em_count t em_types
+  em_need le v ulong S_I64 em_badtype
+  ret uchar v
+end
+fn em_arr_len p ulong n ulong last ulong to ulong
+  count = sub n add last 1
+  em_need and gt count 0 le count 2 em_badtype
+  size = ulong 0
+  for j ulong count bound 2
+    c = get em_bytes add p add add last 1 j
+    em_need and ge c 48 le c 57 em_badtype
+    size = add mul size 10 ulong sub c 48
+    em_need and gt size 0 le size C2_MAX_ARRAY em_badtype
+  end
+  ret size
+end
+fn em_ref p ulong n ulong dst ulong to void
+  split = ulong 0
+  last = ulong 0
+  for j ulong n bound 63
+    if eq get em_bytes add p j 58
+      if eq split 0
+        split = j
+      else
+        em_need eq last 0 em_badtype
+        last = j
+      end
+    end
+  end
+  em_need and gt split 0 gt last add split 1 em_badtype
+  k = em_dict p split em_refs
+  em_need and ge k 1 le k 3 em_badtype
+  start = add split 1
+  ty = em_dict add p start sub last start em_types
+  em_need and ge ty 1 le ty 9 em_badtype
+  size = em_arr_len p n last
+  put c2_vt_s dst S_REF
+  put c2_vt_elem dst uchar ty
+  put c2_vt_kind dst uchar k
+  put c2_vt_len dst ushort size
+end
+
+fn em_regs t ulong base ulong room ulong to ulong
+  n = em_array t 0 room
+  for i ulong n bound 480
+    a = add t add i 1
+    dst = add base i
+    p = em_string a
+    if gt em_count a 4
+      em_ref p em_count a dst
+    else
+      ty = em_scalar a
+      em_need ne ty S_VOID em_badtype
+      put c2_vt_s dst ty
+    end
+  end
+  ret n
+end
+
+fn em_fn_name t ulong fi ulong to void
+  p = em_string t
+  n = em_count t
+  put c2_fn_namelen fi uchar n
+  for i ulong n bound 63
+    c = get em_bytes add p i
+    alpha = or and ge c 65 le c 90 and ge c 97 le c 122
+    digit = and gt i 0 and ge c 48 le c 57
+    em_need or eq c 95 or alpha digit em_badname
+    put c2_fn_name add mul fi 64 i c
+  end
+  for j ulong fi bound 32
+    em_need not c2c_name_eq 2 j fi em_badname
+  end
+end
+fn em_same_name p ulong n ulong fnpos ulong to bool
+  for i ulong n bound 63
+    if ne get em_bytes add p i get c2_fn_name add fnpos i
+      ret false
+    end
+  end
+  ret true
+end
+fn em_target t ulong fi ulong to ulong
+  p = em_string t
+  n = em_count t
+  for j ulong fi bound 32
+    if eq ulong get c2_fn_namelen j n
+      if em_same_name p n mul j 64
+        ret j
+      end
+    end
+  end
+  em_need false em_badname
+  ret 0
+end
+fn em_reg t ulong fi ulong to short
+  ret short em_unsigned t ulong get c2_fn_nvregs fi
+end
+fn em_getreg t ulong fi ulong key view uchar * to short
+  ret em_reg em_field t key fi
+end
+fn em_dest t ulong fi ulong idx ulong to void
+  put c2_in_dst idx em_getreg t fi em_dst
+end
+fn em_const t ulong fi ulong idx ulong to void
+  r = add mul fi C2_MAX_VREGS ulong get c2_in_dst idx
+  s = get c2_vt_s r
+  ty = ulong get em_kind t
+  if eq s S_BOOL
+    if eq ty jsnum
+      put c2_in_imm idx em_unsigned t 2
+      ret
+    end
+    em_need or eq ty jstrue eq ty jsfalse em_badtype
+    if eq ty jstrue
+      put c2_in_imm idx 1
+    end
+    ret
+  end
+  em_need and eq ty jsnum ne s S_REF em_badnum
+  x = get em_number t
+  if c2c_is_signed s
+    if eq get em_negative t 0
+      em_need le x 9223372036854775807 em_badnum
+    end
+  else
+    em_need eq get em_negative t 0 em_badnum
+  end
+  em_need c2c_canonical s x em_badnum
+  put c2_in_imm idx x
+end
+fn em_call t ulong fi ulong idx ulong to void
+  cal = em_target em_field t em_func fi
+  put c2_in_callee idx ushort cal
+  if ne get c2_fn_ret_s cal S_VOID
+    em_obj t 4
+    em_dest t fi idx
+  else
+    em_obj t 3
+  end
+  args = em_field t em_args
+  n = em_array args 0 C2_MAX_PARAMS
+  em_need eq n ulong get c2_fn_nparams cal em_badop
+  put c2_in_nargs idx uchar n
+  for j ulong n bound 6
+    put c2_in_args add mul idx 6 j em_reg add args add j 1 fi
+  end
+end
+
+note The dictionary indices here follow em_ops. Each operation has one permitted
+note key set, with the return type determining whether calls and returns have a value.
+fn em_data t ulong fi ulong idx ulong id ulong to void
+  em_dest t fi idx
+  if eq id 0
+    em_obj t 3
+    put c2_in_op idx C2_CONST
+    em_const em_field t em_val fi idx
+    ret
+  end
+  put c2_in_a idx em_getreg t fi em_a
+  if or eq id 1 eq id 21
+    em_obj t 3
+    put c2_in_op idx C2_MOV
+    if eq id 21
+      put c2_in_op idx C2_CAST
+    end
+    ret
+  end
+  if and ge id 12 le id 14
+    em_obj t 3
+    put c2_in_op idx C2_UN
+    put c2_in_sub idx uchar sub id 11
+    ret
+  end
+  em_obj t 4
+  put c2_in_b idx em_getreg t fi em_b
+  if lt id 12
+    put c2_in_op idx C2_BIN
+    put c2_in_sub idx uchar sub id 1
+  else
+    put c2_in_op idx C2_CMP
+    put c2_in_sub idx uchar sub id 14
+  end
+end
+
+fn em_memory t ulong fi ulong idx ulong id ulong to void
+  if eq id 22
+    em_obj t 3
+    put c2_in_op idx C2_ALLOC
+    em_dest t fi idx
+    put c2_in_a idx em_getreg t fi em_init
+    ret
+  end
+  put c2_in_a idx em_getreg t fi em_arr
+  if eq id 23
+    em_obj t 2
+    put c2_in_op idx C2_RELEASE
+    ret
+  end
+  em_obj t 4
+  put c2_in_b idx em_getreg t fi em_idx
+  if eq id 24
+    put c2_in_op idx C2_LOAD
+    em_dest t fi idx
+  else
+    put c2_in_op idx C2_STORE
+    put c2_in_c idx em_getreg t fi em_val
+  end
+end
+
+fn em_parse_op t ulong fi ulong idx ulong to void
+  tok = em_field t em_op
+  id = em_dict em_string tok em_count tok em_ops
+  em_need lt id 31 em_badop
+  put c2_in_a idx -1
+  put c2_in_b idx -1
+  put c2_in_c idx -1
+  put c2_in_dst idx -1
+  if lt id 22
+    em_data t fi idx id
+    ret
+  end
+  if lt id 26
+    em_memory t fi idx id
+    ret
+  end
+  if eq id 26
+    put c2_in_op idx C2_CALL
+    em_call t fi idx
+    ret
+  end
+  if eq id 27
+    em_obj t 2
+    put c2_in_op idx C2_TRAP
+    code = em_unsigned em_field t em_code add C2_TRAP_MAX 1
+    em_need ne code 0 em_badop
+    put c2_in_imm idx code
+    ret
+  end
+  nb = ulong get c2_fn_nblocks fi
+  if eq id 28
+    em_obj t 2
+    put c2_in_op idx C2_BR
+    put c2_in_t idx ushort em_unsigned em_field t em_to nb
+    ret
+  end
+  if eq id 29
+    em_obj t 4
+    put c2_in_op idx C2_CBR
+    put c2_in_a idx em_getreg t fi em_cond
+    put c2_in_t idx ushort em_unsigned em_field t em_then nb
+    put c2_in_f idx ushort em_unsigned em_field t em_else nb
+    ret
+  end
+  put c2_in_op idx C2_RET
+  if eq get c2_fn_ret_s fi S_VOID
+    em_obj t 1
+  else
+    em_obj t 2
+    put c2_in_a idx em_getreg t fi em_a
+  end
+end
+
+fn em_block t ulong fi ulong b ulong first ulong to ulong
+  n = em_array t 1 sub C2_MAX_INSNS first
+  off = add mul fi C2_MAX_BLOCKS b
+  put c2_blk_first off uint first
+  put c2_blk_count off uint n
+  base = add mul fi C2_MAX_INSNS first
+  a = add t 1
+  for i ulong n bound 4096
+    em_parse_op a fi add base i
+    a = em_next a
+  end
+  ret add first n
+end
+
+fn em_function t ulong fi ulong to void
+  em_obj t 5
+  em_fn_name em_field t em_name fi
+  put c2_fn_ret_s fi em_scalar em_field t em_ret
+  base = mul fi C2_MAX_VREGS
+  np = em_regs em_field t em_params base C2_MAX_PARAMS
+  put c2_fn_nparams fi uchar np
+  nl = em_regs em_field t em_locals add base np sub C2_MAX_VREGS np
+  put c2_fn_nvregs fi ushort add np nl
+  blocks = em_field t em_blocks
+  nb = em_array blocks 1 C2_MAX_BLOCKS
+  put c2_fn_nblocks fi ushort nb
+  first = ulong 0
+  a = add blocks 1
+  for b ulong nb bound 512
+    first = em_block a fi b first
+    a = em_next a
+  end
+  put c2_fn_ninsns fi uint first
+end
+
+note The op-list schema checks operand types, layout and definite assignment.
+note Loop bounds and ownership proofs remain separate checker2 obligations.
+fn em_verify fi ulong to void
+  put c2_fx_fi 0 fi
+  em_need eq c2c_build_cfg fi 0 em_badcfg
+  for ii ulong ulong get c2_fn_ninsns fi bound 4096
+    em_need eq c2c_check_insn fi ii 0 em_badop
+  end
+  c2c_link_cfg fi
+  c2c_count_defs fi
+  em_need eq c2c_check_defined fi 0 em_baddef
+end
+
+fn em_open argno ulong flags int to int
+  n = argread argno em_path 0 len em_path
+  em_need and gt n 0 lt n long len em_path em_io
+  fd = fopen em_path 0 ulong n flags 384
+  em_need ge fd 0 em_io
+  ret int fd
+end
+fn main to int
+  em_need eq argcnt 4 em_usage
+  em_need eq argread 1 em_path 0 len em_path long len em_command em_usage
+  for i ulong len em_command
+    em_need eq get em_path i get em_command i em_usage
+  end
+  em_read em_open 2 524288
+  em_obj 0 1
+  arr = em_field 0 em_functions
+  nf = em_array arr 1 C2_MAX_FUNCS
+  put c2_ver 0 1
+  put c2_nfuncs 0 nf
+  a = add arr 1
+  for fi ulong nf bound 32
+    em_function a fi
+    em_verify fi
+    a = em_next a
+  end
+  n = c2_encode
+  em_need gt n 0 em_badir
+  fd = em_open 3 655937
+  p = ulong 0
+  while lt p n bound 1048576
+    z = write fd c2_ir_enc p sub n p
+    em_need gt z 0 em_io
+    p = add p ulong z
+  end
+  em_need eq fclose fd 0 em_io
+  ret 0
+end

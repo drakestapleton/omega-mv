@@ -6,7 +6,7 @@ note   mxfp4_gemv     nrows=16384; W=3*u32/row (16 OCP MXFP4 E2M1 nibbles + E8M0
 note   rope_f32       npairs=65536; X=131072 f32, CS=131072 f32, Y=131072 f32
 note   sdpa_tile      ntiles=4096; QKV=36*f32/tile, MASK=4*f32/tile (includes -inf causal masks), OUT=16384 f32
 note   xmx_dpas_bf16  ntiles=1024 (16384 SIMD16 lanes); A=8*u16/lane, B=8*u32/lane, C=8*f32/lane -> D=131072 f32
-note   gdn_step       ntiles=4096; S=16*f32/tile, PARAMS=16*f32/tile (q,k,v,g,beta,0,0), OUT=16384 f32
+note   gdn_step       ntiles=4096; S=16*f32/tile, PARAMS=16*f32/tile (q,k,v,g,beta,0,0), OUT=81920 f32 (state then projection)
 note
 note Usage:
 note   llm_conform in fp8_gemv|mxfp4_gemv|rope_f32|sdpa_tile|gdn_step IN0.bin IN1.bin
@@ -409,6 +409,9 @@ ret or shl sgn 7 uint v
 end
 
 fn fp8_decode b uint to f32
+if eq and b 127 127
+ret bitcast f32 uint 0x7fc00000
+end
 sgn = and shr b 7 1
 s31 = shl sgn 31
 exp = and shr b 3 15
@@ -480,6 +483,16 @@ end
 ret uint e
 end
 
+fn e8scale e uint to f32
+if eq e 0
+ret bitcast f32 uint 0x00400000
+end
+if eq e 255
+ret bitcast f32 uint 0x7fc00000
+end
+ret bitcast f32 shl e 23
+end
+
 fn mx4_ref r ulong to f32
 acc = 0.0f32
 for k ulong 16
@@ -492,7 +505,7 @@ else
 acc = add acc prod
 end
 end
-sf = bitcast f32 shl mx4_e8m0 r 23
+sf = e8scale mx4_e8m0 r
 ret mul acc sf
 end
 
@@ -560,6 +573,12 @@ end
 mmax = m01
 if gt m23 mmax
 mmax = m23
+end
+if eq bitcast uint mmax 0xff800000
+for z ulong 4
+put goa z 0.0f32
+end
+ret
 end
 for j ulong 4
 dj = sub get gsc j mmax
@@ -687,6 +706,7 @@ r = rem add mul 3 t 2 4
 ret add 0.125f32 mul 0.125f32 f32 r
 end
 
+global gnext f32 20
 fn gdn_ref t ulong to void
 gv = gdn_g t
 bv = gdn_beta t
@@ -700,11 +720,14 @@ pred = add pred mul get gsc 2 gdn_k t 2
 pred = add pred mul get gsc 3 gdn_k t 3
 err = sub gdn_v t j pred
 delta = mul bv err
-y0 = mul add get gsc 0 mul gdn_k t 0 delta gdn_q t 0
-y1 = mul add get gsc 1 mul gdn_k t 1 delta gdn_q t 1
-y2 = mul add get gsc 2 mul gdn_k t 2 delta gdn_q t 2
-y3 = mul add get gsc 3 mul gdn_k t 3 delta gdn_q t 3
-put goa j add add add y0 y1 y2 y3
+for i ulong 4
+put gnext add mul i 4 j add get gsc i mul gdn_k t i delta
+end
+y0 = mul get gnext j gdn_q t 0
+y1 = mul get gnext add j 4 gdn_q t 1
+y2 = mul get gnext add j 8 gdn_q t 2
+y3 = mul get gnext add j 12 gdn_q t 3
+put gnext add 16 j add add add y0 y1 y2 y3
 end
 end
 
@@ -872,7 +895,7 @@ end
 if eq k 4
 ret mul mul NXMX_TILES 16 8
 end
-ret mul NGDN 4
+ret mul NGDN 20
 end
 
 fn kname_out to void
@@ -948,8 +971,8 @@ ret
 end
 for t ulong NGDN bound 4096
 gdn_ref t
-for j ulong 4
-putf32 add mul t 4 j get goa j
+for j ulong 20
+putf32 add mul t 20 j get gnext j
 end
 end
 end
@@ -1079,10 +1102,10 @@ end
 if eq k 5
 for t ulong NGDN bound 4096
 gdn_ref t
-for j ulong 4
-idx = add mul t 4 j
+for j ulong 20
+idx = add mul t 20 j
 got = getu32 idx
-want = bitcast uint get goa j
+want = bitcast uint get gnext j
 if eq got POISON
 unwr = add unwr 1
 end
@@ -1114,7 +1137,10 @@ end
 osha mul n 4
 ot tnl
 r = write 1 gob 0 get gst 1
-if or ne wrong 0 ne unwr 0
+if ne unwr 0
+ret 3
+end
+if ne wrong 0
 ret 1
 end
 ret 0

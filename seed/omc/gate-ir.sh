@@ -1,6 +1,6 @@
 #!/bin/sh
 # Experimental scalar IR checkpoint; not the completed R6 gate.
-# Requires C-built omegese/omega_emit/checker2 as comparison oracles only.
+# Compare independent seeded omegese and op-list lowering with the compiler IR backend and checker2.
 set -eu
 cd "$(dirname "$0")/../.."
 B=build/seed/ir
@@ -14,6 +14,7 @@ chmod +x "$B/stage2"
 cmp "$B/stage1" "$B/stage2"
 cmp "$B/stage2" "$B/stage3"
 echo "PASS fixpoint $(sha256sum "$B/stage3")"
+make OUT_DIR=build test-omega-emit-seeded
 n=0
 for f in tests/one_layer/omegese/dev/*.omegese; do
  id=$(basename "$f" .omegese)

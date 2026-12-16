@@ -1,0 +1,1188 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/ng/om4/artisan_spec_check.om -- Pure Seeded OM-2 Omega Artisan A0 Validator & OMAR01 Capsule Engine
+note Implements spec/omega-artisan-a0.md:
+note   - Parses spec/artisan-ops.tsv directly in Pure Seeded OM-2 (zero Python/C/shell parsing)
+note   - Enforces all 13 Artisan opcodes (1..13), unique names, arity bounds (1 <= min <= max <= 8),
+note     8-bit ObserverMask floor (0xb1), 6-bit Witness floor (0x2f), strict INDIVIDUAL retention (bit 1),
+note     and non-zero failure codes
+note   - Emits and round-trip verifies canonical 128-byte OMAR01 binary Artisan Recipe capsules
+note     bound to 32-byte OM4C01 capability hashes and FNV-1a 64-bit checksums
+note   - Explicit fail-closed exit codes:
+note     0=OK, 11=IO, 71=UNKNOWN_OPCODE, 72=MISSING_PRESERVATION, 73=OMAR01_TAMPER_OR_TRUNC, 74=MALFORMED_TSV
+
+const ERR_OK          ulong 0
+const ERR_IO          ulong 11
+const ERR_OPCODE      ulong 71
+const ERR_PRESERVE    ulong 72
+const ERR_CAPSULE     ulong 73
+const ERR_TSV         ulong 74
+
+const FNV_BASIS       ulong 0xcbf29ce484222325
+const FNV_PRIME       ulong 0x100000001b3
+const OMAR_LEN        ulong 128
+const OBS_FLOOR       ulong 177
+const WIT_FLOOR       ulong 47
+const FULL_OM4C_FLD   ulong 16383
+
+text t_magic          "OMAR01"
+text t_hex            "0123456789abcdef"
+text t_slash_op       "/op_"
+text t_dot_omar       ".omar"
+
+text f_selftest       "--selftest"
+text f_check_tsv      "--check-tsv"
+text f_emit_all       "--emit-all"
+text f_verify_omar    "--verify-omar"
+text f_neg_op         "--neg-unknown-op"
+text f_neg_pres       "--neg-zero-preserve"
+text f_neg_tamper     "--neg-tamper-omar"
+text f_neg_tsv        "--neg-bad-tsv"
+
+text s_usage          "usage: artisan_spec_check --selftest | --check-tsv <tsv> | --emit-all <tsv> <dir> | --verify-omar <omar> | --neg-unknown-op | --neg-zero-preserve | --neg-tamper-omar | --neg-bad-tsv\n"
+text s_st_pass        "ARTISAN_A0_SELFTEST_PASS checks=6/6 ops=13 omar01=128B neg_rc=71/72/73/74\n"
+text s_tsv_ok         "ARTISAN_TSV_VALID ops=13 opmask=0x3ffe obs_floor=177 wit_floor=47 indiv=STRICT\n"
+text s_tsv_fail       "ARTISAN_TSV_REJECT rc="
+text s_emit_ok        "OMAR01_EMIT_ALL_PASS count=13 bytes_each=128 chain_fnv64=0x"
+text s_ver_ok         "OMAR01_VERIFY_OK bytes=128 op="
+text s_ver_obs        " obs="
+text s_ver_wit        " wit="
+text s_ver_ret        " ret="
+text s_ver_fail       "OMAR01_VERIFY_REJECT rc="
+text s_io_fail        "ARTISAN_IO_FAIL rc=11\n"
+text s_neg_op         "NEG_CTRL_PASS mode=unknown_op rc="
+text s_neg_pres       "NEG_CTRL_PASS mode=zero_preserve rc="
+text s_neg_tamper     "NEG_CTRL_PASS mode=tamper_omar rc="
+text s_neg_tsv        "NEG_CTRL_PASS mode=bad_tsv rc="
+text s_nl             "\n"
+
+text t_bad_tsv_sample "opcode\tname\tmin_arity\tmax_arity\torder_sensitive\tstateful\tobs_mask_req\twitness_req\tretention_mode\tfailure_code\tfirst_experiment\n1\tWEAVE\t5\t2\t0\t0\t183\t63\t7\t81\tA1_BAD_ARITY\n"
+
+global g_obuf         uchar 4096
+global g_olen         ulong 1
+global g_dec          uchar 32
+global g_arg          uchar 256
+global g_p1           uchar 512
+global g_p2           uchar 512
+global g_outp         uchar 512
+global g_p1_len       ulong 1
+global g_p2_len       ulong 1
+global g_fbuf         uchar 8192
+global g_flen         ulong 1
+global g_cap          uchar 160
+
+global g_col_pos      ulong 16
+global g_col_len      ulong 16
+global g_u64_ok       ulong 1
+global g_row_cnt      ulong 1
+
+global g_op_seen      ulong 16
+global g_op_min       ulong 16
+global g_op_max       ulong 16
+global g_op_ord       ulong 16
+global g_op_st        ulong 16
+global g_op_obs       ulong 16
+global g_op_wit       ulong 16
+global g_op_ret       ulong 16
+global g_op_fail      ulong 16
+global g_op_nhash     ulong 16
+global g_op_rhash     ulong 16
+global g_op_ehash     ulong 16
+
+fn oput c uchar to void
+  n = get g_olen 0
+  if lt n 4096
+    put g_obuf n c
+    put g_olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 512
+    c = get s i
+    oput c
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  x = v
+  cnt = ulong 0
+  while gt x 0 bound 24
+    d = rem x 10
+    put g_dec cnt uchar add d 48
+    x = div x 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 24
+    cnt = sub cnt 1
+    ch = get g_dec cnt
+    oput ch
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16 bound 16
+    sh = mul sub 15 i 4
+    s = shr v sh
+    nib = and s 15
+    ch = get t_hex nib
+    oput ch
+  end
+end
+
+fn oflush to void
+  n = get g_olen 0
+  if gt n 0
+    w = write 1 g_obuf 0 n
+    put g_olen 0 ulong 0
+  end
+end
+
+fn arg_eq n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 256
+    a = get g_arg i
+    b = get pat i
+    if ne a b
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fnv64_fbuf start ulong n ulong to ulong
+  h = FNV_BASIS
+  for i ulong n bound 8192
+    idx = add start i
+    b = ulong get g_fbuf idx
+    x = xor h b
+    h = mul x FNV_PRIME
+  end
+  ret h
+end
+
+fn fnv64_cap n ulong to ulong
+  h = FNV_BASIS
+  for i ulong n bound 160
+    b = ulong get g_cap i
+    x = xor h b
+    h = mul x FNV_PRIME
+  end
+  ret h
+end
+
+fn fnv64_mix a ulong b ulong to ulong
+  h = xor FNV_BASIS a
+  h = mul h FNV_PRIME
+  h = xor h b
+  h = mul h FNV_PRIME
+  s1 = shr a 32
+  h = xor h s1
+  h = mul h FNV_PRIME
+  s2 = shr b 16
+  h = xor h s2
+  h = mul h FNV_PRIME
+  ret h
+end
+
+fn cap_put_le32 off ulong v ulong to void
+  for i ulong 4 bound 4
+    sh = mul i 8
+    s = shr v sh
+    b = and s 255
+    pos = add off i
+    put g_cap pos uchar b
+  end
+end
+
+fn cap_put_le64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    sh = mul i 8
+    s = shr v sh
+    b = and s 255
+    pos = add off i
+    put g_cap pos uchar b
+  end
+end
+
+fn cap_get_le32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4 bound 4
+    pos = add off i
+    b = ulong get g_cap pos
+    sh = mul i 8
+    w = shl b sh
+    v = or v w
+  end
+  ret v
+end
+
+fn cap_get_le64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8 bound 8
+    pos = add off i
+    b = ulong get g_cap pos
+    sh = mul i 8
+    w = shl b sh
+    v = or v w
+  end
+  ret v
+end
+
+fn clear_table to void
+  put g_row_cnt 0 0
+  for k ulong 16 bound 16
+    put g_op_seen k 0
+    put g_op_min k 0
+    put g_op_max k 0
+    put g_op_ord k 0
+    put g_op_st k 0
+    put g_op_obs k 0
+    put g_op_wit k 0
+    put g_op_ret k 0
+    put g_op_fail k 0
+    put g_op_nhash k 0
+    put g_op_rhash k 0
+    put g_op_ehash k 0
+  end
+end
+
+fn parse_u64_strict start ulong n ulong to ulong
+  if eq n 0
+    put g_u64_ok 0 0
+    ret 0
+  end
+  if gt n 18
+    put g_u64_ok 0 0
+    ret 0
+  end
+  v = ulong 0
+  for i ulong n bound 20
+    idx = add start i
+    c = ulong get g_fbuf idx
+    if lt c 48
+      put g_u64_ok 0 0
+      ret 0
+    end
+    if gt c 57
+      put g_u64_ok 0 0
+      ret 0
+    end
+    d = sub c 48
+    t = mul v 10
+    v = add t d
+  end
+  put g_u64_ok 0 1
+  ret v
+end
+
+fn split_tsv_line ls ulong ll ulong to ulong
+  eff = ll
+  if gt eff 0
+    last_idx = sub add ls eff 1
+    lc = ulong get g_fbuf last_idx
+    if eq lc 13
+      eff = sub eff 1
+    end
+  end
+  if eq eff 0
+    ret 0
+  end
+  col = ulong 0
+  cs = ls
+  for i ulong eff bound 1024
+    idx = add ls i
+    c = ulong get g_fbuf idx
+    if eq c 9
+      if lt col 15
+        put g_col_pos col cs
+        put g_col_len col sub idx cs
+      end
+      col = add col 1
+      cs = add idx 1
+    end
+  end
+  if lt col 15
+    put g_col_pos col cs
+    put g_col_len col sub add ls eff cs
+  end
+  ret add col 1
+end
+
+fn check_dup_name nh ulong to bool
+  for j ulong 14 bound 14
+    if gt j 0
+      s = get g_op_seen j
+      if eq s 1
+        h = get g_op_nhash j
+        if eq h nh
+          ret true
+        end
+      end
+    end
+  end
+  ret false
+end
+
+fn check_preserve_vals obs ulong wit ulong rmode ulong to ulong
+  if eq obs 0
+    ret ERR_PRESERVE
+  end
+  if gt obs 255
+    ret ERR_PRESERVE
+  end
+  ob_chk = and obs OBS_FLOOR
+  if ne ob_chk OBS_FLOOR
+    ret ERR_PRESERVE
+  end
+  if eq wit 0
+    ret ERR_PRESERVE
+  end
+  if gt wit 63
+    ret ERR_PRESERVE
+  end
+  wt_chk = and wit WIT_FLOOR
+  if ne wt_chk WIT_FLOOR
+    ret ERR_PRESERVE
+  end
+  if eq rmode 0
+    ret ERR_PRESERVE
+  end
+  if gt rmode 15
+    ret ERR_PRESERVE
+  end
+  indiv = and rmode 2
+  if eq indiv 0
+    ret ERR_PRESERVE
+  end
+  ret ERR_OK
+end
+
+fn parse_col_u64 cidx ulong to ulong
+  p = get g_col_pos cidx
+  l = get g_col_len cidx
+  ret parse_u64_strict p l
+end
+
+fn store_row_meta op ulong ls ulong ll ulong to ulong
+  np = get g_col_pos 1
+  nl = get g_col_len 1
+  if eq nl 0
+    ret ERR_TSV
+  end
+  if gt nl 32
+    ret ERR_TSV
+  end
+  nh = fnv64_fbuf np nl
+  if check_dup_name nh
+    ret ERR_TSV
+  end
+  ep = get g_col_pos 10
+  el = get g_col_len 10
+  if eq el 0
+    ret ERR_TSV
+  end
+  eh = fnv64_fbuf ep el
+  rh = fnv64_fbuf ls ll
+  put g_op_nhash op nh
+  put g_op_ehash op eh
+  put g_op_rhash op rh
+  ret ERR_OK
+end
+
+fn validate_row_fields op ulong to ulong
+  mn = parse_col_u64 2
+  if eq get g_u64_ok 0 0
+    ret ERR_TSV
+  end
+  mx = parse_col_u64 3
+  if eq get g_u64_ok 0 0
+    ret ERR_TSV
+  end
+  if lt mn 1
+    ret ERR_TSV
+  end
+  if gt mn mx
+    ret ERR_TSV
+  end
+  if gt mx 8
+    ret ERR_TSV
+  end
+  ord = parse_col_u64 4
+  if eq get g_u64_ok 0 0
+    ret ERR_TSV
+  end
+  st = parse_col_u64 5
+  if eq get g_u64_ok 0 0
+    ret ERR_TSV
+  end
+  if gt ord 1
+    ret ERR_TSV
+  end
+  if gt st 1
+    ret ERR_TSV
+  end
+  put g_op_min op mn
+  put g_op_max op mx
+  put g_op_ord op ord
+  put g_op_st op st
+  ret ERR_OK
+end
+
+fn validate_row_contracts op ulong to ulong
+  obs = parse_col_u64 6
+  if eq get g_u64_ok 0 0
+    ret ERR_TSV
+  end
+  wit = parse_col_u64 7
+  if eq get g_u64_ok 0 0
+    ret ERR_TSV
+  end
+  rm = parse_col_u64 8
+  if eq get g_u64_ok 0 0
+    ret ERR_TSV
+  end
+  prc = check_preserve_vals obs wit rm
+  if ne prc ERR_OK
+    ret prc
+  end
+  fc = parse_col_u64 9
+  if eq get g_u64_ok 0 0
+    ret ERR_TSV
+  end
+  if eq fc 0
+    ret ERR_TSV
+  end
+  if gt fc 255
+    ret ERR_TSV
+  end
+  put g_op_obs op obs
+  put g_op_wit op wit
+  put g_op_ret op rm
+  put g_op_fail op fc
+  ret ERR_OK
+end
+
+fn process_tsv_row ls ulong ll ulong to ulong
+  ncols = split_tsv_line ls ll
+  if ne ncols 11
+    ret ERR_TSV
+  end
+  op = parse_col_u64 0
+  if eq get g_u64_ok 0 0
+    ret ERR_TSV
+  end
+  if eq op 0
+    ret ERR_OPCODE
+  end
+  if gt op 13
+    ret ERR_OPCODE
+  end
+  seen = get g_op_seen op
+  if ne seen 0
+    ret ERR_TSV
+  end
+  rc1 = store_row_meta op ls ll
+  if ne rc1 ERR_OK
+    ret rc1
+  end
+  rc2 = validate_row_fields op
+  if ne rc2 ERR_OK
+    ret rc2
+  end
+  rc3 = validate_row_contracts op
+  if ne rc3 ERR_OK
+    ret rc3
+  end
+  put g_op_seen op 1
+  rcnt = get g_row_cnt 0
+  put g_row_cnt 0 add rcnt 1
+  ret ERR_OK
+end
+
+fn parse_tsv_line_idx line_idx ulong ls ulong ll ulong to ulong
+  if eq line_idx 0
+    hc = split_tsv_line ls ll
+    if ne hc 11
+      ret ERR_TSV
+    end
+    ret ERR_OK
+  end
+  ret process_tsv_row ls ll
+end
+
+fn parse_tsv_buf n ulong to ulong
+  clear_table
+  ls = ulong 0
+  line_idx = ulong 0
+  for i ulong n bound 8192
+    c = ulong get g_fbuf i
+    if eq c 10
+      ll = sub i ls
+      if gt ll 0
+        rc = parse_tsv_line_idx line_idx ls ll
+        if ne rc ERR_OK
+          ret rc
+        end
+        line_idx = add line_idx 1
+      end
+      ls = add i 1
+    end
+  end
+  if lt ls n
+    ll = sub n ls
+    if gt ll 0
+      rc = parse_tsv_line_idx line_idx ls ll
+      if ne rc ERR_OK
+        ret rc
+      end
+    end
+  end
+  if ne get g_row_cnt 0 13
+    ret ERR_TSV
+  end
+  for k ulong 14 bound 14
+    if gt k 0
+      s = get g_op_seen k
+      if ne s 1
+        ret ERR_TSV
+      end
+    end
+  end
+  ret ERR_OK
+end
+
+fn build_omar01_hdr op ulong to void
+  for k ulong 128 bound 128
+    put g_cap k uchar 0
+  end
+  for m ulong 6 bound 6
+    mc = get t_magic m
+    put g_cap m mc
+  end
+  put g_cap 8 uchar 1
+  put g_cap 9 uchar op
+  put g_cap 10 uchar get g_op_min op
+  put g_cap 11 uchar get g_op_max op
+  ord = get g_op_ord op
+  st = get g_op_st op
+  put g_cap 12 uchar or ord shl st 1
+  put g_cap 13 uchar get g_op_obs op
+  put g_cap 14 uchar get g_op_wit op
+  put g_cap 15 uchar get g_op_ret op
+  cap_put_le32 16 get g_op_fail op
+  cap_put_le32 20 FULL_OM4C_FLD
+end
+
+fn build_omar01_om4c_hash op ulong to void
+  nh = get g_op_nhash op
+  rh = get g_op_rhash op
+  obs = get g_op_obs op
+  h0 = fnv64_mix 0x4f4d344330310000 nh
+  h1 = fnv64_mix h0 rh
+  h2 = fnv64_mix h1 op
+  h3 = fnv64_mix h2 obs
+  cap_put_le64 48 h0
+  cap_put_le64 56 h1
+  cap_put_le64 64 h2
+  cap_put_le64 72 h3
+end
+
+fn build_omar01_digests op ulong to void
+  nh = get g_op_nhash op
+  mn = get g_op_min op
+  cap_put_le64 24 nh
+  d0 = fnv64_mix nh 0x4d45434830303030
+  cap_put_le64 32 d0
+  if gt mn 1
+    d1 = fnv64_mix nh 0x4d45434830303031
+    cap_put_le64 40 d1
+  end
+  build_omar01_om4c_hash op
+end
+
+fn build_omar01_cap op ulong to void
+  build_omar01_hdr op
+  build_omar01_digests op
+  obs = get g_op_obs op
+  wit = get g_op_wit op
+  rm = get g_op_ret op
+  pm0 = or obs shl wit 8
+  pm1 = or pm0 shl rm 16
+  pm2 = or pm1 shl FULL_OM4C_FLD 24
+  cap_put_le64 80 pm2
+  cap_put_le64 88 mul add 1000 mul op 250 1000
+  cap_put_le64 96 mul add 1 op 4096
+  cap_put_le64 104 get g_op_rhash op
+  cap_put_le32 112 0
+  cap_put_le32 116 0
+  cap_put_le64 120 fnv64_cap 120
+end
+
+fn check_omar01_hdr flen ulong to ulong
+  if ne flen OMAR_LEN
+    ret ERR_CAPSULE
+  end
+  for m ulong 6 bound 6
+    a = get g_cap m
+    b = get t_magic m
+    if ne a b
+      ret ERR_CAPSULE
+    end
+  end
+  z6 = ulong get g_cap 6
+  z7 = ulong get g_cap 7
+  if ne z6 0
+    ret ERR_CAPSULE
+  end
+  if ne z7 0
+    ret ERR_CAPSULE
+  end
+  ver = ulong get g_cap 8
+  if ne ver 1
+    ret ERR_CAPSULE
+  end
+  plen = cap_get_le32 112
+  res = cap_get_le32 116
+  if ne plen 0
+    ret ERR_CAPSULE
+  end
+  if ne res 0
+    ret ERR_CAPSULE
+  end
+  calc = fnv64_cap 120
+  stored = cap_get_le64 120
+  if ne calc stored
+    ret ERR_CAPSULE
+  end
+  ret ERR_OK
+end
+
+fn check_omar01_om4c_hash to ulong
+  nz = ulong 0
+  for i ulong 32 bound 32
+    pos = add 48 i
+    b = ulong get g_cap pos
+    if ne b 0
+      nz = 1
+    end
+  end
+  if eq nz 0
+    ret ERR_PRESERVE
+  end
+  ret ERR_OK
+end
+
+fn verify_omar01_arity_flags to ulong
+  op = ulong get g_cap 9
+  if eq op 0
+    ret ERR_OPCODE
+  end
+  if gt op 13
+    ret ERR_OPCODE
+  end
+  mn = ulong get g_cap 10
+  mx = ulong get g_cap 11
+  if lt mn 1
+    ret ERR_TSV
+  end
+  if gt mn mx
+    ret ERR_TSV
+  end
+  if gt mx 8
+    ret ERR_TSV
+  end
+  fl = ulong get g_cap 12
+  fl_bad = and fl 252
+  if ne fl_bad 0
+    ret ERR_CAPSULE
+  end
+  ret ERR_OK
+end
+
+fn verify_omar01_preserve to ulong
+  obs = ulong get g_cap 13
+  wit = ulong get g_cap 14
+  rm = ulong get g_cap 15
+  prc = check_preserve_vals obs wit rm
+  if ne prc ERR_OK
+    ret prc
+  end
+  cfld = cap_get_le32 20
+  if ne cfld FULL_OM4C_FLD
+    ret ERR_PRESERVE
+  end
+  ohrc = check_omar01_om4c_hash
+  if ne ohrc ERR_OK
+    ret ohrc
+  end
+  pm0 = or obs shl wit 8
+  pm1 = or pm0 shl rm 16
+  pm_exp = or pm1 shl cfld 24
+  pm_got = cap_get_le64 80
+  if ne pm_got pm_exp
+    ret ERR_CAPSULE
+  end
+  ret ERR_OK
+end
+
+fn verify_omar01_buf flen ulong to ulong
+  hrc = check_omar01_hdr flen
+  if ne hrc ERR_OK
+    ret hrc
+  end
+  arc = verify_omar01_arity_flags
+  if ne arc ERR_OK
+    ret arc
+  end
+  prc = verify_omar01_preserve
+  if ne prc ERR_OK
+    ret prc
+  end
+  fc = cap_get_le32 16
+  if eq fc 0
+    ret ERR_TSV
+  end
+  cns = cap_get_le64 88
+  memb = cap_get_le64 96
+  if eq cns 0
+    ret ERR_TSV
+  end
+  if eq memb 0
+    ret ERR_TSV
+  end
+  ret ERR_OK
+end
+
+fn read_p1_to_fbuf to ulong
+  plen = get g_p1_len 0
+  fd = fopen g_p1 0 plen 0 0
+  if lt fd 0
+    ret ERR_IO
+  end
+  tot = ulong 0
+  done = ulong 0
+  while eq done 0 bound 64
+    if ge tot 8192
+      done = 1
+    else
+      remb = sub 8192 tot
+      r = read int fd g_fbuf tot remb
+      if lt r 0
+        c1 = fclose int fd
+        ret ERR_IO
+      end
+      if eq r 0
+        done = 1
+      else
+        tot = add tot ulong r
+      end
+    end
+  end
+  c2 = fclose int fd
+  put g_flen 0 tot
+  ret ERR_OK
+end
+
+fn read_p1_to_cap to ulong
+  plen = get g_p1_len 0
+  fd = fopen g_p1 0 plen 0 0
+  if lt fd 0
+    ret ERR_IO
+  end
+  tot = ulong 0
+  done = ulong 0
+  while eq done 0 bound 16
+    if ge tot 160
+      done = 1
+    else
+      remb = sub 160 tot
+      r = read int fd g_cap tot remb
+      if lt r 0
+        c1 = fclose int fd
+        ret ERR_IO
+      end
+      if eq r 0
+        done = 1
+      else
+        tot = add tot ulong r
+      end
+    end
+  end
+  c2 = fclose int fd
+  put g_flen 0 tot
+  ret ERR_OK
+end
+
+fn make_op_outpath op ulong to ulong
+  dlen = get g_p2_len 0
+  pos = ulong 0
+  for i ulong dlen bound 480
+    c = get g_p2 i
+    put g_outp pos c
+    pos = add pos 1
+  end
+  for i ulong len t_slash_op bound 8
+    c = get t_slash_op i
+    put g_outp pos c
+    pos = add pos 1
+  end
+  tens = div op 10
+  ones = rem op 10
+  put g_outp pos uchar add tens 48
+  pos = add pos 1
+  put g_outp pos uchar add ones 48
+  pos = add pos 1
+  for i ulong len t_dot_omar bound 8
+    c = get t_dot_omar i
+    put g_outp pos c
+    pos = add pos 1
+  end
+  ret pos
+end
+
+fn write_and_roundtrip_op op ulong to ulong
+  build_omar01_cap op
+  vrc1 = verify_omar01_buf OMAR_LEN
+  if ne vrc1 ERR_OK
+    ret vrc1
+  end
+  olen = make_op_outpath op
+  fd = fopen g_outp 0 olen 577 420
+  if lt fd 0
+    ret ERR_IO
+  end
+  w = write int fd g_cap 0 OMAR_LEN
+  c1 = fclose int fd
+  if ne w long OMAR_LEN
+    ret ERR_IO
+  end
+  for k ulong 128 bound 128
+    put g_cap k uchar 0
+  end
+  fd2 = fopen g_outp 0 olen 0 0
+  if lt fd2 0
+    ret ERR_IO
+  end
+  tot = ulong 0
+  done = ulong 0
+  while eq done 0 bound 8
+    if ge tot 160
+      done = 1
+    else
+      remb = sub 160 tot
+      r = read int fd2 g_cap tot remb
+      if lt r 0
+        c2 = fclose int fd2
+        ret ERR_IO
+      end
+      if eq r 0
+        done = 1
+      else
+        tot = add tot ulong r
+      end
+    end
+  end
+  c3 = fclose int fd2
+  ret verify_omar01_buf tot
+end
+
+fn load_synth_valid_table to void
+  clear_table
+  for op ulong 14 bound 14
+    if gt op 0
+      put g_op_seen op 1
+      put g_op_min op 1
+      put g_op_max op 4
+      put g_op_ord op rem op 2
+      put g_op_st op rem div op 2 2
+      put g_op_obs op 255
+      put g_op_wit op 63
+      put g_op_ret op 15
+      put g_op_fail op add 80 op
+      put g_op_nhash op fnv64_mix 0x4152544f50 op
+      put g_op_rhash op fnv64_mix 0x524f5748415348 op
+      put g_op_ehash op fnv64_mix 0x45585048415348 op
+    end
+  end
+  put g_row_cnt 0 13
+end
+
+fn copy_text_to_fbuf s view uchar * to ulong
+  n = len s
+  for i ulong n bound 512
+    c = get s i
+    put g_fbuf i c
+  end
+  ret n
+end
+
+fn run_neg_unknown_op to ulong
+  load_synth_valid_table
+  build_omar01_cap 1
+  put g_cap 9 uchar 14
+  cs = fnv64_cap 120
+  cap_put_le64 120 cs
+  ret verify_omar01_buf OMAR_LEN
+end
+
+fn run_neg_zero_preserve to ulong
+  load_synth_valid_table
+  build_omar01_cap 1
+  put g_cap 15 uchar 1
+  obs = ulong get g_cap 13
+  wit = ulong get g_cap 14
+  pm0 = or obs shl wit 8
+  pm1 = or pm0 shl ulong 1 16
+  pm2 = or pm1 shl FULL_OM4C_FLD 24
+  cap_put_le64 80 pm2
+  cs = fnv64_cap 120
+  cap_put_le64 120 cs
+  ret verify_omar01_buf OMAR_LEN
+end
+
+fn run_neg_tamper_omar to ulong
+  load_synth_valid_table
+  build_omar01_cap 1
+  orig = ulong get g_cap 52
+  put g_cap 52 uchar xor orig 1
+  ret verify_omar01_buf OMAR_LEN
+end
+
+fn run_neg_bad_tsv to ulong
+  n = copy_text_to_fbuf t_bad_tsv_sample
+  ret parse_tsv_buf n
+end
+
+fn cmd_selftest to ulong
+  load_synth_valid_table
+  for op ulong 14 bound 14
+    if gt op 0
+      build_omar01_cap op
+      rc = verify_omar01_buf OMAR_LEN
+      if ne rc ERR_OK
+        ret 21
+      end
+    end
+  end
+  if ne run_neg_unknown_op ERR_OPCODE
+    ret 22
+  end
+  if ne run_neg_zero_preserve ERR_PRESERVE
+    ret 23
+  end
+  if ne run_neg_tamper_omar ERR_CAPSULE
+    ret 24
+  end
+  if ne verify_omar01_buf 64 ERR_CAPSULE
+    ret 25
+  end
+  if ne run_neg_bad_tsv ERR_TSV
+    ret 26
+  end
+  ostr s_st_pass
+  oflush
+  ret ERR_OK
+end
+
+fn cmd_check_tsv to ulong
+  iorc = read_p1_to_fbuf
+  if ne iorc ERR_OK
+    ostr s_io_fail
+    oflush
+    ret ERR_IO
+  end
+  fl = get g_flen 0
+  rc = parse_tsv_buf fl
+  if ne rc ERR_OK
+    ostr s_tsv_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret rc
+  end
+  ostr s_tsv_ok
+  oflush
+  ret ERR_OK
+end
+
+fn cmd_emit_all to ulong
+  iorc = read_p1_to_fbuf
+  if ne iorc ERR_OK
+    ostr s_io_fail
+    oflush
+    ret ERR_IO
+  end
+  fl = get g_flen 0
+  rc = parse_tsv_buf fl
+  if ne rc ERR_OK
+    ostr s_tsv_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret rc
+  end
+  chain = FNV_BASIS
+  for op ulong 14 bound 14
+    if gt op 0
+      erc = write_and_roundtrip_op op
+      if ne erc ERR_OK
+        ostr s_ver_fail
+        odec erc
+        ostr s_nl
+        oflush
+        ret erc
+      end
+      csum = cap_get_le64 120
+      chain = fnv64_mix chain csum
+    end
+  end
+  ostr s_emit_ok
+  ohex64 chain
+  ostr s_nl
+  oflush
+  ret ERR_OK
+end
+
+fn cmd_verify_omar to ulong
+  iorc = read_p1_to_cap
+  if ne iorc ERR_OK
+    ostr s_io_fail
+    oflush
+    ret ERR_IO
+  end
+  fl = get g_flen 0
+  rc = verify_omar01_buf fl
+  if ne rc ERR_OK
+    ostr s_ver_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret rc
+  end
+  op = ulong get g_cap 9
+  obs = ulong get g_cap 13
+  wit = ulong get g_cap 14
+  rm = ulong get g_cap 15
+  ostr s_ver_ok
+  odec op
+  ostr s_ver_obs
+  odec obs
+  ostr s_ver_wit
+  odec wit
+  ostr s_ver_ret
+  odec rm
+  ostr s_nl
+  oflush
+  ret ERR_OK
+end
+
+fn read_p1_arg idx ulong to bool
+  n = argread idx g_p1 0 511
+  if le n 0
+    ret false
+  end
+  put g_p1_len 0 ulong n
+  ret true
+end
+
+fn read_p2_arg idx ulong to bool
+  n = argread idx g_p2 0 479
+  if le n 0
+    ret false
+  end
+  put g_p2_len 0 ulong n
+  ret true
+end
+
+fn dispatch_neg u1 ulong to ulong
+  if arg_eq u1 f_neg_op
+    rc = run_neg_unknown_op
+    ostr s_neg_op
+    odec rc
+    ostr s_nl
+    oflush
+    ret rc
+  end
+  if arg_eq u1 f_neg_pres
+    rc = run_neg_zero_preserve
+    ostr s_neg_pres
+    odec rc
+    ostr s_nl
+    oflush
+    ret rc
+  end
+  if arg_eq u1 f_neg_tamper
+    rc = run_neg_tamper_omar
+    ostr s_neg_tamper
+    odec rc
+    ostr s_nl
+    oflush
+    ret rc
+  end
+  if arg_eq u1 f_neg_tsv
+    rc = run_neg_bad_tsv
+    ostr s_neg_tsv
+    odec rc
+    ostr s_nl
+    oflush
+    ret rc
+  end
+  ostr s_usage
+  oflush
+  ret 2
+end
+
+fn main to int
+  argc = argcnt
+  if lt argc 2
+    ostr s_usage
+    oflush
+    ret 2
+  end
+  n1 = argread 1 g_arg 0 255
+  if le n1 0
+    ret 2
+  end
+  u1 = ulong n1
+  if arg_eq u1 f_selftest
+    ret int cmd_selftest
+  end
+  if arg_eq u1 f_check_tsv
+    if lt argc 3
+      ret 2
+    end
+    if not read_p1_arg 2
+      ret int ERR_IO
+    end
+    ret int cmd_check_tsv
+  end
+  if arg_eq u1 f_emit_all
+    if lt argc 4
+      ret 2
+    end
+    if not read_p1_arg 2
+      ret int ERR_IO
+    end
+    if not read_p2_arg 3
+      ret int ERR_IO
+    end
+    ret int cmd_emit_all
+  end
+  if arg_eq u1 f_verify_omar
+    if lt argc 3
+      ret 2
+    end
+    if not read_p1_arg 2
+      ret int ERR_IO
+    end
+    ret int cmd_verify_omar
+  end
+  ret int dispatch_neg u1
+end

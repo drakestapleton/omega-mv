@@ -1,5 +1,27 @@
 # seed/: a compiler chain born from nothing
 
+## Current qualification dependencies
+
+The seed ladder itself builds without C. The broader Linux Arm host gate uses independent comparison tools.
+`make OUT_DIR=build build/omegese/omegese build/omega_emit/omega_emit build/checker2/checker2`
+builds the three seeded IR tools. Rung four compares actual function-mode words with the original C
+back end and reference runner, extracted only into build scratch from `6e61023e4b5024f001254c87388520af9e20661c`.
+This preserves the old trap, value and raw-register comparison. It requires a local C compiler and
+local history, as do the pool checks for their older compilers. No reference tool enters the seed or kit.
+
+The pool gate requires GNU patch. It checks both the original historical control and a separately pinned
+no-pool build from `b935ae548` with the later synchronization changes. The former still tests every pool
+refusal. The latter includes the current language features and register allocator for byte comparison
+across non-pool units. A change to the reference source or image fails its digest check.
+
+To include all usage fixtures, make `omega-mcp`, `cortex` and `interplane-forge` available as siblings.
+The MCP pin must be in local history. Forge's `run.sh units` generates its own layout and route tables.
+Set `FORGE_OMC` to its pinned compiler when it differs from the one under test. At Forge
+`728c2efcb` that compiler is `fbcf08826:seed/out/omc`.
+Set `FORGE_SITE_STORE` to the local bare site repository or use Forge's `FORGE_SITE_SRC`.
+The usage measurements and the mutant control always use the compiler under test.
+
+
 Drake's question: C was built from B, B from something older. If every old tool added mistakes or waste,
 I would inherit all of it. So this folder grows a toolchain from a few hundred hand-written bytes, step by
 step, with the existing C compiler and the GNU tools used only as a referee that checks the answers, never

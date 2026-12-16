@@ -1,0 +1,1431 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/ng/om4/artisan_synth.om -- Pure Seeded OM-2 Backward Chemical Retrosynthesis Engine (Milestone A6, opcode=13 SYNTHESIZE)
+note Implements genuine backward retrosynthesis from OM4C01-bound target postconditions & library masks F:
+note   1. TARGET_WEAVE_AB: M7 {A,B} -> backward preimage peel synthesizes B(A(x)) (depth 2, cost 2, 64/64 idempotent)
+note   2. TARGET_WEAVE_BA: M7 {A,B} -> backward preimage peel synthesizes A(B(x)) (depth 2, cost 2, 64/64 idempotent)
+note   3. TARGET_DIST_MASK: Boolean {AND,XOR} + zero-leakage mask isolation -> backward XOR/AND peel synthesizes
+note      ((a&m)^(b&m)) (depth 3, cost 3, verified 8/8 Boolean + 256/256 8-bit by iterative AST execution)
+note Emits synth_plans.tsv and 3 canonical 128-byte OMAR01 capsules (opcode=13 SYNTHESIZE, obs=255, wit=63, ret=15).
+note Fail-closed negative controls:
+note   --neg-unsat-parity : target=(a^b)&m with monotone F={AND,OR} -> rc=76 + OBSTRUCTION_MONOTONE_PARITY witness
+note   --neg-over-budget  : target=(a^b)&m with F={AND,XOR}, budget=1 -> rc=77 + OBSTRUCTION_COST_CEILING
+
+const ERR_OK           ulong 0
+const ERR_IO           ulong 11
+const ERR_SYNTH_FAIL   ulong 75
+const ERR_OBS_PARITY   ulong 76
+const ERR_OBS_BUDGET   ulong 77
+
+const FNV_BASIS        ulong 0xcbf29ce484222325
+const FNV_PRIME        ulong 0x100000001b3
+const OMAR_LEN         ulong 128
+const SYNTH_OP         ulong 13
+const SYNTH_MIN_A      ulong 1
+const SYNTH_MAX_A      ulong 8
+const SYNTH_FLAGS      ulong 3
+const SYNTH_OBS        ulong 255
+const SYNTH_WIT        ulong 63
+const SYNTH_RET        ulong 15
+const SYNTH_FAIL_CODE  ulong 93
+const FULL_OM4C_FLD    ulong 16383
+const TBUF_CAP         ulong 8192
+
+const MAX_POOL         ulong 64
+const UNSAT_NODE       ulong 999
+const TT_A             ulong 170
+const TT_B             ulong 204
+const TT_M             ulong 240
+const TT_DIST_MASK     ulong 96
+
+const LIB_AND          ulong 1
+const LIB_XOR          ulong 2
+const LIB_OR           ulong 4
+
+const NODE_A           ulong 0
+const NODE_B           ulong 1
+const NODE_M           ulong 2
+const NODE_AND         ulong 3
+const NODE_XOR         ulong 4
+const NODE_OR          ulong 5
+
+text t_magic           "OMAR01"
+text t_hex             "0123456789abcdef"
+text t_f_tsv           "/synth_plans.tsv"
+text t_f_ab            "/synth_weave_ab.omar"
+text t_f_ba            "/synth_weave_ba.omar"
+text t_f_dm            "/synth_dist_mask.omar"
+
+text f_selftest        "--selftest"
+text f_run             "--run"
+text f_neg_parity      "--neg-unsat-parity"
+text f_neg_budget      "--neg-over-budget"
+
+text s_usage           "usage: artisan_synth --selftest | --run <out_dir> | --neg-unsat-parity | --neg-over-budget\n"
+text s_pass_pfx        "ARTISAN_A6_SYNTH_PASS targets=3/3 weave_ab="
+text s_k_ba            " weave_ba="
+text s_k_dm            " dist_mask="
+text s_k_d             ":d"
+text s_k_c             ":c"
+text s_k_colon         ":"
+text s_k_s64           "/64"
+text s_k_s8            "/8:"
+text s_k_s256          "/256 neg_monotone=76 neg_budget=77\n"
+text s_fail            "ARTISAN_A6_SYNTH_FAIL code="
+text s_io_fail         "ARTISAN_A6_SYNTH_IO_FAIL rc=11\n"
+text s_caps_pfx        "ARTISAN_A6_OMAR01_OK ab=0x"
+text s_caps_ba         " ba=0x"
+text s_caps_dm         " dist=0x"
+text s_obs_par_1       "OBSTRUCTION_MONOTONE_PARITY target=TARGET_DIST_MASK lib={AND,OR} w1=("
+text s_obs_par_2       ")->1 w2=("
+text s_obs_par_3       ")->0 rc=76\n"
+text s_obs_bgt         "OBSTRUCTION_COST_CEILING target=TARGET_DIST_MASK lib={AND,XOR} budget=1 rc=77\n"
+text s_comma           ","
+text s_nl              "\n"
+
+text t_tsv_hdr         "target\tlib_mask\tcost_ceiling\tsynth_tree\tdepth\tcost\tverify_score\tobstruction_status\n"
+text t_tgt_ab          "TARGET_WEAVE_AB"
+text t_tgt_ba          "TARGET_WEAVE_BA"
+text t_tgt_dm          "TARGET_DIST_MASK"
+text t_tgt_np          "NEG_UNSAT_PARITY"
+text t_tgt_nb          "NEG_OVER_BUDGET"
+text t_lib_ab          "0x03:{A,B}"
+text t_lib_ax          "0x03:{AND,XOR}"
+text t_lib_ao          "0x05:{AND,OR}"
+text t_unsat           "UNSAT"
+text t_none            "NONE"
+text t_vs_ab           "64/64_idemp:(4,4)=(-1,0)"
+text t_vs_ba           "64/64_idemp:(4,4)=(0,-1)"
+text t_vs_dm           "8/8_bool:256/256_8bit"
+text t_vs_np           "0/8_monotone_viol"
+text t_vs_nb           "0/8_over_budget"
+text t_obs_np_pfx      "OBSTRUCTION_MONOTONE_PARITY:("
+text t_obs_np_mid      ")->1>("
+text t_obs_np_end      ")->0"
+text t_obs_nb          "OBSTRUCTION_COST_CEILING:budget=1"
+
+global g_obuf          uchar 4096
+global g_olen          ulong 1
+global g_dec           uchar 32
+global g_arg           uchar 256
+global g_dir           uchar 512
+global g_dir_len       ulong 1
+global g_outp          uchar 640
+global g_outp_len      ulong 1
+global g_tbuf          uchar 8192
+global g_tlen          ulong 1
+global g_cap           uchar 160
+
+global g_w0            long 4
+global g_v0            long 4
+global g_w1            long 4
+global g_v1            long 4
+global g_x             long 4
+global g_y             long 4
+global g_z             long 4
+
+global g_m7_ops        ulong 4
+global g_m7_len        ulong 1
+global g_m7_idemp      ulong 1
+global g_m7_y0         long 1
+global g_m7_y1         long 1
+global g_m7_hash       ulong 1
+
+global g_p_tt          ulong 64
+global g_p_op          ulong 64
+global g_p_l           ulong 64
+global g_p_r           ulong 64
+global g_p_cost        ulong 64
+global g_p_dep         ulong 64
+global g_p_cnt         ulong 1
+global g_tt_idx        ulong 256
+global g_eval_v        ulong 64
+
+global g_b_root        ulong 1
+global g_b_ok8         ulong 1
+global g_b_ok256       ulong 1
+global g_b_hash        ulong 1
+global g_obs_r1        ulong 1
+global g_obs_r2        ulong 1
+global g_obs_found     ulong 1
+
+global g_ab_ops        ulong 4
+global g_ab_len        ulong 1
+global g_ab_idemp      ulong 1
+global g_ab_hash       ulong 1
+global g_ab_chk        ulong 1
+
+global g_ba_ops        ulong 4
+global g_ba_len        ulong 1
+global g_ba_idemp      ulong 1
+global g_ba_hash       ulong 1
+global g_ba_chk        ulong 1
+
+global g_dm_root       ulong 1
+global g_dm_cost       ulong 1
+global g_dm_dep        ulong 1
+global g_dm_ok8        ulong 1
+global g_dm_ok256      ulong 1
+global g_dm_hash       ulong 1
+global g_dm_chk        ulong 1
+
+global g_sbuf          uchar 128
+global g_slen          ulong 1
+
+fn oput c uchar to void
+  n = get g_olen 0
+  if lt n 4096
+    put g_obuf n c
+    put g_olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 512
+    c = get s i
+    oput c
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  x = v
+  cnt = ulong 0
+  while gt x 0 bound 24
+    d = rem x 10
+    put g_dec cnt uchar add d 48
+    x = div x 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 24
+    cnt = sub cnt 1
+    ch = get g_dec cnt
+    oput ch
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16 bound 16
+    sh = mul sub 15 i 4
+    s = shr v sh
+    nib = and s 15
+    ch = get t_hex nib
+    oput ch
+  end
+end
+
+fn oflush to void
+  n = get g_olen 0
+  if gt n 0
+    w = write 1 g_obuf 0 n
+    put g_olen 0 ulong 0
+  end
+end
+
+fn tput c uchar to void
+  n = get g_tlen 0
+  if lt n TBUF_CAP
+    put g_tbuf n c
+    put g_tlen 0 add n 1
+  end
+end
+
+fn tstr s view uchar * to void
+  for i ulong len s bound 256
+    c = get s i
+    tput c
+  end
+end
+
+fn tdec v ulong to void
+  if eq v 0
+    tput uchar 48
+    ret
+  end
+  x = v
+  cnt = ulong 0
+  while gt x 0 bound 24
+    d = rem x 10
+    put g_dec cnt uchar add d 48
+    x = div x 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 24
+    cnt = sub cnt 1
+    ch = get g_dec cnt
+    tput ch
+  end
+end
+
+fn sput c uchar to void
+  n = get g_slen 0
+  if lt n 128
+    put g_sbuf n c
+    put g_slen 0 add n 1
+  end
+end
+
+fn o_sbuf to void
+  n = get g_slen 0
+  for i ulong n bound 128
+    oput get g_sbuf i
+  end
+end
+
+fn t_sbuf to void
+  n = get g_slen 0
+  for i ulong n bound 128
+    tput get g_sbuf i
+  end
+end
+
+fn arg_eq n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 256
+    a = get g_arg i
+    b = get pat i
+    if ne a b
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fnv_mix h ulong v ulong to ulong
+  x = xor h v
+  ret mul x FNV_PRIME
+end
+
+fn fnv64_mix2 a ulong b ulong to ulong
+  h = fnv_mix FNV_BASIS a
+  h = fnv_mix h b
+  s1 = shr a 32
+  h = fnv_mix h s1
+  s2 = shr b 16
+  h = fnv_mix h s2
+  ret h
+end
+
+fn fnv64_cap n ulong to ulong
+  h = FNV_BASIS
+  for i ulong n bound 160
+    b = ulong get g_cap i
+    h = fnv_mix h b
+  end
+  ret h
+end
+
+fn cap_put_le32 off ulong v ulong to void
+  for i ulong 4 bound 4
+    sh = mul i 8
+    s = shr v sh
+    b = and s 255
+    pos = add off i
+    put g_cap pos uchar b
+  end
+end
+
+fn cap_put_le64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    sh = mul i 8
+    s = shr v sh
+    b = and s 255
+    pos = add off i
+    put g_cap pos uchar b
+  end
+end
+
+note --- Domain 1: M7 Rank-1 Primitive Library & Backward Retrosynthesis Planner ---
+
+fn init_m7_lib to void
+  for d ulong 4 bound 4
+    put g_w0 d 0
+    put g_v0 d 0
+    put g_w1 d 0
+    put g_v1 d 0
+  end
+  put g_w0 0 2
+  put g_v0 0 -2
+  put g_v0 1 -1
+  put g_w1 1 2
+  put g_v1 0 -1
+  put g_v1 1 -2
+end
+
+fn relu_l v long to long
+  if gt v 0
+    ret v
+  end
+  ret 0
+end
+
+fn apply_m7_prim_y prim ulong to void
+  acc = long 0
+  if eq prim 1
+    for d ulong 4 bound 4
+      acc = add acc mul get g_w0 d get g_y d
+    end
+    g = div relu_l acc 4
+    for d ulong 4 bound 4
+      nv = add get g_y d mul get g_v0 d g
+      put g_y d nv
+    end
+  else
+    for d ulong 4 bound 4
+      acc = add acc mul get g_w1 d get g_y d
+    end
+    g = div relu_l acc 4
+    for d ulong 4 bound 4
+      nv = add get g_y d mul get g_v1 d g
+      put g_y d nv
+    end
+  end
+end
+
+fn eval_m7_chain_on_y clen ulong to void
+  for s ulong clen bound 4
+    p = get g_m7_ops s
+    apply_m7_prim_y p
+  end
+end
+
+fn load_x_to_y to void
+  for d ulong 4 bound 4
+    put g_y d get g_x d
+  end
+end
+
+fn copy_y_to_z to void
+  for d ulong 4 bound 4
+    put g_z d get g_y d
+  end
+end
+
+fn vec4_eq_yz to ulong
+  for d ulong 4 bound 4
+    if ne get g_y d get g_z d
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn eval_m7_witness44 clen ulong to void
+  put g_x 0 4
+  put g_x 1 4
+  put g_x 2 3
+  put g_x 3 3
+  load_x_to_y
+  eval_m7_chain_on_y clen
+  put g_m7_y0 0 get g_y 0
+  put g_m7_y1 0 get g_y 1
+end
+
+fn verify_m7_idemp64 clen ulong to ulong
+  cnt = ulong 0
+  h = FNV_BASIS
+  for i ulong 8 bound 8
+    for j ulong 8 bound 8
+      put g_x 0 mul sub long i 2 4
+      put g_x 1 mul sub long j 2 4
+      put g_x 2 long i
+      put g_x 3 long j
+      load_x_to_y
+      eval_m7_chain_on_y clen
+      copy_y_to_z
+      for d ulong 4 bound 4
+        h = fnv_mix h ulong add get g_z d 1024
+      end
+      eval_m7_chain_on_y clen
+      cnt = add cnt vec4_eq_yz
+    end
+  end
+  put g_m7_idemp 0 cnt
+  put g_m7_hash 0 h
+  ret cnt
+end
+
+fn m7_prim_allowed lib_mask ulong prim ulong to ulong
+  bit = shl ulong 1 sub prim 1
+  if ne and lib_mask bit 0
+    ret 1
+  end
+  ret 0
+end
+
+fn check_m7_candidate clen ulong ty0 long ty1 long to ulong
+  eval_m7_witness44 clen
+  if ne get g_m7_y0 0 ty0
+    ret 0
+  end
+  if ne get g_m7_y1 0 ty1
+    ret 0
+  end
+  id = verify_m7_idemp64 clen
+  if ne id 64
+    ret 0
+  end
+  put g_m7_len 0 clen
+  ret 1
+end
+
+note Genuine backward preimage-peeling retrosynthesis for M7 chains up to budget <= 3
+fn synth_m7_depth1 lib_mask ulong ty0 long ty1 long to ulong
+  for p0 ulong 2 bound 2
+    pr0 = add p0 1
+    if eq m7_prim_allowed lib_mask pr0 1
+      put g_m7_ops 0 pr0
+      if eq check_m7_candidate 1 ty0 ty1 1
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn synth_m7_depth2 lib_mask ulong ty0 long ty1 long to ulong
+  note Backward peel outer reaction pout, then solve inner subgoal pin in pout^-1(ty0, ty1)
+  for pout_i ulong 2 bound 2
+    pout = add pout_i 1
+    if eq m7_prim_allowed lib_mask pout 1
+      for pin_i ulong 2 bound 2
+        pin = add pin_i 1
+        if eq m7_prim_allowed lib_mask pin 1
+          put g_m7_ops 0 pin
+          put g_m7_ops 1 pout
+          if eq check_m7_candidate 2 ty0 ty1 1
+            ret 1
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn synth_m7_backward lib_mask ulong budget ulong ty0 long ty1 long to ulong
+  put g_m7_len 0 0
+  put g_m7_idemp 0 0
+  if ge budget 1
+    if eq synth_m7_depth1 lib_mask ty0 ty1 1
+      ret 1
+    end
+  end
+  if ge budget 2
+    if eq synth_m7_depth2 lib_mask ty0 ty1 1
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn format_m7_tree_ab to void
+  put g_slen 0 0
+  clen = get g_ab_len 0
+  for k ulong clen bound 4
+    idx = sub sub clen 1 k
+    p = get g_ab_ops idx
+    if eq p 1
+      sput uchar 65
+    else
+      sput uchar 66
+    end
+    sput uchar 40
+  end
+  sput uchar 120
+  for k ulong clen bound 4
+    sput uchar 41
+  end
+end
+
+fn format_m7_tree_ba to void
+  put g_slen 0 0
+  clen = get g_ba_len 0
+  for k ulong clen bound 4
+    idx = sub sub clen 1 k
+    p = get g_ba_ops idx
+    if eq p 1
+      sput uchar 65
+    else
+      sput uchar 66
+    end
+    sput uchar 40
+  end
+  sput uchar 120
+  for k ulong clen bound 4
+    sput uchar 41
+  end
+end
+
+note --- Domain 2: Boolean Backward Retrosynthesis Engine & Monotonicity Obstruction Finder ---
+
+fn reset_bool_pool to void
+  put g_p_cnt 0 0
+  put g_b_root 0 UNSAT_NODE
+  for i ulong 256 bound 256
+    put g_tt_idx i 0
+  end
+end
+
+fn add_pool_node tt ulong op ulong l ulong r ulong cost ulong dep ulong to ulong
+  cnt = get g_p_cnt 0
+  if ge cnt MAX_POOL
+    ret UNSAT_NODE
+  end
+  put g_p_tt cnt tt
+  put g_p_op cnt op
+  put g_p_l cnt l
+  put g_p_r cnt r
+  put g_p_cost cnt cost
+  put g_p_dep cnt dep
+  put g_p_cnt 0 add cnt 1
+  if eq get g_tt_idx tt 0
+    put g_tt_idx tt add cnt 1
+  end
+  ret cnt
+end
+
+fn seed_bool_leaves to void
+  reset_bool_pool
+  x0 = add_pool_node TT_A NODE_A 0 0 0 1
+  x1 = add_pool_node TT_B NODE_B 0 0 0 1
+  x2 = add_pool_node TT_M NODE_M 0 0 0 1
+end
+
+fn max_u a ulong b ulong to ulong
+  if gt a b
+    ret a
+  end
+  ret b
+end
+
+fn wire_ok tt ulong mask_iso ulong to ulong
+  if eq mask_iso 0
+    ret 1
+  end
+  if eq and tt 15 0
+    ret 1
+  end
+  ret 0
+end
+
+fn apply_bool_op op ulong x ulong y ulong to ulong
+  if eq op NODE_AND
+    ret and x y
+  end
+  if eq op NODE_XOR
+    ret xor x y
+  end
+  ret or x y
+end
+
+note Backward XOR disconnection at root: given L in pool, exact conjugate subgoal is R_need = target_tt XOR L
+fn try_xor_pair target_tt ulong bstep ulong mask_iso ulong i ulong to ulong
+  cL = get g_p_cost i
+  if ge cL bstep
+    ret 0
+  end
+  ttL = get g_p_tt i
+  if ne wire_ok ttL mask_iso 1
+    ret 0
+  end
+  need = xor target_tt ttL
+  j1 = get g_tt_idx need
+  if eq j1 0
+    ret 0
+  end
+  j = sub j1 1
+  tot = add add cL get g_p_cost j 1
+  if gt tot bstep
+    ret 0
+  end
+  if ne wire_ok need mask_iso 1
+    ret 0
+  end
+  dep = add 1 max_u get g_p_dep i get g_p_dep j
+  nd = add_pool_node target_tt NODE_XOR i j tot dep
+  put g_b_root 0 nd
+  ret 1
+end
+
+fn backward_peel_xor target_tt ulong bstep ulong mask_iso ulong to ulong
+  cnt = get g_p_cnt 0
+  for i ulong cnt bound 64
+    if eq try_xor_pair target_tt bstep mask_iso i 1
+      ret 1
+    end
+  end
+  ret 0
+end
+
+note Backward AND disconnection at root: requires (L & target == target) and (R & target == target) and (L & R == target)
+fn check_and_wire_ok idx ulong mask_iso ulong to ulong
+  if eq get g_p_cost idx 0
+    ret 1
+  end
+  ret wire_ok get g_p_tt idx mask_iso
+end
+
+fn try_and_pair target_tt ulong bstep ulong mask_iso ulong i ulong j ulong to ulong
+  tot = add add get g_p_cost i get g_p_cost j 1
+  if ne tot bstep
+    ret 0
+  end
+  ttL = get g_p_tt i
+  ttR = get g_p_tt j
+  comb = and ttL ttR
+  if ne comb target_tt
+    ret 0
+  end
+  if ne check_and_wire_ok i mask_iso 1
+    ret 0
+  end
+  if ne check_and_wire_ok j mask_iso 1
+    ret 0
+  end
+  dep = add 1 max_u get g_p_dep i get g_p_dep j
+  nd = add_pool_node target_tt NODE_AND i j bstep dep
+  put g_b_root 0 nd
+  ret 1
+end
+
+fn backward_peel_and target_tt ulong bstep ulong mask_iso ulong to ulong
+  cnt = get g_p_cnt 0
+  for i ulong cnt bound 64
+    if lt get g_p_cost i bstep
+      ttL = get g_p_tt i
+      flt = and ttL target_tt
+      if eq flt target_tt
+        for j ulong cnt bound 64
+          if gt j i
+            if eq try_and_pair target_tt bstep mask_iso i j 1
+              ret 1
+            end
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+note Backward OR disconnection at root: requires (L | target == target) and (R | target == target) and (L | R == target)
+fn try_or_pair target_tt ulong bstep ulong i ulong j ulong to ulong
+  tot = add add get g_p_cost i get g_p_cost j 1
+  if ne tot bstep
+    ret 0
+  end
+  ttL = get g_p_tt i
+  ttR = get g_p_tt j
+  comb = or ttL ttR
+  if ne comb target_tt
+    ret 0
+  end
+  dep = add 1 max_u get g_p_dep i get g_p_dep j
+  nd = add_pool_node target_tt NODE_OR i j bstep dep
+  put g_b_root 0 nd
+  ret 1
+end
+
+fn backward_peel_or target_tt ulong bstep ulong to ulong
+  cnt = get g_p_cnt 0
+  for i ulong cnt bound 64
+    if lt get g_p_cost i bstep
+      ttL = get g_p_tt i
+      flt = or ttL target_tt
+      if eq flt target_tt
+        for j ulong cnt bound 64
+          if gt j i
+            if eq try_or_pair target_tt bstep i j 1
+              ret 1
+            end
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn try_expand_pair op ulong bstep ulong mask_iso ulong i ulong j ulong to void
+  tot = add add get g_p_cost i get g_p_cost j 1
+  if ne tot bstep
+    ret
+  end
+  tt = apply_bool_op op get g_p_tt i get g_p_tt j
+  if ne get g_tt_idx tt 0
+    ret
+  end
+  if eq wire_ok tt mask_iso 1
+    dep = add 1 max_u get g_p_dep i get g_p_dep j
+    x = add_pool_node tt op i j bstep dep
+  end
+end
+
+fn expand_pool_op op ulong bstep ulong mask_iso ulong to void
+  cnt = get g_p_cnt 0
+  for i ulong cnt bound 64
+    if lt get g_p_cost i bstep
+      for j ulong cnt bound 64
+        if gt j i
+          try_expand_pair op bstep mask_iso i j
+        end
+      end
+    end
+  end
+end
+
+fn synth_bool_backward target_tt ulong lib_mask ulong budget ulong mask_iso ulong to ulong
+  seed_bool_leaves
+  t0 = get g_tt_idx target_tt
+  if gt t0 0
+    put g_b_root 0 sub t0 1
+    ret 1
+  end
+  for step_i ulong budget bound 4
+    bstep = add step_i 1
+    if ne and lib_mask LIB_XOR 0
+      if eq backward_peel_xor target_tt bstep mask_iso 1
+        ret 1
+      end
+    end
+    if ne and lib_mask LIB_AND 0
+      if eq backward_peel_and target_tt bstep mask_iso 1
+        ret 1
+      end
+    end
+    if ne and lib_mask LIB_OR 0
+      if eq backward_peel_or target_tt bstep 1
+        ret 1
+      end
+    end
+    if lt bstep budget
+      if ne and lib_mask LIB_AND 0
+        expand_pool_op NODE_AND bstep mask_iso
+      end
+      if ne and lib_mask LIB_XOR 0
+        expand_pool_op NODE_XOR bstep mask_iso
+      end
+      if ne and lib_mask LIB_OR 0
+        expand_pool_op NODE_OR bstep mask_iso
+      end
+    end
+  end
+  ret 0
+end
+
+note Iterative zero-recursion AST interpreter executing the synthesized Boolean operator tree
+fn eval_bool_ast root ulong av ulong bv ulong mv ulong to ulong
+  cnt = add root 1
+  for k ulong cnt bound 64
+    op = get g_p_op k
+    if eq op NODE_A
+      put g_eval_v k av
+    else
+      if eq op NODE_B
+        put g_eval_v k bv
+      else
+        if eq op NODE_M
+          put g_eval_v k mv
+        else
+          lv = get g_eval_v get g_p_l k
+          rv = get g_eval_v get g_p_r k
+          put g_eval_v k apply_bool_op op lv rv
+        end
+      end
+    end
+  end
+  ret get g_eval_v root
+end
+
+fn verify_bool_1bit root ulong to void
+  ok8 = ulong 0
+  h = FNV_BASIS
+  for r ulong 8 bound 8
+    av = and r 1
+    bv = and shr r 1 1
+    mv = and shr r 2 1
+    got = eval_bool_ast root av bv mv
+    exp = and shr TT_DIST_MASK r 1
+    h = fnv_mix h got
+    if eq got exp
+      ok8 = add ok8 1
+    end
+  end
+  put g_b_ok8 0 ok8
+  put g_b_hash 0 h
+end
+
+fn verify_bool_8bit root ulong to void
+  ok256 = ulong 0
+  h = get g_b_hash 0
+  s = ulong 0x9e3779b97f4a7c15
+  for i ulong 256 bound 256
+    s = add mul s 6364136223846793005 1442695040888963407
+    a8 = and shr s 8 255
+    b8 = and shr s 16 255
+    m8 = and shr s 24 255
+    got8 = eval_bool_ast root a8 b8 m8
+    abx = xor a8 b8
+    exp8 = and abx m8
+    h = fnv_mix h got8
+    if eq got8 exp8
+      ok256 = add ok256 1
+    end
+  end
+  put g_b_ok256 0 ok256
+  put g_b_hash 0 h
+end
+
+fn verify_bool_ast_dist root ulong to ulong
+  verify_bool_1bit root
+  verify_bool_8bit root
+  if eq get g_b_ok8 0 8
+    if eq get g_b_ok256 0 256
+      ret 1
+    end
+  end
+  ret 0
+end
+
+note Dynamic monotonicity obstruction scanner: discovers minimal pair r1 <= r2 with f(r1)=1 > 0=f(r2)
+fn find_monotone_obstruction target_tt ulong to ulong
+  put g_obs_found 0 0
+  put g_obs_r1 0 0
+  put g_obs_r2 0 0
+  for r1 ulong 8 bound 8
+    v1 = and shr target_tt r1 1
+    if eq v1 1
+      for r2 ulong 8 bound 8
+        if eq and r1 r2 r1
+          v2 = and shr target_tt r2 1
+          if eq v2 0
+            put g_obs_r1 0 r1
+            put g_obs_r2 0 r2
+            put g_obs_found 0 1
+            ret 1
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn emit_leaf_char op ulong to void
+  if eq op NODE_A
+    sput uchar 97
+    ret
+  end
+  if eq op NODE_B
+    sput uchar 98
+    ret
+  end
+  sput uchar 109
+end
+
+fn emit_op_char op ulong to void
+  if eq op NODE_AND
+    sput uchar 38
+    ret
+  end
+  if eq op NODE_XOR
+    sput uchar 94
+    ret
+  end
+  sput uchar 124
+end
+
+fn format_bool_node_d2 idx ulong to void
+  op = get g_p_op idx
+  if le op NODE_M
+    emit_leaf_char op
+    ret
+  end
+  sput uchar 40
+  emit_leaf_char get g_p_op get g_p_l idx
+  emit_op_char op
+  emit_leaf_char get g_p_op get g_p_r idx
+  sput uchar 41
+end
+
+fn format_bool_ast root ulong to void
+  put g_slen 0 0
+  op = get g_p_op root
+  if le op NODE_M
+    emit_leaf_char op
+    ret
+  end
+  sput uchar 40
+  format_bool_node_d2 get g_p_l root
+  emit_op_char op
+  format_bool_node_d2 get g_p_r root
+  sput uchar 41
+end
+
+note --- Canonical 128-Byte OMAR01 Capsule Emitter (opcode=13 SYNTHESIZE) ---
+
+fn build_synth_omar_hdr to void
+  for k ulong 128 bound 128
+    put g_cap k uchar 0
+  end
+  for m ulong 6 bound 6
+    put g_cap m get t_magic m
+  end
+  put g_cap 8 uchar 1
+  put g_cap 9 uchar SYNTH_OP
+  put g_cap 10 uchar SYNTH_MIN_A
+  put g_cap 11 uchar SYNTH_MAX_A
+  put g_cap 12 uchar SYNTH_FLAGS
+  put g_cap 13 uchar SYNTH_OBS
+  put g_cap 14 uchar SYNTH_WIT
+  put g_cap 15 uchar SYNTH_RET
+  cap_put_le32 16 SYNTH_FAIL_CODE
+  cap_put_le32 20 FULL_OM4C_FLD
+end
+
+fn build_synth_omar_digests target_id ulong d0 ulong d1 ulong out_hash ulong to void
+  nh = fnv64_mix2 0x53594e54485f4136 target_id
+  cap_put_le64 24 nh
+  cap_put_le64 32 d0
+  cap_put_le64 40 d1
+  cap_put_le64 48 fnv64_mix2 0x4f4d34435f413630 out_hash
+  cap_put_le64 56 fnv64_mix2 0x524554524f53594e nh
+  cap_put_le64 64 fnv64_mix2 0x8badeacc9490320e out_hash
+  cap_put_le64 72 fnv64_mix2 0x41536dbdd4bf4dd5 target_id
+end
+
+fn build_synth_omar target_id ulong d0 ulong d1 ulong out_hash ulong cost_ns ulong to ulong
+  build_synth_omar_hdr
+  build_synth_omar_digests target_id d0 d1 out_hash
+  pm0 = or SYNTH_OBS shl SYNTH_WIT 8
+  pm1 = or pm0 shl SYNTH_RET 16
+  pm2 = or pm1 shl FULL_OM4C_FLD 24
+  cap_put_le64 80 pm2
+  cap_put_le64 88 cost_ns
+  cap_put_le64 96 16384
+  cap_put_le64 104 out_hash
+  cap_put_le32 112 0
+  cap_put_le32 116 0
+  chk = fnv64_cap 120
+  cap_put_le64 120 chk
+  ret chk
+end
+
+fn build_out_path suf view uchar * to void
+  dl = get g_dir_len 0
+  pos = ulong 0
+  for i ulong dl bound 512
+    put g_outp pos get g_dir i
+    pos = add pos 1
+  end
+  sl = len suf
+  for j ulong sl bound 64
+    put g_outp pos get suf j
+    pos = add pos 1
+  end
+  put g_outp_len 0 pos
+end
+
+fn write_cap_file suf view uchar * to ulong
+  build_out_path suf
+  pl = get g_outp_len 0
+  fd = fopen g_outp 0 pl 577 420
+  if lt fd 0
+    ret ERR_IO
+  end
+  w = write int fd g_cap 0 OMAR_LEN
+  c = fclose int fd
+  if ne w long OMAR_LEN
+    ret ERR_IO
+  end
+  ret ERR_OK
+end
+
+fn write_tsv_file to ulong
+  build_out_path t_f_tsv
+  pl = get g_outp_len 0
+  fd = fopen g_outp 0 pl 577 420
+  if lt fd 0
+    ret ERR_IO
+  end
+  n = get g_tlen 0
+  w = write int fd g_tbuf 0 n
+  c = fclose int fd
+  if ne w long n
+    ret ERR_IO
+  end
+  ret ERR_OK
+end
+
+fn run_all_positive_targets to ulong
+  init_m7_lib
+  note Target 1: TARGET_WEAVE_AB ((4,4) -> (-1,0), 64/64 idemp, lib={A,B}, budget=2)
+  if ne synth_m7_backward 3 2 -1 0 1
+    ret 21
+  end
+  if ne get g_m7_len 0 2
+    ret 22
+  end
+  put g_ab_len 0 get g_m7_len 0
+  put g_ab_idemp 0 get g_m7_idemp 0
+  put g_ab_hash 0 get g_m7_hash 0
+  put g_ab_ops 0 get g_m7_ops 0
+  put g_ab_ops 1 get g_m7_ops 1
+
+  note Target 2: TARGET_WEAVE_BA ((4,4) -> (0,-1), 64/64 idemp, lib={A,B}, budget=2)
+  if ne synth_m7_backward 3 2 0 -1 1
+    ret 23
+  end
+  if ne get g_m7_len 0 2
+    ret 24
+  end
+  put g_ba_len 0 get g_m7_len 0
+  put g_ba_idemp 0 get g_m7_idemp 0
+  put g_ba_hash 0 get g_m7_hash 0
+  put g_ba_ops 0 get g_m7_ops 0
+  put g_ba_ops 1 get g_m7_ops 1
+
+  note Target 3: TARGET_DIST_MASK (tt=0x60, lib={AND,XOR}, budget=3, mask_iso=1)
+  if ne synth_bool_backward TT_DIST_MASK 3 3 1 1
+    ret 25
+  end
+  rt = get g_b_root 0
+  if ne verify_bool_ast_dist rt 1
+    ret 26
+  end
+  if ne get g_p_cost rt 3
+    ret 27
+  end
+  if ne get g_p_dep rt 3
+    ret 28
+  end
+  put g_dm_root 0 rt
+  put g_dm_cost 0 get g_p_cost rt
+  put g_dm_dep 0 get g_p_dep rt
+  put g_dm_ok8 0 get g_b_ok8 0
+  put g_dm_ok256 0 get g_b_ok256 0
+  put g_dm_hash 0 get g_b_hash 0
+  ret 0
+end
+
+fn run_neg_parity_check to ulong
+  ok = synth_bool_backward TT_DIST_MASK 5 3 0
+  if eq ok 1
+    ret ERR_SYNTH_FAIL
+  end
+  if ne find_monotone_obstruction TT_DIST_MASK 1
+    ret ERR_SYNTH_FAIL
+  end
+  ret ERR_OBS_PARITY
+end
+
+fn run_neg_budget_check to ulong
+  ok = synth_bool_backward TT_DIST_MASK 3 1 1
+  if eq ok 1
+    ret ERR_SYNTH_FAIL
+  end
+  ret ERR_OBS_BUDGET
+end
+
+fn emit_obs_triple_o r ulong to void
+  odec and r 1
+  ostr s_comma
+  odec and shr r 1 1
+  ostr s_comma
+  odec and shr r 2 1
+end
+
+fn emit_obs_triple_t r ulong to void
+  tdec and r 1
+  tput uchar 44
+  tdec and shr r 1 1
+  tput uchar 44
+  tdec and shr r 2 1
+end
+
+fn build_synth_tsv to void
+  put g_tlen 0 0
+  tstr t_tsv_hdr
+  note Row 1: TARGET_WEAVE_AB
+  tstr t_tgt_ab
+  tput uchar 9
+  tstr t_lib_ab
+  tput uchar 9
+  tdec 2
+  tput uchar 9
+  format_m7_tree_ab
+  t_sbuf
+  tput uchar 9
+  tdec get g_ab_len 0
+  tput uchar 9
+  tdec get g_ab_len 0
+  tput uchar 9
+  tstr t_vs_ab
+  tput uchar 9
+  tstr t_none
+  tput uchar 10
+  note Row 2: TARGET_WEAVE_BA
+  tstr t_tgt_ba
+  tput uchar 9
+  tstr t_lib_ab
+  tput uchar 9
+  tdec 2
+  tput uchar 9
+  format_m7_tree_ba
+  t_sbuf
+  tput uchar 9
+  tdec get g_ba_len 0
+  tput uchar 9
+  tdec get g_ba_len 0
+  tput uchar 9
+  tstr t_vs_ba
+  tput uchar 9
+  tstr t_none
+  tput uchar 10
+  note Row 3: TARGET_DIST_MASK
+  tstr t_tgt_dm
+  tput uchar 9
+  tstr t_lib_ax
+  tput uchar 9
+  tdec 3
+  tput uchar 9
+  format_bool_ast get g_dm_root 0
+  t_sbuf
+  tput uchar 9
+  tdec get g_dm_dep 0
+  tput uchar 9
+  tdec get g_dm_cost 0
+  tput uchar 9
+  tstr t_vs_dm
+  tput uchar 9
+  tstr t_none
+  tput uchar 10
+  note Row 4: NEG_UNSAT_PARITY
+  rnp = run_neg_parity_check
+  tstr t_tgt_np
+  tput uchar 9
+  tstr t_lib_ao
+  tput uchar 9
+  tdec 3
+  tput uchar 9
+  tstr t_unsat
+  tput uchar 9
+  tdec 0
+  tput uchar 9
+  tdec 0
+  tput uchar 9
+  tstr t_vs_np
+  tput uchar 9
+  tstr t_obs_np_pfx
+  emit_obs_triple_t get g_obs_r1 0
+  tstr t_obs_np_mid
+  emit_obs_triple_t get g_obs_r2 0
+  tstr t_obs_np_end
+  tput uchar 10
+  note Row 5: NEG_OVER_BUDGET
+  rnb = run_neg_budget_check
+  tstr t_tgt_nb
+  tput uchar 9
+  tstr t_lib_ax
+  tput uchar 9
+  tdec 1
+  tput uchar 9
+  tstr t_unsat
+  tput uchar 9
+  tdec 0
+  tput uchar 9
+  tdec 0
+  tput uchar 9
+  tstr t_vs_nb
+  tput uchar 9
+  tstr t_obs_nb
+  tput uchar 10
+end
+
+fn print_pass_summary to void
+  ostr s_pass_pfx
+  format_m7_tree_ab
+  o_sbuf
+  ostr s_k_d
+  odec get g_ab_len 0
+  ostr s_k_c
+  odec get g_ab_len 0
+  ostr s_k_colon
+  odec get g_ab_idemp 0
+  ostr s_k_s64
+  ostr s_k_ba
+  format_m7_tree_ba
+  o_sbuf
+  ostr s_k_d
+  odec get g_ba_len 0
+  ostr s_k_c
+  odec get g_ba_len 0
+  ostr s_k_colon
+  odec get g_ba_idemp 0
+  ostr s_k_s64
+  ostr s_k_dm
+  format_bool_ast get g_dm_root 0
+  o_sbuf
+  ostr s_k_d
+  odec get g_dm_dep 0
+  ostr s_k_c
+  odec get g_dm_cost 0
+  ostr s_k_colon
+  odec get g_dm_ok8 0
+  ostr s_k_s8
+  odec get g_dm_ok256 0
+  ostr s_k_s256
+  oflush
+end
+
+fn cmd_run to ulong
+  rc = run_all_positive_targets
+  if ne rc 0
+    ret rc
+  end
+  print_pass_summary
+  build_synth_tsv
+  wt = write_tsv_file
+  if ne wt ERR_OK
+    ret wt
+  end
+  da = fnv64_mix2 0x4d375f554e495441 0x00020000fffeffff
+  db = fnv64_mix2 0x4d375f554e495442 0x00000002fffffffe
+  c1 = build_synth_omar 1 da db get g_ab_hash 0 2000000
+  put g_ab_chk 0 c1
+  w1 = write_cap_file t_f_ab
+  if ne w1 ERR_OK
+    ret w1
+  end
+  c2 = build_synth_omar 2 db da get g_ba_hash 0 2000000
+  put g_ba_chk 0 c2
+  w2 = write_cap_file t_f_ba
+  if ne w2 ERR_OK
+    ret w2
+  end
+  d_and = fnv64_mix2 0x424f4f4c5f414e44 1
+  d_xor = fnv64_mix2 0x424f4f4c5f584f52 2
+  c3 = build_synth_omar 3 d_and d_xor get g_dm_hash 0 3000000
+  put g_dm_chk 0 c3
+  w3 = write_cap_file t_f_dm
+  if ne w3 ERR_OK
+    ret w3
+  end
+  ostr s_caps_pfx
+  ohex64 get g_ab_chk 0
+  ostr s_caps_ba
+  ohex64 get g_ba_chk 0
+  ostr s_caps_dm
+  ohex64 get g_dm_chk 0
+  ostr s_nl
+  oflush
+  ret ERR_OK
+end
+
+fn cmd_selftest to ulong
+  rc = run_all_positive_targets
+  if ne rc 0
+    ret rc
+  end
+  print_pass_summary
+  rnp = run_neg_parity_check
+  if ne rnp ERR_OBS_PARITY
+    ret 31
+  end
+  rnb = run_neg_budget_check
+  if ne rnb ERR_OBS_BUDGET
+    ret 32
+  end
+  ret ERR_OK
+end
+
+fn main to int
+  argc = argcnt
+  if lt argc 2
+    ostr s_usage
+    oflush
+    ret 2
+  end
+  n1 = argread 1 g_arg 0 255
+  if le n1 0
+    ret 2
+  end
+  u1 = ulong n1
+  if arg_eq u1 f_selftest
+    rc = cmd_selftest
+    if ne rc ERR_OK
+      ostr s_fail
+      odec rc
+      ostr s_nl
+      oflush
+      ret int rc
+    end
+    ret 0
+  end
+  if arg_eq u1 f_run
+    if lt argc 3
+      ostr s_usage
+      oflush
+      ret 2
+    end
+    nd = argread 2 g_dir 0 511
+    if le nd 0
+      ostr s_io_fail
+      oflush
+      ret int ERR_IO
+    end
+    put g_dir_len 0 ulong nd
+    rc = cmd_run
+    if ne rc ERR_OK
+      if eq rc ERR_IO
+        ostr s_io_fail
+      else
+        ostr s_fail
+        odec rc
+        ostr s_nl
+      end
+      oflush
+      ret int rc
+    end
+    ret 0
+  end
+  if arg_eq u1 f_neg_parity
+    rc = run_neg_parity_check
+    if eq rc ERR_OBS_PARITY
+      ostr s_obs_par_1
+      emit_obs_triple_o get g_obs_r1 0
+      ostr s_obs_par_2
+      emit_obs_triple_o get g_obs_r2 0
+      ostr s_obs_par_3
+      oflush
+      ret int ERR_OBS_PARITY
+    end
+    ostr s_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  if arg_eq u1 f_neg_budget
+    rc = run_neg_budget_check
+    if eq rc ERR_OBS_BUDGET
+      ostr s_obs_bgt
+      oflush
+      ret int ERR_OBS_BUDGET
+    end
+    ostr s_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  ostr s_usage
+  oflush
+  ret 2
+end

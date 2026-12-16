@@ -24,11 +24,26 @@ SRC="$OUT/omega-do-gpu.combined.om"
 BIN1="$OUT/omega-do-gpu"
 BIN2="$OUT/omega-do-gpu.rep2"
 
-cat "$HERE/budget.om" "$HERE/api.om" "$HERE/runner.om" > "$SRC"
+cat "$ROOT/seed/json/json.om" "$HERE/rates.om" "$HERE/broker.om" "$HERE/budget.om" "$HERE/api.om" "$HERE/runner.om" > "$SRC"
 rm -f "$BIN1" "$BIN2"
 
 sh "$ROOT/om/tls/build.sh" "$OMC" "$SRC" "$BIN1"
 sh "$ROOT/om/tls/build.sh" "$OMC" "$SRC" "$BIN2"
+
+# Put declarations above functions in the final assembled sources. Keep
+# each independent build's input available for source and hazard audits.
+for bin in "$BIN1" "$BIN2"; do
+  {
+    printf 'om2\n'
+    grep -E '^(const|text|global) ' "$bin.unit.om"
+    grep -vE '^(om2$|(const|text|global) )' "$bin.unit.om"
+  } > "$bin.ordered.om"
+  mv "$bin.ordered.om" "$bin.unit.om"
+  "$OMC" < "$bin.unit.om" > "$bin"
+  chmod 755 "$bin"
+  sh "$ROOT/om/tls/build.sh" -p "$OMC" "$bin"
+done
+cmp "$BIN1.unit.om" "$BIN2.unit.om"
 
 H1=$(sha256sum "$BIN1" | awk '{print $1}')
 H2=$(sha256sum "$BIN2" | awk '{print $1}')

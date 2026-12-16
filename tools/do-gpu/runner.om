@@ -49,7 +49,7 @@ text DO_REM_RUN "mkdir -p /tmp/omega-run && tar -xzf /tmp/omega-bundle.tar.gz -C
 text DO_NAME_PRE "omega-gpu-"
 text DO_ST_ACTIVE "active"
 
-text DO_MSG_USAGE "usage: omega-do-gpu list|budget-check|destroy|sweep|run ...\n"
+text DO_MSG_USAGE "usage: omega-do-gpu quote|burst|list|budget-check|destroy|sweep|run ...\n"
 text DO_MSG_TOKERR "ERR token_load_failed rc=65\n"
 text DO_MSG_TLSERR "ERR trust_store_failed\n"
 text DO_MSG_LIST0 "DROPLETS count="
@@ -59,11 +59,14 @@ text DO_MSG_BEST " est="
 text DO_MSG_BMAX " max="
 text DO_MSG_BREF "BUDGET_REFUSE rc="
 text DO_MSG_DELOK "DESTROYED id="
+text DO_MSG_HOLDERR "ERR reservation_refused\n"
+text DO_MSG_UNRES "ERR unresolved_hold\n"
 text DO_MSG_DELFL "DESTROY_FAILED id="
 text DO_MSG_DONE1 "RUN_DONE droplet="
 text DO_MSG_DONE2 " remote_rc="
 text DO_MSG_DONE3 " destroyed="
 text DO_MSG_DONE4 " actual_cents="
+text DO_MSG_HELD " held_cents="
 text DO_MSG_API1 "ERR api_rc="
 text DO_MSG_API2 " http_code="
 text DO_MSG_API3 " tls_detail="
@@ -232,7 +235,7 @@ ret true
 end
 if do_streq a DO_FL_TTL
 tv = do_parse_u64 t ok
-if eq get ok 0 0
+if or eq get ok 0 0 eq tv 0
 ret false
 end
 put g_cnum 13 tv
@@ -240,7 +243,7 @@ ret true
 end
 if do_streq a DO_FL_MAX
 mv = do_parse_u64 t ok
-if eq get ok 0 0
+if or eq get ok 0 0 ne get g_cnum 14 0
 ret false
 end
 put g_cnum 14 mv
@@ -417,7 +420,7 @@ end
 
 fn do_bchk_report ttl ulong mc ulong to void
 rate = do_cfg_rate
-est = do_est_cents rate ttl
+est = do_hold_cents rate ttl
 spent = do_ledger_spent_g
 do_wstr 1 DO_MSG_BOK
 do_wu64 1 spent
@@ -583,7 +586,25 @@ do_line_put get t i
 end
 end
 
-fn do_append_ledger_row act view uchar * cents ulong did ulong sttxt view uchar * to bool
+fn do_flush_row cents ulong limit ulong to bool
+lp = new uchar 1024 0
+ll = get g_cnum 8
+for i ulong ll bound 1024
+put lp i get g_cfg add 6144 i
+end
+ln = get g_cnum 20
+rb = new uchar 4096 0
+for j ulong ln bound 4096
+put rb j get g_line j
+end
+hold = new ulong 3 0
+put hold 0 get g_cnum 17
+put hold 1 cents
+put hold 2 limit
+ret do_ledger_append part lp 0 ll part rb 0 ln hold
+end
+
+fn do_append_ledger_row act view uchar * cents ulong did ulong to bool
 ep = ulong 0
 rn = realns
 if gt rn 0
@@ -606,19 +627,16 @@ do_line_u64 cents
 do_line_put 9
 do_line_u64 did
 do_line_put 9
-do_line_str sttxt
+do_line_str act
 do_line_put 10
-lp = new uchar 1024 0
-ll = get g_cnum 8
-for i ulong ll bound 1024
-put lp i get g_cfg add 6144 i
+limit = ulong 0
+if do_streq act DO_ACT_RESERVE
+limit = get g_cnum 14
+if eq limit 0
+ret false
 end
-ln = get g_cnum 20
-rb = new uchar 4096 0
-for j ulong ln bound 4096
-put rb j get g_line j
 end
-ret do_ledger_append part lp 0 ll part rb 0 ln
+ret do_flush_row cents limit
 end
 
 fn do_jb_safe_cfg off ulong n ulong to void
@@ -803,16 +821,16 @@ z = do_pkt_push pkt pos DO_BIN_SSH
 end
 end
 
-fn do_write_all fd int buf view uchar * off ulong n ulong to bool
+fn do_write_result fd int off ulong n ulong to bool
 p = ulong 0
 while lt p n bound 1024
-w = write fd buf add off p sub n p
+w = write fd g_rbuf add off p sub n p
 if le w 0
 ret false
 end
 p = add p ulong w
 end
-ret true
+ret eq p n
 end
 
 fn do_find_res_mark n ulong to ulong
@@ -862,7 +880,7 @@ break
 end
 tot = add carry ulong nr
 if found
-if eq do_write_all ofd g_rbuf 0 tot false
+if eq do_write_result ofd 0 tot false
 ret false
 end
 carry = 0
@@ -872,7 +890,7 @@ if le mp tot
 found = true
 ds = add mp ml
 if lt ds tot
-if eq do_write_all ofd g_rbuf ds sub tot ds false
+if eq do_write_result ofd ds sub tot ds false
 ret false
 end
 end
@@ -967,9 +985,22 @@ end
 ret add ol sl
 end
 
-fn do_ssh_scp_down ip view uchar * dlns long to ulong
+fn do_fetch_result ip view uchar * dlns long rfd int to ulong
 pkt = new uchar 8192 0
 pos = new ulong 2 0
+do_build_ssh_hdr pkt pos ip
+if not do_pkt_push pkt pos DO_REM_DN
+ret 75
+end
+ret do_spawn_bounded_io pkt get pos 0 dlns int -1 rfd
+end
+
+fn do_unwrap_result raw view uchar * ob view uchar * rl ulong to ulong
+ol = get g_cnum 6
+ret do_strip_res_marker part raw 0 rl part ob 0 ol
+end
+
+fn do_ssh_scp_down ip view uchar * dlns long to ulong
 ob = new uchar 1024 0
 raw = new uchar 1040 0
 rl = do_fill_out_paths ob raw
@@ -978,15 +1009,13 @@ rfd = fopen raw 0 rl 577 384
 if lt rfd 0
 ret 75
 end
-do_build_ssh_hdr pkt pos ip
-zp = do_pkt_push pkt pos DO_REM_DN
-rc = do_spawn_bounded_io pkt get pos 0 dlns int -1 int rfd
+rc = do_fetch_result ip dlns int rfd
 z = fclose int rfd
 if ne rc 0
 z = unlink raw 0 rl
 ret rc
 end
-rc = do_strip_res_marker part raw 0 rl part ob 0 get g_cnum 6
+rc = do_unwrap_result raw ob rl
 z = unlink raw 0 rl
 ret rc
 end
@@ -1056,11 +1085,9 @@ il = do_json_pub_ip ip
 if eq il 0
 ret 0
 end
-for j ulong il bound 64
-put g_cfg add 8448 j get ip j
-end
-put g_cnum 11 il
-ret il
+return_len = do_cfg_put 8448 64 part ip 0 il
+put g_cnum 11 return_len
+ret return_len
 end
 
 fn do_wait_active cs edit uchar * st view uchar * did ulong to ulong
@@ -1121,15 +1148,90 @@ end
 ret do_slug_rate part sl 0 get g_cnum 0 part rg 0 get g_cnum 1
 end
 
+fn do_create_failed result ulong est ulong to int
+hc = get g_http_code 0
+note Definitive provider refusals. A timeout, 5xx or lost id is ambiguous.
+if and eq result 20 and ge hc 400 lt hc 500
+if and ne hc 408 ne hc 409
+if not do_append_ledger_row DO_ACT_REFUSED 0 0
+ret 74
+end
+ret 71
+end
+end
+if not do_append_ledger_row DO_ACT_LOST est 0
+ret 74
+end
+ret 71
+end
+
+note Automatic selection uses the caller's TTL and two independent caps.
+note Slot 23 contains the Unix capture time, or zero for explicit runs.
+fn do_fresh captured ulong to bool
+rn = realns
+if le rn 0
+ret false
+end
+now_s = div ulong rn 1000000000
+if or eq captured 0 gt captured now_s
+ret false
+end
+ret le sub now_s captured 90
+end
+
+fn do_choose_config na ulong to int
+if lt na 10
+ret 2
+end
+ok = new ulong 1 0
+stamp = do_arg_u64 7 ok
+if or ne get ok 0 1 not do_fresh stamp
+ret 68
+end
+if ne do_parse_common 8 na na
+ret 2
+end
+note Reject an explicit placement or TTL alongside a broker request.
+if or ne get g_cnum 0 0 ne get g_cnum 1 0
+ret 2
+end
+if or ne get g_cnum 13 0 eq get g_cnum 14 0
+ret 2
+end
+rc = dq_choose
+if ne rc 0
+ret rc
+end
+tmp = new uchar 64 0
+n = dq_slug_out tmp
+put g_cnum 0 do_cfg_put 0 256 part tmp 0 n
+n = dq_region_out tmp
+put g_cnum 1 do_cfg_put 256 256 part tmp 0 n
+put g_cnum 13 get dq_req 4
+put g_cnum 23 stamp
+if ne do_cfg_rate get dq_best 1
+ret 67
+end
+dq_print
+ret 0
+end
+
 fn do_run_preflight cs edit uchar * st edit uchar * na ulong to int
-put g_cnum 14 DO_MAX_CENTS_CAP
-if eq do_parse_common 2 na 9999
+if eq get g_cnum 23 0
+if ne do_parse_common 2 na na
 do_wstr 2 DO_MSG_USAGE
 ret 2
 end
-if or eq get g_cnum 0 0 or eq get g_cnum 1 0 or eq get g_cnum 2 0 or eq get g_cnum 3 0 or eq get g_cnum 4 0 or eq get g_cnum 5 0 eq get g_cnum 6 0
+if eq get g_cnum 14 0
 do_wstr 2 DO_MSG_USAGE
 ret 2
+end
+end
+for required ulong 7
+if eq get g_cnum required 0
+do_wstr 2 DO_MSG_USAGE
+ret 2
+end
 end
 if eq do_init_paths_and_tok false
 do_wstr 2 DO_MSG_TOKERR
@@ -1146,24 +1248,34 @@ if ne do_trust_load st 0
 do_wstr 2 DO_MSG_TLSERR
 ret 70
 end
-rid = ulong 1
 rn = realns
-if gt rn 0
-rid = add mul ulong rn 100 ulong getpid
+if le rn 0
+ret 74
 end
+rid = xor ulong rn shl ulong getpid 32
 put g_cnum 17 rid
 rate = do_cfg_rate
 put g_cnum 18 rate
-est = do_est_cents rate get g_cnum 13
-z0 = do_append_ledger_row DO_ACT_RESERVE est 0 DO_ACT_RESERVE
-if eq do_prep_create_json false
-z1 = do_append_ledger_row DO_ACT_DESTROYED 0 0 DO_MSG_DELFL
+est = do_hold_cents rate get g_cnum 13
+if not do_prep_create_json
 ret 71
 end
-if ne do_api_create cs st 0
+if ne get g_cnum 23 0
+if not do_fresh get g_cnum 23
+ret 68
+end
+if ne est get dq_best 2
+ret 66
+end
+end
+if not do_append_ledger_row DO_ACT_RESERVE est 0
+do_wstr 2 DO_MSG_HOLDERR
+ret 66
+end
+result = do_api_create cs st
+if ne result 0
 do_print_api_err 71 cs
-z2 = do_append_ledger_row DO_ACT_DESTROYED 0 0 DO_MSG_DELFL
-ret 71
+ret do_create_failed result est
 end
 put g_cnum 16 do_json_droplet_id
 ret 0
@@ -1177,10 +1289,11 @@ do_wu64 1 remrc
 do_wstr 1 DO_MSG_DONE3
 if delok
 do_wu64 1 1
+do_wstr 1 DO_MSG_DONE4
 else
 do_wu64 1 0
+do_wstr 1 DO_MSG_HELD
 end
-do_wstr 1 DO_MSG_DONE4
 do_wu64 1 act_c
 do_wstr 1 DO_MSG_NL
 end
@@ -1234,31 +1347,46 @@ end
 end
 
 fn do_run_finish t0 long did ulong remrc ulong delok bool to int
-el_s = ulong 1
-if gt sub monons t0 1000000000
-el_s = div ulong sub monons t0 1000000000
+elapsed = sub monons t0
+if or le elapsed 0 le t0 0
+delok = false
 end
-act_c = do_est_cents get g_cnum 18 el_s
-z3 = do_append_ledger_row DO_ACT_DESTROYED act_c did DO_ACT_DESTROYED
-do_run_print_done did remrc delok act_c
-if eq delok false
+if not delok
+hold = do_hold_cents get g_cnum 18 get g_cnum 13
+do_wstr 2 DO_MSG_UNRES
+do_run_print_done did remrc false hold
+if not do_append_ledger_row DO_ACT_LOST hold did
+ret 74
+end
 ret 72
 end
+el_s = div add ulong elapsed 999999999 1000000000
+act_c = do_est_cents get g_cnum 18 el_s
+if not do_append_ledger_row DO_ACT_DESTROYED act_c did
+ret 74
+end
+do_run_print_done did remrc true act_c
 ret int remrc
 end
 
 fn do_cmd_run cs edit uchar * st edit uchar * na ulong to int
+t0 = monons
+if le t0 0
+ret 74
+end
 prc = do_run_preflight cs st na
 if ne prc 0
 ret prc
 end
 did = get g_cnum 16
-t0 = monons
-dlns = add t0 long mul get g_cnum 13 1000000000
+dlns = add monons long mul get g_cnum 13 1000000000
 wfd_out = new int 1 0
 put wfd_out 0 int -1
 wpid = do_start_watchdog cs st wfd_out
+remrc = ulong 73
+if gt wpid 0
 remrc = do_run_worker cs st did dlns
+end
 delok = do_api_delete_wait cs st did
 do_stop_watchdog wpid get wfd_out 0
 ret do_run_finish t0 did remrc delok
@@ -1282,6 +1410,16 @@ cn = do_arg_get 1 cmd
 cs = new uchar TLCSZ 0
 st = new uchar 262144 0
 do_api_defaults
+if do_is_cmd cn cmd dq_cmd
+ret dq_quote
+end
+if do_is_cmd cn cmd dq_burst
+selection = do_choose_config ulong na
+if ne selection 0
+ret selection
+end
+ret do_cmd_run cs st ulong na
+end
 if do_is_cmd cn cmd DO_CMD_BCHK
 ret do_cmd_bchk ulong na
 end

@@ -353,9 +353,22 @@ set -e
 grep -q "RUN_DONE droplet=9006 remote_rc=1 destroyed=1" "$TMP/caseG.stdout"
 echo "PASS noisy_banner_missing_results_neg droplet=9006 rc=$rcG destroyed=1"
 
-# Case H: Zero token / refresh-token leak across stdout, stderr, request log, and spend ledger
+# Case H: Broker selection must flow through the same create and confirmed delete.
+timeout 30s "$ROOT/build/omega-do-gpu" burst portable 140 450 60 300 "$(date +%s)" \
+  --host mock-do.local --connect 127.0.0.1 --port "$PORT" --ca "$TMP/tls/ca.crt" \
+  --token-file "$TMP/tok600.yaml" --ledger "$TMP/burst.tsv" \
+  --image gpu-amd-base --ssh-key 61515889 --max-cents 45 \
+  --bundle "$TMP/dummy_bundle.tar.gz" --remote-cmd ok --out "$TMP/resH.tar.gz" \
+  --mock-exec "$TMP/mock_ok.sh" < "$HERE/tests/catalog.json" > "$TMP/caseH.stdout" 2> "$TMP/caseH.stderr"
+grep -q 'RUN_DONE droplet=9007 remote_rc=0 destroyed=1 actual_cents=7' "$TMP/caseH.stdout"
+grep -q 'DELETE /v2/droplets/9007' "$REQ_LOG"
+grep -q 'RESERVE.*gpu-mi325x1-256gb.*nyc2.*300.*45' "$TMP/burst.tsv"
+grep -q 'DESTROYED.*gpu-mi325x1-256gb.*nyc2.*300.*7.*9007' "$TMP/burst.tsv"
+echo "PASS burst_selected_mi325x reserved=45 billed=7 destroyed=1"
+
+# Case I: Zero token / refresh-token leak across stdout, stderr, request log, and spend ledger
 if grep -qE "$TEST_TOK|$OLD_AT|$OLD_RT|dop_v1_test_refreshed_|dor_v1_test_refresh_" \
-    "$TMP"/case*.stdout "$TMP"/case*.stderr "$TMP/mock_list.stdout" "$REQ_LOG" "$LEDGER"; then
+    "$TMP"/case*.stdout "$TMP"/case*.stderr "$TMP/mock_list.stdout" "$REQ_LOG" "$LEDGER" "$TMP/burst.tsv"; then
   echo "FAIL token or refresh-token leaked into logs or ledger!" >&2
   exit 1
 fi

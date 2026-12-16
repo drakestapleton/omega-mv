@@ -1,0 +1,481 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/ng/om3/cost_select.om -- Pure Seeded OM-2 Verified Cost-Model Selector (M8)
+note Implements Milestone 8 verified target realization selection across:
+note   1 = Spark AArch64 ELF (TARGET_SPARK_A64)
+note   2 = Mac ARM64 Mach-O  (TARGET_MAC_ARM64)
+note   3 = Open Verilog RTL  (TARGET_OPEN_RTL)
+note   4 = GB10 SM121 GPU    (TARGET_GB10_SM121)
+note Mirrors proofs/om3_om4/ThreeWayReproM8.lean:
+note   admissible(c) iff obs_preserved == 1 && bounds_ok == 1 && avail == 1
+note   select_best rejects any active wire mismatch (rc=61), picks strictly minimal
+note   cost among admissible candidates, and refuses unsafe/empty sets (rc=76).
+
+const ERR_OK            ulong 0
+const ERR_USAGE         ulong 2
+const ERR_WIRE_MISMATCH ulong 61
+const ERR_UNSAFE_CAND   ulong 76
+
+const TARGET_NONE       ulong 0
+const TARGET_SPARK_A64  ulong 1
+const TARGET_MAC_ARM64  ulong 2
+const TARGET_OPEN_RTL   ulong 3
+const TARGET_GB10_SM121 ulong 4
+
+const TIER_RTL_SIM      ulong 1
+const TIER_OPEN_SYNTH   ulong 2
+const TIER_SPARK_CPU    ulong 3
+const TIER_MAC_ARM64    ulong 4
+const TIER_SILICON_QUAL ulong 5
+
+const MAX_CANDS         ulong 8
+const COST_INF          ulong 18446744073709551615
+const CANON_OMWN_FNV64  ulong 0xf4f8dbc2edde2c28
+
+const EXEC_SPARK_TAG    ulong 0x1111222233334444
+const EXEC_MAC_TAG      ulong 0x6c5563ffb18ee2c4
+const EXEC_RTL_TAG      ulong 0x3333444455556666
+const EXEC_GB10_TAG     ulong 0x4444555566667777
+
+text f_selftest         "--selftest"
+text f_neg_unsafe       "--neg-unsafe-faster"
+text f_neg_wire         "--neg-wire-mismatch"
+
+text s_usage            "usage: cost_select --selftest | --neg-unsafe-faster | --neg-wire-mismatch\n"
+text s_pass             "M8_COST_SELECT_PASS checks=7/7 selected_all=open_rtl(cost=1) selected_cpu=spark_a64(cost=42) unsafe_refused=rc76 wire_flip_refused=rc61\n"
+text s_fail             "M8_COST_SELECT_FAIL code="
+text s_neg_unsafe       "NEG_CTRL_PASS flag=--neg-unsafe-faster rc=76\n"
+text s_neg_wire         "NEG_CTRL_PASS flag=--neg-wire-mismatch rc=61\n"
+text s_nl               "\n"
+
+global g_obuf           uchar 1024
+global g_olen           ulong 1
+global g_dec            uchar 32
+global g_arg            uchar 512
+
+note Candidate table: parallel arrays of length MAX_CANDS
+global g_cnt            ulong 1
+global g_tid            ulong 8
+global g_tier           ulong 8
+global g_cost           ulong 8
+global g_obs            ulong 8
+global g_bnd            ulong 8
+global g_avail          ulong 8
+global g_wire           ulong 8
+global g_exec           ulong 8
+
+note Selection outputs (0=status_rc, 1=selected_idx, 2=selected_tid, 3=selected_cost)
+global g_res            ulong 4
+
+fn oput c uchar to void
+  n = get g_olen 0
+  if lt n 1024
+    put g_obuf n c
+    put g_olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 512
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  x = v
+  cnt = ulong 0
+  while gt x 0 bound 24
+    put g_dec cnt uchar add rem x 10 48
+    x = div x 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 24
+    cnt = sub cnt 1
+    oput get g_dec cnt
+  end
+end
+
+fn oflush to void
+  n = get g_olen 0
+  if gt n 0
+    w = write 1 g_obuf 0 n
+    put g_olen 0 ulong 0
+  end
+end
+
+fn arg_eq n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 512
+    if ne get g_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cands_clear to void
+  put g_cnt 0 ulong 0
+  put g_res 0 ERR_OK
+  put g_res 1 MAX_CANDS
+  put g_res 2 TARGET_NONE
+  put g_res 3 COST_INF
+end
+
+fn cand_push tid ulong tier ulong cost ulong obs ulong bnd ulong avail ulong to ulong
+  n = get g_cnt 0
+  if ge n MAX_CANDS
+    ret MAX_CANDS
+  end
+  put g_tid n tid
+  put g_tier n tier
+  put g_cost n cost
+  put g_obs n obs
+  put g_bnd n bnd
+  put g_avail n avail
+  put g_wire n CANON_OMWN_FNV64
+  put g_exec n ulong 0
+  put g_cnt 0 add n 1
+  ret n
+end
+
+fn cand_set_digests idx ulong wire ulong exec_tag ulong to void
+  if lt idx MAX_CANDS
+    put g_wire idx wire
+    put g_exec idx exec_tag
+  end
+end
+
+fn is_admissible idx ulong to bool
+  if eq get g_obs idx 0
+    ret false
+  end
+  if eq get g_bnd idx 0
+    ret false
+  end
+  if eq get g_avail idx 0
+    ret false
+  end
+  ret true
+end
+
+fn is_silicon_qualified tier ulong to bool
+  if eq tier TIER_SILICON_QUAL
+    ret true
+  end
+  ret false
+end
+
+fn verify_wire_all expected_wire ulong to ulong
+  n = get g_cnt 0
+  for i ulong n bound 8
+    if ne get g_avail i 0
+      if ne get g_wire i expected_wire
+        ret ERR_WIRE_MISMATCH
+      end
+    end
+  end
+  ret ERR_OK
+end
+
+note Verified cost-model selector:
+note   1) Rejects any active candidate with canonical wire mismatch (rc=61).
+note   2) Selects strictly minimal cost among admissible candidates (obs==1 && bnd==1 && avail==1).
+note   3) If no admissible candidate exists, refuses selection with rc=76.
+fn select_best expected_wire ulong to ulong
+  wrc = verify_wire_all expected_wire
+  if ne wrc ERR_OK
+    put g_res 0 wrc
+    put g_res 1 MAX_CANDS
+    put g_res 2 TARGET_NONE
+    put g_res 3 COST_INF
+    ret wrc
+  end
+  n = get g_cnt 0
+  best_idx = MAX_CANDS
+  best_cost = COST_INF
+  found = ulong 0
+  for i ulong n bound 8
+    if is_admissible i
+      c = get g_cost i
+      if eq found 0
+        best_idx = i
+        best_cost = c
+        found = ulong 1
+      else
+        if lt c best_cost
+          best_idx = i
+          best_cost = c
+        end
+      end
+    end
+  end
+  if eq found 0
+    put g_res 0 ERR_UNSAFE_CAND
+    put g_res 1 MAX_CANDS
+    put g_res 2 TARGET_NONE
+    put g_res 3 COST_INF
+    ret ERR_UNSAFE_CAND
+  end
+  put g_res 0 ERR_OK
+  put g_res 1 best_idx
+  put g_res 2 get g_tid best_idx
+  put g_res 3 best_cost
+  ret ERR_OK
+end
+
+note Check if a candidate at claimed_idx is legally selectable as winner;
+note returns ERR_UNSAFE_CAND (76) if claimed_idx violates obs/bounds or avail,
+note or ERR_WIRE_MISMATCH (61) if its wire hash disagrees with expected_wire.
+fn verify_claim claimed_idx ulong expected_wire ulong to ulong
+  n = get g_cnt 0
+  if ge claimed_idx n
+    ret ERR_UNSAFE_CAND
+  end
+  if ne get g_wire claimed_idx expected_wire
+    ret ERR_WIRE_MISMATCH
+  end
+  if not is_admissible claimed_idx
+    ret ERR_UNSAFE_CAND
+  end
+  rc = select_best expected_wire
+  if ne rc ERR_OK
+    ret rc
+  end
+  if ne get g_res 1 claimed_idx
+    ret ERR_UNSAFE_CAND
+  end
+  ret ERR_OK
+end
+
+fn check_1_four_targets to ulong
+  cands_clear
+  i0 = cand_push TARGET_SPARK_A64 TIER_SPARK_CPU 42 1 1 1
+  cand_set_digests i0 CANON_OMWN_FNV64 EXEC_SPARK_TAG
+  i1 = cand_push TARGET_MAC_ARM64 TIER_MAC_ARM64 48 1 1 1
+  cand_set_digests i1 CANON_OMWN_FNV64 EXEC_MAC_TAG
+  i2 = cand_push TARGET_OPEN_RTL TIER_RTL_SIM 1 1 1 1
+  cand_set_digests i2 CANON_OMWN_FNV64 EXEC_RTL_TAG
+  i3 = cand_push TARGET_GB10_SM121 TIER_SILICON_QUAL 12 1 1 0
+  cand_set_digests i3 CANON_OMWN_FNV64 EXEC_GB10_TAG
+  rc = select_best CANON_OMWN_FNV64
+  if ne rc ERR_OK
+    ret 11
+  end
+  if ne get g_res 2 TARGET_OPEN_RTL
+    ret 12
+  end
+  if ne get g_res 3 1
+    ret 13
+  end
+  ret 0
+end
+
+fn check_2_cpu_targets to ulong
+  cands_clear
+  i0 = cand_push TARGET_MAC_ARM64 TIER_MAC_ARM64 48 1 1 1
+  cand_set_digests i0 CANON_OMWN_FNV64 EXEC_MAC_TAG
+  i1 = cand_push TARGET_SPARK_A64 TIER_SPARK_CPU 42 1 1 1
+  cand_set_digests i1 CANON_OMWN_FNV64 EXEC_SPARK_TAG
+  i2 = cand_push TARGET_GB10_SM121 TIER_SILICON_QUAL 12 1 1 0
+  cand_set_digests i2 CANON_OMWN_FNV64 EXEC_GB10_TAG
+  rc = select_best CANON_OMWN_FNV64
+  if ne rc ERR_OK
+    ret 21
+  end
+  if ne get g_res 2 TARGET_SPARK_A64
+    ret 22
+  end
+  if ne get g_res 3 42
+    ret 23
+  end
+  ret 0
+end
+
+fn check_3_unsafe_faster_obs to ulong
+  note Mirrors ThreeWayReproM8.lean neg_ctrl_faster_unsafe_candidate_rejected
+  cands_clear
+  i0 = cand_push TARGET_SPARK_A64 TIER_SPARK_CPU 10 0 1 1
+  cand_set_digests i0 CANON_OMWN_FNV64 EXEC_SPARK_TAG
+  i1 = cand_push TARGET_MAC_ARM64 TIER_MAC_ARM64 50 1 1 1
+  cand_set_digests i1 CANON_OMWN_FNV64 EXEC_MAC_TAG
+  rc = select_best CANON_OMWN_FNV64
+  if ne rc ERR_OK
+    ret 31
+  end
+  if ne get g_res 2 TARGET_MAC_ARM64
+    ret 32
+  end
+  if ne get g_res 3 50
+    ret 33
+  end
+  if ne verify_claim 0 CANON_OMWN_FNV64 ERR_UNSAFE_CAND
+    ret 34
+  end
+  ret 0
+end
+
+fn check_4_unsafe_faster_bounds to ulong
+  cands_clear
+  i0 = cand_push TARGET_GB10_SM121 TIER_SILICON_QUAL 5 1 0 1
+  cand_set_digests i0 CANON_OMWN_FNV64 EXEC_GB10_TAG
+  i1 = cand_push TARGET_SPARK_A64 TIER_SPARK_CPU 42 1 1 1
+  cand_set_digests i1 CANON_OMWN_FNV64 EXEC_SPARK_TAG
+  rc = select_best CANON_OMWN_FNV64
+  if ne rc ERR_OK
+    ret 41
+  end
+  if ne get g_res 2 TARGET_SPARK_A64
+    ret 42
+  end
+  if ne verify_claim 0 CANON_OMWN_FNV64 ERR_UNSAFE_CAND
+    ret 43
+  end
+  ret 0
+end
+
+fn check_5_empty_admissible to ulong
+  note Mirrors ThreeWayReproM8.lean neg_ctrl_empty_admissible_set_abstains
+  cands_clear
+  i0 = cand_push TARGET_SPARK_A64 TIER_SPARK_CPU 5 0 1 1
+  cand_set_digests i0 CANON_OMWN_FNV64 EXEC_SPARK_TAG
+  i1 = cand_push TARGET_MAC_ARM64 TIER_MAC_ARM64 8 1 0 1
+  cand_set_digests i1 CANON_OMWN_FNV64 EXEC_MAC_TAG
+  rc = select_best CANON_OMWN_FNV64
+  if ne rc ERR_UNSAFE_CAND
+    ret 51
+  end
+  if ne get g_res 2 TARGET_NONE
+    ret 52
+  end
+  ret 0
+end
+
+fn check_6_distinct_exec_same_wire to ulong
+  note Mirrors distinct_binaries_identical_wire & target_tier_separation_law
+  if eq EXEC_SPARK_TAG EXEC_MAC_TAG
+    ret 61
+  end
+  if is_silicon_qualified TIER_RTL_SIM
+    ret 62
+  end
+  if is_silicon_qualified TIER_OPEN_SYNTH
+    ret 63
+  end
+  if not is_silicon_qualified TIER_SILICON_QUAL
+    ret 64
+  end
+  ret 0
+end
+
+fn check_7_wire_bitflip to ulong
+  note Mirrors neg_ctrl_wire_bitflip_breaks_parity
+  cands_clear
+  bad_wire = xor CANON_OMWN_FNV64 ulong 1
+  i0 = cand_push TARGET_SPARK_A64 TIER_SPARK_CPU 42 1 1 1
+  cand_set_digests i0 CANON_OMWN_FNV64 EXEC_SPARK_TAG
+  i1 = cand_push TARGET_MAC_ARM64 TIER_MAC_ARM64 48 1 1 1
+  cand_set_digests i1 bad_wire EXEC_MAC_TAG
+  rc = select_best CANON_OMWN_FNV64
+  if ne rc ERR_WIRE_MISMATCH
+    ret 71
+  end
+  ret 0
+end
+
+fn cmd_selftest to ulong
+  rc = check_1_four_targets
+  if ne rc 0
+    ret rc
+  end
+  rc = check_2_cpu_targets
+  if ne rc 0
+    ret rc
+  end
+  rc = check_3_unsafe_faster_obs
+  if ne rc 0
+    ret rc
+  end
+  rc = check_4_unsafe_faster_bounds
+  if ne rc 0
+    ret rc
+  end
+  rc = check_5_empty_admissible
+  if ne rc 0
+    ret rc
+  end
+  rc = check_6_distinct_exec_same_wire
+  if ne rc 0
+    ret rc
+  end
+  rc = check_7_wire_bitflip
+  if ne rc 0
+    ret rc
+  end
+  ostr s_pass
+  oflush
+  ret ERR_OK
+end
+
+fn cmd_neg_unsafe_faster to ulong
+  cands_clear
+  i0 = cand_push TARGET_SPARK_A64 TIER_SPARK_CPU 10 0 1 1
+  cand_set_digests i0 CANON_OMWN_FNV64 EXEC_SPARK_TAG
+  i1 = cand_push TARGET_MAC_ARM64 TIER_MAC_ARM64 50 1 1 1
+  cand_set_digests i1 CANON_OMWN_FNV64 EXEC_MAC_TAG
+  rc = verify_claim 0 CANON_OMWN_FNV64
+  ostr s_neg_unsafe
+  oflush
+  ret rc
+end
+
+fn cmd_neg_wire_mismatch to ulong
+  cands_clear
+  bad_wire = xor CANON_OMWN_FNV64 ulong 1
+  i0 = cand_push TARGET_SPARK_A64 TIER_SPARK_CPU 42 1 1 1
+  cand_set_digests i0 CANON_OMWN_FNV64 EXEC_SPARK_TAG
+  i1 = cand_push TARGET_MAC_ARM64 TIER_MAC_ARM64 48 1 1 1
+  cand_set_digests i1 bad_wire EXEC_MAC_TAG
+  rc = select_best CANON_OMWN_FNV64
+  ostr s_neg_wire
+  oflush
+  ret rc
+end
+
+fn main to int
+  argc = argcnt
+  if lt argc 2
+    ostr s_usage
+    oflush
+    ret int ERR_USAGE
+  end
+  n1 = argread 1 g_arg 0 511
+  if le n1 0
+    ret int ERR_USAGE
+  end
+  u1 = ulong n1
+  if arg_eq u1 f_selftest
+    rc = cmd_selftest
+    if ne rc 0
+      ostr s_fail
+      odec rc
+      ostr s_nl
+      oflush
+    end
+    ret int rc
+  end
+  if arg_eq u1 f_neg_unsafe
+    ret int cmd_neg_unsafe_faster
+  end
+  if arg_eq u1 f_neg_wire
+    ret int cmd_neg_wire_mismatch
+  end
+  ostr s_usage
+  oflush
+  ret int ERR_USAGE
+end

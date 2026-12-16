@@ -95,3 +95,53 @@ with raw IEEE-754 `f32` tensor data).
   soundness, and 9 negative-control counterexamples reproducing the 2026-11-26 Spark `aien_gpu.ko`
   crash bugs.
 - **Gate:** `sh seed/helix/strand5_aegis/strand5_verify.sh` and `sh seed/helix/hive_shield/hive_shield_gate.sh`.
+
+## 3. Observation-Directed Compiler, Backward `ObserverMask` Propagation, and `OM3C01` Rewrite Certificates (M3)
+
+Added 2026-12-13 (registered in `aien-architecture-mv/registry/MAGIC_REGISTRY.tsv` commit `bba051393dfceabea20ba5c35e6ade61aeab3f1d`). Strictly additive to Sections 0 through 2; frozen `seed/out/omc` C1/C2/C3 compatibility remains byte-identical.
+
+### 3.1 Minimization Law
+An OM-3 observation-directed compiler (`seed/ng/om3/om3c.om`) selects the least-cost verified realization that:
+1. Preserves every bit declared in the backward-propagated 8-bit `ObserverMask` (`0:NET, 1:LIVE, 2:TOTAL, 3:TENSION, 4:REJECTION, 5:UNCERTAINTY, 6:HISTORY, 7:BOUNDS`).
+2. Preserves all non-bypassable arithmetic safety invariants (packed 32-bit `(9/9/11/3)` overflow refusal `rc=75`, observer refusal `rc=76`, RNS/resource refusal `rc=77`, certificate tamper refusal `rc=61`).
+3. Emits a verifiable `OM3C01` rewrite certificate whenever an algebraic transformation eliminates intermediate operations.
+
+### 3.2 Backward 8-Bit `ObserverMask` Propagation (`seed/ng/om3/obs_mask.om`)
+Given an acyclic computation graph $G = (V, E)$ with sink observer demands $M_{\text{sink}}(v) \subseteq \{0..7\}$:
+- Every node inherits the bitwise OR of its consumers' required masks:
+  $$M(u) = M_{\text{sink}}(u) \cup \bigcup_{(u, v) \in E} \mathrm{pull}(u, v, M(v))$$
+- Any downstream sign certification consumer forces `OBS_NET | OBS_REJECTION | OBS_UNCERTAINTY | OBS_BOUNDS` (`0xb1`) onto all upstream producers.
+- Signed-only algebraic cancellation or inverse-pair elimination is permitted **if and only if** `M(u) == OBS_NET` (`0x01`) AND static domain certification proves zero overflow across all 12 eliminated stages. If any bit in `0xfe` (`LIVE`, `TOTAL`, `TENSION`, `REJECTION`, `UNCERTAINTY`, `HISTORY`, `BOUNDS`) is set, signed-only elimination MUST fail closed with `rc=76`.
+
+### 3.3 Lifted 6-Switch Mobius/Zeta 12-Stage Static Bounds (`seed/ng/om3/bounds.om`)
+Over the $2^6 = 64$ subset lattice, the 12-stage lifted transform applies 6 stages of Witness Mobius subtraction ($W[m] \leftarrow W[m] \ominus W[m \setminus \{b\}]$) followed by 6 stages of Witness Zeta addition ($W[m] \leftarrow W[m] \oplus W[m \setminus \{b\}]$). For any input where every coordinate satisfies $P + N + R_{\text{alg}} \le U$ and $R_{\text{trunc}} = 0$:
+- Worst-case intermediate and final bounds across all 12 stages are exact:
+  $$P \le 365 U, \quad N \le 365 U, \quad R_{\text{alg}} \le 729 U, \quad R_{\text{trunc}} = 0$$
+- **Certified unit domain ($U = 1, R_{\text{trunc}} = 0$):** `P <= 365 <= 511`, `N <= 365 <= 511`, `R_alg <= 729 <= 2047` fit inside packed 32-bit `(9/9/11/3)` registers with zero overflow. Because $\mathrm{Net}(\mathrm{zeta}_6(\mathrm{mobius}_6(x))) = \mathrm{Net}(x)$ for all 64-coordinate vectors, `om3c` eliminates the 12-stage inverse pair completely under `ObserverMask = 0x01` without running any runtime preflight.
+- **Double-unit counterexample ($U = 2$):** On all-positive input `(2, 0, 0, 0)` per coordinate, full-mask $m = 63$ reaches `P = 730 > 511` and `N = 728 > 511`. Static certification refuses elimination (`rc=75`) and mandatory packed execution traps with `rc=75`.
+
+### 3.4 `OM3C01` Binary Rewrite Certificate Layout (`OM3C01-REWRITE-V1`)
+All multi-byte integers are little-endian. Canonical v1 size is **96 bytes** with trailing FNV-1a 64-bit checksum (`offset=0xcbf29ce484222325`, `prime=0x100000001b3`):
+
+| Offset | Size | Type | Field | Normative Meaning |
+|---:|---:|---|---|---|
+| `0` | `6` | `[u8; 6]` | `magic` | Exact ASCII `"OM3C01"` |
+| `6` | `1` | `u8` | `version` | Must be `1` |
+| `7` | `1` | `u8` | `observer_mask` | Certified 8-bit `ObserverMask` (`0x01` for NET-only elimination) |
+| `8` | `2` | `u16` | `rewrite_id` | `1=MOBIUS6_ZETA6_NET_ELIM`, `2=CHECKED_PACKED_FALLBACK` |
+| `10` | `2` | `u16` | `domain_max_units` | Certified input unit cap $U$ (`1` for certified unit domain) |
+| `12` | `4` | `u32` | `flags` | `bit0=ELIM_APPLIED`, `bit1=PREFLIGHT_FREE`, `bit2=PACK32_CERTIFIED`, `bit3=RTRUNC_ZERO_CERT`, `bits4..31=0` |
+| `16` | `8` | `u64` | `bound_p` | Certified worst-case `P` (`365`) |
+| `24` | `8` | `u64` | `bound_n` | Certified worst-case `N` (`365`) |
+| `32` | `8` | `u64` | `bound_ralg` | Certified worst-case `R_alg` (`729`) |
+| `40` | `8` | `u64` | `bound_rtrunc` | Certified worst-case `R_trunc` (`0`) |
+| `48` | `8` | `u64` | `pack32_cap_p` | Packed 32-bit `P`/`N` cap (`511`) |
+| `56` | `8` | `u64` | `pack32_cap_r` | Packed 32-bit `R_alg` cap (`2047`) |
+| `64` | `8` | `u64` | `src_fnv64` | FNV-1a 64-bit digest of original checked `.om` program |
+| `72` | `8` | `u64` | `dst_fnv64` | FNV-1a 64-bit digest of emitted target `.om` program |
+| `80` | `8` | `u64` | `proof_ref` | FNV-1a 64-bit proof obligation tag (`MobiusZetaBounds.lean`) |
+| `88` | `8` | `u64` | `cert_fnv64` | FNV-1a 64-bit checksum over bytes `[0 .. 88)` (`rc=61` on mismatch) |
+
+Any malformed header, invalid bound (`bound_p > pack32_cap_p`, `bound_n > pack32_cap_p`, `bound_ralg > pack32_cap_r`, `bound_rtrunc != 0` when `ELIM_APPLIED` is set), forbidden observer bit (`observer_mask != 0x01` when `ELIM_APPLIED` is set), or 1-bit FNV-64 checksum mismatch MUST fail closed with exit code `61`.
+
+- **Gate:** `sh tests/om3/gate_m3.sh` (machine-checked bounds in `proofs/om3_om4/MobiusZetaBounds.lean`).
