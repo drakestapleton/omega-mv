@@ -26,7 +26,7 @@ The output and mutant counts in `gpu/spirv/intel-llm.tsv` refer to the Omega sof
 
 ## Device boundary
 
-`--preflight` consumes a complete, successful `clinfo --raw` inventory. Supply a profile (`intel-gpu`, `intel-cpu`, `intel-xmx` or `pocl`) and a quoted selector exactly as shown in that inventory, for example `./run-intel-uxl-kit.sh --preflight intel-xmx '[INTEL/1]' devices.raw`. Keep the original inventory with the result. Exit 0 means a capability match only. Exit 1 means an error and exit 2 indicates absent or unsupported hardware. Failed enumeration invalidates a capture. Never reuse an old inventory to infer current availability.
+`--preflight` consumes a complete, successful `clinfo --raw` inventory. Supply a profile (`intel-gpu`, `intel-cpu`, `intel-xmx` or `pocl`) and a quoted selector exactly as shown in that inventory, for example `./run-intel-uxl-kit.sh --preflight intel-xmx '[INTEL/1]' devices.raw`. Keep the original inventory and selector with the result. The preflight prints the selected device, driver and OpenCL version on a match. Vendor fields recognize the exact tokens `Intel` and `Intel(R)`. Exit 0 means a capability match only. Exit 1 means an error and exit 2 indicates absent or unsupported hardware. Failed enumeration invalidates a capture. Never reuse an old inventory to infer current availability.
 
 The old release-only Python adapter is excluded. This host candidate has no live OpenCL mode. A future native binding must retain a single device identity, check every runtime status, record build logs, confirm compiled subgroup width and group count, restore outputs per run and exercise both XMX mutants before reporting hardware results. An IL creation failure must remain a runtime failure.
 
