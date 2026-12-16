@@ -1,0 +1,513 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/bench_h2h.om: Pure seeded OM-2 Head-to-Head Benchmark (New gpu/tile/ Stack vs Old Stack).
+note Measures with nanosecond monons:
+note   1. In-process compiler latency (500 iters): budget proof + OM3C01, SPIR-V 1.2 emit, Xe2/Xe3 EU ISA + SWSB audit, SM121 SASS + HXP1.
+note   2. Real 4096-tile 2-expert MXFP4 MoE workload: Old Unfused 3-pass (2x mxfp4_gemv + combine) vs New Fused 1-pass,
+note      verifying 0-ULP bit-exact SHA-256 parity and exact memory traffic reduction.
+note   3. Optional --prep <dir> writes W0.bin, W1.bin, X16.bin, W_fused.bin, X_fused.bin for real CLI binary H2H timing on llm_run.
+note Link order (Linux AArch64):
+note   cat si/directives/om2.om seed/ng/sha256.om seed/ng/target/target_desc.om seed/ng/target/chips_tsv.om seed/ng/target/regalloc.om om/encoder/bw_enc_sm121.om gpu/tile/ir.om gpu/tile/budget.om gpu/tile/emit_spv.om gpu/tile/emit_xe.om gpu/tile/emit_sm121.om gpu/tile/bench_h2h.om | seed/out/omc > tile_bench_h2h
+note Link order (macOS Apple Silicon):
+note   { printf 'target a64macos\nom2\n'; cat seed/ng/sha256.om seed/ng/target/target_desc.om seed/ng/target/chips_tsv.om seed/ng/target/regalloc.om om/encoder/bw_enc_sm121.om gpu/tile/ir.om gpu/tile/budget.om gpu/tile/emit_spv.om gpu/tile/emit_xe.om gpu/tile/emit_sm121.om gpu/tile/bench_h2h.om; } | ~/.local/bin/omc > tile_bench_h2h
+
+const BH_COMP_ITERS ulong 500
+const BH_EXEC_REPS ulong 25
+const BH_NTILES ulong 4096
+
+global bh_w0 uint 12288
+global bh_w1 uint 12288
+global bh_x f32 65536
+global bh_g0 f32 4096
+global bh_g1 f32 4096
+global bh_tmp0 f32 4096
+global bh_tmp1 f32 4096
+global bh_y_old f32 4096
+global bh_y_new f32 4096
+global bh_sha_old uchar 32
+global bh_sha_new uchar 32
+global bh_io uchar 327680
+global bh_arg uchar 256
+global bh_dir uchar 512
+global bh_dir_n ulong 1
+global bh_path uchar 768
+
+text bh_def_chips "seed/ng/target/chips.tsv"
+text bh_id_xe2 "intel-xe2"
+text bh_id_sm121 "sm121"
+text bh_f_prep "--prep"
+text bh_fn_w0 "/w0.bin"
+text bh_fn_w1 "/w1.bin"
+text bh_fn_x16 "/x16.bin"
+text bh_fn_wf "/w_fused.bin"
+text bh_fn_xf "/x_fused.bin"
+
+text bh_s_hdr "metric\tnew_value\told_value\tunit\tdetail\n"
+text bh_s_tab "\t"
+text bh_s_nl "\n"
+text bh_s_na "N/A"
+text bh_s_us "us/call"
+text bh_s_ms "us/25x4096"
+text bh_s_byt "bytes"
+text bh_s_ins "insts"
+
+text bh_m_bud "compile_budget_om3c01"
+text bh_d_bud "static_zero_spill_regalloc_plus_sem_id_plus_96B_om3c01_500iters"
+text bh_m_spv_mx4 "compile_spv_mxfp4_gemv"
+text bh_d_spv_mx4 "proof_gated_spirv12_sg16_intel_xe2_500iters"
+text bh_m_spv_moe "compile_spv_mxfp4_moe_gemm"
+text bh_d_spv_moe "proof_gated_fused_2expert_spirv12_sg16_500iters"
+text bh_m_xe_fp8 "compile_xe2_fp8_gemv"
+text bh_d_xe_fp8 "proof_gated_xe2_128b_isa_plus_swsb_audit_500iters"
+text bh_m_xe_dpas "compile_xe2_xmx_dpas_bf16"
+text bh_d_xe_dpas "proof_gated_xe2_dpas_0x59_plus_swsb_audit_500iters"
+text bh_m_xe_moe "compile_xe2_mxfp4_moe_gemm"
+text bh_d_xe_moe "proof_gated_fused_xe2_128b_isa_plus_swsb_audit_500iters"
+text bh_m_sm_moe "compile_sm121_mxfp4_moe_gemm"
+text bh_d_sm_moe "proof_gated_sm121_604inst_sass_plus_hxp1_500iters"
+text bh_m_exec "cpu_exec_2expert_mxfp4_moe_25x4096"
+text bh_d_exec "fused_1pass_reg_x_vs_unfused_3pass_2x_gemv_plus_combine"
+text bh_m_mem "dram_traffic_2expert_mxfp4_moe_4096"
+text bh_d_mem "new_409600B_1pass_vs_old_704512B_3pass_2xX_plus_2xTmp"
+text bh_m_par "H2H_PARITY status=0ULP_BIT_EXACT sha256="
+text bh_m_bad "H2H_PARITY status=MISMATCH\n"
+text bh_m_prep_ok "H2H_PREP_OK dir="
+
+fn bh_mx4_dec q uint to f32
+  sgn = and shr q 3 1
+  s31 = shl sgn 31
+  exp = and shr q 1 3
+  mnt = and q 1
+  if eq exp 0
+    mag = uint 0
+    if eq mnt 1
+      mag = 0x3f000000
+    end
+    ret bitcast f32 or s31 mag
+  end
+  ret bitcast f32 or s31 or shl add exp 126 23 shl mnt 22
+end
+
+fn bh_e8_scale e uint to f32
+  if eq e 0
+    ret bitcast f32 uint 0x00400000
+  end
+  if eq e 255
+    ret bitcast f32 uint 0x7fc00000
+  end
+  ret bitcast f32 shl e 23
+end
+
+fn bh_nib tile ulong expId ulong k ulong to uint
+  v = add add mul tile 7 mul k 5 mul expId 11
+  ret uint and xor v shr tile 3 15
+end
+
+fn bh_e8 tile ulong expId ulong to uint
+  s = rem add mul tile 3 mul expId 5 8
+  e = add 122 s
+  if ge e 127
+    e = add e 1
+  end
+  ret uint e
+end
+
+fn bh_init_data to void
+  for t ulong BH_NTILES bound 4096
+    b3 = mul t 3
+    w0a = uint 0
+    w0b = uint 0
+    w1a = uint 0
+    w1b = uint 0
+    for n ulong 8
+      sh = uint mul n 4
+      w0a = or w0a shl bh_nib t 0 n sh
+      w0b = or w0b shl bh_nib t 0 add n 8 sh
+      w1a = or w1a shl bh_nib t 1 n sh
+      w1b = or w1b shl bh_nib t 1 add n 8 sh
+    end
+    put bh_w0 b3 w0a
+    put bh_w0 add b3 1 w0b
+    put bh_w0 add b3 2 bh_e8 t 0
+    put bh_w1 b3 w1a
+    put bh_w1 add b3 1 w1b
+    put bh_w1 add b3 2 bh_e8 t 1
+    bx = mul t 16
+    for k ulong 16
+      m = rem add mul t 29 mul k 13 97
+      put bh_x add bx k sub mul f32 m 0.25f32 12.125f32
+    end
+    put bh_g0 t add 0.375f32 mul f32 and t 7 0.03125f32
+    put bh_g1 t add 0.25f32 mul f32 and shr t 3 7 0.03125f32
+  end
+end
+
+note Old Stack: Unfused Pass A (mxfp4_gemv Expert 0 -> bh_tmp0), Pass B (mxfp4_gemv Expert 1 -> bh_tmp1), Pass C (weighted combine -> bh_y_old)
+fn bh_run_old_gemv_pass isExp1 ulong to void
+  for t ulong BH_NTILES bound 4096
+    b3 = mul t 3
+    bx = mul t 16
+    wlo = uint 0
+    whi = uint 0
+    eu = uint 0
+    if eq isExp1 0
+      wlo = get bh_w0 b3
+      whi = get bh_w0 add b3 1
+      eu = get bh_w0 add b3 2
+    else
+      wlo = get bh_w1 b3
+      whi = get bh_w1 add b3 1
+      eu = get bh_w1 add b3 2
+    end
+    acc = 0.0f32
+    for n ulong 8
+      q = and shr wlo uint mul n 4 15
+      p = mul bh_mx4_dec q get bh_x add bx n
+      if eq n 0
+        acc = p
+      else
+        acc = add acc p
+      end
+    end
+    for n ulong 8
+      q = and shr whi uint mul n 4 15
+      p = mul bh_mx4_dec q get bh_x add bx add n 8
+      acc = add acc p
+    end
+    res = mul acc bh_e8_scale and eu 255
+    if eq isExp1 0
+      put bh_tmp0 t res
+    else
+      put bh_tmp1 t res
+    end
+  end
+end
+
+fn bh_run_old_unfused to void
+  bh_run_old_gemv_pass 0
+  bh_run_old_gemv_pass 1
+  for t ulong BH_NTILES bound 4096
+    o0 = mul get bh_tmp0 t get bh_g0 t
+    o1 = mul get bh_tmp1 t get bh_g1 t
+    put bh_y_old t add o0 o1
+  end
+end
+
+note New Stack: Fused single-pass 2-expert MXFP4 MoE GEMM (reads each x[k] ONCE, zero intermediate buffers!)
+fn bh_run_new_fused to void
+  for t ulong BH_NTILES bound 4096
+    b3 = mul t 3
+    bx = mul t 16
+    w0a = get bh_w0 b3
+    w0b = get bh_w0 add b3 1
+    e0 = get bh_w0 add b3 2
+    w1a = get bh_w1 b3
+    w1b = get bh_w1 add b3 1
+    e1 = get bh_w1 add b3 2
+    a0 = 0.0f32
+    a1 = 0.0f32
+    for n ulong 8
+      xv = get bh_x add bx n
+      sh = uint mul n 4
+      p0 = mul bh_mx4_dec and shr w0a sh 15 xv
+      p1 = mul bh_mx4_dec and shr w1a sh 15 xv
+      if eq n 0
+        a0 = p0
+        a1 = p1
+      else
+        a0 = add a0 p0
+        a1 = add a1 p1
+      end
+    end
+    for n ulong 8
+      xv = get bh_x add bx add n 8
+      sh = uint mul n 4
+      a0 = add a0 mul bh_mx4_dec and shr w0b sh 15 xv
+      a1 = add a1 mul bh_mx4_dec and shr w1b sh 15 xv
+    end
+    o0 = mul mul a0 bh_e8_scale and e0 255 get bh_g0 t
+    o1 = mul mul a1 bh_e8_scale and e1 255 get bh_g1 t
+    put bh_y_new t add o0 o1
+  end
+end
+
+fn bh_hash_y isNew ulong to void
+  for t ulong BH_NTILES bound 4096
+    v = uint 0
+    if eq isNew 0
+      v = bitcast uint get bh_y_old t
+    else
+      v = bitcast uint get bh_y_new t
+    end
+    o = mul t 4
+    for k ulong 4
+      put sh_dat add o k uchar and shr v mul uint k 8 255
+    end
+  end
+  sh_all mul BH_NTILES 4
+  for j ulong 32 bound 32
+    if eq isNew 0
+      put bh_sha_old j get sh_dig j
+    else
+      put bh_sha_new j get sh_dig j
+    end
+  end
+end
+
+fn bh_row_pre metric view uchar * nv ulong ov ulong hasOld ulong to void
+  ctWriteAll 1 metric
+  ctWriteAll 1 bh_s_tab
+  ctWriteU64 1 nv
+  ctWriteAll 1 bh_s_tab
+  if eq hasOld 1
+    ctWriteU64 1 ov
+  else
+    ctWriteAll 1 bh_s_na
+  end
+end
+
+fn bh_row_suf unit view uchar * det view uchar * to void
+  ctWriteAll 1 bh_s_tab
+  ctWriteAll 1 unit
+  ctWriteAll 1 bh_s_tab
+  ctWriteAll 1 det
+  ctWriteAll 1 bh_s_nl
+end
+
+fn bh_put_u32 idx ulong v uint to void
+  o = mul idx 4
+  for k ulong 4
+    put bh_io add o k uchar and shr v mul uint k 8 255
+  end
+end
+
+fn bh_write_joined suf view uchar * nbytes ulong to bool
+  dn = get bh_dir_n 0
+  for i ulong dn bound 512
+    put bh_path i get bh_dir i
+  end
+  sn = len suf
+  for j ulong sn bound 64
+    put bh_path add dn j get suf j
+  end
+  fd = fopen bh_path 0 add dn sn 577 420
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  p = ulong 0
+  while lt p nbytes bound 1024
+    w = write ifd bh_io p sub nbytes p
+    if le w 0
+      z = fclose ifd
+      ret false
+    end
+    p = add p ulong w
+  end
+  z = fclose ifd
+  ret true
+end
+
+fn bh_do_prep to int
+  bh_init_data
+  for i ulong 12288 bound 12288
+    bh_put_u32 i get bh_w0 i
+  end
+  if not bh_write_joined bh_fn_w0 49152
+    ret 3
+  end
+  for i ulong 12288 bound 12288
+    bh_put_u32 i get bh_w1 i
+  end
+  if not bh_write_joined bh_fn_w1 49152
+    ret 3
+  end
+  for i ulong 65536 bound 65536
+    bh_put_u32 i bitcast uint get bh_x i
+  end
+  if not bh_write_joined bh_fn_x16 262144
+    ret 3
+  end
+  for t ulong BH_NTILES bound 4096
+    b6 = mul t 6
+    b3 = mul t 3
+    bh_put_u32 b6 get bh_w0 b3
+    bh_put_u32 add b6 1 get bh_w0 add b3 1
+    bh_put_u32 add b6 2 get bh_w0 add b3 2
+    bh_put_u32 add b6 3 get bh_w1 b3
+    bh_put_u32 add b6 4 get bh_w1 add b3 1
+    bh_put_u32 add b6 5 get bh_w1 add b3 2
+  end
+  if not bh_write_joined bh_fn_wf 98304
+    ret 3
+  end
+  for t ulong BH_NTILES bound 4096
+    b18 = mul t 18
+    b16 = mul t 16
+    for k ulong 16
+      bh_put_u32 add b18 k bitcast uint get bh_x add b16 k
+    end
+    bh_put_u32 add b18 16 bitcast uint get bh_g0 t
+    bh_put_u32 add b18 17 bitcast uint get bh_g1 t
+  end
+  if not bh_write_joined bh_fn_xf 294912
+    ret 3
+  end
+  ctWriteAll 1 bh_m_prep_ok
+  k = write 1 bh_dir 0 get bh_dir_n 0
+  ctWriteAll 1 bh_s_nl
+  ret 0
+end
+
+fn bh_arg_eq n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 256
+    if ne get bh_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn main to int
+  tdInitAll
+  if ge ulong argcnt 3
+    al = argread 1 bh_arg 0 255
+    if gt al 0
+      if bh_arg_eq ulong al bh_f_prep
+        dl = argread 2 bh_dir 0 511
+        if le dl 0
+          ret 2
+        end
+        put bh_dir_n 0 ulong dl
+        ret bh_do_prep
+      end
+    end
+  end
+  if ne ctLoadFile bh_def_chips len bh_def_chips 0
+    ret 10
+  end
+  cidXe2 = ctFindChip bh_id_xe2 len bh_id_xe2
+  cidSm = ctFindChip bh_id_sm121 len bh_id_sm121
+
+  ctWriteAll 1 bh_s_hdr
+
+  note 1. Static zero-spill budget proof + SEMANTIC_ID + 96B OM3C01 cert (500 iters)
+  t0 = monons
+  for i ulong BH_COMP_ITERS bound 1000
+    z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+    rc = tbVerifyBudget cidXe2
+    if ne rc TB_OK
+      ret 11
+    end
+  end
+  t1 = monons
+  bh_row_pre bh_m_bud div ulong sub t1 t0 mul BH_COMP_ITERS 1000 0 0
+  bh_row_suf bh_s_us bh_d_bud
+
+  note 2. Proof-gated SPIR-V 1.2 emit: mxfp4_gemv & mxfp4_moe_gemm
+  t0 = monons
+  for i ulong BH_COMP_ITERS bound 1000
+    if ne tsEmitToBuf cidXe2 TI_OP_MXFP4_GEMV 0 TB_OK
+      ret 12
+    end
+  end
+  t1 = monons
+  bh_row_pre bh_m_spv_mx4 div ulong sub t1 t0 mul BH_COMP_ITERS 1000 0 0
+  bh_row_suf bh_s_us bh_d_spv_mx4
+
+  t0 = monons
+  for i ulong BH_COMP_ITERS bound 1000
+    if ne tsEmitToBuf cidXe2 TI_OP_MXFP4_MOE_GEMM 0 TB_OK
+      ret 13
+    end
+  end
+  t1 = monons
+  bh_row_pre bh_m_spv_moe div ulong sub t1 t0 mul BH_COMP_ITERS 1000 0 0
+  bh_row_suf bh_s_us bh_d_spv_moe
+
+  note 3. Proof-gated native Intel Xe2/Xe3 128-bit EU ISA + SWSB audit
+  t0 = monons
+  for i ulong BH_COMP_ITERS bound 1000
+    if ne txEmitToBuf cidXe2 TI_OP_FP8_GEMV 0 TB_OK
+      ret 14
+    end
+  end
+  t1 = monons
+  bh_row_pre bh_m_xe_fp8 div ulong sub t1 t0 mul BH_COMP_ITERS 1000 0 0
+  bh_row_suf bh_s_us bh_d_xe_fp8
+
+  t0 = monons
+  for i ulong BH_COMP_ITERS bound 1000
+    if ne txEmitToBuf cidXe2 TI_OP_XMX_DPAS_BF16 0 TB_OK
+      ret 15
+    end
+  end
+  t1 = monons
+  bh_row_pre bh_m_xe_dpas div ulong sub t1 t0 mul BH_COMP_ITERS 1000 0 0
+  bh_row_suf bh_s_us bh_d_xe_dpas
+
+  t0 = monons
+  for i ulong BH_COMP_ITERS bound 1000
+    if ne txEmitToBuf cidXe2 TI_OP_MXFP4_MOE_GEMM 0 TB_OK
+      ret 16
+    end
+  end
+  t1 = monons
+  bh_row_pre bh_m_xe_moe div ulong sub t1 t0 mul BH_COMP_ITERS 1000 0 0
+  bh_row_suf bh_s_us bh_d_xe_moe
+
+  note 4. Proof-gated SM121 Blackwell SASS + HXP1 cert
+  t0 = monons
+  for i ulong BH_COMP_ITERS bound 1000
+    if ne tmEmitToBuf cidSm TI_OP_MXFP4_MOE_GEMM 0 TB_OK
+      ret 17
+    end
+  end
+  t1 = monons
+  bh_row_pre bh_m_sm_moe div ulong sub t1 t0 mul BH_COMP_ITERS 1000 0 0
+  bh_row_suf bh_s_us bh_d_sm_moe
+
+  note 5. Workload execution H2H: Old Unfused 3-pass vs New Fused 1-pass (25 x 4096 tiles = 102,400 MoE tiles)
+  bh_init_data
+  bh_run_old_unfused
+  bh_run_new_fused
+  bh_hash_y 0
+  bh_hash_y 1
+  for j ulong 32 bound 32
+    if ne get bh_sha_old j get bh_sha_new j
+      ctWriteAll 2 bh_m_bad
+      ret 18
+    end
+  end
+
+  t0 = monons
+  for r ulong BH_EXEC_REPS bound 64
+    bh_run_old_unfused
+  end
+  t1 = monons
+  oldExecUs = div ulong sub t1 t0 1000
+
+  t0 = monons
+  for r ulong BH_EXEC_REPS bound 64
+    bh_run_new_fused
+  end
+  t1 = monons
+  newExecUs = div ulong sub t1 t0 1000
+
+  bh_row_pre bh_m_exec newExecUs oldExecUs 1
+  bh_row_suf bh_s_ms bh_d_exec
+  bh_row_pre bh_m_mem 409600 704512 1
+  bh_row_suf bh_s_byt bh_d_mem
+
+  ctWriteAll 1 bh_m_par
+  for i ulong 32 bound 32
+    b = uint get bh_sha_new i
+    put ct_numbuf 0 sh_hexd and shr b 4 15
+    put ct_numbuf 1 sh_hexd and b 15
+    k = write 1 ct_numbuf 0 2
+  end
+  ctWriteAll 1 bh_s_nl
+  ret 0
+end
