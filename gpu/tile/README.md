@@ -4,7 +4,7 @@
 
 Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, zero Python scaffolding).
 
-## Architecture (Milestones 1-4: IR + Budget Proof + SPIR-V 1.2 + Xe2/Xe3/Xe3P ISA + SM121 SASS)
+## Architecture (Milestones 1-5: Complete Proof-Carrying Tile Compiler & 3-Lock Gate)
 
 | Unit | Role |
 | --- | --- |
@@ -17,6 +17,7 @@ Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, 
 | `gpu/tile/run_gb10.om` | Static Zero-CUDA AArch64 ELF executor (`ldd: not a dynamic executable`) for live 48-SM GB10 dispatch (`--host-only` safe check + `run` mode on physical GB10). |
 | `gpu/tile/oracle.om` | Standalone 0-ULP IEEE-754 CPU reference oracle and bit-exact comparator (`tile_oracle`) for `mxfp4_moe_gemm` (`4096` tiles, `67/67` + `1/1` mutant extinction). |
 | `gpu/tile/tilec.om` | Standalone CLI (`check`, `emit-spv`, `emit-xe`, `emit-sm121`, `verify-cert`, `matrix`, `selftest`) runnable on Linux AArch64, Apple Silicon macOS, and static Linux x86-64. |
+| `gpu/tile/gate.om` | Unified 3-lock verification gate combining Lock 1 (static zero-spill + `OM3C01`), Lock 2 (SPIR-V + Xe2/Xe3/Xe3P + SM121), and Lock 3 (8-attack OM-4 adversarial breaker + Immortal Omega `OMGN01` zero-regression ratchet). |
 
 ## Build & Verify
 
@@ -75,9 +76,9 @@ chmod +x /tmp/tilec && codesign -s - -f /tmp/tilec
 | `75` | OM-3 unit-domain overflow (`dom_units > 1`). |
 | `76` | OM-3 `ObserverMask` violation (`obs_mask != 0x01`). |
 
-## Honest Hardware Scope (Milestones 1-4)
+## Honest Hardware Scope (Milestones 1-5)
 
-- Milestones 1-4 (`gpu/tile/{ir,budget,emit_spv,emit_xe,emit_sm121,run_gb10,oracle,tilec}.om`) are `HOST_VERIFIED` / `ISA-VALIDATED` across Apple Silicon macOS (`a64macos`), DGX Spark Linux (`a64linux`), and `EXERCISED_EMULATED` static `x86linux` ELF (`qemu-x86_64`), including formal SM121 Monk Antibodies #1-#17 verification (`hazards=0`) and stall-underflow / tamper mutant rejection.
+- Milestones 1-5 (`gpu/tile/{ir,budget,emit_spv,emit_xe,emit_sm121,run_gb10,oracle,tilec,gate}.om`) are `HOST_VERIFIED` / `ISA-VALIDATED` across Apple Silicon macOS (`a64macos`), DGX Spark Linux (`a64linux`), and `EXERCISED_EMULATED` static `x86linux` ELF (`qemu-x86_64`), including formal SM121 Monk Antibodies #1-#17 verification (`hazards=0`), 8-attack OM-4 adversarial breaker, and `OMGN01` zero-regression ratchet.
 - Physical Intel GPU execution: `NOT_RUN`.
 - Physical AMD GPU execution: `NOT_RUN`.
 - Physical NVIDIA GB10 SM121 execution: `BLOCKED_HARDWARE` (on 2026-12-16, Spark booted with `nvidia` kernel module blacklisted for IORT/VFIO boot work per `BOARD.md` `BLOCKED_BOOT_IORT_REQUIRED`; static Zero-CUDA `run_gb10` binary is built and `--host-only` verified ready for live 48-SM dispatch once GB10 driver/VFIO is active).
