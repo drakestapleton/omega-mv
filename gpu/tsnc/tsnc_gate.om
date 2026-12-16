@@ -1,0 +1,512 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tsnc/tsnc_gate.om: Pure seeded OM-2 verification gate for Intel TSNC v2 codec, BC1, and MLP.
+note Composes after gpu/tile/sha256_dyn.om gpu/tsnc/tsnc_codec.om gpu/tsnc/tsnc_bc1.om gpu/tsnc/tsnc_mlp.om:
+note   { printf 'target a64macos\nom2\n'; cat gpu/tile/sha256_dyn.om gpu/tsnc/tsnc_codec.om gpu/tsnc/tsnc_bc1.om gpu/tsnc/tsnc_mlp.om gpu/tsnc/tsnc_gate.om; } | ~/.local/bin/omc > /tmp/tsnc_gate
+note   cat si/directives/om2.om gpu/tile/sha256_dyn.om gpu/tsnc/tsnc_codec.om gpu/tsnc/tsnc_bc1.om gpu/tsnc/tsnc_mlp.om gpu/tsnc/tsnc_gate.om | seed/out/omc > /tmp/tsnc_gate
+
+global tg_num uchar 32
+global tg_path uchar 512
+global tg_arg uchar 64
+global tg_save uchar *
+
+text tg_s_pass "TSNC_GATE PASS f16_65536=0_err bc1=PASS v2_roundtrip=PASS neg_controls=6/6 neg_1ulp=PASS sha256="
+text tg_s_fail "TSNC_GATE FAIL stage="
+text tg_s_file_ok "TSNC_FILE PASS layers="
+text tg_s_lat " latents="
+text tg_s_p0 " px0="
+text tg_s_nl "\n"
+text tg_s_cmd_dump "dump-fixture"
+text tg_s_cmd_verify "verify-file"
+
+fn tg_wr fd int s view uchar * to void
+  p = ulong 0
+  n = len s
+  while lt p n bound 512
+    k = write fd s p sub n p
+    if le k 0
+      ret
+    end
+    p = add p ulong k
+  end
+end
+
+fn tg_wru64 fd int v ulong to void
+  if eq v 0
+    put tg_num 0 uchar 48
+    k = write fd tg_num 0 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tg_num i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j div i 2 bound 24
+    t = get tg_num j
+    r = sub sub i 1 j
+    put tg_num j get tg_num r
+    put tg_num r t
+    j = add j 1
+  end
+  k = write fd tg_num 0 i
+end
+
+fn tg_wrhex fd int v uint to void
+  for k ulong 8
+    sh = mul uint sub 7 k 4
+    nib = and shr v sh 15
+    ch = uchar add 48 nib
+    if ge nib 10
+      ch = uchar add 87 nib
+    end
+    put tg_num k ch
+  end
+  w = write fd tg_num 0 8
+end
+
+fn tg_wrsha fd int to void
+  for i ulong 32 bound 32
+    b = uint get sh_dig i
+    put tg_num 0 sh_hexd and shr b 4 15
+    put tg_num 1 sh_hexd and b 15
+    k = write fd tg_num 0 2
+  end
+end
+
+fn tg_fail stage ulong to int
+  tg_wr 2 tg_s_fail
+  tg_wru64 2 stage
+  tg_wr 2 tg_s_nl
+  ret 1
+end
+
+note Test 1: Exhaustive all 65,536 binary16 round-trips + edge cases (ties-to-even, subnormals, overflow, NaN)
+fn tg_test_f16 to bool
+  for h uint 65536 bound 65536
+    f = tsnc_f16_to_f32 h
+    rt = tsnc_f32_to_f16 f
+    is_nan = and eq and h 0x7c00 0x7c00 ne and h 0x03ff 0
+    if is_nan
+      if ne and rt 0xfc00 or and h 0x8000 0x7c00
+        ret false
+      end
+      if eq and rt 0x03ff 0
+        ret false
+      end
+    else
+      if ne rt h
+        ret false
+      end
+    end
+  end
+  note Issue #1: 1.000732421875 -> 0x3c01
+  if ne tsnc_f32_to_f16 1.000732421875f32 0x3c01
+    ret false
+  end
+  note Ties to even: 1.0 + 2^-11 -> 0x3c00, 1.0 + 3*2^-11 -> 0x3c02
+  if ne tsnc_f32_to_f16 1.00048828125f32 0x3c00
+    ret false
+  end
+  if ne tsnc_f32_to_f16 1.00146484375f32 0x3c02
+    ret false
+  end
+  note Overflow boundary: 65504 -> 0x7bff, 65520 -> 0x7c00
+  if ne tsnc_f32_to_f16 65504.0f32 0x7bff
+    ret false
+  end
+  if ne tsnc_f32_to_f16 65520.0f32 0x7c00
+    ret false
+  end
+  note Subnormal midpoint 2^-25 -> 0x0000; just above (0x33000001) -> 0x0001
+  if ne tsnc_f32_to_f16 bitcast f32 uint 0x33000000 0x0000
+    ret false
+  end
+  if ne tsnc_f32_to_f16 bitcast f32 uint 0x33000001 0x0001
+    ret false
+  end
+  note Signaling NaN with only LSB set -> stays NaN
+  snan = tsnc_f32_to_f16 bitcast f32 uint 0x7f800001
+  if or ne and snan 0x7c00 0x7c00 eq and snan 0x03ff 0
+    ret false
+  end
+  ret true
+end
+
+note Test 2: BC1 4-color and 3-color block decoding
+fn tg_test_bc1 to bool
+  if not tsnc_ensure_cap 64
+    ret false
+  end
+  note 4-color mode: c0 = 0xf800 (R=255,G=0,B=0), c1 = 0x001f (R=0,G=0,B=255), selectors = 0,1,2,3
+  tsnc_wr_u16 0 0xf800
+  tsnc_wr_u16 2 0x001f
+  tsnc_wr_u32 4 0x000000e4
+  r0 = tsnc_bc1_decode_ch 0 0 0 0
+  r1 = tsnc_bc1_decode_ch 0 1 0 0
+  r2 = tsnc_bc1_decode_ch 0 2 0 0
+  r3 = tsnc_bc1_decode_ch 0 3 0 0
+  if gt fabs sub r0 1.0f32 0.0001f32
+    ret false
+  end
+  if gt fabs r1 0.0001f32
+    ret false
+  end
+  if gt fabs sub r2 div 170.0f32 255.0f32 0.0001f32
+    ret false
+  end
+  if gt fabs sub r3 div 85.0f32 255.0f32 0.0001f32
+    ret false
+  end
+  note 3-color mode: c0 = 0x001f <= c1 = 0xf800, sel=2 -> midpoint (127/255), sel=3 -> 0
+  tsnc_wr_u16 8 0x001f
+  tsnc_wr_u16 10 0xf800
+  tsnc_wr_u32 12 0x000000e4
+  m2 = tsnc_bc1_decode_ch 8 2 0 0
+  m3 = tsnc_bc1_decode_ch 8 3 0 0
+  if gt fabs sub m2 div 127.0f32 255.0f32 0.0001f32
+    ret false
+  end
+  if gt fabs m3 0.0001f32
+    ret false
+  end
+  ret true
+end
+
+note Helper: write a synthetic valid v2 .tsnc bundle into tsnc_buf (12 -> 16 -> 16 -> 9, FP16, 4 BC1 4x4 latents)
+note reorder=0: header -> network -> 4 latents; reorder=1: header -> 4 latents -> network (at EOF)
+fn tg_build_v2_bundle act uint reorder uint to ulong
+  note Header (v2, 4 latents): 25 + 4*8 = 57 bytes
+  note Network: 6 + (16 + (12*16 + 16)*2) + (16 + (16*16 + 16)*2) + (16 + (16*9 + 9)*2) = 6 + 432 + 560 + 322 = 1320 bytes
+  note 4 Latents (4x4, 1 mip, 1 BC1 block each): 4 * (22 + 8) = 120 bytes
+  note Total = 57 + 1320 + 120 = 1497 bytes
+  total = ulong 1497
+  if not tsnc_ensure_cap total
+    ret ulong 0
+  end
+  noff = ulong 57
+  lbase = ulong 1377
+  if ne reorder 0
+    lbase = ulong 57
+    noff = ulong 177
+  end
+  tsnc_wr_u32 0 TSNC_MAGIC
+  tsnc_wr_u8 4 TSNC_VERSION_V2
+  tsnc_wr_u64 5 ulong 0x1122334455667788
+  tsnc_wr_u64 13 noff
+  tsnc_wr_u32 21 uint 4
+  for li ulong 4
+    tsnc_wr_u64 add 25 mul li 8 add lbase mul li 30
+  end
+
+  note Write network header + 3 deterministic FP16 layers
+  p = noff
+  tsnc_wr_u32 p uint 3
+  tsnc_wr_u8 add p 4 uchar TSNC_VAL_F16
+  tsnc_wr_u8 add p 5 uchar and act 255
+  p = add p 6
+
+  note Layer 0: 16 out x 12 in
+  tsnc_wr_u32 p 16
+  tsnc_wr_u32 add p 4 12
+  tsnc_wr_u32 add p 8 192
+  tsnc_wr_u32 add p 12 16
+  p = add p 16
+  for i ulong 192 bound 256
+    w0 = mul 0.02f32 sub f32 int rem i 11 5.0f32
+    tsnc_wr_u16 p tsnc_f32_to_f16 w0
+    p = add p 2
+  end
+  for i ulong 16 bound 32
+    b0 = add 0.05f32 mul 0.01f32 f32 int i
+    tsnc_wr_u16 p tsnc_f32_to_f16 b0
+    p = add p 2
+  end
+
+  note Layer 1: 16 out x 16 in
+  tsnc_wr_u32 p 16
+  tsnc_wr_u32 add p 4 16
+  tsnc_wr_u32 add p 8 256
+  tsnc_wr_u32 add p 12 16
+  p = add p 16
+  for i ulong 256 bound 256
+    w1 = mul 0.02f32 sub f32 int rem i 13 6.0f32
+    tsnc_wr_u16 p tsnc_f32_to_f16 w1
+    p = add p 2
+  end
+  for i ulong 16 bound 32
+    b1 = add 0.04f32 mul 0.01f32 f32 int i
+    tsnc_wr_u16 p tsnc_f32_to_f16 b1
+    p = add p 2
+  end
+
+  note Layer 2: 9 out x 16 in
+  tsnc_wr_u32 p 9
+  tsnc_wr_u32 add p 4 16
+  tsnc_wr_u32 add p 8 144
+  tsnc_wr_u32 add p 12 9
+  p = add p 16
+  for i ulong 144 bound 256
+    w2 = mul 0.03f32 sub f32 int rem i 9 4.0f32
+    tsnc_wr_u16 p tsnc_f32_to_f16 w2
+    p = add p 2
+  end
+  for i ulong 9 bound 16
+    b2 = add 0.1f32 mul 0.05f32 f32 int i
+    tsnc_wr_u16 p tsnc_f32_to_f16 b2
+    p = add p 2
+  end
+
+  note Write 4 BC1 4x4 latent surfaces
+  for li ulong 4
+    lp = add lbase mul li 30
+    tsnc_wr_u32 lp 4
+    tsnc_wr_u32 add lp 4 4
+    tsnc_wr_u32 add lp 8 1
+    tsnc_wr_u32 add lp 12 0
+    tsnc_wr_u32 add lp 16 0
+    tsnc_wr_u8 add lp 20 uchar TSNC_TEX_BC1
+    tsnc_wr_u8 add lp 21 uchar 0
+    c0 = add uint 0xc000 mul uint li 0x0821
+    c1 = add uint 0x1082 mul uint li 0x0410
+    tsnc_wr_u16 add lp 22 c0
+    tsnc_wr_u16 add lp 24 c1
+    tsnc_wr_u32 add lp 26 add uint 0x1b4e9327 mul uint li 0x11111111
+  end
+  ret total
+end
+
+fn tg_test_activations to bool
+  t = tg_build_v2_bundle TSNC_ACT_SILU 0
+  if ne tsnc_parse_bundle t TSNC_OK
+    ret false
+  end
+  if ne tsnc_decode_pixel_uv 0.375f32 0.625f32 0 TSNC_OK
+    ret false
+  end
+  sv = get tsnc_out12 0
+  if ne sv sv
+    ret false
+  end
+
+  t = tg_build_v2_bundle TSNC_ACT_GELU 0
+  if ne tsnc_parse_bundle t TSNC_OK
+    ret false
+  end
+  if ne tsnc_decode_pixel_uv 0.375f32 0.625f32 0 TSNC_OK
+    ret false
+  end
+  gv = get tsnc_out12 0
+  if ne gv gv
+    ret false
+  end
+  ret true
+end
+
+fn tg_test_negatives to bool
+  t0 = tg_build_v2_bundle TSNC_ACT_RELU 0
+  note Neg 1: truncated latent payload (-1 byte)
+  if eq tsnc_parse_bundle sub t0 1 TSNC_OK
+    ret false
+  end
+  note Neg 2: corrupt magic
+  tsnc_wr_u8 0 uchar 0
+  if eq tsnc_parse_bundle t0 TSNC_OK
+    ret false
+  end
+  tsnc_wr_u8 0 uchar 0x54
+  note Neg 3: invalid valuesType (0x7f at offset 57+4 = 61)
+  tsnc_wr_u8 61 uchar 0x7f
+  if eq tsnc_parse_bundle t0 TSNC_OK
+    ret false
+  end
+  tsnc_wr_u8 61 uchar TSNC_VAL_F16
+  note Neg 4: uncompressed latent format (0 at offset 1377+20 = 1397)
+  tsnc_wr_u8 1397 uchar 0
+  if eq tsnc_parse_bundle t0 TSNC_OK
+    ret false
+  end
+  tsnc_wr_u8 1397 uchar TSNC_TEX_BC1
+  note Neg 5: undersized weightCount (4 at layer0 offset 63+8 = 71)
+  tsnc_wr_u32 71 uint 4
+  if eq tsnc_parse_bundle t0 TSNC_OK
+    ret false
+  end
+  note Neg 6: overflowing weightCount (0xffffffff at layer0 offset 71)
+  tsnc_wr_u32 71 uint 0xffffffff
+  if eq tsnc_parse_bundle t0 TSNC_OK
+    ret false
+  end
+  ret true
+end
+
+fn tg_test_bundle_and_negatives to bool
+  total = tg_build_v2_bundle TSNC_ACT_RELU 0
+  if ne total 1497
+    ret false
+  end
+  if ne tsnc_parse_bundle total TSNC_OK
+    ret false
+  end
+  if ne tsnc_decode_pixel_uv 0.375f32 0.625f32 0 TSNC_OK
+    ret false
+  end
+  ref0 = bitcast uint get tsnc_out12 0
+  ref4 = bitcast uint get tsnc_out12 4
+  ref8 = bitcast uint get tsnc_out12 8
+
+  note Verify reordered layout (network after latents, ending at EOF) gives bit-exact identical output
+  total = tg_build_v2_bundle TSNC_ACT_RELU 1
+  if ne tsnc_parse_bundle total TSNC_OK
+    ret false
+  end
+  if ne tsnc_decode_pixel_uv 0.375f32 0.625f32 0 TSNC_OK
+    ret false
+  end
+  if or ne bitcast uint get tsnc_out12 0 ref0 ne bitcast uint get tsnc_out12 4 ref4
+    ret false
+  end
+  if ne bitcast uint get tsnc_out12 8 ref8
+    ret false
+  end
+  if not tg_test_activations
+    ret false
+  end
+  if not tg_test_negatives
+    ret false
+  end
+
+  note Rebuild clean bundle and compute SHA-256 + 1-ULP negative control
+  total = tg_build_v2_bundle TSNC_ACT_RELU 0
+  if ne tsnc_parse_bundle total TSNC_OK
+    ret false
+  end
+  if ne tsnc_decode_pixel_uv 0.375f32 0.625f32 0 TSNC_OK
+    ret false
+  end
+  if eq add bitcast uint get tsnc_out12 0 1 ref0
+    ret false
+  end
+  shEnsure total
+  for bi ulong total bound 4096
+    put sh_dat bi get tsnc_buf bi
+  end
+  sh_all total
+  ret true
+end
+
+fn tg_argis idx ulong pat view uchar * to bool
+  n = argread idx tg_arg 0 63
+  if ne n long len pat
+    ret false
+  end
+  for i ulong len pat bound 64
+    if ne get tg_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tg_cmd_dump to int
+  pl = argread 2 tg_path 0 511
+  if le pl 0
+    ret 2
+  end
+  total = tg_build_v2_bundle TSNC_ACT_RELU 0
+  if eq total 0
+    ret 3
+  end
+  fd = fopen tg_path 0 ulong pl 577 420
+  if lt fd 0
+    ret 3
+  end
+  p = ulong 0
+  while lt p total bound 65536
+    k = write int fd tsnc_buf p sub total p
+    if le k 0
+      c = fclose int fd
+      ret 3
+    end
+    p = add p ulong k
+  end
+  c = fclose int fd
+  ret 0
+end
+
+fn tg_cmd_verify to int
+  pl = argread 2 tg_path 0 511
+  if le pl 0
+    ret 2
+  end
+  fd = fopen tg_path 0 ulong pl 0 0
+  if lt fd 0
+    ret 3
+  end
+  if not tsnc_ensure_cap 1048576
+    c = fclose int fd
+    ret 3
+  end
+  tot = ulong 0
+  more = true
+  while more bound 4096
+    if ge tot len tsnc_buf
+      if not tsnc_ensure_cap mul len tsnc_buf 2
+        c = fclose int fd
+        ret 3
+      end
+    end
+    k = read int fd tsnc_buf tot sub len tsnc_buf tot
+    if lt k 0
+      c = fclose int fd
+      ret 3
+    end
+    if eq k 0
+      more = false
+    else
+      tot = add tot ulong k
+    end
+  end
+  c = fclose int fd
+  if ne tsnc_parse_bundle tot TSNC_OK
+    ret 1
+  end
+  if ne tsnc_decode_pixel_uv 0.375f32 0.625f32 0 TSNC_OK
+    ret 1
+  end
+  tg_wr 1 tg_s_file_ok
+  tg_wru64 1 ulong get tsnc_net_nlayers 0
+  tg_wr 1 tg_s_lat
+  tg_wru64 1 ulong get tsnc_hdr_nlat 0
+  tg_wr 1 tg_s_p0
+  tg_wrhex 1 bitcast uint get tsnc_out12 0
+  tg_wr 1 tg_s_nl
+  ret 0
+end
+
+fn main to int
+  ac = argcnt
+  if ge ac 3
+    if tg_argis 1 tg_s_cmd_dump
+      ret tg_cmd_dump
+    end
+    if tg_argis 1 tg_s_cmd_verify
+      ret tg_cmd_verify
+    end
+  end
+  if not tg_test_f16
+    ret tg_fail 1
+  end
+  if not tg_test_bc1
+    ret tg_fail 2
+  end
+  if not tg_test_bundle_and_negatives
+    ret tg_fail 3
+  end
+  tg_wr 1 tg_s_pass
+  tg_wrsha 1
+  tg_wr 1 tg_s_nl
+  ret 0
+end

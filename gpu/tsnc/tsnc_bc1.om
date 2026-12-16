@@ -1,0 +1,108 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tsnc/tsnc_bc1.om: Pure seeded OM-2 BC1 4x4 block decoder and latent bilinear/trilinear sampler.
+
+fn tsnc_rgb565_ch c uint ch uint to uint
+  if eq ch 0
+    r5 = and shr c 11 31
+    ret or shl r5 3 shr r5 2
+  end
+  if eq ch 1
+    g6 = and shr c 5 63
+    ret or shl g6 2 shr g6 4
+  end
+  b5 = and c 31
+  ret or shl b5 3 shr b5 2
+end
+
+note Decode a single channel (0=R, 1=G, 2=B) at local texel (lx, ly) inside a BC1 block at byte offset boff
+fn tsnc_bc1_decode_ch boff ulong lx uint ly uint ch uint to f32
+  c0 = tsnc_rd_u16 boff
+  c1 = tsnc_rd_u16 add boff 2
+  idx_bits = tsnc_rd_u32 add boff 4
+  tidx = add mul ly 4 lx
+  sel = and shr idx_bits mul tidx 2 3
+  e0 = tsnc_rgb565_ch c0 ch
+  e1 = tsnc_rgb565_ch c1 ch
+  v = uint 0
+  if eq sel 0
+    v = e0
+  else
+    if eq sel 1
+      v = e1
+    else
+      if gt c0 c1
+        if eq sel 2
+          v = div add mul 2 e0 e1 3
+        else
+          v = div add e0 mul 2 e1 3
+        end
+      else
+        if eq sel 2
+          v = div add e0 e1 2
+        else
+          v = uint 0
+        end
+      end
+    end
+  end
+  ret div f32 v 255.0f32
+end
+
+fn tsnc_mip_dim base uint m uint to uint
+  d = shr base m
+  if eq d 0
+    ret uint 1
+  end
+  ret d
+end
+
+note Sample a single integer pixel (px, py) at mip level m of latent surface li, channel ch
+fn tsnc_latent_texel_ch li ulong m uint px uint py uint ch uint to f32
+  mw = tsnc_mip_dim get tsnc_lat_w li m
+  px = tsnc_clamp_u px mw
+  py = tsnc_clamp_u py tsnc_mip_dim get tsnc_lat_h li m
+  boff = mul ulong div py 4 ulong div add mw 3 4
+  boff = add boff ulong div px 4
+  boff = mul boff TSNC_BC1_BYTES
+  boff = add boff get tsnc_lat_moff add mul li 15 ulong m
+  boff = add boff get tsnc_lat_doff li
+  ret tsnc_bc1_decode_ch boff rem px 4 rem py 4 ch
+end
+
+fn tsnc_uv_coord uv f32 dim uint to f32
+  p = sub mul uv f32 dim 0.5f32
+  if lt p 0.0f32
+    ret 0.0f32
+  end
+  ret p
+end
+
+fn tsnc_clamp_u v uint lim uint to uint
+  if ge v lim
+    ret sub lim 1
+  end
+  ret v
+end
+
+fn tsnc_lerp_row li ulong m uint y uint u f32 ch uint to f32
+  mw = tsnc_mip_dim get tsnc_lat_w li m
+  pxf = tsnc_uv_coord u mw
+  x0 = tsnc_clamp_u uint pxf mw
+  x1 = tsnc_clamp_u add x0 1 mw
+  fx = fmin fmax sub pxf f32 x0 0.0f32 1.0f32
+  v0 = tsnc_latent_texel_ch li m x0 y ch
+  v1 = tsnc_latent_texel_ch li m x1 y ch
+  ret fma fx sub v1 v0 v0
+end
+
+note Bilinear sample of latent surface li at UV (u, v) in [0,1], mip level m, channel ch
+fn tsnc_latent_bilinear_ch li ulong m uint u f32 v f32 ch uint to f32
+  mh = tsnc_mip_dim get tsnc_lat_h li m
+  pyf = tsnc_uv_coord v mh
+  y0 = tsnc_clamp_u uint pyf mh
+  y1 = tsnc_clamp_u add y0 1 mh
+  fy = fmin fmax sub pyf f32 y0 0.0f32 1.0f32
+  top = tsnc_lerp_row li m y0 u ch
+  bot = tsnc_lerp_row li m y1 u ch
+  ret fma fy sub bot top top
+end
