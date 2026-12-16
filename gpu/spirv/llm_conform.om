@@ -6,9 +6,10 @@ note   mxfp4_gemv     nrows=16384; W=3*u32/row (16 OCP MXFP4 E2M1 nibbles + E8M0
 note   rope_f32       npairs=65536; X=131072 f32, CS=131072 f32, Y=131072 f32
 note   sdpa_tile      ntiles=4096; QKV=36*f32/tile, MASK=4*f32/tile (includes -inf causal masks), OUT=16384 f32
 note   xmx_dpas_bf16  ntiles=1024 (16384 SIMD16 lanes); A=8*u16/lane, B=8*u32/lane, C=8*f32/lane -> D=131072 f32
+note   gdn_step       ntiles=4096; S=16*f32/tile, PARAMS=16*f32/tile (q,k,v,g,beta,0,0), OUT=16384 f32
 note
 note Usage:
-note   llm_conform in fp8_gemv|mxfp4_gemv|rope_f32|sdpa_tile IN0.bin IN1.bin
+note   llm_conform in fp8_gemv|mxfp4_gemv|rope_f32|sdpa_tile|gdn_step IN0.bin IN1.bin
 note   llm_conform in xmx_dpas_bf16 A.bin B.bin C.bin
 note   llm_conform ref <kernel> OUT.bin
 note   llm_conform check <kernel> OUT.bin
@@ -25,6 +26,7 @@ text k_mx4 "mxfp4_gemv"
 text k_rope "rope_f32"
 text k_sdpa "sdpa_tile"
 text k_xmx "xmx_dpas_bf16"
+text k_gdn "gdn_step"
 text tcf "CONFORM "
 text tn " n="
 text twr " wrong="
@@ -40,6 +42,7 @@ const NMX4 ulong 16384
 const NROPE ulong 65536
 const NSDPA ulong 4096
 const NXMX_TILES ulong 1024
+const NGDN ulong 4096
 const POISON uint 4290838510
 
 global gio uchar 2097152
@@ -651,6 +654,60 @@ end
 ret acc
 end
 
+note ---- Kernel 5: gdn_step (Gated Delta Network 4x4 recurrent state step) ----
+note Strictly nonzero, non-unit dyadic floats {-0.875,-0.625,-0.375,-0.125,+0.125,+0.375,+0.625,+0.875}
+fn gdn_nz idx ulong to f32
+r = rem idx 8
+ret mul 0.125f32 sub mul 2.0f32 f32 r 7.0f32
+end
+
+fn gdn_s t ulong i ulong j ulong to f32
+ret gdn_nz add mul 7 t add mul 3 i add mul 5 j 1
+end
+
+fn gdn_q t ulong i ulong to f32
+ret gdn_nz add mul 11 t add mul 3 i 2
+end
+
+fn gdn_k t ulong i ulong to f32
+ret gdn_nz add mul 13 t add mul 5 i 3
+end
+
+fn gdn_v t ulong j ulong to f32
+ret gdn_nz add mul 17 t add mul 7 j 4
+end
+
+fn gdn_g t ulong to f32
+r = rem add mul 5 t 1 4
+ret add 0.5f32 mul 0.125f32 f32 r
+end
+
+fn gdn_beta t ulong to f32
+r = rem add mul 3 t 2 4
+ret add 0.125f32 mul 0.125f32 f32 r
+end
+
+fn gdn_ref t ulong to void
+gv = gdn_g t
+bv = gdn_beta t
+for j ulong 4
+for i ulong 4
+put gsc i mul gv gdn_s t i j
+end
+pred = mul get gsc 0 gdn_k t 0
+pred = add pred mul get gsc 1 gdn_k t 1
+pred = add pred mul get gsc 2 gdn_k t 2
+pred = add pred mul get gsc 3 gdn_k t 3
+err = sub gdn_v t j pred
+delta = mul bv err
+y0 = mul add get gsc 0 mul gdn_k t 0 delta gdn_q t 0
+y1 = mul add get gsc 1 mul gdn_k t 1 delta gdn_q t 1
+y2 = mul add get gsc 2 mul gdn_k t 2 delta gdn_q t 2
+y3 = mul add get gsc 3 mul gdn_k t 3 delta gdn_q t 3
+put goa j add add add y0 y1 y2 y3
+end
+end
+
 note ---- Kernel dispatch: inputs ----
 fn do_in to int
 k = get gst 0
@@ -739,6 +796,32 @@ end
 wrfile 4 mul mul NSDPA 4 4
 ret 0
 end
+if eq k 5
+note gdn_step: IN0=S(16*NGDN f32), IN1=PARAMS(16*NGDN f32)
+for t ulong NGDN bound 4096
+base = mul t 16
+for i ulong 4
+for j ulong 4
+putf32 add base add mul i 4 j gdn_s t i j
+end
+end
+end
+wrfile 3 mul mul NGDN 16 4
+for t ulong NGDN bound 4096
+base = mul t 16
+for i ulong 4
+putf32 add base i gdn_q t i
+putf32 add base add 4 i gdn_k t i
+putf32 add base add 8 i gdn_v t i
+end
+putf32 add base 12 gdn_g t
+putf32 add base 13 gdn_beta t
+putf32 add base 14 0.0f32
+putf32 add base 15 0.0f32
+end
+wrfile 4 mul mul NGDN 16 4
+ret 0
+end
 note xmx_dpas_bf16: A(8*16*NXMX u16), B(8*16*NXMX u32), C(8*16*NXMX f32)
 for t ulong NXMX_TILES bound 1024
 for l ulong 16
@@ -786,7 +869,10 @@ end
 if eq k 3
 ret mul NSDPA 4
 end
+if eq k 4
 ret mul mul NXMX_TILES 16 8
+end
+ret mul NGDN 4
 end
 
 fn kname_out to void
@@ -807,7 +893,11 @@ if eq k 3
 ot k_sdpa
 ret
 end
+if eq k 4
 ot k_xmx
+ret
+end
+ot k_gdn
 end
 
 fn fill_ref to void
@@ -844,6 +934,7 @@ end
 end
 ret
 end
+if eq k 4
 for t ulong NXMX_TILES bound 1024
 xmx_load_tile t
 for l ulong 16
@@ -851,6 +942,14 @@ gid = add mul t 16 l
 for m ulong 8
 putf32 add mul gid 8 m xmx_d_elem t m l
 end
+end
+end
+ret
+end
+for t ulong NGDN bound 4096
+gdn_ref t
+for j ulong 4
+putf32 add mul t 4 j get goa j
 end
 end
 end
@@ -977,6 +1076,26 @@ end
 end
 end
 end
+if eq k 5
+for t ulong NGDN bound 4096
+gdn_ref t
+for j ulong 4
+idx = add mul t 4 j
+got = getu32 idx
+want = bitcast uint get goa j
+if eq got POISON
+unwr = add unwr 1
+end
+if ne got want
+if not hasf
+first = idx
+hasf = true
+end
+wrong = add wrong 1
+end
+end
+end
+end
 put gst 1 0
 ot tcf
 kname_out
@@ -1016,6 +1135,9 @@ ret 3
 end
 if argis ai k_xmx
 ret 4
+end
+if argis ai k_gdn
+ret 5
 end
 fail 2 tuse
 ret 99
