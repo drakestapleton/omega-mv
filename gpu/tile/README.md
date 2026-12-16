@@ -4,7 +4,7 @@
 
 Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, zero Python scaffolding).
 
-## Architecture (Milestones 1-3: IR + Budget Proof + SPIR-V 1.2 + Native Xe2/Xe3/Xe3P 128-bit EU ISA)
+## Architecture (Milestones 1-4: IR + Budget Proof + SPIR-V 1.2 + Xe2/Xe3/Xe3P ISA + SM121 SASS)
 
 | Unit | Role |
 | --- | --- |
@@ -13,8 +13,10 @@ Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, 
 | `gpu/tile/budget.om` | Static zero-spill register-budget verifier (`raRunWithBudget` + `raVerifyComplete`), physical contract gate (`SMEM`, `NGPR`, `SUBGROUP`, `MMA`, `L2`, Omega X `<= 25%` L0I crystallization cap, OM-3 `ObserverMask=0x01` + unit-domain checks), and 96-byte `OM3C01` certificate emitter/verifier (`rc=61` on any 1-bit tamper or invariant breach). |
 | `gpu/tile/emit_spv.om` | Proof-gated Tile-to-SPIR-V 1.2 OpenCL backend for all 7 unified recipes, including flagship fused 2-expert top-2 gated `mxfp4_moe_gemm` (single-pass register-resident `x[0..15]`, register-only E2M1+E8M0 bit-shift unpack, `ContractionOff`, chip-table `SubgroupSize=8/16`). Refuses fail-closed (`rc=72`) before emission if any physical budget fails. |
 | `gpu/tile/emit_xe.om` | Proof-gated native Intel Xe2/Xe3/Xe3P 128-bit EU ISA backend (`IGC ModelXe2.hpp` opcodes, `Op::DPAS=0x59`, `< 2 ms` cold compile) with independent SWSB scoreboard, GRF-ceiling, L0I-cap, and EOT verifier (`txAuditXeIsa` kills zero-SWSB mutants with `rc=72`). |
+| `gpu/tile/emit_sm121.om` | Proof-gated native NVIDIA Blackwell SM121 128-bit SASS backend (`om/encoder/bw_enc_sm121.om`, zero CUDA/PTX/nvcc) emitting `mxfp4_moe_gemm` (`604` insts, `9,728 B`, `max_reg=54 < 62`), `mxfp4_gemv`, and `rope_f32` plus `HXP1` certificates verified by `seed/helix/monk_check.om` (Antibodies #1-#17, `hazards=0`). |
+| `gpu/tile/run_gb10.om` | Static Zero-CUDA AArch64 ELF executor (`ldd: not a dynamic executable`) for live 48-SM GB10 dispatch (`--host-only` safe check + `run` mode on physical GB10). |
 | `gpu/tile/oracle.om` | Standalone 0-ULP IEEE-754 CPU reference oracle and bit-exact comparator (`tile_oracle`) for `mxfp4_moe_gemm` (`4096` tiles, `67/67` + `1/1` mutant extinction). |
-| `gpu/tile/tilec.om` | Standalone CLI (`check`, `emit-spv`, `emit-xe`, `verify-cert`, `matrix`, `selftest`) runnable on Linux AArch64, Apple Silicon macOS, and static Linux x86-64. |
+| `gpu/tile/tilec.om` | Standalone CLI (`check`, `emit-spv`, `emit-xe`, `emit-sm121`, `verify-cert`, `matrix`, `selftest`) runnable on Linux AArch64, Apple Silicon macOS, and static Linux x86-64. |
 
 ## Build & Verify
 
@@ -26,16 +28,19 @@ cat si/directives/om2.om \
   seed/ng/target/target_desc.om \
   seed/ng/target/chips_tsv.om \
   seed/ng/target/regalloc.om \
+  om/encoder/bw_enc_sm121.om \
   gpu/tile/ir.om \
   gpu/tile/budget.om \
   gpu/tile/emit_spv.om \
   gpu/tile/emit_xe.om \
+  gpu/tile/emit_sm121.om \
   gpu/tile/tilec.om | seed/out/omc > /tmp/tilec
 cat si/directives/om2.om seed/ng/sha256.om gpu/tile/oracle.om | seed/out/omc > /tmp/tile_oracle
 chmod +x /tmp/tilec /tmp/tile_oracle
 /tmp/tilec selftest --chips seed/ng/target/chips.tsv
 /tmp/tilec emit-spv --chips seed/ng/target/chips.tsv --chip intel-xe2 --op mxfp4_moe_gemm --out /tmp/moe_xe2.spv --cert /tmp/moe.om3c
 /tmp/tilec emit-xe --chips seed/ng/target/chips.tsv --chip intel-xe2 --op mxfp4_moe_gemm --out /tmp/moe_xe2.bin
+/tmp/tilec emit-sm121 --chips seed/ng/target/chips.tsv --chip sm121 --op mxfp4_moe_gemm --out /tmp/moe_sm121.sass --hxp /tmp/moe_sm121.hxp
 /tmp/tilec verify-cert /tmp/moe.om3c
 /tmp/tile_oracle selftest
 ```
@@ -48,10 +53,12 @@ chmod +x /tmp/tilec /tmp/tile_oracle
   seed/ng/target/target_desc.om \
   seed/ng/target/chips_tsv.om \
   seed/ng/target/regalloc.om \
+  om/encoder/bw_enc_sm121.om \
   gpu/tile/ir.om \
   gpu/tile/budget.om \
   gpu/tile/emit_spv.om \
   gpu/tile/emit_xe.om \
+  gpu/tile/emit_sm121.om \
   gpu/tile/tilec.om; } | ~/.local/bin/omc > /tmp/tilec
 chmod +x /tmp/tilec && codesign -s - -f /tmp/tilec
 /tmp/tilec selftest --chips seed/ng/target/chips.tsv
@@ -68,9 +75,9 @@ chmod +x /tmp/tilec && codesign -s - -f /tmp/tilec
 | `75` | OM-3 unit-domain overflow (`dom_units > 1`). |
 | `76` | OM-3 `ObserverMask` violation (`obs_mask != 0x01`). |
 
-## Honest Hardware Scope (Milestones 1-3)
+## Honest Hardware Scope (Milestones 1-4)
 
-- Milestones 1-3 (`gpu/tile/{ir,budget,emit_spv,emit_xe,oracle,tilec}.om`) are `HOST_VERIFIED` / `ISA-VALIDATED` across Apple Silicon macOS (`a64macos`), DGX Spark Linux (`a64linux`), and `EXERCISED_EMULATED` static `x86linux` ELF (`qemu-x86_64`).
+- Milestones 1-4 (`gpu/tile/{ir,budget,emit_spv,emit_xe,emit_sm121,run_gb10,oracle,tilec}.om`) are `HOST_VERIFIED` / `ISA-VALIDATED` across Apple Silicon macOS (`a64macos`), DGX Spark Linux (`a64linux`), and `EXERCISED_EMULATED` static `x86linux` ELF (`qemu-x86_64`), including formal SM121 Monk Antibodies #1-#17 verification (`hazards=0`) and stall-underflow / tamper mutant rejection.
 - Physical Intel GPU execution: `NOT_RUN`.
 - Physical AMD GPU execution: `NOT_RUN`.
-- Physical NVIDIA GB10 SM121 GPU execution of emitted tile kernels: `NOT_RUN` in Milestones 1-3 (scheduled for Milestone 4).
+- Physical NVIDIA GB10 SM121 execution: `BLOCKED_HARDWARE` (on 2026-12-16, Spark booted with `nvidia` kernel module blacklisted for IORT/VFIO boot work per `BOARD.md` `BLOCKED_BOOT_IORT_REQUIRED`; static Zero-CUDA `run_gb10` binary is built and `--host-only` verified ready for live 48-SM dispatch once GB10 driver/VFIO is active).

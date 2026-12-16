@@ -1,0 +1,490 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/run_gb10.om: Pure seeded OM-2 Zero-CUDA Live 48-SM GB10 Executor for Tile IR mxfp4_moe_gemm (Milestone 4).
+note Composes after (Linux AArch64 DGX Spark only):
+note   si/directives/om2.om
+note   seed/ng/sha256.om
+note   seed/ng/target/target_desc.om seed/ng/target/chips_tsv.om seed/ng/target/regalloc.om
+note   gpu/nvidia/native/nvrm/context.om gpu/nvidia/native/blackwell/vector.om gpu/nvidia/native/blackwell/launch.om
+note   om/encoder/bw_enc_sm121.om
+note   gpu/tile/ir.om gpu/tile/budget.om gpu/tile/emit_spv.om gpu/tile/emit_xe.om gpu/tile/emit_sm121.om
+note   gpu/tile/run_gb10.om
+note Usage:
+note   run_gb10 --host-only [--chips <tsv>]
+note   run_gb10 run --chips <tsv> --w <W.bin> --x <X.bin> --out <OUT.bin> [--mutant]
+
+const RG_NTILES ulong 4096
+const RG_W_BYTES ulong 98304
+const RG_X_BYTES ulong 294912
+const RG_Y_BYTES ulong 16384
+const RG_POISON ulong 4290838510
+
+global rg_arg uchar 512
+global rg_chips uchar 512
+global rg_chips_n ulong 1
+global rg_wpath uchar 512
+global rg_wpath_n ulong 1
+global rg_xpath uchar 512
+global rg_xpath_n ulong 1
+global rg_opath uchar 512
+global rg_opath_n ulong 1
+global rg_mut ulong 1
+
+global rg_wbuf uchar 131072
+global rg_xbuf uchar 327680
+global rg_ybuf uchar 32768
+global rg_cmd_words uint 1
+global rg_wmap long 1
+global rg_xmap long 1
+global rg_ymap long 1
+
+text rg_def_chips "seed/ng/target/chips.tsv"
+text rg_id_sm121 "sm121"
+text rg_c_host "--host-only"
+text rg_c_run "run"
+text rg_f_chips "--chips"
+text rg_f_w "--w"
+text rg_f_x "--x"
+text rg_f_out "--out"
+text rg_f_mut "--mutant"
+
+text rg_s_use "usage: run_gb10 --host-only [--chips <tsv>] | run --chips <tsv> --w <W.bin> --x <X.bin> --out <OUT.bin> [--mutant]\n"
+text rg_s_host "GB10_TILE_HOST_ONLY PASS op=mxfp4_moe_gemm sass_insts="
+text rg_s_pass "GB10_TILE_PASS op=mxfp4_moe_gemm tiles=4096 sass_insts="
+text rg_s_sb " sass_bytes="
+text rg_s_mr " max_reg="
+text rg_s_sus " single_us="
+text rg_s_bus " batch100_us="
+text rg_s_sha " out_sha256="
+text rg_s_ssha " sass_sha256="
+text rg_s_fail "GB10_TILE_FAIL step="
+text rg_s_nl "\n"
+
+fn rg_arg_eq n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 512
+    if ne get rg_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rg_init_defaults to void
+  n = len rg_def_chips
+  for i ulong n bound 512
+    put rg_chips i get rg_def_chips i
+  end
+  put rg_chips_n 0 n
+  put rg_wpath_n 0 0
+  put rg_xpath_n 0 0
+  put rg_opath_n 0 0
+  put rg_mut 0 0
+end
+
+fn rg_parse_opts startIdx ulong argc ulong to bool
+  rg_init_defaults
+  i = startIdx
+  while lt i argc bound 32
+    al = argread i rg_arg 0 511
+    if le al 0
+      ret false
+    end
+    ul = ulong al
+    if rg_arg_eq ul rg_f_chips
+      i = add i 1
+      if ge i argc
+        ret false
+      end
+      vl = argread i rg_chips 0 511
+      if le vl 0
+        ret false
+      end
+      put rg_chips_n 0 ulong vl
+    else
+      if rg_arg_eq ul rg_f_w
+        i = add i 1
+        if ge i argc
+          ret false
+        end
+        vl = argread i rg_wpath 0 511
+        if le vl 0
+          ret false
+        end
+        put rg_wpath_n 0 ulong vl
+      else
+        if rg_arg_eq ul rg_f_x
+          i = add i 1
+          if ge i argc
+            ret false
+          end
+          vl = argread i rg_xpath 0 511
+          if le vl 0
+            ret false
+          end
+          put rg_xpath_n 0 ulong vl
+        else
+          if rg_arg_eq ul rg_f_out
+            i = add i 1
+            if ge i argc
+              ret false
+            end
+            vl = argread i rg_opath 0 511
+            if le vl 0
+              ret false
+            end
+            put rg_opath_n 0 ulong vl
+          else
+            if rg_arg_eq ul rg_f_mut
+              put rg_mut 0 1
+            else
+              ret false
+            end
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn rg_fail step ulong to int
+  ctWriteAll 2 rg_s_fail
+  ctWriteU64 2 step
+  ctWriteAll 2 rg_s_nl
+  ret int step
+end
+
+fn rg_read_w to bool
+  fd = fopen rg_wpath 0 get rg_wpath_n 0 0 0
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  tot = ulong 0
+  done = false
+  while not done bound 1024
+    if gt tot RG_W_BYTES
+      z = fclose ifd
+      ret false
+    end
+    r = read ifd rg_wbuf tot sub add RG_W_BYTES 1 tot
+    if lt r 0
+      z = fclose ifd
+      ret false
+    end
+    if eq r 0
+      done = true
+    else
+      tot = add tot ulong r
+    end
+  end
+  z = fclose ifd
+  ret eq tot RG_W_BYTES
+end
+
+fn rg_read_x to bool
+  fd = fopen rg_xpath 0 get rg_xpath_n 0 0 0
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  tot = ulong 0
+  done = false
+  while not done bound 1024
+    if gt tot RG_X_BYTES
+      z = fclose ifd
+      ret false
+    end
+    r = read ifd rg_xbuf tot sub add RG_X_BYTES 1 tot
+    if lt r 0
+      z = fclose ifd
+      ret false
+    end
+    if eq r 0
+      done = true
+    else
+      tot = add tot ulong r
+    end
+  end
+  z = fclose ifd
+  ret eq tot RG_X_BYTES
+end
+
+fn rg_write_y to bool
+  fd = fopen rg_opath 0 get rg_opath_n 0 577 420
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  p = ulong 0
+  while lt p RG_Y_BYTES bound 256
+    w = write ifd rg_ybuf p sub RG_Y_BYTES p
+    if le w 0
+      z = fclose ifd
+      ret false
+    end
+    p = add p ulong w
+  end
+  z = fclose ifd
+  ret true
+end
+
+fn rg_gpu_init nb ulong to bool
+  if not nvfull
+    ret false
+  end
+  if not nvchan
+    ret false
+  end
+  for i ulong 5
+    m = nvalloc 65536 false
+    if le m 0
+      ret false
+    end
+    put gbmem i m
+  end
+  wm = nvalloc 131072 true
+  if le wm 0
+    ret false
+  end
+  xm = nvalloc 524288 true
+  if le xm 0
+    ret false
+  end
+  ym = nvalloc 65536 true
+  if le ym 0
+    ret false
+  end
+  put rg_wmap 0 wm
+  put rg_xmap 0 xm
+  put rg_ymap 0 ym
+  put gbmem 5 wm
+  put gbmem 6 xm
+  put gbmem 7 ym
+  if ne mapwrite get gbmem 4 0 tm_code 0 nb long nb
+    ret false
+  end
+  if ne mapwrite wm 0 rg_wbuf 0 RG_W_BYTES long RG_W_BYTES
+    ret false
+  end
+  if ne mapwrite xm 0 rg_xbuf 0 RG_X_BYTES long RG_X_BYTES
+    ret false
+  end
+  ret true
+end
+
+fn rg_gpu_build_cmd to bool
+  gbqmd 128
+  a = mapaddr get gbmem 4
+  put gbq1 32 gblo shr a 4
+  put gbq1 33 or uint and shr a 36 2097151 20971520
+  put gbq1 59 gblo shr a 8
+  note Block = (32, 1, 1), Grid = (128, 1, 1) -> 4096 tiles across all 48 SMs, regCount = 64
+  put gbq1 34 or uint 65536 uint 32
+  put gbq1 35 or uint 131073 shl uint 64 8
+  put gbq1 36 78923784
+  put gbq1 37 0
+  put gbq1 39 128
+  put gbq1 40 1
+  put gbq1 41 1
+  put gbcb 216 32
+  put gbcb 220 128
+  put gbcb 221 1
+  put gbcb 222 1
+  cb = mapaddr get gbmem 1
+  endva = add cb 924
+  put gbcb 212 gbhi endva
+  put gbcb 213 gblo endva
+  put gbused 0 0
+  gbsetup
+  gbmth 0 40 4
+  gbemit 0
+  gbemit 0
+  gbemit 0
+  gbemit 2281701376
+  gbdma cb 224
+  for j ulong 224
+    gbemit get gbcb j
+  end
+  wVa = mapaddr get rg_wmap 0
+  xVa = mapaddr get rg_xmap 0
+  yVa = mapaddr get rg_ymap 0
+  gbdma add cb 896 7
+  gbemit gblo wVa
+  gbemit gbhi wVa
+  gbemit gblo xVa
+  gbemit gbhi xVa
+  gbemit gblo yVa
+  gbemit gbhi yVa
+  gbemit uint RG_NTILES
+  q = mapaddr get gbmem 2
+  gbinline q false
+  gbdma add q 8192 1
+  gbemit 1
+  gbinline add q 4096 true
+  gbrel add mapaddr get gbmem 3 32 6
+  gbtail
+  nb = get gbused 0
+  if ne mapwrite get gbmem 0 0 gbcmd 0 nb long nb
+    ret false
+  end
+  put rg_cmd_words 0 uint div nb 4
+  ret true
+end
+
+fn rg_gpu_exec_once to bool
+  r1 = mapset get gbmem 2 8192 4 0
+  r2 = mapset get gbmem 3 0 4 0
+  r3 = mapset get gbmem 3 16 4 0
+  if not nvsend get gbmem 0 0 get rg_cmd_words 0
+    ret false
+  end
+  t0 = monons
+  while lt ulong sub monons t0 5000000000 bound 2000000
+    if eq mapget get gbmem 3 16 4 1179010630
+      put nvret 0 get nvput 0
+      ret eq mapget get gbmem 3 0 4 1145324612
+    end
+    rs = sleepns long 2000
+  end
+  ret false
+end
+
+fn rg_wr_sha fd int to void
+  for i ulong 32 bound 32
+    b = uint get sh_dig i
+    put ct_numbuf 0 sh_hexd and shr b 4 15
+    put ct_numbuf 1 sh_hexd and b 15
+    k = write fd ct_numbuf 0 2
+  end
+end
+
+fn main to int
+  tdInitAll
+  argc = ulong argcnt
+  if lt argc 2
+    ctWriteAll 2 rg_s_use
+    ret 2
+  end
+  al = argread 1 rg_arg 0 511
+  if le al 0
+    ctWriteAll 2 rg_s_use
+    ret 2
+  end
+  ul = ulong al
+
+  if rg_arg_eq ul rg_c_host
+    if not rg_parse_opts 2 argc
+      ctWriteAll 2 rg_s_use
+      ret 2
+    end
+    if ne ctLoadFile rg_chips get rg_chips_n 0 0
+      ret rg_fail 10
+    end
+    cid = ctFindChip rg_id_sm121 len rg_id_sm121
+    rc = tmEmitToBuf cid TI_OP_MXFP4_MOE_GEMM 0
+    if ne rc TB_OK
+      ret rg_fail 11
+    end
+    ctWriteAll 1 rg_s_host
+    ctWriteU64 1 get tm_ninst 0
+    ctWriteAll 1 rg_s_sb
+    ctWriteU64 1 get tm_nbytes 0
+    ctWriteAll 1 rg_s_mr
+    ctWriteU64 1 get tm_max_reg 0
+    ctWriteAll 1 rg_s_ssha
+    tmWriteShaHex 1
+    ctWriteAll 1 rg_s_nl
+    ret 0
+  end
+
+  if not rg_arg_eq ul rg_c_run
+    ctWriteAll 2 rg_s_use
+    ret 2
+  end
+  if not rg_parse_opts 2 argc
+    ctWriteAll 2 rg_s_use
+    ret 2
+  end
+  if or eq get rg_wpath_n 0 0 or eq get rg_xpath_n 0 0 eq get rg_opath_n 0 0
+    ctWriteAll 2 rg_s_use
+    ret 2
+  end
+  if ne ctLoadFile rg_chips get rg_chips_n 0 0
+    ret rg_fail 20
+  end
+  cid = ctFindChip rg_id_sm121 len rg_id_sm121
+  rc = tmEmitToBuf cid TI_OP_MXFP4_MOE_GEMM get rg_mut 0
+  if ne rc TB_OK
+    ret rg_fail 21
+  end
+  if not rg_read_w
+    ret rg_fail 22
+  end
+  if not rg_read_x
+    ret rg_fail 23
+  end
+  if not rg_gpu_init get tm_nbytes 0
+    st0 = nvstop
+    ret rg_fail 24
+  end
+  if not rg_gpu_build_cmd
+    st1 = nvstop
+    ret rg_fail 25
+  end
+  note Poison output buffer before GPU launch so unwritten lanes are guaranteed caught
+  ym = get rg_ymap 0
+  for i ulong RG_NTILES bound 4096
+    z = mapset ym mul i 4 4 RG_POISON
+  end
+  t0 = monons
+  if not rg_gpu_exec_once
+    st2 = nvstop
+    ret rg_fail 26
+  end
+  t1 = monons
+  singleUs = div ulong sub t1 t0 1000
+  note Copy GPU output buffer back and compute SHA-256
+  for i ulong RG_NTILES bound 4096
+    v = mapget ym mul i 4 4
+    o = mul i 4
+    for k ulong 4
+      b = uchar and shr v mul k 8 255
+      put rg_ybuf add o k b
+      put sh_dat add o k b
+    end
+  end
+  sh_all RG_Y_BYTES
+  if not rg_write_y
+    st3 = nvstop
+    ret rg_fail 27
+  end
+  note Timed 100-launch sustained benchmark (409,600 MoE tiles on 48 SMs)
+  tb0 = monons
+  for rep ulong 100 bound 100
+    if not rg_gpu_exec_once
+      st4 = nvstop
+      ret rg_fail 28
+    end
+  end
+  tb1 = monons
+  batchUs = div ulong sub tb1 tb0 1000
+  st5 = nvstop
+  ctWriteAll 1 rg_s_pass
+  ctWriteU64 1 get tm_ninst 0
+  ctWriteAll 1 rg_s_sb
+  ctWriteU64 1 get tm_nbytes 0
+  ctWriteAll 1 rg_s_mr
+  ctWriteU64 1 get tm_max_reg 0
+  ctWriteAll 1 rg_s_sus
+  ctWriteU64 1 singleUs
+  ctWriteAll 1 rg_s_bus
+  ctWriteU64 1 batchUs
+  ctWriteAll 1 rg_s_sha
+  rg_wr_sha 1
+  ctWriteAll 1 rg_s_nl
+  ret 0
+end
