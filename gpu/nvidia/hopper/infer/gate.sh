@@ -24,6 +24,7 @@ for f in \
   "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k3.om" \
   "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k4.om" \
   "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v3_chunk.om" \
+  "$ROOT/gpu/tile/sm90_kern.om" \
   "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_table.om" \
   "$ROOT/gpu/nvidia/hopper/infer/launch_nv.om" \
   "$ROOT/gpu/nvidia/hopper/serve/omega_serve_nv.om"; do
@@ -44,6 +45,7 @@ echo "[3/6] Build static x86-64 ELFs (launch-nv-x86, omega-serve-nv, emit-plan-x
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k3.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k4.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v3_chunk.om" \
+    "$ROOT/gpu/tile/sm90_kern.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_table.om" \
     "$ROOT/gpu/nvidia/hopper/infer/launch_nv.om"
 } | "$OMC" > "$TMP/launch-nv-x86"

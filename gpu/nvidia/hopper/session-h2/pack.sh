@@ -57,6 +57,7 @@ echo "[pack] compiling static x86-64 Hopper infer + serve + emit-plan binaries"
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k3.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v2_k4.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_v3_chunk.om" \
+    "$ROOT/gpu/tile/sm90_kern.om" \
     "$ROOT/gpu/nvidia/hopper/infer/sm90_q38_table.om" \
     "$ROOT/gpu/nvidia/hopper/infer/launch_nv.om"
 } > "$work/launch_nv_all.om"
