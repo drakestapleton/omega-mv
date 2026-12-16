@@ -1,0 +1,404 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/flow/transition.om: Single-step deterministic Flow state transitions, credit accounting, lifecycle & distributed failure semantics.
+note Library unit (no om2 header, no fn main; prefix ft_ / FT_). Composes after core/flow/reference.om.
+
+const FT_OK ulong 0
+const FT_ERR_CREDIT ulong 90
+const FT_ERR_CONSERVATION ulong 91
+const FT_ERR_LIFT_RETENTION ulong 92
+const FT_ERR_STALE_GEN ulong 93
+const FT_ERR_DUP_COMMIT ulong 94
+const FT_ERR_SILENT_DROP ulong 95
+
+global ft_num uchar 32
+global ft_commits ulong 512
+global ft_ncommits ulong 1
+global ft_reorder_seq ulong 64
+global ft_reorder_val ulong 64
+global ft_reorder_used ulong 64
+global ft_reorder_expect ulong 1
+global ft_reorder_cap ulong 1
+global ft_lift_state ulong 1
+global ft_lift_cancelled ulong 1
+global ft_session_gen ulong 1
+global ft_yield_active ulong 1
+global ft_active_ver ulong 1
+
+text ft_s_ev_adm "E_ADMIT "
+text ft_s_ev_route "E_ROUTE "
+text ft_s_ev_batch "E_BATCH_SEAL "
+text ft_s_ev_disp "E_DISPOSE "
+text ft_s_ev_life "E_LIFECYCLE "
+text ft_s_sp " "
+text ft_s_nl "\n"
+
+fn ft_tr_push_bytes s view uchar * to void
+  n = len s
+  p = get fr_trace_len 0
+  fr_grow_trace add p n
+  for i ulong n bound 256
+    put fr_trace add p i get s i
+  end
+  put fr_trace_len 0 add p n
+end
+
+fn ft_tr_push_u64 v ulong to void
+  if eq v 0
+    p = get fr_trace_len 0
+    fr_grow_trace add p 1
+    put fr_trace p 48
+    put fr_trace_len 0 add p 1
+    ret
+  end
+  x = v
+  i = ulong 0
+  while gt x 0 bound 24
+    put ft_num i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  p = get fr_trace_len 0
+  fr_grow_trace add p i
+  for k ulong i bound 24
+    put fr_trace add p k get ft_num sub sub i 1 k
+  end
+  put fr_trace_len 0 add p i
+end
+
+fn ft_trace_event kind ulong a ulong b ulong c ulong to void
+  tk = add get fr_stat 13 1
+  put fr_stat 13 tk
+  put fr_stat 12 add get fr_stat 12 1
+  ft_tr_push_u64 tk
+  ft_tr_push_bytes ft_s_sp
+  if eq kind 0
+    ft_tr_push_bytes ft_s_ev_adm
+  end
+  if eq kind 1
+    ft_tr_push_bytes ft_s_ev_route
+  end
+  if eq kind 2
+    ft_tr_push_bytes ft_s_ev_batch
+  end
+  if eq kind 3
+    ft_tr_push_bytes ft_s_ev_disp
+  end
+  if eq kind 4
+    ft_tr_push_bytes ft_s_ev_life
+  end
+  ft_tr_push_u64 a
+  ft_tr_push_bytes ft_s_sp
+  ft_tr_push_u64 b
+  ft_tr_push_bytes ft_s_sp
+  ft_tr_push_u64 c
+  ft_tr_push_bytes ft_s_nl
+end
+
+fn ft_check_belt_credit b ulong to ulong
+  if ge b get fr_nbelts 0
+    ret FT_ERR_CREDIT
+  end
+  base = mul b FR_BC_STRIDE
+  cap = get fr_bcred base
+  fr_ = get fr_bcred add base 1
+  rs = get fr_bcred add base 2
+  oc = get fr_bcred add base 3
+  if ne add add fr_ rs oc cap
+    ret FT_ERR_CREDIT
+  end
+  ret FT_OK
+end
+
+fn ft_reserve_credit b ulong nbytes ulong to ulong
+  if ge b get fr_nbelts 0
+    ret FT_ERR_CREDIT
+  end
+  base = mul b FR_BC_STRIDE
+  fr_ = get fr_bcred add base 1
+  if eq fr_ 0
+    ret FT_ERR_CREDIT
+  end
+  bb = fi_b_get b 3
+  used = get fr_bcred add base 5
+  if gt nbytes sub bb used
+    ret FT_ERR_CREDIT
+  end
+  put fr_bcred add base 1 sub fr_ 1
+  put fr_bcred add base 2 add get fr_bcred add base 2 1
+  put fr_bcred add base 5 add used nbytes
+  if gt add used nbytes get fr_stat 11
+    put fr_stat 11 add used nbytes
+  end
+  ret ft_check_belt_credit b
+end
+
+fn ft_commit_credit b ulong to ulong
+  base = mul b FR_BC_STRIDE
+  rs = get fr_bcred add base 2
+  if eq rs 0
+    ret FT_ERR_CREDIT
+  end
+  oc = add get fr_bcred add base 3 1
+  put fr_bcred add base 2 sub rs 1
+  put fr_bcred add base 3 oc
+  if gt oc get fr_bcred add base 4
+    put fr_bcred add base 4 oc
+  end
+  ret ft_check_belt_credit b
+end
+
+fn ft_abort_credit b ulong nbytes ulong to ulong
+  base = mul b FR_BC_STRIDE
+  rs = get fr_bcred add base 2
+  if eq rs 0
+    ret FT_ERR_CREDIT
+  end
+  put fr_bcred add base 2 sub rs 1
+  put fr_bcred add base 1 add get fr_bcred add base 1 1
+  used = get fr_bcred add base 5
+  if ge used nbytes
+    put fr_bcred add base 5 sub used nbytes
+  else
+    put fr_bcred add base 5 0
+  end
+  ret ft_check_belt_credit b
+end
+
+fn ft_release_credit b ulong nbytes ulong to ulong
+  base = mul b FR_BC_STRIDE
+  oc = get fr_bcred add base 3
+  if eq oc 0
+    ret FT_ERR_CREDIT
+  end
+  put fr_bcred add base 3 sub oc 1
+  put fr_bcred add base 1 add get fr_bcred add base 1 1
+  used = get fr_bcred add base 5
+  if ge used nbytes
+    put fr_bcred add base 5 sub used nbytes
+  else
+    put fr_bcred add base 5 0
+  end
+  ret ft_check_belt_credit b
+end
+
+fn ft_admit_item val ulong nbytes ulong seq ulong to ulong
+  idx = get fr_nitems 0
+  fr_grow_items mul add idx 1 FR_I_STRIDE
+  base = mul idx FR_I_STRIDE
+  put fr_items base add idx 1
+  put fr_items add base 1 add idx 1
+  put fr_items add base 2 0
+  put fr_items add base 3 1
+  put fr_items add base 4 nbytes
+  put fr_items add base 5 0
+  put fr_items add base 6 FI_OWN_MOVE
+  put fr_items add base 7 get fr_stat 14
+  put fr_items add base 8 seq
+  put fr_items add base 9 val
+  put fr_items add base 10 0
+  put fr_items add base 11 0
+  put fr_items add base 12 FR_ST_INFLIGHT
+  put fr_items add base 13 0
+  put fr_nitems 0 add idx 1
+  put fr_stat 0 add get fr_stat 0 1
+  put fr_stat 1 add get fr_stat 1 1
+  put fr_stat 9 add get fr_stat 9 1
+  ft_trace_event 0 add idx 1 seq nbytes
+  ret idx
+end
+
+fn ft_dispose_item idx ulong disp ulong to ulong
+  base = mul idx FR_I_STRIDE
+  cur = get fr_items add base 12
+  if ne cur FR_ST_INFLIGHT
+    ret FT_ERR_CONSERVATION
+  end
+  if or lt disp FR_ST_DELIVERED gt disp FR_ST_PAUSED
+    ret FT_ERR_CONSERVATION
+  end
+  put fr_items add base 12 disp
+  put fr_stat 1 sub get fr_stat 1 1
+  if eq disp FR_ST_DELIVERED
+    put fr_stat 2 add get fr_stat 2 1
+  end
+  if eq disp FR_ST_REJECTED
+    put fr_stat 3 add get fr_stat 3 1
+  end
+  if eq disp FR_ST_QUARANTINED
+    put fr_stat 4 add get fr_stat 4 1
+  end
+  if eq disp FR_ST_DROPPED_AUTH
+    put fr_stat 5 add get fr_stat 5 1
+  end
+  if eq disp FR_ST_CANCELLED
+    put fr_stat 6 add get fr_stat 6 1
+  end
+  if eq disp FR_ST_PAUSED
+    put fr_stat 7 add get fr_stat 7 1
+  end
+  ft_trace_event 3 add idx 1 disp get fr_items add base 8
+  ret FT_OK
+end
+
+fn ft_check_conservation to ulong
+  adm = get fr_stat 0
+  tot = get fr_stat 1
+  tot = add tot get fr_stat 2
+  tot = add tot get fr_stat 3
+  tot = add tot get fr_stat 4
+  tot = add tot get fr_stat 5
+  tot = add tot get fr_stat 6
+  tot = add tot get fr_stat 7
+  if ne adm tot
+    ret FT_ERR_CONSERVATION
+  end
+  ret FT_OK
+end
+
+fn ft_belt_drop_guard b ulong idx ulong to ulong
+  if ge b get fr_nbelts 0
+    ret FT_ERR_SILENT_DROP
+  end
+  ad = fi_b_get b 8
+  if eq ad 0
+    ret FT_ERR_SILENT_DROP
+  end
+  base = mul b FR_BC_STRIDE
+  put fr_bcred add base 6 add get fr_bcred add base 6 1
+  ret ft_dispose_item idx FR_ST_DROPPED_AUTH
+end
+
+fn ft_lift_reset to void
+  put ft_lift_state 0 FO_LIFT_OWNED
+  put ft_lift_cancelled 0 0
+end
+
+fn ft_lift_advance nxt ulong to ulong
+  cur = get ft_lift_state 0
+  if not fo_lift_valid_step cur nxt
+    ret FT_ERR_LIFT_RETENTION
+  end
+  put ft_lift_state 0 nxt
+  ret FT_OK
+end
+
+fn ft_lift_try_reclaim to ulong
+  if not fo_lift_can_reclaim get ft_lift_state 0
+    ret FT_ERR_LIFT_RETENTION
+  end
+  ret FT_OK
+end
+
+fn ft_lift_cancel to ulong
+  cur = get ft_lift_state 0
+  put ft_lift_cancelled 0 1
+  if eq cur FO_LIFT_IN_FLIGHT
+    note Must retain allocation while in-flight; reclamation refused until completion fence
+    ret FT_OK
+  end
+  if eq cur FO_LIFT_RESERVED
+    put ft_lift_state 0 FO_LIFT_OWNED
+  end
+  ret FT_OK
+end
+
+fn ft_reorder_init cap ulong to void
+  put ft_reorder_expect 0 0
+  c = cap
+  if gt c 64
+    c = ulong 64
+  end
+  put ft_reorder_cap 0 c
+  for i ulong 64 bound 64
+    put ft_reorder_used i 0
+    put ft_reorder_seq i 0
+    put ft_reorder_val i 0
+  end
+end
+
+fn ft_reorder_insert seq ulong val ulong to ulong
+  exp = get ft_reorder_expect 0
+  if lt seq exp
+    ret FT_ERR_DUP_COMMIT
+  end
+  cap = get ft_reorder_cap 0
+  if ge sub seq exp cap
+    ret FT_ERR_CREDIT
+  end
+  slot = rem seq cap
+  if ne get ft_reorder_used slot 0
+    ret FT_ERR_DUP_COMMIT
+  end
+  put ft_reorder_used slot 1
+  put ft_reorder_seq slot seq
+  put ft_reorder_val slot val
+  ret FT_OK
+end
+
+fn ft_reorder_drain to ulong
+  emitted = ulong 0
+  cap = get ft_reorder_cap 0
+  while lt emitted 64 bound 64
+    exp = get ft_reorder_expect 0
+    slot = rem exp cap
+    if eq get ft_reorder_used slot 0
+      break
+    end
+    if ne get ft_reorder_seq slot exp
+      break
+    end
+    fr_out_push64 get ft_reorder_val slot
+    put ft_reorder_used slot 0
+    put ft_reorder_expect 0 add exp 1
+    emitted = add emitted 1
+  end
+  ret emitted
+end
+
+fn ft_commit_reset to void
+  put ft_ncommits 0 0
+  put ft_session_gen 0 1
+  put ft_yield_active 0 0
+  put ft_active_ver 0 1
+end
+
+fn ft_fence_and_commit gen ulong commitId ulong to ulong
+  curGen = get ft_session_gen 0
+  if lt gen curGen
+    put fr_stat 15 add get fr_stat 15 1
+    ret FT_ERR_STALE_GEN
+  end
+  nc = get ft_ncommits 0
+  for i ulong nc bound 512
+    if eq get ft_commits i commitId
+      ret FT_ERR_DUP_COMMIT
+    end
+  end
+  if lt nc 512
+    put ft_commits nc commitId
+    put ft_ncommits 0 add nc 1
+  end
+  ret FT_OK
+end
+
+fn ft_promote_standby to ulong
+  g = add get ft_session_gen 0 1
+  put ft_session_gen 0 g
+  put fr_stat 14 g
+  put ft_yield_active 0 1
+  ft_trace_event 4 1 g 0
+  ret g
+end
+
+fn ft_cutover_component newVer ulong okMigrate ulong to ulong
+  if eq okMigrate 0
+    ft_trace_event 4 2 get ft_active_ver 0 0
+    ret get ft_active_ver 0
+  end
+  g = add get ft_session_gen 0 1
+  put ft_session_gen 0 g
+  put fr_stat 14 g
+  put ft_active_ver 0 newVer
+  ft_trace_event 4 3 newVer g
+  ret newVer
+end
