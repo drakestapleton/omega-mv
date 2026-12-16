@@ -1,0 +1,661 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tsnc/tsnc_train.om: Pure seeded OM-2 Intel TSNC offline trainer (BC1 STE + 3-layer MLP + Adam).
+note Zero C, zero Python, zero DX12, zero PyTorch. Emits standard .tsnc v2 files verified by Intel SDK.
+note Composes after gpu/tile/sha256_dyn.om gpu/tsnc/tsnc_codec.om gpu/tsnc/tsnc_bc1.om gpu/tsnc/tsnc_mlp.om:
+note   { printf 'target a64macos\nom2\n'; cat gpu/tile/sha256_dyn.om gpu/tsnc/tsnc_codec.om gpu/tsnc/tsnc_bc1.om gpu/tsnc/tsnc_mlp.om gpu/tsnc/tsnc_train.om; } | ~/.local/bin/omc > /tmp/tsnc_train
+
+const TR_W ulong 8
+const TR_H ulong 8
+const TR_PIX ulong 64
+const TR_NBLKS ulong 4
+const TR_H0 ulong 16
+const TR_H1 ulong 16
+const TR_OUT ulong 9
+const TR_NPARAMS ulong 633
+const TR_NLAT_PARAMS ulong 352
+
+note Parameter layout in tr_p[0..632]:
+note   Layer 0 weights (12*16=192) at 0,   biases (16) at 192
+note   Layer 1 weights (16*16=256) at 208, biases (16) at 464
+note   Layer 2 weights (16*9=144)  at 480, biases (9)  at 624
+const TR_W0_OFF ulong 0
+const TR_B0_OFF ulong 192
+const TR_W1_OFF ulong 208
+const TR_B1_OFF ulong 464
+const TR_W2_OFF ulong 480
+const TR_B2_OFF ulong 624
+
+note Differentiable BC1 latent layout in tr_lp[0..351] (4 surfaces * 88 params each):
+note   Per surface (88 params): 64 pixel selector logits (0..63) + 4 blocks * 6 endpoint logits (64..87)
+const TR_LAT_STRIDE ulong 88
+
+global tr_target f32 576
+global tr_p f32 633
+global tr_pg f32 633
+global tr_pm f32 633
+global tr_pv f32 633
+
+global tr_lp f32 352
+global tr_lpg f32 352
+global tr_lpm f32 352
+global tr_lpv f32 352
+
+global tr_x f32 12
+global tr_z0 f32 16
+global tr_a0 f32 16
+global tr_z1 f32 16
+global tr_a1 f32 16
+global tr_y f32 9
+global tr_dy f32 9
+global tr_da1 f32 16
+global tr_da0 f32 16
+global tr_dx f32 12
+
+global tr_num uchar 32
+global tr_path uchar 512
+global tr_arg uchar 64
+
+text tr_s_pass "TSNC_TRAIN PASS steps=250 mse_init="
+text tr_s_fin " mse_final="
+text tr_s_exp " mse_exported_tsnc="
+text tr_s_neg " neg_broken_grad=PASS bytes="
+text tr_s_sha " sha256="
+text tr_s_fail "TSNC_TRAIN FAIL stage="
+text tr_s_nl "\n"
+text tr_s_flag_out "--out"
+
+fn tr_wr fd int s view uchar * to void
+  p = ulong 0
+  n = len s
+  while lt p n bound 512
+    k = write fd s p sub n p
+    if le k 0
+      ret
+    end
+    p = add p ulong k
+  end
+end
+
+fn tr_wru64 fd int v ulong to void
+  if eq v 0
+    put tr_num 0 uchar 48
+    k = write fd tr_num 0 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tr_num i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j div i 2 bound 24
+    t = get tr_num j
+    r = sub sub i 1 j
+    put tr_num j get tr_num r
+    put tr_num r t
+    j = add j 1
+  end
+  k = write fd tr_num 0 i
+end
+
+note Print f32 scaled by 10000 as integer milli-tenths (e.g. 0.0123 -> 123e-4)
+fn tr_wr_mse fd int v f32 to void
+  scaled = ulong mul v 1000000.0f32
+  tr_wru64 fd scaled
+  put tr_num 0 uchar 101
+  put tr_num 1 uchar 45
+  put tr_num 2 uchar 54
+  k = write fd tr_num 0 3
+end
+
+fn tr_wrsha fd int to void
+  for i ulong 32 bound 32
+    b = uint get sh_dig i
+    put tr_num 0 sh_hexd and shr b 4 15
+    put tr_num 1 sh_hexd and b 15
+    k = write fd tr_num 0 2
+  end
+end
+
+fn tr_sig x f32 to f32
+  ret div 1.0f32 add 1.0f32 tsnc_exp_f32 neg x
+end
+
+fn tr_q_u v f32 bits uint to uint
+  sc = shl uint 1 bits
+  qv = uint mul v f32 sc
+  if ge qv sc
+    ret sub sc 1
+  end
+  ret qv
+end
+
+fn tr_q_ep v f32 bits uint to uint
+  q = shl tr_q_u v bits sub 8 bits
+  ret add q shr q bits
+end
+
+note Procedural 8x8 9-channel PBR material (correlated Albedo RGB + Normal RGB + ARM RGB)
+fn tr_init_target to void
+  for py ulong 8
+    fy = div f32 py 7.0f32
+    for px ulong 8
+      fx = div f32 px 7.0f32
+      base = mul add mul py 8 px 9
+      diag = mul 0.5f32 add fx fy
+      stripe = 0.2f32
+      if eq and add px py 1 0
+        stripe = 0.8f32
+      end
+      note Albedo RGB
+      put tr_target add base 0 fma 0.6f32 fx 0.2f32
+      put tr_target add base 1 fma 0.5f32 fy 0.25f32
+      put tr_target add base 2 fma 0.4f32 sub 1.0f32 diag 0.3f32
+      note Normal RGB (correlated with stripe + gradient)
+      put tr_target add base 3 fma 0.2f32 stripe 0.4f32
+      put tr_target add base 4 fma 0.2f32 fx 0.4f32
+      put tr_target add base 5 0.9f32
+      note ARM (AO, Roughness, Metalness) correlated with albedo/stripe
+      put tr_target add base 6 fma 0.3f32 diag 0.6f32
+      put tr_target add base 7 fma 0.5f32 stripe 0.2f32
+      put tr_target add base 8 fma 0.7f32 sub 1.0f32 fx 0.15f32
+    end
+  end
+end
+
+fn tr_init_params to void
+  st = uint 0x13579bdf
+  for i ulong TR_NPARAMS bound 1024
+    st = add mul st 1664525 1013904223
+    u = mul f32 shr st 8 5.9604645e-8f32
+    put tr_p i mul 0.3f32 sub u 0.5f32
+    put tr_pg i 0.0f32
+    put tr_pm i 0.0f32
+    put tr_pv i 0.0f32
+  end
+  for li ulong 4
+    base = mul li TR_LAT_STRIDE
+    for i ulong 64
+      st = add mul st 1664525 1013904223
+      u = mul f32 shr st 8 5.9604645e-8f32
+      put tr_lp add base i mul 1.5f32 sub u 0.5f32
+      put tr_lpg add base i 0.0f32
+      put tr_lpm add base i 0.0f32
+      put tr_lpv add base i 0.0f32
+    end
+    for bi ulong 4
+      eb = add add base 64 mul bi 6
+      for ch ulong 3
+        put tr_lp add eb ch 2.0f32
+        put tr_lp add add eb 3 ch -2.0f32
+        put tr_lpg add eb ch 0.0f32
+        put tr_lpg add add eb 3 ch 0.0f32
+        put tr_lpm add eb ch 0.0f32
+        put tr_lpm add add eb 3 ch 0.0f32
+        put tr_lpv add eb ch 0.0f32
+        put tr_lpv add add eb 3 ch 0.0f32
+      end
+    end
+  end
+end
+
+note Forward BC1-quantized latent value for surface li, pixel (px, py), channel ch
+fn tr_lat_fwd_ch li ulong px ulong py ulong ch ulong to f32
+  base = mul li TR_LAT_STRIDE
+  sidx = add base add mul py 8 px
+  bidx = add mul div py 4 2 div px 4
+  e0i = add add add base 64 mul bidx 6 ch
+  e1i = add e0i 3
+  bits = uint 5
+  if eq ch 1
+    bits = uint 6
+  end
+  qs = tr_q_u tr_sig get tr_lp sidx 2
+  qe0 = tr_q_ep tr_sig get tr_lp e0i bits
+  qe1 = tr_q_ep tr_sig get tr_lp e1i bits
+  v = div add mul qe0 sub 3 qs mul qe1 qs 3
+  ret div f32 v 255.0f32
+end
+
+note Straight-through backward into differentiable BC1 endpoints + selector
+fn tr_lat_bwd_pix px ulong py ulong to void
+  bidx = add mul div py 4 2 div px 4
+  pidx = add mul py 8 px
+  for li ulong 4
+    base = mul li TR_LAT_STRIDE
+    sidx = add base pidx
+    ss = tr_sig get tr_lp sidx
+    sg = 0.0f32
+    for ch ulong 3
+      g = get tr_dx add mul li 3 ch
+      e0i = add add add base 64 mul bidx 6 ch
+      e1i = add e0i 3
+      se0 = tr_sig get tr_lp e0i
+      se1 = tr_sig get tr_lp e1i
+      put tr_lpg e0i fma g sub 1.0f32 ss get tr_lpg e0i
+      put tr_lpg e1i fma g ss get tr_lpg e1i
+      sg = fma g sub se1 se0 sg
+    end
+    put tr_lpg sidx add get tr_lpg sidx sg
+  end
+end
+
+fn tr_mlp_fwd_pix px ulong py ulong to void
+  for li ulong 4
+    for ch ulong 3
+      put tr_x add mul li 3 ch tr_lat_fwd_ch li px py ch
+    end
+  end
+  for r ulong TR_H0
+    acc = get tr_p add TR_B0_OFF r
+    for c ulong 12
+      acc = fma get tr_p add TR_W0_OFF add mul c TR_H0 r get tr_x c acc
+    end
+    put tr_z0 r acc
+    put tr_a0 r fmax acc 0.0f32
+  end
+  for r ulong TR_H1
+    acc = get tr_p add TR_B1_OFF r
+    for c ulong TR_H0
+      acc = fma get tr_p add TR_W1_OFF add mul c TR_H1 r get tr_a0 c acc
+    end
+    put tr_z1 r acc
+    put tr_a1 r fmax acc 0.0f32
+  end
+  for r ulong TR_OUT
+    acc = get tr_p add TR_B2_OFF r
+    for c ulong TR_H1
+      acc = fma get tr_p add TR_W2_OFF add mul c TR_OUT r get tr_a1 c acc
+    end
+    put tr_y r acc
+  end
+end
+
+fn tr_mlp_bwd_pix px ulong py ulong to void
+  note Layer 2 backward
+  for c ulong TR_H1
+    put tr_da1 c 0.0f32
+  end
+  for r ulong TR_OUT
+    g = get tr_dy r
+    put tr_pg add TR_B2_OFF r add get tr_pg add TR_B2_OFF r g
+    for c ulong TR_H1
+      wi = add TR_W2_OFF add mul c TR_OUT r
+      put tr_pg wi fma g get tr_a1 c get tr_pg wi
+      put tr_da1 c fma get tr_p wi g get tr_da1 c
+    end
+  end
+  note Layer 1 backward (ReLU derivative)
+  for c ulong TR_H0
+    put tr_da0 c 0.0f32
+  end
+  for r ulong TR_H1
+    g = 0.0f32
+    if gt get tr_z1 r 0.0f32
+      g = get tr_da1 r
+    end
+    put tr_pg add TR_B1_OFF r add get tr_pg add TR_B1_OFF r g
+    for c ulong TR_H0
+      wi = add TR_W1_OFF add mul c TR_H1 r
+      put tr_pg wi fma g get tr_a0 c get tr_pg wi
+      put tr_da0 c fma get tr_p wi g get tr_da0 c
+    end
+  end
+  note Layer 0 backward (ReLU derivative)
+  for c ulong 12
+    put tr_dx c 0.0f32
+  end
+  for r ulong TR_H0
+    g = 0.0f32
+    if gt get tr_z0 r 0.0f32
+      g = get tr_da0 r
+    end
+    put tr_pg add TR_B0_OFF r add get tr_pg add TR_B0_OFF r g
+    for c ulong 12
+      wi = add TR_W0_OFF add mul c TR_H0 r
+      put tr_pg wi fma g get tr_x c get tr_pg wi
+      put tr_dx c fma get tr_p wi g get tr_dx c
+    end
+  end
+  tr_lat_bwd_pix px py
+end
+
+fn tr_eval_mse to f32
+  s = 0.0f32
+  for py ulong 8
+    for px ulong 8
+      tr_mlp_fwd_pix px py
+      tb = mul add mul py 8 px 9
+      for r ulong TR_OUT
+        d = sub get tr_y r get tr_target add tb r
+        s = fma d d s
+      end
+    end
+  end
+  ret div s 576.0f32
+end
+
+fn tr_adam_step step ulong lr_mlp f32 lr_lat f32 inv_b1 f32 inv_b2 f32 to void
+  for i ulong TR_NPARAMS bound 1024
+    g = get tr_pg i
+    m = fma 0.9f32 get tr_pm i mul 0.1f32 g
+    v = fma 0.999f32 get tr_pv i mul 0.001f32 mul g g
+    put tr_pm i m
+    put tr_pv i v
+    upd = div mul m inv_b1 add fsqrt mul v inv_b2 1.0e-8f32
+    put tr_p i sub get tr_p i mul lr_mlp upd
+    put tr_pg i 0.0f32
+  end
+  for i ulong TR_NLAT_PARAMS bound 512
+    g = get tr_lpg i
+    m = fma 0.9f32 get tr_lpm i mul 0.1f32 g
+    v = fma 0.999f32 get tr_lpv i mul 0.001f32 mul g g
+    put tr_lpm i m
+    put tr_lpv i v
+    upd = div mul m inv_b1 add fsqrt mul v inv_b2 1.0e-8f32
+    put tr_lp i sub get tr_lp i mul lr_lat upd
+    put tr_lpg i 0.0f32
+  end
+end
+
+fn tr_run_steps nsteps ulong sign_scale f32 to void
+  b1p = 1.0f32
+  b2p = 1.0f32
+  inv_n = div mul 2.0f32 sign_scale 576.0f32
+  for st ulong nsteps bound 1024
+    for py ulong 8
+      for px ulong 8
+        tr_mlp_fwd_pix px py
+        tb = mul add mul py 8 px 9
+        for r ulong TR_OUT
+          d = sub get tr_y r get tr_target add tb r
+          put tr_dy r mul inv_n d
+        end
+        tr_mlp_bwd_pix px py
+      end
+    end
+    b1p = mul b1p 0.9f32
+    b2p = mul b2p 0.999f32
+    tr_adam_step st 0.025f32 0.06f32 div 1.0f32 sub 1.0f32 b1p div 1.0f32 sub 1.0f32 b2p
+  end
+end
+
+note Pack 16-bit RGB565 from 3 float logits
+fn tr_pack_rgb565 eb ulong to uint
+  r5 = tr_q_u tr_sig get tr_lp eb 5
+  g6 = tr_q_u tr_sig get tr_lp add eb 1 6
+  b5 = tr_q_u tr_sig get tr_lp add eb 2 5
+  ret or or shl r5 11 shl g6 5 b5
+end
+
+note Write one trained BC1 4x4 block at byte offset boff for surface li, block (bx, by)
+fn tr_write_bc1_block boff ulong li ulong bx ulong by ulong to void
+  base = mul li TR_LAT_STRIDE
+  bidx = add mul by 2 bx
+  eb0 = add add base 64 mul bidx 6
+  eb1 = add eb0 3
+  c0 = tr_pack_rgb565 eb0
+  c1 = tr_pack_rgb565 eb1
+  swapped = false
+  if lt c0 c1
+    tmp = c0
+    c0 = c1
+    c1 = tmp
+    swapped = true
+  end
+  idx_bits = uint 0
+  for ly ulong 4
+    for lx ulong 4
+      pidx = add mul add mul by 4 ly 8 add mul bx 4 lx
+      qs = tr_q_u tr_sig get tr_lp add base pidx 2
+      if swapped
+        qs = sub 3 qs
+      end
+      code = uint 0
+      if eq c0 c1
+        code = uint 0
+      else
+        if eq qs 0
+          code = uint 0
+        else
+          if eq qs 1
+            code = uint 2
+          else
+            if eq qs 2
+              code = uint 3
+            else
+              code = uint 1
+            end
+          end
+        end
+      end
+      sh = mul uint add mul ly 4 lx 2
+      idx_bits = or idx_bits shl code sh
+    end
+  end
+  tsnc_wr_u16 boff c0
+  tsnc_wr_u16 add boff 2 c1
+  tsnc_wr_u32 add boff 4 idx_bits
+end
+
+note Export trained weights (FP16) + 4 BC1 8x8 latent surfaces into a standard .tsnc v2 bundle in tsnc_buf
+fn tr_export_v2_bundle to ulong
+  note Header(57) + Network(1320) + 4 Latents(4 * (22 + 32) = 216) = 1593 bytes
+  total = ulong 1593
+  if not tsnc_ensure_cap total
+    ret ulong 0
+  end
+  tsnc_wr_u32 0 TSNC_MAGIC
+  tsnc_wr_u8 4 TSNC_VERSION_V2
+  tsnc_wr_u64 5 ulong 0x0000000000000000
+  tsnc_wr_u64 13 ulong 57
+  tsnc_wr_u32 21 uint 4
+  for li ulong 4
+    tsnc_wr_u64 add 25 mul li 8 add 1377 mul li 54
+  end
+
+  p = ulong 57
+  tsnc_wr_u32 p 3
+  tsnc_wr_u8 add p 4 uchar TSNC_VAL_F16
+  tsnc_wr_u8 add p 5 uchar TSNC_ACT_RELU
+  p = add p 6
+
+  note Layer 0: 16x12
+  tsnc_wr_u32 p 16
+  tsnc_wr_u32 add p 4 12
+  tsnc_wr_u32 add p 8 192
+  tsnc_wr_u32 add p 12 16
+  p = add p 16
+  for i ulong 192 bound 256
+    tsnc_wr_u16 p tsnc_f32_to_f16 get tr_p add TR_W0_OFF i
+    p = add p 2
+  end
+  for i ulong 16 bound 32
+    tsnc_wr_u16 p tsnc_f32_to_f16 get tr_p add TR_B0_OFF i
+    p = add p 2
+  end
+
+  note Layer 1: 16x16
+  tsnc_wr_u32 p 16
+  tsnc_wr_u32 add p 4 16
+  tsnc_wr_u32 add p 8 256
+  tsnc_wr_u32 add p 12 16
+  p = add p 16
+  for i ulong 256 bound 256
+    tsnc_wr_u16 p tsnc_f32_to_f16 get tr_p add TR_W1_OFF i
+    p = add p 2
+  end
+  for i ulong 16 bound 32
+    tsnc_wr_u16 p tsnc_f32_to_f16 get tr_p add TR_B1_OFF i
+    p = add p 2
+  end
+
+  note Layer 2: 9x16
+  tsnc_wr_u32 p 9
+  tsnc_wr_u32 add p 4 16
+  tsnc_wr_u32 add p 8 144
+  tsnc_wr_u32 add p 12 9
+  p = add p 16
+  for i ulong 144 bound 256
+    tsnc_wr_u16 p tsnc_f32_to_f16 get tr_p add TR_W2_OFF i
+    p = add p 2
+  end
+  for i ulong 9 bound 16
+    tsnc_wr_u16 p tsnc_f32_to_f16 get tr_p add TR_B2_OFF i
+    p = add p 2
+  end
+
+  note 4 BC1 8x8 latent surfaces (1 mip, 4 blocks each = 32 bytes data + 22 bytes hdr = 54 bytes)
+  for li ulong 4
+    lp = add 1377 mul li 54
+    tsnc_wr_u32 lp 8
+    tsnc_wr_u32 add lp 4 8
+    tsnc_wr_u32 add lp 8 1
+    tsnc_wr_u32 add lp 12 0
+    tsnc_wr_u32 add lp 16 0
+    tsnc_wr_u8 add lp 20 uchar TSNC_TEX_BC1
+    tsnc_wr_u8 add lp 21 uchar 0
+    for by ulong 2
+      for bx ulong 2
+        boff = add add lp 22 mul add mul by 2 bx 8
+        tr_write_bc1_block boff li bx by
+      end
+    end
+  end
+  ret total
+end
+
+note Measure decoded MSE directly from parsed .tsnc v2 bundle (actual BC1 blocks + FP16 weights)
+fn tr_eval_exported_mse to f32
+  s = 0.0f32
+  for py ulong 8
+    v = div add f32 py 0.5f32 8.0f32
+    for px ulong 8
+      u = div add f32 px 0.5f32 8.0f32
+      rc = tsnc_decode_pixel_uv u v 0
+      if ne rc TSNC_OK
+        ret 999.0f32
+      end
+      tb = mul add mul py 8 px 9
+      for r ulong TR_OUT
+        d = sub get tsnc_out12 r get tr_target add tb r
+        s = fma d d s
+      end
+    end
+  end
+  ret div s 576.0f32
+end
+
+fn tr_argis idx ulong pat view uchar * to bool
+  n = argread idx tr_arg 0 63
+  if ne n long len pat
+    ret false
+  end
+  for i ulong len pat bound 64
+    if ne get tr_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tr_maybe_write_out total ulong to bool
+  if lt argcnt 3
+    ret true
+  end
+  if not tr_argis 1 tr_s_flag_out
+    ret true
+  end
+  pl = argread 2 tr_path 0 511
+  if le pl 0
+    ret false
+  end
+  fd = fopen tr_path 0 ulong pl 577 420
+  if lt fd 0
+    ret false
+  end
+  p = ulong 0
+  while lt p total bound 65536
+    k = write int fd tsnc_buf p sub total p
+    if le k 0
+      c = fclose int fd
+      ret false
+    end
+    p = add p ulong k
+  end
+  c = fclose int fd
+  ret true
+end
+
+fn main to int
+  tr_init_target
+  tr_init_params
+  mse0 = tr_eval_mse
+  tr_run_steps 250 1.0f32
+  mse1 = tr_eval_mse
+  if ge mse1 mul mse0 0.25f32
+    tr_wr 2 tr_s_fail
+    tr_wru64 2 1
+    tr_wr 2 tr_s_nl
+    ret 1
+  end
+
+  total = tr_export_v2_bundle
+  if ne total 1593
+    tr_wr 2 tr_s_fail
+    tr_wru64 2 2
+    tr_wr 2 tr_s_nl
+    ret 2
+  end
+  if ne tsnc_parse_bundle total TSNC_OK
+    tr_wr 2 tr_s_fail
+    tr_wru64 2 3
+    tr_wr 2 tr_s_nl
+    ret 3
+  end
+  mse_exp = tr_eval_exported_mse
+  if ge mse_exp mul mse0 0.25f32
+    tr_wr 2 tr_s_fail
+    tr_wru64 2 4
+    tr_wr 2 tr_s_nl
+    ret 4
+  end
+  if not tr_maybe_write_out total
+    tr_wr 2 tr_s_fail
+    tr_wru64 2 5
+    tr_wr 2 tr_s_nl
+    ret 5
+  end
+
+  shEnsure total
+  for bi ulong total bound 4096
+    put sh_dat bi get tsnc_buf bi
+  end
+  sh_all total
+
+  note Negative control: broken sign-flipped gradient must diverge (mse_bad > mse1 * 4)
+  tr_init_params
+  tr_run_steps 50 -1.0f32
+  mse_bad = tr_eval_mse
+  if le mse_bad mul mse1 4.0f32
+    tr_wr 2 tr_s_fail
+    tr_wru64 2 6
+    tr_wr 2 tr_s_nl
+    ret 6
+  end
+
+  tr_wr 1 tr_s_pass
+  tr_wr_mse 1 mse0
+  tr_wr 1 tr_s_fin
+  tr_wr_mse 1 mse1
+  tr_wr 1 tr_s_exp
+  tr_wr_mse 1 mse_exp
+  tr_wr 1 tr_s_neg
+  tr_wru64 1 total
+  tr_wr 1 tr_s_sha
+  tr_wrsha 1
+  tr_wr 1 tr_s_nl
+  ret 0
+end
