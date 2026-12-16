@@ -6,19 +6,21 @@ note   mxfp4_gemv     OCP MXFP4 E2M1 8-nibbles/u32 bit-shift dequant + E8M0 shar
 note   rope_f32       Rotary Position Embedding (x0*c - x1*s, x0*s + x1*c) on (x0, x1) pairs (A770M/B580/Iris Xe)
 note   sdpa_tile      Scaled Dot-Product Attention 4-key x 4-dim causal/masked tile (-inf safe, Pade [0/2] 0-ULP)
 note   xmx_dpas_bf16  Intel XMX hardware systolic DPAS M=8,N=16,K=16,SG=16 (SPV_INTEL_subgroup_matrix_multiply_accumulate)
+note   gdn_step       Gated Delta Network 4x4 recurrent state step (decay, delta rule, output proj; ContractionOff 0-ULP)
 note
 note Authority: Khronos SPIR-V 1.2 OpenCL Kernel spec + SPV_INTEL_subgroup_matrix_multiply_accumulate.
-note Usage: llm_emit fp8_gemv|mxfp4_gemv|rope_f32|sdpa_tile|xmx_dpas_bf16 [mutant]
+note Usage: llm_emit fp8_gemv|mxfp4_gemv|rope_f32|sdpa_tile|xmx_dpas_bf16|gdn_step [mutant]
 note Exit: 0 module written to stdout; 2 usage; 3 stdout write failed. Traps exit 100 + code.
 om2
 
-text tuse "usage: llm_emit fp8_gemv|mxfp4_gemv|rope_f32|sdpa_tile|xmx_dpas_bf16 [mutant]\n"
+text tuse "usage: llm_emit fp8_gemv|mxfp4_gemv|rope_f32|sdpa_tile|xmx_dpas_bf16|gdn_step [mutant]\n"
 text tio "llm_emit: stdout write failed\n"
 text k_fp8 "fp8_gemv"
 text k_mx4 "mxfp4_gemv"
 text k_rope "rope_f32"
 text k_sdpa "sdpa_tile"
 text k_xmx "xmx_dpas_bf16"
+text k_gdn "gdn_step"
 text tmut "mutant"
 text tocls "OpenCL.std"
 text txmxext "SPV_INTEL_subgroup_matrix_multiply_accumulate"
@@ -177,7 +179,11 @@ if eq k 3
 wstr k_sdpa
 ret
 end
+if eq k 4
 wstr k_xmx
+ret
+end
+wstr k_gdn
 end
 
 fn knamewc to uint
@@ -194,7 +200,10 @@ end
 if eq k 3
 ret strwc k_sdpa
 end
+if eq k 4
 ret strwc k_xmx
+end
+ret strwc k_gdn
 end
 
 fn emit_hdr to void
@@ -871,6 +880,76 @@ stf gep IPF32 IP2 bin IU64 128 base off ev
 end
 end
 
+note Kernel 5: gdn_step (state_in[16*g..16*g+15], params[16*g..16*g+15], out[4*g..4*g+3])
+note Gated Delta Network 4x4 recurrent state step (0-ULP ContractionOff):
+note   params layout: q[0..3], k[0..3], v[0..3], g (12), beta (13), pad (14..15)
+note   For each j in 0..3:
+note     sd[i]   = g * S[i,j]
+note     pred    = ((sd[0]*k[0] + sd[1]*k[1]) + sd[2]*k[2]) + sd[3]*k[3]
+note     delta   = beta * (v[j] - pred)
+note     sn[i]   = sd[i] + k[i] * delta
+note     out[j]  = ((sn[0]*q[0] + sn[1]*q[1]) + sn[2]*q[2]) + sn[3]*q[3]
+fn body_gdn gid uint to void
+sbase = bin IU64 132 gid IC64_16
+obase = bin IU64 132 gid IC64_4
+note Load q[0..3] -> gtmp[10..13], k[0..3] -> gtmp[14..17], v[0..3] -> gtmp[18..21], g -> gtmp[22], beta -> gtmp[23]
+for i ulong 4
+qoff = un IU64 113 add ICU0 uint i
+put gtmp add 10 i ldf gep IPF32 IP1 bin IU64 128 sbase qoff
+koff = un IU64 113 add ICU0 uint add 4 i
+put gtmp add 14 i ldf gep IPF32 IP1 bin IU64 128 sbase koff
+voff = un IU64 113 add ICU0 uint add 8 i
+put gtmp add 18 i ldf gep IPF32 IP1 bin IU64 128 sbase voff
+end
+goff = un IU64 113 ICU12
+put gtmp 22 ldf gep IPF32 IP1 bin IU64 128 sbase goff
+boff = un IU64 113 ICU13
+put gtmp 23 ldf gep IPF32 IP1 bin IU64 128 sbase boff
+gv = get gtmp 22
+bv = get gtmp 23
+for j ulong 4
+note Decay column j: sd[i] = g * S[i,j] -> gtmp[24..27]
+for i ulong 4
+soff = un IU64 113 add ICU0 uint add mul i 4 j
+sv = ldf gep IPF32 IP0 bin IU64 128 sbase soff
+put gtmp add 24 i bin IF32 133 gv sv
+end
+note Predict: pred = sum_i sd[i] * k[i]
+pred = ICF_ZERO
+for i ulong 4
+pk = bin IF32 133 get gtmp add 24 i get gtmp add 14 i
+if eq i 0
+pred = pk
+else
+pred = bin IF32 129 pred pk
+end
+end
+note Residual & delta: err = v[j] - pred (mutant uses +), delta = beta * err
+vj = get gtmp add 18 j
+err = uint 0
+if eq get gst 3 1
+err = bin IF32 129 vj pred
+else
+err = bin IF32 131 vj pred
+end
+delta = bin IF32 133 bv err
+note State update + output projection: y[j] = sum_i (sd[i] + k[i] * delta) * q[i]
+yacc = ICF_ZERO
+for i ulong 4
+kd = bin IF32 133 get gtmp add 14 i delta
+sn = bin IF32 129 get gtmp add 24 i kd
+tq = bin IF32 133 sn get gtmp add 10 i
+if eq i 0
+yacc = tq
+else
+yacc = bin IF32 129 yacc tq
+end
+end
+ooff = un IU64 113 add ICU0 uint j
+stf gep IPF32 IP2 bin IU64 128 obase ooff yacc
+end
+end
+
 fn write_out to void
 nw = get gst 0
 put gw 3 uint get gst 1
@@ -908,6 +987,9 @@ end
 if argis 1 k_xmx
 k = 4
 end
+if argis 1 k_gdn
+k = 5
+end
 if eq k 99
 fail 2 tuse
 end
@@ -940,6 +1022,9 @@ body_sdpa gid
 end
 if eq k 4
 body_xmx gid
+end
+if eq k 5
+body_gdn gid
 end
 emit_entry_tail
 write_out

@@ -104,6 +104,7 @@ check_kernel mxfp4_gemv    16384  16384 0 5cc316277d011249e3402a8aa7d39807cea580
 check_kernel rope_f32      65536 131072 0 90f9305bd13f691d6ae49b94d7b93e2ced8d8d9372b7194c8eda860ac6232a64   6
 check_kernel sdpa_tile      4096  16384 0 781e4bcb4ce9b66dbc8d4a2d4c6fbb5fa3800d5697efb7975576658372405b1d 103
 check_kernel xmx_dpas_bf16 16384 131072 1 2e72e3486501dbcb36300d8cf5dc0cb1a53f2b917d8546438088a4598feb9e63   1
+check_kernel gdn_step       4096  16384 0 fd88ff3e47d65bdfa40c3a6958d50f98114e6564cbf8d47797a348fce94ec62a 112
 
 # 6. Battlemage Xe2 / Panther Lake Xe3 direct drm/xe host checks
 "$OMC" < gpu/intel/xe/launch.om > "$WORK/xe_launch"

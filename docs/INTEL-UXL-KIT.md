@@ -2,15 +2,15 @@
 
 This kit extends the four FP32 OpenCL SPIR-V checks verified on Intel Arc A770M, Arc B580, and Iris Xe at `2732192d9` with three production-focused pieces built entirely in pure seeded Omega (`.om`) compiled by pinned `seed/out/omc` (`6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173`, zero C, zero LLVM, zero Python in the binaries):
 
-1. **LLM Inference OpenCL SPIR-V 1.2 + Intel XMX DPAS Kernel Pack** (`gpu/spirv/llm_emit.om`, `gpu/spirv/llm_conform.om`, `gpu/spirv/llm_run.om`, `gpu/spirv/intel-llm.tsv`).
-2. **Battlemage Xe2 / Panther Lake Xe3 Direct `drm/xe` Compute Stack** (`gpu/intel/xe/launch.om`, `gpu/intel/xe/isa.om`, `gpu/intel/xe/batch.om`, `gpu/intel/xe/plan.om`), bypassing `IGC`, `intel-compute-runtime` (NEO), `libOpenCL`, `libze_loader`, and `libdrm`.
-3. **Standalone Anti-Reward-Hacking Verifier for KernelFoundry & UXL CI** (`gpu/spirv/verify.om`, static AArch64 and x86-64 Linux ELF `omega-verify-spv`).
+1. **LLM Inference OpenCL SPIR-V 1.2 + Intel XMX DPAS + GDN Kernel Pack** (`gpu/spirv/llm_emit.om`, `gpu/spirv/llm_conform.om`, `gpu/spirv/llm_run.om`, `gpu/spirv/intel-llm.tsv`).
+2. **Battlemage Xe2 / Panther Lake Xe3 Direct `drm/xe` Compute Stack** (`gpu/intel/xe/launch.om`, `gpu/intel/xe/isa.om`, `gpu/intel/xe/batch.om`, `gpu/intel/xe/plan.om`), bypassing `IGC`, `intel-compute-runtime` (NEO), `libOpenCL`, `libze_loader`, and `libdrm` (accepts any explicit `/dev/dri/renderD*` node directly).
+3. **Standalone Anti-Reward-Hacking Verifier + UXL Agent Skill for KernelFoundry & UXL CI** (`gpu/spirv/verify.om`, static AArch64 and x86-64 Linux ELF `omega-verify-spv`, and `docs/uxl-agent-skill/SKILL.md`).
 
 ---
 
-## 1. LLM Inference SPIR-V 1.2 & Intel XMX DPAS Kernels
+## 1. LLM Inference SPIR-V 1.2, GDN & Intel XMX DPAS Kernels
 
-All five kernels emit OpenCL SPIR-V 1.2 with `OpExecutionMode ContractionOff` (`31`), validate cleanly under Khronos `spirv-val --target-env opencl2.2` (verified on both `SPIRV-Tools v2025.4` and `v2026.4`), and pass 0-ULP bit-exact execution and full single-instruction mutant sweeps in pure Omega.
+All six kernels emit OpenCL SPIR-V 1.2 with `OpExecutionMode ContractionOff` (`31`), validate cleanly under Khronos `spirv-val --target-env opencl2.2` (verified on both `SPIRV-Tools v2025.4` and `v2026.4`), and pass 0-ULP bit-exact execution and full single-instruction mutant sweeps in pure Omega (`307/307` runtime-executed mutants rejected + `1/1` XMX mask mutant validated by `spirv-val`).
 
 | Kernel | Spec & Target Hardware | Output Elements | Host-Verified 0-ULP Reference SHA-256 | Mutant Extinction |
 | --- | --- | --- | --- | --- |
@@ -19,6 +19,7 @@ All five kernels emit OpenCL SPIR-V 1.2 with `OpExecutionMode ContractionOff` (`
 | `rope_f32` | Rotary Position Embedding `(x0*c - x1*s, x0*s + x1*c)`; portable across A770M, B580, Iris Xe | `131,072` f32 | `90f9305bd13f691d6ae49b94d7b93e2ced8d8d9372b7194c8eda860ac6232a64` | `6/6` op flips + `1/1` sign mutant |
 | `sdpa_tile` | Causal `-inf` (`0xff800000`) + ALiBi Scaled Dot-Product Attention tile, max-subtracted 0-ULP Pade `[0/2]` positive weights (`-cl-fp32-correctly-rounded-divide-sqrt`); portable across A770M, B580, Iris Xe | `16,384` f32 | `781e4bcb4ce9b66dbc8d4a2d4c6fbb5fa3800d5697efb7975576658372405b1d` | `103/103` float+cmp flips + `1/1` mask mutant |
 | `xmx_dpas_bf16` | `SPV_INTEL_subgroup_matrix_multiply_accumulate` (`OpSubgroupMatrixMultiplyAccumulateINTEL` opcode `6237`, `M=8, N=16, K=16, SG=16`, `0x3000` BF16 packed); targets Arc B580 / Arc Pro B60 Xe2 XMX (skip on Iris Xe) | `131,072` f32 | `2e72e3486501dbcb36300d8cf5dc0cb1a53f2b917d8546438088a4598feb9e63` | `1/1` mask flip + `1/1` acc mutant |
+| `gdn_step` | Gated Delta Network 4x4 recurrent state step (decay, delta rule, output projection); `ContractionOff` 0-ULP; portable across A770M, B580, Iris Xe | `16,384` f32 | `fd88ff3e47d65bdfa40c3a6958d50f98114e6564cbf8d47797a348fce94ec62a` | `112/112` op flips + `1/1` sign mutant |
 
 Build-flag note for OpenCL GPU runtimes on `sdpa_tile`: pass `-cl-fp32-correctly-rounded-divide-sqrt` to `clBuildProgram` (same flag used for `rmsnorm` at `2732192d9`).
 
@@ -47,9 +48,9 @@ Commands on an x86-64 Linux box with an Intel Arc B580 / Arc Pro B60 / Panther L
 
 ---
 
-## 3. Anti-Reward-Hacking Verifier for KernelFoundry & UXL (`omega-verify-spv`)
+## 3. Anti-Reward-Hacking Verifier & UXL Agent Skill (`omega-verify-spv`)
 
-`gpu/spirv/verify.om` compiles to a single static binary (`omega-verify-spv` for AArch64, `omega-verify-spv.x86` for x86-64 Linux) designed to plug directly into `isl-org/kernelfoundry` and UXL CI evaluation loops without invoking IGC or polluting persistent shader caches.
+`gpu/spirv/verify.om` compiles to a single static binary (`omega-verify-spv` for AArch64, `omega-verify-spv.x86` for x86-64 Linux) designed to plug directly into `isl-org/kernelfoundry` and UXL Foundation Agent Skills (`docs/uxl-agent-skill/SKILL.md`) without invoking IGC or polluting persistent shader caches.
 
 Six anti-reward-hacking static checks (all 6 verified by built-in `self-test` negative controls):
 
@@ -85,8 +86,8 @@ sh gpu/intel/gate.sh
 | Scope | Verdict | Notes |
 | --- | --- | --- |
 | Pinned `seed/out/omc` double-build determinism + `x86linux` cross-compile | `PASS` | `HOST_VERIFIED` on AArch64 Linux (`spark-b87b`) |
-| Khronos `spirv-val --target-env opencl2.2` (all 5 LLM kernels + 5 planted mutants + XMX mask mutant) | `PASS` | `HOST_VERIFIED` on both `SPIRV-Tools v2025.4` (Linux AArch64) and `v2026.4` (macOS ARM64) |
-| Pure-Omega `llm_run.om` vs `llm_conform.om` 0-ULP parity + `194/194` mutant extinction | `PASS` | `HOST_VERIFIED` (`48+32+6+103+1` op/mask flips + `5` algorithmic mutants) |
+| Khronos `spirv-val --target-env opencl2.2` (all 6 LLM/GDN kernels + 6 planted mutants + XMX mask mutant) | `PASS` | `HOST_VERIFIED` on both `SPIRV-Tools v2025.4` (Linux AArch64) and `v2026.4` (macOS ARM64) |
+| Pure-Omega `llm_run.om` vs `llm_conform.om` 0-ULP parity + `307/307` runtime mutant extinction (`+1/1` XMX mask flip validated) | `PASS` | `HOST_VERIFIED` (`48+32+6+103+112` runtime op flips + `6` algorithmic mutants + `1` XMX mask flip) |
 | `omega-verify-spv self-test` (`1/1` clean + `6/6` reward-hacking cheats caught) | `PASS` | `HOST_VERIFIED` |
 | `gpu/intel/xe/` 11-ioctl `-EBADF` selftest, `dry-run` 79-dw CCS check, 6/6 EU ISA checks, missing-EOT control | `PASS` | `HOST_VERIFIED` |
-| Physical Intel GPU execution of the 5 new LLM/XMX kernels & `xe-launch.x86` `probe`/`fence-test`/`run-vadd` | `NOT_RUN` | No physical Intel Arc/Xe GPU attached to build host; prior `2732192d9` 4-kernel suite verified separately on Arc A770M, Arc B580, and Iris Xe |
+| Physical Intel GPU execution of the 6 new LLM/GDN/XMX kernels & `xe-launch.x86` `probe`/`fence-test`/`run-vadd` | `NOT_RUN` | No physical Intel Arc/Xe GPU attached to build host; prior `2732192d9` 4-kernel suite verified separately on Arc A770M, Arc B580, and Iris Xe |
