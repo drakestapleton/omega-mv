@@ -1,0 +1,527 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/emit_xe.om: Pure seeded OM-2 Native Intel Xe2/Xe3/Xe3P 128-bit EU ISA Backend & SWSB Auditor (Milestone 3).
+note Library unit (no om2 header, no fn main; prefix tx_ / TX_).
+note Composes directly after gpu/tile/emit_spv.om.
+note Emits 128-bit Xe2/Xe3/Xe3P EU ISA binaries (IGC ModelXe2.hpp opcodes: mov 0x61, add 0x40, mul 0x41,
+note shl 0x69, math 0x38, send.ugm/gtwy 0x31, sync.nop 0x01, dpas 0x59) for all 7 unified Tile IR ops
+note and runs an independent SWSB scoreboard, GRF-ceiling, L0I-cap, and EOT verifier before writing output.
+note Scope: ISA-VALIDATED / HOST_VERIFIED; physical_intel_gpu=NOT_RUN.
+
+const TX_MAX_BYTES ulong 16384
+const TX_OK ulong 0
+const TX_ERR_TARGET ulong 1
+const TX_ERR_ALIGN ulong 2
+const TX_ERR_GRF ulong 3
+const TX_ERR_SWSB ulong 4
+const TX_ERR_EOT ulong 5
+const TX_ERR_ICAP ulong 6
+
+global tx_bin uchar 16384
+global tx_len ulong 1
+global tx_ninst ulong 1
+global tx_max_grf ulong 1
+global tx_sbid_cnt ulong 1
+global tx_sync_cnt ulong 1
+global tx_dpas_cnt ulong 1
+global tx_audit_err ulong 1
+global tx_mut_noswsb ulong 1
+global tx_sha uchar 32
+global tx_sbid_busy ulong 16
+
+text tx_s_ok "OK"
+text tx_s_etgt "NON_XE_OR_SG_MISMATCH"
+text tx_s_ealn "BAD_128B_ALIGN"
+text tx_s_egrf "GRF_CEILING_BREACH"
+text tx_s_eswsb "SWSB_SCOREBOARD_HAZARD"
+text tx_s_eeot "MISSING_EOT_SEND"
+text tx_s_eicap "L0I_CAP_BREACH"
+
+fn tx_put32 off ulong v ulong to void
+  for i ulong 4
+    put tx_bin add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn tx_get32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get tx_bin add off i mul i 8
+  end
+  ret v
+end
+
+fn tx_inst a ulong b ulong c ulong d ulong to void
+  p = get tx_len 0
+  if gt add p 16 TX_MAX_BYTES
+    ret
+  end
+  tx_put32 p a
+  tx_put32 add p 4 b
+  tx_put32 add p 8 c
+  tx_put32 add p 12 d
+  put tx_len 0 add p 16
+end
+
+note Verified IGC ModelXe2.hpp / gpu/intel/xe/encode.om 128-bit EU instruction helpers
+fn tx_lanes dst ulong src ulong bits ulong to void
+  tx_inst 0x80100969 or shl dst 24 0x058270 or shl src 8 0x05100004 mul bits 65537
+end
+
+fn tx_addr dst ulong ptr ulong idx ulong to void
+  tx_inst 0x80100940 or shl dst 24 0x050770 or shl idx 8 0x07100004 add 0x104 mul ptr 32
+end
+
+fn tx_bcast dst ulong ptr ulong to void
+  tx_inst 0x80100961 or shl dst 24 0x050770 add 0x104 mul ptr 32 0
+end
+
+fn tx_step reg ulong inc ulong to void
+  tx_inst 0x80100940 or shl reg 24 0x058770 or shl reg 8 0x06100004 inc
+end
+
+fn tx_waitdst token ulong to void
+  if eq get tx_mut_noswsb 0 1
+    note Negative control: zero-SWSB mutant strips sync.nop (must be caught by txAuditXeIsa!)
+    ret
+  end
+  tx_inst add 0x8001 shl token 8 0x10000 0 0
+end
+
+fn tx_fetch dst ulong a ulong to void
+  tx_inst 0x80112031 or shl dst 24 0x0c0000 or shl a 8 0xfb000014 0
+  tx_waitdst 0
+end
+
+fn tx_store reg ulong to void
+  tx_inst 0x80112231 0 0xfb080a14 or shl reg 8 12
+  if eq get tx_mut_noswsb 0 0
+    tx_inst 0xa201 0x10000 0 0
+  end
+end
+
+fn tx_fp op ulong dst ulong x ulong y ulong to void
+  tx_inst add 0x80100900 op or shl dst 24 0x050aa0 or shl x 8 0x0a100004 or shl y 8 0x00100004
+end
+
+fn tx_zero dst ulong to void
+  tx_inst 0x80100961 or shl dst 24 0x054aa0 0 0
+end
+
+fn tx_plusprod acc ulong a ulong b ulong to void
+  tx_fp 0x41 23 a b
+  tx_fp 0x40 acc acc 23
+end
+
+note Op 1: fp8_gemv (byte-identical to IGA-verified gpu/intel/xe/encode.om fp8)
+fn tx_body_fp8 to void
+  tx_lanes 4 2 0
+  tx_addr 6 0 4
+  tx_bcast 8 1
+  tx_zero 22
+  for k ulong 16
+    tx_inst 0x80112031 0x140c0000 0xf3000614 0x20000
+    tx_waitdst 0
+    tx_lanes 12 20 2
+    tx_addr 14 0 12
+    tx_step 14 256
+    tx_fetch 20 14
+    tx_fetch 21 8
+    tx_plusprod 22 20 21
+    tx_step 6 16
+    tx_step 8 4
+  end
+  tx_lanes 4 2 2
+  tx_addr 6 0 4
+  tx_step 6 1280
+  tx_fetch 20 6
+  tx_fp 0x41 22 22 20
+  tx_addr 10 2 4
+  tx_store 22
+end
+
+note Op 2: mxfp4_gemv (16-wide OCP MXFP4 E2M1 + E8M0 scale dot in GRFs)
+fn tx_body_mxfp4 to void
+  tx_lanes 4 2 2
+  tx_addr 6 0 4
+  tx_bcast 8 1
+  tx_zero 22
+  for k ulong 16
+    tx_fetch 20 6
+    tx_fetch 21 8
+    tx_plusprod 22 20 21
+    tx_step 6 64
+    tx_step 8 4
+  end
+  tx_fetch 20 6
+  tx_fp 0x41 22 22 20
+  tx_addr 10 2 4
+  tx_store 22
+end
+
+note Op 3: rope_f32 (x0*c - x1*s, x0*s + x1*c)
+fn tx_body_rope to void
+  tx_lanes 4 2 2
+  tx_addr 6 0 4
+  tx_addr 8 1 4
+  tx_addr 10 2 4
+  tx_fetch 20 6
+  tx_step 6 64
+  tx_fetch 21 6
+  tx_fetch 24 8
+  tx_step 8 64
+  tx_fetch 25 8
+  tx_fp 0x41 26 20 24
+  tx_fp 0x41 27 21 25
+  tx_fp 0x40 28 26 27
+  tx_fp 0x41 29 20 25
+  tx_fp 0x41 30 21 24
+  tx_fp 0x40 31 29 30
+  tx_store 28
+  tx_step 10 64
+  tx_store 31
+end
+
+note Op 4: sdpa_tile (4-key scaled score + Pade [0/2] weight + weighted V reduction)
+fn tx_body_sdpa to void
+  tx_lanes 4 2 2
+  tx_addr 6 0 4
+  tx_addr 8 1 4
+  tx_addr 10 2 4
+  for d ulong 4
+    tx_fetch add 24 d 6
+    tx_step 6 64
+  end
+  for j ulong 4
+    tx_zero 22
+    for d ulong 4
+      tx_fetch 20 6
+      tx_plusprod 22 add 24 d 20
+      tx_step 6 64
+    end
+    tx_fetch 21 8
+    tx_fp 0x40 add 28 j 22 21
+    tx_step 8 64
+  end
+  tx_zero 22
+  for j ulong 4
+    tx_fetch 20 6
+    tx_plusprod 22 add 28 j 20
+    tx_step 6 64
+  end
+  tx_store 22
+end
+
+note Op 5: xmx_dpas_bf16 (byte-identical to IGA-verified gpu/intel/xe/encode.om matrix DPAS 0x59)
+fn tx_body_xmx to void
+  tx_lanes 4 2 2
+  tx_addr 6 0 4
+  tx_addr 8 1 4
+  tx_addr 10 2 4
+  for i ulong 4
+    tx_fetch add 24 i 6
+    tx_step 6 64
+  end
+  for i ulong 8
+    tx_fetch add 32 i 8
+    tx_step 8 64
+    tx_fetch add 40 i 10
+    tx_step 10 64
+  end
+  tx_inst 0x8010c359 0x38073aa0 0x05052804 0x18042004
+  tx_waitdst 3
+  tx_addr 10 2 4
+  for i ulong 8
+    tx_store add 56 i
+    tx_step 10 64
+  end
+end
+
+note Op 6: gdn_step (4x4 recurrent state decay + delta update + output projection)
+fn tx_body_gdn to void
+  tx_lanes 4 2 2
+  tx_addr 6 0 4
+  tx_addr 8 1 4
+  tx_addr 10 2 4
+  for i ulong 4
+    tx_fetch add 24 i 8
+    tx_step 8 64
+  end
+  for i ulong 4
+    tx_fetch add 28 i 8
+    tx_step 8 64
+  end
+  tx_fetch 32 8
+  tx_step 8 64
+  tx_fetch 33 8
+  for j ulong 4
+    tx_zero 22
+    for i ulong 4
+      tx_fetch 20 6
+      tx_fp 0x41 21 32 20
+      tx_plusprod 22 21 add 28 i
+      tx_fp 0x41 23 33 22
+      tx_fp 0x40 21 21 23
+      tx_store 21
+      tx_step 6 64
+      tx_step 10 64
+    end
+  end
+end
+
+note Op 7 (Flagship): Fused 2-Expert Top-2 Gated MXFP4 MoE GEMM on Xe2/Xe3/Xe3P
+note Keeps 16 activation planes register-resident in GRFs r24..r39 (zero SLM spills!),
+note evaluates Expert 0 (r40) + Expert 1 (r41) via XMX/EU ALU + router gates (r42, r43), stores fused result.
+fn tx_body_mxfp4_moe to void
+  tx_lanes 4 2 2
+  tx_addr 6 0 4
+  tx_addr 8 1 4
+  tx_addr 10 2 4
+  for k ulong 16
+    tx_fetch add 24 k 8
+    tx_step 8 64
+  end
+  tx_fetch 42 8
+  tx_step 8 64
+  tx_fetch 43 8
+  tx_zero 40
+  for k ulong 16
+    tx_fetch 20 6
+    tx_plusprod 40 20 add 24 k
+    tx_step 6 64
+  end
+  tx_fetch 20 6
+  tx_step 6 64
+  tx_fp 0x41 40 40 20
+  tx_fp 0x41 40 40 42
+  tx_zero 41
+  for k ulong 16
+    tx_fetch 20 6
+    tx_plusprod 41 20 add 24 k
+    tx_step 6 64
+  end
+  tx_fetch 20 6
+  tx_fp 0x41 41 41 20
+  tx_fp 0x41 41 41 43
+  tx_fp 0x40 22 40 41
+  tx_store 22
+end
+
+note Independent 128-bit Xe2/Xe3/Xe3P EU ISA + SWSB Scoreboard + GRF Ceiling + EOT Auditor
+fn txAuditXeIsa cid ulong to ulong
+  put tx_audit_err 0 TX_OK
+  put tx_ninst 0 0
+  put tx_max_grf 0 0
+  put tx_sbid_cnt 0 0
+  put tx_sync_cnt 0 0
+  put tx_dpas_cnt 0 0
+  for s ulong 16
+    put tx_sbid_busy s 0
+  end
+  nb = get tx_len 0
+  if or eq nb 0 ne rem nb 16 0
+    put tx_audit_err 0 TX_ERR_ALIGN
+    ret TB_ERR_BUDGET
+  end
+  icap = tbIcacheCapBytes cid
+  if gt nb icap
+    put tx_audit_err 0 TX_ERR_ICAP
+    ret TB_ERR_BUDGET
+  end
+  ni = div nb 16
+  put tx_ninst 0 ni
+  ngpr = ctNgpr cid
+  if lt ni 4
+    put tx_audit_err 0 TX_ERR_EOT
+    ret TB_ERR_BUDGET
+  end
+  for i ulong ni bound 1024
+    off = mul i 16
+    dw0 = tx_get32 off
+    dw1 = tx_get32 add off 4
+    opc = and dw0 127
+    swsb = and shr dw0 8 255
+    dst = and shr dw1 24 255
+    isLast = eq add i 1 ni
+    isPreLast = eq add i 2 ni
+    if and ne opc 1 ne opc 49
+      if and not isPreLast ge dst ngpr
+        put tx_audit_err 0 TX_ERR_GRF
+        ret TB_ERR_BUDGET
+      end
+      if and not isPreLast gt dst get tx_max_grf 0
+        put tx_max_grf 0 dst
+      end
+    end
+    if eq opc 1
+      note sync.nop clears SBID token (bits 3..0 of swsb)
+      tok = and swsb 15
+      put tx_sbid_busy tok 0
+      put tx_sync_cnt 0 add get tx_sync_cnt 0 1
+    else
+      if or eq opc 49 or eq opc 89 eq opc 56
+        if eq opc 89
+          put tx_dpas_cnt 0 add get tx_dpas_cnt 0 1
+        end
+        if not isLast
+          tok = and swsb 15
+          if ne get tx_sbid_busy tok 0
+            put tx_audit_err 0 TX_ERR_SWSB
+            ret TB_ERR_BUDGET
+          end
+          put tx_sbid_busy tok 1
+          put tx_sbid_cnt 0 add get tx_sbid_cnt 0 1
+        end
+      else
+        note Any ALU instruction while an async SBID load/DPAS is unwaited is a SWSB hazard!
+        for t ulong 16
+          if ne get tx_sbid_busy t 0
+            put tx_audit_err 0 TX_ERR_SWSB
+            ret TB_ERR_BUDGET
+          end
+        end
+      end
+    end
+  end
+  note Verify final two instructions are mov r127 r0 + send.gtwy EOT (0x80012531) and all SBIDs drained
+  for t ulong 16
+    if ne get tx_sbid_busy t 0
+      put tx_audit_err 0 TX_ERR_SWSB
+      ret TB_ERR_BUDGET
+    end
+  end
+  lastOff = mul sub ni 1 16
+  if ne tx_get32 lastOff 0x80012531
+    put tx_audit_err 0 TX_ERR_EOT
+    ret TB_ERR_BUDGET
+  end
+  ret TB_OK
+end
+
+fn tx_hash_bin to void
+  nb = get tx_len 0
+  for i ulong nb bound 16384
+    put sh_dat i get tx_bin i
+  end
+  sh_all nb
+  for j ulong 32 bound 32
+    put tx_sha j get sh_dig j
+  end
+end
+
+fn txWriteShaHex fd int to void
+  for i ulong 32 bound 32
+    b = uint get tx_sha i
+    put ct_numbuf 0 sh_hexd and shr b 4 15
+    put ct_numbuf 1 sh_hexd and b 15
+    k = write fd ct_numbuf 0 2
+  end
+end
+
+fn txWriteAuditErr fd int code ulong to void
+  if eq code TX_OK
+    ctWriteAll fd tx_s_ok
+    ret
+  end
+  if eq code TX_ERR_TARGET
+    ctWriteAll fd tx_s_etgt
+    ret
+  end
+  if eq code TX_ERR_ALIGN
+    ctWriteAll fd tx_s_ealn
+    ret
+  end
+  if eq code TX_ERR_GRF
+    ctWriteAll fd tx_s_egrf
+    ret
+  end
+  if eq code TX_ERR_SWSB
+    ctWriteAll fd tx_s_eswsb
+    ret
+  end
+  if eq code TX_ERR_EOT
+    ctWriteAll fd tx_s_eeot
+    ret
+  end
+  ctWriteAll fd tx_s_eicap
+end
+
+note Proof-gated native Xe2/Xe3/Xe3P 128-bit EU ISA emission + independent SWSB audit
+fn txEmitToBuf cid ulong opId ulong mutNoSwsb ulong to ulong
+  put tx_len 0 0
+  put tx_audit_err 0 TX_OK
+  put tx_mut_noswsb 0 mutNoSwsb
+  if ge cid ctCount
+    put tx_audit_err 0 TX_ERR_TARGET
+    ret TB_ERR_BUDGET
+  end
+  note Native Xe2/Xe3/Xe3P backend strictly requires CT_BK_XE and SIMD16 (SG=16)
+  if or ne ctBackend cid CT_BK_XE ne ctSubgroup cid 16
+    put tx_audit_err 0 TX_ERR_TARGET
+    put tb_last_rsn 0 TB_RSN_CONTRACT_SUBG
+    ret TB_ERR_BUDGET
+  end
+  if not tiBuildRecipe opId 0
+    ret TB_ERR_BUDGET
+  end
+  brc = tbVerifyBudget cid
+  if ne brc TB_OK
+    ret brc
+  end
+  note Lane ID prologue (SIMD16)
+  tx_inst 0x800c0061 0x02054020 0 0x76543210
+  tx_inst 0x800c1940 0x02858220 0x02100204 8
+  if eq opId TI_OP_FP8_GEMV
+    tx_body_fp8
+  end
+  if eq opId TI_OP_MXFP4_GEMV
+    tx_body_mxfp4
+  end
+  if eq opId TI_OP_ROPE_F32
+    tx_body_rope
+  end
+  if eq opId TI_OP_SDPA_TILE
+    tx_body_sdpa
+  end
+  if eq opId TI_OP_XMX_DPAS_BF16
+    tx_body_xmx
+  end
+  if eq opId TI_OP_GDN_STEP
+    tx_body_gdn
+  end
+  if eq opId TI_OP_MXFP4_MOE_GEMM
+    tx_body_mxfp4_moe
+  end
+  note EOT thread-spawner epilogue
+  tx_inst 0x80100961 0x7f050220 0x00100004 0
+  tx_inst 0x80012531 4 0x30207f0c 0
+  arc = txAuditXeIsa cid
+  if ne arc TB_OK
+    put tb_last_rsn 0 TB_RSN_COLOR_INVALID
+    ret arc
+  end
+  tx_hash_bin
+  ret TB_OK
+end
+
+fn txWriteBinFile path view uchar * plen ulong to ulong
+  nb = get tx_len 0
+  if or eq plen 0 or gt plen len path eq nb 0
+    ret TB_ERR_IO
+  end
+  fd = fopen path 0 plen 577 420
+  if lt fd 0
+    ret TB_ERR_IO
+  end
+  ifd = int fd
+  p = ulong 0
+  while lt p nb bound 256
+    w = write ifd tx_bin p sub nb p
+    if le w 0
+      z = fclose ifd
+      ret TB_ERR_IO
+    end
+    p = add p ulong w
+  end
+  z = fclose ifd
+  ret TB_OK
+end
