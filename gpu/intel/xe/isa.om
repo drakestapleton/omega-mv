@@ -1,37 +1,46 @@
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-note isa.om: pure seeded-Omega Intel Xe2/Xe3 (Panther Lake) EU 128-bit instruction encoder & validator.
-note Encodes 128-bit (16-byte) Intel Xe EU instructions with:
+note isa.om: pure seeded-Omega Intel Xe2 (Battlemage) / Xe3 (Panther Lake) EU 128-bit encoder & validator.
+note Encodes 128-bit (16-byte) Intel Xe2/Xe3 EU instructions with:
 note   - Explicit SWSB (Software Scoreboard) dependency tokens in lo64[15:8] (RegDist + SBID set/wait)
 note   - Exact LSC (Load/Store Cache) stateless A64 D32 send descriptors (intel-graphics-compiler MessageDecoderLSC.cpp)
+note   - Exact Xe2/Xe3 opcodes verified from IGC ModelXe2.hpp (DPAS=0x59, AND=0x65, OR=0x66, XOR=0x67, SHR=0x68, SHL=0x69)
 note   - Separate FP32 mul (0x41) and add (0x40) with zero FMA contraction on reductions
 note   - Exact IEEE-754 binary32 Newton-Raphson reciprocal refinement (math.invm + madm) for rmsnorm 0-ulp div
 note   - Mandatory thread-spawn EOT send termination (SFID_TS=0x3, EOT bit 34)
 note
 note Usage:
-note   isa emit vadd|fsum16|gemm16|rmsnorm
+note   isa emit vadd|fsum16|gemm16|rmsnorm|fp8_gemv|dpas_bf16
 note   isa check FILE.bin
 note Exit: 0 ok; 1 invalid kernel binary; 2 usage; 3 I/O error.
 om2
 
-text tuse "usage: isa emit vadd|fsum16|gemm16|rmsnorm | check FILE.bin\n"
+text tuse "usage: isa emit vadd|fsum16|gemm16|rmsnorm|fp8_gemv|dpas_bf16 | check FILE.bin\n"
 text temit "emit"
 text tchk "check"
 text tvadd "vadd"
 text tfsum "fsum16"
 text tgemm "gemm16"
 text trms "rmsnorm"
-text tbad "isa: invalid Xe3 EU kernel binary\n"
+text tfp8 "fp8_gemv"
+text tdpas "dpas_bf16"
+text tbad "isa: invalid Xe2/Xe3 EU kernel binary\n"
 text tio "isa: I/O error\n"
 
-note Intel Xe2/Xe3 EU 7-bit opcodes (lo64[6:0]):
+note Intel Xe2/Xe3 EU 7-bit opcodes (lo64[6:0]), verified against IGC ModelXe2.hpp:
 const XE_SEND uint 0x31
 const XE_MATH uint 0x38
 const XE_ADD uint 0x40
 const XE_MUL uint 0x41
+const XE_DPAS uint 0x59
 const XE_MADM uint 0x5c
 const XE_NOP uint 0x60
 const XE_MOV uint 0x61
 const XE_SEL uint 0x62
+const XE_AND uint 0x65
+const XE_OR uint 0x66
+const XE_XOR uint 0x67
+const XE_SHR uint 0x68
+const XE_SHL uint 0x69
 const XE_CMP uint 0x70
 
 note ExecSize=16 (SIMD16, bits 23:21 = 4 -> 0x00800000)
@@ -171,6 +180,44 @@ end
 emit_eot
 end
 
+note Xe2/Xe3 DPAS 8x8 systolic BF16xBF16->FP32 (Op::DPAS 0x59, IGC ModelXe2.hpp)
+fn dpas_bf16_8x8 swsb ulong dst ulong src0 ulong src1 ulong src2 ulong to void
+lo = or ulong XE_DPAS or swsb or EXEC16 or shl and dst 255 48 shl and src0 255 56
+hi = or shl and src1 255 8 or shl and src2 255 40 ulong 0x00008800
+emit_inst lo hi
+end
+
+fn emit_fp8_gemv to void
+note Packed OCP FP8 E4M3 (4 weights/u32) + per-row FP32 scale GEMV (16 elements, zero FMA contraction)
+alu XE_MOV SWSB_DIST1 8 0 0
+for w ulong 4
+lsc_load SWSB_SET0 4 2
+for b ulong 4
+alu XE_SHR SWSB_WAIT0 10 4 16
+alu XE_AND SWSB_DIST1 11 10 17
+alu XE_SHL SWSB_DIST1 12 11 18
+alu XE_OR SWSB_DIST1 13 12 19
+lsc_load SWSB_SET1 6 3
+alu XE_MUL SWSB_WAIT1 14 13 6
+alu XE_ADD SWSB_DIST1 8 8 14
+end
+end
+lsc_load SWSB_SET0 15 2
+alu XE_MUL SWSB_WAIT0 8 8 15
+lsc_store SWSB_DIST1 1 8
+emit_eot
+end
+
+fn emit_dpas_bf16 to void
+note Xe2/Xe3 XMX systolic DPAS M=8, N=16, K=16 BF16xBF16->FP32 (Op::DPAS = 0x59)
+lsc_load SWSB_SET0 16 2
+lsc_load SWSB_SET1 24 3
+lsc_load SWSB_SET0 32 1
+dpas_bf16_8x8 SWSB_WAIT0 32 32 16 24
+lsc_store SWSB_DIST1 1 32
+emit_eot
+end
+
 fn putu64 off ulong v ulong to void
 for k ulong 8
 put gbuf add off k uchar and shr v mul k 8 255
@@ -201,7 +248,15 @@ else
 if argis 2 trms
 emit_rmsnorm
 else
+if argis 2 tfp8
+emit_fp8_gemv
+else
+if argis 2 tdpas
+emit_dpas_bf16
+else
 fail 2 tuse
+end
+end
 end
 end
 end
@@ -231,6 +286,9 @@ end
 if eq op XE_MUL
 ret true
 end
+if eq op XE_DPAS
+ret true
+end
 if eq op XE_MADM
 ret true
 end
@@ -241,6 +299,21 @@ if eq op XE_MOV
 ret true
 end
 if eq op XE_SEL
+ret true
+end
+if eq op XE_AND
+ret true
+end
+if eq op XE_OR
+ret true
+end
+if eq op XE_XOR
+ret true
+end
+if eq op XE_SHR
+ret true
+end
+if eq op XE_SHL
 ret true
 end
 ret eq op XE_CMP
