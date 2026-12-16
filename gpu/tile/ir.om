@@ -1,11 +1,10 @@
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-note gpu/tile/ir.om: Pure seeded OM-2 Composable Tile IR + Order-Independent SEMANTIC_ID + SSA Interval Lowering.
+note gpu/tile/ir.om: Pure seeded OM-2 Unbounded Composable Tile IR + Order-Independent SEMANTIC_ID.
 note Library unit (no om2 header, no fn main; prefix ti_ / TI_).
-note Composes after: seed/ng/sha256.om + seed/ng/target/target_desc.om + seed/ng/target/chips_tsv.om + seed/ng/target/regalloc.om.
-note Compatible with a64macos (Apple Silicon), a64linux (DGX Spark), and x86linux.
+note Composes after: gpu/tile/sha256_dyn.om + seed/ng/target/target_desc.om + seed/ng/target/chips_tsv.om + seed/ng/target/regalloc.om.
+note Zero artificial node cap: DAG tables grow dynamically via OM-2 enlarge pools.
 
-const TI_MAX_NODES ulong 16
-const TI_NO_DEP ulong 255
+const TI_NO_DEP ulong 18446744073709551615
 
 note Four composable Tile IR primitives
 const TI_PRIM_BIT_UNPACK ulong 1
@@ -13,7 +12,7 @@ const TI_PRIM_SYSTOLIC_MMA ulong 2
 const TI_PRIM_ORDERED_REDUCE ulong 3
 const TI_PRIM_PERSISTENT_LOOP ulong 4
 
-note Seven canonical inference recipes unified onto the 4 primitives
+note Eight canonical inference recipes (7 baseline + composite frontier Op 8: rmsnorm_mxfp4_moe)
 const TI_OP_NONE ulong 0
 const TI_OP_FP8_GEMV ulong 1
 const TI_OP_MXFP4_GEMV ulong 2
@@ -22,7 +21,8 @@ const TI_OP_SDPA_TILE ulong 4
 const TI_OP_XMX_DPAS_BF16 ulong 5
 const TI_OP_GDN_STEP ulong 6
 const TI_OP_MXFP4_MOE_GEMM ulong 7
-const TI_OP_COUNT ulong 7
+const TI_OP_RMSNORM_MOE ulong 8
+const TI_OP_COUNT ulong 8
 
 note Node semantic flags
 const TI_NF_BITSHIFT ulong 1
@@ -33,20 +33,27 @@ const TI_NF_PERSISTENT ulong 16
 const TI_NF_XMX ulong 32
 const TI_NF_GDN_STATE ulong 64
 const TI_NF_MSDF_PRUNE ulong 128
+const TI_NF_RMSNORM ulong 256
 
-note Active Tile IR graph state
+note Unbounded dynamic Tile IR graph state: 0-mmap inline fast buffer (<=64 nodes) + 1-pool enlarge overflow
+const TI_FAST_CAP ulong 64
+const TI_STRIDE ulong 10
+const TI_F_PRIM ulong 0
+const TI_F_STAGE ulong 1
+const TI_F_M ulong 2
+const TI_F_N ulong 3
+const TI_F_K ulong 4
+const TI_F_REGS ulong 5
+const TI_F_SMEM ulong 6
+const TI_F_FLAGS ulong 7
+const TI_F_DEP ulong 8
+const TI_F_ORD ulong 9
+
 global ti_op_id ulong 1
 global ti_ncnt ulong 1
-global ti_nprim ulong 16
-global ti_nstage ulong 16
-global ti_nm ulong 16
-global ti_nn ulong 16
-global ti_nk ulong 16
-global ti_nregs ulong 16
-global ti_nsmem ulong 16
-global ti_nflags ulong 16
-global ti_ndep ulong 16
-global ti_ord ulong 16
+global ti_use_dyn ulong 1
+global ti_fast ulong 640
+global ti_pool ulong *
 
 note Kernel-level physical & OM-3 contract requirements
 global ti_acc_regs ulong 1
@@ -71,12 +78,61 @@ text ti_s_op4 "sdpa_tile"
 text ti_s_op5 "xmx_dpas_bf16"
 text ti_s_op6 "gdn_step"
 text ti_s_op7 "mxfp4_moe_gemm"
+text ti_s_op8 "rmsnorm_mxfp4_moe"
 text ti_s_unk "unknown"
 text ti_s_oxir "OXIR1"
+
+fn tiNGet id ulong f ulong to ulong inline
+  idx = add mul id TI_STRIDE f
+  if eq get ti_use_dyn 0 0
+    ret get ti_fast idx
+  end
+  ret get ti_pool idx
+end
+
+fn tiNPut id ulong f ulong v ulong to void inline
+  idx = add mul id TI_STRIDE f
+  if eq get ti_use_dyn 0 0
+    put ti_fast idx v
+  else
+    put ti_pool idx v
+  end
+end
+
+fn ti_ensure_nodes need ulong to void
+  if eq get ti_use_dyn 0 0
+    if le need TI_FAST_CAP
+      ret
+    end
+  end
+  needW = mul need TI_STRIDE
+  cur = len ti_pool
+  if gt needW cur
+    nc = mul cur 2
+    if lt nc mul TI_FAST_CAP 20
+      nc = mul TI_FAST_CAP 20
+    end
+    if lt nc needW
+      nc = needW
+    end
+    r = enlarge ti_pool nc
+    if lt r 0
+      trap 11
+    end
+  end
+  if eq get ti_use_dyn 0 0
+    cntW = mul get ti_ncnt 0 TI_STRIDE
+    for i ulong cntW bound 640
+      put ti_pool i get ti_fast i
+    end
+    put ti_use_dyn 0 1
+  end
+end
 
 fn tiReset to void
   put ti_op_id 0 0
   put ti_ncnt 0 0
+  put ti_use_dyn 0 0
   put ti_acc_regs 0 0
   put ti_req_smem 0 0
   put ti_req_l2_kb 0 0
@@ -87,18 +143,6 @@ fn tiReset to void
   put ti_obs_mask 0 1
   put ti_dom_units 0 1
   put ti_extra_regs 0 0
-  for i ulong 16
-    put ti_nprim i 0
-    put ti_nstage i 0
-    put ti_nm i 0
-    put ti_nn i 0
-    put ti_nk i 0
-    put ti_nregs i 0
-    put ti_nsmem i 0
-    put ti_nflags i 0
-    put ti_ndep i TI_NO_DEP
-    put ti_ord i i
-  end
   for j ulong 32
     put ti_sem_id j uchar 0
   end
@@ -106,30 +150,29 @@ end
 
 fn ti_add_node prim ulong stage ulong m ulong n ulong k ulong to ulong
   id = get ti_ncnt 0
-  if ge id TI_MAX_NODES
-    ret TI_NO_DEP
-  end
-  put ti_nprim id prim
-  put ti_nstage id stage
-  put ti_nm id m
-  put ti_nn id n
-  put ti_nk id k
-  put ti_nregs id 0
-  put ti_nsmem id 0
-  put ti_nflags id 0
-  put ti_ndep id TI_NO_DEP
+  ti_ensure_nodes add id 1
+  tiNPut id TI_F_PRIM prim
+  tiNPut id TI_F_STAGE stage
+  tiNPut id TI_F_M m
+  tiNPut id TI_F_N n
+  tiNPut id TI_F_K k
+  tiNPut id TI_F_REGS 0
+  tiNPut id TI_F_SMEM 0
+  tiNPut id TI_F_FLAGS 0
+  tiNPut id TI_F_DEP TI_NO_DEP
+  tiNPut id TI_F_ORD id
   put ti_ncnt 0 add id 1
   ret id
 end
 
 fn ti_set_node_meta id ulong regs ulong smem ulong flags ulong dep ulong to void
-  if ge id TI_MAX_NODES
+  if ge id get ti_ncnt 0
     ret
   end
-  put ti_nregs id regs
-  put ti_nsmem id smem
-  put ti_nflags id flags
-  put ti_ndep id dep
+  tiNPut id TI_F_REGS regs
+  tiNPut id TI_F_SMEM smem
+  tiNPut id TI_F_FLAGS flags
+  tiNPut id TI_F_DEP dep
 end
 
 fn ti_set_reqs smem ulong l2kb ulong subg ulong mma ulong cryst ulong to void
@@ -174,6 +217,9 @@ fn tiFindOp buf view uchar * blen ulong to ulong
   if ti_str_eq buf blen ti_s_op7
     ret TI_OP_MXFP4_MOE_GEMM
   end
+  if ti_str_eq buf blen ti_s_op8
+    ret TI_OP_RMSNORM_MOE
+  end
   ret TI_OP_NONE
 end
 
@@ -204,6 +250,10 @@ fn tiWriteOpName fd int opId ulong to void
   end
   if eq opId TI_OP_MXFP4_MOE_GEMM
     ctWriteAll fd ti_s_op7
+    ret
+  end
+  if eq opId TI_OP_RMSNORM_MOE
+    ctWriteAll fd ti_s_op8
     ret
   end
   ctWriteAll fd ti_s_unk
@@ -307,6 +357,64 @@ fn ti_build_mxfp4_moe swapOrd ulong to void
   ti_set_node_meta n3 10 16384 TI_NF_CONTRACTION_OFF n1
 end
 
+fn ti_build_rmsnorm_moe swapOrd ulong to void
+  put ti_op_id 0 TI_OP_RMSNORM_MOE
+  put ti_acc_regs 0 20
+  ti_set_reqs 32768 4096 0 0 4096
+  n0 = ti_add_node TI_PRIM_PERSISTENT_LOOP 0 16 32 64
+  ti_set_node_meta n0 4 4096 or TI_NF_PERSISTENT TI_NF_RMSNORM TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_ORDERED_REDUCE 1 1 32 16
+  ti_set_node_meta n1 8 4096 or TI_NF_RMSNORM TI_NF_CONTRACTION_OFF n0
+  n2 = ulong 0
+  n3 = ulong 0
+  if eq swapOrd 0
+    n2 = ti_add_node TI_PRIM_BIT_UNPACK 2 16 32 64
+    ti_set_node_meta n2 12 8192 or TI_NF_BITSHIFT TI_NF_CONTRACTION_OFF n1
+    n3 = ti_add_node TI_PRIM_ORDERED_REDUCE 2 16 32 1
+    ti_set_node_meta n3 6 4096 or TI_NF_MSDF_PRUNE TI_NF_CONTRACTION_OFF n1
+  else
+    n3 = ti_add_node TI_PRIM_ORDERED_REDUCE 2 16 32 1
+    ti_set_node_meta n3 6 4096 or TI_NF_MSDF_PRUNE TI_NF_CONTRACTION_OFF n1
+    n2 = ti_add_node TI_PRIM_BIT_UNPACK 2 16 32 64
+    ti_set_node_meta n2 12 8192 or TI_NF_BITSHIFT TI_NF_CONTRACTION_OFF n1
+  end
+  n4 = ti_add_node TI_PRIM_SYSTOLIC_MMA 3 16 32 64
+  ti_set_node_meta n4 10 16384 TI_NF_CONTRACTION_OFF n2
+end
+
+fn tiBuildStressDag nNodes ulong to bool
+  if eq nNodes 0
+    ret false
+  end
+  tiReset
+  put ti_op_id 0 99
+  put ti_acc_regs 0 8
+  ti_set_reqs 8192 512 0 0 2048
+  prev = TI_NO_DEP
+  for i ulong nNodes bound 1048576
+    st = mul i 2
+    nid = ti_add_node add 1 rem i 4 st 16 32 64
+    ti_set_node_meta nid 2 64 TI_NF_CONTRACTION_OFF prev
+    prev = nid
+  end
+  ret true
+end
+
+note Physics-driven schedule lowering for host CPU NEON (exec=0, smem=0, L1-tiled <=64 KiB, scalar GPR<=10 + NEON v0..v31)
+fn tiAdaptCpuNeonSchedule to void
+  put ti_acc_regs 0 6
+  put ti_req_smem 0 0
+  put ti_req_l2_kb 0 64
+  put ti_req_subg 0 4
+  n = get ti_ncnt 0
+  for i ulong n bound 1048576
+    tiNPut i TI_F_SMEM 0
+    if gt tiNGet i TI_F_REGS 2
+      tiNPut i TI_F_REGS 2
+    end
+  end
+end
+
 fn tiBuildRecipe opId ulong swapOrd ulong to bool
   tiReset
   if eq opId TI_OP_FP8_GEMV
@@ -337,52 +445,56 @@ fn tiBuildRecipe opId ulong swapOrd ulong to bool
     ti_build_mxfp4_moe swapOrd
     ret true
   end
+  if eq opId TI_OP_RMSNORM_MOE
+    ti_build_rmsnorm_moe swapOrd
+    ret true
+  end
   ret false
 end
 
 note Canonical comparator for order-independent Omega X SEMANTIC_ID hashing
 fn ti_node_gt a ulong b ulong to bool
-  if ne get ti_nstage a get ti_nstage b
-    ret gt get ti_nstage a get ti_nstage b
+  if ne tiNGet a TI_F_STAGE tiNGet b TI_F_STAGE
+    ret gt tiNGet a TI_F_STAGE tiNGet b TI_F_STAGE
   end
-  if ne get ti_nprim a get ti_nprim b
-    ret gt get ti_nprim a get ti_nprim b
+  if ne tiNGet a TI_F_PRIM tiNGet b TI_F_PRIM
+    ret gt tiNGet a TI_F_PRIM tiNGet b TI_F_PRIM
   end
-  if ne get ti_nm a get ti_nm b
-    ret gt get ti_nm a get ti_nm b
+  if ne tiNGet a TI_F_M tiNGet b TI_F_M
+    ret gt tiNGet a TI_F_M tiNGet b TI_F_M
   end
-  if ne get ti_nn a get ti_nn b
-    ret gt get ti_nn a get ti_nn b
+  if ne tiNGet a TI_F_N tiNGet b TI_F_N
+    ret gt tiNGet a TI_F_N tiNGet b TI_F_N
   end
-  if ne get ti_nk a get ti_nk b
-    ret gt get ti_nk a get ti_nk b
+  if ne tiNGet a TI_F_K tiNGet b TI_F_K
+    ret gt tiNGet a TI_F_K tiNGet b TI_F_K
   end
-  if ne get ti_nflags a get ti_nflags b
-    ret gt get ti_nflags a get ti_nflags b
+  if ne tiNGet a TI_F_FLAGS tiNGet b TI_F_FLAGS
+    ret gt tiNGet a TI_F_FLAGS tiNGet b TI_F_FLAGS
   end
-  if ne get ti_nregs a get ti_nregs b
-    ret gt get ti_nregs a get ti_nregs b
+  if ne tiNGet a TI_F_REGS tiNGet b TI_F_REGS
+    ret gt tiNGet a TI_F_REGS tiNGet b TI_F_REGS
   end
-  ret gt get ti_nsmem a get ti_nsmem b
+  ret gt tiNGet a TI_F_SMEM tiNGet b TI_F_SMEM
 end
 
 fn ti_sort_nodes to void
   n = get ti_ncnt 0
-  for i ulong n bound 16
-    put ti_ord i i
+  for i ulong n bound 1048576
+    tiNPut i TI_F_ORD i
   end
-  for i ulong n bound 16
+  for i ulong n bound 1048576
     if gt i 0
       j = i
-      while gt j 0 bound 16
+      while gt j 0 bound 1048576
         jm = sub j 1
-        ojm = get ti_ord jm
-        oj = get ti_ord j
+        ojm = tiNGet jm TI_F_ORD
+        oj = tiNGet j TI_F_ORD
         if not ti_node_gt ojm oj
           break
         end
-        put ti_ord jm oj
-        put ti_ord j ojm
+        tiNPut jm TI_F_ORD oj
+        tiNPut j TI_F_ORD ojm
         j = jm
       end
     end
@@ -391,10 +503,9 @@ end
 
 fn ti_ser_u8 v ulong to void
   p = get ti_ser_pos 0
-  if lt p 4096
-    put sh_dat p uchar and v 255
-    put ti_ser_pos 0 add p 1
-  end
+  shEnsure add p 1
+  put sh_dat p uchar and v 255
+  put ti_ser_pos 0 add p 1
 end
 
 fn ti_ser_u64 v ulong to void
@@ -405,6 +516,8 @@ end
 
 fn tiComputeSemanticId to void
   ti_sort_nodes
+  n = get ti_ncnt 0
+  shEnsure add 256 mul n 64
   put ti_ser_pos 0 0
   for i ulong len ti_s_oxir bound 8
     ti_ser_u8 ulong get ti_s_oxir i
@@ -418,18 +531,17 @@ fn tiComputeSemanticId to void
   ti_ser_u64 get ti_req_mma 0
   ti_ser_u64 get ti_req_feat 0
   ti_ser_u64 get ti_obs_mask 0
-  ti_ser_u64 get ti_ncnt 0
-  n = get ti_ncnt 0
-  for k ulong n bound 16
-    id = get ti_ord k
-    ti_ser_u64 get ti_nstage id
-    ti_ser_u64 get ti_nprim id
-    ti_ser_u64 get ti_nm id
-    ti_ser_u64 get ti_nn id
-    ti_ser_u64 get ti_nk id
-    ti_ser_u64 get ti_nregs id
-    ti_ser_u64 get ti_nsmem id
-    ti_ser_u64 get ti_nflags id
+  ti_ser_u64 n
+  for k ulong n bound 1048576
+    id = tiNGet k TI_F_ORD
+    ti_ser_u64 tiNGet id TI_F_STAGE
+    ti_ser_u64 tiNGet id TI_F_PRIM
+    ti_ser_u64 tiNGet id TI_F_M
+    ti_ser_u64 tiNGet id TI_F_N
+    ti_ser_u64 tiNGet id TI_F_K
+    ti_ser_u64 tiNGet id TI_F_REGS
+    ti_ser_u64 tiNGet id TI_F_SMEM
+    ti_ser_u64 tiNGet id TI_F_FLAGS
   end
   sh_all get ti_ser_pos 0
   for j ulong 32 bound 32
@@ -466,26 +578,26 @@ fn tiWriteSemIdHex fd int to void
   end
 end
 
-note Concrete SSA live-interval lowering into seed/ng/target/regalloc.om
-note Persistent accumulators live [0..70]; stage-s nodes live [s*10 .. s*10+14] (adjacent pipeline overlap).
+note Concrete SSA live-interval lowering into seed/ng/target/regalloc.om (when within RA_MAX_VALS=256)
+note Unbounded stage-bundle peak/coloring runs inside gpu/tile/budget.om for arbitrarily large DAGs and register files.
 fn tiLowerIntervals to ulong
   raReset
   acc = get ti_acc_regs 0
-  for a ulong acc bound 128
+  for a ulong acc bound 256
     z = raAddInterval 0 70 RA_SPILL
   end
   n = get ti_ncnt 0
-  for i ulong n bound 16
-    st = get ti_nstage i
-    nr = get ti_nregs i
+  for i ulong n bound 1048576
+    st = tiNGet i TI_F_STAGE
+    nr = tiNGet i TI_F_REGS
     s0 = mul st 10
     e0 = add s0 14
-    for r ulong nr bound 64
+    for r ulong nr bound 1024
       z = raAddInterval s0 e0 RA_SPILL
     end
   end
   ex = get ti_extra_regs 0
-  for x ulong ex bound 128
+  for x ulong ex bound 1024
     z = raAddInterval 10 24 RA_SPILL
   end
   ret raComputePeakLive

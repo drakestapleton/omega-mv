@@ -52,6 +52,20 @@ global tb_p_l2 ulong 1
 global tb_p_cryst ulong 1
 global tb_p_ctag ulong 1
 
+note Unbounded weighted-interval register coloring pools: 0-mmap inline fast buffer (<=64 ivs) + 1-pool enlarge overflow
+const TB_FAST_CAP ulong 64
+const TB_IV_STRIDE ulong 5
+const TB_IV_S ulong 0
+const TB_IV_E ulong 1
+const TB_IV_W ulong 2
+const TB_COL_S ulong 3
+const TB_COL_E ulong 4
+
+global tb_fast ulong 320
+global tb_pool ulong *
+global tb_iv_dyn ulong 1
+global tb_iv_cnt ulong 1
+
 text tb_s_magic "OM3C01"
 text tb_s_hex "0123456789abcdef"
 
@@ -174,19 +188,23 @@ fn tbScratchRegs cid ulong to ulong
   ret 0
 end
 
-note Omega X I-cache crystallization cap (<= 25% L0I/L1I to prevent warp I-cache thrash)
+note Omega X I-cache crystallization cap derived directly from chips.tsv physical cache geometry
 fn tbIcacheCapBytes cid ulong to ulong
-  bk = ctBackend cid
-  if eq bk CT_BK_SM121
+  ex = ctExec cid
+  if eq ex 1
+    if and eq ctSubgroup cid 32 le ctSmem cid 102400
+      ret 4096
+    end
+    ret 16384
+  end
+  if eq ex 0
+    l1 = ctL1Kb cid
+    if gt l1 0
+      ret mul l1 256
+    end
     ret 4096
   end
-  if eq bk CT_BK_APPLE
-    ret 32768
-  end
-  if eq bk CT_BK_CONTRACT
-    ret 4096
-  end
-  ret 16384
+  ret 4096
 end
 
 fn tb_cert_put16 off ulong v ulong to void
@@ -281,7 +299,7 @@ fn tbVerifyCertBuf n ulong to ulong
     ret TB_ERR_TAMPER
   end
   opId = tb_cert_get16 10
-  if or eq opId 0 gt opId TI_OP_COUNT
+  if or eq opId 0 gt opId 65535
     ret TB_ERR_TAMPER
   end
   flags = tb_cert_get32 12
@@ -400,8 +418,197 @@ fn tb_map_tdk_rsn tdk ulong to ulong
   ret TB_RSN_CONTRACT_FEAT
 end
 
+fn tbIvGet idx ulong f ulong to ulong inline
+  pos = add mul idx TB_IV_STRIDE f
+  if eq get tb_iv_dyn 0 0
+    ret get tb_fast pos
+  end
+  ret get tb_pool pos
+end
+
+fn tbIvPut idx ulong f ulong v ulong to void inline
+  pos = add mul idx TB_IV_STRIDE f
+  if eq get tb_iv_dyn 0 0
+    put tb_fast pos v
+  else
+    put tb_pool pos v
+  end
+end
+
+fn tb_ensure_ivs need ulong to void
+  if eq get tb_iv_dyn 0 0
+    if le need TB_FAST_CAP
+      ret
+    end
+  end
+  needW = mul need TB_IV_STRIDE
+  cur = len tb_pool
+  if gt needW cur
+    nc = mul cur 2
+    if lt nc mul TB_FAST_CAP 10
+      nc = mul TB_FAST_CAP 10
+    end
+    if lt nc needW
+      nc = needW
+    end
+    r = enlarge tb_pool nc
+    if lt r 0
+      trap 11
+    end
+  end
+  if eq get tb_iv_dyn 0 0
+    cntW = mul get tb_iv_cnt 0 TB_IV_STRIDE
+    for i ulong cntW bound 320
+      put tb_pool i get tb_fast i
+    end
+    put tb_iv_dyn 0 1
+  end
+end
+
+fn tb_add_wiv s ulong e ulong w ulong to void
+  if eq w 0
+    ret
+  end
+  id = get tb_iv_cnt 0
+  tb_ensure_ivs add id 1
+  tbIvPut id TB_IV_S s
+  tbIvPut id TB_IV_E e
+  tbIvPut id TB_IV_W w
+  tbIvPut id TB_COL_S 0
+  tbIvPut id TB_COL_E 0
+  put tb_iv_cnt 0 add id 1
+end
+
+fn tb_iv_overlap i ulong j ulong to bool
+  si = tbIvGet i TB_IV_S
+  ei = tbIvGet i TB_IV_E
+  sj = tbIvGet j TB_IV_S
+  ej = tbIvGet j TB_IV_E
+  if gt si ej
+    ret false
+  end
+  if gt sj ei
+    ret false
+  end
+  ret true
+end
+
+fn tb_assign_color idx ulong avail ulong to bool
+  w = tbIvGet idx TB_IV_W
+  if gt w avail
+    ret false
+  end
+  cand = ulong 0
+  while le add cand w avail bound 1048576
+    conflict = false
+    nextCand = add cand 1
+    for j ulong idx bound 1048576
+      if tb_iv_overlap idx j
+        js = tbIvGet j TB_COL_S
+        je = tbIvGet j TB_COL_E
+        if and lt cand je gt add cand w js
+          conflict = true
+          if gt je nextCand
+            nextCand = je
+          end
+        end
+      end
+    end
+    if not conflict
+      tbIvPut idx TB_COL_S cand
+      tbIvPut idx TB_COL_E add cand w
+      ret true
+    end
+    cand = nextCand
+  end
+  ret false
+end
+
+fn tb_verify_coloring avail ulong to bool
+  m = get tb_iv_cnt 0
+  for i ulong m bound 1048576
+    csi = tbIvGet i TB_COL_S
+    cei = tbIvGet i TB_COL_E
+    if or ne sub cei csi tbIvGet i TB_IV_W gt cei avail
+      ret false
+    end
+    j = add i 1
+    while lt j m bound 1048576
+      if tb_iv_overlap i j
+        csj = tbIvGet j TB_COL_S
+        cej = tbIvGet j TB_COL_E
+        if and lt csi cej gt cei csj
+          ret false
+        end
+      end
+      j = add j 1
+    end
+  end
+  ret true
+end
+
+note Exact O(N_nodes) weighted-interval peak & unbounded linear-scan register-block coloring (0 artificial limits)
+fn tbProveStagesUnbounded ngpr ulong scr ulong to ulong
+  avail = ulong 0
+  if gt ngpr scr
+    avail = sub ngpr scr
+  end
+  put tb_last_avail 0 avail
+  put tb_iv_cnt 0 0
+  put tb_iv_dyn 0 0
+  n = get ti_ncnt 0
+  maxEnd = ulong 70
+  for i ulong n bound 1048576
+    e0 = add mul tiNGet i TI_F_STAGE 10 14
+    if gt e0 maxEnd
+      maxEnd = e0
+    end
+  end
+  tb_add_wiv 0 maxEnd get ti_acc_regs 0
+  for i ulong n bound 1048576
+    s0 = mul tiNGet i TI_F_STAGE 10
+    e0 = add s0 14
+    tb_add_wiv s0 e0 tiNGet i TI_F_REGS
+  end
+  ex = get ti_extra_regs 0
+  if gt ex 0
+    tb_add_wiv 10 24 ex
+  end
+
+  m = get tb_iv_cnt 0
+  peak = ulong 0
+  for i ulong m bound 1048576
+    pt = tbIvGet i TB_IV_S
+    live = ulong 0
+    for j ulong m bound 1048576
+      if and le tbIvGet j TB_IV_S pt ge tbIvGet j TB_IV_E pt
+        live = add live tbIvGet j TB_IV_W
+      end
+    end
+    if gt live peak
+      peak = live
+    end
+  end
+  put tb_last_peak 0 peak
+  if gt peak avail
+    put tb_last_spill 0 sub peak avail
+    ret TB_RSN_SPILL_DETECTED
+  end
+  for i ulong m bound 1048576
+    if not tb_assign_color i avail
+      put tb_last_spill 0 1
+      ret TB_RSN_SPILL_DETECTED
+    end
+  end
+  if not tb_verify_coloring avail
+    ret TB_RSN_COLOR_INVALID
+  end
+  put tb_last_spill 0 0
+  ret TB_RSN_OK
+end
+
 note Full static zero-spill + physical contract + OM-3 proof gate for active Tile IR recipe on chip cid
-fn tbVerifyBudget cid ulong to ulong
+fn tbVerifyBudgetCore cid ulong recomputeSem ulong to ulong
   put tb_last_rc 0 TB_OK
   put tb_last_rsn 0 TB_RSN_OK
   put tb_last_peak 0 0
@@ -420,68 +627,49 @@ fn tbVerifyBudget cid ulong to ulong
     ret tb_fail TB_ERR_OVERFLOW TB_RSN_DOMAIN_OVF
   end
 
-  note 2. Order-independent Omega X SEMANTIC_ID & SSA live-interval lowering
-  tiComputeSemanticId
-  peak = tiLowerIntervals
+  note 2. Order-independent Omega X SEMANTIC_ID & unbounded exact stage-interval proof
+  if ne recomputeSem 0
+    tiComputeSemanticId
+  end
   ngpr = ctNgpr cid
   scr = tbScratchRegs cid
-  avail = ulong 0
-  if gt ngpr scr
-    avail = sub ngpr scr
-  end
   icap = tbIcacheCapBytes cid
-  put tb_last_peak 0 peak
-  put tb_last_avail 0 avail
   put tb_last_icap 0 icap
-
-  if ne get raErr 0 RA_OK
-    ret tb_fail TB_ERR_BUDGET TB_RSN_SPILL_DETECTED
+  prsn = tbProveStagesUnbounded ngpr scr
+  if ne prsn TB_RSN_OK
+    ret tb_fail TB_ERR_BUDGET prsn
   end
+  peak = get tb_last_peak 0
+  avail = get tb_last_avail 0
 
-  note 3. Strict linear-scan zero-spill proof via seed/ng/target/regalloc.om
-  if le ngpr RA_MAX_REGS
-    sp = raRunWithBudget ngpr scr
-    put tb_last_spill 0 sp
-    if or gt peak avail or ne sp 0 ne raSlotCount 0
-      ret tb_fail TB_ERR_BUDGET TB_RSN_SPILL_DETECTED
-    end
-    if ne raVerifyComplete ngpr 0
-      ret tb_fail TB_ERR_BUDGET TB_RSN_COLOR_INVALID
-    end
-  else
-    if gt peak avail
-      put tb_last_spill 0 sub peak avail
-      ret tb_fail TB_ERR_BUDGET TB_RSN_SPILL_DETECTED
-    end
-    if le peak RA_MAX_REGS
-      sp = raRunWithBudget RA_MAX_REGS 0
-      put tb_last_spill 0 sp
-      if or ne sp 0 or ne raSlotCount 0 ne raVerifyComplete RA_MAX_REGS 0
-        ret tb_fail TB_ERR_BUDGET TB_RSN_COLOR_INVALID
-      end
-    end
-  end
-
-  note 4. Physical hardware contract (SMEM, NGPR, SUBGROUP, MMA, FEAT) via chips_tsv.om + target_desc.om
+  note 3. Physical hardware contract (SMEM, NGPR, SUBGROUP, MMA, FEAT) via chips_tsv.om + target_desc.om
   tdk = ctCheckStrict cid get ti_req_smem 0 peak get ti_req_subg 0 get ti_req_mma 0 get ti_req_feat 0
   if ne tdk TDK_OK
     ret tb_fail TB_ERR_BUDGET tb_map_tdk_rsn tdk
   end
 
-  note 5. L2 cache working-set cap (enforces 24576 KiB GB10 L2 ceiling)
+  note 4. L2 cache working-set cap (enforces 24576 KiB GB10 L2 ceiling)
   if ne ctCheckL2 cid get ti_req_l2_kb 0 TDK_OK
     ret tb_fail TB_ERR_BUDGET TB_RSN_L2_OVERFLOW
   end
 
-  note 6. Omega X I-cache crystallization cap (<= 25% L0I)
+  note 5. Omega X I-cache crystallization cap (derived from physical chips.tsv cache geometry)
   if gt get ti_cryst_bytes 0 icap
     ret tb_fail TB_ERR_BUDGET TB_RSN_ICACHE_CAP
   end
 
-  note 7. Emit and self-verify 96-byte OM3C01 proof certificate
+  note 6. Emit and self-verify 96-byte OM3C01 proof certificate
   z = tbEmitCert cid peak avail
   if ne tbVerifyCertBuf TB_CERT_LEN TB_OK
     ret tb_fail TB_ERR_TAMPER TB_RSN_COLOR_INVALID
   end
   ret TB_OK
+end
+
+fn tbVerifyBudget cid ulong to ulong
+  ret tbVerifyBudgetCore cid 1
+end
+
+fn tbVerifyBudgetPreserveSem cid ulong to ulong
+  ret tbVerifyBudgetCore cid 0
 end

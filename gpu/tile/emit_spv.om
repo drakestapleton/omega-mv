@@ -86,10 +86,22 @@ const TS_ICF_NAN uint 84
 const TS_ICU127 uint 85
 const TS_ICF_MIN_SCALE uint 86
 const TS_ICU_NINF uint 87
+const TS_ICF_INV16 uint 88
+const TS_ICF_EPS uint 89
+const TS_ICF_3HALVES uint 90
+const TS_ICU_RSQ_MAGIC uint 91
+const TS_ICU_ALL1 uint 92
 const TS_IDYN uint 96
 
-global ts_gw uint 16384
-global ts_ob uchar 65536
+const TS_GW_FAST ulong 4096
+const TS_OB_FAST ulong 16384
+
+global ts_gw_fast uint 4096
+global ts_ob_fast uchar 16384
+global ts_gw uint *
+global ts_ob uchar *
+global ts_gw_dyn ulong 1
+global ts_ob_dyn ulong 1
 note ts_st: 0 word_fill, 1 next_id, 2 op_id, 3 mut_flag, 4 sg_size (0=omit, 8/16=emit), 5 byte_len
 global ts_st ulong 8
 global ts_tmp uint 64
@@ -98,12 +110,81 @@ global ts_sha uchar 32
 text ts_s_ocl "OpenCL.std"
 text ts_s_xmx "SPV_INTEL_subgroup_matrix_multiply_accumulate"
 
+fn tsGwGet i ulong to uint inline
+  if eq get ts_gw_dyn 0 0
+    ret get ts_gw_fast i
+  end
+  ret get ts_gw i
+end
+
+fn tsGwPut i ulong v uint to void inline
+  if eq get ts_gw_dyn 0 0
+    put ts_gw_fast i v
+  else
+    put ts_gw i v
+  end
+end
+
+fn ts_ensure_gw need uint to void
+  uneed = ulong need
+  if eq get ts_gw_dyn 0 0
+    if le uneed TS_GW_FAST
+      ret
+    end
+  end
+  cur = len ts_gw
+  if gt uneed cur
+    nc = mul cur 2
+    if lt nc mul TS_GW_FAST 2
+      nc = mul TS_GW_FAST 2
+    end
+    if lt nc uneed
+      nc = uneed
+    end
+    r = enlarge ts_gw nc
+    if lt r 0
+      trap 11
+    end
+  end
+  if eq get ts_gw_dyn 0 0
+    f = get ts_st 0
+    for i ulong f bound 4096
+      put ts_gw i get ts_gw_fast i
+    end
+    put ts_gw_dyn 0 1
+  end
+end
+
+fn ts_ensure_ob need ulong to void
+  if eq get ts_ob_dyn 0 0
+    if le need TS_OB_FAST
+      ret
+    end
+  end
+  cur = len ts_ob
+  if gt need cur
+    nc = mul cur 2
+    if lt nc mul TS_OB_FAST 2
+      nc = mul TS_OB_FAST 2
+    end
+    if lt nc need
+      nc = need
+    end
+    r = enlarge ts_ob nc
+    if lt r 0
+      trap 11
+    end
+  end
+  if eq get ts_ob_dyn 0 0
+    put ts_ob_dyn 0 1
+  end
+end
+
 fn ts_w v uint to void
   f = get ts_st 0
-  if lt f 16384
-    put ts_gw f v
-    put ts_st 0 add f 1
-  end
+  ts_ensure_gw uint add f 1
+  tsGwPut f v
+  put ts_st 0 add f 1
 end
 
 fn ts_op code uint wc uint to void
@@ -159,6 +240,10 @@ fn ts_kname opId ulong to void
     ts_wstr ti_s_op6
     ret
   end
+  if eq opId TI_OP_RMSNORM_MOE
+    ts_wstr ti_s_op8
+    ret
+  end
   ts_wstr ti_s_op7
 end
 
@@ -181,6 +266,9 @@ fn ts_knamewc opId ulong to uint
   if eq opId TI_OP_GDN_STEP
     ret ts_strwc ti_s_op6
   end
+  if eq opId TI_OP_RMSNORM_MOE
+    ret ts_strwc ti_s_op8
+  end
   ret ts_strwc ti_s_op7
 end
 
@@ -191,7 +279,10 @@ fn ts_is_u32_p0 opId ulong to bool
   if eq opId TI_OP_MXFP4_GEMV
     ret true
   end
-  ret eq opId TI_OP_MXFP4_MOE_GEMM
+  if eq opId TI_OP_MXFP4_MOE_GEMM
+    ret true
+  end
+  ret eq opId TI_OP_RMSNORM_MOE
 end
 
 fn ts_emit_hdr to void
@@ -401,6 +492,13 @@ fn ts_emit_types to void
   ts_cu32 TS_ICU127 127
   ts_cf32 TS_ICF_MIN_SCALE 0x00400000
   ts_cu32 TS_ICU_NINF 0xff800000
+  if eq opId TI_OP_RMSNORM_MOE
+    ts_cf32 TS_ICF_INV16 0x3d800000
+    ts_cf32 TS_ICF_EPS 0x358637bd
+    ts_cf32 TS_ICF_3HALVES 0x3fc00000
+    ts_cu32 TS_ICU_RSQ_MAGIC 0x5f3759e0
+    ts_cu32 TS_ICU_ALL1 0xffffffff
+  end
 end
 
 fn ts_bin ty uint code uint a uint b uint to uint
@@ -910,22 +1008,78 @@ fn ts_body_mxfp4_moe gid uint to void
   ts_stf ts_gep TS_IPF32 TS_IP2 gid y
 end
 
-fn ts_pack_bytes to ulong
+note Op 8 (Composite Frontier): Fused RMSNorm -> 2-Expert MXFP4 MoE GEMM
+fn ts_body_rmsnorm_moe gid uint to void
+  wbase = ts_bin TS_IU64 132 gid TS_IC64_6
+  xbase = ts_bin TS_IU64 132 gid TS_IC64_18
+  ssq = TS_ICF_ZERO
+  for k ulong 16
+    koff = ts_un TS_IU64 113 add TS_ICU0 uint k
+    xv = ts_ldf ts_gep TS_IPF32 TS_IP1 ts_bin TS_IU64 128 xbase koff
+    put ts_tmp add 10 k xv
+    sq = ts_bin TS_IF32 133 xv xv
+    if eq k 0
+      ssq = sq
+    else
+      ssq = ts_bin TS_IF32 129 ssq sq
+    end
+  end
+  msq = ts_bin TS_IF32 129 ts_bin TS_IF32 133 ssq TS_ICF_INV16 TS_ICF_EPS
+  note Deterministic IEEE-754 4-step Newton-Raphson invsqrt (0 OpExtInst, ContractionOff 0-ULP portable across GPUs)
+  ub = ts_un TS_IU32 124 msq
+  sh1 = ts_bin TS_IU32 194 ub TS_ICU1
+  neg1 = ts_bin TS_IU32 198 sh1 TS_ICU_ALL1
+  y0u = ts_bin TS_IU32 128 TS_ICU_RSQ_MAGIC neg1
+  invrms = ts_un TS_IF32 124 y0u
+  halfx = ts_bin TS_IF32 133 TS_ICF_HALF msq
+  for nr ulong 4
+    yy = ts_bin TS_IF32 133 invrms invrms
+    term = ts_bin TS_IF32 131 TS_ICF_3HALVES ts_bin TS_IF32 133 halfx yy
+    invrms = ts_bin TS_IF32 133 invrms term
+  end
+  for k ulong 16
+    put ts_tmp add 10 k ts_bin TS_IF32 133 get ts_tmp add 10 k invrms
+  end
+  g0 = ts_ldf ts_gep TS_IPF32 TS_IP1 ts_bin TS_IU64 128 xbase ts_un TS_IU64 113 TS_ICU16
+  g1 = ts_ldf ts_gep TS_IPF32 TS_IP1 ts_bin TS_IU64 128 xbase ts_un TS_IU64 113 TS_ICU17
+  out0 = ts_moe_expert wbase 0 g0
+  out1 = ts_moe_expert wbase 3 g1
+  y = ts_bin TS_IF32 129 out0 out1
+  if eq get ts_st 3 1
+    y = ts_bin TS_IF32 131 out0 out1
+  end
+  ts_stf ts_gep TS_IPF32 TS_IP2 gid y
+end
+
+fn ts_pack_bytes needSha ulong to ulong
   nw = get ts_st 0
-  put ts_gw 3 uint get ts_st 1
+  tsGwPut 3 uint get ts_st 1
   nb = mul nw 4
-  for i ulong nw bound 16384
-    v = get ts_gw i
+  ts_ensure_ob nb
+  if ne needSha 0
+    shEnsure nb
+  end
+  obDyn = get ts_ob_dyn 0
+  for i ulong nw bound 1048576
+    v = tsGwGet i
     o = mul i 4
     for k ulong 4
       b = uchar and shr v mul uint k 8 255
-      put ts_ob add o k b
-      put sh_dat add o k b
+      if eq obDyn 0
+        put ts_ob_fast add o k b
+      else
+        put ts_ob add o k b
+      end
+      if ne needSha 0
+        put sh_dat add o k b
+      end
     end
   end
-  sh_all nb
-  for j ulong 32 bound 32
-    put ts_sha j get sh_dig j
+  if ne needSha 0
+    sh_all nb
+    for j ulong 32 bound 32
+      put ts_sha j get sh_dig j
+    end
   end
   put ts_st 5 nb
   ret nb
@@ -941,7 +1095,7 @@ fn tsWriteShaHex fd int to void
 end
 
 note Proof-gated SPIR-V 1.2 emission: verifies static zero-spill + physical contract BEFORE emitting!
-fn tsEmitToBuf cid ulong opId ulong mutFlag ulong to ulong
+fn tsEmitToBufOpt cid ulong opId ulong mutFlag ulong needSha ulong to ulong
   if not tiBuildRecipe opId 0
     ret TB_ERR_BUDGET
   end
@@ -956,6 +1110,8 @@ fn tsEmitToBuf cid ulong opId ulong mutFlag ulong to ulong
   if eq opId TI_OP_XMX_DPAS_BF16
     sg = ctSubgroup cid
   end
+  put ts_gw_dyn 0 0
+  put ts_ob_dyn 0 0
   put ts_st 0 0
   put ts_st 1 ulong TS_IDYN
   put ts_st 2 opId
@@ -987,9 +1143,16 @@ fn tsEmitToBuf cid ulong opId ulong mutFlag ulong to ulong
   if eq opId TI_OP_MXFP4_MOE_GEMM
     ts_body_mxfp4_moe gid
   end
+  if eq opId TI_OP_RMSNORM_MOE
+    ts_body_rmsnorm_moe gid
+  end
   ts_entry_tail
-  z = ts_pack_bytes
+  z = ts_pack_bytes needSha
   ret TB_OK
+end
+
+fn tsEmitToBuf cid ulong opId ulong mutFlag ulong to ulong
+  ret tsEmitToBufOpt cid opId mutFlag 1
 end
 
 fn tsWriteSpvFile path view uchar * plen ulong to ulong
@@ -997,20 +1160,34 @@ fn tsWriteSpvFile path view uchar * plen ulong to ulong
   if or eq plen 0 or gt plen len path eq nb 0
     ret TB_ERR_IO
   end
-  fd = fopen path 0 plen 577 420
-  if lt fd 0
-    ret TB_ERR_IO
+  isOut = and eq plen 1 eq get path 0 uchar 45
+  ifd = int 1
+  if not isOut
+    fd = fopen path 0 plen 577 420
+    if lt fd 0
+      ret TB_ERR_IO
+    end
+    ifd = int fd
   end
-  ifd = int fd
   p = ulong 0
-  while lt p nb bound 256
-    w = write ifd ts_ob p sub nb p
+  obDyn = get ts_ob_dyn 0
+  while lt p nb bound 65536
+    w = long 0
+    if eq obDyn 0
+      w = write ifd ts_ob_fast p sub nb p
+    else
+      w = write ifd ts_ob p sub nb p
+    end
     if le w 0
-      z = fclose ifd
+      if not isOut
+        z = fclose ifd
+      end
       ret TB_ERR_IO
     end
     p = add p ulong w
   end
-  z = fclose ifd
+  if not isOut
+    z = fclose ifd
+  end
   ret TB_OK
 end

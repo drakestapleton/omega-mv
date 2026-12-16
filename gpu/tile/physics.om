@@ -1,0 +1,173 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/physics.om: Pure seeded OM-2 Silicon Physics Roofline, Shannon Bit-Entropy, and Causality Floor.
+note Zero arbitrary heuristic floors: derives memory floor from exact Shannon bit entropy (94 B/tile packed),
+note measures live hardware core clock via dependent cycle calibration, and computes Speed-of-Light %.
+note Library unit (no om2 header, no fn main; prefix tp_ / TP_). Composes after gpu/tile/chip_cache.om.
+
+const TP_CAL_ITERS ulong 32768
+const TP_CAL_ADDS ulong 262144
+const TP_MOE_SHANNON_BITS ulong 752
+const TP_MOE_SHANNON_BYTES ulong 94
+const TP_MOE_ABI_BYTES ulong 100
+const TP_MOE_FLOPS_TILE ulong 67
+
+global tp_cal_mhz ulong 1
+global tp_cal_sink ulong 1
+global tp_last_arith_us ulong 1
+global tp_last_pipe_us ulong 1
+global tp_last_mem_us ulong 1
+
+note Exact information-theoretic Shannon compulsory bits for 2-expert K=16 MXFP4 MoE across ntiles
+note Packed: x[16xf32]=512b + 2x(w[16xE2M1]=64b + scale[E8M0]=8b)=144b + gates[2xf32]=64b + y[f32]=32b = 752b = 94 B
+fn tpShannonMoEBits ntiles ulong to ulong
+  ret mul ntiles TP_MOE_SHANNON_BITS
+end
+
+fn tpShannonMoEBytes ntiles ulong to ulong
+  ret div add tpShannonMoEBits ntiles 7 8
+end
+
+fn tpAbiMoEBytes ntiles ulong to ulong
+  ret mul ntiles TP_MOE_ABI_BYTES
+end
+
+note Measure live silicon clock MHz via 262,144 strictly serial dependent integer adds (with DVFS warmup)
+fn tpCalibrateFreqMhz to ulong
+  w = ulong 1
+  for j ulong 8192 bound 8192
+    w = add w 1
+    w = add w 1
+    w = add w 1
+    w = add w 1
+  end
+  x = w
+  t0 = monons
+  for i ulong TP_CAL_ITERS bound 32768
+    x = add x 1
+    x = add x 1
+    x = add x 1
+    x = add x 1
+    x = add x 1
+    x = add x 1
+    x = add x 1
+    x = add x 1
+  end
+  t1 = monons
+  put tp_cal_sink 0 x
+  dt = ulong 1
+  if gt t1 t0
+    dt = ulong sub t1 t0
+  end
+  mhz = div mul TP_CAL_ADDS 1000 dt
+  if lt mhz 100
+    mhz = ulong 100
+  end
+  put tp_cal_mhz 0 mhz
+  ret mhz
+end
+
+note Physical SIMD FP32 lane count derived from chips.tsv (exec, isa, subgroup, feat)
+fn tpSimdLanes cid ulong to ulong
+  if ge cid ctCount
+    ret 4
+  end
+  ex = ctExec cid
+  isa = ctIsa cid
+  if eq ex 1
+    sg = ctSubgroup cid
+    if gt sg 0
+      ret sg
+    end
+    ret 16
+  end
+  if eq isa ISA_X64
+    if ne and ctFeat cid FEAT_AVX512 0
+      ret 16
+    end
+    ret 8
+  end
+  if eq isa ISA_A64
+    ret 4
+  end
+  ret 1
+end
+
+note Physical FP32 execution pipes per core/CU
+fn tpFpPipes cid ulong to ulong
+  ex = ctExec cid
+  if eq ex 1
+    ret 4
+  end
+  if eq ex 0
+    ret 2
+  end
+  ret 2
+end
+
+note Hardware L1 bytes/cycle peak interface width
+fn tpMemBytesPerCycle cid ulong to ulong
+  ex = ctExec cid
+  if eq ex 1
+    ret 128
+  end
+  ret 32
+end
+
+note Compute exact microsecond physics lower bound for reps x ntiles 2-expert K=16 MXFP4 MoE on chip cid
+note Updates tp_last_arith_us (ideal peak), tp_last_pipe_us (ContractionOff decode+reduce), tp_last_mem_us (L1 ceiling).
+fn tpFloorMoEUs cid ulong ntiles ulong reps ulong to ulong
+  mhz = get tp_cal_mhz 0
+  if eq mhz 0
+    mhz = tpCalibrateFreqMhz
+  end
+  lanes = tpSimdLanes cid
+  pipes = tpFpPipes cid
+  totTiles = mul ntiles reps
+
+  note 1. Pure mathematical FP32 op floor (67 mandatory non-contracted ops/tile across lanes*pipes)
+  thruFp = mul lanes mul pipes 2
+  cArith = div add mul totTiles TP_MOE_FLOPS_TILE sub thruFp 1 thruFp
+  uArith = div cArith mhz
+
+  note 2. Full SIMD decode + transpose + serial FADD critical-path floor (12 cycles/tile on NEON, scaled by lanes)
+  cPipe = div mul totTiles 48 lanes
+  uPipe = div cPipe mhz
+
+  note 3. Compulsory Shannon memory byte transport floor (94 B/tile across L1 port width)
+  memB = mul totTiles TP_MOE_SHANNON_BYTES
+  bwCyc = tpMemBytesPerCycle cid
+  cMem = div add memB sub bwCyc 1 bwCyc
+  uMem = div cMem mhz
+
+  put tp_last_arith_us 0 uArith
+  put tp_last_pipe_us 0 uPipe
+  put tp_last_mem_us 0 uMem
+
+  floor = uArith
+  if gt uPipe floor
+    floor = uPipe
+  end
+  if gt uMem floor
+    floor = uMem
+  end
+  if eq floor 0
+    floor = ulong 1
+  end
+  ret floor
+end
+
+note Speed-of-Light efficiency in basis points (10000 = 100.00% of silicon physical floor)
+fn tpSpeedOfLightBps floorUs ulong measuredUs ulong to ulong
+  if eq measuredUs 0
+    ret 99999
+  end
+  ret div mul floorUs 10000 measuredUs
+end
+
+note Physical causality guard: reject dead-code/constant cheats beating half the pure arithmetic floor!
+fn tpCheckCausality floorUs ulong measuredUs ulong to bool
+  if lt mul measuredUs 2 floorUs
+    ret false
+  end
+  ret true
+end
