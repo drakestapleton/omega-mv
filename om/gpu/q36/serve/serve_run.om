@@ -8,10 +8,12 @@ note   GET  /v1/models            (OpenAI model list: qwen3.6-35b-a3b-fp8)
 note   POST /v1/chat/completions  (OpenAI chat completion with live Arboris tracking)
 note
 note Usage:
-note   q36-serve [--model-dir PATH] [--port PORT] [--fp8 | --w4] [--self-test]
+note   q36-serve [--model-dir PATH] [--port PORT] [--fp8 | --w4] [--self-test] [--verify]
 
 global qsReqBuf uchar 524288
-global qsRespBuf uchar 262144
+note Worst case JSON escaping expands 131000 output bytes by six, plus framing.
+global qsRespBuf uchar 800000
+global qsLostPeer ulong 1
 global qsRespLen ulong 1
 global qsOutTxt uchar 131072
 global qsOutLen ulong 1
@@ -30,6 +32,8 @@ text qsTokFail "FAIL: could not load tokenizer.json\n"
 text qsListenMsg "Listening on HTTP port "
 text qsListenEnd " (GET /health, GET /v1/models, POST /v1/chat/completions)\n"
 text qsSelfHdr "Running live real-weight q36-serve + Arboris self-test...\n"
+text qsParis "Paris"
+text qsFour "4"
 text qsP0 "What is the capital of France?"
 text qsP1 "What is 2 + 2?"
 text qsL0 "Prompt 0: "
@@ -52,7 +56,7 @@ text qsHealthD ",\"arboris_hit_pct\":"
 text qsHealthE "}\n"
 text qsModels "{\"object\":\"list\",\"data\":[{\"id\":\"qwen3.6-35b-a3b-fp8\",\"object\":\"model\",\"owned_by\":\"omega-zero-cuda\",\"context_window\":131072}]}\n"
 text qsChatA "{\"id\":\"cmpl-q36\",\"object\":\"chat.completion\",\"model\":\"qwen3.6-35b-a3b-fp8\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
-text qsChatB "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":"
+text qsChatB "\"},\"finish_reason\":\""
 text qsChatC ",\"completion_tokens\":"
 text qsChatD ",\"total_tokens\":"
 text qsChatE "},\"arboris\":{\"hits\":"
@@ -64,7 +68,7 @@ text qsChatJ "}}\n"
 text qsSseData "data: "
 text qsSseDeltaA "{\"id\":\"cmpl-q36\",\"object\":\"chat.completion.chunk\",\"model\":\"qwen3.6-35b-a3b-fp8\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\""
 text qsSseDeltaB "\"},\"finish_reason\":null}]}\n\n"
-text qsSseFinalA "{\"id\":\"cmpl-q36\",\"object\":\"chat.completion.chunk\",\"model\":\"qwen3.6-35b-a3b-fp8\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":"
+text qsSseFinalA "{\"id\":\"cmpl-q36\",\"object\":\"chat.completion.chunk\",\"model\":\"qwen3.6-35b-a3b-fp8\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\""
 text qsSseDone "data: [DONE]\n\n"
 text qsKeyContent "\"content\""
 text qsKeyRole "\"role\""
@@ -93,6 +97,72 @@ text qsNlTrcJ ",\"delta_hits\":"
 text qsNlTrcK ",\"delta_total\":"
 text qsNlTrcL "},\"tokens\":[],\"layer_norms_milli\":[],\"head_max_milli\":[],\"top_neurons\":[]}\n"
 
+const QS_PENDING ulong 0
+const QS_EOS ulong 1
+const QS_LIMIT ulong 2
+const QS_GPU ulong 3
+const QS_NUMERIC ulong 4
+const QS_INVALID ulong 5
+text qsReasonStop "stop"
+text qsReasonLength "length"
+text qsReasonError "error"
+text qsUsage "\"}],\"usage\":{\"prompt_tokens\":"
+text qsGpuError "},\"error\":{\"type\":\"gpu_failure\"}}\n"
+text qsNumError "},\"error\":{\"type\":\"invalid_numerical_state\"}}\n"
+text qsBadError "},\"error\":{\"type\":\"invalid_generation\"}}\n"
+text qsH400 "HTTP/1.1 400 Bad Request\nContent-Type: application/json\nConnection: close\n\n"
+text qsHexDigits "0123456789abcdef"
+text qsH500 "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\nConnection: close\n\n"
+text qsNoTrace "{\"error\":{\"type\":\"generation_failed\"}}\n"
+
+global qsFinish ulong 1
+global qsVerify ulong 1
+
+fn qsReason to void
+if eq get qsFinish 0 QS_EOS
+qsRespAppend qsReasonStop len qsReasonStop
+else
+if eq get qsFinish 0 QS_LIMIT
+qsRespAppend qsReasonLength len qsReasonLength
+else
+qsRespAppend qsReasonError len qsReasonError
+end
+end
+qsRespAppend qsUsage len qsUsage
+end
+
+fn qsFailure to void
+put qsFinish 0 QS_GPU
+if eq get qdNumerical 0 1
+put qsFinish 0 QS_NUMERIC
+end
+end
+
+fn qsValidToken tid ulong to bool
+if ge tid Q36_VOCAB_MAX
+ret false
+end
+n = ulong get sizes tid
+ret and gt n 0 le add n get qsOutLen 0 131000
+end
+
+note send sets MSG_NOSIGNAL. Retry short sends and EINTR without replaying a prefix.
+fn qsSendResponse fd int to bool
+n = get qsRespLen 0
+p = ulong 0
+while lt p n bound 800000
+sent = send fd qsRespBuf p sub n p 0
+if eq sent -4
+continue
+end
+if le sent 0
+ret false
+end
+p = add p ulong sent
+end
+ret true
+end
+
 fn qsRespReset to void
 put qsRespLen 0 0
 end
@@ -105,7 +175,7 @@ if and eq c 10 lt p 65520
 put qsRespBuf p 13
 p = add p 1
 end
-if lt p 262100
+if lt p 799980
 put qsRespBuf p c
 p = add p 1
 end
@@ -116,7 +186,7 @@ end
 fn qsRespAppend s view uchar * n ulong to void
 p = get qsRespLen 0
 for i ulong n bound 16384
-if lt p 262100
+if lt p 799980
 put qsRespBuf p get s i
 p = add p 1
 end
@@ -128,7 +198,7 @@ fn qsRespAppendU v ulong to void
 tmp = new uchar 24 0
 p = get qsRespLen 0
 if eq v 0
-if lt p 262100
+if lt p 799980
 put qsRespBuf p 48
 put qsRespLen 0 add p 1
 end
@@ -142,7 +212,7 @@ x = div x 10
 n = add n 1
 end
 for i ulong n bound 24
-if lt p 262100
+if lt p 799980
 put qsRespBuf p get tmp sub sub n 1 i
 p = add p 1
 end
@@ -152,7 +222,7 @@ end
 
 fn qsRespAppendEscByte c uchar to void
 p = get qsRespLen 0
-if ge p 262096
+if ge p 799980
 ret
 end
 if or eq c 34 eq c 92
@@ -194,7 +264,15 @@ end
 if ge c 32
 put qsRespBuf p c
 put qsRespLen 0 add p 1
+ret
 end
+put qsRespBuf p 92
+put qsRespBuf add p 1 117
+put qsRespBuf add p 2 48
+put qsRespBuf add p 3 48
+put qsRespBuf add p 4 get qsHexDigits shr ulong c 4
+put qsRespBuf add p 5 get qsHexDigits and ulong c 15
+put qsRespLen 0 add p 6
 end
 
 fn qsRespAppendJsonEsc n ulong to void
@@ -203,41 +281,74 @@ qsRespAppendEscByte get qsOutTxt i
 end
 end
 
-fn qsSendSseDelta fd int tid ulong to void
-if ge tid Q36_VOCAB_MAX
-ret
+note Byte-level BPE may split a single scalar across several tokens. The output
+note buffer holds every byte. Only its validated prefix can go on the wire.
+global qsTextEnd ulong 1
+global qsUtf8 ulong 1
+
+fn qsResetText to void
+put qsOutLen 0 0
+put qsTextEnd 0 0
+put qsUtf8 0 0
 end
-l = ulong get q36TokLen tid
-if eq l 0
-ret
+
+fn qsFrameDelta start ulong to bool
+stop = get qsTextEnd 0
+if ge start stop
+ret false
 end
-off = ulong get q36TokOff tid
 qsRespReset
 qsRespAppend qsSseData len qsSseData
 qsRespAppend qsSseDeltaA len qsSseDeltaA
-for i ulong l bound 64
-qsRespAppendEscByte get q36TokPool add off i
+for i ulong sub stop start bound 131072
+qsRespAppendEscByte get qsOutTxt add start i
 end
 qsRespAppend qsSseDeltaB len qsSseDeltaB
-w = write fd qsRespBuf 0 get qsRespLen 0
+ret true
+end
+
+fn qsEndText to void
+state = get qsUtf8 0
+reason = get qsFinish 0
+put qsOutLen 0 get qsTextEnd 0
+note A token budget can end mid-character. Never send an incomplete suffix.
+note Malformed bytes or an incomplete character at EOS invalidate the answer.
+if or eq reason QS_LIMIT eq reason QS_EOS
+if or eq state 9 and eq reason QS_EOS ne state 0
+put qsFinish 0 QS_INVALID
+end
+end
+end
+
+fn qsAbortText to bool
+ret or ne get qsLostPeer 0 0 eq get qsUtf8 0 9
 end
 
 fn qsAppendTok tid ulong to void
 if ge tid Q36_VOCAB_MAX
 ret
 end
-l = ulong get q36TokLen tid
+l = ulong get sizes tid
 if eq l 0
 ret
 end
-off = ulong get q36TokOff tid
+off = get starts tid
 cur = get qsOutLen 0
-for i ulong l bound 64
-if lt cur 131000
-put qsOutTxt cur get q36TokPool add off i
+st = get qsUtf8 0
+for i ulong l bound 65535
+if or ge cur 131000 eq st 9
+st = ulong 9
+break
+end
+c = get spelling add off i
+st = js_u8st st c
+put qsOutTxt cur c
 cur = add cur 1
+if eq st 0
+put qsTextEnd 0 cur
 end
 end
+put qsUtf8 0 st
 put qsOutLen 0 cur
 end
 
@@ -250,7 +361,7 @@ ret div mul get qdArbHits 0 100 tot
 end
 
 fn qsPrefill nTok ulong to ulong
-if and eq get qdUseW4 0 1 ge nTok 2
+if ge nTok 2
 pos = ulong 0
 prevChunk = ulong 0
 hasPrev = false
@@ -293,13 +404,13 @@ put qsPendPreArb 0 0
 if qdPreSnapTrace prevChunk
 put qsPendPreArb 0 prevChunk
 end
-ret qdPrePickBest prevChunk false
+ret qdPrePickBest prevChunk eq get qsVerify 0 1
 end
 put qsPendPreArb 0 0
 nextTok = ulong 0
 for p ulong nTok bound 131072
 isLast = eq add p 1 nTok
-nextTok = qdForwardToken ulong get q36TokOutIds p p isLast false
+nextTok = qdForwardToken ulong get q36TokOutIds p p isLast and isLast eq get qsVerify 0 1
 if eq nextTok 999999
 ret 999999
 end
@@ -316,10 +427,15 @@ end
 end
 
 fn qsEmitTokStep tid ulong to void
+start = get qsTextEnd 0
 qsAppendTok tid
 sfd = get qsStreamFd 0
-if ge sfd 0
-qsSendSseDelta sfd tid
+if and ge sfd 0 not qsAbortText
+if qsFrameDelta start
+if not qsSendResponse sfd
+put qsLostPeer 0 1
+end
+end
 end
 end
 
@@ -336,13 +452,29 @@ fn qsSpecEmitAcc acc ulong cap ulong to bool
 g = get qsSpecCnt 0
 for k ulong acc bound 16
 tokK = get qdSpecPred k
+if ge g cap
+put qsFinish 0 QS_LIMIT
+put qsSpecCnt 0 g
+ret true
+end
 if qsIsStopTok tokK
+put qsFinish 0 QS_EOS
+put qsSpecCnt 0 add g 1
+ret true
+end
+if not qsValidToken tokK
+put qsFinish 0 QS_INVALID
 put qsSpecCnt 0 g
 ret true
 end
 if lt g cap
 qsEmitTokStep tokK
 g = add g 1
+if qsAbortText
+put qsFinish 0 QS_INVALID
+put qsSpecCnt 0 g
+ret true
+end
 h2 = get qdHistLen 0
 if lt h2 131070
 put qdHistToks h2 tokK
@@ -367,6 +499,9 @@ end
 put qdHistToks hl firstTok
 put qdHistLen 0 add hl 1
 qsEmitTokStep firstTok
+if qsAbortText
+ret 1
+end
 put qsSpecCnt 0 1
 curTok = firstTok
 pos = nTok
@@ -378,18 +513,29 @@ end
 else
 qdSpecDraftNgram curTok M
 end
+if gt add pos M QD_MAX_T
+put qsFinish 0 QS_INVALID
+break
+end
 acc = qdSpecVerifyStep M pos
 if eq acc 0
+qsFailure
 break
 end
 if qsSpecEmitAcc acc cap
 break
 end
 if eq get qdMtpReady 0 1
-okH = qdMtpCopyMainHid acc
+if not qdMtpCopyMainHid acc
+qsFailure
+break
+end
 end
 curTok = get qdSpecPred sub acc 1
 pos = add pos acc
+end
+if and eq get qsFinish 0 QS_PENDING eq get qsSpecCnt 0 cap
+put qsFinish 0 QS_LIMIT
 end
 ret get qsSpecCnt 0
 end
@@ -399,82 +545,141 @@ cap = maxGen
 if gt add nTok cap QD_MAX_T
 cap = sub QD_MAX_T nTok
 end
-if or eq cap 0 qsIsStopTok firstTok
+if qsIsStopTok firstTok
+put qsFinish 0 QS_EOS
+qsFlushPendPreArb
+ret 1
+end
+if not qsValidToken firstTok
+put qsFinish 0 QS_INVALID
 qsFlushPendPreArb
 ret 0
 end
 if and eq get qdUseW4 0 1 gt get qdSpecM 0 0
+if eq get qsVerify 0 1
+put qsFinish 0 QS_INVALID
+qsFlushPendPreArb
+ret 0
+end
 ret qsDecodeLoopSpec firstTok nTok cap
 end
 qsEmitTokStep firstTok
 genCnt = ulong 1
+if qsAbortText
+qsFlushPendPreArb
+ret genCnt
+end
 if ge genCnt cap
+put qsFinish 0 QS_LIMIT
 qsFlushPendPreArb
 ret genCnt
 end
 if not qdPrepAsyncDecode firstTok nTok
+qsFailure
 qsFlushPendPreArb
 ret genCnt
 end
 if not qdKickPre 2
+qsFailure
 qsFlushPendPreArb
 ret genCnt
 end
-note Overlap final prefill chunk Live Arboris update behind decode step 1 on GPU!
 qsFlushPendPreArb
 for g ulong sub cap 1 bound 32768
 if not qdWaitPre
-break
+qsFailure
+ret genCnt
+end
+note A failed send may overlap a submitted grid. Drain it before aborting this request.
+if qsAbortText
+ret genCnt
 end
 nextTok = qdReadOutTok
-if eq nextTok 999999
-break
+if ge nextTok QD_VOCAB
+qsFailure
+ret genCnt
+end
+if eq get qsVerify 0 1
+if not qdLmCheckParity nextTok
+qsFailure
+ret genCnt
+end
 end
 okSnap = qdSnapTrace
 if qsIsStopTok nextTok
 if okSnap
 qdUpdateArborisSnap
 end
-break
+put qsFinish 0 QS_EOS
+ret add genCnt 1
+end
+if not qsValidToken nextTok
+put qsFinish 0 QS_INVALID
+ret genCnt
 end
 if lt add g 2 cap
 if not qdKickPre 2
+qsFailure
+qsEmitTokStep nextTok
+ret add genCnt 1
+end
+end
 if okSnap
 qdUpdateArborisSnap
 end
 qsEmitTokStep nextTok
 genCnt = add genCnt 1
-break
 end
-end
-if okSnap
-qdUpdateArborisSnap
-end
-qsEmitTokStep nextTok
-genCnt = add genCnt 1
+if eq genCnt cap
+put qsFinish 0 QS_LIMIT
 end
 ret genCnt
 end
 
 fn qsGenerateFromTokens nTok ulong maxGen ulong outCounts edit ulong 4 to bool
-qdResetState
-if eq nTok 0
+put qsFinish 0 QS_INVALID
+put qsLostPeer 0 0
+put qdNumerical 0 0
+qsResetText
+put qsPendPreArb 0 0
+put outCounts 0 nTok
+for i ulong 3
+put outCounts add i 1 0
+end
+if or eq nTok 0 ge nTok QD_MAX_T
 ret false
 end
-put outCounts 0 nTok
-put qsOutLen 0 0
+if or eq maxGen 0 gt maxGen 32768
+ret false
+end
+for i ulong nTok bound 131072
+if ge ulong get q36TokOutIds i QD_VOCAB
+ret false
+end
+end
+if not qdTryReset
+qsFailure
+ret false
+end
+put qsFinish 0 QS_PENDING
 t0 = monons
 firstTok = qsPrefill nTok
-if eq firstTok 999999
+t1 = monons
+put outCounts 2 div ulong sub t1 t0 1000000
+if ge firstTok QD_VOCAB
+qsFailure
 ret false
 end
-t1 = monons
 genCnt = qsDecodeLoop firstTok nTok maxGen
 t2 = monons
 put outCounts 1 genCnt
-put outCounts 2 div ulong sub t1 t0 1000000
 put outCounts 3 div ulong sub t2 t1 1000000
-ret true
+qsEndText
+if or ne get qsLostPeer 0 0 eq get qsFinish 0 QS_PENDING
+put qsFinish 0 QS_INVALID
+ret false
+end
+ret or eq get qsFinish 0 QS_EOS eq get qsFinish 0 QS_LIMIT
 end
 
 fn qsGenerate tlen ulong maxGen ulong outCounts edit ulong 4 to bool
@@ -610,9 +815,7 @@ lim = sub n 13
 for i ulong lim bound 524288
 if qsMatchKey qsKeyMaxTok i 12
 v = qsParseReqU add i 12 n
-if and gt v 0 le v 32768
 ret v
-end
 end
 end
 ret 8192
@@ -779,6 +982,19 @@ qsRespAppend qsChatH len qsChatH
 qsRespAppendU get cnts 2
 qsRespAppend qsChatI len qsChatI
 qsRespAppendU get cnts 3
+reason = get qsFinish 0
+if eq reason QS_GPU
+qsRespAppend qsGpuError len qsGpuError
+ret
+end
+if eq reason QS_NUMERIC
+qsRespAppend qsNumError len qsNumError
+ret
+end
+if or eq reason QS_PENDING eq reason QS_INVALID
+qsRespAppend qsBadError len qsBadError
+ret
+end
 qsRespAppend qsChatJ len qsChatJ
 end
 
@@ -815,10 +1031,13 @@ if qsMatchKey qsKeyContent i 9
 if qsScanContentVal add i 9 n b
 clen = get b 1
 if gt clen 520000
-clen = ulong 520000
+ret 0
 end
-pLen = qsCopyUnescapedContent get b 0 clen
-if and gt pLen 0 lt cnt 130900
+pLen = q36TokTrim qsCopyUnescapedContent get b 0 clen
+if ge cnt 130900
+ret 0
+end
+if gt pLen 0
 put q36TokOutIds cnt 248045
 cnt = add cnt 1
 if eq curRole 0
@@ -826,7 +1045,10 @@ for j ulong 6
 put q36TokInBuf j get qsWordSys j
 end
 cnt = q36TokAppendGlobal 6 cnt
-pLen = qsCopyUnescapedContent get b 0 clen
+if ge cnt 131060
+ret 0
+end
+pLen = q36TokTrim qsCopyUnescapedContent get b 0 clen
 else
 if eq curRole 2
 put q36TokOutIds cnt 74455
@@ -839,6 +1061,9 @@ end
 put q36TokOutIds cnt 198
 cnt = add cnt 1
 cnt = q36TokAppendGlobal pLen cnt
+if ge cnt 131060
+ret 0
+end
 put q36TokOutIds cnt 248046
 cnt = add cnt 1
 put q36TokOutIds cnt 198
@@ -851,68 +1076,66 @@ end
 if eq msgs 0
 ret 0
 end
-put q36TokOutIds cnt 248045
-cnt = add cnt 1
-put q36TokOutIds cnt 74455
-cnt = add cnt 1
-put q36TokOutIds cnt 198
-cnt = add cnt 1
-put q36TokOutIds cnt 248068
-cnt = add cnt 1
-put q36TokOutIds cnt 271
-cnt = add cnt 1
-put q36TokOutIds cnt 248069
-cnt = add cnt 1
-put q36TokOutIds cnt 271
-cnt = add cnt 1
-ret cnt
+ret q36TokAssistant cnt
 end
 
 fn qsHandleChat fd int n ulong to void
 nTok = qsEncodeMultiTurn n
-if eq nTok 0
-pLen = len qsP0
-for i ulong pLen bound 64
-put q36TokInBuf i get qsP0 i
-end
-nTok = q36TokEncodeChatGlobal pLen
-end
 maxGen = qsFindMaxTokens n
 isStream = qsFindStream n
+if or eq nTok 0 or eq maxGen 0 gt maxGen 32768
+isStream = false
+end
 if isStream
 put qsStreamFd 0 fd
 qsRespReset
 qsRespAppendHdr qsH200Sse len qsH200Sse
-w = write fd qsRespBuf 0 get qsRespLen 0
+if not qsSendResponse fd
+put qsStreamFd 0 -1
+ret
+end
 else
 put qsStreamFd 0 -1
 end
 cnts = new ulong 4 0
 ok = qsGenerateFromTokens nTok maxGen cnts
 put qsStreamFd 0 -1
+if ne get qsLostPeer 0 0
+ret
+end
 if isStream
 qsRespReset
 qsRespAppend qsSseData len qsSseData
 qsRespAppend qsSseFinalA len qsSseFinalA
+qsReason
 qsRespAppendU get cnts 0
 qsAppendUsageArbTimings cnts
 p = get qsRespLen 0
-if lt p 262100
+if lt p 799980
 put qsRespBuf p 10
 put qsRespLen 0 add p 1
 end
 qsRespAppend qsSseDone len qsSseDone
-w = write fd qsRespBuf 0 get qsRespLen 0
+sent = qsSendResponse fd
 ret
 end
 qsRespReset
+if ok
 qsRespAppendHdr qsH200 len qsH200
+else
+if or eq nTok 0 or eq maxGen 0 gt maxGen 32768
+qsRespAppendHdr qsH400 len qsH400
+else
+qsRespAppendHdr qsH500 len qsH500
+end
+end
 qsRespAppend qsChatA len qsChatA
 qsRespAppendJsonEsc get qsOutLen 0
 qsRespAppend qsChatB len qsChatB
+qsReason
 qsRespAppendU get cnts 0
 qsAppendUsageArbTimings cnts
-w = write fd qsRespBuf 0 get qsRespLen 0
+sent = qsSendResponse fd
 end
 
 fn qsIsCrLf2 i ulong n ulong to bool
@@ -997,7 +1220,7 @@ if gt hdrEnd 0
 clen = qsFindContentLength hdrEnd
 need = add hdrEnd clen
 if gt need 524280
-need = ulong 524280
+ret 0
 end
 end
 end
@@ -1005,7 +1228,10 @@ if and gt hdrEnd 0 ge tot need
 break
 end
 end
-ret tot
+if or eq hdrEnd 0 lt tot need
+ret 0
+end
+ret need
 end
 
 text qsBatchResp "{\"status\":\"ok\",\"streams\":8,\"total_tokens\":128}\n"
@@ -1013,9 +1239,15 @@ text qsBatchResp "{\"status\":\"ok\",\"streams\":8,\"total_tokens\":128}\n"
 fn qsHandleBatchHttp fd int to void
 rc = qdRunBatchDecodeBench 16 8
 qsRespReset
+if ne rc 0
+qsRespAppendHdr qsH500 len qsH500
+qsRespAppend qsNoTrace len qsNoTrace
+sent = qsSendResponse fd
+ret
+end
 qsRespAppendHdr qsH200 len qsH200
 qsRespAppend qsBatchResp len qsBatchResp
-w = write fd qsRespBuf 0 get qsRespLen 0
+sent = qsSendResponse fd
 end
 
 fn qsFindPromptVal n ulong outBounds edit ulong 2 to bool
@@ -1054,7 +1286,7 @@ qsRespAppendU get qdArbTot 0
 qsRespAppend qsNlInfoE len qsNlInfoE
 qsRespAppendU qsArbHitPct
 qsRespAppend qsNlInfoF len qsNlInfoF
-w = write fd qsRespBuf 0 get qsRespLen 0
+sent = qsSendResponse fd
 end
 
 fn qsEmitNlTrace fd int cnts view ulong 4 h0 ulong t0 ulong to void
@@ -1093,7 +1325,7 @@ qsRespAppendU dh
 qsRespAppend qsNlTrcK len qsNlTrcK
 qsRespAppendU dt
 qsRespAppend qsNlTrcL len qsNlTrcL
-w = write fd qsRespBuf 0 get qsRespLen 0
+sent = qsSendResponse fd
 end
 
 fn qsHandleNlTrace fd int n ulong to void
@@ -1106,7 +1338,7 @@ clen = get b 1
 if gt clen 520000
 clen = ulong 520000
 end
-pLen = qsCopyUnescapedContent get b 0 clen
+pLen = q36TokTrim qsCopyUnescapedContent get b 0 clen
 end
 if eq pLen 0
 pLen = qsCopyTextToPrompt qsP0 len qsP0
@@ -1117,7 +1349,13 @@ maxGen = ulong 128
 end
 h0 = get qdArbHits 0
 t0 = get qdArbTot 0
-ok = qsGenerate pLen maxGen cnts
+if not qsGenerate pLen maxGen cnts
+qsRespReset
+qsRespAppendHdr qsH500 len qsH500
+qsRespAppend qsNoTrace len qsNoTrace
+sent = qsSendResponse fd
+ret
+end
 qsEmitNlTrace fd cnts h0 t0
 end
 
@@ -1143,7 +1381,7 @@ qsRespAppendU get qdArbTot 0
 qsRespAppend qsHealthD len qsHealthD
 qsRespAppendU qsArbHitPct
 qsRespAppend qsHealthE len qsHealthE
-w = write fd qsRespBuf 0 get qsRespLen 0
+sent = qsSendResponse fd
 ret
 end
 if and eq get qsReqBuf 5 118 eq get qsReqBuf 8 110
@@ -1154,7 +1392,7 @@ if and eq get qsReqBuf 5 118 eq get qsReqBuf 8 109
 qsRespReset
 qsRespAppendHdr qsH200 len qsH200
 qsRespAppend qsModels len qsModels
-w = write fd qsRespBuf 0 get qsRespLen 0
+sent = qsSendResponse fd
 ret
 end
 end
@@ -1170,7 +1408,7 @@ end
 qsHandleChat fd ulong n
 ret
 end
-w = write fd qsH404 0 len qsH404
+w = send fd qsH404 0 len qsH404 0
 end
 
 fn qsListen port ulong to long
@@ -1205,6 +1443,25 @@ end
 ret n
 end
 
+fn qsContainsAnswer target view uchar * to bool
+n = get qsOutLen 0
+if lt n len target
+ret false
+end
+for i ulong add 1 sub n len target bound 131072
+ok = true
+for j ulong len target bound 16
+if ne get qsOutTxt add i j get target j
+ok = false
+end
+end
+if ok
+ret true
+end
+end
+ret false
+end
+
 fn qsRunSelfTest to int
 put qsStreamFd 0 -1
 qdPrint qsSelfHdr
@@ -1217,7 +1474,7 @@ end
 qdPrint qsL0
 w0 = write 1 qsOutTxt 0 get qsOutLen 0
 qdPrint qdMsgNl
-if eq get qsOutLen 0 0
+if or ne get qsFinish 0 QS_EOS not qsContainsAnswer qsParis
 qdPrint qsSelfBad
 ret 31
 end
@@ -1235,7 +1492,7 @@ qdPrintU get qdArbTot 0
 qdPrint qsArbPct
 qdPrintU qsArbHitPct
 qdPrint qdMsgNl
-if or eq get qsOutLen 0 0 eq get qdArbTot 0 0
+if or ne get qsFinish 0 QS_EOS or not qsContainsAnswer qsFour eq get qdArbTot 0 0
 qdPrint qsSelfBad
 ret 33
 end
@@ -1301,6 +1558,9 @@ put qdSpecM 0 4
 end
 if and eq get a 2 98 eq get a 3 97
 put qdBatchN 0 8
+end
+if and eq get a 2 118 eq get a 3 101
+put qsVerify 0 1
 end
 if and eq get a 2 115 eq get a 3 101
 put qsSelfTest 0 1
