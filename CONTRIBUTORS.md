@@ -7,6 +7,7 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 
 | Model | What it did |
 |---|---|
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Checked the separate native-runner W4 scale loads against device weights, gave each load its own address and corrected the FP32 GDN launch notes. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Reproduced nondeterminism in the Q36 W4 shortlist, separated the four outstanding scale addresses and added full screening and candidate replay checks. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Kept multi-token UTF-8 characters intact in Q36 responses and added per-word comparison of complete language-head outputs across replay and chunk boundaries. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Connected Q36 to the authenticated native Qwen tokenizer, checked exact prompt IDs and added coverage for ranked merges, input trimming and invalid requests. |
