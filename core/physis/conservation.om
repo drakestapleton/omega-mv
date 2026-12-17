@@ -1,0 +1,667 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/conservation.om -- Omega Physis (M3) Domain Conservation Contracts & Storage Stepper
+note Pure Seeded OM-2 library unit (no om2 header, no fn main; compose after graph.om).
+note Enforces dimensional & cross-domain conservation laws across THERMAL, ENERGY, MASS, and COMPUTE_WORK,
+note computing orthogonal node Witness balances (W4_passive, W4_active), implicit/explicit storage updates,
+note R_alg saturation accounting, R_trunc uncertainty propagation, and exact conservation residuals.
+
+note --- Canonical Physical Conservation Domains ---
+const PHC_DOM_THERMAL              ulong 1
+const PHC_DOM_ENERGY               ulong 2
+const PHC_DOM_MASS                 ulong 3
+const PHC_DOM_COMPUTE_WORK         ulong 4
+const PHC_DOM_COUNT                ulong 4
+
+note --- Storage Time-Integration Modes ---
+const PHC_STEP_EXPLICIT            ulong 1
+const PHC_STEP_IMPLICIT_DIAG       ulong 2
+
+note --- Per-Domain Conservation Ledger Layout (8 longs per domain in phc_ledger[0..31]) ---
+const PHC_LDG_STRIDE               ulong 8
+const PHC_LDG_NODE_NET             ulong 0
+const PHC_LDG_EXT_NET              ulong 1
+const PHC_LDG_ACT_DELIV            ulong 2
+const PHC_LDG_ACT_RALG             ulong 3
+const PHC_LDG_DISSIPATED           ulong 4
+const PHC_LDG_DELAY_DELTA          ulong 5
+const PHC_LDG_UNCERT               ulong 6
+const PHC_LDG_RESIDUAL             ulong 7
+
+global phc_ledger                  long 32
+
+fn phc_domain_valid dom ulong to bool
+  if lt dom PHC_DOM_THERMAL
+    ret false
+  end
+  if gt dom PHC_DOM_COMPUTE_WORK
+    ret false
+  end
+  ret true
+end
+
+fn phc_clear_ledgers to void
+  for i ulong 32 bound 32
+    put phc_ledger i 0
+  end
+end
+
+fn phc_add_ledger dom ulong off ulong delta long to void
+  if not phc_domain_valid dom
+    ret
+  end
+  idx = add mul sub dom 1 PHC_LDG_STRIDE off
+  box = new long 1 0
+  rc = pht_i64_add_checked get phc_ledger idx delta box
+  if eq rc PHT_OK
+    put phc_ledger idx get box 0
+  end
+end
+
+fn phc_get_domain_metric dom ulong off ulong to long
+  if not phc_domain_valid dom
+    ret 0
+  end
+  if ge off PHC_LDG_STRIDE
+    ret 0
+  end
+  ret get phc_ledger add mul sub dom 1 PHC_LDG_STRIDE off
+end
+
+note Check domain-specific dimensional signature of a node's (state_uid, flux_uid)
+fn phc_check_domain_dims dom ulong state_uid ulong flux_uid ulong to ulong
+  if eq phu_affine_kind flux_uid PHU_AFFINE_VALUATION
+    ret PHT_ERR_DIM
+  end
+  if eq phu_affine_kind state_uid PHU_AFFINE_VALUATION
+    ret PHT_ERR_DIM
+  end
+  if eq dom PHC_DOM_THERMAL
+    if ne phu_exp_at state_uid PHU_DIM_THETA 1
+      ret PHT_ERR_DIM
+    end
+    if not phu_same_exponents flux_uid PHU_WATT
+      ret PHT_ERR_DIM
+    end
+    ret PHT_OK
+  end
+  if eq dom PHC_DOM_ENERGY
+    if not phu_same_exponents state_uid PHU_JOULE
+      ret PHT_ERR_DIM
+    end
+    if not phu_same_exponents flux_uid PHU_WATT
+      ret PHT_ERR_DIM
+    end
+    ret PHT_OK
+  end
+  if eq dom PHC_DOM_MASS
+    if phu_same_exponents flux_uid PHU_CUBIC_METER_PER_SEC
+      ret PHT_OK
+    end
+    if eq phu_exp_at flux_uid PHU_DIM_M 1
+      if eq phu_exp_at flux_uid PHU_DIM_T -1
+        ret PHT_OK
+      end
+    end
+    ret PHT_ERR_DIM
+  end
+  if eq dom PHC_DOM_COMPUTE_WORK
+    if ne phu_exp_at state_uid PHU_DIM_INFO_BITS 1
+      ret PHT_ERR_DIM
+    end
+    if ne phu_exp_at flux_uid PHU_DIM_INFO_BITS 1
+      ret PHT_ERR_DIM
+    end
+    ret PHT_OK
+  end
+  ret PHT_ERR_DOMAIN
+end
+
+fn phc_validate_cap_balance suid ulong fuid ulong cuid ulong dt_uid ulong to ulong
+  duid = new ulong 1 0
+  lhs = new ulong 1 0
+  rhs = new ulong 1 0
+  rc = phu_delta_unit suid duid
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = phu_mul_check cuid get duid 0 lhs
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = phu_mul_check fuid dt_uid rhs
+  if ne rc PHT_OK
+    ret rc
+  end
+  if not phu_same_exponents get lhs 0 get rhs 0
+    ret PHT_ERR_DIM
+  end
+  ret PHT_OK
+end
+
+fn phc_validate_node_units nid ulong dt_uid ulong to ulong
+  if not phu_valid dt_uid
+    ret PHT_ERR_DIM
+  end
+  if ne phu_exp_at dt_uid PHU_DIM_T 1
+    ret PHT_ERR_DIM
+  end
+  dom = ulong phg_get_node_field nid PHG_ND_DOMAIN
+  if not phc_domain_valid dom
+    ret PHT_ERR_DOMAIN
+  end
+  suid = ulong phg_get_node_field nid PHG_ND_STATE_UID
+  fuid = ulong phg_get_node_field nid PHG_ND_FLUX_UID
+  rc = phc_check_domain_dims dom suid fuid
+  if ne rc PHT_OK
+    ret rc
+  end
+  if gt phg_get_node_field nid PHG_ND_CAPACITY 0
+    cuid = ulong phg_get_node_field nid PHG_ND_CAP_UID
+    ret phc_validate_cap_balance suid fuid cuid dt_uid
+  end
+  ret PHT_OK
+end
+
+fn phc_validate_edges_and_bnds to ulong
+  ecnt = phg_edge_count
+  for e ulong ecnt bound 65536
+    u = ulong phg_get_edge_field e PHG_ED_SRC
+    v = ulong phg_get_edge_field e PHG_ED_DST
+    if ne phg_get_node_field u PHG_ND_DOMAIN phg_get_node_field v PHG_ND_DOMAIN
+      ret PHT_ERR_DIM
+    end
+    if not phu_equal ulong phg_get_node_field u PHG_ND_FLUX_UID ulong phg_get_node_field v PHG_ND_FLUX_UID
+      ret PHT_ERR_DIM
+    end
+  end
+  bcnt = phg_boundary_count
+  for b ulong bcnt bound 65536
+    bn = ulong phg_get_boundary_field b PHG_BN_NODE
+    bu = ulong phg_get_boundary_field b PHG_BN_UID
+    if eq ulong phg_get_boundary_field b PHG_BN_KIND PHG_BND_FIXED_FLUX
+      if not phu_equal bu ulong phg_get_node_field bn PHG_ND_FLUX_UID
+        ret PHT_ERR_DIM
+      end
+    else
+      if not phu_equal bu ulong phg_get_node_field bn PHG_ND_STATE_UID
+        ret PHT_ERR_DIM
+      end
+    end
+  end
+  ret PHT_OK
+end
+
+note Validate all cross-domain & unit contracts across nodes, edges, boundaries, and actuators
+fn phc_validate_graph dt_uid ulong to ulong
+  ncnt = phg_node_count
+  for n ulong ncnt bound 65536
+    rc = phc_validate_node_units n dt_uid
+    if ne rc PHT_OK
+      ret rc
+    end
+  end
+  rc = phc_validate_edges_and_bnds
+  if ne rc PHT_OK
+    ret rc
+  end
+  acnt = phg_actuator_count
+  for a ulong acnt bound 65536
+    an = ulong phg_get_actuator_field a PHG_AC_NODE
+    au = ulong phg_get_actuator_field a PHG_AC_FLUX_UID
+    if not phu_equal au ulong phg_get_node_field an PHG_ND_FLUX_UID
+      ret PHT_ERR_DIM
+    end
+  end
+  ret PHT_OK
+end
+
+fn phc_node_mid_and_rad nid ulong dst edit long 2 to ulong
+  iv = new long 2 0
+  mid = new long 1 0
+  rad = new ulong 1 0
+  rc = phg_get_node_state nid iv
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = phi_midpoint iv mid
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = phi_radius_u64 iv rad
+  if ne rc PHT_OK
+    ret rc
+  end
+  put dst 0 get mid 0
+  put dst 1 long get rad 0
+  ret PHT_OK
+end
+
+fn phc_record_node_flux nid ulong is_active ulong req_q long deliv_q long unc ulong to ulong
+  nw = new ulong 16 0
+  rc = phg_get_node_witness nid nw
+  if ne rc PHT_OK
+    ret rc
+  end
+  if eq is_active 0
+    rc = phw_node_add_passive nw deliv_q unc
+  else
+    rc = phw_node_add_active nw req_q deliv_q unc
+  end
+  if ne rc PHT_OK
+    ret rc
+  end
+  ret phg_put_node_witness nid nw
+end
+
+fn phc_edge_raw_flux eid ulong dst_qu edit long 2 to ulong
+  mu = new long 2 0
+  mv = new long 2 0
+  dbox = new long 1 0
+  pair = new long 2 0
+  rc = phc_node_mid_and_rad ulong phg_get_edge_field eid PHG_ED_SRC mu
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = phc_node_mid_and_rad ulong phg_get_edge_field eid PHG_ED_DST mv
+  if ne rc PHT_OK
+    ret rc
+  end
+  drive = get mu 0
+  rad_sum = get mu 1
+  if eq ulong phg_get_edge_field eid PHG_ED_KIND PHG_EDGE_BIDIRECTIONAL
+    rc = pht_i64_sub_checked get mu 0 get mv 0 dbox
+    if ne rc PHT_OK
+      ret rc
+    end
+    drive = get dbox 0
+    rad_sum = add get mu 1 get mv 1
+  end
+  coeff = phg_get_edge_field eid PHG_ED_COEFF
+  sc = phg_get_edge_field eid PHG_ED_SCALE
+  rc = pht_mul_div_outward drive coeff sc pair
+  if ne rc PHT_OK
+    ret rc
+  end
+  put dst_qu 0 get pair 0
+  rc = pht_mul_div_outward rad_sum coeff sc pair
+  if ne rc PHT_OK
+    ret rc
+  end
+  put dst_qu 1 add phg_get_edge_field eid PHG_ED_UNCERT get pair 1
+  ret PHT_OK
+end
+
+fn phc_edge_deliver_dst eid ulong q_src long dom ulong dst_q edit long 1 to ulong
+  pair = new long 2 0
+  eff = phg_get_edge_field eid PHG_ED_EFF_MILLI
+  rc = pht_mul_div_outward q_src eff 1000 pair
+  if ne rc PHT_OK
+    ret rc
+  end
+  q_eff = get pair 0
+  phc_add_ledger dom PHC_LDG_DISSIPATED sub q_src q_eff
+  dsteps = ulong phg_get_edge_field eid PHG_ED_DELAY_STEPS
+  q_dst = q_eff
+  if gt dsteps 0
+    ebase = mul eid PHG_EDGE_STRIDE
+    doff = ulong get phg_edges add ebase PHG_ED_DELAY_OFF
+    dcur = ulong get phg_edges add ebase PHG_ED_DELAY_CUR
+    q_dst = phg_ring_step doff dsteps dcur q_eff
+    put phg_edges add ebase PHG_ED_DELAY_CUR long rem add dcur 1 dsteps
+    phc_add_ledger dom PHC_LDG_DELAY_DELTA sub q_eff q_dst
+  end
+  put dst_q 0 q_dst
+  ret PHT_OK
+end
+
+fn phc_eval_one_edge eid ulong to ulong
+  qu = new long 2 0
+  qdst = new long 1 0
+  rc = phc_edge_raw_flux eid qu
+  if ne rc PHT_OK
+    ret rc
+  end
+  from_n = ulong phg_get_edge_field eid PHG_ED_SRC
+  to_n = ulong phg_get_edge_field eid PHG_ED_DST
+  q_mag = get qu 0
+  if lt q_mag 0
+    tmp_n = from_n
+    from_n = to_n
+    to_n = tmp_n
+    q_mag = neg q_mag
+  end
+  unc = ulong get qu 1
+  act_flag = ulong phg_get_edge_field eid PHG_ED_IS_ACTIVE
+  rc = phc_record_node_flux from_n act_flag neg q_mag neg q_mag unc
+  if ne rc PHT_OK
+    ret rc
+  end
+  dom = ulong phg_get_node_field from_n PHG_ND_DOMAIN
+  rc = phc_edge_deliver_dst eid q_mag dom qdst
+  if ne rc PHT_OK
+    ret rc
+  end
+  qd = get qdst 0
+  ret phc_record_node_flux to_n act_flag qd qd unc
+end
+
+fn phc_eval_conductance_bnd bid ulong nid ulong dst_qu edit long 2 to ulong
+  mr = new long 2 0
+  dbox = new long 1 0
+  pair = new long 2 0
+  rc = phc_node_mid_and_rad nid mr
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = pht_i64_sub_checked phg_get_boundary_field bid PHG_BN_VAL get mr 0 dbox
+  if ne rc PHT_OK
+    ret rc
+  end
+  coeff = phg_get_boundary_field bid PHG_BN_COEFF
+  sc = phg_get_boundary_field bid PHG_BN_SCALE
+  rc = pht_mul_div_outward get dbox 0 coeff sc pair
+  if ne rc PHT_OK
+    ret rc
+  end
+  put dst_qu 0 get pair 0
+  rc = pht_mul_div_outward get mr 1 coeff sc pair
+  if ne rc PHT_OK
+    ret rc
+  end
+  put dst_qu 1 add phg_get_boundary_field bid PHG_BN_UNCERT get pair 1
+  ret PHT_OK
+end
+
+fn phc_eval_one_boundary bid ulong to ulong
+  qu = new long 2 0
+  nid = ulong phg_get_boundary_field bid PHG_BN_NODE
+  q = phg_get_boundary_field bid PHG_BN_VAL
+  unc = ulong phg_get_boundary_field bid PHG_BN_UNCERT
+  if eq ulong phg_get_boundary_field bid PHG_BN_KIND PHG_BND_CONDUCTANCE
+    rc = phc_eval_conductance_bnd bid nid qu
+    if ne rc PHT_OK
+      ret rc
+    end
+    q = get qu 0
+    unc = ulong get qu 1
+  end
+  dom = ulong phg_get_node_field nid PHG_ND_DOMAIN
+  phc_add_ledger dom PHC_LDG_EXT_NET q
+  ret phc_record_node_flux nid 0 q q unc
+end
+
+fn phc_clamp_actuator_cmd abase ulong req long to long
+  cmd = pht_clamp_i64 req get phg_actuators add abase PHG_AC_UMIN get phg_actuators add abase PHG_AC_UMAX
+  slew = get phg_actuators add abase PHG_AC_SLEW_MAX
+  if gt slew 0
+    prev = get phg_actuators add abase PHG_AC_LAST_CMD
+    slew_cmd = pht_clamp_i64 cmd sub prev slew add prev slew
+    if ne slew_cmd cmd
+      phg_raise_alarm PHG_ALM_SLEW_CLAMPED
+      cmd = slew_cmd
+    end
+  end
+  put phg_actuators add abase PHG_AC_LAST_CMD cmd
+  sat = pht_clamp_i64 cmd get phg_actuators add abase PHG_AC_SAT_LO get phg_actuators add abase PHG_AC_SAT_HI
+  if ne sat req
+    phg_raise_alarm PHG_ALM_ACT_SATURATED
+  end
+  ret sat
+end
+
+fn phc_delay_actuator_flux abase ulong sat long to long
+  dsteps = ulong get phg_actuators add abase PHG_AC_DELAY_STEPS
+  if eq dsteps 0
+    ret sat
+  end
+  doff = ulong get phg_actuators add abase PHG_AC_DELAY_OFF
+  dcur = ulong get phg_actuators add abase PHG_AC_DELAY_CUR
+  deliv = phg_ring_step doff dsteps dcur sat
+  put phg_actuators add abase PHG_AC_DELAY_CUR long rem add dcur 1 dsteps
+  ret deliv
+end
+
+fn phc_eval_one_actuator aid ulong to ulong
+  d_box = new ulong 1 0
+  abase = mul aid PHG_ACT_STRIDE
+  nid = ulong get phg_actuators add abase PHG_AC_NODE
+  dom = ulong phg_get_node_field nid PHG_ND_DOMAIN
+  req = get phg_actuators add abase PHG_AC_REQ_CMD
+  sat = phc_clamp_actuator_cmd abase req
+  deliv = phc_delay_actuator_flux abase sat
+  put phg_actuators add abase PHG_AC_DELIV_FLUX deliv
+  unc = ulong get phg_actuators add abase PHG_AC_UNCERT
+  rc = phc_record_node_flux nid 1 req deliv unc
+  if ne rc PHT_OK
+    ret rc
+  end
+  phc_add_ledger dom PHC_LDG_ACT_DELIV deliv
+  rc2 = phw_abs_diff_i64 req deliv d_box
+  if eq rc2 PHT_OK
+    phc_add_ledger dom PHC_LDG_ACT_RALG long get d_box 0
+  end
+  ret PHT_OK
+end
+
+fn phc_finalize_ledgers to void
+  ncnt = phg_node_count
+  nw = new ulong 16 0
+  for n ulong ncnt bound 65536
+    rc = phg_get_node_witness n nw
+    if eq rc PHT_OK
+      dom = ulong phg_get_node_field n PHG_ND_DOMAIN
+      phc_add_ledger dom PHC_LDG_NODE_NET phw_node_net_total nw
+      phc_add_ledger dom PHC_LDG_UNCERT long phw_node_rtrunc_total nw
+    end
+  end
+  for d ulong PHC_DOM_COUNT bound 4
+    dom_id = add d 1
+    nnet = phc_get_domain_metric dom_id PHC_LDG_NODE_NET
+    ext = phc_get_domain_metric dom_id PHC_LDG_EXT_NET
+    act = phc_get_domain_metric dom_id PHC_LDG_ACT_DELIV
+    exp_net = sub sub add ext act phc_get_domain_metric dom_id PHC_LDG_DISSIPATED phc_get_domain_metric dom_id PHC_LDG_DELAY_DELTA
+    put phc_ledger add mul d PHC_LDG_STRIDE PHC_LDG_RESIDUAL sub nnet exp_net
+  end
+end
+
+fn phc_reset_all_node_steps to ulong
+  ncnt = phg_node_count
+  nw = new ulong 16 0
+  for n ulong ncnt bound 65536
+    rc = phg_get_node_witness n nw
+    if ne rc PHT_OK
+      ret rc
+    end
+    phw_node_reset_step nw
+    rc = phg_put_node_witness n nw
+    if ne rc PHT_OK
+      ret rc
+    end
+  end
+  ret PHT_OK
+end
+
+note Evaluate all graph fluxes into node (W4_passive, W4_active) balances and compute residuals
+fn phc_eval_fluxes dt_uid ulong to ulong
+  rc = phc_validate_graph dt_uid
+  if ne rc PHT_OK
+    ret rc
+  end
+  phc_clear_ledgers
+  rc = phc_reset_all_node_steps
+  if ne rc PHT_OK
+    ret rc
+  end
+  ecnt = phg_edge_count
+  for e ulong ecnt bound 65536
+    rc = phc_eval_one_edge e
+    if ne rc PHT_OK
+      ret rc
+    end
+  end
+  bcnt = phg_boundary_count
+  for b ulong bcnt bound 65536
+    rc = phc_eval_one_boundary b
+    if ne rc PHT_OK
+      ret rc
+    end
+  end
+  acnt = phg_actuator_count
+  for a ulong acnt bound 65536
+    rc = phc_eval_one_actuator a
+    if ne rc PHT_OK
+      ret rc
+    end
+  end
+  phc_finalize_ledgers
+  ret PHT_OK
+end
+
+fn phc_edge_damping_sum nid ulong dt_val long dt_scale long to long
+  g_acc = long 0
+  ecnt = phg_edge_count
+  pair = new long 2 0
+  for e ulong ecnt bound 65536
+    if eq ulong phg_get_edge_field e PHG_ED_KIND PHG_EDGE_BIDIRECTIONAL
+      u = ulong phg_get_edge_field e PHG_ED_SRC
+      v = ulong phg_get_edge_field e PHG_ED_DST
+      if or eq u nid eq v nid
+        c = phg_get_edge_field e PHG_ED_COEFF
+        sc = phg_get_edge_field e PHG_ED_SCALE
+        rc = pht_mul_div_outward c dt_val mul sc dt_scale pair
+        if eq rc PHT_OK
+          g_acc = add g_acc get pair 1
+        end
+      end
+    end
+  end
+  ret g_acc
+end
+
+fn phc_bnd_damping_sum nid ulong dt_val long dt_scale long to long
+  g_acc = long 0
+  bcnt = phg_boundary_count
+  pair = new long 2 0
+  for b ulong bcnt bound 65536
+    if eq ulong phg_get_boundary_field b PHG_BN_NODE nid
+      if eq ulong phg_get_boundary_field b PHG_BN_KIND PHG_BND_CONDUCTANCE
+        cb = phg_get_boundary_field b PHG_BN_COEFF
+        scb = phg_get_boundary_field b PHG_BN_SCALE
+        rc = pht_mul_div_outward cb dt_val mul scb dt_scale pair
+        if eq rc PHT_OK
+          g_acc = add g_acc get pair 1
+        end
+      end
+    end
+  end
+  ret g_acc
+end
+
+note Sum diagonal self-conductance G_tot * dt for node nid for implicit step
+fn phc_node_implicit_damping nid ulong dt_val long dt_scale long to long
+  ge_sum = phc_edge_damping_sum nid dt_val dt_scale
+  gb_sum = phc_bnd_damping_sum nid dt_val dt_scale
+  ret add ge_sum gb_sum
+end
+
+fn phc_calc_node_delta nid ulong denom long dt_val long dt_scale long dst edit long 2 to ulong
+  nw = new ulong 16 0
+  d_iv = new long 2 0
+  u_iv = new long 2 0
+  rc = phg_get_node_witness nid nw
+  if ne rc PHT_OK
+    ret rc
+  end
+  den_box = new long 1 0
+  rc = pht_i64_mul_checked denom dt_scale den_box
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = pht_mul_div_outward phw_node_net_total nw dt_val get den_box 0 d_iv
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = pht_mul_div_outward long phw_node_rtrunc_total nw dt_val get den_box 0 u_iv
+  if ne rc PHT_OK
+    ret rc
+  end
+  ret phi_widen d_iv ulong get u_iv 1 dst
+end
+
+fn phc_update_one_node nid ulong dt_val long dt_scale long mode ulong to ulong
+  widened_d = new long 2 0
+  cur_iv = new long 2 0
+  next_iv = new long 2 0
+  cap = phg_get_node_field nid PHG_ND_CAPACITY
+  if le cap 0
+    ret PHT_OK
+  end
+  denom = cap
+  if eq mode PHC_STEP_IMPLICIT_DIAG
+    denom = add cap phc_node_implicit_damping nid dt_val dt_scale
+  end
+  rc = phc_calc_node_delta nid denom dt_val dt_scale widened_d
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = phg_get_node_state nid cur_iv
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = phi_add cur_iv widened_d next_iv
+  if ne rc PHT_OK
+    ret rc
+  end
+  ret phg_set_node_state nid next_iv
+end
+
+note Execute one physical conservation step (explicit Forward-Euler or semi-implicit diagonal damping)
+fn phc_step dt_val long dt_scale long dt_uid ulong mode ulong to ulong
+  if le dt_val 0
+    ret PHT_ERR_DOMAIN
+  end
+  if le dt_scale 0
+    ret PHT_ERR_DOMAIN
+  end
+  if lt mode PHC_STEP_EXPLICIT
+    ret PHT_ERR_DOMAIN
+  end
+  if gt mode PHC_STEP_IMPLICIT_DIAG
+    ret PHT_ERR_DOMAIN
+  end
+  rc = phc_eval_fluxes dt_uid
+  if ne rc PHT_OK
+    ret rc
+  end
+  ncnt = phg_node_count
+  for n ulong ncnt bound 65536
+    rc = phc_update_one_node n dt_val dt_scale mode
+    if ne rc PHT_OK
+      ret rc
+    end
+  end
+  ret PHT_OK
+end
+
+fn phc_conservation_residual dom ulong dst edit long 1 to ulong
+  if not phc_domain_valid dom
+    ret PHT_ERR_DOMAIN
+  end
+  put dst 0 phc_get_domain_metric dom PHC_LDG_RESIDUAL
+  ret PHT_OK
+end
+
+fn phc_check_conservation dom ulong tol long to ulong
+  if lt tol 0
+    ret PHT_ERR_DOMAIN
+  end
+  res_box = new long 1 0
+  rc = phc_conservation_residual dom res_box
+  if ne rc PHT_OK
+    ret rc
+  end
+  if gt pht_abs_u64 get res_box 0 ulong tol
+    ret PHT_ERR_INFEAS
+  end
+  ret PHT_OK
+end
