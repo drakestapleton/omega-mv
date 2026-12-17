@@ -1,0 +1,258 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/self/rollback.om -- M16 Frozen Gen 0 Checkpoint & Deterministic Session Rollback
+note Seals immutable Gen 0 baseline state + 32-byte SEMANTIC_ID + topology/observer digests,
+note forbids overwriting Gen 0 (rc=76), restores Gen 0 deterministically on any OOD, parity,
+note or canary fault, and records a growable hash-chained rollback audit trail.
+note Compose after: core/physis/self/discover.om (no om2 header, no fn main, no struct).
+
+const PHSLF_RB_REASON_OOD           ulong 1
+const PHSLF_RB_REASON_PARITY        ulong 2
+const PHSLF_RB_REASON_CANARY        ulong 3
+const PHSLF_RB_REASON_TRUST         ulong 4
+
+text phslf_t_rb_dom                 "PHSLF-GEN0-ROT-V1"
+
+note Rollback metadata:
+note [0]=gen0_sealed(0/1) [1]=active_gen [2]=active_cand_id [3]=state_len
+note [4]=state_cap [5]=rollback_cnt [6]=audit_cnt [7]=audit_cap
+note [8]=gen0_topo_fnv [9]=gen0_obs_fnv [10]=gen0_rot_fnv [11]=last_reason
+global phslf_rb_meta                ulong 12
+global phslf_rb_gen0_sem            uchar 32
+
+note Frozen Gen 0 state snapshot (growable via enlarge)
+global phslf_rb_gen0_x              long *
+
+note Hash-chained rollback audit trail (growable via enlarge)
+global phslf_rb_aud_seq             ulong *
+global phslf_rb_aud_from_gen        ulong *
+global phslf_rb_aud_reason          ulong *
+global phslf_rb_aud_prev_fnv        ulong *
+global phslf_rb_aud_rec_fnv         ulong *
+
+fn phslf_rb_ensure_state z ulong to ulong
+  cur = get phslf_rb_meta 4
+  if le z cur
+    ret PHSLF_OK
+  end
+  cap = cur
+  if eq cap 0
+    cap = ulong 16
+  end
+  while lt cap z bound 32
+    cap = shl cap 1
+  end
+  r0 = enlarge phslf_rb_gen0_x cap
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  put phslf_rb_meta 4 cap
+  ret PHSLF_OK
+end
+
+fn phslf_rb_ensure_audit need ulong to ulong
+  cur = get phslf_rb_meta 7
+  if le need cur
+    ret PHSLF_OK
+  end
+  cap = cur
+  if eq cap 0
+    cap = ulong 16
+  end
+  while lt cap need bound 32
+    cap = shl cap 1
+  end
+  r0 = enlarge phslf_rb_aud_seq cap
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  r1 = enlarge phslf_rb_aud_from_gen cap
+  if lt r1 0
+    ret PHSLF_ERR_OVF
+  end
+  r2 = enlarge phslf_rb_aud_reason cap
+  if lt r2 0
+    ret PHSLF_ERR_OVF
+  end
+  r3 = enlarge phslf_rb_aud_prev_fnv cap
+  if lt r3 0
+    ret PHSLF_ERR_OVF
+  end
+  r4 = enlarge phslf_rb_aud_rec_fnv cap
+  if lt r4 0
+    ret PHSLF_ERR_OVF
+  end
+  put phslf_rb_meta 7 cap
+  ret PHSLF_OK
+end
+
+fn phslf_rb_compute_rot z ulong topo_fnv ulong obs_fnv ulong to ulong
+  h = PHSLF_FNV_BASIS
+  for i ulong len phslf_t_rb_dom bound 32
+    h = phslf_fnv64_step h ulong get phslf_t_rb_dom i
+  end
+  h = phslf_fnv64_step h z
+  h = phslf_fnv64_step h topo_fnv
+  h = phslf_fnv64_step h obs_fnv
+  for b ulong 32 bound 32
+    h = phslf_fnv64_step h ulong get phslf_rb_gen0_sem b
+  end
+  for k ulong z bound 8192
+    h = phslf_fnv64_step h bitcast ulong get phslf_rb_gen0_x k
+  end
+  ret h
+end
+
+note Reset session rollback manager (only explicit reset clears a previous session; candidates cannot overwrite Gen 0!)
+fn phslf_rb_reset_session to void
+  sc = get phslf_rb_meta 4
+  ac = get phslf_rb_meta 7
+  for i ulong 12 bound 12
+    put phslf_rb_meta i ulong 0
+  end
+  put phslf_rb_meta 4 sc
+  put phslf_rb_meta 7 ac
+  for b ulong 32 bound 32
+    put phslf_rb_gen0_sem b uchar 0
+  end
+end
+
+note Seal frozen Gen 0 baseline snapshot. Once sealed in a session, any re-seal attempt is refused with rc=76!
+fn phslf_rb_seal_gen0 sem view uchar * x_init view long * topo_fnv ulong obs_fnv ulong to ulong
+  if ne get phslf_rb_meta 0 0
+    ret PHSLF_ERR_OBS
+  end
+  if ne len sem 32
+    ret PHSLF_ERR_DOMAIN
+  end
+  z = len x_init
+  if eq z 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  rc = phslf_rb_ensure_state z
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  rc = phslf_rb_ensure_audit 16
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  nz = uchar 0
+  for b ulong 32 bound 32
+    c = get sem b
+    put phslf_rb_gen0_sem b c
+    nz = or nz c
+  end
+  if eq nz uchar 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  for i ulong z bound 8192
+    put phslf_rb_gen0_x i get x_init i
+  end
+  put phslf_rb_meta 3 z
+  put phslf_rb_meta 8 topo_fnv
+  put phslf_rb_meta 9 obs_fnv
+  rot = phslf_rb_compute_rot z topo_fnv obs_fnv
+  put phslf_rb_meta 10 rot
+  put phslf_rb_meta 1 ulong 0
+  put phslf_rb_meta 2 ulong 0
+  put phslf_rb_meta 0 ulong 1
+  ret PHSLF_OK
+end
+
+fn phslf_rb_verify_gen0_rot to bool
+  if eq get phslf_rb_meta 0 0
+    ret false
+  end
+  z = get phslf_rb_meta 3
+  tf = get phslf_rb_meta 8
+  of = get phslf_rb_meta 9
+  got = phslf_rb_compute_rot z tf of
+  ret eq got get phslf_rb_meta 10
+end
+
+fn phslf_rb_activate_gen gen_num ulong cand_id ulong to ulong
+  if not phslf_rb_verify_gen0_rot
+    ret PHSLF_ERR_TAMPER
+  end
+  if eq gen_num 0
+    ret PHSLF_ERR_OBS
+  end
+  put phslf_rb_meta 1 gen_num
+  put phslf_rb_meta 2 cand_id
+  ret PHSLF_OK
+end
+
+fn phslf_rb_calc_audit_fnv seq ulong from_g ulong reason ulong prev_f ulong to ulong
+  h = phslf_fnv64_step PHSLF_FNV_BASIS seq
+  h = phslf_fnv64_step h from_g
+  h = phslf_fnv64_step h reason
+  ret phslf_fnv64_step h prev_f
+end
+
+fn phslf_rb_append_audit from_g ulong reason ulong to ulong
+  idx = get phslf_rb_meta 6
+  rc = phslf_rb_ensure_audit add idx 1
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  seq = add idx 1
+  prev_f = ulong 0
+  if gt idx 0
+    prev_f = get phslf_rb_aud_rec_fnv sub idx 1
+  end
+  rec_f = phslf_rb_calc_audit_fnv seq from_g reason prev_f
+  put phslf_rb_aud_seq idx seq
+  put phslf_rb_aud_from_gen idx from_g
+  put phslf_rb_aud_reason idx reason
+  put phslf_rb_aud_prev_fnv idx prev_f
+  put phslf_rb_aud_rec_fnv idx rec_f
+  put phslf_rb_meta 6 add idx 1
+  ret PHSLF_OK
+end
+
+note Deterministically roll back active generation & live state_out[0..Z) to frozen Gen 0 baseline!
+fn phslf_rb_trigger reason ulong state_out edit long * to ulong
+  if not phslf_rb_verify_gen0_rot
+    ret PHSLF_ERR_TAMPER
+  end
+  z = get phslf_rb_meta 3
+  if lt len state_out z
+    ret PHSLF_ERR_DOMAIN
+  end
+  from_g = get phslf_rb_meta 1
+  for i ulong z bound 8192
+    v = get phslf_rb_gen0_x i
+    put state_out i v
+    put phslf_cf_x0 i v
+  end
+  put phslf_rb_meta 1 ulong 0
+  put phslf_rb_meta 2 ulong 0
+  put phslf_rb_meta 5 add get phslf_rb_meta 5 1
+  put phslf_rb_meta 11 reason
+  rc = phslf_rb_append_audit from_g reason
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_rb_verify_audit_chain to ulong
+  cnt = get phslf_rb_meta 6
+  exp_prev = ulong 0
+  for i ulong cnt bound 4096
+    if ne get phslf_rb_aud_seq i add i 1
+      ret PHSLF_ERR_TAMPER
+    end
+    if ne get phslf_rb_aud_prev_fnv i exp_prev
+      ret PHSLF_ERR_TAMPER
+    end
+    fg = get phslf_rb_aud_from_gen i
+    rs = get phslf_rb_aud_reason i
+    want = phslf_rb_calc_audit_fnv add i 1 fg rs exp_prev
+    if ne get phslf_rb_aud_rec_fnv i want
+      ret PHSLF_ERR_TAMPER
+    end
+    exp_prev = want
+  end
+  ret PHSLF_OK
+end

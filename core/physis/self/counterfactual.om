@@ -1,0 +1,646 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/self/counterfactual.om -- M13, M14 & M15 Multi-Generation Counterfactual Rollout
+note & Recursive Dominance Evaluator (Gen 0 -> Gen 1 -> Gen 2 -> Gen 3 + Isolated Ablation Arms).
+note Pure seeded OM-2 library unit (no om2 header, no fn main, no struct; prefix PHSLF_ / phslf_).
+note Zero hardcoded domain constants: caller configures Z zones/nodes, H steps, K candidates, and
+note objective weights. Guarantees 100% bit-exact winner and objective value across Gen 0..3.
+note Compose after: core/physis/self/specialize.om.
+
+note Counterfactual engine metadata:
+note [0]=k_cands [1]=h_steps [2]=cand_cap [3]=state_cap [4]=best_cand [5]=best_cost
+note [6]=dom_checks_last [7]=steps_eval_last [8]=edge_ops_last [9]=pruned_cands_last
+note [10]=w_regret [11]=w_act
+global phslf_cf_meta               ulong 12
+
+note Scratch for current candidate evaluation: [0]=cur_cand [1]=use_fast [2]=incumbent_v [3]=incumbent_c
+global phslf_cf_cur                ulong 4
+
+global phslf_cf_x0                 long *
+global phslf_cf_xcur               long *
+global phslf_cf_xnxt               long *
+
+global phslf_cf_u_scale            long *
+global phslf_cf_u_bias             long *
+global phslf_cf_c_total            ulong *
+global phslf_cf_c_alive            ulong *
+global phslf_cf_c_order            ulong *
+
+fn phslf_cf_ensure_state z ulong to ulong
+  cur = get phslf_cf_meta 3
+  if le z cur
+    ret PHSLF_OK
+  end
+  cap = cur
+  if eq cap 0
+    cap = ulong 16
+  end
+  while lt cap z bound 32
+    cap = shl cap 1
+  end
+  r0 = enlarge phslf_cf_x0 cap
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  r1 = enlarge phslf_cf_xcur cap
+  if lt r1 0
+    ret PHSLF_ERR_OVF
+  end
+  r2 = enlarge phslf_cf_xnxt cap
+  if lt r2 0
+    ret PHSLF_ERR_OVF
+  end
+  put phslf_cf_meta 3 cap
+  ret PHSLF_OK
+end
+
+fn phslf_cf_grow_cands cap ulong to ulong
+  r0 = enlarge phslf_cf_u_scale cap
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  r1 = enlarge phslf_cf_u_bias cap
+  if lt r1 0
+    ret PHSLF_ERR_OVF
+  end
+  r2 = enlarge phslf_cf_c_total cap
+  if lt r2 0
+    ret PHSLF_ERR_OVF
+  end
+  r3 = enlarge phslf_cf_c_alive cap
+  if lt r3 0
+    ret PHSLF_ERR_OVF
+  end
+  r4 = enlarge phslf_cf_c_order cap
+  if lt r4 0
+    ret PHSLF_ERR_OVF
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_cf_ensure_cands k ulong to ulong
+  cur = get phslf_cf_meta 2
+  if le k cur
+    ret PHSLF_OK
+  end
+  cap = cur
+  if eq cap 0
+    cap = ulong 16
+  end
+  while lt cap k bound 32
+    cap = shl cap 1
+  end
+  rc = phslf_cf_grow_cands cap
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  put phslf_cf_meta 2 cap
+  ret PHSLF_OK
+end
+
+fn phslf_cf_configure k_cands ulong h_steps ulong w_regret ulong w_act ulong to ulong
+  z = get phslf_sp_meta 0
+  if eq z 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  if eq k_cands 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  if eq h_steps 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  rc = phslf_cf_ensure_state z
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  rc = phslf_cf_ensure_cands k_cands
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  put phslf_cf_meta 0 k_cands
+  put phslf_cf_meta 1 h_steps
+  put phslf_cf_meta 10 w_regret
+  put phslf_cf_meta 11 w_act
+  for c ulong k_cands bound 4096
+    put phslf_cf_u_scale c long mul c 125
+    put phslf_cf_u_bias c long 0
+    put phslf_cf_c_order c c
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_cf_set_cand c ulong u_scale_milli long u_bias long to ulong
+  if ge c get phslf_cf_meta 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  put phslf_cf_u_scale c u_scale_milli
+  put phslf_cf_u_bias c u_bias
+  ret PHSLF_OK
+end
+
+fn phslf_cf_set_x0 idx ulong val long to ulong
+  z = get phslf_sp_meta 0
+  if ge idx z
+    ret PHSLF_ERR_DOMAIN
+  end
+  rc = phslf_cf_ensure_state z
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  put phslf_cf_x0 idx val
+  ret PHSLF_OK
+end
+
+fn phslf_cf_scale_dist c ulong to long
+  d = sub get phslf_cf_u_scale c long 1000
+  if lt d 0
+    ret neg d
+  end
+  ret d
+end
+
+fn phslf_cf_should_swap_ord ci ulong cj ulong to bool
+  di = phslf_cf_scale_dist ci
+  dj = phslf_cf_scale_dist cj
+  if lt dj di
+    ret true
+  end
+  if eq dj di
+    if lt cj ci
+      ret true
+    end
+  end
+  ret false
+end
+
+note Level 3 Optimizer Self-Specialization: prioritize candidates near affine optimum first
+fn phslf_cf_prepare_l3_order to void
+  k = get phslf_cf_meta 0
+  for c ulong k bound 4096
+    put phslf_cf_c_order c c
+  end
+  for i ulong k bound 4096
+    j = add i 1
+    while lt j k bound 4096
+      ci = get phslf_cf_c_order i
+      cj = get phslf_cf_c_order j
+      if phslf_cf_should_swap_ord ci cj
+        put phslf_cf_c_order i cj
+        put phslf_cf_c_order j ci
+      end
+      j = add j 1
+    end
+  end
+end
+
+fn phslf_cf_band_regret i ulong x_val long to ulong
+  if eq get phslf_sp_sink_obs i 0
+    ret 0
+  end
+  tlo = get phslf_sp_tgt_lo i
+  if lt x_val tlo
+    ret ulong sub tlo x_val
+  end
+  thi = get phslf_sp_tgt_hi i
+  if gt x_val thi
+    ret ulong sub x_val thi
+  end
+  ret 0
+end
+
+fn phslf_cf_clamp_cmd best_u long c ulong umax long to long
+  sc = get phslf_cf_u_scale c
+  bi = get phslf_cf_u_bias c
+  u_cmd = add div mul best_u sc 1000 bi
+  if lt u_cmd 0
+    ret 0
+  end
+  if gt u_cmd umax
+    ret umax
+  end
+  ret u_cmd
+end
+
+fn phslf_cf_grid_err i ulong x_cur long q_pass long ug long to long
+  eta = get phslf_sp_eta i
+  cap_c = get phslf_sp_cap_c i
+  xtgt = div add get phslf_sp_tgt_lo i get phslf_sp_tgt_hi i 2
+  x_pred = add x_cur div add q_pass mul eta ug cap_c
+  err = sub x_pred xtgt
+  if lt err 0
+    ret neg err
+  end
+  ret err
+end
+
+note Iterative 9-point actuator grid search used by Gen 0 / Gen 1
+fn phslf_cf_actuator_iter i ulong x_cur long q_pass long c ulong to long
+  umax = get phslf_sp_umax i
+  if le umax 0
+    ret 0
+  end
+  best_u = long 0
+  best_err = long 900000000000000000
+  for g ulong 9 bound 9
+    ug = div mul umax long g 8
+    err = phslf_cf_grid_err i x_cur q_pass ug
+    if lt err best_err
+      best_err = err
+      best_u = ug
+    end
+  end
+  ret phslf_cf_clamp_cmd best_u c umax
+end
+
+fn phslf_cf_est_grid_idx i ulong x_cur long q_pass long step_u long to long
+  eta = get phslf_sp_eta i
+  cap_c = get phslf_sp_cap_c i
+  xtgt = div add get phslf_sp_tgt_lo i get phslf_sp_tgt_hi i 2
+  req_flux = sub mul sub xtgt x_cur cap_c q_pass
+  if le req_flux 0
+    ret 0
+  end
+  denom = mul eta step_u
+  if le denom 0
+    ret 0
+  end
+  g_est = div add mul req_flux 2 denom mul denom 2
+  if gt g_est 8
+    ret 8
+  end
+  ret g_est
+end
+
+fn phslf_cf_scan_win i ulong x_cur long q_pass long lo_g long hi_g long to long
+  umax = get phslf_sp_umax i
+  best_u = long 0
+  best_err = long 900000000000000000
+  g = lo_g
+  while le g hi_g bound 4
+    ug = div mul umax g 8
+    err = phslf_cf_grid_err i x_cur q_pass ug
+    if lt err best_err
+      best_err = err
+      best_u = ug
+    end
+    g = add g 1
+  end
+  ret best_u
+end
+
+note Level 2 O(1) analytical affine inversion with exact discretized nearest-step refinement
+fn phslf_cf_actuator_fast i ulong x_cur long q_pass long c ulong to long
+  umax = get phslf_sp_umax i
+  if le umax 0
+    ret 0
+  end
+  if le get phslf_sp_eta i 0
+    ret 0
+  end
+  step_u = div umax 8
+  if le step_u 0
+    u_aff = phslf_sp_solve_affine_1d i x_cur q_pass
+    ret phslf_cf_clamp_cmd u_aff c umax
+  end
+  g_est = phslf_cf_est_grid_idx i x_cur q_pass step_u
+  lo_g = g_est
+  if gt lo_g 0
+    lo_g = sub lo_g 1
+  end
+  hi_g = g_est
+  if lt hi_g 8
+    hi_g = add hi_g 1
+  end
+  best_u = phslf_cf_scan_win i x_cur q_pass lo_g hi_g
+  ret phslf_cf_clamp_cmd best_u c umax
+end
+
+fn phslf_cf_finish_node i ulong xi long q_pass long to ulong
+  c = get phslf_cf_cur 0
+  u_cmd = long 0
+  if eq get phslf_cf_cur 1 0
+    u_cmd = phslf_cf_actuator_iter i xi q_pass c
+  else
+    u_cmd = phslf_cf_actuator_fast i xi q_pass c
+  end
+  flux = add q_pass mul get phslf_sp_eta i u_cmd
+  x_new = add xi div flux get phslf_sp_cap_c i
+  put phslf_cf_xnxt i x_new
+  if eq get phslf_sp_sink_obs i 0
+    ret 0
+  end
+  reg = phslf_cf_band_regret i x_new
+  t1 = mul reg get phslf_cf_meta 10
+  t2 = mul ulong u_cmd get phslf_cf_meta 11
+  ret add t1 t2
+end
+
+fn phslf_cf_dense_node i ulong z ulong t ulong to ulong
+  xi = get phslf_cf_xcur i
+  q_coup = long 0
+  row_off = mul i z
+  for j ulong z bound 8192
+    g_ij = get phslf_sp_dense_g add row_off j
+    q_coup = add q_coup mul g_ij sub get phslf_cf_xcur j xi
+  end
+  amb_t = get phslf_sp_amb_seq add mul t z i
+  g_e = get phslf_sp_g_ext i
+  q_pass = add q_coup sub mul g_e amb_t mul g_e xi
+  ret phslf_cf_finish_node i xi q_pass
+end
+
+fn phslf_cf_sparse_node i ulong z ulong t ulong to ulong
+  xi = get phslf_cf_xcur i
+  q_coup = long 0
+  p = get phslf_sp_row_ptr i
+  re = get phslf_sp_row_ptr add i 1
+  while lt p re bound 8192
+    col = get phslf_sp_col_idx p
+    w = get phslf_sp_weight p
+    q_coup = add q_coup mul w sub get phslf_cf_xcur col xi
+    p = add p 1
+  end
+  q_hoist = get phslf_sp_hoist_q add mul t z i
+  g_e = get phslf_sp_g_ext i
+  q_pass = add q_coup sub q_hoist mul g_e xi
+  ret phslf_cf_finish_node i xi q_pass
+end
+
+fn phslf_cf_fnv_res best_c ulong best_v ulong to ulong
+  h = phslf_fnv64_step PHSLF_FNV_BASIS best_c
+  ret phslf_fnv64_step h best_v
+end
+
+fn phslf_cf_select_pairwise to ulong
+  k = get phslf_cf_meta 0
+  checks = ulong 0
+  best_c = ulong 0
+  best_v = ulong 18446744073709551615
+  for a ulong k bound 4096
+    ca = get phslf_cf_c_total a
+    for b ulong k bound 4096
+      checks = add checks 1
+      if gt ca get phslf_cf_c_total b
+        put phslf_cf_c_alive a ulong 0
+      end
+    end
+    if lt ca best_v
+      best_v = ca
+      best_c = a
+    end
+  end
+  put phslf_cf_meta 4 best_c
+  put phslf_cf_meta 5 best_v
+  put phslf_cf_meta 6 add get phslf_cf_meta 6 checks
+  ret phslf_cf_fnv_res best_c best_v
+end
+
+fn phslf_cf_reset_counters to void
+  put phslf_cf_meta 6 ulong 0
+  put phslf_cf_meta 7 ulong 0
+  put phslf_cf_meta 8 ulong 0
+  put phslf_cf_meta 9 ulong 0
+end
+
+fn phslf_cf_copy_x0_all z ulong to void
+  for i ulong z bound 8192
+    put phslf_cf_xcur i get phslf_cf_x0 i
+  end
+end
+
+fn phslf_cf_swap_all z ulong to void
+  for i ulong z bound 8192
+    put phslf_cf_xcur i get phslf_cf_xnxt i
+  end
+end
+
+fn phslf_cf_copy_x0_act act ulong to void
+  for a ulong act bound 8192
+    idx = get phslf_sp_active_idx a
+    put phslf_cf_xcur idx get phslf_cf_x0 idx
+  end
+end
+
+fn phslf_cf_swap_act act ulong to void
+  for a ulong act bound 8192
+    idx = get phslf_sp_active_idx a
+    put phslf_cf_xcur idx get phslf_cf_xnxt idx
+  end
+end
+
+fn phslf_cf_run_gen0_dense to ulong
+  z = get phslf_sp_meta 0
+  k = get phslf_cf_meta 0
+  h_steps = get phslf_cf_meta 1
+  zz = mul z z
+  phslf_cf_reset_counters
+  put phslf_cf_cur 1 ulong 0
+  for c ulong k bound 4096
+    put phslf_cf_cur 0 c
+    phslf_cf_copy_x0_all z
+    acc = ulong 0
+    for t ulong h_steps bound 4096
+      for i ulong z bound 8192
+        acc = add acc phslf_cf_dense_node i z t
+      end
+      phslf_cf_swap_all z
+      put phslf_cf_meta 7 add get phslf_cf_meta 7 1
+      put phslf_cf_meta 8 add get phslf_cf_meta 8 zz
+    end
+    put phslf_cf_c_total c acc
+    put phslf_cf_c_alive c ulong 1
+  end
+  ret phslf_cf_select_pairwise
+end
+
+fn phslf_cf_run_gen1_sparse to ulong
+  z = get phslf_sp_meta 0
+  k = get phslf_cf_meta 0
+  h_steps = get phslf_cf_meta 1
+  nnz = get phslf_sp_meta 3
+  phslf_cf_reset_counters
+  put phslf_cf_cur 1 ulong 0
+  for c ulong k bound 4096
+    put phslf_cf_cur 0 c
+    phslf_cf_copy_x0_all z
+    acc = ulong 0
+    for t ulong h_steps bound 4096
+      for i ulong z bound 8192
+        acc = add acc phslf_cf_sparse_node i z t
+      end
+      phslf_cf_swap_all z
+      put phslf_cf_meta 7 add get phslf_cf_meta 7 1
+      put phslf_cf_meta 8 add get phslf_cf_meta 8 nnz
+    end
+    put phslf_cf_c_total c acc
+    put phslf_cf_c_alive c ulong 1
+  end
+  ret phslf_cf_select_pairwise
+end
+
+fn phslf_cf_is_dominated_gen2 c ulong acc ulong to bool
+  for p ulong c bound 4096
+    put phslf_cf_meta 6 add get phslf_cf_meta 6 1
+    if gt acc get phslf_cf_c_total p
+      ret true
+    end
+  end
+  ret false
+end
+
+fn phslf_cf_step_act_sparse act ulong z ulong t ulong to ulong
+  step_sum = ulong 0
+  edges = ulong 0
+  for a ulong act bound 8192
+    idx = get phslf_sp_active_idx a
+    step_sum = add step_sum phslf_cf_sparse_node idx z t
+    deg = sub get phslf_sp_row_ptr add idx 1 get phslf_sp_row_ptr idx
+    edges = add edges deg
+  end
+  phslf_cf_swap_act act
+  put phslf_cf_meta 7 add get phslf_cf_meta 7 1
+  put phslf_cf_meta 8 add get phslf_cf_meta 8 edges
+  ret step_sum
+end
+
+fn phslf_cf_run_gen2_obs_dom to ulong
+  z = get phslf_sp_meta 0
+  act = get phslf_sp_meta 5
+  k = get phslf_cf_meta 0
+  h_steps = get phslf_cf_meta 1
+  phslf_cf_reset_counters
+  put phslf_cf_cur 1 ulong 1
+  for c ulong k bound 4096
+    put phslf_cf_cur 0 c
+    phslf_cf_copy_x0_act act
+    acc = ulong 0
+    pruned = ulong 0
+    for t ulong h_steps bound 4096
+      acc = add acc phslf_cf_step_act_sparse act z t
+      if gt c 0
+        if phslf_cf_is_dominated_gen2 c acc
+          pruned = ulong 1
+          put phslf_cf_meta 9 add get phslf_cf_meta 9 1
+          break
+        end
+      end
+    end
+    if eq pruned 1
+      put phslf_cf_c_total c ulong 18446744073709551614
+      put phslf_cf_c_alive c ulong 0
+    else
+      put phslf_cf_c_total c acc
+      put phslf_cf_c_alive c ulong 1
+    end
+  end
+  ret phslf_cf_select_pairwise
+end
+
+fn phslf_cf_incumbent_prunes c ulong acc ulong to bool
+  put phslf_cf_meta 6 add get phslf_cf_meta 6 1
+  bv = get phslf_cf_cur 2
+  if gt acc bv
+    ret true
+  end
+  if eq acc bv
+    if gt c get phslf_cf_cur 3
+      ret true
+    end
+  end
+  ret false
+end
+
+fn phslf_cf_update_incumbent c ulong acc ulong to void
+  bv = get phslf_cf_cur 2
+  if lt acc bv
+    put phslf_cf_cur 2 acc
+    put phslf_cf_cur 3 c
+    ret
+  end
+  if eq acc bv
+    if lt c get phslf_cf_cur 3
+      put phslf_cf_cur 3 c
+    end
+  end
+end
+
+fn phslf_cf_run_gen3_self_opt to ulong
+  z = get phslf_sp_meta 0
+  act = get phslf_sp_meta 5
+  k = get phslf_cf_meta 0
+  h_steps = get phslf_cf_meta 1
+  phslf_cf_reset_counters
+  put phslf_cf_cur 1 ulong 1
+  put phslf_cf_cur 2 ulong 18446744073709551615
+  put phslf_cf_cur 3 ulong 0
+  for ord ulong k bound 4096
+    c = get phslf_cf_c_order ord
+    put phslf_cf_cur 0 c
+    phslf_cf_copy_x0_act act
+    acc = ulong 0
+    pruned = ulong 0
+    for t ulong h_steps bound 4096
+      acc = add acc phslf_cf_step_act_sparse act z t
+      if phslf_cf_incumbent_prunes c acc
+        pruned = ulong 1
+        put phslf_cf_meta 9 add get phslf_cf_meta 9 1
+        break
+      end
+    end
+    if eq pruned 0
+      put phslf_cf_c_total c acc
+      put phslf_cf_c_alive c ulong 1
+      phslf_cf_update_incumbent c acc
+    else
+      put phslf_cf_c_total c ulong 18446744073709551614
+      put phslf_cf_c_alive c ulong 0
+    end
+  end
+  best_v = get phslf_cf_cur 2
+  best_c = get phslf_cf_cur 3
+  put phslf_cf_meta 4 best_c
+  put phslf_cf_meta 5 best_v
+  ret phslf_cf_fnv_res best_c best_v
+end
+
+fn phslf_cf_step_act_dense act ulong z ulong t ulong to ulong
+  step_sum = ulong 0
+  for a ulong act bound 8192
+    idx = get phslf_sp_active_idx a
+    step_sum = add step_sum phslf_cf_dense_node idx z t
+  end
+  phslf_cf_swap_act act
+  put phslf_cf_meta 7 add get phslf_cf_meta 7 1
+  put phslf_cf_meta 8 add get phslf_cf_meta 8 mul act z
+  ret step_sum
+end
+
+fn phslf_cf_run_l2_only_dense to ulong
+  z = get phslf_sp_meta 0
+  act = get phslf_sp_meta 5
+  k = get phslf_cf_meta 0
+  h_steps = get phslf_cf_meta 1
+  phslf_cf_reset_counters
+  put phslf_cf_cur 1 ulong 1
+  for c ulong k bound 4096
+    put phslf_cf_cur 0 c
+    phslf_cf_copy_x0_all z
+    acc = ulong 0
+    pruned = ulong 0
+    for t ulong h_steps bound 4096
+      acc = add acc phslf_cf_step_act_dense act z t
+      if gt c 0
+        if phslf_cf_is_dominated_gen2 c acc
+          pruned = ulong 1
+          put phslf_cf_meta 9 add get phslf_cf_meta 9 1
+          break
+        end
+      end
+    end
+    if eq pruned 1
+      put phslf_cf_c_total c ulong 18446744073709551614
+    else
+      put phslf_cf_c_total c acc
+    end
+  end
+  ret phslf_cf_select_pairwise
+end
