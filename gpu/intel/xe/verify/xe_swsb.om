@@ -1,0 +1,1442 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/intel/xe/verify/xe_swsb.om: Pure seeded OM-2 CFG-Aware Xe2/Xe3 SWSB Dataflow Verifier.
+note Library unit (prefix xv_ / XV_; composes directly after xe_dpas.om).
+note Models FourDistPipeReduction (Xe2) and FiveDistPipe (Xe3, incl. S@N scalar pipe),
+note 32 SBID slots (0..31), dual RegDist+SBID, sync.{nop,allrd,allwr,bar}, 64-B GRF byte masks,
+note ExecutionMask conservative may-write / must-kill lattice, and CFG join-over-paths.
+
+const XV_P_FLT ulong 0
+const XV_P_INT ulong 1
+const XV_P_LNG ulong 2
+const XV_P_MTH ulong 3
+const XV_P_SCL ulong 4
+const XV_P_OOO ulong 5
+const XV_P_MAX ulong 5
+
+const XV_SW_SBID_STRIDE ulong 11
+const XV_SW_H_DIST1 ulong 352
+const XV_SW_H_ACC ulong 353
+const XV_SW_H_FLG ulong 354
+const XV_SW_HDR ulong 362
+const XV_SW_PMASK_OFF ulong 362
+const XV_SW_PIPE_OFF ulong 382
+const XV_SW_GRF_STRIDE ulong 9
+const XV_SW_PIPE_STRIDE ulong 2304
+const XV_SW_STATE_SZ ulong 11902
+
+global xv_sw_cur ulong 11902
+global xv_sw_bbin ulong *
+global xv_sw_vis ulong *
+global xv_sw_work ulong *
+global xv_sw_s0_known ulong 1
+global xv_sw_s0_val ulong 1
+global xv_sw_haz_cnt ulong 1
+global xv_sw_sb_acq ulong 1
+global xv_sw_sync_cnt ulong 1
+
+fn xv_sw_ensure_bbs nb ulong to void
+  needIn = mul nb XV_SW_STATE_SZ
+  curIn = len xv_sw_bbin
+  if gt needIn curIn
+    nc = mul curIn 2
+    if lt nc 65536
+      nc = ulong 65536
+    end
+    if lt nc needIn
+      nc = needIn
+    end
+    r0 = enlarge xv_sw_bbin nc
+    if lt r0 0
+      trap 11
+    end
+  end
+  curV = len xv_sw_vis
+  if gt nb curV
+    ncv = mul curV 2
+    if lt ncv 1024
+      ncv = ulong 1024
+    end
+    if lt ncv nb
+      ncv = nb
+    end
+    r1 = enlarge xv_sw_vis ncv
+    r2 = enlarge xv_sw_work ncv
+    if or lt r1 0 lt r2 0
+      trap 11
+    end
+  end
+end
+
+fn xv_sw_pipe_lat p ulong to ulong
+  if eq p XV_P_SCL
+    ret 3
+  end
+  if or eq p XV_P_LNG eq p XV_P_MTH
+    ret 16
+  end
+  ret 12
+end
+
+fn xv_sw_bmask_to_dmask bm ulong to ulong
+  dm = ulong 0
+  for d ulong 16 bound 16
+    if ne and shr bm mul d 4 15 0
+      dm = or dm shl ulong 1 d
+    end
+  end
+  ret dm
+end
+
+fn xv_sw_dmask_active dages ulong dmask ulong to bool
+  for d ulong 16 bound 16
+    if ne and shr dmask d 1 0
+      if ne and shr dages mul d 4 15 0
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn xv_sw_set_dages dages ulong dmask ulong to ulong
+  outA = dages
+  for d ulong 16 bound 16
+    if ne and shr dmask d 1 0
+      sh = mul d 4
+      outA = or and outA not shl ulong 15 sh shl ulong 1 sh
+    end
+  end
+  ret outA
+end
+
+fn xv_sw_retire_dages dages ulong minDist ulong to ulong
+  outA = ulong 0
+  for d ulong 16 bound 16
+    sh = mul d 4
+    a = and shr dages sh 15
+    if and ne a 0 lt a minDist
+      outA = or outA shl a sh
+    end
+  end
+  ret outA
+end
+
+fn xv_sw_advance_dages dages ulong lat ulong to ulong
+  outA = ulong 0
+  for d ulong 16 bound 16
+    sh = mul d 4
+    a = and shr dages sh 15
+    if ne a 0
+      na = add a 1
+      if lt na lat
+        outA = or outA shl na sh
+      end
+    end
+  end
+  ret outA
+end
+
+fn xv_sw_join_dages da ulong db ulong to ulong
+  outA = ulong 0
+  for d ulong 16 bound 16
+    sh = mul d 4
+    v = xv_sw_min_nz and shr da sh 15 and shr db sh 15
+    if ne v 0
+      outA = or outA shl v sh
+    end
+  end
+  ret outA
+end
+
+fn xv_sw_retire_bmask bmask ulong dages ulong to ulong
+  outB = ulong 0
+  for d ulong 16 bound 16
+    sh = mul d 4
+    if ne and shr dages sh 15 0
+      outB = or outB and bmask shl ulong 15 sh
+    end
+  end
+  ret outB
+end
+
+fn xv_sw_inst_pipe idx ulong gen ulong to ulong
+  fmt = xvGet idx XV_F_FMT
+  opc = xvGet idx XV_F_OPC
+  if or eq fmt XV_FMT_SEND eq fmt XV_FMT_DPAS
+    ret XV_P_OOO
+  end
+  if eq opc 56
+    ret XV_P_MTH
+  end
+  if or eq fmt XV_FMT_BR1 eq fmt XV_FMT_BR2
+    ret XV_P_INT
+  end
+  if or eq fmt XV_FMT_NOP eq fmt XV_FMT_ILLEGAL
+    ret XV_P_INT
+  end
+  if eq opc 1
+    ret XV_P_INT
+  end
+  dst = xvGet idx XV_F_DST
+  s0 = xvGet idx XV_F_SRC0
+  if and eq gen XV_GEN_XE3 and eq opc 97 and eq xvOpFile dst XV_FILE_ARF and eq xvOpNr dst 96 eq xvOpFile s0 XV_FILE_IMM
+    ret XV_P_SCL
+  end
+  ty = ulong XV_TYPE_UD
+  if xvOpHasDst opc
+    ty = xvOpType dst
+  else
+    if ne xvOpPres s0 0
+      ty = xvOpType s0
+    end
+  end
+  if xvTypeIsFloat ty
+    if eq ty XV_TYPE_DF
+      ret XV_P_LNG
+    end
+    ret XV_P_FLT
+  end
+  ret XV_P_INT
+end
+
+fn xv_sw_zero_cur to void
+  for i ulong XV_SW_STATE_SZ bound 16384
+    put xv_sw_cur i 0
+  end
+end
+
+fn xv_sw_load_bb b ulong to void
+  base = mul b XV_SW_STATE_SZ
+  for i ulong XV_SW_STATE_SZ bound 16384
+    put xv_sw_cur i get xv_sw_bbin add base i
+  end
+end
+
+fn xv_sw_store_bb b ulong to void
+  base = mul b XV_SW_STATE_SZ
+  for i ulong XV_SW_STATE_SZ bound 16384
+    put xv_sw_bbin add base i get xv_sw_cur i
+  end
+end
+
+fn xv_sw_min_nz a ulong b ulong to ulong
+  if eq a 0
+    ret b
+  end
+  if eq b 0
+    ret a
+  end
+  if lt a b
+    ret a
+  end
+  ret b
+end
+
+fn xv_sw_join_sbid dstBase ulong sb ulong to bool
+  chg = false
+  off = mul sb XV_SW_SBID_STRIDE
+  doff = add dstBase off
+  for w ulong 9 bound 16
+    oldV = get xv_sw_bbin add doff w
+    newV = or oldV get xv_sw_cur add off w
+    if ne newV oldV
+      put xv_sw_bbin add doff w newV
+      chg = true
+    end
+  end
+  oldM = get xv_sw_bbin add doff 9
+  curM = get xv_sw_cur add off 9
+  newM = or oldM curM
+  if and ne and oldM 1 0 ne and curM 1 0
+    if ne and shr oldM 40 31 and shr curM 40 31
+      newM = and newM not shl ulong 31 40
+    end
+    if ne and shr oldM 46 1 and shr curM 46 1
+      newM = and newM not shl ulong 1 46
+    end
+  end
+  if ne newM oldM
+    put xv_sw_bbin add doff 9 newM
+    chg = true
+  end
+  oldP = get xv_sw_bbin add doff 10
+  curP = get xv_sw_cur add off 10
+  newP = oldP
+  if and ne and oldM 1 0 ne and curM 1 0
+    newP = and oldP curP
+  else
+    if ne and curM 1 0
+      newP = curP
+    end
+  end
+  if ne newP oldP
+    put xv_sw_bbin add doff 10 newP
+    chg = true
+  end
+  ret chg
+end
+
+fn xv_sw_bages_active bBase ulong bm ulong to bool
+  for q ulong 4 bound 4
+    bm16 = and shr bm mul q 16 65535
+    if ne bm16 0
+      if xv_sw_dmask_active get xv_sw_cur add bBase q bm16
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn xv_sw_bages_mask bBase ulong to ulong
+  outB = ulong 0
+  for q ulong 4 bound 4
+    w = get xv_sw_cur add bBase q
+    if ne w 0
+      for b ulong 16 bound 16
+        if ne and shr w mul b 4 15 0
+          outB = or outB shl ulong 1 add mul q 16 b
+        end
+      end
+    end
+  end
+  ret outB
+end
+
+fn xv_sw_join_pipe_grf dstBase ulong p ulong r ulong to bool
+  chg = false
+  gOff = add XV_SW_PIPE_OFF add mul p XV_SW_PIPE_STRIDE mul r XV_SW_GRF_STRIDE
+  dOff = add dstBase gOff
+  for k ulong 8 bound 8
+    oldD = get xv_sw_bbin add dOff k
+    newD = xv_sw_join_dages oldD get xv_sw_cur add gOff k
+    if ne newD oldD
+      put xv_sw_bbin add dOff k newD
+      chg = true
+    end
+  end
+  oldCm = get xv_sw_bbin add dOff 8
+  newCm = or oldCm get xv_sw_cur add gOff 8
+  if ne newCm oldCm
+    put xv_sw_bbin add dOff 8 newCm
+    chg = true
+  end
+  ret chg
+end
+
+fn xv_sw_join_pipe_word dstBase ulong p ulong w ulong to bool
+  chg = false
+  pOff = add XV_SW_PMASK_OFF add mul p 4 w
+  cm = get xv_sw_cur pOff
+  om = get xv_sw_bbin add dstBase pOff
+  nm = or om cm
+  if ne nm om
+    put xv_sw_bbin add dstBase pOff nm
+    chg = true
+  end
+  both = or cm om
+  if eq both 0
+    ret chg
+  end
+  for bit ulong 64 bound 64
+    if ne and shr both bit 1 0
+      r = add mul w 64 bit
+      if xv_sw_join_pipe_grf dstBase p r
+        chg = true
+      end
+    end
+  end
+  ret chg
+end
+
+fn xv_sw_join_hdr_ages dstBase ulong idx ulong to bool
+  oldH = get xv_sw_bbin add dstBase idx
+  curH = get xv_sw_cur idx
+  newH = ulong 0
+  for p ulong XV_P_MAX bound 8
+    sh = mul p 8
+    av = xv_sw_min_nz and shr oldH sh 255 and shr curH sh 255
+    newH = or newH shl av sh
+  end
+  if ne newH oldH
+    put xv_sw_bbin add dstBase idx newH
+    ret true
+  end
+  ret false
+end
+
+fn xv_sw_join_bb b ulong to bool
+  chg = false
+  dstBase = mul b XV_SW_STATE_SZ
+  oldD = get xv_sw_bbin add dstBase XV_SW_H_DIST1
+  newD = or oldD get xv_sw_cur XV_SW_H_DIST1
+  if ne newD oldD
+    put xv_sw_bbin add dstBase XV_SW_H_DIST1 newD
+    chg = true
+  end
+  if xv_sw_join_hdr_ages dstBase XV_SW_H_ACC
+    chg = true
+  end
+  for fk ulong 8 bound 8
+    if xv_sw_join_hdr_ages dstBase add XV_SW_H_FLG fk
+      chg = true
+    end
+  end
+  for sb ulong 32 bound 32
+    if xv_sw_join_sbid dstBase sb
+      chg = true
+    end
+  end
+  for p ulong XV_P_MAX bound 8
+    for w ulong 4 bound 4
+      if xv_sw_join_pipe_word dstBase p w
+        chg = true
+      end
+    end
+  end
+  ret chg
+end
+
+fn xv_sw_set_pmask p ulong r ulong to void
+  pOff = add XV_SW_PMASK_OFF add mul p 4 div r 64
+  oldM = get xv_sw_cur pOff
+  bit = shl ulong 1 rem r 64
+  put xv_sw_cur pOff or oldM bit
+end
+
+fn xv_sw_clr_pmask_if_empty p ulong r ulong to void
+  gOff = add XV_SW_PIPE_OFF add mul p XV_SW_PIPE_STRIDE mul r XV_SW_GRF_STRIDE
+  for k ulong 8 bound 8
+    if ne get xv_sw_cur add gOff k 0
+      ret
+    end
+  end
+  put xv_sw_cur add gOff 8 0
+  pOff = add XV_SW_PMASK_OFF add mul p 4 div r 64
+  oldM = get xv_sw_cur pOff
+  bit = shl ulong 1 rem r 64
+  put xv_sw_cur pOff and oldM not bit
+end
+
+fn xv_sw_retire_grf p ulong r ulong minDist ulong to void
+  gOff = add XV_SW_PIPE_OFF add mul p XV_SW_PIPE_STRIDE mul r XV_SW_GRF_STRIDE
+  anyW = false
+  anyR = false
+  for q ulong 4 bound 4
+    nwd = xv_sw_retire_dages get xv_sw_cur add gOff q minDist
+    put xv_sw_cur add gOff q nwd
+    if ne nwd 0
+      anyW = true
+    end
+    nrd = xv_sw_retire_dages get xv_sw_cur add gOff add 4 q minDist
+    put xv_sw_cur add gOff add 4 q nrd
+    if ne nrd 0
+      anyR = true
+    end
+  end
+  cm = get xv_sw_cur add gOff 8
+  if not anyW
+    cm = and cm shl ulong 4294967295 32
+  end
+  if not anyR
+    cm = and cm 4294967295
+  end
+  put xv_sw_cur add gOff 8 cm
+  xv_sw_clr_pmask_if_empty p r
+end
+
+fn xv_sw_retire_pipe p ulong minDist ulong to void
+  pBase = add XV_SW_PMASK_OFF mul p 4
+  for w ulong 4 bound 4
+    m = get xv_sw_cur add pBase w
+    if ne m 0
+      for bit ulong 64 bound 64
+        if ne and shr m bit 1 0
+          xv_sw_retire_grf p add mul w 64 bit minDist
+        end
+      end
+    end
+  end
+  sh = mul p 8
+  acc = get xv_sw_cur XV_SW_H_ACC
+  aAge = and shr acc sh 255
+  if and ne aAge 0 ge aAge minDist
+    put xv_sw_cur XV_SW_H_ACC and acc not shl ulong 255 sh
+  end
+  for fk ulong 8 bound 8
+    flg = get xv_sw_cur add XV_SW_H_FLG fk
+    fAge = and shr flg sh 255
+    if and ne fAge 0 ge fAge minDist
+      put xv_sw_cur add XV_SW_H_FLG fk and flg not shl ulong 255 sh
+    end
+  end
+  if eq minDist 1
+    put xv_sw_cur XV_SW_H_DIST1 0
+  end
+end
+
+fn xv_sw_advance_grf p ulong r ulong lat ulong to void
+  gOff = add XV_SW_PIPE_OFF add mul p XV_SW_PIPE_STRIDE mul r XV_SW_GRF_STRIDE
+  anyW = false
+  anyR = false
+  for q ulong 4 bound 4
+    nwd = xv_sw_advance_dages get xv_sw_cur add gOff q lat
+    put xv_sw_cur add gOff q nwd
+    if ne nwd 0
+      anyW = true
+    end
+    nrd = xv_sw_advance_dages get xv_sw_cur add gOff add 4 q lat
+    put xv_sw_cur add gOff add 4 q nrd
+    if ne nrd 0
+      anyR = true
+    end
+  end
+  cm = get xv_sw_cur add gOff 8
+  if not anyW
+    cm = and cm shl ulong 4294967295 32
+  end
+  if not anyR
+    cm = and cm 4294967295
+  end
+  put xv_sw_cur add gOff 8 cm
+  xv_sw_clr_pmask_if_empty p r
+end
+
+fn xv_sw_advance_pipe p ulong to void
+  lat = xv_sw_pipe_lat p
+  pBase = add XV_SW_PMASK_OFF mul p 4
+  for w ulong 4 bound 4
+    m = get xv_sw_cur add pBase w
+    if ne m 0
+      for bit ulong 64 bound 64
+        if ne and shr m bit 1 0
+          xv_sw_advance_grf p add mul w 64 bit lat
+        end
+      end
+    end
+  end
+  sh = mul p 8
+  acc = get xv_sw_cur XV_SW_H_ACC
+  aAge = and shr acc sh 255
+  if ne aAge 0
+    na = add aAge 1
+    if ge na lat
+      put xv_sw_cur XV_SW_H_ACC and acc not shl ulong 255 sh
+    else
+      put xv_sw_cur XV_SW_H_ACC or and acc not shl ulong 255 sh shl na sh
+    end
+  end
+  for fk ulong 8 bound 8
+    flg = get xv_sw_cur add XV_SW_H_FLG fk
+    fAge = and shr flg sh 255
+    if ne fAge 0
+      nf = add fAge 1
+      if ge nf lat
+        put xv_sw_cur add XV_SW_H_FLG fk and flg not shl ulong 255 sh
+      else
+        put xv_sw_cur add XV_SW_H_FLG fk or and flg not shl ulong 255 sh shl nf sh
+      end
+    end
+  end
+end
+
+fn xv_sw_clr_sbid_rd_one sb ulong to void
+  off = mul sb XV_SW_SBID_STRIDE
+  put xv_sw_cur add off 4 0
+  put xv_sw_cur add off 5 0
+  put xv_sw_cur add off 6 0
+  put xv_sw_cur add off 7 0
+  put xv_sw_cur add off 9 0
+  put xv_sw_cur add off 10 0
+  nbit = not shl ulong 1 sb
+  for s ulong 32 bound 32
+    poff = add mul s XV_SW_SBID_STRIDE 10
+    put xv_sw_cur poff and get xv_sw_cur poff nbit
+  end
+end
+
+fn xv_sw_clr_sbid_rd sb ulong to void
+  off = mul sb XV_SW_SBID_STRIDE
+  rm = get xv_sw_cur add off 9
+  pmask = get xv_sw_cur add off 10
+  xv_sw_clr_sbid_rd_one sb
+  if and ne pmask 0 or ne and shr rm 44 1 0 ne and shr rm 46 1 0
+    isDp = ne and shr rm 46 1 0
+    sf = and shr rm 40 15
+    for k ulong 32 bound 32
+      if ne and shr pmask k 1 0
+        koff = mul k XV_SW_SBID_STRIDE
+        krm = get xv_sw_cur add koff 9
+        if ne and krm 1 0
+          if isDp
+            if ne and shr krm 46 1 0
+              xv_sw_clr_sbid_rd_one k
+            end
+          else
+            if and ne and shr krm 44 1 0 eq and shr krm 40 15 sf
+              xv_sw_clr_sbid_rd_one k
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn xv_sw_clr_sbid_wr sb ulong to void
+  off = mul sb XV_SW_SBID_STRIDE
+  put xv_sw_cur off 0
+  put xv_sw_cur add off 1 0
+  put xv_sw_cur add off 2 0
+  put xv_sw_cur add off 3 0
+  put xv_sw_cur add off 8 0
+  xv_sw_clr_sbid_rd sb
+end
+
+fn xv_sw_apply_swsb_waits idx ulong to void
+  dist = xvGet idx XV_F_SWSB_DIST
+  pipe = xvGet idx XV_F_SWSB_PIPE
+  tok = xvGet idx XV_F_SWSB_TOK
+  sbid = xvGet idx XV_F_SWSB_SBID
+  fmt = xvGet idx XV_F_FMT
+  ctrl = xvGet idx XV_F_CTRL
+  if gt dist 0
+    if or eq pipe XV_PIPE_ALL eq pipe XV_PIPE_NONE
+      for p ulong XV_P_MAX bound 8
+        xv_sw_retire_pipe p dist
+      end
+    end
+    if eq pipe XV_PIPE_FLOAT
+      xv_sw_retire_pipe XV_P_FLT dist
+    end
+    if eq pipe XV_PIPE_INT
+      xv_sw_retire_pipe XV_P_INT dist
+    end
+    if eq pipe XV_PIPE_LONG
+      xv_sw_retire_pipe XV_P_LNG dist
+    end
+    if eq pipe XV_PIPE_MATH
+      xv_sw_retire_pipe XV_P_MTH dist
+    end
+    if eq pipe XV_PIPE_SCALAR
+      xv_sw_retire_pipe XV_P_SCL dist
+    end
+  end
+  if eq tok XV_TOK_DST
+    xv_sw_clr_sbid_wr sbid
+  end
+  if eq tok XV_TOK_SRC
+    xv_sw_clr_sbid_rd sbid
+  end
+  isEot = and eq fmt XV_FMT_SEND ne xvCtrlSendEot ctrl 0
+  if and or eq fmt XV_FMT_SEND eq fmt XV_FMT_DPAS and eq tok XV_TOK_SET not isEot
+    xv_sw_clr_sbid_wr sbid
+  end
+  opc = xvGet idx XV_F_OPC
+  if eq opc 1
+    put xv_sw_sync_cnt 0 add get xv_sw_sync_cnt 0 1
+    sf = xvCtrlSubfunc xvGet idx XV_F_CTRL
+    s0 = xvGet idx XV_F_SRC0
+    isImm = eq xvOpFile s0 XV_FILE_IMM
+    mask = xvGet idx XV_F_IMM0
+    if or eq sf 2 eq sf 3
+      for s ulong 32 bound 32
+        hit = not isImm
+        if isImm
+          hit = ne and shr mask s 1 0
+        end
+        if hit
+          if eq sf 2
+            xv_sw_clr_sbid_rd s
+          else
+            xv_sw_clr_sbid_wr s
+          end
+        end
+      end
+    end
+  end
+end
+
+fn xv_sw_op_bmask idx ulong fld ulong reg ulong to ulong
+  fmt = xvGet idx XV_F_FMT
+  if or eq fmt XV_FMT_SEND eq fmt XV_FMT_DPAS
+    spFld = ulong XV_F_SPAN_DST
+    if eq fld XV_F_SRC0
+      spFld = ulong XV_F_SPAN_SRC0
+    end
+    if eq fld XV_F_SRC1
+      spFld = ulong XV_F_SPAN_SRC1
+    end
+    if eq fld XV_F_SRC2
+      spFld = ulong XV_F_SPAN_SRC2
+    end
+    sp = xvGet idx spFld
+    if eq xvSpanValid sp 0
+      ret 0
+    end
+    rlo = xvSpanRegLo sp
+    rhi = xvSpanRegHi sp
+    if or lt reg rlo gt reg rhi
+      ret 0
+    end
+    ret 18446744073709551615
+  end
+  xop = xvGet idx fld
+  if or eq xvOpPres xop 0 ne xvOpFile xop XV_FILE_GRF
+    ret 0
+  end
+  if ne xvOpIndirect xop 0
+    ret 0
+  end
+  execSz = xvGet idx XV_F_EXEC
+  if eq execSz 0
+    execSz = ulong 1
+  end
+  tb = xvTypeBits xvOpType xop
+  if eq tb 0
+    tb = ulong 32
+  end
+  eb = div tb 8
+  if eq eb 0
+    eb = ulong 1
+  end
+  grfB = get xv_grf_bytes 0
+  if eq grfB 0
+    grfB = ulong 64
+  end
+  blo = add mul xvOpNr xop grfB xvOpSubnr xop
+  hs = xvOpHstride xop
+  vs = xvOpVstride xop
+  xwd = xvOpWidth xop
+  if eq xwd 0
+    xwd = ulong 1
+  end
+  isDst = eq fld XV_F_DST
+  bm = ulong 0
+  for lane ulong execSz bound 64
+    eoff = ulong 0
+    if isDst
+      eoff = mul mul lane hs eb
+    else
+      if eq vs 255
+        eoff = mul mul lane hs eb
+      else
+        row = div lane xwd
+        col = rem lane xwd
+        eoff = mul add mul row vs mul col hs eb
+      end
+    end
+    bs = add blo eoff
+    for b ulong eb bound 16
+      ab = add bs b
+      if eq div ab grfB reg
+        bm = or bm shl ulong 1 rem ab grfB
+      end
+    end
+  end
+  ret bm
+end
+
+fn xv_sw_check_sbid_grf reg ulong bm ulong cm ulong chkWr bool to bool
+  widx = div reg 64
+  rbit = shl ulong 1 rem reg 64
+  for s ulong 32 bound 32
+    off = mul s XV_SW_SBID_STRIDE
+    if chkWr
+      wm = get xv_sw_cur add off 8
+      if ne and wm 1 0
+        if ne and get xv_sw_cur add off widx rbit 0
+          wcm = and shr wm 8 4294967295
+          if ne and wcm cm 0
+            ret false
+          end
+        end
+      end
+    else
+      rm = get xv_sw_cur add off 9
+      if ne and rm 1 0
+        if ne and get xv_sw_cur add off add 4 widx rbit 0
+          rcm = and shr rm 8 4294967295
+          if ne and rcm cm 0
+            ret false
+          end
+        end
+      end
+    end
+  end
+  ret true
+end
+
+fn xv_sw_check_inord_read reg ulong bm ulong cm ulong to bool
+  for p ulong XV_P_MAX bound 8
+    gOff = add XV_SW_PIPE_OFF add mul p XV_SW_PIPE_STRIDE mul reg XV_SW_GRF_STRIDE
+    if xv_sw_bages_active gOff bm
+      wcm = and get xv_sw_cur add gOff 8 4294967295
+      if ne and wcm cm 0
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn xv_sw_check_inord_write curP ulong reg ulong bm ulong cm ulong to bool
+  for p ulong XV_P_MAX bound 8
+    if ne p curP
+      gOff = add XV_SW_PIPE_OFF add mul p XV_SW_PIPE_STRIDE mul reg XV_SW_GRF_STRIDE
+      if xv_sw_bages_active gOff bm
+        wcm = and get xv_sw_cur add gOff 8 4294967295
+        if ne and wcm cm 0
+          ret false
+        end
+      end
+      if xv_sw_bages_active add gOff 4 bm
+        rcm = and shr get xv_sw_cur add gOff 8 32 4294967295
+        if ne and rcm cm 0
+          ret false
+        end
+      end
+    end
+  end
+  ret true
+end
+
+fn xv_sw_check_op_read idx ulong fld ulong cm ulong to bool
+  spFld = ulong XV_F_SPAN_SRC0
+  if eq fld XV_F_SRC1
+    spFld = ulong XV_F_SPAN_SRC1
+  end
+  if eq fld XV_F_SRC2
+    spFld = ulong XV_F_SPAN_SRC2
+  end
+  if eq fld XV_F_DST
+    spFld = ulong XV_F_SPAN_DST
+  end
+  sp = xvGet idx spFld
+  if eq xvSpanValid sp 0
+    ret true
+  end
+  rlo = xvSpanRegLo sp
+  rhi = xvSpanRegHi sp
+  r = rlo
+  while le r rhi bound 260
+    bm = xv_sw_op_bmask idx fld r
+    if ne bm 0
+      if not xv_sw_check_sbid_grf r bm cm true
+        ret false
+      end
+      if not xv_sw_check_inord_read r bm cm
+        ret false
+      end
+    end
+    r = add r 1
+  end
+  ret true
+end
+
+fn xv_sw_same_ooo_war rm ulong fmt ulong ctrl ulong cm ulong to bool
+  if ne xvCtrlPredCtrl ctrl 0
+    ret false
+  end
+  if ne and shr rm 45 1 0
+    ret false
+  end
+  rcm = and shr rm 8 4294967295
+  if ne rcm cm
+    ret false
+  end
+  if and eq fmt XV_FMT_SEND ne and shr rm 44 1 0
+    ret eq and shr rm 40 15 xvCtrlSubfunc ctrl
+  end
+  if and eq fmt XV_FMT_DPAS ne and shr rm 46 1 0
+    ret true
+  end
+  ret false
+end
+
+fn xv_sw_check_sbid_war idx ulong reg ulong bm ulong cm ulong to bool
+  widx = div reg 64
+  rbit = shl ulong 1 rem reg 64
+  fmt = xvGet idx XV_F_FMT
+  ctrl = xvGet idx XV_F_CTRL
+  for s ulong 32 bound 32
+    off = mul s XV_SW_SBID_STRIDE
+    rm = get xv_sw_cur add off 9
+    if ne and rm 1 0
+      if ne and get xv_sw_cur add off add 4 widx rbit 0
+        rcm = and shr rm 8 4294967295
+        if ne and rcm cm 0
+          if not xv_sw_same_ooo_war rm fmt ctrl cm
+            ret false
+          end
+        end
+      end
+    end
+  end
+  ret true
+end
+
+fn xv_sw_check_dst_write idx ulong curP ulong cm ulong to bool
+  sp = xvGet idx XV_F_SPAN_DST
+  if eq xvSpanValid sp 0
+    ret true
+  end
+  rlo = xvSpanRegLo sp
+  rhi = xvSpanRegHi sp
+  r = rlo
+  while le r rhi bound 260
+    bm = xv_sw_op_bmask idx XV_F_DST r
+    if ne bm 0
+      if not xv_sw_check_sbid_grf r bm cm true
+        ret false
+      end
+      if not xv_sw_check_sbid_war idx r bm cm
+        ret false
+      end
+      if not xv_sw_check_inord_write curP r bm cm
+        ret false
+      end
+    end
+    r = add r 1
+  end
+  ret true
+end
+
+fn xv_sw_check_gather_src idx ulong cm ulong to bool
+  if eq get xv_sw_s0_known 0 0
+    ret true
+  end
+  desc = xvGet idx XV_F_SEND_DESC
+  s0l = and shr desc 25 15
+  if eq s0l 0
+    s0l = ulong 1
+  end
+  if gt s0l 8
+    s0l = ulong 8
+  end
+  sv = get xv_sw_s0_val 0
+  for k ulong s0l bound 8
+    r = and shr sv mul k 8 255
+    if lt r get xv_max_grf 0
+      if not xv_sw_check_sbid_grf r 18446744073709551615 cm true
+        ret false
+      end
+      if not xv_sw_check_inord_read r 18446744073709551615 cm
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn xv_sw_check_arf idx ulong curP ulong to bool
+  if ne get xv_sw_cur XV_SW_H_DIST1 0
+    opc = xvGet idx XV_F_OPC
+    if ne opc 1
+      dist = xvGet idx XV_F_SWSB_DIST
+      pipe = xvGet idx XV_F_SWSB_PIPE
+      if or eq dist 0 and ne pipe XV_PIPE_ALL ne pipe XV_PIPE_NONE
+        ret false
+      end
+      if ne dist 1
+        ret false
+      end
+    end
+  end
+  ctrl = xvGet idx XV_F_CTRL
+  if ne xvCtrlPredCtrl ctrl 0
+    fk = add mul xvCtrlFlagNr ctrl 2 xvCtrlFlagSubnr ctrl
+    flg = get xv_sw_cur add XV_SW_H_FLG fk
+    for p ulong XV_P_MAX bound 8
+      if and ne p curP ne and shr flg mul p 8 255 0
+        ret false
+      end
+    end
+  end
+  for slot ulong 4 bound 4
+    fld = ulong XV_F_SRC0
+    if eq slot 1
+      fld = ulong XV_F_SRC1
+    end
+    if eq slot 2
+      fld = ulong XV_F_SRC2
+    end
+    if eq slot 3
+      fld = ulong XV_F_DST
+    end
+    xop = xvGet idx fld
+    if and ne xvOpPres xop 0 eq xvOpFile xop XV_FILE_ARF
+      anr = xvOpNr xop
+      if and eq anr 32 lt slot 3
+        acc = get xv_sw_cur XV_SW_H_ACC
+        for p ulong XV_P_MAX bound 8
+          if and ne p curP ne and shr acc mul p 8 255 0
+            ret false
+          end
+        end
+      end
+      if and eq anr 96 lt slot 3
+        scl = and shr get xv_sw_cur XV_SW_H_ACC mul XV_P_SCL 8 255
+        if ne scl 0
+          ret false
+        end
+      end
+    end
+  end
+  ret true
+end
+
+fn xv_sw_rec_gather_rd off ulong cm ulong to void
+  if eq get xv_sw_s0_known 0 0
+    ret
+  end
+  sv = get xv_sw_s0_val 0
+  for k ulong 8 bound 8
+    r = and shr sv mul k 8 255
+    if lt r get xv_max_grf 0
+      widx = div r 64
+      rbit = shl ulong 1 rem r 64
+      put xv_sw_cur add off add 4 widx or get xv_sw_cur add off add 4 widx rbit
+      put xv_sw_cur add off 9 or 1 shl cm 8
+    end
+  end
+end
+
+fn xv_sw_rec_sbid_set idx ulong to void
+  tok = xvGet idx XV_F_SWSB_TOK
+  if ne tok XV_TOK_SET
+    ret
+  end
+  sb = xvGet idx XV_F_SWSB_SBID
+  put xv_sw_sb_acq 0 add get xv_sw_sb_acq 0 1
+  xv_sw_clr_sbid_wr sb
+  off = mul sb XV_SW_SBID_STRIDE
+  cm = xvGet idx XV_F_CMASK
+  prd = xvCtrlPredCtrl xvGet idx XV_F_CTRL
+  spDst = xvGet idx XV_F_SPAN_DST
+  if ne xvSpanValid spDst 0
+    r = xvSpanRegLo spDst
+    rhi = xvSpanRegHi spDst
+    while le r rhi bound 260
+      widx = div r 64
+      rbit = shl ulong 1 rem r 64
+      put xv_sw_cur add off widx or get xv_sw_cur add off widx rbit
+      r = add r 1
+    end
+    pbit = ulong 0
+    if ne prd 0
+      pbit = ulong 1
+    end
+    put xv_sw_cur add off 8 or 1 or shl cm 8 shl pbit 40
+  end
+  fmt = xvGet idx XV_F_FMT
+  ctrl = xvGet idx XV_F_CTRL
+  hasRd = false
+  for fidx ulong 3 bound 3
+    fld = ulong XV_F_SRC0
+    spFld = ulong XV_F_SPAN_SRC0
+    if eq fidx 1
+      fld = ulong XV_F_SRC1
+      spFld = ulong XV_F_SPAN_SRC1
+    end
+    if eq fidx 2
+      fld = ulong XV_F_SRC2
+      spFld = ulong XV_F_SPAN_SRC2
+    end
+    xop = xvGet idx fld
+    if and ne xvOpPres xop 0 ne xvOpIndirect xop 0
+      if and eq xvOpFile xop XV_FILE_ARF eq xvOpNr xop 96
+        xv_sw_rec_gather_rd off cm
+        hasRd = true
+      end
+    end
+    sp = xvGet idx spFld
+    if ne xvSpanValid sp 0
+      r = xvSpanRegLo sp
+      rhi = xvSpanRegHi sp
+      while le r rhi bound 260
+        widx = div r 64
+        rbit = shl ulong 1 rem r 64
+        put xv_sw_cur add off add 4 widx or get xv_sw_cur add off add 4 widx rbit
+        r = add r 1
+      end
+      hasRd = true
+    end
+  end
+  if hasRd
+    sf = xvCtrlSubfunc ctrl
+    hsf = ulong 0
+    dbit = ulong 0
+    pbit = ulong 0
+    if ne prd 0
+      pbit = ulong 1
+    end
+    if eq fmt XV_FMT_DPAS
+      dbit = ulong 1
+    end
+    pm = ulong 0
+    if eq fmt XV_FMT_SEND
+      hsf = ulong 1
+      for k ulong 32 bound 32
+        if ne k sb
+          koff = mul k XV_SW_SBID_STRIDE
+          krm = get xv_sw_cur add koff 9
+          if and ne and krm 1 0 and ne and shr krm 44 1 0 eq and shr krm 40 15 sf
+            pm = or pm shl ulong 1 k
+          end
+        end
+      end
+    end
+    if eq fmt XV_FMT_DPAS
+      for k ulong 32 bound 32
+        if ne k sb
+          koff = mul k XV_SW_SBID_STRIDE
+          krm = get xv_sw_cur add koff 9
+          if and ne and krm 1 0 ne and shr krm 46 1 0
+            pm = or pm shl ulong 1 k
+          end
+        end
+      end
+    end
+    rmv = or or 1 shl cm 8 or shl sf 40 shl hsf 44
+    rmv = or rmv or shl pbit 45 shl dbit 46
+    put xv_sw_cur add off 9 rmv
+    put xv_sw_cur add off 10 pm
+  end
+end
+
+fn xv_sw_rec_inord_src idx ulong curP ulong fld ulong cm ulong to void
+  spFld = ulong XV_F_SPAN_SRC0
+  if eq fld XV_F_SRC1
+    spFld = ulong XV_F_SPAN_SRC1
+  end
+  if eq fld XV_F_SRC2
+    spFld = ulong XV_F_SPAN_SRC2
+  end
+  if eq fld XV_F_DST
+    spFld = ulong XV_F_SPAN_DST
+  end
+  sp = xvGet idx spFld
+  if eq xvSpanValid sp 0
+    ret
+  end
+  r = xvSpanRegLo sp
+  rhi = xvSpanRegHi sp
+  while le r rhi bound 260
+    bm = xv_sw_op_bmask idx fld r
+    if ne bm 0
+      gOff = add XV_SW_PIPE_OFF add mul curP XV_SW_PIPE_STRIDE mul r XV_SW_GRF_STRIDE
+      for q ulong 4 bound 4
+        bm16 = and shr bm mul q 16 65535
+        if ne bm16 0
+          put xv_sw_cur add gOff add 4 q xv_sw_set_dages get xv_sw_cur add gOff add 4 q bm16
+        end
+      end
+      oldCm = get xv_sw_cur add gOff 8
+      ncm = or and shr oldCm 32 4294967295 cm
+      put xv_sw_cur add gOff 8 or and oldCm 4294967295 shl ncm 32
+      xv_sw_set_pmask curP r
+    end
+    r = add r 1
+  end
+end
+
+fn xv_sw_rec_inord_dst idx ulong curP ulong cm ulong to void
+  ctrl = xvGet idx XV_F_CTRL
+  isPred = ne xvCtrlPredCtrl ctrl 0
+  sp = xvGet idx XV_F_SPAN_DST
+  if ne xvSpanValid sp 0
+    r = xvSpanRegLo sp
+    rhi = xvSpanRegHi sp
+    while le r rhi bound 260
+      bm = xv_sw_op_bmask idx XV_F_DST r
+      if ne bm 0
+        gOff = add XV_SW_PIPE_OFF add mul curP XV_SW_PIPE_STRIDE mul r XV_SW_GRF_STRIDE
+        oldWb = xv_sw_bages_mask gOff
+        for q ulong 4 bound 4
+          bm16 = and shr bm mul q 16 65535
+          if ne bm16 0
+            put xv_sw_cur add gOff q xv_sw_set_dages get xv_sw_cur add gOff q bm16
+          end
+        end
+        oldCm = get xv_sw_cur add gOff 8
+        wcm = and oldCm 4294967295
+        fullKill = and not isPred and eq and oldWb not bm 0 eq and wcm not cm 0
+        if fullKill
+          put xv_sw_cur add gOff 8 or and oldCm shl ulong 4294967295 32 cm
+        else
+          put xv_sw_cur add gOff 8 or oldCm cm
+        end
+        xv_sw_set_pmask curP r
+      end
+      r = add r 1
+    end
+  end
+  dst = xvGet idx XV_F_DST
+  sh = mul curP 8
+  if and ne xvOpPres dst 0 eq xvOpFile dst XV_FILE_ARF
+    anr = xvOpNr dst
+    if eq anr 32
+      put xv_sw_cur XV_SW_H_ACC or and get xv_sw_cur XV_SW_H_ACC not shl ulong 255 sh shl 1 sh
+    end
+    if eq anr 96
+      put xv_sw_cur XV_SW_H_ACC or and get xv_sw_cur XV_SW_H_ACC not shl ulong 255 sh shl 1 sh
+    end
+    if and ge anr 80 le anr 83
+      fidx = add mul sub anr 80 2 and div xvOpSubnr dst 2 1
+      put xv_sw_cur add XV_SW_H_FLG fidx or and get xv_sw_cur add XV_SW_H_FLG fidx not shl ulong 255 sh shl 1 sh
+    end
+    if or eq anr 16 or eq anr 112 eq anr 128
+      put xv_sw_cur XV_SW_H_DIST1 1
+    end
+  end
+  opc = xvGet idx XV_F_OPC
+  fmt = xvGet idx XV_F_FMT
+  isBr = or eq fmt XV_FMT_BR1 eq fmt XV_FMT_BR2
+  if and ne fmt XV_FMT_SEND and ne fmt XV_FMT_DPAS and not isBr and ne opc 1 and ne opc 56 ne opc 107
+    if ne xvCtrlSubfunc ctrl 0
+      fk = add mul xvCtrlFlagNr ctrl 2 xvCtrlFlagSubnr ctrl
+      put xv_sw_cur add XV_SW_H_FLG fk or and get xv_sw_cur add XV_SW_H_FLG fk not shl ulong 255 sh shl 1 sh
+    end
+  end
+end
+
+fn xv_sw_sbid_has_any_wr to bool
+  for s ulong 32 bound 32
+    wm = get xv_sw_cur add mul s XV_SW_SBID_STRIDE 8
+    if ne and wm 1 0
+      ret true
+    end
+  end
+  ret false
+end
+
+fn xv_sw_step_inst idx ulong gen ulong to ulong
+  fmt = xvGet idx XV_F_FMT
+  opc = xvGet idx XV_F_OPC
+  ctrl = xvGet idx XV_F_CTRL
+  isEot = and eq fmt XV_FMT_SEND ne xvCtrlSendEot ctrl 0
+  if or eq fmt XV_FMT_NOP eq fmt XV_FMT_ILLEGAL
+    if and eq opc 96 ne xvGet idx XV_F_SWSB_RAW 0
+      xv_sw_apply_swsb_waits idx
+    end
+    ret XV_CLASS_CLEAN
+  end
+  xv_sw_apply_swsb_waits idx
+  if isEot
+    if xv_sw_sbid_has_any_wr
+      ret XV_CLASS_ARCH_HAZARD
+    end
+    ret XV_CLASS_CLEAN
+  end
+  curP = xv_sw_inst_pipe idx gen
+  if eq opc 1
+    put xv_sw_cur XV_SW_H_DIST1 0
+    ret XV_CLASS_CLEAN
+  end
+  cm = xvGet idx XV_F_CMASK
+  if not xv_sw_check_arf idx curP
+    ret XV_CLASS_ARCH_HAZARD
+  end
+  if not xv_sw_check_op_read idx XV_F_SRC0 cm
+    ret XV_CLASS_ARCH_HAZARD
+  end
+  if not xv_sw_check_op_read idx XV_F_SRC1 cm
+    ret XV_CLASS_ARCH_HAZARD
+  end
+  if not xv_sw_check_op_read idx XV_F_SRC2 cm
+    ret XV_CLASS_ARCH_HAZARD
+  end
+  s0 = xvGet idx XV_F_SRC0
+  if and eq fmt XV_FMT_SEND and ne xvOpIndirect s0 0 and eq xvOpFile s0 XV_FILE_ARF eq xvOpNr s0 96
+    if not xv_sw_check_gather_src idx cm
+      ret XV_CLASS_ARCH_HAZARD
+    end
+  end
+  dst = xvGet idx XV_F_DST
+  if xvOpHasDst opc
+    if and eq xvOpFile dst XV_FILE_GRF or eq xvOpType dst XV_TYPE_UB eq xvOpType dst XV_TYPE_B
+      if not xv_sw_check_op_read idx XV_F_DST cm
+        ret XV_CLASS_ARCH_HAZARD
+      end
+    end
+    if not xv_sw_check_dst_write idx curP cm
+      ret XV_CLASS_ARCH_HAZARD
+    end
+  end
+  if and eq gen XV_GEN_XE3 and eq opc 97 and eq xvOpFile dst XV_FILE_ARF eq xvOpNr dst 96
+    if eq xvOpFile s0 XV_FILE_IMM
+      put xv_sw_s0_known 0 1
+      put xv_sw_s0_val 0 xvGet idx XV_F_IMM0
+    else
+      put xv_sw_s0_known 0 0
+    end
+  end
+  if ne curP XV_P_OOO
+    xv_sw_advance_pipe curP
+    put xv_sw_cur XV_SW_H_DIST1 0
+    xv_sw_rec_inord_src idx curP XV_F_SRC0 cm
+    xv_sw_rec_inord_src idx curP XV_F_SRC1 cm
+    xv_sw_rec_inord_src idx curP XV_F_SRC2 cm
+    if xvOpHasDst opc
+      xv_sw_rec_inord_dst idx curP cm
+    end
+  else
+    put xv_sw_cur XV_SW_H_DIST1 0
+    xv_sw_rec_sbid_set idx
+  end
+  ret XV_CLASS_CLEAN
+end
+
+fn xv_sw_push_succ succ ulong to void
+  if eq get xv_sw_vis succ 0
+    xv_sw_store_bb succ
+    put xv_sw_vis succ 1
+    put xv_sw_work succ 1
+  else
+    if xv_sw_join_bb succ
+      put xv_sw_work succ 1
+    end
+  end
+end
+
+fn xvVerifySwsbStream to ulong
+  nb = get xv_nblocks 0
+  if eq nb 0
+    ret XV_CLASS_ARCH_HAZARD
+  end
+  xv_sw_ensure_bbs nb
+  put xv_sw_haz_cnt 0 0
+  put xv_sw_sb_acq 0 0
+  put xv_sw_sync_cnt 0 0
+  put xv_sw_s0_known 0 0
+  put xv_sw_s0_val 0 0
+  for b ulong nb bound 1048576
+    put xv_sw_vis b 0
+    put xv_sw_work b 0
+  end
+  xv_sw_zero_cur
+  xv_sw_store_bb 0
+  put xv_sw_vis 0 1
+  put xv_sw_work 0 1
+  gen = get xv_gen 0
+  ned = get xv_nedges 0
+  iters = ulong 0
+  hasWork = true
+  while hasWork bound 16384
+    curB = ulong XV_NONE
+    for b ulong nb bound 1048576
+      if ne get xv_sw_work b 0
+        curB = b
+        break
+      end
+    end
+    if eq curB XV_NONE
+      hasWork = false
+      break
+    end
+    put xv_sw_work curB 0
+    iters = add iters 1
+    if gt iters mul nb 64
+      put xv_err_inst 0 get xv_bb_start curB
+      put xv_err_code 0 XV_CLASS_INCONCLUSIVE
+      ret XV_CLASS_INCONCLUSIVE
+    end
+    xv_sw_load_bb curB
+    put xv_sw_s0_known 0 0
+    put xv_sw_s0_val 0 0
+    st = get xv_bb_start curB
+    en = get xv_bb_end curB
+    hitTerm = false
+    i = st
+    while le i en bound 1048576
+      rc = xv_sw_step_inst i gen
+      if ne rc XV_CLASS_CLEAN
+        put xv_sw_haz_cnt 0 1
+        put xv_err_inst 0 i
+        put xv_err_code 0 rc
+        ret rc
+      end
+      fmt = xvGet i XV_F_FMT
+      opc = xvGet i XV_F_OPC
+      ctrl = xvGet i XV_F_CTRL
+      isEot = and eq fmt XV_FMT_SEND ne xvCtrlSendEot ctrl 0
+      if or isEot and eq xvCtrlPredCtrl ctrl 0 or eq opc 45 eq opc 42
+        hitTerm = true
+        break
+      end
+      i = add i 1
+    end
+    if not hitTerm
+      for e ulong ned bound 1048576
+        if eq get xv_edge_src e curB
+          xv_sw_push_succ get xv_edge_dst e
+        end
+      end
+      lastOpc = xvGet en XV_F_OPC
+      lastCtrl = xvGet en XV_F_CTRL
+      if and ne xvCtrlPredCtrl lastCtrl 0 or eq lastOpc 32 or eq lastOpc 46 eq lastOpc 35
+        if lt add curB 1 nb
+          xv_sw_push_succ add curB 1
+        end
+      end
+    end
+  end
+  if hasWork
+    put xv_err_code 0 XV_CLASS_INCONCLUSIVE
+    ret XV_CLASS_INCONCLUSIVE
+  end
+  ret XV_CLASS_CLEAN
+end
+
+fn xvAuditStream buf view uchar * nbytes ulong gen ulong maxGrf ulong to ulong
+  put xv_sw_haz_cnt 0 0
+  rc = xvDecodeStream buf nbytes gen maxGrf
+  if ne rc XV_CLASS_CLEAN
+    put xv_sw_haz_cnt 0 1
+    put xv_verdict 0 rc
+    ret rc
+  end
+  rcD = xvVerifyDpasStream
+  if ne rcD XV_CLASS_CLEAN
+    put xv_sw_haz_cnt 0 1
+    put xv_verdict 0 rcD
+    ret rcD
+  end
+  rcS = xvVerifySwsbStream
+  if ne rcS XV_CLASS_CLEAN
+    if eq get xv_sw_haz_cnt 0 0
+      put xv_sw_haz_cnt 0 1
+    end
+    put xv_verdict 0 rcS
+    ret rcS
+  end
+  put xv_verdict 0 XV_CLASS_CLEAN
+  ret XV_CLASS_CLEAN
+end
+
+fn xvAuditBinBuf gen ulong maxGrf ulong to ulong
+  put xv_sw_haz_cnt 0 0
+  rc = xvDecodeBinBuf gen maxGrf
+  if ne rc XV_CLASS_CLEAN
+    put xv_sw_haz_cnt 0 1
+    put xv_verdict 0 rc
+    ret rc
+  end
+  rcD = xvVerifyDpasStream
+  if ne rcD XV_CLASS_CLEAN
+    put xv_sw_haz_cnt 0 1
+    put xv_verdict 0 rcD
+    ret rcD
+  end
+  rcS = xvVerifySwsbStream
+  if ne rcS XV_CLASS_CLEAN
+    if eq get xv_sw_haz_cnt 0 0
+      put xv_sw_haz_cnt 0 1
+    end
+    put xv_verdict 0 rcS
+    ret rcS
+  end
+  put xv_verdict 0 XV_CLASS_CLEAN
+  ret XV_CLASS_CLEAN
+end
