@@ -5,6 +5,112 @@
 # Usage: bash run-h2h.sh --arch amd|nv --engines vllm|sglang|both [--dry]
 set -euo pipefail
 
+# A rejected arm must survive cleanup and the final hardware checks.
+h2h_streams_ok() {
+  local rc=0
+  grep -E '^STAGE_H2H_(VLLM|SGLANG)=FAIL ' "$OUT/summary.log" >/dev/null || rc=$?
+  test "$rc" -eq 1
+}
+
+# Helper: measure HTTP SSE streaming latency using bash EPOCHREALTIME and Pure-OM-2 sse_validate
+# $1=engine $2=arm $3=url $4=payload $5=ngen
+bench_sse() {
+  local eng=$1 arm=$2 url=$3 payload=$4 ngen=$5
+  local sse_out="$OUT/${eng}-${arm}.sse"
+  local hdr_out="$OUT/${eng}-${arm}.hdr"
+  local err_out="$OUT/${eng}-${arm}.err"
+  local ts_out="$OUT/${eng}-${arm}.ts"
+  local curl_bin="${H2H_CURL_BIN:-curl}"
+  local here_dir="${HERE:-$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+  local validator="${H2H_SSE_VALIDATOR:-$here_dir/bin/sse-validate-x86}"
+  if [ ! -x "$validator" ]; then
+    echo "H2H_${eng^^} arm=$arm status=FAIL timing_scope=http_sse_client reason=missing_validator curl_rc=0 http_code=0 tokens=0 chunks=0" | tee -a "$OUT/summary.log"
+    return 1
+  fi
+  local t0=$EPOCHREALTIME t_end="" data_idx=0 curl_rc=0 curl_pid=""
+  : > "$sse_out"
+  : > "$hdr_out"
+  : > "$err_out"
+  : > "$ts_out"
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line" >> "$sse_out"
+    local line_cr=${line%$'\r'}
+    case "$line_cr" in
+      data:*)
+        local payload_trim=${line_cr#data:}
+        payload_trim=${payload_trim#"${payload_trim%%[![:space:]]*}"}
+        payload_trim=${payload_trim%"${payload_trim##*[![:space:]]}"}
+        if [ "$payload_trim" != "[DONE]" ]; then
+          data_idx=$((data_idx + 1))
+          printf '%d %s\n' "$data_idx" "$EPOCHREALTIME" >> "$ts_out"
+        fi
+        ;;
+    esac
+  done < <("$curl_bin" -sS -N --max-time 240 -D "$hdr_out" -H "Content-Type: application/json" -d "$payload" "$url" 2>"$err_out")
+  curl_pid=$!
+  if [ -n "$curl_pid" ]; then
+    set +e
+    wait "$curl_pid"
+    curl_rc=$?
+    set -e
+  fi
+  t_end=$EPOCHREALTIME
+
+  local val_line="" val_rc=0
+  set +e
+  val_line=$("$validator" "$eng" "$ngen" "$curl_rc" "$hdr_out" "$sse_out" 2>>"$err_out")
+  val_rc=$?
+  set -e
+
+  local val_reason="validator_error" val_http="0" val_tok="0" val_ev="0" val_ft="0" val_lt="0" val_fe="0"
+  for kv in $val_line; do
+    case "$kv" in
+      reason=*) val_reason=${kv#reason=} ;;
+      http_code=*) val_http=${kv#http_code=} ;;
+      tokens=*) val_tok=${kv#tokens=} ;;
+      events=*) val_ev=${kv#events=} ;;
+      first_tok_event=*) val_ft=${kv#first_tok_event=} ;;
+      last_tok_event=*) val_lt=${kv#last_tok_event=} ;;
+      final_event=*) val_fe=${kv#final_event=} ;;
+    esac
+  done
+
+  if [ "$val_rc" -ne 0 ] || [ "${val_line#SSE_VALID=PASS }" = "$val_line" ]; then
+    echo "H2H_${eng^^} arm=$arm status=FAIL timing_scope=http_sse_client reason=$val_reason curl_rc=$curl_rc http_code=$val_http tokens=$val_tok chunks=$val_ev" | tee -a "$OUT/summary.log"
+    return 1
+  fi
+
+  local t_first="" t_last_tok=""
+  t_first=$(awk -v idx="$val_ft" '$1 == idx { print $2; exit }' "$ts_out")
+  t_last_tok=$(awk -v idx="$val_lt" '$1 == idx { print $2; exit }' "$ts_out")
+  if [ -z "$t_first" ] || [ -z "$t_last_tok" ]; then
+    echo "H2H_${eng^^} arm=$arm status=FAIL timing_scope=http_sse_client reason=missing_timestamp curl_rc=$curl_rc http_code=$val_http tokens=$val_tok chunks=$val_ev" | tee -a "$OUT/summary.log"
+    return 1
+  fi
+
+  local metrics
+  metrics=$(awk -v t0="$t0" -v tf="$t_first" -v tl="$t_last_tok" -v te="$t_end" -v n="$ngen" 'BEGIN {
+    ttft_ms = (tf - t0) * 1000.0;
+    tot_ms = (te - t0) * 1000.0;
+    dec_tot = (tl - tf) * 1000.0;
+    if (n > 1) {
+      steps = n - 1;
+      dec_ms = (dec_tot > 0) ? (dec_tot / steps) : 0.001;
+      dec_tps = (dec_ms > 0) ? (1000.0 / dec_ms) : 0.0;
+    } else {
+      dec_ms = 0.0;
+      dec_tps = 0.0;
+    }
+    e2e_tps = (tot_ms > 0) ? (n * 1000.0 / tot_ms) : 0.0;
+    printf "ttft_ms=%.3f decode_ms=%.3f decode_tps=%.3f e2e_tps=%.3f total_ms=%.3f", ttft_ms, dec_ms, dec_tps, e2e_tps, tot_ms;
+  }')
+  echo "H2H_${eng^^} arm=$arm status=PASS timing_scope=http_sse_client $metrics tokens=$val_tok chunks=$val_ev final_event=$val_fe http_code=$val_http" | tee -a "$OUT/summary.log"
+}
+
+if [ "${H2H_LIB_ONLY:-0}" = "1" ]; then
+  return 0 2>/dev/null || exit 0
+fi
+
 ARCH=""
 ENGINES="both"
 DRY=0
@@ -190,7 +296,7 @@ run_om() {
       else { printf "prefill_ms=%.3f dec_steps=0", p_us/1000.0 }
     }
   ' "$OUT/om-$lbl.stdout")
-  echo "H2H_OMEGA arm=$lbl golden=$match $stats wall_s=$wall_s" | tee -a "$OUT/summary.log"
+  echo "H2H_OMEGA arm=$lbl golden=$match timing_scope=engine_inproc $stats wall_s=$wall_s" | tee -a "$OUT/summary.log"
 }
 
 run_om warmup "$OUT/e4-c24.plan" "$C24_GOLDEN"
@@ -232,43 +338,6 @@ if [ -n "${H2H_MIN_C24_TPS:-}" ]; then
   fi
   echo "H2H_FAST_GATE=PASS min_tps=$H2H_MIN_C24_TPS" | tee -a "$OUT/summary.log"
 fi
-
-# Helper: measure HTTP SSE streaming latency using bash EPOCHREALTIME
-# $1=engine $2=arm $3=url $4=payload $5=ngen
-bench_sse() {
-  local eng=$1 arm=$2 url=$3 payload=$4 ngen=$5
-  local sse_out="$OUT/${eng}-${arm}.sse"
-  local t0=$EPOCHREALTIME t_first="" t_end="" nchunks=0
-  : > "$sse_out"
-  while IFS= read -r line; do
-    printf '%s\n' "$line" >> "$sse_out"
-    case "$line" in
-      data:\ \{*)
-        nchunks=$((nchunks + 1))
-        if [ -z "$t_first" ]; then
-          t_first=$EPOCHREALTIME
-        fi
-        ;;
-    esac
-  done < <(curl -sS -N --max-time 240 -H "Content-Type: application/json" -d "$payload" "$url" 2>"$OUT/${eng}-${arm}.err")
-  t_end=$EPOCHREALTIME
-  if [ -z "$t_first" ]; then
-    echo "H2H_${eng^^} arm=$arm status=FAIL chunks=0" | tee -a "$OUT/summary.log"
-    return 1
-  fi
-  local metrics
-  metrics=$(awk -v t0="$t0" -v tf="$t_first" -v te="$t_end" -v n="$ngen" 'BEGIN {
-    ttft_ms = (tf - t0) * 1000.0;
-    tot_ms = (te - t0) * 1000.0;
-    dec_tot = (te - tf) * 1000.0;
-    steps = (n > 1) ? (n - 1) : 1;
-    dec_ms = (dec_tot > 0) ? (dec_tot / steps) : 0.001;
-    dec_tps = (dec_ms > 0) ? (1000.0 / dec_ms) : 0.0;
-    e2e_tps = (tot_ms > 0) ? (n * 1000.0 / tot_ms) : 0.0;
-    printf "prefill_ms=%.3f decode_ms=%.3f decode_tps=%.3f e2e_tps=%.3f total_ms=%.3f", ttft_ms, dec_ms, dec_tps, e2e_tps, tot_ms;
-  }')
-  echo "H2H_${eng^^} arm=$arm status=PASS $metrics chunks=$nchunks" | tee -a "$OUT/summary.log"
-}
 
 wait_health() {
   local url=$1 timeout_s=$2 pid=$3
@@ -404,13 +473,18 @@ run_vllm() {
     [ "$vmode" = "docker" ] && mname="/models/qwen38"
     echo "H2H_VLLM_READY load_s=$load_s" | tee -a "$OUT/summary.log"
     log_vram vllm
-    bench_sse vllm warmup "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$C24_PROMPT],\"max_tokens\":24,\"temperature\":0.0,\"ignore_eos\":true,\"stream\":true}" 24 || true
-    bench_sse vllm c24    "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$C24_PROMPT],\"max_tokens\":24,\"temperature\":0.0,\"ignore_eos\":true,\"stream\":true}" 24 || true
-    bench_sse vllm lh_r1  "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$LH_PROMPT],\"max_tokens\":256,\"temperature\":0.0,\"ignore_eos\":true,\"stream\":true}" 256 || true
-    bench_sse vllm lh_r2  "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$LH_PROMPT],\"max_tokens\":256,\"temperature\":0.0,\"ignore_eos\":true,\"stream\":true}" 256 || true
-    bench_sse vllm lh_r3  "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$LH_PROMPT],\"max_tokens\":256,\"temperature\":0.0,\"ignore_eos\":true,\"stream\":true}" 256 || true
-    bench_sse vllm p256   "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$P256],\"max_tokens\":16,\"temperature\":0.0,\"ignore_eos\":true,\"stream\":true}" 16 || true
-    echo "STAGE_H2H_VLLM=PASS load_s=$load_s" | tee -a "$OUT/summary.log"
+    local vllm_fail=0
+    bench_sse vllm warmup "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$C24_PROMPT],\"max_tokens\":24,\"temperature\":0.0,\"ignore_eos\":true,\"stream_options\":{\"include_usage\":true},\"stream\":true}" 24 || vllm_fail=$((vllm_fail + 1))
+    bench_sse vllm c24    "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$C24_PROMPT],\"max_tokens\":24,\"temperature\":0.0,\"ignore_eos\":true,\"stream_options\":{\"include_usage\":true},\"stream\":true}" 24 || vllm_fail=$((vllm_fail + 1))
+    bench_sse vllm lh_r1  "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$LH_PROMPT],\"max_tokens\":256,\"temperature\":0.0,\"ignore_eos\":true,\"stream_options\":{\"include_usage\":true},\"stream\":true}" 256 || vllm_fail=$((vllm_fail + 1))
+    bench_sse vllm lh_r2  "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$LH_PROMPT],\"max_tokens\":256,\"temperature\":0.0,\"ignore_eos\":true,\"stream_options\":{\"include_usage\":true},\"stream\":true}" 256 || vllm_fail=$((vllm_fail + 1))
+    bench_sse vllm lh_r3  "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$LH_PROMPT],\"max_tokens\":256,\"temperature\":0.0,\"ignore_eos\":true,\"stream_options\":{\"include_usage\":true},\"stream\":true}" 256 || vllm_fail=$((vllm_fail + 1))
+    bench_sse vllm p256   "http://127.0.0.1:18100/v1/completions" "{\"model\":\"$mname\",\"prompt\":[$P256],\"max_tokens\":16,\"temperature\":0.0,\"ignore_eos\":true,\"stream_options\":{\"include_usage\":true},\"stream\":true}" 16 || vllm_fail=$((vllm_fail + 1))
+    if [ "$vllm_fail" -eq 0 ]; then
+      echo "STAGE_H2H_VLLM=PASS load_s=$load_s" | tee -a "$OUT/summary.log"
+    else
+      echo "STAGE_H2H_VLLM=FAIL failed_arms=$vllm_fail load_s=$load_s" | tee -a "$OUT/summary.log"
+    fi
   else
     echo "STAGE_H2H_VLLM=NOT_RUN reason=server_start_failed" | tee -a "$OUT/summary.log"
     tail -n 30 "$OUT/vllm-server.log" | tee -a "$OUT/summary.log" || true
@@ -508,13 +582,18 @@ run_sglang() {
   if [ -n "$load_s" ]; then
     echo "H2H_SGLANG_READY load_s=$load_s" | tee -a "$OUT/summary.log"
     log_vram sglang
-    bench_sse sglang warmup "http://127.0.0.1:18101/generate" "{\"input_ids\":[$C24_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":24,\"ignore_eos\":true},\"stream\":true}" 24 || true
-    bench_sse sglang c24    "http://127.0.0.1:18101/generate" "{\"input_ids\":[$C24_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":24,\"ignore_eos\":true},\"stream\":true}" 24 || true
-    bench_sse sglang lh_r1  "http://127.0.0.1:18101/generate" "{\"input_ids\":[$LH_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":256,\"ignore_eos\":true},\"stream\":true}" 256 || true
-    bench_sse sglang lh_r2  "http://127.0.0.1:18101/generate" "{\"input_ids\":[$LH_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":256,\"ignore_eos\":true},\"stream\":true}" 256 || true
-    bench_sse sglang lh_r3  "http://127.0.0.1:18101/generate" "{\"input_ids\":[$LH_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":256,\"ignore_eos\":true},\"stream\":true}" 256 || true
-    bench_sse sglang p256   "http://127.0.0.1:18101/generate" "{\"input_ids\":[$P256],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":16,\"ignore_eos\":true},\"stream\":true}" 16 || true
-    echo "STAGE_H2H_SGLANG=PASS load_s=$load_s" | tee -a "$OUT/summary.log"
+    local sglang_fail=0
+    bench_sse sglang warmup "http://127.0.0.1:18101/generate" "{\"input_ids\":[$C24_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":24,\"ignore_eos\":true},\"stream\":true}" 24 || sglang_fail=$((sglang_fail + 1))
+    bench_sse sglang c24    "http://127.0.0.1:18101/generate" "{\"input_ids\":[$C24_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":24,\"ignore_eos\":true},\"stream\":true}" 24 || sglang_fail=$((sglang_fail + 1))
+    bench_sse sglang lh_r1  "http://127.0.0.1:18101/generate" "{\"input_ids\":[$LH_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":256,\"ignore_eos\":true},\"stream\":true}" 256 || sglang_fail=$((sglang_fail + 1))
+    bench_sse sglang lh_r2  "http://127.0.0.1:18101/generate" "{\"input_ids\":[$LH_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":256,\"ignore_eos\":true},\"stream\":true}" 256 || sglang_fail=$((sglang_fail + 1))
+    bench_sse sglang lh_r3  "http://127.0.0.1:18101/generate" "{\"input_ids\":[$LH_PROMPT],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":256,\"ignore_eos\":true},\"stream\":true}" 256 || sglang_fail=$((sglang_fail + 1))
+    bench_sse sglang p256   "http://127.0.0.1:18101/generate" "{\"input_ids\":[$P256],\"sampling_params\":{\"temperature\":0.0,\"max_new_tokens\":16,\"ignore_eos\":true},\"stream\":true}" 16 || sglang_fail=$((sglang_fail + 1))
+    if [ "$sglang_fail" -eq 0 ]; then
+      echo "STAGE_H2H_SGLANG=PASS load_s=$load_s" | tee -a "$OUT/summary.log"
+    else
+      echo "STAGE_H2H_SGLANG=FAIL failed_arms=$sglang_fail load_s=$load_s" | tee -a "$OUT/summary.log"
+    fi
   else
     echo "STAGE_H2H_SGLANG=NOT_RUN reason=server_start_failed" | tee -a "$OUT/summary.log"
     tail -n 30 "$OUT/sglang-server.log" | tee -a "$OUT/summary.log" || true
@@ -555,8 +634,9 @@ if [ "$ARCH" = "amd" ]; then
   echo "STAGE_H2H_5_AMD_RAS_DELTA=$RAS_DELTA ras_before=$RAS_BEFORE ras_after=$RAS_AFTER" | tee -a "$OUT/summary.log"
 fi
 
+echo "H2H_RUN_COMPLETE arch=$ARCH engines=$ENGINES xid_delta=$XID_DELTA ras_delta=$RAS_DELTA" | tee -a "$OUT/summary.log"
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS)
 tar -czf "/tmp/omega-results.tar.gz" -C "$HERE" results-h2h
-echo "H2H_RUN_COMPLETE arch=$ARCH engines=$ENGINES xid_delta=$XID_DELTA ras_delta=$RAS_DELTA" | tee -a "$OUT/summary.log"
+h2h_streams_ok
 test "$XID_DELTA" -eq 0
 test "$RAS_DELTA" -eq 0

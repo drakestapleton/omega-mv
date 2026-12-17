@@ -1,6 +1,6 @@
 # Pure-Omega Physics-Driven, Proof-Carrying Tile Compiler (`gpu/tile/`)
 
-**What this unlocks:** Instead of artificial node/register caps or multi-second black-box GPU JITs, `gpu/tile/` synthesizes schedules against information-theoretic Shannon bit-entropy (`385,024 B` packed for `4,096` 2-expert `K=16` MXFP4 MoE tiles) and live-calibrated hardware Roofline cycle floors, proves zero spills statically in `O(nodes)` with tamper-evident 96-byte `OM3C01` certificates, emits 4,368-state `0-ULP` exhaustively proved kernels across five native backends (SPIR-V 1.2, Intel Xe2/Xe3/Xe3P 128-bit EU ISA, NVIDIA Blackwell SM121 SASS, NVIDIA Hopper SM90 SASS beating same-box `vLLM` and `SGLang` on live H200 SXM at `105.458 tok/s`, and 128-bit AArch64 NEON SIMD at `28.4x` speedup on DGX Spark Grace / `10.69x` on Apple Silicon), and fails closed (`exit 74`) on any speed, byte, or spill regression.
+**What this unlocks:** Instead of artificial node/register caps or multi-second black-box GPU JITs, `gpu/tile/` synthesizes schedules against information-theoretic Shannon bit-entropy (`385,024 B` packed for `4,096` 2-expert `K=16` MXFP4 MoE tiles) and live-calibrated hardware Roofline cycle floors, proves zero spills statically in `O(nodes)` with tamper-evident 96-byte `OM3C01` certificates, emits 4,368-state `0-ULP` exhaustively proved kernels across five native backends (SPIR-V 1.2, Intel Xe2/Xe3/Xe3P 128-bit EU ISA, NVIDIA Blackwell SM121 SASS, NVIDIA Hopper SM90 SASS with an in-process H200 SXM measurement of `105.458 tok/s`, and 128-bit AArch64 NEON SIMD at `28.4x` speedup on DGX Spark Grace / `10.69x` on Apple Silicon), and fails closed (`exit 74`) on any speed, byte, or spill regression.
 
 Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, zero CUDA, zero Python scaffolding).
 
@@ -10,7 +10,7 @@ Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, 
 | --- | --- |
 | `gpu/tile/sha256_dyn.om` | Unbounded FIPS 180-4 SHA-256 over dynamic `enlarge` buffer (`0 B` static BSS vs `16 MiB` legacy `sha256.om`). |
 | `gpu/tile/chip_cache.om` | 1-read `OMCH01` binary chip loader (`0 mmap`/`0 mremap` from `seed/ng/target/chips.tsv`) + content-addressed proof-gated `OMEM` realization cache (`1-bit` disk tamper fail-closed `rc=61`). |
-| `gpu/tile/ir.om` | Four composable Tile IR primitives (`BIT_UNPACK`, `SYSTOLIC_MMA`, `ORDERED_REDUCE`, `PERSISTENT_LOOP`), fifteen unified inference recipes (`8` portable/Xe/SM121/A64 ops + `7` Hopper SM90 Qwen3.8-27B decode ops: `fp8_gemv_k5120`, `fp8_gemv_k6144`, `fp8_gemv_k17408`, `fp8_gate_up_silu`, `bf16_gemv_k5120`, `addnorm_5120`, `attn256_part`), order-independent `SEMANTIC_ID`, and unbounded DAG pools (`<= 64` nodes zero-`mmap` inline + single dynamic `enlarge` pool above `64`). |
+| `gpu/tile/ir.om` | Four composable Tile IR primitives (`BIT_UNPACK`, `SYSTOLIC_MMA`, `ORDERED_REDUCE`, `PERSISTENT_LOOP`), twenty IR operations with backend-specific support, including seven Hopper SM90 Qwen3.8-27B decode ops (`fp8_gemv_k5120`, `fp8_gemv_k6144`, `fp8_gemv_k17408`, `fp8_gate_up_silu`, `bf16_gemv_k5120`, `addnorm_5120`, `attn256_part`), order-independent `SEMANTIC_ID`, and unbounded DAG pools (`<= 64` nodes zero-`mmap` inline + single dynamic `enlarge` pool above `64`). |
 | `gpu/tile/budget.om` | Unbounded `O(N_nodes)` weighted-interval peak & disjoint coloring verifier (`0` `64`-reg cap), physical cache-geometry L0I crystallization check from `chips.tsv`, OM-3 `ObserverMask=0x01` + domain checks, and 96-byte `OM3C01` cert codec (`rc=61` on tamper). |
 | `gpu/tile/physics.om` | Shannon compulsory bit-entropy floor (`94 B/tile` = `385,024 B` packed `9 B/tile/expert` vs `704,512 B` legacy), live silicon clock calibration (`262,144` dependent adds via `monons`), Roofline cycle floor, Speed-of-Light basis points, and causality cheat guard. |
 | `gpu/tile/synth.om` | Unbounded e-graph emitting `EGP3` proof certificates verified independently by `seed/ng/verify/egp3_checker.om`, plus exhaustive 4,368-state `0-ULP` proof (`16` `E2M1` + `4,096` `(E2M1, E8M0)` + `256` `FP8 E4M3`) proving `(binary32(q) & 0xffff) == 0` for all `q in 0..15`. |
@@ -26,20 +26,22 @@ Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, 
 | `gpu/tile/bench_h2h.om` | Cross-platform micro-benchmark + native Mach-O NEON verifier + fail-closed regression gate (`exit 74`). |
 | `gpu/tile/bench_linux_exec.om` | Linux `fork+pipefds+execprog+waitpid` harness running 1-core + 4-worker NEON ELF64 and 20-run cold CLI H2H (`--test` fail-closed `exit 74`). |
 
+## Supported operations
+
+The resource check covers an IR schedule. Emission also requires an implemented backend operation. SPIR-V and Xe accept operations 1 through 8. SM121 accepts the two MXFP4 operations, RoPE and fused RMSNorm. AArch64 accepts only the two MXFP4 operations. Other requests on these backends return 72 before writing output or consulting the memo cache. The general TSNC decoder runs through the CPU and WGSL paths. Historical emission hashes alone do not demonstrate numerical equivalence.
+
 ## Build & Verify
 
 ```bash
-PREFIX="gpu/tile/sha256_dyn.om seed/ng/target/target_desc.om seed/ng/target/chips_tsv.om seed/ng/target/regalloc.om om/encoder/bw_enc_sm121.om gpu/tile/ir.om gpu/tile/budget.om gpu/tile/chip_cache.om gpu/tile/physics.om gpu/tile/synth.om gpu/tile/emit_spv.om gpu/tile/emit_xe.om gpu/tile/emit_sm121.om gpu/tile/sm90_kern.om gpu/tile/emit_sm90.om gpu/tile/emit_a64.om"
-
 # Linux AArch64 (DGX Spark / seed/out/omc)
-cat si/directives/om2.om $PREFIX gpu/tile/tilec.om | seed/out/omc > /tmp/tilec
-cat si/directives/om2.om $PREFIX seed/ng/verify/egp3_checker.om gpu/tile/gate.om | seed/out/omc > /tmp/tile_gate
+cat si/directives/om2.om $(cat gpu/tile/compiler.units) gpu/tile/tilec.om | seed/out/omc > /tmp/tilec
+cat si/directives/om2.om $(cat gpu/tile/compiler.units) seed/ng/verify/egp3_checker.om gpu/tile/gate.om | seed/out/omc > /tmp/tile_gate
 chmod +x /tmp/tilec /tmp/tile_gate
 /tmp/tilec selftest
 /tmp/tile_gate
 
 # Apple Silicon macOS (~/.local/bin/omc)
-{ printf 'target a64macos\nom2\n'; cat $PREFIX gpu/tile/tilec.om; } | ~/.local/bin/omc > /tmp/tilec
+{ printf 'target a64macos\nom2\n'; cat $(cat gpu/tile/compiler.units) gpu/tile/tilec.om; } | ~/.local/bin/omc > /tmp/tilec
 chmod +x /tmp/tilec && codesign -s - -f /tmp/tilec
 /tmp/tilec selftest
 ```
@@ -58,7 +60,7 @@ chmod +x /tmp/tilec && codesign -s - -f /tmp/tilec
 
 ## Honest Hardware Scope
 
-- **Physical NVIDIA H200 SXM (`sm_90`):** Live physical H200 SXM 27B FP8 decode pass (`droplet=630700093`, `KTEST=47/47`, `XID_DELTA=0`, `c24=105.458 tok/s` `EXACT`, `EXACT_256`, beating same-box `vLLM` `102.475 tok/s` and `SGLang` `102.019 tok/s`; full GPU silicon receipt in `docs/evidence/do-h2h-h200-tile-sm90-20261216/RECEIPT.md`).
+- **NVIDIA H200 SXM (`sm_90`)** recorded `KTEST=47/47`, `XID_DELTA=0`, `EXACT` and `EXACT_256`. The historical c24 run measured Omega in process at `105.458 tok/s` and the vLLM and SGLang HTTP clients at `102.475 tok/s` and `102.019 tok/s`. The timing boundaries differ. These rates cannot establish a winner. See `docs/evidence/do-h2h-h200-tile-sm90-20261216/RECEIPT.md`.
 - Verified on host & CPU NEON SIMD across Apple Silicon (`a64macos`), DGX Spark Grace ARMv9 (`a64linux`), and `qemu-x86_64` static ELF (`x86linux`), with full evidence archived in `docs/evidence/tile-physics-synth-20261216/RECEIPT.md` and `docs/evidence/do-h2h-h200-tile-sm90-20261216/RECEIPT.md`.
 - Physical Intel GPU execution: `NOT_RUN`.
 - Physical AMD GPU execution: `NOT_RUN`.

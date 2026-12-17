@@ -1,0 +1,1227 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/h2h/sse_validate.om: Pure Seeded OM-2 SSE/HTTP validator for vLLM & SGLang H2H benchmarks.
+note Usage: sse-validate <vllm|sglang> <ngen> <curl_rc> <hdr_file> <sse_file>
+note Validates:
+note   1. curl_rc == 0 and final HTTP status == 200 in hdr_file
+note   2. clean SSE framing with terminal data: [DONE] and no trailing data after [DONE]
+note   3. strict JSON object syntax on every data: event and rejection of error events
+note   4. exact per-engine token/event counts and valid final event handling for vLLM & SGLang
+note Outputs one machine-readable SSE_VALID=PASS|FAIL line and exits 0 on PASS, 1 on FAIL, 2 on usage.
+om2
+
+global g_eng uchar 64
+global g_tmp uchar 4096
+global g_hdr uchar 65536
+global g_sse uchar 4194304
+global g_num uchar 64
+global g_st ulong 32
+global g_rc long 2
+
+text tvllm "vllm"
+text tsglang "sglang"
+text thttp "HTTP/"
+text tdata "data:"
+text tevent "event:"
+text tdone "[DONE]"
+text terror "error"
+text tobject "object"
+text tchoices "choices"
+text ttext "text"
+text tfr "finish_reason"
+text tusage "usage"
+text tct "completion_tokens"
+text tmeta "meta_info"
+text ttype "type"
+text tlength "length"
+text tstop "stop"
+text ttrue "true"
+text tfalse "false"
+text tnull "null"
+
+text out_pass "SSE_VALID=PASS engine="
+text out_fail "SSE_VALID=FAIL reason="
+text k_eng " engine="
+text k_rc " curl_rc="
+text k_http " http_code="
+text k_tok " tokens="
+text k_ev " events="
+text k_ft " first_tok_event="
+text k_lt " last_tok_event="
+text k_fe " final_event="
+text k_done " done="
+text tnl "\n"
+text tminus "-"
+
+text r_usage "usage"
+text r_eng "invalid_engine"
+text r_ngen "invalid_ngen"
+text r_rc "invalid_curl_rc"
+text r_curl "curl_failed"
+text r_http "http_status"
+text r_io "sse_read_failed"
+text r_big "sse_too_large"
+text r_json "malformed_json"
+text r_err "stream_error"
+text r_fr "bad_finish_reason"
+text r_nousg "missing_usage"
+text r_usg "usage_token_mismatch"
+text r_ufin "unexpected_final_event"
+text r_tfin "trailing_after_finish"
+text r_tdone "trailing_after_done"
+text r_vllm "invalid_vllm_event"
+text r_sgl "invalid_sglang_event"
+text r_evcnt "event_count_mismatch"
+text r_done "missing_done"
+text r_tok "token_count_mismatch"
+text r_nofr "missing_finish_reason"
+
+fn wr_all fd int buf view uchar * to void
+off = ulong 0
+n = len buf
+while lt off n bound 1024
+w = write fd buf off sub n off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn wr_eng fd int to void
+off = ulong 0
+n = get g_st 26
+while lt off n bound 64
+w = write fd g_eng off sub n off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn wr_u64 fd int v ulong to void
+if eq v 0
+put g_num 0 uchar 48
+w = write fd g_num 0 1
+ret
+end
+idx = ulong 64
+cur = v
+while gt cur 0 bound 32
+idx = sub idx 1
+d = rem cur 10
+put g_num idx uchar add d 48
+cur = div cur 10
+end
+off = idx
+n = sub 64 idx
+while lt off 64 bound 32
+w = write fd g_num off sub 64 off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn wr_i64 fd int v long to void
+if lt v 0
+wr_all fd tminus
+if eq v -9223372036854775808
+wr_u64 fd ulong 9223372036854775808
+ret
+end
+wr_u64 fd ulong neg v
+ret
+end
+wr_u64 fd ulong v
+end
+
+fn emit_fail rsn view uchar * to int
+wr_all 1 out_fail
+wr_all 1 rsn
+wr_all 1 k_eng
+wr_eng 1
+wr_all 1 k_rc
+wr_i64 1 get g_rc 0
+wr_all 1 k_http
+wr_u64 1 get g_st 3
+wr_all 1 k_tok
+wr_u64 1 get g_st 7
+wr_all 1 k_ev
+wr_u64 1 get g_st 6
+wr_all 1 k_done
+wr_u64 1 get g_st 10
+wr_all 1 tnl
+ret 1
+end
+
+fn emit_pass to int
+wr_all 1 out_pass
+wr_eng 1
+wr_all 1 k_http
+wr_u64 1 get g_st 3
+wr_all 1 k_tok
+wr_u64 1 get g_st 7
+wr_all 1 k_ev
+wr_u64 1 get g_st 6
+wr_all 1 k_ft
+wr_u64 1 get g_st 8
+wr_all 1 k_lt
+wr_u64 1 get g_st 9
+wr_all 1 k_fe
+wr_u64 1 get g_st 13
+wr_all 1 k_done
+wr_u64 1 get g_st 10
+wr_all 1 tnl
+ret 0
+end
+
+fn eng_eq want view uchar * to bool
+n = get g_st 26
+if ne n len want
+ret false
+end
+for i ulong n bound 64
+if ne get g_eng i get want i
+ret false
+end
+end
+ret true
+end
+
+fn parse_tmp_u64 n ulong to long
+if eq n 0
+ret -1
+end
+if gt n 18
+ret -1
+end
+acc = ulong 0
+for i ulong n bound 32
+c = get g_tmp i
+if lt c 48
+ret -1
+end
+if gt c 57
+ret -1
+end
+acc = add mul acc 10 ulong sub c 48
+end
+ret long acc
+end
+
+fn parse_tmp_i64 n ulong to bool
+if eq n 0
+ret false
+end
+start = ulong 0
+is_neg = false
+if eq get g_tmp 0 45
+is_neg = true
+start = ulong 1
+end
+if ge start n
+ret false
+end
+if gt sub n start 18
+ret false
+end
+acc = ulong 0
+i = start
+while lt i n bound 32
+c = get g_tmp i
+if lt c 48
+ret false
+end
+if gt c 57
+ret false
+end
+acc = add mul acc 10 ulong sub c 48
+i = add i 1
+end
+if is_neg
+put g_rc 0 neg long acc
+else
+put g_rc 0 long acc
+end
+ret true
+end
+
+fn read_hdr_file plen ulong to void
+put g_st 4 0
+fd = fopen g_tmp 0 plen 0 0
+if lt fd 0
+ret
+end
+tot = ulong 0
+done = false
+while not done bound 1024
+if ge tot len g_hdr
+done = true
+else
+k = read int fd g_hdr tot sub len g_hdr tot
+if le k 0
+done = true
+else
+tot = add tot ulong k
+end
+end
+end
+cl = fclose int fd
+put g_st 4 tot
+end
+
+fn read_sse_file plen ulong to int
+put g_st 5 0
+fd = fopen g_tmp 0 plen 0 0
+if lt fd 0
+ret 1
+end
+tot = ulong 0
+done = false
+while not done bound 65536
+if ge tot len g_sse
+k = read int fd g_tmp 0 1
+cl = fclose int fd
+if gt k 0
+ret 2
+end
+put g_st 5 tot
+ret 0
+else
+k = read int fd g_sse tot sub len g_sse tot
+if lt k 0
+cl = fclose int fd
+ret 1
+end
+if eq k 0
+done = true
+else
+tot = add tot ulong k
+end
+end
+end
+cl = fclose int fd
+put g_st 5 tot
+ret 0
+end
+
+fn hdr_has_prefix p ulong e ulong pfx view uchar * to bool
+m = len pfx
+if gt add p m e
+ret false
+end
+for i ulong m bound 32
+if ne get g_hdr add p i get pfx i
+ret false
+end
+end
+ret true
+end
+
+fn parse_http_status to ulong
+n = get g_st 4
+p = ulong 0
+code = ulong 0
+while lt p n bound 65536
+ls = p
+while lt p n bound 65536
+if eq get g_hdr p 10
+break
+end
+p = add p 1
+end
+lend = p
+if lt p n
+p = add p 1
+end
+if gt lend ls
+if eq get g_hdr sub lend 1 13
+lend = sub lend 1
+end
+end
+if hdr_has_prefix ls lend thttp
+q = add ls 5
+while lt q lend bound 64
+if eq get g_hdr q 32
+break
+end
+q = add q 1
+end
+while lt q lend bound 64
+if ne get g_hdr q 32
+break
+end
+q = add q 1
+end
+if le add q 3 lend
+c0 = get g_hdr q
+c1 = get g_hdr add q 1
+c2 = get g_hdr add q 2
+ok = true
+if lt c0 48
+ok = false
+end
+if gt c0 57
+ok = false
+end
+if lt c1 48
+ok = false
+end
+if gt c1 57
+ok = false
+end
+if lt c2 48
+ok = false
+end
+if gt c2 57
+ok = false
+end
+if ok
+if lt add q 3 lend
+c3 = get g_hdr add q 3
+if ne c3 32
+if ne c3 9
+ok = false
+end
+end
+end
+end
+if ok
+code = add add mul ulong sub c0 48 100 mul ulong sub c1 48 10 ulong sub c2 48
+end
+end
+end
+end
+ret code
+end
+
+fn sse_eq s ulong e ulong want view uchar * to bool
+m = len want
+if ne sub e s m
+ret false
+end
+for i ulong m bound 64
+if ne get g_sse add s i get want i
+ret false
+end
+end
+ret true
+end
+
+fn sse_pfx s ulong e ulong pfx view uchar * to bool
+m = len pfx
+if gt add s m e
+ret false
+end
+for i ulong m bound 64
+if ne get g_sse add s i get pfx i
+ret false
+end
+end
+ret true
+end
+
+fn skip_ws p ulong e ulong to ulong
+q = p
+while lt q e bound 4194304
+c = get g_sse q
+if eq c 32
+q = add q 1
+else
+if eq c 9
+q = add q 1
+else
+if eq c 13
+q = add q 1
+else
+if eq c 10
+q = add q 1
+else
+break
+end
+end
+end
+end
+end
+ret q
+end
+
+fn skip_str p ulong e ulong to long
+if ge p e
+ret -1
+end
+if ne get g_sse p 34
+ret -1
+end
+q = add p 1
+while lt q e bound 4194304
+c = get g_sse q
+if eq c 34
+ret long add q 1
+end
+if eq c 92
+q = add q 1
+if ge q e
+ret -1
+end
+q = add q 1
+else
+if lt c 32
+ret -1
+end
+q = add q 1
+end
+end
+ret -1
+end
+
+fn skip_num p ulong e ulong to long
+q = p
+if lt q e
+if eq get g_sse q 45
+q = add q 1
+end
+end
+d0 = q
+while lt q e bound 128
+c = get g_sse q
+if lt c 48
+break
+end
+if gt c 57
+break
+end
+q = add q 1
+end
+if eq q d0
+ret -1
+end
+if lt q e
+if eq get g_sse q 46
+q = add q 1
+d1 = q
+while lt q e bound 128
+c = get g_sse q
+if lt c 48
+break
+end
+if gt c 57
+break
+end
+q = add q 1
+end
+if eq q d1
+ret -1
+end
+end
+end
+if lt q e
+ce = get g_sse q
+if or eq ce 101 eq ce 69
+q = add q 1
+if lt q e
+cs = get g_sse q
+if or eq cs 43 eq cs 45
+q = add q 1
+end
+end
+d2 = q
+while lt q e bound 128
+c = get g_sse q
+if lt c 48
+break
+end
+if gt c 57
+break
+end
+q = add q 1
+end
+if eq q d2
+ret -1
+end
+end
+end
+ret long q
+end
+
+fn skip_val p ulong e ulong depth ulong to long
+if gt depth 32
+ret -1
+end
+q = skip_ws p e
+if ge q e
+ret -1
+end
+c = get g_sse q
+if eq c 34
+ret skip_str q e
+end
+if eq c 123
+ret skip_obj q e depth
+end
+if eq c 91
+ret skip_arr q e depth
+end
+if eq c 116
+if sse_pfx q e ttrue
+ret long add q 4
+end
+ret -1
+end
+if eq c 102
+if sse_pfx q e tfalse
+ret long add q 5
+end
+ret -1
+end
+if eq c 110
+if sse_pfx q e tnull
+ret long add q 4
+end
+ret -1
+end
+if eq c 45
+ret skip_num q e
+end
+if and ge c 48 le c 57
+ret skip_num q e
+end
+ret -1
+end
+
+fn skip_arr p ulong e ulong depth ulong to long
+q = skip_ws add p 1 e
+if ge q e
+ret -1
+end
+if eq get g_sse q 93
+ret long add q 1
+end
+while lt q e bound 65536
+nx = skip_val q e add depth 1
+if lt nx 0
+ret -1
+end
+q = skip_ws ulong nx e
+if ge q e
+ret -1
+end
+c = get g_sse q
+if eq c 93
+ret long add q 1
+end
+if ne c 44
+ret -1
+end
+q = skip_ws add q 1 e
+end
+ret -1
+end
+
+fn skip_obj p ulong e ulong depth ulong to long
+q = skip_ws add p 1 e
+if ge q e
+ret -1
+end
+if eq get g_sse q 125
+ret long add q 1
+end
+while lt q e bound 65536
+ks = skip_str q e
+if lt ks 0
+ret -1
+end
+q = skip_ws ulong ks e
+if ge q e
+ret -1
+end
+if ne get g_sse q 58
+ret -1
+end
+nx = skip_val add q 1 e add depth 1
+if lt nx 0
+ret -1
+end
+q = skip_ws ulong nx e
+if ge q e
+ret -1
+end
+c = get g_sse q
+if eq c 125
+ret long add q 1
+end
+if ne c 44
+ret -1
+end
+q = skip_ws add q 1 e
+end
+ret -1
+end
+
+fn parse_json_u64 p ulong e ulong to long
+q = skip_ws p e
+if ge q e
+ret -1
+end
+acc = ulong 0
+cnt = ulong 0
+while lt q e bound 32
+c = get g_sse q
+if lt c 48
+break
+end
+if gt c 57
+break
+end
+acc = add mul acc 10 ulong sub c 48
+cnt = add cnt 1
+q = add q 1
+end
+if eq cnt 0
+ret -1
+end
+if gt cnt 18
+ret -1
+end
+if lt q e
+c = get g_sse q
+if or eq c 46 or eq c 101 eq c 69
+ret -1
+end
+end
+ret long acc
+end
+
+fn classify_fr_str s ulong e ulong to ulong
+if sse_eq s e tlength
+ret 1
+end
+if sse_eq s e tstop
+ret 1
+end
+ret 2
+end
+
+fn parse_fr_obj p ulong e ulong to ulong
+q = skip_ws add p 1 e
+if eq get g_sse q 125
+ret 2
+end
+res = ulong 2
+while lt q e bound 256
+ks = ulong skip_str q e
+k0 = add q 1
+k1 = sub ks 1
+q = skip_ws ks e
+q = skip_ws add q 1 e
+vs = q
+ve = ulong skip_val q e 0
+if sse_eq k0 k1 ttype
+if eq get g_sse vs 34
+res = classify_fr_str add vs 1 sub ve 1
+end
+end
+q = skip_ws ve e
+if eq get g_sse q 125
+break
+end
+q = skip_ws add q 1 e
+end
+ret res
+end
+
+fn parse_fr_val p ulong e ulong to ulong
+q = skip_ws p e
+c = get g_sse q
+if eq c 110
+ret 0
+end
+if eq c 34
+se = ulong skip_str q e
+ret classify_fr_str add q 1 sub se 1
+end
+if eq c 123
+ret parse_fr_obj q e
+end
+ret 2
+end
+
+fn parse_vllm_choice0 p ulong e ulong to void
+q = skip_ws add p 1 e
+if eq get g_sse q 125
+ret
+end
+while lt q e bound 256
+ks = ulong skip_str q e
+k0 = add q 1
+k1 = sub ks 1
+q = skip_ws ks e
+q = skip_ws add q 1 e
+vs = q
+ve = ulong skip_val q e 0
+if sse_eq k0 k1 ttext
+if eq get g_sse vs 34
+put g_st 17 1
+if eq sub ve vs 2
+put g_st 18 1
+else
+put g_st 18 0
+end
+end
+else
+if sse_eq k0 k1 tfr
+put g_st 19 parse_fr_val vs ve
+else
+if sse_eq k0 k1 terror
+if ne get g_sse vs 110
+if ne get g_sse vs 102
+put g_st 15 1
+end
+end
+end
+end
+end
+q = skip_ws ve e
+if eq get g_sse q 125
+break
+end
+q = skip_ws add q 1 e
+end
+end
+
+fn parse_vllm_choices p ulong e ulong to void
+put g_st 25 1
+q = skip_ws add p 1 e
+if eq get g_sse q 93
+put g_st 16 0
+ret
+end
+cnt = ulong 0
+while lt q e bound 256
+vs = q
+ve = ulong skip_val q e 0
+if eq cnt 0
+if eq get g_sse vs 123
+parse_vllm_choice0 vs ve
+end
+end
+cnt = add cnt 1
+q = skip_ws ve e
+if eq get g_sse q 93
+break
+end
+q = skip_ws add q 1 e
+end
+put g_st 16 cnt
+end
+
+fn parse_usage_obj p ulong e ulong to void
+q = skip_ws add p 1 e
+if eq get g_sse q 125
+ret
+end
+while lt q e bound 256
+ks = ulong skip_str q e
+k0 = add q 1
+k1 = sub ks 1
+q = skip_ws ks e
+q = skip_ws add q 1 e
+vs = q
+ve = ulong skip_val q e 0
+if sse_eq k0 k1 tct
+v = parse_json_u64 vs ve
+if ge v 0
+put g_st 20 1
+put g_st 21 ulong v
+end
+end
+q = skip_ws ve e
+if eq get g_sse q 125
+break
+end
+q = skip_ws add q 1 e
+end
+end
+
+fn parse_sglang_meta p ulong e ulong to void
+put g_st 22 1
+q = skip_ws add p 1 e
+if eq get g_sse q 125
+ret
+end
+while lt q e bound 256
+ks = ulong skip_str q e
+k0 = add q 1
+k1 = sub ks 1
+q = skip_ws ks e
+q = skip_ws add q 1 e
+vs = q
+ve = ulong skip_val q e 0
+if sse_eq k0 k1 tct
+v = parse_json_u64 vs ve
+if ge v 0
+put g_st 23 1
+put g_st 24 ulong v
+end
+else
+if sse_eq k0 k1 tfr
+put g_st 19 parse_fr_val vs ve
+else
+if sse_eq k0 k1 terror
+if ne get g_sse vs 110
+if ne get g_sse vs 102
+put g_st 15 1
+end
+end
+end
+end
+end
+q = skip_ws ve e
+if eq get g_sse q 125
+break
+end
+q = skip_ws add q 1 e
+end
+end
+
+fn reset_ev to void
+put g_st 15 0
+put g_st 16 0
+put g_st 17 0
+put g_st 18 0
+put g_st 19 0
+put g_st 20 0
+put g_st 21 0
+put g_st 22 0
+put g_st 23 0
+put g_st 24 0
+put g_st 25 0
+end
+
+fn parse_event_json p ulong e ulong to bool
+q = skip_ws p e
+if ge q e
+ret false
+end
+if ne get g_sse q 123
+ret false
+end
+end_pos = skip_val q e 0
+if lt end_pos 0
+ret false
+end
+tail = skip_ws ulong end_pos e
+if ne tail e
+ret false
+end
+reset_ev
+r = skip_ws add q 1 ulong end_pos
+if eq get g_sse r 125
+ret true
+end
+eng = get g_st 0
+while lt r ulong end_pos bound 1024
+ks = ulong skip_str r ulong end_pos
+k0 = add r 1
+k1 = sub ks 1
+r = skip_ws ks ulong end_pos
+r = skip_ws add r 1 ulong end_pos
+vs = r
+ve = ulong skip_val r ulong end_pos 0
+if sse_eq k0 k1 terror
+if ne get g_sse vs 110
+if ne get g_sse vs 102
+put g_st 15 1
+end
+end
+else
+if sse_eq k0 k1 tobject
+if eq get g_sse vs 34
+if sse_eq add vs 1 sub ve 1 terror
+put g_st 15 1
+end
+end
+else
+if eq eng 1
+if sse_eq k0 k1 tchoices
+if eq get g_sse vs 91
+parse_vllm_choices vs ve
+end
+else
+if sse_eq k0 k1 tusage
+if eq get g_sse vs 123
+parse_usage_obj vs ve
+end
+end
+end
+else
+if sse_eq k0 k1 tmeta
+if eq get g_sse vs 123
+parse_sglang_meta vs ve
+end
+end
+end
+end
+end
+r = skip_ws ve ulong end_pos
+if eq get g_sse r 125
+break
+end
+r = skip_ws add r 1 ulong end_pos
+end
+ret true
+end
+
+fn check_vllm_event to int
+if ne get g_st 15 0
+ret emit_fail r_err
+end
+fr = get g_st 19
+if eq fr 2
+ret emit_fail r_fr
+end
+ngen = get g_st 1
+if ne get g_st 20 0
+if ne get g_st 21 ngen
+ret emit_fail r_usg
+end
+end
+clen = get g_st 16
+if and ne get g_st 25 0 and eq clen 0 ne get g_st 20 0
+if ne get g_st 7 ngen
+ret emit_fail r_ufin
+end
+if eq get g_st 11 0
+ret emit_fail r_ufin
+end
+if ne get g_st 12 0
+ret emit_fail r_ufin
+end
+put g_st 12 1
+put g_st 13 1
+ret 0
+end
+if and eq clen 1 ne get g_st 17 0
+if ne get g_st 11 0
+ret emit_fail r_tfin
+end
+if and eq get g_st 7 ngen and ne get g_st 18 0 eq fr 1
+put g_st 11 1
+put g_st 13 1
+ret 0
+end
+nt = add get g_st 7 1
+put g_st 7 nt
+if eq nt 1
+put g_st 8 get g_st 6
+end
+put g_st 9 get g_st 6
+if eq fr 1
+put g_st 11 1
+end
+ret 0
+end
+ret emit_fail r_vllm
+end
+
+fn check_sglang_event to int
+if ne get g_st 15 0
+ret emit_fail r_err
+end
+fr = get g_st 19
+if eq fr 2
+ret emit_fail r_fr
+end
+if or eq get g_st 22 0 eq get g_st 23 0
+ret emit_fail r_sgl
+end
+if ne get g_st 11 0
+ret emit_fail r_tfin
+end
+mct = get g_st 24
+last_ct = get g_st 14
+ngen = get g_st 1
+if eq mct add last_ct 1
+nt = add get g_st 7 1
+put g_st 7 nt
+put g_st 14 mct
+if eq nt 1
+put g_st 8 get g_st 6
+end
+put g_st 9 get g_st 6
+if eq fr 1
+put g_st 11 1
+end
+ret 0
+end
+if and eq mct last_ct and eq mct ngen and eq fr 1 eq get g_st 13 0
+put g_st 11 1
+put g_st 13 1
+ret 0
+end
+if gt mct add last_ct 1
+ret emit_fail r_evcnt
+end
+ret emit_fail r_tok
+end
+
+fn validate_sse to int
+n = get g_st 5
+p = ulong 0
+eng = get g_st 0
+while lt p n bound 4194304
+ls = p
+while lt p n bound 4194304
+if eq get g_sse p 10
+break
+end
+p = add p 1
+end
+lend = p
+if lt p n
+p = add p 1
+end
+if gt lend ls
+if eq get g_sse sub lend 1 13
+lend = sub lend 1
+end
+end
+if eq ls lend
+continue
+end
+if eq get g_sse ls 58
+continue
+end
+if sse_pfx ls lend tevent
+q = skip_ws add ls 6 lend
+re = lend
+while gt re q bound 64
+if eq get g_sse sub re 1 32
+re = sub re 1
+else
+break
+end
+end
+if sse_eq q re terror
+ret emit_fail r_err
+end
+continue
+end
+if sse_pfx ls lend tdata
+q = skip_ws add ls 5 lend
+re = lend
+while gt re q bound 1024
+if eq get g_sse sub re 1 32
+re = sub re 1
+else
+break
+end
+end
+if ne get g_st 10 0
+ret emit_fail r_tdone
+end
+if sse_eq q re tdone
+put g_st 10 1
+continue
+end
+put g_st 6 add get g_st 6 1
+if not parse_event_json q re
+ret emit_fail r_json
+end
+if eq eng 1
+rc = check_vllm_event
+if ne rc 0
+ret rc
+end
+else
+rc = check_sglang_event
+if ne rc 0
+ret rc
+end
+end
+end
+end
+if eq get g_st 10 0
+ret emit_fail r_done
+end
+if ne get g_st 7 get g_st 1
+ret emit_fail r_tok
+end
+if eq eng 2
+if ne get g_st 14 get g_st 1
+ret emit_fail r_tok
+end
+end
+if eq get g_st 11 0
+ret emit_fail r_nofr
+end
+note Event counts alone cannot establish generated token counts.
+if and eq eng 1 eq get g_st 12 0
+ret emit_fail r_nousg
+end
+ret emit_pass
+end
+
+fn main to int
+ac = argcnt
+if ne ac 6
+wr_all 2 r_usage
+wr_all 2 tnl
+ret 2
+end
+en = argread 1 g_eng 0 len g_eng
+if le en 0
+ret emit_fail r_eng
+end
+put g_st 26 ulong en
+if eng_eq tvllm
+put g_st 0 1
+else
+if eng_eq tsglang
+put g_st 0 2
+else
+ret emit_fail r_eng
+end
+end
+nn = argread 2 g_tmp 0 len g_tmp
+if le nn 0
+ret emit_fail r_ngen
+end
+ngen = parse_tmp_u64 ulong nn
+if le ngen 0
+ret emit_fail r_ngen
+end
+put g_st 1 ulong ngen
+rn = argread 3 g_tmp 0 len g_tmp
+if le rn 0
+ret emit_fail r_rc
+end
+if not parse_tmp_i64 ulong rn
+ret emit_fail r_rc
+end
+hn = argread 4 g_tmp 0 len g_tmp
+if gt hn 0
+read_hdr_file ulong hn
+put g_st 3 parse_http_status
+end
+if ne get g_rc 0 0
+ret emit_fail r_curl
+end
+if ne get g_st 3 200
+ret emit_fail r_http
+end
+sn = argread 5 g_tmp 0 len g_tmp
+if le sn 0
+ret emit_fail r_io
+end
+srd = read_sse_file ulong sn
+if eq srd 1
+ret emit_fail r_io
+end
+if eq srd 2
+ret emit_fail r_big
+end
+ret validate_sse
+end

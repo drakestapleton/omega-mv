@@ -14,11 +14,7 @@
 
 ## Tile IR Multi-Backend GPU Decoder (`gpu/tile/`)
 
-Recipe `tsnc_mlp_decode` (`TI_OP_TSNC_MLP_DECODE = 16`) compiles through `gpu/tile/tilec.om` with static zero-spill `OM3C01` certificates across:
-- SPIR-V 1.2 OpenCL (`emit-spv`, validated by Khronos `spirv-val`)
-- Intel Xe2/Xe3/Xe3P 128-bit EU ISA (`emit-xe`, audited by `txAuditXeIsa`)
-- NVIDIA Blackwell SM121 128-bit SASS (`emit-sm121`, `HXP1` certificate)
-- Apple Silicon & Grace AArch64 NEON SIMD (`emit-a64`, audited by `taAuditA64Isa`)
+Use the CPU decoder or the WGSL path in `gpu/tile/emit_wgsl.om` for recipe 16. The SPIR-V, Xe, SM121 and AArch64 emitters refuse the request with exit 72. Earlier offline artifacts validated instruction structure only and must not be used as nine-channel decoders.
 
 ## Honest Hardware Scope
 

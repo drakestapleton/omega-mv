@@ -1,0 +1,338 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/h2h/tests/mock_curl.om: Pure Seeded OM-2 offline mock curl for bench_sse regression tests.
+note Parses -D <hdr_out> and final URL arg (fixture name), writes HTTP headers to <hdr_out>,
+note emits SSE fixture stream to stdout, and exits with fixture curl status code. Zero network.
+om2
+
+global g_arg uchar 1024
+global g_hdrpath uchar 1024
+global g_fix uchar 1024
+global g_num uchar 64
+global g_len ulong 4
+
+text flag_d "-D"
+text hdr_200 "HTTP/1.1 100 Continue\n\nHTTP/1.1 200 OK\nContent-Type: text/event-stream\n\n"
+text hdr_500 "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n"
+
+text f_vllm_ok "vllm_ok_24"
+text f_vllm_fempty "vllm_final_empty_24"
+text f_vllm_fusage "vllm_final_usage_24"
+text f_vllm_one "vllm_one_event_24"
+text f_vllm_nodone "vllm_missing_done_24"
+text f_vllm_trail "vllm_trailing_done_24"
+text f_vllm_500 "vllm_http_500"
+text f_vllm_rc28 "vllm_curl_28"
+text f_vllm_err "vllm_stream_error"
+text f_vllm_badfr "vllm_bad_fr"
+text f_vllm_usgbad "vllm_usage_mismatch"
+text f_vllm_extra25 "vllm_extra_tok_25"
+text f_sgl_ok "sglang_ok_24"
+text f_sgl_fin "sglang_final_event_24"
+text f_sgl_one24 "sglang_one_event_24"
+text f_sgl_one1 "sglang_one_tok_24"
+text f_sgl_abort "sglang_abort_24"
+text f_sgl_ev_err "sglang_event_error"
+text f_sgl_nodone "sglang_missing_done_24"
+text f_vllm_time "vllm_timing_boundary"
+
+text v_pre "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"choices\":[{\"index\":0,\"text\":\"t"
+text v_mid_null "\",\"finish_reason\":null}]}\n\n"
+text v_mid_len "\",\"finish_reason\":\"length\"}]}\n\n"
+text v_mid_abort "\",\"finish_reason\":\"abort\"}]}\n\n"
+text v_empty_len "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"choices\":[{\"index\":0,\"text\":\"\",\"finish_reason\":\"length\"}]}\n\n"
+text v_usg_24 "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"choices\":[],\"usage\":{\"prompt_tokens\":24,\"completion_tokens\":24,\"total_tokens\":48}}\n\n"
+text v_usg_23 "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"choices\":[],\"usage\":{\"prompt_tokens\":24,\"completion_tokens\":23,\"total_tokens\":47}}\n\n"
+text v_usg_4 "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"choices\":[],\"usage\":{\"prompt_tokens\":24,\"completion_tokens\":4,\"total_tokens\":28}}\n\n"
+text v_err_ev "data: {\"error\":{\"message\":\"OOM\",\"type\":\"server_error\"}}\n\n"
+
+text s_pre "data: {\"text\":\"tok\",\"meta_info\":{\"id\":\"req-1\",\"prompt_tokens\":24,\"completion_tokens\":"
+text s_mid_null ",\"finish_reason\":null}}\n\n"
+text s_mid_len ",\"finish_reason\":{\"type\":\"length\",\"length\":24}}}\n\n"
+text s_mid_stop ",\"finish_reason\":{\"type\":\"stop\"}}}\n\n"
+text s_mid_abort ",\"finish_reason\":{\"type\":\"abort\"}}}\n\n"
+text s_ev_err "event: error\ndata: {\"message\":\"backend_failed\"}\n\n"
+
+text sse_done "data: [DONE]\n\n"
+
+fn wr_all fd int buf view uchar * to void
+off = ulong 0
+n = len buf
+while lt off n bound 1024
+w = write fd buf off sub n off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn wr_u64 fd int v ulong to void
+if eq v 0
+put g_num 0 uchar 48
+w = write fd g_num 0 1
+ret
+end
+idx = ulong 64
+cur = v
+while gt cur 0 bound 32
+idx = sub idx 1
+d = rem cur 10
+put g_num idx uchar add d 48
+cur = div cur 10
+end
+off = idx
+while lt off 64 bound 32
+w = write fd g_num off sub 64 off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn arg_eq n ulong want view uchar * to bool
+if ne n len want
+ret false
+end
+for i ulong n bound 64
+if ne get g_arg i get want i
+ret false
+end
+end
+ret true
+end
+
+fn fix_eq want view uchar * to bool
+n = get g_len 1
+if ne n len want
+ret false
+end
+for i ulong n bound 128
+if ne get g_fix i get want i
+ret false
+end
+end
+ret true
+end
+
+fn write_hdr buf view uchar * to void
+hlen = get g_len 0
+if eq hlen 0
+ret
+end
+fd = fopen g_hdrpath 0 hlen 1 0
+if lt fd 0
+ret
+end
+wr_all int fd buf
+cl = fclose int fd
+end
+
+fn emit_vllm_tokens count ulong last_fr ulong to void
+i = ulong 1
+while le i count bound 512
+wr_all 1 v_pre
+wr_u64 1 i
+if eq i count
+if eq last_fr 1
+wr_all 1 v_mid_len
+else
+if eq last_fr 2
+wr_all 1 v_mid_abort
+else
+wr_all 1 v_mid_null
+end
+end
+else
+wr_all 1 v_mid_null
+end
+i = add i 1
+end
+end
+
+fn emit_sglang_tokens count ulong last_fr ulong to void
+i = ulong 1
+while le i count bound 512
+wr_all 1 s_pre
+wr_u64 1 i
+if eq i count
+if eq last_fr 1
+wr_all 1 s_mid_len
+else
+if eq last_fr 2
+wr_all 1 s_mid_abort
+else
+wr_all 1 s_mid_null
+end
+end
+else
+wr_all 1 s_mid_null
+end
+i = add i 1
+end
+end
+
+fn main to int
+ac = argcnt
+if lt ac 2
+ret 2
+end
+put g_len 0 0
+put g_len 1 0
+i = ulong 1
+while lt i ulong ac bound 64
+n = argread i g_arg 0 len g_arg
+if gt n 0
+if arg_eq ulong n flag_d
+if lt add i 1 ulong ac
+i = add i 1
+hn = argread i g_hdrpath 0 len g_hdrpath
+if gt hn 0
+put g_len 0 ulong hn
+end
+end
+end
+end
+i = add i 1
+end
+fn_len = argread sub ulong ac 1 g_fix 0 len g_fix
+if le fn_len 0
+ret 2
+end
+put g_len 1 ulong fn_len
+
+if fix_eq f_vllm_ok
+write_hdr hdr_200
+emit_vllm_tokens 24 1
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_vllm_fempty
+write_hdr hdr_200
+emit_vllm_tokens 24 0
+wr_all 1 v_empty_len
+wr_all 1 v_usg_24
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_vllm_fusage
+write_hdr hdr_200
+emit_vllm_tokens 24 1
+wr_all 1 v_usg_24
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_vllm_one
+write_hdr hdr_200
+emit_vllm_tokens 1 1
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_vllm_nodone
+write_hdr hdr_200
+emit_vllm_tokens 24 1
+ret 0
+end
+if fix_eq f_vllm_trail
+write_hdr hdr_200
+emit_vllm_tokens 24 1
+wr_all 1 sse_done
+wr_all 1 v_empty_len
+ret 0
+end
+if fix_eq f_vllm_500
+write_hdr hdr_500
+emit_vllm_tokens 24 1
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_vllm_rc28
+write_hdr hdr_200
+emit_vllm_tokens 24 1
+wr_all 1 sse_done
+ret 28
+end
+if fix_eq f_vllm_err
+write_hdr hdr_200
+emit_vllm_tokens 2 0
+wr_all 1 v_err_ev
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_vllm_badfr
+write_hdr hdr_200
+emit_vllm_tokens 24 2
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_vllm_usgbad
+write_hdr hdr_200
+emit_vllm_tokens 24 1
+wr_all 1 v_usg_23
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_vllm_extra25
+write_hdr hdr_200
+emit_vllm_tokens 25 1
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_sgl_ok
+write_hdr hdr_200
+emit_sglang_tokens 24 1
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_sgl_fin
+write_hdr hdr_200
+emit_sglang_tokens 24 0
+wr_all 1 s_pre
+wr_u64 1 24
+wr_all 1 s_mid_len
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_sgl_one24
+write_hdr hdr_200
+wr_all 1 s_pre
+wr_u64 1 24
+wr_all 1 s_mid_len
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_sgl_one1
+write_hdr hdr_200
+wr_all 1 s_pre
+wr_u64 1 1
+wr_all 1 s_mid_stop
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_sgl_abort
+write_hdr hdr_200
+emit_sglang_tokens 24 2
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_sgl_ev_err
+write_hdr hdr_200
+wr_all 1 s_ev_err
+wr_all 1 sse_done
+ret 0
+end
+if fix_eq f_sgl_nodone
+write_hdr hdr_200
+emit_sglang_tokens 24 1
+ret 0
+end
+if fix_eq f_vllm_time
+write_hdr hdr_200
+emit_vllm_tokens 4 1
+sl = sleepns 45000000
+wr_all 1 v_usg_4
+wr_all 1 sse_done
+ret 0
+end
+ret 3
+end
