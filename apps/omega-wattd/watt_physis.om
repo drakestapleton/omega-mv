@@ -1,0 +1,972 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note apps/omega-wattd/watt_physis.om
+note Omega Physis Compute (M10): Parallel Physis-Backed Compute Energy, Memory & Thermal Optimizer.
+note Pure seeded OM-2 library unit (no om2 header, no fn main; prefix WP_ / wp_).
+note
+note HARD SAFETY INVARIANTS:
+note   - Preserves apps/omega-wattd/watt_cbf.om 100% UNCHANGED as authoritative safety shield.
+note   - Strictly CPU-only / read-only (hw_writes == 0): zero sysfs/fan/clock/power/GPU/VFIO writes.
+note   - Device-specific GB10 limits reside strictly in this application policy layer, NEVER in core/physis/.
+note
+note Compose after:
+note   si/directives/om2.om
+note   apps/omega-wattd/watt_sense.om
+note   apps/omega-wattd/watt_cbf.om
+note   seed/ng/sha256.om
+note   core/physis/verification.om
+note   core/physis/lineage.om
+note   seed/ng/target/{target_desc.om,isel.om,sm121_pe.om,fabric.om}
+note   seed/ng/physics/{pareto_bank.om,phys_solver.om}
+
+note Status & refusal codes
+const WP_OK ulong 0
+const WP_OK_DEADLINE_SLIP ulong 1
+const WP_ERR_BAD_CONTRACT ulong 11
+const WP_ERR_FAIL_CLOSED ulong 13
+const WP_ERR_NO_REALIZATION ulong 14
+const WP_ERR_CBF_UNSAFE ulong 15
+const WP_ERR_ERR_BOUND ulong 16
+const WP_ERR_HARD_DEADLINE ulong 17
+const WP_ERR_HW_WRITE ulong 19
+const WP_ERR_TAMPER ulong 61
+const WP_ERR_OBS ulong 76
+
+note Device-specific GB10 physical characterization & safety envelope (strictly local to watt_physis.om)
+const WP_DEV_P_GPU_MAX_MW long 80000
+const WP_DEV_P_TOTAL_MAX_MW long 140000
+const WP_DEV_P_UNC_MAX_MW long 25000
+const WP_DEV_T_CEIL_TRAIN_MC long 78000
+const WP_DEV_T_CEIL_DECODE_MC long 85000
+const WP_DEV_T_AMB_DEF_MC long 25000
+const WP_DEV_TAU_DEF long 2
+
+note Device energy coefficients (LPDDR5X pJ/byte, SRAM pJ/byte, temperature-dependent static leakage)
+const WP_DEV_DRAM_PJ_PER_BYTE ulong 12
+const WP_DEV_SRAM_PJ_PER_BYTE ulong 1
+const WP_DEV_LEAK_BASE_MW long 4200
+const WP_DEV_LEAK_SLOPE_PER_C long 80
+const WP_TICK_US long 1000000
+
+note Workload schedule phase kinds
+const WP_PHASE_IDLE ulong 0
+const WP_PHASE_DECODE ulong 1
+const WP_PHASE_MEMO_DECODE ulong 2
+const WP_PHASE_TRAIN_BURST ulong 3
+
+note Realization table capacity (full 32-byte SEMANTIC_ID + 32-byte OMEV02 proof root per entry)
+const WP_BANK_CAP ulong 32
+const WP_NONE ulong 999999
+
+note Per-realization tables (struct-of-arrays)
+global wp_r_used ulong 32
+global wp_r_sem uchar 1024
+global wp_r_root uchar 1024
+global wp_r_tid ulong 32
+global wp_r_prec ulong 32
+global wp_r_proof ulong 32
+global wp_r_power_mw long 32
+global wp_r_lat_us long 32
+global wp_r_err long 32
+global wp_r_dram_b ulong 32
+global wp_r_sram_b ulong 32
+global wp_r_work_bits long 32
+global wp_r_count ulong 1
+
+note Staging slots for realization registration (keeps all fn signatures <= 6 parameter slots)
+global wp_stg_sem uchar 32
+global wp_stg_root uchar 32
+global wp_stg_u ulong 4
+note wp_stg_u: [0]=tid [1]=prec [2]=proof_mask [3]=dram_bytes
+global wp_stg_i long 6
+note wp_stg_i: [0]=power_mw [1]=lat_us [2]=err_bound [3]=work_bits [4]=sram_bytes [5]=reserved
+
+note Active 2-node thermal state & policy:
+note wp_therm: [0]=t_die_mc [1]=t_sink_mc [2]=t_amb_mc
+global wp_therm long 4
+note wp_pol: [0]=p_budget_mw [1]=p_gpu_budget_mw [2]=t_ceil_mc [3]=tau
+global wp_pol long 4
+note wp_base: [0]=idle_cpu_mw [1]=idle_unc_mw [2]=base_fan_pct
+global wp_base long 4
+
+note Active step contract & observer configuration:
+note wp_ctr: [0]=purity [1]=tier [2]=hard_dl [3]=err_bound [4]=deadline_us [5]=power_cap_mw [6]=obs_mask [7]=memo_hit_valid
+global wp_ctr long 8
+global wp_req_sem uchar 32
+
+note Orthogonal 2-channel Witness accumulators for current tick (4 ulongs each: P, N, R_alg, R_trunc)
+global wp_w4_pas ulong 4
+global wp_w4_act ulong 4
+global wp_w4_tot ulong 4
+
+note Step decision & telemetry output:
+const WP_DEC_STATUS ulong 0
+const WP_DEC_IDX ulong 1
+const WP_DEC_PREC ulong 2
+const WP_DEC_P_GPU_MW ulong 3
+const WP_DEC_P_CPU_MW ulong 4
+const WP_DEC_P_UNC_MW ulong 5
+const WP_DEC_FAN_PCT ulong 6
+const WP_DEC_BARRIER_H ulong 7
+const WP_DEC_COMP_UJ ulong 8
+const WP_DEC_MEM_UJ ulong 9
+const WP_DEC_LEAK_UJ ulong 10
+const WP_DEC_FAN_UJ ulong 11
+const WP_DEC_TOTAL_UJ ulong 12
+const WP_DEC_DRAM_BYTES ulong 13
+const WP_DEC_ACT_TENSION ulong 14
+const WP_DEC_TOT_TENSION ulong 15
+const WP_DEC_PRECOOL_ON ulong 16
+const WP_DEC_ELIM_KIND ulong 17
+const WP_DEC_WORK_BITS ulong 18
+const WP_DEC_FAIL_CLOSED ulong 19
+global wp_dec long 20
+
+note Elimination kind tags in wp_dec[WP_DEC_ELIM_KIND]
+const WP_ELIM_NONE long 0
+const WP_ELIM_MEMO_HIT long 1
+const WP_ELIM_DEAD_PREC long 2
+
+note Cumulative rollout counters:
+note [0]=ticks [1]=total_uj [2]=total_dram_bytes [3]=total_act_tension [4]=peak_tdie_mc
+note [5]=peak_tsink_mc [6]=memo_elims [7]=prec_elims [8]=precool_ticks [9]=cbf_violations
+note [10]=work_bits_done [11]=burst_gpu_mw_sum [12]=alarms [13]=hw_writes
+global wp_stats ulong 16
+
+note Scratch array for WattCBF bridge output: [0]=p_gpu [1]=p_cpu [2]=p_unc [3]=fan_pct [4]=fail_closed [5]=clamped [6]=dt_die [7]=barrier_h
+global wp_cbf_out long 8
+
+fn wp_reset_bank to void
+  for i ulong WP_BANK_CAP
+    put wp_r_used i 0
+    put wp_r_tid i 0
+    put wp_r_prec i 0
+    put wp_r_proof i 0
+    put wp_r_power_mw i 0
+    put wp_r_lat_us i 0
+    put wp_r_err i 0
+    put wp_r_dram_b i 0
+    put wp_r_sram_b i 0
+    put wp_r_work_bits i 0
+  end
+  for b ulong 1024
+    put wp_r_sem b 0
+    put wp_r_root b 0
+  end
+  put wp_r_count 0 0
+end
+
+fn wp_reset_stats to void
+  for i ulong 16
+    put wp_stats i 0
+  end
+  for j ulong 20
+    put wp_dec j 0
+  end
+  for c ulong 4
+    put wp_w4_pas c 0
+    put wp_w4_act c 0
+    put wp_w4_tot c 0
+  end
+end
+
+fn wp_init to void
+  wp_reset_bank
+  wp_reset_stats
+  put wp_therm 0 52000
+  put wp_therm 1 46000
+  put wp_therm 2 WP_DEV_T_AMB_DEF_MC
+  put wp_pol 0 110000
+  put wp_pol 1 WP_DEV_P_GPU_MAX_MW
+  put wp_pol 2 WP_DEV_T_CEIL_TRAIN_MC
+  put wp_pol 3 WP_DEV_TAU_DEF
+  put wp_base 0 8000
+  put wp_base 1 5000
+  put wp_base 2 30
+  for k ulong 8
+    put wp_ctr k 0
+    put wp_cbf_out k 0
+  end
+end
+
+note Strict hardware read-only guard: refuses immediately if any hardware write counter is non-zero
+fn wp_hw_readonly_ok to bool
+  if ne get g_wmeta 12 0
+    put wp_stats 13 ulong get g_wmeta 12
+    ret false
+  end
+  put wp_stats 13 0
+  ret true
+end
+
+fn wp_set_thermal t_die_mc long t_sink_mc long t_amb_mc long to void
+  put wp_therm 0 t_die_mc
+  put wp_therm 1 t_sink_mc
+  put wp_therm 2 t_amb_mc
+end
+
+fn wp_set_policy p_budget_mw long p_gpu_budget_mw long t_ceil_mc long tau long to void
+  put wp_pol 0 p_budget_mw
+  put wp_pol 1 p_gpu_budget_mw
+  put wp_pol 2 t_ceil_mc
+  put wp_pol 3 tau
+end
+
+fn wp_set_baseline idle_cpu_mw long idle_unc_mw long base_fan_pct long to void
+  put wp_base 0 idle_cpu_mw
+  put wp_base 1 idle_unc_mw
+  put wp_base 2 base_fan_pct
+end
+
+fn wp_set_contract purity long tier long hard_dl long err_b long dl_us long pwr_cap long to void
+  put wp_ctr 0 purity
+  put wp_ctr 1 tier
+  put wp_ctr 2 hard_dl
+  put wp_ctr 3 err_b
+  put wp_ctr 4 dl_us
+  put wp_ctr 5 pwr_cap
+end
+
+fn wp_set_observer obs_mask ulong memo_hit_valid ulong req_sem view uchar * to ulong
+  if ne len req_sem 32
+    ret WP_ERR_TAMPER
+  end
+  put wp_ctr 6 long obs_mask
+  put wp_ctr 7 long memo_hit_valid
+  for i ulong 32
+    put wp_req_sem i get req_sem i
+  end
+  ret WP_OK
+end
+
+note ---- Realization Registration with Mandatory Full 32-Byte SEMANTIC_ID + OMEV02 Root ----
+
+fn wp_stage_realization_certs sem_id view uchar * proof_root view uchar * proof_mask ulong to ulong
+  if ne len sem_id 32
+    ret WP_ERR_TAMPER
+  end
+  if ne len proof_root 32
+    ret WP_ERR_TAMPER
+  end
+  for i ulong 32
+    put wp_stg_sem i get sem_id i
+    put wp_stg_root i get proof_root i
+  end
+  put wp_stg_u 2 proof_mask
+  ret WP_OK
+end
+
+fn wp_stage_realization_metrics tid ulong prec ulong power_mw long lat_us long err_b long dram_b ulong to void
+  put wp_stg_u 0 tid
+  put wp_stg_u 1 prec
+  put wp_stg_u 3 dram_b
+  put wp_stg_i 0 power_mw
+  put wp_stg_i 1 lat_us
+  put wp_stg_i 2 err_b
+end
+
+fn wp_stage_realization_work work_bits long sram_b ulong to void
+  put wp_stg_i 3 work_bits
+  put wp_stg_i 4 long sram_b
+end
+
+fn wp_commit_realization to ulong
+  sem_tmp = new uchar 32 0
+  root_tmp = new uchar 32 0
+  for k ulong 32
+    put sem_tmp k get wp_stg_sem k
+    put root_tmp k get wp_stg_root k
+  end
+  vrc = phv_verify_realization_cert sem_tmp root_tmp get wp_stg_u 2
+  if ne vrc PHV_OK
+    ret WP_ERR_TAMPER
+  end
+  if lt get wp_stg_i 0 0
+    ret WP_ERR_BAD_CONTRACT
+  end
+  if le get wp_stg_i 1 0
+    ret WP_ERR_BAD_CONTRACT
+  end
+  if lt get wp_stg_i 2 0
+    ret WP_ERR_BAD_CONTRACT
+  end
+  if le get wp_stg_i 3 0
+    ret WP_ERR_BAD_CONTRACT
+  end
+  idx = get wp_r_count 0
+  if ge idx WP_BANK_CAP
+    ret WP_ERR_NO_REALIZATION
+  end
+  base = mul idx 32
+  for i ulong 32
+    put wp_r_sem add base i get wp_stg_sem i
+    put wp_r_root add base i get wp_stg_root i
+  end
+  put wp_r_used idx 1
+  put wp_r_tid idx get wp_stg_u 0
+  put wp_r_prec idx get wp_stg_u 1
+  put wp_r_proof idx get wp_stg_u 2
+  put wp_r_dram_b idx get wp_stg_u 3
+  put wp_r_power_mw idx get wp_stg_i 0
+  put wp_r_lat_us idx get wp_stg_i 1
+  put wp_r_err idx get wp_stg_i 2
+  put wp_r_work_bits idx get wp_stg_i 3
+  put wp_r_sram_b idx ulong get wp_stg_i 4
+  put wp_r_count 0 add idx 1
+  ret WP_OK
+end
+
+fn wp_entry_matches_req idx ulong to bool
+  if ne get wp_r_used idx 1
+    ret false
+  end
+  base = mul idx 32
+  diff = ulong 0
+  for i ulong 32
+    ab = ulong get wp_r_sem add base i
+    bb = ulong get wp_req_sem i
+    diff = or diff xor ab bb
+  end
+  if ne diff 0
+    ret false
+  end
+  rdiff = ulong 0
+  for j ulong 32
+    rb = ulong get wp_r_root add base j
+    eb = ulong get phv_exp_root j
+    rdiff = or rdiff xor rb eb
+  end
+  ret eq rdiff 0
+end
+
+note ---- Energy, Memory Traffic, Leakage & Orthogonal Witness Physics Model ----
+
+fn wp_leakage_mw t_die_mc long to long
+  delta = sub t_die_mc 25000
+  if le delta 0
+    ret WP_DEV_LEAK_BASE_MW
+  end
+  extra = div mul delta WP_DEV_LEAK_SLOPE_PER_C 1000
+  ret add WP_DEV_LEAK_BASE_MW extra
+end
+
+fn wp_fan_parasitic_mw fan_pct long to long
+  if le fan_pct 0
+    ret 0
+  end
+  f = fan_pct
+  if gt f 100
+    f = 100
+  end
+  ret div mul f f 2
+end
+
+fn wp_mem_energy_uj dram_bytes ulong sram_bytes ulong to long
+  pj_d = mul dram_bytes WP_DEV_DRAM_PJ_PER_BYTE
+  pj_s = mul sram_bytes WP_DEV_SRAM_PJ_PER_BYTE
+  pj_tot = add pj_d pj_s
+  if eq pj_tot 0
+    ret 0
+  end
+  q = div pj_tot 1000000
+  if gt rem pj_tot 1000000 0
+    q = add q 1
+  end
+  ret long q
+end
+
+fn wp_rail_energy_tick_uj p_active_mw long lat_us long p_idle_mw long to long
+  act_us = lat_us
+  if gt act_us WP_TICK_US
+    act_us = WP_TICK_US
+  end
+  if lt act_us 0
+    act_us = 0
+  end
+  idle_us = sub WP_TICK_US act_us
+  e_act = pb_calc_joules_uj p_active_mw act_us
+  e_idl = pb_calc_joules_uj p_idle_mw idle_us
+  ret add e_act e_idl
+end
+
+fn wp_pos_u64 x long to ulong
+  if gt x 0
+    ret ulong x
+  end
+  ret 0
+end
+
+note Evaluate 2-node thermal Witness (W4_passive_cooling, W4_active_compute_and_fan) in mW.
+note Distinguishes 45 W active compute + 45 W active fan cooling at dT=0 (active_tension = 45,000 mW)
+note from 0 W idle at dT=0 (active_tension = 0 mW) and from passive heatsink balance (active_tension = 0 mW)!
+fn wp_eval_witness p_comp_mw long p_cool_act_mw long p_cool_pas_mw long p_clipped_mw long trunc_mw long to ulong
+  wp = new ulong 4 0
+  wa = new ulong 4 0
+  wt = new ulong 4 0
+  put wp 1 wp_pos_u64 p_cool_pas_mw
+  put wa 0 wp_pos_u64 p_comp_mw
+  put wa 1 wp_pos_u64 p_cool_act_mw
+  put wa 2 wp_pos_u64 p_clipped_mw
+  put wa 3 wp_pos_u64 trunc_mw
+  for c ulong 4
+    vt = add get wp c get wa c
+    put wt c vt
+    put wp_w4_pas c get wp c
+    put wp_w4_act c get wa c
+    put wp_w4_tot c vt
+  end
+  ret phv_check_witness_decomp wp wa wt
+end
+
+note Compute passive vs active cooling extraction in mW from current 2-node state & fan_pct
+fn wp_compute_node_witness p_gpu long p_cpu long p_unc long fan_pct long p_req_tot long to ulong
+  ts = get wp_therm 1
+  ta = get wp_therm 2
+  dt_sa = sub ts ta
+  if lt dt_sa 0
+    dt_sa = 0
+  end
+  note Passive baseline sink->ambient dissipation (fan=0 natural convection) vs active fan extraction
+  pas_cool = div mul dt_sa 300 1000
+  fan_boost = sub fan_pct WATT_FAN_MIN
+  if lt fan_boost 0
+    fan_boost = 0
+  end
+  act_cool = div mul dt_sa mul fan_boost 25 1000
+  p_deliv = add add p_gpu p_cpu p_unc
+  clipped = sub p_req_tot p_deliv
+  if lt clipped 0
+    clipped = 0
+  end
+  ret wp_eval_witness p_deliv act_cool pas_cool clipped 40
+end
+
+note ---- Frozen WattCBF Safety Bridge (100% Unmodified watt_cbf.om) ----
+
+fn wp_probe_cbf p_gpu long p_cpu long p_unc long fan_pct long advance_state bool to void
+  st = new WattThermal get wp_therm 0 get wp_therm 1 get wp_therm 2
+  pol = new WattPolicy get wp_pol 0 get wp_pol 1 get wp_pol 2 get wp_pol 3
+  pr = new WattProp p_gpu p_cpu p_unc fan_pct
+  cmd = new WattCmd 0 0 0 0 0 0
+  nxt = new WattThermal 0 0 0
+  wc_cbf_filter st pol pr cmd
+  dt = wc_next_die_delta st get cmd p_gpu get cmd p_cpu get cmd p_unc
+  put wp_cbf_out 0 get cmd p_gpu
+  put wp_cbf_out 1 get cmd p_cpu
+  put wp_cbf_out 2 get cmd p_unc
+  put wp_cbf_out 3 get cmd fan_pct
+  put wp_cbf_out 4 get cmd fail_closed
+  put wp_cbf_out 5 get cmd clamped
+  put wp_cbf_out 6 dt
+  put wp_cbf_out 7 wc_barrier_h get wp_pol 2 get wp_therm 0 get wp_pol 3 dt
+  if advance_state
+    wc_step_thermal st cmd nxt
+    put wp_therm 0 get nxt t_die
+    put wp_therm 1 get nxt t_sink
+    put wp_therm 2 get nxt t_amb
+  end
+end
+
+note Verify a realization is 100% un-clamped admissible under frozen WattCBF and @power cap
+fn wp_realization_cbf_safe idx ulong fan_req long to bool
+  pw = get wp_r_power_mw idx
+  cpw = get wp_ctr 5
+  if gt cpw 0
+    if gt pw cpw
+      ret false
+    end
+  end
+  bcpu = get wp_base 0
+  bunc = get wp_base 1
+  pg = long 0
+  pc = bcpu
+  if pb_is_gpu_target get wp_r_tid idx
+    pg = pw
+  else
+    pc = add bcpu pw
+  end
+  wp_probe_cbf pg pc bunc fan_req false
+  if ne get wp_cbf_out 4 0
+    ret false
+  end
+  if ne get wp_cbf_out 0 pg
+    ret false
+  end
+  if ne get wp_cbf_out 1 pc
+    ret false
+  end
+  if ne get wp_cbf_out 2 bunc
+    ret false
+  end
+  ret ge get wp_cbf_out 7 0
+end
+
+note ---- Anticipatory Thermal Storage Pre-Cooling Lookahead ----
+
+note Given lookahead burst power & distance (steps_ahead in 1..12), compute anticipatory pre-cool fan floor
+fn wp_anticipatory_fan_floor upcoming_burst_mw long steps_ahead ulong to long
+  base_fan = get wp_base 2
+  if le upcoming_burst_mw 0
+    ret base_fan
+  end
+  if eq steps_ahead 0
+    ret base_fan
+  end
+  if gt steps_ahead 12
+    ret base_fan
+  end
+  td = get wp_therm 0
+  ts = get wp_therm 1
+  tc = get wp_pol 2
+  st = new WattThermal td ts get wp_therm 2
+  b_gpu = upcoming_burst_mw
+  if gt b_gpu WP_DEV_P_GPU_MAX_MW
+    b_gpu = WP_DEV_P_GPU_MAX_MW
+  end
+  dt_b = wc_next_die_delta st b_gpu get wp_base 0 get wp_base 1
+  if le dt_b 0
+    ret base_fan
+  end
+  proj_rise = mul dt_b 8
+  if ge add td proj_rise sub tc 3500
+    if le steps_ahead 6
+      ret WATT_FAN_MAX
+    end
+    ret 90
+  end
+  if ge ts sub tc 18000
+    ret 80
+  end
+  ret base_fan
+end
+
+note ---- Observer-Directed Computational Elimination (OMEGA-MEMO & Dead Precision Pruning) ----
+
+fn wp_contract_valid to bool
+  if lt get wp_ctr 0 0
+    ret false
+  end
+  if gt get wp_ctr 0 1
+    ret false
+  end
+  tier = get wp_ctr 1
+  if lt tier 0
+    ret false
+  end
+  if gt tier 2
+    ret false
+  end
+  hdl = get wp_ctr 2
+  if lt hdl 0
+    ret false
+  end
+  if gt hdl 1
+    ret false
+  end
+  eb = get wp_ctr 3
+  if lt eb 0
+    ret false
+  end
+  dl = get wp_ctr 4
+  if lt dl 0
+    ret false
+  end
+  if lt get wp_ctr 5 0
+    ret false
+  end
+  if ne tier long PHYS_TIER_TOL
+    if ne eb 0
+      ret false
+    end
+  end
+  if eq hdl 1
+    if le dl 0
+      ret false
+    end
+  end
+  ret true
+end
+
+note True iff validated OMEGA-MEMO hit can legally eliminate physical kernel execution under ObserverMask
+fn wp_can_eliminate_via_memo to bool
+  if ne get wp_ctr 0 1
+    ret false
+  end
+  if ne get wp_ctr 7 1
+    ret false
+  end
+  out_act = new ulong 2 0
+  obs = ulong get wp_ctr 6
+  erc = phv_check_obs_elim obs 1000 1000 out_act
+  ret eq erc PHV_OK
+end
+
+fn wp_cand_meets_dl j ulong dl long to bool
+  if le dl 0
+    ret true
+  end
+  ret le get wp_r_lat_us j dl
+end
+
+note True iff realization idx is pruned because a lower-precision tier meets @tol(eps) & @deadline with strictly less DRAM+energy
+fn wp_is_dead_overprecision idx ulong fan_req long to bool
+  if ne get wp_ctr 1 long PHYS_TIER_TOL
+    ret false
+  end
+  obs = ulong get wp_ctr 6
+  if ne and obs PHV_OBS_REJECTION 0
+    ret false
+  end
+  if gt get wp_r_prec idx PB_PREC_FP32
+    ret false
+  end
+  dl = get wp_ctr 4
+  eb_max = get wp_ctr 3
+  n = get wp_r_count 0
+  for j ulong n bound 32
+    if ne j idx
+      if wp_entry_matches_req j
+        if gt get wp_r_prec j PB_PREC_FP32
+          if le get wp_r_err j eb_max
+            if wp_cand_meets_dl j dl
+              if lt get wp_r_dram_b j get wp_r_dram_b idx
+                if wp_realization_cbf_safe j fan_req
+                  ret true
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  ret false
+end
+
+note ---- Counterfactual Total-System Microjoule Cost & Pareto Comparison ----
+
+fn wp_eval_candidate_total_uj idx ulong fan_req long to long
+  pw = get wp_r_power_mw idx
+  lat = get wp_r_lat_us idx
+  bcpu = get wp_base 0
+  bunc = get wp_base 1
+  p_act_tot = add add bcpu bunc pw
+  p_idl_tot = add bcpu bunc
+  e_comp = wp_rail_energy_tick_uj p_act_tot lat p_idl_tot
+  e_mem = wp_mem_energy_uj get wp_r_dram_b idx get wp_r_sram_b idx
+  e_leak = mul wp_leakage_mw get wp_therm 0 1000
+  e_fan = mul wp_fan_parasitic_mw fan_req 1000
+  ret add add e_comp e_mem add e_leak e_fan
+end
+
+note Strict 3-objective Pareto dominance on (power_mw, lat_us, err_bound) matching Theorem 18-19
+fn wp_realization_dominates a ulong b ulong to bool
+  if not wp_entry_matches_req a
+    ret false
+  end
+  if not wp_entry_matches_req b
+    ret false
+  end
+  pa = get wp_r_power_mw a
+  pb = get wp_r_power_mw b
+  la = get wp_r_lat_us a
+  lb = get wp_r_lat_us b
+  ea = get wp_r_err a
+  eb = get wp_r_err b
+  if or gt pa pb or gt la lb gt ea eb
+    ret false
+  end
+  if lt pa pb
+    ret true
+  end
+  if lt la lb
+    ret true
+  end
+  ret lt ea eb
+end
+
+note Counterfactual comparison between two safe, @err-valid candidates:
+note 1) Any candidate meeting @deadline beats one that slips @deadline;
+note 2) Among deadline-compliant candidates, minimize total system microjoules (compute + DRAM + leakage + fan),
+note    tie-breaking by lower DRAM bytes, lower power (lower thermal tension), then lower latency!
+fn wp_cf_better a ulong b ulong fan_req long to bool
+  dl = get wp_ctr 4
+  if gt dl 0
+    ok_a = le get wp_r_lat_us a dl
+    ok_b = le get wp_r_lat_us b dl
+    if and ok_a not ok_b
+      ret true
+    end
+    if and ok_b not ok_a
+      ret false
+    end
+    if and not ok_a not ok_b
+      ret lt get wp_r_lat_us a get wp_r_lat_us b
+    end
+  end
+  uja = wp_eval_candidate_total_uj a fan_req
+  ujb = wp_eval_candidate_total_uj b fan_req
+  if lt uja ujb
+    ret true
+  end
+  if gt uja ujb
+    ret false
+  end
+  da = get wp_r_dram_b a
+  db = get wp_r_dram_b b
+  if lt da db
+    ret true
+  end
+  if gt da db
+    ret false
+  end
+  if lt get wp_r_power_mw a get wp_r_power_mw b
+    ret true
+  end
+  if gt get wp_r_power_mw a get wp_r_power_mw b
+    ret false
+  end
+  ret lt get wp_r_lat_us a get wp_r_lat_us b
+end
+
+fn wp_record_step_stats is_burst bool to void
+  put wp_stats 0 add get wp_stats 0 1
+  put wp_stats 1 add get wp_stats 1 ulong get wp_dec WP_DEC_TOTAL_UJ
+  put wp_stats 2 add get wp_stats 2 ulong get wp_dec WP_DEC_DRAM_BYTES
+  put wp_stats 3 add get wp_stats 3 ulong get wp_dec WP_DEC_ACT_TENSION
+  td = get wp_therm 0
+  ts = get wp_therm 1
+  tc = get wp_pol 2
+  if gt ulong td get wp_stats 4
+    put wp_stats 4 ulong td
+  end
+  if gt ulong ts get wp_stats 5
+    put wp_stats 5 ulong ts
+  end
+  ek = get wp_dec WP_DEC_ELIM_KIND
+  if eq ek WP_ELIM_MEMO_HIT
+    put wp_stats 6 add get wp_stats 6 1
+  end
+  if eq ek WP_ELIM_DEAD_PREC
+    put wp_stats 7 add get wp_stats 7 1
+  end
+  if eq get wp_dec WP_DEC_PRECOOL_ON 1
+    put wp_stats 8 add get wp_stats 8 1
+  end
+  if gt td tc
+    put wp_stats 9 add get wp_stats 9 1
+  else
+    if gt ts tc
+      put wp_stats 9 add get wp_stats 9 1
+    end
+  end
+  if gt get wp_dec WP_DEC_P_GPU_MW WP_DEV_P_GPU_MAX_MW
+    put wp_stats 9 add get wp_stats 9 1
+  end
+  put wp_stats 10 add get wp_stats 10 ulong get wp_dec WP_DEC_WORK_BITS
+  if is_burst
+    put wp_stats 11 add get wp_stats 11 ulong get wp_dec WP_DEC_P_GPU_MW
+  end
+end
+
+fn wp_fill_dec_common p_req_tot long e_comp long e_mem long dram_b long precool_on long work_bits long to void
+  cg = get wp_cbf_out 0
+  cc = get wp_cbf_out 1
+  cu = get wp_cbf_out 2
+  cf = get wp_cbf_out 3
+  wrc = wp_compute_node_witness cg cc cu cf p_req_tot
+  e_leak = mul wp_leakage_mw get wp_therm 0 1000
+  e_fan = mul wp_fan_parasitic_mw cf 1000
+  put wp_dec WP_DEC_P_GPU_MW cg
+  put wp_dec WP_DEC_P_CPU_MW cc
+  put wp_dec WP_DEC_P_UNC_MW cu
+  put wp_dec WP_DEC_FAN_PCT cf
+  put wp_dec WP_DEC_BARRIER_H get wp_cbf_out 7
+  put wp_dec WP_DEC_COMP_UJ e_comp
+  put wp_dec WP_DEC_MEM_UJ e_mem
+  put wp_dec WP_DEC_LEAK_UJ e_leak
+  put wp_dec WP_DEC_FAN_UJ e_fan
+  put wp_dec WP_DEC_TOTAL_UJ add add e_comp e_mem add e_leak e_fan
+  put wp_dec WP_DEC_DRAM_BYTES dram_b
+  put wp_dec WP_DEC_ACT_TENSION long get phv_diag 5
+  put wp_dec WP_DEC_TOT_TENSION long get phv_diag 6
+  put wp_dec WP_DEC_PRECOOL_ON precool_on
+  put wp_dec WP_DEC_WORK_BITS work_bits
+  put wp_dec WP_DEC_FAIL_CLOSED 0
+end
+
+fn wp_exec_memo_hit_step fan_req long precool_on long work_bits long is_burst bool to ulong
+  bcpu = get wp_base 0
+  bunc = get wp_base 1
+  wp_probe_cbf 0 add bcpu 2000 bunc fan_req true
+  if ne get wp_cbf_out 4 0
+    put wp_dec WP_DEC_STATUS long WP_ERR_FAIL_CLOSED
+    put wp_dec WP_DEC_FAIL_CLOSED 1
+    ret WP_ERR_FAIL_CLOSED
+  end
+  e_comp = wp_rail_energy_tick_uj add get wp_cbf_out 1 get wp_cbf_out 2 50 add bcpu bunc
+  e_mem = wp_mem_energy_uj 0 4096
+  put wp_dec WP_DEC_STATUS long WP_OK
+  put wp_dec WP_DEC_IDX long WP_NONE
+  put wp_dec WP_DEC_PREC long PB_PREC_ARBORIS_SHORTCUT
+  put wp_dec WP_DEC_ELIM_KIND WP_ELIM_MEMO_HIT
+  wp_fill_dec_common add bcpu add bunc 2000 e_comp e_mem 0 precool_on work_bits
+  wp_record_step_stats is_burst
+  ret WP_OK
+end
+
+fn wp_select_counterfactual fan_req long to ulong
+  best = WP_NONE
+  pruned_prec = false
+  eb_max = get wp_ctr 3
+  n = get wp_r_count 0
+  for i ulong n bound 32
+    if wp_entry_matches_req i
+      if le get wp_r_err i eb_max
+        if wp_realization_cbf_safe i fan_req
+          if wp_is_dead_overprecision i fan_req
+            pruned_prec = true
+          else
+            if eq best WP_NONE
+              best = i
+            else
+              if wp_cf_better i best fan_req
+                best = i
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if pruned_prec
+    put wp_dec WP_DEC_ELIM_KIND WP_ELIM_DEAD_PREC
+  else
+    put wp_dec WP_DEC_ELIM_KIND WP_ELIM_NONE
+  end
+  ret best
+end
+
+fn wp_apply_winner best ulong fan_req long precool_on long is_burst bool slipped bool to ulong
+  pw = get wp_r_power_mw best
+  bcpu = get wp_base 0
+  bunc = get wp_base 1
+  pg = long 0
+  pc = bcpu
+  if pb_is_gpu_target get wp_r_tid best
+    pg = pw
+  else
+    pc = add bcpu pw
+  end
+  wp_probe_cbf pg pc bunc fan_req true
+  p_del = add add get wp_cbf_out 0 get wp_cbf_out 1 get wp_cbf_out 2
+  e_comp = wp_rail_energy_tick_uj p_del get wp_r_lat_us best add bcpu bunc
+  e_mem = wp_mem_energy_uj get wp_r_dram_b best get wp_r_sram_b best
+  st_code = WP_OK
+  if slipped
+    st_code = WP_OK_DEADLINE_SLIP
+    put wp_stats 12 add get wp_stats 12 1
+  end
+  put wp_dec WP_DEC_STATUS long st_code
+  put wp_dec WP_DEC_IDX long best
+  put wp_dec WP_DEC_PREC long get wp_r_prec best
+  wp_fill_dec_common add add pg pc bunc e_comp e_mem long get wp_r_dram_b best precool_on get wp_r_work_bits best
+  wp_record_step_stats is_burst
+  ret st_code
+end
+
+fn wp_find_reference_work_bits to long
+  n = get wp_r_count 0
+  for i ulong n bound 32
+    if wp_entry_matches_req i
+      ret get wp_r_work_bits i
+    end
+  end
+  ret 0
+end
+
+note Primary Physis Compute Step Planner & Rollout:
+note Enforces hw_writes == 0 -> WattCBF fail-closed check -> anticipatory pre-cooling ->
+note observer-directed OMEGA-MEMO / dead-precision elimination -> counterfactual minimum-Joule rollout!
+fn wp_step_schedule upcoming_burst_mw long steps_ahead ulong is_burst bool to ulong
+  if not wp_hw_readonly_ok
+    put wp_dec WP_DEC_STATUS long WP_ERR_HW_WRITE
+    ret WP_ERR_HW_WRITE
+  end
+  if not wp_contract_valid
+    put wp_dec WP_DEC_STATUS long WP_ERR_BAD_CONTRACT
+    ret WP_ERR_BAD_CONTRACT
+  end
+  st_chk = new WattThermal get wp_therm 0 get wp_therm 1 get wp_therm 2
+  pol_chk = new WattPolicy get wp_pol 0 get wp_pol 1 get wp_pol 2 get wp_pol 3
+  if wc_must_fail_closed st_chk pol_chk
+    wp_probe_cbf 0 0 0 WATT_FAN_MAX false
+    put wp_dec WP_DEC_STATUS long WP_ERR_FAIL_CLOSED
+    put wp_dec WP_DEC_P_GPU_MW 0
+    put wp_dec WP_DEC_P_CPU_MW 0
+    put wp_dec WP_DEC_P_UNC_MW 0
+    put wp_dec WP_DEC_FAN_PCT WATT_FAN_MAX
+    put wp_dec WP_DEC_FAIL_CLOSED 1
+    ret WP_ERR_FAIL_CLOSED
+  end
+  fan_req = wp_anticipatory_fan_floor upcoming_burst_mw steps_ahead
+  precool_on = long 0
+  if gt fan_req get wp_base 2
+    precool_on = 1
+  end
+  if wp_can_eliminate_via_memo
+    wb = wp_find_reference_work_bits
+    if gt wb 0
+      ret wp_exec_memo_hit_step fan_req precool_on wb is_burst
+    end
+  end
+  best = wp_select_counterfactual fan_req
+  if eq best WP_NONE
+    put wp_dec WP_DEC_STATUS long WP_ERR_NO_REALIZATION
+    ret WP_ERR_NO_REALIZATION
+  end
+  dl = get wp_ctr 4
+  slipped = false
+  if gt dl 0
+    if gt get wp_r_lat_us best dl
+      slipped = true
+    end
+  end
+  if slipped
+    if eq get wp_ctr 2 1
+      put wp_dec WP_DEC_STATUS long WP_ERR_HARD_DEADLINE
+      ret WP_ERR_HARD_DEADLINE
+    end
+  end
+  if not wp_hw_readonly_ok
+    put wp_dec WP_DEC_STATUS long WP_ERR_HW_WRITE
+    ret WP_ERR_HW_WRITE
+  end
+  ret wp_apply_winner best fan_req precool_on is_burst slipped
+end
+
+note Idle tick helper (advances 2-node thermal graph under baseline rails + optional anticipatory pre-cooling)
+fn wp_step_idle upcoming_burst_mw long steps_ahead ulong to ulong
+  if not wp_hw_readonly_ok
+    ret WP_ERR_HW_WRITE
+  end
+  fan_req = wp_anticipatory_fan_floor upcoming_burst_mw steps_ahead
+  precool_on = long 0
+  if gt fan_req get wp_base 2
+    precool_on = 1
+  end
+  bcpu = get wp_base 0
+  bunc = get wp_base 1
+  wp_probe_cbf 0 bcpu bunc fan_req true
+  if ne get wp_cbf_out 4 0
+    put wp_dec WP_DEC_FAIL_CLOSED 1
+    ret WP_ERR_FAIL_CLOSED
+  end
+  e_comp = mul add get wp_cbf_out 1 get wp_cbf_out 2 1000
+  put wp_dec WP_DEC_STATUS long WP_OK
+  put wp_dec WP_DEC_IDX long WP_NONE
+  put wp_dec WP_DEC_PREC 0
+  put wp_dec WP_DEC_ELIM_KIND WP_ELIM_NONE
+  wp_fill_dec_common add bcpu bunc e_comp 0 0 precool_on 0
+  wp_record_step_stats false
+  ret WP_OK
+end
