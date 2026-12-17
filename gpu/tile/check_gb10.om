@@ -1,0 +1,465 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Compose after the libraries and pre-main sections of run_gb10.om and oracle.om.
+note This driver is independent of the benchmark protocol. Only the explicit run
+note mode can open NVRM. Each invocation creates a fresh context for one kernel.
+text gvUsage "usage: check_gb10 --host-only | run OP_ID\n"
+text gvOp "op="
+text gvRows " tiles="
+text gvWords " outputs="
+text gvRegs " max_reg="
+text gvIns " insts="
+text gvStall " stall_mutant=REJECTED sass_sha256="
+text gvInput " input_sha256="
+text gvRef " reference_sha256="
+text gvGot " output_sha256="
+text gvBad " mismatch_index="
+text gvHave " actual_bits="
+text gvWant " expected_bits="
+text gvMax " max_abs_error_nano="
+text gvTime " submit_ns="
+text gvMedian " median_64_grids_ns="
+text gvRate " tiles_per_sec="
+text gvOK " SILICON_PASS\n"
+text gvHost "HOST_PASS poison=REJECTED wrong_value=REJECTED\n"
+text gvSep " "
+global gvRefVal f64 8192
+global gvAllow f64 8192
+global gvPeak f64 1
+global gvRounds ulong 9
+
+fn gvPut dest ulong idx ulong v uint to void
+  off = mul idx 4
+  for j ulong 4
+    b = uchar shr v uint mul j 8
+    if eq dest 0
+      put rg_wbuf add off j b
+    else
+      if eq dest 1
+        put rg_xbuf add off j b
+      else
+        put sh_dat add off j b
+      end
+    end
+  end
+end
+
+fn gvAbs x f64 to f64
+  if lt x 0.0f64
+    ret neg x
+  end
+  ret x
+end
+
+note Mix fixed special vectors and reproducible xorshift32 vectors.
+fn gvX tile ulong k ulong to f32
+  kind = rem tile 8
+  if eq kind 0
+    ret 0.0f32
+  end
+  if eq kind 1
+    ret 2.0f32
+  end
+  if eq kind 2
+    ret mul 0.0000001f32 sub f32 k 7.5f32
+  end
+  if eq kind 3
+    if eq k 1
+      ret 3.0f32
+    end
+    if eq k 9
+      ret -4.0f32
+    end
+    ret 0.0f32
+  end
+  x = add uint 0x735ab259 mul uint add mul tile 16 k 0x9e3779b9
+  x = xor x shl x 13
+  x = xor x shr x 17
+  x = xor x shl x 5
+  ret mul 0.00048828125f32 sub f32 and x 65535 32768.0f32
+end
+
+note Binary64 square root by division, independent of the emitted inverse estimate.
+fn gvInv tile ulong to f64
+  ss = 0.0f64
+  for k ulong 16
+    v = f64 gvX tile k
+    ss = add ss mul v v
+  end
+  ms = add div ss 16.0f64 0.000001f64
+  root = 1.0f64
+  for j ulong 24
+    root = mul 0.5f64 add root div ms root
+  end
+  ret div 1.0f64 root
+end
+
+fn gvPack t ulong e ulong stride ulong to void
+  base = add mul t stride mul e 3
+  for j ulong 2
+    w = uint 0
+    for k ulong 8
+      nib = to_moe_nib t e add mul j 8 k
+      w = or w shl nib uint mul k 4
+    end
+    gvPut 0 add base j w
+  end
+  gvPut 0 add base 2 to_moe_e8 t e
+end
+
+fn gvNorm t ulong to void
+  inv = gvInv t
+  y = 0.0f64
+  mag = 0.0f64
+  for e ulong 2
+    gate = f64 to_moe_gate t e
+    s = mul gate f64 to_e8_scale to_moe_e8 t e
+    for k ulong 16
+      x = mul inv f64 gvX t k
+      w = f64 to_mx4_dec to_moe_nib t e k
+      z = mul s mul w x
+      y = add y z
+      mag = add mag gvAbs z
+    end
+  end
+  put gvRefVal t y
+  note Absolute floor plus an allowance scaled by sum of absolute terms, not |sum|.
+  put gvAllow t add 0.000001f64 mul 0.000002f64 mag
+end
+
+fn gvMoe t ulong op ulong to void
+  gemv = eq op TI_OP_MXFP4_GEMV
+  stride = ulong 18
+  if gemv
+    stride = ulong 16
+    gvPack t 0 3
+  else
+    for e ulong 2
+      gvPack t e 6
+      gvPut 1 add add mul t 18 16 e bitcast uint to_moe_gate t e
+    end
+  end
+  acc = 0.0f32
+  for k ulong 16
+    x = to_moe_x t k
+    if eq op TI_OP_RMSNORM_MOE
+      x = gvX t k
+    end
+    gvPut 1 add mul t stride k bitcast uint x
+    if gemv
+      acc = add acc mul x to_mx4_dec to_moe_nib t 0 k
+    end
+  end
+  if gemv
+    put gvRefVal t f64 mul acc to_e8_scale to_moe_e8 t 0
+  else
+    if eq op TI_OP_RMSNORM_MOE
+      gvNorm t
+    else
+      put gvRefVal t f64 to_moe_ref t
+    end
+  end
+end
+
+fn gvRope t ulong to void
+  base = mul t 2
+  a = to_moe_x t 0
+  b = to_moe_x t 1
+  c = to_moe_x t 2
+  s = to_moe_x t 3
+  gvPut 0 base bitcast uint a
+  gvPut 0 add base 1 bitcast uint b
+  gvPut 1 base bitcast uint c
+  gvPut 1 add base 1 bitcast uint s
+  put gvRefVal base f64 sub mul a c mul b s
+  put gvRefVal add base 1 f64 add mul a s mul b c
+end
+
+fn gvSu t ulong to void
+  base = mul t 20
+  for k ulong 40
+    gvPut 0 add mul t 40 k bitcast uint to_moe_x t k
+  end
+  idx = ulong 0
+  for i ulong 5
+    rhs = to_moe_x t add 40 i
+    gvPut 1 add mul t 5 i bitcast uint rhs
+    put gvRefVal add base add 15 i f64 rhs
+    for j ulong 5
+      if ge j i
+        dot = 0.0f64
+        for a ulong 8
+          x = f64 to_moe_x t add mul i 8 a
+          y = f64 to_moe_x t add mul j 8 a
+          dot = add dot mul x y
+        end
+        put gvRefVal add base idx dot
+        idx = add idx 1
+      end
+    end
+  end
+end
+
+fn gvAccept i ulong bits uint to bool
+  if eq and bits 0x7f800000 0x7f800000
+    ret false
+  end
+  ref = get gvRefVal i
+  err = gvAbs sub f64 bitcast f32 bits ref
+  if gt err get gvPeak 0
+    put gvPeak 0 err
+  end
+  if eq get gvAllow i 0.0f64
+    ret eq bits bitcast uint f32 ref
+  end
+  ret le err get gvAllow i
+end
+
+fn gvPrepare op ulong count ulong n ulong to bool
+  note Upload and hash the full fixed maps, including unused suffixes.
+  for j ulong RG_W_BYTES
+    put rg_wbuf j 0
+  end
+  for j ulong RG_X_BYTES
+    put rg_xbuf j 0
+  end
+  for i ulong n bound 8192
+    put gvAllow i 0.0f64
+  end
+  for t ulong count bound 4096
+    if eq op TI_OP_SU3_SD5_SCORE
+      gvSu t
+    else
+      if eq op TI_OP_ROPE_F32
+        gvRope t
+      else
+        gvMoe t op
+      end
+    end
+  end
+  for i ulong n bound 8192
+    bits = bitcast uint f32 get gvRefVal i
+    if not gvAccept i bits
+      ret false
+    end
+    if gvAccept i uint RG_POISON
+      ret false
+    end
+    if gvAccept i bitcast uint add 1.0f32 f32 get gvRefVal i
+      ret false
+    end
+  end
+  put gvPeak 0 0.0f64
+  ret true
+end
+
+fn gvDigest count ulong refOnly bool to void
+  shEnsure mul count 4
+  for i ulong count bound 8192
+    v = bitcast uint f32 get gvRefVal i
+    if not refOnly
+      v = uint mapget get rg_ymap 0 mul i 4 4
+    end
+    gvPut 2 i v
+  end
+  sh_all mul count 4
+  rg_wr_sha 1
+end
+
+fn gvInputHash to void
+  shEnsure add RG_W_BYTES RG_X_BYTES
+  for i ulong RG_W_BYTES
+    put sh_dat i get rg_wbuf i
+  end
+  for i ulong RG_X_BYTES
+    put sh_dat add RG_W_BYTES i get rg_xbuf i
+  end
+  sh_all add RG_W_BYTES RG_X_BYTES
+  rg_wr_sha 1
+end
+
+fn gvCompare n ulong to bool
+  for i ulong n bound 8192
+    bits = uint mapget get rg_ymap 0 mul i 4 4
+    if not gvAccept i bits
+      ctWriteAll 1 gvBad
+      ctWriteU64 1 i
+      ctWriteAll 1 gvHave
+      ctWriteU64 1 ulong bits
+      ctWriteAll 1 gvWant
+      ctWriteU64 1 ulong bitcast uint f32 get gvRefVal i
+      ctWriteAll 1 rg_s_nl
+      ret false
+    end
+  end
+  ret true
+end
+
+fn gvBatch op ulong count ulong n ulong grids ulong to ulong
+  for i ulong n bound 8192
+    if ne mapset get rg_ymap 0 mul i 4 4 RG_POISON 0
+      ret 0
+    end
+  end
+  if not gbbegin grids
+    ret 0
+  end
+  for j ulong grids bound 64
+    if not rg_gpu_body count
+      ret 0
+    end
+    if not gbappend op j
+      ret 0
+    end
+  end
+  t0 = monons
+  if not gbbsubmit 5000000000
+    ret 0
+  end
+  dt = ulong sub monons t0
+  if not gvCompare n
+    ret 0
+  end
+  ret dt
+end
+
+fn gvTiming op ulong count ulong n ulong to bool
+  if eq gvBatch op count n 1 0
+    ret false
+  end
+  ctWriteAll 1 gvTime
+  for i ulong 9
+    dt = gvBatch op count n 64
+    if eq dt 0
+      ret false
+    end
+    ctWriteAll 1 gvSep
+    ctWriteU64 1 dt
+    place = i
+    while gt place 0 bound 9
+      prev = get gvRounds sub place 1
+      if le prev dt
+        break
+      end
+      put gvRounds place prev
+      place = sub place 1
+    end
+    put gvRounds place dt
+  end
+  ns = get gvRounds 4
+  ctWriteAll 1 gvMedian
+  ctWriteU64 1 ns
+  ctWriteAll 1 gvRate
+  ctWriteU64 1 div mul mul count 64 1000000000 ns
+  ctWriteAll 1 gvMax
+  ctWriteU64 1 ulong mul get gvPeak 0 1000000000.0f64
+  ctWriteAll 1 gvGot
+  gvDigest n false
+  ret true
+end
+
+fn gvRun op ulong live bool to int
+  cid = ctFindChip rg_id_sm121 len rg_id_sm121
+  if ne tmEmitToBuf cid op 2 TB_ERR_BUDGET
+    ret 41
+  end
+  if or ne get tb_last_rsn 0 TB_RSN_ALU_STALL or ne get tm_nbytes 0 0 ne get tm_hxp_len 0 0
+    ret 42
+  end
+  if ne tmEmitToBuf cid op 0 TB_OK
+    ret 43
+  end
+  if or eq get tm_nbytes 0 0 or gt get tm_nbytes 0 65536 ge get tm_max_reg 0 62
+    ret 44
+  end
+  count = RG_NTILES
+  n = count
+  if eq op TI_OP_ROPE_F32
+    n = mul count 2
+  end
+  if eq op TI_OP_SU3_SD5_SCORE
+    count = ulong 384
+    n = mul count 20
+  end
+  if not gvPrepare op count n
+    ret 45
+  end
+  ctWriteAll 1 gvOp
+  ctWriteU64 1 op
+  ctWriteAll 1 gvRows
+  ctWriteU64 1 count
+  ctWriteAll 1 gvWords
+  ctWriteU64 1 n
+  ctWriteAll 1 gvRegs
+  ctWriteU64 1 get tm_max_reg 0
+  ctWriteAll 1 gvIns
+  ctWriteU64 1 get tm_ninst 0
+  ctWriteAll 1 gvStall
+  tmWriteShaHex 1
+  ctWriteAll 1 gvInput
+  gvInputHash
+  ctWriteAll 1 gvRef
+  gvDigest n true
+  if not live
+    ctWriteAll 1 rg_s_nl
+    ret 0
+  end
+  if not rg_gpu_init get tm_nbytes 0
+    closed = nvstop
+    ret 46
+  end
+  if not gbbopen
+    closed = nvstop
+    ret 47
+  end
+  ok = gvTiming op count n
+  clean = nvstop
+  if not and ok clean
+    ret 48
+  end
+  ctWriteAll 1 gvOK
+  ret 0
+end
+
+fn main to int
+  gvKinds = new ulong 5 0
+  tdInitAll
+  rg_init_defaults
+  if ne ctLoadFile rg_chips get rg_chips_n 0 0
+    ret 40
+  end
+  if and eq argcnt 2 to_argis 1 rg_c_host
+    put gvKinds 0 TI_OP_MXFP4_GEMV
+    put gvKinds 1 TI_OP_ROPE_F32
+    put gvKinds 2 TI_OP_MXFP4_MOE_GEMM
+    put gvKinds 3 TI_OP_RMSNORM_MOE
+    put gvKinds 4 TI_OP_SU3_SD5_SCORE
+    for j ulong 5
+      rc = gvRun get gvKinds j false
+      if ne rc 0
+        ret rg_fail ulong rc
+      end
+    end
+    ctWriteAll 1 gvHost
+    ret 0
+  end
+  if and eq argcnt 3 to_argis 1 rg_c_run
+    opLen = argread 2 rg_arg 0 511
+    if and gt opLen 0 le opLen 2
+      op = ulong 0
+      for i ulong ulong opLen bound 2
+        c = get rg_arg i
+        if or lt c 48 gt c 57
+          ret 2
+        end
+        op = add mul op 10 sub ulong c 48
+      end
+      rc = gvRun op true
+      if ne rc 0
+        ret rg_fail ulong rc
+      end
+      ret 0
+    end
+  end
+  ctWriteAll 2 gvUsage
+  ret 2
+end
