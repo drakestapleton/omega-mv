@@ -1,0 +1,559 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/self/observe.om -- M13 & M16 Physis Self-Observation, Operating Modes & W4 Witness
+note Pure seeded OM-2 library unit (no om2 header, no fn main, no struct; prefix PHSLF_ / phslf_).
+note Zero domain-specific HVAC/GB10 constants. Dynamic enlarge-backed telemetry tables with loud alarms.
+
+note Canonical status and refusal codes (aligned with Physis PHT_* error taxonomy)
+const PHSLF_OK               ulong 0
+const PHSLF_ERR_USAGE        ulong 2
+const PHSLF_ERR_IO           ulong 11
+const PHSLF_ERR_TAMPER       ulong 61
+const PHSLF_ERR_DIM          ulong 71
+const PHSLF_ERR_DOMAIN       ulong 72
+const PHSLF_ERR_INFEAS       ulong 73
+const PHSLF_ERR_REGRESS      ulong 74
+const PHSLF_ERR_OVF          ulong 75
+const PHSLF_ERR_OBS          ulong 76
+const PHSLF_ERR_REASSOC      ulong 78
+
+note M16 Permanent Operating Modes
+const PHSLF_MODE_OFF              ulong 0
+const PHSLF_MODE_OBSERVE          ulong 1
+const PHSLF_MODE_RECOMMEND        ulong 2
+const PHSLF_MODE_ADAPT_VERIFIED   ulong 3
+const PHSLF_MODE_DISCOVER_OFFLINE ulong 4
+
+note M16 Adaptation Timescales
+const PHSLF_TSCALE_NONE      ulong 0
+const PHSLF_TSCALE_A_SELECT  ulong 1
+const PHSLF_TSCALE_B_SESSION ulong 2
+const PHSLF_TSCALE_C_OFFLINE ulong 3
+
+note Energy & thermal epistemic provenance tags (never claim MEASURED when estimated!)
+const PHSLF_ENERGY_NONE      ulong 0
+const PHSLF_ENERGY_MODELED   ulong 1
+const PHSLF_ENERGY_MEASURED  ulong 2
+
+note OM-3 8-bit ObserverMask channels applied to Physis's own computation
+const PHSLF_OBS_NET          ulong 1
+const PHSLF_OBS_LIVE         ulong 2
+const PHSLF_OBS_TOTAL        ulong 4
+const PHSLF_OBS_TENSION      ulong 8
+const PHSLF_OBS_REJECTION    ulong 16
+const PHSLF_OBS_UNCERTAINTY  ulong 32
+const PHSLF_OBS_HISTORY      ulong 64
+const PHSLF_OBS_BOUNDS       ulong 128
+const PHSLF_OBS_ALL          ulong 255
+const PHSLF_OBS_SIGN_REQ     ulong 177
+const PHSLF_OBS_NON_NET      ulong 254
+
+const PHSLF_FNV_BASIS        ulong 0xcbf29ce484222325
+const PHSLF_FNV_PRIME        ulong 0x100000001b3
+const PHSLF_NONE_IDX         ulong 999999999
+
+note Operating mode & global telemetry metadata:
+note [0]=mode [1]=initialized [2]=slot_count [3]=slot_cap [4]=total_events
+note [5]=passthrough_hits [6]=alarm_count [7]=last_alarm_code
+global phslf_obs_meta        ulong 8
+
+note Staging arrays for recording one observation without exceeding 6 parameter slots:
+note st_id[0..31] = 32-byte SEMANTIC_ID
+note st_m[0]=lat_ns [1]=energy_uj [2]=energy_tag [3]=mem_move_bytes [4]=mem_alloc_bytes
+note      [5]=repeat_ops [6]=branch_cnt [7]=solver_iters [8]=verify_ns [9]=opt_overhead_ns
+note      [10]=err_ulp [11]=target_id
+note st_w[0]=P_productive [1]=N_cancelled_or_recomputed [2]=R_alg_pruned_or_dead [3]=R_trunc_uncertainty
+global phslf_obs_st_id       uchar 32
+global phslf_obs_st_m        ulong 12
+global phslf_obs_st_w        ulong 4
+global phslf_obs_st_th       long 2
+
+note Dynamically growable per-SEMANTIC_ID observation table (enlarge-backed, zero silent cap)
+global phslf_obs_sem         uchar *
+global phslf_obs_calls       ulong *
+global phslf_obs_ns_sum      ulong *
+global phslf_obs_ns_min      ulong *
+global phslf_obs_ns_max      ulong *
+global phslf_obs_uj_sum      ulong *
+global phslf_obs_uj_tag      ulong *
+global phslf_obs_mem_move    ulong *
+global phslf_obs_mem_alloc   ulong *
+global phslf_obs_repeats     ulong *
+global phslf_obs_branches    ulong *
+global phslf_obs_iters       ulong *
+global phslf_obs_ver_ns      ulong *
+global phslf_obs_opt_ns      ulong *
+global phslf_obs_max_ulp     ulong *
+global phslf_obs_tid         ulong *
+global phslf_obs_therm_mk    long *
+global phslf_obs_wp          ulong *
+global phslf_obs_wn          ulong *
+global phslf_obs_wra         ulong *
+global phslf_obs_wrt         ulong *
+
+fn phslf_fnv64_step h ulong v ulong to ulong
+  x = xor h v
+  ret mul x PHSLF_FNV_PRIME
+end
+
+fn phslf_ceil_div num ulong den ulong to ulong
+  if eq num 0
+    ret 0
+  end
+  if eq den 0
+    ret PHSLF_NONE_IDX
+  end
+  ret add div sub num 1 den 1
+end
+
+fn phslf_obs_raise_alarm code ulong to void
+  put phslf_obs_meta 6 add get phslf_obs_meta 6 1
+  put phslf_obs_meta 7 code
+end
+
+fn phslf_obs_grow_half_a cap ulong to ulong
+  r0 = enlarge phslf_obs_sem mul cap 32
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  r1 = enlarge phslf_obs_calls cap
+  if lt r1 0
+    ret PHSLF_ERR_OVF
+  end
+  r2 = enlarge phslf_obs_ns_sum cap
+  if lt r2 0
+    ret PHSLF_ERR_OVF
+  end
+  r3 = enlarge phslf_obs_ns_min cap
+  if lt r3 0
+    ret PHSLF_ERR_OVF
+  end
+  r4 = enlarge phslf_obs_ns_max cap
+  if lt r4 0
+    ret PHSLF_ERR_OVF
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_obs_grow_half cap ulong to ulong
+  rc = phslf_obs_grow_half_a cap
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  r5 = enlarge phslf_obs_uj_sum cap
+  if lt r5 0
+    ret PHSLF_ERR_OVF
+  end
+  r6 = enlarge phslf_obs_uj_tag cap
+  if lt r6 0
+    ret PHSLF_ERR_OVF
+  end
+  r7 = enlarge phslf_obs_mem_move cap
+  if lt r7 0
+    ret PHSLF_ERR_OVF
+  end
+  r8 = enlarge phslf_obs_mem_alloc cap
+  if lt r8 0
+    ret PHSLF_ERR_OVF
+  end
+  r9 = enlarge phslf_obs_repeats cap
+  if lt r9 0
+    ret PHSLF_ERR_OVF
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_obs_grow_rest_a cap ulong to ulong
+  r0 = enlarge phslf_obs_branches cap
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  r1 = enlarge phslf_obs_iters cap
+  if lt r1 0
+    ret PHSLF_ERR_OVF
+  end
+  r2 = enlarge phslf_obs_ver_ns cap
+  if lt r2 0
+    ret PHSLF_ERR_OVF
+  end
+  r3 = enlarge phslf_obs_opt_ns cap
+  if lt r3 0
+    ret PHSLF_ERR_OVF
+  end
+  r4 = enlarge phslf_obs_max_ulp cap
+  if lt r4 0
+    ret PHSLF_ERR_OVF
+  end
+  r5 = enlarge phslf_obs_tid cap
+  if lt r5 0
+    ret PHSLF_ERR_OVF
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_obs_grow_rest cap ulong to ulong
+  rc = phslf_obs_grow_rest_a cap
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  r6 = enlarge phslf_obs_therm_mk cap
+  if lt r6 0
+    ret PHSLF_ERR_OVF
+  end
+  r7 = enlarge phslf_obs_wp cap
+  if lt r7 0
+    ret PHSLF_ERR_OVF
+  end
+  r8 = enlarge phslf_obs_wn cap
+  if lt r8 0
+    ret PHSLF_ERR_OVF
+  end
+  r9 = enlarge phslf_obs_wra cap
+  if lt r9 0
+    ret PHSLF_ERR_OVF
+  end
+  r10 = enlarge phslf_obs_wrt cap
+  if lt r10 0
+    ret PHSLF_ERR_OVF
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_obs_ensure_cap need ulong to ulong
+  cur = get phslf_obs_meta 3
+  if le need cur
+    ret PHSLF_OK
+  end
+  cap = cur
+  if eq cap 0
+    cap = ulong 16
+  end
+  while lt cap need bound 32
+    cap = shl cap 1
+  end
+  rc = phslf_obs_grow_half cap
+  if ne rc PHSLF_OK
+    phslf_obs_raise_alarm PHSLF_ERR_OVF
+    ret rc
+  end
+  rc2 = phslf_obs_grow_rest cap
+  if ne rc2 PHSLF_OK
+    phslf_obs_raise_alarm PHSLF_ERR_OVF
+    ret rc2
+  end
+  put phslf_obs_meta 3 cap
+  ret PHSLF_OK
+end
+
+fn phslf_obs_init mode ulong to ulong
+  if gt mode PHSLF_MODE_DISCOVER_OFFLINE
+    phslf_obs_raise_alarm PHSLF_ERR_DOMAIN
+    ret PHSLF_ERR_DOMAIN
+  end
+  cur_cap = get phslf_obs_meta 3
+  for i ulong 8 bound 8
+    put phslf_obs_meta i ulong 0
+  end
+  put phslf_obs_meta 0 mode
+  put phslf_obs_meta 1 ulong 1
+  put phslf_obs_meta 3 cur_cap
+  for j ulong 12 bound 12
+    put phslf_obs_st_m j ulong 0
+  end
+  for k ulong 4 bound 4
+    put phslf_obs_st_w k ulong 0
+  end
+  for b ulong 32 bound 32
+    put phslf_obs_st_id b uchar 0
+  end
+  put phslf_obs_st_th 0 long 0
+  put phslf_obs_st_th 1 long 0
+  note In PHSLF_MODE_OFF, perform zero runtime pool allocations
+  if eq mode PHSLF_MODE_OFF
+    ret PHSLF_OK
+  end
+  ret phslf_obs_ensure_cap 16
+end
+
+fn phslf_mode_get to ulong
+  ret get phslf_obs_meta 0
+end
+
+fn phslf_mode_set mode ulong to ulong
+  if gt mode PHSLF_MODE_DISCOVER_OFFLINE
+    phslf_obs_raise_alarm PHSLF_ERR_DOMAIN
+    ret PHSLF_ERR_DOMAIN
+  end
+  put phslf_obs_meta 0 mode
+  if ne mode PHSLF_MODE_OFF
+    if eq get phslf_obs_meta 3 0
+      rc = phslf_obs_ensure_cap 16
+      if ne rc PHSLF_OK
+        ret rc
+      end
+    end
+  end
+  ret PHSLF_OK
+end
+
+note Zero-overhead fast check for PHSLF_MODE_OFF pass-through
+fn phslf_mode_is_off to bool
+  if eq get phslf_obs_meta 0 PHSLF_MODE_OFF
+    put phslf_obs_meta 5 add get phslf_obs_meta 5 1
+    ret true
+  end
+  ret false
+end
+
+note Check whether timescale (A/B/C) is permitted in current operating mode
+fn phslf_mode_allows_timescale tscale ulong to bool
+  m = get phslf_obs_meta 0
+  if eq tscale PHSLF_TSCALE_A_SELECT
+    if eq m PHSLF_MODE_ADAPT_VERIFIED
+      ret true
+    end
+    if eq m PHSLF_MODE_DISCOVER_OFFLINE
+      ret true
+    end
+    ret false
+  end
+  if eq tscale PHSLF_TSCALE_B_SESSION
+    if eq m PHSLF_MODE_ADAPT_VERIFIED
+      ret true
+    end
+    if eq m PHSLF_MODE_DISCOVER_OFFLINE
+      ret true
+    end
+    ret false
+  end
+  if eq tscale PHSLF_TSCALE_C_OFFLINE
+    if eq m PHSLF_MODE_DISCOVER_OFFLINE
+      ret true
+    end
+    ret false
+  end
+  ret false
+end
+
+fn phslf_obs_stage_sem sem view uchar * to ulong
+  if ne len sem 32
+    phslf_obs_raise_alarm PHSLF_ERR_DOMAIN
+    ret PHSLF_ERR_DOMAIN
+  end
+  nz = uchar 0
+  for i ulong 32 bound 32
+    b = get sem i
+    put phslf_obs_st_id i b
+    nz = or nz b
+  end
+  if eq nz uchar 0
+    phslf_obs_raise_alarm PHSLF_ERR_DOMAIN
+    ret PHSLF_ERR_DOMAIN
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_obs_stage_timing lat_ns ulong energy_uj ulong energy_tag ulong verify_ns ulong opt_ns ulong tid ulong to ulong
+  if gt energy_tag PHSLF_ENERGY_MEASURED
+    phslf_obs_raise_alarm PHSLF_ERR_DOMAIN
+    ret PHSLF_ERR_DOMAIN
+  end
+  if gt energy_uj 0
+    if eq energy_tag PHSLF_ENERGY_NONE
+      phslf_obs_raise_alarm PHSLF_ERR_DIM
+      ret PHSLF_ERR_DIM
+    end
+  end
+  put phslf_obs_st_m 0 lat_ns
+  put phslf_obs_st_m 1 energy_uj
+  put phslf_obs_st_m 2 energy_tag
+  put phslf_obs_st_m 8 verify_ns
+  put phslf_obs_st_m 9 opt_ns
+  put phslf_obs_st_m 11 tid
+  ret PHSLF_OK
+end
+
+fn phslf_obs_stage_work mem_move ulong mem_alloc ulong repeats ulong branches ulong iters ulong err_ulp ulong to void
+  put phslf_obs_st_m 3 mem_move
+  put phslf_obs_st_m 4 mem_alloc
+  put phslf_obs_st_m 5 repeats
+  put phslf_obs_st_m 6 branches
+  put phslf_obs_st_m 7 iters
+  put phslf_obs_st_m 10 err_ulp
+end
+
+fn phslf_obs_stage_w4 wp ulong wn ulong wra ulong wrt ulong therm_mk long to void
+  put phslf_obs_st_w 0 wp
+  put phslf_obs_st_w 1 wn
+  put phslf_obs_st_w 2 wra
+  put phslf_obs_st_w 3 wrt
+  put phslf_obs_st_th 0 therm_mk
+end
+
+fn phslf_obs_sem_match slot ulong to bool
+  base = mul slot 32
+  diff = uchar 0
+  for i ulong 32 bound 32
+    a = get phslf_obs_sem add base i
+    b = get phslf_obs_st_id i
+    d = xor a b
+    diff = or diff d
+  end
+  ret eq diff uchar 0
+end
+
+fn phslf_obs_find_slot to ulong
+  cnt = get phslf_obs_meta 2
+  for s ulong cnt bound 65536
+    if phslf_obs_sem_match s
+      ret s
+    end
+  end
+  ret PHSLF_NONE_IDX
+end
+
+fn phslf_obs_init_slot s ulong to void
+  base = mul s 32
+  for i ulong 32 bound 32
+    put phslf_obs_sem add base i get phslf_obs_st_id i
+  end
+  put phslf_obs_calls s ulong 0
+  put phslf_obs_ns_sum s ulong 0
+  put phslf_obs_ns_min s ulong 18446744073709551615
+  put phslf_obs_ns_max s ulong 0
+  put phslf_obs_uj_sum s ulong 0
+  put phslf_obs_uj_tag s PHSLF_ENERGY_NONE
+  put phslf_obs_mem_move s ulong 0
+  put phslf_obs_mem_alloc s ulong 0
+  put phslf_obs_repeats s ulong 0
+  put phslf_obs_branches s ulong 0
+  put phslf_obs_iters s ulong 0
+  put phslf_obs_ver_ns s ulong 0
+  put phslf_obs_opt_ns s ulong 0
+  put phslf_obs_max_ulp s ulong 0
+  put phslf_obs_tid s ulong 0
+  put phslf_obs_therm_mk s long 0
+  put phslf_obs_wp s ulong 0
+  put phslf_obs_wn s ulong 0
+  put phslf_obs_wra s ulong 0
+  put phslf_obs_wrt s ulong 0
+end
+
+fn phslf_obs_merge_energy s ulong uj ulong etag ulong to void
+  put phslf_obs_uj_sum s add get phslf_obs_uj_sum s uj
+  prev = get phslf_obs_uj_tag s
+  if eq etag PHSLF_ENERGY_NONE
+    ret
+  end
+  if eq prev PHSLF_ENERGY_NONE
+    put phslf_obs_uj_tag s etag
+    ret
+  end
+  note Epistemic non-promotion: MEASURED + MODELED -> MODELED
+  if lt etag prev
+    put phslf_obs_uj_tag s etag
+  end
+end
+
+fn phslf_obs_commit to ulong
+  if phslf_mode_is_off
+    ret PHSLF_OK
+  end
+  s = phslf_obs_find_slot
+  if eq s PHSLF_NONE_IDX
+    cnt = get phslf_obs_meta 2
+    rc = phslf_obs_ensure_cap add cnt 1
+    if ne rc PHSLF_OK
+      ret rc
+    end
+    s = cnt
+    phslf_obs_init_slot s
+    put phslf_obs_meta 2 add cnt 1
+  end
+  lns = get phslf_obs_st_m 0
+  put phslf_obs_calls s add get phslf_obs_calls s 1
+  put phslf_obs_ns_sum s add get phslf_obs_ns_sum s lns
+  if lt lns get phslf_obs_ns_min s
+    put phslf_obs_ns_min s lns
+  end
+  if gt lns get phslf_obs_ns_max s
+    put phslf_obs_ns_max s lns
+  end
+  phslf_obs_merge_energy s get phslf_obs_st_m 1 get phslf_obs_st_m 2
+  put phslf_obs_mem_move s add get phslf_obs_mem_move s get phslf_obs_st_m 3
+  put phslf_obs_mem_alloc s add get phslf_obs_mem_alloc s get phslf_obs_st_m 4
+  put phslf_obs_repeats s add get phslf_obs_repeats s get phslf_obs_st_m 5
+  put phslf_obs_branches s add get phslf_obs_branches s get phslf_obs_st_m 6
+  put phslf_obs_iters s add get phslf_obs_iters s get phslf_obs_st_m 7
+  put phslf_obs_ver_ns s add get phslf_obs_ver_ns s get phslf_obs_st_m 8
+  put phslf_obs_opt_ns s add get phslf_obs_opt_ns s get phslf_obs_st_m 9
+  ulp = get phslf_obs_st_m 10
+  if gt ulp get phslf_obs_max_ulp s
+    put phslf_obs_max_ulp s ulp
+  end
+  put phslf_obs_tid s get phslf_obs_st_m 11
+  put phslf_obs_therm_mk s add get phslf_obs_therm_mk s get phslf_obs_st_th 0
+  put phslf_obs_wp s add get phslf_obs_wp s get phslf_obs_st_w 0
+  put phslf_obs_wn s add get phslf_obs_wn s get phslf_obs_st_w 1
+  put phslf_obs_wra s add get phslf_obs_wra s get phslf_obs_st_w 2
+  put phslf_obs_wrt s add get phslf_obs_wrt s get phslf_obs_st_w 3
+  put phslf_obs_meta 4 add get phslf_obs_meta 4 1
+  ret PHSLF_OK
+end
+
+note OM-3 Computational W4 projections for slot s
+fn phslf_obs_w4_live s ulong to ulong
+  if ge s get phslf_obs_meta 2
+    ret 0
+  end
+  ret add get phslf_obs_wp s get phslf_obs_wn s
+end
+
+fn phslf_obs_w4_total s ulong to ulong
+  if ge s get phslf_obs_meta 2
+    ret 0
+  end
+  a = add get phslf_obs_wp s get phslf_obs_wn s
+  b = add get phslf_obs_wra s get phslf_obs_wrt s
+  ret add a b
+end
+
+fn phslf_obs_w4_net s ulong to long
+  if ge s get phslf_obs_meta 2
+    ret 0
+  end
+  ret sub long get phslf_obs_wp s long get phslf_obs_wn s
+end
+
+fn phslf_obs_w4_tension s ulong to ulong
+  if ge s get phslf_obs_meta 2
+    ret 0
+  end
+  wp = get phslf_obs_wp s
+  wn = get phslf_obs_wn s
+  if lt wp wn
+    ret wp
+  end
+  ret wn
+end
+
+note OM-3 ObserverMask safety guards
+fn phslf_obs_sign_cert_guard wp ulong wn ulong wrt ulong mask ulong to ulong
+  if ne and mask PHSLF_OBS_SIGN_REQ PHSLF_OBS_SIGN_REQ
+    ret PHSLF_ERR_OBS
+  end
+  lo = sub sub long wp long wn long wrt
+  if le lo 0
+    ret PHSLF_ERR_OBS
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_obs_signed_elim_guard mask ulong to ulong
+  if ne and mask PHSLF_OBS_NON_NET 0
+    ret PHSLF_ERR_OBS
+  end
+  if eq and mask PHSLF_OBS_NET 0
+    ret PHSLF_ERR_OBS
+  end
+  ret PHSLF_OK
+end
