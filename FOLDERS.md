@@ -60,6 +60,10 @@ Rules:
 - kernels/om2/CASE.om is kernels/CASE.om plus one om2 line and out spelled obuf, checked by run.om and never generated at run time
 - the drivers are Omega (conductor.om, run.om, selftest.om); a control counts as detected only on a valid run whose output differs, and run exits 1 when any conductor invocation fails
 
+## `bench/q36_conformance/`
+
+Q36 forced-prefix numerical diagnostics in seeded Omega. The host fixtures, scalar checkpoint evaluator, trace importers and Evidentia checks run independently of the optional GB10 probes. Use fresh output directories. Operator captures, private prompts and checkpoints stay outside this tree.
+
 ## `bench/prime_race/`
 
 AIEN Prime Drag Race implementation side: the shared protocol helper (command line, timed loop, report, canonical bitmap export) and the conventional CPU baseline sieve that other entries are checked and compared against
