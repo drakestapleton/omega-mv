@@ -30,7 +30,20 @@ const TI_OP_BF16_GEMV_K5120 ulong 13
 const TI_OP_ADDNORM_5120 ulong 14
 const TI_OP_ATTN256_PART ulong 15
 const TI_OP_TSNC_MLP_DECODE ulong 16
-const TI_OP_COUNT ulong 16
+const TI_OP_COOP_VEC_MATVEC ulong 17
+const TI_OP_QUANT_INT4_GEMM ulong 18
+const TI_OP_FLASH_ATTN_COOP ulong 19
+const TI_OP_TSNC_MLP_TRAIN_STEP ulong 20
+const TI_OP_COUNT ulong 20
+
+note Multi-buffer binding kinds & element types for WGSL/SPIR-V compute ABI
+const TI_BIND_RO ulong 0
+const TI_BIND_RW ulong 1
+const TI_BIND_UNIFORM ulong 2
+const TI_ELEM_U32 ulong 0
+const TI_ELEM_F32 ulong 1
+const TI_ELEM_VEC4F ulong 2
+const TI_BIND_MAX ulong 16
 
 note Node semantic flags
 const TI_NF_BITSHIFT ulong 1
@@ -79,6 +92,12 @@ note Canonical 32-byte order-independent SEMANTIC_ID (FIPS 180-4 SHA-256)
 global ti_sem_id uchar 32
 global ti_ser_pos ulong 1
 
+note Multi-buffer binding descriptor table (slots 0..15)
+global ti_bind_cnt ulong 1
+global ti_bind_slot ulong 16
+global ti_bind_kind ulong 16
+global ti_bind_elem ulong 16
+
 text ti_s_op1 "fp8_gemv"
 text ti_s_op2 "mxfp4_gemv"
 text ti_s_op3 "rope_f32"
@@ -95,6 +114,10 @@ text ti_s_op13 "bf16_gemv_k5120"
 text ti_s_op14 "addnorm_5120"
 text ti_s_op15 "attn256_part"
 text ti_s_op16 "tsnc_mlp_decode"
+text ti_s_op17 "coop_vec_matvec"
+text ti_s_op18 "quant_int4_gemm"
+text ti_s_op19 "flash_attn_coop"
+text ti_s_op20 "tsnc_mlp_train_step"
 text ti_s_unk "unknown"
 text ti_s_oxir "OXIR1"
 
@@ -159,9 +182,50 @@ fn tiReset to void
   put ti_obs_mask 0 1
   put ti_dom_units 0 1
   put ti_extra_regs 0 0
+  put ti_bind_cnt 0 0
   for j ulong 32
     put ti_sem_id j uchar 0
   end
+end
+
+fn ti_bind_reset to void
+  put ti_bind_cnt 0 0
+end
+
+fn ti_bind_add slot ulong kind ulong elem ulong to void
+  c = get ti_bind_cnt 0
+  if ge c TI_BIND_MAX
+    ret
+  end
+  put ti_bind_slot c slot
+  put ti_bind_kind c kind
+  put ti_bind_elem c elem
+  put ti_bind_cnt 0 add c 1
+end
+
+fn tiBindCount to ulong
+  ret get ti_bind_cnt 0
+end
+
+fn tiBindSlot idx ulong to ulong
+  if ge idx get ti_bind_cnt 0
+    ret 0
+  end
+  ret get ti_bind_slot idx
+end
+
+fn tiBindKind idx ulong to ulong
+  if ge idx get ti_bind_cnt 0
+    ret 0
+  end
+  ret get ti_bind_kind idx
+end
+
+fn tiBindElem idx ulong to ulong
+  if ge idx get ti_bind_cnt 0
+    ret 0
+  end
+  ret get ti_bind_elem idx
 end
 
 fn ti_add_node prim ulong stage ulong m ulong n ulong k ulong to ulong
@@ -260,6 +324,18 @@ fn tiFindOp buf view uchar * blen ulong to ulong
   if ti_str_eq buf blen ti_s_op16
     ret TI_OP_TSNC_MLP_DECODE
   end
+  if ti_str_eq buf blen ti_s_op17
+    ret TI_OP_COOP_VEC_MATVEC
+  end
+  if ti_str_eq buf blen ti_s_op18
+    ret TI_OP_QUANT_INT4_GEMM
+  end
+  if ti_str_eq buf blen ti_s_op19
+    ret TI_OP_FLASH_ATTN_COOP
+  end
+  if ti_str_eq buf blen ti_s_op20
+    ret TI_OP_TSNC_MLP_TRAIN_STEP
+  end
   ret TI_OP_NONE
 end
 
@@ -326,6 +402,22 @@ fn tiWriteOpName fd int opId ulong to void
   end
   if eq opId TI_OP_TSNC_MLP_DECODE
     ctWriteAll fd ti_s_op16
+    ret
+  end
+  if eq opId TI_OP_COOP_VEC_MATVEC
+    ctWriteAll fd ti_s_op17
+    ret
+  end
+  if eq opId TI_OP_QUANT_INT4_GEMM
+    ctWriteAll fd ti_s_op18
+    ret
+  end
+  if eq opId TI_OP_FLASH_ATTN_COOP
+    ctWriteAll fd ti_s_op19
+    ret
+  end
+  if eq opId TI_OP_TSNC_MLP_TRAIN_STEP
+    ctWriteAll fd ti_s_op20
     ret
   end
   ctWriteAll fd ti_s_unk
@@ -520,6 +612,86 @@ fn ti_build_tsnc_mlp_decode to void
   ti_set_node_meta n2 12 0 TI_NF_CONTRACTION_OFF n1
   n3 = ti_add_node TI_PRIM_ORDERED_REDUCE 3 9 1 32
   ti_set_node_meta n3 9 0 TI_NF_CONTRACTION_OFF n2
+  ti_bind_reset
+  ti_bind_add 0 TI_BIND_UNIFORM TI_ELEM_U32
+  ti_bind_add 1 TI_BIND_RO TI_ELEM_U32
+  ti_bind_add 2 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 3 TI_BIND_RW TI_ELEM_U32
+end
+
+note Recipe 17: Cooperative Vector Matrix-Vector Multiply (multi-buffer)
+fn ti_build_coop_vec_matvec to void
+  put ti_op_id 0 TI_OP_COOP_VEC_MATVEC
+  put ti_acc_regs 0 16
+  ti_set_reqs 4096 256 0 0 2048
+  n0 = ti_add_node TI_PRIM_SYSTOLIC_MMA 0 32 1 32
+  ti_set_node_meta n0 12 2048 TI_NF_CONTRACTION_OFF TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_ORDERED_REDUCE 1 32 1 32
+  ti_set_node_meta n1 8 2048 TI_NF_CONTRACTION_OFF n0
+  ti_bind_reset
+  ti_bind_add 0 TI_BIND_UNIFORM TI_ELEM_U32
+  ti_bind_add 1 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 2 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 3 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 4 TI_BIND_RW TI_ELEM_F32
+end
+
+note Recipe 18: Quantized INT4 GEMM
+fn ti_build_quant_int4_gemm to void
+  put ti_op_id 0 TI_OP_QUANT_INT4_GEMM
+  put ti_acc_regs 0 16
+  ti_set_reqs 8192 512 0 0 2560
+  n0 = ti_add_node TI_PRIM_BIT_UNPACK 0 16 16 64
+  ti_set_node_meta n0 10 4096 or TI_NF_BITSHIFT TI_NF_CONTRACTION_OFF TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_SYSTOLIC_MMA 1 16 16 64
+  ti_set_node_meta n1 12 4096 TI_NF_CONTRACTION_OFF n0
+  ti_bind_reset
+  ti_bind_add 0 TI_BIND_UNIFORM TI_ELEM_U32
+  ti_bind_add 1 TI_BIND_RO TI_ELEM_U32
+  ti_bind_add 2 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 3 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 4 TI_BIND_RW TI_ELEM_F32
+end
+
+note Recipe 19: Cooperative Flash Attention
+fn ti_build_flash_attn_coop to void
+  put ti_op_id 0 TI_OP_FLASH_ATTN_COOP
+  put ti_acc_regs 0 16
+  ti_set_reqs 16384 512 0 0 3072
+  n0 = ti_add_node TI_PRIM_PERSISTENT_LOOP 0 16 16 64
+  ti_set_node_meta n0 8 4096 or TI_NF_PERSISTENT TI_NF_CAUSAL TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_SYSTOLIC_MMA 1 16 16 64
+  ti_set_node_meta n1 12 8192 or TI_NF_CAUSAL TI_NF_CONTRACTION_OFF n0
+  n2 = ti_add_node TI_PRIM_ORDERED_REDUCE 2 16 16 64
+  ti_set_node_meta n2 8 4096 TI_NF_CONTRACTION_OFF n1
+  ti_bind_reset
+  ti_bind_add 0 TI_BIND_UNIFORM TI_ELEM_U32
+  ti_bind_add 1 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 2 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 3 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 4 TI_BIND_RW TI_ELEM_F32
+end
+
+note Recipe 20: TSNC GPU-Resident Training Step (3-pass deterministic fwd+bwd, workgroup reduce, Adam)
+fn ti_build_tsnc_mlp_train_step to void
+  put ti_op_id 0 TI_OP_TSNC_MLP_TRAIN_STEP
+  put ti_acc_regs 0 16
+  ti_set_reqs 8192 512 0 0 4096
+  n0 = ti_add_node TI_PRIM_BIT_UNPACK 0 1 12 4
+  ti_set_node_meta n0 12 0 TI_NF_BITSHIFT TI_NO_DEP
+  n1 = ti_add_node TI_PRIM_SYSTOLIC_MMA 1 64 1 12
+  ti_set_node_meta n1 14 4096 TI_NF_CONTRACTION_OFF n0
+  n2 = ti_add_node TI_PRIM_ORDERED_REDUCE 2 64 1 64
+  ti_set_node_meta n2 12 4096 TI_NF_CONTRACTION_OFF n1
+  n3 = ti_add_node TI_PRIM_PERSISTENT_LOOP 3 64 1 1
+  ti_set_node_meta n3 8 0 or TI_NF_PERSISTENT TI_NF_CONTRACTION_OFF n2
+  ti_bind_reset
+  ti_bind_add 0 TI_BIND_UNIFORM TI_ELEM_U32
+  ti_bind_add 1 TI_BIND_RO TI_ELEM_F32
+  ti_bind_add 2 TI_BIND_RW TI_ELEM_F32
+  ti_bind_add 3 TI_BIND_RW TI_ELEM_F32
+  ti_bind_add 4 TI_BIND_RW TI_ELEM_F32
+  ti_bind_add 5 TI_BIND_RW TI_ELEM_F32
 end
 
 fn tiBuildRecipe opId ulong swapOrd ulong to bool
@@ -586,6 +758,22 @@ fn tiBuildRecipe opId ulong swapOrd ulong to bool
   end
   if eq opId TI_OP_TSNC_MLP_DECODE
     ti_build_tsnc_mlp_decode
+    ret true
+  end
+  if eq opId TI_OP_COOP_VEC_MATVEC
+    ti_build_coop_vec_matvec
+    ret true
+  end
+  if eq opId TI_OP_QUANT_INT4_GEMM
+    ti_build_quant_int4_gemm
+    ret true
+  end
+  if eq opId TI_OP_FLASH_ATTN_COOP
+    ti_build_flash_attn_coop
+    ret true
+  end
+  if eq opId TI_OP_TSNC_MLP_TRAIN_STEP
+    ti_build_tsnc_mlp_train_step
     ret true
   end
   ret false

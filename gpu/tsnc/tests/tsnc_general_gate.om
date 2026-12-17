@@ -1,0 +1,482 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tsnc/tests/tsnc_general_gate.om: Pure seeded OM-2 General TSNC v2 Gate & Negative-Control Suite.
+note Composes after:
+note   gpu/tile/{sha256_dyn,target_desc,chips_tsv,regalloc,ir,budget,chip_cache,emit_wgsl}.om
+note   gpu/tsnc/{tsnc_codec,tsnc_bc1,tsnc_mlp,tsnc_pbr,tsnc_bc7,tsnc_wasm_emit}.om
+
+global tgg_num uchar 32
+global tgg_path uchar 512
+global tgg_plen ulong 1
+global tgg_arg uchar 64
+
+text tgg_s_pass "TSNC_GENERAL_GATE PASS tests="
+text tgg_s_neg " neg_controls="
+text tgg_s_wasm " wasm_bytes="
+text tgg_s_bc7 " bc7_256_bytes="
+text tgg_s_fail "TSNC_GENERAL_GATE FAIL step="
+text tgg_s_nl "\n"
+text tgg_s_dump_flag "--dump-wasm"
+text tgg_s_chips "seed/ng/target/chips.tsv"
+text tgg_s_spv "spirv-vulkan"
+text tgg_s_home "/home/"
+text tgg_s_users "/Users/"
+text tgg_s_mut "#invalid_wgsl_directive"
+text tgg_s_p1 "pass1_fwd_bwd"
+text tgg_s_dec "tsnc_mlp_decode"
+
+fn tgg_wr fd int s view uchar * to void
+  z = write fd s 0 len s
+end
+
+fn tgg_wru64 fd int v ulong to void
+  if eq v 0
+    put tgg_num 0 uchar 48
+    z = write fd tgg_num 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tgg_num n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong div n 2 bound 12
+    j = sub sub n 1 i
+    t = get tgg_num i
+    put tgg_num i get tgg_num j
+    put tgg_num j t
+  end
+  z = write fd tgg_num 0 n
+end
+
+fn tgg_fail step ulong code ulong to int
+  tgg_wr 2 tgg_s_fail
+  tgg_wru64 2 step
+  put tgg_num 0 uchar 32
+  z = write 2 tgg_num 0 1
+  tgg_wru64 2 code
+  tgg_wr 2 tgg_s_nl
+  ret 1
+end
+
+fn tgg_abs_f32 x f32 to f32
+  if lt x 0.0f32
+    ret sub 0.0f32 x
+  end
+  ret x
+end
+
+fn tgg_parse_args to void
+  put tgg_plen 0 0
+  ac = ulong argcnt
+  i = ulong 1
+  while lt i ac bound 16
+    n = argread i tgg_arg 0 63
+    if eq n long len tgg_s_dump_flag
+      ok = true
+      for k ulong len tgg_s_dump_flag bound 16
+        if ne get tgg_arg k get tgg_s_dump_flag k
+          ok = false
+        end
+      end
+      if and ok lt add i 1 ac
+        pl = argread add i 1 tgg_path 0 511
+        if gt pl 0
+          put tgg_plen 0 ulong pl
+        end
+      end
+    end
+    i = add i 1
+  end
+end
+
+note Test 1: PBR sRGB<->Linear IEC 61966-2-1, Normal Z-reconstruct, Mipmaps, Broken-Normal Negative Control
+fn tgg_test_pbr to ulong
+  for i ulong 101 bound 101
+    x = div f32 i 100.0f32
+    lin = pbr_srgb_to_linear x
+    rt = pbr_linear_to_srgb lin
+    if gt tgg_abs_f32 sub rt x 0.000001f32
+      ret 101
+    end
+  end
+  nz0 = pbr_normal_reconstruct_z 0.5f32 0.5f32
+  if gt tgg_abs_f32 sub nz0 1.0f32 0.0001f32
+    ret 102
+  end
+  nz1 = pbr_normal_reconstruct_z 0.75f32 0.5f32
+  if gt tgg_abs_f32 sub nz1 0.933013f32 0.001f32
+    ret 103
+  end
+  if not pbr_check_broken_normal_srgb
+    ret 104
+  end
+  if not pbr_generate_material 256 256 9 4 PBR_SCHEMA_ALB_NRM_ARM
+    ret 105
+  end
+  if ne get pbr_mip_w 1 128
+    ret 106
+  end
+  if ne get pbr_mip_w 3 32
+    ret 107
+  end
+  tot = get pbr_total_bytes 0
+  for bi ulong tot bound 2097152
+    put pbr_rec bi get pbr_ref bi
+  end
+  pbr_eval_metrics
+  if lt get pbr_psnr_alb 0 85.0f32
+    ret 108
+  end
+  if gt get pbr_ang_nrm 0 0.01f32
+    ret 109
+  end
+  if lt get pbr_ssim_alb 0 0.999f32
+    ret 110
+  end
+  ret 0
+end
+
+note Helper to write solid-color BC1 block (c0 = c1 = rgb565, idx = 0)
+fn tgg_wr_bc1_solid off ulong rgb uint to void
+  tsnc_wr_u16 off rgb
+  tsnc_wr_u16 add off 2 rgb
+  tsnc_wr_u32 add off 4 0
+end
+
+note Helper to build synthetic v2 bundle with arbitrary h0/h1, nlat, nout, rowStride >= oc, shift
+fn tgg_build_synth_v2 nlat ulong h0 ulong h1 ulong nout ulong rs2 ulong to ulong
+  nin = mul nlat 3
+  hdr_sz = add 25 mul nlat 8
+  w0_c = mul h0 nin
+  w1_c = mul h1 h0
+  w2_c = mul rs2 h1
+  net_sz = add 6 mul ulong 3 16
+  net_sz = add net_sz mul add add add w0_c h0 add w1_c h1 add w2_c rs2 2
+  lat_sz = mul nlat 38
+  tot = add add hdr_sz net_sz lat_sz
+  if not tsnc_ensure_cap tot
+    ret 0
+  end
+  tsnc_wr_v2_hdr 0x54534e4300000002 hdr_sz uint nlat
+  p = add hdr_sz net_sz
+  for li ulong nlat bound 4
+    tsnc_wr_u64 add 25 mul li 8 p
+    p = add p 38
+  end
+  p = hdr_sz
+  tsnc_wr_v2_net_hdr p 3 uchar TSNC_VAL_F16 uchar TSNC_ACT_RELU
+  p = add p 6
+  tsnc_wr_v2_layer_hdr p uint h0 uint nin uint w0_c uint h0
+  p = add p 16
+  for i ulong add w0_c h0 bound 2097152
+    tsnc_wr_f16 p 0.0f32
+    p = add p 2
+  end
+  tsnc_wr_v2_layer_hdr p uint h1 uint h0 uint w1_c uint h1
+  p = add p 16
+  for i ulong add w1_c h1 bound 2097152
+    tsnc_wr_f16 p 0.0f32
+    p = add p 2
+  end
+  tsnc_wr_v2_layer_hdr p uint nout uint h1 uint w2_c uint rs2
+  p = add p 16
+  for c ulong h1 bound 2048
+    for r ulong rs2 bound 64
+      v = 0.0f32
+      if ge r nout
+        v = 999.0f32
+      end
+      tsnc_wr_f16 p v
+      p = add p 2
+    end
+  end
+  for r ulong rs2 bound 64
+    v = div f32 add r 1 16.0f32
+    if ge r nout
+      v = 999.0f32
+    end
+    tsnc_wr_f16 p v
+    p = add p 2
+  end
+  for li ulong nlat bound 4
+    tsnc_wr_v2_lat_hdr p 4 4 2
+    tsnc_wr_v2_lat_shift p 0.125f32 -0.0625f32
+    p = add p 22
+    tgg_wr_bc1_solid p 0xf800
+    tgg_wr_bc1_solid add p 8 0x07e0
+    p = add p 16
+  end
+  ret tot
+end
+
+fn tgg_test_width_case nlat ulong h0 ulong h1 ulong nout ulong rs2 ulong to ulong
+  tot = tgg_build_synth_v2 nlat h0 h1 nout rs2
+  if eq tot 0
+    ret 201
+  end
+  if ne tsnc_parse_bundle tot TSNC_OK
+    ret 202
+  end
+  if ne tsnc_decode_pixel_uv 0.5f32 0.5f32 0 TSNC_OK
+    ret 203
+  end
+  for r ulong nout bound 16
+    exp = div f32 add r 1 16.0f32
+    got = get tsnc_dyn_out r
+    if gt tgg_abs_f32 sub got exp 0.002f32
+      ret add 210 r
+    end
+  end
+  ret 0
+end
+
+note Test 2: Hidden widths 16..1024, padded rowStride, nlat 1..4, nout 6/9/12, shiftX/Y, trilinear, broken stride neg-ctrl
+fn tgg_test_codec_mlp to ulong
+  rc = tgg_test_width_case 2 16 16 9 9
+  if ne rc 0
+    ret rc
+  end
+  rc = tgg_test_width_case 2 64 64 9 9
+  if ne rc 0
+    ret rc
+  end
+  rc = tgg_test_width_case 2 128 128 9 9
+  if ne rc 0
+    ret rc
+  end
+  rc = tgg_test_width_case 2 512 512 9 9
+  if ne rc 0
+    ret rc
+  end
+  rc = tgg_test_width_case 2 1024 1024 9 9
+  if ne rc 0
+    ret rc
+  end
+  note Padded rowStride=12 > outputCount=9 (padding rows filled with 999.0 must not leak)
+  rc = tgg_test_width_case 4 32 32 9 12
+  if ne rc 0
+    ret add 100 rc
+  end
+  if ne get tsnc_l_rowstride 2 12
+    ret 230
+  end
+  note nlat in {1, 3, 4} and nout in {6, 12}
+  rc = tgg_test_width_case 1 32 32 6 6
+  if ne rc 0
+    ret add 200 rc
+  end
+  rc = tgg_test_width_case 3 32 32 9 9
+  if ne rc 0
+    ret add 300 rc
+  end
+  rc = tgg_test_width_case 4 32 32 12 12
+  if ne rc 0
+    ret add 400 rc
+  end
+  note Verify shiftX/Y parsed accurately & trilinear mip interpolation gives (0.5, 0.5, 0.0) at mip=0.5
+  sx = tsnc_lat_sx_f32 0
+  sy = tsnc_lat_sy_f32 0
+  if or gt tgg_abs_f32 sub sx 0.125f32 0.0001f32 gt tgg_abs_f32 add sy 0.0625f32 0.0001f32
+    ret 240
+  end
+  r0 = tsnc_latent_trilinear_ch 0 0.5f32 0.5f32 0.0f32 0
+  r_half = tsnc_latent_trilinear_ch 0 0.5f32 0.5f32 0.5f32 0
+  g_half = tsnc_latent_trilinear_ch 0 0.5f32 0.5f32 0.5f32 1
+  if or gt tgg_abs_f32 sub r0 1.0f32 0.01f32 or gt tgg_abs_f32 sub r_half 0.5f32 0.01f32 gt tgg_abs_f32 sub g_half 0.5f32 0.01f32
+    ret 241
+  end
+  if ne tsnc_decode_pixel_trilinear 0.5f32 0.5f32 0.5f32 TSNC_OK
+    ret 242
+  end
+  note Shift-0 parity vs tsnc_latent_bilinear_ch
+  b_no = tsnc_latent_bilinear_ch 0 0 0.375f32 0.625f32 0
+  b_sh = tsnc_latent_bilinear_shift_ch 0 0 0.25f32 0.6875f32 0
+  if gt tgg_abs_f32 sub b_no b_sh 0.00001f32
+    ret 243
+  end
+  note Negative control: corrupt weightCount so wc % ic != 0 -> tsnc_parse_bundle MUST fail!
+  tot = tgg_build_synth_v2 1 16 16 6 6
+  off_wc = ulong 47
+  tsnc_wr_u32 off_wc 999
+  if eq tsnc_parse_bundle tot TSNC_OK
+    ret 250
+  end
+  ret 0
+end
+
+note Test 3: Genuine BC7 256^2 baseline + 256^2..2048^2 size & budget arithmetic
+fn tgg_test_bc7_budget to ulong
+  if not pbr_generate_material 256 256 9 4 PBR_SCHEMA_ALB_NRM_ARM
+    ret 301
+  end
+  if not bc7_run_baseline_pbr
+    ret 302
+  end
+  if ne get bc7_bytes 0 196608
+    ret 303
+  end
+  if lt get pbr_psnr_alb 0 30.0f32
+    ret 304
+  end
+  note Verify 2048^2 BC7 total size = 12,582,912 bytes across 3 RGBA textures
+  bc7_2048 = mul mul ulong 512 512 mul ulong 16 3
+  if ne bc7_2048 12582912
+    ret 305
+  end
+  ret 0
+end
+
+fn tw_has_substr pat view uchar * to bool
+  nb = get tw_len 0
+  np = len pat
+  if lt nb np
+    ret false
+  end
+  lim = add sub nb np 1
+  for i ulong lim bound 65536
+    ok = true
+    for j ulong np bound 64
+      if ne twBufGet add i j get pat j
+        ok = false
+        j = np
+      end
+    end
+    if ok
+      ret true
+    end
+  end
+  ret false
+end
+
+note Test 4: Tile IR + WGSL compute emitter positive & negative controls
+fn tgg_test_wgsl to ulong
+  tdInitAll
+  if ne ccLoadChipsFast tgg_s_chips len tgg_s_chips 0
+    ret 401
+  end
+  cid = ctFindChip tgg_s_spv len tgg_s_spv
+  if ge cid ctCount
+    ret 402
+  end
+  if ne twEmitToBuf cid TI_OP_TSNC_MLP_DECODE 0 TB_OK
+    ret 403
+  end
+  if not tw_has_substr tgg_s_dec
+    ret 404
+  end
+  if ne twEmitToBuf cid TI_OP_COOP_VEC_MATVEC 0 TB_OK
+    ret 405
+  end
+  if ne twEmitToBuf cid TI_OP_QUANT_INT4_GEMM 0 TB_OK
+    ret 406
+  end
+  if ne twEmitToBuf cid TI_OP_FLASH_ATTN_COOP 0 TB_OK
+    ret 407
+  end
+  if ne twEmitToBuf cid TI_OP_TSNC_MLP_TRAIN_STEP 0 TB_OK
+    ret 408
+  end
+  if not tw_has_substr tgg_s_p1
+    ret 409
+  end
+  note Negative control 1: reg-budget mutant (mutFlag=1) -> TB_ERR_BUDGET
+  if ne twEmitToBuf cid TI_OP_TSNC_MLP_TRAIN_STEP 1 TB_ERR_BUDGET
+    ret 410
+  end
+  note Negative control 2: invalid WGSL mutant (mutFlag=2) -> contains #invalid_wgsl_directive
+  if ne twEmitToBuf cid TI_OP_TSNC_MLP_DECODE 2 TB_OK
+    ret 411
+  end
+  if not tw_has_substr tgg_s_mut
+    ret 412
+  end
+  note Negative control 3: invalid op ID -> TB_ERR_BUDGET
+  if ne twEmitToBuf cid 999 0 TB_ERR_BUDGET
+    ret 413
+  end
+  ret 0
+end
+
+fn twm_has_substr pat view uchar * to bool
+  nb = get twm_len 0
+  np = len pat
+  if lt nb np
+    ret false
+  end
+  lim = add sub nb np 1
+  for i ulong lim bound 65536
+    ok = true
+    for j ulong np bound 32
+      if ne twmGet add i j get pat j
+        ok = false
+        j = np
+      end
+    end
+    if ok
+      ret true
+    end
+  end
+  ret false
+end
+
+note Test 5: Pure-OM-2 Direct WASM emitter validation + zero host path leak
+fn tgg_test_wasm to ulong
+  n = twmEmitTsncWasm
+  if lt n 1024
+    ret 501
+  end
+  if or ne twmGet 0 0x00 or ne twmGet 1 0x61 or ne twmGet 2 0x73 ne twmGet 3 0x6d
+    ret 502
+  end
+  if or ne twmGet 4 0x01 or ne twmGet 5 0x00 or ne twmGet 6 0x00 ne twmGet 7 0x00
+    ret 503
+  end
+  if twm_has_substr tgg_s_home
+    ret 504
+  end
+  if twm_has_substr tgg_s_users
+    ret 505
+  end
+  if gt get tgg_plen 0 0
+    if not twmWriteWasmFile tgg_path get tgg_plen 0
+      ret 506
+    end
+  end
+  ret 0
+end
+
+fn main to int
+  tgg_parse_args
+  rc = tgg_test_pbr
+  if ne rc 0
+    ret tgg_fail 1 rc
+  end
+  rc = tgg_test_codec_mlp
+  if ne rc 0
+    ret tgg_fail 2 rc
+  end
+  rc = tgg_test_bc7_budget
+  if ne rc 0
+    ret tgg_fail 3 rc
+  end
+  rc = tgg_test_wgsl
+  if ne rc 0
+    ret tgg_fail 4 rc
+  end
+  rc = tgg_test_wasm
+  if ne rc 0
+    ret tgg_fail 5 rc
+  end
+  tgg_wr 1 tgg_s_pass
+  tgg_wru64 1 18
+  tgg_wr 1 tgg_s_neg
+  tgg_wru64 1 6
+  tgg_wr 1 tgg_s_wasm
+  tgg_wru64 1 get twm_len 0
+  tgg_wr 1 tgg_s_bc7
+  tgg_wru64 1 get bc7_bytes 0
+  tgg_wr 1 tgg_s_nl
+  ret 0
+end

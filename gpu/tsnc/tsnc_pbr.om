@@ -1,0 +1,606 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tsnc/tsnc_pbr.om: Pure seeded OM-2 Arbitrary-Resolution PBR Material, Color-Space, Mipmap, and Metrics Unit.
+note Library unit (no om2 header, no fn main; prefix pbr_ / PBR_).
+note Composes after gpu/tsnc/tsnc_mlp.om.
+note Enforces IEC 61966-2-1 sRGB<->Linear on Albedo ONLY, strictly linear on Normal/Roughness/Metallic/AO.
+
+const PBR_SCHEMA_ALB_NRM_ARM ulong 0
+const PBR_SCHEMA_ALB_NRMXY_ARM ulong 1
+const PBR_SCHEMA_ALB_NRM_RMAO ulong 2
+const PBR_SCHEMA_ALB_NRM ulong 3
+
+global pbr_w ulong 1
+global pbr_h ulong 1
+global pbr_nch ulong 1
+global pbr_ntex ulong 1
+global pbr_nmips ulong 1
+global pbr_schema ulong 1
+
+global pbr_mip_w ulong 16
+global pbr_mip_h ulong 16
+global pbr_mip_off ulong 16
+global pbr_total_bytes ulong 1
+
+note Mipmapped PBR channels stored compactly as uint8 (sRGB for Albedo 0..2, linear for Normal/ARM 3..nch-1)
+global pbr_ref uchar *
+global pbr_rec uchar *
+global pbr_srgb_lut f32 256
+global pbr_lut_init ulong 1
+
+note Last computed metric results
+global pbr_mse_alb f32 1
+global pbr_psnr_alb f32 1
+global pbr_ssim_alb f32 1
+global pbr_mse_nrm f32 1
+global pbr_psnr_nrm f32 1
+global pbr_ang_nrm f32 1
+global pbr_mse_arm f32 1
+global pbr_psnr_arm f32 1
+global pbr_ssim_all f32 1
+global pbr_ssim_sum f32 1
+global pbr_ssim_cnt ulong 1
+global pbr_acc_a f32 1
+global pbr_acc_n f32 1
+global pbr_acc_ang f32 1
+global pbr_acc_arm f32 1
+global pbr_tile_f32 f32 *
+
+note Pure-OM-2 IEEE-754 natural log ln(x) for x > 0
+fn pbr_ln_f32 xin f32 to f32
+  if le xin 0.0f32
+    ret -87.0f32
+  end
+  b = bitcast uint xin
+  ex = int and shr b 23 255
+  e = sub ex 127
+  mb = or and b 0x007fffff 0x3f800000
+  m = bitcast f32 mb
+  if ge m 1.41421356f32
+    m = mul m 0.5f32
+    e = add e 1
+  end
+  t = div sub m 1.0f32 add m 1.0f32
+  t2 = mul t t
+  s = fma t2 0.11111111f32 0.14285714f32
+  s = fma t2 s 0.2f32
+  s = fma t2 s 0.33333333f32
+  s = fma t2 s 1.0f32
+  lnm = mul mul 2.0f32 t s
+  ret fma f32 e 0.69314718f32 lnm
+end
+
+fn pbr_log10_f32 x f32 to f32
+  ret div pbr_ln_f32 x 2.30258509f32
+end
+
+fn pbr_pow_f32 base f32 ex f32 to f32
+  if le base 0.0f32
+    ret 0.0f32
+  end
+  ret tsnc_exp_f32 mul ex pbr_ln_f32 base
+end
+
+note Approximate acos(x) for x in [-1, 1] accurate to < 0.002 rad (0.1 deg)
+fn pbr_acos_deg x f32 to f32
+  cx = fmin fmax x -1.0f32 1.0f32
+  ax = fabs cx
+  ret_val = mul fma -0.0187293f32 ax 0.0742610f32 ax
+  ret_val = mul sub ret_val 0.2121144f32 ax
+  ret_val = add ret_val 1.5707288f32
+  rad = mul ret_val fsqrt sub 1.0f32 ax
+  if lt cx 0.0f32
+    rad = sub 3.14159265f32 rad
+  end
+  ret mul rad div 180.0f32 3.14159265f32
+end
+
+note Exact IEC 61966-2-1 sRGB <-> Linear transfer functions
+fn pbr_srgb_to_linear c f32 to f32
+  x = fmin fmax c 0.0f32 1.0f32
+  if le x 0.04045f32
+    ret div x 12.92f32
+  end
+  ret pbr_pow_f32 div add x 0.055f32 1.055f32 2.4f32
+end
+
+fn pbr_linear_to_srgb c f32 to f32
+  x = fmin fmax c 0.0f32 1.0f32
+  if le x 0.0031308f32
+    ret mul x 12.92f32
+  end
+  ret sub mul 1.055f32 pbr_pow_f32 x 0.41666667f32 0.055f32
+end
+
+fn pbr_init_lut to void
+  if ne get pbr_lut_init 0 0
+    ret
+  end
+  for i ulong 256
+    put pbr_srgb_lut i pbr_srgb_to_linear div f32 i 255.0f32
+  end
+  put pbr_lut_init 0 1
+end
+
+fn pbr_u8_to_f32 v uchar is_srgb ulong to f32
+  if ne is_srgb 0
+    pbr_init_lut
+    ret get pbr_srgb_lut ulong v
+  end
+  ret div f32 uint v 255.0f32
+end
+
+fn pbr_f32_to_u8 v f32 is_srgb ulong to uchar
+  fv = fmin fmax v 0.0f32 1.0f32
+  if ne is_srgb 0
+    fv = pbr_linear_to_srgb fv
+  end
+  q = uint fma fv 255.0f32 0.5f32
+  if gt q 255
+    q = uint 255
+  end
+  ret uchar q
+end
+
+fn pbr_is_srgb_ch ch ulong to ulong
+  if lt ch 3
+    ret 1
+  end
+  ret 0
+end
+
+note Reconstruct unit-normal Z in [0,1] from XY in [0,1]
+fn pbr_normal_reconstruct_z nx01 f32 ny01 f32 to f32
+  nx = fma 2.0f32 nx01 -1.0f32
+  ny = fma 2.0f32 ny01 -1.0f32
+  nz2 = fmax sub sub 1.0f32 mul nx nx mul ny ny 0.0f32
+  ret fma 0.5f32 fsqrt nz2 0.5f32
+end
+
+fn pbr_ensure_ref need ulong to bool
+  if le need len pbr_ref
+    ret true
+  end
+  nc = mul len pbr_ref 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge pbr_ref nc
+  ret ge r 0
+end
+
+fn pbr_ensure_rec need ulong to bool
+  if le need len pbr_rec
+    ret true
+  end
+  nc = mul len pbr_rec 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge pbr_rec nc
+  ret ge r 0
+end
+
+fn pbr_setup w ulong h ulong nch ulong nmips ulong schema ulong to bool
+  if or eq w 0 eq h 0
+    ret false
+  end
+  if or lt nch 6 gt nch 12
+    ret false
+  end
+  if or eq nmips 0 gt nmips 15
+    ret false
+  end
+  pbr_init_lut
+  put pbr_w 0 w
+  put pbr_h 0 h
+  put pbr_nch 0 nch
+  put pbr_ntex 0 div add nch 2 3
+  put pbr_nmips 0 nmips
+  put pbr_schema 0 schema
+  off = ulong 0
+  cw = w
+  ch = h
+  for m ulong nmips bound 16
+    put pbr_mip_w m cw
+    put pbr_mip_h m ch
+    put pbr_mip_off m off
+    off = add off mul mul cw ch nch
+    if gt cw 1
+      cw = shr cw 1
+    end
+    if gt ch 1
+      ch = shr ch 1
+    end
+  end
+  put pbr_total_bytes 0 off
+  if not pbr_ensure_ref off
+    ret false
+  end
+  ret pbr_ensure_rec off
+end
+
+fn pbr_sin_approx x f32 to f32
+  note Fold x to [-pi, pi] using fractional turns
+  turns = mul x 0.15915494f32
+  it = int turns
+  if lt turns 0.0f32
+    it = sub it 1
+  end
+  f = sub turns f32 it
+  a = mul sub f 0.5f32 mul 2.0f32 3.14159265f32
+  a2 = mul a a
+  note sin(x - pi) = -sin(x)
+  r = neg mul a fma a2 fma a2 -0.0001984f32 0.0083333f32 fma a2 -0.1666667f32 1.0f32
+  ret r
+end
+
+note Compute smooth procedural heightfield h(u, v) in [0, 1] for PBR correlation
+fn pbr_height_at u f32 v f32 to f32
+  s1 = pbr_sin_approx mul u mul 6.0f32 3.14159265f32
+  s2 = pbr_sin_approx mul v mul 6.0f32 3.14159265f32
+  s3 = pbr_sin_approx mul add u v mul 10.0f32 3.14159265f32
+  h = fma 0.18f32 mul s1 s2 0.5f32
+  h = fma 0.12f32 s3 h
+  note Panel seam step
+  if and gt u 0.25f32 lt u 0.75f32
+    if and gt v 0.25f32 lt v 0.75f32
+      h = add h 0.15f32
+    end
+  end
+  ret fmin fmax h 0.0f32 1.0f32
+end
+
+fn pbr_gen_pixel px ulong py ulong w ulong h ulong to void
+  u = div add f32 px 0.5f32 f32 w
+  v = div add f32 py 0.5f32 f32 h
+  du = div 1.0f32 f32 w
+  dv = div 1.0f32 f32 h
+  hc = pbr_height_at u v
+  hx = pbr_height_at fmin add u du 1.0f32 v
+  hy = pbr_height_at u fmin add v dv 1.0f32
+  nch = get pbr_nch 0
+  base = mul add mul py w px nch
+
+  note Albedo RGB (linear -> stored as exact sRGB uint8)
+  metal = 0.0f32
+  if and gt u 0.25f32 lt u 0.75f32
+    if and gt v 0.25f32 lt v 0.75f32
+      metal = 0.85f32
+    end
+  end
+  r_lin = fma 0.55f32 hc fma 0.15f32 u 0.12f32
+  g_lin = fma 0.42f32 hc fma 0.20f32 v 0.10f32
+  b_lin = fma 0.30f32 sub 1.0f32 hc fma 0.25f32 metal 0.08f32
+  put pbr_ref add base 0 pbr_f32_to_u8 r_lin 1
+  put pbr_ref add base 1 pbr_f32_to_u8 g_lin 1
+  put pbr_ref add base 2 pbr_f32_to_u8 b_lin 1
+
+  note Normal (strictly linear!) from finite-difference gradient
+  dx = mul sub hc hx 4.0f32
+  dy = mul sub hc hy 4.0f32
+  inv_len = div 1.0f32 fsqrt add add mul dx dx mul dy dy 1.0f32
+  nx = fma 0.5f32 mul dx inv_len 0.5f32
+  ny = fma 0.5f32 mul dy inv_len 0.5f32
+  nz = fma 0.5f32 inv_len 0.5f32
+  put pbr_ref add base 3 pbr_f32_to_u8 nx 0
+  put pbr_ref add base 4 pbr_f32_to_u8 ny 0
+  put pbr_ref add base 5 pbr_f32_to_u8 nz 0
+
+  note ARM / extra linear channels (ch 6..nch-1)
+  if gt nch 6
+    ao = fmin fmax fma 0.5f32 hc 0.45f32 0.0f32 1.0f32
+    put pbr_ref add base 6 pbr_f32_to_u8 ao 0
+  end
+  if gt nch 7
+    rough = fmin fmax fma -0.45f32 metal fma 0.3f32 sub 1.0f32 hc 0.55f32 0.08f32 0.95f32
+    put pbr_ref add base 7 pbr_f32_to_u8 rough 0
+  end
+  if gt nch 8
+    put pbr_ref add base 8 pbr_f32_to_u8 metal 0
+  end
+  for ch ulong 9 bound 12
+    if lt ch nch
+      put pbr_ref add base ch pbr_f32_to_u8 hc 0
+    end
+  end
+end
+
+fn pbr_ds_avg_ch db ulong i00 ulong i10 ulong i01 ulong i11 ulong to void
+  nch = get pbr_nch 0
+  for ch ulong nch bound 12
+    sr = pbr_is_srgb_ch ch
+    s = pbr_u8_to_f32 get pbr_ref add i00 ch sr
+    s = add s pbr_u8_to_f32 get pbr_ref add i10 ch sr
+    s = add s pbr_u8_to_f32 get pbr_ref add i01 ch sr
+    s = add s pbr_u8_to_f32 get pbr_ref add i11 ch sr
+    put pbr_ref add db ch pbr_f32_to_u8 mul s 0.25f32 sr
+  end
+end
+
+fn pbr_ds_texel src_m ulong dst_m ulong dx ulong dy ulong to void
+  sw = get pbr_mip_w src_m
+  sh = get pbr_mip_h src_m
+  sx0 = mul dx 2
+  sx1 = add sx0 1
+  if ge sx1 sw
+    sx1 = sub sw 1
+  end
+  sy0 = mul dy 2
+  sy1 = add sy0 1
+  if ge sy1 sh
+    sy1 = sub sh 1
+  end
+  nch = get pbr_nch 0
+  soff = get pbr_mip_off src_m
+  db = add get pbr_mip_off dst_m mul add mul dy get pbr_mip_w dst_m dx nch
+  i00 = add soff mul add mul sy0 sw sx0 nch
+  i10 = add soff mul add mul sy0 sw sx1 nch
+  i01 = add soff mul add mul sy1 sw sx0 nch
+  i11 = add soff mul add mul sy1 sw sx1 nch
+  pbr_ds_avg_ch db i00 i10 i01 i11
+end
+
+fn pbr_downsample_mip dst_m ulong to void
+  src_m = sub dst_m 1
+  dw = get pbr_mip_w dst_m
+  dh = get pbr_mip_h dst_m
+  for dy ulong dh bound 4096
+    for dx ulong dw bound 4096
+      pbr_ds_texel src_m dst_m dx dy
+    end
+  end
+end
+
+fn pbr_generate_material w ulong h ulong nch ulong nmips ulong schema ulong to bool
+  if not pbr_setup w h nch nmips schema
+    ret false
+  end
+  for py ulong h bound 4096
+    for px ulong w bound 4096
+      pbr_gen_pixel px py w h
+    end
+  end
+  m = ulong 1
+  while lt m nmips bound 16
+    pbr_downsample_mip m
+    m = add m 1
+  end
+  ret true
+end
+
+fn pbr_ensure_tile need ulong to bool
+  if le need len pbr_tile_f32
+    ret true
+  end
+  nc = mul len pbr_tile_f32 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge pbr_tile_f32 nc
+  ret ge r 0
+end
+
+fn pbr_copy_pix_linear sbase ulong dbase ulong to void
+  nch = get pbr_nch 0
+  for ch ulong nch bound 12
+    sr = pbr_is_srgb_ch ch
+    put pbr_tile_f32 add dbase ch pbr_u8_to_f32 get pbr_ref add sbase ch sr
+  end
+end
+
+note Fill linear f32 target tile for (tx, ty, tw, th) at mip m into pbr_tile_f32
+fn pbr_extract_tile_linear tx ulong ty ulong tw ulong th ulong m ulong to bool
+  nch = get pbr_nch 0
+  if not pbr_ensure_tile mul mul tw th nch
+    ret false
+  end
+  mw = get pbr_mip_w m
+  moff = get pbr_mip_off m
+  for ly ulong th bound 4096
+    gy = add ty ly
+    for lx ulong tw bound 4096
+      gx = add tx lx
+      sbase = add moff mul add mul gy mw gx nch
+      dbase = mul add mul ly tw lx nch
+      pbr_copy_pix_linear sbase dbase
+    end
+  end
+  ret true
+end
+
+note Helper to compute 8x8 block SSIM over a single channel on mip 0 (c1=0.0001, c2=0.0009)
+fn pbr_block_means bx ulong by ulong ch ulong to void
+  w = get pbr_w 0
+  nch = get pbr_nch 0
+  mx = 0.0f32
+  my = 0.0f32
+  for dy ulong 8
+    y = add mul by 8 dy
+    for dx ulong 8
+      x = add mul bx 8 dx
+      idx = add mul add mul y w x nch ch
+      mx = add mx div f32 uint get pbr_ref idx 255.0f32
+      my = add my div f32 uint get pbr_rec idx 255.0f32
+    end
+  end
+  put pbr_acc_a 0 mul mx 0.015625f32
+  put pbr_acc_n 0 mul my 0.015625f32
+end
+
+fn pbr_block_ssim bx ulong by ulong ch ulong w ulong nch ulong to f32
+  pbr_block_means bx by ch
+  mx = get pbr_acc_a 0
+  my = get pbr_acc_n 0
+  vx = 0.0f32
+  vy = 0.0f32
+  cv = 0.0f32
+  for dy ulong 8
+    y = add mul by 8 dy
+    for dx ulong 8
+      x = add mul bx 8 dx
+      idx = add mul add mul y w x nch ch
+      dxv = sub div f32 uint get pbr_ref idx 255.0f32 mx
+      dyv = sub div f32 uint get pbr_rec idx 255.0f32 my
+      vx = fma dxv dxv vx
+      vy = fma dyv dyv vy
+      cv = fma dxv dyv cv
+    end
+  end
+  vx = mul vx 0.015625f32
+  vy = mul vy 0.015625f32
+  cv = mul cv 0.015625f32
+  num = mul fma 2.0f32 mul mx my 0.0001f32 fma 2.0f32 cv 0.0009f32
+  den = mul add add mul mx mx mul my my 0.0001f32 add add vx vy 0.0009f32
+  ret div num den
+end
+
+fn pbr_eval_psnr mse f32 to f32
+  if le mse 1.0e-10f32
+    ret 100.0f32
+  end
+  ret mul -10.0f32 pbr_log10_f32 mse
+end
+
+fn pbr_accum_alb_nrm base ulong to void
+  sa = get pbr_acc_a 0
+  for ch ulong 3
+    d = sub div f32 uint get pbr_ref add base ch 255.0f32 div f32 uint get pbr_rec add base ch 255.0f32
+    sa = fma d d sa
+  end
+  put pbr_acc_a 0 sa
+  sn = get pbr_acc_n 0
+  for ch ulong 3
+    cidx = add base add 3 ch
+    dn = sub div f32 uint get pbr_ref cidx 255.0f32 div f32 uint get pbr_rec cidx 255.0f32
+    sn = fma dn dn sn
+  end
+  put pbr_acc_n 0 sn
+end
+
+fn pbr_accum_ang base ulong to void
+  nx0 = fma 2.0f32 div f32 uint get pbr_ref add base 3 255.0f32 -1.0f32
+  ny0 = fma 2.0f32 div f32 uint get pbr_ref add base 4 255.0f32 -1.0f32
+  nz0 = fma 2.0f32 div f32 uint get pbr_ref add base 5 255.0f32 -1.0f32
+  nx1 = fma 2.0f32 div f32 uint get pbr_rec add base 3 255.0f32 -1.0f32
+  ny1 = fma 2.0f32 div f32 uint get pbr_rec add base 4 255.0f32 -1.0f32
+  nz1 = fma 2.0f32 div f32 uint get pbr_rec add base 5 255.0f32 -1.0f32
+  l0 = fsqrt fmax add add mul nx0 nx0 mul ny0 ny0 mul nz0 nz0 1.0e-8f32
+  l1 = fsqrt fmax add add mul nx1 nx1 mul ny1 ny1 mul nz1 nz1 1.0e-8f32
+  dot = div add add mul nx0 nx1 mul ny0 ny1 mul nz0 nz1 mul l0 l1
+  put pbr_acc_ang 0 add get pbr_acc_ang 0 pbr_acos_deg dot
+end
+
+fn pbr_accum_arm base ulong nch ulong to void
+  sarm = get pbr_acc_arm 0
+  for ch ulong 6 bound 12
+    if lt ch nch
+      da = sub div f32 uint get pbr_ref add base ch 255.0f32 div f32 uint get pbr_rec add base ch 255.0f32
+      sarm = fma da da sarm
+    end
+  end
+  put pbr_acc_arm 0 sarm
+end
+
+fn pbr_eval_ssim w ulong h ulong nch ulong to void
+  nbx = div w 8
+  nby = div h 8
+  if or eq nbx 0 eq nby 0
+    put pbr_ssim_alb 0 1.0f32
+    put pbr_ssim_all 0 1.0f32
+    ret
+  end
+  stride = ulong 1
+  if gt nbx 32
+    stride = div nbx 32
+  end
+  ss_alb = 0.0f32
+  ss_all = 0.0f32
+  cnt_a = ulong 0
+  cnt_all = ulong 0
+  by = ulong 0
+  while lt by nby bound 512
+    bx = ulong 0
+    while lt bx nbx bound 512
+      for ch ulong 3
+        ss_alb = add ss_alb pbr_block_ssim bx by ch w nch
+        cnt_a = add cnt_a 1
+      end
+      for ch ulong nch bound 12
+        ss_all = add ss_all pbr_block_ssim bx by ch w nch
+        cnt_all = add cnt_all 1
+      end
+      bx = add bx stride
+    end
+    by = add by stride
+  end
+  put pbr_ssim_alb 0 div ss_alb f32 cnt_a
+  put pbr_ssim_all 0 div ss_all f32 cnt_all
+end
+
+note Evaluate Albedo (sRGB), Normal (Linear + Angular deg), ARM (Linear), and SSIM across mip 0
+fn pbr_eval_metrics to void
+  w = get pbr_w 0
+  h = get pbr_h 0
+  nch = get pbr_nch 0
+  npix = mul w h
+  put pbr_acc_a 0 0.0f32
+  put pbr_acc_n 0 0.0f32
+  put pbr_acc_ang 0 0.0f32
+  put pbr_acc_arm 0 0.0f32
+  for i ulong npix bound 16777216
+    base = mul i nch
+    pbr_accum_alb_nrm base
+    pbr_accum_ang base
+    pbr_accum_arm base nch
+  end
+  fnp = f32 npix
+  ma = div get pbr_acc_a 0 mul fnp 3.0f32
+  mn = div get pbr_acc_n 0 mul fnp 3.0f32
+  narm = ulong 1
+  if gt nch 6
+    narm = sub nch 6
+  end
+  marm = div get pbr_acc_arm 0 mul fnp f32 narm
+  put pbr_mse_alb 0 ma
+  put pbr_psnr_alb 0 pbr_eval_psnr ma
+  put pbr_mse_nrm 0 mn
+  put pbr_psnr_nrm 0 pbr_eval_psnr mn
+  put pbr_ang_nrm 0 div get pbr_acc_ang 0 fnp
+  put pbr_mse_arm 0 marm
+  put pbr_psnr_arm 0 pbr_eval_psnr marm
+  pbr_eval_ssim w h nch
+end
+
+note Negative control: erroneously applying sRGB gamma to linear Normal RGB must corrupt angular error (> 5 deg)
+fn pbr_check_broken_normal_srgb to bool
+  pbr_init_lut
+  note Linear tangent-space normal (0.25, 0.5, 0.96) encoded as u8, then wrongly decoded via sRGB
+  nx_lin = 0.25f32
+  ny_lin = 0.5f32
+  nz_lin = 0.96f32
+  u8x = pbr_f32_to_u8 nx_lin 0
+  u8y = pbr_f32_to_u8 ny_lin 0
+  u8z = pbr_f32_to_u8 nz_lin 0
+  bx = pbr_u8_to_f32 u8x 1
+  by = pbr_u8_to_f32 u8y 1
+  bz = pbr_u8_to_f32 u8z 1
+  vx0 = fma 2.0f32 nx_lin -1.0f32
+  vy0 = fma 2.0f32 ny_lin -1.0f32
+  vz0 = fma 2.0f32 nz_lin -1.0f32
+  vx1 = fma 2.0f32 bx -1.0f32
+  vy1 = fma 2.0f32 by -1.0f32
+  vz1 = fma 2.0f32 bz -1.0f32
+  l0 = fsqrt add add mul vx0 vx0 mul vy0 vy0 mul vz0 vz0
+  l1 = fsqrt add add mul vx1 vx1 mul vy1 vy1 mul vz1 vz1
+  ang = pbr_acos_deg div add add mul vx0 vx1 mul vy0 vy1 mul vz0 vz1 mul l0 l1
+  ret gt ang 5.0f32
+end

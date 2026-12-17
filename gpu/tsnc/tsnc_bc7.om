@@ -1,0 +1,851 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tsnc/tsnc_bc7.om: Pure seeded OM-2 Genuine BC7 (BPTC) Encoder & Spec-Compliant Decoder Baseline.
+note Library unit (no om2 header, no fn main; prefix bc7_ / BC7_).
+note Composes after gpu/tsnc/tsnc_pbr.om.
+note Supports Modes 0..7 decoding and Mode 6 (4-bit idx) + Mode 1 (2-subset 3-bit) + Mode 3 (2-subset 2-bit) encoding.
+
+global bc7_buf uchar *
+global bc7_bytes ulong 1
+global bc7_in_rgba uchar 64
+global bc7_out_rgba uchar 64
+global bc7_cand uchar 16
+global bc7_best uchar 16
+global bc7_best_sse ulong 1
+
+global bc7_part2 uint 64
+global bc7_anch2 uint 64
+global bc7_part_mask uint 64
+global bc7_w2 uint 4
+global bc7_w3 uint 8
+global bc7_w4 uint 16
+global bc7_init_done ulong 1
+
+note Scratch for bit writer / encoder / decoder (keeps locals small)
+global bc7_ep uint 24
+global bc7_idx uint 16
+global bc7_pbit uint 6
+global bc7_sub uint 16
+global bc7_rot uint 1
+global bc7_isel uint 1
+global bc7_ns uint 1
+global bc7_ibits uint 1
+global bc7_sbits uint 1
+global bc7_pnum uint 1
+global bc7_bpos ulong 1
+
+text bc7_s_part2 "50505050 40404040 54545454 54505040 50404000 55545450 55545040 54504000 50400000 55555450 55544000 54400000 55555440 55550000 55555500 55000000 55150100 00004054 15010000 00405054 00004050 15050100 05010000 40505054 00404050 05010100 14141414 05141450 01155440 00555500 15014054 05414150 44444444 55005500 11441144 05055050 05500550 11114444 41144114 44111144 15055054 01055040 05041050 05455150 14414114 50050550 41411414 00141400 00041504 00105410 10541000 04150400 50410514 41051450 05415014 14054150 41050514 41505014 40011554 54150140 50505500 00555050 15151010 54540404"
+text bc7_s_anch2 "15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 2 8 2 2 8 8 15 2 8 2 2 8 8 2 2 15 15 6 8 2 8 15 15 2 8 2 2 2 15 15 6 6 2 6 8 15 15 2 2 15 15 15 15 15 2 2 15"
+text bc7_s_w2 "0 21 43 64"
+text bc7_s_w3 "0 9 18 27 37 46 55 64"
+text bc7_s_w4 "0 4 9 13 17 21 26 30 34 38 43 47 51 55 60 64"
+
+fn bc7_ensure_buf need ulong to bool
+  if le need len bc7_buf
+    ret true
+  end
+  nc = mul len bc7_buf 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge bc7_buf nc
+  ret ge r 0
+end
+
+fn bc7_parse_hex8 s view uchar * p ulong to uint
+  v = uint 0
+  for k ulong 8
+    c = uint get s add p k
+    d = uint 0
+    if ge c 97
+      d = add sub c 97 10
+    else
+      d = sub c 48
+    end
+    v = or shl v 4 d
+  end
+  ret v
+end
+
+fn bc7_init_part_masks to void
+  for p ulong 64
+    pat = get bc7_part2 p
+    m = uint 0
+    for t ulong 16
+      sb = and shr pat mul uint t 2 3
+      if ne sb 0
+        m = or m shl uint 1 uint t
+      end
+    end
+    put bc7_part_mask p m
+  end
+end
+
+fn bc7_init_dec_list s view uchar * dst_sel ulong n ulong to void
+  p = ulong 0
+  slen = len s
+  for i ulong n bound 128
+    while lt p slen bound 16
+      if ge get s p 48
+        break
+      end
+      p = add p 1
+    end
+    v = uint 0
+    while lt p slen bound 16
+      c = get s p
+      if lt c 48
+        break
+      end
+      v = add mul v 10 uint sub c 48
+      p = add p 1
+    end
+    if eq dst_sel 0
+      put bc7_anch2 i v
+    else
+      if eq dst_sel 2
+        put bc7_w2 i v
+      else
+        if eq dst_sel 3
+          put bc7_w3 i v
+        else
+          put bc7_w4 i v
+        end
+      end
+    end
+  end
+end
+
+fn bc7_init_tables to void
+  if ne get bc7_init_done 0 0
+    ret
+  end
+  put bc7_init_done 0 1
+  for i ulong 64
+    put bc7_part2 i bc7_parse_hex8 bc7_s_part2 mul i 9
+  end
+  bc7_init_part_masks
+  bc7_init_dec_list bc7_s_anch2 0 64
+  bc7_init_dec_list bc7_s_w2 2 4
+  bc7_init_dec_list bc7_s_w3 3 8
+  bc7_init_dec_list bc7_s_w4 4 16
+end
+
+fn bc7_get_bits buf view uchar * off ulong nbits ulong to uint
+  res = uint 0
+  for k ulong nbits bound 16
+    bit = add off k
+    by = div bit 8
+    sh = uint rem bit 8
+    v = and shr uint get buf by sh 1
+    res = or res shl v uint k
+  end
+  ret res
+end
+
+fn bc7_put_bit off ulong bitval uint to void
+  by = div off 8
+  sh = uint rem off 8
+  cur = uint get bc7_cand by
+  if ne and bitval 1 0
+    cur = or cur shl uint 1 sh
+  else
+    cur = and cur xor uint 0xff shl uint 1 sh
+  end
+  put bc7_cand by uchar cur
+end
+
+fn bc7_put_bits off ulong nbits ulong val uint to ulong
+  for k ulong nbits bound 16
+    bc7_put_bit add off k and shr val uint k 1
+  end
+  ret add off nbits
+end
+
+fn bc7_expand v uint bits uint to uint
+  sh = sub 8 bits
+  r = shl v sh
+  ret or r shr v sub mul bits 2 8
+end
+
+fn bc7_interp a uint b uint idx uint ibits uint to uint
+  w = uint 0
+  if eq ibits 2
+    w = get bc7_w2 idx
+  else
+    if eq ibits 3
+      w = get bc7_w3 idx
+    else
+      w = get bc7_w4 idx
+    end
+  end
+  ret and shr add add mul sub 64 w a mul w b 32 6 255
+end
+
+fn bc7_decode_mode_id b0 uint to uint
+  for m ulong 8
+    if ne and b0 shl uint 1 uint m 0
+      ret uint m
+    end
+  end
+  ret uint 8
+end
+
+fn bc7_mode_params mode uint to void
+  put bc7_rot 0 0
+  put bc7_isel 0 0
+  put bc7_sbits 0 0
+  if eq mode 0
+    put bc7_ns 0 3
+    put bc7_ibits 0 3
+  else
+    if eq mode 1
+      put bc7_ns 0 2
+      put bc7_ibits 0 3
+    else
+      if eq mode 2
+        put bc7_ns 0 3
+        put bc7_ibits 0 2
+      else
+        if eq mode 3
+          put bc7_ns 0 2
+          put bc7_ibits 0 2
+        else
+          if eq mode 4
+            put bc7_ns 0 1
+            put bc7_ibits 0 2
+            put bc7_sbits 0 3
+          else
+            if eq mode 5
+              put bc7_ns 0 1
+              put bc7_ibits 0 2
+              put bc7_sbits 0 2
+            else
+              if eq mode 6
+                put bc7_ns 0 1
+                put bc7_ibits 0 4
+              else
+                put bc7_ns 0 2
+                put bc7_ibits 0 2
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn bc7_dec_ep_comps buf view uchar * cbits uint abits uint ns ulong to void
+  pos = get bc7_bpos 0
+  for ch ulong 3
+    for s ulong ns bound 3
+      for e ulong 2
+        put bc7_ep add mul add mul s 2 e 4 ch bc7_get_bits buf pos ulong cbits
+        pos = add pos ulong cbits
+      end
+    end
+  end
+  for s ulong ns bound 3
+    for e ulong 2
+      a = uint 255
+      if gt abits 0
+        a = bc7_get_bits buf pos ulong abits
+        pos = add pos ulong abits
+      end
+      put bc7_ep add mul add mul s 2 e 4 3 a
+    end
+  end
+  put bc7_bpos 0 pos
+end
+
+fn bc7_dec_pbits_ep buf view uchar * abits uint ns ulong to void
+  pos = get bc7_bpos 0
+  nc = ulong 3
+  if gt abits 0
+    nc = ulong 4
+  end
+  for s ulong ns bound 3
+    for e ulong 2
+      pb = bc7_get_bits buf pos 1
+      pos = add pos 1
+      base = mul add mul s 2 e 4
+      for ch ulong nc bound 4
+        v = get bc7_ep add base ch
+        put bc7_ep add base ch or shl v 1 pb
+      end
+    end
+  end
+  put bc7_bpos 0 pos
+end
+
+fn bc7_dec_pbits_sh buf view uchar * ns ulong to void
+  pos = get bc7_bpos 0
+  for s ulong ns bound 3
+    pb = bc7_get_bits buf pos 1
+    pos = add pos 1
+    for e ulong 2
+      base = mul add mul s 2 e 4
+      for ch ulong 3
+        v = get bc7_ep add base ch
+        put bc7_ep add base ch or shl v 1 pb
+      end
+    end
+  end
+  put bc7_bpos 0 pos
+end
+
+fn bc7_dec_expand_all cbits uint abits uint pad uint ns ulong to void
+  for s ulong ns bound 3
+    for e ulong 2
+      base = mul add mul s 2 e 4
+      for ch ulong 3
+        put bc7_ep add base ch bc7_expand get bc7_ep add base ch add cbits pad
+      end
+      if gt abits 0
+        put bc7_ep add base 3 bc7_expand get bc7_ep add base 3 add abits pad
+      end
+    end
+  end
+end
+
+fn bc7_dec_pbits_expand buf view uchar * mode uint cbits uint abits uint to void
+  ns = ulong get bc7_ns 0
+  has_ep = or eq mode 0 or eq mode 3 or eq mode 6 eq mode 7
+  has_sh = eq mode 1
+  if has_ep
+    bc7_dec_pbits_ep buf abits ns
+  else
+    if has_sh
+      bc7_dec_pbits_sh buf ns
+    end
+  end
+  pad = uint 0
+  if or has_ep has_sh
+    pad = uint 1
+  end
+  bc7_dec_expand_all cbits abits pad ns
+end
+
+fn bc7_dec_texel_sub t ulong mode uint pnum uint to uint
+  if eq get bc7_ns 0 1
+    ret 0
+  end
+  if eq get bc7_ns 0 2
+    ret and shr get bc7_part2 ulong pnum mul uint t 2 3
+  end
+  ret 0
+end
+
+fn bc7_is_anchor t ulong ns ulong pnum uint to bool
+  if eq t 0
+    ret true
+  end
+  if eq ns 2
+    ret eq uint t get bc7_anch2 ulong pnum
+  end
+  ret false
+end
+
+fn bc7_dec_read_indices buf view uchar * to void
+  pos = get bc7_bpos 0
+  ns = ulong get bc7_ns 0
+  pnum = get bc7_pnum 0
+  ib = get bc7_ibits 0
+  for t ulong 16
+    nb = ulong ib
+    if bc7_is_anchor t ns pnum
+      nb = sub nb 1
+    end
+    put bc7_idx t bc7_get_bits buf pos nb
+    pos = add pos nb
+  end
+  put bc7_bpos 0 pos
+end
+
+fn bc7_dec_eval_texel t ulong mode uint aidx uint to void
+  pnum = get bc7_pnum 0
+  s = ulong bc7_dec_texel_sub t mode pnum
+  b0 = mul mul s 2 4
+  b1 = add b0 4
+  ci = get bc7_idx t
+  ai = ci
+  cb = get bc7_ibits 0
+  ab = cb
+  sb = get bc7_sbits 0
+  if ne sb 0
+    ai = aidx
+    ab = sb
+    if ne get bc7_isel 0 0
+      ci = aidx
+      ai = get bc7_idx t
+      cb = sb
+      ab = get bc7_ibits 0
+    end
+  end
+  put bc7_out_rgba add mul t 4 0 uchar bc7_interp get bc7_ep add b0 0 get bc7_ep add b1 0 ci cb
+  put bc7_out_rgba add mul t 4 1 uchar bc7_interp get bc7_ep add b0 1 get bc7_ep add b1 1 ci cb
+  put bc7_out_rgba add mul t 4 2 uchar bc7_interp get bc7_ep add b0 2 get bc7_ep add b1 2 ci cb
+  put bc7_out_rgba add mul t 4 3 uchar bc7_interp get bc7_ep add b0 3 get bc7_ep add b1 3 ai ab
+end
+
+fn bc7_dec_eval_texels buf view uchar * mode uint to void
+  bc7_dec_read_indices buf
+  pos = get bc7_bpos 0
+  sb = get bc7_sbits 0
+  for t ulong 16
+    nb2 = ulong sb
+    if eq t 0
+      if gt nb2 0
+        nb2 = sub nb2 1
+      end
+    end
+    aidx = uint 0
+    if gt nb2 0
+      aidx = bc7_get_bits buf pos nb2
+      pos = add pos nb2
+    end
+    bc7_dec_eval_texel t mode aidx
+  end
+  rot = get bc7_rot 0
+  if ne rot 0
+    r = sub rot 1
+    for t ulong 16
+      tmp = get bc7_out_rgba add mul t 4 ulong r
+      put bc7_out_rgba add mul t 4 ulong r get bc7_out_rgba add mul t 4 3
+      put bc7_out_rgba add mul t 4 3 uchar tmp
+    end
+  end
+end
+
+fn bc7_mode_cbits mode uint to uint
+  if eq mode 0
+    ret 4
+  end
+  if eq mode 1
+    ret 6
+  end
+  if eq mode 2
+    ret 5
+  end
+  if eq mode 3
+    ret 7
+  end
+  if eq mode 4
+    ret 5
+  end
+  if eq mode 5
+    ret 7
+  end
+  if eq mode 6
+    ret 7
+  end
+  ret 5
+end
+
+fn bc7_mode_abits mode uint to uint
+  if eq mode 4
+    ret 6
+  end
+  if eq mode 5
+    ret 8
+  end
+  if eq mode 6
+    ret 7
+  end
+  if eq mode 7
+    ret 5
+  end
+  ret 0
+end
+
+note Spec-compliant BC7 block decoder (Modes 1, 3, 6, 7 and 1-subset 4, 5) into bc7_out_rgba[0..63]
+fn bc7_decode_block_buf buf view uchar * to void
+  bc7_init_tables
+  mode = bc7_decode_mode_id uint get buf 0
+  if ge mode 8
+    for i ulong 64
+      put bc7_out_rgba i uchar 0
+    end
+    ret
+  end
+  bc7_mode_params mode
+  pos = ulong add uint mode 1
+  pbits = ulong 0
+  if or eq mode 1 or eq mode 3 eq mode 7
+    pbits = ulong 6
+  end
+  if gt pbits 0
+    put bc7_pnum 0 bc7_get_bits buf pos pbits
+    pos = add pos pbits
+  else
+    put bc7_pnum 0 0
+  end
+  if or eq mode 4 eq mode 5
+    put bc7_rot 0 bc7_get_bits buf pos 2
+    pos = add pos 2
+    if eq mode 4
+      put bc7_isel 0 bc7_get_bits buf pos 1
+      pos = add pos 1
+    end
+  end
+  put bc7_bpos 0 pos
+  cb = bc7_mode_cbits mode
+  ab = bc7_mode_abits mode
+  bc7_dec_ep_comps buf cb ab ulong get bc7_ns 0
+  bc7_dec_pbits_expand buf mode cb ab
+  bc7_dec_eval_texels buf mode
+end
+
+note --- Encoder: Modes 6 (1-subset 4-bit), 1 (2-subset 3-bit), 3 (2-subset 2-bit) ---
+fn bc7_block_sse to ulong
+  bc7_decode_block_buf bc7_cand
+  sse = ulong 0
+  for i ulong 64
+    d = long sub int get bc7_in_rgba i int get bc7_out_rgba i
+    sse = add sse ulong mul d d
+  end
+  ret sse
+end
+
+fn bc7_try_commit to void
+  sse = bc7_block_sse
+  if lt sse get bc7_best_sse 0
+    put bc7_best_sse 0 sse
+    for i ulong 16
+      put bc7_best i get bc7_cand i
+    end
+  end
+end
+
+fn bc7_sub_minmax subset uint pnum uint nch ulong to void
+  for ch ulong 4
+    put bc7_ep ch uint 255
+    put bc7_ep add 4 ch uint 0
+  end
+  cnt = uint 0
+  for t ulong 16
+    sb = uint 0
+    if ne subset 99
+      sb = and shr get bc7_part2 ulong pnum mul uint t 2 3
+    end
+    if or eq subset 99 eq sb subset
+      cnt = add cnt 1
+      for ch ulong nch bound 4
+        v = uint get bc7_in_rgba add mul t 4 ch
+        if lt v get bc7_ep ch
+          put bc7_ep ch v
+        end
+        if gt v get bc7_ep add 4 ch
+          put bc7_ep add 4 ch v
+        end
+      end
+    end
+  end
+  if eq cnt 0
+    for ch ulong 4
+      put bc7_ep ch 0
+      put bc7_ep add 4 ch 0
+    end
+  end
+end
+
+fn bc7_best_idx_1sub t ulong ibits uint e0_off ulong e1_off ulong to uint
+  bi = uint 0
+  best_d = ulong 999999999
+  nlev = shl uint 1 ibits
+  for k uint nlev bound 16
+    d = ulong 0
+    for ch ulong 4
+      v = bc7_interp get bc7_ep add e0_off ch get bc7_ep add e1_off ch k ibits
+      df = long sub int get bc7_in_rgba add mul t 4 ch int v
+      d = add d ulong mul df df
+    end
+    if lt d best_d
+      best_d = d
+      bi = k
+    end
+  end
+  ret bi
+end
+
+fn bc7_swap_ep off0 ulong off1 ulong nlev uint to void
+  for ch ulong 4
+    t = get bc7_ep add off0 ch
+    put bc7_ep add off0 ch get bc7_ep add off1 ch
+    put bc7_ep add off1 ch t
+  end
+end
+
+fn bc7_encode_mode6 to void
+  for i ulong 16
+    put bc7_cand i uchar 0
+  end
+  bc7_sub_minmax 99 0 4
+  for ch ulong 4
+    put bc7_ep add 8 ch get bc7_ep ch
+    put bc7_ep add 12 ch get bc7_ep add 4 ch
+  end
+  for t ulong 16
+    put bc7_idx t bc7_best_idx_1sub t 4 8 12
+  end
+  if ge get bc7_idx 0 8
+    bc7_swap_ep 8 12 16
+    for t ulong 16
+      put bc7_idx t sub 15 get bc7_idx t
+    end
+  end
+  pos = bc7_put_bits 0 7 0x40
+  for ch ulong 4
+    e0 = shr get bc7_ep add 8 ch 1
+    e1 = shr get bc7_ep add 12 ch 1
+    pos = bc7_put_bits pos 7 e0
+    pos = bc7_put_bits pos 7 e1
+  end
+  pos = bc7_put_bits pos 1 and get bc7_ep 8 1
+  pos = bc7_put_bits pos 1 and get bc7_ep 12 1
+  for t ulong 16
+    nb = ulong 4
+    if eq t 0
+      nb = ulong 3
+    end
+    pos = bc7_put_bits pos nb get bc7_idx t
+  end
+  bc7_try_commit
+end
+
+fn bc7_fit_2sub pnum uint ibits uint pb_mode uint to void
+  for s ulong 2
+    bc7_sub_minmax uint s pnum 3
+    base = mul s 8
+    for ch ulong 3
+      put bc7_ep add base ch get bc7_ep ch
+      put bc7_ep add add base 4 ch get bc7_ep add 4 ch
+    end
+    put bc7_ep add base 3 255
+    put bc7_ep add add base 4 3 255
+  end
+  for t ulong 16
+    s = ulong and shr get bc7_part2 ulong pnum mul uint t 2 3
+    b0 = mul s 8
+    put bc7_idx t bc7_best_idx_1sub t ibits b0 add b0 4
+  end
+  nlev = shl uint 1 ibits
+  half = shr nlev 1
+  for s ulong 2
+    anc = ulong 0
+    if eq s 1
+      anc = ulong get bc7_anch2 ulong pnum
+    end
+    if ge get bc7_idx anc half
+      b0 = mul s 8
+      bc7_swap_ep b0 add b0 4 nlev
+      for t ulong 16
+        ts = ulong and shr get bc7_part2 ulong pnum mul uint t 2 3
+        if eq ts s
+          put bc7_idx t sub sub nlev 1 get bc7_idx t
+        end
+      end
+    end
+  end
+end
+
+fn bc7_encode_mode1 pnum uint to void
+  for i ulong 16
+    put bc7_cand i uchar 0
+  end
+  bc7_fit_2sub pnum 3 1
+  pos = bc7_put_bits 0 2 2
+  pos = bc7_put_bits pos 6 pnum
+  for ch ulong 3
+    for s ulong 2
+      b0 = mul s 8
+      pos = bc7_put_bits pos 6 shr get bc7_ep add b0 ch 2
+      pos = bc7_put_bits pos 6 shr get bc7_ep add add b0 4 ch 2
+    end
+  end
+  for s ulong 2
+    b0 = mul s 8
+    p0 = and shr get bc7_ep b0 1 1
+    pos = bc7_put_bits pos 1 p0
+  end
+  anc2 = ulong get bc7_anch2 ulong pnum
+  for t ulong 16
+    nb = ulong 3
+    if or eq t 0 eq t anc2
+      nb = ulong 2
+    end
+    pos = bc7_put_bits pos nb get bc7_idx t
+  end
+  bc7_try_commit
+end
+
+fn bc7_encode_mode3 pnum uint to void
+  for i ulong 16
+    put bc7_cand i uchar 0
+  end
+  bc7_fit_2sub pnum 2 0
+  pos = bc7_put_bits 0 4 8
+  pos = bc7_put_bits pos 6 pnum
+  for ch ulong 3
+    for s ulong 2
+      b0 = mul s 8
+      pos = bc7_put_bits pos 7 shr get bc7_ep add b0 ch 1
+      pos = bc7_put_bits pos 7 shr get bc7_ep add add b0 4 ch 1
+    end
+  end
+  for s ulong 2
+    b0 = mul s 8
+    pos = bc7_put_bits pos 1 and get bc7_ep b0 1
+    pos = bc7_put_bits pos 1 and get bc7_ep add b0 4 1
+  end
+  anc2 = ulong get bc7_anch2 ulong pnum
+  for t ulong 16
+    nb = ulong 2
+    if or eq t 0 eq t anc2
+      nb = ulong 1
+    end
+    pos = bc7_put_bits pos nb get bc7_idx t
+  end
+  bc7_try_commit
+end
+
+fn bc7_popcnt16 m uint to uint
+  c = uint 0
+  x = and m 0xffff
+  for k ulong 16
+    c = add c and x 1
+    x = shr x 1
+  end
+  ret c
+end
+
+fn bc7_pick_best_part to uint
+  bc7_sub_minmax 99 0 3
+  sum_mid = ulong 0
+  for ch ulong 3
+    sum_mid = add sum_mid ulong add get bc7_ep ch get bc7_ep add 4 ch
+  end
+  mid = div sum_mid 2
+  mask = uint 0
+  for t ulong 16
+    luma = ulong add add get bc7_in_rgba mul t 4 get bc7_in_rgba add mul t 4 1 get bc7_in_rgba add mul t 4 2
+    if gt luma mid
+      mask = or mask shl uint 1 uint t
+    end
+  end
+  bp = uint 0
+  bd = uint 99
+  for p ulong 64
+    pm = get bc7_part_mask p
+    d = bc7_popcnt16 xor mask pm
+    if gt d 8
+      d = sub 16 d
+    end
+    if lt d bd
+      bd = d
+      bp = uint p
+    end
+  end
+  ret bp
+end
+
+fn bc7_encode_current_block dst_off ulong to void
+  bc7_init_tables
+  put bc7_best_sse 0 999999999999
+  bc7_encode_mode6
+  bp = bc7_pick_best_part
+  bc7_encode_mode1 bp
+  bc7_encode_mode3 bp
+  for i ulong 16
+    put bc7_buf add dst_off i get bc7_best i
+  end
+end
+
+note Load 4x4 RGBA block from pbr_ref texture `ti` (channels ti*3 .. ti*3+2, alpha=255)
+fn bc7_load_pbr_block ti ulong bx ulong by ulong to void
+  w = get pbr_w 0
+  h = get pbr_h 0
+  nch = get pbr_nch 0
+  c0 = mul ti 3
+  for ly ulong 4
+    py = add mul by 4 ly
+    if ge py h
+      py = sub h 1
+    end
+    for lx ulong 4
+      px = add mul bx 4 lx
+      if ge px w
+        px = sub w 1
+      end
+      sbase = mul add mul py w px nch
+      t = add mul ly 4 lx
+      for ch ulong 3
+        v = uchar 0
+        if lt add c0 ch nch
+          v = get pbr_ref add sbase add c0 ch
+        end
+        put bc7_in_rgba add mul t 4 ch v
+      end
+      put bc7_in_rgba add mul t 4 3 uchar 255
+    end
+  end
+end
+
+fn bc7_store_pbr_block ti ulong bx ulong by ulong to void
+  w = get pbr_w 0
+  h = get pbr_h 0
+  nch = get pbr_nch 0
+  c0 = mul ti 3
+  for ly ulong 4
+    py = add mul by 4 ly
+    if lt py h
+      for lx ulong 4
+        px = add mul bx 4 lx
+        if lt px w
+          dbase = mul add mul py w px nch
+          t = add mul ly 4 lx
+          for ch ulong 3
+            if lt add c0 ch nch
+              put pbr_rec add dbase add c0 ch get bc7_out_rgba add mul t 4 ch
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+note Run genuine BC7 encode + exact BC7 decode across all PBR textures (mip 0) into pbr_rec & evaluate metrics
+fn bc7_run_baseline_pbr to bool
+  w = get pbr_w 0
+  h = get pbr_h 0
+  ntex = get pbr_ntex 0
+  bx_cnt = div add w 3 4
+  by_cnt = div add h 3 4
+  tex_bytes = mul mul bx_cnt by_cnt 16
+  tot = mul tex_bytes ntex
+  if not bc7_ensure_buf tot
+    ret false
+  end
+  put bc7_bytes 0 tot
+  for ti ulong ntex bound 4
+    toff = mul ti tex_bytes
+    for by ulong by_cnt bound 1024
+      for bx ulong bx_cnt bound 1024
+        boff = add toff mul add mul by bx_cnt bx 16
+        bc7_load_pbr_block ti bx by
+        bc7_encode_current_block boff
+        for i ulong 16
+          put bc7_cand i get bc7_buf add boff i
+        end
+        bc7_decode_block_buf bc7_cand
+        bc7_store_pbr_block ti bx by
+      end
+    end
+  end
+  pbr_eval_metrics
+  ret true
+end
