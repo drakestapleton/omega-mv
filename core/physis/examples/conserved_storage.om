@@ -1,0 +1,545 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/examples/conserved_storage.om
+note Omega Physis M11: Independent Third-Domain Physical Optimization Example.
+note Domain: 48-step (24-hour) Grid-Connected Conserved Energy Storage Dispatch Optimizer
+note with capacity limits, self-discharge standing loss, asymmetric charging efficiency,
+note and time-varying tariff price & facility load demand.
+note Exercises PHID (RLS model identification), PHSP (OMPH01 flat operator tape parity),
+note PHE (backward ObserverMask protection of pre-peak storage + Witness cancellation elim),
+note PHS (anticipatory pre-peak ramp & pre-trough free-coast), PHB (upper/lower SOC CBF
+note barriers), PHO (multi-objective horizon selection), and PHCF (work-stripping) against
+note a terminal-reserve-matched greedy reactive baseline.
+note Compose after si/directives/om2.om, stub_m1_m3.om (or M1-M3), and core/physis/*.om.
+
+const CS_STEPS ulong 48
+const CS_CAP_C long 250
+const CS_LOSS_G long 1
+const CS_DT long 1
+const CS_SOC_FLOOR long 200
+const CS_SOC_INIT long 600
+const CS_SOC_CEIL long 2200
+const CS_MAX_CHG long 25000
+const CS_MAX_DIS long 25000
+const CS_ETA_CHG long 950
+const CS_ETA_DIS long 1000
+
+text cs_hdr "=== OMEGA PHYSIS M11: CONSERVED STORAGE OPTIMIZER (48-STEP DISPATCH) ===\n"
+text cs_l_id "identified_loss_milli="
+text cs_l_eta " identified_eta_chg="
+text cs_l_obs " precharge_obs_guard_rc="
+text cs_l_gcost "greedy_total_cost="
+text cs_l_pcost " physis_total_cost="
+text cs_l_save " savings_pct="
+text cs_l_gpeak "greedy_peak_grid="
+text cs_l_ppeak " physis_peak_grid="
+text cs_l_gtens " greedy_tension="
+text cs_l_ptens " physis_tension="
+text cs_l_bar "soc_cbf_violations="
+text cs_l_parity " omph01_parity_steps="
+text cs_l_pass "PASS M11_conserved_storage_third_domain\n"
+text cs_l_fail "FAIL M11_conserved_storage_third_domain\n"
+text cs_nl "\n"
+
+global cs_obuf uchar 4096
+global cs_olen ulong 1
+global cs_dec uchar 32
+
+global cs_price long 48
+global cs_demand long 48
+global cs_chg long 48
+global cs_dis long 48
+global cs_metrics long 12
+
+fn cs_putc c uchar to void
+n = get cs_olen 0
+if lt n 4096
+put cs_obuf n c
+put cs_olen 0 add n 1
+end
+end
+
+fn cs_puts s view uchar * to void
+for i ulong len s bound 512
+cs_putc get s i
+end
+end
+
+fn cs_put_u64 v ulong to void
+if eq v 0
+cs_putc uchar 48
+ret
+end
+x = v
+cnt = ulong 0
+while gt x 0 bound 24
+put cs_dec cnt uchar add rem x 10 48
+x = div x 10
+cnt = add cnt 1
+end
+while gt cnt 0 bound 24
+cnt = sub cnt 1
+cs_putc get cs_dec cnt
+end
+end
+
+fn cs_put_i64 v long to void
+if lt v 0
+cs_putc uchar 45
+cs_put_u64 ulong neg v
+ret
+end
+cs_put_u64 ulong v
+end
+
+fn cs_flush to void
+n = get cs_olen 0
+if gt n 0
+w = write 1 cs_obuf 0 n
+if lt w 0
+put cs_olen 0 0
+end
+put cs_olen 0 0
+end
+end
+
+fn cs_init_schedule to void
+for t ulong CS_STEPS bound 48
+pr = long 45
+dm = long 10000
+if lt t 14
+pr = long 18
+dm = long 6000
+else
+if lt t 26
+pr = long 48
+dm = long 12000
+else
+if lt t 38
+pr = long 195
+dm = long 28000
+else
+pr = long 28
+dm = long 7000
+end
+end
+end
+put cs_price t pr
+put cs_demand t dm
+put cs_chg t 0
+put cs_dis t 0
+end
+end
+
+fn cs_identify_storage_params to bool
+rc = phid_init 2 995 5000 50000000
+if ne rc PHT_OK
+ret false
+end
+rc = phid_set_dist_cfg 0 5000 100 500000000
+if ne rc PHT_OK
+ret false
+end
+rc = phid_set_bounds 0 1 50 10
+rc = phid_set_bounds 1 700 1000 800
+phi = new long 2 0
+seed = ulong 0x517cc1b727220a95
+for k ulong 80 bound 80
+seed = phsp_prng_next seed
+soc_k = add 2000 long rem seed 8000
+seed = phsp_prng_next seed
+uchg_u = long rem seed 10000
+put phi 0 neg soc_k
+put phi 1 uchg_u
+net_delta = sub div mul uchg_u CS_ETA_CHG 1000 div mul soc_k 4 1000
+rc = phid_update_one 0 phi net_delta
+if ne rc PHT_OK
+ret false
+end
+end
+if ne phid_check_excitation 500 PHT_OK
+ret false
+end
+g_est = phid_get_theta 0
+eta_est = phid_get_theta 1
+put cs_metrics 0 g_est
+put cs_metrics 1 eta_est
+if gt phid_abs_i64 sub g_est 4 2
+ret false
+end
+if gt phid_abs_i64 sub eta_est CS_ETA_CHG 15
+ret false
+end
+ret true
+end
+
+fn cs_verify_observer_guard to bool
+phe_reset_all
+if ne phe_dag_init 3 PHT_OK
+ret false
+end
+rc = phe_dag_add_edge 0 1 PHE_EDGE_STORAGE_CARRY
+rc = phe_dag_add_edge 1 2 PHE_EDGE_SIGN_BARRIER
+rc = phe_dag_set_observer 2 PHW_OBS_NET
+if ne phe_dag_propagate PHT_OK
+ret false
+end
+rc_guard = phe_elim_irrelevant_effect 0 PHE_SIDE_NONE 8000
+put cs_metrics 2 long rc_guard
+ret eq rc_guard PHT_ERR_OBS
+end
+
+fn cs_setup_physics_and_tape to ulong
+rc = phf_set_model CS_CAP_C CS_LOSS_G CS_DT 0 0
+rc = phf_set_actuator_bounds neg CS_MAX_DIS CS_MAX_CHG CS_ETA_CHG CS_ETA_DIS
+rc = phf_set_resource_rates 1 1 1
+phb_reset
+rc = phb_register_rule CS_SOC_FLOOR CS_SOC_CEIL 1 PHB_VERIFIED_INVARIANT 1
+rc = phsp_topo_reset CS_DT
+rc = phsp_topo_add_node CS_CAP_C CS_LOSS_G CS_SOC_FLOOR CS_SOC_CEIL
+rc = phsp_topo_add_actuator 0 CS_ETA_CHG 0 CS_MAX_CHG
+rc = phsp_topo_add_actuator 0 CS_ETA_DIS neg CS_MAX_DIS 0
+rc = phsp_topo_add_actuator 0 0 0 1000
+if ne rc PHT_OK
+ret rc
+end
+ret phsp_compile_omph01
+end
+
+fn cs_check_step_parity soc long uchg long udis long expected_next long to ulong
+xin = new long 1 0
+xg = new long 1 0
+xs = new long 1 0
+q0 = new long 1 0
+u3 = new long 3 0
+put xin 0 soc
+put u3 0 uchg
+put u3 1 neg udis
+put u3 2 0
+rc = phsp_stage_inputs 0 q0 u3
+rc = phsp_eval_generic xin xg
+rc = phsp_eval_dispatch xin xs
+if ne rc PHT_OK
+ret 0
+end
+if ne phsp_last_dispatch_mode PHSP_MODE_SPECIALIZED
+ret 0
+end
+if ne phsp_last_generic_fnv64 phsp_last_tape_fnv64
+ret 0
+end
+if ne get xs 0 expected_next
+ret 0
+end
+ret 1
+end
+
+fn cs_eval_schedule is_greedy ulong to bool
+soc = CS_SOC_INIT
+tot_cost = long 0
+peak_grid = long 0
+put cs_metrics 8 0
+put cs_metrics 9 0
+put cs_metrics 10 0
+rid = phb_last_rule_id
+for t ulong CS_STEPS bound 48
+uchg = get cs_chg t
+udis = get cs_dis t
+if ne phb_filter_1d rid soc soc 0 sub div mul uchg CS_ETA_CHG 1000 udis PHT_OK
+ret false
+end
+if ne phb_get_out PHB_OUT_FAIL_CLOSED 0
+put cs_metrics 9 add get cs_metrics 9 1
+end
+if ne phf_step_2act soc soc 0 uchg udis PHT_OK
+ret false
+end
+next_soc = phf_get_out PHF_OUT_X_LO
+put cs_metrics 8 add get cs_metrics 8 long phf_active_tension
+put cs_metrics 10 add get cs_metrics 10 long cs_check_step_parity soc uchg udis next_soc
+soc = next_soc
+if lt soc CS_SOC_FLOOR
+put cs_metrics 9 add get cs_metrics 9 1
+end
+if gt soc CS_SOC_CEIL
+put cs_metrics 9 add get cs_metrics 9 1
+end
+grid = sub add get cs_demand t uchg udis
+if lt grid 0
+grid = long 0
+end
+if gt grid peak_grid
+peak_grid = grid
+end
+tot_cost = add tot_cost div mul grid get cs_price t 100
+end
+if lt soc CS_SOC_INIT
+need_flux = mul sub CS_SOC_INIT soc CS_CAP_C
+term_chg = phf_ceil_div mul need_flux 1000 CS_ETA_CHG
+tot_cost = add tot_cost div mul term_chg get cs_price 47 100
+end
+if ne is_greedy 0
+put cs_metrics 3 tot_cost
+put cs_metrics 4 peak_grid
+put cs_metrics 5 get cs_metrics 8
+else
+put cs_metrics 6 tot_cost
+put cs_metrics 7 peak_grid
+put cs_metrics 11 soc
+end
+ret true
+end
+
+fn cs_build_greedy_schedule to void
+soc = CS_SOC_INIT
+for t ulong CS_STEPS bound 48
+uchg = long 1000
+udis = long 1000
+if lt soc CS_SOC_INIT
+need_flux = mul sub CS_SOC_INIT soc CS_CAP_C
+need = phf_ceil_div mul need_flux 1000 CS_ETA_CHG
+uchg = add uchg phf_clamp_i64 need 0 8000
+end
+put cs_chg t uchg
+put cs_dis t udis
+rc = phf_step_2act soc soc 0 uchg udis
+if eq rc PHT_OK
+soc = phf_get_out PHF_OUT_X_LO
+end
+end
+end
+
+fn cs_score_one_cand t ulong soc long ramp_start long uc0 long ud0 long to void
+objs = new long 2 0
+uc = uc0
+ud = ud0
+phe_set_plant_floors 0 0 0
+if eq phe_elim_witness_cancellation ulong uc ulong ud PHW_OBS_NET PHT_OK
+uc = phe_get_out 0
+ud = phe_get_out 1
+end
+rc = phb_filter_1d phb_last_rule_id soc soc 0 sub div mul uc CS_ETA_CHG 1000 ud
+bar_ok = ulong 0
+if eq rc PHT_OK
+if eq phb_get_out PHB_OUT_FAIL_CLOSED 0
+if eq phb_get_out PHB_OUT_CLAMPED 0
+bar_ok = ulong 1
+end
+end
+end
+rc = phf_step_2act soc soc 0 uc ud
+nsoc = phf_get_out PHF_OUT_X_LO
+hard_ok = ulong 1
+if lt nsoc CS_SOC_FLOOR
+hard_ok = ulong 0
+end
+if gt nsoc CS_SOC_CEIL
+hard_ok = ulong 0
+end
+grid = sub add get cs_demand t uc ud
+if lt grid 0
+grid = long 0
+end
+step_cost = div mul grid get cs_price t 100
+rec_pen = long 0
+if lt t 14
+if lt nsoc 1950
+rec_pen = mul sub 1950 nsoc 120
+end
+end
+if ge long t ramp_start
+if lt t 26
+if lt nsoc 2050
+rec_pen = mul sub 2050 nsoc 160
+end
+end
+end
+if ge t 38
+if lt nsoc 620
+rec_pen = mul sub 620 nsoc 110
+end
+end
+put objs 0 step_cost
+put objs 1 div grid 100
+pho_stage_cand_safety hard_ok bar_ok phb_get_out PHB_OUT_H_LO phf_active_tension
+pho_stage_cand_budgets 0 grid 1 0 rec_pen
+rc = pho_add_candidate objs
+end
+
+fn cs_select_step_action t ulong soc long ramp_start long to void
+c_chg = new long 5 0
+c_dis = new long 5 0
+w = new long 2 0
+if eq pho_adaptive_horizon 6 4 16 8 4 0
+put cs_chg t 0
+put cs_dis t 0
+ret
+end
+rc = pho_init 2 0 1
+put w 0 1000
+put w 1 200
+rc = pho_set_weights w 1000
+rc = pho_set_budgets 0 21500 1 0
+pho_reset_candidates
+put c_chg 1 8500
+put c_chg 2 14500
+put c_dis 3 9000
+put c_dis 4 18000
+for c ulong 5 bound 5
+cs_score_one_cand t soc ramp_start get c_chg c get c_dis c
+end
+if eq pho_solve PHT_OK
+win = pho_winner_idx
+put cs_chg t get c_chg win
+put cs_dis t get c_dis win
+else
+put cs_chg t 0
+put cs_dis t 0
+end
+end
+
+fn cs_build_physis_schedule to bool
+l_chg = new long 48 0
+l_dis = new long 48 0
+ramp_s = phs_pre_arrival_ramp_step 26 CS_CAP_C sub 2000 CS_SOC_INIT 14000 CS_DT 1
+if lt ramp_s 0
+ret false
+end
+soc = CS_SOC_INIT
+for t ulong CS_STEPS bound 48
+cs_select_step_action t soc ramp_s
+rc = phf_step_2act soc soc 0 get cs_chg t get cs_dis t
+if ne rc PHT_OK
+ret false
+end
+soc = phf_get_out PHF_OUT_X_LO
+end
+phcf_reset
+for t ulong CS_STEPS bound 48
+elo = CS_SOC_FLOOR
+if eq t 25
+elo = long 1800
+end
+rc = phcf_stage_env t 0 elo CS_SOC_CEIL
+if ne rc PHT_OK
+ret false
+end
+put l_chg t get cs_chg t
+put l_dis t get cs_dis t
+end
+rc = phcf_stage_actions l_chg l_dis CS_STEPS
+if ne rc PHT_OK
+ret false
+end
+rc = phcf_strip_unnecessary_work CS_SOC_INIT CS_SOC_INIT CS_STEPS CS_SOC_INIT CS_SOC_CEIL
+if eq rc PHT_OK
+for t ulong CS_STEPS bound 48
+if ge t 38
+rc = phcf_copy_actions l_chg l_dis CS_STEPS
+put cs_chg t get l_chg t
+put cs_dis t get l_dis t
+end
+end
+end
+ret true
+end
+
+fn cs_print_summary ok bool save_pct long to void
+cs_puts cs_hdr
+cs_puts cs_l_id
+cs_put_i64 get cs_metrics 0
+cs_puts cs_l_eta
+cs_put_i64 get cs_metrics 1
+cs_puts cs_l_obs
+cs_put_i64 get cs_metrics 2
+cs_puts cs_nl
+cs_puts cs_l_gcost
+cs_put_i64 get cs_metrics 3
+cs_puts cs_l_pcost
+cs_put_i64 get cs_metrics 6
+cs_puts cs_l_save
+cs_put_i64 save_pct
+cs_puts cs_nl
+cs_puts cs_l_gpeak
+cs_put_i64 get cs_metrics 4
+cs_puts cs_l_ppeak
+cs_put_i64 get cs_metrics 7
+cs_puts cs_l_gtens
+cs_put_i64 get cs_metrics 5
+cs_puts cs_l_ptens
+cs_put_i64 get cs_metrics 8
+cs_puts cs_nl
+cs_puts cs_l_bar
+cs_put_i64 get cs_metrics 9
+cs_puts cs_l_parity
+cs_put_i64 get cs_metrics 10
+cs_puts cs_nl
+if ok
+cs_puts cs_l_pass
+else
+cs_puts cs_l_fail
+end
+cs_flush
+end
+
+fn main to int
+put cs_olen 0 0
+cs_init_schedule
+if not cs_identify_storage_params
+cs_print_summary false 0
+ret 1
+end
+if not cs_verify_observer_guard
+cs_print_summary false 0
+ret 1
+end
+if ne cs_setup_physics_and_tape PHT_OK
+cs_print_summary false 0
+ret 1
+end
+cs_build_greedy_schedule
+if not cs_eval_schedule 1
+cs_print_summary false 0
+ret 1
+end
+if not cs_build_physis_schedule
+cs_print_summary false 0
+ret 1
+end
+if not cs_eval_schedule 0
+cs_print_summary false 0
+ret 1
+end
+g_cost = get cs_metrics 3
+p_cost = get cs_metrics 6
+save_pct = long 0
+if gt g_cost 0
+save_pct = div mul sub g_cost p_cost 100 g_cost
+end
+ok = true
+if ge p_cost g_cost
+ok = false
+end
+if lt save_pct 15
+ok = false
+end
+if ge get cs_metrics 7 get cs_metrics 4
+ok = false
+end
+if ne get cs_metrics 8 0
+ok = false
+end
+if ne get cs_metrics 9 0
+ok = false
+end
+if ne get cs_metrics 10 long CS_STEPS
+ok = false
+end
+if lt get cs_metrics 11 CS_SOC_INIT
+ok = false
+end
+cs_print_summary ok save_pct
+if ok
+ret 0
+end
+ret 1
+end

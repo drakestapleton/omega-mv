@@ -1,0 +1,420 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/optimization.om
+note Omega Physis M6: Caller-Parameterized Multi-Objective Horizon Optimizer & Adaptive Horizon.
+note Enforces strict priority hierarchy:
+note   1. Hard physical & domain constraints
+note   2. Control Barrier Function admissibility (h >= 0, fail_closed == 0)
+note   3. Error, power, resource, and deadline budgets (soft deadline slip emits explicit alarm)
+note   4. Caller-weighted K-objective + terminal recoverability cost
+note   5. Witness active-tension tie-breaker (minimizing opposing mechanical fighting)
+note   6. Deterministic registration-index tie-breaker.
+note Zero hardcoded domain weights or device constants.
+note Pure seeded OM-2 library unit (no om2 header, no fn main).
+
+const PHO_MAX_K ulong 8
+const PHO_NONE ulong 999999
+const PHO_MILLI long 1000
+const PHO_MAX_SAFE long 3000000000000000000
+
+const PHO_ALARM_NONE ulong 0
+const PHO_ALARM_DEADLINE_SLIP ulong 1
+const PHO_ALARM_BARRIER_RECOVERY ulong 2
+
+global pho_weights long 8
+global pho_w_term long 1
+global pho_budgets long 8
+global pho_cfg ulong 8
+
+global pho_c_hard ulong *
+global pho_c_bar_ok ulong *
+global pho_c_bar_h long *
+global pho_c_err long *
+global pho_c_pwr long *
+global pho_c_dl long *
+global pho_c_res long *
+global pho_c_term long *
+global pho_c_tens ulong *
+global pho_c_obj long *
+
+global pho_out long 8
+
+fn pho_adaptive_horizon base_h ulong min_h ulong max_h ulong steps_to_trans ulong recovery_tau ulong to ulong
+if eq min_h 0
+ret 0
+end
+if gt min_h base_h
+ret 0
+end
+if gt base_h max_h
+ret 0
+end
+h = base_h
+tau_span = mul recovery_tau 2
+if gt tau_span h
+h = tau_span
+end
+if gt steps_to_trans 0
+if le steps_to_trans max_h
+need_t = add steps_to_trans recovery_tau
+if gt need_t h
+h = need_t
+end
+end
+end
+if lt h min_h
+h = min_h
+end
+if gt h max_h
+h = max_h
+end
+ret h
+end
+
+fn pho_init k_objs ulong allow_barrier_fallback ulong hard_deadline ulong to ulong
+if eq k_objs 0
+ret PHT_ERR_DOMAIN
+end
+if gt k_objs PHO_MAX_K
+ret PHT_ERR_DOMAIN
+end
+if gt allow_barrier_fallback 1
+ret PHT_ERR_DOMAIN
+end
+if gt hard_deadline 1
+ret PHT_ERR_DOMAIN
+end
+for k ulong PHO_MAX_K bound 8
+put pho_weights k 0
+put pho_budgets k 0
+put pho_out k 0
+end
+put pho_weights 0 PHO_MILLI
+put pho_w_term 0 PHO_MILLI
+put pho_cfg 0 k_objs
+put pho_cfg 1 allow_barrier_fallback
+put pho_cfg 2 hard_deadline
+put pho_cfg 3 0
+put pho_cfg 4 0
+put pho_out 0 long PHO_NONE
+ret PHT_OK
+end
+
+fn pho_set_weights weights view long * w_terminal long to ulong
+k = get pho_cfg 0
+if lt len weights k
+ret PHT_ERR_DOMAIN
+end
+if lt w_terminal 0
+ret PHT_ERR_DOMAIN
+end
+for i ulong k bound 8
+wv = get weights i
+if lt wv 0
+ret PHT_ERR_DOMAIN
+end
+put pho_weights i wv
+end
+put pho_w_term 0 w_terminal
+ret PHT_OK
+end
+
+fn pho_set_budgets err_cap long power_cap long deadline_cap long resource_cap long to ulong
+if lt err_cap 0
+ret PHT_ERR_DOMAIN
+end
+if lt power_cap 0
+ret PHT_ERR_DOMAIN
+end
+if lt deadline_cap 0
+ret PHT_ERR_DOMAIN
+end
+if lt resource_cap 0
+ret PHT_ERR_DOMAIN
+end
+put pho_budgets 0 err_cap
+put pho_budgets 1 power_cap
+put pho_budgets 2 deadline_cap
+put pho_budgets 3 resource_cap
+put pho_cfg 4 1
+ret PHT_OK
+end
+
+fn pho_reset_candidates to void
+put pho_cfg 3 0
+put pho_out 0 long PHO_NONE
+put pho_out 1 0
+put pho_out 2 0
+end
+
+fn pho_bump_alarm to ulong
+put pho_cfg 7 add get pho_cfg 7 1
+ret PHT_ERR_OVF
+end
+
+fn pho_ensure_cands need ulong to ulong
+cur = len pho_c_hard
+if le need cur
+ret PHT_OK
+end
+cap = cur
+if eq cap 0
+cap = ulong 32
+end
+while lt cap need bound 32
+cap = shl cap 1
+end
+r = enlarge pho_c_hard cap
+if lt r 0
+ret pho_bump_alarm
+end
+r = enlarge pho_c_bar_ok cap
+if lt r 0
+ret pho_bump_alarm
+end
+r = enlarge pho_c_bar_h cap
+if lt r 0
+ret pho_bump_alarm
+end
+r = enlarge pho_c_err cap
+if lt r 0
+ret pho_bump_alarm
+end
+r = enlarge pho_c_pwr cap
+if lt r 0
+ret pho_bump_alarm
+end
+r = enlarge pho_c_dl cap
+if lt r 0
+ret pho_bump_alarm
+end
+r = enlarge pho_c_res cap
+if lt r 0
+ret pho_bump_alarm
+end
+r = enlarge pho_c_term cap
+if lt r 0
+ret pho_bump_alarm
+end
+r = enlarge pho_c_tens cap
+if lt r 0
+ret pho_bump_alarm
+end
+r = enlarge pho_c_obj mul cap PHO_MAX_K
+if lt r 0
+ret pho_bump_alarm
+end
+ret PHT_OK
+end
+
+fn pho_stage_cand_safety hard_ok ulong barrier_ok ulong barrier_h long active_tension ulong to void
+put pho_budgets 4 long hard_ok
+put pho_budgets 5 long barrier_ok
+put pho_budgets 6 barrier_h
+put pho_budgets 7 long active_tension
+end
+
+fn pho_stage_cand_budgets err_val long power_val long deadline_val long resource_val long term_cost long to void
+put pho_out 3 err_val
+put pho_out 4 power_val
+put pho_out 5 deadline_val
+put pho_out 6 resource_val
+put pho_out 7 term_cost
+end
+
+fn pho_add_candidate objs view long * to ulong
+k = get pho_cfg 0
+if eq k 0
+ret PHT_ERR_DOMAIN
+end
+if lt len objs k
+ret PHT_ERR_DOMAIN
+end
+idx = get pho_cfg 3
+rc = pho_ensure_cands add idx 1
+if ne rc PHT_OK
+ret rc
+end
+put pho_c_hard idx ulong get pho_budgets 4
+put pho_c_bar_ok idx ulong get pho_budgets 5
+put pho_c_bar_h idx get pho_budgets 6
+put pho_c_tens idx ulong get pho_budgets 7
+put pho_c_err idx get pho_out 3
+put pho_c_pwr idx get pho_out 4
+put pho_c_dl idx get pho_out 5
+put pho_c_res idx get pho_out 6
+put pho_c_term idx get pho_out 7
+base = mul idx PHO_MAX_K
+for j ulong PHO_MAX_K bound 8
+if lt j k
+put pho_c_obj add base j get objs j
+else
+put pho_c_obj add base j 0
+end
+end
+put pho_cfg 3 add idx 1
+ret PHT_OK
+end
+
+fn pho_cand_score idx ulong to long
+k = get pho_cfg 0
+base = mul idx PHO_MAX_K
+acc = phs_mul_scaled_safe get pho_w_term 0 get pho_c_term idx PHO_MILLI
+for j ulong k bound 8
+term = phs_mul_scaled_safe get pho_weights j get pho_c_obj add base j PHO_MILLI
+acc = add acc term
+end
+ret acc
+end
+
+fn pho_cand_meets_hard_budgets idx ulong check_dl ulong to bool
+if eq get pho_cfg 4 0
+ret true
+end
+if gt get pho_c_err idx get pho_budgets 0
+ret false
+end
+ecap_p = get pho_budgets 1
+if gt ecap_p 0
+if gt get pho_c_pwr idx ecap_p
+ret false
+end
+end
+rcap = get pho_budgets 3
+if gt rcap 0
+if gt get pho_c_res idx rcap
+ret false
+end
+end
+if ne check_dl 0
+dcap = get pho_budgets 2
+if gt dcap 0
+if gt get pho_c_dl idx dcap
+ret false
+end
+end
+end
+ret true
+end
+
+fn pho_better_scored a ulong b ulong to bool
+sa = pho_cand_score a
+sb = pho_cand_score b
+if lt sa sb
+ret true
+end
+if gt sa sb
+ret false
+end
+ta = get pho_c_tens a
+tb = get pho_c_tens b
+if lt ta tb
+ret true
+end
+if gt ta tb
+ret false
+end
+ret lt a b
+end
+
+fn pho_scan_tier req_bar ulong check_dl ulong to ulong
+cnt = get pho_cfg 3
+best = PHO_NONE
+for i ulong cnt bound 65536
+if eq get pho_c_hard i 1
+bar_pass = ulong 1
+if ne req_bar 0
+bar_pass = get pho_c_bar_ok i
+end
+if eq bar_pass 1
+if pho_cand_meets_hard_budgets i check_dl
+if eq best PHO_NONE
+best = i
+else
+if pho_better_scored i best
+best = i
+end
+end
+end
+end
+end
+end
+ret best
+end
+
+fn pho_scan_recovery_fallback to ulong
+cnt = get pho_cfg 3
+best = PHO_NONE
+for i ulong cnt bound 65536
+if eq get pho_c_hard i 1
+if eq best PHO_NONE
+best = i
+else
+hi = get pho_c_bar_h i
+hb = get pho_c_bar_h best
+if gt hi hb
+best = i
+else
+if eq hi hb
+if pho_better_scored i best
+best = i
+end
+end
+end
+end
+end
+end
+ret best
+end
+
+fn pho_solve to ulong
+cnt = get pho_cfg 3
+if eq cnt 0
+put pho_out 0 long PHO_NONE
+ret PHT_ERR_INFEAS
+end
+win = pho_scan_tier 1 1
+if ne win PHO_NONE
+put pho_out 0 long win
+put pho_out 1 pho_cand_score win
+put pho_out 2 long PHO_ALARM_NONE
+ret PHT_OK
+end
+if eq get pho_cfg 2 0
+win = pho_scan_tier 1 0
+if ne win PHO_NONE
+put pho_out 0 long win
+put pho_out 1 pho_cand_score win
+put pho_out 2 long PHO_ALARM_DEADLINE_SLIP
+ret PHT_OK
+end
+end
+if eq get pho_cfg 1 1
+win = pho_scan_recovery_fallback
+if ne win PHO_NONE
+put pho_out 0 long win
+put pho_out 1 pho_cand_score win
+put pho_out 2 long PHO_ALARM_BARRIER_RECOVERY
+ret PHT_OK
+end
+end
+put pho_out 0 long PHO_NONE
+put pho_out 1 0
+put pho_out 2 0
+ret PHT_ERR_INFEAS
+end
+
+fn pho_winner_idx to ulong
+v = get pho_out 0
+if lt v 0
+ret PHO_NONE
+end
+ret ulong v
+end
+
+fn pho_winner_score to long
+ret get pho_out 1
+end
+
+fn pho_winner_alarm to ulong
+ret ulong get pho_out 2
+end

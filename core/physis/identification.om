@@ -1,0 +1,723 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/identification.om
+note Omega Physis M4: Domain-Independent Fixed-Point Recursive Least Squares (d <= 8),
+note Dynamic Observation Buffers (enlarge), Parameter Interval Projection, Huber Residual
+note & Per-Node Disturbance Tracker, Schur-Complement Excitation/Collinearity Rank Check,
+note Held-Out 1-Step MAE, and Certified Outward Prediction Uncertainty Radius.
+note Pure seeded OM-2 library unit (no om2 header, no fn main).
+
+const PHID_MAX_DIM ulong 8
+const PHID_MILLI long 1000
+const PHID_MICRO long 1000000
+const PHID_Q32_ONE long 4294967296
+const PHID_MAX_SAFE long 4000000000000000000
+
+const PHID_ST_UPDATES ulong 0
+const PHID_ST_OBS_CNT ulong 1
+const PHID_ST_HUBER_CLIPS ulong 2
+const PHID_ST_PROJ_CLAMPS ulong 3
+const PHID_ST_LOW_EXC ulong 4
+const PHID_ST_RANK ulong 5
+const PHID_ST_COLLINEAR_MASK ulong 6
+const PHID_ST_ALARMS ulong 7
+
+global phid_cfg long 8
+global phid_theta long 8
+global phid_tmin long 8
+global phid_tmax long 8
+global phid_cov long 64
+global phid_gram long 64
+global phid_ldl long 64
+global phid_kvec long 8
+global phid_gain long 8
+global phid_row long 8
+global phid_scratch long 4
+global phid_stats ulong 8
+global phid_metrics long 4
+
+global phid_obs_x long *
+global phid_obs_y long *
+global phid_obs_nd ulong *
+global phid_nd_dist long *
+
+fn phid_abs_i64 x long to long
+if lt x 0
+if le x neg PHID_MAX_SAFE
+ret PHID_MAX_SAFE
+end
+ret neg x
+end
+if gt x PHID_MAX_SAFE
+ret PHID_MAX_SAFE
+end
+ret x
+end
+
+fn phid_clamp_i64 x long lo long hi long to long
+if lt x lo
+ret lo
+end
+if gt x hi
+ret hi
+end
+ret x
+end
+
+fn phid_ceil_div_pos num long den long to long
+if le den 0
+ret 0
+end
+if le num 0
+ret 0
+end
+q = div num den
+if gt rem num den 0
+ret add q 1
+end
+ret q
+end
+
+fn phid_q32_from_milli val_milli long to long
+if gt phid_abs_i64 val_milli 1000000000
+ret 0
+end
+ret div mul val_milli PHID_Q32_ONE PHID_MILLI
+end
+
+fn phid_milli_from_q32 val_q32 long to long
+q = div val_q32 PHID_Q32_ONE
+r = rem val_q32 PHID_Q32_ONE
+ret add mul q PHID_MILLI div mul r PHID_MILLI PHID_Q32_ONE
+end
+
+fn phid_mul_div_u64 ua ulong ub ulong ud ulong to ulong
+if eq ua 0
+put phid_scratch 0 0
+ret PHT_OK
+end
+if eq ub 0
+put phid_scratch 0 0
+ret PHT_OK
+end
+q = div ua ud
+r = rem ua ud
+lim = ulong PHID_MAX_SAFE
+if gt q 0
+if gt ub div lim q
+ret PHT_ERR_OVF
+end
+end
+p1 = mul q ub
+if gt r 0
+if gt ub div lim r
+ret PHT_ERR_OVF
+end
+end
+p2 = div mul r ub ud
+if gt p2 sub lim p1
+ret PHT_ERR_OVF
+end
+put phid_scratch 0 long add p1 p2
+ret PHT_OK
+end
+
+fn phid_mul_div_slot a long b long den long to ulong
+if le den 0
+ret PHT_ERR_DOMAIN
+end
+rc = phid_mul_div_u64 ulong phid_abs_i64 a ulong phid_abs_i64 b ulong den
+if ne rc PHT_OK
+ret rc
+end
+neg_s = ulong 0
+if lt a 0
+neg_s = xor neg_s 1
+end
+if lt b 0
+neg_s = xor neg_s 1
+end
+if ne neg_s 0
+put phid_scratch 0 neg get phid_scratch 0
+end
+ret PHT_OK
+end
+
+fn phid_mul_div_checked a long b long den long res_out edit long * to ulong
+if lt len res_out 1
+ret PHT_ERR_DOMAIN
+end
+rc = phid_mul_div_slot a b den
+if ne rc PHT_OK
+ret rc
+end
+put res_out 0 get phid_scratch 0
+ret PHT_OK
+end
+
+fn phid_isqrt_u64 n ulong to ulong
+if eq n 0
+ret 0
+end
+x = n
+y = shr add x 1 1
+while lt y x bound 64
+x = y
+y = shr add x div n x 1
+end
+ret x
+end
+
+fn phid_bump_alarm to ulong
+put phid_stats PHID_ST_ALARMS add get phid_stats PHID_ST_ALARMS 1
+ret PHT_ERR_OVF
+end
+
+fn phid_ensure_obs need ulong to ulong
+cur = len phid_obs_y
+if le need cur
+ret PHT_OK
+end
+cap = cur
+if eq cap 0
+cap = ulong 32
+end
+while lt cap need bound 32
+cap = shl cap 1
+end
+r = enlarge phid_obs_x mul cap PHID_MAX_DIM
+if lt r 0
+ret phid_bump_alarm
+end
+r = enlarge phid_obs_y cap
+if lt r 0
+ret phid_bump_alarm
+end
+r = enlarge phid_obs_nd cap
+if lt r 0
+ret phid_bump_alarm
+end
+ret PHT_OK
+end
+
+fn phid_ensure_node node_id ulong to ulong
+need = add node_id 1
+cur = len phid_nd_dist
+if le need cur
+ret PHT_OK
+end
+cap = cur
+if eq cap 0
+cap = ulong 16
+end
+while lt cap need bound 32
+cap = shl cap 1
+end
+r = enlarge phid_nd_dist cap
+if lt r 0
+ret phid_bump_alarm
+end
+ret PHT_OK
+end
+
+fn phid_reset_matrices d ulong p_init long to void
+for i ulong 64 bound 64
+put phid_cov i 0
+put phid_gram i 0
+put phid_ldl i 0
+end
+for k ulong d bound 8
+put phid_cov add mul k PHID_MAX_DIM k p_init
+end
+end
+
+fn phid_init dim ulong lambda_milli long huber_delta long p_init_micro long to ulong
+if eq dim 0
+ret PHT_ERR_DOMAIN
+end
+if gt dim PHID_MAX_DIM
+ret PHT_ERR_DOMAIN
+end
+if lt lambda_milli 500
+ret PHT_ERR_DOMAIN
+end
+if gt lambda_milli 1000
+ret PHT_ERR_DOMAIN
+end
+if le huber_delta 0
+ret PHT_ERR_DOMAIN
+end
+if le p_init_micro 0
+ret PHT_ERR_DOMAIN
+end
+put phid_cfg 0 long dim
+put phid_cfg 1 lambda_milli
+put phid_cfg 2 huber_delta
+put phid_cfg 3 p_init_micro
+put phid_cfg 4 100
+put phid_cfg 5 mul p_init_micro 100
+put phid_cfg 6 200
+put phid_cfg 7 mul huber_delta 4
+for i ulong 8 bound 8
+put phid_theta i 0
+put phid_tmin i -1000000000
+put phid_tmax i 1000000000
+put phid_kvec i 0
+put phid_gain i 0
+put phid_stats i 0
+end
+for m ulong 4 bound 4
+put phid_metrics m 0
+put phid_scratch m 0
+end
+phid_reset_matrices dim p_init_micro
+for n ulong len phid_nd_dist bound 65536
+put phid_nd_dist n 0
+end
+rc = phid_ensure_obs 16
+if ne rc PHT_OK
+ret rc
+end
+ret phid_ensure_node 4
+end
+
+fn phid_set_bounds idx ulong t_lo long t_hi long t_init long to ulong
+if ge idx ulong get phid_cfg 0
+ret PHT_ERR_DOMAIN
+end
+if gt t_lo t_hi
+ret PHT_ERR_DOMAIN
+end
+put phid_tmin idx t_lo
+put phid_tmax idx t_hi
+cl = phid_clamp_i64 t_init t_lo t_hi
+put phid_theta idx mul cl PHID_MILLI
+ret PHT_OK
+end
+
+fn phid_set_dist_cfg alpha_milli long dist_max long p_min_micro long p_max_micro long to ulong
+if lt alpha_milli 0
+ret PHT_ERR_DOMAIN
+end
+if gt alpha_milli 1000
+ret PHT_ERR_DOMAIN
+end
+if lt dist_max 0
+ret PHT_ERR_DOMAIN
+end
+if le p_min_micro 0
+ret PHT_ERR_DOMAIN
+end
+if lt p_max_micro p_min_micro
+ret PHT_ERR_DOMAIN
+end
+put phid_cfg 6 alpha_milli
+put phid_cfg 7 dist_max
+put phid_cfg 4 p_min_micro
+put phid_cfg 5 p_max_micro
+ret PHT_OK
+end
+
+fn phid_get_theta idx ulong to long
+if ge idx PHID_MAX_DIM
+ret 0
+end
+u = get phid_theta idx
+if ge u 0
+ret div add u 500 PHID_MILLI
+end
+ret neg div add neg u 500 PHID_MILLI
+end
+
+fn phid_get_stat idx ulong to ulong
+if ge idx 8
+ret 0
+end
+ret get phid_stats idx
+end
+
+fn phid_get_node_dist node_id ulong to long
+if ge node_id len phid_nd_dist
+ret 0
+end
+ret get phid_nd_dist node_id
+end
+
+fn phid_predict_slot phi view long * to ulong
+d = ulong get phid_cfg 0
+if lt len phi d
+ret PHT_ERR_DOMAIN
+end
+acc = long 0
+for j ulong d bound 8
+rc = phid_mul_div_slot get phid_theta j get phi j PHID_MICRO
+if ne rc PHT_OK
+ret rc
+end
+term = get phid_scratch 0
+if gt phid_abs_i64 term sub PHID_MAX_SAFE phid_abs_i64 acc
+ret PHT_ERR_OVF
+end
+acc = add acc term
+end
+put phid_scratch 1 acc
+ret PHT_OK
+end
+
+fn phid_predict node_id ulong phi view long * to long
+rc = phid_predict_slot phi
+if ne rc PHT_OK
+ret 0
+end
+ret add get phid_scratch 1 phid_get_node_dist node_id
+end
+
+fn phid_append_obs node_id ulong phi view long * y long to ulong
+d = ulong get phid_cfg 0
+if eq d 0
+ret PHT_ERR_DOMAIN
+end
+if lt len phi d
+ret PHT_ERR_DOMAIN
+end
+cnt = get phid_stats PHID_ST_OBS_CNT
+rc = phid_ensure_obs add cnt 1
+if ne rc PHT_OK
+ret rc
+end
+rc = phid_ensure_node node_id
+if ne rc PHT_OK
+ret rc
+end
+base = mul cnt PHID_MAX_DIM
+for j ulong d bound 8
+put phid_obs_x add base j get phi j
+end
+put phid_obs_y cnt y
+put phid_obs_nd cnt node_id
+put phid_stats PHID_ST_OBS_CNT add cnt 1
+ret PHT_OK
+end
+
+fn phid_accum_gram phi view long * to ulong
+d = ulong get phid_cfg 0
+for i ulong d bound 8
+pi = get phi i
+for j ulong d bound 8
+rc = phid_mul_div_slot pi get phi j PHID_MILLI
+if ne rc PHT_OK
+ret rc
+end
+idx = add mul i PHID_MAX_DIM j
+old_g = get phid_gram idx
+inc = get phid_scratch 0
+if le phid_abs_i64 inc sub PHID_MAX_SAFE phid_abs_i64 old_g
+put phid_gram idx add old_g inc
+end
+end
+end
+ret PHT_OK
+end
+
+fn phid_compute_kvec phi view long * to ulong
+d = ulong get phid_cfg 0
+quad = long 0
+for i ulong d bound 8
+acc = long 0
+for j ulong d bound 8
+pij = get phid_cov add mul i PHID_MAX_DIM j
+rc = phid_mul_div_slot pij get phi j PHID_MILLI
+if ne rc PHT_OK
+ret rc
+end
+acc = add acc get phid_scratch 0
+end
+put phid_kvec i acc
+rc = phid_mul_div_slot get phi i acc PHID_MILLI
+if ne rc PHT_OK
+ret rc
+end
+quad = add quad get phid_scratch 0
+end
+put phid_scratch 2 quad
+ret PHT_OK
+end
+
+fn phid_apply_theta_step d ulong den long err_eff long to ulong
+for i ulong d bound 8
+rc = phid_mul_div_slot get phid_kvec i PHID_MICRO den
+if ne rc PHT_OK
+ret rc
+end
+gi = get phid_scratch 0
+put phid_gain i gi
+rc = phid_mul_div_slot gi err_eff PHID_MILLI
+if ne rc PHT_OK
+ret rc
+end
+cand = add get phid_theta i get phid_scratch 0
+lo_u = mul get phid_tmin i PHID_MILLI
+hi_u = mul get phid_tmax i PHID_MILLI
+proj = phid_clamp_i64 cand lo_u hi_u
+if ne proj cand
+put phid_stats PHID_ST_PROJ_CLAMPS add get phid_stats PHID_ST_PROJ_CLAMPS 1
+end
+put phid_theta i proj
+end
+ret PHT_OK
+end
+
+fn phid_update_cov_step d ulong lam long p_min long p_max long to ulong
+for i ulong d bound 8
+gi = get phid_gain i
+for j ulong d bound 8
+rc = phid_mul_div_slot gi get phid_kvec j PHID_MICRO
+if ne rc PHT_OK
+ret rc
+end
+idx = add mul i PHID_MAX_DIM j
+diff = sub get phid_cov idx get phid_scratch 0
+rc = phid_mul_div_slot diff PHID_MILLI lam
+if ne rc PHT_OK
+ret rc
+end
+nv = get phid_scratch 0
+if eq i j
+nv = phid_clamp_i64 nv p_min p_max
+else
+nv = phid_clamp_i64 nv neg p_max p_max
+end
+put phid_cov idx nv
+end
+end
+ret PHT_OK
+end
+
+fn phid_update_dist_node node_id ulong err_eff long to void
+alpha = get phid_cfg 6
+dmax = get phid_cfg 7
+old_d = get phid_nd_dist node_id
+keep = sub PHID_MILLI alpha
+blended = div add mul keep old_d mul alpha err_eff PHID_MILLI
+nd = phid_clamp_i64 blended neg dmax dmax
+put phid_nd_dist node_id nd
+ad = phid_abs_i64 nd
+if gt ad get phid_metrics 2
+put phid_metrics 2 ad
+end
+end
+
+fn phid_update_one node_id ulong phi view long * y long to ulong
+d = ulong get phid_cfg 0
+if eq d 0
+ret PHT_ERR_DOMAIN
+end
+if lt len phi d
+ret PHT_ERR_DOMAIN
+end
+rc = phid_ensure_node node_id
+if ne rc PHT_OK
+ret rc
+end
+rc = phid_accum_gram phi
+if ne rc PHT_OK
+ret rc
+end
+rc = phid_predict_slot phi
+if ne rc PHT_OK
+ret rc
+end
+raw_err = sub y get phid_scratch 1
+put phid_metrics 3 raw_err
+hdelta = get phid_cfg 2
+if gt phid_abs_i64 raw_err hdelta
+put phid_stats PHID_ST_HUBER_CLIPS add get phid_stats PHID_ST_HUBER_CLIPS 1
+end
+err_eff = phid_clamp_i64 raw_err neg hdelta hdelta
+rc = phid_compute_kvec phi
+if ne rc PHT_OK
+ret rc
+end
+squad = get phid_scratch 2
+if le squad 10
+put phid_stats PHID_ST_LOW_EXC add get phid_stats PHID_ST_LOW_EXC 1
+phid_update_dist_node node_id err_eff
+ret PHT_OK
+end
+den = add mul get phid_cfg 1 1000 squad
+rc = phid_apply_theta_step d den err_eff
+if ne rc PHT_OK
+ret rc
+end
+rc = phid_update_cov_step d get phid_cfg 1 get phid_cfg 4 get phid_cfg 5
+if ne rc PHT_OK
+ret rc
+end
+rc = phid_predict_slot phi
+if ne rc PHT_OK
+ret rc
+end
+phid_update_dist_node node_id phid_clamp_i64 sub y get phid_scratch 1 neg hdelta hdelta
+put phid_stats PHID_ST_UPDATES add get phid_stats PHID_ST_UPDATES 1
+ret PHT_OK
+end
+
+fn phid_load_row obs_idx ulong d ulong to void
+base = mul obs_idx PHID_MAX_DIM
+for j ulong d bound 8
+put phid_row j get phid_obs_x add base j
+end
+end
+
+fn phid_fit_window start_idx ulong end_idx ulong to ulong
+d = ulong get phid_cfg 0
+if gt start_idx end_idx
+ret PHT_ERR_DOMAIN
+end
+if gt end_idx get phid_stats PHID_ST_OBS_CNT
+ret PHT_ERR_DOMAIN
+end
+row_local = new long 8 0
+cur = start_idx
+while lt cur end_idx bound 65536
+phid_load_row cur d
+for j ulong d bound 8
+put row_local j get phid_row j
+end
+rc = phid_update_one get phid_obs_nd cur row_local get phid_obs_y cur
+if ne rc PHT_OK
+ret rc
+end
+cur = add cur 1
+end
+ret PHT_OK
+end
+
+fn phid_schur_elim k ulong d ulong piv long to ulong
+i = add k 1
+while lt i d bound 8
+lik = get phid_ldl add mul i PHID_MAX_DIM k
+j = i
+while lt j d bound 8
+rc = phid_mul_div_slot lik get phid_ldl add mul j PHID_MAX_DIM k piv
+if ne rc PHT_OK
+ret rc
+end
+idx = add mul i PHID_MAX_DIM j
+nv = sub get phid_ldl idx get phid_scratch 0
+put phid_ldl idx nv
+put phid_ldl add mul j PHID_MAX_DIM i nv
+j = add j 1
+end
+i = add i 1
+end
+ret PHT_OK
+end
+
+fn phid_check_excitation min_piv_milli long to ulong
+d = ulong get phid_cfg 0
+if eq d 0
+ret PHT_ERR_DOMAIN
+end
+if le min_piv_milli 0
+ret PHT_ERR_DOMAIN
+end
+for idx ulong 64 bound 64
+put phid_ldl idx get phid_gram idx
+end
+rank = ulong 0
+cmask = ulong 0
+for k ulong d bound 8
+piv = get phid_ldl add mul k PHID_MAX_DIM k
+if lt piv min_piv_milli
+cmask = or cmask shl ulong 1 k
+else
+rank = add rank 1
+rc = phid_schur_elim k d piv
+if ne rc PHT_OK
+ret rc
+end
+end
+end
+put phid_stats PHID_ST_RANK rank
+put phid_stats PHID_ST_COLLINEAR_MASK cmask
+if ne cmask 0
+ret PHT_ERR_DOMAIN
+end
+ret PHT_OK
+end
+
+fn phid_eval_heldout_row cur ulong d ulong to long
+base = mul cur PHID_MAX_DIM
+acc = long 0
+for j ulong d bound 8
+rc = phid_mul_div_slot get phid_theta j get phid_obs_x add base j PHID_MICRO
+if eq rc PHT_OK
+acc = add acc get phid_scratch 0
+end
+end
+pred = add acc phid_get_node_dist get phid_obs_nd cur
+ret phid_abs_i64 sub get phid_obs_y cur pred
+end
+
+fn phid_eval_heldout start_idx ulong end_idx ulong out_metrics edit long * to ulong
+d = ulong get phid_cfg 0
+if lt len out_metrics 3
+ret PHT_ERR_DOMAIN
+end
+if ge start_idx end_idx
+ret PHT_ERR_DOMAIN
+end
+if gt end_idx get phid_stats PHID_ST_OBS_CNT
+ret PHT_ERR_DOMAIN
+end
+sum_ae = long 0
+max_ae = long 0
+cur = start_idx
+while lt cur end_idx bound 65536
+ae = phid_eval_heldout_row cur d
+sum_ae = add sum_ae ae
+if gt ae max_ae
+max_ae = ae
+end
+cur = add cur 1
+end
+mae = phid_ceil_div_pos sum_ae long sub end_idx start_idx
+put phid_metrics 0 mae
+put phid_metrics 1 max_ae
+put out_metrics 0 mae
+put out_metrics 1 max_ae
+put out_metrics 2 get phid_metrics 2
+ret PHT_OK
+end
+
+fn phid_dir_radius j ulong cmask ulong to long
+pjj = get phid_cov add mul j PHID_MAX_DIM j
+if lt pjj 0
+pjj = long 0
+end
+std_m = long phid_isqrt_u64 ulong pjj
+span_m = sub get phid_tmax j get phid_tmin j
+if ne and cmask shl ulong 1 j 0
+ret span_m
+end
+if gt std_m span_m
+ret span_m
+end
+ret std_m
+end
+
+fn phid_uncertainty_radius node_id ulong phi view long * to long
+d = ulong get phid_cfg 0
+if lt len phi d
+ret 0
+end
+cmask = get phid_stats PHID_ST_COLLINEAR_MASK
+rad = add get phid_metrics 0 phid_abs_i64 phid_get_node_dist node_id
+for j ulong d bound 8
+rc = phid_mul_div_slot phid_abs_i64 get phi j phid_dir_radius j cmask PHID_MILLI
+if eq rc PHT_OK
+rad = add rad add get phid_scratch 0 1
+end
+end
+ret rad
+end
