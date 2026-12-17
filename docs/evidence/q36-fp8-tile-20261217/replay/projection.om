@@ -1,0 +1,240 @@
+note Scoped diagnostic. Real layer zero, both inputs and one GEMV control
+note that consumes the exact BF16 values observed on the prefill path.
+text axTag "input_diff"
+text axFlag "projection_192_rows mean_abs_nano seq_to_f64 bat_to_f64 rounded_to_f64 seq_to_bat rounded_to_bat bf16_weight_to_bat truncated_weight_to_bat"
+text axRow "token_pos"
+global axX f32 2048
+global axB f32 2048
+global axS f32 12288
+global axP f32 12288
+global axR f32 12288
+global axLut f64 256
+global axErr f64 7
+global axBuf uchar 4096
+
+fn axRound x f32 to f32
+u = bitcast uint x
+ulp = and shr u 16 1
+ret bitcast f32 and add u add 32767 ulp 0xffff0000
+end
+
+fn axFP8 c ulong to f64
+e = and shr c 3 15
+m = and c 7
+if and eq e 15 eq m 7
+ret 0.0f64
+end
+v = mul f64 m 0.001953125f64
+if ne e 0
+v = f64 bitcast f32 or shl uint add e 120 23 shl uint m 20
+end
+if ge c 128
+v = neg v
+end
+ret v
+end
+
+fn axRead m long off ulong slot ulong to void
+n = ulong 49152
+if lt slot 2
+n = ulong 8192
+end
+if ne mapread m off qdIoBuf 0 n long n
+exit 51
+end
+for i ulong div n 4 bound 12288
+x = qdGetF32Io mul i 4
+if not qdFinite x
+exit 52
+end
+if eq slot 0
+put axX i x
+end
+if eq slot 1
+put axB i x
+end
+if eq slot 2
+put axS i x
+end
+if eq slot 3
+put axP i x
+end
+if eq slot 4
+put axR i x
+end
+end
+end
+
+fn axGemv to void
+if not qdEmitFp8 qdW QDI_XN add qdLayerWVa 0 GDN_QKV_W add qdLayerSVa 0 mul GDN_QKV_S 2 qdW QDI_QKV 2048 12288
+exit 53
+end
+if not qdPktRun
+exit 54
+end
+end
+
+fn axRecord slot ulong delta f64 to void
+mag = delta
+if lt mag 0.0f64
+mag = neg mag
+end
+put axErr slot add get axErr slot mag
+end
+
+fn axOne row ulong to void
+off = add GDN_QKV_W mul row 2048
+if ne mapread get qdSlabMap 0 off qdIoBuf 0 2048 2048
+exit 55
+end
+s = 0.0f64
+b = 0.0f64
+r = 0.0f64
+t = 0.0f64
+for blk ulong 16
+sc = add mul div row 128 16 blk
+raw = mapget get qdScaleMap 0 add qdLayerSOff 0 GDN_QKV_S mul sc 4 4
+scale = bitcast f32 uint raw
+if or not qdFinite scale le scale 0.0f32
+exit 56
+end
+for j ulong 128
+k = add mul blk 128 j
+code = get qdIoBuf k
+if eq and code 127 127
+exit 57
+end
+w = mul f64 scale get axLut code
+s = add s mul w f64 get axX k
+b = add b mul w f64 get axB k
+r = add r mul f64 axRound f32 w f64 get axB k
+t = add t mul f64 bitcast f32 and bitcast uint f32 w 0xffff0000 f64 get axB k
+end
+end
+axRecord 0 sub f64 get axS row s
+axRecord 1 sub f64 get axP row b
+axRecord 2 sub f64 get axR row b
+axRecord 3 sub f64 get axS row f64 get axP row
+axRecord 4 sub f64 get axR row f64 get axP row
+axRecord 5 sub f64 get axP row r
+axRecord 6 sub f64 get axP row t
+end
+
+fn axCompare pos ulong to void
+tid = ulong get q36TokOutIds pos
+qdPrint axRow
+qaU tid
+qaU pos
+qdPrint qdMsgNl
+if not qdLoadEmbed tid
+exit 58
+end
+qdPktStart
+if not qdEmitRmsNormAdd qdLayerSVa 0 0
+exit 59
+end
+axGemv
+work = get qdWork 0
+pre = get qdPreMap 0
+axRead work qdO QDI_XN 0
+axRead work qdO QDI_QKV 2
+axRead pre add QP_QKV mul pos 49152 3
+axRead pre add QP_XN mul pos 8192 1
+if ne mapread pre add QP_XNB mul pos 4096 axBuf 0 4096 4096
+exit 60
+end
+drift = ulong 0
+rounded = ulong 0
+for k ulong 2048
+if ne get axX k get axB k
+drift = add drift 1
+end
+bf = bitcast f32 or shl uint get axBuf mul k 2 16 shl uint get axBuf add mul k 2 1 24
+if not qdFinite bf
+exit 61
+end
+if ne get axB k bf
+rounded = add rounded 1
+end
+if ne axRound get axB k bf
+exit 64
+end
+put axB k bf
+qdPutF32Io mul k 4 bf
+end
+qdPrint axTag
+qaU drift
+qaU rounded
+qdPrint qdMsgNl
+if ne mapwrite work qdO QDI_XN qdIoBuf 0 8192 8192
+exit 62
+end
+qdPktStart
+axGemv
+axRead work qdO QDI_QKV 4
+for j ulong 7
+put axErr j 0.0f64
+end
+for i ulong 96
+axOne mul i 128
+axOne add mul i 128 127
+end
+qdPrint axFlag
+for j ulong 7
+qaU ulong mul div get axErr j 192.0f64 1000000000.0f64
+end
+qdPrint qdMsgNl
+end
+
+fn axRun to int
+for i ulong 256
+put axLut i axFP8 i
+end
+if ne axRound bitcast f32 uint 0x3f808000 1.0f32
+ret 65
+end
+if ne bitcast uint axRound bitcast f32 uint 0x3f818000 0x3f820000
+ret 65
+end
+if or ne axFP8 56 1.0f64 ne axFP8 254 -448.0f64
+ret 66
+end
+for p ulong 2
+n = ulong 0
+if eq p 0
+n = qaLoad qaPath1
+else
+n = qaLoad qaPath2
+end
+if lt n 512
+ret 67
+end
+qdResetState
+for i ulong 512
+put qdPreTokIds i get q36TokOutIds i
+end
+if not qdPreUploadToks 512 0
+ret 68
+end
+qdPktStart
+if not qdPreEmitGatherEmbeds 512
+ret 69
+end
+v = get qdPreVa 0
+if not qdPreEmitRmsNorm qdLayerSVa 0 add v QP_AOUT 0 512
+ret 70
+end
+qdPreSetStr 1024 0 12288 0
+qdPreSetKN 2048 12288 512
+if not qdPreEmitFp8Gemm add v QP_XNB add qdLayerWVa 0 GDN_QKV_W add qdLayerSVa 0 mul GDN_QKV_S 2 add v QP_QKV
+ret 71
+end
+if not qdPktRun
+ret 72
+end
+axCompare 0
+axCompare 510
+axCompare 511
+end
+ret 0
+end

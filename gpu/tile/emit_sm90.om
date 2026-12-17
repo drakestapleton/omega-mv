@@ -14,6 +14,115 @@ const TS90_AUD_ZEROCTL ulong 5
 const TS90_AUD_NOEXIT ulong 6
 const TS90_AUD_LOWMLP ulong 7
 const TS90_AUD_SMEM ulong 8
+const TS90_AUD_ADDR_WAR ulong 9
+const TS90_AUD_FLOW ulong 10
+
+note A record has a pending visit flag followed by 24 barrier masks.
+note Grow only on demand, with exactly one record per decoded instruction.
+global ts90_in ulong *
+
+note One address mask per dependency barrier. Slot 7 retains untagged
+note accesses. Keep outstanding reads through branches and loop joins.
+fn ts90ResetAddr pending edit ulong 24 to void
+  for j ulong 24
+    put pending j 0
+  end
+end
+
+note Slots 0..7 track read barriers, 8..15 global load completion,
+note and 16..23 shared load completion.
+fn ts90AddrSafe pending edit ulong 24 lo ulong hi ulong to ulong
+  op = and lo 4095
+  cw = shr hi 41
+  waits = and shr cw 11 63
+  live = ulong 0
+  globalReads = ulong 0
+  sharedReads = ulong 0
+  for j ulong 8
+    if ne and waits shl ulong 1 j 0
+      put pending j 0
+      put pending add 8 j 0
+      put pending add 16 j 0
+    end
+    globalReads = or globalReads get pending add 8 j
+    sharedReads = or sharedReads get pending add 16 j
+    live = or live get pending j
+  end
+  storeOp = or eq op 0x986 eq op 0x988
+  loadOp = or eq op 0x981 eq op 0x984
+  predOp = or eq and op 511 12 eq and op 511 11
+  ctrlOp = or eq op 0x918 and ge op 0x940 le op 0x950
+  dst = and shr lo 16 255
+  note UR and R are distinct register files. These uniform destinations
+  note are the S2UR, UMOV, ULEA, UIMAD, ULDC and USHF forms in this set.
+  unif = or eq op 0xab9 or eq op 0x9c3 or eq op 0x882 eq op 0x291
+  unif = or unif or eq op 0x8a4 or eq op 0x8a5 eq op 0x899
+  if and lt dst 64 not or storeOp or predOp or ctrlOp unif
+    size = and shr hi 9 7
+    writes = ulong 1
+    if eq and op 511 0x25
+      writes = ulong 3
+    end
+    if or loadOp eq op 0xb82
+      if eq size 5
+        writes = ulong 3
+      end
+      if eq size 6
+        writes = ulong 15
+      end
+    end
+    note Same-pipe loads consume addresses in issue order before writeback.
+    if ne op 0x981
+      live = or live globalReads
+    end
+    if ne op 0x984
+      live = or live sharedReads
+    end
+    if ne and live shl writes dst 0
+      ret 0
+    end
+  end
+  if or loadOp storeOp
+    base = and shr lo 24 255
+    if ne base 255
+      wide = or eq op 0x981 eq op 0x986
+      if or ge base 64 and wide eq base 63
+        ret 0
+      end
+      mask = shl ulong 1 base
+      if wide
+        mask = or mask shl mask 1
+      end
+      tag = and shr cw 8 7
+      note A read barrier at the end of a load group covers prior
+      note address reads. A tagged LDS also closes preceding untagged LDS.
+      if and lt tag 6 loadOp
+        for k ulong 8
+          if eq op 0x981
+            mask = or mask get pending add 8 k
+            put pending add 8 k 0
+          else
+            mask = or mask get pending add 16 k
+            put pending add 16 k 0
+          end
+        end
+      end
+      if and ge tag 6 loadOp
+        tag = and shr cw 5 7
+        if eq op 0x984
+          mask = or mask get pending 23
+          put pending 23 0
+          put pending add 16 tag or get pending add 16 tag mask
+        else
+          put pending add 8 tag or get pending add 8 tag mask
+        end
+        ret 1
+      end
+      put pending tag or get pending tag mask
+    end
+  end
+  ret 1
+end
 const TS90_SMEM_CGA_BASE ulong 1024
 
 global ts90_words ulong *
@@ -187,6 +296,159 @@ fn ts90AuditSmem smem ulong to ulong
   ret TS90_AUD_OK
 end
 
+note The bundled BRA and CALL.REL instructions encode signed offsets from
+note the next PC. Bits 18..23 carry instruction bits 0..5, bits 34..63
+note carry bits 6..35. Reject offsets outside this kernel, including
+note malformed alignment or sign extension. ni is the invalid sentinel.
+fn ts90Target pc ulong lo ulong hi ulong ni ulong to ulong
+  if or ne and shr lo 16 3 0 ne and shr lo 32 3 0
+    ret ni
+  end
+  next = add pc 1
+  disp = or and shr lo 18 63 shl shr lo 34 6
+  top = and hi 0x3ffff
+  if eq top 0x3ffff
+    back = add xor disp 0xfffffffff 1
+    if gt back next
+      ret ni
+    end
+    ret sub next back
+  end
+  if or ne top 0 ge add next disp ni
+    ret ni
+  end
+  ret add next disp
+end
+
+fn ts90Join pc ulong src view ulong 24 to bool
+  idx = mul pc 25
+  changed = false
+  for j ulong 24
+    slot = add add idx 1 j
+    old = get ts90_in slot
+    bits = or old get src j
+    if ne old bits
+      put ts90_in slot bits
+      changed = true
+    end
+  end
+  if changed
+    put ts90_in idx 1
+  end
+  ret changed
+end
+
+note Return zero for a stable edge, one for a scheduled visit and the
+note dedicated flow error if there is no well-formed successor.
+fn ts90Return ni ulong src view ulong 24 to ulong
+  caller = false
+  change = ulong 0
+  for k ulong ni bound 1024
+    word = get ts90_words mul k 2
+    if eq and word 4095 0x944
+      if ge add k 1 ni
+        ret TS90_AUD_FLOW
+      end
+      caller = true
+      if ts90Join add k 1 src
+        change = ulong 1
+      end
+    end
+  end
+  if not caller
+    ret TS90_AUD_FLOW
+  end
+  ret change
+end
+
+fn ts90Successors ni ulong pc ulong src view ulong 24 to ulong
+  w0 = get ts90_words mul pc 2
+  op = and w0 4095
+  change = ulong 0
+  jump = or eq op 0x947 eq op 0x944
+  if jump
+    w1 = get ts90_words add mul pc 2 1
+    target = ts90Target pc w0 w1 ni
+    if ge target ni
+      ret TS90_AUD_FLOW
+    end
+    if ts90Join target src
+      change = ulong 1
+    end
+  end
+  if eq op 0x950
+    change = ts90Return ni src
+    if eq change TS90_AUD_FLOW
+      ret change
+    end
+  end
+  if eq and shr w0 12 15 7
+    if or jump or eq op 0x950 eq op 0x94d
+      ret change
+    end
+  end
+  if lt add pc 1 ni
+    if ts90Join add pc 1 src
+      ret 1
+    end
+  end
+  ret change
+end
+
+note Check every basic block, including disjoint subroutines. Take both
+note successors of a predicated branch. Merge backedges to a fixed point.
+note For these direct-call kernels conservatively join a return to every
+note call continuation. BSSY and BSYNC preserve lane-local order.
+fn ts90FlowSafe ni ulong to ulong
+  if or eq ni 0 or gt ni 1024 gt mul ni 2 len ts90_words
+    ret TS90_AUD_ICAP
+  end
+  need = mul ni 25
+  if gt need len ts90_in
+    grown = enlarge ts90_in need
+    if lt grown 0
+      ret TS90_AUD_ICAP
+    end
+  end
+  pending = new ulong 24 0
+  for pc ulong ni bound 1024
+    idx = mul pc 25
+    put ts90_in idx 1
+    for j ulong 24
+      put ts90_in add add idx j 1 0
+    end
+  end
+  for pass ulong 1025
+    changed = false
+    for pc ulong ni bound 1024
+      idx = mul pc 25
+      if ne get ts90_in idx 0
+        put ts90_in idx 0
+        for j ulong 24
+          put pending j get ts90_in add add idx j 1
+        end
+        w0 = get ts90_words mul pc 2
+        w1 = get ts90_words add mul pc 2 1
+        if eq ts90AddrSafe edit pending w0 w1 0
+          ret TS90_AUD_ADDR_WAR
+        end
+        status = ts90Successors ni pc pending
+        if eq status TS90_AUD_FLOW
+          ret status
+        end
+        if eq status 1
+          changed = true
+        end
+      end
+    end
+    if not changed
+      ret TS90_AUD_OK
+    end
+  end
+  note Never accept an incomplete fixed point.
+  ret TS90_AUD_FLOW
+end
+
 note Independent SM90 128-bit SASS & scoreboard control-word auditor.
 note Kills stack-spill opcodes (LDL/STL), zeroed control words, missing EXIT, register cap breaches,
 note Hopper 0x400 CTA-metadata SMEM under-allocations, and low-MLP schedules.
@@ -203,6 +465,9 @@ fn ts90AuditSass nbytes ulong regs ulong icap ulong avail ulong to ulong
     ret TS90_AUD_REGS
   end
   ni = div nbytes 16
+  if or gt ni 1024 gt mul ni 2 len ts90_words
+    ret TS90_AUD_ICAP
+  end
   ldgs = ulong 0
   exits = ulong 0
   for i ulong ni bound 1024
@@ -232,7 +497,7 @@ fn ts90AuditSass nbytes ulong regs ulong icap ulong avail ulong to ulong
   if lt ldgs 4
     ret TS90_AUD_LOWMLP
   end
-  ret TS90_AUD_OK
+  ret ts90FlowSafe ni
 end
 
 fn ts90_finish_buf nq ulong nb ulong needSha ulong to void
@@ -312,6 +577,12 @@ fn ts90EmitToBufOpt cid ulong opId ulong mutMode ulong needSha ulong to ulong
   put ts90_audit_rc 0 aud
   if ne aud TS90_AUD_OK
     put ts90_nbytes 0 0
+    if eq aud TS90_AUD_FLOW
+      ret tb_fail TB_ERR_BUDGET TB_RSN_FLOW
+    end
+    if eq aud TS90_AUD_ADDR_WAR
+      ret tb_fail TB_ERR_BUDGET TB_RSN_ADDR_WAR
+    end
     put tb_last_rsn 0 TB_RSN_SPILL_DETECTED
     ret TB_ERR_BUDGET
   end

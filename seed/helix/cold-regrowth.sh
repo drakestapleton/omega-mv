@@ -99,7 +99,11 @@ build_q36() {
     cat om/gpu/q36/head/emit_head.om om/gpu/q36/arboris/prefetch.om
     sed '/^fn main to int$/,$d' om/gpu/q36/decode/decode_run.om
     [ -f om/gpu/q36/decode/prefill_host.om ] && cat om/gpu/q36/decode/prefill_host.om
-    cat om/gpu/q36/serve/tokenizer.om om/gpu/q36/serve/serve_run.om
+    cat core/sovereign-core/om/vendor/json.om core/sovereign-core/om/vendor/sha256.om \
+      core/sovereign-core/om/qwen-native/tokenizer/tokio.om core/sovereign-core/om/qwen-native/tokenizer/model.om \
+      core/sovereign-core/om/qwen-native/tokenizer/unicode.om core/sovereign-core/om/qwen-native/tokenizer/unicode-data.om \
+      core/sovereign-core/om/qwen-native/tokenizer/tokenizer.om om/gpu/q36/serve/checkpoint_tokenizer.om \
+      om/gpu/q36/serve/serve_run.om
   } | "$comp" > "$outdir/q36-serve"
   chmod +x "$outdir/q36-serve"
 }
