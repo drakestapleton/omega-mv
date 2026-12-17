@@ -36,7 +36,7 @@ text tg_id_apple "apple-m"
 text tg_id_bad "nonexistent-gpu-999"
 
 text tg_s_pass "TILE_UNIFIED_GATE PASS locks=3/3 positive="
-text tg_s_spv " spv=10/10 xe_isa=8/8 verify_xe=PASS sm121=4/4 sm90=7/7 a64_neon=PASS superopt=4368 egp3=PASS nocaps=256node om4_breaker="
+text tg_s_spv " spv=10/10 xe_isa=8/8 verify_xe=PASS sm121=5/5 sm90=7/7 a64_neon=PASS superopt=4368 egp3=PASS nocaps=256node om4_breaker="
 text tg_s_rat "/8 omgn01_pareto_v2=PASS reg_kill=4/4 ratchet_fnv64=0x"
 text tg_s_fail "TILE_UNIFIED_GATE FAIL step="
 text tg_s_nl "\n"
@@ -183,7 +183,109 @@ fn tg_lock1 to int
   ret 0
 end
 
+note Replay only the encoded RMSNorm slice between the input and expert LDGs.
+fn tg_word p ulong to uint
+  v = uint 0
+  for j ulong 4
+    v = or v shl uint get tm_code add p j uint mul j 8
+  end
+  ret v
+end
+
+fn tg_rms_case kind ulong to bool
+  regs = new uint 64 0
+  xs = new f32 16 0.0f32
+  sum = 0.0f64
+  for i ulong 16
+    x = 2.0f32
+    if eq kind 1
+      x = 0.001f32
+    end
+    if eq kind 2
+      x = 0.0f32
+      if eq i 1
+        x = 3.0f32
+      end
+      if eq i 9
+        x = sub 0.0f32 4.0f32
+      end
+    end
+    if eq kind 3
+      x = 0.0f32
+    end
+    put xs i x
+    put regs add i 16 bitcast uint x
+    sum = add sum mul f64 x f64 x
+  end
+  ms = add div sum 16.0f64 0.000001f64
+  root = 1.0f64
+  for j ulong 24
+    root = mul 0.5f64 add root div ms root
+  end
+  phase = ulong 0
+  for i ulong div get tm_nbytes 0 16 bound 65536
+    p = mul i 16
+    w = ulong tg_word p
+    op = and w 4095
+    dst = and shr w 16 255
+    a = shr w 24
+    if and eq op 0x981 eq dst 33
+      phase = ulong 1
+    else
+      if eq phase 1
+        imm = tg_word add p 4
+        b = and ulong imm 255
+        c = ulong get tm_code add p 8
+        if and eq op 0x981 eq a 10
+          phase = ulong 2
+        else
+          if ge dst 64
+            ret false
+          end
+          if eq op 0x802
+            put regs dst imm
+          else
+            if eq op 0x819
+              put regs dst shr get regs c imm
+            else
+              if eq op 0x824
+                put regs dst add mul get regs a imm get regs c
+              else
+                if or eq op 0x220 eq op 0x221
+                  lhs = bitcast f32 get regs a
+                  rhs = bitcast f32 get regs b
+                  y = mul lhs rhs
+                  if eq op 0x221
+                    y = add lhs rhs
+                    if ne and imm 0x80000000 0
+                      y = sub lhs rhs
+                    end
+                  end
+                  put regs dst bitcast uint y
+                else
+                  if ne op 0x918
+                    ret false
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  for k ulong 16
+    got = bitcast f32 get regs add k 16
+    delta = sub f64 got div f64 get xs k root
+    if not le mul delta delta 0.0000000001f64
+      ret false
+    end
+  end
+  ret eq phase 2
+end
+
 fn tg_lock2_sm90 to int
+  pending = new ulong 24 0
   cidH2 = ctFindChip tg_id_h200 len tg_id_h200
   if ge cidH2 ctCount
     ret 100
@@ -193,6 +295,29 @@ fn tg_lock2_sm90 to int
     op = add TI_OP_FP8_GEMV_K5120 k
     if ne ts90EmitToBuf cidH2 op 0 TB_OK
       ret int add 101 k
+    end
+    if eq k 0
+      note PC22 loads from R28:R29 on barrier 3. Overwrite either half at PC23.
+      orig = get ts90_words 46
+      for j ulong 2
+        put ts90_words 46 or and orig 0xffffffffff00ffff shl add 28 j 16
+        rc = ts90AuditSass get ts90_nbytes 0 get ts90_regs 0 get tb_last_icap 0 get tb_last_avail 0
+        put ts90_words 46 orig
+        if ne rc TS90_AUD_ADDR_WAR
+          ret 122
+        end
+      end
+      note LDS R2,[R60] on barrier 0 followed by an address increment.
+      for t ulong 3
+        ts90ResetAddr edit pending
+        if eq ts90AddrSafe edit pending 0x3c027984 shl tm_qcw 4 0 7 0 0 32 0
+          ret 123
+        end
+        safe = ts90AddrSafe edit pending 0x3c3c7210 shl tm_qcw 6 7 7 t 0 32
+        if ne eq safe 1 eq t 1
+          ret 124
+        end
+      end
     end
     acc = xor acc tg_sha_le64 ts90_sha
     put tg_pos 0 add get tg_pos 0 1
@@ -289,7 +414,7 @@ fn tg_lock2 to int
     ret 115
   end
 
-  note 4 native SM121 Blackwell SASS binaries + HXP1 headers + stall-mutant divergence
+  note Five SM121 binaries and rejection of underscheduled ALU operations
   if ne tmEmitToBuf cidSm TI_OP_MXFP4_MOE_GEMM 0 TB_OK
     ret 70
   end
@@ -300,10 +425,10 @@ fn tg_lock2 to int
     ret 72
   end
   put tg_sm_lo 0 tg_sha_le64 tm_sha
-  if ne tmEmitToBuf cidSm TI_OP_MXFP4_MOE_GEMM 2 TB_OK
+  if ne tmEmitToBuf cidSm TI_OP_MXFP4_MOE_GEMM 2 TB_ERR_BUDGET
     ret 73
   end
-  if eq tg_sha_le64 tm_sha get tg_sm_lo 0
+  if or ne get tb_last_rsn 0 TB_RSN_ALU_STALL or ne get tm_nbytes 0 0 ne get tm_hxp_len 0 0
     ret 74
   end
   if ne tmEmitToBuf cidSm TI_OP_MXFP4_GEMV 0 TB_OK
@@ -314,6 +439,11 @@ fn tg_lock2 to int
   end
   if ne tmEmitToBuf cidSm TI_OP_RMSNORM_MOE 0 TB_OK
     ret 77
+  end
+  for kind ulong 4
+    if not tg_rms_case kind
+      ret int add 125 kind
+    end
   end
   if ne tmEmitToBuf cidSm TI_OP_SU3_SD5_SCORE 0 TB_OK
     ret 116
@@ -328,10 +458,10 @@ fn tg_lock2 to int
   if eq tg_sha_le64 tm_sha sd5Sha
     ret 119
   end
-  if ne tmEmitToBuf cidSm TI_OP_SU3_SD5_SCORE 2 TB_OK
+  if ne tmEmitToBuf cidSm TI_OP_SU3_SD5_SCORE 2 TB_ERR_BUDGET
     ret 120
   end
-  if eq tg_sha_le64 tm_sha sd5Sha
+  if or ne get tb_last_rsn 0 TB_RSN_ALU_STALL or ne get tm_nbytes 0 0 ne get tm_hxp_len 0 0
     ret 121
   end
 

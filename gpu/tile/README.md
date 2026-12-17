@@ -28,7 +28,13 @@ Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, 
 
 ## Supported operations
 
-The resource check covers an IR schedule. Emission also requires an implemented backend operation. SPIR-V and Xe accept operations 1 through 8. SM121 accepts the two MXFP4 operations, RoPE and fused RMSNorm. AArch64 accepts only the two MXFP4 operations. Other requests on these backends return 72 before writing output or consulting the memo cache. The general TSNC decoder runs through the CPU and WGSL paths. Historical emission hashes alone do not demonstrate numerical equivalence.
+The resource check covers an IR schedule. Emission also requires an implemented backend operation. SPIR-V and Xe accept operations 1 through 8. SM121 accepts the two MXFP4 operations, RoPE, fused RMSNorm and SU3 SD5 scoring. AArch64 accepts only the two MXFP4 operations. Other requests on these backends return 72 before writing output or consulting the memo cache. The general TSNC decoder runs through the CPU and WGSL paths. Historical emission hashes alone do not demonstrate numerical equivalence.
+
+### Host checks for NVIDIA tile kernels
+
+The unified gate replays the encoded SM121 normalization instructions on four 16-lane inputs and compares each result with an independent double-precision reference (epsilon 1e-6, absolute tolerance 1e-5). The emitter checks the encoded stall count against its six-cycle ALU schedule before exposing SASS or HXP output.
+
+The SM90 audit checks address register reuse within straight-line blocks of the bundled kernels. It tracks both halves of global pointers and one register for shared addresses. It models ordered same-pipe loads, grouped read barriers and explicit waits. The gate mutates a real global load sequence and checks a shared address with matching, unrelated and missing waits. The audit does not establish safety across branch edges or prove device timing. Hardware qualification requires a separate run.
 
 ## Build & Verify
 
