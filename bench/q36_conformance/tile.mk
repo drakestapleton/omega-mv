@@ -44,11 +44,14 @@ $(OUT)/rounding-fixture.om: wire.decl routes.decl wire.om moe.om rounding-fixtur
 
 T3_SUFFIX := $(if $(filter Darwin,$(shell uname -s)),.mac,)
 .PHONY: check-tile
-check-tile: $(addprefix $(OUT)/,$(addsuffix $(T3_SUFFIX),state-check rounding-fixture rounding-report focus-check focus-report))
+check-tile: $(addprefix $(OUT)/,$(addsuffix $(T3_SUFFIX),state-check rounding-fixture rounding-report focus-check focus-report gate-control gate-report))
 	@b=$(OUT); d=$$(mktemp -d "$$b/rounding.XXXXXXXX"); \
 	  f="$$b/rounding-fixture$(T3_SUFFIX)"; r="$$b/rounding-report$(T3_SUFFIX)"; \
 	  "$$b/state-check$(T3_SUFFIX)"; \
 	  "$$b/focus-check$(T3_SUFFIX)"; \
+	  g="$$b/gate-control$(T3_SUFFIX)"; "$$g"; \
+	  rc=0; "$$g" pack || rc=$$?; test "$$rc" = 203; \
+	  rc=0; "$$g" weight invalid || rc=$$?; test "$$rc" = 201; \
 	  for k in 0 1 2 3 4 5 6 7 8;do printf '%s\n' "$$k" | "$$f" >"$$d/$$k";done; \
 	  "$$r" "$$d/0" "$$d/1" "$$d/2" >"$$d/ok.tsv"; \
 	  test "$$(wc -l <"$$d/ok.tsv")" -eq 137; \
@@ -62,7 +65,8 @@ check-tile: $(addprefix $(OUT)/,$(addsuffix $(T3_SUFFIX),state-check rounding-fi
 	  sed -n '7p' "$$d/sites.tsv" |cut -f1-8 |cmp - <(printf '1\t5\t40\t0\t0\t5\t15\t46\n'); \
 	  rc=0; "$$r" "$$d/1" "$$d/8" "$$d/7" >"$$d/stale.tsv" || rc=$$?; test "$$rc" = 101; \
 	  rc=0; "$$r" "$$d/1" "$$d/6" "$$d/6" >"$$d/short.tsv" || rc=$$?; test "$$rc" = 120; \
-	  echo 'Tile state, rounding and layer controls PASS'
+	  rc=0; "$$b/gate-report$(T3_SUFFIX)" "$$d/1" "$$d/1" "$$d/1" >"$$d/bad-gate.tsv" || rc=$$?; test "$$rc" = 160; \
+	  echo 'Tile state, rounding, layer and batch gate controls PASS'
 
 $(OUT)/focus-check.om: focus-plan.om focus-check.om tile.mk
 	@mkdir -p $(OUT)
@@ -79,3 +83,32 @@ $(OUT)/focus.om: $(OUT)/rounding.om focus.decl focus-plan.om focus.om tile.mk
 $(OUT)/focus-report.om: $(OUT)/rounding-report.om focus-report.decl focus-plan.om focus-report.om tile.mk
 	@{ printf 'om2\n'; cat focus-report.decl; sed -e '1d' -e '/^fn trReference /,$$d' $<; \
 	  cat focus-plan.om focus-report.om; } >$@
+
+$(OUT)/batch-gate: | preflight
+$(OUT)/batch-gate.om: $(OUT)/capture.om batch-gate.decl gate-pair.om batch-gate.om precision.om rounding.om tile.mk
+	@{ printf 'om2\n'; cat batch-gate.decl; sed -e '1d' \
+	  -e 's/^fn qcAfter /fn tbObserve /' -e 's/^fn qcRun /fn tbJobs /' \
+	  -e 's/^fn qcParse /fn tbParse /' $<; \
+	  sed -n '/^fn tpWord /,/^fn tpWrite /p' rounding.om | sed '$$d'; \
+	  sed -n '/^fn rpBf /,/^fn rpF /p' precision.om | sed '$$d' | sed '/^exit /{ h; s/^exit /qcFail /; p; g; }'; \
+	  cat gate-pair.om batch-gate.om; } >$@
+	@test "$$(grep -c '^fn tbObserve ' $@)" -eq 1
+	@test "$$(grep -c '^fn qcAfter ' $@)" -eq 1
+	@test "$$(grep -c '^fn qcRun ' $@)" -eq 1
+	@test "$$(grep -c '^fn qcParse ' $@)" -eq 1
+
+$(OUT)/gate-control.om: batch-gate.decl wire.decl gate-control.om gate-pair.om precision.om rounding.om tile.mk
+	@mkdir -p $(OUT)
+	@{ printf 'om2\n'; cat wire.decl batch-gate.decl; \
+	  sed -n '/^fn tpWord /,/^fn tpEqual /p' rounding.om | sed '$$d'; \
+	  sed -n '/^fn rpBf /,/^fn rpF /p' precision.om | sed '$$d'; \
+	  cat gate-pair.om gate-control.om; } >$@
+
+$(OUT)/gate-report.om: $(OUT)/rounding-report.om batch-gate.decl gate-report.decl gate-pair.om precision.om rounding.om gate-report.om tile.mk
+	@{ printf 'om2\n'; cat batch-gate.decl gate-report.decl; \
+	  sed -e '1d' -e '/^fn main /,$$d' -e 's/^qfFetch qfKey job L 25 0$$/qfFetch qfKey job L 28 0/' $<; \
+	  sed -n '/^fn tpWord /,/^fn tpEqual /p' rounding.om | sed '$$d'; \
+	  sed -n '/^fn rpBf /,/^fn rpF /p' precision.om | sed '$$d'; \
+	  echo 'fn qcFail status int to void'; echo 'exit status'; echo end; \
+	  cat gate-pair.om gate-report.om; } >$@
+	@test "$$(grep -c '^qfFetch qfKey job L 28 0$$' $@)" -eq 1

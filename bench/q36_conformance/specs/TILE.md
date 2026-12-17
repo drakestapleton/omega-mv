@@ -87,8 +87,40 @@ For the device use the same two job files as the rounding experiment with the `f
 | 2 | 92 through 131 | Only layer `tag − 92` |
 | 2 | 132 through 171 | Layer `tag − 132` together with every layer of the other type |
 
+Bind the exact low input to its SHA-256 `2a59c4e35426e74fa548c9a68e3b588ecfd524b2928e4b8284d0bd679fc91792` and require the successful two-block report above before comparing these files. The layer reader checks the shape of the low block and its four anchor values. Other low rows need that separate validation.
+
 ```bash
 "$OUT/focus-report" "$LOW" "$SITES1" "$SITES2" >"$PRIVATE/sites.tsv"
 ```
 
 The 92 and 88 rows retain the repeated anchors. The first changed expert set is relative to mask 0 on the same sequential history. Value 40 means all 40 sets agree. Separate columns count layers with changed sets and layers with the same set in a different order. A first change localizes an observed difference. It does not establish that routing alone caused a token change. Adding another rounded layer can reverse a previous switch.
+
+## Paired input precision on the original batch
+
+This exploratory test follows the natural batch path. It asks whether changing the activation used by the expert router on the last input changes the selected token. Layer 13 is the first observed expert set difference across the two untreated paths. Layer 20 has a close contest between experts 28 and 232. Layer and row indices start at zero.
+
+```bash
+make -sf tile.mk "$OUT/batch-gate" "$OUT/gate-report" check-tile
+printf '1\t511\t1\t2\n' | "$OUT/batch-gate" "$IDS"
+```
+
+The command above only validates the schedule. In a permitted device window use the same input with the model directory as the second argument in a fresh private directory. Run the ordinary 511-token prefill eleven times. Each prefill starts from a reset. Read row 510 after the 256-output packet, before the separate shared-gate packet. Verify the source and destination addresses, the packed activation, batch size, stride and packet order. Read the selected scores back before and after the top-eight packet. All other rows and the shared score keep their ordinary producers.
+
+| Arm | Scores written at row 510 | Operand |
+| --- | --- | --- |
+| 0 and 10 | None | Ordinary batch |
+| 1 | Original 256 words at all layers | Unchanged write-back |
+| 2 and 3 | All 256 at layer 20 | Packed then unpacked |
+| 4 and 5 | Only 28 and 232 at layer 20 | Packed then unpacked |
+| 6 and 7 | All 256 at layer 13 | Packed then unpacked |
+| 8 and 9 | All 256 at all 40 layers | Packed then unpacked |
+
+Within each pair compute both sets of scores with the same BF16 weights, in increasing feature order with FP64 accumulation and a single FP32 output conversion. The even arm uses the actual packed BF16 activation. The odd arm uses its pre-pack FP32 source. Compare the even arm with the device result to measure effects of the substitute accumulation. Compare even and odd arms for the input effect. Later inputs can depend on earlier choices within a run.
+
+Preserve the full ordinary stream and a second file of 440 records of 7176 bytes each. Each has two little-endian 32-bit indices (arm and layer), the 2048 BF16 inputs and three sets of 256 FP32 scores (device, packed, unpacked). Verify the original fixed-511 digest, checkpoint, run order, IDs, sidecar hash and producer identity independently. The ordinary frames have matching headers across arms. Their order must match the run log.
+
+```bash
+"$OUT/gate-report" "$FIXED" capture.bin gate.bin >"$PRIVATE/gates.tsv"
+```
+
+Require exit 0. The reader compares all recorded roles in 0, 1 and 10 with the frozen fourth job. It checks the unchanged prefix of the other runs, the operands, selected words, ordered top eight, reported winner and all logits. Layer 13 columns show the 189 minus 191 score. Layer 20 columns show 28 minus 232. Residuals against the independent host softmax and the largest dot-product differences are diagnostics. They do not certify the device arithmetic. The gate control covers ties to even, the selected rows and layers, packing corruption and nonfinite weights.
