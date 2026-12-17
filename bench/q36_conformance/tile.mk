@@ -32,3 +32,50 @@ $(OUT)/rounding-check.om: rounding.decl rounding.om precision.om rounding-check.
 	@{ printf 'om2\n'; cat rounding.decl; echo 'global qbCells uchar 1048576'; echo 'global qcBuf uchar 1048576'; \
 	  echo 'text tpControlOK "rounding controls passed\n"'; sed -n '/^fn rpBf /,/^fn rpF /p' precision.om | sed '$$d'; \
 	  sed '/^fn tpAttend /,$$d' rounding.om; cat rounding-check.om; } >$@
+
+$(OUT)/rounding-report.om: $(FRAME) routes.decl rounding-report.decl $(FRAME_CODE) moe.om routes.om rounding-report.om tile.mk
+	@mkdir -p $(OUT)
+	@{ printf 'om2\n'; cat $(FRAME) routes.decl rounding-report.decl $(FRAME_CODE); \
+	  sed '/^fn rmTop /,$$d' moe.om; sed '/^fn rtCase /,$$d' routes.om; cat rounding-report.om; } >$@
+
+$(OUT)/rounding-fixture.om: wire.decl routes.decl wire.om moe.om rounding-fixture.om tile.mk
+	@mkdir -p $(OUT)
+	@{ printf 'om2\n'; cat wire.decl routes.decl wire.om; sed '/^fn rmTop /,$$d' moe.om; cat rounding-fixture.om; } >$@
+
+T3_SUFFIX := $(if $(filter Darwin,$(shell uname -s)),.mac,)
+.PHONY: check-tile
+check-tile: $(addprefix $(OUT)/,$(addsuffix $(T3_SUFFIX),state-check rounding-fixture rounding-report focus-check focus-report))
+	@b=$(OUT); d=$$(mktemp -d "$$b/rounding.XXXXXXXX"); \
+	  f="$$b/rounding-fixture$(T3_SUFFIX)"; r="$$b/rounding-report$(T3_SUFFIX)"; \
+	  "$$b/state-check$(T3_SUFFIX)"; \
+	  "$$b/focus-check$(T3_SUFFIX)"; \
+	  for k in 0 1 2 3 4 5 6 7 8;do printf '%s\n' "$$k" | "$$f" >"$$d/$$k";done; \
+	  "$$r" "$$d/0" "$$d/1" "$$d/2" >"$$d/ok.tsv"; \
+	  test "$$(wc -l <"$$d/ok.tsv")" -eq 137; \
+	  tail -8 "$$d/ok.tsv" |cmp - fixtures/t3-contrast.expect; \
+	  for t in '0 3 2 101' '0 4 2 33' '0 5 2 108' '0 1 1 112' '1 1 2 115';do \
+	    set -- $$t; rc=0; "$$r" "$$d/$$1" "$$d/$$2" "$$d/$$3" >"$$d/reject-$$4.tsv" || rc=$$?; \
+	    if test "$$rc" != "$$4";then echo "expected $$4, got $$rc" >&2;exit 1;fi; \
+	  done; r="$$b/focus-report$(T3_SUFFIX)"; \
+	  "$$r" "$$d/1" "$$d/6" "$$d/7" >"$$d/sites.tsv"; \
+	  test "$$(wc -l <"$$d/sites.tsv")" -eq 181; \
+	  sed -n '7p' "$$d/sites.tsv" |cut -f1-8 |cmp - <(printf '1\t5\t40\t0\t0\t5\t15\t46\n'); \
+	  rc=0; "$$r" "$$d/1" "$$d/8" "$$d/7" >"$$d/stale.tsv" || rc=$$?; test "$$rc" = 101; \
+	  rc=0; "$$r" "$$d/1" "$$d/6" "$$d/6" >"$$d/short.tsv" || rc=$$?; test "$$rc" = 120; \
+	  echo 'Tile state, rounding and layer controls PASS'
+
+$(OUT)/focus-check.om: focus-plan.om focus-check.om tile.mk
+	@mkdir -p $(OUT)
+	@{ printf 'om2\n'; cat focus-plan.om focus-check.om; } >$@
+
+$(OUT)/focus: | preflight
+$(OUT)/focus.om: $(OUT)/rounding.om focus.decl focus-plan.om focus.om tile.mk
+	@{ printf 'om2\n'; cat focus.decl; sed -e '1d' -e '/^fn tpAttend /,$$d' $<; \
+	  cat focus-plan.om focus.om; sed -n '/^fn qcParse /,$$p' $<; } >$@
+	@test "$$(grep -c '^fn qcParse ' $@)" -eq 1
+	@test "$$(grep -c '^fn qcAfter ' $@)" -eq 1
+	@test "$$(grep -c '^fn qcTestOne ' $@)" -eq 1
+
+$(OUT)/focus-report.om: $(OUT)/rounding-report.om focus-report.decl focus-plan.om focus-report.om tile.mk
+	@{ printf 'om2\n'; cat focus-report.decl; sed -e '1d' -e '/^fn trReference /,$$d' $<; \
+	  cat focus-plan.om focus-report.om; } >$@

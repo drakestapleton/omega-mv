@@ -46,3 +46,49 @@ Use two fresh directories with `"$OUT/rounding" "$IDS" "$MODEL" < "$JOB"`. The t
 The intervention uses `rpBf` with ties to even. Each transfer is read back. K and V are restored after the attention kernel and before reduction. No layer rounds the final language-head input. The decoder's full-head parity check stays active. Save the seven counts of changed elements in the log, the router frames and the complete hidden, logit and winner frames. The wire mode is 40000 plus the mask. Each block begins with 0 and 127, exercises its 64 masks in order, then repeats 127 and 0. Check both anchors within and between blocks. Require exact reproduction of the ordinary sequential baseline before interpreting treatments.
 
 Compare masks differing in one bit at a time. Report the winner and the signed logit contrast for 46 minus 15 separately. A change can be sufficient under these conditions even when a different mask also changes the winner. This intervention leaves the original reduction order, recurrent history and temperature unchanged. It cannot identify which implementation is more faithful to a real-valued model or establish a unique cause for the full batched history.
+
+## Reading the rounding experiment
+
+On a host with no device or checkpoint, build the synthetic suite from this directory's parent. The Makefile uses the native Darwin target on a Mac. On AArch64 Linux it uses the default target.
+
+```bash
+make -sf tile.mk OUT="$OUT" check-tile
+```
+
+The fixture gives one factor a known effect. Its seven pair rows must match [the expected contrasts](../fixtures/t3-contrast.expect). It exercises the same two-block order as the device. The controls reject a changed zero sign in the last repeat, duplicate expert, false winner, wrong reference and repeated block. The layer tests check bitmaps for the exact set of sites, the row range and synthetic site reports. The anonymous-map conversion control is a separate Linux test.
+
+After each successful device run, verify all input and output hashes and the complete job and ID files. In particular, require the [original fixed-511 raw stream](../../../docs/evidence/q36-tile-t2-20261217/README.md) with SHA-256 `6e9a4602123153140313537483ed3e3693fea898524fbf883e2063f31d0b3193`. The raw files carry no identity frame. Their checksums and the independent checkpoint and ordered ID records are required.
+
+```bash
+"$OUT/rounding-report" "$FIXED" "$LOW" "$HIGH" >"$PRIVATE/rounding.tsv"
+```
+
+Only read the report after exit 0. The first table has one row per mask. It gives the top two IDs, their gap, competition ranks for 46 and 15 and their signed logit difference. The next fields indicate membership of experts 28 and 232 at zero-based layer 20, their signed routing score difference, the number of top-eight boundary ties across layers and the largest absolute routing-weight residual. The weights use an independent host softmax as a diagnostic. Inverted, duplicated or unordered selections fail the check. The second table compares each of the seven bits across all 64 settings of the other six. The extrema are changes in the 46 minus 15 contrast when the bit is added. A winner change to a third ID is included in the total.
+
+## Follow-up on the GDN output and attention keys
+
+This exploratory experiment was selected after seeing mask 18. It keeps the same checkpoint, IDs, history, sequential kernels, final head and readback checks. It never changes V. At a chosen GDN layer it rounds the gated output before the dense projection. At a chosen attention layer it rounds the indicated rows of the rotated key cache for the split kernel and restores the exact original words before the reducer. The row interval uses zero-based indices.
+
+```bash
+make -sf tile.mk "$OUT/focus" "$OUT/focus-report"
+printf '1\t511\t0\t1\n' | "$OUT/focus" "$IDS"
+printf '1\t511\t0\t2\n' | "$OUT/focus" "$IDS"
+```
+
+For the device use the same two job files as the rounding experiment with the `focus` executable, again in empty, separate directories. The wire mode is 41000 plus the tag. Both blocks begin with tags 0 through 3, then run the listed tests in increasing order and repeat the four anchors in reverse order. All anchors must agree byte for byte with the corresponding masks 0, 2, 16 and 18 of the validated low block, including router frames, final hidden vector, logits and selected ID.
+
+| Group | Tags | Enabled sites |
+| --- | --- | --- |
+| Both | 0, 1, 2, 3 | None, all GDN outputs, all K rows, both |
+| 1 | 4, 5 | K rows 0 through 509, without and with all GDN outputs |
+| 1 | 6, 7 | K row 510, without and with all GDN outputs |
+| 1 | 8 through 47 | Both operations through layer `tag − 8` inclusive |
+| 1 | 48 through 87 | Both operations except layer `tag − 48` |
+| 2 | 92 through 131 | Only layer `tag − 92` |
+| 2 | 132 through 171 | Layer `tag − 132` together with every layer of the other type |
+
+```bash
+"$OUT/focus-report" "$LOW" "$SITES1" "$SITES2" >"$PRIVATE/sites.tsv"
+```
+
+The 92 and 88 rows retain the repeated anchors. The first changed expert set is relative to mask 0 on the same sequential history. Value 40 means all 40 sets agree. Separate columns count layers with changed sets and layers with the same set in a different order. A first change localizes an observed difference. It does not establish that routing alone caused a token change. Adding another rounded layer can reverse a previous switch.
