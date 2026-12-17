@@ -1,0 +1,546 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/counterfactual.om
+note Omega Physis M4: Deterministic SLAB + State Snapshot Checkpointing with FNV-64 Tamper
+note Guard, M-Branch Counterfactual Fork Engine with Exact First Causal Divergence Tracking,
+note and Counterfactual Work-Stripping Pass (phcf_strip_unnecessary_work).
+note Pure seeded OM-2 library unit (no om2 header, no fn main).
+
+const PHCF_FNV_BASIS ulong 0xcbf29ce484222325
+const PHCF_FNV_PRIME ulong 0x100000001b3
+
+const PHCF_REP_FEASIBLE ulong 0
+const PHCF_REP_END_LO ulong 1
+const PHCF_REP_END_HI ulong 2
+const PHCF_REP_WORK ulong 3
+const PHCF_REP_TENSION ulong 4
+const PHCF_REP_DIV_STEP ulong 5
+const PHCF_REP_STRIDE ulong 8
+
+global phcf_snap_step ulong *
+global phcf_snap_nreg ulong *
+global phcf_snap_nslab ulong *
+global phcf_snap_roff ulong *
+global phcf_snap_soff ulong *
+global phcf_snap_dig ulong *
+global phcf_reg_pool long *
+global phcf_slab_pool uchar *
+
+global phcf_br_rep long *
+global phcf_base_trj long *
+global phcf_work_up long *
+global phcf_work_un long *
+global phcf_exo_buf long *
+global phcf_env_lo long *
+global phcf_env_hi long *
+
+global phcf_meta ulong 8
+global phcf_strip_cfg long 6
+global phcf_strip_stats long 8
+
+fn phcf_fnv_u64 h ulong v ulong to ulong
+acc = h
+for k ulong 8 bound 8
+b = and shr v mul k 8 255
+acc = mul xor acc b PHCF_FNV_PRIME
+end
+ret acc
+end
+
+fn phcf_bump_alarm to ulong
+put phcf_meta 7 add get phcf_meta 7 1
+ret PHT_ERR_OVF
+end
+
+fn phcf_ensure_snaps need ulong to ulong
+cur = len phcf_snap_step
+if le need cur
+ret PHT_OK
+end
+cap = cur
+if eq cap 0
+cap = ulong 16
+end
+while lt cap need bound 32
+cap = shl cap 1
+end
+r = enlarge phcf_snap_step cap
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_snap_nreg cap
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_snap_nslab cap
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_snap_roff cap
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_snap_soff cap
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_snap_dig cap
+if lt r 0
+ret phcf_bump_alarm
+end
+ret PHT_OK
+end
+
+fn phcf_ensure_pools need_regs ulong need_slab ulong to ulong
+if gt need_regs len phcf_reg_pool
+cap_r = len phcf_reg_pool
+if eq cap_r 0
+cap_r = ulong 128
+end
+while lt cap_r need_regs bound 32
+cap_r = shl cap_r 1
+end
+r = enlarge phcf_reg_pool cap_r
+if lt r 0
+ret phcf_bump_alarm
+end
+end
+if gt need_slab len phcf_slab_pool
+cap_s = len phcf_slab_pool
+if eq cap_s 0
+cap_s = ulong 512
+end
+while lt cap_s need_slab bound 32
+cap_s = shl cap_s 1
+end
+r = enlarge phcf_slab_pool cap_s
+if lt r 0
+ret phcf_bump_alarm
+end
+end
+ret PHT_OK
+end
+
+fn phcf_reset to void
+for i ulong 8 bound 8
+put phcf_meta i 0
+put phcf_strip_stats i 0
+end
+for j ulong 6 bound 6
+put phcf_strip_cfg j 0
+end
+end
+
+fn phcf_last_snap_id to ulong
+ret get phcf_meta 4
+end
+
+fn phcf_compute_snap_hash step ulong roff ulong nreg ulong soff ulong nslab ulong to ulong
+h = phcf_fnv_u64 PHCF_FNV_BASIS step
+h = phcf_fnv_u64 h nreg
+h = phcf_fnv_u64 h nslab
+for i ulong nreg bound 65536
+h = phcf_fnv_u64 h bitcast ulong get phcf_reg_pool add roff i
+end
+for j ulong nslab bound 1048576
+b = ulong get phcf_slab_pool add soff j
+h = mul xor h b PHCF_FNV_PRIME
+end
+ret h
+end
+
+fn phcf_snapshot_take step ulong regs view long * slab view uchar * to ulong
+idx = get phcf_meta 0
+rc = phcf_ensure_snaps add idx 1
+if ne rc PHT_OK
+ret rc
+end
+nreg = len regs
+nslab = len slab
+roff = get phcf_meta 1
+soff = get phcf_meta 2
+rc = phcf_ensure_pools add roff nreg add soff nslab
+if ne rc PHT_OK
+ret rc
+end
+for i ulong nreg bound 65536
+put phcf_reg_pool add roff i get regs i
+end
+for j ulong nslab bound 1048576
+put phcf_slab_pool add soff j get slab j
+end
+put phcf_snap_step idx step
+put phcf_snap_nreg idx nreg
+put phcf_snap_nslab idx nslab
+put phcf_snap_roff idx roff
+put phcf_snap_soff idx soff
+put phcf_snap_dig idx phcf_compute_snap_hash step roff nreg soff nslab
+put phcf_meta 0 add idx 1
+put phcf_meta 1 add roff nreg
+put phcf_meta 2 add soff nslab
+put phcf_meta 4 idx
+ret PHT_OK
+end
+
+fn phcf_snapshot_restore snap_id ulong regs_out edit long * slab_out edit uchar * to ulong
+if ge snap_id get phcf_meta 0
+ret PHT_ERR_DOMAIN
+end
+nreg = get phcf_snap_nreg snap_id
+nslab = get phcf_snap_nslab snap_id
+if lt len regs_out nreg
+ret PHT_ERR_DOMAIN
+end
+if lt len slab_out nslab
+ret PHT_ERR_DOMAIN
+end
+roff = get phcf_snap_roff snap_id
+soff = get phcf_snap_soff snap_id
+got = phcf_compute_snap_hash get phcf_snap_step snap_id roff nreg soff nslab
+if ne got get phcf_snap_dig snap_id
+ret PHT_ERR_TAMPER
+end
+for i ulong nreg bound 65536
+put regs_out i get phcf_reg_pool add roff i
+end
+for j ulong nslab bound 1048576
+put slab_out j get phcf_slab_pool add soff j
+end
+put phcf_meta 3 add get phcf_meta 3 1
+ret PHT_OK
+end
+
+fn phcf_tamper_snapshot_byte snap_id ulong byte_off ulong to ulong
+if ge snap_id get phcf_meta 0
+ret PHT_ERR_DOMAIN
+end
+if ge byte_off get phcf_snap_nslab snap_id
+ret PHT_ERR_DOMAIN
+end
+pos = add get phcf_snap_soff snap_id byte_off
+put phcf_slab_pool pos xor get phcf_slab_pool pos uchar 1
+ret PHT_OK
+end
+
+fn phcf_ensure_rollout n_branches ulong horizon ulong to ulong
+need_rep = mul n_branches PHCF_REP_STRIDE
+if gt need_rep len phcf_br_rep
+r = enlarge phcf_br_rep add need_rep 64
+if lt r 0
+ret phcf_bump_alarm
+end
+end
+need_h = add horizon 4
+if gt need_h len phcf_work_up
+r = enlarge phcf_base_trj mul need_h 2
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_work_up need_h
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_work_un need_h
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_exo_buf need_h
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_env_lo need_h
+if lt r 0
+ret phcf_bump_alarm
+end
+r = enlarge phcf_env_hi need_h
+if lt r 0
+ret phcf_bump_alarm
+end
+end
+ret PHT_OK
+end
+
+fn phcf_stage_env step ulong q_exo long env_lo long env_hi long to ulong
+rc = phcf_ensure_rollout 4 add step 2
+if ne rc PHT_OK
+ret rc
+end
+put phcf_exo_buf step q_exo
+put phcf_env_lo step env_lo
+put phcf_env_hi step env_hi
+ret PHT_OK
+end
+
+fn phcf_stage_actions u_pos view long * u_neg view long * horizon ulong to ulong
+if eq horizon 0
+ret PHT_ERR_DOMAIN
+end
+if lt len u_pos horizon
+ret PHT_ERR_DOMAIN
+end
+if lt len u_neg horizon
+ret PHT_ERR_DOMAIN
+end
+rc = phcf_ensure_rollout 4 horizon
+if ne rc PHT_OK
+ret rc
+end
+for t ulong horizon bound 65536
+put phcf_work_up t get u_pos t
+put phcf_work_un t get u_neg t
+end
+put phcf_meta 5 horizon
+ret PHT_OK
+end
+
+fn phcf_copy_actions u_pos_out edit long * u_neg_out edit long * horizon ulong to ulong
+if lt len u_pos_out horizon
+ret PHT_ERR_DOMAIN
+end
+if lt len u_neg_out horizon
+ret PHT_ERR_DOMAIN
+end
+if gt horizon len phcf_work_up
+ret PHT_ERR_DOMAIN
+end
+for t ulong horizon bound 65536
+put u_pos_out t get phcf_work_up t
+put u_neg_out t get phcf_work_un t
+end
+ret PHT_OK
+end
+
+fn phcf_record_branch_div br ulong t ulong x_lo long x_hi long cur_div long to long
+if eq br 0
+put phcf_base_trj mul t 2 x_lo
+put phcf_base_trj add mul t 2 1 x_hi
+ret cur_div
+end
+if ge cur_div 0
+ret cur_div
+end
+if ne x_lo get phcf_base_trj mul t 2
+ret long t
+end
+if ne x_hi get phcf_base_trj add mul t 2 1
+ret long t
+end
+ret cur_div
+end
+
+fn phcf_step_at t ulong x_lo long x_hi long to ulong
+qe = get phcf_exo_buf t
+up = get phcf_work_up t
+un = get phcf_work_un t
+ret phf_step_2act x_lo x_hi qe up un
+end
+
+fn phcf_eval_branch br ulong snap_id ulong horizon ulong to ulong
+if gt horizon get phcf_meta 5
+ret PHT_ERR_DOMAIN
+end
+rc = phcf_ensure_rollout add br 1 horizon
+if ne rc PHT_OK
+ret rc
+end
+st = new long 2 0
+sb = new uchar 16 0
+if gt get phcf_snap_nslab snap_id 16
+ret PHT_ERR_DOMAIN
+end
+rc = phcf_snapshot_restore snap_id st sb
+if ne rc PHT_OK
+ret rc
+end
+x_lo = get st 0
+x_hi = get st 1
+feas = long 1
+div_s = long -1
+put phcf_strip_stats 4 0
+put phcf_strip_stats 5 0
+for t ulong horizon bound 65536
+rc = phcf_step_at t x_lo x_hi
+if ne rc PHT_OK
+ret rc
+end
+x_lo = phf_get_out PHF_OUT_X_LO
+x_hi = phf_get_out PHF_OUT_X_HI
+put phcf_strip_stats 4 add get phcf_strip_stats 4 phf_get_out PHF_OUT_WORK_UNITS
+put phcf_strip_stats 5 add get phcf_strip_stats 5 long phf_active_tension
+if lt x_lo get phcf_env_lo t
+feas = long 0
+end
+if gt x_hi get phcf_env_hi t
+feas = long 0
+end
+div_s = phcf_record_branch_div br t x_lo x_hi div_s
+end
+base = mul br PHCF_REP_STRIDE
+put phcf_br_rep add base PHCF_REP_FEASIBLE feas
+put phcf_br_rep add base PHCF_REP_END_LO x_lo
+put phcf_br_rep add base PHCF_REP_END_HI x_hi
+put phcf_br_rep add base PHCF_REP_WORK get phcf_strip_stats 4
+put phcf_br_rep add base PHCF_REP_TENSION get phcf_strip_stats 5
+put phcf_br_rep add base PHCF_REP_DIV_STEP div_s
+ret PHT_OK
+end
+
+fn phcf_branch_report br ulong fld ulong to long
+idx = add mul br PHCF_REP_STRIDE fld
+if ge idx len phcf_br_rep
+ret 0
+end
+ret get phcf_br_rep idx
+end
+
+fn phcf_staged_admissible to bool
+x_lo = get phcf_strip_cfg 0
+x_hi = get phcf_strip_cfg 1
+horizon = ulong get phcf_strip_cfg 2
+w_acc = long 0
+t_acc = long 0
+for t ulong horizon bound 65536
+rc = phcf_step_at t x_lo x_hi
+if ne rc PHT_OK
+ret false
+end
+x_lo = phf_get_out PHF_OUT_X_LO
+x_hi = phf_get_out PHF_OUT_X_HI
+if lt x_lo get phcf_env_lo t
+ret false
+end
+if gt x_hi get phcf_env_hi t
+ret false
+end
+w_acc = add w_acc phf_get_out PHF_OUT_WORK_UNITS
+t_acc = add t_acc long phf_active_tension
+end
+if lt x_lo get phcf_strip_cfg 3
+ret false
+end
+if gt x_hi get phcf_strip_cfg 4
+ret false
+end
+put phcf_strip_stats 4 w_acc
+put phcf_strip_stats 5 t_acc
+ret true
+end
+
+fn phcf_bisect_up_at t ulong to void
+orig = get phcf_work_up t
+if le orig 0
+ret
+end
+lo = long 0
+hi = orig
+while lt add lo 1 hi bound 32
+mid = div add lo hi 2
+put phcf_work_up t mid
+if phcf_staged_admissible
+hi = mid
+else
+lo = mid
+end
+end
+put phcf_work_up t hi
+end
+
+fn phcf_bisect_un_at t ulong to void
+orig = get phcf_work_un t
+if le orig 0
+ret
+end
+lo = long 0
+hi = orig
+while lt add lo 1 hi bound 32
+mid = div add lo hi 2
+put phcf_work_un t mid
+if phcf_staged_admissible
+hi = mid
+else
+lo = mid
+end
+end
+put phcf_work_un t hi
+end
+
+fn phcf_cancel_step_at t ulong to void
+up = get phcf_work_up t
+un = get phcf_work_un t
+if le up 0
+ret
+end
+if le un 0
+ret
+end
+m = up
+if gt m un
+m = un
+end
+put phcf_work_up t sub up m
+put phcf_work_un t sub un m
+if not phcf_staged_admissible
+put phcf_work_up t up
+put phcf_work_un t un
+end
+end
+
+fn phcf_strip_unnecessary_work x0_lo long x0_hi long horizon ulong t_lo long t_hi long to ulong
+if eq horizon 0
+ret PHT_ERR_DOMAIN
+end
+if gt horizon get phcf_meta 5
+ret PHT_ERR_DOMAIN
+end
+put phcf_strip_cfg 0 x0_lo
+put phcf_strip_cfg 1 x0_hi
+put phcf_strip_cfg 2 long horizon
+put phcf_strip_cfg 3 t_lo
+put phcf_strip_cfg 4 t_hi
+if not phcf_staged_admissible
+ret PHT_ERR_INFEAS
+end
+w_before = get phcf_strip_stats 4
+t_before = get phcf_strip_stats 5
+zeroed = long 0
+for t ulong horizon bound 65536
+phcf_cancel_step_at t
+sv_p = get phcf_work_up t
+sv_n = get phcf_work_un t
+has_act = ulong 0
+if gt sv_p 0
+has_act = ulong 1
+end
+if gt sv_n 0
+has_act = ulong 1
+end
+if ne has_act 0
+put phcf_work_up t 0
+put phcf_work_un t 0
+if phcf_staged_admissible
+zeroed = add zeroed 1
+else
+put phcf_work_up t sv_p
+put phcf_work_un t sv_n
+phcf_bisect_up_at t
+phcf_bisect_un_at t
+end
+end
+end
+if not phcf_staged_admissible
+ret PHT_ERR_INFEAS
+end
+w_after = get phcf_strip_stats 4
+put phcf_strip_stats 0 w_before
+put phcf_strip_stats 1 w_after
+put phcf_strip_stats 2 sub w_before w_after
+put phcf_strip_stats 3 zeroed
+put phcf_strip_stats 6 t_before
+ret PHT_OK
+end
+
+fn phcf_get_strip_stat idx ulong to long
+if ge idx 8
+ret 0
+end
+ret get phcf_strip_stats idx
+end
