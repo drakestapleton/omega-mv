@@ -1,0 +1,355 @@
+note Layer-local safetensors lookup. Expert IDs are addressed by their decimal checkpoint names.
+fn rfOpen L ulong to void
+put sfIndex 0 0
+for i ulong get rfLen 0 bound 192
+sfAdd ulong get rfDir i
+end
+if eq L 40
+sfAppend rfOutside
+else
+sfAppend rfLayerFile
+sfId L
+sfAppend rfEnding
+end
+fd = int fopen sfQuery 0 get sfIndex 0 0 0
+if lt fd 0
+exit 151
+end
+sfOpen fd
+end
+
+fn rfClose to void
+if ne fclose get sfFD 0 0
+exit 152
+end
+end
+
+fn rfName suffix view uchar * expert ulong to ulong
+put sfIndex 0 0
+L = get qcLayer 0
+if lt L 40
+sfAppend rfLayers
+sfId L
+sfAppend rfDot
+if lt expert 256
+sfAppend rfExpert
+sfId expert
+sfAppend rfDot
+else
+if eq expert 256
+sfAppend rfShared
+end
+end
+end
+sfAppend suffix
+ret sfFind
+end
+
+fn rfB16 i ulong to f64
+p = mul i 2
+u = or shl uint get qcBuf p 16 shl uint get qcBuf add p 1 24
+if eq and shr u 23 255 255
+exit 153
+end
+ret f64 bitcast f32 u
+end
+
+fn rfParams suffix view uchar * n ulong to void
+idx = rfName suffix 257
+if or ne get sfTypes idx 2 ne get sfSizes idx mul n 2
+exit 154
+end
+if eq n 32768
+p = mul idx 6
+if or ne get sfRank idx 3 or ne get sfDims p 8192 or ne get sfDims add p 1 1 ne get sfDims add p 2 4
+exit 155
+end
+else
+sfCheck idx 2 n 1
+end
+sfRead get sfBegin idx mul n 2
+for i ulong n bound 32768
+put rfParam i rfB16 i
+end
+end
+
+fn rfNormWeights to void
+rfParams rfNorm 2048
+for i ulong 2048
+put rfNormW i add 1.0f64 get rfParam i
+end
+rfParams rfPost 2048
+for i ulong 2048
+put rfNormP i add 1.0f64 get rfParam i
+end
+end
+
+fn rfGetW idx ulong nb ulong to void
+if or gt nb 16777216 ne get sfSizes idx nb
+exit 156
+end
+if ne pread get sfFD 0 rfW 0 nb long get sfBegin idx long nb
+exit 157
+end
+end
+
+fn rfBfDot off ulong cols ulong to f64
+s = 0.0f64
+for k ulong cols bound 4096
+p = add off mul k 2
+bits = or shl uint get rfW p 16 shl uint get rfW add p 1 24
+v = f64 bitcast f32 bits
+s = add s mul get rfInput k v
+end
+if not qrFinite s
+exit 158
+end
+ret s
+end
+
+fn rfBfMat name view uchar * rows ulong cols ulong dst ulong to void
+idx = rfName name 257
+sfCheck idx 2 rows cols
+rfGetW idx mul 2 mul rows cols
+for r ulong rows bound 256
+d = rfBfDot mul r mul 2 cols cols
+put rfMul add dst r rpBoundary d
+end
+end
+
+fn rfScales rows ulong cols ulong to void
+sfAppend rfInv
+s = sfFind
+nr = div rows 128
+nc = div cols 128
+sfCheck s 2 nr nc
+n = mul nr nc
+sfRead get sfBegin s mul n 2
+for i ulong n bound 1024
+v = rfB16 i
+if le v 0.0f64
+exit 159
+end
+put rfSc i v
+end
+end
+
+note Dynamic activation variant uses exact real max/448 and nearest representable E4M3 per 128 columns.
+fn rfQuantize cols ulong to void
+for b ulong div cols 128 bound 32
+base = mul b 128
+v = 0.0f64
+for k ulong 128
+a = qrAbs get rfInput add base k
+if gt a v
+v = a
+end
+end
+if ne v 0.0f64
+s = div v 448.0f64
+for k ulong 128
+i = add base k
+put rfInput i mul s rpNearest div get rfInput i s
+end
+end
+end
+end
+
+fn rfInputFrom src view f64 * off ulong n ulong fp8 bool to void
+profile = get rpProfile 0
+packB = rpUses 8
+for i ulong n bound 4096
+v = get src add off i
+if packB
+v = rpBf v
+end
+put rfInput i v
+end
+if and eq profile 2 fp8
+rfQuantize n
+end
+end
+
+fn rfWeights group ulong nc ulong to void
+roundW = rpUses 4
+for j ulong nc bound 32
+s = get rfSc add mul group nc j
+for code ulong 256
+v = get rpRaw code
+if ne and code 127 127
+v = mul v s
+if roundW
+v = rpBf v
+end
+end
+put rfLut add mul j 256 code v
+end
+end
+end
+
+note The reference dot is deliberately scalar and left-to-right over dequantized weights.
+fn rfDotProduct off ulong nc ulong to f64
+v = 0.0f64
+for c ulong nc bound 32
+base = mul c 128
+p = add off base
+u = mul c 256
+for j ulong 128
+w = get rfLut add u ulong get rfW add p j
+v = add v mul w get rfInput add base j
+end
+end
+if not qrFinite v
+exit 160
+end
+ret v
+end
+
+fn rfMat name view uchar * expert ulong rows ulong cols ulong dst ulong to void
+idx = rfName name expert
+sfCheck idx 1 rows cols
+rfScales rows cols
+rfGetW idx mul rows cols
+nc = div cols 128
+for group ulong div rows 128 bound 64
+rfWeights group nc
+for k ulong 128
+r = add mul group 128 k
+d = rfDotProduct mul r cols nc
+put rfMul add dst r rpBoundary d
+end
+end
+end
+
+fn rfApplyNorm post bool to void
+s = 0.0f64
+for i ulong 2048
+x = get rfX i
+s = add s mul x x
+end
+inv = div 1.0f64 qrSqrt add div s 2048.0f64 0.000001f64
+for i ulong 2048
+w = get rfNormW i
+if post
+w = get rfNormP i
+end
+put rfXN i rpBoundary mul mul get rfX i inv w
+end
+end
+
+fn rfFloats stage ulong src view f64 * p ulong n ulong to void
+if eq get rfReport 0 0
+ret
+end
+if gt add p n len src
+exit 161
+end
+qcStart stage 4 n
+j = ulong 0
+for passN ulong 2
+if lt j n
+span = sub n j
+if gt span 131072
+span = ulong 131072
+end
+for i ulong span bound 131072
+x = get src add p add j i
+if not qrFinite x
+exit 162
+end
+v = bitcast ulong x
+for k ulong 8
+put qcBuf add mul i 8 k uchar and shr v mul k 8 255
+end
+end
+qcWrite qcBuf mul span 8
+j = add j span
+end
+end
+if ne j n
+exit 163
+end
+end
+
+fn rfReadArgs to void
+qcLoadIds 1
+n = argread 2 rfDir 0 193
+if or le n 0 gt n 192
+exit 165
+end
+put rfLen 0 ulong n
+qcRead 0
+put qcPrompt 0 qcNum 9 100000
+t = qcNum 9 add get qcTokenN 0 1
+put qcTokens 0 t
+profile = qcNum 10 128
+if and ge profile 3 lt profile 64
+exit 67
+end
+if eq t 0
+exit 166
+end
+put rpProfile 0 profile
+if ge profile 64
+put qcMode 0 add 936 profile
+else
+put qcMode 0 add 36 profile
+end
+put qcFile 0 1
+rpInit
+rpFrequencies
+end
+
+fn rfArgs to void
+if ne argcnt 3
+exit 164
+end
+rfReadArgs
+if ne get qcPos 0 get qcSize 0
+exit 166
+end
+end
+
+fn rfEmbeddings to void
+put qcLayer 0 40
+rfOpen 40
+e = rfName rfEmbedding 257
+sfCheck e 2 QC_V 2048
+for p ulong get qcTokens 0 bound 8192
+tid = ulong get qcIds p
+sfRead add get sfBegin e mul tid 4096 4096
+for i ulong 2048
+put rfCarry add mul p 2048 i rfB16 i
+end
+end
+rfParams rfEndNorm 2048
+for i ulong 2048
+put rfEndW i add get rfParam i 1.0f64
+end
+rfClose
+end
+
+fn rfStartRow p ulong to void
+put rfToken 0 p
+put rfReport 0 0
+if eq add p 1 get qcTokens 0
+put rfReport 0 1
+end
+base = mul p 2048
+for i ulong 2048
+put rfX i get rfCarry add base i
+end
+rfApplyNorm false
+if eq get qcLayer 0 0
+rfFloats 1 rfX 0 2048
+rfFloats 2 rfXN 0 2048
+end
+end
+
+fn rfEndRow L ulong p ulong to void
+rfFloats 14 rfX 0 2048
+base = mul p 2048
+for i ulong 2048
+put rfCarry add base i get rfX i
+end
+end
