@@ -7,6 +7,7 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 
 | Model | What it did |
 |---|---|
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Kept multi-token UTF-8 characters intact in Q36 responses and added per-word comparison of complete language-head outputs across replay and chunk boundaries. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Connected Q36 to the authenticated native Qwen tokenizer, checked exact prompt IDs and added coverage for ranked merges, input trimming and invalid requests. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Extended the SM90 pending address checks across direct branches, loops, calls and returns. Verified emitted paths and added skipped-wait regressions. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Added a seeded GB10 numerical driver for all five SM121 Tile kernels with full output checks, measured submissions, checked little-endian packing and host rejection controls. Compared three and four RMSNorm refinements in one warmed context. |

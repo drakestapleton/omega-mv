@@ -281,25 +281,47 @@ qsRespAppendEscByte get qsOutTxt i
 end
 end
 
-fn qsSendSseDelta fd int tid ulong to void
-if ge tid Q36_VOCAB_MAX
-ret
+note Byte-level BPE may split a single scalar across several tokens. The output
+note buffer holds every byte. Only its validated prefix can go on the wire.
+global qsTextEnd ulong 1
+global qsUtf8 ulong 1
+
+fn qsResetText to void
+put qsOutLen 0 0
+put qsTextEnd 0 0
+put qsUtf8 0 0
 end
-l = ulong get sizes tid
-if eq l 0
-ret
+
+fn qsFrameDelta start ulong to bool
+stop = get qsTextEnd 0
+if ge start stop
+ret false
 end
-off = get starts tid
 qsRespReset
 qsRespAppend qsSseData len qsSseData
 qsRespAppend qsSseDeltaA len qsSseDeltaA
-for i ulong l bound 65535
-qsRespAppendEscByte get spelling add off i
+for i ulong sub stop start bound 131072
+qsRespAppendEscByte get qsOutTxt add start i
 end
 qsRespAppend qsSseDeltaB len qsSseDeltaB
-if not qsSendResponse fd
-put qsLostPeer 0 1
+ret true
 end
+
+fn qsEndText to void
+state = get qsUtf8 0
+reason = get qsFinish 0
+put qsOutLen 0 get qsTextEnd 0
+note A token budget can end mid-character. Never send an incomplete suffix.
+note Malformed bytes or an incomplete character at EOS invalidate the answer.
+if or eq reason QS_LIMIT eq reason QS_EOS
+if or eq state 9 and eq reason QS_EOS ne state 0
+put qsFinish 0 QS_INVALID
+end
+end
+end
+
+fn qsAbortText to bool
+ret or ne get qsLostPeer 0 0 eq get qsUtf8 0 9
 end
 
 fn qsAppendTok tid ulong to void
@@ -312,12 +334,21 @@ ret
 end
 off = get starts tid
 cur = get qsOutLen 0
+st = get qsUtf8 0
 for i ulong l bound 65535
-if lt cur 131000
-put qsOutTxt cur get spelling add off i
+if or ge cur 131000 eq st 9
+st = ulong 9
+break
+end
+c = get spelling add off i
+st = js_u8st st c
+put qsOutTxt cur c
 cur = add cur 1
+if eq st 0
+put qsTextEnd 0 cur
 end
 end
+put qsUtf8 0 st
 put qsOutLen 0 cur
 end
 
@@ -396,10 +427,15 @@ end
 end
 
 fn qsEmitTokStep tid ulong to void
+start = get qsTextEnd 0
 qsAppendTok tid
 sfd = get qsStreamFd 0
-if and ge sfd 0 eq get qsLostPeer 0 0
-qsSendSseDelta sfd tid
+if and ge sfd 0 not qsAbortText
+if qsFrameDelta start
+if not qsSendResponse sfd
+put qsLostPeer 0 1
+end
+end
 end
 end
 
@@ -434,7 +470,7 @@ end
 if lt g cap
 qsEmitTokStep tokK
 g = add g 1
-if ne get qsLostPeer 0 0
+if qsAbortText
 put qsFinish 0 QS_INVALID
 put qsSpecCnt 0 g
 ret true
@@ -463,7 +499,7 @@ end
 put qdHistToks hl firstTok
 put qdHistLen 0 add hl 1
 qsEmitTokStep firstTok
-if ne get qsLostPeer 0 0
+if qsAbortText
 ret 1
 end
 put qsSpecCnt 0 1
@@ -529,7 +565,7 @@ ret qsDecodeLoopSpec firstTok nTok cap
 end
 qsEmitTokStep firstTok
 genCnt = ulong 1
-if ne get qsLostPeer 0 0
+if qsAbortText
 qsFlushPendPreArb
 ret genCnt
 end
@@ -555,7 +591,7 @@ qsFailure
 ret genCnt
 end
 note A failed send may overlap a submitted grid. Drain it before aborting this request.
-if ne get qsLostPeer 0 0
+if qsAbortText
 ret genCnt
 end
 nextTok = qdReadOutTok
@@ -604,7 +640,7 @@ fn qsGenerateFromTokens nTok ulong maxGen ulong outCounts edit ulong 4 to bool
 put qsFinish 0 QS_INVALID
 put qsLostPeer 0 0
 put qdNumerical 0 0
-put qsOutLen 0 0
+qsResetText
 put qsPendPreArb 0 0
 put outCounts 0 nTok
 for i ulong 3
@@ -638,6 +674,7 @@ genCnt = qsDecodeLoop firstTok nTok maxGen
 t2 = monons
 put outCounts 1 genCnt
 put outCounts 3 div ulong sub t2 t1 1000000
+qsEndText
 if or ne get qsLostPeer 0 0 eq get qsFinish 0 QS_PENDING
 put qsFinish 0 QS_INVALID
 ret false
