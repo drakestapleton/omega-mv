@@ -92,7 +92,14 @@ Compile and run these diagnostic units as above. Each has its own window in the 
 | Partitions | `b5245dbf42501cc12989e424606405f65791d89b8d47b96901736b74267798da` |
 | Attention | `9fe4eee18881954c0d7416b68f2f091a07aae40e622a2f6d522ed803e8223953` |
 
-The unrelated Hopper target-offset check is host-only. At `3ec02144a1b78cd44ebc52569c3367f29cf78374`, build it with `cat si/directives/om2.om $(cat gpu/tile/compiler.units) replay/targets.om | "$OMC" > targets`. Its output must match [sm90.targets](sm90.targets).
+The Hopper target-offset check runs on the host. At `3ec02144a1b78cd44ebc52569c3367f29cf78374`, set `RECORD` to the directory containing [sm90.targets](sm90.targets). The seeded decoder prints 16 hexadecimal digits per offset. Remove only the leading zero padding to match the disassembler's spelling. Compare all 34 pairs in order.
+
+```bash
+cat si/directives/om2.om $(cat gpu/tile/compiler.units) replay/targets.om | "$OMC" > targets
+chmod +x targets
+./targets > targets.hex
+sed -E 's/^0+([0-9a-f])/\1/;s/ 0+([0-9a-f])/ \1/' targets.hex | cmp - "$RECORD/sm90.targets"
+```
 
 ## Address assignment proof
 

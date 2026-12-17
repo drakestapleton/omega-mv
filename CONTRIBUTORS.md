@@ -7,7 +7,7 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 
 | Model | What it did |
 |---|---|
-| OpenAI Codex (GPT-6), directed by Drake Stapleton | Recorded Q36 fault isolation and GB10 replay evidence, proved the finite register assignments in Evidentia, measured Tile refinements and documented the rejected M2 cohorts. |
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Recorded Q36 fault isolation and GB10 replay evidence, proved the finite register assignments in Evidentia, measured Tile refinements, checked all 34 Hopper control-flow targets and documented the rejected M2 cohorts. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Checked the separate native-runner W4 scale loads against device weights, gave each load its own address and corrected the FP32 GDN launch notes. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Reproduced nondeterminism in the Q36 W4 shortlist, separated the four outstanding scale addresses and added full screening and candidate replay checks. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Kept multi-token UTF-8 characters intact in Q36 responses and added per-word comparison of complete language-head outputs across replay and chunk boundaries. |
