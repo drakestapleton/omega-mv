@@ -7,6 +7,7 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 
 | Model | What it did |
 |---|---|
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Pinned the T0 kernel and trace inventory, recorded T1 controls and the failed driver health check, and replayed the finite router wait proof. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Wired the host preflight into the Q36 build, exercised Blackwell branch and register hazards, and corrected the isolated probe’s channel shutdown. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Added Tile’s SM121 address lifetime check, replayed Q36’s emitted kernel registry, guarded address reuse in five slots and built the isolated router comparison. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Recorded Q36 fault isolation and GB10 replay evidence, proved the finite register assignments in Evidentia, measured Tile refinements, checked all 34 Hopper control-flow targets and documented the rejected M2 cohorts. |
