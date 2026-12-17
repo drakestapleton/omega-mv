@@ -10,6 +10,8 @@ The Q36 decoder and server use [Tile IR](q36_ir.om) for 27 SM121 packet slots. T
 
 The standard Q36 builder runs the [SM121 address checker](sm121_addresses.om) across all 65 registered kernels before compiling the decoder or server. From the repository root, run the resulting `q36-tile-manifest` on the host to inspect kernel hashes or add `--ir` for graph hashes and launch contracts. See [T0 and T1](../../docs/evidence/q36-tile-t01-20261217/README.md) for the original failures and [T2](../../docs/evidence/q36-tile-t2-20261217/README.md) for scope and replay.
 
+The [T3 device comparison](../../docs/evidence/q36-tile-t3-replay-20261217/README.md) preserved both frozen execution paths and their different answers at 511 tokens. The [host checks](../../docs/evidence/q36-tile-t3-replay-20261217/REPLAY.md) rebuild the instruments and replay the state certificate.
+
 ## Architecture (Zero Caps + First-Principles Synthesis + 5 Backends)
 
 | Unit | Role |
