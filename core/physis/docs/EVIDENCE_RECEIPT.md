@@ -41,8 +41,8 @@ Every unit in `core/physis/units.tsv` (also registered in `core/units.tsv`) comp
 | `physis_gate_m8_verify` | `GATE_M8_VERIFY PASS checks=6/6 neg_controls=22` | `4c425372781e07c5...` (`121,320 B`) | `PASS` (`189471318658...`) |
 | `physis_gate_watt_physis` | `GATE_WATT_PHYSIS PASS checks=8/8 neg_controls=21 hw_writes=0` | `13f767c646ba9593...` (`161,200 B`) | `PASS` (`b6d0f09aa238...`) |
 | `physis_external_breaker` | `PHSLF_EXTERNAL_BREAKER_PASS checks=10/10` (`self_accept=rc76`) | `e16a8bddea53dad1...` (`17,280 B`) | `PASS` (`9fbeffde356a...`) |
-| `physis_gate_m14_self_opt` | `GATE_M14_SELF_OPT_PASS` (`parity_fnv64=0xff431da793fe5ad5`, `ood_rollback=GEN0_RESTORED`) | `efe4883ec027ded2...` (`96,732 B`) | `PASS` (`7c1bbeb8ca2d...`) |
-| `physis_gate_m15_compounding` | `GATE_M15_COMPOUNDING_PASS` (`hvac_fnv64=0xefa7475cb2107e56`, `watt_fnv64=0xcfe3d676726d6319`) | `f0e7da1841c93f12...` (`95,264 B`) | `PASS` (`95fd38a12d02...`) |
+| `physis_gate_m14_self_opt` | `GATE_M14_SELF_OPT_PASS` (`breaker_pid_sep=1`, `2.06x` Mac / `2.28x` Spark, `0xff431da793fe5ad5`) | `0378bb0236e864b9...` (`95,244 B`) | `PASS` (`82f722cd3ab8...`) |
+| `physis_gate_m15_compounding` | `GATE_M15_COMPOUNDING_PASS` (`4.30x`/`1.36x` Mac, `5.51x`/`1.90x` Spark, `0xefa7475c`/`0xcfe3d676`) | `f4debee97dd2a275...` (`94,064 B`) | `PASS` (`1e91e65e4f4b...`) |
 | `physis_gate_m11_reuse` | `GATE_M11_REUSE PASS domains=3/3 checks=5/5 hw_writes=0` | `77702c9ed8eebd6a...` (`382,504 B`) | `PASS` (`70a9ec225209...`) |
 
 - Spark Linux AArch64 deterministic unit gate (`core/physis/units-gate.om` built with `~/omega-mv/seed/out/omc`):
@@ -65,3 +65,15 @@ Every unit in `core/physis/units.tsv` (also registered in `core/units.tsv`) comp
 - `omega-inspector scan core/physis/units-gate.om --strict --json`: `CLEAN` (`rc=0, spill_regs=0, call_cycles=0`).
 - `tests/gates/run.sh zero-disk-secrets`: `PASS` (`Zero plaintext .env files verified.`).
 - `shasum -a 256 -c core/physis/docs/SHA256SUMS.txt` (from repository root): `PASS`.
+
+## 6. M17 Mandatory Out-of-Process Breaker Enforcement
+
+- Removed the in-process rule emulation and synthetic `bpid = self_pid + 1000` fallback from `core/physis/self/tests/gate_m14_self_opt.om` and `core/physis/self/tests/gate_m15_compounding.om`.
+- **Fail-closed negative control (omitting `--ipc-dir`):** Both `gate_m14_self_opt` and `gate_m15_compounding` refuse immediately with `rc=76` (`GATE_M14_REFUSED_NO_EXTERNAL_BREAKER` / `GATE_M15_REFUSED_NO_EXTERNAL_BREAKER`) on both `a64macos` and Spark `a64linux`.
+- **Genuine two-process `a64macos` (`external_breaker_main --co-daemon` + `--ipc-dir`, `breaker_pid_sep=1`):**
+  - M14 (`N=6000`): `base_ns=322,243,458`, `cand_ns=150,233,917`, `breaker_verify_ns=1,463,375`, `upfront_ns=6,144,978`, `e2e_net_ns=156,378,895`, `n_breakeven=215`, `net_speedup_x100=206` (`2.06x`), `parity_fnv64=0xff431da793fe5ad5`, `ood_rollback=GEN0_RESTORED`, `fail_a=REJECTED(73)`, `fail_b=DO_NOT_OPTIMIZE(2)`, `neg_self_accept=REJECTED(76)`.
+  - M15 (`N=5000`): HVAC Gen 0..3 `735.0 ms -> 170.8 ms` (`4.30x`, `0xefa7475cb2107e56`); Watt Gen 0..3 `35.8 ms -> 26.3 ms` (`1.36x`, `0xcfe3d676726d6319`).
+- **Genuine two-process Spark `a64linux` (`seed/out/omc`, `external_breaker_main --co-daemon` + `--ipc-dir`, `breaker_pid_sep=1`, CPU-only, `hw_writes=0`):**
+  - M14 (`N=6000`): `base_ns=248,508,344`, `cand_ns=99,382,669`, `breaker_verify_ns=5,927,209`, `upfront_ns=9,506,255`, `e2e_net_ns=108,888,924`, `n_breakeven=384`, `net_speedup_x100=228` (`2.28x`), `parity_fnv64=0xff431da793fe5ad5`, `ood_rollback=GEN0_RESTORED`.
+  - M15 (`N=5000`): HVAC Gen 0..3 `586.9 ms -> 106.4 ms` (`5.51x`, `0xefa7475cb2107e56`); Watt Gen 0..3 `29.0 ms -> 15.2 ms` (`1.90x`, `0xcfe3d676726d6319`).
+  - `OMEGA-PHYSIS-UNITS PASS units=9 controls=1 caught=1 hardware=NOT_RUN`.
