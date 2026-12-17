@@ -4,6 +4,10 @@
 
 Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, zero CUDA, zero Python scaffolding).
 
+## Q36 build check
+
+The Q36 builder runs [the SM121 address checker](sm121_addresses.om) over all 65 registered kernels before compiling the decoder and server. Run the resulting `q36-tile-manifest` executable without a GPU to inspect the emitted hashes and conflicts. [T0 and T1](../../docs/evidence/q36-tile-t01-20261217/README.md) document the reference, refusals and open device-health issue. Q36 still emits its own code pending Tile IR lowering.
+
 ## Architecture (Zero Caps + First-Principles Synthesis + 5 Backends)
 
 | Unit | Role |

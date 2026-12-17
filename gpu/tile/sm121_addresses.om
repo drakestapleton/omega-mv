@@ -1,0 +1,184 @@
+note SM121 address lifetime check for the Tile and Q36 encoder subset.
+note Input is the exact little-endian sh_dat stream before hashing. No ISA
+note generality claim. One search per memory operation, through both edges of
+note predicated BRA and backward edges. A matching wait ends that path.
+note Diagnostics are zero-based instruction indices followed by base register.
+global taIssue ulong 3
+global taSeen ulong 4096
+global taQueue ulong 4096
+
+fn taWord pc ulong offset ulong to ulong
+  p = add mul pc 16 offset
+  v = ulong 0
+  for j ulong 4
+    v = or v shl ulong get sh_dat add p j mul j 8
+  end
+  ret v
+end
+
+note Return 255 for unsupported forms. Predicate and uniform destinations
+note do not clobber a GPR. HMMA.16816.F32 has four accumulator registers.
+fn taWidth op ulong w2 ulong to ulong
+  if or eq op 0x986 or eq op 0x988 or eq op 0x20b or eq op 0x20c eq op 0x80c
+    ret 0
+  end
+  if or eq op 0x7ac or eq op 0x918 or eq op 0x941 or eq op 0x945 or eq op 0x947 or eq op 0x94d eq op 0xb1d
+    ret 0
+  end
+  if or eq op 0x981 or eq op 0x984 eq op 0xb82
+    size = and shr w2 9 7
+    if gt size 6
+      ret 255
+    end
+    if ge size 5
+      ret shl ulong 1 sub size 4
+    end
+    ret 1
+  end
+  if eq op 0x825
+    ret 2
+  end
+  if eq op 0x23c
+    ret 4
+  end
+  if or eq op 0x208 or eq op 0x209 or eq op 0x210 or eq op 0x212 or eq op 0x219 eq op 0x227
+    ret 1
+  end
+  if or eq op 0x220 or eq op 0x221 or eq op 0x223 or eq op 0x224 or eq op 0x23e eq op 0x245
+    ret 1
+  end
+  if or eq op 0x305 or eq op 0x308 or eq op 0x802 or eq op 0x812 eq op 0x819
+    ret 1
+  end
+  if or eq op 0x824 or eq op 0x919 or eq op 0xf89 eq op 0xc24
+    ret 1
+  end
+  ret 255
+end
+
+note enc_bra splits a signed displacement across three words. Check the
+note alignment and sign extension before following the relative edge.
+fn taTarget pc ulong n ulong to ulong
+  a = taWord pc 0
+  b = taWord pc 4
+  top = and taWord pc 8 0x3ffff
+  if or ne and a 0x30000 0 ne and b 3 0
+    ret n
+  end
+  disp = or and shr a 18 63 shl shr b 2 6
+  next = add pc 1
+  if eq top 0x3ffff
+    back = add xor disp 0xfffffffff 1
+    if gt back next
+      ret n
+    end
+    ret sub next back
+  end
+  if ne top 0
+    ret n
+  end
+  ret add next disp
+end
+
+fn taPush pc ulong mark ulong tail ulong to ulong
+  if eq get taSeen pc mark
+    ret tail
+  end
+  put taSeen pc mark
+  put taQueue tail pc
+  ret add tail 1
+end
+
+note A load's writeback also completes its address read. Stores must wait
+note for the read barrier. Idle barrier 7 never satisfies a dependency.
+fn taWalk start ulong n ulong base ulong span ulong masks ulong to bool
+  mark = add start 1
+  head = ulong 0
+  tail = taPush mark mark 0
+  while lt head tail bound 4096
+    pc = get taQueue head
+    head = add head 1
+    put taIssue 1 pc
+    if eq and masks shr taWord pc 12 20 0
+      a = taWord pc 0
+      op = and a 4095
+      dst = and shr a 16 255
+      width = taWidth op taWord pc 8
+      if and ne width 0 and lt dst add base span gt add dst width base
+        ret false
+      end
+      if eq op 0x947
+        tail = taPush taTarget pc n mark tail
+      end
+      conditional = ne and shr a 12 15 7
+      if or conditional not or eq op 0x947 eq op 0x94d
+        if ge add pc 1 n
+          ret false
+        end
+        tail = taPush add pc 1 mark tail
+      end
+    end
+  end
+  ret true
+end
+
+note Zero is safe under this policy, one is a live overlap or unterminated
+note dependency, two is malformed or unsupported. Validate even dead blocks.
+fn taCheck nb ulong to ulong
+  for j ulong 3
+    put taIssue j 0
+  end
+  if or eq nb 0 or gt nb len sh_dat or ne rem nb 16 0 gt nb 65536
+    ret 2
+  end
+  n = div nb 16
+  for pc ulong n bound 4096
+    put taSeen pc 0
+    put taIssue 0 pc
+    op = and taWord pc 0 4095
+    if eq taWidth op taWord pc 8 255
+      ret 2
+    end
+    if eq op 0x947
+      if ge taTarget pc n n
+        ret 2
+      end
+    end
+  end
+  for pc ulong n bound 4096
+    a = taWord pc 0
+    op = and a 4095
+    wide = or eq op 0x981 eq op 0x986
+    if or wide or eq op 0x984 eq op 0x988
+      base = shr a 24
+      if ne base 255
+        put taIssue 0 pc
+        put taIssue 2 base
+        span = ulong 1
+        if wide
+          span = ulong 2
+        end
+        ctrl = taWord pc 12
+        readTag = and shr ctrl 17 7
+        wb = and shr ctrl 14 7
+        masks = ulong 0
+        if lt readTag 6
+          masks = shl ulong 1 readTag
+        end
+        if and lt wb 6 or eq op 0x981 eq op 0x984
+          masks = or masks shl ulong 1 wb
+        end
+        if or eq masks 0 or gt add base span 255 ge add pc 1 n
+          ret 2
+        end
+        if not taWalk pc n base span masks
+          ret 1
+        end
+      end
+    end
+  end
+  for j ulong 3
+    put taIssue j 0
+  end
+  ret 0
+end
