@@ -19,6 +19,8 @@ global qsOutTxt uchar 131072
 global qsOutLen ulong 1
 global qsPort ulong 1
 global qsSelfTest ulong 1
+global qsCheckedRows ulong 1
+text qsRowsMsg "Tile embedding rows checked against raw BF16 checkpoint: "
 global qsPendPreArb ulong 1
 global qsStreamFd int 1
 
@@ -540,6 +542,27 @@ end
 ret get qsSpecCnt 0
 end
 
+note Offline oracle independent of both Tile gather paths. Compare every
+note widened word, including signed zero, with the original checkpoint bytes.
+fn qsMatchEmbed tid ulong dest ulong to bool
+if ge tid QD_VOCAB
+ret false
+end
+off = add QD_EMB_OFF mul tid 4096
+if ne pread get qdOutFd 0 qdIoBuf 0 4096 long off 4096
+ret false
+end
+for i ulong QD_H
+p = mul i 2
+bits = or shl ulong get qdIoBuf add p 1 24 shl ulong get qdIoBuf p 16
+if ne mapget get qdWork 0 add qdO dest mul i 4 4 bits
+ret false
+end
+end
+put qsCheckedRows 0 add get qsCheckedRows 0 1
+ret true
+end
+
 fn qsDecodeLoop firstTok ulong nTok ulong maxGen ulong to ulong
 cap = maxGen
 if gt add nTok cap QD_MAX_T
@@ -598,6 +621,12 @@ nextTok = qdReadOutTok
 if ge nextTok QD_VOCAB
 qsFailure
 ret genCnt
+end
+if eq get qsSelfTest 0 1
+if not qsMatchEmbed nextTok QDI_X
+qsFailure
+ret genCnt
+end
 end
 if eq get qsVerify 0 1
 if not qdLmCheckParity nextTok
@@ -1465,6 +1494,36 @@ end
 fn qsRunSelfTest to int
 put qsStreamFd 0 -1
 qdPrint qsSelfHdr
+put qsCheckedRows 0 0
+if qdLoadEmbed QD_VOCAB
+ret 36
+end
+if not qdLoadEmbed 0
+ret 36
+end
+if not qsMatchEmbed 0 QDI_X
+ret 36
+end
+if not qdLoadEmbedToAout sub QD_VOCAB 1
+ret 36
+end
+if not qsMatchEmbed sub QD_VOCAB 1 QDI_AOUT
+ret 36
+end
+note A single bad low bit must be rejected. Restore before continuing.
+m = get qdWork 0
+p = add qdO QDI_X 8188
+word = mapget m p 4
+if ne mapset m p 4 xor word 1 0
+ret 36
+end
+accepted = qsMatchEmbed 0 QDI_X
+if or ne mapset m p 4 word 0 accepted
+ret 36
+end
+if not qsMatchEmbed 0 QDI_X
+ret 36
+end
 cnts = new ulong 4 0
 n0 = qsCopyTextToPrompt qsP0 len qsP0
 if not qsGenerate n0 32 cnts
@@ -1509,6 +1568,12 @@ qdPrint qsSelfBad
 ret 35
 end
 end
+if and eq get qdUseW4 0 0 le get qsCheckedRows 0 3
+ret 37
+end
+qdPrint qsRowsMsg
+qdPrintU get qsCheckedRows 0
+qdPrint qdMsgNl
 qdPrint qsSelfOk
 ret 0
 end
@@ -1648,6 +1713,9 @@ if eq get qsSelfTest 0 1
 prc = qsRunSelfTest
 r = fclose get qdOutFd 0
 rc = nvstop
+if or ne r 0 not rc
+ret 38
+end
 ret prc
 end
 port = get qsPort 0
