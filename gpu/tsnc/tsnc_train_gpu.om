@@ -1,0 +1,1575 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tsnc/tsnc_train_gpu.om: Pure seeded OM-2 General-Purpose GPU-Resident TSNC v2 Trainer & Orchestrator.
+note Drives Tile IR (gpu/tile/ir.om) -> WebGPU WGSL Compute (gpu/tile/emit_wgsl.om) + A64 CPU Parity Reference.
+note Composes after:
+note   sha256_dyn.om target_desc.om chips_tsv.om regalloc.om ir.om budget.om chip_cache.om emit_wgsl.om
+note   tsnc_codec.om tsnc_bc1.om tsnc_mlp.om tsnc_pbr.om tsnc_bc7.om tsnc_wasm_emit.om
+
+const TGP_DEFAULT_MAX_MEM ulong 134217728
+const TGP_TILE_W ulong 64
+const TGP_TILE_H ulong 64
+const TGP_TILE_PX ulong 4096
+const TGP_ERR_BUDGET int 72
+
+note Trainer configuration globals
+global tgp_w ulong 1
+global tgp_h ulong 1
+global tgp_nch ulong 1
+global tgp_nlat ulong 1
+global tgp_h0 ulong 1
+global tgp_h1 ulong 1
+global tgp_nout ulong 1
+global tgp_pad_out ulong 1
+global tgp_act uint 1
+global tgp_down ulong 1
+global tgp_nmips ulong 1
+global tgp_steps ulong 1
+global tgp_max_mem ulong 1
+global tgp_shift_x f32 1
+global tgp_shift_y f32 1
+global tgp_skip_bc7 ulong 1
+global tgp_stride ulong 1
+global tgp_import_len ulong 1
+global tgp_import_dir uchar 512
+global tgp_init_len ulong 1
+global tgp_init_dir uchar 512
+global tgp_rec_len ulong 1
+global tgp_rec_path uchar 512
+global tgp_skip_dec ulong 1
+
+note Layer offsets & sizes in tgp_mlp
+global tgp_l0_rs ulong 1
+global tgp_l1_rs ulong 1
+global tgp_l2_rs ulong 1
+global tgp_w0_off ulong 1
+global tgp_b0_off ulong 1
+global tgp_w1_off ulong 1
+global tgp_b1_off ulong 1
+global tgp_w2_off ulong 1
+global tgp_b2_off ulong 1
+global tgp_nmlp ulong 1
+
+note Latent dimensions & parameter offsets in tgp_lat
+global tgp_lat_w ulong 4
+global tgp_lat_h ulong 4
+global tgp_lat_off ulong 4
+global tgp_nlat_p ulong 1
+global tgp_peak_mem ulong 1
+
+note Dynamic parameter & Adam state buffers (enlarge, zero static BSS cap)
+global tgp_mlp f32 *
+global tgp_mlpg f32 *
+global tgp_mlpm f32 *
+global tgp_mlpv f32 *
+
+global tgp_lat f32 *
+global tgp_latg f32 *
+global tgp_latm f32 *
+global tgp_latv f32 *
+
+note Per-pixel tile scratch (<= 2 MiB even at 2048^2)
+global tgp_x f32 12
+global tgp_z0 f32 *
+global tgp_a0 f32 *
+global tgp_z1 f32 *
+global tgp_a1 f32 *
+global tgp_y f32 16
+global tgp_dy f32 16
+global tgp_da1 f32 *
+global tgp_da0 f32 *
+global tgp_dx f32 12
+
+note CLI / I/O buffers
+global tgp_num uchar 32
+global tgp_arg uchar 512
+global tgp_out_path uchar 512
+global tgp_out_len ulong 1
+global tgp_wgsl_dir uchar 512
+global tgp_wgsl_len ulong 1
+global tgp_snap_dir uchar 512
+global tgp_snap_len ulong 1
+global tgp_tmp_path uchar 600
+global tgp_b1p f32 1
+global tgp_b2p f32 1
+global tgp_mse_init f32 1
+global tgp_mse_fin f32 1
+global tgp_bundle_bytes ulong 1
+
+text tgp_s_chips "seed/ng/target/chips.tsv"
+text tgp_s_spv "spirv-vulkan"
+text tgp_s_w16 "/tsnc_mlp_decode.wgsl"
+text tgp_s_w20 "/tsnc_mlp_train_step.wgsl"
+text tgp_s_snap_t "/target_tile.f32"
+text tgp_s_snap_mi "/mlp_init.f32"
+text tgp_s_snap_li "/lat_init.f32"
+text tgp_s_snap_ma "/mlp_after.f32"
+text tgp_s_snap_la "/lat_after.f32"
+text tgp_s_snap_cfg "/cfg.u32"
+text tgp_s_init_tgt "/target_mip0.u8"
+text tgp_s_imp_m "/mlp_trained.f32"
+text tgp_s_imp_l "/lat_trained.f32"
+
+text tgp_f_w "--w"
+text tgp_f_h "--h"
+text tgp_f_h0 "--h0"
+text tgp_f_h1 "--h1"
+text tgp_f_nlat "--nlat"
+text tgp_f_nout "--nout"
+text tgp_f_pad "--pad-out"
+text tgp_f_act "--act"
+text tgp_f_down "--down"
+text tgp_f_mips "--mips"
+text tgp_f_steps "--steps"
+text tgp_f_maxmem "--max-mem"
+text tgp_f_shift "--shift"
+text tgp_f_out "--out"
+text tgp_f_wgsl "--emit-wgsl"
+text tgp_f_snap "--dump-snap"
+text tgp_f_nobc7 "--skip-bc7"
+text tgp_f_stride "--stride"
+text tgp_f_init "--dump-init"
+text tgp_f_imp "--import-state"
+text tgp_f_imprec "--import-rec"
+text tgp_f_nodec "--skip-decode"
+
+text tgp_s_ok "TSNC_TRAIN_GPU PASS w="
+text tgp_s_x "x"
+text tgp_s_steps " steps="
+text tgp_s_mem " peak_mem="
+text tgp_s_tsnc " tsnc_bytes="
+text tgp_s_bc7 " bc7_bytes="
+text tgp_s_mi " mse_init="
+text tgp_s_mf " mse_final="
+text tgp_s_pa " psnr_alb_x100="
+text tgp_s_pn " psnr_nrm_x100="
+text tgp_s_pm " psnr_arm_x100="
+text tgp_s_sa " ssim_x1000="
+text tgp_s_ang " ang_nrm_x100="
+text tgp_s_bpa " bc7_psnr_alb_x100="
+text tgp_s_bsha " tsnc_sha256="
+text tgp_s_fail_mem "TSNC_TRAIN_GPU FAIL rc=72 reason=MEMORY_BUDGET_EXCEEDED need="
+text tgp_s_fail_gen "TSNC_TRAIN_GPU FAIL stage="
+text tgp_s_nl "\n"
+
+fn tgp_wr fd int s view uchar * to void
+  p = ulong 0
+  n = len s
+  while lt p n bound 512
+    k = write fd s p sub n p
+    if le k 0
+      ret
+    end
+    p = add p ulong k
+  end
+end
+
+fn tgp_wru64 fd int v ulong to void
+  if eq v 0
+    put tgp_num 0 uchar 48
+    k = write fd tgp_num 0 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tgp_num i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j div i 2 bound 24
+    t = get tgp_num j
+    r = sub sub i 1 j
+    put tgp_num j get tgp_num r
+    put tgp_num r t
+    j = add j 1
+  end
+  k = write fd tgp_num 0 i
+end
+
+fn tgp_wrsha fd int to void
+  for i ulong 32 bound 32
+    b = uint get sh_dig i
+    put tgp_num 0 sh_hexd and shr b 4 15
+    put tgp_num 1 sh_hexd and b 15
+    k = write fd tgp_num 0 2
+  end
+end
+
+fn tgp_enlarge_f32 sel ulong need ulong to bool
+  if eq sel 0
+    if le need len tgp_mlp
+      ret true
+    end
+    r = enlarge tgp_mlp need
+    ret ge r 0
+  end
+  if eq sel 1
+    if le need len tgp_mlpg
+      ret true
+    end
+    r = enlarge tgp_mlpg need
+    ret ge r 0
+  end
+  if eq sel 2
+    if le need len tgp_mlpm
+      ret true
+    end
+    r = enlarge tgp_mlpm need
+    ret ge r 0
+  end
+  if eq sel 3
+    if le need len tgp_mlpv
+      ret true
+    end
+    r = enlarge tgp_mlpv need
+    ret ge r 0
+  end
+  if eq sel 4
+    if le need len tgp_lat
+      ret true
+    end
+    r = enlarge tgp_lat need
+    ret ge r 0
+  end
+  if eq sel 5
+    if le need len tgp_latg
+      ret true
+    end
+    r = enlarge tgp_latg need
+    ret ge r 0
+  end
+  if eq sel 6
+    if le need len tgp_latm
+      ret true
+    end
+    r = enlarge tgp_latm need
+    ret ge r 0
+  end
+  if eq sel 7
+    if le need len tgp_latv
+      ret true
+    end
+    r = enlarge tgp_latv need
+    ret ge r 0
+  end
+  if eq sel 8
+    if le need len tgp_z0
+      ret true
+    end
+    r = enlarge tgp_z0 need
+    ret ge r 0
+  end
+  if eq sel 9
+    if le need len tgp_a0
+      ret true
+    end
+    r = enlarge tgp_a0 need
+    ret ge r 0
+  end
+  if eq sel 10
+    if le need len tgp_z1
+      ret true
+    end
+    r = enlarge tgp_z1 need
+    ret ge r 0
+  end
+  if eq sel 11
+    if le need len tgp_a1
+      ret true
+    end
+    r = enlarge tgp_a1 need
+    ret ge r 0
+  end
+  if eq sel 12
+    if le need len tgp_da1
+      ret true
+    end
+    r = enlarge tgp_da1 need
+    ret ge r 0
+  end
+  if le need len tgp_da0
+    ret true
+  end
+  r = enlarge tgp_da0 need
+  ret ge r 0
+end
+
+fn tgp_layout_calc to ulong
+  nin = mul get tgp_nlat 0 3
+  h0 = get tgp_h0 0
+  h1 = get tgp_h1 0
+  nout = get tgp_nout 0
+  rs0 = h0
+  rs1 = h1
+  rs2 = nout
+  if gt get tgp_pad_out 0 rs2
+    rs2 = get tgp_pad_out 0
+  end
+  put tgp_l0_rs 0 rs0
+  put tgp_l1_rs 0 rs1
+  put tgp_l2_rs 0 rs2
+  put tgp_w0_off 0 0
+  b0 = mul nin rs0
+  put tgp_b0_off 0 b0
+  w1 = add b0 rs0
+  put tgp_w1_off 0 w1
+  b1 = add w1 mul h0 rs1
+  put tgp_b1_off 0 b1
+  w2 = add b1 rs1
+  put tgp_w2_off 0 w2
+  b2 = add w2 mul h1 rs2
+  put tgp_b2_off 0 b2
+  nmlp = add b2 rs2
+  put tgp_nmlp 0 nmlp
+
+  w = get tgp_w 0
+  h = get tgp_h 0
+  dn = get tgp_down 0
+  nl = get tgp_nlat 0
+  loff = ulong 0
+  for li ulong nl bound 4
+    d_li = dn
+    if ge li 2
+      d_li = mul dn 2
+    end
+    lw = div w d_li
+    if lt lw 4
+      lw = ulong 4
+    end
+    lh = div h d_li
+    if lt lh 4
+      lh = ulong 4
+    end
+    put tgp_lat_w li lw
+    put tgp_lat_h li lh
+    put tgp_lat_off li loff
+    bx = div lw 4
+    by = div lh 4
+    loff = add loff add mul lw lh mul mul bx by 6
+  end
+  put tgp_nlat_p 0 loff
+
+  note Compute exact peak memory footprint in bytes:
+  note   PBR target u8 (w*h*nch*4/3) + rec u8 (same) + MLP/Lat (val+grad+m+v = 16 B/param) + Tile scratch (<= 2 MiB)
+  npix = mul w h
+  pbr_est = div mul mul npix get tgp_nch 0 4 3
+  param_bytes = mul add nmlp loff 16
+  tile_bytes = mul mul TGP_TILE_PX get tgp_nch 0 4
+  scratch_bytes = add tile_bytes 524288
+  peak = add add mul pbr_est 2 param_bytes scratch_bytes
+  put tgp_peak_mem 0 peak
+  ret peak
+end
+
+fn tgp_alloc_all to bool
+  nmlp = get tgp_nmlp 0
+  loff = get tgp_nlat_p 0
+  h0 = get tgp_h0 0
+  h1 = get tgp_h1 0
+  for s ulong 4
+    if not tgp_enlarge_f32 s nmlp
+      ret false
+    end
+  end
+  for s ulong 4
+    if not tgp_enlarge_f32 add s 4 loff
+      ret false
+    end
+  end
+  if not tgp_enlarge_f32 8 h0
+    ret false
+  end
+  if not tgp_enlarge_f32 9 h0
+    ret false
+  end
+  if not tgp_enlarge_f32 10 h1
+    ret false
+  end
+  if not tgp_enlarge_f32 11 h1
+    ret false
+  end
+  if not tgp_enlarge_f32 12 h1
+    ret false
+  end
+  ret tgp_enlarge_f32 13 h0
+end
+
+fn tgp_init_params to void
+  st = uint 0x13579bdf
+  nmlp = get tgp_nmlp 0
+  for i ulong nmlp bound 4194304
+    st = add mul st 1664525 1013904223
+    u = mul f32 shr st 8 5.9604645e-8f32
+    put tgp_mlp i mul 0.25f32 sub u 0.5f32
+    put tgp_mlpg i 0.0f32
+    put tgp_mlpm i 0.0f32
+    put tgp_mlpv i 0.0f32
+  end
+  nl = get tgp_nlat 0
+  for li ulong nl bound 4
+    lw = get tgp_lat_w li
+    lh = get tgp_lat_h li
+    base = get tgp_lat_off li
+    np = mul lw lh
+    for i ulong np bound 4194304
+      st = add mul st 1664525 1013904223
+      u = mul f32 shr st 8 5.9604645e-8f32
+      idx = add base i
+      put tgp_lat idx mul 1.5f32 sub u 0.5f32
+      put tgp_latg idx 0.0f32
+      put tgp_latm idx 0.0f32
+      put tgp_latv idx 0.0f32
+    end
+    nb = mul div lw 4 div lh 4
+    eb_base = add base np
+    for bi ulong nb bound 1048576
+      eb = add eb_base mul bi 6
+      for ch ulong 3
+        put tgp_lat add eb ch 2.0f32
+        put tgp_lat add add eb 3 ch -2.0f32
+        put tgp_latg add eb ch 0.0f32
+        put tgp_latg add add eb 3 ch 0.0f32
+        put tgp_latm add eb ch 0.0f32
+        put tgp_latm add add eb 3 ch 0.0f32
+        put tgp_latv add eb ch 0.0f32
+        put tgp_latv add add eb 3 ch 0.0f32
+      end
+    end
+  end
+  put tgp_b1p 0 1.0f32
+  put tgp_b2p 0 1.0f32
+end
+
+fn tgp_sig x f32 to f32
+  ret div 1.0f32 add 1.0f32 tsnc_exp_f32 neg fmin fmax x -87.0f32 87.0f32
+end
+
+fn tgp_dact z f32 act uint to f32
+  if eq act TSNC_ACT_RELU
+    if gt z 0.0f32
+      ret 1.0f32
+    end
+    ret 0.0f32
+  end
+  if eq act TSNC_ACT_SILU
+    s = tgp_sig z
+    ret fma z mul s sub 1.0f32 s s
+  end
+  r2 = fma z z 0.544790f32
+  r = fsqrt r2
+  ret fma 0.5f32 add 1.0f32 div z r mul mul 0.5f32 z div 0.544790f32 mul r2 r
+end
+
+fn tgp_qu v f32 bits uint to uint
+  sc = shl uint 1 bits
+  qv = uint mul fmax v 0.0f32 f32 sc
+  if ge qv sc
+    ret sub sc 1
+  end
+  ret qv
+end
+
+fn tgp_qep v f32 bits uint to uint
+  q = shl tgp_qu v bits sub 8 bits
+  ret add q shr q bits
+end
+
+fn tgp_lat_fwd_ch li ulong px ulong py ulong ch ulong to f32
+  lw = get tgp_lat_w li
+  base = get tgp_lat_off li
+  sidx = add base add mul py lw px
+  bidx = add mul div py 4 div lw 4 div px 4
+  eb = add add base mul lw get tgp_lat_h li mul bidx 6
+  qs = tgp_qu tgp_sig get tgp_lat sidx 2
+  bits = uint 5
+  if eq ch 1
+    bits = uint 6
+  end
+  qe0 = tgp_qep tgp_sig get tgp_lat add eb ch bits
+  qe1 = tgp_qep tgp_sig get tgp_lat add add eb 3 ch bits
+  v = div add mul qe0 sub 3 qs mul qe1 qs 3
+  ret div f32 v 255.0f32
+end
+
+fn tgp_lat_sample_ste li ulong u f32 v f32 ch ulong to f32
+  lw = get tgp_lat_w li
+  lh = get tgp_lat_h li
+  sx = get tgp_shift_x 0
+  sy = get tgp_shift_y 0
+  pxf = fmax mul sub add u sx div 0.5f32 f32 lw f32 lw 0.0f32
+  pyf = fmax mul sub add v sy div 0.5f32 f32 lh f32 lh 0.0f32
+  x0 = uint pxf
+  if ge x0 uint lw
+    x0 = uint sub lw 1
+  end
+  x1 = add x0 1
+  if ge x1 uint lw
+    x1 = uint sub lw 1
+  end
+  y0 = uint pyf
+  if ge y0 uint lh
+    y0 = uint sub lh 1
+  end
+  y1 = add y0 1
+  if ge y1 uint lh
+    y1 = uint sub lh 1
+  end
+  fx = fmin fmax sub pxf f32 x0 0.0f32 1.0f32
+  fy = fmin fmax sub pyf f32 y0 0.0f32 1.0f32
+  p00 = tgp_lat_fwd_ch li ulong x0 ulong y0 ch
+  p10 = tgp_lat_fwd_ch li ulong x1 ulong y0 ch
+  p01 = tgp_lat_fwd_ch li ulong x0 ulong y1 ch
+  p11 = tgp_lat_fwd_ch li ulong x1 ulong y1 ch
+  top = fma fx sub p10 p00 p00
+  bot = fma fx sub p11 p01 p01
+  ret fma fy sub bot top top
+end
+
+fn tgp_lat_bwd_texel li ulong px ulong py ulong wt f32 to void
+  lw = get tgp_lat_w li
+  base = get tgp_lat_off li
+  sidx = add base add mul py lw px
+  bidx = add mul div py 4 div lw 4 div px 4
+  eb = add add base mul lw get tgp_lat_h li mul bidx 6
+  ss = tgp_sig get tgp_lat sidx
+  sg = 0.0f32
+  for ch ulong 3
+    g = mul get tgp_dx add mul li 3 ch wt
+    e0i = add eb ch
+    e1i = add e0i 3
+    se0 = tgp_sig get tgp_lat e0i
+    se1 = tgp_sig get tgp_lat e1i
+    put tgp_latg e0i fma g sub 1.0f32 ss get tgp_latg e0i
+    put tgp_latg e1i fma g ss get tgp_latg e1i
+    sg = fma g sub se1 se0 sg
+  end
+  put tgp_latg sidx add get tgp_latg sidx sg
+end
+
+fn tgp_lat_bwd_uv li ulong u f32 v f32 to void
+  lw = get tgp_lat_w li
+  lh = get tgp_lat_h li
+  pxf = fmax mul sub add u get tgp_shift_x 0 div 0.5f32 f32 lw f32 lw 0.0f32
+  pyf = fmax mul sub add v get tgp_shift_y 0 div 0.5f32 f32 lh f32 lh 0.0f32
+  x0 = uint pxf
+  if ge x0 uint lw
+    x0 = uint sub lw 1
+  end
+  x1 = add x0 1
+  if ge x1 uint lw
+    x1 = uint sub lw 1
+  end
+  y0 = uint pyf
+  if ge y0 uint lh
+    y0 = uint sub lh 1
+  end
+  y1 = add y0 1
+  if ge y1 uint lh
+    y1 = uint sub lh 1
+  end
+  fx = fmin fmax sub pxf f32 x0 0.0f32 1.0f32
+  fy = fmin fmax sub pyf f32 y0 0.0f32 1.0f32
+  tgp_lat_bwd_texel li ulong x0 ulong y0 mul sub 1.0f32 fx sub 1.0f32 fy
+  tgp_lat_bwd_texel li ulong x1 ulong y0 mul fx sub 1.0f32 fy
+  tgp_lat_bwd_texel li ulong x0 ulong y1 mul sub 1.0f32 fx fy
+  tgp_lat_bwd_texel li ulong x1 ulong y1 mul fx fy
+end
+
+fn tgp_mlp_fwd_l0 nin ulong h0 ulong rs0 ulong act uint to void
+  w0 = get tgp_w0_off 0
+  b0 = get tgp_b0_off 0
+  for r ulong h0 bound 4096
+    acc = get tgp_mlp add b0 r
+    for c ulong nin bound 12
+      acc = fma get tgp_mlp add w0 add mul c rs0 r get tgp_x c acc
+    end
+    put tgp_z0 r acc
+    put tgp_a0 r tsnc_activate acc act
+  end
+end
+
+fn tgp_mlp_fwd_l1 h0 ulong h1 ulong rs1 ulong act uint to void
+  w1 = get tgp_w1_off 0
+  b1 = get tgp_b1_off 0
+  for r ulong h1 bound 4096
+    acc = get tgp_mlp add b1 r
+    for c ulong h0 bound 4096
+      acc = fma get tgp_mlp add w1 add mul c rs1 r get tgp_a0 c acc
+    end
+    put tgp_z1 r acc
+    put tgp_a1 r tsnc_activate acc act
+  end
+end
+
+fn tgp_mlp_fwd_l2 h1 ulong nout ulong rs2 ulong to void
+  w2 = get tgp_w2_off 0
+  b2 = get tgp_b2_off 0
+  for r ulong nout bound 16
+    acc = get tgp_mlp add b2 r
+    for c ulong h1 bound 4096
+      acc = fma get tgp_mlp add w2 add mul c rs2 r get tgp_a1 c acc
+    end
+    put tgp_y r acc
+  end
+end
+
+fn tgp_mlp_fwd_uv u f32 v f32 to void
+  nl = get tgp_nlat 0
+  for li ulong nl bound 4
+    for ch ulong 3
+      put tgp_x add mul li 3 ch tgp_lat_sample_ste li u v ch
+    end
+  end
+  act = get tgp_act 0
+  tgp_mlp_fwd_l0 mul nl 3 get tgp_h0 0 get tgp_l0_rs 0 act
+  tgp_mlp_fwd_l1 get tgp_h0 0 get tgp_h1 0 get tgp_l1_rs 0 act
+  tgp_mlp_fwd_l2 get tgp_h1 0 get tgp_nout 0 get tgp_l2_rs 0
+end
+
+fn tgp_mlp_bwd_l2 h1 ulong nout ulong rs2 ulong to void
+  w2 = get tgp_w2_off 0
+  b2 = get tgp_b2_off 0
+  for c ulong h1 bound 4096
+    put tgp_da1 c 0.0f32
+  end
+  for r ulong nout bound 16
+    g = get tgp_dy r
+    put tgp_mlpg add b2 r add get tgp_mlpg add b2 r g
+    for c ulong h1 bound 4096
+      wi = add w2 add mul c rs2 r
+      put tgp_mlpg wi fma g get tgp_a1 c get tgp_mlpg wi
+      put tgp_da1 c fma get tgp_mlp wi g get tgp_da1 c
+    end
+  end
+end
+
+fn tgp_mlp_bwd_l1 h0 ulong h1 ulong rs1 ulong act uint to void
+  w1 = get tgp_w1_off 0
+  b1 = get tgp_b1_off 0
+  for c ulong h0 bound 4096
+    put tgp_da0 c 0.0f32
+  end
+  for r ulong h1 bound 4096
+    g = mul get tgp_da1 r tgp_dact get tgp_z1 r act
+    put tgp_mlpg add b1 r add get tgp_mlpg add b1 r g
+    for c ulong h0 bound 4096
+      wi = add w1 add mul c rs1 r
+      put tgp_mlpg wi fma g get tgp_a0 c get tgp_mlpg wi
+      put tgp_da0 c fma get tgp_mlp wi g get tgp_da0 c
+    end
+  end
+end
+
+fn tgp_mlp_bwd_l0 nin ulong h0 ulong rs0 ulong act uint to void
+  w0 = get tgp_w0_off 0
+  b0 = get tgp_b0_off 0
+  for c ulong nin bound 12
+    put tgp_dx c 0.0f32
+  end
+  for r ulong h0 bound 4096
+    g = mul get tgp_da0 r tgp_dact get tgp_z0 r act
+    put tgp_mlpg add b0 r add get tgp_mlpg add b0 r g
+    for c ulong nin bound 12
+      wi = add w0 add mul c rs0 r
+      put tgp_mlpg wi fma g get tgp_x c get tgp_mlpg wi
+      put tgp_dx c fma get tgp_mlp wi g get tgp_dx c
+    end
+  end
+end
+
+fn tgp_mlp_bwd_uv u f32 v f32 to void
+  nl = get tgp_nlat 0
+  act = get tgp_act 0
+  tgp_mlp_bwd_l2 get tgp_h1 0 get tgp_nout 0 get tgp_l2_rs 0
+  tgp_mlp_bwd_l1 get tgp_h0 0 get tgp_h1 0 get tgp_l1_rs 0 act
+  tgp_mlp_bwd_l0 mul nl 3 get tgp_h0 0 get tgp_l0_rs 0 act
+  for li ulong nl bound 4
+    tgp_lat_bwd_uv li u v
+  end
+end
+
+fn tgp_adam_step lr_mlp f32 lr_lat f32 to void
+  b1p = mul get tgp_b1p 0 0.9f32
+  b2p = mul get tgp_b2p 0 0.999f32
+  put tgp_b1p 0 b1p
+  put tgp_b2p 0 b2p
+  ib1 = div 1.0f32 sub 1.0f32 b1p
+  ib2 = div 1.0f32 sub 1.0f32 b2p
+  nmlp = get tgp_nmlp 0
+  for i ulong nmlp bound 4194304
+    g = get tgp_mlpg i
+    m = fma 0.9f32 get tgp_mlpm i mul 0.1f32 g
+    v = fma 0.999f32 get tgp_mlpv i mul 0.001f32 mul g g
+    put tgp_mlpm i m
+    put tgp_mlpv i v
+    upd = div mul m ib1 add fsqrt mul v ib2 1.0e-8f32
+    put tgp_mlp i sub get tgp_mlp i mul lr_mlp upd
+    put tgp_mlpg i 0.0f32
+  end
+  nlat_p = get tgp_nlat_p 0
+  for i ulong nlat_p bound 16777216
+    g = get tgp_latg i
+    m = fma 0.9f32 get tgp_latm i mul 0.1f32 g
+    v = fma 0.999f32 get tgp_latv i mul 0.001f32 mul g g
+    put tgp_latm i m
+    put tgp_latv i v
+    upd = div mul m ib1 add fsqrt mul v ib2 1.0e-8f32
+    put tgp_lat i sub get tgp_lat i mul lr_lat upd
+    put tgp_latg i 0.0f32
+  end
+end
+
+fn tgp_train_pix gx ulong gy ulong tb ulong inv_n f32 to f32
+  u = div add f32 gx 0.5f32 f32 get tgp_w 0
+  v = div add f32 gy 0.5f32 f32 get tgp_h 0
+  tgp_mlp_fwd_uv u v
+  nout = get tgp_nout 0
+  sl = 0.0f32
+  for r ulong nout bound 16
+    d = sub get tgp_y r get pbr_tile_f32 add tb r
+    sl = fma d d sl
+    put tgp_dy r mul inv_n d
+  end
+  tgp_mlp_bwd_uv u v
+  ret sl
+end
+
+fn tgp_train_tile tx ulong ty ulong tw ulong th ulong to f32
+  if not pbr_extract_tile_linear tx ty tw th 0
+    ret 999.0f32
+  end
+  nout = get tgp_nout 0
+  nch = get tgp_nch 0
+  st = get tgp_stride 0
+  if eq st 0
+    st = ulong 1
+  end
+  npx = mul div add tw sub st 1 st div add th sub st 1 st
+  inv_n = div 2.0f32 f32 mul npx nout
+  s_loss = 0.0f32
+  ly = ulong 0
+  while lt ly th bound 128
+    lx = ulong 0
+    while lt lx tw bound 128
+      tb = mul add mul ly tw lx nch
+      s_loss = add s_loss tgp_train_pix add tx lx add ty ly tb inv_n
+      lx = add lx st
+    end
+    ly = add ly st
+  end
+  ret div s_loss f32 mul npx nout
+end
+
+fn tgp_eval_pix gx ulong gy ulong tb ulong to f32
+  u = div add f32 gx 0.5f32 f32 get tgp_w 0
+  v = div add f32 gy 0.5f32 f32 get tgp_h 0
+  tgp_mlp_fwd_uv u v
+  nout = get tgp_nout 0
+  s = 0.0f32
+  for r ulong nout bound 16
+    d = sub get tgp_y r get pbr_tile_f32 add tb r
+    s = fma d d s
+  end
+  ret s
+end
+
+fn tgp_eval_tile_mse tx ulong ty ulong tw ulong th ulong to f32
+  if not pbr_extract_tile_linear tx ty tw th 0
+    ret 999.0f32
+  end
+  nout = get tgp_nout 0
+  nch = get tgp_nch 0
+  s = 0.0f32
+  for ly ulong th bound 128
+    for lx ulong tw bound 128
+      tb = mul add mul ly tw lx nch
+      s = add s tgp_eval_pix add tx lx add ty ly tb
+    end
+  end
+  ret div s f32 mul mul tw th nout
+end
+
+fn tgp_run_training to void
+  w = get tgp_w 0
+  h = get tgp_h 0
+  ntx = div add w sub TGP_TILE_W 1 TGP_TILE_W
+  nty = div add h sub TGP_TILE_H 1 TGP_TILE_H
+  ntiles = mul ntx nty
+  put tgp_mse_init 0 tgp_eval_tile_mse 0 0 TGP_TILE_W TGP_TILE_H
+  nsteps = get tgp_steps 0
+  loss = 0.0f32
+  for st ulong nsteps bound 65536
+    for ti ulong ntiles bound 4096
+      ty_idx = div ti ntx
+      tx_idx = rem ti ntx
+      loss = tgp_train_tile mul tx_idx TGP_TILE_W mul ty_idx TGP_TILE_H TGP_TILE_W TGP_TILE_H
+    end
+    tgp_adam_step 0.03f32 0.12f32
+  end
+  put tgp_mse_fin 0 tgp_eval_tile_mse 0 0 TGP_TILE_W TGP_TILE_H
+end
+
+fn tgp_pack_rgb565 eb ulong to uint
+  r5 = tgp_q_u_wrap eb 5
+  g6 = tgp_q_u_wrap add eb 1 6
+  b5 = tgp_q_u_wrap add eb 2 5
+  ret or or shl r5 11 shl g6 5 b5
+end
+
+fn tgp_q_u_wrap idx ulong bits uint to uint
+  ret tgp_qu tgp_sig get tgp_lat idx bits
+end
+
+fn tgp_wr_bc1_block boff ulong li ulong bx ulong by ulong to void
+  lw = get tgp_lat_w li
+  base = get tgp_lat_off li
+  np = mul lw get tgp_lat_h li
+  bidx = add mul by div lw 4 bx
+  eb0 = add add base np mul bidx 6
+  c0 = tgp_pack_rgb565 eb0
+  c1 = tgp_pack_rgb565 add eb0 3
+  swapped = false
+  if lt c0 c1
+    tmp = c0
+    c0 = c1
+    c1 = tmp
+    swapped = true
+  end
+  idx_bits = uint 0
+  for ly ulong 4
+    for lx ulong 4
+      py = add mul by 4 ly
+      px = add mul bx 4 lx
+      qs = tgp_qu tgp_sig get tgp_lat add base add mul py lw px 2
+      if swapped
+        qs = sub 3 qs
+      end
+      code = uint 0
+      if ne c0 c1
+        if eq qs 1
+          code = uint 2
+        else
+          if eq qs 2
+            code = uint 3
+          else
+            if eq qs 3
+              code = uint 1
+            end
+          end
+        end
+      end
+      sh = mul uint add mul ly 4 lx 2
+      idx_bits = or idx_bits shl code sh
+    end
+  end
+  tsnc_wr_u16 boff c0
+  tsnc_wr_u16 add boff 2 c1
+  tsnc_wr_u32 add boff 4 idx_bits
+end
+
+fn tgp_downsample_lat_u32 li ulong m ulong x ulong y ulong to uint
+  w0 = get tgp_lat_w li
+  h0 = get tgp_lat_h li
+  step = shl ulong 1 m
+  sx = mul x step
+  if ge sx w0
+    sx = sub w0 1
+  end
+  sy = mul y step
+  if ge sy h0
+    sy = sub h0 1
+  end
+  r = tgp_lat_fwd_ch li sx sy 0
+  g = tgp_lat_fwd_ch li sx sy 1
+  b = tgp_lat_fwd_ch li sx sy 2
+  r5 = tgp_qu r 5
+  g6 = tgp_qu g 6
+  b5 = tgp_qu b 5
+  ret or or shl r5 11 shl g6 5 b5
+end
+
+fn tgp_wr_bc1_mip_block boff ulong li ulong m ulong bx ulong by ulong to void
+  if eq m 0
+    tgp_wr_bc1_block boff li bx by
+    ret
+  end
+  c0 = tgp_downsample_lat_u32 li m mul bx 4 mul by 4
+  tsnc_wr_u16 boff c0
+  tsnc_wr_u16 add boff 2 c0
+  tsnc_wr_u32 add boff 4 0
+end
+
+fn tgp_calc_lat_mip_bytes li ulong nm ulong to ulong
+  lw = get tgp_lat_w li
+  lh = get tgp_lat_h li
+  tot = ulong 0
+  for m ulong nm bound 16
+    mw = shr lw m
+    if eq mw 0
+      mw = ulong 1
+    end
+    mh = shr lh m
+    if eq mh 0
+      mh = ulong 1
+    end
+    tot = add tot mul mul div add mw 3 4 div add mh 3 4 8
+  end
+  ret tot
+end
+
+fn tgp_wr_layer_f16 p ulong oc ulong ic ulong rs ulong woff ulong boff ulong to ulong
+  wc = mul rs ic
+  bc = rs
+  tsnc_wr_v2_layer_hdr p uint oc uint ic uint wc uint bc
+  p = add p 16
+  for i ulong wc bound 4194304
+    tsnc_wr_f16 p get tgp_mlp add woff i
+    p = add p 2
+  end
+  for i ulong bc bound 4096
+    tsnc_wr_f16 p get tgp_mlp add boff i
+    p = add p 2
+  end
+  ret p
+end
+
+fn tgp_export_v2_bundle to ulong
+  nl = get tgp_nlat 0
+  nm = get tgp_nmips 0
+  hdr_sz = add 25 mul nl 8
+  net_sz = add 6 mul ulong 3 16
+  net_sz = add net_sz mul get tgp_nmlp 0 2
+  lat_sz = ulong 0
+  for li ulong nl bound 4
+    lat_sz = add lat_sz add 22 tgp_calc_lat_mip_bytes li nm
+  end
+  total = add add hdr_sz net_sz lat_sz
+  if not tsnc_ensure_cap total
+    ret ulong 0
+  end
+  tsnc_wr_v2_hdr 0x54534e4300000002 hdr_sz uint nl
+  p = add hdr_sz net_sz
+  for li ulong nl bound 4
+    tsnc_wr_u64 add 25 mul li 8 p
+    p = add p add 22 tgp_calc_lat_mip_bytes li nm
+  end
+  p = hdr_sz
+  tsnc_wr_v2_net_hdr p 3 uchar TSNC_VAL_F16 uchar get tgp_act 0
+  p = add p 6
+  nin = mul nl 3
+  p = tgp_wr_layer_f16 p get tgp_h0 0 nin get tgp_l0_rs 0 get tgp_w0_off 0 get tgp_b0_off 0
+  p = tgp_wr_layer_f16 p get tgp_h1 0 get tgp_h0 0 get tgp_l1_rs 0 get tgp_w1_off 0 get tgp_b1_off 0
+  p = tgp_wr_layer_f16 p get tgp_nout 0 get tgp_h1 0 get tgp_l2_rs 0 get tgp_w2_off 0 get tgp_b2_off 0
+  for li ulong nl bound 4
+    lw = get tgp_lat_w li
+    lh = get tgp_lat_h li
+    tsnc_wr_v2_lat_hdr p uint lw uint lh uint nm
+    tsnc_wr_v2_lat_shift p get tgp_shift_x 0 get tgp_shift_y 0
+    p = add p 22
+    for m ulong nm bound 16
+      mw = shr lw m
+      if eq mw 0
+        mw = ulong 1
+      end
+      mh = shr lh m
+      if eq mh 0
+        mh = ulong 1
+      end
+      bx_c = div add mw 3 4
+      by_c = div add mh 3 4
+      for by ulong by_c bound 1024
+        for bx ulong bx_c bound 1024
+          tgp_wr_bc1_mip_block p li m bx by
+          p = add p 8
+        end
+      end
+    end
+  end
+  put tgp_bundle_bytes 0 total
+  ret total
+end
+
+note Decode exported .tsnc v2 bundle back into pbr_rec[0..w*h*nch-1] using tsnc_decode_pixel_uv
+fn tgp_decode_bundle_to_rec to bool
+  w = get tgp_w 0
+  h = get tgp_h 0
+  nch = get tgp_nch 0
+  nout = get tgp_nout 0
+  for py ulong h bound 4096
+    v = div add f32 py 0.5f32 f32 h
+    for px ulong w bound 4096
+      u = div add f32 px 0.5f32 f32 w
+      rc = tsnc_decode_pixel_uv u v 0
+      if ne rc TSNC_OK
+        ret false
+      end
+      dbase = mul add mul py w px nch
+      for ch ulong nout bound 12
+        sr = pbr_is_srgb_ch ch
+        put pbr_rec add dbase ch pbr_f32_to_u8 get tsnc_dyn_out ch sr
+      end
+    end
+  end
+  ret true
+end
+
+fn tgp_argis idx ulong pat view uchar * to bool
+  n = argread idx tgp_arg 0 511
+  if ne n long len pat
+    ret false
+  end
+  for i ulong len pat bound 64
+    if ne get tgp_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tgp_arg_u64 idx ulong to ulong
+  n = argread idx tgp_arg 0 63
+  if le n 0
+    ret 0
+  end
+  v = ulong 0
+  for i ulong ulong n bound 20
+    c = get tgp_arg i
+    if or lt c 48 gt c 57
+      ret v
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn tgp_join_path dir view uchar * dlen ulong suf view uchar * to ulong
+  for i ulong dlen bound 512
+    put tgp_tmp_path i get dir i
+  end
+  sl = len suf
+  for i ulong sl bound 64
+    put tgp_tmp_path add dlen i get suf i
+  end
+  ret add dlen sl
+end
+
+fn tgp_write_tsnc_out path view uchar * plen ulong blen ulong to bool
+  fd = fopen path 0 plen 577 420
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  p = ulong 0
+  while lt p blen bound 65536
+    w = write ifd tsnc_buf p sub blen p
+    if le w 0
+      z = fclose ifd
+      ret false
+    end
+    p = add p ulong w
+  end
+  z = fclose ifd
+  ret true
+end
+
+fn tgp_get_f32_sel sel ulong idx ulong to f32
+  if eq sel 0
+    ret get pbr_tile_f32 idx
+  end
+  if eq sel 1
+    ret get tgp_mlp idx
+  end
+  ret get tgp_lat idx
+end
+
+fn tgp_pack_u32_le i ulong bits uint to void
+  for k ulong 4
+    put tgp_arg add mul i 4 k uchar and shr bits mul uint k 8 255
+  end
+end
+
+fn tgp_write_f32_sel plen ulong sel ulong cnt ulong to bool
+  fd = fopen tgp_tmp_path 0 plen 577 420
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  done = ulong 0
+  while lt done cnt bound 131072
+    chunk = sub cnt done
+    if gt chunk 128
+      chunk = ulong 128
+    end
+    for i ulong chunk bound 128
+      tgp_pack_u32_le i bitcast uint tgp_get_f32_sel sel add done i
+    end
+    w = write ifd tgp_arg 0 mul chunk 4
+    if le w 0
+      z = fclose ifd
+      ret false
+    end
+    done = add done chunk
+  end
+  z = fclose ifd
+  ret true
+end
+
+fn tgp_emit_wgsl_files to bool
+  if eq get tgp_wgsl_len 0 0
+    ret true
+  end
+  tdInitAll
+  if ne ccLoadChipsFast tgp_s_chips len tgp_s_chips 0
+    ret false
+  end
+  cid = ctFindChip tgp_s_spv len tgp_s_spv
+  if ge cid ctCount
+    ret false
+  end
+  if ne twEmitToBuf cid TI_OP_TSNC_MLP_DECODE 0 TB_OK
+    ret false
+  end
+  p1 = tgp_join_path tgp_wgsl_dir get tgp_wgsl_len 0 tgp_s_w16
+  if ne twWriteWgslFile tgp_tmp_path p1 TB_OK
+    ret false
+  end
+  if ne twEmitToBuf cid TI_OP_TSNC_MLP_TRAIN_STEP 0 TB_OK
+    ret false
+  end
+  p2 = tgp_join_path tgp_wgsl_dir get tgp_wgsl_len 0 tgp_s_w20
+  ret eq twWriteWgslFile tgp_tmp_path p2 TB_OK
+end
+
+fn tgp_read_f32_sel plen ulong sel ulong cnt ulong to bool
+  fd = fopen tgp_tmp_path 0 plen 0 0
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  done = ulong 0
+  while lt done cnt bound 131072
+    chunk = sub cnt done
+    if gt chunk 128
+      chunk = ulong 128
+    end
+    need = mul chunk 4
+    got = ulong 0
+    while lt got need bound 64
+      r = read ifd tgp_arg got sub need got
+      if le r 0
+        z = fclose ifd
+        ret false
+      end
+      got = add got ulong r
+    end
+    for i ulong chunk bound 128
+      b = mul i 4
+      u = or or or uint get tgp_arg b shl uint get tgp_arg add b 1 8 shl uint get tgp_arg add b 2 16 shl uint get tgp_arg add b 3 24
+      fv = bitcast f32 u
+      if eq sel 1
+        put tgp_mlp add done i fv
+      else
+        put tgp_lat add done i fv
+      end
+    end
+    done = add done chunk
+  end
+  z = fclose ifd
+  ret true
+end
+
+fn tgp_write_u8_pbr_mip0 plen ulong to bool
+  fd = fopen tgp_tmp_path 0 plen 577 420
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  tot = mul mul get tgp_w 0 get tgp_h 0 get tgp_nch 0
+  p = ulong 0
+  while lt p tot bound 65536
+    w = write ifd pbr_ref p sub tot p
+    if le w 0
+      z = fclose ifd
+      ret false
+    end
+    p = add p ulong w
+  end
+  z = fclose ifd
+  ret true
+end
+
+fn tgp_dump_init_all to bool
+  if eq get tgp_init_len 0 0
+    ret true
+  end
+  d = get tgp_init_len 0
+  p = tgp_join_path tgp_init_dir d tgp_s_init_tgt
+  if not tgp_write_u8_pbr_mip0 p
+    ret false
+  end
+  p = tgp_join_path tgp_init_dir d tgp_s_snap_mi
+  if not tgp_write_f32_sel p 1 get tgp_nmlp 0
+    ret false
+  end
+  p = tgp_join_path tgp_init_dir d tgp_s_snap_li
+  ret tgp_write_f32_sel p 2 get tgp_nlat_p 0
+end
+
+fn tgp_import_trained to bool
+  d = get tgp_import_len 0
+  p = tgp_join_path tgp_import_dir d tgp_s_imp_m
+  if not tgp_read_f32_sel p 1 get tgp_nmlp 0
+    ret false
+  end
+  p = tgp_join_path tgp_import_dir d tgp_s_imp_l
+  ret tgp_read_f32_sel p 2 get tgp_nlat_p 0
+end
+
+fn tgp_read_u8_pbr_rec to bool
+  fd = fopen tgp_rec_path 0 get tgp_rec_len 0 0 0
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  tot = mul mul get tgp_w 0 get tgp_h 0 get tgp_nch 0
+  p = ulong 0
+  while lt p tot bound 65536
+    r = read ifd pbr_rec p sub tot p
+    if le r 0
+      z = fclose ifd
+      ret false
+    end
+    p = add p ulong r
+  end
+  z = fclose ifd
+  ret true
+end
+fn tgp_dump_snap_pre to bool
+  if eq get tgp_snap_len 0 0
+    ret true
+  end
+  if not pbr_extract_tile_linear 0 0 TGP_TILE_W TGP_TILE_H 0
+    ret false
+  end
+  d = get tgp_snap_len 0
+  p = tgp_join_path tgp_snap_dir d tgp_s_snap_t
+  if not tgp_write_f32_sel p 0 mul TGP_TILE_PX get tgp_nch 0
+    ret false
+  end
+  p = tgp_join_path tgp_snap_dir d tgp_s_snap_mi
+  if not tgp_write_f32_sel p 1 get tgp_nmlp 0
+    ret false
+  end
+  p = tgp_join_path tgp_snap_dir d tgp_s_snap_li
+  ret tgp_write_f32_sel p 2 get tgp_nlat_p 0
+end
+
+fn tgp_dump_snap_post to bool
+  if eq get tgp_snap_len 0 0
+    ret true
+  end
+  d = get tgp_snap_len 0
+  p = tgp_join_path tgp_snap_dir d tgp_s_snap_ma
+  if not tgp_write_f32_sel p 1 get tgp_nmlp 0
+    ret false
+  end
+  p = tgp_join_path tgp_snap_dir d tgp_s_snap_la
+  ret tgp_write_f32_sel p 2 get tgp_nlat_p 0
+end
+
+fn tgp_parse_cli_one i ulong to ulong
+  if tgp_argis i tgp_f_w
+    put tgp_w 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_h
+    put tgp_h 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_h0
+    put tgp_h0 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_h1
+    put tgp_h1 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_nlat
+    put tgp_nlat 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_nout
+    put tgp_nout 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_pad
+    put tgp_pad_out 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_act
+    put tgp_act 0 uint tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_down
+    put tgp_down 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_mips
+    put tgp_nmips 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_steps
+    put tgp_steps 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_maxmem
+    put tgp_max_mem 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_stride
+    put tgp_stride 0 tgp_arg_u64 add i 1
+    ret 2
+  end
+  if tgp_argis i tgp_f_shift
+    sv = mul f32 tgp_arg_u64 add i 1 0.001f32
+    put tgp_shift_x 0 sv
+    put tgp_shift_y 0 sv
+    ret 2
+  end
+  if tgp_argis i tgp_f_out
+    nl = argread add i 1 tgp_out_path 0 511
+    if gt nl 0
+      put tgp_out_len 0 ulong nl
+    end
+    ret 2
+  end
+  if tgp_argis i tgp_f_wgsl
+    nl = argread add i 1 tgp_wgsl_dir 0 511
+    if gt nl 0
+      put tgp_wgsl_len 0 ulong nl
+    end
+    ret 2
+  end
+  if tgp_argis i tgp_f_snap
+    nl = argread add i 1 tgp_snap_dir 0 511
+    if gt nl 0
+      put tgp_snap_len 0 ulong nl
+    end
+    ret 2
+  end
+  if tgp_argis i tgp_f_init
+    nl = argread add i 1 tgp_init_dir 0 511
+    if gt nl 0
+      put tgp_init_len 0 ulong nl
+    end
+    ret 2
+  end
+  if tgp_argis i tgp_f_imp
+    nl = argread add i 1 tgp_import_dir 0 511
+    if gt nl 0
+      put tgp_import_len 0 ulong nl
+    end
+    ret 2
+  end
+  if tgp_argis i tgp_f_nobc7
+    put tgp_skip_bc7 0 1
+    ret 1
+  end
+  if tgp_argis i tgp_f_imprec
+    nl = argread add i 1 tgp_rec_path 0 511
+    if gt nl 0
+      put tgp_rec_len 0 ulong nl
+    end
+    ret 2
+  end
+  if tgp_argis i tgp_f_nodec
+    put tgp_skip_dec 0 1
+    ret 1
+  end
+  ret 1
+end
+
+fn tgp_parse_cli to void
+  put tgp_w 0 256
+  put tgp_h 0 256
+  put tgp_nch 0 9
+  put tgp_nlat 0 4
+  put tgp_h0 0 32
+  put tgp_h1 0 32
+  put tgp_nout 0 9
+  put tgp_pad_out 0 9
+  put tgp_act 0 TSNC_ACT_RELU
+  put tgp_down 0 4
+  put tgp_nmips 0 4
+  put tgp_steps 0 64
+  put tgp_max_mem 0 TGP_DEFAULT_MAX_MEM
+  put tgp_shift_x 0 0.0f32
+  put tgp_shift_y 0 0.0f32
+  put tgp_out_len 0 0
+  put tgp_wgsl_len 0 0
+  put tgp_snap_len 0 0
+  put tgp_skip_bc7 0 0
+  put tgp_stride 0 1
+  put tgp_init_len 0 0
+  put tgp_import_len 0 0
+  put tgp_rec_len 0 0
+  put tgp_skip_dec 0 0
+  ac = ulong argcnt
+  i = ulong 1
+  while lt i ac bound 64
+    i = add i tgp_parse_cli_one i
+  end
+end
+
+fn tgp_print_summary bc7_pa f32 to void
+  tgp_wr 1 tgp_s_ok
+  tgp_wru64 1 get tgp_w 0
+  tgp_wr 1 tgp_s_x
+  tgp_wru64 1 get tgp_h 0
+  tgp_wr 1 tgp_s_steps
+  tgp_wru64 1 get tgp_steps 0
+  tgp_wr 1 tgp_s_mem
+  tgp_wru64 1 get tgp_peak_mem 0
+  tgp_wr 1 tgp_s_tsnc
+  tgp_wru64 1 get tgp_bundle_bytes 0
+  tgp_wr 1 tgp_s_bc7
+  tgp_wru64 1 get bc7_bytes 0
+  tgp_wr 1 tgp_s_mi
+  tgp_wru64 1 ulong mul get tgp_mse_init 0 1000000.0f32
+  tgp_wr 1 tgp_s_mf
+  tgp_wru64 1 ulong mul get tgp_mse_fin 0 1000000.0f32
+  tgp_wr 1 tgp_s_pa
+  tgp_wru64 1 ulong mul get pbr_psnr_alb 0 100.0f32
+  tgp_wr 1 tgp_s_pn
+  tgp_wru64 1 ulong mul get pbr_psnr_nrm 0 100.0f32
+  tgp_wr 1 tgp_s_pm
+  tgp_wru64 1 ulong mul get pbr_psnr_arm 0 100.0f32
+  tgp_wr 1 tgp_s_sa
+  tgp_wru64 1 ulong mul get pbr_ssim_alb 0 1000.0f32
+  tgp_wr 1 tgp_s_ang
+  tgp_wru64 1 ulong mul get pbr_ang_nrm 0 100.0f32
+  tgp_wr 1 tgp_s_bpa
+  tgp_wru64 1 ulong mul bc7_pa 100.0f32
+  tgp_wr 1 tgp_s_bsha
+  tgp_wrsha 1
+  tgp_wr 1 tgp_s_nl
+end
+
+fn main to int
+  tgp_parse_cli
+  peak = tgp_layout_calc
+  if gt peak get tgp_max_mem 0
+    tgp_wr 2 tgp_s_fail_mem
+    tgp_wru64 2 peak
+    tgp_wr 2 tgp_s_nl
+    ret TGP_ERR_BUDGET
+  end
+  if not tgp_emit_wgsl_files
+    tgp_wr 2 tgp_s_fail_gen
+    tgp_wru64 2 1
+    tgp_wr 2 tgp_s_nl
+    ret 1
+  end
+  if not pbr_generate_material get tgp_w 0 get tgp_h 0 get tgp_nch 0 get tgp_nmips 0 PBR_SCHEMA_ALB_NRM_ARM
+    tgp_wr 2 tgp_s_fail_gen
+    tgp_wru64 2 2
+    tgp_wr 2 tgp_s_nl
+    ret 2
+  end
+  if not tgp_alloc_all
+    tgp_wr 2 tgp_s_fail_gen
+    tgp_wru64 2 3
+    tgp_wr 2 tgp_s_nl
+    ret 3
+  end
+  tgp_init_params
+  if not tgp_dump_init_all
+    tgp_wr 2 tgp_s_fail_gen
+    tgp_wru64 2 4
+    tgp_wr 2 tgp_s_nl
+    ret 4
+  end
+  if not tgp_dump_snap_pre
+    tgp_wr 2 tgp_s_fail_gen
+    tgp_wru64 2 4
+    tgp_wr 2 tgp_s_nl
+    ret 4
+  end
+  if gt get tgp_import_len 0 0
+    if not tgp_import_trained
+      tgp_wr 2 tgp_s_fail_gen
+      tgp_wru64 2 5
+      tgp_wr 2 tgp_s_nl
+      ret 5
+    end
+    put tgp_mse_init 0 tgp_eval_tile_mse 0 0 TGP_TILE_W TGP_TILE_H
+    put tgp_mse_fin 0 get tgp_mse_init 0
+  else
+    tgp_run_training
+  end
+  if not tgp_dump_snap_post
+    tgp_wr 2 tgp_s_fail_gen
+    tgp_wru64 2 5
+    tgp_wr 2 tgp_s_nl
+    ret 5
+  end
+  tot = tgp_export_v2_bundle
+  if eq tot 0
+    tgp_wr 2 tgp_s_fail_gen
+    tgp_wru64 2 6
+    tgp_wr 2 tgp_s_nl
+    ret 6
+  end
+  if ne tsnc_parse_bundle tot TSNC_OK
+    tgp_wr 2 tgp_s_fail_gen
+    tgp_wru64 2 7
+    tgp_wr 2 tgp_s_nl
+    ret 7
+  end
+  if gt get tgp_out_len 0 0
+    if not tgp_write_tsnc_out tgp_out_path get tgp_out_len 0 tot
+      tgp_wr 2 tgp_s_fail_gen
+      tgp_wru64 2 8
+      tgp_wr 2 tgp_s_nl
+      ret 8
+    end
+  end
+  bc7_pa = 0.0f32
+  if eq get tgp_skip_bc7 0 0
+    if not bc7_run_baseline_pbr
+      tgp_wr 2 tgp_s_fail_gen
+      tgp_wru64 2 9
+      tgp_wr 2 tgp_s_nl
+      ret 9
+    end
+    bc7_pa = get pbr_psnr_alb 0
+  else
+    put bc7_bytes 0 mul mul div get tgp_w 0 4 div get tgp_h 0 4 48
+  end
+  if gt get tgp_rec_len 0 0
+    if not tgp_read_u8_pbr_rec
+      tgp_wr 2 tgp_s_fail_gen
+      tgp_wru64 2 10
+      tgp_wr 2 tgp_s_nl
+      ret 10
+    end
+  else
+    if eq get tgp_skip_dec 0 0
+      if not tgp_decode_bundle_to_rec
+        tgp_wr 2 tgp_s_fail_gen
+        tgp_wru64 2 10
+        tgp_wr 2 tgp_s_nl
+        ret 10
+      end
+    end
+  end
+  pbr_eval_metrics
+  shEnsure tot
+  for bi ulong tot bound 16777216
+    put sh_dat bi get tsnc_buf bi
+  end
+  sh_all tot
+  tgp_print_summary bc7_pa
+  ret 0
+end

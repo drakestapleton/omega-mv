@@ -1,0 +1,2159 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tsnc/tsnc_wasm_emit.om: Pure seeded OM-2 Direct WebAssembly 1.0 Binary Emitter for TSNC Decode.
+note Library unit (no om2 header, no fn main; prefix twm_ / TWM_).
+note Composes after gpu/tile/sha256_dyn.om (or standalone). Emits tsnc_decode.wasm directly without OSC1IR.
+note Zero /home/ or /Users/ path strings anywhere in generated .wasm bytes.
+
+const TWM_FAST_CAP ulong 32768
+
+global twm_fast uchar 32768
+global twm_buf uchar *
+global twm_dyn ulong 1
+global twm_len ulong 1
+
+global twm_sec_fast uchar 16384
+global twm_sec uchar *
+global twm_sec_dyn ulong 1
+global twm_sec_len ulong 1
+
+global twm_fn_off ulong 32
+global twm_fn_len ulong 32
+global twm_fn_cnt ulong 1
+global twm_body_start ulong 1
+global twm_sha uchar 32
+
+note Type IDs:
+note  0: (i32) -> i32
+note  1: (i32) -> f32
+note  2: (f32) -> f32
+note  3: (f32, i32) -> f32
+note  4: (i32, i32) -> i32
+note  5: (i32, i32, i32, i32) -> f32
+note  6: (i32, i32, i32, i32, i32) -> f32
+note  7: (i32, i32, f32, f32, i32) -> f32
+note  8: () -> i32
+note  9: (f32, f32, i32) -> i32
+note 10: (i32, i32, i32, i32, i32) -> i32
+
+text twm_en_mem "memory"
+text twm_en_bptr "bundle_ptr"
+text twm_en_optr "out_ptr"
+text twm_en_parse "parse_bundle"
+text twm_en_f16 "f16_to_f32"
+text twm_en_dec "decode_pixel"
+text twm_en_gout "get_out_f32"
+text twm_en_gcnt "get_out_count"
+text twm_en_img "decode_image_rgba8"
+
+fn twmGet i ulong to uchar inline
+  if eq get twm_dyn 0 0
+    ret get twm_fast i
+  end
+  ret get twm_buf i
+end
+
+fn twmPut i ulong v uchar to void inline
+  if eq get twm_dyn 0 0
+    put twm_fast i v
+  else
+    put twm_buf i v
+  end
+end
+
+fn twm_ensure need ulong to void
+  if eq get twm_dyn 0 0
+    if le need TWM_FAST_CAP
+      ret
+    end
+  end
+  cur = len twm_buf
+  if gt need cur
+    nc = mul cur 2
+    if lt nc mul TWM_FAST_CAP 2
+      nc = mul TWM_FAST_CAP 2
+    end
+    if lt nc need
+      nc = need
+    end
+    r = enlarge twm_buf nc
+    if lt r 0
+      trap 11
+    end
+  end
+  if eq get twm_dyn 0 0
+    f = get twm_len 0
+    for i ulong f bound 32768
+      put twm_buf i get twm_fast i
+    end
+    put twm_dyn 0 1
+  end
+end
+
+fn twm_sec_ensure need ulong to void
+  if eq get twm_sec_dyn 0 0
+    if le need 16384
+      ret
+    end
+  end
+  cur = len twm_sec
+  if gt need cur
+    nc = mul cur 2
+    if lt nc 32768
+      nc = ulong 32768
+    end
+    if lt nc need
+      nc = need
+    end
+    r = enlarge twm_sec nc
+    if lt r 0
+      trap 11
+    end
+  end
+  if eq get twm_sec_dyn 0 0
+    f = get twm_sec_len 0
+    for i ulong f bound 16384
+      put twm_sec i get twm_sec_fast i
+    end
+    put twm_sec_dyn 0 1
+  end
+end
+
+fn twm_u8 b uchar to void
+  p = get twm_len 0
+  twm_ensure add p 1
+  twmPut p b
+  put twm_len 0 add p 1
+end
+
+fn twm_s8 b ulong to void
+  p = get twm_sec_len 0
+  twm_sec_ensure add p 1
+  if eq get twm_sec_dyn 0 0
+    put twm_sec_fast p uchar and b 255
+  else
+    put twm_sec p uchar and b 255
+  end
+  put twm_sec_len 0 add p 1
+end
+
+fn twm_s_uleb v ulong to void
+  more = true
+  x = v
+  while more bound 16
+    b = and x 0x7f
+    x = shr x 7
+    if ne x 0
+      b = or b 0x80
+    else
+      more = false
+    end
+    twm_s8 b
+  end
+end
+
+fn twm_s_sleb v long to void
+  more = true
+  x = v
+  while more bound 16
+    b = and x 0x7f
+    x = shr x 7
+    sb = and b 0x40
+    if or and eq x 0 eq sb 0 and eq x -1 ne sb 0
+      more = false
+    else
+      b = or b 0x80
+    end
+    twm_s8 ulong b
+  end
+end
+
+fn twm_s_f32 fv f32 to void
+  bits = bitcast uint fv
+  for k ulong 4
+    twm_s8 ulong and shr bits mul uint k 8 255
+  end
+end
+
+fn twm_u_uleb v ulong to void
+  more = true
+  x = v
+  while more bound 16
+    b = and x 0x7f
+    x = shr x 7
+    if ne x 0
+      b = or b 0x80
+    else
+      more = false
+    end
+    twm_u8 uchar b
+  end
+end
+
+fn twm_flush_sec sec_id ulong to void
+  twm_u8 uchar sec_id
+  n = get twm_sec_len 0
+  twm_u_uleb n
+  for i ulong n bound 1048576
+    if eq get twm_sec_dyn 0 0
+      twm_u8 get twm_sec_fast i
+    else
+      twm_u8 get twm_sec i
+    end
+  end
+  put twm_sec_len 0 0
+end
+
+note --- Instruction emission helpers into twm_sec ---
+fn twm_op op ulong to void
+  twm_s8 op
+end
+
+fn twm_op_u op ulong imm ulong to void
+  twm_s8 op
+  twm_s_uleb imm
+end
+
+fn twm_i32 v long to void
+  twm_s8 0x41
+  twm_s_sleb v
+end
+
+fn twm_f32 fv f32 to void
+  twm_s8 0x43
+  twm_s_f32 fv
+end
+
+fn twm_lg idx ulong to void
+  twm_op_u 0x20 idx
+end
+
+fn twm_ls idx ulong to void
+  twm_op_u 0x21 idx
+end
+
+fn twm_lt idx ulong to void
+  twm_op_u 0x22 idx
+end
+
+fn twm_call fidx ulong to void
+  twm_op_u 0x10 fidx
+end
+
+fn twm_ld32 off ulong to void
+  twm_s8 0x28
+  twm_s_uleb 0
+  twm_s_uleb off
+end
+
+fn twm_ld8u off ulong to void
+  twm_s8 0x2d
+  twm_s_uleb 0
+  twm_s_uleb off
+end
+
+fn twm_ld16u off ulong to void
+  twm_s8 0x2f
+  twm_s_uleb 0
+  twm_s_uleb off
+end
+
+fn twm_ldf32 off ulong to void
+  twm_s8 0x2a
+  twm_s_uleb 2
+  twm_s_uleb off
+end
+
+fn twm_st32 off ulong to void
+  twm_s8 0x36
+  twm_s_uleb 0
+  twm_s_uleb off
+end
+
+fn twm_st8 off ulong to void
+  twm_s8 0x3a
+  twm_s_uleb 0
+  twm_s_uleb off
+end
+
+fn twm_stf32 off ulong to void
+  twm_s8 0x38
+  twm_s_uleb 2
+  twm_s_uleb off
+end
+
+fn twm_add_type1 p0 ulong has_r ulong r0 ulong to void
+  twm_s8 0x60
+  if eq p0 0
+    twm_s8 0
+  else
+    twm_s8 1
+    twm_s8 p0
+  end
+  if eq has_r 0
+    twm_s8 0
+  else
+    twm_s8 1
+    twm_s8 r0
+  end
+end
+
+fn twm_add_type2 p0 ulong p1 ulong r0 ulong to void
+  twm_s8 0x60
+  twm_s8 2
+  twm_s8 p0
+  twm_s8 p1
+  twm_s8 1
+  twm_s8 r0
+end
+
+fn twm_add_type4 p0 ulong p1 ulong p2 ulong p3 ulong r0 ulong to void
+  twm_s8 0x60
+  twm_s8 4
+  twm_s8 p0
+  twm_s8 p1
+  twm_s8 p2
+  twm_s8 p3
+  twm_s8 1
+  twm_s8 r0
+end
+
+fn twm_add_type5 p0 ulong p1 ulong p2 ulong p3 ulong p4 ulong to void
+  twm_s8 0x60
+  twm_s8 5
+  twm_s8 p0
+  twm_s8 p1
+  twm_s8 p2
+  twm_s8 p3
+  twm_s8 p4
+  twm_s8 1
+end
+
+fn twm_emit_types_sec to void
+  put twm_sec_len 0 0
+  twm_s_uleb 11
+  note 0: (i32) -> i32
+  twm_add_type1 0x7f 1 0x7f
+  note 1: (i32) -> f32
+  twm_add_type1 0x7f 1 0x7d
+  note 2: (f32) -> f32
+  twm_add_type1 0x7d 1 0x7d
+  note 3: (f32, i32) -> f32
+  twm_add_type2 0x7d 0x7f 0x7d
+  note 4: (i32, i32) -> i32
+  twm_add_type2 0x7f 0x7f 0x7f
+  note 5: (i32, i32, i32, i32) -> f32
+  twm_add_type4 0x7f 0x7f 0x7f 0x7f 0x7d
+  note 6: (i32, i32, i32, i32, i32) -> f32
+  twm_add_type5 0x7f 0x7f 0x7f 0x7f 0x7f
+  twm_s8 0x7d
+  note 7: (i32, i32, f32, f32, i32) -> f32
+  twm_add_type5 0x7f 0x7f 0x7d 0x7d 0x7f
+  twm_s8 0x7d
+  note 8: () -> i32
+  twm_add_type1 0 1 0x7f
+  note 9: (f32, f32, i32) -> i32
+  twm_s8 0x60
+  twm_s8 3
+  twm_s8 0x7d
+  twm_s8 0x7d
+  twm_s8 0x7f
+  twm_s8 1
+  twm_s8 0x7f
+  note 10: (i32, i32, i32, i32, i32) -> i32
+  twm_add_type5 0x7f 0x7f 0x7f 0x7f 0x7f
+  twm_s8 0x7f
+  twm_flush_sec 1
+end
+
+fn twm_emit_func_sec to void
+  put twm_sec_len 0 0
+  twm_s_uleb 18
+  twm_s8 0
+  twm_s8 0
+  twm_s8 1
+  twm_s8 2
+  twm_s8 3
+  twm_s8 4
+  twm_s8 5
+  twm_s8 6
+  twm_s8 7
+  twm_s8 0
+  twm_s8 8
+  twm_s8 9
+  twm_s8 1
+  twm_s8 8
+  twm_s8 8
+  twm_s8 8
+  twm_s8 2
+  twm_s8 10
+  twm_flush_sec 3
+end
+
+fn twm_emit_mem_sec to void
+  put twm_sec_len 0 0
+  twm_s_uleb 1
+  twm_s8 0x01
+  twm_s_uleb 64
+  twm_s_uleb 2048
+  twm_flush_sec 5
+end
+
+fn twm_emit_exp_item name view uchar * kind ulong idx ulong to void
+  n = len name
+  twm_s_uleb n
+  for i ulong n bound 64
+    twm_s8 ulong get name i
+  end
+  twm_s8 kind
+  twm_s_uleb idx
+end
+
+fn twm_emit_export_sec to void
+  put twm_sec_len 0 0
+  twm_s_uleb 9
+  twm_emit_exp_item twm_en_mem 2 0
+  twm_emit_exp_item twm_en_f16 0 2
+  twm_emit_exp_item twm_en_parse 0 9
+  twm_emit_exp_item twm_en_dec 0 11
+  twm_emit_exp_item twm_en_gout 0 12
+  twm_emit_exp_item twm_en_bptr 0 13
+  twm_emit_exp_item twm_en_optr 0 14
+  twm_emit_exp_item twm_en_gcnt 0 15
+  twm_emit_exp_item twm_en_img 0 17
+  twm_flush_sec 7
+end
+
+fn twm_begin_body ni32 ulong nf32 ulong to void
+  idx = get twm_fn_cnt 0
+  put twm_fn_off idx get twm_sec_len 0
+  cnt = ulong 0
+  if gt ni32 0
+    cnt = add cnt 1
+  end
+  if gt nf32 0
+    cnt = add cnt 1
+  end
+  twm_s_uleb cnt
+  if gt ni32 0
+    twm_s_uleb ni32
+    twm_s8 0x7f
+  end
+  if gt nf32 0
+    twm_s_uleb nf32
+    twm_s8 0x7d
+  end
+end
+
+fn twm_end_body to void
+  twm_op 0x0b
+  idx = get twm_fn_cnt 0
+  st = get twm_fn_off idx
+  en = get twm_sec_len 0
+  put twm_fn_len idx sub en st
+  put twm_fn_cnt 0 add idx 1
+end
+
+note fn 0: rd_u16(off i32) -> i32
+fn twm_fn_rd_u16 to void
+  twm_begin_body 0 0
+  twm_lg 0
+  twm_ld16u 0
+  twm_end_body
+end
+
+note fn 1: rd_u32(off i32) -> i32
+fn twm_fn_rd_u32 to void
+  twm_begin_body 0 0
+  twm_lg 0
+  twm_ld32 0
+  twm_end_body
+end
+
+note fn 2: f16_to_f32(h i32) -> f32 (exact IEEE-754 binary16 -> binary32)
+fn twm_fn_f16_to_f32 to void
+  note locals: 1=hv, 2=sgn, 3=ex, 4=fr, 5=fb, 6=ne_
+  twm_begin_body 6 0
+  twm_lg 0
+  twm_i32 0xffff
+  twm_op 0x71
+  twm_lt 1
+  twm_i32 0x8000
+  twm_op 0x71
+  twm_i32 16
+  twm_op 0x74
+  twm_ls 2
+  twm_lg 1
+  twm_i32 0x7c00
+  twm_op 0x71
+  twm_i32 10
+  twm_op 0x76
+  twm_ls 3
+  twm_lg 1
+  twm_i32 0x03ff
+  twm_op 0x71
+  twm_ls 4
+  twm_lg 3
+  twm_op 0x45
+  twm_op_u 0x04 0x40
+  twm_lg 4
+  twm_op 0x45
+  twm_op_u 0x04 0x40
+  twm_lg 2
+  twm_ls 5
+  twm_op 0x05
+  twm_i32 113
+  twm_ls 6
+  twm_op_u 0x03 0x40
+  twm_lg 4
+  twm_i32 0x0400
+  twm_op 0x71
+  twm_op 0x45
+  twm_op_u 0x04 0x40
+  twm_lg 4
+  twm_i32 1
+  twm_op 0x74
+  twm_ls 4
+  twm_lg 6
+  twm_i32 1
+  twm_op 0x6b
+  twm_ls 6
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_lg 2
+  twm_lg 6
+  twm_i32 23
+  twm_op 0x74
+  twm_op 0x72
+  twm_lg 4
+  twm_i32 0x03ff
+  twm_op 0x71
+  twm_i32 13
+  twm_op 0x74
+  twm_op 0x72
+  twm_ls 5
+  twm_op 0x0b
+  twm_op 0x05
+  twm_lg 3
+  twm_i32 31
+  twm_op 0x46
+  twm_op_u 0x04 0x40
+  twm_lg 2
+  twm_i32 0x7f800000
+  twm_op 0x72
+  twm_lg 4
+  twm_i32 13
+  twm_op 0x74
+  twm_op 0x72
+  twm_ls 5
+  twm_op 0x05
+  twm_lg 2
+  twm_lg 3
+  twm_i32 112
+  twm_op 0x6a
+  twm_i32 23
+  twm_op 0x74
+  twm_op 0x72
+  twm_lg 4
+  twm_i32 13
+  twm_op 0x74
+  twm_op 0x72
+  twm_ls 5
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_lg 5
+  twm_op 0xbe
+  twm_end_body
+end
+
+note fn 3: exp_f32(x f32) -> f32
+fn twm_fn_exp_f32 to void
+  note locals: 1=k (i32); 2=x, 3=scaled, 4=adj, 5=r, 6=p (f32)
+  twm_begin_body 1 5
+  twm_lg 0
+  twm_f32 -87.0f32
+  twm_op 0x97
+  twm_f32 87.0f32
+  twm_op 0x96
+  twm_lt 2
+  twm_f32 1.44269504f32
+  twm_op 0x94
+  twm_ls 3
+  twm_f32 -0.5f32
+  twm_f32 0.5f32
+  twm_lg 3
+  twm_f32 0.0f32
+  twm_op 0x5d
+  twm_op 0x1b
+  twm_lg 3
+  twm_op 0x92
+  twm_op 0xa8
+  twm_ls 1
+  twm_lg 1
+  twm_i32 -126
+  twm_op 0x48
+  twm_op_u 0x04 0x40
+  twm_i32 -126
+  twm_ls 1
+  twm_op 0x0b
+  twm_lg 1
+  twm_i32 126
+  twm_op 0x4a
+  twm_op_u 0x04 0x40
+  twm_i32 126
+  twm_ls 1
+  twm_op 0x0b
+  twm_lg 2
+  twm_lg 1
+  twm_op 0xb2
+  twm_f32 0.69314718f32
+  twm_op 0x94
+  twm_op 0x93
+  twm_lt 5
+  twm_f32 0.0013888889f32
+  twm_op 0x94
+  twm_f32 0.0083333333f32
+  twm_op 0x92
+  twm_lg 5
+  twm_op 0x94
+  twm_f32 0.0416666667f32
+  twm_op 0x92
+  twm_lg 5
+  twm_op 0x94
+  twm_f32 0.1666666667f32
+  twm_op 0x92
+  twm_lg 5
+  twm_op 0x94
+  twm_f32 0.5f32
+  twm_op 0x92
+  twm_lg 5
+  twm_op 0x94
+  twm_f32 1.0f32
+  twm_op 0x92
+  twm_lg 5
+  twm_op 0x94
+  twm_f32 1.0f32
+  twm_op 0x92
+  twm_lg 1
+  twm_i32 127
+  twm_op 0x6a
+  twm_i32 23
+  twm_op 0x74
+  twm_op 0xbe
+  twm_op 0x94
+  twm_end_body
+end
+
+note fn 4: activate(x f32, act i32) -> f32
+fn twm_fn_activate to void
+  note locals: 2=rad (f32)
+  twm_begin_body 0 1
+  twm_lg 1
+  twm_op 0x45
+  twm_op_u 0x04 0x40
+  twm_lg 0
+  twm_f32 0.0f32
+  twm_op 0x97
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_lg 1
+  twm_i32 1
+  twm_op 0x46
+  twm_op_u 0x04 0x40
+  twm_lg 0
+  twm_f32 1.0f32
+  twm_lg 0
+  twm_op 0x8c
+  twm_call 3
+  twm_op 0x92
+  twm_op 0x95
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_lg 0
+  twm_lg 0
+  twm_op 0x94
+  twm_f32 0.544790f32
+  twm_op 0x92
+  twm_op 0x91
+  twm_ls 2
+  twm_f32 0.5f32
+  twm_lg 0
+  twm_op 0x94
+  twm_f32 1.0f32
+  twm_lg 0
+  twm_lg 2
+  twm_op 0x95
+  twm_op 0x92
+  twm_op 0x94
+  twm_end_body
+end
+
+note fn 5: rgb565_ch(c i32, ch i32) -> i32
+fn twm_fn_rgb565_ch to void
+  twm_begin_body 1 0
+  twm_lg 1
+  twm_op 0x45
+  twm_op_u 0x04 0x40
+  twm_lg 0
+  twm_i32 11
+  twm_op 0x76
+  twm_i32 31
+  twm_op 0x71
+  twm_lt 2
+  twm_i32 3
+  twm_op 0x74
+  twm_lg 2
+  twm_i32 2
+  twm_op 0x76
+  twm_op 0x72
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_lg 1
+  twm_i32 1
+  twm_op 0x46
+  twm_op_u 0x04 0x40
+  twm_lg 0
+  twm_i32 5
+  twm_op 0x76
+  twm_i32 63
+  twm_op 0x71
+  twm_lt 2
+  twm_i32 2
+  twm_op 0x74
+  twm_lg 2
+  twm_i32 4
+  twm_op 0x76
+  twm_op 0x72
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_lg 0
+  twm_i32 31
+  twm_op 0x71
+  twm_lt 2
+  twm_i32 3
+  twm_op 0x74
+  twm_lg 2
+  twm_i32 2
+  twm_op 0x76
+  twm_op 0x72
+  twm_end_body
+end
+
+note fn 6: bc1_decode_ch(boff i32, lx i32, ly i32, ch i32) -> f32
+fn twm_fn_bc1_decode_ch to void
+  note locals: 4=c0, 5=c1, 6=sel, 7=e0, 8=e1, 9=v
+  twm_begin_body 6 0
+  twm_lg 0
+  twm_call 0
+  twm_ls 4
+  twm_lg 0
+  twm_i32 2
+  twm_op 0x6a
+  twm_call 0
+  twm_ls 5
+  twm_lg 0
+  twm_i32 4
+  twm_op 0x6a
+  twm_call 1
+  twm_lg 2
+  twm_i32 4
+  twm_op 0x6c
+  twm_lg 1
+  twm_op 0x6a
+  twm_i32 2
+  twm_op 0x6c
+  twm_op 0x76
+  twm_i32 3
+  twm_op 0x71
+  twm_ls 6
+  twm_lg 4
+  twm_lg 3
+  twm_call 5
+  twm_ls 7
+  twm_lg 5
+  twm_lg 3
+  twm_call 5
+  twm_ls 8
+  twm_lg 6
+  twm_op 0x45
+  twm_op_u 0x04 0x40
+  twm_lg 7
+  twm_ls 9
+  twm_op 0x05
+  twm_lg 6
+  twm_i32 1
+  twm_op 0x46
+  twm_op_u 0x04 0x40
+  twm_lg 8
+  twm_ls 9
+  twm_op 0x05
+  twm_lg 4
+  twm_lg 5
+  twm_op 0x4b
+  twm_op_u 0x04 0x40
+  twm_lg 6
+  twm_i32 2
+  twm_op 0x46
+  twm_op_u 0x04 0x40
+  twm_lg 7
+  twm_i32 2
+  twm_op 0x6c
+  twm_lg 8
+  twm_op 0x6a
+  twm_i32 3
+  twm_op 0x6e
+  twm_ls 9
+  twm_op 0x05
+  twm_lg 7
+  twm_lg 8
+  twm_i32 2
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_i32 3
+  twm_op 0x6e
+  twm_ls 9
+  twm_op 0x0b
+  twm_op 0x05
+  twm_lg 6
+  twm_i32 2
+  twm_op 0x46
+  twm_op_u 0x04 0x40
+  twm_lg 7
+  twm_lg 8
+  twm_op 0x6a
+  twm_i32 2
+  twm_op 0x6e
+  twm_ls 9
+  twm_op 0x05
+  twm_i32 0
+  twm_ls 9
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_lg 9
+  twm_op 0xb3
+  twm_f32 255.0f32
+  twm_op 0x95
+  twm_end_body
+end
+
+note fn 7: latent_texel_ch(li i32, m i32, px i32, py i32, ch i32) -> f32
+fn twm_fn_latent_texel_ch to void
+  note locals: 5=mw, 6=mh, 7=cx, 8=cy, 9=boff
+  twm_begin_body 5 0
+  twm_lg 0
+  twm_i32 32
+  twm_op 0x6c
+  twm_i32 256
+  twm_op 0x6a
+  twm_lt 9
+  twm_ld32 0
+  twm_lg 1
+  twm_op 0x76
+  twm_ls 5
+  twm_lg 5
+  twm_i32 1
+  twm_lg 5
+  twm_i32 0
+  twm_op 0x4a
+  twm_op 0x1b
+  twm_ls 5
+  twm_lg 9
+  twm_ld32 4
+  twm_lg 1
+  twm_op 0x76
+  twm_ls 6
+  twm_lg 6
+  twm_i32 1
+  twm_lg 6
+  twm_i32 0
+  twm_op 0x4a
+  twm_op 0x1b
+  twm_ls 6
+  twm_lg 5
+  twm_i32 1
+  twm_op 0x6b
+  twm_ls 7
+  twm_lg 2
+  twm_lg 7
+  twm_lg 2
+  twm_lg 7
+  twm_op 0x48
+  twm_op 0x1b
+  twm_ls 7
+  twm_lg 6
+  twm_i32 1
+  twm_op 0x6b
+  twm_ls 8
+  twm_lg 3
+  twm_lg 8
+  twm_lg 3
+  twm_lg 8
+  twm_op 0x48
+  twm_op 0x1b
+  twm_ls 8
+  twm_lg 8
+  twm_i32 2
+  twm_op 0x76
+  twm_lg 5
+  twm_i32 3
+  twm_op 0x6a
+  twm_i32 2
+  twm_op 0x76
+  twm_op 0x6c
+  twm_lg 7
+  twm_i32 2
+  twm_op 0x76
+  twm_op 0x6a
+  twm_i32 8
+  twm_op 0x6c
+  twm_lg 0
+  twm_i32 15
+  twm_op 0x6c
+  twm_lg 1
+  twm_op 0x6a
+  twm_i32 4
+  twm_op 0x6c
+  twm_i32 512
+  twm_op 0x6a
+  twm_ld32 0
+  twm_op 0x6a
+  twm_lg 9
+  twm_ld32 20
+  twm_op 0x6a
+  twm_i32 65536
+  twm_op 0x6a
+  twm_lg 7
+  twm_i32 3
+  twm_op 0x71
+  twm_lg 8
+  twm_i32 3
+  twm_op 0x71
+  twm_lg 4
+  twm_call 6
+  twm_end_body
+end
+
+note fn 8: latent_bilinear_ch(li i32, m i32, u f32, v f32, ch i32) -> f32
+fn twm_fn_latent_bilinear_ch to void
+  note locals: 5..12 i32 (lb, mw, mh, x0, x1, y0, y1, w0); 13..20 f32 (pxf, pyf, fx, fy, v00, v10, v01, v11)
+  twm_begin_body 8 8
+  twm_lg 0
+  twm_i32 32
+  twm_op 0x6c
+  twm_i32 256
+  twm_op 0x6a
+  twm_lt 5
+  twm_ld32 0
+  twm_ls 12
+  twm_lg 12
+  twm_lg 1
+  twm_op 0x76
+  twm_ls 6
+  twm_lg 6
+  twm_i32 1
+  twm_lg 6
+  twm_i32 0
+  twm_op 0x4a
+  twm_op 0x1b
+  twm_ls 6
+  twm_lg 5
+  twm_ld32 4
+  twm_lg 1
+  twm_op 0x76
+  twm_ls 7
+  twm_lg 7
+  twm_i32 1
+  twm_lg 7
+  twm_i32 0
+  twm_op 0x4a
+  twm_op 0x1b
+  twm_ls 7
+  twm_lg 5
+  twm_ld32 12
+  twm_lg 5
+  twm_ld32 16
+  twm_op 0x72
+  twm_op 0x45
+  twm_op_u 0x04 0x40
+  twm_lg 2
+  twm_lg 6
+  twm_op 0xb3
+  twm_op 0x94
+  twm_f32 0.5f32
+  twm_op 0x93
+  twm_f32 0.0f32
+  twm_op 0x97
+  twm_ls 13
+  twm_lg 3
+  twm_lg 7
+  twm_op 0xb3
+  twm_op 0x94
+  twm_f32 0.5f32
+  twm_op 0x93
+  twm_f32 0.0f32
+  twm_op 0x97
+  twm_ls 14
+  twm_op 0x05
+  twm_lg 2
+  twm_lg 5
+  twm_ldf32 12
+  twm_op 0x92
+  twm_f32 0.5f32
+  twm_lg 12
+  twm_op 0xb3
+  twm_op 0x95
+  twm_op 0x93
+  twm_lg 6
+  twm_op 0xb3
+  twm_op 0x94
+  twm_f32 0.0f32
+  twm_op 0x97
+  twm_ls 13
+  twm_lg 3
+  twm_lg 5
+  twm_ldf32 16
+  twm_op 0x92
+  twm_f32 0.5f32
+  twm_lg 5
+  twm_ld32 4
+  twm_op 0xb3
+  twm_op 0x95
+  twm_op 0x93
+  twm_lg 7
+  twm_op 0xb3
+  twm_op 0x94
+  twm_f32 0.0f32
+  twm_op 0x97
+  twm_ls 14
+  twm_op 0x0b
+  twm_lg 13
+  twm_op 0xa9
+  twm_ls 8
+  twm_lg 6
+  twm_i32 1
+  twm_op 0x6b
+  twm_ls 9
+  twm_lg 8
+  twm_lg 9
+  twm_lg 8
+  twm_lg 9
+  twm_op 0x49
+  twm_op 0x1b
+  twm_ls 8
+  twm_lg 8
+  twm_i32 1
+  twm_op 0x6a
+  twm_lg 9
+  twm_lg 8
+  twm_i32 1
+  twm_op 0x6a
+  twm_lg 9
+  twm_op 0x49
+  twm_op 0x1b
+  twm_ls 9
+  twm_lg 14
+  twm_op 0xa9
+  twm_ls 10
+  twm_lg 7
+  twm_i32 1
+  twm_op 0x6b
+  twm_ls 11
+  twm_lg 10
+  twm_lg 11
+  twm_lg 10
+  twm_lg 11
+  twm_op 0x49
+  twm_op 0x1b
+  twm_ls 10
+  twm_lg 10
+  twm_i32 1
+  twm_op 0x6a
+  twm_lg 11
+  twm_lg 10
+  twm_i32 1
+  twm_op 0x6a
+  twm_lg 11
+  twm_op 0x49
+  twm_op 0x1b
+  twm_ls 11
+  twm_lg 13
+  twm_lg 8
+  twm_op 0xb3
+  twm_op 0x93
+  twm_f32 0.0f32
+  twm_op 0x97
+  twm_f32 1.0f32
+  twm_op 0x96
+  twm_ls 15
+  twm_lg 14
+  twm_lg 10
+  twm_op 0xb3
+  twm_op 0x93
+  twm_f32 0.0f32
+  twm_op 0x97
+  twm_f32 1.0f32
+  twm_op 0x96
+  twm_ls 16
+  twm_lg 0
+  twm_lg 1
+  twm_lg 8
+  twm_lg 10
+  twm_lg 4
+  twm_call 7
+  twm_ls 17
+  twm_lg 0
+  twm_lg 1
+  twm_lg 9
+  twm_lg 10
+  twm_lg 4
+  twm_call 7
+  twm_ls 18
+  twm_lg 0
+  twm_lg 1
+  twm_lg 8
+  twm_lg 11
+  twm_lg 4
+  twm_call 7
+  twm_ls 19
+  twm_lg 0
+  twm_lg 1
+  twm_lg 9
+  twm_lg 11
+  twm_lg 4
+  twm_call 7
+  twm_ls 20
+  twm_lg 18
+  twm_lg 17
+  twm_op 0x93
+  twm_lg 15
+  twm_op 0x94
+  twm_lg 17
+  twm_op 0x92
+  twm_ls 17
+  twm_lg 20
+  twm_lg 19
+  twm_op 0x93
+  twm_lg 15
+  twm_op 0x94
+  twm_lg 19
+  twm_op 0x92
+  twm_lg 17
+  twm_op 0x93
+  twm_lg 16
+  twm_op 0x94
+  twm_lg 17
+  twm_op 0x92
+  twm_end_body
+end
+
+note fn 9: parse_bundle(total i32) -> i32 (bundle bytes at 65536)
+fn twm_fn_parse_bundle_hdr to void
+  note locals: 1=p, 2=ver, 3=noff, 4=nlat, 5=k, 6=nl, 7=vf, 8=af, 9=oc, 10=ic, 11=wc, 12=bc, 13=vsz, 14=m, 15=tot, 16=lw, 17=lh, 18=nm, 19=lo
+  twm_begin_body 19 0
+  twm_lg 0
+  twm_i32 25
+  twm_op 0x48
+  twm_op_u 0x04 0x40
+  twm_i32 1
+  twm_op 0x0f
+  twm_op 0x0b
+  note Ensure linear memory holds 65536 + total bytes
+  twm_lg 0
+  twm_i32 131071
+  twm_op 0x6a
+  twm_i32 16
+  twm_op 0x76
+  twm_lt 1
+  twm_s8 0x3f
+  twm_s8 0x00
+  twm_op 0x4a
+  twm_op_u 0x04 0x40
+  twm_lg 1
+  twm_s8 0x3f
+  twm_s8 0x00
+  twm_op 0x6b
+  twm_s8 0x40
+  twm_s8 0x00
+  twm_i32 -1
+  twm_op 0x46
+  twm_op_u 0x04 0x40
+  twm_i32 3
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_i32 65536
+  twm_call 1
+  twm_i32 0x434e5354
+  twm_op 0x47
+  twm_op_u 0x04 0x40
+  twm_i32 2
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_i32 0
+  twm_i32 65540
+  twm_ld8u 0
+  twm_lt 2
+  twm_st32 0
+  twm_i32 65541
+  twm_ls 1
+  twm_lg 2
+  twm_i32 1
+  twm_op 0x4a
+  twm_op_u 0x04 0x40
+  twm_lg 1
+  twm_i32 8
+  twm_op 0x6a
+  twm_ls 1
+  twm_op 0x0b
+  twm_lg 1
+  twm_call 1
+  twm_lt 3
+  twm_lg 0
+  twm_op 0x4f
+  twm_op_u 0x04 0x40
+  twm_i32 2
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_i32 0
+  twm_lg 3
+  twm_st32 20
+  twm_i32 0
+  twm_lg 1
+  twm_i32 8
+  twm_op 0x6a
+  twm_call 1
+  twm_lt 4
+  twm_st32 4
+  twm_lg 4
+  twm_op 0x45
+  twm_lg 4
+  twm_i32 4
+  twm_op 0x4a
+  twm_op 0x72
+  twm_op_u 0x04 0x40
+  twm_i32 2
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_lg 1
+  twm_i32 12
+  twm_op 0x6a
+  twm_ls 1
+  twm_i32 0
+  twm_ls 5
+  twm_op_u 0x03 0x40
+  twm_lg 5
+  twm_lg 4
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 1
+  twm_call 1
+  twm_lt 19
+  twm_lg 0
+  twm_op 0x4f
+  twm_op_u 0x04 0x40
+  twm_i32 1
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_lg 5
+  twm_i32 32
+  twm_op 0x6c
+  twm_i32 256
+  twm_op 0x6a
+  twm_lg 19
+  twm_st32 28
+  twm_lg 1
+  twm_i32 8
+  twm_op 0x6a
+  twm_ls 1
+  twm_lg 5
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 5
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+end
+
+fn twm_fn_parse_bundle_net to void
+  note continues inside fn 9! Read network header + layers
+  twm_i32 65536
+  twm_lg 3
+  twm_op 0x6a
+  twm_ls 1
+  twm_i32 0
+  twm_lg 1
+  twm_call 1
+  twm_lt 6
+  twm_st32 8
+  twm_i32 0
+  twm_lg 1
+  twm_i32 4
+  twm_op 0x6a
+  twm_ld8u 0
+  twm_lt 7
+  twm_st32 12
+  twm_i32 0
+  twm_lg 1
+  twm_i32 5
+  twm_op 0x6a
+  twm_ld8u 0
+  twm_lt 8
+  twm_st32 16
+  twm_lg 6
+  twm_i32 3
+  twm_op 0x47
+  twm_op_u 0x04 0x40
+  twm_i32 2
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_i32 2
+  twm_i32 4
+  twm_lg 7
+  twm_i32 1
+  twm_op 0x46
+  twm_op 0x1b
+  twm_ls 13
+  twm_lg 1
+  twm_i32 6
+  twm_op 0x6a
+  twm_ls 1
+  twm_i32 0
+  twm_ls 5
+  twm_op_u 0x03 0x40
+  twm_lg 5
+  twm_lg 6
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 1
+  twm_call 1
+  twm_ls 9
+  twm_lg 1
+  twm_i32 4
+  twm_op 0x6a
+  twm_call 1
+  twm_ls 10
+  twm_lg 1
+  twm_i32 8
+  twm_op 0x6a
+  twm_ls 1
+  twm_lg 2
+  twm_i32 1
+  twm_op 0x4a
+  twm_op_u 0x04 0x40
+  twm_lg 1
+  twm_call 1
+  twm_ls 11
+  twm_lg 1
+  twm_i32 4
+  twm_op 0x6a
+  twm_call 1
+  twm_ls 12
+  twm_lg 1
+  twm_i32 8
+  twm_op 0x6a
+  twm_ls 1
+  twm_op 0x05
+  twm_lg 9
+  twm_lg 10
+  twm_op 0x6c
+  twm_ls 11
+  twm_lg 9
+  twm_ls 12
+  twm_op 0x0b
+  twm_lg 5
+  twm_i32 32
+  twm_op 0x6c
+  twm_i32 64
+  twm_op 0x6a
+  twm_lt 19
+  twm_lg 9
+  twm_st32 0
+  twm_lg 19
+  twm_lg 10
+  twm_st32 4
+  twm_lg 19
+  twm_lg 11
+  twm_st32 8
+  twm_lg 19
+  twm_lg 12
+  twm_st32 12
+  twm_lg 19
+  twm_lg 11
+  twm_lg 10
+  twm_op 0x6e
+  twm_st32 16
+  twm_lg 19
+  twm_lg 1
+  twm_i32 65536
+  twm_op 0x6b
+  twm_st32 20
+  twm_lg 1
+  twm_lg 11
+  twm_lg 13
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_ls 1
+  twm_lg 19
+  twm_lg 1
+  twm_i32 65536
+  twm_op 0x6b
+  twm_st32 24
+  twm_lg 1
+  twm_lg 12
+  twm_lg 13
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_ls 1
+  twm_lg 5
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 5
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_i32 0
+  twm_lg 9
+  twm_st32 24
+end
+
+fn twm_fn_parse_bundle_lats to void
+  twm_i32 0
+  twm_ls 5
+  twm_op_u 0x03 0x40
+  twm_lg 5
+  twm_lg 4
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 5
+  twm_i32 32
+  twm_op 0x6c
+  twm_i32 256
+  twm_op 0x6a
+  twm_lt 19
+  twm_ld32 28
+  twm_i32 65536
+  twm_op 0x6a
+  twm_ls 1
+  twm_lg 1
+  twm_call 1
+  twm_ls 16
+  twm_lg 1
+  twm_i32 4
+  twm_op 0x6a
+  twm_call 1
+  twm_ls 17
+  twm_lg 1
+  twm_i32 8
+  twm_op 0x6a
+  twm_call 1
+  twm_ls 18
+  twm_lg 19
+  twm_lg 16
+  twm_st32 0
+  twm_lg 19
+  twm_lg 17
+  twm_st32 4
+  twm_lg 19
+  twm_lg 18
+  twm_st32 8
+  twm_lg 19
+  twm_lg 1
+  twm_i32 12
+  twm_op 0x6a
+  twm_call 1
+  twm_st32 12
+  twm_lg 19
+  twm_lg 1
+  twm_i32 16
+  twm_op 0x6a
+  twm_call 1
+  twm_st32 16
+  twm_lg 19
+  twm_lg 1
+  twm_i32 22
+  twm_op 0x6a
+  twm_i32 65536
+  twm_op 0x6b
+  twm_st32 20
+  twm_i32 0
+  twm_ls 15
+  twm_i32 0
+  twm_ls 14
+  twm_op_u 0x03 0x40
+  twm_lg 14
+  twm_lg 18
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 5
+  twm_i32 15
+  twm_op 0x6c
+  twm_lg 14
+  twm_op 0x6a
+  twm_i32 4
+  twm_op 0x6c
+  twm_i32 512
+  twm_op 0x6a
+  twm_lg 15
+  twm_st32 0
+  twm_lg 16
+  twm_lg 14
+  twm_op 0x76
+  twm_lt 9
+  twm_i32 1
+  twm_lg 9
+  twm_i32 0
+  twm_op 0x4a
+  twm_op 0x1b
+  twm_i32 3
+  twm_op 0x6a
+  twm_i32 2
+  twm_op 0x76
+  twm_lg 17
+  twm_lg 14
+  twm_op 0x76
+  twm_lt 10
+  twm_i32 1
+  twm_lg 10
+  twm_i32 0
+  twm_op 0x4a
+  twm_op 0x1b
+  twm_i32 3
+  twm_op 0x6a
+  twm_i32 2
+  twm_op 0x76
+  twm_op 0x6c
+  twm_i32 8
+  twm_op 0x6c
+  twm_lg 15
+  twm_op 0x6a
+  twm_ls 15
+  twm_lg 14
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 14
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_lg 5
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 5
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_i32 0
+  twm_end_body
+end
+
+note fn 10: mlp_eval() -> i32
+fn twm_fn_mlp_eval_l01 to void
+  note locals: 0=li, 1=r, 2=c, 3=oc, 4=ic, 5=rs, 6=woff, 7=boff, 8=vf, 9=act, 10=in_b, 11=out_b, 12=idx; 13=acc, 14=w (f32)
+  twm_begin_body 13 2
+  twm_i32 0
+  twm_ld32 12
+  twm_ls 8
+  twm_i32 0
+  twm_ld32 16
+  twm_ls 9
+  twm_i32 0
+  twm_ls 0
+  twm_op_u 0x03 0x40
+  twm_lg 0
+  twm_i32 3
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 0
+  twm_i32 32
+  twm_op 0x6c
+  twm_i32 64
+  twm_op 0x6a
+  twm_lt 12
+  twm_ld32 0
+  twm_ls 3
+  twm_lg 12
+  twm_ld32 4
+  twm_ls 4
+  twm_lg 12
+  twm_ld32 16
+  twm_ls 5
+  twm_lg 12
+  twm_ld32 20
+  twm_i32 65536
+  twm_op 0x6a
+  twm_ls 6
+  twm_lg 12
+  twm_ld32 24
+  twm_i32 65536
+  twm_op 0x6a
+  twm_ls 7
+  twm_i32 8256
+  twm_i32 4096
+  twm_i32 4160
+  twm_lg 0
+  twm_op 0x45
+  twm_op 0x1b
+  twm_lg 0
+  twm_i32 2
+  twm_op 0x46
+  twm_op 0x1b
+  twm_ls 10
+  twm_i32 12352
+  twm_i32 4160
+  twm_i32 8256
+  twm_lg 0
+  twm_op 0x45
+  twm_op 0x1b
+  twm_lg 0
+  twm_i32 2
+  twm_op 0x46
+  twm_op 0x1b
+  twm_ls 11
+  twm_i32 0
+  twm_ls 1
+  twm_op_u 0x03 0x40
+  twm_lg 1
+  twm_lg 3
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 8
+  twm_i32 1
+  twm_op 0x46
+  twm_op_u 0x04 0x7d
+  twm_lg 7
+  twm_lg 1
+  twm_i32 2
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_call 0
+  twm_call 2
+  twm_op 0x05
+  twm_lg 7
+  twm_lg 1
+  twm_i32 4
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_ldf32 0
+  twm_op 0x0b
+  twm_ls 13
+  twm_i32 0
+  twm_ls 2
+  twm_op_u 0x03 0x40
+  twm_lg 2
+  twm_lg 4
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 2
+  twm_lg 5
+  twm_op 0x6c
+  twm_lg 1
+  twm_op 0x6a
+  twm_ls 12
+  twm_lg 8
+  twm_i32 1
+  twm_op 0x46
+  twm_op_u 0x04 0x7d
+  twm_lg 6
+  twm_lg 12
+  twm_i32 2
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_call 0
+  twm_call 2
+  twm_op 0x05
+  twm_lg 6
+  twm_lg 12
+  twm_i32 4
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_ldf32 0
+  twm_op 0x0b
+  twm_lg 10
+  twm_lg 2
+  twm_i32 4
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_ldf32 0
+  twm_op 0x94
+  twm_lg 13
+  twm_op 0x92
+  twm_ls 13
+  twm_lg 2
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 2
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_lg 11
+  twm_lg 1
+  twm_i32 4
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_lg 13
+  twm_lg 13
+  twm_lg 9
+  twm_call 4
+  twm_lg 0
+  twm_i32 2
+  twm_op 0x46
+  twm_op 0x1b
+  twm_stf32 0
+  twm_lg 1
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 1
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_lg 0
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 0
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_i32 0
+  twm_end_body
+end
+
+note fn 11: decode_pixel(u f32, v f32, mip i32) -> i32
+fn twm_fn_decode_pixel to void
+  note locals: 3=li, 4=ch, 5=nlat
+  twm_begin_body 3 0
+  twm_i32 0
+  twm_ld32 4
+  twm_ls 5
+  twm_i32 0
+  twm_ls 3
+  twm_op_u 0x03 0x40
+  twm_lg 3
+  twm_lg 5
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_i32 0
+  twm_ls 4
+  twm_op_u 0x03 0x40
+  twm_lg 4
+  twm_i32 3
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 3
+  twm_i32 3
+  twm_op 0x6c
+  twm_lg 4
+  twm_op 0x6a
+  twm_i32 4
+  twm_op 0x6c
+  twm_i32 4096
+  twm_op 0x6a
+  twm_lg 3
+  twm_lg 2
+  twm_lg 0
+  twm_lg 1
+  twm_lg 4
+  twm_call 8
+  twm_stf32 0
+  twm_lg 4
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 4
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_lg 3
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 3
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_call 10
+  twm_end_body
+end
+
+note fn 12..15: get_out_f32, bundle_ptr, out_ptr, get_out_count
+fn twm_fn_small_accessors to void
+  note fn 12: get_out_f32(ch i32) -> f32
+  twm_begin_body 0 0
+  twm_lg 0
+  twm_i32 4
+  twm_op 0x6c
+  twm_i32 12352
+  twm_op 0x6a
+  twm_ldf32 0
+  twm_end_body
+  note fn 13: bundle_ptr() -> i32
+  twm_begin_body 0 0
+  twm_i32 65536
+  twm_end_body
+  note fn 14: out_ptr() -> i32
+  twm_begin_body 0 0
+  twm_i32 12352
+  twm_end_body
+  note fn 15: get_out_count() -> i32
+  twm_begin_body 0 0
+  twm_i32 0
+  twm_ld32 24
+  twm_end_body
+end
+
+note fn 16: lin_to_srgb(c f32) -> f32 (piecewise IEC 61966-2-1 via IEEE-754 ln + exp)
+fn twm_fn_lin_to_srgb to void
+  note locals: 1=b, 2=e (i32); 3=x, 4=m, 5=t, 6=t2, 7=s (f32)
+  twm_begin_body 2 5
+  twm_lg 0
+  twm_f32 0.0f32
+  twm_op 0x97
+  twm_f32 1.0f32
+  twm_op 0x96
+  twm_lt 3
+  twm_f32 0.0031308f32
+  twm_op 0x5f
+  twm_op_u 0x04 0x40
+  twm_lg 3
+  twm_f32 12.92f32
+  twm_op 0x94
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_lg 3
+  twm_op 0xbc
+  twm_lt 1
+  twm_i32 23
+  twm_op 0x76
+  twm_i32 255
+  twm_op 0x71
+  twm_i32 127
+  twm_op 0x6b
+  twm_ls 2
+  twm_lg 1
+  twm_i32 0x007fffff
+  twm_op 0x71
+  twm_i32 0x3f800000
+  twm_op 0x72
+  twm_op 0xbe
+  twm_lt 4
+  twm_f32 1.41421356f32
+  twm_op 0x60
+  twm_op_u 0x04 0x40
+  twm_lg 4
+  twm_f32 0.5f32
+  twm_op 0x94
+  twm_ls 4
+  twm_lg 2
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 2
+  twm_op 0x0b
+  twm_lg 4
+  twm_f32 1.0f32
+  twm_op 0x93
+  twm_lg 4
+  twm_f32 1.0f32
+  twm_op 0x92
+  twm_op 0x95
+  twm_lt 5
+  twm_lg 5
+  twm_op 0x94
+  twm_lt 6
+  twm_f32 0.11111111f32
+  twm_op 0x94
+  twm_f32 0.14285714f32
+  twm_op 0x92
+  twm_lg 6
+  twm_op 0x94
+  twm_f32 0.2f32
+  twm_op 0x92
+  twm_lg 6
+  twm_op 0x94
+  twm_f32 0.33333333f32
+  twm_op 0x92
+  twm_lg 6
+  twm_op 0x94
+  twm_f32 1.0f32
+  twm_op 0x92
+  twm_f32 2.0f32
+  twm_lg 5
+  twm_op 0x94
+  twm_op 0x94
+  twm_lg 2
+  twm_op 0xb2
+  twm_f32 0.69314718f32
+  twm_op 0x94
+  twm_op 0x92
+  twm_f32 0.41666667f32
+  twm_op 0x94
+  twm_call 3
+  twm_f32 1.055f32
+  twm_op 0x94
+  twm_f32 0.055f32
+  twm_op 0x93
+  twm_end_body
+end
+
+note fn 17: decode_image_rgba8(dst_ptr i32, img_w i32, img_h i32, tex_idx i32, is_srgb i32) -> i32
+fn twm_fn_decode_image_rgba8 to void
+  note locals: 5=py, 6=px, 7=ch, 8=base, 9=q; 10=fv (f32)
+  twm_begin_body 5 1
+  note Ensure linear memory holds dst_ptr + img_w * img_h * 4 bytes
+  twm_lg 0
+  twm_lg 1
+  twm_lg 2
+  twm_op 0x6c
+  twm_i32 4
+  twm_op 0x6c
+  twm_op 0x6a
+  twm_i32 65535
+  twm_op 0x6a
+  twm_i32 16
+  twm_op 0x76
+  twm_lt 5
+  twm_s8 0x3f
+  twm_s8 0x00
+  twm_op 0x4a
+  twm_op_u 0x04 0x40
+  twm_lg 5
+  twm_s8 0x3f
+  twm_s8 0x00
+  twm_op 0x6b
+  twm_s8 0x40
+  twm_s8 0x00
+  twm_i32 -1
+  twm_op 0x46
+  twm_op_u 0x04 0x40
+  twm_i32 3
+  twm_op 0x0f
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_i32 0
+  twm_ls 5
+  twm_op_u 0x03 0x40
+  twm_lg 5
+  twm_lg 2
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_i32 0
+  twm_ls 6
+  twm_op_u 0x03 0x40
+  twm_lg 6
+  twm_lg 1
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 6
+  twm_op 0xb3
+  twm_f32 0.5f32
+  twm_op 0x92
+  twm_lg 1
+  twm_op 0xb3
+  twm_op 0x95
+  twm_lg 5
+  twm_op 0xb3
+  twm_f32 0.5f32
+  twm_op 0x92
+  twm_lg 2
+  twm_op 0xb3
+  twm_op 0x95
+  twm_i32 0
+  twm_call 11
+  twm_op 0x1a
+  twm_lg 5
+  twm_lg 1
+  twm_op 0x6c
+  twm_lg 6
+  twm_op 0x6a
+  twm_i32 4
+  twm_op 0x6c
+  twm_lg 0
+  twm_op 0x6a
+  twm_ls 8
+  twm_i32 0
+  twm_ls 7
+  twm_op_u 0x03 0x40
+  twm_lg 7
+  twm_i32 3
+  twm_op 0x49
+  twm_op_u 0x04 0x40
+  twm_lg 3
+  twm_i32 3
+  twm_op 0x6c
+  twm_lg 7
+  twm_op 0x6a
+  twm_call 12
+  twm_f32 0.0f32
+  twm_op 0x97
+  twm_f32 1.0f32
+  twm_op 0x96
+  twm_ls 10
+  twm_lg 4
+  twm_op_u 0x04 0x40
+  twm_lg 10
+  twm_call 16
+  twm_ls 10
+  twm_op 0x0b
+  twm_lg 10
+  twm_f32 255.0f32
+  twm_op 0x94
+  twm_f32 0.5f32
+  twm_op 0x92
+  twm_op 0xa9
+  twm_ls 9
+  twm_i32 255
+  twm_lg 9
+  twm_lg 9
+  twm_i32 255
+  twm_op 0x4b
+  twm_op 0x1b
+  twm_ls 9
+  twm_lg 8
+  twm_lg 7
+  twm_op 0x6a
+  twm_lg 9
+  twm_st8 0
+  twm_lg 7
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 7
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_lg 8
+  twm_i32 3
+  twm_op 0x6a
+  twm_i32 255
+  twm_st8 0
+  twm_lg 6
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 6
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_lg 5
+  twm_i32 1
+  twm_op 0x6a
+  twm_ls 5
+  twm_op_u 0x0c 1
+  twm_op 0x0b
+  twm_op 0x0b
+  twm_i32 0
+  twm_end_body
+end
+
+fn twm_emit_code_sec to void
+  put twm_sec_len 0 0
+  put twm_fn_cnt 0 0
+  twm_s_uleb 18
+  twm_fn_rd_u16
+  twm_fn_rd_u32
+  twm_fn_f16_to_f32
+  twm_fn_exp_f32
+  twm_fn_activate
+  twm_fn_rgb565_ch
+  twm_fn_bc1_decode_ch
+  twm_fn_latent_texel_ch
+  twm_fn_latent_bilinear_ch
+  twm_fn_parse_bundle_hdr
+  twm_fn_parse_bundle_net
+  twm_fn_parse_bundle_lats
+  twm_fn_mlp_eval_l01
+  twm_fn_decode_pixel
+  twm_fn_small_accessors
+  twm_fn_lin_to_srgb
+  twm_fn_decode_image_rgba8
+  note Now build section 10 with exact per-body byte lengths
+  nfn = get twm_fn_cnt 0
+  tot_sec = get twm_sec_len 0
+  twm_u8 10
+  note Compute total code section byte size
+  sz = ulong 1
+  for i ulong nfn bound 32
+    bl = get twm_fn_len i
+    sz = add sz bl
+    if lt bl 128
+      sz = add sz 1
+    else
+      if lt bl 16384
+        sz = add sz 2
+      else
+        sz = add sz 3
+      end
+    end
+  end
+  twm_u_uleb sz
+  twm_u_uleb nfn
+  for i ulong nfn bound 32
+    bl = get twm_fn_len i
+    twm_u_uleb bl
+    off = get twm_fn_off i
+    for k ulong bl bound 65536
+      p = add off k
+      if eq get twm_sec_dyn 0 0
+        twm_u8 get twm_sec_fast p
+      else
+        twm_u8 get twm_sec p
+      end
+    end
+  end
+  put twm_sec_len 0 0
+end
+
+fn twmEmitTsncWasm to ulong
+  put twm_dyn 0 0
+  put twm_len 0 0
+  put twm_sec_dyn 0 0
+  put twm_sec_len 0 0
+  note WASM 1.0 magic + version
+  twm_u8 0x00
+  twm_u8 0x61
+  twm_u8 0x73
+  twm_u8 0x6d
+  twm_u8 0x01
+  twm_u8 0x00
+  twm_u8 0x00
+  twm_u8 0x00
+  twm_emit_types_sec
+  twm_emit_func_sec
+  twm_emit_mem_sec
+  twm_emit_export_sec
+  twm_emit_code_sec
+  n = get twm_len 0
+  shEnsure n
+  for i ulong n bound 1048576
+    put sh_dat i twmGet i
+  end
+  sh_all n
+  for j ulong 32 bound 32
+    put twm_sha j get sh_dig j
+  end
+  ret n
+end
+
+fn twmWriteWasmFile path view uchar * plen ulong to bool
+  nb = get twm_len 0
+  if or eq plen 0 or gt plen len path eq nb 0
+    ret false
+  end
+  fd = fopen path 0 plen 577 420
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  p = ulong 0
+  dyn = get twm_dyn 0
+  while lt p nb bound 65536
+    w = long 0
+    if eq dyn 0
+      w = write ifd twm_fast p sub nb p
+    else
+      w = write ifd twm_buf p sub nb p
+    end
+    if le w 0
+      z = fclose ifd
+      ret false
+    end
+    p = add p ulong w
+  end
+  z = fclose ifd
+  ret true
+end

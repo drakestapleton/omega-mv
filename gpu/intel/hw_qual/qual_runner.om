@@ -1,0 +1,285 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/intel/hw_qual/qual_runner.om: Pure seeded OM-2 Intel Hardware Qualification Runner CLI.
+note Composes after qual_core.om + (qual_linux.om on Linux | qual_macos.om on macOS).
+note Modes:
+note   --dry-run        Validate corpus SHA-256, SPIR-V, TSNC v2, reference determinism, tamper kill (rc=61),
+note                    probe Intel PCI/DRM, and exit 0 with PHYSICAL_EXECUTION=BLOCKED_HARDWARE.
+note   --live           Enumerate Arc B580/B60, Lunar Lake, or Panther Lake PCI/DRM devices; refuse cleanly
+note                    with rc=79 (BLOCKED_HARDWARE) if absent; otherwise orchestrate external Vulkan/OpenCL
+note                    runners via fork+pipefds+dupfd+execprog+waitpid and seal XEVB01 + SHA256SUMS.txt.
+note   --verify-tamper  Exercise 1-bit tampered reference negative control and exit 61 when detected.
+note   --gen-ref        Regenerate deterministic Omega reference binaries and tampered negative-control fixture.
+
+const HQ_MODE_DRY ulong 0
+const HQ_MODE_LIVE ulong 1
+const HQ_MODE_TAMPER ulong 2
+const HQ_MODE_GENREF ulong 3
+
+global hqr_mode ulong 1
+global hqr_arg uchar 512
+global hqr_val uchar 512
+
+text hqr_fl_dry "--dry-run"
+text hqr_fl_live "--live"
+text hqr_fl_tamp "--verify-tamper"
+text hqr_fl_gen "--gen-ref"
+text hqr_fl_corp "--corpus-dir"
+text hqr_fl_root "--root"
+text hqr_fl_out "--out-dir"
+text hqr_fl_vk "--vk-runner"
+text hqr_fl_ocl "--ocl-runner"
+text hqr_fl_cts "--cts-bin"
+text hqr_fl_it "--iters"
+text hqr_fl_help "--help"
+text hqr_use "usage: qual_runner [--dry-run|--live|--verify-tamper|--gen-ref] [--corpus-dir DIR] [--root DIR] [--out-dir DIR] [--vk-runner BIN] [--ocl-runner BIN] [--cts-bin BIN] [--iters N]\n"
+
+fn hqr_copy_val slen ulong dst_id ulong to void
+  if gt slen 511
+    ret
+  end
+  if eq dst_id 0
+    for i ulong slen bound 512
+      put hq_corp_dir i get hqr_val i
+    end
+    put hq_corp_len 0 slen
+  end
+  if eq dst_id 1
+    for i ulong slen bound 512
+      put hq_root_dir i get hqr_val i
+    end
+    put hq_root_len 0 slen
+  end
+  if eq dst_id 2
+    for i ulong slen bound 512
+      put hq_out_dir i get hqr_val i
+    end
+    put hq_out_len 0 slen
+  end
+  if eq dst_id 3
+    for i ulong slen bound 512
+      put hq_vk_bin i get hqr_val i
+    end
+    put hq_vk_len 0 slen
+  end
+  if eq dst_id 4
+    for i ulong slen bound 512
+      put hq_ocl_bin i get hqr_val i
+    end
+    put hq_ocl_len 0 slen
+  end
+  if eq dst_id 5
+    for i ulong slen bound 512
+      put hq_cts_bin i get hqr_val i
+    end
+    put hq_cts_len 0 slen
+  end
+end
+
+fn hqr_copy_text src view uchar * dst_id ulong to void
+  sl = len src
+  for i ulong sl bound 512
+    put hqr_val i get src i
+  end
+  hqr_copy_val sl dst_id
+end
+
+fn hqr_parse_val_u64 slen ulong to ulong
+  v = ulong 0
+  for i ulong slen bound 16
+    c = get hqr_val i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn hqr_init_defaults to void
+  put hqr_mode 0 HQ_MODE_DRY
+  hqr_copy_text hq_def_corp 0
+  put hq_root_len 0 0
+  hqr_copy_text hq_def_out 2
+  put hq_vk_len 0 0
+  put hq_ocl_len 0 0
+  put hq_cts_len 0 0
+  put hq_iters 0 20
+end
+
+fn hqr_apply_kv ual ulong uvl ulong to bool
+  if hq_eq hqr_arg ual hqr_fl_corp
+    hqr_copy_val uvl 0
+    ret true
+  end
+  if hq_eq hqr_arg ual hqr_fl_root
+    hqr_copy_val uvl 1
+    ret true
+  end
+  if hq_eq hqr_arg ual hqr_fl_out
+    hqr_copy_val uvl 2
+    ret true
+  end
+  if hq_eq hqr_arg ual hqr_fl_vk
+    hqr_copy_val uvl 3
+    ret true
+  end
+  if hq_eq hqr_arg ual hqr_fl_ocl
+    hqr_copy_val uvl 4
+    ret true
+  end
+  if hq_eq hqr_arg ual hqr_fl_cts
+    hqr_copy_val uvl 5
+    ret true
+  end
+  if hq_eq hqr_arg ual hqr_fl_it
+    n = hqr_parse_val_u64 uvl
+    if eq n 0
+      ret false
+    end
+    put hq_iters 0 n
+    ret true
+  end
+  ret false
+end
+
+fn hqr_parse_args to int
+  hqr_init_defaults
+  ac = ulong argcnt
+  i = ulong 1
+  while lt i ac bound 64
+    al = argread i hqr_arg 0 511
+    if le al 0
+      ret HQ_RC_USAGE
+    end
+    ual = ulong al
+    if hq_eq hqr_arg ual hqr_fl_help
+      hq_wr 1 hqr_use
+      ret 99
+    end
+    if hq_eq hqr_arg ual hqr_fl_dry
+      put hqr_mode 0 HQ_MODE_DRY
+      i = add i 1
+      continue
+    end
+    if hq_eq hqr_arg ual hqr_fl_live
+      put hqr_mode 0 HQ_MODE_LIVE
+      i = add i 1
+      continue
+    end
+    if hq_eq hqr_arg ual hqr_fl_tamp
+      put hqr_mode 0 HQ_MODE_TAMPER
+      i = add i 1
+      continue
+    end
+    if hq_eq hqr_arg ual hqr_fl_gen
+      put hqr_mode 0 HQ_MODE_GENREF
+      i = add i 1
+      continue
+    end
+    i = add i 1
+    if ge i ac
+      ret HQ_RC_USAGE
+    end
+    vl = argread i hqr_val 0 511
+    if lt vl 0
+      ret HQ_RC_USAGE
+    end
+    if not hqr_apply_kv ual ulong vl
+      ret HQ_RC_USAGE
+    end
+    i = add i 1
+  end
+  ret HQ_RC_OK
+end
+
+fn hqr_run_dry to int
+  hq_wr 1 hq_s_hdr
+  rc = hq_verify_corpus_manifest
+  if ne rc 0
+    ret rc
+  end
+  rc = hq_verify_all_refs
+  if ne rc 0
+    ret rc
+  end
+  rc = hq_verify_determinism
+  if ne rc 0
+    ret rc
+  end
+  trc = hq_verify_tamper_control
+  if ne trc HQ_RC_TAMPER
+    ret HQ_RC_MISMATCH
+  end
+  hw_ok = hq_probe_intel_hw
+  hq_print_hw_probe
+  tot = add add get hq_spv_cnt 0 get hq_ref_cnt 0 add get hq_tsnc_cnt 0 get hq_neg_cnt 0
+  hq_wr 1 hq_s_dry_ok
+  hq_wru64 1 tot
+  hq_wr 1 hq_s_spvs
+  hq_wru64 1 get hq_spv_cnt 0
+  hq_wr 1 hq_s_refs
+  hq_wru64 1 get hq_ref_cnt 0
+  hq_wr 1 hq_s_negok
+  hq_wr_sha0 1
+  hq_wr 1 hq_s_nl
+  if not hw_ok
+    hq_wr 1 hq_s_phys_blk
+  end
+  ret HQ_RC_OK
+end
+
+fn hqr_run_tamper to int
+  rc = hq_verify_tamper_control
+  if eq rc HQ_RC_TAMPER
+    hq_wr 1 hq_s_tamper_ok
+    hq_wr_slice 1 hq_corp_dir get hq_corp_len 0
+    hq_wr 1 hq_f_tamp
+    hq_wr 1 hq_s_nl
+  end
+  ret rc
+end
+
+fn hqr_run_live to int
+  hq_wr 1 hq_s_hdr
+  rc = hq_verify_corpus_manifest
+  if ne rc 0
+    ret rc
+  end
+  rc = hq_verify_all_refs
+  if ne rc 0
+    ret rc
+  end
+  rc = hq_verify_determinism
+  if ne rc 0
+    ret rc
+  end
+  ret hq_exec_live_suite
+end
+
+fn main to int
+  prc = hqr_parse_args
+  if eq prc 99
+    ret HQ_RC_OK
+  end
+  if ne prc HQ_RC_OK
+    hq_wr 2 hqr_use
+    ret prc
+  end
+  m = get hqr_mode 0
+  if eq m HQ_MODE_GENREF
+    rc = hq_generate_all_refs
+    if eq rc 0
+      hq_wr 1 hq_s_gen_ok
+      hq_wr_slice 1 hq_corp_dir get hq_corp_len 0
+      hq_wr 1 hq_s_nl
+    end
+    ret rc
+  end
+  if eq m HQ_MODE_TAMPER
+    ret hqr_run_tamper
+  end
+  if eq m HQ_MODE_LIVE
+    ret hqr_run_live
+  end
+  ret hqr_run_dry
+end

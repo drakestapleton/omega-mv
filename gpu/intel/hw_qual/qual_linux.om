@@ -1,0 +1,836 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/intel/hw_qual/qual_linux.om: Linux AArch64 / x86_64 PCI/DRM/hwmon Prober & fork+execprog+waitpid Live Runner.
+note Composes after qual_core.om (a64linux / x86linux only; uses fork, pipefds, dupfd, execprog, waitpid, getdnts, faccess, monons).
+
+global hql_dents uchar 16384
+global hql_bdf uchar 64
+global hql_tmp uchar 512
+global hql_pkt uchar 4096
+global hql_pkt_cnt ulong 1
+global hql_pkt_len ulong 1
+global hql_pin uchar 8
+global hql_pout uchar 8
+global hql_wbuf uchar 8
+global hql_run_dir uchar 768
+global hql_run_len ulong 1
+global hql_out_file uchar 768
+global hql_out_flen ulong 1
+global hql_sum_buf uchar *
+global hql_sum_len ulong 1
+
+text hql_p_pci "/sys/bus/pci/devices"
+text hql_p_drm "/sys/class/drm"
+text hql_p_ven "/vendor"
+text hql_p_dev "/device"
+text hql_p_cls "/class"
+text hql_p_dri0 "/dev/dri/renderD128"
+text hql_p_dri1 "/dev/dri/renderD129"
+text hql_p_ocl "/etc/OpenCL/vendors"
+text hql_p_vk "/usr/share/vulkan/icd.d"
+text hql_p_vram "/device/mem_info_vram_used"
+text hql_p_busy "/device/gpu_busy_percent"
+text hql_p_hwmon "/device/hwmon"
+text hql_p_pwr "/power1_input"
+text hql_p_devnull "/dev/null"
+text hql_f_wl "--workload"
+text hql_f_spv "--spv"
+text hql_f_out "--out"
+text hql_f_cts "--deqp-case=*cooperative_vector*"
+text hql_s_out_bin "/live_out.bin"
+text hql_s_sum_tsv "/QUAL_SUMMARY.tsv"
+text hql_s_xevb_f "/qual.xevb"
+text hql_s_sha_f "/SHA256SUMS.txt"
+text hql_s_rec_f "/RECEIPT.md"
+text hql_n_sum_tsv "QUAL_SUMMARY.tsv"
+text hql_n_xevb_f "qual.xevb"
+text hql_n_rec_f "RECEIPT.md"
+text hql_s_run_pfx "/intel-hw-qual-"
+
+text hql_m_pci "INTEL_PCI_TARGET_COUNT="
+text hql_m_arch " INTEL_TARGET_ARCH="
+text hql_m_dev " INTEL_PCI_DEVICE_ID="
+text hql_m_nv " INTEL_NVIDIA_PCI_COUNT="
+text hql_m_dri " DEV_DRI_RENDER="
+text hql_m_ocl " OPENCL_ICD_DIR="
+text hql_m_vk " VULKAN_ICD_DIR="
+text hql_m_pwr " SYSFS_POWER_UW="
+text hql_m_vram " SYSFS_VRAM_BYTES="
+text hql_m_busy " SYSFS_GPU_BUSY_PCT="
+text hql_m_no_run "LIVE_EXEC_REFUSED rc=73 reason=external_vulkan_or_opencl_runner_required\n"
+text hql_m_live_ok "INTEL_HW_QUAL_LIVE PASS workloads=5 receipt_dir="
+text hql_m_live_fail "INTEL_HW_QUAL_LIVE FAIL rc="
+text hql_m_tsv_hdr "workload_id\tarch\tstatus\titers\tp50_ns\tp95_ns\tp99_ns\tref_bytes\tmismatches\tpower_uw\tvram_bytes\n"
+text hql_m_rec_hdr "# Intel Physical Hardware Qualification Receipt\n\n- **Status:** `FULL_WORKLOAD_GPU_PASS`\n- **Target Arch:** `"
+text hql_m_rec_mid "`\n- **PCI Device ID:** `"
+text hql_m_rec_end "`\n- **Workloads Verified vs Omega Reference:** `5/5` (`0` mismatches)\n- **Telemetry:** see `QUAL_SUMMARY.tsv` and `qual.xevb` (`XEVB01`)\n"
+
+fn hql_mkpath suffix view uchar * to ulong
+  rl = get hq_root_len 0
+  sl = len suffix
+  if gt add rl sl 1020
+    ret 0
+  end
+  for i ulong rl bound 512
+    put hq_path i get hq_root_dir i
+  end
+  for i ulong sl bound 512
+    put hq_path add rl i get suffix i
+  end
+  put hq_path_len 0 add rl sl
+  ret add rl sl
+end
+
+fn hql_readhex plen ulong to ulong
+  fd = fopen hq_path 0 plen 0 0
+  if lt fd 0
+    ret 0
+  end
+  got = read int fd hql_tmp 0 64
+  z = fclose int fd
+  if le got 0
+    ret 0
+  end
+  p = ulong 0
+  if ge got 2
+    if and eq get hql_tmp 0 48 or eq get hql_tmp 1 120 eq get hql_tmp 1 88
+      p = ulong 2
+    end
+  end
+  v = ulong 0
+  while lt p ulong got bound 32
+    c = ulong get hql_tmp p
+    if and ge c 48 le c 57
+      v = add mul v 16 sub c 48
+    else
+      if and ge c 97 le c 102
+        v = add mul v 16 add 10 sub c 97
+      else
+        if and ge c 65 le c 70
+          v = add mul v 16 add 10 sub c 65
+        else
+          break
+        end
+      end
+    end
+    p = add p 1
+  end
+  ret v
+end
+
+fn hql_readdec plen ulong to ulong
+  fd = fopen hq_path 0 plen 0 0
+  if lt fd 0
+    ret 0
+  end
+  got = read int fd hql_tmp 0 64
+  z = fclose int fd
+  if le got 0
+    ret 0
+  end
+  v = ulong 0
+  p = ulong 0
+  while lt p ulong got bound 32
+    c = ulong get hql_tmp p
+    if and ge c 48 le c 57
+      v = add mul v 10 sub c 48
+    else
+      break
+    end
+    p = add p 1
+  end
+  ret v
+end
+
+fn hql_classify_intel dev_id ulong to ulong
+  note Battlemage B580 / B60 / G21
+  if or eq dev_id 0xe202 or eq dev_id 0xe209 or eq dev_id 0xe20b or eq dev_id 0xe20c eq dev_id 0xe20d
+    ret HQ_ARCH_BMG
+  end
+  if or and ge dev_id 0xe210 le dev_id 0xe212 eq dev_id 0xe216
+    ret HQ_ARCH_BMG
+  end
+  note Lunar Lake Xe2
+  if or eq dev_id 0x64a0 or eq dev_id 0x64a1 eq dev_id 0x6420
+    ret HQ_ARCH_LNL
+  end
+  note Panther Lake Xe3
+  if or and ge dev_id 0xb080 le dev_id 0xb087 or eq dev_id 0xb08f eq dev_id 0xb090
+    ret HQ_ARCH_PTL
+  end
+  ret HQ_ARCH_NONE
+end
+
+fn hql_append_path base ulong suf view uchar * to ulong
+  sl = len suf
+  if gt add base sl 1020
+    ret 0
+  end
+  for k ulong sl bound 256
+    put hq_path add base k get suf k
+  end
+  ret add base sl
+end
+
+fn hql_check_bdf nl ulong to void
+  if eq nl 0
+    ret
+  end
+  if and eq nl 1 eq get hql_bdf 0 46
+    ret
+  end
+  if and eq nl 2 and eq get hql_bdf 0 46 eq get hql_bdf 1 46
+    ret
+  end
+  bp = hql_mkpath hql_p_pci
+  put hq_path bp 47
+  bp = add bp 1
+  for k ulong nl bound 64
+    put hq_path add bp k get hql_bdf k
+  end
+  bp = add bp nl
+  c_len = hql_append_path bp hql_p_cls
+  cls = hql_readhex c_len
+  if ne shr cls 16 3
+    ret
+  end
+  v_len = hql_append_path bp hql_p_ven
+  ven = hql_readhex v_len
+  if eq ven 4318
+    put hq_hw_nv 0 add get hq_hw_nv 0 1
+    ret
+  end
+  if ne ven 32902
+    ret
+  end
+  d_len = hql_append_path bp hql_p_dev
+  dev = hql_readhex d_len
+  arch = hql_classify_intel dev
+  if ne arch HQ_ARCH_NONE
+    put hq_hw_found 0 add get hq_hw_found 0 1
+    if eq get hq_hw_arch 0 HQ_ARCH_NONE
+      put hq_hw_arch 0 arch
+      put hq_hw_devid 0 dev
+    end
+  end
+end
+
+fn hql_scan_pci to void
+  plen = hql_mkpath hql_p_pci
+  fd = fopen hq_path 0 plen 0 0
+  if lt fd 0
+    ret
+  end
+  while true bound 256
+    got = getdnts int fd hql_dents 0 16384
+    if le got 0
+      break
+    end
+    pos = ulong 0
+    while lt pos ulong got bound 1024
+      reclen = or ulong get hql_dents add pos 16 shl ulong get hql_dents add pos 17 8
+      if eq reclen 0
+        break
+      end
+      ns = add pos 19
+      nl = ulong 0
+      while lt add ns nl add pos reclen bound 64
+        b = get hql_dents add ns nl
+        if eq b 0
+          break
+        end
+        put hql_bdf nl b
+        nl = add nl 1
+      end
+      hql_check_bdf nl
+      pos = add pos reclen
+    end
+  end
+  z = fclose int fd
+end
+
+fn hql_probe_hwmon base_len ulong to void
+  h_len = hql_append_path base_len hql_p_hwmon
+  fd = fopen hq_path 0 h_len 0 0
+  if lt fd 0
+    ret
+  end
+  got = getdnts int fd hql_dents 0 16384
+  z = fclose int fd
+  if le got 0
+    ret
+  end
+  pos = ulong 0
+  while lt pos ulong got bound 256
+    reclen = or ulong get hql_dents add pos 16 shl ulong get hql_dents add pos 17 8
+    if eq reclen 0
+      break
+    end
+    ns = add pos 19
+    nl = ulong 0
+    while lt add ns nl add pos reclen bound 64
+      b = get hql_dents add ns nl
+      if eq b 0
+        break
+      end
+      put hql_bdf nl b
+      nl = add nl 1
+    end
+    if ge nl 6
+      if and eq get hql_bdf 0 104 eq get hql_bdf 1 119
+        if lt add h_len add 1 add nl len hql_p_pwr 1020
+          put hq_path h_len 47
+          for k ulong nl bound 64
+            put hq_path add add h_len 1 k get hql_bdf k
+          end
+          p2 = add add h_len 1 nl
+          p3 = hql_append_path p2 hql_p_pwr
+          pw = hql_readdec p3
+          if gt pw 0
+            put hq_hw_power_uw 0 pw
+            ret
+          end
+        end
+      end
+    end
+    pos = add pos reclen
+  end
+end
+
+fn hql_scan_drm_telem to void
+  plen = hql_mkpath hql_p_drm
+  fd = fopen hq_path 0 plen 0 0
+  if lt fd 0
+    ret
+  end
+  got = getdnts int fd hql_dents 0 16384
+  z = fclose int fd
+  if le got 0
+    ret
+  end
+  pos = ulong 0
+  while lt pos ulong got bound 256
+    reclen = or ulong get hql_dents add pos 16 shl ulong get hql_dents add pos 17 8
+    if eq reclen 0
+      break
+    end
+    ns = add pos 19
+    nl = ulong 0
+    while lt add ns nl add pos reclen bound 64
+      b = get hql_dents add ns nl
+      if eq b 0
+        break
+      end
+      put hql_bdf nl b
+      nl = add nl 1
+    end
+    if and ge nl 5 le nl 6
+      if and eq get hql_bdf 0 99 and eq get hql_bdf 1 97 and eq get hql_bdf 2 114 eq get hql_bdf 3 100
+        bp = hql_mkpath hql_p_drm
+        put hq_path bp 47
+        bp = add bp 1
+        for k ulong nl bound 16
+          put hq_path add bp k get hql_bdf k
+        end
+        bp = add bp nl
+        vl = hql_append_path bp hql_p_vram
+        vr = hql_readdec vl
+        if gt vr 0
+          put hq_hw_vram_b 0 vr
+        end
+        bl = hql_append_path bp hql_p_busy
+        bs = hql_readdec bl
+        if gt bs 0
+          put hq_hw_busy_pct 0 bs
+        end
+        hql_probe_hwmon bp
+      end
+    end
+    pos = add pos reclen
+  end
+end
+
+fn hq_probe_intel_hw to bool
+  put hq_hw_found 0 0
+  put hq_hw_arch 0 HQ_ARCH_NONE
+  put hq_hw_devid 0 0
+  put hq_hw_nv 0 0
+  put hq_hw_dri 0 0
+  put hq_hw_ocl 0 0
+  put hq_hw_vk 0 0
+  put hq_hw_power_uw 0 0
+  put hq_hw_vram_b 0 0
+  put hq_hw_busy_pct 0 0
+  hql_scan_pci
+  d0 = eq faccess hq_path 0 hql_mkpath hql_p_dri0 0 0
+  d1 = eq faccess hq_path 0 hql_mkpath hql_p_dri1 0 0
+  if or d0 d1
+    put hq_hw_dri 0 1
+  end
+  if eq faccess hq_path 0 hql_mkpath hql_p_ocl 0 0
+    put hq_hw_ocl 0 1
+  end
+  if eq faccess hq_path 0 hql_mkpath hql_p_vk 0 0
+    put hq_hw_vk 0 1
+  end
+  if gt get hq_hw_found 0 0
+    hql_scan_drm_telem
+  end
+  ret and gt get hq_hw_found 0 0 eq get hq_hw_dri 0 1
+end
+
+fn hq_print_hw_probe to void
+  hq_wr 1 hql_m_pci
+  hq_wru64 1 get hq_hw_found 0
+  hq_wr 1 hql_m_arch
+  a = get hq_hw_arch 0
+  if eq a HQ_ARCH_BMG
+    hq_wr 1 hq_s_bmg
+  else
+    if eq a HQ_ARCH_LNL
+      hq_wr 1 hq_s_lnl
+    else
+      if eq a HQ_ARCH_PTL
+        hq_wr 1 hq_s_ptl
+      else
+        hq_wr 1 hq_s_none
+      end
+    end
+  end
+  hq_wr 1 hql_m_dev
+  hq_wrhex64 1 get hq_hw_devid 0
+  hq_wr 1 hql_m_nv
+  hq_wru64 1 get hq_hw_nv 0
+  hq_wr 1 hql_m_dri
+  hq_wru64 1 get hq_hw_dri 0
+  hq_wr 1 hql_m_ocl
+  hq_wru64 1 get hq_hw_ocl 0
+  hq_wr 1 hql_m_vk
+  hq_wru64 1 get hq_hw_vk 0
+  hq_wr 1 hq_s_nl
+end
+
+fn hql_pkt_reset to void
+  put hql_pkt_cnt 0 0
+  put hql_pkt_len 0 2
+  put hql_pkt 0 0
+  put hql_pkt 1 0
+end
+
+fn hql_pkt_add s view uchar * slen ulong to void
+  p = get hql_pkt_len 0
+  if or eq slen 0 gt add add p 2 slen 4090
+    ret
+  end
+  put hql_pkt p uchar and slen 255
+  put hql_pkt add p 1 uchar and shr slen 8 255
+  p = add p 2
+  for i ulong slen bound 1024
+    put hql_pkt add p i get s i
+  end
+  put hql_pkt_len 0 add p slen
+  c = add get hql_pkt_cnt 0 1
+  put hql_pkt_cnt 0 c
+  put hql_pkt 0 uchar and c 255
+  put hql_pkt 1 uchar and shr c 8 255
+end
+
+fn hql_wait_ok pid long to bool
+  if le pid 0
+    ret false
+  end
+  wr = waitpid int pid hql_wbuf 0 4 0
+  if lt wr 0
+    ret false
+  end
+  sig = and get hql_wbuf 0 127
+  code = get hql_wbuf 1
+  ret and eq sig 0 eq code 0
+end
+
+fn hql_spawn_pkt to ulong
+  t0 = monons
+  pid = fork
+  if lt pid 0
+    ret 0
+  end
+  if eq pid 0
+    dv = fopen hql_p_devnull 0 len hql_p_devnull 2 0
+    if ge dv 0
+      z1 = dupfd int dv 1 0
+      z2 = dupfd int dv 2 0
+      z3 = fclose int dv
+    end
+    ze = execprog hql_pkt 0 get hql_pkt_len 0
+    exit 127
+  end
+  if not hql_wait_ok pid
+    ret 0
+  end
+  t1 = monons
+  el = ulong sub t1 t0
+  if eq el 0
+    el = ulong 1
+  end
+  ret el
+end
+
+fn hql_make_run_dir to bool
+  ol = get hq_out_len 0
+  if or eq ol 0 gt ol 500
+    ret false
+  end
+  for i ulong ol bound 512
+    put hql_run_dir i get hq_out_dir i
+  end
+  z0 = makedir hql_run_dir 0 ol 493
+  sl = len hql_s_run_pfx
+  for i ulong sl bound 64
+    put hql_run_dir add ol i get hql_s_run_pfx i
+  end
+  p = add ol sl
+  ts = ulong realns
+  if eq ts 0
+    ts = ulong monons
+  end
+  put hq_num 0 0
+  n = ulong 0
+  x = ts
+  while gt x 0 bound 24
+    put hq_num n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  if eq n 0
+    put hq_num 0 uchar 48
+    n = ulong 1
+  end
+  for i ulong n bound 24
+    put hql_run_dir add p i get hq_num sub sub n 1 i
+  end
+  tot = add p n
+  put hql_run_len 0 tot
+  mk = makedir hql_run_dir 0 tot 493
+  if lt mk 0
+    ret false
+  end
+  ret true
+end
+
+fn hql_set_run_file suf view uchar * to ulong
+  rl = get hql_run_len 0
+  sl = len suf
+  for i ulong rl bound 768
+    put hq_path i get hql_run_dir i
+  end
+  for i ulong sl bound 256
+    put hq_path add rl i get suf i
+  end
+  tot = add rl sl
+  put hq_path_len 0 tot
+  ret tot
+end
+
+fn hql_runner_for_wid wid ulong to bool
+  if eq wid 4
+    if gt get hq_vk_len 0 0
+      hql_pkt_add hq_vk_bin get hq_vk_len 0
+      ret true
+    end
+    if gt get hq_cts_len 0 0
+      hql_pkt_add hq_cts_bin get hq_cts_len 0
+      hql_pkt_add hql_f_cts len hql_f_cts
+      ret true
+    end
+    ret false
+  end
+  if gt get hq_ocl_len 0 0
+    hql_pkt_add hq_ocl_bin get hq_ocl_len 0
+    ret true
+  end
+  if gt get hq_vk_len 0 0
+    hql_pkt_add hq_vk_bin get hq_vk_len 0
+    ret true
+  end
+  ret false
+end
+
+fn hql_spv_suffix wid ulong to ulong
+  if eq wid 0
+    ret hq_set_corp_path hq_f_spv_mm
+  end
+  if eq wid 1
+    ret hq_set_corp_path hq_f_spv_ts
+  end
+  if eq wid 2
+    ret hq_set_corp_path hq_f_spv_q4
+  end
+  if eq wid 3
+    ret hq_set_corp_path hq_f_spv_fa
+  end
+  ret hq_set_corp_path hq_f_spv_cv
+end
+
+fn hql_sum_ensure need ulong to void
+  cur = len hql_sum_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 16384
+    nc = ulong 16384
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge hql_sum_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn hql_sum_app s view uchar * n ulong to void
+  pos = get hql_sum_len 0
+  hql_sum_ensure add pos n
+  for i ulong n bound 4096
+    put hql_sum_buf add pos i get s i
+  end
+  put hql_sum_len 0 add pos n
+end
+
+fn hql_sum_app_u64 v ulong to void
+  if eq v 0
+    put hq_num 0 uchar 48
+    hql_sum_app hq_num 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put hq_num i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j div i 2 bound 24
+    t = get hq_num j
+    r = sub sub i 1 j
+    put hq_num j get hq_num r
+    put hq_num r t
+    j = add j 1
+  end
+  hql_sum_app hq_num i
+end
+
+fn hql_write_sum_to_file path_len ulong to bool
+  fd = fopen hq_path 0 path_len 577 420
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  n = get hql_sum_len 0
+  p = ulong 0
+  while lt p n bound 4096
+    w = write ifd hql_sum_buf p sub n p
+    if le w 0
+      z = fclose ifd
+      ret false
+    end
+    p = add p ulong w
+  end
+  z = fclose ifd
+  ret true
+end
+
+fn hql_run_one_workload wid ulong tsv_fd int to int
+  iters = get hq_iters 0
+  if eq iters 0
+    iters = ulong 5
+  end
+  if gt iters 200
+    iters = ulong 200
+  end
+  rlen = hq_ref_suffix wid
+  if not hq_read_ref_from_path rlen
+    ret HQ_RC_IO
+  end
+  spv_len = hql_spv_suffix wid
+  spv_p = new uchar 1024 0
+  for i ulong spv_len bound 1024
+    put spv_p i get hq_path i
+  end
+  out_len = hql_set_run_file hql_s_out_bin
+  out_p = new uchar 1024 0
+  for i ulong out_len bound 1024
+    put out_p i get hq_path i
+  end
+  hql_pkt_reset
+  if not hql_runner_for_wid wid
+    hq_wr 2 hql_m_no_run
+    ret HQ_RC_IO
+  end
+  hql_pkt_add hql_f_wl len hql_f_wl
+  put hq_num 0 uchar add 48 wid
+  hql_pkt_add hq_num 1
+  hql_pkt_add hql_f_spv len hql_f_spv
+  hql_pkt_add spv_p spv_len
+  hql_pkt_add hql_f_out len hql_f_out
+  hql_pkt_add out_p out_len
+  for it ulong iters bound 256
+    el = hql_spawn_pkt
+    if eq el 0
+      ret HQ_RC_MISMATCH
+    end
+    put hq_lat_ns it el
+  end
+  for i ulong out_len bound 1024
+    put hq_path i get out_p i
+  end
+  if not hq_read_io_from_path out_len
+    ret HQ_RC_IO
+  end
+  mism = hq_diff_io_vs_ref get hq_io_len 0
+  z_un = unlink out_p 0 out_len
+  hq_sort_latencies iters
+  p50 = hq_percentile_ns iters 50
+  p95 = hq_percentile_ns iters 95
+  p99 = hq_percentile_ns iters 99
+  hql_scan_drm_telem
+  hq_wru64 tsv_fd wid
+  hq_wr tsv_fd hq_s_tab
+  a = get hq_hw_arch 0
+  if eq a HQ_ARCH_BMG
+    hq_wr tsv_fd hq_s_bmg
+  else
+    if eq a HQ_ARCH_LNL
+      hq_wr tsv_fd hq_s_lnl
+    else
+      hq_wr tsv_fd hq_s_ptl
+    end
+  end
+  hq_wr tsv_fd hq_s_tab
+  hq_wru64 tsv_fd mism
+  hq_wr tsv_fd hq_s_tab
+  hq_wru64 tsv_fd iters
+  hq_wr tsv_fd hq_s_tab
+  hq_wru64 tsv_fd p50
+  hq_wr tsv_fd hq_s_tab
+  hq_wru64 tsv_fd p95
+  hq_wr tsv_fd hq_s_tab
+  hq_wru64 tsv_fd p99
+  hq_wr tsv_fd hq_s_tab
+  hq_wru64 tsv_fd get hq_ref_len 0
+  hq_wr tsv_fd hq_s_tab
+  hq_wru64 tsv_fd mism
+  hq_wr tsv_fd hq_s_tab
+  hq_wru64 tsv_fd get hq_hw_power_uw 0
+  hq_wr tsv_fd hq_s_tab
+  hq_wru64 tsv_fd get hq_hw_vram_b 0
+  hq_wr tsv_fd hq_s_nl
+  if ne mism 0
+    ret HQ_RC_MISMATCH
+  end
+  put hq_lat_cnt 0 p50
+  ret HQ_RC_OK
+end
+
+fn hql_add_sha_row fname view uchar * flen ulong to void
+  for j ulong 32 bound 32
+    b = uint get sh_dig j
+    put hq_num 0 sh_hexd and shr b 4 15
+    put hq_num 1 sh_hexd and b 15
+    hql_sum_app hq_num 2
+  end
+  put hq_num 0 32
+  put hq_num 1 32
+  hql_sum_app hq_num 2
+  hql_sum_app fname flen
+  hql_sum_app hq_s_nl 1
+end
+
+fn hq_exec_live_suite to int
+  hw_ok = hq_probe_intel_hw
+  hq_print_hw_probe
+  if not hw_ok
+    hq_wr 1 hq_s_phys_blk
+    ret HQ_RC_BLOCKED
+  end
+  if and eq get hq_vk_len 0 0 and eq get hq_ocl_len 0 0 eq get hq_cts_len 0 0
+    hq_wr 2 hql_m_no_run
+    ret HQ_RC_IO
+  end
+  if not hql_make_run_dir
+    ret HQ_RC_IO
+  end
+  tlen = hql_set_run_file hql_s_sum_tsv
+  tfd = fopen hq_path 0 tlen 577 420
+  if lt tfd 0
+    ret HQ_RC_IO
+  end
+  itfd = int tfd
+  hq_wr itfd hql_m_tsv_hdr
+  tot_mism = ulong 0
+  for wid ulong 5 bound 5
+    rc = hql_run_one_workload wid itfd
+    if ne rc 0
+      z = fclose itfd
+      hq_wr 2 hql_m_live_fail
+      hq_wru64 2 ulong rc
+      hq_wr 2 hq_s_nl
+      ret rc
+    end
+  end
+  z = fclose itfd
+  hq_seal_xevb get hq_hw_arch 0 get hq_hw_devid 0 0 tot_mism get hq_lat_cnt 0
+  xlen = hql_set_run_file hql_s_xevb_f
+  xfd = fopen hq_path 0 xlen 577 420
+  if lt xfd 0
+    ret HQ_RC_IO
+  end
+  wx = write int xfd hq_xevb 0 HQ_XEVB_LEN
+  zx = fclose int xfd
+  rlen = hql_set_run_file hql_s_rec_f
+  rfd = fopen hq_path 0 rlen 577 420
+  if lt rfd 0
+    ret HQ_RC_IO
+  end
+  irfd = int rfd
+  hq_wr irfd hql_m_rec_hdr
+  a = get hq_hw_arch 0
+  if eq a HQ_ARCH_BMG
+    hq_wr irfd hq_s_bmg
+  else
+    if eq a HQ_ARCH_LNL
+      hq_wr irfd hq_s_lnl
+    else
+      hq_wr irfd hq_s_ptl
+    end
+  end
+  hq_wr irfd hql_m_rec_mid
+  hq_wrhex64 irfd get hq_hw_devid 0
+  hq_wr irfd hql_m_rec_end
+  zr = fclose irfd
+  put hql_sum_len 0 0
+  tlen2 = hql_set_run_file hql_s_sum_tsv
+  if hq_read_io_from_path tlen2
+    hq_hash_io get hq_io_len 0
+    hql_add_sha_row hql_n_sum_tsv len hql_n_sum_tsv
+  end
+  xlen2 = hql_set_run_file hql_s_xevb_f
+  if hq_read_io_from_path xlen2
+    hq_hash_io get hq_io_len 0
+    hql_add_sha_row hql_n_xevb_f len hql_n_xevb_f
+  end
+  rlen2 = hql_set_run_file hql_s_rec_f
+  if hq_read_io_from_path rlen2
+    hq_hash_io get hq_io_len 0
+    hql_add_sha_row hql_n_rec_f len hql_n_rec_f
+  end
+  slen = hql_set_run_file hql_s_sha_f
+  if not hql_write_sum_to_file slen
+    ret HQ_RC_IO
+  end
+  hq_wr 1 hql_m_live_ok
+  hq_wr_slice 1 hql_run_dir get hql_run_len 0
+  hq_wr 1 hq_s_nl
+  ret HQ_RC_OK
+end
