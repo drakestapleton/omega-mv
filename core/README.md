@@ -20,8 +20,9 @@ Everything under `core/` is pure seeded Omega (`.om`) built by `omega-mv`'s own 
 | `core/mobhub/` | `mobhub` (`rad:z3Konv8McLhn67ZBUiCE4bFR5r9tC`) | `ae23cc7f34f6` | 3 | converted | 28 |
 | `core/openclaw/` | `openclaw-rs` (`rad:z21SQF1DVwRmpxbTMnSiYxXveiRp1`) | `d491aff96f6a` | 3 | converted | 29 |
 | `core/aegis/` | `aegis-runtime-mv` (`rad:z6hhF5wGXCqvkcvxYdcBb12qm3FB`) | `08bb1d97767b` | 7 | converted | 120 |
+| `core/physis/` | native `omega-mv` (`core/physis/README.md`, `core/physis/units.tsv`) | native | 39 | native | 0 |
 
-Total in `core/`: **173 `.om` files** (151 imported across 72 history-preserving commits + 22 newly converted pure-Omega `.om` files across 6 repositories; non-`.om` upstream files for the imported repos are listed in [`core/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
+Total in `core/`: **212 `.om` files** (151 imported across 72 history-preserving commits + 22 newly converted pure-Omega `.om` files across 6 repositories + 39 native pure-Omega `.om` files in `core/physis/` covering universal physical representation, orthogonal Witness accounting, bidirectional physics, observer-directed elimination, shared optimization, Evidentia `OMEV02` verification, `OMGN01` lineage, and governed recursive self-optimization; non-`.om` upstream files for the imported repos are listed in [`core/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
 
 ## One compiler
 
