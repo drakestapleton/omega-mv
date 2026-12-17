@@ -7,6 +7,7 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 
 | Model | What it did |
 |---|---|
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Extended the SM90 pending address checks across direct branches, loops, calls and returns. Verified emitted paths and added skipped-wait regressions. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Added a seeded GB10 numerical driver for all five SM121 Tile kernels with full output checks, measured submissions, checked little-endian packing and host rejection controls. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Corrected shared memory address reuse in Q36 kernel 21, enabled FP8 chunked HTTP prefill and added numerical checks, bounded layer tracing and truthful end-of-stream reporting. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Corrected SM121 RMSNorm, checked ALU stalls and SM90 address reuse, and added seeded Omega host regressions in `gpu/tile`. |
