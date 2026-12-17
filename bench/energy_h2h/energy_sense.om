@@ -1,0 +1,609 @@
+note SPDX-License-Identifier: Apache-2.0
+note Copyright 2026 Drake Stapleton (AIEN / aien-dev)
+note
+note bench/energy_h2h/energy_sense.om
+note Pure seeded OM-2 sensor accuracy audit and watchdog-compatible idle-baseline
+note extractor for Spark wall-UPS + optional GPU-board sensor CSVs.
+note Strictly READ-ONLY: zero GPU open, zero /tmp/aien-gb10.lock held.
+note
+note Usage:
+note   energy_sense --audit SENSOR_CSV
+note   energy_sense --idle-window SENSOR_CSV WINDOW_SECS
+om2
+
+const MAX_FILE ulong 16777216
+const MAX_GAP_MS long 5000
+
+global g_buf uchar 16777216
+global g_out uchar 32768
+global g_out_pos ulong 1
+global g_arg1 uchar 256
+global g_arg2 uchar 512
+global g_arg3 uchar 64
+
+note Tail ring buffer of last 4096 samples for idle-window analysis
+global g_r_ts long 4096
+global g_r_wmw long 4096
+global g_r_gmw long 4096
+global g_r_gok long 4096
+global g_r_head ulong 1
+global g_r_cnt ulong 1
+
+note Audit stats:
+note 0=rows 1=dt_min_ms 2=dt_max_ms 3=dt_sum_ms 4=dt_cnt
+note 5=gaps_gt5s 6=non10w 7=zero_wall 8=nonmono 9=gpu_ok_rows
+note 10=w_min_mw 11=w_max_mw 12=prev_ts 13=has_prev
+global g_st long 16
+
+text t_m_aud "--audit"
+text t_m_idl "--idle-window"
+text t_usage "usage: energy_sense --audit SENSOR_CSV | --idle-window SENSOR_CSV WINDOW_SECS\n"
+text t_eopen "ERROR: cannot open sensor csv\n"
+text t_enodata "ERROR: no valid sensor rows\n"
+text t_nl "\n"
+
+text t_hdr "ENERGY_SENSE_OM2 v1 driver_contact=NONE gb10_lock_held=0\n"
+text t_model "SENSOR_MODEL=UPS_LOAD_PCT_X_NOMINAL_10W_STEP realpower_exposed=NO\n"
+text t_aud1 "AUDIT rows="
+text t_aud2 " dt_min_ms="
+text t_aud3 " dt_mean_ms="
+text t_aud4 " dt_max_ms="
+text t_aud5 " gaps_gt5s="
+text t_aud6 " non_10w_rows="
+text t_aud7 " zero_wall_rows="
+text t_aud8 " nonmono="
+text t_aud9 " gpu_ok_rows="
+text t_aud10 " wall_min_W="
+text t_aud11 " wall_max_W="
+text t_ok "SENSOR_AUDIT_VERDICT=PASS\n"
+text t_fail "SENSOR_AUDIT_VERDICT=FAIL\n"
+
+text t_idl1 "IDLE_WINDOW_WATCHDOG_SAFE window_s="
+text t_idl2 " samples="
+text t_idl3 " t0_ms="
+text t_idl4 " t1_ms="
+text t_idl5 " mean_wall_W="
+text t_idl6 " min_W="
+text t_idl7 " max_W="
+text t_idl8 " centered_5W=["
+text t_idl9 " fullbin_10W=["
+text t_comma ","
+text t_rbr "]"
+text t_tsv_pre "IDLE_PRE\t0\t0\t"
+text t_tab "\t"
+text t_tsv_tail "\t0\t0\t1\t1\n"
+
+fn o_flush to void
+u = get g_out_pos 0
+if eq u 0
+ret
+end
+p = ulong 0
+while lt p u bound 32768
+w = write 1 g_out p sub u p
+if le w 0
+break
+end
+p = add p ulong w
+end
+put g_out_pos 0 0
+end
+
+fn o_b b uchar to void
+u = get g_out_pos 0
+if ge u 32768
+o_flush
+u = get g_out_pos 0
+end
+put g_out u b
+put g_out_pos 0 add u 1
+end
+
+fn o_s s view uchar * to void
+for i ulong len s bound 4096
+o_b get s i
+end
+end
+
+fn o_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+o_b get d i
+i = add i 1
+end
+end
+
+fn o_i64 v long to void
+if lt v 0
+o_b 45
+q = div v -10
+r = rem v 10
+if lt r 0
+r = neg r
+end
+if gt q 0
+o_u64 ulong q
+end
+o_b uchar add 48 ulong r
+ret
+end
+o_u64 ulong v
+end
+
+fn o_milli v long to void
+whole = ulong 0
+frac = ulong 0
+if lt v 0
+o_b 45
+q = div v -1000
+r = rem v 1000
+if lt r 0
+r = neg r
+end
+whole = ulong q
+frac = ulong r
+else
+whole = ulong div v 1000
+frac = ulong rem v 1000
+end
+o_u64 whole
+o_b 46
+if lt frac 100
+o_b 48
+end
+if lt frac 10
+o_b 48
+end
+o_u64 frac
+end
+
+fn is_dig c uchar to bool
+if lt c 48
+ret false
+end
+ret le c 57
+end
+
+fn eq_arg1 t view uchar * n ulong to bool
+if ne n len t
+ret false
+end
+for i ulong n bound 256
+if ne get g_arg1 i get t i
+ret false
+end
+end
+ret true
+end
+
+fn parse_arg3 n ulong to long
+v = long 0
+for i ulong n bound 32
+c = get g_arg3 i
+if not is_dig c
+ret -1
+end
+v = add mul v 10 long sub c 48
+end
+ret v
+end
+
+fn next_comma p ulong lend ulong to ulong
+q = p
+while lt q lend bound 4096
+if eq get g_buf q 44
+ret q
+end
+q = add q 1
+end
+ret lend
+end
+
+fn parse_u64 s ulong lend ulong to long
+if ge s lend
+ret -1
+end
+v = long 0
+p = s
+while lt p lend bound 64
+c = get g_buf p
+if not is_dig c
+ret -1
+end
+v = add mul v 10 long sub c 48
+p = add p 1
+end
+ret v
+end
+
+fn parse_mw s ulong lend ulong to long
+if ge s lend
+ret -1
+end
+p = s
+if not is_dig get g_buf p
+ret -1
+end
+whole = long 0
+while lt p lend bound 32
+c = get g_buf p
+if eq c 46
+p = add p 1
+break
+end
+if not is_dig c
+ret -1
+end
+whole = add mul whole 10 long sub c 48
+p = add p 1
+end
+frac = long 0
+fd = long 0
+while lt p lend bound 32
+c = get g_buf p
+if not is_dig c
+ret -1
+end
+if lt fd 3
+frac = add mul frac 10 long sub c 48
+fd = add fd 1
+end
+p = add p 1
+end
+while lt fd 3 bound 4
+frac = mul frac 10
+fd = add fd 1
+end
+ret add mul whole 1000 frac
+end
+
+fn push_ring ts long wmw long gmw long gok long to void
+h = get g_r_head 0
+put g_r_ts h ts
+put g_r_wmw h wmw
+put g_r_gmw h gmw
+put g_r_gok h gok
+nh = rem add h 1 4096
+put g_r_head 0 nh
+cnt = get g_r_cnt 0
+if lt cnt 4096
+put g_r_cnt 0 add cnt 1
+end
+end
+
+fn proc_line ls ulong lend ulong to void
+if ge ls lend
+ret
+end
+if not is_dig get g_buf ls
+ret
+end
+c1 = next_comma ls lend
+ts = parse_u64 ls c1
+if lt ts 0
+ret
+end
+if lt ts 100000000000
+ts = mul ts 1000
+end
+if ge c1 lend
+ret
+end
+c2 = next_comma add c1 1 lend
+if ge c2 lend
+ret
+end
+c3 = next_comma add c2 1 lend
+wmw = parse_mw add c2 1 c3
+if lt wmw 0
+ret
+end
+gmw = long 0
+gok = long 0
+if lt c3 lend
+c4 = next_comma add c3 1 lend
+gp = parse_mw add c3 1 c4
+if ge gp 0
+gmw = gp
+gok = 1
+end
+end
+put g_st 0 add get g_st 0 1
+if eq gok 1
+put g_st 9 add get g_st 9 1
+end
+if eq wmw 0
+put g_st 7 add get g_st 7 1
+end
+if ne rem wmw 10000 0
+put g_st 6 add get g_st 6 1
+end
+hasp = get g_st 13
+if eq hasp 0
+put g_st 10 wmw
+else
+if lt wmw get g_st 10
+put g_st 10 wmw
+end
+end
+if gt wmw get g_st 11
+put g_st 11 wmw
+end
+if eq hasp 1
+prev = get g_st 12
+if lt ts prev
+put g_st 8 add get g_st 8 1
+else
+dt = sub ts prev
+put g_st 3 add get g_st 3 dt
+put g_st 4 add get g_st 4 1
+dmin = get g_st 1
+if eq dmin 0
+put g_st 1 dt
+else
+if lt dt dmin
+put g_st 1 dt
+end
+end
+if gt dt get g_st 2
+put g_st 2 dt
+end
+if gt dt MAX_GAP_MS
+put g_st 5 add get g_st 5 1
+end
+end
+end
+put g_st 12 ts
+put g_st 13 1
+push_ring ts wmw gmw gok
+end
+
+fn load_csv plen ulong to long
+fd = fopen g_arg2 0 plen 0 0
+if lt fd 0
+ret -1
+end
+tot = ulong 0
+while lt tot MAX_FILE bound 1000000
+k = read int fd g_buf tot sub MAX_FILE tot
+if lt k 0
+c0 = fclose int fd
+ret -1
+end
+if eq k 0
+break
+end
+tot = add tot ulong k
+end
+c1 = fclose int fd
+ret long tot
+end
+
+fn parse_csv blen ulong to void
+for k ulong 16
+put g_st k 0
+end
+put g_r_head 0 0
+put g_r_cnt 0 0
+p = ulong 0
+while lt p blen bound 16777216
+ls = p
+while lt p blen bound 4096
+if eq get g_buf p 10
+break
+end
+p = add p 1
+end
+lend = p
+if gt lend ls
+if eq get g_buf sub lend 1 13
+lend = sub lend 1
+end
+end
+proc_line ls lend
+if lt p blen
+p = add p 1
+end
+end
+end
+
+fn emit_audit to int
+o_s t_hdr
+o_s t_model
+rows = get g_st 0
+if eq rows 0
+o_s t_enodata
+o_flush
+ret 1
+end
+dt_cnt = get g_st 4
+dt_mean = long 0
+if gt dt_cnt 0
+dt_mean = div get g_st 3 dt_cnt
+end
+o_s t_aud1
+o_i64 rows
+o_s t_aud2
+o_i64 get g_st 1
+o_s t_aud3
+o_i64 dt_mean
+o_s t_aud4
+o_i64 get g_st 2
+o_s t_aud5
+o_i64 get g_st 5
+o_s t_aud6
+o_i64 get g_st 6
+o_s t_aud7
+o_i64 get g_st 7
+o_s t_aud8
+o_i64 get g_st 8
+o_s t_aud9
+o_i64 get g_st 9
+o_s t_aud10
+o_milli get g_st 10
+o_s t_aud11
+o_milli get g_st 11
+o_s t_nl
+ok = long 1
+if gt get g_st 5 0
+ok = 0
+end
+if gt get g_st 7 0
+ok = 0
+end
+if gt get g_st 8 0
+ok = 0
+end
+if eq ok 1
+o_s t_ok
+o_flush
+ret 0
+end
+o_s t_fail
+o_flush
+ret 1
+end
+
+fn emit_idle win_s long to int
+o_s t_hdr
+cnt = get g_r_cnt 0
+if lt cnt 2
+o_s t_enodata
+o_flush
+ret 1
+end
+head = get g_r_head 0
+last_idx = rem sub add head 4096 1 4096
+t1 = get g_r_ts last_idx
+cutoff = sub t1 mul win_s 1000
+start_idx = ulong 0
+if eq cnt 4096
+start_idx = head
+end
+sum_w = long 0
+n_w = long 0
+min_w = long 0
+max_w = long 0
+first_ts = long 0
+for i ulong cnt bound 4096
+idx = rem add start_idx i 4096
+ts = get g_r_ts idx
+if ge ts cutoff
+w = get g_r_wmw idx
+if eq n_w 0
+first_ts = ts
+min_w = w
+max_w = w
+else
+if lt w min_w
+min_w = w
+end
+if gt w max_w
+max_w = w
+end
+end
+sum_w = add sum_w w
+n_w = add n_w 1
+end
+end
+if lt n_w 2
+o_s t_enodata
+o_flush
+ret 1
+end
+mean_w = div sum_w n_w
+c_lo = long 0
+if gt mean_w 5000
+c_lo = sub mean_w 5000
+end
+f_lo = long 0
+if gt mean_w 10000
+f_lo = sub mean_w 10000
+end
+o_s t_idl1
+o_i64 win_s
+o_s t_idl2
+o_i64 n_w
+o_s t_idl3
+o_i64 first_ts
+o_s t_idl4
+o_i64 t1
+o_s t_idl5
+o_milli mean_w
+o_s t_idl6
+o_milli min_w
+o_s t_idl7
+o_milli max_w
+o_s t_idl8
+o_milli c_lo
+o_s t_comma
+o_milli add mean_w 5000
+o_s t_rbr
+o_s t_idl9
+o_milli f_lo
+o_s t_comma
+o_milli add mean_w 10000
+o_s t_rbr
+o_s t_nl
+o_s t_tsv_pre
+o_i64 first_ts
+o_s t_tab
+o_i64 first_ts
+o_s t_tab
+o_i64 t1
+o_s t_tsv_tail
+o_flush
+ret 0
+end
+
+fn main to int
+ac = argcnt
+if lt ac 3
+o_s t_usage
+o_flush
+ret 2
+end
+n1 = argread 1 g_arg1 0 256
+n2 = argread 2 g_arg2 0 512
+if or le n1 0 le n2 0
+o_s t_usage
+o_flush
+ret 2
+end
+blen = load_csv ulong n2
+if le blen 0
+o_s t_eopen
+o_flush
+ret 2
+end
+parse_csv ulong blen
+if eq_arg1 t_m_aud ulong n1
+ret emit_audit
+end
+if eq_arg1 t_m_idl ulong n1
+win_s = long 60
+if ge ac 4
+n3 = argread 3 g_arg3 0 64
+if gt n3 0
+p3 = parse_arg3 ulong n3
+if gt p3 0
+win_s = p3
+end
+end
+end
+ret emit_idle win_s
+end
+o_s t_usage
+o_flush
+ret 2
+end
