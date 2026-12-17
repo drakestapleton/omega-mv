@@ -35,6 +35,8 @@ make -sf proof.mk check EVROOT="$EVROOT" STORE="$STORE" KERNEL="$KERNEL"
 
 Equal score functions yield equal outputs from a common deterministic selector. If the margin on an exact shifted integer grid exceeds the possible combined loss and gain, a strictly positive margin remains. Establishing the actual floating-point bounds, reading weights correctly and preserving the operands are separate obligations. The proof says nothing about factual correctness.
 
+For Q36 Tile state snapshots and the separate final-row rounding experiment, see [the T3 protocol](specs/TILE.md).
+
 ## An independent reference on Linux
 
 Use the text-only Qwen3.6-35B-A3B-FP8 checkpoint in the exact layout listed in the [physical manifest](../../docs/evidence/q36-tile-t01-20261217/checkpoint.sha256). Its profile digest is `96c64deb232afa67ca0133ce0fb52a87a408ad967913e84b3596e02619952df0`. Hash every listed file, including configuration, tokenizer and template, before and after a run. `index` parses a single safetensors file and reports its names, offsets, types and shapes. The optional `split` argument copies each payload to a fresh file for independent hashing. The parser targets this layout.
