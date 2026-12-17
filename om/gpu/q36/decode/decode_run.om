@@ -292,6 +292,9 @@ text qdSufMtp "/mtp.safetensors"
 text qdSufLay "/layers-"
 text qdSufSt ".safetensors"
 
+global qdNumerical ulong 1
+global qdAsyncPos ulong 1
+
 fn qdPrint s view uchar * to void
 r = write 1 s 0 len s
 end
@@ -576,7 +579,7 @@ if not ok
 exit 4
 end
 q36Done
-note 21: gdn_step_real_bf16
+note 21: fused FP32 GDN, four 128-thread groups per head
 p = mul div add get qdCodePos 0 255 256 256
 put qdEntry 21 p
 put qdCodePos 0 p
@@ -1100,7 +1103,10 @@ for j ulong 224
 gbemit get gbcb j
 end
 n = get gbused 0
-r = mapwrite get qdPktMap 0 off gbcmd 0 n
+if ne mapwrite get qdPktMap 0 off gbcmd 0 n long n
+put qdPktPos 0 2000001
+ret
+end
 put qdPktPos 0 n
 end
 
@@ -1197,10 +1203,25 @@ put qdPreBytes slot add pos n
 ret true
 end
 
+fn qdClearSignals to bool
+if ne mapset get gbmem 2 8192 4 0 0
+ret false
+end
+if ne mapset get gbmem 3 0 4 0 0
+ret false
+end
+ret eq mapset get gbmem 3 16 4 0 0
+end
+
 fn qdKickPre slot ulong to bool
-r = mapset get gbmem 2 8192 4 0
-r = mapset get gbmem 3 0 4 0
-r = mapset get gbmem 3 16 4 0
+if eq slot 2
+if ne mapset get qdWork 0 qdO QDI_OUT_TOK 4 999999 0
+ret false
+end
+end
+if not qdClearSignals
+ret false
+end
 off = get qdPreOff slot
 nb = get qdPreBytes slot
 ret nvsend get qdPktMap 0 off uint div nb 4
@@ -1248,9 +1269,9 @@ if ne mapwrite get qdPktMap 0 dstOff gbcmd 0 n long n
 ret false
 end
 tot = add pos n
-r = mapset get gbmem 2 8192 4 0
-r = mapset get gbmem 3 0 4 0
-r = mapset get gbmem 3 16 4 0
+if not qdClearSignals
+ret false
+end
 if not nvsend get qdPktMap 0 get qdPktOff 0 uint div tot 4
 ret false
 end
@@ -2002,6 +2023,9 @@ note =========================================================================
 note CPU exact FP32 helpers (RMSNorm, GDN, Full-Attn, Router, SwiGLU)
 note =========================================================================
 fn qdLoadEmbed tid ulong to bool
+if ge tid QD_VOCAB
+ret false
+end
 off = add QD_EMB_OFF mul tid 4096
 if ne pread get qdOutFd 0 qdIoBuf 0 4096 long off 4096
 ret false
@@ -2026,7 +2050,7 @@ end
 fn qdEmitGdnTail L ulong gdnIdx ulong to bool
 wbase = qdLayerWVa L
 sbase = qdLayerSVa L
-note Fused decay/beta + 2x-unrolled exact FP32 GDN state (kid 21, 30 KiB SMEM cache, -30 launches!)
+note Fused FP32 GDN, 3200 bytes shared: Q/K, four partials per column and RMS scratch.
 qdPtr qdW QDI_QKV
 qdPtr qdW QDI_Z
 qdPtr qdW QDI_AB
@@ -2074,7 +2098,114 @@ eo = qdW QDI_SHOUT
 ret qdEmitFp8 ei ew es eo 512 2048
 end
 
+note Distinguish an invalid distribution from an absent completion fence or failed read.
+
+fn qdInvalid to ulong
+put qdNumerical 0 1
+ret 999999
+end
+
+fn qdFinite v f32 to bool
+ret ne and bitcast uint v 2139095040 2139095040
+end
+
+fn qdDistribution a view f32 * to ulong
+n = len a
+if or lt n 2 gt n QD_VOCAB
+ret qdInvalid
+end
+best = ulong 0
+different = false
+for j ulong n bound 248320
+v = get a j
+if not qdFinite v
+ret qdInvalid
+end
+if ne v get a 0
+different = true
+end
+if gt v get a best
+best = j
+end
+end
+if not different
+ret qdInvalid
+end
+ret best
+end
+
+fn qdHiddenOK m long off ulong to bool
+if ne mapread m off qdIoBuf 0 8192 8192
+ret false
+end
+for j ulong QD_H
+put qdXn j qdGetF32Io mul j 4
+end
+ret lt qdDistribution qdXn QD_H
+end
+
+fn qdCheckedCandidate to ulong
+for j ulong 128
+id = ulong get qdCandIds j
+if ge id QD_VOCAB
+ret qdInvalid
+end
+note Kernel 7 emits two distinct winners for each of 64 disjoint vocabulary partitions.
+if ne div id 3880 rem j 64
+ret qdInvalid
+end
+if ge j 64
+if eq get qdCandIds j get qdCandIds sub j 64
+ret qdInvalid
+end
+end
+end
+idx = qdDistribution qdCandLog
+if ge idx 128
+ret 999999
+end
+ret ulong get qdCandIds idx
+end
+
+fn qdPick to ulong
+if not qdReadCandIds
+ret 999999
+end
+if not qdReadF32 get qdWork 0 qdO QDI_CLOG 12 128
+ret 999999
+end
+ret qdCheckedCandidate
+end
+
+fn qdParityOK expected ulong to bool
+if ge expected QD_VOCAB
+ret false
+end
+if ne qdCheckedCandidate expected
+ret false
+end
+if ge qdDistribution qdLogW4 QD_VOCAB
+ret false
+end
+bfId = qdDistribution qdLogBf
+if ne bfId expected
+qdPrint qdMsgParBad
+qdPrintU bfId
+qdPrint qdMsgEq
+qdPrintU expected
+qdPrint qdMsgRp
+ret false
+end
+ret true
+end
+
 fn qdLmCheckParity bestId ulong to bool
+if not qdHiddenOK get qdWork 0 qdO QDI_XN
+ret false
+end
+if not qdReadF32 get qdWork 0 qdO QDI_LOGW4 10 QD_VOCAB
+ret false
+end
 qdPktStart
 if not qdEmitBf16 qdW QDI_XN mapaddr get qdLmBf16 0 qdW QDI_LOGBF uint QD_H uint QD_VOCAB
 ret false
@@ -2085,25 +2216,13 @@ end
 if not qdReadF32 get qdWork 0 qdO QDI_LOGBF 11 QD_VOCAB
 ret false
 end
-bfId = ulong 0
-bfMax = get qdLogBf 0
-for v ulong QD_VOCAB
-if gt get qdLogBf v bfMax
-bfMax = get qdLogBf v
-bfId = v
+if not qdParityOK bestId
+put qdNumerical 0 1
+ret false
 end
-end
-if eq bfId bestId
 qdPrint qdMsgParOk
 qdPrintU bestId
 qdPrint qdMsgRp
-else
-qdPrint qdMsgParBad
-qdPrintU bfId
-qdPrint qdMsgEq
-qdPrintU bestId
-qdPrint qdMsgRp
-end
 ret true
 end
 
@@ -2288,7 +2407,11 @@ gdnKid = ulong 21
 if eq get qdUseGdnBf16 0 1
 gdnKid = ulong 46
 end
-if not qdPktEmitGy gdnKid 32 1 128
+threads = uint 512
+if eq gdnKid 46
+threads = uint 128
+end
+if not qdPktEmitGy gdnKid 32 1 threads
 ret false
 end
 if not qdEmitW4Gemv4R qdW QDI_Y add d4 14155776 add d4 18350080 qdW QDI_AOUT 4096 2048
@@ -2621,18 +2744,32 @@ fn qdSnapTrace to bool
 ret eq mapread get qdWork 0 qdO QDI_TRACE qdTraceSnap 0 2560 2560
 end
 
-fn qdReadOutTok to ulong
-if ne mapread get qdWork 0 qdO QDI_OUT_TOK qdIoBuf 0 4 4
+fn qdCheckOutput raw ulong winner ulong pos ulong expected ulong to ulong
+if or ge raw QD_VOCAB ne pos expected
 ret 999999
 end
-b0 = uint get qdIoBuf 0
-b1 = shl uint get qdIoBuf 1 8
-b2 = shl uint get qdIoBuf 2 16
-b3 = shl uint get qdIoBuf 3 24
-ret ulong or or b0 b1 or b2 b3
+if ne raw winner
+ret 999999
+end
+ret raw
+end
+
+fn qdReadOutTok to ulong
+m = get qdWork 0
+raw = ulong mapget m qdO QDI_OUT_TOK 4
+pos = ulong mapget m qdO QDI_POS 4
+if not qdHiddenOK m qdO QDI_XN
+ret 999999
+end
+result = qdCheckOutput raw qdPick pos get qdAsyncPos 0
+if lt result QD_VOCAB
+put qdAsyncPos 0 add pos 1
+end
+ret result
 end
 
 fn qdPrepAsyncDecode tid ulong pos ulong to bool
+put qdAsyncPos 0 add pos 1
 if not qdLoadEmbed tid
 ret false
 end
@@ -2706,19 +2843,12 @@ if not qdReplayPre 0
 ret 999999
 end
 qdUpdateArboris
-if not qdReadCandIds
+if not qdHiddenOK get qdWork 0 qdO QDI_XN
 ret 999999
 end
-if not qdReadF32 get qdWork 0 qdO QDI_CLOG 12 128
+bestId = qdPick
+if ge bestId QD_VOCAB
 ret 999999
-end
-bestId = ulong get qdCandIds 0
-bestLog = get qdCandLog 0
-for j ulong 128
-if gt get qdCandLog j bestLog
-bestLog = get qdCandLog j
-bestId = ulong get qdCandIds j
-end
 end
 if checkParity
 if not qdLmCheckParity bestId
@@ -3144,23 +3274,20 @@ qdArg uint div nBytes 16
 ret qdPktEmitGy 64 256 1 256
 end
 
-fn qdResetState to void
+fn qdTryReset to bool
 qdPktStart
-ok1 = qdEmitZeroU32 get qdGdnStateVa 0 62914560
-ok2 = qdEmitZeroU32 get qdGdnTailVa 0 2949120
-if and ok1 ok2
-if qdPktRun
-ret
+if not qdEmitZeroU32 get qdGdnStateVa 0 62914560
+ret false
 end
+if not qdEmitZeroU32 get qdGdnTailVa 0 2949120
+ret false
 end
-for i ulong 65536
-put qdIoBuf i 0
+ret qdPktRun
 end
-for z ulong 960
-r = mapwrite get qdGdnStateMap 0 mul z 65536 qdIoBuf 0 65536
-end
-for z ulong 45
-r = mapwrite get qdGdnTailMap 0 mul z 65536 qdIoBuf 0 65536
+
+fn qdResetState to void
+if not qdTryReset
+exit 29
 end
 end
 
