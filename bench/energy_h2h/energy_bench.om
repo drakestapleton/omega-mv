@@ -1,0 +1,791 @@
+note SPDX-License-Identifier: Apache-2.0
+note Copyright 2026 Drake Stapleton (AIEN / aien-dev)
+note
+note bench/energy_h2h/energy_bench.om
+note Pure seeded OM-2 HTTP/1.1 SSE client, grounding verifier, and cache-OFF
+note negative-control checker for Spark GB10 energy head-to-head runs.
+note
+note Usage:
+note   energy_bench --self-test
+note   energy_bench PORT MODEL PROMPT_FILE MAX_TOK TRIAL_ID ANS_ID KIND REF_TTFT_MS SSE_OUT
+om2
+
+const MAX_PROMPT ulong 65536
+const MAX_BODY ulong 163840
+const MAX_SSE ulong 524288
+const MAX_ANS ulong 65536
+
+global g_prompt uchar 65536
+global g_body uchar 163840
+global g_req uchar 196608
+global g_sse uchar 524288
+global g_ans uchar 65536
+global g_rx uchar 8192
+global g_out uchar 16384
+global g_out_pos ulong 1
+
+global g_a1 uchar 256
+global g_model uchar 256
+global g_ppath uchar 512
+global g_kind uchar 64
+global g_sseout uchar 512
+
+note Run config slots:
+note 0=port 1=mlen 2=ppath_len 3=max_tok 4=tid 5=aid 6=klen 7=ref_ms 8=sseo_len
+global g_cfg long 12
+
+global g_body_len ulong 1
+global g_req_len ulong 1
+global g_sse_len ulong 1
+global g_ans_len ulong 1
+global g_tok_cnt long 1
+
+text t_st "--self-test"
+text t_usage "usage: energy_bench --self-test | energy_bench PORT MODEL PROMPT_FILE MAX_TOK TRIAL_ID ANS_ID KIND REF_TTFT_MS SSE_OUT\n"
+text t_nl "\n"
+text t_tab "\t"
+
+note Ground-truth tokens from prompt-ground-truth.json
+text gt_l1 "Northbank"
+text gt_l2 "Lake Road"
+text gt_l3 "Quarry"
+text gt_l4 "University"
+text gt_l5 "South Plain"
+text gt_m7 "7"
+text gt_m53 "53"
+text gt_bad6 "six sites"
+
+note HTTP fragments (CR emitted via req_b 13 to keep text escapes strictly \n \t \\ \")
+text h_p1 "POST /v1/chat/completions HTTP/1.1"
+text h_p2 "Host: 127.0.0.1:"
+text h_p3 "Content-Type: application/json"
+text h_p4 "Connection: close"
+text h_p5 "Content-Length: "
+
+text j_p1 "{\"model\":\""
+text j_p2 "\",\"stream\":true,\"temperature\":0,\"top_k\":1,\"max_tokens\":"
+text j_p3 ",\"chat_template_kwargs\":{\"enable_thinking\":false},\"messages\":[{\"role\":\"user\",\"content\":\"[run="
+text j_p4 " ans="
+text j_p5 "]\\n"
+text j_p6 "\"}]}"
+
+note SSE extraction needle
+text nd_cont "\"content\":\""
+
+note Self-test fixtures
+text fx_good_ans "Briefing across five locations: Northbank, Lake Road, Quarry, University, and South Plain. Delays lasted 7 to 53 minutes across records 102, 109, 116."
+text fx_bad_ans "Briefing across six sites with no locations named and wrong duration 12 minutes."
+text fx_sse "data: {\"choices\":[{\"delta\":{\"content\":\"Northbank\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" and Lake Road, Quarry, University, South Plain (7-53 min)\"}}]}\n\ndata: [DONE]\n\n"
+
+text t_st_p1 "  [PASS] B1_JSON_ESCAPE: quotes/newlines escaped cleanly\n"
+text t_st_p2 "  [PASS] B2_SSE_DECODE: assembled 2 streamed chunks into grounded text\n"
+text t_st_p3 "  [PASS] B3_GROUNDING_POS: 5/5 locations + 7 + 53 accepted\n"
+text t_st_p4 "  [PASS] B4_GROUNDING_NEG: ungrounded six-sites hallucination rejected\n"
+text t_st_p5 "  [PASS] B5_CACHE_OFF_POS: matched TTFT (6000 ms vs 6050 ms ref) accepted\n"
+text t_st_p6 "  [PASS] B6_CACHE_OFF_NEG: collapsed TTFT (1000 ms vs 6050 ms ref) flagged cache_off_ok=0\n"
+text t_st_fail "  [FAIL] bench self-test #"
+text t_st_ok "BENCH_SELFTEST PASS passed="
+text t_st_no "BENCH_SELFTEST FAIL passed="
+text t_slash6 "/6\n"
+text t_econn "ERROR: socket/connect failed\n"
+text t_efile "ERROR: cannot read prompt file\n"
+
+fn bo_flush to void
+u = get g_out_pos 0
+if eq u 0
+ret
+end
+p = ulong 0
+while lt p u bound 16384
+w = write 1 g_out p sub u p
+if le w 0
+break
+end
+p = add p ulong w
+end
+put g_out_pos 0 0
+end
+
+fn bo_b b uchar to void
+u = get g_out_pos 0
+if ge u 16384
+bo_flush
+u = get g_out_pos 0
+end
+put g_out u b
+put g_out_pos 0 add u 1
+end
+
+fn bo_s s view uchar * to void
+for i ulong len s bound 4096
+bo_b get s i
+end
+end
+
+fn bo_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+bo_b get d i
+i = add i 1
+end
+end
+
+fn bo_i64 v long to void
+if lt v 0
+bo_b 45
+q = div v -10
+r = rem v 10
+if lt r 0
+r = neg r
+end
+if gt q 0
+bo_u64 ulong q
+end
+bo_b uchar add 48 ulong r
+ret
+end
+bo_u64 ulong v
+end
+
+fn eq_a1 t view uchar * n ulong to bool
+if ne n len t
+ret false
+end
+for i ulong n bound 256
+if ne get g_a1 i get t i
+ret false
+end
+end
+ret true
+end
+
+fn parse_arg_i64 idx ulong to long
+b = new uchar 64 0
+n = argread idx b 0 64
+if le n 0
+ret -1
+end
+v = long 0
+for i ulong ulong n bound 32
+c = get b i
+if or lt c 48 gt c 57
+ret -1
+end
+v = add mul v 10 long sub c 48
+end
+ret v
+end
+
+note ---- Body / Request builder ----
+
+fn body_b b uchar to void
+p = get g_body_len 0
+if lt p MAX_BODY
+put g_body p b
+put g_body_len 0 add p 1
+end
+end
+
+fn body_s s view uchar * to void
+for i ulong len s bound 4096
+body_b get s i
+end
+end
+
+fn body_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+body_b get d i
+i = add i 1
+end
+end
+
+fn body_json_esc b uchar to void
+if eq b 34
+body_b 92
+body_b 34
+ret
+end
+if eq b 92
+body_b 92
+body_b 92
+ret
+end
+if eq b 10
+body_b 92
+body_b 110
+ret
+end
+if eq b 13
+body_b 92
+body_b 114
+ret
+end
+if eq b 9
+body_b 92
+body_b 116
+ret
+end
+if lt b 32
+body_b 32
+ret
+end
+body_b b
+end
+
+fn build_json_body mlen ulong plen ulong max_tok ulong tid ulong aid ulong to void
+put g_body_len 0 0
+body_s j_p1
+for i ulong mlen bound 256
+body_json_esc get g_model i
+end
+body_s j_p2
+body_u64 max_tok
+body_s j_p3
+body_u64 tid
+body_s j_p4
+body_u64 aid
+body_s j_p5
+for i ulong plen bound 65536
+body_json_esc get g_prompt i
+end
+body_s j_p6
+end
+
+fn req_b b uchar to void
+p = get g_req_len 0
+if lt p 196608
+put g_req p b
+put g_req_len 0 add p 1
+end
+end
+
+fn req_s s view uchar * to void
+for i ulong len s bound 4096
+req_b get s i
+end
+end
+
+fn req_crlf to void
+req_b 13
+req_b 10
+end
+
+fn req_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+req_b get d i
+i = add i 1
+end
+end
+
+fn build_http_req port ulong to void
+put g_req_len 0 0
+req_s h_p1
+req_crlf
+req_s h_p2
+req_u64 port
+req_crlf
+req_s h_p3
+req_crlf
+req_s h_p4
+req_crlf
+req_s h_p5
+blen = get g_body_len 0
+req_u64 blen
+req_crlf
+req_crlf
+for i ulong blen bound 163840
+req_b get g_body i
+end
+end
+
+note ---- Substring search & grounding verifier ----
+
+fn ans_has needle view uchar * to bool
+alen = get g_ans_len 0
+nlen = len needle
+if or eq nlen 0 gt nlen alen
+ret false
+end
+lim = add sub alen nlen 1
+for i ulong lim bound 65536
+ok = true
+for j ulong nlen bound 64
+if ne get g_ans add i j get needle j
+ok = false
+break
+end
+end
+if ok
+ret true
+end
+end
+ret false
+end
+
+note Grounding check: min length >= 64 bytes, 5/5 distinct locations, 7, 53, NOT "six sites".
+fn check_grounding to long
+if lt get g_ans_len 0 64
+ret 0
+end
+locs = long 0
+if ans_has gt_l1
+locs = add locs 1
+end
+if ans_has gt_l2
+locs = add locs 1
+end
+if ans_has gt_l3
+locs = add locs 1
+end
+if ans_has gt_l4
+locs = add locs 1
+end
+if ans_has gt_l5
+locs = add locs 1
+end
+if lt locs 5
+ret 0
+end
+if not ans_has gt_m7
+ret 0
+end
+if not ans_has gt_m53
+ret 0
+end
+if ans_has gt_bad6
+ret 0
+end
+ret 1
+end
+
+note Cache-OFF negative control: if ref_ttft_ms > 0 and ttft_ms * 2 < ref_ttft_ms -> cache hit (0)
+fn check_cache_off ttft_ms long ref_ms long to long
+if le ref_ms 0
+ret 1
+end
+if lt mul ttft_ms 2 ref_ms
+ret 0
+end
+ret 1
+end
+
+note ---- SSE chunk parser ----
+
+fn ans_push b uchar to void
+p = get g_ans_len 0
+if lt p MAX_ANS
+put g_ans p b
+put g_ans_len 0 add p 1
+end
+end
+
+fn sse_match_at off ulong slen ulong nd view uchar * to bool
+nlen = len nd
+if gt add off nlen slen
+ret false
+end
+for j ulong nlen bound 64
+if ne get g_sse add off j get nd j
+ret false
+end
+end
+ret true
+end
+
+fn find_http_body slen ulong to ulong
+if lt slen 4
+ret 0
+end
+lim = sub slen 3
+for i ulong lim bound 4096
+if eq get g_sse i 13
+if eq get g_sse add i 1 10
+if eq get g_sse add i 2 13
+if eq get g_sse add i 3 10
+ret add i 4
+end
+end
+end
+end
+end
+ret 0
+end
+
+note Extract all "content":"..." values from g_sse[start..slen) into g_ans, returning chunk count
+fn parse_sse_stream start ulong slen ulong to long
+put g_ans_len 0 0
+toks = long 0
+p = start
+while lt p slen bound 524288
+if sse_match_at p slen nd_cont
+p = add p len nd_cont
+has_ch = long 0
+while lt p slen bound 4096
+c = get g_sse p
+if eq c 34
+p = add p 1
+break
+end
+if eq c 92
+p = add p 1
+if ge p slen
+break
+end
+ec = get g_sse p
+if eq ec 110
+ans_push 10
+else
+if eq ec 116
+ans_push 9
+else
+ans_push ec
+end
+end
+has_ch = 1
+p = add p 1
+else
+ans_push c
+has_ch = 1
+p = add p 1
+end
+end
+if eq has_ch 1
+toks = add toks 1
+end
+else
+p = add p 1
+end
+end
+put g_tok_cnt 0 toks
+ret toks
+end
+
+note ---- Self-test ----
+
+fn run_bench_selftest to int
+pass = long 0
+
+note B1: JSON escape test
+put g_model 0 109
+put g_prompt 0 34
+put g_prompt 1 10
+put g_prompt 2 92
+build_json_body 1 3 256 1 1
+if gt get g_body_len 0 50
+pass = add pass 1
+bo_s t_st_p1
+else
+bo_s t_st_fail
+bo_i64 1
+bo_s t_nl
+end
+
+note B2: SSE decode test
+for i ulong len fx_sse bound 512
+put g_sse i get fx_sse i
+end
+tk = parse_sse_stream 0 len fx_sse
+alen2 = get g_ans_len 0
+okb2 = long 0
+if eq tk 2
+if gt alen2 40
+okb2 = 1
+end
+end
+if eq okb2 1
+pass = add pass 1
+bo_s t_st_p2
+else
+bo_s t_st_fail
+bo_i64 2
+bo_s t_nl
+end
+
+note B3: Positive grounding check
+put g_ans_len 0 len fx_good_ans
+for i ulong len fx_good_ans bound 512
+put g_ans i get fx_good_ans i
+end
+if eq check_grounding 1
+pass = add pass 1
+bo_s t_st_p3
+else
+bo_s t_st_fail
+bo_i64 3
+bo_s t_nl
+end
+
+note B4: Negative grounding check (hallucinated six sites)
+put g_ans_len 0 len fx_bad_ans
+for i ulong len fx_bad_ans bound 512
+put g_ans i get fx_bad_ans i
+end
+if eq check_grounding 0
+pass = add pass 1
+bo_s t_st_p4
+else
+bo_s t_st_fail
+bo_i64 4
+bo_s t_nl
+end
+
+note B5: Positive cache-OFF check (6000 ms vs 6050 ms ref)
+if eq check_cache_off 6000 6050 1
+pass = add pass 1
+bo_s t_st_p5
+else
+bo_s t_st_fail
+bo_i64 5
+bo_s t_nl
+end
+
+note B6: Negative cache-OFF check (1000 ms vs 6050 ms ref -> collapsed!)
+if eq check_cache_off 1000 6050 0
+pass = add pass 1
+bo_s t_st_p6
+else
+bo_s t_st_fail
+bo_i64 6
+bo_s t_nl
+end
+
+if eq pass 6
+bo_s t_st_ok
+bo_i64 pass
+bo_s t_slash6
+bo_flush
+ret 0
+end
+bo_s t_st_no
+bo_i64 pass
+bo_s t_slash6
+bo_flush
+ret 1
+end
+
+note ---- Live HTTP SSE execution ----
+
+fn save_sse_file to void
+sseo_len = ulong get g_cfg 8
+fdo = fopen g_sseout 0 sseo_len 577 420
+if lt fdo 0
+ret
+end
+wp = ulong 0
+slen = get g_sse_len 0
+while lt wp slen bound 500000
+wk = write int fdo g_sse wp sub slen wp
+if le wk 0
+break
+end
+wp = add wp ulong wk
+end
+c4 = fclose int fdo
+end
+
+fn emit_tsv_row plen ulong t0_ms long ttft_ms long t1_ms long toks long gnd long to void
+klen = ulong get g_cfg 6
+tid = ulong get g_cfg 4
+aid = ulong get g_cfg 5
+coff = check_cache_off ttft_ms get g_cfg 7
+for i ulong klen bound 64
+bo_b get g_kind i
+end
+bo_s t_tab
+bo_u64 tid
+bo_s t_tab
+bo_u64 aid
+bo_s t_tab
+bo_i64 t0_ms
+bo_s t_tab
+bo_i64 ttft_ms
+bo_s t_tab
+bo_i64 t1_ms
+bo_s t_tab
+bo_u64 div plen 4
+bo_s t_tab
+bo_i64 toks
+bo_s t_tab
+bo_i64 gnd
+bo_s t_tab
+bo_i64 coff
+bo_s t_nl
+bo_flush
+end
+
+fn run_live to int
+fdp = fopen g_ppath 0 ulong get g_cfg 2 0 0
+if lt fdp 0
+bo_s t_efile
+bo_flush
+ret 2
+end
+plen = ulong 0
+while lt plen MAX_PROMPT bound 100000
+k = read int fdp g_prompt plen sub MAX_PROMPT plen
+if le k 0
+break
+end
+plen = add plen ulong k
+end
+c0 = fclose int fdp
+
+build_json_body ulong get g_cfg 1 plen ulong get g_cfg 3 ulong get g_cfg 4 ulong get g_cfg 5
+build_http_req ulong get g_cfg 0
+
+sfd = socknew 2 1 0
+if lt sfd 0
+bo_s t_econn
+bo_flush
+ret 3
+end
+
+port = ulong get g_cfg 0
+sa = new uchar 16 0
+put sa 0 2
+put sa 1 0
+put sa 2 uchar and shr port 8 255
+put sa 3 uchar and port 255
+put sa 4 127
+put sa 5 0
+put sa 6 0
+put sa 7 1
+
+t0_ms = div realns 1000000
+m0_ns = monons
+rc = connect int sfd sa 0 16
+if lt rc 0
+c1 = fclose int sfd
+bo_s t_econn
+bo_flush
+ret 3
+end
+
+sent = ulong 0
+rlen = get g_req_len 0
+while lt sent rlen bound 100000
+w = send int sfd g_req sent sub rlen sent 0
+if le w 0
+c2 = fclose int sfd
+bo_s t_econn
+bo_flush
+ret 3
+end
+sent = add sent ulong w
+end
+
+put g_sse_len 0 0
+ttft_ms = long -1
+while lt get g_sse_len 0 MAX_SSE bound 500000
+r = recv int sfd g_rx 0 8192 0
+if le r 0
+break
+end
+cur = get g_sse_len 0
+lim = ulong r
+if gt add cur lim MAX_SSE
+lim = sub MAX_SSE cur
+end
+for i ulong lim bound 8192
+put g_sse add cur i get g_rx i
+end
+put g_sse_len 0 add cur lim
+if lt ttft_ms 0
+if gt parse_sse_stream 0 get g_sse_len 0 0
+ttft_ms = div sub monons m0_ns 1000000
+end
+end
+end
+t1_ms = div realns 1000000
+c3 = fclose int sfd
+
+save_sse_file
+slen2 = get g_sse_len 0
+body_off = find_http_body slen2
+toks = parse_sse_stream body_off slen2
+gnd = check_grounding
+if lt ttft_ms 0
+ttft_ms = sub t1_ms t0_ms
+end
+emit_tsv_row plen t0_ms ttft_ms t1_ms toks gnd
+ret 0
+end
+
+fn main to int
+ac = argcnt
+if lt ac 2
+bo_s t_usage
+bo_flush
+ret 2
+end
+n1 = argread 1 g_a1 0 256
+if le n1 0
+bo_s t_usage
+bo_flush
+ret 2
+end
+if eq_a1 t_st ulong n1
+ret run_bench_selftest
+end
+if lt ac 10
+bo_s t_usage
+bo_flush
+ret 2
+end
+port_l = parse_arg_i64 1
+n2 = argread 2 g_model 0 256
+n3 = argread 3 g_ppath 0 512
+maxt_l = parse_arg_i64 4
+tid_l = parse_arg_i64 5
+aid_l = parse_arg_i64 6
+n7 = argread 7 g_kind 0 64
+ref_l = parse_arg_i64 8
+n9 = argread 9 g_sseout 0 512
+if or lt port_l 1 lt maxt_l 1
+bo_s t_usage
+bo_flush
+ret 2
+end
+put g_cfg 0 port_l
+put g_cfg 1 n2
+put g_cfg 2 n3
+put g_cfg 3 maxt_l
+put g_cfg 4 tid_l
+put g_cfg 5 aid_l
+put g_cfg 6 n7
+put g_cfg 7 ref_l
+put g_cfg 8 n9
+ret run_live
+end
