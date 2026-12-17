@@ -1,0 +1,376 @@
+note Q36-specific Tile recipes for SM121, composed after ir.om and the
+note instruction builders. IDs are separate from the portable tilec catalog.
+note M,N,K are the per-CTA tile dimensions, not the full tensor shape.
+note All stages form one ordered chain. Each stage lowers into a contiguous
+note range of the same Q36 instruction buffer. No legacy kernel dispatch.
+const TQ_NS ulong 0x51360000
+global tqReady ulong 65
+global tqWords ulong 65
+global tqThreads ulong 65
+global tqShared ulong 65
+global tqRows ulong 65
+global tqBatch ulong 65
+global tqDigest uchar 2080
+
+fn tqOwn k ulong to bool
+  if or eq k 0 or eq k 1 or eq k 10 or eq k 23 or eq k 24 eq k 25
+    ret true
+  end
+  ret or eq k 26 or eq k 27 or eq k 29 or eq k 40 or eq k 41 eq k 60
+end
+
+fn tqNode prim ulong m ulong n ulong k ulong flags ulong to void
+  stage = get ti_ncnt 0
+  dep = TI_NO_DEP
+  if gt stage 0
+    dep = sub stage 1
+  end
+  i = ti_add_node prim stage m n k
+  ti_set_node_meta i 0 get ti_req_smem 0 flags dep
+end
+
+fn tqConfig slot ulong words ulong threads ulong smem ulong to void
+  put tqWords slot words
+  put tqThreads slot threads
+  put tqShared slot smem
+  note These lowerings reserve R0..R61 across all stages. They use fixed
+  note register numbers, with no additional stage-local allocation.
+  put ti_acc_regs 0 62
+  ti_set_reqs smem 0 32 0 0
+end
+
+fn tqRecipe slot ulong to bool
+  tiReset
+  if not tqOwn slot
+    ret false
+  end
+  put ti_op_id 0 add TQ_NS slot
+  note Decode. Stage the vector, stream packed weights, reduce in warp order.
+  if or eq slot 0 or eq slot 1 eq slot 24
+    rows = ulong 32
+    stepK = ulong 256
+    if eq slot 0
+      tqConfig slot 8 256 16384
+    end
+    if eq slot 1
+      tqConfig slot 12 256 17472
+      stepK = ulong 512
+    end
+    if eq slot 24
+      tqConfig slot 7 256 8192
+      rows = ulong 8
+      stepK = ulong 2048
+    end
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 rows stepK TI_NF_PERSISTENT
+    tqNode TI_PRIM_BIT_UNPACK 1 rows stepK TI_NF_BITSHIFT
+    tqNode TI_PRIM_ORDERED_REDUCE 1 rows 32 0
+    ret true
+  end
+  note Prefill. Four warps cooperate on 32 tokens by 64 output channels.
+  if or eq slot 29 eq slot 60
+    if eq slot 29
+      tqConfig slot 9 128 2048
+    else
+      tqConfig slot 17 128 3072
+    end
+    put ti_req_mma 0 MMA_16816_BF16
+    tqNode TI_PRIM_BIT_UNPACK 32 64 32 TI_NF_BITSHIFT
+    tqNode TI_PRIM_SYSTOLIC_MMA 32 64 32 0
+    tqNode TI_PRIM_PERSISTENT_LOOP 32 64 32 0
+    ret true
+  end
+  if or eq slot 25 eq slot 41
+    if eq slot 25
+      tqConfig slot 12 128 512
+      tqNode TI_PRIM_ORDERED_REDUCE 1 2048 128 0
+    else
+      tqConfig slot 6 256 0
+      tqNode TI_PRIM_PERSISTENT_LOOP 1 2048 256 0
+    end
+    tqNode TI_PRIM_BIT_UNPACK 1 2048 2 TI_NF_BITSHIFT
+    ret true
+  end
+  if eq slot 27
+    tqConfig slot 5 256 0
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 256 2 0
+    tqNode TI_PRIM_BIT_UNPACK 1 256 2 TI_NF_BITSHIFT
+    ret true
+  end
+  note RMSNorm after optional residual addition or a nine-expert fold.
+  experts = ulong 1
+  if or eq slot 23 eq slot 40
+    experts = ulong 9
+  end
+  if eq slot 10
+    tqConfig slot 9 256 64
+  else
+    if eq slot 23
+      tqConfig slot 11 256 64
+    else
+      tqConfig slot 11 256 32
+    end
+  end
+  tqNode TI_PRIM_PERSISTENT_LOOP 1 2048 experts 0
+  tqNode TI_PRIM_ORDERED_REDUCE 1 2048 256 TI_NF_RMSNORM
+  ret true
+end
+
+note Dispatch the actual instruction-building stages from the graph.
+fn tqLowerNode slot ulong i ulong to bool
+  prim = tiNGet i TI_F_PRIM
+  m = tiNGet i TI_F_M
+  n = tiNGet i TI_F_N
+  k = tiNGet i TI_F_K
+  lanes = get tqThreads slot
+  if eq prim TI_PRIM_SYSTOLIC_MMA
+    if eq slot 60
+      qDenseMma k
+    else
+      qBatchMma k 2048
+    end
+    ret true
+  end
+  if eq prim TI_PRIM_ORDERED_REDUCE
+    if eq slot 25
+      qhChoose k
+      ret true
+    end
+    if eq tiNGet i TI_F_FLAGS TI_NF_RMSNORM
+      if eq slot 10
+        qRmsFinish div n k k
+      else
+        if eq slot 23
+          qMoeNorm div n k k
+        else
+          qPreRmsPackTail
+        end
+      end
+      ret true
+    end
+    if eq slot 0
+      qBf16Reduce div n div lanes k
+    else
+      if eq slot 1
+        qFp8Reduce div k 2
+      else
+        qOneReduce div k 2
+      end
+    end
+    ret true
+  end
+  if eq prim TI_PRIM_BIT_UNPACK
+    if eq slot 0
+      qBf16Dot n k
+    end
+    if eq slot 1
+      qFp8Dot n k sub get ti_req_smem 0 16384
+    end
+    if eq slot 24
+      qOneDot n k
+    end
+    if eq slot 25
+      qhWiden n lanes
+    end
+    if eq slot 27
+      qPackWrite
+    end
+    if eq slot 29
+      qBatchInit m n
+    end
+    if eq slot 41
+      qGatherWiden div n mul lanes k
+    end
+    if eq slot 60
+      qDenseInit m n
+    end
+    ret true
+  end
+  if ne prim TI_PRIM_PERSISTENT_LOOP
+    ret false
+  end
+  if eq slot 0
+    qBf16Stage lanes
+  end
+  if eq slot 1
+    qFp8Stage lanes sub get ti_req_smem 0 16384
+  end
+  if eq slot 10
+    qRmsLoad div n lanes lanes
+  end
+  if eq slot 23
+    qMoeFold false k n
+  end
+  if eq slot 24
+    qOneStage k
+  end
+  if eq slot 26
+    qPreResidual n div n lanes
+  end
+  if eq slot 27
+    qPackRead n
+  end
+  if eq slot 29
+    qBatchStore div m 8
+  end
+  if eq slot 40
+    qPreFold n k
+  end
+  if eq slot 41
+    qGatherRow n div n mul k 2
+  end
+  if eq slot 60
+    qDenseStore div m 8
+  end
+  ret true
+end
+
+fn tqPc slot ulong to ulong
+  if eq slot 25
+    ret get qhPc 0
+  end
+  ret get q36Pc 0
+end
+
+note Reject a noncanonical order, dimensions or dependency before emitting
+note any instruction. OXIR1 alone does not serialize the dependency field.
+fn tqLower slot ulong to bool
+  if not tqOwn slot
+    ret false
+  end
+  put tqReady slot 0
+  if or ne get ti_op_id 0 add TQ_NS slot ne tqPc slot 0
+    ret false
+  end
+  count = get ti_ncnt 0
+  if or lt count 2 gt count 3
+    ret false
+  end
+  prev = TI_NO_DEP
+  for i ulong count bound 3
+    if or ne tiNGet i TI_F_STAGE i ne tiNGet i TI_F_DEP prev
+      ret false
+    end
+    prev = i
+  end
+  if ne tiLowerIntervals 62
+    ret false
+  end
+  tiComputeSemanticId
+  for j ulong 32
+    if ne get ti_sem_id j get tqDigest add mul slot 32 j
+      ret false
+    end
+  end
+  for j ulong count bound 3
+    i = tiNGet j TI_F_ORD
+    before = tqPc slot
+    if not tqLowerNode slot i
+      ret false
+    end
+    if le tqPc slot before
+      ret false
+    end
+  end
+  put tqRows slot tiNGet 0 TI_F_N
+  put tqBatch slot tiNGet 0 TI_F_M
+  put tqReady slot count
+  ret true
+end
+
+fn tqEmit slot ulong to bool
+  if not tqRecipe slot
+    ret false
+  end
+  tiComputeSemanticId
+  for j ulong 32
+    put tqDigest add mul slot 32 j get ti_sem_id j
+  end
+  ret tqLower slot
+end
+
+note Reconcile the launch with the graph that was actually lowered. Batches
+note are in tokens, X strides in BF16 pairs and Y strides in F32 elements.
+fn tqLaunch slot ulong gx uint gy uint bx uint smem ulong words ulong args view uint 32 to bool
+  if ge slot 65
+    ret false
+  end
+  if not tqOwn slot
+    ret true
+  end
+  if or eq get tqReady slot 0 ne words get tqWords slot
+    ret false
+  end
+  if or ne ulong bx get tqThreads slot ne smem get tqShared slot
+    ret false
+  end
+  rows = get tqRows slot
+  batch = get tqBatch slot
+  if or eq rows 0 or eq batch 0 or eq gx 0 eq gy 0
+    ret false
+  end
+  if or eq slot 29 eq slot 60
+    n = ulong 0
+    b = ulong 0
+    if eq slot 29
+      n = ulong get args 6
+      b = ulong get args 7
+      if or eq n 0 or gt n 257 lt ulong get args 8 n
+        ret false
+      end
+    else
+      n = ulong get args 11
+      b = ulong get args 12
+      k = ulong get args 10
+      if or eq n 0 or gt n 12288 ne rem n 128 0
+        ret false
+      end
+      if or eq k 0 or gt k 4096 ne rem k 128 0
+        ret false
+      end
+      if or gt add ulong get args 14 div k 2 ulong get args 13 gt add ulong get args 16 n ulong get args 15
+        ret false
+      end
+    end
+    if or eq b 0 gt b 512
+      ret false
+    end
+    ret and eq ulong gx div add n sub rows 1 rows eq ulong gy div add b sub batch 1 batch
+  end
+  if ne gy 1
+    ret false
+  end
+  if or eq slot 0 or eq slot 1 eq slot 24
+    if eq slot 0
+      if or eq get args 6 0 or gt get args 6 4096 ne rem get args 6 256 0
+        ret false
+      end
+    end
+    if eq slot 1
+      if or eq get args 10 0 or gt get args 10 4096 ne rem get args 10 512 0
+        ret false
+      end
+      if ne rem get args 11 128 0
+        ret false
+      end
+    end
+    channels = ulong get args sub words 1
+    ret and le channels 248320 eq ulong gx div add channels sub rows 1 rows
+  end
+  if eq slot 27
+    pairs = ulong get args 4
+    if gt pairs 1048576
+      ret false
+    end
+    ret eq ulong gx div add pairs sub rows 1 rows
+  end
+  if or eq slot 26 or eq slot 40 eq slot 41
+    if and ne slot 41 gt get args 10 1
+      ret false
+    end
+    ret le gx 512
+  end
+  if and ne slot 25 gt get args sub words 1 1
+    ret false
+  end
+  ret eq gx 1
+end
