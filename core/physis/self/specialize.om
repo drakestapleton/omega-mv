@@ -1,0 +1,545 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/self/specialize.om -- M13, M15 & M16 Session Topology/Tape Specializer & OOD Guard
+note Compiles an arbitrary caller-supplied Z-node physical coupling graph into:
+note   - Level 1 (IMPL_SELECTION + COMPILER_SPEC): sparse CSR non-zero edge tape + flat step-hoisted
+note     boundary flux vector (with exact zero-edge proof & mutant probe for M14 negative controls).
+note   - Level 2 (ALGORITHMIC_OPT): backward ObserverMask active-cone pruning (refusing pruning of
+note     conserved/observed nodes with rc=76) + O(1) closed-form 1D affine actuator inversion.
+note   - Timescale B session OOD guard binding 32-byte SEMANTIC_ID, topology FNV-64, ObserverMask,
+note     and state domain bounds [x_min, x_max] (never rewriting permanent source/compiler/verifier).
+note Compose after: core/physis/self/profitability.om (no om2 header, no fn main, no struct).
+
+note Canonical M15 Optimization Level Classifications
+const PHSLF_LVL_PARAM_TUNING       ulong 0
+const PHSLF_LVL_IMPL_SELECTION     ulong 1
+const PHSLF_LVL_COMPILER_SPEC      ulong 2
+const PHSLF_LVL_ALGORITHMIC_OPT    ulong 3
+const PHSLF_LVL_OPTIMIZER_SELF_OPT ulong 4
+
+note Specializer metadata:
+note [0]=z_nodes [1]=node_cap [2]=dense_cap [3]=csr_nnz [4]=csr_cap
+note [5]=active_cnt [6]=compiled_valid [7]=topo_fnv64 [8]=obs_fnv64
+note [9]=ood_triggers [10]=hoist_steps [11]=hoist_cap
+global phslf_sp_meta               ulong 12
+global phslf_sp_sem                uchar 32
+
+note Per-node physical & observer parameters (growable via enlarge, zero domain constants!)
+global phslf_sp_cap_c              long *
+global phslf_sp_g_ext              long *
+global phslf_sp_eta                long *
+global phslf_sp_xmin               long *
+global phslf_sp_xmax               long *
+global phslf_sp_tgt_lo             long *
+global phslf_sp_tgt_hi             long *
+global phslf_sp_umax               long *
+global phslf_sp_sink_obs           ulong *
+global phslf_sp_prop_obs           ulong *
+global phslf_sp_node_flags         ulong *
+global phslf_sp_active_idx         ulong *
+global phslf_sp_node_keep          ulong *
+
+note Dense Z x Z conductance table (milli-scaled integer conductances >= 0)
+global phslf_sp_dense_g            long *
+
+note Compiled sparse CSR non-zero edge tape
+global phslf_sp_row_ptr            ulong *
+global phslf_sp_col_idx            ulong *
+global phslf_sp_weight             long *
+
+note Hoisted step-invariant ambient/boundary vector (steps x z_nodes)
+global phslf_sp_amb_seq            long *
+global phslf_sp_hoist_q            long *
+
+fn phslf_sp_grow_nodes_a cap ulong to ulong
+  r0 = enlarge phslf_sp_cap_c cap
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  r1 = enlarge phslf_sp_g_ext cap
+  if lt r1 0
+    ret PHSLF_ERR_OVF
+  end
+  r2 = enlarge phslf_sp_eta cap
+  if lt r2 0
+    ret PHSLF_ERR_OVF
+  end
+  r3 = enlarge phslf_sp_xmin cap
+  if lt r3 0
+    ret PHSLF_ERR_OVF
+  end
+  r4 = enlarge phslf_sp_xmax cap
+  if lt r4 0
+    ret PHSLF_ERR_OVF
+  end
+  r5 = enlarge phslf_sp_tgt_lo cap
+  if lt r5 0
+    ret PHSLF_ERR_OVF
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_sp_grow_nodes_b cap ulong to ulong
+  r0 = enlarge phslf_sp_tgt_hi cap
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  r1 = enlarge phslf_sp_umax cap
+  if lt r1 0
+    ret PHSLF_ERR_OVF
+  end
+  r2 = enlarge phslf_sp_sink_obs cap
+  if lt r2 0
+    ret PHSLF_ERR_OVF
+  end
+  r3 = enlarge phslf_sp_prop_obs cap
+  if lt r3 0
+    ret PHSLF_ERR_OVF
+  end
+  r4 = enlarge phslf_sp_node_flags cap
+  if lt r4 0
+    ret PHSLF_ERR_OVF
+  end
+  r5 = enlarge phslf_sp_active_idx cap
+  if lt r5 0
+    ret PHSLF_ERR_OVF
+  end
+  r6 = enlarge phslf_sp_node_keep cap
+  if lt r6 0
+    ret PHSLF_ERR_OVF
+  end
+  r7 = enlarge phslf_sp_row_ptr add cap 1
+  if lt r7 0
+    ret PHSLF_ERR_OVF
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_sp_ensure_nodes z ulong to ulong
+  if eq z 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  cur = get phslf_sp_meta 1
+  if lt cur z
+    cap = cur
+    if eq cap 0
+      cap = ulong 16
+    end
+    while lt cap z bound 32
+      cap = shl cap 1
+    end
+    rc = phslf_sp_grow_nodes_a cap
+    if ne rc PHSLF_OK
+      ret rc
+    end
+    rc = phslf_sp_grow_nodes_b cap
+    if ne rc PHSLF_OK
+      ret rc
+    end
+    put phslf_sp_meta 1 cap
+  end
+  zz = mul z z
+  dcur = get phslf_sp_meta 2
+  if lt dcur zz
+    dcap = dcur
+    if eq dcap 0
+      dcap = ulong 256
+    end
+    while lt dcap zz bound 32
+      dcap = shl dcap 1
+    end
+    rd = enlarge phslf_sp_dense_g dcap
+    if lt rd 0
+      ret PHSLF_ERR_OVF
+    end
+    put phslf_sp_meta 2 dcap
+  end
+  ret PHSLF_OK
+end
+
+fn phslf_sp_ensure_csr need ulong to ulong
+  cur = get phslf_sp_meta 4
+  if le need cur
+    ret PHSLF_OK
+  end
+  cap = cur
+  if eq cap 0
+    cap = ulong 64
+  end
+  while lt cap need bound 32
+    cap = shl cap 1
+  end
+  r0 = enlarge phslf_sp_col_idx cap
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  r1 = enlarge phslf_sp_weight cap
+  if lt r1 0
+    ret PHSLF_ERR_OVF
+  end
+  put phslf_sp_meta 4 cap
+  ret PHSLF_OK
+end
+
+fn phslf_sp_ensure_hoist steps ulong z ulong to ulong
+  need = mul steps z
+  cur = get phslf_sp_meta 11
+  if le need cur
+    ret PHSLF_OK
+  end
+  cap = cur
+  if eq cap 0
+    cap = ulong 256
+  end
+  while lt cap need bound 32
+    cap = shl cap 1
+  end
+  r0 = enlarge phslf_sp_hoist_q cap
+  if lt r0 0
+    ret PHSLF_ERR_OVF
+  end
+  r1 = enlarge phslf_sp_amb_seq cap
+  if lt r1 0
+    ret PHSLF_ERR_OVF
+  end
+  put phslf_sp_meta 11 cap
+  ret PHSLF_OK
+end
+
+fn phslf_sp_init_defaults z ulong to void
+  for i ulong z bound 8192
+    put phslf_sp_cap_c i long 1000
+    put phslf_sp_g_ext i long 0
+    put phslf_sp_eta i long 1000
+    put phslf_sp_xmin i long -1000000
+    put phslf_sp_xmax i long 1000000
+    put phslf_sp_tgt_lo i long 0
+    put phslf_sp_tgt_hi i long 0
+    put phslf_sp_umax i long 0
+    put phslf_sp_sink_obs i PHSLF_OBS_ALL
+    put phslf_sp_prop_obs i PHSLF_OBS_ALL
+    put phslf_sp_node_flags i ulong 0
+    put phslf_sp_active_idx i i
+    put phslf_sp_node_keep i ulong 1
+  end
+  zz = mul z z
+  for k ulong zz bound 1048576
+    put phslf_sp_dense_g k long 0
+  end
+end
+
+fn phslf_sp_init z ulong sem view uchar * to ulong
+  if ne len sem 32
+    ret PHSLF_ERR_DOMAIN
+  end
+  rc = phslf_sp_ensure_nodes z
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  nz = uchar 0
+  for b ulong 32 bound 32
+    c = get sem b
+    put phslf_sp_sem b c
+    nz = or nz c
+  end
+  if eq nz uchar 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  put phslf_sp_meta 0 z
+  put phslf_sp_meta 3 ulong 0
+  put phslf_sp_meta 5 z
+  put phslf_sp_meta 6 ulong 0
+  put phslf_sp_meta 7 ulong 0
+  put phslf_sp_meta 8 ulong 0
+  put phslf_sp_meta 9 ulong 0
+  put phslf_sp_meta 10 ulong 0
+  phslf_sp_init_defaults z
+  ret PHSLF_OK
+end
+
+fn phslf_sp_set_node_phys idx ulong cap_c long g_ext long eta long umax long to ulong
+  z = get phslf_sp_meta 0
+  if ge idx z
+    ret PHSLF_ERR_DOMAIN
+  end
+  if le cap_c 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  if lt g_ext 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  put phslf_sp_cap_c idx cap_c
+  put phslf_sp_g_ext idx g_ext
+  put phslf_sp_eta idx eta
+  put phslf_sp_umax idx umax
+  ret PHSLF_OK
+end
+
+fn phslf_sp_set_node_bounds idx ulong xmin long xmax long tgt_lo long tgt_hi long obs_mask ulong to ulong
+  z = get phslf_sp_meta 0
+  if ge idx z
+    ret PHSLF_ERR_DOMAIN
+  end
+  if gt xmin xmax
+    ret PHSLF_ERR_DOMAIN
+  end
+  if gt tgt_lo tgt_hi
+    ret PHSLF_ERR_DOMAIN
+  end
+  put phslf_sp_xmin idx xmin
+  put phslf_sp_xmax idx xmax
+  put phslf_sp_tgt_lo idx tgt_lo
+  put phslf_sp_tgt_hi idx tgt_hi
+  put phslf_sp_sink_obs idx obs_mask
+  put phslf_sp_prop_obs idx obs_mask
+  ret PHSLF_OK
+end
+
+fn phslf_sp_set_node_flags idx ulong flags ulong to ulong
+  if ge idx get phslf_sp_meta 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  put phslf_sp_node_flags idx flags
+  ret PHSLF_OK
+end
+
+fn phslf_sp_set_edge i ulong j ulong g_val long to ulong
+  z = get phslf_sp_meta 0
+  if ge i z
+    ret PHSLF_ERR_DOMAIN
+  end
+  if ge j z
+    ret PHSLF_ERR_DOMAIN
+  end
+  if lt g_val 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  put phslf_sp_dense_g add mul i z j g_val
+  ret PHSLF_OK
+end
+
+fn phslf_sp_calc_topo_fnv64 to ulong
+  z = get phslf_sp_meta 0
+  h = phslf_fnv64_step PHSLF_FNV_BASIS z
+  for b ulong 32 bound 32
+    h = phslf_fnv64_step h ulong get phslf_sp_sem b
+  end
+  for i ulong z bound 8192
+    h = phslf_fnv64_step h bitcast ulong get phslf_sp_cap_c i
+    h = phslf_fnv64_step h bitcast ulong get phslf_sp_g_ext i
+  end
+  zz = mul z z
+  for k ulong zz bound 1048576
+    h = phslf_fnv64_step h bitcast ulong get phslf_sp_dense_g k
+  end
+  ret h
+end
+
+fn phslf_sp_calc_obs_fnv64 to ulong
+  z = get phslf_sp_meta 0
+  h = phslf_fnv64_step PHSLF_FNV_BASIS z
+  for i ulong z bound 8192
+    h = phslf_fnv64_step h get phslf_sp_sink_obs i
+    h = phslf_fnv64_step h get phslf_sp_node_flags i
+  end
+  ret h
+end
+
+note Level 1: Compile dense Z x Z matrix into sparse CSR non-zero edge tape.
+note Exact compilation uses drop_thresh == 0 (eliminates ONLY exact 0-weight edges).
+fn phslf_sp_compile_csr drop_thresh long to ulong
+  z = get phslf_sp_meta 0
+  if eq z 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  nnz = ulong 0
+  zz = mul z z
+  for k ulong zz bound 1048576
+    if gt get phslf_sp_dense_g k drop_thresh
+      nnz = add nnz 1
+    end
+  end
+  rc = phslf_sp_ensure_csr add nnz 1
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  pos = ulong 0
+  for i ulong z bound 8192
+    put phslf_sp_row_ptr i pos
+    row_off = mul i z
+    for j ulong z bound 8192
+      w = get phslf_sp_dense_g add row_off j
+      if gt w drop_thresh
+        put phslf_sp_col_idx pos j
+        put phslf_sp_weight pos w
+        pos = add pos 1
+      end
+    end
+  end
+  put phslf_sp_row_ptr z pos
+  put phslf_sp_meta 3 pos
+  put phslf_sp_meta 7 phslf_sp_calc_topo_fnv64
+  put phslf_sp_meta 8 phslf_sp_calc_obs_fnv64
+  put phslf_sp_meta 6 ulong 1
+  ret PHSLF_OK
+end
+
+note Precompute hoisted step-invariant boundary transfer q_hoist[t, i] = g_ext[i] * amb[t, i]
+fn phslf_sp_hoist_boundary steps ulong amb_base long amb_slope long to ulong
+  z = get phslf_sp_meta 0
+  rc = phslf_sp_ensure_hoist steps z
+  if ne rc PHSLF_OK
+    ret rc
+  end
+  for t ulong steps bound 4096
+    amb_t = add amb_base mul amb_slope long t
+    soff = mul t z
+    for i ulong z bound 8192
+      put phslf_sp_amb_seq add soff i amb_t
+      g_e = get phslf_sp_g_ext i
+      put phslf_sp_hoist_q add soff i mul g_e amb_t
+    end
+  end
+  put phslf_sp_meta 10 steps
+  ret PHSLF_OK
+end
+
+fn phslf_sp_prop_obs_step z ulong to ulong
+  changed = ulong 0
+  for i ulong z bound 8192
+    mi = get phslf_sp_prop_obs i
+    if ne mi 0
+      row_off = mul i z
+      for j ulong z bound 8192
+        note If node j transfers energy/work into observed node i (dense_g[i, j] > 0), j is observed!
+        if gt get phslf_sp_dense_g add row_off j 0
+          old_j = get phslf_sp_prop_obs j
+          new_j = or old_j mi
+          if ne new_j old_j
+            put phslf_sp_prop_obs j new_j
+            changed = ulong 1
+          end
+        end
+      end
+    end
+  end
+  ret changed
+end
+
+note Level 2: Backward ObserverMask active-cone pruning across coupling topology
+fn phslf_sp_prune_unobserved to ulong
+  z = get phslf_sp_meta 0
+  if eq z 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  hmask = or PHSLF_OBS_HISTORY PHSLF_OBS_BOUNDS
+  for i ulong z bound 8192
+    m = get phslf_sp_sink_obs i
+    flg = get phslf_sp_node_flags i
+    if ne and flg PHSLF_NFLAG_CONSERVED 0
+      m = or m hmask
+    end
+    put phslf_sp_prop_obs i m
+  end
+  for pass ulong z bound 4096
+    if eq phslf_sp_prop_obs_step z 0
+      break
+    end
+  end
+  act = ulong 0
+  for i ulong z bound 8192
+    if ne get phslf_sp_prop_obs i 0
+      put phslf_sp_node_keep i ulong 1
+      put phslf_sp_active_idx act i
+      act = add act 1
+    else
+      put phslf_sp_node_keep i ulong 0
+    end
+  end
+  put phslf_sp_meta 5 act
+  ret PHSLF_OK
+end
+
+note Verify a proposed node-keep mask against propagated ObserverMask (refuses rc=76 if observed node dropped!)
+fn phslf_sp_verify_keep_mask cand_keep view ulong * to ulong
+  z = get phslf_sp_meta 0
+  if lt len cand_keep z
+    ret PHSLF_ERR_DOMAIN
+  end
+  for i ulong z bound 8192
+    if ne get phslf_sp_prop_obs i 0
+      if eq get cand_keep i 0
+        ret PHSLF_ERR_OBS
+      end
+    end
+  end
+  ret PHSLF_OK
+end
+
+note Level 2: Closed-form 1D affine actuator inversion u* = clamp(((x_tgt - x)*C - q_pass)/eta, 0, u_max)
+fn phslf_sp_solve_affine_1d idx ulong x_cur long q_pass long to long
+  eta = get phslf_sp_eta idx
+  if le eta 0
+    ret 0
+  end
+  tlo = get phslf_sp_tgt_lo idx
+  thi = get phslf_sp_tgt_hi idx
+  xtgt = div add tlo thi 2
+  cap_c = get phslf_sp_cap_c idx
+  req_flux = sub mul sub xtgt x_cur cap_c q_pass
+  if le req_flux 0
+    ret 0
+  end
+  u_raw = div add req_flux sub eta 1 eta
+  umax = get phslf_sp_umax idx
+  if gt u_raw umax
+    ret umax
+  end
+  ret u_raw
+end
+
+note Timescale B Runtime Session OOD Guard: verifies 32-byte SEMANTIC_ID, topology/obs digests & state bounds
+fn phslf_sp_check_ood live_sem view uchar * state_x view long * to ulong
+  if eq get phslf_sp_meta 6 0
+    ret PHSLF_ERR_DOMAIN
+  end
+  if ne len live_sem 32
+    put phslf_sp_meta 9 add get phslf_sp_meta 9 1
+    ret PHSLF_ERR_DOMAIN
+  end
+  z = get phslf_sp_meta 0
+  if lt len state_x z
+    put phslf_sp_meta 9 add get phslf_sp_meta 9 1
+    ret PHSLF_ERR_DOMAIN
+  end
+  diff = uchar 0
+  for b ulong 32 bound 32
+    c1 = get live_sem b
+    c2 = get phslf_sp_sem b
+    d = xor c1 c2
+    diff = or diff d
+  end
+  if ne diff uchar 0
+    put phslf_sp_meta 9 add get phslf_sp_meta 9 1
+    ret PHSLF_ERR_TAMPER
+  end
+  if ne phslf_sp_calc_topo_fnv64 get phslf_sp_meta 7
+    put phslf_sp_meta 9 add get phslf_sp_meta 9 1
+    ret PHSLF_ERR_DOMAIN
+  end
+  if ne phslf_sp_calc_obs_fnv64 get phslf_sp_meta 8
+    put phslf_sp_meta 9 add get phslf_sp_meta 9 1
+    ret PHSLF_ERR_OBS
+  end
+  for i ulong z bound 8192
+    xi = get state_x i
+    if lt xi get phslf_sp_xmin i
+      put phslf_sp_meta 9 add get phslf_sp_meta 9 1
+      ret PHSLF_ERR_DOMAIN
+    end
+    if gt xi get phslf_sp_xmax i
+      put phslf_sp_meta 9 add get phslf_sp_meta 9 1
+      ret PHSLF_ERR_DOMAIN
+    end
+  end
+  ret PHSLF_OK
+end
