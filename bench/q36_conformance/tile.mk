@@ -44,7 +44,7 @@ $(OUT)/rounding-fixture.om: wire.decl routes.decl wire.om moe.om rounding-fixtur
 
 T3_SUFFIX := $(if $(filter Darwin,$(shell uname -s)),.mac,)
 .PHONY: check-tile
-check-tile: $(addprefix $(OUT)/,$(addsuffix $(T3_SUFFIX),state-check rounding-fixture rounding-report focus-check focus-report gate-control gate-report))
+check-tile: $(addprefix $(OUT)/,$(addsuffix $(T3_SUFFIX),state-check rounding-fixture rounding-report focus-check focus-report gate-control gate-report gate-adverse gate-verify))
 	@b=$(OUT); d=$$(mktemp -d "$$b/rounding.XXXXXXXX"); \
 	  f="$$b/rounding-fixture$(T3_SUFFIX)"; r="$$b/rounding-report$(T3_SUFFIX)"; \
 	  "$$b/state-check$(T3_SUFFIX)"; \
@@ -52,7 +52,12 @@ check-tile: $(addprefix $(OUT)/,$(addsuffix $(T3_SUFFIX),state-check rounding-fi
 	  g="$$b/gate-control$(T3_SUFFIX)"; "$$g"; \
 	  rc=0; "$$g" pack || rc=$$?; test "$$rc" = 203; \
 	  rc=0; "$$g" weight invalid || rc=$$?; test "$$rc" = 201; \
+	  g="$$b/gate-adverse$(T3_SUFFIX)"; "$$g"; \
+	  rc=0; "$$g" packed || rc=$$?; test "$$rc" = 189; \
+	  rc=0; "$$g" unused wide || rc=$$?; test "$$rc" = 189; \
+	  rc=0; "$$g" wrong packed operand || rc=$$?; test "$$rc" = 190; \
 	  for k in 0 1 2 3 4 5 6 7 8;do printf '%s\n' "$$k" | "$$f" >"$$d/$$k";done; \
+	  rc=0; "$$b/gate-verify$(T3_SUFFIX)" "$$d/1" "$$d/1" . || rc=$$?; test "$$rc" = 194; \
 	  "$$r" "$$d/0" "$$d/1" "$$d/2" >"$$d/ok.tsv"; \
 	  test "$$(wc -l <"$$d/ok.tsv")" -eq 137; \
 	  tail -8 "$$d/ok.tsv" |cmp - fixtures/t3-contrast.expect; \
@@ -112,3 +117,7 @@ $(OUT)/gate-report.om: $(OUT)/rounding-report.om batch-gate.decl gate-report.dec
 	  echo 'fn qcFail status int to void'; echo 'exit status'; echo end; \
 	  cat gate-pair.om gate-report.om; } >$@
 	@test "$$(grep -c '^qfFetch qfKey job L 28 0$$' $@)" -eq 1
+
+$(OUT)/gate-verify.om $(OUT)/gate-adverse.om: $(OUT)/%.om: $(REF) frames.decl $(REF_CODE) frames.om gate-replay.om %.om tile.mk
+	@mkdir -p $(OUT)
+	@{ printf 'om2\n'; cat $(filter-out tile.mk,$^); } >$@

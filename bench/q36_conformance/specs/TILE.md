@@ -104,7 +104,7 @@ make -sf tile.mk "$OUT/batch-gate" "$OUT/gate-report" check-tile
 printf '1\t511\t1\t2\n' | "$OUT/batch-gate" "$IDS"
 ```
 
-The command above only validates the schedule. In a permitted device window use the same input with the model directory as the second argument in a fresh private directory. Run the ordinary 511-token prefill eleven times. Each prefill starts from a reset. Read row 510 after the 256-output packet, before the separate shared-gate packet. Verify the source and destination addresses, the packed activation, batch size, stride and packet order. Read the selected scores back before and after the top-eight packet. All other rows and the shared score keep their ordinary producers.
+The command above only validates the schedule. In a permitted device window use the same input with the model directory as the second argument in a fresh private directory. Run the ordinary 511-token prefill eleven times. Each prefill starts from a reset. Read row 510 after the 256-output packet, before the separate shared-gate packet. The hook checks the expert packet addresses, packed activation, batch size and stride, and requires one such packet before each top-eight packet. Read the selected scores back before and after the top-eight packet. All other rows and the shared score keep their ordinary producers. The intervening single-output packet and its addresses depend on the pinned prefill builder. The hook does not check them separately.
 
 | Arm | Scores written at row 510 | Operand |
 | --- | --- | --- |
@@ -121,6 +121,9 @@ Preserve the full ordinary stream and a second file of 440 records of 7176 bytes
 
 ```bash
 "$OUT/gate-report" "$FIXED" capture.bin gate.bin >"$PRIVATE/gates.tsv"
+"$OUT/gate-verify" capture.bin gate.bin "$MODEL" >"$PRIVATE/verified.tsv"
 ```
 
 Require exit 0. The reader compares all recorded roles in 0, 1 and 10 with the frozen fourth job. It checks the unchanged prefix of the other runs, the operands, selected words, ordered top eight, reported winner and all logits. Layer 13 columns show the 189 minus 191 score. Layer 20 columns show 28 minus 232. Residuals against the independent host softmax and the largest dot-product differences are diagnostics. They do not certify the device arithmetic. The gate control covers ties to even, the selected rows and layers, packing corruption and nonfinite weights.
+
+Require both checks before interpreting any reported contrast. The report alone trusts unused sidecar values. The second reader uses the independent checkpoint parser and scalar dot product. It checks all 665 frames per arm for consistent offsets, counts, formats and finite values. It requires a nonconstant last hidden vector, exact equality between the separate shared output and the final score word, and bitwise agreement on both full sets of reconstructed scores. The three tab-separated counts must be 112640, 112640 and 440. A changed packed or unpacked score fails even if the arm never used that word.
