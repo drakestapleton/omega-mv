@@ -1,0 +1,253 @@
+note Re-evaluate one row of grouped causal attention at the captured operand boundary.
+note Inputs to the two high-precision tile models differ only in the exponent origin per 64-key tile.
+fn qaBf x f64 to f64
+w = bitcast uint f32 x
+u = add w add 32767 and shr w 16 1
+ret f64 bitcast f32 and u 0xffff0000
+end
+
+fn qaTake key ulong count ulong to void
+if ne get qfCount key count
+exit 9
+end
+qfFetch key 0
+for i ulong count bound 8192
+if not qrFinite get qfLeft i
+exit 10
+end
+end
+end
+
+fn qaCache key ulong count ulong values bool to void
+if ne get qfCount key count
+exit 11
+end
+p = ulong 0
+for j ulong 8
+if lt p count
+nc = sub count p
+if gt nc 65536
+nc = ulong 65536
+end
+qfLoad key p nc
+for i ulong nc bound 65536
+v = qfValue get qfFormat key i
+if eq get qaRounded 0 1
+v = qaBf v
+end
+if not qrFinite v
+exit 12
+end
+if values
+put qaValueCache add p i v
+else
+put qaKeyCache add p i v
+end
+end
+p = add p nc
+end
+end
+end
+
+fn qaRead job ulong L ulong n ulong to void
+qaTake qfKey job L 3 8192
+for i ulong 4096
+off = add mul div i 256 512 add 256 rem i 256
+put qaGate i qrSigmoid get qfLeft off
+end
+qaTake qfKey job L 29 4096
+for i ulong 4096
+put qaQ i get qfLeft i
+end
+qaCache qfKey job L 23 mul n 512 false
+qaCache qfKey job L 24 mul n 512 true
+qaTake qfKey job L 5 4096
+end
+
+fn qaScores h ulong n ulong to f64
+peak = -1000000.0f64
+for k ulong 16
+put qaMax k peak
+end
+for j ulong n bound 1024
+p = add mul j 512 mul div h 8 256
+q = mul h 256
+v = 0.0f64
+for i ulong 256
+v = add v mul get qaQ add q i get qaKeyCache add p i
+end
+if or not qrFinite v gt qrAbs v 500.0f64
+exit 13
+end
+put qaScore j v
+if gt v peak
+peak = v
+end
+if gt v get qaMax div j 64
+put qaMax div j 64 v
+end
+end
+ret peak
+end
+
+fn qaWeights h ulong n ulong to f64
+peak = qaScores h n
+seen = -1000000.0f64
+den = 0.0f64
+for j ulong n bound 1024
+localM = get qaMax div j 64
+if gt localM seen
+seen = localM
+end
+v = get qaScore j
+raw = qrExp sub v peak
+den = add den raw
+put qaProb j raw
+put qaProb add j 1024 mul qaBf qrExp sub v seen qrExp sub seen peak
+put qaProb add j 2048 mul qaBf qrExp sub v localM qrExp sub localM peak
+end
+if or lt den 1.0f64 gt den f64 n
+exit 14
+end
+ret den
+end
+
+fn qaPoint idx ulong n ulong den f64 to void
+col = rem idx 256
+group = mul div idx 2048 256
+for k ulong 5
+put qaSum k 0.0f64
+end
+for j ulong n bound 1024
+base = add mul j 512 col
+v = get qaValueCache add base group
+bad = get qaValueCache add base sub 256 group
+for k ulong 3
+put qaSum k add get qaSum k mul get qaProb add mul k 1024 j v
+end
+put qaSum 3 add get qaSum 3 mul get qaProb j bad
+put qaSum 4 add get qaSum 4 mul get qaProb j qrAbs v
+end
+g = div get qaGate idx den
+for k ulong 5
+put qaSum k mul g get qaSum k
+end
+end
+
+fn qaMeasure idx ulong to void
+y = get qfLeft idx
+for k ulong 4
+v = get qaSum k
+d = qrAbs sub v y
+put qaStats k add get qaStats k d
+if gt d get qaStats add k 4
+put qaStats add k 4 d
+end
+if eq idx 2465
+put qaSpot 0 y
+put qaSpot add k 1 v
+end
+end
+mass = get qaSum 4
+if gt mass 0.0f64
+err = div qrAbs sub y get qaSum 0 mass
+if gt err get qaStats 8
+put qaStats 8 err
+end
+end
+note A separate device diagnostic, four BF16 roundoffs plus a small absolute floor.
+note A screen failure requires investigation. A screen pass gives no formal device certificate.
+if gt qrAbs sub y get qaSum 0 add div mass 64.0f64 0.00000001f64
+put qaScreen 0 add get qaScreen 0 1
+end
+note Verify only the isolated BF16 rounding step against an absolute-mass bound.
+for k ulong 2
+delta = qrAbs sub get qaSum add k 1 get qaSum 0
+if gt delta add div mass 256.0f64 0.000000000001f64
+put qaBound 0 add get qaBound 0 1
+end
+end
+end
+
+fn qaLayer job ulong L ulong to void
+qfRequire job
+if ne get qfTrace job 2
+exit 18
+end
+n = get qfLength job
+if or eq n 0 gt n 1024
+exit 15
+end
+put qaScreen 0 0
+put qaRounded 0 1
+m = get qfMode job
+if or or eq m 0 eq m 5 and ge m 60000 lt m 60132
+put qaRounded 0 0
+end
+qaRead job L n
+for i ulong 24
+put qaStats i 0.0f64
+end
+put qaBound 0 0
+for h ulong 16
+den = qaWeights h n
+for i ulong 256
+idx = add mul h 256 i
+qaPoint idx n den
+qaMeasure idx
+end
+end
+qrCol job
+qrCol get qfMode job
+qrCol L
+qrCol 4096
+for k ulong 4
+qrFloat div get qaStats k 4096.0f64
+end
+for k ulong 3
+qrFloat get qaStats add k 4
+end
+qrFloat get qaStats 8
+for k ulong 5
+qrFloat get qaSpot k
+end
+qrCol get qaBound 0
+qrCol get qaScreen 0
+qrU get qaRounded 0
+qrLine
+if ne get qaScreen 0 0
+put qaScreenFail 0 1
+end
+if ne get qaBound 0 0
+exit 16
+end
+end
+
+fn main to int
+if ne argcnt 2
+ret 2
+end
+put qcFile 0 1
+qfIndex 0 qcArg 1
+qcRead 0
+if eq get qcSize 0 0
+ret 8
+end
+qrSay qaReport
+qrLine
+for k ulong 96
+if lt get qcPos 0 get qcSize 0
+job = qcNum 10 get qfJobs 0
+for i ulong 10
+qaLayer job add mul i 4 3
+end
+end
+end
+if ne get qcPos 0 get qcSize 0
+ret 8
+end
+if ne get qaScreenFail 0 0
+ret 19
+end
+ret 0
+end
