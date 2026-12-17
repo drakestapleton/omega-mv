@@ -12,7 +12,22 @@ global tqRows ulong 65
 global tqBatch ulong 65
 global tqDigest uchar 2080
 
+note The stateful FP8 path. Optional packed-state and integer-cache paths
+note have different layouts and are outside these contracts.
+fn tqState k ulong to bool
+  if or eq k 9 or eq k 14 eq k 21
+    ret true
+  end
+  if or and ge k 30 le k 35 and ge k 42 le k 45
+    ret true
+  end
+  ret or eq k 58 eq k 59
+end
+
 fn tqOwn k ulong to bool
+  if tqState k
+    ret true
+  end
   if or eq k 0 or eq k 1 or eq k 10 or eq k 23 or eq k 24 eq k 25
     ret true
   end
@@ -39,12 +54,121 @@ fn tqConfig slot ulong words ulong threads ulong smem ulong to void
   ti_set_reqs smem 0 32 0 0
 end
 
+note GDN retains F32 recurrent state in both paths. Decode combines
+note four partial dots. In prefill each warp keeps four columns live
+note throughout the token loop. The two reductions are not interchangeable.
+fn tqGdn slot ulong to bool
+  g = TI_NF_GDN_STATE
+  if eq slot 9
+    tqConfig slot 6 128 64
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 128 4 or g TI_NF_CAUSAL
+    tqNode TI_PRIM_ORDERED_REDUCE 1 128 16 g
+    ret true
+  end
+  if eq slot 21
+    tqConfig slot 14 512 3200
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 128 128 g
+    tqNode TI_PRIM_ORDERED_REDUCE 1 128 32 g
+    tqNode TI_PRIM_ORDERED_REDUCE 1 128 4 g
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 128 32 g
+    tqNode TI_PRIM_ORDERED_REDUCE 1 128 4 or g TI_NF_RMSNORM
+    ret true
+  end
+  if eq slot 30
+    tqConfig slot 7 256 0
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 256 4 g
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 256 4 or g TI_NF_CAUSAL
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 256 3 g
+    ret true
+  end
+  if eq slot 31
+    tqConfig slot 10 128 32
+    tqNode TI_PRIM_ORDERED_REDUCE 1 128 32 g
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 32 2 g
+    ret true
+  end
+  if eq slot 32
+    tqConfig slot 9 256 0
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 32 128 g
+    tqNode TI_PRIM_ORDERED_REDUCE 1 4 128 or g TI_NF_PERSISTENT
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 4 128 g
+    ret true
+  end
+  if eq slot 33
+    tqConfig slot 8 128 544
+    tqNode TI_PRIM_ORDERED_REDUCE 1 128 32 or g TI_NF_RMSNORM
+    tqNode TI_PRIM_BIT_UNPACK 1 128 2 or g TI_NF_BITSHIFT
+    ret true
+  end
+  ret false
+end
+
+note Only the first 64 of 256 channels rotate. The unrotated value is
+note written alongside the key. Only prefill packs the rotated query.
+fn tqAttention slot ulong to bool
+  c = TI_NF_CAUSAL
+  if or eq slot 14 or eq slot 34 or eq slot 42 eq slot 43
+    if eq slot 14
+      tqConfig slot 14 256 1088
+    else
+      if eq slot 34
+        tqConfig slot 12 256 1088
+      else
+        tqConfig slot 10 256 1088
+      end
+    end
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 256 1 c
+    tqNode TI_PRIM_ORDERED_REDUCE 1 256 32 TI_NF_RMSNORM
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 64 2 TI_NF_BITSHIFT
+    if eq slot 42
+      tqNode TI_PRIM_BIT_UNPACK 1 256 2 TI_NF_BITSHIFT
+    else
+      tqNode TI_PRIM_PERSISTENT_LOOP 1 256 2 c
+    end
+    ret true
+  end
+  if eq slot 44
+    tqConfig slot 12 32 0
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 256 32 c
+    tqNode TI_PRIM_ORDERED_REDUCE 1 256 48 c
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 256 48 c
+    ret true
+  end
+  if or eq slot 45 eq slot 59
+    tqConfig slot 9 256 0
+    splits = ulong 48
+    if eq slot 59
+      splits = ulong 16
+    end
+    tqNode TI_PRIM_ORDERED_REDUCE 1 256 splits c
+    tqNode TI_PRIM_ORDERED_REDUCE 1 256 splits c
+    tqNode TI_PRIM_PERSISTENT_LOOP 1 256 1 c
+    ret true
+  end
+  if or eq slot 35 eq slot 58
+    tqConfig slot 13 256 20736
+    put ti_req_mma 0 MMA_16816_BF16
+    tqNode TI_PRIM_PERSISTENT_LOOP 16 256 1 c
+    note The online softmax, QK and PV operations share one KV loop.
+    tqNode TI_PRIM_SYSTOLIC_MMA 16 256 64 or c TI_NF_PERSISTENT
+    tqNode TI_PRIM_PERSISTENT_LOOP 16 256 64 c
+    ret true
+  end
+  ret false
+end
+
 fn tqRecipe slot ulong to bool
   tiReset
   if not tqOwn slot
     ret false
   end
   put ti_op_id 0 add TQ_NS slot
+  if tqState slot
+    if or eq slot 9 or eq slot 21 and ge slot 30 le slot 33
+      ret tqGdn slot
+    end
+    ret tqAttention slot
+  end
   note Decode. Stage the vector, stream packed weights, reduce in warp order.
   if or eq slot 0 or eq slot 1 eq slot 24
     rows = ulong 32
@@ -115,6 +239,170 @@ fn tqRecipe slot ulong to bool
   ret true
 end
 
+note Every stage must move the instruction cursor. There is no default
+note instruction sequence for an unsupported stage or operation.
+fn tqGdnNode slot ulong i ulong prim ulong n ulong k ulong to void
+  if eq slot 9
+    if eq prim TI_PRIM_PERSISTENT_LOOP
+      qGdnWindow n k
+    else
+      qGdnNormalize k
+    end
+  end
+  if eq slot 21
+    if eq i 0
+      qGdnStepPrologue
+    end
+    if eq i 1
+      qGdnStepPass1 k
+    end
+    if eq i 2
+      qGdnStepReduceDot
+    end
+    if eq i 3
+      qGdnStepPass2 k
+    end
+    if eq i 4
+      qGdnStepRmsOut
+    end
+  end
+  if eq slot 30
+    if eq i 0
+      qPreConvLoad n k
+    end
+    if eq i 1
+      qPreConvLoop
+    end
+    if eq i 2
+      qPreConvStore
+    end
+  end
+  if eq slot 31
+    if eq prim TI_PRIM_ORDERED_REDUCE
+      qPreGdnL2 n
+    else
+      qPreGdnCoefficients n
+    end
+  end
+  if eq slot 32
+    if eq i 0
+      qPreStateLoad n k
+    end
+    if eq prim TI_PRIM_ORDERED_REDUCE
+      qPreStateLoop n
+    end
+    if eq i 2
+      qPreStateCommit k n
+    end
+  end
+  if eq slot 33
+    if eq prim TI_PRIM_ORDERED_REDUCE
+      qPreGdnGated n
+    else
+      qPreGdnPack div n k
+    end
+  end
+end
+
+fn tqRopeNode slot ulong i ulong n ulong k ulong to void
+  if eq i 0
+    if eq slot 14
+      qKvLoad n
+    end
+    if eq slot 34
+      qPreKvLoad n
+    end
+    if eq slot 42
+      qPreQueryLoad n
+    end
+    if eq slot 43
+      qQueryLoad n
+    end
+  end
+  if eq i 1
+    qRopeNorm div n k eq slot 42
+  end
+  if eq i 2
+    if eq slot 14
+      qPartialRope n 6
+    else
+      qPartialRope n 4
+    end
+  end
+  if eq i 3
+    if eq slot 14
+      qKvAppend mul n k 8 10
+    end
+    if eq slot 34
+      qPreKvAppend n
+    end
+    if eq slot 42
+      qPreQueryPack div n k
+    end
+    if eq slot 43
+      qQueryStore n
+    end
+  end
+end
+
+fn tqAttentionNode slot ulong i ulong prim ulong m ulong n ulong k ulong to void
+  if eq slot 44
+    if eq i 0
+      qSplitInit n div n k
+    end
+    if eq prim TI_PRIM_ORDERED_REDUCE
+      qSplitAttend k
+    end
+    if eq i 2
+      qSplitWrite k n div n get tqThreads slot
+    end
+  end
+  if eq slot 45
+    if eq i 0
+      qSplitStats n
+    end
+    if eq i 1
+      qFaRedComb
+    end
+    if eq prim TI_PRIM_PERSISTENT_LOOP
+      qSplitGate n
+    end
+  end
+  if eq slot 35
+    if eq i 0
+      qPreFaInit m
+    end
+    if eq prim TI_PRIM_SYSTOLIC_MMA
+      qPreFaAccumulate k
+    end
+    if eq i 2
+      qPreFaFinish div n k
+    end
+  end
+  if eq slot 58
+    if eq i 0
+      qPreSplitInit m
+    end
+    if eq prim TI_PRIM_SYSTOLIC_MMA
+      qPreSplitAccumulate k 16
+    end
+    if eq i 2
+      qPreSplitFinish div n k
+    end
+  end
+  if eq slot 59
+    if eq i 0
+      qPreSplitMax k
+    end
+    if eq i 1
+      qPreSplitCombine n
+    end
+    if eq prim TI_PRIM_PERSISTENT_LOOP
+      qPreSplitGate n
+    end
+  end
+end
+
 note Dispatch the actual instruction-building stages from the graph.
 fn tqLowerNode slot ulong i ulong to bool
   prim = tiNGet i TI_F_PRIM
@@ -122,6 +410,18 @@ fn tqLowerNode slot ulong i ulong to bool
   n = tiNGet i TI_F_N
   k = tiNGet i TI_F_K
   lanes = get tqThreads slot
+  if tqState slot
+    if ne and tiNGet i TI_F_FLAGS TI_NF_GDN_STATE 0
+      tqGdnNode slot i prim n k
+    else
+      if or eq slot 14 or eq slot 34 or eq slot 42 eq slot 43
+        tqRopeNode slot i n k
+      else
+        tqAttentionNode slot i prim m n k
+      end
+    end
+    ret true
+  end
   if eq prim TI_PRIM_SYSTOLIC_MMA
     if eq slot 60
       qDenseMma k
@@ -231,6 +531,27 @@ fn tqPc slot ulong to ulong
   ret get q36Pc 0
 end
 
+note A truncated recipe can otherwise agree with its own digest. Require
+note the complete sequence that the instruction builders consume.
+fn tqStages slot ulong to ulong
+  if eq slot 21
+    ret 5
+  end
+  if or eq slot 14 or eq slot 34 or eq slot 42 eq slot 43
+    ret 4
+  end
+  if or eq slot 0 or eq slot 1 or eq slot 24 or eq slot 29 eq slot 60
+    ret 3
+  end
+  if or eq slot 30 or eq slot 32 or eq slot 35 or eq slot 44 eq slot 45
+    ret 3
+  end
+  if or eq slot 58 eq slot 59
+    ret 3
+  end
+  ret 2
+end
+
 note Reject a noncanonical order, dimensions or dependency before emitting
 note any instruction. OXIR1 alone does not serialize the dependency field.
 fn tqLower slot ulong to bool
@@ -242,12 +563,18 @@ fn tqLower slot ulong to bool
     ret false
   end
   count = get ti_ncnt 0
-  if or lt count 2 gt count 3
+  if ne count tqStages slot
+    ret false
+  end
+  if or ne get ti_acc_regs 0 62 ne get ti_extra_regs 0 0
     ret false
   end
   prev = TI_NO_DEP
-  for i ulong count bound 3
+  for i ulong count bound 5
     if or ne tiNGet i TI_F_STAGE i ne tiNGet i TI_F_DEP prev
+      ret false
+    end
+    if ne tiNGet i TI_F_REGS 0
       ret false
     end
     prev = i
@@ -261,7 +588,7 @@ fn tqLower slot ulong to bool
       ret false
     end
   end
-  for j ulong count bound 3
+  for j ulong count bound 5
     i = tiNGet j TI_F_ORD
     before = tqPc slot
     if not tqLowerNode slot i
@@ -288,6 +615,67 @@ fn tqEmit slot ulong to bool
   ret tqLower slot
 end
 
+note Check before narrowing to the u32 position sent to the chip.
+fn tqSpan pos ulong tokens ulong capacity ulong to bool
+  if or ge pos capacity eq tokens 0
+    ret false
+  end
+  ret le tokens sub capacity pos
+end
+
+fn tqStateGrid slot ulong x ulong y ulong a view uint 32 to bool
+  if eq slot 9
+    ret and eq x 64 eq y 1
+  end
+  if eq slot 21
+    ret and eq x 32 eq y 1
+  end
+  if or eq slot 30 eq slot 32
+    if eq slot 30
+      ret and and eq x 32 eq y 1 tqSpan 0 ulong get a 6 512
+    end
+    ret and and eq x 32 eq y 4 tqSpan 0 ulong get a 8 512
+  end
+  if or eq slot 31 eq slot 33
+    ret and eq x 32 le y 512
+  end
+  if eq slot 14
+    ret and eq x 2 eq y 1
+  end
+  if eq slot 34
+    ret and eq x 2 le y 512
+  end
+  if ne x 16
+    ret false
+  end
+  if eq slot 42
+    ret le y 512
+  end
+  if eq slot 43
+    ret eq y 1
+  end
+  if eq slot 44
+    ret eq y 48
+  end
+  if eq slot 45
+    note The existing optional INT8 packet also uses this final reducer.
+    ret and eq y 1 or eq get a 8 48 eq get a 8 8
+  end
+  if eq slot 59
+    ret and le y 16 eq get a 8 16
+  end
+  b = ulong get a 12
+  tileRows = get tqBatch slot
+  if eq slot 58
+    ret and eq y 16 tqSpan 0 b tileRows
+  end
+  note Short unsplit packets are valid for the frozen attention controls.
+  if eq slot 35
+    ret and tqSpan 0 b 512 eq y div add b sub tileRows 1 tileRows
+  end
+  ret false
+end
+
 note Reconcile the launch with the graph that was actually lowered. Batches
 note are in tokens, X strides in BF16 pairs and Y strides in F32 elements.
 fn tqLaunch slot ulong gx uint gy uint bx uint smem ulong words ulong args view uint 32 to bool
@@ -307,6 +695,9 @@ fn tqLaunch slot ulong gx uint gy uint bx uint smem ulong words ulong args view 
   batch = get tqBatch slot
   if or eq rows 0 or eq batch 0 or eq gx 0 eq gy 0
     ret false
+  end
+  if tqState slot
+    ret tqStateGrid slot ulong gx ulong gy args
   end
   if or eq slot 29 eq slot 60
     n = ulong 0

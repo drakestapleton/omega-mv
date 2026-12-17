@@ -6,7 +6,7 @@ Built in pure seeded OM-2 compiled by pinned `seed/out/omc` (zero C, zero LLVM, 
 
 ## Q36 on Blackwell
 
-The Q36 decoder and server use [Tile IR](q36_ir.om) to lower twelve dense projection, RMS normalization, conversion and embedding kernels into their existing SM121 packet slots. The Tile stages reuse Q36 instruction builders. Q36 slots have a separate ID space from the portable `tilec` catalog. Attention, recurrence, expert routing, grouped projections and the shortlist still use their existing emitters.
+The Q36 decoder and server use [Tile IR](q36_ir.om) for 27 SM121 packet slots. The first twelve cover dense projection, RMS normalization, conversion and embedding. [T3](../../docs/evidence/q36-tile-t3-20261217/README.md) adds fifteen slots for gated delta recurrence, rotary position encoding, KV-cache writes and attention in FP8 decode and prefill. The stages reuse Q36 instruction builders. Q36 slots have a separate ID space from the portable `tilec` catalog. Expert routing, grouped projections, the shortlist and optional packed-state and integer-cache variants retain their previous paths.
 
 The standard Q36 builder runs the [SM121 address checker](sm121_addresses.om) across all 65 registered kernels before compiling the decoder or server. From the repository root, run the resulting `q36-tile-manifest` on the host to inspect kernel hashes or add `--ir` for graph hashes and launch contracts. See [T0 and T1](../../docs/evidence/q36-tile-t01-20261217/README.md) for the original failures and [T2](../../docs/evidence/q36-tile-t2-20261217/README.md) for scope and replay.
 

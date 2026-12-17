@@ -24,8 +24,8 @@ endif
 # Emission is host only. Re-run the guard even when an earlier executable exists.
 .PHONY: preflight
 preflight: $(PRECHECK)
-	@"$(PRECHECK)" | cmp - $(OMEGA)/docs/evidence/q36-tile-t2-20261217/images.tsv
-	@cd $(OMEGA) && "$(abspath $(PRECHECK))" --ir | cmp - docs/evidence/q36-tile-t2-20261217/graphs.tsv
+	@"$(PRECHECK)" | cmp - $(OMEGA)/docs/evidence/q36-tile-t3-20261217/images.tsv
+	@cd $(OMEGA) && "$(abspath $(PRECHECK))" --ir | cmp - docs/evidence/q36-tile-t3-20261217/graphs.tsv
 $(addprefix $(OUT)/,$(DEVICE_UNITS)): | preflight
 $(OUT)/preflight.om: $(QSTACK) $(MANIFEST) $(D)/decode_run.om $(D)/prefill_host.om Makefile
 	@mkdir -p $(OUT)

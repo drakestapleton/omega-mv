@@ -21,7 +21,7 @@ make -sf guard.mk check
 make -s preflight
 ```
 
-The first check exercises arithmetic, route permutations and membership changes, missing or duplicate stages, flat and nonfinite rows, incorrect winners, incomplete streams, ID echoes, hidden-state filenames and citation lists. The guard rejects a shortened schedule, a precision override, an added instruction, a changed plan and a different ID list. The Tile preflight emits the host kernel and graph registries and compares them with the checked-in T2 tables. None of these commands opens a GPU.
+The first check exercises arithmetic, route permutations and membership changes, missing or duplicate stages, flat and nonfinite rows, incorrect winners, incomplete streams, ID echoes, hidden-state filenames and citation lists. The guard rejects a shortened schedule, a precision override, an added instruction, a changed plan and a different ID list. The Tile preflight emits the host kernel and graph registries and compares them with the [T3 tables](../../docs/evidence/q36-tile-t3-20261217/README.md). None of these commands opens a GPU.
 
 ## A proof small enough to inspect
 

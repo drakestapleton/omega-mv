@@ -2102,16 +2102,21 @@ note Grid: (64, 1, 1), Block: 128 (1 head/CTA), SMEM: 64.
 note blk 0..15 = Q (L2 * 1/sqrt(128)), blk 16..31 = K (L2), blk 32..63 = V (no L2).
 note =========================================================================
 fn qGdnConvL2Fast to void
+qGdnWindow 128 4
+qGdnNormalize 16
+end
+
+fn qGdnWindow width ulong taps ulong to void
 qStart 3
-qMad 20 15 128 14
+qMad 20 15 width 14
 qicImm 9 16 20 0 4 qW1
 qic 11 21 16 QZ 0 qLd
-qMad 22 20 3 QZ
+qMad 22 20 sub taps 1 QZ
 qicImm 9 32 22 4 4 qAlu4
 qic 11 23 32 QZ 0 qLd
 qic 11 24 32 QZ 4 qLd
 qic 11 25 32 QZ 8 qLd
-qMad 26 20 4 QZ
+qMad 26 20 taps QZ
 qicImm 9 16 26 2 4 qW1
 qic 57 28 16 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
@@ -2138,6 +2143,9 @@ qic 12 QZ 16 36 0 qSt
 qic 0 QZ QZ QZ 0 qW1
 qic 45 QZ QZ QZ 0 qSafe
 qPatch skV 2
+end
+
+fn qGdnNormalize qHeads ulong to void
 note Q/K L2-norm across 128 threads (4 warps)
 qic 32 48 36 36 0 qAlu4
 qWarpRedSum 48 52 16
@@ -2170,7 +2178,7 @@ qic 30 48 48 50 0 qAlu4
 qic 41 49 48 QZ 0 qMufu
 qic 0 QZ QZ QZ 0 qW0
 note If blk < 16 (Q heads), also scale by 1/sqrt(128) = 0.08838835
-qLit 57 16
+qLit 57 qHeads
 qic 28 QZ 15 57 0 qCmp
 qNum 50 0.08838835f32
 put q36Guard 0 2
@@ -2622,13 +2630,20 @@ note       pos_ptr[1] (R12:13).
 note Grid: (2, 1, 1), Block: 256 (kh = blockIdx.x, d = tid), SMEM: 1088.
 note =========================================================================
 fn qFaPrepKvGpu to void
+qKvLoad 256
+qRopeNorm 8 false
+qPartialRope 64 6
+qKvAppend 512 8 10
+end
+
+fn qKvLoad width ulong to void
 qStart 7
 note Load pos = pos_ptr[0] (R20)
 qLit 52 0
 qicImm 9 16 52 12 4 qW1
 qic 11 20 16 QZ 0 qLd
 note Load k_val (R21), v_val (R22), kw (R23)
-qMad 24 15 256 14
+qMad 24 15 width 14
 qicImm 9 16 24 0 4 qW1
 qic 11 21 16 QZ 0 qLd
 qicImm 9 16 24 2 4 qW1
@@ -2636,13 +2651,24 @@ qic 11 22 16 QZ 0 qLd
 qicImm 9 16 14 4 4 qW1
 qic 11 23 16 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
-note Per-head RMSNorm(1 + k_norm) across 256 threads (8 warps)
+end
+
+note Query and key share the 256-wide reduction. The batched query
+note predicates the partial store instead of branching around it.
+fn qRopeNorm warps ulong predicated bool to void
 qic 32 48 21 21 0 qAlu4
 qWarpRedSum 48 52 16
 qic 18 52 14 QZ 31 qAlu4
 qic 17 53 14 QZ 5 qAlu4
 qLit 55 1024
 qLit 57 1
+if predicated
+qic 28 QZ 52 57 0 qCmp
+qMad 53 53 4 55
+put q36Guard 0 2
+qic 50 QZ 53 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+else
 bKw = qBssy
 qic 28 QZ 52 57 0 qCmp
 skKw = qBraFwd 1
@@ -2651,9 +2677,10 @@ qic 50 QZ 53 48 0 qSt
 qic 0 QZ QZ QZ 0 qW1
 qPatch skKw 1
 qBsync bKw
+end
 qBar
 qNum 48 0.0f32
-for w ulong 8
+for w ulong warps bound 8
 qLit 56 add 1024 mul w 4
 qic 49 49 56 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
@@ -2668,22 +2695,26 @@ qNum 50 1.0f32
 qic 30 23 23 50 0 qAlu4
 qic 32 21 21 49 0 qAlu4
 qic 32 21 21 23 0 qAlu4
-note Stage k_normed[0..255] into SMEM[0..1023] for partial RoPE (d < 64)
+note Stage the normalized row in SMEM for paired reads.
 qMad 53 14 4 QZ
 qic 50 QZ 53 21 0 qSt
 qic 0 QZ QZ QZ 0 qW1
 qBar
-qLit 57 64
+end
+
+fn qPartialRope rotary ulong tableReg ulong to void
+halfRot = div rotary 2
+qLit 57 rotary
 bRp = qBssy
 qic 28 QZ 14 57 0 qCmp
 skRp = qBraFwd 1
-qic 18 25 14 QZ 31 qAlu4
-qMad 26 20 64 25
-qicImm 9 16 26 6 4 qW1
+qic 18 25 14 QZ sub halfRot 1 qAlu4
+qMad 26 20 rotary 25
+qicImm 9 16 26 tableReg 4 qW1
 qic 11 27 16 QZ 0 qLd
-qLit 52 32
+qLit 52 halfRot
 qIadd 28 26 52
-qicImm 9 16 28 6 4 qW1
+qicImm 9 16 28 tableReg 4 qW1
 qic 11 29 16 QZ 0 qLd
 qMad 53 25 4 QZ
 qic 49 30 53 QZ 0 qLd
@@ -2703,12 +2734,15 @@ put q36Guard 0 1
 qicImm 8 21 34 QZ 1 qAlu4
 qPatch skRp 1
 qBsync bRp
+end
+
 note Store K_rot and V into KV cache at pos*512 + kh*256 + d
-qMad 25 20 512 24
-qicImm 9 16 25 8 4 qAlu4
+fn qKvAppend stride ulong keyReg ulong valueReg ulong to void
+qMad 25 20 stride 24
+qicImm 9 16 25 keyReg 4 qAlu4
 qic 12 QZ 16 21 0 qSt
 qic 0 QZ QZ QZ 0 qW1
-qicImm 9 16 25 10 4 qAlu4
+qicImm 9 16 25 valueReg 4 qAlu4
 qic 12 QZ 16 22 0 qSt
 qic 0 QZ QZ QZ 0 qW1
 end
@@ -2879,112 +2913,64 @@ note       Q_rot[16,256] (R6:7), pos_ptr[1] (R8:9).
 note Grid: (16, 1, 1), Block: 256 (h = blockIdx.x, d = tid), SMEM: 1088.
 note =========================================================================
 fn qFaPrepQDecGpu to void
+qQueryLoad 256
+qRopeNorm 8 false
+qPartialRope 64 4
+qQueryStore 256
+end
+
+fn qQueryLoad width ulong to void
 qStart 5
 qLit 52 0
 qicImm 9 16 52 8 4 qW1
 qic 11 20 16 QZ 0 qLd
-qMad 24 15 512 14
+qMad 24 15 mul width 2 14
 qicImm 9 16 24 0 4 qW1
 qic 11 21 16 QZ 0 qLd
 qicImm 9 16 14 2 4 qW1
 qic 11 23 16 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
-qic 32 48 21 21 0 qAlu4
-qWarpRedSum 48 52 16
-qic 18 52 14 QZ 31 qAlu4
-qic 17 53 14 QZ 5 qAlu4
-qLit 55 1024
-qLit 57 1
-bQw = qBssy
-qic 28 QZ 52 57 0 qCmp
-skQw = qBraFwd 1
-qMad 53 53 4 55
-qic 50 QZ 53 48 0 qSt
-qic 0 QZ QZ QZ 0 qW1
-qPatch skQw 1
-qBsync bQw
-qBar
-qNum 48 0.0f32
-for w ulong 8
-qLit 56 add 1024 mul w 4
-qic 49 49 56 QZ 0 qLd
-qic 0 QZ QZ QZ 0 qW0
-qic 30 48 48 49 0 qAlu4
 end
-qNum 49 0.00390625f32
-qNum 50 0.000001f32
-qic4 33 48 48 49 50 qAlu4
-qic 41 49 48 QZ 0 qMufu
-qic 0 QZ QZ QZ 0 qW0
-qNum 50 1.0f32
-qic 30 23 23 50 0 qAlu4
-qic 32 21 21 49 0 qAlu4
-qic 32 21 21 23 0 qAlu4
-qMad 53 14 4 QZ
-qic 50 QZ 53 21 0 qSt
-qic 0 QZ QZ QZ 0 qW1
-qBar
-qLit 57 64
-bQr = qBssy
-qic 28 QZ 14 57 0 qCmp
-skQr = qBraFwd 1
-qic 18 25 14 QZ 31 qAlu4
-qMad 26 20 64 25
-qicImm 9 16 26 4 4 qW1
-qic 11 27 16 QZ 0 qLd
-qLit 52 32
-qIadd 28 26 52
-qicImm 9 16 28 4 4 qW1
-qic 11 29 16 QZ 0 qLd
-qMad 53 25 4 QZ
-qic 49 30 53 QZ 0 qLd
-qIadd 54 25 52
-qMad 54 54 4 QZ
-qic 49 31 54 QZ 0 qLd
-qic 0 QZ QZ QZ 0 qW0
-qic 32 32 30 27 0 qAlu4
-qic 32 33 31 29 0 qAlu4
-qic 31 32 32 33 0 qAlu4
-qic 32 34 31 27 0 qAlu4
-qic4 33 34 30 29 34 qAlu4
-qic 28 QZ 14 52 0 qCmp
-qicImm 8 21 32 QZ 1 qAlu4
-put q36Guard 0 1
-qicImm 8 21 34 QZ 1 qAlu4
-qPatch skQr 1
-qBsync bQr
+
+fn qQueryStore width ulong to void
 qNum 50 0.0625f32
 qic 32 21 21 50 0 qAlu4
-qMad 24 15 256 14
+qMad 24 15 width 14
 qicImm 9 16 24 6 4 qAlu4
 qic 12 QZ 16 21 0 qSt
 qic 0 QZ QZ QZ 0 qW1
 end
 
 note =========================================================================
-note z (29): fa_attend_split_f32 -- Warp-only Split-K (S=8) F32 Flash-Decoding
-note   Zero BAR.SYNC, zero SMEM, 128 warps across 16 heads x 8 splits, 4x LDG.E.128!
+note z (29): fa_attend_split_f32 -- Warp-only Split-K (S=48) F32 Flash-Decoding
+note   One warp per head and partition. Eight channels per lane.
 note Args: Q_rot[16,256] (R0:1), K_cache[131072,2,256] (R2:3), V_cache[131072,2,256] (R4:5),
-note       O_part[16,8,256] (R6:7), ml_part[16,8,2] (R8:9), pos_ptr[1] (R10:11).
-note Grid: (16, 8, 1), Block: 32 (h=ctax, s=ctay, lane=tid), SMEM: 0.
+note       O_part[16,48,256] (R6:7), ml_part[16,48,2] (R8:9), pos_ptr[1] (R10:11).
+note Grid: (16, 48, 1), Block: 32 (h=ctax, s=ctay, lane=tid), SMEM: 0.
 note =========================================================================
 fn qFaAttendSplitF32 to void
+qSplitInit 256 8
+qSplitAttend 48
+qSplitWrite 48 256 8
+end
+
+fn qSplitInit width ulong perLane ulong to void
 qStart 6
 qic 17 12 15 QZ 3 qAlu4
 qLit 52 0
 qicImm 9 16 52 10 4 qW1
 qic 11 13 16 QZ 0 qLd
-qMad 52 15 256 QZ
-qMad 52 14 8 52
+qMad 52 15 width QZ
+qMad 52 14 perLane 52
 qicImm 9 16 52 0 4 qW1
 qic 57 20 16 QZ 0 qLd
 qic 57 24 16 QZ 16 qLd
 qic 0 QZ QZ QZ 0 qW0
 qLit 52 1
 qIadd 13 13 52
-qMad 54 18 512 QZ
-qMad 54 12 256 54
-qMad 54 14 8 54
+qMad 54 18 mul width 2 QZ
+qMad 54 12 width 54
+qMad 54 14 perLane 54
 qicImm 9 48 54 2 4 qAlu4
 qicImm 9 50 54 4 4 qAlu4
 for j ulong 8
@@ -2994,8 +2980,11 @@ qNum 36 -1000000000.0f32
 qNum 37 0.0f32
 qNum 38 1.4426950408889634f32
 qicImm 8 0 18 QZ 1 qAlu4
-qLit 1 48
-qLit 19 96
+end
+
+fn qSplitAttend splits ulong to void
+qLit 1 splits
+qLit 19 mul splits 2
 qIadd 12 0 1
 bPair = qBssy
 qic 28 QZ 12 13 0 qCmp
@@ -3003,8 +2992,8 @@ skPair = qBraFwd 1
 mPair = get q36Pc 0
 qic 57 40 48 QZ 0 qLdW1
 qic 57 44 48 QZ 16 qLd
-qic 57 52 48 QZ 98304 qLd
-qic 57 56 48 QZ 98320 qLd
+qic 57 52 48 QZ mul splits 2048 qLd
+qic 57 56 48 QZ add mul splits 2048 16 qLd
 qic 0 QZ QZ QZ 0 qW0
 qic 32 2 20 40 0 qAlu1
 qic 32 10 20 52 0 qAlu4
@@ -3024,8 +3013,8 @@ qic 31 11 10 3 0 qAlu4
 qExp 11 11 38
 qic 57 40 50 QZ 0 qLd
 qic 57 44 50 QZ 16 qLd
-qic 57 52 50 QZ 98304 qLd
-qic 57 56 50 QZ 98320 qLd
+qic 57 52 50 QZ mul splits 2048 qLd
+qic 57 56 50 QZ add mul splits 2048 16 qLd
 qic 32 37 37 4 0 qAlu4
 qic 30 37 37 5 0 qAlu4
 qic 30 37 37 11 0 qAlu4
@@ -3084,10 +3073,13 @@ end
 qic4 33 35 5 59 35 qAlu4
 qPatch skTail 1
 qBsync bTail
-qMad 52 15 48 18
-qMad 53 52 256 QZ
-qMad 53 14 8 53
-for j ulong 8
+end
+
+fn qSplitWrite splits ulong width ulong perLane ulong to void
+qMad 52 15 splits 18
+qMad 53 52 width QZ
+qMad 53 14 perLane 53
+for j ulong perLane bound 8
 qLit 54 j
 qIadd 54 53 54
 qicImm 9 16 54 6 4 qAlu4
@@ -3240,20 +3232,28 @@ qBsync bCt
 end
 
 fn qFaReduceGateDec to void
+qSplitStats 256
+qFaRedComb
+qSplitGate 256
+end
+
+fn qSplitStats width ulong to void
 qStart 4
 qParam 20 32
 qMadReg 21 15 20 QZ
 qMad 25 21 2 QZ
 qicImm 9 10 25 2 4 qAlu4
-qMad 25 21 256 14
+qMad 25 21 width 14
 qicImm 9 12 25 0 4 qAlu4
 qFaRedMax
-qFaRedComb
+end
+
+fn qSplitGate width ulong to void
 qic 40 27 27 QZ 0 qMufu
 qic 0 QZ QZ QZ 0 qW0
 qic 32 26 26 27 0 qAlu4
-qMad 33 15 512 14
-qLit 37 256
+qMad 33 15 mul width 2 14
+qLit 37 width
 qIadd 33 33 37
 qicImm 9 16 33 4 4 qW1
 qic 11 34 16 QZ 0 qLd
@@ -3715,10 +3715,10 @@ qNum 30 -1.4426950408889634f32
 qSig 54 21 30 36
 end
 
-fn qGdnStepPass1 to void
+fn qGdnStepPass1 rows ulong to void
 qMad 55 52 128 QZ
 qNum 44 0.0f32
-for b ulong 4
+for b ulong div rows 8 bound 4
 for j ulong 8
 sReg = add mul b 8 j
 qic 11 sReg 56 QZ mul sReg 512 qLdB2
@@ -3765,9 +3765,9 @@ qic 32 45 45 54 0 qAlu4
 qBar
 end
 
-fn qGdnStepPass2 to void
+fn qGdnStepPass2 rows ulong to void
 qNum 46 0.0f32
-for b ulong 8
+for b ulong div rows 4 bound 8
 qic 58 32 55 QZ add 512 mul b 16 qLd
 qic 58 36 55 QZ mul b 16 qLd
 qic 0 QZ QZ QZ 0 qW0
@@ -3855,9 +3855,9 @@ end
 
 fn qGdnStepRealBf16 to void
 qGdnStepPrologue
-qGdnStepPass1
+qGdnStepPass1 32
 qGdnStepReduceDot
-qGdnStepPass2
+qGdnStepPass2 32
 qGdnStepRmsOut
 end
 
