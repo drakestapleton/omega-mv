@@ -1,0 +1,456 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/witness.om -- Omega Physis (M3) Witness Physics & 8-Bit ObserverMask Engine
+note Pure Seeded OM-2 library unit (no om2 header, no fn main; compose after types.om).
+note Preserves OM-3 W4 = (P, N, R_alg, R_trunc) and 8-bit ObserverMask (seed/ng/om3/{witness,obs_mask}.om)
+note and adds orthogonal Physical Witness Decomposition (W4_passive, W4_active) + causal history digest.
+
+note --- W4 Channel Indices ---
+const PHW_CH_P                 ulong 0
+const PHW_CH_N                 ulong 1
+const PHW_CH_RALG              ulong 2
+const PHW_CH_RTRUNC            ulong 3
+
+note --- 8-Bit ObserverMask Constants (exact mirror of seed/ng/om3/witness.om & obs_mask.om) ---
+const PHW_OBS_NET              ulong 1
+const PHW_OBS_LIVE             ulong 2
+const PHW_OBS_TOTAL            ulong 4
+const PHW_OBS_TENSION          ulong 8
+const PHW_OBS_REJECTION        ulong 16
+const PHW_OBS_UNCERTAINTY      ulong 32
+const PHW_OBS_HISTORY          ulong 64
+const PHW_OBS_BOUNDS           ulong 128
+const PHW_OBS_ALL              ulong 255
+const PHW_OBS_SIGN_REQ         ulong 177
+const PHW_OBS_NON_NET          ulong 254
+
+note --- Sign Certification Results (when observer check passes) ---
+const PHW_CERT_UNCERTAIN       ulong 0
+const PHW_CERT_POSITIVE        ulong 1
+
+note --- Orthogonal Physical Node Witness Record Layout (16 ulongs per node) ---
+note [0..3]   = W4_passive (P_pas, N_pas, R_alg_pas, R_trunc_pas)
+note [4..7]   = W4_active  (P_act, N_act, R_alg_act, R_trunc_act)
+note [8]      = FNV-64 causal flux history digest
+note [9]      = Flux event count
+note [10..11] = Cumulative requested active capacity (req_pos, req_neg)
+note [12..13] = Cumulative delivered active capacity (deliv_pos, deliv_neg)
+note [14]     = Saturated / algebraically clipped active request count
+note [15]     = Attached 8-bit ObserverMask
+const PHW_NODE_WORDS           ulong 16
+const PHW_NW_PAS_P             ulong 0
+const PHW_NW_PAS_N             ulong 1
+const PHW_NW_PAS_RALG          ulong 2
+const PHW_NW_PAS_RTRUNC        ulong 3
+const PHW_NW_ACT_P             ulong 4
+const PHW_NW_ACT_N             ulong 5
+const PHW_NW_ACT_RALG          ulong 6
+const PHW_NW_ACT_RTRUNC        ulong 7
+const PHW_NW_HIST_DIGEST       ulong 8
+const PHW_NW_EVENT_COUNT       ulong 9
+const PHW_NW_REQ_POS           ulong 10
+const PHW_NW_REQ_NEG           ulong 11
+const PHW_NW_DELIV_POS         ulong 12
+const PHW_NW_DELIV_NEG         ulong 13
+const PHW_NW_SAT_EVENTS        ulong 14
+const PHW_NW_OBS_MASK          ulong 15
+
+note --- Flux Event Kind Tags for History Digest ---
+const PHW_EVT_PASSIVE          ulong 1
+const PHW_EVT_ACTIVE           ulong 2
+
+note --- 1. Four-Channel Witness W4 = (P, N, R_alg, R_trunc) ---
+
+fn phw_zero w edit ulong 4 to void
+  put w 0 0
+  put w 1 0
+  put w 2 0
+  put w 3 0
+end
+
+fn phw_make p ulong n ulong ra ulong rt ulong dst edit ulong 4 to void
+  put dst 0 p
+  put dst 1 n
+  put dst 2 ra
+  put dst 3 rt
+end
+
+fn phw_add a view ulong 4 b view ulong 4 dst edit ulong 4 to ulong
+  box = new ulong 1 0
+  tmp = new ulong 4 0
+  for k ulong 4 bound 4
+    rc = pht_u64_add_checked get a k get b k box
+    if ne rc PHT_OK
+      ret rc
+    end
+    put tmp k get box 0
+  end
+  for j ulong 4 bound 4
+    put dst j get tmp j
+  end
+  ret PHT_OK
+end
+
+fn phw_live w view ulong 4 to ulong
+  ret add get w 0 get w 1
+end
+
+fn phw_exact w view ulong 4 to ulong
+  ret add add get w 0 get w 1 get w 2
+end
+
+fn phw_total w view ulong 4 to ulong
+  ret add add add get w 0 get w 1 get w 2 get w 3
+end
+
+fn phw_tension w view ulong 4 to ulong
+  p = get w 0
+  n = get w 1
+  if lt p n
+    ret p
+  end
+  ret n
+end
+
+fn phw_rejection w view ulong 4 to ulong
+  ret get w 2
+end
+
+fn phw_uncertainty w view ulong 4 to ulong
+  ret get w 3
+end
+
+fn phw_net_checked p ulong n ulong dst edit long 1 to ulong
+  if gt p PHT_U64_I64_MAX
+    ret PHT_ERR_OVF
+  end
+  if gt n PHT_U64_I64_MAX
+    ret PHT_ERR_OVF
+  end
+  ret pht_i64_sub_checked long p long n dst
+end
+
+fn phw_net w view ulong 4 to long
+  p = get w 0
+  n = get w 1
+  if ge p n
+    d = sub p n
+    if gt d PHT_U64_I64_MAX
+      ret PHT_I64_MAX
+    end
+    ret long d
+  end
+  dn = sub n p
+  if ge dn PHT_U64_SIGN_BIT
+    ret PHT_I64_MIN
+  end
+  ret neg long dn
+end
+
+fn phw_accum_signed w edit ulong 4 flux long uncert ulong to ulong
+  box = new ulong 1 0
+  mag = pht_abs_u64 flux
+  np = get w 0
+  nn = get w 1
+  if gt flux 0
+    rc = pht_u64_add_checked np mag box
+    if ne rc PHT_OK
+      ret rc
+    end
+    np = get box 0
+  else
+    if lt flux 0
+      rc = pht_u64_add_checked nn mag box
+      if ne rc PHT_OK
+        ret rc
+      end
+      nn = get box 0
+    end
+  end
+  rc = pht_u64_add_checked get w 3 uncert box
+  if ne rc PHT_OK
+    ret rc
+  end
+  put w 0 np
+  put w 1 nn
+  put w 3 get box 0
+  ret PHT_OK
+end
+
+fn phw_abs_diff_i64 a long b long dst edit ulong 1 to ulong
+  put dst 0 pht_abs_diff_u64 a b
+  ret PHT_OK
+end
+
+note Accumulate an active actuator event with requested vs delivered flux:
+note Delivered magnitude enters P or N; clipped/saturated/dead magnitude |req - deliv| enters R_alg;
+note numerical/model uncertainty enters R_trunc.
+fn phw_accum_actuator w edit ulong 4 req_flux long deliv_flux long uncert ulong to ulong
+  diff_box = new ulong 1 0
+  rc = phw_abs_diff_i64 req_flux deliv_flux diff_box
+  if ne rc PHT_OK
+    ret rc
+  end
+  ra_box = new ulong 1 0
+  rc = pht_u64_add_checked get w 2 get diff_box 0 ra_box
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = phw_accum_signed w deliv_flux uncert
+  if ne rc PHT_OK
+    ret rc
+  end
+  put w 2 get ra_box 0
+  ret PHT_OK
+end
+
+note --- 2. 8-Bit ObserverMask Guards & Backward Propagation ---
+
+note Guarded strict positivity certificate:
+note Requires PHW_OBS_SIGN_REQ (0xb1 = NET | REJECTION | UNCERTAINTY | BOUNDS).
+note Refuses with PHT_ERR_OBS (76) if any required bit is missing!
+fn phw_cert_positive_guarded p ulong n ulong ra ulong rt ulong mask ulong to ulong
+  req = and mask PHW_OBS_SIGN_REQ
+  if ne req PHW_OBS_SIGN_REQ
+    ret PHT_ERR_OBS
+  end
+  if gt p PHT_U64_I64_MAX
+    ret PHT_ERR_OVF
+  end
+  if gt n PHT_U64_I64_MAX
+    ret PHT_ERR_OVF
+  end
+  if gt ra PHT_U64_I64_MAX
+    ret PHT_ERR_OVF
+  end
+  if gt rt PHT_U64_I64_MAX
+    ret PHT_ERR_OVF
+  end
+  n_plus_rt = new ulong 1 0
+  rc = pht_u64_add_checked n rt n_plus_rt
+  if ne rc PHT_OK
+    ret PHT_ERR_OVF
+  end
+  if gt p get n_plus_rt 0
+    ret PHW_CERT_POSITIVE
+  end
+  ret PHW_CERT_UNCERTAIN
+end
+
+fn phw_cert_positive_w4 w view ulong 4 mask ulong to ulong
+  ret phw_cert_positive_guarded get w 0 get w 1 get w 2 get w 3 mask
+end
+
+note Guard for signed-only inverse cancellation elimination:
+note Legal iff ONLY PHW_OBS_NET (bit 0) is observed; refuses PHT_ERR_OBS (76) if any non-NET bit is set
+note or if mask is 0.
+fn phw_signed_elim_guard mask ulong to ulong
+  if ne and mask PHW_OBS_NON_NET 0
+    ret PHT_ERR_OBS
+  end
+  if eq and mask PHW_OBS_NET 0
+    ret PHT_ERR_OBS
+  end
+  ret PHT_OK
+end
+
+note Pull downstream ObserverMask across a causal edge (is_sign_barrier != 0 forces PHW_OBS_SIGN_REQ)
+fn phw_pull_obs_mask src_mask ulong dst_mask ulong is_sign_barrier ulong to ulong
+  if eq dst_mask 0
+    ret and src_mask PHW_OBS_ALL
+  end
+  pull = and dst_mask PHW_OBS_ALL
+  if ne is_sign_barrier 0
+    pull = or pull PHW_OBS_SIGN_REQ
+  end
+  ret and or src_mask pull PHW_OBS_ALL
+end
+
+note --- 3. Orthogonal Physical Witness Decomposition (W4_passive, W4_active) ---
+
+fn phw_node_init nw edit ulong 16 obs_mask ulong to void
+  for k ulong 16 bound 16
+    put nw k 0
+  end
+  put nw PHW_NW_HIST_DIGEST PHT_FNV64_BASIS
+  put nw PHW_NW_OBS_MASK and obs_mask PHW_OBS_ALL
+end
+
+note Reset per-step flux accumulators while preserving causal history digest, event count, and ObserverMask
+fn phw_node_reset_step nw edit ulong 16 to void
+  for k ulong 8 bound 8
+    put nw k 0
+  end
+  put nw PHW_NW_REQ_POS 0
+  put nw PHW_NW_REQ_NEG 0
+  put nw PHW_NW_DELIV_POS 0
+  put nw PHW_NW_DELIV_NEG 0
+  put nw PHW_NW_SAT_EVENTS 0
+end
+
+fn phw_step_hist nw edit ulong 16 evt_kind ulong v1 long v2 long uncert ulong to void
+  h = get nw PHW_NW_HIST_DIGEST
+  h = pht_fnv64_u64 h evt_kind
+  h = pht_fnv64_u64 h pht_i64_to_twos_u64 v1
+  h = pht_fnv64_u64 h pht_i64_to_twos_u64 v2
+  h = pht_fnv64_u64 h uncert
+  put nw PHW_NW_HIST_DIGEST h
+  put nw PHW_NW_EVENT_COUNT add get nw PHW_NW_EVENT_COUNT 1
+end
+
+fn phw_node_add_passive nw edit ulong 16 flux long uncert ulong to ulong
+  w = new ulong 4 0
+  for k ulong 4 bound 4
+    put w k get nw k
+  end
+  rc = phw_accum_signed w flux uncert
+  if ne rc PHT_OK
+    ret rc
+  end
+  for j ulong 4 bound 4
+    put nw j get w j
+  end
+  phw_step_hist nw PHW_EVT_PASSIVE flux flux uncert
+  ret PHT_OK
+end
+
+fn phw_track_req_deliv nw edit ulong 16 req_flux long deliv_flux long to ulong
+  box = new ulong 1 0
+  r_mag = pht_abs_u64 req_flux
+  d_mag = pht_abs_u64 deliv_flux
+  if gt req_flux 0
+    rc = pht_u64_add_checked get nw PHW_NW_REQ_POS r_mag box
+    if ne rc PHT_OK
+      ret rc
+    end
+    put nw PHW_NW_REQ_POS get box 0
+  else
+    if lt req_flux 0
+      rc = pht_u64_add_checked get nw PHW_NW_REQ_NEG r_mag box
+      if ne rc PHT_OK
+        ret rc
+      end
+      put nw PHW_NW_REQ_NEG get box 0
+    end
+  end
+  if gt deliv_flux 0
+    rc = pht_u64_add_checked get nw PHW_NW_DELIV_POS d_mag box
+    if ne rc PHT_OK
+      ret rc
+    end
+    put nw PHW_NW_DELIV_POS get box 0
+  else
+    if lt deliv_flux 0
+      rc = pht_u64_add_checked get nw PHW_NW_DELIV_NEG d_mag box
+      if ne rc PHT_OK
+        ret rc
+      end
+      put nw PHW_NW_DELIV_NEG get box 0
+    end
+  end
+  if ne req_flux deliv_flux
+    put nw PHW_NW_SAT_EVENTS add get nw PHW_NW_SAT_EVENTS 1
+  end
+  ret PHT_OK
+end
+
+fn phw_node_add_active nw edit ulong 16 req_flux long deliv_flux long uncert ulong to ulong
+  w = new ulong 4 0
+  for k ulong 4 bound 4
+    put w k get nw add 4 k
+  end
+  rc = phw_accum_actuator w req_flux deliv_flux uncert
+  if ne rc PHT_OK
+    ret rc
+  end
+  rc = phw_track_req_deliv nw req_flux deliv_flux
+  if ne rc PHT_OK
+    ret rc
+  end
+  for j ulong 4 bound 4
+    put nw add 4 j get w j
+  end
+  phw_step_hist nw PHW_EVT_ACTIVE req_flux deliv_flux uncert
+  ret PHT_OK
+end
+
+fn phw_node_passive_w4 nw view ulong 16 dst edit ulong 4 to void
+  for k ulong 4 bound 4
+    put dst k get nw k
+  end
+end
+
+fn phw_node_active_w4 nw view ulong 16 dst edit ulong 4 to void
+  for k ulong 4 bound 4
+    put dst k get nw add 4 k
+  end
+end
+
+note Total node Witness W4_total = phw_add(W4_passive, W4_active)
+fn phw_node_total_w4 nw view ulong 16 dst edit ulong 4 to ulong
+  wp = new ulong 4 0
+  wa = new ulong 4 0
+  phw_node_passive_w4 nw wp
+  phw_node_active_w4 nw wa
+  ret phw_add wp wa dst
+end
+
+fn phw_node_net_passive nw view ulong 16 to long
+  wp = new ulong 4 0
+  phw_node_passive_w4 nw wp
+  ret phw_net wp
+end
+
+fn phw_node_net_active nw view ulong 16 to long
+  wa = new ulong 4 0
+  phw_node_active_w4 nw wa
+  ret phw_net wa
+end
+
+fn phw_node_net_total nw view ulong 16 to long
+  wt = new ulong 4 0
+  rc = phw_node_total_w4 nw wt
+  if ne rc PHT_OK
+    ret 0
+  end
+  ret phw_net wt
+end
+
+fn phw_node_live_passive nw view ulong 16 to ulong
+  ret add get nw PHW_NW_PAS_P get nw PHW_NW_PAS_N
+end
+
+fn phw_node_live_active nw view ulong 16 to ulong
+  ret add get nw PHW_NW_ACT_P get nw PHW_NW_ACT_N
+end
+
+fn phw_node_live_total nw view ulong 16 to ulong
+  ret add phw_node_live_passive nw phw_node_live_active nw
+end
+
+fn phw_node_tension_passive nw view ulong 16 to ulong
+  ret pht_min_u64 get nw PHW_NW_PAS_P get nw PHW_NW_PAS_N
+end
+
+note Mechanical fighting: controllable active positive channel opposing controllable active negative channel
+fn phw_node_tension_active nw view ulong 16 to ulong
+  ret pht_min_u64 get nw PHW_NW_ACT_P get nw PHW_NW_ACT_N
+end
+
+note Total equilibrium throughput tension: min(P_passive + P_active, N_passive + N_active)
+fn phw_node_tension_total nw view ulong 16 to ulong
+  pt = add get nw PHW_NW_PAS_P get nw PHW_NW_ACT_P
+  nt = add get nw PHW_NW_PAS_N get nw PHW_NW_ACT_N
+  ret pht_min_u64 pt nt
+end
+
+fn phw_node_ralg_total nw view ulong 16 to ulong
+  ret add get nw PHW_NW_PAS_RALG get nw PHW_NW_ACT_RALG
+end
+
+fn phw_node_rtrunc_total nw view ulong 16 to ulong
+  ret add get nw PHW_NW_PAS_RTRUNC get nw PHW_NW_ACT_RTRUNC
+end
+
+fn phw_node_hist_digest nw view ulong 16 to ulong
+  ret get nw PHW_NW_HIST_DIGEST
+end
