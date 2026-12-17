@@ -21,7 +21,7 @@ make -sf guard.mk check
 make -s preflight
 ```
 
-The first check exercises arithmetic, route permutations and membership changes, missing or duplicate stages, flat and nonfinite rows, incorrect winners, incomplete streams, ID echoes, hidden-state filenames and citation lists. The guard rejects a shortened schedule, a precision override, an added instruction, a changed plan and a different ID list. The Tile preflight emits the host kernel and graph registries and compares them with the checked-in T2 tables. None of these commands opens a GPU.
+The first check exercises arithmetic, route permutations and membership changes, missing or duplicate stages, flat and nonfinite rows, incorrect winners, incomplete streams, ID echoes, hidden-state filenames and citation lists. The guard rejects a shortened schedule, a precision override, an added instruction, a changed plan and a different ID list. The Tile preflight emits the host kernel and graph registries and compares them with the [T3 tables](../../docs/evidence/q36-tile-t3-20261217/README.md). None of these commands opens a GPU.
 
 ## A proof small enough to inspect
 
@@ -34,6 +34,8 @@ make -sf proof.mk check EVROOT="$EVROOT" STORE="$STORE" KERNEL="$KERNEL"
 [Margins.evp](specs/Margins.evp) extends the pinned induction and arithmetic sources. The check rebuilds a byte-identical OMEV02 certificate, verifies it with `--no-axioms` and an expected root, then rejects a changed statement, truncated bytes and a wrong root. The root is `9308cc69c57db41112f906485e5a078ac263b6681e77fe626438478f0c2a2734`. The script hashes the executables independently. The Mac kernel can report its own identity as unavailable. The local Mac and Linux kernel hashes used to replay the proof were respectively `c67e9f1498eeacaec47315fc9113022805a9ac28a2b9bdfdbd10fb4446554bdc` and `a660e71cdff2f96a90afdcac826ab643e9eb45d270e970b9facb5808020f60dc`.
 
 Equal score functions yield equal outputs from a common deterministic selector. If the margin on an exact shifted integer grid exceeds the possible combined loss and gain, a strictly positive margin remains. Establishing the actual floating-point bounds, reading weights correctly and preserving the operands are separate obligations. The proof says nothing about factual correctness.
+
+For Q36 Tile state snapshots and the separate final-row rounding experiment, see [the T3 protocol](specs/TILE.md).
 
 ## An independent reference on Linux
 

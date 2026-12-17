@@ -651,20 +651,26 @@ end
 end
 
 note =========================================================================
-note Mode 134 (kid 29): qPreGdnConvBatch -- Register-stationary causal conv1d+SiLU
+note Mode 134 (kid 30): qPreGdnConvBatch -- Register-stationary causal conv1d+SiLU
 note   for all B tokens across all 8192 channels (bit-exact with sequential conv1d!).
 note Args: QKV[B,12288] (R0:1), W_conv[8192,4] (R2:3), Tail[8192,3] (R4:5), B (24).
 note Grid: (32, 1, 1), Block: 256, SMEM: 0.
 note =========================================================================
 fn qPreGdnConvBatch to void
+qPreConvLoad 256 4
+qPreConvLoop
+qPreConvStore
+end
+
+fn qPreConvLoad lanes ulong taps ulong to void
 qStart 3
 qParam 20 24
-qMad 21 15 256 14
+qMad 21 15 lanes 14
 note Load w[0..3] (R24..27) and tail[0..2] (R28..30) ONCE into registers
-qMad 22 21 4 QZ
+qMad 22 21 taps QZ
 qicImm 9 16 22 2 4 qW1
 qic 57 24 16 QZ 0 qLd
-qMad 23 21 3 QZ
+qMad 23 21 sub taps 1 QZ
 qicImm 9 16 23 4 4 qW1
 qic 11 28 16 QZ 0 qLd
 qLit 18 1
@@ -680,6 +686,9 @@ qNum 34 -1.4426950408889634f32
 qNum 35 1.0f32
 qLit 31 0
 qLit 32 1
+end
+
+fn qPreConvLoop to void
 mCv = get q36Pc 0
 qMad 33 31 12288 21
 qicImm 9 16 33 0 4 qW1
@@ -701,6 +710,9 @@ qIadd 31 31 32
 qic 28 QZ 31 20 0 qCmp
 put q36Guard 0 2
 qic 46 QZ QZ QZ sub mCv get q36Pc 0 qAlu4
+end
+
+fn qPreConvStore to void
 note Write final tail[0..2] ONCE
 qicImm 9 16 23 4 4 qAlu4
 qic 12 QZ 16 28 0 qSt
@@ -718,19 +730,24 @@ qic 0 QZ QZ QZ 0 qW1
 end
 
 note =========================================================================
-note Mode 135 (kid 30): qPreGdnPrepL2Db -- Per-token Q/K L2 norm + decay/beta
+note Mode 135 (kid 31): qPreGdnPrepL2Db -- Per-token Q/K L2 norm + decay/beta
 note Args: QKV[B,12288] (R0:1), AB[B,64] (R2:3), Alog[32] (R4:5),
 note       Dtbias[32] (R6:7), DB[B,64] (R8:9).
 note Grid: (32, B, 1) (h = blockIdx.x in 0..31: 0..15=Q, 16..31=K; t = blockIdx.y),
 note Block: 128 (d = tid), SMEM: 32.
 note =========================================================================
 fn qPreGdnPrepL2Db to void
+qPreGdnL2 128
+qPreGdnCoefficients 32
+end
+
+fn qPreGdnL2 width ulong to void
 qStart 5
 qic 3 20 QZ QZ 38 qcw 4 0 7 0 1
 qic 0 QZ QZ QZ 0 qW0
 note Normalize QKV[t*12288 + h*128 + tid] (0..15 = Q*rsqrt*0.0883883476, 16..31 = K*rsqrt)
 qMad 21 20 12288 QZ
-qMad 22 15 128 14
+qMad 22 15 width 14
 qIadd 21 21 22
 qicImm 9 16 21 0 4 qW1
 qic 11 24 16 QZ 0 qLd
@@ -750,7 +767,7 @@ qPatch skL2 1
 qBsync bL2
 qBar
 qNum 25 0.0f32
-for w ulong 4
+for w ulong div width 32 bound 4
 qLit 54 mul w 4
 qic 49 26 54 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
@@ -769,15 +786,18 @@ qic 32 24 24 25 0 qAlu4
 qicImm 9 16 21 0 4 qAlu4
 qic 12 QZ 16 24 0 qSt
 qic 0 QZ QZ QZ 0 qW1
+end
+
+fn qPreGdnCoefficients heads ulong to void
 note Thread 0 computes decay[t, h] and beta[t, h] -> DB[t*64 + h / + 32 + h]
 qLit 57 1
 qic 28 QZ 14 57 0 qCmp
 put q36Guard 0 1
 qic 45 QZ QZ QZ 0 qSafe
-qMad 30 20 64 15
+qMad 30 20 mul heads 2 15
 qicImm 9 16 30 2 4 qW1
 qic 11 31 16 QZ 0 qLd
-qLit 18 32
+qLit 18 heads
 qIadd 32 30 18
 qicImm 9 16 32 2 4 qW1
 qic 11 33 16 QZ 0 qLd
@@ -825,30 +845,39 @@ note Grid: (32, 4, 1) (h = blockIdx.x, cb = blockIdx.y -> 32 V-cols/CTA),
 note Block: 256 (8 warps x 4 V-cols), SMEM: 0.
 note =========================================================================
 fn qPreGdnStepBatch to void
+qPreStateLoad 32 128
+qPreStateLoop 4
+qPreStateCommit 128 4
+end
+
+fn qPreStateLoad cols ulong width ulong to void
 qStart 4
 qParam 20 32
 note warp = tid >> 5 (R16), lane = tid & 31 (R59), c0 = cb*32 + warp*4 (R21), r0 = lane*4 (R22), qkHead = h>>1 (R23)
 qic 17 16 14 QZ 5 qAlu4
 qic 18 59 14 QZ 31 qAlu4
-qMad 21 18 32 QZ
+qMad 21 18 cols QZ
 qMad 21 16 4 21
 qMad 22 59 4 QZ
 qic 17 23 15 QZ 1 qAlu4
 note Load 16 state floats S[h, r0+0..3, c0+0..3] ONCE via 4x coalesced LDG.E.128 into R24..R39!
-qMad 60 15 16384 QZ
-qMad 60 22 128 60
+qMad 60 15 mul width width QZ
+qMad 60 22 width 60
 qIadd 60 60 21
 for rr ulong 4
 if eq rr 0
 qicImm 9 16 60 4 4 qW1
 else
-qLit 18 mul rr 128
+qLit 18 mul rr width
 qIadd 19 60 18
 qicImm 9 16 19 4 4 qW1
 end
 qic 57 add 24 mul rr 4 16 QZ 0 qLd
 end
 qic 0 QZ QZ QZ 0 qW0
+end
+
+fn qPreStateLoop span ulong to void
 note Token loop: t = 0 .. B - 1 (R58)
 qLit 58 0
 mGt = get q36Pc 0
@@ -882,7 +911,7 @@ qic 32 add 24 d add 24 d 52 0 qAlu1
 end
 qic 32 39 39 52 0 qAlu4
 note 2. For each of 4 V-cols cc = 0..3: pure intra-warp dot_k -> delta -> S update -> pure intra-warp o!
-for cc ulong 4
+for cc ulong span bound 4
 qic 32 60 add 24 cc 44 0 qAlu3
 qic 32 61 add 28 cc 45 0 qAlu3
 qic4 33 60 add 32 cc 46 60 qAlu3
@@ -911,7 +940,7 @@ skSy = qBraFwd 1
 qMad 60 58 4096 QZ
 qMad 60 15 128 60
 qIadd 60 60 21
-for cc ulong 4
+for cc ulong span bound 4
 qLit 18 cc
 qIadd 19 60 18
 qicImm 9 16 19 6 4 qAlu4
@@ -925,13 +954,16 @@ qIadd 58 58 18
 qic 28 QZ 58 20 0 qCmp
 put q36Guard 0 2
 qic 46 QZ QZ QZ sub mGt get q36Pc 0 qAlu4
+end
+
+fn qPreStateCommit width ulong span ulong to void
 note Write final 16 state elements S[h, r0+0..3, c0+0..3] ONCE back to UVM!
-qMad 60 15 16384 QZ
-qMad 60 22 128 60
+qMad 60 15 mul width width QZ
+qMad 60 22 width 60
 qIadd 60 60 21
 for rr ulong 4
-for cc ulong 4
-qLit 18 add mul rr 128 cc
+for cc ulong span bound 4
+qLit 18 add mul rr width cc
 qIadd 19 60 18
 qicImm 9 16 19 4 4 qAlu4
 qic 12 QZ 16 add 24 add mul rr 4 cc 0 qSt
@@ -941,25 +973,30 @@ end
 end
 
 note =========================================================================
-note Mode 137 (kid 32): qPreGdnNormGateBf16 -- Per-head RMSNorm(lin_norm)*silu(z)
+note Mode 137 (kid 33): qPreGdnNormGateBf16 -- Per-head RMSNorm(lin_norm)*silu(z)
 note   writing packed Y_bf16[B, 2048] u32 directly for HMMA out_proj!
 note Args: Y_raw[B,4096] (R0:1), QKV[B,12288] (Z at +8192) (R2:3),
 note       LinNorm[128] (R4:5), Y_bf16[B,2048] u32 (R6:7).
 note Grid: (32, B, 1) (h = blockIdx.x, t = blockIdx.y), Block: 128, SMEM: 544.
 note =========================================================================
 fn qPreGdnNormGateBf16 to void
+qPreGdnGated 128
+qPreGdnPack 64
+end
+
+fn qPreGdnGated width ulong to void
 qStart 4
 qic 3 20 QZ QZ 38 qcw 4 0 7 0 1
 qic 0 QZ QZ QZ 0 qW0
 qMad 21 20 4096 QZ
-qMad 21 15 128 21
+qMad 21 15 width 21
 qIadd 22 21 14
 qicImm 9 16 22 0 4 qW1
 qic 11 24 16 QZ 0 qLd
 qMad 23 20 12288 QZ
 qLit 18 8192
 qIadd 23 23 18
-qMad 23 15 128 23
+qMad 23 15 width 23
 qIadd 23 23 14
 qicImm 9 16 23 2 4 qW1
 qic 11 25 16 QZ 0 qLd
@@ -982,7 +1019,7 @@ qPatch skN 1
 qBsync bN
 qBar
 qNum 27 0.0f32
-for w ulong 4
+for w ulong div width 32 bound 4
 qLit 54 mul w 4
 qic 49 28 54 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
@@ -1000,13 +1037,16 @@ qNum 32 1.0f32
 qSig 33 25 31 32
 qic 32 25 25 33 0 qAlu4
 qic 32 24 24 25 0 qAlu4
+end
+
+fn qPreGdnPack pairs ulong to void
 note Stage 128 floats into SMEM[32..543] so threads 0..63 pack 64 BF16 pairs via F2FP
 qLit 55 32
 qMad 54 14 4 55
 qic 50 QZ 54 24 0 qSt
 qic 0 QZ QZ QZ 0 qW1
 qBar
-qLit 57 64
+qLit 57 pairs
 qic 28 QZ 14 57 0 qCmp
 put q36Guard 0 1
 qic 45 QZ QZ QZ 0 qSafe
@@ -1018,7 +1058,7 @@ qic 49 35 53 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
 qic 61 36 35 34 0 qAlu4
 qMad 37 20 2048 QZ
-qMad 37 15 64 37
+qMad 37 15 pairs 37
 qIadd 37 37 14
 qicImm 9 16 37 6 4 qAlu4
 qic 12 QZ 16 36 0 qSt
@@ -1026,12 +1066,19 @@ qic 0 QZ QZ QZ 0 qW1
 end
 
 note =========================================================================
-note Mode 138 (kid 33): qPreFaPrepKvBatch -- Parallel K-norm + RoPE + 128K KV store
+note Mode 138 (kid 34): qPreFaPrepKvBatch -- Parallel K-norm + RoPE + 128K KV store
 note Args: QKV[B,9216] (R0:1), k_norm[256] (R2:3), rope[131072,64] (R4:5),
 note       K_cache (R6:7), V_cache (R8:9), pos0_ptr[1] (R10:11).
 note Grid: (2, B, 1) (kh = blockIdx.x, t = blockIdx.y), Block: 256 (d = tid), SMEM: 1088.
 note =========================================================================
 fn qPreFaPrepKvBatch to void
+qPreKvLoad 256
+qRopeNorm 8 false
+qPartialRope 64 4
+qPreKvAppend 256
+end
+
+fn qPreKvLoad width ulong to void
 qStart 6
 qic 3 20 QZ QZ 38 qcw 4 0 7 0 1
 qic 0 QZ QZ QZ 0 qW0
@@ -1046,89 +1093,22 @@ qic 0 QZ QZ QZ 0 qW0
 qMad 24 18 9216 QZ
 qLit 52 8192
 qIadd 24 24 52
-qMad 24 15 256 24
+qMad 24 15 width 24
 qIadd 24 24 14
 qicImm 9 16 24 0 4 qW1
 qic 11 21 16 QZ 0 qLd
-qLit 52 512
+qLit 52 mul width 2
 qIadd 25 24 52
 qicImm 9 16 25 0 4 qW1
 qic 11 22 16 QZ 0 qLd
 qicImm 9 16 14 2 4 qW1
 qic 11 23 16 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
-qic 32 48 21 21 0 qAlu4
-qWarpRedSum 48 52 16
-qic 18 52 14 QZ 31 qAlu4
-qic 17 53 14 QZ 5 qAlu4
-qLit 55 1024
-qLit 57 1
-bKw = qBssy
-qic 28 QZ 52 57 0 qCmp
-skKw = qBraFwd 1
-qMad 53 53 4 55
-qic 50 QZ 53 48 0 qSt
-qic 0 QZ QZ QZ 0 qW1
-qPatch skKw 1
-qBsync bKw
-qBar
-qNum 48 0.0f32
-for w ulong 8
-qLit 56 add 1024 mul w 4
-qic 49 49 56 QZ 0 qLd
-qic 0 QZ QZ QZ 0 qW0
-qic 30 48 48 49 0 qAlu4
 end
-qNum 49 0.00390625f32
-qNum 50 0.000001f32
-qic4 33 48 48 49 50 qAlu4
-qic 41 49 48 QZ 0 qMufu
-qic 0 QZ QZ QZ 0 qW0
-qNum 50 1.0f32
-qic 30 23 23 50 0 qAlu4
-qic 32 21 21 49 0 qAlu4
-qic 32 21 21 23 0 qAlu4
-qMad 53 14 4 QZ
-qic 50 QZ 53 21 0 qSt
-qic 0 QZ QZ QZ 0 qW1
-qBar
-qLit 57 64
-bRp = qBssy
-qic 28 QZ 14 57 0 qCmp
-skRp = qBraFwd 1
-qic 18 25 14 QZ 31 qAlu4
-qMad 26 20 64 25
-qicImm 9 16 26 4 4 qW1
-qic 11 27 16 QZ 0 qLd
-qLit 52 32
-qIadd 28 26 52
-qicImm 9 16 28 4 4 qW1
-qic 11 29 16 QZ 0 qLd
-qMad 53 25 4 QZ
-qic 49 30 53 QZ 0 qLd
-qIadd 54 25 52
-qMad 54 54 4 QZ
-qic 49 31 54 QZ 0 qLd
-qic 0 QZ QZ QZ 0 qW0
-qic 32 32 30 27 0 qAlu4
-qic 32 33 31 29 0 qAlu4
-qic 31 32 32 33 0 qAlu4
-qic 32 34 31 27 0 qAlu4
-qic4 33 34 30 29 34 qAlu4
-qic 28 QZ 14 52 0 qCmp
-qicImm 8 21 32 QZ 1 qAlu4
-put q36Guard 0 1
-qicImm 8 21 34 QZ 1 qAlu4
-qPatch skRp 1
-qBsync bRp
-qMad 24 15 256 14
-qMad 25 20 512 24
-qicImm 9 16 25 6 4 qAlu4
-qic 12 QZ 16 21 0 qSt
-qic 0 QZ QZ QZ 0 qW1
-qicImm 9 16 25 8 4 qAlu4
-qic 12 QZ 16 22 0 qSt
-qic 0 QZ QZ QZ 0 qW1
+
+fn qPreKvAppend width ulong to void
+qMad 24 15 width 14
+qKvAppend mul width 2 6 8
 end
 
 note =========================================================================
@@ -1564,26 +1544,32 @@ qBsync bEp
 end
 
 fn qPreFaAttendBatch to void
+qPreFaInit 16
+qPreFaAccumulate 64
+qPreFaFinish 4
+end
+
+fn qPreFaInit rows ulong to void
 qStart 6
 qParam 20 48
-qMad 13 18 16 QZ
+qMad 13 18 rows QZ
 qic 17 23 15 QZ 3 qAlu4
 qLit 52 0
 qicImm 9 16 52 10 4 qW1
 qic 11 12 16 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
 note maxKv = pos0 + min(t0 + 16, B) (R21)
-qLit 18 16
+qLit 18 rows
 qIadd 21 13 18
 qic 28 QZ 21 20 0 qCmp
 put q36Guard 0 1
 qicImm 8 21 20 QZ 1 qAlu4
 qIadd 21 12 21
 note Init O[16] = 0.0 and SMEM m[0..15] = -1e9, l[0..15] = 0.0
-for d ulong 16
+for d ulong rows bound 16
 qNum add 24 d 0.0f32
 end
-qLit 18 16
+qLit 18 rows
 qic 28 QZ 14 18 0 qCmp
 qLit 19 12288
 qMad 52 14 4 19
@@ -1597,17 +1583,23 @@ put q36Guard 0 2
 qic 50 QZ 54 55 0 qSt
 qic 0 QZ QZ QZ 0 qW1
 qPreFaHmmaLoadQ
+end
+
+fn qPreFaAccumulate stride ulong to void
 note Outer KV loop: kv0 = 0, 64, ... < maxKv
 qLit 22 0
 mFaKv = get q36Pc 0
 qPreFaHmmaPhaseA
 qPreFaHmmaPhaseB
 qPreFaHmmaPhaseC
-qLit 18 64
+qLit 18 stride
 qIadd 22 22 18
 qic 28 QZ 22 21 0 qCmp
 put q36Guard 0 2
 qic 46 QZ QZ QZ sub mFaKv get q36Pc 0 qAlu4
+end
+
+fn qPreFaFinish blocks ulong to void
 note Epilogue: (O / l) * sigmoid(gate) -> Y_out[t, h*256 + d]
 qic 17 51 14 QZ 5 qAlu4
 qic 18 52 14 QZ 31 qAlu4
@@ -1625,7 +1617,7 @@ qic 40 49 49 QZ 0 qMufu
 qic 0 QZ QZ QZ 0 qW0
 qNum 58 -1.4426950408889634f32
 qNum 59 1.0f32
-for ob ulong 4
+for ob ulong blocks bound 4
 qPreFaHmmaStorePair ob 0
 qPreFaHmmaStorePair ob 1
 end
@@ -1673,6 +1665,12 @@ qBsync bEp
 end
 
 fn qPreFaAttendSplitHmma to void
+qPreSplitInit 16
+qPreSplitAccumulate 64 16
+qPreSplitFinish 4
+end
+
+fn qPreSplitInit rows ulong to void
 qStart 6
 qParam 20 48
 note Save splitIdx = blockIdx.y (R18) into unused SMEM[12480] (thread 0)
@@ -1692,10 +1690,10 @@ qic 0 QZ QZ QZ 0 qW0
 note maxKv = pos0 + B (R21)
 qIadd 21 12 20
 note Init O[16] = 0.0 and SMEM m[0..15] = -5e8 (strictly above -1e9 mask -> exact 0 for empty splits!), l[0..15] = 0.0
-for d ulong 16
+for d ulong rows bound 16
 qNum add 24 d 0.0f32
 end
-qLit 18 16
+qLit 18 rows
 qic 28 QZ 14 18 0 qCmp
 qLit 19 12288
 qMad 52 14 4 19
@@ -1709,11 +1707,14 @@ put q36Guard 0 2
 qic 50 QZ 54 55 0 qSt
 qic 0 QZ QZ QZ 0 qW1
 qPreFaHmmaLoadQ
+end
+
+fn qPreSplitAccumulate tileSize ulong splits ulong to void
 note Load splitIdx from SMEM[12480] -> kv0 = splitIdx * 64, stride = 1024 (16 splits)
 qLit 52 12480
 qic 49 22 52 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
-qMad 22 22 64 QZ
+qMad 22 22 tileSize QZ
 bSpSkip = qBssy
 qic 28 QZ 22 21 0 qCmp
 skSpSkip = qBraFwd 1
@@ -1721,13 +1722,16 @@ mFaKv = get q36Pc 0
 qPreFaHmmaPhaseA
 qPreFaHmmaPhaseB
 qPreFaHmmaPhaseC
-qLit 18 1024
+qLit 18 mul tileSize splits
 qIadd 22 22 18
 qic 28 QZ 22 21 0 qCmp
 put q36Guard 0 2
 qic 46 QZ QZ QZ sub mFaKv get q36Pc 0 qAlu4
 qPatch skSpSkip 1
 qBsync bSpSkip
+end
+
+fn qPreSplitFinish blocks ulong to void
 note Epilogue: store raw partial O_part[t, h, s, d] and ml_part[t, h, s, 0..1]
 qLit 52 12480
 qic 49 48 52 QZ 0 qLd
@@ -1736,7 +1740,7 @@ qic 17 51 14 QZ 5 qAlu4
 qic 18 52 14 QZ 31 qAlu4
 qic 17 60 52 QZ 2 qAlu4
 qic 18 61 52 QZ 3 qAlu4
-for ob ulong 4
+for ob ulong blocks bound 4
 qPreFaSplitStorePair ob 0
 qPreFaSplitStorePair ob 1
 end
@@ -1772,9 +1776,15 @@ note       QKV[B,9216] (R4:5), Y_out[B,4096] (R6:7), S (32).
 note Grid: (16, B, 1) (h = blockIdx.x, t = blockIdx.y), Block: 256, SMEM: 0.
 note =========================================================================
 fn qPreFaSplitReduceGate to void
+qPreSplitMax 16
+qPreSplitCombine 256
+qPreSplitGate 256
+end
+
+fn qPreSplitMax heads ulong to void
 qStart 4
 qParam 20 32
-qMad 21 18 16 15
+qMad 21 18 heads 15
 qMadReg 21 21 20 QZ
 qNum 22 -1000000000.0f32
 qLit 23 0
@@ -1790,6 +1800,9 @@ qIadd 23 23 24
 qic 28 QZ 23 20 0 qCmp
 put q36Guard 0 2
 qic 46 QZ QZ QZ sub mMax get q36Pc 0 qAlu4
+end
+
+fn qPreSplitCombine width ulong to void
 qNum 26 0.0f32
 qNum 27 0.0f32
 qNum 28 1.4426950408889634f32
@@ -1802,7 +1815,7 @@ qic 11 30 16 QZ 0 qLd
 qIadd 29 29 24
 qicImm 9 16 29 2 4 qW1
 qic 11 31 16 QZ 0 qLd
-qMad 29 25 256 14
+qMad 29 25 width 14
 qicImm 9 16 29 0 4 qW1
 qic 11 32 16 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
@@ -1817,9 +1830,12 @@ qic 46 QZ QZ QZ sub mComb get q36Pc 0 qAlu4
 qic 40 27 27 QZ 0 qMufu
 qic 0 QZ QZ QZ 0 qW0
 qic 32 26 26 27 0 qAlu4
+end
+
+fn qPreSplitGate width ulong to void
 qMad 33 18 9216 QZ
-qMad 33 15 512 33
-qLit 37 256
+qMad 33 15 mul width 2 33
+qLit 37 width
 qIadd 33 33 37
 qIadd 33 33 14
 qicImm 9 16 33 4 4 qW1
@@ -1830,7 +1846,7 @@ qNum 36 1.0f32
 qSig 34 34 35 36
 qic 32 26 26 34 0 qAlu4
 qMad 29 18 4096 QZ
-qMad 29 15 256 29
+qMad 29 15 width 29
 qIadd 29 29 14
 qicImm 9 16 29 6 4 qAlu4
 qic 12 QZ 16 26 0 qSt
@@ -2493,6 +2509,13 @@ note       Q_rot_bf16[B,16,128] u32 (R6:7), pos0_ptr[1] (R8:9).
 note Grid: (16, B, 1) (h = blockIdx.x, t = blockIdx.y), Block: 256, SMEM: 1088.
 note =========================================================================
 fn qPreFaPrepQBatch to void
+qPreQueryLoad 256
+qRopeNorm 8 true
+qPartialRope 64 4
+qPreQueryPack 128
+end
+
+fn qPreQueryLoad width ulong to void
 qStart 5
 qLit 52 0
 qicImm 9 16 52 8 4 qW1
@@ -2502,72 +2525,14 @@ qic 11 23 16 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
 qIadd 20 20 18
 qMad 24 18 9216 QZ
-qMad 24 15 512 24
+qMad 24 15 mul width 2 24
 qIadd 24 24 14
 qicImm 9 16 24 0 4 qW1
 qic 11 21 16 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
-qic 32 48 21 21 0 qAlu4
-qWarpRedSum 48 52 16
-qic 18 52 14 QZ 31 qAlu4
-qic 17 53 14 QZ 5 qAlu4
-qLit 55 1024
-qLit 57 1
-qic 28 QZ 52 57 0 qCmp
-qMad 53 53 4 55
-put q36Guard 0 2
-qic 50 QZ 53 48 0 qSt
-qic 0 QZ QZ QZ 0 qW1
-qBar
-qNum 48 0.0f32
-for w ulong 8
-qLit 56 add 1024 mul w 4
-qic 49 49 56 QZ 0 qLd
-qic 0 QZ QZ QZ 0 qW0
-qic 30 48 48 49 0 qAlu4
 end
-qNum 49 0.00390625f32
-qNum 50 0.000001f32
-qic4 33 48 48 49 50 qAlu4
-qic 41 49 48 QZ 0 qMufu
-qic 0 QZ QZ QZ 0 qW0
-qNum 50 1.0f32
-qic 30 23 23 50 0 qAlu4
-qic 32 21 21 49 0 qAlu4
-qic 32 21 21 23 0 qAlu4
-qMad 53 14 4 QZ
-qic 50 QZ 53 21 0 qSt
-qic 0 QZ QZ QZ 0 qW1
-qBar
-qLit 57 64
-bQp = qBssy
-qic 28 QZ 14 57 0 qCmp
-skQp = qBraFwd 1
-qic 18 25 14 QZ 31 qAlu4
-qMad 26 20 64 25
-qicImm 9 16 26 4 4 qW1
-qic 11 27 16 QZ 0 qLd
-qLit 52 32
-qIadd 28 26 52
-qicImm 9 16 28 4 4 qW1
-qic 11 29 16 QZ 0 qLd
-qMad 53 25 4 QZ
-qic 49 30 53 QZ 0 qLd
-qIadd 54 25 52
-qMad 54 54 4 QZ
-qic 49 31 54 QZ 0 qLd
-qic 0 QZ QZ QZ 0 qW0
-qic 32 32 30 27 0 qAlu4
-qic 32 33 31 29 0 qAlu4
-qic 31 32 32 33 0 qAlu4
-qic 32 34 31 27 0 qAlu4
-qic4 33 34 30 29 34 qAlu4
-qic 28 QZ 14 52 0 qCmp
-qicImm 8 21 32 QZ 1 qAlu4
-put q36Guard 0 1
-qicImm 8 21 34 QZ 1 qAlu4
-qPatch skQp 1
-qBsync bQp
+
+fn qPreQueryPack pairs ulong to void
 qBar
 qNum 50 0.0625f32
 qic 32 21 21 50 0 qAlu4
@@ -2575,7 +2540,7 @@ qMad 53 14 4 QZ
 qic 50 QZ 53 21 0 qSt
 qic 0 QZ QZ QZ 0 qW1
 qBar
-qLit 57 128
+qLit 57 pairs
 qic 28 QZ 14 57 0 qCmp
 put q36Guard 0 1
 qic 45 QZ QZ QZ 0 qSafe
@@ -2587,7 +2552,7 @@ qic 49 31 54 QZ 0 qLd
 qic 0 QZ QZ QZ 0 qW0
 qic 61 32 31 30 0 qAlu4
 qMad 33 18 16 15
-qMad 33 33 128 14
+qMad 33 33 pairs 14
 qicImm 9 16 33 6 4 qAlu4
 qic 12 QZ 16 32 0 qSt
 qic 0 QZ QZ QZ 0 qW1

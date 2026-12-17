@@ -8,6 +8,12 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 | Model | What it did |
 |---|---|
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Built the Q36 scalar reference, trace and peer comparisons, attention interventions, incident citation checks and native Evidentia margin replay. |
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Lowered fifteen Q36 GDN, RoPE, KV-cache and attention kernels through Tile IR, added launch and cache bounds checks and updated the conformance registry pins. |
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Checked the split-attention producer and reducer together, guarded failed decode reuse and added paired state replay and independent final-row rounding interventions. |
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Added checked Q36 precision comparisons, synthetic controls and a follow-up isolating key rows and gated delta output layers. |
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Isolated packed and unpacked router inputs on the last row of the 511-token batch and checked both the untouched and write-back controls. |
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Independently replayed the two Q36 gate score vectors from checkpoint weights and added controls for unused score corruption. |
+| OpenAI Codex (GPT-6), directed by Drake Stapleton | Checked Q36 Tile T3 against the frozen GB10 traces and paired cache states, recorded the precision interventions and verified the native convolution and cache certificate. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Verified Q36 T2 against the frozen device captures, replayed the finite embedding index proof and documented the remaining 511-token disagreement. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Lowered Q36 dense projection, RMS normalization, packing and embedding stages through Tile IR, validated packet shapes and added an independent checkpoint embedding check. |
 | OpenAI Codex (GPT-6), directed by Drake Stapleton | Pinned the T0 kernel and trace inventory, recorded T1 controls and the failed driver health check, and replayed the finite router wait proof. |
