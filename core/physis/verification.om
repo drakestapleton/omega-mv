@@ -1,0 +1,668 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/verification.om
+note Omega Physis (M8) Pure Seeded OM-2 Deductive Certificate & Physical Invariant Verifier.
+note Domain-independent core library unit (no om2 header, no fn main; prefix PHV_ / phv_).
+note Composes after si/directives/om2.om and seed/ng/sha256.om.
+
+note Shared status codes aligned 1:1 with core/physis/types.om (PHT_*)
+const PHV_OK ulong 0
+const PHV_ERR_TAMPER ulong 61
+const PHV_ERR_DIM ulong 71
+const PHV_ERR_DOMAIN ulong 72
+const PHV_ERR_INFEAS ulong 73
+const PHV_ERR_REGRESS ulong 74
+const PHV_ERR_OVF ulong 75
+const PHV_ERR_OBS ulong 76
+const PHV_ERR_REASSOC ulong 78
+
+note OMEV02 binary slab constants (specs/OMEV02_MERKLE_DAG_SPEC.md)
+const PHV_OMEV02_HDR_LEN ulong 128
+const PHV_OMEV02_VER ulong 2
+const PHV_OMEV02_PROFILE_CIC ulong 1
+const PHV_OMEV02_FEAT_MAX ulong 1023
+const PHV_SHA_CAP ulong 16777216
+const PHV_SAFE_U64_LIM ulong 9000000000000000000
+
+note Canonical proof-gate mask (Contract=1 | EGP3=2 | Antibody=4)
+const PHV_PROOF_MASK_REQ ulong 7
+
+note 8-bit ObserverMask constants (aligned 1:1 with witness.om / obs_mask.om)
+const PHV_OBS_NET ulong 1
+const PHV_OBS_LIVE ulong 2
+const PHV_OBS_TOTAL ulong 4
+const PHV_OBS_TENSION ulong 8
+const PHV_OBS_REJECTION ulong 16
+const PHV_OBS_UNCERTAINTY ulong 32
+const PHV_OBS_HISTORY ulong 64
+const PHV_OBS_BOUNDS ulong 128
+const PHV_OBS_ALL ulong 255
+const PHV_OBS_SIGN_REQ ulong 177
+const PHV_OBS_NON_NET ulong 254
+
+note Affine kind tags for 8-slot unit descriptor [L, M, T, I, Theta, N_mol, Bits, affine_kind]
+const PHV_AFF_LINEAR long 0
+const PHV_AFF_POINT long 1
+const PHV_AFF_VALUATION long 2
+
+note Diagnostic reason codes stored in phv_diag[0]
+const PHV_DIAG_NONE ulong 0
+const PHV_DIAG_SHORT_SLAB ulong 1
+const PHV_DIAG_BAD_MAGIC ulong 2
+const PHV_DIAG_BAD_VER_PROF ulong 3
+const PHV_DIAG_NONZERO_AXIOM ulong 4
+const PHV_DIAG_LEN_MISMATCH ulong 5
+const PHV_DIAG_PAD_NONZERO ulong 6
+const PHV_DIAG_PAYLOAD_SHA ulong 7
+const PHV_DIAG_MERKLE_ROOT ulong 8
+const PHV_DIAG_ROOT_BIND ulong 9
+const PHV_DIAG_SEM_ID_MISMATCH ulong 10
+const PHV_DIAG_PROOF_MASK ulong 11
+
+note Staged expected 32-byte OMEV02 slab_merkle_root, SEMANTIC_ID, and parsed slab telemetry
+global phv_exp_root uchar 32
+global phv_exp_sem uchar 32
+global phv_root_set ulong 2
+global phv_diag ulong 8
+note phv_diag: [0]=reason [1]=n_decls [2]=n_exprs [3]=n_imports [4]=axiom_mask [5]=act_tension [6]=tot_tension [7]=verified_count
+
+text phv_magic_omev "OMEV02"
+text phv_tag_slab "OMEV02:SLAB"
+
+fn phv_reset to void
+  for i ulong 32
+    put phv_exp_root i 0
+    put phv_exp_sem i 0
+  end
+  put phv_root_set 0 0
+  put phv_root_set 1 0
+  for j ulong 8
+    put phv_diag j 0
+  end
+end
+
+fn phv_fail code ulong reason ulong to ulong
+  put phv_diag 0 reason
+  ret code
+end
+
+fn phv_le_u32 buf view uchar * off ulong to ulong
+  if gt add off 4 len buf
+    ret 0
+  end
+  v = ulong 0
+  for k ulong 4
+    b = ulong get buf add off k
+    v = or v shl b mul k 8
+  end
+  ret v
+end
+
+fn phv_le_u64 buf view uchar * off ulong to ulong
+  if gt add off 8 len buf
+    ret 0
+  end
+  lo = phv_le_u32 buf off
+  hi = phv_le_u32 buf add off 4
+  ret or lo shl hi 32
+end
+
+fn phv_put_sh_u32 pos ulong v ulong to ulong
+  put sh_dat pos uchar and v 255
+  put sh_dat add pos 1 uchar and shr v 8 255
+  put sh_dat add pos 2 uchar and shr v 16 255
+  put sh_dat add pos 3 uchar and shr v 24 255
+  ret add pos 4
+end
+
+fn phv_put_sh_u64 pos ulong v ulong to ulong
+  p1 = phv_put_sh_u32 pos and v 0xffffffff
+  ret phv_put_sh_u32 p1 shr v 32
+end
+
+note Constant-time-style full 32-byte non-zero digest verification (rejects all-zero and any 1-bit mismatch)
+fn phv_verify_sem_id_32 got_id view uchar * exp_id view uchar * to ulong
+  if ne len got_id 32
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_SEM_ID_MISMATCH
+  end
+  if ne len exp_id 32
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_SEM_ID_MISMATCH
+  end
+  diff = ulong 0
+  nz = ulong 0
+  for i ulong 32
+    gb = ulong get got_id i
+    eb = ulong get exp_id i
+    diff = or diff xor gb eb
+    nz = or nz eb
+  end
+  if eq nz 0
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_SEM_ID_MISMATCH
+  end
+  if ne diff 0
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_SEM_ID_MISMATCH
+  end
+  ret PHV_OK
+end
+
+fn phv_set_expected_root root view uchar * to ulong
+  if ne len root 32
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_ROOT_BIND
+  end
+  nz = ulong 0
+  for i ulong 32
+    b = get root i
+    put phv_exp_root i b
+    nz = or nz ulong b
+  end
+  if eq nz 0
+    put phv_root_set 0 0
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_ROOT_BIND
+  end
+  put phv_root_set 0 1
+  ret PHV_OK
+end
+
+fn phv_set_expected_binding exp_sem view uchar * exp_root view uchar * to ulong
+  if ne len exp_sem 32
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_SEM_ID_MISMATCH
+  end
+  rc_r = phv_set_expected_root exp_root
+  if ne rc_r PHV_OK
+    ret rc_r
+  end
+  nz = ulong 0
+  for i ulong 32
+    b = get exp_sem i
+    put phv_exp_sem i b
+    nz = or nz ulong b
+  end
+  if eq nz 0
+    put phv_root_set 1 0
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_SEM_ID_MISMATCH
+  end
+  put phv_root_set 1 1
+  ret PHV_OK
+end
+
+fn phv_match_staged_sem got_sem view uchar * to bool
+  if ne len got_sem 32
+    ret false
+  end
+  diff = ulong 0
+  for i ulong 32
+    gb = ulong get got_sem i
+    eb = ulong get phv_exp_sem i
+    diff = or diff xor gb eb
+  end
+  ret eq diff 0
+end
+
+fn phv_match_staged_root got_root view uchar * to bool
+  if ne len got_root 32
+    ret false
+  end
+  diff = ulong 0
+  for i ulong 32
+    gb = ulong get got_root i
+    eb = ulong get phv_exp_root i
+    diff = or diff xor gb eb
+  end
+  ret eq diff 0
+end
+
+note Bind a realization admission to BOTH full 32-byte SEMANTIC_ID AND reviewed 32-byte OMEV02 slab_merkle_root
+fn phv_verify_realization_cert got_sem view uchar * got_root view uchar * proof_mask ulong to ulong
+  if ne proof_mask PHV_PROOF_MASK_REQ
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_PROOF_MASK
+  end
+  if ne get phv_root_set 0 1
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_ROOT_BIND
+  end
+  if ne get phv_root_set 1 1
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_SEM_ID_MISMATCH
+  end
+  if not phv_match_staged_sem got_sem
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_SEM_ID_MISMATCH
+  end
+  if not phv_match_staged_root got_root
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_ROOT_BIND
+  end
+  put phv_diag 0 PHV_DIAG_NONE
+  ret PHV_OK
+end
+
+fn phv_check_omev_magic slab view uchar * to bool
+  if lt len slab PHV_OMEV02_HDR_LEN
+    ret false
+  end
+  for i ulong 6
+    if ne get slab i get phv_magic_omev i
+      ret false
+    end
+  end
+  if ne get slab 6 0
+    ret false
+  end
+  if ne get slab 7 0
+    ret false
+  end
+  ret true
+end
+
+fn phv_check_payload_sha slab view uchar * pay_len ulong to bool
+  if gt pay_len PHV_SHA_CAP
+    ret false
+  end
+  for i ulong pay_len bound 16777216
+    put sh_dat i get slab add 128 i
+  end
+  sh_all pay_len
+  diff = ulong 0
+  for j ulong 32
+    hb = ulong get slab add 96 j
+    db = ulong get sh_dig j
+    diff = or diff xor hb db
+  end
+  ret eq diff 0
+end
+
+fn phv_stage_merkle_hdr slab view uchar * n_imp ulong to ulong
+  for k ulong 11
+    put sh_dat k get phv_tag_slab k
+  end
+  put sh_dat 11 0
+  pos = ulong 12
+  pos = phv_put_sh_u32 pos phv_le_u32 slab 12
+  pos = phv_put_sh_u64 pos phv_le_u64 slab 16
+  pos = phv_put_sh_u64 pos phv_le_u64 slab 24
+  pos = phv_put_sh_u32 pos n_imp
+  ret pos
+end
+
+note Recompute OMEV02:SLAB\0 Merkle root from header + Section 1 imports + Section 8 DeclHashes
+fn phv_check_slab_merkle slab view uchar * n_imp ulong n_dec ulong sec8_off ulong to bool
+  imp_b = mul n_imp 32
+  dec_b = mul n_dec 32
+  if gt add 36 add imp_b dec_b PHV_SHA_CAP
+    ret false
+  end
+  pos = phv_stage_merkle_hdr slab n_imp
+  for i ulong imp_b bound 1048576
+    put sh_dat pos get slab add 128 i
+    pos = add pos 1
+  end
+  pos = phv_put_sh_u32 pos n_dec
+  for j ulong dec_b bound 4194304
+    put sh_dat pos get slab add sec8_off j
+    pos = add pos 1
+  end
+  sh_all pos
+  diff = ulong 0
+  for m ulong 32
+    hb = ulong get slab add 64 m
+    db = ulong get sh_dig m
+    diff = or diff xor hb db
+  end
+  ret eq diff 0
+end
+
+fn phv_compute_sec8_off slab view uchar * to ulong
+  if eq phv_le_u32 slab 32 0
+    ret 0
+  end
+  if eq phv_le_u32 slab 36 0
+    ret 0
+  end
+  if eq phv_le_u32 slab 44 0
+    ret 0
+  end
+  if eq phv_le_u32 slab 52 0
+    ret 0
+  end
+  n_blobs = phv_le_u32 slab 48
+  bpad = mul div add n_blobs 7 8 8
+  off = add 128 mul phv_le_u32 slab 56 32
+  off = add off add bpad mul phv_le_u32 slab 32 24
+  off = add off add mul phv_le_u32 slab 36 16 mul phv_le_u32 slab 40 4
+  off = add off add mul phv_le_u32 slab 44 24 mul phv_le_u32 slab 52 64
+  ret off
+end
+
+fn phv_check_blob_pad slab view uchar * n_imps ulong n_blobs ulong to bool
+  bpad = mul div add n_blobs 7 8 8
+  pad_cnt = sub bpad n_blobs
+  pad_base = add add 128 mul n_imps 32 n_blobs
+  for p ulong pad_cnt bound 8
+    if ne get slab add pad_base p 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn phv_check_omev_hdr_fields slab view uchar * to ulong
+  if not phv_check_omev_magic slab
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_BAD_MAGIC
+  end
+  if ne phv_le_u32 slab 8 PHV_OMEV02_VER
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_BAD_VER_PROF
+  end
+  if ne phv_le_u32 slab 12 PHV_OMEV02_PROFILE_CIC
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_BAD_VER_PROF
+  end
+  if gt phv_le_u64 slab 16 PHV_OMEV02_FEAT_MAX
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_BAD_VER_PROF
+  end
+  if ne phv_le_u32 slab 60 0
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_BAD_VER_PROF
+  end
+  ax = phv_le_u64 slab 24
+  put phv_diag 4 ax
+  if ne ax 0
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_NONZERO_AXIOM
+  end
+  ret PHV_OK
+end
+
+fn phv_match_slab_root slab view uchar * exp_root view uchar * to bool
+  rdiff = ulong 0
+  rnz = ulong 0
+  for r ulong 32
+    sb = ulong get slab add 64 r
+    eb = ulong get exp_root r
+    rdiff = or rdiff xor sb eb
+    rnz = or rnz eb
+  end
+  if eq rnz 0
+    ret false
+  end
+  ret eq rdiff 0
+end
+
+note Full OMEV02 slab header, zero-axiom policy, section framing, payload SHA-256, and Merkle root verification
+fn phv_verify_omev02_slab slab view uchar * exp_root view uchar * to ulong
+  if lt len slab PHV_OMEV02_HDR_LEN
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_SHORT_SLAB
+  end
+  if ne len exp_root 32
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_ROOT_BIND
+  end
+  hrc = phv_check_omev_hdr_fields slab
+  if ne hrc PHV_OK
+    ret hrc
+  end
+  sec8_off = phv_compute_sec8_off slab
+  if eq sec8_off 0
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_LEN_MISMATCH
+  end
+  n_decls = phv_le_u32 slab 52
+  if ne add sec8_off mul n_decls 32 len slab
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_LEN_MISMATCH
+  end
+  if not phv_check_blob_pad slab phv_le_u32 slab 56 phv_le_u32 slab 48
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_PAD_NONZERO
+  end
+  if not phv_check_payload_sha slab sub len slab 128
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_PAYLOAD_SHA
+  end
+  if not phv_check_slab_merkle slab phv_le_u32 slab 56 n_decls sec8_off
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_MERKLE_ROOT
+  end
+  if not phv_match_slab_root slab exp_root
+    ret phv_fail PHV_ERR_TAMPER PHV_DIAG_ROOT_BIND
+  end
+  put phv_diag 0 PHV_DIAG_NONE
+  put phv_diag 1 n_decls
+  put phv_diag 2 phv_le_u32 slab 44
+  put phv_diag 3 phv_le_u32 slab 56
+  put phv_diag 7 add get phv_diag 7 1
+  ret PHV_OK
+end
+
+note ---- Physical Dimensional, Witness, Interval, Observer & CBF Runtime Invariant Verifiers ----
+
+fn phv_check_affine_pair aa long ab long to ulong
+  if lt aa 0
+    ret PHV_ERR_DIM
+  end
+  if gt aa 2
+    ret PHV_ERR_DIM
+  end
+  if lt ab 0
+    ret PHV_ERR_DIM
+  end
+  if gt ab 2
+    ret PHV_ERR_DIM
+  end
+  if eq aa PHV_AFF_POINT
+    if eq ab PHV_AFF_POINT
+      ret PHV_ERR_DIM
+    end
+  end
+  if eq aa PHV_AFF_VALUATION
+    if ne ab PHV_AFF_VALUATION
+      ret PHV_ERR_DIM
+    end
+    ret PHV_OK
+  end
+  if eq ab PHV_AFF_VALUATION
+    ret PHV_ERR_DIM
+  end
+  ret PHV_OK
+end
+
+note Verify dimensional addition rules across 7 base axes + affine_kind (Theorems 4-5)
+fn phv_check_dim_add ua view long * ub view long * to ulong
+  if lt len ua 8
+    ret PHV_ERR_DIM
+  end
+  if lt len ub 8
+    ret PHV_ERR_DIM
+  end
+  for k ulong 7
+    if ne get ua k get ub k
+      ret PHV_ERR_DIM
+    end
+  end
+  ret phv_check_affine_pair get ua 7 get ub 7
+end
+
+note Verify dimensional multiplication exponent conservation: u_prod = u_a * u_b (Theorems 1-3)
+fn phv_check_dim_mul ua view long * ub view long * uprod view long * to ulong
+  if lt len ua 8
+    ret PHV_ERR_DIM
+  end
+  if lt len ub 8
+    ret PHV_ERR_DIM
+  end
+  if lt len uprod 8
+    ret PHV_ERR_DIM
+  end
+  if ne get ua 7 PHV_AFF_LINEAR
+    ret PHV_ERR_DIM
+  end
+  if ne get ub 7 PHV_AFF_LINEAR
+    ret PHV_ERR_DIM
+  end
+  if ne get uprod 7 PHV_AFF_LINEAR
+    ret PHV_ERR_DIM
+  end
+  for k ulong 7
+    if ne add get ua k get ub k get uprod k
+      ret PHV_ERR_DIM
+    end
+  end
+  ret PHV_OK
+end
+
+fn phv_min_u64 a ulong b ulong to ulong
+  if lt a b
+    ret a
+  end
+  ret b
+end
+
+fn phv_check_w4_channels w_pas view ulong * w_act view ulong * w_tot view ulong * to ulong
+  for c ulong 4
+    vp = get w_pas c
+    va = get w_act c
+    if gt vp PHV_SAFE_U64_LIM
+      ret PHV_ERR_OVF
+    end
+    if gt va PHV_SAFE_U64_LIM
+      ret PHV_ERR_OVF
+    end
+    if ne add vp va get w_tot c
+      ret PHV_ERR_TAMPER
+    end
+  end
+  ret PHV_OK
+end
+
+note Verify orthogonal Witness passive + active decomposition (Theorems 6-10)
+fn phv_check_witness_decomp w_pas view ulong * w_act view ulong * w_tot view ulong * to ulong
+  if lt len w_pas 4
+    ret PHV_ERR_DOMAIN
+  end
+  if lt len w_act 4
+    ret PHV_ERR_DOMAIN
+  end
+  if lt len w_tot 4
+    ret PHV_ERR_DOMAIN
+  end
+  crc = phv_check_w4_channels w_pas w_act w_tot
+  if ne crc PHV_OK
+    ret crc
+  end
+  net_pas = sub long get w_pas 0 long get w_pas 1
+  net_act = sub long get w_act 0 long get w_act 1
+  if ne add net_pas net_act sub long get w_tot 0 long get w_tot 1
+    ret PHV_ERR_TAMPER
+  end
+  put phv_diag 5 phv_min_u64 get w_act 0 get w_act 1
+  put phv_diag 6 phv_min_u64 get w_tot 0 get w_tot 1
+  ret PHV_OK
+end
+
+note Verify outward interval addition enclosure (Theorem 11)
+fn phv_check_interval_add iva view long * ivb view long * ivs view long * to ulong
+  if lt len iva 2
+    ret PHV_ERR_DOMAIN
+  end
+  if lt len ivb 2
+    ret PHV_ERR_DOMAIN
+  end
+  if lt len ivs 2
+    ret PHV_ERR_DOMAIN
+  end
+  if gt get iva 0 get iva 1
+    ret PHV_ERR_DOMAIN
+  end
+  if gt get ivb 0 get ivb 1
+    ret PHV_ERR_DOMAIN
+  end
+  if gt get ivs 0 get ivs 1
+    ret PHV_ERR_DOMAIN
+  end
+  if gt get ivs 0 add get iva 0 get ivb 0
+    ret PHV_ERR_INFEAS
+  end
+  if lt get ivs 1 add get iva 1 get ivb 1
+    ret PHV_ERR_INFEAS
+  end
+  ret PHV_OK
+end
+
+note Certified interval intersection (Theorem 12: disjoint bounds -> PHV_ERR_INFEAS = 73)
+fn phv_check_interval_intersect iva view long * ivb view long * ivout edit long * to ulong
+  if lt len iva 2
+    ret PHV_ERR_DOMAIN
+  end
+  if lt len ivb 2
+    ret PHV_ERR_DOMAIN
+  end
+  if lt len ivout 2
+    ret PHV_ERR_DOMAIN
+  end
+  if gt get iva 0 get iva 1
+    ret PHV_ERR_DOMAIN
+  end
+  if gt get ivb 0 get ivb 1
+    ret PHV_ERR_DOMAIN
+  end
+  mlo = get iva 0
+  if gt get ivb 0 mlo
+    mlo = get ivb 0
+  end
+  mhi = get iva 1
+  if lt get ivb 1 mhi
+    mhi = get ivb 1
+  end
+  if gt mlo mhi
+    ret PHV_ERR_INFEAS
+  end
+  put ivout 0 mlo
+  put ivout 1 mhi
+  ret PHV_OK
+end
+
+note Observer-directed balanced active cancellation elimination (Theorems 13 & 15)
+fn phv_check_obs_elim obs_mask ulong p_act ulong n_act ulong out_act edit ulong * to ulong
+  if lt len out_act 2
+    ret PHV_ERR_DOMAIN
+  end
+  if ne and obs_mask PHV_OBS_NON_NET 0
+    ret PHV_ERR_OBS
+  end
+  if eq and obs_mask PHV_OBS_NET 0
+    ret PHV_ERR_OBS
+  end
+  if gt p_act PHV_SAFE_U64_LIM
+    ret PHV_ERR_OVF
+  end
+  if gt n_act PHV_SAFE_U64_LIM
+    ret PHV_ERR_OVF
+  end
+  k = phv_min_u64 p_act n_act
+  put out_act 0 sub p_act k
+  put out_act 1 sub n_act k
+  ret PHV_OK
+end
+
+note Observer-guarded sign certification requiring OBS_SIGN_REQ = 177 (Theorem 14)
+fn phv_check_obs_sign obs_mask ulong p ulong n ulong rt ulong to ulong
+  if ne and obs_mask PHV_OBS_SIGN_REQ PHV_OBS_SIGN_REQ
+    ret PHV_ERR_OBS
+  end
+  if gt p PHV_SAFE_U64_LIM
+    ret PHV_ERR_OVF
+  end
+  if gt n PHV_SAFE_U64_LIM
+    ret PHV_ERR_OVF
+  end
+  if gt rt PHV_SAFE_U64_LIM
+    ret PHV_ERR_OVF
+  end
+  if gt sub sub long p long n long rt 0
+    ret 1
+  end
+  ret PHV_OK
+end
+
+note Discrete Control Barrier Function step invariance check (Theorems 16-17)
+fn phv_check_cbf_step x long x_ceil long tau long dx long to ulong
+  if lt tau 1
+    ret PHV_ERR_DOMAIN
+  end
+  if gt x x_ceil
+    ret PHV_ERR_INFEAS
+  end
+  h = sub sub x_ceil x mul tau dx
+  if lt h 0
+    ret PHV_ERR_INFEAS
+  end
+  if gt add x dx x_ceil
+    ret PHV_ERR_INFEAS
+  end
+  ret PHV_OK
+end
