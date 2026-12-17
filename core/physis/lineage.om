@@ -1,0 +1,705 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/lineage.om
+note Omega Physis (M8) Pure Seeded OM-2 OMGN01 Capability Lineage, Protected Benchmark Ratchet & Rollback.
+note Domain-independent core library unit (no om2 header, no fn main; prefix PHL_ / phl_).
+note Implements the exact 256-byte OMGN01 binary capsule specification (omega-immortal/spec/OMGN01.md)
+note with dynamic K-case protected benchmark floors and verified rollback to immutable parent.
+note Composes after si/directives/om2.om and seed/ng/sha256.om.
+
+note Status codes aligned 1:1 with core/physis/types.om (PHT_*)
+const PHL_OK ulong 0
+const PHL_ERR_TAMPER ulong 61
+const PHL_ERR_DOMAIN ulong 72
+const PHL_ERR_INFEAS ulong 73
+const PHL_ERR_REGRESS ulong 74
+const PHL_ERR_OVF ulong 75
+
+note OMGN01 256-byte capsule wire constants (omega-immortal/spec/OMGN01.md Section 2)
+const PHL_CAP_BYTES ulong 256
+const PHL_CAP_HASHED ulong 224
+const PHL_OMGN_VER ulong 1
+const PHL_OMGN_MAX_GEN ulong 6
+const PHL_MAX_BPS ulong 10000
+
+const PHL_ST_PROMOTED ulong 1
+const PHL_ST_REFUSED_REGRESS ulong 2
+const PHL_ST_REFUSED_PROOF ulong 3
+const PHL_ST_REFUSED_SAFETY ulong 4
+const PHL_ST_REFUSED_INTEGRITY ulong 5
+
+const PHL_FLAG_OMB ulong 1
+const PHL_FLAG_REFL ulong 2
+const PHL_FLAG_SEALED ulong 4
+const PHL_FLAG_OMIA ulong 8
+const PHL_FLAG_PRESERVED ulong 16
+const PHL_FLAG_DEL_FORBID ulong 32
+const PHL_FLAG_ALL_PROMO ulong 31
+const PHL_FLAG_VALID_MASK ulong 63
+
+note Dynamic protected benchmark pools (zero silent fixed cap; grown via enlarge + loud alarm counter)
+global phl_case_id ulong *
+global phl_par_loss long *
+global phl_cand_loss long *
+global phl_act_loss long *
+global phl_case_meta ulong 4
+note phl_case_meta: [0]=count [1]=cap [2]=enlarge_calls [3]=enlarge_alarms
+
+note Immutable parent snapshot and active live deployment slot (256-byte OMGN01 capsules + 32-byte SHA-256)
+global phl_parent_snap uchar 256
+global phl_parent_sha uchar 32
+global phl_active_cap uchar 256
+global phl_active_sha uchar 32
+
+note Staged candidate promotion metadata & cryptographic bindings
+note phl_cand_meta: [0]=gen [1]=flags [2]=cand_cap_bps [3]=cand_ret_bps [4]=novel_gain_bps
+note                [5]=omia_bef_bps [6]=omia_aft_bps [7]=rollback_count
+global phl_cand_meta ulong 8
+global phl_state ulong 4
+note phl_state: [0]=has_parent [1]=active_gen [2]=last_status [3]=last_refusal_code
+
+global phl_cand_art_sha uchar 32
+global phl_proof_tip_sha uchar 32
+global phl_atlas_sha uchar 32
+global phl_tmp_psha uchar 32
+
+text phl_magic_omgn "OMGN01"
+text phl_tag_atlas "OMPH:BENCH:V1"
+
+fn phl_reset to void
+  for i ulong 256
+    put phl_parent_snap i 0
+    put phl_active_cap i 0
+  end
+  for j ulong 32
+    put phl_parent_sha j 0
+    put phl_active_sha j 0
+    put phl_cand_art_sha j 0
+    put phl_proof_tip_sha j 0
+    put phl_atlas_sha j 0
+    put phl_tmp_psha j 0
+  end
+  for k ulong 8
+    put phl_cand_meta k 0
+  end
+  for m ulong 4
+    put phl_state m 0
+  end
+  put phl_case_meta 0 0
+end
+
+fn phl_grow_pools target_cap ulong to ulong
+  r = enlarge phl_case_id target_cap
+  if lt r 0
+    put phl_case_meta 3 add get phl_case_meta 3 1
+    ret PHL_ERR_OVF
+  end
+  r = enlarge phl_par_loss target_cap
+  if lt r 0
+    put phl_case_meta 3 add get phl_case_meta 3 1
+    ret PHL_ERR_OVF
+  end
+  r = enlarge phl_cand_loss target_cap
+  if lt r 0
+    put phl_case_meta 3 add get phl_case_meta 3 1
+    ret PHL_ERR_OVF
+  end
+  r = enlarge phl_act_loss target_cap
+  if lt r 0
+    put phl_case_meta 3 add get phl_case_meta 3 1
+    ret PHL_ERR_OVF
+  end
+  put phl_case_meta 1 target_cap
+  put phl_case_meta 2 add get phl_case_meta 2 1
+  ret PHL_OK
+end
+
+fn phl_ensure_case_cap need ulong to ulong
+  cur = get phl_case_meta 1
+  if ge cur need
+    ret PHL_OK
+  end
+  target_cap = ulong 16
+  if gt cur 0
+    target_cap = mul cur 2
+  end
+  if lt target_cap need
+    target_cap = need
+  end
+  ret phl_grow_pools target_cap
+end
+
+fn phl_clear_cases to void
+  put phl_case_meta 0 0
+end
+
+note Register one protected benchmark floor (parent_loss) and candidate measurement (cand_loss); lower loss is better
+fn phl_add_protected_case case_id ulong parent_loss long cand_loss long to ulong
+  if lt parent_loss 0
+    ret PHL_ERR_DOMAIN
+  end
+  if lt cand_loss 0
+    ret PHL_ERR_DOMAIN
+  end
+  cnt = get phl_case_meta 0
+  rc = phl_ensure_case_cap add cnt 1
+  if ne rc PHL_OK
+    ret rc
+  end
+  put phl_case_id cnt case_id
+  put phl_par_loss cnt parent_loss
+  put phl_cand_loss cnt cand_loss
+  put phl_act_loss cnt parent_loss
+  put phl_case_meta 0 add cnt 1
+  ret PHL_OK
+end
+
+fn phl_le_u32 buf view uchar * off ulong to ulong
+  if gt add off 4 len buf
+    ret 0
+  end
+  v = ulong 0
+  for k ulong 4
+    b = ulong get buf add off k
+    v = or v shl b mul k 8
+  end
+  ret v
+end
+
+fn phl_le_u64 buf view uchar * off ulong to ulong
+  if gt add off 8 len buf
+    ret 0
+  end
+  lo = phl_le_u32 buf off
+  hi = phl_le_u32 buf add off 4
+  ret or lo shl hi 32
+end
+
+fn phl_put_u32 buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn phl_put_u64 buf edit uchar * off ulong v ulong to void
+  phl_put_u32 buf off and v 0xffffffff
+  phl_put_u32 buf add off 4 shr v 32
+end
+
+fn phl_is_nonzero_32 dig view uchar * off ulong to bool
+  if gt add off 32 len dig
+    ret false
+  end
+  nz = ulong 0
+  for i ulong 32
+    b = ulong get dig add off i
+    nz = or nz b
+  end
+  ret ne nz 0
+end
+
+fn phl_push_case_sh pos ulong k ulong to ulong
+  cid = get phl_case_id k
+  pl = ulong get phl_par_loss k
+  cl = ulong get phl_cand_loss k
+  for b ulong 8
+    put sh_dat add pos b uchar and shr cid mul b 8 255
+    put sh_dat add add pos 8 b uchar and shr pl mul b 8 255
+    put sh_dat add add pos 16 b uchar and shr cl mul b 8 255
+  end
+  ret add pos 24
+end
+
+fn phl_compute_atlas_digest to void
+  for i ulong 13
+    put sh_dat i get phl_tag_atlas i
+  end
+  pos = ulong 13
+  cnt = get phl_case_meta 0
+  for k ulong cnt bound 65536
+    if le add pos 24 1048576
+      pos = phl_push_case_sh pos k
+    end
+  end
+  sh_all pos
+  for j ulong 32
+    put phl_atlas_sha j get sh_dig j
+  end
+end
+
+fn phl_stage_candidate_scores gen ulong flags ulong cand_cap ulong cand_ret ulong novel_gain ulong to void
+  put phl_cand_meta 0 gen
+  put phl_cand_meta 1 flags
+  put phl_cand_meta 2 cand_cap
+  put phl_cand_meta 3 cand_ret
+  put phl_cand_meta 4 novel_gain
+  put phl_cand_meta 5 7500
+  put phl_cand_meta 6 8200
+end
+
+fn phl_stage_candidate_hashes art_sha view uchar * proof_tip view uchar * to ulong
+  if ne len art_sha 32
+    ret PHL_ERR_DOMAIN
+  end
+  if ne len proof_tip 32
+    ret PHL_ERR_DOMAIN
+  end
+  for i ulong 32
+    put phl_cand_art_sha i get art_sha i
+    put phl_proof_tip_sha i get proof_tip i
+  end
+  ret PHL_OK
+end
+
+fn phl_cand_hashes_nonzero to bool
+  nz1 = ulong 0
+  nz2 = ulong 0
+  for i ulong 32
+    b1 = ulong get phl_cand_art_sha i
+    b2 = ulong get phl_proof_tip_sha i
+    nz1 = or nz1 b1
+    nz2 = or nz2 b2
+  end
+  if eq nz1 0
+    ret false
+  end
+  ret ne nz2 0
+end
+
+fn phl_copy_active_cap dst edit uchar * to ulong
+  if lt len dst PHL_CAP_BYTES
+    ret PHL_ERR_DOMAIN
+  end
+  for i ulong PHL_CAP_BYTES
+    put dst i get phl_active_cap i
+  end
+  ret PHL_OK
+end
+
+fn phl_seal_capsule_tail out_cap edit uchar * to void
+  for h ulong PHL_CAP_HASHED
+    put sh_dat h get out_cap h
+  end
+  sh_all PHL_CAP_HASHED
+  for j ulong 32
+    put out_cap add 224 j get sh_dig j
+  end
+end
+
+fn phl_commit_active_parent out_cap view uchar * gen ulong to void
+  for c ulong PHL_CAP_BYTES
+    b = get out_cap c
+    put phl_parent_snap c b
+    put phl_active_cap c b
+    put sh_dat c b
+  end
+  sh_all PHL_CAP_BYTES
+  for d ulong 32
+    put phl_parent_sha d get sh_dig d
+    put phl_active_sha d get sh_dig d
+  end
+  put phl_state 0 1
+  put phl_state 1 gen
+  put phl_state 2 PHL_ST_PROMOTED
+  put phl_state 3 0
+end
+
+note Build a deterministic Gen-1 anchor promoted OMGN01 parent capsule using staged candidate hashes (6 param slots)
+fn phl_init_anchor_parent anchor_sha view uchar * cap_bps ulong ret_bps ulong out_cap edit uchar * to ulong
+  if ne len anchor_sha 32
+    ret PHL_ERR_DOMAIN
+  end
+  if lt len out_cap PHL_CAP_BYTES
+    ret PHL_ERR_DOMAIN
+  end
+  if gt cap_bps PHL_MAX_BPS
+    ret PHL_ERR_DOMAIN
+  end
+  if gt ret_bps PHL_MAX_BPS
+    ret PHL_ERR_DOMAIN
+  end
+  if eq cap_bps 0
+    ret PHL_ERR_DOMAIN
+  end
+  if not phl_is_nonzero_32 anchor_sha 0
+    ret PHL_ERR_TAMPER
+  end
+  if not phl_cand_hashes_nonzero
+    ret PHL_ERR_TAMPER
+  end
+  for i ulong 32
+    put phl_tmp_psha i get anchor_sha i
+  end
+  phl_stage_candidate_scores 1 PHL_FLAG_ALL_PROMO cap_bps ret_bps cap_bps
+  put phl_cand_meta 5 7000
+  put phl_cand_meta 6 7500
+  phl_write_capsule out_cap PHL_ST_PROMOTED 0 cap_bps ret_bps
+  phl_commit_active_parent out_cap 1
+  ret PHL_OK
+end
+
+fn phl_check_cap_magic_hdr cap view uchar * to ulong
+  if ne len cap PHL_CAP_BYTES
+    ret PHL_ERR_TAMPER
+  end
+  for m ulong 6
+    if ne get cap m get phl_magic_omgn m
+      ret PHL_ERR_TAMPER
+    end
+  end
+  if ne get cap 6 0
+    ret PHL_ERR_TAMPER
+  end
+  if ne get cap 7 0
+    ret PHL_ERR_TAMPER
+  end
+  if ne phl_le_u32 cap 8 PHL_OMGN_VER
+    ret PHL_ERR_TAMPER
+  end
+  ret PHL_OK
+end
+
+fn phl_check_cap_universal cap view uchar * to ulong
+  gen = phl_le_u32 cap 12
+  if lt gen 1
+    ret PHL_ERR_DOMAIN
+  end
+  if gt gen PHL_OMGN_MAX_GEN
+    ret PHL_ERR_DOMAIN
+  end
+  if ne phl_le_u32 cap 16 sub gen 1
+    ret PHL_ERR_DOMAIN
+  end
+  st = phl_le_u32 cap 20
+  if lt st PHL_ST_PROMOTED
+    ret PHL_ERR_DOMAIN
+  end
+  if gt st PHL_ST_REFUSED_INTEGRITY
+    ret PHL_ERR_DOMAIN
+  end
+  fl = phl_le_u64 cap 24
+  if ne and fl not PHL_FLAG_VALID_MASK 0
+    ret PHL_ERR_TAMPER
+  end
+  if ne and fl PHL_FLAG_DEL_FORBID 0
+    ret PHL_ERR_TAMPER
+  end
+  if eq and fl PHL_FLAG_PRESERVED 0
+    ret PHL_ERR_TAMPER
+  end
+  for s ulong 7
+    if gt phl_le_u64 cap add 32 mul s 8 PHL_MAX_BPS
+      ret PHL_ERR_DOMAIN
+    end
+  end
+  ret PHL_OK
+end
+
+fn phl_check_cap_sha256 cap view uchar * to bool
+  for h ulong PHL_CAP_HASHED
+    put sh_dat h get cap h
+  end
+  sh_all PHL_CAP_HASHED
+  diff = ulong 0
+  for j ulong 32
+    db = ulong get sh_dig j
+    cb = ulong get cap add 224 j
+    diff = or diff xor db cb
+  end
+  ret eq diff 0
+end
+
+fn phl_check_cap_promoted cap view uchar * to ulong
+  if ne and phl_le_u64 cap 24 PHL_FLAG_ALL_PROMO PHL_FLAG_ALL_PROMO
+    ret PHL_ERR_TAMPER
+  end
+  if ne phl_le_u64 cap 88 0
+    ret PHL_ERR_DOMAIN
+  end
+  if lt phl_le_u64 cap 56 phl_le_u64 cap 48
+    ret PHL_ERR_REGRESS
+  end
+  if lt phl_le_u64 cap 40 phl_le_u64 cap 32
+    ret PHL_ERR_REGRESS
+  end
+  if eq phl_le_u64 cap 64 0
+    ret PHL_ERR_REGRESS
+  end
+  if not phl_is_nonzero_32 cap 96
+    ret PHL_ERR_TAMPER
+  end
+  if not phl_is_nonzero_32 cap 128
+    ret PHL_ERR_TAMPER
+  end
+  if not phl_is_nonzero_32 cap 160
+    ret PHL_ERR_TAMPER
+  end
+  if not phl_is_nonzero_32 cap 192
+    ret PHL_ERR_TAMPER
+  end
+  ret PHL_OK
+end
+
+fn phl_check_cap_refused cap view uchar * to ulong
+  if eq phl_le_u64 cap 88 0
+    ret PHL_ERR_DOMAIN
+  end
+  if eq and phl_le_u64 cap 24 PHL_FLAG_OMIA 0
+    ret PHL_ERR_TAMPER
+  end
+  if not phl_is_nonzero_32 cap 160
+    ret PHL_ERR_TAMPER
+  end
+  if not phl_is_nonzero_32 cap 192
+    ret PHL_ERR_TAMPER
+  end
+  ret PHL_OK
+end
+
+note Verify universal structural, flag, and cryptographic invariants of a 256-byte OMGN01 capsule
+fn phl_verify_capsule cap view uchar * to ulong
+  rc = phl_check_cap_magic_hdr cap
+  if ne rc PHL_OK
+    ret rc
+  end
+  rc = phl_check_cap_universal cap
+  if ne rc PHL_OK
+    ret rc
+  end
+  if not phl_check_cap_sha256 cap
+    ret PHL_ERR_TAMPER
+  end
+  if eq phl_le_u32 cap 20 PHL_ST_PROMOTED
+    ret phl_check_cap_promoted cap
+  end
+  ret phl_check_cap_refused cap
+end
+
+note Verify parent -> child OMGN01 chain linkage (refused capsules CANNOT act as parents!)
+fn phl_verify_chain_pair parent_cap view uchar * child_cap view uchar * to ulong
+  rc = phl_verify_capsule parent_cap
+  if ne rc PHL_OK
+    ret rc
+  end
+  if ne phl_le_u32 parent_cap 20 PHL_ST_PROMOTED
+    ret PHL_ERR_INFEAS
+  end
+  rc = phl_verify_capsule child_cap
+  if ne rc PHL_OK
+    ret rc
+  end
+  if ne phl_le_u32 child_cap 16 phl_le_u32 parent_cap 12
+    ret PHL_ERR_DOMAIN
+  end
+  if ne phl_le_u64 child_cap 32 phl_le_u64 parent_cap 40
+    ret PHL_ERR_TAMPER
+  end
+  if ne phl_le_u64 child_cap 48 phl_le_u64 parent_cap 56
+    ret PHL_ERR_TAMPER
+  end
+  for i ulong PHL_CAP_BYTES
+    put sh_dat i get parent_cap i
+  end
+  sh_all PHL_CAP_BYTES
+  diff = ulong 0
+  for j ulong 32
+    db = ulong get sh_dig j
+    cb = ulong get child_cap add 96 j
+    diff = or diff xor db cb
+  end
+  if ne diff 0
+    ret PHL_ERR_TAMPER
+  end
+  ret PHL_OK
+end
+
+fn phl_parent_snap_gen to ulong
+  v = ulong 0
+  for k ulong 4
+    b = ulong get phl_parent_snap add 12 k
+    v = or v shl b mul k 8
+  end
+  ret v
+end
+
+note Deterministic rollback to immutable parent capsule & protected losses, cryptographically verified
+fn phl_rollback_to_parent to ulong
+  if ne get phl_state 0 1
+    ret PHL_ERR_INFEAS
+  end
+  for i ulong PHL_CAP_BYTES
+    b = get phl_parent_snap i
+    put phl_active_cap i b
+    put sh_dat i b
+  end
+  sh_all PHL_CAP_BYTES
+  diff = ulong 0
+  for j ulong 32
+    db = get sh_dig j
+    pb = ulong get phl_parent_sha j
+    put phl_active_sha j db
+    diff = or diff xor ulong db pb
+  end
+  if ne diff 0
+    ret PHL_ERR_TAMPER
+  end
+  cnt = get phl_case_meta 0
+  for k ulong cnt bound 65536
+    put phl_act_loss k get phl_par_loss k
+  end
+  put phl_state 1 phl_parent_snap_gen
+  put phl_cand_meta 7 add get phl_cand_meta 7 1
+  ret PHL_OK
+end
+
+fn phl_any_protected_regression to bool
+  cnt = get phl_case_meta 0
+  for k ulong cnt bound 65536
+    if gt get phl_cand_loss k get phl_par_loss k
+      ret true
+    end
+  end
+  ret false
+end
+
+fn phl_write_capsule out_cap edit uchar * st ulong rcode ulong p_cap ulong p_ret ulong to void
+  for z ulong 256
+    put out_cap z 0
+  end
+  for m ulong 6
+    put out_cap m get phl_magic_omgn m
+  end
+  gen = get phl_cand_meta 0
+  phl_put_u32 out_cap 8 PHL_OMGN_VER
+  phl_put_u32 out_cap 12 gen
+  phl_put_u32 out_cap 16 sub gen 1
+  phl_put_u32 out_cap 20 st
+  phl_put_u64 out_cap 24 get phl_cand_meta 1
+  phl_put_u64 out_cap 32 p_cap
+  phl_put_u64 out_cap 40 get phl_cand_meta 2
+  phl_put_u64 out_cap 48 p_ret
+  phl_put_u64 out_cap 56 get phl_cand_meta 3
+  phl_put_u64 out_cap 64 get phl_cand_meta 4
+  phl_put_u64 out_cap 72 get phl_cand_meta 5
+  phl_put_u64 out_cap 80 get phl_cand_meta 6
+  phl_put_u64 out_cap 88 rcode
+  phl_compute_atlas_digest
+  for i ulong 32
+    put out_cap add 96 i get phl_tmp_psha i
+    put out_cap add 128 i get phl_cand_art_sha i
+    put out_cap add 160 i get phl_proof_tip_sha i
+    put out_cap add 192 i get phl_atlas_sha i
+  end
+  phl_seal_capsule_tail out_cap
+end
+
+fn phl_match_pinned_parent parent_cap view uchar * to bool
+  for i ulong PHL_CAP_BYTES
+    put sh_dat i get parent_cap i
+  end
+  sh_all PHL_CAP_BYTES
+  pdiff = ulong 0
+  for d ulong 32
+    sb = get sh_dig d
+    pb = ulong get phl_parent_sha d
+    put phl_tmp_psha d sb
+    pdiff = or pdiff xor ulong sb pb
+  end
+  ret eq pdiff 0
+end
+
+fn phl_check_staged_cand p_gen ulong to ulong
+  c_gen = get phl_cand_meta 0
+  if ne c_gen add p_gen 1
+    ret PHL_ERR_DOMAIN
+  end
+  if gt c_gen PHL_OMGN_MAX_GEN
+    ret PHL_ERR_DOMAIN
+  end
+  fl = get phl_cand_meta 1
+  if ne and fl not PHL_FLAG_VALID_MASK 0
+    ret PHL_ERR_TAMPER
+  end
+  if ne and fl PHL_FLAG_DEL_FORBID 0
+    ret PHL_ERR_TAMPER
+  end
+  if ne and fl PHL_FLAG_ALL_PROMO PHL_FLAG_ALL_PROMO
+    ret PHL_ERR_TAMPER
+  end
+  if not phl_cand_hashes_nonzero
+    ret PHL_ERR_TAMPER
+  end
+  if eq get phl_case_meta 0 0
+    ret PHL_ERR_DOMAIN
+  end
+  if gt get phl_cand_meta 2 PHL_MAX_BPS
+    ret PHL_ERR_DOMAIN
+  end
+  if gt get phl_cand_meta 3 PHL_MAX_BPS
+    ret PHL_ERR_DOMAIN
+  end
+  if gt get phl_cand_meta 4 PHL_MAX_BPS
+    ret PHL_ERR_DOMAIN
+  end
+  ret PHL_OK
+end
+
+fn phl_advance_promoted_losses to void
+  cnt = get phl_case_meta 0
+  for k ulong cnt bound 65536
+    cl = get phl_cand_loss k
+    put phl_act_loss k cl
+    put phl_par_loss k cl
+  end
+end
+
+note Evaluate staged candidate against immutable parent + K protected benchmark floors;
+note emits promoted OMGN01 (PHL_OK=0) or emits permanent refusal OMGN01 + rolls back to parent (PHL_ERR_REGRESS=74)!
+fn phl_eval_promotion parent_cap view uchar * out_cap edit uchar * to ulong
+  if lt len out_cap PHL_CAP_BYTES
+    ret PHL_ERR_DOMAIN
+  end
+  if ne get phl_state 0 1
+    ret PHL_ERR_INFEAS
+  end
+  rc = phl_verify_capsule parent_cap
+  if ne rc PHL_OK
+    ret rc
+  end
+  if ne phl_le_u32 parent_cap 20 PHL_ST_PROMOTED
+    ret PHL_ERR_INFEAS
+  end
+  if not phl_match_pinned_parent parent_cap
+    ret PHL_ERR_TAMPER
+  end
+  rc = phl_check_staged_cand phl_le_u32 parent_cap 12
+  if ne rc PHL_OK
+    ret rc
+  end
+  p_cap = phl_le_u64 parent_cap 40
+  p_ret = phl_le_u64 parent_cap 56
+  reg = phl_any_protected_regression
+  if lt get phl_cand_meta 3 p_ret
+    reg = true
+  end
+  if lt get phl_cand_meta 2 p_cap
+    reg = true
+  end
+  if eq get phl_cand_meta 4 0
+    reg = true
+  end
+  if reg
+    phl_write_capsule out_cap PHL_ST_REFUSED_REGRESS PHL_ERR_REGRESS p_cap p_ret
+    rc = phl_rollback_to_parent
+    if ne rc PHL_OK
+      ret rc
+    end
+    put phl_state 2 PHL_ST_REFUSED_REGRESS
+    put phl_state 3 PHL_ERR_REGRESS
+    ret PHL_ERR_REGRESS
+  end
+  phl_write_capsule out_cap PHL_ST_PROMOTED 0 p_cap p_ret
+  phl_commit_active_parent out_cap get phl_cand_meta 0
+  phl_advance_promoted_losses
+  ret PHL_OK
+end
