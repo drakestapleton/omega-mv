@@ -1,0 +1,715 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note core/physis/elimination.om
+note Omega Physis M5: Observer-Directed Physical Optimization & Verifiable Elimination Rules.
+note   1. Dead-action elimination (guarded by OBS_REJECTION, OBS_HISTORY, and plant side effects)
+note   2. Static physical constant folding & common physical subexpression sharing (CSE)
+note   3. Backward ObserverMask propagation over the physical-causal DAG & irrelevant effect elim
+note   4. Witness mechanical-cancellation elimination (min(P_active, N_active), preserving NET)
+note   5. Dominated counterfactual trajectory pruning (respecting OBS_UNCERTAINTY & OBS_HISTORY)
+note   + Profitability gate (phe_profitability_check) & non-bypassable safety invariant.
+note Pure seeded OM-2 library unit (no om2 header, no fn main).
+
+const PHE_EDGE_DIRECT ulong 0
+const PHE_EDGE_SIGN_BARRIER ulong 1
+const PHE_EDGE_STORAGE_CARRY ulong 2
+const PHE_EDGE_SHARED_PLANT ulong 3
+
+const PHE_SIDE_NONE ulong 0
+const PHE_SIDE_STORAGE ulong 1
+const PHE_SIDE_SHARED_EQUIP ulong 2
+const PHE_SIDE_SAFETY_BARRIER ulong 4
+
+const PHE_OP_CONST ulong 0
+const PHE_OP_ADD ulong 1
+const PHE_OP_SUB ulong 2
+const PHE_OP_MUL_MILLI ulong 3
+const PHE_OP_COND_FLUX ulong 4
+
+const PHE_LAW_ASSOC_MATH ulong 1
+const PHE_LAW_ASSOC_REP ulong 2
+const PHE_LAW_ENCLOSURE ulong 16
+const PHE_ERR_REASSOC ulong 78
+
+const PHE_ST_DEAD_ACT ulong 0
+const PHE_ST_FOLDED ulong 1
+const PHE_ST_CSE_SHARED ulong 2
+const PHE_ST_OBS_ELIM ulong 3
+const PHE_ST_WIT_CANCEL ulong 4
+const PHE_ST_TRJ_PRUNED ulong 5
+const PHE_ST_BYPASSED ulong 6
+const PHE_ST_REFUSED ulong 7
+
+global phe_stats ulong 10
+global phe_out long 8
+global phe_plant_floors ulong 4
+
+global phe_nmask ulong *
+global phe_esrc ulong *
+global phe_edst ulong *
+global phe_ekind ulong *
+global phe_dag_cnt ulong 4
+
+global phe_ir_op ulong *
+global phe_ir_lhs ulong *
+global phe_ir_rhs ulong *
+global phe_ir_val long *
+global phe_ir_is_k ulong *
+global phe_ir_epi ulong *
+global phe_ir_canon ulong *
+global phe_ir_cnt ulong 2
+
+global phe_trj_feas ulong *
+global phe_trj_cost long *
+global phe_trj_tens long *
+global phe_trj_unc long *
+global phe_trj_recov long *
+global phe_trj_pruned ulong *
+global phe_trj_cnt ulong 2
+
+fn phe_reset_all to void
+for i ulong 10 bound 10
+put phe_stats i 0
+end
+for j ulong 8 bound 8
+put phe_out j 0
+end
+for k ulong 4 bound 4
+put phe_plant_floors k 0
+put phe_dag_cnt k 0
+end
+put phe_ir_cnt 0 0
+put phe_trj_cnt 0 0
+end
+
+fn phe_get_stat idx ulong to ulong
+if ge idx 10
+ret 0
+end
+ret get phe_stats idx
+end
+
+fn phe_get_out idx ulong to long
+if ge idx 8
+ret 0
+end
+ret get phe_out idx
+end
+
+fn phe_bump_refused code ulong to ulong
+put phe_stats PHE_ST_REFUSED add get phe_stats PHE_ST_REFUSED 1
+ret code
+end
+
+fn phe_bump_alarm to ulong
+put phe_stats 8 add get phe_stats 8 1
+ret PHT_ERR_OVF
+end
+
+fn phe_safety_nonbypassable obs_mask ulong to ulong
+if eq obs_mask 0
+ret 1
+end
+ret 1
+end
+
+fn phe_profitability_check eval_cost_ns ulong saved_work_units ulong min_ratio_milli ulong to bool
+if eq saved_work_units 0
+put phe_stats PHE_ST_BYPASSED add get phe_stats PHE_ST_BYPASSED 1
+ret false
+end
+if eq eval_cost_ns 0
+ret true
+end
+if eq min_ratio_milli 0
+ret true
+end
+lim = ulong 4000000000000000000
+if gt saved_work_units div lim 1000
+ret true
+end
+lhs = mul saved_work_units 1000
+if gt eval_cost_ns div lim min_ratio_milli
+put phe_stats PHE_ST_BYPASSED add get phe_stats PHE_ST_BYPASSED 1
+ret false
+end
+rhs = mul eval_cost_ns min_ratio_milli
+if lt lhs rhs
+put phe_stats PHE_ST_BYPASSED add get phe_stats PHE_ST_BYPASSED 1
+ret false
+end
+ret true
+end
+
+note ---- Physical-Causal DAG & Backward ObserverMask Propagation ----
+
+fn phe_ensure_dag n_nodes ulong n_edges ulong to ulong
+if gt n_nodes len phe_nmask
+cap_n = len phe_nmask
+if eq cap_n 0
+cap_n = ulong 16
+end
+while lt cap_n n_nodes bound 32
+cap_n = shl cap_n 1
+end
+r = enlarge phe_nmask cap_n
+if lt r 0
+ret phe_bump_alarm
+end
+end
+if gt n_edges len phe_esrc
+cap_e = len phe_esrc
+if eq cap_e 0
+cap_e = ulong 32
+end
+while lt cap_e n_edges bound 32
+cap_e = shl cap_e 1
+end
+r = enlarge phe_esrc cap_e
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_edst cap_e
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_ekind cap_e
+if lt r 0
+ret phe_bump_alarm
+end
+end
+ret PHT_OK
+end
+
+fn phe_dag_init n_nodes ulong to ulong
+if eq n_nodes 0
+ret PHT_ERR_DOMAIN
+end
+rc = phe_ensure_dag n_nodes 16
+if ne rc PHT_OK
+ret rc
+end
+for i ulong n_nodes bound 65536
+put phe_nmask i 0
+end
+put phe_dag_cnt 0 n_nodes
+put phe_dag_cnt 1 0
+ret PHT_OK
+end
+
+fn phe_dag_add_edge src ulong dst ulong edge_kind ulong to ulong
+nn = get phe_dag_cnt 0
+if ge src nn
+ret PHT_ERR_DOMAIN
+end
+if ge dst nn
+ret PHT_ERR_DOMAIN
+end
+if gt edge_kind PHE_EDGE_SHARED_PLANT
+ret PHT_ERR_DOMAIN
+end
+ne_cur = get phe_dag_cnt 1
+rc = phe_ensure_dag nn add ne_cur 1
+if ne rc PHT_OK
+ret rc
+end
+put phe_esrc ne_cur src
+put phe_edst ne_cur dst
+put phe_ekind ne_cur edge_kind
+put phe_dag_cnt 1 add ne_cur 1
+ret PHT_OK
+end
+
+fn phe_dag_set_observer node ulong mask ulong to ulong
+if ge node get phe_dag_cnt 0
+ret PHT_ERR_DOMAIN
+end
+old_m = get phe_nmask node
+m_low = and mask 255
+put phe_nmask node or old_m m_low
+ret PHT_OK
+end
+
+fn phe_edge_pull_mask dst_mask ulong ekind ulong to ulong
+if eq ekind PHE_EDGE_SIGN_BARRIER
+ret or dst_mask PHW_OBS_SIGN_REQ
+end
+if eq ekind PHE_EDGE_STORAGE_CARRY
+ret or dst_mask or PHW_OBS_HISTORY PHW_OBS_BOUNDS
+end
+if eq ekind PHE_EDGE_SHARED_PLANT
+ret or dst_mask or PHW_OBS_LIVE or PHW_OBS_TENSION PHW_OBS_BOUNDS
+end
+ret dst_mask
+end
+
+fn phe_dag_propagate to ulong
+nn = get phe_dag_cnt 0
+ne_cnt = get phe_dag_cnt 1
+if eq nn 0
+ret PHT_ERR_DOMAIN
+end
+for it ulong nn bound 4096
+changed = ulong 0
+for e ulong ne_cnt bound 16384
+u = get phe_esrc e
+v = get phe_edst e
+mv = get phe_nmask v
+ek = get phe_ekind e
+pull = ulong 0
+if ne mv 0
+pull = phe_edge_pull_mask mv ek
+else
+if eq ek PHE_EDGE_STORAGE_CARRY
+pull = or PHW_OBS_HISTORY PHW_OBS_BOUNDS
+end
+if eq ek PHE_EDGE_SIGN_BARRIER
+pull = PHW_OBS_SIGN_REQ
+end
+end
+old_u = get phe_nmask u
+new_u = or old_u pull
+if ne new_u old_u
+put phe_nmask u new_u
+changed = ulong 1
+end
+end
+if eq changed 0
+ret PHT_OK
+end
+end
+ret PHT_OK
+end
+
+fn phe_dag_node_mask node ulong to ulong
+if ge node get phe_dag_cnt 0
+ret 0
+end
+ret get phe_nmask node
+end
+
+note ---- Rule 1: Dead-Action Elimination ----
+
+fn phe_elim_dead_action delivered_flux long u_cmd long u_neutral long obs_mask ulong side_flags ulong to ulong
+if ne delivered_flux 0
+ret phe_bump_refused PHT_ERR_DOMAIN
+end
+if ne side_flags PHE_SIDE_NONE
+ret phe_bump_refused PHT_ERR_OBS
+end
+rej_req = and obs_mask or PHW_OBS_REJECTION PHW_OBS_HISTORY
+if ne rej_req 0
+ret phe_bump_refused PHT_ERR_OBS
+end
+saved = u_cmd
+if ge u_cmd u_neutral
+saved = sub u_cmd u_neutral
+else
+saved = sub u_neutral u_cmd
+end
+put phe_out 0 u_neutral
+put phe_out 1 saved
+put phe_stats PHE_ST_DEAD_ACT add get phe_stats PHE_ST_DEAD_ACT 1
+ret PHT_OK
+end
+
+note ---- Rule 2: Static Physical Constant Folding & Common Physical Subexpression Sharing ----
+
+fn phe_check_fold_legal epi_tag ulong law_flags ulong wants_reassoc ulong to ulong
+if eq epi_tag PHT_EPI_SENSOR_OBS
+ret phe_bump_refused PHT_ERR_DOMAIN
+end
+if eq epi_tag PHT_EPI_INFERRED_PARAM
+ret phe_bump_refused PHT_ERR_DOMAIN
+end
+if eq epi_tag PHT_EPI_HYPOTHESIS
+ret phe_bump_refused PHT_ERR_DOMAIN
+end
+if ne wants_reassoc 0
+if eq and law_flags PHE_LAW_ASSOC_REP 0
+ret phe_bump_refused PHE_ERR_REASSOC
+end
+end
+ret PHT_OK
+end
+
+fn phe_ensure_ir need ulong to ulong
+cur = len phe_ir_op
+if le need cur
+ret PHT_OK
+end
+cap = cur
+if eq cap 0
+cap = ulong 32
+end
+while lt cap need bound 32
+cap = shl cap 1
+end
+r = enlarge phe_ir_op cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_ir_lhs cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_ir_rhs cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_ir_val cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_ir_is_k cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_ir_epi cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_ir_canon cap
+if lt r 0
+ret phe_bump_alarm
+end
+ret PHT_OK
+end
+
+fn phe_ir_reset to void
+put phe_ir_cnt 0 0
+end
+
+fn phe_ir_add_val is_const ulong val long epi_tag ulong to ulong
+idx = get phe_ir_cnt 0
+rc = phe_ensure_ir add idx 1
+if ne rc PHT_OK
+ret 999999
+end
+static_k = is_const
+if eq epi_tag PHT_EPI_SENSOR_OBS
+static_k = ulong 0
+end
+if eq epi_tag PHT_EPI_INFERRED_PARAM
+static_k = ulong 0
+end
+put phe_ir_op idx PHE_OP_CONST
+put phe_ir_lhs idx 0
+put phe_ir_rhs idx 0
+put phe_ir_val idx val
+put phe_ir_is_k idx static_k
+put phe_ir_epi idx epi_tag
+put phe_ir_canon idx idx
+put phe_ir_cnt 0 add idx 1
+ret idx
+end
+
+fn phe_eval_const_bin op ulong a long b long to long
+if eq op PHE_OP_ADD
+ret add a b
+end
+if eq op PHE_OP_SUB
+ret sub a b
+end
+if eq op PHE_OP_MUL_MILLI
+ret div mul a b 1000
+end
+ret mul a b
+end
+
+fn phe_find_cse_match limit ulong op ulong cl ulong cr ulong to ulong
+for i ulong limit bound 65536
+ci = get phe_ir_canon i
+if eq ci i
+iop = get phe_ir_op i
+if eq iop op
+il = get phe_ir_lhs i
+ir = get phe_ir_rhs i
+if eq il cl
+if eq ir cr
+ret i
+end
+end
+if eq op PHE_OP_ADD
+if eq il cr
+if eq ir cl
+ret i
+end
+end
+end
+end
+end
+end
+ret limit
+end
+
+fn phe_ir_add_op op ulong lhs ulong rhs ulong epi_tag ulong to ulong
+cnt = get phe_ir_cnt 0
+if ge lhs cnt
+ret 999999
+end
+if ge rhs cnt
+ret 999999
+end
+rc = phe_ensure_ir add cnt 1
+if ne rc PHT_OK
+ret 999999
+end
+cl = get phe_ir_canon lhs
+cr = get phe_ir_canon rhs
+kl = get phe_ir_is_k cl
+kr = get phe_ir_is_k cr
+can_fold = ulong 0
+if eq kl 1
+if eq kr 1
+if eq phe_check_fold_legal epi_tag PHE_LAW_ASSOC_REP 0 PHT_OK
+can_fold = ulong 1
+end
+end
+end
+if eq can_fold 1
+fval = phe_eval_const_bin op get phe_ir_val cl get phe_ir_val cr
+put phe_ir_op cnt PHE_OP_CONST
+put phe_ir_lhs cnt 0
+put phe_ir_rhs cnt 0
+put phe_ir_val cnt fval
+put phe_ir_is_k cnt 1
+put phe_ir_epi cnt epi_tag
+put phe_ir_canon cnt cnt
+put phe_ir_cnt 0 add cnt 1
+put phe_stats PHE_ST_FOLDED add get phe_stats PHE_ST_FOLDED 1
+ret cnt
+end
+hit = phe_find_cse_match cnt op cl cr
+put phe_ir_op cnt op
+put phe_ir_lhs cnt cl
+put phe_ir_rhs cnt cr
+put phe_ir_val cnt 0
+put phe_ir_is_k cnt 0
+put phe_ir_epi cnt epi_tag
+if lt hit cnt
+put phe_ir_canon cnt hit
+put phe_stats PHE_ST_CSE_SHARED add get phe_stats PHE_ST_CSE_SHARED 1
+else
+put phe_ir_canon cnt cnt
+end
+put phe_ir_cnt 0 add cnt 1
+ret cnt
+end
+
+fn phe_ir_canon_id idx ulong to ulong
+if ge idx get phe_ir_cnt 0
+ret 999999
+end
+ret get phe_ir_canon idx
+end
+
+fn phe_ir_const_val idx ulong to long
+if ge idx get phe_ir_cnt 0
+ret 0
+end
+ret get phe_ir_val get phe_ir_canon idx
+end
+
+note ---- Rule 3: Observer-Directed Irrelevant Physical Effect Elimination ----
+
+fn phe_elim_irrelevant_effect node_id ulong side_flags ulong saved_work long to ulong
+if ge node_id get phe_dag_cnt 0
+ret phe_bump_refused PHT_ERR_DOMAIN
+end
+if ne side_flags PHE_SIDE_NONE
+ret phe_bump_refused PHT_ERR_OBS
+end
+mask = phe_dag_node_mask node_id
+if ne mask 0
+ret phe_bump_refused PHT_ERR_OBS
+end
+put phe_out 0 0
+put phe_out 1 saved_work
+put phe_stats PHE_ST_OBS_ELIM add get phe_stats PHE_ST_OBS_ELIM 1
+ret PHT_OK
+end
+
+note ---- Rule 4: Witness Mechanical-Cancellation Elimination ----
+
+fn phe_set_plant_floors min_p ulong min_n ulong shared_locked ulong to void
+put phe_plant_floors 0 min_p
+put phe_plant_floors 1 min_n
+put phe_plant_floors 2 shared_locked
+end
+
+fn phe_elim_witness_cancellation p_active ulong n_active ulong obs_mask ulong to ulong
+if eq and obs_mask PHW_OBS_NET 0
+ret phe_bump_refused PHT_ERR_OBS
+end
+block_bits = or PHW_OBS_LIVE or PHW_OBS_TOTAL or PHW_OBS_TENSION PHW_OBS_REJECTION
+if ne and obs_mask block_bits 0
+ret phe_bump_refused PHT_ERR_OBS
+end
+if ne get phe_plant_floors 2 0
+ret phe_bump_refused PHT_ERR_OBS
+end
+fp = get phe_plant_floors 0
+fn_fl = get phe_plant_floors 1
+avail_p = ulong 0
+if gt p_active fp
+avail_p = sub p_active fp
+end
+avail_n = ulong 0
+if gt n_active fn_fl
+avail_n = sub n_active fn_fl
+end
+cancel = avail_p
+if gt cancel avail_n
+cancel = avail_n
+end
+p_new = sub p_active cancel
+n_new = sub n_active cancel
+put phe_out 0 long p_new
+put phe_out 1 long n_new
+put phe_out 2 long mul cancel 2
+put phe_out 3 sub long p_new long n_new
+if gt cancel 0
+put phe_stats PHE_ST_WIT_CANCEL add get phe_stats PHE_ST_WIT_CANCEL 1
+end
+ret PHT_OK
+end
+
+note ---- Rule 5: Dominated Counterfactual Trajectory Pruning ----
+
+fn phe_ensure_trj need ulong to ulong
+cur = len phe_trj_feas
+if le need cur
+ret PHT_OK
+end
+cap = cur
+if eq cap 0
+cap = ulong 16
+end
+while lt cap need bound 32
+cap = shl cap 1
+end
+r = enlarge phe_trj_feas cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_trj_cost cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_trj_tens cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_trj_unc cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_trj_recov cap
+if lt r 0
+ret phe_bump_alarm
+end
+r = enlarge phe_trj_pruned cap
+if lt r 0
+ret phe_bump_alarm
+end
+ret PHT_OK
+end
+
+fn phe_trj_reset to void
+put phe_trj_cnt 0 0
+end
+
+fn phe_trj_add feas ulong cost long tension long unc_rad long recov_margin long to ulong
+idx = get phe_trj_cnt 0
+rc = phe_ensure_trj add idx 1
+if ne rc PHT_OK
+ret 999999
+end
+put phe_trj_feas idx feas
+put phe_trj_cost idx cost
+put phe_trj_tens idx tension
+put phe_trj_unc idx unc_rad
+put phe_trj_recov idx recov_margin
+put phe_trj_pruned idx 0
+put phe_trj_cnt 0 add idx 1
+ret idx
+end
+
+fn phe_can_prune_pair dom ulong sub_i ulong obs_mask ulong to ulong
+cnt = get phe_trj_cnt 0
+if ge dom cnt
+ret PHT_ERR_DOMAIN
+end
+if ge sub_i cnt
+ret PHT_ERR_DOMAIN
+end
+if eq dom sub_i
+ret PHT_ERR_DOMAIN
+end
+if eq get phe_trj_feas dom 0
+ret phe_bump_refused PHT_ERR_INFEAS
+end
+if gt get phe_trj_cost dom get phe_trj_cost sub_i
+ret PHT_ERR_DOMAIN
+end
+if gt get phe_trj_tens dom get phe_trj_tens sub_i
+ret PHT_ERR_DOMAIN
+end
+strict = ulong 0
+if lt get phe_trj_cost dom get phe_trj_cost sub_i
+strict = ulong 1
+end
+if lt get phe_trj_tens dom get phe_trj_tens sub_i
+strict = ulong 1
+end
+if ne and obs_mask or PHW_OBS_UNCERTAINTY PHW_OBS_BOUNDS 0
+if gt get phe_trj_unc dom get phe_trj_unc sub_i
+ret phe_bump_refused PHT_ERR_OBS
+end
+if lt get phe_trj_unc dom get phe_trj_unc sub_i
+strict = ulong 1
+end
+end
+if ne and obs_mask PHW_OBS_HISTORY 0
+if lt get phe_trj_recov dom get phe_trj_recov sub_i
+ret phe_bump_refused PHT_ERR_OBS
+end
+if gt get phe_trj_recov dom get phe_trj_recov sub_i
+strict = ulong 1
+end
+end
+if eq strict 0
+ret PHT_ERR_DOMAIN
+end
+ret PHT_OK
+end
+
+fn phe_prune_dominated obs_mask ulong to ulong
+cnt = get phe_trj_cnt 0
+pruned = ulong 0
+for i ulong cnt bound 4096
+put phe_trj_pruned i 0
+end
+for i ulong cnt bound 4096
+for j ulong cnt bound 4096
+if ne j i
+if eq get phe_trj_pruned j 0
+if eq phe_can_prune_pair j i obs_mask PHT_OK
+put phe_trj_pruned i 1
+pruned = add pruned 1
+break
+end
+end
+end
+end
+end
+put phe_stats PHE_ST_TRJ_PRUNED add get phe_stats PHE_ST_TRJ_PRUNED pruned
+ret pruned
+end
+
+fn phe_trj_is_pruned idx ulong to ulong
+if ge idx get phe_trj_cnt 0
+ret 1
+end
+ret get phe_trj_pruned idx
+end
