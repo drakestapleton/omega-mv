@@ -1079,4 +1079,130 @@ fn main to int
   ret 0
 end'
 
+# 49. F4 Positive: dense jump-table dispatch (5-case + default, signed negative -> default, no-default, nested if, while true + break)
+run_case "pos_f4_jump_table" 0 'om2
+fn sw_u x ulong to ulong
+  r = ulong 0
+  if eq x 0
+    r = ulong 10
+  else
+    if eq x 1
+      r = ulong 20
+    else
+      if eq x 2
+        if gt x 1
+          r = ulong 30
+        else
+          r = ulong 999
+        end
+      else
+        if eq x 3
+          r = ulong 40
+        else
+          if eq x 4
+            r = ulong 50
+          else
+            r = ulong 99
+          end
+        end
+      end
+    end
+  end
+  ret r
+end
+fn sw_s x long to long
+  if eq x 0
+    ret 1
+  else
+    if eq x 1
+      ret 2
+    else
+      if eq x 2
+        ret 3
+      else
+        ret 77
+      end
+    end
+  end
+end
+fn sw_nodef x ulong to ulong
+  r = ulong 5
+  if eq x 0
+    r = ulong 11
+  else
+    if eq x 1
+      r = ulong 22
+    else
+      if eq x 2
+        r = ulong 33
+      end
+    end
+  end
+  ret r
+end
+fn main to int
+  if ne add add add add sw_u 0 sw_u 1 sw_u 2 sw_u 3 sw_u 4 150
+    ret 1
+  end
+  if ne sw_u 5 99
+    ret 2
+  end
+  if ne sw_u 999999 99
+    ret 3
+  end
+  if ne sw_s neg long 1 77
+    ret 4
+  end
+  if ne sw_s 2 3
+    ret 5
+  end
+  if ne add sw_nodef 2 sw_nodef 9 38
+    ret 6
+  end
+  i = ulong 0
+  s = ulong 0
+  while true bound 20
+    if eq i 5
+      break
+    end
+    s = add s sw_u i
+    i = add i 1
+  end
+  if ne s 150
+    ret 7
+  end
+  ret 0
+end'
+
+# 50. F4 Negative: out-of-range / negative signed index into jump table MUST hit default trap 103
+run_case "neg_f4_jtab_neg_default" 103 'om2
+fn f x long to int
+  if eq x 0
+    ret 0
+  else
+    if eq x 1
+      ret 1
+    else
+      if eq x 2
+        ret 2
+      else
+        trap 3
+      end
+    end
+  end
+end
+fn main to int
+  ret f neg long 1
+end'
+
+# 51. F4 Negative: while true with zero-branch cond MUST still enforce bound (traps 104)
+run_case "neg_f4_while_true_104" 104 'om2
+fn main to int
+  x = ulong 0
+  while true bound 5
+    x = add x 1
+  end
+  ret int x
+end'
+
 echo "GATE-RANGE PASS"
