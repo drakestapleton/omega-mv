@@ -22,6 +22,7 @@ global tc_memo_path uchar 512
 global tc_memo_len ulong 1
 global tc_file_path uchar 512
 global tc_file_len ulong 1
+global tc_hex_flag ulong 1
 global tc_mut_flag ulong 1
 global tc_sem_save uchar 32
 global tc_tmp_buf uchar *
@@ -52,6 +53,7 @@ text tc_cmd_self "selftest"
 text tc_cmd_pack_omg "pack-omg"
 text tc_cmd_verify_omg "verify-omg"
 text tc_cmd_emit_sm121_omg "emit-sm121-omg"
+text tc_cmd_close_loop "close-loop"
 
 text tc_fl_chips "--chips"
 text tc_fl_chip "--chip"
@@ -60,6 +62,7 @@ text tc_fl_cert "--cert"
 text tc_fl_out "--out"
 text tc_fl_hxp "--hxp"
 text tc_fl_memo "--memo"
+text tc_fl_hex "--hex"
 text tc_fl_mut "--mutant"
 text tc_fl_mutst "--mutant-stall"
 text tc_fl_file "--file"
@@ -144,6 +147,9 @@ text tc_s_sf_bad "TILEC_SELFTEST FAIL step="
 text tc_s_pack_omg_ok "TILEC_PACK_OMG PASS op="
 text tc_s_vomg_ok "TILEC_VERIFY_OMG PASS bytes="
 text tc_s_vomg_fail "TILEC_VERIFY_OMG FAIL rc=61\n"
+text tc_s_cl_ok "TILEC_CLOSE_LOOP PASS hex_bytes="
+text tc_s_cl_eq " exact_match=1"
+text tc_s_cl_fail "TILEC_CLOSE_LOOP FAIL rc=61\n"
 text tc_s_nl "\n"
 
 fn tc_arg_eq alen ulong pat view uchar * to bool
@@ -176,6 +182,7 @@ fn tc_parse_opts startIdx ulong argc ulong to bool
   put tc_memo_len 0 0
   put tc_file_len 0 0
   put tc_mut_flag 0 0
+  put tc_hex_flag 0 0
   i = startIdx
   while lt i argc bound 32
     al = argread i tc_arg 0 511
@@ -277,7 +284,11 @@ fn tc_parse_opts startIdx ulong argc ulong to bool
                         end
                         put tc_file_len 0 ulong vl
                       else
-                        ret false
+                        if tc_arg_eq ul tc_fl_hex
+                          put tc_hex_flag 0 1
+                        else
+                          ret false
+                        end
                       end
                     end
                   end
@@ -783,13 +794,22 @@ fn tc_cmd_do_pack_omg argc ulong to int
   omgsReset OMGS_KIND_TILE_KERNEL
   z = omgsPackTileIr
   tot = omgsFinalize
-  if ne omgsWriteFile tc_out_path get tc_out_len 0 0
-    ret int TB_ERR_IO
+  outBytes = tot
+  if ne get tc_hex_flag 0 0
+    omgsEncodeHex
+    outBytes = get omgs_hex_len 0
+    if ne omgsWriteHexFile tc_out_path get tc_out_len 0 0
+      ret int TB_ERR_IO
+    end
+  else
+    if ne omgsWriteFile tc_out_path get tc_out_len 0 0
+      ret int TB_ERR_IO
+    end
   end
   ctWriteAll 1 tc_s_pack_omg_ok
   tiWriteOpName 1 opId
   ctWriteAll 1 tc_s_spv_nb
-  ctWriteU64 1 tot
+  ctWriteU64 1 outBytes
   ctWriteAll 1 tc_s_sem
   tiWriteSemIdHex 1
   ctWriteAll 1 tc_s_nl
@@ -805,7 +825,12 @@ fn tc_cmd_do_verify_omg argc ulong to int
   if le al 0
     ret 2
   end
-  if ne omgsReadFile tc_arg ulong al 0
+  rrc = omgsReadAutoFile tc_arg ulong al
+  if eq rrc OMGS_TAMPER_RC
+    ctWriteAll 2 tc_s_vomg_fail
+    ret int OMGS_TAMPER_RC
+  end
+  if ne rrc 0
     ret int TB_ERR_IO
   end
   vrc = omgsVerify
@@ -815,6 +840,54 @@ fn tc_cmd_do_verify_omg argc ulong to int
   end
   ctWriteAll 1 tc_s_vomg_ok
   ctWriteU64 1 get omgs_len 0
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_close_loop argc ulong to int
+  if lt argc 3
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  al = argread 2 tc_arg 0 511
+  if le al 0
+    ret 2
+  end
+  pbuf = new uchar 512 0
+  rbuf = new uchar 4096 0
+  for i ulong ulong al
+    put pbuf i get tc_arg i
+  end
+  put pbuf ulong al 0
+  fd = fopen pbuf 0 ulong al 0 0
+  if lt fd 0
+    ret int TB_ERR_IO
+  end
+  ifd = int fd
+  tot = ulong 0
+  while lt tot 67108864 bound 16385
+    rn = read ifd rbuf 0 4096
+    if le rn 0
+      break
+    end
+    omgs_ensure_hex_in add tot ulong rn
+    for j ulong ulong rn
+      put omgs_hex_in add tot j get rbuf j
+    end
+    tot = add tot ulong rn
+  end
+  z = fclose ifd
+  put omgs_hex_in_len 0 tot
+  crc = omgsCloseLoopCheckIn
+  if ne crc 0
+    ctWriteAll 2 tc_s_cl_fail
+    ret int OMGS_TAMPER_RC
+  end
+  ctWriteAll 1 tc_s_cl_ok
+  ctWriteU64 1 tot
+  ctWriteAll 1 tc_s_cl_eq
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
   ctWriteAll 1 tc_s_nl
   ret 0
 end
@@ -831,7 +904,12 @@ fn tc_cmd_do_emit_sm121_omg argc ulong to int
   if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
     ret int TB_ERR_TSV
   end
-  if ne omgsReadFile tc_file_path get tc_file_len 0 0
+  rrc = omgsReadAutoFile tc_file_path get tc_file_len 0
+  if eq rrc OMGS_TAMPER_RC
+    ctWriteAll 2 tc_s_vomg_fail
+    ret int OMGS_TAMPER_RC
+  end
+  if ne rrc 0
     ret int TB_ERR_IO
   end
   vrc = omgsVerify
@@ -850,14 +928,39 @@ fn tc_cmd_do_emit_sm121_omg argc ulong to int
     tc_print_check_result cid opId rc
     ret int rc
   end
-  wrc = tmWriteSassFile tc_out_path get tc_out_len 0
-  if ne wrc TB_OK
-    ret int wrc
-  end
-  if gt get tc_hxp_len 0 0
-    hrc = tmWriteHxpFile tc_hxp_path get tc_hxp_len 0
-    if ne hrc TB_OK
-      ret int hrc
+  if ne get tc_hex_flag 0 0
+    snb = get tm_nbytes 0
+    omgs_ensure_buf snb
+    for si ulong snb
+      put omgs_buf si get tm_code si
+    end
+    put omgs_len 0 snb
+    omgsEncodeHex
+    if ne omgsWriteHexFile tc_out_path get tc_out_len 0 0
+      ret int TB_ERR_IO
+    end
+    if gt get tc_hxp_len 0 0
+      hnb = get tm_hxp_len 0
+      omgs_ensure_buf hnb
+      for hi ulong hnb
+        put omgs_buf hi get tm_hxp hi
+      end
+      put omgs_len 0 hnb
+      omgsEncodeHex
+      if ne omgsWriteHexFile tc_hxp_path get tc_hxp_len 0 0
+        ret int TB_ERR_IO
+      end
+    end
+  else
+    wrc = tmWriteSassFile tc_out_path get tc_out_len 0
+    if ne wrc TB_OK
+      ret int wrc
+    end
+    if gt get tc_hxp_len 0 0
+      hrc = tmWriteHxpFile tc_hxp_path get tc_hxp_len 0
+      if ne hrc TB_OK
+        ret int hrc
+      end
     end
   end
   if tc_out_is_stdout
@@ -1878,6 +1981,9 @@ fn main to int
   end
   if tc_arg_eq ul tc_cmd_emit_sm121_omg
     ret tc_cmd_do_emit_sm121_omg argc
+  end
+  if tc_arg_eq ul tc_cmd_close_loop
+    ret tc_cmd_do_close_loop argc
   end
   ctWriteAll 2 tc_s_usage
   ret 2
