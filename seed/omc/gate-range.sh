@@ -985,4 +985,98 @@ fn main to int
   ret int deep 300000
 end'
 
+# 44. F3 Positive: hoisted global * pool (base, len) + enlarge postcondition BCE + variable-step while bound
+run_case "pos_f3_pool_hoist_bce" 0 'om2
+global gp uchar *
+fn main to int
+  n = ulong 1000
+  er = enlarge gp 1001
+  if ne er 0
+    ret 1
+  end
+  i = ulong 2
+  while le i 10 bound 10
+    j = mul i i
+    while le j n bound 501
+      put gp j 1
+      j = add j i
+    end
+    i = add i 1
+  end
+  c = ulong 0
+  for k ulong 1001
+    if eq get gp k 1
+      c = add c 1
+    end
+  end
+  if eq c 0
+    ret 2
+  end
+  ret 0
+end'
+
+# 45. F3 Negative: loop containing enlarge MUST NOT hoist stale (base, len)
+run_case "neg_f3_enlarge_in_loop" 0 'om2
+global gp uchar *
+fn main to int
+  er = enlarge gp 16
+  if ne er 0
+    ret 1
+  end
+  sz = ulong 16
+  for step ulong 4
+    sz = mul sz 4
+    er2 = enlarge gp sz
+    if ne er2 0
+      ret 2
+    end
+    put gp sub sz 1 uchar 7
+  end
+  if ne get gp 4095 7
+    ret 3
+  end
+  ret 0
+end'
+
+# 46. F3 Negative: 1-off OOB after checked enlarge MUST still trap 103
+run_case "neg_f3_enlarge_oob_103" 103 'om2
+global gp uchar *
+fn main to int
+  n = ulong 100
+  er = enlarge gp 100
+  if ne er 0
+    ret 1
+  end
+  j = ulong 0
+  while le j n bound 101
+    put gp j 1
+    j = add j 1
+  end
+  ret 0
+end'
+
+# 47. F3 Negative: overwriting er = 0 without checking MUST NOT promote en_ok (traps 103)
+run_case "neg_f3_er_overwrite_103" 103 'om2
+global gp uchar *
+fn main to int
+  er = enlarge gp 100
+  er = long 0
+  if ne er 0
+    ret 1
+  end
+  put gp 100 1
+  ret 0
+end'
+
+# 48. F3 Negative: variable-step while with step == 0 MUST NOT erase bound (traps 104)
+run_case "neg_f3_varstep_zero_104" 104 'om2
+fn main to int
+  step = ulong 0
+  j = ulong 0
+  while le j 10 bound 5
+    j = add j step
+  end
+  ret 0
+end'
+
 echo "GATE-RANGE PASS"
