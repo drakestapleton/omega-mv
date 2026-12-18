@@ -11,7 +11,8 @@ Pure seeded OM-2 diagnostic engine, wrapper generator, byte-span mapper, runtime
      - Emits structured `om2.agent.check.v1` JSON with exact line/col/span, source line, caret underline, offending token, `got_type`/`want_type`, and actionable OM-2 hints (covering infix operators, C-style parens, `return` vs `ret`, bare literals, type casts, reserved words, and all 14 runtime traps `101..114`).
      - When compilation succeeds, checks public examples and returns structured mismatch evidence (e.g. `{"input":[2,3],"expected":5,"actual":33}`, summary `"For x=2, y=3, expected 5, got 33."`), keeping sealed grading tests strictly separate.
    - `patch <submitted.om> <patch.txt> <out.om>`: deterministic `REPLACE_LINES` / `REPLACE_ALL` patcher.
-   - `self-test`: built-in 7-case pure-OM-2 unit & negative-control test suite.
+   - `self-test`: built-in 8-case pure-OM-2 unit & negative-control test suite (including contract trap `109`/`req_failed` and counterexample probe wrapper).
+   - **Minimal Failing Counterexample Shrinker (Milestone 4)**: when a compiled candidate triggers a runtime trap (`101..114`, including `103` bounds and `109`/`110` `req`/`ens` contracts) on scalar integer inputs, `host.om` deterministically binary-searches each parameter toward `0` to isolate the minimal boundary input that reproduces the exact trap and emits `"counterexample":{"kind":"runtime_trap","trap_code":...,"original_input":[...],"minimal_input":[...],"input_map":{...},"shrink_steps":...,"minimal":true|false}` in `om2.agent.check.v1` JSON (omitted on passing runs).
 
 2. **Agent-Callable Interface (`agent_tool.om`, unit `om_agent_check_tool`, binary `om-agent-tool`)**: the same commands, JSON and JSON-RPC/HTTP protocol as the Python `om_agent_tool.py` it replaces. Shared host code (run `omc` and the candidate with a timeout, re-render JSON, sealed grading) is in `host.om`; `host-a64linux.om` or `host-x86linux.om` goes before it and names the target that specs are rewritten to.
    - **Build** (the parts of `om_agent_check_tool` in `apps/units.tsv`, concatenated in order; for an x86-64 Linux build put `si/directives/target-x86linux.om` first and use `host-x86linux.om`):
@@ -56,10 +57,10 @@ Pure seeded OM-2 diagnostic engine, wrapper generator, byte-span mapper, runtime
      `{"task": "...", "description": "...", "public_spec": "...", "sealed_spec": "...", "first_attempt": "..."}` (or `"first_attempt_source": "..."`).
    - `--endpoint` is `HOST:PORT` with a dotted IPv4 host or `localhost` (default `127.0.0.1:8080`); `--model` is sent as the request's `model` (default: the Python runner's MLX snapshot path).
 
-4. **Tools gate (`gate.om`, unit `om_agent_check_gate`)**: runs the built `om-agent-tool` and `om-repair` as child processes and checks the 8 archived tasks (structured, raw and sealed grade) against results pinned from the Python tool, a `REPLACE_LINES` patch, a stdio JSON-RPC session, the HTTP server, and a full `om-repair` run against a canned model server inside the gate. From the repository root, with a scratch directory that does not exist yet:
+4. **Tools gate (`gate.om`, unit `om_agent_check_gate`)**: runs the built `om-agent-tool` and `om-repair` as child processes and checks the 8 archived tasks (structured, raw and sealed grade) against results pinned from the Python tool, a `REPLACE_LINES` patch, a stdio JSON-RPC session, the HTTP server, a full `om-repair` run against a canned model server with `tokens_to_green` / `attempts_to_green` telemetry assertions (positive structured arm + negative raw arm), and positive/negative controls for the deterministic runtime-trap counterexample shrinker (`1000 -> 8` on OOB trap vs absent on pass). From the repository root, with a scratch directory that does not exist yet:
    ```bash
    ./om-agent-tools-gate ./om-agent-tool ./om-repair /tmp/om-agent-tools-scratch
-   # OM-AGENT-TOOLS GATE PASS checks=28
+   # OM-AGENT-TOOLS GATE PASS checks=31
    ```
 
 `om-agent-tool`, `om-repair` and the gate start child processes, which the `a64macos` target refuses (`omc` error 25), so they are Linux-only (`a64linux`, `x86linux`). On a Mac, run them on a Linux host; the model server can be on any host that `--endpoint` reaches.
