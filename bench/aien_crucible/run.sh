@@ -48,9 +48,14 @@ HOST_TAG="${OS}_${ARCH}"
 GIT_SHA=$(git -C "$REPO_ROOT" rev-parse --short=9 HEAD 2>/dev/null || echo "unknown")
 STAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-OMC_BIN="${OMC_BIN:-$HOME/.local/bin/omc}"
-[ -x "$OMC_BIN" ] || OMC_BIN="$REPO_ROOT/seed/out/omc"
-FORGE_DYLIB="${FORGE_DYLIB:-/Users/drakestapleton/.gemini/antigravity/brain/bcc064a5-b90e-4990-860b-4d845d07efbd/scratch/forge_v023/backend/librustc_codegen_forge.dylib}"
+case "${OS}_${ARCH}" in
+  Darwin_arm64)  DEFAULT_OMC="$REPO_ROOT/seed/out/omc-macos" ;;
+  Linux_x86_64)  DEFAULT_OMC="$REPO_ROOT/seed/out/omc-x86_64" ;;
+  *)             DEFAULT_OMC="$REPO_ROOT/seed/out/omc" ;;
+esac
+OMC_BIN="${OMC_BIN:-$DEFAULT_OMC}"
+[ -x "$OMC_BIN" ] || OMC_BIN="$HOME/.local/bin/omc"
+FORGE_DYLIB="${FORGE_DYLIB:-}"
 SDK_GCC="/Library/Developer/CommandLineTools/SDKs/MacOSX14.4.sdk"
 [ -d "$SDK_GCC" ] || SDK_GCC=""
 
@@ -247,7 +252,8 @@ if [ -x "$OMC_BIN" ]; then
   else
     OM_BUILD="'$OMC_BIN' < '$SCRIPT_DIR/omega/crucible.om' > '$TMP/crucible_omega' && chmod +x '$TMP/crucible_omega'"
   fi
-  run_entry "omega" "Omega (omc H3)" "AOT" "$OM_BUILD" "$TMP/crucible_omega" 0 -- "$TMP/crucible_omega"
+  OMEGA_LABEL="${OMEGA_LABEL:-Omega (omc)}"
+  run_entry "omega" "$OMEGA_LABEL" "AOT" "$OM_BUILD" "$TMP/crucible_omega" 0 -- "$TMP/crucible_omega"
 fi
 
 # 2. C++20 (Apple Clang 17 -O3)
@@ -270,12 +276,12 @@ fi
 
 # 4. Rust (LLVM 1.100.1 -O)
 if command -v rustup >/dev/null 2>&1 && rustup toolchain list 2>/dev/null | grep -q "1.100.1"; then
-  run_entry "rust_llvm" "Rust 1.100.1 (LLVM -O)" "AOT" \
-    "rustup run 1.100.1 rustc -O '$SCRIPT_DIR/rust/crucible.rs' -o '$TMP/crucible_rust_llvm'" \
+  run_entry "rust_llvm" "Rust 1.100.1 (LLVM -C opt-level=3)" "AOT" \
+    "rustup run 1.100.1 rustc -C opt-level=3 '$SCRIPT_DIR/rust/crucible.rs' -o '$TMP/crucible_rust_llvm'" \
     "$TMP/crucible_rust_llvm" 0 -- "$TMP/crucible_rust_llvm"
 elif command -v rustc >/dev/null 2>&1; then
-  run_entry "rust_llvm" "Rust (LLVM -O)" "AOT" \
-    "rustc -O '$SCRIPT_DIR/rust/crucible.rs' -o '$TMP/crucible_rust_llvm'" \
+  run_entry "rust_llvm" "Rust (LLVM -C opt-level=3)" "AOT" \
+    "rustc -C opt-level=3 '$SCRIPT_DIR/rust/crucible.rs' -o '$TMP/crucible_rust_llvm'" \
     "$TMP/crucible_rust_llvm" 0 -- "$TMP/crucible_rust_llvm"
 fi
 

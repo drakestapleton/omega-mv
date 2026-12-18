@@ -53,9 +53,8 @@ if [ -z "$WORDS" ]; then
   if [ -f "$D/fire/levenshtein-words.txt" ]; then
     WORDS="$D/fire/levenshtein-words.txt"
   else
-    WORDS="$T/levenshtein-words.txt"
-    curl -fsS --max-time 30 -o "$WORDS" \
-      "https://raw.githubusercontent.com/bddicken/languages/48fce55eef1aab3d88cbc969ae0824d6fca31fcc/levenshtein/levenshtein-words.txt"
+    echo "error: missing $D/fire/levenshtein-words.txt (pass --words PATH; offline harness does not fetch external URLs)" >&2
+    exit 2
   fi
 fi
 
@@ -214,8 +213,8 @@ perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
       $cpu_ms  = $cpu_t[0];
       $wall_ms = $wall_t[int(@wall_t/2)];
       if ($mode eq "token") {
-        my @toks = split /\s+/, $out;
-        my $got = $toks[-1] // "";
+        my $got = $out;
+        $got =~ s/^\s+|\s+$//g;
         $par = ($got eq $want) ? "EXACT" : "DIFF($got)";
       } else {
         open my $ef, "<", $want or die;
@@ -229,8 +228,8 @@ perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
     my $delta = "-";
     if (exists $base{"$su:$name"}) {
       my $prev = $base{"$su:$name"};
-      my $ref_v = ($mode eq "self" || $su eq "fire") ? $prev->{wall} : $prev->{cpu};
-      my $cur_v = ($mode eq "self" || $su eq "fire") ? $wall_ms      : $cpu_ms;
+      my $ref_v = $prev->{wall};
+      my $cur_v = $wall_ms;
       if ($ref_v > 0 && $cur_v > 0) {
         $delta = sprintf("%.2fx", $ref_v / $cur_v);
       }
