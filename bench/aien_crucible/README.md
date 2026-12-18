@@ -36,9 +36,9 @@ Full append-only log: [`HISTORY.tsv`](HISTORY.tsv).
 
 ### Full 64 MiB (`n=262144`, `223,575` valid frames, `15,421` ovf / `12,986` oob / `10,162` tag / `920` cyc)
 
-Side-by-side Apple M2 (`Darwin_arm64`, 3-round median, commit `81783474b` for `Omega (omc H3)` and compiled/JIT peers; PHP/Ruby/Perl carried from the C2 15-compiler sweep on the same machine):
+Side-by-side Apple M2 (`Darwin_arm64`, 3-round median wall / minimum CPU, commit `81783474b` for `Omega (omc H3)` and compiled/JIT peers; PHP/Ruby/Perl carried from the C2 15-compiler sweep on the same machine):
 
-| Rank (Steady) | Language / Compiler | Status | Exec Wall (ms) | CPU (ms) | Throughput (MiB/s) | Cold Build (ms) | Cold Start (Build+Run ms) | Binary (KB) |
+| Rank (Steady) | Language / Compiler | Status | Exec Wall (ms, med) | CPU (ms, min) | Throughput (MiB/s) | Cold Build (ms) | Cold Start (Build+Run ms) | Binary (KB) |
 |---:|---|---|---:|---:|---:|---:|---:|---:|
 | 1 | Rust 1.100.1 (Forge v0.2.3) | `EXACT` | 167.61 | 160.00 | 381.8 | 188.10 | 355.71 | 450.9 |
 | 2 | Rust 1.100.1 (LLVM -O) | `EXACT` | 175.27 | 170.00 | 365.2 | 855.72 | 1030.99 | 480.6 |
@@ -52,17 +52,19 @@ Side-by-side Apple M2 (`Darwin_arm64`, 3-round median, commit `81783474b` for `O
 | 10 | Lua 5.4 (PUC-Rio VM) | `EXACT` | 6849.55 | 6180.00 | 9.3 | 0.00 | 6849.55 | - |
 | 11 | JavaScript (Deno 2.9 V8) | `EXACT` | 8522.15 | 8060.00 | 7.5 | 0.00 | 8522.15 | - |
 | 12 | JavaScript (Node v22 V8) | `EXACT` | 9471.84 | 9200.00 | 6.8 | 0.00 | 9471.84 | - |
-| 13 | PHP 8.4 (Zend VM, C2 sweep) | `EXACT` | 24662.34 | 24230.00 | 2.6 | 0.00 | 24662.34 | - |
+| 13 | PHP 8.4 (Zend VM, C2 sweep) | `EXACT` | 24662.34 | 24490.00 | 2.6 | 0.00 | 24662.34 | - |
 | - | Ruby 2.6 (YARV) | `TIMEOUT_35s` | >35000 (806.99 on 1 MiB) | - | 1.2 (1 MiB) | 0.00 | - | - |
 | - | Perl 5 | `TIMEOUT_35s` | >35000 (1528.09 on 1 MiB) | - | 0.7 (1 MiB) | 0.00 | - | - |
 | - | C++ Unchecked (Control) | `DISQUALIFIED_CTRL` | - | - | - | 878.80 | - | 35.1 |
+
+*Note:* Omega H3 (`192.61 ms` median) and GCC 15 (`192.75 ms` median) are separated by `0.14 ms` (`0.07%`), within run-to-run jitter; GCC 15 was faster on min wall (`182.20` vs `187.67 ms`) and CPU (`170.00` vs `180.00 ms`). Rust LLVM uses `-O` (`opt-level=2`) with default unwind panics while Rust Forge uses `-O -C panic=abort`; C++ and Fortran use `-O3`.
 
 ### Omega Compiler Progression (G3 -> H1 -> H2 -> H3 on 64 MiB AIEN Crucible)
 
 | Milestone | Key Upgrades in `seed/omc/omc.om` | Exec Wall (ms) | CPU (ms) | Throughput (MiB/s) | Binary (KB) | Speedup vs G3 |
 |---|---|---:|---:|---:|---:|---:|
 | G3 Baseline (`08641c6fd`) | Prior 14-program Forge-beating compiler | 277.30 | 270.00 | 230.8 | 48.5 | 1.00x |
-| H1 (`a4093753a`) | Range-proved casts, `pow2 mul -> LSL`, inline ranges, loop-local reg recycling | 252.32 | 240.00 | 253.6 | 48.5 | 1.10x |
+| H1 (`a4093753a`) | Range-proved casts, `pow2 mul -> LSL`, inline ranges, loop-local reg recycling (`HISTORY.tsv:34`; prior unrecorded solo run was `252.32 ms`) | 268.48 (min 259.24) | 250.00 | 238.4 | 48.5 | 1.03x |
 | H2 (`a5bd109f7`) | Nested branchless `if/else-if`, `ORN`/`BIC`, shifted-reg ALU, logical-imm `ORR`/`EOR`, MSB `CMP`, `sp_rhs_atom` lookahead | 209.34 | 200.00 | 305.7 | 48.5 | 1.32x |
 | **H3 (`81783474b`)** | **Multi-pin globals, guarded-break `BR X16` rep (16 sites), `wlmark` fix, `fn_inl==3` const-fold, zero-copy `recl_rw`, 64-bit loop const hoist** | **189.19** (solo) / **192.61** (H4 side-by-side) | **180.00** | **338.3 / 332.3** | **32.4** | **1.47x / 1.44x** |
 
