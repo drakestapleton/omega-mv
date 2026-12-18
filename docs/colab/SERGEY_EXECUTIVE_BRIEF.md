@@ -53,6 +53,16 @@ sh seed/stablehlo/gate-google-wedge.sh
 shasum -a 256 -c docs/evidence/google-stablehlo-pjrt-wedge-20261218/SHA256SUMS.txt
 ```
 
-## Proposed 30-Day Pilot
+## No Small Pilots: Build the 2027 Underside Directly
 
-Scope the first 30 days to **targeted StableHLO subgraphs and kernels** (starting with TPU `f64`/precision drift detection and small elementwise/matmul rewrites), completing live JAX `0.11.1` / `NextPluggableDevice` plugin registration, moving `shlo_rsi_gate` execution in-process inside `libomega_pjrt.so`, and extending the Evidentia `OMEV02` proof toward parser/evaluator semantics.
+I am not here to pitch a timid 30-day shadow trial on toy kernels. You did not walk back onto the floor in Mountain View to optimize committees, and I did not bootstrap a language, compiler, proof kernel, and multi-architecture backend from a 408-byte seed to sit in a slide deck.
+
+Every frontier lab is hitting the same wall: recursive self-improvement breaks down when the compiler stack is opaque, the GPU runtime needs 30+ closed vendor wheels just to boot, and production silicon silently drifts on `f64` while the verifier stays green.
+
+Put me directly in the room with the OpenXLA, TPU, and RSI leads in Mountain View and I will go straight at the full stack:
+
+1. **In-process production PJRT:** Move `shlo_rsi_gate` in-process inside `libomega_pjrt.so` and wire it directly beneath JAX, Keras 3, and TensorFlow 2.22 with zero LLVM and zero CUDA dependency sprawl.
+2. **Full-graph StableHLO to Tile IR on real fleet silicon:** Lower production frontier graphs across TPU `v5e`/`v6e`, Hopper `SM90`, and Blackwell `SM121`, cutting compile bloat and enforcing zero-spill hardware budgets from the ground up.
+3. **Proof-carrying RSI as the default gate:** Promote Evidentia `OMEV02` from policy-table and lowering-dispatch proofs to full operational-semantics verification so AI-authored rewrites earn admission mathematically in sub-millisecond time instead of gambling on heuristic reruns.
+
+If this holds up against your hardest compilers and silicon, Google owns a sovereign, auditable, zero-CUDA underside for the next decade. If any piece breaks, the negative controls flag the exact line in milliseconds. Put the real problem on the table.
