@@ -1462,4 +1462,102 @@ fn main to int
   ret int and ulong y 1
 end'
 
+# 61. H2 Positive: nested if/else-if CSEL (all 4 truth-table cases), if/else CSEL, ORN/BIC, shifted-reg EOR/ADD/SUB, ORR/EOR imm, and MSB CMP shortcut
+run_case "pos_h2_csel_alu_peep" 0 'om2
+fn h2_step ph ulong mh ulong sc ulong to ulong
+  if ne and shr ph 63 1 0
+    sc = add sc 1
+  else
+    if ne and shr mh 63 1 0
+      sc = sub sc 1
+    end
+  end
+  ret sc
+end
+fn h2_else a ulong b ulong x ulong y ulong to ulong
+  r = x
+  if lt a b
+    r = add r y
+  else
+    r = xor r y
+  end
+  ret r
+end
+fn main to int
+  msb = ulong 9223372036854775808
+  if ne h2_step msb msb 64 65
+    ret 1
+  end
+  if ne h2_step msb 0 64 65
+    ret 2
+  end
+  if ne h2_step 0 msb 64 63
+    ret 3
+  end
+  if ne h2_step 0 0 64 64
+    ret 4
+  end
+  if ne h2_else 1 2 10 5 15
+    ret 5
+  end
+  if ne h2_else 2 1 10 5 15
+    ret 6
+  end
+  if ne h2_else 2 1 10 3 9
+    ret 7
+  end
+  a = ulong 0x123456789abcdef0
+  b = ulong 0x0fedcba987654321
+  if ne or a not b or a xor b 18446744073709551615
+    ret 8
+  end
+  if ne and a not b and a xor b 18446744073709551615
+    ret 9
+  end
+  u1 = uint 0x12345678
+  u2 = uint 0x9abcdef0
+  if ne and not u1 u2 and xor u1 4294967295 u2
+    ret 10
+  end
+  c = xor xor shl a 5 a shr b 4
+  d = sub add a shr b 2 shl and b 255 3
+  if or eq c 0 eq d 0
+    ret 11
+  end
+  if ne or shl a 1 1 add shl a 1 1
+    ret 12
+  end
+  ret 0
+end'
+
+# 62. H2 Negative: else-if with trapping div-by-zero in c2 MUST NOT speculate when c1 is true, and MUST trap 102 when c1 is false
+run_case "neg_h2_elseif_div0_102" 102 'om2
+fn main to int
+  sc = ulong 10
+  d = ulong 0
+  if eq d 1
+    sc = add sc 1
+  else
+    if eq div 10 d 0
+      sc = sub sc 1
+    end
+  end
+  ret int sc
+end'
+
+# 63. H2 Negative: else-if with variable shift >= 64 in c2 MUST refuse branchless and trap 107 when c1 is false
+run_case "neg_h2_elseif_sh107" 107 'om2
+fn main to int
+  sc = ulong 10
+  s = ulong 64
+  if eq s 0
+    sc = add sc 1
+  else
+    if ne shr sc s 0
+      sc = sub sc 1
+    end
+  end
+  ret int sc
+end'
+
 echo "GATE-RANGE PASS"
