@@ -1938,4 +1938,29 @@ fn main to int
   ret 0
 end'
 
+# 68. Regression: forward-called const-arg specialized auto-inline (m>=4, while loop) reading later-declared global must not trigger error 3
+run_case "pos_canail_m4_fwd_global" 0 'om2
+fn caller x ulong to ulong
+  ret m4_leaf x 7
+end
+global m4_acc ulong 1
+fn m4_leaf v ulong k ulong to ulong
+  if ge v 100
+    ret add get m4_acc 0 k
+  end
+  while lt v 10 bound 10
+    v = add v 1
+  end
+  ret v
+end
+fn main to int
+  if ne caller 5 10
+    ret 1
+  end
+  if ne caller 150 7
+    ret 2
+  end
+  ret 0
+end'
+
 echo "GATE-RANGE PASS"
