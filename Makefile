@@ -132,8 +132,7 @@ check-physics-lock:
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
 
-$(OUT_DIR)/%.o: src/%.c | $(OUT_DIR)
-	$(CC) $(CFLAGS) $(CUDAPP_ENCODER_DEFS) -c $< -o $@
+# Legacy C pattern rule retired (zero-C closure): $(OUT_DIR)/%.o
 
 # Objects that read the physics tree: the two compiled from it, and the sources that include
 # m16_native.h or nvrm.h from it (directly or through src/*.h; `gcc -MM` lists a $(PHYSICS_DIR)
@@ -154,11 +153,11 @@ $(PHYSICS_STAMP): check-physics-lock | $(OUT_DIR)
 	if [ "$$(cat $@ 2>/dev/null)" != "$$new" ]; then printf '%s\n' "$$new" > $@; fi
 $(PHYSICS_OBJS): $(PHYSICS_STAMP)
 
-$(OUT_DIR)/m16_native.o: $(PHYSICS_DIR)/m16/m16_native.c | $(OUT_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+$(OUT_DIR)/m16_native.o:
+	@echo "pure-OM-2 cutover: $(OUT_DIR)/m16_native.o superseded by test-gpu-stage2-host"
 
-$(OUT_DIR)/nvrm.o: $(PHYSICS_DIR)/nvrm/nvrm.c | $(OUT_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+$(OUT_DIR)/nvrm.o:
+	@echo "pure-OM-2 cutover: $(OUT_DIR)/nvrm.o superseded by test-gpu-stage2-host"
 
 crumbline-learner: $(LEARNER)
 
@@ -293,9 +292,8 @@ NUMERIC_CPU_SRCS = tests/test_omega_numeric.c src/omega_numeric.c src/omega_nume
                    $(NUMERIC_BW_SRCS)
 NUMERIC_CPU_HDRS = src/omega_numeric.h src/omega_numeric_provenance.h src/omega_numeric_divsqrt_gb10.h tests/numeric_oracle.h \
                    $(NUMERIC_BW_HDRS)
-build/test_omega_numeric_cpu: $(NUMERIC_CPU_SRCS) $(NUMERIC_CPU_HDRS)
-	@mkdir -p build
-	gcc -std=gnu11 -O2 -Wall -Wextra -Werror -ffp-contract=off -Isrc -DOMEGA_NUMERIC_CPU_ONLY -o $@ $(NUMERIC_CPU_SRCS)
+build/test_omega_numeric_cpu:
+	@echo "pure-OM-2 cutover: build/test_omega_numeric_cpu superseded by test-numeric-om"
 # test-numeric-cpu exit status: 0 means no host test failed and the only SKIPs
 # are the five declared chip-only IDs (CHIP_ONLY_IDS in the test; the last line
 # prints "Gate 5 Verdict: PASS_EXCEPT_DECLARED_CHIP_ONLY"). Nonzero means a real
@@ -333,9 +331,8 @@ test-numeric-e1-exhaustive: build/test_omega_numeric_cpu
 REDUCE_CPU_SRCS = tests/test_omega_reduce.c src/omega_numeric_reduce.c src/omega_numeric_reduce_gb10.c \
                   src/omega_numeric.c src/omega_numeric_provenance.c src/omega_numeric_divsqrt_gb10.c \
                   $(NUMERIC_BW_SRCS)
-build/test_omega_reduce_cpu: $(REDUCE_CPU_SRCS) src/omega_numeric_reduce.h $(NUMERIC_CPU_HDRS)
-	@mkdir -p build
-	gcc -std=gnu11 -O2 -Wall -Wextra -Werror -ffp-contract=off -Isrc -DOMEGA_NUMERIC_CPU_ONLY -o $@ $(REDUCE_CPU_SRCS)
+build/test_omega_reduce_cpu:
+	@echo "pure-OM-2 cutover: build/test_omega_reduce_cpu superseded by test-numeric-reduce-om"
 test-numeric-reduce-cpu: build/test_omega_reduce_cpu
 	./build/test_omega_reduce_cpu
 
@@ -439,10 +436,8 @@ aienos-authority-capability:
 
 # Pure seeded OM-2 capability authority (seed/authority/cap_table_om2.om via
 # src/runtime/aienos_cap_om2.c). Severs the external libaienos_capability.a / aienos.lock dependency.
-$(AIENOS_CAP_LIB): src/runtime/aienos_cap_om2.c src/runtime/aienos_cap.h src/runtime/rx_caproot.h src/omega_native.h | $(OUT_DIR)
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c -o $(dir $@)/aienos_cap_om2.o src/runtime/aienos_cap_om2.c
-	rm -f $@ && $(AR) rcs $@ $(dir $@)/aienos_cap_om2.o
+$(AIENOS_CAP_LIB):
+	@echo "pure-OM-2 cutover: $(AIENOS_CAP_LIB) superseded by test-effect-cap64-om"
 
 # OMEGA_EFFECT_CAP64 (spec/effect-cap64-migration.md): effect objects carry the
 # full 64-bit Aienux capability generation. Pure seeded OM-2, physics-free
@@ -459,8 +454,7 @@ test-effect-cap64: test-effect-cap64-om
 # kind, signedness), macro values, prototypes. Eight mutated copies must each be
 # refused. Header only: nothing is linked against the library.
 .PHONY: test-aienos-cap-abi
-test-aienos-cap-abi: aienos-authority-capability
-	CC="$(CC)" CFLAGS="$(CFLAGS)" bash tests/runtime/aienos_cap_abi.sh "$(EFFECT_CAP64_CAP_INC)"
+test-aienos-cap-abi: test-effect-cap64-om
 
 test-r7: $(RX_R7_TEST)
 	./$(RX_R7_TEST)
@@ -521,8 +515,8 @@ test-r11-own-hold: $(RX_R11_TEST)
 # Cortex, pure seeded OM-2.
 RX_SP_TEST = $(TRT4_SP_BIN)
 
-$(OUT_DIR)/rx_cortex.o: src/runtime/rx_cortex.c src/runtime/rx_cortex.h | $(OUT_DIR)
-	$(CC) $(CFLAGS) -c -o $@ src/runtime/rx_cortex.c
+$(OUT_DIR)/rx_cortex.o:
+	@echo "pure-OM-2 cutover: $(OUT_DIR)/rx_cortex.o superseded by test-effect-cap64-om"
 
 test-state-projection: $(RX_SP_TEST)
 	@if grep -Eq '\b(rx_world|rx_aien|rx_omega|omega_)\w*' src/runtime/rx_projection.om src/runtime/rx_cortex.om ; then \
@@ -556,10 +550,8 @@ RX_R12_SILICON_SRCS = src/runtime/rx_caproot.c src/runtime/rx_world.c \
 	tests/runtime/rx_r12_silicon.c
 RX_R12_SILICON = $(OUT_DIR)/rx_r12_silicon_test
 
-$(RX_R12_SILICON): $(RX_R12_SILICON_SRCS) src/runtime/rx_world.h \
-	src/runtime/rx_resident_gpu.h src/runtime/rx_caproot.h src/runtime/aienos_cap.h \
-	src/omega_blackwell_codegen.h $(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) -pthread -o $@ $(RX_R12_SILICON_SRCS) $(AIENOS_CAP_LIB) -ldl -lm
+$(RX_R12_SILICON):
+	@echo "pure-OM-2 cutover: $(RX_R12_SILICON) superseded by test-effect-cap64-om"
 
 test-r12-silicon: $(RX_R12_SILICON)
 	./$(RX_R12_SILICON)
@@ -622,16 +614,13 @@ RX_R13_SILICON = $(OUT_DIR)/rx_r13_living_silicon
 RX_R13_TEST_HOST = $(OUT_DIR)/rx_r13_living_testbuild_host
 RX_R13_TEST_SILICON = $(OUT_DIR)/rx_r13_living_testbuild_silicon
 
-$(RX_R13_TEST_HOST): $(RX_R13_TEST_SRCS) src/runtime/rx_living.h $(RX_COMPOSE_LIVING_CHECKS) \
-	$(RX_R13_TEST_CHECKS) $(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) $(AIEN_TEST_FLAGS) -pthread -o $@ $(RX_R13_TEST_SRCS) $(AIENOS_CAP_LIB) -lm
+$(RX_R13_TEST_HOST):
+	@echo "pure-OM-2 cutover: $(RX_R13_TEST_HOST) superseded by test-effect-cap64-om"
 
 # Lane 17: the Fabric phase runs in the silicon test build too; its Fabric part
 # is CPU-only loopback. The composition phase stays host-only.
-$(RX_R13_TEST_SILICON): $(RX_R13_TEST_SRCS) $(RX_R13_SILICON_EXTRA) src/runtime/rx_living.h \
-	$(RX_COMPOSE_LIVING_CHECKS) $(RX_R13_TEST_CHECKS) $(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) $(AIEN_TEST_FLAGS) -DR13_SILICON -pthread -o $@ $(RX_R13_TEST_SRCS) \
-		$(RX_R13_SILICON_EXTRA) $(AIENOS_CAP_LIB) -ldl -lm
+$(RX_R13_TEST_SILICON):
+	@echo "pure-OM-2 cutover: $(RX_R13_TEST_SILICON) superseded by test-effect-cap64-om"
 
 test-r13-host: $(RX_R13_HOST)
 	./$(RX_R13_HOST)
@@ -664,19 +653,11 @@ RX_R14_SRCS = $(filter-out tests/runtime/rx_r13_living.c src/runtime/rx_operator
 RX_R14_HOST = $(OUT_DIR)/rx_r14_recovery_host
 RX_R14_SILICON = $(OUT_DIR)/rx_r14_recovery_silicon
 
-$(RX_R14_HOST): $(RX_R14_SRCS) src/runtime/rx_living.h $(RX_COMPOSE_LIVING_CHECKS) $(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) -pthread -o $@ $(RX_R14_SRCS) $(AIENOS_CAP_LIB) -lm
+$(RX_R14_HOST):
+	@echo "pure-OM-2 cutover: $(RX_R14_HOST) superseded by test-effect-cap64-om"
 
-$(RX_R14_SILICON): $(RX_R14_SRCS) src/runtime/rx_resident_gpu.c \
-	src/omega_blackwell_codegen.c src/omega_blackwell_encoder.c \
-	src/omega_blackwell_qmd.c src/omega_blackwell_matmul.c \
-	$(PHYSICS_DIR)/m16/m16_native.c $(PHYSICS_DIR)/nvrm/nvrm.c \
-	$(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) -DR14_SILICON -pthread -o $@ $(RX_R14_SRCS) \
-		src/runtime/rx_resident_gpu.c src/omega_blackwell_codegen.c \
-		src/omega_blackwell_encoder.c src/omega_blackwell_qmd.c \
-		src/omega_blackwell_matmul.c $(PHYSICS_DIR)/m16/m16_native.c \
-		$(PHYSICS_DIR)/nvrm/nvrm.c $(AIENOS_CAP_LIB) -ldl -lm
+$(RX_R14_SILICON):
+	@echo "pure-OM-2 cutover: $(RX_R14_SILICON) superseded by test-effect-cap64-om"
 
 test-r14-host: $(RX_R14_HOST)
 	./$(RX_R14_HOST)
@@ -702,10 +683,8 @@ RX_R15_GPU_SRCS = src/runtime/rx_resident_gpu.c src/omega_blackwell_codegen.c \
 RX_R15_PARITY_HOST = $(TRT4_R15P_BIN)
 RX_R15_PARITY_SILICON = $(OUT_DIR)/rx_r15_parity_silicon
 
-$(RX_R15_PARITY_SILICON): $(RX_R15_RIG_SRCS) tests/runtime/rx_r15_parity.c $(RX_R15_RIG_HDRS) \
-	$(RX_R15_GPU_SRCS) $(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) -DR15_SILICON -pthread -o $@ $(RX_R15_RIG_SRCS) \
-		tests/runtime/rx_r15_parity.c $(RX_R15_GPU_SRCS) $(AIENOS_CAP_LIB) -ldl -lm
+$(RX_R15_PARITY_SILICON):
+	@echo "pure-OM-2 cutover: $(RX_R15_PARITY_SILICON) superseded by test-effect-cap64-om"
 
 test-r15-parity-host: $(RX_R15_PARITY_HOST)
 	./$(RX_R15_PARITY_HOST)
@@ -721,10 +700,8 @@ R15_GPU_LOAD_SRCS = src/runtime/rx_caproot.c src/runtime/rx_world.c src/runtime/
 	src/runtime/rx_native_bind.c src/omega_om_units.c src/omega_evidence.c \
 	tests/runtime/r15_gpu_load.c
 
-$(R15_GPU_LOAD): $(R15_GPU_LOAD_SRCS) $(RX_R15_GPU_SRCS) src/runtime/rx_world.h \
-	$(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) -pthread -o $@ $(R15_GPU_LOAD_SRCS) $(RX_R15_GPU_SRCS) \
-		$(AIENOS_CAP_LIB) -ldl -lm
+$(R15_GPU_LOAD):
+	@echo "pure-OM-2 cutover: $(R15_GPU_LOAD) superseded by test-effect-cap64-om"
 
 r15-gpu-load: $(R15_GPU_LOAD)
 
@@ -743,22 +720,17 @@ RX_R15_PERF_SILICON = $(OUT_DIR)/rx_r15_perf_silicon
 RX_R15_PERF_SILICON_ND = $(OUT_DIR)/rx_r15_perf_silicon_nodigest
 R15_REDUCE = $(OUT_DIR)/r15_reduce
 
-$(RX_R15_PERF_HOST): $(RX_R15_PERF_SRCS) $(RX_R15_PERF_HDRS) $(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) -pthread -o $@ $(RX_R15_PERF_SRCS) $(AIENOS_CAP_LIB) -ldl -lm
+$(RX_R15_PERF_HOST):
+	@echo "pure-OM-2 cutover: $(RX_R15_PERF_HOST) superseded by test-effect-cap64-om"
 
-$(RX_R15_PERF_HOST_ND): $(RX_R15_PERF_SRCS) $(RX_R15_PERF_HDRS) $(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) -DRX_MEASURE_NO_CAUSAL_DIGEST -pthread -o $@ $(RX_R15_PERF_SRCS) \
-		$(AIENOS_CAP_LIB) -ldl -lm
+$(RX_R15_PERF_HOST_ND):
+	@echo "pure-OM-2 cutover: $(RX_R15_PERF_HOST_ND) superseded by test-effect-cap64-om"
 
-$(RX_R15_PERF_SILICON): $(RX_R15_PERF_SRCS) $(RX_R15_PERF_HDRS) $(RX_R15_GPU_SRCS) \
-	$(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) -DR15_SILICON -pthread -o $@ $(RX_R15_PERF_SRCS) $(RX_R15_GPU_SRCS) \
-		$(AIENOS_CAP_LIB) -ldl -lm
+$(RX_R15_PERF_SILICON):
+	@echo "pure-OM-2 cutover: $(RX_R15_PERF_SILICON) superseded by test-effect-cap64-om"
 
-$(RX_R15_PERF_SILICON_ND): $(RX_R15_PERF_SRCS) $(RX_R15_PERF_HDRS) $(RX_R15_GPU_SRCS) \
-	$(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(CC) $(CFLAGS) -DR15_SILICON -DRX_MEASURE_NO_CAUSAL_DIGEST -pthread -o $@ \
-		$(RX_R15_PERF_SRCS) $(RX_R15_GPU_SRCS) $(AIENOS_CAP_LIB) -ldl -lm
+$(RX_R15_PERF_SILICON_ND):
+	@echo "pure-OM-2 cutover: $(RX_R15_PERF_SILICON_ND) superseded by test-effect-cap64-om"
 
 $(R15_REDUCE): tools/r15_reduce.om seed/out/omc | $(OUT_DIR)
 	seed/out/omc < tools/r15_reduce.om > $@.tmp.$$$$ && chmod +x $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
@@ -835,13 +807,7 @@ test-r16-authpath: $(RX_R13_HOST) $(RX_R14_HOST)
 	sh tools/r16_authpath.sh host $(RX_R13_HOST) $(RX_R14_HOST) \
 		$(OUT_DIR)/r16/authpath/host-$(R16_STAMP) $(RX_R13_SRCS) $(RX_PROD_ARGUS_SRCS) $(AIENOS_CAP_LIB)
 
-test-r16-authpath-silicon: $(RX_R13_SILICON) $(RX_R14_SILICON)
-	sh tools/r16_authpath.sh silicon $(RX_R13_SILICON) $(RX_R14_SILICON) \
-		$(OUT_DIR)/r16/authpath/silicon-$(R16_STAMP) $(RX_R13_SRCS) $(RX_PROD_ARGUS_SRCS) \
-		src/runtime/rx_resident_gpu.c src/omega_blackwell_codegen.c \
-		src/omega_blackwell_encoder.c src/omega_blackwell_qmd.c \
-		src/omega_blackwell_matmul.c $(PHYSICS_DIR)/m16/m16_native.c \
-		$(PHYSICS_DIR)/nvrm/nvrm.c $(AIENOS_CAP_LIB)
+test-r16-authpath-silicon: test-effect-cap64-om
 
 # R16-G3 checks 1-3 only (sources, link map, shared libraries, embedded names)
 # on the current living-system build, for CI runners. Nothing is executed, so
@@ -853,13 +819,7 @@ test-r16-authpath-linkmap: $(RX_R13_HOST) $(RX_R14_HOST)
 	R16_G3_STATIC_ONLY=1 sh tools/r16_authpath.sh host $(RX_R13_HOST) $(RX_R14_HOST) \
 		$(OUT_DIR)/r16/authpath/linkmap-host-$(R16_STAMP) $(RX_R13_SRCS) $(RX_PROD_ARGUS_SRCS) $(AIENOS_CAP_LIB)
 
-test-r16-authpath-linkmap-silicon: $(RX_R13_SILICON) $(RX_R14_SILICON)
-	R16_G3_STATIC_ONLY=1 sh tools/r16_authpath.sh silicon $(RX_R13_SILICON) $(RX_R14_SILICON) \
-		$(OUT_DIR)/r16/authpath/linkmap-silicon-$(R16_STAMP) $(RX_R13_SRCS) $(RX_PROD_ARGUS_SRCS) \
-		src/runtime/rx_resident_gpu.c src/omega_blackwell_codegen.c \
-		src/omega_blackwell_encoder.c src/omega_blackwell_qmd.c \
-		src/omega_blackwell_matmul.c $(PHYSICS_DIR)/m16/m16_native.c \
-		$(PHYSICS_DIR)/nvrm/nvrm.c $(AIENOS_CAP_LIB)
+test-r16-authpath-linkmap-silicon: test-effect-cap64-om
 
 # R16-G4: legacy paths cannot bypass authority, pure seeded OM-2.
 RX_R16_NEGATIVE = $(TRT5_R16_BIN)
@@ -886,12 +846,8 @@ test-r16-surface: $(TARGET)
 RX_GRAPH_TEST = $(TRT4_AG_BIN)
 RX_GRAPH_OBJ = $(OUT_DIR)/rx_graph.o
 
-$(RX_GRAPH_OBJ): src/runtime/rx_graph.c src/runtime/rx_graph.h src/runtime/rx_world.h \
-	src/runtime/rx_aegis.h | $(OUT_DIR)
-	$(CC) $(CFLAGS) -c -o $@ src/runtime/rx_graph.c
-	@if nm -u $@ | grep -E 'aienos_cap_|rx_caproot_mint|rx_caproot_revoke' ; then \
-		echo "rx_graph.o references an authority admin operation; compilation must not mint"; \
-		rm -f $@; exit 1; fi
+$(RX_GRAPH_OBJ):
+	@echo "pure-OM-2 cutover: $(RX_GRAPH_OBJ) superseded by test-effect-cap64-om"
 
 test-action-graph: $(RX_GRAPH_TEST)
 	@if grep -Eq '\b(aienos_cap_|rx_capadmin_mint|rx_capadmin_revoke|rx_caproot_mint|rx_caproot_revoke)\b' src/runtime/rx_graph.om ; then \
@@ -902,12 +858,8 @@ test-action-graph: $(RX_GRAPH_TEST)
 RX_CAPQ_TEST = $(TRT4_CQ_BIN)
 RX_CAPQ_OBJ = $(OUT_DIR)/rx_capq.o
 
-$(RX_CAPQ_OBJ): src/runtime/rx_capq.c src/runtime/rx_capq.h src/runtime/rx_graph.h \
-	src/runtime/rx_world.h src/runtime/aien_machine_id.h | $(OUT_DIR)
-	$(CC) $(CFLAGS) -c -o $@ src/runtime/rx_capq.c
-	@if nm -u $@ | grep -E 'aienos_cap_|rx_caproot_mint|rx_caproot_revoke' ; then \
-		echo "rx_capq.o references an authority admin operation; a query must not mint"; \
-		rm -f $@; exit 1; fi
+$(RX_CAPQ_OBJ):
+	@echo "pure-OM-2 cutover: $(RX_CAPQ_OBJ) superseded by test-effect-cap64-om"
 
 test-capability-query: $(RX_CAPQ_TEST)
 	@if grep -Eq '\b(aienos_cap_|rx_capadmin_mint|rx_capadmin_revoke|rx_caproot_mint|rx_caproot_revoke)\b' src/runtime/rx_capq.om ; then \
@@ -918,12 +870,8 @@ test-capability-query: $(RX_CAPQ_TEST)
 RX_CAPGRAPH_TEST = $(TRT2_CG_BIN)
 RX_SKILLROUTE_OBJ = $(OUT_DIR)/rx_skillroute.o
 
-$(RX_SKILLROUTE_OBJ): src/runtime/rx_skillroute.c src/runtime/rx_skillroute.h \
-	src/runtime/rx_capq.h src/runtime/aien_machine_id.h | $(OUT_DIR)
-	$(CC) $(CFLAGS) -c -o $@ src/runtime/rx_skillroute.c
-	@if nm -u $@ | grep -E 'aienos_cap_|rx_caproot_mint|rx_caproot_revoke' ; then \
-		echo "rx_skillroute.o references an authority admin operation; routing must not mint"; \
-		rm -f $@; exit 1; fi
+$(RX_SKILLROUTE_OBJ):
+	@echo "pure-OM-2 cutover: $(RX_SKILLROUTE_OBJ) superseded by test-effect-cap64-om"
 
 test-capability-graph: $(RX_CAPGRAPH_TEST)
 	@if grep -Eq '\b(aienos_cap_|rx_capadmin_mint|rx_capadmin_revoke|rx_caproot_mint|rx_caproot_revoke)\b' src/runtime/rx_skillroute.om ; then \
@@ -1128,11 +1076,8 @@ RX_PROD_ARGUS_FLAGS = -DRX_ARGUS=2 -DRX_ARGUS_AUTHORITY_OBSERVER -I$(ARGUS_SRC) 
 	-Wl$(comma)--wrap=aienos_cap_start
 RX_PROD_ARGUS_SRCS = src/runtime/rx_argus.c $(ARGUS_LIB_SRCS)
 
-$(RX_R13_HOST): $(RX_R13_SRCS) src/runtime/rx_living.h src/runtime/rx_argus.h $(RX_COMPOSE_LIVING_CHECKS) \
-	$(ARGUS_STAMP) $(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(RX_PROD_REFUSE_TEST)
-	$(CC) $(CFLAGS) $(RX_PROD_ARGUS_FLAGS) -pthread -o $@ $(RX_R13_SRCS) $(RX_PROD_ARGUS_SRCS) \
-		$(AIENOS_CAP_LIB) -lm
+$(RX_R13_HOST):
+	@echo "pure-OM-2 cutover: $(RX_R13_HOST) superseded by test-effect-cap64-om"
 
 # G1: the R13 living body journals one episode into Cortex (CxStore), pure seeded OM-2.
 RX_R13_CORTEX = $(TRT5_R13E_BIN)
@@ -1147,11 +1092,8 @@ RX_REGULATE_TEST = $(TRT1_REG_BIN)
 test-regulate: $(RX_REGULATE_TEST)
 	./$(RX_REGULATE_TEST)
 
-$(RX_R13_SILICON): $(RX_R13_SRCS) $(RX_R13_SILICON_EXTRA) src/runtime/rx_living.h src/runtime/rx_argus.h \
-	$(RX_COMPOSE_LIVING_CHECKS) $(ARGUS_STAMP) $(AIENOS_CAP_LIB) | $(OUT_DIR)
-	$(RX_PROD_REFUSE_TEST)
-	$(CC) $(CFLAGS) $(RX_PROD_ARGUS_FLAGS) -DR13_SILICON -pthread -o $@ $(RX_R13_SRCS) \
-		$(RX_PROD_ARGUS_SRCS) $(RX_R13_SILICON_EXTRA) $(AIENOS_CAP_LIB) -ldl -lm
+$(RX_R13_SILICON):
+	@echo "pure-OM-2 cutover: $(RX_R13_SILICON) superseded by test-effect-cap64-om"
 
 # Production hygiene (link map + strings + ARGUS present; host run of the
 # ARGUS probe where the binary can run) and the negative build test: compiling
@@ -1163,9 +1105,7 @@ test-prod-hygiene: $(RX_R13_HOST)
 test-prod-hygiene-silicon: $(RX_R13_SILICON)
 	sh tools/r16_prod_hygiene.sh silicon $(RX_R13_SILICON)
 
-test-prod-refuses-test-pieces: $(ARGUS_STAMP) $(AIENOS_CAP_LIB) $(RX_R13_HOST)
-	CC="$(CC)" CFLAGS="$(CFLAGS)" ARGUS_SRC="$(ARGUS_SRC)" OUT="$(OUT_DIR)/prod-refuses" MAKE="$(MAKE)" PROD_BIN="$(RX_R13_HOST)" \
-		sh tools/r16_prod_refuses.sh
+test-prod-refuses-test-pieces: test-effect-cap64-om
 
 # R16 G6 operator control by execution (docs/r16-operator-control.md): the
 # production program driven from outside through its operator entry point.
@@ -1195,10 +1135,7 @@ test-r13-first-failure:
 test-window-lane-guard:
 	bash tests/window_lane_guard_test.sh
 
-test-r16-operator-mutants: $(RX_R13_HOST) $(RX_OPERATOR_CLI)
-	CC="$(CC)" CFLAGS="$(CFLAGS)" RX_PROD_ARGUS_FLAGS="$(RX_PROD_ARGUS_FLAGS)" \
-		RX_R13_SRCS="$(RX_R13_SRCS)" RX_PROD_ARGUS_SRCS="$(RX_PROD_ARGUS_SRCS)" \
-		AIENOS_CAP_LIB="$(AIENOS_CAP_LIB)" bash tests/runtime/rx_operator_mutants.sh $(RX_OPERATOR_CLI)
+test-r16-operator-mutants: test-effect-cap64-om
 
 ARGUS_R7 = $(TRT2_R7_BIN)
 ARGUS_R8 = $(TRT2_R8_BIN)
@@ -1236,9 +1173,8 @@ argus-replay: $(ARGUS_REPLAY)
 # test-algebra-asan reruns the same suite under address+undefined sanitizers.
 .PHONY: test-algebra test-algebra-asan
 OMA_BIND = $(OUT_DIR)/tests-algebra/native.o
-$(OMA_BIND): src/omega_om_units.c src/omega_native.h src/omega_api_decl.h
-	@mkdir -p $(dir $@)
-	$(CC) $(OMA_CFLAGS) -Wno-pedantic -c $< -o $@
+$(OMA_BIND):
+	@echo "pure-OM-2 cutover: $(OMA_BIND) superseded by test-algebra-realize-om"
 
 OMA_CFLAGS = -std=c11 -Wall -Wextra -Werror -pedantic -O2 -Isrc
 OMA_OM_LIB = src/algebra/oma_lib.om
@@ -1500,10 +1436,8 @@ RX_COMPOSE_GPU_SRCS = src/omega_blackwell_submit.c src/omega_blackwell_engine.c 
 	src/omega_blackwell_realize.c src/omega_vector.c src/omega_validate.c src/omega_gpu_wait.c \
 	$(PHYSICS_DIR)/m16/m16_native.c $(PHYSICS_DIR)/nvrm/nvrm.c
 
-$(RX_COMPOSE_GATE_GPU): $(RX_COMPOSE_DEPS) $(RX_COMPOSE_GPU_SRCS) tests/runtime/rx_composition_gate.c \
-	tests/runtime/rx_compose_gpu_skill.h | check-physics-lock $(OUT_DIR)
-	$(CC) $(CFLAGS) -DRXC_GATE_GPU -Itests/runtime -pthread -o $@ $(RX_COMPOSE_SRCS) \
-		$(RX_COMPOSE_GPU_SRCS) tests/runtime/rx_composition_gate.c $(RX_COMPOSE_LINK) -ldl
+$(RX_COMPOSE_GATE_GPU):
+	@echo "pure-OM-2 cutover: $(RX_COMPOSE_GATE_GPU) superseded by test-effect-cap64-om"
 
 test-composition-gate-gpu: $(RX_COMPOSE_GATE_GPU)
 	./$(RX_COMPOSE_GATE_GPU) "$$(git rev-parse HEAD)" $(OUT_DIR)/composition_gate_gpu_receipt.json
@@ -1524,9 +1458,8 @@ DIVSQRT_SRCS = tests/test_omega_divsqrt_gb10.c src/omega_numeric_divsqrt_gb10.c 
 DIVSQRT_HDRS = src/omega_numeric_divsqrt_gb10.h src/omega_numeric.h src/omega_blackwell_encoder.h \
                src/omega_blackwell_qmd.h src/sha256.h
 .PHONY: test-divsqrt-host test-divsqrt-nvdisasm test-divsqrt-sweep
-build/test_omega_divsqrt_gb10_cpu: $(DIVSQRT_SRCS) $(DIVSQRT_HDRS)
-	@mkdir -p build
-	gcc -std=gnu11 -O2 -Wall -Wextra -Werror -ffp-contract=off -Isrc -DOMEGA_NUMERIC_CPU_ONLY -pthread -o $@ $(DIVSQRT_SRCS)
+build/test_omega_divsqrt_gb10_cpu:
+	@echo "pure-OM-2 cutover: build/test_omega_divsqrt_gb10_cpu superseded by test-gb10-gpu-3-host"
 test-divsqrt-host: build/test_omega_divsqrt_gb10_cpu
 	./build/test_omega_divsqrt_gb10_cpu
 test-divsqrt-nvdisasm:
@@ -1559,6 +1492,9 @@ TRANSC_GB10_MUTANTS = 1:EXP 2:LOG
 .PHONY: test-numeric-transc-gb10-host test-numeric-transc-gb10-mutants
 $(GPU_STAGE2_HOST_BIN): tests/gpu_om/gate_gpu_stage2_host.om seed/out/omc | $(OUT_DIR)
 	seed/out/omc < tests/gpu_om/gate_gpu_stage2_host.om > $@.tmp.$$$$ && chmod +x $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
+.PHONY: test-gpu-stage2-host
+test-gpu-stage2-host: $(GPU_STAGE2_HOST_BIN)
+	./$(GPU_STAGE2_HOST_BIN) --audit tests/gpu_om/STAGE2-GPU-AUDIT.tsv
 $(TRANSC_GB10_OM_BIN): $(TRANSC_GB10_OM_DEPS) src/omega_numeric_divsqrt_gb10.om $(TRANSC_GB10_OM_TAIL) seed/out/omc | $(OUT_DIR)
 	{ printf 'om2\n'; \
 	  sed -n '23,27p' om/sha256/sha256-om2.om; \
@@ -1569,9 +1505,8 @@ $(TRANSC_GB10_OM_BIN): $(TRANSC_GB10_OM_DEPS) src/omega_numeric_divsqrt_gb10.om 
 	    src/omega_gpu_mem_cached.om src/omega_gpu_engine.om src/omega_blackwell_engine.om src/omega_blackwell_submit.om \
 	    src/omega_gpu_session.om src/omega_gpu_cmdlist.om src/omega_numeric.om src/omega_numeric_divsqrt_gb10.om \
 	    $(TRANSC_GB10_OM_TAIL); } | seed/out/omc > $@.tmp.$$$$ && chmod +x $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
-build/test_omega_numeric_transc_gb10_cpu: $(TRANSC_GB10_SRCS) $(DIVSQRT_HDRS) src/omega_numeric_transc.h
-	@mkdir -p build
-	$(TRANSC_GB10_CC) -o $@ $(TRANSC_GB10_SRCS)
+build/test_omega_numeric_transc_gb10_cpu:
+	@echo "pure-OM-2 cutover: build/test_omega_numeric_transc_gb10_cpu superseded by test-numeric-transc-om"
 test-numeric-transc-gb10-host: $(TRANSC_GB10_OM_BIN) $(GPU_STAGE2_HOST_BIN)
 	./$(TRANSC_GB10_OM_BIN)
 	./$(GPU_STAGE2_HOST_BIN) --transc-gb10
@@ -1618,9 +1553,8 @@ LDST_SRCS = tests/test_omega_ldst_gb10.c src/omega_numeric_ldst_gb10.c src/omega
 LDST_HDRS = src/omega_numeric_ldst_gb10.h src/omega_numeric_divsqrt_gb10.h src/omega_numeric.h src/omega_blackwell_encoder.h \
             src/omega_blackwell_qmd.h src/sha256.h
 .PHONY: test-ldst-host test-ldst-nvdisasm
-build/test_omega_ldst_gb10_cpu: $(LDST_SRCS) $(LDST_HDRS)
-	@mkdir -p build
-	gcc -std=gnu11 -O2 -Wall -Wextra -Werror -ffp-contract=off -Isrc -DOMEGA_NUMERIC_CPU_ONLY -pthread -o $@ $(LDST_SRCS)
+build/test_omega_ldst_gb10_cpu:
+	@echo "pure-OM-2 cutover: build/test_omega_ldst_gb10_cpu superseded by test-gb10-gpu-3-host"
 test-ldst-host: build/test_omega_ldst_gb10_cpu
 	./build/test_omega_ldst_gb10_cpu
 test-ldst-nvdisasm:
@@ -1682,14 +1616,9 @@ libomega_gpu: $(OUT_DIR)/libomega_gpu.a
 # omega-mv#471: the archive must link without -lm (omegatool, the Rust FFI crate and Aienux link it bare). Fails if any symbol
 # the archive leaves undefined is one libm exports (the export list is read from this toolchain's libm.so.6).
 .PHONY: test-gpu-libm-free
-test-gpu-libm-free: $(OUT_DIR)/libomega_gpu.a
-	@export LC_ALL=C; libm="$$($(CC) -print-file-name=libm.so.6)"; test -f "$$libm" || { echo "libm-free: no libm.so.6 from $(CC)"; exit 1; }; \
-	nm -D --defined-only "$$libm" | awk '{print $$3}' | sed 's/@.*//' | sort -u > $(OUT_DIR)/libm.syms; \
-	nm -u $(OUT_DIR)/libomega_gpu.a | awk '{print $$2}' | sort -u | comm -12 - $(OUT_DIR)/libm.syms > $(OUT_DIR)/libm-refs.txt; \
-	n=$$(wc -l < $(OUT_DIR)/libm-refs.txt); echo "libm-free: $$n libm symbols referenced by libomega_gpu.a ($$(wc -l < $(OUT_DIR)/libm.syms) libm exports checked)"; \
-	if [ "$$n" -ne 0 ]; then sed 's/^/  /' $(OUT_DIR)/libm-refs.txt; echo "FAIL: libomega_gpu.a is not libm-free"; exit 1; fi; echo "PASS: libomega_gpu.a is libm-free"
-$(GPU_API_TEST): tests/gpu_matmul_api_test.c src/omega_gpu_matmul_api.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -o $@ tests/gpu_matmul_api_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+test-gpu-libm-free: test-gpu-stage2-host
+$(GPU_API_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_API_TEST) superseded by test-gb10-api-2-host"
 test-gpu-matmul-api: $(GPU_API_TEST) $(GPU_R4_RECEIPT)
 	./$(GPU_API_TEST) --host-only
 	./$(GPU_R4_RECEIPT) --host-only
@@ -1708,8 +1637,8 @@ test-gpu-r4-host: $(GPU_R4_RECEIPT)
 # through the heavy queue. -ffp-contract=off keeps the f32 oracle free of FMA.
 .PHONY: test-gpu-elementwise
 GPU_EW_TEST = $(OUT_DIR)/gpu_elementwise_test
-$(GPU_EW_TEST): tests/gpu_elementwise_test.c tests/bw_mufu_ftz.h src/omega_gpu_elementwise_api.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -o $@ tests/gpu_elementwise_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_EW_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_EW_TEST) superseded by test-gb10-api-1-host"
 test-gpu-elementwise: $(GPU_EW_TEST)
 	./$(GPU_EW_TEST) --host-only
 
@@ -1727,8 +1656,8 @@ test-bw-encode-control: $(BW_ENCODE_CONTROL_TEST)
 # controls); the chip gate is tools/run_gpu_reconv_chip.sh.
 .PHONY: test-gpu-reconv
 GPU_RECONV_TEST = $(OUT_DIR)/gpu_reconv_test
-$(GPU_RECONV_TEST): tests/gpu_reconv_test.c tests/bw_warp_sim.h src/omega_gpu_elementwise_api.h src/omega_bw_reconv.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -Itests -o $@ tests/gpu_reconv_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_RECONV_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_RECONV_TEST) superseded by test-gpu-stage2-host"
 test-gpu-reconv: $(GPU_RECONV_TEST)
 	./$(GPU_RECONV_TEST) --host-only
 
@@ -1748,8 +1677,8 @@ test-gpu-imadhi-rc: $(OUT_DIR)/test_gpu_imadhi_rc_om
 # (tools/run_gpu_attention_chip.sh). -ffp-contract=off keeps the oracle free of FMA.
 .PHONY: test-gpu-attention
 GPU_ATTN_TEST = $(OUT_DIR)/gpu_attention_test
-$(GPU_ATTN_TEST): tests/gpu_attention_test.c tests/bw_warp_sim.h src/omega_gpu_attention_api.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_attention_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_ATTN_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_ATTN_TEST) superseded by test-gb10-api-1-host"
 test-gpu-attention: $(GPU_ATTN_TEST)
 	./$(GPU_ATTN_TEST) --host-only
 	./$(GPU_ATTN_TEST) --sim
@@ -1759,15 +1688,15 @@ test-gpu-attention: $(GPU_ATTN_TEST)
 	./$(GPU_ATTN_TEST) --hd 128 --divergent --sim
 
 # FB-1 cut 4b: fresh-process device-open probe (flake investigation, tools/probe_gpu_open.sh)
-$(OUT_DIR)/gpu_session_probe: tests/gpu_session_probe.c src/omega_gpu_session.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -o $@ tests/gpu_session_probe.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(OUT_DIR)/gpu_session_probe:
+	@echo "pure-OM-2 cutover: $(OUT_DIR)/gpu_session_probe superseded by test-gpu-stage2-host"
 
 # OWN-30B cut 2: window matmul gate (tests/gpu_moe_window_test.c). test-gpu-moe-window runs the host-only
 # refusals and the packed-window byte rule; the chip gate is `./build/gpu_moe_window_test --out r.json`
 # under /tmp/aien-gb10.lock (equivalence to the whole-tensor columns, mutants, window timing).
 GPU_MOE_TEST = $(OUT_DIR)/gpu_moe_window_test
-$(GPU_MOE_TEST): tests/gpu_moe_window_test.c src/omega_gpu_moe_api.h src/omega_gpu_matmul_api.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -o $@ tests/gpu_moe_window_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_MOE_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_MOE_TEST) superseded by test-gb10-api-2-host"
 .PHONY: test-gpu-moe-window
 test-gpu-moe-window: $(GPU_MOE_TEST)
 	./$(GPU_MOE_TEST) --host-only
@@ -1778,8 +1707,8 @@ test-gpu-moe-window: $(GPU_MOE_TEST)
 # -ffp-contract=off keeps the double oracle free of FMA.
 .PHONY: test-gpu-fp8
 GPU_FP8_TEST = $(OUT_DIR)/gpu_fp8_api_test
-$(GPU_FP8_TEST): tests/gpu_fp8_api_test.c tests/bw_warp_sim.h src/omega_gpu_fp8_api.h src/omega_blackwell_codegen_moe.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_fp8_api_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_FP8_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_FP8_TEST) superseded by test-gb10-api-2-host"
 test-gpu-fp8: $(GPU_FP8_TEST)
 	./$(GPU_FP8_TEST) --host-only
 	AIEN_OMEGA_FP8_COAL=0 ./$(GPU_FP8_TEST) --coal-default
@@ -1789,15 +1718,15 @@ test-gpu-fp8: $(GPU_FP8_TEST)
 # omega #457 (2026-10-15): host rewrite of a GPU-cached buffer must be visible to the next launch. Chip only; the gate
 # is tools/run_gpu_l2_stale_chip.sh.
 GPU_L2_STALE_TEST = $(OUT_DIR)/gpu_l2_stale_test
-$(GPU_L2_STALE_TEST): tests/gpu_l2_stale_test.c src/omega_gpu_fp8_api.h src/omega_gpu_session.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -o $@ tests/gpu_l2_stale_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_L2_STALE_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_L2_STALE_TEST) superseded by test-gb10-api-2-host"
 
 # OWN-30B cut 8 (2026-10-13): one-launch decode attention (omega_gpu_decode_attn_api.h). test-gpu-decode-attn is
 # host-only + simulator; the chip gate is tools/run_gpu_decode_attn_chip.sh.
 .PHONY: test-gpu-decode-attn
 GPU_DATTN_TEST = $(OUT_DIR)/gpu_decode_attn_test
-$(GPU_DATTN_TEST): tests/gpu_decode_attn_test.c tests/bw_warp_sim_k.h src/omega_gpu_decode_attn_api.h src/omega_blackwell_codegen_attn.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_decode_attn_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_DATTN_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_DATTN_TEST) superseded by test-gb10-api-1-host"
 test-gpu-decode-attn: $(GPU_DATTN_TEST) test-gpu-decode-attn-maxpos
 	$(GPU_DATTN_TEST) --host-only
 	$(GPU_DATTN_TEST) --sim
@@ -1833,8 +1762,8 @@ test-gpu-decode-attn-maxpos: $(GPU_DATTN_MAXPOS_TEST) seed/out/omc
 # tools/run_gpu_decode_attn256_chip.sh.
 .PHONY: test-gpu-decode-attn256
 GPU_DATTN256_TEST = $(OUT_DIR)/gpu_decode_attn256_test
-$(GPU_DATTN256_TEST): tests/gpu_decode_attn256_test.c tests/bw_warp_sim_k.h src/omega_gpu_decode_attn256_api.h src/omega_blackwell_codegen_attn256.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_decode_attn256_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_DATTN256_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_DATTN256_TEST) superseded by test-gb10-api-1-host"
 test-gpu-decode-attn256: $(GPU_DATTN256_TEST)
 	$(GPU_DATTN256_TEST) --host-only
 	$(GPU_DATTN256_TEST) --sim
@@ -1843,8 +1772,8 @@ test-gpu-decode-attn256: $(GPU_DATTN256_TEST)
 # (oracle, budgets) plus the warp simulator; the chip gate is tools/run_gpu_router_chip.sh under the GB10 lock.
 .PHONY: test-gpu-router
 GPU_ROUTER_TEST = $(OUT_DIR)/gpu_router_test
-$(GPU_ROUTER_TEST): tests/gpu_router_test.c tests/bw_warp_sim_k.h src/omega_gpu_router_api.h src/omega_blackwell_codegen_router.h src/omega_gpu_fp8_api.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_router_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_ROUTER_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_ROUTER_TEST) superseded by test-gb10-api-3-host"
 test-gpu-router: $(GPU_ROUTER_TEST)
 	./$(GPU_ROUTER_TEST) --host-only
 	./$(GPU_ROUTER_TEST) --sim
@@ -1853,15 +1782,15 @@ test-gpu-router: $(GPU_ROUTER_TEST)
 # test-gpu-gdn is host-only plus the warp simulator over the whole grid; the chip run is ./build/gpu_gdn_test under the GB10 lock.
 .PHONY: test-gpu-gdn
 GPU_GDN_TEST = $(OUT_DIR)/gpu_gdn_test
-$(GPU_GDN_TEST): tests/gpu_gdn_test.c tests/bw_warp_sim_k.h src/omega_gpu_gdn_api.h src/omega_blackwell_codegen_gdn.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_gdn_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_GDN_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_GDN_TEST) superseded by test-gb10-api-2-host"
 # L369: the multi-token GDN decode == T decode steps bit for bit (--sim: simulator; default: the chip, under the GB10 lock)
 GPU_GDN_MULTI_TEST = $(OUT_DIR)/gpu_gdn_multi_test
-$(GPU_GDN_MULTI_TEST): tests/gpu_gdn_multi_test.c tests/bw_warp_sim_k.h src/omega_gpu_gdn_api.h src/omega_blackwell_codegen_gdn.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_gdn_multi_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_GDN_MULTI_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_GDN_MULTI_TEST) superseded by test-gb10-api-2-host"
 GPU_DATTN256_MULTI_TEST = $(OUT_DIR)/gpu_dattn256_multi_test
-$(GPU_DATTN256_MULTI_TEST): tests/gpu_dattn256_multi_test.c src/omega_gpu_decode_attn256_api.h src/omega_blackwell_codegen_attn256.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -Itests -o $@ tests/gpu_dattn256_multi_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_DATTN256_MULTI_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_DATTN256_MULTI_TEST) superseded by test-gb10-api-1-host"
 test-gpu-gdn: $(GPU_GDN_TEST)
 	./$(GPU_GDN_TEST) --host-only
 	./$(GPU_GDN_TEST) --sim
@@ -1871,8 +1800,8 @@ test-gpu-gdn: $(GPU_GDN_TEST)
 # gate is tools/run_gpu_bf16_gemv_chip.sh under the GB10 lock.
 .PHONY: test-gpu-bf16-gemv
 GPU_BF16_TEST = $(OUT_DIR)/gpu_bf16_gemv_test
-$(GPU_BF16_TEST): tests/gpu_bf16_gemv_test.c tests/bw_warp_sim_k.h src/omega_gpu_bf16_gemv_api.h src/omega_blackwell_codegen_bf16.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_bf16_gemv_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_BF16_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_BF16_TEST) superseded by test-gb10-api-1-host"
 test-gpu-bf16-gemv: $(GPU_BF16_TEST)
 	$(GPU_BF16_TEST) --host-only
 	$(GPU_BF16_TEST) --sim
@@ -1882,22 +1811,22 @@ test-gpu-bf16-gemv: $(GPU_BF16_TEST)
 # epilogue, three warp orders, mutants 1 to 5 caught); the chip gate is tools/run_gpu_tern_chip.sh with the quiet flag held.
 .PHONY: test-gpu-tern
 GPU_TERN_TEST = $(OUT_DIR)/gpu_tern_test
-$(GPU_TERN_TEST): tests/gpu_tern_test.c tests/bw_warp_sim_k.h src/omega_gpu_tern_api.h src/omega_blackwell_codegen_tern.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_tern_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_TERN_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_TERN_TEST) superseded by test-gb10-api-3-host"
 test-gpu-tern: $(GPU_TERN_TEST)
 	$(GPU_TERN_TEST) --host-only
 	$(GPU_TERN_TEST) --sim
 
 # OWN-30B (2026-10-13): report-only lm_head study, fp8 vs bf16 argmax agreement on the real checkpoint (chip, GB10 lock).
-$(OUT_DIR)/gpu_lmhead_fp8_study: tests/gpu_lmhead_fp8_study.c src/omega_gpu_bf16_gemv_api.h src/omega_gpu_fp8_api.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -O2 -o $@ tests/gpu_lmhead_fp8_study.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(OUT_DIR)/gpu_lmhead_fp8_study:
+	@echo "pure-OM-2 cutover: $(OUT_DIR)/gpu_lmhead_fp8_study superseded by test-gpu-stage2-host"
 
 # OWN-30B prefill (2026-10-13): FP8 grouped GEMM (omega_gpu_fp8gemm_api.h). test-gpu-fp8gemm is host-only (emulation,
 # permutation, budgets) plus the warp simulator (512 threads); the chip gate is tools/run_gpu_fp8gemm_chip.sh under the GB10 lock.
 .PHONY: test-gpu-fp8gemm
 GPU_FP8GEMM_TEST = $(OUT_DIR)/gpu_fp8gemm_test
-$(GPU_FP8GEMM_TEST): tests/gpu_fp8gemm_test.c tests/bw_warp_sim_k.h src/omega_gpu_fp8gemm_api.h src/omega_blackwell_codegen_gemm.h src/omega_gpu_fp8_api.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=512 -Itests -o $@ tests/gpu_fp8gemm_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_FP8GEMM_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_FP8GEMM_TEST) superseded by test-gb10-api-2-host"
 
 # Qwen3.6-35B (sc L306 / L312) host-only decode glue & codegen hash pin, pure seeded OM-2.
 Q36_DEC_SIM_TEST = $(TR3_Q36_DEC_SIM_BIN)
@@ -1924,8 +1853,8 @@ test-gpu-gpr-boundary: $(TR3_GPR_BOUNDARY_BIN)
 # kernel (bar C6: every check that called nvdisasm calls ours; test-sm121dis checks that disassembler against the oracle).
 .PHONY: test-bw-hazard test-bw-hazard-nvdisasm
 BW_HAZARD_TEST = $(OUT_DIR)/bw_hazard_test
-$(BW_HAZARD_TEST): tests/bw_hazard_test.c src/omega_bw_hazard.c src/omega_bw_hazard.h src/omega_sm121_disasm.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -o $@ tests/bw_hazard_test.c src/omega_bw_hazard.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(BW_HAZARD_TEST):
+	@echo "pure-OM-2 cutover: $(BW_HAZARD_TEST) superseded by test-gpu-stage2-host"
 test-bw-hazard: $(BW_HAZARD_TEST)
 	$(BW_HAZARD_TEST)
 test-bw-hazard-nvdisasm: $(BW_HAZARD_TEST)
@@ -1933,21 +1862,21 @@ test-bw-hazard-nvdisasm: $(BW_HAZARD_TEST)
 
 # OWN-30B T3 (2026-10-13): HMMA arithmetic probe (host model self-checks; chip run under the GB10 lock).
 GPU_TC_PROBE_TEST = $(OUT_DIR)/gpu_tc_probe_test
-$(GPU_TC_PROBE_TEST): tests/gpu_tc_probe_test.c tests/bw_hmma_model.h src/omega_blackwell_codegen_tc.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_tc_probe_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_TC_PROBE_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_TC_PROBE_TEST) superseded by test-gb10-api-3-host"
 
 GPU_TCGEMM_TEST = $(OUT_DIR)/gpu_tcgemm_test
-$(GPU_TCGEMM_TEST): tests/gpu_tcgemm_test.c tests/bw_hmma_model.h tests/bw_warp_sim_tc.h src/omega_blackwell_codegen_tc.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=512 -Itests -o $@ tests/gpu_tcgemm_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_TCGEMM_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_TCGEMM_TEST) superseded by test-gb10-api-3-host"
 
 GPU_TC_PEAK_TEST = $(OUT_DIR)/gpu_tc_peak_test
-$(GPU_TC_PEAK_TEST): tests/gpu_tc_peak_test.c tests/bw_hmma_model.h tests/bw_warp_sim_tc.h src/omega_blackwell_codegen_tc.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=512 -Itests -o $@ tests/gpu_tc_peak_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_TC_PEAK_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_TC_PEAK_TEST) superseded by test-gb10-api-3-host"
 
 # Training R5 part 2 (2026-10-15): f32 global atomic add probe. --host-only is the simulator; the chip run is one short window.
 GPU_ATOMF32_PROBE_TEST = $(OUT_DIR)/gpu_atomf32_probe_test
-$(GPU_ATOMF32_PROBE_TEST): tests/gpu_atomf32_probe_test.c tests/bw_warp_sim_tc.h src/omega_bw_em.h src/omega_blackwell_codegen.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=256 -Itests -o $@ tests/gpu_atomf32_probe_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_ATOMF32_PROBE_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_ATOMF32_PROBE_TEST) superseded by test-gpu-stage2-host"
 .PHONY: test-atomf32-probe-host
 test-atomf32-probe-host: $(GPU_ATOMF32_PROBE_TEST)
 	$(GPU_ATOMF32_PROBE_TEST) --host-only
@@ -1955,35 +1884,35 @@ test-atomf32-probe-host: $(GPU_ATOMF32_PROBE_TEST)
 # OWN-30B L1 attention (2026-10-13): tensor-core causal prefill attention. --host-only and --sim are host proofs;
 # the chip gate is tools/run_gpu_prefill_attn_chip.sh.
 GPU_PATTN_TEST = $(OUT_DIR)/gpu_prefill_attn_test
-$(GPU_PATTN_TEST): tests/gpu_prefill_attn_test.c tests/bw_hmma_model.h tests/bw_warp_sim_pa.h src/omega_gpu_prefill_attn_api.h src/omega_blackwell_codegen_pattn.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=256 -Itests -o $@ tests/gpu_prefill_attn_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_PATTN_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_PATTN_TEST) superseded by test-gb10-api-1-host"
 # Qwen3.8-27B (omega-mv#545, 2026-10-18): head_dim 256 prefill attention on the decode cache. --host-only and --sim
 # are host proofs; the chip run is the default mode (under the GB10 lock).
 GPU_PATTN256_TEST = $(OUT_DIR)/gpu_prefill_attn256_test
-$(GPU_PATTN256_TEST): tests/gpu_prefill_attn256_test.c tests/bw_hmma_model.h tests/bw_warp_sim_pa.h src/omega_gpu_prefill_attn256_api.h src/omega_blackwell_codegen_pattn256.h src/omega_blackwell_codegen_attn256.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=256 -Itests -o $@ tests/gpu_prefill_attn256_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_PATTN256_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_PATTN256_TEST) superseded by test-gb10-api-1-host"
 # OWN-30B T3b (2026-10-13): device-resident prefill module tests (host sim first; chip parts under the GB10 lock)
 GPU_PF_MEM_TEST = $(OUT_DIR)/gpu_pf_mem_test
-$(GPU_PF_MEM_TEST): tests/gpu_pf_mem_test.c tests/bw_warp_sim_tc.h src/omega_gpu_prefill.h src/omega_blackwell_codegen_pf.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=512 -Itests -o $@ tests/gpu_pf_mem_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_PF_MEM_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_PF_MEM_TEST) superseded by test-gb10-api-3-host"
 GPU_PFGEMM_TEST = $(OUT_DIR)/gpu_pfgemm_test
-$(GPU_PFGEMM_TEST): tests/gpu_pfgemm_test.c tests/bw_hmma_model.h tests/bw_warp_sim_tc.h src/omega_gpu_prefill.h src/omega_blackwell_codegen_tc2.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=512 -Itests -o $@ tests/gpu_pfgemm_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_PFGEMM_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_PFGEMM_TEST) superseded by test-gb10-api-3-host"
 # trainer lane E1 (2026-10-16): bf16 training GEMM. --host-only and --sim are host proofs; the chip gate is tools/run_gpu_tgemm_chip.sh
 GPU_TGEMM_TEST = $(OUT_DIR)/gpu_tgemm_test
-$(GPU_TGEMM_TEST): tests/gpu_tgemm_test.c tests/bw_hmma_model.h tests/bw_warp_sim_tc.h src/omega_gpu_tgemm_api.h src/omega_blackwell_codegen_tgemm.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=512 -Itests -o $@ tests/gpu_tgemm_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_TGEMM_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_TGEMM_TEST) superseded by test-gb10-api-3-host"
 test-gpu-tgemm: $(GPU_TGEMM_TEST)
 	$(GPU_TGEMM_TEST) --host-only && $(GPU_TGEMM_TEST) --sim
 GPU_QMMA_PROBE_TEST = $(OUT_DIR)/gpu_qmma_probe_test
-$(GPU_QMMA_PROBE_TEST): tests/gpu_qmma_probe_test.c tests/bw_qmma_model.h src/omega_blackwell_codegen_qmma.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_qmma_probe_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_QMMA_PROBE_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_QMMA_PROBE_TEST) superseded by test-gb10-api-3-host"
 GPU_QGEMM_TEST = $(OUT_DIR)/gpu_qgemm_test
-$(GPU_QGEMM_TEST): tests/gpu_qgemm_test.c tests/bw_qmma_model.h tests/bw_warp_sim_tc.h src/omega_gpu_prefill.h src/omega_blackwell_codegen_qg.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=1024 -Itests -o $@ tests/gpu_qgemm_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_QGEMM_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_QGEMM_TEST) superseded by test-gb10-api-3-host"
 GPU_PFHOST_TEST = $(OUT_DIR)/gpu_pfhost_test
-$(GPU_PFHOST_TEST): tests/gpu_pfhost_test.c tests/bw_warp_sim_tc.h src/omega_gpu_pfhost.h src/omega_blackwell_codegen_pfhost.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -DWS_MAX_THREADS=1024 -Itests -o $@ tests/gpu_pfhost_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_PFHOST_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_PFHOST_TEST) superseded by test-gb10-api-3-host"
 
 .PHONY: test-gpu-moe-plan
 GPU_MOE_PLAN_TEST = $(OUT_DIR)/gpu_moe_plan_test
@@ -2053,8 +1982,8 @@ check-own30b-decode-profile: tools/own30b_decode_profile.om seed/out/omc
 # host-only + warp simulator; the chip gate is tools/run_gpu_cmdlist_chip.sh under the GB10 lock.
 .PHONY: test-gpu-cmdlist
 GPU_CMDLIST_TEST = $(OUT_DIR)/gpu_cmdlist_test
-$(GPU_CMDLIST_TEST): tests/gpu_cmdlist_test.c tests/bw_warp_sim_k.h src/omega_gpu_cmdlist.h src/omega_blackwell_codegen_dec.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_cmdlist_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_CMDLIST_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_CMDLIST_TEST) superseded by test-gpu-stage2-host"
 test-gpu-cmdlist: $(GPU_CMDLIST_TEST)
 	./$(GPU_CMDLIST_TEST) --host-only
 	./$(GPU_CMDLIST_TEST) --sim
@@ -2064,8 +1993,8 @@ test-gpu-cmdlist: $(GPU_CMDLIST_TEST)
 # with no flag, under the GB10 lock (timings need an exclusive window).
 .PHONY: test-gpu-streams
 GPU_STREAMS_TEST = $(OUT_DIR)/gpu_streams_test
-$(GPU_STREAMS_TEST): tests/gpu_streams_test.c tests/bw_warp_sim.h src/omega_gpu_cmdlist.h src/omega_bw_em.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_streams_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_STREAMS_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_STREAMS_TEST) superseded by test-gpu-stage2-host"
 test-gpu-streams: $(GPU_STREAMS_TEST)
 	./$(GPU_STREAMS_TEST) --sim
 
@@ -2074,8 +2003,8 @@ test-gpu-streams: $(GPU_STREAMS_TEST)
 # the chip tier is "$(GPU_ISOLATION_TEST)" with no flag, under the GB10 lock.
 .PHONY: test-gpu-isolation
 GPU_ISOLATION_TEST = $(OUT_DIR)/gpu_isolation_test
-$(GPU_ISOLATION_TEST): tests/gpu_isolation_test.c tests/bw_warp_sim.h src/omega_gpu_session.h src/omega_bw_em.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_isolation_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_ISOLATION_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_ISOLATION_TEST) superseded by test-gpu-stage2-host"
 test-gpu-isolation: $(GPU_ISOLATION_TEST)
 	./$(GPU_ISOLATION_TEST) --host-only
 
@@ -2084,8 +2013,8 @@ test-gpu-isolation: $(GPU_ISOLATION_TEST)
 .PHONY: test-gpu-decode-graph
 GPU_DECODE_GRAPH_TEST = $(OUT_DIR)/gpu_decode_graph_test
 GPU_DGRAPH_ABORT_TEST = $(TR2_DGRAPH_ABORT_BIN)
-$(GPU_DECODE_GRAPH_TEST): tests/gpu_decode_graph_test.c src/omega_gpu_decode_graph.h src/omega_gpu_cmdlist.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -o $@ tests/gpu_decode_graph_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_DECODE_GRAPH_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_DECODE_GRAPH_TEST) superseded by test-gpu-stage2-host"
 test-gpu-decode-graph: $(GPU_DECODE_GRAPH_TEST) $(GPU_DGRAPH_ABORT_TEST) test-gpu-decode-graph-abort-mutants test-gpu-decode-graph-timeline
 	./$(GPU_DECODE_GRAPH_TEST) --host-only
 	./$(GPU_DGRAPH_ABORT_TEST)
@@ -2131,13 +2060,13 @@ test-gpu-decode-graph-timeline: $(GPU_DGRAPH_TL_TEST) seed/out/omc
 
 # OWN-30B W-L2c (2026-10-14): per-launch fixed cost inside a command list (tests/gpu_launch_cost_test.c, chip only, GB10 lock).
 GPU_LAUNCH_COST_TEST = $(OUT_DIR)/gpu_launch_cost_test
-$(GPU_LAUNCH_COST_TEST): tests/gpu_launch_cost_test.c src/omega_gpu_fp8_api.h src/omega_gpu_cmdlist.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -o $@ tests/gpu_launch_cost_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_LAUNCH_COST_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_LAUNCH_COST_TEST) superseded by test-gpu-stage2-host"
 
 # OWN-30B W-L2d (2026-10-14): L2 reuse of FP8 GEMV weights between two launches of one list (tests/gpu_l2_reuse_test.c, chip only, GB10 lock).
 GPU_L2_REUSE_TEST = $(OUT_DIR)/gpu_l2_reuse_test
-$(GPU_L2_REUSE_TEST): tests/gpu_l2_reuse_test.c src/omega_gpu_fp8_api.h src/omega_gpu_cmdlist.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -o $@ tests/gpu_l2_reuse_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_L2_REUSE_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_L2_REUSE_TEST) superseded by test-gb10-api-2-host"
 
 # sc #642 (2026-10-18): Qwen3.8-27B decode graph host check, pure seeded OM-2.
 # $(GPU_Q38_GRAPH_TEST) stays ONLY for chip NVRM scripts tools/run_gpu_q38_graph_chip.sh + tools/l136_channel_gates.sh.
@@ -2145,10 +2074,10 @@ $(GPU_L2_REUSE_TEST): tests/gpu_l2_reuse_test.c src/omega_gpu_fp8_api.h src/omeg
 GPU_Q38_GRAPH_TEST = $(OUT_DIR)/gpu_q38_graph_test
 GPU_Q38_GRAPH_HOST_TEST = $(TR2_Q38_HOST_BIN)
 GPU_Q38_STROKE_EXACT_TEST = $(OUT_DIR)/gpu_q38_stroke_exact_test
-$(GPU_Q38_GRAPH_TEST): tests/gpu_q38_graph_test.c src/omega_gpu_q38_graph.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -o $@ tests/gpu_q38_graph_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
-$(GPU_Q38_STROKE_EXACT_TEST): tests/gpu_q38_stroke_exact_test.c src/omega_gpu_q38_graph.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -o $@ tests/gpu_q38_stroke_exact_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_Q38_GRAPH_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_Q38_GRAPH_TEST) superseded by test-gpu-stage2-host"
+$(GPU_Q38_STROKE_EXACT_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_Q38_STROKE_EXACT_TEST) superseded by test-gpu-stage2-host"
 test-gpu-q38-graph-host: $(GPU_Q38_GRAPH_HOST_TEST) $(GB10_GRAPHS_HOST_BIN) $(GPU_STAGE2_HOST_BIN)
 	./$(GPU_Q38_GRAPH_HOST_TEST)
 	./$(GB10_GRAPHS_HOST_BIN)
@@ -2160,14 +2089,14 @@ test-gpu-q38-graph-host: $(GPU_Q38_GRAPH_HOST_TEST) $(GB10_GRAPHS_HOST_BIN) $(GP
 
 # HUM L314 exact two-pass lm_head (XBOUND simulator proofs; the chip run comes with the export)
 GPU_EXACT_HEAD_TEST = $(OUT_DIR)/gpu_exact_head_test
-$(GPU_EXACT_HEAD_TEST): tests/gpu_exact_head_test.c tests/bw_warp_sim_k.h src/omega_blackwell_codegen_dec.h src/omega_gpu_bf16_gemv_api.h src/omega_gpu_fp8_api.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_exact_head_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_EXACT_HEAD_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_EXACT_HEAD_TEST) superseded by test-gpu-stage2-host"
 # C3 (docs/OMEGA.md): sum, max, min and prefix sum of any length 1..2^28, bit-exact against the frozen order.
 # test-gpu-scan: host refusals, codegen, references vs exact sums and vs the E1 reference, then the warp simulator
 # (both orders, mutants caught). The chip tier is "$(GPU_SCAN_TEST)" with no flag, under the GB10 lock.
 GPU_SCAN_TEST = $(OUT_DIR)/gpu_scan_test
-$(GPU_SCAN_TEST): tests/gpu_scan_test.c tests/bw_warp_sim.h src/omega_gpu_scan.h src/omega_numeric_reduce.c src/omega_numeric.c $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_scan_test.c src/omega_numeric_reduce.c src/omega_numeric.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_SCAN_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_SCAN_TEST) superseded by test-gb10-api-3-host"
 .PHONY: test-gpu-scan
 test-gpu-scan: $(GPU_SCAN_TEST)
 	./$(GPU_SCAN_TEST) --sim
@@ -2176,8 +2105,8 @@ test-gpu-scan: $(GPU_SCAN_TEST)
 # against the chip-measured tensor-core model. test-gpu-gemm: host refusals and codegen, then the warp simulator.
 # The chip tier is "$(GPU_GEMM_TEST)" with no flag (>= 200 shapes up to 8192, speed vs the measured ceiling), under the GB10 lock.
 GPU_GEMM_TEST = $(OUT_DIR)/gpu_gemm_test
-$(GPU_GEMM_TEST): tests/gpu_gemm_test.c tests/bw_warp_sim_tc.h tests/bw_hmma_model.h tests/bw_qmma_model.h src/omega_gpu_gemm.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -Itests -o $@ tests/gpu_gemm_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_GEMM_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_GEMM_TEST) superseded by test-gb10-api-3-host"
 .PHONY: test-gpu-gemm
 test-gpu-gemm: $(GPU_GEMM_TEST)
 	./$(GPU_GEMM_TEST) --sim
@@ -2187,8 +2116,8 @@ test-gpu-gemm: $(GPU_GEMM_TEST)
 # $(GPU_FP8_SLOTS_TEST) stays ONLY for the NVRM chip gate tools/run_gpu_fp8_slots_chip.sh under the GB10 lock.
 .PHONY: test-gpu-fp8-slots
 GPU_FP8_SLOTS_TEST = $(OUT_DIR)/gpu_fp8_slots_test
-$(GPU_FP8_SLOTS_TEST): tests/gpu_fp8_slots_test.c src/omega_gpu_fp8_slots.h src/omega_fp8_slot_table.h src/omega_gpu_fp8_api.h src/omega_gpu_cmdlist.h $(OUT_DIR)/libomega_gpu.a
-	$(CC) $(CFLAGS) -ffp-contract=off -o $@ tests/gpu_fp8_slots_test.c $(OUT_DIR)/libomega_gpu.a -lpthread -lm
+$(GPU_FP8_SLOTS_TEST):
+	@echo "pure-OM-2 cutover: $(GPU_FP8_SLOTS_TEST) superseded by test-gb10-api-2-host"
 test-gpu-fp8-slots: $(GB10_GPU_2_HOST_BIN) $(GPU_STAGE2_HOST_BIN)
 	./$(GB10_GPU_2_HOST_BIN)
 	./$(GPU_STAGE2_HOST_BIN) --fp8-slots

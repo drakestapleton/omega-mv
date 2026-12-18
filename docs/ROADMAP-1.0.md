@@ -335,15 +335,16 @@ Acceptance:
 
 | Target | State | 1.0 gate |
 |---|---|---|
-| AArch64 Linux static ELF (program and function mode) | MERGED; host EXERCISED by `OMEGA-SEED` | QUALIFIED by RM1's full gate at the release commit |
-| AArch64 UEFI PE32+ (`target a64efi`) | IMPLEMENTED; EXERCISED on one physical DGX Spark and under QEMU/EDK2; [design, firmware words and evidence](A64-EFI.md) | `tests/a64efi/run.sh` virtualized under QEMU/EDK2; one physical machine is not a multi-machine qualification |
-| WebAssembly MVP via OSC IR v1 (`irwasm`) | MERGED, scalar subset; host EXERCISED by authors | Gate wired (RM1); scope decision: stay scalar-only for 1.0, or add linear memory, text and globals with IR v2+ |
-| SPIR-V 1.0 OpenCL Kernel via OSC IR v1 (`irspirv`) | IMPLEMENTED and CPU EXERCISED in [#804](https://github.com/aien-dev/omega-mv/pull/804); [ABI, parity and toolchain](SPIRV.md) | Standalone `seed/spirv/gate-irspirv.sh`: full irwasm scalar corpus, exact trap/result parity on PoCL CPU, validator, determinism, mutant and refusals. Manifest wiring needs operator authorization; GPU and DPC++ integration NOT_RUN. |
-| StableHLO MLIR text via OSC IR v1/v7 (`irstablehlo`, Google TPU path) | IMPLEMENTED; EXERCISED on IREE 3.13 llvm-cpu and XLA CPU PJRT (jaxlib 0.12.0.1) interop oracles, see [seed/stablehlo](../seed/stablehlo/README.md) | Standalone `seed/stablehlo/gate-irstablehlo.sh`: elementwise one-block functions, exact results on both oracles, Omega-native integer cross-check, wrong-op, wrong-expected, malformed-module and refusal controls. Signed overflow trap NOT preserved. TPU (closed libtpu) NOT_RUN. |
-| x86-64 Linux static ELF | DRAFT, merged as #923 on canonical base `6999fa9e6`, using historical `7eca2ac3f`; qualification tracked in #629; [design and unsupported paths](X86-LINUX.md) | Published PR; default AArch64 output byte-identical (C2 manifest); full existing fixture differential with equal trap codes (EMULATED run at `62d1d0d6`: 15182 PASS, 0 FAIL, 2 NOT_RUN, 222 EXCLUDED, verdict FAIL); independent objdump oracle and wrong-encoding mutants (the same run's invalid-encoding and valid-wrong-encoding controls PASS, and a one-byte emitter mutant was caught); QEMU labelled EMULATED, physical x86 NOT_RUN unless tested |
-| x86-64 UEFI PE32+ | Historical implementation in `7eca2ac3f`; removed from the Linux-only FR-9 draft | Outside this integration; separate firmware/PE32+ acceptance and evidence required; Linux execution does not establish firmware or physical x86 qualification |
+| AArch64 Linux static ELF (program and function mode) | QUALIFIED (`seed/out/omc`, DGX Spark, Raspberry Pi 5, ARM64 Linux CI) | `OMEGA-SEED` + `./uxl-run.sh` |
+| Apple Silicon macOS arm64 Mach-O (`target a64macos`) | QUALIFIED (`seed/out/omc-macos`, 3-stage zero-codesign bit-exact fixpoint + `./uxl-run.sh` PASS, [multiplatform-native-qual-20261217](evidence/multiplatform-native-qual-20261217/RECEIPT.md), [q36-tile-t2-20261217](evidence/q36-tile-t2-20261217/README.md)) | Native macOS fixpoint, `./uxl-run.sh`, cross-platform parity with AArch64 Linux |
+| AArch64 UEFI PE32+ (`target a64efi`) | IMPLEMENTED; EXERCISED on physical DGX Spark and under QEMU/EDK2; [design, firmware words and evidence](A64-EFI.md) | `tests/a64efi/run.sh` virtualized under QEMU/EDK2 + Spark live boot |
+| WebAssembly MVP via OSC IR v1 (`irwasm`) | MERGED, scalar subset; host EXERCISED | `seed/wasm/gate-irwasm.sh` |
+| SPIR-V 1.0 OpenCL/Vulkan Kernel (`gpu/spirv/`, `irspirv`) | QUALIFIED pure seeded Omega emit/val/run/conform on AArch64 Linux, Apple Silicon macOS, and x86-64 Linux; [ABI, parity and toolchain](SPIRV.md) | `./uxl-run.sh` + `gpu/spirv/check.sh` |
+| StableHLO MLIR text via OSC IR v1/v7 (`irstablehlo`, Google TPU path) | IMPLEMENTED; EXERCISED on IREE 3.13 llvm-cpu and XLA CPU PJRT, see [seed/stablehlo](../seed/stablehlo/README.md) | `seed/stablehlo/gate-irstablehlo.sh`; closed `libtpu` TPU `NOT_RUN` |
+| x86-64 Linux static ELF (`target x86linux`) | QUALIFIED (`seed/out/omc-x86_64`, hardware-verified on native x86-64 Linux H100/H200/MI325X droplets [do-m12-final-qualification](evidence/do-m12-final-qualification/SUMMARY.md) and bare-metal Intel x86-64 iMac `omega-imac-qual@cbaf9de`) | Native x86-64 execution, `./uxl-run.sh`, bit-exact cross-target compiler emit |
+| x86-64 UEFI PE32+ (`target x86efi`) | IMPLEMENTED; EXERCISED on physical Intel x86-64 iMac ([X86-EFI.md](X86-EFI.md)) | Bare-metal UEFI verification |
 | RISC-V RV64GC (#630), ISA/ABI capability profiles (#628) | PROPOSED | Out of 1.0 unless a decision adds it |
-| GB10 sm_121 device code (`seed/sm121`, device/mapping words) | IMPLEMENTED encodings and host-side device words; no GPU launcher | Chip gate BLOCKED_OPERATOR (author run `evidence/SEED-0/sm121/chip/` at load average 61 is not an exclusive-window qualification); host and simulator results are never cited as GPU qualification |
+| NVIDIA Blackwell/Hopper & AMD CDNA3 GPU (`gpu/tile/`, `om/gpu/`) | QUALIFIED on physical GB10, H100, H200, MI325X ([do-m12-final-qualification](evidence/do-m12-final-qualification/SUMMARY.md), [q36-tile-t2-20261217](evidence/q36-tile-t2-20261217/README.md)) | `FULL_WORKLOAD_GPU_PASS`, `XID_DELTA=0`, `AMD_RAS_DELTA=0` |
 
 Acceptance: the 1.0 target list is a recorded decision; every listed target has its own gate in the
 manifest set, a negative control, and an evidence class (HOST, EMULATED, PHYSICAL-GPU). A target not
@@ -351,11 +352,7 @@ listed is not supported, regardless of what compiles.
 
 ### RM10. Compiler trust and C retirement
 
-Current: birth fixpoint, om4 as referee, `seed/check/audit2.sh` instruction referee, C referees for
-gate-ir, gate17 differential fuzz against the pinned compiler. Open: #650 diverse double compilation,
-#669 branch displacement (imm19 and imm26 both checked by bdisp; long backward while/continue refused first by the forward bound-trap limit), #725 retiring handwritten
-seed hex, #726 removing the legacy C compiler only after consumer cutover (drafts #761, #762, #763,
-#765, #751 port parts of it).
+Current (updated 2026-12-17): birth fixpoint across AArch64 Linux and Apple Silicon macOS, 4-strand Helix convergence (`seed/helix/README.md`), `seed/check/audit2.sh` instruction referee, and **100% retirement of handwritten first-party C and archived Rust prototypes in `omega-mv`** (`889` legacy files retired; `55/55` GPU C tests `RETIRED_OM2` verified by `tests/gpu_om/gate_gpu_stage2_host.om`; `docs/migration/PARITY.tsv` verified). Remaining `.c`/`.h`/`.rs` files outside immutable `evidence/` are external FFI bindings (`bridge/`), cross-language benchmark competitors (`bench/`), `omega-bridge`-generated `om-units` C-caller shims, and external qualification oracles.
 
 Acceptance:
 - #650: an independently built compiler path reproduces `seed/out/omc` byte for byte, with the

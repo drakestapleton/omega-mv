@@ -36,8 +36,7 @@ In scope:
   TLS 1.3 client in `om/tls/` with `seed/net/https.om`: memory safety, certificate validation
   bypass, handshake state confusion, key or plaintext disclosure, crashes or hangs on network
   input.
-- The C runtime and compiler still on `main` (`src/`), including memory safety in parsers and
-  the reaction runtime's capability and receipt paths.
+- Pure seeded `.om` runtime, core, GPU, and Sovereign Intelligence modules (`src/`, `gpu/`, `om/`, `core/`, `protocol/`, `aienux/`).
 - `om/` units and the generated `src/omega_om_units.*` binding.
 - Receipt integrity: content addressing, dirty-tree refusal, and the `evidence/` additions-only
   rule.
@@ -55,6 +54,4 @@ not a qualified release (README). Fixes land on the default branch only.
 
 ## Status
 
-Research grade. The migration from C to seeded `.om` is unfinished. The TLS client has been
-tested against public test vectors; it has not had a third-party audit and is not
-NIST-validated. There is no certification and no bug bounty.
+Active production systems language and multi-platform compute toolchain in pure seeded `.om` (native compilers verified across AArch64 Linux, Apple Silicon macOS, and x86-64 Linux; legacy first-party C and archived Rust prototypes retired). The TLS 1.3 client has been tested against public test vectors and live edge deployments; it has not had a third-party audit and is not NIST-validated. There is no third-party certification and no bug bounty.

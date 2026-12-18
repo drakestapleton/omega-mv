@@ -112,11 +112,11 @@ Omega separates **implemented** targets from **hardware-qualified** targets:
 
 | Target | Invocation / Path | Output Format | Honest Status |
 | --- | --- | --- | --- |
-| **AArch64 Linux** | Default (`seed/out/omc`) & `ng a64` | Static ELF64 (zero libc) | **Production / Qualified** on DGX Spark & ARM64 Linux. |
-| **AArch64 macOS** | `target a64macos` | Native Apple Silicon Mach-O (ad-hoc codesigned) | **Working** on Apple Silicon macOS (including AppKit/Foundation callbacks). |
+| **AArch64 Linux** | Default (`seed/out/omc`) & `ng a64` | Static ELF64 (zero libc) | **Production / Qualified** on DGX Spark, Raspberry Pi 5 & ARM64 Linux. |
+| **AArch64 macOS** | `target a64macos` (`seed/out/omc-macos`) | Native Apple Silicon Mach-O (embedded ad-hoc signature) | **Production / Qualified** on Apple Silicon macOS (3-stage bit-exact fixpoint + `./uxl-run.sh` PASS + Spark parity, [`multiplatform-native-qual-20261217`](../evidence/multiplatform-native-qual-20261217/RECEIPT.md)). |
 | **AArch64 UEFI** | `target a64efi` | Bare-metal PE32+ (`SPARK.EFI`) | **Implemented & Exercised** on physical DGX Spark and QEMU/EDK2 ([`docs/A64-EFI.md`](../A64-EFI.md)). |
-| **x86-64 Linux** | `target x86linux` | Static ELF64 | **Candidate / Draft** (exercised under QEMU; native x86 hardware `NOT_RUN`, [`docs/X86-LINUX.md`](../X86-LINUX.md)). |
-| **x86-64 UEFI** | `target x86efi` | Bare-metal PE32+ | **Candidate** (exercised once on a physical iMac, [`docs/X86-EFI.md`](../X86-EFI.md)). |
+| **x86-64 Linux** | `target x86linux` (`seed/out/omc-x86_64`) | Static ELF64 (zero libc) | **Production / Qualified** on native x86-64 Linux hardware (H100/H200/MI325X droplets [`do-m12-final-qualification`](../evidence/do-m12-final-qualification/SUMMARY.md), bare-metal Intel iMac `omega-imac-qual@cbaf9de`). |
+| **x86-64 UEFI** | `target x86efi` | Bare-metal PE32+ | **Exercised** on physical Intel x86-64 iMac ([`docs/X86-EFI.md`](../X86-EFI.md)). |
 | **WebAssembly MVP** | `ir` → `seed/wasm/irwasm.om` | `.wasm` binary module | **Implemented & Host-Verified** against Node.js differential oracle (`seed/wasm/gate-irwasm.sh`). |
 | **SPIR-V (OpenCL & Vulkan)** | `ir` → `seed/spirv/irspirv.om` & `gpu/spirv/` | SPIR-V binary | **Implemented & Pure-Omega Host-Executed** (`emit.om`, `val.om`, `run.om`, `conform.om`); GPU device execution `NOT_RUN`. |
 | **NVIDIA Blackwell SM121** | `gpu/nvidia/`, `om/gpu/q36/`, `seed/ng/src/gpu.om` | Native SM121 SASS / QMD | **Silicon-Verified** on DGX Spark GB10 (see Chapter 6). |

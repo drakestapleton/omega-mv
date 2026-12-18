@@ -149,10 +149,10 @@ Every target declares its exact transport tier and separates host/emulated evide
 
 | Target | Directive / Transport | Tier | Honest Evidence Boundary |
 | --- | --- | --- | --- |
-| Linux AArch64 (Grace X925/A725) | default (`seed/out/omc` ELF64) | Tier-1 Native | `HOST_VERIFIED` + `PHYSICAL_SILICON` (DGX Spark) |
-| AArch64 UEFI PE32+ | `target a64efi` (`aienux`) | Tier-2 Bare-Metal | `EXERCISED_EMULATED` (QEMU/EDK2); physical boot separate ceremony |
-| Linux x86-64 / Windows WSL 2 | `target x86linux` (static ELF64) | Tier-1 Native | `EMULATED` (QEMU x86-64); physical x86-64 `NOT_RUN` |
-| macOS Apple Silicon | `target a64macos` / `@ng a64 macho` | Tier-1 Native | `HOST_VERIFIED` Mach-O emit; physical Mac qualification separate |
+| Linux AArch64 (Grace X925/A725, Raspberry Pi 5) | default (`seed/out/omc` ELF64) | Tier-1 Native | `HOST_VERIFIED` + `PHYSICAL_SILICON` (DGX Spark, Pi 5) |
+| AArch64 UEFI PE32+ | `target a64efi` (`aienux`) | Tier-2 Bare-Metal | `PHYSICAL_SILICON` (DGX Spark) + `EXERCISED_EMULATED` (QEMU/EDK2) |
+| Linux x86-64 / Windows WSL 2 | `target x86linux` (`seed/out/omc-x86_64` static ELF64) | Tier-1 Native | `PHYSICAL_SILICON` (DO H100/H200/MI325X droplets `docs/evidence/do-m12-final-qualification/SUMMARY.md`; bare-metal Intel iMac `omega-imac-qual@cbaf9de`) |
+| macOS Apple Silicon | `target a64macos` (`seed/out/omc-macos` arm64 Mach-O) | Tier-1 Native | `PHYSICAL_SILICON` (Apple Silicon 3-stage self-hosting fixpoint + `./uxl-run.sh` PASS `docs/evidence/multiplatform-native-qual-20261217/RECEIPT.md`; Spark parity in `intel-unified-qual-202612` & `q36-tile-t2-20261217`) |
 | NVIDIA GB10 Blackwell (`sm_121`) | Zero-CUDA `/dev/nvidia0` + `ΩIR -> SM121` | Tier-1 Native | `HOST_VERIFIED` in CPU gates; `PHYSICAL_SILICON` only in authorized GB10 windows |
 | NVIDIA RTX 5090 (`sm_120`) | `TargetDesc` + Tier-0 SPIR-V fallback | Tier-0 / Planned T1 | `HOST_VERIFIED` / `PHYSICAL_SILICON=NOT_RUN` |
 | AMD MI300X (`gfx942`) & Strix Halo (`gfx1151`) | `/dev/kfd` HSACO + `TargetDesc` | Tier-1 / Tier-0 | `HOST_VERIFIED` (`card.tsv` prior MI300X receipt); local `PHYSICAL_SILICON=NOT_RUN` |

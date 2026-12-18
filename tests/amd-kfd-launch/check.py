@@ -45,6 +45,16 @@ def card_rows(path):
     return rows
 
 
+def select_host_omc():
+    system = platform.system().lower()
+    arch = platform.machine().lower()
+    if system == "darwin" and arch in ("arm64", "aarch64"):
+        return ROOT / "seed/out/omc-macos", "a64macos"
+    if system == "linux" and arch in ("x86_64", "amd64"):
+        return ROOT / "seed/out/omc-x86_64", "x86linux"
+    return ROOT / "seed/out/omc", "a64linux"
+
+
 def omc_runs(omc):
     try:
         proc = subprocess.run(
@@ -55,21 +65,20 @@ def omc_runs(omc):
             timeout=90,
         )
     except OSError as exc:
-        return False, "cannot execute seed/out/omc (%s)" % exc
+        return False, "cannot execute %s (%s)" % (omc.name, exc)
     except subprocess.TimeoutExpired:
-        return False, "seed/out/omc timed out"
+        return False, "%s timed out" % omc.name
     err = proc.stderr.decode("utf-8", "replace").strip()
     if proc.returncode != 0 or not proc.stdout.startswith(b"\x7fELF"):
-        return False, "seed/out/omc exit %s (%s)" % (proc.returncode, err or "no ELF output")
-    return True, "seed/out/omc executed (%d byte program)" % len(proc.stdout)
+        return False, "%s exit %s (%s)" % (omc.name, proc.returncode, err or "no ELF output")
+    return True, "%s executed (%d byte program)" % (omc.name, len(proc.stdout))
 
 
 def enable_hint(system, arch):
     return (
-        "omc is an aarch64 Linux binary and cannot run on %s/%s. "
-        "On x86 Linux: sudo apt-get install qemu-user-static binfmt-support, "
-        "mount binfmt_misc, and register /usr/lib/binfmt.d/qemu-aarch64.conf "
-        "so the kernel runs qemu-aarch64. On Windows, use WSL with that binfmt setup."
+        "No runnable native omc found for %s/%s (expected seed/out/omc on Linux aarch64, "
+        "seed/out/omc-x86_64 on Linux x86_64, or seed/out/omc-macos on macOS arm64). "
+        "On Windows, run inside WSL 2."
         % (system, arch)
     )
 
@@ -138,7 +147,7 @@ def main():
         )
         skipped += 2
 
-    omc = ROOT / "seed/out/omc"
+    omc, host_target = select_host_omc()
     ok, detail = omc_runs(omc)
     print("OMC %s sha256=%s" % (detail, sha256_file(omc) if omc.is_file() else "MISSING"), flush=True)
     if not ok:
@@ -165,29 +174,99 @@ def main():
     )
 
     parent = Path(tempfile.mkdtemp(prefix="uxl-level2-"))
-    gate = parent / "gate"
-    blob = b"om2\n" + (ROOT / "seed/ng/sha256.om").read_bytes() + (ROOT / "gpu/amd/gate.om").read_bytes()
-    proc = subprocess.run(
-        [str(omc)],
-        input=blob,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=180,
-    )
-    if proc.returncode != 0 or not proc.stdout:
-        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
-        print("FAIL building gpu/amd/gate.om exit %s" % proc.returncode, flush=True)
-        print("LEVEL2_COUNTS pass=0 fail=1 skip=%d" % skipped, flush=True)
-        return 1
-    gate.write_bytes(proc.stdout)
-    gate.chmod(0o700)
     scratch = parent / "work"
-    print("LEVEL2 rebuild start", flush=True)
-    code, _lines = stream([str(gate), str(omc), str(scratch)], ROOT)
-    if code != 0:
-        print("FAIL gpu/amd gate exit %s" % code, flush=True)
-        print("LEVEL2_COUNTS pass=0 fail=1 skip=%d" % skipped, flush=True)
-        return 1
+    scratch.mkdir(parents=True, exist_ok=True)
+    print("LEVEL2 rebuild start (host_target=%s)" % host_target, flush=True)
+
+    if host_target == "a64linux":
+        gate = parent / "gate"
+        blob = b"om2\n" + (ROOT / "seed/ng/sha256.om").read_bytes() + (ROOT / "gpu/amd/gate.om").read_bytes()
+        proc = subprocess.run(
+            [str(omc)],
+            input=blob,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=180,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+            print("FAIL building gpu/amd/gate.om exit %s" % proc.returncode, flush=True)
+            print("LEVEL2_COUNTS pass=0 fail=1 skip=%d" % skipped, flush=True)
+            return 1
+        gate.write_bytes(proc.stdout)
+        gate.chmod(0o700)
+        code, _lines = stream([str(gate), str(omc), str(scratch)], ROOT)
+        if code != 0:
+            print("FAIL gpu/amd gate exit %s" % code, flush=True)
+            print("LEVEL2_COUNTS pass=0 fail=1 skip=%d" % skipped, flush=True)
+            return 1
+    else:
+        launch_files = [
+            "gpu/amd/kfd/launch/common.om",
+            "gpu/amd/kfd/launch/elf.om",
+            "gpu/amd/kfd/launch/device.om",
+            "gpu/amd/kfd/launch/dispatch.om",
+            "gpu/amd/kfd/launch/plan.om",
+            "gpu/amd/kfd/launch/main.om",
+            "gpu/amd/kfd/cli.om",
+        ]
+        launch_body = b"".join((ROOT / p).read_bytes() for p in launch_files)
+        p_lx = subprocess.run(
+            [str(omc)],
+            input=b"target x86linux\nom2\n" + launch_body,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=180,
+        )
+        if p_lx.returncode != 0 or not p_lx.stdout:
+            sys.stderr.write(p_lx.stderr.decode("utf-8", "replace"))
+            print("FAIL building launch-x86 exit %s" % p_lx.returncode, flush=True)
+            print("LEVEL2_COUNTS pass=0 fail=1 skip=%d" % skipped, flush=True)
+            return 1
+        (scratch / "launch-x86.1").write_bytes(p_lx.stdout)
+
+        hsaco_src = (ROOT / "gpu/amd/gfx942/hsaco.om").read_text(encoding="utf-8")
+        if host_target == "a64macos":
+            hsaco_build = "target a64macos\n" + hsaco_src.replace(
+                "lf = memfd labname 0 len labname 0",
+                "lf = fopen labname 0 len labname 578 384\nz_u1 = unlink labname 0 len labname",
+            ).replace(
+                "ff = memfd fmtname 0 len fmtname 0",
+                "ff = fopen fmtname 0 len fmtname 578 384\nz_u2 = unlink fmtname 0 len fmtname",
+            )
+        else:
+            hsaco_build = "target x86linux\n" + hsaco_src
+        p_hs = subprocess.run(
+            [str(omc)],
+            input=hsaco_build.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=180,
+        )
+        if p_hs.returncode != 0 or not p_hs.stdout:
+            sys.stderr.write(p_hs.stderr.decode("utf-8", "replace"))
+            print("FAIL building hsaco emitter exit %s" % p_hs.returncode, flush=True)
+            print("LEVEL2_COUNTS pass=0 fail=1 skip=%d" % skipped, flush=True)
+            return 1
+        hsaco_bin = parent / "hsaco"
+        hsaco_bin.write_bytes(p_hs.stdout)
+        hsaco_bin.chmod(0o700)
+        for kind, name, _digest in pinned:
+            if kind != "obj":
+                continue
+            r = subprocess.run(
+                [str(hsaco_bin), str(ROOT / "gpu/amd/gfx942" / (name + ".isa"))],
+                cwd=str(scratch),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            if r.returncode != 0:
+                sys.stderr.write(r.stderr.decode("utf-8", "replace"))
+                print("FAIL emitting %s.hsaco exit %s" % (name, r.returncode), flush=True)
+                print("LEVEL2_COUNTS pass=0 fail=1 skip=%d" % skipped, flush=True)
+                return 1
+            (scratch / (name + ".hsaco")).write_bytes(r.stdout)
 
     passed = 0
     failed = 0

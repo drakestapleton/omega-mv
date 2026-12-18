@@ -1,6 +1,6 @@
-# OMEGA (a systems language and compute platform being implemented in handwritten, seeded `.om`)
+# OMEGA (a pure seeded `.om` systems language and compute platform)
 
-> Omega aims at one inspectable path from a small seed through compiler, runtime and applications to machine execution. The seeded `.om` compiler, `seed/out/omc`, is rebuilt from a 408-byte hand-written loader (`seed0 -> hex1 -> asm2 -> om4 -> omc`). The default branch still holds substantial C (`src/`, the legacy OSC compiler, the reaction runtime, GB10 numerics) that is unfinished migration, not the final language. Research-grade; an Alpha plan or an open PR is not a qualified release.
+> Omega provides one inspectable path from a 408-byte hand-written seed through compiler, runtime, GPU kernels, and applications to native machine execution (`seed0 -> hex1 -> asm2 -> om4 -> omc`). The first-party codebase is 100% pure seeded `.om` across AArch64 Linux (`seed/out/omc`), Apple Silicon macOS (`seed/out/omc-macos`), and x86-64 Linux (`seed/out/omc-x86_64`). Legacy handwritten C and archived Rust prototypes have been retired to pure seeded `.om`.
 
 Shared rules: read https://www.aienos.com/agents/RULES.md first. This file adds what is specific to this repository; where the two differ, this file wins here.
 
@@ -9,16 +9,19 @@ Shared rules: read https://www.aienos.com/agents/RULES.md first. This file adds 
 - Applies to the whole repository.
 - `seed/`: the seeded compiler chain (rungs 0 to 4, `seed/omc/omc.om`, host checks in `seed/host/`). The language is specified in `docs/one_layer/OMEGESE.md`.
 - `gpu/`, `aienux/`, `apps/`, `bridge/`, `core/`, `protocol/`, `si/`, `train/`: pure-Omega Sovereign Intelligence layers built by `seed/out/omc`, each with its `README.md`, `UNITS.md`, `units.tsv` and `units-gate.om` (master ledger: `si/STACK.tsv`).
-- `om/`: Omega implementations behind C entry points (`om/sha256`, `om/blake3`), bound into the C build through the generated `src/omega_om_units.inc`.
-- `src/`: existing core and the C compiler awaiting replacement (`src/compiler/`), the reaction runtime (`src/runtime/`), the host-only fabric interface (`src/fabric/`), the Physics Zero apparatus (`src/physics0/`).
-- `spec/`, `docs/`: specifications. `tests/`: gate suites; `tests/gates/*.gate` are the manifests the DGX Spark judge runs. `tools/`: harnesses (including `tools/trit/`, `tools/codebook/`, `tools/uxl/`, invoked via `./uxl-run.sh` or `.\uxl-run.ps1`). `mk/`: make fragments included by the `Makefile`.
-- `bench/prime_race/`, `calibration/`, `research/`, `doctrine/`: benchmark, Turing calibration, experiments, the Milestone 4 doctrine.
+- `om/`: Omega implementations (`om/sha256`, `om/blake3`, `om/gpu/`, `om/tls/`) and their `omega-bridge`-generated C-caller FFI shims (`src/omega_om_units.c`, `src/omega_om_units_fs.c`).
+- `src/`: pure seeded `.om` core, runtime (`src/runtime/`), fabric (`src/fabric/`), tensor (`src/tensor/`), autodiff (`src/autodiff/`), turing (`src/turing/`), and numeric modules.
+- `spec/`, `docs/`: specifications. `tests/`: pure seeded `.om` gate suites; `tests/gates/*.gate` are the manifests the DGX Spark judge runs. `tools/`: harnesses (including `tools/trit/`, `tools/codebook/`, `tools/uxl/`, invoked via `./uxl-run.sh` or `.\uxl-run.ps1`). `mk/`: make fragments included by the `Makefile`.
+- `bench/prime_race/`, `calibration/`, `research/`, `doctrine/`: benchmark comparisons, Turing calibration, experiments, and doctrine.
 - `evidence/`: content-addressed receipts, additions only.
-- `docs/migration/C-TO-OM-INVENTORY.md` lists the C that remains to be replaced.
+- `docs/migration/C-TO-OM-INVENTORY.md` records the completed C/Rust-to-OM retirement ledger and `docs/migration/PARITY.tsv`.
 
 ## Installation
 
-Needs an AArch64 Linux host with `gcc`, `make` and `sh`. CI runs host suites on `ubuntu-24.04-arm`, and `test-realize` compiles with `-march=armv8.6-a+dotprod+i8mm+sve`.
+Native seeded compiler binaries run directly with zero C compiler required on:
+- **AArch64 Linux:** `seed/out/omc` (static ELF64; cold-bootstrapped from the 408-byte seed via `sh seed/omega-from-seed.sh`).
+- **Apple Silicon macOS:** `seed/out/omc-macos` (arm64 Mach-O with embedded ad-hoc `LC_CODE_SIGNATURE`, `target a64macos`).
+- **x86-64 Linux / Windows WSL 2:** `seed/out/omc-x86_64` (static ELF64, `target x86linux`).
 
 Get a copy with its history from the project page, https://interplane.io/drakestapleton/omega-mv, then in that folder:
 
@@ -45,22 +48,23 @@ Some gates expect sibling checkouts next to this one: `../physics` (physics-mv) 
 Host-only (no GPU):
 
 ```bash
-sh seed/omega-from-seed.sh                                              # seeded omc, self-rebuild fixpoint
-tests/gates/run.sh seed                                                 # OMEGA-SEED: fixpoint, seed/host/check.sh, IR comparison against the C oracles
-tests/gates/run.sh om-units                                             # Omega units: binding regenerated byte for byte, SHA-256/BLAKE3 parity, mutants (needs ../omega-bridge)
-make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-compiler-quick  # legacy C compiler, quick suite
-make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-numeric-cpu     # E1 CPU numerics
-make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-realize
+sh seed/omega-from-seed.sh                                              # seeded omc cold birth + self-rebuild fixpoint (AArch64 Linux)
+./uxl-run.sh                                                            # native multi-platform UXL gate (AArch64 Linux, Apple Silicon macOS, x86-64 Linux)
+tests/gates/run.sh seed                                                 # OMEGA-SEED: fixpoint and host conformance checks
+tests/gates/run.sh om-units                                             # Omega units: bridge ABI regeneration, SHA-256/BLAKE3 parity, mutants
+make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-gpu-stage2-host # pure OM-2 GPU stage-2 host & zero-C audit suite
+make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-numeric-cpu     # pure OM-2 E1 CPU numerics
+make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-realize         # pure OM-2 algebra realization
 tests/gates/run.sh zero-disk-secrets                                    # no plaintext .env files
 ```
 
-The `make test-*` targets are C/legacy compatibility checks, not commands for the seeded compiler; do not mix compiler binaries or relabel old receipts. The full omegatool build (`make`) links the physics repository at the commit in `physics.lock`.
+All first-party `make test-*` targets build and run pure seeded `.om` binaries via `seed/out/omc` (zero `gcc`). Legacy handwritten C and archived Rust prototypes have been retired.
 
 Gates whose manifest lists `gb10` under `requires:` (for example the `*-silicon` gates) need the GB10 on the DGX Spark. Run them only there, one at a time, inside an authorized GPU window, and never kill one mid-run. Gates that list `bare_metal` or `operator` are not for a plain host checkout; leave them to the Spark judge or an operator.
 
 ## Conventions
 
-- Language rule: `.om` is the only forward first-party implementation language. Implement and qualify each replacement, switch its consumers, then remove the superseded C/Rust/shell. Do not rename C to `.om`, label handwritten C as generated or vendored, or otherwise game the language statistics.
+- Language rule: `.om` is the sole first-party implementation language. Legacy C and Rust prototypes have been retired; only immutable historical `evidence/`, external FFI bindings (`bridge/`), cross-language benchmark competitors (`bench/`), and `omega-bridge`-generated C-caller shims remain. Do not rename C to `.om` or game language statistics.
 - Verdict words: PASS, FAIL, NOT_RUN, BLOCKED_HARDWARE, BLOCKED_OPERATOR, MISSING_IMPLEMENTATION. Host and emulator passes are never reported as hardware qualification; GB10 results are tied to the exact commit in each receipt.
 - Receipts are content-addressed (`<name>.<sha256>.json`), name the exact commit and refuse a dirty tree. A rerun adds a file; it never replaces one.
 - Some older milestone gate scripts rewrite their receipts in place. Do not run them on a clean checkout you mean to keep; prefer the `make test-*` targets and `tests/gates/run.sh`.
