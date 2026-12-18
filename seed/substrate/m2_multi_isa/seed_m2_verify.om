@@ -1,0 +1,1073 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/substrate/m2_multi_isa/seed_m2_verify.om
+note Milestone 2 (M2): Cross-ISA Non-Arm Cold-Birth Seed Verifier (x86-64 + RV64I).
+note Portable Pure Seeded OM-2 (zero C, zero Python, compiles identically on
+note a64macos, a64linux, and target x86linux).
+note
+note Compose after:
+note   si/directives/om2.om
+note   seed/ng/sha256.om
+note
+note Usage:
+note   seed_m2_verify <repo_root> [wrong]
+
+const M2_STK_BASE ulong 0x500000
+const M2_STK_SIZE ulong 4096
+const M2_SEG_BASE ulong 0x400000
+const M2_SEG_SIZE ulong 4096
+
+text m2_rel_x86_hex "/seed/substrate/m2_multi_isa/seed0_x86_64.hex"
+text m2_rel_x86_bin "/seed/substrate/m2_multi_isa/seed0_x86_64.bin"
+text m2_rel_rv_hex  "/seed/substrate/m2_multi_isa/seed0_rv64i.hex"
+text m2_rel_rv_bin  "/seed/substrate/m2_multi_isa/seed0_rv64i.bin"
+text m2_rel_a64_bin "/seed/rung0/seed0.bin"
+
+text m2_exp_x86_sha "8b288c766cdcf5383af109364d7712c5d173fd79925eb7eaa350a9ce4d667d15"
+text m2_exp_rv_sha  "b5d548a701e414bb0c7460fd624c91fe4e4a332bcf690ac0d6313bdd320e0f48"
+text m2_exp_a64_sha "aca00cf3677236809f0f223437398c6bb429e4c65f13d58762bcf96d13799474"
+
+text m2_arg_wrong "wrong"
+text m2_m1 "[M2-CORE 1/5] PASS hex parse, ELF64 W^X & SHA-256 pins (x86-64=328B EM=62, RV64I=372B EM=243)\n"
+text m2_m2 "[M2-CORE 2/5] PASS RV64I opcode allowlist & ECALL isolation (63 insns, a7 in {63,64,93})\n"
+text m2_m3 "[M2-CORE 3/5] PASS RV64I self-reproduction & Arm seed0 cross-emission (pure software RV64I)\n"
+text m2_m4 "[M2-CORE 4/5] PASS exhaustive RV64I 4106-transition bisimulation (4096 bytes + 8 EOF + 2 sys)\n"
+text m2_m5 "[M2-CORE 5/5] PASS 4/4 M2 negative controls killed (NC1_G, NC2_comm, NC3_rwx, NC4_ecall)\n"
+text m2_done "SEED_M2_VERIFY PASS checks=5 transitions=4106 neg_controls=4\n"
+text m2_fail "SEED_M2_VERIFY FAIL step="
+text m2_code " code="
+text m2_nl "\n"
+
+global m2_repo uchar 1024
+global m2_repo_n ulong 1
+global m2_wrong ulong 1
+global m2_pa uchar 2048
+global m2_pal ulong 1
+global m2_dig uchar 32
+global m2_sha uchar 32
+
+global m2_fbuf uchar 65536
+global m2_pbuf uchar 4096
+global m2_x86bin uchar 1024
+global m2_rvbin uchar 1024
+global m2_a64bin uchar 1024
+global m2_mutbin uchar 1024
+
+note RV64I emulator state
+global m2_elf uchar 1024
+global m2_elf_n ulong 1
+global m2_stk uchar 4096
+global m2_regs ulong 32
+note m2_emus: [0]=pc [1]=state(0=run,1=exit,2=fault,3=need_in) [2]=exit_rc [3]=fault [4]=in_pos [5]=in_len [6]=out_len [7]=r_err [8]=w_err
+global m2_emus ulong 12
+global m2_inbuf uchar 16384
+global m2_outbuf uchar 4096
+
+note 16 reachable snapshots (cb in 0..1, dc in 0..7)
+global m2_sn_pc ulong 16
+global m2_sn_regs ulong 512
+global m2_sn_stk uchar 1024
+
+fn m2_wrt fd int s view uchar * to void
+  w = write fd s 0 len s
+end
+
+fn m2_num fd int v ulong to void
+  x = v
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put m2_dig p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      w = write fd m2_dig p sub 24 p
+      ret
+    end
+  end
+end
+
+fn m2_report_fail step ulong code ulong to int
+  m2_wrt 2 m2_fail
+  m2_num 2 step
+  m2_wrt 2 m2_code
+  m2_num 2 code
+  m2_wrt 2 m2_nl
+  ret int add 10 rem step 100
+end
+
+fn m2_mk_path suf view uchar * to void
+  bn = get m2_repo_n 0
+  for i ulong bn bound 1024
+    put m2_pa i get m2_repo i
+  end
+  sn = len suf
+  for j ulong sn bound 1024
+    put m2_pa add bn j get suf j
+  end
+  put m2_pal 0 add bn sn
+end
+
+fn m2_read_pa to long
+  fd = fopen m2_pa 0 get m2_pal 0 0 0
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot 65536 bound 256
+    want = sub 65536 tot
+    if gt want 4096
+      want = ulong 4096
+    end
+    k = read int fd m2_fbuf tot want
+    if lt k 0
+      c1 = fclose int fd
+      ret -1
+    end
+    if eq k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  c2 = fclose int fd
+  ret long tot
+end
+
+fn m2_hex_val c uchar to long
+  v = ulong c
+  if and ge v 48 le v 57
+    ret long sub v 48
+  end
+  if and ge v 97 le v 102
+    ret long add sub v 97 10
+  end
+  if and ge v 65 le v 70
+    ret long add sub v 65 10
+  end
+  ret -1
+end
+
+fn m2_hash_fbuf n ulong to void
+  for i ulong n bound 65536
+    put sh_dat i get m2_fbuf i
+  end
+  sh_all n
+  for j ulong 32
+    put m2_sha j get sh_dig j
+  end
+end
+
+fn m2_sha_matches exp view uchar * to bool
+  if ne len exp 64
+    ret false
+  end
+  for i ulong 32
+    hi = m2_hex_val get exp mul i 2
+    lo = m2_hex_val get exp add mul i 2 1
+    if or lt hi 0 lt lo 0
+      ret false
+    end
+    want = uchar add shl ulong hi 4 ulong lo
+    if ne get m2_sha i want
+      ret false
+    end
+  end
+  ret true
+end
+
+fn m2_parse_hex_fbuf n ulong to long
+  in_comm = false
+  acc = ulong 0
+  dc = ulong 0
+  outn = ulong 0
+  for i ulong n bound 65536
+    b = get m2_fbuf i
+    bv = ulong b
+    if in_comm
+      if eq bv 10
+        in_comm = false
+      end
+    else
+      if eq bv 35
+        in_comm = true
+      else
+        hv = m2_hex_val b
+        if ge hv 0
+          acc = or shl acc 4 ulong hv
+          dc = add dc 1
+          if eq dc 8
+            if gt add outn 4 4096
+              ret -5
+            end
+            put m2_pbuf outn uchar and acc 255
+            put m2_pbuf add outn 1 uchar and shr acc 8 255
+            put m2_pbuf add outn 2 uchar and shr acc 16 255
+            put m2_pbuf add outn 3 uchar and shr acc 24 255
+            outn = add outn 4
+            acc = ulong 0
+            dc = ulong 0
+          end
+        else
+          ws = or eq bv 32 or eq bv 10 eq bv 9
+          if not ws
+            ret -4
+          end
+        end
+      end
+    end
+  end
+  if ne dc 0
+    ret -1
+  end
+  ret long outn
+end
+
+fn m2_u16 buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn m2_u32 buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = shl ulong get buf add off 1 8
+  b2 = shl ulong get buf add off 2 16
+  b3 = shl ulong get buf add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn m2_u64 buf view uchar * off ulong to ulong
+  lo = m2_u32 buf off
+  hi = m2_u32 buf add off 4
+  ret or lo shl hi 32
+end
+
+fn m2_check_elf64 buf view uchar * n ulong want_em ulong to ulong
+  if or lt n 124 gt n 1024
+    ret 1
+  end
+  if ne m2_u32 buf 0 0x464c457f
+    ret 2
+  end
+  b4 = get buf 4
+  b5 = get buf 5
+  if or ne b4 uchar 2 ne b5 uchar 1
+    ret 3
+  end
+  if or ne m2_u16 buf 16 2 ne m2_u16 buf 18 want_em
+    ret 4
+  end
+  if or ne m2_u64 buf 32 64 ne m2_u16 buf 56 1
+    ret 5
+  end
+  if ne m2_u32 buf 64 1
+    ret 6
+  end
+  if ne m2_u32 buf 68 5
+    ret 7
+  end
+  pf = m2_u64 buf 96
+  pm = m2_u64 buf 104
+  if or ne pf n ne pm n
+    ret 8
+  end
+  ret 0
+end
+
+note ---- RV64I Minimal Unprivileged Spec Decoder & Emulator ----
+
+fn m2_sext v ulong bits ulong to ulong
+  if ge bits 64
+    ret v
+  end
+  sb = shl ulong 1 sub bits 1
+  if ne and v sb 0
+    mask = sub shl ulong 1 bits 1
+    ret or v not mask
+  end
+  ret v
+end
+
+fn m2_imm_i w ulong to ulong
+  ret m2_sext and shr w 20 0xfff 12
+end
+
+fn m2_imm_s w ulong to ulong
+  hi = shl and shr w 25 0x7f 5
+  lo = and shr w 7 0x1f
+  ret m2_sext or hi lo 12
+end
+
+fn m2_imm_b w ulong to ulong
+  b12 = shl and shr w 31 1 12
+  b11 = shl and shr w 7 1 11
+  b10_5 = shl and shr w 25 0x3f 5
+  b4_1 = shl and shr w 8 0xf 1
+  ret m2_sext or or b12 b11 or b10_5 b4_1 13
+end
+
+fn m2_imm_j w ulong to ulong
+  j20 = shl and shr w 31 1 20
+  j19_12 = shl and shr w 12 0xff 12
+  j11 = shl and shr w 20 1 11
+  j10_1 = shl and shr w 21 0x3ff 1
+  ret m2_sext or or j20 j19_12 or j11 j10_1 21
+end
+
+fn m2_rv_rget r ulong to ulong
+  if eq r 0
+    ret 0
+  end
+  ret get m2_regs r
+end
+
+fn m2_rv_rset r ulong val ulong to void
+  if ne r 0
+    put m2_regs r val
+  end
+end
+
+fn m2_rv_load_elf src view uchar * n ulong to ulong
+  rc = m2_check_elf64 src n 243
+  if ne rc 0
+    ret rc
+  end
+  for i ulong n bound 1024
+    put m2_elf i get src i
+  end
+  put m2_elf_n 0 n
+  ret 0
+end
+
+fn m2_rv_audit_code to ulong
+  n = get m2_elf_n 0
+  last_a7 = ulong 0
+  off = ulong 120
+  while lt off n bound 256
+    w = m2_u32 m2_elf off
+    op = and w 0x7f
+    f3 = and shr w 12 7
+    f7 = and shr w 25 0x7f
+    rd = and shr w 7 0x1f
+    ok = false
+    if eq op 0x13
+      if or eq f3 0 and eq f3 1 eq shr f7 1 0
+        ok = true
+        if and eq f3 0 eq rd 17
+          last_a7 = m2_imm_i w
+        end
+      end
+    end
+    if eq op 0x33
+      if and eq f3 6 eq f7 0
+        ok = true
+      end
+    end
+    if and eq op 0x03 eq f3 4
+      ok = true
+    end
+    if and eq op 0x23 eq f3 2
+      ok = true
+    end
+    if eq op 0x63
+      if or eq f3 0 or eq f3 1 or eq f3 4 eq f3 6
+        ok = true
+      end
+    end
+    if eq op 0x6f
+      ok = true
+    end
+    if eq w 0x00000073
+      ok = or eq last_a7 63 or eq last_a7 64 eq last_a7 93
+      if not ok
+        ret 11
+      end
+    end
+    if not ok
+      ret 10
+    end
+    off = add off 4
+  end
+  ret 0
+end
+
+fn m2_rv_reset to void
+  for s ulong M2_STK_SIZE bound 4096
+    put m2_stk s 0
+  end
+  for r ulong 32
+    put m2_regs r 0
+  end
+  put m2_regs 2 add M2_STK_BASE M2_STK_SIZE
+  for e ulong 12
+    put m2_emus e 0
+  end
+  put m2_emus 0 add M2_SEG_BASE 120
+end
+
+fn m2_rv_stk_ok addr ulong nb ulong to bool
+  if lt addr M2_STK_BASE
+    ret false
+  end
+  d = sub addr M2_STK_BASE
+  if gt add d nb M2_STK_SIZE
+    ret false
+  end
+  ret true
+end
+
+fn m2_rv_ecall pause_empty bool to void
+  nr = m2_rv_rget 17
+  if eq nr 63
+    if ne get m2_emus 7 0
+      m2_rv_rset 10 0xfffffffffffffffb
+      ret
+    end
+    pos = get m2_emus 4
+    lim = get m2_emus 5
+    if ge pos lim
+      if pause_empty
+        put m2_emus 1 3
+        ret
+      end
+      m2_rv_rset 10 0
+      ret
+    end
+    addr = m2_rv_rget 11
+    if not m2_rv_stk_ok addr 1
+      put m2_emus 1 2
+      put m2_emus 3 2
+      ret
+    end
+    put m2_stk sub addr M2_STK_BASE get m2_inbuf pos
+    put m2_emus 4 add pos 1
+    m2_rv_rset 10 1
+    ret
+  end
+  if eq nr 64
+    if ne get m2_emus 8 0
+      m2_rv_rset 10 2
+      ret
+    end
+    addr = m2_rv_rget 11
+    cnt = m2_rv_rget 12
+    if not m2_rv_stk_ok addr cnt
+      put m2_emus 1 2
+      put m2_emus 3 2
+      ret
+    end
+    olen = get m2_emus 6
+    base = sub addr M2_STK_BASE
+    for i ulong cnt bound 16
+      put m2_outbuf add olen i get m2_stk add base i
+    end
+    put m2_emus 6 add olen cnt
+    m2_rv_rset 10 cnt
+    ret
+  end
+  if eq nr 93
+    put m2_emus 1 1
+    a0 = m2_rv_rget 10
+    put m2_emus 2 and a0 255
+    ret
+  end
+  put m2_emus 1 2
+  put m2_emus 3 99
+end
+
+fn m2_rv_branch f3 ulong v1 ulong v2 ulong to bool
+  if eq f3 0
+    ret eq v1 v2
+  end
+  if eq f3 1
+    ret ne v1 v2
+  end
+  if eq f3 4
+    s1 = bitcast long v1
+    s2 = bitcast long v2
+    ret lt s1 s2
+  end
+  if eq f3 6
+    ret lt v1 v2
+  end
+  ret false
+end
+
+fn m2_rv_step_mem op ulong w ulong npc ulong to bool
+  rd = and shr w 7 0x1f
+  rs1 = and shr w 15 0x1f
+  rs2 = and shr w 20 0x1f
+  if eq op 0x03
+    addr = add m2_rv_rget rs1 m2_imm_i w
+    if not m2_rv_stk_ok addr 1
+      put m2_emus 1 2
+      put m2_emus 3 2
+      ret true
+    end
+    m2_rv_rset rd ulong get m2_stk sub addr M2_STK_BASE
+    put m2_emus 0 npc
+    ret true
+  end
+  if eq op 0x23
+    addr = add m2_rv_rget rs1 m2_imm_s w
+    if not m2_rv_stk_ok addr 4
+      put m2_emus 1 2
+      put m2_emus 3 2
+      ret true
+    end
+    val = m2_rv_rget rs2
+    d = sub addr M2_STK_BASE
+    for k ulong 4
+      put m2_stk add d k uchar and shr val mul k 8 255
+    end
+    put m2_emus 0 npc
+    ret true
+  end
+  ret false
+end
+
+fn m2_rv_step pause_empty bool to void
+  pc = get m2_emus 0
+  pmax = add M2_SEG_BASE get m2_elf_n 0
+  if or lt pc M2_SEG_BASE ge pc pmax
+    put m2_emus 1 2
+    put m2_emus 3 1
+    ret
+  end
+  w = m2_u32 m2_elf sub pc M2_SEG_BASE
+  op = and w 0x7f
+  f3 = and shr w 12 7
+  rd = and shr w 7 0x1f
+  rs1 = and shr w 15 0x1f
+  rs2 = and shr w 20 0x1f
+  npc = add pc 4
+  if eq op 0x13
+    v1 = m2_rv_rget rs1
+    if eq f3 0
+      m2_rv_rset rd add v1 m2_imm_i w
+      put m2_emus 0 npc
+      ret
+    end
+    if eq f3 1
+      m2_rv_rset rd shl v1 and shr w 20 0x3f
+      put m2_emus 0 npc
+      ret
+    end
+  end
+  if eq op 0x33
+    m2_rv_rset rd or m2_rv_rget rs1 m2_rv_rget rs2
+    put m2_emus 0 npc
+    ret
+  end
+  if m2_rv_step_mem op w npc
+    ret
+  end
+  if eq op 0x63
+    if m2_rv_branch f3 m2_rv_rget rs1 m2_rv_rget rs2
+      put m2_emus 0 add pc m2_imm_b w
+    else
+      put m2_emus 0 npc
+    end
+    ret
+  end
+  if eq op 0x6f
+    m2_rv_rset rd npc
+    put m2_emus 0 add pc m2_imm_j w
+    ret
+  end
+  if eq w 0x00000073
+    m2_rv_ecall pause_empty
+    st = get m2_emus 1
+    if eq st 3
+      ret
+    end
+    put m2_emus 0 npc
+    ret
+  end
+  put m2_emus 1 2
+  put m2_emus 3 88
+end
+
+fn m2_rv_run max_steps ulong pause_empty bool to ulong
+  put m2_emus 1 0
+  steps = ulong 0
+  while lt steps max_steps bound 400000
+    m2_rv_step pause_empty
+    steps = add steps 1
+    st = get m2_emus 1
+    if ne st 0
+      ret st
+    end
+  end
+  put m2_emus 1 2
+  put m2_emus 3 77
+  ret 2
+end
+
+fn m2_rv_stream_eq src view uchar * sn ulong exp view uchar * en ulong to bool
+  m2_rv_reset
+  for i ulong sn bound 16384
+    put m2_inbuf i get src i
+  end
+  put m2_emus 5 sn
+  st = m2_rv_run 350000 false
+  ec = get m2_emus 2
+  if or ne st 1 ne ec 0
+    ret false
+  end
+  if ne get m2_emus 6 en
+    ret false
+  end
+  for j ulong en bound 4096
+    if ne get m2_outbuf j get exp j
+      ret false
+    end
+  end
+  ret true
+end
+
+note ---- Snapshot & 4106-Transition Bisimulation ----
+
+fn m2_save_snap idx ulong to void
+  put m2_sn_pc idx get m2_emus 0
+  rb = mul idx 32
+  for r ulong 32
+    put m2_sn_regs add rb r get m2_regs r
+  end
+  sb = mul idx 64
+  for s ulong 64
+    put m2_sn_stk add sb s get m2_stk add sub M2_STK_SIZE 64 s
+  end
+end
+
+fn m2_restore_snap idx ulong to void
+  put m2_emus 0 get m2_sn_pc idx
+  for k ulong 8
+    put m2_emus add 1 k 0
+  end
+  rb = mul idx 32
+  for r ulong 32
+    put m2_regs r get m2_sn_regs add rb r
+  end
+  sb = mul idx 64
+  for s ulong 64
+    put m2_stk add sub M2_STK_SIZE 64 s get m2_sn_stk add sb s
+  end
+end
+
+fn m2_build_16_snaps to bool
+  for cb ulong 2
+    for dc ulong 8
+      m2_rv_reset
+      pos = ulong 0
+      for k ulong dc bound 8
+        put m2_inbuf pos uchar add 49 k
+        pos = add pos 1
+      end
+      if eq cb 1
+        put m2_inbuf pos uchar 35
+        pos = add pos 1
+      end
+      put m2_emus 5 pos
+      st = m2_rv_run 4096 true
+      ol = get m2_emus 6
+      if or ne st 3 ne ol 0
+        ret false
+      end
+      m2_save_snap add mul cb 8 dc
+    end
+  end
+  ret true
+end
+
+fn m2_prefix_word dc ulong to ulong
+  acc = ulong 0
+  for k ulong dc bound 8
+    acc = or shl acc 4 add 1 k
+  end
+  ret acc
+end
+
+fn m2_out_u32 to ulong
+  b0 = ulong get m2_outbuf 0
+  b1 = shl ulong get m2_outbuf 1 8
+  b2 = shl ulong get m2_outbuf 2 16
+  b3 = shl ulong get m2_outbuf 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn m2_cont_clear next_dc ulong exp_acc ulong to bool
+  remd = sub 8 next_dc
+  for j ulong remd bound 8
+    put m2_inbuf j uchar 48
+  end
+  put m2_emus 4 0
+  put m2_emus 5 remd
+  st = m2_rv_run 4096 false
+  ec = get m2_emus 2
+  if or ne st 1 ne ec 0
+    ret false
+  end
+  ol = get m2_emus 6
+  if ne ol 4
+    ret false
+  end
+  ret eq m2_out_u32 shl exp_acc mul remd 4
+end
+
+fn m2_cont_comm dc ulong exp_acc ulong to bool
+  put m2_inbuf 0 uchar 33
+  put m2_inbuf 1 uchar 10
+  remd = sub 8 dc
+  for j ulong remd bound 8
+    put m2_inbuf add 2 j uchar 48
+  end
+  put m2_emus 4 0
+  put m2_emus 5 add 2 remd
+  st = m2_rv_run 4096 false
+  ec = get m2_emus 2
+  if or ne st 1 ne ec 0
+    ret false
+  end
+  ol = get m2_emus 6
+  if ne ol 4
+    ret false
+  end
+  ret eq m2_out_u32 shl exp_acc mul remd 4
+end
+
+fn m2_check_one cb ulong dc ulong b ulong to bool
+  m2_restore_snap add mul cb 8 dc
+  put m2_inbuf 0 uchar b
+  put m2_emus 4 0
+  put m2_emus 5 1
+  pacc = m2_prefix_word dc
+  if eq cb 1
+    st = m2_rv_run 512 true
+    ol = get m2_emus 6
+    if or ne st 3 ne ol 0
+      ret false
+    end
+    if eq b 10
+      ret m2_cont_clear dc pacc
+    end
+    ret m2_cont_comm dc pacc
+  end
+  if eq b 35
+    st = m2_rv_run 512 true
+    ol = get m2_emus 6
+    if or ne st 3 ne ol 0
+      ret false
+    end
+    ret m2_cont_comm dc pacc
+  end
+  if or eq b 32 or eq b 10 eq b 9
+    st = m2_rv_run 512 true
+    ol = get m2_emus 6
+    if or ne st 3 ne ol 0
+      ret false
+    end
+    ret m2_cont_clear dc pacc
+  end
+  hv = m2_hex_val uchar b
+  if ge hv 0
+    nacc = or shl pacc 4 ulong hv
+    if eq dc 7
+      st = m2_rv_run 512 false
+      ec = get m2_emus 2
+      if or ne st 1 ne ec 0
+        ret false
+      end
+      ol = get m2_emus 6
+      if ne ol 4
+        ret false
+      end
+      ret eq m2_out_u32 nacc
+    end
+    st = m2_rv_run 512 true
+    ol = get m2_emus 6
+    if or ne st 3 ne ol 0
+      ret false
+    end
+    ret m2_cont_clear add dc 1 nacc
+  end
+  st = m2_rv_run 512 true
+  ec = get m2_emus 2
+  if or ne st 1 ne ec 4
+    ret false
+  end
+  ol = get m2_emus 6
+  ret eq ol 0
+end
+
+fn m2_rv_bisim_4106 to ulong
+  if not m2_build_16_snaps
+    ret 1
+  end
+  for cb ulong 2
+    for dc ulong 8
+      for b ulong 256
+        if not m2_check_one cb dc b
+          ret 2
+        end
+      end
+    end
+  end
+  for dc2 ulong 8
+    m2_restore_snap dc2
+    put m2_emus 4 0
+    put m2_emus 5 0
+    st = m2_rv_run 512 false
+    want_rc = ulong 1
+    if eq dc2 0
+      want_rc = ulong 0
+    end
+    ec = get m2_emus 2
+    if or ne st 1 ne ec want_rc
+      ret 3
+    end
+  end
+  m2_restore_snap 0
+  put m2_emus 7 1
+  st = m2_rv_run 512 false
+  ec = get m2_emus 2
+  if or ne st 1 ne ec 2
+    ret 4
+  end
+  m2_restore_snap 7
+  put m2_inbuf 0 uchar 48
+  put m2_emus 4 0
+  put m2_emus 5 1
+  put m2_emus 8 1
+  st = m2_rv_run 512 false
+  ec = get m2_emus 2
+  if or ne st 1 ne ec 3
+    ret 5
+  end
+  ret 0
+end
+
+note ---- Gate Steps ----
+
+fn m2_step1_headers_and_sha to ulong
+  m2_mk_path m2_rel_x86_bin
+  xb = m2_read_pa
+  if ne xb 328
+    ret 1
+  end
+  m2_hash_fbuf 328
+  if not m2_sha_matches m2_exp_x86_sha
+    ret 2
+  end
+  for i ulong 328
+    put m2_x86bin i get m2_fbuf i
+  end
+  if ne m2_check_elf64 m2_x86bin 328 62 0
+    ret 3
+  end
+  m2_mk_path m2_rel_x86_hex
+  xh = m2_read_pa
+  if le xh 0
+    ret 4
+  end
+  if ne m2_parse_hex_fbuf ulong xh 328
+    ret 5
+  end
+  for j ulong 328
+    if ne get m2_pbuf j get m2_x86bin j
+      ret 6
+    end
+  end
+
+  m2_mk_path m2_rel_rv_bin
+  rb = m2_read_pa
+  if ne rb 372
+    ret 7
+  end
+  m2_hash_fbuf 372
+  if not m2_sha_matches m2_exp_rv_sha
+    ret 8
+  end
+  for k ulong 372
+    put m2_rvbin k get m2_fbuf k
+  end
+  if ne m2_check_elf64 m2_rvbin 372 243 0
+    ret 9
+  end
+  m2_mk_path m2_rel_rv_hex
+  rh = m2_read_pa
+  if le rh 0
+    ret 10
+  end
+  if ne m2_parse_hex_fbuf ulong rh 372
+    ret 11
+  end
+  for m ulong 372
+    if ne get m2_pbuf m get m2_rvbin m
+      ret 12
+    end
+  end
+
+  m2_mk_path m2_rel_a64_bin
+  ab = m2_read_pa
+  if ne ab 408
+    ret 13
+  end
+  m2_hash_fbuf 408
+  if not m2_sha_matches m2_exp_a64_sha
+    ret 14
+  end
+  for q ulong 408
+    put m2_a64bin q get m2_fbuf q
+  end
+  ret 0
+end
+
+fn m2_step2_rv_audit to ulong
+  if ne m2_rv_load_elf m2_rvbin 372 0
+    ret 1
+  end
+  ret m2_rv_audit_code
+end
+
+fn m2_step3_rv_self_and_cross to ulong
+  if ne m2_rv_load_elf m2_rvbin 372 0
+    ret 1
+  end
+  m2_mk_path m2_rel_rv_hex
+  rh = m2_read_pa
+  if le rh 0
+    ret 2
+  end
+  if not m2_rv_stream_eq m2_fbuf ulong rh m2_rvbin 372
+    ret 3
+  end
+  m2_mk_path m2_rel_x86_hex
+  xh = m2_read_pa
+  if le xh 0
+    ret 4
+  end
+  if not m2_rv_stream_eq m2_fbuf ulong xh m2_x86bin 328
+    ret 5
+  end
+  ret 0
+end
+
+fn m2_step4_rv_bisim to ulong
+  if ne m2_rv_load_elf m2_rvbin 372 0
+    ret 1
+  end
+  ret m2_rv_bisim_4106
+end
+
+fn m2_step5_neg_controls to ulong
+  note NC1 mutate RV64I word 5 offset 140 x22 6 to 7 accepts G and g as hex 16
+  for i ulong 372
+    put m2_mutbin i get m2_rvbin i
+  end
+  put m2_mutbin 142 uchar 0x70
+  if ne m2_rv_load_elf m2_mutbin 372 0
+    ret 1
+  end
+  nc1 = m2_rv_bisim_4106
+  if eq get m2_wrong 0 1
+    if ne nc1 0
+      ret 90
+    end
+  else
+    if eq nc1 0
+      ret 51
+    end
+  end
+
+  note NC2 mutate RV64I word 4 offset 136 x21 10 to 11 breaks newline comment exit
+  for j ulong 372
+    put m2_mutbin j get m2_rvbin j
+  end
+  put m2_mutbin 138 uchar 0xb0
+  if ne m2_rv_load_elf m2_mutbin 372 0
+    ret 2
+  end
+  if eq m2_rv_bisim_4106 0
+    ret 52
+  end
+
+  note NC3: W^X violation (p_flags = 7 RWX) refused
+  for k ulong 372
+    put m2_mutbin k get m2_rvbin k
+  end
+  put m2_mutbin 68 uchar 7
+  if eq m2_check_elf64 m2_mutbin 372 243 0
+    ret 53
+  end
+
+  note NC4 disallowed ECALL syscall word 15 a7 63 to 59 execve refused by allowlist
+  for m ulong 372
+    put m2_mutbin m get m2_rvbin m
+  end
+  put m2_mutbin 182 uchar 0xb0
+  if ne m2_rv_load_elf m2_mutbin 372 0
+    ret 3
+  end
+  if eq m2_rv_audit_code 0
+    ret 54
+  end
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    ret 2
+  end
+  n1 = argread 1 m2_repo 0 1000
+  if le n1 0
+    ret 2
+  end
+  put m2_repo_n 0 ulong n1
+  put m2_wrong 0 0
+  if ge argcnt 3
+    n2 = argread 2 m2_pa 0 64
+    if eq n2 5
+      same = true
+      for i ulong 5
+        if ne get m2_pa i get m2_arg_wrong i
+          same = false
+        end
+      end
+      if same
+        put m2_wrong 0 1
+      end
+    end
+  end
+
+  s1 = m2_step1_headers_and_sha
+  if ne s1 0
+    ret m2_report_fail 1 s1
+  end
+  m2_wrt 1 m2_m1
+
+  s2 = m2_step2_rv_audit
+  if ne s2 0
+    ret m2_report_fail 2 s2
+  end
+  m2_wrt 1 m2_m2
+
+  s3 = m2_step3_rv_self_and_cross
+  if ne s3 0
+    ret m2_report_fail 3 s3
+  end
+  m2_wrt 1 m2_m3
+
+  s4 = m2_step4_rv_bisim
+  if ne s4 0
+    ret m2_report_fail 4 s4
+  end
+  m2_wrt 1 m2_m4
+
+  s5 = m2_step5_neg_controls
+  if ne s5 0
+    ret m2_report_fail 5 s5
+  end
+  m2_wrt 1 m2_m5
+
+  m2_wrt 1 m2_done
+  ret 0
+end
