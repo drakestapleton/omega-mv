@@ -329,4 +329,19 @@ fn main to int
   ret 0
 end'
 
+check_err "neg_a9_pure_global_arrarg" 30 'om2
+global gbuf uchar 8
+@pure
+fn rd a view uchar 8 to uchar
+  ret get a 0
+end
+@pure
+fn bad to uchar
+  ret rd view gbuf
+end
+fn main to int
+  put gbuf 0 77
+  ret int bad
+end'
+
 echo "GATE-CONTRACTS-V2 PASS"

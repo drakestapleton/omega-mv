@@ -1703,4 +1703,186 @@ fn main to int
   ret int h3_oob h3_id 7
 end'
 
+# 67. H5 Regression (H2 bo_peep_not): or/xor ulong with not uint MUST NOT zero upper 32 bits
+run_case "pos_h5_bo_peep_not_64" 0 'om2
+fn h5_or a ulong b uint to ulong
+  ret or a ulong not b
+end
+fn h5_xor a ulong b uint to ulong
+  ret xor a ulong not b
+end
+fn h5_and a ulong b uint to ulong
+  ret and a ulong not b
+end
+fn main to int
+  a = ulong 0x100000000
+  b = uint 0
+  if ne h5_or a b ulong 0x1ffffffff
+    ret 1
+  end
+  if ne h5_xor a b ulong 0x1ffffffff
+    ret 2
+  end
+  if ne h5_and ulong 0x1ffffffff uint 0xff00 ulong 0xffff00ff
+    ret 3
+  end
+  ret 0
+end'
+
+# 68. H5 Regression (A1 rg_divrv): unbounded ulong rem >= 2^63 must NOT be capped to < 2^63
+run_case "pos_h5_rg_divrv_u64" 0 'om2
+fn h5_rem u ulong v ulong to int
+  r = rem u v
+  if lt r ulong 0x8000000000000000
+    ret 1
+  end
+  ret 0
+end
+fn main to int
+  ret h5_rem ulong 0x8000000000000005 ulong 0x8000000000000006
+end'
+
+# 69. H5 Regression (A3 inl_rgx): early-ret inlined leaf must NOT leak narrowing into caller
+run_case "pos_h5_inl_rgx_no_leak" 42 'om2
+fn h5_clamp x ulong to ulong
+  if lt x 10
+    ret 0
+  end
+  ret 1
+end
+fn h5_caller x ulong to int
+  y = h5_clamp x
+  if lt x 10
+    ret int add y 42
+  end
+  ret 0
+end
+fn main to int
+  ret h5_caller ulong 3
+end'
+
+# 70. H5 Regression (A2 rg_wbnd): conditional increment MUST still trap 104 at bound 5
+run_case "neg_h5_wbnd_cond_104" 104 'om2
+fn main to int
+  i = ulong 0
+  k = ulong 0
+  while lt i 5 bound 5
+    k = add k 1
+    if gt k 20
+      ret int k
+    end
+    if gt k 10
+      i = add i 1
+    end
+  end
+  ret int k
+end'
+
+# 71. H5 Regression (A2 rg_wbnd): mutated upper bound n MUST still trap 104 at bound 5
+run_case "neg_h5_wbnd_mut_n_104" 104 'om2
+fn main to int
+  i = ulong 0
+  n = ulong 5
+  while lt i n bound 5
+    if eq i 0
+      n = ulong 12
+    end
+    i = add i 1
+  end
+  ret int i
+end'
+
+# 72. H5 Regression (A7 rg_wshr): continue skipping shr MUST still trap 104 at bound 64
+run_case "neg_h5_wshr_cont_104" 104 'om2
+fn main to int
+  x = ulong 16
+  k = ulong 0
+  while gt x 0 bound 64
+    k = add k 1
+    if gt k 100
+      ret int k
+    end
+    if lt k 80
+      continue
+    end
+    x = shr x 1
+  end
+  ret int k
+end'
+
+# 73. H5 Regression (F2 s_tco): multiple NZCV-flag bool args MUST NOT clobber each other
+run_case "pos_h5_tco_nzcv" 10 'om2
+fn h5_tco n ulong a bool b bool to int
+  if eq n 0
+    if a
+      if b
+        ret 11
+      end
+      ret 10
+    end
+    if b
+      ret 1
+    end
+    ret 0
+  end
+  ret h5_tco sub n 1 eq n 1 eq n 2
+end
+fn main to int
+  ret h5_tco ulong 2 false false
+end'
+
+# 74. H5 Regression (F2 f2_scan): out-of-range base literal in to-long self-rec MUST fail error 8
+cat << 'EOF' > "$T/neg_h5_f2_arec_ovf.om"
+om2
+fn sumto n long to long
+  if eq n 0
+    ret 9223372036854775808
+  end
+  ret add sumto sub n 1 n
+end
+fn main to int
+  ret int sumto 0
+end
+EOF
+rc=0
+"$OMC" < "$T/neg_h5_f2_arec_ovf.om" > "$T/neg_h5_f2_arec_ovf.bin" 2>/dev/null || rc=$?
+if [ "$rc" -ne 8 ]; then
+  echo "FAIL neg_h5_f2_arec_ovf: got compile rc=$rc expected 8" >&2
+  exit 1
+fi
+echo "PASS neg_h5_f2_arec_ovf (compile error 8)"
+
+# 75. H5 Regression (F4 sw_skip): unroll..end inside switch case MUST compile & compute accurately
+run_case "pos_h5_sw_unroll" 0 'om2
+fn h5_sw k ulong to ulong
+  acc = ulong 0
+  if eq k 0
+    for i ulong 4 unroll
+      acc = add acc add i 1
+    end
+    ret acc
+  else
+    if eq k 1
+      ret 99
+    else
+      if eq k 2
+        ret 77
+      end
+    end
+  end
+  ret 0
+end
+fn main to int
+  if ne h5_sw 0 10
+    ret 1
+  end
+  if ne h5_sw 1 99
+    ret 2
+  end
+  if ne h5_sw 2 77
+    ret 3
+  end
+  ret 0
+end'
+
 echo "GATE-RANGE PASS"
