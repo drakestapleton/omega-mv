@@ -1,0 +1,1030 @@
+note Unified dynamic-pool Cortex store (CXLOG001 ops 1..7 + Unified Realizer/Astra ops 8..12).
+note Zero 992 MiB static global cap: every index and arena grows with enlarge.
+note Merges Spark Cortex (spaces, entities, claims, supersedes, FTS) and Astra Cortex
+note (semantic IDs, OMUM01, distinguishing witnesses, Lean/OMEV02 hashes, CXNEUR01 bindings).
+
+const CX_OP_SPACE      ulong 1
+const CX_OP_ENT        ulong 2
+const CX_OP_ERET       ulong 3
+const CX_OP_CLAIM      ulong 4
+const CX_OP_CRET       ulong 5
+const CX_OP_EDEL       ulong 6
+const CX_OP_SDEL       ulong 7
+const CX_OP_OMRZ       ulong 8
+const CX_OP_OMUM       ulong 9
+const CX_OP_CXNEUR     ulong 10
+const CX_OP_COUNTEREX  ulong 11
+const CX_OP_SUPERSEDE  ulong 12
+const CX_NULL_STR      ulong 4294967295
+
+note Unified record pool: every parsed/indexed record points into cx_log (loaded/appended bytes)
+note cx_rec stride = 8 ulongs: [0]=op [1]=retracted [2]=superseded [3]=off [4]=len [5]=key_off [6]=key_len [7]=space_off_or_kind
+note Plus key_hash / space_len in parallel pools for fast O(N) / exact lookup and FTS!
+global cx_rec           ulong *
+global cx_rec2          ulong *
+note cx_rec2 stride = 4 ulongs: [0]=space_len [1]=title_off [2]=title_len [3]=body_off_len_packed(off<<24 | min(len,0xffffff))
+global cx_nrec          ulong 1
+global cx_rec_cap       ulong 1
+global cx_log           uchar *
+global cx_log_len       ulong 1
+global cx_log_fd        int 1
+global cx_log_path      uchar 4096
+global cx_log_pathl     ulong 1
+global cx_wbuf          uchar *
+global cx_wlen          ulong 1
+global cx_counts        ulong 16
+note cx_counts[op]: total records seen per op (1..12); [0]=total valid; [13]=crc_bad; [14]=truncated_tail; [15]=superseded_count
+global cx_cur           ulong 1
+global cx_err           ulong 1
+global cx_so            ulong 8
+global cx_sl            ulong 8
+global cx_tmp_str       uchar *
+global cx_tmp_strl      ulong 1
+global cx_qbuf          uchar 4096
+global cx_qlen          ulong 1
+global cx_spbuf         uchar 1024
+global cx_splen         ulong 1
+global cx_sup_old       uchar *
+global cx_sup_old_off   ulong *
+global cx_sup_old_len   ulong *
+global cx_sup_n         ulong 1
+global cx_sup_bytes     ulong 1
+global cx_sup_arg_o     uchar 4096
+global cx_sup_arg_ol    ulong 1
+global cx_sup_arg_n     uchar 4096
+global cx_sup_arg_nl    ulong 1
+global cx_e_off         ulong 12
+global cx_e_len         ulong 12
+global cx_e_ret         ulong 1
+global cx_e_rev         ulong 1
+global cx_live_idx      ulong 1
+global cx_tmp_val       uchar *
+global cx_tmp_vall      ulong 1
+
+text cx_t_sup_key       "\"supersedes\":"
+text cx_t_sp_def        "realizer"
+text cx_t_now           "2026-12-18T17:30:00Z"
+
+fn cx_init to void
+  er = enlarge cx_rec 65536
+  er = enlarge cx_rec2 32768
+  er = enlarge cx_log 1048576
+  er = enlarge cx_wbuf 65536
+  er = enlarge cx_tmp_str 65536
+  er = enlarge cx_tmp_val 65536
+  er = enlarge cx_sup_old 65536
+  er = enlarge cx_sup_old_off 4096
+  er = enlarge cx_sup_old_len 4096
+  put cx_nrec 0 0
+  put cx_rec_cap 0 8192
+  put cx_log_len 0 0
+  put cx_log_fd 0 -1
+  put cx_sup_n 0 0
+  put cx_sup_bytes 0 0
+  put cx_live_idx 0 0
+  for i ulong 16
+    put cx_counts i 0
+  end
+end
+
+fn cx_ens_rec need ulong to void
+  if le need get cx_rec_cap 0
+    ret
+  end
+  cap = get cx_rec_cap 0
+  if eq cap 0
+    cap = 8192
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge cx_rec mul cap 8
+  er = enlarge cx_rec2 mul cap 4
+  if lt er 0
+    exit 67
+  end
+  put cx_rec_cap 0 cap
+end
+
+fn cx_ens_log need ulong to void
+  if le need len cx_log
+    ret
+  end
+  cap = len cx_log
+  if eq cap 0
+    cap = 1048576
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge cx_log cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn cx_ens_wbuf need ulong to void
+  if le need len cx_wbuf
+    ret
+  end
+  cap = len cx_wbuf
+  if eq cap 0
+    cap = 65536
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge cx_wbuf cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn cx_ens_sup need_n ulong need_b ulong to void
+  if gt need_n len cx_sup_old_off
+    er = enlarge cx_sup_old_off mul add need_n 1024 2
+    er = enlarge cx_sup_old_len mul add need_n 1024 2
+  end
+  if gt need_b len cx_sup_old
+    er = enlarge cx_sup_old mul add need_b 65536 2
+  end
+end
+
+fn cx_log_eq_bb aoff ulong al ulong boff ulong bl ulong to bool
+  if ne al bl
+    ret false
+  end
+  for i ulong al bound 1073741824
+    if ne get cx_log add aoff i get cx_log add boff i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cx_log_eq_sup aoff ulong al ulong soff ulong sl ulong to bool
+  if ne al sl
+    ret false
+  end
+  for i ulong al bound 1073741824
+    if ne get cx_log add aoff i get cx_sup_old add soff i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cx_log_is_zero32 off ulong to bool
+  for i ulong 32
+    if ne get cx_log add off i 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cx_log_le_u32 off ulong to ulong
+  b0 = ulong get cx_log off
+  b1 = ulong get cx_log add off 1
+  b2 = ulong get cx_log add off 2
+  b3 = ulong get cx_log add off 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn cx_log_crc32c off ulong n ulong to uint
+  rz_crc_init
+  c = uint 4294967295
+  for i ulong n bound 1073741824
+    idx = and xor c uint get cx_log add off i uint 255
+    c = xor shr c 8 get rz_crc_tab ulong idx
+  end
+  ret xor c uint 4294967295
+end
+
+fn cx_wbuf_crc32c off ulong n ulong to uint
+  rz_crc_init
+  c = uint 4294967295
+  for i ulong n bound 1073741824
+    idx = and xor c uint get cx_wbuf add off i uint 255
+    c = xor shr c 8 get rz_crc_tab ulong idx
+  end
+  ret xor c uint 4294967295
+end
+
+fn cx_wbuf_put_u32 off ulong v ulong to void
+  put cx_wbuf off uchar and v 255
+  put cx_wbuf add off 1 uchar and shr v 8 255
+  put cx_wbuf add off 2 uchar and shr v 16 255
+  put cx_wbuf add off 3 uchar and shr v 24 255
+end
+
+fn cx_log_contains_ci hoff ulong hl ulong ndl view uchar * nl ulong to bool
+  if eq nl 0
+    ret true
+  end
+  if gt nl hl
+    ret false
+  end
+  lim = add sub hl nl 1
+  for i ulong lim bound 1073741824
+    ok = true
+    for j ulong nl bound 65536
+      a = get cx_log add add hoff i j
+      b = get ndl j
+      if and ge a 65 le a 90
+        a = add a 32
+      end
+      if and ge b 65 le b 90
+        b = add b 32
+      end
+      if ne a b
+        ok = false
+        break
+      end
+    end
+    if ok
+      ret true
+    end
+  end
+  ret false
+end
+
+fn cx_mark_superseded old_off ulong old_len ulong to void
+  if eq old_len 0
+    ret
+  end
+  sn = get cx_sup_n 0
+  sb = get cx_sup_bytes 0
+  cx_ens_sup add sn 1 add sb old_len
+  put cx_sup_old_off sn sb
+  put cx_sup_old_len sn old_len
+  for i ulong old_len bound 256
+    put cx_sup_old add sb i get cx_log add old_off i
+  end
+  put cx_sup_n 0 add sn 1
+  put cx_sup_bytes 0 add sb old_len
+  nrec = get cx_nrec 0
+  for r ulong nrec bound 4194304
+    base = mul r 8
+    kl = get cx_rec add base 6
+    if eq kl old_len
+      ko = get cx_rec add base 5
+      if cx_log_eq_bb ko kl old_off old_len
+        if eq get cx_rec add base 2 0
+          put cx_rec add base 2 1
+          put cx_counts 15 add get cx_counts 15 1
+        end
+      end
+    end
+  end
+end
+
+fn cx_is_id_sup ko ulong kl ulong to bool
+  sn = get cx_sup_n 0
+  for i ulong sn bound 1048576
+    sl = get cx_sup_old_len i
+    if eq sl kl
+      so = get cx_sup_old_off i
+      if cx_log_eq_sup ko kl so sl
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn cx_skip_str_at slot ulong pos ulong end_ ulong to bool
+  if gt add pos 4 end_
+    ret false
+  end
+  sl = cx_log_le_u32 pos
+  p = add pos 4
+  if eq sl CX_NULL_STR
+    put cx_so slot 0
+    put cx_sl slot 0
+    put cx_cur 0 p
+    ret true
+  end
+  if gt add p sl end_
+    ret false
+  end
+  put cx_so slot p
+  put cx_sl slot sl
+  put cx_cur 0 add p sl
+  ret true
+end
+
+note ---- Parse metadata_json for "supersedes":"<id>" and mark old entity superseded ----
+fn cx_scan_meta_sup moff ulong mlen ulong to void
+  if lt mlen 16
+    ret
+  end
+  lim = sub add moff mlen 14
+  kl = len cx_t_sup_key
+  for i ulong sub lim moff bound 65536
+    p = add moff i
+    match = true
+    for j ulong kl bound 32
+      if ne get cx_log add p j get cx_t_sup_key j
+        match = false
+        break
+      end
+    end
+    if match
+      q = add p kl
+      while and lt q add moff mlen eq get cx_log q 32 bound 16
+        q = add q 1
+      end
+      if and lt q add moff mlen eq get cx_log q 34
+        q = add q 1
+        vs = q
+        while and lt q add moff mlen ne get cx_log q 34 bound 256
+          q = add q 1
+        end
+        if gt q vs
+          cx_mark_superseded vs sub q vs
+        end
+      end
+      ret
+    end
+  end
+end
+
+note ---- Index one validated CXLOG001 payload at cx_log[poff .. poff + plen) ----
+fn cx_index_rec poff ulong plen ulong to bool
+  if eq plen 0
+    ret false
+  end
+  pend = add poff plen
+  op = ulong get cx_log poff
+  p = add poff 1
+  if or eq op 0 gt op 12
+    ret false
+  end
+  koff = ulong 0
+  klen = ulong 0
+  soff = ulong 0
+  slen = ulong 0
+  toff = ulong 0
+  tlen = ulong 0
+  boff = ulong 0
+  b_len = ulong 0
+  retracted = ulong 0
+
+  if eq op CX_OP_SPACE
+    if gt add p 8 pend
+      ret false
+    end
+    p = add p 8
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 2 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 3 p pend
+      ret false
+    end
+    koff = get cx_so 2
+    klen = get cx_sl 2
+    soff = get cx_so 2
+    slen = get cx_sl 2
+  end
+
+  if eq op CX_OP_ENT
+    if gt add p 16 pend
+      ret false
+    end
+    p = add p 16
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 2 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 3 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 4 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 5 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 6 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 7 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 7 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if gt add p 17 pend
+      ret false
+    end
+    retracted = ulong get cx_log add p 16
+    koff = get cx_so 1
+    klen = get cx_sl 1
+    soff = get cx_so 3
+    slen = get cx_sl 3
+    toff = get cx_so 5
+    tlen = get cx_sl 5
+    boff = get cx_so 6
+    b_len = get cx_sl 6
+    cx_scan_meta_sup get cx_so 7 get cx_sl 7
+  end
+
+  if or eq op CX_OP_ERET or eq op CX_OP_CRET eq op CX_OP_EDEL
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    koff = get cx_so 1
+    klen = get cx_sl 1
+    nrec = get cx_nrec 0
+    for r ulong nrec bound 4194304
+      base = mul r 8
+      if eq get cx_rec add base 6 klen
+        if cx_log_eq_bb get cx_rec add base 5 klen koff klen
+          put cx_rec add base 1 1
+        end
+      end
+    end
+  end
+
+  if eq op CX_OP_CLAIM
+    if gt add p 8 pend
+      ret false
+    end
+    p = add p 8
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 2 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 3 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 4 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 5 p pend
+      ret false
+    end
+    koff = get cx_so 4
+    klen = get cx_sl 4
+    soff = get cx_so 3
+    slen = get cx_sl 3
+    toff = get cx_so 5
+    tlen = get cx_sl 5
+  end
+
+  if eq op CX_OP_OMRZ
+    if gt add p 168 pend
+      ret false
+    end
+    koff = p
+    klen = 32
+    p = add p 168
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    toff = get cx_so 1
+    tlen = get cx_sl 1
+    sup_off = add koff 64
+    if not cx_log_is_zero32 sup_off
+      cx_mark_superseded sup_off 32
+    end
+  end
+
+  if eq op CX_OP_OMUM
+    if gt add p 32 pend
+      ret false
+    end
+    koff = p
+    klen = 32
+    p = add p 32
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 2 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 3 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 4 p pend
+      ret false
+    end
+    soff = get cx_so 1
+    slen = get cx_sl 1
+    toff = get cx_so 3
+    tlen = get cx_sl 3
+    boff = get cx_so 4
+    b_len = get cx_sl 4
+  end
+
+  if eq op CX_OP_CXNEUR
+    if gt add p 32 pend
+      ret false
+    end
+    koff = p
+    klen = 32
+    p = add p 32
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    toff = get cx_so 1
+    tlen = get cx_sl 1
+  end
+
+  if eq op CX_OP_COUNTEREX
+    if gt add p 40 pend
+      ret false
+    end
+    koff = p
+    klen = 32
+    p = add p 40
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    boff = get cx_so 1
+    b_len = get cx_sl 1
+  end
+
+  if eq op CX_OP_SUPERSEDE
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    p = get cx_cur 0
+    if not cx_skip_str_at 2 p pend
+      ret false
+    end
+    cx_mark_superseded get cx_so 1 get cx_sl 1
+    koff = get cx_so 2
+    klen = get cx_sl 2
+  end
+
+  if eq op CX_OP_SDEL
+    if not cx_skip_str_at 1 p pend
+      ret false
+    end
+    koff = get cx_so 1
+    klen = get cx_sl 1
+  end
+
+  idx = get cx_nrec 0
+  cx_ens_rec add idx 1
+  base = mul idx 8
+  b2 = mul idx 4
+  sup = ulong 0
+  if and gt klen 0 cx_is_id_sup koff klen
+    sup = 1
+  end
+  put cx_rec base op
+  put cx_rec add base 1 retracted
+  put cx_rec add base 2 sup
+  put cx_rec add base 3 poff
+  put cx_rec add base 4 plen
+  put cx_rec add base 5 koff
+  put cx_rec add base 6 klen
+  put cx_rec add base 7 soff
+  put cx_rec2 b2 slen
+  put cx_rec2 add b2 1 toff
+  put cx_rec2 add b2 2 tlen
+  bl_c = b_len
+  if gt bl_c 16777215
+    bl_c = 16777215
+  end
+  put cx_rec2 add b2 3 or shl boff 24 bl_c
+  put cx_nrec 0 add idx 1
+  put cx_counts 0 add get cx_counts 0 1
+  put cx_counts op add get cx_counts op 1
+  ret true
+end
+
+note ---- Load & CRC32C-verify entire unified CXLOG001 file into memory ----
+fn cx_load p view uchar * pl ulong to bool
+  for i ulong pl bound 4096
+    put cx_log_path i get p i
+  end
+  put cx_log_pathl 0 pl
+  put cx_nrec 0 0
+  put cx_log_len 0 0
+  put cx_sup_n 0 0
+  put cx_sup_bytes 0 0
+  put cx_live_idx 0 0
+  for i ulong 16
+    put cx_counts i 0
+  end
+  fd = fopen p 0 pl 0 0
+  if lt fd 0
+    ret false
+  end
+  n = ulong 0
+  while true bound 65536
+    cx_ens_log add n 65536
+    nr = read int fd cx_log n 65536
+    if lt nr 0
+      zc = fclose int fd
+      ret false
+    end
+    if eq nr 0
+      break
+    end
+    n = add n ulong nr
+  end
+  zc = fclose int fd
+  put cx_log_len 0 n
+  if lt n 8
+    ret false
+  end
+  for i ulong 8
+    if ne get cx_log i get rz_magic_cxlog i
+      ret false
+    end
+  end
+  pos = ulong 8
+  while lt pos n bound 4194304
+    if gt add pos 8 n
+      put cx_counts 14 add get cx_counts 14 1
+      break
+    end
+    plen = cx_log_le_u32 pos
+    want_crc = uint cx_log_le_u32 add pos 4
+    if or eq plen 0 gt add add pos 8 plen n
+      put cx_counts 14 add get cx_counts 14 1
+      break
+    end
+    got_crc = cx_log_crc32c add pos 8 plen
+    if ne got_crc want_crc
+      put cx_counts 13 add get cx_counts 13 1
+      break
+    end
+    ok = cx_index_rec add pos 8 plen
+    if not ok
+      put cx_counts 13 add get cx_counts 13 1
+      break
+    end
+    pos = add add pos 8 plen
+  end
+  ret true
+end
+
+note ---- Write staging helpers for atomic append to unified log ----
+fn cx_wb_clr to void
+  put cx_wlen 0 8
+end
+
+fn cx_wb_b c uchar to void
+  n = get cx_wlen 0
+  cx_ens_wbuf add n 1
+  put cx_wbuf n c
+  put cx_wlen 0 add n 1
+end
+
+fn cx_wb_bytes b view uchar * off ulong bl ulong to void
+  n = get cx_wlen 0
+  cx_ens_wbuf add n bl
+  for i ulong bl bound 1073741824
+    put cx_wbuf add n i get b add off i
+  end
+  put cx_wlen 0 add n bl
+end
+
+fn cx_wb_u32 v ulong to void
+  cx_wb_b uchar and v 255
+  cx_wb_b uchar and shr v 8 255
+  cx_wb_b uchar and shr v 16 255
+  cx_wb_b uchar and shr v 24 255
+end
+
+fn cx_wb_u64 v ulong to void
+  cx_wb_u32 and v 4294967295
+  cx_wb_u32 shr v 32
+end
+
+fn cx_wb_str s view uchar * off ulong sl ulong to void
+  cx_wb_u32 sl
+  cx_wb_bytes s off sl
+end
+
+fn cx_wb_t s view uchar * to void
+  cx_wb_str s 0 len s
+end
+
+fn cx_ensure_header p view uchar * pl ulong to bool
+  fd = fopen p 0 pl 0 0
+  if ge fd 0
+    zc = fclose int fd
+    ret true
+  end
+  fd = fopen p 0 pl 577 420
+  if lt fd 0
+    ret false
+  end
+  w = write int fd rz_magic_cxlog 0 8
+  z = fsync int fd
+  zc = fclose int fd
+  ret eq w 8
+end
+
+fn cx_append_staged p view uchar * pl ulong to bool
+  if not cx_ensure_header p pl
+    ret false
+  end
+  total = get cx_wlen 0
+  plen = sub total 8
+  crc = cx_wbuf_crc32c 8 plen
+  cx_wbuf_put_u32 0 plen
+  cx_wbuf_put_u32 4 ulong crc
+  fd = fopen p 0 pl 1089 420
+  if lt fd 0
+    ret false
+  end
+  off = ulong 0
+  while lt off total bound 1048576
+    w = write int fd cx_wbuf off sub total off
+    if le w 0
+      zc = fclose int fd
+      ret false
+    end
+    off = add off ulong w
+  end
+  z = fsync int fd
+  zc = fclose int fd
+  if ne get cx_live_idx 0 0
+    old_n = get cx_log_len 0
+    cx_ens_log add old_n total
+    for i ulong total bound 1073741824
+      put cx_log add old_n i get cx_wbuf i
+    end
+    put cx_log_len 0 add old_n total
+    zok = cx_index_rec add old_n 8 plen
+  end
+  ret true
+end
+
+note ---- Decode full OP_ENT field offsets/lengths into cx_e_off[0..10], cx_e_len[0..10] ----
+note 0=id 1=space_id 2=space_slug 3=entity_type 4=canonical_name 5=content 6=aliases_json
+note 7=metadata_json 8=valid_from 9=valid_to 10=created_at
+fn cx_parse_ent poff ulong plen ulong to bool
+  if lt plen 17
+    ret false
+  end
+  pend = add poff plen
+  if ne ulong get cx_log poff CX_OP_ENT
+    ret false
+  end
+  p = add poff 17
+  for k ulong 8
+    if not cx_skip_str_at 0 p pend
+      ret false
+    end
+    put cx_e_off k get cx_so 0
+    put cx_e_len k get cx_sl 0
+    p = get cx_cur 0
+  end
+  if gt add p 17 pend
+    ret false
+  end
+  put cx_e_rev 0 add p 8
+  put cx_e_ret 0 ulong get cx_log add p 16
+  p = add p 17
+  for k ulong 3
+    if not cx_skip_str_at 0 p pend
+      ret false
+    end
+    put cx_e_off add 8 k get cx_so 0
+    put cx_e_len add 8 k get cx_sl 0
+    p = get cx_cur 0
+  end
+  ret true
+end
+
+fn cx_wb_u64_zeros to void
+  for i ulong 8
+    cx_wb_b 0
+  end
+end
+
+fn cx_wb_f64_09 to void
+  note IEEE-754 LE 0.9 = 0x3FECCCCCCCCCCCCD
+  cx_wb_b 205
+  cx_wb_b 204
+  cx_wb_b 204
+  cx_wb_b 204
+  cx_wb_b 204
+  cx_wb_b 204
+  cx_wb_b 236
+  cx_wb_b 63
+end
+
+fn cx_wb_null_str to void
+  cx_wb_u32 CX_NULL_STR
+end
+
+fn cx_append_edel p view uchar * pl ulong id_off ulong id_len ulong to bool
+  cx_wb_clr
+  cx_wb_b uchar CX_OP_EDEL
+  cx_wb_str_st id_off id_len
+  ret cx_append_staged p pl
+end
+
+fn cx_space_exists sl_off ulong sl_len ulong to bool
+  nrec = get cx_nrec 0
+  for r ulong nrec bound 4194304
+    base = mul r 8
+    if eq get cx_rec base CX_OP_SPACE
+      if cx_log_eq_bb get cx_rec add base 5 get cx_rec add base 6 sl_off sl_len
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn cx_ensure_log_has_head p view uchar * pl ulong to bool
+  if not cx_ensure_header p pl
+    ret false
+  end
+  if eq get cx_log_len 0 0
+    cx_ens_log 8
+    for i ulong 8
+      put cx_log i get rz_magic_cxlog i
+    end
+    put cx_log_len 0 8
+  end
+  ret true
+end
+
+note ---- Append typed unified records (ops 8..12) ----
+fn cx_wb_bytes_st_id to void
+  n = get cx_wlen 0
+  cx_ens_wbuf add n 32
+  for i ulong 32
+    put cx_wbuf add n i get rz_st_id i
+  end
+  put cx_wlen 0 add n 32
+end
+
+fn cx_wb_bytes_st_parent to void
+  n = get cx_wlen 0
+  cx_ens_wbuf add n 32
+  for i ulong 32
+    put cx_wbuf add n i get rz_st_parent i
+  end
+  put cx_wlen 0 add n 32
+end
+
+fn cx_wb_bytes_st_super to void
+  n = get cx_wlen 0
+  cx_ens_wbuf add n 32
+  for i ulong 32
+    put cx_wbuf add n i get rz_st_super i
+  end
+  put cx_wlen 0 add n 32
+end
+
+fn cx_wb_bytes_st_sem to void
+  n = get cx_wlen 0
+  cx_ens_wbuf add n 32
+  for i ulong 32
+    put cx_wbuf add n i get rz_st_sem i
+  end
+  put cx_wlen 0 add n 32
+end
+
+fn cx_wb_bytes_st_root to void
+  n = get cx_wlen 0
+  cx_ens_wbuf add n 32
+  for i ulong 32
+    put cx_wbuf add n i get rz_st_root i
+  end
+  put cx_wlen 0 add n 32
+end
+
+fn cx_wb_str_st off ulong sl ulong to void
+  cx_wb_u32 sl
+  n = get cx_wlen 0
+  cx_ens_wbuf add n sl
+  for i ulong sl bound 1073741824
+    put cx_wbuf add n i get rz_st_buf add off i
+  end
+  put cx_wlen 0 add n sl
+end
+
+fn cx_wb_str_diag to void
+  sl = get rz_admit_diagl 0
+  cx_wb_u32 sl
+  n = get cx_wlen 0
+  cx_ens_wbuf add n sl
+  for i ulong sl bound 4096
+    put cx_wbuf add n i get rz_admit_diag i
+  end
+  put cx_wlen 0 add n sl
+end
+
+fn cx_wb_str_sup_o to void
+  sl = get cx_sup_arg_ol 0
+  cx_wb_u32 sl
+  n = get cx_wlen 0
+  cx_ens_wbuf add n sl
+  for i ulong sl bound 4096
+    put cx_wbuf add n i get cx_sup_arg_o i
+  end
+  put cx_wlen 0 add n sl
+end
+
+fn cx_wb_str_sup_n to void
+  sl = get cx_sup_arg_nl 0
+  cx_wb_u32 sl
+  n = get cx_wlen 0
+  cx_ens_wbuf add n sl
+  for i ulong sl bound 4096
+    put cx_wbuf add n i get cx_sup_arg_n i
+  end
+  put cx_wlen 0 add n sl
+end
+
+fn cx_append_omrz p view uchar * pl ulong name_off ulong name_len ulong created view uchar * to bool
+  cx_wb_clr
+  cx_wb_b uchar CX_OP_OMRZ
+  cx_wb_bytes_st_id
+  cx_wb_bytes_st_parent
+  cx_wb_bytes_st_super
+  cx_wb_bytes_st_sem
+  cx_wb_bytes_st_root
+  cx_wb_u32 get rz_st_hdr 1
+  cx_wb_u32 get rz_st_hdr 3
+  cx_wb_str_st name_off name_len
+  cx_wb_t created
+  cx_wb_str_st 0 get rz_st_len 0
+  ret cx_append_staged p pl
+end
+
+fn cx_append_counterex p view uchar * pl ulong src_off ulong src_len ulong created view uchar * to bool
+  cx_wb_clr
+  cx_wb_b uchar CX_OP_COUNTEREX
+  cx_wb_bytes_st_parent
+  cx_wb_u32 get rz_admit_gate 0
+  cx_wb_u32 get rz_admit_code 0
+  cx_wb_str_diag
+  cx_wb_t created
+  cx_wb_str_st src_off src_len
+  ret cx_append_staged p pl
+end
+
+fn cx_append_supersede p view uchar * pl ulong reason_s view uchar * to bool
+  cx_wb_clr
+  cx_wb_b uchar CX_OP_SUPERSEDE
+  cx_wb_str_sup_o
+  cx_wb_str_sup_n
+  cx_wb_t cx_t_sp_def
+  cx_wb_t reason_s
+  cx_wb_t cx_t_now
+  ret cx_append_staged p pl
+end
+
+note ---- Search/Recall matching query bytes (case-insensitive) hiding retracted & superseded by default ----
+fn cx_rec_matches r ulong q view uchar * ql ulong inc_sup bool to bool
+  base = mul r 8
+  b2 = mul r 4
+  op = get cx_rec base
+  if or eq op CX_OP_ERET or eq op CX_OP_CRET or eq op CX_OP_EDEL eq op CX_OP_SDEL
+    ret false
+  end
+  if eq op CX_OP_SUPERSEDE
+    ret false
+  end
+  if ne get cx_rec add base 1 0
+    ret false
+  end
+  if and not inc_sup ne get cx_rec add base 2 0
+    ret false
+  end
+  if eq ql 0
+    ret true
+  end
+  poff = get cx_rec add base 3
+  plen = get cx_rec add base 4
+  ret cx_log_contains_ci poff plen q ql
+end
