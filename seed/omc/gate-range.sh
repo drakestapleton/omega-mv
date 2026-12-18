@@ -1895,4 +1895,47 @@ fn main to int
   ret int h5p_first part h5p_msg 7 3
 end'
 
+# 67. H3-fix Positive: shrink-wrap prescan note comment with ".." must not trigger error 6,
+#     and forward-called auto-inline leaf reading later-declared global/const must not trigger error 3
+run_case "pos_h3fix_swp_note_fwd_ail" 0 'om2
+fn swp_dots n ulong to ulong
+  note Loop comment with dots: t = 0 .. N - 1 (R58)
+  if eq n 0
+    ret 7
+  end
+  ret add n 10
+end
+fn fwd_caller x ulong to ulong
+  ret fwd_leaf x
+end
+const FWD_LIM ulong 100
+global fwd_acc ulong 1
+fn fwd_leaf v ulong to ulong
+  p = get fwd_acc 0
+  if ge v FWD_LIM
+    put fwd_acc 0 FWD_LIM
+    ret FWD_LIM
+  end
+  put fwd_acc 0 add p v
+  ret add p v
+end
+fn main to int
+  if ne swp_dots 0 7
+    ret 1
+  end
+  if ne swp_dots 5 15
+    ret 2
+  end
+  if ne fwd_caller 12 12
+    ret 3
+  end
+  if ne fwd_caller 5 17
+    ret 4
+  end
+  if ne fwd_caller 150 100
+    ret 5
+  end
+  ret 0
+end'
+
 echo "GATE-RANGE PASS"
