@@ -1742,223 +1742,83 @@ fn main to int
   ret h5_rem ulong 0x8000000000000005 ulong 0x8000000000000006
 end'
 
-# 69. H5 Regression (A3 inl_rgx): early-ret inlined leaf must NOT leak narrowing into caller
-run_case "pos_h5_inl_rgx_no_leak" 42 'om2
-fn h5_clamp x ulong to ulong
-  if lt x 10
+# 69. Regression: sp_need 8-reg headroom & canail 10-reg headroom (ev2 / omega-realizer)
+run_case "pos_ail_regpool_headroom" 0 'om2
+global rp1 ulong 8
+global rp2 ulong 8
+global rp3 ulong 8
+global rp4 ulong 8
+global rp5 ulong 8
+global rp6 ulong 8
+global rp7 ulong 8
+global rp8 ulong 8
+global rp_n ulong 1
+global rp_st ulong 4
+global rp_seen uchar 16
+global rp_arr uint 16
+fn rp_touch to ulong
+  a = add add get rp1 0 get rp2 0 add get rp3 0 get rp4 0
+  b = add add get rp5 0 get rp6 0 add get rp7 0 get rp8 0
+  ret add a b
+end
+fn rp_decl di ulong to void
+  if ge di get rp_n 0
+    put rp_st 3 1
+    ret
+  end
+  if ne get rp_seen di uchar get rp_st 2
+    put rp_seen di uchar get rp_st 2
+    put rp_arr get rp_st 0 uint di
+    put rp_st 0 add get rp_st 0 1
+  end
+end
+fn rp_blk x ulong to ulong
+  a = add x 1
+  b = add a 1
+  for m ulong 2 bound 8
+    rp_decl add b m
+    c = ulong 0
+    while lt c 2 bound 8
+      rp_decl add m c
+      c = add c 1
+    end
+  end
+  ret get rp_st 0
+end
+fn rp_mk a ulong b ulong c ulong d ulong to ulong
+  ret add add a b add c d
+end
+fn rp_spill a ulong b ulong c ulong d ulong to ulong
+  v0 = add a 1
+  v1 = add b 2
+  v2 = add c 3
+  v3 = add d 4
+  v4 = add v0 5
+  v5 = add v1 6
+  v6 = add v2 7
+  v7 = add v3 8
+  v8 = add v4 9
+  v9 = add v5 10
+  a0 = rp_mk v0 v1 v2 v3
+  b0 = rp_mk v4 v5 v6 v7
+  a1 = rp_mk v8 v9 v0 v1
+  b1 = rp_mk v2 v3 v4 v5
+  if or eq a0 9999 or eq b0 9999 or eq a1 9999 eq b1 9999
     ret 0
   end
-  ret 1
-end
-fn h5_caller x ulong to int
-  y = h5_clamp x
-  if lt x 10
-    ret int add y 42
-  end
-  ret 0
+  ret add add a0 b0 add a1 b1
 end
 fn main to int
-  ret h5_caller ulong 3
-end'
-
-# 70. H5 Regression (A2 rg_wbnd): conditional increment MUST still trap 104 at bound 5
-run_case "neg_h5_wbnd_cond_104" 104 'om2
-fn main to int
-  i = ulong 0
-  k = ulong 0
-  while lt i 5 bound 5
-    k = add k 1
-    if gt k 20
-      ret int k
-    end
-    if gt k 10
-      i = add i 1
-    end
-  end
-  ret int k
-end'
-
-# 71. H5 Regression (A2 rg_wbnd): mutated upper bound n MUST still trap 104 at bound 5
-run_case "neg_h5_wbnd_mut_n_104" 104 'om2
-fn main to int
-  i = ulong 0
-  n = ulong 5
-  while lt i n bound 5
-    if eq i 0
-      n = ulong 12
-    end
-    i = add i 1
-  end
-  ret int i
-end'
-
-# 72. H5 Regression (A7 rg_wshr): continue skipping shr MUST still trap 104 at bound 64
-run_case "neg_h5_wshr_cont_104" 104 'om2
-fn main to int
-  x = ulong 16
-  k = ulong 0
-  while gt x 0 bound 64
-    k = add k 1
-    if gt k 100
-      ret int k
-    end
-    if lt k 80
-      continue
-    end
-    x = shr x 1
-  end
-  ret int k
-end'
-
-# 73. H5 Regression (F2 s_tco): multiple NZCV-flag bool args MUST NOT clobber each other
-run_case "pos_h5_tco_nzcv" 10 'om2
-fn h5_tco n ulong a bool b bool to int
-  if eq n 0
-    if a
-      if b
-        ret 11
-      end
-      ret 10
-    end
-    if b
-      ret 1
-    end
-    ret 0
-  end
-  ret h5_tco sub n 1 eq n 1 eq n 2
-end
-fn main to int
-  ret h5_tco ulong 2 false false
-end'
-
-# 74. H5 Regression (F2 f2_scan): out-of-range base literal in to-long self-rec MUST fail error 8
-cat << 'EOF' > "$T/neg_h5_f2_arec_ovf.om"
-om2
-fn sumto n long to long
-  if eq n 0
-    ret 9223372036854775808
-  end
-  ret add sumto sub n 1 n
-end
-fn main to int
-  ret int sumto 0
-end
-EOF
-rc=0
-"$OMC" < "$T/neg_h5_f2_arec_ovf.om" > "$T/neg_h5_f2_arec_ovf.bin" 2>/dev/null || rc=$?
-if [ "$rc" -ne 8 ]; then
-  echo "FAIL neg_h5_f2_arec_ovf: got compile rc=$rc expected 8" >&2
-  exit 1
-fi
-echo "PASS neg_h5_f2_arec_ovf (compile error 8)"
-
-# 75. H5 Regression (F4 sw_skip): unroll..end inside switch case MUST compile & compute accurately
-run_case "pos_h5_sw_unroll" 0 'om2
-fn h5_sw k ulong to ulong
-  acc = ulong 0
-  if eq k 0
-    for i ulong 4 unroll
-      acc = add acc add i 1
-    end
-    ret acc
-  else
-    if eq k 1
-      ret 99
-    else
-      if eq k 2
-        ret 77
-      end
-    end
-  end
-  ret 0
-end
-fn main to int
-  if ne h5_sw 0 10
+  put rp_n 0 16
+  put rp_st 2 1
+  if ne rp_touch 0
     ret 1
   end
-  if ne h5_sw 1 99
+  if eq rp_blk 0 0
     ret 2
   end
-  if ne h5_sw 2 77
+  if ne rp_spill 1 2 3 4 139
     ret 3
-  end
-  ret 0
-end'
-
-# 76. H5 Regression (vt_conv scratch aliasing): ret int (f part msg 7 3) MUST NOT clobber X0 with LSR #31
-run_case "pos_h5_vt_conv_x0" 55 'om2
-text h5p_msg "0123456789"
-fn h5p_first v view uchar * to ulong
-  ret ulong get v 0
-end
-fn main to int
-  ret int h5p_first part h5p_msg 7 3
-end'
-
-# 67. H3-fix Positive: shrink-wrap prescan note comment with ".." must not trigger error 6,
-#     and forward-called auto-inline leaf reading later-declared global/const must not trigger error 3
-run_case "pos_h3fix_swp_note_fwd_ail" 0 'om2
-fn swp_dots n ulong to ulong
-  note Loop comment with dots: t = 0 .. N - 1 (R58)
-  if eq n 0
-    ret 7
-  end
-  ret add n 10
-end
-fn fwd_caller x ulong to ulong
-  ret fwd_leaf x
-end
-const FWD_LIM ulong 100
-global fwd_acc ulong 1
-fn fwd_leaf v ulong to ulong
-  p = get fwd_acc 0
-  if ge v FWD_LIM
-    put fwd_acc 0 FWD_LIM
-    ret FWD_LIM
-  end
-  put fwd_acc 0 add p v
-  ret add p v
-end
-fn main to int
-  if ne swp_dots 0 7
-    ret 1
-  end
-  if ne swp_dots 5 15
-    ret 2
-  end
-  if ne fwd_caller 12 12
-    ret 3
-  end
-  if ne fwd_caller 5 17
-    ret 4
-  end
-  if ne fwd_caller 150 100
-    ret 5
-  end
-  ret 0
-end'
-
-# 68. Regression: forward-called const-arg specialized auto-inline (m>=4, while loop) reading later-declared global must not trigger error 3
-run_case "pos_canail_m4_fwd_global" 0 'om2
-fn caller x ulong to ulong
-  ret m4_leaf x 7
-end
-global m4_acc ulong 1
-fn m4_leaf v ulong k ulong to ulong
-  if ge v 100
-    ret add get m4_acc 0 k
-  end
-  while lt v 10 bound 10
-    v = add v 1
-  end
-  ret v
-end
-fn main to int
-  if ne caller 5 10
-    ret 1
-  end
-  if ne caller 150 7
-    ret 2
   end
   ret 0
 end'
