@@ -385,4 +385,72 @@ fn main to int
   ret int f 9223372036854775807
 end'
 
+# 20. Positive: while bound erasure on exact iteration count + callee-saved preservation across calls
+run_case "pos_a2_cs_wbnd" 0 'om2
+global gbuf uchar 65536
+fn leaf x ulong to ulong
+  ret add x 7
+end
+fn work n ulong to ulong
+  a0 = add n 1
+  a1 = add n 2
+  a2 = add n 3
+  a3 = add n 4
+  a4 = add n 5
+  a5 = add n 6
+  a6 = add n 7
+  a7 = add n 8
+  a8 = add n 9
+  a9 = add n 10
+  a10 = add n 11
+  a11 = add n 12
+  a12 = add n 13
+  a13 = add n 14
+  a14 = add n 15
+  a15 = add n 16
+  a16 = add n 17
+  a17 = add n 18
+  c = leaf a17
+  s = add a0 add a1 add a2 add a3 add a4 add a5 add a6 add a7 a8
+  s = add s add a9 add a10 add a11 add a12 add a13 add a14 add a15 add a16 add a17 c
+  ret s
+end
+fn main to int
+  i = ulong 0
+  while lt i 65536 bound 16384
+    put gbuf i 1
+    i = add i 4
+  end
+  if ne work 10 386
+    ret 1
+  end
+  ret 0
+end'
+
+# 21. Negative: while bound 1 below exact iteration count (16383 < 16384) MUST still trap 104
+run_case "neg_a2_wbnd_104" 104 'om2
+fn main to int
+  i = ulong 0
+  s = ulong 0
+  while lt i 65536 bound 16383
+    s = add s 1
+    i = add i 4
+  end
+  ret int s
+end'
+
+# 22. Negative: for bound 1024 on array of size 512 MUST still trap 103 at j=512
+run_case "neg_a2_for_bnd_oob" 103 'om2
+global small ulong 512
+fn run n ulong to ulong
+  s = ulong 0
+  for j ulong n bound 1024
+    s = add s get small j
+  end
+  ret s
+end
+fn main to int
+  ret int run 600
+end'
+
 echo "GATE-RANGE PASS"
