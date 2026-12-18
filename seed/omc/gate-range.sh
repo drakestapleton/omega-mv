@@ -860,4 +860,129 @@ fn main to int
   ret int mp 2 3 0
 end'
 
+# 40. F2 Positive: direct self-tail-call elimination (gcd + param swap + deep depth on a64)
+run_case "pos_f2_tco" 0 'om2
+fn gcd a ulong b ulong to ulong
+  if eq b 0
+    ret a
+  end
+  ret gcd b rem a b
+end
+fn sum_down n ulong acc ulong to ulong
+  if eq n 0
+    ret acc
+  end
+  ret sum_down sub n 1 add acc 1
+end
+fn swap_rec n ulong a ulong b ulong to ulong
+  if eq n 0
+    ret a
+  end
+  ret swap_rec sub n 1 b a
+end
+fn main to int
+  if ne gcd 1071 462 21
+    ret 1
+  end
+  if ne sum_down 200 0 200
+    ret 2
+  end
+  if ne swap_rec 101 11 22 22
+    ret 3
+  end
+  ret 0
+end'
+
+# 40b. F2 Positive (AArch64): 2M tail-call depth proves O(1) stack TCO (would trap 106 without TCO)
+cat << 'EOF' > "$T/pos_f2_tco_deep.om"
+om2
+fn sum_down n ulong acc ulong to ulong
+  if eq n 0
+    ret acc
+  end
+  ret sum_down sub n 1 add acc 1
+end
+fn main to int
+  if ne sum_down 2000000 0 2000000
+    ret 1
+  end
+  ret 0
+end
+EOF
+"$OMC" < "$T/pos_f2_tco_deep.om" > "$T/pos_f2_tco_deep.bin"
+chmod +x "$T/pos_f2_tco_deep.bin"
+rc=0
+"$T/pos_f2_tco_deep.bin" || rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "FAIL pos_f2_tco_deep (a64): got rc=$rc expected 0" >&2
+  exit 1
+fi
+echo "PASS pos_f2_tco_deep (a64 2M tail calls, rc=0)"
+
+# 41. F2 Positive: associative-accumulator binary self-recursion (ulong, signed long incl negative, const base)
+run_case "pos_f2_arec" 0 'om2
+fn fib_u n ulong to ulong
+  if lt n 2
+    ret n
+  end
+  ret add fib_u sub n 1 fib_u sub n 2
+end
+fn fib_s n long to long
+  if lt n 2
+    ret n
+  end
+  ret add fib_s sub n 1 fib_s sub n 2
+end
+fn ways n ulong to ulong
+  if lt n 2
+    ret 1
+  end
+  ret add ways sub n 1 ways sub n 2
+end
+fn main to int
+  if ne fib_u 0 0
+    ret 1
+  end
+  if ne fib_u 1 1
+    ret 2
+  end
+  if ne fib_u 20 6765
+    ret 3
+  end
+  if ne fib_s 20 6765
+    ret 4
+  end
+  if ne fib_s neg long 5 neg long 5
+    ret 5
+  end
+  if ne ways 10 89
+    ret 6
+  end
+  ret 0
+end'
+
+# 42. F2 Negative: associative-accumulator self-recursion MUST preserve signed long overflow trap 101
+run_case "neg_f2_arec_ovf_101" 101 'om2
+fn ovf_rec n long to long
+  if lt n 2
+    ret 5000000000000000000
+  end
+  ret add ovf_rec sub n 1 ovf_rec sub n 2
+end
+fn main to int
+  ret int ovf_rec 4
+end'
+
+# 43. F2 Negative: associative-accumulator self-recursion MUST preserve stack-floor trap 106
+run_case "neg_f2_arec_stk_106" 106 'om2
+fn deep n ulong to ulong
+  if lt n 1
+    ret 0
+  end
+  ret add deep sub n 1 deep sub n 1
+end
+fn main to int
+  ret int deep 300000
+end'
+
 echo "GATE-RANGE PASS"
