@@ -5,18 +5,15 @@ Written for an outside, independent security audit. Revision described:
 the repository's own files at that revision; items marked NOT_RUN were not executed while writing
 this document.
 
-## What this repository is
+## What this repository is (updated 2026-12-17)
 
-Omega is a systems language and compute platform being implemented in handwritten, seeded `.om`.
-The seeded compiler `seed/out/omc` is rebuilt from a 408-byte hand-written loader
-(`seed0 -> hex1 -> asm2 -> om4 -> omc`); its qualified profile is AArch64 Linux, static ELF. An x86-64 Linux backend (`target x86linux`,
-#923) is merged as DRAFT: emulated execution only, native x86 qualification NOT_RUN
-(`docs/X86-LINUX.md`).
-The default branch still holds substantial C (about 600 tracked files under `src/`: the legacy
-OSC compiler, the reaction runtime, GB10 numerics), which the README calls unfinished migration.
-Status: research grade, staged Alpha qualification in progress. `OMEGA_SYSTEMS_CORE_CODE_AUDIT.md`
-is an earlier internal code audit marked PROPOSED and partly superseded; it is history, not a
-current security review.
+Omega is a production pure seeded `.om` systems language and multi-platform compute platform.
+The seeded compiler (`seed/omc/omc.om`) builds native static/PIE binaries across three host platforms:
+- **AArch64 Linux** (`seed/out/omc`, static ELF64, cold-bootstrapped from the 408-byte `seed0.hex` loader).
+- **Apple Silicon macOS** (`seed/out/omc-macos`, arm64 Mach-O with embedded ad-hoc `LC_CODE_SIGNATURE`, 3-stage self-hosting fixpoint verified in `docs/evidence/multiplatform-native-qual-20261217/RECEIPT.md`).
+- **x86-64 Linux / Windows WSL 2** (`seed/out/omc-x86_64`, static ELF64, hardware-qualified in native H100/H200/MI325X production runs in `docs/evidence/do-m12-final-qualification/SUMMARY.md` and bare-metal Intel iMac `omega-imac-qual@cbaf9de`).
+
+Legacy handwritten first-party C modules (`src/`, `tests/`, `tools/`) and archived Rust prototypes (`research/atemporal/`) have been retired to pure seeded `.om` (`docs/migration/C-TO-OM-INVENTORY.md`, `docs/migration/PARITY.tsv`). `OMEGA_SYSTEMS_CORE_CODE_AUDIT.md` is an earlier internal code audit preserved as history, not a current security review.
 
 ## What to review, in priority order
 

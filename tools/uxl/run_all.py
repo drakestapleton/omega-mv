@@ -30,16 +30,37 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ZENODO_API = "https://zenodo.org/api/records/24237047"
 ZENODO_DOI = "10.5281/zenodo.24237047"
-def _read_pinned_omc_sha256():
-    pin = ROOT / "seed/out/omc.sha256"
+def _read_pin_file(relpath, fallback):
+    pin = ROOT / relpath
     if pin.is_file():
         toks = pin.read_text(encoding="utf-8").strip().split()
         if toks:
             return toks[0]
-    return "210c52566e782cf15ece6e478d45bfb67f1ad338f29e41546dad9b6c4f85b54c"
+    return fallback
 
 
-PINNED_OMC_SHA256 = _read_pinned_omc_sha256()
+PINNED_OMC_SHA256 = _read_pin_file(
+    "seed/out/omc.sha256",
+    "df7fc6588cb997b19993179271e9563af0fbc75ca4e87d600138fd0c57a0e26b",
+)
+PINNED_OMC_MACOS_SHA256 = _read_pin_file(
+    "seed/out/omc-macos.sha256",
+    "ef00ac20342624febac5a2ebe6f418adccc08997b8131a46fd2a9d8ff4824cfe",
+)
+PINNED_OMC_X86_SHA256 = _read_pin_file(
+    "seed/out/omc-x86_64.sha256",
+    "0ce91b81b85fd00dd83a6286f4274d47f7bd0ad8e05a95c4927e49a1cb7d6429",
+)
+
+
+def host_omc_path(machine=None):
+    os_name = machine.os if machine is not None else platform.system().lower()
+    arch = machine.arch if machine is not None else norm_arch(platform.machine())
+    if os_name in ("macos", "darwin") and arch == "arm64":
+        return ROOT / "seed/out/omc-macos"
+    if os_name == "linux" and arch == "x86_64":
+        return ROOT / "seed/out/omc-x86_64"
+    return ROOT / "seed/out/omc"
 SHA256_RE = re.compile(r"sha256=([0-9a-fA-F]{64})")
 MACHINE = None
 
@@ -228,19 +249,28 @@ def host_stage():
     print("intel gpu %s" % ("present" if gpu else "not present"))
     print("opencl runtime %s" % ("present" if runtime else "not present"))
     print("opencl detail %s" % detail)
-    omc = ROOT / "seed/out/omc"
-    got = sha256_file(omc) if omc.is_file() else "MISSING"
-    verdict = "MATCH" if got == PINNED_OMC_SHA256 else "MISMATCH"
-    print("HASH seed/out/omc expected %s computed %s %s" % (PINNED_OMC_SHA256, got, verdict))
+    omc_checks = [
+        ("seed/out/omc", PINNED_OMC_SHA256),
+        ("seed/out/omc-macos", PINNED_OMC_MACOS_SHA256),
+        ("seed/out/omc-x86_64", PINNED_OMC_X86_SHA256),
+    ]
+    hash_fail = None
+    for rel, expected in omc_checks:
+        p = ROOT / rel
+        got = sha256_file(p) if p.is_file() else "MISSING"
+        verdict = "MATCH" if got == expected else "MISMATCH"
+        print("HASH %s expected %s computed %s %s" % (rel, expected, got, verdict))
+        if got != expected and hash_fail is None:
+            hash_fail = "%s sha256 %s" % (rel, verdict)
     scan = subprocess.run([sys.executable, str(ROOT / "tools/uxl/windows_paths.py")])
-    if got != PINNED_OMC_SHA256:
+    if hash_fail is not None:
         print("host counts: pass=0 fail=1 skip=0")
-        return "FAIL", "seed/out/omc sha256 %s" % verdict, 0, 1, 0
+        return "FAIL", hash_fail, 0, 1, 0
     if scan.returncode:
         print("host counts: pass=0 fail=1 skip=0")
         return "FAIL", "windows-paths reported findings", 0, 1, 0
-    print("host counts: pass=1 fail=0 skip=0")
-    return "PASS", "os=%s arch=%s autocrlf=%s" % (system, arch, git_autocrlf()), 1, 0, 0
+    print("host counts: pass=3 fail=0 skip=0")
+    return "PASS", "os=%s arch=%s autocrlf=%s" % (system, arch, git_autocrlf()), 3, 0, 0
 
 
 def level1_dir(arg):
@@ -367,7 +397,7 @@ def level2_stage():
 
 def omc_can_run(omc):
     if not omc.is_file():
-        return False, "seed/out/omc is not in this checkout"
+        return False, "%s is not in this checkout" % omc.name
     try:
         proc = subprocess.run(
             [str(omc)],
@@ -377,14 +407,14 @@ def omc_can_run(omc):
             timeout=180,
         )
     except OSError as exc:
-        return False, "cannot execute seed/out/omc (%s)" % exc
+        return False, "cannot execute %s (%s)" % (omc.name, exc)
     except subprocess.TimeoutExpired:
-        return False, "seed/out/omc timed out"
+        return False, "%s timed out" % omc.name
     err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
     if proc.returncode != 0 or not proc.stdout.startswith(b"\x7fELF"):
         detail = err[0] if err else "no ELF output"
-        return False, "seed/out/omc did not run (%s)" % detail
-    return True, "seed/out/omc executed"
+        return False, "%s did not run (%s)" % (omc.name, detail)
+    return True, "%s executed natively" % omc.name
 
 
 def qemu_install_line():
@@ -540,20 +570,19 @@ def toolchain_gap(machine):
 def omc_hint(machine):
     if machine.os == "macos":
         return (
-            "omc is an AArch64 Linux binary and cannot exec on macOS. "
-            "Use a Linux VM. NOT_RUN is not a failure."
+            "Native Apple Silicon compiler is seed/out/omc-macos (arm64 Mach-O). "
+            "On Intel macOS, use a Linux VM or x86-64 Linux host. NOT_RUN is not a failure."
         )
     if machine.os == "windows":
         return (
-            "omc is an AArch64 Linux binary and cannot exec on native Windows. "
-            "Install WSL2 Ubuntu and rerun .\\uxl-run.ps1, which hands off to ./uxl-run.sh. "
-            "wsl --install -d Ubuntu"
+            "Run .\\uxl-run.ps1 inside WSL 2 Ubuntu, which executes seed/out/omc-x86_64 "
+            "or seed/out/omc natively. Install WSL 2 with: wsl --install -d Ubuntu"
         )
     if machine.install:
         return machine.install
     return (
-        "omc is the pinned AArch64 binary sha256 %s and did not execute."
-        % PINNED_OMC_SHA256
+        "Native host compiler %s did not execute."
+        % host_omc_path(machine).name
     )
 
 
@@ -578,16 +607,19 @@ def detect():
     gpu, _runtime, _detail = opencl_probe()
     machine.opencl_intel = "yes" if gpu else "no"
     machine.levelzero = levelzero_backend()
-    if machine.os in ("macos", "windows"):
+    if machine.os == "windows":
         machine.omc = "not-run"
+    elif machine.os == "macos":
+        ok, _detail = omc_can_run(host_omc_path(machine))
+        machine.omc = "native" if ok else "not-run"
     else:
-        ok, _detail = omc_can_run(ROOT / "seed/out/omc")
-        if ok and machine.arch == "arm64":
+        native_omc = host_omc_path(machine)
+        ok, _detail = omc_can_run(native_omc)
+        if ok:
             machine.omc = "native"
-        elif ok:
-            machine.omc = "qemu"
         else:
-            machine.omc = "not-run"
+            ok_q, _detail_q = omc_can_run(ROOT / "seed/out/omc")
+            machine.omc = "qemu" if ok_q else "not-run"
     machine.omega_spirv = "yes" if machine.omc != "not-run" else "no"
     if toolchain_gap(machine):
         machine.install = install_command(machine)
@@ -631,7 +663,7 @@ def spirv_val_install_line():
 
 def child_env():
     env = dict(os.environ)
-    env["OMC"] = "seed/out/omc"
+    env["OMC"] = str(host_omc_path(MACHINE))
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
@@ -794,7 +826,7 @@ def spirv_stage():
         print("NOT_RUN %s" % hint)
         print("spirv counts: pass=0 fail=0 not_run=1")
         return "NOT_RUN", hint, 0, 0, 0
-    omc = ROOT / "seed/out/omc"
+    omc = host_omc_path(MACHINE)
     ok, detail = omc_can_run(omc)
     print("OMC %s" % detail)
     if not ok:
@@ -802,7 +834,7 @@ def spirv_stage():
         print("NOT_RUN %s. %s" % (detail, hint))
         print("spirv counts: pass=0 fail=0 not_run=1")
         return "NOT_RUN", "%s. %s" % (detail, hint), 0, 0, 0
-    print("RUN OMC=seed/out/omc sh gpu/spirv/check.sh", flush=True)
+    print("RUN OMC=%s sh gpu/spirv/check.sh" % omc.relative_to(ROOT), flush=True)
     code, _lines = stream(["sh", "gpu/spirv/check.sh"], ROOT)
     verdict = "MATCH" if code == 0 else "MISMATCH"
     print("HASH gpu/spirv/check.sh expected exit 0 computed exit %s %s" % (code, verdict))

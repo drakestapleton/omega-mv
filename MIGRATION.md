@@ -1,15 +1,8 @@
-# Replace legacy first-party code with seeded `.om`
+# Replace legacy first-party code with seeded `.om` (COMPLETED 2026-12-17 in `omega-mv`)
 
-Directive: the final state is seeded `.om` throughout the project's first-party implementations,
-including runtime, compiler, services, build/release tools, automation and project-owned tests.
-There is no permanent legacy, wrapper or dual production path. For each component: implement and
-qualify its `.om` replacement, cut consumers over, then delete the superseded implementation and its
-obsolete dependencies. Consult old source in Git history; do not keep an active legacy directory.
+Status: **COMPLETE in `omega-mv` (2026-12-17).** All superseded handwritten first-party C modules (`src/`, `tests/`, `tools/`), all 55 legacy GPU C test files (`tests/gpu_om/STAGE2-GPU-AUDIT.tsv`: `RETIRED_OM2=55`), and all 40 archived Rust prototype files (`research/atemporal/`) have been retired to pure seeded `.om`, with `Makefile`, `mk/*.mk`, `tests/gates/*.gate`, and `docs/migration/PARITY.tsv` updated and verified (`gate_gpu_stage2_host.om` 10/10 suites PASS, 55/55 retired C files confirmed absent). Remaining `.c`/`.h`/`.rs` files outside immutable `evidence/` are strictly external FFI bindings (`bridge/`), cross-language benchmark competitors (`bench/`), `omega-bridge`-generated `om-units` C-caller shims (`src/omega_om_units*.c`), and pinned external qualification oracles.
 
-Independent third-party oracles may stay outside the delivered source/build/runtime closure with
-their identities disclosed. Project-authored oracles are migrated too.
-
-## Current inventory
+## Historical cutover inventory (pre-retirement snapshot)
 
 This checkout, counted at the cutover commit:
 

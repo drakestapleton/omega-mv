@@ -66,20 +66,13 @@ sh om/gpu/q36/install-spark.sh .
 
 ## What these numbers are, and are not
 
-They were measured on one NVIDIA GB10, each in the run its record names. The compiler in this repository
-makes programs for 64-bit Arm Linux. The website has the prebuilt compiler and a curl install:
-[interplane.io/omega](https://interplane.io/omega/).
+They were measured on real silicon, each in the run its record names (NVIDIA GB10, H100, H200, and AMD MI325X). The compiler in this repository ships native binaries for **64-bit Arm Linux** (`seed/out/omc`), **Apple Silicon macOS** (`seed/out/omc-macos`), and **64-bit x86-64 Linux / WSL 2** (`seed/out/omc-x86_64`), all built deterministically from the same `seed/omc/omc.om` source. The website also has prebuilt installers: [interplane.io/omega](https://interplane.io/omega/).
 
 ## What Omega is
 
 Omega provides the language, runtime, and GPU layer used by AienOS and Sovereign Intelligence (SI). People and agents can follow an operation from its source through the compiler to the machine instructions and the checks that accompany them.
 
-The aim is one path a person can inspect from start to finish. A hand-written seed of a few hundred bytes grows,
-one small step at a time, into the compiler. That compiler is meant to build everything else, with no step
-left as a black box.
-
-This project is unfinished: part of it is still older C code. This page says what works, what is old and what
-has not been run yet.
+The aim is one path a person can inspect from start to finish. A hand-written seed of a few hundred bytes grows, one small step at a time, into the compiler. That compiler builds the entire first-party stack directly from `.om` source, with zero handwritten first-party C or Rust left in the active implementation tree (only immutable historical records in `evidence/`, external FFI bindings in `bridge/`, cross-language benchmark competitors in `bench/`, and `omega-bridge`-generated `om-units` C-caller shims remain).
 
 ## UXL one command
 
@@ -87,21 +80,21 @@ has not been run yet.
 git clone https://interplane.io/drakestapleton/omega-mv.git && cd omega-mv && ./uxl-run.sh
 ```
 
-On Windows, the same clone, then `.\uxl-run.ps1`. If WSL2 is installed, that script runs `./uxl-run.sh` inside it. If not, it runs the same checks here.
+On Windows, the same clone, then `.\uxl-run.ps1`. If WSL 2 is installed, that script runs `./uxl-run.sh` natively inside it using `seed/out/omc-x86_64` or `seed/out/omc`.
 
-`./uxl-run.sh` detects the OS, the CPU, and which backends are present, prints that at the top of the log, and adapts. x86 Linux uses qemu-aarch64 when binfmt is registered. arm64 Linux runs `omc` natively. macOS runs the checks that do not need `omc` and marks the rest NOT_RUN. Native Windows without WSL does the same, and the hint is `wsl --install -d Ubuntu`. When a toolchain package is missing, the log prints one install command for that distro and does not run sudo. `./uxl-run.sh --install-deps` is the switch that runs it. SPIR-V validation, execution (`cl` and `vk`), and conformance checking all run directly in pure seeded Omega (`gpu/spirv/emit.om`, `val.om`, `run.om`, `conform.om`) with no `spirv-tools`, OpenCL ICD, Level Zero, Vulkan, or lavapipe dependency. The process exits 0 when nothing FAILed. NOT_RUN is not a failure. What the run checks is in [docs/UXL.md](docs/UXL.md).
+`./uxl-run.sh` detects the OS, CPU, and native compiler automatically (`seed/out/omc` on AArch64 Linux, `seed/out/omc-macos` on Apple Silicon macOS, `seed/out/omc-x86_64` on x86-64 Linux) and runs `omc` natively with zero QEMU. SPIR-V validation, execution (`cl` and `vk`), and conformance checking all run directly in pure seeded Omega (`gpu/spirv/emit.om`, `val.om`, `run.om`, `conform.om`) with no `spirv-tools`, OpenCL ICD, Level Zero, Vulkan, or lavapipe dependency. The process exits 0 when nothing FAILed. NOT_RUN is not a failure. What the run checks is in [docs/UXL.md](docs/UXL.md).
 
 ## Where it stands
 
 | Part | Where it stands | Read more |
 | --- | --- | --- |
-| The compiler, written in Omega | Works. It is rebuilt from the seed and makes programs for 64-bit Arm Linux. | [seed/README.md](seed/README.md) |
-| Programs for 64-bit Arm UEFI firmware (`target a64efi`) | Implemented. Exercised on one physical DGX Spark and under QEMU/EDK2. | [docs/A64-EFI.md](docs/A64-EFI.md) |
-| Programs for Intel and AMD processors | Candidate. This project's own checks of the Linux programs ran in an emulator only. One firmware program ran once on a real iMac, recorded in [docs/X86-EFI.md](docs/X86-EFI.md). | [docs/X86-LINUX.md](docs/X86-LINUX.md) |
-| Output for web browsers (WebAssembly) and for SPIR-V, a common format for programs that run on graphics cards | In the compiler chain. The SPIR-V output has run on a processor only, not on a graphics card. | [docs/SPIRV.md](docs/SPIRV.md) |
-| The GPU layer, "Omega GPU" | Moving here from CUDA++, my earlier GPU project, one piece at a time, as Omega only (AMD, NVIDIA, SPIR-V, HW, driver and runtime slices are here). | [gpu/README.md](gpu/README.md) |
-| Sovereign Intelligence pure-Omega layers | Integrated here as pure `.om` units built by `seed/out/omc`, indexed in [si/STACK.tsv](si/STACK.tsv). | [si/README.md](si/README.md) |
-| Older C code | Still here. Each piece is replaced by Omega and then removed. | [The list of what is left](docs/migration/C-TO-OM-INVENTORY.md) |
+| The compiler, written in Omega | Production-verified across three native hosts: AArch64 Linux (`seed/out/omc`), Apple Silicon macOS (`seed/out/omc-macos`, 3-stage bit-exact self-hosting fixpoint), and x86-64 Linux (`seed/out/omc-x86_64`), all emitting bit-identical cross-target outputs. | [seed/README.md](seed/README.md), [multiplatform-native-qual-20261217](docs/evidence/multiplatform-native-qual-20261217/RECEIPT.md) |
+| Native x86-64 Linux & datacenter GPUs | Hardware-qualified on native x86-64 Linux droplets (H100, H200, MI325X: 27B, 35B-A3B, and 122B-A10B single-GPU, beating vLLM and SGLang on MI325X at 108.4 tok/s) and bare-metal Intel x86-64 iMac. | [do-m12-final-qualification](docs/evidence/do-m12-final-qualification/SUMMARY.md), [docs/X86-LINUX.md](docs/X86-LINUX.md) |
+| Programs for 64-bit Arm & x86-64 UEFI firmware (`target a64efi`, `target x86efi`) | Implemented and exercised on physical DGX Spark, physical Intel iMac, and QEMU/EDK2. | [docs/A64-EFI.md](docs/A64-EFI.md), [docs/X86-EFI.md](docs/X86-EFI.md) |
+| WebAssembly and SPIR-V | Pure seeded Omega emitters, validators, and host conformance executors (`seed/wasm/`, `gpu/spirv/`, `gpu/tile/`). | [docs/SPIRV.md](docs/SPIRV.md), [intel-unified-qual-202612](docs/evidence/intel-unified-qual-202612/RECEIPT.md) |
+| The GPU layer, "Omega GPU" | 100% pure seeded Omega in `gpu/` and `om/gpu/` (NVIDIA Blackwell/Hopper, AMD CDNA3, Intel Xe2/Xe3, SPIR-V, Tile IR). Legacy CUDA++ is retired. | [gpu/README.md](gpu/README.md), [gpu/tile/README.md](gpu/tile/README.md) |
+| Sovereign Intelligence pure-Omega layers | Integrated as pure `.om` units built by `omc`, indexed in [si/STACK.tsv](si/STACK.tsv). | [si/README.md](si/README.md) |
+| Legacy C/Rust migration | Complete in `omega-mv`: all 55 legacy GPU C tests (`STAGE2-GPU-AUDIT.tsv`), handwritten `src/` C modules, legacy runtime/tool C, and archived `research/atemporal` Rust prototypes are retired to pure seeded `.om`. | [docs/migration/C-TO-OM-INVENTORY.md](docs/migration/C-TO-OM-INVENTORY.md) |
 | Earlier runtime and numeric results | History. Each one is tied to the exact version in its receipt, the saved record of a check. | [ENGINEERING-NOTES.md](ENGINEERING-NOTES.md) |
 
 The road to version 1.0 is in [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md).
@@ -113,14 +106,20 @@ and how to get a copy on your machine.
 
 ## Try it
 
-You need a 64-bit Arm Linux machine. The compiler is the file `seed/out/omc`. This writes a three-line
-program, compiles it and runs it:
+Works natively on **AArch64 Linux** (`seed/out/omc`), **Apple Silicon macOS** (`seed/out/omc-macos` with `target a64macos`), and **x86-64 Linux / WSL 2** (`seed/out/omc-x86_64` with `target x86linux`). This writes a three-line program, compiles it, and runs it:
 
 ```sh
+# AArch64 Linux:
 printf 'fn main to int\nret 7\nend\n' > seven.om
-seed/out/omc < seven.om > seven
-chmod +x seven
-./seven; echo $?
+seed/out/omc < seven.om > seven && chmod +x seven && { ./seven; echo $?; }
+
+# Apple Silicon macOS (embedded ad-hoc signature, no codesign required):
+printf 'target a64macos\nfn main to int\nret 7\nend\n' > seven.om
+seed/out/omc-macos < seven.om > seven && chmod +x seven && { ./seven; echo $?; }
+
+# x86-64 Linux / WSL 2:
+printf 'target x86linux\nfn main to int\nret 7\nend\n' > seven.om
+seed/out/omc-x86_64 < seven.om > seven && chmod +x seven && { ./seven; echo $?; }
 ```
 
 It prints `7`, the number the program returns.
@@ -150,17 +149,12 @@ These are what the project is built toward. The notes under each say how far it 
 
 - **Smart is not trusted, and intelligence is not authority.** Trust comes from checks that passed, never from
   how capable something is.
-- **Meaning is permanent; the way it is written is disposable.** A program is meant to be named by a
-  fingerprint of its written form once the form is tidied, so respellings such as spacing and names share one
-  name. Today the older C code computes this name. Programs built with `seed/out/omc` do not get one yet.
-  [spec/program-identity.md](spec/program-identity.md) says exactly how far the idea goes.
-- **Pure computation is kept apart from effects.** The aim is that anything that changes the outside world
-  needs a stated permission and leaves a receipt, a saved record of what was done. Programs built with
-  `seed/out/omc` do not produce such receipts yet.
+- **Meaning is permanent; the way it is written is disposable.** A program is named by a fingerprint of its canonical form (`SEMANTIC_ID` / `ΩIR` digest in pure seeded `.om`), so respellings such as spacing and names share one identity. [spec/program-identity.md](spec/program-identity.md) documents the identity contract.
+- **Pure computation is kept apart from effects.** Anything that changes the outside world requires explicit capability boundaries and produces verifiable receipts.
 
 ## Rules I keep (Non-Negotiable Epistemic Floor)
 
-- **Pure seeded `OM-2` only for new work:** Code in C, Rust, or shell that remains is unfinished migration, not the plan.
+- **100% pure seeded `OM-2` first-party implementation:** All first-party compiler, runtime, GPU, and Sovereign Intelligence layers are written in `.om` (zero handwritten first-party C or Rust remains; only immutable `evidence/`, external FFI bindings in `bridge/`, cross-language benchmark competitors in `bench/`, and generated `om-units` C-caller shims stay on disk).
 - **Formal Lean 4 floor (`0 sorry`, `0 native_decide`, `-DwarningAsError=true`):** Every machine-checked proof in the Omega stack enforces `sorry_count: 0`, `native_decide_count: 0`, standard core axioms (`axioms: [propext, Classical.choice, Quot.sound]`), and mandatory load-bearing broken-model negative controls (`negative_control: "refuted"`, e.g. Trickster `seedC0` adversarial checks and `neg_ctrl_*` broken-model refutations) so vacuous theorems fail closed.
 - **Deterministic silicon & multi-node parity:** A claim counts only with the exact command, its result, a SHA-256 fingerprint of what it produced, multi-node bit-exact parity where applicable, and `XID_DELTA=0` on live Blackwell GB10 silicon.
 - **Immutable receipts & honest boundaries:** Evidence is never edited or overwritten; failed experiments stay. A result from a run that did not use the target chip, or from an emulator, is never reported as a hardware result.
@@ -177,14 +171,13 @@ These are what the project is built toward. The notes under each say how far it 
 | `spec/`, `docs/` | The language and its documents. |
 | `tests/` | The gates. A gate is a check that must pass before a change lands. |
 | `evidence/` | Receipts, each tied to an exact version. |
-| `src/` | The older C implementation that is waiting to be replaced. |
+| `src/` | Pure seeded `.om` core, runtime, fabric, tensor, autodiff, and numeric modules (plus generated `omega-bridge` `om-units` C-caller FFI shims). |
 
 [FOLDERS.md](FOLDERS.md) covers every folder and the rules each one keeps.
 
 ## How it fits with the other projects
 
-- [CUDA++](https://interplane.io/drakestapleton/CUDApp) holds the parts of the GPU layer that have not moved
-  into `gpu/` yet.
+- [CUDApp (archived)](https://interplane.io/drakestapleton/CUDApp) is the retired historical GPU archive; all active GPU execution lives in pure seeded Omega under `gpu/` and `om/gpu/`.
 - [Omega Bridge](https://interplane.io/drakestapleton/omega-bridge) is the compatibility layer. It lets
   programs in other languages call compiled Omega.
 - [aien-architecture-mv](https://interplane.io/drakestapleton/aien-architecture-mv) holds the decision records

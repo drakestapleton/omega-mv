@@ -24,6 +24,6 @@ test-numeric-lifecycle-om: $(NUMERIC_LIFECYCLE_OM_BIN)
 .PHONY: test-numeric-lifecycle
 test-numeric-lifecycle: test-numeric-lifecycle-om
 	OMC='$(NUMERIC_LIFECYCLE_OMC)' sh tests/numeric_native/mutants.sh $(OUT_DIR)/numeric-lifecycle/mutants
-	@for f in src/omega_numeric_gb10.c src/omega_numeric_reduce_gb10.c src/omega_numeric_divsqrt_gb10.c src/omega_numeric_ldst_gb10.c; do \
+	@for f in src/omega_numeric_gb10.om src/omega_numeric_reduce_gb10.om src/omega_numeric_divsqrt_gb10.om src/omega_numeric_ldst_gb10.om; do \
 	  if [ -f "$$f" ] && grep -Eq 'm16_native_(open|close|wait_marker)[[:space:]]*\(' $$f; then echo "FAIL: lifecycle bypass in $$f"; exit 1; fi; \
 	done
