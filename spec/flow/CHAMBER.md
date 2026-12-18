@@ -2,7 +2,7 @@
 
 **Host CPU, shadow only.** The chamber computes a proposed schedule for a frozen, single-execution task graph. It cannot dispatch it or authorize an effect. A success is a statement about the declared model. Search time can grow exponentially.
 
-The architecture registry reserves `OMTL01` for this private profile. Its owner is `omega-mv`. The staged reservation is in `aien-architecture-mv` at `6b78bd50c7dd151bc07867ac6ee73e93b7c92e32`. Preserve the M0 vocabulary, reference code, proof artifacts and [trusted boundary](../../tests/flow/trusted_boundary.tsv).
+The architecture registry reserves `OMTL01` for this private profile. Its owner is `omega-mv`. The reservation landed in `aien-architecture-mv` at `50d4a6b7383e4088bc9ae8b9ac7f13b31bf73825` (cherry-picked from `6b78bd50c7dd151bc07867ac6ee73e93b7c92e32`). Preserve the M0 vocabulary, reference code, proof artifacts and [trusted boundary](../../tests/flow/trusted_boundary.tsv).
 
 ## Reproduce a result
 
@@ -116,7 +116,7 @@ The private OTKJ `CHECK` payload is four u64 words for ordinal, rank, reason and
 
 CLI exit zero means successful serialization or verification. Inspect the outcome value. Exit 64 indicates usage, 65 malformed input, 66 a wrong request proof root, 67 failed verification, 68 failed supervisor input, 70 encoding failure and 74 an output error. No exit value confers authority.
 
-For the next boundary see [session recovery and protected replacement](SESSION.md). These host checks cannot switch on dispatch.
+For the next boundary see [distributed session recovery](DISTRIBUTED.md) and [protected replacement](REPLACEMENT.md). These host checks cannot switch on dispatch.
 
 ## Evidence, privacy and limits
 

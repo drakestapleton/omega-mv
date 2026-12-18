@@ -158,7 +158,12 @@ supervised: host $(OUT)/supervision.bin
 	rc=0; cat frozen3.req w0.out | ./chamber.bin verify >&- || rc=$$?; test $$rc = 74; \
 	rc=0; cat frozen3.req w1.out w1.journal | ./chamber.bin watch-audit 3<w1.ctl >&- || rc=$$?; test $$rc = 74; \
 	rc=0; ./chamber.bin watch 3</dev/null < frozen3.req > missing.refused || rc=$$?; \
-	test $$rc = 68; test ! -s missing.refused; echo "CHAMBER_CONTROL_STREAM_PASS"
+	test $$rc = 68; test ! -s missing.refused; \
+	cp frozen3.req badmagic.req; printf '\000' | dd of=badmagic.req bs=1 count=1 conv=notrunc 2>/dev/null; \
+	for cmd in watch-verify watch-flight watch-audit; do \
+	  rc=0; cat badmagic.req w0.out w0.journal | ./chamber.bin $$cmd 3<w0.ctl >/dev/null || rc=$$?; \
+	  test $$rc = 65; \
+	done; echo "CHAMBER_CONTROL_STREAM_PASS"
 
 check: supervised history
 qualify: check native pure linked
