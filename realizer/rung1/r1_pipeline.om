@@ -1,0 +1,1602 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Rung 1 Grounded Neural PROPOSE -> ADMIT -> SEAL Harness (Pure Seeded OM-2, CPU-Only).
+note Subcommands:
+note   sha256 FILE
+note   verify-ck CK_PATH EXPECTED_HEX64
+note   leak-check HELDOUT_SHAS.txt HELDOUT_SPLIT.tsv CANDIDATE_LIST
+note   sp2-verify FILE.sp2
+note   tamper-bit IN.sp2 OUT.sp2 BYTE_OFF
+note   promote-gate PARENT.tsv CAND.tsv
+note   admit-filter OMC_BIN MANIFEST.tsv
+note
+note Concatenated after om/sha256/sha256-om2.om by realizer/rung1/build.sh.
+note Exit codes:
+note   0  = PASS / ALLOW
+note   2  = usage / arguments
+note   60 = OLLMSP02 bad magic / format / truncation
+note   61 = OLLMSP02 1-bit tamper (header or payload FNV-1a-64 mismatch)
+note   62 = base checkpoint OLLMCK03 magic or SHA-256 mismatch
+note   63 = data-leakage audit detected held-out SHA or path overlap
+note   64 = promotion refused: regression on previously passing task
+note   65 = promotion refused: no strict gain (cand <= parent)
+note   66 = promotion refused: task set mismatch
+note   67 = I/O error
+
+const R1_O_RDONLY    int 0
+const R1_O_WR_TR     int 577
+const R1_MODE_0644   int 420
+const R1_CHUNK       ulong 4096
+const R1_MAX_HO      ulong 4096
+const R1_MAX_TASKS   ulong 2048
+const R1_MAX_STR     ulong 512
+const R1_FNV_BASIS   ulong 14695981039346656037
+const R1_FNV_PRIME   ulong 1099511628211
+const R1_SP2_MAG     ulong 3616478819487861839
+const R1_SP2_HDR     ulong 80
+const R1_SP2_MAXF    ulong 640
+const R1_SP2_MAXD    ulong 2048
+const R1_OMC_TMO_NS  ulong 5000000000
+const R1_WNOHANG     int 1
+const R1_SIGKILL     int 9
+const R1_O_CLOEXEC   int 524288
+
+text r1_t_usage     "usage: r1_pipeline <sha256|verify-ck|leak-check|sp2-verify|tamper-bit|promote-gate|admit-filter> ...\n"
+text r1_t_sha256    "sha256"
+text r1_t_verck     "verify-ck"
+text r1_t_leak      "leak-check"
+text r1_t_sp2ver    "sp2-verify"
+text r1_t_tamper    "tamper-bit"
+text r1_t_prom      "promote-gate"
+text r1_t_admit     "admit-filter"
+text r1_t_hexch     "0123456789abcdef"
+text r1_t_nl        "\n"
+text r1_t_sp2       "  "
+text r1_t_tab       "\t"
+text r1_t_sp        " "
+text r1_t_devnull   "/dev/null"
+text r1_t_ckmag     "OLLMCK03"
+text r1_t_ck_ok     "CK_OK magic=OLLMCK03 bytes="
+text r1_t_ck_sha    " sha256="
+text r1_t_ck_badm   "CK_FAIL bad_magic\n"
+text r1_t_ck_bads   "CK_FAIL sha256_mismatch got="
+text r1_t_ck_exp    " expected="
+text r1_t_io_err    "R1_IO_ERR path="
+text r1_t_lk_ok     "LEAK_PASS checked_shas="
+text r1_t_lk_chk_p  " checked_paths="
+text r1_t_lk_ho_s   " heldout_shas="
+text r1_t_lk_ho_p   " heldout_paths="
+text r1_t_lk_ov     " overlaps=0\n"
+text r1_t_lk_fail   "LEAK_FAIL overlaps="
+text r1_t_lk_first  " first="
+text r1_t_sp2_ok    "SP2_OK"
+text r1_t_sp2_fexp  " f_exp="
+text r1_t_sp2_d     " d="
+text r1_t_sp2_qb    " qbits="
+text r1_t_sp2_sid   " sid="
+text r1_t_sp2_pb    " pbytes="
+text r1_t_sp2_bh    " base_h="
+text r1_t_sp2_e60   "SP2_FAIL rc=60 bad_format_or_trunc\n"
+text r1_t_sp2_e61h  "SP2_FAIL rc=61 hdr_fnv_tamper\n"
+text r1_t_sp2_e61p  "SP2_FAIL rc=61 payload_fnv_tamper\n"
+text r1_t_tmp_ok    "TAMPER_OK byte_off="
+text r1_t_tmp_e     "TAMPER_FAIL bad_offset\n"
+text r1_t_pr_ok     "PROMOTE_ALLOW parent="
+text r1_t_pr_reg    "PROMOTE_REFUSE_REGRESSION parent="
+text r1_t_pr_ng     "PROMOTE_REFUSE_NO_GAIN parent="
+text r1_t_pr_mm     "PROMOTE_REFUSE_MISMATCH\n"
+text r1_t_pr_cand   " cand="
+text r1_t_pr_regs   " regressions="
+text r1_t_pr_tasks  " tasks="
+text r1_t_pr_gains  " gains="
+text r1_t_ad_pos    "ADMIT_POS "
+text r1_t_ad_cex    "COUNTEREX "
+text r1_t_ad_sum    "ADMIT_SUMMARY tasks="
+text r1_t_ad_p2     " admitted="
+text r1_t_ad_r2     " counterex="
+text r1_t_ad_omc    "omc_rc="
+text r1_t_ad_tmo    "timeout"
+text r1_t_ad_h_efi1 "efibootmgr"
+text r1_t_ad_h_efi2 "/sys/firmware/efi/efivars"
+text r1_t_ad_h_pk   "pkill -f"
+text r1_t_ad_haz    "hazard="
+text r1_t_ad_io     "io_err"
+text r1_t_ad_none   "none"
+text r1_t_ad_note   "note "
+
+note Globals (copied into local arrays when calling view/edit helpers)
+global r1_g_buf     uchar 4096
+global r1_g_p1      uchar 1024
+global r1_g_p2      uchar 1024
+global r1_g_p3      uchar 1024
+global r1_g_hex     uchar 64
+global r1_g_dig     uchar 32
+global r1_g_hdr     uchar 80
+global r1_g_exp     uchar 64
+global r1_g_line    uchar 16384
+global r1_g_tok     uchar 1024
+global r1_g_tok2    uchar 1024
+global r1_g_tok3    uchar 1024
+global r1_g_fbuf    uchar *
+global r1_g_flen    ulong 1
+global r1_g_wst     uchar 8
+global r1_g_pkt     uchar 2048
+global r1_g_tmp     uchar 64
+
+note Held-out SHA-256 table (32 raw bytes per entry) and path table (hash + exact string in arena)
+global r1_ho_sha    uchar 131072
+global r1_ho_nsha   ulong 1
+global r1_ho_poff   ulong 4096
+global r1_ho_plen   ulong 4096
+global r1_ho_np     ulong 1
+global r1_ho_parena uchar *
+global r1_ho_pused  ulong 1
+global r1_lk_first  uchar 1024
+global r1_lk_fl     ulong 1
+
+note Promotion gate task arrays (id stored in arena, pass flag 0/1)
+global r1_pm_aoff   ulong 2048
+global r1_pm_alen   ulong 2048
+global r1_pm_apass  uchar 2048
+global r1_pm_an     ulong 1
+global r1_pm_boff   ulong 2048
+global r1_pm_blen   ulong 2048
+global r1_pm_bpass  uchar 2048
+global r1_pm_bn     ulong 1
+global r1_pm_arena  uchar *
+global r1_pm_aused  ulong 1
+
+note ---- Tiny output helpers ----
+fn r1_wstr s view uchar * n ulong to void
+  if gt n 0
+    zw = write 1 s 0 n
+  end
+end
+
+fn r1_werr s view uchar * n ulong to void
+  if gt n 0
+    zw = write 2 s 0 n
+  end
+end
+
+fn r1_wnl to void
+  zw = write 1 r1_t_nl 0 len r1_t_nl
+end
+
+fn r1_w_u64 v ulong to void
+  b = new uchar 24 0
+  if eq v 0
+    put b 0 48
+    zw = write 1 b 0 1
+    ret
+  end
+  x = v
+  k = ulong 0
+  while gt x 0 bound 24
+    put b k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  o = new uchar 24 0
+  for i ulong k
+    put o i get b sub sub k 1 i
+  end
+  zw = write 1 o 0 k
+end
+
+fn r1_g_to_local dst edit uchar * src view uchar * n ulong to void
+  for i ulong n
+    put dst i get src i
+  end
+end
+
+fn r1_arg_copy idx ulong dst edit uchar * cap ulong to ulong
+  n = argread idx dst 0 cap
+  if lt n 0
+    ret 0
+  end
+  un = ulong n
+  if gt un cap
+    ret 0
+  end
+  ret un
+end
+
+fn r1_arg_eq idx ulong s view uchar * to bool
+  b = new uchar 64 0
+  n = argread idx b 0 64
+  if lt n 0
+    ret false
+  end
+  un = ulong n
+  sn = len s
+  if ne un sn
+    ret false
+  end
+  for i ulong un
+    if ne get b i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn r1_parse_u64 s view uchar * n ulong to ulong
+  if eq n 0
+    ret 0
+  end
+  v = ulong 0
+  for i ulong n
+    c = ulong get s i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 sub c 48
+  end
+  ret v
+end
+
+fn r1_parse_u64_ok s view uchar * n ulong to bool
+  if eq n 0
+    ret false
+  end
+  for i ulong n
+    c = ulong get s i
+    if or lt c 48 gt c 57
+      ret false
+    end
+  end
+  ret true
+end
+
+fn r1_is_hex_lo c ulong to bool
+  if and ge c 48 le c 57
+    ret true
+  end
+  if and ge c 97 le c 102
+    ret true
+  end
+  ret false
+end
+
+fn r1_hex_nib c ulong to ulong
+  if and ge c 48 le c 57
+    ret sub c 48
+  end
+  ret add sub c 97 10
+end
+
+fn r1_hex64_to_bytes src view uchar * n ulong dst edit uchar * to bool
+  if ne n 64
+    ret false
+  end
+  for i ulong 64
+    if not r1_is_hex_lo ulong get src i
+      ret false
+    end
+  end
+  for j ulong 32
+    hi = r1_hex_nib ulong get src mul j 2
+    lo = r1_hex_nib ulong get src add mul j 2 1
+    put dst j uchar or shl hi 4 lo
+  end
+  ret true
+end
+
+fn r1_dig_to_hex dig view uchar * dst edit uchar * to void
+  for i ulong 32
+    v = ulong get dig i
+    put dst mul i 2 get r1_t_hexch shr v 4
+    put dst add mul i 2 1 get r1_t_hexch and v 15
+  end
+end
+
+fn r1_le_u64 b view uchar * o ulong to ulong
+  r = ulong 0
+  for i ulong 8
+    r = or r shl ulong get b add o i mul i 8
+  end
+  ret r
+end
+
+fn r1_fnv_step h ulong b view uchar * n ulong to ulong
+  x = h
+  for i ulong n
+    x = mul xor x ulong get b i R1_FNV_PRIME
+  end
+  ret x
+end
+
+fn r1_io_fail p view uchar * pl ulong to int
+  r1_werr r1_t_io_err len r1_t_io_err
+  r1_werr p pl
+  zw = write 2 r1_t_nl 0 len r1_t_nl
+  ret 67
+end
+
+note ---- Streaming SHA-256 of a file path in r1_g_p1[0..pl) ----
+note Returns total bytes read, or writes err=1 via out param ok[0].
+fn r1_sha256_feed s edit uint 8 w edit uint 64 kt view uint 64 blk edit uchar 128 pend edit ulong 1 rbuf view uchar * unr ulong to void
+  off = ulong 0
+  p = get pend 0
+  while lt off unr bound 65536
+    if and eq p 0 le add off 64 unr
+      compress s w kt rbuf off
+      off = add off 64
+    else
+      put blk p get rbuf off
+      p = add p 1
+      off = add off 1
+      if eq p 64
+        compress s w kt view blk 0
+        p = ulong 0
+      end
+    end
+  end
+  put pend 0 p
+end
+
+fn r1_sha256_finalize s edit uint 8 w edit uint 64 kt view uint 64 blk edit uchar 128 pend ulong tot ulong to void
+  for i ulong sub 128 pend bound 128
+    put blk add pend i 0
+  end
+  finish s w kt blk pend tot
+  dig = new uchar 32 0
+  for i2 ulong 8 unroll
+    v = ulong get s i2
+    for j ulong 4 unroll
+      put dig add mul i2 4 j uchar and shr v sub 24 mul j 8 255
+    end
+  end
+  hex = new uchar 64 0
+  r1_dig_to_hex dig hex
+  for k ulong 32
+    put r1_g_dig k get dig k
+  end
+  for k2 ulong 64
+    put r1_g_hex k2 get hex k2
+  end
+end
+
+fn r1_sha256_file pl ulong ok edit uchar 1 to ulong
+  p = new uchar 1024 0
+  for i ulong pl
+    put p i get r1_g_p1 i
+  end
+  fd = fopen p 0 pl R1_O_RDONLY 0
+  if lt fd 0
+    put ok 0 0
+    ret 0
+  end
+  s = new uint 8 0
+  w = new uint 64 0
+  kt = new uint 64 0
+  blk = new uchar 128 0
+  pend = new ulong 1 0
+  kinit kt
+  iv s
+  rbuf = new uchar 4096 0
+  tot = ulong 0
+  eof = false
+  while not eof bound 16777216
+    nr = read int fd rbuf 0 R1_CHUNK
+    if lt nr 0
+      zc = fclose int fd
+      put ok 0 0
+      ret 0
+    end
+    if eq nr 0
+      eof = true
+    else
+      un = ulong nr
+      r1_sha256_feed s w kt blk pend rbuf un
+      tot = add tot un
+    end
+  end
+  zc2 = fclose int fd
+  r1_sha256_finalize s w kt blk get pend 0 tot
+  put ok 0 1
+  ret tot
+end
+
+fn r1_cmd_sha256 to int
+  if ne ulong argcnt 3
+    r1_werr r1_t_usage len r1_t_usage
+    ret 2
+  end
+  p = new uchar 1024 0
+  pl = r1_arg_copy 2 p 1024
+  if eq pl 0
+    ret 2
+  end
+  for i ulong pl
+    put r1_g_p1 i get p i
+  end
+  ok = new uchar 1 0
+  tb = r1_sha256_file pl ok
+  if eq get ok 0 0
+    ret r1_io_fail p pl
+  end
+  h = new uchar 64 0
+  for k ulong 64
+    put h k get r1_g_hex k
+  end
+  r1_wstr h 64
+  r1_wstr r1_t_sp2 len r1_t_sp2
+  r1_wstr p pl
+  r1_wnl
+  ret 0
+end
+
+note ---- Base Checkpoint Pin Verification (OLLMCK03 magic + streaming SHA-256) ----
+fn r1_check_ck_magic pl ulong to bool
+  p = new uchar 1024 0
+  for i ulong pl
+    put p i get r1_g_p1 i
+  end
+  fd = fopen p 0 pl R1_O_RDONLY 0
+  if lt fd 0
+    ret false
+  end
+  mb = new uchar 8 0
+  nr = read int fd mb 0 8
+  zc = fclose int fd
+  if ne nr 8
+    ret false
+  end
+  for j ulong 8
+    if ne get mb j get r1_t_ckmag j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn r1_cmd_verify_ck to int
+  if ne ulong argcnt 4
+    r1_werr r1_t_usage len r1_t_usage
+    ret 2
+  end
+  p = new uchar 1024 0
+  pl = r1_arg_copy 2 p 1024
+  ehex = new uchar 64 0
+  el = r1_arg_copy 3 ehex 64
+  if or eq pl 0 ne el 64
+    r1_werr r1_t_usage len r1_t_usage
+    ret 2
+  end
+  edig = new uchar 32 0
+  if not r1_hex64_to_bytes ehex el edig
+    ret 2
+  end
+  for i ulong pl
+    put r1_g_p1 i get p i
+  end
+  if not r1_check_ck_magic pl
+    r1_wstr r1_t_ck_badm len r1_t_ck_badm
+    ret 62
+  end
+  ok = new uchar 1 0
+  tb = r1_sha256_file pl ok
+  if eq get ok 0 0
+    ret r1_io_fail p pl
+  end
+  h = new uchar 64 0
+  eq_all = true
+  for k ulong 32
+    if ne get r1_g_dig k get edig k
+      eq_all = false
+    end
+  end
+  for k2 ulong 64
+    put h k2 get r1_g_hex k2
+  end
+  if not eq_all
+    r1_wstr r1_t_ck_bads len r1_t_ck_bads
+    r1_wstr h 64
+    r1_wstr r1_t_ck_exp len r1_t_ck_exp
+    r1_wstr ehex 64
+    r1_wnl
+    ret 62
+  end
+  r1_wstr r1_t_ck_ok len r1_t_ck_ok
+  r1_w_u64 tb
+  r1_wstr r1_t_ck_sha len r1_t_ck_sha
+  r1_wstr h 64
+  r1_wnl
+  ret 0
+end
+
+note ---- Whole-file loader into dynamic pool r1_g_fbuf (capped at 16 MiB) ----
+fn r1_read_all_p1 pl ulong to bool
+  p = new uchar 1024 0
+  for i ulong pl
+    put p i get r1_g_p1 i
+  end
+  fd = fopen p 0 pl R1_O_RDONLY 0
+  if lt fd 0
+    ret false
+  end
+  er = enlarge r1_g_fbuf 65536
+  put r1_g_flen 0 0
+  buf = new uchar 4096 0
+  tot = ulong 0
+  eof = false
+  while not eof bound 4096
+    nr = read int fd buf 0 R1_CHUNK
+    if lt nr 0
+      zc = fclose int fd
+      ret false
+    end
+    if eq nr 0
+      eof = true
+    else
+      un = ulong nr
+      need = add tot un
+      if gt need len r1_g_fbuf
+        er2 = enlarge r1_g_fbuf mul need 2
+        if lt er2 0
+          zc2 = fclose int fd
+          ret false
+        end
+      end
+      for j ulong un
+        put r1_g_fbuf add tot j get buf j
+      end
+      tot = need
+    end
+  end
+  zc3 = fclose int fd
+  put r1_g_flen 0 tot
+  ret true
+end
+
+note ---- Data-leakage audit (exact SHA-256 + path overlap refusal) ----
+fn r1_ho_add_sha raw view uchar * to void
+  cnt = get r1_ho_nsha 0
+  if ge cnt R1_MAX_HO
+    ret
+  end
+  note deduplicate
+  for i ulong cnt
+    same = true
+    base = mul i 32
+    for j ulong 32
+      if ne get r1_ho_sha add base j get raw j
+        same = false
+      end
+    end
+    if same
+      ret
+    end
+  end
+  base2 = mul cnt 32
+  for k ulong 32
+    put r1_ho_sha add base2 k get raw k
+  end
+  put r1_ho_nsha 0 add cnt 1
+end
+
+fn r1_ho_has_sha raw view uchar * to bool
+  cnt = get r1_ho_nsha 0
+  for i ulong cnt
+    same = true
+    base = mul i 32
+    for j ulong 32
+      if ne get r1_ho_sha add base j get raw j
+        same = false
+      end
+    end
+    if same
+      ret true
+    end
+  end
+  ret false
+end
+
+fn r1_ho_add_path s view uchar * n ulong to void
+  if eq n 0
+    ret
+  end
+  cnt = get r1_ho_np 0
+  if ge cnt R1_MAX_HO
+    ret
+  end
+  used = get r1_ho_pused 0
+  need = add used n
+  if gt need len r1_ho_parena
+    er = enlarge r1_ho_parena mul need 2
+    if lt er 0
+      ret
+    end
+  end
+  for i ulong n
+    put r1_ho_parena add used i get s i
+  end
+  put r1_ho_poff cnt used
+  put r1_ho_plen cnt n
+  put r1_ho_pused 0 need
+  put r1_ho_np 0 add cnt 1
+end
+
+fn r1_ho_has_path s view uchar * n ulong to bool
+  cnt = get r1_ho_np 0
+  for i ulong cnt
+    pl = get r1_ho_plen i
+    if eq pl n
+      po = get r1_ho_poff i
+      same = true
+      for j ulong n
+        if ne get r1_ho_parena add po j get s j
+          same = false
+        end
+      end
+      if same
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn r1_is_sep c ulong to bool
+  if or eq c 9 or eq c 32 eq c 13
+    ret true
+  end
+  ret false
+end
+
+fn r1_trim_tok src view uchar * n ulong to ulong
+  e = n
+  while gt e 0 bound 1024
+    c = ulong get src sub e 1
+    if or eq c 13 eq c 32
+      e = sub e 1
+    else
+      ret e
+    end
+  end
+  ret e
+end
+
+fn r1_load_ho_shas to void
+  flen = get r1_g_flen 0
+  pos = ulong 0
+  tok = new uchar 1024 0
+  raw = new uchar 32 0
+  while lt pos flen bound 262144
+    tl = ulong 0
+    while lt pos flen bound 1024
+      c = ulong get r1_g_fbuf pos
+      pos = add pos 1
+      if eq c 10
+        break
+      end
+      if lt tl 1024
+        put tok tl uchar c
+        tl = add tl 1
+      end
+    end
+    tl = r1_trim_tok tok tl
+    if r1_hex64_to_bytes tok tl raw
+      r1_ho_add_sha raw
+    end
+  end
+end
+
+fn r1_load_ho_split to void
+  flen = get r1_g_flen 0
+  pos = ulong 0
+  tok = new uchar 1024 0
+  raw = new uchar 32 0
+  while lt pos flen bound 262144
+    tl = ulong 0
+    col = ulong 0
+    while lt pos flen bound 16384
+      c = ulong get r1_g_fbuf pos
+      pos = add pos 1
+      if or eq c 9 eq c 10
+        tl = r1_trim_tok tok tl
+        if eq col 0
+          if r1_hex64_to_bytes tok tl raw
+            r1_ho_add_sha raw
+          end
+        end
+        if eq col 1
+          r1_ho_add_path tok tl
+        end
+        tl = 0
+        col = add col 1
+        if eq c 10
+          break
+        end
+      else
+        if and ne c 13 lt tl 1024
+          put tok tl uchar c
+          tl = add tl 1
+        end
+      end
+    end
+  end
+end
+
+fn r1_rec_first tok view uchar * tl ulong to void
+  if ne get r1_lk_fl 0 0
+    ret
+  end
+  c = tl
+  if gt c 1024
+    c = 1024
+  end
+  for i ulong c
+    put r1_lk_first i get tok i
+  end
+  put r1_lk_fl 0 c
+end
+
+fn r1_check_cand_tok tok view uchar * tl ulong chk edit ulong 2 ov edit ulong 1 to void
+  raw = new uchar 32 0
+  if r1_hex64_to_bytes tok tl raw
+    put chk 0 add get chk 0 1
+    if r1_ho_has_sha raw
+      put ov 0 add get ov 0 1
+      r1_rec_first tok tl
+    end
+    ret
+  end
+  if gt tl 0
+    if eq get tok 0 47
+      put chk 1 add get chk 1 1
+      if r1_ho_has_path tok tl
+        put ov 0 add get ov 0 1
+        r1_rec_first tok tl
+      end
+    end
+  end
+end
+
+fn r1_scan_candidates chk edit ulong 2 ov edit ulong 1 to void
+  flen = get r1_g_flen 0
+  pos = ulong 0
+  tok = new uchar 1024 0
+  while lt pos flen bound 4194304
+    tl = ulong 0
+    while lt pos flen bound 4096
+      c = ulong get r1_g_fbuf pos
+      pos = add pos 1
+      if or eq c 9 or eq c 10 or eq c 32 eq c 13
+        if gt tl 0
+          r1_check_cand_tok tok tl chk ov
+          tl = 0
+        end
+        if eq c 10
+          break
+        end
+      else
+        if lt tl 1024
+          put tok tl uchar c
+          tl = add tl 1
+        end
+      end
+    end
+    if gt tl 0
+      r1_check_cand_tok tok tl chk ov
+    end
+  end
+end
+
+fn r1_cmd_leak_check to int
+  if ne ulong argcnt 5
+    r1_werr r1_t_usage len r1_t_usage
+    ret 2
+  end
+  er = enlarge r1_ho_parena 65536
+  put r1_ho_nsha 0 0
+  put r1_ho_np 0 0
+  put r1_ho_pused 0 0
+  put r1_lk_fl 0 0
+  p = new uchar 1024 0
+  pl1 = r1_arg_copy 2 p 1024
+  for i ulong pl1
+    put r1_g_p1 i get p i
+  end
+  if not r1_read_all_p1 pl1
+    ret r1_io_fail p pl1
+  end
+  r1_load_ho_shas
+  pl2 = r1_arg_copy 3 p 1024
+  for i2 ulong pl2
+    put r1_g_p1 i2 get p i2
+  end
+  if not r1_read_all_p1 pl2
+    ret r1_io_fail p pl2
+  end
+  r1_load_ho_split
+  pl3 = r1_arg_copy 4 p 1024
+  for i3 ulong pl3
+    put r1_g_p1 i3 get p i3
+  end
+  if not r1_read_all_p1 pl3
+    ret r1_io_fail p pl3
+  end
+  chk = new ulong 2 0
+  ov = new ulong 1 0
+  fb = new uchar 1024 0
+  r1_scan_candidates chk ov
+  if gt get ov 0 0
+    r1_wstr r1_t_lk_fail len r1_t_lk_fail
+    r1_w_u64 get ov 0
+    r1_wstr r1_t_lk_first len r1_t_lk_first
+    fl = get r1_lk_fl 0
+    for j ulong fl
+      put fb j get r1_lk_first j
+    end
+    r1_wstr fb fl
+    r1_wnl
+    ret 63
+  end
+  r1_wstr r1_t_lk_ok len r1_t_lk_ok
+  r1_w_u64 get chk 0
+  r1_wstr r1_t_lk_chk_p len r1_t_lk_chk_p
+  r1_w_u64 get chk 1
+  r1_wstr r1_t_lk_ho_s len r1_t_lk_ho_s
+  r1_w_u64 get r1_ho_nsha 0
+  r1_wstr r1_t_lk_ho_p len r1_t_lk_ho_p
+  r1_w_u64 get r1_ho_np 0
+  r1_wstr r1_t_lk_ov len r1_t_lk_ov
+  ret 0
+end
+
+note ---- OLLMSP02 verify (rc=60 format/trunc, rc=61 1-bit header or payload tamper) ----
+global r1_sp2_meta  ulong 8
+note r1_sp2_meta: 0=base_h 1=d 2=f_exp 3=sid 4=qbits 5=pb 6=ph_exp
+
+fn r1_sp2_expected_pb d ulong f_exp ulong qbits ulong to ulong
+  nw = mul f_exp d
+  cb = mul d 8
+  if eq qbits 64
+    ret add cb mul nw 8
+  end
+  blks = div add nw 31 32
+  ret add cb mul blks 20
+end
+
+fn r1_sp2_chk_hdr hdr view uchar * to int
+  if ne r1_le_u64 hdr 0 R1_SP2_MAG
+    r1_wstr r1_t_sp2_e60 len r1_t_sp2_e60
+    ret 60
+  end
+  if ne r1_fnv_step R1_FNV_BASIS hdr 72 r1_le_u64 hdr 72
+    r1_wstr r1_t_sp2_e61h len r1_t_sp2_e61h
+    ret 61
+  end
+  put r1_sp2_meta 0 r1_le_u64 hdr 8
+  put r1_sp2_meta 1 r1_le_u64 hdr 24
+  put r1_sp2_meta 2 r1_le_u64 hdr 32
+  put r1_sp2_meta 3 r1_le_u64 hdr 40
+  put r1_sp2_meta 4 r1_le_u64 hdr 48
+  put r1_sp2_meta 5 r1_le_u64 hdr 56
+  put r1_sp2_meta 6 r1_le_u64 hdr 64
+  f_exp = get r1_sp2_meta 2
+  d = get r1_sp2_meta 1
+  qbits = get r1_sp2_meta 4
+  if or eq f_exp 0 gt f_exp R1_SP2_MAXF
+    r1_wstr r1_t_sp2_e60 len r1_t_sp2_e60
+    ret 60
+  end
+  if or eq d 0 gt d R1_SP2_MAXD
+    r1_wstr r1_t_sp2_e60 len r1_t_sp2_e60
+    ret 60
+  end
+  if and ne qbits 4 ne qbits 64
+    r1_wstr r1_t_sp2_e60 len r1_t_sp2_e60
+    ret 60
+  end
+  if ne get r1_sp2_meta 5 r1_sp2_expected_pb d f_exp qbits
+    r1_wstr r1_t_sp2_e60 len r1_t_sp2_e60
+    ret 60
+  end
+  ret 0
+end
+
+fn r1_sp2_stream_pay fd int hdr view uchar * to int
+  s = new uint 8 0
+  w = new uint 64 0
+  kt = new uint 64 0
+  blk = new uchar 128 0
+  pend = new ulong 1 0
+  kinit kt
+  iv s
+  r1_sha256_feed s w kt blk pend hdr R1_SP2_HDR
+  buf = new uchar 4096 0
+  ph = R1_FNV_BASIS
+  tot = ulong 0
+  eof = false
+  while not eof bound 16777216
+    nr2 = read fd buf 0 R1_CHUNK
+    if lt nr2 0
+      ret 67
+    end
+    if eq nr2 0
+      eof = true
+    else
+      un = ulong nr2
+      ph = r1_fnv_step ph buf un
+      r1_sha256_feed s w kt blk pend buf un
+      tot = add tot un
+    end
+  end
+  if ne tot get r1_sp2_meta 5
+    r1_wstr r1_t_sp2_e60 len r1_t_sp2_e60
+    ret 60
+  end
+  if ne ph get r1_sp2_meta 6
+    r1_wstr r1_t_sp2_e61p len r1_t_sp2_e61p
+    ret 61
+  end
+  r1_sha256_finalize s w kt blk get pend 0 add R1_SP2_HDR tot
+  ret 0
+end
+
+fn r1_sp2_print_ok to void
+  hex = new uchar 64 0
+  for hki ulong 64
+    put hex hki get r1_g_hex hki
+  end
+  r1_wstr r1_t_sp2_ok len r1_t_sp2_ok
+  r1_wstr r1_t_ck_sha len r1_t_ck_sha
+  r1_wstr hex 64
+  r1_wstr r1_t_sp2_d len r1_t_sp2_d
+  r1_w_u64 get r1_sp2_meta 1
+  r1_wstr r1_t_sp2_fexp len r1_t_sp2_fexp
+  r1_w_u64 get r1_sp2_meta 2
+  r1_wstr r1_t_sp2_qb len r1_t_sp2_qb
+  r1_w_u64 get r1_sp2_meta 4
+  r1_wstr r1_t_sp2_sid len r1_t_sp2_sid
+  r1_w_u64 get r1_sp2_meta 3
+  r1_wstr r1_t_sp2_pb len r1_t_sp2_pb
+  r1_w_u64 get r1_sp2_meta 5
+  r1_wstr r1_t_sp2_bh len r1_t_sp2_bh
+  r1_w_u64 get r1_sp2_meta 0
+  r1_wnl
+end
+
+fn r1_cmd_sp2_verify to int
+  if ne ulong argcnt 3
+    r1_werr r1_t_usage len r1_t_usage
+    ret 2
+  end
+  p = new uchar 1024 0
+  pl = r1_arg_copy 2 p 1024
+  if eq pl 0
+    ret 2
+  end
+  fd = fopen p 0 pl R1_O_RDONLY 0
+  if lt fd 0
+    ret r1_io_fail p pl
+  end
+  hdr = new uchar 80 0
+  nr = read int fd hdr 0 R1_SP2_HDR
+  if ne nr long R1_SP2_HDR
+    zc = fclose int fd
+    r1_wstr r1_t_sp2_e60 len r1_t_sp2_e60
+    ret 60
+  end
+  hrc = r1_sp2_chk_hdr hdr
+  if ne hrc 0
+    zc2 = fclose int fd
+    ret hrc
+  end
+  prc = r1_sp2_stream_pay int fd hdr
+  zc3 = fclose int fd
+  if eq prc 67
+    ret r1_io_fail p pl
+  end
+  if ne prc 0
+    ret prc
+  end
+  r1_sp2_print_ok
+  ret 0
+end
+
+note ---- Pure-OM-2 1-bit tamper generator (zero Python) ----
+fn r1_cmd_tamper_bit to int
+  if ne ulong argcnt 5
+    r1_werr r1_t_usage len r1_t_usage
+    ret 2
+  end
+  ip = new uchar 1024 0
+  ipl = r1_arg_copy 2 ip 1024
+  op = new uchar 1024 0
+  opl = r1_arg_copy 3 op 1024
+  os = new uchar 32 0
+  osl = r1_arg_copy 4 os 32
+  if not r1_parse_u64_ok os osl
+    ret 2
+  end
+  boff = r1_parse_u64 os osl
+  for i ulong ipl
+    put r1_g_p1 i get ip i
+  end
+  if not r1_read_all_p1 ipl
+    ret r1_io_fail ip ipl
+  end
+  flen = get r1_g_flen 0
+  if ge boff flen
+    r1_wstr r1_t_tmp_e len r1_t_tmp_e
+    ret 2
+  end
+  put r1_g_fbuf boff xor get r1_g_fbuf boff 1
+  ofd = fopen op 0 opl R1_O_WR_TR R1_MODE_0644
+  if lt ofd 0
+    ret r1_io_fail op opl
+  end
+  pos = ulong 0
+  buf = new uchar 4096 0
+  while lt pos flen bound 4096
+    rem_b = sub flen pos
+    ck = rem_b
+    if gt ck R1_CHUNK
+      ck = R1_CHUNK
+    end
+    for j ulong ck
+      put buf j get r1_g_fbuf add pos j
+    end
+    nw = write int ofd buf 0 ck
+    if ne nw long ck
+      zc = fclose int ofd
+      ret r1_io_fail op opl
+    end
+    pos = add pos ck
+  end
+  zc2 = fclose int ofd
+  r1_wstr r1_t_tmp_ok len r1_t_tmp_ok
+  r1_w_u64 boff
+  r1_wnl
+  ret 0
+end
+
+note ---- Strict Monotonic Promotion Gate ----
+note TSV lines: <task_id>\t<0|1>\t<suite>
+fn r1_pm_add which ulong tid view uchar * tl ulong pv uchar to bool
+  idx = get r1_pm_an 0
+  if ne which 0
+    idx = get r1_pm_bn 0
+  end
+  if ge idx R1_MAX_TASKS
+    ret false
+  end
+  used = get r1_pm_aused 0
+  need = add used tl
+  if gt need len r1_pm_arena
+    er = enlarge r1_pm_arena mul need 2
+    if lt er 0
+      ret false
+    end
+  end
+  for i ulong tl
+    put r1_pm_arena add used i get tid i
+  end
+  put r1_pm_aused 0 need
+  if eq which 0
+    put r1_pm_aoff idx used
+    put r1_pm_alen idx tl
+    put r1_pm_apass idx pv
+    put r1_pm_an 0 add idx 1
+  else
+    put r1_pm_boff idx used
+    put r1_pm_blen idx tl
+    put r1_pm_bpass idx pv
+    put r1_pm_bn 0 add idx 1
+  end
+  ret true
+end
+
+fn r1_pm_load which ulong to bool
+  flen = get r1_g_flen 0
+  pos = ulong 0
+  tid = new uchar 256 0
+  val = new uchar 16 0
+  while lt pos flen bound 262144
+    col = ulong 0
+    tl = ulong 0
+    vl = ulong 0
+    while lt pos flen bound 4096
+      c = ulong get r1_g_fbuf pos
+      pos = add pos 1
+      if or eq c 9 eq c 10
+        if eq c 10
+          break
+        end
+        col = add col 1
+      else
+        if ne c 13
+          if and eq col 0 lt tl 256
+            put tid tl uchar c
+            tl = add tl 1
+          end
+          if and eq col 1 lt vl 16
+            put val vl uchar c
+            vl = add vl 1
+          end
+        end
+      end
+    end
+    if and gt tl 0 gt vl 0
+      pv = uchar 0
+      if eq get val 0 49
+        pv = uchar 1
+      end
+      if not r1_pm_add which tid tl pv
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn r1_pm_same_id ia ulong ib ulong to bool
+  la = get r1_pm_alen ia
+  lb = get r1_pm_blen ib
+  if ne la lb
+    ret false
+  end
+  oa = get r1_pm_aoff ia
+  ob = get r1_pm_boff ib
+  for i ulong la
+    if ne get r1_pm_arena add oa i get r1_pm_arena add ob i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn r1_cmd_promote_gate to int
+  if ne ulong argcnt 4
+    r1_werr r1_t_usage len r1_t_usage
+    ret 2
+  end
+  er = enlarge r1_pm_arena 65536
+  put r1_pm_an 0 0
+  put r1_pm_bn 0 0
+  put r1_pm_aused 0 0
+  p = new uchar 1024 0
+  pl1 = r1_arg_copy 2 p 1024
+  for i ulong pl1
+    put r1_g_p1 i get p i
+  end
+  if not r1_read_all_p1 pl1
+    ret r1_io_fail p pl1
+  end
+  if not r1_pm_load 0
+    r1_wstr r1_t_pr_mm len r1_t_pr_mm
+    ret 66
+  end
+  pl2 = r1_arg_copy 3 p 1024
+  for i2 ulong pl2
+    put r1_g_p1 i2 get p i2
+  end
+  if not r1_read_all_p1 pl2
+    ret r1_io_fail p pl2
+  end
+  if not r1_pm_load 1
+    r1_wstr r1_t_pr_mm len r1_t_pr_mm
+    ret 66
+  end
+  na = get r1_pm_an 0
+  nb = get r1_pm_bn 0
+  if or eq na 0 ne na nb
+    r1_wstr r1_t_pr_mm len r1_t_pr_mm
+    ret 66
+  end
+  ppass = ulong 0
+  cpass = ulong 0
+  regs = ulong 0
+  gains = ulong 0
+  for k ulong na
+    if not r1_pm_same_id k k
+      r1_wstr r1_t_pr_mm len r1_t_pr_mm
+      ret 66
+    end
+    ap = get r1_pm_apass k
+    bp = get r1_pm_bpass k
+    if ne ap 0
+      ppass = add ppass 1
+    end
+    if ne bp 0
+      cpass = add cpass 1
+    end
+    if and ne ap 0 eq bp 0
+      regs = add regs 1
+    end
+    if and eq ap 0 ne bp 0
+      gains = add gains 1
+    end
+  end
+  if gt regs 0
+    r1_wstr r1_t_pr_reg len r1_t_pr_reg
+    r1_w_u64 ppass
+    r1_wstr r1_t_pr_cand len r1_t_pr_cand
+    r1_w_u64 cpass
+    r1_wstr r1_t_pr_regs len r1_t_pr_regs
+    r1_w_u64 regs
+    r1_wstr r1_t_pr_gains len r1_t_pr_gains
+    r1_w_u64 gains
+    r1_wstr r1_t_pr_tasks len r1_t_pr_tasks
+    r1_w_u64 na
+    r1_wnl
+    ret 64
+  end
+  if le cpass ppass
+    r1_wstr r1_t_pr_ng len r1_t_pr_ng
+    r1_w_u64 ppass
+    r1_wstr r1_t_pr_cand len r1_t_pr_cand
+    r1_w_u64 cpass
+    r1_wstr r1_t_pr_regs len r1_t_pr_regs
+    r1_w_u64 regs
+    r1_wstr r1_t_pr_gains len r1_t_pr_gains
+    r1_w_u64 gains
+    r1_wstr r1_t_pr_tasks len r1_t_pr_tasks
+    r1_w_u64 na
+    r1_wnl
+    ret 65
+  end
+  r1_wstr r1_t_pr_ok len r1_t_pr_ok
+  r1_w_u64 ppass
+  r1_wstr r1_t_pr_cand len r1_t_pr_cand
+  r1_w_u64 cpass
+  r1_wstr r1_t_pr_regs len r1_t_pr_regs
+  r1_w_u64 regs
+  r1_wstr r1_t_pr_gains len r1_t_pr_gains
+  r1_w_u64 gains
+  r1_wstr r1_t_pr_tasks len r1_t_pr_tasks
+  r1_w_u64 na
+  r1_wnl
+  ret 0
+end
+
+note ---- Best-of-K ADMIT Filter (omc compile + safety scan, closed stdin/stdout/stderr) ----
+fn r1_has_sub hay view uchar * hl ulong ndl view uchar * nl ulong to bool
+  if or eq nl 0 gt nl hl
+    ret false
+  end
+  lim = add sub hl nl 1
+  for i ulong lim
+    ok = true
+    for j ulong nl
+      if ne get hay add i j get ndl j
+        ok = false
+        break
+      end
+    end
+    if ok
+      ret true
+    end
+  end
+  ret false
+end
+
+fn r1_scan_hazard to ulong
+  note returns 0=clean, 1=efibootmgr, 2=efivars, 3=pkill_f
+  flen = get r1_g_flen 0
+  pos = ulong 0
+  ln = new uchar 1024 0
+  while lt pos flen bound 262144
+    ll = ulong 0
+    while lt pos flen bound 1024
+      c = ulong get r1_g_fbuf pos
+      pos = add pos 1
+      if eq c 10
+        break
+      end
+      if lt ll 1024
+        put ln ll uchar c
+        ll = add ll 1
+      end
+    end
+    note skip note comment lines
+    is_note = false
+    if ge ll 5
+      is_note = true
+      for j ulong 5
+        if ne get ln j get r1_t_ad_note j
+          is_note = false
+        end
+      end
+    end
+    if not is_note
+      if r1_has_sub ln ll r1_t_ad_h_efi1 len r1_t_ad_h_efi1
+        ret 1
+      end
+      if r1_has_sub ln ll r1_t_ad_h_efi2 len r1_t_ad_h_efi2
+        ret 2
+      end
+      if r1_has_sub ln ll r1_t_ad_h_pk len r1_t_ad_h_pk
+        ret 3
+      end
+    end
+  end
+  ret 0
+end
+
+fn r1_run_omc_child omc_l ulong cand_l ulong to void
+  cp = new uchar 1024 0
+  for i ulong cand_l
+    put cp i get r1_g_p2 i
+  end
+  in_fd = fopen cp 0 cand_l R1_O_RDONLY 0
+  if lt in_fd 0
+    exit 121
+  end
+  dn = new uchar 16 0
+  for k ulong len r1_t_devnull
+    put dn k get r1_t_devnull k
+  end
+  null_fd = fopen dn 0 len r1_t_devnull 1 0
+  if lt null_fd 0
+    exit 122
+  end
+  z0 = dupfd int in_fd 0 0
+  z1 = dupfd int null_fd 1 0
+  z2 = dupfd int null_fd 2 0
+  put r1_g_pkt 0 1
+  put r1_g_pkt 1 0
+  put r1_g_pkt 2 uchar and omc_l 255
+  put r1_g_pkt 3 uchar and shr omc_l 8 255
+  for m ulong omc_l
+    put r1_g_pkt add 4 m get r1_g_p1 m
+  end
+  pkt = new uchar 2048 0
+  plen = add 4 omc_l
+  for q ulong plen
+    put pkt q get r1_g_pkt q
+  end
+  er = execprog pkt 0 plen
+  exit 126
+end
+
+fn r1_eval_cand_omc omc_l ulong cand_l ulong to ulong
+  note returns 0 on omc PASS, else exit code (or 124 on timeout, 125 on fork err)
+  pid = fork
+  if lt pid 0
+    ret 125
+  end
+  if eq pid 0
+    r1_run_omc_child omc_l cand_l
+  end
+  dl = add ulong monons R1_OMC_TMO_NS
+  wst = new uchar 8 0
+  while true bound 10000
+    wr = waitpid int pid wst 0 8 R1_WNOHANG
+    if gt wr 0
+      b0 = ulong get wst 0
+      b1 = ulong get wst 1
+      if ne and b0 127 0
+        ret add 128 and b0 127
+      end
+      ret b1
+    end
+    if lt wr 0
+      ret 125
+    end
+    if ge ulong monons dl
+      zk = killpid int pid R1_SIGKILL
+      zw = waitpid int pid wst 0 8 0
+      ret 124
+    end
+    zs = sleepns 5000000
+  end
+  ret 124
+end
+
+fn r1_admit_one_cand omc_l ulong cand view uchar * cl ulong to ulong
+  note returns 0 if admitted, else reason code (67=io, 71..73=hazard, else omc rc)
+  for i ulong cl
+    put r1_g_p1 i get cand i
+  end
+  for i2 ulong cl
+    put r1_g_p2 i2 get cand i2
+  end
+  ok = new uchar 1 0
+  tb = r1_sha256_file cl ok
+  if eq get ok 0 0
+    ret 67
+  end
+  if not r1_read_all_p1 cl
+    ret 67
+  end
+  haz = r1_scan_hazard
+  if ne haz 0
+    ret add 70 haz
+  end
+  for rs ulong omc_l
+    put r1_g_p1 rs get r1_g_p3 rs
+  end
+  ret r1_eval_cand_omc omc_l cl
+end
+
+fn r1_cmd_admit_filter to int
+  if ne ulong argcnt 4
+    r1_werr r1_t_usage len r1_t_usage
+    ret 2
+  end
+  omc_p = new uchar 1024 0
+  omc_l = r1_arg_copy 2 omc_p 1024
+  for i ulong omc_l
+    put r1_g_p3 i get omc_p i
+  end
+  mp = new uchar 1024 0
+  mpl = r1_arg_copy 3 mp 1024
+  for i2 ulong mpl
+    put r1_g_p1 i2 get mp i2
+  end
+  if not r1_read_all_p1 mpl
+    ret r1_io_fail mp mpl
+  end
+  note Copy manifest bytes into a local buffer? No, r1_g_fbuf gets overwritten when scanning candidates!
+  note Copy manifest into r1_ho_parena dynamic pool so r1_g_fbuf is free for candidate files.
+  mlen = get r1_g_flen 0
+  er = enlarge r1_ho_parena add mlen 16
+  for cp ulong mlen
+    put r1_ho_parena cp get r1_g_fbuf cp
+  end
+  adm_o = new ulong 2 0
+  pos = ulong 0
+  while lt pos mlen bound 4096
+    lstart = pos
+    while lt pos mlen bound 8192
+      if eq get r1_ho_parena pos 10
+        break
+      end
+      pos = add pos 1
+    end
+    llen = sub pos lstart
+    if lt pos mlen
+      pos = add pos 1
+    end
+    if gt llen 0
+      r1_admit_line omc_l lstart llen adm_o
+    end
+  end
+  r1_wstr r1_t_ad_sum len r1_t_ad_sum
+  r1_w_u64 add get adm_o 0 get adm_o 1
+  r1_wstr r1_t_ad_p2 len r1_t_ad_p2
+  r1_w_u64 get adm_o 0
+  r1_wstr r1_t_ad_r2 len r1_t_ad_r2
+  r1_w_u64 get adm_o 1
+  r1_wnl
+  ret 0
+end
+
+fn r1_admit_emit_pos tid view uchar * tl ulong su view uchar * sl ulong kt ulong cl ulong to void
+  r1_wstr r1_t_ad_pos len r1_t_ad_pos
+  r1_wstr tid tl
+  r1_wstr r1_t_tab len r1_t_tab
+  r1_wstr su sl
+  r1_wstr r1_t_tab len r1_t_tab
+  r1_w_u64 kt
+  r1_wstr r1_t_tab len r1_t_tab
+  cb = new uchar 1024 0
+  for j ulong cl
+    put cb j get r1_g_p2 j
+  end
+  r1_wstr cb cl
+  r1_wstr r1_t_tab len r1_t_tab
+  hx = new uchar 64 0
+  for k ulong 64
+    put hx k get r1_g_hex k
+  end
+  r1_wstr hx 64
+  r1_wnl
+end
+
+fn r1_admit_emit_cex tid view uchar * tl ulong su view uchar * sl ulong kt ulong lrc ulong to void
+  r1_wstr r1_t_ad_cex len r1_t_ad_cex
+  r1_wstr tid tl
+  r1_wstr r1_t_tab len r1_t_tab
+  r1_wstr su sl
+  r1_wstr r1_t_tab len r1_t_tab
+  r1_w_u64 kt
+  r1_wstr r1_t_tab len r1_t_tab
+  if and ge lrc 71 le lrc 73
+    r1_wstr r1_t_ad_haz len r1_t_ad_haz
+    r1_w_u64 sub lrc 70
+  else
+    if eq lrc 124
+      r1_wstr r1_t_ad_tmo len r1_t_ad_tmo
+    else
+      if eq lrc 67
+        r1_wstr r1_t_ad_io len r1_t_ad_io
+      else
+        r1_wstr r1_t_ad_omc len r1_t_ad_omc
+        r1_w_u64 lrc
+      end
+    end
+  end
+  r1_wnl
+end
+
+fn r1_admit_line omc_l ulong lstart ulong llen ulong adm_o edit ulong 2 to void
+  tid = new uchar 256 0
+  su = new uchar 128 0
+  cand = new uchar 1024 0
+  tl = ulong 0
+  sl = ulong 0
+  cl = ulong 0
+  col = ulong 0
+  pos = lstart
+  lim = add lstart llen
+  ok_flag = false
+  k_try = ulong 0
+  lrc = ulong 0
+  while le pos lim bound 8192
+    at_end = eq pos lim
+    c = ulong 10
+    if not at_end
+      c = ulong get r1_ho_parena pos
+    end
+    pos = add pos 1
+    if or at_end eq c 9
+      if and ge col 2 and not ok_flag gt cl 0
+        k_try = add k_try 1
+        rc = r1_admit_one_cand omc_l cand cl
+        lrc = rc
+        if eq rc 0
+          ok_flag = true
+          put adm_o 0 add get adm_o 0 1
+          r1_admit_emit_pos tid tl su sl k_try cl
+        end
+      end
+      cl = 0
+      col = add col 1
+    else
+      if ne c 13
+        if and eq col 0 lt tl 256
+          put tid tl uchar c
+          tl = add tl 1
+        end
+        if and eq col 1 lt sl 128
+          put su sl uchar c
+          sl = add sl 1
+        end
+        if and ge col 2 lt cl 1024
+          put cand cl uchar c
+          cl = add cl 1
+        end
+      end
+    end
+  end
+  if and not ok_flag gt tl 0
+    put adm_o 1 add get adm_o 1 1
+    r1_admit_emit_cex tid tl su sl k_try lrc
+  end
+end
+
+fn main to int
+  if lt ulong argcnt 2
+    r1_werr r1_t_usage len r1_t_usage
+    ret 2
+  end
+  if r1_arg_eq 1 r1_t_sha256
+    ret r1_cmd_sha256
+  end
+  if r1_arg_eq 1 r1_t_verck
+    ret r1_cmd_verify_ck
+  end
+  if r1_arg_eq 1 r1_t_leak
+    ret r1_cmd_leak_check
+  end
+  if r1_arg_eq 1 r1_t_sp2ver
+    ret r1_cmd_sp2_verify
+  end
+  if r1_arg_eq 1 r1_t_tamper
+    ret r1_cmd_tamper_bit
+  end
+  if r1_arg_eq 1 r1_t_prom
+    ret r1_cmd_promote_gate
+  end
+  if r1_arg_eq 1 r1_t_admit
+    ret r1_cmd_admit_filter
+  end
+  r1_werr r1_t_usage len r1_t_usage
+  ret 2
+end
