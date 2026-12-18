@@ -1205,4 +1205,132 @@ fn main to int
   ret int x
 end'
 
+# 52. G1 Positive: shrink-wrapped early leaf exit with cs_n > 0 preserves caller X19..X26 across fast & slow paths
+run_case "pos_g1_shrinkwrap" 0 'om2
+fn swp_rec n ulong to ulong
+  if le n 1
+    ret add n 10
+  end
+  v0 = add n 1
+  v1 = add v0 2
+  v2 = add v1 3
+  v3 = add v2 4
+  v4 = add v3 5
+  v5 = add v4 6
+  v6 = add v5 7
+  v7 = add v6 8
+  v8 = add v7 9
+  v9 = add v8 10
+  v10 = add v9 11
+  v11 = add v10 12
+  v12 = add v11 13
+  v13 = add v12 14
+  v14 = add v13 15
+  v15 = add v14 16
+  v16 = add v15 17
+  v17 = add v16 18
+  subr = swp_rec sub n 1
+  ret add subr sub v17 v0
+end
+fn main to int
+  c0 = ulong 101
+  c1 = ulong 202
+  c2 = ulong 303
+  c3 = ulong 404
+  c4 = ulong 505
+  c5 = ulong 606
+  c6 = ulong 707
+  c7 = ulong 808
+  c8 = ulong 909
+  c9 = ulong 1010
+  c10 = ulong 1111
+  c11 = ulong 1212
+  c12 = ulong 1313
+  c13 = ulong 1414
+  c14 = ulong 1515
+  c15 = ulong 1616
+  c16 = ulong 1717
+  c17 = ulong 1818
+  a = swp_rec 0
+  b = swp_rec 1
+  c = swp_rec 4
+  if ne a 10
+    ret 1
+  end
+  if ne b 11
+    ret 2
+  end
+  if ne c 521
+    ret 3
+  end
+  chk = add add add add c0 c1 c2 c3 add add add add c4 c5 c6 c7 add add add add c8 c9 c10 c11 add add add add c12 c13 c14 c15 add c16 c17
+  if ne chk 17271
+    ret 4
+  end
+  ret 0
+end'
+
+# 53. G1 Positive: register-direct call args with swapped/overlapping slots (sv_clob fallback) + float arg
+run_case "pos_g1_call_swap" 0 'om2
+fn mix4 a ulong b ulong c ulong d ulong to ulong
+  ret add add mul a 1000 mul b 100 add mul c 10 d
+end
+fn fmix x f64 y ulong to ulong
+  ret add ulong x y
+end
+fn main to int
+  a = ulong 1
+  b = ulong 2
+  c = ulong 3
+  d = ulong 4
+  r1 = mix4 d c b a
+  if ne r1 4321
+    ret 1
+  end
+  r2 = mix4 b a d c
+  if ne r2 2143
+    ret 2
+  end
+  r3 = mix4 a b c d
+  if ne r3 1234
+    ret 3
+  end
+  fx = f64 42.0
+  r4 = fmix fx 7
+  if ne r4 49
+    ret 4
+  end
+  ret 0
+end'
+
+# 54. G1 Negative: shrink-wrapped recursive fn without base hit MUST still trap 106 on stack overflow
+run_case "neg_g1_swp_stk_106" 106 'om2
+fn boom n ulong to ulong
+  if eq n 0
+    ret 0
+  end
+  v0 = add n 1
+  v1 = add v0 1
+  v2 = add v1 1
+  v3 = add v2 1
+  v4 = add v3 1
+  v5 = add v4 1
+  v6 = add v5 1
+  v7 = add v6 1
+  v8 = add v7 1
+  v9 = add v8 1
+  v10 = add v9 1
+  v11 = add v10 1
+  v12 = add v11 1
+  v13 = add v12 1
+  v14 = add v13 1
+  v15 = add v14 1
+  v16 = add v15 1
+  v17 = add v16 1
+  ret add boom add n 1 sub v17 v0
+end
+fn main to int
+  ret int boom 1
+end'
+
 echo "GATE-RANGE PASS"
