@@ -453,4 +453,78 @@ fn main to int
   ret int run 600
 end'
 
+# 23. Positive: A3 auto-inlined leaf with contracts specializes constants & propagates ranges
+run_case "pos_a3_auto_inline" 0 'om2
+fn advance i long stride long n long to long
+  requires ge i 0
+  requires lt i n
+  requires ge stride 0
+  requires lt stride n
+  requires le n 1000000
+  ensures ge result 0
+  ensures lt result n
+  ret rem add i stride n
+end
+fn stepv idx long acc long to long
+  requires ge idx 0
+  requires lt idx 1009
+  requires ge acc 0
+  requires lt acc 1000000007
+  ensures ge result 0
+  ensures lt result 1000000007
+  mix = rem add mul idx 2654435761 17 65536
+  ret rem add add acc mix rem idx 31 1000000007
+end
+fn main to int
+  idx = long 0
+  acc = long 0
+  for it ulong 1000
+    nidx = advance idx 32 1009
+    acc = stepv idx acc
+    idx = nidx
+  end
+  if ne acc 32863635
+    ret 1
+  end
+  ret 0
+end'
+
+# 24. Negative: A3 auto-inlined leaf with violated requires MUST still trap 109 (runtime & const)
+run_case "neg_a3_inl_req_trap" 109 'om2
+fn chk x long n long to long
+  requires ge x 0
+  requires lt x n
+  ret add x 1
+end
+fn main to int
+  a = long 10
+  b = long 10
+  ret int chk a b
+end'
+
+# 25. Negative: A3 auto-inlined leaf with violated ensures MUST still trap 110
+run_case "neg_a3_inl_ens_trap" 110 'om2
+fn bad x long to long
+  ensures ge result 100
+  ret add x 1
+end
+fn main to int
+  a = long 5
+  ret int bad a
+end'
+
+# 26. Negative: A3 multi-ret auto-inlined leaf MUST NOT falsely assume single-branch range (traps 103)
+run_case "neg_a3_multiret_oob" 103 'om2
+fn pick x long to long
+  if eq x 0
+    ret 0
+  end
+  ret 10
+end
+fn main to int
+  arr = new long 8 0
+  v = pick 1
+  ret int get arr v
+end'
+
 echo "GATE-RANGE PASS"
