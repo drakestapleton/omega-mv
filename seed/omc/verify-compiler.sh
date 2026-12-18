@@ -7,7 +7,9 @@
 #   3. gate_enc.om    (note enc: tag check + compiled AArch64 probe word checks)
 #   4. core compiler suites (gate-range, gate-simd, gate-fma, gate-regalloc,
 #      gate-recursion, gate-params8, gate-global-view, gate-contracts-v2, gate-macos-lib on Darwin)
-# Atomically writes $(git rev-parse --git-path omc-gate-stamp) only if ALL four pass.
+#   5. AIEN Crucible (gate_crucible.sh golden 3/3 + 7/7 mutants, plus 64 MiB timing check;
+#      fails if BASE_OMC is set and candidate regresses >10% unless CRUCIBLE_ALLOW_REGRESS=1)
+# Atomically writes $(git rev-parse --git-path omc-gate-stamp) only if ALL five pass.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -45,10 +47,10 @@ if [ "$OS" = "Darwin" ]; then
   MODE="macos"
 fi
 
-echo "=== [1/4] gate-corpus.sh ==="
+echo "=== [1/5] gate-corpus.sh ==="
 sh seed/omc/gate-corpus.sh "$OMC"
 
-echo "=== [2/4] gate_diff.om ==="
+echo "=== [2/5] gate_diff.om ==="
 DIFF_BIN="$TMP/gate_diff"
 { printf '%s' "$TGT_PREFIX"; cat seed/omc/gate_diff.om; } | "$OMC" > "$DIFF_BIN"
 chmod 755 "$DIFF_BIN"
@@ -87,7 +89,7 @@ while IFS='	' read -r cname cexp; do
 done < "$TMP/diff/manifest.tsv"
 echo "GATE_DIFF PASS cases=$diff_cnt"
 
-echo "=== [3/4] gate_enc.om ==="
+echo "=== [3/5] gate_enc.om ==="
 ENC_BIN="$TMP/gate_enc"
 { printf '%s' "$TGT_PREFIX"; cat seed/omc/gate_enc.om; } | "$OMC" > "$ENC_BIN"
 chmod 755 "$ENC_BIN"
@@ -96,7 +98,7 @@ chmod 755 "$ENC_BIN"
 "$ENC_BIN" probe-vtconv "$TMP/diff/diff_vt_conv.bin"
 "$ENC_BIN" probe-enhelp "$TMP/diff/diff_en_probe.bin"
 
-echo "=== [4/4] compiler suites ==="
+echo "=== [4/5] compiler suites ==="
 if [ "$OS" = "Linux" ]; then
   for g in \
     seed/omc/gate-range.sh \
@@ -114,6 +116,38 @@ elif [ "$OS" = "Darwin" ] && [ -f seed/omc/gate-macos-lib.sh ]; then
   sh seed/omc/gate-macos-lib.sh "$OMC"
 fi
 
+echo "=== [5/5] AIEN Crucible (bit-exact gate + 64 MiB timing) ==="
+CRUC_STATUS="SKIP"
+CRUC_WALL="SKIP"
+if [ -f bench/aien_crucible/gate_crucible.sh ] && [ -f bench/aien_crucible/run.sh ]; then
+  sh bench/aien_crucible/gate_crucible.sh "$OMC"
+  CRUC_OUT="$TMP/crucible_run.txt"
+  OMC_BIN="$OMC" OMEGA_LABEL="Omega (candidate)" \
+    sh bench/aien_crucible/run.sh --size 262144 --rounds 3 --only omega > "$CRUC_OUT"
+  cat "$CRUC_OUT"
+  CRUC_WALL=$(awk '/^EXACT[[:space:]]+Omega/{s=$0; sub(/^.*wall=[[:space:]]*/, "", s); sub(/[[:space:]].*$/, "", s); print s; exit}' "$CRUC_OUT")
+  if [ -z "$CRUC_WALL" ]; then
+    echo "CRUCIBLE FAIL: did not obtain EXACT 64 MiB wall time for $OMC" >&2
+    exit 1
+  fi
+  CRUC_STATUS="PASS"
+  if [ -n "$BASE_OMC" ] && [ -x "$BASE_OMC" ]; then
+    BASE_OUT="$TMP/crucible_base.txt"
+    OMC_BIN="$BASE_OMC" OMEGA_LABEL="Omega (base)" \
+      sh bench/aien_crucible/run.sh --size 262144 --rounds 3 --only omega > "$BASE_OUT"
+    cat "$BASE_OUT"
+    BASE_WALL=$(awk '/^EXACT[[:space:]]+Omega/{s=$0; sub(/^.*wall=[[:space:]]*/, "", s); sub(/[[:space:]].*$/, "", s); print s; exit}' "$BASE_OUT")
+    if [ -n "$BASE_WALL" ]; then
+      REGRESS=$(awk -v c="$CRUC_WALL" -v b="$BASE_WALL" 'BEGIN{printf "%d", (c > b * 1.10) ? 1 : 0}')
+      echo "CRUCIBLE COMPARE candidate=${CRUC_WALL}ms base=${BASE_WALL}ms"
+      if [ "$REGRESS" = "1" ] && [ "${CRUCIBLE_ALLOW_REGRESS:-0}" != "1" ]; then
+        echo "CRUCIBLE FAIL: >10% 64 MiB wall regression (${CRUC_WALL}ms vs base ${BASE_WALL}ms; set CRUCIBLE_ALLOW_REGRESS=1 to override)" >&2
+        exit 1
+      fi
+    fi
+  fi
+fi
+
 STAMP=$(git rev-parse --git-path omc-gate-stamp)
 mkdir -p "$(dirname "$STAMP")"
 OM_SHA=$(sha256_file seed/omc/omc.om)
@@ -127,8 +161,10 @@ corpus=PASS
 diff=PASS
 enc=PASS
 suites=PASS
+crucible=$CRUC_STATUS
+crucible_wall_ms=$CRUC_WALL
 host=$OS-$(uname -m)
 ts=$TS
 EOF
 mv -f "$TMP_STAMP" "$STAMP"
-echo "VERIFY_COMPILER PASS stamp=$STAMP omc_om_sha256=$OM_SHA"
+echo "VERIFY_COMPILER PASS stamp=$STAMP omc_om_sha256=$OM_SHA crucible_wall_ms=$CRUC_WALL"
