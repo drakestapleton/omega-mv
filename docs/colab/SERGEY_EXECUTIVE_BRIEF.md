@@ -1,43 +1,44 @@
-# Omega as the Proof-Carrying Underside for Google's 2027 AI Stack
+# Omega as a Proof-Carrying StableHLO & Zero-CUDA PJRT Prototype for Google's 2027 AI Stack
 
 **For Sergey Brin and Google AI Infrastructure Leadership** | **Author:** Drake Stapleton | **Date:** 2026-12-18
 
-## What This Unlocks for You
+## What This Unlocks
 
-Today, every model coming out of TensorFlow 2.22 (now in maintenance mode), Keras 3, JAX, and PyTorch/XLA crosses one narrow bridge: **StableHLO** into **OpenXLA PJRT (`GetPjrtApi()`)**. That bridge currently has two structural bottlenecks going into 2027:
+Every model coming out of TensorFlow 2.22 (now in maintenance mode), Keras 3, JAX, and PyTorch/XLA crosses one narrow bridge: **StableHLO** into **OpenXLA PJRT (`GetPjrtApi()`)**. Going into 2027, that bridge has two structural bottlenecks:
 
 1. **The Recursive Self-Improvement (RSI) verification wall:** When AI systems rewrite their own compiler passes or kernels, running each candidate twice and hoping floating-point outputs agree is slow and still misses silent data corruption (SDC).
 2. **Hardware lock-in and CUDA sprawl:** Supporting GPUs outside TPU requires shipping dozens of closed CUDA packages and an LLVM-scale compiler stack, while migrating legacy TensorFlow 2.22 models risks silent numerical drift.
 
-**Omega removes both bottlenecks without touching a single line of model code.** It sits directly underneath StableHLO and exports OpenXLA's official PJRT C API (`GetPjrtApi()`, `struct_size=1144`, `138` slots) from a **16 KiB** statically linked pure-Omega binary (`DT_NEEDED=none`, zero C, zero GCC, zero LLVM, zero CUDA) gated by a **sub-millisecond mathematical proof check**.
+I built an initial pure-Omega prototype (zero C, zero GCC, zero LLVM, zero CUDA) that sits underneath StableHLO, emits a **16 KiB** statically linked `DT_NEEDED=none` ELF64 PJRT C ABI trampoline (`libomega_pjrt.so`, `GetPjrtApi()`, `struct_size=1144`, `138` slots, `api=0.76`), and gates candidate StableHLO subgraphs with `shlo_rsi_gate`.
 
-## Live Results Verified Today on Google's Own Cloud Hardware
+## Live Results Verified on Google Cloud Hardware (Scoped by Workload)
 
-I ran the exact same repository commit end to end on **Google Colab Pro+ TPU `v5e-1`**, **Google Colab `G4` (NVIDIA RTX PRO 6000 Blackwell, 96 GB)**, **Apple Silicon**, and **Linux `x86_64` (QEMU)**.
+I ran the repository commit end to end on **Google Colab Pro+ TPU `v5e-1`**, **Google Colab `G4` (NVIDIA RTX PRO 6000 Blackwell, 96 GB)**, **Apple Silicon**, and **Linux `x86_64` (QEMU)**. Workloads of different sizes are listed on separate rows so timings are never conflated.
 
-| Metric | Google Colab TPU `v5e-1` | Google Colab Blackwell `G4` | Apple Silicon / Spark QEMU |
+| Workload / Metric | Google Colab TPU `v5e-1` | Google Colab Blackwell `G4` | Apple Silicon / Spark QEMU |
 |---|---|---|---|
-| **Closed Stack Cold Compile** (`1024x1024x2048` BF16 MLP) | `562.5 ms` (`jax.jit`, `libtpu cl/994787025`) | `1,149.1 ms` (`TF 2.22.0` `@tf.function(jit_compile=True)`) | N/A |
-| **Omega Full Cold Build + Gate + Live `ld.so` PJRT Probe** | `359 ms` (from `.om` source) | `214.0 ms` (from `.om` source) | Deterministic match |
-| **Single Four-Lock RSI Proof Gate Admit** | `1.006 ms` (`h200-sxm`) / `1.143 ms` (`sm121`) | `0.536 ms` (`h200-sxm`) / `0.550 ms` (`sm121`) | `0.362 ms` (Apple Silicon) |
-| **Closed XLA Oracle (`7` StableHLO cases)** | **`6/7` bitwise** (`f64` drifted live, see below) | **`7/7` bitwise** (incl. IEEE-754 `f64`) | Reference host verified |
-| **1-ULP `f32` Negative Control** (`3.75` vs `3.7500002`) | Caught (`rc=1`) | Caught (`caught=True`) | Caught (`rc=1`) |
+| **Closed XLA Compile (`1024x1024x2048` BF16 MLP on silicon)** | `562.5 ms` (`jax.jit`, `libtpu cl/994787025`) | `1,149.1 ms` (`TF 2.22.0` `@tf.function(jit_compile=True)`) | N/A |
+| **Omega Host Gate Build + Self-Test + `ld.so` PJRT Probe** | `359 ms` (from `.om` source on CPU) | `214.0 ms` (from `.om` source on CPU) | Deterministic match |
+| **`shlo_rsi_gate` Policy/Rewrite Check (`8`-elem `i32` `madi32` on CPU)** | `1.006 ms` (`h200-sxm`) / `1.143 ms` (`sm121`) | `0.536 ms` (`h200-sxm`) / `0.550 ms` (`sm121`) | `0.362 ms` (Apple Silicon) |
+| **Closed XLA Oracle (`7` 8-element StableHLO cases)** | **`6/7` bitwise** (`f64` drifted live, see below) | **`7/7` bitwise** (incl. IEEE-754 `f64`) | Reference host verified |
+| **1-ULP `f32` Negative Control** (`3.75` vs `3.7500002`) | Caught (`rc=1`, `MISMATCH index 0`) | Caught (`caught=True`) | Caught (`rc=1`) |
 | **`libomega_pjrt.so` Footprint & Dependencies** | `16,384` bytes, `statically linked` | `16,384` bytes, `statically linked` | `16,384` bytes, `statically linked` |
 | **Bit-Identical `libomega_pjrt.so` SHA-256** | `21324f80...966cc` | `21324f80...966cc` | `21324f80...966cc` |
-| **Zero-Axiom Evidentia `OMEV02` Proof** | `decls=43`, `axiom_mask=0`, SDC mutant killed `rc=76` | SHA-256 locked inside `shlo_rsi_gate` | Independently replayed |
+| **Evidentia `OMEV02` Policy Gate Proof** (`4`-boolean table) | `decls=43`, `axiom_mask=0`, mutant killed `rc=76` | SHA-256 checked inside `shlo_rsi_gate` | Independently replayed |
 | **5-Backend Zero-CUDA `tilec` Emission Check** | Not run in TPU pass | `109.6 ms`, `57` positive, `23/23` controls (`SM90`, `SM121`, `Xe3`, `SPIR-V`, `A64`) | Verified |
 
 ### Three Concrete Things I Caught Live on Google's Stack
 
 1. **Silent `f64` emulation corruption on live TPU `v5e-1`:** `libtpu` (`cl/994787025`) did not refuse `f64`. It silently returned `0.1 + 0.2 = 0.2999999999999998` (expected `0.30000000000000004`) and overflowed `1e300 + 1e300` to `inf` (expected `2e+300`), while Blackwell `G4` returned bitwise IEEE-754 results on all `7/7` cases. Omega's bitwise gate caught the drift on TPU immediately (`rc=1`).
-2. **CUDA 13 dependency sprawl vs. one 16 KiB plugin:** Colab's default `G4` Blackwell image ships 30+ NVIDIA/CUDA 13 packages (`jax-cuda13-plugin`, `tensorflow_cuda13`, `cublas 13.1`, `cudnn 9.24`, `nccl 2.30`, `nvshmem 3.4`, and more). Omega's `libomega_pjrt.so` ships as **one 16,384-byte ELF64 shared object** with zero dynamic dependencies, executes a live `dot_general` + `maximum` MLP through both GNU `ld.so` and Python `ctypes.CDLL`, and rejects hallucinated ops and shape mismatches fail-closed with a real `PJRT_Error*`.
+2. **CUDA 13 dependency sprawl vs. a 16 KiB PJRT C ABI trampoline:** Colab's default `G4` Blackwell image ships 30+ NVIDIA/CUDA 13 packages (`jax-cuda13-plugin`, `tensorflow_cuda13`, `cublas 13.1`, `cudnn 9.24`, `nccl 2.30`, `nvshmem 3.4`, and more). `libomega_pjrt.so` is one `16,384`-byte ELF64 shared object with zero dynamic dependencies (`DT_NEEDED=none`). In its current prototype state, it invokes the companion `shlo_rsi_gate` binary via `/tmp` (`fork` + `execve`, `4,096`-byte host buffer cap, single global executable slot, `api=0.76`), runs a `2x2x2` `dot_general` + `maximum` MLP through GNU `ld.so` and Python `ctypes.CDLL`, and rejects hallucinated ops and shape mismatches fail-closed with a `PJRT_Error*`.
 3. **Default JAX backend fragility on `G4`:** On `jax 0.11.1` inside Colab's default Blackwell `G4` image, `JAX_PLATFORMS=gpu` failed with `RuntimeError: Unable to initialize backend 'rocm'` while `JAX_PLATFORMS=cuda` initialized `[CudaDevice(id=0)]` (`cuda 13000`).
 
-## Honest Scope Boundary
+## Honest Scope Boundary & Known Prototype Gaps
 
-- **What ran natively on Colab `x86_64`:** Full cold compile of `irstablehlo`, `shlo_rsi_gate`, `libomega_pjrt.so` (16 KiB PJRT C API plugin), GNU `ld-linux-x86-64.so.2` live PJRT probe, Python `ctypes.CDLL` MLP execution, and `tilec selftest`.
-- **What ran on physical TPU `v5e-1` and Blackwell `G4`:** The `7` StableHLO oracle cases, `1-ULP` negative controls, and BF16 MLP cold-compile benchmarks ran on physical silicon through Google's own closed `libtpu` / `TF 2.22.0` XLA runtime. The TF `G4` `0.3357 ms` / `25.59 TFLOP/s` timing includes per-iteration Python host sync (`y[0,0].numpy()`) and is not a peak Tensor Core benchmark.
-- **What is `NOT_RUN` in this receipt:** Direct Omega SASS kernel execution over KFD/driver on Colab's Blackwell `G4` GPU (Colab also restricts `dmesg`, so kernel XID delta is `NOT_OBSERVABLE`, while `nvidia-smi` reported `ecc.errors.uncorrected.volatile.total=0`). `SM90`, `SM121`, `Xe3`, and `SPIR-V` backend checks in `tilec selftest` and `shlo_rsi_gate` are offline static budget and ISA emission proofs.
+- **Not yet in-process or registered in JAX/TF:** `libomega_pjrt.so` currently uses `/tmp` files + `fork`/`execve` to `shlo_rsi_gate`, supports one global executable slot, caps buffers at `4,096` bytes, and has not yet been loaded through `jax.extend.backend` or TensorFlow `NextPluggableDevice`.
+- **Static `OM3C01` check vs. real StableHLO lowering:** In the current snapshot, `shlo_rsi_gate.om`'s `sgSelectTileOp` dispatches canned internal Tile IR recipes based on `hasDot` rather than lowering every parsed StableHLO op directly into Tile IR.
+- **Policy-table proof vs. compiler soundness:** `seed/stablehlo/proofs/shlo_rsi_gate.evp` currently proves a 4-boolean gate-policy table and constant `Switch.off` backend flags (`zeroCudaAllBackends`). Runtime checks verify its `.omev2` SHA-256 digest; full proof-to-code correspondence over the parser/evaluator is not yet proved.
+- **Physical silicon scope (`NOT_RUN` for direct Omega SASS):** Direct Omega SASS kernel execution over KFD/driver on Colab's Blackwell `G4` GPU is `NOT_RUN` (`DMESG_READABLE=NO`, so kernel XID delta is `NOT_OBSERVABLE`; `nvidia-smi` reported `ecc.errors.uncorrected.volatile.total=0`). The `7` StableHLO oracle cases, `1-ULP` negative controls, and BF16 MLP cold-compile timings ran through Google's closed `libtpu` / `TF 2.22.0` XLA runtime. The TF `G4` `0.3357 ms` / `25.59 TFLOP/s` timing includes per-iteration host sync (`y[0,0].numpy()`), not peak Tensor Core throughput.
 
 ## Reproduce Everything in 60 Seconds
 
@@ -55,4 +56,4 @@ shasum -a 256 -c docs/evidence/google-stablehlo-pjrt-wedge-20261218/SHA256SUMS.t
 
 ## Proposed 30-Day Pilot
 
-Drop `libomega_pjrt.so` + `shlo_rsi_gate` in shadow mode behind one production JAX or TensorFlow 2.22 model family as a **zero-risk StableHLO admission gate**: log every silent `f64`/precision mismatch, measure RSI rewrite rejection latency at `< 1 ms` per graph, and evaluate direct zero-LLVM lowering to Blackwell `SM121`, Hopper `SM90`, and TPU `v5e`/`v6e` targets.
+Scope the first 30 days to **targeted StableHLO subgraphs and kernels** (starting with TPU `f64`/precision drift detection and small elementwise/matmul rewrites), while completing three engineering milestones in `omega-mv`: (1) lowering parsed StableHLO ops directly to Tile IR for real `OM3C01` spill checks, (2) replacing the `/tmp` fork/exec trampoline in `libomega_pjrt.so` with in-process execution and live `jax.extend.backend` registration (`api=0.116+`), and (3) extending the Evidentia `OMEV02` proof beyond the gate policy table to lowered operator semantics.
