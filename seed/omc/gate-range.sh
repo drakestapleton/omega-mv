@@ -1823,4 +1823,572 @@ fn main to int
   ret 0
 end'
 
+# 70. M1 BUG-1 Regression: rg_dbl leak across if-no-else, if-into-else (ulong & long), else-after-end, sequential mul-7, and while-endk
+run_case "pos_m1_rg_dbl_noelse" 0 'om2
+fn f a ulong b ulong n ulong cond ulong to ulong
+  requires gt n 0
+  x = mul n 5
+  r = ulong 0
+  if lt a n
+    if lt b n
+      if ne cond 0
+        x = add a b
+        r = 1
+      end
+    end
+  end
+  if eq r 999
+    ret 99
+  end
+  ret rem x n
+end
+fn main to int
+  if ne f 8 7 10 1 5
+    ret 1
+  end
+  if ne f 8 7 10 0 0
+    ret 2
+  end
+  if ne f 9 9 10 1 8
+    ret 3
+  end
+  if ne f 9 9 10 0 0
+    ret 4
+  end
+  ret 0
+end'
+
+run_case "pos_m1_rg_dbl_ifelse_u" 0 'om2
+fn f a ulong b ulong n ulong cond ulong to ulong
+  requires gt n 0
+  x = mul n 5
+  r = ulong 0
+  if lt a n
+    if lt b n
+      if ne cond 0
+        x = add a b
+      else
+        r = rem x n
+        ret r
+      end
+    end
+  end
+  ret rem x n
+end
+fn main to int
+  if ne f 8 7 10 1 5
+    ret 1
+  end
+  if ne f 8 7 10 0 0
+    ret 2
+  end
+  if ne f 1 2 10 1 3
+    ret 3
+  end
+  if ne f 1 2 10 0 0
+    ret 4
+  end
+  ret 0
+end'
+
+run_case "pos_m1_rg_dbl_ifelse_s" 0 'om2
+fn f a long b long n long cond long to long
+  requires gt n 0
+  requires ge a 0
+  requires ge b 0
+  x = mul n 5
+  r = long 0
+  if lt a n
+    if lt b n
+      if ne cond 0
+        x = add a b
+      else
+        r = rem x n
+        ret r
+      end
+    end
+  end
+  ret rem x n
+end
+fn main to int
+  if ne f 8 7 10 1 5
+    ret 1
+  end
+  if ne f 8 7 10 0 0
+    ret 2
+  end
+  if ne f 9 6 10 1 5
+    ret 3
+  end
+  if ne f 9 6 10 0 0
+    ret 4
+  end
+  ret 0
+end'
+
+run_case "pos_m1_rg_dbl_else_after" 0 'om2
+fn f a ulong b ulong n ulong cond ulong to ulong
+  requires gt n 0
+  x = mul n 5
+  r = ulong 0
+  if lt a n
+    if lt b n
+      if ne cond 0
+        x = add a b
+      else
+        r = 2
+      end
+    end
+  end
+  if eq r 999
+    ret 99
+  end
+  ret rem x n
+end
+fn main to int
+  if ne f 8 7 10 1 5
+    ret 1
+  end
+  if ne f 8 7 10 0 0
+    ret 2
+  end
+  ret 0
+end'
+
+run_case "pos_m1_rg_dbl_seq_mul7" 0 'om2
+fn f a ulong b ulong n ulong cond ulong to ulong
+  requires gt n 0
+  x = mul n 7
+  r = ulong 0
+  if lt a n
+    if lt b n
+      if ne cond 0
+        x = add a b
+      else
+        r = 1
+      end
+    end
+  end
+  if eq r 999
+    ret 99
+  end
+  ret rem x n
+end
+fn main to int
+  if ne f 8 7 10 1 5
+    ret 1
+  end
+  if ne f 8 7 10 0 0
+    ret 2
+  end
+  ret 0
+end'
+
+run_case "pos_m1_rg_dbl_loop_endk" 0 'om2
+fn f a ulong b ulong n ulong k ulong to ulong
+  requires gt n 0
+  if lt a n
+    if lt b n
+      x = add a b
+      m = n
+      i = ulong 0
+      while lt i k bound 16
+        m = sub m 1
+        i = add i 1
+      end
+      if gt m 0
+        ret rem x m
+      end
+    end
+  end
+  ret 0
+end
+fn f2 a ulong b ulong n ulong k ulong to ulong
+  requires gt n 0
+  x = mul n 5
+  if lt a n
+    if lt b n
+      i = ulong 0
+      while lt i k bound 16
+        x = add a b
+        i = add i 1
+      end
+    end
+  end
+  ret rem x n
+end
+fn main to int
+  if ne f 8 7 10 4 3
+    ret 1
+  end
+  if ne f 8 7 10 0 5
+    ret 2
+  end
+  if ne f2 8 7 10 0 0
+    ret 3
+  end
+  if ne f2 8 7 10 2 5
+    ret 4
+  end
+  ret 0
+end'
+
+# 71. M1 BUG-2 Regression: swp_try early-return shrink-wrapping edge cases
+run_case "pos_m1_swp_early_ret" 0 'om2
+text t_slow "slow-path"
+global g_swp ulong 4
+fn swp_basic x ulong to ulong
+  note before if
+  if eq x 0
+    note before ret
+    ret 11
+  end
+  note slow path
+  ret add x 7
+end
+fn swp_void x ulong to void
+  note void early return
+  if eq x 0
+    put g_swp 0 42
+    ret
+  end
+  note nested if with text
+  if gt x 10
+    put g_swp 0 add len t_slow x
+    ret
+  end
+  put g_swp 0 x
+end
+fn swp_nested a ulong b ulong to ulong
+  note nested fast path
+  if eq a 0
+    if eq b 0
+      ret 3
+    end
+    ret add b 5
+  end
+  if gt a 50
+    ret len t_slow
+  end
+  ret add a b
+end
+fn swp_text x ulong to ulong
+  note text literal inside slow path
+  if eq x 0
+    ret 1
+  end
+  ret add ulong get t_slow 0 x
+end
+fn swp_eof x ulong to ulong
+  if lt x 2
+    ret 1
+  end
+  ret mul x 3
+end
+fn main to int
+  if ne swp_basic 0 11
+    ret 1
+  end
+  if ne swp_basic 5 12
+    ret 2
+  end
+  swp_void 0
+  if ne get g_swp 0 42
+    ret 3
+  end
+  swp_void 12
+  if ne get g_swp 0 21
+    ret 4
+  end
+  swp_void 7
+  if ne get g_swp 0 7
+    ret 5
+  end
+  if ne swp_nested 0 0 3
+    ret 6
+  end
+  if ne swp_nested 0 4 9
+    ret 7
+  end
+  if ne swp_nested 99 1 9
+    ret 8
+  end
+  if ne swp_nested 4 6 10
+    ret 9
+  end
+  if ne swp_text 0 1
+    ret 10
+  end
+  if ne swp_text 4 119
+    ret 11
+  end
+  if ne swp_eof 1 1
+    ret 12
+  end
+  if ne swp_eof 4 12
+    ret 13
+  end
+  ret 0
+end'
+
+# 72. M1 O-3 Positive: AArch64 logical immediates (0xff00, ~0xfff, 0x5555..., 0x8000..., rotated, replicated, invalid)
+run_case "pos_m1_logi_imms" 0 'om2
+fn chk x ulong m ulong ra ulong ro ulong rx ulong to ulong
+  if ne and x m ra
+    ret 1
+  end
+  if ne or x m ro
+    ret 2
+  end
+  if ne xor x m rx
+    ret 3
+  end
+  ret 0
+end
+fn test_one x ulong to ulong
+  e = ulong 0
+  e = add e chk x 0xff00 and x 0xff00 or x 0xff00 xor x 0xff00
+  e = add e chk x 0xfffffffffffff000 and x 0xfffffffffffff000 or x 0xfffffffffffff000 xor x 0xfffffffffffff000
+  e = add e chk x 0x5555555555555555 and x 0x5555555555555555 or x 0x5555555555555555 xor x 0x5555555555555555
+  e = add e chk x 0x8000000000000000 and x 0x8000000000000000 or x 0x8000000000000000 xor x 0x8000000000000000
+  e = add e chk x 0xf00000000000000f and x 0xf00000000000000f or x 0xf00000000000000f xor x 0xf00000000000000f
+  e = add e chk x 0xc000000000000003 and x 0xc000000000000003 or x 0xc000000000000003 xor x 0xc000000000000003
+  e = add e chk x 0x00ff00ff00ff00ff and x 0x00ff00ff00ff00ff or x 0x00ff00ff00ff00ff xor x 0x00ff00ff00ff00ff
+  e = add e chk x 0x3333333333333333 and x 0x3333333333333333 or x 0x3333333333333333 xor x 0x3333333333333333
+  e = add e chk x 0x0000ff000000ff00 and x 0x0000ff000000ff00 or x 0x0000ff000000ff00 xor x 0x0000ff000000ff00
+  e = add e chk x 0x00f000f000f000f0 and x 0x00f000f000f000f0 or x 0x00f000f000f000f0 xor x 0x00f000f000f000f0
+  e = add e chk x 0x12345 and x 0x12345 or x 0x12345 xor x 0x12345
+  e = add e chk x 0x0f0f00ff and x 0x0f0f00ff or x 0x0f0f00ff xor x 0x0f0f00ff
+  e = add e chk x 0 and x 0 or x 0 xor x 0
+  e = add e chk x 0xffffffffffffffff and x 0xffffffffffffffff or x 0xffffffffffffffff xor x 0xffffffffffffffff
+  ret e
+end
+fn main to int
+  e = ulong 0
+  e = add e test_one 0
+  e = add e test_one 0x0123456789abcdef
+  e = add e test_one 0xfedcba9876543210
+  e = add e test_one 0xffffffffffffffff
+  if ne e 0
+    ret 1
+  end
+  ret 0
+end'
+
+# 73. M1 O-4 Positive: narrow/uint pow2 mul/div/rem wrap semantics (uchar, ushort, uint)
+run_case "pos_m1_narrow_pow2" 0 'om2
+fn chk_b x uchar d uchar pm uchar pd uchar pr uchar to ulong
+  if ne pm mul x d
+    ret 1
+  end
+  if ne pd div x d
+    ret 2
+  end
+  if ne pr rem x d
+    ret 3
+  end
+  ret 0
+end
+fn chk_h x ushort d ushort pm ushort pd ushort pr ushort to ulong
+  if ne pm mul x d
+    ret 1
+  end
+  if ne pd div x d
+    ret 2
+  end
+  if ne pr rem x d
+    ret 3
+  end
+  ret 0
+end
+fn chk_w x uint d uint pm uint pd uint pr uint to ulong
+  if ne pm mul x d
+    ret 1
+  end
+  if ne pd div x d
+    ret 2
+  end
+  if ne pr rem x d
+    ret 3
+  end
+  ret 0
+end
+fn tb x uchar to ulong
+  e = ulong 0
+  e = add e chk_b x 1 mul x 1 div x 1 rem x 1
+  e = add e chk_b x 2 mul x 2 div x 2 rem x 2
+  e = add e chk_b x 8 mul x 8 div x 8 rem x 8
+  e = add e chk_b x 16 mul x 16 div x 16 rem x 16
+  e = add e chk_b x 128 mul x 128 div x 128 rem x 128
+  ret e
+end
+fn th x ushort to ulong
+  e = ulong 0
+  e = add e chk_h x 1 mul x 1 div x 1 rem x 1
+  e = add e chk_h x 2 mul x 2 div x 2 rem x 2
+  e = add e chk_h x 8 mul x 8 div x 8 rem x 8
+  e = add e chk_h x 16 mul x 16 div x 16 rem x 16
+  e = add e chk_h x 128 mul x 128 div x 128 rem x 128
+  ret e
+end
+fn tw x uint to ulong
+  e = ulong 0
+  e = add e chk_w x 1 mul x 1 div x 1 rem x 1
+  e = add e chk_w x 2 mul x 2 div x 2 rem x 2
+  e = add e chk_w x 8 mul x 8 div x 8 rem x 8
+  e = add e chk_w x 16 mul x 16 div x 16 rem x 16
+  e = add e chk_w x 128 mul x 128 div x 128 rem x 128
+  e = add e chk_w x 2147483648 mul x 2147483648 div x 2147483648 rem x 2147483648
+  ret e
+end
+fn main to int
+  e = ulong 0
+  e = add e tb 0
+  e = add e tb 1
+  e = add e tb 5
+  e = add e tb 131
+  e = add e tb 200
+  e = add e tb 255
+  e = add e th 0
+  e = add e th 1025
+  e = add e th 40000
+  e = add e th 65535
+  e = add e tw 0
+  e = add e tw 3
+  e = add e tw 4
+  e = add e tw 0x80000001
+  e = add e tw 0x80000005
+  e = add e tw 0xffffffff
+  if ne e 0
+    ret 1
+  end
+  b = uchar 200
+  if ne mul b 2 144
+    ret 2
+  end
+  h = ushort 40000
+  if ne mul h 2 14464
+    ret 3
+  end
+  w = uint 0x80000001
+  if ne mul w 2 2
+    ret 4
+  end
+  w = uint 3
+  if ne mul w 2147483648 2147483648
+    ret 5
+  end
+  w = uint 0xffffffff
+  if ne div w 2147483648 1
+    ret 6
+  end
+  if ne rem w 2147483648 0x7fffffff
+    ret 7
+  end
+  ret 0
+end'
+
+# 74. M1 O-6 Positive: neg & LSL#12 ADD/SUB imm parity (ulong & long)
+run_case "pos_m1_add_sub_imm" 0 'om2
+fn chk_u x ulong d ulong pa ulong ps ulong to ulong
+  if ne pa add x d
+    ret 1
+  end
+  if ne ps sub x d
+    ret 2
+  end
+  ret 0
+end
+fn chk_s x long d long pa long ps long to ulong
+  if ne pa add x d
+    ret 1
+  end
+  if ne ps sub x d
+    ret 2
+  end
+  ret 0
+end
+fn tu x ulong to ulong
+  e = ulong 0
+  e = add e chk_u x 4096 add x 4096 sub x 4096
+  e = add e chk_u x 8192 add x 8192 sub x 8192
+  e = add e chk_u x 16773120 add x 16773120 sub x 16773120
+  ret e
+end
+fn ts x long to ulong
+  e = ulong 0
+  e = add e chk_s x 4096 add x 4096 sub x 4096
+  e = add e chk_s x 8192 add x 8192 sub x 8192
+  e = add e chk_s x 16773120 add x 16773120 sub x 16773120
+  e = add e chk_s x -1 add x -1 sub x -1
+  e = add e chk_s x -5 add x -5 sub x -5
+  e = add e chk_s x -4095 add x -4095 sub x -4095
+  ret e
+end
+fn main to int
+  e = ulong 0
+  e = add e tu 0
+  e = add e tu 16773120
+  e = add e tu 18446744073709551615
+  e = add e ts 0
+  e = add e ts 5000
+  e = add e ts -5000
+  if ne e 0
+    ret 1
+  end
+  ret 0
+end'
+
+# 75. M1 O-6 Negative: signed long overflow traps 101 for +1, -1, +4096, -4096, and neg-flipped imm
+run_case "neg_m1_add_ovf_max_1" 101 'om2
+fn f x long to long
+  ret add x 1
+end
+fn main to int
+  ret int f 9223372036854775807
+end'
+
+run_case "neg_m1_sub_ovf_min_1" 101 'om2
+fn f x long to long
+  ret sub x 1
+end
+fn main to int
+  mn = sub sub long 0 9223372036854775807 1
+  ret int f mn
+end'
+
+run_case "neg_m1_add_ovf_lsl12" 101 'om2
+fn f x long to long
+  ret add x 4096
+end
+fn main to int
+  ret int f 9223372036854775807
+end'
+
+run_case "neg_m1_sub_ovf_lsl12" 101 'om2
+fn f x long to long
+  ret sub x 4096
+end
+fn main to int
+  mn = sub sub long 0 9223372036854775807 1
+  ret int f mn
+end'
+
+run_case "neg_m1_sub_ovf_neg1" 101 'om2
+fn f x long to long
+  ret sub x -1
+end
+fn main to int
+  ret int f 9223372036854775807
+end'
+
+run_case "neg_m1_add_ovf_neg1" 101 'om2
+fn f x long to long
+  ret add x -1
+end
+fn main to int
+  mn = sub sub long 0 9223372036854775807 1
+  ret int f mn
+end'
+
 echo "GATE-RANGE PASS"
