@@ -1,0 +1,379 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note realizer/dsl/dsl_fsm.om -- DSL 2: Bounded State-Machine DSL (pure seeded OM-2)
+note Parses line-oriented state machines:
+note   state <id> <name>
+note   init <id>
+note   bound <N>
+note   edge <from_id> <event_id> <to_id> <formula_idx>
+note Enforces explicit loop bounds (missing/zero bound triggers real omega-inspector
+note pz_scan_om unbounded-while check -> rc=63), endpoint validity, duplicate edges,
+note formula bounds, and bounded reachability from init.
+note Emits pure OM-2 dispatch (df_run_fsm) and OmegaIR v2 contract text.
+
+const DF_MAX_STATES     ulong 32
+const DF_MAX_EDGES      ulong 64
+const DF_ERR_HAZARD     ulong 63
+const DF_ERR_SYNTAX     ulong 72
+
+global df_state_seen    ulong 32
+global df_state_cnt     ulong 1
+global df_init_id       ulong 1
+global df_has_init      ulong 1
+global df_bound         ulong 1
+global df_has_bound     ulong 1
+global df_edge_cnt      ulong 1
+global df_e_from        ulong 64
+global df_e_ev          ulong 64
+global df_e_to          ulong 64
+global df_e_fidx        ulong 64
+global df_reach         ulong 32
+global df_last_err      ulong 1
+
+text df_kw_state        "state"
+text df_kw_init         "init"
+text df_kw_bound        "bound"
+text df_kw_edge         "edge"
+
+text df_e_fn_hdr        "fn df_run_fsm ev_arr view ulong * ev_len ulong st_dst edit ulong 1 f_dst edit ulong 1 to long\n"
+text df_e_fn_init       "  st = ulong "
+text df_e_fn_acc        "  acc = long 0\n  step = ulong 0\n  while lt step ev_len"
+text df_e_fn_bound      " bound "
+text df_e_fn_loop       "\n    ev = get ev_arr step\n    moved = ulong 0\n"
+text df_e_if_eq         "    if eq moved 0\n      if eq st "
+text df_e_if_ev         "\n        if eq ev "
+text df_e_if_body       "\n          st = "
+text df_e_if_acc        "\n          acc = add acc du_formula_"
+text df_e_if_fset       "\n          put f_dst 0 "
+text df_e_if_end        "\n          moved = 1\n        end\n      end\n    end\n"
+text df_e_fn_tail       "    step = add step 1\n  end\n  put st_dst 0 st\n  ret acc\nend\n\n"
+text df_e_oir_hdr       "; omega.ng.ir.v2 @pure @exact @deadline "
+text df_e_oir_fn        "\nfunc @df_run_fsm (ev_len: u64) -> i64 { ; states="
+text df_e_oir_edges     " edges="
+text df_e_oir_bound     " bound="
+text df_e_oir_end       "\n  ret 0\n}\n"
+
+fn df_reset to void
+  for i ulong DF_MAX_STATES
+    put df_state_seen i 0
+    put df_reach i 0
+  end
+  for i ulong DF_MAX_EDGES
+    put df_e_from i 0
+    put df_e_ev i 0
+    put df_e_to i 0
+    put df_e_fidx i 0
+  end
+  put df_state_cnt 0 0
+  put df_init_id 0 0
+  put df_has_init 0 0
+  put df_bound 0 0
+  put df_has_bound 0 0
+  put df_edge_cnt 0 0
+  put df_last_err 0 0
+end
+
+fn df_parse_u64 src view uchar * start ulong tlen ulong dst edit ulong 1 to ulong
+  if eq tlen 0
+    ret DF_ERR_SYNTAX
+  end
+  acc = ulong 0
+  for i ulong tlen bound 24
+    ch = get src add start i
+    if lt ch 48
+      ret DF_ERR_SYNTAX
+    end
+    if gt ch 57
+      ret DF_ERR_SYNTAX
+    end
+    acc = add mul acc 10 sub ulong ch 48
+  end
+  put dst 0 acc
+  ret PHT_OK
+end
+
+fn df_parse_line src view uchar * ls ulong le_pos ulong n_formulas ulong to ulong
+  p = du_skip_ws src ls le_pos
+  if ge p le_pos
+    ret PHT_OK
+  end
+  if eq get src p 35
+    ret PHT_OK
+  end
+  tstart = p
+  while lt p le_pos bound 64
+    if du_is_ws get src p
+      break
+    end
+    p = add p 1
+  end
+  tlen = sub p tstart
+  box = new ulong 1 0
+
+  if du_tok_eq src tstart tlen df_kw_state
+    p = du_skip_ws src p le_pos
+    s1 = p
+    while lt p le_pos bound 64
+      if du_is_ws get src p
+        break
+      end
+      p = add p 1
+    end
+    rc = df_parse_u64 src s1 sub p s1 box
+    if ne rc PHT_OK
+      ret rc
+    end
+    sid = get box 0
+    if ge sid DF_MAX_STATES
+      ret DF_ERR_SYNTAX
+    end
+    if eq get df_state_seen sid 0
+      put df_state_seen sid 1
+      put df_state_cnt 0 add get df_state_cnt 0 1
+    end
+    ret PHT_OK
+  end
+
+  if du_tok_eq src tstart tlen df_kw_init
+    p = du_skip_ws src p le_pos
+    s1 = p
+    while lt p le_pos bound 64
+      if du_is_ws get src p
+        break
+      end
+      p = add p 1
+    end
+    rc = df_parse_u64 src s1 sub p s1 box
+    if ne rc PHT_OK
+      ret rc
+    end
+    put df_init_id 0 get box 0
+    put df_has_init 0 1
+    ret PHT_OK
+  end
+
+  if du_tok_eq src tstart tlen df_kw_bound
+    p = du_skip_ws src p le_pos
+    s1 = p
+    while lt p le_pos bound 64
+      if du_is_ws get src p
+        break
+      end
+      p = add p 1
+    end
+    rc = df_parse_u64 src s1 sub p s1 box
+    if ne rc PHT_OK
+      ret rc
+    end
+    put df_bound 0 get box 0
+    put df_has_bound 0 1
+    ret PHT_OK
+  end
+
+  if du_tok_eq src tstart tlen df_kw_edge
+    eidx = get df_edge_cnt 0
+    if ge eidx DF_MAX_EDGES
+      ret DF_ERR_SYNTAX
+    end
+    p = du_skip_ws src p le_pos
+    s1 = p
+    while lt p le_pos bound 64
+      if du_is_ws get src p
+        break
+      end
+      p = add p 1
+    end
+    if ne df_parse_u64 src s1 sub p s1 box PHT_OK
+      ret DF_ERR_SYNTAX
+    end
+    ef = get box 0
+
+    p = du_skip_ws src p le_pos
+    s2 = p
+    while lt p le_pos bound 64
+      if du_is_ws get src p
+        break
+      end
+      p = add p 1
+    end
+    if ne df_parse_u64 src s2 sub p s2 box PHT_OK
+      ret DF_ERR_SYNTAX
+    end
+    ee = get box 0
+
+    p = du_skip_ws src p le_pos
+    s3 = p
+    while lt p le_pos bound 64
+      if du_is_ws get src p
+        break
+      end
+      p = add p 1
+    end
+    if ne df_parse_u64 src s3 sub p s3 box PHT_OK
+      ret DF_ERR_SYNTAX
+    end
+    et = get box 0
+
+    p = du_skip_ws src p le_pos
+    s4 = p
+    while lt p le_pos bound 64
+      if du_is_ws get src p
+        break
+      end
+      p = add p 1
+    end
+    if ne df_parse_u64 src s4 sub p s4 box PHT_OK
+      ret DF_ERR_SYNTAX
+    end
+    fi = get box 0
+    if ge fi n_formulas
+      ret DF_ERR_SYNTAX
+    end
+    put df_e_from eidx ef
+    put df_e_ev eidx ee
+    put df_e_to eidx et
+    put df_e_fidx eidx fi
+    put df_edge_cnt 0 add eidx 1
+    ret PHT_OK
+  end
+
+  ret DF_ERR_SYNTAX
+end
+
+fn df_validate_graph to ulong
+  if eq get df_state_cnt 0 0
+    ret DF_ERR_SYNTAX
+  end
+  if eq get df_has_init 0 0
+    ret DF_ERR_SYNTAX
+  end
+  init_s = get df_init_id 0
+  if ge init_s DF_MAX_STATES
+    ret DF_ERR_SYNTAX
+  end
+  if eq get df_state_seen init_s 0
+    ret DF_ERR_SYNTAX
+  end
+  ne_cnt = get df_edge_cnt 0
+  for i ulong ne_cnt bound 64
+    ef = get df_e_from i
+    et = get df_e_to i
+    if ge ef DF_MAX_STATES
+      ret DF_ERR_SYNTAX
+    end
+    if ge et DF_MAX_STATES
+      ret DF_ERR_SYNTAX
+    end
+    if eq get df_state_seen ef 0
+      ret DF_ERR_SYNTAX
+    end
+    if eq get df_state_seen et 0
+      ret DF_ERR_SYNTAX
+    end
+    for j ulong i bound 64
+      if eq get df_e_from j ef
+        if eq get df_e_ev j get df_e_ev i
+          ret DF_ERR_HAZARD
+        end
+      end
+    end
+  end
+  for i ulong DF_MAX_STATES
+    put df_reach i 0
+  end
+  put df_reach init_s 1
+  for iter ulong DF_MAX_STATES
+    chg = ulong 0
+    for i ulong ne_cnt bound 64
+      ef = get df_e_from i
+      et = get df_e_to i
+      if eq get df_reach ef 1
+        if eq get df_reach et 0
+          put df_reach et 1
+          chg = 1
+        end
+      end
+    end
+    if eq chg 0
+      break
+    end
+  end
+  for i ulong DF_MAX_STATES
+    if eq get df_state_seen i 1
+      if eq get df_reach i 0
+        ret DF_ERR_HAZARD
+      end
+    end
+  end
+  ret PHT_OK
+end
+
+fn df_parse_buf src view uchar * n ulong n_formulas ulong to ulong
+  df_reset
+  p = ulong 0
+  while lt p n bound 65536
+    ls = p
+    while lt p n bound 4096
+      if eq get src p 10
+        break
+      end
+      p = add p 1
+    end
+    le_pos = p
+    if lt p n
+      p = add p 1
+    end
+    rc = df_parse_line src ls le_pos n_formulas
+    if ne rc PHT_OK
+      put df_last_err 0 rc
+      ret rc
+    end
+  end
+  grc = df_validate_graph
+  if ne grc PHT_OK
+    put df_last_err 0 grc
+    ret grc
+  end
+  ret PHT_OK
+end
+
+fn df_emit_om emit_bound bool to void
+  put du_emit_is_oir 0 0
+  du_buf_put df_e_fn_hdr
+  du_buf_put df_e_fn_init
+  du_buf_put_u64 get df_init_id 0
+  du_buf_put du_e_nl
+  du_buf_put df_e_fn_acc
+  if emit_bound
+    du_buf_put df_e_fn_bound
+    du_buf_put_u64 get df_bound 0
+  end
+  du_buf_put df_e_fn_loop
+  ne_cnt = get df_edge_cnt 0
+  for i ulong ne_cnt bound 64
+    du_buf_put df_e_if_eq
+    du_buf_put_u64 get df_e_from i
+    du_buf_put df_e_if_ev
+    du_buf_put_u64 get df_e_ev i
+    du_buf_put df_e_if_body
+    du_buf_put_u64 get df_e_to i
+    du_buf_put df_e_if_acc
+    du_buf_put_u64 get df_e_fidx i
+    du_buf_put df_e_if_fset
+    du_buf_put_u64 get df_e_fidx i
+    du_buf_put df_e_if_end
+  end
+  du_buf_put df_e_fn_tail
+end
+
+fn df_emit_oir to void
+  put du_emit_is_oir 0 1
+  du_buf_put df_e_oir_hdr
+  du_buf_put_u64 get df_bound 0
+  du_buf_put df_e_oir_fn
+  du_buf_put_u64 get df_state_cnt 0
+  du_buf_put df_e_oir_edges
+  du_buf_put_u64 get df_edge_cnt 0
+  du_buf_put df_e_oir_bound
+  du_buf_put_u64 get df_bound 0
+  du_buf_put df_e_oir_end
+end

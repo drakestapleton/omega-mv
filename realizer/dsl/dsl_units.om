@@ -1,0 +1,572 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note realizer/dsl/dsl_units.om -- DSL 1: Physical-Units Formula DSL (pure seeded OM-2)
+note Parses line-oriented typed formulas:
+note   formula <name> = <int>:<unit> (<op> <int>:<unit>)*
+note Checks dimensions, affine temperature rules, and valuation barriers using REAL
+note core/physis/{types,units,intervals,witness,barrier}.om.
+note Returns PHT_ERR_DIM (71) on any dimensional, affine, or valuation mismatch.
+note Emits pure OM-2 arithmetic functions (du_formula_<idx>) and OmegaIR v2 text.
+
+const DU_MAX_FORMULAS   ulong 32
+const DU_MAX_TERMS      ulong 16
+const DU_NAME_CAP       ulong 32
+const DU_ERR_SYNTAX     ulong 72
+const DU_OP_ADD         ulong 1
+const DU_OP_SUB         ulong 2
+const DU_OP_MUL         ulong 3
+const DU_OP_DIV         ulong 4
+
+global du_count         ulong 1
+global du_names         uchar 1024
+global du_name_lens     ulong 32
+global du_result_val    long 32
+global du_result_lo     long 32
+global du_result_hi     long 32
+global du_result_unit   ulong 32
+global du_nterms        ulong 32
+global du_t_vals        long 512
+global du_t_units       ulong 512
+global du_t_ops         ulong 512
+global du_unit_tok      uchar 32
+global du_last_err      ulong 1
+global du_iv_acc        long 2
+global du_next_v        long 1
+global du_next_u        ulong 1
+global ds_om_buf        uchar 131072
+global ds_oir_buf       uchar 65536
+global du_emit_pos      ulong 1
+global du_emit_is_oir   ulong 1
+
+text du_kw_formula      "formula"
+text du_u_one           "1"
+text du_u_m             "m"
+text du_u_s             "s"
+text du_u_j             "J"
+text du_u_w             "W"
+text du_u_kabs          "K_abs"
+text du_u_kdiff         "K_diff"
+text du_u_usd           "USD"
+
+text du_e_fn_pfx        "fn du_formula_"
+text du_e_fn_sig        " to long\n  v = long "
+text du_e_v_add         "  v = add v "
+text du_e_v_sub         "  v = sub v "
+text du_e_v_mul         "  v = mul v "
+text du_e_v_div         "  v = div v "
+text du_e_ret           "  ret v\nend\n\n"
+text du_e_oir_hdr       "; omega.ng.ir.v2 @pure @exact\n"
+text du_e_oir_fn        "func @du_formula_"
+text du_e_oir_mid       " () -> i64 { ; unit_id="
+text du_e_oir_end       "  ret "
+text du_e_oir_close     "\n}\n"
+text du_e_nl            "\n"
+text du_e_rparen        "\n"
+
+fn du_reset to void
+  z = phu_init
+  put du_count 0 0
+  put du_last_err 0 0
+  for i ulong DU_MAX_FORMULAS
+    put du_name_lens i 0
+    put du_result_val i 0
+    put du_result_lo i 0
+    put du_result_hi i 0
+    put du_result_unit i 0
+    put du_nterms i 0
+  end
+  phb_reset
+end
+
+fn du_is_ws ch uchar to bool
+  if eq ch 32
+    ret true
+  end
+  if eq ch 9
+    ret true
+  end
+  if eq ch 13
+    ret true
+  end
+  ret false
+end
+
+fn du_skip_ws src view uchar * pos ulong limit ulong to ulong
+  p = pos
+  while lt p limit bound 65536
+    if not du_is_ws get src p
+      break
+    end
+    p = add p 1
+  end
+  ret p
+end
+
+fn du_tok_eq src view uchar * start ulong tlen ulong pat view uchar * to bool
+  if ne tlen len pat
+    ret false
+  end
+  for i ulong tlen bound 64
+    if ne get src add start i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn du_parse_unit src view uchar * start ulong tlen ulong dst edit ulong 1 to ulong
+  if du_tok_eq src start tlen du_u_one
+    put dst 0 phu_dimensionless
+    ret PHT_OK
+  end
+  if du_tok_eq src start tlen du_u_m
+    put dst 0 phu_meter
+    ret PHT_OK
+  end
+  if du_tok_eq src start tlen du_u_s
+    put dst 0 phu_second
+    ret PHT_OK
+  end
+  if du_tok_eq src start tlen du_u_j
+    put dst 0 phu_joule
+    ret PHT_OK
+  end
+  if du_tok_eq src start tlen du_u_w
+    put dst 0 phu_watt
+    ret PHT_OK
+  end
+  if du_tok_eq src start tlen du_u_kabs
+    put dst 0 phu_kelvin_abs
+    ret PHT_OK
+  end
+  if du_tok_eq src start tlen du_u_kdiff
+    put dst 0 phu_kelvin_delta
+    ret PHT_OK
+  end
+  if du_tok_eq src start tlen du_u_usd
+    put dst 0 phu_micro_usd
+    ret PHT_OK
+  end
+  ret DU_ERR_SYNTAX
+end
+
+fn du_parse_term src view uchar * start ulong tlen ulong val_dst edit long 1 u_dst edit ulong 1 to ulong
+  if eq tlen 0
+    ret DU_ERR_SYNTAX
+  end
+  colon = tlen
+  for i ulong tlen bound 64
+    if eq get src add start i 58
+      colon = i
+      break
+    end
+  end
+  if eq colon tlen
+    ret DU_ERR_SYNTAX
+  end
+  if eq colon 0
+    ret DU_ERR_SYNTAX
+  end
+  if ge add colon 1 tlen
+    ret DU_ERR_SYNTAX
+  end
+  is_minus = false
+  idx = ulong 0
+  if eq get src start 45
+    is_minus = true
+    idx = 1
+    if ge idx colon
+      ret DU_ERR_SYNTAX
+    end
+  end
+  acc = ulong 0
+  while lt idx colon bound 24
+    ch = get src add start idx
+    if lt ch 48
+      ret DU_ERR_SYNTAX
+    end
+    if gt ch 57
+      ret DU_ERR_SYNTAX
+    end
+    d = sub ulong ch 48
+    acc = add mul acc 10 d
+    idx = add idx 1
+  end
+  sv = long acc
+  if is_minus
+    sv = sub 0 sv
+  end
+  urc = du_parse_unit src add start add colon 1 sub sub tlen colon 1 u_dst
+  if ne urc PHT_OK
+    ret urc
+  end
+  put val_dst 0 sv
+  ret PHT_OK
+end
+
+fn du_apply_op op ulong v_acc long u_acc ulong v_rhs long u_rhs ulong to ulong
+  iv_a = new long 2 0
+  iv_rhs = new long 2 0
+  iv_tmp = new long 2 0
+  u_dst = new ulong 1 0
+  put iv_a 0 get du_iv_acc 0
+  put iv_a 1 get du_iv_acc 1
+  zr = phi_make v_rhs v_rhs iv_rhs
+  if ne zr PHT_OK
+    ret zr
+  end
+  if eq op DU_OP_ADD
+    rc = phu_add_check u_acc u_rhs u_dst
+    if ne rc PHT_OK
+      ret rc
+    end
+    irc = phi_add view iv_a view iv_rhs iv_tmp
+    if ne irc PHT_OK
+      ret irc
+    end
+    put du_iv_acc 0 get iv_tmp 0
+    put du_iv_acc 1 get iv_tmp 1
+    put du_next_v 0 add v_acc v_rhs
+    put du_next_u 0 get u_dst 0
+    ret PHT_OK
+  end
+  if eq op DU_OP_SUB
+    rc = phu_sub_check u_acc u_rhs u_dst
+    if ne rc PHT_OK
+      ret rc
+    end
+    irc = phi_sub view iv_a view iv_rhs iv_tmp
+    if ne irc PHT_OK
+      ret irc
+    end
+    put du_iv_acc 0 get iv_tmp 0
+    put du_iv_acc 1 get iv_tmp 1
+    put du_next_v 0 sub v_acc v_rhs
+    put du_next_u 0 get u_dst 0
+    ret PHT_OK
+  end
+  if eq op DU_OP_MUL
+    rc = phu_mul_check u_acc u_rhs u_dst
+    if ne rc PHT_OK
+      ret rc
+    end
+    irc = phi_mul_scaled view iv_a view iv_rhs 1 iv_tmp
+    if ne irc PHT_OK
+      ret irc
+    end
+    put du_iv_acc 0 get iv_tmp 0
+    put du_iv_acc 1 get iv_tmp 1
+    put du_next_v 0 mul v_acc v_rhs
+    put du_next_u 0 get u_dst 0
+    ret PHT_OK
+  end
+  if eq op DU_OP_DIV
+    if eq v_rhs 0
+      ret DU_ERR_SYNTAX
+    end
+    rc = phu_div_check u_acc u_rhs u_dst
+    if ne rc PHT_OK
+      ret rc
+    end
+    irc = phi_div_scaled view iv_a view iv_rhs 1 iv_tmp
+    if ne irc PHT_OK
+      ret irc
+    end
+    put du_iv_acc 0 get iv_tmp 0
+    put du_iv_acc 1 get iv_tmp 1
+    put du_next_v 0 div v_acc v_rhs
+    put du_next_u 0 get u_dst 0
+    ret PHT_OK
+  end
+  ret DU_ERR_SYNTAX
+end
+
+fn du_parse_line src view uchar * ls ulong le_pos ulong to ulong
+  p = du_skip_ws src ls le_pos
+  if ge p le_pos
+    ret PHT_OK
+  end
+  if eq get src p 35
+    ret PHT_OK
+  end
+  tstart = p
+  while lt p le_pos bound 64
+    if du_is_ws get src p
+      break
+    end
+    p = add p 1
+  end
+  tlen = sub p tstart
+  if not du_tok_eq src tstart tlen du_kw_formula
+    ret DU_ERR_SYNTAX
+  end
+  fidx = get du_count 0
+  if ge fidx DU_MAX_FORMULAS
+    ret DU_ERR_SYNTAX
+  end
+  p = du_skip_ws src p le_pos
+  nstart = p
+  while lt p le_pos bound 64
+    if du_is_ws get src p
+      break
+    end
+    p = add p 1
+  end
+  nlen = sub p nstart
+  if eq nlen 0
+    ret DU_ERR_SYNTAX
+  end
+  if ge nlen DU_NAME_CAP
+    nlen = sub DU_NAME_CAP 1
+  end
+  nb = mul fidx DU_NAME_CAP
+  for i ulong nlen bound 32
+    put du_names add nb i get src add nstart i
+  end
+  put du_name_lens fidx nlen
+  p = du_skip_ws src p le_pos
+  if ge p le_pos
+    ret DU_ERR_SYNTAX
+  end
+  if ne get src p 61
+    ret DU_ERR_SYNTAX
+  end
+  p = add p 1
+  p = du_skip_ws src p le_pos
+  if ge p le_pos
+    ret DU_ERR_SYNTAX
+  end
+  tstart = p
+  while lt p le_pos bound 64
+    if du_is_ws get src p
+      break
+    end
+    p = add p 1
+  end
+  tlen = sub p tstart
+  vbox = new long 1 0
+  ubox = new ulong 1 0
+  trc = du_parse_term src tstart tlen vbox ubox
+  if ne trc PHT_OK
+    ret trc
+  end
+  v_acc = get vbox 0
+  u_acc = get ubox 0
+  iv0 = new long 2 0
+  zr = phi_make v_acc v_acc iv0
+  if ne zr PHT_OK
+    ret zr
+  end
+  put du_iv_acc 0 get iv0 0
+  put du_iv_acc 1 get iv0 1
+  base = mul fidx DU_MAX_TERMS
+  put du_t_vals base v_acc
+  put du_t_units base u_acc
+  put du_t_ops base 0
+  ntm = ulong 1
+  while true bound 32
+    p = du_skip_ws src p le_pos
+    if ge p le_pos
+      break
+    end
+    opch = get src p
+    op = ulong 0
+    if eq opch 43
+      op = DU_OP_ADD
+    end
+    if eq opch 45
+      op = DU_OP_SUB
+    end
+    if eq opch 42
+      op = DU_OP_MUL
+    end
+    if eq opch 47
+      op = DU_OP_DIV
+    end
+    if eq op 0
+      ret DU_ERR_SYNTAX
+    end
+    p = add p 1
+    p = du_skip_ws src p le_pos
+    if ge p le_pos
+      ret DU_ERR_SYNTAX
+    end
+    tstart = p
+    while lt p le_pos bound 64
+      if du_is_ws get src p
+        break
+      end
+      p = add p 1
+    end
+    tlen = sub p tstart
+    trc = du_parse_term src tstart tlen vbox ubox
+    if ne trc PHT_OK
+      ret trc
+    end
+    if ge ntm DU_MAX_TERMS
+      ret DU_ERR_SYNTAX
+    end
+    v_rhs = get vbox 0
+    u_rhs = get ubox 0
+    arc = du_apply_op op v_acc u_acc v_rhs u_rhs
+    if ne arc PHT_OK
+      ret arc
+    end
+    v_acc = get du_next_v 0
+    u_acc = get du_next_u 0
+    put du_t_vals add base ntm v_rhs
+    put du_t_units add base ntm u_rhs
+    put du_t_ops add base ntm op
+    ntm = add ntm 1
+  end
+  note Register a conservative physical barrier ceiling check and W4 positive witness
+  brc = phb_register_rule -1000000000 1000000000 1 PHB_EXACT_CONSTRAINT 1
+  if ne brc PHT_OK
+    ret brc
+  end
+  wpos = ulong 0
+  if ge v_acc 0
+    wpos = ulong v_acc
+  else
+    wpos = ulong sub 0 v_acc
+  end
+  wrc = phw_cert_positive_guarded wpos 0 0 0 255
+  if gt wrc PHW_CERT_POSITIVE
+    ret wrc
+  end
+  put du_result_val fidx v_acc
+  put du_result_lo fidx get du_iv_acc 0
+  put du_result_hi fidx get du_iv_acc 1
+  put du_result_unit fidx u_acc
+  put du_nterms fidx ntm
+  put du_count 0 add fidx 1
+  ret PHT_OK
+end
+
+fn du_parse_buf src view uchar * n ulong to ulong
+  du_reset
+  p = ulong 0
+  while lt p n bound 65536
+    ls = p
+    while lt p n bound 4096
+      if eq get src p 10
+        break
+      end
+      p = add p 1
+    end
+    le_pos = p
+    if lt p n
+      p = add p 1
+    end
+    rc = du_parse_line src ls le_pos
+    if ne rc PHT_OK
+      put du_last_err 0 rc
+      ret rc
+    end
+  end
+  if eq get du_count 0 0
+    put du_last_err 0 DU_ERR_SYNTAX
+    ret DU_ERR_SYNTAX
+  end
+  ret PHT_OK
+end
+
+fn du_emit_byte b uchar to void
+  p = get du_emit_pos 0
+  if eq get du_emit_is_oir 0 0
+    if lt p 131072
+      put ds_om_buf p b
+      put du_emit_pos 0 add p 1
+    end
+  else
+    if lt p 65536
+      put ds_oir_buf p b
+      put du_emit_pos 0 add p 1
+    end
+  end
+end
+
+fn du_buf_put s view uchar * to void
+  sl = len s
+  for i ulong sl bound 4096
+    du_emit_byte get s i
+  end
+end
+
+fn du_buf_put_u64 v ulong to void
+  tmp = new uchar 24 0
+  if eq v 0
+    du_emit_byte 48
+    ret
+  end
+  x = v
+  k = ulong 0
+  while gt x 0 bound 24
+    d = rem x 10
+    put tmp k uchar add 48 d
+    k = add k 1
+    x = div x 10
+  end
+  while gt k 0 bound 24
+    k = sub k 1
+    du_emit_byte get tmp k
+  end
+end
+
+fn du_buf_put_i64 v long to void
+  if lt v 0
+    du_emit_byte 45
+    uv = ulong sub 0 v
+    du_buf_put_u64 uv
+    ret
+  end
+  du_buf_put_u64 ulong v
+end
+
+fn du_emit_om to void
+  put du_emit_is_oir 0 0
+  nf = get du_count 0
+  for i ulong nf bound 32
+    du_buf_put du_e_fn_pfx
+    du_buf_put_u64 i
+    du_buf_put du_e_fn_sig
+    base = mul i DU_MAX_TERMS
+    du_buf_put_i64 get du_t_vals base
+    du_buf_put du_e_nl
+    ntm = get du_nterms i
+    for j ulong sub ntm 1 bound 16
+      idx = add j 1
+      op = get du_t_ops add base idx
+      if eq op DU_OP_ADD
+        du_buf_put du_e_v_add
+      end
+      if eq op DU_OP_SUB
+        du_buf_put du_e_v_sub
+      end
+      if eq op DU_OP_MUL
+        du_buf_put du_e_v_mul
+      end
+      if eq op DU_OP_DIV
+        du_buf_put du_e_v_div
+      end
+      du_buf_put_i64 get du_t_vals add base idx
+      du_buf_put du_e_nl
+    end
+    du_buf_put du_e_ret
+  end
+end
+
+fn du_emit_oir to void
+  put du_emit_is_oir 0 1
+  nf = get du_count 0
+  for i ulong nf bound 32
+    du_buf_put du_e_oir_hdr
+    du_buf_put du_e_oir_fn
+    du_buf_put_u64 i
+    du_buf_put du_e_oir_mid
+    du_buf_put_u64 get du_result_unit i
+    du_buf_put du_e_nl
+    du_buf_put du_e_oir_end
+    du_buf_put_i64 get du_result_val i
+    du_buf_put du_e_oir_close
+  end
+end
