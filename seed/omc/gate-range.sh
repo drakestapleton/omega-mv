@@ -1560,4 +1560,147 @@ fn main to int
   ret int sc
 end'
 
+# 64. H3 Positive: guarded-break replicated dispatch + fn_inl==3 const-fold + wlmark rotated while + STRB mask + lc_hoist + recl_rw
+run_case "pos_h3_vm_rep_lc_recl" 0 'om2
+global h3_raw uchar 64
+global h3_op uchar 16
+global h3_im uchar 16
+
+fn h3_mix x ulong to ulong inline
+  z = mul xor x shr x 30 ulong 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 ulong 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn h3_bits bp ulong nb ulong to ulong inline
+  b = shr bp 3
+  o = and bp 7
+  w = or or ulong get h3_raw b shl ulong get h3_raw add b 1 8 shl ulong get h3_raw add b 2 16
+  ret and shr w o sub shl ulong 1 nb 1
+end
+
+fn h3_vm n ulong to ulong
+  pc = ulong 0
+  acc = ulong 7
+  steps = ulong 0
+  while true bound 64
+    if ge steps n
+      break
+    end
+    steps = add steps 1
+    op = ulong get h3_op and pc 15
+    im = ulong get h3_im and pc 15
+    pc = add pc 1
+    if eq op 0
+      acc = add acc im
+    else
+      if eq op 1
+        acc = xor acc im
+      else
+        if eq op 2
+          acc = add acc mul im 3
+        else
+          if eq op 3
+            break
+          end
+        end
+      end
+    end
+  end
+  ret acc
+end
+
+fn main to int
+  rng = ulong 0x4149454e43525543
+  for i ulong 8
+    rng = add rng ulong 0x9e3779b97f4a7c15
+    v = h3_mix rng
+    off = shl i 3
+    put h3_raw off uchar and v 255
+    put h3_raw add off 1 uchar and shr v 8 255
+    put h3_raw add off 2 uchar and shr v 16 255
+    put h3_raw add off 3 uchar and shr v 24 255
+    put h3_raw add off 4 uchar and shr v 32 255
+    put h3_raw add off 5 uchar and shr v 40 255
+    put h3_raw add off 6 uchar and shr v 48 255
+    put h3_raw add off 7 uchar and shr v 56 255
+  end
+  b0 = h3_bits 0 1
+  b1 = h3_bits 1 4
+  b2 = h3_bits 5 4
+  exp_w = or or ulong get h3_raw 0 shl ulong get h3_raw 1 8 shl ulong get h3_raw 2 16
+  if ne b0 and exp_w 1
+    ret 1
+  end
+  if ne b1 and shr exp_w 1 15
+    ret 2
+  end
+  if ne b2 and shr exp_w 5 15
+    ret 3
+  end
+  put h3_op 0 uchar 0
+  put h3_im 0 uchar 5
+  put h3_op 1 uchar 2
+  put h3_im 1 uchar 4
+  put h3_op 2 uchar 1
+  put h3_im 2 uchar 3
+  put h3_op 3 uchar 3
+  put h3_im 3 uchar 9
+  if ne h3_vm 10 xor add add ulong 7 5 12 3
+    ret 4
+  end
+  if ne h3_vm 2 add add ulong 7 5 12
+    ret 5
+  end
+  ret 0
+end'
+
+# 65. H3 Negative: guarded-break replicated dispatch MUST still trap 104 when bound is exceeded before steps limit
+run_case "neg_h3_rep_brk_bound_104" 104 'om2
+global h3n_op uchar 4
+fn main to int
+  put h3n_op 0 uchar 0
+  put h3n_op 1 uchar 1
+  pc = ulong 0
+  acc = ulong 1
+  steps = ulong 0
+  while true bound 5
+    if ge steps 100
+      break
+    end
+    steps = add steps 1
+    op = ulong get h3n_op and pc 3
+    pc = add pc 1
+    if eq op 0
+      acc = add acc 1
+    else
+      if eq op 1
+        acc = xor acc 3
+      else
+        if eq op 2
+          acc = add acc 7
+        else
+          if eq op 3
+            break
+          end
+        end
+      end
+    end
+  end
+  ret int acc
+end'
+
+# 66. H3 Negative: fn_inl==3 read-only-param explicit inline MUST still trap 103 on runtime OOB global read
+run_case "neg_h3_inl3_trap_103" 103 'om2
+global h3o_raw uchar 8
+fn h3_id x ulong to ulong
+  ret x
+end
+fn h3_oob b ulong to ulong inline
+  ret or ulong get h3o_raw b shl ulong get h3o_raw add b 2 8
+end
+fn main to int
+  ret int h3_oob h3_id 7
+end'
+
 echo "GATE-RANGE PASS"
