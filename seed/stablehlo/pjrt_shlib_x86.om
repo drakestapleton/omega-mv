@@ -39,7 +39,7 @@ const V_SHSTR ulong 0x3a00
 const V_SHDRS ulong 0x3c00
 const FILE_SZ ulong 0x4000
 const V_BSS ulong 0x4000
-const RW_MEMSZ ulong 0x45000
+const RW_MEMSZ ulong 0x15000
 
 const PJRT_NUM_SLOTS ulong 138
 const PJRT_API_SZ ulong 1144
@@ -51,25 +51,21 @@ const O_DEVDESC ulong 0x3620
 const O_MEMORY ulong 0x3630
 const O_EVENT ulong 0x3640
 const O_ERROR ulong 0x3650
-const O_EXEC ulong 0x3660
 const O_DEV_ARR ulong 0x3680
 const O_MEM_ARR ulong 0x3690
-const O_OUT_TYPES ulong 0x36a0
-const O_OUT_DIMS ulong 0x36b0
-const O_OUT_DSZ ulong 0x36d0
-const O_ARGV_VER ulong 0x3700
-const O_ARGV_EXEC ulong 0x3780
 const O_ENVP ulong 0x3800
 const O_LAST_ERR_PTR ulong 0x3820
 const O_LAST_ERR_LEN ulong 0x3828
 
-note BSS layout (0x4000..0x47fff):
-note   0x4000: buf_next (u64)
-note   0x4040: OmegaBuf[64], each 4160 bytes (0x1040):
-note     +0: type (u32), +4: deleted (u8), +8: num_dims (u64), +16: dims[4] (4*i64), +48: byte_size (u64), +64: data[4096]
+note BSS layout (0x4000..0x14040):
+note   0x4000: buf_next (u64, atomic lock xadd)
+note   0x4008: ipc_seq  (u64, atomic lock xadd)
+note   0x4040: OmegaBuf[1024], each 64 bytes (data lives in SYS_mmap):
+note     +0: type (u32), +4: deleted (u8), +8: num_dims (u64), +16: dims[4] (4*i64), +48: byte_size (u64), +56: data_ptr (u64)
 const B_BUF_NEXT ulong 0x4000
+const B_SEQ ulong 0x4008
 const B_BUFS ulong 0x4040
-const OBUF_STRIDE ulong 4160
+const OBUF_STRIDE ulong 64
 
 global img uchar 24576
 global text_cur ulong 1
@@ -124,6 +120,9 @@ global fn_buf_tohost ulong 1
 global fn_buf_redev ulong 1
 
 note String VADDRs in .rodata
+global fn_fmt_path ulong 1
+global fn_write_all ulong 1
+global fn_read_all ulong 1
 global s_pname ulong 1
 global s_pver ulong 1
 global s_dkind ulong 1
@@ -133,9 +132,6 @@ global s_exname ulong 1
 global s_errm_rsi ulong 1
 global s_errm_unimpl ulong 1
 global s_path_gate ulong 1
-global s_path_mod ulong 1
-global s_path_in ulong 1
-global s_path_out ulong 1
 global s_path_chips ulong 1
 global s_path_omev ulong 1
 global s_arg_ver ulong 1
@@ -143,6 +139,7 @@ global s_arg_exec ulong 1
 global s_arg_fchips ulong 1
 global s_arg_fomev ulong 1
 global s_arg_fchip ulong 1
+global s_arg_fmeta ulong 1
 global s_arg_h200 ulong 1
 
 global cli_out uchar 512
@@ -150,7 +147,7 @@ global cli_out_l ulong 1
 global cli_arg uchar 128
 
 text t_pname "omega"
-text t_pver "omega-pjrt 1.0 (pure-om2 zero-cuda zero-llvm proof-carrying)"
+text t_pver "omega-pjrt 1.1 (pure-om2 zero-cuda zero-llvm mmap-exec)"
 text t_dkind "Omega Zero-CUDA Proof-Carrying Device"
 text t_dstr "OMEGA_0"
 text t_mkind "device"
@@ -158,9 +155,6 @@ text t_exname "omega_stablehlo_verified"
 text t_errm_rsi "OMEGA_PJRT_RSI_REJECT: unverified or corrupted StableHLO graph"
 text t_errm_unimpl "OMEGA_PJRT_UNIMPLEMENTED"
 text t_path_gate "/tmp/omega_shlo_rsi_gate"
-text t_path_mod "/tmp/omega_pjrt_mod.mlir"
-text t_path_in "/tmp/omega_pjrt_in.bin"
-text t_path_out "/tmp/omega_pjrt_out.bin"
 text t_path_chips "/tmp/omega_chips.tsv"
 text t_path_omev "/tmp/omega_shlo_rsi_gate.omev2"
 text t_arg_ver "verify"
@@ -168,6 +162,7 @@ text t_arg_exec "exec"
 text t_arg_fchips "--chips"
 text t_arg_fomev "--omev2"
 text t_arg_fchip "--chip"
+text t_arg_fmeta "--meta"
 text t_arg_h200 "h200-sxm"
 text t_soname "libomega_pjrt.so"
 text t_sym_api "GetPjrtApi"
@@ -491,18 +486,35 @@ fn emit_all_handlers to void
   put fn_mem_kind 0 emit_str_getter 24 32 get s_mkind 0 len t_mkind 0
   put fn_mem_devs 0 emit_arr_getter 24 32 O_DEV_ARR 1
 
-  note 11. Executable & LoadedExecutable getters
+  note 11. Executable & LoadedExecutable getters (per-executable OmegaExec*)
+  note OmegaExec: +0=out_type(u32), +4=out_nd(u32), +8=out_nd64(u64), +16=out_dims[4], +48=out_byte_size, +56=mlir_ptr, +64=mlir_len, +72=out_elems
   put fn_ex_name 0 emit_str_getter 24 32 get s_exname 0 len t_exname 0
-  put fn_ex_out_ty 0 emit_arr_getter 24 32 O_OUT_TYPES 1
+
+  note PJRT_Executable_OutputElementTypes: [rdi+24] = exec+0 (&out_type), [rdi+32] = 1
+  align16
+  put fn_ex_out_ty 0 get text_cur 0
+  x4 0x48 0x8b 0x47 16
+  emit_st_rdi64 24 0
+  emit_st_rdi64_imm 32 1
+  emit_ret_ok
+
+  note PJRT_Executable_OutputDimensions: [rdi+24]=1, [rdi+32]=exec+16, [rdi+40]=exec+8
   align16
   put fn_ex_out_dim 0 get text_cur 0
+  x4 0x48 0x8b 0x47 16
   emit_st_rdi64_imm 24 1
-  emit_lea_rip 0 O_OUT_DIMS
-  emit_st_rdi64 32 0
-  emit_lea_rip 0 O_OUT_DSZ
-  emit_st_rdi64 40 0
+  x4 0x48 0x8d 0x48 16
+  emit_st_rdi64 32 1
+  x4 0x48 0x8d 0x50 8
+  emit_st_rdi64 40 2
   emit_ret_ok
-  put fn_lex_getex 0 emit_ptr_getter 24 O_EXEC
+
+  note PJRT_LoadedExecutable_GetExecutable: [rdi+24] = [rdi+16] (OmegaExec*)
+  align16
+  put fn_lex_getex 0 get text_cur 0
+  x4 0x48 0x8b 0x47 16
+  emit_st_rdi64 24 0
+  emit_ret_ok
 
   note 12. Buffer metadata getters (buf = [rdi+16])
   note PJRT_Buffer_ElementType: eax = dword [buf+0]; dword [rdi+24] = eax; ret OK
@@ -542,11 +554,22 @@ fn emit_all_handlers to void
   put fn_buf_mem 0 emit_ptr_getter 24 O_MEMORY
   put fn_buf_redev 0 emit_ptr_getter 24 O_EVENT
 
-  note PJRT_Buffer_Delete: byte [buf+4] = 1
+  note PJRT_Buffer_Delete: byte [buf+4] = 1; munmap(data_ptr, byte_size); data_ptr = 0
   align16
   put fn_buf_del 0 get text_cur 0
-  x4 0x48 0x8b 0x4f 16
-  x4 0xc6 0x41 4 1
+  x4 0x48 0x8b 0x47 16
+  x4 0xc6 0x40 4 1
+  x4 0x48 0x8b 0x78 56
+  x4 0x48 0x8b 0x70 48
+  x4 0x48 0xc7 0x40 56
+  xu32 0
+  x3 0x48 0x85 0xff
+  x2 0x74 11
+  x3 0x48 0x85 0xf6
+  x2 0x74 6
+  x1 0xb8
+  xu32 11
+  x2 0x0f 0x05
   emit_ret_ok
 
   note PJRT_Buffer_IsDeleted: al = byte [buf+4]; byte [rdi+24] = al
@@ -562,10 +585,177 @@ note ---------------------------------------------------------------------------
 note Complex handlers: BufferFromHostBuffer, ToHostBuffer, Client_Compile, Execute
 note ---------------------------------------------------------------------------
 
+note Emit x86-64 helper: SYS_mmap anonymous RW (size in rsi; clobbers rax,rdi,rdx,r10,r8,r9,rcx,r11)
+fn emit_mmap_rw_rsi to void
+  note if rsi == 0: rsi = 1
+  x3 0x48 0x85 0xf6
+  x2 0x75 7
+  x3 0x48 0xc7 0xc6
+  xu32 1
+  x2 0x31 0xff
+  x1 0xba
+  xu32 3
+  x2 0x41 0xba
+  xu32 0x22
+  x3 0x49 0xc7 0xc0
+  xu32 0xffffffff
+  x3 0x45 0x31 0xc9
+  x1 0xb8
+  xu32 9
+  x2 0x0f 0x05
+end
+
+note Emit x86-64 helper: SYS_unlink(path in rdi)
+fn emit_unlink_rdi to void
+  x1 0xb8
+  xu32 87
+  x2 0x0f 0x05
+end
+
+note Emit x86-64 helper: call rel32 target
+fn emit_call_rel32 target ulong to void
+  p = get text_cur 0
+  disp = and sub target add p 5 0xffffffff
+  x1 0xe8
+  xu32 disp
+end
+
+note Emit standalone helper functions: fn_fmt_path, fn_write_all, fn_read_all
+fn emit_io_helpers to void
+  note fn_fmt_path(rdi=dst, esi=pid, edx=seq, ecx=ext) -> writes "/tmp/om_<8hex>_<8hex>.<ext>\0"
+  align16
+  put fn_fmt_path 0 get text_cur 0
+  note movabs rax, 0x5f6d6f2f706d742f ("/tmp/om_"); mov [rdi], rax
+  x2 0x48 0xb8
+  x4 0x2f 0x74 0x6d 0x70
+  x4 0x2f 0x6f 0x6d 0x5f
+  x3 0x48 0x89 0x07
+  note r9 = 0 (first 8 hex digits from esi into [rdi+8..15])
+  x3 0x45 0x31 0xc9
+  lp_p = get text_cur 0
+  note eax = esi; r8d = 28 - r9d*4; ecx_tmp in r10d; keep ecx(ext) intact!
+  x2 0x89 0xf0
+  x3 0x45 0x89 0xca
+  x3 0x41 0xc1 0xe2
+  x1 2
+  x2 0x41 0xb8
+  xu32 28
+  x3 0x45 0x29 0xd0
+  note save rcx, shr eax, cl
+  x3 0x49 0x89 0xcb
+  x3 0x44 0x89 0xc1
+  x2 0xd3 0xe8
+  x3 0x83 0xe0 15
+  x2 0x3c 10
+  x2 0x72 2
+  x2 0x04 39
+  x2 0x04 48
+  x4 0x42 0x88 0x44 0x0f
+  x1 8
+  x3 0x4c 0x89 0xd9
+  x3 0x41 0xff 0xc1
+  x4 0x41 0x83 0xf9 8
+  rel_p = and sub lp_p add get text_cur 0 2 255
+  x2 0x72 rel_p
+
+  note [rdi+16] = '_' (0x5f)
+  x4 0xc6 0x47 16 0x5f
+
+  note second 8 hex digits from edx into [rdi+17..24]
+  x3 0x45 0x31 0xc9
+  lp_s = get text_cur 0
+  x2 0x89 0xd0
+  x3 0x45 0x89 0xca
+  x3 0x41 0xc1 0xe2
+  x1 2
+  x2 0x41 0xb8
+  xu32 28
+  x3 0x45 0x29 0xd0
+  x3 0x49 0x89 0xcb
+  x3 0x44 0x89 0xc1
+  x2 0xd3 0xe8
+  x3 0x83 0xe0 15
+  x2 0x3c 10
+  x2 0x72 2
+  x2 0x04 39
+  x2 0x04 48
+  x4 0x42 0x88 0x44 0x0f
+  x1 17
+  x3 0x4c 0x89 0xd9
+  x3 0x41 0xff 0xc1
+  x4 0x41 0x83 0xf9 8
+  rel_s = and sub lp_s add get text_cur 0 2 255
+  x2 0x72 rel_s
+
+  note [rdi+25] = '.', [rdi+26] = cl, [rdi+27] = 0
+  x4 0xc6 0x47 25 0x2e
+  x3 0x88 0x4f 26
+  x4 0xc6 0x47 27 0
+  x1 0xc3
+
+  note fn_write_all(rdi=fd, rsi=buf, rdx=len) -> rax = 0 ok, -1 err
+  align16
+  put fn_write_all 0 get text_cur 0
+  x3 0x49 0x89 0xf0
+  x3 0x49 0x89 0xd1
+  lp_w = get text_cur 0
+  x3 0x4d 0x85 0xc9
+  j_wok = get text_cur 0
+  x2 0x74 0
+  x3 0x4c 0x89 0xc6
+  x3 0x4c 0x89 0xca
+  x1 0xb8
+  xu32 1
+  x2 0x0f 0x05
+  x3 0x48 0x85 0xc0
+  j_werr = get text_cur 0
+  x2 0x7e 0
+  x3 0x49 0x01 0xc0
+  x3 0x49 0x29 0xc1
+  rel_w = and sub lp_w add get text_cur 0 2 255
+  x2 0xeb rel_w
+  werr_pos = get text_cur 0
+  put8 add j_werr 1 sub werr_pos add j_werr 2
+  x3 0x48 0xc7 0xc0
+  xu32 0xffffffff
+  x1 0xc3
+  wok_pos = get text_cur 0
+  put8 add j_wok 1 sub wok_pos add j_wok 2
+  emit_ret_ok
+
+  note fn_read_all(rdi=fd, rsi=buf, rdx=max_len) -> rax = total bytes read
+  align16
+  put fn_read_all 0 get text_cur 0
+  x3 0x49 0x89 0xf0
+  x3 0x49 0x89 0xd1
+  x3 0x45 0x31 0xd2
+  lp_r = get text_cur 0
+  x3 0x4d 0x85 0xc9
+  j_rok1 = get text_cur 0
+  x2 0x74 0
+  x3 0x4c 0x89 0xc6
+  x3 0x4c 0x89 0xca
+  x1 0xb8
+  xu32 0
+  x2 0x0f 0x05
+  x3 0x48 0x85 0xc0
+  j_rok2 = get text_cur 0
+  x2 0x7e 0
+  x3 0x49 0x01 0xc0
+  x3 0x49 0x29 0xc1
+  x3 0x49 0x01 0xc2
+  rel_r = and sub lp_r add get text_cur 0 2 255
+  x2 0xeb rel_r
+  rok_pos = get text_cur 0
+  put8 add j_rok1 1 sub rok_pos add j_rok1 2
+  put8 add j_rok2 1 sub rok_pos add j_rok2 2
+  x3 0x4c 0x89 0xd0
+  x1 0xc3
+end
+
 fn emit_buf_from_host to void
   align16
   put fn_cli_bfromhost 0 get text_cur 0
-  note Save callee-saved rbx, rbp, r12, r13, r14, r15 (6 pushes = 48B; push 1 more or sub 8 -> aligned)
   x1 0x53
   x1 0x55
   x2 0x41 0x54
@@ -575,17 +765,15 @@ fn emit_buf_from_host to void
   note r12 = args (rdi)
   x3 0x49 0x89 0xfc
 
-  note Allocate buffer slot: idx = (buf_next++) & 63
+  note Atomic slot alloc: idx = lock xadd [B_BUF_NEXT], 1; idx &= 1023
   emit_lea_rip 3 B_BUF_NEXT
-  note mov rax, [rbx]; mov rcx, rax; inc rcx; mov [rbx], rcx; and rax, 63
-  x3 0x48 0x8b 0x03
-  x3 0x48 0x89 0xc1
-  x3 0x48 0xff 0xc1
-  x3 0x48 0x89 0x0b
-  x4 0x48 0x83 0xe0 63
-  note imul rax, rax, 4160; lea r13, [rip + B_BUFS]; add r13, rax  (r13 = new OmegaBuf*)
-  x3 0x48 0x69 0xc0
-  xu32 OBUF_STRIDE
+  x1 0xb8
+  xu32 1
+  x4 0xf0 0x48 0x0f 0xc1
+  x1 0x03
+  x1 0x25
+  xu32 1023
+  x4 0x48 0xc1 0xe0 6
   emit_lea_rip 13 B_BUFS
   x3 0x49 0x01 0xc5
 
@@ -597,20 +785,17 @@ fn emit_buf_from_host to void
   x4 0x41 0xc6 0x45 4
   x1 0
 
-  note Compute element width in r14: default 4; if type==5,9,12 (S64,U64,F64) -> 8; if 13 (BF16) -> 2
+  note Element width in r14 (4 default; 8 for 5/9/12; 2 for 13)
   x2 0x41 0xbe
   xu32 4
-  note cmp eax, 5 (S64); je w8; cmp eax, 9 (U64); je w8; cmp eax, 12 (F64); jne skip_w8
   x3 0x83 0xf8 5
   x2 0x74 10
   x3 0x83 0xf8 9
   x2 0x74 5
   x3 0x83 0xf8 12
   x2 0x75 6
-  note w8: mov r14d, 8 (6 bytes: 41 be imm32)
   x2 0x41 0xbe
   xu32 8
-  note cmp eax, 13 (BF16); jne skip_w2; mov r14d, 2
   x3 0x83 0xf8 13
   x2 0x75 6
   x2 0x41 0xbe
@@ -620,64 +805,55 @@ fn emit_buf_from_host to void
   x4 0x49 0x8b 0x4c 0x24
   x1 48
   x4 0x49 0x89 0x4d 8
-  note r15 = 1 (total elems), rdx = [r12+40] (dims ptr), rbx = 0 (loop idx)
   x2 0x41 0xbf
   xu32 1
   x4 0x49 0x8b 0x54 0x24
   x1 40
   x2 0x31 0xdb
-  note loop_dims:
   lp_dim = get text_cur 0
-  note cmp rbx, rcx; jge done_dim
   x3 0x48 0x39 0xcb
   j_d1 = get text_cur 0
   x2 0x7d 0
-  note cmp rbx, 4; jge done_dim
   x4 0x48 0x83 0xfb 4
   j_d2 = get text_cur 0
   x2 0x7d 0
-  note mov rax, [rdx + rbx*8]
   x4 0x48 0x8b 0x04 0xda
-  note mov [r13 + rbx*8 + 16], rax
   x4 0x49 0x89 0x44 0xdd
   x1 16
-  note imul r15, rax (REX.W=1, REX.R=1 -> 0x4c 0x0f 0xaf 0xf8)
   x4 0x4c 0x0f 0xaf 0xf8
-  note inc rbx; jmp lp_dim
   x3 0x48 0xff 0xc3
   rel_back = and sub lp_dim add get text_cur 0 2 255
   x2 0xeb rel_back
-
   done_dim = get text_cur 0
   put8 add j_d1 1 sub done_dim add j_d1 2
   put8 add j_d2 1 sub done_dim add j_d2 2
 
-  note byte_size = r15 * r14; clamp to 4096; store at [r13+48] (REX.W|R|B = 0x4d)
+  note byte_size = r15 * r14 (NO 4096 cap!); store at [r13+48]
   x4 0x4d 0x0f 0xaf 0xfe
-  x3 0x49 0x81 0xff
-  xu32 4096
-  x2 0x76 6
-  x2 0x41 0xbf
-  xu32 4096
   x4 0x4d 0x89 0x7d 48
 
-  note Copy data: rsi = [r12+24], rdi = r13+64, rcx = r15; test rsi, rsi; jz skip_cp; rep movsb
+  note Allocate dynamic data buffer via SYS_mmap(r15 bytes); store data_ptr at [r13+56]
+  x3 0x4c 0x89 0xfe
+  emit_mmap_rw_rsi
+  x3 0x48 0x85 0xc0
+  j_mf = emit_jcc32 0x88
+  x4 0x49 0x89 0x45 56
+
+  note Copy data: rsi = [r12+24], rdi = rax (data_ptr), rcx = r15; test rsi, rsi; jz skip_cp; rep movsb
   x4 0x49 0x8b 0x74 0x24
   x1 24
-  x4 0x49 0x8d 0x7d 64
+  x3 0x48 0x89 0xc7
   x3 0x4c 0x89 0xf9
   x3 0x48 0x85 0xf6
   x2 0x74 2
   x2 0xf3 0xa4
 
-  note Write outputs: [r12+104] = &O_EVENT (done_with_host_buffer), [r12+112] = r13 (buffer)
+  note Write outputs: [r12+104] = &O_EVENT, [r12+112] = r13 (OmegaBuf*)
   emit_lea_rip 0 O_EVENT
   x4 0x49 0x89 0x44 0x24
   x1 104
   x4 0x4d 0x89 0x6c 0x24
   x1 112
-
-  note Restore and return NULL
   x2 0x41 0x5f
   x2 0x41 0x5e
   x2 0x41 0x5d
@@ -685,6 +861,22 @@ fn emit_buf_from_host to void
   x1 0x5d
   x1 0x5b
   emit_ret_ok
+
+  err_bf = get text_cur 0
+  patch_jcc32 j_mf err_bf
+  emit_lea_rip 0 get s_errm_unimpl 0
+  emit_lea_rip 1 O_LAST_ERR_PTR
+  x3 0x48 0x89 0x01
+  x4 0x48 0xc7 0x41 0x08
+  xu32 len t_errm_unimpl
+  emit_lea_rip 0 O_ERROR
+  x2 0x41 0x5f
+  x2 0x41 0x5e
+  x2 0x41 0x5d
+  x2 0x41 0x5c
+  x1 0x5d
+  x1 0x5b
+  x1 0xc3
 end
 
 fn emit_buf_to_host to void
@@ -692,22 +884,19 @@ fn emit_buf_to_host to void
   put fn_buf_tohost 0 get text_cur 0
   note args in rdi: +16=src(OmegaBuf*), +32=dst, +40=dst_size, +48=event(out)
   x1 0x53
-  note rbx = args (rdi), r8 = src ([rbx+16]), rcx = byte_size ([r8+48])
   x3 0x48 0x89 0xfb
   x4 0x4c 0x8b 0x43 16
   x4 0x49 0x8b 0x48 48
-  note rdi = dst ([rbx+32]); test rdi, rdi; jnz do_copy
   x4 0x48 0x8b 0x7b 32
   x3 0x48 0x85 0xff
   j_cp = get text_cur 0
   x2 0x75 0
-  note dst == NULL: write size to [rbx+40], return NULL
   x4 0x48 0x89 0x4b 40
   x1 0x5b
   emit_ret_ok
-  note do_copy: rsi = r8 + 64; rep movsb; [rbx+48] = &O_EVENT; return NULL
   put8 add j_cp 1 sub get text_cur 0 add j_cp 2
-  x4 0x49 0x8d 0x70 64
+  note rsi = [r8+56] (dynamic data_ptr); rep movsb
+  x4 0x49 0x8b 0x70 56
   x2 0xf3 0xa4
   emit_lea_rip 0 O_EVENT
   x4 0x48 0x89 0x43 48
@@ -715,23 +904,18 @@ fn emit_buf_to_host to void
   emit_ret_ok
 end
 
-note Emit helper inline: fork + execve(path=O_PATH_GATE, argv=argvAddr, envp=O_ENVP) + wait4;
-note leaves wait4 status dword in eax (0 == clean exit 0)
-fn emit_fork_exec_wait argvAddr ulong to void
-  note sub rsp, 16 (aligned + status slot at [rsp])
+note Emit fork + execve(s_path_gate, r8=argv, O_ENVP) + wait4; status dword left in eax
+fn emit_fork_exec_wait_r8 to void
   x4 0x48 0x83 0xec 16
-  note eax = 57 (SYS_fork); syscall
   x1 0xb8
   xu32 57
   x2 0x0f 0x05
-  note test rax, rax; jz child; js fail
   x3 0x48 0x85 0xc0
   j_child = get text_cur 0
   x2 0x74 0
   j_fail = get text_cur 0
   x2 0x78 0
 
-  note parent: rdi = pid (rax), rsi = rsp, rdx = 0, r10 = 0, eax = 61 (SYS_wait4); syscall
   x3 0x48 0x89 0xc7
   x3 0x48 0x89 0xe6
   x2 0x31 0xd2
@@ -739,28 +923,24 @@ fn emit_fork_exec_wait argvAddr ulong to void
   x1 0xb8
   xu32 61
   x2 0x0f 0x05
-  note eax = dword [rsp]; jmp done
   x3 0x8b 0x04 0x24
   j_done = get text_cur 0
   x2 0xeb 0
 
-  note child: execve(gate_path, argvAddr, O_ENVP)
   child_pos = get text_cur 0
   put8 add j_child 1 sub child_pos add j_child 2
   emit_lea_rip 7 get s_path_gate 0
-  emit_lea_rip 6 argvAddr
+  x3 0x4c 0x89 0xc6
   emit_lea_rip 2 O_ENVP
   x1 0xb8
   xu32 59
   x2 0x0f 0x05
-  note _exit(127)
   x1 0xbf
   xu32 127
   x1 0xb8
   xu32 60
   x2 0x0f 0x05
 
-  note fail: mov eax, 1
   fail_pos = get text_cur 0
   put8 add j_fail 1 sub fail_pos add j_fail 2
   x1 0xb8
@@ -775,93 +955,51 @@ fn emit_client_compile to void
   align16
   put fn_cli_compile 0 get text_cur 0
   note args in rdi: +24=program(PJRT_Program*), +48=executable(out)
-  note PJRT_Program: +16=code, +24=code_size
-  x1 0x53
-  x2 0x41 0x54
-  x2 0x41 0x55
-  note r12 = args (rdi), r13 = program ([r12+24])
-  x3 0x49 0x89 0xfc
-  x4 0x4d 0x8b 0x6c 0x24
-  x1 24
-
-  note openat(AT_FDCWD=-100, "/tmp/omega_pjrt_mod.mlir", O_WRONLY|O_CREAT|O_TRUNC=0x241, 0644=0x1a4)
-  x3 0x48 0xc7 0xc7
-  xu32 0xffffff9c
-  emit_lea_rip 6 get s_path_mod 0
-  x1 0xba
-  xu32 0x241
-  x2 0x41 0xba
-  xu32 0x1a4
-  x1 0xb8
-  xu32 257
-  x2 0x0f 0x05
-  note rbx = fd; test rbx, rbx; js err_out (rel32)
-  x3 0x48 0x89 0xc3
-  x3 0x48 0x85 0xdb
-  j_e1 = emit_jcc32 0x88
-
-  note write(fd, program->code, program->code_size)
-  x3 0x48 0x89 0xdf
-  x4 0x49 0x8b 0x75 16
-  x4 0x49 0x8b 0x55 24
-  x1 0xb8
-  xu32 1
-  x2 0x0f 0x05
-
-  note close(fd)
-  x3 0x48 0x89 0xdf
-  x1 0xb8
-  xu32 3
-  x2 0x0f 0x05
-
-  note Run Pure-OM-2 shlo_rsi_gate verify /tmp/omega_pjrt_mod.mlir --chips ... --omev2 ...
-  emit_fork_exec_wait O_ARGV_VER
-  note test eax, eax; jnz err_out (rel32)
-  x2 0x85 0xc0
-  j_e2 = emit_jcc32 0x85
-
-  note ADMIT: [r12+48] = &O_EXEC; return NULL
-  emit_lea_rip 0 O_EXEC
-  x4 0x49 0x89 0x44 0x24
-  x1 48
-  x2 0x41 0x5d
-  x2 0x41 0x5c
-  x1 0x5b
-  emit_ret_ok
-
-  note REJECT (fail closed): set O_LAST_ERR_PTR/LEN = RSI_REJECT, return &O_ERROR
-  err_pos = get text_cur 0
-  patch_jcc32 j_e1 err_pos
-  patch_jcc32 j_e2 err_pos
-  emit_lea_rip 0 get s_errm_rsi 0
-  emit_lea_rip 1 O_LAST_ERR_PTR
-  x3 0x48 0x89 0x01
-  x4 0x48 0xc7 0x41 0x08
-  xu32 len t_errm_rsi
-  emit_lea_rip 0 O_ERROR
-  x2 0x41 0x5d
-  x2 0x41 0x5c
-  x1 0x5b
-  x1 0xc3
-end
-
-fn emit_loaded_exec to void
-  align16
-  put fn_lex_exec 0 get text_cur 0
-  note args in rdi: +32=argument_lists, +48=num_args, +56=output_lists, +64=device_complete_events
   x1 0x53
   x1 0x55
   x2 0x41 0x54
   x2 0x41 0x55
   x2 0x41 0x56
   x2 0x41 0x57
-  note r12 = args
+  x3 0x48 0x81 0xec
+  xu32 200
+  note r12 = args, r13 = program
   x3 0x49 0x89 0xfc
+  x4 0x4d 0x8b 0x6c 0x24
+  x1 24
 
-  note Open /tmp/omega_pjrt_in.bin for write (O_WRONLY|O_CREAT|O_TRUNC)
+  note Unique pid (r14d) + atomic seq (r15d)
+  x1 0xb8
+  xu32 39
+  x2 0x0f 0x05
+  x3 0x41 0x89 0xc6
+  emit_lea_rip 3 B_SEQ
+  x1 0xb8
+  xu32 1
+  x4 0xf0 0x48 0x0f 0xc1
+  x1 0x03
+  x3 0x41 0x89 0xc7
+
+  note Format mod_path [rsp+0] (.m) and meta_path [rsp+32] (.t)
+  x3 0x48 0x89 0xe7
+  x3 0x44 0x89 0xf6
+  x3 0x44 0x89 0xfa
+  x1 0xb9
+  xu32 109
+  emit_call_rel32 get fn_fmt_path 0
+
+  x4 0x48 0x8d 0x7c 0x24
+  x1 32
+  x3 0x44 0x89 0xf6
+  x3 0x44 0x89 0xfa
+  x1 0xb9
+  xu32 116
+  emit_call_rel32 get fn_fmt_path 0
+
+  note openat(AT_FDCWD, mod_path, O_WRONLY|O_CREAT|O_TRUNC, 0644)
   x3 0x48 0xc7 0xc7
   xu32 0xffffff9c
-  emit_lea_rip 6 get s_path_in 0
+  x3 0x48 0x89 0xe6
   x1 0xba
   xu32 0x241
   x2 0x41 0xba
@@ -873,76 +1011,68 @@ fn emit_loaded_exec to void
   x3 0x48 0x85 0xdb
   j_e1 = emit_jcc32 0x88
 
-  note r13 = argument_lists[0], r14 = num_args, r15 = 0 (loop idx), rbp = 0 (first buf)
-  x4 0x4d 0x8b 0x6c 0x24
-  x1 32
-  x4 0x4d 0x8b 0x6d 0
-  x4 0x4d 0x8b 0x74 0x24
-  x1 48
-  x3 0x45 0x31 0xff
-  x2 0x31 0xed
-
-  lp_in = get text_cur 0
-  note cmp r15, r14; jge done_in
-  x3 0x4d 0x39 0xf7
-  j_din = get text_cur 0
-  x2 0x7d 0
-  note rax = r13[r15] (OmegaBuf*); if rbp == 0: rbp = rax
-  x4 0x4b 0x8b 0x44 0xfd
-  x1 0
-  x3 0x48 0x85 0xed
-  x2 0x75 3
-  x3 0x48 0x89 0xc5
-  note write(rbx, rax+64, [rax+48])
+  note write_all(rbx, program->code, program->code_size); close(rbx)
   x3 0x48 0x89 0xdf
-  x4 0x48 0x8d 0x70 64
-  x4 0x48 0x8b 0x50 48
-  x1 0xb8
-  xu32 1
-  x2 0x0f 0x05
-  note inc r15; jmp lp_in
-  x3 0x49 0xff 0xc7
-  rel_in = and sub lp_in add get text_cur 0 2 255
-  x2 0xeb rel_in
-
-  din_pos = get text_cur 0
-  put8 add j_din 1 sub din_pos add j_din 2
-  note close(rbx)
+  x4 0x49 0x8b 0x75 16
+  x4 0x49 0x8b 0x55 24
+  emit_call_rel32 get fn_write_all 0
+  x3 0x48 0x89 0xc5
   x3 0x48 0x89 0xdf
   x1 0xb8
   xu32 3
   x2 0x0f 0x05
-
-  note Invoke Pure-OM-2 shlo_rsi_gate exec /tmp/omega_pjrt_mod.mlir /tmp/omega_pjrt_in.bin /tmp/omega_pjrt_out.bin
-  emit_fork_exec_wait O_ARGV_EXEC
-  x2 0x85 0xc0
+  x3 0x48 0x85 0xed
   j_e2 = emit_jcc32 0x85
 
-  note Allocate output OmegaBuf in r13
-  emit_lea_rip 3 B_BUF_NEXT
-  x3 0x48 0x8b 0x03
-  x3 0x48 0x89 0xc1
-  x3 0x48 0xff 0xc1
-  x3 0x48 0x89 0x0b
-  x4 0x48 0x83 0xe0 63
-  x3 0x48 0x69 0xc0
-  xu32 OBUF_STRIDE
-  emit_lea_rip 13 B_BUFS
-  x3 0x49 0x01 0xc5
+  note Build argv[12] at [rsp+64]: [gate, verify, mod, --chip, h200-sxm, --chips, chips, --omev2, omev, --meta, meta, NULL]
+  x4 0x4c 0x8d 0x44 0x24
+  x1 64
+  emit_lea_rip 0 get s_path_gate 0
+  x3 0x49 0x89 0x00
+  emit_lea_rip 0 get s_arg_ver 0
+  x4 0x49 0x89 0x40 8
+  x4 0x49 0x89 0x60 16
+  emit_lea_rip 0 get s_arg_fchip 0
+  x4 0x49 0x89 0x40 24
+  emit_lea_rip 0 get s_arg_h200 0
+  x4 0x49 0x89 0x40 32
+  emit_lea_rip 0 get s_arg_fchips 0
+  x4 0x49 0x89 0x40 40
+  emit_lea_rip 0 get s_path_chips 0
+  x4 0x49 0x89 0x40 48
+  emit_lea_rip 0 get s_arg_fomev 0
+  x4 0x49 0x89 0x40 56
+  emit_lea_rip 0 get s_path_omev 0
+  x4 0x49 0x89 0x40 64
+  emit_lea_rip 0 get s_arg_fmeta 0
+  x4 0x49 0x89 0x40 72
+  x4 0x48 0x8d 0x44 0x24
+  x1 32
+  x4 0x49 0x89 0x40 80
+  x4 0x49 0xc7 0x40 88
+  xu32 0
 
-  note Copy 64B header (type, num_dims, dims[0..3]) from first input buf (rbp) to r13 if rbp != 0
-  x3 0x48 0x85 0xed
-  x2 0x74 13
-  x3 0x48 0x89 0xee
-  x3 0x4c 0x89 0xef
-  x1 0xb9
-  xu32 64
-  x2 0xf3 0xa4
+  emit_fork_exec_wait_r8
+  x2 0x89 0xc5
+  note Always unlink mod_path after verify returns
+  x3 0x48 0x89 0xe7
+  emit_unlink_rdi
+  x2 0x85 0xed
+  j_e3 = emit_jcc32 0x85
 
-  note Open /tmp/omega_pjrt_out.bin for read (O_RDONLY=0)
+  note Allocate per-executable OmegaExec (4096B via SYS_mmap) in r14
+  x3 0x48 0xc7 0xc6
+  xu32 4096
+  emit_mmap_rw_rsi
+  x3 0x48 0x85 0xc0
+  j_e4 = emit_jcc32 0x88
+  x3 0x49 0x89 0xc6
+
+  note Read 64B meta from [rsp+32] into [rsp+64], populate OmegaExec, unlink meta_path
   x3 0x48 0xc7 0xc7
   xu32 0xffffff9c
-  emit_lea_rip 6 get s_path_out 0
+  x4 0x48 0x8d 0x74 0x24
+  x1 32
   x2 0x31 0xd2
   x3 0x45 0x31 0xd2
   x1 0xb8
@@ -950,38 +1080,67 @@ fn emit_loaded_exec to void
   x2 0x0f 0x05
   x3 0x48 0x89 0xc3
   x3 0x48 0x85 0xdb
-  j_e3 = emit_jcc32 0x88
-
-  note read(rbx, r13+64, 4096) -> rax = bytes_read; store at [r13+48]
+  j_e5 = emit_jcc32 0x88
   x3 0x48 0x89 0xdf
-  x4 0x49 0x8d 0x75 64
+  x4 0x48 0x8d 0x74 0x24
+  x1 64
   x1 0xba
-  xu32 4096
-  x1 0xb8
-  xu32 0
-  x2 0x0f 0x05
-  x4 0x49 0x89 0x45 48
-
-  note close(rbx)
+  xu32 64
+  emit_call_rel32 get fn_read_all 0
+  x3 0x48 0x89 0xc5
   x3 0x48 0x89 0xdf
   x1 0xb8
   xu32 3
   x2 0x0f 0x05
+  x4 0x48 0x8d 0x7c 0x24
+  x1 32
+  emit_unlink_rdi
+  x4 0x48 0x83 0xfd 64
+  j_e6 = emit_jcc32 0x85
 
-  note Write output buffer pointer: output_lists[0][0] = r13
-  x4 0x49 0x8b 0x44 0x24
-  x1 56
-  x3 0x48 0x8b 0x00
-  x3 0x4c 0x89 0x28
+  note Map 64B meta [rsp+64] -> OmegaExec (r14):
+  note   meta+0(u32)->+0, meta+4(u32)->+4 & u64(+8), meta+8..39->+16..47, meta+40(bsz)->+48, meta+48(el)->+72
+  x4 0x8b 0x44 0x24 64
+  x3 0x41 0x89 0x06
+  x4 0x8b 0x44 0x24 68
+  x4 0x41 0x89 0x46 4
+  x4 0x49 0x89 0x46 8
+  x4 0x48 0x8b 0x44 0x24
+  x1 72
+  x4 0x49 0x89 0x46 16
+  x4 0x48 0x8b 0x44 0x24
+  x1 80
+  x4 0x49 0x89 0x46 24
+  x4 0x48 0x8b 0x44 0x24
+  x1 88
+  x4 0x49 0x89 0x46 32
+  x4 0x48 0x8b 0x44 0x24
+  x1 96
+  x4 0x49 0x89 0x46 40
+  x4 0x48 0x8b 0x44 0x24
+  x1 104
+  x4 0x49 0x89 0x46 48
+  x4 0x48 0x8b 0x44 0x24
+  x1 112
+  x4 0x49 0x89 0x46 72
 
-  note If device_complete_events ([r12+64]) != NULL, store &O_EVENT at [rax]
-  x4 0x49 0x8b 0x44 0x24
-  x1 64
+  note Allocate SYS_mmap copy of program->code and store ptr/len in exec+56 / exec+64
+  x4 0x49 0x8b 0x75 24
+  x4 0x49 0x89 0x76 64
+  emit_mmap_rw_rsi
   x3 0x48 0x85 0xc0
-  x2 0x74 10
-  emit_lea_rip 1 O_EVENT
-  x3 0x48 0x89 0x08
+  j_e7 = emit_jcc32 0x88
+  x4 0x49 0x89 0x46 56
+  x4 0x49 0x8b 0x75 16
+  x3 0x48 0x89 0xc7
+  x4 0x49 0x8b 0x4d 24
+  x2 0xf3 0xa4
 
+  note ADMIT: [r12+48] = r14 (OmegaExec*); return NULL
+  x4 0x4d 0x89 0x74 0x24
+  x1 48
+  x3 0x48 0x81 0xc4
+  xu32 200
   x2 0x41 0x5f
   x2 0x41 0x5e
   x2 0x41 0x5d
@@ -990,17 +1149,311 @@ fn emit_loaded_exec to void
   x1 0x5b
   emit_ret_ok
 
-  note Error path
-  err_ex = get text_cur 0
-  patch_jcc32 j_e1 err_ex
-  patch_jcc32 j_e2 err_ex
-  patch_jcc32 j_e3 err_ex
+  note REJECT (fail closed): unlink temp files, return &O_ERROR
+  err_pos = get text_cur 0
+  patch_jcc32 j_e1 err_pos
+  patch_jcc32 j_e2 err_pos
+  patch_jcc32 j_e3 err_pos
+  patch_jcc32 j_e4 err_pos
+  patch_jcc32 j_e5 err_pos
+  patch_jcc32 j_e6 err_pos
+  patch_jcc32 j_e7 err_pos
+  x3 0x48 0x89 0xe7
+  emit_unlink_rdi
+  x4 0x48 0x8d 0x7c 0x24
+  x1 32
+  emit_unlink_rdi
   emit_lea_rip 0 get s_errm_rsi 0
   emit_lea_rip 1 O_LAST_ERR_PTR
   x3 0x48 0x89 0x01
   x4 0x48 0xc7 0x41 0x08
   xu32 len t_errm_rsi
   emit_lea_rip 0 O_ERROR
+  x3 0x48 0x81 0xc4
+  xu32 200
+  x2 0x41 0x5f
+  x2 0x41 0x5e
+  x2 0x41 0x5d
+  x2 0x41 0x5c
+  x1 0x5d
+  x1 0x5b
+  x1 0xc3
+end
+
+fn emit_loaded_exec to void
+  align16
+  put fn_lex_exec 0 get text_cur 0
+  note args in rdi: +16=exec(OmegaExec*), +32=argument_lists, +48=num_args, +56=output_lists, +64=device_complete_events
+  x1 0x53
+  x1 0x55
+  x2 0x41 0x54
+  x2 0x41 0x55
+  x2 0x41 0x56
+  x2 0x41 0x57
+  x3 0x48 0x81 0xec
+  xu32 200
+  note r12 = args, r13 = exec
+  x3 0x49 0x89 0xfc
+  x4 0x4d 0x8b 0x6c 0x24
+  x1 16
+
+  note Unique pid (r14d) + atomic seq (r15d)
+  x1 0xb8
+  xu32 39
+  x2 0x0f 0x05
+  x3 0x41 0x89 0xc6
+  emit_lea_rip 3 B_SEQ
+  x1 0xb8
+  xu32 1
+  x4 0xf0 0x48 0x0f 0xc1
+  x1 0x03
+  x3 0x41 0x89 0xc7
+
+  note Format mod_path [rsp+0] (.m), in_path [rsp+32] (.i), out_path [rsp+64] (.o)
+  x3 0x48 0x89 0xe7
+  x3 0x44 0x89 0xf6
+  x3 0x44 0x89 0xfa
+  x1 0xb9
+  xu32 109
+  emit_call_rel32 get fn_fmt_path 0
+
+  x4 0x48 0x8d 0x7c 0x24
+  x1 32
+  x3 0x44 0x89 0xf6
+  x3 0x44 0x89 0xfa
+  x1 0xb9
+  xu32 105
+  emit_call_rel32 get fn_fmt_path 0
+
+  x4 0x48 0x8d 0x7c 0x24
+  x1 64
+  x3 0x44 0x89 0xf6
+  x3 0x44 0x89 0xfa
+  x1 0xb9
+  xu32 111
+  emit_call_rel32 get fn_fmt_path 0
+
+  note Write exec->mlir_ptr[0..mlir_len] to mod_path
+  x3 0x48 0xc7 0xc7
+  xu32 0xffffff9c
+  x3 0x48 0x89 0xe6
+  x1 0xba
+  xu32 0x241
+  x2 0x41 0xba
+  xu32 0x1a4
+  x1 0xb8
+  xu32 257
+  x2 0x0f 0x05
+  x3 0x48 0x89 0xc3
+  x3 0x48 0x85 0xdb
+  j_e1 = emit_jcc32 0x88
+  x3 0x48 0x89 0xdf
+  x4 0x49 0x8b 0x75 56
+  x4 0x49 0x8b 0x55 64
+  emit_call_rel32 get fn_write_all 0
+  x3 0x48 0x89 0xc5
+  x3 0x48 0x89 0xdf
+  x1 0xb8
+  xu32 3
+  x2 0x0f 0x05
+  x3 0x48 0x85 0xed
+  j_e2 = emit_jcc32 0x85
+
+  note Write all input buffers (data_ptr at [buf+56], byte_size at [buf+48]) to in_path
+  x3 0x48 0xc7 0xc7
+  xu32 0xffffff9c
+  x4 0x48 0x8d 0x74 0x24
+  x1 32
+  x1 0xba
+  xu32 0x241
+  x2 0x41 0xba
+  xu32 0x1a4
+  x1 0xb8
+  xu32 257
+  x2 0x0f 0x05
+  x3 0x48 0x89 0xc3
+  x3 0x48 0x85 0xdb
+  j_e3 = emit_jcc32 0x88
+
+  x4 0x4d 0x8b 0x74 0x24
+  x1 32
+  x3 0x4d 0x8b 0x36
+  x4 0x4d 0x8b 0x7c 0x24
+  x1 48
+  x2 0x31 0xed
+  lp_in = get text_cur 0
+  x3 0x4c 0x39 0xfd
+  j_din = get text_cur 0
+  x2 0x7d 0
+  x4 0x49 0x8b 0x44 0xee
+  x1 0
+  x3 0x48 0x89 0xdf
+  x4 0x48 0x8b 0x70 56
+  x4 0x48 0x8b 0x50 48
+  emit_call_rel32 get fn_write_all 0
+  x3 0x48 0x85 0xc0
+  j_ein = emit_jcc32 0x85
+  x3 0x48 0xff 0xc5
+  rel_in = and sub lp_in add get text_cur 0 2 255
+  x2 0xeb rel_in
+  din_pos = get text_cur 0
+  put8 add j_din 1 sub din_pos add j_din 2
+  x3 0x48 0x89 0xdf
+  x1 0xb8
+  xu32 3
+  x2 0x0f 0x05
+
+  note Build argv[10] at [rsp+96]: [gate, exec, mod, in, out, --chips, chips, --omev2, omev, NULL]
+  x4 0x4c 0x8d 0x44 0x24
+  x1 96
+  emit_lea_rip 0 get s_path_gate 0
+  x3 0x49 0x89 0x00
+  emit_lea_rip 0 get s_arg_exec 0
+  x4 0x49 0x89 0x40 8
+  x4 0x49 0x89 0x60 16
+  x4 0x48 0x8d 0x44 0x24
+  x1 32
+  x4 0x49 0x89 0x40 24
+  x4 0x48 0x8d 0x44 0x24
+  x1 64
+  x4 0x49 0x89 0x40 32
+  emit_lea_rip 0 get s_arg_fchips 0
+  x4 0x49 0x89 0x40 40
+  emit_lea_rip 0 get s_path_chips 0
+  x4 0x49 0x89 0x40 48
+  emit_lea_rip 0 get s_arg_fomev 0
+  x4 0x49 0x89 0x40 56
+  emit_lea_rip 0 get s_path_omev 0
+  x4 0x49 0x89 0x40 64
+  x4 0x49 0xc7 0x40 72
+  xu32 0
+
+  emit_fork_exec_wait_r8
+  x2 0x89 0xc5
+  note Immediately unlink mod_path & in_path
+  x3 0x48 0x89 0xe7
+  emit_unlink_rdi
+  x4 0x48 0x8d 0x7c 0x24
+  x1 32
+  emit_unlink_rdi
+  x2 0x85 0xed
+  j_e4 = emit_jcc32 0x85
+
+  note Allocate output OmegaBuf header in r14 (atomic ring 1024)
+  emit_lea_rip 3 B_BUF_NEXT
+  x1 0xb8
+  xu32 1
+  x4 0xf0 0x48 0x0f 0xc1
+  x1 0x03
+  x1 0x25
+  xu32 1023
+  x4 0x48 0xc1 0xe0 6
+  emit_lea_rip 14 B_BUFS
+  x3 0x49 0x01 0xc6
+
+  note Copy exact output metadata from OmegaExec (r13) -> OmegaBuf (r14):
+  note   exec+0(u32 type)->buf+0, buf+4=0, exec+8(u64 nd)->buf+8, exec+16..47(dims)->buf+16..47, exec+48(byte_size)->buf+48
+  x4 0x41 0x8b 0x45 0
+  x3 0x41 0x89 0x06
+  x4 0x41 0xc6 0x46 4
+  x1 0
+  x4 0x49 0x8b 0x45 8
+  x4 0x49 0x89 0x46 8
+  x4 0x49 0x8b 0x45 16
+  x4 0x49 0x89 0x46 16
+  x4 0x49 0x8b 0x45 24
+  x4 0x49 0x89 0x46 24
+  x4 0x49 0x8b 0x45 32
+  x4 0x49 0x89 0x46 32
+  x4 0x49 0x8b 0x45 40
+  x4 0x49 0x89 0x46 40
+  x4 0x49 0x8b 0x75 48
+  x4 0x49 0x89 0x76 48
+
+  note Allocate dynamic output data_ptr via SYS_mmap(exec->out_byte_size)
+  emit_mmap_rw_rsi
+  x3 0x48 0x85 0xc0
+  j_e5 = emit_jcc32 0x88
+  x4 0x49 0x89 0x46 56
+  x3 0x49 0x89 0xc7
+
+  note Read exact out_byte_size bytes from out_path into r15 (data_ptr)
+  x3 0x48 0xc7 0xc7
+  xu32 0xffffff9c
+  x4 0x48 0x8d 0x74 0x24
+  x1 64
+  x2 0x31 0xd2
+  x3 0x45 0x31 0xd2
+  x1 0xb8
+  xu32 257
+  x2 0x0f 0x05
+  x3 0x48 0x89 0xc3
+  x3 0x48 0x85 0xdb
+  j_e6 = emit_jcc32 0x88
+  x3 0x48 0x89 0xdf
+  x3 0x4c 0x89 0xfe
+  x4 0x49 0x8b 0x56 48
+  emit_call_rel32 get fn_read_all 0
+  x3 0x48 0x89 0xc5
+  x3 0x48 0x89 0xdf
+  x1 0xb8
+  xu32 3
+  x2 0x0f 0x05
+  x4 0x48 0x8d 0x7c 0x24
+  x1 64
+  emit_unlink_rdi
+  x4 0x49 0x39 0x6e 48
+  j_e7 = emit_jcc32 0x85
+
+  note Write output buffer pointer: output_lists[0][0] = r14
+  x4 0x49 0x8b 0x44 0x24
+  x1 56
+  x3 0x48 0x8b 0x00
+  x3 0x4c 0x89 0x30
+
+  note If device_complete_events != NULL, store &O_EVENT
+  x4 0x49 0x8b 0x44 0x24
+  x1 64
+  x3 0x48 0x85 0xc0
+  x2 0x74 10
+  emit_lea_rip 1 O_EVENT
+  x3 0x48 0x89 0x08
+
+  x3 0x48 0x81 0xc4
+  xu32 200
+  x2 0x41 0x5f
+  x2 0x41 0x5e
+  x2 0x41 0x5d
+  x2 0x41 0x5c
+  x1 0x5d
+  x1 0x5b
+  emit_ret_ok
+
+  err_ex = get text_cur 0
+  patch_jcc32 j_e1 err_ex
+  patch_jcc32 j_e2 err_ex
+  patch_jcc32 j_e3 err_ex
+  patch_jcc32 j_ein err_ex
+  patch_jcc32 j_e4 err_ex
+  patch_jcc32 j_e5 err_ex
+  patch_jcc32 j_e6 err_ex
+  patch_jcc32 j_e7 err_ex
+  x3 0x48 0x89 0xe7
+  emit_unlink_rdi
+  x4 0x48 0x8d 0x7c 0x24
+  x1 32
+  emit_unlink_rdi
+  x4 0x48 0x8d 0x7c 0x24
+  x1 64
+  emit_unlink_rdi
+  emit_lea_rip 0 get s_errm_rsi 0
+  emit_lea_rip 1 O_LAST_ERR_PTR
+  x3 0x48 0x89 0x01
+  x4 0x48 0xc7 0x41 0x08
+  xu32 len t_errm_rsi
+  emit_lea_rip 0 O_ERROR
+  x3 0x48 0x81 0xc4
+  xu32 200
   x2 0x41 0x5f
   x2 0x41 0x5e
   x2 0x41 0x5d
@@ -1103,59 +1556,10 @@ fn bind_pjrt_table to void
     add_rela_rel off v
   end
 
-  note Pointer arrays & argv arrays (all relocated with R_X86_64_RELATIVE)
   put64 O_DEV_ARR O_DEVICE
   add_rela_rel O_DEV_ARR O_DEVICE
   put64 O_MEM_ARR O_MEMORY
   add_rela_rel O_MEM_ARR O_MEMORY
-
-  note Default output metadata (1 output, S32, 8 elements)
-  put32 O_OUT_TYPES 4
-  put64 O_OUT_DIMS 8
-  put64 O_OUT_DSZ 1
-
-  note argv for verify: [gate, "verify", mod, "--chip", "h200-sxm", "--chips", chips, "--omev2", omev, NULL]
-  put64 O_ARGV_VER get s_path_gate 0
-  add_rela_rel O_ARGV_VER get s_path_gate 0
-  put64 add O_ARGV_VER 8 get s_arg_ver 0
-  add_rela_rel add O_ARGV_VER 8 get s_arg_ver 0
-  put64 add O_ARGV_VER 16 get s_path_mod 0
-  add_rela_rel add O_ARGV_VER 16 get s_path_mod 0
-  put64 add O_ARGV_VER 24 get s_arg_fchip 0
-  add_rela_rel add O_ARGV_VER 24 get s_arg_fchip 0
-  put64 add O_ARGV_VER 32 get s_arg_h200 0
-  add_rela_rel add O_ARGV_VER 32 get s_arg_h200 0
-  put64 add O_ARGV_VER 40 get s_arg_fchips 0
-  add_rela_rel add O_ARGV_VER 40 get s_arg_fchips 0
-  put64 add O_ARGV_VER 48 get s_path_chips 0
-  add_rela_rel add O_ARGV_VER 48 get s_path_chips 0
-  put64 add O_ARGV_VER 56 get s_arg_fomev 0
-  add_rela_rel add O_ARGV_VER 56 get s_arg_fomev 0
-  put64 add O_ARGV_VER 64 get s_path_omev 0
-  add_rela_rel add O_ARGV_VER 64 get s_path_omev 0
-  put64 add O_ARGV_VER 72 0
-
-  note argv for exec: [gate, "exec", mod, in, out, "--chips", chips, "--omev2", omev, NULL]
-  put64 O_ARGV_EXEC get s_path_gate 0
-  add_rela_rel O_ARGV_EXEC get s_path_gate 0
-  put64 add O_ARGV_EXEC 8 get s_arg_exec 0
-  add_rela_rel add O_ARGV_EXEC 8 get s_arg_exec 0
-  put64 add O_ARGV_EXEC 16 get s_path_mod 0
-  add_rela_rel add O_ARGV_EXEC 16 get s_path_mod 0
-  put64 add O_ARGV_EXEC 24 get s_path_in 0
-  add_rela_rel add O_ARGV_EXEC 24 get s_path_in 0
-  put64 add O_ARGV_EXEC 32 get s_path_out 0
-  add_rela_rel add O_ARGV_EXEC 32 get s_path_out 0
-  put64 add O_ARGV_EXEC 40 get s_arg_fchips 0
-  add_rela_rel add O_ARGV_EXEC 40 get s_arg_fchips 0
-  put64 add O_ARGV_EXEC 48 get s_path_chips 0
-  add_rela_rel add O_ARGV_EXEC 48 get s_path_chips 0
-  put64 add O_ARGV_EXEC 56 get s_arg_fomev 0
-  add_rela_rel add O_ARGV_EXEC 56 get s_arg_fomev 0
-  put64 add O_ARGV_EXEC 64 get s_path_omev 0
-  add_rela_rel add O_ARGV_EXEC 64 get s_path_omev 0
-  put64 add O_ARGV_EXEC 72 0
-
   put64 O_ENVP 0
 end
 
@@ -1362,7 +1766,7 @@ fn emit_elf_structures to void
   write_shdr_b 8 0x900 0 0 8 0
   note [9] .bss (SHT_NOBITS=8, SHF_WRITE|SHF_ALLOC=3)
   write_shdr_a 9 o9 8 3 V_BSS V_BSS
-  write_shdr_b 9 0x44000 0 0 64 0
+  write_shdr_b 9 0x14000 0 0 64 0
   note [10] .shstrtab (SHT_STRTAB=3, flags=0)
   write_shdr_a 10 o10 3 0 0 V_SHSTR
   write_shdr_b 10 shstr_sz 0 0 1 0
@@ -1401,7 +1805,7 @@ fn main to int
   end
   put cli_out_l 0 ulong al
 
-  put api_minor 0 76
+  put api_minor 0 116
   if ge ac 3
     ml = argread 2 cli_arg 0 32
     if gt ml 0
@@ -1430,9 +1834,6 @@ fn main to int
   put s_errm_rsi 0 add_ro_str t_errm_rsi
   put s_errm_unimpl 0 add_ro_str t_errm_unimpl
   put s_path_gate 0 add_ro_str t_path_gate
-  put s_path_mod 0 add_ro_str t_path_mod
-  put s_path_in 0 add_ro_str t_path_in
-  put s_path_out 0 add_ro_str t_path_out
   put s_path_chips 0 add_ro_str t_path_chips
   put s_path_omev 0 add_ro_str t_path_omev
   put s_arg_ver 0 add_ro_str t_arg_ver
@@ -1440,14 +1841,22 @@ fn main to int
   put s_arg_fchips 0 add_ro_str t_arg_fchips
   put s_arg_fomev 0 add_ro_str t_arg_fomev
   put s_arg_fchip 0 add_ro_str t_arg_fchip
+  put s_arg_fmeta 0 add_ro_str t_arg_fmeta
   put s_arg_h200 0 add_ro_str t_arg_h200
 
   note Emit all x86-64 PJRT C API handlers
   emit_all_handlers
+  emit_io_helpers
   emit_buf_from_host
   emit_buf_to_host
   emit_client_compile
   emit_loaded_exec
+  if gt get text_cur 0 V_RODATA
+    ret 13
+  end
+  if gt get ro_cur 0 V_DATA
+    ret 14
+  end
 
   note Bind 138-slot PJRT_Api table + relocations + ELF64 headers/sections
   bind_pjrt_table
