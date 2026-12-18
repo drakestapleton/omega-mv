@@ -67,6 +67,12 @@ BIN_LEN=$(wc -c < "$WORK/tf_omega_unit.bin")
 "$WORK/native" c < "$WORK/tf_omega_unit.in" > "$WORK/tf_omega_native.c"
 "$WORK/native" h < "$WORK/tf_omega_unit.in" > "$WORK/tf_omega_native.h"
 "$WORK/native" zig < "$WORK/tf_omega_unit.in" > "$WORK/tf_omega_native.zig"
+for sym in omega2_ident_tf_omega_unit omega2_tf_arboris_observe omega2_tf_arboris_predict omega2_tf_sm121_check_stall omega2_tf_egp3_check_cert omega2_tf_omega_ident; do
+    grep -q "$sym" "$WORK/tf_omega_native.h" || { echo "FAIL: $sym missing from generated .h" >&2; exit 1; }
+    grep -q "$sym" "$TF/include/tf_omega_plugin.h" || { echo "FAIL: $sym missing from checked-in .h" >&2; exit 1; }
+    grep -q "$sym" "$WORK/tf_omega_native.zig" || { echo "FAIL: $sym missing from generated .zig" >&2; exit 1; }
+    grep -q "$sym" "$TF/src/omega_plugin.zig" || { echo "FAIL: $sym missing from checked-in .zig" >&2; exit 1; }
+done
 gcc -c -O2 -fno-strict-aliasing -fPIC -Wall -Wextra -Werror \
     "$WORK/tf_omega_native.c" -o "$WORK/tf_omega_native.o"
 rm -f "$WORK/libtf_omega_native.a"
@@ -78,12 +84,12 @@ echo "=== [3/6] Emit EGP3 cert, generate & verify TF_OMEGA.lock ==="
     "$WORK/TF_OMEGA.lock" \
     "$TF/tf_omega_unit.om" "$OMC" "$WORK/tf_sample.egp3" \
     "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
-    "$WORK/tf_omega_native.zig"
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
 "$WORK/tf_lock_verify" verify \
     "$WORK/TF_OMEGA.lock" \
     "$TF/tf_omega_unit.om" "$OMC" "$WORK/tf_sample.egp3" \
     "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
-    "$WORK/tf_omega_native.zig"
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
 
 echo "=== [4/6] Build & run C ABI v2 caller + negative controls ==="
 gcc -O2 -Wall -Wextra -Werror "$TF/tests/test_c_abi.c" "$WORK/libtf_omega_native.a" \
@@ -91,12 +97,14 @@ gcc -O2 -Wall -Wextra -Werror "$TF/tests/test_c_abi.c" "$WORK/libtf_omega_native
 "$WORK/test_c_abi" "$WORK/tf_sample.egp3"
 
 echo "=== [5/6] Run real Zig ABI v2 caller (zig test) ==="
+ZIG_STATUS="NOT_RUN"
 if [ -n "$ZIG_BIN" ] && [ -x "$ZIG_BIN" ]; then
     ZIG_VER=$("$ZIG_BIN" version)
     echo "Using Zig $ZIG_VER ($ZIG_BIN)"
     ZIG_GLOBAL_CACHE_DIR="$WORK/zig-gcache" \
     ZIG_LOCAL_CACHE_DIR="$WORK/zig-lcache" \
     "$ZIG_BIN" test "$TF/src/omega_plugin.zig" "$WORK/libtf_omega_native.a" -lc
+    ZIG_STATUS="PASS"
     echo "ZIG_ABI_V2_PASS zig=$ZIG_VER"
 else
     echo "ZIG_ABI_V2_NOT_RUN (zig compiler not found on Spark)"
@@ -137,29 +145,72 @@ flip_bit_file "$WORK/tampered.bin" 16
 check_tamper "unit_bin_1bit" 106 "$WORK/tf_lock_verify" verify \
     "$WORK/TF_OMEGA.lock" "$TF/tf_omega_unit.om" "$OMC" "$WORK/tf_sample.egp3" \
     "$WORK/tampered.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
-    "$WORK/tf_omega_native.zig"
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
 
 cp "$WORK/tf_omega_native.o" "$WORK/tampered.o"
 flip_bit_file "$WORK/tampered.o" 64
 check_tamper "unit_obj_1bit" 106 "$WORK/tf_lock_verify" verify \
     "$WORK/TF_OMEGA.lock" "$TF/tf_omega_unit.om" "$OMC" "$WORK/tf_sample.egp3" \
     "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tampered.o" \
-    "$WORK/tf_omega_native.zig"
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
+
+cp "$WORK/libtf_omega_native.a" "$WORK/tampered.a"
+flip_bit_file "$WORK/tampered.a" 64
+check_tamper "static_lib_1bit" 106 "$WORK/tf_lock_verify" verify \
+    "$WORK/TF_OMEGA.lock" "$TF/tf_omega_unit.om" "$OMC" "$WORK/tf_sample.egp3" \
+    "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
+    "$WORK/tampered.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
 
 cp "$TF/tf_omega_unit.om" "$WORK/tampered.om"
 flip_bit_file "$WORK/tampered.om" 12
 check_tamper "source_om_1bit" 101 "$WORK/tf_lock_verify" verify \
     "$WORK/TF_OMEGA.lock" "$WORK/tampered.om" "$OMC" "$WORK/tf_sample.egp3" \
     "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
-    "$WORK/tf_omega_native.zig"
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
+
+cp "$OMC" "$WORK/tampered.omc"
+flip_bit_file "$WORK/tampered.omc" 64
+check_tamper "omc_bin_1bit" 102 "$WORK/tf_lock_verify" verify \
+    "$WORK/TF_OMEGA.lock" "$TF/tf_omega_unit.om" "$WORK/tampered.omc" "$WORK/tf_sample.egp3" \
+    "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
 
 cp "$WORK/tf_sample.egp3" "$WORK/tampered.egp3"
 flip_bit_file "$WORK/tampered.egp3" 40
 check_tamper "egp3_cert_1bit" 103 "$WORK/tf_lock_verify" verify \
     "$WORK/TF_OMEGA.lock" "$TF/tf_omega_unit.om" "$OMC" "$WORK/tampered.egp3" \
     "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
-    "$WORK/tf_omega_native.zig"
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
 
-rm -f "$WORK"/tampered.* "$WORK"/neg_*.err
+cp "$WORK/tf_sample.egp3" "$WORK/tampered_struct.egp3"
+flip_bit_file "$WORK/tampered_struct.egp3" 228
+check_tamper "egp3_gen_invalid_rule" 103 "$WORK/tf_lock_verify" generate \
+    "$WORK/tampered.lock" "$TF/tf_omega_unit.om" "$OMC" "$WORK/tampered_struct.egp3" \
+    "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
 
-echo "=== TENSORFOLD_OMEGA GATE PASS (OM-2 + ABI-v2 + C + Zig + 4 1-bit tamper controls) ==="
+cp "$TF/src/omega_plugin.zig" "$WORK/tampered.zig"
+flip_bit_file "$WORK/tampered.zig" 32
+check_tamper "zig_plugin_1bit" 107 "$WORK/tf_lock_verify" verify \
+    "$WORK/TF_OMEGA.lock" "$TF/tf_omega_unit.om" "$OMC" "$WORK/tf_sample.egp3" \
+    "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$WORK/tampered.zig"
+
+cp "$WORK/TF_OMEGA.lock" "$WORK/tampered.lock"
+flip_bit_file "$WORK/tampered.lock" 10
+check_tamper "lock_malformed" 100 "$WORK/tf_lock_verify" verify \
+    "$WORK/tampered.lock" "$TF/tf_omega_unit.om" "$OMC" "$WORK/tf_sample.egp3" \
+    "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
+
+cp "$WORK/TF_OMEGA.lock" "$WORK/tampered_root.lock"
+lock_sz=$(wc -c < "$WORK/tampered_root.lock")
+flip_bit_file "$WORK/tampered_root.lock" $((lock_sz - 4))
+check_tamper "lock_chain_root_1bit" 108 "$WORK/tf_lock_verify" verify \
+    "$WORK/tampered_root.lock" "$TF/tf_omega_unit.om" "$OMC" "$WORK/tf_sample.egp3" \
+    "$WORK/tf_omega_unit.bin" "$WORK/tf_omega_native.c" "$WORK/tf_omega_native.o" \
+    "$WORK/libtf_omega_native.a" "$WORK/tf_omega_native.zig" "$TF/src/omega_plugin.zig"
+
+rm -f "$WORK"/tampered* "$WORK"/neg_*.err
+
+echo "=== TENSORFOLD_OMEGA GATE PASS (OM-2 + ABI-v2 + C + Zig=$ZIG_STATUS + 10 tamper controls) ==="
