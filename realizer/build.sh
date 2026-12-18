@@ -26,10 +26,10 @@ FULL="$BUILD/omega-realizer.full.om"
 OUT="$BUILD/omega-realizer.tmp"
 
 {
-  printf 'om2\n'
   if [ -n "$TARGET_HDR" ]; then
     printf '%s\n' "$TARGET_HDR"
   fi
+  printf 'om2\n'
   # 1. sha256-om2.om first (contains layout shactx 104); rename `finish` -> `sha_finish` and `iv` -> `sha_iv`
   sed -e 's/^export fn /fn /' -e 's/\bfinish\b/sha_finish/g' -e 's/\biv\b/sha_iv/g' "$REPO/om/sha256/sha256-om2.om" | grep -v '^om2$'
   # 2. core/physis foundation + forward/inverse/barrier engine (verbatim, zero edits)
@@ -63,8 +63,13 @@ OUT="$BUILD/omega-realizer.tmp"
     -e 's/^fn a_out /fn omc_a_out_orig /' \
     -e 's/^fn fail /fn omc_fail_orig /' \
     -e '/^note /!{/^text /!{s/\bat\b/omc_at/g; s/\bbig\b/omc_big/g; s/\brange\b/omc_range/g; s/\bops\b/omc_ops/g; s/\bom2\b/omc_om2/g;}}'
-  # 6. omega-realizer core, unified Cortex, 5-organ ADMIT, importer, HTTP :18080 parity, and CLI
-  cat "$ROOT/src/rz_core.om" \
+  # 6. OS constants + omega-realizer core, unified Cortex, 5-organ ADMIT, importer, HTTP :18080 parity, and CLI
+  case "$TARGET_HDR" in
+    *a64macos*) os_src="$ROOT/src/rz_os_macos.om" ;;
+    *) os_src="$ROOT/src/rz_os_linux.om" ;;
+  esac
+  cat "$os_src" \
+      "$ROOT/src/rz_core.om" \
       "$ROOT/src/rz_admit_organs.om" \
       "$ROOT/src/rz_cortex.om" \
       "$ROOT/src/rz_import.om" \
