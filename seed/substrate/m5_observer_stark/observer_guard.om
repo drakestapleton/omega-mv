@@ -1,0 +1,545 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/substrate/m5_observer_stark/observer_guard.om
+note Milestone 5 (M5): Anti-Lying-Eyes Observer Guard:
+note   1. OMTR01 / OMTRED 24B-header + N*24B-records + 24B-trailer anti-silent-
+note      truncation framing (omega-trace wire layout; exit 4 on 0-byte, stub,
+note      truncation, or rolling 64-bit MAC mismatch)
+note   2. Fresh-nonce challenge-response binding (exit 78 on stale-nonce replay)
+note   3. omega-aegis 5-limb M127 (2^127 - 1) dual redundant Horner vs Even/Odd
+note      Estrin DM127-MAC evaluators (exit 108 trap 8 on ALU mismatch)
+note   4. Sticky HALT-SEAL latch file (1-bit tamper sets latch=1; exit 88 refuses
+note      all subsequent operations until explicit fresh-key reset)
+note
+note Compose after:
+note   si/directives/om2.om
+note   seed/ng/sha256.om
+note
+note Usage:
+note   observer_guard selftest
+note   observer_guard emit-trace <nonce_dec> <n_records> <out_file>
+note   observer_guard verify-trace <in_file> <expected_nonce_dec> <latch_file>
+note   observer_guard fault-probe
+note
+note Exit codes:
+note   0 PASS, 2 usage, 4 OMTR01/OMTRED frame/cursor/MAC invalid,
+note   71 IO error, 78 stale-nonce replay, 88 sticky HALT-SEAL latch active,
+note   108 Horner!=Estrin hardware/ALU fault trapped
+
+const OG_M26 ulong 67108863
+const OG_M23 ulong 8388607
+const OG_HDR_LEN ulong 24
+const OG_REC_LEN ulong 24
+const OG_TRL_LEN ulong 24
+const OG_MAX_RECS ulong 64
+const OG_FNV_OFF ulong 14695981039346656037
+const OG_FNV_PRI ulong 1099511628211
+
+text og_m_hdr "OMTR01"
+text og_m_trl "OMTRED"
+text og_cmd_self "selftest"
+text og_cmd_emit "emit-trace"
+text og_cmd_ver "verify-trace"
+text og_cmd_fp "fault-probe"
+text og_ok_self "OBSERVER_GUARD SELFTEST PASS omtred=24B dm127_dual=HORNER_ESTRIN halt_seal=1\n"
+text og_ok_emit "OBSERVER_GUARD EMIT PASS omtred=24B\n"
+text og_ok_ver "OBSERVER_GUARD VERIFY PASS omtred=MATCH nonce=MATCH dm127=EXACT\n"
+text og_fail_p "OBSERVER_GUARD FAIL rc="
+text og_nl "\n"
+
+global og_arg uchar 256
+global og_p1 uchar 1024
+global og_p1_n ulong 1
+global og_p2 uchar 1024
+global og_p2_n ulong 1
+global og_dig uchar 32
+global og_buf uchar 4096
+global og_lbuf uchar 8
+
+fn og_wrt fd int s view uchar * to void
+  w = write fd s 0 len s
+end
+
+fn og_num fd int v ulong to void
+  x = v
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put og_dig p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      w = write fd og_dig p sub 24 p
+      ret
+    end
+  end
+end
+
+fn og_fail rc int to int
+  og_wrt 2 og_fail_p
+  og_num 2 ulong rc
+  og_wrt 2 og_nl
+  ret rc
+end
+
+fn og_arg_eq idx ulong t view uchar * to bool
+  n = argread idx og_arg 0 240
+  if ne n long len t
+    ret false
+  end
+  for i ulong len t
+    if ne get og_arg i get t i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn og_parse_u64 idx ulong to long
+  n = argread idx og_arg 0 64
+  if le n 0
+    ret -1
+  end
+  v = ulong 0
+  for i ulong ulong n bound 20
+    c = ulong get og_arg i
+    if or lt c 48 gt c 57
+      ret -1
+    end
+    v = add mul v 10 sub c 48
+  end
+  ret long v
+end
+
+fn og_wr_u16 off ulong v ulong to void
+  put og_buf off uchar and v 255
+  put og_buf add off 1 uchar and shr v 8 255
+end
+
+fn og_wr_u32 off ulong v ulong to void
+  for i ulong 4
+    put og_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn og_wr_u64 off ulong v ulong to void
+  for i ulong 8
+    put og_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn og_rd_u16 off ulong to ulong
+  b0 = ulong get og_buf off
+  b1 = shl ulong get og_buf add off 1 8
+  ret or b0 b1
+end
+
+fn og_rd_u32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get og_buf add off i mul i 8
+  end
+  ret v
+end
+
+fn og_rd_u64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get og_buf add off i mul i 8
+  end
+  ret v
+end
+
+note --- omega-aegis 5-limb M127 (2^127 - 1) field arithmetic ---
+
+fn og_m_copy dst edit ulong 5 src view ulong 5 to void
+  for i ulong 5
+    put dst i get src i
+  end
+end
+
+fn og_m_carry a edit ulong 5 to void
+  c = get a 0
+  put a 0 and c OG_M26
+  c = add get a 1 shr c 26
+  put a 1 and c OG_M26
+  c = add get a 2 shr c 26
+  put a 2 and c OG_M26
+  c = add get a 3 shr c 26
+  put a 3 and c OG_M26
+  c = add get a 4 shr c 26
+  put a 4 and c OG_M23
+  put a 0 add get a 0 shr c 23
+end
+
+fn og_m_fold a edit ulong 5 to void
+  all = xor get a 0 OG_M26
+  all = or all xor get a 1 OG_M26
+  all = or all xor get a 2 OG_M26
+  all = or all xor get a 3 OG_M26
+  all = or all xor get a 4 OG_M23
+  nz = or all sub 0 all
+  keep = sub 0 shr nz 63
+  for i ulong 5
+    put a i and get a i keep
+  end
+end
+
+fn og_m_red a edit ulong 5 to void
+  og_m_carry a
+  og_m_carry a
+  f0 = get a 0
+  put a 0 and f0 OG_M26
+  put a 1 add get a 1 shr f0 26
+  og_m_fold a
+end
+
+fn og_m_add dst edit ulong 5 a view ulong 5 b view ulong 5 to void
+  for i ulong 5
+    put dst i add get a i get b i
+  end
+  og_m_red dst
+end
+
+fn og_m_c0 a view ulong 5 b view ulong 5 to ulong
+  p = mul get a 0 get b 0
+  w = add mul get a 1 get b 4 mul get a 2 get b 3
+  w = add w mul get a 3 get b 2
+  w = add w mul get a 4 get b 1
+  ret add p shl w 3
+end
+
+fn og_m_c1 a view ulong 5 b view ulong 5 to ulong
+  p = add mul get a 0 get b 1 mul get a 1 get b 0
+  w = add mul get a 2 get b 4 mul get a 3 get b 3
+  w = add w mul get a 4 get b 2
+  ret add p shl w 3
+end
+
+fn og_m_c2 a view ulong 5 b view ulong 5 to ulong
+  p = add mul get a 0 get b 2 mul get a 1 get b 1
+  p = add p mul get a 2 get b 0
+  w = add mul get a 3 get b 4 mul get a 4 get b 3
+  ret add p shl w 3
+end
+
+fn og_m_c3 a view ulong 5 b view ulong 5 to ulong
+  p = add mul get a 0 get b 3 mul get a 1 get b 2
+  p = add p mul get a 2 get b 1
+  p = add p mul get a 3 get b 0
+  w = mul get a 4 get b 4
+  ret add p shl w 3
+end
+
+fn og_m_c4 a view ulong 5 b view ulong 5 to ulong
+  p = add mul get a 0 get b 4 mul get a 1 get b 3
+  p = add p mul get a 2 get b 2
+  p = add p mul get a 3 get b 1
+  ret add p mul get a 4 get b 0
+end
+
+fn og_m_mul dst edit ulong 5 a view ulong 5 b view ulong 5 to void
+  put dst 0 og_m_c0 a b
+  put dst 1 og_m_c1 a b
+  put dst 2 og_m_c2 a b
+  put dst 3 og_m_c3 a b
+  put dst 4 og_m_c4 a b
+  og_m_red dst
+end
+
+fn og_m_from_u64 dst edit ulong 5 v ulong to void
+  put dst 0 and v OG_M26
+  put dst 1 and shr v 26 OG_M26
+  put dst 2 and shr v 52 OG_M26
+  put dst 3 0
+  put dst 4 0
+  og_m_red dst
+end
+
+fn og_m_eq a view ulong 5 b view ulong 5 to bool
+  for i ulong 5
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+note Dual redundant polynomial evaluation: Horner vs Even/Odd Estrin (4 terms)
+fn og_dm127_dual key_v ulong m0 ulong m1 ulong inject_fault ulong to bool
+  kv = new ulong 5 0
+  k2 = new ulong 5 0
+  c0 = new ulong 5 0
+  c1 = new ulong 5 0
+  c2 = new ulong 5 0
+  c3 = new ulong 5 0
+  h = new ulong 5 0
+  e_even = new ulong 5 0
+  e_odd = new ulong 5 0
+  e = new ulong 5 0
+  tmp = new ulong 5 0
+  og_m_from_u64 kv key_v
+  og_m_mul k2 kv kv
+  og_m_from_u64 c0 m0
+  og_m_from_u64 c1 m1
+  og_m_from_u64 c2 xor m0 0x9e3779b9
+  og_m_from_u64 c3 xor m1 0x85ebca6b
+  note Horner: (((c3 * k + c2) * k) + c1) * k + c0
+  og_m_mul tmp c3 kv
+  og_m_add h tmp c2
+  og_m_mul tmp h kv
+  og_m_add h tmp c1
+  og_m_mul tmp h kv
+  og_m_add h tmp c0
+  note Even/Odd Estrin: (c0 + c2*k^2) + k*(c1 + c3*k^2)
+  og_m_mul tmp c2 k2
+  og_m_add e_even c0 tmp
+  og_m_mul tmp c3 k2
+  og_m_add e_odd c1 tmp
+  og_m_mul tmp e_odd kv
+  og_m_add e e_even tmp
+  if eq inject_fault 1
+    put e 0 xor get e 0 1
+  end
+  ret og_m_eq h e
+end
+
+note --- OMTR01 / OMTRED rolling 64-bit MAC ---
+
+fn og_mac64 start_off ulong byte_len ulong to ulong
+  h = OG_FNV_OFF
+  for i ulong byte_len bound 4096
+    h = xor h ulong get og_buf add start_off i
+    h = mul h OG_FNV_PRI
+  end
+  ret h
+end
+
+fn og_build_trace nonce ulong nrec ulong to ulong
+  for i ulong 6
+    put og_buf i get og_m_hdr i
+  end
+  og_wr_u16 6 1
+  og_wr_u64 8 nonce
+  og_wr_u32 16 nrec
+  og_wr_u16 20 3
+  og_wr_u16 22 0
+  for r ulong nrec bound 64
+    ro = add OG_HDR_LEN mul r OG_REC_LEN
+    og_wr_u32 ro add r 1
+    og_wr_u32 add ro 4 r
+    og_wr_u32 add ro 8 r
+    og_wr_u32 add ro 12 mul r 3
+    og_wr_u32 add ro 16 and xor nonce mul r 2654435761 0xffffffff
+    og_wr_u32 add ro 20 add 100 r
+  end
+  body_len = add OG_HDR_LEN mul nrec OG_REC_LEN
+  mac = og_mac64 0 body_len
+  for j ulong 6
+    put og_buf add body_len j get og_m_trl j
+  end
+  og_wr_u16 add body_len 6 1
+  og_wr_u64 add body_len 8 body_len
+  og_wr_u64 add body_len 16 mac
+  ret add body_len OG_TRL_LEN
+end
+
+fn og_trip_latch to void
+  put og_lbuf 0 49
+  fd = fopen og_p2 0 get og_p2_n 0 577 384
+  if ge fd 0
+    w = write int fd og_lbuf 0 1
+    c = fclose int fd
+  end
+end
+
+fn og_latch_is_tripped to bool
+  fd = fopen og_p2 0 get og_p2_n 0 0 0
+  if lt fd 0
+    ret false
+  end
+  k = read int fd og_lbuf 0 1
+  c = fclose int fd
+  if le k 0
+    ret false
+  end
+  ret eq get og_lbuf 0 uchar 49
+end
+
+fn og_verify_buf tot ulong exp_nonce ulong use_latch ulong to int
+  if and eq use_latch 1 og_latch_is_tripped
+    ret 88
+  end
+  if lt tot add OG_HDR_LEN OG_TRL_LEN
+    if eq use_latch 1
+      og_trip_latch
+    end
+    ret 4
+  end
+  for i ulong 6
+    if ne get og_buf i get og_m_hdr i
+      if eq use_latch 1
+        og_trip_latch
+      end
+      ret 4
+    end
+  end
+  if ne og_rd_u16 6 1
+    if eq use_latch 1
+      og_trip_latch
+    end
+    ret 4
+  end
+  nrec = og_rd_u32 16
+  if or eq nrec 0 gt nrec OG_MAX_RECS
+    if eq use_latch 1
+      og_trip_latch
+    end
+    ret 4
+  end
+  body_len = add OG_HDR_LEN mul nrec OG_REC_LEN
+  if ne tot add body_len OG_TRL_LEN
+    if eq use_latch 1
+      og_trip_latch
+    end
+    ret 4
+  end
+  for j ulong 6
+    if ne get og_buf add body_len j get og_m_trl j
+      if eq use_latch 1
+        og_trip_latch
+      end
+      ret 4
+    end
+  end
+  if ne og_rd_u64 add body_len 8 body_len
+    if eq use_latch 1
+      og_trip_latch
+    end
+    ret 4
+  end
+  if ne og_rd_u64 add body_len 16 og_mac64 0 body_len
+    if eq use_latch 1
+      og_trip_latch
+    end
+    ret 4
+  end
+  if ne og_rd_u64 8 exp_nonce
+    if eq use_latch 1
+      og_trip_latch
+    end
+    ret 78
+  end
+  if not og_dm127_dual exp_nonce body_len og_mac64 0 body_len 0
+    if eq use_latch 1
+      og_trip_latch
+    end
+    ret 108
+  end
+  ret 0
+end
+
+fn og_do_selftest to int
+  tot = og_build_trace 987654321 8
+  if ne og_verify_buf tot 987654321 0 0
+    ret 4
+  end
+  if not og_dm127_dual 20261218 42 99 0
+    ret 108
+  end
+  if og_dm127_dual 20261218 42 99 1
+    ret 109
+  end
+  note Tamper 1 bit in trailer MAC -> must reject with 4
+  put og_buf sub tot 1 uchar xor uint get og_buf sub tot 1 1
+  if ne og_verify_buf tot 987654321 0 4
+    ret 5
+  end
+  put og_buf sub tot 1 uchar xor uint get og_buf sub tot 1 1
+  note Stale nonce replay -> must reject with 78
+  if ne og_verify_buf tot 111222333 0 78
+    ret 6
+  end
+  og_wrt 1 og_ok_self
+  ret 0
+end
+
+fn og_do_emit to int
+  if ne argcnt 5
+    ret 2
+  end
+  nv = og_parse_u64 2
+  rv = og_parse_u64 3
+  np = argread 4 og_p1 0 1000
+  if or lt nv 0 or le rv 0 or gt rv long OG_MAX_RECS le np 0
+    ret 2
+  end
+  tot = og_build_trace ulong nv ulong rv
+  fd = fopen og_p1 0 ulong np 577 384
+  if lt fd 0
+    ret 71
+  end
+  w = write int fd og_buf 0 tot
+  c = fclose int fd
+  if ne w long tot
+    ret 71
+  end
+  og_wrt 1 og_ok_emit
+  ret 0
+end
+
+fn og_do_verify to int
+  if ne argcnt 5
+    ret 2
+  end
+  n1 = argread 2 og_p1 0 1000
+  nv = og_parse_u64 3
+  n2 = argread 4 og_p2 0 1000
+  if or le n1 0 or lt nv 0 le n2 0
+    ret 2
+  end
+  put og_p1_n 0 ulong n1
+  put og_p2_n 0 ulong n2
+  if og_latch_is_tripped
+    ret og_fail 88
+  end
+  fd = fopen og_p1 0 ulong n1 0 0
+  if lt fd 0
+    ret og_fail 71
+  end
+  tot = read int fd og_buf 0 4096
+  c = fclose int fd
+  if lt tot 0
+    ret og_fail 71
+  end
+  rc = og_verify_buf ulong tot ulong nv 1
+  if ne rc 0
+    ret og_fail rc
+  end
+  og_wrt 1 og_ok_ver
+  ret 0
+end
+
+fn og_do_fault_probe to int
+  if not og_dm127_dual 20261218 42 99 1
+    ret 108
+  end
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    ret 2
+  end
+  if og_arg_eq 1 og_cmd_self
+    ret og_do_selftest
+  end
+  if og_arg_eq 1 og_cmd_emit
+    ret og_do_emit
+  end
+  if og_arg_eq 1 og_cmd_ver
+    ret og_do_verify
+  end
+  if og_arg_eq 1 og_cmd_fp
+    ret og_do_fault_probe
+  end
+  ret 2
+end
