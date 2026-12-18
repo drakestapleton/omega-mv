@@ -733,4 +733,131 @@ fn main to int
   ret int f_fbnd 9
 end'
 
+# 35. Positive: A7 rg_nz div-zero erasure, shr geometric bound erasure, AND imm, rotated while (w/ break+continue), for-limit hoist, and single-loop constant-arg specialization
+run_case "pos_a7_loop_opt" 0 'om2
+fn mp base ulong exp ulong m ulong to ulong
+  requires gt m 0
+  requires lt base m
+  acc = ulong 1
+  while gt exp 0 bound 64
+    if eq and exp 1 1
+      acc = rem mul acc base m
+    end
+    base = rem mul base base m
+    exp = shr exp 1
+  end
+  ret acc
+end
+
+fn main to int
+  b = ulong 7
+  e = ulong 13
+  r = mp b e 1000000007
+  if ne b 7
+    ret 1
+  end
+  if ne e 13
+    ret 2
+  end
+  if ne r 889009735
+    ret 3
+  end
+  x = ulong 9223372036854775808
+  cnt = ulong 0
+  while gt x 0 bound 64
+    cnt = add cnt 1
+    x = shr x 1
+  end
+  if ne cnt 64
+    ret 4
+  end
+  y = ulong 18446744073709551615
+  c2 = ulong 0
+  while ne y 0 bound 32
+    c2 = add c2 1
+    y = shr y 2
+  end
+  if ne c2 32
+    ret 5
+  end
+  k = ulong 0
+  s = ulong 0
+  while lt k 10 bound 20
+    k = add k 1
+    if eq and k 1 0
+      continue
+    end
+    if eq k 9
+      break
+    end
+    s = add s k
+  end
+  if ne s 16
+    ret 6
+  end
+  t = ulong 0
+  for i ulong 5000
+    t = add t and i 7
+  end
+  if ne t 17500
+    ret 7
+  end
+  d = ulong 18446744073709551615
+  if gt d 0
+    if ne div d d 1
+      ret 8
+    end
+  end
+  ret 0
+end'
+
+# 36. Negative: A7 shr geometric bound 63 on 2^63 (needs 64 passes) MUST trap 104
+run_case "neg_a7_shr_bound_63" 104 'om2
+fn main to int
+  x = ulong 9223372036854775808
+  while gt x 0 bound 63
+    x = shr x 1
+  end
+  ret 0
+end'
+
+# 37. Negative: A7 shr inside conditional if (dep > 1) MUST NOT erase loop bound (traps 104)
+run_case "neg_a7_shr_in_if" 104 'om2
+fn main to int
+  x = ulong 1
+  c = ulong 0
+  while gt x 0 bound 64
+    if eq c 1
+      x = shr x 1
+    end
+  end
+  ret 0
+end'
+
+# 38. Negative: A7 rg_nz on ulong gt 0 MUST NOT falsely assume < 2^63 (long cast traps 105)
+run_case "neg_a7_nz_cast_trap" 105 'om2
+fn main to int
+  x = ulong 18446744073709551615
+  if gt x 0
+    z = long x
+    ret int z
+  end
+  ret 0
+end'
+
+# 39. Negative: A7 specialized single-loop function MUST still trap 109 on requires violation
+run_case "neg_a7_spec_req_trap" 109 'om2
+fn mp base ulong exp ulong m ulong to ulong
+  requires gt m 0
+  acc = ulong 1
+  while gt exp 0 bound 64
+    acc = rem mul acc base m
+    exp = shr exp 1
+  end
+  ret acc
+end
+fn main to int
+  ret int mp 2 3 0
+end'
+
 echo "GATE-RANGE PASS"
