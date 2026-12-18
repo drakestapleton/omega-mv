@@ -1,0 +1,1182 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Unified CXLOG001 op 13 (GPU_LEASE) and atomic read-only BOARD.md mirror.
+note Uses existing CXLOG001 framing, CRC32C, and cx_wb_* helpers from rz_cortex.om.
+note Wire layout (aligned with CORTEX-UNIFIED.md #9/#12):
+note   u8 op=13, blob32 lease_id, u32 action(1=CLAIM,2=RELEASE,3=EXPIRED),
+note   u32 device_mask, u32 mode(1=EXCLUSIVE,2=SHARED), u64 pid, u64 ttl_sec,
+note   u64 ts_sec, u64 xid_delta, str holder, str lane_job, str created_at, str board_ref.
+note Remote callers pass pid=0: treated as TTL-bounded remote lease (killpid 0 0
+note is never called; ttl_sec > 0 is required on CLAIM when pid == 0).
+note Every function fits OM-2's 6-slot parameter limit via rzl_arg_* staging.
+note Atomic chmod 444 BOARD.md emission via tmp + fsync + fchmod + rename.
+
+const CX_OP_GPU_LEASE        ulong 13
+
+const RZL_ACT_CLAIM          ulong 1
+const RZL_ACT_RELEASE        ulong 2
+const RZL_ACT_EXPIRED        ulong 3
+
+const RZL_MODE_EXCLUSIVE     ulong 1
+const RZL_MODE_SHARED        ulong 2
+
+const RZL_OK                 ulong 0
+const RZL_HTTP_CONFLICT      ulong 409
+const RZL_ERR_BAD_REC        ulong 61
+const RZL_ERR_IO             ulong 67
+const RZL_ERR_ARGS           ulong 68
+const RZL_ERR_NOT_FOUND      ulong 69
+
+const RZL_FIXED_LEN          ulong 77
+const RZL_MIN_PAYLOAD        ulong 93
+const RZL_MODE_FILE_RW       int 420
+const RZL_MODE_FILE_RO       int 292
+
+text rzl_t_hdr               "# GPU Lease Board (read-only mirror)\n\n"
+text rzl_t_note              "Generated atomically from CXLOG001 op 13 (GPU_LEASE). Do not edit directly.\n\n"
+text rzl_t_act_hdr           "## Active Leases\n\n"
+text rzl_t_none              "None\n\n"
+text rzl_t_ev_hdr            "## Lease Events\n\n"
+text rzl_t_claim             "CLAIM"
+text rzl_t_release           "RELEASE"
+text rzl_t_expired           "EXPIRED"
+text rzl_t_excl              "exclusive"
+text rzl_t_shar              "shared"
+text rzl_t_dev               " dev_mask="
+text rzl_t_pid               " pid="
+text rzl_t_ttl               " ttl="
+text rzl_t_mode              " mode="
+text rzl_t_bref              " board_ref="
+text rzl_t_holder            " holder="
+text rzl_t_job               " lane_job="
+text rzl_t_xid               " xid_delta="
+text rzl_t_ts                " ts="
+text rzl_t_dot_tmp           ".tmp."
+text rzl_t_cxmagic           "CXLOG001"
+text rzl_t_dash              "- "
+text rzl_t_nl                "\n"
+
+global rzl_inited            ulong 1
+note rzl_ls_num stride 10: [0]=active [1]=action [2]=mode [3]=dev_mask [4]=pid [5]=ttl_sec [6]=ts_sec [7]=xid_delta [8]=seq [9]=is_remote
+global rzl_ls_num            ulong *
+note rzl_ls_sm stride 8: [0]=holder_off [1]=holder_len [2]=job_off [3]=job_len [4]=cat_off [5]=cat_len [6]=bref_off [7]=bref_len
+global rzl_ls_sm             ulong *
+global rzl_ls_lid            uchar *
+global rzl_ls_str            uchar *
+global rzl_ls_str_len        ulong 1
+global rzl_ls_n              ulong 1
+global rzl_ls_cap            ulong 1
+global rzl_seq               ulong 1
+
+note Request staging globals (keeps all public signatures <= 6 OM-2 slots)
+global rzl_arg_dev_mask      ulong 1
+global rzl_arg_mode          ulong 1
+global rzl_arg_pid           ulong 1
+global rzl_arg_ttl           ulong 1
+global rzl_arg_xid           ulong 1
+global rzl_arg_holder        uchar 512
+global rzl_arg_hl            ulong 1
+global rzl_arg_job           uchar 512
+global rzl_arg_jl            ulong 1
+global rzl_arg_bref          uchar 512
+global rzl_arg_bl            ulong 1
+global rzl_id_buf            uchar 32
+global rzl_id_seed           uchar *
+
+note Decoded op 13 fields (offsets relative to buffer passed to rzl_decode_lease)
+global rzl_d_lid_off         ulong 1
+global rzl_d_action          ulong 1
+global rzl_d_dev_mask        ulong 1
+global rzl_d_mode            ulong 1
+global rzl_d_pid             ulong 1
+global rzl_d_ttl             ulong 1
+global rzl_d_ts              ulong 1
+global rzl_d_xid             ulong 1
+global rzl_d_ho              ulong 1
+global rzl_d_hl              ulong 1
+global rzl_d_jo              ulong 1
+global rzl_d_jl              ulong 1
+global rzl_d_co              ulong 1
+global rzl_d_cl              ulong 1
+global rzl_d_bo              ulong 1
+global rzl_d_bl              ulong 1
+global rzl_d_next            ulong 1
+global rzl_ds_o              ulong 1
+global rzl_ds_l              ulong 1
+
+global rzl_md_buf            uchar *
+global rzl_md_len            ulong 1
+global rzl_tmp_path          uchar 4096
+global rzl_ren_pkt           uchar 4096
+global rzl_dec_tmp           uchar 20
+global rzl_conflict_pid      ulong 1
+global rzl_last_exp_n        ulong 1
+
+fn rzl_init to void
+  if ne get rzl_inited 0 0
+    ret
+  end
+  er = enlarge rzl_ls_num 2560
+  er = enlarge rzl_ls_sm 2048
+  er = enlarge rzl_ls_lid 8192
+  er = enlarge rzl_ls_str 16384
+  er = enlarge rzl_id_seed 4096
+  er = enlarge rzl_md_buf 65536
+  put rzl_ls_str_len 0 0
+  put rzl_ls_n 0 0
+  put rzl_ls_cap 0 256
+  put rzl_seq 0 0
+  put rzl_arg_dev_mask 0 1
+  put rzl_arg_mode 0 RZL_MODE_EXCLUSIVE
+  put rzl_arg_pid 0 0
+  put rzl_arg_ttl 0 0
+  put rzl_arg_xid 0 0
+  put rzl_arg_hl 0 0
+  put rzl_arg_jl 0 0
+  put rzl_arg_bl 0 0
+  put rzl_md_len 0 0
+  put rzl_conflict_pid 0 0
+  put rzl_last_exp_n 0 0
+  put rzl_inited 0 1
+end
+
+fn rzl_reset to void
+  rzl_init
+  put rzl_ls_str_len 0 0
+  put rzl_ls_n 0 0
+  put rzl_seq 0 0
+  put rzl_conflict_pid 0 0
+  put rzl_last_exp_n 0 0
+end
+
+fn rzl_ens_ls need_n ulong need_s ulong to void
+  cap = get rzl_ls_cap 0
+  if gt need_n cap
+    ncap = cap
+    if eq ncap 0
+      ncap = 256
+    end
+    while lt ncap need_n bound 32
+      ncap = mul ncap 2
+    end
+    er = enlarge rzl_ls_num mul ncap 10
+    if lt er 0
+      exit 67
+    end
+    er = enlarge rzl_ls_sm mul ncap 8
+    if lt er 0
+      exit 67
+    end
+    er = enlarge rzl_ls_lid mul ncap 32
+    if lt er 0
+      exit 67
+    end
+    put rzl_ls_cap 0 ncap
+  end
+  if gt need_s len rzl_ls_str
+    scap = len rzl_ls_str
+    if eq scap 0
+      scap = 16384
+    end
+    while lt scap need_s bound 32
+      scap = mul scap 2
+    end
+    er = enlarge rzl_ls_str scap
+    if lt er 0
+      exit 67
+    end
+  end
+end
+
+fn rzl_ens_md need ulong to void
+  if le need len rzl_md_buf
+    ret
+  end
+  cap = len rzl_md_buf
+  if eq cap 0
+    cap = 65536
+  end
+  while lt cap need bound 32
+    cap = mul cap 2
+  end
+  er = enlarge rzl_md_buf cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn rzl_ens_id_seed need ulong to void
+  if le need len rzl_id_seed
+    ret
+  end
+  cap = len rzl_id_seed
+  if eq cap 0
+    cap = 4096
+  end
+  while lt cap need bound 32
+    cap = mul cap 2
+  end
+  er = enlarge rzl_id_seed cap
+  if lt er 0
+    exit 67
+  end
+end
+
+note ---- Request staging setters (<= 5 slots each) ----
+fn rzl_set_req dev_mask ulong mode ulong pid ulong ttl_sec ulong xid_delta ulong to void
+  rzl_init
+  put rzl_arg_dev_mask 0 dev_mask
+  put rzl_arg_mode 0 mode
+  put rzl_arg_pid 0 pid
+  put rzl_arg_ttl 0 ttl_sec
+  put rzl_arg_xid 0 xid_delta
+end
+
+fn rzl_set_holder p view uchar * pl ulong to void
+  rzl_init
+  n = pl
+  if gt n 512
+    n = 512
+  end
+  for i ulong n bound 512
+    put rzl_arg_holder i get p i
+  end
+  put rzl_arg_hl 0 n
+end
+
+fn rzl_set_job p view uchar * pl ulong to void
+  rzl_init
+  n = pl
+  if gt n 512
+    n = 512
+  end
+  for i ulong n bound 512
+    put rzl_arg_job i get p i
+  end
+  put rzl_arg_jl 0 n
+end
+
+fn rzl_set_bref p view uchar * pl ulong to void
+  rzl_init
+  n = pl
+  if gt n 512
+    n = 512
+  end
+  for i ulong n bound 512
+    put rzl_arg_bref i get p i
+  end
+  put rzl_arg_bl 0 n
+end
+
+fn rzl_set_lid lid view uchar * to void
+  rzl_init
+  for i ulong 32
+    put rzl_id_buf i get lid i
+  end
+end
+
+fn rzl_now_sec to ulong
+  ns = ulong realns
+  ret div ns 1000000000
+end
+
+fn rzl_pid_alive pid ulong to bool
+  if eq pid 0
+    ret false
+  end
+  rc = killpid int pid 0
+  if eq rc 0
+    ret true
+  end
+  if eq rc -1
+    ret true
+  end
+  ret false
+end
+
+note Returns 0=active, 1=dead PID, 2=TTL expired.
+note For pid==0 (remote caller), skip killpid completely and expire by TTL only.
+fn rzl_expiry_reason ts_sec ulong ttl_sec ulong now_sec ulong pid ulong to ulong
+  if gt pid 0
+    if not rzl_pid_alive pid
+      ret 1
+    end
+  else
+    if eq ttl_sec 0
+      ret 2
+    end
+  end
+  if gt ttl_sec 0
+    if ge now_sec ts_sec
+      if ge sub now_sec ts_sec ttl_sec
+        ret 2
+      end
+    end
+  end
+  ret 0
+end
+
+fn rzl_seed_put_u32 off ulong v ulong to void
+  put rzl_id_seed off uchar and v 255
+  put rzl_id_seed add off 1 uchar and shr v 8 255
+  put rzl_id_seed add off 2 uchar and shr v 16 255
+  put rzl_id_seed add off 3 uchar and shr v 24 255
+end
+
+fn rzl_seed_put_u64 off ulong v ulong to void
+  rzl_seed_put_u32 off and v 4294967295
+  rzl_seed_put_u32 add off 4 shr v 32
+end
+
+fn rzl_sha256_seed n ulong to void
+  s = new uint 8 0
+  w = new uint 64 0
+  kt = new uint 64 0
+  p = new uchar 128 0
+  kinit kt
+  sha_iv s
+  nblk = shr n 6
+  for b ulong nblk bound 16777216
+    bo = shl b 6
+    for i ulong 64
+      put p i get rzl_id_seed add bo i
+    end
+    compress s w kt view p 0
+  end
+  rem_n = and n 63
+  rem_off = shl nblk 6
+  for i ulong 64
+    put p i 0
+  end
+  for i ulong rem_n bound 64
+    put p i get rzl_id_seed add rem_off i
+  end
+  sha_finish s w kt p rem_n n
+  for i ulong 8 unroll
+    v = ulong get s i
+    for j ulong 4 unroll
+      put rz_dig add mul i 4 j uchar and shr v sub 24 mul j 8 255
+    end
+  end
+  rz_sha256_dig_to_hex
+end
+
+fn rzl_compute_lease_id action ulong ts_sec ulong to void
+  rzl_init
+  hl = get rzl_arg_hl 0
+  jl = get rzl_arg_jl 0
+  bl = get rzl_arg_bl 0
+  need = add add add 44 hl jl bl
+  rzl_ens_id_seed need
+  rzl_seed_put_u32 0 action
+  rzl_seed_put_u32 4 get rzl_arg_dev_mask 0
+  rzl_seed_put_u32 8 get rzl_arg_mode 0
+  rzl_seed_put_u64 12 get rzl_arg_pid 0
+  rzl_seed_put_u64 20 get rzl_arg_ttl 0
+  rzl_seed_put_u64 28 ts_sec
+  rzl_seed_put_u32 36 hl
+  p = ulong 40
+  for i ulong hl bound 512
+    put rzl_id_seed add p i get rzl_arg_holder i
+  end
+  p = add p hl
+  for i ulong jl bound 512
+    put rzl_id_seed add p i get rzl_arg_job i
+  end
+  p = add p jl
+  for i ulong bl bound 512
+    put rzl_id_seed add p i get rzl_arg_bref i
+  end
+  p = add p bl
+  rzl_sha256_seed p
+  for i ulong 32
+    put rzl_id_buf i get rz_dig i
+  end
+end
+
+fn rzl_str_eq_arena aoff ulong al ulong b view uchar * bl ulong to bool
+  if ne al bl
+    ret false
+  end
+  for i ulong al bound 4096
+    if ne get rzl_ls_str add aoff i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rzl_str_copy_arena src view uchar * off ulong sl ulong to ulong
+  pos = get rzl_ls_str_len 0
+  rzl_ens_ls get rzl_ls_n 0 add pos sl
+  for i ulong sl bound 4096
+    put rzl_ls_str add pos i get src add off i
+  end
+  put rzl_ls_str_len 0 add pos sl
+  ret pos
+end
+
+fn rzl_encode_lease action ulong ts_sec ulong to bool
+  md = get rzl_arg_mode 0
+  if or lt action RZL_ACT_CLAIM gt action RZL_ACT_EXPIRED
+    ret false
+  end
+  if or lt md RZL_MODE_EXCLUSIVE gt md RZL_MODE_SHARED
+    ret false
+  end
+  cx_wb_clr
+  cx_wb_b uchar CX_OP_GPU_LEASE
+  cx_wb_bytes rzl_id_buf 0 32
+  cx_wb_u32 action
+  cx_wb_u32 get rzl_arg_dev_mask 0
+  cx_wb_u32 md
+  cx_wb_u64 get rzl_arg_pid 0
+  cx_wb_u64 get rzl_arg_ttl 0
+  cx_wb_u64 ts_sec
+  cx_wb_u64 get rzl_arg_xid 0
+  cx_wb_str rzl_arg_holder 0 get rzl_arg_hl 0
+  cx_wb_str rzl_arg_job 0 get rzl_arg_jl 0
+  cx_wb_now
+  cx_wb_str rzl_arg_bref 0 get rzl_arg_bl 0
+  ret true
+end
+
+fn rzl_dec_str buf view uchar * pos ulong pend ulong to bool
+  if gt add pos 4 pend
+    ret false
+  end
+  sl = rz_le_u32 buf pos
+  p = add pos 4
+  if eq sl 4294967295
+    put rzl_ds_o 0 p
+    put rzl_ds_l 0 0
+    put rzl_d_next 0 p
+    ret true
+  end
+  if gt add p sl pend
+    ret false
+  end
+  put rzl_ds_o 0 p
+  put rzl_ds_l 0 sl
+  put rzl_d_next 0 add p sl
+  ret true
+end
+
+fn rzl_decode_lease buf view uchar * poff ulong plen ulong to bool
+  if lt plen RZL_MIN_PAYLOAD
+    ret false
+  end
+  pend = add poff plen
+  if ne ulong get buf poff CX_OP_GPU_LEASE
+    ret false
+  end
+  put rzl_d_lid_off 0 add poff 1
+  p = add poff 33
+  act = rz_le_u32 buf p
+  dmask = rz_le_u32 buf add p 4
+  md = rz_le_u32 buf add p 8
+  if or lt act RZL_ACT_CLAIM gt act RZL_ACT_EXPIRED
+    ret false
+  end
+  if or lt md RZL_MODE_EXCLUSIVE gt md RZL_MODE_SHARED
+    ret false
+  end
+  put rzl_d_action 0 act
+  put rzl_d_dev_mask 0 dmask
+  put rzl_d_mode 0 md
+  put rzl_d_pid 0 rz_le_u64 buf add p 12
+  put rzl_d_ttl 0 rz_le_u64 buf add p 20
+  put rzl_d_ts 0 rz_le_u64 buf add p 28
+  put rzl_d_xid 0 rz_le_u64 buf add p 36
+  p = add poff RZL_FIXED_LEN
+  if not rzl_dec_str buf p pend
+    ret false
+  end
+  put rzl_d_ho 0 get rzl_ds_o 0
+  put rzl_d_hl 0 get rzl_ds_l 0
+  p = get rzl_d_next 0
+  if not rzl_dec_str buf p pend
+    ret false
+  end
+  put rzl_d_jo 0 get rzl_ds_o 0
+  put rzl_d_jl 0 get rzl_ds_l 0
+  p = get rzl_d_next 0
+  if not rzl_dec_str buf p pend
+    ret false
+  end
+  put rzl_d_co 0 get rzl_ds_o 0
+  put rzl_d_cl 0 get rzl_ds_l 0
+  p = get rzl_d_next 0
+  if not rzl_dec_str buf p pend
+    ret false
+  end
+  put rzl_d_bo 0 get rzl_ds_o 0
+  put rzl_d_bl 0 get rzl_ds_l 0
+  if ne get rzl_d_next 0 pend
+    ret false
+  end
+  ret true
+end
+
+fn rzl_push_req active ulong action ulong ts_sec ulong to ulong
+  rzl_init
+  idx = get rzl_ls_n 0
+  hl = get rzl_arg_hl 0
+  jl = get rzl_arg_jl 0
+  bl = get rzl_arg_bl 0
+  cl = ulong 20
+  need_s = add add add add get rzl_ls_str_len 0 hl jl cl bl
+  rzl_ens_ls add idx 1 need_s
+  hpos = rzl_str_copy_arena rzl_arg_holder 0 hl
+  jpos = rzl_str_copy_arena rzl_arg_job 0 jl
+  cpos = rzl_str_copy_arena rz_now_buf 0 cl
+  bpos = rzl_str_copy_arena rzl_arg_bref 0 bl
+  lb = mul idx 32
+  for i ulong 32
+    put rzl_ls_lid add lb i get rzl_id_buf i
+  end
+  seq = add get rzl_seq 0 1
+  put rzl_seq 0 seq
+  pid = get rzl_arg_pid 0
+  is_rem = ulong 0
+  if eq pid 0
+    is_rem = 1
+  end
+  nb = mul idx 10
+  put rzl_ls_num nb active
+  put rzl_ls_num add nb 1 action
+  put rzl_ls_num add nb 2 get rzl_arg_mode 0
+  put rzl_ls_num add nb 3 get rzl_arg_dev_mask 0
+  put rzl_ls_num add nb 4 pid
+  put rzl_ls_num add nb 5 get rzl_arg_ttl 0
+  put rzl_ls_num add nb 6 ts_sec
+  put rzl_ls_num add nb 7 get rzl_arg_xid 0
+  put rzl_ls_num add nb 8 seq
+  put rzl_ls_num add nb 9 is_rem
+  mb = mul idx 8
+  put rzl_ls_sm mb hpos
+  put rzl_ls_sm add mb 1 hl
+  put rzl_ls_sm add mb 2 jpos
+  put rzl_ls_sm add mb 3 jl
+  put rzl_ls_sm add mb 4 cpos
+  put rzl_ls_sm add mb 5 cl
+  put rzl_ls_sm add mb 6 bpos
+  put rzl_ls_sm add mb 7 bl
+  put rzl_ls_n 0 add idx 1
+  ret idx
+end
+
+fn rzl_push_decoded active ulong buf view uchar * to ulong
+  rzl_init
+  idx = get rzl_ls_n 0
+  ho = get rzl_d_ho 0
+  hl = get rzl_d_hl 0
+  jo = get rzl_d_jo 0
+  jl = get rzl_d_jl 0
+  co = get rzl_d_co 0
+  cl = get rzl_d_cl 0
+  bo = get rzl_d_bo 0
+  bl = get rzl_d_bl 0
+  need_s = add add add add get rzl_ls_str_len 0 hl jl cl bl
+  rzl_ens_ls add idx 1 need_s
+  hpos = rzl_str_copy_arena buf ho hl
+  jpos = rzl_str_copy_arena buf jo jl
+  cpos = rzl_str_copy_arena buf co cl
+  bpos = rzl_str_copy_arena buf bo bl
+  lb = mul idx 32
+  lido = get rzl_d_lid_off 0
+  for i ulong 32
+    put rzl_ls_lid add lb i get buf add lido i
+  end
+  seq = add get rzl_seq 0 1
+  put rzl_seq 0 seq
+  pid = get rzl_d_pid 0
+  is_rem = ulong 0
+  if eq pid 0
+    is_rem = 1
+  end
+  nb = mul idx 10
+  put rzl_ls_num nb active
+  put rzl_ls_num add nb 1 get rzl_d_action 0
+  put rzl_ls_num add nb 2 get rzl_d_mode 0
+  put rzl_ls_num add nb 3 get rzl_d_dev_mask 0
+  put rzl_ls_num add nb 4 pid
+  put rzl_ls_num add nb 5 get rzl_d_ttl 0
+  put rzl_ls_num add nb 6 get rzl_d_ts 0
+  put rzl_ls_num add nb 7 get rzl_d_xid 0
+  put rzl_ls_num add nb 8 seq
+  put rzl_ls_num add nb 9 is_rem
+  mb = mul idx 8
+  put rzl_ls_sm mb hpos
+  put rzl_ls_sm add mb 1 hl
+  put rzl_ls_sm add mb 2 jpos
+  put rzl_ls_sm add mb 3 jl
+  put rzl_ls_sm add mb 4 cpos
+  put rzl_ls_sm add mb 5 cl
+  put rzl_ls_sm add mb 6 bpos
+  put rzl_ls_sm add mb 7 bl
+  put rzl_ls_n 0 add idx 1
+  ret idx
+end
+
+fn rzl_sweep_mem now_sec ulong to ulong
+  rzl_init
+  exp_n = ulong 0
+  n = get rzl_ls_n 0
+  for i ulong n bound 1048576
+    nb = mul i 10
+    if eq get rzl_ls_num nb 1
+      pid = get rzl_ls_num add nb 4
+      ttl = get rzl_ls_num add nb 5
+      ts = get rzl_ls_num add nb 6
+      rsn = rzl_expiry_reason ts ttl now_sec pid
+      if ne rsn 0
+        put rzl_ls_num nb 0
+        put rzl_ls_num add nb 1 RZL_ACT_EXPIRED
+        exp_n = add exp_n 1
+      end
+    end
+  end
+  put rzl_last_exp_n 0 exp_n
+  ret exp_n
+end
+
+fn rzl_masks_overlap a ulong b ulong to bool
+  if or eq a 0 eq b 0
+    ret true
+  end
+  ret ne and a b 0
+end
+
+fn rzl_check_conflict now_sec ulong to ulong
+  rzl_init
+  put rzl_conflict_pid 0 0
+  zsw = rzl_sweep_mem now_sec
+  dmask = get rzl_arg_dev_mask 0
+  req_mode = get rzl_arg_mode 0
+  req_pid = get rzl_arg_pid 0
+  hl = get rzl_arg_hl 0
+  bl = get rzl_arg_bl 0
+  n = get rzl_ls_n 0
+  for i ulong n bound 1048576
+    nb = mul i 10
+    if eq get rzl_ls_num nb 1
+      mb = mul i 8
+      e_mask = get rzl_ls_num add nb 3
+      e_bo = get rzl_ls_sm add mb 6
+      e_bl = get rzl_ls_sm add mb 7
+      same_target = false
+      if rzl_masks_overlap e_mask dmask
+        same_target = rzl_str_eq_arena e_bo e_bl rzl_arg_bref bl
+      end
+      if same_target
+        e_pid = get rzl_ls_num add nb 4
+        e_mode = get rzl_ls_num add nb 2
+        e_ho = get rzl_ls_sm mb
+        e_hl = get rzl_ls_sm add mb 1
+        same = false
+        if eq e_pid req_pid
+          if rzl_str_eq_arena e_ho e_hl rzl_arg_holder hl
+            same = true
+          end
+        end
+        if not same
+          if or eq e_mode RZL_MODE_EXCLUSIVE eq req_mode RZL_MODE_EXCLUSIVE
+            put rzl_conflict_pid 0 e_pid
+            ret RZL_HTTP_CONFLICT
+          end
+        end
+      end
+    end
+  end
+  ret RZL_OK
+end
+
+fn rzl_entry_bref_eq idx ulong buf view uchar * to bool
+  mb = mul idx 8
+  e_bo = get rzl_ls_sm add mb 6
+  e_bl = get rzl_ls_sm add mb 7
+  bo = get rzl_d_bo 0
+  bl = get rzl_d_bl 0
+  if ne e_bl bl
+    ret false
+  end
+  for k ulong bl bound 4096
+    if ne get rzl_ls_str add e_bo k get buf add bo k
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rzl_entry_holder_eq idx ulong buf view uchar * to bool
+  mb = mul idx 8
+  e_ho = get rzl_ls_sm mb
+  e_hl = get rzl_ls_sm add mb 1
+  ho = get rzl_d_ho 0
+  hl = get rzl_d_hl 0
+  if ne e_hl hl
+    ret false
+  end
+  for k ulong hl bound 4096
+    if ne get rzl_ls_str add e_ho k get buf add ho k
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rzl_apply_decoded buf view uchar * now_sec ulong to ulong
+  rzl_init
+  act = get rzl_d_action 0
+  dmask = get rzl_d_dev_mask 0
+  md = get rzl_d_mode 0
+  pid = get rzl_d_pid 0
+  ttl = get rzl_d_ttl 0
+  ts = get rzl_d_ts 0
+  n = get rzl_ls_n 0
+  if eq act RZL_ACT_CLAIM
+    zsw = rzl_sweep_mem now_sec
+    for i ulong n bound 1048576
+      nb = mul i 10
+      if eq get rzl_ls_num nb 1
+        e_mask = get rzl_ls_num add nb 3
+        same_tgt = false
+        if rzl_masks_overlap e_mask dmask
+          same_tgt = rzl_entry_bref_eq i buf
+        end
+        if same_tgt
+          same = false
+          if eq get rzl_ls_num add nb 4 pid
+            same = rzl_entry_holder_eq i buf
+          end
+          if same
+            put rzl_ls_num nb 0
+          else
+            if or eq get rzl_ls_num add nb 2 RZL_MODE_EXCLUSIVE eq md RZL_MODE_EXCLUSIVE
+              put rzl_conflict_pid 0 get rzl_ls_num add nb 4
+              ret RZL_HTTP_CONFLICT
+            end
+          end
+        end
+      end
+    end
+    act_flag = ulong 1
+    if ne rzl_expiry_reason ts ttl now_sec pid 0
+      act_flag = 0
+    end
+    zi = rzl_push_decoded act_flag buf
+    ret RZL_OK
+  end
+  for i ulong n bound 1048576
+    nb = mul i 10
+    if eq get rzl_ls_num nb 1
+      if eq get rzl_ls_num add nb 4 pid
+        if rzl_entry_bref_eq i buf
+          if rzl_entry_holder_eq i buf
+            put rzl_ls_num nb 0
+          end
+        end
+      end
+    end
+  end
+  zi = rzl_push_decoded 0 buf
+  ret RZL_OK
+end
+
+fn rzl_replay_cxlog buf view uchar * blen ulong now_sec ulong to ulong
+  rzl_reset
+  if lt blen 8
+    ret 0
+  end
+  for i ulong 8
+    if ne get buf i get rzl_t_cxmagic i
+      ret 0
+    end
+  end
+  count = ulong 0
+  pos = ulong 8
+  while lt pos blen bound 4194304
+    if gt add pos 8 blen
+      break
+    end
+    plen = rz_le_u32 buf pos
+    want_crc = uint rz_le_u32 buf add pos 4
+    if or eq plen 0 gt add add pos 8 plen blen
+      break
+    end
+    got_crc = rz_crc32c buf add pos 8 plen
+    if ne got_crc want_crc
+      break
+    end
+    poff = add pos 8
+    if eq ulong get buf poff CX_OP_GPU_LEASE
+      if rzl_decode_lease buf poff plen
+        zr = rzl_apply_decoded buf now_sec
+        count = add count 1
+      end
+    end
+    pos = add add pos 8 plen
+  end
+  ret count
+end
+
+fn rzl_wb_ls_lid off ulong to void
+  n = get cx_wlen 0
+  cx_ens_wbuf add n 32
+  for i ulong 32
+    put cx_wbuf add n i get rzl_ls_lid add off i
+  end
+  put cx_wlen 0 add n 32
+end
+
+fn rzl_wb_ls_str off ulong sl ulong to void
+  cx_wb_u32 sl
+  n = get cx_wlen 0
+  cx_ens_wbuf add n sl
+  for i ulong sl bound 1073741824
+    put cx_wbuf add n i get rzl_ls_str add off i
+  end
+  put cx_wlen 0 add n sl
+end
+
+fn rzl_sweep_expired log_p view uchar * log_l ulong now_sec ulong emit_log bool to ulong
+  rzl_init
+  exp_n = ulong 0
+  n = get rzl_ls_n 0
+  for i ulong n bound 1048576
+    nb = mul i 10
+    if eq get rzl_ls_num nb 1
+      md = get rzl_ls_num add nb 2
+      dmask = get rzl_ls_num add nb 3
+      pid = get rzl_ls_num add nb 4
+      ttl = get rzl_ls_num add nb 5
+      ts = get rzl_ls_num add nb 6
+      rsn = rzl_expiry_reason ts ttl now_sec pid
+      if ne rsn 0
+        put rzl_ls_num nb 0
+        exp_n = add exp_n 1
+        if emit_log
+          mb = mul i 8
+          lb = mul i 32
+          ho = get rzl_ls_sm mb
+          hl = get rzl_ls_sm add mb 1
+          jo = get rzl_ls_sm add mb 2
+          jl = get rzl_ls_sm add mb 3
+          bo = get rzl_ls_sm add mb 6
+          bl = get rzl_ls_sm add mb 7
+          cx_wb_clr
+          cx_wb_b uchar CX_OP_GPU_LEASE
+          rzl_wb_ls_lid lb
+          cx_wb_u32 RZL_ACT_EXPIRED
+          cx_wb_u32 dmask
+          cx_wb_u32 md
+          cx_wb_u64 pid
+          cx_wb_u64 ttl
+          cx_wb_u64 now_sec
+          cx_wb_u64 0
+          rzl_wb_ls_str ho hl
+          rzl_wb_ls_str jo jl
+          cx_wb_now
+          rzl_wb_ls_str bo bl
+          zok = cx_append_staged log_p log_l
+        end
+        put rzl_ls_num add nb 1 RZL_ACT_EXPIRED
+      end
+    end
+  end
+  put rzl_last_exp_n 0 exp_n
+  ret exp_n
+end
+
+fn rzl_claim log_p view uchar * log_l ulong to ulong
+  rzl_init
+  md = get rzl_arg_mode 0
+  pid = get rzl_arg_pid 0
+  ttl = get rzl_arg_ttl 0
+  if or lt md RZL_MODE_EXCLUSIVE gt md RZL_MODE_SHARED
+    ret RZL_ERR_ARGS
+  end
+  if eq pid 0
+    if eq ttl 0
+      ret RZL_ERR_ARGS
+    end
+  end
+  now_sec = rzl_now_sec
+  crc = rzl_check_conflict now_sec
+  if ne crc RZL_OK
+    ret crc
+  end
+  rzl_compute_lease_id RZL_ACT_CLAIM now_sec
+  if not rzl_encode_lease RZL_ACT_CLAIM now_sec
+    ret RZL_ERR_ARGS
+  end
+  if not cx_append_staged log_p log_l
+    ret RZL_ERR_IO
+  end
+  rz_iso_now
+  zi = rzl_push_req 1 RZL_ACT_CLAIM now_sec
+  ret RZL_OK
+end
+
+fn rzl_release log_p view uchar * log_l ulong to ulong
+  rzl_init
+  now_sec = rzl_now_sec
+  pid = get rzl_arg_pid 0
+  hl = get rzl_arg_hl 0
+  bl = get rzl_arg_bl 0
+  rzl_compute_lease_id RZL_ACT_RELEASE now_sec
+  if not rzl_encode_lease RZL_ACT_RELEASE now_sec
+    ret RZL_ERR_ARGS
+  end
+  if not cx_append_staged log_p log_l
+    ret RZL_ERR_IO
+  end
+  n = get rzl_ls_n 0
+  for i ulong n bound 1048576
+    nb = mul i 10
+    if eq get rzl_ls_num nb 1
+      mb = mul i 8
+      e_bo = get rzl_ls_sm add mb 6
+      e_bl = get rzl_ls_sm add mb 7
+      e_ho = get rzl_ls_sm mb
+      e_hl = get rzl_ls_sm add mb 1
+      if eq get rzl_ls_num add nb 4 pid
+        if rzl_str_eq_arena e_bo e_bl rzl_arg_bref bl
+          if rzl_str_eq_arena e_ho e_hl rzl_arg_holder hl
+            put rzl_ls_num nb 0
+          end
+        end
+      end
+    end
+  end
+  rz_iso_now
+  zi = rzl_push_req 0 RZL_ACT_RELEASE now_sec
+  ret RZL_OK
+end
+
+fn rzl_active_count bref view uchar * bl ulong now_sec ulong to ulong
+  rzl_init
+  zsw = rzl_sweep_mem now_sec
+  cnt = ulong 0
+  n = get rzl_ls_n 0
+  for i ulong n bound 1048576
+    nb = mul i 10
+    if eq get rzl_ls_num nb 1
+      if eq bl 0
+        cnt = add cnt 1
+      else
+        mb = mul i 8
+        e_bo = get rzl_ls_sm add mb 6
+        e_bl = get rzl_ls_sm add mb 7
+        if rzl_str_eq_arena e_bo e_bl bref bl
+          cnt = add cnt 1
+        end
+      end
+    end
+  end
+  ret cnt
+end
+
+note ---- Atomic read-only BOARD.md mirror emitter (chmod 444, tmp + fsync + rename) ----
+fn rzl_md_b c uchar to void
+  n = get rzl_md_len 0
+  rzl_ens_md add n 1
+  put rzl_md_buf n c
+  put rzl_md_len 0 add n 1
+end
+
+fn rzl_md_bytes src view uchar * off ulong sl ulong to void
+  n = get rzl_md_len 0
+  rzl_ens_md add n sl
+  for i ulong sl bound 1073741824
+    put rzl_md_buf add n i get src add off i
+  end
+  put rzl_md_len 0 add n sl
+end
+
+fn rzl_md_ls_str off ulong sl ulong to void
+  n = get rzl_md_len 0
+  rzl_ens_md add n sl
+  for i ulong sl bound 1073741824
+    put rzl_md_buf add n i get rzl_ls_str add off i
+  end
+  put rzl_md_len 0 add n sl
+end
+
+fn rzl_md_t s view uchar * to void
+  rzl_md_bytes s 0 len s
+end
+
+fn rzl_md_u v ulong to void
+  k = ulong 0
+  x = v
+  while gt x 9 bound 20
+    put rzl_dec_tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  put rzl_dec_tmp k uchar add 48 x
+  k = add k 1
+  for i ulong k bound 20
+    rzl_md_b get rzl_dec_tmp sub sub k 1 i
+  end
+end
+
+fn rzl_md_row idx ulong to void
+  nb = mul idx 10
+  mb = mul idx 8
+  act = get rzl_ls_num add nb 1
+  md = get rzl_ls_num add nb 2
+  dmask = get rzl_ls_num add nb 3
+  pid = get rzl_ls_num add nb 4
+  ttl = get rzl_ls_num add nb 5
+  ts = get rzl_ls_num add nb 6
+  xid = get rzl_ls_num add nb 7
+  ho = get rzl_ls_sm mb
+  hl = get rzl_ls_sm add mb 1
+  jo = get rzl_ls_sm add mb 2
+  jl = get rzl_ls_sm add mb 3
+  co = get rzl_ls_sm add mb 4
+  cl = get rzl_ls_sm add mb 5
+  bo = get rzl_ls_sm add mb 6
+  bl = get rzl_ls_sm add mb 7
+  rzl_md_t rzl_t_dash
+  if gt cl 0
+    rzl_md_ls_str co cl
+    rzl_md_b 32
+  end
+  if eq act RZL_ACT_CLAIM
+    rzl_md_t rzl_t_claim
+  else
+    if eq act RZL_ACT_RELEASE
+      rzl_md_t rzl_t_release
+    else
+      rzl_md_t rzl_t_expired
+    end
+  end
+  rzl_md_t rzl_t_mode
+  if eq md RZL_MODE_EXCLUSIVE
+    rzl_md_t rzl_t_excl
+  else
+    rzl_md_t rzl_t_shar
+  end
+  rzl_md_t rzl_t_dev
+  rzl_md_u dmask
+  rzl_md_t rzl_t_pid
+  rzl_md_u pid
+  rzl_md_t rzl_t_ttl
+  rzl_md_u ttl
+  rzl_md_t rzl_t_ts
+  rzl_md_u ts
+  rzl_md_t rzl_t_bref
+  rzl_md_ls_str bo bl
+  rzl_md_t rzl_t_holder
+  rzl_md_ls_str ho hl
+  rzl_md_t rzl_t_job
+  rzl_md_ls_str jo jl
+  rzl_md_t rzl_t_xid
+  rzl_md_u xid
+  rzl_md_t rzl_t_nl
+end
+
+fn rzl_pack_u16 off ulong v ulong to void
+  put rzl_ren_pkt off uchar and v 255
+  put rzl_ren_pkt add off 1 uchar and shr v 8 255
+end
+
+fn rzl_append_dec_tmp off ulong v ulong to ulong
+  k = ulong 0
+  x = v
+  while gt x 9 bound 20
+    put rzl_dec_tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  put rzl_dec_tmp k uchar add 48 x
+  k = add k 1
+  for i ulong k bound 20
+    put rzl_tmp_path add off i get rzl_dec_tmp sub sub k 1 i
+  end
+  ret add off k
+end
+
+fn rzl_emit_board_md dst_p view uchar * dst_l ulong now_sec ulong to ulong
+  rzl_init
+  if or eq dst_l 0 gt add dst_l 28 4095
+    ret RZL_ERR_ARGS
+  end
+  zsw = rzl_sweep_mem now_sec
+  put rzl_md_len 0 0
+  rzl_md_t rzl_t_hdr
+  rzl_md_t rzl_t_note
+  rzl_md_t rzl_t_act_hdr
+  n = get rzl_ls_n 0
+  act_n = ulong 0
+  for i ulong n bound 1048576
+    if eq get rzl_ls_num mul i 10 1
+      rzl_md_row i
+      act_n = add act_n 1
+    end
+  end
+  if eq act_n 0
+    rzl_md_t rzl_t_none
+  else
+    rzl_md_t rzl_t_nl
+  end
+  rzl_md_t rzl_t_ev_hdr
+  for i ulong n bound 1048576
+    rzl_md_row i
+  end
+  for i ulong dst_l bound 4096
+    put rzl_tmp_path i get dst_p i
+  end
+  pl = len rzl_t_dot_tmp
+  for i ulong pl bound 16
+    put rzl_tmp_path add dst_l i get rzl_t_dot_tmp i
+  end
+  tl = rzl_append_dec_tmp add dst_l pl ulong getpid
+  fd = fopen rzl_tmp_path 0 tl RZ_O_CREAT_WR_TR RZL_MODE_FILE_RW
+  if lt fd 0
+    ret RZL_ERR_IO
+  end
+  total = get rzl_md_len 0
+  wpos = ulong 0
+  while lt wpos total bound 1048576
+    w = write int fd rzl_md_buf wpos sub total wpos
+    if le w 0
+      zc = fclose int fd
+      zu = unlink rzl_tmp_path 0 tl
+      ret RZL_ERR_IO
+    end
+    wpos = add wpos ulong w
+  end
+  zs = fsync int fd
+  zm = fchmod int fd RZL_MODE_FILE_RO
+  zc = fclose int fd
+  if or lt zs 0 lt zm 0
+    zu = unlink rzl_tmp_path 0 tl
+    ret RZL_ERR_IO
+  end
+  pkt_tot = add add 6 tl dst_l
+  if gt pkt_tot 4096
+    zu = unlink rzl_tmp_path 0 tl
+    ret RZL_ERR_ARGS
+  end
+  rzl_pack_u16 0 2
+  rzl_pack_u16 2 tl
+  for i ulong tl bound 4096
+    put rzl_ren_pkt add 4 i get rzl_tmp_path i
+  end
+  p2 = add 4 tl
+  rzl_pack_u16 p2 dst_l
+  p3 = add p2 2
+  for i ulong dst_l bound 4096
+    put rzl_ren_pkt add p3 i get dst_p i
+  end
+  rr = renames rzl_ren_pkt 0 pkt_tot 0
+  if lt rr 0
+    zu = unlink rzl_tmp_path 0 tl
+    ret RZL_ERR_IO
+  end
+  ret RZL_OK
+end
