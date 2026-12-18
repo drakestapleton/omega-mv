@@ -60,9 +60,10 @@ uint32_t omega2_tf_arboris_predict(
 );
 
 /* 3. SM121 Blackwell scoreboard RAW stall-floor & basic-block pinning verifier.
- * Traps 9 (REQUIRES) if o_raw_floor < 6.
+ * Traps 9 (REQUIRES) if o_raw_floor < 6 or o_raw_floor > 15.
  * Returns *result = 0 (PASS), 1 (RAW stall underflow), 2 (BB pin escape),
- * 3 (BB non-monotonic), 4 (fixed-ALU floor underflow). */
+ * 3 (BB non-monotonic), 4 (fixed-ALU floor underflow),
+ * 5 (invalid encoding: stall > 15 or dst_reg > 255). */
 uint32_t omega2_tf_sm121_check_stall(
     uint64_t *result,
     const uint64_t *o_insns, uint64_t o_insns_len,
@@ -71,7 +72,7 @@ uint32_t omega2_tf_sm121_check_stall(
 );
 
 /* 4. Standalone EGP3 single-cert structural rewrite verifier.
- * Returns *result = 0 (PASS) or 1..10 refusal code. */
+ * Returns *result = 0 (PASS) or 1..11 refusal code. */
 uint32_t omega2_tf_egp3_check_cert(
     uint64_t *result,
     const uint8_t *o_cert, uint64_t o_cert_len

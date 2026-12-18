@@ -83,6 +83,35 @@ int main(int argc, char **argv) {
         if (guard_pred[i] != 0x55555555u) fail("out buffer touched on trap", guard_pred[i], 0x55555555u);
     }
 
+    /* Negative control: decay_at >= 65536 traps 9 (prevents 16-bit counter wrap) */
+    uint64_t wrap_cfg[4] = {128, 8, 4, 65536};
+    st = omega2_tf_arboris_observe(&res, table, 1024, wrap_cfg, 4, 3, cur_a, 2);
+    if (st != OMEGA_TRAP_REQ) fail("decay_at=65536 must trap 9", st, OMEGA_TRAP_REQ);
+
+    /* Negative control: cur_ids_len > 256 traps 9 */
+    uint32_t big_cur[257];
+    memset(big_cur, 0, sizeof(big_cur));
+    st = omega2_tf_arboris_observe(&res, table, 1024, cfg, 4, 3, big_cur, 257);
+    if (st != OMEGA_TRAP_REQ) fail("cur_ids_len=257 must trap 9", st, OMEGA_TRAP_REQ);
+
+    /* Decay halving & slot eviction */
+    uint32_t small_tbl[4 * 2];
+    memset(small_tbl, 0, sizeof(small_tbl));
+    uint64_t small_cfg[4] = {4, 2, 2, 4};
+    uint32_t e1[1] = {1}, e2[1] = {2}, e3[1] = {3}, q0[1] = {0};
+    for (int i = 0; i < 4; i++) {
+        st = omega2_tf_arboris_observe(&res, small_tbl, 8, small_cfg, 4, 0, e1, 1);
+        if (st != OMEGA_OK) fail("small observe e1", st, OMEGA_OK);
+    }
+    if ((small_tbl[0] >> 16) != 2) fail("decay_at=4 must halve count to 2", small_tbl[0] >> 16, 2);
+    st = omega2_tf_arboris_observe(&res, small_tbl, 8, small_cfg, 4, 0, e2, 1);
+    if (st != OMEGA_OK) fail("small observe e2", st, OMEGA_OK);
+    st = omega2_tf_arboris_observe(&res, small_tbl, 8, small_cfg, 4, 0, e3, 1);
+    if (st != OMEGA_OK) fail("small observe e3", st, OMEGA_OK);
+    st = omega2_tf_arboris_predict(&res, small_tbl, 8, small_cfg, 4, q0, 1, pred);
+    if (st != OMEGA_OK || res != 2 || pred[0] != 1 || pred[1] != 3)
+        fail("eviction predict mismatch", pred[1], 3);
+
     /* 3. SM121 scoreboard stall-floor >= 6 & BB pinning */
     uint64_t ok_insns[8] = {
         6, 4, pack_srcs(255, 255, 255), pack_flags(0, 0, TF_SM121_FLAG_FIX_ALU),
@@ -118,6 +147,43 @@ int main(int argc, char **argv) {
     };
     st = omega2_tf_sm121_check_stall(&res, bad_bb, 8, 2, 6);
     if (st != OMEGA_OK || res != 2) fail("sm121 BB escape must return 2", res, 2);
+
+    /* Negative control: non-monotonic BB order refused (code 3) */
+    uint64_t bad_mono[8] = {
+        6, 4, pack_srcs(255, 255, 255), pack_flags(1, 1, 0),
+        6, 5, pack_srcs(255, 255, 255), pack_flags(0, 0, 0)
+    };
+    st = omega2_tf_sm121_check_stall(&res, bad_mono, 8, 2, 6);
+    if (st != OMEGA_OK || res != 3) fail("sm121 non-monotonic BB must return 3", res, 3);
+
+    /* Negative control: stall > 15 or dst_reg > 255 refused (code 5) */
+    uint64_t bad_stall16[4] = { 16, 4, pack_srcs(255, 255, 255), pack_flags(0, 0, 0) };
+    st = omega2_tf_sm121_check_stall(&res, bad_stall16, 4, 1, 6);
+    if (st != OMEGA_OK || res != 5) fail("sm121 stall=16 must return 5", res, 5);
+
+    uint64_t bad_dst256[4] = { 6, 256, pack_srcs(255, 255, 255), pack_flags(0, 0, 0) };
+    st = omega2_tf_sm121_check_stall(&res, bad_dst256, 4, 1, 6);
+    if (st != OMEGA_OK || res != 5) fail("sm121 dst_reg=256 must return 5", res, 5);
+
+    /* Negative control: raw_floor > 15 refused via trap 9 (REQUIRES) */
+    st = omega2_tf_sm121_check_stall(&res, ok_insns, 8, 2, 16);
+    if (st != OMEGA_TRAP_REQ) fail("sm121 raw_floor=16 must trap 9", st, OMEGA_TRAP_REQ);
+
+    /* Negative control: IS_ANCHOR post-issue stall must not cover producer underflow (code 1) */
+    uint64_t bad_anchor[8] = {
+        1, 4,   pack_srcs(255, 255, 255), pack_flags(0, 0, 0),
+        5, 255, pack_srcs(255, 255, 255), pack_flags(0, 0, TF_SM121_FLAG_ANCHOR)
+    };
+    st = omega2_tf_sm121_check_stall(&res, bad_anchor, 8, 2, 6);
+    if (st != OMEGA_OK || res != 1) fail("sm121 anchor pre-stall=1 must return 1", res, 1);
+
+    /* Negative control: non-fixed-ALU producer crossing BB boundary with stall < 6 (code 1) */
+    uint64_t bad_xbb[8] = {
+        2, 4, pack_srcs(255, 255, 255), pack_flags(0, 0, 0),
+        6, 5, pack_srcs(255, 255, 255), pack_flags(1, 1, 0)
+    };
+    st = omega2_tf_sm121_check_stall(&res, bad_xbb, 8, 2, 6);
+    if (st != OMEGA_OK || res != 1) fail("sm121 cross-BB stall=2 must return 1", res, 1);
 
     /* 4. EGP3 single-cert check from disk + fail-closed negative controls */
     FILE *fp = fopen(argv[1], "rb");
@@ -159,6 +225,13 @@ int main(int argc, char **argv) {
     cert[32] = 0; cert[33] = 0; cert[34] = 0; cert[35] = 0;
     st = omega2_tf_egp3_check_cert(&res, cert, 228);
     if (st != OMEGA_OK || res != 11) fail("zero-trace distinct roots must return 11", res, 11);
+
+    /* Positive control 4f: reverse-direction Rule 1 step (fma -> add(mul)) -> must PASS (0) */
+    memcpy(cert, orig_cert, n);
+    cert[24] = 5; cert[28] = 4;
+    cert[232] = 5; cert[236] = 4;
+    st = omega2_tf_egp3_check_cert(&res, cert, (uint64_t)n);
+    if (st != OMEGA_OK || res != 0) fail("reverse-direction EGP3 rule 1 must pass", res, 0);
 
     /* 5. ABI v2 null pointer & aliased buffer -> status 32 (OMEGA_BAD_ARG) */
     st = omega2_tf_egp3_check_cert(&res, NULL, 36);
