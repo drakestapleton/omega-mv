@@ -447,4 +447,107 @@ fn main to int
   ret 0
 end'
 
+# 15. G3 Positive: auto-NEON 4x-unrolled f64 AXPY (both 2-line and 1-line forms, odd len 13, strict IEEE-754)
+run_case "pos_g3_auto_axpy" 0 'om2
+global ga f64 32
+global gb f64 32
+fn main to int
+  for i ulong 32
+    put ga i f64 add i 1
+    put gb i f64 add mul i 2 1
+  end
+  bc = ulong 3
+  bb = ulong 2
+  s = f64 2.5
+  for j ulong 13
+    ci = add bc j
+    put ga ci add get ga ci mul s get gb add bb j
+  end
+  if ne int get ga 2 3
+    ret 1
+  end
+  if ne int get ga 3 16
+    ret 2
+  end
+  if ne int get ga 15 88
+    ret 3
+  end
+  if ne int get ga 16 17
+    ret 4
+  end
+  for j ulong 13
+    put ga add bc j add get ga add bc j mul s get gb add bb j
+  end
+  if ne int get ga 3 29
+    ret 5
+  end
+  a = bitcast f64 ulong 4607182418800017409
+  b = bitcast f64 ulong 4607182418800017406
+  for k ulong 8
+    put ga k -1.0f64
+    put gb k b
+  end
+  z0 = ulong 0
+  for k ulong 8
+    ci = add z0 k
+    put ga ci add get ga ci mul a get gb add z0 k
+  end
+  if ne bitcast ulong get ga 0 0
+    ret 6
+  end
+  ret 0
+end'
+
+# 16. G3 Negative: aliasing same array (ga == ga) MUST stay scalar and preserve sequential recurrence
+run_case "neg_g3_axpy_alias" 0 'om2
+global ga f64 32
+fn main to int
+  for i ulong 32
+    put ga i f64 1.0
+  end
+  bc = ulong 1
+  bb = ulong 0
+  s = f64 1.0
+  for j ulong 12
+    ci = add bc j
+    put ga ci add get ga ci mul s get ga add bb j
+  end
+  if ne int get ga 12 13
+    ret 1
+  end
+  ret 0
+end'
+
+# 17. G3 Negative: auto-NEON AXPY destination OOB base MUST trap 103
+run_case "neg_g3_axpy_oob_c_103" 103 'om2
+global ga f64 16
+global gb f64 16
+fn run_oob bc ulong bb ulong to void
+  s = f64 2.0
+  for j ulong 8
+    ci = add bc j
+    put ga ci add get ga ci mul s get gb add bb j
+  end
+end
+fn main to int
+  run_oob 9 0
+  ret 0
+end'
+
+# 18. G3 Negative: auto-NEON AXPY source OOB base MUST trap 103
+run_case "neg_g3_axpy_oob_b_103" 103 'om2
+global ga f64 16
+global gb f64 16
+fn run_oob bc ulong bb ulong to void
+  s = f64 2.0
+  for j ulong 8
+    ci = add bc j
+    put ga ci add get ga ci mul s get gb add bb j
+  end
+end
+fn main to int
+  run_oob 0 9
+  ret 0
+end'
+
 echo "GATE-SIMD PASS"
