@@ -1,0 +1,895 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note realizer/embed_worker/worker_main.om: Standalone pure-OM-2 CPU BERT/BGE encoder worker.
+note Zero Rust, zero ONNX, zero Python, zero C/gcc.
+note Supports:
+note   omega-embed-worker self-test    (synthetic tiny-test forward pass + WordPiece + loader + IPC + missing-weights refusal)
+note   omega-embed-worker ipc-test     (OMEM01 binary IPC round-trip test)
+note   omega-embed-worker bench-pairs [--weights PATH] [--vocab PATH]
+note                                   (real "memory leak" vs "unbounded arena growth" vs "banana recipe";
+note                                    exits 78 MISSING_WEIGHTS if no real weights on disk - never fabricates!)
+note   omega-embed-worker serve [--port 18081] [--weights PATH] [--vocab PATH]
+note                                   (loopback HTTP/1.1 GET /health & POST /embed matching core/cortex/om/enc.om)
+
+const EW_EXIT_MISSING_WEIGHTS int 78
+const EW_DEFAULT_PORT         ulong 18081
+
+text ew_magic_ipc       "OMEM01"
+text ew_t_nl            "\n"
+text ew_t_sp            " "
+text ew_t_cmd_st        "self-test"
+text ew_t_cmd_ipc       "ipc-test"
+text ew_t_cmd_bench     "bench-pairs"
+text ew_t_cmd_serve     "serve"
+text ew_t_opt_port      "--port"
+text ew_t_opt_w         "--weights"
+text ew_t_opt_v         "--vocab"
+
+text ew_t_p_a           "memory leak"
+text ew_t_p_b           "unbounded arena growth"
+text ew_t_p_c           "banana recipe"
+
+text ew_t_vocab_synth   "[PAD]\n[UNK]\n[CLS]\n[SEP]\nmemory\nleak\nunbound\n##ed\narena\ngrowth\nbanana\nrecipe\n"
+text ew_t_st_hdr        "PASS embed_worker self-test (synthetic_unit_test_only for forward math; real weights absent)\n"
+text ew_t_st_ipc        "PASS embed_worker ipc-test OMEM01 roundtrip=ok\n"
+text ew_t_miss_msg      "MISSING_WEIGHTS: no real bge-small/bge-base OMBG01 weights loaded; refusing to fabricate semantic vectors.\nExpected path: ~/.local/share/omega-realizer/models/bge-base-en-v1.5/ (or --weights PATH --vocab PATH)\nUpstream: https://huggingface.co/BAAI/bge-base-en-v1.5 or https://huggingface.co/BAAI/bge-small-en-v1.5\nFallback tier: realizer/src/rz_embed.om (mode=lexical_fuzzy, semantic=false)\n"
+
+text ew_t_http_200      "HTTP/1.1 200 OK"
+text ew_t_http_503      "HTTP/1.1 503 Service Unavailable"
+text ew_t_http_404      "HTTP/1.1 404 Not Found"
+text ew_t_http_hdrs     "Content-Type: application/json"
+text ew_t_http_conn     "Connection: close"
+text ew_t_http_cl       "Content-Length: "
+text ew_t_health_unld   "{\"status\":\"degraded\",\"runtime\":\"native-om2-cpu\",\"weightsLoaded\":false,\"mode\":\"lexical_fuzzy_fallback_only\",\"error\":\"weights_missing\"}"
+text ew_t_health_ok     "{\"status\":\"ok\",\"runtime\":\"native-om2-cpu\",\"weightsLoaded\":true,\"mode\":\"neural_bert_cpu\"}"
+text ew_t_err_503       "{\"error\":\"weights_missing\",\"mode\":\"lexical_fuzzy_fallback_only\",\"expectedModel\":\"BAAI/bge-base-en-v1.5 or BAAI/bge-small-en-v1.5\"}"
+text ew_t_err_404       "{\"error\":\"not found\"}"
+text ew_t_get_health    "GET /health"
+text ew_t_post_embed    "POST /embed"
+text ew_t_j_text_key    "\"text\""
+text ew_t_j_emb_pre     "{\"modelId\":\"native-om2-bert\",\"embedding\":["
+text ew_t_j_emb_suf     "]}"
+text ew_t_b_hdr         "REAL_WEIGHT_COSINE pair_ab="
+text ew_t_b_ac          " pair_ac="
+text ew_t_b_bc          " pair_bc="
+text ew_t_st_m1         "  synth_cos_same="
+text ew_t_st_m2         " synth_cos_diff="
+text ew_t_st_m3         " synth_wp_len="
+text ew_t_st_m4         " synth_norm_ok="
+text ew_t_st_m5         " unloaded_refused="
+text ew_t_st_m6         " safetensors_hdr_tensors="
+text ew_t_st_m7         " f16_1_0_bits="
+text ew_t_st_m8         " bf16_1_0_bits="
+
+text ew_t_st_json       "{\"__metadata__\":{\"format\":\"pt\"},\"emb\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]}}"
+
+global ew_cli_w         uchar 4096
+global ew_cli_wl        ulong 1
+global ew_cli_v         uchar 4096
+global ew_cli_vl        ulong 1
+global ew_cli_port      ulong 1
+global ew_tok_ids       ulong 512
+global ew_vec_a         f32 1024
+global ew_vec_b         f32 1024
+global ew_vec_c         f32 1024
+global ew_http_req      uchar 65536
+global ew_http_res      uchar 65536
+global ew_http_body     uchar 65536
+global ew_ipc_buf       uchar 4096
+global ew_addr          uchar 16
+global ew_num_buf       uchar 32
+global ew_st_sfbuf      uchar 256
+global ew_ld_tmp_v      uchar *
+global ew_ld_tmp_vcap   ulong 1
+global ew_emb_qtxt      uchar 4096
+global ew_emb_qlen      ulong 1
+
+fn ew_wr_bytes s view uchar * n ulong to void
+  if gt n 0
+    k = write 1 s 0 n
+  end
+end
+
+fn ew_wr_u64 v ulong to void
+  if eq v 0
+    put ew_num_buf 0 48
+    k = write 1 ew_num_buf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put ew_num_buf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  ob = new uchar 24 0
+  for i ulong n bound 24
+    put ob i get ew_num_buf sub sub n 1 i
+  end
+  k = write 1 ob 0 n
+end
+
+note Print f64 rounded to 4 decimal places (e.g. 0.9123 or -0.1456)
+fn ew_wr_f64_4 v f64 to void
+  x = v
+  if lt x 0.0f64
+    put ew_num_buf 0 45
+    k = write 1 ew_num_buf 0 1
+    x = sub 0.0f64 x
+  end
+  scaled = ulong add mul x 10000.0f64 0.5f64
+  ip = div scaled 10000
+  fp = rem scaled 10000
+  ew_wr_u64 ip
+  put ew_num_buf 0 46
+  k = write 1 ew_num_buf 0 1
+  put ew_num_buf 0 uchar add 48 rem div fp 1000 10
+  put ew_num_buf 1 uchar add 48 rem div fp 100 10
+  put ew_num_buf 2 uchar add 48 rem div fp 10 10
+  put ew_num_buf 3 uchar add 48 rem fp 10
+  k = write 1 ew_num_buf 0 4
+end
+
+note Append u32 LE to ew_ipc_buf
+fn ew_ipc_put_u32 off ulong v ulong to void
+  put ew_ipc_buf off uchar and v 255
+  put ew_ipc_buf add off 1 uchar and shr v 8 255
+  put ew_ipc_buf add off 2 uchar and shr v 16 255
+  put ew_ipc_buf add off 3 uchar and shr v 24 255
+end
+
+fn ew_ipc_get_u32 off ulong to ulong
+  b0 = ulong get ew_ipc_buf off
+  b1 = ulong get ew_ipc_buf add off 1
+  b2 = ulong get ew_ipc_buf add off 2
+  b3 = ulong get ew_ipc_buf add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+note Binary IPC frame OMEM01:
+note   [0..6)="OMEM01" [6..7)=ver(1) [7..8)=kind(1=req,2=ok_resp,3=err_resp)
+note   [8..12)=status [12..16)=payload_len [16..16+payload_len)=payload
+fn ew_ipc_encode_req text_s view uchar * tl ulong to ulong
+  for i ulong 6
+    put ew_ipc_buf i get ew_magic_ipc i
+  end
+  put ew_ipc_buf 6 1
+  put ew_ipc_buf 7 1
+  ew_ipc_put_u32 8 0
+  ew_ipc_put_u32 12 tl
+  lim = tl
+  if gt lim 4000
+    lim = 4000
+  end
+  for i ulong lim bound 4000
+    put ew_ipc_buf add 16 i get text_s i
+  end
+  ret add 16 lim
+end
+
+fn ew_ipc_check_frame flen ulong to ulong
+  if lt flen 16
+    ret 1
+  end
+  for i ulong 6
+    if ne get ew_ipc_buf i get ew_magic_ipc i
+      ret 2
+    end
+  end
+  if ne get ew_ipc_buf 6 1
+    ret 3
+  end
+  plen = ew_ipc_get_u32 12
+  if ne add 16 plen flen
+    ret 4
+  end
+  ret 0
+end
+
+fn ew_ipc_roundtrip_test to ulong
+  fl = ew_ipc_encode_req ew_t_p_a len ew_t_p_a
+  rc = ew_ipc_check_frame fl
+  if ne rc 0
+    ret rc
+  end
+  if ne get ew_ipc_buf 7 1
+    ret 5
+  end
+  plen = ew_ipc_get_u32 12
+  if ne plen len ew_t_p_a
+    ret 6
+  end
+  for i ulong plen bound 64
+    if ne get ew_ipc_buf add 16 i get ew_t_p_a i
+      ret 7
+    end
+  end
+  note Negative control: corrupt magic byte must fail check
+  put ew_ipc_buf 0 88
+  if eq ew_ipc_check_frame fl 0
+    ret 8
+  end
+  ret 0
+end
+
+fn ew_arg_eq idx ulong s view uchar * to bool
+  b = new uchar 4096 0
+  al = argread idx b 0 4096
+  if lt al 0
+    ret false
+  end
+  if ne ulong al len s
+    ret false
+  end
+  for i ulong len s bound 4096
+    if ne get b i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ew_parse_u64_arg idx ulong to ulong
+  b = new uchar 64 0
+  al = argread idx b 0 64
+  if le al 0
+    ret 0
+  end
+  v = ulong 0
+  for i ulong ulong al bound 32
+    c = get b i
+    if lt c 48
+      ret 0
+    end
+    if gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn ew_load_vocab_file path view uchar * pl ulong to ulong
+  fd = fopen path 0 pl RZ_O_RDONLY 0
+  if lt fd 0
+    ret 0
+  end
+  sz = fseek int fd 0 2
+  if le sz 0
+    zc = fclose int fd
+    ret 0
+  end
+  zr = fseek int fd 0 0
+  usz = ulong sz
+  if gt usz 4194304
+    zc = fclose int fd
+    ret 0
+  end
+  if lt get ew_ld_tmp_vcap 0 usz
+    e = enlarge ew_ld_tmp_v usz
+    if lt e 0
+      zc = fclose int fd
+      ret 0
+    end
+    put ew_ld_tmp_vcap 0 usz
+  end
+  got = ulong 0
+  while lt got usz bound 1024
+    k = read int fd ew_ld_tmp_v got sub usz got
+    if le k 0
+      break
+    end
+    got = add got ulong k
+  end
+  zc = fclose int fd
+  ret ew_wp_load_vocab_bytes_global got
+end
+
+fn ew_wp_load_vocab_bytes_global n ulong to ulong
+  ew_wp_init
+  p = ulong 0
+  while lt p n bound 4194304
+    st = p
+    while lt p n bound 4194304
+      if eq get ew_ld_tmp_v p 10
+        break
+      end
+      p = add p 1
+    end
+    el = p
+    if gt el st
+      if eq get ew_ld_tmp_v sub el 1 13
+        el = sub el 1
+      end
+    end
+    wl = sub el st
+    if gt wl 512
+      wl = 512
+    end
+    id = get ew_wp_cnt 0
+    if lt id 65535
+      ew_wp_ens_toks add id 1
+      bo = get ew_wp_blen 0
+      ew_wp_ens_bytes add bo wl
+      for i ulong wl bound 512
+        put ew_wp_bytes add bo i get ew_ld_tmp_v add st i
+      end
+      put ew_wp_blen 0 add bo wl
+      put ew_wp_off id bo
+      put ew_wp_len id wl
+      put ew_wp_cnt 0 add id 1
+      h = ew_wp_hash_arena bo wl
+      slot = and h EW_WP_MASK
+      for step ulong 64 bound 64
+        if eq get ew_wp_ht slot 0
+          put ew_wp_ht slot add id 1
+          break
+        end
+        slot = and add slot 1 EW_WP_MASK
+      end
+    end
+    if lt p n
+      p = add p 1
+    end
+  end
+  if gt get ew_wp_cnt 0 0
+    put ew_wp_ready 0 1
+  end
+  ret get ew_wp_cnt 0
+end
+
+note Load OMBG01 weights + vocab from ew_cli_w / ew_cli_v if provided
+fn ew_try_load_cli to bool
+  if eq get ew_cli_wl 0 0
+    ret false
+  end
+  if eq get ew_cli_vl 0 0
+    ret false
+  end
+  wp = new uchar 4096 0
+  wl = get ew_cli_wl 0
+  for i ulong wl bound 4096
+    put wp i get ew_cli_w i
+  end
+  vp = new uchar 4096 0
+  vl = get ew_cli_vl 0
+  for i ulong vl bound 4096
+    put vp i get ew_cli_v i
+  end
+  rc = ew_load_ombg01_file wp wl
+  if ne rc 0
+    ret false
+  end
+  nv = ew_load_vocab_file vp vl
+  if eq nv 0
+    put ew_cfg 11 0
+    ret false
+  end
+  ret true
+end
+
+note Self-test for synthetic forward engine, WordPiece, loader header checks, and missing-weights refusal.
+fn ew_run_self_test to int
+  note 1. Missing-weights refusal check (unloaded state must refuse ew_forward)
+  ew_cfg_bge_base
+  ids_l = new ulong 8 0
+  put ids_l 0 101
+  put ids_l 1 102
+  rc_unld = ew_forward ids_l 2
+  unld_ok = ulong 0
+  if ne rc_unld 0
+    unld_ok = 1
+  end
+  if eq unld_ok 0
+    ret 10
+  end
+  note 2. Safetensors header parser check
+  sfbuf = new uchar 256 0
+  hlen = ulong len ew_t_st_json
+  put sfbuf 0 uchar and hlen 255
+  put sfbuf 1 uchar and shr hlen 8 255
+  for i ulong 6
+    put sfbuf add 2 i 0
+  end
+  for i ulong hlen bound 200
+    put sfbuf add 8 i get ew_t_st_json i
+  end
+  sf_hl = ew_safetensors_hdr_len sfbuf add 8 hlen
+  sf_nt = ew_safetensors_count_tensors sfbuf sf_hl
+  if ne sf_nt 1
+    ret 11
+  end
+  note 3. F16 / BF16 1.0 decoding checks (F16 0x3c00 -> F32 0x3f800000; BF16 0x3f80 -> F32 0x3f800000)
+  f16_bits = ulong bitcast uint ew_f16_to_f32 15360
+  bf16_bits = ulong bitcast uint ew_bf16_to_f32 16256
+  if ne f16_bits 1065353216
+    ret 12
+  end
+  if ne bf16_bits 1065353216
+    ret 13
+  end
+  note 4. WordPiece tokenizer check
+  nv = ew_wp_load_vocab_bytes ew_t_vocab_synth len ew_t_vocab_synth
+  if lt nv 10
+    ret 14
+  end
+  sl = ew_wp_tokenize ew_t_p_a len ew_t_p_a ids_l 8
+  if lt sl 4
+    ret 15
+  end
+  note 5. Tiny synthetic BERT forward pass (strictly unit test of math & graph)
+  ew_cfg_tiny_test
+  if ne ew_fill_synthetic_tiny_test 0
+    ret 16
+  end
+  ids_a = new ulong 4 0
+  put ids_a 0 2
+  put ids_a 1 4
+  put ids_a 2 5
+  put ids_a 3 3
+  ids_b = new ulong 4 0
+  put ids_b 0 2
+  put ids_b 1 10
+  put ids_b 2 11
+  put ids_b 3 3
+  rc1 = ew_forward ids_a 4
+  if ne rc1 0
+    ret 17
+  end
+  va = new f32 16 0.0f32
+  vb = new f32 16 0.0f32
+  for i ulong 8
+    put va i get ew_out_vec i
+  end
+  note Verify L2 norm approx 1.0
+  ss = 0.0f64
+  for i ulong 8
+    vv = f64 get va i
+    ss = fma vv vv ss
+  end
+  nrm = fsqrt ss
+  norm_ok = ulong 0
+  if gt nrm 0.999f64
+    if lt nrm 1.001f64
+      norm_ok = 1
+    end
+  end
+  if eq norm_ok 0
+    ret 18
+  end
+  cos_same = ew_cosine_f32 va va 8
+  rc2 = ew_forward ids_b 4
+  if ne rc2 0
+    ret 19
+  end
+  for i ulong 8
+    put vb i get ew_out_vec i
+  end
+  cos_diff = ew_cosine_f32 va vb 8
+  if lt cos_same 0.999f64
+    ret 20
+  end
+  note 6. Verify OMEM01 IPC round-trip & negative control
+  if ne ew_ipc_roundtrip_test 0
+    ret 21
+  end
+  ew_wr_bytes ew_t_st_hdr len ew_t_st_hdr
+  ew_wr_bytes ew_t_st_m1 len ew_t_st_m1
+  ew_wr_f64_4 cos_same
+  ew_wr_bytes ew_t_st_m2 len ew_t_st_m2
+  ew_wr_f64_4 cos_diff
+  ew_wr_bytes ew_t_st_m3 len ew_t_st_m3
+  ew_wr_u64 sl
+  ew_wr_bytes ew_t_st_m4 len ew_t_st_m4
+  ew_wr_u64 norm_ok
+  ew_wr_bytes ew_t_st_m5 len ew_t_st_m5
+  ew_wr_u64 unld_ok
+  ew_wr_bytes ew_t_st_m6 len ew_t_st_m6
+  ew_wr_u64 sf_nt
+  ew_wr_bytes ew_t_st_m7 len ew_t_st_m7
+  ew_wr_u64 f16_bits
+  ew_wr_bytes ew_t_st_m8 len ew_t_st_m8
+  ew_wr_u64 bf16_bits
+  ew_wr_bytes ew_t_nl len ew_t_nl
+  ret 0
+end
+
+fn ew_embed_copy_out dst edit f32 * dim ulong to void
+  for i ulong dim bound 1024
+    put dst i get ew_out_vec i
+  end
+end
+
+fn ew_run_bench_pairs to int
+  if not ew_try_load_cli
+    ew_wr_bytes ew_t_miss_msg len ew_t_miss_msg
+    ret EW_EXIT_MISSING_WEIGHTS
+  end
+  if ne get ew_cfg 10 EW_MODE_REAL_WEIGHT
+    ew_wr_bytes ew_t_miss_msg len ew_t_miss_msg
+    ret EW_EXIT_MISSING_WEIGHTS
+  end
+  h = get ew_cfg 0
+  if gt h 1024
+    ret 2
+  end
+  ids_l = new ulong 512 0
+  va = new f32 1024 0.0f32
+  vb = new f32 1024 0.0f32
+  vc = new f32 1024 0.0f32
+  na = ew_wp_tokenize ew_t_p_a len ew_t_p_a ids_l get ew_cfg 6
+  if ne ew_forward ids_l na 0
+    ret 3
+  end
+  ew_embed_copy_out va h
+  nb = ew_wp_tokenize ew_t_p_b len ew_t_p_b ids_l get ew_cfg 6
+  if ne ew_forward ids_l nb 0
+    ret 4
+  end
+  ew_embed_copy_out vb h
+  nc = ew_wp_tokenize ew_t_p_c len ew_t_p_c ids_l get ew_cfg 6
+  if ne ew_forward ids_l nc 0
+    ret 5
+  end
+  ew_embed_copy_out vc h
+  cab = ew_cosine_f32 va vb h
+  cac = ew_cosine_f32 va vc h
+  cbc = ew_cosine_f32 vb vc h
+  ew_wr_bytes ew_t_b_hdr len ew_t_b_hdr
+  ew_wr_f64_4 cab
+  ew_wr_bytes ew_t_b_ac len ew_t_b_ac
+  ew_wr_f64_4 cac
+  ew_wr_bytes ew_t_b_bc len ew_t_b_bc
+  ew_wr_f64_4 cbc
+  ew_wr_bytes ew_t_nl len ew_t_nl
+  ret 0
+end
+
+fn ew_http_prefix_eq rlen ulong pfx view uchar * to bool
+  pl = len pfx
+  if lt rlen pl
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get ew_http_req i get pfx i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ew_http_put_crlf ol ulong to ulong
+  put ew_http_res ol 13
+  put ew_http_res add ol 1 10
+  ret add ol 2
+end
+
+fn ew_http_put_t ol ulong s view uchar * to ulong
+  o = ol
+  for i ulong len s bound 256
+    put ew_http_res o get s i
+    o = add o 1
+  end
+  ret o
+end
+
+fn ew_http_send_all fd int hdr view uchar * body view uchar * bl ulong to void
+  ol = ew_http_put_t 0 hdr
+  ol = ew_http_put_crlf ol
+  ol = ew_http_put_t ol ew_t_http_hdrs
+  ol = ew_http_put_crlf ol
+  ol = ew_http_put_t ol ew_t_http_conn
+  ol = ew_http_put_crlf ol
+  ol = ew_http_put_t ol ew_t_http_cl
+  note Append Content-Length decimal
+  db = new uchar 24 0
+  dn = ulong 0
+  x = bl
+  if eq x 0
+    put db 0 48
+    dn = 1
+  else
+    while gt x 0 bound 24
+      put db dn uchar add 48 rem x 10
+      x = div x 10
+      dn = add dn 1
+    end
+  end
+  for i ulong dn bound 24
+    put ew_http_res ol get db sub sub dn 1 i
+    ol = add ol 1
+  end
+  ol = ew_http_put_crlf ol
+  ol = ew_http_put_crlf ol
+  for i ulong bl bound 60000
+    put ew_http_res ol get body i
+    ol = add ol 1
+  end
+  k = send fd ew_http_res 0 ol 0
+end
+
+note Extract JSON string value for key "\"text\"" from HTTP body ew_http_req[0..rlen) into ew_emb_qtxt.
+fn ew_extract_json_text rlen ulong to ulong
+  put ew_emb_qlen 0 0
+  note Find header/body split "\r\n\r\n"
+  boff = ulong 0
+  if ge rlen 4
+    lim_h = sub rlen 3
+    for i ulong lim_h bound 65536
+      if eq get ew_http_req i 13
+        if eq get ew_http_req add i 1 10
+          if eq get ew_http_req add i 2 13
+            if eq get ew_http_req add i 3 10
+              boff = add i 4
+              break
+            end
+          end
+        end
+      end
+    end
+  end
+  if eq boff 0
+    ret 0
+  end
+  klen = ulong len ew_t_j_text_key
+  if lt sub rlen boff add klen 3
+    ret 0
+  end
+  kpos = ulong 0
+  found = false
+  lim_k = sub rlen add klen 2
+  p = boff
+  while lt p lim_k bound 65536
+    ok = true
+    for j ulong klen bound 16
+      if ne get ew_http_req add p j get ew_t_j_text_key j
+        ok = false
+        break
+      end
+    end
+    if ok
+      kpos = add p klen
+      found = true
+      break
+    end
+    p = add p 1
+  end
+  if not found
+    ret 0
+  end
+  while lt kpos rlen bound 128
+    c = get ew_http_req kpos
+    if eq c 34
+      kpos = add kpos 1
+      break
+    end
+    kpos = add kpos 1
+  end
+  ol = ulong 0
+  while lt kpos rlen bound 4096
+    c = get ew_http_req kpos
+    if eq c 34
+      break
+    end
+    if eq c 92
+      kpos = add kpos 1
+      if ge kpos rlen
+        break
+      end
+      c = get ew_http_req kpos
+    end
+    if lt ol 4095
+      put ew_emb_qtxt ol c
+      ol = add ol 1
+    end
+    kpos = add kpos 1
+  end
+  put ew_emb_qlen 0 ol
+  ret ol
+end
+
+fn ew_append_f32_4 off ulong v f32 to ulong
+  tmp = new uchar 16 0
+  o = off
+  x = f64 v
+  if lt x 0.0f64
+    put ew_http_body o 45
+    o = add o 1
+    x = sub 0.0f64 x
+  end
+  sc = ulong add mul x 10000.0f64 0.5f64
+  ip = div sc 10000
+  fp = rem sc 10000
+  if eq ip 0
+    put ew_http_body o 48
+    o = add o 1
+  else
+    tn = ulong 0
+    tx = ip
+    while gt tx 0 bound 16
+      put tmp tn uchar add 48 rem tx 10
+      tx = div tx 10
+      tn = add tn 1
+    end
+    for i ulong tn bound 16
+      put ew_http_body o get tmp sub sub tn 1 i
+      o = add o 1
+    end
+  end
+  put ew_http_body o 46
+  o = add o 1
+  put ew_http_body o uchar add 48 rem div fp 1000 10
+  put ew_http_body add o 1 uchar add 48 rem div fp 100 10
+  put ew_http_body add o 2 uchar add 48 rem div fp 10 10
+  put ew_http_body add o 3 uchar add 48 rem fp 10
+  ret add o 4
+end
+
+fn ew_handle_post_embed cfd int url ulong to void
+  if eq get ew_cfg 11 0
+    ew_http_send_all cfd ew_t_http_503 ew_t_err_503 len ew_t_err_503
+    ret
+  end
+  ql = ew_extract_json_text url
+  if eq ql 0
+    ew_http_send_all cfd ew_t_http_404 ew_t_err_404 len ew_t_err_404
+    ret
+  end
+  q_loc = new uchar 4096 0
+  for i ulong ql bound 4096
+    put q_loc i get ew_emb_qtxt i
+  end
+  ids_l = new ulong 512 0
+  sl = ew_wp_tokenize q_loc ql ids_l get ew_cfg 6
+  rc = ew_forward ids_l sl
+  if ne rc 0
+    ew_http_send_all cfd ew_t_http_503 ew_t_err_503 len ew_t_err_503
+    ret
+  end
+  bl = ulong 0
+  for i ulong len ew_t_j_emb_pre bound 128
+    put ew_http_body bl get ew_t_j_emb_pre i
+    bl = add bl 1
+  end
+  dim = get ew_out_dim 0
+  for i ulong dim bound 1024
+    if gt i 0
+      put ew_http_body bl 44
+      bl = add bl 1
+    end
+    bl = ew_append_f32_4 bl get ew_out_vec i
+  end
+  for i ulong len ew_t_j_emb_suf bound 16
+    put ew_http_body bl get ew_t_j_emb_suf i
+    bl = add bl 1
+  end
+  b_loc = new uchar 16384 0
+  for i ulong bl bound 16384
+    put b_loc i get ew_http_body i
+  end
+  ew_http_send_all cfd ew_t_http_200 b_loc bl
+end
+
+fn ew_run_serve to int
+  ok_w = ew_try_load_cli
+  port = get ew_cli_port 0
+  if eq port 0
+    port = EW_DEFAULT_PORT
+  end
+  sfd = socknew 2 RZ_SOCK_STREAM_CLOEXEC 0
+  if lt sfd 0
+    ret 30
+  end
+  one = new uchar 4 0
+  put one 0 1
+  zs = sockopt int sfd 1 2 one 0 4
+  put ew_addr 0 2
+  put ew_addr 1 0
+  put ew_addr 2 uchar and shr port 8 255
+  put ew_addr 3 uchar and port 255
+  put ew_addr 4 127
+  put ew_addr 5 0
+  put ew_addr 6 0
+  put ew_addr 7 1
+  for i ulong 8
+    put ew_addr add 8 i 0
+  end
+  br = bind int sfd ew_addr 0 16
+  if lt br 0
+    zc = fclose int sfd
+    ret 31
+  end
+  lr = listen int sfd 64
+  if lt lr 0
+    zc = fclose int sfd
+    ret 32
+  end
+  while true bound 1000000
+    cfd = accept int sfd RZ_SOCK_CLOEXEC
+    if lt cfd 0
+      continue
+    end
+    w = waitio int cfd RZ_POLLIN 2000000000
+    if gt w 0
+      rn = recv int cfd ew_http_req 0 65535 0
+      if gt rn 0
+        url = ulong rn
+        if ew_http_prefix_eq url ew_t_get_health
+          if eq get ew_cfg 11 1
+            ew_http_send_all int cfd ew_t_http_200 ew_t_health_ok len ew_t_health_ok
+          else
+            ew_http_send_all int cfd ew_t_http_200 ew_t_health_unld len ew_t_health_unld
+          end
+        else
+          if ew_http_prefix_eq url ew_t_post_embed
+            ew_handle_post_embed int cfd url
+          else
+            ew_http_send_all int cfd ew_t_http_404 ew_t_err_404 len ew_t_err_404
+          end
+        end
+      end
+    end
+    zc = fclose int cfd
+  end
+  ret 0
+end
+
+fn main to int
+  ew_cfg_bge_base
+  put ew_cli_wl 0 0
+  put ew_cli_vl 0 0
+  put ew_cli_port 0 EW_DEFAULT_PORT
+  ac = argcnt
+  if lt ac 2
+    ret ew_run_self_test
+  end
+  if ew_arg_eq 1 ew_t_cmd_st
+    ret ew_run_self_test
+  end
+  if ew_arg_eq 1 ew_t_cmd_ipc
+    rc = ew_ipc_roundtrip_test
+    if ne rc 0
+      ret int rc
+    end
+    ew_wr_bytes ew_t_st_ipc len ew_t_st_ipc
+    ret 0
+  end
+  i = ulong 2
+  while lt i ulong ac bound 64
+    if ew_arg_eq i ew_t_opt_port
+      if lt add i 1 ulong ac
+        put ew_cli_port 0 ew_parse_u64_arg add i 1
+        i = add i 2
+        continue
+      end
+    end
+    if ew_arg_eq i ew_t_opt_w
+      if lt add i 1 ulong ac
+        al = argread add i 1 ew_cli_w 0 4096
+        if gt al 0
+          put ew_cli_wl 0 ulong al
+        end
+        i = add i 2
+        continue
+      end
+    end
+    if ew_arg_eq i ew_t_opt_v
+      if lt add i 1 ulong ac
+        al = argread add i 1 ew_cli_v 0 4096
+        if gt al 0
+          put ew_cli_vl 0 ulong al
+        end
+        i = add i 2
+        continue
+      end
+    end
+    i = add i 1
+  end
+  if ew_arg_eq 1 ew_t_cmd_bench
+    ret ew_run_bench_pairs
+  end
+  if ew_arg_eq 1 ew_t_cmd_serve
+    ret ew_run_serve
+  end
+  ret ew_run_self_test
+end
