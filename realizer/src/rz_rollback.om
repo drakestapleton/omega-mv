@@ -1,0 +1,1165 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Lossless rollback verification and read-only shadow-corpus parity guard.
+note Ported from cortex.git branch codex/si-v3-1217 (1cc840b: om/recover.om,
+note om/recovery_freeze.om, tests/shadow/reads.om) for unified CXLOG001 (ops 1..14).
+note Read-only on source files; never truncates or mutates live logs.
+
+const RZ_RB_OK               ulong 0
+const RZ_RB_ERR_ARGS         ulong 64
+const RZ_RB_ERR_LIMIT        ulong 65
+const RZ_RB_ERR_IO           ulong 66
+const RZ_RB_ERR_HDR          ulong 67
+const RZ_RB_ERR_FRAME        ulong 68
+const RZ_RB_ERR_ORDER        ulong 69
+const RZ_RB_ERR_CRC          ulong 70
+const RZ_RB_ERR_TRANSCRIPT   ulong 71
+const RZ_RB_ERR_STATUS       ulong 72
+const RZ_RB_ERR_NO_MATCH     ulong 73
+const RZ_RB_ERR_PIN          ulong 74
+const RZ_RB_ERR_MONOTONIC    ulong 75
+const RZ_RB_ERR_OP           ulong 76
+
+const RZ_RB_MAX_RECORDS      ulong 999999
+const RZ_RB_MAX_LINE         ulong 65536
+const RZ_RB_MAX_CORPUS       ulong 16777216
+const RZ_RB_MAX_OP           ulong 14
+
+text rz_rb_t_magic           "CXLOG001"
+text rz_rb_t_http            "HTTP/1.1 "
+text rz_rb_t_get             "GET"
+text rz_rb_t_head            "HEAD"
+text rz_rb_t_post            "POST"
+text rz_rb_t_health          "/health"
+text rz_rb_t_status          "/status"
+text rz_rb_t_find            "/api/cortex/get"
+text rz_rb_t_search          "/api/cortex/search"
+text rz_rb_t_recall          "/api/cortex/recall"
+text rz_rb_t_traverse        "/api/cortex/traverse"
+text rz_rb_t_a               "a"
+text rz_rb_t_ao              "ao"
+text rz_rb_t_aj              "aj"
+text rz_rb_t_ajo             "ajo"
+
+global rz_rb_inited          ulong 1
+global rz_rb_buf             uchar *
+global rz_rb_buf_len         ulong 1
+global rz_rb_sha_dig         uchar 32
+global rz_rb_sha_hex         uchar 64
+global rz_rb_nrec            ulong 1
+global rz_rb_op_counts       ulong 16
+global rz_rb_bad_off         ulong 1
+global rz_rb_last_pos        ulong 1
+global rz_rb_last_status     ulong 1
+global rz_rb_tabs            ulong 4
+global rz_rb_state           ulong 4
+global rz_rb_prev_counts     ulong 16
+global rz_rb_cur_counts      ulong 16
+global rz_rb_p_off           ulong 2
+global rz_rb_p_kind          ulong 2
+global rz_rb_p_status        ulong 2
+global rz_rb_p_next          ulong 2
+global rz_rb_p_matched       ulong 2
+global rz_rb_resp_a          uchar *
+global rz_rb_resp_al         ulong 1
+global rz_rb_resp_b          uchar *
+global rz_rb_resp_bl         ulong 1
+
+fn rz_rollback_init to void
+  if ne get rz_rb_inited 0 0
+    ret
+  end
+  er = enlarge rz_rb_buf 65536
+  er = enlarge rz_rb_resp_a 4096
+  er = enlarge rz_rb_resp_b 4096
+  put rz_rb_buf_len 0 0
+  put rz_rb_resp_al 0 0
+  put rz_rb_resp_bl 0 0
+  put rz_rb_nrec 0 0
+  put rz_rb_bad_off 0 0
+  put rz_rb_last_pos 0 0
+  put rz_rb_last_status 0 0
+  for i ulong 16
+    put rz_rb_op_counts i 0
+    put rz_rb_prev_counts i 0
+    put rz_rb_cur_counts i 0
+  end
+  put rz_rb_inited 0 1
+end
+
+fn rz_rb_ens_buf need ulong to void
+  if le need len rz_rb_buf
+    ret
+  end
+  cap = len rz_rb_buf
+  if eq cap 0
+    cap = 65536
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge rz_rb_buf cap
+  if lt er 0
+    exit 66
+  end
+end
+
+fn rz_rb_hex_eq64 a view uchar * b view uchar * to bool
+  for i ulong 64
+    va = rz_hex_val get a i
+    vb = rz_hex_val get b i
+    if ge va 16
+      ret false
+    end
+    if ne va vb
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rz_rollback_verify_crc32c buf view uchar * poff ulong plen ulong want_crc uint to bool
+  got = rz_crc32c buf poff plen
+  ret eq got want_crc
+end
+
+fn rz_rb_skip_str buf view uchar * pos ulong pend ulong req_nonnull bool to long
+  if gt add pos 4 pend
+    ret -1
+  end
+  sl = rz_le_u32 buf pos
+  p = add pos 4
+  if eq sl 4294967295
+    if req_nonnull
+      ret -1
+    end
+    ret long p
+  end
+  if gt add p sl pend
+    ret -1
+  end
+  ret long add p sl
+end
+
+fn rz_rb_check_f64 buf view uchar * pos ulong pend ulong to long
+  if gt add pos 8 pend
+    ret -1
+  end
+  bits = rz_le_u64 buf pos
+  if eq and bits 0x7ff0000000000000 0x7ff0000000000000
+    ret -1
+  end
+  ret long add pos 8
+end
+
+fn rz_rollback_check_op_bounds buf view uchar * poff ulong plen ulong to ulong
+  if eq plen 0
+    ret RZ_RB_ERR_FRAME
+  end
+  pend = add poff plen
+  op = ulong get buf poff
+  if or eq op 0 gt op RZ_RB_MAX_OP
+    ret RZ_RB_ERR_OP
+  end
+  p = add poff 1
+  if eq op 1
+    if gt add p 8 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 8
+    for k ulong 3
+      nx = rz_rb_skip_str buf p pend true
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    if ne p pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if eq op 2
+    if gt add p 16 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 16
+    for k ulong 8
+      req = true
+      if ge k 6
+        req = false
+      end
+      nx = rz_rb_skip_str buf p pend req
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    nf = rz_rb_check_f64 buf p pend
+    if lt nf 0
+      ret RZ_RB_ERR_FRAME
+    end
+    p = ulong nf
+    if gt add p 9 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    if gt ulong get buf add p 8 1
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 9
+    for k ulong 2
+      nx = rz_rb_skip_str buf p pend false
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    nx = rz_rb_skip_str buf p pend true
+    if lt nx 0
+      ret RZ_RB_ERR_FRAME
+    end
+    p = ulong nx
+    if lt p pend
+      nx = rz_rb_skip_str buf p pend false
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    if ne p pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if or eq op 3 or eq op 5 or eq op 6 eq op 7
+    nx = rz_rb_skip_str buf p pend true
+    if lt nx 0
+      ret RZ_RB_ERR_FRAME
+    end
+    if ne ulong nx pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if eq op 4
+    if gt add p 8 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 8
+    for k ulong 7
+      req = true
+      if ge k 5
+        req = false
+      end
+      nx = rz_rb_skip_str buf p pend req
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    nf = rz_rb_check_f64 buf p pend
+    if lt nf 0
+      ret RZ_RB_ERR_FRAME
+    end
+    p = ulong nf
+    nx = rz_rb_skip_str buf p pend false
+    if lt nx 0
+      ret RZ_RB_ERR_FRAME
+    end
+    p = ulong nx
+    if gt add p 1 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    if gt ulong get buf p 1
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 1
+    nx = rz_rb_skip_str buf p pend true
+    if lt nx 0
+      ret RZ_RB_ERR_FRAME
+    end
+    if ne ulong nx pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if eq op 8
+    if gt add p 168 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 168
+    for k ulong 3
+      nx = rz_rb_skip_str buf p pend false
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    if ne p pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if eq op 9
+    if gt add p 32 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 32
+    for k ulong 9
+      nx = rz_rb_skip_str buf p pend false
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    if ne p pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if eq op 10
+    if gt add p 32 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 32
+    for k ulong 6
+      nx = rz_rb_skip_str buf p pend false
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    if ne p pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if eq op 11
+    if gt add p 40 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 40
+    for k ulong 3
+      nx = rz_rb_skip_str buf p pend false
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    if ne p pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if eq op 12
+    for k ulong 5
+      nx = rz_rb_skip_str buf p pend false
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    if ne p pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if eq op 13
+    if lt plen 93
+      ret RZ_RB_ERR_FRAME
+    end
+    act = rz_le_u32 buf add p 32
+    md = rz_le_u32 buf add p 40
+    if or lt act 1 gt act 3
+      ret RZ_RB_ERR_FRAME
+    end
+    if or lt md 1 gt md 2
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 76
+    for k ulong 4
+      nx = rz_rb_skip_str buf p pend false
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    if ne p pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  if eq op 14
+    if gt add p 64 pend
+      ret RZ_RB_ERR_FRAME
+    end
+    p = add p 64
+    for k ulong 7
+      nx = rz_rb_skip_str buf p pend false
+      if lt nx 0
+        ret RZ_RB_ERR_FRAME
+      end
+      p = ulong nx
+    end
+    if ne p pend
+      ret RZ_RB_ERR_FRAME
+    end
+    ret RZ_RB_OK
+  end
+  ret RZ_RB_ERR_OP
+end
+
+fn rz_rollback_verify_bytes buf view uchar * blen ulong pin_hex view uchar * pin_len ulong to ulong
+  rz_rollback_init
+  put rz_rb_nrec 0 0
+  put rz_rb_bad_off 0 0
+  put rz_rb_last_pos 0 0
+  for i ulong 16
+    put rz_rb_op_counts i 0
+  end
+  if and ne pin_len 0 ne pin_len 64
+    put rz_rb_last_status 0 RZ_RB_ERR_ARGS
+    ret RZ_RB_ERR_ARGS
+  end
+  if lt blen 8
+    put rz_rb_last_status 0 RZ_RB_ERR_HDR
+    ret RZ_RB_ERR_HDR
+  end
+  for i ulong 8
+    if ne get buf i get rz_rb_t_magic i
+      put rz_rb_last_status 0 RZ_RB_ERR_HDR
+      ret RZ_RB_ERR_HDR
+    end
+  end
+  rz_sha256_b buf 0 blen
+  for i ulong 32
+    put rz_rb_sha_dig i get rz_dig i
+  end
+  for i ulong 64
+    put rz_rb_sha_hex i get rz_hex i
+  end
+  if eq pin_len 64
+    if not rz_rb_hex_eq64 rz_rb_sha_hex pin_hex
+      put rz_rb_last_status 0 RZ_RB_ERR_PIN
+      ret RZ_RB_ERR_PIN
+    end
+  end
+  pos = ulong 8
+  recs = ulong 0
+  while lt pos blen bound 4194304
+    if ge recs RZ_RB_MAX_RECORDS
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_LIMIT
+      ret RZ_RB_ERR_LIMIT
+    end
+    if gt add pos 8 blen
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_FRAME
+      ret RZ_RB_ERR_FRAME
+    end
+    plen = rz_le_u32 buf pos
+    want_crc = uint rz_le_u32 buf add pos 4
+    if eq plen 0
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_FRAME
+      ret RZ_RB_ERR_FRAME
+    end
+    if gt add add pos 8 plen blen
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_FRAME
+      ret RZ_RB_ERR_FRAME
+    end
+    poff = add pos 8
+    if not rz_rollback_verify_crc32c buf poff plen want_crc
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_CRC
+      ret RZ_RB_ERR_CRC
+    end
+    brc = rz_rollback_check_op_bounds buf poff plen
+    if ne brc RZ_RB_OK
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 brc
+      ret brc
+    end
+    op = ulong get buf poff
+    put rz_rb_op_counts op add get rz_rb_op_counts op 1
+    put rz_rb_op_counts 0 add get rz_rb_op_counts 0 1
+    recs = add recs 1
+    pos = add poff plen
+  end
+  if ne pos blen
+    put rz_rb_bad_off 0 pos
+    put rz_rb_last_status 0 RZ_RB_ERR_FRAME
+    ret RZ_RB_ERR_FRAME
+  end
+  rz_sha256_b buf 0 blen
+  if not rz_rb_hex_eq64 rz_hex rz_rb_sha_hex
+    put rz_rb_last_status 0 RZ_RB_ERR_PIN
+    ret RZ_RB_ERR_PIN
+  end
+  put rz_rb_nrec 0 recs
+  put rz_rb_last_pos 0 pos
+  put rz_rb_last_status 0 RZ_RB_OK
+  ret RZ_RB_OK
+end
+
+fn rz_rb_buf_le_u32 off ulong to ulong
+  b0 = ulong get rz_rb_buf off
+  b1 = ulong get rz_rb_buf add off 1
+  b2 = ulong get rz_rb_buf add off 2
+  b3 = ulong get rz_rb_buf add off 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn rz_rb_buf_crc32c off ulong n ulong to uint
+  rz_crc_init
+  c = uint 4294967295
+  for i ulong n bound 1073741824
+    idx = and xor c uint get rz_rb_buf add off i uint 255
+    c = xor shr c 8 get rz_crc_tab ulong idx
+  end
+  ret xor c uint 4294967295
+end
+
+fn rz_rb_sha256_buf n ulong to void
+  s = new uint 8 0
+  w = new uint 64 0
+  kt = new uint 64 0
+  p = new uchar 128 0
+  kinit kt
+  sha_iv s
+  nblk = shr n 6
+  for b ulong nblk bound 16777216
+    bo = shl b 6
+    for i ulong 64
+      put p i get rz_rb_buf add bo i
+    end
+    compress s w kt view p 0
+  end
+  rem_n = and n 63
+  rem_off = shl nblk 6
+  for i ulong 64
+    put p i 0
+  end
+  for i ulong rem_n bound 64
+    put p i get rz_rb_buf add rem_off i
+  end
+  sha_finish s w kt p rem_n n
+  for i ulong 8 unroll
+    v = ulong get s i
+    for j ulong 4 unroll
+      put rz_dig add mul i 4 j uchar and shr v sub 24 mul j 8 255
+    end
+  end
+  rz_sha256_dig_to_hex
+end
+
+fn rz_rb_verify_loaded blen ulong pin_hex view uchar * pin_len ulong to ulong
+  put rz_rb_nrec 0 0
+  put rz_rb_bad_off 0 0
+  put rz_rb_last_pos 0 0
+  for i ulong 16
+    put rz_rb_op_counts i 0
+  end
+  if and ne pin_len 0 ne pin_len 64
+    put rz_rb_last_status 0 RZ_RB_ERR_ARGS
+    ret RZ_RB_ERR_ARGS
+  end
+  if lt blen 8
+    put rz_rb_last_status 0 RZ_RB_ERR_HDR
+    ret RZ_RB_ERR_HDR
+  end
+  for i ulong 8
+    if ne get rz_rb_buf i get rz_rb_t_magic i
+      put rz_rb_last_status 0 RZ_RB_ERR_HDR
+      ret RZ_RB_ERR_HDR
+    end
+  end
+  rz_rb_sha256_buf blen
+  for i ulong 32
+    put rz_rb_sha_dig i get rz_dig i
+  end
+  for i ulong 64
+    put rz_rb_sha_hex i get rz_hex i
+  end
+  if eq pin_len 64
+    if not rz_rb_hex_eq64 rz_rb_sha_hex pin_hex
+      put rz_rb_last_status 0 RZ_RB_ERR_PIN
+      ret RZ_RB_ERR_PIN
+    end
+  end
+  pos = ulong 8
+  recs = ulong 0
+  while lt pos blen bound 4194304
+    if ge recs RZ_RB_MAX_RECORDS
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_LIMIT
+      ret RZ_RB_ERR_LIMIT
+    end
+    if gt add pos 8 blen
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_FRAME
+      ret RZ_RB_ERR_FRAME
+    end
+    plen = rz_rb_buf_le_u32 pos
+    want_crc = uint rz_rb_buf_le_u32 add pos 4
+    if eq plen 0
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_FRAME
+      ret RZ_RB_ERR_FRAME
+    end
+    if gt add add pos 8 plen blen
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_FRAME
+      ret RZ_RB_ERR_FRAME
+    end
+    poff = add pos 8
+    got_crc = rz_rb_buf_crc32c poff plen
+    if ne got_crc want_crc
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_CRC
+      ret RZ_RB_ERR_CRC
+    end
+    op = ulong get rz_rb_buf poff
+    if or eq op 0 gt op RZ_RB_MAX_OP
+      put rz_rb_bad_off 0 pos
+      put rz_rb_last_status 0 RZ_RB_ERR_OP
+      ret RZ_RB_ERR_OP
+    end
+    put rz_rb_op_counts op add get rz_rb_op_counts op 1
+    put rz_rb_op_counts 0 add get rz_rb_op_counts 0 1
+    recs = add recs 1
+    pos = add poff plen
+  end
+  if ne pos blen
+    put rz_rb_bad_off 0 pos
+    put rz_rb_last_status 0 RZ_RB_ERR_FRAME
+    ret RZ_RB_ERR_FRAME
+  end
+  rz_rb_sha256_buf blen
+  if not rz_rb_hex_eq64 rz_hex rz_rb_sha_hex
+    put rz_rb_last_status 0 RZ_RB_ERR_PIN
+    ret RZ_RB_ERR_PIN
+  end
+  put rz_rb_nrec 0 recs
+  put rz_rb_last_pos 0 pos
+  put rz_rb_last_status 0 RZ_RB_OK
+  ret RZ_RB_OK
+end
+
+fn rz_rollback_verify_snapshot path view uchar * pl ulong pin_hex view uchar * pin_len ulong to ulong
+  rz_rollback_init
+  if eq pl 0
+    ret RZ_RB_ERR_ARGS
+  end
+  fd = fopen path 0 pl RZ_O_RDONLY 0
+  if lt fd 0
+    ret RZ_RB_ERR_IO
+  end
+  n = ulong 0
+  while true bound 1048576
+    rz_rb_ens_buf add n 65536
+    nr = read int fd rz_rb_buf n 65536
+    if lt nr 0
+      zc = fclose int fd
+      ret RZ_RB_ERR_IO
+    end
+    if eq nr 0
+      break
+    end
+    n = add n ulong nr
+  end
+  zc = fclose int fd
+  put rz_rb_buf_len 0 n
+  ret rz_rb_verify_loaded n pin_hex pin_len
+end
+
+fn rz_rollback_check_monotonic prev_nrec ulong cur_nrec ulong to ulong
+  if lt cur_nrec prev_nrec
+    ret RZ_RB_ERR_MONOTONIC
+  end
+  ret RZ_RB_OK
+end
+
+fn rz_rollback_check_op_mono prev_c view ulong * cur_c view ulong * to ulong
+  for op ulong RZ_RB_MAX_OP
+    k = add op 1
+    if lt get cur_c k get prev_c k
+      ret RZ_RB_ERR_MONOTONIC
+    end
+  end
+  ret RZ_RB_OK
+end
+
+fn rz_rollback_verify_pair old_buf view uchar * old_len ulong new_buf view uchar * new_len ulong to ulong
+  rz_rollback_init
+  rc1 = rz_rollback_verify_bytes old_buf old_len rz_rb_sha_hex 0
+  if ne rc1 RZ_RB_OK
+    ret rc1
+  end
+  old_n = get rz_rb_nrec 0
+  for i ulong 16
+    put rz_rb_prev_counts i get rz_rb_op_counts i
+  end
+  rc2 = rz_rollback_verify_bytes new_buf new_len rz_rb_sha_hex 0
+  if ne rc2 RZ_RB_OK
+    ret rc2
+  end
+  new_n = get rz_rb_nrec 0
+  mrc = rz_rollback_check_monotonic old_n new_n
+  if ne mrc RZ_RB_OK
+    ret mrc
+  end
+  ret rz_rollback_check_op_mono rz_rb_prev_counts rz_rb_op_counts
+end
+
+note ---- Read-only shadow-corpus guard (ported from 1cc840b:tests/shadow/reads.om) ----
+fn rz_rb_span_is buf view uchar * a ulong b ulong word view uchar * to bool
+  if ne sub b a len word
+    ret false
+  end
+  for i ulong len word bound 64
+    if ne get buf add a i get word i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rz_rb_is_hex c uchar to bool
+  if and ge c 48 le c 57
+    ret true
+  end
+  if and ge c 65 le c 70
+    ret true
+  end
+  ret and ge c 97 le c 102
+end
+
+fn rz_rb_query_ok buf view uchar * a ulong b ulong to bool
+  enc = false
+  digits = ulong 0
+  for i ulong sub b a bound 65536
+    c = get buf add a i
+    if or lt c 33 gt c 126
+      ret false
+    end
+    if eq c 38
+      if and enc ne and digits 1 0
+        ret false
+      end
+      enc = false
+    else
+      if enc
+        if not rz_rb_is_hex c
+          ret false
+        end
+        digits = add digits 1
+      else
+        if eq c 126
+          enc = true
+          digits = 0
+        end
+      end
+    end
+  end
+  ret not and enc ne and digits 1 0
+end
+
+fn rz_rollback_shadow_check_query buf view uchar * a ulong b ulong form bool to bool
+  q = a
+  while lt q b bound 65536
+    if eq get buf q 63
+      break
+    end
+    q = add q 1
+  end
+  if form
+    if ne q b
+      ret false
+    end
+    ret or rz_rb_span_is buf a q rz_rb_t_search or rz_rb_span_is buf a q rz_rb_t_recall rz_rb_span_is buf a q rz_rb_t_traverse
+  end
+  if not or rz_rb_span_is buf a q rz_rb_t_find rz_rb_span_is buf a q rz_rb_t_search
+    ret false
+  end
+  if eq q b
+    ret true
+  end
+  ret rz_rb_query_ok buf add q 1 b
+end
+
+fn rz_rb_shadow_line buf view uchar * a ulong b ulong to bool
+  if or eq a b gt sub b a RZ_RB_MAX_LINE
+    ret false
+  end
+  ntabs = ulong 0
+  for i ulong sub b a bound 65536
+    p = add a i
+    c = get buf p
+    if eq c 9
+      if eq ntabs 4
+        ret false
+      end
+      put rz_rb_tabs ntabs p
+      ntabs = add ntabs 1
+    else
+      if or lt c 32 eq c 127
+        ret false
+      end
+    end
+  end
+  if ne ntabs 4
+    ret false
+  end
+  t = get rz_rb_tabs 0
+  if or eq t a gt sub t a 64
+    ret false
+  end
+  m = add t 1
+  u = get rz_rb_tabs 1
+  p = add u 1
+  q = get rz_rb_tabs 2
+  f = add q 1
+  g = get rz_rb_tabs 3
+  payload = add g 1
+  if rz_rb_span_is buf m u rz_rb_t_post
+    put rz_rb_state 1 1
+    if not or rz_rb_span_is buf f g rz_rb_t_aj rz_rb_span_is buf f g rz_rb_t_ajo
+      ret false
+    end
+    if ge payload b
+      ret false
+    end
+    if or ne get buf payload 123 ne get buf sub b 1 125
+      ret false
+    end
+    ret rz_rollback_shadow_check_query buf p q true
+  end
+  if not or rz_rb_span_is buf m u rz_rb_t_get rz_rb_span_is buf m u rz_rb_t_head
+    ret false
+  end
+  if ne payload b
+    ret false
+  end
+  auth = or rz_rb_span_is buf f g rz_rb_t_a rz_rb_span_is buf f g rz_rb_t_ao
+  if or rz_rb_span_is buf p q rz_rb_t_health rz_rb_span_is buf p q rz_rb_t_status
+    ret or auth eq f g
+  end
+  if not auth
+    ret false
+  end
+  put rz_rb_state 1 1
+  ret rz_rollback_shadow_check_query buf p q false
+end
+
+fn rz_rollback_shadow_check_corpus buf view uchar * clen ulong to ulong
+  rz_rollback_init
+  if or eq clen 0 ge clen RZ_RB_MAX_CORPUS
+    ret RZ_RB_ERR_LIMIT
+  end
+  rows = ulong 0
+  start = ulong 0
+  for i ulong clen bound 16777216
+    if eq get buf i 10
+      put rz_rb_state 1 0
+      if not rz_rb_shadow_line buf start i
+        ret RZ_RB_ERR_IO
+      end
+      rows = add rows 1
+      start = add i 1
+    end
+  end
+  if or ne start clen gt rows RZ_RB_MAX_RECORDS
+    ret RZ_RB_ERR_HDR
+  end
+  ret RZ_RB_OK
+end
+
+fn rz_rb_dec_at buf view uchar * blen ulong pos ulong sep uchar side ulong to bool
+  p = pos
+  v = ulong 0
+  for j ulong 9
+    if ge p blen
+      ret false
+    end
+    c = get buf p
+    if eq c sep
+      if eq p pos
+        ret false
+      end
+      put rz_rb_p_next side add p 1
+      put rz_rb_p_status side v
+      ret true
+    end
+    if or lt c 48 gt c 57
+      ret false
+    end
+    if and eq j 0 eq c 48
+      if ge add p 1 blen
+        ret false
+      end
+      if ne get buf add p 1 sep
+        ret false
+      end
+    end
+    v = add mul v 10 ulong sub c 48
+    p = add p 1
+  end
+  ret false
+end
+
+fn rz_rb_dec_a blen ulong pos ulong sep uchar to bool
+  p = pos
+  v = ulong 0
+  for j ulong 9
+    if ge p blen
+      ret false
+    end
+    c = get rz_rb_resp_a p
+    if eq c sep
+      if eq p pos
+        ret false
+      end
+      put rz_rb_p_next 0 add p 1
+      put rz_rb_p_status 0 v
+      ret true
+    end
+    if or lt c 48 gt c 57
+      ret false
+    end
+    if and eq j 0 eq c 48
+      if ge add p 1 blen
+        ret false
+      end
+      if ne get rz_rb_resp_a add p 1 sep
+        ret false
+      end
+    end
+    v = add mul v 10 ulong sub c 48
+    p = add p 1
+  end
+  ret false
+end
+
+fn rz_rb_dec_b blen ulong pos ulong sep uchar to bool
+  p = pos
+  v = ulong 0
+  for j ulong 9
+    if ge p blen
+      ret false
+    end
+    c = get rz_rb_resp_b p
+    if eq c sep
+      if eq p pos
+        ret false
+      end
+      put rz_rb_p_next 1 add p 1
+      put rz_rb_p_status 1 v
+      ret true
+    end
+    if or lt c 48 gt c 57
+      ret false
+    end
+    if and eq j 0 eq c 48
+      if ge add p 1 blen
+        ret false
+      end
+      if ne get rz_rb_resp_b add p 1 sep
+        ret false
+      end
+    end
+    v = add mul v 10 ulong sub c 48
+    p = add p 1
+  end
+  ret false
+end
+
+fn rz_rb_step_a blen ulong ix ulong to ulong
+  off = get rz_rb_p_off 0
+  if gt add off 20 blen
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if ne get rz_rb_resp_a off 35
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if not rz_rb_dec_a blen add off 1 32
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if ne get rz_rb_p_status 0 ix
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if not rz_rb_dec_a blen get rz_rb_p_next 0 10
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  sz = get rz_rb_p_status 0
+  base = get rz_rb_p_next 0
+  if or lt sz 16 gt sz RZ_RB_MAX_CORPUS
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if gt add base 13 blen
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  for i ulong len rz_rb_t_http bound 9
+    if ne get rz_rb_resp_a add base i get rz_rb_t_http i
+      ret RZ_RB_ERR_TRANSCRIPT
+    end
+  end
+  st_pos = add base 9
+  if not rz_rb_dec_a blen st_pos 32
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if ne get rz_rb_p_next 0 add st_pos 4
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  st_code = get rz_rb_p_status 0
+  if eq st_code 200
+    if ne get rz_rb_state 1 0
+      put rz_rb_p_matched 0 1
+    end
+  else
+    if not or eq st_code 400 or eq st_code 404 eq st_code 422
+      ret RZ_RB_ERR_STATUS
+    end
+  end
+  nxt = add base sz
+  if ge nxt blen
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if ne get rz_rb_resp_a nxt 10
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  put rz_rb_p_off 0 add nxt 1
+  ret RZ_RB_OK
+end
+
+fn rz_rb_step_b blen ulong ix ulong to ulong
+  off = get rz_rb_p_off 1
+  if gt add off 20 blen
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if ne get rz_rb_resp_b off 35
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if not rz_rb_dec_b blen add off 1 32
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if ne get rz_rb_p_status 1 ix
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if not rz_rb_dec_b blen get rz_rb_p_next 1 10
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  sz = get rz_rb_p_status 1
+  base = get rz_rb_p_next 1
+  if or lt sz 16 gt sz RZ_RB_MAX_CORPUS
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if gt add base 13 blen
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  for i ulong len rz_rb_t_http bound 9
+    if ne get rz_rb_resp_b add base i get rz_rb_t_http i
+      ret RZ_RB_ERR_TRANSCRIPT
+    end
+  end
+  st_pos = add base 9
+  if not rz_rb_dec_b blen st_pos 32
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if ne get rz_rb_p_next 1 add st_pos 4
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  st_code = get rz_rb_p_status 1
+  if eq st_code 200
+    if ne get rz_rb_state 1 0
+      put rz_rb_p_matched 1 1
+    end
+  else
+    if not or eq st_code 400 or eq st_code 404 eq st_code 422
+      ret RZ_RB_ERR_STATUS
+    end
+  end
+  nxt = add base sz
+  if ge nxt blen
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if ne get rz_rb_resp_b nxt 10
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  put rz_rb_p_off 1 add nxt 1
+  ret RZ_RB_OK
+end
+
+fn rz_rollback_set_resp_a buf view uchar * alen ulong to void
+  rz_rollback_init
+  if gt alen len rz_rb_resp_a
+    er = enlarge rz_rb_resp_a alen
+    if lt er 0
+      exit 66
+    end
+  end
+  for i ulong alen bound 16777216
+    put rz_rb_resp_a i get buf i
+  end
+  put rz_rb_resp_al 0 alen
+end
+
+fn rz_rollback_set_resp_b buf view uchar * blen ulong to void
+  rz_rollback_init
+  if gt blen len rz_rb_resp_b
+    er = enlarge rz_rb_resp_b blen
+    if lt er 0
+      exit 66
+    end
+  end
+  for i ulong blen bound 16777216
+    put rz_rb_resp_b i get buf i
+  end
+  put rz_rb_resp_bl 0 blen
+end
+
+fn rz_rollback_shadow_check_parity corpus view uchar * clen ulong to ulong
+  rz_rollback_init
+  alen = get rz_rb_resp_al 0
+  blen = get rz_rb_resp_bl 0
+  crc = rz_rollback_shadow_check_corpus corpus clen
+  if ne crc RZ_RB_OK
+    ret crc
+  end
+  put rz_rb_p_off 0 0
+  put rz_rb_p_off 1 0
+  put rz_rb_p_matched 0 0
+  put rz_rb_p_matched 1 0
+  rows = ulong 0
+  start = ulong 0
+  for i ulong clen bound 16777216
+    if eq get corpus i 10
+      put rz_rb_state 1 0
+      if not rz_rb_shadow_line corpus start i
+        ret RZ_RB_ERR_IO
+      end
+      r0 = rz_rb_step_a alen rows
+      if ne r0 RZ_RB_OK
+        ret r0
+      end
+      st0 = get rz_rb_p_status 0
+      r1 = rz_rb_step_b blen rows
+      if ne r1 RZ_RB_OK
+        ret r1
+      end
+      st1 = get rz_rb_p_status 1
+      if ne st0 st1
+        ret RZ_RB_ERR_STATUS
+      end
+      rows = add rows 1
+      start = add i 1
+    end
+  end
+  if or ne get rz_rb_p_off 0 alen ne get rz_rb_p_off 1 blen
+    ret RZ_RB_ERR_TRANSCRIPT
+  end
+  if or eq get rz_rb_p_matched 0 0 eq get rz_rb_p_matched 1 0
+    ret RZ_RB_ERR_NO_MATCH
+  end
+  ret RZ_RB_OK
+end
