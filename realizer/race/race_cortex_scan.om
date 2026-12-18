@@ -1,0 +1,527 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note realizer/race/race_cortex_scan.om
+note Workload B: Dynamic Cortex search/hash loop over variable CXLOG001 records.
+note NO PE JIT is permitted on Workload B (dynamic text records -> REFUSED_CLASS_POLICY).
+note Provides:
+note   1. rcs_run_scalar   : single-core X925 sequential scan (20 deterministic shards)
+note   2. rcs_run_20core   : 20-core Grace parallel shard scan (10x X925 + 10x A725, CoW zero-copy)
+note   3. rcs_run_mutant   : 1-bit query-token mutant (token 0 byte 0 xor 1) for ADMIT quarantine
+note   4. rcs_pe_policy_ok : always returns false (PE JIT forbidden on dynamic text class)
+note Requires sha256-om2.om (renamed finish->sha_finish, iv->sha_iv) linked ahead.
+
+const RCS_SHARDS   ulong 20
+const RCS_O_RDONLY int 0
+const RCS_W_X925   ulong 200
+const RCS_W_A725   ulong 100
+const RCS_WTOT     ulong 3000
+
+global rcs_buf     uchar *
+global rcs_blen    ulong 1
+global rcs_off     ulong *
+global rcs_rlen    ulong *
+global rcs_rop     uchar *
+global rcs_nrec    ulong 1
+global rcs_crc_tab uint 256
+global rcs_crc_ok  ulong 1
+
+global rcs_s_start ulong 20
+global rcs_s_end   ulong 20
+global rcs_s_hits  ulong 20
+global rcs_s_bytes ulong 20
+global rcs_s_sha   uchar 640
+global rcs_dig     uchar 32
+global rcs_hex     uchar 64
+global rcs_tot_hit ulong 1
+global rcs_tot_byt ulong 1
+
+global rcs_q0      uchar 16
+global rcs_q0l     ulong 1
+global rcs_q1      uchar 16
+global rcs_q1l     ulong 1
+global rcs_q2      uchar 16
+global rcs_q2l     ulong 1
+global rcs_q3      uchar 16
+global rcs_q3l     ulong 1
+
+global rcs_pids    long 20
+global rcs_rfds    int 20
+global rcs_pbuf    uchar 64
+global rcs_sum16   uchar 16
+global rcs_fold48  uchar 48
+global rcs_hch_b   uchar 16
+global rcs_sh_ctx  uchar 104
+
+text rcs_magic     "CXLOG001"
+text rcs_hexch     "0123456789abcdef"
+text rcs_t_q0      "cortex"
+text rcs_t_q1      "laminar"
+text rcs_t_q2      "omega"
+text rcs_t_q3      "evidentia"
+
+fn rcs_crc_init to void
+  if ne get rcs_crc_ok 0 0
+    ret
+  end
+  for i ulong 256
+    c = uint i
+    for j ulong 8
+      if ne and c 1 0
+        c = xor shr c 1 0x82f63b78
+      else
+        c = shr c 1
+      end
+    end
+    put rcs_crc_tab i c
+  end
+  put rcs_crc_ok 0 1
+end
+
+fn rcs_init_queries mutate_1bit bool to void
+  for i ulong len rcs_t_q0
+    b = get rcs_t_q0 i
+    if and mutate_1bit eq i 0
+      b = xor b 1
+    end
+    put rcs_q0 i b
+  end
+  put rcs_q0l 0 len rcs_t_q0
+  for i ulong len rcs_t_q1
+    put rcs_q1 i get rcs_t_q1 i
+  end
+  put rcs_q1l 0 len rcs_t_q1
+  for i ulong len rcs_t_q2
+    put rcs_q2 i get rcs_t_q2 i
+  end
+  put rcs_q2l 0 len rcs_t_q2
+  for i ulong len rcs_t_q3
+    put rcs_q3 i get rcs_t_q3 i
+  end
+  put rcs_q3l 0 len rcs_t_q3
+  for i ulong 16
+    put rcs_hch_b i get rcs_hexch i
+  end
+end
+
+fn rcs_pe_policy_allowed to bool
+  note Split-class racing invariant: PE JIT is strictly forbidden on Workload B dynamic text.
+  ret false
+end
+
+fn rcs_le_u32 o ulong to ulong
+  b0 = ulong get rcs_buf o
+  b1 = shl ulong get rcs_buf add o 1 8
+  b2 = shl ulong get rcs_buf add o 2 16
+  b3 = shl ulong get rcs_buf add o 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn rcs_ens_buf need ulong to void
+  if le need len rcs_buf
+    ret
+  end
+  cap = len rcs_buf
+  if eq cap 0
+    cap = 1048576
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge rcs_buf cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn rcs_ens_idx need ulong to void
+  if le need len rcs_off
+    ret
+  end
+  cap = len rcs_off
+  if eq cap 0
+    cap = 16384
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  e1 = enlarge rcs_off cap
+  e2 = enlarge rcs_rlen cap
+  e3 = enlarge rcs_rop cap
+  if or lt e1 0 or lt e2 0 lt e3 0
+    exit 67
+  end
+end
+
+fn rcs_build_shards to void
+  note Byte-weighted heterogeneous shard partitioning (matches per-record scan work capped at 4096 B).
+  n = get rcs_nrec 0
+  tot_w = ulong 0
+  for i ulong n bound 4194304
+    wl = get rcs_rlen i
+    if gt wl 4096
+      wl = 4096
+    end
+    tot_w = add tot_w add wl 64
+  end
+  idx = ulong 0
+  acc_w = ulong 0
+  cum_wt = ulong 0
+  for w ulong RCS_SHARDS
+    wt = RCS_W_X925
+    if lt rem w 10 5
+      wt = RCS_W_A725
+    end
+    cum_wt = add cum_wt wt
+    target_w = div mul tot_w cum_wt RCS_WTOT
+    put rcs_s_start w idx
+    if eq w 19
+      idx = n
+    else
+      while lt idx n bound 4194304
+        if ge acc_w target_w
+          break
+        end
+        wl = get rcs_rlen idx
+        if gt wl 4096
+          wl = 4096
+        end
+        acc_w = add acc_w add wl 64
+        idx = add idx 1
+      end
+    end
+    put rcs_s_end w idx
+  end
+end
+
+fn rcs_load_file path view uchar * plen ulong to bool
+  rcs_crc_init
+  rcs_init_queries false
+  er = enlarge rcs_buf 1048576
+  e1 = enlarge rcs_off 16384
+  e2 = enlarge rcs_rlen 16384
+  e3 = enlarge rcs_rop 16384
+  if or lt er 0 or lt e1 0 or lt e2 0 lt e3 0
+    ret false
+  end
+  fd = fopen path 0 plen RCS_O_RDONLY 0
+  if lt fd 0
+    ret false
+  end
+  tot = ulong 0
+  while true bound 65536
+    rcs_ens_buf add tot 262144
+    nr = read int fd rcs_buf tot 262144
+    if lt nr 0
+      zc = fclose int fd
+      ret false
+    end
+    if eq nr 0
+      break
+    end
+    tot = add tot ulong nr
+  end
+  zc = fclose int fd
+  put rcs_blen 0 tot
+  if lt tot 8
+    ret false
+  end
+  for i ulong 8
+    if ne get rcs_buf i get rcs_magic i
+      ret false
+    end
+  end
+  pos = ulong 8
+  nrec = ulong 0
+  while lt pos tot bound 4194304
+    if gt add pos 8 tot
+      break
+    end
+    rlen = rcs_le_u32 pos
+    if or eq rlen 0 gt add add pos 8 rlen tot
+      break
+    end
+    rcs_ens_idx add nrec 1
+    poff = add pos 8
+    put rcs_off nrec poff
+    put rcs_rlen nrec rlen
+    put rcs_rop nrec get rcs_buf poff
+    nrec = add nrec 1
+    pos = add poff rlen
+  end
+  put rcs_nrec 0 nrec
+  rcs_build_shards
+  ret true
+end
+
+fn rcs_lc b uchar to uchar
+  if and ge b 65 le b 90
+    ret uchar add b 32
+  end
+  ret b
+end
+
+fn rcs_match_tok poff ulong rlen ulong tok view uchar * tlen ulong to ulong
+  if or eq tlen 0 lt rlen tlen
+    ret 0
+  end
+  lim = add sub rlen tlen 1
+  if gt lim 4096
+    lim = 4096
+  end
+  t0 = get tok 0
+  for i ulong lim bound 4097
+    c = rcs_lc get rcs_buf add poff i
+    if eq c t0
+      ok = true
+      for j ulong tlen bound 16
+        if gt j 0
+          cj = rcs_lc get rcs_buf add add poff i j
+          if ne cj get tok j
+            ok = false
+            break
+          end
+        end
+      end
+      if ok
+        ret 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn rcs_rec_hashes poff ulong rlen ulong to ulong
+  note Computes CRC-32C in low 32 bits and folded FNV-1a 32 in high 32 bits.
+  crc = uint 0xffffffff
+  fnv = ulong 14695981039346656037
+  lim = rlen
+  if gt lim 4096
+    lim = 4096
+  end
+  for i ulong lim bound 4097
+    b = ulong get rcs_buf add poff i
+    idx = and xor ulong crc b 255
+    crc = xor shr crc 8 get rcs_crc_tab idx
+    fnv = mul xor fnv b 1099511628211
+  end
+  crc = xor crc 0xffffffff
+  fh = and xor fnv shr fnv 32 0xffffffff
+  ret or shl fh 32 ulong crc
+end
+
+fn rcs_wr_le32 buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn rcs_wr_le64 buf edit uchar * off ulong v ulong to void
+  rcs_wr_le32 buf off and v 0xffffffff
+  rcs_wr_le32 buf add off 4 shr v 32
+end
+
+fn rcs_rd_le64 buf view uchar * off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get buf add off i mul i 8
+  end
+  ret v
+end
+
+fn rcs_pin_core cpu ulong to void
+  m = new uchar 8 0
+  bi = div cpu 8
+  bit = rem cpu 8
+  put m bi uchar shl ulong 1 bit
+  r = cpuset 0 m 0 8
+end
+
+fn rcs_scan_shard w ulong dig_out edit uchar * to void
+  st = get rcs_s_start w
+  en = get rcs_s_end w
+  ctx = new uchar 104 0
+  sha256_init ctx
+  hits = ulong 0
+  byts = ulong 0
+  q0l = get rcs_q0l 0
+  q1l = get rcs_q1l 0
+  q2l = get rcs_q2l 0
+  q3l = get rcs_q3l 0
+  s16 = new uchar 16 0
+  cnt = sub en st
+  for k ulong cnt bound 4194304
+    r = add st k
+    poff = get rcs_off r
+    rlen = get rcs_rlen r
+    rop = ulong get rcs_rop r
+    m0 = rcs_match_tok poff rlen view rcs_q0 q0l
+    m1 = rcs_match_tok poff rlen view rcs_q1 q1l
+    m2 = rcs_match_tok poff rlen view rcs_q2 q2l
+    m3 = rcs_match_tok poff rlen view rcs_q3 q3l
+    hmask = or or m0 shl m1 1 or shl m2 2 shl m3 3
+    hits = add hits add add m0 m1 add m2 m3
+    byts = add byts rlen
+    hf = rcs_rec_hashes poff rlen
+    crc = and hf 0xffffffff
+    fh = shr hf 32
+    rcs_wr_le32 s16 0 r
+    rcs_wr_le32 s16 4 or rop shl hmask 8
+    rcs_wr_le32 s16 8 crc
+    rcs_wr_le32 s16 12 fh
+    sha256_update ctx view s16
+  end
+  d = new uchar 32 0
+  sha256_final ctx d
+  for i ulong 32
+    put dig_out i get d i
+  end
+  put rcs_s_hits w hits
+  put rcs_s_bytes w byts
+end
+
+fn rcs_fold_shards to void
+  ctx = new uchar 104 0
+  sha256_init ctx
+  f48 = new uchar 48 0
+  th = ulong 0
+  tb = ulong 0
+  for w ulong RCS_SHARDS
+    sh = get rcs_s_hits w
+    sb = get rcs_s_bytes w
+    th = add th sh
+    tb = add tb sb
+    rcs_wr_le64 f48 0 sh
+    rcs_wr_le64 f48 8 sb
+    so = mul w 32
+    for j ulong 32
+      put f48 add 16 j get rcs_s_sha add so j
+    end
+    sha256_update ctx view f48
+  end
+  d = new uchar 32 0
+  sha256_final ctx d
+  for i ulong 32
+    put rcs_dig i get d i
+  end
+  put rcs_tot_hit 0 th
+  put rcs_tot_byt 0 tb
+  for i ulong 32
+    b = ulong get rcs_dig i
+    put rcs_hex mul i 2 get rcs_hch_b shr b 4
+    put rcs_hex add mul i 2 1 get rcs_hch_b and b 15
+  end
+end
+
+fn rcs_run_scalar mutate_1bit bool to ulong
+  rcs_init_queries mutate_1bit
+  rcs_pin_core 5
+  sd = new uchar 32 0
+  t0 = monons
+  for w ulong RCS_SHARDS
+    rcs_scan_shard w sd
+    so = mul w 32
+    for j ulong 32
+      put rcs_s_sha add so j get sd j
+    end
+  end
+  rcs_fold_shards
+  t1 = monons
+  if le t1 t0
+    ret 1
+  end
+  ret ulong sub t1 t0
+end
+
+fn rcs_get_i32 b view uchar * off ulong to int
+  b0 = uint get b off
+  b1 = shl uint get b add off 1 8
+  b2 = shl uint get b add off 2 16
+  b3 = shl uint get b add off 3 24
+  ret int or or b0 b1 or b2 b3
+end
+
+fn rcs_write_all fd int buf view uchar * n ulong to void
+  off = ulong 0
+  while lt off n bound 64
+    nw = write fd buf off sub n off
+    if le nw 0
+      break
+    end
+    off = add off ulong nw
+  end
+end
+
+fn rcs_read_all fd int buf edit uchar * n ulong to bool
+  off = ulong 0
+  while lt off n bound 64
+    nr = read fd buf off sub n off
+    if le nr 0
+      ret false
+    end
+    off = add off ulong nr
+  end
+  ret true
+end
+
+fn rcs_worker_child w ulong wfd int to void
+  rcs_pin_core w
+  sd = new uchar 32 0
+  f48 = new uchar 48 0
+  rcs_scan_shard w sd
+  rcs_wr_le64 f48 0 get rcs_s_hits w
+  rcs_wr_le64 f48 8 get rcs_s_bytes w
+  for j ulong 32
+    put f48 add 16 j get sd j
+  end
+  rcs_write_all wfd view f48 48
+  zc2 = fclose wfd
+  exit 0
+end
+
+fn rcs_run_20core mutate_1bit bool to ulong
+  rcs_init_queries mutate_1bit
+  pf = new uchar 8 0
+  ws = new uchar 8 0
+  t0 = monons
+  for w ulong RCS_SHARDS
+    rp = pipefds pf 0 8 0
+    if ne rp 0
+      exit 67
+    end
+    rfd = rcs_get_i32 pf 0
+    wfd = rcs_get_i32 pf 4
+    pid = fork
+    if lt pid 0
+      exit 67
+    end
+    if eq pid 0
+      zc = fclose rfd
+      rcs_worker_child w wfd
+    end
+    zc3 = fclose wfd
+    put rcs_pids w pid
+    put rcs_rfds w rfd
+  end
+  pb = new uchar 64 0
+  for w ulong RCS_SHARDS
+    rfd = get rcs_rfds w
+    ok = rcs_read_all rfd pb 48
+    zc = fclose rfd
+    wp = waitpid int get rcs_pids w ws 0 8 0
+    if not ok
+      exit 67
+    end
+    put rcs_s_hits w rcs_rd_le64 pb 0
+    put rcs_s_bytes w rcs_rd_le64 pb 8
+    so = mul w 32
+    for j ulong 32
+      put rcs_s_sha add so j get pb add 16 j
+    end
+  end
+  rcs_fold_shards
+  t1 = monons
+  if le t1 t0
+    ret 1
+  end
+  ret ulong sub t1 t0
+end

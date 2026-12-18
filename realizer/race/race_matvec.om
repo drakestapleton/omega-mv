@@ -1,0 +1,1126 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note realizer/race/race_matvec.om
+note Workload A: 300x64 quantized int32 matvec across 2000 steps (38,400,000 MACs)
+note plus ReLU, arithmetic shift right 8, and streaming FIPS 180-4 SHA-256 over all
+note 2000 * 1200 = 2,400,000 little-endian score bytes.
+note Arms:
+note   1. rm_run_scalar  : RAM-resident weights (WEIGHT_RAM_BYTES=256), standard loop
+note   2. rm_pe_emit_standalone : 0-B-RAM PE JIT source emitter (WEIGHT_RAM_BYTES=0)
+note   3. rm_ng_emit_oir : Omega NG 128-bit NEON vec f32 4 IR emitter (exact 24-bit mantissa)
+note   4. mutant control : flips 1 bit in w[0] (w[0] xor 1) in emitted PE source
+note Requires sha256-om2.om (renamed finish->sha_finish, iv->sha_iv) linked ahead.
+
+const RM_ROWS   ulong 300
+const RM_COLS   ulong 64
+const RM_ELEMS  ulong 19200
+const RM_DELTA  ulong 3
+const RM_STEPS  ulong 2000
+
+global rm_w       int 64
+global rm_x       int 19200
+global rm_sc      int 300
+global rm_sbuf    uchar 1200
+global rm_dig     uchar 32
+global rm_hex     uchar 64
+global rm_sha_buf uchar *
+global rm_sha_len ulong 1
+global rm_pe_buf  uchar *
+global rm_pe_len  ulong 1
+global rm_pe_stat ulong 8
+global rm_oir_buf uchar *
+global rm_oir_len ulong 1
+global rm_oir_id  ulong 1
+global rm_k32     uint 64
+global rm_h32     uint 8
+global rm_rn_buf  uchar *
+global rm_rn_v    ulong 1024
+global rm_rn_b    ulong 256
+
+text rm_hexch "0123456789abcdef"
+
+note ---- PE JIT template fragments (WEIGHT_RAM_BYTES=0) ----
+text rm_pe_t_hdr "om2\nnote SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception\nnote Auto-generated 0-B-RAM PE JIT Workload A kernel (WEIGHT_RAM_BYTES=0)\n"
+text rm_pe_t_c1 "\nconst PE_STEPS ulong "
+text rm_pe_t_g1 "\nglobal pe_x int 19200\nglobal pe_sc int 300\nglobal pe_sbuf uchar 1200\nglobal pe_dig uchar 32\nglobal pe_hex uchar 64\nglobal pe_ob uchar 256\nglobal pe_obl ulong 1\ntext pe_hch \"0123456789abcdef\"\ntext pe_pfx \"RESULT "
+text rm_pe_t_g2 " \"\n"
+text rm_pe_t_b1 "fn pe_cpuset_x925 to void\n  m = new uchar 8 0\n  put m 0 32\n  r = cpuset 0 m 0 8\nend\nfn pe_init to void\n  s = ulong 0x9e3779b97f4a7c15\n  for c ulong 64\n    s = add mul s 6364136223846793005 1442695040888963407\n  end\n  for i ulong 19200\n    s = add mul s 6364136223846793005 1442695040888963407\n    v = long and shr s 33 255\n    put pe_x i int sub v 127\n  end\nend\nfn pe_mut step ulong to void\n  br = rem mul step 3 300\n  for k ulong 3\n    r = rem add br k 300\n    ro = mul r 64\n    m = int add 1 int rem add step mul k 17 13\n    for c ulong 64\n      idx = add ro c\n      nv = add get pe_x idx m\n      if gt nv 127\n        nv = sub nv 255\n      end\n      put pe_x idx nv\n    end\n  end\nend\n"
+text rm_pe_t_shdr "note WEIGHT_RAM_BYTES=0 (all frozen weights baked as immediates)\nfn pe_score_row r ulong to int\n  ro = mul r 64\n  acc = int 0\n  v2 = int 0\n"
+text rm_pe_t_stail "  if le acc 0\n    ret 0\n  end\n  ret shr acc 8\nend\n"
+text rm_pe_t_a1 "  acc = add acc get pe_x add ro "
+text rm_pe_t_s1 "  acc = sub acc get pe_x add ro "
+text rm_pe_t_v2 "  v2 = get pe_x add ro "
+text rm_pe_t_v2p "\n  acc = add acc add v2 v2\n"
+text rm_pe_t_v2m "\n  acc = sub acc add v2 v2\n"
+text rm_pe_t_mul "  acc = add acc mul get pe_x add ro "
+text rm_pe_t_b2 "fn pe_pack to void\n  for r ulong 300\n    v = uint get pe_sc r\n    o = mul r 4\n    put pe_sbuf o uchar and v 255\n    put pe_sbuf add o 1 uchar and shr v 8 255\n    put pe_sbuf add o 2 uchar and shr v 16 255\n    put pe_sbuf add o 3 uchar and shr v 24 255\n  end\nend\nfn pe_out_b b uchar to void\n  n = get pe_obl 0\n  if lt n 256\n    put pe_ob n b\n    put pe_obl 0 add n 1\n  end\nend\nfn pe_out_u v ulong to void\n  d = new uchar 24 0\n  k = ulong 0\n  x = v\n  while true bound 24\n    put d k uchar add rem x 10 48\n    k = add k 1\n    x = div x 10\n    if eq x 0\n      break\n    end\n  end\n  for i ulong k bound 24\n    pe_out_b get d sub sub k i 1\n  end\nend\nfn pe_run_once to ulong\n  pe_init\n  ctx = new uchar 104 0\n  sha256_init ctx\n  t0 = monons\n  for step ulong PE_STEPS bound 10000\n    pe_mut step\n    for r ulong 300\n      put pe_sc r pe_score_row r\n    end\n    pe_pack\n    sha256_update ctx view pe_sbuf\n  end\n  d = new uchar 32 0\n  sha256_final ctx d\n  t1 = monons\n  for i ulong 32\n    put pe_dig i get d i\n  end\n  if le t1 t0\n    ret 1\n  end\n  ret ulong sub t1 t0\nend\nfn main to int\n  pe_cpuset_x925\n  ns = pe_run_once\n  put pe_obl 0 0\n  for i ulong len pe_pfx\n    pe_out_b get pe_pfx i\n  end\n  pe_out_u ns\n  pe_out_b 32\n  for i ulong 32\n    b = ulong get pe_dig i\n    pe_out_b get pe_hch shr b 4\n    pe_out_b get pe_hch and b 15\n  end\n  pe_out_b 10\n  w = write 1 pe_ob 0 get pe_obl 0\n  ret 0\nend\n"
+
+note ---- Omega NG 128-bit NEON vec f32 4 IR template fragments ----
+text rm_ng_t_hdr "omegair 1\ntype %t32 = array f32 64\ntype %t33 = ref edit host %t32\ntype %t34 = array f32 19200\ntype %t35 = ref edit host %t34\ntype %t36 = vec f32 4\ntype %t37 = array u32 8\ntype %t38 = ref edit host %t37\ntype %t39 = array u32 64\ntype %t40 = ref edit host %t39\ntype %t41 = ref view host %t39\ntype %t42 = array u8 1280\ntype %t43 = ref edit host %t42\ntype %t44 = ref view host %t42\ntype %t45 = array u8 256\ntype %t46 = ref edit host %t45\ntype %t47 = ref view host %t45\ntype %t48 = array u8 16\ntype %t49 = ref view host %t48\ntype %t50 = array u8 15\ntype %t51 = ref view host %t50\ntype %t52 = array u8 24\ntype %t53 = ref edit host %t52\ntype %t54 = array u8 8\ntype %t55 = ref edit host %t54\ntype %t56 = ref view host %t54\ntype %t57 = slice view host u8\nglobal @g0 %t32 zero\nglobal @g1 %t34 zero\nglobal @g2 %t37 zero\nglobal @g3 %t39 zero\nglobal @g4 %t39 zero\nglobal @g5 %t42 zero\nglobal @g6 %t45 zero\nglobal @g7 %t48 data 30313233343536373839616263646566\nglobal @g8 %t50 data 524553554c54206e675f6e656f6e20\nglobal @g9 %t52 zero\nglobal @g10 %t54 zero\n"
+text rm_ng_t_shai1 "fn @f0 flags 0 -> void\nblock ^0\n%1 = gaddr %t38 @g2\n%2 = const u64 1\n%3 = const u64 0\n%4 = chk.bounds 3 %0 %1 %3 %2\n"
+text rm_ng_t_shai2 " = const u64 "
+text rm_ng_t_shai3 " = const u32 "
+text rm_ng_t_shai4 " = chk.bounds 3 "
+text rm_ng_t_shai5 " = store "
+text rm_ng_t_shai6 " = gaddr %t40 @g3\n"
+text rm_ng_t_shai7 "ret "
+text rm_ng_t_retend "\nend\n"
+text rm_ng_t_p1 " %1 "
+text rm_ng_t_p2 " %2\n"
+text rm_ng_t_sp " "
+text rm_ng_t_nl "\n"
+
+text rm_ng_t_shac1 "fn @f1 flags 0 %1:u64 -> void\nblock ^0\n%2 = gaddr %t44 @g5\n%3 = gaddr %t40 @g4\n%4 = gaddr %t41 @g3\n%5 = gaddr %t38 @g2\n%6 = const u64 0\n%7 = const u64 1\n%8 = const u64 16\n%9 = const u64 64\n%10 = const u32 8\n%11 = const u32 16\n%12 = const u32 24\n%13 = const u64 4\n%14 = const u64 2\n%15 = const u64 3\nbr ^1 %0 %6\nblock ^1 %16:tok %17:u64\n%18 = lt bool %17 %8\ncbr %16 %18 ^2 ^3\nblock ^2 %58:tok\n%19 = chk.mul 1 %58 %17 %13\n%20 = mul u64 %17 %13\n%21 = chk.add 1 %19 %1 %20\n%22 = add u64 %1 %20\n%23 = chk.bounds 3 %21 %2 %22 %7\n%25 = load u8 %23 %2 %22\n%26 = conv u32 0 %25\n%27 = chk.add 1 %23 %22 %7\n%28 = add u64 %22 %7\n%29 = chk.bounds 3 %27 %2 %28 %7\n%31 = load u8 %29 %2 %28\n%32 = conv u32 0 %31\n%33 = chk.shift 7 %29 %10\n%34 = shl u32 %26 %10\n%35 = or u32 %34 %32\n%36 = chk.add 1 %33 %22 %14\n%37 = add u64 %22 %14\n%38 = chk.bounds 3 %36 %2 %37 %7\n%40 = load u8 %38 %2 %37\n%41 = conv u32 0 %40\n%42 = chk.shift 7 %38 %10\n%43 = shl u32 %35 %10\n%44 = or u32 %43 %41\n%45 = chk.add 1 %42 %22 %15\n%46 = add u64 %22 %15\n%47 = chk.bounds 3 %45 %2 %46 %7\n%49 = load u8 %47 %2 %46\n%50 = conv u32 0 %49\n%51 = chk.shift 7 %47 %10\n%52 = shl u32 %44 %10\n%53 = or u32 %52 %50\n%54 = chk.bounds 3 %51 %3 %17 %7\n%55 = store %54 %3 %17 %53\n%56 = chk.add 1 %55 %17 %7\n%57 = add u64 %17 %7\nbr ^1 %56 %57\n"
+text rm_ng_t_shac2 "block ^3 %59:tok\nbr ^4 %59 %8\nblock ^4 %60:tok %61:u64\n%62 = lt bool %61 %9\ncbr %60 %62 ^5 ^6\nblock ^5 %114:tok\n%63 = const u64 15\n%64 = chk.sub 1 %114 %61 %63\n%65 = sub u64 %61 %63\n%66 = chk.bounds 3 %64 %3 %65 %7\n%68 = load u32 %66 %3 %65\n%69 = const u32 7\n%70 = const u32 18\n%71 = const u32 3\n%72 = chk.shift 7 %66 %69\n%73 = rotr u32 %68 %69\n%74 = chk.shift 7 %72 %70\n%75 = rotr u32 %68 %70\n%76 = chk.shift 7 %74 %71\n%77 = shr u32 %68 %71\n%78 = xor u32 %73 %75\n%79 = xor u32 %78 %77\n%80 = chk.sub 1 %76 %61 %14\n%81 = sub u64 %61 %14\n%82 = chk.bounds 3 %80 %3 %81 %7\n%84 = load u32 %82 %3 %81\n%85 = const u32 17\n%86 = const u32 19\n%87 = const u32 10\n%88 = chk.shift 7 %82 %85\n%89 = rotr u32 %84 %85\n%90 = chk.shift 7 %88 %86\n%91 = rotr u32 %84 %86\n%92 = chk.shift 7 %90 %87\n%93 = shr u32 %84 %87\n%94 = xor u32 %89 %91\n%95 = xor u32 %94 %93\n%96 = chk.sub 1 %92 %61 %8\n%97 = sub u64 %61 %8\n%98 = chk.bounds 3 %96 %3 %97 %7\n%100 = load u32 %98 %3 %97\n%101 = const u64 7\n%102 = chk.sub 1 %98 %61 %101\n%103 = sub u64 %61 %101\n%104 = chk.bounds 3 %102 %3 %103 %7\n%106 = load u32 %104 %3 %103\n%107 = add u32 %100 %79\n%108 = add u32 %107 %106\n%109 = add u32 %108 %95\n%110 = chk.bounds 3 %104 %3 %61 %7\n%111 = store %110 %3 %61 %109\n%112 = chk.add 1 %111 %61 %7\n%113 = add u64 %61 %7\nbr ^4 %112 %113\n"
+text rm_ng_t_shac3 "block ^6 %115:tok\n%120 = chk.bounds 3 %115 %5 %6 %7\n%122 = load u32 %120 %5 %6\n%123 = chk.bounds 3 %120 %5 %7 %7\n%125 = load u32 %123 %5 %7\n%126 = chk.bounds 3 %123 %5 %14 %7\n%128 = load u32 %126 %5 %14\n%129 = chk.bounds 3 %126 %5 %15 %7\n%131 = load u32 %129 %5 %15\n%132 = chk.bounds 3 %129 %5 %13 %7\n%134 = load u32 %132 %5 %13\n%135 = const u64 5\n%136 = chk.bounds 3 %132 %5 %135 %7\n%138 = load u32 %136 %5 %135\n%139 = const u64 6\n%140 = chk.bounds 3 %136 %5 %139 %7\n%142 = load u32 %140 %5 %139\n%143 = const u64 7\n%144 = chk.bounds 3 %140 %5 %143 %7\n%146 = load u32 %144 %5 %143\nbr ^7 %144 %6 %122 %125 %128 %131 %134 %138 %142 %146\nblock ^7 %150:tok %151:u64 %152:u32 %153:u32 %154:u32 %155:u32 %156:u32 %157:u32 %158:u32 %159:u32\n%160 = lt bool %151 %9\ncbr %150 %160 ^8 ^9\nblock ^8 %205:tok\n%161 = const u32 6\n%162 = const u32 11\n%163 = const u32 25\n%164 = chk.shift 7 %205 %161\n%165 = rotr u32 %156 %161\n%166 = chk.shift 7 %164 %162\n%167 = rotr u32 %156 %162\n%168 = chk.shift 7 %166 %163\n%169 = rotr u32 %156 %163\n%170 = xor u32 %165 %167\n%171 = xor u32 %170 %169\n%172 = xor u32 %157 %158\n%173 = and u32 %156 %172\n%174 = xor u32 %158 %173\n%175 = chk.bounds 3 %168 %4 %151 %7\n%177 = load u32 %175 %4 %151\n%178 = chk.bounds 3 %175 %3 %151 %7\n%180 = load u32 %178 %3 %151\n%181 = add u32 %159 %171\n%182 = add u32 %181 %174\n%183 = add u32 %182 %177\n%184 = add u32 %183 %180\n%185 = const u32 2\n%186 = const u32 13\n%187 = const u32 22\n%188 = chk.shift 7 %178 %185\n%189 = rotr u32 %152 %185\n%190 = chk.shift 7 %188 %186\n%191 = rotr u32 %152 %186\n%192 = chk.shift 7 %190 %187\n%193 = rotr u32 %152 %187\n%194 = xor u32 %189 %191\n%195 = xor u32 %194 %193\n%196 = and u32 %152 %153\n%197 = or u32 %152 %153\n%198 = and u32 %154 %197\n%199 = or u32 %196 %198\n%200 = add u32 %195 %199\n%201 = add u32 %155 %184\n%202 = add u32 %184 %200\n%203 = chk.add 1 %192 %151 %7\n%204 = add u64 %151 %7\nbr ^7 %203 %204 %202 %152 %153 %154 %201 %156 %157 %158\n"
+text rm_ng_t_shac4 "block ^9 %206:tok\n%210 = add u32 %122 %152\n%211 = chk.bounds 3 %206 %5 %6 %7\n%212 = store %211 %5 %6 %210\n%213 = add u32 %125 %153\n%214 = chk.bounds 3 %212 %5 %7 %7\n%215 = store %214 %5 %7 %213\n%216 = add u32 %128 %154\n%217 = chk.bounds 3 %215 %5 %14 %7\n%218 = store %217 %5 %14 %216\n%219 = add u32 %131 %155\n%220 = chk.bounds 3 %218 %5 %15 %7\n%221 = store %220 %5 %15 %219\n%222 = add u32 %134 %156\n%223 = chk.bounds 3 %221 %5 %13 %7\n%224 = store %223 %5 %13 %222\n%225 = add u32 %138 %157\n%226 = chk.bounds 3 %224 %5 %135 %7\n%227 = store %226 %5 %135 %225\n%228 = add u32 %142 %158\n%229 = chk.bounds 3 %227 %5 %139 %7\n%230 = store %229 %5 %139 %228\n%231 = add u32 %146 %159\n%232 = chk.bounds 3 %230 %5 %143 %7\n%233 = store %232 %5 %143 %231\nret %233\nend\n"
+text rm_ng_t_initxw "fn @f2 flags 0 -> void\nblock ^0\n%1 = gaddr %t33 @g0\n%2 = gaddr %t35 @g1\n%3 = const u64 0\n%4 = const u64 1\n%5 = const u64 64\n%6 = const u64 19200\n%7 = const u64 11400714819323198485\n%8 = const u64 6364136223846793005\n%9 = const u64 1442695040888963407\n%10 = const u64 33\n%11 = const u64 127\n%12 = const u64 255\n%13 = const i64 63\n%14 = const i64 127\nbr ^1 %0 %3 %7\nblock ^1 %20:tok %21:u64 %22:u64\n%23 = lt bool %21 %5\ncbr %20 %23 ^2 ^3\nblock ^2 %60:tok\n%24 = mul u64 %22 %8\n%25 = add u64 %24 %9\n%26 = chk.shift 7 %60 %10\n%27 = shr u64 %25 %10\n%28 = and u64 %27 %11\n%29 = bitcast i64 %28\n%30 = sub i64 %29 %13\n%31 = conv i32 0 %30\n%32 = conv f32 0 %31\n%33 = chk.bounds 3 %26 %1 %21 %4\n%34 = store %33 %1 %21 %32\n%35 = chk.add 1 %34 %21 %4\n%36 = add u64 %21 %4\nbr ^1 %35 %36 %25\nblock ^3 %61:tok\nbr ^4 %61 %3 %22\nblock ^4 %40:tok %41:u64 %42:u64\n%43 = lt bool %41 %6\ncbr %40 %43 ^5 ^6\nblock ^5 %62:tok\n%44 = mul u64 %42 %8\n%45 = add u64 %44 %9\n%46 = chk.shift 7 %62 %10\n%47 = shr u64 %45 %10\n%48 = and u64 %47 %12\n%49 = bitcast i64 %48\n%50 = sub i64 %49 %14\n%51 = conv i32 0 %50\n%52 = conv f32 0 %51\n%53 = chk.bounds 3 %46 %2 %41 %4\n%54 = store %53 %2 %41 %52\n%55 = chk.add 1 %54 %41 %4\n%56 = add u64 %41 %4\nbr ^4 %55 %56 %45\nblock ^6 %63:tok\nret %63\nend\n"
+text rm_ng_t_mut "fn @f3 flags 0 %1:u64 -> void\nblock ^0\n%2 = gaddr %t35 @g1\n%3 = const u64 0\n%4 = const u64 1\n%5 = const u64 3\n%6 = const u64 17\n%7 = const u64 13\n%8 = const u64 64\n%9 = const u64 300\n%10 = const f32 0x42ff0000\n%11 = const f32 0x437f0000\n%12 = chk.mul 1 %0 %1 %5\n%13 = mul u64 %1 %5\n%14 = chk.divz 2 %12 %9\n%15 = rem u64 %13 %9\nbr ^1 %14 %3\nblock ^1 %20:tok %21:u64\n%22 = lt bool %21 %5\ncbr %20 %22 ^2 ^7\nblock ^2 %60:tok\n%23 = chk.add 1 %60 %15 %21\n%24 = add u64 %15 %21\n%25 = chk.divz 2 %23 %9\n%26 = rem u64 %24 %9\n%27 = chk.mul 1 %25 %26 %8\n%28 = mul u64 %26 %8\n%29 = chk.mul 1 %27 %21 %6\n%30 = mul u64 %21 %6\n%31 = chk.add 1 %29 %1 %30\n%32 = add u64 %1 %30\n%33 = chk.divz 2 %31 %7\n%34 = rem u64 %32 %7\n%35 = chk.add 1 %33 %34 %4\n%36 = add u64 %34 %4\n%37 = conv i32 0 %36\n%38 = conv f32 0 %37\nbr ^3 %35 %3\nblock ^3 %40:tok %41:u64\n%42 = lt bool %41 %8\ncbr %40 %42 ^4 ^6\nblock ^4 %62:tok\n%43 = chk.add 1 %62 %28 %41\n%44 = add u64 %28 %41\n%45 = chk.bounds 3 %43 %2 %44 %4\n%47 = load f32 %45 %2 %44\n%48 = add f32 %47 %38\n%49 = gt bool %48 %10\n%50 = sub f32 %48 %11\n%51 = select f32 %49 %50 %48\n%52 = chk.bounds 3 %45 %2 %44 %4\n%53 = store %52 %2 %44 %51\n%54 = chk.add 1 %53 %41 %4\n%55 = add u64 %41 %4\nbr ^3 %54 %55\nblock ^6 %63:tok\n%56 = chk.add 1 %63 %21 %4\n%57 = add u64 %21 %4\nbr ^1 %56 %57\nblock ^7 %61:tok\nret %61\nend\n"
+text rm_ng_t_sc_h "fn @f4 flags 0 -> void\nblock ^0\n%1 = gaddr %t35 @g1\n%2 = gaddr %t33 @g0\n%3 = gaddr %t43 @g5\n%4 = const u64 0\n%5 = const u64 1\n%6 = const u64 4\n%7 = const u64 64\n%8 = const u64 300\n%9 = const f32 0x00000000\n%10 = vsplat %t36 %9\n%11 = const i32 0\n%12 = const u32 8\n%13 = const u32 16\n%14 = const u32 24\n%15 = const u32 255\n%16 = const u64 2\n%17 = const u64 3\nbr ^1 %0 %4\nblock ^1 %18:tok %19:u64\n%20 = lt bool %19 %8\ncbr %18 %20 ^2 ^3\nblock ^2 %900:tok\n%21 = chk.mul 1 %900 %19 %7\n%22 = mul u64 %19 %7\n"
+text rm_ng_t_op_eq " = "
+text rm_ng_t_op_add "add"
+text rm_ng_t_op_mul "mul"
+text rm_ng_t_ty_u64 "u64"
+text rm_ng_t_ty_vf "%t36"
+text rm_ng_t_ty_f32 "f32"
+text rm_ng_t_op_cadd " = chk.add 1 "
+text rm_ng_t_op_vld " = vload %t36 "
+text rm_ng_t_op_fma " = fma %t36 "
+text rm_ng_t_b1 " %1 "
+text rm_ng_t_b2 " %2 "
+text rm_ng_t_b3 " %3 "
+text rm_ng_t_b6 " %6\n"
+text rm_ng_t_b5 " %5\n"
+text rm_ng_t_b11 " %11\n"
+text rm_ng_t_b12 " %12\n"
+text rm_ng_t_b13 " %13\n"
+text rm_ng_t_b14 " %14\n"
+text rm_ng_t_vx0 " = vextract f32 0 "
+text rm_ng_t_vx1 " = vextract f32 1 "
+text rm_ng_t_vx2 " = vextract f32 2 "
+text rm_ng_t_vx3 " = vextract f32 3 "
+text rm_ng_t_cvi32 " = conv i32 0 "
+text rm_ng_t_gt " = gt bool "
+text rm_ng_t_sel " = select i32 "
+text rm_ng_t_csh " = chk.shift 7 "
+text rm_ng_t_shri " = shr i32 "
+text rm_ng_t_shru " = shr u32 "
+text rm_ng_t_bcu " = bitcast u32 "
+text rm_ng_t_cmul " = chk.mul 1 "
+text rm_ng_t_m19_6 " %19 %6\n"
+text rm_ng_t_cvu8 " = conv u8 0 "
+text rm_ng_t_br1 "br ^1 "
+text rm_ng_t_sc_end "\nblock ^3 %901:tok\nret %901\nend\n"
+text rm_ng_t_m1 "export @f5 flags 0 -> i32\nblock ^0\n%2 = const u64 0\n%3 = const u64 1\n%14 = call void %0 @f0\n%15 = call void %14 @f2\n%16 %17 = host i64 109 %15\n%18 = const u64 "
+text rm_ng_t_m2b "\n%19 = const u64 1200\n%20 = const u64 64\n%21 = const u64 1216\n%22 = const u64 1152\n%23 = const u64 0\n%24 = gaddr %t43 @g5\nbr ^1 %16 %2 %2\nblock ^1 %30:tok %31:u64 %32:u64\n%33 = lt bool %31 %18\ncbr %30 %33 ^2 ^10\nblock ^2 %500:tok\n%34 = call void %500 @f3 %31\n%35 = call void %34 @f4\n%36 = eq bool %32 %2\ncbr %35 %36 ^40 ^3\nblock ^40 %501:tok\nbr ^4 %501 %2\nblock ^3 %502:tok\n%37 = chk.sub 1 %502 %20 %32\n%38 = sub u64 %20 %32\nbr ^41 %37 %2\nblock ^41 %40:tok %41:u64\n%42 = lt bool %41 %38\ncbr %40 %42 ^42 ^43\nblock ^42 %503:tok\n%43 = chk.bounds 3 %503 %24 %41 %3\n%45 = load u8 %43 %24 %41\n%46 = chk.add 1 %43 %21 %32\n%47 = add u64 %21 %32\n%48 = chk.add 1 %46 %47 %41\n%49 = add u64 %47 %41\n%50 = chk.bounds 3 %48 %24 %49 %3\n%51 = store %50 %24 %49 %45\n%52 = chk.add 1 %51 %41 %3\n%53 = add u64 %41 %3\nbr ^41 %52 %53\nblock ^43 %504:tok\n%54 = call void %504 @f1 %21\nbr ^4 %54 %38\nblock ^4 %60:tok %61:u64\n%62 = chk.add 1 %60 %61 %20\n%63 = add u64 %61 %20\n%64 = le bool %63 %19\ncbr %62 %64 ^5 ^6\nblock ^5 %505:tok\n%65 = call void %505 @f1 %61\nbr ^4 %65 %63\nblock ^6 %506:tok\n%66 = chk.sub 1 %506 %19 %61\n%67 = sub u64 %19 %61\nbr ^7 %66 %2\nblock ^7 %70:tok %71:u64\n%72 = lt bool %71 %67\ncbr %70 %72 ^8 ^9\nblock ^8 %507:tok\n%73 = chk.add 1 %507 %61 %71\n%74 = add u64 %61 %71\n%75 = chk.bounds 3 %73 %24 %74 %3\n%77 = load u8 %75 %24 %74\n%78 = chk.add 1 %75 %21 %71\n%79 = add u64 %21 %71\n%80 = chk.bounds 3 %78 %24 %79 %3\n%81 = store %80 %24 %79 %77\n%82 = chk.add 1 %81 %71 %3\n%83 = add u64 %71 %3\nbr ^7 %82 %83\nblock ^9 %508:tok\n%84 = chk.add 1 %508 %31 %3\n%85 = add u64 %31 %3\nbr ^1 %84 %85 %67\n"
+text rm_ng_t_m3 "block ^10 %509:tok\nbr ^11 %509 %32\nblock ^11 %90:tok %91:u64\n%92 = lt bool %91 %20\ncbr %90 %92 ^12 ^13\nblock ^12 %510:tok\n%93 = chk.add 1 %510 %21 %91\n%94 = add u64 %21 %91\n%95 = const u8 0\n%96 = chk.bounds 3 %93 %24 %94 %3\n%97 = store %96 %24 %94 %95\n%98 = chk.add 1 %97 %91 %3\n%99 = add u64 %91 %3\nbr ^11 %98 %99\nblock ^13 %511:tok\n%100 = const u8 128\n%101 = chk.add 1 %511 %21 %32\n%102 = add u64 %21 %32\n%103 = chk.bounds 3 %101 %24 %102 %3\n%104 = store %103 %24 %102 %100\n%105 = const u64 56\n%106 = ge bool %32 %105\ncbr %104 %106 ^14 ^44\nblock ^44 %512:tok\nbr ^15 %512\nblock ^14 %513:tok\n%107 = call void %513 @f1 %21\nbr ^45 %107 %2\nblock ^45 %108:tok %109:u64\n%110 = lt bool %109 %20\ncbr %108 %110 ^46 ^47\nblock ^47 %514:tok\nbr ^15 %514\nblock ^46 %515:tok\n%111 = chk.add 1 %515 %21 %109\n%112 = add u64 %21 %109\n%113 = const u8 0\n%114 = chk.bounds 3 %111 %24 %112 %3\n%115 = store %114 %24 %112 %113\n%116 = chk.add 1 %115 %109 %3\n%117 = add u64 %109 %3\nbr ^45 %116 %117\nblock ^15 %118:tok\n%120 = chk.mul 1 %118 %18 %19\n%121 = mul u64 %18 %19\n%122 = const u64 3\n%123 = chk.shift 7 %120 %122\n%124 = shl u64 %121 %122\n%125 = const u64 1279\n%126 = const u64 8\nbr ^16 %123 %2 %124\nblock ^16 %130:tok %131:u64 %132:u64\n%133 = lt bool %131 %126\ncbr %130 %133 ^17 ^18\nblock ^17 %516:tok\n%134 = conv u8 0 %132\n%135 = chk.sub 1 %516 %125 %131\n%136 = sub u64 %125 %131\n%137 = chk.bounds 3 %135 %24 %136 %3\n%138 = store %137 %24 %136 %134\n%139 = chk.shift 7 %138 %126\n%140 = shr u64 %132 %126\n%141 = chk.add 1 %139 %131 %3\n%142 = add u64 %131 %3\nbr ^16 %141 %142 %140\n"
+text rm_ng_t_m4 "block ^18 %517:tok\n%150 = call void %517 @f1 %21\n%151 %152 = host i64 109 %150\n%153 = sub i64 %152 %17\n%154 = const i64 0\n%155 = le bool %153 %154\n%156 = const i64 1\n%157 = select i64 %155 %156 %153\n%158 = bitcast u64 %157\n%159 = gaddr %t46 @g6\n%160 = gaddr %t51 @g8\n%161 = const u64 15\nbr ^19 %151 %2\nblock ^19 %170:tok %171:u64\n%172 = lt bool %171 %161\ncbr %170 %172 ^20 ^21\nblock ^20 %518:tok\n%173 = chk.bounds 3 %518 %160 %171 %3\n%175 = load u8 %173 %160 %171\n%176 = chk.bounds 3 %173 %159 %171 %3\n%177 = store %176 %159 %171 %175\n%178 = chk.add 1 %177 %171 %3\n%179 = add u64 %171 %3\nbr ^19 %178 %179\nblock ^21 %519:tok\n%180 = gaddr %t53 @g9\n%181 = const u64 10\n%182 = const u8 48\nbr ^22 %519 %2 %158\nblock ^22 %190:tok %191:u64 %192:u64\n%193 = chk.divz 2 %190 %181\n%194 = rem u64 %192 %181\n%195 = conv u8 0 %194\n%196 = add u8 %195 %182\n%197 = chk.bounds 3 %193 %180 %191 %3\n%198 = store %197 %180 %191 %196\n%199 = div u64 %192 %181\n%200 = chk.add 1 %198 %191 %3\n%201 = add u64 %191 %3\n%202 = eq bool %199 %2\ncbr %200 %202 ^23 ^48\nblock ^48 %520:tok\nbr ^22 %520 %201 %199\nblock ^23 %521:tok\nbr ^24 %521 %2 %161\nblock ^24 %210:tok %211:u64 %212:u64\n%213 = lt bool %211 %201\ncbr %210 %213 ^25 ^26\nblock ^25 %522:tok\n%214 = chk.sub 1 %522 %201 %211\n%215 = sub u64 %201 %211\n%216 = chk.sub 1 %214 %215 %3\n%217 = sub u64 %215 %3\n%218 = chk.bounds 3 %216 %180 %217 %3\n%220 = load u8 %218 %180 %217\n%221 = chk.bounds 3 %218 %159 %212 %3\n%222 = store %221 %159 %212 %220\n%223 = chk.add 1 %222 %211 %3\n%224 = add u64 %211 %3\n%225 = chk.add 1 %223 %212 %3\n%226 = add u64 %212 %3\nbr ^24 %225 %224 %226\n"
+text rm_ng_t_m5 "block ^26 %523:tok\n%230 = const u8 32\n%231 = chk.bounds 3 %523 %159 %212 %3\n%232 = store %231 %159 %212 %230\n%233 = chk.add 1 %232 %212 %3\n%234 = add u64 %212 %3\n%235 = gaddr %t38 @g2\n%236 = gaddr %t49 @g7\n%237 = const u32 15\n%238 = const u32 28\n%239 = const u32 4\n%300 = const u64 8\nbr ^27 %233 %2 %234\nblock ^27 %240:tok %241:u64 %242:u64\n%243 = lt bool %241 %300\ncbr %240 %243 ^28 ^31\nblock ^28 %524:tok\n%244 = chk.bounds 3 %524 %235 %241 %3\n%246 = load u32 %244 %235 %241\nbr ^29 %244 %2 %242\nblock ^29 %250:tok %251:u64 %252:u64\n%253 = lt bool %251 %300\ncbr %250 %253 ^30 ^49\nblock ^30 %525:tok\n%254 = conv u32 0 %251\n%255 = chk.mul 1 %525 %254 %239\n%256 = mul u32 %254 %239\n%257 = chk.sub 1 %255 %238 %256\n%258 = sub u32 %238 %256\n%259 = chk.shift 7 %257 %258\n%260 = shr u32 %246 %258\n%261 = and u32 %260 %237\n%262 = conv u64 0 %261\n%263 = chk.bounds 3 %259 %236 %262 %3\n%265 = load u8 %263 %236 %262\n%266 = chk.bounds 3 %263 %159 %252 %3\n%267 = store %266 %159 %252 %265\n%268 = chk.add 1 %267 %251 %3\n%269 = add u64 %251 %3\n%270 = chk.add 1 %268 %252 %3\n%271 = add u64 %252 %3\nbr ^29 %270 %269 %271\nblock ^49 %526:tok\n%272 = chk.add 1 %526 %241 %3\n%273 = add u64 %241 %3\nbr ^27 %272 %273 %252\nblock ^31 %527:tok\n%280 = const u8 10\n%281 = chk.bounds 3 %527 %159 %242 %3\n%282 = store %281 %159 %242 %280\n%283 = chk.add 1 %282 %242 %3\n%284 = add u64 %242 %3\n%285 = gaddr %t47 @g6\n%286 = chk.slice 3 %283 %285 %2 %284\n%288 = const i32 1\n%289 %290 = host i64 54 %286 %288 %285 %2 %284\n%291 = const i32 0\nretv %289 %291\nend\n"
+
+note ---- Shared LCG initialization ----
+fn rm_init_tensors to void
+  s = ulong 0x9e3779b97f4a7c15
+  for c ulong RM_COLS
+    s = add mul s 6364136223846793005 1442695040888963407
+    v = long and shr s 33 127
+    put rm_w c int sub v 63
+  end
+  for i ulong RM_ELEMS
+    s = add mul s 6364136223846793005 1442695040888963407
+    v = long and shr s 33 255
+    put rm_x i int sub v 127
+  end
+end
+
+fn rm_mutate_step step ulong to void
+  br = rem mul step RM_DELTA RM_ROWS
+  for k ulong RM_DELTA
+    r = rem add br k RM_ROWS
+    ro = mul r RM_COLS
+    m = int add 1 int rem add step mul k 17 13
+    for c ulong RM_COLS
+      idx = add ro c
+      nv = add get rm_x idx m
+      if gt nv 127
+        nv = sub nv 255
+      end
+      put rm_x idx nv
+    end
+  end
+end
+
+fn rm_score_row_scalar r ulong to int
+  ro = mul r RM_COLS
+  acc = int 0
+  for c ulong RM_COLS
+    acc = add acc mul get rm_x add ro c get rm_w c
+  end
+  if le acc 0
+    ret 0
+  end
+  ret shr acc 8
+end
+
+fn rm_pack_scores to void
+  for r ulong RM_ROWS
+    v = uint get rm_sc r
+    o = mul r 4
+    put rm_sbuf o uchar and v 255
+    put rm_sbuf add o 1 uchar and shr v 8 255
+    put rm_sbuf add o 2 uchar and shr v 16 255
+    put rm_sbuf add o 3 uchar and shr v 24 255
+  end
+end
+
+note ---- Arm A1: Scalar RAM-weight matvec (WEIGHT_RAM_BYTES=256) ----
+fn rm_run_scalar nsteps ulong to ulong
+  rm_init_tensors
+  ctx = new uchar 104 0
+  sha256_init ctx
+  t0 = monons
+  for step ulong nsteps bound 10000
+    rm_mutate_step step
+    for r ulong RM_ROWS
+      put rm_sc r rm_score_row_scalar r
+    end
+    rm_pack_scores
+    sha256_update ctx view rm_sbuf
+  end
+  d = new uchar 32 0
+  sha256_final ctx d
+  t1 = monons
+  for i ulong 32
+    put rm_dig i get d i
+    b = ulong get d i
+    put rm_hex mul i 2 get rm_hexch shr b 4
+    put rm_hex add mul i 2 1 get rm_hexch and b 15
+  end
+  if le t1 t0
+    ret 1
+  end
+  ret ulong sub t1 t0
+end
+
+note ---- Buffer helpers ----
+fn rm_ens_pe need ulong to void
+  if le need len rm_pe_buf
+    ret
+  end
+  cap = len rm_pe_buf
+  if eq cap 0
+    cap = 65536
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge rm_pe_buf cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn rm_pe_ch b uchar to void
+  p = get rm_pe_len 0
+  rm_ens_pe add p 1
+  put rm_pe_buf p b
+  put rm_pe_len 0 add p 1
+end
+
+fn rm_pe_str s view uchar * to void
+  n = len s
+  p = get rm_pe_len 0
+  rm_ens_pe add p n
+  for i ulong n bound 65536
+    put rm_pe_buf add p i get s i
+  end
+  put rm_pe_len 0 add p n
+end
+
+fn rm_pe_u64 v ulong to void
+  d = new uchar 24 0
+  k = ulong 0
+  x = v
+  while true bound 24
+    put d k uchar add rem x 10 48
+    k = add k 1
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  for i ulong k bound 24
+    rm_pe_ch get d sub sub k i 1
+  end
+end
+
+fn rm_pe_i32 v int to void
+  if lt v 0
+    rm_pe_ch 45
+    rm_pe_u64 ulong sub int 0 v
+  else
+    rm_pe_u64 ulong v
+  end
+end
+
+fn rm_ens_oir need ulong to void
+  if le need len rm_oir_buf
+    ret
+  end
+  cap = len rm_oir_buf
+  if eq cap 0
+    cap = 131072
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge rm_oir_buf cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn rm_oir_ch b uchar to void
+  p = get rm_oir_len 0
+  rm_ens_oir add p 1
+  put rm_oir_buf p b
+  put rm_oir_len 0 add p 1
+end
+
+fn rm_oir_str s view uchar * to void
+  n = len s
+  p = get rm_oir_len 0
+  rm_ens_oir add p n
+  for i ulong n bound 65536
+    put rm_oir_buf add p i get s i
+  end
+  put rm_oir_len 0 add p n
+end
+
+fn rm_oir_u64 v ulong to void
+  d = new uchar 24 0
+  k = ulong 0
+  x = v
+  while true bound 24
+    put d k uchar add rem x 10 48
+    k = add k 1
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  for i ulong k bound 24
+    rm_oir_ch get d sub sub k i 1
+  end
+end
+
+fn rm_oir_id_next to ulong
+  id = get rm_oir_id 0
+  put rm_oir_id 0 add id 1
+  ret id
+end
+
+fn rm_oir_pct id ulong to void
+  rm_oir_ch 37
+  rm_oir_u64 id
+end
+
+fn rm_oir_bin op view uchar * ty view uchar * a ulong b ulong to ulong
+  r = rm_oir_id_next
+  rm_oir_pct r
+  rm_oir_str rm_ng_t_op_eq
+  rm_oir_str op
+  rm_oir_ch 32
+  rm_oir_str ty
+  rm_oir_ch 32
+  rm_oir_pct a
+  rm_oir_ch 32
+  rm_oir_pct b
+  rm_oir_ch 10
+  ret r
+end
+
+fn rm_oir_const_u64 v ulong to ulong
+  r = rm_oir_id_next
+  rm_oir_pct r
+  rm_oir_str rm_ng_t_shai2
+  rm_oir_u64 v
+  rm_oir_ch 10
+  ret r
+end
+
+fn rm_oir_chk_add tok ulong a ulong b ulong to ulong
+  r = rm_oir_id_next
+  rm_oir_pct r
+  rm_oir_str rm_ng_t_op_cadd
+  rm_oir_pct tok
+  rm_oir_ch 32
+  rm_oir_pct a
+  rm_oir_ch 32
+  rm_oir_pct b
+  rm_oir_ch 10
+  ret r
+end
+
+note ---- Arm A2: 0-B-RAM PE JIT source emitter ----
+fn rm_pe_emit_wline c ulong w int to void
+  if eq w 0
+    put rm_pe_stat 0 add get rm_pe_stat 0 1
+    ret
+  end
+  if eq w 1
+    put rm_pe_stat 1 add get rm_pe_stat 1 1
+    rm_pe_str rm_pe_t_a1
+    rm_pe_u64 c
+    rm_pe_ch 10
+    ret
+  end
+  if eq w -1
+    put rm_pe_stat 1 add get rm_pe_stat 1 1
+    rm_pe_str rm_pe_t_s1
+    rm_pe_u64 c
+    rm_pe_ch 10
+    ret
+  end
+  if eq w 2
+    put rm_pe_stat 1 add get rm_pe_stat 1 1
+    rm_pe_str rm_pe_t_v2
+    rm_pe_u64 c
+    rm_pe_str rm_pe_t_v2p
+    ret
+  end
+  if eq w -2
+    put rm_pe_stat 1 add get rm_pe_stat 1 1
+    rm_pe_str rm_pe_t_v2
+    rm_pe_u64 c
+    rm_pe_str rm_pe_t_v2m
+    ret
+  end
+  put rm_pe_stat 2 add get rm_pe_stat 2 1
+  rm_pe_str rm_pe_t_mul
+  rm_pe_u64 c
+  rm_pe_ch 32
+  rm_pe_i32 w
+  rm_pe_ch 10
+end
+
+fn rm_pe_emit_score_fn mutate_1bit bool to void
+  rm_init_tensors
+  put rm_pe_stat 0 0
+  put rm_pe_stat 1 0
+  put rm_pe_stat 2 0
+  put rm_pe_stat 3 RM_COLS
+  rm_pe_str rm_pe_t_shdr
+  for c ulong RM_COLS
+    w = get rm_w c
+    if and mutate_1bit eq c 0
+      w = xor w 1
+    end
+    rm_pe_emit_wline c w
+  end
+  rm_pe_str rm_pe_t_stail
+end
+
+fn rm_pe_emit_standalone nsteps ulong mutate_1bit bool label view uchar * to void
+  put rm_pe_len 0 0
+  rm_pe_str rm_pe_t_hdr
+  sl = get rm_sha_len 0
+  p = get rm_pe_len 0
+  rm_ens_pe add p sl
+  for i ulong sl bound 65536
+    put rm_pe_buf add p i get rm_sha_buf i
+  end
+  put rm_pe_len 0 add p sl
+  rm_pe_str rm_pe_t_c1
+  rm_pe_u64 nsteps
+  rm_pe_str rm_pe_t_g1
+  rm_pe_str label
+  rm_pe_str rm_pe_t_g2
+  rm_pe_str rm_pe_t_b1
+  rm_pe_emit_score_fn mutate_1bit
+  rm_pe_str rm_pe_t_b2
+end
+
+note ---- Arm A3: Omega NG 128-bit NEON vec f32 4 IR emitter ----
+fn rm_ng_emit_sha_init to void
+  kt = new uint 64 0
+  hv = new uint 8 0
+  kinit kt
+  sha_iv hv
+  rm_oir_str rm_ng_t_shai1
+  put rm_oir_id 0 5
+  tok = ulong 4
+  for j ulong 8
+    idx = ulong 3
+    if gt j 0
+      idx = rm_oir_const_u64 j
+    end
+    kv = rm_oir_id_next
+    rm_oir_pct kv
+    rm_oir_str rm_ng_t_shai3
+    rm_oir_u64 ulong get hv j
+    rm_oir_ch 10
+    ck = rm_oir_id_next
+    rm_oir_pct ck
+    rm_oir_str rm_ng_t_shai4
+    rm_oir_pct tok
+    rm_oir_str rm_ng_t_p1
+    rm_oir_pct idx
+    rm_oir_str rm_ng_t_p2
+    st = rm_oir_id_next
+    rm_oir_pct st
+    rm_oir_str rm_ng_t_shai5
+    rm_oir_pct ck
+    rm_oir_str rm_ng_t_p1
+    rm_oir_pct idx
+    rm_oir_ch 32
+    rm_oir_pct kv
+    rm_oir_ch 10
+    tok = st
+  end
+  gk = rm_oir_id_next
+  rm_oir_pct gk
+  rm_oir_str rm_ng_t_shai6
+  for j ulong 64
+    idx = rm_oir_const_u64 j
+    kv = rm_oir_id_next
+    rm_oir_pct kv
+    rm_oir_str rm_ng_t_shai3
+    rm_oir_u64 ulong get kt j
+    rm_oir_ch 10
+    ck = rm_oir_id_next
+    rm_oir_pct ck
+    rm_oir_str rm_ng_t_shai4
+    rm_oir_pct tok
+    rm_oir_ch 32
+    rm_oir_pct gk
+    rm_oir_ch 32
+    rm_oir_pct idx
+    rm_oir_str rm_ng_t_p2
+    st = rm_oir_id_next
+    rm_oir_pct st
+    rm_oir_str rm_ng_t_shai5
+    rm_oir_pct ck
+    rm_oir_ch 32
+    rm_oir_pct gk
+    rm_oir_ch 32
+    rm_oir_pct idx
+    rm_oir_ch 32
+    rm_oir_pct kv
+    rm_oir_ch 10
+    tok = st
+  end
+  rm_oir_str rm_ng_t_shai7
+  rm_oir_pct tok
+  rm_oir_str rm_ng_t_retend
+end
+
+fn rm_ng_emit_score_all to void
+  rm_oir_str rm_ng_t_sc_h
+  put rm_oir_id 0 23
+  tok = ulong 21
+  acc0 = ulong 10
+  acc1 = ulong 10
+  acc2 = ulong 10
+  acc3 = ulong 10
+  ckw = ulong 21
+  for q ulong 16
+    c_off = rm_oir_const_u64 mul q 4
+    tok = rm_oir_chk_add tok 22 c_off
+    xidx = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_u64 22 c_off
+    ckx = rm_oir_id_next
+    rm_oir_pct ckx
+    rm_oir_str rm_ng_t_shai4
+    rm_oir_pct tok
+    rm_oir_str rm_ng_t_b1
+    rm_oir_pct xidx
+    rm_oir_str rm_ng_t_b6
+    vx = rm_oir_id_next
+    rm_oir_pct vx
+    rm_oir_str rm_ng_t_op_vld
+    rm_oir_pct ckx
+    rm_oir_str rm_ng_t_b1
+    rm_oir_pct xidx
+    rm_oir_ch 10
+    ckw = rm_oir_id_next
+    rm_oir_pct ckw
+    rm_oir_str rm_ng_t_shai4
+    rm_oir_pct ckx
+    rm_oir_str rm_ng_t_b2
+    rm_oir_pct c_off
+    rm_oir_str rm_ng_t_b6
+    vw = rm_oir_id_next
+    rm_oir_pct vw
+    rm_oir_str rm_ng_t_op_vld
+    rm_oir_pct ckw
+    rm_oir_str rm_ng_t_b2
+    rm_oir_pct c_off
+    rm_oir_ch 10
+    tok = ckw
+    slot = and q 3
+    cacc = acc0
+    if eq slot 1
+      cacc = acc1
+    end
+    if eq slot 2
+      cacc = acc2
+    end
+    if eq slot 3
+      cacc = acc3
+    end
+    na = rm_oir_id_next
+    rm_oir_pct na
+    rm_oir_str rm_ng_t_op_fma
+    rm_oir_pct vx
+    rm_oir_ch 32
+    rm_oir_pct vw
+    rm_oir_ch 32
+    rm_oir_pct cacc
+    rm_oir_ch 10
+    if eq slot 0
+      acc0 = na
+    end
+    if eq slot 1
+      acc1 = na
+    end
+    if eq slot 2
+      acc2 = na
+    end
+    if eq slot 3
+      acc3 = na
+    end
+  end
+  s01 = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_vf acc0 acc1
+  s23 = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_vf acc2 acc3
+  st = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_vf s01 s23
+  l0 = rm_oir_id_next
+  rm_oir_pct l0
+  rm_oir_str rm_ng_t_vx0
+  rm_oir_pct st
+  rm_oir_ch 10
+  l1 = rm_oir_id_next
+  rm_oir_pct l1
+  rm_oir_str rm_ng_t_vx1
+  rm_oir_pct st
+  rm_oir_ch 10
+  l2 = rm_oir_id_next
+  rm_oir_pct l2
+  rm_oir_str rm_ng_t_vx2
+  rm_oir_pct st
+  rm_oir_ch 10
+  l3 = rm_oir_id_next
+  rm_oir_pct l3
+  rm_oir_str rm_ng_t_vx3
+  rm_oir_pct st
+  rm_oir_ch 10
+  p01 = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_f32 l0 l1
+  p23 = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_f32 l2 l3
+  totf = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_f32 p01 p23
+  toti = rm_oir_id_next
+  rm_oir_pct toti
+  rm_oir_str rm_ng_t_cvi32
+  rm_oir_pct totf
+  rm_oir_ch 10
+  pos = rm_oir_id_next
+  rm_oir_pct pos
+  rm_oir_str rm_ng_t_gt
+  rm_oir_pct toti
+  rm_oir_str rm_ng_t_b11
+  sc0 = rm_oir_id_next
+  rm_oir_pct sc0
+  rm_oir_str rm_ng_t_sel
+  rm_oir_pct pos
+  rm_oir_ch 32
+  rm_oir_pct toti
+  rm_oir_str rm_ng_t_b11
+  tok = rm_oir_id_next
+  rm_oir_pct tok
+  rm_oir_str rm_ng_t_csh
+  rm_oir_pct ckw
+  rm_oir_str rm_ng_t_b12
+  sc0u = rm_oir_id_next
+  rm_oir_pct sc0u
+  rm_oir_str rm_ng_t_bcu
+  rm_oir_pct sc0
+  rm_oir_ch 10
+  scu = rm_oir_id_next
+  rm_oir_pct scu
+  rm_oir_str rm_ng_t_shru
+  rm_oir_pct sc0u
+  rm_oir_str rm_ng_t_b12
+  bo0 = rm_oir_id_next
+  rm_oir_pct bo0
+  rm_oir_str rm_ng_t_cmul
+  rm_oir_pct tok
+  rm_oir_str rm_ng_t_m19_6
+  bo = rm_oir_bin rm_ng_t_op_mul rm_ng_t_ty_u64 19 6
+  b0 = rm_oir_id_next
+  rm_oir_pct b0
+  rm_oir_str rm_ng_t_cvu8
+  rm_oir_pct scu
+  rm_oir_ch 10
+  ck0 = rm_oir_id_next
+  rm_oir_pct ck0
+  rm_oir_str rm_ng_t_shai4
+  rm_oir_pct bo0
+  rm_oir_str rm_ng_t_b3
+  rm_oir_pct bo
+  rm_oir_str rm_ng_t_b5
+  st0 = rm_oir_id_next
+  rm_oir_pct st0
+  rm_oir_str rm_ng_t_shai5
+  rm_oir_pct ck0
+  rm_oir_str rm_ng_t_b3
+  rm_oir_pct bo
+  rm_oir_ch 32
+  rm_oir_pct b0
+  rm_oir_ch 10
+  note byte 1
+  tk1 = rm_oir_id_next
+  rm_oir_pct tk1
+  rm_oir_str rm_ng_t_csh
+  rm_oir_pct st0
+  rm_oir_str rm_ng_t_b12
+  s1 = rm_oir_id_next
+  rm_oir_pct s1
+  rm_oir_str rm_ng_t_shru
+  rm_oir_pct scu
+  rm_oir_str rm_ng_t_b12
+  b1 = rm_oir_id_next
+  rm_oir_pct b1
+  rm_oir_str rm_ng_t_cvu8
+  rm_oir_pct s1
+  rm_oir_ch 10
+  tk1a = rm_oir_chk_add tk1 bo 5
+  bo1 = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_u64 bo 5
+  ck1 = rm_oir_id_next
+  rm_oir_pct ck1
+  rm_oir_str rm_ng_t_shai4
+  rm_oir_pct tk1a
+  rm_oir_str rm_ng_t_b3
+  rm_oir_pct bo1
+  rm_oir_str rm_ng_t_b5
+  st1 = rm_oir_id_next
+  rm_oir_pct st1
+  rm_oir_str rm_ng_t_shai5
+  rm_oir_pct ck1
+  rm_oir_str rm_ng_t_b3
+  rm_oir_pct bo1
+  rm_oir_ch 32
+  rm_oir_pct b1
+  rm_oir_ch 10
+  note byte 2
+  tk2 = rm_oir_id_next
+  rm_oir_pct tk2
+  rm_oir_str rm_ng_t_csh
+  rm_oir_pct st1
+  rm_oir_str rm_ng_t_b13
+  s2 = rm_oir_id_next
+  rm_oir_pct s2
+  rm_oir_str rm_ng_t_shru
+  rm_oir_pct scu
+  rm_oir_str rm_ng_t_b13
+  b2 = rm_oir_id_next
+  rm_oir_pct b2
+  rm_oir_str rm_ng_t_cvu8
+  rm_oir_pct s2
+  rm_oir_ch 10
+  tk2a = rm_oir_chk_add tk2 bo 16
+  bo2 = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_u64 bo 16
+  ck2 = rm_oir_id_next
+  rm_oir_pct ck2
+  rm_oir_str rm_ng_t_shai4
+  rm_oir_pct tk2a
+  rm_oir_str rm_ng_t_b3
+  rm_oir_pct bo2
+  rm_oir_str rm_ng_t_b5
+  st2 = rm_oir_id_next
+  rm_oir_pct st2
+  rm_oir_str rm_ng_t_shai5
+  rm_oir_pct ck2
+  rm_oir_str rm_ng_t_b3
+  rm_oir_pct bo2
+  rm_oir_ch 32
+  rm_oir_pct b2
+  rm_oir_ch 10
+  note byte 3
+  tk3 = rm_oir_id_next
+  rm_oir_pct tk3
+  rm_oir_str rm_ng_t_csh
+  rm_oir_pct st2
+  rm_oir_str rm_ng_t_b14
+  s3 = rm_oir_id_next
+  rm_oir_pct s3
+  rm_oir_str rm_ng_t_shru
+  rm_oir_pct scu
+  rm_oir_str rm_ng_t_b14
+  b3 = rm_oir_id_next
+  rm_oir_pct b3
+  rm_oir_str rm_ng_t_cvu8
+  rm_oir_pct s3
+  rm_oir_ch 10
+  tk3a = rm_oir_chk_add tk3 bo 17
+  bo3 = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_u64 bo 17
+  ck3 = rm_oir_id_next
+  rm_oir_pct ck3
+  rm_oir_str rm_ng_t_shai4
+  rm_oir_pct tk3a
+  rm_oir_str rm_ng_t_b3
+  rm_oir_pct bo3
+  rm_oir_str rm_ng_t_b5
+  st3 = rm_oir_id_next
+  rm_oir_pct st3
+  rm_oir_str rm_ng_t_shai5
+  rm_oir_pct ck3
+  rm_oir_str rm_ng_t_b3
+  rm_oir_pct bo3
+  rm_oir_ch 32
+  rm_oir_pct b3
+  rm_oir_ch 10
+  ntk = rm_oir_chk_add st3 19 5
+  ni = rm_oir_bin rm_ng_t_op_add rm_ng_t_ty_u64 19 5
+  rm_oir_str rm_ng_t_br1
+  rm_oir_pct ntk
+  rm_oir_ch 32
+  rm_oir_pct ni
+  rm_oir_str rm_ng_t_sc_end
+end
+
+fn rm_ng_is_dig c uchar to bool
+  ret and ge c 48 le c 57
+end
+
+fn rm_ng_skip_num s view uchar * p ulong n ulong to ulong
+  while lt p n bound 16
+    if not rm_ng_is_dig get s p
+      break
+    end
+    p = add p 1
+  end
+  ret p
+end
+
+fn rm_ng_rd_num p ulong n ulong to ulong
+  v = ulong 0
+  while lt p n bound 16
+    c = get rm_oir_buf p
+    if not rm_ng_is_dig c
+      break
+    end
+    v = add mul v 10 ulong sub c 48
+    p = add p 1
+  end
+  ret v
+end
+
+fn rm_ng_wr_num dst edit uchar * pos ulong v ulong to ulong
+  d = new uchar 24 0
+  k = ulong 0
+  x = v
+  while true bound 24
+    put d k uchar add rem x 10 48
+    k = add k 1
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  for i ulong k bound 24
+    put dst add pos i get d sub sub k i 1
+  end
+  ret add pos k
+end
+
+fn rm_ng_line_is_fn p ulong n ulong to bool
+  if lt add p 3 n
+    c0 = get rm_oir_buf p
+    c1 = get rm_oir_buf add p 1
+    c2 = get rm_oir_buf add p 2
+    if and eq c0 102 and eq c1 110 eq c2 32
+      ret true
+    end
+  end
+  if lt add p 7 n
+    c0 = get rm_oir_buf p
+    c1 = get rm_oir_buf add p 1
+    c2 = get rm_oir_buf add p 2
+    c6 = get rm_oir_buf add p 6
+    if and eq c0 101 and eq c1 120 and eq c2 112 eq c6 32
+      ret true
+    end
+  end
+  ret false
+end
+
+fn rm_ng_line_is_blk p ulong n ulong to bool
+  if lt add p 6 n
+    c0 = get rm_oir_buf p
+    c1 = get rm_oir_buf add p 1
+    c4 = get rm_oir_buf add p 4
+    c5 = get rm_oir_buf add p 5
+    if and eq c0 98 and eq c1 108 and eq c4 107 eq c5 32
+      ret true
+    end
+  end
+  ret false
+end
+
+fn rm_ng_line_is_end p ulong n ulong to bool
+  if lt add p 3 n
+    c0 = get rm_oir_buf p
+    c1 = get rm_oir_buf add p 1
+    c2 = get rm_oir_buf add p 2
+    if and eq c0 101 and eq c1 110 eq c2 100
+      if eq add p 3 n
+        ret true
+      end
+      if eq get rm_oir_buf add p 3 10
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn rm_rn_emit_num dst edit uchar * pos ulong v ulong to ulong
+  d = new uchar 24 0
+  dk = ulong 0
+  dx = v
+  while true bound 24
+    put d dk uchar add rem dx 10 48
+    dk = add dk 1
+    dx = div dx 10
+    if eq dx 0
+      break
+    end
+  end
+  for di ulong dk bound 24
+    put dst add pos di get d sub sub dk di 1
+  end
+  ret add pos dk
+end
+
+fn rm_rn_emit_rn outp ulong v ulong to ulong
+  d = new uchar 24 0
+  dk = ulong 0
+  dx = v
+  while true bound 24
+    put d dk uchar add rem dx 10 48
+    dk = add dk 1
+    dx = div dx 10
+    if eq dx 0
+      break
+    end
+  end
+  for di ulong dk bound 24
+    put rm_rn_buf add outp di get d sub sub dk di 1
+  end
+  ret add outp dk
+end
+
+fn rm_rn_scan_fn p ulong fend ulong to void
+  for z ulong 1024
+    put rm_rn_v z 0
+  end
+  for z ulong 256
+    put rm_rn_b z 0
+  end
+  nv = ulong 1
+  nb = ulong 0
+  q = p
+  while lt q fend bound 65536
+    ql = q
+    while lt ql fend bound 4096
+      if eq get rm_oir_buf ql 10
+        ql = add ql 1
+        break
+      end
+      ql = add ql 1
+    end
+    if or rm_ng_line_is_fn q fend rm_ng_line_is_blk q fend
+      if rm_ng_line_is_blk q fend
+        bp = add q 6
+        if eq get rm_oir_buf bp 94
+          bid = rm_ng_rd_num add bp 1 ql
+          if lt bid 256
+            put rm_rn_b bid nb
+            nb = add nb 1
+          end
+        end
+      end
+      s = q
+      while lt s ql bound 4096
+        if and eq get rm_oir_buf s 37 gt s q
+          if eq get rm_oir_buf sub s 1 32
+            vid = rm_ng_rd_num add s 1 ql
+            if and gt vid 0 lt vid 1024
+              if eq get rm_rn_v vid 0
+                put rm_rn_v vid nv
+                nv = add nv 1
+              end
+            end
+          end
+        end
+        s = add s 1
+      end
+    else
+      if eq get rm_oir_buf q 37
+        s = q
+        while lt s ql bound 4096
+          cb = get rm_oir_buf s
+          if eq cb 61
+            break
+          end
+          if eq cb 37
+            vid = rm_ng_rd_num add s 1 ql
+            if and gt vid 0 lt vid 1024
+              if eq get rm_rn_v vid 0
+                put rm_rn_v vid nv
+                nv = add nv 1
+              end
+            end
+          end
+          s = add s 1
+        end
+      end
+    end
+    q = ql
+  end
+end
+
+fn rm_rn_rewrite_fn p ulong fend ulong outp ulong to ulong
+  s = p
+  while lt s fend bound 65536
+    cb = get rm_oir_buf s
+    if and eq cb 37 lt add s 1 fend
+      if rm_ng_is_dig get rm_oir_buf add s 1
+        vid = rm_ng_rd_num add s 1 fend
+        put rm_rn_buf outp 37
+        outp = add outp 1
+        if and gt vid 0 lt vid 1024
+          mv = get rm_rn_v vid
+          if gt mv 0
+            vid = mv
+          end
+        end
+        outp = rm_rn_emit_rn outp vid
+        s = add s 1
+        while lt s fend bound 16
+          if not rm_ng_is_dig get rm_oir_buf s
+            break
+          end
+          s = add s 1
+        end
+      else
+        put rm_rn_buf outp cb
+        outp = add outp 1
+        s = add s 1
+      end
+    else
+      if and eq cb 94 lt add s 1 fend
+        if rm_ng_is_dig get rm_oir_buf add s 1
+          bid = rm_ng_rd_num add s 1 fend
+          put rm_rn_buf outp 94
+          outp = add outp 1
+          if lt bid 256
+            bid = get rm_rn_b bid
+          end
+          outp = rm_rn_emit_rn outp bid
+          s = add s 1
+          while lt s fend bound 16
+            if not rm_ng_is_dig get rm_oir_buf s
+              break
+            end
+            s = add s 1
+          end
+        else
+          put rm_rn_buf outp cb
+          outp = add outp 1
+          s = add s 1
+        end
+      else
+        put rm_rn_buf outp cb
+        outp = add outp 1
+        s = add s 1
+      end
+    end
+  end
+  ret outp
+end
+
+note Sequentialize %N (starting from %1 per fn; %0 stays %0) and ^B (from ^0 per fn)
+note across every function in rm_oir_buf so ngas always sees gap-free SSA/block IDs.
+fn rm_ng_renum to void
+  n = get rm_oir_len 0
+  er = enlarge rm_rn_buf add mul n 2 4096
+  if lt er 0
+    exit 67
+  end
+  outp = ulong 0
+  p = ulong 0
+  while lt p n bound 65536
+    if not rm_ng_line_is_fn p n
+      lend = p
+      while lt lend n bound 4096
+        if eq get rm_oir_buf lend 10
+          lend = add lend 1
+          break
+        end
+        lend = add lend 1
+      end
+      for k ulong sub lend p bound 4096
+        put rm_rn_buf add outp k get rm_oir_buf add p k
+      end
+      outp = add outp sub lend p
+      p = lend
+    else
+      fend = p
+      while lt fend n bound 65536
+        if rm_ng_line_is_end fend n
+          while lt fend n bound 16
+            if eq get rm_oir_buf fend 10
+              fend = add fend 1
+              break
+            end
+            fend = add fend 1
+          end
+          break
+        end
+        while lt fend n bound 4096
+          if eq get rm_oir_buf fend 10
+            fend = add fend 1
+            break
+          end
+          fend = add fend 1
+        end
+      end
+      rm_rn_scan_fn p fend
+      outp = rm_rn_rewrite_fn p fend outp
+      p = fend
+    end
+  end
+  rm_ens_oir add outp 16
+  for k ulong outp bound 65536
+    put rm_oir_buf k get rm_rn_buf k
+  end
+  put rm_oir_len 0 outp
+end
+
+fn rm_ng_emit_oir nsteps ulong to void
+  rm_init_tensors
+  put rm_oir_len 0 0
+  rm_oir_str rm_ng_t_hdr
+  rm_ng_emit_sha_init
+  rm_oir_str rm_ng_t_shac1
+  rm_oir_str rm_ng_t_shac2
+  rm_oir_str rm_ng_t_shac3
+  rm_oir_str rm_ng_t_shac4
+  rm_oir_str rm_ng_t_initxw
+  rm_oir_str rm_ng_t_mut
+  rm_ng_emit_score_all
+  rm_oir_str rm_ng_t_m1
+  rm_oir_u64 nsteps
+  rm_oir_str rm_ng_t_m2b
+  rm_oir_str rm_ng_t_m3
+  rm_oir_str rm_ng_t_m4
+  rm_oir_str rm_ng_t_m5
+  rm_ng_renum
+end
