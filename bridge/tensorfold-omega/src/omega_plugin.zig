@@ -213,7 +213,7 @@ pub const ArborisPrefetcher = struct {
 /// Packed 4-word SM121 instruction schedule descriptor matching `tf_sm121_check_stall`.
 pub const Sm121Insn = struct {
     stall: u64,
-    dst_reg: u64,
+    dst_reg: u8,
     src0: u8 = 255,
     src1: u8 = 255,
     src2: u8 = 255,
@@ -227,7 +227,7 @@ pub const Sm121Insn = struct {
         var flags: u64 = (@as(u64, self.bb_id) << 8) | (@as(u64, self.orig_bb_id) << 24);
         if (self.anchor) flags |= FLAG_ANCHOR;
         if (self.fixed_alu) flags |= FLAG_FIXED_ALU;
-        return .{ self.stall, self.dst_reg, srcs, flags };
+        return .{ self.stall, @as(u64, self.dst_reg), srcs, flags };
     }
 };
 
@@ -237,6 +237,7 @@ pub const Sm121Verdict = enum(u64) {
     bb_pin_escape = 2,
     bb_non_monotonic = 3,
     fixed_alu_floor_underflow = 4,
+    invalid_encoding = 5,
     _,
 };
 
@@ -255,7 +256,7 @@ pub fn checkSm121StallWords(words: []const u64, n_insns: u64, raw_floor: u64) Om
 }
 
 /// Verifies a binary `EGP3` single-cert structural rewrite proof.
-/// Returns `0` on PASS or nonzero refusal code `1..10`.
+/// Returns `0` on PASS or nonzero refusal code `1..11`.
 pub fn checkEgp3Cert(cert: []const u8) OmegaError!u64 {
     var rc: u64 = 0;
     try mapStatus(omega2_tf_egp3_check_cert(&rc, cert.ptr, cert.len));
@@ -310,6 +311,29 @@ test "zero-drift Live Arboris MoE observe and predict" {
     try std.testing.expectEqual(@as(u32, 17), pred.slice()[0]);
     try std.testing.expectEqual(@as(u32, 42), pred.slice()[1]);
     try std.testing.expectEqual(@as(u32, 99), pred.slice()[2]);
+
+    // Negative control: decay_at > 65535 MUST trap Requires (9) to prevent 16-bit counter wrap.
+    var bad_pf = ArborisPrefetcher.init(&table, 128, 8, 4, 65536);
+    try std.testing.expectError(OmegaError.Requires, bad_pf.observe(3, &obs_a));
+
+    // Decay halving & slot eviction: n_slots=2, decay_at=4.
+    var small_tbl: [4 * 2]u32 = undefined;
+    var spf = ArborisPrefetcher.init(&small_tbl, 4, 2, 2, 4);
+    const e1 = [_]u32{1};
+    const e2 = [_]u32{2};
+    const e3 = [_]u32{3};
+    _ = try spf.observe(0, &e1);
+    _ = try spf.observe(0, &e1);
+    _ = try spf.observe(0, &e1);
+    _ = try spf.observe(0, &e1); // count=4 -> halved to 2
+    try std.testing.expectEqual(@as(u32, 2), small_tbl[0] >> 16);
+    _ = try spf.observe(0, &e2);
+    _ = try spf.observe(0, &e3); // evicts min slot (e2)
+    const q0 = [_]u32{0};
+    const spred = try spf.predict(&q0);
+    try std.testing.expectEqual(@as(usize, 2), spred.count);
+    try std.testing.expectEqual(@as(u32, 1), spred.slice()[0]);
+    try std.testing.expectEqual(@as(u32, 3), spred.slice()[1]);
 }
 
 test "SM121 scoreboard stall-floor >= 6 and basic-block pinning" {
@@ -340,6 +364,45 @@ test "SM121 scoreboard stall-floor >= 6 and basic-block pinning" {
     };
     const bad_bb_words: []const u64 = @as([*]const u64, @ptrCast(&bad_bb[0]))[0..8];
     try std.testing.expectEqual(Sm121Verdict.bb_pin_escape, try checkSm121StallWords(bad_bb_words, 2, 6));
+
+    // Negative control 4: non-monotonic basic-block order MUST be refused (bb_non_monotonic = 3).
+    const bad_mono = [_][4]u64{
+        (Sm121Insn{ .stall = 6, .dst_reg = 4, .bb_id = 1, .orig_bb_id = 1 }).pack(),
+        (Sm121Insn{ .stall = 6, .dst_reg = 5, .bb_id = 0, .orig_bb_id = 0 }).pack(),
+    };
+    const bad_mono_words: []const u64 = @as([*]const u64, @ptrCast(&bad_mono[0]))[0..8];
+    try std.testing.expectEqual(Sm121Verdict.bb_non_monotonic, try checkSm121StallWords(bad_mono_words, 2, 6));
+
+    // Negative control 5: fixed-ALU stall < 6 MUST be refused (fixed_alu_floor_underflow = 4).
+    const bad_fix = [_][4]u64{
+        (Sm121Insn{ .stall = 5, .dst_reg = 4, .fixed_alu = true, .bb_id = 0, .orig_bb_id = 0 }).pack(),
+        (Sm121Insn{ .stall = 2, .dst_reg = 5, .src0 = 4, .bb_id = 0, .orig_bb_id = 0 }).pack(),
+    };
+    const bad_fix_words: []const u64 = @as([*]const u64, @ptrCast(&bad_fix[0]))[0..8];
+    try std.testing.expectEqual(Sm121Verdict.fixed_alu_floor_underflow, try checkSm121StallWords(bad_fix_words, 2, 6));
+
+    // Negative control 6: stall > 15 MUST be refused (invalid_encoding = 5).
+    const bad_enc = [_][4]u64{
+        (Sm121Insn{ .stall = 16, .dst_reg = 4, .bb_id = 0, .orig_bb_id = 0 }).pack(),
+    };
+    const bad_enc_words: []const u64 = @as([*]const u64, @ptrCast(&bad_enc[0]))[0..4];
+    try std.testing.expectEqual(Sm121Verdict.invalid_encoding, try checkSm121StallWords(bad_enc_words, 1, 6));
+
+    // Negative control 7: IS_ANCHOR post-issue stall must NOT satisfy producer's pre-anchor RAW floor.
+    const bad_anchor = [_][4]u64{
+        (Sm121Insn{ .stall = 1, .dst_reg = 4, .bb_id = 0, .orig_bb_id = 0 }).pack(),
+        (Sm121Insn{ .stall = 5, .dst_reg = 255, .anchor = true, .bb_id = 0, .orig_bb_id = 0 }).pack(),
+    };
+    const bad_anchor_words: []const u64 = @as([*]const u64, @ptrCast(&bad_anchor[0]))[0..8];
+    try std.testing.expectEqual(Sm121Verdict.raw_stall_underflow, try checkSm121StallWords(bad_anchor_words, 2, 6));
+
+    // Negative control 8: non-fixed-ALU producer crossing BB boundary with stall < 6 MUST be refused (1).
+    const bad_xbb = [_][4]u64{
+        (Sm121Insn{ .stall = 2, .dst_reg = 4, .bb_id = 0, .orig_bb_id = 0 }).pack(),
+        (Sm121Insn{ .stall = 6, .dst_reg = 5, .bb_id = 1, .orig_bb_id = 1 }).pack(),
+    };
+    const bad_xbb_words: []const u64 = @as([*]const u64, @ptrCast(&bad_xbb[0]))[0..8];
+    try std.testing.expectEqual(Sm121Verdict.raw_stall_underflow, try checkSm121StallWords(bad_xbb_words, 2, 6));
 }
 
 test "EGP3 structural checker positive and negative controls" {
@@ -399,6 +462,14 @@ test "EGP3 structural checker positive and negative controls" {
     var zero_trace = cert[0..228].*;
     std.mem.writeInt(u32, zero_trace[32..36], 0, .little);
     try std.testing.expectEqual(@as(u64, 11), try checkEgp3Cert(&zero_trace));
+
+    // Positive control 2: Reverse-direction Rule 1 step (fma -> add(mul)) MUST PASS (0).
+    var rev_cert = cert;
+    std.mem.writeInt(u32, rev_cert[24..28], 5, .little); // root_before = fma
+    std.mem.writeInt(u32, rev_cert[28..32], 4, .little); // root_after = add(mul)
+    std.mem.writeInt(u32, rev_cert[232..236], 5, .little); // lhs = fma
+    std.mem.writeInt(u32, rev_cert[236..240], 4, .little); // rhs = add(mul)
+    try std.testing.expectEqual(@as(u64, 0), try checkEgp3Cert(&rev_cert));
 }
 
 test "ABI v2 null and alias probes return status 32" {
