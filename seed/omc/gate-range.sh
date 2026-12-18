@@ -1333,4 +1333,81 @@ fn main to int
   ret int boom 1
 end'
 
+# 55. G2 Positive: replicated per-case BR X16 dispatch inside while true hits all 4 cases + default exit
+run_case "pos_g2_rep_dispatch" 0 'om2
+global g2_op uchar 8
+fn run_g2 to ulong
+  ip = ulong 0
+  acc = ulong 1
+  while true bound 50
+    op = get g2_op ip
+    if eq op 0
+      acc = add acc 3
+      ip = add ip 1
+    else
+      if eq op 1
+        acc = mul acc 2
+        ip = add ip 1
+      else
+        if eq op 2
+          acc = xor acc 7
+          ip = add ip 1
+        else
+          if eq op 3
+            acc = add acc 11
+            ip = add ip 1
+          else
+            ret acc
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+fn main to int
+  put g2_op 0 0
+  put g2_op 1 1
+  put g2_op 2 2
+  put g2_op 3 3
+  put g2_op 4 9
+  r = run_g2
+  if ne r 26
+    ret 1
+  end
+  ret 0
+end'
+
+# 56. G2 Negative: replicated per-case BR X16 dispatch MUST still enforce while true bound (trap 104)
+run_case "neg_g2_rep_bound_104" 104 'om2
+global g2_loop uchar 4
+fn main to int
+  put g2_loop 0 0
+  put g2_loop 1 1
+  put g2_loop 2 2
+  put g2_loop 3 3
+  ip = ulong 0
+  while true bound 12
+    op = get g2_loop ip
+    if eq op 0
+      ip = ulong 1
+    else
+      if eq op 1
+        ip = ulong 2
+      else
+        if eq op 2
+          ip = ulong 3
+        else
+          if eq op 3
+            ip = ulong 0
+          else
+            ret 0
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end'
+
 echo "GATE-RANGE PASS"
