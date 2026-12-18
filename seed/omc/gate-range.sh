@@ -1885,4 +1885,14 @@ fn main to int
   ret 0
 end'
 
+# 76. H5 Regression (vt_conv scratch aliasing): ret int (f part msg 7 3) MUST NOT clobber X0 with LSR #31
+run_case "pos_h5_vt_conv_x0" 55 'om2
+text h5p_msg "0123456789"
+fn h5p_first v view uchar * to ulong
+  ret ulong get v 0
+end
+fn main to int
+  ret int h5p_first part h5p_msg 7 3
+end'
+
 echo "GATE-RANGE PASS"
