@@ -1,0 +1,679 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/formats/bpe_train.om: Pure seeded OM-2 Parallel Native BPE Trainer.
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Composes after: gpu/tile/sha256_dyn.om ... gpu/tile/omg_strand.om.
+note Aligned with train/omega-llm/native/bpe.om; exports .omg strand and HF tokenizer.json.
+
+const FG_BPE_MAX_VOCAB ulong 4096
+const FG_BPE_TCAP ulong 65536
+const FG_BPE_HMSK ulong 131071
+const FG_BPE_SCAP ulong 524288
+const FG_BPE_PMSK ulong 131071
+const FG_BPE_MAGIC ulong 3550332126946413647
+const FG_BPE_SEC_META ulong 5
+
+global fg_bpe_cl uchar 256
+global fg_bpe_cl_init ulong 1
+global fg_bpe_vocab ulong 1
+global fg_bpe_ma ushort 4096
+global fg_bpe_mb ushort 4096
+
+global fg_bpe_hs uint 131072
+global fg_bpe_to uint 65536
+global fg_bpe_tl uchar 65536
+global fg_bpe_tn uchar 65536
+global fg_bpe_tc ulong 65536
+global fg_bpe_sy ushort 524288
+global fg_bpe_nt ulong 1
+global fg_bpe_nsy ulong 1
+
+global fg_bpe_pk uint 131072
+global fg_bpe_pc ulong 131072
+global fg_bpe_pgen uint 131072
+global fg_bpe_gen uint 1
+
+global fg_bpe_omg_buf uchar 16384
+global fg_bpe_json_buf uchar *
+global fg_bpe_json_len ulong 1
+global fg_bpe_tok_tmp uchar 4096
+global fg_bpe_tok_stk ushort 4096
+
+text fg_bpe_hex "0123456789abcdef"
+text fg_bpe_hdr_a "{\n  \"version\": \"1.0\",\n  \"truncation\": null,\n  \"padding\": null,\n  \"added_tokens\": [],\n  \"normalizer\": null,\n  \"pre_tokenizer\": {\"type\": \"ByteLevel\", \"add_prefix_space\": false, \"trim_offsets\": true, \"use_regex\": true},\n  \"post_processor\": null,\n  \"decoder\": {\"type\": \"ByteLevel\", \"add_prefix_space\": false, \"trim_offsets\": true, \"use_regex\": true},\n  \"model\": {\n    \"type\": \"BPE\",\n    \"dropout\": null,\n    \"unk_token\": null,\n    \"continuing_subword_prefix\": null,\n    \"end_of_word_suffix\": null,\n    \"fuse_unk\": false,\n    \"byte_fallback\": false,\n    \"vocab\": {\n"
+text fg_bpe_mid_m "\n    },\n    \"merges\": [\n"
+text fg_bpe_ftr "\n    ]\n  }\n}\n"
+
+fn fg_bpe_init_cls to void
+  if ne get fg_bpe_cl_init 0 0
+    ret
+  end
+  put fg_bpe_cl_init 0 1
+  for c ulong 256
+    v = uchar 0
+    if ge c 48
+      if le c 57
+        v = uchar 1
+      end
+    end
+    if ge c 65
+      if le c 90
+        v = uchar 1
+      end
+    end
+    if ge c 97
+      if le c 122
+        v = uchar 1
+      end
+    end
+    if ge c 128
+      v = uchar 1
+    end
+    put fg_bpe_cl c v
+  end
+end
+
+fn fg_bpe_reset to void
+  fg_bpe_init_cls
+  put fg_bpe_vocab 0 256
+  put fg_bpe_nt 0 0
+  put fg_bpe_nsy 0 0
+  put fg_bpe_gen 0 1
+  for i ulong 131072
+    put fg_bpe_hs i 0
+    put fg_bpe_pgen i 0
+  end
+end
+
+fn fg_bpe_clen src view uchar * i ulong n ulong to ulong
+  c = ulong get src i
+  j = add i 1
+  if eq get fg_bpe_cl c 0
+    if ne c 32
+      ret 1
+    end
+    if ge j n
+      ret 1
+    end
+    c2 = ulong get src j
+    if eq get fg_bpe_cl c2 0
+      ret 1
+    end
+    j = add j 1
+  end
+  e = add i 64
+  if lt n e
+    e = n
+  end
+  while lt j e bound 64
+    cj = ulong get src j
+    if eq get fg_bpe_cl cj 0
+      break
+    end
+    j = add j 1
+  end
+  ret sub j i
+end
+
+fn fg_bpe_hash src view uchar * i ulong l ulong to ulong
+  h = ulong 14695981039346656037
+  for k ulong l
+    b = ulong get src add i k
+    h = mul xor h b 1099511628211
+  end
+  ret h
+end
+
+fn fg_bpe_same y ulong src view uchar * i ulong l ulong to bool
+  if ne ulong get fg_bpe_tl y l
+    ret false
+  end
+  o = ulong get fg_bpe_to y
+  for k ulong l
+    s1 = ulong get fg_bpe_sy add o k
+    s2 = ulong get src add i k
+    if ne s1 s2
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fg_bpe_ins s ulong src view uchar * i ulong l ulong to ulong
+  nt = get fg_bpe_nt 0
+  o = get fg_bpe_nsy 0
+  if ge nt FG_BPE_TCAP
+    ret FG_BPE_TCAP
+  end
+  if gt add o l FG_BPE_SCAP
+    ret FG_BPE_TCAP
+  end
+  put fg_bpe_hs s uint add nt 1
+  put fg_bpe_to nt uint o
+  put fg_bpe_tl nt uchar l
+  put fg_bpe_tn nt uchar l
+  put fg_bpe_tc nt 0
+  for k ulong l
+    put fg_bpe_sy add o k ushort get src add i k
+  end
+  put fg_bpe_nt 0 add nt 1
+  put fg_bpe_nsy 0 add o l
+  ret nt
+end
+
+fn fg_bpe_find src view uchar * i ulong l ulong to ulong
+  s = and fg_bpe_hash src i l FG_BPE_HMSK
+  for q ulong 65537
+    y = ulong get fg_bpe_hs s
+    if eq y 0
+      ret fg_bpe_ins s src i l
+    end
+    y = sub y 1
+    if fg_bpe_same y src i l
+      ret y
+    end
+    s = and add s 1 FG_BPE_HMSK
+  end
+  ret FG_BPE_TCAP
+end
+
+fn fg_bpe_count_slice src view uchar * to ulong
+  fg_bpe_init_cls
+  slen = len src
+  i = ulong 0
+  while lt i slen bound 67108864
+    l = fg_bpe_clen src i slen
+    y = fg_bpe_find src i l
+    if eq y FG_BPE_TCAP
+      ret 1
+    end
+    put fg_bpe_tc y add get fg_bpe_tc y 1
+    i = add i l
+  end
+  ret 0
+end
+
+fn fg_bpe_pair_add a ulong b ulong cnt ulong to void
+  key = or shl a 12 b
+  h = mul xor key 14695981039346656037 1099511628211
+  s = and h FG_BPE_PMSK
+  g = get fg_bpe_gen 0
+  k1 = uint add key 1
+  for q ulong 65536
+    pg = get fg_bpe_pgen s
+    if ne pg g
+      put fg_bpe_pgen s g
+      put fg_bpe_pk s k1
+      put fg_bpe_pc s cnt
+      ret
+    end
+    if eq get fg_bpe_pk s k1
+      put fg_bpe_pc s add get fg_bpe_pc s cnt
+      ret
+    end
+    s = and add s 1 FG_BPE_PMSK
+  end
+end
+
+fn fg_bpe_better c1 ulong k1 ulong c2 ulong k2 ulong to bool
+  if gt c1 c2
+    ret true
+  end
+  if lt c1 c2
+    ret false
+  end
+  ret lt k1 k2
+end
+
+fn fg_bpe_count_pairs to void
+  g = add get fg_bpe_gen 0 1
+  put fg_bpe_gen 0 g
+  nt = get fg_bpe_nt 0
+  for y ulong nt
+    m = ulong get fg_bpe_tn y
+    if ge m 2
+      cnt = get fg_bpe_tc y
+      o = ulong get fg_bpe_to y
+      for j ulong sub m 1
+        a = ulong get fg_bpe_sy add o j
+        b = ulong get fg_bpe_sy add o add j 1
+        fg_bpe_pair_add a b cnt
+      end
+    end
+  end
+end
+
+fn fg_bpe_best_pair out_a edit ulong 1 out_b edit ulong 1 to ulong
+  fg_bpe_count_pairs
+  g = get fg_bpe_gen 0
+  bc = ulong 0
+  bk = ulong 16777216
+  for s ulong 131072
+    if eq get fg_bpe_pgen s g
+      c = get fg_bpe_pc s
+      if gt c 0
+        k = sub ulong get fg_bpe_pk s 1
+        if fg_bpe_better c k bc bk
+          bc = c
+          bk = k
+        end
+      end
+    end
+  end
+  if eq bc 0
+    ret 0
+  end
+  put out_a 0 div bk 4096
+  put out_b 0 and bk 4095
+  ret bc
+end
+
+fn fg_bpe_replace_type y ulong a ulong b ulong t ulong to void
+  m = ulong get fg_bpe_tn y
+  if lt m 2
+    ret
+  end
+  o = ulong get fg_bpe_to y
+  w = ulong 0
+  i = ulong 0
+  while lt i m bound 64
+    cur = ulong get fg_bpe_sy add o i
+    if lt add i 1 m
+      nxt = ulong get fg_bpe_sy add o add i 1
+      if eq cur a
+        if eq nxt b
+          put fg_bpe_sy add o w ushort t
+          w = add w 1
+          i = add i 2
+          continue
+        end
+      end
+    end
+    put fg_bpe_sy add o w ushort cur
+    w = add w 1
+    i = add i 1
+  end
+  put fg_bpe_tn y uchar w
+end
+
+fn fg_bpe_apply_merge a ulong b ulong t ulong to void
+  nt = get fg_bpe_nt 0
+  for y ulong nt
+    fg_bpe_replace_type y a b t
+  end
+end
+
+fn fg_bpe_count_shards src view uchar * slen ulong n_shards ulong to ulong
+  if eq n_shards 1
+    ret fg_bpe_count_slice part src 0 slen
+  end
+  step = div slen n_shards
+  pos = ulong 0
+  for sh ulong n_shards
+    endp = slen
+    if lt add sh 1 n_shards
+      cand = add pos step
+      if lt cand slen
+        while lt cand slen bound 65536
+          ch = ulong get src cand
+          if eq get fg_bpe_cl ch 0
+            break
+          end
+          cand = add cand 1
+        end
+        endp = cand
+      end
+    end
+    if gt endp pos
+      rc = fg_bpe_count_slice part src pos sub endp pos
+      if ne rc 0
+        ret rc
+      end
+    end
+    pos = endp
+  end
+  ret 0
+end
+
+fn fg_bpe_run_merges target_vocab ulong to void
+  oa = new ulong 1 0
+  ob = new ulong 1 0
+  merges = sub target_vocab 256
+  for k ulong merges
+    bc = fg_bpe_best_pair oa ob
+    if eq bc 0
+      break
+    end
+    t = add 256 k
+    put fg_bpe_ma t ushort get oa 0
+    put fg_bpe_mb t ushort get ob 0
+    fg_bpe_apply_merge get oa 0 get ob 0 t
+    put fg_bpe_vocab 0 add t 1
+  end
+end
+
+fn fg_bpe_train_sharded src view uchar * slen ulong target_vocab ulong n_shards ulong to ulong
+  if lt target_vocab 257
+    ret 1
+  end
+  if gt target_vocab FG_BPE_MAX_VOCAB
+    ret 1
+  end
+  if eq n_shards 0
+    ret 1
+  end
+  fg_bpe_reset
+  rc = fg_bpe_count_shards src slen n_shards
+  if ne rc 0
+    ret rc
+  end
+  fg_bpe_run_merges target_vocab
+  ret 0
+end
+
+fn fg_bpe_train src view uchar * slen ulong target_vocab ulong to ulong
+  ret fg_bpe_train_sharded src slen target_vocab 4
+end
+
+fn fg_bpe_put_u64 off ulong v ulong to void
+  for k ulong 8
+    put fg_bpe_omg_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn fg_bpe_export_omg to ulong
+  v = get fg_bpe_vocab 0
+  if lt v 257
+    ret 1
+  end
+  if gt v FG_BPE_MAX_VOCAB
+    ret 1
+  end
+  merges = sub v 256
+  tot = add 24 mul merges 4
+  fg_bpe_put_u64 0 FG_BPE_MAGIC
+  fg_bpe_put_u64 8 v
+  for k ulong merges
+    t = add 256 k
+    a = ulong get fg_bpe_ma t
+    b = ulong get fg_bpe_mb t
+    p = add 24 mul k 4
+    put fg_bpe_omg_buf p uchar and a 255
+    put fg_bpe_omg_buf add p 1 uchar shr a 8
+    put fg_bpe_omg_buf add p 2 uchar and b 255
+    put fg_bpe_omg_buf add p 3 uchar shr b 8
+  end
+  h = ulong 14695981039346656037
+  for k ulong mul merges 4
+    h = mul xor h ulong get fg_bpe_omg_buf add 24 k 1099511628211
+  end
+  fg_bpe_put_u64 16 h
+  omgsReset OMGS_KIND_MODEL_BUNDLE
+  z = omgsAddSection FG_BPE_SEC_META OMGS_CODEC_RAW view fg_bpe_omg_buf tot
+  ztot = omgsFinalize
+  ret 0
+end
+
+fn fg_bpe_import_omg src view uchar * slen ulong to ulong
+  omgsLoadBuf src slen
+  if ne omgsVerify 0
+    ret OMGS_TAMPER_RC
+  end
+  sidx = omgsFindSection FG_BPE_SEC_META OMGS_NONE
+  if eq sidx OMGS_NONE
+    ret OMGS_TAMPER_RC
+  end
+  off = get omgs_found_off 0
+  flen = get omgs_found_len 0
+  if lt flen 24
+    ret OMGS_TAMPER_RC
+  end
+  if ne omgs_buf_get_u64 off FG_BPE_MAGIC
+    ret OMGS_TAMPER_RC
+  end
+  vm = omgs_buf_get_u64 add off 8
+  if lt vm 257
+    ret OMGS_TAMPER_RC
+  end
+  if gt vm FG_BPE_MAX_VOCAB
+    ret OMGS_TAMPER_RC
+  end
+  merges = sub vm 256
+  if ne flen add 24 mul merges 4
+    ret OMGS_TAMPER_RC
+  end
+  h = ulong 14695981039346656037
+  for k ulong mul merges 4
+    h = mul xor h ulong get omgs_buf add add off 24 k 1099511628211
+  end
+  if ne h omgs_buf_get_u64 add off 16
+    ret OMGS_TAMPER_RC
+  end
+  fg_bpe_reset
+  for k ulong merges
+    p = add add off 24 mul k 4
+    a = or ulong get omgs_buf p shl ulong get omgs_buf add p 1 8
+    b = or ulong get omgs_buf add p 2 shl ulong get omgs_buf add p 3 8
+    t = add 256 k
+    if ge a t
+      ret OMGS_TAMPER_RC
+    end
+    if ge b t
+      ret OMGS_TAMPER_RC
+    end
+    put fg_bpe_ma t ushort a
+    put fg_bpe_mb t ushort b
+  end
+  put fg_bpe_vocab 0 vm
+  ret 0
+end
+
+fn fg_bpe_json_ensure need ulong to void
+  cur = len fg_bpe_json_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 8192
+    nc = ulong 8192
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_bpe_json_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_bpe_json_putc c uchar to void
+  pos = get fg_bpe_json_len 0
+  fg_bpe_json_ensure add pos 1
+  put fg_bpe_json_buf pos c
+  put fg_bpe_json_len 0 add pos 1
+end
+
+fn fg_bpe_json_puts s view uchar * to void
+  n = len s
+  pos = get fg_bpe_json_len 0
+  fg_bpe_json_ensure add pos n
+  for i ulong n
+    put fg_bpe_json_buf add pos i get s i
+  end
+  put fg_bpe_json_len 0 add pos n
+end
+
+fn fg_bpe_json_putu v ulong to void
+  if eq v 0
+    fg_bpe_json_putc uchar 48
+    ret
+  end
+  buf = new uchar 24 0
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put buf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n
+    fg_bpe_json_putc get buf sub sub n 1 i
+  end
+end
+
+fn fg_bpe_json_esc_byte b uchar to void
+  v = ulong b
+  if eq v 34
+    fg_bpe_json_putc uchar 92
+    fg_bpe_json_putc uchar 34
+    ret
+  end
+  if eq v 92
+    fg_bpe_json_putc uchar 92
+    fg_bpe_json_putc uchar 92
+    ret
+  end
+  if eq v 10
+    fg_bpe_json_putc uchar 92
+    fg_bpe_json_putc uchar 110
+    ret
+  end
+  if eq v 13
+    fg_bpe_json_putc uchar 92
+    fg_bpe_json_putc uchar 114
+    ret
+  end
+  if eq v 9
+    fg_bpe_json_putc uchar 92
+    fg_bpe_json_putc uchar 116
+    ret
+  end
+  if lt v 32
+    fg_bpe_json_putc uchar 92
+    fg_bpe_json_putc uchar 117
+    fg_bpe_json_putc uchar 48
+    fg_bpe_json_putc uchar 48
+    fg_bpe_json_putc get fg_bpe_hex shr v 4
+    fg_bpe_json_putc get fg_bpe_hex and v 15
+    ret
+  end
+  if ge v 127
+    fg_bpe_json_putc uchar 92
+    fg_bpe_json_putc uchar 117
+    fg_bpe_json_putc uchar 48
+    fg_bpe_json_putc uchar 48
+    fg_bpe_json_putc get fg_bpe_hex shr v 4
+    fg_bpe_json_putc get fg_bpe_hex and v 15
+    ret
+  end
+  fg_bpe_json_putc b
+end
+
+fn fg_bpe_decode_tok t ulong to ulong
+  sp = ulong 1
+  put fg_bpe_tok_stk 0 ushort t
+  n = ulong 0
+  while gt sp 0 bound 8192
+    sp = sub sp 1
+    cur = ulong get fg_bpe_tok_stk sp
+    if lt cur 256
+      if lt n 4096
+        put fg_bpe_tok_tmp n uchar cur
+        n = add n 1
+      end
+    else
+      if lt sp 4094
+        put fg_bpe_tok_stk sp get fg_bpe_mb cur
+        put fg_bpe_tok_stk add sp 1 get fg_bpe_ma cur
+        sp = add sp 2
+      end
+    end
+  end
+  ret n
+end
+
+fn fg_bpe_json_put_tok t ulong to void
+  n = fg_bpe_decode_tok t
+  for i ulong n
+    fg_bpe_json_esc_byte get fg_bpe_tok_tmp i
+  end
+end
+
+fn fg_bpe_export_hf_json to ulong
+  v = get fg_bpe_vocab 0
+  if lt v 256
+    ret 1
+  end
+  put fg_bpe_json_len 0 0
+  fg_bpe_json_puts view fg_bpe_hdr_a
+  for t ulong v
+    if gt t 0
+      fg_bpe_json_putc uchar 44
+      fg_bpe_json_putc uchar 10
+    end
+    fg_bpe_json_putc uchar 34
+    fg_bpe_json_put_tok t
+    fg_bpe_json_putc uchar 34
+    fg_bpe_json_putc uchar 58
+    fg_bpe_json_putc uchar 32
+    fg_bpe_json_putu t
+  end
+  fg_bpe_json_puts view fg_bpe_mid_m
+  merges = sub v 256
+  for k ulong merges
+    if gt k 0
+      fg_bpe_json_putc uchar 44
+      fg_bpe_json_putc uchar 10
+    end
+    t = add 256 k
+    fg_bpe_json_putc uchar 34
+    fg_bpe_json_put_tok ulong get fg_bpe_ma t
+    fg_bpe_json_putc uchar 32
+    fg_bpe_json_put_tok ulong get fg_bpe_mb t
+    fg_bpe_json_putc uchar 34
+  end
+  fg_bpe_json_puts view fg_bpe_ftr
+  ret 0
+end
+
+fn fg_bpe_copy_json dst edit uchar * dcap ulong to ulong
+  jlen = get fg_bpe_json_len 0
+  if gt jlen dcap
+    ret 1
+  end
+  for i ulong jlen
+    put dst i get fg_bpe_json_buf i
+  end
+  ret 0
+end
+
+fn fg_bpe_write_hf_json path view uchar * plen ulong to ulong
+  rc = fg_bpe_export_hf_json
+  if ne rc 0
+    ret rc
+  end
+  pbuf = new uchar 512 0
+  if ge plen 512
+    ret 1
+  end
+  for i ulong plen
+    put pbuf i get path i
+  end
+  put pbuf plen 0
+  fd = fopen pbuf 0 plen 577 420
+  if lt fd 0
+    ret 1
+  end
+  ifd = int fd
+  tot = get fg_bpe_json_len 0
+  pos = ulong 0
+  while lt pos tot bound 65536
+    wn = write ifd fg_bpe_json_buf pos sub tot pos
+    if le wn 0
+      z = fclose ifd
+      ret 1
+    end
+    pos = add pos ulong wn
+  end
+  z = fclose ifd
+  ret 0
+end
