@@ -83,6 +83,7 @@ OUT="$BUILD/omega-realizer.tmp"
       "$ROOT/src/rz_cortex.om" \
       "$ROOT/src/rz_blobs.om" \
       "$ROOT/src/rz_boards.om" \
+      "$ROOT/src/rz_discovery.om" \
       "$ROOT/src/rz_rollback.om" \
       "$ROOT/src/rz_import.om" \
       "$ROOT/src/rz_embed.om" \
