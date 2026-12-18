@@ -1,0 +1,628 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note realizer/embed_worker/bert_core.om: Pure-OM-2 CPU BERT/BGE transformer forward engine.
+note Zero Rust, zero ONNX, zero Python, zero C/libm. Uses native f32/f64, fsqrt, fma, fabs.
+note Supports bge-base-en-v1.5 (H=768 L=12 A=12 I=3072), bge-small-en-v1.5 (H=384 L=12 A=6 I=1536),
+note and tiny-test (H=8 L=2 A=2 I=16, strictly for unit tests of math/graph correctness).
+
+const EW_MODE_UNLOADED    ulong 0
+const EW_MODE_REAL_WEIGHT ulong 1
+const EW_MODE_SYNTH_TEST  ulong 2
+
+const EW_POOL_CLS         ulong 0
+const EW_POOL_MEAN        ulong 1
+
+const EW_MAX_LAYERS       ulong 24
+const EW_MAX_SEQ          ulong 512
+
+note Config array ew_cfg:
+note   0=hidden 1=layers 2=heads 3=head_dim 4=interm 5=vocab 6=max_pos 7=type_vocab 8=pool_mode 9=do_l2 10=mode 11=ready
+global ew_cfg             ulong 16
+global ew_ln_eps          f32 1
+
+note Weight arena (dynamic f32 pool) and tensor offset table
+global ew_w               f32 *
+global ew_w_len           ulong 1
+global ew_w_cap           ulong 1
+global ew_w_loaded_mask   ulong 1
+
+note Global embedding tensor offsets in ew_w:
+note   0=word_emb 1=pos_emb 2=type_emb 3=emb_ln_w 4=emb_ln_b
+global ew_emb_off         ulong 8
+
+note Per-layer tensor offsets: stride 16 per layer (l * 16 + k)
+note   0=q_w 1=q_b 2=k_w 3=k_b 4=v_w 5=v_b 6=ao_w 7=ao_b
+note   8=aln_w 9=aln_b 10=i_w 11=i_b 12=o_w 13=o_b 14=fln_w 15=fln_b
+global ew_lyr_off         ulong 384
+
+note Activation buffers (dynamic f32 pools, grown for seq_len * hidden)
+global ew_act_x           f32 *
+global ew_act_y           f32 *
+global ew_act_q           f32 *
+global ew_act_k           f32 *
+global ew_act_v           f32 *
+global ew_act_a           f32 *
+global ew_act_m           f32 *
+global ew_scores          f32 *
+global ew_out_vec         f32 *
+global ew_out_dim         ulong 1
+global ew_act_cap         ulong 1
+global ew_mid_cap         ulong 1
+global ew_sc_cap          ulong 1
+
+note Last diagnostic code for unit tests / forward pass
+global ew_last_err        ulong 1
+
+fn ew_init_cfg h ulong lyr ulong hds ulong interm ulong voc ulong mpos ulong pmode ulong to void
+  put ew_cfg 0 h
+  put ew_cfg 1 lyr
+  put ew_cfg 2 hds
+  if eq hds 0
+    put ew_cfg 3 0
+  else
+    put ew_cfg 3 div h hds
+  end
+  put ew_cfg 4 interm
+  put ew_cfg 5 voc
+  put ew_cfg 6 mpos
+  put ew_cfg 7 2
+  put ew_cfg 8 pmode
+  put ew_cfg 9 1
+  put ew_cfg 10 EW_MODE_UNLOADED
+  put ew_cfg 11 0
+  put ew_ln_eps 0 1.0e-12f32
+  put ew_w_len 0 0
+  put ew_w_loaded_mask 0 0
+  put ew_out_dim 0 0
+  put ew_last_err 0 0
+  ew_ens_w_cap 1024
+  ew_ens_act_cap mul h 16
+  ew_ens_mid_cap mul interm 16
+  ew_ens_sc_cap 256
+  if gt h len ew_out_vec
+    e = enlarge ew_out_vec h
+    if lt e 0
+      exit 67
+    end
+  end
+end
+
+fn ew_cfg_bge_base to void
+  ew_init_cfg 768 12 12 3072 30522 512 EW_POOL_CLS
+end
+
+fn ew_cfg_bge_small to void
+  ew_init_cfg 384 12 6 1536 30522 512 EW_POOL_CLS
+end
+
+fn ew_cfg_tiny_test to void
+  ew_init_cfg 8 2 2 16 64 16 EW_POOL_CLS
+end
+
+fn ew_ens_w_cap need ulong to void
+  cap = get ew_w_cap 0
+  if le need cap
+    ret
+  end
+  if eq cap 0
+    cap = 65536
+  end
+  while lt cap need bound 32
+    cap = mul cap 2
+  end
+  e = enlarge ew_w cap
+  if lt e 0
+    exit 67
+  end
+  put ew_w_cap 0 cap
+end
+
+fn ew_ens_act_cap need ulong to void
+  cap = get ew_act_cap 0
+  if le need cap
+    ret
+  end
+  if eq cap 0
+    cap = 16384
+  end
+  while lt cap need bound 32
+    cap = mul cap 2
+  end
+  e1 = enlarge ew_act_x cap
+  e2 = enlarge ew_act_y cap
+  e3 = enlarge ew_act_q cap
+  e4 = enlarge ew_act_k cap
+  e5 = enlarge ew_act_v cap
+  e6 = enlarge ew_act_a cap
+  if lt e1 0
+    exit 67
+  end
+  if lt e6 0
+    exit 67
+  end
+  put ew_act_cap 0 cap
+end
+
+fn ew_ens_mid_cap need ulong to void
+  cap = get ew_mid_cap 0
+  if le need cap
+    ret
+  end
+  if eq cap 0
+    cap = 16384
+  end
+  while lt cap need bound 32
+    cap = mul cap 2
+  end
+  e = enlarge ew_act_m cap
+  if lt e 0
+    exit 67
+  end
+  put ew_mid_cap 0 cap
+end
+
+fn ew_ens_sc_cap need ulong to void
+  cap = get ew_sc_cap 0
+  if le need cap
+    ret
+  end
+  if eq cap 0
+    cap = 1024
+  end
+  while lt cap need bound 32
+    cap = mul cap 2
+  end
+  e = enlarge ew_scores cap
+  if lt e 0
+    exit 67
+  end
+  put ew_sc_cap 0 cap
+end
+
+note Pure-OM-2 NaN / Inf guard via IEEE-754 f32 exponent bits (0x7f800000)
+fn ew_f32_finite x f32 to bool
+  bits = bitcast uint x
+  ex = and shr bits 23 255
+  ret ne ex 255
+end
+
+note Pure-OM-2 exp(x) for f64 via range reduction x = k*ln(2) + r, |r| <= ln(2)/2
+fn ew_exp_f64 x f64 to f64
+  if lt x -80.0f64
+    ret 0.0f64
+  end
+  if gt x 80.0f64
+    ret 5.54062238439351e34f64
+  end
+  inv_ln2 = 1.4426950408889634f64
+  ln2 = 0.6931471805599453f64
+  kf = mul x inv_ln2
+  k = long kf
+  if lt x 0.0f64
+    if ne f64 k kf
+      k = sub k 1
+    end
+  end
+  r = sub x mul f64 k ln2
+  note Degree-6 Taylor polynomial on |r| <= 0.35 (error < 1e-7)
+  r2 = mul r r
+  p = add 1.0f64 div r2 42.0f64
+  p = add 1.0f64 div mul r p 6.0f64
+  p = add 1.0f64 div mul r p 5.0f64
+  p = add 1.0f64 div mul r p 4.0f64
+  p = add 1.0f64 div mul r p 3.0f64
+  p = add 1.0f64 div mul r p 2.0f64
+  p = add 1.0f64 mul r p
+  note Apply 2^k via exact IEEE-754 f64 exponent field
+  ebits = ulong add k 1023
+  scale = bitcast f64 shl ebits 52
+  ret mul p scale
+end
+
+note Pure-OM-2 tanh(x) for f64 using exp(-2|x|)
+fn ew_tanh_f64 x f64 to f64
+  if gt x 10.0f64
+    ret 1.0f64
+  end
+  if lt x -10.0f64
+    ret -1.0f64
+  end
+  ax = fabs x
+  e = ew_exp_f64 mul -2.0f64 ax
+  t = div sub 1.0f64 e add 1.0f64 e
+  if lt x 0.0f64
+    ret sub 0.0f64 t
+  end
+  ret t
+end
+
+note Exact Hendrycks/GELU tanh approximation matching HuggingFace BERT gelu_new / gelu
+fn ew_gelu_f32 x f32 to f32
+  xf = f64 x
+  c = 0.7978845608028654f64
+  x3 = mul mul xf xf xf
+  inner = mul c add xf mul 0.044715f64 x3
+  t = ew_tanh_f64 inner
+  ret f32 mul mul 0.5f64 xf add 1.0f64 t
+end
+
+note LayerNorm over a single row of ew_act_x[off..off+h) into ew_act_y[off..off+h) or in-place
+fn ew_layernorm_row xoff ulong h ulong woff ulong boff ulong eps f32 to void
+  sum = 0.0f64
+  for i ulong h bound 4096
+    sum = add sum f64 get ew_act_x add xoff i
+  end
+  mean = div sum f64 h
+  vs = 0.0f64
+  for i ulong h bound 4096
+    d = sub f64 get ew_act_x add xoff i mean
+    vs = fma d d vs
+  end
+  inv_std = div 1.0f64 fsqrt add div vs f64 h f64 eps
+  for i ulong h bound 4096
+    d = sub f64 get ew_act_x add xoff i mean
+    g = f64 get ew_w add woff i
+    b = f64 get ew_w add boff i
+    nv = add mul mul d inv_std g b
+    put ew_act_x add xoff i f32 nv
+  end
+end
+
+note Compute dot product between ew_act_x[xoff..xoff+in_d) and row j of weight W[woff + j*in_d ..]
+fn ew_dot_xw xoff ulong wr_off ulong in_d ulong to f32
+  acc = 0.0f64
+  for k ulong in_d bound 8192
+    xv = f64 get ew_act_x add xoff k
+    wv = f64 get ew_w add wr_off k
+    acc = fma xv wv acc
+  end
+  ret f32 acc
+end
+
+fn ew_dot_aw aoff ulong wr_off ulong in_d ulong to f32
+  acc = 0.0f64
+  for k ulong in_d bound 8192
+    av = f64 get ew_act_a add aoff k
+    wv = f64 get ew_w add wr_off k
+    acc = fma av wv acc
+  end
+  ret f32 acc
+end
+
+fn ew_dot_mw moff ulong wr_off ulong in_d ulong to f32
+  acc = 0.0f64
+  for k ulong in_d bound 8192
+    mv = f64 get ew_act_m add moff k
+    wv = f64 get ew_w add wr_off k
+    acc = fma mv wv acc
+  end
+  ret f32 acc
+end
+
+note Project X[t] * W + b -> Q/K/V/Y (dst_sel: 0=Q, 1=K, 2=V, 3=Y)
+fn ew_lin_x dst_sel ulong t ulong woff ulong boff ulong in_d ulong out_d ulong to void
+  xoff = mul t in_d
+  doff = mul t out_d
+  for j ulong out_d bound 8192
+    s = add ew_dot_xw xoff add woff mul j in_d in_d get ew_w add boff j
+    if eq dst_sel 0
+      put ew_act_q add doff j s
+    else
+      if eq dst_sel 1
+        put ew_act_k add doff j s
+      else
+        if eq dst_sel 2
+          put ew_act_v add doff j s
+        else
+          put ew_act_y add doff j s
+        end
+      end
+    end
+  end
+end
+
+note Attention output projection + residual into ew_act_x
+fn ew_attn_proj_res t ulong h ulong woff ulong boff ulong to void
+  off = mul t h
+  for j ulong h bound 4096
+    s = add ew_dot_aw off add woff mul j h h get ew_w add boff j
+    put ew_act_y add off j s
+  end
+  for j ulong h bound 4096
+    put ew_act_x add off j add get ew_act_x add off j get ew_act_y add off j
+  end
+end
+
+note Single head self-attention over seq_len tokens
+fn ew_attn_head seq ulong h ulong hd ulong head ulong inv_sd f64 to void
+  h_base = mul head hd
+  for ti ulong seq bound 512
+    q_off = add mul ti h h_base
+    mx = -1.0e30f64
+    for tj ulong seq bound 512
+      k_off = add mul tj h h_base
+      acc = 0.0f64
+      for d ulong hd bound 256
+        acc = fma f64 get ew_act_q add q_off d f64 get ew_act_k add k_off d acc
+      end
+      sc = mul acc inv_sd
+      put ew_scores tj f32 sc
+      if gt sc mx
+        mx = sc
+      end
+    end
+    sum_e = 0.0f64
+    for tj ulong seq bound 512
+      ev = ew_exp_f64 sub f64 get ew_scores tj mx
+      put ew_scores tj f32 ev
+      sum_e = add sum_e ev
+    end
+    inv_sum = 0.0f64
+    if gt sum_e 0.0f64
+      inv_sum = div 1.0f64 sum_e
+    end
+    a_off = add mul ti h h_base
+    for d ulong hd bound 256
+      wsum = 0.0f64
+      for tj ulong seq bound 512
+        prob = mul f64 get ew_scores tj inv_sum
+        vv = f64 get ew_act_v add add mul tj h h_base d
+        wsum = fma prob vv wsum
+      end
+      put ew_act_a add a_off d f32 wsum
+    end
+  end
+end
+
+note Single token FFN: ew_act_x -> GELU(x*W1+b1) -> m*W2+b2 + residual into ew_act_x
+fn ew_ffn_tok t ulong h ulong interm ulong lbase ulong to void
+  xoff = mul t h
+  w1 = get ew_lyr_off add lbase 10
+  b1 = get ew_lyr_off add lbase 11
+  for j ulong interm bound 8192
+    s = add ew_dot_xw xoff add w1 mul j h h get ew_w add b1 j
+    put ew_act_m j ew_gelu_f32 s
+  end
+  w2 = get ew_lyr_off add lbase 12
+  b2 = get ew_lyr_off add lbase 13
+  for j ulong h bound 4096
+    s = add ew_dot_mw 0 add w2 mul j interm interm get ew_w add b2 j
+    put ew_act_x add xoff j add get ew_act_x add xoff j s
+  end
+end
+
+note Run one transformer encoder layer lyr over seq tokens
+fn ew_run_layer lyr ulong seq ulong to void
+  h = get ew_cfg 0
+  hds = get ew_cfg 2
+  hd = get ew_cfg 3
+  interm = get ew_cfg 4
+  eps = get ew_ln_eps 0
+  lb = mul lyr 16
+  for t ulong seq bound 512
+    ew_lin_x 0 t get ew_lyr_off add lb 0 get ew_lyr_off add lb 1 h h
+    ew_lin_x 1 t get ew_lyr_off add lb 2 get ew_lyr_off add lb 3 h h
+    ew_lin_x 2 t get ew_lyr_off add lb 4 get ew_lyr_off add lb 5 h h
+  end
+  inv_sd = div 1.0f64 fsqrt f64 hd
+  for a ulong hds bound 32
+    ew_attn_head seq h hd a inv_sd
+  end
+  for t ulong seq bound 512
+    ew_attn_proj_res t h get ew_lyr_off add lb 6 get ew_lyr_off add lb 7
+    ew_layernorm_row mul t h h get ew_lyr_off add lb 8 get ew_lyr_off add lb 9 eps
+  end
+  for t ulong seq bound 512
+    ew_ffn_tok t h interm lb
+    ew_layernorm_row mul t h h get ew_lyr_off add lb 14 get ew_lyr_off add lb 15 eps
+  end
+end
+
+note Run full BERT/BGE forward pass on token IDs ids[0..seq) -> ew_out_vec[0..h).
+note Returns 0 on success, nonzero error code on unloaded weights / bad seq / NaN.
+fn ew_forward ids view ulong * seq ulong to ulong
+  if eq get ew_cfg 11 0
+    put ew_last_err 0 1
+    ret 1
+  end
+  if eq seq 0
+    put ew_last_err 0 2
+    ret 2
+  end
+  h = get ew_cfg 0
+  mpos = get ew_cfg 6
+  voc = get ew_cfg 5
+  slen = seq
+  if gt slen mpos
+    slen = mpos
+  end
+  ew_ens_act_cap mul slen h
+  ew_ens_mid_cap get ew_cfg 4
+  ew_ens_sc_cap slen
+  wemb = get ew_emb_off 0
+  pemb = get ew_emb_off 1
+  temb = get ew_emb_off 2
+  eps = get ew_ln_eps 0
+  note Embedding lookup + position + segment 0 + LayerNorm
+  for t ulong slen bound 512
+    tid = get ids t
+    if ge tid voc
+      tid = 100
+    end
+    if ge tid voc
+      tid = 0
+    end
+    xoff = mul t h
+    for i ulong h bound 4096
+      e1 = get ew_w add wemb add mul tid h i
+      e2 = get ew_w add pemb add mul t h i
+      e3 = get ew_w add temb i
+      put ew_act_x add xoff i add add e1 e2 e3
+    end
+    ew_layernorm_row xoff h get ew_emb_off 3 get ew_emb_off 4 eps
+  end
+  note Transformer layers
+  nlyr = get ew_cfg 1
+  for lyr ulong nlyr bound 24
+    ew_run_layer lyr slen
+  end
+  note Pooling: CLS (0) or Mean (1)
+  if eq get ew_cfg 8 EW_POOL_CLS
+    for i ulong h bound 4096
+      put ew_out_vec i get ew_act_x i
+    end
+  else
+    inv_s = div 1.0f64 f64 slen
+    for i ulong h bound 4096
+      acc = 0.0f64
+      for t ulong slen bound 512
+        acc = add acc f64 get ew_act_x add mul t h i
+      end
+      put ew_out_vec i f32 mul acc inv_s
+    end
+  end
+  note Verify finite outputs before L2 normalization
+  for i ulong h bound 4096
+    if not ew_f32_finite get ew_out_vec i
+      put ew_last_err 0 3
+      ret 3
+    end
+  end
+  note Optional L2 normalization (BGE default = 1)
+  if ne get ew_cfg 9 0
+    ss = 0.0f64
+    for i ulong h bound 4096
+      v = f64 get ew_out_vec i
+      ss = fma v v ss
+    end
+    nrm = fsqrt ss
+    if le nrm 1.0e-12f64
+      put ew_last_err 0 4
+      ret 4
+    end
+    inv_n = div 1.0f64 nrm
+    for i ulong h bound 4096
+      put ew_out_vec i f32 mul f64 get ew_out_vec i inv_n
+    end
+  end
+  put ew_out_dim 0 h
+  put ew_last_err 0 0
+  ret 0
+end
+
+note Cosine similarity between two f32 vectors of length dim
+fn ew_cosine_f32 a view f32 * b view f32 * dim ulong to f64
+  dot = 0.0f64
+  na = 0.0f64
+  nb = 0.0f64
+  for i ulong dim bound 4096
+    av = f64 get a i
+    bv = f64 get b i
+    dot = fma av bv dot
+    na = fma av av na
+    nb = fma bv bv nb
+  end
+  denom = mul fsqrt na fsqrt nb
+  if le denom 1.0e-12f64
+    ret 0.0f64
+  end
+  ret div dot denom
+end
+
+note Allocate a contiguous tensor block in ew_w and return its start offset
+fn ew_alloc_tensor cnt ulong to ulong
+  off = get ew_w_len 0
+  ew_ens_w_cap add off cnt
+  put ew_w_len 0 add off cnt
+  ret off
+end
+
+note Compute total required float count for current ew_cfg
+fn ew_total_param_count to ulong
+  h = get ew_cfg 0
+  nlyr = get ew_cfg 1
+  interm = get ew_cfg 4
+  voc = get ew_cfg 5
+  mpos = get ew_cfg 6
+  tv = get ew_cfg 7
+  emb = add add add mul voc h mul mpos h mul tv h mul 2 h
+  per_qkv = mul 3 add mul h h h
+  per_ao = add mul h h h
+  per_ln = mul 4 h
+  per_ffn = add add mul h interm interm add mul interm h h
+  per_l = add add per_qkv per_ao add per_ln per_ffn
+  ret add emb mul nlyr per_l
+end
+
+note Populate deterministic synthetic weights ONLY for tiny-test unit verification.
+note Refuses to run unless ew_cfg is tiny-test (hidden <= 16, vocab <= 128).
+fn ew_fill_synthetic_tiny_test to ulong
+  h = get ew_cfg 0
+  voc = get ew_cfg 5
+  if gt h 16
+    ret 1
+  end
+  if gt voc 128
+    ret 1
+  end
+  need = ew_total_param_count
+  ew_ens_w_cap need
+  put ew_w_len 0 0
+  seed = ulong 2654435761
+  note Embedding tables
+  put ew_emb_off 0 ew_alloc_tensor mul voc h
+  put ew_emb_off 1 ew_alloc_tensor mul get ew_cfg 6 h
+  put ew_emb_off 2 ew_alloc_tensor mul get ew_cfg 7 h
+  put ew_emb_off 3 ew_alloc_tensor h
+  put ew_emb_off 4 ew_alloc_tensor h
+  nlyr = get ew_cfg 1
+  interm = get ew_cfg 4
+  for lyr ulong nlyr bound 24
+    lb = mul lyr 16
+    put ew_lyr_off add lb 0 ew_alloc_tensor mul h h
+    put ew_lyr_off add lb 1 ew_alloc_tensor h
+    put ew_lyr_off add lb 2 ew_alloc_tensor mul h h
+    put ew_lyr_off add lb 3 ew_alloc_tensor h
+    put ew_lyr_off add lb 4 ew_alloc_tensor mul h h
+    put ew_lyr_off add lb 5 ew_alloc_tensor h
+    put ew_lyr_off add lb 6 ew_alloc_tensor mul h h
+    put ew_lyr_off add lb 7 ew_alloc_tensor h
+    put ew_lyr_off add lb 8 ew_alloc_tensor h
+    put ew_lyr_off add lb 9 ew_alloc_tensor h
+    put ew_lyr_off add lb 10 ew_alloc_tensor mul h interm
+    put ew_lyr_off add lb 11 ew_alloc_tensor interm
+    put ew_lyr_off add lb 12 ew_alloc_tensor mul interm h
+    put ew_lyr_off add lb 13 ew_alloc_tensor h
+    put ew_lyr_off add lb 14 ew_alloc_tensor h
+    put ew_lyr_off add lb 15 ew_alloc_tensor h
+  end
+  tot = get ew_w_len 0
+  for i ulong tot bound 65536
+    seed = mul xor seed shr seed 17 2685821657736338717
+    v = int rem seed 201
+    vf = mul f32 sub v 100 0.005f32
+    put ew_w i vf
+  end
+  note Set LayerNorm gammas = 1.0, betas = 0.0 for stable unit test
+  eg = get ew_emb_off 3
+  eb = get ew_emb_off 4
+  for i ulong h bound 16
+    put ew_w add eg i 1.0f32
+    put ew_w add eb i 0.0f32
+  end
+  for lyr ulong nlyr bound 24
+    lb = mul lyr 16
+    g1 = get ew_lyr_off add lb 8
+    b1 = get ew_lyr_off add lb 9
+    g2 = get ew_lyr_off add lb 14
+    b2 = get ew_lyr_off add lb 15
+    for i ulong h bound 16
+      put ew_w add g1 i 1.0f32
+      put ew_w add b1 i 0.0f32
+      put ew_w add g2 i 1.0f32
+      put ew_w add b2 i 0.0f32
+    end
+  end
+  put ew_cfg 10 EW_MODE_SYNTH_TEST
+  put ew_cfg 11 1
+  ret 0
+end

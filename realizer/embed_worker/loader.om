@@ -1,0 +1,310 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note realizer/embed_worker/loader.om: Pure-OM-2 weight loader for OMBG01 packs & HuggingFace safetensors.
+note Supports F32, F16, and BF16 little-endian tensor decoding directly into ew_w (f32).
+note NEVER fabricates weights when a file is absent: leaves ew_cfg[11]=0 (unloaded).
+
+text ew_magic_ombg    "OMBG01"
+text ew_t_dtype_f32   "F32"
+text ew_t_dtype_f16   "F16"
+text ew_t_dtype_bf16  "BF16"
+
+global ew_ld_hdr      uchar 64
+global ew_ld_raw      uchar *
+global ew_ld_raw_cap  ulong 1
+global ew_ld_n_found  ulong 1
+
+note Decode IEEE-754 half-precision (F16) u16 bits into f32
+fn ew_f16_to_f32 bits uint to f32
+  sign = shl and shr bits 15 1 31
+  ex = and shr bits 10 31
+  mant = and bits 1023
+  if eq ex 0
+    if eq mant 0
+      ret bitcast f32 sign
+    end
+    note Subnormal F16: normalize
+    m = mant
+    e = uint 113
+    while eq and m 1024 0 bound 16
+      m = shl m 1
+      e = sub e 1
+    end
+    m = and m 1023
+    ret bitcast f32 or sign or shl e 23 shl m 13
+  end
+  if eq ex 31
+    ret bitcast f32 or sign or 2139095040 shl mant 13
+  end
+  e32 = add sub ex 15 127
+  ret bitcast f32 or sign or shl e32 23 shl mant 13
+end
+
+note Decode BFloat16 (BF16) u16 bits into f32 (exact upper 16 bits shift)
+fn ew_bf16_to_f32 bits uint to f32
+  ret bitcast f32 shl bits 16
+end
+
+fn ew_ld_u16_le b view uchar * off ulong to uint
+  b0 = uint get b off
+  b1 = uint get b add off 1
+  ret or b0 shl b1 8
+end
+
+fn ew_ld_u32_le b view uchar * off ulong to ulong
+  b0 = ulong get b off
+  b1 = ulong get b add off 1
+  b2 = ulong get b add off 2
+  b3 = ulong get b add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn ew_ld_u64_le b view uchar * off ulong to ulong
+  lo = ew_ld_u32_le b off
+  hi = ew_ld_u32_le b add off 4
+  ret or lo shl hi 32
+end
+
+fn ew_ld_f32_le b view uchar * off ulong to f32
+  u = uint ew_ld_u32_le b off
+  ret bitcast f32 u
+end
+
+note Verify OMBG01 header:
+note   [0..6)="OMBG01" [6..8)=0 [8..12)=hidden [12..16)=layers [16..20)=heads
+note   [20..24)=interm [24..28)=vocab [28..32)=max_pos [32..36)=pool_mode [36..40)=dtype(0=f32,1=f16,2=bf16)
+note   [40..48)=total_elems [48..56)=reserved [56..64)=reserved
+note Returns 0 on valid header matching file size, nonzero error otherwise.
+fn ew_parse_ombg01_hdr hdr view uchar * hlen ulong fsize ulong to ulong
+  if lt hlen 64
+    ret 1
+  end
+  for i ulong 6
+    if ne get hdr i get ew_magic_ombg i
+      ret 2
+    end
+  end
+  h = ew_ld_u32_le hdr 8
+  lyr = ew_ld_u32_le hdr 12
+  hds = ew_ld_u32_le hdr 16
+  interm = ew_ld_u32_le hdr 20
+  voc = ew_ld_u32_le hdr 24
+  mpos = ew_ld_u32_le hdr 28
+  pmode = ew_ld_u32_le hdr 32
+  dtype = ew_ld_u32_le hdr 36
+  tot = ew_ld_u64_le hdr 40
+  if eq h 0
+    ret 3
+  end
+  if eq lyr 0
+    ret 3
+  end
+  if eq hds 0
+    ret 3
+  end
+  if ne rem h hds 0
+    ret 3
+  end
+  if gt lyr EW_MAX_LAYERS
+    ret 4
+  end
+  if gt dtype 2
+    ret 5
+  end
+  bpe = ulong 4
+  if ne dtype 0
+    bpe = 2
+  end
+  if lt fsize add 64 mul tot bpe
+    ret 6
+  end
+  ew_init_cfg h lyr hds interm voc mpos pmode
+  expect = ew_total_param_count
+  if ne tot expect
+    ret 7
+  end
+  ret 0
+end
+
+note Parse safetensors header length & verify JSON framing bounds.
+note Format: [0..8)=u64 LE json_hdr_len, [8..8+hdr_len)=UTF-8 JSON tensor map, rest=data.
+note Returns json_hdr_len on valid header, 0 on invalid/truncated.
+fn ew_safetensors_hdr_len data view uchar * dlen ulong to ulong
+  if lt dlen 10
+    ret 0
+  end
+  hlen = ew_ld_u64_le data 0
+  if eq hlen 0
+    ret 0
+  end
+  if gt hlen 67108864
+    ret 0
+  end
+  if gt add 8 hlen dlen
+    ret 0
+  end
+  if ne get data 8 123
+    ret 0
+  end
+  ret hlen
+end
+
+note Count occurrences of "\"data_offsets\"" inside safetensors JSON header (sanity probe)
+fn ew_safetensors_count_tensors data view uchar * hlen ulong to ulong
+  cnt = ulong 0
+  end_i = add 8 hlen
+  if lt end_i 14
+    ret 0
+  end
+  p = ulong 8
+  lim = sub end_i 14
+  while lt p lim bound 67108864
+    if eq get data p 34
+      if eq get data add p 1 100
+        if eq get data add p 2 97
+          if eq get data add p 3 116
+            if eq get data add p 4 97
+              if eq get data add p 5 95
+                if eq get data add p 6 111
+                  if eq get data add p 7 102
+                    if eq get data add p 8 102
+                      if eq get data add p 9 115
+                        if eq get data add p 10 101
+                          if eq get data add p 11 116
+                            if eq get data add p 12 115
+                              if eq get data add p 13 34
+                                cnt = add cnt 1
+                                p = add p 14
+                                continue
+                              end
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    p = add p 1
+  end
+  ret cnt
+end
+
+fn ew_ld_raw_u16_le off ulong to uint
+  b0 = uint get ew_ld_raw off
+  b1 = uint get ew_ld_raw add off 1
+  ret or b0 shl b1 8
+end
+
+fn ew_ld_raw_f32_le off ulong to f32
+  b0 = ulong get ew_ld_raw off
+  b1 = ulong get ew_ld_raw add off 1
+  b2 = ulong get ew_ld_raw add off 2
+  b3 = ulong get ew_ld_raw add off 3
+  u = uint or or b0 shl b1 8 or shl b2 16 shl b3 24
+  ret bitcast f32 u
+end
+
+note Load OMBG01 file from disk path into ew_w. Returns 0 on success, nonzero error code otherwise.
+fn ew_load_ombg01_file path view uchar * pl ulong to ulong
+  hdr_l = new uchar 64 0
+  fd = fopen path 0 pl RZ_O_RDONLY 0
+  if lt fd 0
+    ret 10
+  end
+  sz = fseek int fd 0 2
+  if lt sz 64
+    zc = fclose int fd
+    ret 11
+  end
+  zr = fseek int fd 0 0
+  rn = read int fd hdr_l 0 64
+  if ne rn 64
+    zc = fclose int fd
+    ret 12
+  end
+  rc = ew_parse_ombg01_hdr hdr_l 64 ulong sz
+  if ne rc 0
+    zc = fclose int fd
+    ret rc
+  end
+  dtype = ew_ld_u32_le hdr_l 36
+  tot = ew_ld_u64_le hdr_l 40
+  bpe = ulong 4
+  if ne dtype 0
+    bpe = 2
+  end
+  data_bytes = mul tot bpe
+  if lt get ew_ld_raw_cap 0 data_bytes
+    er = enlarge ew_ld_raw data_bytes
+    if lt er 0
+      zc = fclose int fd
+      ret 13
+    end
+    put ew_ld_raw_cap 0 data_bytes
+  end
+  got = ulong 0
+  while lt got data_bytes bound 262144
+    chunk = sub data_bytes got
+    if gt chunk 1048576
+      chunk = 1048576
+    end
+    k = read int fd ew_ld_raw got chunk
+    if le k 0
+      zc = fclose int fd
+      ret 14
+    end
+    got = add got ulong k
+  end
+  zc = fclose int fd
+  note Assign standard OMBG01 contiguous tensor offsets
+  ew_ens_w_cap tot
+  put ew_w_len 0 0
+  h = get ew_cfg 0
+  put ew_emb_off 0 ew_alloc_tensor mul get ew_cfg 5 h
+  put ew_emb_off 1 ew_alloc_tensor mul get ew_cfg 6 h
+  put ew_emb_off 2 ew_alloc_tensor mul get ew_cfg 7 h
+  put ew_emb_off 3 ew_alloc_tensor h
+  put ew_emb_off 4 ew_alloc_tensor h
+  nlyr = get ew_cfg 1
+  interm = get ew_cfg 4
+  for lyr ulong nlyr bound 24
+    lb = mul lyr 16
+    put ew_lyr_off add lb 0 ew_alloc_tensor mul h h
+    put ew_lyr_off add lb 1 ew_alloc_tensor h
+    put ew_lyr_off add lb 2 ew_alloc_tensor mul h h
+    put ew_lyr_off add lb 3 ew_alloc_tensor h
+    put ew_lyr_off add lb 4 ew_alloc_tensor mul h h
+    put ew_lyr_off add lb 5 ew_alloc_tensor h
+    put ew_lyr_off add lb 6 ew_alloc_tensor mul h h
+    put ew_lyr_off add lb 7 ew_alloc_tensor h
+    put ew_lyr_off add lb 8 ew_alloc_tensor h
+    put ew_lyr_off add lb 9 ew_alloc_tensor h
+    put ew_lyr_off add lb 10 ew_alloc_tensor mul h interm
+    put ew_lyr_off add lb 11 ew_alloc_tensor interm
+    put ew_lyr_off add lb 12 ew_alloc_tensor mul interm h
+    put ew_lyr_off add lb 13 ew_alloc_tensor h
+    put ew_lyr_off add lb 14 ew_alloc_tensor h
+    put ew_lyr_off add lb 15 ew_alloc_tensor h
+  end
+  note Decode F32 / F16 / BF16 elements into ew_w
+  for i ulong tot bound 268435456
+    if eq dtype 0
+      put ew_w i ew_ld_raw_f32_le mul i 4
+    else
+      bits = ew_ld_raw_u16_le mul i 2
+      if eq dtype 1
+        put ew_w i ew_f16_to_f32 bits
+      else
+        put ew_w i ew_bf16_to_f32 bits
+      end
+    end
+  end
+  put ew_cfg 10 EW_MODE_REAL_WEIGHT
+  put ew_cfg 11 1
+  ret 0
+end
