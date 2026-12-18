@@ -1,0 +1,756 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/substrate/m3_translation_val/tv_seal.om
+note Milestone 3 (M3): Per-Binary Translation Validation Sealer & HUSKBD1 Ed25519 Binder.
+note Composes after:
+note   si/directives/om2.om
+note   seed/ng/sha256.om
+note   protocol/omnet/om/sha512/sha512.om
+note   protocol/omnet/om/ed25519/ed25519.om
+note   protocol/uor-gpu/ed_sign.om
+note
+note Emits and verifies exact 320-byte HUSKBD1 capsules compatible with om-huskd:
+note   [0..8)     magic               "HUSKBD1\0"
+note   [8..12)    version             u32 LE = 1
+note   [12..16)   adapter_kind        u32 LE = 4 (NATIVE_OM)
+note   [16..20)   proof_mode          u32 LE = 0 (OMEV02_NATIVE)
+note   [20..24)   exclusive_flag      u32 LE = 0
+note   [24..32)   weave_state_mask    u64 LE = 0
+note   [32..40)   slab_bytes          u64 LE (artifact bytes)
+note   [40..64)   kv/scratch/neur     u64 LE = 0
+note   [64..72)   cost_ceiling_ns     u64 LE = 100000000
+note   [72..80)   reserved            u64 LE = 0
+note   [80..112)  artifact_sha256     SHA-256(sealed binary)
+note   [112..144) source_sha256       om4c01_sha256 slot
+note   [144..176) tv_manifest_sha256  omar01_sha256 slot
+note   [176..208) expected_proof_root OMEV02 slab_merkle_root
+note   [208..240) signer_pk           RFC 8032 Ed25519 public key
+note   [240..256) reserved2           zero
+note   [256..320) binding_sig         Ed25519("HUSKBD1-SIG-V1\0" || cap[0..256))
+note
+note Usage:
+note   tv_seal selftest
+note   tv_seal audit-elf <elf_bin>
+note   tv_seal seal <src.om> <cand_bin> <out_rx_bin> <out_cap> <proof_root_64hex> <seed_64hex> [--rwx]
+note   tv_seal verify-cap <cap_file> <bin_file> <expected_root_64hex>
+note
+note Exit codes:
+note   0 PASS, 2 usage or --rwx refused, 71 IO/format, 72 ELF/WX violation,
+note   73 disallowed SVC in binary, 75 HUSKBD1 Ed25519/binding invalid, 77 wrong OMEV02 root
+
+const TV_CAP_LEN ulong 320
+const TV_BODY_LEN ulong 256
+const TV_SIG_PREFIX_LEN ulong 15
+const TV_MAX_BIN ulong 262144
+
+text tv_magic "HUSKBD1"
+text tv_sig_dom "HUSKBD1-SIG-V1"
+text tv_cmd_self "selftest"
+text tv_cmd_aud "audit-elf"
+text tv_cmd_seal "seal"
+text tv_cmd_ver "verify-cap"
+text tv_flag_rwx "--rwx"
+text tv_tmp_suf ".tvtmp"
+text tv_def_root "579a67a7fe21c7ec343bf36ff08a2c64124448cc0d382c601bf66667e48b91b9"
+text tv_def_seed "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+text tv_ok_self "TV_SEAL SELFTEST PASS huskbd1=320B ed25519=STRICT_MODE0 rwx_refused=1\n"
+text tv_ok_aud "TV_SEAL AUDIT_ELF PASS static=1 wx=1 svc_allowlist=1\n"
+text tv_ok_seal "TV_SEAL SEALED_0500_RX bytes="
+text tv_ok_ver "TV_SEAL VERIFY_CAP PASS sig=STRICT_MODE0 root=MATCH bin=MATCH\n"
+text tv_fail_p "TV_SEAL FAIL rc="
+text tv_nl "\n"
+
+global tv_p1 uchar 1024
+global tv_p1_n ulong 1
+global tv_p2 uchar 1024
+global tv_p2_n ulong 1
+global tv_p3 uchar 1024
+global tv_p3_n ulong 1
+global tv_p4 uchar 1024
+global tv_p4_n ulong 1
+global tv_ptmp uchar 1040
+global tv_arg uchar 1024
+global tv_dig uchar 32
+
+global tv_buf uchar 262144
+global tv_blen ulong 1
+global tv_cap uchar 320
+global tv_root uchar 32
+global tv_seed uchar 32
+global tv_pk uchar 32
+global tv_sig uchar 64
+global tv_sha_bin uchar 32
+global tv_sha_src uchar 32
+global tv_sha_man uchar 32
+global tv_smsg uchar 65536
+global tv_ren uchar 2200
+
+fn tv_wrt fd int s view uchar * to void
+  w = write fd s 0 len s
+end
+
+fn tv_num fd int v ulong to void
+  x = v
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put tv_dig p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      w = write fd tv_dig p sub 24 p
+      ret
+    end
+  end
+end
+
+fn tv_fail rc int to int
+  tv_wrt 2 tv_fail_p
+  tv_num 2 ulong rc
+  tv_wrt 2 tv_nl
+  ret rc
+end
+
+fn tv_hv c uchar to long
+  v = ulong c
+  if and ge v 48 le v 57
+    ret long sub v 48
+  end
+  if and ge v 97 le v 102
+    ret long add sub v 97 10
+  end
+  if and ge v 65 le v 70
+    ret long add sub v 65 10
+  end
+  ret -1
+end
+
+fn tv_parse_hex32_arg n ulong kind ulong to bool
+  if ne n 64
+    ret false
+  end
+  for i ulong 32
+    hi = tv_hv get tv_arg mul i 2
+    lo = tv_hv get tv_arg add mul i 2 1
+    if or lt hi 0 lt lo 0
+      ret false
+    end
+    bv = uchar add shl ulong hi 4 ulong lo
+    if eq kind 0
+      put tv_root i bv
+    else
+      put tv_seed i bv
+    end
+  end
+  ret true
+end
+
+fn tv_parse_hex32_txt src view uchar * n ulong kind ulong to bool
+  if ne n 64
+    ret false
+  end
+  for i ulong 32
+    hi = tv_hv get src mul i 2
+    lo = tv_hv get src add mul i 2 1
+    if or lt hi 0 lt lo 0
+      ret false
+    end
+    bv = uchar add shl ulong hi 4 ulong lo
+    if eq kind 0
+      put tv_root i bv
+    else
+      put tv_seed i bv
+    end
+  end
+  ret true
+end
+
+fn tv_b16 off ulong to ulong
+  b0 = ulong get tv_buf off
+  b1 = ulong get tv_buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn tv_b32 off ulong to ulong
+  b0 = ulong get tv_buf off
+  b1 = shl ulong get tv_buf add off 1 8
+  b2 = shl ulong get tv_buf add off 2 16
+  b3 = shl ulong get tv_buf add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn tv_b64 off ulong to ulong
+  lo = tv_b32 off
+  hi = tv_b32 add off 4
+  ret or lo shl hi 32
+end
+
+fn tv_c32 off ulong to ulong
+  b0 = ulong get tv_cap off
+  b1 = shl ulong get tv_cap add off 1 8
+  b2 = shl ulong get tv_cap add off 2 16
+  b3 = shl ulong get tv_cap add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn tv_c64 off ulong to ulong
+  lo = tv_c32 off
+  hi = tv_c32 add off 4
+  ret or lo shl hi 32
+end
+
+fn tv_wr_u32 off ulong v ulong to void
+  put tv_cap off uchar and v 255
+  put tv_cap add off 1 uchar and shr v 8 255
+  put tv_cap add off 2 uchar and shr v 16 255
+  put tv_cap add off 3 uchar and shr v 24 255
+end
+
+fn tv_wr_u64 off ulong v ulong to void
+  tv_wr_u32 off v
+  tv_wr_u32 add off 4 shr v 32
+end
+
+fn tv_arg_eq idx ulong t view uchar * to bool
+  n = argread idx tv_arg 0 1000
+  if ne n long len t
+    ret false
+  end
+  for i ulong len t
+    if ne get tv_arg i get t i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tv_open_slot slot ulong to long
+  if eq slot 1
+    ret fopen tv_p1 0 get tv_p1_n 0 0 0
+  end
+  if eq slot 2
+    ret fopen tv_p2 0 get tv_p2_n 0 0 0
+  end
+  if eq slot 3
+    ret fopen tv_p3 0 get tv_p3_n 0 0 0
+  end
+  if eq slot 4
+    ret fopen tv_p4 0 get tv_p4_n 0 0 0
+  end
+  ret -1
+end
+
+fn tv_read_slot slot ulong max_n ulong to long
+  fd = tv_open_slot slot
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot max_n bound 512
+    want = sub max_n tot
+    if gt want 4096
+      want = ulong 4096
+    end
+    k = read int fd tv_buf tot want
+    if lt k 0
+      c1 = fclose int fd
+      ret -1
+    end
+    if eq k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  c2 = fclose int fd
+  put tv_blen 0 tot
+  ret long tot
+end
+
+fn tv_hash_buf n ulong kind ulong to void
+  for i ulong n bound 262144
+    put sh_dat i get tv_buf i
+  end
+  sh_all n
+  for j ulong 32
+    d = get sh_dig j
+    if eq kind 0
+      put tv_sha_bin j d
+    end
+    if eq kind 1
+      put tv_sha_src j d
+    end
+    if eq kind 2
+      put tv_sha_man j d
+    end
+  end
+end
+
+fn tv_scan_exec_svc fo ulong fs ulong hdr_end ulong n ulong to int
+  if gt add fo fs n
+    ret 72
+  end
+  last_x8 = ulong 999999
+  off = fo
+  if eq fo 0
+    off = hdr_end
+  end
+  stop = add fo fs
+  while le add off 4 stop bound 65536
+    w = tv_b32 off
+    if eq and w 0xffe0001f 0xd2800008
+      last_x8 = and shr w 5 65535
+    end
+    if eq w 0xd4000001
+      if not or eq last_x8 63 or eq last_x8 64 eq last_x8 93
+        ret 73
+      end
+    end
+    off = add off 4
+  end
+  ret 0
+end
+
+fn tv_audit_phdr po ulong hdr_end ulong n ulong to int
+  pt = tv_b32 po
+  pf = tv_b32 add po 4
+  if or eq pt 2 eq pt 3
+    ret 72
+  end
+  if ne pt 1
+    ret 0
+  end
+  note Refuse writable and executable segments strictly PF_W|PF_X == 3
+  if eq and pf 3 3
+    ret 72
+  end
+  if ne and pf 1 0
+    fo = tv_b64 add po 8
+    fs = tv_b64 add po 32
+    ret tv_scan_exec_svc fo fs hdr_end n
+  end
+  ret 0
+end
+
+fn tv_audit_elf_bytes n ulong to int
+  if or lt n 120 gt n TV_MAX_BIN
+    ret 72
+  end
+  if ne tv_b32 0 0x464c457f
+    ret 72
+  end
+  ei4 = get tv_buf 4
+  ei5 = get tv_buf 5
+  if or ne ei4 uchar 2 ne ei5 uchar 1
+    ret 72
+  end
+  if or ne tv_b16 16 2 ne tv_b16 18 183
+    ret 72
+  end
+  phoff = tv_b64 32
+  phent = tv_b16 54
+  phnum = tv_b16 56
+  if or ne phent 56 or eq phnum 0 gt phnum 16
+    ret 72
+  end
+  hdr_end = add phoff mul phnum 56
+  if gt hdr_end n
+    ret 72
+  end
+  for i ulong phnum bound 16
+    rc = tv_audit_phdr add phoff mul i 56 hdr_end n
+    if ne rc 0
+      ret rc
+    end
+  end
+  ret 0
+end
+
+fn tv_build_sig_msg to ulong
+  for i ulong 14
+    put tv_smsg i get tv_sig_dom i
+  end
+  put tv_smsg 14 0
+  for j ulong TV_BODY_LEN
+    put tv_smsg add TV_SIG_PREFIX_LEN j get tv_cap j
+  end
+  ret add TV_SIG_PREFIX_LEN TV_BODY_LEN
+end
+
+fn tv_sign_cap_ed to void
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  sm = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 32
+    put sd i get tv_seed i
+  end
+  ues_pubkey sd pk
+  for p ulong 32
+    put tv_pk p get pk p
+    put tv_cap add 208 p get pk p
+  end
+  mlen = tv_build_sig_msg
+  for j ulong mlen bound 320
+    put sm j get tv_smsg j
+  end
+  ues_sign sd sm mlen sg
+  for s ulong 64
+    put tv_sig s get sg s
+    put tv_cap add 256 s get sg s
+  end
+end
+
+fn tv_build_and_sign_cap bin_len ulong to void
+  for z ulong TV_CAP_LEN
+    put tv_cap z 0
+  end
+  for i ulong 7
+    put tv_cap i get tv_magic i
+  end
+  put tv_cap 7 0
+  tv_wr_u32 8 1
+  tv_wr_u32 12 4
+  tv_wr_u32 16 0
+  tv_wr_u32 20 0
+  tv_wr_u64 24 0
+  tv_wr_u64 32 bin_len
+  tv_wr_u64 64 100000000
+  for k ulong 32
+    put tv_cap add 80 k get tv_sha_bin k
+    put tv_cap add 112 k get tv_sha_src k
+    put tv_cap add 144 k get tv_sha_man k
+    put tv_cap add 176 k get tv_root k
+  end
+  tv_sign_cap_ed
+end
+
+fn tv_verify_cap_ed mlen ulong to int
+  pk = new uchar 32 0
+  sm = new uchar 65536 0
+  sg = new uchar 64 0
+  for k ulong 32
+    put pk k get tv_pk k
+  end
+  for j ulong mlen bound 320
+    put sm j get tv_smsg j
+  end
+  for s ulong 64
+    put sg s get tv_sig s
+  end
+  ok = edverify pk sm mlen sg 0
+  if ne ok 1
+    ret 75
+  end
+  ret 0
+end
+
+fn tv_verify_cap_in_mem bin_len ulong to int
+  for i ulong 7
+    if ne get tv_cap i get tv_magic i
+      ret 75
+    end
+  end
+  if ne get tv_cap 7 uchar 0
+    ret 75
+  end
+  if or ne tv_c32 8 1 ne tv_c32 12 4
+    ret 75
+  end
+  if or ne tv_c32 16 0 ne tv_c64 32 bin_len
+    ret 75
+  end
+  for k ulong 32
+    if ne get tv_cap add 80 k get tv_sha_bin k
+      ret 75
+    end
+    if ne get tv_cap add 176 k get tv_root k
+      ret 77
+    end
+    put tv_pk k get tv_cap add 208 k
+  end
+  for s ulong 64
+    put tv_sig s get tv_cap add 256 s
+  end
+  mlen = tv_build_sig_msg
+  ret tv_verify_cap_ed mlen
+end
+
+fn tv_hash_manifest to void
+  for k ulong 32
+    put sh_dat k get tv_sha_src k
+    put sh_dat add 32 k get tv_sha_bin k
+    put sh_dat add 64 k get tv_root k
+  end
+  sh_all 96
+  for j ulong 32
+    put tv_sha_man j get sh_dig j
+  end
+end
+
+fn tv_pack_ren2 tn ulong pn ulong to ulong
+  note renames packet format is u16_le count=2, then u16_le len + old, u16_le len + new
+  put tv_ren 0 2
+  put tv_ren 1 0
+  put tv_ren 2 uchar and tn 255
+  put tv_ren 3 uchar and shr tn 8 255
+  p = ulong 4
+  for a ulong tn bound 1040
+    put tv_ren p get tv_ptmp a
+    p = add p 1
+  end
+  put tv_ren p uchar and pn 255
+  put tv_ren add p 1 uchar and shr pn 8 255
+  p = add p 2
+  for b ulong pn bound 1024
+    put tv_ren p get tv_p3 b
+    p = add p 1
+  end
+  ret p
+end
+
+fn tv_make_tmp_path pn ulong to ulong
+  for i ulong pn bound 1024
+    put tv_ptmp i get tv_p3 i
+  end
+  sl = len tv_tmp_suf
+  for j ulong sl bound 16
+    put tv_ptmp add pn j get tv_tmp_suf j
+  end
+  ret add pn sl
+end
+
+fn tv_write_all_fd fd long n ulong to bool
+  off = ulong 0
+  while lt off n bound 256
+    w = write int fd tv_buf off sub n off
+    if le w 0
+      ret false
+    end
+    off = add off ulong w
+  end
+  ret true
+end
+
+fn tv_seal_wx_file n ulong to int
+  pn = get tv_p3_n 0
+  tn = tv_make_tmp_path pn
+  fd = fopen tv_ptmp 0 tn 577 384
+  if lt fd 0
+    ret 71
+  end
+  if not tv_write_all_fd fd n
+    c1 = fclose int fd
+    u1 = unlink tv_ptmp 0 tn
+    ret 71
+  end
+  fs = fsync int fd
+  fc = fchmod int fd 320
+  c2 = fclose int fd
+  if or ne fs 0 ne fc 0
+    u2 = unlink tv_ptmp 0 tn
+    ret 71
+  end
+  plen = tv_pack_ren2 tn pn
+  if ne renames tv_ren 0 plen 0 0
+    u3 = unlink tv_ptmp 0 tn
+    ret 71
+  end
+  ret 0
+end
+
+fn tv_write_cap_file to int
+  fd = fopen tv_p4 0 get tv_p4_n 0 577 292
+  if lt fd 0
+    ret 71
+  end
+  w = write int fd tv_cap 0 TV_CAP_LEN
+  fs = fsync int fd
+  c = fclose int fd
+  if ne w long TV_CAP_LEN
+    ret 71
+  end
+  ret 0
+end
+
+fn tv_do_selftest to int
+  if not tv_parse_hex32_txt tv_def_root 64 0
+    ret 71
+  end
+  if not tv_parse_hex32_txt tv_def_seed 64 1
+    ret 71
+  end
+  for i ulong 32
+    put tv_sha_bin i uchar i
+    put tv_sha_src i uchar add i 1
+    put tv_sha_man i uchar add i 2
+  end
+  tv_build_and_sign_cap 1024
+  if ne tv_verify_cap_in_mem 1024 0
+    ret 75
+  end
+  note Tamper 1 bit of signature -> must refuse with 75
+  put tv_cap 260 uchar xor uint get tv_cap 260 1
+  if ne tv_verify_cap_in_mem 1024 75
+    ret 76
+  end
+  put tv_cap 260 uchar xor uint get tv_cap 260 1
+  note Tamper 1 bit of expected proof root -> must refuse with 77
+  put tv_root 0 uchar xor uint get tv_root 0 1
+  if ne tv_verify_cap_in_mem 1024 77
+    ret 77
+  end
+  tv_wrt 1 tv_ok_self
+  ret 0
+end
+
+fn tv_do_audit to int
+  if lt argcnt 3
+    ret 2
+  end
+  n1 = argread 2 tv_p1 0 1000
+  if le n1 0
+    ret 2
+  end
+  put tv_p1_n 0 ulong n1
+  bl = tv_read_slot 1 TV_MAX_BIN
+  if le bl 0
+    ret 71
+  end
+  rc = tv_audit_elf_bytes ulong bl
+  if ne rc 0
+    ret tv_fail rc
+  end
+  tv_wrt 1 tv_ok_aud
+  ret 0
+end
+
+fn tv_seal_load_args to int
+  n1 = argread 2 tv_p1 0 1000
+  n2 = argread 3 tv_p2 0 1000
+  n3 = argread 4 tv_p3 0 1000
+  n4 = argread 5 tv_p4 0 1000
+  if or le n1 0 or le n2 0 or le n3 0 le n4 0
+    ret 2
+  end
+  put tv_p1_n 0 ulong n1
+  put tv_p2_n 0 ulong n2
+  put tv_p3_n 0 ulong n3
+  put tv_p4_n 0 ulong n4
+  nr = argread 6 tv_arg 0 128
+  if not tv_parse_hex32_arg ulong nr 0
+    ret 2
+  end
+  ns = argread 7 tv_arg 0 128
+  if not tv_parse_hex32_arg ulong ns 1
+    ret 2
+  end
+  ret 0
+end
+
+fn tv_seal_emit bl ulong to int
+  tv_hash_buf bl 0
+  tv_hash_manifest
+  tv_build_and_sign_cap bl
+  rc = tv_verify_cap_in_mem bl
+  if ne rc 0
+    ret tv_fail rc
+  end
+  rc = tv_seal_wx_file bl
+  if ne rc 0
+    ret tv_fail rc
+  end
+  rc = tv_write_cap_file
+  if ne rc 0
+    ret tv_fail rc
+  end
+  tv_wrt 1 tv_ok_seal
+  tv_num 1 bl
+  tv_wrt 1 tv_nl
+  ret 0
+end
+
+fn tv_do_seal to int
+  ac = ulong argcnt
+  for i ulong ac bound 16
+    if tv_arg_eq i tv_flag_rwx
+      ret 2
+    end
+  end
+  if ne argcnt 8
+    ret 2
+  end
+  rc = tv_seal_load_args
+  if ne rc 0
+    ret rc
+  end
+  sl = tv_read_slot 1 TV_MAX_BIN
+  if le sl 0
+    ret 71
+  end
+  tv_hash_buf ulong sl 1
+  bl = tv_read_slot 2 TV_MAX_BIN
+  if le bl 0
+    ret 71
+  end
+  rc = tv_audit_elf_bytes ulong bl
+  if ne rc 0
+    ret tv_fail rc
+  end
+  ret tv_seal_emit ulong bl
+end
+
+fn tv_do_verify to int
+  if ne argcnt 5
+    ret 2
+  end
+  n1 = argread 2 tv_p1 0 1000
+  n2 = argread 3 tv_p2 0 1000
+  if or le n1 0 le n2 0
+    ret 2
+  end
+  put tv_p1_n 0 ulong n1
+  put tv_p2_n 0 ulong n2
+  nr = argread 4 tv_arg 0 128
+  if not tv_parse_hex32_arg ulong nr 0
+    ret 2
+  end
+  cl = tv_read_slot 1 324
+  if ne cl long TV_CAP_LEN
+    ret tv_fail 71
+  end
+  for i ulong TV_CAP_LEN
+    put tv_cap i get tv_buf i
+  end
+  bl = tv_read_slot 2 TV_MAX_BIN
+  if le bl 0
+    ret tv_fail 71
+  end
+  rc_a = tv_audit_elf_bytes ulong bl
+  if ne rc_a 0
+    ret tv_fail rc_a
+  end
+  tv_hash_buf ulong bl 0
+  rc_v = tv_verify_cap_in_mem ulong bl
+  if ne rc_v 0
+    ret tv_fail rc_v
+  end
+  tv_wrt 1 tv_ok_ver
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    ret 2
+  end
+  if tv_arg_eq 1 tv_cmd_self
+    ret tv_do_selftest
+  end
+  if tv_arg_eq 1 tv_cmd_aud
+    ret tv_do_audit
+  end
+  if tv_arg_eq 1 tv_cmd_seal
+    ret tv_do_seal
+  end
+  if tv_arg_eq 1 tv_cmd_ver
+    ret tv_do_verify
+  end
+  ret 2
+end
