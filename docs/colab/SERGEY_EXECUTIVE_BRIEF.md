@@ -13,7 +13,7 @@ Today, every model coming out of TensorFlow 2.22 (now in maintenance mode), Kera
 
 ## Live Results Verified Today on Google's Own Cloud Hardware
 
-We ran the exact same repository commit end to end on **Google Colab Pro+ TPU `v5e-1`**, **Google Colab `G4` (NVIDIA RTX PRO 6000 Blackwell, 96 GB)**, **Apple Silicon**, and **Linux `x86_64` (QEMU)**.
+I ran the exact same repository commit end to end on **Google Colab Pro+ TPU `v5e-1`**, **Google Colab `G4` (NVIDIA RTX PRO 6000 Blackwell, 96 GB)**, **Apple Silicon**, and **Linux `x86_64` (QEMU)**.
 
 | Metric | Google Colab TPU `v5e-1` | Google Colab Blackwell `G4` | Apple Silicon / Spark QEMU |
 |---|---|---|---|
@@ -27,7 +27,7 @@ We ran the exact same repository commit end to end on **Google Colab Pro+ TPU `v
 | **Zero-Axiom Evidentia `OMEV02` Proof** | `decls=43`, `axiom_mask=0`, SDC mutant killed `rc=76` | SHA-256 locked inside `shlo_rsi_gate` | Independently replayed |
 | **5-Backend Zero-CUDA `tilec` Emission Check** | Not run in TPU pass | `109.6 ms`, `57` positive, `23/23` controls (`SM90`, `SM121`, `Xe3`, `SPIR-V`, `A64`) | Verified |
 
-### Three Concrete Things We Caught Live on Google's Stack
+### Three Concrete Things I Caught Live on Google's Stack
 
 1. **Silent `f64` emulation corruption on live TPU `v5e-1`:** `libtpu` (`cl/994787025`) did not refuse `f64`. It silently returned `0.1 + 0.2 = 0.2999999999999998` (expected `0.30000000000000004`) and overflowed `1e300 + 1e300` to `inf` (expected `2e+300`), while Blackwell `G4` returned bitwise IEEE-754 results on all `7/7` cases. Omega's bitwise gate caught the drift on TPU immediately (`rc=1`).
 2. **CUDA 13 dependency sprawl vs. one 16 KiB plugin:** Colab's default `G4` Blackwell image ships 30+ NVIDIA/CUDA 13 packages (`jax-cuda13-plugin`, `tensorflow_cuda13`, `cublas 13.1`, `cudnn 9.24`, `nccl 2.30`, `nvshmem 3.4`, and more). Omega's `libomega_pjrt.so` ships as **one 16,384-byte ELF64 shared object** with zero dynamic dependencies, executes a live `dot_general` + `maximum` MLP through both GNU `ld.so` and Python `ctypes.CDLL`, and rejects hallucinated ops and shape mismatches fail-closed with a real `PJRT_Error*`.
