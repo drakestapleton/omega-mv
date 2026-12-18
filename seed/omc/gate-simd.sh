@@ -317,4 +317,134 @@ fn main to int
   ret int b
 end'
 
+# 11. F1 Positive: callee-saved Q8..Q15 preservation across calls & high-slot float arg
+run_case "f1_callee_saved_fp_vec_call" 0 'om2
+fn clobber x f64 to f64
+  a0 = add x f64 1.0
+  a1 = add a0 f64 1.0
+  a2 = add a1 f64 1.0
+  a3 = add a2 f64 1.0
+  a4 = add a3 f64 1.0
+  a5 = add a4 f64 1.0
+  a6 = add a5 f64 1.0
+  a7 = add a6 f64 1.0
+  a8 = add a7 f64 1.0
+  a9 = add a8 f64 1.0
+  b0 = add a9 f64 1.0
+  b1 = add b0 f64 1.0
+  b2 = add b1 f64 1.0
+  b3 = add b2 f64 1.0
+  b4 = add b3 f64 1.0
+  b5 = add b4 f64 1.0
+  b6 = add b5 f64 1.0
+  b7 = add b6 f64 1.0
+  ret add add add a0 a5 b0 b7
+end
+global vv f64 4
+fn main to int
+  put vv 0 f64 11.0
+  put vv 1 f64 22.0
+  put vv 2 f64 33.0
+  put vv 3 f64 44.0
+  f0 = f64 1.0
+  f1 = f64 2.0
+  f2 = f64 3.0
+  f3 = f64 4.0
+  f4 = f64 5.0
+  f5 = f64 6.0
+  f6 = f64 7.0
+  f7 = f64 8.0
+  f8 = f64 9.0
+  f9 = f64 10.0
+  g0 = f64 11.0
+  g1 = f64 12.0
+  g2 = f64 13.0
+  g3 = f64 14.0
+  g4 = f64 15.0
+  g5 = f64 16.0
+  v0 = vload v2f64 vv 0
+  v1 = vload v2f64 vv 2
+  hi = f64 100.0
+  r = clobber hi
+  if ne int r 436
+    ret 1
+  end
+  if ne int vext v0 0 11
+    ret 2
+  end
+  if ne int vext v0 1 22
+    ret 3
+  end
+  if ne int vext v1 0 33
+    ret 4
+  end
+  if ne int vext v1 1 44
+    ret 5
+  end
+  s = add add add f0 f5 g0 g5
+  if ne int s 34
+    ret 6
+  end
+  ret 0
+end'
+
+# 12. F1 Positive: for-loop affine step BCE on vload/vstore
+run_case "f1_for_step_vec_bce" 0 'om2
+global arr f64 1600
+fn fill_row base ulong to void
+  requires le base 800
+  va = vsplat v2f64 f64 3.0
+  p = ulong 0
+  for j ulong 200
+    vstore arr add base p va
+    vstore arr add base add p 2 va
+    p = add p 4
+  end
+end
+fn main to int
+  fill_row 800
+  if ne int get arr 800 3
+    ret 1
+  end
+  if ne int get arr 1599 3
+    ret 2
+  end
+  ret 0
+end'
+
+# 13. F1 Negative: 1-off OOB on for-loop affine step MUST trap 103
+run_case "neg_f1_for_step_oob_1" 103 'om2
+global arr f64 1600
+fn bad_row base ulong to void
+  requires le base 800
+  va = vsplat v2f64 f64 3.0
+  p = ulong 0
+  for j ulong 200
+    vstore arr add base add p 4 va
+    p = add p 4
+  end
+end
+fn main to int
+  bad_row 800
+  ret 0
+end'
+
+# 14. F1 Negative: double increment in for-loop MUST NOT erase bounds check (traps 103)
+run_case "neg_f1_for_double_step_oob" 103 'om2
+global arr f64 1600
+fn bad2 base ulong to void
+  requires le base 800
+  va = vsplat v2f64 f64 3.0
+  p = ulong 0
+  for j ulong 200
+    vstore arr add base p va
+    p = add p 4
+    p = add p 4
+  end
+end
+fn main to int
+  bad2 800
+  ret 0
+end'
+
 echo "GATE-SIMD PASS"
