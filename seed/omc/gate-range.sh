@@ -613,4 +613,124 @@ if [ "$rc" -ne 7 ]; then
 fi
 echo "PASS neg_a4_clz_type (compile error 7)"
 
+# 30. Positive: A5 CCMP chained-and (signed+unsigned all 10 ops), branchless CSINC/CSEL, and for-bound erasure
+run_case "pos_a5_ccmp_csel" 0 'om2
+fn f_fbnd n ulong to ulong
+  requires le n 16
+  s = ulong 0
+  for i ulong n bound 16
+    s = add s i
+  end
+  ret s
+end
+fn main to int
+  a = ulong 5
+  b = ulong 10
+  c = ulong 10
+  x = ulong 0
+  if and ne a b and ge b a le b c
+    x = add x 1
+  end
+  if ne x 1
+    ret 1
+  end
+  if and eq b c and gt b a lt a b
+    x = add x 1
+  end
+  if ne x 2
+    ret 2
+  end
+  if and eq b c and lt b a ge c a
+    x = add x 1
+  end
+  if ne x 2
+    ret 3
+  end
+  if lt a b
+    x = sub x 1
+  end
+  if ne x 1
+    ret 4
+  end
+  if gt a b
+    x = ulong 99
+  end
+  if ne x 1
+    ret 5
+  end
+  if le a b
+    x = b
+  end
+  if ne x 10
+    ret 6
+  end
+  sa = long -5
+  sb = long 3
+  sc = long -5
+  sx = ulong 0
+  if and lt sa sb and le sa sc and gt sb sa ge sb sc
+    sx = add sx 1
+  end
+  if ne sx 1
+    ret 7
+  end
+  if and eq sa sc and ne sa sb lt sb sa
+    sx = add sx 1
+  end
+  if ne sx 1
+    ret 8
+  end
+  if ne f_fbnd 16 120
+    ret 10
+  end
+  ret 0
+end'
+
+# 31. Negative: A5 strict-and with trapping RHS MUST fall back from CCMP and trap 102 even when LHS is false
+run_case "neg_a5_and_trap_div0" 102 'om2
+fn main to int
+  d = ulong 0
+  if and ne d 0 eq div 10 d 2
+    ret 1
+  end
+  ret 0
+end'
+
+# 32. Negative: A5 signed long add in single-assign if MUST NOT become non-trapping CSINC (traps 101)
+run_case "neg_a5_signed_ovf" 101 'om2
+fn main to int
+  a = ulong 1
+  b = ulong 2
+  x = long 9223372036854775807
+  if lt a b
+    x = add x 1
+  end
+  ret int x
+end'
+
+# 33. Negative: A5 for-bound without proven bound MUST still trap 104
+run_case "neg_a5_for_bound" 104 'om2
+fn main to int
+  n = ulong 10
+  s = ulong 0
+  for i ulong n bound 8
+    s = add s i
+  end
+  ret int s
+end'
+
+# 34. Negative: A5 for-bound guarded by requires MUST trap 109 on contract violation
+run_case "neg_a5_for_req_fail" 109 'om2
+fn f_fbnd n ulong to ulong
+  requires le n 8
+  s = ulong 0
+  for i ulong n bound 8
+    s = add s i
+  end
+  ret s
+end
+fn main to int
+  ret int f_fbnd 9
+end'
+
 echo "GATE-RANGE PASS"
