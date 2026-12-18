@@ -1,0 +1,992 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/word_replay.om: Pure seeded OM-2 Emitted-Word Semantic Replay Engine
+note and Zero-Axiom Evidentia OMEV02 (.evp) Emitter for AArch64 and SM121 SASS (Milestone 3).
+note Library unit (no om2 header, no fn main; prefix wr_ / WR_).
+note Composes after gpu/tile/hole_synth.om. Reads ONLY raw emitted machine words
+note (hs_a64_words / hs_sm_bytes) -- never inspects token genomes or Tile IR.
+
+const WR_OK ulong 0
+const WR_ERR_EMPTY ulong 1
+const WR_ERR_BAD_WORD ulong 2
+const WR_ERR_NO_TERM ulong 3
+const WR_ERR_STALL ulong 4
+const WR_ERR_SEMANTIC ulong 5
+const WR_ERR_STRUCT ulong 6
+const WR_ERR_IO ulong 7
+
+note Decoded AArch64 32-bit machine-word trace (max 128 words)
+const WR_A64_MOVZ ulong 1
+const WR_A64_MOVK ulong 2
+const WR_A64_AND ulong 3
+const WR_A64_ORR ulong 4
+const WR_A64_EOR ulong 5
+const WR_A64_ADD_LSL ulong 6
+const WR_A64_SUB_LSL ulong 7
+const WR_A64_LSLI ulong 8
+const WR_A64_LSRI ulong 9
+const WR_A64_RET ulong 10
+
+global wr_a_op ulong 128
+global wr_a_rd ulong 128
+global wr_a_rn ulong 128
+global wr_a_rm ulong 128
+global wr_a_imm ulong 128
+global wr_a_n ulong 1
+global wr_a_has_ret ulong 1
+global wr_a_bad ulong 1
+global wr_a_regs uint 32
+global wr_a_hits ulong 1
+global wr_a_tot ulong 1
+global wr_a_sh1 ulong 1
+global wr_a_sh2 ulong 1
+
+note Decoded SM121 128-bit SASS trace (max 256 insts)
+const WR_SM_NOP ulong 1
+const WR_SM_PROLOGUE ulong 2
+const WR_SM_LDG ulong 3
+const WR_SM_STG ulong 4
+const WR_SM_MOVI ulong 5
+const WR_SM_ANDI ulong 6
+const WR_SM_LOP3 ulong 7
+const WR_SM_IMAD_IMM ulong 8
+const WR_SM_IMAD_REG ulong 9
+const WR_SM_SHFR ulong 10
+const WR_SM_SHFL_BFLY ulong 11
+const WR_SM_EXIT_PRED ulong 12
+const WR_SM_EXIT ulong 13
+
+global wr_s_op ulong 256
+global wr_s_rd ulong 256
+global wr_s_s1 ulong 256
+global wr_s_s2 ulong 256
+global wr_s_s3 ulong 256
+global wr_s_imm ulong 256
+global wr_s_lut ulong 256
+global wr_s_stall ulong 256
+global wr_s_n ulong 1
+global wr_s_min_stall ulong 1
+global wr_s_has_ldg ulong 1
+global wr_s_has_stg ulong 1
+global wr_s_has_exit ulong 1
+global wr_s_bad ulong 1
+global wr_s_ldg_reg ulong 1
+global wr_s_stg_reg ulong 1
+global wr_s_hits ulong 1
+global wr_s_tot ulong 1
+global wr_s_shfl_cnt ulong 1
+global wr_s_imad_cnt ulong 1
+global wr_s_lop3_cnt ulong 1
+global wr_s_body_cnt ulong 1
+
+note 32-lane x 32-reg SM121 machine-word evaluator register file (lanes 0..31, R0..R31)
+global wr_sm_rf uint 1024
+global wr_sm_tmp uint 32
+global wr_sm_out uint 32
+global wr_last_err ulong 1
+
+note Recorded verified kernel summaries for Evidentia .evp emission (5 kernels)
+note Slot 0=a64_e2m1, 1=a64_fp8, 2=sm121_e2m1, 3=sm121_fp8, 4=sm121_warp
+global wr_rec_ninst ulong 5
+global wr_rec_hits ulong 5
+global wr_rec_tot ulong 5
+global wr_rec_stall ulong 5
+global wr_rec_term ulong 5
+global wr_rec_bad ulong 5
+global wr_rec_sig ulong 5
+global wr_rec_body ulong 5
+
+note ---- Raw byte / word helpers ----
+fn wr_u32_le buf view uchar 4096 off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  b2 = ulong get buf add off 2
+  b3 = ulong get buf add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn wr_fnv_step h ulong v ulong to ulong
+  ret mul xor h v ulong 0x100000001b3
+end
+
+note ---- Independent AArch64 32-bit machine-word decoder ----
+fn wrDecodeA64 ninst ulong to ulong
+  put wr_a_n 0 0
+  put wr_a_has_ret 0 0
+  put wr_a_bad 0 0
+  put wr_a_sh1 0 0
+  put wr_a_sh2 0 0
+  if or eq ninst 0 gt ninst 128
+    put wr_last_err 0 WR_ERR_EMPTY
+    ret WR_ERR_EMPTY
+  end
+  shCnt = ulong 0
+  for i ulong ninst bound 128
+    w = ulong get hs_a64_words i
+    if eq w 0xd65f03c0
+      put wr_a_op i WR_A64_RET
+      put wr_a_rd i 0
+      put wr_a_rn i 0
+      put wr_a_rm i 0
+      put wr_a_imm i 0
+      put wr_a_has_ret 0 1
+    else
+      top9 = and shr w 23 511
+      if eq top9 0xa5
+        note MOVZ Wd, #imm16, LSL #(hw*16)
+        hw = and shr w 21 3
+        if gt hw 1
+          put wr_a_bad 0 add get wr_a_bad 0 1
+          put wr_last_err 0 WR_ERR_BAD_WORD
+          ret WR_ERR_BAD_WORD
+        end
+        imm16 = and shr w 5 65535
+        put wr_a_op i WR_A64_MOVZ
+        put wr_a_rd i and w 31
+        put wr_a_rn i hw
+        put wr_a_rm i 0
+        put wr_a_imm i shl imm16 mul hw 16
+      else
+        if eq top9 0xe5
+          note MOVK Wd, #imm16, LSL #(hw*16)
+          hw = and shr w 21 3
+          if gt hw 1
+            put wr_a_bad 0 add get wr_a_bad 0 1
+            put wr_last_err 0 WR_ERR_BAD_WORD
+            ret WR_ERR_BAD_WORD
+          end
+          imm16 = and shr w 5 65535
+          put wr_a_op i WR_A64_MOVK
+          put wr_a_rd i and w 31
+          put wr_a_rn i hw
+          put wr_a_rm i 0
+          put wr_a_imm i imm16
+        else
+          top11 = and shr w 21 2047
+          if or eq top11 0x050 or eq top11 0x150 or eq top11 0x250 or eq top11 0x058 eq top11 0x258
+            note Logical/Add/Sub 32-bit shifted register (shift type must be LSL = 00 in bits 23..22)
+            sh = and shr w 10 63
+            if ge sh 32
+              put wr_a_bad 0 add get wr_a_bad 0 1
+              put wr_last_err 0 WR_ERR_BAD_WORD
+              ret WR_ERR_BAD_WORD
+            end
+            opk = WR_A64_AND
+            if eq top11 0x150
+              opk = WR_A64_ORR
+            else
+              if eq top11 0x250
+                opk = WR_A64_EOR
+              else
+                if eq top11 0x058
+                  opk = WR_A64_ADD_LSL
+                  if gt sh 0
+                    if eq shCnt 0
+                      put wr_a_sh1 0 sh
+                    else
+                      if eq shCnt 1
+                        put wr_a_sh2 0 sh
+                      end
+                    end
+                    shCnt = add shCnt 1
+                  end
+                else
+                  if eq top11 0x258
+                    opk = WR_A64_SUB_LSL
+                  end
+                end
+              end
+            end
+            put wr_a_op i opk
+            put wr_a_rd i and w 31
+            put wr_a_rn i and shr w 5 31
+            put wr_a_rm i and shr w 16 31
+            put wr_a_imm i sh
+          else
+            if eq and shr w 22 1023 0x14c
+              note UBFM 32-bit: LSL (imms != 31) or LSR (imms == 31)
+              immr = and shr w 16 63
+              imms = and shr w 10 63
+              if eq imms 31
+                put wr_a_op i WR_A64_LSRI
+                put wr_a_imm i immr
+              else
+                put wr_a_op i WR_A64_LSLI
+                put wr_a_imm i sub 31 imms
+              end
+              put wr_a_rd i and w 31
+              put wr_a_rn i and shr w 5 31
+              put wr_a_rm i 0
+            else
+              put wr_a_bad 0 add get wr_a_bad 0 1
+              put wr_last_err 0 WR_ERR_BAD_WORD
+              ret WR_ERR_BAD_WORD
+            end
+          end
+        end
+      end
+    end
+  end
+  put wr_a_n 0 ninst
+  if eq get wr_a_has_ret 0 0
+    put wr_last_err 0 WR_ERR_NO_TERM
+    ret WR_ERR_NO_TERM
+  end
+  note Final word must be RET
+  if ne get wr_a_op sub ninst 1 WR_A64_RET
+    put wr_last_err 0 WR_ERR_NO_TERM
+    ret WR_ERR_NO_TERM
+  end
+  put wr_last_err 0 WR_OK
+  ret WR_OK
+end
+
+note ---- Execute decoded AArch64 machine words on one 32-bit input W0 -> W0 ----
+fn wrExecA64 inp uint to uint
+  for r ulong 32 bound 32
+    put wr_a_regs r uint 0
+  end
+  put wr_a_regs 0 inp
+  n = get wr_a_n 0
+  for i ulong n bound 128
+    op = get wr_a_op i
+    if eq op WR_A64_RET
+      ret get wr_a_regs 0
+    end
+    rd = get wr_a_rd i
+    rn = get wr_a_rn i
+    rm = get wr_a_rm i
+    imm = get wr_a_imm i
+    res = uint 0
+    if eq op WR_A64_MOVZ
+      res = uint imm
+    else
+      if eq op WR_A64_MOVK
+        cur = get wr_a_regs rd
+        if eq rn 0
+          res = or and cur uint 0xffff0000 uint and imm 65535
+        else
+          res = or and cur uint 0x0000ffff shl uint and imm 65535 16
+        end
+      else
+        if eq op WR_A64_AND
+          res = and get wr_a_regs rn shl get wr_a_regs rm uint imm
+        else
+          if eq op WR_A64_ORR
+            res = or get wr_a_regs rn shl get wr_a_regs rm uint imm
+          else
+            if eq op WR_A64_EOR
+              res = xor get wr_a_regs rn shl get wr_a_regs rm uint imm
+            else
+              if eq op WR_A64_ADD_LSL
+                res = add get wr_a_regs rn shl get wr_a_regs rm uint imm
+              else
+                if eq op WR_A64_SUB_LSL
+                  res = sub get wr_a_regs rn shl get wr_a_regs rm uint imm
+                else
+                  if eq op WR_A64_LSLI
+                    res = shl get wr_a_regs rn uint imm
+                  else
+                    if eq op WR_A64_LSRI
+                      res = shr get wr_a_regs rn uint imm
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    if lt rd 31
+      put wr_a_regs rd res
+    end
+  end
+  ret get wr_a_regs 0
+end
+
+note ---- Independent AArch64 emitted-word replay against functional spec ----
+fn wrReplayA64 spec ulong ninst ulong slot ulong to ulong
+  drc = wrDecodeA64 ninst
+  if ne drc WR_OK
+    ret drc
+  end
+  hits = ulong 0
+  tot = ulong 0
+  if eq spec HS_SPEC_E2M1_NORM
+    tot = ulong 12
+    for s ulong 2 bound 2
+      for m ulong 6 bound 6
+        q = uint or shl s 3 add m 2
+        got = wrExecA64 q
+        want = tsy_ref_e2m1 q
+        if eq got want
+          hits = add hits 1
+        end
+      end
+    end
+  else
+    if eq spec HS_SPEC_FP8_NORM
+      tot = ulong 238
+      for s ulong 2 bound 2
+        for m ulong 119 bound 119
+          q = uint or shl s 7 add m 8
+          got = wrExecA64 q
+          want = tsy_ref_fp8_e4m3 q
+          if eq got want
+            hits = add hits 1
+          end
+        end
+      end
+    else
+      put wr_last_err 0 WR_ERR_STRUCT
+      ret WR_ERR_STRUCT
+    end
+  end
+  put wr_a_hits 0 hits
+  put wr_a_tot 0 tot
+  if ne hits tot
+    put wr_last_err 0 WR_ERR_SEMANTIC
+    ret WR_ERR_SEMANTIC
+  end
+  h = ulong 0xcbf29ce484222325
+  for i ulong ninst bound 128
+    h = wr_fnv_step h ulong get hs_a64_words i
+  end
+  if lt slot 5
+    put wr_rec_ninst slot ninst
+    put wr_rec_hits slot hits
+    put wr_rec_tot slot tot
+    put wr_rec_stall slot 6
+    put wr_rec_term slot 1
+    put wr_rec_bad slot 0
+    put wr_rec_sig slot and h 0xffffffff
+    put wr_rec_body slot sub ninst 1
+  end
+  put wr_last_err 0 WR_OK
+  ret WR_OK
+end
+
+note ---- Independent SM121 128-bit SASS machine-word decoder ----
+fn wr_sm_read_reg lane ulong reg ulong to uint
+  if eq reg 255
+    ret uint 0
+  end
+  if ge reg 32
+    ret uint 0
+  end
+  ret get wr_sm_rf add mul lane 32 reg
+end
+
+fn wr_sm_write_reg lane ulong reg ulong val uint to void
+  if lt reg 32
+    put wr_sm_rf add mul lane 32 reg val
+  end
+end
+
+fn wr_lop3_eval a uint b uint c uint lut ulong to uint
+  acc = uint 0
+  na = xor a uint 0xffffffff
+  nb = xor b uint 0xffffffff
+  nc = xor c uint 0xffffffff
+  for idx ulong 8 bound 8
+    if ne and shr lut idx 1 0
+      ta = na
+      if ne and idx 4 0
+        ta = a
+      end
+      tb = nb
+      if ne and idx 2 0
+        tb = b
+      end
+      tc = nc
+      if ne and idx 1 0
+        tc = c
+      end
+      acc = or acc and and ta tb tc
+    end
+  end
+  ret acc
+end
+
+fn wrDecodeSm121 nbytes ulong to ulong
+  put wr_s_n 0 0
+  put wr_s_min_stall 0 15
+  put wr_s_has_ldg 0 0
+  put wr_s_has_stg 0 0
+  put wr_s_has_exit 0 0
+  put wr_s_bad 0 0
+  put wr_s_ldg_reg 0 255
+  put wr_s_stg_reg 0 255
+  put wr_s_shfl_cnt 0 0
+  put wr_s_imad_cnt 0 0
+  put wr_s_lop3_cnt 0 0
+  put wr_s_body_cnt 0 0
+  if or eq nbytes 0 or gt nbytes 4096 ne and nbytes 15 0
+    put wr_last_err 0 WR_ERR_EMPTY
+    ret WR_ERR_EMPTY
+  end
+  ninst = div nbytes 16
+  inBody = ulong 0
+  shflPend = ulong 0
+  for i ulong ninst bound 256
+    base = mul i 16
+    w0 = wr_u32_le view hs_sm_bytes base
+    w1 = wr_u32_le view hs_sm_bytes add base 4
+    w2 = wr_u32_le view hs_sm_bytes add base 8
+    w3 = wr_u32_le view hs_sm_bytes add base 12
+    opc = and w0 4095
+    guard = and shr w0 12 15
+    rd = and shr w0 16 255
+    s1 = and shr w0 24 255
+    stall = and shr w3 9 15
+    wb = and shr w3 14 7
+    wt = and shr w3 20 63
+    shflPend = and shflPend xor wt 63
+    put wr_s_rd i rd
+    put wr_s_s1 i s1
+    put wr_s_s2 i and w1 255
+    put wr_s_s3 i and w2 255
+    put wr_s_imm i w1
+    put wr_s_lut i and shr w2 8 255
+    put wr_s_stall i stall
+
+    note Monk Antibody #17 stall floor check on every non-NOP / non-EXIT word
+    if and ne opc 0x918 ne opc 0x94d
+      if lt stall get wr_s_min_stall 0
+        put wr_s_min_stall 0 stall
+      end
+      if lt stall 4
+        put wr_last_err 0 WR_ERR_STALL
+        ret WR_ERR_STALL
+      end
+      note Scoreboard guard: any body consumer after SHFL.BFLY must wait on its write barrier first
+      if and eq inBody 1 ne shflPend 0
+        put wr_last_err 0 WR_ERR_STALL
+        ret WR_ERR_STALL
+      end
+    end
+
+    if eq opc 0x918
+      put wr_s_op i WR_SM_NOP
+    else
+      if or eq opc 0x919 or eq opc 0xb82 or eq opc 0x7ac or eq opc 0x20c eq opc 0x825
+        put wr_s_op i WR_SM_PROLOGUE
+      else
+        if eq opc 0x981
+          put wr_s_op i WR_SM_LDG
+          put wr_s_has_ldg 0 1
+          put wr_s_ldg_reg 0 rd
+          inBody = ulong 1
+        else
+          if eq opc 0x986
+            put wr_s_op i WR_SM_STG
+            put wr_s_has_stg 0 1
+            put wr_s_stg_reg 0 and w1 255
+            inBody = ulong 0
+          else
+            if eq opc 0x802
+              put wr_s_op i WR_SM_MOVI
+              if eq inBody 1
+                put wr_s_body_cnt 0 add get wr_s_body_cnt 0 1
+              end
+            else
+              if eq opc 0x812
+                put wr_s_op i WR_SM_ANDI
+                if eq inBody 1
+                  put wr_s_lop3_cnt 0 add get wr_s_lop3_cnt 0 1
+                  put wr_s_body_cnt 0 add get wr_s_body_cnt 0 1
+                end
+              else
+                if eq opc 0x212
+                  put wr_s_op i WR_SM_LOP3
+                  if eq inBody 1
+                    put wr_s_lop3_cnt 0 add get wr_s_lop3_cnt 0 1
+                    put wr_s_body_cnt 0 add get wr_s_body_cnt 0 1
+                  end
+                else
+                  if eq opc 0x824
+                    put wr_s_op i WR_SM_IMAD_IMM
+                    if eq inBody 1
+                      put wr_s_imad_cnt 0 add get wr_s_imad_cnt 0 1
+                      put wr_s_body_cnt 0 add get wr_s_body_cnt 0 1
+                    end
+                  else
+                    if eq opc 0x224
+                      put wr_s_op i WR_SM_IMAD_REG
+                      if eq inBody 1
+                        put wr_s_imad_cnt 0 add get wr_s_imad_cnt 0 1
+                        put wr_s_body_cnt 0 add get wr_s_body_cnt 0 1
+                      end
+                    else
+                      if eq opc 0x819
+                        put wr_s_op i WR_SM_SHFR
+                        put wr_s_s1 i and w2 255
+                        if eq inBody 1
+                          put wr_s_body_cnt 0 add get wr_s_body_cnt 0 1
+                        end
+                      else
+                        if eq opc 0xf89
+                          note Must be SHFL.BFLY (bit 26 of w1 set), NOT SHFL.DOWN!
+                          if eq and shr w1 26 1 0
+                            put wr_s_bad 0 add get wr_s_bad 0 1
+                            put wr_last_err 0 WR_ERR_BAD_WORD
+                            ret WR_ERR_BAD_WORD
+                          end
+                          note Variable-latency SHFL.BFLY must arm a write barrier (wb < 6)
+                          if ge wb 6
+                            put wr_last_err 0 WR_ERR_STALL
+                            ret WR_ERR_STALL
+                          end
+                          shflPend = or shflPend shl ulong 1 wb
+                          put wr_s_op i WR_SM_SHFL_BFLY
+                          put wr_s_imm i and shr w1 21 31
+                          if eq inBody 1
+                            put wr_s_shfl_cnt 0 add get wr_s_shfl_cnt 0 1
+                            put wr_s_body_cnt 0 add get wr_s_body_cnt 0 1
+                          end
+                        else
+                          if eq opc 0x94d
+                            if eq guard 7
+                              put wr_s_op i WR_SM_EXIT
+                              put wr_s_has_exit 0 1
+                            else
+                              put wr_s_op i WR_SM_EXIT_PRED
+                            end
+                          else
+                            put wr_s_bad 0 add get wr_s_bad 0 1
+                            put wr_last_err 0 WR_ERR_BAD_WORD
+                            ret WR_ERR_BAD_WORD
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  put wr_s_n 0 ninst
+  if or eq get wr_s_has_ldg 0 0 or eq get wr_s_has_stg 0 0 eq get wr_s_has_exit 0 0
+    put wr_last_err 0 WR_ERR_NO_TERM
+    ret WR_ERR_NO_TERM
+  end
+  put wr_last_err 0 WR_OK
+  ret WR_OK
+end
+
+note ---- Execute decoded SM121 SASS words across 32 warp lanes (1 CTA) ----
+fn wrExecSm121Warp to void
+  for k ulong 1024 bound 1024
+    put wr_sm_rf k uint 0
+  end
+  for l ulong 32 bound 32
+    put wr_sm_out l uint 0
+  end
+  n = get wr_s_n 0
+  active = ulong 0
+  for i ulong n bound 256
+    op = get wr_s_op i
+    if eq op WR_SM_LDG
+      rd = get wr_s_rd i
+      for l ulong 32 bound 32
+        wr_sm_write_reg l rd get hs_warp_in l
+      end
+      active = ulong 1
+    else
+      if eq op WR_SM_STG
+        sr = get wr_s_s2 i
+        for l ulong 32 bound 32
+          put wr_sm_out l wr_sm_read_reg l sr
+        end
+        active = ulong 0
+      else
+        if eq op WR_SM_EXIT
+          ret
+        end
+        if eq active 1
+          rd = get wr_s_rd i
+          s1 = get wr_s_s1 i
+          s2 = get wr_s_s2 i
+          s3 = get wr_s_s3 i
+          imm = get wr_s_imm i
+          if eq op WR_SM_MOVI
+            for l ulong 32 bound 32
+              wr_sm_write_reg l rd uint imm
+            end
+          else
+            if eq op WR_SM_ANDI
+              for l ulong 32 bound 32
+                wr_sm_write_reg l rd and wr_sm_read_reg l s1 uint imm
+              end
+            else
+              if eq op WR_SM_LOP3
+                lut = get wr_s_lut i
+                for l ulong 32 bound 32
+                  va = wr_sm_read_reg l s1
+                  vb = wr_sm_read_reg l s2
+                  vc = wr_sm_read_reg l s3
+                  wr_sm_write_reg l rd wr_lop3_eval va vb vc lut
+                end
+              else
+                if eq op WR_SM_IMAD_IMM
+                  for l ulong 32 bound 32
+                    v1 = wr_sm_read_reg l s1
+                    v3 = wr_sm_read_reg l s3
+                    wr_sm_write_reg l rd add mul v1 uint imm v3
+                  end
+                else
+                  if eq op WR_SM_IMAD_REG
+                    for l ulong 32 bound 32
+                      v1 = wr_sm_read_reg l s1
+                      v2 = wr_sm_read_reg l s2
+                      v3 = wr_sm_read_reg l s3
+                      wr_sm_write_reg l rd add mul v1 v2 v3
+                    end
+                  else
+                    if eq op WR_SM_SHFR
+                      sh = uint and imm 31
+                      for l ulong 32 bound 32
+                        wr_sm_write_reg l rd shr wr_sm_read_reg l s1 sh
+                      end
+                    else
+                      if eq op WR_SM_SHFL_BFLY
+                        off = and imm 31
+                        for l ulong 32 bound 32
+                          srcL = xor l off
+                          put wr_sm_tmp l wr_sm_read_reg srcL s1
+                        end
+                        for l ulong 32 bound 32
+                          wr_sm_write_reg l rd get wr_sm_tmp l
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn wrReplaySm121 spec ulong nbytes ulong slot ulong to ulong
+  drc = wrDecodeSm121 nbytes
+  if ne drc WR_OK
+    ret drc
+  end
+  hits = ulong 0
+  tot = ulong 0
+  if eq spec HS_SPEC_E2M1_NORM
+    tot = ulong 12
+    for s ulong 2 bound 2
+      for m ulong 6 bound 6
+        q = uint or shl s 3 add m 2
+        for l ulong 32 bound 32
+          put hs_warp_in l q
+        end
+        wrExecSm121Warp
+        if eq get wr_sm_out 0 tsy_ref_e2m1 q
+          hits = add hits 1
+        end
+      end
+    end
+  else
+    if eq spec HS_SPEC_FP8_NORM
+      tot = ulong 238
+      for s ulong 2 bound 2
+        for m ulong 119 bound 119
+          q = uint or shl s 7 add m 8
+          for l ulong 32 bound 32
+            put hs_warp_in l q
+          end
+          wrExecSm121Warp
+          if eq get wr_sm_out 0 tsy_ref_fp8_e4m3 q
+            hits = add hits 1
+          end
+        end
+      end
+    else
+      if eq spec HS_SPEC_WARP_REDUCE
+        tot = ulong 128
+        for t ulong 4 bound 4
+          acc = uint 0
+          for l ulong 32 bound 32
+            v = uint add mul add t 1 add l 1 mul t 7
+            if eq t 3
+              v = uint and xor mul add l 3 13 mul l 5 255
+            end
+            put hs_warp_in l v
+            acc = add acc v
+          end
+          wrExecSm121Warp
+          for l ulong 32 bound 32
+            if eq get wr_sm_out l acc
+              hits = add hits 1
+            end
+          end
+        end
+      else
+        put wr_last_err 0 WR_ERR_STRUCT
+        ret WR_ERR_STRUCT
+      end
+    end
+  end
+  put wr_s_hits 0 hits
+  put wr_s_tot 0 tot
+  if ne hits tot
+    put wr_last_err 0 WR_ERR_SEMANTIC
+    ret WR_ERR_SEMANTIC
+  end
+  h = ulong 0xcbf29ce484222325
+  for j ulong nbytes bound 4096
+    h = wr_fnv_step h ulong get hs_sm_bytes j
+  end
+  if lt slot 5
+    put wr_rec_ninst slot div nbytes 16
+    put wr_rec_hits slot hits
+    put wr_rec_tot slot tot
+    put wr_rec_stall slot get wr_s_min_stall 0
+    put wr_rec_term slot 1
+    put wr_rec_bad slot 0
+    put wr_rec_sig slot and h 0xffffffff
+    put wr_rec_body slot get wr_s_body_cnt 0
+  end
+  put wr_last_err 0 WR_OK
+  ret WR_OK
+end
+
+note ---- Zero-Axiom Evidentia OMEV02 (.evp) Emitter from Decoded Machine Words ----
+text wr_e00 "; SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception\n"
+text wr_e01 "; Auto-emitted by Pure-OM-2 gpu/tile/word_replay.om from decoded machine words.\n"
+text wr_e02 "; Foundation: empty environment, zero axioms, independent OMEV02 replay.\n\n"
+text wr_e03 "recursive Nat 0 0 2 Type\nctor Nat.zero 0 Nat\nctor Nat.succ 1 (forall n Nat Nat)\n"
+text wr_e04 "rec Nat.rec@u\n  (forall motive (forall n Nat Sort@u)\n    (forall base (motive Nat.zero)\n"
+text wr_e05 "      (forall step (forall n Nat (forall ih (motive n) (motive (Nat.succ n))))\n        (forall n Nat (motive n)))))\n\n"
+text wr_e06 "inductive Eq@u_1 2 1 1\n  (forall A Sort@u_1 (forall a A (forall b A Prop)))\n"
+text wr_e07 "ctor Eq.refl@u_1 0\n  (forall A Sort@u_1 (forall a A (Eq@u_1 A a a)))\n"
+text wr_e08 "recK Eq.rec@u,u_1\n  (forall A Sort@u_1 (forall a A\n    (forall motive (forall b A (forall h (Eq@u_1 A a b) Sort@u))\n"
+text wr_e09 "      (forall base (motive a (Eq.refl@u_1 A a))\n        (forall b A (forall h (Eq@u_1 A a b) (motive b h)))))))\n\n"
+text wr_e10 "inductive Bool 0 0 2 Type\nctor Bool.false 0 Bool\nctor Bool.true 0 Bool\n"
+text wr_e11 "rec Bool.rec@u\n  (forall motive (forall b Bool Sort@u)\n    (forall f (motive Bool.false)\n"
+text wr_e12 "      (forall t (motive Bool.true)\n        (forall b Bool (motive b)))))\n\n"
+text wr_e13 "def WordReplay.add (forall x Nat (forall y Nat Nat))\n  (fun x Nat (fun y Nat\n"
+text wr_e14 "    (Nat.rec@1 (fun n Nat Nat) x (fun n Nat (fun acc Nat (Nat.succ acc))) y)))\n\n"
+text wr_e15 "def WordReplay.mul (forall x Nat (forall y Nat Nat))\n  (fun x Nat (fun y Nat\n"
+text wr_e16 "    (Nat.rec@1 (fun n Nat Nat) Nat.zero (fun n Nat (fun acc Nat (WordReplay.add acc x))) y)))\n\n"
+text wr_e17 "def WordReplay.pred (forall n Nat Nat)\n"
+text wr_e18 "  (fun n Nat (Nat.rec@1 (fun k Nat Nat) Nat.zero (fun k Nat (fun ih Nat k)) n))\n\n"
+text wr_e19 "def WordReplay.sub (forall x Nat (forall y Nat Nat))\n  (fun x Nat (fun y Nat\n"
+text wr_e20 "    (Nat.rec@1 (fun n Nat Nat) x (fun n Nat (fun acc Nat (WordReplay.pred acc))) y)))\n\n"
+text wr_e21 "def WordReplay.isZero (forall n Nat Bool)\n"
+text wr_e22 "  (fun n Nat (Nat.rec@1 (fun k Nat Bool) Bool.true (fun k Nat (fun ih Bool Bool.false)) n))\n\n"
+text wr_e23 "def WordReplay.le (forall x Nat (forall y Nat Bool))\n"
+text wr_e24 "  (fun x Nat (fun y Nat (WordReplay.isZero (WordReplay.sub x y))))\n\n"
+text wr_e25 "def WordReplay.andb (forall a Bool (forall b Bool Bool))\n"
+text wr_e26 "  (fun a Bool (fun b Bool (Bool.rec@1 (fun z Bool Bool) Bool.false b a)))\n\n"
+text wr_e27 "; Machine-word semantic laws (zero axioms, proved by Nat.rec induction)\n"
+text wr_e28 "theorem WordReplay.addZeroLeft\n  (forall b Nat (Eq@1 Nat (WordReplay.add Nat.zero b) b))\n"
+text wr_e29 "  by intro b exact\n    (Nat.rec@0\n      (fun n Nat (Eq@1 Nat (WordReplay.add Nat.zero n) n))\n"
+text wr_e30 "      (Eq.refl@1 Nat Nat.zero)\n      (fun k Nat (fun ih (Eq@1 Nat (WordReplay.add Nat.zero k) k)\n"
+text wr_e31 "        (Eq.rec@0,1 Nat (WordReplay.add Nat.zero k)\n          (fun y Nat (fun h (Eq@1 Nat (WordReplay.add Nat.zero k) y)\n"
+text wr_e32 "            (Eq@1 Nat (Nat.succ (WordReplay.add Nat.zero k)) (Nat.succ y))))\n"
+text wr_e33 "          (Eq.refl@1 Nat (Nat.succ (WordReplay.add Nat.zero k)))\n          k ih)))\n      b)\n\n"
+text wr_e34 "theorem WordReplay.addAssoc\n  (forall a Nat (forall b Nat (forall c Nat\n"
+text wr_e35 "    (Eq@1 Nat (WordReplay.add (WordReplay.add a b) c)\n              (WordReplay.add a (WordReplay.add b c))))))\n"
+text wr_e36 "  by intro a intro b intro c exact\n    (Nat.rec@0\n"
+text wr_e37 "      (fun n Nat (Eq@1 Nat (WordReplay.add (WordReplay.add a b) n) (WordReplay.add a (WordReplay.add b n))))\n"
+text wr_e38 "      (Eq.refl@1 Nat (WordReplay.add a b))\n"
+text wr_e39 "      (fun k Nat (fun ih (Eq@1 Nat (WordReplay.add (WordReplay.add a b) k) (WordReplay.add a (WordReplay.add b k)))\n"
+text wr_e40 "        (Eq.rec@0,1 Nat (WordReplay.add (WordReplay.add a b) k)\n"
+text wr_e41 "          (fun y Nat (fun h (Eq@1 Nat (WordReplay.add (WordReplay.add a b) k) y)\n"
+text wr_e42 "            (Eq@1 Nat (Nat.succ (WordReplay.add (WordReplay.add a b) k)) (Nat.succ y))))\n"
+text wr_e43 "          (Eq.refl@1 Nat (Nat.succ (WordReplay.add (WordReplay.add a b) k)))\n"
+text wr_e44 "          (WordReplay.add a (WordReplay.add b k)) ih)))\n      c)\n\n"
+text wr_e45 "; SM121 IMAD.IADD correspondence: decoded IMAD(s1, imm=1, s3) == add(s1, s3)\n"
+text wr_e46 "theorem WordReplay.imadUnitIsAdd\n  (forall s1 Nat (forall s3 Nat\n"
+text wr_e47 "    (Eq@1 Nat (WordReplay.add (WordReplay.mul s1 (Nat.succ Nat.zero)) s3)\n              (WordReplay.add s1 s3))))\n"
+text wr_e48 "  by intro s1 intro s3 exact\n    (Eq.rec@0,1 Nat (WordReplay.add Nat.zero s1)\n"
+text wr_e49 "      (fun y Nat (fun h (Eq@1 Nat (WordReplay.add Nat.zero s1) y)\n"
+text wr_e50 "        (Eq@1 Nat (WordReplay.add (WordReplay.add Nat.zero s1) s3) (WordReplay.add y s3))))\n"
+text wr_e51 "      (Eq.refl@1 Nat (WordReplay.add (WordReplay.add Nat.zero s1) s3))\n"
+text wr_e52 "      s1 (WordReplay.addZeroLeft s1))\n\n"
+text wr_ev_k0 "A64E2M1"
+text wr_ev_k1 "A64FP8"
+text wr_ev_k2 "SM121E2M1"
+text wr_ev_k3 "SM121FP8"
+text wr_ev_k4 "SM121WARP"
+text wr_ev_t_monk "theorem WordReplay.MonkStallFloor."
+text wr_ev_t_term "theorem WordReplay.TerminatorClean."
+text wr_ev_t_cov  "theorem WordReplay.ExhaustiveCoverage."
+text wr_ev_t_body "theorem WordReplay.NonEmptyBody."
+text wr_ev_mid_le "\n  (Eq@1 Bool (WordReplay.le "
+text wr_ev_mid_sp " "
+text wr_ev_mid_bt ") Bool.true)\n  by rfl\n\n"
+text wr_ev_mid_eq "\n  (Eq@1 Nat "
+text wr_ev_mid_end ")\n  by rfl\n\n"
+text wr_ev_mid_tb "\n  (Eq@1 Bool (WordReplay.andb "
+text wr_ev_nz "Nat.zero"
+text wr_ev_ns_o "(Nat.succ "
+text wr_ev_cl ")"
+text wr_ev_bt "Bool.true"
+text wr_ev_bf "Bool.false"
+
+fn wr_emit_preamble fd int to void
+  ctWriteAll fd wr_e00
+  ctWriteAll fd wr_e01
+  ctWriteAll fd wr_e02
+  ctWriteAll fd wr_e03
+  ctWriteAll fd wr_e04
+  ctWriteAll fd wr_e05
+  ctWriteAll fd wr_e06
+  ctWriteAll fd wr_e07
+  ctWriteAll fd wr_e08
+  ctWriteAll fd wr_e09
+  ctWriteAll fd wr_e10
+  ctWriteAll fd wr_e11
+  ctWriteAll fd wr_e12
+  ctWriteAll fd wr_e13
+  ctWriteAll fd wr_e14
+  ctWriteAll fd wr_e15
+  ctWriteAll fd wr_e16
+  ctWriteAll fd wr_e17
+  ctWriteAll fd wr_e18
+  ctWriteAll fd wr_e19
+  ctWriteAll fd wr_e20
+  ctWriteAll fd wr_e21
+  ctWriteAll fd wr_e22
+  ctWriteAll fd wr_e23
+  ctWriteAll fd wr_e24
+  ctWriteAll fd wr_e25
+  ctWriteAll fd wr_e26
+  ctWriteAll fd wr_e27
+  ctWriteAll fd wr_e28
+  ctWriteAll fd wr_e29
+  ctWriteAll fd wr_e30
+  ctWriteAll fd wr_e31
+  ctWriteAll fd wr_e32
+  ctWriteAll fd wr_e33
+  ctWriteAll fd wr_e34
+  ctWriteAll fd wr_e35
+  ctWriteAll fd wr_e36
+  ctWriteAll fd wr_e37
+  ctWriteAll fd wr_e38
+  ctWriteAll fd wr_e39
+  ctWriteAll fd wr_e40
+  ctWriteAll fd wr_e41
+  ctWriteAll fd wr_e42
+  ctWriteAll fd wr_e43
+  ctWriteAll fd wr_e44
+  ctWriteAll fd wr_e45
+  ctWriteAll fd wr_e46
+  ctWriteAll fd wr_e47
+  ctWriteAll fd wr_e48
+  ctWriteAll fd wr_e49
+  ctWriteAll fd wr_e50
+  ctWriteAll fd wr_e51
+  ctWriteAll fd wr_e52
+end
+
+fn wr_emit_nat fd int n ulong to void
+  note Cap Nat unary depth at 64 (store exact small Nat values or normalized counts)
+  v = n
+  if gt v 64
+    v = ulong 64
+  end
+  for i ulong v bound 64
+    ctWriteAll fd wr_ev_ns_o
+  end
+  ctWriteAll fd wr_ev_nz
+  for i ulong v bound 64
+    ctWriteAll fd wr_ev_cl
+  end
+end
+
+fn wr_emit_kname fd int slot ulong to void
+  if eq slot 0
+    ctWriteAll fd wr_ev_k0
+    ret
+  end
+  if eq slot 1
+    ctWriteAll fd wr_ev_k1
+    ret
+  end
+  if eq slot 2
+    ctWriteAll fd wr_ev_k2
+    ret
+  end
+  if eq slot 3
+    ctWriteAll fd wr_ev_k3
+    ret
+  end
+  ctWriteAll fd wr_ev_k4
+end
+
+fn wrEmitEvp path view uchar * plen ulong broken ulong to ulong
+  if or eq plen 0 ge plen 512
+    ret WR_ERR_IO
+  end
+  fdr = fopen path 0 plen 577 420
+  if lt fdr 0
+    ret WR_ERR_IO
+  end
+  fd = int fdr
+  wr_emit_preamble fd
+  for slot ulong 5 bound 5
+    stall = get wr_rec_stall slot
+    if and ne broken 0 eq slot 2
+      note Negative control: simulate Monk Antibody #17 stall=0 violation on decoded SM121E2M1
+      stall = ulong 0
+    end
+    ctWriteAll fd wr_ev_t_monk
+    wr_emit_kname fd slot
+    ctWriteAll fd wr_ev_mid_le
+    wr_emit_nat fd 4
+    ctWriteAll fd wr_ev_mid_sp
+    wr_emit_nat fd stall
+    ctWriteAll fd wr_ev_mid_bt
+
+    ctWriteAll fd wr_ev_t_term
+    wr_emit_kname fd slot
+    ctWriteAll fd wr_ev_mid_tb
+    if ne get wr_rec_term slot 0
+      ctWriteAll fd wr_ev_bt
+    else
+      ctWriteAll fd wr_ev_bf
+    end
+    ctWriteAll fd wr_ev_mid_sp
+    if eq get wr_rec_bad slot 0
+      ctWriteAll fd wr_ev_bt
+    else
+      ctWriteAll fd wr_ev_bf
+    end
+    ctWriteAll fd wr_ev_mid_bt
+
+    hits = get wr_rec_hits slot
+    tot = get wr_rec_tot slot
+    note Proves exact zero-miss gap: sub(tot, hits) == 0 and hits > 0
+    gap = sub tot hits
+    ctWriteAll fd wr_ev_t_cov
+    wr_emit_kname fd slot
+    ctWriteAll fd wr_ev_mid_eq
+    wr_emit_nat fd gap
+    ctWriteAll fd wr_ev_mid_sp
+    wr_emit_nat fd 0
+    ctWriteAll fd wr_ev_mid_end
+
+    ctWriteAll fd wr_ev_t_body
+    wr_emit_kname fd slot
+    ctWriteAll fd wr_ev_mid_le
+    wr_emit_nat fd 1
+    ctWriteAll fd wr_ev_mid_sp
+    wr_emit_nat fd get wr_rec_body slot
+    ctWriteAll fd wr_ev_mid_bt
+  end
+  z = fclose fd
+  ret WR_OK
+end

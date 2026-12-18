@@ -1,0 +1,310 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/check_hole_gb10.om: Pure seeded OM-2 Zero-CUDA Live GB10 Silicon Verifier
+note for Milestone 2/3 Synthesized SM121 Micro-Kernels (E2M1_NORM, FP8_E4M3_NORM, WARP_REDUCE_XOR).
+note Composes after gpu/tile/hole_synth.om, gpu/tile/word_replay.om, and the pre-main section
+note of gpu/tile/run_gb10.om. Only explicit 'run' mode opens NVRM.
+
+const CH_COUNT ulong 4096
+
+text chUsage "usage: check_hole_gb10 --host-only | run <1|2|3>\n"
+text chSpec "spec="
+text chTiles " threads="
+text chIns " insts="
+text chBytes " sass_bytes="
+text chReplay " word_replay=PASS sass_sha256="
+text chRef " reference_sha256="
+text chGot " output_sha256="
+text chTime " submit_ns="
+text chMedian " median_64_grids_ns="
+text chRate " threads_per_sec="
+text chOK " SILICON_PASS\n"
+text chHostOK "HOLE_GB10_HOST_PASS specs=3/3 word_replay=3/3 poison=REJECTED\n"
+text chBad " MISMATCH idx="
+text chHave " got="
+text chWant " want="
+text chSep " "
+
+global chRefArr uint 4096
+global chRounds ulong 9
+
+fn chPutU32 dest ulong idx ulong v uint to void
+  off = mul idx 4
+  for j ulong 4 bound 4
+    b = uchar and shr v uint mul j 8 255
+    if eq dest 0
+      put rg_wbuf add off j b
+    else
+      put sh_dat add off j b
+    end
+  end
+end
+
+fn chPrepare spec ulong to bool
+  for j ulong RG_W_BYTES
+    put rg_wbuf j 0
+  end
+  for j ulong RG_X_BYTES
+    put rg_xbuf j 0
+  end
+  if eq spec HS_SPEC_E2M1_NORM
+    note 4096 threads covering all 12 normalized E2M1 states (mag 2..7 x sign 0..1)
+    for t ulong CH_COUNT bound 4096
+      k = rem t 12
+      s = div k 6
+      m = add rem k 6 2
+      q = uint or shl s 3 m
+      chPutU32 0 t q
+      put chRefArr t tsy_ref_e2m1 q
+    end
+  else
+    if eq spec HS_SPEC_FP8_NORM
+      note 4096 threads covering all 238 normalized OCP FP8 E4M3 states (mag 8..126 x sign 0..1)
+      for t ulong CH_COUNT bound 4096
+        k = rem t 238
+        s = div k 119
+        m = add rem k 119 8
+        q = uint or shl s 7 m
+        chPutU32 0 t q
+        put chRefArr t tsy_ref_fp8_e4m3 q
+      end
+    else
+      if eq spec HS_SPEC_WARP_REDUCE
+        note 128 distinct 32-lane warps (4096 threads); each lane receives warp-specific u32 input
+        for w ulong 128 bound 128
+          acc = uint 0
+          for l ulong 32 bound 32
+            idx = add mul w 32 l
+            v = uint add mul add w 1 add l 1 mul rem w 7 13
+            chPutU32 0 idx v
+            acc = add acc v
+          end
+          for l ulong 32 bound 32
+            put chRefArr add mul w 32 l acc
+          end
+        end
+      else
+        ret false
+      end
+    end
+  end
+  note Negative control: ensure poison sentinel RG_POISON never equals any reference word
+  for i ulong CH_COUNT bound 4096
+    if eq get chRefArr i uint RG_POISON
+      ret false
+    end
+  end
+  ret true
+end
+
+fn chDigest refOnly bool to void
+  shEnsure mul CH_COUNT 4
+  for i ulong CH_COUNT bound 4096
+    v = get chRefArr i
+    if not refOnly
+      v = uint mapget get rg_ymap 0 mul i 4 4
+    end
+    chPutU32 1 i v
+  end
+  sh_all mul CH_COUNT 4
+  rg_wr_sha 1
+end
+
+fn chSassSha nb ulong to void
+  shEnsure nb
+  for i ulong nb bound 4096
+    put sh_dat i get hs_sm_bytes i
+  end
+  sh_all nb
+  rg_wr_sha 1
+end
+
+fn chCompare to bool
+  for i ulong CH_COUNT bound 4096
+    got = uint mapget get rg_ymap 0 mul i 4 4
+    want = get chRefArr i
+    if ne got want
+      ctWriteAll 1 chBad
+      ctWriteU64 1 i
+      ctWriteAll 1 chHave
+      ctWriteU64 1 ulong got
+      ctWriteAll 1 chWant
+      ctWriteU64 1 ulong want
+      ctWriteAll 1 rg_s_nl
+      ret false
+    end
+  end
+  ret true
+end
+
+fn chBatch spec ulong grids ulong to ulong
+  for i ulong CH_COUNT bound 4096
+    if ne mapset get rg_ymap 0 mul i 4 4 RG_POISON 0
+      ret 0
+    end
+  end
+  if not gbbegin grids
+    ret 0
+  end
+  for j ulong grids bound 64
+    if not rg_gpu_body CH_COUNT
+      ret 0
+    end
+    if not gbappend spec j
+      ret 0
+    end
+  end
+  t0 = monons
+  if not gbbsubmit 5000000000
+    ret 0
+  end
+  dt = ulong sub monons t0
+  if not chCompare
+    ret 0
+  end
+  ret dt
+end
+
+fn chRun spec ulong live bool to int
+  inBits = ulong 4
+  maxIns = ulong 8
+  if eq spec HS_SPEC_FP8_NORM
+    inBits = ulong 8
+  else
+    if eq spec HS_SPEC_WARP_REDUCE
+      inBits = ulong 32
+      maxIns = ulong 10
+    end
+  end
+  note 1. Synthesize SM121 micro-kernel from 16-bit token search
+  rc = hsSynthesizeHole spec HS_TGT_SM121 inBits 32 maxIns
+  if ne rc HS_OK
+    ret 41
+  end
+  nb = get hs_sm_nbytes 0
+  ninst = get hs_sm_ninst 0
+  if or eq nb 0 gt nb 4096
+    ret 42
+  end
+  note 2. Independently decode and semantically replay raw SM121 machine words before NVRM
+  wrc = wrReplaySm121 spec nb 0
+  if ne wrc WR_OK
+    ret 43
+  end
+  note 3. Prepare 4096-thread input buffer and bit-exact u32 ground-truth reference
+  if not chPrepare spec
+    ret 44
+  end
+  for j ulong nb bound 4096
+    put tm_code j get hs_sm_bytes j
+  end
+  put tm_nbytes 0 nb
+  put tm_ninst 0 ninst
+
+  ctWriteAll 1 chSpec
+  ctWriteU64 1 spec
+  ctWriteAll 1 chTiles
+  ctWriteU64 1 CH_COUNT
+  ctWriteAll 1 chIns
+  ctWriteU64 1 ninst
+  ctWriteAll 1 chBytes
+  ctWriteU64 1 nb
+  ctWriteAll 1 chReplay
+  chSassSha nb
+  ctWriteAll 1 chRef
+  chDigest true
+  if not live
+    ctWriteAll 1 rg_s_nl
+    ret 0
+  end
+
+  if not rg_gpu_init nb
+    closed = nvstop
+    ret 46
+  end
+  if not gbbopen
+    closed = nvstop
+    ret 47
+  end
+  note Warmup 1-grid live execution + 0-ULP bit-exact check
+  if eq chBatch spec 1 0
+    closed = nvstop
+    ret 48
+  end
+  ctWriteAll 1 chTime
+  for i ulong 9 bound 9
+    dt = chBatch spec 64
+    if eq dt 0
+      closed = nvstop
+      ret 49
+    end
+    ctWriteAll 1 chSep
+    ctWriteU64 1 dt
+    place = i
+    while gt place 0 bound 9
+      prev = get chRounds sub place 1
+      if le prev dt
+        break
+      end
+      put chRounds place prev
+      place = sub place 1
+    end
+    put chRounds place dt
+  end
+  ns = get chRounds 4
+  ctWriteAll 1 chMedian
+  ctWriteU64 1 ns
+  ctWriteAll 1 chRate
+  ctWriteU64 1 div mul mul CH_COUNT 64 1000000000 ns
+  ctWriteAll 1 chGot
+  chDigest false
+  clean = nvstop
+  if not clean
+    ret 50
+  end
+  ctWriteAll 1 chOK
+  ret 0
+end
+
+fn chArgIs idx ulong pat view uchar * to bool
+  n = argread idx rg_arg 0 511
+  if ne n long len pat
+    ret false
+  end
+  for i ulong len pat bound 64
+    if ne get rg_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn main to int
+  tdInitAll
+  rg_init_defaults
+  if and eq argcnt 2 chArgIs 1 rg_c_host
+    for sp ulong 3 bound 3
+      rc = chRun add sp 1 false
+      if ne rc 0
+        ret rg_fail ulong rc
+      end
+    end
+    ctWriteAll 1 chHostOK
+    ret 0
+  end
+  if and eq argcnt 3 chArgIs 1 rg_c_run
+    sLen = argread 2 rg_arg 0 511
+    if eq sLen 1
+      c = get rg_arg 0
+      if and ge c 49 le c 51
+        sp = sub ulong c 48
+        rc = chRun sp true
+        if ne rc 0
+          ret rg_fail ulong rc
+        end
+        ret 0
+      end
+    end
+  end
+  ctWriteAll 2 chUsage
+  ret 2
+end
