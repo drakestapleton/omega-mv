@@ -99,6 +99,15 @@ text rm_t_c_neg_ev2  "gate5_evidentia_neg_corrupted_omev2"
 text rm_t_c_full_pos "full_admit_5_of_5_real_organs"
 text rm_t_c_cx_sup   "cortex_append_recall_supersede_hide_and_audit"
 text rm_t_c_cx_trunc "cortex_torn_tail_stops_replay_cleanly"
+text rm_t_c_cx_trunc2 "cortex_torn_tail_truncated_before_append"
+text rm_t_c_rb_neg   "rollback_rejects_crc_valid_malformed_op"
+text rm_t_c_ls_pid   "boards_rejects_pid_u32_wrap_4294967296"
+text rm_t_c_cmp_neg  "blobs_compact_refuses_overwrite_on_crc_bad"
+text rm_t_st_cmp_out "/tmp/rz_selftest_cmp.rzl"
+text rm_t_st_bdir    "/tmp/rz_selftest_blobs"
+text rm_t_st_hld     "audit-holder"
+text rm_t_st_job     "audit-job"
+text rm_t_st_bref    "spark-gb10"
 text rm_t_sp_def     "realizer"
 text rm_t_old_id     "old-strand-id-0001"
 text rm_t_new_id     "new-strand-id-0002"
@@ -134,23 +143,22 @@ global rm_s_dbp      uchar 4096
 global rm_s_dbpl     ulong 1
 
 fn rm_parse_u_arg b view uchar * bl ulong defv ulong to ulong
-  if eq bl 0
+  if or eq bl 0 gt bl 20
     ret defv
   end
   v = ulong 0
-  saw = false
   for j ulong bl bound 20
     cc = get b j
     if or lt cc 48 gt cc 57
-      break
+      ret defv
     end
-    v = add mul v 10 ulong sub cc 48
-    saw = true
+    d = ulong sub cc 48
+    if or gt v 1844674407370955161 and eq v 1844674407370955161 gt d 5
+      ret defv
+    end
+    v = add mul v 10 d
   end
-  if saw
-    ret v
-  end
-  ret defv
+  ret v
 end
 
 fn rm_build_m4_slab is_mut bool to void
@@ -482,13 +490,22 @@ fn rm_load_ev_file p view uchar * pl ulong which ulong to bool
     ret false
   end
   n = ulong 0
+  io_err = false
   if eq which 1
     while true bound 65536
       if lt len rm_ev_good add n 65536
         er = enlarge rm_ev_good add n 131072
+        if lt er 0
+          io_err = true
+          break
+        end
       end
       nr = read int fd rm_ev_good n 65536
-      if le nr 0
+      if lt nr 0
+        io_err = true
+        break
+      end
+      if eq nr 0
         break
       end
       n = add n ulong nr
@@ -498,9 +515,17 @@ fn rm_load_ev_file p view uchar * pl ulong which ulong to bool
     while true bound 65536
       if lt len rm_ev_bad add n 65536
         er = enlarge rm_ev_bad add n 131072
+        if lt er 0
+          io_err = true
+          break
+        end
       end
       nr = read int fd rm_ev_bad n 65536
-      if le nr 0
+      if lt nr 0
+        io_err = true
+        break
+      end
+      if eq nr 0
         break
       end
       n = add n ulong nr
@@ -508,6 +533,9 @@ fn rm_load_ev_file p view uchar * pl ulong which ulong to bool
     put rm_ev_badl 0 n
   end
   zc = fclose int fd
+  if io_err
+    ret false
+  end
   ret gt n 0
 end
 
@@ -596,12 +624,61 @@ fn rm_selftest has_ev bool to int
   vis = cx_rec_matches 0 rm_t_name len rm_t_name true
   rm_chk rm_t_c_cx_sup and za1 and za2 and zl and hid and vis eq get cx_counts 15 1
 
-  note Append 5 garbage bytes (torn tail) and verify replay stops cleanly without losing record 0
+  note Append 5 garbage bytes (torn tail) and verify replay truncates cleanly and subsequent writes survive
   fd = fopen rm_t_st_log 0 len rm_t_st_log RZ_O_CREAT_WR_AP 420
-  zw = write int fd rm_t_pass 0 5
-  zc = fclose int fd
+  zw = long 0
+  if ge fd 0
+    zw = write int fd rm_t_pass 0 5
+    zc = fclose int fd
+  end
   zl2 = cx_load rm_t_st_log len rm_t_st_log
-  rm_chk rm_t_c_cx_trunc and zl2 and eq get cx_counts 8 1 ge get cx_counts 14 1
+  rm_chk rm_t_c_cx_trunc and ge fd 0 and eq zw 5 and zl2 and eq get cx_counts 8 1 ge get cx_counts 14 1
+  za3 = cx_append_omrz rm_t_st_log len rm_t_st_log RZ_HDR_LEN len rm_t_name rm_t_now
+  zl3 = cx_load rm_t_st_log len rm_t_st_log
+  rm_chk rm_t_c_cx_trunc2 and za3 and zl3 eq get cx_counts 8 2
+
+  note Rollback negative control: CRC-valid 1-byte malformed op 2 payload must fail rz_rb_verify_loaded
+  rz_rollback_init
+  rb_er = enlarge rz_rb_buf 64
+  if ge rb_er 0
+    for i ulong 8
+      put rz_rb_buf i get rz_magic_cxlog i
+    end
+    put rz_rb_buf 8 1
+    put rz_rb_buf 9 0
+    put rz_rb_buf 10 0
+    put rz_rb_buf 11 0
+    put rz_rb_buf 16 2
+    rb_c = rz_rb_buf_crc32c 16 1
+    put rz_rb_buf 12 uchar and rb_c 255
+    put rz_rb_buf 13 uchar and shr rb_c 8 255
+    put rz_rb_buf 14 uchar and shr rb_c 16 255
+    put rz_rb_buf 15 uchar and shr rb_c 24 255
+    rb_rc = rz_rb_verify_loaded 17 rz_rb_t_magic 0
+    rm_chk rm_t_c_rb_neg ne rb_rc RZ_RB_OK
+  end
+
+  note Boards negative control: pid=4294967296 (u32 wrap to 0) must be rejected
+  rzl_init
+  rzl_set_req 1 RZL_MODE_EXCLUSIVE 4294967296 0 0
+  rzl_set_holder rm_t_st_hld len rm_t_st_hld
+  rzl_set_job rm_t_st_job len rm_t_st_job
+  rzl_set_bref rm_t_st_bref len rm_t_st_bref
+  rc_lp = rzl_claim rm_t_st_log len rm_t_st_log
+  rm_chk rm_t_c_ls_pid eq rc_lp RZL_ERR_ARGS
+
+  note Blobs compact negative control: refuse overwrite on CRC/frame corruption
+  fd_b = fopen rm_t_st_log 0 len rm_t_st_log RZ_O_CREAT_WR_AP 420
+  if ge fd_b 0
+    zwb = write int fd_b rm_t_pass 0 5
+    zcb = fclose int fd_b
+  end
+  rzb_init
+  zbd = rzb_set_dir rm_t_st_bdir len rm_t_st_bdir
+  zbs = rzb_compact_set_src rm_t_st_log len rm_t_st_log
+  rc_cm = rzb_compact_cxlog rm_t_st_cmp_out len rm_t_st_cmp_out RZB_DEF_INLINE_MAX
+  rm_chk rm_t_c_cmp_neg and zbd and zbs ne rc_cm RZB_OK
+  zu_c = unlink rm_t_st_cmp_out 0 len rm_t_st_cmp_out
   zu2 = unlink rm_t_st_log 0 len rm_t_st_log
 
   if eq get rm_fail 0 0
@@ -801,7 +878,7 @@ fn main to int
       rz_w1 rz_t_nl
       ret 0
     end
-    ce_off = RZ_HDR_LEN
+    ce_off = ulong 0
     ce_len = get rz_st_len 0
     if ge get rz_st_len 0 RZ_HDR_LEN
       ce_nl = get rz_st_hdr 4
@@ -883,19 +960,39 @@ fn main to int
     l3 = ulong argread 3 p3 0 len p3
     l4 = ulong argread 4 p4 0 len p4
     l5 = ulong argread 5 p5 0 len p5
+    if gt l3 4096
+      l3 = 4096
+    end
+    if gt l4 4096
+      l4 = 4096
+    end
     if not rz_lock_acquire p2 l2
       rz_w2 rz_t_lock_err
       ret 75
     end
-    for i ulong l3
+    for i ulong l3 bound 4096
       put cx_sup_arg_o i get p3 i
     end
     put cx_sup_arg_ol 0 l3
-    for i ulong l4
+    for i ulong l4 bound 4096
       put cx_sup_arg_n i get p4 i
     end
     put cx_sup_arg_nl 0 l4
-    ok_sup = cx_append_supersede p2 l2 p5
+    ok_sup = false
+    if ge ac 7
+      spl_c = l5
+      if gt spl_c 512
+        spl_c = 512
+      end
+      for i ulong spl_c bound 512
+        put cx_sup_arg_sp i get p5 i
+      end
+      put cx_sup_arg_spl 0 spl_c
+      l6 = ulong argread 6 p5 0 len p5
+      ok_sup = cx_append_supersede_len p2 l2 p5 0 l6
+    else
+      ok_sup = cx_append_supersede_len p2 l2 p5 0 l5
+    end
     rz_lock_release
     if ok_sup
       ret 0
@@ -918,7 +1015,7 @@ fn main to int
         ai = add ai 1
         lb = ulong argread ai p3 0 len p3
         pv = rm_parse_u_arg p3 lb 0
-        if gt pv 0
+        if and gt pv 0 le pv 65535
           s_port = pv
         end
       else
@@ -969,20 +1066,27 @@ fn main to int
       l5 = ulong argread 5 p5 0 len p5
       imax = rm_parse_u_arg p5 l5 RZB_DEF_INLINE_MAX
     end
+    if not rz_lock_acquire p3 l3
+      rz_w2 rz_t_lock_err
+      ret 75
+    end
     rzb_init
     if not rzb_set_dir p4 l4
+      rz_lock_release
       rz_w2 rm_t_cmp_fail
       rz_w2u RZB_ERR_ARGS
       rz_w2 rz_t_nl
       ret 1
     end
     if not rzb_compact_set_src p2 l2
+      rz_lock_release
       rz_w2 rm_t_cmp_fail
       rz_w2u RZB_ERR_ARGS
       rz_w2 rz_t_nl
       ret 1
     end
     rc_c = rzb_compact_cxlog p3 l3 imax
+    rz_lock_release
     if ne rc_c RZB_OK
       rz_w2 rm_t_cmp_fail
       rz_w2u rc_c
@@ -1077,14 +1181,22 @@ fn main to int
           bp_ll = ulong argread 5 bp_l 0 len bp_l
         end
       end
-      if cx_load p3 l3
-        ht_replay_leases_from_cx
+      if not cx_load p3 l3
+        rz_w2 rm_t_ver_fail
+        ret 1
       end
+      ht_replay_leases_from_cx
       now_s = rzl_now_sec
       zsw = rzl_sweep_expired p3 l3 now_s false
       acnt = rzl_active_count b_emp 0 now_s
       if gt bp_ll 0
         zem = rzl_emit_board_md bp_l bp_ll now_s
+        if ne zem RZL_OK
+          rz_w2 rm_t_ls_fail
+          rz_w2u zem
+          rz_w2 rz_t_nl
+          ret 1
+        end
       end
       rz_w1 rm_t_ls_ok
       rz_w1u acnt
@@ -1142,6 +1254,13 @@ fn main to int
       rc_l = rzl_claim p3 l3
       if and eq rc_l RZL_OK gt bp_ll 0
         zem = rzl_emit_board_md bp_l bp_ll rzl_now_sec
+        if ne zem RZL_OK
+          rz_lock_release
+          rz_w2 rm_t_ls_fail
+          rz_w2u zem
+          rz_w2 rz_t_nl
+          ret 1
+        end
       end
       rz_lock_release
       if eq rc_l RZL_HTTP_CONFLICT
@@ -1189,6 +1308,13 @@ fn main to int
       rc_l = rzl_release p3 l3
       if and eq rc_l RZL_OK gt bp_ll 0
         zem = rzl_emit_board_md bp_l bp_ll rzl_now_sec
+        if ne zem RZL_OK
+          rz_lock_release
+          rz_w2 rm_t_ls_fail
+          rz_w2u zem
+          rz_w2 rz_t_nl
+          ret 1
+        end
       end
       rz_lock_release
       if ne rc_l RZL_OK
