@@ -88,7 +88,7 @@ if [ -z "$EV_BIN" ]; then
 fi
 if [ -n "$EV_BIN" ] && [ -x "$EV_BIN" ]; then
   "$EV_BIN" --verify-v2 seed/stablehlo/proofs/shlo_rsi_gate.omev2 --no-axioms \
-    --require-root 595ae0b0374d7489a3649ef1cd8dccc493994accba006c674448cecd1114e1c5
+    --require-root 3a1d58d392fc7fe6eaf9e32662b012bc2cf31ad8f544c58deaee50258ee14635
 else
   printf 'INFO evidentia_kernel_v2 binary not on host; SHA-256 verified inside shlo_rsi_gate\n'
 fi
