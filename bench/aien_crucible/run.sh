@@ -247,7 +247,7 @@ if [ -x "$OMC_BIN" ]; then
   else
     OM_BUILD="'$OMC_BIN' < '$SCRIPT_DIR/omega/crucible.om' > '$TMP/crucible_omega' && chmod +x '$TMP/crucible_omega'"
   fi
-  run_entry "omega" "Omega (omc G3)" "AOT" "$OM_BUILD" "$TMP/crucible_omega" 0 -- "$TMP/crucible_omega"
+  run_entry "omega" "Omega (omc H3)" "AOT" "$OM_BUILD" "$TMP/crucible_omega" 0 -- "$TMP/crucible_omega"
 fi
 
 # 2. C++20 (Apple Clang 17 -O3)

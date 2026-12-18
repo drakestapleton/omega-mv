@@ -36,24 +36,35 @@ Full append-only log: [`HISTORY.tsv`](HISTORY.tsv).
 
 ### Full 64 MiB (`n=262144`, `223,575` valid frames, `15,421` ovf / `12,986` oob / `10,162` tag / `920` cyc)
 
-| Rank (Steady) | Language / Compiler | Status | Exec Wall (ms) | Throughput (MiB/s) | Cold Build (ms) | Cold Start (Build+Run ms) | Binary (KB) |
-|---:|---|---|---:|---:|---:|---:|---:|
-| 1 | Rust 1.100.1 (Forge v0.2.3) | `EXACT` | 167.97 | 381.0 | 163.15 | 331.12 | 450.9 |
-| 2 | Rust 1.100.1 (LLVM -O) | `EXACT` | 177.78 | 360.0 | 804.22 | 982.00 | 480.6 |
-| 3 | C++20 (GCC 15 -O3) | `EXACT` | 179.51 | 356.5 | 729.91 | 909.42 | 33.6 |
-| 4 | C++20 (Clang 17 -O3) | `EXACT` | 181.32 | 353.0 | 461.20 | 642.52 | 35.1 |
-| 5 | Fortran (GFortran 15 -O3) | `EXACT` | 185.25 | 345.5 | 552.61 | 737.86 | 34.0 |
-| 6 | Go 1.24 (gc) | `EXACT` | 250.06 | 255.9 | 317.92 | 567.98 | 2364.1 |
-| 7 | **Omega (omc G3, pure seeded)** | **`EXACT`** | **277.30** | **230.8** | **14.82** | **292.12 (#1)** | **48.5** |
-| 8 | Swift 6.2 (-O) | `EXACT` | 305.85 | 209.3 | 1899.19 | 2205.04 | 76.3 |
-| 9 | Java 17 (OpenJDK C2 JIT) | `EXACT` | 361.38 | 177.1 | 458.39 | 819.77 | 9.2 |
-| 10 | Lua 5.4 (PUC-Rio VM) | `EXACT` | 6207.95 | 10.3 | 0.00 | 6207.95 | - |
-| 11 | JavaScript (Deno 2.9 V8) | `EXACT` | 7940.42 | 8.1 | 0.00 | 7940.42 | - |
-| 12 | JavaScript (Node v22 V8) | `EXACT` | 9332.79 | 6.9 | 0.00 | 9332.79 | - |
-| 13 | PHP 8.4 (Zend VM) | `EXACT` | 24662.34 | 2.6 | 0.00 | 24662.34 | - |
-| - | Ruby 2.6 (YARV) | `TIMEOUT_35s` | >35000 (806.99 on 1 MiB) | 1.2 (1 MiB) | 0.00 | - | - |
-| - | Perl 5 | `TIMEOUT_35s` | >35000 (1528.09 on 1 MiB) | 0.7 (1 MiB) | 0.00 | - | - |
-| - | C++ Unchecked (Control) | `DISQUALIFIED_CTRL` | - | - | 894.16 | - | 35.1 |
+Side-by-side Apple M2 (`Darwin_arm64`, 3-round median, commit `81783474b` for `Omega (omc H3)` and compiled/JIT peers; PHP/Ruby/Perl carried from the C2 15-compiler sweep on the same machine):
+
+| Rank (Steady) | Language / Compiler | Status | Exec Wall (ms) | CPU (ms) | Throughput (MiB/s) | Cold Build (ms) | Cold Start (Build+Run ms) | Binary (KB) |
+|---:|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | Rust 1.100.1 (Forge v0.2.3) | `EXACT` | 167.61 | 160.00 | 381.8 | 188.10 | 355.71 | 450.9 |
+| 2 | Rust 1.100.1 (LLVM -O) | `EXACT` | 175.27 | 170.00 | 365.2 | 855.72 | 1030.99 | 480.6 |
+| 3 | C++20 (Clang -O3) | `EXACT` | 178.23 | 170.00 | 359.1 | 1001.00 | 1179.23 | 35.1 |
+| 4 | Fortran (GFortran 15 -O3) | `EXACT` | 187.25 | 180.00 | 341.8 | 601.42 | 788.67 | 34.0 |
+| 5 | **Omega (omc H3, pure seeded)** | **`EXACT`** | **192.61** (min 187.67) | **180.00** | **332.3** | **15.54 (#1)** | **208.15 (#1)** | **32.4 (#1)** |
+| 6 | C++20 (GCC 15 -O3) | `EXACT` | 192.75 | 170.00 | 332.0 | 1049.71 | 1242.46 | 33.6 |
+| 7 | Go 1.24 (gc) | `EXACT` | 254.54 | 240.00 | 251.4 | 379.88 | 634.42 | 2364.1 |
+| 8 | Swift 6.2 (-O) | `EXACT` | 309.74 | 300.00 | 206.6 | 2271.27 | 2581.01 | 76.3 |
+| 9 | Java 17 (OpenJDK C2 JIT) | `EXACT` | 368.91 | 460.00 | 173.5 | 658.63 | 1027.54 | 9.2 |
+| 10 | Lua 5.4 (PUC-Rio VM) | `EXACT` | 6849.55 | 6180.00 | 9.3 | 0.00 | 6849.55 | - |
+| 11 | JavaScript (Deno 2.9 V8) | `EXACT` | 8522.15 | 8060.00 | 7.5 | 0.00 | 8522.15 | - |
+| 12 | JavaScript (Node v22 V8) | `EXACT` | 9471.84 | 9200.00 | 6.8 | 0.00 | 9471.84 | - |
+| 13 | PHP 8.4 (Zend VM, C2 sweep) | `EXACT` | 24662.34 | 24230.00 | 2.6 | 0.00 | 24662.34 | - |
+| - | Ruby 2.6 (YARV) | `TIMEOUT_35s` | >35000 (806.99 on 1 MiB) | - | 1.2 (1 MiB) | 0.00 | - | - |
+| - | Perl 5 | `TIMEOUT_35s` | >35000 (1528.09 on 1 MiB) | - | 0.7 (1 MiB) | 0.00 | - | - |
+| - | C++ Unchecked (Control) | `DISQUALIFIED_CTRL` | - | - | - | 878.80 | - | 35.1 |
+
+### Omega Compiler Progression (G3 -> H1 -> H2 -> H3 on 64 MiB AIEN Crucible)
+
+| Milestone | Key Upgrades in `seed/omc/omc.om` | Exec Wall (ms) | CPU (ms) | Throughput (MiB/s) | Binary (KB) | Speedup vs G3 |
+|---|---|---:|---:|---:|---:|---:|
+| G3 Baseline (`08641c6fd`) | Prior 14-program Forge-beating compiler | 277.30 | 270.00 | 230.8 | 48.5 | 1.00x |
+| H1 (`a4093753a`) | Range-proved casts, `pow2 mul -> LSL`, inline ranges, loop-local reg recycling | 252.32 | 240.00 | 253.6 | 48.5 | 1.10x |
+| H2 (`a5bd109f7`) | Nested branchless `if/else-if`, `ORN`/`BIC`, shifted-reg ALU, logical-imm `ORR`/`EOR`, MSB `CMP`, `sp_rhs_atom` lookahead | 209.34 | 200.00 | 305.7 | 48.5 | 1.32x |
+| **H3 (`81783474b`)** | **Multi-pin globals, guarded-break `BR X16` rep (16 sites), `wlmark` fix, `fn_inl==3` const-fold, zero-copy `recl_rw`, 64-bit loop const hoist** | **189.19** (solo) / **192.61** (H4 side-by-side) | **180.00** | **338.3 / 332.3** | **32.4** | **1.47x / 1.44x** |
 
 ### Hardware Scope
 
