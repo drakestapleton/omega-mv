@@ -1410,4 +1410,56 @@ fn main to int
   ret 0
 end'
 
+# 57. H1 Positive: range-proved narrowing cast erasure, pow2 mul -> LSL, rg_umulok BCE, inline caller-range preservation, and loop-local register recycling
+run_case "pos_h1_cast_mul_inl" 0 'om2
+global h1_buf uchar 256
+fn h1_mix x ulong to ulong inline
+  z = mul xor x shr x 13 0x9e3779b97f4a7c15
+  ret xor z shr z 17
+end
+fn main to int
+  acc = ulong 0
+  for wi ulong 31
+    v = h1_mix add wi 1
+    bo = mul wi 8
+    put h1_buf bo uchar and v 255
+    put h1_buf add bo 7 uchar and shr v 56 255
+    t1 = and v 15
+    t2 = add t1 3
+    t3 = mul 256 t2
+    acc = add acc add t3 ulong get h1_buf bo
+  end
+  if eq acc 0
+    ret 1
+  end
+  ret 0
+end'
+
+# 58. H1 Negative: out-of-range narrowing cast MUST still trap 105
+run_case "neg_h1_cast_105" 105 'om2
+fn main to int
+  x = ulong 256
+  b = uchar x
+  ret int b
+end'
+
+# 59. H1 Negative: ulong pow2 mul bounds MUST still trap 103 when index reaches len
+run_case "neg_h1_mul_oob_103" 103 'om2
+global h1_arr uchar 256
+fn main to int
+  for wi ulong 33
+    bo = mul wi 8
+    put h1_arr bo 1
+  end
+  ret 0
+end'
+
+# 60. H1 Negative: signed long pow2 mul overflow MUST still trap 101
+run_case "neg_h1_signed_mul_101" 101 'om2
+fn main to int
+  x = long 4611686018427387904
+  y = mul x 2
+  ret int and ulong y 1
+end'
+
 echo "GATE-RANGE PASS"
