@@ -171,6 +171,11 @@ text sg_s_el " elems="
 text sg_s_ty " dtype="
 text sg_s_chip " chip="
 text sg_s_top " tile_op="
+text sg_s_nodes " nodes="
+text sg_s_peak " peak="
+text sg_s_sl "/"
+text sg_s_smem " smem="
+text sg_s_sem " semid="
 text sg_s_sp " spills=0 om3c01=0x"
 text sg_s_egp " egp3="
 text sg_s_omev " omev02="
@@ -206,6 +211,7 @@ text sg_neg_sub_swap "module {\n  func.func public @main(%p0: tensor<8xi32>, %p1
 text sg_neg_bias_drift "module {\n  func.func public @main(%p0: tensor<8xi32>) -> tensor<8xi32> {\n    %i0 = stablehlo.constant dense<-4> : tensor<8xi32>\n    %i1 = stablehlo.add %p0, %i0 : tensor<8xi32>\n    func.return %i1 : tensor<8xi32>\n  }\n}\n"
 text sg_neg_unk_op "module {\n  func.func public @main(%p0: tensor<8xi32>) -> tensor<8xi32> {\n    %i0 = stablehlo.hallucinated_op %p0 : tensor<8xi32>\n    func.return %i0 : tensor<8xi32>\n  }\n}\n"
 text sg_neg_shape "module {\n  func.func public @main(%p0: tensor<8xi32>, %p1: tensor<16xi32>) -> tensor<8xi32> {\n    %i0 = stablehlo.add %p0, %p1 : tensor<8xi32>\n    func.return %i0 : tensor<8xi32>\n  }\n}\n"
+text sg_neg_smem64 "module {\n  func.func public @main(%a: tensor<64x64xf64>, %b: tensor<64x64xf64>) -> tensor<64x64xf64> {\n    %0 = stablehlo.dot_general %a, %b, contracting_dims = [1] x [0] : (tensor<64x64xf64>, tensor<64x64xf64>) -> tensor<64x64xf64>\n    func.return %0 : tensor<64x64xf64>\n  }\n}\n"
 
 note ---------------------------------------------------------------------------
 note Helpers: string/token comparison, file I/O, FNV-1a SSA hash
@@ -1628,32 +1634,146 @@ fn sgDiffEvalSlots to bool
 end
 
 note ---------------------------------------------------------------------------
-note Lock 3 & Lock 4: Tile IR OM3C01 zero-spill check + OMEV02 proof SHA-256 lock
+note Lock 3 & Lock 4: Real StableHLO -> Tile IR Lowering + OM3C01 + OMEV02 lock
 note ---------------------------------------------------------------------------
 
-fn sgSelectTileOp slot ulong cid ulong to ulong
+fn sg_find_op_dep slot ulong no ulong ssa ulong to ulong
+  if eq ssa 0
+    ret TI_NO_DEP
+  end
+  for j ulong no bound 64
+    ji = add mul slot SG_MAX_OPS j
+    if eq get sg_o_dst ji ssa
+      ret j
+    end
+  end
+  ret TI_NO_DEP
+end
+
+fn sgLowerSlotToTileIR slot ulong cid ulong to ulong
+  tiReset
   mb = mul slot 8
-  hasDot = get sg_mod add mb 7
-  bk = ctBackend cid
-  if ne hasDot 0
-    if eq bk CT_BK_SM90
-      ret TI_OP_FP8_GATE_UP_SILU
+  np = get sg_mod mb
+  no = get sg_mod add mb 1
+  opId = add 256 no
+  put ti_op_id 0 opId
+
+  accRegs = ulong 0
+  maxSmem = ulong 0
+  reqL2Kb = ulong 0
+  reqSubg = ulong 0
+  totCryst = ulong 0
+  pb = mul slot SG_MAX_PARAMS
+  for p ulong np bound 8
+    pbw = sg_ty_bytes get sg_p_ty add pb p
+    pdw = ulong 1
+    if eq pbw 8
+      pdw = ulong 2
     end
-    if eq bk CT_BK_SM121
-      ret TI_OP_MXFP4_MOE_GEMM
+    accRegs = add accRegs pdw
+    pel = get sg_p_el add pb p
+    pkb = div add mul pel pbw 1023 1024
+    if eq pkb 0
+      pkb = ulong 1
     end
-    if eq bk CT_BK_XE
-      ret TI_OP_XMX_DPAS_BF16
+    reqL2Kb = add reqL2Kb pkb
+  end
+
+  if eq no 0
+    nid0 = ti_add_node TI_PRIM_BIT_UNPACK 0 get sg_mod add mb 3 get sg_mod add mb 4 1
+    ti_set_node_meta nid0 1 0 0 TI_NO_DEP
+    if eq accRegs 0
+      accRegs = ulong 1
     end
-    ret TI_OP_MXFP4_GEMV
+    totCryst = ulong 16
+  else
+    for i ulong no bound 64
+      oi = add mul slot SG_MAX_OPS i
+      op = get sg_o_op oi
+      ty = get sg_o_ty oi
+      d0 = get sg_o_d0 oi
+      d1 = get sg_o_d1 oi
+      el = get sg_o_el oi
+      bw = sg_ty_bytes ty
+      dw = ulong 1
+      if eq bw 8
+        dw = ulong 2
+      end
+      dep = sg_find_op_dep slot i get sg_o_a oi
+      kdim = ulong 1
+      prim = TI_PRIM_PERSISTENT_LOOP
+      regs = mul dw 2
+      smem = ulong 0
+      flags = TI_NF_PERSISTENT
+      cryst = ulong 64
+
+      if eq op SG_OP_DOT
+        if ne sg_lookup_ssa slot get sg_o_a oi 0
+          kdim = get sg_lkp_d1 0
+          if eq kdim 0
+            kdim = ulong 1
+          end
+        end
+        prim = TI_PRIM_SYSTOLIC_MMA
+        regs = add mul dw 8 8
+        note Double-buffered A + B operand tiles staged in shared memory (2 * (M*K + K*N) * bytes)
+        smem = mul add mul d0 kdim mul kdim d1 mul bw 2
+        flags = TI_NF_XMX
+        reqSubg = ctSubgroup cid
+        cryst = ulong 128
+      else
+        if eq op SG_OP_REDUCE
+          prim = TI_PRIM_ORDERED_REDUCE
+          regs = mul dw 4
+          smem = mul el bw
+          flags = TI_NF_RMSNORM
+          cryst = ulong 96
+        else
+          if or eq op SG_OP_BCAST eq op SG_OP_CONVERT
+            prim = TI_PRIM_BIT_UNPACK
+            regs = mul dw 2
+            smem = ulong 0
+            flags = TI_NF_BITSHIFT
+            cryst = ulong 48
+          else
+            if eq op SG_OP_CONST
+              prim = TI_PRIM_BIT_UNPACK
+              regs = dw
+              smem = ulong 0
+              flags = ulong 0
+              cryst = ulong 24
+            else
+              if eq op SG_OP_FMA
+                regs = mul dw 4
+                cryst = ulong 80
+              end
+            end
+          end
+        end
+      end
+
+      if gt smem maxSmem
+        maxSmem = smem
+      end
+      okb = div add mul el bw 1023 1024
+      if eq okb 0
+        okb = ulong 1
+      end
+      if gt okb reqL2Kb
+        reqL2Kb = okb
+      end
+      nid = ti_add_node prim i d0 d1 kdim
+      ti_set_node_meta nid regs smem flags dep
+      totCryst = add totCryst cryst
+    end
   end
-  if eq bk CT_BK_SM90
-    ret TI_OP_ADDNORM_5120
+
+  if eq reqL2Kb 0
+    reqL2Kb = ulong 1
   end
-  if eq bk CT_BK_SM121
-    ret TI_OP_ROPE_F32
-  end
-  ret TI_OP_MXFP4_GEMV
+  put ti_acc_regs 0 accRegs
+  ti_set_reqs maxSmem reqL2Kb reqSubg 0 totCryst
+  ret opId
 end
 
 fn sgVerifyOmev2File to bool
@@ -1767,10 +1887,7 @@ fn sgExecWire to int
   if ge cid ctCount
     ret int SG_ERR_BUDGET
   end
-  top = sgSelectTileOp 0 cid
-  if not tiBuildRecipe top 0
-    ret int SG_ERR_BUDGET
-  end
+  top = sgLowerSlotToTileIR 0 cid
   if ne tbVerifyBudget cid TB_OK
     ret int SG_ERR_BUDGET
   end
@@ -1903,20 +2020,6 @@ fn sgRunVerifyOne isStdin ulong to int
   if ge cid ctCount
     ret int SG_ERR_BUDGET
   end
-  top = sgSelectTileOp 0 cid
-  if not tiBuildRecipe top 0
-    ret int SG_ERR_BUDGET
-  end
-  if ne tbVerifyBudget cid TB_OK
-    ctWriteAll 2 sg_s_reject
-    ctWriteAll 2 sg_s_rsn
-    ctWriteU64 2 72
-    ctWriteAll 2 sg_s_nl
-    ret int SG_ERR_BUDGET
-  end
-  if ne tbVerifyCertBuf 96 TB_OK
-    ret int SG_ERR_SYNTAX
-  end
   if ne tsySuperoptVerifyAll 0 4368
     ret int SG_ERR_SDC
   end
@@ -1926,6 +2029,17 @@ fn sgRunVerifyOne isStdin ulong to int
     put vc3_buf i get tsy_eg_buf i
   end
   if ne vc3_verify elen 0
+    ret int SG_ERR_SYNTAX
+  end
+  top = sgLowerSlotToTileIR 0 cid
+  if ne tbVerifyBudget cid TB_OK
+    ctWriteAll 2 sg_s_reject
+    ctWriteAll 2 sg_s_rsn
+    ctWriteU64 2 72
+    ctWriteAll 2 sg_s_nl
+    ret int SG_ERR_BUDGET
+  end
+  if ne tbVerifyCertBuf 96 TB_OK
     ret int SG_ERR_SYNTAX
   end
   if not sgVerifyOmev2File
@@ -1949,6 +2063,16 @@ fn sgRunVerifyOne isStdin ulong to int
   k = write 1 sg_chip_id 0 get sg_chip_l 0
   ctWriteAll 1 sg_s_top
   ctWriteU64 1 top
+  ctWriteAll 1 sg_s_nodes
+  ctWriteU64 1 get ti_ncnt 0
+  ctWriteAll 1 sg_s_peak
+  ctWriteU64 1 get tb_last_peak 0
+  ctWriteAll 1 sg_s_sl
+  ctWriteU64 1 get tb_last_avail 0
+  ctWriteAll 1 sg_s_smem
+  ctWriteU64 1 get ti_req_smem 0
+  ctWriteAll 1 sg_s_sem
+  tiWriteSemIdHex 1
   ctWriteAll 1 sg_s_sp
   tbWriteHex64 1 get tb_last_chk 0
   ctWriteAll 1 sg_s_egp
@@ -2003,10 +2127,7 @@ fn sgRunDiff to int
   if ge cid ctCount
     ret int SG_ERR_BUDGET
   end
-  top = sgSelectTileOp 1 cid
-  if not tiBuildRecipe top 0
-    ret int SG_ERR_BUDGET
-  end
+  top = sgLowerSlotToTileIR 1 cid
   if ne tbVerifyBudget cid TB_OK
     ret int SG_ERR_BUDGET
   end
@@ -2026,6 +2147,16 @@ fn sgRunDiff to int
   k = write 1 sg_chip_id 0 get sg_chip_l 0
   ctWriteAll 1 sg_s_top
   ctWriteU64 1 top
+  ctWriteAll 1 sg_s_nodes
+  ctWriteU64 1 get ti_ncnt 0
+  ctWriteAll 1 sg_s_peak
+  ctWriteU64 1 get tb_last_peak 0
+  ctWriteAll 1 sg_s_sl
+  ctWriteU64 1 get tb_last_avail 0
+  ctWriteAll 1 sg_s_smem
+  ctWriteU64 1 get ti_req_smem 0
+  ctWriteAll 1 sg_s_sem
+  tiWriteSemIdHex 1
   ctWriteAll 1 sg_s_sp
   tbWriteHex64 1 get tb_last_chk 0
   ctWriteAll 1 sg_s_egp
@@ -2091,27 +2222,19 @@ fn sg_st_check_targets to bool
   if or ge c0 ctCount or ge c1 ctCount or ge c2 ctCount ge c3 ctCount
     ret false
   end
-  if not tiBuildRecipe sgSelectTileOp 0 c0 0
-    ret false
-  end
+  z0 = sgLowerSlotToTileIR 0 c0
   if ne tbVerifyBudget c0 TB_OK
     ret false
   end
-  if not tiBuildRecipe sgSelectTileOp 0 c1 0
-    ret false
-  end
+  z1 = sgLowerSlotToTileIR 0 c1
   if ne tbVerifyBudget c1 TB_OK
     ret false
   end
-  if not tiBuildRecipe sgSelectTileOp 0 c2 0
-    ret false
-  end
+  z2 = sgLowerSlotToTileIR 0 c2
   if ne tbVerifyBudget c2 TB_OK
     ret false
   end
-  if not tiBuildRecipe sgSelectTileOp 0 c3 0
-    ret false
-  end
+  z3 = sgLowerSlotToTileIR 0 c3
   if ne tbVerifyBudget c3 TB_OK
     ret false
   end
@@ -2266,6 +2389,55 @@ fn sgRunSelftest to int
   put tb_cert 40 xor get tb_cert 40 uchar 1
   if ne tbVerifyCertBuf 96 TB_ERR_TAMPER
     ret 30
+  end
+  nkill = add nkill 1
+
+  note M2 Real Lowering Proof 1: distinct StableHLO modules MUST yield distinct node counts, peaks, and SEMANTIC_IDs
+  cH2 = ctFindChip sg_id_h200 len sg_id_h200
+  sgLoadTextBuf sg_fx_madi32
+  if not sgParseSlot 0
+    ret 31
+  end
+  z_m1 = sgLowerSlotToTileIR 0 cH2
+  if ne tbVerifyBudget cH2 TB_OK
+    ret 32
+  end
+  n_mad = get ti_ncnt 0
+  p_mad = get tb_last_peak 0
+  s_mad = tiSemIdLe64 0
+  chk_mad = get tb_last_chk 0
+
+  sgLoadTextBuf sg_fx_mlp
+  if not sgParseSlot 0
+    ret 33
+  end
+  z_m2 = sgLowerSlotToTileIR 0 cH2
+  if ne tbVerifyBudget cH2 TB_OK
+    ret 34
+  end
+  n_mlp = get ti_ncnt 0
+  p_mlp = get tb_last_peak 0
+  s_mlp = tiSemIdLe64 0
+  chk_mlp = get tb_last_chk 0
+  if or eq n_mad n_mlp or eq p_mad p_mlp or eq s_mad s_mlp eq chk_mad chk_mlp
+    ret 35
+  end
+
+  note M2 Negative Control 8: real 64x64 f64 dot_general (131072B double-buffered SMEM) MUST fail sm121 (101376B) and pass h200-sxm (232448B)
+  sgLoadTextBuf sg_neg_smem64
+  if not sgParseSlot 0
+    ret 36
+  end
+  z_s1 = sgLowerSlotToTileIR 0 cSm
+  if ne tbVerifyBudget cSm TB_ERR_BUDGET
+    ret 37
+  end
+  if ne get tb_last_rsn 0 TB_RSN_CONTRACT_SMEM
+    ret 38
+  end
+  z_s2 = sgLowerSlotToTileIR 0 cH2
+  if ne tbVerifyBudget cH2 TB_OK
+    ret 39
   end
   nkill = add nkill 1
 
