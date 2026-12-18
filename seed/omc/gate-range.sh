@@ -527,4 +527,90 @@ fn main to int
   ret int get arr v
 end'
 
+# 27. Positive: A4 portable clz/ctz (0, 1, 2^63, UINT64_MAX, mid bits, constant fold, and [0,64] range prop)
+run_case "pos_a4_clz_ctz" 0 'om2
+fn f_clz x ulong to ulong inline
+  ret clz x
+end
+fn f_ctz x ulong to ulong inline
+  ret ctz x
+end
+fn main to int
+  if ne f_clz 0 64
+    ret 1
+  end
+  if ne f_ctz 0 64
+    ret 2
+  end
+  if ne f_clz 1 63
+    ret 3
+  end
+  if ne f_ctz 1 0
+    ret 4
+  end
+  if ne f_clz 9223372036854775808 0
+    ret 5
+  end
+  if ne f_ctz 9223372036854775808 63
+    ret 6
+  end
+  if ne f_clz 18446744073709551615 0
+    ret 7
+  end
+  if ne f_ctz 18446744073709551615 0
+    ret 8
+  end
+  v = ulong 0
+  if ne clz v 64
+    ret 9
+  end
+  if ne ctz v 64
+    ret 10
+  end
+  v = ulong 4096
+  if ne clz v 51
+    ret 11
+  end
+  if ne ctz v 12
+    ret 12
+  end
+  v = ulong 9223372036854775808
+  if ne clz v 0
+    ret 13
+  end
+  if ne ctz v 63
+    ret 14
+  end
+  lut = new ulong 65 7
+  c = clz v
+  if ne get lut c 7
+    ret 15
+  end
+  ret 0
+end'
+
+# 28. Negative: clz/ctz range [0, 64] on 64-element array MUST still trap 103 when x == 0 (clz 0 == 64)
+run_case "neg_a4_clz_oob" 103 'om2
+fn main to int
+  lut = new ulong 64 0
+  v = ulong 0
+  ret int get lut clz v
+end'
+
+# 29. Negative: clz on signed long MUST be refused at compile time with error 7
+cat << 'EOF' > "$T/neg_clz_type.om"
+om2
+fn main to int
+  x = long 5
+  ret int clz x
+end
+EOF
+rc=0
+"$OMC" < "$T/neg_clz_type.om" > "$T/neg_clz_type.bin" 2>/dev/null || rc=$?
+if [ "$rc" -ne 7 ]; then
+  echo "FAIL neg_a4_clz_type: got rc=$rc expected 7" >&2
+  exit 1
+fi
+echo "PASS neg_a4_clz_type (compile error 7)"
+
 echo "GATE-RANGE PASS"
