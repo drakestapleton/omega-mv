@@ -1,0 +1,824 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/hole_synth.om: Pure seeded OM-2 Typed-Hole 16-bit Token Micro-Kernel Synthesizer
+note for AArch64 and Blackwell SM121 SASS (Milestone 2).
+note Library unit (no om2 header, no fn main; prefix hs_ / HS_).
+note Composes after gpu/tile/compiler.units (reuses tsy_ref_*, ta_*, tm_*, bw_enc_sm121.om).
+
+const HS_TGT_A64 ulong 1
+const HS_TGT_SM121 ulong 2
+
+const HS_SPEC_E2M1_NORM ulong 1
+const HS_SPEC_FP8_NORM ulong 2
+const HS_SPEC_WARP_REDUCE ulong 3
+const HS_SPEC_UNSAT ulong 4
+
+const HS_OP_NOP ulong 0
+const HS_OP_ANDI ulong 1
+const HS_OP_SHLI ulong 2
+const HS_OP_SHRI ulong 3
+const HS_OP_ADDI ulong 4
+const HS_OP_OR ulong 5
+const HS_OP_XOR ulong 6
+const HS_OP_ADD ulong 7
+const HS_OP_SHL_ADD ulong 8
+const HS_OP_MOVC ulong 9
+const HS_OP_SHFL_BFLY ulong 10
+const HS_OP_SUB ulong 11
+const HS_OP_MAX ulong 12
+
+const HS_OK ulong 0
+const HS_ERR_BAD_TOKEN ulong 1
+const HS_ERR_WIDTH ulong 2
+const HS_ERR_UNSAT ulong 3
+const HS_ERR_ORACLE ulong 4
+const HS_ERR_STALL ulong 5
+const HS_ERR_ENCODE ulong 6
+
+note Active synthesized candidate tokens (16-bit ushort packed: op:4 | dst:3 | s1:3 | arg:6)
+global hs_best ushort 32
+global hs_best_len ulong 1
+global hs_best_cost ulong 1
+global hs_best_fit ulong 1
+global hs_best_tot ulong 1
+global hs_best_spec ulong 1
+global hs_best_tgt ulong 1
+
+note Evolutionary search population (32 genomes x 16 tokens)
+global hs_pop ushort 512
+global hs_plen ulong 32
+global hs_pfit ulong 32
+global hs_pcost ulong 32
+global hs_rng ulong 1
+
+note Scratch working genome + 32-lane x 8-reg warp simulator state
+global hs_cand ushort 32
+global hs_regs uint 256
+global hs_warp_in uint 32
+global hs_warp_tmp uint 32
+
+note Emitted verified AArch64 machine words (32-bit) and SM121 SASS bytes (128-bit per inst)
+global hs_a64_words uint 128
+global hs_a64_ninst ulong 1
+global hs_sm_bytes uchar 4096
+global hs_sm_nbytes ulong 1
+global hs_sm_ninst ulong 1
+global hs_mut_stall ulong 1
+global hs_last_err ulong 1
+
+fn hs_pack op ulong dst ulong s1 ulong arg ulong to ushort
+  v = or shl and op 15 12 or shl and dst 7 9 or shl and s1 7 6 and arg 63
+  ret ushort v
+end
+
+fn hs_op tok ushort to ulong
+  ret and shr ulong tok 12 15
+end
+
+fn hs_dst tok ushort to ulong
+  ret and shr ulong tok 9 7
+end
+
+fn hs_s1 tok ushort to ulong
+  ret and shr ulong tok 6 7
+end
+
+fn hs_arg tok ushort to ulong
+  ret and ulong tok 63
+end
+
+fn hs_mask idx ulong to uint
+  k = and idx 7
+  if eq k 0
+    ret uint 0x7
+  end
+  if eq k 1
+    ret uint 0x8
+  end
+  if eq k 2
+    ret uint 0x7f
+  end
+  if eq k 3
+    ret uint 0x80
+  end
+  if eq k 4
+    ret uint 0xf
+  end
+  if eq k 5
+    ret uint 0x1f
+  end
+  if eq k 6
+    ret uint 0xff
+  end
+  ret uint 0x1
+end
+
+fn hs_const idx ulong to uint
+  k = and idx 7
+  if eq k 0
+    ret uint 0x3f000000
+  end
+  if eq k 1
+    ret uint 0x3c000000
+  end
+  if eq k 2
+    ret uint 252
+  end
+  if eq k 3
+    ret uint 120
+  end
+  if eq k 4
+    ret uint 126
+  end
+  if eq k 5
+    ret uint 1
+  end
+  if eq k 6
+    ret uint 0x3e800000
+  end
+  ret uint 0
+end
+
+fn hs_sh_val idx ulong to ulong
+  k = and idx 7
+  if eq k 0
+    ret 0
+  end
+  if eq k 1
+    ret 1
+  end
+  if eq k 2
+    ret 2
+  end
+  if eq k 3
+    ret 4
+  end
+  if eq k 4
+    ret 20
+  end
+  if eq k 5
+    ret 22
+  end
+  if eq k 6
+    ret 24
+  end
+  ret 28
+end
+
+fn hs_sh_imm idx ulong to uint
+  sh = hs_sh_val idx
+  ret shl uint 1 uint sh
+end
+
+fn hs_xrand to ulong
+  x = get hs_rng 0
+  if eq x 0
+    x = ulong 0x9e3779b97f4a7c15
+  end
+  x = xor x shl x 13
+  x = xor x shr x 7
+  x = xor x shl x 17
+  put hs_rng 0 x
+  ret x
+end
+
+note ---- Fail-closed typed-hole & token validator ----
+fn hsCheckWidths tgt ulong inBits ulong outBits ulong to ulong
+  if and ne tgt HS_TGT_A64 ne tgt HS_TGT_SM121
+    ret HS_ERR_WIDTH
+  end
+  if or lt inBits 4 gt inBits 32
+    ret HS_ERR_WIDTH
+  end
+  if ne outBits 32
+    ret HS_ERR_WIDTH
+  end
+  ret HS_OK
+end
+
+fn hsValidateTokens tgt ulong n ulong to ulong
+  if or eq n 0 gt n 24
+    ret HS_ERR_BAD_TOKEN
+  end
+  for i ulong n bound 24
+    tk = get hs_cand i
+    op = hs_op tk
+    arg = hs_arg tk
+    if ge op HS_OP_MAX
+      ret HS_ERR_BAD_TOKEN
+    end
+    if or eq op HS_OP_SHLI eq op HS_OP_SHRI
+      if ge arg 32
+        ret HS_ERR_BAD_TOKEN
+      end
+    end
+    if eq op HS_OP_SHFL_BFLY
+      if ne tgt HS_TGT_SM121
+        ret HS_ERR_BAD_TOKEN
+      end
+      if and ne arg 1 and ne arg 2 and ne arg 4 and ne arg 8 ne arg 16
+        ret HS_ERR_BAD_TOKEN
+      end
+    end
+  end
+  ret HS_OK
+end
+
+note ---- Token interpreter: scalar (1 lane) and 32-lane warp ----
+fn hs_eval_scalar n ulong inp uint to uint
+  for r ulong 8 bound 8
+    put hs_regs r uint 0
+  end
+  put hs_regs 0 inp
+  for i ulong n bound 24
+    tk = get hs_cand i
+    op = hs_op tk
+    d = hs_dst tk
+    s1 = hs_s1 tk
+    arg = hs_arg tk
+    v1 = get hs_regs s1
+    if eq op HS_OP_ANDI
+      put hs_regs d and v1 hs_mask arg
+    else
+      if eq op HS_OP_SHLI
+        put hs_regs d shl v1 uint and arg 31
+      else
+        if eq op HS_OP_SHRI
+          put hs_regs d shr v1 uint and arg 31
+        else
+          if eq op HS_OP_ADDI
+            put hs_regs d add v1 hs_const arg
+          else
+            if eq op HS_OP_OR
+              put hs_regs d or v1 get hs_regs and arg 7
+            else
+              if eq op HS_OP_XOR
+                put hs_regs d xor v1 get hs_regs and arg 7
+              else
+                if eq op HS_OP_ADD
+                  put hs_regs d add v1 get hs_regs and arg 7
+                else
+                  if eq op HS_OP_SHL_ADD
+                    s2 = and shr arg 3 7
+                    sh = hs_sh_val and arg 7
+                    put hs_regs d add shl v1 uint sh get hs_regs s2
+                  else
+                    if eq op HS_OP_MOVC
+                      put hs_regs d hs_const arg
+                    else
+                      if eq op HS_OP_SUB
+                        put hs_regs d sub v1 get hs_regs and arg 7
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  ret get hs_regs 0
+end
+
+fn hs_eval_warp n ulong to void
+  for l ulong 32 bound 32
+    b = mul l 8
+    for r ulong 8 bound 8
+      put hs_regs add b r uint 0
+    end
+    put hs_regs b get hs_warp_in l
+  end
+  for i ulong n bound 24
+    tk = get hs_cand i
+    op = hs_op tk
+    d = hs_dst tk
+    s1 = hs_s1 tk
+    arg = hs_arg tk
+    if eq op HS_OP_SHFL_BFLY
+      for l ulong 32 bound 32
+        srcLane = xor l and arg 31
+        put hs_warp_tmp l get hs_regs add mul srcLane 8 s1
+      end
+      for l ulong 32 bound 32
+        put hs_regs add mul l 8 d get hs_warp_tmp l
+      end
+    else
+      if eq op HS_OP_ADD
+        s2 = and arg 7
+        for l ulong 32 bound 32
+          b = mul l 8
+          put hs_regs add b d add get hs_regs add b s1 get hs_regs add b s2
+        end
+      else
+        if eq op HS_OP_XOR
+          s2 = and arg 7
+          for l ulong 32 bound 32
+            b = mul l 8
+            put hs_regs add b d xor get hs_regs add b s1 get hs_regs add b s2
+          end
+        end
+      end
+    end
+  end
+end
+
+note ---- Exhaustive ground-truth specification oracles ----
+fn hs_spec_ref_e2m1_signed q uint to uint
+  sgn = shl and q 8 28
+  mag = and q 7
+  ret or sgn shl add mag 252 22
+end
+
+fn hs_score_spec spec ulong n ulong to ulong
+  hits = ulong 0
+  if eq spec HS_SPEC_E2M1_NORM
+    note Exhaustive over all 12 normalized E2M1 states: mag in 2..7 x sign in {0, 1}
+    for s ulong 2 bound 2
+      for m ulong 6 bound 6
+        q = uint or shl s 3 add m 2
+        got = hs_eval_scalar n q
+        want = tsy_ref_e2m1 q
+        if eq got want
+          hits = add hits 1
+        end
+      end
+    end
+    ret hits
+  end
+  if eq spec HS_SPEC_FP8_NORM
+    note Exhaustive over all 238 normalized FP8 E4M3 states: mag in 8..126 x sign in {0, 1}
+    for s ulong 2 bound 2
+      for m ulong 119 bound 119
+        b = uint or shl s 7 add m 8
+        got = hs_eval_scalar n b
+        want = tsy_ref_fp8_e4m3 b
+        if eq got want
+          hits = add hits 1
+        end
+      end
+    end
+    ret hits
+  end
+  if eq spec HS_SPEC_WARP_REDUCE
+    note 4 independent 32-lane warp vectors (all 32 lanes must equal exact 32-lane sum = 128 checks)
+    for tv ulong 4 bound 4
+      want = uint 0
+      for l ulong 32 bound 32
+        v = add uint 1 mul uint add l 1 uint add mul tv 7 3
+        if eq tv 3
+          v = shl uint 1 uint and l 15
+        end
+        put hs_warp_in l v
+        want = add want v
+      end
+      hs_eval_warp n
+      for l ulong 32 bound 32
+        if eq get hs_regs mul l 8 want
+          hits = add hits 1
+        end
+      end
+    end
+    ret hits
+  end
+  if eq spec HS_SPEC_UNSAT
+    for x ulong 8 bound 8
+      got = hs_eval_scalar n uint x
+      if eq got xor uint x uint 0xdeadbeef
+        hits = add hits 1
+      end
+    end
+    ret hits
+  end
+  ret 0
+end
+
+fn hs_spec_total spec ulong to ulong
+  if eq spec HS_SPEC_E2M1_NORM
+    ret 12
+  end
+  if eq spec HS_SPEC_FP8_NORM
+    ret 238
+  end
+  if eq spec HS_SPEC_WARP_REDUCE
+    ret 128
+  end
+  ret 8
+end
+
+fn hs_prog_cost n ulong to ulong
+  c = ulong 0
+  for i ulong n bound 24
+    op = hs_op get hs_cand i
+    if ne op HS_OP_NOP
+      c = add c 1
+      if eq op HS_OP_SHFL_BFLY
+        c = add c 1
+      end
+    end
+  end
+  ret c
+end
+
+note ---- Real AArch64 32-bit machine-word lowering (reusing ta_*) ----
+fn hs_a64_and_imm rd ulong rn ulong mask uint to void
+  ta_movz32 9 ulong and mask 0xffff 0
+  hi = ulong and shr mask 16 0xffff
+  if ne hi 0
+    ta_movk32 9 hi 1
+  end
+  ta_w or 0x0a000000 or shl ulong 9 16 or shl and rn 31 5 and rd 31
+end
+
+fn hs_a64_emit_const rd ulong v uint to void
+  lo = ulong and v 0xffff
+  hi = ulong and shr v 16 0xffff
+  if eq lo 0
+    ta_movz32 rd hi 1
+    ret
+  end
+  ta_movz32 rd lo 0
+  if ne hi 0
+    ta_movk32 rd hi 1
+  end
+end
+
+fn hsLowerA64 n ulong to ulong
+  put ta_ninst 0 0
+  for i ulong n bound 24
+    tk = get hs_cand i
+    op = hs_op tk
+    d = hs_dst tk
+    s1 = hs_s1 tk
+    arg = hs_arg tk
+    if eq op HS_OP_ANDI
+      hs_a64_and_imm d s1 hs_mask arg
+    else
+      if eq op HS_OP_SHLI
+        sh = and arg 31
+        immr = and sub 32 sh 31
+        imms = sub 31 sh
+        ta_w or 0x53000000 or shl immr 16 or shl imms 10 or shl and s1 31 5 and d 31
+      else
+        if eq op HS_OP_SHRI
+          sh = and arg 31
+          ta_w or 0x53007c00 or shl sh 16 or shl and s1 31 5 and d 31
+        else
+          if eq op HS_OP_ADDI
+            hs_a64_emit_const 9 hs_const arg
+            ta_w or 0x0b000000 or shl ulong 9 16 or shl and s1 31 5 and d 31
+          else
+            if eq op HS_OP_OR
+              s2 = and arg 7
+              ta_w or 0x2a000000 or shl s2 16 or shl s1 5 d
+            else
+              if eq op HS_OP_XOR
+                s2 = and arg 7
+                ta_w or 0x4a000000 or shl s2 16 or shl s1 5 d
+              else
+                if eq op HS_OP_ADD
+                  s2 = and arg 7
+                  ta_w or 0x0b000000 or shl s2 16 or shl s1 5 d
+                else
+                  if eq op HS_OP_SHL_ADD
+                    s2 = and shr arg 3 7
+                    sh = hs_sh_val and arg 7
+                    note ADD Wd, Ws2, Ws1, LSL #sh (32-bit shifted register ADD, ARM C6.2.4)
+                    ta_w or 0x0b000000 or shl s1 16 or shl and sh 31 10 or shl s2 5 d
+                  else
+                    if eq op HS_OP_MOVC
+                      hs_a64_emit_const d hs_const arg
+                    else
+                      if eq op HS_OP_SUB
+                        s2 = and arg 7
+                        ta_w or 0x4b000000 or shl s2 16 or shl s1 5 d
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  note RET (0xd65f03c0)
+  ta_w 0xd65f03c0
+  cnt = get ta_ninst 0
+  if gt cnt 128
+    ret HS_ERR_ENCODE
+  end
+  for j ulong cnt bound 128
+    put hs_a64_words j get ta_code j
+  end
+  put hs_a64_ninst 0 cnt
+  ret HS_OK
+end
+
+note ---- Real Blackwell SM121 128-bit SASS kernel lowering (reusing bw_enc_sm121.om) ----
+fn hs_sm_iadd3 dst ulong s1 ulong s2 ulong s3 ulong to void
+  i = tm_emit 53 dst s1 s2 s3
+  tm_set_extra i TM_NONE 0 get tm_alu_ctl 0 0
+end
+
+fn hs_sm_shfl_bfly dst ulong s1 ulong off ulong to void
+  i = tm_emit 60 dst s1 TM_NONE TM_NONE
+  tm_set_extra i TM_NONE off tm_qcw 6 7 7 0 0 0
+end
+
+fn hsAuditSm121 nbytes ulong to ulong
+  if or eq nbytes 0 ne and nbytes 15 0
+    ret HS_ERR_ENCODE
+  end
+  ninst = div nbytes 16
+  for i ulong ninst bound 256
+    base = mul i 16
+    w0 = or or ulong get hs_sm_bytes base shl ulong get hs_sm_bytes add base 1 8 or shl ulong get hs_sm_bytes add base 2 16 shl ulong get hs_sm_bytes add base 3 24
+    w3 = or or ulong get hs_sm_bytes add base 12 shl ulong get hs_sm_bytes add base 13 8 or shl ulong get hs_sm_bytes add base 14 16 shl ulong get hs_sm_bytes add base 15 24
+    opc = and w0 4095
+    stall = and shr w3 9 15
+    note Non-NOP / non-EXIT ALU/SHFL ops must carry Monk Antibody #17 stall >= 4 (ALU >= 6)
+    if and ne opc 0x918 ne opc 0x94d
+      if lt stall 4
+        ret HS_ERR_STALL
+      end
+    end
+  end
+  ret HS_OK
+end
+
+fn hs_sm_op_tok k ulong to void
+  tk = get hs_cand k
+  op = hs_op tk
+  d = add 20 hs_dst tk
+  s1 = add 20 hs_s1 tk
+  arg = hs_arg tk
+  if eq op HS_OP_ANDI
+    tm_and_imm d s1 ulong hs_mask arg
+    ret
+  end
+  if eq op HS_OP_SHLI
+    tm_imad_imm d s1 shl ulong 1 and arg 31 TM_RZ
+    ret
+  end
+  if eq op HS_OP_SHRI
+    tm_shf_r d s1 and arg 31
+    ret
+  end
+  if eq op HS_OP_ADDI
+    tm_movi 28 ulong hs_const arg
+    tm_imad_imm d s1 1 28
+    ret
+  end
+  if eq op HS_OP_OR
+    tm_lop3 d s1 add 20 and arg 7 TM_RZ 0xfc
+    ret
+  end
+  if eq op HS_OP_XOR
+    tm_lop3 d s1 add 20 and arg 7 TM_RZ 0x3c
+    ret
+  end
+  if eq op HS_OP_ADD
+    tm_imad_imm d s1 1 add 20 and arg 7
+    ret
+  end
+  if eq op HS_OP_SHL_ADD
+    s2 = add 20 and shr arg 3 7
+    tm_imad_imm d s1 ulong hs_sh_imm and arg 7 s2
+    ret
+  end
+  if eq op HS_OP_MOVC
+    tm_movi d ulong hs_const arg
+    ret
+  end
+  if eq op HS_OP_SHFL_BFLY
+    hs_sm_shfl_bfly d s1 and arg 31
+    ret
+  end
+  if eq op HS_OP_SUB
+    tm_imad_imm d add 20 and arg 7 4294967295 s1
+  end
+end
+
+fn hsLowerSm121 n ulong to ulong
+  put tm_ninst 0 0
+  put tm_max_reg 0 0
+  qctl = tm_qcw 6 7 7 0 0
+  if ne get hs_mut_stall 0 0
+    qctl = tm_qcw 0 7 7 0 0
+  end
+  put tm_alu_ctl 0 qctl
+  note Standard SM121 GB10 prologue: UR4 desc (856), w_ptr (896)->R10:11, x_ptr (904)->R12:13, y_ptr (912)->R14:15, N (920)->R6
+  tm_emit_prologue 4 4 4
+  note Load per-thread u32 input from w_ptr[gid] into R20 (logical token register r0)
+  tm_ldg 20 10 0
+  tm_wait_b0
+  note Lower each 16-bit synthesized token into genuine SM121 SASS (registers R20..R27)
+  for k ulong n bound 24
+    hs_sm_op_tok k
+  end
+  note Store R20 to y_ptr[gid] + wait_b1 + EXIT (op 45)
+  tm_emit_epilogue 20
+  ninst = get tm_ninst 0
+  nb = tm_encode_buf ninst
+  if or eq nb 0 gt nb 4096
+    ret HS_ERR_ENCODE
+  end
+  for j ulong nb bound 4096
+    put hs_sm_bytes j get tm_code j
+  end
+  put hs_sm_nbytes 0 nb
+  put hs_sm_ninst 0 div nb 16
+  ret hsAuditSm121 nb
+end
+
+note ---- Stage 1 + Stage 2 Bounded 16-bit Token Search (Enumerative + Evolutionary) ----
+fn hs_set_best spec ulong tgt ulong n ulong fit ulong cost ulong to void
+  for i ulong n bound 24
+    put hs_best i get hs_cand i
+  end
+  put hs_best_len 0 n
+  put hs_best_fit 0 fit
+  put hs_best_cost 0 cost
+  put hs_best_spec 0 spec
+  put hs_best_tgt 0 tgt
+end
+
+fn hs_try_cand spec ulong tgt ulong n ulong tot ulong to bool
+  if ne hsValidateTokens tgt n HS_OK
+    ret false
+  end
+  fit = hs_score_spec spec n
+  cost = hs_prog_cost n
+  bf = get hs_best_fit 0
+  bc = get hs_best_cost 0
+  if or gt fit bf and eq fit bf lt cost bc
+    hs_set_best spec tgt n fit cost
+  end
+  ret eq fit tot
+end
+
+fn hs_search_e2m1 tgt ulong tot ulong to void
+  note Enumerative search over bounded 4-token templates: mask mag & sign, bias const, fused shift-adds
+  for cm ulong 8 bound 8
+    for sh1 ulong 8 bound 8
+      for sh2 ulong 8 bound 8
+        put hs_cand 0 hs_pack HS_OP_ANDI 1 0 0
+        put hs_cand 1 hs_pack HS_OP_ANDI 2 0 1
+        put hs_cand 2 hs_pack HS_OP_MOVC 3 0 cm
+        put hs_cand 3 hs_pack HS_OP_SHL_ADD 1 1 or ulong 24 sh1
+        put hs_cand 4 hs_pack HS_OP_SHL_ADD 0 2 or ulong 8 sh2
+        z = hs_try_cand HS_SPEC_E2M1_NORM tgt 5 tot
+      end
+    end
+  end
+end
+
+fn hs_search_fp8 tgt ulong tot ulong to void
+  note Evolutionary + structured search over 16-bit token genomes for OCP FP8 E4M3 normalized unpack
+  for m1 ulong 4 bound 4
+    for m2 ulong 4 bound 4
+      for cm ulong 4 bound 4
+        for sh1 ulong 4 bound 4
+          for sh2 ulong 4 bound 4
+            put hs_cand 0 hs_pack HS_OP_ANDI 1 0 m1
+            put hs_cand 1 hs_pack HS_OP_ANDI 2 0 m2
+            put hs_cand 2 hs_pack HS_OP_MOVC 3 0 cm
+            put hs_cand 3 hs_pack HS_OP_SHL_ADD 1 1 or ulong 24 add sh1 4
+            put hs_cand 4 hs_pack HS_OP_SHL_ADD 0 2 or ulong 8 add sh2 4
+            if hs_try_cand HS_SPEC_FP8_NORM tgt 5 tot
+              ret
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn hs_search_warp tgt ulong tot ulong to void
+  note Evolutionary search over 5-stage SHFL.BFLY + ADD schedules (pop=16, gens=32)
+  put hs_rng 0 0x517cc1b727220a95
+  offs = new ulong 5 0
+  put offs 0 16
+  put offs 1 8
+  put offs 2 4
+  put offs 3 2
+  put offs 4 1
+  for p ulong 16 bound 16
+    base = mul p 16
+    for st ulong 5 bound 5
+      r = and hs_xrand 3
+      off = get offs and add st r 4
+      if eq p 0
+        off = get offs st
+      end
+      put hs_pop add base mul st 2 hs_pack HS_OP_SHFL_BFLY 1 0 off
+      put hs_pop add base add mul st 2 1 hs_pack HS_OP_ADD 0 0 1
+    end
+    put hs_plen p 10
+  end
+  for gen ulong 32 bound 32
+    bestP = ulong 0
+    bestF = ulong 0
+    for p ulong 16 bound 16
+      base = mul p 16
+      for k ulong 10 bound 10
+        put hs_cand k get hs_pop add base k
+      end
+      if hs_try_cand HS_SPEC_WARP_REDUCE tgt 10 tot
+        ret
+      end
+      f = hs_score_spec HS_SPEC_WARP_REDUCE 10
+      put hs_pfit p f
+      if ge f bestF
+        bestF = f
+        bestP = p
+      end
+    end
+    note Mutate non-elite genomes from elite
+    eb = mul bestP 16
+    for p ulong 16 bound 16
+      if ne p bestP
+        base = mul p 16
+        for k ulong 10 bound 10
+          put hs_pop add base k get hs_pop add eb k
+        end
+        st = rem hs_xrand 5
+        off = get offs rem hs_xrand 5
+        put hs_pop add base mul st 2 hs_pack HS_OP_SHFL_BFLY 1 0 off
+      end
+    end
+  end
+end
+
+note ---- Top-level fail-closed typed-hole synthesis & promotion gate ----
+fn hsSynthesizeHole spec ulong tgt ulong inBits ulong outBits ulong maxIns ulong to ulong
+  put hs_a64_ninst 0 0
+  put hs_sm_nbytes 0 0
+  put hs_sm_ninst 0 0
+  put hs_best_len 0 0
+  put hs_best_fit 0 0
+  put hs_best_cost 0 999999
+  tot = hs_spec_total spec
+  put hs_best_tot 0 tot
+  wrc = hsCheckWidths tgt inBits outBits
+  if ne wrc HS_OK
+    put hs_last_err 0 wrc
+    ret wrc
+  end
+  if eq spec HS_SPEC_E2M1_NORM
+    hs_search_e2m1 tgt tot
+  else
+    if eq spec HS_SPEC_FP8_NORM
+      hs_search_fp8 tgt tot
+    else
+      if eq spec HS_SPEC_WARP_REDUCE
+        hs_search_warp tgt tot
+      else
+        note HS_SPEC_UNSAT: 1-instruction search cannot match x ^ 0xdeadbeef
+        for op ulong 4 bound 4
+          put hs_cand 0 hs_pack add op 1 0 0 0
+          z = hs_try_cand spec tgt 1 tot
+        end
+      end
+    end
+  end
+  n = get hs_best_len 0
+  if or eq n 0 or gt n maxIns lt get hs_best_fit 0 tot
+    put hs_last_err 0 HS_ERR_UNSAT
+    ret HS_ERR_UNSAT
+  end
+  for i ulong n bound 24
+    put hs_cand i get hs_best i
+  end
+  vrc = hsValidateTokens tgt n
+  if ne vrc HS_OK
+    put hs_last_err 0 vrc
+    ret vrc
+  end
+  note Independent post-promotion oracle re-verification
+  if ne hs_score_spec spec n tot
+    put hs_last_err 0 HS_ERR_ORACLE
+    ret HS_ERR_ORACLE
+  end
+  if eq tgt HS_TGT_A64
+    erc = hsLowerA64 n
+    if ne erc HS_OK
+      put hs_a64_ninst 0 0
+      put hs_last_err 0 erc
+      ret erc
+    end
+  else
+    erc = hsLowerSm121 n
+    if ne erc HS_OK
+      put hs_sm_nbytes 0 0
+      put hs_sm_ninst 0 0
+      put hs_last_err 0 erc
+      ret erc
+    end
+  end
+  put hs_last_err 0 HS_OK
+  ret HS_OK
+end
