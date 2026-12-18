@@ -1,0 +1,1490 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Content-addressed external blob store for omega-realizer.
+note Stores immutable SHA-256-addressed blobs under <dir>/<64-hex> (default
+note ~/.local/share/omega-realizer/blobs/), tracks references for OMRZ01, .omev2,
+note and Z*.words slabs, and compacts CXLOG001 files by externalizing large
+note inline payloads while reporting before/after sizes.
+note Zero C, zero Python, zero gcc. Dynamic pools grown via enlarge.
+
+const RZB_OK                 ulong 0
+const RZB_ERR_TAMPER         ulong 61
+const RZB_ERR_IO             ulong 67
+const RZB_ERR_ARGS           ulong 68
+const RZB_ERR_NOT_FOUND      ulong 69
+const RZB_ERR_REF_CORRUPT    ulong 70
+
+const RZB_DEF_INLINE_MAX     ulong 4096
+const RZB_KIND_OMRZ          ulong 1
+const RZB_KIND_OMEV2         ulong 2
+const RZB_KIND_ZWORDS        ulong 3
+const RZB_KIND_OTHER         ulong 4
+
+const RZB_MODE_DIR           int 448
+const RZB_MODE_FILE_RW       int 420
+const RZB_MODE_FILE_RO       int 292
+const RZB_RENAME_NOREPLACE   int 1
+const RZB_RENAME_REPLACE     int 0
+const RZB_EEXIST             long -17
+
+text rzb_t_home              "HOME="
+text rzb_t_def_rel           "/.local/share/omega-realizer/blobs"
+text rzb_t_ref_pfx           "RZBLOB1:"
+text rzb_t_tmp_pfx           "/.tmp."
+text rzb_t_dot_tmp           ".tmp."
+text rzb_t_ext_omev2         ".omev2"
+text rzb_t_ext_words         ".words"
+text rzb_t_pfx_omrz          "OMRZ01"
+text rzb_t_cxmagic           "CXLOG001"
+
+global rzb_inited            ulong 1
+global rzb_dir               uchar 4096
+global rzb_dir_len           ulong 1
+global rzb_path              uchar 4096
+global rzb_path_len          ulong 1
+global rzb_tmp               uchar 4096
+global rzb_tmp_len           ulong 1
+global rzb_ren_pkt           uchar 4096
+global rzb_envb              uchar 4096
+
+global rzb_buf               uchar *
+global rzb_buf_len           ulong 1
+global rzb_src               uchar *
+global rzb_src_len           ulong 1
+global rzb_rec               uchar *
+global rzb_rec_len           ulong 1
+global rzb_vbuf              uchar *
+global rzb_vbuf_len          ulong 1
+global rzb_ref_s             uchar 128
+global rzb_parsed_hex        uchar 64
+global rzb_parsed_len        ulong 1
+global rzb_sp_s              ulong 1
+global rzb_sp_l              ulong 1
+global rzb_sp_n              ulong 1
+global rzb_ent_so            ulong 11
+global rzb_ent_sl            ulong 11
+global rzb_om_no             ulong 1
+global rzb_om_nl             ulong 1
+global rzb_om_nn             ulong 1
+global rzb_om_co             ulong 1
+global rzb_om_cl             ulong 1
+global rzb_om_cn             ulong 1
+global rzb_om_bo             ulong 1
+global rzb_om_bl             ulong 1
+global rzb_om_bn             ulong 1
+global rzb_cmp_src           uchar 4096
+global rzb_cmp_srcl          ulong 1
+global rzb_ref_tag_tmp       uchar 4096
+global rzb_ref_tag_tmpl      ulong 1
+global rzb_dec_tmp           uchar 20
+
+global rzb_last_dig          uchar 32
+global rzb_last_hex          uchar 64
+global rzb_last_before       ulong 1
+global rzb_last_after        ulong 1
+global rzb_last_moved        ulong 1
+global rzb_last_moved_b      ulong 1
+global rzb_last_recs         ulong 1
+global rzb_last_bad          ulong 1
+
+note Ref table: dynamic pools grown with enlarge.
+note rzb_ref_sha: 32 bytes per entry.
+note rzb_ref_meta: 6 ulongs per entry: [0]=kind [1]=byte_len [2]=ref_count [3]=seq [4]=tag_off [5]=tag_len
+global rzb_ref_sha           uchar *
+global rzb_ref_meta          ulong *
+global rzb_ref_tag           uchar *
+global rzb_ref_tag_len       ulong 1
+global rzb_ref_n             ulong 1
+global rzb_ref_cap           ulong 1
+global rzb_ref_seq           ulong 1
+
+fn rzb_init to void
+  if ne get rzb_inited 0 0
+    ret
+  end
+  er = enlarge rzb_buf 65536
+  er = enlarge rzb_src 65536
+  er = enlarge rzb_rec 65536
+  er = enlarge rzb_vbuf 65536
+  er = enlarge rzb_ref_sha 8192
+  er = enlarge rzb_ref_meta 1536
+  er = enlarge rzb_ref_tag 16384
+  put rzb_buf_len 0 0
+  put rzb_src_len 0 0
+  put rzb_rec_len 0 0
+  put rzb_vbuf_len 0 0
+  put rzb_dir_len 0 0
+  put rzb_ref_tag_len 0 0
+  put rzb_ref_n 0 0
+  put rzb_ref_cap 0 256
+  put rzb_ref_seq 0 0
+  put rzb_last_before 0 0
+  put rzb_last_after 0 0
+  put rzb_last_moved 0 0
+  put rzb_last_moved_b 0 0
+  put rzb_last_recs 0 0
+  put rzb_last_bad 0 0
+  put rzb_inited 0 1
+end
+
+fn rzb_ens_buf need ulong to void
+  if le need len rzb_buf
+    ret
+  end
+  cap = len rzb_buf
+  if eq cap 0
+    cap = 65536
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge rzb_buf cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn rzb_ens_src need ulong to void
+  if le need len rzb_src
+    ret
+  end
+  cap = len rzb_src
+  if eq cap 0
+    cap = 65536
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge rzb_src cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn rzb_ens_rec need ulong to void
+  if le need len rzb_rec
+    ret
+  end
+  cap = len rzb_rec
+  if eq cap 0
+    cap = 65536
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge rzb_rec cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn rzb_ens_vbuf need ulong to void
+  if le need len rzb_vbuf
+    ret
+  end
+  cap = len rzb_vbuf
+  if eq cap 0
+    cap = 65536
+  end
+  while lt cap need bound 64
+    cap = mul cap 2
+  end
+  er = enlarge rzb_vbuf cap
+  if lt er 0
+    exit 67
+  end
+end
+
+fn rzb_ens_ref need_n ulong need_tag ulong to void
+  cap = get rzb_ref_cap 0
+  if gt need_n cap
+    ncap = cap
+    if eq ncap 0
+      ncap = 256
+    end
+    while lt ncap need_n bound 32
+      ncap = mul ncap 2
+    end
+    er = enlarge rzb_ref_sha mul ncap 32
+    if lt er 0
+      exit 67
+    end
+    er = enlarge rzb_ref_meta mul ncap 6
+    if lt er 0
+      exit 67
+    end
+    put rzb_ref_cap 0 ncap
+  end
+  if gt need_tag len rzb_ref_tag
+    tcap = len rzb_ref_tag
+    if eq tcap 0
+      tcap = 16384
+    end
+    while lt tcap need_tag bound 32
+      tcap = mul tcap 2
+    end
+    er = enlarge rzb_ref_tag tcap
+    if lt er 0
+      exit 67
+    end
+  end
+end
+
+fn rzb_is_hex64 h view uchar * hl ulong to bool
+  if ne hl 64
+    ret false
+  end
+  for i ulong 64
+    v = rz_hex_val get h i
+    if ge v 16
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rzb_hex_eq64 a view uchar * b view uchar * to bool
+  for i ulong 64
+    va = rz_hex_val get a i
+    vb = rz_hex_val get b i
+    if ge va 16
+      ret false
+    end
+    if ne va vb
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rzb_mkdir_p p view uchar * pl ulong to bool
+  if or eq pl 0 gt pl 4095
+    ret false
+  end
+  for i ulong pl bound 4096
+    if gt i 0
+      if eq get p i 47
+        rc = makedir p 0 i RZB_MODE_DIR
+        if lt rc 0
+          if ne rc RZB_EEXIST
+            ret false
+          end
+        end
+      end
+    end
+  end
+  rc = makedir p 0 pl RZB_MODE_DIR
+  if lt rc 0
+    if ne rc RZB_EEXIST
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rzb_set_dir dp view uchar * dl ulong to bool
+  rzb_init
+  if or eq dl 0 gt dl 3950
+    ret false
+  end
+  use_len = dl
+  while gt use_len 1 bound 4096
+    if ne get dp sub use_len 1 47
+      break
+    end
+    use_len = sub use_len 1
+  end
+  for i ulong use_len bound 4096
+    put rzb_dir i get dp i
+  end
+  put rzb_dir_len 0 use_len
+  ret rzb_mkdir_p rzb_dir use_len
+end
+
+fn rzb_init_default_dir to bool
+  rzb_init
+  ec = ulong envcnt
+  hl = ulong 0
+  for i ulong ec bound 4096
+    n = envread i rzb_envb 0 len rzb_envb
+    if ge n 5
+      m = true
+      for k ulong 5
+        if ne get rzb_envb k get rzb_t_home k
+          m = false
+          break
+        end
+      end
+      if m
+        hl = sub ulong n 5
+        break
+      end
+    end
+  end
+  if eq hl 0
+    ret false
+  end
+  rl = len rzb_t_def_rel
+  if gt add hl rl 3950
+    ret false
+  end
+  for i ulong hl bound 4096
+    put rzb_dir i get rzb_envb add 5 i
+  end
+  for i ulong rl bound 256
+    put rzb_dir add hl i get rzb_t_def_rel i
+  end
+  tot = add hl rl
+  put rzb_dir_len 0 tot
+  ret rzb_mkdir_p rzb_dir tot
+end
+
+fn rzb_pack_u16 off ulong v ulong to void
+  put rzb_ren_pkt off uchar and v 255
+  put rzb_ren_pkt add off 1 uchar and shr v 8 255
+end
+
+fn rzb_atomic_rename dst view uchar * dl ulong flags int to long
+  sl = get rzb_tmp_len 0
+  if or eq sl 0 eq dl 0
+    ret -22
+  end
+  tot = add add 6 sl dl
+  if gt tot 4096
+    ret -36
+  end
+  rzb_pack_u16 0 2
+  rzb_pack_u16 2 sl
+  for i ulong sl bound 4096
+    put rzb_ren_pkt add 4 i get rzb_tmp i
+  end
+  p2 = add 4 sl
+  rzb_pack_u16 p2 dl
+  p3 = add p2 2
+  for i ulong dl bound 4096
+    put rzb_ren_pkt add p3 i get dst i
+  end
+  ret renames rzb_ren_pkt 0 tot flags
+end
+
+fn rzb_build_path h view uchar * hl ulong to ulong
+  dl = get rzb_dir_len 0
+  if eq dl 0
+    ret 0
+  end
+  if not rzb_is_hex64 h hl
+    ret 0
+  end
+  need = add add dl 1 64
+  if gt need 4095
+    ret 0
+  end
+  for i ulong dl bound 4096
+    put rzb_path i get rzb_dir i
+  end
+  put rzb_path dl 47
+  for i ulong 64
+    c = get h i
+    if and ge c 65 le c 70
+      c = add c 32
+    end
+    put rzb_path add add dl 1 i c
+  end
+  put rzb_path_len 0 need
+  ret need
+end
+
+fn rzb_append_dec_tmp off ulong v ulong to ulong
+  k = ulong 0
+  x = v
+  while gt x 9 bound 20
+    put rzb_dec_tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  put rzb_dec_tmp k uchar add 48 x
+  k = add k 1
+  for i ulong k bound 20
+    put rzb_tmp add off i get rzb_dec_tmp sub sub k 1 i
+  end
+  ret add off k
+end
+
+fn rzb_append_dec_ref off ulong v ulong to ulong
+  k = ulong 0
+  x = v
+  while gt x 9 bound 20
+    put rzb_dec_tmp k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  put rzb_dec_tmp k uchar add 48 x
+  k = add k 1
+  for i ulong k bound 20
+    put rzb_ref_s add off i get rzb_dec_tmp sub sub k 1 i
+  end
+  ret add off k
+end
+
+fn rzb_build_tmp h view uchar * to ulong
+  dl = get rzb_dir_len 0
+  if eq dl 0
+    ret 0
+  end
+  pl = len rzb_t_tmp_pfx
+  need = add add add dl pl 21 17
+  if gt need 4095
+    ret 0
+  end
+  for i ulong dl bound 4096
+    put rzb_tmp i get rzb_dir i
+  end
+  for i ulong pl bound 32
+    put rzb_tmp add dl i get rzb_t_tmp_pfx i
+  end
+  pos = add dl pl
+  pos = rzb_append_dec_tmp pos ulong getpid
+  put rzb_tmp pos 46
+  pos = add pos 1
+  for i ulong 16
+    put rzb_tmp add pos i get h i
+  end
+  tot = add pos 16
+  put rzb_tmp_len 0 tot
+  ret tot
+end
+
+fn rzb_read_to_vbuf p view uchar * pl ulong to long
+  fd = fopen p 0 pl RZ_O_RDONLY 0
+  if lt fd 0
+    ret -1
+  end
+  n = ulong 0
+  while true bound 1048576
+    rzb_ens_vbuf add n 65536
+    nr = read int fd rzb_vbuf n 65536
+    if lt nr 0
+      zc = fclose int fd
+      ret -1
+    end
+    if eq nr 0
+      break
+    end
+    n = add n ulong nr
+  end
+  zc = fclose int fd
+  put rzb_vbuf_len 0 n
+  ret long n
+end
+
+fn rzb_read_to_buf p view uchar * pl ulong to long
+  fd = fopen p 0 pl RZ_O_RDONLY 0
+  if lt fd 0
+    ret -1
+  end
+  n = ulong 0
+  while true bound 1048576
+    rzb_ens_buf add n 65536
+    nr = read int fd rzb_buf n 65536
+    if lt nr 0
+      zc = fclose int fd
+      ret -1
+    end
+    if eq nr 0
+      break
+    end
+    n = add n ulong nr
+  end
+  zc = fclose int fd
+  put rzb_buf_len 0 n
+  ret long n
+end
+
+fn rzb_read_to_src p view uchar * pl ulong to long
+  fd = fopen p 0 pl RZ_O_RDONLY 0
+  if lt fd 0
+    ret -1
+  end
+  n = ulong 0
+  while true bound 1048576
+    rzb_ens_src add n 65536
+    nr = read int fd rzb_src n 65536
+    if lt nr 0
+      zc = fclose int fd
+      ret -1
+    end
+    if eq nr 0
+      break
+    end
+    n = add n ulong nr
+  end
+  zc = fclose int fd
+  put rzb_src_len 0 n
+  ret long n
+end
+
+fn rzb_sha256_vbuf n ulong to void
+  s = new uint 8 0
+  w = new uint 64 0
+  kt = new uint 64 0
+  p = new uchar 128 0
+  kinit kt
+  sha_iv s
+  nblk = shr n 6
+  for b ulong nblk bound 16777216
+    bo = shl b 6
+    for i ulong 64
+      put p i get rzb_vbuf add bo i
+    end
+    compress s w kt view p 0
+  end
+  rem_n = and n 63
+  rem_off = shl nblk 6
+  for i ulong 64
+    put p i 0
+  end
+  for i ulong rem_n bound 64
+    put p i get rzb_vbuf add rem_off i
+  end
+  sha_finish s w kt p rem_n n
+  for i ulong 8 unroll
+    v = ulong get s i
+    for j ulong 4 unroll
+      put rz_dig add mul i 4 j uchar and shr v sub 24 mul j 8 255
+    end
+  end
+  rz_sha256_dig_to_hex
+end
+
+fn rzb_sha256_buf n ulong to void
+  s = new uint 8 0
+  w = new uint 64 0
+  kt = new uint 64 0
+  p = new uchar 128 0
+  kinit kt
+  sha_iv s
+  nblk = shr n 6
+  for b ulong nblk bound 16777216
+    bo = shl b 6
+    for i ulong 64
+      put p i get rzb_buf add bo i
+    end
+    compress s w kt view p 0
+  end
+  rem_n = and n 63
+  rem_off = shl nblk 6
+  for i ulong 64
+    put p i 0
+  end
+  for i ulong rem_n bound 64
+    put p i get rzb_buf add rem_off i
+  end
+  sha_finish s w kt p rem_n n
+  for i ulong 8 unroll
+    v = ulong get s i
+    for j ulong 4 unroll
+      put rz_dig add mul i 4 j uchar and shr v sub 24 mul j 8 255
+    end
+  end
+  rz_sha256_dig_to_hex
+end
+
+fn rzb_sha256_src off ulong n ulong to void
+  s = new uint 8 0
+  w = new uint 64 0
+  kt = new uint 64 0
+  p = new uchar 128 0
+  kinit kt
+  sha_iv s
+  nblk = shr n 6
+  for b ulong nblk bound 16777216
+    bo = add off shl b 6
+    for i ulong 64
+      put p i get rzb_src add bo i
+    end
+    compress s w kt view p 0
+  end
+  rem_n = and n 63
+  rem_off = add off shl nblk 6
+  for i ulong 64
+    put p i 0
+  end
+  for i ulong rem_n bound 64
+    put p i get rzb_src add rem_off i
+  end
+  sha_finish s w kt p rem_n n
+  for i ulong 8 unroll
+    v = ulong get s i
+    for j ulong 4 unroll
+      put rz_dig add mul i 4 j uchar and shr v sub 24 mul j 8 255
+    end
+  end
+  rz_sha256_dig_to_hex
+end
+
+fn rzb_verify h view uchar * hl ulong to ulong
+  rzb_init
+  if not rzb_is_hex64 h hl
+    ret RZB_ERR_ARGS
+  end
+  pl = rzb_build_path h hl
+  if eq pl 0
+    ret RZB_ERR_IO
+  end
+  got = rzb_read_to_vbuf rzb_path pl
+  if lt got 0
+    ret RZB_ERR_NOT_FOUND
+  end
+  rzb_sha256_vbuf ulong got
+  if not rzb_hex_eq64 rz_hex h
+    ret RZB_ERR_TAMPER
+  end
+  ret RZB_OK
+end
+
+fn rzb_get h view uchar * hl ulong to long
+  rzb_init
+  put rzb_buf_len 0 0
+  if not rzb_is_hex64 h hl
+    ret -68
+  end
+  pl = rzb_build_path h hl
+  if eq pl 0
+    ret -67
+  end
+  got = rzb_read_to_buf rzb_path pl
+  if lt got 0
+    ret -69
+  end
+  rzb_sha256_buf ulong got
+  if not rzb_hex_eq64 rz_hex h
+    put rzb_buf_len 0 0
+    ret -61
+  end
+  ret got
+end
+
+fn rzb_put_hashed n ulong is_src bool data view uchar * off ulong to ulong
+  if eq get rzb_dir_len 0 0
+    ret RZB_ERR_IO
+  end
+  for i ulong 32
+    put rzb_last_dig i get rz_dig i
+  end
+  for i ulong 64
+    put rzb_last_hex i get rz_hex i
+  end
+  pl = rzb_build_path rzb_last_hex 64
+  if eq pl 0
+    ret RZB_ERR_IO
+  end
+  ex_fd = fopen rzb_path 0 pl RZ_O_RDONLY 0
+  if ge ex_fd 0
+    zc = fclose int ex_fd
+    ret rzb_verify rzb_last_hex 64
+  end
+  tl = rzb_build_tmp rzb_last_hex
+  if eq tl 0
+    ret RZB_ERR_IO
+  end
+  put rzb_tmp_len 0 tl
+  fd = fopen rzb_tmp 0 tl RZ_O_CREAT_WR_TR RZB_MODE_FILE_RW
+  if lt fd 0
+    ret RZB_ERR_IO
+  end
+  wpos = ulong 0
+  while lt wpos n bound 1048576
+    w = long 0
+    if is_src
+      w = write int fd rzb_src add off wpos sub n wpos
+    else
+      w = write int fd data add off wpos sub n wpos
+    end
+    if le w 0
+      zc = fclose int fd
+      zu = unlink rzb_tmp 0 tl
+      ret RZB_ERR_IO
+    end
+    wpos = add wpos ulong w
+  end
+  zs = fsync int fd
+  zm = fchmod int fd RZB_MODE_FILE_RO
+  zc = fclose int fd
+  if or lt zs 0 lt zm 0
+    zu = unlink rzb_tmp 0 tl
+    ret RZB_ERR_IO
+  end
+  rr = rzb_atomic_rename rzb_path pl RZB_RENAME_NOREPLACE
+  if lt rr 0
+    zu = unlink rzb_tmp 0 tl
+    if eq rr RZB_EEXIST
+      ret rzb_verify rzb_last_hex 64
+    end
+    ret RZB_ERR_IO
+  end
+  ret RZB_OK
+end
+
+fn rzb_put data view uchar * off ulong n ulong to ulong
+  rzb_init
+  rz_sha256_b data off n
+  ret rzb_put_hashed n false data off
+end
+
+fn rzb_put_src off ulong n ulong to ulong
+  rzb_init
+  rzb_sha256_src off n
+  ret rzb_put_hashed n true rzb_t_cxmagic off
+end
+
+note ---- Ref-tracking for OMRZ01 / .omev2 / Z*.words slabs ----
+fn rzb_ends_with s view uchar * off ulong sl ulong sfx view uchar * to bool
+  fl = len sfx
+  if lt sl fl
+    ret false
+  end
+  base = add off sub sl fl
+  for i ulong fl bound 64
+    if ne get s add base i get sfx i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rzb_starts_with s view uchar * off ulong sl ulong pfx view uchar * to bool
+  fl = len pfx
+  if lt sl fl
+    ret false
+  end
+  for i ulong fl bound 64
+    if ne get s add off i get pfx i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rzb_detect_kind tag view uchar * off ulong tl ulong to ulong
+  if rzb_starts_with tag off tl rzb_t_pfx_omrz
+    ret RZB_KIND_OMRZ
+  end
+  if rzb_ends_with tag off tl rzb_t_ext_omev2
+    ret RZB_KIND_OMEV2
+  end
+  if gt tl 6
+    if eq get tag off 90
+      if rzb_ends_with tag off tl rzb_t_ext_words
+        ret RZB_KIND_ZWORDS
+      end
+    end
+  end
+  ret RZB_KIND_OTHER
+end
+
+fn rzb_ref_find dig view uchar * to long
+  rn = get rzb_ref_n 0
+  for i ulong rn bound 1048576
+    base = mul i 32
+    ok = true
+    for k ulong 32
+      if ne get rzb_ref_sha add base k get dig k
+        ok = false
+        break
+      end
+    end
+    if ok
+      ret long i
+    end
+  end
+  ret -1
+end
+
+fn rzb_ref_set_tag tag view uchar * toff ulong tl ulong to void
+  use_l = tl
+  if gt use_l 4096
+    use_l = 4096
+  end
+  for k ulong use_l bound 4096
+    put rzb_ref_tag_tmp k get tag add toff k
+  end
+  put rzb_ref_tag_tmpl 0 use_l
+end
+
+fn rzb_ref_add dig view uchar * kind ulong byte_len ulong to ulong
+  rzb_init
+  found = rzb_ref_find dig
+  if ge found 0
+    idx = ulong found
+    mb = mul idx 6
+    put rzb_ref_meta add mb 2 add get rzb_ref_meta add mb 2 1
+    ret idx
+  end
+  idx = get rzb_ref_n 0
+  tpos = get rzb_ref_tag_len 0
+  tl = get rzb_ref_tag_tmpl 0
+  rzb_ens_ref add idx 1 add tpos tl
+  sb = mul idx 32
+  for k ulong 32
+    put rzb_ref_sha add sb k get dig k
+  end
+  for k ulong tl bound 4096
+    put rzb_ref_tag add tpos k get rzb_ref_tag_tmp k
+  end
+  seq = add get rzb_ref_seq 0 1
+  put rzb_ref_seq 0 seq
+  mb = mul idx 6
+  put rzb_ref_meta mb kind
+  put rzb_ref_meta add mb 1 byte_len
+  put rzb_ref_meta add mb 2 1
+  put rzb_ref_meta add mb 3 seq
+  put rzb_ref_meta add mb 4 tpos
+  put rzb_ref_meta add mb 5 tl
+  put rzb_ref_tag_len 0 add tpos tl
+  put rzb_ref_n 0 add idx 1
+  ret idx
+end
+
+fn rzb_ref_release dig view uchar * to bool
+  found = rzb_ref_find dig
+  if lt found 0
+    ret false
+  end
+  mb = mul ulong found 6
+  rc = get rzb_ref_meta add mb 2
+  if gt rc 0
+    put rzb_ref_meta add mb 2 sub rc 1
+  end
+  ret true
+end
+
+fn rzb_ref_count dig view uchar * to ulong
+  found = rzb_ref_find dig
+  if lt found 0
+    ret 0
+  end
+  ret get rzb_ref_meta add mul ulong found 6 2
+end
+
+fn rzb_ref_total to ulong
+  ret get rzb_ref_n 0
+end
+
+fn rzb_verify_all to ulong
+  rzb_init
+  bad = ulong 0
+  rn = get rzb_ref_n 0
+  for i ulong rn bound 1048576
+    mb = mul i 6
+    if gt get rzb_ref_meta add mb 2 0
+      sb = mul i 32
+      for k ulong 32
+        c = get rzb_ref_sha add sb k
+        put rzb_last_hex mul k 2 get rz_hex_ch ulong shr c 4
+        put rzb_last_hex add mul k 2 1 get rz_hex_ch ulong and c 15
+      end
+      if ne rzb_verify rzb_last_hex 64 RZB_OK
+        bad = add bad 1
+      end
+    end
+  end
+  ret bad
+end
+
+note ---- External reference marker: "RZBLOB1:<64-hex>:<byte_len>" ----
+fn rzb_make_ref h view uchar * byte_len ulong to ulong
+  pl = len rzb_t_ref_pfx
+  for i ulong pl bound 16
+    put rzb_ref_s i get rzb_t_ref_pfx i
+  end
+  for i ulong 64
+    c = get h i
+    if and ge c 65 le c 70
+      c = add c 32
+    end
+    put rzb_ref_s add pl i c
+  end
+  pos = add pl 64
+  put rzb_ref_s pos 58
+  pos = add pos 1
+  ret rzb_append_dec_ref pos byte_len
+end
+
+fn rzb_parse_ref s view uchar * off ulong sl ulong to bool
+  if lt sl 74
+    ret false
+  end
+  if not rzb_starts_with s off sl rzb_t_ref_pfx
+    ret false
+  end
+  pl = len rzb_t_ref_pfx
+  if ne get s add add off pl 64 58
+    ret false
+  end
+  for i ulong 64
+    c = get s add add off pl i
+    if ge rz_hex_val c 16
+      ret false
+    end
+    put rzb_parsed_hex i c
+  end
+  p = add add pl 64 1
+  if ge p sl
+    ret false
+  end
+  v = ulong 0
+  for i ulong sub sl p bound 24
+    c = get s add add off p i
+    if or lt c 48 gt c 57
+      ret false
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  put rzb_parsed_len 0 v
+  ret true
+end
+
+fn rzb_is_ref s view uchar * off ulong sl ulong to bool
+  if lt sl 74
+    ret false
+  end
+  if not rzb_starts_with s off sl rzb_t_ref_pfx
+    ret false
+  end
+  if ne get s add off 72 58
+    ret false
+  end
+  for i ulong 64
+    if ge rz_hex_val get s add add off 8 i 16
+      ret false
+    end
+  end
+  ret true
+end
+
+note ---- Scratch append helpers for compacted record payload in rzb_rec ----
+fn rzb_rec_clr to void
+  put rzb_rec_len 0 8
+end
+
+fn rzb_rec_b c uchar to void
+  n = get rzb_rec_len 0
+  rzb_ens_rec add n 1
+  put rzb_rec n c
+  put rzb_rec_len 0 add n 1
+end
+
+fn rzb_rec_bytes src view uchar * off ulong bl ulong to void
+  n = get rzb_rec_len 0
+  rzb_ens_rec add n bl
+  for i ulong bl bound 1073741824
+    put rzb_rec add n i get src add off i
+  end
+  put rzb_rec_len 0 add n bl
+end
+
+fn rzb_rec_u32 v ulong to void
+  rzb_rec_b uchar and v 255
+  rzb_rec_b uchar and shr v 8 255
+  rzb_rec_b uchar and shr v 16 255
+  rzb_rec_b uchar and shr v 24 255
+end
+
+fn rzb_rec_str src view uchar * off ulong sl ulong to void
+  rzb_rec_u32 sl
+  rzb_rec_bytes src off sl
+end
+
+fn rzb_write_all fd int src view uchar * n ulong to bool
+  pos = ulong 0
+  while lt pos n bound 1048576
+    w = write int fd src pos sub n pos
+    if le w 0
+      ret false
+    end
+    pos = add pos ulong w
+  end
+  ret true
+end
+
+fn rzb_src_le_u32 off ulong to ulong
+  b0 = ulong get rzb_src off
+  b1 = ulong get rzb_src add off 1
+  b2 = ulong get rzb_src add off 2
+  b3 = ulong get rzb_src add off 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn rzb_src_crc32c off ulong n ulong to uint
+  rz_crc_init
+  c = uint 4294967295
+  for i ulong n bound 1073741824
+    idx = and xor c uint get rzb_src add off i uint 255
+    c = xor shr c 8 get rz_crc_tab ulong idx
+  end
+  ret xor c uint 4294967295
+end
+
+fn rzb_rec_crc32c off ulong n ulong to uint
+  rz_crc_init
+  c = uint 4294967295
+  for i ulong n bound 1073741824
+    idx = and xor c uint get rzb_rec add off i uint 255
+    c = xor shr c 8 get rz_crc_tab ulong idx
+  end
+  ret xor c uint 4294967295
+end
+
+fn rzb_rec_put_u32 off ulong v ulong to void
+  put rzb_rec off uchar and v 255
+  put rzb_rec add off 1 uchar and shr v 8 255
+  put rzb_rec add off 2 uchar and shr v 16 255
+  put rzb_rec add off 3 uchar and shr v 24 255
+end
+
+fn rzb_rec_src_bytes off ulong bl ulong to void
+  n = get rzb_rec_len 0
+  rzb_ens_rec add n bl
+  for i ulong bl bound 1073741824
+    put rzb_rec add n i get rzb_src add off i
+  end
+  put rzb_rec_len 0 add n bl
+end
+
+fn rzb_rec_src_str off ulong sl ulong to void
+  rzb_rec_u32 sl
+  rzb_rec_src_bytes off sl
+end
+
+fn rzb_src_is_ref off ulong sl ulong to bool
+  if lt sl 74
+    ret false
+  end
+  pl = len rzb_t_ref_pfx
+  for i ulong pl bound 16
+    if ne get rzb_src add off i get rzb_t_ref_pfx i
+      ret false
+    end
+  end
+  if ne get rzb_src add off 72 58
+    ret false
+  end
+  for i ulong 64
+    if ge rz_hex_val get rzb_src add add off 8 i 16
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rzb_src_detect_kind off ulong tl ulong to ulong
+  pl = len rzb_t_pfx_omrz
+  if ge tl pl
+    m = true
+    for i ulong pl bound 16
+      if ne get rzb_src add off i get rzb_t_pfx_omrz i
+        m = false
+        break
+      end
+    end
+    if m
+      ret RZB_KIND_OMRZ
+    end
+  end
+  el = len rzb_t_ext_omev2
+  if ge tl el
+    base = add off sub tl el
+    m = true
+    for i ulong el bound 16
+      if ne get rzb_src add base i get rzb_t_ext_omev2 i
+        m = false
+        break
+      end
+    end
+    if m
+      ret RZB_KIND_OMEV2
+    end
+  end
+  if gt tl 6
+    if eq get rzb_src off 90
+      wl = len rzb_t_ext_words
+      base = add off sub tl wl
+      m = true
+      for i ulong wl bound 16
+        if ne get rzb_src add base i get rzb_t_ext_words i
+          m = false
+          break
+        end
+      end
+      if m
+        ret RZB_KIND_ZWORDS
+      end
+    end
+  end
+  ret RZB_KIND_OTHER
+end
+
+fn rzb_ref_set_tag_src toff ulong tl ulong to void
+  use_l = tl
+  if gt use_l 4096
+    use_l = 4096
+  end
+  for k ulong use_l bound 4096
+    put rzb_ref_tag_tmp k get rzb_src add toff k
+  end
+  put rzb_ref_tag_tmpl 0 use_l
+end
+
+fn rzb_flush_rec fd int to bool
+  total = get rzb_rec_len 0
+  if lt total 9
+    ret false
+  end
+  plen = sub total 8
+  crc = rzb_rec_crc32c 8 plen
+  rzb_rec_put_u32 0 plen
+  rzb_rec_put_u32 4 ulong crc
+  put rzb_last_after 0 add get rzb_last_after 0 total
+  pos = ulong 0
+  while lt pos total bound 1048576
+    w = write int fd rzb_rec pos sub total pos
+    if le w 0
+      ret false
+    end
+    pos = add pos ulong w
+  end
+  ret true
+end
+
+fn rzb_read_str_span off ulong pend ulong to bool
+  if gt add off 4 pend
+    ret false
+  end
+  sl = rzb_src_le_u32 off
+  p = add off 4
+  if eq sl 4294967295
+    put rzb_sp_s 0 p
+    put rzb_sp_l 0 4294967295
+    put rzb_sp_n 0 p
+    ret true
+  end
+  if gt add p sl pend
+    ret false
+  end
+  put rzb_sp_s 0 p
+  put rzb_sp_l 0 sl
+  put rzb_sp_n 0 add p sl
+  ret true
+end
+
+fn rzb_ext_or_copy field_off ulong field_len ulong kind ulong tag_off ulong tag_len ulong inline_max ulong to ulong
+  if eq field_len 4294967295
+    rzb_rec_u32 4294967295
+    ret RZB_OK
+  end
+  if gt field_len inline_max
+    if not rzb_src_is_ref field_off field_len
+      prc = rzb_put_src field_off field_len
+      if ne prc RZB_OK
+        ret prc
+      end
+      dkind = kind
+      if eq dkind RZB_KIND_OTHER
+        dkind = rzb_src_detect_kind tag_off tag_len
+      end
+      rzb_ref_set_tag_src tag_off tag_len
+      zidx = rzb_ref_add rzb_last_dig dkind field_len
+      rlen = rzb_make_ref rzb_last_hex field_len
+      rzb_rec_str rzb_ref_s 0 rlen
+      put rzb_last_moved 0 add get rzb_last_moved 0 1
+      put rzb_last_moved_b 0 add get rzb_last_moved_b 0 field_len
+      ret RZB_OK
+    end
+  end
+  rzb_rec_src_str field_off field_len
+  ret RZB_OK
+end
+
+fn rzb_compact_ent fd int poff ulong plen ulong inline_max ulong to ulong
+  pend = add poff plen
+  if lt plen 17
+    rzb_rec_clr
+    rzb_rec_src_bytes poff plen
+    if not rzb_flush_rec fd
+      ret RZB_ERR_IO
+    end
+    ret RZB_OK
+  end
+  p = add poff 17
+  ok = true
+  for k ulong 8
+    if not rzb_read_str_span p pend
+      ok = false
+      break
+    end
+    put rzb_ent_so k get rzb_sp_s 0
+    put rzb_ent_sl k get rzb_sp_l 0
+    p = get rzb_sp_n 0
+  end
+  if or not ok gt add p 17 pend
+    rzb_rec_clr
+    rzb_rec_src_bytes poff plen
+    if not rzb_flush_rec fd
+      ret RZB_ERR_IO
+    end
+    ret RZB_OK
+  end
+  mid_off = p
+  p = add p 17
+  for k ulong 3
+    if not rzb_read_str_span p pend
+      ok = false
+      break
+    end
+    put rzb_ent_so add 8 k get rzb_sp_s 0
+    put rzb_ent_sl add 8 k get rzb_sp_l 0
+    p = get rzb_sp_n 0
+  end
+  if not ok
+    rzb_rec_clr
+    rzb_rec_src_bytes poff plen
+    if not rzb_flush_rec fd
+      ret RZB_ERR_IO
+    end
+    ret RZB_OK
+  end
+  rzb_rec_clr
+  rzb_rec_src_bytes poff 17
+  for k ulong 5
+    fk_l = get rzb_ent_sl k
+    if eq fk_l 4294967295
+      rzb_rec_u32 4294967295
+    else
+      rzb_rec_src_str get rzb_ent_so k fk_l
+    end
+  end
+  tag_o = get rzb_ent_so 4
+  tag_l = get rzb_ent_sl 4
+  if eq tag_l 4294967295
+    tag_l = 0
+  end
+  rc = rzb_ext_or_copy get rzb_ent_so 5 get rzb_ent_sl 5 RZB_KIND_OTHER tag_o tag_l inline_max
+  if ne rc RZB_OK
+    ret rc
+  end
+  for k ulong 2
+    idx = add 6 k
+    fk_l = get rzb_ent_sl idx
+    if eq fk_l 4294967295
+      rzb_rec_u32 4294967295
+    else
+      rzb_rec_src_str get rzb_ent_so idx fk_l
+    end
+  end
+  rzb_rec_src_bytes mid_off 17
+  for k ulong 3
+    idx = add 8 k
+    fk_l = get rzb_ent_sl idx
+    if eq fk_l 4294967295
+      rzb_rec_u32 4294967295
+    else
+      rzb_rec_src_str get rzb_ent_so idx fk_l
+    end
+  end
+  if lt p pend
+    rzb_rec_src_bytes p sub pend p
+  end
+  if not rzb_flush_rec fd
+    ret RZB_ERR_IO
+  end
+  ret RZB_OK
+end
+
+fn rzb_compact_omrz fd int poff ulong plen ulong inline_max ulong to ulong
+  pend = add poff plen
+  if lt plen 177
+    rzb_rec_clr
+    rzb_rec_src_bytes poff plen
+    if not rzb_flush_rec fd
+      ret RZB_ERR_IO
+    end
+    ret RZB_OK
+  end
+  p = add poff 169
+  if not rzb_read_str_span p pend
+    rzb_rec_clr
+    rzb_rec_src_bytes poff plen
+    if not rzb_flush_rec fd
+      ret RZB_ERR_IO
+    end
+    ret RZB_OK
+  end
+  put rzb_om_no 0 get rzb_sp_s 0
+  put rzb_om_nl 0 get rzb_sp_l 0
+  put rzb_om_nn 0 get rzb_sp_n 0
+  if not rzb_read_str_span get rzb_om_nn 0 pend
+    rzb_rec_clr
+    rzb_rec_src_bytes poff plen
+    if not rzb_flush_rec fd
+      ret RZB_ERR_IO
+    end
+    ret RZB_OK
+  end
+  put rzb_om_co 0 get rzb_sp_s 0
+  put rzb_om_cl 0 get rzb_sp_l 0
+  put rzb_om_cn 0 get rzb_sp_n 0
+  if not rzb_read_str_span get rzb_om_cn 0 pend
+    rzb_rec_clr
+    rzb_rec_src_bytes poff plen
+    if not rzb_flush_rec fd
+      ret RZB_ERR_IO
+    end
+    ret RZB_OK
+  end
+  put rzb_om_bo 0 get rzb_sp_s 0
+  put rzb_om_bl 0 get rzb_sp_l 0
+  put rzb_om_bn 0 get rzb_sp_n 0
+  rzb_rec_clr
+  rzb_rec_src_bytes poff 169
+  if eq get rzb_om_nl 0 4294967295
+    rzb_rec_u32 4294967295
+  else
+    rzb_rec_src_str get rzb_om_no 0 get rzb_om_nl 0
+  end
+  if eq get rzb_om_cl 0 4294967295
+    rzb_rec_u32 4294967295
+  else
+    rzb_rec_src_str get rzb_om_co 0 get rzb_om_cl 0
+  end
+  tag_l = get rzb_om_nl 0
+  if eq tag_l 4294967295
+    tag_l = 0
+  end
+  rc = rzb_ext_or_copy get rzb_om_bo 0 get rzb_om_bl 0 RZB_KIND_OMRZ get rzb_om_no 0 tag_l inline_max
+  if ne rc RZB_OK
+    ret rc
+  end
+  p_end = get rzb_om_bn 0
+  if lt p_end pend
+    rzb_rec_src_bytes p_end sub pend p_end
+  end
+  if not rzb_flush_rec fd
+    ret RZB_ERR_IO
+  end
+  ret RZB_OK
+end
+
+fn rzb_compact_set_src src_p view uchar * src_l ulong to bool
+  if or eq src_l 0 gt src_l 4095
+    ret false
+  end
+  for i ulong src_l bound 4096
+    put rzb_cmp_src i get src_p i
+  end
+  put rzb_cmp_srcl 0 src_l
+  ret true
+end
+
+fn rzb_compact_cxlog dst_p view uchar * dst_l ulong inline_max ulong to ulong
+  rzb_init
+  put rzb_last_before 0 0
+  put rzb_last_after 0 0
+  put rzb_last_moved 0 0
+  put rzb_last_moved_b 0 0
+  put rzb_last_recs 0 0
+  put rzb_last_bad 0 0
+  if eq get rzb_dir_len 0 0
+    ret RZB_ERR_IO
+  end
+  src_l = get rzb_cmp_srcl 0
+  if or eq src_l 0 eq dst_l 0
+    ret RZB_ERR_ARGS
+  end
+  if gt add dst_l 28 4095
+    ret RZB_ERR_ARGS
+  end
+  got = rzb_read_to_src rzb_cmp_src src_l
+  if lt got 8
+    ret RZB_ERR_IO
+  end
+  n = ulong got
+  for i ulong 8
+    if ne get rzb_src i get rzb_t_cxmagic i
+      ret RZB_ERR_TAMPER
+    end
+  end
+  put rzb_last_before 0 n
+  for i ulong dst_l bound 4096
+    put rzb_tmp i get dst_p i
+  end
+  pl = len rzb_t_dot_tmp
+  for i ulong pl bound 16
+    put rzb_tmp add dst_l i get rzb_t_dot_tmp i
+  end
+  tl = rzb_append_dec_tmp add dst_l pl ulong getpid
+  put rzb_tmp_len 0 tl
+  fd = fopen rzb_tmp 0 tl RZ_O_CREAT_WR_TR RZB_MODE_FILE_RW
+  if lt fd 0
+    ret RZB_ERR_IO
+  end
+  if not rzb_write_all int fd rzb_t_cxmagic 8
+    zc = fclose int fd
+    zu = unlink rzb_tmp 0 tl
+    ret RZB_ERR_IO
+  end
+  put rzb_last_after 0 8
+  pos = ulong 8
+  recs = ulong 0
+  while lt pos n bound 4194304
+    if gt add pos 8 n
+      put rzb_last_bad 0 add get rzb_last_bad 0 1
+      break
+    end
+    plen = rzb_src_le_u32 pos
+    want_crc = uint rzb_src_le_u32 add pos 4
+    if or eq plen 0 gt add add pos 8 plen n
+      put rzb_last_bad 0 add get rzb_last_bad 0 1
+      break
+    end
+    got_crc = rzb_src_crc32c add pos 8 plen
+    if ne got_crc want_crc
+      put rzb_last_bad 0 add get rzb_last_bad 0 1
+      break
+    end
+    poff = add pos 8
+    op = ulong get rzb_src poff
+    rc = RZB_OK
+    if eq op 2
+      rc = rzb_compact_ent int fd poff plen inline_max
+    else
+      if eq op 8
+        rc = rzb_compact_omrz int fd poff plen inline_max
+      else
+        rzb_rec_clr
+        rzb_rec_src_bytes poff plen
+        if not rzb_flush_rec int fd
+          rc = RZB_ERR_IO
+        end
+      end
+    end
+    if ne rc RZB_OK
+      zc = fclose int fd
+      zu = unlink rzb_tmp 0 tl
+      ret rc
+    end
+    recs = add recs 1
+    pos = add add pos 8 plen
+  end
+  zs = fsync int fd
+  zc = fclose int fd
+  if lt zs 0
+    zu = unlink rzb_tmp 0 tl
+    ret RZB_ERR_IO
+  end
+  rr = rzb_atomic_rename dst_p dst_l RZB_RENAME_REPLACE
+  if lt rr 0
+    zu = unlink rzb_tmp 0 tl
+    ret RZB_ERR_IO
+  end
+  put rzb_last_recs 0 recs
+  ret RZB_OK
+end
