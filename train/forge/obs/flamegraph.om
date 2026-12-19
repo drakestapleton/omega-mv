@@ -1,0 +1,494 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/obs/flamegraph.om: Pure Seeded OM-2 Collapsed-Stack SVG Flamegraph
+note Renderer & Step/Kernel Timing Profiler (with deterministic test hooks).
+note Library unit (no om2 header, no fn main; prefix fg_fg_ / FG_FG_).
+note Composes after: gpu/tile/sha256_dyn.om ... gpu/tile/omg_strand.om, train/forge/core/strand_io.om.
+
+const FG_FG_OK ulong 0
+const FG_FG_ERR_FULL ulong 1
+const FG_FG_ERR_UNDERFLOW ulong 2
+const FG_FG_ERR_IO ulong 3
+
+const FG_FG_MAX_DEPTH ulong 32
+const FG_FG_MAX_STACKS ulong 512
+const FG_FG_NAME_CAP ulong 4096
+const FG_FG_STACK_CAP ulong 32768
+
+const FG_FG_CLOCK_REAL ulong 0
+const FG_FG_CLOCK_TEST ulong 1
+
+const FG_FG_ST_BEGINS ulong 0
+const FG_FG_ST_ENDS ulong 1
+const FG_FG_ST_MAX_DEPTH ulong 2
+const FG_FG_ST_UNCLOSED ulong 3
+const FG_FG_ST_UNDERFLOWS ulong 4
+const FG_FG_ST_DROPPED ulong 5
+
+text fg_fg_t_svg_1 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""
+text fg_fg_t_svg_2 "\" height=\""
+text fg_fg_t_svg_3 "\" viewBox=\"0 0 "
+text fg_fg_t_svg_4 "\">\n<rect width=\"100%\" height=\"100%\" fill=\"#fff7ed\"/>\n"
+text fg_fg_t_svg_title "<text x=\"12\" y=\"22\" font-family=\"monospace\" font-size=\"14\" font-weight=\"bold\" fill=\"#1c1917\">Omega Forge Flamegraph</text>\n"
+text fg_fg_t_svg_end "</svg>\n"
+text fg_fg_t_g1 "<g><title>"
+text fg_fg_t_g2 " ns)</title><rect x=\""
+text fg_fg_t_g3 "\" y=\""
+text fg_fg_t_g4 "\" width=\""
+text fg_fg_t_g5 "\" height=\""
+text fg_fg_t_g6 "\" fill=\"rgb("
+text fg_fg_t_g7 ")\" rx=\"2\" stroke=\"#ffffff\" stroke-width=\"1\"/>"
+text fg_fg_t_tx1 "<text x=\""
+text fg_fg_t_tx2 "\" y=\""
+text fg_fg_t_tx3 "\" font-family=\"monospace\" font-size=\"11\" fill=\"#1c1917\">"
+text fg_fg_t_tx4 "</text></g>\n"
+text fg_fg_t_g_notx "</g>\n"
+text fg_fg_t_amp "&amp;"
+text fg_fg_t_lt "&lt;"
+text fg_fg_t_gt "&gt;"
+
+note Active call stack: parallel arrays of name_off, name_len, start_ns
+global fg_fg_act_noff ulong 32
+global fg_fg_act_nlen ulong 32
+global fg_fg_act_start ulong 32
+global fg_fg_act_names uchar 4096
+global fg_fg_act_name_len ulong 1
+global fg_fg_depth ulong 1
+
+note Collapsed stack table: off, len, total_ns, call_count (stride 4)
+global fg_fg_tbl ulong 2048
+global fg_fg_stack_buf uchar 32768
+global fg_fg_stack_len ulong 1
+global fg_fg_stack_cnt ulong 1
+global fg_fg_total_ns_acc ulong 1
+global fg_fg_tmp_stack uchar 512
+
+note Test hooks & profiler counters
+global fg_fg_clock_mode ulong 1
+global fg_fg_test_ns ulong 1
+global fg_fg_min_ns ulong 1
+global fg_fg_hook_mask ulong 1
+global fg_fg_stats ulong 6
+
+fn fg_fg_reset to void
+  put fg_fg_act_name_len 0 0
+  put fg_fg_depth 0 0
+  put fg_fg_stack_len 0 0
+  put fg_fg_stack_cnt 0 0
+  put fg_fg_total_ns_acc 0 0
+  put fg_fg_clock_mode 0 FG_FG_CLOCK_REAL
+  put fg_fg_test_ns 0 0
+  put fg_fg_min_ns 0 0
+  put fg_fg_hook_mask 0 1
+  for i ulong 6
+    put fg_fg_stats i 0
+  end
+end
+
+fn fg_fg_set_clock_hook mode ulong fixed_ns ulong to void
+  put fg_fg_clock_mode 0 mode
+  put fg_fg_test_ns 0 fixed_ns
+end
+
+fn fg_fg_advance_clock delta_ns ulong to void
+  put fg_fg_test_ns 0 add get fg_fg_test_ns 0 delta_ns
+end
+
+fn fg_fg_set_min_ns min_ns ulong to void
+  put fg_fg_min_ns 0 min_ns
+end
+
+fn fg_fg_set_hook_mask mask ulong to void
+  put fg_fg_hook_mask 0 mask
+end
+
+fn fg_fg_clock_now to ulong
+  if eq get fg_fg_clock_mode 0 FG_FG_CLOCK_TEST
+    ret get fg_fg_test_ns 0
+  end
+  t = monons
+  if lt t 0
+    ret 0
+  end
+  ret ulong t
+end
+
+fn fg_fg_inc_stat idx ulong to void
+  put fg_fg_stats idx add get fg_fg_stats idx 1
+end
+
+fn fg_fg_get_stats dst edit ulong 6 to void
+  for i ulong 6
+    put dst i get fg_fg_stats i
+  end
+  put dst FG_FG_ST_UNCLOSED get fg_fg_depth 0
+end
+
+fn fg_fg_stack_count to ulong
+  ret get fg_fg_stack_cnt 0
+end
+
+fn fg_fg_total_ns to ulong
+  ret get fg_fg_total_ns_acc 0
+end
+
+fn fg_fg_eq_stack off1 ulong len1 ulong src view uchar * len2 ulong to bool
+  if ne len1 len2
+    ret false
+  end
+  for i ulong len1 bound 512
+    if ne get fg_fg_stack_buf add off1 i get src i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fg_fg_record_span stack view uchar * dur_ns ulong to ulong
+  if eq get fg_fg_hook_mask 0 0
+    fg_fg_inc_stat FG_FG_ST_DROPPED
+    ret FG_FG_OK
+  end
+  if lt dur_ns get fg_fg_min_ns 0
+    fg_fg_inc_stat FG_FG_ST_DROPPED
+    ret FG_FG_OK
+  end
+  slen = len stack
+  if or eq slen 0 gt slen 512
+    ret FG_FG_ERR_FULL
+  end
+  cnt = get fg_fg_stack_cnt 0
+  i = ulong 0
+  while lt i cnt bound 512
+    b = mul i 4
+    if fg_fg_eq_stack get fg_fg_tbl b get fg_fg_tbl add b 1 stack slen
+      put fg_fg_tbl add b 2 add get fg_fg_tbl add b 2 dur_ns
+      put fg_fg_tbl add b 3 add get fg_fg_tbl add b 3 1
+      put fg_fg_total_ns_acc 0 add get fg_fg_total_ns_acc 0 dur_ns
+      ret FG_FG_OK
+    end
+    i = add i 1
+  end
+  if ge cnt FG_FG_MAX_STACKS
+    fg_fg_inc_stat FG_FG_ST_DROPPED
+    ret FG_FG_ERR_FULL
+  end
+  soff = get fg_fg_stack_len 0
+  if gt add soff slen FG_FG_STACK_CAP
+    fg_fg_inc_stat FG_FG_ST_DROPPED
+    ret FG_FG_ERR_FULL
+  end
+  for k ulong slen bound 512
+    put fg_fg_stack_buf add soff k get stack k
+  end
+  put fg_fg_stack_len 0 add soff slen
+  nb = mul cnt 4
+  put fg_fg_tbl nb soff
+  put fg_fg_tbl add nb 1 slen
+  put fg_fg_tbl add nb 2 dur_ns
+  put fg_fg_tbl add nb 3 1
+  put fg_fg_stack_cnt 0 add cnt 1
+  put fg_fg_total_ns_acc 0 add get fg_fg_total_ns_acc 0 dur_ns
+  ret FG_FG_OK
+end
+
+fn fg_fg_begin name view uchar * to ulong
+  d = get fg_fg_depth 0
+  if ge d FG_FG_MAX_DEPTH
+    fg_fg_inc_stat FG_FG_ST_DROPPED
+    ret FG_NONE
+  end
+  nlen = len name
+  noff = get fg_fg_act_name_len 0
+  if gt add noff nlen FG_FG_NAME_CAP
+    fg_fg_inc_stat FG_FG_ST_DROPPED
+    ret FG_NONE
+  end
+  for i ulong nlen bound 512
+    put fg_fg_act_names add noff i get name i
+  end
+  put fg_fg_act_name_len 0 add noff nlen
+  put fg_fg_act_noff d noff
+  put fg_fg_act_nlen d nlen
+  put fg_fg_act_start d fg_fg_clock_now
+  nd = add d 1
+  put fg_fg_depth 0 nd
+  fg_fg_inc_stat FG_FG_ST_BEGINS
+  if gt nd get fg_fg_stats FG_FG_ST_MAX_DEPTH
+    put fg_fg_stats FG_FG_ST_MAX_DEPTH nd
+  end
+  ret d
+end
+
+fn fg_fg_build_active_stack depth ulong dst edit uchar * to ulong
+  p = ulong 0
+  d = ulong 0
+  while le d depth bound 32
+    if gt d 0
+      if lt p len dst
+        put dst p uchar 59
+        p = add p 1
+      end
+    end
+    noff = get fg_fg_act_noff d
+    nlen = get fg_fg_act_nlen d
+    for j ulong nlen bound 256
+      if lt p len dst
+        put dst p get fg_fg_act_names add noff j
+        p = add p 1
+      end
+    end
+    d = add d 1
+  end
+  ret p
+end
+
+fn fg_fg_end to ulong
+  tmp = new uchar 512 0
+  d = get fg_fg_depth 0
+  if eq d 0
+    fg_fg_inc_stat FG_FG_ST_UNDERFLOWS
+    ret FG_NONE
+  end
+  top = sub d 1
+  now_ns = fg_fg_clock_now
+  start_ns = get fg_fg_act_start top
+  dur_ns = ulong 0
+  if ge now_ns start_ns
+    dur_ns = sub now_ns start_ns
+  end
+  tlen = fg_fg_build_active_stack top edit tmp
+  rc = fg_fg_record_span part tmp 0 tlen dur_ns
+  put fg_fg_depth 0 top
+  put fg_fg_act_name_len 0 get fg_fg_act_noff top
+  fg_fg_inc_stat FG_FG_ST_ENDS
+  if ne rc FG_FG_OK
+    ret FG_NONE
+  end
+  ret dur_ns
+end
+
+fn fg_fg_app_bytes dst edit uchar * pos ulong src view uchar * to ulong
+  n = len src
+  cap = len dst
+  p = pos
+  i = ulong 0
+  while lt i n bound 65536
+    if ge p cap
+      ret p
+    end
+    put dst p get src i
+    p = add p 1
+    i = add i 1
+  end
+  ret p
+end
+
+fn fg_fg_app_ch dst edit uchar * pos ulong ch uchar to ulong
+  if lt pos len dst
+    put dst pos ch
+    ret add pos 1
+  end
+  ret pos
+end
+
+fn fg_fg_app_u64 dst edit uchar * pos ulong val ulong to ulong
+  cap = len dst
+  if eq val 0
+    if lt pos cap
+      put dst pos uchar 48
+      ret add pos 1
+    end
+    ret pos
+  end
+  tmp = new uchar 24 0
+  idx = ulong 0
+  v = val
+  while gt v 0 bound 24
+    put tmp idx uchar add 48 rem v 10
+    v = div v 10
+    idx = add idx 1
+  end
+  p = pos
+  while gt idx 0 bound 24
+    if ge p cap
+      ret p
+    end
+    idx = sub idx 1
+    put dst p get tmp idx
+    p = add p 1
+  end
+  ret p
+end
+
+fn fg_fg_app_xml_slice dst edit uchar * pos ulong off ulong slen ulong to ulong
+  p = pos
+  i = ulong 0
+  while lt i slen bound 512
+    c = get fg_fg_stack_buf add off i
+    if eq c uchar 38
+      p = fg_fg_app_bytes dst p view fg_fg_t_amp
+    else
+      if eq c uchar 60
+        p = fg_fg_app_bytes dst p view fg_fg_t_lt
+      else
+        if eq c uchar 62
+          p = fg_fg_app_bytes dst p view fg_fg_t_gt
+        else
+          p = fg_fg_app_ch dst p c
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret p
+end
+
+fn fg_fg_export_collapsed dst edit uchar * to ulong
+  cnt = get fg_fg_stack_cnt 0
+  p = ulong 0
+  i = ulong 0
+  while lt i cnt bound 512
+    b = mul i 4
+    soff = get fg_fg_tbl b
+    slen = get fg_fg_tbl add b 1
+    dur = get fg_fg_tbl add b 2
+    for j ulong slen bound 512
+      p = fg_fg_app_ch dst p get fg_fg_stack_buf add soff j
+    end
+    p = fg_fg_app_ch dst p uchar 32
+    p = fg_fg_app_u64 dst p dur
+    p = fg_fg_app_ch dst p uchar 10
+    i = add i 1
+  end
+  ret p
+end
+
+fn fg_fg_stack_depth_of off ulong slen ulong to ulong
+  d = ulong 1
+  for i ulong slen bound 512
+    if eq get fg_fg_stack_buf add off i uchar 59
+      d = add d 1
+    end
+  end
+  ret d
+end
+
+fn fg_fg_max_depth to ulong
+  cnt = get fg_fg_stack_cnt 0
+  md = ulong 1
+  i = ulong 0
+  while lt i cnt bound 512
+    b = mul i 4
+    d = fg_fg_stack_depth_of get fg_fg_tbl b get fg_fg_tbl add b 1
+    if gt d md
+      md = d
+    end
+    i = add i 1
+  end
+  ret md
+end
+
+fn fg_fg_leaf_off off ulong slen ulong to ulong
+  last = off
+  for i ulong slen bound 512
+    if eq get fg_fg_stack_buf add off i uchar 59
+      last = add add off i 1
+    end
+  end
+  ret last
+end
+
+fn fg_fg_emit_color dst edit uchar * pos ulong idx ulong to ulong
+  p = fg_fg_app_u64 dst pos add 205 rem mul add idx 37 13 50
+  p = fg_fg_app_ch dst p uchar 44
+  p = fg_fg_app_u64 dst p add 90 rem mul add idx 53 29 120
+  p = fg_fg_app_ch dst p uchar 44
+  p = fg_fg_app_u64 dst p add 40 rem mul add idx 19 7 40
+  ret p
+end
+
+fn fg_fg_emit_frame dst edit uchar * pos ulong idx ulong geom view ulong 4 to ulong
+  note geom[0]=x, geom[1]=y, geom[2]=w, geom[3]=frame_h
+  b = mul idx 4
+  soff = get fg_fg_tbl b
+  slen = get fg_fg_tbl add b 1
+  loff = fg_fg_leaf_off soff slen
+  llen = sub add soff slen loff
+  p = fg_fg_app_bytes dst pos view fg_fg_t_g1
+  p = fg_fg_app_xml_slice dst p loff llen
+  p = fg_fg_app_ch dst p uchar 32
+  p = fg_fg_app_ch dst p uchar 40
+  p = fg_fg_app_u64 dst p get fg_fg_tbl add b 2
+  p = fg_fg_app_bytes dst p view fg_fg_t_g2
+  p = fg_fg_app_u64 dst p get geom 0
+  p = fg_fg_app_bytes dst p view fg_fg_t_g3
+  p = fg_fg_app_u64 dst p get geom 1
+  p = fg_fg_app_bytes dst p view fg_fg_t_g4
+  p = fg_fg_app_u64 dst p get geom 2
+  p = fg_fg_app_bytes dst p view fg_fg_t_g5
+  p = fg_fg_app_u64 dst p get geom 3
+  p = fg_fg_app_bytes dst p view fg_fg_t_g6
+  p = fg_fg_emit_color dst p idx
+  p = fg_fg_app_bytes dst p view fg_fg_t_g7
+  if ge get geom 2 48
+    p = fg_fg_app_bytes dst p view fg_fg_t_tx1
+    p = fg_fg_app_u64 dst p add get geom 0 4
+    p = fg_fg_app_bytes dst p view fg_fg_t_tx2
+    p = fg_fg_app_u64 dst p add get geom 1 13
+    p = fg_fg_app_bytes dst p view fg_fg_t_tx3
+    p = fg_fg_app_xml_slice dst p loff llen
+    p = fg_fg_app_bytes dst p view fg_fg_t_tx4
+  else
+    p = fg_fg_app_bytes dst p view fg_fg_t_g_notx
+  end
+  ret p
+end
+
+fn fg_fg_render_svg_hdr dst edit uchar * svg_w ulong svg_h ulong to ulong
+  p = fg_fg_app_bytes dst 0 view fg_fg_t_svg_1
+  p = fg_fg_app_u64 dst p svg_w
+  p = fg_fg_app_bytes dst p view fg_fg_t_svg_2
+  p = fg_fg_app_u64 dst p svg_h
+  p = fg_fg_app_bytes dst p view fg_fg_t_svg_3
+  p = fg_fg_app_u64 dst p svg_w
+  p = fg_fg_app_ch dst p uchar 32
+  p = fg_fg_app_u64 dst p svg_h
+  p = fg_fg_app_bytes dst p view fg_fg_t_svg_4
+  p = fg_fg_app_bytes dst p view fg_fg_t_svg_title
+  ret p
+end
+
+fn fg_fg_render_svg dst edit uchar * width ulong frame_h ulong to ulong
+  fh = frame_h
+  if lt fh 16
+    fh = 18
+  end
+  svg_w = width
+  if lt svg_w 200
+    svg_w = 1000
+  end
+  svg_h = add 48 mul fg_fg_max_depth add fh 2
+  p = fg_fg_render_svg_hdr dst svg_w svg_h
+  tot = get fg_fg_total_ns_acc 0
+  if eq tot 0
+    tot = 1
+  end
+  x_cur = ulong 12
+  geom = new ulong 4 0
+  i = ulong 0
+  while lt i get fg_fg_stack_cnt 0 bound 512
+    fw = div mul get fg_fg_tbl add mul i 4 2 sub svg_w 24 tot
+    if eq fw 0
+      fw = 2
+    end
+    put geom 0 x_cur
+    put geom 1 sub sub svg_h 12 mul fg_fg_stack_depth_of get fg_fg_tbl mul i 4 get fg_fg_tbl add mul i 4 1 add fh 2
+    put geom 2 fw
+    put geom 3 fh
+    p = fg_fg_emit_frame dst p i view geom
+    x_cur = add x_cur fw
+    i = add i 1
+  end
+  p = fg_fg_app_bytes dst p view fg_fg_t_svg_end
+  ret p
+end

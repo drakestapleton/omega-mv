@@ -1,0 +1,688 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/obs/event_log.om: Pure Seeded OM-2 Forge Observability Event Log,
+note WandB/TensorBoard Offline Run Exporter, and OMTR01 Binary Trace Emitter.
+note Library unit (no om2 header, no fn main; prefix fg_ev_ / FG_EV_).
+note Composes after: gpu/tile/sha256_dyn.om ... gpu/tile/omg_strand.om, train/forge/core/strand_io.om.
+
+const FG_EV_OK ulong 0
+const FG_EV_ERR_FULL ulong 1
+const FG_EV_ERR_PARAM ulong 2
+const FG_EV_ERR_IO ulong 3
+const FG_EV_TAMPER_RC ulong 61
+
+const FG_EV_MAX_EVENTS ulong 1024
+const FG_EV_STR_CAP ulong 32768
+const FG_EV_STRIDE ulong 8
+
+const FG_EV_KIND_STEP ulong 1
+const FG_EV_KIND_EVAL ulong 2
+const FG_EV_KIND_CKPT ulong 3
+const FG_EV_KIND_PROFILE ulong 4
+const FG_EV_KIND_ALERT ulong 5
+const FG_EV_KIND_PROOF ulong 6
+
+note Event table layout (stride 8 ulongs per event):
+note   0: seq, 1: ts_ns, 2: step, 3: kind, 4: key_off, 5: key_len, 6: val_bits, 7: flags_aux
+note   flags_aux: bit 0 = is_int, bits 8..63 = aux_u64
+
+const FG_EV_F_SEQ ulong 0
+const FG_EV_F_TS ulong 1
+const FG_EV_F_STEP ulong 2
+const FG_EV_F_KIND ulong 3
+const FG_EV_F_KOFF ulong 4
+const FG_EV_F_KLEN ulong 5
+const FG_EV_F_VAL ulong 6
+const FG_EV_F_AUX ulong 7
+
+const FG_EV_OMTR_HDR ulong 24
+const FG_EV_OMTR_REC ulong 24
+const FG_EV_OMTR_FTR ulong 24
+
+text fg_ev_t_k_step "step"
+text fg_ev_t_k_eval "eval"
+text fg_ev_t_k_ckpt "ckpt"
+text fg_ev_t_k_prof "profile"
+text fg_ev_t_k_alert "alert"
+text fg_ev_t_k_proof "proof"
+text fg_ev_t_k_unk "unknown"
+
+text fg_ev_t_j1 "{\"seq\":"
+text fg_ev_t_j2 ",\"ts_ns\":"
+text fg_ev_t_j3 ",\"step\":"
+text fg_ev_t_j4 ",\"kind\":\""
+text fg_ev_t_j5 "\",\"key\":\""
+text fg_ev_t_j6 "\",\"val\":"
+text fg_ev_t_j7 ",\"aux\":"
+text fg_ev_t_j8 "}\n"
+
+text fg_ev_t_wb1 "{\"_step\":"
+text fg_ev_t_wb2 ",\"_runtime\":"
+text fg_ev_t_wb3 ",\"run_id\":\""
+text fg_ev_t_wb4 "\",\"metrics\":{"
+text fg_ev_t_wb5 "}}\n"
+text fg_ev_t_wb_h1 "{\"_step\":"
+text fg_ev_t_wb_h2 ",\"_timestamp\":"
+text fg_ev_t_wb_h3 ",\""
+text fg_ev_t_wb_h4 "\":"
+
+text fg_ev_t_omtr_magic "OMTR01"
+text fg_ev_t_omtr_end "OMTR01EN"
+
+global fg_ev_tbl ulong 8192
+global fg_ev_strs uchar 32768
+global fg_ev_run_id uchar 128
+global fg_ev_run_len ulong 1
+global fg_ev_cnt ulong 1
+global fg_ev_str_len ulong 1
+global fg_ev_seq ulong 1
+global fg_ev_io_buf uchar 65536
+
+fn fg_ev_reset to void
+  put fg_ev_cnt 0 0
+  put fg_ev_str_len 0 0
+  put fg_ev_seq 0 0
+  put fg_ev_run_len 0 0
+end
+
+fn fg_ev_set_run run_id view uchar * to void
+  n = len run_id
+  if gt n 128
+    n = 128
+  end
+  for i ulong n bound 128
+    put fg_ev_run_id i get run_id i
+  end
+  put fg_ev_run_len 0 n
+end
+
+fn fg_ev_count to ulong
+  ret get fg_ev_cnt 0
+end
+
+fn fg_ev_intern_key key view uchar * to ulong
+  n = len key
+  cur = get fg_ev_str_len 0
+  if gt add cur n FG_EV_STR_CAP
+    ret FG_NONE
+  end
+  for i ulong n bound 4096
+    put fg_ev_strs add cur i get key i
+  end
+  put fg_ev_str_len 0 add cur n
+  ret cur
+end
+
+fn fg_ev_push_raw step ulong kind ulong koff ulong klen ulong vbits ulong aux_pk ulong to ulong
+  idx = get fg_ev_cnt 0
+  if ge idx FG_EV_MAX_EVENTS
+    ret FG_NONE
+  end
+  s = get fg_ev_seq 0
+  put fg_ev_seq 0 add s 1
+  base = mul idx FG_EV_STRIDE
+  put fg_ev_tbl add base FG_EV_F_SEQ s
+  put fg_ev_tbl add base FG_EV_F_STEP step
+  put fg_ev_tbl add base FG_EV_F_KIND kind
+  put fg_ev_tbl add base FG_EV_F_KOFF koff
+  put fg_ev_tbl add base FG_EV_F_KLEN klen
+  put fg_ev_tbl add base FG_EV_F_VAL vbits
+  put fg_ev_tbl add base FG_EV_F_AUX aux_pk
+  put fg_ev_cnt 0 add idx 1
+  ret idx
+end
+
+fn fg_ev_set_ts idx ulong ts_ns ulong to void
+  if lt idx get fg_ev_cnt 0
+    base = mul idx FG_EV_STRIDE
+    put fg_ev_tbl add base FG_EV_F_TS ts_ns
+  end
+end
+
+fn fg_ev_log_f64 step ulong kind ulong key view uchar * val f64 to ulong
+  klen = len key
+  if eq klen 0
+    ret FG_NONE
+  end
+  koff = fg_ev_intern_key key
+  if eq koff FG_NONE
+    ret FG_NONE
+  end
+  vbits = bitcast ulong val
+  idx = fg_ev_push_raw step kind koff klen vbits 0
+  if ne idx FG_NONE
+    ts = monons
+    if lt ts 0
+      ts = 0
+    end
+    fg_ev_set_ts idx ulong ts
+  end
+  ret idx
+end
+
+fn fg_ev_log_u64 step ulong kind ulong key view uchar * val ulong to ulong
+  klen = len key
+  if eq klen 0
+    ret FG_NONE
+  end
+  koff = fg_ev_intern_key key
+  if eq koff FG_NONE
+    ret FG_NONE
+  end
+  idx = fg_ev_push_raw step kind koff klen val 1
+  if ne idx FG_NONE
+    ts = monons
+    if lt ts 0
+      ts = 0
+    end
+    fg_ev_set_ts idx ulong ts
+  end
+  ret idx
+end
+
+fn fg_ev_log_span step ulong kind ulong key view uchar * dur_ns ulong to ulong
+  klen = len key
+  if eq klen 0
+    ret FG_NONE
+  end
+  koff = fg_ev_intern_key key
+  if eq koff FG_NONE
+    ret FG_NONE
+  end
+  apk = or 1 shl dur_ns 8
+  idx = fg_ev_push_raw step kind koff klen dur_ns apk
+  if ne idx FG_NONE
+    ts = monons
+    if lt ts 0
+      ts = 0
+    end
+    fg_ev_set_ts idx ulong ts
+  end
+  ret idx
+end
+
+fn fg_ev_app_bytes dst edit uchar * pos ulong src view uchar * to ulong
+  n = len src
+  cap = len dst
+  p = pos
+  i = ulong 0
+  while lt i n bound 65536
+    if ge p cap
+      ret p
+    end
+    put dst p get src i
+    p = add p 1
+    i = add i 1
+  end
+  ret p
+end
+
+fn fg_ev_app_ch dst edit uchar * pos ulong ch uchar to ulong
+  if lt pos len dst
+    put dst pos ch
+    ret add pos 1
+  end
+  ret pos
+end
+
+fn fg_ev_app_u64 dst edit uchar * pos ulong val ulong to ulong
+  cap = len dst
+  if eq val 0
+    if lt pos cap
+      put dst pos uchar 48
+      ret add pos 1
+    end
+    ret pos
+  end
+  tmp = new uchar 24 0
+  idx = ulong 0
+  v = val
+  while gt v 0 bound 24
+    put tmp idx uchar add 48 rem v 10
+    v = div v 10
+    idx = add idx 1
+  end
+  p = pos
+  while gt idx 0 bound 24
+    if ge p cap
+      ret p
+    end
+    idx = sub idx 1
+    put dst p get tmp idx
+    p = add p 1
+  end
+  ret p
+end
+
+fn fg_ev_app_f64 dst edit uchar * pos ulong x f64 to ulong
+  p = pos
+  v = x
+  if lt v 0.0f64
+    p = fg_ev_app_ch dst p uchar 45
+    v = sub 0.0f64 v
+  end
+  scaled = ulong add mul v 1000000.0f64 0.5f64
+  whole = div scaled 1000000
+  frac = rem scaled 1000000
+  p = fg_ev_app_u64 dst p whole
+  p = fg_ev_app_ch dst p uchar 46
+  d5 = rem div frac 100000 10
+  d4 = rem div frac 10000 10
+  d3 = rem div frac 1000 10
+  d2 = rem div frac 100 10
+  d1 = rem div frac 10 10
+  d0 = rem frac 10
+  p = fg_ev_app_ch dst p uchar add 48 d5
+  p = fg_ev_app_ch dst p uchar add 48 d4
+  p = fg_ev_app_ch dst p uchar add 48 d3
+  p = fg_ev_app_ch dst p uchar add 48 d2
+  p = fg_ev_app_ch dst p uchar add 48 d1
+  p = fg_ev_app_ch dst p uchar add 48 d0
+  ret p
+end
+
+fn fg_ev_app_esc_str dst edit uchar * pos ulong off ulong slen ulong to ulong
+  cap = len dst
+  p = pos
+  i = ulong 0
+  while lt i slen bound 4096
+    c = get fg_ev_strs add off i
+    if or eq c uchar 34 eq c uchar 92
+      p = fg_ev_app_ch dst p uchar 92
+    end
+    if ge p cap
+      ret p
+    end
+    put dst p c
+    p = add p 1
+    i = add i 1
+  end
+  ret p
+end
+
+fn fg_ev_app_kind dst edit uchar * pos ulong kind ulong to ulong
+  if eq kind FG_EV_KIND_STEP
+    ret fg_ev_app_bytes dst pos view fg_ev_t_k_step
+  end
+  if eq kind FG_EV_KIND_EVAL
+    ret fg_ev_app_bytes dst pos view fg_ev_t_k_eval
+  end
+  if eq kind FG_EV_KIND_CKPT
+    ret fg_ev_app_bytes dst pos view fg_ev_t_k_ckpt
+  end
+  if eq kind FG_EV_KIND_PROFILE
+    ret fg_ev_app_bytes dst pos view fg_ev_t_k_prof
+  end
+  if eq kind FG_EV_KIND_ALERT
+    ret fg_ev_app_bytes dst pos view fg_ev_t_k_alert
+  end
+  if eq kind FG_EV_KIND_PROOF
+    ret fg_ev_app_bytes dst pos view fg_ev_t_k_proof
+  end
+  ret fg_ev_app_bytes dst pos view fg_ev_t_k_unk
+end
+
+fn fg_ev_app_val dst edit uchar * pos ulong base ulong to ulong
+  vbits = get fg_ev_tbl add base FG_EV_F_VAL
+  apk = get fg_ev_tbl add base FG_EV_F_AUX
+  if eq and apk 1 1
+    ret fg_ev_app_u64 dst pos vbits
+  end
+  ret fg_ev_app_f64 dst pos bitcast f64 vbits
+end
+
+fn fg_ev_export_jsonl dst edit uchar * to ulong
+  cnt = get fg_ev_cnt 0
+  p = ulong 0
+  i = ulong 0
+  while lt i cnt bound 1024
+    base = mul i FG_EV_STRIDE
+    p = fg_ev_app_bytes dst p view fg_ev_t_j1
+    p = fg_ev_app_u64 dst p get fg_ev_tbl add base FG_EV_F_SEQ
+    p = fg_ev_app_bytes dst p view fg_ev_t_j2
+    p = fg_ev_app_u64 dst p get fg_ev_tbl add base FG_EV_F_TS
+    p = fg_ev_app_bytes dst p view fg_ev_t_j3
+    p = fg_ev_app_u64 dst p get fg_ev_tbl add base FG_EV_F_STEP
+    p = fg_ev_app_bytes dst p view fg_ev_t_j4
+    p = fg_ev_app_kind dst p get fg_ev_tbl add base FG_EV_F_KIND
+    p = fg_ev_app_bytes dst p view fg_ev_t_j5
+    p = fg_ev_app_esc_str dst p get fg_ev_tbl add base FG_EV_F_KOFF get fg_ev_tbl add base FG_EV_F_KLEN
+    p = fg_ev_app_bytes dst p view fg_ev_t_j6
+    p = fg_ev_app_val dst p base
+    p = fg_ev_app_bytes dst p view fg_ev_t_j7
+    p = fg_ev_app_u64 dst p shr get fg_ev_tbl add base FG_EV_F_AUX 8
+    p = fg_ev_app_bytes dst p view fg_ev_t_j8
+    i = add i 1
+  end
+  ret p
+end
+
+fn fg_ev_export_wandb_history dst edit uchar * to ulong
+  cnt = get fg_ev_cnt 0
+  p = ulong 0
+  i = ulong 0
+  while lt i cnt bound 1024
+    base = mul i FG_EV_STRIDE
+    p = fg_ev_app_bytes dst p view fg_ev_t_wb_h1
+    p = fg_ev_app_u64 dst p get fg_ev_tbl add base FG_EV_F_STEP
+    p = fg_ev_app_bytes dst p view fg_ev_t_wb_h2
+    p = fg_ev_app_u64 dst p get fg_ev_tbl add base FG_EV_F_TS
+    p = fg_ev_app_bytes dst p view fg_ev_t_wb_h3
+    p = fg_ev_app_esc_str dst p get fg_ev_tbl add base FG_EV_F_KOFF get fg_ev_tbl add base FG_EV_F_KLEN
+    p = fg_ev_app_bytes dst p view fg_ev_t_wb_h4
+    p = fg_ev_app_val dst p base
+    p = fg_ev_app_ch dst p uchar 125
+    p = fg_ev_app_ch dst p uchar 10
+    i = add i 1
+  end
+  ret p
+end
+
+fn fg_ev_keys_eq off1 ulong len1 ulong off2 ulong len2 ulong to bool
+  if ne len1 len2
+    ret false
+  end
+  for i ulong len1 bound 4096
+    if ne get fg_ev_strs add off1 i get fg_ev_strs add off2 i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fg_ev_is_last_for_key idx ulong to bool
+  cnt = get fg_ev_cnt 0
+  b1 = mul idx FG_EV_STRIDE
+  off1 = get fg_ev_tbl add b1 FG_EV_F_KOFF
+  len1 = get fg_ev_tbl add b1 FG_EV_F_KLEN
+  j = add idx 1
+  while lt j cnt bound 1024
+    b2 = mul j FG_EV_STRIDE
+    if fg_ev_keys_eq off1 len1 get fg_ev_tbl add b2 FG_EV_F_KOFF get fg_ev_tbl add b2 FG_EV_F_KLEN
+      ret false
+    end
+    j = add j 1
+  end
+  ret true
+end
+
+fn fg_ev_export_wandb_summary dst edit uchar * to ulong
+  cnt = get fg_ev_cnt 0
+  last_step = ulong 0
+  rt_ns = ulong 0
+  if gt cnt 0
+    lb = mul sub cnt 1 FG_EV_STRIDE
+    last_step = get fg_ev_tbl add lb FG_EV_F_STEP
+    t0 = get fg_ev_tbl FG_EV_F_TS
+    t1 = get fg_ev_tbl add lb FG_EV_F_TS
+    if ge t1 t0
+      rt_ns = sub t1 t0
+    end
+  end
+  p = fg_ev_app_bytes dst 0 view fg_ev_t_wb1
+  p = fg_ev_app_u64 dst p last_step
+  p = fg_ev_app_bytes dst p view fg_ev_t_wb2
+  p = fg_ev_app_u64 dst p rt_ns
+  p = fg_ev_app_bytes dst p view fg_ev_t_wb3
+  rlen = get fg_ev_run_len 0
+  for ri ulong rlen bound 128
+    p = fg_ev_app_ch dst p get fg_ev_run_id ri
+  end
+  p = fg_ev_app_bytes dst p view fg_ev_t_wb4
+  first = true
+  i = ulong 0
+  while lt i cnt bound 1024
+    if fg_ev_is_last_for_key i
+      if not first
+        p = fg_ev_app_ch dst p uchar 44
+      end
+      first = false
+      b = mul i FG_EV_STRIDE
+      p = fg_ev_app_ch dst p uchar 34
+      p = fg_ev_app_esc_str dst p get fg_ev_tbl add b FG_EV_F_KOFF get fg_ev_tbl add b FG_EV_F_KLEN
+      p = fg_ev_app_bytes dst p view fg_ev_t_wb_h4
+      p = fg_ev_app_val dst p b
+    end
+    i = add i 1
+  end
+  p = fg_ev_app_bytes dst p view fg_ev_t_wb5
+  ret p
+end
+
+fn fg_ev_crc32c_slice buf view uchar * start ulong cnt ulong to uint
+  omgs_crc32c_init
+  crc = uint 4294967295
+  i = ulong 0
+  while lt i cnt bound 65536
+    b = uint get buf add start i
+    idx = and xor crc b 255
+    crc = xor shr crc 8 get omgs_crc_tbl idx
+    i = add i 1
+  end
+  ret xor crc 4294967295
+end
+
+fn fg_ev_masked_crc32c buf view uchar * start ulong cnt ulong to uint
+  c = fg_ev_crc32c_slice buf start cnt
+  rot = or shr c 15 shl c 17
+  ret add rot uint 2726488792
+end
+
+fn fg_ev_put_u32_le dst edit uchar * pos ulong v ulong to ulong
+  cap = len dst
+  if gt add pos 4 cap
+    ret pos
+  end
+  put dst pos uchar and v 255
+  put dst add pos 1 uchar and shr v 8 255
+  put dst add pos 2 uchar and shr v 16 255
+  put dst add pos 3 uchar and shr v 24 255
+  ret add pos 4
+end
+
+fn fg_ev_put_u64_le dst edit uchar * pos ulong v ulong to ulong
+  p = fg_ev_put_u32_le dst pos and v 4294967295
+  ret fg_ev_put_u32_le dst p shr v 32
+end
+
+fn fg_ev_get_u32_le buf view uchar * pos ulong to ulong
+  b0 = ulong get buf pos
+  b1 = ulong get buf add pos 1
+  b2 = ulong get buf add pos 2
+  b3 = ulong get buf add pos 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn fg_ev_get_u64_le buf view uchar * pos ulong to ulong
+  lo = fg_ev_get_u32_le buf pos
+  hi = fg_ev_get_u32_le buf add pos 4
+  ret or lo shl hi 32
+end
+
+fn fg_ev_pb_varint dst edit uchar * pos ulong v ulong to ulong
+  cap = len dst
+  p = pos
+  x = v
+  while true bound 16
+    if ge p cap
+      ret p
+    end
+    b = and x 127
+    x = shr x 7
+    if gt x 0
+      put dst p uchar or b 128
+      p = add p 1
+    else
+      put dst p uchar b
+      ret add p 1
+    end
+  end
+  ret p
+end
+
+fn fg_ev_encode_tf_event base ulong pay edit uchar * to ulong
+  note Protobuf Event: field 1 wall_time(f64), field 2 step(int64), field 5 summary{value{tag,simple_value}}
+  klen = get fg_ev_tbl add base FG_EV_F_KLEN
+  koff = get fg_ev_tbl add base FG_EV_F_KOFF
+  if gt klen 120
+    klen = 120
+  end
+  val_len = add add 2 klen 5
+  sum_len = add 2 val_len
+  p = fg_ev_app_ch pay 0 uchar 9
+  ts_s = div f64 get fg_ev_tbl add base FG_EV_F_TS 1000000000.0f64
+  p = fg_ev_put_u64_le pay p bitcast ulong ts_s
+  p = fg_ev_app_ch pay p uchar 16
+  p = fg_ev_pb_varint pay p get fg_ev_tbl add base FG_EV_F_STEP
+  p = fg_ev_app_ch pay p uchar 42
+  p = fg_ev_pb_varint pay p sum_len
+  p = fg_ev_app_ch pay p uchar 10
+  p = fg_ev_pb_varint pay p val_len
+  p = fg_ev_app_ch pay p uchar 10
+  p = fg_ev_pb_varint pay p klen
+  for ki ulong klen bound 128
+    p = fg_ev_app_ch pay p get fg_ev_strs add koff ki
+  end
+  p = fg_ev_app_ch pay p uchar 21
+  vbits = get fg_ev_tbl add base FG_EV_F_VAL
+  fv = f32 0.0f64
+  if eq and get fg_ev_tbl add base FG_EV_F_AUX 1 1
+    fv = f32 vbits
+  else
+    fv = f32 bitcast f64 vbits
+  end
+  p = fg_ev_put_u32_le pay p ulong bitcast uint fv
+  ret p
+end
+
+fn fg_ev_export_tfevents dst edit uchar * to ulong
+  pay = new uchar 256 0
+  lenbuf = new uchar 8 0
+  cnt = get fg_ev_cnt 0
+  p = ulong 0
+  i = ulong 0
+  while lt i cnt bound 1024
+    base = mul i FG_EV_STRIDE
+    plen = fg_ev_encode_tf_event base edit pay
+    r = fg_ev_put_u64_le edit lenbuf 0 plen
+    lcrc = fg_ev_masked_crc32c view lenbuf 0 8
+    pcrc = fg_ev_masked_crc32c view pay 0 plen
+    p = fg_ev_put_u64_le dst p plen
+    p = fg_ev_put_u32_le dst p ulong lcrc
+    for j ulong plen bound 256
+      p = fg_ev_app_ch dst p get pay j
+    end
+    p = fg_ev_put_u32_le dst p ulong pcrc
+    i = add i 1
+  end
+  ret p
+end
+
+fn fg_ev_fnv1a buf view uchar * n ulong to ulong
+  h = ulong 14695981039346656037
+  i = ulong 0
+  while lt i n bound 65536
+    h = xor h ulong get buf i
+    h = mul h 1099511628211
+    i = add i 1
+  end
+  ret h
+end
+
+fn fg_ev_export_omtr01 dst edit uchar * to ulong
+  cnt = get fg_ev_cnt 0
+  need = add add FG_EV_OMTR_HDR mul cnt FG_EV_OMTR_REC FG_EV_OMTR_FTR
+  if gt need len dst
+    ret 0
+  end
+  p = fg_ev_app_bytes dst 0 view fg_ev_t_omtr_magic
+  put dst p uchar 1
+  put dst add p 1 uchar 0
+  p = add p 2
+  p = fg_ev_put_u32_le dst p cnt
+  p = fg_ev_put_u32_le dst p 0
+  t0 = ulong 0
+  if gt cnt 0
+    t0 = get fg_ev_tbl FG_EV_F_TS
+  end
+  p = fg_ev_put_u64_le dst p t0
+  i = ulong 0
+  while lt i cnt bound 1024
+    b = mul i FG_EV_STRIDE
+    p = fg_ev_put_u32_le dst p get fg_ev_tbl add b FG_EV_F_SEQ
+    p = fg_ev_put_u32_le dst p get fg_ev_tbl add b FG_EV_F_KIND
+    p = fg_ev_put_u32_le dst p get fg_ev_tbl add b FG_EV_F_STEP
+    p = fg_ev_put_u32_le dst p shr get fg_ev_tbl add b FG_EV_F_AUX 8
+    p = fg_ev_put_u64_le dst p get fg_ev_tbl add b FG_EV_F_VAL
+    i = add i 1
+  end
+  body_len = p
+  h = fg_ev_fnv1a view dst body_len
+  p = fg_ev_put_u64_le dst p h
+  p = fg_ev_put_u64_le dst p need
+  p = fg_ev_app_bytes dst p view fg_ev_t_omtr_end
+  ret p
+end
+
+fn fg_ev_verify_omtr01 buf view uchar * blen ulong to ulong
+  if lt blen add FG_EV_OMTR_HDR FG_EV_OMTR_FTR
+    ret FG_EV_TAMPER_RC
+  end
+  for i ulong 6
+    if ne get buf i get fg_ev_t_omtr_magic i
+      ret FG_EV_TAMPER_RC
+    end
+  end
+  cnt = fg_ev_get_u32_le buf 8
+  expect = add add FG_EV_OMTR_HDR mul cnt FG_EV_OMTR_REC FG_EV_OMTR_FTR
+  if ne blen expect
+    ret FG_EV_TAMPER_RC
+  end
+  body_len = sub blen FG_EV_OMTR_FTR
+  h_got = fg_ev_get_u64_le buf body_len
+  h_exp = fg_ev_fnv1a buf body_len
+  if ne h_got h_exp
+    ret FG_EV_TAMPER_RC
+  end
+  if ne fg_ev_get_u64_le buf add body_len 8 blen
+    ret FG_EV_TAMPER_RC
+  end
+  for j ulong 8
+    if ne get buf add add body_len 16 j get fg_ev_t_omtr_end j
+      ret FG_EV_TAMPER_RC
+    end
+  end
+  ret FG_EV_OK
+end
+
+fn fg_ev_write_buf path view uchar * src view uchar * n ulong to ulong
+  fd = fopen path 0 len path 577 420
+  if lt fd 0
+    ret FG_EV_ERR_IO
+  end
+  pos = ulong 0
+  while lt pos n bound 65536
+    w = write int fd src pos sub n pos
+    if le w 0
+      r = fclose int fd
+      ret FG_EV_ERR_IO
+    end
+    pos = add pos ulong w
+  end
+  r = fclose int fd
+  ret FG_EV_OK
+end
+
+fn fg_ev_write_jsonl path view uchar * to ulong
+  buf = new uchar 65536 0
+  n = fg_ev_export_jsonl edit buf
+  ret fg_ev_write_buf path view buf n
+end
+
+fn fg_ev_write_omtr01 path view uchar * to ulong
+  buf = new uchar 65536 0
+  n = fg_ev_export_omtr01 edit buf
+  if eq n 0
+    ret FG_EV_ERR_FULL
+  end
+  ret fg_ev_write_buf path view buf n
+end
