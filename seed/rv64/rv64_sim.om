@@ -1,0 +1,725 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/rv64/rv64_sim.om: Standalone Pure Seeded OM-2 RV64IM ELF64 Validator & Reference Interpreter.
+note Usage: rv64_sim <elf_path>
+note Validates static Linux ELF64 EM_RISCV=243 (0x00f3) with strict W^X (p_flags=5, no PF_W|PF_X)
+note and executes RV64IM instructions (including ecall a7=93/94 exit status).
+note Exit codes: guest exit code (0..255) on clean ecall exit; 90=usage/IO, 91=bad ELF/W^X, 92=fault/illegal, 93=step limit.
+om2
+
+const SIM_STACK_BASE ulong 0x7ff00000
+const SIM_STACK_SIZE ulong 65536
+const SIM_MAX_STEPS ulong 5000000
+
+const SIM_ERR_IO int 90
+const SIM_ERR_ELF int 91
+const SIM_ERR_FAULT int 92
+const SIM_ERR_LIMIT int 93
+
+global sim_elf uchar *
+global sim_elf_len ulong 1
+global sim_stack uchar 65536
+global sim_x ulong 32
+global sim_arg uchar 4096
+global sim_rbuf uchar 65536
+
+note [0]=entry [1]=code_vaddr [2]=code_off [3]=code_filesz [4]=pc [5]=next_pc [6]=fault [7]=halted [8]=exit_code
+global sim_st ulong 16
+
+text sim_e_use "rv64_sim: usage: rv64_sim <elf_path>\n"
+text sim_e_io "rv64_sim: cannot read ELF file\n"
+text sim_e_elf "rv64_sim: invalid ELF64 EM_RISCV or W^X header\n"
+text sim_e_fault "rv64_sim: execution fault or illegal RV64IM instruction\n"
+text sim_e_limit "rv64_sim: step limit exceeded\n"
+
+fn sim_fail u_code int u_msg view uchar * to void
+  u_k = write 2 u_msg 0 len u_msg
+  exit u_code
+end
+
+fn sim_ens_elf u_need ulong to void
+  u_cur = len sim_elf
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 16384
+    u_nc = ulong 16384
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge sim_elf u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn sim_rd16 u_off ulong to ulong
+  u_a = ulong get sim_elf u_off
+  u_b = ulong get sim_elf add u_off 1
+  ret or u_a shl u_b 8
+end
+
+fn sim_rd32 u_off ulong to ulong
+  u_a = sim_rd16 u_off
+  u_b = sim_rd16 add u_off 2
+  ret or u_a shl u_b 16
+end
+
+fn sim_rd64 u_off ulong to ulong
+  u_a = sim_rd32 u_off
+  u_b = sim_rd32 add u_off 4
+  ret or u_a shl u_b 32
+end
+
+fn sim_sext u_v ulong u_bits ulong to ulong
+  u_sh = sub 64 u_bits
+  u_s = shl u_v u_sh
+  ret bitcast ulong shr bitcast long u_s u_sh
+end
+
+fn sim_load_file to void
+  if ne argcnt 2
+    sim_fail SIM_ERR_IO sim_e_use
+  end
+  u_al = argread 1 sim_arg 0 4095
+  if le u_al 0
+    sim_fail SIM_ERR_IO sim_e_use
+  end
+  u_fd = fopen sim_arg 0 ulong u_al 0 0
+  if lt u_fd 0
+    sim_fail SIM_ERR_IO sim_e_io
+  end
+  u_tot = ulong 0
+  while lt u_tot 4194304 bound 256
+    u_n = read int u_fd sim_rbuf 0 65536
+    if lt u_n 0
+      u_z = fclose int u_fd
+      sim_fail SIM_ERR_IO sim_e_io
+    end
+    if eq u_n 0
+      break
+    end
+    sim_ens_elf add u_tot ulong u_n
+    for u_i ulong ulong u_n bound 65536
+      put sim_elf add u_tot u_i get sim_rbuf u_i
+    end
+    u_tot = add u_tot ulong u_n
+  end
+  u_z = fclose int u_fd
+  put sim_elf_len 0 u_tot
+end
+
+fn sim_validate_elf to void
+  u_n = get sim_elf_len 0
+  if lt u_n 120
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if ne sim_rd32 0 0x464c457f
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if ne ulong get sim_elf 4 2
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if ne ulong get sim_elf 5 1
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if ne ulong get sim_elf 6 1
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if ne sim_rd16 16 2
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if ne sim_rd16 18 243
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if ne sim_rd32 20 1
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  u_ent = sim_rd64 24
+  u_phoff = sim_rd64 32
+  if ne sim_rd16 52 64
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if ne sim_rd16 54 56
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  u_phnum = sim_rd16 56
+  if or eq u_phnum 0 gt u_phnum 64
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if gt u_phoff u_n
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if gt mul u_phnum 56 sub u_n u_phoff
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  u_found = false
+  for u_i ulong u_phnum bound 64
+    u_p = add u_phoff mul u_i 56
+    u_pt = sim_rd32 u_p
+    if eq u_pt 1
+      u_pf = sim_rd32 add u_p 4
+      note Strict W^X: refuse any PT_LOAD with both PF_W (2) and PF_X (1)
+      if eq and u_pf 3 3
+        sim_fail SIM_ERR_ELF sim_e_elf
+      end
+      u_poff = sim_rd64 add u_p 8
+      u_pv = sim_rd64 add u_p 16
+      u_pfsz = sim_rd64 add u_p 32
+      if gt u_poff u_n
+        sim_fail SIM_ERR_ELF sim_e_elf
+      end
+      if gt u_pfsz sub u_n u_poff
+        sim_fail SIM_ERR_ELF sim_e_elf
+      end
+      if and ge u_ent u_pv lt sub u_ent u_pv u_pfsz
+        if ne u_pf 5
+          sim_fail SIM_ERR_ELF sim_e_elf
+        end
+        put sim_st 0 u_ent
+        put sim_st 1 u_pv
+        put sim_st 2 u_poff
+        put sim_st 3 u_pfsz
+        u_found = true
+      end
+    end
+  end
+  if not u_found
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+  if ne and u_ent 3 0
+    sim_fail SIM_ERR_ELF sim_e_elf
+  end
+end
+
+note ---- Virtual memory access (RO code + RW stack, strict W^X) ----
+
+fn sim_mem_r8 u_addr ulong to ulong
+  if and ge u_addr SIM_STACK_BASE lt sub u_addr SIM_STACK_BASE SIM_STACK_SIZE
+    ret ulong get sim_stack sub u_addr SIM_STACK_BASE
+  end
+  u_cv = get sim_st 1
+  u_csz = get sim_st 3
+  if and ge u_addr u_cv lt sub u_addr u_cv u_csz
+    ret ulong get sim_elf add get sim_st 2 sub u_addr u_cv
+  end
+  put sim_st 6 1
+  ret 0
+end
+
+fn sim_mem_w8 u_addr ulong u_b ulong to void
+  if and ge u_addr SIM_STACK_BASE lt sub u_addr SIM_STACK_BASE SIM_STACK_SIZE
+    put sim_stack sub u_addr SIM_STACK_BASE uchar and u_b 255
+    ret
+  end
+  put sim_st 6 1
+end
+
+fn sim_mem_ld u_addr ulong u_sz ulong to ulong
+  u_v = ulong 0
+  for u_k ulong u_sz bound 8
+    u_b = sim_mem_r8 add u_addr u_k
+    if ne get sim_st 6 0
+      ret 0
+    end
+    u_v = or u_v shl u_b mul u_k 8
+  end
+  ret u_v
+end
+
+fn sim_mem_st u_addr ulong u_sz ulong u_v ulong to void
+  for u_k ulong u_sz bound 8
+    sim_mem_w8 add u_addr u_k and shr u_v mul u_k 8 255
+    if ne get sim_st 6 0
+      ret
+    end
+  end
+end
+
+note ---- Exact 64x64->128 multiply & RISC-V non-trapping div/rem ----
+
+fn sim_mulhu u_a ulong u_b ulong to ulong
+  u_a0 = and u_a 0xffffffff
+  u_a1 = shr u_a 32
+  u_b0 = and u_b 0xffffffff
+  u_b1 = shr u_b 32
+  u_p00 = mul u_a0 u_b0
+  u_p01 = mul u_a0 u_b1
+  u_p10 = mul u_a1 u_b0
+  u_p11 = mul u_a1 u_b1
+  u_mid = add add shr u_p00 32 and u_p01 0xffffffff and u_p10 0xffffffff
+  ret add add add u_p11 shr u_p01 32 shr u_p10 32 shr u_mid 32
+end
+
+fn sim_mulh u_a ulong u_b ulong to ulong
+  u_h = sim_mulhu u_a u_b
+  if ne shr u_a 63 0
+    u_h = sub u_h u_b
+  end
+  if ne shr u_b 63 0
+    u_h = sub u_h u_a
+  end
+  ret u_h
+end
+
+fn sim_mulhsu u_a ulong u_b ulong to ulong
+  u_h = sim_mulhu u_a u_b
+  if ne shr u_a 63 0
+    u_h = sub u_h u_b
+  end
+  ret u_h
+end
+
+fn sim_div_s u_a ulong u_b ulong to ulong
+  if eq u_b 0
+    ret 18446744073709551615
+  end
+  if and eq u_a 0x8000000000000000 eq u_b 18446744073709551615
+    ret 0x8000000000000000
+  end
+  ret bitcast ulong div bitcast long u_a bitcast long u_b
+end
+
+fn sim_rem_s u_a ulong u_b ulong to ulong
+  if eq u_b 0
+    ret u_a
+  end
+  if and eq u_a 0x8000000000000000 eq u_b 18446744073709551615
+    ret 0
+  end
+  ret bitcast ulong rem bitcast long u_a bitcast long u_b
+end
+
+note ---- RV64IM instruction execution ----
+
+fn sim_exec_branch u_w ulong u_pc ulong to void
+  u_f3 = and shr u_w 12 7
+  u_rs1 = and shr u_w 15 31
+  u_rs2 = and shr u_w 20 31
+  u_b12 = and shr u_w 31 1
+  u_b10 = and shr u_w 25 63
+  u_b4 = and shr u_w 8 15
+  u_b11 = and shr u_w 7 1
+  u_imm = or or or shl u_b12 12 shl u_b11 11 shl u_b10 5 shl u_b4 1
+  u_off = sim_sext u_imm 13
+  u_a = get sim_x u_rs1
+  u_b = get sim_x u_rs2
+  u_take = false
+  if eq u_f3 0
+    u_take = eq u_a u_b
+  end
+  if eq u_f3 1
+    u_take = ne u_a u_b
+  end
+  if eq u_f3 4
+    u_take = lt bitcast long u_a bitcast long u_b
+  end
+  if eq u_f3 5
+    u_take = ge bitcast long u_a bitcast long u_b
+  end
+  if eq u_f3 6
+    u_take = lt u_a u_b
+  end
+  if eq u_f3 7
+    u_take = ge u_a u_b
+  end
+  if or eq u_f3 2 eq u_f3 3
+    put sim_st 6 1
+    ret
+  end
+  if u_take
+    put sim_st 5 add u_pc u_off
+  end
+end
+
+fn sim_exec_load u_w ulong to void
+  u_rd = and shr u_w 7 31
+  u_f3 = and shr u_w 12 7
+  u_rs1 = and shr u_w 15 31
+  u_off = sim_sext and shr u_w 20 4095 12
+  u_addr = add get sim_x u_rs1 u_off
+  u_v = ulong 0
+  if eq u_f3 0
+    u_v = sim_sext sim_mem_ld u_addr 1 8
+  else
+    if eq u_f3 1
+      u_v = sim_sext sim_mem_ld u_addr 2 16
+    else
+      if eq u_f3 2
+        u_v = sim_sext sim_mem_ld u_addr 4 32
+      else
+        if eq u_f3 3
+          u_v = sim_mem_ld u_addr 8
+        else
+          if eq u_f3 4
+            u_v = sim_mem_ld u_addr 1
+          else
+            if eq u_f3 5
+              u_v = sim_mem_ld u_addr 2
+            else
+              if eq u_f3 6
+                u_v = sim_mem_ld u_addr 4
+              else
+                put sim_st 6 1
+                ret
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if eq get sim_st 6 0
+    put sim_x u_rd u_v
+  end
+end
+
+fn sim_exec_store u_w ulong to void
+  u_f3 = and shr u_w 12 7
+  u_rs1 = and shr u_w 15 31
+  u_rs2 = and shr u_w 20 31
+  u_imm = or shl and shr u_w 25 127 5 and shr u_w 7 31
+  u_addr = add get sim_x u_rs1 sim_sext u_imm 12
+  u_v = get sim_x u_rs2
+  if eq u_f3 0
+    sim_mem_st u_addr 1 u_v
+    ret
+  end
+  if eq u_f3 1
+    sim_mem_st u_addr 2 u_v
+    ret
+  end
+  if eq u_f3 2
+    sim_mem_st u_addr 4 u_v
+    ret
+  end
+  if eq u_f3 3
+    sim_mem_st u_addr 8 u_v
+    ret
+  end
+  put sim_st 6 1
+end
+
+fn sim_exec_opimm u_w ulong to void
+  u_rd = and shr u_w 7 31
+  u_f3 = and shr u_w 12 7
+  u_rs1 = and shr u_w 15 31
+  u_imm12 = and shr u_w 20 4095
+  u_imm = sim_sext u_imm12 12
+  u_a = get sim_x u_rs1
+  u_r = ulong 0
+  if eq u_f3 0
+    u_r = add u_a u_imm
+  end
+  if eq u_f3 2
+    if lt bitcast long u_a bitcast long u_imm
+      u_r = ulong 1
+    end
+  end
+  if eq u_f3 3
+    if lt u_a u_imm
+      u_r = ulong 1
+    end
+  end
+  if eq u_f3 4
+    u_r = xor u_a u_imm
+  end
+  if eq u_f3 6
+    u_r = or u_a u_imm
+  end
+  if eq u_f3 7
+    u_r = and u_a u_imm
+  end
+  if eq u_f3 1
+    if ne shr u_imm12 6 0
+      put sim_st 6 1
+      ret
+    end
+    u_r = shl u_a and u_imm12 63
+  end
+  if eq u_f3 5
+    u_hi6 = shr u_imm12 6
+    u_sh = and u_imm12 63
+    if eq u_hi6 0
+      u_r = shr u_a u_sh
+    else
+      if eq u_hi6 16
+        u_r = bitcast ulong shr bitcast long u_a u_sh
+      else
+        put sim_st 6 1
+        ret
+      end
+    end
+  end
+  put sim_x u_rd u_r
+end
+
+fn sim_exec_opimm32 u_w ulong to void
+  u_rd = and shr u_w 7 31
+  u_f3 = and shr u_w 12 7
+  u_rs1 = and shr u_w 15 31
+  u_imm12 = and shr u_w 20 4095
+  u_a = get sim_x u_rs1
+  if eq u_f3 0
+    u_r = add u_a sim_sext u_imm12 12
+    put sim_x u_rd sim_sext and u_r 0xffffffff 32
+    ret
+  end
+  if eq u_f3 1
+    if ne shr u_imm12 5 0
+      put sim_st 6 1
+      ret
+    end
+    u_r = shl and u_a 0xffffffff and u_imm12 31
+    put sim_x u_rd sim_sext and u_r 0xffffffff 32
+    ret
+  end
+  if eq u_f3 5
+    u_hi7 = shr u_imm12 5
+    u_sh = and u_imm12 31
+    if eq u_hi7 0
+      u_r = shr and u_a 0xffffffff u_sh
+      put sim_x u_rd sim_sext and u_r 0xffffffff 32
+      ret
+    end
+    if eq u_hi7 32
+      u_a32 = sim_sext and u_a 0xffffffff 32
+      u_r = bitcast ulong shr bitcast long u_a32 u_sh
+      put sim_x u_rd sim_sext and u_r 0xffffffff 32
+      ret
+    end
+  end
+  put sim_st 6 1
+end
+
+fn sim_exec_op_m u_f3 ulong u_a ulong u_b ulong u_rd ulong to void
+  u_r = ulong 0
+  if eq u_f3 0
+    u_r = mul u_a u_b
+  end
+  if eq u_f3 1
+    u_r = sim_mulh u_a u_b
+  end
+  if eq u_f3 2
+    u_r = sim_mulhsu u_a u_b
+  end
+  if eq u_f3 3
+    u_r = sim_mulhu u_a u_b
+  end
+  if eq u_f3 4
+    u_r = sim_div_s u_a u_b
+  end
+  if eq u_f3 5
+    if eq u_b 0
+      u_r = ulong 18446744073709551615
+    else
+      u_r = div u_a u_b
+    end
+  end
+  if eq u_f3 6
+    u_r = sim_rem_s u_a u_b
+  end
+  if eq u_f3 7
+    if eq u_b 0
+      u_r = u_a
+    else
+      u_r = rem u_a u_b
+    end
+  end
+  put sim_x u_rd u_r
+end
+
+fn sim_exec_op u_w ulong to void
+  u_rd = and shr u_w 7 31
+  u_f3 = and shr u_w 12 7
+  u_rs1 = and shr u_w 15 31
+  u_rs2 = and shr u_w 20 31
+  u_f7 = and shr u_w 25 127
+  u_a = get sim_x u_rs1
+  u_b = get sim_x u_rs2
+  if eq u_f7 1
+    sim_exec_op_m u_f3 u_a u_b u_rd
+    ret
+  end
+  u_r = ulong 0
+  if and eq u_f7 0 eq u_f3 0
+    u_r = add u_a u_b
+  else
+    if and eq u_f7 32 eq u_f3 0
+      u_r = sub u_a u_b
+    else
+      if and eq u_f7 0 eq u_f3 1
+        u_r = shl u_a and u_b 63
+      else
+        if and eq u_f7 0 eq u_f3 2
+          if lt bitcast long u_a bitcast long u_b
+            u_r = ulong 1
+          end
+        else
+          if and eq u_f7 0 eq u_f3 3
+            if lt u_a u_b
+              u_r = ulong 1
+            end
+          else
+            if and eq u_f7 0 eq u_f3 4
+              u_r = xor u_a u_b
+            else
+              if and eq u_f7 0 eq u_f3 5
+                u_r = shr u_a and u_b 63
+              else
+                if and eq u_f7 32 eq u_f3 5
+                  u_r = bitcast ulong shr bitcast long u_a and u_b 63
+                else
+                  if and eq u_f7 0 eq u_f3 6
+                    u_r = or u_a u_b
+                  else
+                    if and eq u_f7 0 eq u_f3 7
+                      u_r = and u_a u_b
+                    else
+                      put sim_st 6 1
+                      ret
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  put sim_x u_rd u_r
+end
+
+fn sim_exec_ecall to void
+  u_sys = get sim_x 17
+  if or eq u_sys 93 eq u_sys 94
+    put sim_st 7 1
+    put sim_st 8 and get sim_x 10 255
+    ret
+  end
+  if eq u_sys 64
+    u_fd = get sim_x 10
+    u_buf = get sim_x 11
+    u_cnt = get sim_x 12
+    if and or eq u_fd 1 eq u_fd 2 le u_cnt 65536
+      for u_i ulong u_cnt bound 65536
+        u_b = sim_mem_r8 add u_buf u_i
+        if ne get sim_st 6 0
+          ret
+        end
+        put sim_rbuf u_i uchar u_b
+      end
+      u_w = write int u_fd sim_rbuf 0 u_cnt
+      put sim_x 10 bitcast ulong u_w
+      ret
+    end
+  end
+  put sim_st 6 1
+end
+
+fn sim_step to void
+  u_pc = get sim_st 4
+  u_cv = get sim_st 1
+  u_csz = get sim_st 3
+  if or ne and u_pc 3 0 or lt u_pc u_cv gt add sub u_pc u_cv 4 u_csz
+    put sim_st 6 1
+    ret
+  end
+  u_w = sim_rd32 add get sim_st 2 sub u_pc u_cv
+  put sim_st 5 add u_pc 4
+  u_op = and u_w 127
+  if eq u_op 0x37
+    u_rd = and shr u_w 7 31
+    put sim_x u_rd sim_sext and u_w 0xfffff000 32
+  else
+    if eq u_op 0x17
+      u_rd = and shr u_w 7 31
+      put sim_x u_rd add u_pc sim_sext and u_w 0xfffff000 32
+    else
+      if eq u_op 0x6f
+        u_rd = and shr u_w 7 31
+        u_b20 = and shr u_w 31 1
+        u_b10 = and shr u_w 21 1023
+        u_b11 = and shr u_w 20 1
+        u_b19 = and shr u_w 12 255
+        u_imm = or or or shl u_b20 20 shl u_b19 12 shl u_b11 11 shl u_b10 1
+        put sim_x u_rd add u_pc 4
+        put sim_st 5 add u_pc sim_sext u_imm 21
+      else
+        if eq u_op 0x67
+          u_rd = and shr u_w 7 31
+          u_f3 = and shr u_w 12 7
+          u_rs1 = and shr u_w 15 31
+          if ne u_f3 0
+            put sim_st 6 1
+          else
+            u_off = sim_sext and shr u_w 20 4095 12
+            u_tgt = and add get sim_x u_rs1 u_off not ulong 1
+            put sim_x u_rd add u_pc 4
+            put sim_st 5 u_tgt
+          end
+        else
+          if eq u_op 0x63
+            sim_exec_branch u_w u_pc
+          else
+            if eq u_op 0x03
+              sim_exec_load u_w
+            else
+              if eq u_op 0x23
+                sim_exec_store u_w
+              else
+                if eq u_op 0x13
+                  sim_exec_opimm u_w
+                else
+                  if eq u_op 0x1b
+                    sim_exec_opimm32 u_w
+                  else
+                    if eq u_op 0x33
+                      sim_exec_op u_w
+                    else
+                      if eq u_w 0x73
+                        sim_exec_ecall
+                      else
+                        put sim_st 6 1
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  put sim_x 0 0
+  put sim_st 4 get sim_st 5
+end
+
+fn main to int
+  sim_load_file
+  sim_validate_elf
+  for u_i ulong 32
+    put sim_x u_i 0
+  end
+  put sim_x 2 add SIM_STACK_BASE sub SIM_STACK_SIZE 16
+  put sim_st 4 get sim_st 0
+  put sim_st 6 0
+  put sim_st 7 0
+  put sim_st 8 0
+  u_steps = ulong 0
+  while lt u_steps SIM_MAX_STEPS bound 5000000
+    sim_step
+    if ne get sim_st 6 0
+      sim_fail SIM_ERR_FAULT sim_e_fault
+    end
+    if ne get sim_st 7 0
+      ret int get sim_st 8
+    end
+    u_steps = add u_steps 1
+  end
+  sim_fail SIM_ERR_LIMIT sim_e_limit
+  ret SIM_ERR_LIMIT
+end
