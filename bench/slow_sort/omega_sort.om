@@ -1,0 +1,526 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note bench/slow_sort/omega_sort.om
+note Pure Seeded OM-2 streaming string sorter (stdin -> stdout, unsigned byte lex order).
+note Algorithm: iterative 257-way MSD radix sort with LCP prefix skipping and
+note bottom-up merge sort fallback for buckets of size <= 32.
+note Worst-case byte work is O(B + n): structurally immune to heapsort O(B^2) blowups
+note demonstrated by https://github.com/tczajka/slow-sort.
+note Zero C, zero gcc, zero Python. Target line and `om2` header are prepended by build.sh.
+
+const OBUF_CAP ulong 1048576
+const READ_CHUNK ulong 4194304
+const SMALL_CUT ulong 32
+const HUGE_LINE ulong 65536
+const MAX_INPUT ulong 4294967295
+const MAX_LOOP ulong 4294967296
+
+global ibuf uchar *
+global recs ulong *
+global tmp ulong *
+global stk_lo ulong *
+global stk_hi ulong *
+global stk_dep ulong *
+global stk_par uchar *
+
+global bcnt ulong 257
+global boff ulong 257
+global bcur ulong 257
+global obuf uchar 1048576
+
+note g_state: 0=in_len, 1=in_cap, 2=nlines, 3=rec_cap, 4=stk_sp, 5=stk_cap, 6=obuf_pos
+global g_state ulong 8
+
+fn ensure_ibuf need ulong to void
+  cap = get g_state 1
+  if le need cap
+    ret
+  end
+  ncap = cap
+  if eq ncap 0
+    ncap = READ_CHUNK
+  end
+  while lt ncap need bound 64
+    ncap = mul ncap 2
+  end
+  r = enlarge ibuf ncap
+  if lt r 0
+    exit 4
+  end
+  put g_state 1 ncap
+end
+
+fn read_all_stdin to void
+  pos = ulong 0
+  while true bound MAX_LOOP
+    ensure_ibuf add pos READ_CHUNK
+    k = read 0 ibuf pos READ_CHUNK
+    if lt k 0
+      exit 5
+    end
+    if eq k 0
+      break
+    end
+    pos = add pos ulong k
+    if gt pos MAX_INPUT
+      exit 2
+    end
+  end
+  put g_state 0 pos
+end
+
+fn push_rec off ulong slen ulong to void
+  n = get g_state 2
+  cap = get g_state 3
+  if ge n cap
+    ncap = mul cap 2
+    if eq ncap 0
+      ncap = ulong 65536
+    end
+    r = enlarge recs ncap
+    if lt r 0
+      exit 4
+    end
+    put g_state 3 ncap
+  end
+  v = or shl off 32 slen
+  put recs n v
+  put g_state 2 add n 1
+end
+
+fn index_lines to void
+  in_len = get g_state 0
+  if eq in_len 0
+    ret
+  end
+  start = ulong 0
+  i = ulong 0
+  while lt i in_len bound MAX_LOOP
+    c = get ibuf i
+    if eq c 10
+      push_rec start sub i start
+      start = add i 1
+    end
+    i = add i 1
+  end
+  if lt start in_len
+    push_rec start sub in_len start
+  end
+  n = get g_state 2
+  if gt n 0
+    r = enlarge tmp n
+    if lt r 0
+      exit 4
+    end
+  end
+end
+
+fn src_get idx ulong par ulong to ulong inline
+  if eq par 0
+    ret get recs idx
+  end
+  ret get tmp idx
+end
+
+fn dst_put idx ulong val ulong par ulong to void inline
+  if eq par 0
+    put tmp idx val
+  else
+    put recs idx val
+  end
+end
+
+fn copy_tmp_to_recs lo ulong hi ulong to void
+  i = lo
+  while lt i hi bound MAX_LOOP
+    put recs i get tmp i
+    i = add i 1
+  end
+end
+
+fn cmp_lines a ulong b ulong dep ulong to long
+  oa = shr a 32
+  la = and a 0xffffffff
+  ob = shr b 32
+  lb = and b 0xffffffff
+  ml = la
+  if lt lb ml
+    ml = lb
+  end
+  d = dep
+  while lt d ml bound MAX_LOOP
+    ca = get ibuf add oa d
+    cb = get ibuf add ob d
+    if lt ca cb
+      ret long -1
+    end
+    if gt ca cb
+      ret long 1
+    end
+    d = add d 1
+  end
+  if lt la lb
+    ret long -1
+  end
+  if gt la lb
+    ret long 1
+  end
+  ret long 0
+end
+
+fn mrg_pair lo ulong mid ulong hi ulong dep ulong src_is_tmp ulong to void
+  i = lo
+  j = mid
+  k = lo
+  while and lt i mid lt j hi bound 64
+    va = src_get i src_is_tmp
+    vb = src_get j src_is_tmp
+    c = cmp_lines va vb dep
+    if le c 0
+      dst_put k va src_is_tmp
+      i = add i 1
+    else
+      dst_put k vb src_is_tmp
+      j = add j 1
+    end
+    k = add k 1
+  end
+  while lt i mid bound 64
+    dst_put k src_get i src_is_tmp src_is_tmp
+    i = add i 1
+    k = add k 1
+  end
+  while lt j hi bound 64
+    dst_put k src_get j src_is_tmp src_is_tmp
+    j = add j 1
+    k = add k 1
+  end
+end
+
+fn sort_small_merge lo ulong hi ulong dep ulong par ulong to void
+  cnt = sub hi lo
+  if le cnt 1
+    if eq par 1
+      if eq cnt 1
+        put recs lo get tmp lo
+      end
+    end
+    ret
+  end
+  cur = par
+  w = ulong 1
+  while lt w cnt bound 16
+    i = lo
+    while lt i hi bound 64
+      mid = add i w
+      if gt mid hi
+        mid = hi
+      end
+      r = add mid w
+      if gt r hi
+        r = hi
+      end
+      mrg_pair i mid r dep cur
+      i = r
+    end
+    cur = xor cur 1
+    w = mul w 2
+  end
+  if eq cur 1
+    copy_tmp_to_recs lo hi
+  end
+end
+
+fn lcp_mismatch lo ulong hi ulong d ulong par ulong c0 uchar to bool
+  i = add lo 1
+  while lt i hi bound MAX_LOOP
+    vi = src_get i par
+    li = and vi 0xffffffff
+    if le li d
+      ret true
+    end
+    oi = shr vi 32
+    ci = get ibuf add oi d
+    if ne ci c0
+      ret true
+    end
+    i = add i 1
+  end
+  ret false
+end
+
+fn lcp_advance lo ulong hi ulong dep ulong par ulong to ulong
+  v0 = src_get lo par
+  o0 = shr v0 32
+  l0 = and v0 0xffffffff
+  d = add dep 1
+  while lt d l0 bound MAX_LOOP
+    c0 = get ibuf add o0 d
+    if lcp_mismatch lo hi d par c0
+      ret d
+    end
+    d = add d 1
+  end
+  ret l0
+end
+
+fn stk_ensure need ulong to void
+  cap = get g_state 5
+  if le need cap
+    ret
+  end
+  ncap = mul cap 2
+  if eq ncap 0
+    ncap = ulong 1024
+  end
+  while lt ncap need bound 64
+    ncap = mul ncap 2
+  end
+  r1 = enlarge stk_lo ncap
+  r2 = enlarge stk_hi ncap
+  r3 = enlarge stk_dep ncap
+  r4 = enlarge stk_par ncap
+  if or or lt r1 0 lt r2 0 or lt r3 0 lt r4 0
+    exit 4
+  end
+  put g_state 5 ncap
+end
+
+fn stk_push lo ulong hi ulong dep ulong par ulong to void
+  sp = get g_state 4
+  stk_ensure add sp 1
+  put stk_lo sp lo
+  put stk_hi sp hi
+  put stk_dep sp dep
+  put stk_par sp uchar par
+  put g_state 4 add sp 1
+end
+
+fn clear_bcnt to void
+  for b ulong 257
+    put bcnt b 0
+  end
+end
+
+fn count_buckets lo ulong hi ulong dep ulong par ulong to void
+  clear_bcnt
+  i = lo
+  while lt i hi bound MAX_LOOP
+    v = src_get i par
+    slen = and v 0xffffffff
+    if le slen dep
+      put bcnt 0 add get bcnt 0 1
+    else
+      off = shr v 32
+      ch = ulong get ibuf add off dep
+      bk = add ch 1
+      put bcnt bk add get bcnt bk 1
+    end
+    i = add i 1
+  end
+end
+
+fn prefix_buckets lo ulong to void
+  pos = lo
+  for b ulong 257
+    put boff b pos
+    put bcur b pos
+    pos = add pos get bcnt b
+  end
+end
+
+fn scatter_buckets lo ulong hi ulong dep ulong par ulong to void
+  i = lo
+  while lt i hi bound MAX_LOOP
+    v = src_get i par
+    slen = and v 0xffffffff
+    bk = ulong 0
+    if gt slen dep
+      off = shr v 32
+      ch = ulong get ibuf add off dep
+      bk = add ch 1
+    end
+    pos = get bcur bk
+    dst_put pos v par
+    put bcur bk add pos 1
+    i = add i 1
+  end
+end
+
+fn find_non_empty to ulong
+  ne_cnt = ulong 0
+  b = ulong 1
+  while lt b 257 bound 257
+    if gt get bcnt b 0
+      ne_cnt = add ne_cnt 1
+    end
+    b = add b 1
+  end
+  ret ne_cnt
+end
+
+fn find_largest_bucket to ulong
+  max_b = ulong 0
+  max_c = ulong 1
+  b = ulong 1
+  while lt b 257 bound 257
+    c = get bcnt b
+    if gt c max_c
+      max_c = c
+      max_b = b
+    end
+    b = add b 1
+  end
+  ret max_b
+end
+
+fn push_subbuckets dep1 ulong npar ulong to void
+  max_b = find_largest_bucket
+  if ne max_b 0
+    mlo = get boff max_b
+    mhi = add mlo get bcnt max_b
+    stk_push mlo mhi dep1 npar
+  end
+  b = ulong 1
+  while lt b 257 bound 257
+    c = get bcnt b
+    if ge c 2
+      if ne b max_b
+        blo = get boff b
+        bhi = add blo c
+        stk_push blo bhi dep1 npar
+      end
+    end
+    b = add b 1
+  end
+end
+
+fn copy_done_and_singletons to void
+  c0 = get bcnt 0
+  if gt c0 0
+    p0 = get boff 0
+    copy_tmp_to_recs p0 add p0 c0
+  end
+  b = ulong 1
+  while lt b 257 bound 257
+    if eq get bcnt b 1
+      pb = get boff b
+      put recs pb get tmp pb
+    end
+    b = add b 1
+  end
+end
+
+fn msd_step lo ulong hi ulong dep ulong par ulong to void
+  cnt = sub hi lo
+  count_buckets lo hi dep par
+  done = get bcnt 0
+  if eq done cnt
+    if eq par 1
+      copy_tmp_to_recs lo hi
+    end
+    ret
+  end
+  non_empty = find_non_empty
+  if eq done 0
+    if eq non_empty 1
+      nd = lcp_advance lo hi dep par
+      stk_push lo hi nd par
+      ret
+    end
+  end
+  prefix_buckets lo
+  scatter_buckets lo hi dep par
+  npar = xor par 1
+  if eq npar 1
+    copy_done_and_singletons
+  end
+  push_subbuckets add dep 1 npar
+end
+
+fn sort_all to void
+  n = get g_state 2
+  if le n 1
+    ret
+  end
+  stk_push 0 n 0 0
+  while gt get g_state 4 0 bound MAX_LOOP
+    sp = sub get g_state 4 1
+    put g_state 4 sp
+    lo = get stk_lo sp
+    hi = get stk_hi sp
+    dep = get stk_dep sp
+    par = ulong get stk_par sp
+    cnt = sub hi lo
+    if le cnt SMALL_CUT
+      sort_small_merge lo hi dep par
+    else
+      msd_step lo hi dep par
+    end
+  end
+end
+
+fn flush_obuf to void
+  used = get g_state 6
+  off = ulong 0
+  while lt off used bound MAX_LOOP
+    k = write 1 obuf off sub used off
+    if le k 0
+      exit 3
+    end
+    off = add off ulong k
+  end
+  put g_state 6 0
+end
+
+fn write_raw off ulong slen ulong to void
+  cur = ulong 0
+  while lt cur slen bound MAX_LOOP
+    k = write 1 ibuf add off cur sub slen cur
+    if le k 0
+      exit 3
+    end
+    cur = add cur ulong k
+  end
+end
+
+fn emit_line off ulong slen ulong to void
+  if gt slen HUGE_LINE
+    flush_obuf
+    write_raw off slen
+    put obuf 0 10
+    put g_state 6 1
+    ret
+  end
+  used = get g_state 6
+  need = add used add slen 1
+  if gt need OBUF_CAP
+    flush_obuf
+    used = ulong 0
+  end
+  i = ulong 0
+  while lt i slen bound MAX_LOOP
+    put obuf add used i get ibuf add off i
+    i = add i 1
+  end
+  put obuf add used slen 10
+  put g_state 6 add used add slen 1
+end
+
+fn write_all_stdout to void
+  n = get g_state 2
+  i = ulong 0
+  while lt i n bound MAX_LOOP
+    v = get recs i
+    emit_line shr v 32 and v 0xffffffff
+    i = add i 1
+  end
+  flush_obuf
+end
+
+fn main to int
+  read_all_stdin
+  index_lines
+  sort_all
+  write_all_stdout
+  ret 0
+end

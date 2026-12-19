@@ -630,7 +630,7 @@ Small reference examples: `om2-tour.om` (OM-2 profile tour) and `semantic-codebo
 
 ## `bench/`
 
-Benchmarks and evaluation harnesses: `aien_crucible/` (compiler bit-exact + 64 MiB timing gate), `energy_h2h/` (8 files incl. `quantization.evp`), `inference_cost/`, `omc_efficiency/`, `omc_perf/`, `prime_race/`, and `q36_conformance/`.
+Benchmarks and evaluation harnesses: `aien_crucible/` (compiler bit-exact + 64 MiB timing gate), `energy_h2h/` (8 files incl. `quantization.evp`), `inference_cost/`, `omc_efficiency/`, `omc_perf/`, `prime_race/`, `q36_conformance/`, and `slow_sort/` (Pure Seeded OM-2 MSD-radix string sorter benchmarked vs `tczajka/slow-sort`).
 
 ## `native/` (additional subdirs)
 
