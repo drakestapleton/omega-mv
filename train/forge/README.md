@@ -47,14 +47,14 @@ sh train/forge/gate_all.sh
 | `train/forge/gate_m3.sh` | M3 inspector + 672B `OMSC01` (`rc=61`), `test_m3` (53 checks), `gpu/tile/gate.om`, 2 OMEV02 proofs + 4 neg controls | `GATE_M3 PASS` (`a64macos`, Spark `a64linux`, `qemu-x86_64`) |
 | `train/forge/gate_m4.sh` | M4 inspector + 672B `OMSC01` (`rc=61`), `test_m4` (90 checks), 2 OMEV02 proofs + 4 neg controls | `GATE_M4 PASS` (`a64macos`, Spark `a64linux`, `qemu-x86_64`) |
 | `train/forge/gate_m5.sh` | M5 inspector + 672B `OMSC01` (`rc=61`), `test_m5` (199 checks), `elastic_epoch_mono.omev2` + 2 neg controls | `GATE_M5 PASS` (`a64macos`, Spark `a64linux`, `qemu-x86_64`) |
-| `train/forge/gate_m6.sh` | M6 observability, SVG flamegraph, Principia seal (`rc=61` tamper), M6 gate integration | Pending M6 `gate_m6.sh` integration (`NOT_RUN` until landed) |
-| `train/forge/gate_all.sh` | Fail-closed M1 to M6 regression runner (`gate_m1.sh` .. `gate_m6.sh`) | Fails closed until `gate_m6.sh` is present and passing |
+| `train/forge/gate_m6.sh` | M6 observability, SVG flamegraph, Principia seal (`rc=61` tamper), all 6 OMEV02 proofs | `GATE_M6 PASS` (`a64macos`, Spark `a64linux`, `qemu-x86_64`, `test_m6` 71 checks) |
+| `train/forge/gate_all.sh` | Fail-closed M1 to M6 regression runner (`gate_m1.sh` .. `gate_m6.sh`) | `GATE_ALL PASS milestones=6 (M1..M6)` |
 
 ## Honest Hardware and Execution Scope
 
-- `host_cpu_macos_a64=HOST_VERIFIED`: Apple Silicon M2 (`gate_m1.sh` .. `gate_m5.sh` PASS).
-- `host_cpu_spark_a64=HOST_VERIFIED`: DGX Spark Grace ARMv9 (`gate_m1.sh` .. `gate_m5.sh` PASS; `train/units-gate.om` `forge_m1_oracle` .. `forge_m5_test` PASS).
-- `qemu_x86_64=EXERCISED_EMULATED`: `qemu-x86_64` on Spark (`gate_m1.sh` .. `gate_m5.sh` PASS).
-- `physical_gb10_gpu=MICROKERNEL_SASS_PASS`: M3 `run_gb10` 4096-tile `mxfp4_moe_gemm` x 100 launches on 48-SM Spark GB10 SM121 (`XID_DELTA=0`; M1/M2/M4/M5 pure-CPU gates `NOT_RUN` on GPU).
+- `host_cpu_macos_a64=HOST_VERIFIED`: Apple Silicon M2 (`gate_m1.sh` .. `gate_m6.sh` PASS).
+- `host_cpu_spark_a64=HOST_VERIFIED`: DGX Spark Grace ARMv9 (`gate_m1.sh` .. `gate_m6.sh` PASS; `train/units-gate.om` `forge_m1_oracle` .. `forge_m6_test` PASS).
+- `qemu_x86_64=EXERCISED_EMULATED`: `qemu-x86_64` on Spark (`gate_m1.sh` .. `gate_m6.sh` PASS); native `Linux/x86_64` branches are wired into `gate_m1.sh` .. `gate_m6.sh` via `seed/out/omc-x86_64`.
+- `physical_gb10_gpu=MICROKERNEL_SASS_PASS`: M3 `run_gb10` 4096-tile `mxfp4_moe_gemm` x 100 launches on 48-SM Spark GB10 SM121 (`XID_DELTA=0`; M1/M2/M4/M5/M6 pure-CPU gates `NOT_RUN` on GPU).
 - `multi_droplet_h100_do=NOT_RUN`: H100 and DigitalOcean multi-droplet cloud cluster runs are `NOT_RUN` until executed on physical multi-GPU cloud hardware.
 - `physical_intel_gpu=NOT_RUN`, `physical_amd_gpu=NOT_RUN`.

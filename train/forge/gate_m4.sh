@@ -85,6 +85,16 @@ elif [ "$OS" = "Linux" ] && [ "$ARCH" = "aarch64" ]; then
       *) echo "FAIL: unexpected qemu-x86_64 test_m4 output: $XOUT" >&2; exit 1 ;;
     esac
   fi
+elif [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ]; then
+  OMC_BIN="${OMC_BIN:-$ROOT/seed/out/omc-x86_64}"
+  { printf 'target x86linux\nom2\n'; cat $DEPS $M1_LIBS $M2_LIBS $M3_LIBS $M4_LIBS $TEST_M4; } | "$OMC_BIN" > "$TMP/test_m4"
+  chmod +x "$TMP/test_m4"
+  OUT="$("$TMP/test_m4")"
+  echo "  linux_x86_64: $OUT"
+  case "$OUT" in
+    *"TEST_M4 PASS checks="*) ;;
+    *) echo "FAIL: unexpected test_m4 output: $OUT" >&2; exit 1 ;;
+  esac
 else
   echo "FAIL: unsupported host $OS/$ARCH" >&2
   exit 1

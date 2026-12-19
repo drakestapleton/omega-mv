@@ -83,6 +83,16 @@ elif [ "$OS" = "Linux" ] && [ "$ARCH" = "aarch64" ]; then
       *) echo "FAIL: unexpected qemu-x86_64 oracle output: $XOUT" >&2; exit 1 ;;
     esac
   fi
+elif [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ]; then
+  OMC_BIN="${OMC_BIN:-$ROOT/seed/out/omc-x86_64}"
+  { printf 'target x86linux\nom2\n'; cat $DEPS $M1_LIBS $ORACLE; } | "$OMC_BIN" > "$TMP/oracle_m1"
+  chmod +x "$TMP/oracle_m1"
+  OUT="$("$TMP/oracle_m1")"
+  echo "  linux_x86_64: $OUT"
+  case "$OUT" in
+    *"ORACLE_M1 PASS checks="*) ;;
+    *) echo "FAIL: unexpected oracle output: $OUT" >&2; exit 1 ;;
+  esac
 else
   echo "FAIL: unsupported host $OS/$ARCH" >&2
   exit 1

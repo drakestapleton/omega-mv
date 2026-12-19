@@ -101,6 +101,24 @@ elif [ "$OS" = "Linux" ] && [ "$ARCH" = "aarch64" ]; then
     *"TILE_UNIFIED_GATE PASS"*"ratchet_fnv64=0x514d53b95bfdb670"*) ;;
     *) echo "FAIL: tile_gate regression: $GOUT" >&2; exit 1 ;;
   esac
+elif [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ]; then
+  OMC_BIN="${OMC_BIN:-$ROOT/seed/out/omc-x86_64}"
+  { printf 'target x86linux\nom2\n'; cat $DEPS $M1_LIBS $M2_LIBS $M3_LIBS $TEST_M3; } | "$OMC_BIN" > "$TMP/test_m3"
+  chmod +x "$TMP/test_m3"
+  OUT="$("$TMP/test_m3")"
+  echo "  linux_x86_64: $OUT"
+  case "$OUT" in
+    *"TEST_M3 PASS checks="*) ;;
+    *) echo "FAIL: unexpected test_m3 output: $OUT" >&2; exit 1 ;;
+  esac
+  { printf 'target x86linux\nom2\n'; cat $(cat gpu/tile/compiler.units) seed/ng/verify/egp3_checker.om gpu/tile/gate.om; } | "$OMC_BIN" > "$TMP/tile_gate"
+  chmod +x "$TMP/tile_gate"
+  GOUT="$("$TMP/tile_gate")"
+  echo "  tile_gate_x86_64: $GOUT"
+  case "$GOUT" in
+    *"TILE_UNIFIED_GATE PASS"*"ratchet_fnv64=0x514d53b95bfdb670"*) ;;
+    *) echo "FAIL: tile_gate regression: $GOUT" >&2; exit 1 ;;
+  esac
 else
   echo "FAIL: unsupported host $OS/$ARCH" >&2
   exit 1
