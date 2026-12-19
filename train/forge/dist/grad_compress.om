@@ -1,0 +1,505 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/dist/grad_compress.om: Pure Seeded OM-2 Gradient Compressor.
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Implements:
+note   1. Deterministic error-feedback Top-K sparsification with residual conservation.
+note   2. Deterministic error-feedback 4-bit PowerSGD with rank-invariant decompression.
+
+const FG_GC_OK ulong 0
+const FG_GC_ERR_PARAM ulong 1
+const FG_GC_ERR_BOUNDS ulong 2
+const FG_GC_ERR_MAGIC ulong 3
+
+const FG_GC_MAGIC ulong 0x44475350
+const FG_GC_HDR_BYTES ulong 32
+const FG_GC_Q4_BIAS long 7
+
+global fg_gc_shape ulong 3
+
+note fg_gc_shape[0]=rows, [1]=cols, [2]=rank.
+
+fn fg_gc_put_u32 pkt edit uchar * off ulong val ulong to void
+  for i ulong 4 bound 4
+    put pkt add off i uchar and shr val mul i 8 255
+  end
+end
+
+fn fg_gc_get_u32 pkt view uchar * off ulong to ulong
+  v = ulong 0
+  for i ulong 4 bound 4
+    v = or v shl ulong get pkt add off i mul i 8
+  end
+  ret v
+end
+
+fn fg_gc_put_u64 pkt edit uchar * off ulong val ulong to void
+  for i ulong 8 bound 8
+    put pkt add off i uchar and shr val mul i 8 255
+  end
+end
+
+fn fg_gc_get_u64 pkt view uchar * off ulong to ulong
+  v = ulong 0
+  for i ulong 8 bound 8
+    v = or v shl ulong get pkt add off i mul i 8
+  end
+  ret v
+end
+
+fn fg_gc_psgd_pkt_bytes rows ulong cols ulong rank ulong to ulong
+  pb = div add mul rows rank 1 2
+  qb = div add mul cols rank 1 2
+  ret add FG_GC_HDR_BYTES add pb qb
+end
+
+note Accumulate incoming gradient g into residual buffer err: err[i] += g[i] (4 slots).
+fn fg_gc_ef_accum g view f64 * err edit f64 * to ulong
+  n = len g
+  if lt len err n
+    ret FG_GC_ERR_BOUNDS
+  end
+  i = ulong 0
+  while lt i n bound 10000000
+    put err i add get err i get g i
+    i = add i 1
+  end
+  ret FG_GC_OK
+end
+
+note Check if idx is already in out_idx[0..count-1] (4 slots).
+fn fg_gc_idx_used out_idx view ulong * count ulong idx ulong to bool
+  j = ulong 0
+  while lt j count bound 1000000
+    if eq get out_idx j idx
+      ret true
+    end
+    j = add j 1
+  end
+  ret false
+end
+
+note Find index in [0..n) with largest |err[i]| not in out_idx[0..picked-1] (4 slots).
+fn fg_gc_topk_pick_one err view f64 * out_idx view ulong * picked ulong to ulong
+  n = len err
+  best_i = ulong 0
+  best_v = -1.0f64
+  i = ulong 0
+  while lt i n bound 10000000
+    if not fg_gc_idx_used out_idx picked i
+      av = fabs get err i
+      if gt av best_v
+        best_v = av
+        best_i = i
+      end
+    end
+    i = add i 1
+  end
+  ret best_i
+end
+
+note Deterministic error-feedback Top-K compression on accumulated err buffer (6 slots).
+note Emits out_idx[0..k-1] and out_val[0..k-1], and zeroes selected entries in err.
+fn fg_gc_topk_compress err edit f64 * out_idx edit ulong * out_val edit f64 * to ulong
+  n = len err
+  k = len out_idx
+  if eq k 0
+    ret FG_GC_ERR_PARAM
+  end
+  if gt k n
+    ret FG_GC_ERR_PARAM
+  end
+  if lt len out_val k
+    ret FG_GC_ERR_BOUNDS
+  end
+  j = ulong 0
+  while lt j k bound 1000000
+    bi = fg_gc_topk_pick_one err out_idx j
+    put out_idx j bi
+    put out_val j get err bi
+    j = add j 1
+  end
+  j = ulong 0
+  while lt j k bound 1000000
+    put err get out_idx j 0.0f64
+    j = add j 1
+  end
+  ret FG_GC_OK
+end
+
+note Deterministic Top-K decompression into out_g (6 slots).
+fn fg_gc_topk_decompress in_idx view ulong * in_val view f64 * out_g edit f64 * to ulong
+  n = len out_g
+  k = len in_idx
+  if lt len in_val k
+    ret FG_GC_ERR_BOUNDS
+  end
+  i = ulong 0
+  while lt i n bound 10000000
+    put out_g i 0.0f64
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j k bound 1000000
+    idx = get in_idx j
+    if ge idx n
+      ret FG_GC_ERR_BOUNDS
+    end
+    put out_g idx add get out_g idx get in_val j
+    j = add j 1
+  end
+  ret FG_GC_OK
+end
+
+note Configure PowerSGD matrix shape (rows x cols) and rank (3 slots).
+fn fg_gc_psgd_set_shape rows ulong cols ulong rank ulong to ulong
+  if eq rows 0
+    ret FG_GC_ERR_PARAM
+  end
+  if eq cols 0
+    ret FG_GC_ERR_PARAM
+  end
+  if eq rank 0
+    ret FG_GC_ERR_PARAM
+  end
+  put fg_gc_shape 0 rows
+  put fg_gc_shape 1 cols
+  put fg_gc_shape 2 rank
+  ret FG_GC_OK
+end
+
+fn fg_gc_mgs_dot mat view f64 * rows ulong rank ulong p ulong j ulong to f64
+  dot = 0.0f64
+  i = ulong 0
+  while lt i rows bound 1000000
+    dot = add dot mul get mat add mul i rank p get mat add mul i rank j
+    i = add i 1
+  end
+  ret dot
+end
+
+fn fg_gc_mgs_proj mat edit f64 * rank ulong p ulong j ulong dot f64 to void
+  rows = div len mat rank
+  i = ulong 0
+  while lt i rows bound 1000000
+    idx = add mul i rank j
+    put mat idx sub get mat idx mul dot get mat add mul i rank p
+    i = add i 1
+  end
+end
+
+fn fg_gc_mgs_norm mat edit f64 * rows ulong rank ulong j ulong to void
+  nsq = 0.0f64
+  i = ulong 0
+  while lt i rows bound 1000000
+    v = get mat add mul i rank j
+    nsq = add nsq mul v v
+    i = add i 1
+  end
+  nrm = fsqrt nsq
+  i = ulong 0
+  if gt nrm 1.0e-12
+    inv = div 1.0f64 nrm
+    while lt i rows bound 1000000
+      idx = add mul i rank j
+      put mat idx mul get mat idx inv
+      i = add i 1
+    end
+  else
+    while lt i rows bound 1000000
+      put mat add mul i rank j 0.0f64
+      i = add i 1
+    end
+  end
+end
+
+note Deterministic Modified Gram-Schmidt column orthonormalization (4 slots).
+fn fg_gc_mgs mat edit f64 * rows ulong rank ulong to void
+  j = ulong 0
+  while lt j rank bound 1024
+    p = ulong 0
+    while lt p j bound 1024
+      d = fg_gc_mgs_dot mat rows rank p j
+      fg_gc_mgs_proj mat rank p j d
+      p = add p 1
+    end
+    fg_gc_mgs_norm mat rows rank j
+    j = add j 1
+  end
+end
+
+note Initialize Q (cols x rank) deterministically if norm is zero (4 slots).
+fn fg_gc_psgd_init_q q edit f64 * cols ulong rank ulong to ulong
+  if lt len q mul cols rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  ss = 0.0f64
+  i = ulong 0
+  while lt i mul cols rank bound 10000000
+    v = get q i
+    ss = add ss mul v v
+    i = add i 1
+  end
+  if le ss 1.0e-24
+    r = ulong 0
+    while lt r cols bound 1000000
+      c = ulong 0
+      while lt c rank bound 1024
+        if eq rem r rank c
+          put q add mul r rank c 1.0f64
+        else
+          put q add mul r rank c 0.0f64
+        end
+        c = add c 1
+      end
+      r = add r 1
+    end
+    fg_gc_mgs q cols rank
+  end
+  ret FG_GC_OK
+end
+
+fn fg_gc_fwd_cell m view f64 * q view f64 * r ulong k ulong to f64
+  cols = get fg_gc_shape 1
+  rank = get fg_gc_shape 2
+  acc = 0.0f64
+  c = ulong 0
+  while lt c cols bound 1000000
+    acc = add acc mul get m add mul r cols c get q add mul c rank k
+    c = add c 1
+  end
+  ret acc
+end
+
+note PowerSGD forward step: P = M @ Q, then orthonormalize P (6 slots).
+fn fg_gc_psgd_forward m view f64 * q view f64 * p edit f64 * to ulong
+  rows = get fg_gc_shape 0
+  cols = get fg_gc_shape 1
+  rank = get fg_gc_shape 2
+  if lt len m mul rows cols
+    ret FG_GC_ERR_BOUNDS
+  end
+  if lt len q mul cols rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  if lt len p mul rows rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  r = ulong 0
+  while lt r rows bound 1000000
+    k = ulong 0
+    while lt k rank bound 1024
+      put p add mul r rank k fg_gc_fwd_cell m q r k
+      k = add k 1
+    end
+    r = add r 1
+  end
+  fg_gc_mgs p rows rank
+  ret FG_GC_OK
+end
+
+fn fg_gc_bwd_cell m view f64 * p view f64 * c ulong k ulong to f64
+  rows = get fg_gc_shape 0
+  cols = get fg_gc_shape 1
+  rank = get fg_gc_shape 2
+  acc = 0.0f64
+  r = ulong 0
+  while lt r rows bound 1000000
+    acc = add acc mul get m add mul r cols c get p add mul r rank k
+    r = add r 1
+  end
+  ret acc
+end
+
+note PowerSGD backward step: Q = M^T @ P (6 slots).
+fn fg_gc_psgd_backward m view f64 * p view f64 * q edit f64 * to ulong
+  rows = get fg_gc_shape 0
+  cols = get fg_gc_shape 1
+  rank = get fg_gc_shape 2
+  if lt len m mul rows cols
+    ret FG_GC_ERR_BOUNDS
+  end
+  if lt len p mul rows rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  if lt len q mul cols rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  c = ulong 0
+  while lt c cols bound 1000000
+    k = ulong 0
+    while lt k rank bound 1024
+      put q add mul c rank k fg_gc_bwd_cell m p c k
+      k = add k 1
+    end
+    c = add c 1
+  end
+  ret FG_GC_OK
+end
+
+fn fg_gc_max_abs arr view f64 * n ulong to f64
+  mx = 0.0f64
+  i = ulong 0
+  while lt i n bound 10000000
+    av = fabs get arr i
+    if gt av mx
+      mx = av
+    end
+    i = add i 1
+  end
+  ret mx
+end
+
+fn fg_gc_quant4_nibble val f64 scale f64 to ulong
+  if le scale 0.0f64
+    ret ulong FG_GC_Q4_BIAS
+  end
+  x = div val scale
+  q = long 0
+  if ge x 0.0f64
+    q = long add x 0.5f64
+  else
+    q = long sub x 0.5f64
+  end
+  if gt q FG_GC_Q4_BIAS
+    q = FG_GC_Q4_BIAS
+  end
+  if lt q sub 0 FG_GC_Q4_BIAS
+    q = sub 0 FG_GC_Q4_BIAS
+  end
+  ret ulong add q FG_GC_Q4_BIAS
+end
+
+fn fg_gc_dequant4_nibble nib ulong scale f64 to f64
+  ret mul f64 sub long nib FG_GC_Q4_BIAS scale
+end
+
+fn fg_gc_pack_q4_arr src view f64 * scale f64 pkt edit uchar * dst_off ulong to void
+  n = len src
+  nb = div add n 1 2
+  b = ulong 0
+  while lt b nb bound 10000000
+    i0 = mul b 2
+    lo = fg_gc_quant4_nibble get src i0 scale
+    hi = ulong 0
+    if lt add i0 1 n
+      hi = fg_gc_quant4_nibble get src add i0 1 scale
+    end
+    put pkt add dst_off b uchar or lo shl hi 4
+    b = add b 1
+  end
+end
+
+fn fg_gc_read_q4_nibble pkt view uchar * base_off ulong idx ulong to ulong
+  by = get pkt add base_off div idx 2
+  if eq and idx 1 0
+    ret ulong and by 15
+  end
+  ret ulong and shr by 4 15
+end
+
+note Pack 4-bit quantized P and Q into self-describing pkt (6 slots).
+fn fg_gc_psgd_pack p view f64 * q view f64 * pkt edit uchar * to ulong
+  rows = get fg_gc_shape 0
+  cols = get fg_gc_shape 1
+  rank = get fg_gc_shape 2
+  if lt len pkt fg_gc_psgd_pkt_bytes rows cols rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  if lt len p mul rows rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  if lt len q mul cols rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  sp = div fg_gc_max_abs p mul rows rank 7.0f64
+  sq = div fg_gc_max_abs q mul cols rank 7.0f64
+  fg_gc_put_u32 pkt 0 FG_GC_MAGIC
+  fg_gc_put_u32 pkt 4 rows
+  fg_gc_put_u32 pkt 8 cols
+  fg_gc_put_u32 pkt 12 rank
+  fg_gc_put_u64 pkt 16 bitcast ulong sp
+  fg_gc_put_u64 pkt 24 bitcast ulong sq
+  fg_gc_pack_q4_arr part p 0 mul rows rank sp pkt FG_GC_HDR_BYTES
+  fg_gc_pack_q4_arr part q 0 mul cols rank sq pkt add FG_GC_HDR_BYTES div add mul rows rank 1 2
+  ret FG_GC_OK
+end
+
+fn fg_gc_psgd_cell pkt view uchar * r ulong c ulong to f64
+  rows = fg_gc_get_u32 pkt 4
+  rank = fg_gc_get_u32 pkt 12
+  sp = bitcast f64 fg_gc_get_u64 pkt 16
+  sq = bitcast f64 fg_gc_get_u64 pkt 24
+  q_off = add FG_GC_HDR_BYTES div add mul rows rank 1 2
+  acc = 0.0f64
+  k = ulong 0
+  while lt k rank bound 1024
+    pv = fg_gc_dequant4_nibble fg_gc_read_q4_nibble pkt FG_GC_HDR_BYTES add mul r rank k sp
+    qv = fg_gc_dequant4_nibble fg_gc_read_q4_nibble pkt q_off add mul c rank k sq
+    acc = add acc mul pv qv
+    k = add k 1
+  end
+  ret acc
+end
+
+note Subtract exact 4-bit decompressed P_hat @ Q_hat^T from err buffer (4 slots).
+fn fg_gc_psgd_sub_residual err edit f64 * pkt view uchar * to ulong
+  if lt len pkt FG_GC_HDR_BYTES
+    ret FG_GC_ERR_BOUNDS
+  end
+  if ne fg_gc_get_u32 pkt 0 FG_GC_MAGIC
+    ret FG_GC_ERR_MAGIC
+  end
+  rows = fg_gc_get_u32 pkt 4
+  cols = fg_gc_get_u32 pkt 8
+  rank = fg_gc_get_u32 pkt 12
+  if lt len err mul rows cols
+    ret FG_GC_ERR_BOUNDS
+  end
+  if lt len pkt fg_gc_psgd_pkt_bytes rows cols rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  r = ulong 0
+  while lt r rows bound 1000000
+    c = ulong 0
+    while lt c cols bound 1000000
+      idx = add mul r cols c
+      put err idx sub get err idx fg_gc_psgd_cell pkt r c
+      c = add c 1
+    end
+    r = add r 1
+  end
+  ret FG_GC_OK
+end
+
+note Rank-invariant 4-bit PowerSGD decompression into out_g (4 slots).
+note Reads rows, cols, rank directly from pkt header so any rank decompresses identically.
+fn fg_gc_psgd_decompress pkt view uchar * out_g edit f64 * to ulong
+  if lt len pkt FG_GC_HDR_BYTES
+    ret FG_GC_ERR_BOUNDS
+  end
+  if ne fg_gc_get_u32 pkt 0 FG_GC_MAGIC
+    ret FG_GC_ERR_MAGIC
+  end
+  rows = fg_gc_get_u32 pkt 4
+  cols = fg_gc_get_u32 pkt 8
+  rank = fg_gc_get_u32 pkt 12
+  if eq rank 0
+    ret FG_GC_ERR_PARAM
+  end
+  if lt len out_g mul rows cols
+    ret FG_GC_ERR_BOUNDS
+  end
+  if lt len pkt fg_gc_psgd_pkt_bytes rows cols rank
+    ret FG_GC_ERR_BOUNDS
+  end
+  r = ulong 0
+  while lt r rows bound 1000000
+    c = ulong 0
+    while lt c cols bound 1000000
+      put out_g add mul r cols c fg_gc_psgd_cell pkt r c
+      c = add c 1
+    end
+    r = add r 1
+  end
+  ret FG_GC_OK
+end

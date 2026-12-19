@@ -1,0 +1,420 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/dist/zero_offload.om: Pure Seeded OM-2 ZeRO-Offload CPU optimizer worker.
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Composed after train/forge/core/optim.om (uses fg_optim_*_step for bit-exact parity).
+note Designed for @ng opt (AArch64 NEON / x86_64 AVX2) overlapped CPU-offload execution.
+
+const FG_ZERO_OK ulong 0
+const FG_ZERO_ERR_PARAM ulong 1
+const FG_ZERO_ERR_STATE ulong 2
+const FG_ZERO_ERR_BOUNDS ulong 3
+const FG_ZERO_ERR_OPT ulong 4
+const FG_ZERO_ERR_BUSY ulong 5
+
+const FG_ZERO_OPT_ADAMW ulong 0
+const FG_ZERO_OPT_LION ulong 1
+const FG_ZERO_OPT_SF_ADAMW ulong 2
+const FG_ZERO_OPT_MUON ulong 3
+
+const FG_ZERO_STATE_IDLE ulong 0
+const FG_ZERO_STATE_STAGED ulong 1
+const FG_ZERO_STATE_RUNNING ulong 2
+const FG_ZERO_STATE_READY ulong 3
+const FG_ZERO_STATE_DONE ulong 4
+
+const FG_ZERO_FLAG_PINNED ulong 1
+const FG_ZERO_FLAG_OVERLAP ulong 2
+const FG_ZERO_FLAG_DETERMINISTIC ulong 4
+
+const FG_ZERO_MAX_WORKERS ulong 16
+const FG_ZERO_DESC_STRIDE ulong 12
+const FG_ZERO_DESC_WORDS ulong 192
+
+const FG_ZERO_W_STATE ulong 0
+const FG_ZERO_W_OPT_KIND ulong 1
+const FG_ZERO_W_OFF ulong 2
+const FG_ZERO_W_COUNT ulong 3
+const FG_ZERO_W_ST_OFF ulong 4
+const FG_ZERO_W_ST_LEN ulong 5
+const FG_ZERO_W_FLAGS ulong 6
+const FG_ZERO_W_STEP ulong 7
+const FG_ZERO_W_ROWS ulong 8
+const FG_ZERO_W_COLS ulong 9
+const FG_ZERO_W_START_NS ulong 10
+const FG_ZERO_W_END_NS ulong 11
+
+global fg_zero_desc ulong 192
+global fg_zero_hp f64 8
+global fg_zero_meta ulong 4
+
+note fg_zero_meta[0]=n_workers, [1]=cur_wid, [2]=muon_rows, [3]=muon_cols.
+
+fn fg_zero_reset to void
+  for i ulong 192 bound 192
+    put fg_zero_desc i 0
+  end
+  for j ulong 8 bound 8
+    put fg_zero_hp j 0.0f64
+  end
+  for k ulong 4 bound 4
+    put fg_zero_meta k 0
+  end
+  cpufence
+end
+
+fn fg_zero_set_hp hp view f64 * to ulong
+  if lt len hp FG_OPT_HDR
+    ret FG_ZERO_ERR_PARAM
+  end
+  for i ulong 8 bound 8
+    put fg_zero_hp i get hp i
+  end
+  ret FG_ZERO_OK
+end
+
+fn fg_zero_set_dims rows ulong cols ulong to ulong
+  if eq rows 0
+    ret FG_ZERO_ERR_PARAM
+  end
+  if eq cols 0
+    ret FG_ZERO_ERR_PARAM
+  end
+  put fg_zero_meta 2 rows
+  put fg_zero_meta 3 cols
+  ret FG_ZERO_OK
+end
+
+fn fg_zero_select_worker wid ulong to ulong
+  if ge wid FG_ZERO_MAX_WORKERS
+    ret FG_ZERO_ERR_PARAM
+  end
+  put fg_zero_meta 1 wid
+  ret FG_ZERO_OK
+end
+
+fn fg_zero_worker_get wid ulong fld ulong to ulong
+  if ge wid FG_ZERO_MAX_WORKERS
+    ret 0
+  end
+  if ge fld FG_ZERO_DESC_STRIDE
+    ret 0
+  end
+  ret get fg_zero_desc add mul wid FG_ZERO_DESC_STRIDE fld
+end
+
+fn fg_zero_worker_put wid ulong fld ulong val ulong to void
+  if ge wid FG_ZERO_MAX_WORKERS
+    ret
+  end
+  if ge fld FG_ZERO_DESC_STRIDE
+    ret
+  end
+  put fg_zero_desc add mul wid FG_ZERO_DESC_STRIDE fld val
+end
+
+fn fg_zero_state_words opt_kind ulong cnt ulong rows ulong cols ulong to ulong
+  if eq opt_kind FG_ZERO_OPT_ADAMW
+    ret add FG_OPT_HDR mul 2 cnt
+  end
+  if eq opt_kind FG_ZERO_OPT_LION
+    ret add FG_OPT_HDR cnt
+  end
+  if eq opt_kind FG_ZERO_OPT_SF_ADAMW
+    ret add FG_OPT_HDR mul 3 cnt
+  end
+  if eq opt_kind FG_ZERO_OPT_MUON
+    k = rows
+    if gt rows cols
+      k = cols
+    end
+    ret add add FG_OPT_HDR mul 3 cnt mul 3 mul k k
+  end
+  ret 0
+end
+
+fn fg_zero_init_hp_slice st_cpu edit f64 * st_off ulong step_val ulong to void
+  for i ulong 8 bound 8
+    put st_cpu add st_off i get fg_zero_hp i
+  end
+  if gt step_val 0
+    put st_cpu add st_off FG_OPT_STEP f64 step_val
+  end
+end
+
+fn fg_zero_setup_slot w ulong opt_kind ulong off ulong cnt ulong st_off ulong st_need ulong to void
+  fg_zero_worker_put w FG_ZERO_W_STATE FG_ZERO_STATE_IDLE
+  fg_zero_worker_put w FG_ZERO_W_OPT_KIND opt_kind
+  fg_zero_worker_put w FG_ZERO_W_OFF off
+  fg_zero_worker_put w FG_ZERO_W_COUNT cnt
+  fg_zero_worker_put w FG_ZERO_W_ST_OFF st_off
+  fg_zero_worker_put w FG_ZERO_W_ST_LEN st_need
+  fg_zero_worker_put w FG_ZERO_W_FLAGS or FG_ZERO_FLAG_PINNED or FG_ZERO_FLAG_OVERLAP FG_ZERO_FLAG_DETERMINISTIC
+  fg_zero_worker_put w FG_ZERO_W_STEP ulong get fg_zero_hp FG_OPT_STEP
+  fg_zero_worker_put w FG_ZERO_W_ROWS get fg_zero_meta 2
+  fg_zero_worker_put w FG_ZERO_W_COLS get fg_zero_meta 3
+  fg_zero_worker_put w FG_ZERO_W_START_NS 0
+  fg_zero_worker_put w FG_ZERO_W_END_NS 0
+end
+
+fn fg_zero_partition n_workers ulong opt_kind ulong total_n ulong st_cpu edit f64 * to ulong
+  if eq n_workers 0
+    ret FG_ZERO_ERR_PARAM
+  end
+  if gt n_workers FG_ZERO_MAX_WORKERS
+    ret FG_ZERO_ERR_PARAM
+  end
+  if eq total_n 0
+    ret FG_ZERO_ERR_PARAM
+  end
+  if gt opt_kind FG_ZERO_OPT_MUON
+    ret FG_ZERO_ERR_OPT
+  end
+  if eq opt_kind FG_ZERO_OPT_MUON
+    if ne n_workers 1
+      ret FG_ZERO_ERR_PARAM
+    end
+  end
+  put fg_zero_meta 0 n_workers
+  off = ulong 0
+  st_off = ulong 0
+  w = ulong 0
+  while lt w n_workers bound 16
+    cnt = div total_n n_workers
+    if lt w rem total_n n_workers
+      cnt = add cnt 1
+    end
+    st_need = fg_zero_state_words opt_kind cnt get fg_zero_meta 2 get fg_zero_meta 3
+    if eq st_need 0
+      ret FG_ZERO_ERR_OPT
+    end
+    if gt add st_off st_need len st_cpu
+      ret FG_ZERO_ERR_BOUNDS
+    end
+    fg_zero_init_hp_slice st_cpu st_off ulong get fg_zero_hp FG_OPT_STEP
+    if eq opt_kind FG_ZERO_OPT_MUON
+      put st_cpu add st_off FG_OPT_AUX1 f64 get fg_zero_meta 2
+      put st_cpu add st_off FG_OPT_AUX2 f64 get fg_zero_meta 3
+    end
+    fg_zero_setup_slot w opt_kind off cnt st_off st_need
+    off = add off cnt
+    st_off = add st_off st_need
+    w = add w 1
+  end
+  cpufence
+  ret FG_ZERO_OK
+end
+
+note Stage gradient shard from g_src into pinned CPU buffer g_cpu (5 slots).
+fn fg_zero_stage_grad wid ulong g_src view f64 * g_cpu edit f64 * to ulong
+  n_workers = get fg_zero_meta 0
+  if ge wid n_workers
+    ret FG_ZERO_ERR_PARAM
+  end
+  st = fg_zero_worker_get wid FG_ZERO_W_STATE
+  if eq st FG_ZERO_STATE_RUNNING
+    ret FG_ZERO_ERR_BUSY
+  end
+  off = fg_zero_worker_get wid FG_ZERO_W_OFF
+  cnt = fg_zero_worker_get wid FG_ZERO_W_COUNT
+  if gt add off cnt len g_src
+    ret FG_ZERO_ERR_BOUNDS
+  end
+  if gt add off cnt len g_cpu
+    ret FG_ZERO_ERR_BOUNDS
+  end
+  i = ulong 0
+  while lt i cnt bound 10000000
+    put g_cpu add off i get g_src add off i
+    i = add i 1
+  end
+  cpufence
+  fg_zero_worker_put wid FG_ZERO_W_STATE FG_ZERO_STATE_STAGED
+  ret FG_ZERO_OK
+end
+
+note Stage all worker gradient shards at once (4 slots).
+fn fg_zero_stage_all g_src view f64 * g_cpu edit f64 * to ulong
+  n_workers = get fg_zero_meta 0
+  if eq n_workers 0
+    ret FG_ZERO_ERR_STATE
+  end
+  w = ulong 0
+  while lt w n_workers bound 16
+    rc = fg_zero_stage_grad w g_src g_cpu
+    if ne rc FG_ZERO_OK
+      ret rc
+    end
+    w = add w 1
+  end
+  ret FG_ZERO_OK
+end
+
+note Run the currently selected worker (meta[1]) on pinned CPU buffers (6 slots).
+fn fg_zero_worker_run p_cpu edit f64 * g_cpu view f64 * st_cpu edit f64 * to ulong
+  wid = get fg_zero_meta 1
+  if ge wid get fg_zero_meta 0
+    ret FG_ZERO_ERR_PARAM
+  end
+  if ne fg_zero_worker_get wid FG_ZERO_W_STATE FG_ZERO_STATE_STAGED
+    ret FG_ZERO_ERR_STATE
+  end
+  off = fg_zero_worker_get wid FG_ZERO_W_OFF
+  cnt = fg_zero_worker_get wid FG_ZERO_W_COUNT
+  if gt add off cnt len p_cpu
+    ret FG_ZERO_ERR_BOUNDS
+  end
+  if gt add off cnt len g_cpu
+    ret FG_ZERO_ERR_BOUNDS
+  end
+  st_off = fg_zero_worker_get wid FG_ZERO_W_ST_OFF
+  st_len = fg_zero_worker_get wid FG_ZERO_W_ST_LEN
+  if gt add st_off st_len len st_cpu
+    ret FG_ZERO_ERR_BOUNDS
+  end
+  fg_zero_worker_put wid FG_ZERO_W_STATE FG_ZERO_STATE_RUNNING
+  fg_zero_worker_put wid FG_ZERO_W_START_NS ulong monons
+  cpufence
+  opt_kind = fg_zero_worker_get wid FG_ZERO_W_OPT_KIND
+  if eq opt_kind FG_ZERO_OPT_ADAMW
+    put st_cpu add st_off FG_OPT_STEP f64 fg_zero_worker_get wid FG_ZERO_W_STEP
+    fg_optim_adamw_step part p_cpu off cnt part g_cpu off cnt part st_cpu st_off st_len
+  else
+    if eq opt_kind FG_ZERO_OPT_LION
+      fg_optim_lion_step part p_cpu off cnt part g_cpu off cnt part st_cpu st_off st_len
+    else
+      if eq opt_kind FG_ZERO_OPT_SF_ADAMW
+        put st_cpu add st_off FG_OPT_STEP f64 fg_zero_worker_get wid FG_ZERO_W_STEP
+        fg_optim_sf_adamw_step part p_cpu off cnt part g_cpu off cnt part st_cpu st_off st_len
+      else
+        if eq opt_kind FG_ZERO_OPT_MUON
+          fg_optim_muon_step part p_cpu off cnt part g_cpu off cnt part st_cpu st_off st_len
+        else
+          fg_zero_worker_put wid FG_ZERO_W_STATE FG_ZERO_STATE_STAGED
+          ret FG_ZERO_ERR_OPT
+        end
+      end
+    end
+  end
+  cpufence
+  fg_zero_worker_put wid FG_ZERO_W_END_NS ulong monons
+  fg_zero_worker_put wid FG_ZERO_W_STATE FG_ZERO_STATE_READY
+  ret FG_ZERO_OK
+end
+
+note Overlap tick: advance one STAGED worker shard while backward/prep runs.
+note Returns remaining STAGED worker count (0 when all staged work is finished).
+fn fg_zero_overlap_tick p_cpu edit f64 * g_cpu view f64 * st_cpu edit f64 * to ulong
+  n_workers = get fg_zero_meta 0
+  ran = ulong 0
+  rem_staged = ulong 0
+  w = ulong 0
+  while lt w n_workers bound 16
+    st = fg_zero_worker_get w FG_ZERO_W_STATE
+    if eq st FG_ZERO_STATE_STAGED
+      if eq ran 0
+        put fg_zero_meta 1 w
+        rc = fg_zero_worker_run p_cpu g_cpu st_cpu
+        if ne rc FG_ZERO_OK
+          ret add 1000 rc
+        end
+        ran = 1
+      else
+        rem_staged = add rem_staged 1
+      end
+    end
+    w = add w 1
+  end
+  cpurelax
+  ret rem_staged
+end
+
+note Run all STAGED worker shards to completion (6 slots).
+fn fg_zero_step_all p_cpu edit f64 * g_cpu view f64 * st_cpu edit f64 * to ulong
+  n_workers = get fg_zero_meta 0
+  if eq n_workers 0
+    ret FG_ZERO_ERR_STATE
+  end
+  w = ulong 0
+  while lt w n_workers bound 16
+    st = fg_zero_worker_get w FG_ZERO_W_STATE
+    if eq st FG_ZERO_STATE_STAGED
+      put fg_zero_meta 1 w
+      rc = fg_zero_worker_run p_cpu g_cpu st_cpu
+      if ne rc FG_ZERO_OK
+        ret rc
+      end
+    end
+    w = add w 1
+  end
+  ret FG_ZERO_OK
+end
+
+note Commit updated parameters from pinned p_cpu back to p_dst (5 slots).
+fn fg_zero_commit_param wid ulong p_cpu view f64 * p_dst edit f64 * to ulong
+  n_workers = get fg_zero_meta 0
+  if ge wid n_workers
+    ret FG_ZERO_ERR_PARAM
+  end
+  st = fg_zero_worker_get wid FG_ZERO_W_STATE
+  if ne st FG_ZERO_STATE_READY
+    ret FG_ZERO_ERR_STATE
+  end
+  off = fg_zero_worker_get wid FG_ZERO_W_OFF
+  cnt = fg_zero_worker_get wid FG_ZERO_W_COUNT
+  if gt add off cnt len p_cpu
+    ret FG_ZERO_ERR_BOUNDS
+  end
+  if gt add off cnt len p_dst
+    ret FG_ZERO_ERR_BOUNDS
+  end
+  cpufence
+  i = ulong 0
+  while lt i cnt bound 10000000
+    put p_dst add off i get p_cpu add off i
+    i = add i 1
+  end
+  cur_step = fg_zero_worker_get wid FG_ZERO_W_STEP
+  if eq cur_step 0
+    cur_step = ulong 1
+  end
+  fg_zero_worker_put wid FG_ZERO_W_STEP add cur_step 1
+  fg_zero_worker_put wid FG_ZERO_W_STATE FG_ZERO_STATE_DONE
+  ret FG_ZERO_OK
+end
+
+note Commit all READY worker shards to p_dst (4 slots).
+fn fg_zero_commit_all p_cpu view f64 * p_dst edit f64 * to ulong
+  n_workers = get fg_zero_meta 0
+  if eq n_workers 0
+    ret FG_ZERO_ERR_STATE
+  end
+  w = ulong 0
+  while lt w n_workers bound 16
+    rc = fg_zero_commit_param w p_cpu p_dst
+    if ne rc FG_ZERO_OK
+      ret rc
+    end
+    w = add w 1
+  end
+  ret FG_ZERO_OK
+end
+
+note Copy Schedule-Free evaluation iterate x from worker shard wid into dst (5 slots).
+fn fg_zero_sf_eval_shard wid ulong st_cpu view f64 * dst edit f64 * to ulong
+  n_workers = get fg_zero_meta 0
+  if ge wid n_workers
+    ret FG_ZERO_ERR_PARAM
+  end
+  off = fg_zero_worker_get wid FG_ZERO_W_OFF
+  cnt = fg_zero_worker_get wid FG_ZERO_W_COUNT
+  st_off = fg_zero_worker_get wid FG_ZERO_W_ST_OFF
+  st_len = fg_zero_worker_get wid FG_ZERO_W_ST_LEN
+  if gt add st_off st_len len st_cpu
+    ret FG_ZERO_ERR_BOUNDS
+  end
+  if gt add off cnt len dst
+    ret FG_ZERO_ERR_BOUNDS
+  end
+  fg_optim_sf_eval_x part st_cpu st_off st_len part dst off cnt
+  ret FG_ZERO_OK
+end
