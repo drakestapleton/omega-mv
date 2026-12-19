@@ -29,13 +29,21 @@ if [ -x "$INSPECTOR" ]; then
   echo "  capsule_tamper_rc=$TRC"
 fi
 
-echo "[gate_gb10_host] 2/3: host selftest ($OS/$ARCH)"
+echo "[gate_gb10_host] 2/3: host selftest + uncapped >32 MiB streaming test ($OS/$ARCH)"
 if [ "$OS" = "Linux" ] && [ "$ARCH" = "aarch64" ]; then
   OUT="$("$TMP/forge_gb10_train" forge-selftest)"
   echo "  linux_a64: $OUT"
   case "$OUT" in
     *"FORGE_GB10_SELFTEST PASS checks="*) ;;
     *) echo "FAIL: unexpected selftest output: $OUT" >&2; exit 1 ;;
+  esac
+  # Create a 40 MiB zero-filled valid u16 token stream (> 32 MiB ODCAP) and verify tail + random pread
+  truncate -s 41943040 "$TMP/big40m.tok"
+  SOUT="$("$TMP/forge_gb10_train" forge-streamtest "$TMP/big40m.tok")"
+  echo "  stream_test: $SOUT"
+  case "$SOUT" in
+    *"FORGE_STREAMTEST PASS bytes=41943040 tokens=20971520"*) ;;
+    *) echo "FAIL: unexpected streamtest output: $SOUT" >&2; exit 1 ;;
   esac
 else
   echo "  cross_elf_built: $(wc -c < "$TMP/forge_gb10_train" | tr -d ' ') bytes (host execution runs on Linux/aarch64)"
