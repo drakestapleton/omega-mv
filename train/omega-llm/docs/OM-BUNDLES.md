@@ -7,7 +7,7 @@ Architecture, measured corpus inventory, chain-organized dataset/refusal-pair bu
 | Bottleneck vs Python | Native Omega Target | Mechanism |
 |---|---|---|
 | **1. Large active weights / slow decode** | Smaller active weights and higher decode throughput on GB10 | Freeze base layers (`0..base_L-1`) and attach thin `OLLMSP01` specialist links (`14.1 MB` per 1 added layer / `28.3 MB` per 2 added layers on v2 `D=384, F=1536`) instead of serving one monolithic general model. Grow vertical Merkle chains and clip sibling strands together on a shared trunk. |
-| **2. Out-of-distribution `.om` overhead** | Zero `writing-omega` prompt warmup; target 0–1 compile retries instead of 2–4 | Train chain links directly on deduplicated first-party `.om` code plus live `omc` refusal-repair pairs spanning all 30 compiler error codes (`1..30`), using completion-only masking (`fcachem`) so loss is computed only on `.om` completions. |
+| **2. Out-of-distribution `.om` overhead** | Zero `writing-omega` prompt warmup; target 0-1 compile retries instead of 2-4 | Train chain links directly on deduplicated first-party `.om` code plus live `omc` refusal-repair pairs spanning all 30 compiler error codes (`1..30`), using completion-only masking (`fcachem`) so loss is computed only on `.om` completions. |
 | **3. Slow edit-check-fix loop** | Millisecond local `omc` feedback loop | Generate candidate `.om` via `ollm spsamp` / `spchainsamp` / `spclip` -> compile via stdin with local `omc` in single-digit milliseconds -> on refusal (`rc != 0`), inject exact `omc: line N: error K` stderr back into the retry prompt. Never execute refused output. |
 
 ## 2. DNA-Style Specialist Chains & Chain Clipping
@@ -36,7 +36,7 @@ Rather than stopping at flat single-layer bundles, `.om` specialists are organiz
 
 ### B. DNA-Style Chain Clipping (Multi-Strand Hybridization & Ligation)
 
-1. **Shared-Trunk Multi-Helix Clipping (`spclip`, `S = 2..4` strands — double, triple, or quad helix):**
+1. **Shared-Trunk Multi-Helix Clipping (`spclip`, `S = 2..4` strands: double, triple, or quad helix):**
    - Two to four strands sharing a frozen trunk hash (e.g., **Double Helix** clipping `gb20b-mmio` ⊕ `libos-rpc` over `base -> om-core -> aienux-kernel`, or **Triple Helix** clipping `aienux-kernel` ⊕ `gb20b-mmio` ⊕ `libos-rpc` over `base -> om-core`) evaluate the **longest common shared prefix** across all `S` strands **once per token** (`H_trunk`), then evaluate each strand's divergent tail layers over `H_trunk`:
      - **`MODE=0` (Prior-Weighted Product-of-Experts):** normalized weights `alpha_s = w_s / sum(w)`, fused `sum_s alpha_s * log P_s`.
      - **`MODE=1` (Entropy-Gated Multi-Helix):** computes per-token Shannon entropy `H_s = -sum P_s log P_s` for each strand, sets `u_s = w_s / (H_s + 0.001)` and `alpha_s = u_s / sum(u)`, and fuses `sum_s alpha_s * log P_s` so whichever specialized strand is most certain on the current token (e.g., `aienux-kernel` on page-table flags, `gb20b-mmio` on MMIO register offsets, or `libos-rpc` on RPC framing) naturally dominates.
@@ -75,7 +75,7 @@ Measured on Apple Silicon M2 CPU via `python3 tools/om_bundle_data.py audit`:
 | `aienux-kernel` (Aienux/EFI/MMU/drivers) | 249 | 102,658 | 243 | 102,081 | Link 2: `aienux-kernel.sp` (`L10..11`) |
 | `gb20b-mmio` (Blackwell/GPU/CUDApp/GSP/SEC2/MMIO) | 907 | 276,096 | 907 | 276,096 | Link 3A: `gb20b-mmio.sp` (`L12..13`) |
 | `libos-rpc` (LibosLog/RPC/HTTP/JSON/wire/net) | 207 | 94,695 | 207 | 94,695 | Link 3B: `libos-rpc.sp` (`L12..13`) |
-| **Total** | **5,542** | **1,727,419** | **5,457** | **1,726,006** | — |
+| **Total** | **5,542** | **1,727,419** | **5,457** | **1,726,006** |: |
 
 ### Chain-Organized Dataset Splits & `fcachem` Compatibility Check (Apple Silicon M2 CPU)
 
@@ -101,13 +101,13 @@ Measured via `python3 tools/om_compile_loop.py bench --runs 20` against local Da
 | `large_564loc` | 565 | 20 | 5.541 | 7.267 | 11.661 | 11.661 | 6,020 |
 | `ollm-darwin.om` (full OLLM) | 6,423 | 20 | 32.116 | 36.044 | 126.225 | 126.225 | 214,816 |
 
-Typical single-function and module-sized `.om` edits (`6–565` LOC) compile in **4.9–7.3 ms median** on M2 CPU, and the entire 6,423-LOC `ollm` binary compiles in **36.0 ms median**.
+Typical single-function and module-sized `.om` edits (`6-565` LOC) compile in **4.9-7.3 ms median** on M2 CPU, and the entire 6,423-LOC `ollm` binary compiles in **36.0 ms median**.
 
 ### Local Compile-Retry Harness Self-Test (Apple Silicon M2 CPU)
 
 `python3 tools/om_compile_loop.py selftest` exercised both:
 1. **Deterministic refusal -> repair:** `x = 5` refused by `omc` (`rc=11`, `omc: line 2: error 11`) in `5.947 ms`; repaired `x = int 5` compiled cleanly (`rc=0`, `212` bytes) in `4.831 ms`.
-2. **Live `ollm spsamp` + `omc` retry loop (`omega-code_pro.sp` on `omega-v2.ck`):** 3 attempts (`3.95–5.57 s` CPU `spsamp` + `5.80–6.86 ms` `omc` check per attempt), capturing real `omc` refusals (`error 16` -> `error 4`) and feeding them back into each retry prompt.
+2. **Live `ollm spsamp` + `omc` retry loop (`omega-code_pro.sp` on `omega-v2.ck`):** 3 attempts (`3.95-5.57 s` CPU `spsamp` + `5.80-6.86 ms` `omc` check per attempt), capturing real `omc` refusals (`error 16` -> `error 4`) and feeding them back into each retry prompt.
 
 ## 6. Exact Commands
 
@@ -170,7 +170,7 @@ DATA="$OUT/bundles"
 "$OLLM" spext   "$OUT/prefix_l12.ck" "$OUT/libos_l14.ck" "$OUT/libos-rpc.sp"
 ```
 
-### C. Compose & Clip Chains (`spchain*`, `spclip` `S=2..4`, and Sticky-End Ligation — `NOT_RUN` on `.om` chains yet)
+### C. Compose & Clip Chains (`spchain*`, `spclip` `S=2..4`, and Sticky-End Ligation: `NOT_RUN` on `.om` chains yet)
 
 ```sh
 # Single-strand in-memory chain eval & sample (3 links: L0..7 -> L8..9 -> L10..11 -> L12..13)
@@ -216,10 +216,10 @@ python3 tools/om_compile_loop.py loop \
   --temp-milli 200
 ```
 
-### E. GB10 GPU Path (`NOT_RUN` — Frozen-Core GPU Training Not Yet Implemented)
+### E. GB10 GPU Path (`NOT_RUN`: Frozen-Core GPU Training Not Yet Implemented)
 
 > Do **not** execute any GPU command without an explicitly authorized DGX Spark `spark-window`.
 
-- **Current state in `native/omegallm/gpu/gg.om`:** `gtrainf CK TRAIN UNTIL EVERY` (4 args) is **full-chip FP32 training** — it updates all layers including `0..7` (so `spext` against the original `BASE_CK` refuses with `rc=62`).
+- **Current state in `native/omegallm/gpu/gg.om`:** `gtrainf CK TRAIN UNTIL EVERY` (4 args) is **full-chip FP32 training**: it updates all layers including `0..7` (so `spext` against the original `BASE_CK` refuses with `rc=62`).
 - **Frozen-core specialist training is currently CPU-only** (`trainf` / `fcachem` + `trainfc` in `native/omegallm/spec.om`, which runs on both Darwin arm64 and Linux AArch64 host CPUs).
 - **Next engineering step for on-chip GB10 chain training:** add frozen-layer masking (`FREEZE_LAYERS` skip in backward/Adam, matching CPU `ofzlay`/`ofreeze`) to `gpu/gg.om` and qualify with an exact CPU-vs-GPU gate before training `.om` chain links on GB10. Meanwhile, packs trained via CPU `trainfc` + `spext` can be applied into a checkpoint (`spchainapp`) for on-chip GB10 evaluation/serving (`geval` / `gsample` / `gserve`) once authorized.

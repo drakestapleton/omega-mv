@@ -20,7 +20,7 @@ extern "C" __global__ void k_hi2(unsigned *o, const unsigned *a) { unsigned x=a[
 ```
 
 Instructions used as golden words in `omega_blackwell_verify_codegen_fixtures_intops`
-(src/omega_blackwell_codegen.c). Low word, then high word; the high word's top 23 bits are
+(historical C reference `src/omega_blackwell_codegen.c`, retired during the pure-OM migration and no longer in tree). Low word, then high word; the high word's top 23 bits are
 the control word, which the Omega scheduler writes and the fixtures do not compare.
 
 ```

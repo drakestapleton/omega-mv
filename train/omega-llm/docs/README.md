@@ -539,7 +539,7 @@ ids 25/26; 64×64 tiles as the even ids 40-54 plus the fused-epilogue ids 56/58,
 copy/zero, CE, the embedding-gradient CSR gather, the SQN sum of squares and ADAM) emit
 SASS for sm_121 into a code image; `gg.om` plans
 an arena, uploads, launches and reads back through `context.om`/`vector.om`/`launch.om`, vendored from
-aien-dev/CUDApp dcba8bb8, on the raw NVIDIA driver. No CUDA runtime or toolkit is used to build or run
+the retired `CUDApp` archive (`dcba8bb8`), on the raw NVIDIA driver. No CUDA runtime or toolkit is used to build or run
 it; nvdisasm is a read-only oracle (`tests/omegallm/gpu-disasm.sh SLOT...`).
 The `evidence/OMEGALLM/gpu-k*/run.sh` files are as-run window receipts with machine-local paths; the
 reusable entry points are `tests/omegallm/build.sh` and `tests/omegallm/gpu-disasm.sh`.

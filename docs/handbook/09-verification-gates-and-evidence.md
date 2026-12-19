@@ -12,7 +12,7 @@ Every check, gate, and report uses exactly six fixed status words:
 | --- | --- |
 | **`PASS`** | The check executed on its stated target and passed all assertions **and** negative controls/mutants. |
 | **`FAIL`** | The check ran and at least one assertion failed, or a planted mutant survived undetected. |
-| **`NOT_RUN`** | The check was not executed (e.g., `omc` cannot run natively on macOS without a Linux VM/container). Never counts as `PASS`. |
+| **`NOT_RUN`** | The check was not executed (e.g., hardware absent or host target unavailable). Note that `seed/out/omc-macos` runs natively on Apple Silicon macOS with no Linux VM required. Never counts as `PASS`. |
 | **`BLOCKED_HARDWARE`** | Requires specific physical silicon (e.g., DGX Spark GB10, AMD MI300X, Intel Xe, or bare-metal x86) that was not available. Host/emulator runs never substitute. |
 | **`BLOCKED_OPERATOR`** | Requires explicit human operator authorization (for example, modifying `.aien/`, `tests/gates/`, `.github/workflows/`, `.forgejo/`, `tools/aien-test/`, or opening an exclusive GB10 silicon window). |
 | **`MISSING_IMPLEMENTATION`** | The required code or target backend does not exist yet. |
@@ -39,7 +39,7 @@ From the repository root on Linux (ARM64 or x86-64 with `qemu-aarch64`), macOS, 
 
 ### The Unified Gate Runner (`tests/gates/run.sh`)
 
-`tests/gates/` holds **93 gate manifests** (`*.gate`), each declaring its exact command, required hardware (`host`, `gb10`, `bare_metal`, `operator`), and inputs. Always invoke local gates through `tests/gates/run.sh <step>` so build artifacts stay isolated in `build/step-<name>`:
+`tests/gates/` holds **95 gate manifests** (`*.gate`), each declaring its exact command, required hardware (`host`, `gb10`, `bare_metal`, `operator`), and inputs. Always invoke local gates through `tests/gates/run.sh <step>` so build artifacts stay isolated in `build/step-<name>`:
 
 ```sh
 # Core seeded compiler & host checks (AArch64 Linux, no GPU)
@@ -57,10 +57,13 @@ tests/gates/run.sh gpu-checks            # Ported checks & mutants
 OMC=seed/out/omc sh gpu/spirv/check.sh   # Pure-Omega SPIR-V emit/val/run/conform
 OMC=seed/out/omc sh gpu/intel/gate.sh    # Pure-Omega Intel Xe2/Xe3 host gate
 
-# Helix, BFT Braid & Hive Shield (Strands 0-9 + Lean 4)
+# Helix, BFT Braid & Hive Shield (Strands 0-9 + optional historical Lean replay)
 sh seed/helix/cold-regrowth.sh --lean
 sh seed/helix/rsi-loop1.sh --lean
 PATH="$HOME/.elan/bin:$PATH" sh seed/helix/hive_shield/hive_shield_gate.sh
+
+# Unified Rung-6 compiler 11-stage gate (incl. AIEN Crucible + gate-uni-m1..m6)
+sh seed/omc/verify-compiler.sh seed/out/omc
 
 # Pure-Omega SI layer unit gates (example: si/ 503 units)
 { printf 'om2\n'; cat seed/ng/sha256.om si/units-gate.om; } | seed/out/omc > /tmp/si-gate
@@ -76,7 +79,7 @@ chmod +x /tmp/si-gate && /tmp/si-gate seed/out/omc /tmp/si-scratch
 A passing test suite alone proves very little if a broken compiler or checker would also pass it. Throughout Omega, gates pair positive tests with **mandatory negative controls and planted mutants**:
 - **Compiler mutants:** Flipping signed division to unsigned, swapping `or` to `and`, weakening branch-displacement checks, or removing `text` length tracking must each cause a specific gate to fail (`KILLED`; a `SURVIVED` mutant fails the gate).
 - **Proof & security controls:** `dual_checker.om` verifies that unsound rewrite rules and structural spoofs are rejected; `Om3MemorySafety.lean` includes 9 negative-control counterexamples reproducing real DMA UAF bugs; `bft_healer.om` verifies `f = 2` halts with `exit 20`.
-- **Audit ceilings (2026-11-28 standards):** Cryptographic and formal receipts are checked against strict floors (e.g., RLWE/BFV `N >= 2048` HES v1.1 128-bit security else `PROTOTYPE_ALGEBRA_ONLY`; ZK-STARK extension-field + both soundness bounds; Lean 4 `0 sorry` + `0 native_decide` + standard axioms; GPU `MICROKERNEL_SASS_PASS` vs `FULL_WORKLOAD_GPU_PASS` + `XID_DELTA=0`).
+- **Audit ceilings (2026-11-28 standards):** Cryptographic and formal receipts are checked against strict floors (e.g., RLWE/BFV `N >= 2048` HES v1.1 128-bit security else `PROTOTYPE_ALGEBRA_ONLY`; ZK-STARK extension-field + both soundness bounds; Evidentia `OMEV02` replay for new proofs; historical Lean 4 replay `0 sorry` + `0 native_decide` + standard axioms; GPU `MICROKERNEL_SASS_PASS` vs `FULL_WORKLOAD_GPU_PASS` + `XID_DELTA=0`).
 
 ---
 

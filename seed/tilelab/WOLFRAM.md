@@ -8,10 +8,10 @@ On 2026-10-28 it was called over direct MCP HTTP, because this session's `mcp.js
 
 ### Why the model changed
 
-The first model counted CTA-tile reuse as if the kernel staged tiles in shared memory. CUDApp's `omega_gpu_gemm`
-has no shared memory (`src/omega_gpu_gemm.h`): each warp loads its own 16rt x 8ct operands and `band` orders CTAs in
+The first model counted CTA-tile reuse as if the kernel staged tiles in shared memory. Archived CUDApp's `omega_gpu_gemm`
+has no shared memory (`src/omega_gpu_gemm.h`, historical): each warp loads its own 16rt x 8ct operands and `band` orders CTAs in
 column bands so packed B stays in L2. A GB10 sweep (35 configurations x 4 shapes, 9 rounds, 0 wrong elements,
-3/3 chip mutants caught per run; CUDApp `evidence/TILELAB-20261028/sweep/`) measured what the chip does instead.
+3/3 chip mutants caught per run; archived CUDApp `evidence/TILELAB-20261028/sweep/`) measured what the chip does instead.
 
 ### The fit
 
@@ -69,7 +69,7 @@ It is split into four tiles of 8. The merge rule is
 
 The tolerance is 2e-6 relative (2000000 ppt), and it applies to the f64 host evaluation only.
 Exact real associativity does not make float merges bitwise associative.
-The GB10 tolerance is a separate figure, owned by CUDApp#153.
+The GB10 tolerance is a separate historical figure (archived `CUDApp#153`; CUDApp is now retired and GPU code lives in `gpu/`).
 
 ### Held-out chip check (not used in the fit)
 

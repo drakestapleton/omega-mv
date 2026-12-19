@@ -13,7 +13,7 @@ tested; the decision rule below is fixed now for the later NG A/B runs that use 
 
 | item | pin |
 | --- | --- |
-| repository | aien-dev/omega-mv, kernels frozen at branch `ng/bench-baseline` commit `6d348a1b3f6da1054ada9d340819b488fe5a695f` (re-authored copy of `f446201b`, identical tree), harness at `d2d1715636394349bd2554be39ee6d4037d8f346` |
+| repository | `interplane.io/drakestapleton/omega-mv` (historical ref `aien-dev/omega-mv`), kernels frozen at branch `ng/bench-baseline` commit `6d348a1b3f6da1054ada9d340819b488fe5a695f` (re-authored copy of `f446201b`, identical tree), harness at `d2d1715636394349bd2554be39ee6d4037d8f346` |
 | omc | `seed/out/omc` at main `943d955531b9d4d9f70deb41756c0b46441dd5e0`, sha256 `5f90edea61bac241398df5036990d899361a5acd9decb37954ce088ec0f6f6df` |
 | harness | `seed/ng/ngbench.om` sha256 `19be4ff690a949fbdadb5e5fcb4e45faac668f259c9184b66ab1684f407e77b6`; omc output sha256 `1a67a09d7a03a04cb168e33086db40324bf80055e97156085c1e1872b3f47e07` |
 | gcc | Ubuntu 13.3.0-6ubuntu2~24.04.1; sha256: `/usr/bin/aarch64-linux-gnu-gcc-13` `a20520ee21543f243d40636a9181a142c45ecd989de31ab86b99a8ea5ada870d`, `/usr/libexec/gcc/aarch64-linux-gnu/13/cc1` `64edfe466dd55c4216c006e9fa237af012e4974281dd4d11640aacfc3b3693af`, `/usr/bin/aarch64-linux-gnu-as` (binutils 2.42-4ubuntu2.10) `1ffda50efb6d91b6b05ef933aced099595c36577594c0296c91161f2d13db374`, `/usr/bin/aarch64-linux-gnu-ld.bfd` `1e4d3369b76845fa8e099b83513bf28f6f722e046f9b2cde1378c9e27f96d19c`; libc6-dev 2.39-0ubuntu8.9 |

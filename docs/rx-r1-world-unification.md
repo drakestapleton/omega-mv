@@ -1,5 +1,7 @@
 # One resident object
 
+> **Historical Design Note:** Describes the R1 host CPU resident-object layout; first-party runtime modules under `src/runtime/` have since been migrated to pure seeded `.om`.
+
 Status: host CPU implementation. The qualification receipt is what claims the
 gate. This is not a graphics-processor result, and it is not the native
 capability root.

@@ -9,11 +9,11 @@ Multi-strand Diverse Double Compilation collapses single-compiler *Trusting Trus
 | Shield | Milestone | Directory | Status |
 | :--- | :--- | :--- | :--- |
 | **Shield 1: Authorship Erasure** | **M1** | `seed/substrate/m1_authorship/` | `HOST_VERIFIED` (`a64linux`, `a64macos`), `EMULATED` (`x86linux`) |
-| **Shield 2: Non-Arm Cold Roots** | **M2** | `seed/substrate/m2_multi_isa/` | Planned next (`x86-64` + `RV64I` cold seeds + `x86efi` + open RTL) |
-| **Shield 3: Translation Validation** | **M3** | `seed/substrate/m3_translation_val/` | Planned (`execpure` + `HUSKBD1` + `OMRC01` + `OMEV02` binary lifter) |
-| **Shield 4: Runtime Diversification** | **M4** | `seed/substrate/m4_mtd_lockstep/` | Planned (keyed block/register diversifier + multi-ISA lockstep) |
-| **Shield 5: Anti-Lying-Eyes STARK** | **M5** | `seed/substrate/m5_observer_stark/` | Planned (`OMZK01` `F_{p^2}` `extension_degree=2`, `fri_queries=67`, `blowup_factor=8`, `pow_grinding_bits=20`, `conjectured_soundness_bits=127`, `proven_johnson_bits=120.5` + `OMTRED` + `DM127-MAC`) |
-| **Shield 6: Open-RTL & Threshold Quorum** | **M6** | `seed/substrate/m6_open_rtl_quorum/` | Planned (`yosys` gate netlist `rv64_om_core.v` + `3-of-4` FROST-Ed25519 + `OMWDR01`) |
+| **Shield 2: Non-Arm Cold Roots** | **M2** | [`seed/substrate/m2_multi_isa/`](m2_multi_isa/README.md) | `HOST_VERIFIED` (`a64linux`/`a64macos` verifier), `EMULATED` (`x86-64`, `RV64I`, `x86efi`), `RTL_SIM_IVERILOG` (`rv64_om_core.v`); physical Intel iMac `BLOCKED_HARDWARE` |
+| **Shield 3: Translation Validation** | **M3** | [`seed/substrate/m3_translation_val/`](m3_translation_val/README.md) | `HOST_VERIFIED` (includes `tv_soundness.evp` / `tv_soundness.omev2`, `tv_seal.om`, `gate_m3_tv.om`) |
+| **Shield 4: Runtime Diversification** | **M4** | [`seed/substrate/m4_mtd_lockstep/`](m4_mtd_lockstep/README.md) | `HOST_VERIFIED` (`a64linux` + live `execpure`), `EMULATED` (`qemu-x86_64`) |
+| **Shield 5: Anti-Lying-Eyes STARK** | **M5** | [`seed/substrate/m5_observer_stark/`](m5_observer_stark/README.md) | `HOST_VERIFIED` (`a64linux`: `goldilocks_stark --johnson-120` + `observer_guard.om` + `gate_m5_observer.om`) |
+| **Shield 6: Open-RTL & Threshold Quorum** | **M6** | [`seed/substrate/m6_open_rtl_quorum/`](m6_open_rtl_quorum/README.md) | `RTL_GATE_SIM_VERIFIED` (`Yosys 0.33` + `iverilog`/`vvp`), `HOST_VERIFIED` (`a64linux` `quorum_wdr.om` + `gate_m6_rtl_quorum.om`); physical FPGA `BLOCKED_HARDWARE` |
 
 All milestones project their `FORMALLY_PROVED`, `MEASURED`, `INFERRED`, `CONTRADICTED`, and `UNTESTED` nodes, causal edges, and correlation hyperedges into `seed/substrate/shards/substrate_m1_m6.tsv` (`OM4D02`).
 

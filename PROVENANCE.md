@@ -2,7 +2,7 @@
 
 The rule for adding hardware facts (instruction encodings, container layouts, launch descriptors) to
 Omega's NVIDIA back ends, and a record of the NVIDIA tool output already stored here. It is an engineering
-record, not legal advice. The same rule is in aien-dev/CUDApp `PROVENANCE.md`, which quotes the licence
+record, not legal advice. The same rule is in the archived `CUDApp` repository (`https://interplane.io/drakestapleton/CUDApp`) `PROVENANCE.md`, which quotes the licence
 clauses it follows: CUDA Toolkit EULA (https://docs.nvidia.com/cuda/eula/index.html, January 2025
 revision) §1.2(1), §1.2(8), §1.1.2(4) and §2.1; NVIDIA driver licence §2.1 and §2.2; MAX License §1.4
 (https://www.modular.com/legal/max-license, October 21, 2026).
@@ -39,7 +39,7 @@ independent.
 
 ## Corrections
 
-- 2026-10-27: cubin ABI 7 notes for `seed/sm80/cubin.om` (PR #864, branch `ck/cubin-om`) had cited CUDA
+- 2026-10-27: cubin ABI 7 notes for the former `seed/sm80/cubin.om` (PR #864, branch `ck/cubin-om`; file no longer present at that path) had cited CUDA
   12.8 cuBLAS cubins, which were extracted from `libcublas.so` on a rented machine. That is not allowed
   (rule 1). The extracts were deleted and the notes now cite only nvcc 13.0 probe kernels and LLVM
   `ELF.h` (commit `76639738a`). The emitted bytes did not change, so the knowledge was re-sourced, not

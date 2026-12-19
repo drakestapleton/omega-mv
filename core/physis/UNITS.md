@@ -50,7 +50,7 @@ Compose after `seed/ng/sha256.om`:
 
 ## 4. Governed Recursive Self-Optimization Units (`core/physis/self/`, M13--M16)
 
-All 10 portable library units compose cleanly after `si/directives/om2.om` (and link with zero symbol collisions alongside all 19 `core/physis/*.om` units above):
+All 11 library units (10 portable across all targets plus Linux-only `spawn_linux.om`) compose cleanly after `si/directives/om2.om` (and link with zero symbol collisions alongside the 19 `core/physis/*.om` library units above; `core/physis/` also contains `units-gate.om`, and `core/physis/self/` also contains standalone `external_breaker_main.om`):
 
 | Concat Order | File | Prefix | Lines | Role & Key Exports |
 |---:|---|---|---:|---|
@@ -79,7 +79,7 @@ All 10 portable library units compose cleanly after `si/directives/om2.om` (and 
 | `core/physis/tests/gate_m1_m3.om` | `fn main` | 1180 | **M1--M3 Gate:** `12/12` positive checks, `9/9` negative controls, `enlarge` stress test. |
 | `core/physis/tests/gate_m4_m7.om` | `fn main` | 961 | **M4--M7 Gate:** `6/6` checks, `28` negative controls (links with either `stub_m1_m3.om` or full `M1--M3` + `M8`). |
 | `core/physis/tests/gate_m8_verify.om` | `fn main` | 635 | **M8 Gate:** `6/6` checks, `22` negative controls, live `physis_foundation.omev2` replay and 20-case `OMGN01` Gen `1->2->3` chain. |
-| `core/physis/self/tests/gate_m14_self_opt.om` | `fn main` | 1002 | **M14 Gate:** Two-process `OMPS01` first self-optimization (`1.64x` net speedup, `N_breakeven=318`, short-horizon `DO_NOT_OPTIMIZE`, OOD Gen 0 rollback). |
-| `core/physis/self/tests/gate_m15_compounding.om` | `fn main` | 897 | **M15 Gate:** Two-process Gen 0..3 compounding (`5.10x` Mac / `5.44x` Spark) + HVAC-to-Watt cross-domain transfer (`1.37x` Mac / `1.91x` Spark). |
+| `core/physis/self/tests/gate_m14_self_opt.om` | `fn main` | 1002 | **M14 Gate (M17 mandatory `--ipc-dir` external breaker):** Two-process `OMPS01` first self-optimization (`2.06x` Mac / `N_breakeven=215`, `2.28x` Spark / `N_breakeven=384`, short-horizon `DO_NOT_OPTIMIZE`, OOD Gen 0 rollback; per `core/physis/docs/EVIDENCE_RECEIPT.md`). |
+| `core/physis/self/tests/gate_m15_compounding.om` | `fn main` | 897 | **M15 Gate (M17 mandatory `--ipc-dir` external breaker):** Two-process Gen 0..3 compounding (`4.30x` Mac / `5.51x` Spark HVAC) + HVAC-to-Watt cross-domain transfer (`1.36x` Mac / `1.90x` Spark; per `core/physis/docs/EVIDENCE_RECEIPT.md`). |
 | `core/physis/proofs/physis_foundation.{evp,omev2}` | `Physis.*` | 1133 | `126` decls, `21` theorems, `axiom_mask == 0`, `3/3` broken controls (`physis_broken_{dim,elim,cbf}.evp`) rejected `rc=76`. |
 | `core/physis/self/proofs/physis_self_trust.{evp,omev2}` | `PhysisSelf.*` | 410 | `80` decls, `16` theorems, `axiom_mask == 0`, `2/2` broken controls (`physis_self_broken_{accept,profit}.evp`) rejected `rc=76`. |

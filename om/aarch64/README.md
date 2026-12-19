@@ -1,7 +1,7 @@
 # om/aarch64: the legacy AArch64 writer, decoder and validator in seeded Omega
 
-`aarch64.om` ports two C files of the product to seeded Omega (aien-dev/omega-mv#726,
-aien-dev/aien-architecture-mv#300/#316):
+`aarch64.om` ports two C files of the product to seeded Omega (historical `omega-mv#726`,
+`aien-architecture-mv#300/#316`; canonical forge `interplane.io/drakestapleton/omega-mv`):
 
 | C | what it does | Omega functions |
 |---|---|---|
@@ -9,8 +9,8 @@ aien-dev/aien-architecture-mv#300/#316):
 | `src/aarch64_decoder.c` (+ `aarch64_decoder.h`) | `aarch64_decode_instruction`, `aarch64_validate_code_buffer` | `a64decode`, `a64validate` |
 | `src/aarch64_target.h` | `Aarch64Reg`, `Aarch64Cond`, `AARCH64_MAX_CODE_BYTES` | the same values (tables below) |
 
-The C is unchanged. This change adds the port and its parity evidence. Removing the C objects goes
-through the omega-bridge native call ABI (omega-bridge #8) and is not part of it.
+Those handwritten C files (`src/aarch64_encoder.c`, `src/aarch64_decoder.c`) have since been retired from `omega-mv`.
+This document preserves the original port notes and parity evidence.
 
 ## Where the task text and the files differ
 
@@ -121,9 +121,9 @@ by `SIGABRT` → `siglongjmp`, with stderr on a memfd, and the record is the cap
 | `ldrb_uoff` `strb_uoff` (each) | 141,072: **all** uoff, rt × rn(0..255), 10,000 in range | 14,866 / 14,886 | 126,206 / 126,186 | identical |
 | `ldr_post` `str_post` `ldr_x_post` `str_x_post` (each) | 141,072: **all** simm9 over int16, rt × rn(0..255), 10,000 in range | 11,282-11,304 | 129,768-129,790 | identical |
 | `subs_imm` | 206,608: **all** sf × imm12(0..65535), rd × rn(0..255), 10,000 in range | 19,216 | 187,392 | identical |
-| `buf` | 3,201 sequences (50,436 emitter calls) into one buffer: max_len 0..40 × pos 0..max_len+8, edge fits at 4092..4096, max_len 2^63 and 2^64-1, 2,000 random | 25,130 stored, 25,306 buffer full | — | identical (every result, final pos, every byte) |
-| `dec` | 462,893 words: 200,000 random; **all** 2^17 values of the 17 bits the decoder tests (mask `0xFFE07C10`), twice each with random other bits; RET and its 32 one-bit flips; each pattern, its full fill and its 32 one-bit flips | — | — | identical (44,410 decode, 418,483 invalid) |
-| `val` | 2,181 buffers: every message at ml 0..100, 128, 255, 256; lengths 1..2^64-1 not a multiple of 4; every op as the last word; huge lengths stopped by a bad first word; 1,500 random programs of 1..1024 words | — | — | identical (801 valid, 1,380 refused, msg bytes 0..99) |
+| `buf` | 3,201 sequences (50,436 emitter calls) into one buffer: max_len 0..40 × pos 0..max_len+8, edge fits at 4092..4096, max_len 2^63 and 2^64-1, 2,000 random | 25,130 stored, 25,306 buffer full | - | identical (every result, final pos, every byte) |
+| `dec` | 462,893 words: 200,000 random; **all** 2^17 values of the 17 bits the decoder tests (mask `0xFFE07C10`), twice each with random other bits; RET and its 32 one-bit flips; each pattern, its full fill and its 32 one-bit flips | - | - | identical (44,410 decode, 418,483 invalid) |
+| `val` | 2,181 buffers: every message at ml 0..100, 128, 255, 256; lengths 1..2^64-1 not a multiple of 4; every op as the last word; huge lengths stopped by a bad first word; 1,500 random programs of 1..1024 words | - | - | identical (801 valid, 1,380 refused, msg bytes 0..99) |
 
 Every encoder record also decodes the word it wrote. Round trip over the 969,015 words: 732,171
 re-encode from the decoded fields to the same word (the 14 forms whose decode carries every field),
@@ -185,8 +185,7 @@ Twenty-three mutants of `aarch64.om` are part of the verdict. Each must change i
 ## NOT_RUN
 
 - No GPU, model or serving test: this is host code.
-- No `make test`/`make test-compiler`: the C files and every C caller are unchanged
-  (`tests/compiler/legacy_a64_allowlist.txt` is untouched).
+- No `make test`/`make test-compiler` was run for the original port commit; the legacy C files listed above have since been retired from `omega-mv`.
 - The C adapters, and the removal of `aarch64_encoder.o`/`aarch64_decoder.o` through omega-bridge #8,
   are not done here.
 - Only the pinned omc on Linux arm64 (the Spark) was used.

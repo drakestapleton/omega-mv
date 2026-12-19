@@ -4,11 +4,11 @@ Static, zero-hard-cap pure seeded OM-2 CLI (`lean-opt`) for analyzing large Lean
 
 ## Files
 
-- `pool.om` — Dynamic zero-hard-cap arenas (`enlarge`), open-addressing string interner, buffered stdout, file reader, Linux `getdents64` directory walker, and library classifier.
-- `lexer.om` — Single-pass Lean 4.36 scanner: nested `/- ... -/` block comments, `--` line comments, `"..."` strings, `-- bundled from ` / `-- ===== clump member: ` section splitting, imports, `namespace`/`section`/`end`/`open`/`attribute [-instance]` scope tracking, declaration/instance extraction (ignoring anonymous instances), 8-bit `PR120-PLAYBOOK` culprit registry, `nlinarith`/`maxHeartbeats` counters, and local binder filtering.
-- `graph.om` — Forward/reverse CSR DAG builder, Kahn topological sort + cycle check, topological culprit propagation, `stats`, `scan`, `hotspots`, and conflict-aware `plan-clump`.
-- `main.om` — CLI entrypoint (`stats`, `scan`, `hotspots`, `plan-clump`).
-- `test.om` — Self-contained pure-Omega behavioral suite + 6 negative controls (`SHADOW`, `AMBIG`, `CULPRIT` + `attribute [-instance]`, `nlinarith` lexer accuracy, conflict-aware `plan-clump`, and 5,000-string dynamic pool growth).
+- `pool.om`: Dynamic zero-hard-cap arenas (`enlarge`), open-addressing string interner, buffered stdout, file reader, Linux `getdents64` directory walker, and library classifier.
+- `lexer.om`: Single-pass Lean 4.36 scanner: nested `/- ... -/` block comments, `--` line comments, `"..."` strings, `-- bundled from ` / `-- ===== clump member: ` section splitting, imports, `namespace`/`section`/`end`/`open`/`attribute [-instance]` scope tracking, declaration/instance extraction (ignoring anonymous instances), 8-bit `PR120-PLAYBOOK` culprit registry, `nlinarith`/`maxHeartbeats` counters, and local binder filtering.
+- `graph.om`: Forward/reverse CSR DAG builder, Kahn topological sort + cycle check, topological culprit propagation, `stats`, `scan`, `hotspots`, and conflict-aware `plan-clump`.
+- `main.om`: CLI entrypoint (`stats`, `scan`, `hotspots`, `plan-clump`).
+- `test.om`: Self-contained pure-Omega behavioral suite + 6 negative controls (`SHADOW`, `AMBIG`, `CULPRIT` + `attribute [-instance]`, `nlinarith` lexer accuracy, conflict-aware `plan-clump`, and 5,000-string dynamic pool growth).
 
 ## Build & Gate (Linux AArch64, `seed/out/omc`)
 

@@ -21,7 +21,7 @@ Use the CPU decoder or the WGSL path in `gpu/tile/emit_wgsl.om` for recipe 16. T
 - Host & CPU execution (`a64macos` Apple Silicon, `a64linux` DGX Spark Grace ARMv9): verified live (`tsnc_gate` and `tsnc_train` exit `0`, zero GPU touched)
 - Physical Intel GPU execution: `NOT_RUN`
 - Physical AMD GPU execution: `NOT_RUN`
-- Physical NVIDIA GB10 GPU execution: `BLOCKED_HARDWARE` (`BLOCKED_BOOT_IORT_REQUIRED`, `XID_DELTA=0`; SM121 SASS emitted and checked offline only)
+- Physical NVIDIA GB10 GPU execution of TSNC recipe 16: `NOT_RUN` (SM121 refuses recipe 16 with exit `72`; note native NVIDIA kernel driver GB10 execution is verified for the five Q36 SM121 Tile kernels in `docs/evidence/q36-fp8-tile-20261217/RECEIPT.md`, whereas `vfio-pci` binding remains `BLOCKED_HARDWARE` due to ACPI IORT RMR).
 
 ## Build & Verify
 

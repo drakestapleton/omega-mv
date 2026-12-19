@@ -10,7 +10,7 @@ All three programs are seeded Omega (OM-2), built by the pinned `seed/out/omc`. 
 | --- | --- |
 | `kflow.om` | the conductor: reads a spec, runs the stages, caches them, writes receipts and queue files |
 | `kemu.om` | host SASS emulator for the instructions these kernels use (sm_121 and sm_80); harnesses `vadd`, `radd`, `tmm1`, `tmmt`, `tsmx` |
-| `kpack.om` | cubin packer, a port of CUDA++ `src/omega_cubin.c` (aien-dev/CUDApp 853e814d) |
+| `kpack.om` | cubin packer, ported from historical archived CUDApp `src/omega_cubin.c` (853e814d) |
 | `m1.spec` | milestone 1: 4 jobs and 3 negative controls, 31 expectations |
 | `sm121/resadd.s2`, `sm121/resadd.c.bin` | 35B decode RES ADD, sm_121 listing and the C encoder's bytes (CudaArch r6) |
 | `sm80/resadd.s2` | the same kernel ported by hand to sm_80, every instruction with a `;=` intent text |
@@ -31,10 +31,10 @@ build/kflow/kflow seed/kflow/m1.spec STATE      # exit 0 only if every expectati
 | step done by hand today | kflow stage |
 | --- | --- |
 | write a `.s2` listing from a template or by hand | generate (design only; OmegaIntent #838/#843 IR is the planned source) |
-| pick stall/yield/scoreboard words by hand | schedule (design only; per-arch latency tables, `vectors/sched80.tsv` is NAK's reference) |
+| pick stall/yield/scoreboard words by hand | schedule (design only; per-arch latency tables, `seed/sm80/vectors/sched80.tsv` is NAK's reference) |
 | `cat TABLE LISTING \| asm2.bin` | **encode** |
 | compare bytes with the C encoder or NAK by hand, read `nvdisasm` output by eye | **verify** |
-| build a cubin with CUDA++ `omega_cubin.c`, check with `cuobjdump` | **package** |
+| build a cubin with archived CUDApp `omega_cubin.c`, check with `cuobjdump` | **package** |
 | no host check existed before a chip run | **emulate** (kemu) |
 | ask for a GPU window, run the chip gate | **gpu**: `STATE/queue/gpu/NAME.job`, NOT_RUN |
 | rent a card through CloudKernels | **cloud**: `STATE/queue/cloud/NAME.job`, NOT_RUN, needs the budget cap |
@@ -71,8 +71,8 @@ expect STAGE STATUS                  about the job above; STAGE encode|verify|pa
 
 ## Milestone 1 results (MEASURED on the Spark, 2026-10-26)
 
-Run: `build/kflow/kflow seed/kflow/m1.spec /tmp/kfx/st2`, binaries from `seed/out/omc` sha256
-`2c824805…` at omega-mv 369dbc96. Copies of the output, receipts and queue files are in
+Run: `build/kflow/kflow seed/kflow/m1.spec /tmp/kfx/st2`, binaries from historical `seed/out/omc` sha256
+`2c824805...` at omega-mv 369dbc96 (current Rung-6 M6 `seed/out/omc` is `7b9a7240...`). Copies of the output, receipts and queue files are in
 `/home/drakestapleton/handoffs/KernelFlow/m1/`.
 
 - vecadd sm_121, vecadd sm_80, RES ADD sm_121, RES ADD sm_80: encode, verify, package and emulate all
@@ -83,9 +83,9 @@ Run: `build/kflow/kflow seed/kflow/m1.spec /tmp/kfx/st2`, binaries from `seed/ou
 - Negative control 2: the same on the sm_80 table (`0x080e0000` -> `0x080e0080`): verify INVALID.
 - Negative control 3: sm_80 RES ADD with intents ignored and one FADD source changed (R21 -> R22): verify
   INCOMPLETE, package VALID-UNPROVEN, emulate INVALID (kemu: MISMATCH at arena offset 0x10004).
-- kpack's sm_121 cubins for vecadd and RES ADD are byte-identical to CUDA++ `omega_cubin_pack` (checked with
-  a throwaway C driver outside the repo). The sm_80 cubin is read by `readelf` and `cuobjdump`; there is no
-  CUDA++ sm_80 writer to compare against.
+- kpack's sm_121 cubins for vecadd and RES ADD are byte-identical to historical CUDApp `omega_cubin_pack` (checked with
+  a throwaway C driver outside the repo). The sm_80 cubin is read by `readelf` and `cuobjdump`; there was no
+  CUDApp sm_80 writer to compare against. (CUDApp is now retired; GPU code lives in `gpu/`.)
 
 ## Tile kernels (OmegaTile, MEASURED on the Spark, 2026-10-26)
 

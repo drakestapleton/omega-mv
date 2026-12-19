@@ -1,6 +1,8 @@
 # Replace legacy first-party code with seeded `.om` (COMPLETED 2026-12-17 in `omega-mv`)
 
-Status: **COMPLETE in `omega-mv` (2026-12-17).** All superseded handwritten first-party C modules (`src/`, `tests/`, `tools/`), all 55 legacy GPU C test files (`tests/gpu_om/STAGE2-GPU-AUDIT.tsv`: `RETIRED_OM2=55`), and all 40 archived Rust prototype files (`research/atemporal/`) have been retired to pure seeded `.om`, with `Makefile`, `mk/*.mk`, `tests/gates/*.gate`, and `docs/migration/PARITY.tsv` updated and verified (`gate_gpu_stage2_host.om` 10/10 suites PASS, 55/55 retired C files confirmed absent). Remaining `.c`/`.h`/`.rs` files outside immutable `evidence/` are strictly external FFI bindings (`bridge/`), cross-language benchmark competitors (`bench/`), `omega-bridge`-generated `om-units` C-caller shims (`src/omega_om_units*.c`), and pinned external qualification oracles.
+Status: **COMPLETE in `omega-mv` (2026-12-17).** All superseded handwritten first-party C modules (`src/`, `tests/`, `tools/`), all 55 legacy GPU C test files (`tests/gpu_om/STAGE2-GPU-AUDIT.tsv`: `RETIRED_OM2=55`), and all 40 archived Rust prototype files (`research/atemporal/`, removed from tree) have been retired to pure seeded `.om`, with `Makefile`, `mk/*.mk`, `tests/gates/*.gate`, and `docs/migration/PARITY.tsv` updated and verified (`gate_gpu_stage2_host.om` 10/10 suites PASS, 55/55 retired C files confirmed absent). Remaining `.c`/`.h`/`.rs` files outside immutable `evidence/` are strictly external FFI bindings (`bridge/`), cross-language benchmark competitors (`bench/`), `omega-bridge`-generated `om-units` C-caller shims and `omega_blake3`/header shims in `src/` (7 files total), pinned external qualification oracles (`research/om-bench/controls/`), and test/tool fixtures (`tests/one_layer/generalization/`, `tests/r16_inventory/fixture/`, `tests/universal/arithmetic.rs`, `tools/gen/abstract/recheck.c`).
+
+> **Historical plan note:** Sections below preserve the phased cutover plan written prior to the 2026-12-17 completion. Deleted paths referenced inside those historical phases (`seed/check/runner.c`, `src/runtime/rx_capq`, `src/osh/host/osh_exec.c`, `seed/host/gate.sh`) have been retired.
 
 ## Historical cutover inventory (pre-retirement snapshot)
 
@@ -34,8 +36,7 @@ deleted legacy code and qualified consumers; a plan or a passing unit test is no
    `seed/authority/` and pass 219/074/074 checks; the durable 32-word record store with fsync,
    atomic rename and torn-file refusal passes 77 checks. The dispatcher persists in-flight, runs a
    synthetic effect, records performed/unknown, and marks unknown when the generation changes during
-   the effect (37 checks, including /bin/true and a static strict-profile exec). Real-effect dispatch, a cross-process lock and consumer cutover are next;
-   the C owner remains active.
+   the effect (37 checks, including /bin/true and a static strict-profile exec). (Historical note: at the time of writing this plan, the C owner remained active; it was subsequently retired in the 2026-12-17 completion.)
 3. **Trace and privacy (#607)**: `rx_argus`, trace producers and the Open Humanity consent lane.
    Status: the local `.om` segment writer (`seed/trace/segment.om`, #608) is qualified by
    `seed/trace/gate.sh` (71 checks and four source mutants: CRC, torn tail, alignment, exclusive
@@ -61,10 +62,9 @@ deleted legacy code and qualified consumers; a plan or a passing unit test is no
    Status: native `chdir` (code 138) landed with `seed/host/tests/chdir.om`; the `.om` host-gate
    coordinator `seed/host/gate.om` replaced `seed/host/gate.sh` and runs all 39 native host
    fixtures plus generated identity programs, with an optional candidate-compiler argument.
-   Remaining shell release/packaging targets are still open.
-7. **Compiler trust**: the C reference path is replaced or demoted to an external oracle outside the
-   closure; add the independent route required for diverse double compilation.
-8. **Cross-repo services**: migrate the named repositories under their own owners and ledgers.
+   (Historical note: shell release/packaging coordinators under `seed/build/` subsequently landed; see `seed/build/README.md`.)
+7. **Compiler trust**: the C reference path was retired/demoted outside the active closure; independent diverse double compilation (`seed/ddc/`, `seed/helix/`) and Evidentia `OMEV02` proofs are in place.
+8. **Cross-repo services**: migrate the named repositories under their own owners and ledgers (and see `train/forge/`, `realizer/`, and Unified Rung-6 `omc` M1 to M6 under `seed/omc/uni/`).
 
 ## Cutover rules
 

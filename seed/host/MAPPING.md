@@ -41,7 +41,7 @@ shared AArch64/x86-Linux `devctl` allowlist additionally admits exactly:
 | `AGPU_IOCTL_CHAN_CREATE` | `0xc0484123` (`3225960739`) | READ/WRITE | 72 |
 | `AGPU_IOCTL_CHAN_DESTROY` | `0xc0184124` (`3222815012`) | READ/WRITE | 24 |
 
-Source: `aien-dev/aien-gpu`, the ABI1 UAPI imported in CUDApp at
+Source: historical `aien-gpu` ABI1 UAPI imported in archived CUDApp at
 `third_party/aien-gpu-abi1/aien_gpu_uapi.h`, last changed by
 `200015e6011d3c517803968fcccab52554c671be`, file SHA-256
 `1071e2a1338d258a654dc96f8c6d637db0e06fb4c47329cd73dc69fdf443eda7`.
@@ -281,7 +281,7 @@ by the kernel until the container is closed; the driver must unmap before droppi
 without READ|MMAP; it never requests PROT_WRITE. `vfiomapw` additionally requires
 WRITE and is the only VFIO word that maps device memory writable. Host tests use an
 invalid fd and a memfd stand-in; the device path is exercised only in the QEMU bench
-of aien-dev/omega-gpu-driver, not on hardware.
+of historical `omega-gpu-driver`, not on hardware.
 
 Kernel constants/layouts are from Linux asm-generic/unistd.h, mman-common.h and
 linux/mman.h. AArch64 encodings use seed/rung2/table.s2. The device request rule

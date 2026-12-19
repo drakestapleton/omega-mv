@@ -1,6 +1,6 @@
 # bridge/cuda: the CUDA compatibility profile slice, in Omega
 
-This directory is one slice of CUDApp's `compat/` (CUDApp main `84b524ca`): the CUDA compatibility
+This directory is a historical slice of the **retired CUDApp archive**'s `compat/` (`84b524ca`): the CUDA compatibility
 profile of `compat/cuda/`, written only in Omega. It decides whether one CUDA application, built by
 an ordinary C compiler, uses exactly the CUDA surface we have frozen for it, and nothing more. It
 never runs that application and never opens a GPU. The NVML part of `compat/` is not in this slice

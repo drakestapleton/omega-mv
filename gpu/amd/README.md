@@ -5,15 +5,17 @@ ROCr or HIP in the production path.
 
 | Path | What it is |
 | --- | --- |
-| `gfx942/hsaco.om` | Writes HSA code objects (ELF, code object v5) from declarative kernel tables (`gfx942/*.isa`). |
+| `gfx942/hsaco.om` | Standalone CLI that writes HSA code objects (ELF, code object v5) from declarative kernel tables (`gfx942/*.isa`). |
+| `gfx942/hsaco_lib.om` | In-memory Pure OM-2 HSA v5 code-object writer library (`hs_*`, zero `memfd`/seekable fd) embedded in Rung-6 unified `seed/out/omc` (`target gfx942` / `--target gfx942` / `amd-gfx942`, `docs/evidence/omc-uni-m5-20261218/RECEIPT.md`). |
 | `gfx942/*.isa` | The kernel tables: instruction words and kernel metadata, read by `hsaco.om`. Data, not code. |
 | `gfx942/exec/` | A host executor for the gfx942 instructions the kernels use (`fp.om`, `fma.om`, `main.om`), so kernels can be checked on a CPU. |
 | `gfx942/rope.om` | Rotary position tables for the Qwen3.8-27B configuration: one u32 position in, 32 cos and 32 sin binary32 words out. |
 | `kfd/` | KFD ioctl requests, AQL dispatch packets, kernel arguments, records and the queue ring, with a shared CLI (`kfd/cli.om`); `kfd/requests.tsv` is the request table they read. |
 | `kfd/launch/` | The direct-KFD launcher (`omega-launch`); its x86-64 build ran Qwen3.8-27B-FP8 on an MI300X (`2026-12-09`). |
 | `kfd/launch-e2/` | Candidate pin-to-node (`OMEGA_KFD_NODE`, `discover`) + staged E2 (`plan2`/`plan3*`) launcher with 10 s alarm diagnostics. |
+| `kfd/launch-moe/` | M11 MoE launcher variant adding `OMPLAN04` (`planv4`, 120-byte header + piece table check) and a 1 MiB `chunk` buffer for `gpu/m11/` (`gpu/m11/gate.sh`, `gpu/m11/pack-m11.sh`). |
 | `gfx942/e2/` | The three E2 optimized `gfx942` `.isa` tables (`rmsnorm5120`, `gdnstate_step`, `fp8gemv_b128f`) and `card-e2.tsv`. |
-| `gfx942/e4/` | E4 5/6/8-wave Split-K `.s`/`.hdr`/`.isa` kernels (`bf16gemv_k5120_e4`, `fp8gemv_b128f_k5120_e4`, `fp8gemv_b128f_k6144_e4`, `fp8gemv_b128f_k17408_e4`, `fp8gemv_gate_up_silu_k5120_e4`) and offline `build.sh`. |
+| `gfx942/e4/` | E4 `.s`/`.hdr`/`.isa` kernels (9 total: `attn256_causal_chunk`, `attn256_prep_chunk`, `bf16gemv_k5120_e4`, `fp8gemv_b128f_k5120_e4`, `fp8gemv_b128f_k6144_e4`, `fp8gemv_b128f_k17408_e4`, `fp8gemv_gate_up_silu_k5120_e4`, `gdnconv4_chunk`, `gdnstate_chunk`) and offline `build.sh`. |
 | `serve/omega_serve_amd.om` | Pure seeded `OM-2` static x86-64 OpenAI HTTP/SSE server (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions`, 4-slot `503 server_busy`). |
 | `session-e/` | Session E packager (`pack.sh`) and runner (`run-session-e.sh`) for MI300X + MI325X E4v2 benchmarks and live `omega-serve-amd`. |
 | `e2/gate.om` | Seeded Omega host gate (`tests/gates/run.sh gpu-amd-e2`) for `launch-e2` and the three E2 kernels (`hardware=NOT_RUN`). |
@@ -62,21 +64,20 @@ through byte identity, which `gpu/amd/gate.om` checks for each row of `card.tsv`
 Subsequent 2026-12-11 MI300X receipts in this repository:
 - `evidence/amd-session-a-20261211/`: `OMEGA-X86LINUX-QUAL v1` (`PHYSICAL_X86_64 PASS`), `DRA-523` pinned `node=3` `vadd` `HARDWARE_PASS` with all 3 node-guard controls caught, and first-contact `fp8gemv_stream` silicon finding.
 - `evidence/amd-session-b-20261211/`: fixed `non_nvidia_qual` (`rc=0`, `GPU_AMD_KFD_NODES count=1`), fixed `fp8gemv_stream` (`16/16 device check PASS` + full hot/cold benchmark vs `hipblasLtMatmul`), pure-Omega `emit-plan-x86` (`DRA-601`, `1.064 s` on-target plan generation), and 3x interleaved E2 `plan3` (**16.597 ms/tok** / **60.252 tok/s**) vs baseline `plan` (**27.074 ms/tok** / **36.936 tok/s**) pinned to `OMEGA_KFD_NODE=2` with zero unpinned node reads, **256/256** golden token match, and changed-weights negative control caught (`DRA-523`, `DRA-534`, `DRA-601`).
-- `evidence/amd-session-c-20261211/`: 11-arm causal ablation (`26.907 -> 16.011 ms/tok` / **62.457 tok/s** on `plan3` `cap=286`, `1.681x` speedup, 256/256 golden match across all 11 arms, plus `coding24` 24/24 + control caught), `plan3t` nanosecond telemetry (`229.16 us` host publish vs `16,392.60 us` GPU completion), `plan3v` VRAM BAR token cell (`omega-vram`), and live MI300X persistent grid-barrier benchmark across 304 CUs / 8 XCDs (`12.16–13.32 us` software grid barrier vs `4.94 us` hardware AQL barrier).
+- `evidence/amd-session-c-20261211/`: 11-arm causal ablation (`26.907 -> 16.011 ms/tok` / **62.457 tok/s** on `plan3` `cap=286`, `1.681x` speedup, 256/256 golden match across all 11 arms, plus `coding24` 24/24 + control caught), `plan3t` nanosecond telemetry (`229.16 us` host publish vs `16,392.60 us` GPU completion), `plan3v` VRAM BAR token cell (`omega-vram`), and live MI300X persistent grid-barrier benchmark across 304 CUs / 8 XCDs (`12.16-13.32 us` software grid barrier vs `4.94 us` hardware AQL barrier).
 - `evidence/amd-session-e-mi300x-20261212/`: 2026-12-12 DigitalOcean MI300X (`atl1`, `gpu-mi300x1-192gb`, `PIN_NODE=1`) Session E hybrid E4v2 receipt: `87.505 tok/s` median long-horizon decode (`+2.10%` over E3's `85.705 tok/s`), `90.114 tok/s` `coding24` (**24/24 EXACT**), live pure-OM `omega-serve-amd` OpenAI JSON/SSE/`503` verification, `AMD_RAS_DELTA=0`, `vLLM` H2H `NOT_RUN` (`vllm_not_preinstalled_on_image`).
 - `evidence/amd-session-e-mi325x-20261212/`: 2026-12-12 DigitalOcean MI325X (`nyc2`, `gpu-mi325x1-256gb`, `PIN_NODE=1`) Session E hybrid E4v2 receipt: **`107.570 tok/s`** `coding24` (**24/24 EXACT**), **`104.361 tok/s`** median long-horizon decode (`101.034 tok/s` at `128K` context, `+2.98%` over E3's `101.343 tok/s`), live pure-OM `omega-serve-amd` OpenAI JSON/SSE/`503` verification, `AMD_RAS_DELTA=0`, `vLLM` H2H `NOT_RUN` (`vllm_not_preinstalled_on_image`).
 
 The AArch64 launcher (`launch-a64`) has not run on an MI300X card (`hardware=NOT_RUN`).
 
-## Not yet Omega (still in CUDApp)
+## Historical non-Omega inventory (retired CUDApp archive)
 
-The files of CUDApp's AMD back end that are not Omega, and what became of each, are listed in
-`NOT-YET-OMEGA.tsv`, generated by `rest/classify.om` from `rest/classes.tsv` over the CUDApp tree it
+The files of the retired CUDApp archive's AMD back end that were not Omega, and what became of each, are listed in
+`NOT-YET-OMEGA.tsv`, generated by `rest/classify.om` from `rest/classes.tsv` over the archived CUDApp tree it
 names (`rest/README.md` gives the command). Its class column says, for each file: (a) its behaviour is
-rewritten in Omega and checked by `rest/gate.om` against tables the file recorded, (b) it stays in CUDApp
+rewritten in Omega and checked by `rest/gate.om` against tables the file recorded, (b) it remained in archived CUDApp
 as an oracle or instrument, or (c) it is obsolete (the launcher's own compiler pin: under ADR 0047
-Decision 4 a moved piece carries no pin of its own; the gates use `seed/out/omc.sha256`). The old files
-stay in CUDApp as the oracles that recorded the tables.
+Decision 4 a moved piece carries no pin of its own; the gates use `seed/out/omc.sha256`).
 
-What `rest/gate.om` does not replay (cases that need CUDApp's instruments, and every hardware row) is
-listed in its tables as `notrun` rows and printed as NOT_RUN; those checks run only in CUDApp.
+What `rest/gate.om` does not replay (cases that need archived CUDApp's instruments, and every hardware row) is
+listed in its tables as `notrun` rows and printed as NOT_RUN.

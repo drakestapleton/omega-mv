@@ -5,23 +5,26 @@ Written for an outside, independent security audit. Revision described:
 the repository's own files at that revision; items marked NOT_RUN were not executed while writing
 this document.
 
-## What this repository is (updated 2026-12-17)
+## What this repository is (updated 2026-12-19, HEAD `97891cb36`)
 
 Omega is a production pure seeded `.om` systems language and multi-platform compute platform.
-The seeded compiler (`seed/omc/omc.om`) builds native static/PIE binaries across three host platforms:
-- **AArch64 Linux** (`seed/out/omc`, static ELF64, cold-bootstrapped from the 408-byte `seed0.hex` loader).
-- **Apple Silicon macOS** (`seed/out/omc-macos`, arm64 Mach-O with embedded ad-hoc `LC_CODE_SIGNATURE`, 3-stage self-hosting fixpoint verified in `docs/evidence/multiplatform-native-qual-20261217/RECEIPT.md`).
-- **x86-64 Linux / Windows WSL 2** (`seed/out/omc-x86_64`, static ELF64, hardware-qualified in native H100/H200/MI325X production runs in `docs/evidence/do-m12-final-qualification/SUMMARY.md` and bare-metal Intel iMac `omega-imac-qual@cbaf9de`).
+The seeded compiler (`seed/omc/omc.om` and Unified Rung-6 `seed/omc/uni/` M1 to M6) builds native static/PIE binaries across three host platforms:
+- **AArch64 Linux** (`seed/out/omc`, static ELF64, 2,463,124 B, sha256 `7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7`, cold-bootstrapped from the 408-byte `seed0.hex` loader).
+- **Apple Silicon macOS** (`seed/out/omc-macos`, arm64 Mach-O with embedded ad-hoc `LC_CODE_SIGNATURE`, 2,576,032 B, sha256 `6bd89bf668eedaaa854965cb4dbae398a7cea462f089da1397a1675fab6b7cf4`, 3-stage self-hosting fixpoint verified in `docs/evidence/multiplatform-native-qual-20261217/RECEIPT.md`).
+- **x86-64 Linux / Windows WSL 2** (`seed/out/omc-x86_64`, static ELF64, 5,118,359 B, sha256 `8c1be04509e56faf54863b5a6c2f2663c5ad8dfce3b0b91f9682349a877a30f8`, hardware-qualified in native H100/H200/MI325X production runs in `docs/evidence/do-m12-final-qualification/SUMMARY.md` and bare-metal Intel iMac `omega-imac-qual@cbaf9de`).
 
-Legacy handwritten first-party C modules (`src/`, `tests/`, `tools/`) and archived Rust prototypes (`research/atemporal/`) have been retired to pure seeded `.om` (`docs/migration/C-TO-OM-INVENTORY.md`, `docs/migration/PARITY.tsv`). `OMEGA_SYSTEMS_CORE_CODE_AUDIT.md` is an earlier internal code audit preserved as history, not a current security review.
+Legacy handwritten first-party C modules (`src/`, `tests/`, `tools/`) and archived Rust prototypes (`research/atemporal/`, removed from tree) have been retired to pure seeded `.om` (`docs/migration/C-TO-OM-INVENTORY.md`, `docs/migration/PARITY.tsv`). New machine-checked proofs use Evidentia `OMEV02` (`proofs/flow/`, `proofs/word_replay/`); existing Lean 4 files (`proofs/om3_om4/`, `seed/helix/proofs/`) are preserved strictly for mandatory historical replay. `OMEGA_SYSTEMS_CORE_CODE_AUDIT.md` is an earlier internal code audit preserved as history, not a current security review.
 
 ## What to review, in priority order
 
 1. The seed chain: `seed/rung0/seed0.hex`, `seed/rung0/load0.sh` (the one outside step, POSIX
-   `printf`), rungs 1 to 4, `seed/omc/omc.om`, `seed/omega-from-seed.sh` (rebuilds omc twice to
-   identical bytes), and the committed `seed/out/omc` (sha256
-   `26540e6de62402d5784b30b24d7c6faae488137c1f8a4b3e784fd0b5d5528991`,
-   from `seed/omc/omc.om` `9977db63aae76ee41c35a7a5715d7dc40427f3c7711597f31e5b60697ef8e7ef`; omc KFD GET_PROCESS_APERTURES_NEW owned-mapping span, branch `amdserve/kfd-aperture` on Radicle main 46520074). The earlier audit pins
+   `printf`), rungs 1 to 4, Rung-5 `seed/omc/omc.om` (37,839 lines, 769,774 B, 991 fn, sha256
+   `2da855ad72af473b2ea1ccdf040545e2bcfb2674a096cf07a7b44e342722f6b4`), Unified Rung-6 `seed/omc/uni/`
+   M1 to M6 (`seed/rv64/`, 11-stage `seed/omc/verify-compiler.sh`), `seed/omega-from-seed.sh`
+   (rebuilds omc twice to identical bytes), and the committed `seed/out/omc` (live sha256
+   `7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7`). Historical pin at the
+   2026-10-28 revision: `26540e6de62402d5784b30b24d7c6faae488137c1f8a4b3e784fd0b5d5528991`
+   from `9977db63aae76ee41c35a7a5715d7dc40427f3c7711597f31e5b60697ef8e7ef` (omc KFD GET_PROCESS_APERTURES_NEW owned-mapping span, branch `amdserve/kfd-aperture` on Radicle main 46520074). The earlier audit pins
    `46dedc0a55c3e6187f7c7cea896c9691761f961210c906337a4cdbac7baa32f1` (omc KFD CREATE_QUEUE queue object, amd_queue_v2_t extent; effects rows for the KFD words, branch `amdserve/kfd-queueobj`, not landed),
    `bef974c1414dbac5b8f636d872a5815fb04594cda7bb213e9c0e0a1ff6f31c5b` (omc KFD CREATE_QUEUE compiler-owned queue-object binding, branch `amdserve/kfd-queueobj`, not landed),
    `5fe037d9653e72dfc57a346312ec9284f388a6e002adce6fdee1305fe70c5bdc` (omc KFD words rebased with current diagnostic and module compiler work, branch `amdserve/kfd-word-r2`, not landed separately (merged into this line)),
@@ -35,7 +38,7 @@ Legacy handwritten first-party C modules (`src/`, `tests/`, `tools/`) and archiv
    `6844d173abc85ecbc04154cce85e4e5eeec8bf7b21f4ab1c10728c55efe7dd00` (OM-2 AArch64 `for` loops tested at the latch, branch `ham/omc-perf-loops-5`, on Radicle main 12bdb787),
    `564c5835f307a65c07908eb5bd236addb060a42f44cfb7ac496879195486c999` (names of up to 63 bytes, branch `omc/long-names` 2e20b286, merged after `pearl/exec-limits` on rad main a59a425b in `ham/omc-train`),
    `b87c8b651fc74c90357c9a6df93172aec18e89324bd9be8adb85f5142670318e` (exec argv packets at 1024 records / 65536 bytes, branch `pearl/exec-limits`, `ham/omc-train`),
-   `6d1b1cf5a44803389a831b67f750ea4cd1c9f53edfde9d6d9241d7352887f1f8` (the prlimit 235 host word, branch `seed/prlimit-host-word`, on rad main 408c76b7),
+   `6d1b1cf5a44803389a831b67f750ea4cd1c9f53edfde9d6d9241d7352887f1f8` (the prlimit 235 host word, git branch seed/prlimit-host-word, on rad main 408c76b7),
    `0f2de85153b07656f4b992d101272987fe6ed1eee471ef70b132a37f5ba6b02f` (x86 types `fma` operands before its
    error 9, branch `fix/x86-fma-order`), `cfd96b48b0460ab5557853d6856f9c741b96ac8d0d624e06198defb4cbfa0d8a`
    (the execenv 233 host word, branch `hive/execprog-env`), `5f90edea61bac241398df5036990d899361a5acd9decb37954ce088ec0f6f6df`
@@ -47,10 +50,9 @@ Legacy handwritten first-party C modules (`src/`, `tests/`, `tools/`) and archiv
    `docs/one_layer/OMEGESE.md` and `seed/host/`: what effects compiled programs can perform.
 3. Seeded libraries that parse input: `seed/json`, `seed/net` (`http.om`), `seed/wasm`,
    `seed/spirv`, `seed/sm121`.
-4. C code on `main`: `src/compiler/`, `src/runtime/` (reaction runtime, capability and receipt
-   paths, `rx_argus.c` hooks), `src/fabric/`, numerics. Memory safety and parser handling.
+4. Pure seeded `.om` runtime and core on `main`: `src/runtime/`, `src/fabric/`, numerics, plus `realizer/`, `train/forge/`, and `proofs/`. (Historical 2026-10-28 scope also listed `src/compiler/` and `src/runtime/rx_argus.c`, both since retired.)
 5. `om/` units (`om/sha256`, `om/blake3`) and the generated `src/omega_om_units.*` from
-   omega-bridge at `om/omega-bridge.lock`.
+   omega-bridge at `om/omega-bridge.lock` (plus `src/omega_blake3.{c,h}` and `src/sha256.h`).
 6. `tests/gates/run.sh` and the `.gate` manifests; `.aien/always`, `.aien/unmapped-ok`,
    `.aien/verify.pub`.
 7. `.github/workflows/aien-verification.yml` (pull request and push, `contents: read`, advisory),
@@ -59,10 +61,9 @@ Legacy handwritten first-party C modules (`src/`, `tests/`, `tools/`) and archiv
    `sbom.yml` (SPDX SBOM artifact, read-only token). `irspirv-intel-cpu.yml` (advisory replay of
    the irspirv SPIR-V suite on Intel's CPU OpenCL runtime) landed on `main` after the described
    revision; this branch pins its actions by commit sha like the others.
-8. `tools/` test scripts and C helpers.
+8. `tools/` test scripts and harnesses (only 1 legacy `.c` helper remains: `tools/gen/abstract/recheck.c`).
 
-AGENTS.md: a head that changes `.aien/`, `tests/gates/`, `.github/workflows/`, `.forgejo/` or
-`tools/aien-test/` is `BLOCKED_OPERATOR` and needs an operator run on the Spark. `evidence/` is
+AGENTS.md: a head that changes `.aien/`, `tests/gates/`, or `.github/workflows/` (or legacy judge paths `.forgejo/` / `tools/aien-test/`, not present in this checkout) is `BLOCKED_OPERATOR` and needs an operator run on the Spark. `evidence/` is
 immutable: never modify, rename or delete an existing file there.
 
 ## Trust boundaries
@@ -89,14 +90,14 @@ immutable: never modify, rename or delete an existing file there.
 
 ## Build from source at a pin
 
-AArch64 Linux with `gcc`, `make` and `sh`. Some gates need sibling checkouts (`../physics` at
+AArch64 Linux with `sh` (and `make` for host Make targets). Some gates need sibling checkouts (`../physics` at
 `physics.lock` `048e5f5e881b092733baaf65d0ace46abda7f908`, `../aienos`,
-`../omega-bridge` at `431fff0a95f84c0a8bf9d3383f94d7e1f02d913e`); a missing sibling exits 3.
+`../omega-bridge` at `om/omega-bridge.lock` `9a0669d3a2e3f90535149c1838a01911f31d6c56`); a missing sibling exits 3.
 
 ```sh
-git clone https://github.com/aien-dev/omega-mv.git omega
+git clone https://interplane.io/drakestapleton/omega-mv.git omega
 cd omega
-git checkout bf54b19fa590e8ae925c0e80815516dbf41e7326
+git checkout 97891cb36
 sh seed/omega-from-seed.sh
 sha256sum seed/out/omc
 ```
@@ -111,7 +112,7 @@ tests/gates/run.sh evidence-immutable
 tests/gates/run.sh zero-disk-secrets
 tests/gates/run.sh om-units
 make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-compiler-quick
-make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-numeric-cpu
+make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-numeric-om
 make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-realize
 ```
 
@@ -125,24 +126,23 @@ make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-realize
 
 ## Known limitations and NOT_RUN
 
-- C remains on the default branch (`docs/migration/C-TO-OM-INVENTORY.md`).
-- R15 and R16 recorded FAIL at requalification; the R16 receipt `22d7a79a` is invalid as a
-  current claim (README).
-- `aien-verification.yml` sets `REPO_SLUG: aien-dev/omega` while this repository is
-  `aien-dev/omega-mv`; whether GitHub redirects this is unknown from the repository.
+- First-party legacy C and archived Rust were retired 2026-12-17 (`docs/migration/C-TO-OM-INVENTORY.md`); only generated `om-units` C-caller shims, `omega_blake3`/header shims (`src/`), external FFI bindings (`bridge/`), benchmark competitors (`bench/`), and pinned oracles/fixtures remain.
+- R15 and R16 recorded FAIL at historical requalification; the R16 receipt `22d7a79a` is invalid as a
+  current claim.
+- Historical workflow note: `aien-verification.yml` previously referenced `aien-dev/omega` while the canonical forge is `interplane.io/drakestapleton/omega-mv`.
 - Hardware results are tied to the exact commit in each receipt.
 
 ## Dependencies and provenance
 
 - No outside step on the seed path except POSIX `printf` (`seed/rung0/load0.sh`).
-- Legacy build: gcc and make on AArch64. Sibling repositories pinned by lock files above.
-- Committed binaries: `seed/out/omc`; binary blobs and a static library under `evidence/` are
-  recorded artifacts, not build inputs.
-- Licence: Apache-2.0 (`LICENSE`, `NOTICE`).
+- Sibling repositories pinned by lock files above.
+- Committed binaries: `seed/out/omc`, `seed/out/omc-macos`, `seed/out/omc-x86_64`; binary blobs and historical artifacts under `evidence/` are recorded artifacts, not build inputs.
+- Licence: `Apache-2.0 WITH LLVM-exception` (`LICENSE`, `NOTICE`).
 
 ## Evidence
 
-- `evidence/`: about 255 content-addressed receipt directories (`<name>.<sha256>.json`), additions
+- `evidence/`: 378 entries (339 content-addressed receipt directories, `<name>.<sha256>.json`), additions
   only, enforced by `evidence-immutable.yml` and the `evidence-immutable` gate.
-- Signed Spark bundles: `aien-dev/aien-receipts` at `omega/<sha>/bundle.json` (`docs/PIPELINE.md`).
+- `docs/evidence/`: dated qualification receipts (including `omc-uni-m1..m6-20261218` and `forge-*`).
+- Signed Spark bundles: `aien-receipts` (`https://interplane.io/drakestapleton/aien-receipts`) at `omega/<sha>/bundle.json` (`docs/PIPELINE.md`).
   Receipts are append-only and never edited.

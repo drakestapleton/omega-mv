@@ -1,5 +1,7 @@
 # R15 handoff (Claude → Codex), 2026-09-28
 
+> **Historical Handoff Record (2026-09-28):** Preserved verbatim for audit provenance; not active instructions.
+
 Task: finish ADR 0016. R15 performance proof first, then R16 orchestrator
 retirement, and only if R15 genuinely PASSES. The full operator brief is the
 "FINISH ADR 0016 — R15 PERFORMANCE PROOF, THEN R16" prompt. Follow it exactly.

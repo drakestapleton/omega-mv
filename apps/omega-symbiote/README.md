@@ -1,6 +1,6 @@
 # 20-Core Grace NEON Symbiote (`apps/omega-symbiote/`)
 
-**Status:** Pure seeded OM-2 + Omega NG (`@ng opt` + `@ng a64`) 20-core Grace CPU engine (`HOST-VERIFIED` on DGX Spark; **Full-APU Grace + GB10 `/dev/nvidia*` co-execution `NOT_RUN` in this lane — serialized separately by coordinator**).
+**Status:** Pure seeded OM-2 + Omega NG (`@ng opt` + `@ng a64`) 20-core Grace CPU engine (`HOST-VERIFIED` on DGX Spark; **Full-APU Grace + GB10 `/dev/nvidia*` co-execution `NOT_RUN` in this lane: serialized separately by coordinator**).
 
 ---
 
@@ -21,19 +21,19 @@ Think of the NVIDIA DGX Spark Grace CPU like a kitchen with **10 head chefs** (`
 
 ## Pure-Omega Components & Safety Boundaries
 
-1. **`emit_symbiote_ir.om`** — Pure seeded OM-2 binary `ΩIR` (`OSC1IR v9`, `omega.ng.ir.v1`) generator linked with `seed/ng/src/ir.om`.
+1. **`emit_symbiote_ir.om`**: Pure seeded OM-2 binary `ΩIR` (`OSC1IR v9`, `omega.ng.ir.v1`) generator linked with `seed/ng/src/ir.om`.
    - Emits an 8-function native worker kernel over `vec f32 4` 128-bit NEON SIMD (`fma` pipeline, `4` fused multiply-adds per iteration) with constant bounds (`ES_MAX_FLOATS = 8192`, `ES_VEC_LIM = 8189`, `ES_HDR_BYTES = 32`).
    - `@ng opt-count` confirms loop/bounds optimization: `opt fns=8 loops=8 inloop=236->160 phi=0 bce=12 hoisted=66 merged=17 rotated=8 preheaders=0`.
    - `ngcheck` returns `ACCEPT` both before (`048be0ad...`, `ops=367`) and after `@ng opt` (`b41da053...`, `ops=348`).
    - `@ng a64` emits static ELF `symbiote_worker` (`3,264` bytes, `There is no dynamic section in this file.`).
 
-2. **`symbiote_coord.om`** — Pure seeded OM-2 20-core Grace coordinator linked with `apps/omega-wattd/{watt_sense.om, watt_cbf.om}` + `seed/ng/sha256.om` + `seed/ng/memo/{memo_policy.om, memo_store.om}`.
+2. **`symbiote_coord.om`**: Pure seeded OM-2 20-core Grace coordinator linked with `apps/omega-wattd/{watt_sense.om, watt_cbf.om}` + `seed/ng/sha256.om` + `seed/ng/memo/{memo_policy.om, memo_store.om}`.
    - **Live 7-zone `WattCBF` (`< 80,000 mW`, `hw_writes=0`):** Reads Spark `/sys/class/thermal/thermal_zone0..6` and CPU frequency sysfs (`thermal_zones=7 cpus=20 tmax_mc=51300..52500 a725_khz=2808000 x925_khz=3900000`) read-only (`hw_writes=0`), refusing real or simulated over-power (`> 80,000 mW`, `rc=66`) or thermal ceiling/floor violations (`t_die >= 85,000 mC` or `< 5,000 mC`, `rc=67`).
    - **OMEGA-MEMO (`OMEM v1`):** Keys `(SYM1-NEON-FMA4-HETEROG-V1 || worker_elf_sha256 || shape/params, input_sha256)`. Cold miss (`MM_MISS`) stores exact `327,680`-byte tensor (`MM_OK`), warm lookup (in-process & cross-process `--memo-expect-hit`) skips compute (`MEMO_HIT`), 1-bit input flip misses (`MM_MISS`), and `.ome` body tamper fails closed (`MM_ERR_TAMPER`, `rc=63`).
    - **Arboris-style prefetch descriptors & weighted cluster split:** Empirical single-core X925 vs A725 ratio on Spark (`14.39 ms` vs `16.73 ms` = `1.16×`) yields balanced `4,352` floats (`68 × 64`) per X925 and `3,840` floats (`60 × 64`) per A725 (`10×4352 + 10×3840 = 81,920` floats), with `stride_f=16` (`64 B` cache line), L2 tile sizes (`2,097,152 B` X925 vs `524,288 B` A725), and `prefetch_ahead=64` floats encoded in the 32-byte worker header.
    - **Pure-OM-2 ELF & `cpuset` hygiene:** Parses ELF64 program headers in pure `.om` to enforce `e_machine == 183` and `pt_dynamic=0`, validates `cpuset` error handling against empty masks (`-22`, `rc=65`), pins workers via `cpuset` + `pipefds` + `dupfd` + `execprog`, and enforces `0`-byte diff against scalar OM-2 `fma`.
 
-3. **`gate_symbiote.om`** — Standalone pure seeded OM-2 harness running `4` positive checks and `9` negative fault-injection controls (`P1..P4` + `N1..N9` -> `GATE_SYMBIOTE PASS pos=4 neg=9`).
+3. **`gate_symbiote.om`**: Standalone pure seeded OM-2 harness running `4` positive checks and `9` negative fault-injection controls (`P1..P4` + `N1..N9` -> `GATE_SYMBIOTE PASS pos=4 neg=9`).
 
 ---
 
@@ -54,7 +54,7 @@ Think of the NVIDIA DGX Spark Grace CPU like a kitchen with **10 head chefs** (`
 git -C ~/git/omega-mv.git show main:seed/out/omc > /tmp/omc-pin
 chmod +x /tmp/omc-pin
 sha256sum /tmp/omc-pin
-# 85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134
+# Historical landing snapshot omc sha256: 85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134 (current HEAD uses seed/out/omc.sha256)
 
 # 2. Build Omega NG tools (ng, ngcheck) from their exact unit manifests
 awk '{print $2}' seed/ng/ng.units | xargs cat | /tmp/omc-pin > /tmp/ng

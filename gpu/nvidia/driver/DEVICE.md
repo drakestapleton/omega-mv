@@ -2,9 +2,9 @@
 
 `client.om` decides every driver command of the client's setup and teardown; it sends none. Each command is
 a `dx_` effect. On the host gate `fx.om` answers the effects from a script and records them, and
-`seqgate.om` compares the record with the C oracle (`README.md`, "The sequence gate"). No device part that
-answers the effects with real ioctls exists yet, and nothing here has run on a GPU: the hardware tier is
-NOT_RUN.
+`seqgate.om` compares the record with the C oracle (`README.md`, "The sequence gate"). `device.om` implements
+every `dx_` effect using `omc`'s checked Linux device words (see "To run it on the GPU" below); the gate
+itself opens no device and stays `NOT_RUN` on hardware.
 
 This file says, for each effect and for each C function still marked `device shell` in `coverage.tsv`,
 what it needs from the machine, and which part of it the host can check.

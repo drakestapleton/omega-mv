@@ -27,13 +27,13 @@ object immediately before the effect. Never treat a raw `qslic` as validated.
 
 ## Frozen expectations before implementation
 
-Q1: `(18446744073709551608 + 16) mod 2^64 = 8`; checked add returns3 and leaves sentinel output unchanged. Q2: exhaustive widths1..8, all pairs in0..(2^w-1), compare add/sub/mul with independent exact arithmetic oracle within u64. Q3: u64 zero/max, malformed operands, domain mismatch. Q4: max*2 returns3 before multiplication; zero*max succeeds. Q5: signed -1 returns2 unchanged; signed max succeeds under u64 max. Q6: 256 narrowed to255 returns3 unchanged; 255 narrowed to255 succeeds; widening refuses2. Q7: zero and exact extent slices succeed, extent+1 refuses3. Q8: scalar passed to bqty and bqty passed to scalar are compiler error7; ordinary crypto-style unsigned wrap stays accepted. Q9: epoch max refuses3; stale version and reused identity with changed version refuse4; identity or extent mismatch refuses4. Every runtime refusal checks output preservation.
+Q1: `(18446744073709551608 + 16) mod 2^64 = 8`; checked add returns 3 and leaves sentinel output unchanged. Q2: exhaustive widths 1..8, all pairs in 0..(2^w-1), compare add/sub/mul with independent exact arithmetic oracle within u64. Q3: u64 zero/max, malformed operands, domain mismatch. Q4: max*2 returns 3 before multiplication; zero*max succeeds. Q5: signed -1 returns 2 unchanged; signed max succeeds under u64 max. Q6: 256 narrowed to 255 returns 3 unchanged; 255 narrowed to 255 succeeds; widening refuses 2. Q7: zero and exact extent slices succeed, extent+1 refuses 3. Q8: scalar passed to bqty and bqty passed to scalar are compiler error 7; ordinary crypto-style unsigned wrap stays accepted. Q9: epoch max refuses 3; stale version and reused identity with changed version refuse 4; identity or extent mismatch refuses 4. Every runtime refusal checks output preservation.
 
 Mutation controls must compile and reach the named Q1_ADD_GUARD and Q4_MUL_GUARD assertions, with normal exit1. Build failures or signals do not count.
 
 ## Qualification boundary
 
-This is a bounded library profile. Independent review is complete (see below). It is not language-wide constructor sealing, formal/native translation proof or a qualified consumer migration. The omnet transport/Revision consumer slice exists only as a proposal in aien-dev/omnet#6, with the remaining sites inventoried, not migrated. Those remain open under #756/#673. Native execution, finite exhaustive arithmetic checks, compiler-refusal fixtures and mutation sensitivity are separate evidence categories. No GPU or timing secrecy claim.
+This is a bounded library profile. Independent review is complete (see below). It is not language-wide constructor sealing, formal/native translation proof or a qualified consumer migration. The omnet transport/Revision consumer slice exists only as a historical proposal (`omnet#6`, canonical forge `interplane.io/drakestapleton`), with the remaining sites inventoried, not migrated. Those remain open under #756/#673. Native execution, finite exhaustive arithmetic checks, compiler-refusal fixtures and mutation sensitivity are separate evidence categories. No GPU or timing secrecy claim.
 
 ## Native replay
 
@@ -42,7 +42,7 @@ Run from repository root on Linux AArch64. The only production unit is `quantity
 ```sh
 nice -n 19 sh seed/omega-from-seed.sh
 sha256sum seed/out/omc
-# Required compiler hash: 26540e6de62402d5784b30b24d7c6faae488137c1f8a4b3e784fd0b5d5528991
+# Historical compiler hash: 26540e6de62402d5784b30b24d7c6faae488137c1f8a4b3e784fd0b5d5528991 (current seed/out/omc: 7b9a7240...)
 # (the replay receipt below used the previous pin 62775d2a...; both emit the same bytes for these programs)
 mkdir -p /tmp/security756-replay
 cat om/quantity/quantity.om om/quantity/tests.om | nice -n 19 seed/out/omc > /tmp/security756-replay/tests
@@ -71,7 +71,7 @@ nice -n 19 /tmp/security756-replay/mutant-mul
 
 Expected exits: successful compiles, tests, demo and crypto control0; each mixed-type compile7; guard transformer0; each mutant compile0 and execution1, printing its named failed assertion. Never execute output from a refused compile. Check each command's exit individually; an arbitrary nonzero is not success.
 
-The independent arithmetic oracle uses signed long operations on inputs0..255, whose exact sums/products fit (at most510/65025); it does not duplicate the library's overflow predicate. The runner exhausts87380 pairs across widths1..8 and262140 binary operations, plus all in-domain raw/signed constructors, next operations, all87380 narrowing pairs, and the zero-capacity unary fixture. This is finite differential checking, not a proof over u64. Extrema and object cases are separately named fixtures. Output sentinels check every tested refusal. The demo's side-effect counter is a local witness only, not a real service-effect test.
+The independent arithmetic oracle uses signed long operations on inputs 0..255, whose exact sums/products fit (at most 510/65025); it does not duplicate the library's overflow predicate. The runner exhausts 87380 pairs across widths 1..8 and 262140 binary operations, plus all in-domain raw/signed constructors, next operations, all 87380 narrowing pairs, and the zero-capacity unary fixture. This is finite differential checking, not a proof over u64. Extrema and object cases are separately named fixtures. Output sentinels check every tested refusal. The demo's side-effect counter is a local witness only, not a real service-effect test.
 
 Observed evidence is additive under `evidence/`. It retains initial attempts, including the scalar literal syntax diagnostic16 before the fixture was corrected to pass a scalar variable and reach the intended nominal type diagnostic7. The compiled mutation controls both execute to their intended assertion; the transformer also refuses absent/duplicate guards (exit4) and an invalid mode (exit2).
 
@@ -96,7 +96,7 @@ are unchanged.
 the program: width1..8, a0..cap, b0..cap, then add/sub/mul, three little-endian
 u64 words per result `(status,value,cap)`. The external arbitrary-precision oracle
 compares each exact integer result with `[0,cap]`; expected success is
-`(0,result,cap)`, refusal `(3,17,19)`. All262140 records matched independently,
+`(0,result,cap)`, refusal `(3,17,19)`. All 262140 records matched independently,
 including every refusal sentinel. `evidence/review-exhaustion.json` binds the
 6291360-byte output and exporter; the raw output is retained compressed beside it.
 Replay by concatenating `quantity.om oracle-export.om` into the pinned compiler,

@@ -27,13 +27,13 @@ Before writing any plan bytes, `emit_plan.om` validates:
 
 Measured on DGX Spark against the pinned 68-file `Qwen3.8-27B-FP8` (`017b9c7a`) checkpoint (`cap=131072`, `30` prompt tokens, `256` generated tokens):
 - **Wall time:** `0.278 s` pure Omega (`76 KB` AArch64 static ELF) vs. ~45.6 s Python/PyTorch `emit-plan.py`.
-- **Total bytes:** `33,777,539 B` (`omega` mode) and `36,452,227 B` (`controls` mode) — exact match to the canonical oracle.
+- **Total bytes:** `33,777,539 B` (`omega` mode) and `36,452,227 B` (`controls` mode), exact match to the canonical oracle.
 - **Pre-data plan structure (`223,075 B`: header, 18 code objects, 1,504 buffers, prompt IDs, 1,126 dispatches, all kernargs & relocations, string pool):** **100% bit-for-bit identical** to canonical `real2.plan` (`2a292dad…`).
 - **RoPE table (`33,554,432 B` = `8,388,608` float32 values):** **0/18,304 diffs** across all first `286` positions (`pos=0..285`, bit-exact for the full 30+256 lighthouse run); across all 131,072 positions, `8,388,276 / 8,388,608` (`99.9960%`) are bit-exact and the remaining `332` high-position values differ by at most `5.96e-8` (1 float32 ULP at 1.0) due to binary64 `rexp` vs. `glibc pow`.
 - **Cross-ISA parity:** `emit_plan_a64` and `emit_plan_x86` (`qemu-x86_64`) produce bit-identical plans.
 - **Launcher preflight:** `launch-e2-a64 plan3` accepts the generated `real2.plan` cleanly through all header, ELF, file-size, buffer, and relocation checks (`exit 77` `OMEGA device=absent errno=2` on host without `/dev/kfd`).
 
-- **Live MI300X verification (`2026-12-11`, Session B):** [evidence/amd-session-b-20261211/README.md](../../../evidence/amd-session-b-20261211/README.md) — `emit-plan-x86` emitted `real2.plan` (`33,777,539 B`) in `1.064 s` and `real2-controls.plan` (`36,452,227 B`) in `1.134 s` directly on the MI300X host; `launch-e2-x86 plan3` (`OMEGA_KFD_NODE=2`) matched all **256/256 golden token IDs** across 3 interleaved reps (**16.597 ms/tok** / **60.252 tok/s** vs baseline **27.074 ms/tok** / **36.936 tok/s**) and caught the changed-weights negative control (`STAGE5_CONTROL_CAUGHT=PASS`).
+- **Live MI300X verification (`2026-12-11`, Session B):** [evidence/amd-session-b-20261211/README.md](../../../evidence/amd-session-b-20261211/README.md): `emit-plan-x86` emitted `real2.plan` (`33,777,539 B`) in `1.064 s` and `real2-controls.plan` (`36,452,227 B`) in `1.134 s` directly on the MI300X host; `launch-e2-x86 plan3` (`OMEGA_KFD_NODE=2`) matched all **256/256 golden token IDs** across 3 interleaved reps (**16.597 ms/tok** / **60.252 tok/s** vs baseline **27.074 ms/tok** / **36.936 tok/s**) and caught the changed-weights negative control (`STAGE5_CONTROL_CAUGHT=PASS`).
 
 ## Host Gate
 

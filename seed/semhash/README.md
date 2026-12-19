@@ -20,8 +20,7 @@ mkdir -p build
   && $OMC < build/semhash.full.om > build/semhash && chmod +x build/semhash
 ```
 
-`$OMC` is the pinned seed compiler. `check.sh` pins sha256
-`26540e6de62402d5784b30b24d7c6faae488137c1f8a4b3e784fd0b5d5528991`. A missing or different compiler
+`seed/out/omc` pin (current Rung-6 M6 is `7b9a7240...`; historical `check.sh` snapshot pinned sha256 `26540e6de62402d5784b30b24d7c6faae488137c1f8a4b3e784fd0b5d5528991`). A missing or different compiler
 makes it print `SEMHASH NOT_RUN` and exit 3.
 
 ## Modes

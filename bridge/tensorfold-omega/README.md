@@ -6,7 +6,7 @@ Optional, zero-touch drop-in plugin allowing Ash Hart's **`TensorFold`** (Zig lo
 
 1. **Zero-Drift Live Arboris MoE Prefetch (`omega2_tf_arboris_observe`, `omega2_tf_arboris_predict`)**:
    - Online Space-Saving `(count << 16) | target_eid` co-activation predictor operating exclusively on caller-owned `[]u32` state.
-   - `tf_arboris_predict` accepts `table view uint *` (statically read-only in OM-2) and writes up to 16 predicted next-layer expert IDs to an ABI v2 `out uint 16` buffer — 100% pure prefetch hints, **zero modification to logits or generated tokens**.
+   - `tf_arboris_predict` accepts `table view uint *` (statically read-only in OM-2) and writes up to 16 predicted next-layer expert IDs to an ABI v2 `out uint 16` buffer (100% pure prefetch hints, **zero modification to logits or generated tokens**).
 2. **SM121 Scoreboard Stall-Floor & Basic-Block Pinning Verifier (`omega2_tf_sm121_check_stall`)**:
    - Enforces Blackwell SM121 `rawFloor >= 6` via an OM-2 executable `requires ge raw_floor 6` contract (traps `9` / `OmegaError.Requires` on any floor `< 6`), checks fixed-latency ALU stall floors (Antibodies #14/#15/#16), RAW spans across a 16-instruction window with WAW early stop, and strict basic-block pinning (`bb_id == orig_bb_id`, monotonic blocks).
 3. **Standalone EGP3 Structural Proof Checker (`omega2_tf_egp3_check_cert`)**:

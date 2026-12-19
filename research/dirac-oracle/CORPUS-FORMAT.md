@@ -98,4 +98,4 @@ endrecord
 ```
 
 ## 5. Verification (written, not run)
-`src/oracle_kat_verify.sh` recomputes the corpus digest with `sha256sum` and compares it to the `corpus_digest` line and the file name. `src/oracle_clifford.c` checks CLIFFORD_CHECK style relations on matrices given in the section 2 encoding (the first version reads a simplified fixed layout, see its header comment).
+`src/oracle_kat_verify.sh` recomputes the corpus digest with `sha256sum` and compares it to the `corpus_digest` line and the file name. `src/oracle_clifford.om` (pure seeded OM-2, ported from the retired `src/oracle_clifford.c`) checks CLIFFORD_CHECK style relations on matrices given in the section 2 encoding (see its header comment and `README-NOT-BUILT.md`).

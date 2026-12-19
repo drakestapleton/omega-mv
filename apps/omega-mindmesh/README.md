@@ -1,13 +1,13 @@
 # Omega Mindmesh (`apps/omega-mindmesh/`)
 
-> **Plain-English overview:** Imagine a six-stage relay assembly line spanning three completely different computers (an Apple Silicon laptop, an ARMv9 server, and a Raspberry Pi 5). Each station must stamp a tamper-proof cryptographic wax seal—checking that no station ran hot (`< 80 W`), no code cheated its math proof (`Lean 4.36.0` with zero `sorry`), no worker slipped in an unapproved rounding drift (`0 ULP` vs scalar), and no secret Trojan compiler lied about what it built (`Ken Thompson` quorum kill). If someone tampers with even **one byte** at any seam, the next station immediately locks the line shut before any later station ever starts.
+> **Plain-English overview:** Imagine a six-stage relay assembly line spanning three completely different computers (an Apple Silicon laptop, an ARMv9 server, and a Raspberry Pi 5). Each station must stamp a tamper-proof cryptographic wax seal, checking that no station ran hot (`< 80 W`), no code cheated its math proof (historical `Lean 4.36.0` replay with zero `sorry`; new proofs use Evidentia `OMEV02`), no worker slipped in an unapproved rounding drift (`0 ULP` vs scalar), and no secret Trojan compiler lied about what it built (`Ken Thompson` quorum kill). If someone tampers with even **one byte** at any seam, the next station immediately locks the line shut before any later station ever starts.
 
 ## Honest Verification Scope
 
 | Domain | Status | Evidence / Limits |
 | --- | --- | --- |
 | **Pure OM-2 toolchain (`omc` + `ng`)** | **HOST-VERIFIED** | 100% handwritten `.om` (zero `.c`, `.h`, `.py`, `.rs`, `gcc`, or dynamic shared libs); 2x byte-identical builds on Spark (`readelf -d`: `There is no dynamic section in this file.`) and pre-codesign MacBook (`target a64macos`). |
-| **Spark + MacBook + Pi 5 3-host loop** | **HOST-VERIFIED** | Executed physically across MacBook (`a64macos`, Mach-O `exit 36`, Role 1 `OMRC0001`), DGX Spark (`aarch64` Grace 20-core X925+A725, Stages 1–6, Role 2 + `trojan_omc` kill `109`), and Pi 5 `hub` (`/tmp/` only, Role 3), with final `OMMM01` verified on all 3 hosts. |
+| **Spark + MacBook + Pi 5 3-host loop** | **HOST-VERIFIED** | Executed physically across MacBook (`a64macos`, Mach-O `exit 36`, Role 1 `OMRC0001`), DGX Spark (`aarch64` Grace 20-core X925+A725, Stages 1-6, Role 2 + `trojan_omc` kill `109`), and Pi 5 `hub` (`/tmp/` only, Role 3), with final `OMMM01` verified on all 3 hosts. |
 | **Formal certificates (`sm121_gemv_contract`)** | **LEAN-VERIFIED** | Emitted `.lean` checked with `Lean 4.36.0` (`0 sorry`, `STANDARD_ONLY` axioms) paired with W^X `0500 RX` native binary (`exit 48`). |
 | **Physical GB10 GPU hardware** | **`NOT_RUN`** | `hw_writes=0`; zero `/dev/nvidia*` opens; zero UEFI/NVRAM/SPI touches; `WattCBF` strictly models `< 80 W` thermal headroom read-only. Coordinator executes any serialized GB10 pass separately. |
 
@@ -25,13 +25,13 @@
 ## Owned Source Files
 
 - [`mindmesh_pipe.om`](mindmesh_pipe.om): Portable pure OM-2 seam verifier & `OMMM01` manifest driver (compiles identically on Spark `aarch64`, Pi 5 `aarch64`, and MacBook `target a64macos`). Composes `watt_sense`, `watt_cbf`, `sha256`, `sha512`, `ed25519`, and `ed_sign`.
-- [`gate_mindmesh.om`](gate_mindmesh.om): Standalone pure OM-2 verification gate on Linux `aarch64`. Deterministically compiles all 14 Wave 1–3 / Mindmesh binaries (2x `cmp -s` + `PT_DYNAMIC == 0` / Mach-O), executes the complete Stages 1–6 positive closed loop, and runs 11 adversarial seam controls proving non-zero refusal AND zero downstream stage execution (`downstream_executed=0`).
+- [`gate_mindmesh.om`](gate_mindmesh.om): Standalone pure OM-2 verification gate on Linux `aarch64`. Deterministically compiles all 14 Wave 1-3 / Mindmesh binaries (2x `cmp -s` + `PT_DYNAMIC == 0` / Mach-O), executes the complete Stages 1-6 positive closed loop, and runs 11 adversarial seam controls proving non-zero refusal AND zero downstream stage execution (`downstream_executed=0`).
 
 ## Clean-Room Verification Commands
 
-### 1. DGX Spark (`aarch64` Linux) — Build & Standalone Gate
+### 1. DGX Spark (`aarch64` Linux): Build & Standalone Gate
 
-Run from a clean repository checkout containing the pinned `seed/out/omc` (`85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`):
+Run from a clean repository checkout (historical snapshot `omc` SHA-256 at landing: `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`; verify current HEAD against `seed/out/omc.sha256`):
 
 ```bash
 sha256sum seed/out/omc
@@ -56,7 +56,7 @@ rm -rf /tmp/omega-mindmesh-gate
 /tmp/gate_mindmesh_1 ./seed/out/omc . /tmp/omega-mindmesh-gate
 ```
 
-### 2. MacBook Apple Silicon (`target a64macos`) — Pack, Execute Mach-O, Verify Manifest
+### 2. MacBook Apple Silicon (`target a64macos`): Pack, Execute Mach-O, Verify Manifest
 
 ```bash
 { printf 'target a64macos\n'; cat si/directives/om2.om apps/omega-wattd/watt_sense.om apps/omega-wattd/watt_cbf.om \
@@ -72,7 +72,7 @@ chmod +x /tmp/mindmesh_pipe_mac_1 && codesign -s - -f /tmp/mindmesh_pipe_mac_1
 /tmp/mindmesh_pipe_mac_1 verify-manifest /tmp/mindmesh.ommm
 ```
 
-### 3. Raspberry Pi 5 `hub` (`/tmp/` ONLY — zero `/etc` or `omega-edge` service changes)
+### 3. Raspberry Pi 5 `hub` (`/tmp/` ONLY: zero `/etc` or `omega-edge` service changes)
 
 All Pi 5 verification MUST stay strictly inside `/tmp/mindmesh-hub/` (do not touch `/etc`, `nginx`, or `omega-edge.target`):
 

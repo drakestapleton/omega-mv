@@ -1,7 +1,7 @@
 # tools/codebook: signed layered digit codebook (T-002 items 7-10)
 
-Native OM-2 (`codebook.om`), built on the seeded SHA-256 core by `build.sh`, proved in Lean 4
-(`proof/CodebookProof.lean`), tested by `test.sh`, mutation-checked by `mutate.sh`.
+Native OM-2 (`codebook.om`), built on the seeded SHA-256 core by `build.sh`, with historical
+Lean 4 replay proof (`proof/CodebookProof.lean`; new proofs use Evidentia OMEV02), tested by `test.sh`, mutation-checked by `mutate.sh`.
 
 - **Wire.** A code is `(9xx)^k t`: k escape groups 900..999, then one terminal 000..899, every group
   exactly 3 decimal digits (1 tokenizer token each). A message is codes concatenated with no separator.

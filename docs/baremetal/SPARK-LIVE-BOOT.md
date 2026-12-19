@@ -1,7 +1,7 @@
 # DGX Spark Bare-Metal Live-Boot Operator Runbook (`SPARK.EFI`)
 
 **Status:**
-- **Host / QEMU / Staging Tooling:** `HOST_VERIFIED` (Phase 2 Slices A–F approved; staging scripts syntax + dry-run + refusal-tested).
+- **Host / QEMU / Staging Tooling:** `HOST_VERIFIED` (Phase 2 Slices A-F approved; staging scripts syntax + dry-run + refusal-tested).
 - **Spark Silicon Live Boot:** `NOT_RUN` / `BLOCKED_HARDWARE` (requires an attended Window 0 with physical console + UART `0x16A00000` access).
 
 > **Hard Safety Rules (Read Before Proceeding)**
@@ -9,7 +9,7 @@
 > 2. **Never modify `BootOrder` or `Boot0001` (`ubuntu`).** Stage only `\EFI\AIENOS\SPARK.EFI` via **one-shot `BootNext`**, so any power-cycle or PSCI `SYSTEM_RESET` (`0x84000009`) automatically returns to Ubuntu Linux.
 > 3. **Zero NVMe writes & zero partition changes.** `nvme0n1p2` fills flush to the backup GPT (`8,001,573,518`). `SPARK.EFI` uses strictly read-only NVMe (`Admin 0x06/0x05/0x01`, `I/O Read 0x02` only) and read-only `ext4_ro.om` over `nvme0n1p2`.
 > 4. **Zero firmware bytes in git or `HANDOFFS/`.** All `fwprep` / `pack_bundle` artifacts live in a local `0700` directory only.
-> 5. **Thermal / Power Gate (Window 0).** DGX Spark hard-cuts power at ~88–92 W (`nvidia-gb10` Trap #14). Verify EC fan spin and GSP thermal/DPM telemetry in Window 0 before any sustained inference (never run with `CBKDPM=0`/`CBKPW2=0`).
+> 5. **Thermal / Power Gate (Window 0).** DGX Spark hard-cuts power at ~88-92 W (`nvidia-gb10` Trap #14). Verify EC fan spin and GSP thermal/DPM telemetry in Window 0 before any sustained inference (never run with `CBKDPM=0`/`CBKPW2=0`).
 
 ---
 
@@ -99,7 +99,7 @@ What it verifies:
 5. Spark `nvme0n1p2` ext4: `4096 B` blocks, `extent` enabled, and **none** of `ext4_ro.om`'s unsupported incompat features (`compression`, `meta_bg`, `inline_data`, `encrypt`).
 6. Spark firmware & weights: `/lib/firmware/nvidia/580.173.02/gsp_ga10x.bin` (`75,012,080 B`) and `~/models/specialist-transfer/qwen3.8-27b-fp8-*` (`~28.77 GiB`).
 7. Spark RTL8127 NIC: `0007:01:00.0` (`r8127`, e.g. `enP7s7` `UP`, IPv4 `192.168.1.108/24`).
-8. Read-only `/dev/nvidia*` idle check (via `/proc/[0-9]*/fd/*` symlinks — never opens `/dev/nvidia*`).
+8. Read-only `/dev/nvidia*` idle check (via `/proc/[0-9]*/fd/*` symlinks; never opens `/dev/nvidia*`).
 
 Do not proceed until `VERDICT: PASS`.
 
@@ -154,18 +154,18 @@ Watch the `0x16A00000` serial log for the six sequential stage markers:
 
 | Stage | Expected UART Marker & Key Milestones |
 |---|---|
-| **1/6** | `[SPARK 1/6]` — `ExitBootServices`, ACPI (XSDT/MADT/FADT/MCFG/IORT), EL2→EL1h (`HCR_EL2.E2H=0` + `ISB`, `CNTVOFF_EL2=0`), `MAIR=0x440004FF` + pre-carved 512 MiB Normal-NC DMA pool, GICv3 + ITS (`GICV3_OK`, `ITS_OK`), 20-core PSCI SMP (`SMP_ONLINE 20/20`). |
-| **2/6** | `[SPARK 2/6]` — PCIe MCFG segs 4/7/15 probe (`Device-nGnRnE` XN), unused PCIe `CMD.BME=0` quiesce, SMMUv3 A/B/C fail-closed (`GBPA.ABORT`, per-stream disjoint Normal-NC DMA: SID `0x50100` NVMe, `0x80100` RTL8127, `0x100` GB20B + 3 mandatory RMRs; SMMUv3 C aborted), GB20B BAR0 (`0x24000000`) `BOOT_0`/`BOOT_42` probe, `iqmode=2` polling + CrashCat armed. |
-| **3/6** | `[SPARK 3/6]` — Read-only NVMe (`0x62100000`, `MDTS <= 128 KiB`, `I/O Read 0x02` only) + GPT + `ext4_ro.om` load & SHA-256 verification of `/aienos/spark-bundle.img` (`OMFWBND1`) and `qwen3.8-27b-fp8` weights; RTL8127 (`0x6e900000`) `PHYSTAT` link-up check. |
-| **4/6** | `[SPARK 4/6]` — Cold-boot GB20B GSP-FMC (`sec2.om` + `seqcore.om` opcodes `5..8` + `sccfg`) → `GSP_INIT_DONE` → `RPC 54/79` (`SET_PAGE_DIRECTORY`) → live `0xca6f`/`0xcec0` compute channel + bit-30 doorbell `0x00BB0090` + 2 MiB GMMU mappings (disjoint GPU VA map: LPDDR5x `0x00_8000_0000..0x3F_FFFF_FFFF`, shared `0x70_0000_0000`, local `0x72_0000_0000`). |
-| **5/6** | `[SPARK 5/6]` — Pure-`.om` `sm_121` SASS codegen + `DC CIVAC` + `DSB SY` + `q38_run.om` init + `q38_reset_kv(0)` GPU-side zero + L2 flush. |
-| **6/6** | `[SPARK 6/6]` — Zero-userspace `wire_loop.om` (`OMTK v1`) listening on RTL8127 TCP port `18100`. |
+| **1/6** | `[SPARK 1/6]`: `ExitBootServices`, ACPI (XSDT/MADT/FADT/MCFG/IORT), EL2→EL1h (`HCR_EL2.E2H=0` + `ISB`, `CNTVOFF_EL2=0`), `MAIR=0x440004FF` + pre-carved 512 MiB Normal-NC DMA pool, GICv3 + ITS (`GICV3_OK`, `ITS_OK`), 20-core PSCI SMP (`SMP_ONLINE 20/20`). |
+| **2/6** | `[SPARK 2/6]`: PCIe MCFG segs 4/7/15 probe (`Device-nGnRnE` XN), unused PCIe `CMD.BME=0` quiesce, SMMUv3 A/B/C fail-closed (`GBPA.ABORT`, per-stream disjoint Normal-NC DMA: SID `0x50100` NVMe, `0x80100` RTL8127, `0x100` GB20B + 3 mandatory RMRs; SMMUv3 C aborted), GB20B BAR0 (`0x24000000`) `BOOT_0`/`BOOT_42` probe, `iqmode=2` polling + CrashCat armed. |
+| **3/6** | `[SPARK 3/6]`: Read-only NVMe (`0x62100000`, `MDTS <= 128 KiB`, `I/O Read 0x02` only) + GPT + `ext4_ro.om` load & SHA-256 verification of `/aienos/spark-bundle.img` (`OMFWBND1`) and `qwen3.8-27b-fp8` weights; RTL8127 (`0x6e900000`) `PHYSTAT` link-up check. |
+| **4/6** | `[SPARK 4/6]`: Cold-boot GB20B GSP-FMC (`sec2.om` + `seqcore.om` opcodes `5..8` + `sccfg`) → `GSP_INIT_DONE` → `RPC 54/79` (`SET_PAGE_DIRECTORY`) → live `0xca6f`/`0xcec0` compute channel + bit-30 doorbell `0x00BB0090` + 2 MiB GMMU mappings (disjoint GPU VA map: LPDDR5x `0x00_8000_0000..0x3F_FFFF_FFFF`, shared `0x70_0000_0000`, local `0x72_0000_0000`). |
+| **5/6** | `[SPARK 5/6]`: Pure-`.om` `sm_121` SASS codegen + `DC CIVAC` + `DSB SY` + `q38_run.om` init + `q38_reset_kv(0)` GPU-side zero + L2 flush. |
+| **6/6** | `[SPARK 6/6]`: Zero-userspace `wire_loop.om` (`OMTK v1`) listening on RTL8127 TCP port `18100`. |
 
 **Fail-Closed Post-EBS Behavior:** If any hardware probe, SHA-256 check, SMMU `CMD_SYNC`, GSP timeout, or CrashCat HALT triggers after `ExitBootServices()`, the `post_ebs` trap guard logs the exact stage, error code, and `ESR`/`ELR`/`FAR` to UART `0x16A00000` and halts (or invokes PSCI `SYSTEM_RESET`) without ever calling dead UEFI Boot Services.
 
 ### Window 0 EC Fan & Thermal Gate (Mandatory Before Sustained Inference)
 - Immediately after `[SPARK 4/6]` (`GSP_INIT_DONE`), verify audible/tachometer **EC fan spin** and confirm GSP thermal/DPM telemetry is active (no `CBKDPM=0`/`CBKPW2=0` override).
-- Run a single `ping` + `reset 0` + 1-token `infer` first while watching package power and exhaust temperature. If fan speed fails to ramp or thermal telemetry is absent, **abort immediately** (power-cycle back to Ubuntu) to avoid the ~88–92 W hard power cut.
+- Run a single `ping` + `reset 0` + 1-token `infer` first while watching package power and exhaust temperature. If fan speed fails to ramp or thermal telemetry is absent, **abort immediately** (power-cycle back to Ubuntu) to avoid the ~88-92 W hard power cut.
 
 ---
 
@@ -227,7 +227,7 @@ Because `stage_bootnext.sh` sets **one-shot `BootNext` only** and leaves `BootOr
 
 ---
 
-## Post-Boot Optimization Plan (Phase 4 — Strictly After Window 0 First-Boot & Token Parity)
+## Post-Boot Optimization Plan (Phase 4: Strictly After Window 0 First-Boot & Token Parity)
 
 Do **not** mix these optimizations into Window 0 bring-up. Land and benchmark them only after bare-metal first-boot, EC fan/thermal verification, and bit-exact Qwen3.8-27B token parity pass:
 
@@ -236,8 +236,8 @@ Do **not** mix these optimizations into Window 0 bring-up. Land and benchmark th
    - Measure per-stage latency directly via GPU `PTIMER` stamps.
 2. **GPU-Side Embedding Gather & Multi-Token Pushbuffer Batching (`N=4..8`):**
    - Move embedding gather onto the GPU and batch `N=4..8` greedy `OMTK v1` decode tokens per pushbuffer submission to eliminate per-token C3 `L2_FLUSH_DIRTY` + semaphore host round-trips, while preserving prompt `EOS` and `CANCEL` responsiveness.
-3. **Long-Context `attn256` Optimization (`32k–128k`):**
-   - Optimize long-context KV scan / reduction paths in `cg_attn256.om` across `32k–128k` contexts.
+3. **Long-Context `attn256` Optimization (`32k-128k`):**
+   - Optimize long-context KV scan / reduction paths in `cg_attn256.om` across `32k-128k` contexts.
 4. **Explicit Skips (Do Not Implement for Dense 27B):**
    - **Weight L2 caching:** thrashes GB10's 24 MiB L2 cache on 27B streaming weights.
    - **`o_proj` prefetch:** 30B-only optimization; skip for 27B.

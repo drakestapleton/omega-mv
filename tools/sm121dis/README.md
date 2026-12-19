@@ -2,7 +2,7 @@
 
 A disassembler turns the GPU's machine code back into readable instructions. Omega used to borrow NVIDIA's
 `nvdisasm` for that, in every check that reads a kernel back. `sm121dis` is Omega's own (row C6 of `docs/OMEGA.md`):
-the decoder is `src/omega_sm121_disasm.c`, this folder holds the command line and the comparison with NVIDIA's tool.
+the decoder is pure Omega `gpu/nvidia/om/disasm/sm121_dis.om` (replacing the retired `src/omega_sm121_disasm.c`, no longer in tree); this folder holds the command line (`sm121dis.om`) and the comparison with NVIDIA's tool.
 
 ## What it proves
 
@@ -27,12 +27,11 @@ the decoder is `src/omega_sm121_disasm.c`, this folder holds the command line an
 
 The checks that used to call `nvdisasm` now call Omega's:
 
-- the listing checks inside `tests/gpu_elementwise_test.c`, `gpu_fp8_api_test.c`, `gpu_reconv_test.c`,
-  `gpu_attention_test.c` and `bench/prime_race/tests/gb10_sieve_host_test.c` (linked in, `omega_sm121_listing`);
+- the listing checks in `bench/prime_race/tests/gb10_sieve_host_test.c` (linked in, `omega_sm121_listing`), and historically inside retired C tests `tests/gpu_elementwise_test.c`, `gpu_fp8_api_test.c`, `gpu_reconv_test.c`, and `gpu_attention_test.c` (no longer in tree);
 - `tools/divsqrt_nvdisasm_check.sh`, `tools/ldst_nvdisasm_check.sh` and `make test-numeric-reduce-nvdisasm`
   (the `build/sm121dis` command);
-- the hazard checker's register cross-check, `tests/bw_hazard_test.c --disasm` (`make test-bw-hazard-nvdisasm`,
-  linked in, `omega_sm121_disasm`), over every kernel its sweep builds. Those kernels are in the comparison corpus.
+- historically the hazard checker's register cross-check, retired `tests/bw_hazard_test.c --disasm` (`make test-bw-hazard-nvdisasm`,
+  no longer in tree), over every kernel its sweep builds. Those kernels are in the comparison corpus.
 
 The script and target names are kept so older receipts still line up. `make test-zero-nvdisasm` proves that none
 of these checks runs `nvdisasm`.

@@ -1,4 +1,4 @@
-# `apps/omega-mesh/`: Stage 5 — Zero-Trust Personal Silicon Mesh (`omega-mesh`, DRA-1073)
+# `apps/omega-mesh/`: Stage 5: Zero-Trust Personal Silicon Mesh (`omega-mesh`, DRA-1073)
 
 > **Pillar 5 of Sovereign Intelligence 2.0.** Pure seeded OM-2 (`.om`) transparent Compile-on-Arrive remote execution mesh across personal heterogeneous silicon (MacBook `a64macos`, Steam Deck `x86linux`, PC `x86linux`, DGX Spark `a64linux` + `SM121`), gated by `TargetDesc` physical contracts, `WattCBF` thermal/power headroom, two explicit verification tiers (Tier A Owner Sovereign Mesh & Tier B Zero-Trust Mode), and fail-closed `OMEGA-MEMO` admission. Zero C, zero Python, zero Rust, zero external crypto libraries, and zero telemetry.
 
@@ -43,7 +43,7 @@
 
 ## Build & Verify (DGX Spark AArch64, Pinned `omc`)
 
-Pinned compiler `seed/out/omc` SHA-256: `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`.
+Historical landing snapshot `seed/out/omc` SHA-256: `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134` (current HEAD uses `seed/out/omc.sha256`).
 
 ```sh
 DEPS="si/directives/om2.om \
@@ -71,4 +71,4 @@ chmod +x /tmp/omega-mesh /tmp/gate_mesh
 ## Verification Scope
 
 - **Status:** `HOST_TESTED` on DGX Spark Linux AArch64 (`7/7` gate suites, `34` fail-closed negative controls, `5/5` source mutation kills, real multi-process TCP loopback dispatch + `OMEGA-MEMO` persistence, `hw_writes=0`).
-- **Not claimed:** Physical GB10 GPU kernel execution (`NOT_RUN` — zero GPU device opens) and live multi-host WAN/WireGuard network qualification (`NOT_RUN` — loopback TCP transport exercised natively on Linux AArch64).
+- **Not claimed:** Physical GB10 GPU kernel execution (`NOT_RUN`: zero GPU device opens) and live multi-host WAN/WireGuard network qualification (`NOT_RUN`: loopback TCP transport exercised natively on Linux AArch64).

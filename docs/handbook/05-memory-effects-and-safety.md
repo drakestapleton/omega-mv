@@ -22,7 +22,7 @@ Omega takes a fourth path tailored to deterministic systems and AI workloads: **
 
 **Specification:** [`docs/RUNTIME-POOLS.md`](../RUNTIME-POOLS.md).
 
-Fixed-size globals work well for servers with hard concurrency ceilings (like Inkling-2-Mini's fixed 8-slot table), but programs whose working set depends on input size — such as `seed/out/omc` compiling arbitrarily large `.om` files — need monotonic memory growth without reintroducing `malloc`/`free`.
+Fixed-size globals work well for servers with hard concurrency ceilings (like Inkling-2-Mini's fixed 8-slot table), but programs whose working set depends on input size (such as `seed/out/omc` compiling arbitrarily large `.om` files) need monotonic memory growth without reintroducing `malloc`/`free`.
 
 Omega solves this with **run-time pools**:
 
@@ -78,9 +78,9 @@ This is verified by `seed/effects/` using probe-parity, `strace`, and `bwrap` or
 
 **Normative spec:** [`spec/omegese-om3.md`](../../spec/omegese-om3.md) §2 · **Proof:** [`seed/helix/proofs/Om3MemorySafety.lean`](../../seed/helix/proofs/Om3MemorySafety.lean).
 
-On unified-memory systems like the NVIDIA GB10, a GPU DMA bug (such as reclaiming a host page before the GPU MMU TLB is flushed and in-flight GPU work has drained) can overwrite Linux kernel slab memory (`inode_cache`) with tensor data — a class of bug caught in legacy C during RCCA `evidence/RCCA-SPARK-DMA-UAF-20261126/`.
+On unified-memory systems like the NVIDIA GB10, a GPU DMA bug (such as reclaiming a host page before the GPU MMU TLB is flushed and in-flight GPU work has drained) can overwrite Linux kernel slab memory (`inode_cache`) with tensor data, a class of bug caught in legacy C during RCCA `evidence/RCCA-SPARK-DMA-UAF-20261126/`.
 
-To make this bug **mathematically unrepresentable in Omega**, Strand 5 (**The Aegis**, `seed/helix/strand5_aegis/om3_aegis.om`) enforces five compile-time laws on any `om3` unit — and then **erases** all capability annotations before codegen so the emitted machine code runs at **100% native hardware speed with zero runtime overhead**:
+To make this bug **mathematically unrepresentable in Omega**, Strand 5 (**The Aegis**, `seed/helix/strand5_aegis/om3_aegis.om`) enforces five compile-time laws on any `om3` unit, and then **erases** all capability annotations before codegen so the emitted machine code runs at **100% native hardware speed with zero runtime overhead**:
 
 ```mermaid
 stateDiagram-v2
@@ -98,7 +98,7 @@ stateDiagram-v2
 | --- | --- | --- |
 | **1. `NO_RAW_PTR`** | `101` | Refuses 27 raw-pointer, firmware, device-mapping, and kernel escape words (`fwld`, `rawptr`, `dma_addr`, `put_page`, `mapaddr`, `devctl`, `execprog`, `target`, etc.). |
 | **2. `DISJOINT_DOMAINS`** | `102`, `110` | Every `@region` belongs to one exclusive hardware domain (`CPU_HOST`, `CPU_KERNEL_SLAB`, `GPU_DEVICE_DMA`, `GPU_PT_GMMU`, `MMIO_BAR0`, `SHARED_UNCACHED`). Physical ranges and GPU VA mappings must be pairwise disjoint; `CPU_KERNEL_SLAB` can never be GPU-mapped. |
-| **3. `DMA_FENCE_LINEAR`** | `104`–`109` | Reclaiming a GPU-mapped region requires the exact linear sequence `@unmap → @tlbinval → @fence_drain → @vma_revoke → @reclaim`. Skipping any step, double-reclaiming, or leaking a live mapping at `ret`/`exit`/`trap`/EOF is a compile-time error. |
+| **3. `DMA_FENCE_LINEAR`** | `104`-`109` | Reclaiming a GPU-mapped region requires the exact linear sequence `@unmap → @tlbinval → @fence_drain → @vma_revoke → @reclaim`. Skipping any step, double-reclaiming, or leaking a live mapping at `ret`/`exit`/`trap`/EOF is a compile-time error. |
 | **4. `SPEED_LIMIT_ZERO_RT`** | `103` | Every `@access NAME OFF LEN` proves `LEN > 0`, non-wrapping `OFF + LEN <= SIZE`, and (if mapped) `OFF + LEN <= VLEN` at compile time, then erases all metadata. |
 | **5. `CFG_LINEAR_SOUNDNESS`** | `112` | Enforces exact linear-typestate convergence across `if`/`else`, `while`/`for`, `break`/`continue`, and early returns. |
 

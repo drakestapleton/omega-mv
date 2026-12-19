@@ -1,10 +1,11 @@
 # Independent Omega interpreter for compiler qualification
 
-`omega_ref.c` is an external C test oracle. It interprets Omega values and
-statements; it contains no Omega code generator and never invokes `omc`.
-It is not part of the seed ladder or a production runtime. The DDC conductor
-at `seed/qualification/ddc650/ddc.om` builds it with the host C compiler and
-uses it to execute the current compiler source on that same source.
+`omega_ref.om` is the pure seeded OM-2 independent test oracle (ported from the
+retired external C oracle `omega_ref.c`, which is no longer in this tree). It
+interprets Omega values and statements; it contains no Omega code generator and
+never invokes `omc`. It is not part of the seed ladder or a production runtime.
+The DDC conductor at `seed/qualification/ddc650/ddc.om` builds and runs it to
+execute the current compiler source on that same source.
 
 The starting interpreter is the unchanged file from
 `190130b71d0a59b93f01c515218a5509b149a145`. The later abandoned candidate
@@ -49,9 +50,9 @@ cmp "$T/ref-result" seed/out/omc
 `check SOURCE` parses without executing, `run SOURCE` interprets its `main`,
 and `call SOURCE ENTRY INPUTS` runs the original scalar function-mode harness.
 A parse refusal in run mode exits 125. Executed Omega `trap N` exits 100+N.
-Oracle infrastructure errors exit 2. Host C, libc, pthreads, kernel and CPU
-remain trusted dependencies. Deep interpreter recursion uses a pthread stack;
-it is not a proof of native compiler stack-use equivalence.
+Oracle infrastructure errors exit 2. The historical C/pthread oracle notes
+above describe the retired `omega_ref.c` implementation; current runs compile
+`omega_ref.om` directly with `seed/out/omc` (no host C, libc, or pthreads dependency).
 
 The language regressions in `fixtures/` are compared against the seeded binary:
 

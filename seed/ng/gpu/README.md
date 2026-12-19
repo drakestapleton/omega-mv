@@ -3,11 +3,11 @@
 Omega NG's GPU stage turns ΩIR kernel functions into sm_121 machine code and launches it. It consumes the seeded
 units `gpu/nvidia/om/encoder/bw_enc_sm121.om`, `gpu/nvidia/om/components/bw_alloc.om` and
 `gpu/nvidia/om/cubin/cubin_elf.om` (with `gpu/nvidia/native/blackwell/launch.om` and `gpu/nvidia/native/nvrm/context.om`
-also pinned). They came from aien-dev/CUDApp at 1988c50e with their history (now at 84b524ca's bytes, see Status), per
+also pinned). They were historically imported from archived CUDApp (`1988c50e`, later updated to `84b524ca`'s bytes, see Status; CUDApp is now retired), per
 ADR 0047 (aien-architecture-mv; the GPU layer of Sovereign Intelligence moves into this repository); before that, Hive
 NG decision D10 consumed them from a sibling `../CUDApp` checkout. `seed/ng/cudapp.lock` keeps its bytes: its five
 digest rows are the identities the `lock-*` cases check against the files in `gpu/nvidia/`. ng-gpu's own code is
-`seed/ng/src/gpu.om` (functions `gp_`, globals `g_`), which does not exist yet: it waits for ng-ir's ΩIR kernel form.
+`seed/ng/src/gpu.om` (functions `gp_`, globals `g_`), which does not exist yet (GPU lowering now lives in `gpu/tile/` and Rung-6 `seed/omc/uni/`).
 
 What is here today: the conformance gate of the encoder ng consumes.
 

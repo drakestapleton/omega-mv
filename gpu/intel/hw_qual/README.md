@@ -6,9 +6,9 @@
 
 | Target Platform | Architecture | PCI Vendor | Recognized Device IDs |
 | --- | --- | --- | --- |
-| Arc B580 / B60 / G21 (`bmg`) | Xe2 discrete (`SG=16`, 128/256 GRF) | `0x8086` | `0xe202`, `0xe209`, `0xe20b`, `0xe20c`, `0xe20d`, `0xe210`–`0xe212`, `0xe216` |
+| Arc B580 / B60 / G21 (`bmg`) | Xe2 discrete (`SG=16`, 128/256 GRF) | `0x8086` | `0xe202`, `0xe209`, `0xe20b`, `0xe20c`, `0xe20d`, `0xe210`-`0xe212`, `0xe216` |
 | Lunar Lake (`lnl`) | Xe2 integrated (`SG=16`, 128 GRF) | `0x8086` | `0x64a0`, `0x64a1`, `0x6420` |
-| Panther Lake (`ptl`) | Xe3 integrated (`SG=16`, 128 GRF) | `0x8086` | `0xb080`–`0xb087`, `0xb08f`, `0xb090` |
+| Panther Lake (`ptl`) | Xe3 integrated (`SG=16`, 128 GRF) | `0x8086` | `0xb080`-`0xb087`, `0xb08f`, `0xb090` |
 
 NVIDIA (`0x10de`) and non-display PCI devices are never misclassified as Intel GPU targets.
 

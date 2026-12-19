@@ -2,7 +2,7 @@
 
 `om/gpu/q36/` implements a **100% pure seeded-Omega, zero-CUDA native GB10 runner (`q36-native`)** for **Qwen 3.6 35B-A3B FP8** (`Qwen3_5MoeForConditionalGeneration`: 40 layers, 30 Gated DeltaNet + 10 Full-Attention `hd=256`, `D=2048`, 256 experts, top-8, `vocab=248320`) with **13 SM121 high-speed SASS kernels** (`emit_fast.om`) and an **Arboris online adaptive sum-over-paths expert prefetcher** (`arboris/prefetch.om`).
 
-The seeded compiler (`seed/out/omc`) compiles `native_run.om` directly to a **281 KB statically linked AArch64 ELF executable** (`ldd: not a dynamic executable` — zero `libcuda.so.1`, zero `libc`, zero Python, zero C, zero Rust). It opens `/dev/nvidiactl`, `/dev/nvidia0`, and `/dev/nvidia-uvm` through Omega's native Blackwell stack (`gpu/nvidia/native/nvrm/context.om`, `gpu/nvidia/native/blackwell/{vector,launch,batch}.om`), runs a live 11-kernel GB10 numerical parity self-test + Arboris self-test, and replays pre-recorded native GPFIFO QMD command buffers for all 40 layers.
+The seeded compiler (`seed/out/omc`) compiles `native_run.om` directly to a **281 KB statically linked AArch64 ELF executable** (`ldd: not a dynamic executable`: zero `libcuda.so.1`, zero `libc`, zero Python, zero C, zero Rust). It opens `/dev/nvidiactl`, `/dev/nvidia0`, and `/dev/nvidia-uvm` through Omega's native Blackwell stack (`gpu/nvidia/native/nvrm/context.om`, `gpu/nvidia/native/blackwell/{vector,launch,batch}.om`), runs a live 11-kernel GB10 numerical parity self-test + Arboris self-test, and replays pre-recorded native GPFIFO QMD command buffers for all 40 layers.
 
 ## SM121 Kernels (`emit_fast.om`)
 
@@ -14,13 +14,13 @@ The seeded compiler (`seed/out/omc`) compiles `native_run.om` directly to a **28
 - **`moe_combine_rms_fast`** (`f`): Fused 8-expert sum + shared-expert + residual add + RMSNorm (`D=2048`) in 1 CTA.
 - **`gdn_step_bf16_fast`** (`g`): Fused Gated DeltaNet 1-token step with coalesced `[h, r, c]` packed BF16 state (`[32, 128, 128]` = 1 MiB/layer, cutting state bandwidth `126 MB -> 63 MB/tok` across 30 GDN layers).
 - **`attn_hd256_split_fast` & `attn_hd256_reduce_gate_fast`** (`h`, `i`): Warp-only (`Block=32`, `SMEM=0`, zero inner-loop `BAR.SYNC`, `LDG.E.128` for K & V) Split-K Flash-Decoding for `16 Q / 2 KV`, `hd=256`, BF16 KV cache + fused sigmoid output gate.
-- **`w4_lmhead_screen_fast` & `bf16_rescore_cands`** (`j`, `k`): Straight-line unrolled 2-block `LDG.E.128` W4 block-32 `lm_head` screen (`0.286 GB`) + Top-64 exact BF16 rescore (`+1.23–1.36 ms` end-to-end inside `q36-native` = **`233.3 GB/s` / `98.5%`** of GB10's `236.9 GB/s` ceiling).
+- **`w4_lmhead_screen_fast` & `bf16_rescore_cands`** (`j`, `k`): Straight-line unrolled 2-block `LDG.E.128` W4 block-32 `lm_head` screen (`0.286 GB`) + Top-64 exact BF16 rescore (`+1.23-1.36 ms` end-to-end inside `q36-native` = **`233.3 GB/s` / `98.5%`** of GB10's `236.9 GB/s` ceiling).
 - **`w4_b32_grouped8_fast`** (`l`): 1-launch 8-expert W4 block-32 MoE GEMV (16 half-warp lanes × 32 weights/lane via `LDG.E.128`, zero LUT, `1` iter for `K=512` and `4` iters for `K=2048`), shrinking routed MoE traffic `1.015 GB -> 0.286 GB` (`-2.18 ms/tok`).
 - **`w4_b32_gemv_fast`** (`m`): Streaming W4 block-32 dense-trunk GEMV (`LDG.E.128`, 16 half-warp lanes × 32 weights/lane, zero LUT, zero SMEM) for all dense projections (`in_proj_qkvz`, `attn_qkvg`, `out_proj`, `shared_gu`, `shared_dn`), shrinking total 40L backbone traffic `1.85 GB -> 0.79 GB` (`-3.08 ms/tok`) and full-token traffic with W4 Two-Pass Exact `lm_head` to `1.07 GB/tok`.
 
 ## Arboris Prefetcher (`arboris/prefetch.om`)
 
-Online adaptive sum-over-paths co-activation prefetcher (`39` cross-layer transitions `L -> L+1` × `256` source experts × `16` Space-Saving slots = `159,744` uints). Measured overhead across all 40 layers: **`47–100 µs/tok`** (`0.047–0.10 ms/tok`, `0.31%` of decode latency) with **`93%` online hit rate** on repeating domain transitions.
+Online adaptive sum-over-paths co-activation prefetcher (`39` cross-layer transitions `L -> L+1` × `256` source experts × `16` Space-Saving slots = `159,744` uints). Measured overhead across all 40 layers: **`47-100 µs/tok`** (`0.047-0.10 ms/tok`, `0.31%` of decode latency) with **`93%` online hit rate** on repeating domain transitions.
 
 ## Verified GB10 Silicon Receipts (Zero CUDA)
 
@@ -30,12 +30,12 @@ Online adaptive sum-over-paths co-activation prefetcher (`39` cross-layer transi
 | Configuration (40 layers, 30 GDN BF16-state + 10 Full-Attn `T=1024`, cold 4-bank weights) | Median Latency | Throughput | Notes |
 |---|---:|---:|---|
 | 40L FP8 Backbone (`2.57 GB/tok`) | `19.21 ms/tok` | **`52.05 tok/s`** | `finite=OK`, zero CUDA |
-| 40L FP8 + W4 Two-Pass Exact `lm_head` (`2.86 GB/tok`) | `20.45–20.59 ms/tok` | **`48.55–48.91 tok/s`** | W4 head delta: `+1.23 ms` (`98.5%` ceiling) |
+| 40L FP8 + W4 Two-Pass Exact `lm_head` (`2.86 GB/tok`) | `20.45-20.59 ms/tok` | **`48.55-48.91 tok/s`** | W4 head delta: `+1.23 ms` (`98.5%` ceiling) |
 | 40L W4-MoE Backbone (`1.85 GB/tok`) | `17.04 ms/tok` | **`58.69 tok/s`** | W4 routed MoE saves `-2.18 ms/tok` |
-| 40L W4-MoE + W4 Two-Pass Exact `lm_head` (`2.13 GB/tok`) | `18.29–18.39 ms/tok` | **`54.36–54.67 tok/s`** | Beats C/Rust `aien-serve-http` (`50.43 tok/s`) with ZERO CUDA |
+| 40L W4-MoE + W4 Two-Pass Exact `lm_head` (`2.13 GB/tok`) | `18.29-18.39 ms/tok` | **`54.36-54.67 tok/s`** | Beats C/Rust `aien-serve-http` (`50.43 tok/s`) with ZERO CUDA |
 | **40L Full-W4 Backbone (`0.79 GB/tok`)** | **`14.06 ms/tok`** | **`71.12 tok/s`** | W4 dense trunk (`w4_b32_gemv_fast`) + W4 MoE |
 | **40L Full-W4 + W4 Two-Pass Exact `lm_head` (`1.07 GB/tok`)** | **`15.21 ms/tok`** | **`65.75 tok/s`** | **`+1.15 ms` W4 head delta; `1.30×` faster than `aien-serve-http` with ZERO CUDA!** |
-| Arboris 40L × 256E online prefetcher | `0.047 ms/tok` | — | `93%` hit rate, pure OM-2 |
+| Arboris 40L × 256E online prefetcher | `0.047 ms/tok` | - | `93%` hit rate, pure OM-2 |
 
 *(Measurements use checkpoint-exact synthetic weights across 4 cold weight banks > 110× L2; real-checkpoint end-to-end greedy-parity measurements on `~/models/qwen3.6-35b-a3b-fp8-95a723d0` are recorded in `2026-11-21-q36-35b-verified-kit.json`: `50.43 tok/s` `N=1`, `105.31 tok/s` `N=4`, `119.39 tok/s` `N=8`.)*
 
@@ -46,7 +46,7 @@ Online adaptive sum-over-paths co-activation prefetcher (`39` cross-layer transi
 - Receipt: `/home/drakestapleton/yardsticks/receipts/2026-11-21-q36-head-w4-top64.json` (window `20261121T184921Z-bdb379`, `exit: 0`, `nvrm_errors_delta: 0`).
 - **Real-weight parity:** **`8/8` (`100%`) BIT-EXACT `argmax` parity** against Full BF16 across real embedding probes.
 - **Full BF16 `lm_head` (`1.017 GB`):** `4.453 ms` (`228.4 GB/s`, `96.4%` of `236.9 GB/s` ceiling).
-- **W4 Two-Pass Exact `lm_head` (`0.286 GB` + Top-64 BF16 rescore):** **`1.258 ms`** (`227.6 GB/s`, `96.1%` of ceiling) — **`3.54×` faster than Full BF16** (`-3.195 ms/tok` saved per token) and **`1.96×` faster than FP8 screen** (`2.47 ms`).
+- **W4 Two-Pass Exact `lm_head` (`0.286 GB` + Top-64 BF16 rescore):** **`1.258 ms`** (`227.6 GB/s`, `96.1%` of ceiling), **`3.54×` faster than Full BF16** (`-3.195 ms/tok` saved per token) and **`1.96×` faster than FP8 screen** (`2.47 ms`).
 
 ## Real-Weight End-to-End 35B Decoder (`om/gpu/q36/decode/` -> `q36-decode`)
 
@@ -67,10 +67,10 @@ Verified on live Spark GB10 silicon (exclusive quiet window `20261121T232155Z-31
 | GPU FP32 GDN + conv1d + 20-QMD MoE + spin-poll (`20261121T221800Z-5dd1ee`) | `34.0 ms/tok` | `29.41 tok/s` | `3.59×` | `PARITY=EXACT` (`tok=271`), `**Paris**.` |
 | Wave 1: 100% GPU-resident `QDW_X` (`qRmsNormAddFast` + `qGdnDecayBetaFast`) | `31.0 ms/tok` | `32.26 tok/s` | `3.94×` | `PARITY=EXACT` (`tok=271`), `**Paris**.` |
 | Wave 2: 1-launch strided FP8 MoE + GPU `qRouterTop8Lex` | `26.0 ms/tok` | `38.46 tok/s` | `4.69×` | `PARITY=EXACT` (`tok=271`), `**Paris**.` |
-| **Wave 3–4: 1-Submit 40L Exact FP8** (`20261121T232155Z-317143`) | **`20.827 ms/tok`** | **`48.01 tok/s`** | **`5.86×`** | **`PARITY=EXACT` (`tok=271`), `**Paris**.`** |
+| **Wave 3-4: 1-Submit 40L Exact FP8** (`20261121T232155Z-317143`) | **`20.827 ms/tok`** | **`48.01 tok/s`** | **`5.86×`** | **`PARITY=EXACT` (`tok=271`), `**Paris**.`** |
 | Wave 4 (fixed): On-GPU Full-W4 (`19.5 GB` VRAM, 1-submit) | `17.952 ms/tok` | `55.70 tok/s` | `6.80×` | `PARITY=EXACT` (`tok=271`), `**Paris**.` |
 | Wave 5: 4-row/warp W4 + 9-expert MoE + fused FA `Q\|K\|V` + fused router | `16.179 ms/tok` | `61.80 tok/s` | `7.54×` | `PARITY=EXACT` (`tok=271`), `**Paris**.` |
-| **Wave 6–11: Full-W4 Final + Live Arboris** (`20261122T002657Z-c1ec5b`, fused SwiGLU + `qMoeCombine9RmsFast` + 33-CTA `qBf16Gemv1R` + `LDG.E.128` SMEM + interleaved `qW4MacBlock` + `QDW_TRACE` live Arboris) | **`14.731 ms/tok`** | **`67.88 tok/s`** | **`8.28×`** | **`PARITY=EXACT` (`tok=271`), `**Paris**.`, Arboris `42–44%`** |
+| **Wave 6-11: Full-W4 Final + Live Arboris** (`20261122T002657Z-c1ec5b`, fused SwiGLU + `qMoeCombine9RmsFast` + 33-CTA `qBf16Gemv1R` + `LDG.E.128` SMEM + interleaved `qW4MacBlock` + `QDW_TRACE` live Arboris) | **`14.731 ms/tok`** | **`67.88 tok/s`** | **`8.28×`** | **`PARITY=EXACT` (`tok=271`), `**Paris**.`, Arboris `42-44%`** |
 
 ## High-Speed SM121 Tensor-Core Chunked Prefill + Live Arboris (`emit_prefill.om`, `decode/prefill_host.om`)
 
@@ -82,26 +82,26 @@ Verified on live Spark GB10 silicon (exclusive quiet window `20261121T232155Z-31
 - **Async Overlapped Live Arboris (Always On):** Every prompt token (`0..N-1`) emits its 40-layer top-8 routing trace into `QP_TRACE`; sparse-touch `q36ArbPredict` (`6×` faster CPU) runs asynchronously while the GPU executes the next prefill chunk (and overlaps the final prefill chunk behind decode step 1 in `q36-serve`), hiding CPU Arboris latency while warming the 40-layer co-activation graph across the entire prompt.
 - The native HTTP server uses `serve/checkpoint_tokenizer.om` with the shared Qwen tokenizer under `core/sovereign-core/om/qwen-native/tokenizer`. It authenticates the frozen 35B tokenizer, applies Unicode normalization, splits the text and uses ranked BPE merges. The server trims ASCII whitespace around message contents for the disabled-thinking template. The older longest-match index in `serve/tokenizer.om` remains available to its existing engine and Q38 consumers.
 
-The [Q36 verification record](../../../docs/evidence/q36-fp8-tile-20261217/RECEIPT.md) covers the FP8 driver, the GDN reduction repair, actual termination reasons and comparison with the full BF16 head. Build Q36 using `sh om/gpu/q36/build.sh OUTPUT_DIR` with the pinned seeded compiler. Set `--fp8 --verify --self-test` for the real-weight parity check in an authorized GB10 window. Normal requests use chunked prefill from two tokens onward. A length limit, an invalid request or a failed computation cannot produce a natural stop. Earlier timing and size observations below refer to the builds measured at the time.
+The [Q36 verification record](../../../docs/evidence/q36-fp8-tile-20261217/RECEIPT.md) covers the FP8 driver, the GDN reduction repair, actual termination reasons and comparison with the full BF16 head. For the subsequent Tile IR port and compiler regression fix on live GB10 silicon, see [T0/T1](../../../docs/evidence/q36-tile-t01-20261217/README.md), [T2](../../../docs/evidence/q36-tile-t2-20261217/README.md), [T3](../../../docs/evidence/q36-tile-t3-20261217/README.md), [T3 replay](../../../docs/evidence/q36-tile-t3-replay-20261217/README.md), and the [omc h3fix + live GB10 T3 receipt](../../../docs/evidence/omc-h3fix-q36-tile-20261218/RECEIPT.md) (`FULL_WORKLOAD_GPU_PASS`, `27` Tile IR slots, `XID_DELTA=0`). Build Q36 using `sh om/gpu/q36/build.sh OUTPUT_DIR` with the pinned seeded compiler. Set `--fp8 --verify --self-test` for the real-weight parity check in an authorized GB10 window. Normal requests use chunked prefill from two tokens onward. A length limit, an invalid request or a failed computation cannot produce a natural stop. Earlier timing and size observations below refer to the historical 2026-11-21/2026-11-22 builds measured at the time.
 
 Verified on live Spark GB10 silicon (exclusive quiet windows `20261122T025449Z-5436d0` & `20261122T025801Z-4c9b80`, `exit: 0`, `NVRM: Xid` delta `0`; still uses NVIDIA open kernel modules 580.173.02 + signed GSP firmware):
 
 | Real-Weight 40L Full-W4 Prefill & Decode (128K Context + Live Arboris) | Wall Time | Throughput | Speedup vs Seq W4 | Live Arboris |
 |---|---:|---:|---:|---|
-| 17-tok prompt parity + 24-tok decode (`q36-decode ... 24 w4`) | `14.72–14.91 ms/tok` | **`67.09–67.91 tok/s`** | `PARITY=EXACT` (`tok=271`) | `37%` (cold 17-tok) |
-| **`1,024`-token real-weight prefill (`q36-decode ... 1024 p`)** | **`550–559 ms`** | **`1,831–1,861 tok/s`** | **`25.1×`** | **`52%`** (`97 ms` overlapped) |
-| **`4,096`-token real-weight prefill (`q36-decode ... 4096 p`)** | **`2,255–2,290 ms`** | **`1,788–1,816 tok/s`** | **`24.5×`** | **`51%`** (`433 ms` overlapped) |
-| **`16,384`-token (16K) real-weight prefill (`q36-decode ... 16384 p`)** | **`14,573–14,580 ms`** | **`1,123–1,124 tok/s`** | **`15.2×`** | **`50%`** (`1,986 ms` overlapped) |
+| 17-tok prompt parity + 24-tok decode (`q36-decode ... 24 w4`) | `14.72-14.91 ms/tok` | **`67.09-67.91 tok/s`** | `PARITY=EXACT` (`tok=271`) | `37%` (cold 17-tok) |
+| **`1,024`-token real-weight prefill (`q36-decode ... 1024 p`)** | **`550-559 ms`** | **`1,831-1,861 tok/s`** | **`25.1×`** | **`52%`** (`97 ms` overlapped) |
+| **`4,096`-token real-weight prefill (`q36-decode ... 4096 p`)** | **`2,255-2,290 ms`** | **`1,788-1,816 tok/s`** | **`24.5×`** | **`51%`** (`433 ms` overlapped) |
+| **`16,384`-token (16K) real-weight prefill (`q36-decode ... 16384 p`)** | **`14,573-14,580 ms`** | **`1,123-1,124 tok/s`** | **`15.2×`** | **`50%`** (`1,986 ms` overlapped) |
 | Live HTTP `1,681`-tok 4-chunk needle recall + `32`-tok decode (`20261122T030412Z-7e0119`) | `1,918 ms` total | exact needle recall | 4 chunks (`512×3 + 145`) | **`40%`** (`218,493 / 534,056`) |
 
 ## Installed 35B Package + OpenAI HTTP Server (`om/gpu/q36/serve/` -> `q36-serve`, `q36-35b`)
 
-`q36-serve` (`715 KB` static AArch64 ELF, `ldd: not a dynamic executable`, zero CUDA / zero `libc` / zero C / zero Python) wraps the 40-layer Full-W4 (`67.1–67.9 tok/s` decode, **`1,831–1,861 tok/s` 1K–4K prefill**, `~19.5 GB` weights + `5.37 GB` 128K KV cache + `32 MB` 128K RoPE + `128 MB` prefill workspace, default) / Exact FP8 (`48.09 tok/s`, `--fp8`) engine + **live Arboris online co-activation prefetcher (always enabled)** + **2-byte indexed pure OM-2 ByteLevel BPE tokenizer** (`tokenizer.om`, `248,044` vocab) in an OpenAI-compatible HTTP server (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions`, **`131,072`-token (`128K`) context window**).
+`q36-serve` (`715 KB` static AArch64 ELF, `ldd: not a dynamic executable`, zero CUDA / zero `libc` / zero C / zero Python) wraps the 40-layer Full-W4 (`67.1-67.9 tok/s` decode, **`1,831-1,861 tok/s` 1K-4K prefill**, `~19.5 GB` weights + `5.37 GB` 128K KV cache + `32 MB` 128K RoPE + `128 MB` prefill workspace, default) / Exact FP8 (`48.09 tok/s`, `--fp8`) engine + **live Arboris online co-activation prefetcher (always enabled)** + **2-byte indexed pure OM-2 ByteLevel BPE tokenizer** (`tokenizer.om`, `248,044` vocab) in an OpenAI-compatible HTTP server (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions`, **`131,072`-token (`128K`) context window**).
 
 Verified on live Spark GB10 silicon (exclusive quiet window `20261122T025801Z-4c9b80`, `exit: 0`, quiet machine, `NVRM: Xid` delta `0`; still uses NVIDIA open kernel modules 580.173.02 + signed GSP firmware):
 - `q36-35b --self-test` (128K context + `pos = 131,071` boundary pass + Tensor-Core prefill + Live Arboris): `Prompt 0: "\n\nThe capital of France is **Paris**."`, `Prompt 1: "\n2 + 2 = 4"`, **`Live Arboris: hits=6540 / tot=15752 (41%)`**, `PASS`.
 - Live HTTP E2E (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions`): reports `"context_window":131072`, `"arboris_enabled":true`, `"precision":"w4"`, returns exact completion `"\n\nThe capital of France is **Paris**."`, `1,077`-tok prompt in `728 ms` (`arboris_hit_pct: 46`), and `1,681`-tok 4-chunk needle-in-a-haystack recall (`Captain Elena Vance`, `Aurora-742`) in `1,918 ms` (`arboris_hit_pct: 40`).
-- Sustained load soak (window `20261121T233252Z-375404`, `NVRM: Xid` delta `0`): Full-W4 `20/20` bit-exact turns (`1,000` gen toks) at `67.59 tok/s` (`46–49 °C`, `32 W`, `2548 MHz`); Exact FP8 `10/10` bit-exact turns (`500` gen toks) at `48.09 tok/s`; Full-W4 under concurrent 8-core CPU + 512 MB RAM burn `10/10` bit-exact turns at `64.51 tok/s`.
+- Sustained load soak (window `20261121T233252Z-375404`, `NVRM: Xid` delta `0`): Full-W4 `20/20` bit-exact turns (`1,000` gen toks) at `67.59 tok/s` (`46-49 °C`, `32 W`, `2548 MHz`); Exact FP8 `10/10` bit-exact turns (`500` gen toks) at `48.09 tok/s`; Full-W4 under concurrent 8-core CPU + 512 MB RAM burn `10/10` bit-exact turns at `64.51 tok/s`.
 
 ## Build, Install, and Run
 

@@ -112,11 +112,11 @@ Native process supervision reuses the existing gate669 pattern from that
 compiler revision. `gate-child.om` is the existing supervisor control fixture.
 Direct `gate.om` invocation takes the absolute compiler path and optionally
 control0/1/2 for wrong exit, self-signal and deadline overrun. Each requires a
-fresh `build/prefetch-native-gate` directory; repeats refuse91. Controlled
-failure exits99 and never emits the success observation. This is trusted host
+fresh `build/prefetch-native-gate` directory; repeats refuse 91. Controlled
+failure exits 99 and never emits the success observation. This is trusted host
 qualification, not a security sandbox or process-tree isolation mechanism.
 
-Independent replay passes53 cases and catches all six tested refusal/control
+Independent replay passes 53 cases and catches all six tested refusal/control
 scenarios. The existing runner passes twice with separate scratch in the exact
 combined candidate. Evidence is in `evidence/prefetch-640/native-gate/`.
 The verification planner must inspect the committed manifest; dirty-file

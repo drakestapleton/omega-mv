@@ -22,23 +22,22 @@ every connection of the process).
 | `sha2.om` | SHA-256/384/512 (FIPS 180-4), streaming; contexts are 40 `ulong` cells | 27 |
 | `hkdf.om` | HMAC-SHA-256/384/512 (RFC 2104), HKDF extract/expand (RFC 5869) | 8 |
 | `drbg.om` | HMAC_DRBG with SHA-256 (SP 800-90A Rev. 1 section 10.1.2), reseed counter, continuous test | 14 |
-| `x25519.om` | X25519 (RFC 7748), constant-time Montgomery ladder, radix 2^25.5 | 15 |
+| `x25519.om` | X25519 (RFC 7748), constant-time Montgomery ladder, radix 2^25.5 | 16 |
 | `sha3.om` | SHA3-256/512, SHAKE128/256 (FIPS 202), Keccak-f[1600] | 20 |
 | `mlkem.om` | ML-KEM-768 (FIPS 203): key generation from a seed, encapsulation, decapsulation with implicit rejection | 43 |
-| `chacha.om` | ChaCha20, Poly1305, ChaCha20-Poly1305 AEAD (RFC 8439) | 19 |
-| `aesgcm.om` | AES-128/192/256 bitsliced, GCM (SP 800-38D), AES-128-GCM AEAD for TLS | 37 |
-| `gcmsiv.om` | AES-128/256-GCM-SIV (RFC 8452); calls `aesgcm.om`; not in the TLS client build | 24 |
+| `chacha.om` | ChaCha20, Poly1305, ChaCha20-Poly1305 AEAD (RFC 8439) | 21 |
+| `aesgcm.om` | AES-128/192/256 bitsliced, GCM (SP 800-38D), AES-128-GCM AEAD for TLS | 41 |
+| `gcmsiv.om` | AES-128/256-GCM-SIV (RFC 8452); calls `aesgcm.om`; not in the TLS client build | 26 |
 | `ec.om` | ECDSA verification on P-256 and P-384 (FIPS 186-4), DER or r‖s | 50 |
-| `ecdh.om` | constant-time P-256/P-384 ECDH (SP 800-56A Rev. 3): key generation, partial public-key validation, Z, pair-wise consistency test | 18 |
+| `ecdh.om` | constant-time P-256/P-384 ECDH (SP 800-56A Rev. 3): key generation, partial public-key validation, Z, pair-wise consistency test | 20 |
 | `rsa.om` | RSASSA-PKCS1-v1_5 and RSASSA-PSS verification (RFC 8017), 1024-8192-bit keys | 32 |
-| `x509.om` | strict DER, X.509 v3, PEM trust store, path validation, CertificateVerify | 81 |
+| `x509.om` | strict DER, X.509 v3, PEM trust store, path validation, CertificateVerify | 84 |
 | `rev.om` | revocation: SHA-1 for OCSP CertID only, stapled OCSP (RFC 6960), must-staple (RFC 7633), caller-supplied CRL (RFC 5280); composed after `x509.om` | 61 |
 | `fips.om` | self-tests (KATs), SP 800-90B health tests on getrandom, approved-mode DRBG wiring, X25519 pairwise consistency test, module error state | 38 |
-| `tls.om` | handshake, record layer, key schedule, alerts, DNS A lookup, TCP connect, approved-only mode, X25519MLKEM768 hybrid key exchange | 149 |
+| `tls.om` | handshake, record layer, key schedule, alerts, DNS A lookup, TCP connect, approved-only mode, X25519MLKEM768 hybrid key exchange | 152 |
 
-The client composition is 612 functions. `gcmsiv.om` adds 24, so the table total is 636. omc at
-`2c824805` (the batch 2 pin, `OMC_PIN` in `om/units.sh`, which
-the ec, rsa and x509 suites check) allows 4095 functions per unit, as `189ada82` did.
+The client composition is 627 functions (`grep -cE '^(export )?fn '`). `gcmsiv.om` adds 26, so the table total is 653. Historical omc pin
+`2c824805` (used for the 2026-10-26 suites below; current `seed/out/omc` is `7b9a7240...`) allows 4095 functions per unit, as `189ada82` did.
 
 ## Client API (`tls.om`)
 
@@ -318,7 +317,7 @@ Not covered, or covered only partly:
 
 ## Tests (run from the repository root)
 
-| command | final line observed 2026-10-26 (omc `2c824805`; identical on `189ada82`; `net=PASS` observed 2026-10-26 on both) |
+| command | historical final line observed 2026-10-26 (historical omc `2c824805`; identical on `189ada82`; `net=PASS` observed 2026-10-26 on both) |
 |---|---|
 | `sh om/tls/test/sha2/run.sh OMC` | `SHA2 PASS vectors=1777 (wycheproof=774) mutants=5/5` |
 | `sh om/tls/test/x25519/run.sh OMC` | `X25519 PASS vectors=531 (wycheproof=518) mutants=7/7` |

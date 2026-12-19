@@ -1,11 +1,10 @@
 # DDC650: diverse double compilation of `seed/omc/omc.om` (issue #650)
 
-Status: **available qualification, not wired into the default gate**. The current
-oracle source is checked in at `tools/omega_ref/omega_ref.c`; it executes the
-current compiler's run-time pools and environment operations. All identities
-are taken from the supplied files on each run. Results below under “Base run”
-are historical, not qualification of a later source/binary pair. A final
-integrated compiler must run this check and its controls again.
+Status: **historical qualification record, not wired into the default gate**. The
+legacy C oracle `tools/omega_ref/omega_ref.c` referenced below has been retired and replaced by
+pure seeded `tools/omega_ref/omega_ref.om`. All identities in the commands below reflect that
+historical C-referee run. Results below under "Base run"
+are historical, not qualification of a later source/binary pair.
 
 ## Claim
 
@@ -19,7 +18,7 @@ show that `SRC` is correct or safe, and it does not show that any shared compone
 | Route | Trusted compiler | Built from | Diversity from `BIN` |
 |---|---|---|---|
 | S (seed) | `seed/rung4/om4.bin`, pinned by SHA-256 | seed0 → hex1 → asm2 → om4 (hand-written, holds no bytes of `BIN`) | different binary lineage; same project, author and spec |
-| I (interpreter) | `omega_ref`, built by the host C compiler `CC` from `ORACLE_SRC` (pinned by SHA-256) | checked-in `tools/omega_ref/omega_ref.c`, hashed at execution | third-party toolchain (GCC 13.3.0, Ubuntu 13.3.0-6ubuntu2~24.04.1); interprets `SRC` from the spec, no Omega code generator in the path |
+| I (interpreter) | `omega_ref`, built by the host C compiler `CC` from `ORACLE_SRC` (pinned by SHA-256) | historical `tools/omega_ref/omega_ref.c` (since retired and replaced by `tools/omega_ref/omega_ref.om`) | third-party toolchain (GCC 13.3.0, Ubuntu 13.3.0-6ubuntu2~24.04.1); interprets `SRC` from the spec, no Omega code generator in the path |
 
 Route S computes `stage1 = om4 < SRC` and then `stage2 = stage1 < SRC`. Route I computes
 `ref = oracle run SRC < SRC`. Each artifact is built twice and the two copies must be equal. The gate

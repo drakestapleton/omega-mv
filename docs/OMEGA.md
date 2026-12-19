@@ -1,5 +1,7 @@
 # What Omega is
 
+> **Historical Snapshot (2026-10-21..27, pre-pure-Omega cutover):** This document captures the October 2026 era when the GPU stack was termed "CUDA++" and ran on legacy C/Rust (`aien-dev/CUDApp`, now retired archive). As of `HEAD 97891cb36` (2026-12-19), first-party `omega-mv` is 100% pure seeded `.om` (zero handwritten C/Rust, Rung-6 unified `omc` M1-M6 including single-file mixed host+GPU compilation `docs/evidence/omc-uni-m6-20261218/RECEIPT.md`). Canonical forge: `https://interplane.io/drakestapleton/omega-mv`. For current architecture see [docs/handbook/README.md](handbook/README.md).
+
 **Omega is AIEN's language for all computing.** The aim: you write a program once, and Omega's own tools check it and compile it to the machine code of the processor that runs it, GPU or CPU, with no vendor compiler, toolkit or runtime library at build or run time. On the CPU the language does that today. On the GPU it does not yet: the GPU code AIEN runs is built by C calls into Omega's encoder (bar C1, section 3).
 
 On the GPU, the goal is a stack that does the jobs of CUDA's user-space software on the GB10. It is a research-stage toolchain and runtime, not a drop-in replacement for CUDA, and section 3 lists the bars it has not passed. I call Omega's GPU stack **CUDA++**: the jobs CUDA does (sections 2 and 3), plus what CUDA does not give you, the motor (section 6). On the CPU, Omega aims to replace C and its toolchain.

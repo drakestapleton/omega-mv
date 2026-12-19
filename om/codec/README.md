@@ -1,10 +1,10 @@
 # om/codec: the graph codec, canonical form and validator in Omega
 
 `codec.om` ports `src/omega_codec.c`, `src/omega_canonical.c` and `src/omega_validate.c` (with
-`omega_codec.h`, `omega_canonical.h`, `omega_validate.h`, `omega_types.h`) to seeded Omega, for
-aien-dev/omega-mv#726. It also ports the parts of `src/omega_core.c` that those files call: the
+`omega_codec.h`, `omega_canonical.h`, `omega_validate.h`, `omega_types.h`) to seeded Omega (historical
+issue `omega-mv#726`, canonical forge `interplane.io/drakestapleton/omega-mv`). It also ports the parts of `src/omega_core.c` that those files call: the
 effect payload decode (`omega_effect_read`) and the four builders that `omega_graph_parse_text`
-uses. No C file changes. Nothing is linked into the product yet.
+uses. Those handwritten C files have since been retired from `omega-mv`.
 
 | file | role |
 |---|---|
@@ -34,10 +34,10 @@ up to 32 attributes (key and value), 64 relations (kind and target id), 32 const
 - `omega_hex_semantic_id`, `omega_parse_hex_semantic_id`, `omega_compare_semantic_id`,
   `omega_canonical_object_version`, `omega_canonical_check_header`.
 
-**The task corpus does not exist.** The task asked for every `.omega`/`.osc`/`.bin` file under
+**The historical task corpus did not exist.** The original task asked for every `.omega`/`.osc`/`.bin` file under
 `tests/` and `examples/` that the C decoder accepts:
-- There is no `examples/` directory.
-- `tests/` has 248 such files (246 `.osc` source texts and 2 unrelated `.bin`). The C decoder
+- At that import revision there was no `examples/` directory (an `examples/` directory has since been added at repo root).
+- `tests/` had 248 such files (246 `.osc` source texts and 2 unrelated `.bin`). The C decoder
   accepts none of them, because none starts with `OMGG`. The port refuses the same 248, and
   `run.sh` reports this.
 
@@ -125,7 +125,7 @@ such cycles on purpose.
   port uses its own SHA-256 (the FIPS code of `tools/zero-legacy/sha256.om`). The driver also
   checks every serialized graph's sha256 against Python's hashlib.
 
-## Parity (pinned omc `26540e6d…8991`)
+## Historical Parity (historical omc `26540e6d…8991`; current `seed/out/omc` is `7b9a7240...`)
 
 `codec.om` sha256 is `c8e93310…a2e8`. It compiles to a 95,048-byte program, the same bytes as under
 the previous pins `3ad9f10f…3194`, `b4f45121…9b55`, `be8c5130…448a`, `24caacf4…abb7`, `90c8884c…3983`, `469532a5…79bc` and `62775d2a…712b`. The corpus is

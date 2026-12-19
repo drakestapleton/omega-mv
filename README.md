@@ -38,12 +38,16 @@ seed of about 400 bytes of machine code. The four strands must arrive at the sam
 | Strand | Seed | What it is for |
 | --- | --- | --- |
 | The Monk | 408 B, `seed/rung0/seed0.hex` | The skeleton: the reference compiler and the proof verifier. It refuses on one wrong bit. |
-| The Predator | 396 B, `seedB0.b0` | The muscle: an optimizing compiler that hunts for faster GPU kernels. |
-| The Trickster | 404 B, `seedC0.c0` | The immune system: it attacks the proof gate. Its checks are twelve host adversarial controls and three guards that came from failures observed on silicon. |
-| The Ascetic | 404 B, `seedD0.d0` | The discipline: zero-swap scheduling with warp-yield pacing. |
+| The Predator | 396 B, `seed/helix/rung0/seedB0.b0` | The muscle: an optimizing compiler that hunts for faster GPU kernels. |
+| The Trickster | 404 B, `seed/helix/strand3_trickster/seedC0.c0` | The immune system: it attacks the proof gate. Its checks are twelve host adversarial controls and three guards that came from failures observed on silicon. |
+| The Ascetic | 404 B, `seed/helix/strand4_ascetic/seedD0.d0` | The discipline: zero-swap scheduling with warp-yield pacing. |
 
-The four converge on `seed/out/omc` (952,784 bytes, SHA-256
-`708fdc0f81866594ed6df2f492b7a8a6bc7456f2d733a838b7f840549ebba6c3`). One faulty strand is quarantined and
+The four converge on the Rung-5 `seed/omc/omc.om` line (37,839 lines, 769,774 B, 991 functions, SHA-256
+`2da855ad72af473b2ea1ccdf040545e2bcfb2674a096cf07a7b44e342722f6b4`), and Unified Rung-6 (`seed/omc/uni/`, M1 to M6)
+builds the current `seed/out/omc` (2,463,124 bytes, SHA-256
+`7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7`), alongside `seed/out/omc-macos` (2,576,032 B,
+`6bd89bf668eedaaa854965cb4dbae398a7cea462f089da1397a1675fab6b7cf4`) and `seed/out/omc-x86_64` (5,118,359 B,
+`8c1be04509e56faf54863b5a6c2f2663c5ad8dfce3b0b91f9682349a877a30f8`). One faulty strand is quarantined and
 regrown from its seed. When fewer than three of the four agree, the build stops. The commands and the records are in
 [seed/helix/README.md](seed/helix/README.md).
 
@@ -72,7 +76,7 @@ They were measured on real silicon, each in the run its record names (NVIDIA GB1
 
 Omega provides the language, runtime, and GPU layer used by AienOS and Sovereign Intelligence (SI). People and agents can follow an operation from its source through the compiler to the machine instructions and the checks that accompany them.
 
-The aim is one path a person can inspect from start to finish. A hand-written seed of a few hundred bytes grows, one small step at a time, into the compiler. That compiler builds the entire first-party stack directly from `.om` source, with zero handwritten first-party C or Rust left in the active implementation tree (only immutable historical records in `evidence/`, external FFI bindings in `bridge/`, cross-language benchmark competitors in `bench/`, and `omega-bridge`-generated `om-units` C-caller shims remain).
+The aim is one path a person can inspect from start to finish. A hand-written seed of a few hundred bytes grows, one small step at a time, into the compiler. That compiler builds the entire first-party stack directly from `.om` source, with zero handwritten first-party C or Rust left in the active implementation tree (only immutable historical records in `evidence/`, external FFI bindings in `bridge/`, cross-language benchmark competitors in `bench/`, `omega-bridge`-generated `om-units` C-caller shims and `omega_blake3`/header shims in `src/`, and pinned qualification oracles/fixtures remain).
 
 ## UXL one command
 
@@ -82,19 +86,21 @@ git clone https://interplane.io/drakestapleton/omega-mv.git && cd omega-mv && ./
 
 On Windows, the same clone, then `.\uxl-run.ps1`. If WSL 2 is installed, that script runs `./uxl-run.sh` natively inside it using `seed/out/omc-x86_64` or `seed/out/omc`.
 
-`./uxl-run.sh` detects the OS, CPU, and native compiler automatically (`seed/out/omc` on AArch64 Linux, `seed/out/omc-macos` on Apple Silicon macOS, `seed/out/omc-x86_64` on x86-64 Linux) and runs `omc` natively with zero QEMU. SPIR-V validation, execution (`cl` and `vk`), and conformance checking all run directly in pure seeded Omega (`gpu/spirv/emit.om`, `val.om`, `run.om`, `conform.om`) with no `spirv-tools`, OpenCL ICD, Level Zero, Vulkan, or lavapipe dependency. The process exits 0 when nothing FAILed. NOT_RUN is not a failure. What the run checks is in [docs/UXL.md](docs/UXL.md).
+`./uxl-run.sh` detects the OS, CPU, and native compiler automatically (`seed/out/omc` on AArch64 Linux, `seed/out/omc-macos` on Apple Silicon macOS, `seed/out/omc-x86_64` on x86-64 Linux) and runs `omc` natively with zero QEMU. On `Linux-aarch64` with zero CLI arguments it invokes the pure seeded-Omega coordinator (`seed/build/release.om uxl`) directly with zero Python; on macOS, x86-64 Linux, or when CLI flags are passed, it dispatches through `tools/uxl/run_all.py` (and `.\uxl-run.ps1` hands off to WSL 2 when present, falling back to Python otherwise). SPIR-V validation, execution (`cl` and `vk`), and conformance checking run directly in pure seeded Omega (`gpu/spirv/emit.om`, `val.om`, `run.om`, `conform.om`) with no `spirv-tools`, OpenCL ICD, Level Zero, Vulkan, or lavapipe dependency. The process exits 0 when nothing FAILed. NOT_RUN is not a failure. What the run checks is in [docs/UXL.md](docs/UXL.md).
 
 ## Where it stands
 
 | Part | Where it stands | Read more |
 | --- | --- | --- |
-| The compiler, written in Omega | Production-verified across three native hosts: AArch64 Linux (`seed/out/omc`), Apple Silicon macOS (`seed/out/omc-macos`, 3-stage bit-exact self-hosting fixpoint), and x86-64 Linux (`seed/out/omc-x86_64`), all emitting bit-identical cross-target outputs. | [seed/README.md](seed/README.md), [multiplatform-native-qual-20261217](docs/evidence/multiplatform-native-qual-20261217/RECEIPT.md) |
+| The compiler, written in Omega | Production-verified across three native hosts: AArch64 Linux (`seed/out/omc`), Apple Silicon macOS (`seed/out/omc-macos`, 3-stage bit-exact self-hosting fixpoint), and x86-64 Linux (`seed/out/omc-x86_64`), all emitting bit-identical cross-target outputs. Unified Rung-6 `omc` M1 to M6 (`seed/omc/uni/`, `seed/rv64/`, 11-stage `seed/omc/verify-compiler.sh`) shipped, including single-file mixed host+GPU compilation and live GB10 qualification. | [seed/README.md](seed/README.md), [multiplatform-native-qual-20261217](docs/evidence/multiplatform-native-qual-20261217/RECEIPT.md), [omc-uni-m6-20261218](docs/evidence/omc-uni-m6-20261218/RECEIPT.md) |
+| Omega Forge training suite | Pure seeded OM-2 dense, MoE, 5D distributed, cluster, and observability training (`train/forge/`, M1 to M6 gates) with live GB10 overnight, GB10 RLVR, and 2x H100 receipts. | [train/forge/README.md](train/forge/README.md), [forge-m6](docs/evidence/forge-m6), [forge-do-h100](docs/evidence/forge-do-h100), [forge-gb10-overnight](docs/evidence/forge-gb10-overnight), [forge-gb10-rlvr](docs/evidence/forge-gb10-rlvr/RECEIPT.md) |
+| Omega Realizer | Pure seeded OM-2 realizer (`realizer/`), `OMRZ01` contract, dual-DSL fusion, and unified `CXLOG001` Cortex. | [realizer/README.md](realizer/README.md) |
 | Native x86-64 Linux & datacenter GPUs | Hardware-qualified on native x86-64 Linux droplets (H100, H200, MI325X: 27B, 35B-A3B, and 122B-A10B single-GPU, beating vLLM and SGLang on MI325X at 108.4 tok/s) and bare-metal Intel x86-64 iMac. | [do-m12-final-qualification](docs/evidence/do-m12-final-qualification/SUMMARY.md), [docs/X86-LINUX.md](docs/X86-LINUX.md) |
 | Programs for 64-bit Arm & x86-64 UEFI firmware (`target a64efi`, `target x86efi`) | Implemented and exercised on physical DGX Spark, physical Intel iMac, and QEMU/EDK2. | [docs/A64-EFI.md](docs/A64-EFI.md), [docs/X86-EFI.md](docs/X86-EFI.md) |
 | WebAssembly and SPIR-V | Pure seeded Omega emitters, validators, and host conformance executors (`seed/wasm/`, `gpu/spirv/`, `gpu/tile/`). | [docs/SPIRV.md](docs/SPIRV.md), [intel-unified-qual-202612](docs/evidence/intel-unified-qual-202612/RECEIPT.md) |
 | The GPU layer, "Omega GPU" | 100% pure seeded Omega in `gpu/` and `om/gpu/` (NVIDIA Blackwell/Hopper, AMD CDNA3, Intel Xe2/Xe3, SPIR-V, Tile IR). Legacy CUDA++ is retired. | [gpu/README.md](gpu/README.md), [gpu/tile/README.md](gpu/tile/README.md) |
 | Sovereign Intelligence pure-Omega layers | Integrated as pure `.om` units built by `omc`, indexed in [si/STACK.tsv](si/STACK.tsv). | [si/README.md](si/README.md) |
-| Legacy C/Rust migration | Complete in `omega-mv`: all 55 legacy GPU C tests (`STAGE2-GPU-AUDIT.tsv`), handwritten `src/` C modules, legacy runtime/tool C, and archived `research/atemporal` Rust prototypes are retired to pure seeded `.om`. | [docs/migration/C-TO-OM-INVENTORY.md](docs/migration/C-TO-OM-INVENTORY.md) |
+| Legacy C/Rust migration | Complete in `omega-mv`: all 55 legacy GPU C tests (`STAGE2-GPU-AUDIT.tsv`), handwritten `src/` C modules, legacy runtime/tool C, and archived `research/atemporal` Rust prototypes (removed from tree) are retired to pure seeded `.om`. | [docs/migration/C-TO-OM-INVENTORY.md](docs/migration/C-TO-OM-INVENTORY.md) |
 | Earlier runtime and numeric results | History. Each one is tied to the exact version in its receipt, the saved record of a check. | [ENGINEERING-NOTES.md](ENGINEERING-NOTES.md) |
 
 The road to version 1.0 is in [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md).
@@ -154,8 +160,8 @@ These are what the project is built toward. The notes under each say how far it 
 
 ## Rules I keep (Non-Negotiable Epistemic Floor)
 
-- **100% pure seeded `OM-2` first-party implementation:** All first-party compiler, runtime, GPU, and Sovereign Intelligence layers are written in `.om` (zero handwritten first-party C or Rust remains; only immutable `evidence/`, external FFI bindings in `bridge/`, cross-language benchmark competitors in `bench/`, and generated `om-units` C-caller shims stay on disk).
-- **Formal Lean 4 floor (`0 sorry`, `0 native_decide`, `-DwarningAsError=true`):** Every machine-checked proof in the Omega stack enforces `sorry_count: 0`, `native_decide_count: 0`, standard core axioms (`axioms: [propext, Classical.choice, Quot.sound]`), and mandatory load-bearing broken-model negative controls (`negative_control: "refuted"`, e.g. Trickster `seedC0` adversarial checks and `neg_ctrl_*` broken-model refutations) so vacuous theorems fail closed.
+- **100% pure seeded `OM-2` first-party implementation:** All first-party compiler, runtime, GPU, and Sovereign Intelligence layers are written in `.om` (zero handwritten first-party C or Rust remains; only immutable `evidence/`, external FFI bindings in `bridge/`, cross-language benchmark competitors in `bench/`, generated `om-units` C-caller shims and `omega_blake3`/header shims in `src/`, and pinned qualification oracles/fixtures stay on disk).
+- **Evidentia `OMEV02` proof floor (with historical Lean replay preserved):** New machine-checked proofs are written in Evidentia (`.evp` source compiled to `.omev2`, e.g. `proofs/flow/` and `proofs/word_replay/`) and independently replayed with `evidentia_kernel_v2`, with dependencies, axioms, code correspondence, and load-bearing broken-model negative controls verified. Existing Lean 4 artifacts (such as `proofs/om3_om4/` and `seed/helix/proofs/`) are preserved strictly for mandatory historical replay (`0 sorry`, `0 native_decide`, standard core axioms, and broken-model refutations); new Lean kernels are not generated or published.
 - **Deterministic silicon & multi-node parity:** A claim counts only with the exact command, its result, a SHA-256 fingerprint of what it produced, multi-node bit-exact parity where applicable, and `XID_DELTA=0` on live Blackwell GB10 silicon.
 - **Immutable receipts & honest boundaries:** Evidence is never edited or overwritten; failed experiments stay. A result from a run that did not use the target chip, or from an emulator, is never reported as a hardware result.
 - **Fixed status vocabulary:** `PASS`, `FAIL`, `OPEN`, `NOT_RUN` (the check was not run), `NOT_QUALIFIED` (not qualified for target hardware/security claims), `BLOCKED_HARDWARE` (target chip unavailable), `BLOCKED_OPERATOR` (needs operator decision), `MISSING_IMPLEMENTATION` (code does not exist yet).
@@ -165,9 +171,10 @@ These are what the project is built toward. The notes under each say how far it 
 
 | Folder | What it holds |
 | --- | --- |
-| `seed/` | The compiler chain, from the hand-written seed up to `omc`. |
-| `gpu/` | Omega GPU: the pure-Omega GPU layer (AMD, NVIDIA, SPIR-V, HW, driver and runtime slices) and its checks. |
-| `aienux/`, `core/`, `bridge/`, `protocol/`, `train/`, `apps/`, `si/` | Pure-Omega Sovereign Intelligence layers (OS, runtime/agent core, compatibility, networking/protocols, training/Omega LLM, apps/sites, front-door/ledger), each gated by its `units-gate.om`. |
+| `seed/` | The compiler chain, from the hand-written seed through Rung-5 `omc.om` and Unified Rung-6 `omc` (`seed/omc/uni/`, `seed/rv64/`). |
+| `gpu/` | Omega GPU: the pure-Omega GPU layer (AMD, NVIDIA, Intel, SPIR-V, Tile IR, HW, driver and runtime slices) and its checks. |
+| `aienux/`, `core/`, `bridge/`, `protocol/`, `train/`, `apps/`, `si/` | Pure-Omega Sovereign Intelligence layers (OS, runtime/agent core, compatibility, networking/protocols, training/Omega LLM and `train/forge/`, apps/sites, front-door/ledger), each gated by its `units-gate.om` (1,575 units total across `units.tsv` ledgers including `gpu/`). |
+| `realizer/`, `proofs/`, `rtl/` | Pure seeded OM-2 Omega Realizer (`OMRZ01`), native Evidentia `OMEV02` proofs (plus historical Lean replay), and open Verilog RTL/testbenches. |
 | `spec/`, `docs/` | The language and its documents. |
 | `tests/` | The gates. A gate is a check that must pass before a change lands. |
 | `evidence/` | Receipts, each tied to an exact version. |
@@ -213,7 +220,7 @@ Someone who did not write the change reviews it before it lands.
 
 ## Licence
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache License 2.0 with LLVM Exception (`Apache-2.0 WITH LLVM-exception`). See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## For engineers
 

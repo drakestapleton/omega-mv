@@ -19,11 +19,11 @@ Pure seeded-Omega (`om2`) 4-worker HTTP server, Live Head-to-Head Arena, and IDE
 
 ## Endpoints
 
-- `GET /omega/compile/` & `GET /omega/compile/?preset=<slug>` — SSR workbench with preset auto-compiled/executed on load
-- `GET /omega/compile/?preset=<slug>&format=json` — Preset source/stdin JSON (`{"preset","code","stdin"}`) without running `omc`
-- `POST /omega/compile/` — No-JS SSR compile/run (`code`, `stdin`, `target`, `mode`, `preset`)
-- `POST /omega/compile/api` — JSON API (`application/x-www-form-urlencoded` or `application/json`)
-- `POST /omega/compile/download` — Static ELF binary download (`application/octet-stream`)
+- `GET /omega/compile/` & `GET /omega/compile/?preset=<slug>`: SSR workbench with preset auto-compiled/executed on load
+- `GET /omega/compile/?preset=<slug>&format=json`: Preset source/stdin JSON (`{"preset","code","stdin"}`) without running `omc`
+- `POST /omega/compile/`: No-JS SSR compile/run (`code`, `stdin`, `target`, `mode`, `preset`)
+- `POST /omega/compile/api`: JSON API (`application/x-www-form-urlencoded` or `application/json`)
+- `POST /omega/compile/download`: Static ELF binary download (`application/octet-stream`)
 - `GET /omega/compile/play.css`, `GET /omega/compile/play.js`, `GET /omega/compile/health`
 
 ## Build and Run (64-bit Arm Linux)

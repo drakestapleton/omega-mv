@@ -1,6 +1,6 @@
 # Omega Universal Optimizer Ecosystem
 
-> Hub-and-spoke fleet of 11 public standalone repositories pinned to `omega-mv` (`5132074dcc8a4a55e7acaa06be9d9b8698ead402`, `seed/out/omc` SHA-256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`, `OMEGA_ABI_2.0`).
+> Hub-and-spoke fleet of 11 public standalone repositories (historical snapshot pinned to `omega-mv` `5132074dcc8a4a55e7acaa06be9d9b8698ead402`, historical `seed/out/omc` SHA-256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`, `OMEGA_ABI_2.0`). Current `omega-mv` HEAD `97891cb36` ships Rung-6 M6 `seed/out/omc` (`7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7`).
 
 ## Zero-Config Quickstart (MacBook, DGX Spark, Steam Deck, Linux, Windows/WSL2)
 
@@ -17,7 +17,7 @@ git clone https://github.com/drakestapleton/omega-auto.git && cd omega-auto
 
 | Repository | Layer | Pinned Commit (`main`) | Scope & Gate (`x86_64` Host) |
 |---|---|---|---|
-| [drakestapleton/omega-auto](https://github.com/drakestapleton/omega-auto) | `apps` | `8dbb3e09` | Zero-config front door: hardware/encoder live probe, pure seeded OM-2 convex bitrate brain (`om/omega_auto_brain.om`), Semantic GOP-DAG + LPT renderer, and 5-minute 4K60 paired A/B benchmark (`OMEGA-AUTO GATE PASS`). |
+| [drakestapleton/omega-auto](https://github.com/drakestapleton/omega-auto) | `apps` | `8dbb3e09` | Zero-config front door: hardware/encoder live probe, pure seeded OM-2 convex bitrate brain (`omega-auto`: `om/omega_auto_brain.om`), Semantic GOP-DAG + LPT renderer, and 5-minute 4K60 paired A/B benchmark (`OMEGA-AUTO GATE PASS`). |
 | [drakestapleton/omega-play](https://github.com/drakestapleton/omega-play) | `apps` | `79fcac3c` | 1-click anti-cheat-safe Steam Deck & Linux/SteamOS game optimizer: `DeckCBF` + Lean 4 proof (`proof/DeckCBF.lean`), Arboris `.pak` prefetch, X3D/P-core/Steam Deck scheduler, 40/45/60/90 Hz frame pacer, and Khronos Vulkan implicit layer (`OMEGA-PLAY GATE PASS`). |
 | [drakestapleton/omega-stream](https://github.com/drakestapleton/omega-stream) | `apps` | `720fafeb` | Zero-bloat video rendering & streaming optimizer: 8 ABI v2 exports (`libobs_omega.so`, BT.709 `RGBA8->NV12`, 10-bit BT.2020 `RGBA8->P010`, 2x downscale, Luma SAD scene cut, 16x16 AQ, Arboris lookahead, zero-OOM VRAM admission, MSE/PSNR), parallel closed-GOP dispatcher, zero-heap replay ring, X3D/E-core isolator (`OMEGA-STREAM GATE PASS`). |
 | [drakestapleton/omega-spirv](https://github.com/drakestapleton/omega-spirv) | `gpu` | `4bd57313` | Universal Vulkan `GLCompute` & OpenCL SPIR-V optimizer: 14 kernel x `{cl, vk}` 0-ULP checks + mutant, `irspirv`, Helix `EGP2`/`EGP3` 12/12 antibodies, `spirv_opt` `NoContraction` guard (`OMEGA-SPIRV GATE PASS`). |

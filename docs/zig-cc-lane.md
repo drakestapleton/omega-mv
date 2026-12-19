@@ -1,5 +1,7 @@
 # Zig cc cross-check lane
 
+> **Historical CI Lane Note:** Records the advisory `.github/workflows/zig-cc.yml` cross-check lane from the pre-C-retirement era. First-party `omega-mv` is now pure seeded `.om` (`seed/out/omc`).
+
 Workflow: `.github/workflows/zig-cc.yml` ("Zig cc cross-check"). It runs on every
 pull request and on pushes to `main`, on the same `ubuntu-24.04-arm` hosted runner
 as `pr-smoke.yml`.

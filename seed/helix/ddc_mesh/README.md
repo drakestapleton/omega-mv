@@ -2,7 +2,7 @@
 
 > **Verify the compiler on three completely different machines, on three operating systems, before trusting any binary.**
 
-In 1984, Ken Thompson's Turing Award lecture *"Reflections on Trusting Trust"* showed that reading clean source code isn't enough: a compromised compiler binary can silently inject a backdoor whenever it compiles a target program — and re-inject itself whenever it compiles a new compiler.
+In 1984, Ken Thompson's Turing Award lecture *"Reflections on Trusting Trust"* showed that reading clean source code isn't enough: a compromised compiler binary can silently inject a backdoor whenever it compiles a target program, and re-inject itself whenever it compiles a new compiler.
 
 David Wheeler's **Diverse Double-Compiling (DDC)** breaks that self-referential loop by compiling with independent compilers. **`DDC-3HOST`** takes DDC physical and cryptographic across **three separate real machines** in pure seeded Omega (`.om`) with zero C, zero GCC, zero Python, zero Rust, and zero third-party crypto:
 
@@ -24,7 +24,7 @@ David Wheeler's **Diverse Double-Compiling (DDC)** breaks that self-referential 
 |---|---|---|
 | [`ddc_mesh.om`](ddc_mesh.om) | `dm_` / `DM_` | Pure seeded OM-2 cross-host DDC engine (`emit-payload`, `attest`, `verify-receipt`, `verify-quorum`, `inspect`, `selftest`). Compiles cleanly from the same source on `target a64macos` (MacBook) and `aarch64` Linux (Spark & Pi 5). |
 | [`gate_ddc_mesh.om`](gate_ddc_mesh.om) | `gd_` / `GD_` | Standalone pure-OM verification gate: 2x deterministic rebuilds (Linux ELF & `a64macos` Mach-O), live payload execution, 3-host Ed25519 quorum pass, a real patched self-recompiled `trojan_omc` compiler mutant (`exit=109`), and 12 additional negative controls (`checks=6`, `neg_controls=13`). |
-| [`../../evidence/WAVE3-DDC-MESH-20261127/RECEIPT.txt`](../../evidence/WAVE3-DDC-MESH-20261127/RECEIPT.txt) | — | Exact hashes, sizes, and live outputs from MacBook, DGX Spark, and Raspberry Pi 5 `hub`. |
+| [`../../../evidence/WAVE3-DDC-MESH-20261127/RECEIPT.txt`](../../../evidence/WAVE3-DDC-MESH-20261127/RECEIPT.txt) | - | Exact hashes, sizes, and live outputs from MacBook, DGX Spark, and Raspberry Pi 5 `hub`. |
 
 ---
 
@@ -52,7 +52,9 @@ Any file whose length is not **exact `352` bytes** (including `351 B` truncated 
 
 ---
 
-## Live 3-Host Convergence Results (2026-11-27)
+## Live 3-Host Convergence Results (Historical Receipt: 2026-11-27)
+
+> Historical snapshot from 2026-11-27 (`omc` `85b84c6d...`). Current Rung-6 M6 `seed/out/omc` is `7b9a7240...` (`2,463,124 B`) at `HEAD 97891cb36`; see [`seed/README.md`](../../README.md).
 
 | Artifact / Check | MacBook M2 (`a64macos` Darwin) | DGX Spark (`aarch64` Grace Linux) | Pi 5 `hub` (`aarch64` Cortex-A76 Linux) |
 |---|---|---|---|

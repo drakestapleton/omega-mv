@@ -91,9 +91,10 @@ Mandate pilot stays separate from the real spend ledger. The direct
 DigitalOcean transport does not establish a Halo mesh session.
 
 [Budget.evp](Budget.evp) proves the accounting rearrangement, price
-decomposition and confirmation rule with the native OMEV02 kernel.
-[Budget.lean](Budget.lean) checks rounded charges, guarded elapsed time,
-concurrent admission and the two example holds independently. Its model
+decomposition and confirmation rule with the native OMEV02 kernel (canonical
+proof path). Historical [Budget.lean](Budget.lean) independently checks rounded
+charges, guarded elapsed time, concurrent admission and the two example holds
+(preserved for audit replay; new proofs use Evidentia OMEV02). Its model
 uses naturals, with bounded inputs enforced in [rates.om](rates.om)
 and [broker.om](broker.om). The timing bound is conditional on the provider.
 The proof file and [cost table](tests/costs.tsv) can be regenerated with

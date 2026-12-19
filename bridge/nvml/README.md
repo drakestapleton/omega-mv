@@ -1,6 +1,6 @@
 # bridge/nvml: the NVML library files of CUDApp `compat/`, as derived files
 
-One slice of CUDApp `compat/` (CUDApp commit `84b524cadaaa8bc9b556adfaea9d6dd2e0d67a66`): its
+One historical slice of the **retired CUDApp archive**'s `compat/` (commit `84b524cadaaa8bc9b556adfaea9d6dd2e0d67a66`): its
 `compat/nvml/` directory. The three files there that are C or linker script, `libnvidia-ml.c`,
 `nvml.h` and `libnvidia-ml.map`, are not written by hand. CUDApp makes them with omega-bridge from
 the Omega library unit that this tree already holds, `gpu/nvidia/native/nvml/api.om`:

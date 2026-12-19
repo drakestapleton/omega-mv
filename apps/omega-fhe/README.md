@@ -53,7 +53,7 @@
 ## Build & Verify (DGX Spark Linux AArch64)
 
 ```bash
-# 1. Extract pinned omc (expected sha256: 85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134)
+# 1. Extract omc (historical landing snapshot sha256: 85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134; current HEAD uses seed/out/omc.sha256)
 git -C ~/git/omega-mv.git show main:seed/out/omc > /tmp/fhe-omc && chmod +x /tmp/fhe-omc
 
 # 2. Compile fhe_rlwe, fhe_check, and gate_fhe deterministically
@@ -82,7 +82,7 @@ cat si/directives/om2.om seed/ng/sha256.om protocol/omnet/om/sha512/sha512.om \
 
 | Target / Check | Verdict | Scope / Notes |
 |---|---|---|
-| `seed/out/omc` 2x deterministic build (`fhe_rlwe`, `fhe_check`, `gate_fhe`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, zero stderr, `readelf -d` reports `no dynamic section`, pinned `85b84c6d...` |
+| `seed/out/omc` 2x deterministic build (`fhe_rlwe`, `fhe_check`, `gate_fhe`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, zero stderr, `readelf -d` reports `no dynamic section`, historical snapshot pin `85b84c6d...` |
 | `gate_fhe` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=23`, `attack_controls=31`, `caught=31`, `mutants_killed=6`, `cmp_eq=1`, `hw_writes=0` |
 | `seed/helix/proofs/OmegaFheSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0 sorry`, `0 native_decide`, `axioms: [propext, Classical.choice, Quot.sound]`, `broken_model_controls: neg_ctrl_1..3 & nc_param_* rejected` |
 | `tests/gates/run.sh zero-disk-secrets` | **HOST-VERIFIED** | `0` plaintext `.env` findings across `32391` paths |

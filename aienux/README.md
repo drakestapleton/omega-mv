@@ -16,6 +16,12 @@ The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/a
 | `aienux/allen/` | Pure-Omega bare-metal UEFI graphical UI (`surface.om`, `paint.om`, `font*.om`, `look-*.om`, `scene*.om`, `efi-main.om`), bare-metal TCP/TLS/HTTP (`net.om`, `http.om`, `tls*.om`), runtime/memory/session/courier/intent/application, and `.om` test suites. |
 | `aienux/platform/` | Platform telemetry and readback units (`readback.om`, `unit.om`). |
 | `aienux/kernel/x86/` | Native x86-64 `.om` kernel model and tool units (`llama.om`, `arithmetic.om`, `system.om`, `text.om`). |
+| `aienux/kernel/arch/` | Pure-Omega architecture support (1 `.om` file). |
+| `aienux/kernel/arm64/` | Pure-Omega ARM64 kernel units (9 `.om` files). |
+| `aienux/kernel/artifact/` | Pure-Omega kernel artifact validation units (2 `.om` files). |
+| `aienux/kernel/mm/` | Pure-Omega memory-management unit (1 `.om` file). |
+| `aienux/net/wire/` | Pure-Omega network wire framing units (3 `.om` files). |
+| `aienux/spark/` | Pure-Omega DGX Spark platform units and specs (5 `.om` files). |
 | `aienux/lm1b/` | Seeded `.om` Llama-1B runner and SHA-256 (`lm1b.om`, `lm1b.in.om`, `sha256.om`). |
 | `aienux/tools/` | Seeded `.om` GPT/FAT32 UEFI image writers (`spark-image.om`, `imac-image.om`) and hardware-gate checker (`hwgates.om`). |
 | `aienux/atlas/` | Pure-Omega Stage-0 boot verifier and SHA-256 contract engine (converted from `atlas`, `10b8ddfd6cbf`, 3 `.om` files). |

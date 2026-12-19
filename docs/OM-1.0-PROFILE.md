@@ -56,7 +56,7 @@ Opt-in header lines (first line that is neither blank nor `note`):
 - **Storage Tiers:**
   1. Stack-local fixed arrays (`new T N v`, up to 4 MiB per function).
   2. Static global arrays (`global NAME T N`, up to 16,777,216 elements / 1 GiB total).
-  3. **Run-time pools (`global NAME T *`):** Zero-length at startup, grown monotonically via `r = enlarge NAME n` (`mmap` / `mremap`, zero-filled new elements, never shrinks). Returns `0` on success, `-22` (`EINVAL`) on `n * sizeof(T) >= 2^63` overflow, or `-12` (`ENOMEM`) on host refusal — leaving existing contents intact. Every `get`, `put`, `len`, `read`, `write` checks the runtime length (trap 3) and obeys soundness rule B1 (load pool slot strictly after evaluating operands).
+  3. **Run-time pools (`global NAME T *`):** Zero-length at startup, grown monotonically via `r = enlarge NAME n` (`mmap` / `mremap`, zero-filled new elements, never shrinks). Returns `0` on success, `-22` (`EINVAL`) on `n * sizeof(T) >= 2^63` overflow, or `-12` (`ENOMEM`) on host refusal, leaving existing contents intact. Every `get`, `put`, `len`, `read`, `write` checks the runtime length (trap 3) and obeys soundness rule B1 (load pool slot strictly after evaluating operands).
   4. Explicit OS mappings (`mapnew`..`mapbind`) for device/large-buffer I/O.
 - **No Implicit Allocation:** No existing word allocates hidden heap memory.
 
@@ -97,7 +97,7 @@ Opt-in header lines (first line that is neither blank nor `note`):
 ## 3. Foreign Function Interface: RM7 (`omega-bridge` ABI v2)
 
 - **Symbol & Identity Binding:** Function-mode units export `omega2_<name>` symbols bound to an exact immutable identity string (`omega2_ident`) embedding source SHA-256, `omc` compiler SHA-256, ABI version (`2`), and profile (`OM-2` / `OM-1.0`).
-- **Status Codes:** `0` success; `1..14` Omega runtime/contract traps (never UB); `32` invalid argument (null pointer, aliasing `edit`/`out`, bad length — rejected before Omega code runs); `33` forbidden reentry.
+- **Status Codes:** `0` success; `1..14` Omega runtime/contract traps (never UB); `32` invalid argument (null pointer, aliasing `edit`/`out`, bad length; rejected before Omega code runs); `33` forbidden reentry.
 - **Byte-Traceable Rust & Zig Integrations:** `#![forbid(unsafe_code)]` Rust lock/parity bridge (`bridge/rust-trace/`) and optional Zig ABI v2 plugin (`bridge/tensorfold-omega/`) verify source/binary/proof SHA-256 locks fail-closed at build time.
 
 ---
@@ -178,12 +178,12 @@ Unless added by a recorded architectural decision and a new profile specificatio
 
 Every compiler release numbered `1.x` (e.g., `1.0`, `1.1`, `1.2`) commits to four binding invariants:
 
-1. **C1 — Semantic & Diagnostic Preservation:** Every `OM-1.0` program (whether accepted or refused) MUST preserve its compile verdict, exact `omc` error code (`1..30`) and line number, stdout bytes, exit status, runtime trap code (`1..14`), and trap evaluation order on every later `1.x` compiler.
-2. **C2 — Machine-Code Byte Identity (Manifest Scope):** Every unit listed in `seed/qualification/om2/manifest-c2.txt` (as amended only by reviewed, explicitly named `manifest-c2-*.txt` deltas) MUST compile to byte-identical output or identical refusal. Opt-in features added in `1.x` never alter code emitted for units that do not opt into them.
-3. **C3 — Self-Hosting Seed Birth Invariant:** Every `1.x` release MUST reproduce `seed/out/omc` bit-for-bit from the 408-byte `seed/rung0/seed0.hex` ladder (`om4(omc.om) == omc(omc.om) == omc(omc(omc.om))`) and record its compiler SHA-256, source commit, birth log, and RM1..RM10 receipts immutably under `evidence/`.
-4. **C4 — Proof-Gated Optimization Only:** No `1.x` optimization may erase a bounds check, overflow check, shift check, or contract clause without a documented, verified proof rule (e.g., Lean 4 / `EGP3` witness). Missing proof always preserves the checked emission or refuses with a named obligation.
+1. **C1: Semantic & Diagnostic Preservation:** Every `OM-1.0` program (whether accepted or refused) MUST preserve its compile verdict, exact `omc` error code (`1..30`) and line number, stdout bytes, exit status, runtime trap code (`1..14`), and trap evaluation order on every later `1.x` compiler.
+2. **C2: Machine-Code Byte Identity (Manifest Scope):** Every unit listed in `seed/qualification/om2/manifest-c2.txt` (as amended only by reviewed, explicitly named `manifest-c2-*.txt` deltas) MUST compile to byte-identical output or identical refusal. Opt-in features added in `1.x` never alter code emitted for units that do not opt into them.
+3. **C3: Self-Hosting Seed Birth Invariant:** Every `1.x` release MUST reproduce `seed/out/omc` bit-for-bit from the 408-byte `seed/rung0/seed0.hex` ladder (`om4(omc.om) == omc(omc.om) == omc(omc(omc.om))`) and record its compiler SHA-256, source commit, birth log, and RM1..RM10 receipts immutably under `evidence/`.
+4. **C4: Proof-Gated Optimization Only:** No `1.x` optimization may erase a bounds check, overflow check, shift check, or contract clause without a documented, verified proof rule (e.g., Evidentia `OMEV02` / `EGP3` witness; historical Lean 4 modules preserved for replay only). Missing proof always preserves the checked emission or refuses with a named obligation.
 
 ### Deprecation and Evolution Policy
 
 - **Additive `1.x` Changes:** New library units, new opt-in targets (`target <name>`), non-breaking diagnostic detail under `OMC_DIAGNOSTICS=2`, and proof-preserving optimizations are permitted within `1.x` provided C1, C2, C3, and C4 hold across the full conformance suite.
-- **Breaking Changes Require a New Profile:** Any change that alters C1 semantics, reserves a previously legal identifier in `OM-1.0` units, changes trap ordering, or breaks C2 without a reviewed delta MUST introduce a new explicit opt-in profile header (e.g., `om2.0` backed by `spec/omegese-om2.0.md`). Existing `om1.0` / `om2` units continue compiling under `OM-1.0` rules without silent behavioral drift.
+- **Breaking Changes Require a New Profile:** Any change that alters C1 semantics, reserves a previously legal identifier in `OM-1.0` units, changes trap ordering, or breaks C2 without a reviewed delta MUST introduce a new explicit opt-in profile header (e.g., a future `om2.0` profile beyond current `spec/omegese-om2.md`). Existing `om1.0` / `om2` units continue compiling under `OM-1.0` rules without silent behavioral drift.

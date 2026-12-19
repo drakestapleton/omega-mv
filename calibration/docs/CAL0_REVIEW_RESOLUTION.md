@@ -1,5 +1,7 @@
 # CAL-0 review resolution (EXP-001, Turing-profile-v1.0)
 
+> Historical note: Cited C source paths (e.g., `tools/turing_cal_eval.c`) predate the pure seeded OM-2 migration and are no longer in tree.
+
 Inputs: the CAL-0 fresh-reader review (verdict NO: blocker Q1, major Q2-Q6, minor Q7-Q20) and the lane D
 independent scorer's spec-gap list (G1-G13, `tools/turing_verify_indep/SPEC_GAPS.md`). Every item is either fixed
 (the text or code now says one thing, and a test checks it where a test can) or accepted with a stated reason.

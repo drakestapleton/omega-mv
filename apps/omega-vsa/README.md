@@ -1,7 +1,7 @@
-# `omega-vsa` — 10,240-Bit Hyperdimensional Vector-Symbolic Associative Program Memory (`OMVSA1`)
+# `omega-vsa`: 10,240-Bit Hyperdimensional Vector-Symbolic Associative Program Memory (`OMVSA1`)
 
 > **Status: `HOST-VERIFIED`** (DGX Spark AArch64 Grace CPU 5 + `@ng opt` + `@ng a64` NEON SIMD + Lean 4.36.0 `-DwarningAsError=true`; `NOT_RUN` on GB10 GPU or bare-metal UEFI).
-> Built in **100% pure seeded Omega (OM-2)** compiled by pinned `seed/out/omc` (`85b84c6d...`) — zero `.c`, `.h`, `.py`, `.rs`, or `gcc`.
+> Built in **100% pure seeded Omega (OM-2)** (historical landing snapshot `seed/out/omc` `85b84c6d...`; current HEAD uses `seed/out/omc.sha256`), zero `.c`, `.h`, `.py`, `.rs`, or `gcc`.
 
 ## Plain-English Explainer: What This Is
 
@@ -91,15 +91,15 @@ shasum -a 256 -c evidence/WAVE3-VSA-20261127/SHA256SUMS.txt
 - Parity across `scalar_f32`, `scalar_u64`, `ng_a64_neon` (`cmd=2`), and `ng_a64_swar` (`cmd=4`): **0-bit difference** on all `64 × 10,240` unbound bits and all `64 × 3` recall tuples (`(best_idx, best_dist, second_dist)`), plus **0-bit difference** on `cmd=3` NEON bundle vs scalar bundle.
 - `med9` latency (including full Linux pipe IPC for `ng_*` workers):
   - `scalar_f32` (OM-2 scalar bipolar reference): `19,764,758 ns` (`19.76 ms`)
-  - `ng_neon_pipe` (`@ng opt` + `@ng a64` `FMUL.4S`/`FMLA.4S` worker): `8,694,274 ns` (`8.69 ms` — **`2.27x`** faster than `scalar_f32`, including bit unpack/repack + pipe IPC)
+  - `ng_neon_pipe` (`@ng opt` + `@ng a64` `FMUL.4S`/`FMLA.4S` worker): `8,694,274 ns` (`8.69 ms`: **`2.27x`** faster than `scalar_f32`, including bit unpack/repack + pipe IPC)
   - `scalar_u64` (OM-2 packed 64-bit SWAR): `1,747,341 ns` (`1.75 ms`)
-  - `ng_swar_pipe` (`@ng opt` + `@ng a64` packed 64-bit SWAR worker): `1,082,056 ns` (`1.08 ms` — **`1.61x`** faster than `scalar_u64`, **`18.27x`** faster than `scalar_f32`)
+  - `ng_swar_pipe` (`@ng opt` + `@ng a64` packed 64-bit SWAR worker): `1,082,056 ns` (`1.08 ms`: **`1.61x`** faster than `scalar_u64`, **`18.27x`** faster than `scalar_f32`)
 - Lean 4.36.0 (`-DwarningAsError=true`): exit `0`, `0` warnings, `0` `sorry`, standard axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 
 ## Scope & What Is NOT Built Yet
 
 - **Verified today (`HOST-VERIFIED`)**: Linux AArch64 CPU host execution on DGX Spark Grace Cortex-X925 (CPU 5), `@ng opt` + `@ng a64` NEON worker parity and speedup, `11/11` fail-closed negative controls, and Lean 4.36.0 soundness proofs.
 - **NOT built / NOT run yet**:
-  - GB10 SM121 GPU SASS kernel execution (`VSA` kernels on GPU) — `NOT_RUN`
-  - Multi-core 20-core X925+A725 sharded parallel coordinator inside `vsa_core` (current benchmark pins 1 worker + reference to CPU 5 for apples-to-apples single-core SIMD comparison) — `NOT_BUILT`
-  - Bare-metal `Aienux` / `target a64efi` integration — `NOT_RUN`
+  - GB10 SM121 GPU SASS kernel execution (`VSA` kernels on GPU): `NOT_RUN`
+  - Multi-core 20-core X925+A725 sharded parallel coordinator inside `vsa_core` (current benchmark pins 1 worker + reference to CPU 5 for apples-to-apples single-core SIMD comparison): `NOT_BUILT`
+  - Bare-metal `Aienux` / `target a64efi` integration: `NOT_RUN`

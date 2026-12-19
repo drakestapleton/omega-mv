@@ -1,5 +1,7 @@
 # Blinding protocol: Turing-profile-v1.0, EXP-001 (and Turing-profile-v1.1, EXP-001R, see the end of section 4)
 
+> Historical note: This protocol preserves the EXP-001/EXP-001R record. Cited C source paths (e.g., `tools/turing_cal_overlap.c`) and the old `github.com/aien-dev/omega` remote URL predate the pure seeded OM-2 migration and Interplane forge move (`interplane.io/drakestapleton/omega-mv`).
+
 This document says who may see which data, when the sealed test data comes into
 existence, how the machine enforces the separation, and how anyone checks
 afterwards that it held. It covers gate CAL-0's `blinding_method`,

@@ -92,4 +92,4 @@ Every `train/forge/` build composes after the following repository units (in ord
 | `forge_m3_test` | `train/forge/tests/test_m3.om` | Registered (M3) |
 | `forge_m4_test` | `train/forge/tests/test_m4.om` | Registered (M4) |
 | `forge_m5_test` | `train/forge/tests/test_m5.om` | Registered (M5) |
-| `forge_m6_test` | `train/forge/tests/test_m6.om` | M6 integration target |
+| `forge_m6_test` | `train/forge/tests/test_m6.om` | Registered (M6) |

@@ -1,7 +1,7 @@
 # Hazard checker fixtures (omega-mv#554)
 
-Encoded sm_121 bytes of the head_dim 256 prefill attention kernels from branch `feat/pattn256` (omega-mv#545), used by
-`tests/bw_hazard_test.c` as the red receipt and its control.
+Encoded sm_121 bytes of the head_dim 256 prefill attention kernels from branch `feat/pattn256` (omega-mv#545), originally used by
+`tests/bw_hazard_test.c` (retired during the pure-OM migration; no longer in tree) as the red receipt and its control.
 
 | File | Commit | Encoder |
 |---|---|---|
@@ -32,4 +32,4 @@ listing sealed in the investigation folder `2026-10-19-omega-554-hazard`, war.cu
 ptxas gives the first load a read barrier because its address pair R2:R3 is rewritten while the load may be in flight,
 and the rewriting instruction waits on it; the second load, whose address is only replaced by its own result, gets
 none. That is the WAR rule the checker applies (and the RAW rule on the descriptor). The chip taught the same rule
-twice: omega-mv#545 (this fixture) and the fp8 GEMV hang recorded in `src/omega_bw_em.h`.
+twice: omega-mv#545 (this fixture) and the fp8 GEMV hang recorded in historical header `src/omega_bw_em.h` (retired; no longer in tree).

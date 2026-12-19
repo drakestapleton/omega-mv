@@ -1,12 +1,12 @@
 # om/gpumath: host math, FP8 packing and message formatting in seeded Omega
 
 The original parity tables, mutant counts, timings, binary size and binding checks below
-are historical [#751](https://github.com/aien-dev/omega-mv/pull/751) host evidence
-under compiler `734f0a39…6b61`, not measurements under the current compiler pin.
+are historical [#751](https://interplane.io/drakestapleton/omega-mv) host evidence
+under historical compiler `734f0a39…6b61`, not measurements under the current compiler pin (`7b9a7240...`).
 The later #848/#994 compile reports and #857 host parity report are recorded separately below.
 
-`gpumath.om` ports three C files of `libomega_gpu.a` to seeded Omega (aien-dev/omega-mv#726,
-aien-dev/aien-architecture-mv#300/#316):
+`gpumath.om` ports three historical C files of `libomega_gpu.a` to seeded Omega (historical `omega-mv#726`,
+`aien-architecture-mv#300/#316`; canonical forge `interplane.io/drakestapleton/omega-mv`):
 
 | C | what it does | Omega functions |
 |---|---|---|
@@ -18,8 +18,7 @@ The task description for this port spoke of bf16/e5m2 conversions and a format d
 files contain neither. There is no e5m2 code, and `omega_gpu_fmt` is a formatter (`%s %c %d %u %x`, the
 `l`/`ll`/`z` modifiers, `%%`). This port follows the files.
 
-The C is unchanged. This change adds the port and its parity evidence. Removing the C objects from
-`libomega_gpu.a` goes through the omega-bridge native call ABI (omega-bridge #8) and is not part of it.
+Those three handwritten C files (`src/omega_gpu_hostmath.c`, `src/omega_gpu_fp8_pack.c`, `src/omega_gpu_fmt.c`) have since been retired from `omega-mv`. This document preserves the historical port and parity evidence.
 
 ## How the port matches the C bit for bit
 
@@ -105,7 +104,7 @@ these objects. `fma` records use the hardware `fmadd` (inline asm), and the fmt 
 calls that `corpus.py --c-cases` generates. Compiler: omc sha256 `26540e6d…8991`; `gpumath.om` at this
 commit compiles to a 29,272-byte program, the same bytes as under the previous pins `3ad9f10f…3194`, `b4f45121…9b55`, `be8c5130…448a`, `24caacf4…abb7`, `90c8884c…3983` and `469532a5…79bc`.
 Historical compiler SHA-256: `734f0a39319fbfa930bcc62cb30dbf06d47d78e126372b74f5baf478e6126b61`.
-At [implementation `b7825c174f80905e46f2a5057ac6628bae68f192`](https://github.com/aien-dev/omega-mv/blob/b7825c174f80905e46f2a5057ac6628bae68f192/om/gpumath/README.md),
+At historical implementation `b7825c174f80905e46f2a5057ac6628bae68f192`,
 `gpumath.om` SHA-256 `b17b6ef0597de79455f1fd94c24dae1e4d55944f18f8efd31028b330c918dcde`
 was recorded as compiling to a 29,836-byte program under that compiler.
 
@@ -154,7 +153,7 @@ because the object fuses them.
 Successive reseeds changed the compiler label on the old size/parity description.
 At main `4722cba587954c3257c7b4de13cfef2ba78d4329`, it incorrectly named
 `469532a5…79bc` and still claimed byte identity with `62775d2a…712b`.
-[#853's update at `f8d78252`](https://github.com/aien-dev/omega-mv/pull/853)
+Historical #853 update at `f8d78252`
 explicitly lists `om/gpumath/gpumath.om` among the changed AArch64 binaries when
 comparing compilers `38748442…` and `469532a5…`. The author reported equal stdout
 and exit status when those binaries ran with stdin `/dev/null` and a timeout.
@@ -168,12 +167,12 @@ or hardware result.
 
 ## Later compile report: #848 (2026-10-31, author-reported)
 
-The [README at #848 merge `157bab57c67ff80f5b988b91bd39bc1099852915`](https://github.com/aien-dev/omega-mv/blob/157bab57c67ff80f5b988b91bd39bc1099852915/om/gpumath/README.md)
+The historical README at #848 merge `157bab57c67ff80f5b988b91bd39bc1099852915`
 records a **29,272-byte** program under compiler
 `90c8884c7f6888be47e4aa8e211eb48b776950fc43eef937ea963f96f7083983`,
 with output byte-identical to that under the preceding compiler
 `469532a50ecb8a0e5ca8e914dd46754bb3fbde7825fb33b7037208caf09779bc`.
-[#848's update at `1b9b5b82`](https://github.com/aien-dev/omega-mv/pull/848)
+Historical #848 update at `1b9b5b82`
 also reports a compiler-output sweep in which gpumath was unchanged.
 
 This preserves the newer author's compile-size/identity report, not the old
@@ -183,14 +182,14 @@ correction did not independently compile or execute that program.
 
 ## Later host parity report: #857 (2026-10-31, author-reported)
 
-[#857's measured update at `4670831d8be4a8dd4686062aa5f2bae4f571d14c`](https://github.com/aien-dev/omega-mv/pull/857)
+Historical #857 measured update at `4670831d8be4a8dd4686062aa5f2bae4f571d14c`
 reports **gpumath parity PASS** on host AArch64 Linux under compiler
 `24caacf463cc29c5413d5b2565ef8f88c76e60a585bbad44d2388cb1ac29abb7`.
 This is a reported parity run, not merely #848's compile sweep or #853's no-input
 smoke comparison. The later integration head `c7cb1137589b385dddb48e3f0589402d38aa222b`
 kept that compiler unchanged, according to the same update.
 
-The [README at #857 merge `3a163bc5eafa5be4b9ca97b7f17046c33f0d9032`](https://github.com/aien-dev/omega-mv/blob/3a163bc5eafa5be4b9ca97b7f17046c33f0d9032/om/gpumath/README.md)
+The historical README at #857 merge `3a163bc5eafa5be4b9ca97b7f17046c33f0d9032`
 records a **29,272-byte** program, byte-identical to the outputs under
 `90c8884c…3983` and `469532a5…79bc`. Preserve these as #857's author-reported
 size/identity and host parity observations, separate from the original #751
@@ -200,12 +199,12 @@ results from the old tables are reassigned to #857, and no GPU result is claimed
 
 ## Later compile report: #994 (2026-10-31, author-reported)
 
-[#994's reseed report](https://github.com/aien-dev/omega-mv/pull/994) explicitly
+Historical #994 reseed report explicitly
 states that the README byte-identity claims were remeasured: `gpumath.om`
 compiled to a **29,272-byte** program with identical output under old compiler
 `24caacf463cc29c5413d5b2565ef8f88c76e60a585bbad44d2388cb1ac29abb7` and new compiler
 `be8c51301307555254fc59e351d281aae1aa096d91521777e33a41c8b446448a`.
-The [README at #994 merge `9920aab1413983c2867d02d75b2276341595adb8`](https://github.com/aien-dev/omega-mv/blob/9920aab1413983c2867d02d75b2276341595adb8/om/gpumath/README.md)
+The historical README at #994 merge `9920aab1413983c2867d02d75b2276341595adb8`
 also retains the earlier `90c8884c…3983` and `469532a5…79bc` byte-identity notes.
 
 This is separately attributed compile-size/identity evidence. It neither
@@ -253,7 +252,5 @@ byte-identity check only; the corpus, mutant and binding parity suite was not re
 ## NOT_RUN
 
 - No GPU, model or serving test: nothing here runs on the device.
-- No `make test`. The C files and every C caller are unchanged.
-- The C adapters, and the removal of the three objects from `libomega_gpu.a` through omega-bridge #8, are
-  not done here.
+- No `make test` was run for the original port commit; the three historical C files listed above have since been retired from `omega-mv`.
 - Only the pinned omc on Linux arm64 (the Spark) was used.

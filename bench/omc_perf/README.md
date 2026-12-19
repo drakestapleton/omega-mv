@@ -1,6 +1,6 @@
 # Unified `omc` Performance & Regression Harness (`bench/omc_perf/`)
 
-One-command regression and performance tracking suite covering **all 22 pure-Omega benchmark workloads** across both the Fire comparison suite (`fire/`, 7 workloads) and the Forge comparison suite (`forge/`, 14 workloads + `matmul_neon`).
+One-command regression and performance tracking suite covering **all 22 pure-Omega benchmark workloads** across both the Fire comparison suite (`fire/`, 7 workloads) and the Forge comparison suite (`forge/`, 15 workloads including `matmul_neon`).
 
 Every run checks **100% exact stdout / checksum parity** before reporting timings and appends timestamped rows to `HISTORY.tsv` when `--record <label>` is passed, so no prior milestone result is ever lost and every compiler change is checked for regressions across all 22 workloads automatically.
 

@@ -135,7 +135,7 @@ recorded estimates. Provider bills remain external.
   checks, recurrence and packet checks. The new policy and snapshot
   checks run in Omega. They are outside the existing native arithmetic
   statements.
-- [Peer.lean](Peer.lean) models those predicates on a foreign root and
+- Historical [Peer.lean](Peer.lean) replay models those predicates on a foreign root and
   the scalar transitions in [engine.om](engine.om). It checks the limit,
   intermediate states, release, sequence, competing holds and the two
   outcomes. It assumes natural numbers within the admitted bounds.

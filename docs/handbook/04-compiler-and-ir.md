@@ -4,8 +4,8 @@
 
 Omega currently maintains **two pure-Omega compilers** with distinct roles:
 
-1. **`seed/out/omc` (The Seeded Production Compiler):** Written in 27,007 lines (694 functions) of `om4`-compatible Omegese (`seed/omc/omc.om`). It is the single pinned compiler that builds every pure-Omega unit in the repository (`1,544` SI units, `q36-35b`, `SPARK.EFI`, and itself). It compiles directly from `.om` source to ready-to-run executables in a single fast pipeline with no external assembler or linker.
-2. **`seed/ng/` (Omega NG — The Next-Generation SSA Compiler):** Built from modular pure-Omega units (`ir.om`, `front.om`, `opt.om`, `a64.om`, `gpu.om`, `main.om`), compiled by `seed/out/omc`. Omega NG introduces **`ΩIR`** — a canonical, typed, SSA-with-block-parameters intermediate representation that enables optimizing passes (e.g., 128-bit AArch64 NEON vectorization, e-graph rewrites, and `A_fast` optimization) while preserving exact trap ordering via explicit ordering tokens.
+1. **`seed/out/omc` (The Unified Rung-6 Compiler, built from frozen Rung-5 `seed/omc/omc.om`):** Rung-5 `seed/omc/omc.om` is `37,839` lines (`991` functions, SHA-256 `2da855ad...`) of `om4`-compatible Omegese. Rung-6 (`seed/omc/uni/` composed via `omc_compose.om`, milestones M1-M6) wraps it into one single compiler binary per host (`seed/out/omc`, `seed/out/omc-macos`, `seed/out/omc-x86_64`) supporting OM-1/OM-2/OM-3/OM-4/LANG-STRAND/StableHLO frontends, native CPU/WASM/RV64/NKI/GPU backends (`sm121`, `sm90`, `intel-xe`, `spirv`, `wgsl`, `tile-a64`, `gfx942`, `OMGS01`), and single-file mixed host+GPU compilation (`kernel <name> target <gpu> ... end`, `docs/evidence/omc-uni-m1..m6-20261218/`).
+2. **`seed/ng/` (Omega NG, The Next-Generation SSA Compiler):** Built from modular pure-Omega units (`ir.om`, `front.om`, `opt.om`, `a64.om`, `main.om`), compiled by `seed/out/omc`. Omega NG introduces **`ΩIR`**, a canonical, typed, SSA-with-block-parameters intermediate representation that enables optimizing passes (e.g., 128-bit AArch64 NEON vectorization, e-graph rewrites, and `A_fast` optimization) while preserving exact trap ordering via explicit ordering tokens.
 
 ```mermaid
 flowchart LR
@@ -26,7 +26,7 @@ flowchart LR
     OIR --> NGCHK["ngcheck (Validator)<br/>ngrun (Interpreter)"]
     OIR --> NGOPT["ng opt (SSA Passes +<br/>Vectorization + E-Graph)"]
     NGOPT --> NGA64["ng a64 -> AArch64 + NEON"]
-    NGOPT --> NGGPU["ng gpu -> SM121 SASS"]
+    OMC -->|"kernel ... target ..."| GPU["Mixed Host+GPU Binary<br/>sm121 / sm90 / xe / spirv / wgsl / gfx942"]
 ```
 
 ---
@@ -56,7 +56,7 @@ In program mode, any runtime trap aborts immediately with exit status `100 + tra
 | `4` | `104` | Loop iteration bound exceeded (`while ... bound N` or `for`). |
 | `5` | `105` | Out-of-range integer type conversion (e.g., `uchar int 300`). |
 | `6` | `106` | Shift amount $\ge$ operand bit width. |
-| `7`–`14` | `107`–`114` | Explicit `trap N`, contract/invariant violations, or stack exhaustion. |
+| `7`-`14` | `107`-`114` | Explicit `trap N`, contract/invariant violations, or stack exhaustion. |
 
 ### Compiler Error-Code Registry (`seed/omc/error-codes.reg`)
 
@@ -92,10 +92,10 @@ While `omc` is intentionally simple and direct, **Omega NG** separates front-end
 
 1. **Canonical binary identity:** Fixed-width little-endian fields, zero padding, closed enumerations. **Module identity = SHA-256 of the entire byte string.** Names are stripped from identity. Two type table entries with identical bytes are refused (`NONCANONICAL`).
 2. **Total arithmetic:** Arithmetic and conversion ops never have undefined behavior and never trap. Traps come **only** from explicit `chk.*` ops, `trap`, and stack overflow.
-3. **Ordering tokens (`tok`, type id `20`):** Every trap check (`chk.*`), side effect (store, atomic, host word, call, kernel launch, barrier), and block terminator threads a linear `tok` value. Trap order relative to observable effects is therefore a **dataflow edge** — an optimizer can never illegally hoist a trap past an effect or reorder two traps.
+3. **Ordering tokens (`tok`, type id `20`):** Every trap check (`chk.*`), side effect (store, atomic, host word, call, kernel launch, barrier), and block terminator threads a linear `tok` value. Trap order relative to observable effects is therefore a **dataflow edge**, so an optimizer can never illegally hoist a trap past an effect or reorder two traps.
 4. **Covered memory accesses:** Every load/store must be dominated by either a runtime bounds check (`chk.*`) or a verified bounds **fact** on the same SSA values, at or after its token. An optimizer may only delete a runtime check by replacing it with a proved fact.
 5. **No unchecked facts:** Front-end facts must sit under the runtime check that established them; pass-generated facts name the pass whose proof produced them.
-6. **Target-neutral kernel IR:** One kernel representation lowers both to CPU (loops + 128-bit AArch64 NEON SIMD in `src/a64.om`) and to GPU (SM121 threads/warps/MMA fragments in `src/gpu.om`). The IR states what a kernel *requires* (`tx, ty, tz`, `subgroup` width, `FRAG` MMA tiles); the backend checks that against the target descriptor.
+6. **Target-neutral kernel IR:** One kernel representation lowers to CPU (loops + 128-bit AArch64 NEON SIMD in `seed/ng/src/a64.om`) and, via the Tile compiler (`gpu/tile/`), to multi-vendor GPU targets (SM121/SM90 SASS, Intel Xe, SPIR-V, WGSL, and `tile-a64`). The IR states what a kernel *requires* (`tx, ty, tz`, `subgroup` width, `FRAG` MMA tiles); the backend checks that against the target descriptor.
 7. **Independent validation & execution:** `ngcheck.om` validates every structural, typing, dominance, token, and bounds-coverage invariant; `ngrun.om` is a reference interpreter; `ngas.om`/`ngdis.om` convert between text and binary `ΩIR`.
 
 ### `ΩIR` Type & Memory Spaces
@@ -117,7 +117,8 @@ Omega separates **implemented** targets from **hardware-qualified** targets:
 | **AArch64 UEFI** | `target a64efi` | Bare-metal PE32+ (`SPARK.EFI`) | **Implemented & Exercised** on physical DGX Spark and QEMU/EDK2 ([`docs/A64-EFI.md`](../A64-EFI.md)). |
 | **x86-64 Linux** | `target x86linux` (`seed/out/omc-x86_64`) | Static ELF64 (zero libc) | **Production / Qualified** on native x86-64 Linux hardware (H100/H200/MI325X droplets [`do-m12-final-qualification`](../evidence/do-m12-final-qualification/SUMMARY.md), bare-metal Intel iMac `omega-imac-qual@cbaf9de`). |
 | **x86-64 UEFI** | `target x86efi` | Bare-metal PE32+ | **Exercised** on physical Intel x86-64 iMac ([`docs/X86-EFI.md`](../X86-EFI.md)). |
-| **WebAssembly MVP** | `ir` → `seed/wasm/irwasm.om` | `.wasm` binary module | **Implemented & Host-Verified** against Node.js differential oracle (`seed/wasm/gate-irwasm.sh`). |
-| **SPIR-V (OpenCL & Vulkan)** | `ir` → `seed/spirv/irspirv.om` & `gpu/spirv/` | SPIR-V binary | **Implemented & Pure-Omega Host-Executed** (`emit.om`, `val.om`, `run.om`, `conform.om`); GPU device execution `NOT_RUN`. |
-| **NVIDIA Blackwell SM121** | `gpu/nvidia/`, `om/gpu/q36/`, `seed/ng/src/gpu.om` | Native SM121 SASS / QMD | **Silicon-Verified** on DGX Spark GB10 (see Chapter 6). |
-| **AMD gfx942 / Intel Xe / StableHLO / NKI / Tensix** | `gpu/amd/`, `gpu/intel/`, `seed/{stablehlo,nki,tensix}/` | HSACO / Xe batch / MLIR / NKI / RV32IM | **Implemented & Host/Simulator-Verified** (AMD MI300X launcher exercised; Intel Xe & others host-verified, physical GPU `NOT_RUN` unless receipted). |
+| **WebAssembly MVP** | `ir` → `seed/wasm/irwasm.om` (or unified `omc --target wasm`) | `.wasm` binary module | **Implemented & Host-Verified** against Node.js differential oracle (`seed/wasm/gate-irwasm.sh`, `gate-uni-m4.sh`). |
+| **RISC-V RV64IM** | `seed/rv64/rv64_lib.om` (unified `omc --target rv64`) | Static ELF64 | **Implemented & Emulated** (`qemu-riscv64` in `gate-uni-m4.sh`, `docs/evidence/omc-uni-m4-20261218/`). |
+| **SPIR-V (OpenCL & Vulkan)** | `ir` → `seed/spirv/irspirv.om`, `gpu/spirv/`, unified `omc --target spirv` | SPIR-V binary | **Implemented & Pure-Omega Host-Executed** (`emit.om`, `val.om`, `run.om`, `conform.om`); GPU device execution `NOT_RUN`. |
+| **NVIDIA Blackwell SM121** | `gpu/nvidia/`, `gpu/tile/`, `om/gpu/q36/`, unified `omc --target sm121` | Native SM121 SASS / QMD / `HXP1` | **Silicon-Verified** on DGX Spark GB10 (incl. single-file mixed host+GPU M6 receipt `omc-uni-m6-20261218`). |
+| **NVIDIA Hopper SM90 / AMD gfx942 / Intel Xe / WGSL / StableHLO / NKI / Tensix** | `gpu/tile/`, `gpu/amd/`, `gpu/intel/`, `seed/{stablehlo,nki,tensix}/`, unified `omc` | SASS / HSACO / Xe batch / WGSL / MLIR / NKI / RV32IM | **Implemented & Host/Simulator-Verified** (Hopper SM90 live-verified on H200 SXM; AMD MI300X launcher exercised; Intel Xe & others host-verified, physical GPU `NOT_RUN` unless receipted). |

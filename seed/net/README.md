@@ -5,8 +5,8 @@ compiled by `seed/out/omc`. It covers strict message parsing, Content-Length, ch
 close-delimited bodies, keep-alive, pipelining, `Expect: 100-continue`, deadlines and
 server-sent events (SSE) in both directions. TLS is not included; see "Transport boundary".
 
-Status: IMPLEMENTED and EXERCISED on a Linux AArch64 host with `seed/out/omc` sha256
-`befb8199...8a1d` (`tests/check.py` PASS; the run log is attached to the integration PR). Host
+Status: IMPLEMENTED and EXERCISED on a Linux AArch64 host with historical `seed/out/omc` sha256
+`befb8199...8a1d` (current Rung-6 M6 is `7b9a7240...`; `tests/check.py` PASS; the run log is attached to the integration PR). Host
 only: no hardware or deployment claim.
 
 ## Files

@@ -20,4 +20,4 @@ Pure seeded Omega (`OM-2`) candidate upgrade to `gpu/amd/kfd/launch/` combining:
 ## Status
 
 - **Host-verified** via `gpu/amd/e2/gate.om` (`OMEGA-GPU-AMD-E2 PASS ... hardware=NOT_RUN`).
-- **Physical MI300X qualification** of the `seed/out/omc`-pinned `launch-e2-x86` binary is **`NOT_RUN`** (pending Session A; `gpu/amd/kfd/launch/` and `gpu/amd/card.tsv` retain the qualified `2026-12-09` baseline untouched).
+- **Physical MI300X / MI325X qualification:** E2 `plan3` and hybrid E4v2 runs are archived in `evidence/amd-session-b-20261211/`, `evidence/amd-session-c-20261211/`, `evidence/amd-session-e-mi300x-20261212/`, and `evidence/amd-session-e-mi325x-20261212/` (`gpu/amd/kfd/launch/` and `gpu/amd/card.tsv` retain the historical `2026-12-09` baseline untouched).

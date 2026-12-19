@@ -1,4 +1,4 @@
-# `apps/omega-metabd`: Sovereign Intelligence 2.0 Stage 4 — Living Proof-Carrying Self-Specialization Daemon
+# `apps/omega-metabd`: Sovereign Intelligence 2.0 Stage 4: Living Proof-Carrying Self-Specialization Daemon
 
 Pure seeded OM-2 (`.om`) implementation of **Pillar 1 (`omega-metabd`, DRA-1072)**: continuous background self-specialization of hot multi-block ΩIR functions with shared-memory hot-path profiling, equality-saturation `EGP3` structural proofs verified by zero-shared-code `egp3_checker.om`, strict `W^X` (`RW -> SHA-256 -> RX`, never `RWX`) native AArch64 code sealing, cooperative `fabWtbl` atomic slot hot-swap on efficiency cores (`TID_A725`), and instant `SLAB_MUTABLE_ALARMED` / `ORACLE` out-of-domain rollback.
 
@@ -22,7 +22,7 @@ Zero C, zero Python, zero Rust on production paths. Links existing `seed/ng/*` u
 2. **Fail-Closed 3-Bit Proof Gate (`eff_mask == 7`):**
    - **Bit 0 (`Contract` = 1):** `tdCheckKernelContract` (`seed/ng/target/target_desc.om`) + ΩIR v2 `ir_fc_ok`.
    - **Bit 1 (`EGP3` = 2):** Live `eg3_opt_ir_block` (`seed/ng/egraph/ir_egraph.om`) -> `EGP3` binary proof -> independent zero-shared-code `vc3_verify` (`seed/ng/verify/egp3_checker.om`).
-   - **Bit 2 (`Monk+Immune` = 4):** Strict `W^X` + instruction framing + 3-point ORACLE differential parity (CPU) / Antibodies #13–#15 stall-floor checks (SM121).
+   - **Bit 2 (`Monk+Immune` = 4):** Strict `W^X` + instruction framing + 3-point ORACLE differential parity (CPU) / Antibodies #13-#15 stall-floor checks (SM121).
    - Any missing bit or failed check leaves `fabWtbl` (`fabVer`, `fabPtr`, `fabMode`) untouched.
 3. **Instant `SLAB_MUTABLE_ALARMED` OOD Rollback:**
    - Every specialized slot is paired with an immutable baseline (`SLAB_IMMUTABLE`) and an alarmed specialization envelope (`SLAB_MUTABLE_ALARMED`).
@@ -31,7 +31,7 @@ Zero C, zero Python, zero Rust on production paths. Links existing `seed/ng/*` u
 ## Build & Verify (Linux AArch64, DGX Spark with pinned `seed/out/omc`)
 
 ```sh
-# Confirm pinned compiler SHA-256 (85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134)
+# Historical snapshot omc SHA-256 at landing: 85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134 (verify current HEAD against seed/out/omc.sha256)
 sha256sum seed/out/omc
 
 # Build omega-metabd CLI

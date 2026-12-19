@@ -1,6 +1,8 @@
-# `seed/ng/formal_emit/` — Per-Binary Lean 4 Auto-Formalizer (`alien-formal`)
+# `seed/ng/formal_emit/` - Historical Per-Binary Lean 4 Auto-Formalizer (`alien-formal`)
 
-> **TL;DR (Everyday Analogy):** Most compilers behave like a builder who writes down "the bridge looks sturdy" and opens traffic anyway. `lean_emit` behaves like an automated structural inspector standing in front of the lockbox: before sealing a single executable byte onto disk as read+execute (`0500 RX`), it forces the program's math, memory domains, thermal budget (`< 80 W`), and GPU pipeline hazards to pass a live **Lean 4.36.0** machine-checked proof with zero warnings, zero `sorry`, and zero fake axioms. If even one proof step or safety limit fails—even if someone edits the `.lean` file to inject a hidden `axiom` or `native_decide`—no executable is ever written.
+> **Policy & Pin Note:** Historical Lean 4.36.0 auto-formalizer receipt (`omc` pin `85b84c6d...`; current Rung-6 M6 `seed/out/omc` is `7b9a7240...`). New formal proofs in this repository use **Evidentia `OMEV02`** (`.evp` / `.omev2`); Lean 4 checking here is preserved for historical replay only.
+
+> **TL;DR (Everyday Analogy):** Most compilers behave like a builder who writes down "the bridge looks sturdy" and opens traffic anyway. `lean_emit` behaves like an automated structural inspector standing in front of the lockbox: before sealing a single executable byte onto disk as read+execute (`0500 RX`), it forces the program's math, memory domains, thermal budget (`< 80 W`), and GPU pipeline hazards to pass a live **Lean 4.36.0** machine-checked proof with zero warnings, zero `sorry`, and zero fake axioms. If even one proof step or safety limit fails, even if someone edits the `.lean` file to inject a hidden `axiom` or `native_decide`, no executable is ever written.
 
 ## What You Get Without vs. With `lean_emit`
 
@@ -21,7 +23,7 @@
 | Live Lean 4.36.0 Proof + `W^X` Seal + Negative Mutants | **HOST-VERIFIED** | `GATE_FORMAL_EMIT PASS (17 checks passed, 0 failed)`: 2x compiler determinism, 3 distinct units sealed (`0500 RX`, `PT_LOAD PF_R|PF_X=5`) & executed (`rc=36, 62, 48`), 12 negative mutants refused before sealing |
 | Live GB10 GPU Silicon Execution (`hw_writes=0`) | **NOT_RUN** | Deferred to Coordinator post-Wave1 GB10 activation; zero GPU hardware/MMIO/VFIO/driver touches in this layer |
 
-**Honest Tradeoff / Limitation:** Running live `lean -DwarningAsError=true` per binary adds ~2–3 seconds of Lean checking per unit compile and verifies the declared unit model (`IrContract`, `OM-3` trace, `WattCBF` state/policy, `SM121` instruction hazard table) together with the sealed AArch64 witness binary; full end-to-end equivalence across arbitrary multi-block PTX/SASS loops remains an incremental IR extension beyond this single-kernel witness pass.
+**Honest Tradeoff / Limitation:** Running live `lean -DwarningAsError=true` per binary adds ~2-3 seconds of Lean checking per unit compile and verifies the declared unit model (`IrContract`, `OM-3` trace, `WattCBF` state/policy, `SM121` instruction hazard table) together with the sealed AArch64 witness binary; full end-to-end equivalence across arbitrary multi-block PTX/SASS loops remains an incremental IR extension beyond this single-kernel witness pass.
 
 ## Source Files
 

@@ -1,6 +1,6 @@
 # `apps/omega-zk`: Pure Seeded-Omega Goldilocks $F_{p^2}$ 128-Bit STARK / FRI (`OMZK01` v2)
 
-> **Plain-English Summary:** Imagine checking a 32-step math ledger without re-running all 32 steps from scratch—or letting someone hide a bogus step or brute-force a lucky spot check. `omega-zk` acts like a tamper-evident sealed receipt for an entire calculation: it encodes the 32-step cubic MiMC-Fibonacci trace over the 64-bit Goldilocks prime field (`p = 2^64 - 2^32 + 1`), lifts all verifier randomness, out-of-domain checks, composition polynomials, and 6-round FRI folding into the **128-bit quadratic extension field `F_{p^2} = F_p[x]/(x^2 - 7)`**, stamps a **20-bit Proof-of-Work (`pow_nonce`)** before sampling query positions, and opens **`36` queries** by default (`128`-bit conjectured soundness) or **`67` queries** under `--johnson-120` (`120.5`-bit proven Johnson-bound soundness). An independent verifier binary with zero prover state rejects any non-canonical field element (`>= p`), weak security parameter (`76`), failed PoW (`77`), base-field challenge downgrade (`77`), domain mismatch (`77`), forged Merkle sibling (`64`), OOD mismatch (`63`), or FRI degree cheat (`65`) fail-closed.
+> **Plain-English Summary:** Imagine checking a 32-step math ledger without re-running all 32 steps from scratch: or letting someone hide a bogus step or brute-force a lucky spot check. `omega-zk` acts like a tamper-evident sealed receipt for an entire calculation: it encodes the 32-step cubic MiMC-Fibonacci trace over the 64-bit Goldilocks prime field (`p = 2^64 - 2^32 + 1`), lifts all verifier randomness, out-of-domain checks, composition polynomials, and 6-round FRI folding into the **128-bit quadratic extension field `F_{p^2} = F_p[x]/(x^2 - 7)`**, stamps a **20-bit Proof-of-Work (`pow_nonce`)** before sampling query positions, and opens **`36` queries** by default (`128`-bit conjectured soundness) or **`67` queries** under `--johnson-120` (`120.5`-bit proven Johnson-bound soundness). An independent verifier binary with zero prover state rejects any non-canonical field element (`>= p`), weak security parameter (`76`), failed PoW (`77`), base-field challenge downgrade (`77`), domain mismatch (`77`), forged Merkle sibling (`64`), OOD mismatch (`63`), or FRI degree cheat (`65`) fail-closed.
 
 ---
 
@@ -37,7 +37,7 @@
 ## Build & Verify (DGX Spark AArch64 Linux, Pinned `seed/out/omc`)
 
 ```bash
-# 1. Extract pinned omc (expected sha256: 85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134)
+# 1. Extract omc (historical landing snapshot sha256: 85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134; current HEAD uses seed/out/omc.sha256)
 git -C ~/git/omega-mv.git show main:seed/out/omc > /tmp/zk-omc && chmod +x /tmp/zk-omc
 
 # 2. Build goldilocks_stark and gate_zk deterministically
@@ -67,7 +67,7 @@ cat si/directives/om2.om seed/ng/sha256.om apps/omega-zk/gate_zk.om | /tmp/zk-om
 
 | Target / Check | Verdict | Scope / Notes |
 |---|---|---|
-| `seed/out/omc` 2x deterministic build (`goldilocks_stark`, `gate_zk`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, `0 B` stderr, `readelf -d` reports `no dynamic section`, pinned `85b84c6d...` |
+| `seed/out/omc` 2x deterministic build (`goldilocks_stark`, `gate_zk`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, `0 B` stderr, `readelf -d` reports `no dynamic section`, historical snapshot pin `85b84c6d...` |
 | Strict Johnson-120 mode (`--johnson-120`, `fri_queries=67`, `blowup_factor=8`, `pow_grinding_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `conjectured_soundness_bits=128` (field-capped `F_{p^2}`, raw query+PoW `221`), `proven_johnson_bits=120.5`, `prove_ms=1808`, `verify_ms=27`, `bytes=191416` |
 | Fast default mode (`36` queries, `pow_bits=20`) | **HOST-VERIFIED (Spark AArch64)** | `128`-bit conjectured / `74.0`-bit proven Johnson (`prove_ms=127`, `verify_ms=8`, `bytes=103128`; use `--johnson-120` for `>= 100`-bit proven Johnson soundness) |
 | `gate_zk` full suite (`OMC_BIN REPO_ROOT SCRATCH`) | **HOST-VERIFIED (Spark AArch64)** | `checks=45`, `attack_controls=32`, `caught=32`, `mutants_killed=8`, `cmp_eq=1`, `hw_writes=0` |

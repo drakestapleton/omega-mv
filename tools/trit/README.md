@@ -47,7 +47,7 @@ Legacy exit status: 0 printed at least one line, 1 silent (no bot has work), 2 u
   to `.tmp`, fsynced, then `renames` (renameat2) over the cursor, then the directory is fsynced.
 
 Build and test from the repo root: `sh tools/trit/build.sh && sh tools/trit/test.sh`.
-Proof: `lean tools/trit/proof/TritSignal.lean`. Namespace `TritBin` mirrors trit.om function by
+Historical Lean 4 replay proof: `lean tools/trit/proof/TritSignal.lean` (new proofs use Evidentia OMEV02). Namespace `TritBin` mirrors trit.om function by
 function; `sh tools/trit/proof/difftest.sh` (python3 + lean) runs it with `#eval` against the binary
 on generated fixture dirs and requires identical stdout, stderr and exit status. The fixtures include codebook-signed lines
 (valid, tampered, wrong key/id, replayed, stale counter files) and unsigned STOP lines.
@@ -88,8 +88,8 @@ usage savings are claimed.
 `python3 tools/trit/test-daily.py` is an external verification oracle. It signs
 fixtures independently with Python's HMAC and checks exact output, exits, tokens,
 silent consumption, legacy behavior and invalid requests. It is not a runtime
-dependency. Existing Lean/differential proofs cover the legacy interface only;
-the new entry points are host-tested, not claimed source-proved.
+dependency. Existing historical Lean/differential proofs cover the legacy interface only;
+the new entry points are host-tested, not claimed source-proved (new proofs use Evidentia OMEV02).
 
 Mutation work directories must be fresh. A supplied existing `W` is refused and
 left intact; gate runs keep separate output directories so earlier failures survive.

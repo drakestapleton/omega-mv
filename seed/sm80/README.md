@@ -58,8 +58,7 @@ harness compiles the NAK files of the Mesa clone at `02f13375` (clean) through a
 its only crate from crates.io is `rustc-hash` 2.1.3 (`Cargo.lock`). Rebuilt from these files on 2026-10-30
 (rustc 1.98.1, `cargo build --offline --locked -p nakref`), it writes `edges`, `cases`, `vecadd` and `sched` for
 sm_80 byte-identical to `vectors/` (`SHA256SUMS`, `sched80.tsv`). `gate80.sh` needs none of this: it reads the
-committed vectors. Whether the harness should live in this repo is open. It is Rust, and seed referees are .om
-or the existing C precedent (`seed/sm121/sm121list.c`).
+committed vectors. Keeping the Rust harness in this repo is not planned; seed referees are pure `.om` (the legacy `seed/sm121/sm121list.c` C precedent has been retired).
 
 The same oracle shows that NAK's bytes for all 124,066 instructions, and for the vector add, are identical at
 sm_80, 86, 87 and 89. sm_90 (Hopper) differs: NAK changes float atomics and other forms from sm_90 on
@@ -118,5 +117,5 @@ branches farther would exceed `asm2`'s 8 MiB output.
 
 Nothing here has been on an sm_80/86/87/89 GPU. To qualify it, one of these is needed: an A100 (sm_80); an
 RTX 30xx or A-series workstation card such as an A5000 (sm_86); a Jetson Orin (sm_87); or an L4, L40 or RTX
-40xx (sm_89). It also needs a launcher for that chip: CUDA++'s runtime builds sm_121 launch descriptors
-(QMD 5.0), and Ampere and Ada use QMD 3.0.
+40xx (sm_89). It also needs a launcher for that chip: the retired CUDApp runtime built sm_121 launch descriptors
+(QMD 5.0), whereas Ampere and Ada use QMD 3.0. Pure-`.om` GPU launch code now lives in `gpu/`.

@@ -1,6 +1,47 @@
 # seed/: a compiler chain born from nothing
 
-## Current qualification dependencies
+## Current State (HEAD `97891cb36`, Rung-6 unified `omc` M1-M6)
+
+Rung-6 unified `omc` M1-M6 is shipped (`seed/omc/uni/`, `seed/rv64/`, receipts in `docs/evidence/omc-uni-m1-20261218/` through `docs/evidence/omc-uni-m6-20261218/`). First-party code is 100% pure seeded `.om`; legacy handwritten C and CUDA++ are retired archive. New formal proofs use Evidentia `OMEV02` (historical Lean 4 artifacts are preserved for replay only). Canonical forge: `https://interplane.io/drakestapleton/omega-mv`.
+
+| Artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `seed/out/omc` (AArch64 Linux static ELF64) | 2,463,124 | `7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7` |
+| `seed/out/omc-macos` (Apple Silicon Mach-O) | 2,576,032 | `6bd89bf668eedaaa854965cb4dbae398a7cea462f089da1397a1675fab6b7cf4` |
+| `seed/out/omc-x86_64` (x86-64 Linux static ELF64) | 5,118,359 | `8c1be04509e56faf54863b5a6c2f2663c5ad8dfce3b0b91f9682349a877a30f8` |
+| `seed/omc/omc.om` (frozen Rung-5 core, 37,839 lines) | 769,774 | `2da855ad72af473b2ea1ccdf040545e2bcfb2674a096cf07a7b44e342722f6b4` |
+| `seed/rung4/om4.bin` | 16,200 | `69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77` |
+
+Compiler verification runs all **11 stages** of `seed/omc/verify-compiler.sh` (`[1/11]` corpus, `[2/11]` differential, `[3/11]` encoding, `[4/11]` compiler suites, `[5/11]` AIEN Crucible, `[6/11]..[11/11]` `gate-uni-m1.sh`..`gate-uni-m6.sh`).
+
+### Additional subdirectories under `seed/` (beyond the core Rung 0-5 ladder)
+
+| Subdirectory | Role |
+|---|---|
+| `seed/a64efi/` | AArch64 UEFI (`target a64efi`) support |
+| `seed/agent/` | Pure-`.om` `omagent` coding agent harness |
+| `seed/authority/` | Pure-`.om` authority, delegation, reuse, store, lock, and dispatch modules |
+| `seed/ddc/` | Diverse Double Compilation (`#650`) and branch displacement (`#669`) gates |
+| `seed/effects/` | Source-derived capability manifests and seccomp BPF generator |
+| `seed/equiv/` | Exhaustive OSC IR v1 scalar equivalence checker (`irequiv.om`) |
+| `seed/explain/` | Human-readable compiler error explainer (`explain.om`) |
+| `seed/helix/` | Proof-Carrying Evolutionary Helix (4-strand BFT braid, DDC mesh, `proof_dna`, `ollm_factory`, Hive Shield) |
+| `seed/json/` | Strict RFC 8259 JSON reader/writer (`json.om`, `jsonw.om`, `jsonf.om`) |
+| `seed/kflow/` | KernelFlow host encode/verify/package/emulate conductor (`kflow.om`, `kemu.om`, `kpack.om`) |
+| `seed/macos/` | Apple Silicon Mach-O (`target a64macos`) support |
+| `seed/modules/` | Module composition checks (`rm6`, `tests`) |
+| `seed/nki/` | OSC IR to AWS Trainium/Inferentia NKI emitter (`irnki.om`) |
+| `seed/node/` | Omega Node shared-memory transport, supervision, scheduling, journal, and release |
+| `seed/omc/uni/` | Rung-6 unified `omc` M1-M6 composition units (`omc-uni.units`, `uni_*.om`, `omc_compose.om`) |
+| `seed/oxir/` | Omega X `OXIR v1` hypergraph IR and `OMWT0002` spec |
+| `seed/physics0/` | Pure-`.om` PD0 deterministic stream primitives |
+| `seed/rv64/` | Pure-`.om` RISC-V RV64 backend and simulator (`rv64_lib.om`, `rv64_sim.om`) |
+| `seed/sm80/` | Ampere/Ada (`sm_80`/`86`/`87`/`89`) instruction table for `asm2` |
+| `seed/stablehlo/` | OSC IR to StableHLO MLIR emitter (`irstablehlo.om`) |
+| `seed/substrate/` | Six-Shield Zero-Trust Substrate suite (`m1_authorship/`..`m6_open_rtl_quorum/`) |
+| `seed/tensix/` | Tenstorrent Tensix RV32IM emitter (`irrv32.om`) and `asm2` table |
+
+## Historical qualification dependencies (Rung 0-5 snapshots below)
 
 The seed ladder itself builds without C. The broader Linux Arm host gate uses independent comparison tools.
 `make OUT_DIR=build build/omegese/omegese build/omega_emit/omega_emit build/checker2/checker2`
@@ -44,9 +85,9 @@ To rebuild omc from the 408-byte seed on your own AArch64 Linux machine and chec
 published hashes without touching tracked files, run `sh seed/challenge/run.sh`
 (see [the seed-chain bootstrap challenge](challenge/CHALLENGE.md)).
 
-At commit `e5b32567` (2026-10-27) the compiler source `omc/omc.om` is 12,040 lines and 208,168 bytes
-(sha256 `7703da00055fc0c7a91fcae43071df76a3f277dbe867cb284a3bdff3bedb7e1b`), and `out/omc` is
-325,524 bytes. The line, function and byte counts given in each rung section below were recorded when
+Historical snapshot at commit `e5b32567` (2026-10-27): the compiler source `omc/omc.om` was 12,040 lines and 208,168 bytes
+(sha256 `7703da00055fc0c7a91fcae43071df76a3f277dbe867cb284a3bdff3bedb7e1b`), and `out/omc` was
+325,524 bytes. See "Current State" at the top for live HEAD sizes and hashes. The line, function and byte counts given in each rung section below were recorded when
 that rung landed and are not current sizes.
 
 Think of it as a ladder. Each rung is a small program, written in the language the rung below understands,
@@ -59,7 +100,7 @@ it came from.
 
 ## Rung 0: seed-0 (done)
 
-- `rung0/seed0.hex`: the whole program, written by hand as 102 lines of 8 hex digits: 30 lines are the
+- `rung0/seed0.hex`: the whole program, written by hand as 102 hex-word lines (121 lines total including headers, comments, and blanks): 30 lines are the
   file header Linux needs to start a program (each field explained on its line), 72 are machine
   instructions (each one named, with its manual section).
 - What it does: reads text, turns every 8 hex digits into one 32-bit word, writes the words out. It skips
@@ -141,8 +182,8 @@ it came from.
     0 disagreements (`rung3/om3.audit`); five planted mistakes in the text are each caught;
   - the 10 public practice tasks, 80 test inputs in all, 9 of them ending in an error stop: the functions
     om3 makes give exactly the same result as the C path (`omegese emit`, `omega_emit`, the C back end),
-    down to the raw 64-bit register, and the same as each task's expected answers. The same runner
-    (`check/runner.c`, a referee) calls both;
+    down to the raw 64-bit register, and the same as each task's expected answers. At landing, a reference runner
+    (`check/runner.c`, since retired from the tree) called both;
   - every word om3 made is a real instruction; om3 refuses 14 broken or out-of-subset programs, each
     with its own error number.
 - Words of machine code per task (counts only, no timing; `evidence/SEED-0/rung3/words.tsv`):
@@ -167,7 +208,7 @@ it came from.
 ## Rung 4: om4, the systems words a compiler needs (done)
 
 - `rung4/om4.s`: om3 grown, feature by feature, into a translator that can build a real program. It is
-  about 4,000 lines in asm2's language, built by asm2 (14,224 bytes, `rung4/om4.bin`); `rung4/table4.s2`
+  about 4,000 lines in asm2's language, built by asm2 (14,224 bytes at historical Rung 4/v2; current `rung4/om4.bin` is 16,200 bytes after later updates); `rung4/table4.s2`
   adds 3 instruction lines for om4's own use, each naming its manual section; `rung4/mk4.sh` writes the
   file's own size into its header (asm2 cannot add up sizes).
 - Function table: 4096 entries of 128 bytes at 0x19f0000, past the call records, so om4 holds the same
@@ -273,8 +314,8 @@ it came from.
   words) on its output, with the file header laid out by hand and no linker. 3,212 lines, 125 functions.
   `omc/genkw.awk` once wrote the keyword chain into `omc.om`; the committed `omc.om` is the source,
   and the generator now lists every keyword (including host words 100-134) and packs 64-bit words
-  exactly with decimal string arithmetic (verified against the chain: 0 mismatches).
-  and the seed path does not run awk.
+  exactly with decimal string arithmetic (verified against the chain: 0 mismatches);
+  the seed path does not run awk.
 - It is meant to do exactly what om4 does, word for word: the same machine words, the same error
   numbers, on the same line. That is on purpose: om4 then becomes a strict referee for omc, because any
   difference at all is a mistake. It is checked on every input listed below, not on every possible one.
@@ -347,7 +388,7 @@ it came from.
 - Limits, said plainly: omc has om4's limits, because it copies om4 (names up to 8 characters, 16
   registers per function, values nested up to 1,024 deep, 8 MiB of input).
 
-## Rung R6, first piece: structs (done for the language; GPU words still open)
+## Rung R6, first piece: structs (historical checkpoint; GPU words later shipped in `seed/kflow/`, `seed/sm121/irsm121.om`, `gpu/tile/`, and Rung-6 `omc-uni` M5-M6)
 
 om4 does not learn structs. It remains the parent that rebuilds omc, and omc.om does not use the new
 words, so the two parents still build the same compiler. A struct program is a stack of 8-byte cells,
@@ -407,9 +448,8 @@ of the same compiler: `seed/omc/omc.om`, 5,395 lines and 209 functions, sha256
 - `seed/omc/gate-ir.sh` passes: 10/10 dev programs are byte-identical to the C-built `omegese` +
   `omega_emit` oracle, `checker2` ACCEPTs every unit, and the mul-to-add mutant differs. The C tools
   are referees only.
-- IR mode is still one function and scalar values. It refuses `struct`, the native host words and
-  `break` with error 3, because none has an IR lowering yet. Multifunction IR, struct IR and refusal
-  hardening remain open.
+- IR mode at this R8 checkpoint was one function and scalar values. It refused `struct`, the native host words and
+  `break` with error 3. (Multifunction calls landed at R41, `break` at R45, and binary/operand/type checks at R47-R49; `struct` stays excluded by OSC-1.)
 - `seed/host/check.sh` runs gate-ir only when the three oracle binaries exist, and prints `SKIP`
   with the build command otherwise; the compiler itself still needs no C tool.
 
@@ -1096,10 +1136,7 @@ The latter compiles a seeded exact-once source mutator, rejects an absent mutati
 and requires detection of FMSUB, unfused multiply/add, discarded decimal remainder and
 ties-down mutants. `seed/host/check.sh` includes both gates.
 
-This is an additive candidate profile, not a production compiler-pin refresh. Per integration
-ownership, the bridge's e5b32567 profile and active generated-unit/gate pins remain frozen.
-Adoption requires a separately authorized batch reseed, generated-unit regeneration and
-full pin refresh; this draft must not be treated as installed or independently merge-ready.
+This section records the historical additive candidate profile at the time `fma` was drafted (the bridge's `e5b32567` profile was then frozen). See "Current State" at the top for live HEAD `97891cb36` and `seed/out/omc` `7b9a7240...`.
 
 ## How the checks stay honest
 
@@ -1107,10 +1144,10 @@ full pin refresh; this draft must not be treated as installed or independently m
   decoder/encoder with `out/omc`, after checking `out/omc.sha256` and logging the compiler hash;
   rungs 1 and 2 reuse it. No C compiler is needed for these gates. The Omega oracle now shares
   ancestry with the chain it checks; GNU objdump remains the independent second decoder. The retained
-  C references are labelled ORACLE for these seed gates only; the two src/ implementations remain
-  active first-party C code in other targets. None of these checks writes a byte of any rung.
+  C references are labelled ORACLE for these historical seed gates only; first-party code in this repository
+  is now pure seeded `.om`. None of these checks writes a byte of any rung.
   Generated parity inputs are `omc/tests/a64-decode-cases.om` and `a64-encode-edge-cases.om`.
-- `check/audit2.sh` (GNU objdump) and `check/runner.c` (built with the C compiler) are reference checks
+- `check/audit2.sh` (GNU objdump) and the historical `check/runner.c` (since retired from the tree) were reference checks
   for rungs 3 and 5 in the same way: one reads every instruction back, the other calls the functions
   both paths made and compares the answers. Neither writes a byte of any rung.
 - `evidence/SEED-0/rung3-worksheet.sh` and `rung5-worksheet.sh` are the arithmetic behind the keyword

@@ -1,12 +1,12 @@
-# `omega-ca` — Lean-4-Proven Bit-Reversible Lossless Cellular Automaton (`OMCA01`)
+# `omega-ca`: Lean-4-Proven Bit-Reversible Lossless Cellular Automaton (`OMCA01`)
 
 ## Plain-English Overview
 
-Most computer simulations are **one-way streets**. When a standard simulation overwrites grid cells or drops carries, information is destroyed — by Rolf Landauer's principle, erasing a single bit irreversibly dissipates at least $k_B T \ln 2$ of heat and makes it impossible to recover the exact starting grid from the final state alone.
+Most computer simulations are **one-way streets**. When a standard simulation overwrites grid cells or drops carries, information is destroyed: by Rolf Landauer's principle, erasing a single bit irreversibly dissipates at least $k_B T \ln 2$ of heat and makes it impossible to recover the exact starting grid from the final state alone.
 
-**`omega-ca` works like a frictionless billiard-ball table.** Every two-by-two block of cells follows the reversible **Margolus Billiard-Ball Model (BBM)**: isolated balls keep moving cleanly along their diagonals, two balls colliding head-on bounce apart at 90 degrees, and every particle present at step `0` is still present at step `T` — nothing is ever created, merged, or erased. Because the local `2×2` rule is a strict mathematical bijection (`invBlock (fwdBlock x) = x`), you can run a lattice forward `T` generations, save the `OMCA01` checkpoint, run it backward `T` generations, and get back the **exact byte-identical starting lattice** (`0-byte diff`, matching `SHA-256`).
+**`omega-ca` works like a frictionless billiard-ball table.** Every two-by-two block of cells follows the reversible **Margolus Billiard-Ball Model (BBM)**: isolated balls keep moving cleanly along their diagonals, two balls colliding head-on bounce apart at 90 degrees, and every particle present at step `0` is still present at step `T`: nothing is ever created, merged, or erased. Because the local `2×2` rule is a strict mathematical bijection (`invBlock (fwdBlock x) = x`), you can run a lattice forward `T` generations, save the `OMCA01` checkpoint, run it backward `T` generations, and get back the **exact byte-identical starting lattice** (`0-byte diff`, matching `SHA-256`).
 
-No C, Python, Rust, or `gcc` is used anywhere in the stack: the IR emitter, the `@ng opt` + `@ng a64` static worker binary, the multi-core coordinator, and the self-test gate are written in 100% pure seeded `.om` and cross-checked by machine-verified theorems in Lean 4.
+No C, Python, Rust, or `gcc` is used anywhere in the stack: the IR emitter, the `@ng opt` + `@ng a64` static worker binary, the multi-core coordinator, and the self-test gate are written in 100% pure seeded `.om` and cross-checked by historical machine-verified Lean 4 theorems (new proofs in `omega-mv` use Evidentia `OMEV02`).
 
 ## Lossy Simulations vs. `OMCA01` Reversible Compute
 
@@ -40,11 +40,11 @@ Distinct fail-closed exit codes: `61` popcount conservation violation, `62` reve
 
 ## Files in This Slice
 
-- [`apps/omega-ca/emit_ca_ir.om`](emit_ca_ir.om) — Pure OM-2 generator emitting binary ΩIR (`OSC1IR` v9, `omega.ng.ir.v1`) for the static `ca_worker` binary, with explicit constant-bound guards unlocking `@ng opt` BCE (`bce=39`) and loop rotation (`rotated=20`), compiled to static AArch64 ELF via `@ng a64`.
-- [`apps/omega-ca/ca_engine.om`](ca_engine.om) — Pure OM-2 coordinator (`init`, `inspect`, `evolve`, `reverse`, `verify`, `selftest`, `bench`), implementing both a cell-by-cell scalar OM-2 BBM oracle and a pinned Grace worker pool (`pipefds` + `fork` + `dupfd` + `cpuset` + `execprog` + `waitpid`).
-- [`apps/omega-ca/gate_ca.om`](gate_ca.om) — Standalone pure OM-2 verification gate checking 2× deterministic builds, `ngcheck`, `@ng opt-count`, `PT_DYNAMIC == 0`, positive collider `T=64`/`T=128` round-trips, `scalar == W=1 == W=10 == W=20` `0-byte diff`, and 9 fault-injection/negative controls (`exit 61..69`).
-- [`seed/helix/proofs/CaReversibleSoundness.lean`](../../seed/helix/proofs/CaReversibleSoundness.lean) — Lean 4.36.0 machine-checked proofs (`0` warnings, `0` `sorry`, standard axioms only).
-- [`evidence/WAVE4-REVERSIBLE-CA-20261127/RECEIPT.txt`](../../evidence/WAVE4-REVERSIBLE-CA-20261127/RECEIPT.txt) & [`SHA256SUMS.txt`](../../evidence/WAVE4-REVERSIBLE-CA-20261127/SHA256SUMS.txt) — Immutable verification receipt and SHA-256 manifest.
+- [`apps/omega-ca/emit_ca_ir.om`](emit_ca_ir.om): Pure OM-2 generator emitting binary ΩIR (`OSC1IR` v9, `omega.ng.ir.v1`) for the static `ca_worker` binary, with explicit constant-bound guards unlocking `@ng opt` BCE (`bce=39`) and loop rotation (`rotated=20`), compiled to static AArch64 ELF via `@ng a64`.
+- [`apps/omega-ca/ca_engine.om`](ca_engine.om): Pure OM-2 coordinator (`init`, `inspect`, `evolve`, `reverse`, `verify`, `selftest`, `bench`), implementing both a cell-by-cell scalar OM-2 BBM oracle and a pinned Grace worker pool (`pipefds` + `fork` + `dupfd` + `cpuset` + `execprog` + `waitpid`).
+- [`apps/omega-ca/gate_ca.om`](gate_ca.om): Standalone pure OM-2 verification gate checking 2× deterministic builds, `ngcheck`, `@ng opt-count`, `PT_DYNAMIC == 0`, positive collider `T=64`/`T=128` round-trips, `scalar == W=1 == W=10 == W=20` `0-byte diff`, and 9 fault-injection/negative controls (`exit 61..69`).
+- [`seed/helix/proofs/CaReversibleSoundness.lean`](../../seed/helix/proofs/CaReversibleSoundness.lean): Lean 4.36.0 machine-checked proofs (`0` warnings, `0` `sorry`, standard axioms only).
+- [`evidence/WAVE4-REVERSIBLE-CA-20261127/RECEIPT.txt`](../../evidence/WAVE4-REVERSIBLE-CA-20261127/RECEIPT.txt) & [`SHA256SUMS.txt`](../../evidence/WAVE4-REVERSIBLE-CA-20261127/SHA256SUMS.txt): Immutable verification receipt and SHA-256 manifest.
 
 ## Lean 4 Verification Scope
 
@@ -85,6 +85,6 @@ mkdir -p /tmp/ca-gate && ./gate_ca --omc seed/out/omc --ng ./ng --ngcheck ./ngch
 ## Honest Scope & Limits
 
 - **Qualification status**: `HOST-VERIFIED` on DGX Spark AArch64 Grace Linux (`10× Cortex-X925 @ 3900 MHz` + `10× Cortex-A725 @ 2808 MHz`) and `LEAN-VERIFIED` on `Lean 4.36.0` (`-DwarningAsError=true`).
-- **Physical GB10 GPU**: `NOT_RUN` — this slice runs purely on the AArch64 Grace CPU and worker pool (`ca_worker` emits AArch64 ELF via `@ng a64`; it does not open `/dev/nvidia*`).
+- **Physical GB10 GPU**: `NOT_RUN`: this slice runs purely on the AArch64 Grace CPU and worker pool (`ca_worker` emits AArch64 ELF via `@ng a64`; it does not open `/dev/nvidia*`).
 - **Physical thermodynamics**: "zero Landauer erasure" describes the **logical transition function** (`fwdBlock` is bijective and preserves `popcount` and state entropy); physical CMOS switching in the CPU still dissipates real circuit energy.
 - **Dimension constraints**: Margolus `2×2` neighborhood partitioning requires even dimensions (`width % 2 == 0`, `height % 2 == 0`), SWAR bit-packing requires `width` in multiples of `64` (`64..4096`), and single-worker static buffers cap `words <= 65536` (`512 KiB` per lattice).

@@ -4,9 +4,9 @@
 
 ## Plain-English Overview
 
-Think of `proof_dna.om` like an **immune system for safety rules**. Instead of waiting for someone to spot a bug manually, a built-in fuzzer ("Mutagen") keeps trying weird inputs—off-by-one power readings, missing memory-fence barriers, malformed network packets, and stale GPU stalls.
+Think of `proof_dna.om` like an **immune system for safety rules**. Instead of waiting for someone to spot a bug manually, a built-in fuzzer ("Mutagen") keeps trying weird inputs: off-by-one power readings, missing memory-fence barriers, malformed network packets, and stale GPU stalls.
 
-Whenever it finds a tricky input that slips past or hits a safety limit, four independent judges (`Monk | Predator | Trickster | Ascetic`) check it, a strict veto rule checks nothing dangerous is allowed through, and the engine replays the exact input to prove the bug is real. Only then does it save a tamper-evident, Ed25519-signed **Antibody** record (`OMDNA1`) into a ledger that can only grow—never shrink or forget. Every future build replays every saved Antibody at startup, so a fixed loophole can never silently come back.
+Whenever it finds a tricky input that slips past or hits a safety limit, four independent judges (`Monk | Predator | Trickster | Ascetic`) check it, a strict veto rule checks nothing dangerous is allowed through, and the engine replays the exact input to prove the bug is real. Only then does it save a tamper-evident, Ed25519-signed **Antibody** record (`OMDNA1`) into a ledger that can only grow and never shrink or forget. Every future build replays every saved Antibody at startup, so a fixed loophole can never silently come back.
 
 | Aspect | Static Single-Pass Gate | `OMDNA1` Proof-DNA Evolution |
 | :--- | :--- | :--- |
@@ -53,15 +53,17 @@ chmod +x /tmp/gate_proof_dna
 ```
 
 CLI commands on `/tmp/proof_dna`:
-- `seed-init <out.omdna>` — generate the deterministic 5-antibody initial corpus (`1,408 B`).
-- `verify-corpus <in.omdna> [min_ratchet]` — verify magic, bounds, SHA-256 hash chain, RFC 8032 Ed25519 signatures, and positive healthy-workload controls.
-- `replay <in.omdna> [mutant_mask]` — replay every antibody (exit `109` if any attack slips through or a positive control breaks).
-- `check-ratchet <old.omdna> <new.omdna>` — enforce monotonic growth and byte-identical verified record prefix.
-- `evolve <in.omdna> <out.omdna> [rounds] [rng_seed] [bft_fault_mask] [veto_mask]` — run Mutagen + 3-of-4 BFT + Safety Veto + replay + Ed25519 crystallization (`hw_writes=0`).
+- `seed-init <out.omdna>` - generate the deterministic 5-antibody initial corpus (`1,408 B`).
+- `verify-corpus <in.omdna> [min_ratchet]` - verify magic, bounds, SHA-256 hash chain, RFC 8032 Ed25519 signatures, and positive healthy-workload controls.
+- `replay <in.omdna> [mutant_mask]` - replay every antibody (exit `109` if any attack slips through or a positive control breaks).
+- `check-ratchet <old.omdna> <new.omdna>` - enforce monotonic growth and byte-identical verified record prefix.
+- `evolve <in.omdna> <out.omdna> [rounds] [rng_seed] [bft_fault_mask] [veto_mask]` - run Mutagen + 3-of-4 BFT + Safety Veto + replay + Ed25519 crystallization (`hw_writes=0`).
 
 Refusal exit codes: `101` IO, `102` format/magic/bounds, `103` Ed25519/hash-chain tamper, `104` BFT `< 3`-of-`4` quorum, `105` 1-of-K Safety Veto override attempt, `106` monotonic ratchet violation, `107` non-reproducible/bogus injection, `108` bad CLI args, `109` verifier regression/mutant caught.
 
-## Formal Lean 4.36.0 Verification
+## Historical Lean 4.36.0 Replay Verification
+
+> Historical replay only. New formal proofs in this repository use **Evidentia `OMEV02`** (`.evp` / `.omev2`).
 
 `seed/helix/proofs/ProofDnaSoundness.lean` proves overflow-safe `u64` BFT quorum bounds (`4 >= 3(1) + 1`), 1-of-K Safety Veto non-bypassability, Ed25519 + SHA-256 signature binding before admission, monotonic antibody-set ratchet preservation across `evolveTrace`, regression detection (`weakened_mutant_detected`), and 8 concrete `decide` positive/negative controls (`0` warnings, `0` `sorry`, standard axioms only):
 

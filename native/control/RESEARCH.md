@@ -139,7 +139,7 @@ permissions. The Om delegation predicate includes no such escalation input.
 ## What the review does not establish
 
 None of the inspected material supplies evidence of a faster CUDA-free GB10
-execution path or a qualified replacement for the existing CUDApp backend.
+execution path or a qualified replacement for the (now-retired) CUDApp backend.
 No performance, training-quality or recursive-self-improvement gain is claimed
 for these Om contracts. Their benefit is precise, testable refusal and recovery
 behavior at existing integration boundaries.

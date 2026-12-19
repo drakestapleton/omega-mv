@@ -1,7 +1,7 @@
 # om/tls and seed/net: threat model
 
-Written for the outside security audit (branch `audit/tls-outside-review`, base omega-mv main
-`705c0f01`, omc `189ada82`). Facts here are what the code does at that revision; levels are
+Written for the outside security audit (historical branch `audit/tls-outside-review`, base omega-mv main
+`705c0f01`, historical omc `189ada82`; current `seed/out/omc` is `7b9a7240...`). Facts here are what the code does at that revision; levels are
 IMPLEMENTED (code exists), EXERCISED (a test ran on the Spark host), MEASURED (numbers from a run),
 never QUALIFIED (no third-party or hardware qualification exists).
 

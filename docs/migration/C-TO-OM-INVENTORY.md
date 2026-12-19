@@ -58,6 +58,10 @@ Updated 2026-11-27 (Stage 2 Host-GPU Zero-C Closure Wave 1): audited all 20 `HOS
 
 Updated 2026-11-27 (Stage 2 Host-GPU Zero-C Closure Wave 2): migrated `gpu/driver/tests/q38_sass_parity.sh` off broken `cc` C-link onto 100% pure seeded-OM differential parity (`cg_dec` + `bw_alloc` + `bw_enc_sm121` + `gpu/nvidia/om/encoder/bw_enc_sm121.om` + `monk_check.om` 5x `2x`-det + 7/7 `MONK PASS` + `12`/`17` red controls, verified on Spark & MacBook); audited all 3 `KEEP_CHIP_SCRIPT` entries (`tests/gpu_fp8_slots_test.c`, `tests/gpu_q38_graph_test.c`, `tests/test_omega_numeric_transc_gb10.c`), preserving all 3 `.c` files only for NVRM `--chip` scripts/manifests while cutting over all non-protected `Makefile` host targets (`test-gpu-fp8-slots`, `test-gpu-q38-graph-host`, `test-numeric-transc-gb10-host`, `test-numeric-transc-gb10-mutants`) to pure seeded OM-2 (`tests/test_omega_numeric_transc_gb10.om` + strengthened `[S6]`/`[S8]`/`[S9]` host+mutant gates in `tests/gpu_om/gate_gpu_stage2_host.om`); fixed latent `trap 3` OOB read in `src/omega_numeric_transc.om` (`tr_erfcx_eval2`); retired 1 verified zero-caller orphaned C/H helper (`tests/numeric_native/m16_native.h`, bringing tracked C/H count from **686** to **685** = `487 .c + 198 .h`).
 
+## Historical Snapshot (2026-10-24, `d863780e`)
+
+> **Superseded:** The sections below are the original 2026-10-24 triage snapshot preserved for audit history. See the Final Closure Update at the top of this file for the current zero-handwritten-C/Rust state (`HEAD 97891cb36`: `7,328 .om`, `237 .c`, `37 .h`, with `3 .c` + `4 .h` in `src/`).
+
 This is an inventory and cutover backlog, **not a retirement or deployment claim**. The main tree contains **674 `.c` + 331 `.h` = 1,005 tracked paths**, and no tracked `.om`. Candidate branches already contain seeded Om; main alone does not describe the whole programme. Counts cover this repository, not external PHYSICS/NVIDIA dependencies, other extensions, assembly or shell/Python automation.
 
 ## Role triage

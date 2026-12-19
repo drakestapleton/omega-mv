@@ -1,6 +1,8 @@
 # GB10 CPU PMU attribution probe (R15 clarification C1, item 8)
 
-`pmu_probe.c` opens six events per task with `inherit = 1` on both CPU PMUs
+> Historical note: `pmu_probe.c` was retired and is no longer present in this directory; this file preserves the recorded 2026-09-28 Spark measurement.
+
+`pmu_probe.c` (historical, removed from tree) opened six events per task with `inherit = 1` on both CPU PMUs
 (type 10 = Cortex-A725, type 11 = Cortex-X925), then a thread created after
 the counters runs a fixed loop on cpu 1 (A725) and the same loop on cpu 6
 (X925). It changes no machine setting. It was run once as root on

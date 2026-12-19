@@ -1,9 +1,10 @@
-# DOCTRINE: OMEGA — The Sovereign Semantic Substrate
+# DOCTRINE: OMEGA, The Sovereign Semantic Substrate
 
 ```text
 Status:       RATIFIED FOR MILESTONE 4 (OMEGA_SEMANTICS)
 Lineage:      SILICON -> ATLAS (M1) -> PHYSICS (M2/M3) -> OMEGA (M4+) -> AIEN
 Responsibility: Sovereign Semantic Meaning, Graph Invariants, and Content-Addressed Identity
+Proof Engine: Evidentia OMEV02 (.evp / .omev2) for new proofs; historical Lean 4 replay preserved
 ```
 
 ---
@@ -29,7 +30,7 @@ SILICON / UNAVOIDABLE FIRMWARE
       SEMANTIC MEANING
              ↓
             AIEN
-       NOT YET BUILT
+     HIGHER LAYERS (ACTIVE)
 ```
 
 ```text

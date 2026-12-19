@@ -2,7 +2,7 @@
 
 Think of boolean satisfiability like checking a huge wiring puzzle or Sudoku: **finding** a solution (`SAT`) or a proof that no solution exists (`UNSAT`) takes smart search with backtracking, while **checking** the finished answer uses a completely separate, simpler rulebook.
 
-`omega-sat` splits those two jobs into two completely separate pure `.om` programs with **zero shared solver code**, backed by a **Lean 4.36.0** machine-checked soundness proof:
+`omega-sat` splits those two jobs into two completely separate pure `.om` programs with **zero shared solver code**, backed by a historical **Lean 4.36.0** machine-checked soundness proof (new proofs in `omega-mv` use Evidentia `OMEV02`):
 
 - If a solver claims **SAT**, it hands back a concrete true/false assignment (`OMSAT1`) and the separate checker evaluates every original clause directly.
 - If a solver claims **UNSAT**, it hands back a step-by-step elimination trail (`OMDR01` RUP/DRAT/LRAT proof) ending in the empty contradiction `[]`, and the separate checker replays every inference independently against the original formula.
@@ -20,7 +20,7 @@ Think of boolean satisfiability like checking a huge wiring puzzle or Sudoku: **
 
 - **Status:** `HOST-VERIFIED` (DGX Spark AArch64 Linux static ELF64 + MacBook Apple Silicon Mach-O ARM64) and `LEAN-VERIFIED` (`Lean 4.36.0` with `-DwarningAsError=true`).
 - **What is NOT built / NOT run here:** No physical GB10 GPU kernels run here (`GPU = NOT_RUN`, `hw_writes = 0`). No `.c`, `.h`, `.py`, `.rs`, or `gcc` code is added or invoked.
-- **Pinned compiler:** Built cleanly from stdin with `seed/out/omc` (`85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`).
+- **Historical compiler pin:** Originally built cleanly from stdin with historical `seed/out/omc` snapshot (`85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`; verify current HEAD against `seed/out/omc.sha256`).
 
 ## Binary Containers & Fail-Closed Exit Codes
 

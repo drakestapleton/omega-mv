@@ -1,4 +1,6 @@
-# `seed/ng/physics`: Sovereign Intelligence 2.0 Stage 3 — Physics-Typed Computing
+# `seed/ng/physics`: Sovereign Intelligence 2.0 Stage 3 - Physics-Typed Computing
+
+> **Policy & Pin Note:** Historical Lean 4 proof replay (`PhysicsDispatch.lean`) and historical `omc` pin (`85b84c6d...`; current Rung-6 M6 `seed/out/omc` is `7b9a7240...`). New formal proofs use **Evidentia `OMEV02`** (`.evp` / `.omev2`).
 
 Pure seeded OM-2 Pareto Realization Bank and Real-Time Physics Dispatch Solver connecting [`apps/omega-wattd/watt_cbf.om`](../../../apps/omega-wattd/watt_cbf.om) (linked unchanged), ΩIR v2 function contracts ([`seed/ng/IR.md`](../IR.md) §16), and [`seed/ng/target/fabric.om`](../target/fabric.om) (`fabHotSwap`), backed by the standalone machine-checked Lean 4 safety proof [`seed/helix/proofs/PhysicsDispatch.lean`](../../helix/proofs/PhysicsDispatch.lean).
 
@@ -15,18 +17,18 @@ Pure seeded OM-2 Pareto Realization Bank and Real-Time Physics Dispatch Solver c
 
 ## Files
 
-- [`pareto_bank.om`](pareto_bank.om) — Multi-precision Pareto realization bank per `SEMANTIC_ID` (`FP64`, `FP32`, `BF16`, `FP8`, `NVFP4`, `CPU_X925`, `CPU_A725`, `SM121`, `ARBORIS_SHORTCUT`) with `(target_tid, precision_id, est_power_mw, est_latency_us, est_joules_uj, proven_err_bound, proof_mask)` and strict `proof_mask == 7` admission.
-- [`phys_solver.om`](phys_solver.om) — Real-time physics dispatch solver, live 28-byte ΩIR v2 wire contract parser (`IR.md` §16.1), `watt_cbf.om` thermal/power envelope integration, direct `fabHotSwap` dispatch wiring, `TuringYield_J` & structured `ALARM_DEADLINE_SLIP` telemetry, and additive/Lipschitz sequential call-chain error-composition tracker.
-- [`gate_physics.om`](gate_physics.om) — Standalone 10-check pure-OM-2 verification gate (10 negative controls) covering `60°C -> 84°C` thermal ramp dynamic precision scaling over a `16.6 ms` frame budget, Trap-14 `90 W` clamping and refusal, `@err` inviolability, `@hard_deadline` fail-closed vs. soft `ALARM_DEADLINE_SLIP`, sequential chain error composition & overflow refusal, ΩIR v2 binary contract parsing, over-temperature fail-closed guards, `@power` cap + `ARBORIS_SHORTCUT`, and `hw_writes == 0`.
-- [`../../helix/proofs/PhysicsDispatch.lean`](../../helix/proofs/PhysicsDispatch.lean) — Standalone Lean 4 proof (`0 sorry`, 0 warnings, zero Mathlib dependency, standard axioms only) proving `admitted_respects_wattcbf`, `admitted_respects_err_bound`, `hard_deadline_fail_closed`, `hard_deadline_miss_exact`, `soft_deadline_slip_never_silent`, `admitted_is_min_latency_among_safe`, `unproved_never_admitted`, `chain_error_composition_sound`, `chain_overflow_refused`, and 6 concrete non-vacuity negative-control witnesses.
+- [`pareto_bank.om`](pareto_bank.om) - Multi-precision Pareto realization bank per `SEMANTIC_ID` (`FP64`, `FP32`, `BF16`, `FP8`, `NVFP4`, `CPU_X925`, `CPU_A725`, `SM121`, `ARBORIS_SHORTCUT`) with `(target_tid, precision_id, est_power_mw, est_latency_us, est_joules_uj, proven_err_bound, proof_mask)` and strict `proof_mask == 7` admission.
+- [`phys_solver.om`](phys_solver.om) - Real-time physics dispatch solver, live 28-byte ΩIR v2 wire contract parser (`IR.md` §16.1), `watt_cbf.om` thermal/power envelope integration, direct `fabHotSwap` dispatch wiring, `TuringYield_J` & structured `ALARM_DEADLINE_SLIP` telemetry, and additive/Lipschitz sequential call-chain error-composition tracker.
+- [`gate_physics.om`](gate_physics.om) - Standalone 10-check pure-OM-2 verification gate (10 negative controls) covering `60°C -> 84°C` thermal ramp dynamic precision scaling over a `16.6 ms` frame budget, Trap-14 `90 W` clamping and refusal, `@err` inviolability, `@hard_deadline` fail-closed vs. soft `ALARM_DEADLINE_SLIP`, sequential chain error composition & overflow refusal, ΩIR v2 binary contract parsing, over-temperature fail-closed guards, `@power` cap + `ARBORIS_SHORTCUT`, and `hw_writes == 0`.
+- [`../../helix/proofs/PhysicsDispatch.lean`](../../helix/proofs/PhysicsDispatch.lean) - Historical Lean 4 replay proof (`0 sorry`, 0 warnings, zero Mathlib dependency, standard axioms only) proving `admitted_respects_wattcbf`, `admitted_respects_err_bound`, `hard_deadline_fail_closed`, `hard_deadline_miss_exact`, `soft_deadline_slip_never_silent`, `admitted_is_min_latency_among_safe`, `unproved_never_admitted`, `chain_error_composition_sound`, `chain_overflow_refused`, and 6 concrete non-vacuity negative-control witnesses.
 
 ## Build & Verify (Linux AArch64, DGX Spark)
 
 ```sh
-# 1. Machine-check standalone Lean 4 safety proof (0 sorry, 0 warnings, standard axioms only)
+# 1. Historical Lean 4 replay check only (new proofs use Evidentia OMEV02)
 ~/.elan/bin/lean seed/helix/proofs/PhysicsDispatch.lean
 
-# 2. Build static AArch64 pure-OM-2 verification gate with pinned seeded omc (85b84c6d...)
+# 2. Build static AArch64 pure-OM-2 verification gate (historically run with pinned omc 85b84c6d...)
 cat si/directives/om2.om \
     apps/omega-wattd/watt_sense.om \
     apps/omega-wattd/watt_cbf.om \

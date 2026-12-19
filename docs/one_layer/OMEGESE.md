@@ -2,7 +2,7 @@
 
 Status: v1 (nested values, exact next oracle, 2026-10-15). Phase 1 done (language, translator, checks, token measurement);
 phase 2 started (section 7).
-Tool: `tools/omegese/omegese.c`; tests: `make test-omegese`. Named Glyph until 2026-10-15 (the name was
+Tool: historical `tools/omegese/omegese.c` (retired to pure seeded `.om`; current compiler is `seed/out/omc`); tests: `make test-omegese`. Named Glyph until 2026-10-15 (the name was
 taken); evidence recorded before then says glyph. Home: omegese.com (owned by Drake since 2026-10-15).
 
 ## 1. Why
@@ -44,7 +44,7 @@ bookkeeping and the punctuation. Its words are chosen from the writer model's ow
    No name hides a visible one (loop names included). Parameter names are distinct. Calls go to earlier functions only, with each argument checked
    against the parameter (arrays: own from own, edit from own or edit, view from any).
 5. **Loops are proven to end.** Every loop lowers to the shape checker2 proves terminating
-   (`src/checker2/c2_check.c`, "loop bounds"; the shape oscc emits for `while ... bound N`).
+   (historical `src/checker2/c2_check.c`, retired to pure `.om`; the shape oscc emits for `while ... bound N`).
 6. **Prefix-decidable.** After any prefix the checker knows which words may come next
    (`omegese next`): the mask an inference engine can apply while the model writes, so an invalid
    program cannot be written.

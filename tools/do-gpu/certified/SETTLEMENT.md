@@ -111,7 +111,7 @@ slab has 187 declarations and zero declared axioms.
 | A | `2648e87bae5b93d8039abd2e193e6ad77556a89ffd02f5632ea4c7ccfb932130` | `33ad0b3ac749e5c3fc5f830a1ec4a95231d990464a4f4afd0f655651a31747d4` |
 | B | `c0d6ecd3f163e34c53ef6eb7db6e15a505a4402393d08517eb06def17877d370` | `b1b456b4429b27158b7ad0f7cb086ede8b2b21fa5887df57b8c3b60a51a3aed3` |
 
-[Settlement.lean](Settlement.lean) checks the decoded balance relations,
+Historical [Settlement.lean](Settlement.lean) replay checks the decoded balance relations,
 conservation of released cents, the chained balance, mode separation and the
 conditional deletion rule. See [the dependencies](observed/settlement/axioms.txt).
 The five false cases cover release, balance, status, deletion and mode.

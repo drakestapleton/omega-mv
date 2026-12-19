@@ -34,7 +34,7 @@ The supported subcodes are add, sub, mul, and, or and xor, mapped to `nl.add`,
 | div, rem, shl, shr | 24 UNSUPPORTED_OP. Omega traps on these and NKI has no trap. |
 | Any tag other than u32 | 25 UNSUPPORTED_TAG |
 | Any other function shape | 29 NOT_ELEMENTWISE |
-| Bad bytes | 20–28, as in irwasm |
+| Bad bytes | 20-28, as in irwasm |
 | Bad arguments | 30 USAGE |
 
 Every refusal happens before the first stdout byte.
@@ -65,7 +65,7 @@ the oracle version differs from the pin, or the host is not AArch64). Artifacts 
 
 The gate does the following:
 
-1. Builds `irnki` with the pinned `seed/out/omc` (sha256 `2c824805…029f`).
+1. Builds `irnki` with the historical pinned `seed/out/omc` (sha256 `2c824805...029f`; current Rung-6 M6 is `7b9a7240...`).
 2. Lifts `vecadd.unit.om` (f32 and u32) and `ops.unit.om` (8 functions: every op,
    swapped operands `sub b a`, and repeated operands `add a a`). Each module is emitted
    twice and compared with `cmp`.

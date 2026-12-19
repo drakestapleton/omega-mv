@@ -62,10 +62,10 @@ To list the unrecorded files that are not yet rewritten:
 
     awk -F'\t' '$4=="unrecorded" && $5=="none"' gpu/runtime/INVENTORY.tsv
 
-The `omega_src` column compares each CUDApp path with the file of the same path in this repository's base list
-(`identical`, `diverged` or `cudapp-only`). This repository's own `src/` holds older copies of many CUDApp files.
-`scanref.om` replaces CUDApp's `src/omega_gpu_scan_ref.c`, the oracle below. It does not replace this repository's
-own `src/omega_gpu_scan_ref.c`, which is one of those older copies (`diverged` from CUDApp's) and stays as it is.
+The `omega_src` column compares each CUDApp path with the historical base snapshot recorded in `omega-base.sha256.txt`
+(`identical`, `diverged` or `cudapp-only`). At that historical base, this repository's `src/` held older copies of
+many CUDApp files; those handwritten C files (including `src/omega_gpu_scan_ref.c`, `src/omega_gpu_elementwise_api.c`,
+and `src/runtime/rx_resident_gpu.c`) have since been retired from `omega-mv`.
 
 ## Regenerating the inputs
 
@@ -83,8 +83,8 @@ omega-mv `f7a068ec54d67ccad504cf5e5887376916158b7b`; the merge that brought it i
 `d0f9bb23ac321915c987d58ea97cca0fc9392493`. The DRA-606 change (barrier 6 refusal in
 `gpu/nvidia/om/codegen/bw_hazard.om`) regenerated them again with `BASE` =
 `d7c70e4a969a85047630e85385c032a4b652dfba`, run in its own tree, so the list holds that change's files. That is
-recorded here only. DRA-344 (MUFU flush in `src/omega_gpu_elementwise_api.c`/`.h`) and DRA-351 (seat diagnostics in
-`src/runtime/rx_resident_gpu.c`) each regenerated `omega-base.sha256.txt` the same way in their own tree. The lists themselves carry no commit, and
+recorded here only. Historically, DRA-344 (MUFU flush in retired `src/omega_gpu_elementwise_api.c`/`.h`) and DRA-351 (seat diagnostics in
+retired `src/runtime/rx_resident_gpu.c`) each regenerated `omega-base.sha256.txt` the same way in their own tree. The lists themselves carry no commit, and
 the gate cannot check the CUDApp commit, because CUDApp is not in this repository.
 
 Then rebuild the inventory and write its output:

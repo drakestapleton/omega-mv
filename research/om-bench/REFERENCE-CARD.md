@@ -1,6 +1,6 @@
 # Omega (.om) reference card for om-bench v1
 
-Checked against omega-mv 0b77e6ea, compiler seed/out/omc sha256 2c824805...029f. Both examples at the end
+Checked against historical snapshot omega-mv 0b77e6ea, compiler seed/out/omc sha256 2c824805...029f (name-length limit below updated to match `docs/one_layer/OMEGESE.md`). Both examples at the end
 compile and run with that compiler.
 
 ## Shape
@@ -32,7 +32,7 @@ compile and run with that compiler.
   overflow traps (exit 101). Division by zero traps (102). Out-of-range index traps (103).
 
 ## Names and limits
-- Variable, parameter, global, text and const names: at most 8 characters. Function names up to 63.
+- Names (functions, locals, parameters, `for` counters, globals, texts, constants, structs, struct fields): up to 63 bytes. Abstract, layout, layout-field names, and every name in IR mode stay at 8 bytes (see `docs/one_layer/OMEGESE.md`).
 - A name first assigned inside a block dies at its `end`; assign it before the block to keep it.
 - About 10 live names per function (hard limit 16 registers including temporaries); split big
   functions into helpers.
@@ -55,7 +55,7 @@ compile and run with that compiler.
 ## Compiler errors: `omc: line N: error K`
 3 unknown name, 4 line ends early, 5 extra words, 6 bad number, 7 type mismatch, 8 number out of range,
 9 word not allowed here, 10 duplicate name, 11 bare number needs a type, 12 too many live names,
-13 name longer than 8, 15 missing end, 16 unknown word or syntax, 17 line after ret/break/exit,
+13 name too long (63 bytes; 8 for abstract, layout, layout field, or IR mode), 15 missing end, 16 unknown word or syntax, 17 line after ret/break/exit,
 18 missing ret, 19 global passed as argument, 20 write to text, 21 constant index out of range.
 
 ## Example 1: sum of non-negative whole numbers on stdin (verified; a '-' sign is skipped, not handled)

@@ -83,7 +83,7 @@ element types; structs, regions, refs; f32/f64 tags in wire v1.
 | JAX, jaxlib (CPU PJRT client) | Open, Apache-2.0 | https://github.com/jax-ml/jax |
 | Mosaic TPU dialect (Pallas TPU) | Dialect definition public (`jaxlib/mosaic/dialect/tpu/tpu.td`), but it reaches the chip only as a `tpu_custom_call` that libtpu compiles | https://github.com/jax-ml/jax/blob/main/jaxlib/mosaic/dialect/tpu/tpu.td |
 | libtpu (TPU compiler backend and runtime) | Closed binary; PyPI licence field "Google Cloud Platform Terms of Service"; x86_64 wheels only (0.0.51) | https://pypi.org/project/libtpu/ |
-| TPU instruction set | No public ISA document found | — |
+| TPU instruction set | No public ISA document found | - |
 | StableHLO reference interpreter | Open, but prebuilt `stablehlo-translate` wheels are linux x86_64 only | https://github.com/openxla/stablehlo/releases |
 
 So the lowest level Omega can write without closed tools is StableHLO text (or Mosaic TPU-dialect MLIR,

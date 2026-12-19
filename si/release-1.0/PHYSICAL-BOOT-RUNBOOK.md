@@ -20,7 +20,7 @@ Run these strictly read-only / local-build checks on DGX Spark before walking up
 ### 1.1 Verify Pinned `seed/out/omc`
 ```sh
 sha256sum -c seed/out/omc.sha256
-# Expected at unified SI 1.0 omc pin: 85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134  seed/out/omc
+# Expected at historical unified SI 1.0 omc snapshot (2026-11-26): 85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134  seed/out/omc (current HEAD uses seed/out/omc.sha256)
 ```
 
 ### 1.2 Build & Verify `SPARK.EFI` (`PLAT=gb10` PE32+ ARM64)

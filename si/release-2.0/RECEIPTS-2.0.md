@@ -1,5 +1,6 @@
 # Sovereign Intelligence 2.0 Master Receipt Index (v2.0.0, 2026-12-10)
 
+> **Historical snapshot note:** This file records the 2026-12-10 `v2.0.0` release pin (`omc` `1,012,856 B`, SHA-256 `6ac2b1e7...`), not the current `HEAD` `seed/out/omc` pin. New proofs in `omega-mv` use native Evidentia `OMEV02`; the Lean 4 proofs below are preserved for historical replay.
 > **Status:** `STAMP 2.0-READY` (`HOST-VERIFIED` + `LAN-EXERCISED` + `QUALIFIED_SILICON` `MICROKERNEL_SASS_PASS`).
 > **Policy:** Host, emulated, and micro-kernel runs are never relabeled as full bare-metal OS or external-GPU qualification. Every commit SHA, binary SHA-256, and Lean 4 proof digest below was reproduced on DGX Spark (Linux AArch64), Apple Silicon MacBook (Darwin arm64), and Raspberry Pi 5 with zero telemetry and zero UEFI/SPI writes.
 
@@ -21,7 +22,7 @@
 
 | Artifact | Bytes | SHA-256 | Determinism |
 |---|---:|---|---|
-| `omega-mv/seed/out/omc` (pinned compiler) | `1,012,856` | `6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173` | Pinned `seed/out/omc.sha256` |
+| `omega-mv/seed/out/omc` (historical `v2.0.0` pin, 2026-12-10) | `1,012,856` | `6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173` | Historical `seed/out/omc.sha256` at `v2.0.0` |
 | `ng` (`seed/ng/ng.units`, 15 units) | `604,855` | `8346d8f39d21ace344a6615cda9ba58262f9da490f5e7cbef81c995c7ab8a257` | `2x cmp` bit-identical |
 | `si2_live` (`apps/si2-live/si2_live_main.om`) | `543,616` | `53175738ecfffa622a5a26248d99cd019a7cafbfad96f9e8bda52866ef759d8b` | `2x cmp` bit-identical |
 | `si2_mac_peer` (`a64macos` Mach-O via `ng`) | `114,728` | `48e4cf563077810b95f0a4616ece238b4141e11cad1b044ac6f111b5644221bf` | `2x cmp` bit-identical |
@@ -59,7 +60,7 @@ Full immutable log recorded in `omega-mv` at `evidence/SI2-RELEASE-2.0-20261210/
 | 7 | `apps/omega-mesh/gate_mesh.om` (Stage 5) | `HOST-VERIFIED` | `GATE_MESH PASS checks=7/7 neg_controls=34 hw_writes=0` |
 | 8 | `apps/si2-live/gate_si2_live.om` | `HOST-VERIFIED` | `GATE_SI2_LIVE PASS checks=6 neg_controls=6 killed_mutants=3` |
 | 9 | `om/gpu/q36/serve/si2_serve_hook.om` | `HOST-VERIFIED` | `Q36_SERVE_SI2_HOOK: PASS (5/5 hooks, 4/4 neg_ctrls, hw_writes=0)` |
-| 10 | `aienux/native/si2/si2_runtime.om` | `HOST-VERIFIED` | `AIENUX_SI2_RUNTIME: PASS (5/5 pillars, 6/6 neg_ctrls, hw_writes=0)` |
+| 10 | `aienux` `native/si2/si2_runtime.om` (upstream `aienux` repo, not in `omega-mv`) | `HOST-VERIFIED` | `AIENUX_SI2_RUNTIME: PASS (5/5 pillars, 6/6 neg_ctrls, hw_writes=0)` |
 
 ---
 

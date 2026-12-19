@@ -32,8 +32,8 @@ Slot table: symbol `s` owns slots `cum[s] .. cum[s] + freq[s] - 1`, where `cum[s
   `x = freq[s] * (x >> 14) + (k - cum[s])`, then while `x < 2^23` read the next byte `b` and set `x = (x << 8) | b`.
 * The encoder runs the same model backwards from `x = 2^23` and writes the final state first.
 * The frequencies come from the matrix: `f = floor(count * 2^14 / n)`, raised to 1 when the symbol is present and `f` is 0,
-  then 1 added to or taken from the first largest symbol until the sum is 2^14. This is the rule of the measurement prototype
-  `evidence/FLASH-NEXT-WEIGHT-WASTE-20261118/rowrans.c`, so the stream bytes equal the prototype's. A decoder does not need the rule; it reads `freq`.
+  then 1 added to or taken from the first largest symbol until the sum is 2^14. This matches the rule of the historical
+  measurement prototype (`evidence/FLASH-NEXT-WEIGHT-WASTE-20261118/rowrans.c`, not present in this checkout), so the stream bytes equal that prototype's. A decoder does not need the rule; it reads `freq`.
 
 Rows are independent: a row is decoded from its own stream, the table and `cols`. No state passes between rows.
 

@@ -1,7 +1,7 @@
 # WSP B4: controller scoping (sched and pearl)
 
 Lane wsp, Linear DRA-187, component B4. Written 2026-11-07 by agent CtlTraces on branch
-`wsp/controller` of aien-dev/aien-train (base `0518c915dea370b3bffbb90d579b1daa5ba8b8f5`).
+`wsp/controller` of `https://interplane.io/drakestapleton/aien-train` (base `0518c915dea370b3bffbb90d579b1daa5ba8b8f5`).
 
 Status of everything in this file: the controller is **PROPOSED**. Nothing here is IMPLEMENTED,
 EXERCISED, QUALIFIED, MERGED or DEPLOYED. The trace and inventory are MEASURED on the host CPU

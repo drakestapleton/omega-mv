@@ -1,5 +1,7 @@
 # TYM0 model description encoding (Turing-profile-v1.0)
 
+> Historical note: Cited C source paths (`src/turing/ty_model.c`, `src/turing/ty_ctr1.c`) predate the pure seeded OM-2 migration and are no longer in tree.
+
 This document is sufficient to write a TYM0 decoder and scorer without reading omega source. The reference
 implementation is `src/turing/ty_model.c` (`ty_model_encode`, `ty_model_decode`, `ty_model_score`); where this
 document and the code disagree, the code is wrong: before the freeze the code is fixed; after sealed scoring

@@ -1,4 +1,4 @@
-# Omega Native Call ABI v2 — Normative Contract (RM7)
+# Omega Native Call ABI v2: Normative Contract (RM7)
 
 > Status: `HOST_VERIFIED` specification and multi-language qualification contract for `omega-bridge` native call ABI v2 (`omega2_*`), closing `docs/ROADMAP-1.0.md` §RM7.
 > Scope: Pure seeded OM-2 units compiled by the pinned `seed/out/omc` compiler and bound by `bridge/omega-bridge/src/native.om` (plus pure-Omega shared libraries emitted by `bridge/shlib/shlib.om`).
@@ -9,11 +9,11 @@
 
 | Artifact | Path / Origin | Pinned Identity |
 |---|---|---|
-| Seeded compiler (`omc`) | `seed/out/omc` (`seed/out/omc.sha256`, `om/units.sh` `OMC_PIN`) | SHA-256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134` |
+| Seeded compiler (`omc`) | `seed/out/omc` (`seed/out/omc.sha256`, `om/units.sh` `OMC_PIN`) | Historical RM7 snapshot SHA-256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134` (current HEAD uses `seed/out/omc.sha256`) |
 | Bridge lock (`om/omega-bridge.lock`) | External `omega-bridge` repo commit pinned for `om/units.sh` (`NATIVE_PIN`) | Commit `9a0669d3a2e3f90535149c1838a01911f31d6c56`, `src/native.om` SHA-256 `9788b27a92c8dd365de7052439653de62f89634189a34cb6b3f582cae65dda83` |
 | In-tree bridge generator | `bridge/omega-bridge/src/native.om` (imported at `1e24af598fb2`) | SHA-256 `9b850656591efe6d19a0075930ead944e84dd14aef1f41450385e531b9bdf80f` |
 | Pure-Omega ELF64 `ET_DYN` builder | `bridge/shlib/shlib.om` | Pure seeded OM-2 (`OMOBJ001` -> ELF64 `ET_DYN`, zero C/linker) |
-| Language & RM2 contract spec | `docs/one_layer/OMEGESE.md` (§1–§12) | Contracts: `requires` -> trap `9`, `ensures`/`invariant` -> trap `10` |
+| Language & RM2 contract spec | `docs/one_layer/OMEGESE.md` (§1-§12) | Contracts: `requires` -> trap `9`, `ensures`/`invariant` -> trap `10` |
 
 **Pin note (recorded honestly):** `om/units.sh` currently checks external `../omega-bridge` at `9a0669d3...` (`NATIVE_PIN = 9788b27a...`), whereas the vendored in-tree generator `bridge/omega-bridge/src/native.om` (used directly by `bridge/abi-v2-spec/gate_abi_v2.sh` without requiring a sibling checkout) is at `9b850656...`. Both implement the exact ABI v2 wire contract specified below.
 
@@ -166,8 +166,8 @@ The ABI v2 boundary checks pointer nullness, alignment, integer/address overflow
 
 RM7 explicitly records the status and contract for dynamic shared libraries (`dlopen`/`dlsym`/`dlvsym`) across two complementary paths:
 
-### 6.1 Path A — Pure-Omega Shared Libraries (`bridge/shlib/shlib.om`)
-`bridge/shlib/shlib.om` emits a runnable AArch64 Linux ELF64 `ET_DYN` shared library directly from `seed/out/omc`'s `object` mode (`OMOBJ001`) and a declarative `.tsv` table — **with zero C compiler, assembler, or system linker**.
+### 6.1 Path A: Pure-Omega Shared Libraries (`bridge/shlib/shlib.om`)
+`bridge/shlib/shlib.om` emits a runnable AArch64 Linux ELF64 `ET_DYN` shared library directly from `seed/out/omc`'s `object` mode (`OMOBJ001`) and a declarative `.tsv` table: **with zero C compiler, assembler, or system linker**.
 
 - **Implemented capabilities (verified on DGX Spark via `dlopen`/`dlsym` and `readelf`):**
   - Valid ELF64 `ET_DYN` with `PT_LOAD` (`RX` + `RW`), `PT_DYNAMIC`, `DT_SONAME`, `DT_NEEDED`, `DT_RUNPATH`, `.hash`, `.dynsym`, `.dynstr`, `.dynamic`, `.rela.dyn` (`R_AARCH64_GLOB_DAT`), `.got`, `.bss`, `.shstrtab`.
@@ -178,7 +178,7 @@ RM7 explicitly records the status and contract for dynamic shared libraries (`dl
   - Does **not** yet emit GNU symbol versioning sections (`DT_VERSYM` / `DT_VERDEF` / `DT_VERNEED`, `.gnu.version`, `.gnu.version_d`), `.eh_frame`, or `.note.gnu.property` BTI/GCS notes.
   - Uses direct AAPCS64-to-Omega trap-value wrappers rather than the `omega2_*` status-code/span-validation runtime.
 
-### 6.2 Path B — Symbol-Versioned ABI v2 Shared Objects (`OMEGA_ABI_2.0`)
+### 6.2 Path B: Symbol-Versioned ABI v2 Shared Objects (`OMEGA_ABI_2.0`)
 When deploying an ABI v2 binding (`native c`) as a dynamically loaded Linux shared object (`libomega2_<unit>.so.2`) with strict ABI version enforcement via `dlopen` / `dlvsym`, producers MUST link with an explicit `SONAME` and GNU version script:
 
 ```ld

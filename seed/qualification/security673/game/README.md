@@ -1,6 +1,6 @@
 # SC1-G-v3 offline safety game (#760)
 
-Current experiment: `MODEL-v3.md`, SHA256 `fa062dba15b5b7cccacfa4a5ea4b670d15b9a8c9e764b68b6e53b70dabd0eb19`. The parent approved and [published the freeze](https://github.com/aien-dev/omega-mv/issues/760#issuecomment-6402892635) at commit028fc3afb before the source repair. Final SC1 revision2 is `ced61decef1ff4efbf5bc81598db648aa810be434e373e9bc1563dbcb4523496`. This is a bounded offline experiment, not a scheduler, authority, store, general verifier or omnet policy implementation.
+Current experiment: `MODEL-v3.md`, SHA256 `fa062dba15b5b7cccacfa4a5ea4b670d15b9a8c9e764b68b6e53b70dabd0eb19`. The parent approved and published the freeze (historical ref: `omega-mv#760` comment `6402892635`) at commit `028fc3afb` before the source repair. Final SC1 revision2 is `ced61decef1ff4efbf5bc81598db648aa810be434e373e9bc1563dbcb4523496`. This is a bounded offline experiment, not a scheduler, authority, store, general verifier or omnet policy implementation.
 
 ## Review repair and history
 

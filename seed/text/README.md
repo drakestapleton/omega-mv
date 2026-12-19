@@ -33,7 +33,7 @@ comparison loop (time up to `len h * len nd`).
 `tests/gen.om` and requires every answer to equal that oracle's. `gen.om` is a separate seeded Omega
 program that never calls `text.om`: byte loops for comparison, order, search and fields; strict-form
 checks plus a digit-string comparison against the range limits for integer text; Unicode table 3-7
-for UTF-8 validation, decoding and encoding. It replaced the Python oracle `tests/gen.py`: on omc
+for UTF-8 validation, decoding and encoding. It replaced the retired Python oracle `tests/gen.py` (removed): on omc
 `cfd96b48` it wrote the same 18 files byte for byte as gen.py at `b2433586` (rows=1840870), and, built
 without the 1-byte parse loop, the same files as gen.py at `965c3996` (rows=1839334), MT19937 seeded and
 drawn as CPython 3.12's `random.Random(20261108)`. UTF-8 coverage: every 1- and 2-byte string, every

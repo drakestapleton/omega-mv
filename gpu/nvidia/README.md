@@ -2,7 +2,7 @@
 
 Omega GPU is the GPU layer of Sovereign Intelligence (SI), the stack Drake named, with Omega as its language and
 compiler. This directory holds its NVIDIA (sm_121, Blackwell, GB10) units. They are seeded Omega built by this
-repository's own `seed/out/omc`, and they come from CUDApp one piece at a time (aien-architecture-mv ADR 0047).
+repository's own `seed/out/omc`, originally imported from the now-retired CUDApp archive (aien-architecture-mv ADR 0047).
 
 | Path | What it is |
 | --- | --- |
@@ -59,6 +59,5 @@ behaviour of `launch.om`, only its identity. The rows of `seed/ng/cudapp.lock` s
   post-`84b524ca` CUDApp `a4ffab1d` units (`coder/erc.om`, `moe-wide/*`), standalone `.om` tools and
   compat (`tools/{c5,omtrace,prof,tilelab}/`, `compat/cuda/c0_check.om`, `lib/{xorwow_mix,graph_aux}.om`),
   pure-Omega CLI replacements (`tools/{sm121dis,doctor,dagsim}/main.om`), and the pure-Omega Linux RM/UVM
-  driver device backend (`driver/device.om`), all compile-gated by `gpu/extra-units.tsv` (49 units).
-  The legacy C compatibility library in CUDApp `src/` stays upstream as the reference oracle until Omega
-  emits C-callable shared/static libraries directly (`gpu/runtime/CLASSES.tsv`).
+  driver device backend (`driver/device.om`), all compile-gated by `gpu/extra-units.tsv` (54 units total across `gpu/` and `om/gpu/`).
+  CUDApp is now a retired archive; its historical C compatibility library `src/` serves only as an archived reference oracle.

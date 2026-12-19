@@ -8,10 +8,10 @@ Everything under `core/` is pure seeded Omega (`.om`) built by `omega-mv`'s own 
 
 | Path | Upstream repo | Canonical head | `.om` files | Imported commits | Non-`.om` upstream |
 | --- | --- | --- | ---: | ---: | ---: |
-| `core/sovereign-core/` | `aien-sovereign-core-mv` (`rad:z44GqrPVAPjZkhoD2MWVjqy18ighN`) | `c030d3646133` | 60 | 42 | 6655 |
+| `core/sovereign-core/` | `aien-sovereign-core-mv` (`rad:z44GqrPVAPjZkhoD2MWVjqy18ighN`) | `c030d3646133` | 74 | 42 | 6655 |
 | `core/aien/` | `aien` (`rad:zDTnULpiVMniD2etkbUozUP5mn6U`) | `db0cf3d29135` | 6 | 5 | 71 |
 | `core/cortex/` | `cortex` (`rad:zDrGjCcXxPwjWNYQj52Y9RYzBq1t`) | `2f5f763d79b2` | 45 | 10 | 68 |
-| `core/rsi/` | `spark-rsi-mv` (`rad:z4AauBRPXzPNMiAoHZpRpyCee61A2`) | `2edaf6704304` | 34 | 2 | 181 |
+| `core/rsi/` | `spark-rsi-mv` (`rad:z4AauBRPXzPNMiAoHZpRpyCee61A2`) | `2edaf6704304` | 41 | 2 | 181 |
 | `core/mission/` | `omega-mission` (`rad:z6HYc7ot5JZD8FSfvU77pWdMUdru`) | `87705b4bc7d5` | 3 | 6 | 10 |
 | `core/hive-view/` | `hive-view` (`rad:zimVqDToqH8NL2YvgM8fQBQrvgHa`) | `c9d2d6849f7b` | 8 | 7 | 8 |
 | `core/hive-not-swarm/` | `hive-not-swarm` (`rad:z3vAshKTvZpS5xnsPZHjiHobz4U2p`) | `bc6d30e5a1be` | 3 | converted | 39 |
@@ -21,8 +21,9 @@ Everything under `core/` is pure seeded Omega (`.om`) built by `omega-mv`'s own 
 | `core/openclaw/` | `openclaw-rs` (`rad:z21SQF1DVwRmpxbTMnSiYxXveiRp1`) | `d491aff96f6a` | 3 | converted | 29 |
 | `core/aegis/` | `aegis-runtime-mv` (`rad:z6hhF5wGXCqvkcvxYdcBb12qm3FB`) | `08bb1d97767b` | 7 | converted | 120 |
 | `core/physis/` | native `omega-mv` (`core/physis/README.md`, `core/physis/units.tsv`) | native | 39 | native | 0 |
+| `core/flow/` | native `omega-mv` (Omega Flow M0 reference simulator & chamber) | native | 16 | native | 0 |
 
-Total in `core/`: **212 `.om` files** (151 imported across 72 history-preserving commits + 22 newly converted pure-Omega `.om` files across 6 repositories + 39 native pure-Omega `.om` files in `core/physis/` covering universal physical representation, orthogonal Witness accounting, bidirectional physics, observer-directed elimination, shared optimization, Evidentia `OMEV02` verification, `OMGN01` lineage, and governed recursive self-optimization; non-`.om` upstream files for the imported repos are listed in [`core/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
+Total in `core/`: **255 `.om` files** on disk (table above sums to 254; plus `core/units-gate.om`, covering imported, converted, `core/physis/`, and `core/flow/` files; non-`.om` upstream files for the imported repos are listed in [`core/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
 
 ## One compiler
 

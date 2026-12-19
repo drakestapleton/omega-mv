@@ -46,14 +46,14 @@ A refusal records nothing (the node count is unchanged).
 
 - **Reductions** use one E1 tile: copy the n ≤ 32 inputs, pad lanes n..31 with
   −0.0, then for d = 16, 8, 4, 2, 1 set `t[i] = t[i] + t[i+d]` for `i < d`.
-  This mirrors `src/omega_numeric_reduce.c` `cpu_sum_like` (line 124;
-  `OMEGA_REDUCE_SUM_PAD_BITS`).
+  This mirrors historical `src/omega_numeric_reduce.c` `cpu_sum_like` (line 124;
+  `OMEGA_REDUCE_SUM_PAD_BITS`; retired during the pure-OM migration, no longer in tree).
 - **Matmul** output `(i,j)` takes the products `A[i,q]·B[q,j]` in q order, then the
   E1 tile. This is the M20 matmul v1 order (FMUL_RNE products, then the E1 tree).
   Backward: `gA = g·Bᵀ` (products `g[i,j]·B[q,j]` in j order) and
   `gB = Aᵀ·g` (products `A[i,q]·g[i,j]` in i order), each followed by the E1 tile.
-- **Backward walk** (`src/autodiff/omega_autodiff.c` `omega_ad_backward`,
-  line 511): nodes in decreasing index order, `in0` before `in1`. The first
+- **Backward walk** (mirrors historical `src/autodiff/omega_autodiff.c` `omega_ad_backward`,
+  line 511, retired during the pure-OM migration): nodes in decreasing index order, `in0` before `in1`. The first
   contribution to a gradient is stored as is; later contributions are added as
   `grad + contrib` (`accumulate`, line 107). Because there is no zero
   initialisation, signed zeros match the C tape bit for bit.
@@ -116,8 +116,7 @@ OMC=<pinned omc> OUT=<scratch> sh tests/autodiff664/run-tape.sh
   Each compiles with rc 0 and makes the test exit 1, at checks 212, 66, 171 and 305.
   The pad mutant passed the earlier 302-check test (found by the DRA-14 replay,
   aien-train `tests/adtrain/replay/padprobe.om`).
-- `tests/test_omega_ad_fixture.c` (`make test-autodiff-fixture FIXTURE=…`)
-  replays one MLP step written by the native trainer (aien-train
+- Historical `tests/test_omega_ad_fixture.c` (retired during the pure-OM migration; no longer in tree) replayed one MLP step written by the native trainer (aien-train
   `tests/adtrain`, mode D) on the C M21 tape over the M20 CPU table.
   Observed: `exact=75/75 max_ulp=0 verdict=PASS`. The `--mutant-sign` control
   fails as required. The C tape is a disclosed test oracle only; nothing in the
@@ -136,5 +135,5 @@ OMC=<pinned omc> OUT=<scratch> sh tests/autodiff664/run-tape.sh
 ## Not claimed
 
 General autograd (rank >2, more than 32 nodes, DIV/SQRT/MEAN/TRANSPOSE), GPU
-launch from `.om` (#638 / CUDApp #35), performance, atomic checkpoint
+launch from `.om` (#638 / retired CUDApp archive #35), performance, atomic checkpoint
 publication, or any hardware qualification.

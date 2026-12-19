@@ -2,7 +2,7 @@
 
 **What this unlocks:** Describe an LLM inference kernel once using composable tile primitives, load any GPU or CPU row from `seed/ng/target/chips.tsv` (or 1-read `OMCH01` binary cache) without recompiling, remove arbitrary fixed compiler caps, prove zero register spills and physical contracts statically before emitting code, synthesize optimal branchless schedules against Shannon bit-entropy and live-calibrated Roofline physics floors, and emit verified machine binaries across five native backends: Intel SPIR-V 1.2, native Intel Xe2/Xe3/Xe3P 128-bit EU ISA, native NVIDIA SM121 SASS, native NVIDIA Hopper SM90 SASS (live-verified on NVIDIA H200 SXM at `105.458 tok/s`, beating same-box `vLLM` and `SGLang`), and native 128-bit AArch64 NEON SIMD (`a64linux` & `a64macos`).
 
-Every compiler pass, physics synthesizer, verifier, oracle, and gate in `gpu/tile/` is authored in pure seeded OM-2 compiled by pinned `seed/out/omc` (`6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173`), with zero C, zero LLVM, zero IGC, zero CUDA, and zero Python runtime scaffolding.
+Every compiler pass, physics synthesizer, verifier, oracle, and gate in `gpu/tile/` is authored in pure seeded OM-2 compiled by pinned `seed/out/omc` (live Rung-6 M6 pin `7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7`; originally built at `6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173`), with zero C, zero LLVM, zero IGC, zero CUDA, and zero Python runtime scaffolding.
 
 ## Core Innovations Beyond Fixed-Cap Compilers
 
@@ -15,7 +15,7 @@ Every compiler pass, physics synthesizer, verifier, oracle, and gate in `gpu/til
 
 ## Honest Verification & Hardware Scope Ledger
 
-- **Physical GPU execution status:** Live physical H200 SXM 27B FP8 decode pass (`droplet=630700093`, `XID_DELTA=0`, full GPU silicon receipt in `docs/evidence/do-h2h-h200-tile-sm90-20261216/RECEIPT.md`), `physical_intel_gpu=NOT_RUN`, `physical_amd_gpu=NOT_RUN`, `physical_gb10_gpu=BLOCKED_HARDWARE` (DGX Spark host booted with `nvidia` blacklisted for IORT/VFIO work per `BOARD.md` `BLOCKED_BOOT_IORT_REQUIRED`; `XID_DELTA=0`).
+- **Physical GPU execution status (updated 2026-12-19):** Live physical H200 SXM 27B FP8 decode pass (`droplet=630700093`, `XID_DELTA=0`, full GPU silicon receipt in `docs/evidence/do-h2h-h200-tile-sm90-20261216/RECEIPT.md`). Live physical DGX Spark GB10 execution was `BLOCKED_HARDWARE` on 2026-12-16 (IORT/VFIO boot), and subsequently **PASSED** in Rung-6 M6 (`docs/evidence/omc-uni-m6-20261218/RECEIPT.md`: 4,096 `mxfp4_moe_gemm` tiles via single-file mixed host+GPU compilation, `FULL_WORKLOAD_GPU_PASS`, `0`-ULP oracle parity, `XID_DELTA=0`). `physical_intel_gpu=NOT_RUN`, `physical_amd_gpu=NOT_RUN`.
 
 | Milestone / Gate | Scope & Method | Key Verified Evidence |
 | --- | --- | --- |

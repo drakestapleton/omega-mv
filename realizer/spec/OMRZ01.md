@@ -16,7 +16,7 @@
 | `12` | `4` | `kind` | `1=PROGRAM`, `2=LANG`, `3=LOWERER`, `4=LAW`, `5=PROOF`, `6=NEURAL`, `7=MODEL`, `8=LESSON`, `9=WITNESS`, `10=SOURCE` |
 | `16` | `4` | `flags` | Bit 0: requires `omc`; Bit 1: requires `inspector`; Bit 2: requires `physis`; Bit 3: requires `mind4d`; Bit 4: requires `evidentia` (default `0x1f`, all 5 mandatory) |
 | `20` | `4` | `verdict_mask` | Gate pass mask (`0x1f` = all 5 `ADMIT` gates passed) |
-| `24` | `32` | `strand_id` | SHA-256 of bytes `[56 .. total_len)` (canonical content address; zeroed during hash? No: computed strictly over header tail `[56..256)` + all payload sections so header metadata and payload are bound immutably) |
+| `24` | `32` | `strand_id` | SHA-256 of bytes `[56 .. total_len)` (canonical content address computed strictly over header tail `[56..256)` + all payload sections so header metadata and payload are bound immutably) |
 | `56` | `32` | `parent_id` | Immutable `omega-immortal` parent `strand_id` (all-zero for root seed strand) |
 | `88` | `32` | `supersedes_id` | Optional superseded `strand_id` (all-zero if none) |
 | `120` | `32` | `semantic_id` | `OMUM01` / Astra Cortex semantic identity digest |

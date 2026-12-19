@@ -4,7 +4,7 @@ Build a bounded OpenAI-compatible chat worker for the [Qwen3.5 122B A10B FP8 che
 
 ## Reproduce without a GPU
 
-From this directory on Linux AArch64 with the seeded compiler, Inspector, Lean 4.36.0, a sibling omega-evidentia checkout and its installed tools, Bazinga, QEMU and Bubblewrap, run
+From this directory on Linux AArch64 with the seeded compiler, Inspector, a sibling omega-evidentia checkout and its installed tools, Bazinga, QEMU and Bubblewrap (plus Lean 4.36.0 only if replaying the historical `Demand.lean`/`Admission.lean` checks; new proofs use Evidentia OMEV02), run
 
 ```sh
 make profile headers verify preflight
@@ -12,7 +12,7 @@ make profile headers verify preflight
 
 Use a fresh absolute `OUT` for each run. The first two targets download the tokenizer, metadata and one MiB per shard. `headers` checks those prefixes before creating sparse files of the declared lengths. They are only inputs for the plan tests. Keep them separate from real weights. Given those inputs, the verification targets work offline. No target creates a paid resource.
 
-The chat ABI uses text-only `POST /v1/chat/completions`. Supply the exact model ID and a list of at most 64 messages. An optional initial system message may precede alternating user and assistant turns ending in a user message. Text gets ASCII whitespace trimming, NFC and the native tokenizer's BPE. The non-thinking assistant prefix is fixed. Greedy decoding accepts zero temperature, `stream: false`, and one of `max_tokens` or `max_completion_tokens` in 1–4096, default 64. The request limit is 983040 bytes. Prompt plus generation must fit 131072 token slots. The worker refuses unknown or duplicate fields, unsupported roles, embedded control tokens and requests it cannot plan. No default prompt is substituted.
+The chat ABI uses text-only `POST /v1/chat/completions`. Supply the exact model ID and a list of at most 64 messages. An optional initial system message may precede alternating user and assistant turns ending in a user message. Text gets ASCII whitespace trimming, NFC and the native tokenizer's BPE. The non-thinking assistant prefix is fixed. Greedy decoding accepts zero temperature, `stream: false`, and one of `max_tokens` or `max_completion_tokens` in 1-4096, default 64. The request limit is 983040 bytes. Prompt plus generation must fit 131072 token slots. The worker refuses unknown or duplicate fields, unsupported roles, embedded control tokens and requests it cannot plan. No default prompt is substituted.
 
 The gate compares two one-word variants, multi-turn Unicode and the exact boundary with one output slot. It checks the actual OMPLAN04 header and every input token. It tests both vendor packets with host devices hidden. The NVIDIA driver-open refusal and AMD missing-device refusal are expected. The AMD node selector has a separate unset control. The arena estimate follows the existing H200 launcher's allocation order with 256-byte alignment and 4 GiB arenas, allowing 4 GiB for other uses. It does not measure fragmentation, context overhead or live memory. The 128K check ends before GPU execution.
 

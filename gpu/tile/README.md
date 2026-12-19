@@ -18,7 +18,7 @@ The [T3 device comparison](../../docs/evidence/q36-tile-t3-replay-20261217/READM
 | --- | --- |
 | `gpu/tile/sha256_dyn.om` | Unbounded FIPS 180-4 SHA-256 over dynamic `enlarge` buffer (`0 B` static BSS vs `16 MiB` legacy `sha256.om`). |
 | `gpu/tile/chip_cache.om` | 1-read `OMCH01` binary chip loader (`0 mmap`/`0 mremap` from `seed/ng/target/chips.tsv`) + content-addressed proof-gated `OMEM` realization cache (`1-bit` disk tamper fail-closed `rc=61`). |
-| `gpu/tile/ir.om` | Four composable Tile IR primitives (`BIT_UNPACK`, `SYSTOLIC_MMA`, `ORDERED_REDUCE`, `PERSISTENT_LOOP`), twenty IR operations with backend-specific support, including seven Hopper SM90 Qwen3.8-27B decode ops (`fp8_gemv_k5120`, `fp8_gemv_k6144`, `fp8_gemv_k17408`, `fp8_gate_up_silu`, `bf16_gemv_k5120`, `addnorm_5120`, `attn256_part`), order-independent `SEMANTIC_ID`, and unbounded DAG pools (`<= 64` nodes zero-`mmap` inline + single dynamic `enlarge` pool above `64`). |
+| `gpu/tile/ir.om` | Four composable Tile IR primitives (`BIT_UNPACK`, `SYSTOLIC_MMA`, `ORDERED_REDUCE`, `PERSISTENT_LOOP`), thirty IR operations (`TI_OP_TOTAL_COUNT = 30`, ops `1..30`) with backend-specific support: core ops `1..8`, seven Hopper SM90 Qwen3.8-27B decode ops `9..15` (`fp8_gemv_k5120`, `fp8_gemv_k6144`, `fp8_gemv_k17408`, `fp8_gate_up_silu`, `bf16_gemv_k5120`, `addnorm_5120`, `attn256_part`), five TSNC ops `16..20`, `su3_sd5_score` (`21`), four OMG ops `22..25` (`omg_nvfp4_gemm_fwd/bwd`, `omg_adamw_step`, `omg_unpack_gemm`), and five block/FSDP2 ops `26..30` (`bf16_block_gemm`, `fp8_e4m3_block_gemm`, `fp8_e5m2_block_gemm`, `fp8_moe_grouped_gemm`, `fsdp2_fp8_cast`). Order-independent `SEMANTIC_ID` and unbounded DAG pools (`<= 64` nodes zero-`mmap` inline + single dynamic `enlarge` pool above `64`). |
 | `gpu/tile/budget.om` | Unbounded `O(N_nodes)` weighted-interval peak & disjoint coloring verifier (`0` `64`-reg cap), physical cache-geometry L0I crystallization check from `chips.tsv`, OM-3 `ObserverMask=0x01` + domain checks, and 96-byte `OM3C01` cert codec (`rc=61` on tamper). |
 | `gpu/tile/physics.om` | Shannon compulsory bit-entropy floor (`94 B/tile` = `385,024 B` packed `9 B/tile/expert` vs `704,512 B` legacy), live silicon clock calibration (`262,144` dependent adds via `monons`), Roofline cycle floor, Speed-of-Light basis points, and causality cheat guard. |
 | `gpu/tile/synth.om` | Unbounded e-graph emitting `EGP3` proof certificates verified independently by `seed/ng/verify/egp3_checker.om`, plus exhaustive 4,368-state `0-ULP` proof (`16` `E2M1` + `4,096` `(E2M1, E8M0)` + `256` `FP8 E4M3`) proving `(binary32(q) & 0xffff) == 0` for all `q in 0..15`. |
@@ -27,6 +27,13 @@ The [T3 device comparison](../../docs/evidence/q36-tile-t3-replay-20261217/READM
 | `gpu/tile/emit_sm121.om` | Proof-gated native NVIDIA Blackwell SM121 128-bit SASS backend (`om/encoder/bw_enc_sm121.om`) emitting `mxfp4_moe_gemm` (`604` insts), `mxfp4_gemv`, `rope_f32` (`512 B` microkernel), and `rmsnorm_mxfp4_moe` + `HXP1` certificates (`monk_check` `4/4` `hazards=0`). |
 | `gpu/tile/sm90_kern.om` and `gpu/tile/emit_sm90.om` | The Hopper backend emits seven SM90 kernels and checks register and shared memory budgets, explicit spills, scheduling fields and pending address reads. It allocates scratch space on demand for branch analysis. |
 | `gpu/tile/emit_a64.om` | Proof-gated native 128-bit AArch64 NEON SIMD backend (`emit-a64`) outputting static Linux ELF64 (`EM_AARCH64=183`) and Apple Silicon Mach-O (`0xfeedfacf`) binaries with 2-register `TBL.16B + SHLL.4S #16` zero-branch decode, `CNTVCT_EL0` timing, and `taAuditA64Isa` (`FMLA` cheat blocker). |
+| `gpu/tile/emit_wgsl.om` | Proof-gated Tile-to-WebGPU WGSL compute shader backend (`tsnc_mlp_decode`, `coop_vec_matvec`, `quant_int4_gemm`, `flash_attn_coop`, `tsnc_mlp_train_step`). |
+| `gpu/tile/omg_strand.om` | Canonical `.omg` strand engine (`OMGS01 v1`) with CRC32C and SHA-256 `SEMANTIC_ID` verification and `--close-loop` round-trip into SM121 `HXP1`. |
+| `gpu/tile/hole_synth.om`, `gpu/tile/gate_hole_synth.om` | Typed-hole 16-bit token micro-kernel synthesizer for AArch64 and Blackwell SM121 SASS (Milestone 2) and its host gate (`docs/evidence/tile-hole-synth-m2-20261217/`). |
+| `gpu/tile/word_replay.om`, `gpu/tile/gate_word_replay.om` | Emitted-word semantic replay engine and zero-axiom Evidentia OMEV02 (`.evp`) emitter for AArch64 and SM121 SASS (Milestone 3) and its host gate (`docs/evidence/tile-word-replay-gb10-m3-20261217/`). |
+| `gpu/tile/q36_manifest.om`, `gpu/tile/q36_router_ab.om` | Host-only `q36` registry manifest sink (`qdEmitAll` / `qdPreEmitKernels`) and standalone `kid 13` router wait-mask A/B check (`--gb10` required to open device). |
+| `gpu/tile/check_gb10.om`, `gpu/tile/check_hole_gb10.om`, `gpu/tile/check_refine.om` | GB10 kernel check, typed-hole GB10 check, and refinement check utilities. |
+| `gpu/tile/omc_unified_main.om`, `gpu/tile/build_omc_unified.sh` | Earlier Track 1A standalone unified `omc` + Tile wrapper; superseded for normal use by Rung-6 unified `seed/out/omc` (M5/M6). |
 | `gpu/tile/run_gb10.om` | Static Zero-CUDA AArch64 ELF executor for 48-SM GB10 dispatch (`--host-only` offline check + physical `run`). |
 | `gpu/tile/oracle.om` | Standalone `0-ULP` CPU reference oracle (`be721c85...`) + `1-ULP` negative control. |
 | `gpu/tile/tilec.om` | Unified CLI (`check`, `emit-spv`, `emit-xe`, `emit-sm121`, `emit-sm90`, `emit-a64`, `bake-chips`, `verify-cert`, `matrix`, `selftest`) supporting `--chips <.tsv|.omch>`, `--out <file|->`, and `--memo <dir>`. |
@@ -36,7 +43,13 @@ The [T3 device comparison](../../docs/evidence/q36-tile-t3-replay-20261217/READM
 
 ## Supported operations
 
-The resource check covers an IR schedule. Emission also requires an implemented backend operation. SPIR-V and Xe accept operations 1 through 8. SM121 accepts the two MXFP4 operations, RoPE, fused RMSNorm and SU3 SD5 scoring. AArch64 accepts only the two MXFP4 operations. Other requests on these backends return 72 before writing output or consulting the memo cache. The general TSNC decoder runs through the CPU and WGSL paths. Historical emission hashes alone do not demonstrate numerical equivalence.
+The resource check covers an IR schedule. Emission also requires an implemented backend operation. SPIR-V and Xe accept operations 1 through 8. SM121 accepts the two MXFP4 operations, RoPE, fused RMSNorm and SU3 SD5 scoring. AArch64 accepts only the two MXFP4 operations. WGSL accepts TSNC/cooperative-vector ops 16 through 20. Other requests on these backends return 72 before writing output or consulting the memo cache. The general TSNC decoder runs through the CPU and WGSL paths. Historical emission hashes alone do not demonstrate numerical equivalence.
+
+## Unified `omc` Integration (Rung-6 M5/M6)
+
+Unified `seed/out/omc` (`docs/evidence/omc-uni-m5-20261218/RECEIPT.md`, `docs/evidence/omc-uni-m6-20261218/RECEIPT.md`) embeds these backends directly with zero external subprocesses:
+- **M5 standalone target compilation:** `target sm121`, `target sm90`, `target intel-xe`, `target spirv` (Tile IR and scalar `OSC1IR`), `target wgsl`, `target tile-a64`, `target gfx942` (via `gpu/amd/gfx942/hsaco_lib.om`), and canonical `OMGS01` strands (`--close-loop`).
+- **M6 single-file mixed host+GPU compilation:** embed `kernel <name> target <gpu> [chip <id>] ... end` blocks directly inside a single Pure OM-2 host program and expose read-only `<name>_len`, `<name>_cert_len`, `<name>_hxp_len`, and `<name>_sha256` bindings.
 
 ### Host checks for NVIDIA tile kernels
 

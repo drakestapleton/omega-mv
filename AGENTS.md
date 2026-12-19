@@ -7,9 +7,10 @@ Shared rules: read https://www.aienos.com/agents/RULES.md first. This file adds 
 ## Scope
 
 - Applies to the whole repository.
-- `seed/`: the seeded compiler chain (rungs 0 to 4, `seed/omc/omc.om`, host checks in `seed/host/`). The language is specified in `docs/one_layer/OMEGESE.md`.
-- `gpu/`, `aienux/`, `apps/`, `bridge/`, `core/`, `protocol/`, `si/`, `train/`: pure-Omega Sovereign Intelligence layers built by `seed/out/omc`, each with its `README.md`, `UNITS.md`, `units.tsv` and `units-gate.om` (master ledger: `si/STACK.tsv`).
-- `om/`: Omega implementations (`om/sha256`, `om/blake3`, `om/gpu/`, `om/tls/`) and their `omega-bridge`-generated C-caller FFI shims (`src/omega_om_units.c`, `src/omega_om_units_fs.c`).
+- `seed/`: the seeded compiler chain (rungs 0 to 4, Rung-5 `seed/omc/omc.om`, Unified Rung-6 `seed/omc/uni/` M1 to M6, `seed/rv64/`, host checks in `seed/host/`). The language is specified in `docs/one_layer/OMEGESE.md`.
+- `gpu/`, `aienux/`, `apps/`, `bridge/`, `core/`, `protocol/`, `si/`, `train/`: pure-Omega Sovereign Intelligence layers built by `seed/out/omc`, each with its `README.md`, `UNITS.md`, `units.tsv` and `units-gate.om` (master ledger: `si/STACK.tsv`; 1,575 units total, incl. `gpu/extra-units.tsv` and `train/forge/` M1 to M6).
+- `realizer/`, `proofs/`, `rtl/`: pure seeded OM-2 Omega Realizer (`OMRZ01` + unified Cortex), Evidentia `OMEV02` proofs (`proofs/flow/`, `proofs/word_replay/`) plus mandatory historical Lean replay (`proofs/om3_om4/`), and open Verilog RTL/testbenches.
+- `om/`: Omega implementations (`om/sha256`, `om/blake3`, `om/gpu/`, `om/tls/`) and their `omega-bridge`-generated C-caller FFI shims (`src/omega_om_units.c`, `src/omega_om_units_fs.c`, `src/omega_native.h`, `src/omega_api_decl.h`).
 - `src/`: pure seeded `.om` core, runtime (`src/runtime/`), fabric (`src/fabric/`), tensor (`src/tensor/`), autodiff (`src/autodiff/`), turing (`src/turing/`), and numeric modules.
 - `spec/`, `docs/`: specifications. `tests/`: pure seeded `.om` gate suites; `tests/gates/*.gate` are the manifests the DGX Spark judge runs. `tools/`: harnesses (including `tools/trit/`, `tools/codebook/`, `tools/uxl/`, invoked via `./uxl-run.sh` or `.\uxl-run.ps1`). `mk/`: make fragments included by the `Makefile`.
 - `bench/prime_race/`, `calibration/`, `research/`, `doctrine/`: benchmark comparisons, Turing calibration, experiments, and doctrine.
@@ -35,7 +36,7 @@ Some gates expect sibling checkouts next to this one: `../physics` (physics-mv) 
 
 ## Configuration
 
-- `physics.lock`, `aienos.lock`, `argus.lock`: commits of the sibling sources the full build and some gates pin. `om/omega-bridge.lock`: the omega-bridge commit whose `src/native.om` generates `src/omega_om_units.inc`.
+- `physics.lock`, `aienos.lock`, `argus.lock`: commits of the sibling sources the full build and some gates pin. `om/omega-bridge.lock`: the omega-bridge commit whose `src/native.om` generates `src/omega_om_units.c`, `src/omega_om_units_fs.c`, `src/omega_native.h`, and `src/omega_api_decl.h`.
 - `PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0` on `make` builds the host suites without a physics checkout.
 - `OUT_DIR`: per-step build directory; `tests/gates/run.sh` sets it to `build/step-<name>`.
 - `.aien/always` lists the gates every commit must pass (`OMEGA-EVIDENCE-IMMUTABLE`, `OMEGA-ZERO-DISK-SECRETS`); `.aien/verify.pub` is the Spark judge's public key.
@@ -53,7 +54,7 @@ sh seed/omega-from-seed.sh                                              # seeded
 tests/gates/run.sh seed                                                 # OMEGA-SEED: fixpoint and host conformance checks
 tests/gates/run.sh om-units                                             # Omega units: bridge ABI regeneration, SHA-256/BLAKE3 parity, mutants
 make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-gpu-stage2-host # pure OM-2 GPU stage-2 host & zero-C audit suite
-make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-numeric-cpu     # pure OM-2 E1 CPU numerics
+make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-numeric-om      # pure OM-2 E1 CPU numerics (supersedes stubbed test-numeric-cpu)
 make PHYSICS_DIR=/nonexistent PHYSICS_LOCK_CHECK=0 test-realize         # pure OM-2 algebra realization
 tests/gates/run.sh zero-disk-secrets                                    # no plaintext .env files
 ```
@@ -64,7 +65,8 @@ Gates whose manifest lists `gb10` under `requires:` (for example the `*-silicon`
 
 ## Conventions
 
-- Language rule: `.om` is the sole first-party implementation language. Legacy C and Rust prototypes have been retired; only immutable historical `evidence/`, external FFI bindings (`bridge/`), cross-language benchmark competitors (`bench/`), and `omega-bridge`-generated C-caller shims remain. Do not rename C to `.om` or game language statistics.
+- Language rule: `.om` is the sole first-party implementation language. Legacy C and Rust prototypes have been retired; only immutable historical `evidence/`, external FFI bindings (`bridge/`), cross-language benchmark competitors (`bench/`), `omega-bridge`-generated C-caller shims and `omega_blake3`/header shims in `src/`, and pinned qualification oracles/fixtures remain. Do not rename C to `.om` or game language statistics.
+- Proof rule: write new proofs in Evidentia `OMEV02` (`.evp` replayed as `.omev2` with `evidentia_kernel_v2` and broken negative controls). Preserve existing Lean 4 files strictly for mandatory historical replay; do not generate new Lean kernels.
 - Verdict words: PASS, FAIL, NOT_RUN, BLOCKED_HARDWARE, BLOCKED_OPERATOR, MISSING_IMPLEMENTATION. Host and emulator passes are never reported as hardware qualification; GB10 results are tied to the exact commit in each receipt.
 - Receipts are content-addressed (`<name>.<sha256>.json`), name the exact commit and refuse a dirty tree. A rerun adds a file; it never replaces one.
 - Some older milestone gate scripts rewrite their receipts in place. Do not run them on a clean checkout you mean to keep; prefer the `make test-*` targets and `tests/gates/run.sh`.
@@ -78,9 +80,9 @@ Gates whose manifest lists `gb10` under `requires:` (for example the `*-silicon`
 - Never overwrite failed experiments or old receipts.
 - Preserve the native GPU work and its recorded OS and driver dependencies. Do not infer hardware or OS independence from removing a userspace library.
 - GB10 work happens only on the DGX Spark in an authorized window. Ask before running anything that opens the GPU.
-- A head that changes `.aien/`, `tests/gates/`, `.github/workflows/`, `.forgejo/` or `tools/aien-test/` is `BLOCKED_OPERATOR` and needs an operator run on the Spark. Ask before touching those paths.
-- **Compiler-change gate (`seed/omc/omc.om`):** Self-host fixpoint (`omega-from-seed.sh`) proves determinism, not correctness or performance. Before committing any `seed/omc/` compiler change, run `sh seed/omc/verify-compiler.sh` (auto-discovers real targets via `gate-corpus.sh`, runs `gate_diff.om` and `gate_enc.om`, runs compiler suites, runs the AIEN Crucible bit-exact gate + 64 MiB timing check, and writes `omc-gate-stamp`) and compare 64 MiB Crucible wall time (`sh bench/aien_crucible/run.sh --size 262144 --rounds 3 --only omega`) against the prior baseline (`bench/aien_crucible/HISTORY.tsv` or `BASE_OMC`) so regressions are caught before landing. Do not introduce bare 10-digit decimal `emit` literals without a preceding `note enc: 0xXXXXXXXX <MNEMONIC>` line. Use `sh seed/omc/install-hooks.sh` to opt into the same git `pre-commit` check outside Antigravity.
-- GitHub workflows (`aien-verification.yml`, `om-units-arm64.yml`) are advisory; verifier source commits are pinned, but action tags and the stable Rust toolchain track upstream. This is not an immutable execution/toolchain claim. Alpha qualification happens on the Spark. External review is expected before merge. Open a pull request with the exact command you ran and its output.
+- A head that changes `.aien/`, `tests/gates/`, or `.github/workflows/` (or legacy judge paths `.forgejo/` / `tools/aien-test/`, not present in this checkout) is `BLOCKED_OPERATOR` and needs an operator run on the Spark. Ask before touching those paths.
+- **Compiler-change gate (`seed/omc/omc.om` and `seed/omc/uni/`):** Self-host fixpoint (`omega-from-seed.sh`) proves determinism, not correctness or performance. Before committing any `seed/omc/` compiler change, run `sh seed/omc/verify-compiler.sh` (11 stages: `gate-corpus.sh`, `gate_diff.om`, `gate_enc.om`, compiler suites, AIEN Crucible bit-exact gate + 64 MiB timing check, and Unified Rung-6 `gate-uni-m1.sh` through `gate-uni-m6.sh`; writes `omc-gate-stamp`) and compare 64 MiB Crucible wall time (`sh bench/aien_crucible/run.sh --size 262144 --rounds 3 --only omega`) against the prior baseline (`bench/aien_crucible/HISTORY.tsv` or `BASE_OMC`) so regressions are caught before landing. Do not introduce bare 10-digit decimal `emit` literals without a preceding `note enc: 0xXXXXXXXX <MNEMONIC>` line. Use `sh seed/omc/install-hooks.sh` to opt into the same git `pre-commit` check outside Antigravity.
+- GitHub workflows (`aien-verification.yml`, `om-units-arm64.yml`) are advisory; verifier source commits are pinned, but action tags track upstream. This is not an immutable execution/toolchain claim. Alpha qualification happens on the Spark. Land changes on Interplane first (`https://interplane.io/drakestapleton/omega-mv`) with the exact command you ran and its output.
 
 ## Further reading
 
@@ -88,7 +90,7 @@ Gates whose manifest lists `gb10` under `requires:` (for example the `*-silicon`
 - `seed/README.md`: the seed ladder rung by rung, and the seeded compiler's checks.
 - `docs/one_layer/OMEGESE.md`, `docs/one_layer/OM_COMPLETION.md`: the language and its completeness audit.
 - `docs/ROADMAP-1.0.md`: the Omega 1.0 readiness audit, milestones RM1..RM11 and their acceptance gates (live status stays with aien-architecture).
-- `docs/migration/C-TO-OM-INVENTORY.md`: remaining C to replace.
+- `docs/migration/C-TO-OM-INVENTORY.md`: completed C/Rust-to-OM retirement inventory (`docs/migration/PARITY.tsv`).
 - `docs/PIPELINE.md`: how a pull request is tested on the Spark.
 - `docs/UXL.md`: one-command UXL verification (`./uxl-run.sh`, `.\uxl-run.ps1`).
 - `docs/A64-EFI.md`, `docs/SPIRV.md`, `docs/baremetal/SPARK-LIVE-BOOT.md`: AArch64 UEFI backend, SPIR-V OpenCL kernel emitter, and bare-metal Spark boot runbook.

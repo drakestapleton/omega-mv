@@ -58,7 +58,7 @@ Built by `seed/out/omc` and gated by `train/units-gate.om` (`OMEGA-TRAIN-UNITS`)
 | `ollm_a64efi` | `target a64efi` + `seed/a64efi/efirt.om` | `eio.om` + `noserve.om` |
 | `ollm_darwin` | none (see below) | `mio.om` + `noserve.om` |
 
-`ollm_darwin` is the Darwin `<plat>` slot. `seed/out/omc` has no `target a64macos` (error 25), so this row compiles the Darwin composition for the compiler's default Linux AArch64 target; a Darwin Mach-O build and every hardware row are `NOT_RUN` here. Host compilation proves reproducible building only; behaviour checks are still the upstream harness.
+`ollm_darwin` is the Darwin `<plat>` slot. Historical note: an earlier `seed/out/omc` lacked `target a64macos` (error 25), so this row compiles the Darwin composition for the compiler's default Linux AArch64 target in `train/units.tsv`; current `seed/omc/omc.om` and `seed/out/omc-macos` implement `target a64macos`. Host compilation proves reproducible building only; behaviour checks are still the upstream harness.
 
 Other in-tree consumers: `core/sovereign-core/om/golden/ollm/` builds a pinned aien-train snapshot by its upstream paths; `gpu/nvidia/om/gemm-any/ollm.om` and `gpu/nvidia/om/kgen/attention_ollm.om` are GPU kernels shaped for Omega LLM.
 

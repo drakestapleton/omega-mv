@@ -19,8 +19,10 @@ Everything under `protocol/` is pure seeded Omega (`.om`) built by `omega-mv`'s 
 | `protocol/rad-id-sync/` | `rad-id-sync` (`rad:z4YVa7BSf1MGTrHoJewK8iWQcyHbC`) | `cd94ae76281a` | 3 | converted | 22 |
 | `protocol/open-humanity/` | `open-humanity` (`rad:z2jftNw1LLYTNgj8DNoh1TGGNmEmP`) | `54778b62acf7` | 6 | converted | 42 |
 | `protocol/synapse/core/` | `synapse` (`rad:zMGRREr2tmtRqpo4mMjpzkZdUGXN`) | `f9aebaa73925` | 7 | converted | 755 |
+| `protocol/crumb-spec/` | `crumb-spec` (legacy ledger verifier; workflow `.crumb` retired per DRA-97) | archived | 2 | converted | 28 |
+| `protocol/uor-gpu/` | native `omega-mv` (UOR/Prism GPU bundle verifier & CLI) | native | 9 | native | 0 |
 
-Total in `protocol/`: **102 `.om` files** (82 imported across 42 history-preserving commits + 20 newly converted pure-Omega `.om` files across `rad-id-sync`, `open-humanity`, `synapse`, `aien-protocols-mv`, `interplane-mv` v0.3.0 conformance & AIEN adapter, and `crumb-spec` legacy/archived BLAKE3 ledger verifier; active workflow `.crumb` files remain retired per DRA-97; non-`.om` upstream files for the imported repos are listed in [`protocol/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
+Total in `protocol/`: **129 `.om` files** on disk (82 imported across 42 history-preserving commits, plus converted/native files across `rad-id-sync/`, `open-humanity/`, `synapse/core/`, `aien-protocols/` (13 total), `interplane/` (12 total, incl. v0.3.0 conformance & AIEN adapter), `crumb-spec/` (2), `uor-gpu/` (9), and `protocol/units-gate.om`; non-`.om` upstream files for the imported repos are listed in [`protocol/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
 
 ## One compiler
 

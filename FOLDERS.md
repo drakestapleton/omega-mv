@@ -18,7 +18,7 @@ Rules:
 
 ## `apps/`
 
-User-facing Sovereign Intelligence applications, Forge, web generators, Lean proof DAG tooling, publishing tools (`interplane-forge`, `aienos.com`, `interplane.io`, `hop`, `omtex` moved with full Git history under `apps/import/`, plus pure-Omega conversions of `omega-projects`, `aien-edge`, `readings-window`, `aien-translate`, `apps/core/`, `apps/site_builder/`, and `apps/lean-opt/`), and standalone pure-OM-2 frontiers (`si2-live`, `omega-morph` `OMMP01`, `omega-chrono`, `omega-symbiote` 20-core Grace NEON, `omega-vsa` `OMVSA1`, `omega-zk` Goldilocks STARK/FRI, `omega-ca` reversible Margolus CA, `omega-mindmesh` 6-stage closed loop + `mindmesh_gb10_run.om`, `omega-sat` CDCL+DRAT, and `omega-fhe` CRT-NTT Ring-LWE BFV), mirroring `gpu/`: pure-Omega `.om` units only, gated by `apps/units-gate.om` (`OMEGA-APPS-UNITS`, 131 units) plus standalone per-app gates. Remaining non-Omega files stay upstream and are indexed in `apps/NOT-YET-OMEGA.tsv`.
+User-facing Sovereign Intelligence applications, Forge, web generators, proof DAG tooling, publishing tools (`interplane-forge`, `aienos.com`, `interplane.io`, `hop`, `omtex` moved with full Git history under `apps/import/`, plus pure-Omega conversions of `omega-projects`, `aien-edge`, `readings-window`, `aien-translate`, `apps/core/`, `apps/site_builder/`, and `apps/lean-opt/`), and standalone pure-OM-2 frontiers (`si2-live`, `omega-morph` `OMMP01`, `omega-chrono`, `omega-symbiote` 20-core Grace NEON, `omega-vsa` `OMVSA1`, `omega-zk` Goldilocks STARK/FRI, `omega-ca` reversible Margolus CA, `omega-mindmesh` 6-stage closed loop + `mindmesh_gb10_run.om`, `omega-sat` CDCL+DRAT, and `omega-fhe` CRT-NTT Ring-LWE BFV), mirroring `gpu/`: pure-Omega `.om` units only, gated by `apps/units-gate.om` (`OMEGA-APPS-UNITS`, 140 units) plus standalone per-app gates. Remaining non-Omega files stay upstream and are indexed in `apps/NOT-YET-OMEGA.tsv`.
 
 ## `bridge/`
 
@@ -26,19 +26,19 @@ Compatibility, conversion and ecosystem bindings of Sovereign Intelligence: exis
 
 ## `core/`
 
-Runtime, memory, recursive self-improvement, mission orchestration and agent core of Sovereign Intelligence (`aien-sovereign-core-mv`, `aien`, `cortex`, `spark-rsi-mv`, `omega-mission`, `hive-view` moved with full Git history under `core/import/`, plus pure-Omega conversions of `hive-not-swarm`, `spark-dream`, `spark-hive`, `mobhub`, `openclaw-rs`, and `aegis-runtime-mv`, and pure-Omega V2 P-256 RSI promotion gate and Sovereign Core standalone runtime/CLI), mirroring `gpu/`: pure-Omega `.om` units only, gated by `core/units-gate.om` (`OMEGA-CORE-UNITS`, 55 units). Remaining non-Omega files stay upstream (`core/NOT-YET-OMEGA.tsv`).
+Runtime, memory, recursive self-improvement, mission orchestration and agent core of Sovereign Intelligence (`aien-sovereign-core-mv`, `aien`, `cortex`, `spark-rsi-mv`, `omega-mission`, `hive-view` moved with full Git history under `core/import/`, plus pure-Omega conversions of `hive-not-swarm`, `spark-dream`, `spark-hive`, `mobhub`, `openclaw-rs`, and `aegis-runtime-mv`, and pure-Omega V2 P-256 RSI promotion gate and Sovereign Core standalone runtime/CLI), mirroring `gpu/`: pure-Omega `.om` units only, gated by `core/units-gate.om` (`OMEGA-CORE-UNITS`, 64 units). Remaining non-Omega files stay upstream (`core/NOT-YET-OMEGA.tsv`).
 
 ## `protocol/`
 
-Security networking, wire protocols and Synapse coordination of Sovereign Intelligence (`omnet`, `aien-protocols-mv`, `interplane-mv`, `synapse-map`, `synapse-board`, `synapse-claims`, `synapse-pulse`, `synapse-mcp` moved with full Git history under `protocol/import/`, plus pure-Omega conversions of `rad-id-sync`, `open-humanity` including the exact-byte wire codec and `AITR` v1 consent/export + trace-receiver contract, and `synapse` under `protocol/synapse/core/`, and the pure-Omega UOR/Prism GPU bundle verifier and CLI under `protocol/uor-gpu/` with its Lean 4 policy model in `protocol/uor-gpu/proofs/`), mirroring `gpu/`: pure-Omega `.om` units only, gated by `protocol/units-gate.om` (`OMEGA-PROTOCOL-UNITS`, 34 units). Remaining non-Omega files stay upstream (`protocol/NOT-YET-OMEGA.tsv`).
+Security networking, wire protocols and Synapse coordination of Sovereign Intelligence (`omnet`, `aien-protocols-mv`, `interplane-mv`, `synapse-map`, `synapse-board`, `synapse-claims`, `synapse-pulse`, `synapse-mcp` moved with full Git history under `protocol/import/`, plus pure-Omega conversions of `rad-id-sync`, `open-humanity` including the exact-byte wire codec and `AITR` v1 consent/export + trace-receiver contract, and `synapse` under `protocol/synapse/core/`, and the pure-Omega UOR/Prism GPU bundle verifier and CLI under `protocol/uor-gpu/` with its historical Lean 4 policy model in `protocol/uor-gpu/proofs/`), mirroring `gpu/`: pure-Omega `.om` units only, gated by `protocol/units-gate.om` (`OMEGA-PROTOCOL-UNITS`, 34 units). Remaining non-Omega files stay upstream (`protocol/NOT-YET-OMEGA.tsv`).
 
 ## `si/`
 
-Sovereign Intelligence front-door tools, architecture/benchmark/receipt checkers, Omega MCP server (stdio, plus the `si/mcp/http/` web front for claude.ai connectors), harness examples, Rosetta corpus, editor fixtures and master integration ledger (`si/STACK.tsv`), mirroring `gpu/`: pure-Omega `.om` units only (`sovereign-intelligence`, `aien-architecture-mv`, `benchmarks-mv`, `aien-receipts`, `omega-mcp`, `omega-harness`, `omega-rosetta`, `tree-sitter-omega`, `vscode-omega`, `omega-packages` moved with full Git history under `si/import/`, plus pure-Omega conversions of `omega-seed-challenge`, `homebrew-omega`, `harvester`, `aien-harness`, `agent-archive`, and `spark-inquisitor`), gated by `si/units-gate.om` (`OMEGA-SI-UNITS`, 503 units). `si/directives/` holds shared 1-line `.om` directives (`om2.om`, `target-*.om`). Every public SI repository is classified in `si/STACK.tsv`, and remaining non-Omega upstream files are indexed in `si/NOT-YET-OMEGA.tsv`.
+Sovereign Intelligence front-door tools, architecture/benchmark/receipt checkers, Omega MCP server (stdio, plus the `si/mcp/http/` web front for MCP HTTP connectors), harness examples, Rosetta corpus, editor fixtures and master integration ledger (`si/STACK.tsv`), mirroring `gpu/`: pure-Omega `.om` units only (`sovereign-intelligence`, `aien-architecture-mv`, `benchmarks-mv`, `aien-receipts`, `omega-mcp`, `omega-harness`, `omega-rosetta`, `tree-sitter-omega`, `vscode-omega`, `omega-packages` moved with full Git history under `si/import/`, plus pure-Omega conversions of `omega-seed-challenge`, `homebrew-omega`, `harvester`, `aien-harness`, `agent-archive`, and `spark-inquisitor`), gated by `si/units-gate.om` (`OMEGA-SI-UNITS`, 503 units). `si/directives/` holds shared 1-line `.om` directives (`om2.om`, `target-*.om`). Every public SI repository is classified in `si/STACK.tsv`, and remaining non-Omega upstream files are indexed in `si/NOT-YET-OMEGA.tsv`.
 
 ## `train/`
 
-Training, neural-network primitives and accelerator kernel labs of Sovereign Intelligence (`aien-train`, with Omega LLM (`ollm`) in `train/omega-llm/` across `aarch64`/`gb10`/`x86linux`/`x86efi`/`a64efi`/`darwin`, `omega-dnn`, `omega-blas`, `openaccel-lab`, `omega-kernel-template`), mirroring `gpu/`: pure-Omega `.om` units only, moved with full Git history (`train/import/`), gated by `train/units-gate.om` (`OMEGA-TRAIN-UNITS`, 81 units). Remaining non-Omega files stay upstream (`train/NOT-YET-OMEGA.tsv`). Omega LLM is developed here since 2026-11-19, so `train/omega-llm/` also holds Omega written in this repository.
+Training, neural-network primitives and accelerator kernel labs of Sovereign Intelligence (`aien-train`, with Omega LLM (`ollm`) in `train/omega-llm/` across `aarch64`/`gb10`/`x86linux`/`x86efi`/`a64efi`/`darwin`, `omega-dnn`, `omega-blas`, `openaccel-lab`, `omega-kernel-template`), mirroring `gpu/`: pure-Omega `.om` units only, moved with full Git history (`train/import/`), gated by `train/units-gate.om` (`OMEGA-TRAIN-UNITS`, 87 units). Remaining non-Omega files stay upstream (`train/NOT-YET-OMEGA.tsv`). Omega LLM is developed here since 2026-11-19, so `train/omega-llm/` also holds Omega written in this repository.
 
 ## `train/omega-llm/tools/bench/`
 
@@ -46,7 +46,7 @@ The Omega coding benchmark of Omega LLM: `bench.om` (the tool), `tasks.om` (165 
 
 ## `train/forge/`
 
-Omega Forge: 100% pure seeded-OM-2 dense, MoE, 5D distributed, cluster, and observability training suite (`core/`, `formats/`, `data/`, `moe/`, `dist/`, `cluster/`, `obs/`, `proofs/`, `tests/`), with zero Python, zero C/GCC, and zero CUDA dependencies, 6 zero-axiom Evidentia `OMEV02` proofs, and fail-closed M1-M6 regression gates (`gate_m1.sh` .. `gate_m6.sh`, `gate_all.sh`). See `train/forge/README.md` and `train/forge/UNITS.md`.
+Omega Forge: 100% pure seeded-OM-2 dense, MoE, 5D distributed, cluster, and observability training suite (`core/`, `formats/`, `data/`, `moe/`, `dist/`, `cluster/`, `obs/`, `proofs/`, `tests/`), with zero Python, zero C/GCC, and zero CUDA dependencies, 6 zero-axiom Evidentia `OMEV02` proofs, fail-closed M1 to M6 regression gates (`gate_m1.sh` .. `gate_m6.sh`, `gate_all.sh`), and live GB10 overnight, GB10 RLVR, and 2x H100 receipts (`docs/evidence/forge-*`). See `train/forge/README.md` and `train/forge/UNITS.md`.
 
 ## `bench/inference_cost/`
 
@@ -97,7 +97,7 @@ Rules:
 
 ## `bridge/shlib/`
 
-AArch64 Linux shared libraries written by Omega alone: `shlib.om` turns omc's object-mode output (`OMOBJ001`) and a table into an ELF shared object (no C compiler, assembler or linker), and writes a probe executable that loads it through the system's dynamic loader. Libraries can need other libraries, import C functions, keep state between calls and run every call under a lock. `test.om`, `dep.om` and `imp.om` are the gate's test units; `nvml.om` is CUDApp's libnvidia-ml.so.1 with real bodies over `gpu/nvidia/native/nvml/`, and `nvrmfake.om` with `rmfake.om` (CUDApp's RM fake, unchanged) is the transport the gate runs it against. `ampqmd.om` is CUDApp's `src/omega_ampere_qmd.c` as `libomega-ampere-qmd.so.1`. `README.md` says what works and its limits.
+AArch64 Linux shared libraries written by Omega alone: `shlib.om` turns omc's object-mode output (`OMOBJ001`) and a table into an ELF shared object (no C compiler, assembler or linker), and writes a probe executable that loads it through the system's dynamic loader. Libraries can need other libraries, import C functions, keep state between calls and run every call under a lock. `test.om`, `dep.om` and `imp.om` are the gate's test units; `nvml.om` is CUDApp's libnvidia-ml.so.1 with real bodies over `gpu/nvidia/native/nvml/`, and `nvrmfake.om` with `rmfake.om` (CUDApp's RM fake, unchanged) is the transport the gate runs it against. `ampqmd.om` is archived CUDApp's `omega_ampere_qmd.c` as `libomega-ampere-qmd.so.1`. `README.md` says what works and its limits.
 
 Rules:
 
@@ -122,7 +122,7 @@ Clean-room GPU driver wire-format, bring-up, and silicon benchmark references (`
 
 ## `docs/handbook/`
 
-Complete human-readable formal handbook for Omega (`README.md` index + Chapters 1–9 covering system architecture, the seed chain and 4-strand BFT DDC, the OM-1/OM-2/OM-3 language, `omc`/`ng`/`ΩIR`, memory/effects/safety, Zero-CUDA GPU & `q36` inference, the Proof-Carrying Helix & Hive Shield + Lean 4 proofs, the Sovereign Intelligence layers, and verification gates/evidence). Informative reference; normative specs (`docs/one_layer/OMEGESE.md`, `spec/omegese-om2.md`, `spec/omegese-om3.md`, `seed/ng/IR.md`) and executable gates remain authoritative.
+Complete human-readable formal handbook for Omega (`README.md` index + Chapters 1 to 9 covering system architecture, the seed chain and 4-strand BFT DDC, the OM-1/OM-2/OM-3 language, `omc`/`ng`/`ΩIR`, memory/effects/safety, Zero-CUDA GPU & `q36` inference, the Proof-Carrying Helix & Hive Shield + historical Lean 4 proofs, the Sovereign Intelligence layers, and verification gates/evidence). Informative reference; normative specs (`docs/one_layer/OMEGESE.md`, `spec/omegese-om2.md`, `spec/omegese-om3.md`, `seed/ng/IR.md`) and executable gates remain authoritative.
 
 ## `docs/reservoir/`
 
@@ -142,7 +142,7 @@ Immutable receipts of learner development runs (seeds 1..5 per level, HOLDOUT/TR
 
 ## `gpu/`
 
-Omega GPU, the GPU layer of Sovereign Intelligence (SI) (aien-architecture-mv ADR 0047): one directory per back end (`gpu/amd/`, `gpu/nvidia/`, `gpu/intel/`, `gpu/spirv/`, `gpu/hw/`), moved here from CUDApp one piece per landing with the history of its Omega files (`gpu/units.tsv`, 405 units, `OMEGA-GPU-UNITS`), plus `gpu/driver/`, `gpu/cuda-crack/`, and pure-Omega conversions `gpu/adapters/`, `gpu/head-to-head/`, `gpu/forge/`, `gpu/algebra/`, `gpu/checker2/`, `gpu/rx/`, `gpu/physics0/`, and `gpu/turing/` (gated separately by `gpu/extra-units.tsv` / `gpu/extra-units-gate.om`, 22 units, `OMEGA-GPU-EXTRA-UNITS`). `gpu/README.md` gives the layout.
+Omega GPU, the GPU layer of Sovereign Intelligence (SI) (aien-architecture-mv ADR 0047): one directory per back end (`gpu/amd/`, `gpu/nvidia/`, `gpu/intel/`, `gpu/spirv/`, `gpu/hw/`), moved here from the now-archived `CUDApp` one piece per landing with the history of its Omega files (`gpu/units.tsv`, 405 units, `OMEGA-GPU-UNITS`), plus `gpu/driver/`, `gpu/cuda-crack/`, and pure-Omega conversions `gpu/adapters/`, `gpu/head-to-head/`, `gpu/forge/`, `gpu/algebra/`, `gpu/checker2/`, `gpu/rx/`, `gpu/physics0/`, and `gpu/turing/` (gated separately by `gpu/extra-units.tsv` / `gpu/extra-units-gate.om`, 54 units, `OMEGA-GPU-EXTRA-UNITS`). `gpu/README.md` gives the layout.
 
 Rules:
 
@@ -190,7 +190,7 @@ Rules:
 
 ## `gpu/runtime/`
 
-One slice of the work on CUDApp `src/` (the C runtime, `84b524ca`), not its move: the inventory of every CUDApp `src/` file against this tree (`inventory.om`, its input lists and its committed output `INVENTORY.tsv`), the Omega rewrites done so far of files without an ident record (listed in `rewrites.tsv`; `scanref.om` replaces CUDApp's `src/omega_gpu_scan_ref.c`, not this tree's own `src/` copy), and the gate (`gate.om`, step `gpu-runtime`). See its README.
+One slice of the work on archived CUDApp `src/` (the legacy C runtime, `84b524ca`), not its move: the inventory of every CUDApp `src/` file against this tree (`inventory.om`, its input lists and its committed output `INVENTORY.tsv`), the Omega rewrites done so far of files without an ident record (listed in `rewrites.tsv`; `scanref.om` replaces archived CUDApp's `omega_gpu_scan_ref.c`), and the gate (`gate.om`, step `gpu-runtime`). See its README.
 
 Rules:
 
@@ -255,59 +255,15 @@ Independent SHA-256 envelope fixtures and exact decoded-source oracles for the n
 
 ## `om/runtime/`
 
-Pure seeded OM-2 runtime units bound through `om/units.sh` into `src/omega_om_units.c`, backing the C runtime facades under `src/runtime/`: `rx_regulate.om`, `rx_mid.om`, `rx_cortex_rec.om`, `rx_plan_core.om`, `rx_projection.om`, `rx_capq_core.om`, `rx_costmodel_core.om`, `rx_route_core.om`, `rx_world_core.om`, `rx_skillroute_core.om`, and `rx_fusion_core.om`.
+Pure seeded OM-2 runtime units bound through `om/units.sh` into `src/omega_om_units.c` (historically backing retired C runtime facades under `src/runtime/`): `rx_regulate.om`, `rx_mid.om`, `rx_cortex_rec.om`, `rx_plan_core.om`, `rx_projection.om`, `rx_capq_core.om`, `rx_costmodel_core.om`, `rx_route_core.om`, `rx_world_core.om`, `rx_skillroute_core.om`, and `rx_fusion_core.om`.
 
 ## `om/tls/`
 
 TLS 1.3 client (chacha20-poly1305, aes-gcm, x25519, P-256/RSA signatures, X.509 path validation) in seeded Omega with its KAT, DNS, interop and mutant suites
 
-## `research/atemporal/`
+## `research/atemporal/` (retired, removed 2026-12-17)
 
-AT-0 Clock-Free Universe research program: relational (Page-Wootters) quantum models with no external time parameter; contracts live in aien-architecture docs/plans/atemporal
-
-## `research/atemporal/at0/`
-
-AT-0 V1: finite clock plus one qubit under the AT0_CASE_V1 / AT0_RESULT_V1 contracts
-
-## `research/atemporal/at0/evaluator/`
-
-Agent 4 independent adversarial evaluator for AT-0: independent AT0_CASE_V1 codec, exact-arithmetic AT0_RESULT_V2 checker, long-double shadow oracle, 25 planted-defect mutants, 59-case public corpus, hidden-set commitment, isolation gate, qualification harness (run.sh) and machine-readable results
-
-## `research/atemporal/at0/integration/`
-
-AT-0 Agent 5 integration runner, exact result assembler/judge, hygiene and isolation controls, and the first-run qualification report
-
-## `research/atemporal/at0/model/`
-
-Agent 3 candidate relational quantum engine in portable C11: state, Hamiltonians, constraint kernel, clock POVM, conditional states, Pauli probabilities, versioned case input and engine output
-
-## `research/atemporal/at0/model/tests/`
-
-Component tests and case files for the candidate engine
-
-## `research/atemporal/at0/model/tests/cases/`
-
-AT0_CASE_V1 case files used by the tests; the KAT file is the contract section 6 example byte for byte
-
-## `research/atemporal/at0/oracle/`
-
-AT-0 reference oracle (Rust, standard library only, built by rustc directly; research cross-check, not part of active execution): AT0_CASE_V1 parser, direct-matrix and analytic paths, exact judge, AT0_RESULT_V2 writer, tests, isolation gate
-
-## `research/atemporal/at0/oracle/fixtures/`
-
-Deterministic AT-0 oracle calibration fixtures: case files, computed values/verdict blocks, CALIBRATION.md
-
-## `research/atemporal/at1/evaluator/`
-
-AT-1 Agent 4 adversarial evaluator: independent AT1_CASE_V1 codec, exact-arithmetic AT1_RESULT_V1 / AT0_RESULT_V2 verifier with exact shadow model, runner splice, 95-file public corpus (12 positive, 12 negative, 71 refusals), mutant kill receipt, isolation gate with controls, 27-case hidden-set commitment, qualification harness (run.sh)
-
-## `research/atemporal/at1/integration/`
-
-AT-1 Agent 5 integration runner (run.sh), engine and oracle shims for the evaluator, contract pin, and the qualification report
-
-## `research/atemporal/at1/oracle/`
-
-AT-1 reference oracle (Rust, standard library only, built by rustc directly; research cross-check, not part of active execution): AT1_CASE_V1 validator, exact level kernel, literal matrix route plus closed-form and Bloch references, exact judge, AT1_RESULT_V1 oracle-record writer, tests, isolation gate
+The former `research/atemporal/` AT-0/AT-1 C11/Rust prototypes were retired and removed from the tree during the 2026-12-17 pure-Omega cutover. Active `research/` subdirectories are `research/dirac-oracle/`, `research/m15/`, `research/om-bench/`, and `research/r14-failure-modes/`.
 
 ## `research/om-bench/`
 
@@ -343,7 +299,7 @@ Seeded Omega exhaustive u8/u16 equivalence checker for OSC IR v1 scalar function
 
 ## `seed/helix/`
 
-Proof-Carrying Evolutionary Helix, 4-Strand BFT Stem-Cell Braid (`1,612 B` independent AArch64 seeds: Monk `408 B`, Predator `396 B`, Trickster `404 B`, Ascetic `404 B`), Four-Wall Loop-1 Helical RSI Containment Gate (`rsi-loop1.sh --lean`), in-process zero-CUDA SM121 Evolutionary JIT (`helix_jit.om`, `helix-build-jit.sh`), Arboris nervous system benchmarks, pure-Omega RFC 8032 Ed25519 DDC receipt signer, 3-host Byzantine DDC quorum (`seed/helix/ddc_mesh/`), self-healing `OMDNA1` antibody evolution (`seed/helix/proof_dna/`), `EGP2` structural e-graph + dual-checker, 15 SM121/`uor-gpu` antibodies, Strand 5 Aegis (`seed/helix/strand5_aegis/`, OM-3 Zero-Pointer Linear Silicon Capabilities + ΩIR v2 + OMEGA-MEMO + `om2` DDC fixpoint), Multi-Strand Hive Shield (`seed/helix/hive_shield/`, Strands 6–9 Sentinel/Warden/Notary/Arbiter), Lean 4.36.0 proofs under `seed/helix/proofs/` (including `Om3MemorySafety.lean`, `HiveShield.lean`, `ChronoSoundness.lean`, `ProofDnaSoundness.lean`, `VsaSoundness.lean`, `ZkTranscriptSoundness.lean`, `CaReversibleSoundness.lean`, `OmegaSatSoundness.lean`, and `OmegaFheSoundness.lean`), and the 5-stage Omega LLM closed-loop verified RLVR & SM121 training JIT factory under `seed/helix/ollm_factory/`
+Proof-Carrying Evolutionary Helix (Phases 1 to 4): 4-Strand BFT Stem-Cell Braid (`1,612 B` independent AArch64 seeds: Monk `408 B`, Predator `396 B` at `rung0/seedB0.b0` -> `rung1/hexB1` -> `rung2/omB2`, Trickster `404 B` at `strand3_trickster/seedC0.c0`, Ascetic `404 B` at `strand4_ascetic/seedD0.d0`) for cross-OS/ISA Diverse Double Compilation, Four-Wall Loop-1 Helical RSI Containment Gate (`rsi-loop1.sh --lean`), in-process zero-CUDA SM121 Evolutionary JIT (`helix_jit.om`, `helix-build-jit.sh`), Arboris nervous system benchmarks and SM121 Predator (`arboris_predator.om`, `arboris_nervous_bench.om`), pure-Omega RFC 8032 Ed25519 DDC receipt signer (`sign_ddc.om`), 3-host Byzantine DDC quorum (`seed/helix/ddc_mesh/`), Monk SM121 proof-rung verifier (`monk_check.om`), verified GB10 e-graph optimizer (`egraph_opt.om`), standalone Strand A dual-checker (`dual_checker.om`), production `q36` SM121 kernel extractor (`extract_q36_kernels.om`), self-healing `OMDNA1` antibody evolution (`seed/helix/proof_dna/`), `EGP2` structural e-graph + dual-checker, 16-antibody adversarial Immune System (`immune.om`, Antibody `#17a to #17d`), Strand 5 Aegis (`seed/helix/strand5_aegis/`, OM-3 Zero-Pointer Linear Silicon Capabilities + ΩIR v2 + OMEGA-MEMO + `om2` DDC fixpoint), Multi-Strand Hive Shield (`seed/helix/hive_shield/`, Strands 6 to 9 Sentinel/Warden/Notary/Arbiter), dual-seed bootstrap (`helix-from-seeds.sh`), cold-regrowth harness (`cold-regrowth.sh`), preserved historical Lean 4 proofs under `seed/helix/proofs/` (18 files; new proofs use Evidentia `OMEV02`), and the 5-stage Omega LLM closed-loop verified RLVR & SM121 training JIT factory under `seed/helix/ollm_factory/`.
 
 ## `seed/json/`
 
@@ -371,7 +327,7 @@ ng-front tools and evidence: the differential gate gate-front.om (front.om again
 
 Rules:
 
-- Every tool here is seeded .om compiled by the pinned seed/out/omc (sha256 5f90edea61bac241398df5036990d899361a5acd9decb37954ce088ec0f6f6df); no shell, C or Python
+- Every tool here is seeded .om compiled by the historical pinned `seed/out/omc` oracle recorded for this gate (sha256 `5f90edea61bac241398df5036990d899361a5acd9decb37954ce088ec0f6f6df`, earlier than current HEAD `97891cb36`); no shell, C or Python
 - gate-front and gate-front-ir refuse (INVALID) unless the oracle omc matches the given sha256; they never edit seed/omc/omc.om
 - gate-front-ir passes only when every run case agrees (ngcheck ACCEPT; ngrun equal to the omc binary on exit status and stdout), every refuse case keeps omc's exit and stderr, and every lowering mutant and mode control fails a case
 - declared.txt holds only beyond (omc refused with 12, 14, 24 or 25 for a code generator limit, D6) and scope (x86/EFI, IR v1, om2 fmt: exit 64) rows, each with its reason; a declared row no case uses is a FAIL
@@ -570,7 +526,7 @@ Two unmodified CC-BY-4.0 files from the authors' Zenodo archive 10.5281/zenodo.1
 
 ## `tools/codebook/`
 
-Signed 3-digit layered codebook (`codebook.om`, `main.om`, `codebook.tsv`, Lean 4 proof `proof/CodebookProof.lean`, tests and mutants) for `ocb2:` HMAC-SHA256 inbox authentication (T-002). See `tools/codebook/README.md`.
+Signed 3-digit layered codebook (`codebook.om`, `main.om`, `codebook.tsv`, historical Lean 4 proof `proof/CodebookProof.lean`, tests and mutants) for `ocb2:` HMAC-SHA256 inbox authentication (T-002). See `tools/codebook/README.md`.
 
 ## `tools/dual_experiment/`
 
@@ -586,7 +542,7 @@ Gate 2 tooling for the reservoir (omega#440): in-house zlib inflate and MAT v5 r
 
 ## `tools/trit/`
 
-Trinary Doctrine wake-signal tool (`trit`, T-002) in seeded OM-2 sharing `tools/codebook/codebook.om`, with Lean 4 legacy proof `proof/TritSignal.lean`, host/daily tests and mutants (`tests/gates/omega-trinary.gate`). See `tools/trit/README.md`.
+Trinary Doctrine wake-signal tool (`trit`, T-002) in seeded OM-2 sharing `tools/codebook/codebook.om`, with historical Lean 4 proof `proof/TritSignal.lean`, host/daily tests and mutants (`tests/gates/omega-trinary.gate`). See `tools/trit/README.md`.
 
 ## `seed/omc/tests/struct-bool/`
 
@@ -616,21 +572,17 @@ Seeded Omega capability root, queue, and durable Ed25519 world signer (`arboris-
 
 Host and GB10 silicon qualification probes, SM121 disassembly golden files, compute-lock/capability/signer regressions, and `host.sh` driver for Arboris.
 
-## `seed/helix/`
-
-Proof-Carrying Evolutionary Helix (Phases 1–4): independent second tiny W^X seed ladder (`rung0/seedB0.b0` 396 B → `rung1/hexB1` → `rung2/omB2` pure stack-machine compiler) for 7-way cross-OS/ISA Diverse Double Compilation against Strand A (`seed0.hex` 408 B) and Strand B (`seed/ng`), pure-Omega RFC 8032 Ed25519 receipt signer/verifier (`sign_ddc.om`), Monk SM121 proof-rung verifier (`monk_check.om`), verified GB10 e-graph optimizer (`egraph_opt.om`), standalone Strand A dual-checker trust anchor (`dual_checker.om`), production `q36` SM121 kernel extractor (`extract_q36_kernels.om`), Arboris nervous-system + SM121 Predator (`arboris_predator.om`, `arboris_nervous_bench.om`), 16-antibody adversarial Immune System (`immune.om`, Antibody `#17a–#17d`), Lean 4 formal proofs (`proofs/{HelixSoundness,HelixAntibodies,HelixKernelIR,NgEGraphIR,Antibody17,WattCBF}.lean`), dual-seed bootstrap (`helix-from-seeds.sh`), and single-command zero-C/Python/CUDA cold-regrowth harness (`cold-regrowth.sh`).
-
 ## `seed/ddc/`, `seed/modules/rm6/` & `seed/conformance/`
 
 Omega 1.0 compiler trust, separate compilation, and stability gates in pure seeded OM-2: `seed/ddc/` (`gate_ddc.om` 3-path Wheeler Diverse Double Compilation + Trusting-Trust negative control, `gate_bdisp.om` `#669` imm19/imm26 branch displacement extremes, `INDEPENDENCE.md`); `seed/modules/rm6/` (`modlink.om` digest-addressed module linker + `gate_rm6.om`); `seed/conformance/` (`gate_om_1_0_conformance.om` RM11 C1/C2 conformance suite paired with `docs/OM-1.0-PROFILE.md`).
 
 ## `bridge/abi-v2-spec/`, `bridge/rust-trace/` & `bridge/tensorfold-omega/`
 
-RM7 `omega-bridge` ABI v2 formal contract & multi-language qualification (`bridge/abi-v2-spec/`: normative `ABI-V2-SPEC.md`, 22-export `abi_v2_qual.om`, 6-language + C-BTI + FR-7 `shlib`/`dlvsym` `gate_abi_v2.sh` & pure OM-2 `gate_abi_v2.om`), universal byte-traceable `#![forbid(unsafe_code)]` Rust FFI hook (`bridge/rust-trace/` + `proof/TraceBridge.lean`), and zero-touch Zig ABI v2 TensorFold plugin (`bridge/tensorfold-omega/`).
+RM7 `omega-bridge` ABI v2 formal contract & multi-language qualification (`bridge/abi-v2-spec/`: normative `ABI-V2-SPEC.md`, 22-export `abi_v2_qual.om`, 6-language + C-BTI + FR-7 `shlib`/`dlvsym` `gate_abi_v2.sh` & pure OM-2 `gate_abi_v2.om`), universal byte-traceable `#![forbid(unsafe_code)]` Rust FFI hook (`bridge/rust-trace/` + historical Lean proof `proof/TraceBridge.lean`), and zero-touch Zig ABI v2 TensorFold plugin (`bridge/tensorfold-omega/`).
 
 ## `apps/om-codemode/`, `apps/om-route/`, `apps/omega-hive-feed/`, `apps/omega-wattd/` & `apps/om-agent-check/`
 
-Standalone pure seeded OM-2 Sovereign Intelligence applications: `apps/om-codemode/` (`execpure` Landlock+seccomp sub-ms compute sandbox + credential redactor + x86-64 BPF spec), `apps/om-route/` (dual OpenAI + Anthropic loopback router with live Spark thermal admission), `apps/omega-hive-feed/` (zero-JS CSP-safe live public hive pulse & historical model-usage SVG engine), `apps/omega-wattd/` (whole-unit thermal/power Control Barrier Function planner paired with `WattCBF.lean`, strictly read-only dry-run on actuators), and `apps/om-agent-check/` (agent-first pure seeded OM-2 compiler diagnostic engine, span mapper, runtime trap decoder, public-example verifier, patcher, and `om2.agent.check.v1` JSON interface across `a64linux` and `a64macos`, gated via `apps/units.tsv`, with the pure-Omega agent tool (`om-agent-tool`: CLI, stdio JSON-RPC, loopback HTTP), the model-server repair harness (`om-repair`) and their gate, all Linux-only; the task suite stays in `tools/om-agent-check/tasks/`).
+Standalone pure seeded OM-2 Sovereign Intelligence applications: `apps/om-codemode/` (`execpure` Landlock+seccomp sub-ms compute sandbox + credential redactor + x86-64 BPF spec), `apps/om-route/` (dual OpenAI + Anthropic loopback router with live Spark thermal admission), `apps/omega-hive-feed/` (zero-JS CSP-safe live public hive pulse & historical model-usage SVG engine), `apps/omega-wattd/` (whole-unit thermal/power Control Barrier Function planner paired with historical `WattCBF.lean`, strictly read-only dry-run on actuators), and `apps/om-agent-check/` (agent-first pure seeded OM-2 compiler diagnostic engine, span mapper, runtime trap decoder, public-example verifier, patcher, and `om2.agent.check.v1` JSON interface across `a64linux` and `a64macos`, gated via `apps/units.tsv`, with the pure-Omega agent tool (`om-agent-tool`: CLI, stdio JSON-RPC, loopback HTTP), the model-server repair harness (`om-repair`) and their gate, all Linux-only; the task suite stays in `tools/om-agent-check/tasks/`).
 
 ## `si/release-1.0/`
 
@@ -642,8 +594,52 @@ Sovereign Intelligence 2.0 release kit: `MANIFEST-2.0.tsv` + `si_release_2_0_gat
 
 ## `spec/flow/`, `proofs/flow/`, `seed/ng/flow/`, `core/flow/`, `apps/omega-flow/` & `tests/flow/`
 
-Omega Flow Milestone 0 (executable specification, 100% pure seeded OM-2): `spec/flow/` holds the versioned Flow specifications (`FLOW.md`, `IR.md`, `OWNERSHIP.md`, `SCHEDULING.md`, `REPLAY.md`, `DISTRIBUTED.md`, `REPLACEMENT.md`, `PROMOTION.md`) plus machine-readable `DEPENDENCIES.tsv` and `REQUIREMENTS.tsv` binding Laws F01..F13; `proofs/flow/` holds zero-axiom native Evidentia `OMEV02` proofs (`conservation`, `ownership`, `capacity`, `determinism`) and their broken negative controls; `seed/ng/flow/` implements the Flow IR, `OMFL01` canonical wire codec, 7 independent blueprint digests, ownership/Lift-FSM checker, authority/effects checker, cycle/progress verifier, and master validator; `core/flow/` holds the permanently isolated M0 single-threaded reference simulator, real Track A (`OI-tiny-1` 0-ULP) and Track B (`gpu/tsnc` f16 + bounded refinement) evaluators, lifecycle/distributed-failure transition semantics, and 6 equivalence comparators; `apps/omega-flow/` provides the `omega-flow` CLI (`omega_flow_main` and `omega_flow_gate` registered in `apps/units.tsv`, `138` units); `tests/flow/` holds the 13 frozen permanent reference factories, 3 permanent application qualification tracks (A: Intelligence, B: TSNC Media, C: Verification), 18 adversarial mutant files, 9 canonical identity fixtures, `trusted_boundary.tsv`, unoptimized CPU baselines, and `gate_flow.om`.
+Omega Flow Milestone 0 (executable specification, 100% pure seeded OM-2): `spec/flow/` holds the versioned Flow specifications (`FLOW.md`, `IR.md`, `OWNERSHIP.md`, `SCHEDULING.md`, `REPLAY.md`, `DISTRIBUTED.md`, `REPLACEMENT.md`, `PROMOTION.md`) plus machine-readable `DEPENDENCIES.tsv` and `REQUIREMENTS.tsv` binding Laws F01..F13; `proofs/flow/` holds 8 zero-axiom native Evidentia `OMEV02` proofs (`authority`, `capacity`, `chamber`, `conservation`, `determinism`, `ownership`, `progress`, `replication`; 32 files total = 8 `.evp` + 8 `-broken.evp` + 8 `.goals` + 8 `.omev2`) and their broken negative controls; `seed/ng/flow/` implements the Flow IR, `OMFL01` canonical wire codec, 7 independent blueprint digests, ownership/Lift-FSM checker, authority/effects checker, cycle/progress verifier, and master validator; `core/flow/` holds the permanently isolated M0 single-threaded reference simulator, real Track A (`OI-tiny-1` 0-ULP) and Track B (`gpu/tsnc` f16 + bounded refinement) evaluators, lifecycle/distributed-failure transition semantics, and 6 equivalence comparators; `apps/omega-flow/` provides the `omega-flow` CLI (`omega_flow_main` and `omega_flow_gate` registered in `apps/units.tsv`, `140` units); `tests/flow/` holds the 13 frozen permanent reference factories, 3 permanent application qualification tracks (A: Intelligence, B: TSNC Media, C: Verification), 18 adversarial mutant files, 9 canonical identity fixtures, `trusted_boundary.tsv`, unoptimized CPU baselines, and `gate_flow.om`.
 
 ## `seed/substrate/`
 
-Six-Shield Zero-Trust Physical Substrate & Cross-ISA Verification Suite (100% pure seeded OM-2, zero-axiom Evidentia `OMEV02`, Goldilocks `F_{p^2}` STARK `OMZK01`, open-Verilog `RV64IM` gate-level synthesis, and Mind4D `OM4D02` 4D epistemic shards): `seed/substrate/m1_authorship/` holds the zero-axiom Evidentia proof `seed0_equiv.evp` / `seed0_equiv.omev2`, clean-room table-driven `W^X` seed `seedE0.hex` / `seedE0.bin`, `BLIND-SEED-SPEC.md`, portable `8,212`-transition bisimulation & anti-clone verifier `seed0_formal_verify.om`, and supervisor gate `gate_m1_authorship.om`; `seed/substrate/m2_multi_isa/` holds native `W^X` non-Arm cold-birth seeds (`seed0_x86_64.{hex,bin}`, `seed0_rv64i.{hex,bin}`), unmodified `rv64_om_core.v` simulation wrapper `tb_seed_rv64i.v`, `4,106`-transition RV64I verifier `seed_m2_verify.om`, zero-OS `target x86efi` verifier `m2_efi_seed_check.om`, and supervisor gate `gate_m2_multi_isa.om`; `seed/substrate/shards/` holds immutable per-milestone `OM4D02` shards (`substrate_m1_m6.tsv`, `substrate_m2.tsv`).
+Six-Shield Zero-Trust Physical Substrate & Cross-ISA Verification Suite (100% pure seeded OM-2, zero-axiom Evidentia `OMEV02`, Goldilocks `F_{p^2}` STARK `OMZK01`, open-Verilog `RV64IM` gate-level synthesis, and Mind4D `OM4D02` 4D epistemic shards): `m1_authorship/` (`seed0_equiv.{evp,omev2}`, `seedE0.{hex,bin}`, `BLIND-SEED-SPEC.md`, `seed0_formal_verify.om`, `gate_m1_authorship.om`), `m2_multi_isa/` (`seed0_x86_64.{hex,bin}`, `seed0_rv64i.{hex,bin}`, `tb_seed_rv64i.v`, `seed_m2_verify.om`, `m2_efi_seed_check.om`, `gate_m2_multi_isa.om`), `m3_translation_val/`, `m4_mtd_lockstep/`, `m5_observer_stark/`, `m6_open_rtl_quorum/`, and `shards/`. See `seed/substrate/README.md`.
+
+## `seed/omc/uni/`
+
+Unified Rung-6 `omc` M1 to M6 (`omc-uni.units`, `omc_compose.om`, `uni_cli.om`, `uni_dialects.om`, `uni_dispatch.om`, `uni_gpu.om`, `uni_ir.om`, `uni_main.om`, `uni_mix.om`, `uni_targets.om`), composing the Rung-5 `seed/omc/omc.om` core with multi-dialect, multi-target (`seed/rv64/`, GPU/Tile/SPIR-V/WGSL/HSACO), and single-file mixed host+GPU compilation (`verify-compiler.sh` stages 6 to 11; receipts in `docs/evidence/omc-uni-m1..m6-20261218`).
+
+## `realizer/`
+
+Pure seeded OM-2 Omega Realizer (`omega-realizer`, `OMRZ01`, unified `CXLOG001` Cortex): `src/` (13 `.om` files), `spec/` (`CORTEX-UNIFIED.md`, `LANG-STRAND.md`, `OMRZ01.md`), `rung1/` (`r1_pipeline.om`), `race/` (Rung 2 split-class racing lowerer, 5 `.om`), `embed_worker/` (Tier 2 BERT/BGE CPU worker, 4 `.om`), `dsl/` (Rung 4 dual-DSL fusion, 4 `.om`), and `build.sh`. See `realizer/README.md`.
+
+## `proofs/`
+
+Repository-level proof artifacts: `proofs/flow/` (8 native Evidentia `OMEV02` proofs + 8 `-broken.evp` + 8 `.goals` + 8 `.omev2` = 32 files), `proofs/word_replay/` (`m3_word_replay.{evp,omev2}`), and `proofs/om3_om4/` (10 preserved historical `.lean` files for mandatory historical replay; new proofs use Evidentia `OMEV02`).
+
+## `rtl/`
+
+Open Verilog RTL and testbench files (7 `.v` files): `artisan_weave_ab.v`, `artisan_weave_ab_miter.v`, `artisan_weave_ab_neg.v`, `bool_dist_cap.v`, `tb_bool_dist_cap.v`, `tb_witness_core.v`, and `witness_core.v`.
+
+## `calibration/`
+
+Turing calibration framework: `docs/` (9 `.md`), `preregistration/` (`EXP-001.md`, `EXP-001R.md`), `profiles/` (5 `.toml` + 5 `.sha256` sidecars), `schemas/` (3 `.json`), `scripts/` (19 files including `power_simulation.om` and legacy `power_simulation.c`), and `experiments/` (`EXP-001/`, `EXP-001R/`).
+
+## `doctrine/`
+
+Sovereign Semantic Substrate doctrine (`doctrine/README.md`, ratified for Milestone 4).
+
+## `examples/`
+
+Small reference examples: `om2-tour.om` (OM-2 profile tour) and `semantic-codebook/` (`README.md`, `codebook-v0.txt`, `dispatch-v0.om`).
+
+## `bench/`
+
+Benchmarks and evaluation harnesses: `aien_crucible/` (compiler bit-exact + 64 MiB timing gate), `energy_h2h/` (8 files incl. `quantization.evp`), `inference_cost/`, `omc_efficiency/`, `omc_perf/`, `prime_race/`, and `q36_conformance/`.
+
+## `native/` (additional subdirs)
+
+In addition to `autodiff664/` and `orig4/` above, `native/` holds `control/`, `ecosystem663/`, `prefetch/`, and `turing/`.
+
+## `research/`
+
+Active research subdirectories: `dirac-oracle/`, `m15/` (`pmu/`), `om-bench/` (measurement contract, splits, oracles, controls), and `r14-failure-modes/`. (`research/atemporal/` was retired and removed 2026-12-17.)
+
+## `tools/` and `tests/`
+
+`tools/` holds 31 tooling subdirectories (including `omega/`, `codebook/`, `dual_experiment/`, `migration/`, `reservoir/`, `trit/`, `uxl/`, `sm121dis/`, `do-gpu/`, `om-agent-check/`) and `tests/` holds 70 gate/test subdirectories (including `gates/`, `gpu_om/`, `flow/`, `arboris/`, `ans/`, `autodiff664/`, `dual_experiment/`, `numeric_native/`, `orig4/`, `osh/`, `physics0/`, `reservoir/`).

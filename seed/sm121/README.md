@@ -6,6 +6,8 @@ and writes machine words. Until now it only knew the main processor (Arm). This 
 unchanged, the instructions of the GB10's graphics chip (NVIDIA calls this generation sm_121), by giving it a
 second table. Nothing new was compiled to do it: the new part is text.
 
+> **Historical note:** The legacy C referee files referenced in the Rung 6 section below (`seed/sm121/sm121list.c`, `src/omega_blackwell_codegen*.c/.h`, `src/omega_blackwell_matmul.c`, `src/omega_blackwell_encoder.c`, `src/omega_gpu_fmt.c`) have been retired and removed from the working tree under the pure seeded `.om` rule. Use the pure-`.om` `irsm121.om` backend and `sh seed/sm121/gate-irsm121.sh` below for current verification.
+
 ## What is here
 
 - `sm121.tbl`: the GPU instruction table, plain text, same format as `rung2/table.s2`. A GPU instruction is
@@ -17,14 +19,11 @@ second table. Nothing new was compiled to do it: the new part is text.
   chip since the first GPU cut, written by hand with the table's names. `vecadd.bin` is what `asm2` makes of it.
 - `gate6.sh`: the checks (below). `names.tsv`: the name my C code gives each instruction form, for the
   disassembler check.
-- `sm121list.c`: a reference tool. It is built from my C code generators and is only a referee: for every GPU
-  program those generators can make, it writes the program as a text listing in `asm2`'s language and, next
-  to it, the bytes the C code made. It never writes a byte under `seed/`.
+- `sm121list.c` (historical referee, since retired and removed): previously built from the retired C code generators as a referee only. It never wrote a byte under `seed/`.
 
-## Build
+## Build (Historical Rung 6 C-referee procedure; retired files)
 
-`gate6.sh` needs the reference tool at `build/seed/r6/sm121list`. Build it from the repository root, then run
-the gate:
+`gate6.sh` historically required the reference tool at `build/seed/r6/sm121list` built from retired C sources (removed from the tree). Retained for historical traceability only:
 
 ```sh
 mkdir -p build/seed/r6

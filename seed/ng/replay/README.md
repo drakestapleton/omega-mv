@@ -1,4 +1,4 @@
-# `seed/ng/replay/` — Stage 2 (Pillar 4): Reversible & Counterfactual Time-Travel Execution
+# `seed/ng/replay/` - Stage 2 (Pillar 4): Reversible & Counterfactual Time-Travel Execution
 
 Pure seeded OM-2 (`.om`) implementation of Sovereign Intelligence 2.0 Stage 2:
 hash-chained `tok`-boundary journaling, periodic `SLAB`+VM checkpointing, live

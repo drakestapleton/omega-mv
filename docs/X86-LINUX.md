@@ -1,6 +1,8 @@
 # x86-64 Linux backend (FR-9)
 
-Status: **DRAFT; native x86 qualification NOT_RUN**, measured again 2026-10-30.
+> **Current status (updated 2026-12-19):** **Qualified / Native `seed/out/omc-x86_64`** (`5,118,359 B`, SHA-256 `8c1be04509e56faf54863b5a6c2f2663c5ad8dfce3b0b91f9682349a877a30f8`, Rung-6 M6 3x2 cross-host bit-exact parity). Native x86-64 hardware qualification is recorded on DigitalOcean H100/H200/MI325X droplets (`docs/evidence/do-m12-final-qualification/SUMMARY.md`, `docs/evidence/forge-do-h100/RECEIPT.md`) and bare-metal Intel iMac (`omega-imac-qual@cbaf9de`). Canonical forge: `https://interplane.io/drakestapleton/omega-mv`. The 2026-10-30 / 2026-11-23 sections below are retained as historical context.
+
+Historical status (2026-10-30): **DRAFT; native x86 qualification NOT_RUN**, measured again 2026-10-30.
 The canonical integration base is `aien-dev/omega-mv` commit
 `d94a503f7aae57d09697046405da2e9a5895be6d`, with compiler batch 3 integrated
 at `7bce2a4fddc43268ac2af09cddc4a5a67d78312d`; the historical backend is
@@ -300,8 +302,8 @@ the `feat/om4-fn-table` draft proposes 4096 entries with unchanged omc bytes.)
   This is **EMULATED**, not a native x86 seed chain.
 - Independent GNU x86-64 objdump 2.42 decoded all 517,049 instructions of that
   x86 compiler image without invalid opcodes or undecoded bytes.
-- Exit-42 ELF behavior matched native AArch64 and QEMU x86. All four actual
-  CUDA++ units (`bw_enc_sm121`, `cubin_elf`, `ampere_enc_sm86`, `amp_runtime`)
+- Exit-42 ELF behavior matched native AArch64 and QEMU x86. All four GPU
+  units (`bw_enc_sm121`, `cubin_elf`, `ampere_enc_sm86`, `amp_runtime`, formerly termed CUDA++ before CUDA++ was retired)
   compiled for both targets; their bare ABI behavior is not established by
   compilation.
 

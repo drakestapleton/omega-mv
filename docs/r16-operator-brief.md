@@ -1,5 +1,7 @@
 # R16 operator brief (Part II, verbatim)
 
+> **Historical Operator Brief (2026-09-28):** Preserved verbatim for audit provenance; not active instructions.
+
 Source: operator prompt "FINISH ADR 0016 — R15 PERFORMANCE PROOF, THEN R16
 ORCHESTRATOR RETIREMENT", Part II, decoded 2026-09-28 from the Codex session log
 `~/.codex/sessions/2026/09/27/rollout-2026-09-27T21-37-13-01a0e5df-a2e0-7100-852c-53a7e4ce2b34.jsonl`.

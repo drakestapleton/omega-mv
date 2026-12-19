@@ -1,5 +1,7 @@
 # Omega 1.0 RM3 Paired Efficiency Benchmark Results
 
+> Historical snapshot (`seed/out/omc` `28fca13d...`); current Rung-6 M6 `seed/out/omc` is `7b9a7240...`.
+
 Status: **`MEASURED HOST AArch64`** (DGX Spark `spark-b87b`, NVIDIA GB10 Grace Cortex-X925 cores `5-9`, Linux `7.0.0-1019-nvidia` aarch64). Not `QUALIFIED` (held-out inputs and quiesced single-core formal intervals remain under `seed/ng/bench/PREREG.md`).
 
 All timing and exact output equality checks were conducted by the pure seeded OM-2 interleaved paired A/B conductor (`seed/ng/rm3_bench/rm3_bench.om`) launched via `seed/ng/rm3_bench/run_rm3.sh` (`taskset -c 5-9`, `warm=2`, `reps=7`, rotated alternating paired order across all 4 arms). All 11 kernels in the full suite are reported below with zero cherry-picking.
@@ -43,8 +45,8 @@ Ratios below `1.000` mean the first-named arm is faster. Note on semantics (`PRO
 | `sha` | 193.146 | 379.983 | 131.774 | 131.859 | 1.9673 | 2.8836 | 2.8817 | 1.4657 |
 | `sieve` | 244.631 | 230.525 | 117.638 | 96.611 | **0.9423** | 1.9596 | 2.3861 | 2.0795 |
 | `sort` | 309.322 | 343.301 | 113.292 | 113.538 | 1.1098 | 3.0302 | 3.0237 | 2.7303 |
-| **Geomean (all 11)** | — | — | — | — | **1.0173** | **3.0558** | **2.3349** | **3.0037** |
-| *Diagnostic Geomean (9 non-`inline`/`unroll`)* | — | — | — | — | ***0.8383*** | *2.7954* | — | *3.3348* |
+| **Geomean (all 11)** | - | - | - | - | **1.0173** | **3.0558** | **2.3349** | **3.0037** |
+| *Diagnostic Geomean (9 non-`inline`/`unroll`)* | - | - | - | - | ***0.8383*** | *2.7954* | - | *3.3348* |
 
 Raw `min..max` wall ms ranges across the 7 measured rounds (from `P` rows):
 - `arith`: `omc` 120.000..141.744, `ng` 119.790..119.936, `gccO2` 34.164..34.941, `gccO3` 34.255..48.514
@@ -76,7 +78,7 @@ Compile times are medians of 3 `monons`-timed builds per kernel and arm (`ng` su
 | `sha` | 2.710 | 9.884 | 138.447 | 150.402 | 33,212 | 21,724 | 639,776 | 8,760 | 8,964 |
 | `sieve` | 0.686 | 1.890 | 55.347 | 62.404 | 1,504 | 1,456 | 639,840 | 582 | 862 |
 | `sort` | 0.579 | 1.839 | 51.993 | 51.307 | 1,448 | 1,728 | 639,776 | 417 | 437 |
-| **Geomean** | **83.55× faster than `gcc -O2`** | **24.97× faster than `gcc -O2`** | 1.00× | — | — | **Smaller than `omc` on 9/11** | — | — | — |
+| **Geomean** | **83.55× faster than `gcc -O2`** | **24.97× faster than `gcc -O2`** | 1.00× | - | - | **Smaller than `omc` on 9/11** | - | - | - |
 
 ## 5. Honest Engineering Takeaways
 
@@ -90,7 +92,7 @@ Compile times are medians of 3 `monons`-timed builds per kernel and arm (`ng` su
 3. **Gap to `gcc -O2` / `gcc -O3`:**
    - Full 11-kernel geomean: `ng / gcc -O2 = 3.0558×` (`omc / gcc -O2 = 3.0037×`), `ng / gcc -O3 = 2.3349×` (`gcc -O3 / gcc -O2 = 1.3088×` due to `gcc -O3` regressions on `bcopy`, `branch`, and `isort`, reproducing `seed/ng/bench/BASELINE.md`).
    - `bcopy` (`24.02×` vs `gcc -O2`) is by far the single largest gap: scalar byte loop with runtime checks vs 128-bit NEON `ldp/stp` vector copy.
-   - Compile time and standalone footprint are overwhelming Omega strengths: `omc` compiles **83.55× faster** and 3-stage `ng` compiles **24.97× faster** than `gcc -O2 -static`, emitting **0.6 KB–21.7 KB** zero-libc static ELFs vs **~640 KB** static glibc ELFs.
+   - Compile time and standalone footprint are overwhelming Omega strengths: `omc` compiles **83.55× faster** and 3-stage `ng` compiles **24.97× faster** than `gcc -O2 -static`, emitting **0.6 KB-21.7 KB** zero-libc static ELFs vs **~640 KB** static glibc ELFs.
 
 ## 6. Reproducible Replay (DGX Spark)
 
@@ -151,7 +153,7 @@ Ratios below `1.000` indicate speedup (`ng_after` faster than baseline / referen
 | `sha` | 193.305 | 379.983 | **317.522** | 131.831 | 131.820 | **0.8356** | 1.9673 | **1.6426** | 2.4086 | 2.4087 |
 | `sieve` | 246.319 | 230.525 | **220.294** | 119.213 | 95.981 | **0.9556** | 0.9423 | **0.8943** | 1.8479 | 2.2952 |
 | `sort` | 308.923 | 343.301 | 360.264 | 113.029 | 113.004 | 1.0494 | 1.1098 | 1.1662 | 3.1873 | 3.1881 |
-| **Geomean (all 11)** | — | — | — | — | — | **0.8989** (`1.1125×` faster) | 1.0173 | **0.9140** (`1.0941×` vs `omc`) | **2.7408** | **2.1040** |
+| **Geomean (all 11)** | - | - | - | - | - | **0.8989** (`1.1125×` faster) | 1.0173 | **0.9140** (`1.0941×` vs `omc`) | **2.7408** | **2.1040** |
 
 Raw `min..max` wall ms ranges across the 7 measured After rounds (from `P` rows):
 - `arith`: `omc` 119.997..120.248, `ng` 119.835..120.520, `gccO2` 34.540..35.122, `gccO3` 33.983..35.190
@@ -181,7 +183,7 @@ Raw `min..max` wall ms ranges across the 7 measured After rounds (from `P` rows)
 | `sha` | 9.884 | 19.823 | 2.005× | 21,724 | 52,396 | +30,672 | 2.692 | 151.787 |
 | `sieve` | 1.890 | 1.803 | 0.954× | 1,456 | 1,456 | 0 | 0.642 | 53.129 |
 | `sort` | 1.839 | 1.951 | 1.061× | 1,728 | 1,600 | −128 | 0.629 | 40.121 |
-| **Geomean (all 11)** | — | — | **1.0628×** (`22.31×` faster than `gcc -O2`) | — | — | **1.1110×** (shrank on 5/11, grew on 2 unrolled crypto kernels) | `79.24×` faster than `gcc -O2` | 1.00× |
+| **Geomean (all 11)** | - | - | **1.0628×** (`22.31×` faster than `gcc -O2`) | - | - | **1.1110×** (shrank on 5/11, grew on 2 unrolled crypto kernels) | `79.24×` faster than `gcc -O2` | 1.00× |
 
 ### 7.5 Zero-Regression NG Gate Verification & Optimization-Breakage Mutants (DGX Spark)
 

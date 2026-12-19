@@ -18,7 +18,7 @@ Nothing here is hardware-qualified: every result is HOST on Linux AArch64.
 |---|---|
 | Compiler source | `seed/omc/omc.om` on `om2/compiler-s4` @ `f6a6492fd` |
 | Compiler binary | `seed/out/omc`, sha256 `499236398aabc652e2dae27fe4bdc4c5db3d3726314356e0dbef23e3345803ec` |
-| Contract | `spec/omegese-om2.md` sha256 `245bb74e…0881`, errata E1–E18 |
+| Contract | `spec/omegese-om2.md` sha256 `245bb74e…0881`, errata E1-E18 |
 | Qualification | `om2/qualification`, records in `candidates/*/RESULTS.txt` (PR #752) |
 | SHA-256 implementation | `om/sha256/sha256-om2.om`, sha256 `dbf002dd…94bb` |
 | SHA-256 artifact | 21,340 bytes, 5,335 words, sha256 `27775fb2…570b` |
@@ -27,7 +27,7 @@ Nothing here is hardware-qualified: every result is HOST on Linux AArch64.
 
 ## 2. Tutorial
 
-### Step 1 — opt in, one line
+### Step 1: opt in, one line
 
 ```
 note a first OM-2 unit
@@ -42,7 +42,7 @@ profile. `om2`, `om2 diag` or `om2 fmt` makes the unit OM-2. Any other line leav
 OM-2 words are not reserved and `rotr` is simply an unknown word (error 3). Nothing else about a unit's
 shape changes: one statement per line, prefix operators, `end` blocks.
 
-### Step 2 — let the compiler hold the checks
+### Step 2: let the compiler hold the checks
 
 ```
 om2
@@ -76,7 +76,7 @@ Three things are now checked by `omc` rather than at run time or not at all:
 - **Definite writes.** `fn seed s edit uint 8 fresh to uint` declares scratch with undefined incoming
   elements. Reading an element that is not definitely written is error 27 on that line.
 
-### Step 3 — compact rounds
+### Step 3: compact rounds
 
 ```
 om2
@@ -98,7 +98,7 @@ Folding happens only inside an unrolled or inlined body, and never for an operat
 **number** index into a sized array (up to 4095) becomes an immediate offset with no run-time check;
 every other index keeps trap 3. Constants do not fold through parameters.
 
-### Step 4 — one view, one slice, no wrapping arithmetic
+### Step 4: one view, one slice, no wrapping arithmetic
 
 ```
 om2
@@ -116,17 +116,17 @@ end
 run time, including a number, and is never eliminated.
 
 `part A o k` slices only as a call argument for an unsized parameter, and it checks `o <= len A` then
-`k <= len A - o` — the wrapped `o + k` is never formed. That matters at the edge: with `len A = 10`,
+`k <= len A - o`: the wrapped `o + k` is never formed. That matters at the edge: with `len A = 10`,
 `o = 2^64-2`, `k = 4`, a wrapped sum test would pass; OM-2 traps 3.
 
 
 A complete, compiled example of steps 2, 3 and 4 together is `examples/om2-tour.om` (sha256
 `856c541d…315f`). Observed with the pinned compiler: compile exit 0, run exit 0; changing one constant
 inside `stamp` gives exit 11; `holds v32 dup31` gives exit 28; and with `om2 diag` the same unit emits
-15 `omc-site` records plus one `omc-check 1 erased line=11 rule=dup32` — the erased constructor check,
+15 `omc-site` records plus one `omc-check 1 erased line=11 rule=dup32` (the erased constructor check,
 proved from the exact body shape rather than asserted.
 
-### Step 5 — compile, run, refuse
+### Step 5: compile, run, refuse
 
 ```sh
 OMC=seed/out/omc                     # check its sha256 against section 1 first
@@ -135,7 +135,7 @@ chmod +x prog && ./prog; echo "run rc=$?"
 ```
 
 Program exit status is `main`'s value mod 256; a runtime trap exits `100 + code`. Never run the output of
-a non-zero compile — a refusal may still leave bytes on stdout.
+a non-zero compile, because a refusal may still leave bytes on stdout.
 
 Refusals observed with the pinned compiler (`omc: line N: error K`, exit `K`):
 
@@ -154,7 +154,7 @@ With `om2 diag`, stderr also carries `omc-diag 1 code=… sev=… line=… col=�
 obligation=… profile=OM-2`, one `omc-site 1 line=N iter=k` per run-time trap site, and one
 `omc-check 1 kept|erased line=N rule=dup32|-` per `seal`.
 
-### Step 6 — a unit with no `main` is called through the bridge
+### Step 6: a unit with no `main` is called through the bridge
 
 A unit without `fn main` compiles to bare words and is not runnable on its own. `export fn NAME ...`
 marks the entries: with any export, words `0..E-1` branch to the exports in source order, `E ≤ 32`, and
@@ -163,7 +163,7 @@ out after status 0. `aien-dev/omega-bridge` owns the ABI and refuses what it can
 `sha256_*` compatibility wrappers in the generated binding are out-of-line so that a freestanding object
 including only the declaration header still needs nothing from libc beyond `mem*`.
 
-### Step 7 — the whole thing, on SHA-256
+### Step 7: the whole thing, on SHA-256
 
 `om/sha256/sha256-om2.om` is 344 lines, 72 of them the K/IV tables, replacing a 4,096-byte C adapter
 plus an OM-1 unit. Measured on the same machine, interleaved, protocol fixed before the run
@@ -230,7 +230,7 @@ only.
 | The OM-2 SHA's `update` and `final` are clean under the static scanner | **NOT_RUN** | 83 and 3 MANUAL branches, 67 and 1 data-indexed accesses, all derived from the byte-count field the scanner cannot treat as public |
 | Equal-length messages take the same instruction path | MEASURED on 28 pairs | single-step traces identical; negative controls detected |
 | Constant-time behaviour in general | **NO CLAIM** | trace equivalence only (E12); speculative constant-time is UNSUPPORTED |
-| Performance | MEASURED, see section 2 step 7 | bulk 1.38× faster; 1–55-byte inputs 6.5–12.9% slower under the predeclared policy |
+| Performance | MEASURED, see section 2 step 7 | bulk 1.38× faster; 1-55-byte inputs 6.5-12.9% slower under the predeclared policy |
 
 ### Effects and authority
 
@@ -246,5 +246,5 @@ only.
    growth/fuel and also the 33rd export, `12` is registers, `9` is a word in the wrong place.
 2. Reproduce it as small as possible in the same profile, and keep the smallest failing unit.
 3. Decide which side is wrong: your program, a documented limit (OMEGESE §9.13), or the compiler. A
-   limit is not a bug, and an unimplemented word must be reported as such — never worked around in C.
+   limit is not a bug, and an unimplemented word must be reported as such, never worked around in C.
 4. Fix one thing, rerun the unit and a negative control, and record the pin you used.

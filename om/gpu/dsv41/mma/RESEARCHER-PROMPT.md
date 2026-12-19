@@ -2,7 +2,7 @@ Set up and independently reproduce the merged Omega DeepSeek-V4.1-Flash expert-k
 
 1. Identify the host you’ll use. The build targets AArch64 Linux and the GPU benchmark targets NVIDIA GB10 on DGX Spark, SM121a. If I have two Sparks, use one for this reproduction. Record the host architecture, OS, GPU, driver version, free disk space, and Python/NumPy versions. Follow the repository rules and my local GPU scheduling procedure. If a compatible GPU is unavailable, complete any supported build and artifact checks and mark the device benchmark BLOCKED_HARDWARE.
 
-2. Clone https://interplane.io/projects/omega-mv/repo.git into a fresh directory. Check out public merge commit 42011f07ddb13241a8ac2360eee6e999f1e4bbfc and verify HEAD. Read AGENTS.md, om/gpu/dsv41/README.md, and om/gpu/dsv41/mma/README.md. From the repo root, run:
+2. Clone https://interplane.io/drakestapleton/omega-mv.git into a fresh directory. Check out public merge commit 42011f07ddb13241a8ac2360eee6e999f1e4bbfc and verify HEAD. Read AGENTS.md, om/gpu/dsv41/README.md, and om/gpu/dsv41/mma/README.md. From the repo root, run:
    sh seed/omega-from-seed.sh
    sh om/gpu/dsv41/build.sh build/dsv41
    Save the build logs and SHA-256 hashes of the outputs.

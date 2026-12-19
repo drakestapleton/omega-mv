@@ -1,10 +1,8 @@
 # Authority and reuse transitions in seeded `.om`
 
-These are the `.om` replacements for the transition logic currently held by the legacy C authority
-and reuse owners (`src/runtime/rx_capq`, `rx_caproot`, `rx_semantic`). They are pure transition
+These are the pure seeded `.om` implementations of the authority and reuse transition logic (historically replacing the retired legacy C modules `src/runtime/rx_capq`, `rx_caproot`, and `rx_semantic`, which have been removed from the working tree). They are pure transition
 functions: they validate a record, bind identities, check authority, and advance a state. They do
-not mint authority, perform I/O, persist a transition or dispatch an effect. The durable store and
-dispatcher are the next phase; the C owner remains active until every consumer is cut over.
+not mint authority, perform I/O, persist a transition or dispatch an effect.
 
 | File | Role |
 | --- | --- |
@@ -76,9 +74,7 @@ and native verification limits.
 
 ## Cutover rule
 
-The lock is integrated in the dispatcher, but no production consumer uses this store yet. The C authority/reuse
-sources are deleted only after the `.om` owner has a durable store, dispatch, revocation and budget
-behaviour, and every consumer uses it. A parallel production authority path is not an end state.
+The lock is integrated in the dispatcher; the legacy C authority/reuse sources referenced above have been retired and removed from the working tree.
 
 ## Dispatcher acquisition-order regression
 
@@ -115,7 +111,7 @@ Committed concatenations are the byte-for-byte sequences below (no extra separat
 - `dispatch-gate.om`: action, store, lock, dispatch, dispatch-test.
 - `dispatch-order-gate.om`: action, store, dispatch, dispatch-order-test.
 
-Native run (2026-10-31, Linux AArch64, seed/out/omc sha256 7a8b84fc, after `sh seed/omega-from-seed.sh`
+Native historical run (2026-10-31, Linux AArch64, historical `seed/out/omc` sha256 `7a8b84fc`, after `sh seed/omega-from-seed.sh`
 reproduced it): positive `dispatch order checks=3 fails=0`, exit 0; negative control with `dispatch.om`
 from main 1db94162 printed all three `FAIL dispatch ...` lines, exit 1. The 37-check `dispatch-gate.om`
 passes on both sources, so it does not detect the read-before-acquire order; this regression does.
@@ -312,7 +308,7 @@ The Spark host gate builds `world-signer` from `arboris-signer.om`, the seeded S
 | FD | Owner and content |
 | --- | --- |
 | 0 and 1 | Private request and reply pipes to the worker. The request is the 184-byte `ARBSTP02` claim and the reply is the 64-byte Ed25519 signature. |
-| 3 | Supervisor policy for the admitted dispatch. Supply claim bytes 0–127 followed by bytes 176–183. Derive these 136 bytes from the admitted grant, immutable inputs, installed kernel and dispatch controls. |
+| 3 | Supervisor policy for the admitted dispatch. Supply claim bytes 0-127 followed by bytes 176-183. Derive these 136 bytes from the admitted grant, immutable inputs, installed kernel and dispatch controls. |
 | 4 | The world’s pinned 32-byte Ed25519 public key. |
 | 5 | A connected socket to the dedicated OpenSSH signing agent holding the world identity. |
 

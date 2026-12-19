@@ -1,6 +1,6 @@
 # Inkling-2-Mini Seeded Omega SM121 Kernels & Native GB10 Decoder
 
-This directory is **100% pure seeded Omega (`.om`)** — zero Python, zero C, zero `libc`, and zero CUDA (`libcuda.so.1` / `nvcc` / `ptxas`) anywhere. It contains:
+This directory is **100% pure seeded Omega (`.om`)**: zero Python, zero C, zero `libc`, and zero CUDA (`libcuda.so.1` / `nvcc` / `ptxas`) anywhere. It contains:
 
 - **43 SM121 cubins** (`22` baseline reference kernels in `emit.om` + `21` high-speed pipelined/fused kernels in `emit_fast.om`) plus **3 small-batch / deduplicated-MoE SM121 kernels** (`emit_batch.om`: `bf16_gemm_batch_fast`, `nvfp4_gemm_dedup_fast`, `mxfp8_gemm_dedup_fast`) implementing the complete single-stream and multi-stream (`M = 1..8`) operator set for Thinking Machines Lab's **Inkling-2-Mini** (`thinkingmachines/Inkling-2-Mini`, architecture `Inkling2LoopForConditionalGeneration`).
 - **`inkling2-native` (`native_run.om`)**: 384 KB statically linked AArch64 ELF (`ldd`: `not a dynamic executable`) that runs a **21/21** live-silicon kernel parity self-test and a **single-submit 48-logical-layer native GPFIFO** benchmark directly over `/dev/nvidia*`.
@@ -25,7 +25,7 @@ The seeded compiler (`seed/out/omc`) compiles `emit.om`, `emit_fast.om`, `native
 
 `emit_fast.om` targets GB10's LPDDR5X memory bandwidth ceiling (`236.9 GB/s` measured STREAM / `273 GB/s` nominal) with pipelined SM121 scoreboards, `BSSY`/`BSYNC` reconvergence, `LDG.E.128`/`LDG.E.64`, SMEM activation & LUT staging, warp `SHFL.DOWN`/`SHFL.BFLY`, Split-K `bar0`/`bar2` overlapped Flash-Decoding, and single-submit native GPFIFO QMD replay:
 
-- **Packed BF16 streaming GEMV:** `bf16_gemv_fast` (`LDG.E.128`, SMEM `x`, 8 warps × 4 rows = 32 rows/CTA; hits `239.8–249.1 GB/s` on cold 926 MB `unembed [201024, 2304]`).
+- **Packed BF16 streaming GEMV:** `bf16_gemv_fast` (`LDG.E.128`, SMEM `x`, 8 warps × 4 rows = 32 rows/CTA; hits `239.8-249.1 GB/s` on cold 926 MB `unembed [201024, 2304]`).
 - **Grouped 8-expert NVFP4 & MXFP8 GEMV:** `nvfp4_gemv_grouped8_fast` (`LDG.E.64` 128B full-cacheline coalescing, 16 weights = 1 scale block per lane, batched 8-`LDS` LUT lookup, 1-launch all 8 experts) and `mxfp8_gemv_grouped8_fast` (`LDG.E.64`, batched 8-`LDS` LUT lookup, per-row `[E, N, K/32]` `UE8M0` scales matching the real checkpoint; `239.3 GB/s` on `8×2304×2304`).
 - **Split-K Flash-Decoding + fused `attn_gate`:** `inkling_attn_flash_bf16` (1-launch BF16 KV), `inkling_attn_flash_split_bf16` (Split-K `Grid=(H,S,B)` with `bar 0` K + `bar 2` V async overlap; `271.5 GB/s` at `T=8192, S=8`), and `inkling_attn_reduce_bf16` (1-warp log-sum-exp combine + learned sink + optional fused `attn_gate`).
 - **Parallel routing & fused glue:** `router_top8_fast`, `router_fast`, `attn_res_fast`, `rms_norm_fast`, `l2_clip_fast`, `nvfp4_quant_fast`, `mxfp8_quant_fast`, `softcap_swiglu8_fast`, `glue_sconv_fast`, `sconv_dynamic_fast`, `msg_gate_fast`, `logit_softcap_fast`, `moe_combine8_sconv_fast`, `sconv_rmsnorm_fast`, and `swiglu8_nvfp4_quant_fast`.
@@ -37,8 +37,8 @@ Single-submit native zero-CUDA receipt: `/home/drakestapleton/yardsticks/receipt
 | Configuration (48 logical layers, `T_swa=1024`, `T_full=4096`) | Median latency | Throughput | Effective DRAM BW | Speedup vs baseline |
 |---|---:|---:|---:|---:|
 | Baseline seeded Omega (`2026-11-21-inkling2-speed-stress.json`) | `384.55 ms/tok` | `2.60 tok/s` | `12.3 GB/s` | `1.0×` |
-| **Pure-Omega Single-Submit Native GPFIFO — ZERO CUDA (`inkling2-native`, 48L, no unembed, `4.72 GB/tok`)** | **`25.17 ms/tok`** | **`39.73 tok/s`** | **`187.5 GB/s`** (`79.2%` of `236.9`) | **`15.3×`** |
-| **Pure-Omega Single-Submit Native GPFIFO — ZERO CUDA (`inkling2-native`, 48L + full 201k BF16 `unembed`, `5.65 GB/tok`)** | **`29.25 ms/tok`** | **`34.18 tok/s`** | **`193.2 GB/s`** (`81.5%` of `236.9`) | — |
+| **Pure-Omega Single-Submit Native GPFIFO, ZERO CUDA (`inkling2-native`, 48L, no unembed, `4.72 GB/tok`)** | **`25.17 ms/tok`** | **`39.73 tok/s`** | **`187.5 GB/s`** (`79.2%` of `236.9`) | **`15.3×`** |
+| **Pure-Omega Single-Submit Native GPFIFO, ZERO CUDA (`inkling2-native`, 48L + full 201k BF16 `unembed`, `5.65 GB/tok`)** | **`29.25 ms/tok`** | **`34.18 tok/s`** | **`193.2 GB/s`** (`81.5%` of `236.9`) | - |
 | Prior 4-submit Native GPFIFO (`2026-11-21-inkling2-native-zero-cuda-final.json`, no unembed) | `25.84 ms/tok` | `38.69 tok/s` | `182.6 GB/s` (`77.1%` of `236.9`) | `14.9×` |
 | Historical `libcuda.so.1` Single-Submit CUDA Graph (`2026-11-21-inkling2-fast-final.json`, no unembed) | `24.30 ms/tok` | `41.16 tok/s` | `194.2 GB/s` (`82.0%` of `236.9`) | `15.8×` |
 

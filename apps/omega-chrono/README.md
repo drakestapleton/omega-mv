@@ -1,6 +1,6 @@
-# `omega-chrono` — Time-Travelling Speculative Counterfactual Compiler (`alien-chrono`)
+# `omega-chrono`: Time-Travelling Speculative Counterfactual Compiler (`alien-chrono`)
 
-> **Plain-English Summary:** Before committing a faster optimization on your hardware, `omega-chrono` takes a cryptographically hashed snapshot (`SLAB` + `OTKJ`) of your exact starting state, forks three candidate timelines in parallel OS child processes (exact baseline, `EGP3` algebraic optimization, and low-power `WattCBF` safe schedule), rejects anything unsafe or unproven, saves verified sub-results into `OMEGA-MEMO`, atomically swaps only the proven winner via strict `W^X` (`0500 RX`) memory protection, and—if out-of-domain drift ever occurs—refuses to poison the memo cache and rewinds state back to the exact `T0` checkpoint bit-for-bit.
+> **Plain-English Summary:** Before committing a faster optimization on your hardware, `omega-chrono` takes a cryptographically hashed snapshot (`SLAB` + `OTKJ`) of your exact starting state, forks three candidate timelines in parallel OS child processes (exact baseline, `EGP3` algebraic optimization, and low-power `WattCBF` safe schedule), rejects anything unsafe or unproven, saves verified sub-results into `OMEGA-MEMO`, atomically swaps only the proven winner via strict `W^X` (`0500 RX`) memory protection, and: if out-of-domain drift ever occurs: refuses to poison the memo cache and rewinds state back to the exact `T0` checkpoint bit-for-bit.
 
 ---
 
@@ -14,7 +14,7 @@
 | **Precision Accounting** | Silent precision drift | One-way dominance monotonicity (`@exact -> @tol` allowed, `@tol -> @exact` strictly refused) |
 | **Executable Permissions** | Often `PROT_WRITE \| PROT_EXEC` (`RWX`) JIT buffers | Strict `W^X`: `0600 RW -> FIPS 180-4 SHA-256 readback -> fchmod 0500 RX -> rename`, `--rwx` refused (`rc=2`) |
 | **OOD Cache Protection** | Speculative results risk poisoning shared caches | `SLAB_MUTABLE_ALARMED` (`CR_ERR_ALARM`) + OOD/impure guards refuse `OMEGA-MEMO` (`OMEM`) writes |
-| **Implementation Stack** | C/C++/Python/LLVM | **100% pure seeded OM-2** compiled by `seed/out/omc` + **Lean 4.36.0** formal soundness (`0 sorry`) |
+| **Implementation Stack** | C/C++/Python/LLVM | **100% pure seeded OM-2** compiled by `seed/out/omc` + historical **Lean 4.36.0** soundness replay (`0 sorry`; new proofs use Evidentia `OMEV02`) |
 
 ---
 
@@ -76,7 +76,7 @@ cat $DEPS apps/omega-chrono/gate_chrono.om | ./seed/out/omc > gate_chrono && chm
 
 | Target / Check | Verdict | Scope / Notes |
 |---|---|---|
-| `seed/out/omc` 2x deterministic build (`chrono_forge`, `gate_chrono`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, zero stderr, pinned `85b84c6d...` |
+| `seed/out/omc` 2x deterministic build (`chrono_forge`, `gate_chrono`) | **HOST-VERIFIED (Spark AArch64)** | `cmp -s` exit `0`, zero stderr, historical landing snapshot pin `85b84c6d...` |
 | `gate_chrono` (standalone & full 4-arg) | **HOST-VERIFIED (Spark AArch64)** | `checks=63`, `neg_controls=22`, `caught=22`, `mutants_killed=3`, `cmp_eq=1`, `hw_writes=0` |
 | `seed/helix/proofs/ChronoSoundness.lean` | **LEAN-VERIFIED (Lean 4.36.0)** | `-DwarningAsError=true` exit `0`, `0` warnings, `0` `sorry`, standard axioms only |
 | `tests/gates/run.sh zero-disk-secrets` | **HOST-VERIFIED** | `0` plaintext `.env` findings |

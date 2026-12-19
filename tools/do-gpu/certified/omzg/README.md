@@ -42,13 +42,13 @@ This is a public settlement profile of the R12 wire family. The first eight byte
 
 | Byte range | Contents |
 | --- | --- |
-| 0–15 | R12 magic and profile, two little-endian 64-bit words |
-| 16–31 | Source mode and worker status, two words |
-| 32–63 | SHA-256 of the ASCII string `omega-mv/do-gpu/settlement/OMZG01/profile-2` followed by LF |
-| 64–95 | SHA-256 of the canonical outcome with the ledger values and six artifact hashes |
-| 96–159 | SHA-256 of Settlement.omev2 followed by SHA-256 of Settlement.omzk |
-| 160–191 | Zero, packed parameters, packed estimates, body size 279,168 |
-| 192–279,359 | R12 STARK with 48 prefix words and 44 openings of 792 words each |
+| 0-15 | R12 magic and profile, two little-endian 64-bit words |
+| 16-31 | Source mode and worker status, two words |
+| 32-63 | SHA-256 of the ASCII string `omega-mv/do-gpu/settlement/OMZG01/profile-2` followed by LF |
+| 64-95 | SHA-256 of the canonical outcome with the ledger values and six artifact hashes |
+| 96-159 | SHA-256 of Settlement.omev2 followed by SHA-256 of Settlement.omzk |
+| 160-191 | Zero, packed parameters, packed estimates, body size 279,168 |
+| 192-279,359 | R12 STARK with 48 prefix words and 44 openings of 792 words each |
 
 The reader reconstructs and compares all 192 header bytes, rejects out-of-field words and an out-of-range nonce, verifies the proof and compares all four public endpoints. R12 hashes bytes 16 through 159. It takes the first two little-endian words of that digest and reduces them into the Goldilocks field. The initial state thus uses at most 128 bits of the digest. The full digest is checked separately in the header. The trace has 256 rows with 255 transitions from `(a,b)` to `(b,a³+b+7)`. This proves a recurrence tied to the outcome. It cannot attest the remote computation, the deletion or a provider invoice.
 
@@ -56,7 +56,7 @@ The pinned transcript uses Fp², a 256-row trace and 8,192 low-degree extension 
 
 ## Independent checks
 
-[Packet.lean](Packet.lean) checks the byte counts, conservation of the reservation, the two example balances, agreement of the two mathematical recurrence formulations and the completion condition. It models the algorithms over natural numbers and booleans. It does not prove a compiler or the STARK implementation. The Linux gate checks the emitted [119 equations](observed/Packet.evp) with the native OMEV02 kernel and Bazinga. The [slab](observed/Packet.omev2) has 157 declarations, zero declared axioms and root `44c8da89bcee4cf300331165dd2cfb88e9e121cbcd98b40585f4f2566cbf5e0f`.
+Historical [Packet.lean](Packet.lean) replay checks the byte counts, conservation of the reservation, the two example balances, agreement of the two mathematical recurrence formulations and the completion condition. (New proofs use Evidentia OMEV02.) It models the algorithms over natural numbers and booleans. It does not prove a compiler or the STARK implementation. The Linux gate checks the emitted [119 equations](observed/Packet.evp) with the native OMEV02 kernel and Bazinga. The [slab](observed/Packet.omev2) has 157 declarations, zero declared axioms and root `44c8da89bcee4cf300331165dd2cfb88e9e121cbcd98b40585f4f2566cbf5e0f`.
 
 Negative controls include an otherwise valid proof from B under the correct A header, altered parameters, extra and truncated bytes, a noncanonical field element, invalid totals, swapped receipts, two false native proof programs and eight refuted Lean examples. The provider fixture also checks missing or changed files, an occupied packet destination, a changed tool, uncertainty, refusal, success and timeout.
 

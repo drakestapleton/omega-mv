@@ -1,7 +1,7 @@
 # irequiv: exhaustive equivalence of OSC IR scalar functions (issue 826)
 
 `irequiv.om` is seeded Omega. It reads one OSC IR v1 unit (`spec/one-layer-format.md`) on stdin,
-interprets its functions with the semantics of `src/compiler/osc_interp.c` (wrapping unsigned
+interprets its functions with the semantics of the retired historical `src/compiler/osc_interp.c` (removed; wrapping unsigned
 arithmetic, signed overflow, division, shift and conversion traps, explicit `trap N`), and compares
 two functions over every input of their shared signature. Two results are equal only when both
 return the same bits or both trap with the same code.

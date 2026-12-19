@@ -1,10 +1,10 @@
 # RM10 Compiler Trust Evidence: Diverse Double Compilation (#650) & Branch Displacement Extremes (#669)
 
-Evidence status: **`HOST_VERIFIED`** (DGX Spark Linux AArch64, Grace CPU, unified `seed/out/omc` sha256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`). Pure seeded Omega (`seed/ddc/gate_ddc.om` and `seed/ddc/gate_bdisp.om`) with zero C, Python, or shell on the verification path.
+Evidence status: **`HOST_VERIFIED` (historical snapshot)** (DGX Spark Linux AArch64, Grace CPU, historical `seed/out/omc` sha256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`; current Rung-6 M6 `seed/out/omc` is `7b9a7240...`, `2,463,124 B` at `HEAD 97891cb36`). Pure seeded Omega (`seed/ddc/gate_ddc.om` and `seed/ddc/gate_bdisp.om`) with zero C, Python, or shell on the verification path.
 
 ---
 
-## 1. Diverse Double Compilation (`#650`) — `seed/ddc/gate_ddc.om`
+## 1. Diverse Double Compilation (`#650`) - `seed/ddc/gate_ddc.om`
 
 David A. Wheeler's Diverse Double Compilation (DDC) test verifies that a self-hosted compiler binary `c` corresponds to its audited source code `s_C` (and does not harbor a binary-only *Trusting Trust* implant) by compiling `s_C` with a second, diverse compiler `T` to produce `c_1 = T(s_C)`, then compiling `s_C` with `c_1` to produce `c_2 = c_1(s_C)`, and asserting **byte-for-byte identity** `c_2 == c`.
 
@@ -57,14 +57,14 @@ All three Stage-1 compiler executables are genuinely distinct AArch64 binaries (
 - **Intermediate compiler machine code:** `omc_stage1` (`1,013 KB`), `omc_by_ng` (`580 KB`), and `omc_by_ng_opt` (`553 KB`) have completely different instruction sequences, register allocations, calling prologues (`STP`/`LDP` vs `STR`/`LDR`), and code layouts.
 - **External instruction referee:** `seed/check/audit2.sh` uses GNU `objdump -M no-aliases` (external C toolchain, never on the build path) to independently decode and verify all 3,560 instructions of `om4.bin` against `seed/rung4/om4.s` with `mismatch=0`.
 
-**What IS STILL SHARED (explicit TCB disclosures — never overclaimed):**
+**What IS STILL SHARED (explicit TCB disclosures, never overclaimed):**
 - **Host compiler that built `ng`:** On this single host, the `ng` binary (`682836c2...`) was itself built from `seed/ng/ng.units` using `omc`. Consequently, this test rules out any binary-only implant targeting `omc.om` (or any miscompile in either `om4` or `ng`), whereas a hypothetical dual-targeted implant inside `omc` that simultaneously recognized and subverted *both* `omc.om` *and* `seed/ng/src/{front,a64}.om` would require building `ng` with a completely foreign compiler/architecture outside this host.
 - **Host hardware and kernel:** Both paths execute on the same DGX Spark Linux AArch64 kernel and Grace CPU.
 - **Source code `seed/omc/omc.om`:** DDC proves that the binary `seed/out/omc` faithfully corresponds to `seed/omc/omc.om`; it does not by itself prove `omc.om` is free of source-level bugs (which are covered by `seed/host/check.sh`, `seed/qualification/`, and `#669` below).
 
 ---
 
-## 2. Branch Displacement Extremes (`#669`) — `seed/ddc/gate_bdisp.om`
+## 2. Branch Displacement Extremes (`#669`) - `seed/ddc/gate_bdisp.om`
 
 In `seed/omc/omc.om`, `fn bdisp` checks every AArch64 branch offset before patching or emitting:
 - `w = 19` (`B.cond`, `CBZ`, `CBNZ`, `B.AL` for `break`/`continue`, `B.LO`/`B.LT` for OM-2 `lpback`): signed 19-bit word offset `[-1,048,576, +1,048,572]` bytes (`[-262,144, +262,143]` words), else **`error 24`**.

@@ -3,8 +3,8 @@
 These units are part of omega-mv #788 (bounded HTTP/JSON for the private owner assistant). They are a
 strict RFC 8259 reader and writer written in seeded Omega (`.om`). No host
 implementation, generated code, heap, global or host word is used. They
-are written for the compiler pinned at `befb8199db8c4bca188a494dfaac2a6f0ee5c36fcea11188c75666c55fce8a1d`
-(omega-mv `19f014f2`).
+are written for the historical compiler pinned at `befb8199db8c4bca188a494dfaac2a6f0ee5c36fcea11188c75666c55fce8a1d`
+(omega-mv `19f014f2`; current Rung-6 M6 `seed/out/omc` is `7b9a7240...`).
 
 Status: EXERCISED on the host (Linux AArch64, DGX Spark) on 2026-10-26. `tests/gate-json.sh` printed
 `JSONGATE PASS rows=8758 mutants=5` against compiler `befb8199…a1d`; see "Evidence" below. That is

@@ -14,8 +14,9 @@ Everything moved under `train/` is pure seeded Omega (`.om`) built by `omega-mv`
 | `train/blas/` | `omega-blas` (`rad:z47VdC9EFsF4dFyH1QJ1C2JNJK4JS`) | `20180faae23c` | 1 | 1 | 123 |
 | `train/openaccel-lab/` | `openaccel-lab` (`rad:zv2LrXa7mmHpfSKbS6ZAYMNrm9QS`) | `6623508d7280` | 32 | 1 | 188 |
 | `train/kernel-template/` | `omega-kernel-template` (`rad:z22odFP9kDcxcbzmc2vapZy72ztjT`) | `02050226cf24` | 1 | 1 | 14 |
+| `train/forge/` | native `omega-mv` ([`train/forge/README.md`](forge/README.md), M1-M6 + GB10/H100 receipts) | native | 36 | native | 0 |
 
-Total imported in `train/`: **195 `.om` files** across **168 history-preserving commits**, plus 15 Omega LLM docs (130 commits) (1730 non-`.om` first-party files stayed upstream and are listed in [`train/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
+Total in `train/`: **256 `.om` files** on disk (195 imported across 168 history-preserving commits, plus 15 Omega LLM docs (130 commits), additional native `train/omega-llm/` (69 `.om` total) and `train/blas/` (2 `.om` total) files, `train/forge/` (36 `.om`), and `train/units-gate.om`; 1730 non-`.om` first-party files from the imported repos stayed upstream and are listed in [`train/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
 
 ## One compiler
 

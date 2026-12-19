@@ -1,4 +1,4 @@
-![Sovereign Intelligence 2.0](launch-kit/assets/si_1_0_hero_banner.jpg)
+![Sovereign Intelligence 2.0](../release-1.0/launch-kit/assets/si_1_0_hero_banner.jpg)
 
 # Sovereign Intelligence 2.0
 
@@ -10,7 +10,7 @@ Most AI software today asks you to rent someone else's computer, trust a black-b
 
 Sovereign Intelligence 2.0 gives you a complete pure-Omega computing stack you own from a **408-byte seed** up to live hardware. Think of it like owning the blueprints, the factory, and the torque wrench for your own car instead of leasing a locked subscription box:
 
-- **One shared language (Omega: The Language of Intelligence):** People read clean infix Omega NG and Lean 4 proofs. Agents write compact prefix Omega and Omegese. Both compile to the exact same ΩIR, the exact same `SEMANTIC_ID`, and the exact same machine bytes.
+- **One shared language (Omega: The Language of Intelligence):** People read clean infix Omega NG and proofs (Evidentia `OMEV02` for new proofs; Lean 4 retained for mandatory historical replay of the `v2.0.0` snapshot). Agents write compact prefix Omega and Omegese. Both compile to the exact same ΩIR, the exact same `SEMANTIC_ID`, and the exact same machine bytes.
 - **No blind trust in comments or peers:** The compiler proves purity structurally, refuses silent tampering fail-closed, and verifies remote results with Ed25519 receipts, Freivalds checks, and Merkle bisection before admitting a single byte into cache.
 - **Zero-ask pledge:** Nothing is for sale. No login, no email wall, no waitlist, no telemetry, and no cookies.
 
@@ -20,12 +20,14 @@ Sovereign Intelligence 2.0 gives you a complete pure-Omega computing stack you o
 
 Sovereign Intelligence 2.0 is **LIVE (`STAMP 2.0-READY`)** across the pure-Omega 5-pillar stack, Lean 4 proofs, `q36-serve` hook, `aienux` runtime bridge, and multi-host verification on DGX Spark, Apple Silicon MacBook, and Raspberry Pi 5.
 
-Every claim below separates **what is verified today** from **what has not run on physical hardware yet**. Full digests and logs live in [`evidence/RECEIPTS-2.0.md`](evidence/RECEIPTS-2.0.md) and [`MANIFEST-2.0.tsv`](MANIFEST-2.0.tsv).
+Every claim below separates **what is verified today** from **what has not run on physical hardware yet**. Full digests and logs live in [`RECEIPTS-2.0.md`](RECEIPTS-2.0.md) and [`MANIFEST-2.0.tsv`](MANIFEST-2.0.tsv).
+
+> **Historical snapshot note:** This `v2.0.0` (2026-12-10) release page records the historical compiler pin `6ac2b1e7...` (`1,012,856 B`). It is not the current `HEAD` `seed/out/omc` pin. New proofs in `omega-mv` use native Evidentia `OMEV02`; the 4 Lean 4 proofs below are preserved for historical replay of `v2.0.0`.
 
 ### Architecture: Stage 0 Spine + 5 Pillars
 
 ```text
-  408-byte seed0.hex -> hex1 -> asm2 -> om4 -> seed/out/omc (6ac2b1e7...)
+  408-byte seed0.hex -> hex1 -> asm2 -> om4 -> seed/out/omc (historical v2.0.0 pin 6ac2b1e7...)
                                                     |
                       +-----------------------------+-----------------------------+
                       |                  Stage 0: Omega-IR v2 Spine               |
@@ -39,7 +41,7 @@ Every claim below separates **what is verified today** from **what has not run o
                          EGP3 + OOD   Dominance   Lean 4      18-way Fork      Zero-Trust LAN
 ```
 
-| Stage | Subsystem | What It Solves | Verified Gate Result (Pinned `omc` `6ac2b1e7...`) | Evidence Scope |
+| Stage | Subsystem | What It Solves | Verified Gate Result (Historical `v2.0.0` `omc` `6ac2b1e7...`) | Evidence Scope |
 |---|---|---|---|---|
 | **Stage 0** | `ΩIR v2` Spine | Structural purity (`ck_pure`), 28-byte physical contracts, bit-exact infix/prefix parity | `GATE-IR-V2 PASS checks=49 neg_controls=19 cli_checks=15 cli_neg=16` + `NGIRGATE PASS cases=302` | `HOST-VERIFIED` |
 | **Pillar 1 (Stage 4)** | `omega-metabd` | Live self-specialization with strict `W^X` (`0600 -> SHA-256 -> 0500 RX`), `proof_mask == 7`, and OOD rollback | `GATE-METABD PASS checks=93 neg_controls=8 mut_kills=5 swaps=3 rollbacks=2 rwx_refusals=6` | `HOST-VERIFIED` |
@@ -102,7 +104,7 @@ No native Windows `.exe` is shipped. Run the verified static `x86linux` ELF insi
 
 I keep unrun physical hardware checks clearly labeled so nothing is overstated:
 
-1. **Physical Bare-Metal `SPARK.EFI` Cold-Boot (`DRA-938`):** `PHYSICAL_SILICON=NOT_RUN`. The 20-core `SPARK.EFI` boot path (`SMP_ONLINE 20/20`, SMMUv3, read-only NVMe + GPT + ext4 + `OMFWBND1`) is `EXERCISED_EMULATED` in QEMU/EDK2 only and awaits an attended physical console ceremony per [`PHYSICAL-BOOT-RUNBOOK.md`](PHYSICAL-BOOT-RUNBOOK.md).
+1. **Physical Bare-Metal `SPARK.EFI` Cold-Boot (`DRA-938`):** `PHYSICAL_SILICON=NOT_RUN`. The 20-core `SPARK.EFI` boot path (`SMP_ONLINE 20/20`, SMMUv3, read-only NVMe + GPT + ext4 + `OMFWBND1`) is `EXERCISED_EMULATED` in QEMU/EDK2 only and awaits an attended physical console ceremony per [`../release-1.0/PHYSICAL-BOOT-RUNBOOK.md`](../release-1.0/PHYSICAL-BOOT-RUNBOOK.md).
 2. **External GPUs for Live SI 2.0 Dispatch:** `PHYSICAL_SILICON=NOT_RUN` on NVIDIA RTX 5090 (`sm_120`), AMD Instinct MI300X (`gfx942`), AMD Strix Halo (`gfx1151`), and Intel Arc Xe2 (`drm/xe`).
 3. **Bare-Metal x86-64 Linux Hardware:** `PHYSICAL_SILICON=NOT_RUN`. x86-64 binaries and `execpure` are `EXERCISED_EMULATED` under `qemu-x86_64`.
 
@@ -120,11 +122,11 @@ I keep unrun physical hardware checks clearly labeled so nothing is overstated:
 ## Repository Map
 
 - [`MANIFEST-2.0.tsv`](MANIFEST-2.0.tsv): Machine-verified 7-repo Sovereign Intelligence 2.0 release manifest (`STAMP 2.0-READY`)
-- [`evidence/RECEIPTS-2.0.md`](evidence/RECEIPTS-2.0.md): Master cryptographically pinned SI 2.0 receipt index and honest hardware boundaries
+- [`RECEIPTS-2.0.md`](RECEIPTS-2.0.md): Master cryptographically pinned SI 2.0 receipt index and honest hardware boundaries
 - [`install-si-2.0.sh`](install-si-2.0.sh): Cross-platform POSIX bootstrap installer and fail-closed bundle verifier (valid `--json` on success and failure), for hosts without `omc` yet
 - [`si_install_2_0.om`](si_install_2_0.om): The same installer and verifier in OM-2 (Linux); byte-identical output to the shell bootstrap, checked by [`tests/installer_parity.sh`](tests/installer_parity.sh)
 - [`SHA256SUMS-2.0.txt`](SHA256SUMS-2.0.txt): SHA-256 verification manifest for every file in this release directory
 - [`launch-kit/LAUNCH-KIT-2.0.md`](launch-kit/LAUNCH-KIT-2.0.md) & [`launch-kit/llms.txt`](launch-kit/llms.txt): SI 2.0 launch playbook, AIO manifest, and verified `< 1 MB` banners
-- [`PHYSICAL-BOOT-RUNBOOK.md`](PHYSICAL-BOOT-RUNBOOK.md): Console-only physical DGX Spark cold-boot checklist (`DRA-938`)
-- [`docs/OM-1.0-PROFILE.md`](docs/OM-1.0-PROFILE.md), [`docs/ABI-V2-SPEC.md`](docs/ABI-V2-SPEC.md), [`docs/DDC-INDEPENDENCE.md`](docs/DDC-INDEPENDENCE.md): Language profile, 6-language ABI v2 contract, and 3-path Diverse Double Compilation specs
+- [`../release-1.0/PHYSICAL-BOOT-RUNBOOK.md`](../release-1.0/PHYSICAL-BOOT-RUNBOOK.md): Console-only physical DGX Spark cold-boot checklist (`DRA-938`)
+- [`../../docs/OM-1.0-PROFILE.md`](../../docs/OM-1.0-PROFILE.md), [`../../bridge/abi-v2-spec/ABI-V2-SPEC.md`](../../bridge/abi-v2-spec/ABI-V2-SPEC.md), and `DDC-INDEPENDENCE.md` (not yet present in this repository): Language profile, 6-language ABI v2 contract, and 3-path Diverse Double Compilation specs
 - Live project pages: `https://www.aienos.com/si-2/` and `https://interplane.io/si-2/`

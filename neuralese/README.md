@@ -15,7 +15,7 @@ Compiler source SHA-256:
 Authority: `docs/one_layer/OMEGESE.md`, sections 9, 10 and 12, and
 `seed/omc/omc.om` at that baseline. No syntax changes are proposed by this patch.
 
-## Active reproduction pin (not historical run evidence)
+## Historical reproduction pin (not current HEAD or historical run evidence)
 
 Current pin after omc KFD GET_PROCESS_APERTURES_NEW owned-mapping span, branch `amdserve/kfd-aperture` on Radicle main 46520074 (2026-11-13): committed
 `seed/out/omc` SHA-256
@@ -442,9 +442,9 @@ or the preregistered learned-arm campaign (benchmarks draft #56).
 
 Observed at clean implementation `09b1394fe68287eaa10b0d90cf07a9dd00e6cb60`:
 `OM2GATE PASS cases=63 pass=63 fail=0 invalid=0 not_run=0`
-(24 pure executions,27 deliberate refusals,9 killed mutants,2 native contract
-traps,1 sixteen-payload independent codec oracle).
-The unchanged inherited suite separately returned54/54PASS.
+(24 pure executions, 27 deliberate refusals, 9 killed mutants, 2 native contract
+traps, 1 sixteen-payload independent codec oracle).
+The unchanged inherited suite separately returned 54/54 PASS.
 The actual receipt is
 [`nl4-host-results.03b624d6ad393604d958f554fc55844885712ca49f425f98459974846e9e5280.json`](nl4-host-results.03b624d6ad393604d958f554fc55844885712ca49f425f98459974846e9e5280.json).
 `nl4-host-pass.log` and `nl4-inherited-pass.log` preserve every verdict;

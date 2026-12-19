@@ -22,10 +22,10 @@ Zero Python. Zero C. Zero `gcc`. Zero JSON-RPC or subprocess `execve` between in
 | Rung | Scope | Status |
 | :--- | :--- | :--- |
 | **Rung 0** | Seed Core + Unified Cortex (Spark + Astra merged) + 5-organ in-process `ADMIT` + `SEAL` + `:18080` HTTP parity | **PASS** (live on Spark `:18080`) |
-| **Rung 1** | `omega-helix` CPU training + `.sp2` loop wired directly into `PROPOSE -> ADMIT -> SEAL` | `NOT_RUN` |
-| **Rung 2** | `omega-turbo` + `@ng` racing lowerers gated by `ADMIT` equivalence | `NOT_RUN` |
-| **Rung 3** | `omega-engine` universal model loader (35B, 27B, 180B, Inkling-2) + thin outer doorway | `NOT_RUN` |
-| **Rung 4** | Open language-strand front-end fusion (two custom DSLs compiled with zero FFI) | `NOT_RUN` |
+| **Rung 1** | `omega-helix` CPU training + `.sp2` loop (`realizer/rung1/r1_pipeline.om`, `build.sh`, `README.md`) | Implemented (`realizer/rung1/`; see subdir README for verification) |
+| **Rung 2** | `omega-turbo` + `@ng` split-class racing lowerers (`realizer/race/`, `build.sh`, `README.md`) | Implemented (`realizer/race/`; see subdir README for verification) |
+| **Rung 3** | `omega-engine` universal model loader (35B, 27B, 180B, Inkling-2) + thin outer doorway (`realizer/embed_worker/` provides Tier 2 CPU BERT/BGE encoder refusing with `503`/`MISSING_WEIGHTS` until real weights are supplied) | Partial (`realizer/embed_worker/`; full loader `NOT_RUN`) |
+| **Rung 4** | Open language-strand front-end fusion (`realizer/dsl/`, `build.sh`, `README.md`, `realizer/spec/LANG-STRAND.md`) | Implemented (`realizer/dsl/`; see `LANG-STRAND.md` for scope gaps) |
 
 ## Build & Verify (Rung 0)
 

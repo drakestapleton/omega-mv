@@ -1,5 +1,7 @@
 # One small Omega program: source, executable, and the identity boundary
 
+> **Historical Lesson Snapshot (pre-2026-12-17 C-to-OM closure):** This lesson compares the seeded `.om` fixture against the legacy C `OmegaProgram` files that have since been retired to pure seeded `.om` (see [C-TO-OM-INVENTORY.md](migration/C-TO-OM-INVENTORY.md)). Canonical forge: `https://interplane.io/drakestapleton/omega-mv` (`aien-dev` GitHub links below are historical).
+
 This lesson follows the existing seeded `.om` forward-call fixture. It also
 explains where the older semantic-identity machinery lives **without pretending
 that the two pipelines are integrated**. It is a bounded contribution to
@@ -166,11 +168,11 @@ The existing legacy implementation supplies a precise comparison and source map:
 
 | Concept | Existing source, format and test |
 | --- | --- |
-| Parse/check a restricted unary function | `omega_language_parse_line` and `omega_language_lower_program`, exercised by `lower_fn` in [test_program_id.c](../tests/program/test_program_id.c). This is a different source grammar from `.om`. |
-| Bind meaning, not spelling/cost | [program identity v2](../spec/program-identity.md): `omega_program_compute_id` hashes a domain tag, canonical body-root id, input/output type ids and pre/postcondition ids. [omega_program.c](../src/omega_program.c) and [omega_canonical.c](../src/omega_canonical.c) implement it. |
-| Inspect intermediate bytes | [canonical object encoding](../spec/canonical-encoding.md) and [program IR layout](../src/omega_program_ir.h); [IR tests](../tests/test_omega_program_ir.c) exercise round trips and refusals. These are distinct encodings, not the emitted ELF. |
+| Parse/check a restricted unary function | `omega_language_parse_line` and `omega_language_lower_program`, exercised by `lower_fn` in legacy `tests/program/test_program_id.c` (retired; see `docs/migration/PARITY.tsv`). This is a different source grammar from `.om`. |
+| Bind meaning, not spelling/cost | [program identity v2](../spec/program-identity.md): `omega_program_compute_id` hashes a domain tag, canonical body-root id, input/output type ids and pre/postcondition ids. Legacy `src/omega_program.c` and `src/omega_canonical.c` (retired to pure `.om` under `src/`) originally implemented it. |
+| Inspect intermediate bytes | [canonical object encoding](../spec/canonical-encoding.md) and legacy `src/omega_program_ir.h` (retired to `src/omega_program_ir.om`); legacy `tests/test_omega_program_ir.c` (retired) exercised round trips and refusals. These are distinct encodings, not the emitted ELF. |
 | Realize and compare | [program realization V0](../spec/program-realization.md) links `omega_program_realize_check`, scheduling, emission and `omega_realization_verify_program`; unsupported bodies and stale ids fail closed. Native comparison requires AArch64. |
-| Receipt binding | [omega_receipt.h](../src/omega_receipt.h) defines receipt canonicalization/identity; an execution log alone does not satisfy that schema or establish qualification. |
+| Receipt binding | Legacy `src/omega_receipt.h` (retired to `src/omega_receipt.om`) defined receipt canonicalization/identity; an execution log alone does not satisfy that schema or establish qualification. |
 
 For example, the identity test compares `fn f(x: u64) -> u64 { x + 1 }`
 with changed names/representation and separately with `x + 2`. Equality is

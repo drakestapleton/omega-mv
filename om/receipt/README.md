@@ -1,6 +1,6 @@
 # receipt.om: the EvidenceReceiptV1 reader in seeded Omega
 
-`receipt.om` ports `src/omega_receipt.c` and `src/omega_receipt.h` to seeded Omega. These files are the
+`receipt.om` ports historical `src/omega_receipt.c` and `src/omega_receipt.h` to seeded Omega. These files were the
 C reader of the aien-proof EvidenceReceiptV1 wire contract (VC1 stage 4). The port does what the C
 does:
 
@@ -11,8 +11,8 @@ does:
 - computes the id as BLAKE3 over those bytes;
 - `verify_bytes` requires the `id` field to equal that BLAKE3 value, in either hex case.
 
-It also covers `omega_tier_rank` and `omega_tier_satisfies`. Part of #726,
-aien-dev/aien-architecture-mv#300 and #316. No C file is changed or removed by this port.
+It also covers `omega_tier_rank` and `omega_tier_satisfies`. Historical `#726`,
+`aien-architecture-mv#300` and `#316` (canonical forge `interplane.io/drakestapleton/omega-mv`). The historical C file `src/omega_receipt.c` has since been retired from `omega-mv`.
 
 ## Layout
 
@@ -61,7 +61,7 @@ unchanged:
 ## Build and run
 
 ```
-OMC=/path/to/seed/out/omc   # pinned: sha256 26540e6de62402d5784b30b24d7c6faae488137c1f8a4b3e784fd0b5d5528991
+OMC=/path/to/seed/out/omc   # historical pin: sha256 26540e6de62402d5784b30b24d7c6faae488137c1f8a4b3e784fd0b5d5528991 (current: 7b9a7240...)
 $OMC < om/receipt/receipt.om > receipt && chmod +x receipt
 python3 om/receipt/parity/corpus.py /tmp/corp && ./receipt < /tmp/corp/rust.bin
 ```

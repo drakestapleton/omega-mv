@@ -15,7 +15,7 @@ result after confirmed teardown and checks the two archived pilots offline.
 Use a private checkout and a new empty output directory. The build
 reconstructs the parent runner in the checkout's build directory.
 It requires the pinned Linux AArch64 compiler, native inspector, Bazinga
-and Lean 4.36.0. `EV` points at `omega-evidentia`
+and (for historical replay audit of `Permit.lean`) Lean 4.36.0 (new proofs use Evidentia OMEV02). `EV` points at `omega-evidentia`
 `61ed15d6327b2b7d549f6ea6c8b55175175ea467`.
 
 ```sh
@@ -89,7 +89,7 @@ has root `675e5232e49a4eff2d118c77a619abfdd4d14c0dbe91a40f168c467b64113fd3`.
 The deterministic [OMZK01 proof](observed/Admission.omzk) covers the
 Goldilocks recurrence bound to the exact slab bytes. It is generated
 by `make seal` for the sample. The test rejects a different slab.
-[Lean](Permit.lean) independently proves the column identities,
+Historical [Lean](Permit.lean) replay independently proves the column identities,
 four-digit convolution, bound on the integer products, uniqueness of the
 rounded price and conditional serialization properties. The runtime
 locking, parser and provider protocol also need executable checks.

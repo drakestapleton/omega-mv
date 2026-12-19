@@ -1,5 +1,7 @@
 # EXP-001 primary evaluator: turing-cal-eval
 
+> Historical note: `tools/turing_cal_eval.c` predates the pure seeded OM-2 migration and is no longer in tree (superseded by `tools/turing_cal_eval.om`).
+
 Source: `tools/turing_cal_eval.c` (C11 + POSIX). Build: `make turing-cal-eval` ->
 `build/turing-exp001-eval/turing-cal-eval`. Its SHA-256 is part of the frozen runtime digest
 (`calibration/scripts/runtime_digest.sh`, seven binaries, including the independent scorer). Statistics: `UNCERTAINTY_PROTOCOL.md`. Coders and

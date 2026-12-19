@@ -25,7 +25,7 @@ One additional 1-line Omega directive file, `aienux/allen/target-x86efi.om` (`ta
   - Wave 1 (Capability & Store): `capability_test`, `contain_test`, `store_test`, `torn_slot_test`
   - Wave 2 (Boot & Kernel): `boot_test`, `kernel_core_test`, `kernel_hal_test`, `kernel_runtime_test`, `kernel_arm64_host_test`, `osc_launch_test`
   - Wave 3 (ARGUS, Disk, Net): `argus_test`, `argus_bridge_test`, `disk_test`, `net_core_test`
-  - Wave 4 (Rust Crates — complete): `aegis_test`, `crate_anchor_test`, `crate_c1_tree_test`, `crate_cap_ffi_test`, `crate_evidence_test`, `crate_store_tool_test`, `crate_accel_test`, `crate_agent_state_test`, `crate_artifact_test`, `crate_artifact_tool_test`, `crate_cortex_test`, `crate_crypto_test`, `crate_explain_test`, `crate_fpu_probe_test`, `crate_infer_kernel_test`, `crate_design_tokens_test`, `crate_boot_test`, `crate_infer_test`, `crate_courier_test`, `crate_reflex_test`, `crate_reflex_kernel_test`, `crate_kernel_sec_continuity_test`, `crate_kernel_mm_iommu_test`, `crate_kernel_usb_xhci_test`, `crate_kernel_sys_test`
+  - Wave 4 (Rust Crates, complete): `aegis_test`, `crate_anchor_test`, `crate_c1_tree_test`, `crate_cap_ffi_test`, `crate_evidence_test`, `crate_store_tool_test`, `crate_accel_test`, `crate_agent_state_test`, `crate_artifact_test`, `crate_artifact_tool_test`, `crate_cortex_test`, `crate_crypto_test`, `crate_explain_test`, `crate_fpu_probe_test`, `crate_infer_kernel_test`, `crate_design_tokens_test`, `crate_boot_test`, `crate_infer_test`, `crate_courier_test`, `crate_reflex_test`, `crate_reflex_kernel_test`, `crate_kernel_sec_continuity_test`, `crate_kernel_mm_iommu_test`, `crate_kernel_usb_xhci_test`, `crate_kernel_sys_test`
 
 Remaining non-Omega files from the three OS sibling repos (64 files) are listed in `aienux/NOT-YET-OMEGA-EXTRAS.tsv`; their import records are under `aienux/import/{rtl8127-omega,spark-supervisor,spark-connector}/`.
 
@@ -44,4 +44,4 @@ Every non-Omega first-party file outside `evidence/` and `vendor/` at Aienux `1f
 - `data-or-fixture` (344), `doc-or-asset` (277): fixtures, test vectors, docs, design assets and pins.
 - `retired` (97): retired crumb metadata (DRA-97).
 
-Rewriting the frozen C kernel (`native/kernel/`) in pure Omega into `aienux/kernel/` is the next step once `seed/omc/omc.om` gains the required bare-metal kernel primitives (system registers, barriers, exception vector table and `eret`, FR-8).
+Pure-Omega kernel modules now live under `aienux/kernel/{core,hal,mm,arch,arm64,artifact,x86}/` (33 `.om` files total); remaining low-level bare-metal C/assembly entry files listed in `aienux/NOT-YET-OMEGA.tsv` remain upstream pending final hardware-boot retirement.

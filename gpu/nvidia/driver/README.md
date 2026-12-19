@@ -146,7 +146,7 @@ here, and not checked by these gates:
   `gpu/nvidia/native/streams/submit.om`, and is not compared with this C;
 - the null-pointer refusal at the top of `m16_native_wait_marker_ge` (`!marker` returns -1).
   `drv_wait_ge` takes a mapping handle and an offset, not a pointer, so that check belongs to whoever
-  makes the mapping; nothing in Omega makes it yet;
+  makes the mapping (`device.om` now implements the Linux device effects in pure seeded Omega; see `DEVICE.md`);
 - the C wait machine branch `wait_core`, whose Omega form is `eng.om`; this gate checks only `fcls`;
 - the C test programs of `nvrm/` and `m16/` and the seccomp fixture `nvrm/native_ioctl_fixture.h`.
 
@@ -155,7 +155,7 @@ here, and not checked by these gates:
 The C writes its messages into `char err[256]` and reads `/proc` lines with fixed `fgets` buffers. The
 Omega has neither limit: messages are sized from what they hold, and files are read whole. So a message
 the C would cut at 255 bytes, or a `libcuda.so` line the C would split across two reads, is handled
-differently; no case in the table reaches either. Two limits remain, and both refuse rather than cut:
+differently; no case in the table reaches either. Three limits remain, and all three refuse rather than cut:
 
 - `counts.om`, which this directory reuses, walks at most 512 bytes of a line, so a `/proc` line longer
   than that is refused.

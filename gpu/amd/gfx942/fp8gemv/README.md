@@ -2,8 +2,7 @@
 
 One wave computes one row of `y = scale * (W x)` for an MI300X decode GEMV.
 W is gfx942 FP8. x, the scale and y are binary32, or y is bf16 when flags bit 2
-is set. This directory was checked on the CPU. Nothing here was run on a GPU,
-and there are no timings.
+is set. This directory's unit tests run on the CPU; for subsequent live MI300X silicon verification (`16/16 device check PASS` and benchmarks vs `hipblasLtMatmul`), see `evidence/amd-session-b-20261211/README.md`.
 
 ## The FP8 format
 

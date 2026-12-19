@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # origsel_indep: independent recomputer of the ORIGSEL v1.1 report
 
-The external referee for Turing-profile-ORIGSEL-v1.1 (omega-mv #700). It is a second
-implementation, written in C, of the report defined in `native/turing/REPORT-CONTRACT.md`. It
-works from the written contracts and was not ported from the seeded .om evaluator (`origsel.om`).
+The external referee for Turing-profile-ORIGSEL-v1.1 (omega-mv #700). Originally
+written in C (`origsel_indep.c`, now retired and no longer in tree), this directory
+now holds the pure seeded OM-2 implementation `origsel_indep.om` of the report defined in
+`native/turing/REPORT-CONTRACT.md`. It works from the written contracts and was not
+ported from the seeded .om evaluator (`origsel.om`).
 The two reports must be byte-identical, except for the `h1` lines, which only the .om H mode
 produces.
 
@@ -18,6 +20,8 @@ Sources it implements:
 It runs on the host CPU only and uses no GPU, network or model.
 
 ## Build
+
+> Note: The C build instructions below are historical and describe the retired `origsel_indep.c`; current source is `origsel_indep.om`.
 
 ```
 make origsel_indep      # cc -O2 -std=c11 -ffp-contract=off -fno-fast-math -Wall -Wextra

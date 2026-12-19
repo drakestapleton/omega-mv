@@ -1,5 +1,7 @@
 # R7 design: host capability checks onto the Aienux table
 
+> **Historical Design Note:** Companion to `spec/r7-aienos-authority-mapping.md`; first-party runtime modules have since been migrated to pure seeded `.om`.
+
 The mapping itself is `spec/r7-aienos-authority-mapping.md`. This note is the
 short version.
 

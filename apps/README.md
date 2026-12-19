@@ -18,7 +18,7 @@ Everything under `apps/` is pure seeded Omega (`.om`) built by `omega-mv`'s own 
 | `apps/readings-window/` | `readings-window` (`rad:z2Jhza2V51dFcMFUhNiFcXHpE5Ewy`) | `1f2f34702c2a` | 3 | converted | 22 |
 | `apps/translate/` | `aien-translate` (`rad:z49FTK9M33MFjenns3vqDqqN66zj7`) | `cfcd35fbd150` | 3 | converted | 33 |
 
-Total in `apps/`: **407 `.om` files** imported/converted across upstream SI apps, plus native pure-Omega additions under `apps/core/`, `apps/site_builder/`, `apps/lean-opt/`, `apps/om-agent-check/`, and `apps/omega-flow/` (`138` units in `apps/units.tsv`, gated by `apps/units-gate.om`; non-`.om` upstream files for the imported repos are listed in [`apps/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
+Total in `apps/`: **407 `.om` files** imported/converted across upstream SI apps, plus native pure-Omega additions across `apps/core/`, `apps/site_builder/`, `apps/lean-opt/`, `apps/om-agent-check/`, `apps/om-codemode/`, `apps/om-mod/`, `apps/om-route/`, `apps/omega-ca/`, `apps/omega-chrono/`, `apps/omega-fhe/`, `apps/omega-flow/`, `apps/omega-hive-feed/`, `apps/omega-mesh/`, `apps/omega-metabd/`, `apps/omega-mindmesh/`, `apps/omega-morph/`, `apps/omega-playground/`, `apps/omega-sat/`, `apps/omega-strand-hub/`, `apps/omega-symbiote/`, `apps/omega-vsa/`, `apps/omega-wattd/`, `apps/omega-zk/`, and `apps/si2-live/` (**485 `.om` files** total on disk; **140** units in `apps/units.tsv`, gated by `apps/units-gate.om`; non-`.om` upstream files for the imported repos are listed in [`apps/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
 
 ## One compiler
 

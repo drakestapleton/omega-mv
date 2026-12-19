@@ -20,21 +20,21 @@ Omega source files (`.om`, also called **Omegese**) look unfamiliar at first gla
 
 A `.om` unit is a sequence of top-level declarations, one per line:
 - **Profile / target directives** (optional, at the top before code, after any blank lines or `note` comments):
-  - `om2`, `om2 diag`, or `om2 fmt` — opts into the **OM-2** profile.
-  - `om3` — opts into the **OM-3** Zero-Pointer Linear Silicon Capability profile (verified by Strand 5 Aegis).
-  - `ir` — emits OSC binary IR v1 (scalar subset) instead of machine code.
-  - `target <name>` — selects a non-default target (`a64macos`, `a64efi`, `x86linux`, `x86efi`).
+  - `om2`, `om2 diag`, or `om2 fmt`: opts into the **OM-2** profile.
+  - `om3`: opts into the **OM-3** Zero-Pointer Linear Silicon Capability profile (verified by Strand 5 Aegis).
+  - `ir`: emits OSC binary IR v1 (scalar subset) instead of machine code.
+  - `target <name>`: selects a non-default target (`a64macos`, `a64efi`, `x86linux`, `x86efi`).
 - **Comments:** `note ...` comments out the rest of the line.
 - **Constants, globals, texts, structs, layouts, abstracts, and functions:**
-  - `const <name> <type> <value>` — compile-time constant.
-  - `global <name> <type> <count>` — fixed-size zero-initialized global array.
-  - `global <name> <type> *` — dynamically growable run-time pool (Chapter 5).
-  - `text <name> "..."` — read-only length-delimited byte array.
-  - `struct <name> ... end` — 8-byte-cell composite record.
-  - `layout <name> <size> ... end` (OM-2) — exact byte-offset and endianness wire/hardware layout.
-  - `abstract <name> <rep>` + `holds <name> <rule>` (OM-2) — sealed nominal type with constructor discipline.
-  - `fn <name> (<param> <type>)* to <type> | void ... end` — function definition.
-  - `export fn <name> ...` (OM-2) — exported entry point for function-mode/bridge units.
+  - `const <name> <type> <value>`: compile-time constant.
+  - `global <name> <type> <count>`: fixed-size zero-initialized global array.
+  - `global <name> <type> *`: dynamically growable run-time pool (Chapter 5).
+  - `text <name> "..."`: read-only length-delimited byte array.
+  - `struct <name> ... end`: 8-byte-cell composite record.
+  - `layout <name> <size> ... end` (OM-2): exact byte-offset and endianness wire/hardware layout.
+  - `abstract <name> <rep>` + `holds <name> <rule>` (OM-2): sealed nominal type with constructor discipline.
+  - `fn <name> (<param> <type>)* to <type> | void ... end`: function definition.
+  - `export fn <name> ...` (OM-2): exported entry point for function-mode/bridge units.
 
 ### Program Mode vs. Function Mode
 
@@ -60,16 +60,16 @@ A `.om` unit is a sequence of top-level declarations, one per line:
 | `long` | `i64` | 8 B | Signed 64-bit integer; traps (`trap 2`) on overflow. |
 | `f32` | `f32` | 4 B | IEEE-754 binary32 (exact decimal literal conversion via multi-limb rational rounding). |
 | `f64` | `f64` | 8 B | IEEE-754 binary64 (exact decimal literal conversion; no FMA surprises). |
-| `void` | `void` | — | Return type only (function returns no value). |
+| `void` | `void` | - | Return type only (function returns no value). |
 
 ### Composite & Array Types
 
 - **Local arrays:** `arr = new <type> <len> <init>` allocates a stack-bound array of `len` elements initialized to `init`. Every array knows its length (`len arr`).
 - **Array parameters:** Passed with explicit access mode:
-  - `view <type> <len>` (or `view <type> *` in OM-2) — read-only borrow; writes are refused at compile time (`error 20`).
-  - `edit <type> <len>` (or `edit <type> *` in OM-2) — exclusive mutable borrow.
-  - `edit <type> <len> fresh` (OM-2) — caller-owned uninitialized scratch buffer; reading any element before definite assignment is a compile-time error (`error 27`).
-  - `out <type> <len>` (OM-2) — output buffer for bridge/export ABI.
+  - `view <type> <len>` (or `view <type> *` in OM-2): read-only borrow; writes are refused at compile time (`error 20`).
+  - `edit <type> <len>` (or `edit <type> *` in OM-2): exclusive mutable borrow.
+  - `edit <type> <len> fresh` (OM-2): caller-owned uninitialized scratch buffer; reading any element before definite assignment is a compile-time error (`error 27`).
+  - `out <type> <len>` (OM-2): output buffer for bridge/export ABI.
 - **Structs:** `struct <name>` defines fields stored in 8-byte cells (`sizeof`, `offsetof` are compile-time `ulong` constants). Structs live on the stack and are reclaimed automatically on return.
 
 ### Type Inference Rules
@@ -146,7 +146,7 @@ seed/out/omc < gcd.om > gcd && chmod +x gcd && ./gcd; echo $?
 
 ---
 
-## 3.6 The Three Language Profiles: OM-1 → OM-2 → OM-3
+## 3.6 The Four Language Profiles: OM-1 → OM-2 → OM-3 → OM-4
 
 Omega evolves through **strictly additive, opt-in profiles**. Every valid OM-1 program retains its exact meaning and error codes forever.
 
@@ -154,7 +154,8 @@ Omega evolves through **strictly additive, opt-in profiles**. Every valid OM-1 p
 | --- | --- | --- | --- |
 | **OM-1** | *(default)* | Frozen / Production | Core language, 9 integer types, `f32`/`f64`, fixed arrays, `struct`, `global` fixed & run-time pools, host words, OSC IR v1 scalar mode. |
 | **OM-2** | `om2` (or `om2 diag`, `om2 fmt`) | Frozen / Production (`seed/out/omc`) | Unsized slices (`view T *`, `edit T *`), overflow-safe `part A o k`, `layout` (exact byte offsets & endianness), `abstract`/`holds`/`seal` (constructor discipline with provable check erasure), `fresh` definite-write tracking, `unroll` & `inline` (bounded expansion), `rotr`/`rotl`, `export fn`, structured `om2 diag` records. |
-| **OM-3** | `om3` | Strand 5 Aegis (`seed/helix/strand5_aegis/om3_aegis.om`) | **Zero-Pointer Linear Silicon Capabilities:** static compile-time enforcement of `NO_RAW_PTR` (27 banned words), `DISJOINT_DOMAINS` (physical + GPU VA disjointness), mandatory 4-step hardware DMA fence (`@unmap -> @tlbinval -> @fence_drain -> @vma_revoke -> @reclaim`), static bounds erasure (`@access`), and CFG linear-typestate soundness — verified in Lean 4 (`Om3MemorySafety.lean`) and lowered with zero runtime overhead to `om2`. |
+| **OM-3** | `om3` | Strand 5 Aegis (`seed/helix/strand5_aegis/om3_aegis.om`) & Rung-6 unified `omc` | **Zero-Pointer Linear Silicon Capabilities:** static compile-time enforcement of `NO_RAW_PTR` (27 banned words), `DISJOINT_DOMAINS` (physical + GPU VA disjointness), mandatory 4-step hardware DMA fence (`@unmap -> @tlbinval -> @fence_drain -> @vma_revoke -> @reclaim`), static bounds erasure (`@access`), and CFG linear-typestate soundness (historical Lean 4 replay `Om3MemorySafety.lean`; new proofs use Evidentia `OMEV02`) lowered with zero runtime overhead to `om2`. |
+| **OM-4** | `om4` (`spec/omegese-om4.md`) | Rung-6 unified `omc` M3 (`docs/evidence/om4-m5..m9/`) | **Capability-Bound Artifacts & Evidence Records:** structured typed `Evidence` objects bound to 32-byte `proof_sha256` (`OMEV01`/`OMEV02`/historical Lean), `OM-4` frontend library (`seed/ng/om4_lib.om`), and verification receipts (`docs/evidence/omc-uni-m3-20261218/`). |
 
 ### Worked Example (OM-2: `layout`, `abstract`/`seal`, `unroll`)
 

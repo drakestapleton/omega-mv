@@ -1,17 +1,18 @@
 # PD0 deterministic streams in Omega
 
 This is a handwritten, additive `.om` successor for the **stream primitive
-slice** of [`src/physics0/pd0_rng.c`](../../src/physics0/pd0_rng.c): FNV-1a64 tag
+slice** of the retired legacy `src/physics0/pd0_rng.c` (deleted; baseline commit
+`d863780eb42bd940349eba61a3d1c78b0b819941`): FNV-1a64 tag
 hashing, SplitMix64 state/next, stream initialization, and uniform micro-units.
 `stream.om` is an actual native consumer of that primitive, not generated C or
 a source-extension rename. It is designed to run without a C runtime when compiled with the
 pinned seeded compiler below. Native compilation/execution of this candidate
-is **NOT_RUN**; that runtime property still requires qualification.
+was recorded as **NOT_RUN** at authoring time; see the historical baseline note below.
 
-The C world, planner, scorer, fixed-point arithmetic, constant sampling and
-noise consumers are **not switched or deleted**. This is not a whole PD0 port,
-a drop-in C ABI, a cryptographic RNG, or a production qualification claim.
-The existing PD0 owner and tests remain authoritative for those consumers.
+> **Historical note:** The C baseline files referenced below (`src/physics0/pd0_rng.c`,
+> `src/physics0/pd0_rng.h`, `src/physics0/pd0_gen.c`) have since been retired and removed
+> from the working tree under the pure seeded `.om` rule. The SHA-256 and commit pin below
+> remain for historical traceability only.
 
 ## Contract
 
@@ -130,9 +131,8 @@ next-word constants were compared with that actual C baseline; identifier
 bounds and whitespace checks passed. The disposable model/harness is not a
 product implementation, compiler, or substitute for running `.om`.
 
-Independent review also compared 100,000 arithmetic pairs and 48,000 words and
+independent review also compared 100,000 arithmetic pairs and 48,000 words and
 states across 1,500 tags against a separately GCC-built C baseline. This is
 source/model evidence only. Native compile, native unit/consumer execution,
 compiler regression gates, signed hardware evidence, and production-consumer
-qualification are **NOT_RUN**. Do not delete C or claim migration completion
-until the existing owners qualify and switch the real consumers.
+qualification remain **NOT_RUN** here.

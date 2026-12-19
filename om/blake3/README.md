@@ -1,10 +1,10 @@
-# blake3.om — BLAKE3 in seeded Omega
+# blake3.om: BLAKE3 in seeded Omega
 
 `blake3.om` is a program-mode Omega port of `src/omega_blake3.c` (BLAKE3 default mode:
 unkeyed, 32-byte output, no derive-key). It hashes one file, or stdin when no argument is
-given, and prints 64 lowercase hex digits plus a newline — the same contract as
-`tools/zero-legacy/sha256.om` in aien-architecture-mv. Part of #726 and
-aien-dev/aien-architecture-mv#300 (zero-legacy migration).
+given, and prints 64 lowercase hex digits plus a newline, matching the same contract as
+`tools/zero-legacy/sha256.om` in aien-architecture-mv. Historical `#726` and
+`aien-architecture-mv#300` (zero-legacy migration; canonical forge `interplane.io/drakestapleton/omega-mv`).
 
 ## Build
 
@@ -34,8 +34,7 @@ checks /dev/full and closed-stdout failures. Positive short writes and EINTR are
 forced by this fixture. `bash tests/gates/run.sh om-units` compiles `blake3.om` with the
 seed-born omc and runs this fixture, so the om-units CI check covers it.
 
-Native run on the Spark (arm64 host, 2026-10-25), omc 734f0a39…6b61 built by
-`sh seed/omega-from-seed.sh`: this source (sha256 c7c96a26…a150) compiles to an
+Historical native run on the Spark (arm64 host, 2026-10-25), historical omc `734f0a39…6b61` (current `seed/out/omc` is `7b9a7240...`): this source (sha256 c7c96a26…a150) compiles to an
 8,664-byte binary, sha256 f3e343d2…2dbd. `test-output.sh` exits 0 on it and 1 on the
 PR #732 binary (c51199a3…f77b), which exits 0 for /dev/full (ENOSPC) and closed
 stdout (EBADF). A forced positive short write (`ulimit -f 1`, SIGXFSZ ignored, 994-byte
@@ -88,7 +87,7 @@ Historical timing of the original PR #732 source on the Spark (arm64): 16 MiB in
 - Input is capped at 16 MiB (one `global uchar 16777216`, the largest array the language
   allows); the C has no cap. Longer inputs exit 66 instead of hashing.
 - One-shot only: no incremental/streaming API, no keyed or derive-key modes, no extended
-  output — the C exposes none of these either.
+  output; the C exposes none of these either.
 - A read error after some bytes were consumed exits 65 (the C driver has no such path to
   compare against; the status is a definition, not a parity result).
 

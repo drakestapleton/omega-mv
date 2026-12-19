@@ -70,8 +70,8 @@ Each mutation is a documented patch, applied to a scratch copy only.
 ## 6. Corpus format
 See `CORPUS-FORMAT.md`.
 
-## 7. Source in this directory (all NOT_RUN)
-`src/oracle_clifford.c` (exact Clifford relation check), `src/oracle_kat_verify.sh` (digest check), `README-NOT-BUILT.md`.
+## 7. Source in this directory
+`src/oracle_clifford.om` (pure seeded OM-2 exact Clifford relation check, ported from the retired `src/oracle_clifford.c`), `src/oracle_kat_verify.sh` (digest check), `README-NOT-BUILT.md`.
 
 ## 8. Keeping the corpus out of AIEN reach
 - The corpus and oracle live only in this evaluator-only directory. They are never copied into Omega `src/`, `tests/`, `evidence/`, `docs/`, any Cortex store, prompt, Skill or graph.

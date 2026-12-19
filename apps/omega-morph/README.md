@@ -1,13 +1,13 @@
 # `apps/omega-morph`: Poly-Silicon Chameleon Executables (`OMMP01`)
 
-> **One signed, hardware-independent executable that morphs on arrival to run across CPUs, GPUs, WebAssembly, and SPIR-V — verified before a single byte of machine code is emitted.**
+> **One signed, hardware-independent executable that morphs on arrival to run across CPUs, GPUs, WebAssembly, and SPIR-V: verified before a single byte of machine code is emitted.**
 
-Think of an `OMMP01` file like **one signed architectural blueprint + safety passport** instead of nine separate pre-compiled binaries. Normally, shipping a program to an NVIDIA Grace server, a MacBook, an x86-64 desktop, a RISC-V chip, a browser (WebAssembly), and a GPU requires compiling and signing separate binaries up front — and any new chip added later forces a compiler rebuild. With `omega-morph`, you pack **one** `921`-byte `.ommp` file once, sign it with RFC 8032 Ed25519, and any receiving machine checks the signature, the math proof (`EGP3`), the thermal power cap (`WattCBF < 80 W`), and its local `chips.tsv` hardware table at runtime before morphing into native code for that silicon.
+Think of an `OMMP01` file like **one signed architectural blueprint + safety passport** instead of nine separate pre-compiled binaries. Normally, shipping a program to an NVIDIA Grace server, a MacBook, an x86-64 desktop, a RISC-V chip, a browser (WebAssembly), and a GPU requires compiling and signing separate binaries up front: and any new chip added later forces a compiler rebuild. With `omega-morph`, you pack **one** `921`-byte `.ommp` file once, sign it with RFC 8032 Ed25519, and any receiving machine checks the signature, the math proof (`EGP3`), the thermal power cap (`WattCBF < 80 W`), and its local `chips.tsv` hardware table at runtime before morphing into native code for that silicon.
 
 | Traditional Multi-Target Build | `OMMP01` Poly-Silicon Chameleon (`omega-morph`) |
 |---|---|
 | Ship 9 separate binaries; hardcode target limits inside compiler | Ship **1 signed `921 B` `.ommp` file** (`ΩIR v2` + `SEMANTIC_ID` + `EGP3` + `WattCBF` + `OM-3`) |
-| Adding a new 2035 chip requires rebuilding & redistributing compiler | Append a row to `chips.tsv` at runtime — **zero recompile**; over-limit targets refuse `exit 72` |
+| Adding a new 2035 chip requires rebuilding & redistributing compiler | Append a row to `chips.tsv` at runtime: **zero recompile**; over-limit targets refuse `exit 72` |
 | Trust binary blindly on arrival or rely on OS dynamic linker | Fail-closed Ed25519 + SHA-256 + `SEMANTIC_ID` + `vc3_verify` (`EGP3`) + `OM-3` + `WattCBF` checks **before emit** |
 
 **What Is NOT Run / Claimed Here:**
@@ -66,7 +66,7 @@ Think of an `OMMP01` file like **one signed architectural blueprint + safety pas
 
 ## Build & Run
 
-### 1. DGX Spark (Linux AArch64, pinned `omc` SHA-256 `85b84c6d...`)
+### 1. DGX Spark (Linux AArch64, historical landing snapshot `omc` SHA-256 `85b84c6d...`; current HEAD uses `seed/out/omc.sha256`)
 
 ```sh
 git -C ~/git/omega-mv.git show main:seed/out/omc > /tmp/omc-pin && chmod +x /tmp/omc-pin

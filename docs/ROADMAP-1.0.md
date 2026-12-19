@@ -1,5 +1,7 @@
 # Omega 1.0: readiness audit, milestones and acceptance gates
 
+> **Historical Snapshot Banner (2026-10-26 audit, last rechecked 2026-11-19):** Many items marked DRAFT/pending below (x86-64 native `omc-x86_64`, `omc-macos`, C-to-OM retirement, Rung-6 unified `omc` M1-M6, `OM-4`, `train/forge/` M1-M6 + GB10/H100/RLVR, and `realizer/`) have since shipped; see `docs/evidence/` (`omc-uni-m1..m6-20261218/`, `forge-m1..m6/`, `forge-do-h100/`, `forge-gb10-overnight/`, `forge-gb10-rlvr/`, `multiplatform-native-qual-20261217/`, `do-m12-final-qualification/`) and [docs/handbook/README.md](handbook/README.md). Canonical forge: `https://interplane.io/drakestapleton/omega-mv`.
+
 Status: PROPOSED plan, 2026-10-26. Source audited: `aien-dev/omega-mv` main
 `3364a1dfd0ca50c1b82bf19ba34932d8bc10a7a9` (merge of #787). Nothing in this file is a readiness claim.
 It records what exists at that commit, what is missing for a 1.0 language and toolchain, and the gate

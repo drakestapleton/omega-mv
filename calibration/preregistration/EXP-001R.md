@@ -1,5 +1,7 @@
 # EXP-001R preregistration
 
+> Historical note: Preregistered text preserved verbatim below. Cited C source path `tools/turing_cal_candidates.c` predates the pure seeded OM-2 migration (`tools/turing_cal_candidates.om`); `calibration/scripts/power_simulation.c` remains alongside `power_simulation.om`.
+
 ## Amendment (successor run of EXP-001; written before any EXP-001R data exist)
 
 **What happened.** EXP-001 ended as a terminal FAIL of criterion S2 (freeze order), step "freeze order", code OVERLAP

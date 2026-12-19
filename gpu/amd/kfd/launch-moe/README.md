@@ -1,23 +1,18 @@
-# gpu/amd/kfd/launch-e2: Pin-to-Node & E2 Staged Direct-KFD Launcher (Candidate)
+# gpu/amd/kfd/launch-moe: `OMPLAN04` MoE Direct-KFD Launcher
 
-Pure seeded Omega (`OM-2`) candidate upgrade to `gpu/amd/kfd/launch/` combining:
+Pure seeded Omega (`OM-2`) direct-KFD launcher variant used by the M11 MoE package (`gpu/m11/gate.sh`, `gpu/m11/pack-m11.sh`). It builds by concatenating `common.om`, `elf.om`, `device.om`, `dispatch.om`, `plan.om`, `main.om`, and `gpu/amd/kfd/cli.om` under `om2`.
 
-1. **Single-node KFD pin-to-node (`OMEGA_KFD_NODE`, DRA-523):**
-   - `nodepin` runs before `/dev/kfd` is opened. Unset `OMEGA_KFD_NODE` refuses with exit `66` (`OMEGA refuse topology field=node-unset`); malformed values refuse with exit `66` (`OMEGA refuse topology field=node-value`).
-   - `OMEGA_KFD_NODE=<N>` reads only `/sys/class/kfd/kfd/topology/nodes/<N>/{gpu_id,properties}` and opens only that node's `/dev/dri/renderD<minor>`, avoiding scans of unrelated topology nodes on shared hosts.
-   - `discover` performs a one-time topology scan to identify `<N>`.
-   - `OMEGA_KFD_NODE=scan` is an explicit opt-in for single-tenant hosts and CPU gate fixtures.
+## Differences from `gpu/amd/kfd/launch-e2/`
 
-2. **Staged AQL publication & diagnostic plan modes (DRA-534):**
-   - `plan`: baseline contract (system fence scope on all packets, single doorbell per step).
-   - `plan2`: interior agent-scope fences + staged doorbells (`1, 2, 4 .. 256` packets).
-   - `plan3`: `plan2` plus agent-scope acquire on packet 0 during decode steps (`step >= n_prompt`).
-   - `plan3a`, `plan3c`, `plan3t`, `plan3v`, `planscope`, `planstage`: diagnostic isolation modes (2 MiB buffer alignment, cached AQL ring, per-step `OMEGA_PHASE` timings, VRAM token cell, and single-axis scope/stage toggles).
-
-3. **10 s alarm diagnostics:**
-   - When a dispatch wait crosses 10 s, `slowdiag` prints `alarm_read_pointer`, `alarm_write_pointer`, and `alarm_signal_value` once per alarmed wait alongside caller-deadline enforcement (`exit 75`).
+1. **`OMPLAN04` plan format (`plan.om`):**
+   - Adds `planv4` (`magic 0x34304e414c504d4f`, 120-byte header) alongside `OMPLAN01`/`02`/`03`.
+   - Validates piece table offset/count (`planpiecescheck`, bounded to `98,304` piece entries) and enforces `kind == 5` zeroed offset/size checks (`preason12`, `preason17`).
+2. **1 MiB staging buffer (`common.om`):**
+   - Expands `global chunk uchar` from `4,096 B` to `1,048,576 B` (1 MiB) and guards `zeromap` for `n == 0`.
+3. **Shared `OMEGA_KFD_NODE` pinning and dispatch:**
+   - Retains single-node pin-to-node checks (`discover`, `OMEGA_KFD_NODE=<N>`), `run`/`inspect`/`vadd` modes, staged AQL publication, and 10 s alarm diagnostics.
 
 ## Status
 
-- **Host-verified** via `gpu/amd/e2/gate.om` (`OMEGA-GPU-AMD-E2 PASS ... hardware=NOT_RUN`).
-- **Physical MI300X qualification** of the `seed/out/omc`-pinned `launch-e2-x86` binary is **`NOT_RUN`** (pending Session A; `gpu/amd/kfd/launch/` and `gpu/amd/card.tsv` retain the qualified `2026-12-09` baseline untouched).
+- **Host-verified** via `gpu/m11/gate.sh` (and packaged for target execution by `gpu/m11/pack-m11.sh`).
+- **Physical AMD GPU execution** of the M11 122B worker remains unmeasured (`gpu/m11/serve/README.md`).

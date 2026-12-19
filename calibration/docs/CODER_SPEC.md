@@ -1,5 +1,7 @@
 # EXP-001 coder specification (lane B)
 
+> Historical note: Cited C source paths (e.g., `src/turing/tc_tool.c`, `src/sha256.c`, `tools/turing_cal_eval.c`) predate the pure seeded OM-2 migration and are no longer in tree.
+
 Status: implemented and tested on branch `feat/turing-exp001-b`. Sections 1 to 8
 are normative. Section 9 records the measured envelope; its rule is the profile field
 `coder_envelope` and freezes with the profile.

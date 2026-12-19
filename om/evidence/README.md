@@ -1,7 +1,7 @@
 # om/evidence: seeded Omega port of omega_vector.c and omega_evidence.c
 
-`evidence.om` ports the computing parts of `src/omega_vector.c` (113 lines) and `src/omega_evidence.c`
-(195 lines) to seeded Omega (aien-dev/omega-mv#726, aien-dev/aien-architecture-mv#300/#316). The part
+`evidence.om` ports the computing parts of historical `src/omega_vector.c` (113 lines) and `src/omega_evidence.c`
+(195 lines) to seeded Omega (historical `omega-mv#726`, `aien-architecture-mv#300/#316`; canonical forge `interplane.io/drakestapleton/omega-mv`). Those handwritten C files have since been retired from `omega-mv`. The part
 above the line `note ==== parity harness` is the library: 13 functions with array parameters and integer
 results, bindable through the omega-bridge native call ABI v1. The part below it is a program-mode parity
 harness. The harness also performs the C's process and file effects, because Omega allows host words
@@ -60,7 +60,7 @@ because it is cached in a static. `physics_commit` reads a real `physics.lock` f
 types, modes, sizes and file sha256). In program mode the harness does the same effects with the same
 flags (`O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC`, mode 0444, directories 0755, umask 022).
 
-omc sha256 `3ad9f10f…3194` (the previous pins `b4f45121…9b55`, `be8c5130…448a`, `24caacf4…abb7`, `90c8884c…3983`, `469532a5…79bc`, `1578b357…dbe1` and `62775d2a…712b` emit the same bytes). `evidence.om` compiles to a 35,032-byte program.
+Historical omc sha256 `3ad9f10f…3194` (current `seed/out/omc` is `7b9a7240...`; previous historical pins `b4f45121…9b55`, `be8c5130…448a`, `24caacf4…abb7`, `90c8884c…3983`, `469532a5…79bc`, `1578b357…dbe1` and `62775d2a…712b` emit the same bytes). `evidence.om` compiles to a 35,032-byte program.
 
 | stream | function(s) | records | result |
 |---|---|---|---|
@@ -105,4 +105,4 @@ padding at 55 bytes (17) and file mode (digtree). See `parity/run.sh`.
 ## NOT_RUN
 
 - No GPU, model or serving test: nothing here runs on the device.
-- No `make test`. The C files and every C caller are unchanged.
+- No `make test` was run for the original port commit; the legacy C files listed above have since been retired from `omega-mv`.

@@ -6,7 +6,7 @@ On DGX Spark (Blackwell GB20B GPU), a bug in a legacy C kernel driver (`dma_unma
 
 Think of normal C driver code like a shared storage warehouse where anyone can walk out with a box while another forklift is still moving it. **OM-3 (`om3_aegis`) puts a lock-and-checklist inspector at the warehouse door at compile time**: every buffer belongs to one strict owner (`CPU_KERNEL_SLAB` can never even get a GPU badge), freeing any GPU-mapped buffer will not even compile unless all four teardown steps (`@unmap -> @tlbinval -> @fence_drain -> @vma_revoke`) happen in order along every control-flow path, and once proven, all `@` annotations erase completely down to zero-runtime-overhead `om2` machine code.
 
-| Layer | Legacy C / `vfio-pci` Path | Pure `OM-3` + Lean Path (`gpu/driver/om3/`) |
+| Layer | Legacy C / `vfio-pci` Path | Pure `OM-3` + Historical Lean Replay Path (`gpu/driver/om3/`) |
 |---|---|---|
 | Raw pointers | `void *` / `uint64_t` casts anywhere | **Refused (`exit 101`)**: raw-pointer words banned statically |
 | Kernel slab isolation | Runtime discipline only | **Exclusive Domain 2 (`CPU_KERNEL_SLAB`)**: cannot GPU-map (`exit 110`) |
@@ -18,11 +18,11 @@ Think of normal C driver code like a shared storage warehouse where anyone can w
 
 ## Owned Files
 
-- [gb20b_om3_dma.om](gb20b_om3_dma.om) — Strict `om3` GB20B DMA, pre-bootstrap, GMMU `VER3 PTE PCF=0x11` GR context promoter, `SC_PDB(0)` patcher, and RMR/split-VAS runtime verifier; lowers through `om3_aegis` to zero-overhead `om2`.
-- [gb20b_vfio_probe.om](gb20b_vfio_probe.om) — Strictly read-only (`hw_writes=0`) pure `om2` Spark audit of `000f:01:00.0` (`10de:2e12`), `IOMMU group 20`, `/dev/vfio/vfio`, `reserved_regions`, and optional `/sys/firmware/acpi/tables/IORT` inspection (plus `--root <prefix>` for hermetic fixture tests).
-- [gate_driver_om3.om](gate_driver_om3.om) — Pure seeded `om2` verification gate (zero C, Python, or shell) driving `om3_aegis` (`COLD_PROVED` -> `MEMO_HIT`), `omc-pin` 2x compilation, native lowered execution, 19 negative kills (`13` OM-3 Aegis refusals + `4` lowered GB20B runtime mutants + `OMEGA-MEMO` 1-byte tamper + `vfio_probe` multi-device negative fixture), and positive `vfio_probe` fixture check.
-- [Gb20bDriverOm3.lean](../../../seed/helix/proofs/Gb20bDriverOm3.lean) — Machine-checked Lean 4.36.0 proof (`0` warnings, `0` `sorry`, standard axioms `[propext, Classical.choice, Quot.sound]` only) of kernel slab non-mapping, 3-RMR/MSI + GPU VA disjointness, 4-step fence-before-reclaim necessity, 9 MSI-X + `0x008a1d58/5c` flush arming, `SC_PDB(0)` + 10-buffer `PCF=0x11` promotion, plus `19` constructive `by decide` negative controls.
-- [RECEIPT.txt](../../../evidence/OM3-GB20B-DRIVER-20261127/RECEIPT.txt) & [SHA256SUMS.txt](../../../evidence/OM3-GB20B-DRIVER-20261127/SHA256SUMS.txt) — Immutable verification receipt and content checksums.
+- [gb20b_om3_dma.om](gb20b_om3_dma.om): Strict `om3` GB20B DMA, pre-bootstrap, GMMU `VER3 PTE PCF=0x11` GR context promoter, `SC_PDB(0)` patcher, and RMR/split-VAS runtime verifier; lowers through `om3_aegis` to zero-overhead `om2`.
+- [gb20b_vfio_probe.om](gb20b_vfio_probe.om): Strictly read-only (`hw_writes=0`) pure `om2` Spark audit of `000f:01:00.0` (`10de:2e12`), `IOMMU group 20`, `/dev/vfio/vfio`, `reserved_regions`, and optional `/sys/firmware/acpi/tables/IORT` inspection (plus `--root <prefix>` for hermetic fixture tests).
+- [gate_driver_om3.om](gate_driver_om3.om): Pure seeded `om2` verification gate (zero C, Python, or shell) driving `om3_aegis` (`COLD_PROVED` -> `MEMO_HIT`), `omc-pin` 2x compilation, native lowered execution, 19 negative kills (`13` OM-3 Aegis refusals + `4` lowered GB20B runtime mutants + `OMEGA-MEMO` 1-byte tamper + `vfio_probe` multi-device negative fixture), and positive `vfio_probe` fixture check.
+- [Gb20bDriverOm3.lean](../../../seed/helix/proofs/Gb20bDriverOm3.lean): Historical 2026-11-27 Lean 4.36.0 proof (`0` warnings, `0` `sorry`, standard axioms `[propext, Classical.choice, Quot.sound]` only) of kernel slab non-mapping, 3-RMR/MSI + GPU VA disjointness, 4-step fence-before-reclaim necessity, 9 MSI-X + `0x008a1d58/5c` flush arming, `SC_PDB(0)` + 10-buffer `PCF=0x11` promotion, plus `19` constructive `by decide` negative controls. Preserved for historical replay only; new proofs use Evidentia OMEV02.
+- [RECEIPT.txt](../../../evidence/OM3-GB20B-DRIVER-20261127/RECEIPT.txt) & [SHA256SUMS.txt](../../../evidence/OM3-GB20B-DRIVER-20261127/SHA256SUMS.txt): Immutable verification receipt and content checksums.
 
 ## Verified GB20B Constants Enforced
 
@@ -39,7 +39,7 @@ Think of normal C driver code like a shared storage warehouse where anyone can w
 
 ## Build & Verify on AArch64 Host (Spark)
 
-Extract pinned `omc` (`85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`), build `om3_aegis`, compile `gb20b_vfio_probe` and `gate_driver_om3`, then run the gate, live read-only probe, and Lean 4.36.0 proof:
+For historical 2026-11-27 replay, extract historical `omc` (`85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`; current `seed/out/omc` is `7b9a7240...`), build `om3_aegis`, compile `gb20b_vfio_probe` and `gate_driver_om3`, then run the gate, live read-only probe, and historical Lean 4.36.0 replay:
 
 ```sh
 (printf 'om2\n'; cat seed/ng/sha256.om seed/ng/memo/memo_policy.om seed/ng/memo/memo_store.om seed/helix/strand5_aegis/om3_aegis.om) | "$OMC" > /tmp/om3_aegis && chmod +x /tmp/om3_aegis

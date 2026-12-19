@@ -2,7 +2,7 @@
 
 omagent is an agent harness in the style of HKUDS/nanobot (MIT), written in seeded Omega.
 Only nanobot's architecture was reused. None of its code was copied. The program is one
-static ARM64 Linux executable (191,608 bytes with omc 5f90edea) built from six sources:
+static ARM64 Linux executable (191,608 bytes with historical omc `5f90edea`; current Rung-6 M6 `seed/out/omc` is `7b9a7240...`) built from six sources:
 
 ```sh
 { printf 'om2\n'; cat seed/json/json.om seed/json/jsonw.om seed/net/http.om seed/net/notls.om seed/agent/path.om seed/agent/agent.om; } \
@@ -202,7 +202,7 @@ Exit 0 means PASS, 1 FAIL, and 3 NOT_RUN (no compiler).
 
 | dependency | version | purpose | Omega replacement |
 |---|---|---|---|
-| `seed/out/omc` | pin sha256 2c824805... (omega-mv main) | compiler | itself (seeded) |
+| `seed/out/omc` | historical pin sha256 `2c824805...` (current Rung-6 M6 is `7b9a7240...`) | compiler | itself (seeded) |
 | Linux ARM64 kernel | host | system calls through compiled host words | none (platform) |
 | Python 3 | 3.12 on the Spark | test referee and mock server only, not on the product path | a `.om` mock server on `seed/net` (proposed) |
 | nanobot-ai | 0.3.5 on Python 3.12.3, in a separate venv | comparison arm of `bench/` only | none needed (not a dependency of omagent) |

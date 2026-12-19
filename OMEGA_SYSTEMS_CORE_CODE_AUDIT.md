@@ -1,8 +1,8 @@
 # Omega Systems Core: code audit (OSC-0) and machine semantics freeze (OSC-0B)
 
-> **Language wording superseded 2026-10-01.** References below to a "No-Rust rule" or to Rust as migration input describe the 2026-09-27 rule. [ADR 0024](https://github.com/aien-spark/aien-architecture/blob/main/docs/adr/0024-rust-scaffolding-omega-destination.md) now governs: Rust is scaffolding, Omega is the destination, C or assembly only where hardware, boot, ABI or measurement justifies them. Current status and sequencing: [CURRENT_EXECUTION_PLAN.md](https://github.com/aien-spark/aien-architecture/blob/main/CURRENT_EXECUTION_PLAN.md). The original text is kept below as history.
+> **Historical audit (2026-09-29; language wording superseded 2026-12-17).** References below to a "No-Rust rule", to Rust as scaffolding (`ADR 0024`), or to C migration phases describe the 2026-09-29/2026-10-01 state. First-party C and archived Rust prototypes in `omega-mv` were retired to 100% pure seeded `.om` on 2026-12-17 (`docs/migration/C-TO-OM-INVENTORY.md`, `MIGRATION.md`). Canonical forge: [Interplane](https://interplane.io/drakestapleton/aien-architecture-mv). The original audit text is preserved below as history.
 
-Status: **PROPOSED, awaiting review.** Nothing in this document changes production code.
+Status: **Historical (freeze accepted at lines 657 to 661 on 2026-09-29).** Nothing in this document changes current production code.
 Decision record: [docs/adr/OMEGA-SYSTEMS-CORE-0000.md](docs/adr/OMEGA-SYSTEMS-CORE-0000.md).
 Evidence appendices (worker reports, reviewed and spot-checked):
 [omega-runtime](docs/osc/audit/omega-runtime.md) (cited below as **[OR]**),
@@ -189,7 +189,7 @@ Host-only, CPU-side. Captured by a Sonnet 5.5 worker and sample-verified by the 
 
 Setup:
 - gcc 13.3.0 at -O2 on aarch64, 20 cores.
-- The machine was not quiet (load average 1–2.5).
+- The machine was not quiet (load average 1-2.5).
 - Build time is the median of 5 clean builds.
 - Allocations are summed over every process a test starts.
 
@@ -206,12 +206,12 @@ Setup:
 
 \* Frees can exceed allocs because reallocations are counted separately.
 
-A floor of about 10–13 live blocks (~7 KB) at exit appears in almost every test and has not been attributed to a cause, so it is **not** evidence of leaks.
+A floor of about 10-13 live blocks (~7 KB) at exit appears in almost every test and has not been attributed to a cause, so it is **not** evidence of leaks.
 
 **Not measured:**
-- the GPU/accelerator workloads (silicon, R12–R15, M17);
-- the R7–R11 targets, branch reuse, and the Visor targets;
-- the M5–M19 gates;
+- the GPU/accelerator workloads (silicon, R12-R15, M17);
+- the R7-R11 targets, branch reuse, and the Visor targets;
+- the M5-M19 gates;
 - the crumbline conformance sweep;
 - fragmentation beyond mallinfo2 at exit;
 - throughput and latency (no host test prints them).
@@ -582,7 +582,7 @@ Unknown means unsafe. No unannotated C pointer enters safe code as a trusted ref
 7. verified typed IR ("Flow IR", canonical encoding plus digest)
 8. realization
 
-The backend is **direct AArch64 through the in-repo encoder**, after hardening: reject masked immediates, separate SP from XZR, and add ADDS/SUBS, LDP/STP, BL/BLR, SMULH, and stack frames, with every instruction mirrored in the verifier's decoder. Estimate: 4–7 worker-days. A **C-emitting backend compiled by system cc** is allowed only as a differential oracle, never as shipped output or semantics.
+The backend is **direct AArch64 through the in-repo encoder**, after hardening: reject masked immediates, separate SP from XZR, and add ADDS/SUBS, LDP/STP, BL/BLR, SMULH, and stack frames, with every instruction mirrored in the verifier's decoder. Estimate: 4-7 worker-days. A **C-emitting backend compiled by system cc** is allowed only as a differential oracle, never as shipped output or semantics.
 
 Diagnostics must name the object, lifetime, borrow, conflicting access, generation, capability, origin, and the attempted transition.
 
@@ -608,7 +608,7 @@ A milestone never passes on source code existing alone.
 
 ## III.8 Acceptance tests
 
-**OSC-1 slice** (in `tests/osc/`):
+**OSC-1 slice** (planned in `tests/osc/`, not created in tree; historical 2026-09-29 spec):
 - A valid program runs natively.
 - These are **compile** failures:
   - use after move;

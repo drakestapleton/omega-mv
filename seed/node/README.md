@@ -1,6 +1,6 @@
 # Omega Node shared-memory transport, epoch pool, worker supervision, scheduling, authority, journal, coding workflow, operator view and release
 
-This is the first implementation component of [Omega Node](https://github.com/aien-dev/omega-harness/issues/205).
+This is the first implementation component of Omega Node (historical issue tracker ref: `omega-harness#205`; canonical forge: `https://interplane.io/drakestapleton/omega-mv`).
 It provides a bounded, single-publisher artifact log for trusted forked Omega
 processes. Runtime consumers can share artifact storage and wake only interested
 workers. The existing `seed/agent/agent.om` is the coding-agent consumer to evaluate
@@ -395,7 +395,7 @@ timeout 300 build/node/schedpol-gate noreserve  # no reservation: exit 61, starv
 
 ### Reference pump and ownership
 
-aien-dev/aien-sovereign-core-mv at `dffdbd195edcbe1ec3bd2fa255355b15c530f31e`,
+`aien-sovereign-core-mv` (historical ref) at `dffdbd195edcbe1ec3bd2fa255355b15c530f31e`,
 `crates/spark-harness/src/scheduler/core.rs` (blob `32c3f431b58c`) `Core::pump`
 fills a bounded ready queue in task-id order (lines 584-596), then dispatches
 from its head while `PermitPool::try_acquire` succeeds (598-602); the first
@@ -1485,7 +1485,7 @@ Evidence from a dirty worktree cannot be promoted to a clean receipt.
 SHA-256, copying, composition, mutation, process deadlines, process discovery,
 result parsing and evidence writing are seeded Omega. The retained host tools
 are read-only git 2.43.0 (`rev-parse`, `status`, `ls-files`, and per-file
-`git show 79894168:PATH`, not `tar`), Lean 4.35.0 as a proof oracle,
+`git show 79894168:PATH`, not `tar`), historical Lean 4.35.0 replay as a proof oracle (new proofs use Evidentia `OMEV02`),
 GNU coreutils 9.4 `uname` for platform identification and `nice` for CPU
 priority, and Python 3.12.3 solely for `seed/agent/tests/check.py`. The agent
 driver's Omega successor is tracked in omega-mv#1071; its result explicitly
