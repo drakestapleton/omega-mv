@@ -1,0 +1,1213 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/amd/gfx942/hsaco_lib.om: Pure Seeded OM-2 AMD gfx942 HSA v5 Code-Object Writer Library.
+note Library unit for Unified Rung-6 omc (no om2 header, no fn main; hs_/HS_ prefix, u_* locals).
+note Pure in-memory 3-pass streaming writer using dynamic enlarge pools (no memfd, no seekable fd,
+note zero exit calls, tiny static BSS). Preserves 100% byte-for-byte HSACO v5 ELF output and
+note fail-closed rc=4 refusal vs standalone gpu/amd/gfx942/hsaco.om.
+
+const HS_FMT_WORDS ulong 199
+
+global hs_in uchar *
+global hs_in_len ulong 1
+global hs_out uchar *
+global hs_out_len ulong 1
+global hs_labs ulong *
+global hs_fmts ulong *
+global hs_err ulong 1
+
+note hs_gs slots: 1 current char (256=EOF), 2 code byte count, 4 label count,
+note 5 pass (0=labels, 1=validate, 2=emit), 6 output cursor, 9 metadata start,
+note 10 ELF total size, 11 section headers, 12 names start, 13 symtab start,
+note 14 dynsym start, 15 dynamic start, 16 code start, 17 note size, 18 strtab start,
+note 19 count-only mode, 20 metadata payload size, 21 SysV hash start,
+note 23 byte cursor, 24 emit arguments, 25 argument count, 26/27 last name span,
+note 28 K seen, 29 argument end, 31 format count.
+global hs_gs ulong 32
+global hs_cfg ulong 15
+
+text hs_ioerr "hsaco: I/O error\n"
+text hs_tblerr "hsaco: invalid instruction table\n"
+text hs_owner "AMDGPU"
+text hs_kdsuf ".kd"
+text hs_target "amdgcn-amd-amdhsa--gfx942"
+text hs_ver "amdhsa.version"
+text hs_kernels "amdhsa.kernels"
+text hs_tgtkey "amdhsa.target"
+text hs_kname ".name"
+text hs_ksym ".symbol"
+text hs_kargs ".args"
+text hs_ksize ".kernarg_segment_size"
+text hs_kalign ".kernarg_segment_align"
+text hs_kgroup ".group_segment_fixed_size"
+text hs_kpriv ".private_segment_fixed_size"
+text hs_kwave ".wavefront_size"
+text hs_ksgpr ".sgpr_count"
+text hs_kvgpr ".vgpr_count"
+text hs_kagpr ".agpr_count"
+text hs_kmax ".max_flat_workgroup_size"
+text hs_aname ".name"
+text hs_aoffset ".offset"
+text hs_asize ".size"
+text hs_akind ".value_kind"
+text hs_aspace ".address_space"
+text hs_aglobal "global"
+text hs_abuffer "global_buffer"
+text hs_avalue "by_value"
+text hs_stext ".text"
+text hs_sdata ".rodata"
+text hs_snote ".note"
+text hs_sstr ".strtab"
+text hs_ssym ".symtab"
+text hs_sdyn ".dynsym"
+text hs_sds ".dynstr"
+text hs_shstr ".shstrtab"
+text hs_sdynamic ".dynamic"
+text hs_shash ".hash"
+
+fn hs_ens_in u_need ulong to void
+  u_cur = len hs_in
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge hs_in u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn hs_ens_out u_need ulong to void
+  u_cur = len hs_out
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge hs_out u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn hs_ens_labs u_need ulong to void
+  u_cur = len hs_labs
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 256
+    u_nc = ulong 256
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge hs_labs u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn hs_ens_fmts u_need ulong to void
+  u_cur = len hs_fmts
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 4096
+    u_nc = ulong 4096
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge hs_fmts u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn hs_die u_rc ulong u_msg view uchar * to void
+  if ne get hs_err 0 0
+    ret
+  end
+  put hs_err 0 u_rc
+  put hs_out_len 0 0
+  u_n = write 2 u_msg 0 len u_msg
+end
+
+fn hs_bad to void
+  hs_die 4 hs_tblerr
+end
+
+fn hs_labfind u_id ulong to ulong
+  for u_i ulong get hs_gs 4
+    if eq get hs_labs mul u_i 2 u_id
+      ret get hs_labs add mul u_i 2 1
+    end
+  end
+  ret 18446744073709551615
+end
+
+fn hs_label u_id ulong to void
+  if ne get hs_err 0 0
+    ret
+  end
+  u_p = hs_labfind u_id
+  if ne get hs_gs 5 0
+    if ne u_p get hs_gs 2
+      hs_bad
+    end
+    ret
+  end
+  if ne u_p 18446744073709551615
+    hs_bad
+    ret
+  end
+  u_n = get hs_gs 4
+  hs_ens_labs mul add u_n 1 2
+  put hs_labs mul u_n 2 u_id
+  put hs_labs add mul u_n 2 1 get hs_gs 2
+  put hs_gs 4 add u_n 1
+end
+
+fn hs_reloff u_id ulong to ulong
+  if ne get hs_err 0 0
+    ret 0
+  end
+  u_t = hs_labfind u_id
+  if eq u_t 18446744073709551615
+    hs_bad
+    ret 0
+  end
+  u_p = add get hs_gs 2 4
+  if ge u_t u_p
+    u_d = div sub u_t u_p 4
+    if gt u_d 32767
+      hs_bad
+      ret 0
+    end
+    ret u_d
+  end
+  u_d = div sub u_p u_t 4
+  if gt u_d 32768
+    hs_bad
+    ret 0
+  end
+  ret sub 65536 u_d
+end
+
+fn hs_advance to void
+  if ne get hs_err 0 0
+    put hs_gs 1 256
+    ret
+  end
+  u_pos = get hs_gs 23
+  if ge u_pos get hs_in_len 0
+    put hs_gs 1 256
+    ret
+  end
+  put hs_gs 1 ulong get hs_in u_pos
+  put hs_gs 23 add u_pos 1
+end
+
+fn hs_token to ulong
+  while true bound 999999
+    if ne get hs_err 0 0
+      ret 256
+    end
+    u_c = get hs_gs 1
+    if eq u_c 35
+      while ne get hs_gs 1 10 bound 999999
+        if eq get hs_gs 1 256
+          ret 256
+        end
+        hs_advance
+      end
+    end
+    u_c = get hs_gs 1
+    if eq u_c 256
+      ret u_c
+    end
+    if gt u_c 32
+      ret u_c
+    end
+    hs_advance
+  end
+  ret 256
+end
+
+fn hs_number to ulong
+  if ne get hs_err 0 0
+    ret 0
+  end
+  u_c = hs_token
+  if ne get hs_err 0 0
+    ret 0
+  end
+  if or lt u_c 48 gt u_c 57
+    hs_bad
+    ret 0
+  end
+  u_v = ulong 0
+  u_base = ulong 10
+  u_digs = ulong 0
+  if eq u_c 48
+    u_digs = ulong 1
+    hs_advance
+    if eq get hs_gs 1 120
+      u_base = ulong 16
+      u_digs = ulong 0
+      hs_advance
+    end
+  end
+  while true bound 999999
+    u_c = get hs_gs 1
+    if or le u_c 32 eq u_c 256
+      break
+    end
+    if eq u_c 35
+      break
+    end
+    u_d = ulong 255
+    if and ge u_c 48 le u_c 57
+      u_d = sub u_c 48
+    end
+    if and ge u_c 97 le u_c 102
+      u_d = add sub u_c 97 10
+    end
+    if ge u_d u_base
+      hs_bad
+      ret 0
+    end
+    if gt u_v div sub ulong 18446744073709551615 u_d u_base
+      hs_bad
+      ret 0
+    end
+    u_v = add mul u_v u_base u_d
+    u_digs = add u_digs 1
+    hs_advance
+  end
+  if eq u_digs 0
+    hs_bad
+    ret 0
+  end
+  ret u_v
+end
+
+fn hs_fg u_f ulong u_k ulong to ulong
+  ret get hs_fmts add mul u_f HS_FMT_WORDS u_k
+end
+
+fn hs_fs u_f ulong u_k ulong u_v ulong to void
+  put hs_fmts add mul u_f HS_FMT_WORDS u_k u_v
+end
+
+fn hs_format to ulong
+  if ne get hs_err 0 0
+    ret 0
+  end
+  u_id = hs_number
+  if ne get hs_err 0 0
+    ret 0
+  end
+  if eq u_id 0
+    hs_bad
+    ret 0
+  end
+  for u_i ulong get hs_gs 31
+    if eq hs_fg u_i 0 u_id
+      ret u_i
+    end
+  end
+  u_f = get hs_gs 31
+  u_base = mul u_f HS_FMT_WORDS
+  hs_ens_fmts add u_base HS_FMT_WORDS
+  for u_z ulong HS_FMT_WORDS
+    put hs_fmts add u_base u_z 0
+  end
+  hs_fs u_f 0 u_id
+  put hs_gs 31 add u_f 1
+  ret u_f
+end
+
+fn hs_fieldidx u_k ulong to ulong
+  if ge u_k 64
+    hs_bad
+    ret 0
+  end
+  ret add 7 mul u_k 3
+end
+
+fn hs_bitmask u_w ulong to ulong
+  if or eq u_w 0 gt u_w 32
+    hs_bad
+    ret 0
+  end
+  ret sub shl ulong 1 u_w 1
+end
+
+fn hs_cell u_f ulong u_wd ulong to ulong
+  if ge u_wd hs_fg u_f 1
+    hs_bad
+    ret 0
+  end
+  ret u_wd
+end
+
+fn hs_setfield u_f ulong u_wd ulong u_shift ulong u_width ulong u_value ulong to void
+  if ne get hs_err 0 0
+    ret
+  end
+  if gt u_shift 31
+    hs_bad
+    ret
+  end
+  if gt add u_shift u_width 32
+    hs_bad
+    ret
+  end
+  u_m = hs_bitmask u_width
+  if ne get hs_err 0 0
+    ret
+  end
+  if gt u_value u_m
+    hs_bad
+    ret
+  end
+  u_ix = hs_cell u_f u_wd
+  if ne get hs_err 0 0
+    ret
+  end
+  u_m = shl u_m u_shift
+  if ne and hs_fg u_f add 5 u_ix u_m 0
+    hs_bad
+    ret
+  end
+  hs_fs u_f add 5 u_ix or hs_fg u_f add 5 u_ix u_m
+  hs_fs u_f add 3 u_ix or hs_fg u_f add 3 u_ix shl u_value u_shift
+end
+
+fn hs_octet u_v ulong to void
+  if ne get hs_err 0 0
+    ret
+  end
+  if eq get hs_gs 19 0
+    u_cur = get hs_gs 6
+    hs_ens_out add u_cur 1
+    put hs_out u_cur uchar and u_v 255
+  end
+  put hs_gs 6 add get hs_gs 6 1
+end
+
+fn hs_wrle u_v ulong u_n ulong to void
+  for u_j ulong u_n
+    hs_octet and shr u_v mul u_j 8 255
+  end
+end
+
+fn hs_zeros u_n ulong to void
+  for u_j ulong u_n
+    hs_octet 0
+  end
+end
+
+fn hs_padto u_off ulong to void
+  if ne get hs_err 0 0
+    ret
+  end
+  if gt get hs_gs 6 u_off
+    hs_bad
+    ret
+  end
+  hs_zeros sub u_off get hs_gs 6
+end
+
+fn hs_bytes u_v view uchar * to void
+  for u_j ulong len u_v
+    hs_octet ulong get u_v u_j
+  end
+end
+
+fn hs_strz u_v view uchar * to void
+  hs_bytes u_v
+  hs_octet 0
+end
+
+fn hs_wrbe u_v ulong u_n ulong to void
+  for u_j ulong u_n
+    hs_octet and shr u_v mul sub sub u_n u_j 1 8 255
+  end
+end
+
+fn hs_mpuint u_v ulong to void
+  if le u_v 127
+    hs_octet u_v
+    ret
+  end
+  if le u_v 255
+    hs_octet 204
+    hs_wrbe u_v 1
+    ret
+  end
+  if le u_v 65535
+    hs_octet 205
+    hs_wrbe u_v 2
+    ret
+  end
+  if le u_v 4294967295
+    hs_octet 206
+    hs_wrbe u_v 4
+    ret
+  end
+  hs_octet 207
+  hs_wrbe u_v 8
+end
+
+fn hs_mphead u_n ulong to void
+  if le u_n 31
+    hs_octet add 160 u_n
+  else
+    if le u_n 255
+      hs_octet 217
+      hs_wrbe u_n 1
+    else
+      if le u_n 65535
+        hs_octet 218
+        hs_wrbe u_n 2
+      else
+        if gt u_n 4294967295
+          hs_bad
+          ret
+        end
+        hs_octet 219
+        hs_wrbe u_n 4
+      end
+    end
+  end
+end
+
+fn hs_mpstr u_v view uchar * to void
+  hs_mphead len u_v
+  hs_bytes u_v
+end
+
+fn hs_span u_p ulong u_n ulong to void
+  if ne get hs_err 0 0
+    ret
+  end
+  u_lim = get hs_in_len 0
+  if or gt u_p u_lim gt u_n sub u_lim u_p
+    hs_die 3 hs_ioerr
+    ret
+  end
+  u_i = ulong 0
+  while lt u_i u_n bound 999999
+    hs_octet ulong get hs_in add u_p u_i
+    u_i = add u_i 1
+  end
+end
+
+fn hs_mpname u_p ulong u_n ulong to void
+  hs_mphead u_n
+  hs_span u_p u_n
+end
+
+fn hs_kdname to void
+  hs_mphead add get hs_cfg 1 len hs_kdsuf
+  hs_span get hs_cfg 0 get hs_cfg 1
+  hs_bytes hs_kdsuf
+end
+
+fn hs_mparray u_n ulong to void
+  if le u_n 15
+    hs_octet add 144 u_n
+    ret
+  end
+  if le u_n 65535
+    hs_octet 220
+    hs_wrbe u_n 2
+    ret
+  end
+  if gt u_n 0xffffffff
+    hs_bad
+    ret
+  end
+  hs_octet 221
+  hs_wrbe u_n 4
+end
+
+fn hs_kv u_key view uchar * u_v ulong to void
+  hs_mpstr u_key
+  hs_mpuint u_v
+end
+
+fn hs_arg u_p ulong u_n ulong u_off ulong u_sz ulong u_pointer bool to void
+  if u_pointer
+    hs_octet 133
+    hs_mpstr hs_aspace
+    hs_mpstr hs_aglobal
+  else
+    hs_octet 132
+  end
+  hs_mpstr hs_aname
+  hs_mpname u_p u_n
+  hs_kv hs_aoffset u_off
+  hs_kv hs_asize u_sz
+  hs_mpstr hs_akind
+  if u_pointer
+    hs_mpstr hs_abuffer
+  else
+    hs_mpstr hs_avalue
+  end
+end
+
+fn hs_emitword u_v ulong to void
+  if ne get hs_err 0 0
+    ret
+  end
+  u_p = get hs_gs 2
+  if gt u_v 0xffffffff
+    hs_bad
+    ret
+  end
+  if eq get hs_gs 5 2
+    hs_wrle u_v 4
+  end
+  put hs_gs 2 add u_p 4
+end
+
+fn hs_operand u_f ulong to ulong
+  if ne get hs_err 0 0
+    ret 0
+  end
+  u_v = ulong 0
+  if eq hs_token 64
+    hs_advance
+    u_id = hs_number
+    if ne get hs_err 0 0
+      ret 0
+    end
+    if ne hs_fg u_f 0 4
+      hs_bad
+      ret 0
+    end
+    if gt get hs_gs 5 0
+      u_v = hs_reloff u_id
+    end
+  else
+    u_v = hs_number
+  end
+  ret u_v
+end
+
+fn hs_inst u_f ulong to void
+  if ne get hs_err 0 0
+    ret
+  end
+  if eq hs_fg u_f 1 0
+    hs_bad
+    ret
+  end
+  u_w0 = hs_fg u_f 3
+  u_w1 = hs_fg u_f 4
+  for u_k ulong hs_fg u_f 2
+    u_ix = hs_fieldidx u_k
+    if ne get hs_err 0 0
+      ret
+    end
+    u_wd = hs_fg u_f u_ix
+    u_sh = hs_fg u_f add u_ix 1
+    u_bw = hs_fg u_f add u_ix 2
+    u_v = hs_operand u_f
+    if ne get hs_err 0 0
+      ret
+    end
+    u_bm = hs_bitmask u_bw
+    if ne get hs_err 0 0
+      ret
+    end
+    if gt u_v u_bm
+      hs_bad
+      ret
+    end
+    u_v = shl u_v u_sh
+    if eq u_wd 0
+      u_w0 = or u_w0 u_v
+    else
+      u_w1 = or u_w1 u_v
+    end
+  end
+  hs_emitword u_w0
+  if eq hs_fg u_f 1 2
+    hs_emitword u_w1
+  end
+end
+
+fn hs_namespan to void
+  if ne get hs_err 0 0
+    ret
+  end
+  u_c = hs_token
+  if ne get hs_err 0 0
+    ret
+  end
+  put hs_gs 26 sub get hs_gs 23 1
+  u_n = ulong 0
+  while and gt u_c 32 ne u_c 256 bound 999999
+    if eq u_c 35
+      break
+    end
+    u_ok = or and ge u_c 97 le u_c 122 and ge u_c 65 le u_c 90
+    u_ok = or u_ok eq u_c 95
+    if gt u_n 0
+      u_ok = or u_ok and ge u_c 48 le u_c 57
+    end
+    if not u_ok
+      hs_bad
+      ret
+    end
+    u_n = add u_n 1
+    hs_advance
+    u_c = get hs_gs 1
+  end
+  if eq u_n 0
+    hs_bad
+    ret
+  end
+  put hs_gs 27 u_n
+end
+
+fn hs_kernel to void
+  if ne get hs_err 0 0
+    ret
+  end
+  if ne get hs_gs 28 0
+    hs_bad
+    ret
+  end
+  hs_namespan
+  if ne get hs_err 0 0
+    ret
+  end
+  put hs_cfg 0 get hs_gs 26
+  put hs_cfg 1 get hs_gs 27
+  for u_i ulong 13
+    u_v = hs_number
+    if ne get hs_err 0 0
+      ret
+    end
+    if gt u_v 0xffffffff
+      hs_bad
+      ret
+    end
+    put hs_cfg add u_i 2 u_v
+  end
+  if or eq get hs_cfg 3 0 ne and get hs_cfg 3 sub get hs_cfg 3 1 0
+    hs_bad
+    ret
+  end
+  if or gt get hs_cfg 6 102 gt get hs_cfg 7 256
+    hs_bad
+    ret
+  end
+  if or gt get hs_cfg 8 256 gt get hs_cfg 14 65535
+    hs_bad
+    ret
+  end
+  if or ne get hs_cfg 10 64 gt get hs_cfg 9 1024
+    hs_bad
+    ret
+  end
+  put hs_gs 28 1
+end
+
+fn hs_argrow to void
+  if ne get hs_err 0 0
+    ret
+  end
+  if eq get hs_gs 28 0
+    hs_bad
+    ret
+  end
+  hs_namespan
+  if ne get hs_err 0 0
+    ret
+  end
+  u_p = get hs_gs 26
+  u_n = get hs_gs 27
+  u_off = hs_number
+  u_sz = hs_number
+  u_kind = hs_number
+  if ne get hs_err 0 0
+    ret
+  end
+  if or ne u_off get hs_gs 29 gt u_kind 1
+    hs_bad
+    ret
+  end
+  if or and eq u_kind 0 ne u_sz 8 and eq u_kind 1 ne u_sz 4
+    hs_bad
+    ret
+  end
+  put hs_gs 29 add u_off u_sz
+  if gt get hs_gs 29 get hs_cfg 2
+    hs_bad
+    ret
+  end
+  put hs_gs 25 add get hs_gs 25 1
+  if ne get hs_gs 24 0
+    hs_arg u_p u_n u_off u_sz eq u_kind 0
+  end
+end
+
+fn hs_table to void
+  if ne get hs_err 0 0
+    ret
+  end
+  put hs_gs 2 0
+  put hs_gs 23 0
+  put hs_gs 25 0
+  put hs_gs 28 0
+  put hs_gs 29 0
+  put hs_gs 31 0
+  hs_advance
+  while true bound 999999
+    if ne get hs_err 0 0
+      ret
+    end
+    u_c = hs_token
+    if ne get hs_err 0 0
+      ret
+    end
+    if eq u_c 256
+      break
+    end
+    hs_advance
+    if eq u_c 75
+      hs_kernel
+      continue
+    end
+    if eq u_c 65
+      hs_argrow
+      continue
+    end
+    if eq get hs_gs 28 0
+      hs_bad
+      ret
+    end
+    if eq u_c 70
+      u_f = hs_format
+      u_n = hs_number
+      if ne get hs_err 0 0
+        ret
+      end
+      if or lt u_n 1 gt u_n 2
+        hs_bad
+        ret
+      end
+      if ne hs_fg u_f 1 0
+        hs_bad
+        ret
+      end
+      hs_fs u_f 1 u_n
+    else
+      if eq u_c 66
+        u_f = hs_format
+        u_wd = hs_number
+        u_sh = hs_number
+        u_bw = hs_number
+        u_v = hs_number
+        if ne get hs_err 0 0
+          ret
+        end
+        hs_setfield u_f u_wd u_sh u_bw u_v
+      else
+        if eq u_c 68
+          u_f = hs_format
+          u_k = hs_number
+          if ne get hs_err 0 0
+            ret
+          end
+          if ne u_k hs_fg u_f 2
+            hs_bad
+            ret
+          end
+          u_ix = hs_fieldidx u_k
+          u_wd = hs_number
+          u_sh = hs_number
+          u_bw = hs_number
+          if ne get hs_err 0 0
+            ret
+          end
+          hs_setfield u_f u_wd u_sh u_bw 0
+          if ne get hs_err 0 0
+            ret
+          end
+          hs_fs u_f u_ix u_wd
+          hs_fs u_f add u_ix 1 u_sh
+          hs_fs u_f add u_ix 2 u_bw
+          hs_fs u_f 2 add u_k 1
+        else
+          if eq u_c 73
+            u_f = hs_format
+            hs_inst u_f
+          else
+            if eq u_c 76
+              hs_emitword hs_number
+            else
+              if eq u_c 84
+                hs_label hs_number
+              else
+                hs_bad
+                ret
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if ne get hs_err 0 0
+    ret
+  end
+  if eq get hs_gs 2 0
+    hs_bad
+    ret
+  end
+  if or eq get hs_gs 25 0 ne get hs_gs 29 get hs_cfg 2
+    hs_bad
+    ret
+  end
+end
+
+fn hs_meta to void
+  if ne get hs_err 0 0
+    ret
+  end
+  hs_octet 131
+  hs_mpstr hs_kernels
+  hs_octet 145
+  hs_octet 140
+  hs_kv hs_kagpr get hs_cfg 8
+  hs_mpstr hs_kargs
+  hs_mparray get hs_gs 25
+  put hs_gs 5 1
+  put hs_gs 24 1
+  hs_table
+  put hs_gs 24 0
+  if ne get hs_err 0 0
+    ret
+  end
+  hs_kv hs_kgroup get hs_cfg 4
+  hs_kv hs_kalign get hs_cfg 3
+  hs_kv hs_ksize get hs_cfg 2
+  hs_kv hs_kmax get hs_cfg 9
+  hs_mpstr hs_kname
+  hs_mpname get hs_cfg 0 get hs_cfg 1
+  hs_kv hs_kpriv get hs_cfg 5
+  hs_kv hs_ksgpr get hs_cfg 6
+  hs_mpstr hs_ksym
+  hs_kdname
+  hs_kv hs_kvgpr get hs_cfg 7
+  hs_kv hs_kwave get hs_cfg 10
+  hs_mpstr hs_tgtkey
+  hs_mpstr hs_target
+  hs_mpstr hs_ver
+  hs_octet 146
+  hs_octet 1
+  hs_octet 2
+end
+
+fn hs_nameidx u_n ulong to ulong
+  if eq u_n 1
+    ret 1
+  end
+  if eq u_n 2
+    ret add hs_nameidx 1 add len hs_stext 1
+  end
+  if eq u_n 3
+    ret add hs_nameidx 2 add len hs_sdata 1
+  end
+  if eq u_n 4
+    ret add hs_nameidx 3 add len hs_snote 1
+  end
+  if eq u_n 5
+    ret add hs_nameidx 4 add len hs_sstr 1
+  end
+  if eq u_n 6
+    ret add hs_nameidx 5 add len hs_ssym 1
+  end
+  if eq u_n 7
+    ret add hs_nameidx 6 add len hs_sds 1
+  end
+  if eq u_n 8
+    ret add hs_nameidx 7 add len hs_sdyn 1
+  end
+  if eq u_n 9
+    ret add hs_nameidx 8 add len hs_shstr 1
+  end
+  if eq u_n 10
+    ret add hs_nameidx 9 add len hs_sdynamic 1
+  end
+  ret 0
+end
+
+fn hs_ph u_ty ulong u_flags ulong u_off ulong u_sz ulong u_align ulong to void
+  hs_wrle u_ty 4
+  hs_wrle u_flags 4
+  hs_wrle u_off 8
+  hs_wrle u_off 8
+  hs_wrle u_off 8
+  hs_wrle u_sz 8
+  hs_wrle u_sz 8
+  hs_wrle u_align 8
+end
+
+fn hs_shdr u_name ulong u_ty ulong u_flags ulong u_off ulong u_sz ulong u_align ulong to void
+  hs_wrle hs_nameidx u_name 4
+  hs_wrle u_ty 4
+  hs_wrle u_flags 8
+  if ne u_flags 0
+    hs_wrle u_off 8
+  else
+    hs_wrle 0 8
+  end
+  hs_wrle u_off 8
+  hs_wrle u_sz 8
+  if eq u_ty 2
+    hs_wrle 4 4
+    hs_wrle 1 4
+  else
+    if eq u_ty 11
+      hs_wrle 6 4
+      hs_wrle 1 4
+    else
+      if eq u_ty 6
+        hs_wrle 6 4
+        hs_wrle 0 4
+      else
+        if eq u_ty 5
+          hs_wrle 7 4
+          hs_wrle 0 4
+        else
+          hs_wrle 0 4
+          hs_wrle 0 4
+        end
+      end
+    end
+  end
+  hs_wrle u_align 8
+  if or eq u_ty 2 eq u_ty 11
+    hs_wrle 24 8
+  else
+    if eq u_ty 6
+      hs_wrle 16 8
+    else
+      if eq u_ty 5
+        hs_wrle 4 8
+      else
+        hs_wrle 0 8
+      end
+    end
+  end
+end
+
+fn hs_symbol u_name ulong u_info ulong u_vis ulong u_sec ulong u_value ulong u_sz ulong to void
+  hs_wrle u_name 4
+  hs_wrle u_info 1
+  hs_wrle u_vis 1
+  hs_wrle u_sec 2
+  hs_wrle u_value 8
+  hs_wrle u_sz 8
+end
+
+fn hs_symbols to void
+  hs_zeros 24
+  hs_symbol 1 18 3 1 get hs_gs 16 get hs_gs 2
+  hs_symbol add get hs_cfg 1 2 17 0 2 512 64
+end
+
+fn hs_kdesc to void
+  hs_wrle get hs_cfg 4 4
+  hs_wrle get hs_cfg 5 4
+  hs_wrle get hs_cfg 2 4
+  hs_zeros 4
+  hs_wrle sub get hs_gs 16 ulong 512 8
+  hs_zeros 20
+  hs_wrle get hs_cfg 11 4
+  hs_wrle get hs_cfg 12 4
+  hs_wrle get hs_cfg 13 4
+  hs_wrle get hs_cfg 14 2
+  hs_zeros 6
+end
+
+fn hs_dynent u_tag ulong u_value ulong to void
+  hs_wrle u_tag 8
+  hs_wrle u_value 8
+end
+
+fn hs_roundup u_n ulong u_a ulong to ulong
+  ret mul div add u_n sub u_a 1 u_a u_a
+end
+
+fn hs_strsize to ulong
+  ret add mul get hs_cfg 1 2 add len hs_kdsuf 3
+end
+
+fn hs_object to void
+  if ne get hs_err 0 0
+    ret
+  end
+  put hs_gs 16 768
+  put hs_gs 9 hs_roundup add get hs_gs 16 get hs_gs 2 64
+  put hs_gs 19 1
+  hs_meta
+  if ne get hs_err 0 0
+    ret
+  end
+  put hs_gs 20 get hs_gs 6
+  put hs_gs 6 0
+  put hs_gs 19 0
+  put hs_gs 17 hs_roundup add get hs_gs 20 20 4
+  put hs_gs 18 add get hs_gs 9 get hs_gs 17
+  put hs_gs 13 hs_roundup add get hs_gs 18 hs_strsize 8
+  put hs_gs 14 add get hs_gs 13 72
+  put hs_gs 15 add get hs_gs 14 72
+  put hs_gs 21 add get hs_gs 15 96
+  put hs_gs 12 add get hs_gs 21 24
+  put hs_gs 11 hs_roundup add get hs_gs 12 add hs_nameidx 10 add len hs_shash 1 8
+  put hs_gs 10 add get hs_gs 11 mul ulong 11 64
+  hs_ens_out get hs_gs 10
+  hs_wrle 0x464c457f 4
+  hs_wrle 2 1
+  hs_wrle 1 1
+  hs_wrle 1 1
+  hs_wrle 64 1
+  hs_wrle 3 1
+  hs_zeros 7
+  hs_wrle 3 2
+  hs_wrle 224 2
+  hs_wrle 1 4
+  hs_wrle 0 8
+  hs_wrle 64 8
+  hs_wrle get hs_gs 11 8
+  hs_wrle 0x54c 4
+  hs_wrle 64 2
+  hs_wrle 56 2
+  hs_wrle 4 2
+  hs_wrle 64 2
+  hs_wrle 11 2
+  hs_wrle 8 2
+  hs_ph 1 5 0 get hs_gs 10 256
+  hs_ph 4 4 get hs_gs 9 get hs_gs 17 4
+  hs_ph 2 4 get hs_gs 15 96 8
+  hs_ph 0x6474e551 6 0 0 8
+  hs_padto 512
+  hs_kdesc
+  hs_padto get hs_gs 16
+  put hs_gs 5 2
+  hs_table
+  if ne get hs_err 0 0
+    ret
+  end
+  hs_padto get hs_gs 9
+  hs_wrle 7 4
+  hs_wrle get hs_gs 20 4
+  hs_wrle 32 4
+  hs_strz hs_owner
+  hs_octet 0
+  hs_meta
+  if ne get hs_err 0 0
+    ret
+  end
+  hs_padto get hs_gs 18
+  hs_octet 0
+  hs_span get hs_cfg 0 get hs_cfg 1
+  hs_octet 0
+  hs_span get hs_cfg 0 get hs_cfg 1
+  hs_strz hs_kdsuf
+  hs_padto get hs_gs 13
+  hs_symbols
+  hs_padto get hs_gs 14
+  hs_symbols
+  hs_padto get hs_gs 15
+  hs_dynent 5 get hs_gs 18
+  hs_dynent 10 hs_strsize
+  hs_dynent 6 get hs_gs 14
+  hs_dynent 11 24
+  hs_dynent 4 get hs_gs 21
+  hs_dynent 0 0
+  hs_wrle 1 4
+  hs_wrle 3 4
+  hs_wrle 1 4
+  hs_wrle 0 4
+  hs_wrle 2 4
+  hs_wrle 0 4
+  hs_padto get hs_gs 12
+  hs_octet 0
+  hs_strz hs_stext
+  hs_strz hs_sdata
+  hs_strz hs_snote
+  hs_strz hs_sstr
+  hs_strz hs_ssym
+  hs_strz hs_sds
+  hs_strz hs_sdyn
+  hs_strz hs_shstr
+  hs_strz hs_sdynamic
+  hs_strz hs_shash
+  hs_padto get hs_gs 11
+  hs_zeros 64
+  hs_shdr 1 1 6 get hs_gs 16 get hs_gs 2 256
+  hs_shdr 2 1 2 512 64 64
+  hs_shdr 3 7 2 get hs_gs 9 get hs_gs 17 4
+  hs_shdr 4 3 0 get hs_gs 18 hs_strsize 1
+  hs_shdr 5 2 0 get hs_gs 13 72 8
+  hs_shdr 6 3 2 get hs_gs 18 hs_strsize 1
+  hs_shdr 7 11 2 get hs_gs 14 72 8
+  hs_shdr 8 3 0 get hs_gs 12 add hs_nameidx 10 add len hs_shash 1 1
+  hs_shdr 9 6 2 get hs_gs 15 96 8
+  hs_shdr 10 5 2 get hs_gs 21 24 4
+  if ne get hs_gs 6 get hs_gs 10
+    hs_bad
+  end
+end
+
+fn hs_run_in to ulong
+  for u_i ulong 32
+    put hs_gs u_i 0
+  end
+  for u_j ulong 15
+    put hs_cfg u_j 0
+  end
+  put hs_err 0 0
+  put hs_out_len 0 0
+  if gt get hs_in_len 0 len hs_in
+    hs_die 3 hs_ioerr
+    ret get hs_err 0
+  end
+  hs_table
+  if ne get hs_err 0 0
+    ret get hs_err 0
+  end
+  put hs_gs 5 1
+  hs_table
+  if ne get hs_err 0 0
+    ret get hs_err 0
+  end
+  hs_object
+  if ne get hs_err 0 0
+    ret get hs_err 0
+  end
+  put hs_out_len 0 get hs_gs 6
+  ret 0
+end

@@ -1,0 +1,755 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/omc/uni/uni_gpu.om: Pure Seeded OM-2 M5 GPU Backend Router for Unified Rung-6 omc.
+note Library unit (no om2 header, no fn main; all top-level symbols prefixed ug_ / UG_, locals u_*).
+note Composes after: omc-core, M1..M4 libs, gpu/tile/* (tile-unit), emit_wgsl (tile-unit),
+note gpu/amd/gfx942/hsaco_lib.om (hs_*), seed/spirv/irspirv_lib.om (sv_*),
+note uni_cli, uni_dispatch, uni_ir, uni_dialects, uni_targets.
+note
+note Routes Milestone 5 GPU & accelerator backends (zero external subprocesses, fail-closed):
+note   1) Tile GPU emit (sm121, sm90, intel-xe/xe, spirv/spv, wgsl, tile-a64) + OM3C01/HXP1/OMEM
+note   2) OMGS01 binary & ASCII hex strand verify, --close-loop, SM121 SASS + HXP1 emit (rc=61 tamper)
+note   3) AMD gfx942 / amd-gfx942 .isa table -> raw HSA v5 ELF (hsaco_lib.om, rc=4 on bad table)
+
+text ug_dash "-"
+text ug_def_sm121 "sm121"
+text ug_def_sm90 "h200-sxm"
+text ug_def_xe "intel-xe2"
+text ug_def_spv "spirv-vulkan"
+text ug_def_a64 "grace-x925"
+
+text ug_e_omgs_tamper "omc: OMGS01 tamper/verify/close-loop failed (rc=61)\n"
+text ug_e_omgs_emit "omc: OMGS01 SM121 Tile emit failed\n"
+text ug_e_hxp "omc: failed to write --hxp file\n"
+text ug_e_memo_tamper "omc: OMEM memo cache tamper detected (rc=61)\n"
+text ug_e_unsup "omc: unsupported operation for this GPU backend\n"
+text ug_e_gpu_fail "omc: GPU backend emit failed rc="
+text ug_e_io "omc: GPU backend I/O error\n"
+
+fn ug_active_m5_target to ulong
+  u_ht = get ud_st 6
+  if uc_is_m5_target u_ht
+    ret u_ht
+  end
+  u_ct = get uc_st 0
+  if uc_is_m5_target u_ct
+    ret u_ct
+  end
+  ret 0
+end
+
+fn ug_is_tile_gpu_target u_tid ulong to bool
+  if or eq u_tid UC_TGT_SM121 or eq u_tid UC_TGT_SM90 eq u_tid UC_TGT_INTEL_XE
+    ret true
+  end
+  if or eq u_tid UC_TGT_WGSL eq u_tid UC_TGT_TILE_A64
+    ret true
+  end
+  ret false
+end
+
+fn ug_is_omgs_bin_stdin to bool
+  if lt get ud_st 0 8
+    ret false
+  end
+  if ne get ud_in 0 79
+    ret false
+  end
+  if ne get ud_in 1 77
+    ret false
+  end
+  if ne get ud_in 2 71
+    ret false
+  end
+  if ne get ud_in 3 83
+    ret false
+  end
+  if ne get ud_in 4 48
+    ret false
+  end
+  if ne get ud_in 5 49
+    ret false
+  end
+  if ne get ud_in 6 0
+    ret false
+  end
+  if ne get ud_in 7 0
+    ret false
+  end
+  ret true
+end
+
+fn ug_is_omgs_hex_stdin to bool
+  u_n = get ud_st 0
+  if lt u_n 16
+    ret false
+  end
+  u_lim = u_n
+  if gt u_lim 256
+    u_lim = ulong 256
+  end
+  u_h = new uchar 16 0
+  u_got = ulong 0
+  for u_i ulong u_lim bound 256
+    u_c = get ud_in u_i
+    if not omgs_is_ws u_c
+      if eq u_got 0
+        if ne u_c 52
+          ret false
+        end
+      end
+      put u_h u_got u_c
+      u_got = add u_got 1
+      if eq u_got 16
+        break
+      end
+    end
+  end
+  if lt u_got 16
+    ret false
+  end
+  if or ne omgs_unhex_ch get u_h 0 4 ne omgs_unhex_ch get u_h 1 15
+    ret false
+  end
+  if or ne omgs_unhex_ch get u_h 2 4 ne omgs_unhex_ch get u_h 3 13
+    ret false
+  end
+  if or ne omgs_unhex_ch get u_h 4 4 ne omgs_unhex_ch get u_h 5 7
+    ret false
+  end
+  if or ne omgs_unhex_ch get u_h 6 5 ne omgs_unhex_ch get u_h 7 3
+    ret false
+  end
+  if or ne omgs_unhex_ch get u_h 8 3 ne omgs_unhex_ch get u_h 9 0
+    ret false
+  end
+  if or ne omgs_unhex_ch get u_h 10 3 ne omgs_unhex_ch get u_h 11 1
+    ret false
+  end
+  for u_k ulong 4 bound 4
+    if ne omgs_unhex_ch get u_h add 12 u_k 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ug_is_omgs_stdin to bool
+  if ug_is_omgs_bin_stdin
+    ret true
+  end
+  ret ug_is_omgs_hex_stdin
+end
+
+fn ug_load_chips_fast to int
+  u_cp = new uchar 1024 0
+  u_cl = ulong 0
+  if ne get uc_st 11 0
+    u_cl = get uc_st 12
+    for u_i ulong u_cl bound 1024
+      put u_cp u_i get uc_chips u_i
+    end
+  else
+    u_cl = len ui_def_chips
+    for u_j ulong u_cl bound 1024
+      put u_cp u_j get ui_def_chips u_j
+    end
+  end
+  ret ccLoadChipsFast u_cp u_cl
+end
+
+fn ug_write_hxp_path to ulong
+  u_hp = new uchar 1024 0
+  u_hl = get uc_st 27
+  for u_i ulong u_hl bound 1024
+    put u_hp u_i get uc_hxp u_i
+  end
+  ret tmWriteHxpFile u_hp u_hl
+end
+
+fn ug_set_memo_dir to bool
+  if eq get uc_st 28 0
+    ret false
+  end
+  u_mp = new uchar 1024 0
+  u_ml = get uc_st 29
+  for u_i ulong u_ml bound 1024
+    put u_mp u_i get uc_memo u_i
+  end
+  ret ccSetMemoDir u_mp u_ml
+end
+
+fn ug_write_omg_hex_stdout to int
+  u_tot = get omgs_hex_len 0
+  u_pos = ulong 0
+  while lt u_pos u_tot bound 1000000
+    u_wn = write 1 omgs_hex_buf u_pos sub u_tot u_pos
+    if le u_wn 0
+      ctWriteAll 2 ug_e_io
+      ret 2
+    end
+    u_pos = add u_pos ulong u_wn
+  end
+  ret 0
+end
+
+fn ug_write_hxp_stdout u_as_hex bool to int
+  if u_as_hex
+    u_hnb = get tm_hxp_len 0
+    omgs_ensure_buf u_hnb
+    for u_i ulong u_hnb bound 10000000
+      put omgs_buf u_i get tm_hxp u_i
+    end
+    put omgs_len 0 u_hnb
+    omgsEncodeHex
+    ret ug_write_omg_hex_stdout
+  end
+  u_tot = get tm_hxp_len 0
+  u_pos = ulong 0
+  while lt u_pos u_tot bound 1000000
+    u_wn = write 1 tm_hxp u_pos sub u_tot u_pos
+    if le u_wn 0
+      ctWriteAll 2 ug_e_io
+      ret 2
+    end
+    u_pos = add u_pos ulong u_wn
+  end
+  ret 0
+end
+
+fn ug_run_omgs to int
+  u_is_bin = ug_is_omgs_bin_stdin
+  u_is_hex = false
+  u_n = get ud_st 0
+  if not u_is_bin
+    omgs_ensure_hex_in u_n
+    u_i = ulong 0
+    while lt u_i u_n bound 100000000
+      put omgs_hex_in u_i get ud_in u_i
+      u_i = add u_i 1
+    end
+    put omgs_hex_in_len 0 u_n
+    u_is_hex = omgsIsHexMagicIn
+  end
+  if ne get uc_st 32 0
+    if not u_is_hex
+      ctWriteAll 2 ug_e_omgs_tamper
+      ret 61
+    end
+    if ne omgsCloseLoopCheckIn 0
+      ctWriteAll 2 ug_e_omgs_tamper
+      ret 61
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    ret ug_write_omg_hex_stdout
+  end
+  if u_is_hex
+    if ne omgsDecodeHexIn 0
+      ctWriteAll 2 ug_e_omgs_tamper
+      ret 61
+    end
+  else
+    omgs_ensure_buf u_n
+    u_j = ulong 0
+    while lt u_j u_n bound 100000000
+      put omgs_buf u_j get ud_in u_j
+      u_j = add u_j 1
+    end
+    put omgs_len 0 u_n
+  end
+  if ne omgsVerify 0
+    ctWriteAll 2 ug_e_omgs_tamper
+    ret 61
+  end
+  if ne omgsLoadTileIr 0
+    ctWriteAll 2 ug_e_omgs_tamper
+    ret 61
+  end
+  tdInitAll
+  if ne ug_load_chips_fast 0
+    ctWriteAll 2 ug_e_omgs_emit
+    ret 72
+  end
+  u_cid = ui_find_cli_chip
+  if eq u_cid CT_MISSING
+    ctWriteAll 2 ui_e_tl_chip
+    ret int TB_ERR_TSV
+  end
+  u_rc = tmEmitToBuf u_cid get ti_op_id 0 get uc_st 30
+  if ne u_rc TB_OK
+    ctWriteAll 2 ug_e_omgs_emit
+    ret int u_rc
+  end
+  if ne get uc_st 15 0
+    u_crc = ui_tile_write_cert_path
+    if ne u_crc TB_OK
+      ctWriteAll 2 ui_e_tl_cert
+      ret int u_crc
+    end
+  end
+  if ne get uc_st 26 0
+    u_hrc = ug_write_hxp_path
+    if ne u_hrc TB_OK
+      ctWriteAll 2 ug_e_hxp
+      ret int u_hrc
+    end
+  end
+  if ne ud_redir_out 0
+    ret 2
+  end
+  ret ug_write_hxp_stdout ne get uc_st 31 0
+end
+
+fn ug_run_gfx942 u_he ulong to int
+  if ne get ud_st 2 0
+    ctWriteAll 2 ug_e_io
+    ret 3
+  end
+  u_n = get ud_st 0
+  u_len = ulong 0
+  if gt u_n u_he
+    u_len = sub u_n u_he
+  end
+  hs_ens_in add u_len 1
+  u_i = ulong 0
+  while lt u_i u_len bound 100000000
+    put hs_in u_i get ud_in add u_he u_i
+    u_i = add u_i 1
+  end
+  put hs_in_len 0 u_len
+  u_rc = hs_run_in
+  if ne u_rc 0
+    ret int u_rc
+  end
+  if ne ud_redir_out 0
+    ret 2
+  end
+  u_outn = get hs_out_len 0
+  u_pos = ulong 0
+  while lt u_pos u_outn bound 1000000
+    u_c = sub u_outn u_pos
+    if gt u_c 65536
+      u_c = ulong 65536
+    end
+    u_w = write 1 hs_out u_pos u_c
+    if le u_w 0
+      ctWriteAll 2 ug_e_io
+      ret 3
+    end
+    u_pos = add u_pos ulong u_w
+  end
+  ret 0
+end
+
+fn ug_set_default_chip u_tgt ulong to void
+  if eq u_tgt UC_TGT_SM121
+    u_l = len ug_def_sm121
+    for u_i ulong u_l bound 64
+      put ui_t_chip u_i get ug_def_sm121 u_i
+    end
+    put ui_t_st 0 u_l
+    ret
+  end
+  if eq u_tgt UC_TGT_SM90
+    u_l2 = len ug_def_sm90
+    for u_i2 ulong u_l2 bound 64
+      put ui_t_chip u_i2 get ug_def_sm90 u_i2
+    end
+    put ui_t_st 0 u_l2
+    ret
+  end
+  if eq u_tgt UC_TGT_INTEL_XE
+    u_l3 = len ug_def_xe
+    for u_i3 ulong u_l3 bound 64
+      put ui_t_chip u_i3 get ug_def_xe u_i3
+    end
+    put ui_t_st 0 u_l3
+    ret
+  end
+  if or eq u_tgt UC_TGT_SPIRV eq u_tgt UC_TGT_WGSL
+    u_l4 = len ug_def_spv
+    for u_i4 ulong u_l4 bound 64
+      put ui_t_chip u_i4 get ug_def_spv u_i4
+    end
+    put ui_t_st 0 u_l4
+    ret
+  end
+  u_l5 = len ug_def_a64
+  for u_i5 ulong u_l5 bound 64
+    put ui_t_chip u_i5 get ug_def_a64 u_i5
+  end
+  put ui_t_st 0 u_l5
+end
+
+fn ug_has_tile_overrides to bool
+  if or ne get ui_t_st 2 0 or ne get ui_t_st 4 0 gt get ui_t_st 6 0
+    ret true
+  end
+  if or ne get ui_t_st 7 0 or ne get ui_t_st 9 0 ne get ui_t_st 11 0
+    ret true
+  end
+  ret false
+end
+
+fn ug_write_wgsl_stdout to ulong
+  u_nb = get tw_len 0
+  if eq u_nb 0
+    ret TB_ERR_IO
+  end
+  u_p = ulong 0
+  u_dyn = get tw_dyn 0
+  while lt u_p u_nb bound 65536
+    u_w = long 0
+    if eq u_dyn 0
+      u_w = write 1 tw_fast u_p sub u_nb u_p
+    else
+      u_w = write 1 tw_buf u_p sub u_nb u_p
+    end
+    if le u_w 0
+      ret TB_ERR_IO
+    end
+    u_p = add u_p ulong u_w
+  end
+  ret TB_OK
+end
+
+fn ug_fail_gpu u_rc ulong to int
+  ctWriteAll 2 ug_e_gpu_fail
+  ctWriteU64 2 u_rc
+  ctWriteAll 2 ui_s_nl
+  ret int u_rc
+end
+
+fn ug_run_tile_gpu u_tgt ulong u_body_start ulong to int
+  for u_k ulong 16
+    put ui_t_st u_k 0
+  end
+  if lt u_body_start get ud_st 0
+    if ne ui_tile_parse_body u_body_start 0
+      ctWriteAll 2 ui_e_tl_dir
+      ret 2
+    end
+  end
+  if ne get uc_st 9 0
+    u_cl = get uc_st 10
+    for u_i ulong u_cl bound 64
+      put ui_t_chip u_i get uc_chip u_i
+    end
+    put ui_t_st 0 u_cl
+  else
+    if eq get ui_t_st 0 0
+      ug_set_default_chip u_tgt
+    end
+  end
+  if ne get uc_st 13 0
+    u_ol = get uc_st 14
+    for u_j ulong u_ol bound 64
+      put ui_t_op u_j get uc_op u_j
+    end
+    put ui_t_st 1 u_ol
+  end
+  if eq get ui_t_st 1 0
+    ctWriteAll 2 ui_e_tl_op0
+    ret 2
+  end
+  if ne ug_load_chips_fast 0
+    ctWriteAll 2 ui_e_tl_tsv
+    ret int TB_ERR_TSV
+  end
+  u_cid = ui_tile_find_chip
+  if eq u_cid CT_MISSING
+    ctWriteAll 2 ui_e_tl_chip
+    ret int TB_ERR_TSV
+  end
+  u_opid = ui_tile_find_op
+  if eq u_opid TI_OP_NONE
+    ctWriteAll 2 ui_e_tl_op
+    ret 2
+  end
+  tdInitAll
+
+  u_has_ovr = ug_has_tile_overrides
+  if u_has_ovr
+    if not tiBuildRecipe u_opid 0
+      ctWriteAll 2 ui_e_tl_op
+      ret 2
+    end
+    if ne get ui_t_st 2 0
+      put ti_obs_mask 0 get ui_t_st 3
+    end
+    if ne get ui_t_st 4 0
+      put ti_dom_units 0 get ui_t_st 5
+    end
+    if gt get ui_t_st 6 0
+      put ti_extra_regs 0 get ui_t_st 6
+    end
+    if ne get ui_t_st 7 0
+      put ti_req_smem 0 get ui_t_st 8
+    end
+    if ne get ui_t_st 9 0
+      put ti_req_l2_kb 0 get ui_t_st 10
+    end
+    if ne get ui_t_st 11 0
+      put ti_cryst_bytes 0 get ui_t_st 12
+    end
+    u_prc = tbVerifyBudget u_cid
+    if eq u_prc TB_OK
+      u_mc = ct_max_cryst_b u_cid
+      if and gt u_mc 0 gt get ti_cryst_bytes 0 u_mc
+        u_prc = TB_ERR_BUDGET
+        put tb_last_rc 0 TB_ERR_BUDGET
+        put tb_last_rsn 0 TB_RSN_ICACHE_CAP
+      end
+    end
+    if ne u_prc TB_OK
+      ctWriteAll 2 ui_e_tl_ref
+      ctWriteU64 2 u_prc
+      ctWriteAll 2 ui_e_tl_rsn
+      tbWriteReason 2 get tb_last_rsn 0
+      ctWriteAll 2 ui_s_nl
+      ret int u_prc
+    end
+  end
+
+  u_mut = get uc_st 30
+
+  if eq u_tgt UC_TGT_SM121
+    u_rc1 = tmEmitToBuf u_cid u_opid u_mut
+    if ne u_rc1 TB_OK
+      ret ug_fail_gpu u_rc1
+    end
+    if ne get uc_st 26 0
+      u_hrc1 = ug_write_hxp_path
+      if ne u_hrc1 TB_OK
+        ctWriteAll 2 ug_e_hxp
+        ret int u_hrc1
+      end
+    end
+    if ne get uc_st 15 0
+      u_crc1 = ui_tile_write_cert_path
+      if ne u_crc1 TB_OK
+        ctWriteAll 2 ui_e_tl_cert
+        ret int u_crc1
+      end
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wrc1 = tmWriteSassFile ug_dash 1
+    if ne u_wrc1 TB_OK
+      ctWriteAll 2 ug_e_io
+      ret int u_wrc1
+    end
+    ret 0
+  end
+
+  if eq u_tgt UC_TGT_SM90
+    u_rc2 = ts90EmitToBufOpt u_cid u_opid u_mut 0
+    if ne u_rc2 TB_OK
+      ret ug_fail_gpu u_rc2
+    end
+    if ne get uc_st 15 0
+      u_crc2 = ui_tile_write_cert_path
+      if ne u_crc2 TB_OK
+        ctWriteAll 2 ui_e_tl_cert
+        ret int u_crc2
+      end
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wrc2 = ts90WriteSassFile ug_dash 1
+    if ne u_wrc2 TB_OK
+      ctWriteAll 2 ug_e_io
+      ret int u_wrc2
+    end
+    ret 0
+  end
+
+  if eq u_tgt UC_TGT_INTEL_XE
+    if not tiPortableOp u_opid
+      ctWriteAll 2 ug_e_unsup
+      ret int TB_ERR_BUDGET
+    end
+    u_mhit = ulong 0
+    if and ne get uc_st 28 0 not u_has_ovr
+      if ug_set_memo_dir
+        if tiBuildRecipe u_opid 0
+          tiComputeSemanticId
+          u_mrc = ccMemoLookup u_cid 7 u_mut
+          if eq u_mrc TB_ERR_TAMPER
+            ctWriteAll 2 ug_e_memo_tamper
+            ret int TB_ERR_TAMPER
+          end
+          if eq u_mrc TB_OK
+            u_mhit = ulong 1
+          end
+        end
+      end
+    end
+    if eq u_mhit 1
+      if ne get uc_st 15 0
+        u_crc3m = ui_tile_write_cert_path
+        if ne u_crc3m TB_OK
+          ctWriteAll 2 ui_e_tl_cert
+          ret int u_crc3m
+        end
+      end
+      if ne ud_redir_out 0
+        ret 2
+      end
+      if not cc_write_fd_range 1 CC_OMEM_HDR cc_get64 8
+        ctWriteAll 2 ug_e_io
+        ret int TB_ERR_IO
+      end
+      ret 0
+    end
+    u_nsha3 = ulong 0
+    if and ne get uc_st 28 0 not u_has_ovr
+      u_nsha3 = ulong 1
+    end
+    u_rc3 = txEmitToBufOpt u_cid u_opid u_mut u_nsha3
+    if ne u_rc3 TB_OK
+      ret ug_fail_gpu u_rc3
+    end
+    if eq u_nsha3 1
+      if ug_set_memo_dir
+        u_z3 = ccMemoStore u_cid 7 u_mut get tx_len 0
+      end
+    end
+    if ne get uc_st 15 0
+      u_crc3 = ui_tile_write_cert_path
+      if ne u_crc3 TB_OK
+        ctWriteAll 2 ui_e_tl_cert
+        ret int u_crc3
+      end
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wrc3 = txWriteBinFile ug_dash 1
+    if ne u_wrc3 TB_OK
+      ctWriteAll 2 ug_e_io
+      ret int u_wrc3
+    end
+    ret 0
+  end
+
+  if eq u_tgt UC_TGT_SPIRV
+    if not tiPortableOp u_opid
+      ctWriteAll 2 ug_e_unsup
+      ret int TB_ERR_BUDGET
+    end
+    u_mhit4 = ulong 0
+    if and ne get uc_st 28 0 not u_has_ovr
+      if ug_set_memo_dir
+        if tiBuildRecipe u_opid 0
+          tiComputeSemanticId
+          u_mrc4 = ccMemoLookup u_cid 6 u_mut
+          if eq u_mrc4 TB_ERR_TAMPER
+            ctWriteAll 2 ug_e_memo_tamper
+            ret int TB_ERR_TAMPER
+          end
+          if eq u_mrc4 TB_OK
+            u_mhit4 = ulong 1
+          end
+        end
+      end
+    end
+    if eq u_mhit4 1
+      if ne get uc_st 15 0
+        u_crc4m = ui_tile_write_cert_path
+        if ne u_crc4m TB_OK
+          ctWriteAll 2 ui_e_tl_cert
+          ret int u_crc4m
+        end
+      end
+      if ne ud_redir_out 0
+        ret 2
+      end
+      if not cc_write_fd_range 1 CC_OMEM_HDR cc_get64 8
+        ctWriteAll 2 ug_e_io
+        ret int TB_ERR_IO
+      end
+      ret 0
+    end
+    u_nsha4 = ulong 0
+    if and ne get uc_st 28 0 not u_has_ovr
+      u_nsha4 = ulong 1
+    end
+    u_rc4 = tsEmitToBufOpt u_cid u_opid u_mut u_nsha4
+    if ne u_rc4 TB_OK
+      ret ug_fail_gpu u_rc4
+    end
+    if eq u_nsha4 1
+      if ug_set_memo_dir
+        u_z4 = ccMemoStore u_cid 6 u_mut get ts_st 5
+      end
+    end
+    if ne get uc_st 15 0
+      u_crc4 = ui_tile_write_cert_path
+      if ne u_crc4 TB_OK
+        ctWriteAll 2 ui_e_tl_cert
+        ret int u_crc4
+      end
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wrc4 = tsWriteSpvFile ug_dash 1
+    if ne u_wrc4 TB_OK
+      ctWriteAll 2 ug_e_io
+      ret int u_wrc4
+    end
+    ret 0
+  end
+
+  if eq u_tgt UC_TGT_WGSL
+    u_rc5 = twEmitToBuf u_cid u_opid u_mut
+    if ne u_rc5 TB_OK
+      ret ug_fail_gpu u_rc5
+    end
+    if ne get uc_st 15 0
+      u_crc5 = ui_tile_write_cert_path
+      if ne u_crc5 TB_OK
+        ctWriteAll 2 ui_e_tl_cert
+        ret int u_crc5
+      end
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wrc5 = ug_write_wgsl_stdout
+    if ne u_wrc5 TB_OK
+      ctWriteAll 2 ug_e_io
+      ret int u_wrc5
+    end
+    ret 0
+  end
+
+  if eq u_tgt UC_TGT_TILE_A64
+    u_rc6 = taEmitToBuf u_cid u_opid u_mut
+    if ne u_rc6 TB_OK
+      ret ug_fail_gpu u_rc6
+    end
+    if ne get uc_st 15 0
+      u_crc6 = ui_tile_write_cert_path
+      if ne u_crc6 TB_OK
+        ctWriteAll 2 ui_e_tl_cert
+        ret int u_crc6
+      end
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wrc6 = taWriteBinFile ug_dash 1
+    if ne u_wrc6 TB_OK
+      ctWriteAll 2 ug_e_io
+      ret int u_wrc6
+    end
+    ret 0
+  end
+
+  ret 2
+end
