@@ -118,7 +118,7 @@ DGX Spark bare-metal live-boot operator runbook (`SPARK-LIVE-BOOT.md`) covering 
 
 ## `docs/gpu/`
 
-Clean-room GPU driver wire-format, bring-up, and silicon benchmark references (`GSP_RPC_REGISTRY_REFERENCE.md`, `PI_DRIVE_27B_SPARK.md`, `Q38_27B_GB10_STRESS_20261119.md`). Documentation only; pure-Omega driver units live under `gpu/driver/`.
+GPU driver wire-format, bring-up, and silicon benchmark references (`GSP_RPC_REGISTRY_REFERENCE.md`, `PI_DRIVE_27B_SPARK.md`, `Q38_27B_GB10_STRESS_20261119.md`). Documentation only; pure-Omega driver units live under `gpu/driver/`.
 
 ## `docs/handbook/`
 

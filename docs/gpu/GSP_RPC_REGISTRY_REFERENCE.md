@@ -1,6 +1,6 @@
-# Clean-Room GSP-RM RPC, Control & Registry Reference for GB20B Compute Bring-Up
+# GSP-RM RPC, Control & Registry Reference for GB20B Compute Bring-Up
 
-> **Scope & Clean-Room Hygiene:** This document specifies wire formats, RPC function/event IDs, RM object class IDs, RM control command IDs, and registry table layouts needed for pure-Omega compute bring-up on NVIDIA GB10 (DGX Spark, verified silicon identity `GB20B`). It contains no copied third-party source code. Every constant and struct layout is cross-referenced to verified pure-Omega units in this repository (`gpu/driver/`, `gpu/nvidia/native/`) or explicitly labeled by provenance and verification state.
+> **Scope:** This document specifies wire formats, RPC function/event IDs, RM object class IDs, RM control command IDs, and registry table layouts needed for pure-Omega compute bring-up on NVIDIA GB10 (DGX Spark, verified silicon identity `GB20B`). Every constant and struct layout is cross-referenced to verified pure-Omega units in this repository (`gpu/driver/`, `gpu/nvidia/native/`) or explicitly labeled by verification state.
 
 ## Provenance & Status Vocabulary
 
@@ -17,7 +17,7 @@
 - PCI device: `10de:2e12` at `000f:01:00.0` (48 SMs, SM 12.1 / RM `SM_VERSION = 0x0a04` (`2564`), unified LPDDR5x memory, 24 MiB GPU L2).
 - `NV_PMC_BOOT_0` (`0x000000`): `0x1bb000a1`
 - `NV_PMC_BOOT_42` (`0x000a00`): `0x1bba1000` (architecture `0x1B`, implementation `0xB` = `GB20B`, **not** `GB10B` `0x1A`).
-- Source-of-record ABI pin: NVIDIA `open-gpu-kernel-modules 580.173.02` (MIT).
+- Source-of-record ABI pin: NVIDIA `open-gpu-kernel-modules 580.173.02`.
 - Current own-driver status: `HOST_VERIFIED` / `QEMU` (`hardware = NOT_RUN` for Stage B/C until a reviewed Window 0 cold boot).
 
 ---
