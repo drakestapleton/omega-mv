@@ -52,10 +52,19 @@ Side-by-side Apple M2 (`Darwin_arm64`, 3-round median wall / minimum CPU, commit
 | 10 | Lua 5.4 (PUC-Rio VM) | `EXACT` | 6849.55 | 6180.00 | 9.3 | 0.00 | 6849.55 | - |
 | 11 | JavaScript (Deno 2.9 V8) | `EXACT` | 8522.15 | 8060.00 | 7.5 | 0.00 | 8522.15 | - |
 | 12 | JavaScript (Node v22 V8) | `EXACT` | 9471.84 | 9200.00 | 6.8 | 0.00 | 9471.84 | - |
-| 13 | PHP 8.4 (Zend VM, C2 sweep) | `EXACT` | 24662.34 | 24490.00 | 2.6 | 0.00 | 24662.34 | - |
+| 13 | **Firelang (`--system` AOT, `305c74f94`)** | **`EXACT`** | **9737.78** (min 9592.28) | **9120.00** | **6.6** | **46.88** | **9784.66** | **48.8** |
+| 14 | PHP 8.4 (Zend VM, C2 sweep) | `EXACT` | 24662.34 | 24490.00 | 2.6 | 0.00 | 24662.34 | - |
 | - | Ruby 2.6 (YARV) | `TIMEOUT_35s` | >35000 (806.99 on 1 MiB) | - | 1.2 (1 MiB) | 0.00 | - | - |
 | - | Perl 5 | `TIMEOUT_35s` | >35000 (1528.09 on 1 MiB) | - | 0.7 (1 MiB) | 0.00 | - | - |
 | - | C++ Unchecked (Control) | `DISQUALIFIED_CTRL` | - | - | - | 878.80 | - | 35.1 |
+
+### Additional Recorded Competitors (Spark `Linux_aarch64` & x86-64 Linux)
+
+| Language / Compiler | Host / Scope | Status | Exec Wall (ms, med) | CPU (ms, min) | Throughput (MiB/s) | Cold Build (ms) | Binary (KB) |
+|---|---|---|---:|---:|---:|---:|---:|
+| **Omega (`omc`, `305c74f94`)** | DGX Spark (`Linux_aarch64`) | `EXACT` | **154.02** | **150.00** | **415.5** | **7.20** | **16.0** |
+| **Metal-lang (`--io --opt a64`, `305c74f94`)** | DGX Spark (`Linux_aarch64`, built via `metal-cross` + `qemu-x86_64`, run natively on AArch64) | `EXACT` | **1310.79** | **1300.00** | **48.8** | **19.60** | **32.6** |
+| **Rattle (`anthropics/rattle`)** | `bench/aien_crucible/rattle/` (`proved`, `unproved`, `dev`) | `NOT_SUPPORTED_ON_ARM64` | - | - | - | - | - |
 
 *Note:* Omega H3 (`192.61 ms` median) and GCC 15 (`192.75 ms` median) are separated by `0.14 ms` (`0.07%`), within run-to-run jitter; GCC 15 was faster on min wall (`182.20` vs `187.67 ms`) and CPU (`170.00` vs `180.00 ms`). Rust LLVM uses `-O` (`opt-level=2`) with default unwind panics while Rust Forge uses `-O -C panic=abort`; C++ and Fortran use `-O3`.
 

@@ -292,6 +292,45 @@ if [ -f "$FORGE_DYLIB" ] && command -v rustup >/dev/null 2>&1; then
     "$TMP/crucible_rust_forge" 0 -- "$TMP/crucible_rust_forge"
 fi
 
+# 5b. Rattle (anthropics/rattle 3237c1496bb7 — x86-64 Linux AVX2 only)
+RATTLE_DIR="${RATTLE_DIR:-}"
+if [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ] && [ -n "$RATTLE_DIR" ] && [ -d "$RATTLE_DIR" ] && command -v bazel >/dev/null 2>&1; then
+  run_entry "rattle_proved" "Rattle (proved, O3)" "AOT" \
+    "cd '$SCRIPT_DIR/rattle' && bazel build --override_module=rattle='$RATTLE_DIR' //:crucible_proved && cp -f bazel-bin/crucible_proved '$TMP/crucible_rattle_proved' && chmod +x '$TMP/crucible_rattle_proved'" \
+    "$TMP/crucible_rattle_proved" 0 -- "$TMP/crucible_rattle_proved"
+  run_entry "rattle_unproved" "Rattle (unproved, O3)" "AOT" \
+    "cd '$SCRIPT_DIR/rattle' && bazel build --override_module=rattle='$RATTLE_DIR' //:crucible_unproved && cp -f bazel-bin/crucible_unproved '$TMP/crucible_rattle_unproved' && chmod +x '$TMP/crucible_rattle_unproved'" \
+    "$TMP/crucible_rattle_unproved" 0 -- "$TMP/crucible_rattle_unproved"
+  run_entry "rattle_dev" "Rattle (unproved, dev)" "AOT" \
+    "cd '$SCRIPT_DIR/rattle' && bazel build --override_module=rattle='$RATTLE_DIR' //:crucible_dev && cp -f bazel-bin/crucible_dev '$TMP/crucible_rattle_dev' && chmod +x '$TMP/crucible_rattle_dev'" \
+    "$TMP/crucible_rattle_dev" 0 -- "$TMP/crucible_rattle_dev"
+fi
+
+# 5c. Firelang (drakestapleton/firelang --system AOT)
+FIREC_BIN="${FIREC_BIN:-$HOME/workspace/firelang/.fire-build/firec}"
+if [ ! -x "$FIREC_BIN" ] && command -v firec >/dev/null 2>&1; then
+  FIREC_BIN=$(command -v firec)
+fi
+if [ -x "$FIREC_BIN" ] && [ -f "$SCRIPT_DIR/firelang/crucible.fire" ]; then
+  run_entry "firelang" "Firelang (--system AOT)" "AOT" \
+    "'$FIREC_BIN' --system main < '$SCRIPT_DIR/firelang/crucible.fire' > '$TMP/crucible_fire.o' && cc -O3 '$TMP/crucible_fire.o' -o '$TMP/crucible_fire'" \
+    "$TMP/crucible_fire" 0 -- "$TMP/crucible_fire"
+fi
+
+# 5d. Metal-lang (ParkerrDev/metal-lang --io --opt --no-solver)
+METAL_DIR="${METAL_DIR:-/tmp/metal-lang}"
+METAL_BIN="${METAL_BIN:-$METAL_DIR/metal}"
+METAL_CROSS_BIN="${METAL_CROSS_BIN:-$METAL_DIR/metal-cross}"
+if [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ] && [ -x "$METAL_BIN" ] && [ -f "$SCRIPT_DIR/metal/crucible.metl" ]; then
+  run_entry "metal" "Metal-lang (--io --opt)" "AOT" \
+    "'$METAL_BIN' build '$SCRIPT_DIR/metal/crucible.metl' --io --opt --no-solver -o '$TMP/crucible_metal'" \
+    "$TMP/crucible_metal" 0 -- "$TMP/crucible_metal"
+elif [ "$OS" = "Linux" ] && [ "$ARCH" = "aarch64" ] && [ -x "$METAL_CROSS_BIN" ] && command -v qemu-x86_64 >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/metal/crucible.metl" ]; then
+  run_entry "metal" "Metal-lang (--io --opt a64)" "AOT" \
+    "qemu-x86_64 '$METAL_CROSS_BIN' build '$SCRIPT_DIR/metal/crucible.metl' --io --opt --no-solver --target aarch64 -o '$TMP/crucible_metal'" \
+    "$TMP/crucible_metal" 0 -- "$TMP/crucible_metal"
+fi
+
 # 6. Swift 6.2.4 (-O, pure stdlib)
 if command -v swiftc >/dev/null 2>&1; then
   run_entry "swift" "Swift 6.2 (-O)" "AOT" \

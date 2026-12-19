@@ -1,0 +1,787 @@
+-- AIEN Crucible v1.0 - Firelang competitor (zero external libraries).
+-- Build: firec --system main < crucible.fire > crucible.o && cc crucible.o -o crucible_firelang
+
+-- State struct offsets (each slot 8 bytes):
+--   0: xtbl (65536 B)
+--   8: pow2 (65 * 8 B)
+--  16: shk (64 * 4 B)
+--  24: e2m1 (16 * 8 B)
+--  32: peq (256 * 8 B)
+--  40: pay (256 B)
+--  48: dec (16 B)
+--  56: keys (n_frames * 16 B)
+--  64: g_next (n_frames * 8 B)
+--  72: g_state (n_frames B)
+--  80: g_stk (n_frames * 8 B)
+--  88: sh_leaf (64 + n_blks * 32 B)
+--  96: blk (1024 B)
+-- 104: h_buf (32 B)
+-- 112: w_buf (256 B)
+-- 120: pad_buf (128 B)
+-- 128: root_buf (32 B)
+-- 136: m_valid
+-- 144: f_ovf
+-- 152: f_oob
+-- 160: f_tag
+-- 168: f_cyc
+-- 176: s5_gh
+-- 184: s6_xor
+-- 192: seed
+-- 200: n_frames
+-- 208: out_buf (256 B)
+
+partial def p2(st: u64, k: u64) : u64 := rtLoad(rtLoad(st + 8) + k * 8)
+
+partial def xor8(st: u64, a: u64, b: u64) : u64 :=
+  rtByte(rtLoad(st) + a * 256 + b)
+
+partial def xor32(st: u64, a: u64, b: u64) : u64 :=
+  let x := rtLoad(st);
+  let a0 := a % 256;
+  let a1 := (a / 256) % 256;
+  let a2 := (a / 65536) % 256;
+  let a3 := (a / 16777216) % 256;
+  let b0 := b % 256;
+  let b1 := (b / 256) % 256;
+  let b2 := (b / 65536) % 256;
+  let b3 := (b / 16777216) % 256;
+  rtByte(x + a0 * 256 + b0) +
+  rtByte(x + a1 * 256 + b1) * 256 +
+  rtByte(x + a2 * 256 + b2) * 65536 +
+  rtByte(x + a3 * 256 + b3) * 16777216
+
+partial def and32(st: u64, a: u64, b: u64) : u64 :=
+  let a32 := a % 4294967296;
+  let b32 := b % 4294967296;
+  (a32 + b32 - xor32(st, a32, b32)) / 2
+
+partial def or32(st: u64, a: u64, b: u64) : u64 :=
+  let a32 := a % 4294967296;
+  let b32 := b % 4294967296;
+  (a32 + b32 + xor32(st, a32, b32)) / 2
+
+partial def xor64(st: u64, a: u64, b: u64) : u64 :=
+  xor32(st, a % 4294967296, b % 4294967296) +
+  xor32(st, a / 4294967296, b / 4294967296) * 4294967296
+
+partial def and64(st: u64, a: u64, b: u64) : u64 :=
+  and32(st, a % 4294967296, b % 4294967296) +
+  and32(st, a / 4294967296, b / 4294967296) * 4294967296
+
+partial def or64(st: u64, a: u64, b: u64) : u64 :=
+  or32(st, a % 4294967296, b % 4294967296) +
+  or32(st, a / 4294967296, b / 4294967296) * 4294967296
+
+partial def bnot64(x: u64) : u64 := 18446744073709551615 - x
+
+partial def rotr32(st: u64, x: u64, k: u64) : u64 :=
+  let v := x % 4294967296;
+  let s := p2(st, k);
+  let r := p2(st, 32 - k);
+  (v / s) + (v % s) * r
+
+partial def rotl64(st: u64, x: u64, k: u64) : u64 :=
+  if k = 0 then x else (x * p2(st, k)) + (x / p2(st, 64 - k))
+
+partial def rotr64(st: u64, x: u64, k: u64) : u64 :=
+  if k = 0 then x else (x / p2(st, k)) + (x * p2(st, 64 - k))
+
+partial def clz64Loop(x: u64, c: u64) : u64 :=
+  if c = 64 then 64 else
+  if x >= 9223372036854775808 then c else clz64Loop(x * 2, c + 1)
+
+partial def clz64(x: u64) : u64 := if x = 0 then 64 else clz64Loop(x, 0)
+
+partial def ctz64Loop(x: u64, c: u64) : u64 :=
+  if x % 2 = 1 then c else ctz64Loop(x / 2, c + 1)
+
+partial def ctz64(x: u64) : u64 := if x = 0 then 64 else ctz64Loop(x, 0)
+
+partial def xorBitBuild(a: u64, b: u64, bit: u64, acc: u64) : u64 :=
+  if bit = 256 then acc else
+  let xa := (a / bit) % 2;
+  let xb := (b / bit) % 2;
+  let xr := if xa != xb then bit else 0;
+  xorBitBuild(a, b, bit * 2, acc + xr)
+
+partial def initXtblInner(xtbl: u64, a: u64, b: u64) : u64 :=
+  if b = 256 then 0 else
+  let s := rtSetByte(xtbl + a * 256 + b, xorBitBuild(a, b, 1, 0));
+  initXtblInner(xtbl, a, b + 1)
+
+partial def initXtbl(xtbl: u64, a: u64) : u64 :=
+  if a = 256 then 0 else
+  let r := initXtblInner(xtbl, a, 0);
+  initXtbl(xtbl, a + 1)
+
+partial def initPow2(buf: u64, i: u64, v: u64) : u64 :=
+  if i = 64 then rtStore(buf + 64 * 8, 0) else
+  let s := rtStore(buf + i * 8, v);
+  initPow2(buf, i + 1, v * 2)
+
+partial def setShk16(buf: u64) : u64 :=
+  let s0 := rtSetWord(buf + 0, 1116352408);
+  let s1 := rtSetWord(buf + 4, 1899447441);
+  let s2 := rtSetWord(buf + 8, 3049323471);
+  let s3 := rtSetWord(buf + 12, 3921009573);
+  let s4 := rtSetWord(buf + 16, 961987163);
+  let s5 := rtSetWord(buf + 20, 1508970993);
+  let s6 := rtSetWord(buf + 24, 2453635748);
+  let s7 := rtSetWord(buf + 28, 2870763221);
+  let s8 := rtSetWord(buf + 32, 3624381080);
+  let s9 := rtSetWord(buf + 36, 310598401);
+  let s10 := rtSetWord(buf + 40, 607225278);
+  let s11 := rtSetWord(buf + 44, 1426881987);
+  let s12 := rtSetWord(buf + 48, 1925078388);
+  let s13 := rtSetWord(buf + 52, 2162078206);
+  let s14 := rtSetWord(buf + 56, 2614888103);
+  let s15 := rtSetWord(buf + 60, 3248222580);
+  let s16 := rtSetWord(buf + 64, 3835390401);
+  let s17 := rtSetWord(buf + 68, 4022224774);
+  let s18 := rtSetWord(buf + 72, 264347078);
+  let s19 := rtSetWord(buf + 76, 604807628);
+  let s20 := rtSetWord(buf + 80, 770255983);
+  let s21 := rtSetWord(buf + 84, 1249150122);
+  let s22 := rtSetWord(buf + 88, 1555081692);
+  let s23 := rtSetWord(buf + 92, 1996064986);
+  let s24 := rtSetWord(buf + 96, 2554220882);
+  let s25 := rtSetWord(buf + 100, 2821834349);
+  let s26 := rtSetWord(buf + 104, 2952996808);
+  let s27 := rtSetWord(buf + 108, 3210313671);
+  let s28 := rtSetWord(buf + 112, 3336571891);
+  let s29 := rtSetWord(buf + 116, 3584528711);
+  let s30 := rtSetWord(buf + 120, 113926993);
+  rtSetWord(buf + 124, 338241895)
+
+partial def setShk32(buf: u64) : u64 :=
+  let s32 := rtSetWord(buf + 128, 666307205);
+  let s33 := rtSetWord(buf + 132, 773529912);
+  let s34 := rtSetWord(buf + 136, 1294757372);
+  let s35 := rtSetWord(buf + 140, 1396182291);
+  let s36 := rtSetWord(buf + 144, 1695183700);
+  let s37 := rtSetWord(buf + 148, 1986661051);
+  let s38 := rtSetWord(buf + 152, 2177026350);
+  let s39 := rtSetWord(buf + 156, 2456956037);
+  let s40 := rtSetWord(buf + 160, 2730485921);
+  let s41 := rtSetWord(buf + 164, 2820302411);
+  let s42 := rtSetWord(buf + 168, 3259730800);
+  let s43 := rtSetWord(buf + 172, 3345764771);
+  let s44 := rtSetWord(buf + 176, 3516065817);
+  let s45 := rtSetWord(buf + 180, 3600352804);
+  let s46 := rtSetWord(buf + 184, 4094571909);
+  let s47 := rtSetWord(buf + 188, 275423344);
+  let s48 := rtSetWord(buf + 192, 430227734);
+  let s49 := rtSetWord(buf + 196, 506948616);
+  let s50 := rtSetWord(buf + 200, 659060556);
+  let s51 := rtSetWord(buf + 204, 883997877);
+  let s52 := rtSetWord(buf + 208, 958139571);
+  let s53 := rtSetWord(buf + 212, 1322822218);
+  let s54 := rtSetWord(buf + 216, 1537002063);
+  let s55 := rtSetWord(buf + 220, 1747873779);
+  let s56 := rtSetWord(buf + 224, 1955562222);
+  let s57 := rtSetWord(buf + 228, 2024104815);
+  let s58 := rtSetWord(buf + 232, 2227730452);
+  let s59 := rtSetWord(buf + 236, 2361852424);
+  let s60 := rtSetWord(buf + 240, 2428436474);
+  let s61 := rtSetWord(buf + 244, 2756734187);
+  let s62 := rtSetWord(buf + 248, 3204031479);
+  rtSetWord(buf + 252, 3329325298)
+
+partial def initE2M1(buf: u64) : u64 :=
+  let s0 := rtStore(buf + 0, 0);
+  let s1 := rtStore(buf + 8, 2);
+  let s2 := rtStore(buf + 16, 4);
+  let s3 := rtStore(buf + 24, 6);
+  let s4 := rtStore(buf + 32, 8);
+  let s5 := rtStore(buf + 40, 12);
+  let s6 := rtStore(buf + 48, 16);
+  let s7 := rtStore(buf + 56, 24);
+  let s8 := rtStore(buf + 64, 0);
+  let s9 := rtStore(buf + 72, 18446744073709551614);
+  let s10 := rtStore(buf + 80, 18446744073709551612);
+  let s11 := rtStore(buf + 88, 18446744073709551610);
+  let s12 := rtStore(buf + 96, 18446744073709551608);
+  let s13 := rtStore(buf + 104, 18446744073709551604);
+  let s14 := rtStore(buf + 112, 18446744073709551600);
+  rtStore(buf + 120, 18446744073709551592)
+
+partial def sm64Mix(st: u64, z0: u64) : u64 :=
+  let z1 := xor64(st, z0, z0 / 1073741824) * 13787848793156543929;
+  let z2 := xor64(st, z1, z1 / 134217728) * 10723151780598845931;
+  xor64(st, z2, z2 / 2147483648)
+
+partial def initPeq(st: u64, i: u64, seed: u64) : u64 :=
+  if i = 256 then seed else
+  let ns := seed + 11400714819323198485;
+  let s := rtStore(rtLoad(st + 32) + i * 8, sm64Mix(st, ns));
+  initPeq(st, i + 1, ns)
+
+partial def getBe32(p: u64) : u64 :=
+  rtByte(p) * 16777216 + rtByte(p + 1) * 65536 + rtByte(p + 2) * 256 + rtByte(p + 3)
+
+partial def putBe32(p: u64, v: u64) : u64 :=
+  let s0 := rtSetByte(p, (v / 16777216) % 256);
+  let s1 := rtSetByte(p + 1, (v / 65536) % 256);
+  let s2 := rtSetByte(p + 2, (v / 256) % 256);
+  rtSetByte(p + 3, v % 256)
+
+partial def putBe64(p: u64, v: u64) : u64 :=
+  let s0 := putBe32(p, v / 4294967296);
+  putBe32(p + 4, v % 4294967296)
+
+partial def shaLoadW(w: u64, blk: u64, i: u64) : u64 :=
+  if i = 16 then 0 else
+  let s := rtSetWord(w + i * 4, getBe32(blk + i * 4));
+  shaLoadW(w, blk, i + 1)
+
+partial def shaExpandW(st: u64, w: u64, i: u64) : u64 :=
+  if i = 64 then 0 else
+  let w15 := rtWord(w + (i - 15) * 4);
+  let s0 := xor32(st, xor32(st, rotr32(st, w15, 7), rotr32(st, w15, 18)), w15 / 8);
+  let w2 := rtWord(w + (i - 2) * 4);
+  let s1 := xor32(st, xor32(st, rotr32(st, w2, 17), rotr32(st, w2, 19)), w2 / 1024);
+  let val := (rtWord(w + (i - 16) * 4) + s0 + rtWord(w + (i - 7) * 4) + s1) % 4294967296;
+  let s := rtSetWord(w + i * 4, val);
+  shaExpandW(st, w, i + 1)
+
+partial def shaRound(st: u64, h: u64, w: u64, shk: u64, i: u64, reg: u64) : u64 :=
+  if i = 64 then
+    let s0 := rtSetWord(h + 0, (rtWord(h + 0) + rtWord(reg + 0)) % 4294967296);
+    let s1 := rtSetWord(h + 4, (rtWord(h + 4) + rtWord(reg + 4)) % 4294967296);
+    let s2 := rtSetWord(h + 8, (rtWord(h + 8) + rtWord(reg + 8)) % 4294967296);
+    let s3 := rtSetWord(h + 12, (rtWord(h + 12) + rtWord(reg + 12)) % 4294967296);
+    let s4 := rtSetWord(h + 16, (rtWord(h + 16) + rtWord(reg + 16)) % 4294967296);
+    let s5 := rtSetWord(h + 20, (rtWord(h + 20) + rtWord(reg + 20)) % 4294967296);
+    let s6 := rtSetWord(h + 24, (rtWord(h + 24) + rtWord(reg + 24)) % 4294967296);
+    rtSetWord(h + 28, (rtWord(h + 28) + rtWord(reg + 28)) % 4294967296)
+  else
+    let a := rtWord(reg + 0);
+    let b := rtWord(reg + 4);
+    let c := rtWord(reg + 8);
+    let d := rtWord(reg + 12);
+    let e := rtWord(reg + 16);
+    let f := rtWord(reg + 20);
+    let g := rtWord(reg + 24);
+    let hv := rtWord(reg + 28);
+    let s1 := xor32(st, xor32(st, rotr32(st, e, 6), rotr32(st, e, 11)), rotr32(st, e, 25));
+    let ne := 4294967295 - e;
+    let ch := xor32(st, and32(st, e, f), and32(st, ne, g));
+    let t1 := (hv + s1 + ch + rtWord(shk + i * 4) + rtWord(w + i * 4)) % 4294967296;
+    let s0 := xor32(st, xor32(st, rotr32(st, a, 2), rotr32(st, a, 13)), rotr32(st, a, 22));
+    let maj := xor32(st, xor32(st, and32(st, a, b), and32(st, a, c)), and32(st, b, c));
+    let t2 := (s0 + maj) % 4294967296;
+    let u0 := rtSetWord(reg + 0, (t1 + t2) % 4294967296);
+    let u1 := rtSetWord(reg + 4, a);
+    let u2 := rtSetWord(reg + 8, b);
+    let u3 := rtSetWord(reg + 12, c);
+    let u4 := rtSetWord(reg + 16, (d + t1) % 4294967296);
+    let u5 := rtSetWord(reg + 20, e);
+    let u6 := rtSetWord(reg + 24, f);
+    let u7 := rtSetWord(reg + 28, g);
+    shaRound(st, h, w, shk, i + 1, reg)
+
+partial def shaCompress(st: u64, blk: u64) : u64 :=
+  let h := rtLoad(st + 104);
+  let w := rtLoad(st + 112);
+  let shk := rtLoad(st + 16);
+  let reg := st + 256;
+  let l0 := shaLoadW(w, blk, 0);
+  let l1 := shaExpandW(st, w, 16);
+  let c0 := rtSetWord(reg + 0, rtWord(h + 0));
+  let c1 := rtSetWord(reg + 4, rtWord(h + 4));
+  let c2 := rtSetWord(reg + 8, rtWord(h + 8));
+  let c3 := rtSetWord(reg + 12, rtWord(h + 12));
+  let c4 := rtSetWord(reg + 16, rtWord(h + 16));
+  let c5 := rtSetWord(reg + 20, rtWord(h + 20));
+  let c6 := rtSetWord(reg + 24, rtWord(h + 24));
+  let c7 := rtSetWord(reg + 28, rtWord(h + 28));
+  shaRound(st, h, w, shk, 0, reg)
+
+partial def shaFullLoop(st: u64, data: u64, i: u64, full: u64) : u64 :=
+  if i = full then 0 else
+  let c := shaCompress(st, data + i * 64);
+  shaFullLoop(st, data, i + 1, full)
+
+partial def zeroBytes(p: u64, i: u64, n: u64) : u64 :=
+  if i = n then 0 else
+  let s := rtSetByte(p + i, 0);
+  zeroBytes(p, i + 1, n)
+
+partial def copyBytes(dst: u64, src: u64, i: u64, n: u64) : u64 :=
+  if i = n then 0 else
+  let s := rtSetByte(dst + i, rtByte(src + i));
+  copyBytes(dst, src, i + 1, n)
+
+partial def shaWriteOut(h: u64, out: u64, i: u64) : u64 :=
+  if i = 8 then 0 else
+  let s := putBe32(out + i * 4, rtWord(h + i * 4));
+  shaWriteOut(h, out, i + 1)
+
+partial def sha256Bytes(st: u64, data: u64, n: u64, out: u64) : u64 :=
+  let h := rtLoad(st + 104);
+  let pad := rtLoad(st + 120);
+  let s0 := rtSetWord(h + 0, 1779033703);
+  let s1 := rtSetWord(h + 4, 3144134277);
+  let s2 := rtSetWord(h + 8, 1013904242);
+  let s3 := rtSetWord(h + 12, 2773480762);
+  let s4 := rtSetWord(h + 16, 1359893119);
+  let s5 := rtSetWord(h + 20, 2600822924);
+  let s6 := rtSetWord(h + 24, 528734635);
+  let s7 := rtSetWord(h + 28, 1541459225);
+  let full := n / 64;
+  let fl := shaFullLoop(st, data, 0, full);
+  let zp := zeroBytes(pad, 0, 128);
+  let rem := n % 64;
+  let cp := if rem > 0 then copyBytes(pad, data + full * 64, 0, rem) else 0;
+  let mark := rtSetByte(pad + rem, 128);
+  let blks := if rem >= 56 then 2 else 1;
+  let lp := blks * 64 - 8;
+  let pb := putBe64(pad + lp, n * 8);
+  let c0 := shaCompress(st, pad);
+  let c1 := if blks = 2 then shaCompress(st, pad + 64) else 0;
+  shaWriteOut(h, out, 0)
+
+partial def getBits(st: u64, pay: u64, bp: u64, nb: u64) : u64 :=
+  let bi := bp / 8;
+  let sh := bp % 8;
+  let v := rtByte(pay + bi) + rtByte(pay + bi + 1) * 256 + rtByte(pay + bi + 2) * 65536;
+  (v / p2(st, sh)) % p2(st, nb)
+
+partial def fillPay(st: u64, pay: u64, wi: u64, seed: u64) : u64 :=
+  if wi = 31 then seed else
+  let ns := seed + 11400714819323198485;
+  let s := rtStore(pay + wi * 8, sm64Mix(st, ns));
+  fillPay(st, pay, wi + 1, ns)
+
+partial def ransRenorm(pay: u64, hoff: u64, rend: u64, rans: u64, rpos: u64, outRposPtr: u64) : u64 :=
+  if rans >= 65536 then
+    let s := rtStore(outRposPtr, rpos);
+    rans
+  else
+    let nr := if rpos >= rend then hoff else rpos;
+    let nrans := rans * 256 + rtByte(pay + nr);
+    ransRenorm(pay, hoff, rend, nrans, nr + 1, outRposPtr)
+
+partial def stage1Loop(st: u64, hoff: u64, rend: u64, i: u64, bp: u64, rans: u64, rpos: u64, s1: u64) : u64 :=
+  if i = 16 then s1 else
+  let pay := rtLoad(st + 40);
+  let dec := rtLoad(st + 48);
+  let flg := getBits(st, pay, bp, 1);
+  let nib := getBits(st, pay, bp + 1, 4);
+  let q := ctz64(or32(st, nib, 16));
+  let r4 := getBits(st, pay, bp + 5, 4);
+  let rice := q * 16 + r4;
+  let rlow := rans % 4096;
+  let sym := rlow / 256;
+  let rans0 := 256 * (rans / 4096) + (rlow - sym * 256);
+  let rposBox := rtLoad(st + 208);
+  let rans1 := ransRenorm(pay, hoff, rend, rans0, rpos, rposBox);
+  let nrpos := rtLoad(rposBox);
+  let db := xor32(st, xor32(st, rice, sym * 16), flg * 90) % 256;
+  let sd := rtSetByte(dec + i, db);
+  let ns1 := xor64(st, xor64(st, s1 * 1315423911, db), rans1 % 256);
+  stage1Loop(st, hoff, rend, i + 1, bp + 9, rans1, nrpos, ns1)
+
+partial def stage3Loop(st: u64, p: u64, rend: u64, pv: u64, mv: u64, sc: u64, cls: u64) : u64 :=
+  if p = rend then
+    xor64(st, xor64(st, xor64(st, pv, mv), sc * 11400714819323198485), cls)
+  else
+    let pay := rtLoad(st + 40);
+    let peq := rtLoad(st + 32);
+    let b := rtByte(pay + p);
+    let eqv := rtLoad(peq + b * 8);
+    let xv := or64(st, eqv, mv);
+    let xh := or64(st, xor64(st, and64(st, eqv, pv) + pv, pv), eqv);
+    let ph := or64(st, mv, bnot64(or64(st, xh, pv)));
+    let mh := and64(st, pv, xh);
+    let nsc := if ph >= 9223372036854775808 then sc + 1 else if mh >= 9223372036854775808 then sc - 1 else sc;
+    let ph2 := (ph * 2) + 1;
+    let mh2 := mh * 2;
+    let npv := or64(st, mh2, bnot64(or64(st, xv, ph2)));
+    let nmv := and64(st, ph2, xv);
+    let ncls := xor64(st, xor64(st, xor64(st, cls * 32, cls), b), b / 16);
+    stage3Loop(st, p + 1, rend, npv, nmv, nsc, ncls)
+
+partial def stage4Dot(st: u64, pay: u64, dec: u64, e2m1: u64, base: u64, shiftPow: u64, i: u64, dot: u64) : u64 :=
+  if i = 16 then dot else
+  let pb := rtByte(pay + base + i);
+  let j0 := i * 2;
+  let j1 := j0 + 1;
+  let a0 := xor32(st, rtByte(dec + (j0 % 16)), (j0 * 17) % 256) - 128;
+  let a1 := xor32(st, rtByte(dec + (j1 % 16)), (j1 * 17) % 256) - 128;
+  let e0 := rtLoad(e2m1 + (pb % 16) * 8) * shiftPow;
+  let e1 := rtLoad(e2m1 + (pb / 16) * 8) * shiftPow;
+  stage4Dot(st, pay, dec, e2m1, base, shiftPow, i + 1, dot + e0 * a0 + e1 * a1)
+
+partial def stage4Symp(k: u64, qv: u64, pv4: u64, dotMask: u64, dot: u64, st: u64) : u64 :=
+  if k = 4 then
+    xor64(st, xor64(st, dot, qv * 13787848793156543929), pv4 * 10723151780598845931)
+  else
+    let npv := pv4 - (qv / 4);
+    let nqv := qv + (npv / 2) + dotMask;
+    stage4Symp(k + 1, nqv, npv, dotMask, dot, st)
+
+partial def frameLoop(st: u64, f: u64, n_frames: u64, seed: u64, m_valid: u64, f_ovf: u64, f_oob: u64, f_tag: u64) : u64 :=
+  if f = n_frames then
+    let s0 := rtStore(st + 136, m_valid);
+    let s1 := rtStore(st + 144, f_ovf);
+    let s2 := rtStore(st + 152, f_oob);
+    rtStore(st + 160, f_tag)
+  else
+    let seed0 := seed + 11400714819323198485;
+    let w0 := sm64Mix(st, seed0);
+    let pay := rtLoad(st + 40);
+    let dec := rtLoad(st + 48);
+    let nseed := fillPay(st, pay, 0, seed0);
+    let f17 := f % 17 = 3;
+    let f19 := f % 19 = 5;
+    let f23 := f % 23 = 7;
+    let hdr_off := if f17 then 18446744073709551608 else if f19 then 200 else w0 % 16;
+    let hdr_len := if f17 then 24 else if f19 then 80 else 64 + ((w0 / 16) % 128);
+    let hdr_tag := if f17 then 1 else if f19 then 2 else if f23 then 4 + (f % 4) else (w0 / 4096) % 4;
+    if hdr_off > 18446744073709551615 - hdr_len then
+      frameLoop(st, f + 1, n_frames, nseed, m_valid, f_ovf + 1, f_oob, f_tag)
+    else
+      let hdr_end := hdr_off + hdr_len;
+      if hdr_end > 248 then
+        frameLoop(st, f + 1, n_frames, nseed, m_valid, f_ovf, f_oob + 1, f_tag)
+      else if hdr_tag >= 4 then
+        frameLoop(st, f + 1, n_frames, nseed, m_valid, f_ovf, f_oob, f_tag + 1)
+      else
+        let bp := hdr_off * 8 + (f % 8);
+        let rans0 := 65536 + rtByte(pay + hdr_off) + rtByte(pay + hdr_off + 1) * 256;
+        let s1 := stage1Loop(st, hdr_off, hdr_end, 0, bp, rans0, hdr_off + 2, hdr_tag);
+        let s3 := stage3Loop(st, hdr_off, hdr_end, 18446744073709551615, 0, 64, 0);
+        let shiftPow := p2(st, rtByte(pay + hdr_off) % 8);
+        let dot := stage4Dot(st, pay, dec, rtLoad(st + 24), hdr_off + 2, shiftPow, 0, 0);
+        let qv := xor64(st, dot, s1) % 65536;
+        let pv4 := xor64(st, s3, hdr_len) % 65536;
+        let s4 := stage4Symp(0, qv, pv4, dot % 64, dot, st);
+        let keys := rtLoad(st + 56);
+        let k0 := xor64(st, s1, s3);
+        let k1 := xor64(st, s4, (f * 4294967296) + hdr_len);
+        let sk0 := rtStore(keys + m_valid * 16, k0);
+        let sk1 := rtStore(keys + m_valid * 16 + 8, k1);
+        frameLoop(st, f + 1, n_frames, nseed, m_valid + 1, f_ovf, f_oob, f_tag)
+
+partial def buildGnext(st: u64, keys: u64, g_next: u64, k: u64, m_valid: u64) : u64 :=
+  if k = m_valid then 0 else
+  let k0 := rtLoad(keys + k * 16);
+  let k1 := rtLoad(keys + k * 16 + 8);
+  let s := rtStore(g_next + k * 8, xor64(st, k0, k1) % m_valid);
+  buildGnext(st, keys, g_next, k + 1, m_valid)
+
+partial def walkChain(g_next: u64, g_state: u64, g_stk: u64, cur: u64, top: u64, outCurPtr: u64) : u64 :=
+  if rtByte(g_state + cur) != 0 then
+    let s := rtStore(outCurPtr, cur);
+    top
+  else
+    let s0 := rtSetByte(g_state + cur, 1);
+    let s1 := rtStore(g_stk + top * 8, cur);
+    walkChain(g_next, g_state, g_stk, rtLoad(g_next + cur * 8), top + 1, outCurPtr)
+
+partial def walkCycle(g_next: u64, cur: u64, cnode: u64, clen: u64, s5_gh: u64, outGhPtr: u64) : u64 :=
+  let nclen := clen + 1;
+  let ngh := s5_gh + cnode * 11400714819323198485;
+  let next := rtLoad(g_next + cnode * 8);
+  if next = cur then
+    let s := rtStore(outGhPtr, ngh);
+    nclen
+  else
+    walkCycle(g_next, cur, next, nclen, ngh, outGhPtr)
+
+partial def markDone(g_state: u64, g_stk: u64, i: u64, top: u64) : u64 :=
+  if i = top then 0 else
+  let s := rtSetByte(g_state + rtLoad(g_stk + i * 8), 2);
+  markDone(g_state, g_stk, i + 1, top)
+
+partial def cycleLoop2(st: u64, g_next: u64, g_state: u64, g_stk: u64, u: u64, m_valid: u64, f_cyc: u64, s5_gh: u64) : u64 :=
+  if u = m_valid then
+    let s0 := rtStore(st + 168, f_cyc);
+    rtStore(st + 176, s5_gh)
+  else if rtByte(g_state + u) != 0 then
+    cycleLoop2(st, g_next, g_state, g_stk, u + 1, m_valid, f_cyc, s5_gh)
+  else
+    let box := rtLoad(st + 208);
+    let top := walkChain(g_next, g_state, g_stk, u, 0, box);
+    let cur := rtLoad(box);
+    let inCyc := rtByte(g_state + cur) = 1;
+    let ghBox := box + 8;
+    let clen := if inCyc then walkCycle(g_next, cur, cur, 0, s5_gh, ghBox) else 0;
+    let ngh := if inCyc then rtLoad(ghBox) else s5_gh;
+    let md := markDone(g_state, g_stk, 0, top);
+    cycleLoop2(st, g_next, g_state, g_stk, u + 1, m_valid, f_cyc + clen, ngh)
+
+partial def keyLt(a0: u64, a1: u64, b0: u64, b1: u64) : bool :=
+  (a0 < b0) || (a0 = b0 && a1 < b1)
+
+partial def swapKeys(keys: u64, i: u64, j: u64) : u64 :=
+  let a0 := rtLoad(keys + i * 16);
+  let a1 := rtLoad(keys + i * 16 + 8);
+  let s0 := rtStore(keys + i * 16, rtLoad(keys + j * 16));
+  let s1 := rtStore(keys + i * 16 + 8, rtLoad(keys + j * 16 + 8));
+  let s2 := rtStore(keys + j * 16, a0);
+  rtStore(keys + j * 16 + 8, a1)
+
+partial def siftDown(keys: u64, root: u64, endIdx: u64) : u64 :=
+  let child := root * 2 + 1;
+  if child >= endIdx then 0 else
+  let right := child + 1;
+  let best := if right < endIdx && keyLt(rtLoad(keys + child * 16), rtLoad(keys + child * 16 + 8), rtLoad(keys + right * 16), rtLoad(keys + right * 16 + 8)) then right else child;
+  if keyLt(rtLoad(keys + root * 16), rtLoad(keys + root * 16 + 8), rtLoad(keys + best * 16), rtLoad(keys + best * 16 + 8)) then
+    let sw := swapKeys(keys, root, best);
+    siftDown(keys, best, endIdx)
+  else 0
+
+partial def heapifyLoop(keys: u64, i: u64, n: u64) : u64 :=
+  let sf := siftDown(keys, i, n);
+  if i = 0 then 0 else heapifyLoop(keys, i - 1, n)
+
+partial def heapSortPop(keys: u64, endIdx: u64) : u64 :=
+  if endIdx <= 1 then 0 else
+  let nend := endIdx - 1;
+  let sw := swapKeys(keys, 0, nend);
+  let sf := siftDown(keys, 0, nend);
+  heapSortPop(keys, nend)
+
+partial def sortKeys(keys: u64, n: u64) : u64 :=
+  if n <= 1 then 0 else
+  let h := heapifyLoop(keys, n / 2 - 1, n);
+  heapSortPop(keys, n)
+
+partial def vmFillOp(st: u64, op: u64, im: u64, kh: u64, kl: u64, x: u64, i: u64) : u64 :=
+  if i = 8 then rtSetByte(op + 15, 15) else
+  let d0 := p2(st, i * 8);
+  let d1 := p2(st, i * 4);
+  let s0 := rtSetByte(op + i, (kh / d0) % 16);
+  let s1 := rtSetByte(op + i + 8, (kl / d0) % 16);
+  let iv := (x / d1) % 256;
+  let s2 := rtStore(im + i * 8, iv);
+  let s3 := rtStore(im + (i + 8) * 8, iv);
+  vmFillOp(st, op, im, kh, kl, x, i + 1)
+
+partial def vmExec(st: u64, op: u64, im: u64, step: u64, ip: u64, r: u64) : u64 :=
+  let r0 := rtLoad(r + 0);
+  let r1 := rtLoad(r + 8);
+  let r2 := rtLoad(r + 16);
+  let r3 := rtLoad(r + 24);
+  let r4 := rtLoad(r + 32);
+  let r5 := rtLoad(r + 40);
+  let r6 := rtLoad(r + 48);
+  let r7 := rtLoad(r + 56);
+  if step = 64 then
+    xor64(st, xor64(st, xor64(st, xor64(st, xor64(st, xor64(st, xor64(st, r0, r1), r2), r3), r4), r5), r6), r7)
+  else
+    let idx := ip % 16;
+    let o := rtByte(op + idx);
+    let imm := rtLoad(im + idx * 8);
+    if o = 0 then let s := rtStore(r + 0, r0 + r1 + imm); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 1 then let s := rtStore(r + 8, xor64(st, r1 - r2, imm)); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 2 then let s := rtStore(r + 16, rotl64(st, xor64(st, r2, r3), (imm % 32) + 1)); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 3 then let s := rtStore(r + 24, rotr64(st, r3 + r4, (imm % 32) + 1)); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 4 then let s := rtStore(r + 32, r4 * or64(st, r5, 1)); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 5 then let s := rtStore(r + 40, xor64(st, r5, r6 / p2(st, imm % 8)) + imm); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 6 then let s := rtStore(r + 48, r6 + (r7 % 65536) + imm); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 7 then let s := rtStore(r + 56, xor64(st, r7, r0) + clz64(or64(st, r1, 1))); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 8 then let s := rtStore(r + 0, xor64(st, r0, r4) + ctz64(or64(st, r2, 1))); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 9 then let s := rtStore(r + 8, r1 + xor64(st, r3, r6)); vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 10 then
+      let s0 := rtStore(r + 0, r2);
+      let s1 := rtStore(r + 16, r4);
+      let s2 := rtStore(r + 32, r6);
+      let s3 := rtStore(r + 48, xor64(st, r0, imm));
+      vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 11 then
+      let s0 := rtStore(r + 8, r3);
+      let s1 := rtStore(r + 24, r5);
+      let s2 := rtStore(r + 40, r7);
+      let s3 := rtStore(r + 56, r1 + imm);
+      vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 12 then
+      let nr2 := if r0 < r1 then r2 + imm else xor64(st, r2, imm);
+      let s := rtStore(r + 16, nr2);
+      vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 13 then
+      let nr3 := xor64(st, r3, r3 / 131072) * 13787848793156543929;
+      let s := rtStore(r + 24, nr3);
+      vmExec(st, op, im, step + 1, ip + 1, r)
+    else if o = 14 then
+      let nip := if (r0 % 4) != 0 then (ip + 1 + (imm % 4)) % 16 else (ip + 1) % 16;
+      vmExec(st, op, im, step + 1, nip, r)
+    else
+      xor64(st, xor64(st, xor64(st, xor64(st, xor64(st, xor64(st, xor64(st, r0, r1), r2), r3), r4), r5), r6), r7)
+
+partial def runVm16(st: u64, kh: u64, kl: u64) : u64 :=
+  let scratch := rtLoad(st + 208);
+  let op := scratch;
+  let im := scratch + 16;
+  let x := xor64(st, kh, kl);
+  let f := vmFillOp(st, op, im, kh, kl, x, 0);
+  let r := st + 256;
+  let r0 := kh;
+  let r1 := kl;
+  let r2 := xor64(st, r0, 2 * 11400714819323198485);
+  let r3 := xor64(st, r1, 3 * 11400714819323198485);
+  let r4 := xor64(st, r2, 4 * 11400714819323198485);
+  let r5 := xor64(st, r3, 5 * 11400714819323198485);
+  let r6 := xor64(st, r4, 6 * 11400714819323198485);
+  let r7 := xor64(st, r5, 7 * 11400714819323198485);
+  let sr0 := rtStore(r + 0, r0);
+  let sr1 := rtStore(r + 8, r1);
+  let sr2 := rtStore(r + 16, r2);
+  let sr3 := rtStore(r + 24, r3);
+  let sr4 := rtStore(r + 32, r4);
+  let sr5 := rtStore(r + 40, r5);
+  let sr6 := rtStore(r + 48, r6);
+  let sr7 := rtStore(r + 56, r7);
+  vmExec(st, op, im, 0, 0, r)
+
+partial def vmLoop(st: u64, keys: u64, k: u64, m_valid: u64, s6_xor: u64) : u64 :=
+  if k = m_valid then rtStore(st + 184, s6_xor) else
+  let k0 := rtLoad(keys + k * 16);
+  let k1 := rtLoad(keys + k * 16 + 8);
+  let vo := runVm16(st, k0, k1);
+  let sk := rtStore(keys + k * 16 + 8, xor64(st, k1, vo));
+  vmLoop(st, keys, k + 1, m_valid, xor64(st, s6_xor, vo))
+
+partial def fillBlk(blk: u64, keys: u64, base: u64, m_valid: u64, j: u64) : u64 :=
+  if j = 64 then 0 else
+  let idx := base + j;
+  let s := if idx < m_valid then
+    let s0 := rtStore(blk + j * 16, rtLoad(keys + idx * 16));
+    rtStore(blk + j * 16 + 8, rtLoad(keys + idx * 16 + 8))
+  else
+    let s0 := rtStore(blk + j * 16, 0);
+    rtStore(blk + j * 16 + 8, 0);
+  fillBlk(blk, keys, base, m_valid, j + 1)
+
+partial def merkleLoop(st: u64, keys: u64, sh_leaf: u64, blk: u64, m_valid: u64, b: u64, n_blks: u64) : u64 :=
+  if b = n_blks then 0 else
+  let fb := fillBlk(blk, keys, b * 64, m_valid, 0);
+  let hs := sha256Bytes(st, blk, 1024, sh_leaf + 64 + b * 32);
+  merkleLoop(st, keys, sh_leaf, blk, m_valid, b + 1, n_blks)
+
+partial def parseU64(p: u64, acc: u64) : u64 :=
+  let c := rtByte(p);
+  if c < 48 || c > 57 then acc else parseU64(p + 1, acc * 10 + (c - 48))
+
+partial def emitByte(buf: u64, pos: u64, ch: u64) : u64 :=
+  let s := rtSetByte(buf + pos, ch);
+  pos + 1
+
+partial def emitU64Rec(buf: u64, pos: u64, v: u64) : u64 :=
+  let npos := if v >= 10 then emitU64Rec(buf, pos, v / 10) else pos;
+  emitByte(buf, npos, 48 + (v % 10))
+
+partial def emitStr(buf: u64, pos: u64, s: u64, i: u64, n: u64) : u64 :=
+  if i = n then pos else
+  let w := rtSetByte(buf + pos, rtByte(s + i));
+  emitStr(buf, pos + 1, s, i + 1, n)
+
+partial def emitHexByte(buf: u64, pos: u64, b: u64) : u64 :=
+  let hi := b / 16;
+  let lo := b % 16;
+  let c0 := if hi < 10 then 48 + hi else 87 + hi;
+  let c1 := if lo < 10 then 48 + lo else 87 + lo;
+  let s0 := rtSetByte(buf + pos, c0);
+  let s1 := rtSetByte(buf + pos + 1, c1);
+  pos + 2
+
+partial def emitHex(buf: u64, pos: u64, root: u64, i: u64) : u64 :=
+  if i = 32 then pos else
+  let npos := emitHexByte(buf, pos, rtByte(root + i));
+  emitHex(buf, npos, root, i + 1)
+
+partial def main(argc: u64, argv: u64) : u64 :=
+  let n_frames := if argc > 1 then parseU64(rtLoad(argv + 8), 0) else 262144;
+  let st := sys_malloc(512);
+  let xtbl := sys_malloc(65536);
+  let pow2 := sys_malloc(520);
+  let shk := sys_malloc(256);
+  let e2m1 := sys_malloc(128);
+  let peq := sys_malloc(2048);
+  let pay := sys_malloc(256);
+  let dec := sys_malloc(16);
+  let kf := if n_frames > 0 then n_frames else 1;
+  let keys := sys_malloc(kf * 16);
+  let g_next := sys_malloc(kf * 8);
+  let g_state := sys_malloc(kf);
+  let g_stk := sys_malloc(kf * 8);
+  let n_blks := (n_frames + 63) / 64;
+  let sh_leaf := sys_malloc(64 + n_blks * 32 + 32);
+  let blk := sys_malloc(1024);
+  let h_buf := sys_malloc(32);
+  let w_buf := sys_malloc(256);
+  let pad_buf := sys_malloc(128);
+  let root_buf := sys_malloc(32);
+  let out_buf := sys_malloc(256);
+  let a0 := rtStore(st + 0, xtbl);
+  let a1 := rtStore(st + 8, pow2);
+  let a2 := rtStore(st + 16, shk);
+  let a3 := rtStore(st + 24, e2m1);
+  let a4 := rtStore(st + 32, peq);
+  let a5 := rtStore(st + 40, pay);
+  let a6 := rtStore(st + 48, dec);
+  let a7 := rtStore(st + 56, keys);
+  let a8 := rtStore(st + 64, g_next);
+  let a9 := rtStore(st + 72, g_state);
+  let a10 := rtStore(st + 80, g_stk);
+  let a11 := rtStore(st + 88, sh_leaf);
+  let a12 := rtStore(st + 96, blk);
+  let a13 := rtStore(st + 104, h_buf);
+  let a14 := rtStore(st + 112, w_buf);
+  let a15 := rtStore(st + 120, pad_buf);
+  let a16 := rtStore(st + 128, root_buf);
+  let a17 := rtStore(st + 200, n_frames);
+  let a18 := rtStore(st + 208, out_buf);
+  let i0 := initXtbl(xtbl, 0);
+  let i1 := initPow2(pow2, 0, 1);
+  let i2 := setShk16(shk);
+  let i3 := setShk32(shk);
+  let i4 := initE2M1(e2m1);
+  let seed1 := initPeq(st, 0, 4704367488204428611);
+  let fl := frameLoop(st, 0, n_frames, seed1, 0, 0, 0, 0);
+  let m_valid := rtLoad(st + 136);
+  let s5 := if m_valid > 0 then
+    let zg := zeroBytes(g_state, 0, m_valid);
+    let bg := buildGnext(st, keys, g_next, 0, m_valid);
+    let cl := cycleLoop2(st, g_next, g_state, g_stk, 0, m_valid, 0, 0);
+    sortKeys(keys, m_valid)
+  else
+    let z0 := rtStore(st + 168, 0);
+    rtStore(st + 176, 0);
+  let vl := vmLoop(st, keys, 0, m_valid, 0);
+  let f_ovf := rtLoad(st + 144);
+  let f_oob := rtLoad(st + 152);
+  let f_tag := rtLoad(st + 160);
+  let f_cyc := rtLoad(st + 168);
+  let s5_gh := rtLoad(st + 176);
+  let s6_xor := rtLoad(st + 184);
+  let w0 := rtStore(sh_leaf + 0, n_frames);
+  let w1 := rtStore(sh_leaf + 8, m_valid);
+  let w2 := rtStore(sh_leaf + 16, f_ovf);
+  let w3 := rtStore(sh_leaf + 24, f_oob);
+  let w4 := rtStore(sh_leaf + 32, f_tag);
+  let w5 := rtStore(sh_leaf + 40, f_cyc);
+  let w6 := rtStore(sh_leaf + 48, s5_gh);
+  let w7 := rtStore(sh_leaf + 56, s6_xor);
+  let mn_blks := (m_valid + 63) / 64;
+  let ml := merkleLoop(st, keys, sh_leaf, blk, m_valid, 0, mn_blks);
+  let hr := sha256Bytes(st, sh_leaf, 64 + mn_blks * 32, root_buf);
+  let p0 := emitStr(out_buf, 0, "AIEN_CRUCIBLE v1 n=", 0, 19);
+  let p1 := emitU64Rec(out_buf, p0, n_frames);
+  let p2s := emitStr(out_buf, p1, " valid=", 0, 7);
+  let p3 := emitU64Rec(out_buf, p2s, m_valid);
+  let p4 := emitStr(out_buf, p3, " ovf=", 0, 5);
+  let p5 := emitU64Rec(out_buf, p4, f_ovf);
+  let p6 := emitStr(out_buf, p5, " oob=", 0, 5);
+  let p7 := emitU64Rec(out_buf, p6, f_oob);
+  let p8 := emitStr(out_buf, p7, " tag=", 0, 5);
+  let p9 := emitU64Rec(out_buf, p8, f_tag);
+  let p10 := emitStr(out_buf, p9, " cyc=", 0, 5);
+  let p11 := emitU64Rec(out_buf, p10, f_cyc);
+  let p12 := emitStr(out_buf, p11, " root=", 0, 6);
+  let p13 := emitHex(out_buf, p12, root_buf, 0);
+  let p14 := emitByte(out_buf, p13, 10);
+  let wr := sys_write(1, out_buf, p14);
+  0
