@@ -1,0 +1,150 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/moe/rev_feistel.om: Pure Seeded OM-2 exact integer OM4 reversible Feistel layers.
+note Implements:
+note   1. Exact integer OM4 Feistel coupling & forward/inverse residual layers (0 ULP drift across 1,024 steps).
+note   2. Vector (d_half) reversible Feistel forward & backward layers.
+note   3. Explicit 4/3 backward recompute FLOP accounting (1 fwd + 1 recompute + 2 bwd = 4 vs 3 standard).
+note   4. Simulated BF16 rounding helper for drift negative-control checks.
+
+const FG_FEISTEL_OK ulong 0
+const FG_FEISTEL_ERR_DIM ulong 1
+const FG_FEISTEL_ERR_STEPS ulong 2
+
+const FG_FEISTEL_MOD long 251
+const FG_FEISTEL_BIAS long 125
+const FG_FEISTEL_DEFAULT_STEPS ulong 1024
+
+note Exact integer OM4 Feistel coupling function: (abs(a * k + step) % 251) - 125.
+fn fg_feistel_coupling a long k long step ulong to long
+  v = add mul a k long step
+  if lt v 0
+    v = neg v
+  end
+  ret sub rem v FG_FEISTEL_MOD FG_FEISTEL_BIAS
+end
+
+note Single forward Feistel step on 2-element pair [x1, x2].
+fn fg_feistel_fwd_step_pair pair edit long * k1 long k2 long step ulong to void
+  x1 = get pair 0
+  x2 = get pair 1
+  x1 = add x1 fg_feistel_coupling x2 k1 step
+  x2 = add x2 fg_feistel_coupling x1 k2 step
+  put pair 0 x1
+  put pair 1 x2
+end
+
+note Single inverse Feistel step on 2-element pair [x1, x2].
+fn fg_feistel_bwd_step_pair pair edit long * k1 long k2 long step ulong to void
+  x1 = get pair 0
+  x2 = get pair 1
+  x2 = sub x2 fg_feistel_coupling x1 k2 step
+  x1 = sub x1 fg_feistel_coupling x2 k1 step
+  put pair 0 x1
+  put pair 1 x2
+end
+
+note Run n_steps forward Feistel steps on 2-element pair [x1, x2] (e.g. n_steps=1024).
+fn fg_feistel_fwd_pair pair edit long * k1 long k2 long n_steps ulong to ulong
+  if lt len pair 2
+    ret FG_FEISTEL_ERR_DIM
+  end
+  s = ulong 0
+  while lt s n_steps bound 1048576
+    fg_feistel_fwd_step_pair pair k1 k2 s
+    s = add s 1
+  end
+  ret FG_FEISTEL_OK
+end
+
+note Run n_steps exact inverse Feistel steps on 2-element pair [x1, x2] (0 ULP drift).
+fn fg_feistel_bwd_pair pair edit long * k1 long k2 long n_steps ulong to ulong
+  if lt len pair 2
+    ret FG_FEISTEL_ERR_DIM
+  end
+  s = n_steps
+  while gt s 0 bound 1048576
+    s = sub s 1
+    fg_feistel_bwd_step_pair pair k1 k2 s
+  end
+  ret FG_FEISTEL_OK
+end
+
+note Single forward Feistel step on split hidden vectors x1[0..d-1], x2[0..d-1].
+note cfg[0] = step (ulong cast to long), cfg[1] = k1, cfg[2] = k2.
+fn fg_feistel_fwd_vec x1 edit long * x2 edit long * cfg view long * to ulong
+  d = len x1
+  if or eq d 0 ne len x2 d
+    ret FG_FEISTEL_ERR_DIM
+  end
+  if lt len cfg 3
+    ret FG_FEISTEL_ERR_DIM
+  end
+  step = ulong get cfg 0
+  k1 = get cfg 1
+  k2 = get cfg 2
+  i = ulong 0
+  while lt i d bound 10000000
+    v1 = add get x1 i fg_feistel_coupling get x2 i k1 step
+    put x1 i v1
+    v2 = add get x2 i fg_feistel_coupling v1 k2 step
+    put x2 i v2
+    i = add i 1
+  end
+  ret FG_FEISTEL_OK
+end
+
+note Single exact inverse Feistel step on split hidden vectors x1[0..d-1], x2[0..d-1].
+note cfg[0] = step (ulong cast to long), cfg[1] = k1, cfg[2] = k2.
+fn fg_feistel_bwd_vec x1 edit long * x2 edit long * cfg view long * to ulong
+  d = len x1
+  if or eq d 0 ne len x2 d
+    ret FG_FEISTEL_ERR_DIM
+  end
+  if lt len cfg 3
+    ret FG_FEISTEL_ERR_DIM
+  end
+  step = ulong get cfg 0
+  k1 = get cfg 1
+  k2 = get cfg 2
+  i = ulong 0
+  while lt i d bound 10000000
+    v1 = get x1 i
+    v2 = sub get x2 i fg_feistel_coupling v1 k2 step
+    put x2 i v2
+    put x1 i sub v1 fg_feistel_coupling v2 k1 step
+    i = add i 1
+  end
+  ret FG_FEISTEL_OK
+end
+
+note Standard non-reversible training FLOPs: 1*fwd + 2*bwd = 3 * fwd_flops.
+fn fg_feistel_std_flops fwd_flops ulong to ulong
+  ret mul fwd_flops 3
+end
+
+note Reversible Feistel training FLOPs: 1*fwd + 1*recompute + 2*bwd = 4 * fwd_flops.
+fn fg_feistel_rev_flops fwd_flops ulong to ulong
+  ret mul fwd_flops 4
+end
+
+note Recompute overhead FLOPs for reversible backward pass: 1 * fwd_flops.
+fn fg_feistel_recompute_flops fwd_flops ulong to ulong
+  ret fwd_flops
+end
+
+note Verify exact 4/3 iso-FLOP accounting identity: rev_flops * 3 == std_flops * 4.
+fn fg_feistel_verify_iso_flop fwd_flops ulong to bool
+  if eq fwd_flops 0
+    ret false
+  end
+  std_f = fg_feistel_std_flops fwd_flops
+  rev_f = fg_feistel_rev_flops fwd_flops
+  ret eq mul rev_f 3 mul std_f 4
+end
+
+note Simulated IEEE-754 BF16 rounding (truncate low 16 mantissa bits with round-to-nearest-even).
+fn fg_feistel_bf16_round x f32 to f32
+  u = ulong bitcast uint x
+  rb = add add u 32767 and shr u 16 1
+  ret bitcast f32 uint and rb 0xffff0000
+end

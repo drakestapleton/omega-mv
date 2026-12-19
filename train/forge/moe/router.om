@@ -1,0 +1,732 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/moe/router.om: Pure Seeded OM-2 MoE routing library.
+note Implements: softmax top-k, DeepSeek-V3 sigmoid routing + adaptive bias update,
+note shared & fine-grained expert helpers, router z-loss, sequence aux loss,
+note and node-limited two-level hierarchical routing (top-M nodes -> intra-node experts).
+
+const FG_MOE_OK ulong 0
+const FG_MOE_ERR_DIM ulong 1
+const FG_MOE_ERR_TOPK ulong 2
+const FG_MOE_ERR_NODE ulong 3
+const FG_MOE_ERR_CAP ulong 4
+
+const FG_MOE_CFG_N_BASE ulong 0
+const FG_MOE_CFG_FINE_DIV ulong 1
+const FG_MOE_CFG_N_EXP ulong 2
+const FG_MOE_CFG_K_BASE ulong 3
+const FG_MOE_CFG_TOP_K ulong 4
+const FG_MOE_CFG_N_SHARED ulong 5
+const FG_MOE_CFG_LEN ulong 6
+
+const FG_MOE_MAX_NODES ulong 256
+const FG_MOE_MAX_EXPS ulong 4096
+
+note Cody-Waite f64 exp(x).
+fn fg_moe_exp x f64 to f64
+  if ne x x
+    ret x
+  end
+  if gt x 709.782712893384
+    ret bitcast f64 ulong 9218868437227405312
+  end
+  if lt x -745.1332191019412
+    ret 0.0f64
+  end
+  kf = mul x 1.4426950408889634
+  if ge kf 0.0f64
+    kf = add kf 0.5f64
+  else
+    kf = sub kf 0.5f64
+  end
+  k = long kf
+  fk = f64 k
+  r = sub sub x mul fk 0.6931471803691238 mul fk 1.9082149292705877e-10
+  p = add mul r 1.6059043836821613e-10 2.08767569878681e-9
+  p = add mul p r 2.505210838544172e-8
+  p = add mul p r 2.755731922398589e-7
+  p = add mul p r 2.7557319223985893e-6
+  p = add mul p r 0.0000248015873015873
+  p = add mul p r 0.0001984126984126984
+  p = add mul p r 0.001388888888888889
+  p = add mul p r 0.008333333333333333
+  p = add mul p r 0.041666666666666664
+  p = add mul p r 0.16666666666666666
+  p = add mul p r 0.5f64
+  p = add mul p r 1.0f64
+  p = add mul p r 1.0f64
+  k1 = div k 2
+  k2 = sub k k1
+  s1 = bitcast f64 shl ulong add k1 1023 52
+  s2 = bitcast f64 shl ulong add k2 1023 52
+  ret mul mul p s1 s2
+end
+
+note Natural log(x) for f64 x.
+fn fg_moe_log x f64 to f64
+  if ne x x
+    ret x
+  end
+  if lt x 0.0f64
+    ret bitcast f64 ulong 9221120237041090560
+  end
+  if eq x 0.0f64
+    ret bitcast f64 ulong 18442240474082181120
+  end
+  b = bitcast ulong x
+  if eq b 9218868437227405312
+    ret x
+  end
+  e = long 0
+  if lt b 4503599627370496
+    b = bitcast ulong mul x 18014398509481984.0f64
+    e = long -54
+  end
+  e = add e sub long shr b 52 1023
+  m = bitcast f64 or and b 4503599627370495 4607182418800017408
+  if gt m 1.4142135623730951
+    m = mul m 0.5f64
+    e = add e 1
+  end
+  f = sub m 1.0f64
+  s = div f add f 2.0f64
+  z = mul s s
+  q = add mul z 0.043478260869565216 0.047619047619047616
+  q = add mul q z 0.05263157894736842
+  q = add mul q z 0.058823529411764705
+  q = add mul q z 0.06666666666666667
+  q = add mul q z 0.07692307692307693
+  q = add mul q z 0.09090909090909091
+  q = add mul q z 0.1111111111111111
+  q = add mul q z 0.14285714285714285
+  q = add mul q z 0.2f64
+  q = add mul q z 0.3333333333333333
+  q = add mul q z 1.0f64
+  lm = mul add s s q
+  fe = f64 e
+  ret add mul fe 0.6931471803691238 add lm mul fe 1.9082149292705877e-10
+end
+
+note Numerically stable sigmoid(x).
+fn fg_moe_sigmoid x f64 to f64
+  if ge x 0.0f64
+    en = fg_moe_exp sub 0.0f64 x
+    ret div 1.0f64 add 1.0f64 en
+  end
+  ep = fg_moe_exp x
+  ret div ep add 1.0f64 ep
+end
+
+note Configure fine-grained + shared expert dimensions into cfg[0..5].
+fn fg_moe_fine_grained_cfg cfg edit ulong * n_base ulong fine_div ulong k_base ulong n_shared ulong to ulong
+  if lt len cfg FG_MOE_CFG_LEN
+    ret FG_MOE_ERR_DIM
+  end
+  if or eq n_base 0 eq fine_div 0
+    ret FG_MOE_ERR_DIM
+  end
+  n_exp = mul n_base fine_div
+  top_k = mul k_base fine_div
+  if or eq top_k 0 gt top_k n_exp
+    ret FG_MOE_ERR_TOPK
+  end
+  put cfg FG_MOE_CFG_N_BASE n_base
+  put cfg FG_MOE_CFG_FINE_DIV fine_div
+  put cfg FG_MOE_CFG_N_EXP n_exp
+  put cfg FG_MOE_CFG_K_BASE k_base
+  put cfg FG_MOE_CFG_TOP_K top_k
+  put cfg FG_MOE_CFG_N_SHARED n_shared
+  ret FG_MOE_OK
+end
+
+note Compute single-row softmax probabilities: len logits == len probs == n_exp.
+fn fg_moe_softmax_row logits view f64 * probs edit f64 * to ulong
+  n_exp = len logits
+  if or eq n_exp 0 ne len probs n_exp
+    ret FG_MOE_ERR_DIM
+  end
+  mx = get logits 0
+  i = ulong 1
+  while lt i n_exp bound 1048576
+    v = get logits i
+    if gt v mx
+      mx = v
+    end
+    i = add i 1
+  end
+  sum_e = 0.0f64
+  i = ulong 0
+  while lt i n_exp bound 1048576
+    ev = fg_moe_exp sub get logits i mx
+    put probs i ev
+    sum_e = add sum_e ev
+    i = add i 1
+  end
+  inv_s = div 1.0f64 add sum_e 1.0e-20
+  i = ulong 0
+  while lt i n_exp bound 1048576
+    put probs i mul get probs i inv_s
+    i = add i 1
+  end
+  ret FG_MOE_OK
+end
+
+note Compute batch softmax probabilities for logits[n_tok * n_exp].
+fn fg_moe_softmax_batch logits view f64 * probs edit f64 * n_exp ulong to ulong
+  total = len logits
+  if or eq n_exp 0 ne len probs total
+    ret FG_MOE_ERR_DIM
+  end
+  if ne rem total n_exp 0
+    ret FG_MOE_ERR_DIM
+  end
+  n_tok = div total n_exp
+  t = ulong 0
+  while lt t n_tok bound 1048576
+    base = mul t n_exp
+    rc = fg_moe_softmax_row part logits base n_exp part probs base n_exp
+    if ne rc FG_MOE_OK
+      ret rc
+    end
+    t = add t 1
+  end
+  ret FG_MOE_OK
+end
+
+note Helper: return index of maximum element in scores[0..n_exp-1] where used[i] == 0.
+fn fg_moe_argmax_unused scores view f64 * used view uchar * to ulong
+  n_exp = len scores
+  best_i = ulong 0
+  best_v = -1.0e300f64
+  found = false
+  e = ulong 0
+  while lt e n_exp bound 4096
+    if eq get used e uchar 0
+      sc = get scores e
+      if or not found gt sc best_v
+        best_v = sc
+        best_i = e
+        found = true
+      end
+    end
+    e = add e 1
+  end
+  ret best_i
+end
+
+note Helper: normalize w[0..n-1] by sum.
+fn fg_moe_norm_weights w edit f64 * to void
+  n = len w
+  s = 0.0f64
+  i = ulong 0
+  while lt i n bound 4096
+    s = add s get w i
+    i = add i 1
+  end
+  inv_s = div 1.0f64 add s 1.0e-20
+  i = ulong 0
+  while lt i n bound 4096
+    put w i mul get w i inv_s
+    i = add i 1
+  end
+end
+
+note Select top-k indices and normalized weights for one row: len scores == n_exp, len out_idx == len out_w == top_k.
+fn fg_moe_topk_row scores view f64 * out_idx edit ulong * out_w edit f64 * to ulong
+  n_exp = len scores
+  top_k = len out_idx
+  if or eq n_exp 0 ne len out_w top_k
+    ret FG_MOE_ERR_DIM
+  end
+  if or eq top_k 0 gt top_k n_exp
+    ret FG_MOE_ERR_TOPK
+  end
+  if gt n_exp FG_MOE_MAX_EXPS
+    ret FG_MOE_ERR_CAP
+  end
+  used = new uchar 4096 uchar 0
+  k = ulong 0
+  while lt k top_k bound 4096
+    best_i = fg_moe_argmax_unused scores part used 0 n_exp
+    put used best_i uchar 1
+    put out_idx k best_i
+    put out_w k get scores best_i
+    k = add k 1
+  end
+  fg_moe_norm_weights out_w
+  ret FG_MOE_OK
+end
+
+note DeepSeek-V3 elementwise sigmoid affinity scores: scores[i] = sigmoid(logits[i]).
+fn fg_moe_ds3_scores logits view f64 * scores edit f64 * to ulong
+  n = len logits
+  if or eq n 0 ne len scores n
+    ret FG_MOE_ERR_DIM
+  end
+  i = ulong 0
+  while lt i n bound 10000000
+    put scores i fg_moe_sigmoid get logits i
+    i = add i 1
+  end
+  ret FG_MOE_OK
+end
+
+note Add per-expert bias[0..n_exp-1] to scores[0..n_tok*n_exp-1] into biased[0..n_tok*n_exp-1].
+fn fg_moe_add_bias scores view f64 * bias view f64 * biased edit f64 * to ulong
+  n_exp = len bias
+  total = len scores
+  if or eq n_exp 0 ne len biased total
+    ret FG_MOE_ERR_DIM
+  end
+  if ne rem total n_exp 0
+    ret FG_MOE_ERR_DIM
+  end
+  n_tok = div total n_exp
+  t = ulong 0
+  while lt t n_tok bound 1048576
+    base = mul t n_exp
+    e = ulong 0
+    while lt e n_exp bound 4096
+      idx = add base e
+      put biased idx add get scores idx get bias e
+      e = add e 1
+    end
+    t = add t 1
+  end
+  ret FG_MOE_OK
+end
+
+note Helper: return index of max(scores[e] + bias[e]) where used[e] == 0.
+fn fg_moe_argmax_biased_unused scores view f64 * bias view f64 * used view uchar * to ulong
+  n_exp = len scores
+  best_i = ulong 0
+  best_v = -1.0e300f64
+  found = false
+  e = ulong 0
+  while lt e n_exp bound 4096
+    if eq get used e uchar 0
+      sc = add get scores e get bias e
+      if or not found gt sc best_v
+        best_v = sc
+        best_i = e
+        found = true
+      end
+    end
+    e = add e 1
+  end
+  ret best_i
+end
+
+note DeepSeek-V3 bias-guided top-k selection for one row using scores[e] + bias[e].
+fn fg_moe_ds3_select_row scores view f64 * bias view f64 * out_idx edit ulong * to ulong
+  n_exp = len scores
+  top_k = len out_idx
+  if or eq n_exp 0 ne len bias n_exp
+    ret FG_MOE_ERR_DIM
+  end
+  if or eq top_k 0 gt top_k n_exp
+    ret FG_MOE_ERR_TOPK
+  end
+  if gt n_exp FG_MOE_MAX_EXPS
+    ret FG_MOE_ERR_CAP
+  end
+  used = new uchar 4096 uchar 0
+  k = ulong 0
+  while lt k top_k bound 4096
+    best_i = fg_moe_argmax_biased_unused scores bias part used 0 n_exp
+    put used best_i uchar 1
+    put out_idx k best_i
+    k = add k 1
+  end
+  ret FG_MOE_OK
+end
+
+note DeepSeek-V3 unbiased weight normalization: out_w[k] = scores[out_idx[k]] / sum_j scores[out_idx[j]].
+fn fg_moe_ds3_weights_row scores view f64 * out_idx view ulong * out_w edit f64 * to ulong
+  n_exp = len scores
+  top_k = len out_idx
+  if or eq n_exp 0 ne len out_w top_k
+    ret FG_MOE_ERR_DIM
+  end
+  if eq top_k 0
+    ret FG_MOE_ERR_TOPK
+  end
+  w_sum = 0.0f64
+  k = ulong 0
+  while lt k top_k bound 4096
+    e = get out_idx k
+    if ge e n_exp
+      ret FG_MOE_ERR_DIM
+    end
+    w = get scores e
+    put out_w k w
+    w_sum = add w_sum w
+    k = add k 1
+  end
+  inv_w = div 1.0f64 add w_sum 1.0e-20
+  k = ulong 0
+  while lt k top_k bound 4096
+    put out_w k mul get out_w k inv_w
+    k = add k 1
+  end
+  ret FG_MOE_OK
+end
+
+note Multiply routing weights w[0..n-1] by routed_scaling_factor.
+fn fg_moe_scale_weights w edit f64 * scale f64 to void
+  n = len w
+  i = ulong 0
+  while lt i n bound 10000000
+    put w i mul get w i scale
+    i = add i 1
+  end
+end
+
+note Accumulate expert_out * weight into acc.
+fn fg_moe_accumulate_weighted expert_out view f64 * weight f64 acc edit f64 * to ulong
+  n = len expert_out
+  if ne len acc n
+    ret FG_MOE_ERR_DIM
+  end
+  i = ulong 0
+  while lt i n bound 10000000
+    put acc i add get acc i mul weight get expert_out i
+    i = add i 1
+  end
+  ret FG_MOE_OK
+end
+
+note Combine always-active shared expert output and routed expert output: dst = shared + routed.
+fn fg_moe_combine_shared shared_out view f64 * routed_out view f64 * dst edit f64 * to ulong
+  n = len shared_out
+  if or ne len routed_out n ne len dst n
+    ret FG_MOE_ERR_DIM
+  end
+  i = ulong 0
+  while lt i n bound 10000000
+    put dst i add get shared_out i get routed_out i
+    i = add i 1
+  end
+  ret FG_MOE_OK
+end
+
+note Helper: max of row[0..n_exp-1].
+fn fg_moe_row_max row view f64 * to f64
+  n_exp = len row
+  mx = get row 0
+  e = ulong 1
+  while lt e n_exp bound 4096
+    v = get row e
+    if gt v mx
+      mx = v
+    end
+    e = add e 1
+  end
+  ret mx
+end
+
+note Helper: sum of exp(row[e] - mx) over row[0..n_exp-1].
+fn fg_moe_row_sum_exp row view f64 * mx f64 to f64
+  n_exp = len row
+  se = 0.0f64
+  e = ulong 0
+  while lt e n_exp bound 4096
+    se = add se fg_moe_exp sub get row e mx
+    e = add e 1
+  end
+  ret se
+end
+
+note Router z-loss forward: (z_coeff / n_tok) * sum_t (logsumexp(logits[t]))^2.
+fn fg_moe_z_loss logits view f64 * n_exp ulong z_coeff f64 to f64
+  total = len logits
+  if or eq n_exp 0 ne rem total n_exp 0
+    ret 0.0f64
+  end
+  n_tok = div total n_exp
+  if eq n_tok 0
+    ret 0.0f64
+  end
+  acc = 0.0f64
+  t = ulong 0
+  while lt t n_tok bound 1048576
+    base = mul t n_exp
+    mx = fg_moe_row_max part logits base n_exp
+    se = fg_moe_row_sum_exp part logits base n_exp mx
+    lse = add mx fg_moe_log se
+    acc = add acc mul lse lse
+    t = add t 1
+  end
+  ret mul z_coeff div acc f64 n_tok
+end
+
+note Helper: backward z-loss for a single row; returns lse^2 for this row.
+fn fg_moe_z_loss_bwd_row row view f64 * d_row edit f64 * scale f64 to f64
+  n_exp = len row
+  mx = fg_moe_row_max row
+  se = fg_moe_row_sum_exp row mx
+  lse = add mx fg_moe_log se
+  g_scale = div mul scale lse se
+  e = ulong 0
+  while lt e n_exp bound 4096
+    ev = fg_moe_exp sub get row e mx
+    put d_row e add get d_row e mul ev g_scale
+    e = add e 1
+  end
+  ret mul lse lse
+end
+
+note Helper: accumulate z-loss backward over all tokens.
+fn fg_moe_z_loss_bwd_all logits view f64 * d_logits edit f64 * n_exp ulong row_scale f64 to f64
+  n_tok = div len logits n_exp
+  acc = 0.0f64
+  t = ulong 0
+  while lt t n_tok bound 1048576
+    base = mul t n_exp
+    acc = add acc fg_moe_z_loss_bwd_row part logits base n_exp part d_logits base n_exp row_scale
+    t = add t 1
+  end
+  ret acc
+end
+
+note Router z-loss forward+backward: adds gradient into d_logits and returns scalar z-loss.
+fn fg_moe_z_loss_bwd logits view f64 * d_logits edit f64 * n_exp ulong z_coeff f64 to f64
+  if or eq n_exp 0 ne len d_logits len logits
+    ret 0.0f64
+  end
+  if ne rem len logits n_exp 0
+    ret 0.0f64
+  end
+  n_tok = div len logits n_exp
+  if eq n_tok 0
+    ret 0.0f64
+  end
+  row_scale = div mul 2.0f64 z_coeff f64 n_tok
+  acc = fg_moe_z_loss_bwd_all logits d_logits n_exp row_scale
+  ret mul z_coeff div acc f64 n_tok
+end
+
+note Count selected expert occurrences across topk_idx[0..n_tok*top_k-1] into counts[0..n_exp-1].
+fn fg_moe_count_loads topk_idx view ulong * counts edit ulong * to ulong
+  n_exp = len counts
+  n_sel = len topk_idx
+  if eq n_exp 0
+    ret FG_MOE_ERR_DIM
+  end
+  e = ulong 0
+  while lt e n_exp bound 4096
+    put counts e 0
+    e = add e 1
+  end
+  i = ulong 0
+  while lt i n_sel bound 10000000
+    eid = get topk_idx i
+    if ge eid n_exp
+      ret FG_MOE_ERR_DIM
+    end
+    put counts eid add get counts eid 1
+    i = add i 1
+  end
+  ret FG_MOE_OK
+end
+
+note Helper: mean probability of expert e across n_tok tokens.
+fn fg_moe_expert_mean_prob probs view f64 * e ulong n_exp ulong n_tok ulong to f64
+  p_sum = 0.0f64
+  t = ulong 0
+  while lt t n_tok bound 1048576
+    p_sum = add p_sum get probs add mul t n_exp e
+    t = add t 1
+  end
+  ret div p_sum f64 n_tok
+end
+
+note Sequence-level auxiliary balance loss: alpha * sum_e (f_e * P_e).
+fn fg_moe_seq_aux_loss probs view f64 * counts view ulong * top_k ulong alpha f64 to f64
+  n_exp = len counts
+  if or eq n_exp 0 eq top_k 0
+    ret 0.0f64
+  end
+  if ne rem len probs n_exp 0
+    ret 0.0f64
+  end
+  n_tok = div len probs n_exp
+  if eq n_tok 0
+    ret 0.0f64
+  end
+  f_scale = div f64 n_exp mul f64 top_k f64 n_tok
+  acc = 0.0f64
+  e = ulong 0
+  while lt e n_exp bound 4096
+    acc = add acc mul mul f64 get counts e f_scale fg_moe_expert_mean_prob probs e n_exp n_tok
+    e = add e 1
+  end
+  ret mul alpha acc
+end
+
+note DeepSeek-V3 auxiliary-loss-free adaptive bias update: sign(avg_count - counts[e]) * gamma.
+fn fg_moe_bias_update bias edit f64 * counts view ulong * gamma f64 to ulong
+  n_exp = len bias
+  if or eq n_exp 0 ne len counts n_exp
+    ret FG_MOE_ERR_DIM
+  end
+  tot = ulong 0
+  e = ulong 0
+  while lt e n_exp bound 4096
+    tot = add tot get counts e
+    e = add e 1
+  end
+  avg = div f64 tot f64 n_exp
+  e = ulong 0
+  while lt e n_exp bound 4096
+    c = f64 get counts e
+    if gt c avg
+      put bias e sub get bias e gamma
+    else
+      if lt c avg
+        put bias e add get bias e gamma
+      end
+    end
+    e = add e 1
+  end
+  ret FG_MOE_OK
+end
+
+note Helper: sum of top-2 highest scores inside node slice.
+fn fg_moe_node_top2_score node_slice view f64 * to f64
+  exp_per_node = len node_slice
+  b1 = -1.0e300f64
+  b2 = -1.0e300f64
+  i = ulong 0
+  while lt i exp_per_node bound 4096
+    v = get node_slice i
+    if gt v b1
+      b2 = b1
+      b1 = v
+    else
+      if gt v b2
+        b2 = v
+      end
+    end
+    i = add i 1
+  end
+  if eq exp_per_node 1
+    ret b1
+  end
+  ret add b1 b2
+end
+
+note Helper: pick index of highest-scoring unselected node.
+fn fg_moe_pick_top_node node_sc view f64 * node_ok view uchar * to ulong
+  n_nodes = len node_sc
+  best_m = ulong 0
+  best_s = -1.0e300f64
+  found = false
+  m = ulong 0
+  while lt m n_nodes bound 256
+    if eq get node_ok m uchar 0
+      sc = get node_sc m
+      if or not found gt sc best_s
+        best_s = sc
+        best_m = m
+        found = true
+      end
+    end
+    m = add m 1
+  end
+  ret best_m
+end
+
+note Helper: pick index of highest-scoring expert with exp_state[e] == 2 (allowed & unused).
+fn fg_moe_pick_allowed_expert biased view f64 * exp_state view uchar * to ulong
+  n_exp = len biased
+  best_e = ulong 0
+  best_v = -1.0e300f64
+  found = false
+  e = ulong 0
+  while lt e n_exp bound 4096
+    if eq get exp_state e uchar 2
+      ev = get biased e
+      if or not found gt ev best_v
+        best_v = ev
+        best_e = e
+        found = true
+      end
+    end
+    e = add e 1
+  end
+  ret best_e
+end
+
+note Helper: mark experts [base .. base + exp_per_node - 1] as allowed (2).
+fn fg_moe_allow_node exp_state edit uchar * base ulong exp_per_node ulong to void
+  j = ulong 0
+  while lt j exp_per_node bound 4096
+    put exp_state add base j uchar 2
+    j = add j 1
+  end
+end
+
+note Helper: select top_m nodes and mark their experts in exp_state as 2.
+fn fg_moe_mark_top_nodes node_sc view f64 * exp_state edit uchar * top_m ulong to void
+  node_ok = new uchar 256 uchar 0
+  n_nodes = len node_sc
+  exp_per_node = div len exp_state n_nodes
+  sel = ulong 0
+  while lt sel top_m bound 256
+    best_m = fg_moe_pick_top_node node_sc part node_ok 0 n_nodes
+    put node_ok best_m uchar 1
+    fg_moe_allow_node exp_state mul best_m exp_per_node exp_per_node
+    sel = add sel 1
+  end
+end
+
+note Helper: score all nodes into node_sc[0..n_nodes-1].
+fn fg_moe_score_nodes biased view f64 * node_sc edit f64 * n_nodes ulong to void
+  exp_per_node = div len biased n_nodes
+  m = ulong 0
+  while lt m n_nodes bound 256
+    put node_sc m fg_moe_node_top2_score part biased mul m exp_per_node exp_per_node
+    m = add m 1
+  end
+end
+
+note Helper: select top_k experts from allowed nodes (exp_state[e] == 2).
+fn fg_moe_select_allowed_topk biased view f64 * exp_state edit uchar * out_idx edit ulong * to void
+  top_k = len out_idx
+  n_exp = len biased
+  k = ulong 0
+  while lt k top_k bound 4096
+    best_e = fg_moe_pick_allowed_expert biased exp_state
+    put exp_state best_e uchar 1
+    put out_idx k best_e
+    k = add k 1
+  end
+end
+
+note Node-limited two-level hierarchical routing for one token row.
+note Step 1: score each node by sum of top-2 intra-node biased scores, pick top-M nodes.
+note Step 2: select top-K experts strictly within the selected top-M nodes.
+fn fg_moe_node_limited_row biased view f64 * out_idx edit ulong * n_nodes ulong top_m ulong to ulong
+  n_exp = len biased
+  if or eq n_exp 0 eq n_nodes 0
+    ret FG_MOE_ERR_NODE
+  end
+  if or gt n_nodes FG_MOE_MAX_NODES ne rem n_exp n_nodes 0
+    ret FG_MOE_ERR_NODE
+  end
+  if or eq top_m 0 gt top_m n_nodes
+    ret FG_MOE_ERR_NODE
+  end
+  if or eq len out_idx 0 gt len out_idx mul top_m div n_exp n_nodes
+    ret FG_MOE_ERR_TOPK
+  end
+  if gt n_exp FG_MOE_MAX_EXPS
+    ret FG_MOE_ERR_CAP
+  end
+  node_sc = new f64 256 0.0f64
+  exp_state = new uchar 4096 uchar 0
+  fg_moe_score_nodes biased part node_sc 0 n_nodes n_nodes
+  fg_moe_mark_top_nodes part node_sc 0 n_nodes part exp_state 0 n_exp top_m
+  fg_moe_select_allowed_topk biased part exp_state 0 n_exp out_idx
+  ret FG_MOE_OK
+end

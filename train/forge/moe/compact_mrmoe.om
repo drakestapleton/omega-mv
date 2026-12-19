@@ -1,0 +1,254 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/moe/compact_mrmoe.om: Pure Seeded OM-2 MR-MoE compaction & scheduling library.
+note Implements:
+note   1. 128-wide causal prefix-sum compaction (100% occupancy vs ragged, zero future-token peek).
+note   2. Async causal-lag scheduling for slow experts (refusing acausal delta=0).
+note   3. Padded-slot static-shape PP+MoE stage packer & scatter-unpacker.
+
+const FG_COMPACT_OK ulong 0
+const FG_COMPACT_ERR_DIM ulong 1
+const FG_COMPACT_ERR_ACAUSAL ulong 2
+const FG_COMPACT_ERR_CAUSAL_INV ulong 3
+const FG_COMPACT_ERR_BIJECT ulong 4
+const FG_COMPACT_ERR_CAP ulong 5
+
+const FG_COMPACT_TILE_W ulong 128
+const FG_COMPACT_PAD_TOK uint 4294967295
+const FG_COMPACT_OM4_NUM ulong 9
+const FG_COMPACT_OM4_DEN ulong 16
+
+const FG_MRMOE_SCHED_ACTIVE ulong 0
+const FG_MRMOE_SCHED_SRC_TOK ulong 1
+const FG_MRMOE_SCHED_SLICE ulong 2
+const FG_MRMOE_SCHED_LEN ulong 3
+
+note Causal exclusive prefix-sum compaction:
+note   pfx_idx[t] = count_{i < t} (trig_flags[i] != 0)
+note   comp_tok[pfx_idx[t]] = uint t   for triggered tokens
+note Returns total triggered tokens n_trig (or 0 on invalid buffer sizes).
+note Strictly causal: pfx_idx[t] depends only on trig_flags[0..t-1].
+fn fg_compact_prefix128 trig_flags view uchar * pfx_idx edit uint * comp_tok edit uint * to ulong
+  n_tok = len trig_flags
+  if or eq n_tok 0 ne len pfx_idx n_tok
+    ret ulong 0
+  end
+  cap = len comp_tok
+  ntrig = ulong 0
+  t = ulong 0
+  while lt t n_tok bound 10000000
+    put pfx_idx t uint ntrig
+    if ne get trig_flags t uchar 0
+      if lt ntrig cap
+        put comp_tok ntrig uint t
+      end
+      ntrig = add ntrig 1
+    end
+    t = add t 1
+  end
+  ret ntrig
+end
+
+note Pad remaining slots [n_trig .. padded_len - 1] of comp_tok with FG_COMPACT_PAD_TOK.
+note Returns padded_len = ceil(n_trig / 128) * 128 (or 0 if comp_tok is too small).
+fn fg_compact_pad128 comp_tok edit uint * n_trig ulong to ulong
+  rem_t = rem n_trig FG_COMPACT_TILE_W
+  padded = n_trig
+  if ne rem_t 0
+    padded = add n_trig sub FG_COMPACT_TILE_W rem_t
+  end
+  if gt padded len comp_tok
+    ret ulong 0
+  end
+  j = n_trig
+  while lt j padded bound 10000000
+    put comp_tok j FG_COMPACT_PAD_TOK
+    j = add j 1
+  end
+  ret padded
+end
+
+note Return number of 128-wide tiles needed for n_trig tokens.
+fn fg_compact_tile_count n_trig ulong to ulong
+  if eq n_trig 0
+    ret ulong 0
+  end
+  ret div add n_trig sub FG_COMPACT_TILE_W 1 FG_COMPACT_TILE_W
+end
+
+note Compute tile occupancy percentage in [0.0, 100.0] for n_trig tokens packed into 128-wide tiles.
+fn fg_compact_occupancy_pct n_trig ulong to f64
+  tiles = fg_compact_tile_count n_trig
+  if eq tiles 0
+    ret 0.0f64
+  end
+  slots = mul tiles FG_COMPACT_TILE_W
+  ret mul 100.0f64 div f64 n_trig f64 slots
+end
+
+note Verify causal prefix monotonicity and exact bijection between pfx_idx and comp_tok.
+fn fg_compact_verify trig_flags view uchar * pfx_idx view uint * comp_tok view uint * to ulong
+  n_tok = len trig_flags
+  if or eq n_tok 0 ne len pfx_idx n_tok
+    ret FG_COMPACT_ERR_DIM
+  end
+  c = ulong 0
+  t = ulong 0
+  while lt t n_tok bound 10000000
+    if ne ulong get pfx_idx t c
+      ret FG_COMPACT_ERR_CAUSAL_INV
+    end
+    if ne get trig_flags t uchar 0
+      if ge c len comp_tok
+        ret FG_COMPACT_ERR_CAP
+      end
+      if ne ulong get comp_tok c t
+        ret FG_COMPACT_ERR_BIJECT
+      end
+      c = add c 1
+    end
+    t = add t 1
+  end
+  ret FG_COMPACT_OK
+end
+
+note Validate async causal-lag schedule parameters: lag > 0 and period > 0 required.
+note Acausal lag == 0 creates a self-dependency cycle (t - 0 == t) and is refused.
+fn fg_mrmoe_validate_lag lag ulong period ulong to ulong
+  if or eq lag 0 eq period 0
+    ret FG_COMPACT_ERR_ACAUSAL
+  end
+  ret FG_COMPACT_OK
+end
+
+note Compute async causal-lag schedule slot for step t, lag > 0, period > 0.
+note Writes out_info[0]=active(0|1), out_info[1]=src_tok(t-lag), out_info[2]=slice((t-lag)%period).
+fn fg_mrmoe_sched_slice t ulong lag ulong period ulong out_info edit ulong * to ulong
+  if lt len out_info FG_MRMOE_SCHED_LEN
+    ret FG_COMPACT_ERR_DIM
+  end
+  if or eq lag 0 eq period 0
+    put out_info FG_MRMOE_SCHED_ACTIVE 0
+    put out_info FG_MRMOE_SCHED_SRC_TOK 0
+    put out_info FG_MRMOE_SCHED_SLICE 0
+    ret FG_COMPACT_ERR_ACAUSAL
+  end
+  if lt t lag
+    put out_info FG_MRMOE_SCHED_ACTIVE 0
+    put out_info FG_MRMOE_SCHED_SRC_TOK 0
+    put out_info FG_MRMOE_SCHED_SLICE 0
+    ret FG_COMPACT_OK
+  end
+  src_tok = sub t lag
+  put out_info FG_MRMOE_SCHED_ACTIVE 1
+  put out_info FG_MRMOE_SCHED_SRC_TOK src_tok
+  put out_info FG_MRMOE_SCHED_SLICE rem src_tok period
+  ret FG_COMPACT_OK
+end
+
+note Compute flat per-token OM4 byte traffic (9/16 B per weight) for async causal-lag streaming.
+fn fg_mrmoe_async_bw_bytes fast_w ulong med_w ulong slow_w ulong med_period ulong slow_period ulong to ulong
+  if or eq med_period 0 eq slow_period 0
+    ret ulong 0
+  end
+  w_eff = add fast_w add div med_w med_period div slow_w slow_period
+  ret div mul w_eff FG_COMPACT_OM4_NUM FG_COMPACT_OM4_DEN
+end
+
+note Compute synchronous boundary peak OM4 byte traffic when all tiers fire together.
+fn fg_mrmoe_sync_peak_bytes fast_w ulong med_w ulong slow_w ulong to ulong
+  w_sum = add fast_w add med_w slow_w
+  ret div mul w_sum FG_COMPACT_OM4_NUM FG_COMPACT_OM4_DEN
+end
+
+note Static-shape PP+MoE stage packer (token indices):
+note Packs active_tok[0..min(n_active, static_cap)-1] into slot_tok[0..static_cap-1]
+note and pads remaining slots with FG_COMPACT_PAD_TOK so PP stage tensor shape is invariant.
+note Returns number of dropped overflow tokens (0 when n_active <= static_cap).
+fn fg_ppmoe_pack_tok active_tok view uint * n_active ulong slot_tok edit uint * to ulong
+  cap = len slot_tok
+  use_n = n_active
+  if gt use_n len active_tok
+    use_n = len active_tok
+  end
+  dropped = ulong 0
+  if gt use_n cap
+    dropped = sub use_n cap
+    use_n = cap
+  end
+  i = ulong 0
+  while lt i use_n bound 10000000
+    put slot_tok i get active_tok i
+    i = add i 1
+  end
+  while lt i cap bound 10000000
+    put slot_tok i FG_COMPACT_PAD_TOK
+    i = add i 1
+  end
+  ret dropped
+end
+
+note Static-shape PP+MoE stage packer (routing weights):
+note Copies active_w[0..min(n_active, static_cap)-1] into slot_w and zeroes padded slots.
+fn fg_ppmoe_pack_weights active_w view f64 * n_active ulong slot_w edit f64 * to ulong
+  cap = len slot_w
+  use_n = n_active
+  if gt use_n len active_w
+    use_n = len active_w
+  end
+  if gt use_n cap
+    use_n = cap
+  end
+  i = ulong 0
+  while lt i use_n bound 10000000
+    put slot_w i get active_w i
+    i = add i 1
+  end
+  while lt i cap bound 10000000
+    put slot_w i 0.0f64
+    i = add i 1
+  end
+  ret use_n
+end
+
+note Build static-shape validity mask: slot_mask[i] = 1 for active slots, 0 for padded slots.
+note Returns count of active (non-padded) slots.
+fn fg_ppmoe_build_mask slot_tok view uint * slot_mask edit uchar * to ulong
+  cap = len slot_tok
+  if ne len slot_mask cap
+    ret ulong 0
+  end
+  active = ulong 0
+  i = ulong 0
+  while lt i cap bound 10000000
+    if eq get slot_tok i FG_COMPACT_PAD_TOK
+      put slot_mask i uchar 0
+    else
+      put slot_mask i uchar 1
+      active = add active 1
+    end
+    i = add i 1
+  end
+  ret active
+end
+
+note Unpack static-shape PP+MoE slot outputs back into token-order out_tok, ignoring padded slots.
+fn fg_ppmoe_unpack_add slot_tok view uint * slot_vals view f64 * out_tok edit f64 * to ulong
+  cap = len slot_tok
+  if ne len slot_vals cap
+    ret FG_COMPACT_ERR_DIM
+  end
+  n_tok = len out_tok
+  i = ulong 0
+  while lt i cap bound 10000000
+    tk = get slot_tok i
+    if ne tk FG_COMPACT_PAD_TOK
+      utk = ulong tk
+      if ge utk n_tok
+        ret FG_COMPACT_ERR_DIM
+      end
+      put out_tok utk add get out_tok utk get slot_vals i
+    end
+    i = add i 1
+  end
+  ret FG_COMPACT_OK
+end
