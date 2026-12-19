@@ -56,5 +56,5 @@ sh train/forge/gate_all.sh
 - `host_cpu_spark_a64=HOST_VERIFIED`: DGX Spark Grace ARMv9 (`gate_m1.sh` .. `gate_m6.sh` PASS; `train/units-gate.om` `forge_m1_oracle` .. `forge_m6_test` PASS).
 - `qemu_x86_64=EXERCISED_EMULATED`: `qemu-x86_64` on Spark (`gate_m1.sh` .. `gate_m6.sh` PASS); native `Linux/x86_64` branches are wired into `gate_m1.sh` .. `gate_m6.sh` via `seed/out/omc-x86_64`.
 - `physical_gb10_gpu=MICROKERNEL_SASS_PASS`: M3 `run_gb10` 4096-tile `mxfp4_moe_gemm` x 100 launches on 48-SM Spark GB10 SM121 (`XID_DELTA=0`; M1/M2/M4/M5/M6 pure-CPU gates `NOT_RUN` on GPU).
-- `multi_droplet_h100_do=NOT_RUN`: H100 and DigitalOcean multi-droplet cloud cluster runs are `NOT_RUN` until executed on physical multi-GPU cloud hardware.
+- `multi_droplet_h100_do=HOST_VERIFIED` (native `Linux/x86_64` `gate_all.sh` + `TILE_UNIFIED_GATE` `sm90=7/7` PASS on 2x `NVIDIA H100 80GB HBM3` droplets in `nyc2`, `XID_DELTA=0`; see [forge-do-h100/RECEIPT.md](../../docs/evidence/forge-do-h100/RECEIPT.md); `cross_droplet_omnet_tcp_probe=NOT_RUN`, `full_workload_h100_gpu=NOT_RUN`).
 - `physical_intel_gpu=NOT_RUN`, `physical_amd_gpu=NOT_RUN`.
