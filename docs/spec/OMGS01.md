@@ -23,8 +23,8 @@ Total canonical strand size = `64 + n_sections * 16 + payload_bytes`.
 
 | Offset | Size | Type | Field | Description |
 |---|---|---|---|---|
-| `0` | `4` | `u32` | `sec_type` | `1=SEC_OMG_AST`, `2=SEC_TILE_IR`, `3=SEC_TENSOR_BLOB`, `4=SEC_PROOF_SEAL` |
-| `4` | `4` | `u32` | `codec` | `0=RAW`, `1=NVFP4`, `2=PTQ1_0`, `3=W4`, `4=FP32`, `5=BF16`, `6=SP2` |
+| `0` | `4` | `u32` | `sec_type` | `1=SEC_OMG_AST`, `2=SEC_TILE_IR`, `3=SEC_TENSOR_BLOB`, `4=SEC_PROOF_SEAL`, `5=SEC_FORGE_META` |
+| `4` | `4` | `u32` | `codec` | `0=RAW`, `1=NVFP4`, `2=PTQ1_0`, `3=W4`, `4=FP32`, `5=BF16`, `6=SP2`, `7=FP8_E4M3`, `8=FP8_E5M2`, `9=OLLMCK03` |
 | `8` | `4` | `u32` | `offset` | Byte offset relative to payload base (`64 + n_sections * 16`) |
 | `12` | `4` | `u32` | `length` | Byte length of section payload |
 

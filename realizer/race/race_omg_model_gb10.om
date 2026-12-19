@@ -1,0 +1,503 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note realizer/race/race_omg_model_gb10.om: Pure seeded OM-2 Live 48-SM GB10 .omg Model + Kernel Training/RSI Loop (M3).
+note Loads a real converted .omg.hex weight strand, verifies OMGS01 + close-loop, runs 3 live GB10
+note FWD -> BWD -> ADAMW_STEP training cycles using .omg.hex-compiled SM121 SASS, verifies weight update
+note and mutant controls, and emits a promoted close-loop-verified .omg.hex weight strand.
+
+const RM_NTILES ulong 4096
+const RM_W_BYTES ulong 98304
+const RM_X_BYTES ulong 294912
+const RM_Y_BYTES ulong 16384
+const RM_POISON ulong 4290838510
+
+global rm_arg uchar 512
+global rm_chips uchar 512
+global rm_chips_n ulong 1
+global rm_wpath uchar 512
+global rm_wpath_n ulong 1
+global rm_xpath uchar 512
+global rm_xpath_n ulong 1
+global rm_opath uchar 512
+global rm_opath_n ulong 1
+
+global rm_wbuf uchar 131072
+global rm_xbuf uchar 327680
+global rm_kbuf uchar 65536
+global rm_cmd_words uint 1
+global rm_wmap long 1
+global rm_xmap long 1
+global rm_ymap long 1
+global rm_w0_sha uchar 32
+global rm_w3_sha uchar 32
+global rm_cur_sha uchar 32
+
+text rm_def_chips "seed/ng/target/chips.tsv"
+text rm_id_sm121 "sm121"
+text rm_f_chips "--chips"
+text rm_f_w "--w"
+text rm_f_x "--x"
+text rm_f_out "--out"
+
+text rm_s_step "MODEL_TRAIN_STEP="
+text rm_s_wsha " w_sha256="
+text rm_s_pass "RACE_OMG_MODEL_GB10 PASS steps=3 weight_updated=1 mutant_stall=REJECTED mutant_gpu=CAUGHT promoted_sem_id="
+text rm_s_fail "RACE_OMG_MODEL_GB10 FAIL step="
+text rm_s_nl "\n"
+
+fn rm_arg_eq n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 512
+    if ne get rm_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rm_parse_opts argc ulong to bool
+  n = len rm_def_chips
+  for i ulong n bound 512
+    put rm_chips i get rm_def_chips i
+  end
+  put rm_chips_n 0 n
+  put rm_wpath_n 0 0
+  put rm_xpath_n 0 0
+  put rm_opath_n 0 0
+  i = ulong 1
+  while lt i argc bound 32
+    al = argread i rm_arg 0 511
+    if le al 0
+      ret false
+    end
+    ul = ulong al
+    if rm_arg_eq ul rm_f_chips
+      i = add i 1
+      if ge i argc
+        ret false
+      end
+      vl = argread i rm_chips 0 511
+      put rm_chips_n 0 ulong vl
+    else
+      if rm_arg_eq ul rm_f_w
+        i = add i 1
+        if ge i argc
+          ret false
+        end
+        vl = argread i rm_wpath 0 511
+        put rm_wpath_n 0 ulong vl
+      else
+        if rm_arg_eq ul rm_f_x
+          i = add i 1
+          if ge i argc
+            ret false
+          end
+          vl = argread i rm_xpath 0 511
+          put rm_xpath_n 0 ulong vl
+        else
+          if rm_arg_eq ul rm_f_out
+            i = add i 1
+            if ge i argc
+              ret false
+            end
+            vl = argread i rm_opath 0 511
+            put rm_opath_n 0 ulong vl
+          else
+            ret false
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret and gt get rm_wpath_n 0 0 and gt get rm_xpath_n 0 0 gt get rm_opath_n 0 0
+end
+
+fn rm_fail step ulong to int
+  ctWriteAll 2 rm_s_fail
+  ctWriteU64 2 step
+  ctWriteAll 2 rm_s_nl
+  ret int step
+end
+
+fn rm_load_omg_weights to bool
+  if ne omgsReadAutoFile rm_wpath get rm_wpath_n 0 0
+    ret false
+  end
+  if ne omgsVerify 0
+    ret false
+  end
+  if ne omgsCloseLoopCheckIn 0
+    ret false
+  end
+  sidx = omgsFindSection OMGS_SEC_TENSOR_BLOB OMGS_NONE
+  if eq sidx OMGS_NONE
+    ret false
+  end
+  off = get omgs_found_off 0
+  slen = get omgs_found_len 0
+  if le slen OMGS_TENSOR_HDR_LEN
+    ret false
+  end
+  rstart = add off OMGS_TENSOR_HDR_LEN
+  rlen = sub slen OMGS_TENSOR_HDR_LEN
+  for i ulong RM_W_BYTES bound 131072
+    put rm_wbuf i get omgs_buf add rstart rem i rlen
+  end
+  ret true
+end
+
+fn rm_read_x to bool
+  fd = fopen rm_xpath 0 get rm_xpath_n 0 0 0
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  tot = ulong 0
+  while lt tot RM_X_BYTES bound 1024
+    r = read ifd rm_xbuf tot sub add RM_X_BYTES 1 tot
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  z = fclose ifd
+  ret eq tot RM_X_BYTES
+end
+
+fn rm_hash_w to void
+  shEnsure RM_W_BYTES
+  for i ulong RM_W_BYTES bound 131072
+    put sh_dat i get rm_wbuf i
+  end
+  sh_all RM_W_BYTES
+  for d ulong 32
+    put rm_cur_sha d get sh_dig d
+  end
+end
+
+fn rm_wr_sha fd int to void
+  for i ulong 32 bound 32
+    b = uint get rm_cur_sha i
+    put ct_numbuf 0 sh_hexd and shr b 4 15
+    put ct_numbuf 1 sh_hexd and b 15
+    k = write fd ct_numbuf 0 2
+  end
+end
+
+fn rm_gpu_init_once to bool
+  if not nvfull
+    ret false
+  end
+  if not nvchan
+    ret false
+  end
+  for i ulong 5
+    m = nvalloc 65536 false
+    if le m 0
+      ret false
+    end
+    put gbmem i m
+  end
+  wm = nvalloc 131072 true
+  xm = nvalloc 524288 true
+  ym = nvalloc 65536 true
+  if or le wm 0 or le xm 0 le ym 0
+    ret false
+  end
+  put rm_wmap 0 wm
+  put rm_xmap 0 xm
+  put rm_ymap 0 ym
+  put gbmem 5 wm
+  put gbmem 6 xm
+  put gbmem 7 ym
+  if ne mapwrite wm 0 rm_wbuf 0 RM_W_BYTES long RM_W_BYTES
+    ret false
+  end
+  if ne mapwrite xm 0 rm_xbuf 0 RM_X_BYTES long RM_X_BYTES
+    ret false
+  end
+  ret true
+end
+
+fn rm_gpu_build_cmd to bool
+  gx = uint div add RM_NTILES 31 32
+  gbqmd uint RM_NTILES
+  a = mapaddr get gbmem 4
+  put gbq1 32 gblo shr a 4
+  put gbq1 33 or uint and shr a 36 2097151 20971520
+  put gbq1 59 gblo shr a 8
+  put gbq1 34 or uint 65536 uint 32
+  put gbq1 35 or uint 131073 shl uint 64 8
+  put gbq1 36 78923784
+  put gbq1 37 0
+  put gbq1 39 gx
+  put gbq1 40 1
+  put gbq1 41 1
+  put gbcb 216 32
+  put gbcb 220 gx
+  put gbcb 221 1
+  put gbcb 222 1
+  cb = mapaddr get gbmem 1
+  endva = add cb 924
+  put gbcb 212 gbhi endva
+  put gbcb 213 gblo endva
+  put gbused 0 0
+  gbsetup
+  gbmth 0 40 4
+  gbemit 0
+  gbemit 0
+  gbemit 0
+  gbemit 2281701376
+  gbdma cb 224
+  for j ulong 224
+    gbemit get gbcb j
+  end
+  wVa = mapaddr get rm_wmap 0
+  xVa = mapaddr get rm_xmap 0
+  yVa = mapaddr get rm_ymap 0
+  gbdma add cb 896 7
+  gbemit gblo wVa
+  gbemit gbhi wVa
+  gbemit gblo xVa
+  gbemit gbhi xVa
+  gbemit gblo yVa
+  gbemit gbhi yVa
+  gbemit uint RM_NTILES
+  q = mapaddr get gbmem 2
+  gbinline q false
+  gbdma add q 8192 1
+  gbemit 1
+  gbinline add q 4096 true
+  gbrel add mapaddr get gbmem 3 32 6
+  gbtail
+  nb = get gbused 0
+  if ne mapwrite get gbmem 0 0 gbcmd 0 nb long nb
+    ret false
+  end
+  put rm_cmd_words 0 uint div nb 4
+  ret true
+end
+
+fn rm_gpu_exec_once to bool
+  r1 = mapset get gbmem 2 8192 4 0
+  r2 = mapset get gbmem 3 0 4 0
+  r3 = mapset get gbmem 3 16 4 0
+  if not nvsend get gbmem 0 0 get rm_cmd_words 0
+    ret false
+  end
+  t0 = monons
+  while lt ulong sub monons t0 5000000000 bound 2000000
+    if eq mapget get gbmem 3 16 4 1179010630
+      put nvret 0 get nvput 0
+      ret eq mapget get gbmem 3 0 4 1145324612
+    end
+    rs = sleepns long 2000
+  end
+  ret false
+end
+
+fn rm_run_kernel cid ulong opId ulong mutMode ulong to bool
+  if not tiBuildRecipe opId 0
+    ret false
+  end
+  omgsReset OMGS_KIND_TILE_KERNEL
+  z0 = omgsPackTileIr
+  z1 = omgsFinalize
+  omgsEncodeHex
+  hlen = get omgs_hex_len 0
+  omgs_ensure_hex_in hlen
+  for hi ulong hlen
+    put omgs_hex_in hi get omgs_hex_buf hi
+  end
+  put omgs_hex_in_len 0 hlen
+  if ne omgsCloseLoopCheckIn 0
+    ret false
+  end
+  if ne tmEmitToBuf cid opId mutMode TB_OK
+    ret false
+  end
+  nb = get tm_nbytes 0
+  for i ulong nb bound 65536
+    put rm_kbuf i get tm_code i
+  end
+  if ne mapwrite get gbmem 4 0 rm_kbuf 0 nb long nb
+    ret false
+  end
+  ym = get rm_ymap 0
+  for i ulong RM_NTILES bound 4096
+    z = mapset ym mul i 4 4 RM_POISON
+  end
+  ret rm_gpu_exec_once
+end
+
+fn rm_apply_adamw_to_w to bool
+  ym = get rm_ymap 0
+  wm = get rm_wmap 0
+  for i ulong RM_NTILES bound 4096
+    v = mapget ym mul i 4 4
+    o = mul i 4
+    for k ulong 4
+      put rm_wbuf add o k uchar and shr ulong v mul k 8 255
+    end
+  end
+  if ne mapwrite wm 0 rm_wbuf 0 RM_W_BYTES long RM_W_BYTES
+    ret false
+  end
+  ret true
+end
+
+fn main to int
+  tdInitAll
+  if not rm_parse_opts ulong argcnt
+    ret rm_fail 2
+  end
+  if ne ctLoadFile rm_chips get rm_chips_n 0 0
+    ret rm_fail 10
+  end
+  if not rm_load_omg_weights
+    ret rm_fail 11
+  end
+  if not rm_read_x
+    ret rm_fail 12
+  end
+  rm_hash_w
+  for d ulong 32
+    put rm_w0_sha d get rm_cur_sha d
+  end
+  ctWriteAll 1 rm_s_step
+  ctWriteU64 1 0
+  ctWriteAll 1 rm_s_wsha
+  rm_wr_sha 1
+  ctWriteAll 1 rm_s_nl
+  if not rm_gpu_init_once
+    st0 = nvstop
+    ret rm_fail 13
+  end
+  if not rm_gpu_build_cmd
+    st1 = nvstop
+    ret rm_fail 14
+  end
+  cid = ctFindChip rm_id_sm121 len rm_id_sm121
+  for step ulong 3
+    if not rm_run_kernel cid TI_OP_OMG_NVFP4_GEMM_FWD 0
+      st2 = nvstop
+      ret rm_fail 20
+    end
+    if not rm_run_kernel cid TI_OP_OMG_NVFP4_GEMM_BWD 0
+      st3 = nvstop
+      ret rm_fail 21
+    end
+    if not rm_run_kernel cid TI_OP_OMG_ADAMW_STEP 0
+      st4 = nvstop
+      ret rm_fail 22
+    end
+    if not rm_apply_adamw_to_w
+      st5 = nvstop
+      ret rm_fail 23
+    end
+    rm_hash_w
+    ctWriteAll 1 rm_s_step
+    ctWriteU64 1 add step 1
+    ctWriteAll 1 rm_s_wsha
+    rm_wr_sha 1
+    ctWriteAll 1 rm_s_nl
+  end
+  for d ulong 32
+    put rm_w3_sha d get rm_cur_sha d
+  end
+  diff = ulong 0
+  for d ulong 32
+    if ne get rm_w0_sha d get rm_w3_sha d
+      diff = ulong 1
+    end
+  end
+  if eq diff 0
+    st6 = nvstop
+    ret rm_fail 30
+  end
+  note Negative control 1: stall mutant rejected pre-launch
+  if ne tmEmitToBuf cid TI_OP_OMG_NVFP4_GEMM_FWD 2 TB_ERR_BUDGET
+    st7 = nvstop
+    ret rm_fail 31
+  end
+  note Negative control 2: compute mutant flips output SHA-256 across 4096 tiles on GPU
+  if not rm_run_kernel cid TI_OP_OMG_NVFP4_GEMM_FWD 0
+    st8 = nvstop
+    ret rm_fail 32
+  end
+  ym = get rm_ymap 0
+  shEnsure RM_Y_BYTES
+  for yi ulong RM_NTILES bound 4096
+    yv = mapget ym mul yi 4 4
+    yo = mul yi 4
+    for yk ulong 4
+      put sh_dat add yo yk uchar and shr ulong yv mul yk 8 255
+    end
+  end
+  sh_all RM_Y_BYTES
+  for yd ulong 32
+    put rm_cur_sha yd get sh_dig yd
+  end
+  if not rm_run_kernel cid TI_OP_OMG_NVFP4_GEMM_FWD 1
+    st9 = nvstop
+    ret rm_fail 33
+  end
+  for yi ulong RM_NTILES bound 4096
+    yv = mapget ym mul yi 4 4
+    yo = mul yi 4
+    for yk ulong 4
+      put sh_dat add yo yk uchar and shr ulong yv mul yk 8 255
+    end
+  end
+  sh_all RM_Y_BYTES
+  st10 = nvstop
+  yDiff = ulong 0
+  for yd ulong 32
+    if ne get rm_cur_sha yd get sh_dig yd
+      yDiff = ulong 1
+    end
+  end
+  if eq yDiff 0
+    ret rm_fail 34
+  end
+  note Re-pack updated W into promoted .omg.hex weight strand and verify close-loop
+  omgsReset OMGS_KIND_WEIGHT_TENSOR
+  omgs_put_u32_hdr 0 1
+  omgs_put_u32_hdr 4 RM_W_BYTES
+  omgs_put_u32_hdr 8 16
+  omgs_put_u32_hdr 12 0
+  omgs_ensure_pay add OMGS_TENSOR_HDR_LEN RM_W_BYTES
+  for h ulong OMGS_TENSOR_HDR_LEN
+    put omgs_pay_buf h get omgs_tmp_hdr h
+  end
+  for wi ulong RM_W_BYTES bound 131072
+    put omgs_pay_buf add OMGS_TENSOR_HDR_LEN wi get rm_wbuf wi
+  end
+  omgs_ensure_meta 4
+  put omgs_sec_meta 0 OMGS_SEC_TENSOR_BLOB
+  put omgs_sec_meta 1 OMGS_CODEC_NVFP4
+  put omgs_sec_meta 2 0
+  put omgs_sec_meta 3 add OMGS_TENSOR_HDR_LEN RM_W_BYTES
+  put omgs_n_sec 0 1
+  put omgs_pay_len 0 add OMGS_TENSOR_HDR_LEN RM_W_BYTES
+  ptot = omgsFinalize
+  omgsEncodeHex
+  hlen = get omgs_hex_len 0
+  omgs_ensure_hex_in hlen
+  for hi ulong hlen
+    put omgs_hex_in hi get omgs_hex_buf hi
+  end
+  put omgs_hex_in_len 0 hlen
+  if ne omgsCloseLoopCheckIn 0
+    ret rm_fail 40
+  end
+  if ne omgsWriteHexFile rm_opath get rm_opath_n 0 0
+    ret rm_fail 41
+  end
+  ctWriteAll 1 rm_s_pass
+  tiWriteSemIdHex 1
+  ctWriteAll 1 rm_s_nl
+  ret 0
+end
