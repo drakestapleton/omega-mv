@@ -1,0 +1,861 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/omc/uni/uni_dialects.om: Pure Seeded OM-2 M3 Language Frontend Router for Unified Rung-6 omc.
+note Library unit (no om2 header, no fn main; all top-level symbols prefixed ux_ / UX_, locals u_*).
+note Composes after: omc-core, M1/M2 libs, om3_lib, om4_lib, core/physis/*, dsl_units, dsl_fsm,
+note dsl_front_lib, shlo_front_lib, uni_cli, uni_dispatch, uni_ir.
+note
+note Routes the four Milestone 3 high-level frontends (zero fixed input-size caps via dynamic *_in):
+note   1) OM-3 (om3\n / --mode om3 / binary OM3C01): cert emit/verify + --emit-om2 (rc=61/75/76)
+note   2) OM-4 (om4cap\n / om4cap_version / --mode om4 / binary OM4C01): validate + 128B cert + lower->native/OM-2
+note   3) LANG-STRAND (lang-strand\n / --mode lang-strand): physis units + bounded FSM -> native/OM-2 (rc=63/71/72)
+note   4) StableHLO MLIR (mlir\n / module / func.func / --mode mlir): Tile IR + 20-col budget + 96B OM3C01 (rc=61/72/73/75/76)
+
+const UX_ERR_IO ulong 11
+const UX_CERT_LEN ulong 96
+
+text ux_e_om3_ver "omc: om3 invalid or tampered OM3C01 rc="
+text ux_e_om3_ref "omc: om3 refused rc="
+text ux_e_om3_cert "omc: om3 failed to write --cert file\n"
+text ux_e_om4_ver "omc: om4 invalid or tampered OM4C01 rc="
+text ux_e_om4_ref "omc: om4 refused rc="
+text ux_e_om4_cert "omc: om4 failed to write --cert file\n"
+text ux_e_dsl_ref "omc: lang-strand refused rc="
+text ux_e_mlir_tsv "omc: mlir failed to load chips table\n"
+text ux_e_mlir_chip "omc: mlir unknown chip\n"
+text ux_e_mlir_ref "omc: mlir refused rc="
+text ux_e_mlir_cert "omc: mlir failed to write --cert file\n"
+text ux_e_write "omc: output write failed\n"
+text ux_s_tcert_ok "OM3C01_VERIFY_OK kind=tile op="
+text ux_s_tcert_pk " peak="
+text ux_s_tcert_av " avail="
+text ux_s_tcert_sm " smem="
+text ux_s_tcert_l2 " l2_kb="
+text ux_s_tcert_cr " cryst_b="
+
+note ---- Shared I/O, dynamic staging & lowering-to-omc helpers ------------------------------
+
+fn ux_load_o3_in to void
+  u_n = get ud_st 0
+  o3_ens_in add u_n 1
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put o3_in u_i get ud_in u_i
+    u_i = add u_i 1
+  end
+  put o3_in_len 0 u_n
+end
+
+fn ux_load_o4_in to void
+  u_n = get ud_st 0
+  o4_ens_in add u_n 1
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put o4_in u_i get ud_in u_i
+    u_i = add u_i 1
+  end
+  put o4_in_len 0 u_n
+end
+
+fn ux_load_dl_in to void
+  u_n = get ud_st 0
+  dl_ens_in add u_n 1
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put dl_in u_i get ud_in u_i
+    u_i = add u_i 1
+  end
+  put dl_in_len 0 u_n
+end
+
+fn ux_load_sf_in to void
+  u_n = get ud_st 0
+  sf_ens_in add u_n 1
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put sf_in u_i get ud_in u_i
+    u_i = add u_i 1
+  end
+  put sf_in_len 0 u_n
+end
+
+fn ux_write_all u_fd int u_buf view uchar * u_n ulong to int
+  u_pos = ulong 0
+  while lt u_pos u_n bound 1000000
+    u_c = sub u_n u_pos
+    if gt u_c 65536
+      u_c = ulong 65536
+    end
+    u_w = write u_fd u_buf u_pos u_c
+    if le u_w 0
+      ret int UX_ERR_IO
+    end
+    u_pos = add u_pos ulong u_w
+  end
+  ret 0
+end
+
+fn ux_write_dl_om2 u_fd int to int
+  u_n = get dl_om2_len 0
+  u_pos = ulong 0
+  while lt u_pos u_n bound 1000000
+    u_c = sub u_n u_pos
+    if gt u_c 65536
+      u_c = ulong 65536
+    end
+    u_w = write u_fd dl_om2_out u_pos u_c
+    if le u_w 0
+      ret int UX_ERR_IO
+    end
+    u_pos = add u_pos ulong u_w
+  end
+  ret 0
+end
+
+fn ux_write_file u_path view uchar * u_plen ulong u_buf view uchar * u_n ulong to ulong
+  u_fd0 = fopen u_path 0 u_plen 577 420
+  if lt u_fd0 0
+    ret UX_ERR_IO
+  end
+  u_fd = int u_fd0
+  u_rc = ux_write_all u_fd u_buf u_n
+  u_sc = fsync u_fd
+  u_cc = fclose u_fd
+  if ne u_rc 0
+    ret UX_ERR_IO
+  end
+  if lt u_sc 0
+    ret UX_ERR_IO
+  end
+  if lt u_cc 0
+    ret UX_ERR_IO
+  end
+  ret 0
+end
+
+fn ux_o4_has_om2_hdr u_n ulong to bool
+  u_p = ulong 0
+  while lt u_p u_n bound 4096
+    u_ch = get o4_om2_out u_p
+    if or eq u_ch 32 or eq u_ch 9 or eq u_ch 10 eq u_ch 13
+      u_p = add u_p 1
+    else
+      break
+    end
+  end
+  if gt add u_p 3 u_n
+    ret false
+  end
+  if ne get o4_om2_out u_p 111
+    ret false
+  end
+  if ne get o4_om2_out add u_p 1 109
+    ret false
+  end
+  if ne get o4_om2_out add u_p 2 50
+    ret false
+  end
+  if eq add u_p 3 u_n
+    ret true
+  end
+  u_c = get o4_om2_out add u_p 3
+  if or eq u_c 32 or eq u_c 9 or eq u_c 13 eq u_c 10
+    ret true
+  end
+  ret false
+end
+
+fn ux_dl_has_om2_hdr u_n ulong to bool
+  u_p = ulong 0
+  while lt u_p u_n bound 4096
+    u_ch = get dl_om2_out u_p
+    if or eq u_ch 32 or eq u_ch 9 or eq u_ch 10 eq u_ch 13
+      u_p = add u_p 1
+    else
+      break
+    end
+  end
+  if gt add u_p 3 u_n
+    ret false
+  end
+  if ne get dl_om2_out u_p 111
+    ret false
+  end
+  if ne get dl_om2_out add u_p 1 109
+    ret false
+  end
+  if ne get dl_om2_out add u_p 2 50
+    ret false
+  end
+  if eq add u_p 3 u_n
+    ret true
+  end
+  u_c = get dl_om2_out add u_p 3
+  if or eq u_c 32 or eq u_c 9 or eq u_c 13 eq u_c 10
+    ret true
+  end
+  ret false
+end
+
+fn ux_compile_o4_om2 to int
+  u_n = get o4_om2_len 0
+  put ud_st 1 0
+  ud_push_active_target
+  if not ux_o4_has_om2_hdr u_n
+    ud_out_push_text ud_s_om2_nl
+  end
+  u_p = get ud_st 1
+  ud_ens_out add u_p u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put ud_out add u_p u_i get o4_om2_out u_i
+    u_i = add u_i 1
+  end
+  put ud_st 1 add u_p u_n
+  put ud_st 3 1
+  if ne ud_redir_out 0
+    ret 2
+  end
+  ret rz_omc_main
+end
+
+fn ux_compile_dl_om2 to int
+  u_n = get dl_om2_len 0
+  put ud_st 1 0
+  ud_push_active_target
+  if not ux_dl_has_om2_hdr u_n
+    ud_out_push_text ud_s_om2_nl
+  end
+  u_p = get ud_st 1
+  ud_ens_out add u_p u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put ud_out add u_p u_i get dl_om2_out u_i
+    u_i = add u_i 1
+  end
+  put ud_st 1 add u_p u_n
+  put ud_st 3 1
+  if ne ud_redir_out 0
+    ret 2
+  end
+  ret rz_omc_main
+end
+
+note ---- Binary magic & dialect header detection helpers -------------------------------------
+
+fn ux_is_om3c_stdin to bool
+  u_n = get ud_st 0
+  if lt u_n 6
+    ret false
+  end
+  u_h = new uchar 8 0
+  for u_i ulong 6
+    put u_h u_i get ud_in u_i
+  end
+  ret o3_magic_match u_h 6
+end
+
+fn ux_is_om4c_stdin to bool
+  u_n = get ud_st 0
+  if lt u_n 6
+    ret false
+  end
+  u_h = new uchar 8 0
+  for u_i ulong 6
+    put u_h u_i get ud_in u_i
+  end
+  ret o4_magic_match u_h 6
+end
+
+fn ux_first_code_pos u_start ulong to ulong
+  u_n = get ud_st 0
+  u_p = u_start
+  while lt u_p u_n bound 1000000
+    u_q = u_p
+    while lt u_q u_n bound 65536
+      u_ch = get ud_in u_q
+      if or eq u_ch 32 eq u_ch 9
+        u_q = add u_q 1
+      else
+        break
+      end
+    end
+    if ge u_q u_n
+      ret u_n
+    end
+    u_ch = get ud_in u_q
+    if or eq u_ch 10 eq u_ch 13
+      u_p = ud_skip_to_eol u_q u_n
+      continue
+    end
+    if eq u_ch 35
+      u_p = ud_skip_to_eol u_q u_n
+      continue
+    end
+    if and eq u_ch 47 lt add u_q 1 u_n
+      if eq get ud_in add u_q 1 47
+        u_p = ud_skip_to_eol u_q u_n
+        continue
+      end
+    end
+    if ud_is_note_at u_q u_n
+      u_p = ud_skip_to_eol u_q u_n
+      continue
+    end
+    ret u_q
+  end
+  ret u_n
+end
+
+note ux_match_lstrand_at: if ud_in[u_q..] is exact "lang-strand" line, return offset after LF or u_n, else -1.
+fn ux_match_lstrand_at u_q ulong to long
+  u_n = get ud_st 0
+  if gt add u_q 11 u_n
+    ret -1
+  end
+  if ne get ud_in u_q 108
+    ret -1
+  end
+  if ne get ud_in add u_q 1 97
+    ret -1
+  end
+  if ne get ud_in add u_q 2 110
+    ret -1
+  end
+  if ne get ud_in add u_q 3 103
+    ret -1
+  end
+  if ne get ud_in add u_q 4 45
+    ret -1
+  end
+  if ne get ud_in add u_q 5 115
+    ret -1
+  end
+  if ne get ud_in add u_q 6 116
+    ret -1
+  end
+  if ne get ud_in add u_q 7 114
+    ret -1
+  end
+  if ne get ud_in add u_q 8 97
+    ret -1
+  end
+  if ne get ud_in add u_q 9 110
+    ret -1
+  end
+  if ne get ud_in add u_q 10 100
+    ret -1
+  end
+  u_r = add u_q 11
+  while lt u_r u_n bound 4096
+    u_c = get ud_in u_r
+    if or eq u_c 32 or eq u_c 9 eq u_c 13
+      u_r = add u_r 1
+    else
+      if eq u_c 10
+        ret long add u_r 1
+      end
+      ret -1
+    end
+  end
+  ret long u_r
+end
+
+note ux_match_mlir_at: if ud_in[u_q..] is exact "mlir" line, return offset after LF or u_n, else -1.
+fn ux_match_mlir_at u_q ulong to long
+  u_n = get ud_st 0
+  if gt add u_q 4 u_n
+    ret -1
+  end
+  if ne get ud_in u_q 109
+    ret -1
+  end
+  if ne get ud_in add u_q 1 108
+    ret -1
+  end
+  if ne get ud_in add u_q 2 105
+    ret -1
+  end
+  if ne get ud_in add u_q 3 114
+    ret -1
+  end
+  u_r = add u_q 4
+  while lt u_r u_n bound 4096
+    u_c = get ud_in u_r
+    if or eq u_c 32 or eq u_c 9 eq u_c 13
+      u_r = add u_r 1
+    else
+      if eq u_c 10
+        ret long add u_r 1
+      end
+      ret -1
+    end
+  end
+  ret long u_r
+end
+
+note ux_match_om3_at: if ud_in[u_q..] is exact "om3" line, return offset after LF or u_n, else -1.
+fn ux_match_om3_at u_q ulong to long
+  u_n = get ud_st 0
+  if gt add u_q 3 u_n
+    ret -1
+  end
+  if ne get ud_in u_q 111
+    ret -1
+  end
+  if ne get ud_in add u_q 1 109
+    ret -1
+  end
+  if ne get ud_in add u_q 2 51
+    ret -1
+  end
+  u_r = add u_q 3
+  while lt u_r u_n bound 4096
+    u_c = get ud_in u_r
+    if or eq u_c 32 or eq u_c 9 eq u_c 13
+      u_r = add u_r 1
+    else
+      if eq u_c 10
+        ret long add u_r 1
+      end
+      ret -1
+    end
+  end
+  ret long u_r
+end
+
+note ux_match_om4cap_at: if ud_in[u_q..] is exact "om4cap" line, return offset after LF or u_n, else -1.
+fn ux_match_om4cap_at u_q ulong to long
+  u_n = get ud_st 0
+  if gt add u_q 6 u_n
+    ret -1
+  end
+  if ne get ud_in u_q 111
+    ret -1
+  end
+  if ne get ud_in add u_q 1 109
+    ret -1
+  end
+  if ne get ud_in add u_q 2 52
+    ret -1
+  end
+  if ne get ud_in add u_q 3 99
+    ret -1
+  end
+  if ne get ud_in add u_q 4 97
+    ret -1
+  end
+  if ne get ud_in add u_q 5 112
+    ret -1
+  end
+  u_r = add u_q 6
+  while lt u_r u_n bound 4096
+    u_c = get ud_in u_r
+    if or eq u_c 32 or eq u_c 9 eq u_c 13
+      u_r = add u_r 1
+    else
+      if eq u_c 10
+        ret long add u_r 1
+      end
+      ret -1
+    end
+  end
+  ret long u_r
+end
+
+note ux_starts_om4ver: true if ud_in[u_q..] starts with "om4cap_version".
+fn ux_starts_om4ver u_q ulong to bool
+  u_n = get ud_st 0
+  if gt add u_q 14 u_n
+    ret false
+  end
+  if ne get ud_in u_q 111
+    ret false
+  end
+  if ne get ud_in add u_q 1 109
+    ret false
+  end
+  if ne get ud_in add u_q 2 52
+    ret false
+  end
+  if ne get ud_in add u_q 3 99
+    ret false
+  end
+  if ne get ud_in add u_q 4 97
+    ret false
+  end
+  if ne get ud_in add u_q 5 112
+    ret false
+  end
+  if ne get ud_in add u_q 6 95
+    ret false
+  end
+  if ne get ud_in add u_q 7 118
+    ret false
+  end
+  if ne get ud_in add u_q 8 101
+    ret false
+  end
+  if ne get ud_in add u_q 9 114
+    ret false
+  end
+  if ne get ud_in add u_q 10 115
+    ret false
+  end
+  if ne get ud_in add u_q 11 105
+    ret false
+  end
+  if ne get ud_in add u_q 12 111
+    ret false
+  end
+  if ne get ud_in add u_q 13 110
+    ret false
+  end
+  ret true
+end
+
+note ux_starts_mlir_kw: true if ud_in[u_q..] starts with "module " or "module{" or "module @" or "func.func ".
+fn ux_starts_mlir_kw u_q ulong to bool
+  u_n = get ud_st 0
+  if le add u_q 7 u_n
+    if and eq get ud_in u_q 109 and eq get ud_in add u_q 1 111 and eq get ud_in add u_q 2 100 and eq get ud_in add u_q 3 117 and eq get ud_in add u_q 4 108 eq get ud_in add u_q 5 101
+      u_c6 = get ud_in add u_q 6
+      if or eq u_c6 32 or eq u_c6 9 or eq u_c6 123 eq u_c6 64
+        ret true
+      end
+    end
+  end
+  if le add u_q 10 u_n
+    if and eq get ud_in u_q 102 and eq get ud_in add u_q 1 117 and eq get ud_in add u_q 2 110 and eq get ud_in add u_q 3 99 and eq get ud_in add u_q 4 46 and eq get ud_in add u_q 5 102 and eq get ud_in add u_q 6 117 and eq get ud_in add u_q 7 110 eq get ud_in add u_q 8 99
+      u_c9 = get ud_in add u_q 9
+      if or eq u_c9 32 or eq u_c9 9 eq u_c9 64
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+note ux_detect_text_mode: O(1) fast-path auto-detector for M3 text dialects (0 = not M3).
+fn ux_detect_text_mode u_he ulong u_fp ulong to ulong
+  u_n = get ud_st 0
+  if ge u_fp u_n
+    ret 0
+  end
+  u_c0 = get ud_in u_fp
+  u_may = false
+  if or eq u_c0 111 or eq u_c0 108 or eq u_c0 109 or eq u_c0 102 or eq u_c0 35 eq u_c0 47
+    u_may = true
+  end
+  if not u_may
+    ret 0
+  end
+  u_nh = u_fp
+  if or eq u_c0 35 eq u_c0 47
+    u_nh = ux_first_code_pos u_fp
+    if ge u_nh u_n
+      ret 0
+    end
+  end
+  u_c1 = get ud_in u_nh
+  if eq u_c1 111
+    if ge ux_match_om3_at u_nh 0
+      ret UC_MODE_OM3
+    end
+    if ge ux_match_om4cap_at u_nh 0
+      ret UC_MODE_OM4
+    end
+    if ux_starts_om4ver u_nh
+      ret UC_MODE_OM4
+    end
+    ret 0
+  end
+  if eq u_c1 108
+    if ge ux_match_lstrand_at u_nh 0
+      ret UC_MODE_LANG_STRAND
+    end
+    ret 0
+  end
+  if eq u_c1 109
+    if ge ux_match_mlir_at u_nh 0
+      ret UC_MODE_MLIR
+    end
+    if ux_starts_mlir_kw u_nh
+      ret UC_MODE_MLIR
+    end
+    ret 0
+  end
+  if eq u_c1 102
+    if ux_starts_mlir_kw u_nh
+      ret UC_MODE_MLIR
+    end
+  end
+  ret 0
+end
+
+note ---- Engine 1: OM-3 (om3\n / --mode om3 / binary OM3C01) ----------------------------------
+
+fn ux_run_om3 u_he ulong to int
+  ux_load_o3_in
+  if o3_magic_match_in
+    u_n = get o3_in_len 0
+    if eq u_n TB_CERT_LEN
+      u_knd = or ulong get o3_in 8 shl ulong get o3_in 9 8
+      if eq u_knd TB_CERT_KIND_TILE
+        for u_ti ulong TB_CERT_LEN bound 96
+          put tb_cert u_ti get o3_in u_ti
+        end
+        u_trc = tbVerifyCertBuf TB_CERT_LEN
+        if ne u_trc TB_OK
+          ctWriteAll 2 ux_e_om3_ver
+          ctWriteU64 2 u_trc
+          ctWriteAll 2 ui_s_nl
+          ret int u_trc
+        end
+        if ne ud_redir_out 0
+          ret 2
+        end
+        ctWriteAll 1 ux_s_tcert_ok
+        ctWriteU64 1 get tb_p_op 0
+        ctWriteAll 1 ux_s_tcert_pk
+        ctWriteU64 1 get tb_p_peak 0
+        ctWriteAll 1 ux_s_tcert_av
+        ctWriteU64 1 get tb_p_avail 0
+        ctWriteAll 1 ux_s_tcert_sm
+        ctWriteU64 1 get tb_p_smem 0
+        ctWriteAll 1 ux_s_tcert_l2
+        ctWriteU64 1 get tb_p_l2 0
+        ctWriteAll 1 ux_s_tcert_cr
+        ctWriteU64 1 get tb_p_cryst 0
+        ctWriteAll 1 ui_s_nl
+        ret 0
+      end
+    end
+    u_vrc = o3_verify_cert_in
+    if ne u_vrc O3_OK
+      ctWriteAll 2 ux_e_om3_ver
+      ctWriteU64 2 u_vrc
+      ctWriteAll 2 ui_s_nl
+      ret int u_vrc
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wrc = o3_write_verify_ok 1
+    if ne u_wrc O3_OK
+      ret int u_wrc
+    end
+    ret 0
+  end
+  u_nh = ux_first_code_pos u_he
+  u_body = u_he
+  u_hm = ux_match_om3_at u_nh
+  if ge u_hm 0
+    u_body = ulong u_hm
+  end
+  u_rc = o3_compile_in u_body
+  if ne u_rc O3_OK
+    ctWriteAll 2 ux_e_om3_ref
+    ctWriteU64 2 u_rc
+    ctWriteAll 2 ui_s_nl
+    ret int u_rc
+  end
+  if ne get uc_st 15 0
+    u_cf = o3_write_cert_file uc_cert get uc_st 16
+    if ne u_cf O3_OK
+      ctWriteAll 2 ux_e_om3_cert
+      ret int u_cf
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    if ne get uc_st 20 0
+      u_wo = o3_write_om2 1
+      if ne u_wo O3_OK
+        ret int u_wo
+      end
+      ret 0
+    end
+    u_ws = o3_write_summary 1
+    if ne u_ws O3_OK
+      ret int u_ws
+    end
+    ret 0
+  end
+  if ne ud_redir_out 0
+    ret 2
+  end
+  if ne get uc_st 20 0
+    u_wo2 = o3_write_om2 1
+    if ne u_wo2 O3_OK
+      ret int u_wo2
+    end
+    ret 0
+  end
+  u_wc = o3_write_cert 1
+  if ne u_wc O3_OK
+    ret int u_wc
+  end
+  ret 0
+end
+
+note ---- Engine 2: OM-4 (om4cap\n / om4cap_version / --mode om4 / binary OM4C01) --------------
+
+fn ux_run_om4 u_he ulong to int
+  ux_load_o4_in
+  if o4_magic_match_in
+    u_vrc = o4_verify_cap_in
+    if ne u_vrc O4_OK
+      ctWriteAll 2 ux_e_om4_ver
+      ctWriteU64 2 u_vrc
+      ctWriteAll 2 ui_s_nl
+      ret int u_vrc
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wrc = o4_write_verify_ok 1
+    if ne u_wrc O4_OK
+      ret int u_wrc
+    end
+    ret 0
+  end
+  u_nh = ux_first_code_pos u_he
+  u_body = u_he
+  u_hm = ux_match_om4cap_at u_nh
+  if ge u_hm 0
+    u_body = ulong u_hm
+  end
+  u_rc = o4_process_in u_body
+  if ne u_rc O4_OK
+    ctWriteAll 2 ux_e_om4_ref
+    ctWriteU64 2 u_rc
+    ctWriteAll 2 ui_s_nl
+    ret int u_rc
+  end
+  if ne get uc_st 15 0
+    u_cf = o4_write_cap_file uc_cert get uc_st 16
+    if ne u_cf O4_OK
+      ctWriteAll 2 ux_e_om4_cert
+      ret int u_cf
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    if ne get uc_st 20 0
+      u_wo = o4_write_om2 1
+      if ne u_wo O4_OK
+        ret int u_wo
+      end
+      ret 0
+    end
+    u_wv = o4_write_valid_ok 1
+    if ne u_wv O4_OK
+      ret int u_wv
+    end
+    ret 0
+  end
+  if ne get uc_st 20 0
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wo2 = o4_write_om2 1
+    if ne u_wo2 O4_OK
+      ret int u_wo2
+    end
+    ret 0
+  end
+  ret ux_compile_o4_om2
+end
+
+note ---- Engine 3: LANG-STRAND (lang-strand\n / --mode lang-strand) ---------------------------
+
+fn ux_run_lang_strand u_he ulong to int
+  ux_load_dl_in
+  u_nh = ux_first_code_pos u_he
+  u_body = u_he
+  u_hm = ux_match_lstrand_at u_nh
+  if ge u_hm 0
+    u_body = ulong u_hm
+  end
+  u_rc = dl_process_in u_body
+  if ne u_rc 0
+    ctWriteAll 2 ux_e_dsl_ref
+    ctWriteU64 2 u_rc
+    ctWriteAll 2 ui_s_nl
+    ret int u_rc
+  end
+  if ne get uc_st 20 0
+    if ne ud_redir_out 0
+      ret 2
+    end
+    u_wrc = ux_write_dl_om2 1
+    if ne u_wrc 0
+      ctWriteAll 2 ux_e_write
+      ret u_wrc
+    end
+    ret 0
+  end
+  ret ux_compile_dl_om2
+end
+
+note ---- Engine 4: StableHLO MLIR (mlir\n / module / func.func / --mode mlir) -----------------
+
+fn ux_run_mlir u_he ulong to int
+  ux_load_sf_in
+  u_nh = ux_first_code_pos u_he
+  u_body = u_he
+  u_hm = ux_match_mlir_at u_nh
+  if ge u_hm 0
+    u_body = ulong u_hm
+  end
+  if ne ui_load_chips 0
+    ctWriteAll 2 ux_e_mlir_tsv
+    ret int TB_ERR_TSV
+  end
+  u_cid = ui_find_cli_chip
+  if eq u_cid CT_MISSING
+    ctWriteAll 2 ux_e_mlir_chip
+    ret int TB_ERR_TSV
+  end
+  tdInitAll
+  u_rc = sf_compile_in u_body u_cid
+  if ne u_rc 0
+    ctWriteAll 2 ux_e_mlir_ref
+    ctWriteU64 2 u_rc
+    ctWriteAll 2 ui_s_nl
+    ret int u_rc
+  end
+  if ne get uc_st 15 0
+    u_cf = ux_write_file uc_cert get uc_st 16 sf_cert UX_CERT_LEN
+    if ne u_cf 0
+      ctWriteAll 2 ux_e_mlir_cert
+      ret int u_cf
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    if ne get uc_st 19 0
+      ctWriteAll 1 ui_s_sempfx
+      tiWriteSemIdHex 1
+      ctWriteAll 1 ui_s_nl
+    else
+      sf_write_summary 1 u_cid
+    end
+    ret 0
+  end
+  if ne ud_redir_out 0
+    ret 2
+  end
+  if ne get uc_st 19 0
+    ctWriteAll 1 ui_s_sempfx
+    tiWriteSemIdHex 1
+    ctWriteAll 1 ui_s_nl
+    ret 0
+  end
+  u_wc = ux_write_all 1 sf_cert UX_CERT_LEN
+  if ne u_wc 0
+    ctWriteAll 2 ux_e_write
+    ret u_wc
+  end
+  ret 0
+end

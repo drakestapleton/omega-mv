@@ -14,6 +14,9 @@
 #   7. gate-uni-m2.sh (Unified Rung-6 omc M2 gate: 20-col/15-col chips.tsv, direct OSC1IR v9/v10
 #      round-trip/--opt/--egraph, OXIR01 v1 + physics bouncer, Tile IR + OM3C01, classic ir,
 #      and Rung-6 M2 self-host fixpoint; runs when present)
+#   8. gate-uni-m3.sh (Unified Rung-6 omc M3 gate: OM-3 + OM3C01, OM-4 + OM4C01 + lower-to-OM2,
+#      LANG-STRAND physical units + bounded FSM -> native binary, StableHLO MLIR -> Tile IR + OM3C01,
+#      parity vs standalone tools, and Rung-6 M3 self-host fixpoint; runs when present)
 # Atomically writes $(git rev-parse --git-path omc-gate-stamp) only if ALL stages pass.
 set -eu
 
@@ -52,10 +55,10 @@ if [ "$OS" = "Darwin" ]; then
   MODE="macos"
 fi
 
-echo "=== [1/7] gate-corpus.sh ==="
+echo "=== [1/8] gate-corpus.sh ==="
 sh seed/omc/gate-corpus.sh "$OMC"
 
-echo "=== [2/7] gate_diff.om ==="
+echo "=== [2/8] gate_diff.om ==="
 DIFF_BIN="$TMP/gate_diff"
 { printf '%s' "$TGT_PREFIX"; cat seed/omc/gate_diff.om; } | "$OMC" > "$DIFF_BIN"
 chmod 755 "$DIFF_BIN"
@@ -94,7 +97,7 @@ while IFS='	' read -r cname cexp; do
 done < "$TMP/diff/manifest.tsv"
 echo "GATE_DIFF PASS cases=$diff_cnt"
 
-echo "=== [3/7] gate_enc.om ==="
+echo "=== [3/8] gate_enc.om ==="
 ENC_BIN="$TMP/gate_enc"
 { printf '%s' "$TGT_PREFIX"; cat seed/omc/gate_enc.om; } | "$OMC" > "$ENC_BIN"
 chmod 755 "$ENC_BIN"
@@ -103,7 +106,7 @@ chmod 755 "$ENC_BIN"
 "$ENC_BIN" probe-vtconv "$TMP/diff/diff_vt_conv.bin"
 "$ENC_BIN" probe-enhelp "$TMP/diff/diff_en_probe.bin"
 
-echo "=== [4/7] compiler suites ==="
+echo "=== [4/8] compiler suites ==="
 if [ "$OS" = "Linux" ]; then
   for g in \
     seed/omc/gate-range.sh \
@@ -121,7 +124,7 @@ elif [ "$OS" = "Darwin" ] && [ -f seed/omc/gate-macos-lib.sh ]; then
   sh seed/omc/gate-macos-lib.sh "$OMC"
 fi
 
-echo "=== [5/7] AIEN Crucible (bit-exact gate + 64 MiB timing) ==="
+echo "=== [5/8] AIEN Crucible (bit-exact gate + 64 MiB timing) ==="
 CRUC_STATUS="SKIP"
 CRUC_WALL="SKIP"
 if [ -f bench/aien_crucible/gate_crucible.sh ] && [ -f bench/aien_crucible/run.sh ]; then
@@ -153,18 +156,25 @@ if [ -f bench/aien_crucible/gate_crucible.sh ] && [ -f bench/aien_crucible/run.s
   fi
 fi
 
-echo "=== [6/7] gate-uni-m1.sh ==="
+echo "=== [6/8] gate-uni-m1.sh ==="
 UNI_M1_STATUS="SKIP"
 if [ -f seed/omc/gate-uni-m1.sh ]; then
   sh seed/omc/gate-uni-m1.sh "$OMC"
   UNI_M1_STATUS="PASS"
 fi
 
-echo "=== [7/7] gate-uni-m2.sh ==="
+echo "=== [7/8] gate-uni-m2.sh ==="
 UNI_M2_STATUS="SKIP"
 if [ -f seed/omc/gate-uni-m2.sh ]; then
   sh seed/omc/gate-uni-m2.sh "$OMC"
   UNI_M2_STATUS="PASS"
+fi
+
+echo "=== [8/8] gate-uni-m3.sh ==="
+UNI_M3_STATUS="SKIP"
+if [ -f seed/omc/gate-uni-m3.sh ]; then
+  sh seed/omc/gate-uni-m3.sh "$OMC"
+  UNI_M3_STATUS="PASS"
 fi
 
 STAMP=$(git rev-parse --git-path omc-gate-stamp)
@@ -184,8 +194,9 @@ crucible=$CRUC_STATUS
 crucible_wall_ms=$CRUC_WALL
 uni_m1=$UNI_M1_STATUS
 uni_m2=$UNI_M2_STATUS
+uni_m3=$UNI_M3_STATUS
 host=$OS-$(uname -m)
 ts=$TS
 EOF
 mv -f "$TMP_STAMP" "$STAMP"
-echo "VERIFY_COMPILER PASS stamp=$STAMP omc_om_sha256=$OM_SHA crucible_wall_ms=$CRUC_WALL uni_m1=$UNI_M1_STATUS uni_m2=$UNI_M2_STATUS"
+echo "VERIFY_COMPILER PASS stamp=$STAMP omc_om_sha256=$OM_SHA crucible_wall_ms=$CRUC_WALL uni_m1=$UNI_M1_STATUS uni_m2=$UNI_M2_STATUS uni_m3=$UNI_M3_STATUS"
