@@ -422,6 +422,10 @@ Issue #671 packed-list hostile-ingress campaign: corpus generator, execprog cons
 
 Packed-list fixtures for #671: generated packet bytes (proven equal to packet-corpus.om), expected echo output, and exact-once compiler substitutions for the bound mutants.
 
+## `seed/rv64/`
+
+Pure Seeded OM-2 RISC-V 64 (`RV64IM`) backend library (`rv64_lib.om`, composed into unified Rung-6 `omc` for `target rv64`) emitting static Linux ELF64 `EM_RISCV=243` `W^X` (`p_flags=5`) executables from `OSC1IR` v1 with full Omega trap semantics, plus standalone ELF64 validator and RV64IM reference interpreter (`rv64_sim.om`).
+
 ## `seed/spirv/`
 
 Seeded Omega OSC IR v1 to SPIR-V OpenCL Kernel backend with CPU differential verification and demo
