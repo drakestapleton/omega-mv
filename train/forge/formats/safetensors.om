@@ -1,0 +1,1397 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/formats/safetensors.om: Native Safetensors <-> OMGS01 .omg library.
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Composes after: gpu/tile/sha256_dyn.om ... gpu/tile/omg_strand.om, train/forge/core/strand_io.om.
+note Includes explicit FP8 E4M3/E5M2 scale metadata so eval/export never fails like KF #841.
+
+const FG_ST_OK ulong 0
+const FG_ST_ERR_IO ulong 1
+const FG_ST_ERR_HDR ulong 2
+const FG_ST_ERR_JSON ulong 3
+const FG_ST_ERR_DTYPE ulong 4
+const FG_ST_ERR_SHAPE ulong 5
+const FG_ST_ERR_BOUNDS ulong 6
+const FG_ST_ERR_CAP ulong 7
+const FG_ST_ERR_FP8_SCALE ulong 8
+const FG_ST_ERR_TRUNC ulong 9
+
+const FG_ST_DTYPE_F32 ulong 1
+const FG_ST_DTYPE_F64 ulong 2
+const FG_ST_DTYPE_BF16 ulong 3
+const FG_ST_DTYPE_F16 ulong 4
+const FG_ST_DTYPE_U8 ulong 5
+const FG_ST_DTYPE_I32 ulong 6
+const FG_ST_DTYPE_I64 ulong 7
+const FG_ST_DTYPE_F8_E4M3 ulong 8
+const FG_ST_DTYPE_F8_E5M2 ulong 9
+
+const FG_ST_MAX_TENSORS ulong 128
+const FG_ST_NAME_CAP ulong 64
+const FG_ST_MAX_HDR ulong 16777216
+const FG_ST_META_MAGIC ulong 5066671819283666758
+
+global fg_st_count_g ulong 1
+global fg_st_hdr_len ulong 1
+global fg_st_data_base ulong 1
+global fg_st_require_scale ulong 1
+global fg_st_has_init ulong 1
+
+global fg_st_names uchar 8192
+global fg_st_nlens ulong 128
+global fg_st_dtypes ulong 128
+global fg_st_ndims ulong 128
+global fg_st_dims ulong 512
+global fg_st_offs ulong 128
+global fg_st_lens ulong 128
+global fg_st_scales f64 128
+global fg_st_has_scales ulong 128
+
+global fg_st_in_buf uchar *
+global fg_st_in_len ulong 1
+global fg_st_out_buf uchar *
+global fg_st_out_len ulong 1
+global fg_st_pay_buf uchar *
+global fg_st_pay_len ulong 1
+global fg_st_xbuf uchar *
+global fg_st_meta_buf uchar 4096
+global fg_st_num_tmp uchar 32
+
+text fg_st_t_meta "__metadata__"
+text fg_st_t_dtype "dtype"
+text fg_st_t_shape "shape"
+text fg_st_t_doff "data_offsets"
+text fg_st_t_fp8_pfx "fp8_scale_"
+text fg_st_t_fp8_fmt "fp8_scale_format"
+text fg_st_t_fp8_v1 "fg_fp8_v1"
+text fg_st_t_f32 "F32"
+text fg_st_t_f64 "F64"
+text fg_st_t_bf16 "BF16"
+text fg_st_t_f16 "F16"
+text fg_st_t_u8 "U8"
+text fg_st_t_i32 "I32"
+text fg_st_t_i64 "I64"
+text fg_st_t_e4m3 "F8_E4M3"
+text fg_st_t_e5m2 "F8_E5M2"
+
+fn fg_st_ensure_in need ulong to void
+  cur = len fg_st_in_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_st_in_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_st_ensure_out need ulong to void
+  cur = len fg_st_out_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_st_out_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_st_ensure_pay need ulong to void
+  cur = len fg_st_pay_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_st_pay_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_st_ensure_xbuf need ulong to void
+  cur = len fg_st_xbuf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_st_xbuf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_st_init_defaults to void
+  if eq get fg_st_has_init 0 0
+    put fg_st_require_scale 0 1
+    put fg_st_has_init 0 1
+  end
+end
+
+fn fg_st_reset to void
+  fg_st_init_defaults
+  put fg_st_count_g 0 0
+  put fg_st_hdr_len 0 0
+  put fg_st_data_base 0 0
+  put fg_st_out_len 0 0
+  put fg_st_pay_len 0 0
+  for i ulong FG_ST_MAX_TENSORS
+    put fg_st_nlens i 0
+    put fg_st_dtypes i 0
+    put fg_st_ndims i 0
+    put fg_st_offs i 0
+    put fg_st_lens i 0
+    put fg_st_scales i 0.0f64
+    put fg_st_has_scales i 0
+  end
+end
+
+fn fg_st_set_require_fp8_scale req ulong to void
+  put fg_st_has_init 0 1
+  put fg_st_require_scale 0 req
+end
+
+fn fg_st_dtype_size dt ulong to ulong
+  if eq dt FG_ST_DTYPE_F32
+    ret 4
+  end
+  if eq dt FG_ST_DTYPE_F64
+    ret 8
+  end
+  if eq dt FG_ST_DTYPE_BF16
+    ret 2
+  end
+  if eq dt FG_ST_DTYPE_F16
+    ret 2
+  end
+  if eq dt FG_ST_DTYPE_U8
+    ret 1
+  end
+  if eq dt FG_ST_DTYPE_I32
+    ret 4
+  end
+  if eq dt FG_ST_DTYPE_I64
+    ret 8
+  end
+  if eq dt FG_ST_DTYPE_F8_E4M3
+    ret 1
+  end
+  if eq dt FG_ST_DTYPE_F8_E5M2
+    ret 1
+  end
+  ret 0
+end
+
+fn fg_st_is_fp8 dt ulong to bool
+  if eq dt FG_ST_DTYPE_F8_E4M3
+    ret true
+  end
+  if eq dt FG_ST_DTYPE_F8_E5M2
+    ret true
+  end
+  ret false
+end
+
+fn fg_st_scale_valid s f64 to bool
+  if ne s s
+    ret false
+  end
+  if le s 0.0f64
+    ret false
+  end
+  if gt s 1.0e38f64
+    ret false
+  end
+  ret true
+end
+
+fn fg_st_get_u64 buf view uchar * off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get buf add off i mul i 8
+  end
+  ret v
+end
+
+fn fg_st_put_u64 buf edit uchar * off ulong v ulong to void
+  for i ulong 8
+    put buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn fg_st_out_put_u64 off ulong v ulong to void
+  for i ulong 8
+    put fg_st_out_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn fg_st_eq_span a view uchar * ao ulong b view uchar * n ulong to bool
+  for i ulong n bound 256
+    if ne get a add ao i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fg_st_eq_name_at idx ulong name view uchar * nlen ulong to bool
+  base = mul idx FG_ST_NAME_CAP
+  for i ulong nlen bound 64
+    if ne get fg_st_names add base i get name i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fg_st_skip_ws buf view uchar * p ulong lim ulong to ulong
+  while lt p lim bound 16777216
+    c = get buf p
+    if eq c 32
+      p = add p 1
+    else
+      if eq c 10
+        p = add p 1
+      else
+        if eq c 13
+          p = add p 1
+        else
+          if eq c 9
+            p = add p 1
+          else
+            ret p
+          end
+        end
+      end
+    end
+  end
+  ret p
+end
+
+fn fg_st_scan_str buf view uchar * p ulong lim ulong span edit ulong 2 to ulong
+  p = fg_st_skip_ws buf p lim
+  if ge p lim
+    ret FG_NONE
+  end
+  if ne get buf p 34
+    ret FG_NONE
+  end
+  p = add p 1
+  put span 0 p
+  while lt p lim bound 16777216
+    c = get buf p
+    if eq c 92
+      p = add p 2
+    else
+      if eq c 34
+        put span 1 p
+        ret add p 1
+      else
+        p = add p 1
+      end
+    end
+  end
+  ret FG_NONE
+end
+
+fn fg_st_parse_u64 buf view uchar * p ulong lim ulong out_v edit ulong 1 to ulong
+  p = fg_st_skip_ws buf p lim
+  if ge p lim
+    ret FG_NONE
+  end
+  c0 = get buf p
+  if lt c0 48
+    ret FG_NONE
+  end
+  if gt c0 57
+    ret FG_NONE
+  end
+  v = ulong 0
+  while lt p lim bound 64
+    c = get buf p
+    if lt c 48
+      put out_v 0 v
+      ret p
+    end
+    if gt c 57
+      put out_v 0 v
+      ret p
+    end
+    v = add mul v 10 ulong sub c 48
+    p = add p 1
+  end
+  put out_v 0 v
+  ret p
+end
+
+fn fg_st_hex_nib c uchar to ulong
+  if ge c 48
+    if le c 57
+      ret ulong sub c 48
+    end
+  end
+  if ge c 97
+    if le c 102
+      ret add 10 ulong sub c 97
+    end
+  end
+  if ge c 65
+    if le c 70
+      ret add 10 ulong sub c 65
+    end
+  end
+  ret FG_NONE
+end
+
+fn fg_st_parse_hex_u64 buf view uchar * s ulong e ulong to ulong
+  if ne sub e s 18
+    ret 0
+  end
+  if ne get buf s 48
+    ret 0
+  end
+  if ne get buf add s 1 120
+    ret 0
+  end
+  v = ulong 0
+  for i ulong 16
+    nib = fg_st_hex_nib get buf add add s 2 i
+    if eq nib FG_NONE
+      ret 0
+    end
+    v = or shl v 4 nib
+  end
+  ret v
+end
+
+fn fg_st_parse_dtype buf view uchar * s ulong e ulong to ulong
+  n = sub e s
+  if eq n 3
+    if fg_st_eq_span buf s fg_st_t_f32 3
+      ret FG_ST_DTYPE_F32
+    end
+    if fg_st_eq_span buf s fg_st_t_f64 3
+      ret FG_ST_DTYPE_F64
+    end
+    if fg_st_eq_span buf s fg_st_t_f16 3
+      ret FG_ST_DTYPE_F16
+    end
+    if fg_st_eq_span buf s fg_st_t_i32 3
+      ret FG_ST_DTYPE_I32
+    end
+    if fg_st_eq_span buf s fg_st_t_i64 3
+      ret FG_ST_DTYPE_I64
+    end
+  end
+  if eq n 2
+    if fg_st_eq_span buf s fg_st_t_u8 2
+      ret FG_ST_DTYPE_U8
+    end
+  end
+  if eq n 4
+    if fg_st_eq_span buf s fg_st_t_bf16 4
+      ret FG_ST_DTYPE_BF16
+    end
+  end
+  if eq n 7
+    if fg_st_eq_span buf s fg_st_t_e4m3 7
+      ret FG_ST_DTYPE_F8_E4M3
+    end
+    if fg_st_eq_span buf s fg_st_t_e5m2 7
+      ret FG_ST_DTYPE_F8_E5M2
+    end
+  end
+  ret 0
+end
+
+fn fg_st_skip_braced buf view uchar * p ulong lim ulong to ulong
+  depth = ulong 0
+  in_str = ulong 0
+  while lt p lim bound 16777216
+    ch = get buf p
+    if eq in_str 1
+      if eq ch 92
+        p = add p 2
+        continue
+      end
+      if eq ch 34
+        in_str = 0
+      end
+      p = add p 1
+      continue
+    end
+    if eq ch 34
+      in_str = 1
+    else
+      if eq ch 123
+        depth = add depth 1
+      else
+        if eq ch 91
+          depth = add depth 1
+        else
+          if eq ch 125
+            depth = sub depth 1
+            if eq depth 0
+              ret add p 1
+            end
+          else
+            if eq ch 93
+              depth = sub depth 1
+              if eq depth 0
+                ret add p 1
+              end
+            end
+          end
+        end
+      end
+    end
+    p = add p 1
+  end
+  ret FG_NONE
+end
+
+fn fg_st_skip_val buf view uchar * p ulong lim ulong to ulong
+  sp = new ulong 2 0
+  p = fg_st_skip_ws buf p lim
+  if ge p lim
+    ret FG_NONE
+  end
+  c = get buf p
+  if eq c 34
+    ret fg_st_scan_str buf p lim sp
+  end
+  if eq c 123
+    ret fg_st_skip_braced buf p lim
+  end
+  if eq c 91
+    ret fg_st_skip_braced buf p lim
+  end
+  while lt p lim bound 1024
+    ch = get buf p
+    if eq ch 44
+      ret p
+    end
+    if eq ch 125
+      ret p
+    end
+    if eq ch 93
+      ret p
+    end
+    p = add p 1
+  end
+  ret p
+end
+
+fn fg_st_find name view uchar * nlen ulong to ulong
+  cnt = get fg_st_count_g 0
+  for i ulong cnt bound 128
+    if eq get fg_st_nlens i nlen
+      if fg_st_eq_name_at i name nlen
+        ret i
+      end
+    end
+  end
+  ret FG_NONE
+end
+
+fn fg_st_apply_meta_kv buf view uchar * kspan view ulong 2 vspan view ulong 2 to void
+  tmp_n = new uchar 64 0
+  ks = get kspan 0
+  ke = get kspan 1
+  klen = sub ke ks
+  pfx_len = len fg_st_t_fp8_pfx
+  if le klen pfx_len
+    ret
+  end
+  if not fg_st_eq_span buf ks fg_st_t_fp8_pfx pfx_len
+    ret
+  end
+  nlen = sub klen pfx_len
+  if gt nlen FG_ST_NAME_CAP
+    ret
+  end
+  bits = fg_st_parse_hex_u64 buf get vspan 0 get vspan 1
+  if eq bits 0
+    ret
+  end
+  sc = bitcast f64 bits
+  if not fg_st_scale_valid sc
+    ret
+  end
+  for i ulong nlen bound 64
+    put tmp_n i get buf add add ks pfx_len i
+  end
+  idx = fg_st_find view tmp_n nlen
+  if ne idx FG_NONE
+    put fg_st_scales idx sc
+    put fg_st_has_scales idx 1
+  end
+end
+
+fn fg_st_parse_meta_obj buf view uchar * p ulong lim ulong to ulong
+  kspan = new ulong 2 0
+  vspan = new ulong 2 0
+  p = fg_st_skip_ws buf p lim
+  if ge p lim
+    ret FG_NONE
+  end
+  if ne get buf p 123
+    ret FG_NONE
+  end
+  p = fg_st_skip_ws buf add p 1 lim
+  if lt p lim
+    if eq get buf p 125
+      ret add p 1
+    end
+  end
+  while lt p lim bound 1024
+    p = fg_st_scan_str buf p lim kspan
+    if eq p FG_NONE
+      ret FG_NONE
+    end
+    p = fg_st_skip_ws buf p lim
+    if ge p lim
+      ret FG_NONE
+    end
+    if ne get buf p 58
+      ret FG_NONE
+    end
+    p = fg_st_skip_ws buf add p 1 lim
+    if lt p lim
+      if eq get buf p 34
+        p = fg_st_scan_str buf p lim vspan
+        if eq p FG_NONE
+          ret FG_NONE
+        end
+        fg_st_apply_meta_kv buf kspan vspan
+      else
+        p = fg_st_skip_val buf p lim
+        if eq p FG_NONE
+          ret FG_NONE
+        end
+      end
+    end
+    p = fg_st_skip_ws buf p lim
+    if ge p lim
+      ret FG_NONE
+    end
+    c = get buf p
+    if eq c 125
+      ret add p 1
+    end
+    if ne c 44
+      ret FG_NONE
+    end
+    p = add p 1
+  end
+  ret FG_NONE
+end
+
+fn fg_st_parse_shape buf view uchar * p ulong lim ulong idx ulong to ulong
+  dv = new ulong 1 0
+  p = fg_st_skip_ws buf p lim
+  if ge p lim
+    ret FG_NONE
+  end
+  if ne get buf p 91
+    ret FG_NONE
+  end
+  p = fg_st_skip_ws buf add p 1 lim
+  nd = ulong 0
+  if lt p lim
+    if eq get buf p 93
+      put fg_st_ndims idx 0
+      ret add p 1
+    end
+  end
+  while lt p lim bound 8
+    p = fg_st_parse_u64 buf p lim dv
+    if eq p FG_NONE
+      ret FG_NONE
+    end
+    if ge nd 4
+      ret FG_NONE
+    end
+    put fg_st_dims add mul idx 4 nd get dv 0
+    nd = add nd 1
+    p = fg_st_skip_ws buf p lim
+    if ge p lim
+      ret FG_NONE
+    end
+    c = get buf p
+    if eq c 93
+      put fg_st_ndims idx nd
+      ret add p 1
+    end
+    if ne c 44
+      ret FG_NONE
+    end
+    p = add p 1
+  end
+  ret FG_NONE
+end
+
+fn fg_st_parse_doff buf view uchar * p ulong lim ulong idx ulong to ulong
+  v0 = new ulong 1 0
+  v1 = new ulong 1 0
+  p = fg_st_skip_ws buf p lim
+  if ge p lim
+    ret FG_NONE
+  end
+  if ne get buf p 91
+    ret FG_NONE
+  end
+  p = fg_st_parse_u64 buf add p 1 lim v0
+  if eq p FG_NONE
+    ret FG_NONE
+  end
+  p = fg_st_skip_ws buf p lim
+  if ge p lim
+    ret FG_NONE
+  end
+  if ne get buf p 44
+    ret FG_NONE
+  end
+  p = fg_st_parse_u64 buf add p 1 lim v1
+  if eq p FG_NONE
+    ret FG_NONE
+  end
+  p = fg_st_skip_ws buf p lim
+  if ge p lim
+    ret FG_NONE
+  end
+  if ne get buf p 93
+    ret FG_NONE
+  end
+  o0 = get v0 0
+  o1 = get v1 0
+  if gt o0 o1
+    ret FG_NONE
+  end
+  put fg_st_offs idx o0
+  put fg_st_lens idx sub o1 o0
+  ret add p 1
+end
+
+fn fg_st_parse_tfield buf view uchar * p ulong lim ulong kspan view ulong 2 idx ulong to ulong
+  vspan = new ulong 2 0
+  k0 = get kspan 0
+  kl = sub get kspan 1 k0
+  if eq kl 5
+    if fg_st_eq_span buf k0 fg_st_t_dtype 5
+      p = fg_st_scan_str buf p lim vspan
+      if eq p FG_NONE
+        ret FG_NONE
+      end
+      dt = fg_st_parse_dtype buf get vspan 0 get vspan 1
+      if eq dt 0
+        ret FG_NONE
+      end
+      put fg_st_dtypes idx dt
+      ret p
+    end
+    if fg_st_eq_span buf k0 fg_st_t_shape 5
+      ret fg_st_parse_shape buf p lim idx
+    end
+  end
+  if eq kl 12
+    if fg_st_eq_span buf k0 fg_st_t_doff 12
+      ret fg_st_parse_doff buf p lim idx
+    end
+  end
+  ret fg_st_skip_val buf p lim
+end
+
+fn fg_st_parse_tensor_obj buf view uchar * p ulong lim ulong idx ulong to ulong
+  kspan = new ulong 2 0
+  p = fg_st_skip_ws buf p lim
+  if ge p lim
+    ret FG_NONE
+  end
+  if ne get buf p 123
+    ret FG_NONE
+  end
+  p = add p 1
+  while lt p lim bound 32
+    p = fg_st_scan_str buf p lim kspan
+    if eq p FG_NONE
+      ret FG_NONE
+    end
+    p = fg_st_skip_ws buf p lim
+    if ge p lim
+      ret FG_NONE
+    end
+    if ne get buf p 58
+      ret FG_NONE
+    end
+    p = fg_st_parse_tfield buf add p 1 lim kspan idx
+    if eq p FG_NONE
+      ret FG_NONE
+    end
+    p = fg_st_skip_ws buf p lim
+    if ge p lim
+      ret FG_NONE
+    end
+    c = get buf p
+    if eq c 125
+      ret add p 1
+    end
+    if ne c 44
+      ret FG_NONE
+    end
+    p = add p 1
+  end
+  ret FG_NONE
+end
+
+fn fg_st_validate_tensor idx ulong blen ulong dbase ulong to ulong
+  dt = get fg_st_dtypes idx
+  esz = fg_st_dtype_size dt
+  if eq esz 0
+    ret FG_ST_ERR_DTYPE
+  end
+  nd = get fg_st_ndims idx
+  nelems = ulong 1
+  for d ulong nd bound 4
+    nelems = mul nelems get fg_st_dims add mul idx 4 d
+  end
+  if ne mul nelems esz get fg_st_lens idx
+    ret FG_ST_ERR_SHAPE
+  end
+  end_off = add add dbase get fg_st_offs idx get fg_st_lens idx
+  if gt end_off blen
+    ret FG_ST_ERR_BOUNDS
+  end
+  ret FG_ST_OK
+end
+
+fn fg_st_add_parsed_tensor buf view uchar * p ulong lim ulong kspan view ulong 2 blen ulong to ulong
+  k0 = get kspan 0
+  kl = sub get kspan 1 k0
+  cnt = get fg_st_count_g 0
+  if ge cnt FG_ST_MAX_TENSORS
+    ret FG_NONE
+  end
+  if gt kl FG_ST_NAME_CAP
+    ret FG_NONE
+  end
+  base = mul cnt FG_ST_NAME_CAP
+  for i ulong kl bound 64
+    put fg_st_names add base i get buf add k0 i
+  end
+  put fg_st_nlens cnt kl
+  p = fg_st_parse_tensor_obj buf p lim cnt
+  if eq p FG_NONE
+    ret FG_NONE
+  end
+  if ne fg_st_validate_tensor cnt blen lim FG_ST_OK
+    ret FG_NONE
+  end
+  put fg_st_count_g 0 add cnt 1
+  ret p
+end
+
+fn fg_st_parse_hdr_open buf view uchar * blen ulong to ulong
+  if lt blen 8
+    ret FG_ST_ERR_TRUNC
+  end
+  hlen = fg_st_get_u64 buf 0
+  if eq hlen 0
+    ret FG_ST_ERR_HDR
+  end
+  if gt hlen FG_ST_MAX_HDR
+    ret FG_ST_ERR_HDR
+  end
+  dbase = add 8 hlen
+  if gt dbase blen
+    ret FG_ST_ERR_TRUNC
+  end
+  put fg_st_hdr_len 0 hlen
+  put fg_st_data_base 0 dbase
+  ret FG_ST_OK
+end
+
+fn fg_st_parse_top_entry buf view uchar * p ulong dbase ulong blen ulong meta_se edit ulong 2 to ulong
+  kspan = new ulong 2 0
+  p = fg_st_scan_str buf p dbase kspan
+  if eq p FG_NONE
+    ret FG_NONE
+  end
+  p = fg_st_skip_ws buf p dbase
+  if ge p dbase
+    ret FG_NONE
+  end
+  if ne get buf p 58
+    ret FG_NONE
+  end
+  p = add p 1
+  is_meta = ulong 0
+  if eq sub get kspan 1 get kspan 0 12
+    if fg_st_eq_span buf get kspan 0 fg_st_t_meta 12
+      is_meta = 1
+    end
+  end
+  if eq is_meta 1
+    put meta_se 0 p
+    p = fg_st_skip_val buf p dbase
+    if eq p FG_NONE
+      ret FG_NONE
+    end
+    put meta_se 1 p
+    ret p
+  end
+  ret fg_st_add_parsed_tensor buf p dbase kspan blen
+end
+
+fn fg_st_parse buf view uchar * blen ulong to ulong
+  meta_se = new ulong 2 0
+  fg_st_reset
+  rc = fg_st_parse_hdr_open buf blen
+  if ne rc FG_ST_OK
+    ret rc
+  end
+  dbase = get fg_st_data_base 0
+  p = fg_st_skip_ws buf 8 dbase
+  if ge p dbase
+    ret FG_ST_ERR_JSON
+  end
+  if ne get buf p 123
+    ret FG_ST_ERR_JSON
+  end
+  p = fg_st_skip_ws buf add p 1 dbase
+  if lt p dbase
+    if eq get buf p 125
+      ret FG_ST_OK
+    end
+  end
+  while lt p dbase bound 256
+    p = fg_st_parse_top_entry buf p dbase blen meta_se
+    if eq p FG_NONE
+      ret FG_ST_ERR_JSON
+    end
+    p = fg_st_skip_ws buf p dbase
+    if ge p dbase
+      ret FG_ST_ERR_JSON
+    end
+    if eq get buf p 125
+      break
+    end
+    if ne get buf p 44
+      ret FG_ST_ERR_JSON
+    end
+    p = add p 1
+  end
+  if gt get meta_se 1 get meta_se 0
+    if eq fg_st_parse_meta_obj buf get meta_se 0 get meta_se 1 FG_NONE
+      ret FG_ST_ERR_JSON
+    end
+  end
+  ret FG_ST_OK
+end
+
+fn fg_st_count to ulong
+  ret get fg_st_count_g 0
+end
+
+fn fg_st_dtype idx ulong to ulong
+  ret get fg_st_dtypes idx
+end
+
+fn fg_st_ndim idx ulong to ulong
+  ret get fg_st_ndims idx
+end
+
+fn fg_st_dim idx ulong d ulong to ulong
+  ret get fg_st_dims add mul idx 4 d
+end
+
+fn fg_st_data_off idx ulong to ulong
+  ret add get fg_st_data_base 0 get fg_st_offs idx
+end
+
+fn fg_st_data_len idx ulong to ulong
+  ret get fg_st_lens idx
+end
+
+fn fg_st_fp8_scale idx ulong to f64
+  ret get fg_st_scales idx
+end
+
+fn fg_st_has_fp8_scale idx ulong to ulong
+  ret get fg_st_has_scales idx
+end
+
+fn fg_st_set_dims cnt ulong meta view ulong 6 esz ulong to ulong
+  ndim = get meta 1
+  nelems = ulong 1
+  for d ulong ndim bound 4
+    dv = get meta add 2 d
+    nelems = mul nelems dv
+    put fg_st_dims add mul cnt 4 d dv
+  end
+  ret mul nelems esz
+end
+
+fn fg_st_add_tensor name view uchar * meta view ulong 6 data view uchar * to ulong
+  fg_st_init_defaults
+  cnt = get fg_st_count_g 0
+  if ge cnt FG_ST_MAX_TENSORS
+    ret FG_NONE
+  end
+  nlen = len name
+  if eq nlen 0
+    ret FG_NONE
+  end
+  if gt nlen FG_ST_NAME_CAP
+    ret FG_NONE
+  end
+  if gt get meta 1 4
+    ret FG_NONE
+  end
+  esz = fg_st_dtype_size get meta 0
+  if eq esz 0
+    ret FG_NONE
+  end
+  dlen = fg_st_set_dims cnt meta esz
+  if gt dlen len data
+    ret FG_NONE
+  end
+  base = mul cnt FG_ST_NAME_CAP
+  for i ulong nlen bound 64
+    put fg_st_names add base i get name i
+  end
+  put fg_st_nlens cnt nlen
+  put fg_st_dtypes cnt get meta 0
+  put fg_st_ndims cnt get meta 1
+  poff = get fg_st_pay_len 0
+  fg_st_ensure_pay add poff dlen
+  for i ulong dlen bound 16777216
+    put fg_st_pay_buf add poff i get data i
+  end
+  put fg_st_offs cnt poff
+  put fg_st_lens cnt dlen
+  put fg_st_pay_len 0 add poff dlen
+  put fg_st_scales cnt 0.0f64
+  put fg_st_has_scales cnt 0
+  put fg_st_count_g 0 add cnt 1
+  ret cnt
+end
+
+fn fg_st_set_fp8_scale idx ulong scale f64 to ulong
+  if ge idx get fg_st_count_g 0
+    ret FG_ST_ERR_BOUNDS
+  end
+  if not fg_st_scale_valid scale
+    ret FG_ST_ERR_FP8_SCALE
+  end
+  put fg_st_scales idx scale
+  put fg_st_has_scales idx 1
+  ret FG_ST_OK
+end
+
+fn fg_st_out_push b uchar to void
+  pos = get fg_st_out_len 0
+  fg_st_ensure_out add pos 1
+  put fg_st_out_buf pos b
+  put fg_st_out_len 0 add pos 1
+end
+
+fn fg_st_out_push_name idx ulong to void
+  base = mul idx FG_ST_NAME_CAP
+  n = get fg_st_nlens idx
+  pos = get fg_st_out_len 0
+  fg_st_ensure_out add pos n
+  for i ulong n bound 64
+    put fg_st_out_buf add pos i get fg_st_names add base i
+  end
+  put fg_st_out_len 0 add pos n
+end
+
+fn fg_st_out_push_pay to void
+  n = get fg_st_pay_len 0
+  pos = get fg_st_out_len 0
+  fg_st_ensure_out add pos n
+  for i ulong n bound 16777216
+    put fg_st_out_buf add pos i get fg_st_pay_buf i
+  end
+  put fg_st_out_len 0 add pos n
+end
+
+fn fg_st_out_push_text src view uchar * soff ulong n ulong to void
+  pos = get fg_st_out_len 0
+  fg_st_ensure_out add pos n
+  for i ulong n bound 16777216
+    put fg_st_out_buf add pos i get src add soff i
+  end
+  put fg_st_out_len 0 add pos n
+end
+
+fn fg_st_out_push_str src view uchar * soff ulong n ulong to void
+  fg_st_out_push 34
+  fg_st_out_push_text src soff n
+  fg_st_out_push 34
+end
+
+fn fg_st_out_push_u64 v ulong to void
+  if eq v 0
+    fg_st_out_push 48
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put fg_st_num_tmp n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  while gt n 0 bound 32
+    n = sub n 1
+    fg_st_out_push get fg_st_num_tmp n
+  end
+end
+
+fn fg_st_out_push_hex64 v ulong to void
+  fg_st_out_push 48
+  fg_st_out_push 120
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    fg_st_out_push sh_hexd uint nib
+  end
+end
+
+fn fg_st_out_push_dtype dt ulong to void
+  if eq dt FG_ST_DTYPE_F32
+    fg_st_out_push_str fg_st_t_f32 0 3
+    ret
+  end
+  if eq dt FG_ST_DTYPE_F64
+    fg_st_out_push_str fg_st_t_f64 0 3
+    ret
+  end
+  if eq dt FG_ST_DTYPE_BF16
+    fg_st_out_push_str fg_st_t_bf16 0 4
+    ret
+  end
+  if eq dt FG_ST_DTYPE_F16
+    fg_st_out_push_str fg_st_t_f16 0 3
+    ret
+  end
+  if eq dt FG_ST_DTYPE_U8
+    fg_st_out_push_str fg_st_t_u8 0 2
+    ret
+  end
+  if eq dt FG_ST_DTYPE_I32
+    fg_st_out_push_str fg_st_t_i32 0 3
+    ret
+  end
+  if eq dt FG_ST_DTYPE_I64
+    fg_st_out_push_str fg_st_t_i64 0 3
+    ret
+  end
+  if eq dt FG_ST_DTYPE_F8_E4M3
+    fg_st_out_push_str fg_st_t_e4m3 0 7
+    ret
+  end
+  fg_st_out_push_str fg_st_t_e5m2 0 7
+end
+
+fn fg_st_emit_metadata cnt ulong to void
+  fg_st_out_push_str fg_st_t_meta 0 len fg_st_t_meta
+  fg_st_out_push 58
+  fg_st_out_push 123
+  fg_st_out_push_str fg_st_t_fp8_fmt 0 len fg_st_t_fp8_fmt
+  fg_st_out_push 58
+  fg_st_out_push_str fg_st_t_fp8_v1 0 len fg_st_t_fp8_v1
+  for i ulong cnt bound 128
+    dt = get fg_st_dtypes i
+    if fg_st_is_fp8 dt
+      if eq get fg_st_has_scales i 1
+        fg_st_out_push 44
+        fg_st_out_push 34
+        fg_st_out_push_text fg_st_t_fp8_pfx 0 len fg_st_t_fp8_pfx
+        fg_st_out_push_name i
+        fg_st_out_push 34
+        fg_st_out_push 58
+        fg_st_out_push 34
+        fg_st_out_push_hex64 bitcast ulong get fg_st_scales i
+        fg_st_out_push 34
+      end
+    end
+  end
+  fg_st_out_push 125
+end
+
+fn fg_st_emit_tensor_entry i ulong to void
+  fg_st_out_push 44
+  fg_st_out_push 34
+  fg_st_out_push_name i
+  fg_st_out_push 34
+  fg_st_out_push 58
+  fg_st_out_push 123
+  fg_st_out_push_str fg_st_t_dtype 0 5
+  fg_st_out_push 58
+  fg_st_out_push_dtype get fg_st_dtypes i
+  fg_st_out_push 44
+  fg_st_out_push_str fg_st_t_shape 0 5
+  fg_st_out_push 58
+  fg_st_out_push 91
+  nd = get fg_st_ndims i
+  for d ulong nd bound 4
+    if gt d 0
+      fg_st_out_push 44
+    end
+    fg_st_out_push_u64 get fg_st_dims add mul i 4 d
+  end
+  fg_st_out_push 93
+  fg_st_out_push 44
+  fg_st_out_push_str fg_st_t_doff 0 12
+  fg_st_out_push 58
+  fg_st_out_push 91
+  o0 = get fg_st_offs i
+  fg_st_out_push_u64 o0
+  fg_st_out_push 44
+  fg_st_out_push_u64 add o0 get fg_st_lens i
+  fg_st_out_push 93
+  fg_st_out_push 125
+end
+
+fn fg_st_build to ulong
+  fg_st_init_defaults
+  cnt = get fg_st_count_g 0
+  req = get fg_st_require_scale 0
+  for i ulong cnt bound 128
+    if fg_st_is_fp8 get fg_st_dtypes i
+      if eq req 1
+        if eq get fg_st_has_scales i 0
+          ret FG_ST_ERR_FP8_SCALE
+        end
+        if not fg_st_scale_valid get fg_st_scales i
+          ret FG_ST_ERR_FP8_SCALE
+        end
+      end
+    end
+  end
+  put fg_st_out_len 0 8
+  fg_st_ensure_out 8
+  fg_st_out_push 123
+  fg_st_emit_metadata cnt
+  for i ulong cnt bound 128
+    fg_st_emit_tensor_entry i
+  end
+  fg_st_out_push 125
+  jlen = sub get fg_st_out_len 0 8
+  pad = rem sub 8 rem jlen 8 8
+  for p ulong pad bound 8
+    fg_st_out_push 32
+  end
+  hlen = sub get fg_st_out_len 0 8
+  fg_st_out_put_u64 0 hlen
+  put fg_st_hdr_len 0 hlen
+  put fg_st_data_base 0 add 8 hlen
+  fg_st_out_push_pay
+  ret FG_ST_OK
+end
+
+fn fg_st_save_file path view uchar * plen ulong to ulong
+  fd = fopen path 0 plen 577 420
+  if lt fd 0
+    ret FG_ST_ERR_IO
+  end
+  tot = get fg_st_out_len 0
+  pos = ulong 0
+  while lt pos tot bound 16777216
+    chunk = sub tot pos
+    if gt chunk 65536
+      chunk = 65536
+    end
+    w = write int fd fg_st_out_buf pos chunk
+    if le w 0
+      r = fclose int fd
+      ret FG_ST_ERR_IO
+    end
+    pos = add pos ulong w
+  end
+  r = fclose int fd
+  ret FG_ST_OK
+end
+
+fn fg_st_load_file path view uchar * plen ulong to ulong
+  tmp = new uchar 4096 0
+  loc = new uchar 65536 0
+  fd = fopen path 0 plen 0 0
+  if lt fd 0
+    ret FG_ST_ERR_IO
+  end
+  tot = ulong 0
+  while true bound 65536
+    n = read int fd tmp 0 4096
+    if lt n 0
+      r = fclose int fd
+      ret FG_ST_ERR_IO
+    end
+    if eq n 0
+      break
+    end
+    if gt add tot ulong n 65536
+      r = fclose int fd
+      ret FG_ST_ERR_CAP
+    end
+    fg_st_ensure_in add tot ulong n
+    for i ulong ulong n bound 4096
+      b = get tmp i
+      put fg_st_in_buf add tot i b
+      put loc add tot i b
+    end
+    tot = add tot ulong n
+  end
+  r = fclose int fd
+  put fg_st_in_len 0 tot
+  ret fg_st_parse part loc 0 tot tot
+end
+
+fn fg_st_pack_fp8_meta dt ulong idx ulong to ulong
+  mb = new uchar 32 0
+  fg_st_put_u64 mb 0 FG_ST_META_MAGIC
+  fg_st_put_u64 mb 8 dt
+  fg_st_put_u64 mb 16 get fg_st_has_scales idx
+  fg_st_put_u64 mb 24 bitcast ulong get fg_st_scales idx
+  ret fg_pack_forge_meta view mb 32
+end
+
+fn fg_st_to_omg_rows idx ulong to ulong
+  nd = get fg_st_ndims idx
+  if ge nd 1
+    ret get fg_st_dims mul idx 4
+  end
+  ret 1
+end
+
+fn fg_st_to_omg_cols idx ulong to ulong
+  nd = get fg_st_ndims idx
+  cols = ulong 1
+  if ge nd 2
+    for d ulong sub nd 1 bound 4
+      cols = mul cols get fg_st_dims add mul idx 4 add d 1
+    end
+  end
+  ret cols
+end
+
+fn fg_st_to_omg idx ulong kind ulong to ulong
+  tmp = new uchar 65536 0
+  if ge idx get fg_st_count_g 0
+    ret FG_ST_ERR_BOUNDS
+  end
+  dt = get fg_st_dtypes idx
+  if not fg_st_is_fp8 dt
+    ret FG_ST_ERR_DTYPE
+  end
+  if eq get fg_st_has_scales idx 0
+    if eq get fg_st_require_scale 0 1
+      ret FG_ST_ERR_FP8_SCALE
+    end
+  end
+  dlen = get fg_st_lens idx
+  if gt dlen 65536
+    ret FG_ST_ERR_CAP
+  end
+  doff = fg_st_data_off idx
+  for i ulong dlen bound 65536
+    put tmp i get fg_st_in_buf add doff i
+  end
+  fg_strand_reset kind
+  if eq dt FG_ST_DTYPE_F8_E4M3
+    r = fg_pack_fp8_e4m3 fg_st_to_omg_rows idx fg_st_to_omg_cols idx part tmp 0 dlen dlen
+  else
+    r = fg_pack_fp8_e5m2 fg_st_to_omg_rows idx fg_st_to_omg_cols idx part tmp 0 dlen dlen
+  end
+  mr = fg_st_pack_fp8_meta dt idx
+  ret fg_strand_finalize
+end
+
+fn fg_st_read_omg_scale idx ulong fallback_scale f64 to ulong
+  mb = new uchar 4096 0
+  sc = fallback_scale
+  has_sc = ulong 0
+  if fg_st_scale_valid sc
+    has_sc = 1
+  end
+  if eq fg_unpack_forge_meta mb 4096 0
+    if ge get fg_meta_len 0 32
+      if eq fg_st_get_u64 view mb 0 FG_ST_META_MAGIC
+        if eq fg_st_get_u64 view mb 16 1
+          msc = bitcast f64 fg_st_get_u64 view mb 24
+          if fg_st_scale_valid msc
+            sc = msc
+            has_sc = 1
+          end
+        end
+      end
+    end
+  end
+  if eq has_sc 1
+    ret fg_st_set_fp8_scale idx sc
+  end
+  ret FG_ST_OK
+end
+
+fn fg_st_from_omg name view uchar * codec ulong fallback_scale f64 to ulong
+  meta = new ulong 6 0
+  tmp = new uchar 65536 0
+  if ne fg_strand_verify_current 0
+    ret FG_ST_ERR_HDR
+  end
+  if ne fg_find_tensor_meta codec 0
+    ret FG_ST_ERR_DTYPE
+  end
+  plen = get fg_unpacked_len 0
+  if gt plen 65536
+    ret FG_ST_ERR_CAP
+  end
+  poff = get fg_unpacked_off 0
+  dt = FG_ST_DTYPE_F8_E4M3
+  if eq codec FG_CODEC_FP8_E5M2
+    dt = FG_ST_DTYPE_F8_E5M2
+  end
+  put meta 0 dt
+  put meta 1 2
+  put meta 2 get fg_unpacked_rows 0
+  put meta 3 get fg_unpacked_cols 0
+  for i ulong plen bound 65536
+    put tmp i get omgs_buf add poff i
+  end
+  idx = fg_st_add_tensor name meta part tmp 0 plen
+  if eq idx FG_NONE
+    ret FG_ST_ERR_CAP
+  end
+  rc = fg_st_read_omg_scale idx fallback_scale
+  if ne rc FG_ST_OK
+    ret rc
+  end
+  ret idx
+end

@@ -1,0 +1,1034 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/cluster/ckpt_mgr.om: Pure Seeded OM-2 Checkpoint Manager.
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Supports OLLMCK01/02/03, async sharded .omg/safetensors, partial-shape grow/growpro,
+note streaming task-vector merge (ck_merge), bounded weight-edit, and step-range retention.
+
+const FG_CK_OK ulong 0
+const FG_CK_ERR_IO ulong 1
+const FG_CK_ERR_TRUNC ulong 10
+const FG_CK_ERR_MAGIC ulong 11
+const FG_CK_ERR_SHAPE ulong 12
+const FG_CK_ERR_PCOUNT ulong 13
+const FG_CK_ERR_FNV ulong 14
+const FG_CK_ERR_RANGE ulong 51
+const FG_CK_ERR_EXIST ulong 52
+const FG_CK_ERR_COMPAT ulong 53
+const FG_CK_ERR_NONFINITE ulong 54
+
+const FG_CK_MAGIC_01 ulong 3544415659172318287
+const FG_CK_MAGIC_02 ulong 3616473253210246223
+const FG_CK_MAGIC_03 ulong 3688530847248174159
+
+const FG_CK_FNV_BASIS ulong 14695981039346656037
+const FG_CK_FNV_PRIME ulong 1099511628211
+
+const FG_CK_H_VER ulong 0
+const FG_CK_H_V ulong 1
+const FG_CK_H_T ulong 2
+const FG_CK_H_D ulong 3
+const FG_CK_H_H ulong 4
+const FG_CK_H_F ulong 5
+const FG_CK_H_L ulong 6
+const FG_CK_H_B ulong 7
+const FG_CK_H_SEED ulong 8
+const FG_CK_H_STEP ulong 9
+const FG_CK_H_TOTAL ulong 10
+const FG_CK_H_LR ulong 11
+const FG_CK_H_P ulong 12
+const FG_CK_H_G ulong 13
+const FG_CK_H_LP ulong 14
+const FG_CK_H_LC ulong 15
+const FG_CK_H_NP ulong 16
+const FG_CK_H_FNV ulong 17
+const FG_CK_HDR_LEN ulong 18
+
+const FG_CK_RET_MAX_RULES ulong 16
+const FG_CK_RET_MAX_ITEMS ulong 256
+const FG_CK_RET_PATH_CAP ulong 128
+
+global fg_ck_hdr ulong 18
+global fg_ck_params f64 *
+global fg_ck_m f64 *
+global fg_ck_v f64 *
+global fg_ck_aux f64 *
+global fg_ck_io_buf uchar 65536
+
+global fg_ck_as_state ulong 1
+global fg_ck_as_fd int 1
+global fg_ck_as_pos ulong 1
+global fg_ck_as_total ulong 1
+global fg_ck_as_shard ulong 1
+global fg_ck_as_fnv ulong 1
+global fg_ck_as_hlen ulong 1
+global fg_ck_as_path uchar 256
+global fg_ck_as_plen ulong 1
+global fg_ck_as_tmp uchar 264
+global fg_ck_as_tlen ulong 1
+
+global fg_ck_ret_nrules ulong 1
+global fg_ck_ret_rmin ulong 16
+global fg_ck_ret_rmax ulong 16
+global fg_ck_ret_revery ulong 16
+global fg_ck_ret_rlast ulong 16
+global fg_ck_ret_nitems ulong 1
+global fg_ck_ret_steps ulong 256
+global fg_ck_ret_pinned ulong 256
+global fg_ck_ret_alive ulong 256
+global fg_ck_ret_plens ulong 256
+global fg_ck_ret_paths uchar 32768
+
+text fg_ck_t_tmp_sfx ".tmp"
+text fg_ck_t_w0 "tok_emb"
+text fg_ck_t_wn "final_norm"
+
+fn fg_ck_ensure_p need ulong to void
+  cur = len fg_ck_params
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 1024
+    nc = ulong 1024
+  end
+  if lt nc need
+    nc = need
+  end
+  r1 = enlarge fg_ck_params nc
+  r2 = enlarge fg_ck_m nc
+  r3 = enlarge fg_ck_v nc
+  if lt r1 0
+    trap 11
+  end
+  if lt r2 0
+    trap 11
+  end
+  if lt r3 0
+    trap 11
+  end
+end
+
+fn fg_ck_ensure_aux need ulong to void
+  cur = len fg_ck_aux
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 1024
+    nc = ulong 1024
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_ck_aux nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_ck_smx x ulong to ulong
+  z = add x 11400714819323198485
+  z = mul xor z shr z 30 13787848793156543929
+  z = mul xor z shr z 27 10723151780598845931
+  ret xor z shr z 31
+end
+
+fn fg_ck_is_finite x f64 to bool
+  if ne x x
+    ret false
+  end
+  if gt x 1.0e300f64
+    ret false
+  end
+  if lt x -1.0e300f64
+    ret false
+  end
+  ret true
+end
+
+fn fg_ck_layer_psize d ulong f ulong to ulong
+  s = add mul 2 d mul 4 mul d d
+  ret add s mul 3 mul d f
+end
+
+fn fg_ck_calc_p v ulong d ulong f ulong l ulong to ulong
+  lp = fg_ck_layer_psize d f
+  s = add mul v d mul l lp
+  ret add s add d mul v d
+end
+
+fn fg_ck_put8_io off ulong val ulong to void
+  for k ulong 8
+    put fg_ck_io_buf add off k uchar and shr val mul k 8 255
+  end
+end
+
+fn fg_ck_get8_io off ulong to ulong
+  val = ulong 0
+  for k ulong 8
+    val = or val shl ulong get fg_ck_io_buf add off k mul k 8
+  end
+  ret val
+end
+
+fn fg_ck_fnv_io h ulong n ulong to ulong
+  x = h
+  for i ulong n bound 65536
+    x = mul xor x ulong get fg_ck_io_buf i FG_CK_FNV_PRIME
+  end
+  ret x
+end
+
+fn fg_ck_hdr_bytes ver ulong to ulong
+  if eq ver 1
+    ret 112
+  end
+  if eq ver 2
+    ret 120
+  end
+  if eq ver 3
+    ret 144
+  end
+  ret 0
+end
+
+fn fg_ck_init_hdr ver ulong meta view ulong 12 to ulong
+  v = get meta 0
+  t = get meta 1
+  d = get meta 2
+  h = get meta 3
+  f = get meta 4
+  l = get meta 5
+  if eq v 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if eq d 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if eq h 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if ne rem d h 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if eq l 0
+    ret FG_CK_ERR_SHAPE
+  end
+  p = fg_ck_calc_p v d f l
+  fg_ck_ensure_p p
+  put fg_ck_hdr FG_CK_H_VER ver
+  put fg_ck_hdr FG_CK_H_V v
+  put fg_ck_hdr FG_CK_H_T t
+  put fg_ck_hdr FG_CK_H_D d
+  put fg_ck_hdr FG_CK_H_H h
+  put fg_ck_hdr FG_CK_H_F f
+  put fg_ck_hdr FG_CK_H_L l
+  put fg_ck_hdr FG_CK_H_B get meta 6
+  put fg_ck_hdr FG_CK_H_SEED get meta 7
+  put fg_ck_hdr FG_CK_H_STEP 0
+  put fg_ck_hdr FG_CK_H_TOTAL get meta 8
+  put fg_ck_hdr FG_CK_H_LR get meta 9
+  put fg_ck_hdr FG_CK_H_P p
+  put fg_ck_hdr FG_CK_H_G 1
+  put fg_ck_hdr FG_CK_H_LP get meta 10
+  put fg_ck_hdr FG_CK_H_LC get meta 11
+  if eq ver 3
+    put fg_ck_hdr FG_CK_H_NP 2
+  else
+    put fg_ck_hdr FG_CK_H_NP 1
+  end
+  put fg_ck_hdr FG_CK_H_FNV 0
+  for i ulong p bound 16777216
+    put fg_ck_params i 0.0f64
+    put fg_ck_m i 0.0f64
+    put fg_ck_v i 0.0f64
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_pack_hdr fnv ulong to ulong
+  ver = get fg_ck_hdr FG_CK_H_VER
+  mg = FG_CK_MAGIC_01
+  if eq ver 2
+    mg = FG_CK_MAGIC_02
+  end
+  if eq ver 3
+    mg = FG_CK_MAGIC_03
+  end
+  fg_ck_put8_io 0 mg
+  fg_ck_put8_io 8 get fg_ck_hdr FG_CK_H_V
+  fg_ck_put8_io 16 get fg_ck_hdr FG_CK_H_T
+  fg_ck_put8_io 24 get fg_ck_hdr FG_CK_H_D
+  fg_ck_put8_io 32 get fg_ck_hdr FG_CK_H_H
+  fg_ck_put8_io 40 get fg_ck_hdr FG_CK_H_F
+  fg_ck_put8_io 48 get fg_ck_hdr FG_CK_H_L
+  fg_ck_put8_io 56 get fg_ck_hdr FG_CK_H_B
+  fg_ck_put8_io 64 get fg_ck_hdr FG_CK_H_SEED
+  fg_ck_put8_io 72 get fg_ck_hdr FG_CK_H_STEP
+  fg_ck_put8_io 80 get fg_ck_hdr FG_CK_H_TOTAL
+  fg_ck_put8_io 88 get fg_ck_hdr FG_CK_H_LR
+  fg_ck_put8_io 96 get fg_ck_hdr FG_CK_H_P
+  if eq ver 1
+    fg_ck_put8_io 104 fnv
+    ret 112
+  end
+  fg_ck_put8_io 104 get fg_ck_hdr FG_CK_H_G
+  if eq ver 2
+    fg_ck_put8_io 112 fnv
+    ret 120
+  end
+  fg_ck_put8_io 112 get fg_ck_hdr FG_CK_H_LP
+  fg_ck_put8_io 120 get fg_ck_hdr FG_CK_H_LC
+  fg_ck_put8_io 128 get fg_ck_hdr FG_CK_H_NP
+  fg_ck_put8_io 136 fnv
+  ret 144
+end
+
+fn fg_ck_unpack_hdr to ulong
+  mg = fg_ck_get8_io 0
+  ver = ulong 0
+  if eq mg FG_CK_MAGIC_01
+    ver = 1
+  end
+  if eq mg FG_CK_MAGIC_02
+    ver = 2
+  end
+  if eq mg FG_CK_MAGIC_03
+    ver = 3
+  end
+  if eq ver 0
+    ret FG_CK_ERR_MAGIC
+  end
+  put fg_ck_hdr FG_CK_H_VER ver
+  put fg_ck_hdr FG_CK_H_V fg_ck_get8_io 8
+  put fg_ck_hdr FG_CK_H_T fg_ck_get8_io 16
+  put fg_ck_hdr FG_CK_H_D fg_ck_get8_io 24
+  put fg_ck_hdr FG_CK_H_H fg_ck_get8_io 32
+  put fg_ck_hdr FG_CK_H_F fg_ck_get8_io 40
+  put fg_ck_hdr FG_CK_H_L fg_ck_get8_io 48
+  put fg_ck_hdr FG_CK_H_B fg_ck_get8_io 56
+  put fg_ck_hdr FG_CK_H_SEED fg_ck_get8_io 64
+  put fg_ck_hdr FG_CK_H_STEP fg_ck_get8_io 72
+  put fg_ck_hdr FG_CK_H_TOTAL fg_ck_get8_io 80
+  put fg_ck_hdr FG_CK_H_LR fg_ck_get8_io 88
+  put fg_ck_hdr FG_CK_H_P fg_ck_get8_io 96
+  if eq ver 1
+    put fg_ck_hdr FG_CK_H_G 1
+    put fg_ck_hdr FG_CK_H_LP 0
+    put fg_ck_hdr FG_CK_H_LC 0
+    put fg_ck_hdr FG_CK_H_NP 1
+    put fg_ck_hdr FG_CK_H_FNV fg_ck_get8_io 104
+    ret FG_CK_OK
+  end
+  put fg_ck_hdr FG_CK_H_G fg_ck_get8_io 104
+  if eq ver 2
+    put fg_ck_hdr FG_CK_H_LP 0
+    put fg_ck_hdr FG_CK_H_LC 0
+    put fg_ck_hdr FG_CK_H_NP 1
+    put fg_ck_hdr FG_CK_H_FNV fg_ck_get8_io 112
+    ret FG_CK_OK
+  end
+  put fg_ck_hdr FG_CK_H_LP fg_ck_get8_io 112
+  put fg_ck_hdr FG_CK_H_LC fg_ck_get8_io 120
+  put fg_ck_hdr FG_CK_H_NP fg_ck_get8_io 128
+  put fg_ck_hdr FG_CK_H_FNV fg_ck_get8_io 136
+  ret FG_CK_OK
+end
+
+fn fg_ck_validate_hdr to ulong
+  v = get fg_ck_hdr FG_CK_H_V
+  d = get fg_ck_hdr FG_CK_H_D
+  h = get fg_ck_hdr FG_CK_H_H
+  f = get fg_ck_hdr FG_CK_H_F
+  l = get fg_ck_hdr FG_CK_H_L
+  if eq v 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if eq d 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if eq h 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if ne rem d h 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if eq l 0
+    ret FG_CK_ERR_SHAPE
+  end
+  exp_p = fg_ck_calc_p v d f l
+  if ne exp_p get fg_ck_hdr FG_CK_H_P
+    ret FG_CK_ERR_PCOUNT
+  end
+  ver = get fg_ck_hdr FG_CK_H_VER
+  if eq ver 3
+    if lt get fg_ck_hdr FG_CK_H_NP 2
+      ret FG_CK_ERR_SHAPE
+    end
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_encode_chunk val_idx ulong cnt ulong to ulong
+  p = get fg_ck_hdr FG_CK_H_P
+  for j ulong cnt bound 8192
+    idx = add val_idx j
+    if lt idx p
+      fg_ck_put8_io mul j 8 bitcast ulong get fg_ck_params idx
+    else
+      if lt idx mul 2 p
+        fg_ck_put8_io mul j 8 bitcast ulong get fg_ck_m sub idx p
+      else
+        fg_ck_put8_io mul j 8 bitcast ulong get fg_ck_v sub idx mul 2 p
+      end
+    end
+  end
+  ret mul cnt 8
+end
+
+fn fg_ck_decode_chunk val_idx ulong cnt ulong to void
+  p = get fg_ck_hdr FG_CK_H_P
+  for j ulong cnt bound 8192
+    idx = add val_idx j
+    fv = bitcast f64 fg_ck_get8_io mul j 8
+    if lt idx p
+      put fg_ck_params idx fv
+    else
+      if lt idx mul 2 p
+        put fg_ck_m sub idx p fv
+      else
+        put fg_ck_v sub idx mul 2 p fv
+      end
+    end
+  end
+end
+
+fn fg_ck_write_all_fd fd int to ulong
+  ver = get fg_ck_hdr FG_CK_H_VER
+  hl = fg_ck_hdr_bytes ver
+  r = fseek fd 0 0
+  if lt r 0
+    ret FG_CK_ERR_IO
+  end
+  n = fg_ck_pack_hdr 0
+  w = write fd fg_ck_io_buf 0 n
+  if ne w long n
+    ret FG_CK_ERR_IO
+  end
+  tot_vals = mul 3 get fg_ck_hdr FG_CK_H_P
+  pos = ulong 0
+  h = FG_CK_FNV_BASIS
+  while lt pos tot_vals bound 16777216
+    cnt = sub tot_vals pos
+    if gt cnt 8192
+      cnt = 8192
+    end
+    nb = fg_ck_encode_chunk pos cnt
+    h = fg_ck_fnv_io h nb
+    w = write fd fg_ck_io_buf 0 nb
+    if ne w long nb
+      ret FG_CK_ERR_IO
+    end
+    pos = add pos cnt
+  end
+  put fg_ck_hdr FG_CK_H_FNV h
+  r = fseek fd 0 0
+  if lt r 0
+    ret FG_CK_ERR_IO
+  end
+  n = fg_ck_pack_hdr h
+  w = write fd fg_ck_io_buf 0 n
+  if ne w long n
+    ret FG_CK_ERR_IO
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_make_tmp_path path view uchar * plen ulong dst edit uchar * to ulong
+  if gt add plen 4 263
+    ret 0
+  end
+  for i ulong plen bound 256
+    put dst i get path i
+  end
+  for i ulong 4
+    put dst add plen i get fg_ck_t_tmp_sfx i
+  end
+  ret add plen 4
+end
+
+fn fg_ck_rename_paths old_p view uchar * olen ulong new_p view uchar * nlen ulong to long
+  pk = new uchar 520 0
+  if gt add add 6 olen nlen 520
+    ret -1
+  end
+  put pk 0 2
+  put pk 1 0
+  put pk 2 uchar and olen 255
+  put pk 3 uchar and shr olen 8 255
+  for i ulong olen bound 256
+    put pk add 4 i get old_p i
+  end
+  o2 = add 4 olen
+  put pk o2 uchar and nlen 255
+  put pk add o2 1 uchar and shr nlen 8 255
+  for i ulong nlen bound 256
+    put pk add add o2 2 i get new_p i
+  end
+  ret renames pk 0 add add 6 olen nlen 0
+end
+
+fn fg_ck_save_file path view uchar * plen ulong to ulong
+  tmp = new uchar 264 0
+  tlen = fg_ck_make_tmp_path path plen tmp
+  if eq tlen 0
+    ret FG_CK_ERR_IO
+  end
+  fd = fopen tmp 0 tlen 577 420
+  if lt fd 0
+    ret FG_CK_ERR_IO
+  end
+  rc = fg_ck_write_all_fd int fd
+  if ne rc FG_CK_OK
+    c = fclose int fd
+    u = unlink tmp 0 tlen
+    ret rc
+  end
+  s = fsync int fd
+  c = fclose int fd
+  rn = fg_ck_rename_paths view tmp tlen path plen
+  if lt rn 0
+    ret FG_CK_ERR_IO
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_read_exact fd int nb ulong to ulong
+  got = ulong 0
+  while lt got nb bound 65536
+    r = read fd fg_ck_io_buf got sub nb got
+    if le r 0
+      ret 0
+    end
+    got = add got ulong r
+  end
+  ret got
+end
+
+fn fg_ck_load_hdr fd int to ulong
+  if ne fg_ck_read_exact fd 112 112
+    ret FG_CK_ERR_TRUNC
+  end
+  rc = fg_ck_unpack_hdr
+  if ne rc FG_CK_OK
+    ret rc
+  end
+  hl = fg_ck_hdr_bytes get fg_ck_hdr FG_CK_H_VER
+  if gt hl 112
+    rem_h = sub hl 112
+    got = ulong 0
+    while lt got rem_h bound 64
+      r = read fd fg_ck_io_buf add 112 got sub rem_h got
+      if le r 0
+        ret FG_CK_ERR_TRUNC
+      end
+      got = add got ulong r
+    end
+    rc = fg_ck_unpack_hdr
+  end
+  ret fg_ck_validate_hdr
+end
+
+fn fg_ck_load_body fd int p ulong to ulong
+  tot_vals = mul 3 p
+  pos = ulong 0
+  h = FG_CK_FNV_BASIS
+  while lt pos tot_vals bound 16777216
+    cnt = sub tot_vals pos
+    if gt cnt 8192
+      cnt = 8192
+    end
+    nb = mul cnt 8
+    if ne fg_ck_read_exact fd nb nb
+      ret FG_CK_ERR_TRUNC
+    end
+    h = fg_ck_fnv_io h nb
+    fg_ck_decode_chunk pos cnt
+    pos = add pos cnt
+  end
+  if ne h get fg_ck_hdr FG_CK_H_FNV
+    ret FG_CK_ERR_FNV
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_load_file path view uchar * plen ulong to ulong
+  fd = fopen path 0 plen 0 0
+  if lt fd 0
+    ret FG_CK_ERR_IO
+  end
+  rc = fg_ck_load_hdr int fd
+  if ne rc FG_CK_OK
+    c = fclose int fd
+    ret rc
+  end
+  p = get fg_ck_hdr FG_CK_H_P
+  fg_ck_ensure_p p
+  rc = fg_ck_load_body int fd p
+  c = fclose int fd
+  ret rc
+end
+
+fn fg_ck_async_begin path view uchar * plen ulong shard_bytes ulong to ulong
+  if eq get fg_ck_as_state 0 1
+    ret FG_CK_ERR_EXIST
+  end
+  if gt plen 255
+    ret FG_CK_ERR_IO
+  end
+  for i ulong plen bound 256
+    put fg_ck_as_path i get path i
+    put fg_ck_as_tmp i get path i
+  end
+  for i ulong 4
+    put fg_ck_as_tmp add plen i get fg_ck_t_tmp_sfx i
+  end
+  put fg_ck_as_plen 0 plen
+  put fg_ck_as_tlen 0 add plen 4
+  fd = fopen fg_ck_as_tmp 0 get fg_ck_as_tlen 0 577 420
+  if lt fd 0
+    ret FG_CK_ERR_IO
+  end
+  hl = fg_ck_pack_hdr 0
+  w = write int fd fg_ck_io_buf 0 hl
+  if ne w long hl
+    c = fclose int fd
+    ret FG_CK_ERR_IO
+  end
+  sb = shard_bytes
+  if lt sb 8
+    sb = 8
+  end
+  if gt sb 65536
+    sb = 65536
+  end
+  put fg_ck_as_fd 0 int fd
+  put fg_ck_as_pos 0 0
+  put fg_ck_as_total 0 mul 3 get fg_ck_hdr FG_CK_H_P
+  put fg_ck_as_shard 0 div sb 8
+  put fg_ck_as_fnv 0 FG_CK_FNV_BASIS
+  put fg_ck_as_hlen 0 hl
+  put fg_ck_as_state 0 1
+  ret FG_CK_OK
+end
+
+fn fg_ck_async_finish fd int to ulong
+  r = fseek fd 0 0
+  hl = fg_ck_pack_hdr get fg_ck_as_fnv 0
+  w = write fd fg_ck_io_buf 0 hl
+  s = fsync fd
+  c = fclose fd
+  tlen = get fg_ck_as_tlen 0
+  plen = get fg_ck_as_plen 0
+  tp = new uchar 264 0
+  pp = new uchar 256 0
+  for i ulong tlen bound 264
+    put tp i get fg_ck_as_tmp i
+  end
+  for i ulong plen bound 256
+    put pp i get fg_ck_as_path i
+  end
+  rn = fg_ck_rename_paths view tp tlen view pp plen
+  if lt rn 0
+    put fg_ck_as_state 0 3
+    ret 3
+  end
+  put fg_ck_hdr FG_CK_H_FNV get fg_ck_as_fnv 0
+  put fg_ck_as_state 0 2
+  ret 2
+end
+
+fn fg_ck_async_step to ulong
+  if ne get fg_ck_as_state 0 1
+    ret get fg_ck_as_state 0
+  end
+  fd = get fg_ck_as_fd 0
+  pos = get fg_ck_as_pos 0
+  tot = get fg_ck_as_total 0
+  if lt pos tot
+    cnt = sub tot pos
+    sc = get fg_ck_as_shard 0
+    if gt cnt sc
+      cnt = sc
+    end
+    nb = fg_ck_encode_chunk pos cnt
+    put fg_ck_as_fnv 0 fg_ck_fnv_io get fg_ck_as_fnv 0 nb
+    w = write fd fg_ck_io_buf 0 nb
+    if ne w long nb
+      c = fclose fd
+      put fg_ck_as_state 0 3
+      ret 3
+    end
+    put fg_ck_as_pos 0 add pos cnt
+    if lt add pos cnt tot
+      ret 1
+    end
+  end
+  ret fg_ck_async_finish fd
+end
+
+fn fg_ck_async_status to ulong
+  ret get fg_ck_as_state 0
+end
+
+fn fg_ck_check_finite_all to ulong
+  p = get fg_ck_hdr FG_CK_H_P
+  for i ulong p bound 16777216
+    if not fg_ck_is_finite get fg_ck_params i
+      ret FG_CK_ERR_NONFINITE
+    end
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_zero_layer_res base ulong d ulong f ulong to void
+  wo_off = add base add mul 2 d mul 3 mul d d
+  wo_len = mul d d
+  for i ulong wo_len bound 16777216
+    put fg_ck_params add wo_off i 0.0f64
+  end
+  w2_off = add wo_off add wo_len mul d f
+  w2_len = mul d f
+  for i ulong w2_len bound 16777216
+    put fg_ck_params add w2_off i 0.0f64
+  end
+end
+
+fn fg_ck_init_new_layer base ulong d ulong f ulong seed ulong to void
+  lp = fg_ck_layer_psize d f
+  for i ulong lp bound 16777216
+    r = mul f64 shr fg_ck_smx add seed i 11 1.1102230246251565e-16
+    put fg_ck_params add base i mul sub add r r 1.0f64 0.02f64
+  end
+  for i ulong mul 2 d bound 100000
+    put fg_ck_params add base i 1.0f64
+  end
+  fg_ck_zero_layer_res base d f
+end
+
+fn fg_ck_clone_layer dst_base ulong src_base ulong d ulong f ulong to void
+  lp = fg_ck_layer_psize d f
+  for i ulong lp bound 16777216
+    put fg_ck_params add dst_base i get fg_ck_aux add src_base i
+  end
+  fg_ck_zero_layer_res dst_base d f
+end
+
+fn fg_ck_grow_tail emb_n ulong old_body ulong new_l ulong lp ulong to void
+  tail_n = add get fg_ck_hdr FG_CK_H_D emb_n
+  new_tail = add emb_n mul new_l lp
+  for i ulong tail_n bound 16777216
+    put fg_ck_params add new_tail i get fg_ck_aux add old_body i
+  end
+end
+
+fn fg_ck_grow_apply old_l ulong new_l ulong mode ulong to void
+  d = get fg_ck_hdr FG_CK_H_D
+  f = get fg_ck_hdr FG_CK_H_F
+  emb_n = mul get fg_ck_hdr FG_CK_H_V d
+  lp = fg_ck_layer_psize d f
+  old_body = add emb_n mul old_l lp
+  for i ulong old_body bound 16777216
+    put fg_ck_params i get fg_ck_aux i
+  end
+  last_src = add emb_n mul sub old_l 1 lp
+  seed_base = get fg_ck_hdr FG_CK_H_SEED
+  for l ulong sub new_l old_l bound 1024
+    dst_base = add old_body mul l lp
+    if eq mode 1
+      fg_ck_clone_layer dst_base last_src d f
+    else
+      fg_ck_init_new_layer dst_base d f add seed_base dst_base
+    end
+  end
+  fg_ck_grow_tail emb_n old_body new_l lp
+end
+
+fn fg_ck_grow new_l ulong total_steps ulong lr_micro ulong mode ulong to ulong
+  old_l = get fg_ck_hdr FG_CK_H_L
+  if le new_l old_l
+    ret FG_CK_ERR_SHAPE
+  end
+  if eq total_steps 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if eq lr_micro 0
+    ret FG_CK_ERR_SHAPE
+  end
+  if ne fg_ck_check_finite_all FG_CK_OK
+    ret FG_CK_ERR_NONFINITE
+  end
+  old_p = get fg_ck_hdr FG_CK_H_P
+  new_p = fg_ck_calc_p get fg_ck_hdr FG_CK_H_V get fg_ck_hdr FG_CK_H_D get fg_ck_hdr FG_CK_H_F new_l
+  fg_ck_ensure_aux old_p
+  for i ulong old_p bound 16777216
+    put fg_ck_aux i get fg_ck_params i
+  end
+  fg_ck_ensure_p new_p
+  fg_ck_grow_apply old_l new_l mode
+  for i ulong new_p bound 16777216
+    put fg_ck_m i 0.0f64
+    put fg_ck_v i 0.0f64
+  end
+  put fg_ck_hdr FG_CK_H_L new_l
+  put fg_ck_hdr FG_CK_H_P new_p
+  put fg_ck_hdr FG_CK_H_STEP 0
+  put fg_ck_hdr FG_CK_H_TOTAL total_steps
+  put fg_ck_hdr FG_CK_H_LR lr_micro
+  ret FG_CK_OK
+end
+
+fn fg_ck_merge base_w view f64 * task_w view f64 * out_w edit f64 * to ulong
+  n = len base_w
+  if ne len task_w n
+    ret FG_CK_ERR_COMPAT
+  end
+  if lt len out_w n
+    ret FG_CK_ERR_COMPAT
+  end
+  alpha_milli = get fg_ck_hdr FG_CK_H_LR
+  alpha = div f64 alpha_milli 1000.0f64
+  for i ulong n bound 16777216
+    b = get base_w i
+    t = get task_w i
+    if not fg_ck_is_finite b
+      ret FG_CK_ERR_NONFINITE
+    end
+    if not fg_ck_is_finite t
+      ret FG_CK_ERR_NONFINITE
+    end
+    w = add b mul alpha sub t b
+    if not fg_ck_is_finite w
+      ret FG_CK_ERR_NONFINITE
+    end
+    put out_w i w
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_merge_alpha base_w view f64 * task_w view f64 * alpha_milli ulong to ulong
+  n = len base_w
+  if ne len task_w n
+    ret FG_CK_ERR_COMPAT
+  end
+  fg_ck_ensure_p n
+  alpha = div f64 alpha_milli 1000.0f64
+  for i ulong n bound 16777216
+    b = get base_w i
+    t = get task_w i
+    if not fg_ck_is_finite b
+      ret FG_CK_ERR_NONFINITE
+    end
+    if not fg_ck_is_finite t
+      ret FG_CK_ERR_NONFINITE
+    end
+    w = add b mul alpha sub t b
+    if not fg_ck_is_finite w
+      ret FG_CK_ERR_NONFINITE
+    end
+    put fg_ck_params i w
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_graft_layers dst_w edit f64 * src_w view f64 * cfg view ulong 4 to ulong
+  v = get cfg 0
+  d = get cfg 1
+  f = get cfg 2
+  l_start = get cfg 3
+  lp = fg_ck_layer_psize d f
+  off = add mul v d mul l_start lp
+  if gt add off lp len dst_w
+    ret FG_CK_ERR_COMPAT
+  end
+  if gt add off lp len src_w
+    ret FG_CK_ERR_COMPAT
+  end
+  for i ulong lp bound 16777216
+    w = get src_w add off i
+    if not fg_ck_is_finite w
+      ret FG_CK_ERR_NONFINITE
+    end
+    put dst_w add off i w
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_weight_edit_norm norm_off ulong norm_len ulong gain_milli ulong n ulong to ulong
+  gain = div f64 gain_milli 1000.0f64
+  if gt add norm_off norm_len n
+    ret FG_CK_ERR_COMPAT
+  end
+  for i ulong norm_len bound 100000
+    g = mul get fg_ck_params add norm_off i gain
+    if not fg_ck_is_finite g
+      ret FG_CK_ERR_NONFINITE
+    end
+    put fg_ck_params add norm_off i g
+  end
+  ret FG_CK_OK
+end
+
+fn fg_ck_weight_edit old_w view f64 * cur_w view f64 * meta view ulong 5 to ulong
+  alpha_milli = get meta 0
+  gain_milli = get meta 1
+  if lt alpha_milli 500
+    ret FG_CK_ERR_RANGE
+  end
+  if gt alpha_milli 1200
+    ret FG_CK_ERR_RANGE
+  end
+  if lt gain_milli 800
+    ret FG_CK_ERR_RANGE
+  end
+  if gt gain_milli 1200
+    ret FG_CK_ERR_RANGE
+  end
+  n = len cur_w
+  if ne len old_w n
+    ret FG_CK_ERR_COMPAT
+  end
+  fg_ck_ensure_p n
+  am1 = sub div f64 alpha_milli 1000.0f64 1.0f64
+  for i ulong n bound 16777216
+    w = add get cur_w i mul am1 sub get cur_w i get old_w i
+    if not fg_ck_is_finite w
+      ret FG_CK_ERR_NONFINITE
+    end
+    if gt fabs w 1000000.0f64
+      ret FG_CK_ERR_NONFINITE
+    end
+    put fg_ck_params i w
+  end
+  ret fg_ck_weight_edit_norm get meta 2 get meta 3 gain_milli n
+end
+
+fn fg_ck_ret_reset to void
+  put fg_ck_ret_nrules 0 0
+  put fg_ck_ret_nitems 0 0
+end
+
+fn fg_ck_ret_add_rule min_s ulong max_s ulong keep_every ulong keep_last ulong to ulong
+  nr = get fg_ck_ret_nrules 0
+  if ge nr FG_CK_RET_MAX_RULES
+    ret FG_CK_ERR_RANGE
+  end
+  if gt min_s max_s
+    ret FG_CK_ERR_RANGE
+  end
+  put fg_ck_ret_rmin nr min_s
+  put fg_ck_ret_rmax nr max_s
+  put fg_ck_ret_revery nr keep_every
+  put fg_ck_ret_rlast nr keep_last
+  put fg_ck_ret_nrules 0 add nr 1
+  ret FG_CK_OK
+end
+
+fn fg_ck_ret_register step ulong path view uchar * plen ulong pinned ulong to ulong
+  ni = get fg_ck_ret_nitems 0
+  if ge ni FG_CK_RET_MAX_ITEMS
+    ret FG_CK_ERR_RANGE
+  end
+  if gt plen FG_CK_RET_PATH_CAP
+    ret FG_CK_ERR_IO
+  end
+  put fg_ck_ret_steps ni step
+  put fg_ck_ret_pinned ni pinned
+  put fg_ck_ret_alive ni 1
+  put fg_ck_ret_plens ni plen
+  base = mul ni FG_CK_RET_PATH_CAP
+  for i ulong plen bound 128
+    put fg_ck_ret_paths add base i get path i
+  end
+  put fg_ck_ret_nitems 0 add ni 1
+  ret ni
+end
+
+fn fg_ck_ret_rank_in_range step ulong rmin ulong rmax ulong to ulong
+  ni = get fg_ck_ret_nitems 0
+  newer = ulong 0
+  for i ulong ni bound 256
+    if eq get fg_ck_ret_alive i 1
+      s = get fg_ck_ret_steps i
+      if ge s rmin
+        if le s rmax
+          if gt s step
+            newer = add newer 1
+          end
+        end
+      end
+    end
+  end
+  ret newer
+end
+
+fn fg_ck_ret_should_keep idx ulong to bool
+  if eq get fg_ck_ret_pinned idx 1
+    ret true
+  end
+  step = get fg_ck_ret_steps idx
+  nr = get fg_ck_ret_nrules 0
+  matched = ulong 0
+  for r ulong nr bound 16
+    rmin = get fg_ck_ret_rmin r
+    rmax = get fg_ck_ret_rmax r
+    if ge step rmin
+      if le step rmax
+        matched = 1
+        ev = get fg_ck_ret_revery r
+        if gt ev 0
+          if eq rem step ev 0
+            ret true
+          end
+        end
+        kl = get fg_ck_ret_rlast r
+        if gt kl 0
+          if lt fg_ck_ret_rank_in_range step rmin rmax kl
+            ret true
+          end
+        end
+      end
+    end
+  end
+  if eq matched 0
+    ret true
+  end
+  ret false
+end
+
+fn fg_ck_ret_unlink_item idx ulong to void
+  p = new uchar 128 0
+  plen = get fg_ck_ret_plens idx
+  base = mul idx FG_CK_RET_PATH_CAP
+  for i ulong plen bound 128
+    put p i get fg_ck_ret_paths add base i
+  end
+  r = unlink p 0 plen
+end
+
+fn fg_ck_ret_prune unlink_files ulong to ulong
+  ni = get fg_ck_ret_nitems 0
+  pruned = ulong 0
+  for i ulong ni bound 256
+    if eq get fg_ck_ret_alive i 1
+      if not fg_ck_ret_should_keep i
+        put fg_ck_ret_alive i 0
+        pruned = add pruned 1
+        if eq unlink_files 1
+          fg_ck_ret_unlink_item i
+        end
+      end
+    end
+  end
+  ret pruned
+end

@@ -1,0 +1,1182 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/cluster/cloud_sync.om: Pure Seeded OM-2 Cloud Sync (TLS 1.3 + SigV4 + Multipart).
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Composes after: gpu/tile/sha256_dyn.om, om/tls/*.om (or test TLS loopback).
+
+const FG_CS_OK ulong 0
+const FG_CS_IN_PROGRESS ulong 1
+const FG_CS_DONE ulong 2
+const FG_CS_ERR_IO ulong 3
+const FG_CS_ERR_NET ulong 4
+const FG_CS_ERR_TLS ulong 5
+const FG_CS_ERR_HTTP ulong 6
+const FG_CS_ERR_AUTH ulong 7
+const FG_CS_ERR_CAP ulong 8
+const FG_CS_ERR_RESUME ulong 9
+
+const FG_CS_PROV_S3 ulong 1
+const FG_CS_PROV_DO_SPACES ulong 2
+const FG_CS_PROV_GCS ulong 3
+
+const FG_CS_TLCSZ ulong 121696
+const FG_CS_TLSTSZ ulong 262144
+const FG_CS_MAX_PARTS ulong 256
+const FG_CS_MF_MAGIC ulong 3544382756455261990
+
+global fg_cs_prov ulong 1
+global fg_cs_ak uchar 128
+global fg_cs_ak_len ulong 1
+global fg_cs_sk uchar 128
+global fg_cs_sk_len ulong 1
+global fg_cs_reg uchar 64
+global fg_cs_reg_len ulong 1
+global fg_cs_svc uchar 32
+global fg_cs_svc_len ulong 1
+global fg_cs_host uchar 128
+global fg_cs_host_len ulong 1
+global fg_cs_bkt uchar 128
+global fg_cs_bkt_len ulong 1
+
+global fg_cs_ip_be ulong 1
+global fg_cs_port ulong 1
+global fg_cs_tls_conn uchar *
+global fg_cs_tls_st uchar *
+global fg_cs_tls_open ulong 1
+global fg_cs_ca_path uchar 256
+global fg_cs_ca_len ulong 1
+
+global fg_cs_k_sign uchar 32
+global fg_cs_req_buf uchar *
+global fg_cs_req_len ulong 1
+global fg_cs_sts_buf uchar 512
+global fg_cs_sts_len ulong 1
+global fg_cs_auth_buf uchar 512
+global fg_cs_auth_len ulong 1
+global fg_cs_resp_buf uchar *
+global fg_cs_resp_len ulong 1
+global fg_cs_http_status ulong 1
+global fg_cs_body_off ulong 1
+global fg_cs_body_len ulong 1
+global fg_cs_rng_s ulong 1
+global fg_cs_rng_e ulong 1
+
+global fg_cs_mp_active ulong 1
+global fg_cs_mp_dir ulong 1
+global fg_cs_mp_psize ulong 1
+global fg_cs_mp_tsize ulong 1
+global fg_cs_mp_nparts ulong 1
+global fg_cs_mp_done ulong 256
+global fg_cs_mp_uid uchar 128
+global fg_cs_mp_uid_len ulong 1
+global fg_cs_mp_lpath uchar 256
+global fg_cs_mp_lplen ulong 1
+global fg_cs_mp_rpath uchar 256
+global fg_cs_mp_rplen ulong 1
+global fg_cs_mp_key uchar 256
+global fg_cs_mp_klen ulong 1
+global fg_cs_amz_date uchar 16
+global fg_cs_num_tmp uchar 32
+
+text fg_cs_t_aws4 "AWS4"
+text fg_cs_t_req4 "aws4_request"
+text fg_cs_t_alg "AWS4-HMAC-SHA256"
+text fg_cs_t_shdr "host;x-amz-content-sha256;x-amz-date"
+text fg_cs_t_hdr_h "host:"
+text fg_cs_t_hdr_p "x-amz-content-sha256:"
+text fg_cs_t_hdr_d "x-amz-date:"
+text fg_cs_t_http11 " HTTP/1.1"
+text fg_cs_t_host_hdr "Host: "
+text fg_cs_t_get "GET"
+text fg_cs_t_put "PUT"
+text fg_cs_t_post "POST"
+text fg_cs_t_s3 "s3"
+text fg_cs_t_uploads "uploads="
+text fg_cs_t_partno "partNumber="
+text fg_cs_t_amp_uid "&uploadId="
+text fg_cs_t_clen "Content-Length: "
+text fg_cs_t_auth "Authorization: "
+text fg_cs_t_range "Range: bytes="
+text fg_cs_t_conn_close "Connection: close"
+text fg_cs_t_uid_open "<UploadId>"
+text fg_cs_t_cred_pfx " Credential="
+text fg_cs_t_shdr_pfx ", SignedHeaders="
+text fg_cs_t_sig_pfx ", Signature="
+
+fn fg_cs_ensure_req need ulong to void
+  cur = len fg_cs_req_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_cs_req_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_cs_ensure_resp need ulong to void
+  cur = len fg_cs_resp_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_cs_resp_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_cs_ensure_tls to void
+  if lt len fg_cs_tls_conn FG_CS_TLCSZ
+    r1 = enlarge fg_cs_tls_conn FG_CS_TLCSZ
+    if lt r1 0
+      trap 11
+    end
+  end
+  if lt len fg_cs_tls_st FG_CS_TLSTSZ
+    r2 = enlarge fg_cs_tls_st FG_CS_TLSTSZ
+    if lt r2 0
+      trap 11
+    end
+  end
+end
+
+fn fg_cs_req_push b uchar to void
+  pos = get fg_cs_req_len 0
+  fg_cs_ensure_req add pos 1
+  put fg_cs_req_buf pos b
+  put fg_cs_req_len 0 add pos 1
+end
+
+fn fg_cs_req_push_bytes s view uchar * n ulong to void
+  pos = get fg_cs_req_len 0
+  fg_cs_ensure_req add pos n
+  for i ulong n bound 16777216
+    put fg_cs_req_buf add pos i get s i
+  end
+  put fg_cs_req_len 0 add pos n
+end
+
+fn fg_cs_req_push_u64 v ulong to void
+  if eq v 0
+    fg_cs_req_push 48
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put fg_cs_num_tmp n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  while gt n 0 bound 32
+    n = sub n 1
+    fg_cs_req_push get fg_cs_num_tmp n
+  end
+end
+
+fn fg_cs_sha256 data view uchar * dlen ulong out32 edit uchar 32 to void
+  shEnsure dlen
+  for i ulong dlen bound 16777216
+    put sh_dat i get data i
+  end
+  sh_all dlen
+  for i ulong 32
+    put out32 i get sh_dig i
+  end
+end
+
+fn fg_cs_sha256_req out32 edit uchar 32 to void
+  n = get fg_cs_req_len 0
+  shEnsure n
+  for i ulong n bound 16777216
+    put sh_dat i get fg_cs_req_buf i
+  end
+  sh_all n
+  for i ulong 32
+    put out32 i get sh_dig i
+  end
+end
+
+fn fg_cs_to_hex32 in32 view uchar 32 out64 edit uchar 64 to void
+  for i ulong 32
+    b = get in32 i
+    put out64 mul i 2 sh_hexd uint shr b 4
+    put out64 add mul i 2 1 sh_hexd uint and b 15
+  end
+end
+
+fn fg_cs_sha256_hex data view uchar * dlen ulong out64 edit uchar 64 to void
+  d = new uchar 32 0
+  fg_cs_sha256 data dlen d
+  fg_cs_to_hex32 view d out64
+end
+
+fn fg_cs_hmac_inner kpad view uchar 64 msg view uchar * inner edit uchar 32 to void
+  mlen = len msg
+  shEnsure add 64 mlen
+  for i ulong 64
+    put sh_dat i xor get kpad i 54
+  end
+  for i ulong mlen bound 16777216
+    put sh_dat add 64 i get msg i
+  end
+  sh_all add 64 mlen
+  for i ulong 32
+    put inner i get sh_dig i
+  end
+end
+
+fn fg_cs_hmac_outer kpad view uchar 64 inner view uchar 32 out32 edit uchar 32 to void
+  shEnsure 96
+  for i ulong 64
+    put sh_dat i xor get kpad i 92
+  end
+  for i ulong 32
+    put sh_dat add 64 i get inner i
+  end
+  sh_all 96
+  for i ulong 32
+    put out32 i get sh_dig i
+  end
+end
+
+fn fg_cs_hmac_sha256 key view uchar * msg view uchar * out32 edit uchar 32 to void
+  kpad = new uchar 64 0
+  inner = new uchar 32 0
+  klen = len key
+  if gt klen 64
+    fg_cs_sha256 key klen inner
+    for i ulong 32
+      put kpad i get inner i
+    end
+  else
+    for i ulong klen bound 64
+      put kpad i get key i
+    end
+  end
+  fg_cs_hmac_inner view kpad msg inner
+  fg_cs_hmac_outer view kpad view inner out32
+end
+
+fn fg_cs_set_provider prov ulong host view uchar * bkt view uchar * to void
+  put fg_cs_prov 0 prov
+  hl = len host
+  if gt hl 128
+    hl = 128
+  end
+  for i ulong hl bound 128
+    put fg_cs_host i get host i
+  end
+  put fg_cs_host_len 0 hl
+  bl = len bkt
+  if gt bl 128
+    bl = 128
+  end
+  for i ulong bl bound 128
+    put fg_cs_bkt i get bkt i
+  end
+  put fg_cs_bkt_len 0 bl
+  for i ulong 2
+    put fg_cs_svc i get fg_cs_t_s3 i
+  end
+  put fg_cs_svc_len 0 2
+end
+
+fn fg_cs_set_creds ak view uchar * sk view uchar * reg view uchar * to void
+  al = len ak
+  if gt al 128
+    al = 128
+  end
+  for i ulong al bound 128
+    put fg_cs_ak i get ak i
+  end
+  put fg_cs_ak_len 0 al
+  sl = len sk
+  if gt sl 128
+    sl = 128
+  end
+  for i ulong sl bound 128
+    put fg_cs_sk i get sk i
+  end
+  put fg_cs_sk_len 0 sl
+  rl = len reg
+  if gt rl 64
+    rl = 64
+  end
+  for i ulong rl bound 64
+    put fg_cs_reg i get reg i
+  end
+  put fg_cs_reg_len 0 rl
+end
+
+fn fg_cs_set_endpoint ip_be ulong port ulong ca_path view uchar * to void
+  put fg_cs_ip_be 0 ip_be
+  put fg_cs_port 0 port
+  cl = len ca_path
+  if gt cl 256
+    cl = 256
+  end
+  for i ulong cl bound 256
+    put fg_cs_ca_path i get ca_path i
+  end
+  put fg_cs_ca_len 0 cl
+end
+
+fn fg_cs_set_amz_date dt view uchar 16 to void
+  for i ulong 16
+    put fg_cs_amz_date i get dt i
+  end
+end
+
+fn fg_cs_set_key key view uchar * to void
+  kl = len key
+  if gt kl 256
+    kl = 256
+  end
+  for i ulong kl bound 256
+    put fg_cs_mp_key i get key i
+  end
+  put fg_cs_mp_klen 0 kl
+end
+
+fn fg_cs_set_paths lpath view uchar * rpath view uchar * to void
+  lpl = len lpath
+  if gt lpl 256
+    lpl = 256
+  end
+  for i ulong lpl bound 256
+    put fg_cs_mp_lpath i get lpath i
+  end
+  put fg_cs_mp_lplen 0 lpl
+  rpl = len rpath
+  if gt rpl 256
+    rpl = 256
+  end
+  for i ulong rpl bound 256
+    put fg_cs_mp_rpath i get rpath i
+  end
+  put fg_cs_mp_rplen 0 rpl
+end
+
+fn fg_cs_set_range rs ulong re ulong to void
+  put fg_cs_rng_s 0 rs
+  put fg_cs_rng_e 0 re
+end
+
+fn fg_cs_sigv4_kdf_reg k1 view uchar 32 out_k edit uchar 32 to void
+  reg = new uchar 64 0
+  rl = get fg_cs_reg_len 0
+  for i ulong rl bound 64
+    put reg i get fg_cs_reg i
+  end
+  fg_cs_hmac_sha256 k1 part reg 0 rl out_k
+end
+
+fn fg_cs_sigv4_kdf_svc k2 view uchar 32 out_k edit uchar 32 to void
+  svc = new uchar 32 0
+  svl = get fg_cs_svc_len 0
+  for i ulong svl bound 32
+    put svc i get fg_cs_svc i
+  end
+  fg_cs_hmac_sha256 k2 part svc 0 svl out_k
+end
+
+fn fg_cs_sigv4_kdf date8 view uchar 8 to void
+  k0 = new uchar 132 0
+  k1 = new uchar 32 0
+  k2 = new uchar 32 0
+  for i ulong 4
+    put k0 i get fg_cs_t_aws4 i
+  end
+  sl = get fg_cs_sk_len 0
+  for i ulong sl bound 128
+    put k0 add 4 i get fg_cs_sk i
+  end
+  fg_cs_hmac_sha256 part k0 0 add 4 sl date8 k1
+  fg_cs_sigv4_kdf_reg view k1 k2
+  fg_cs_sigv4_kdf_svc view k2 k1
+  fg_cs_hmac_sha256 view k1 fg_cs_t_req4 k2
+  for i ulong 32
+    put fg_cs_k_sign i get k2 i
+  end
+end
+
+fn fg_cs_push_host_val to void
+  n = get fg_cs_host_len 0
+  pos = get fg_cs_req_len 0
+  fg_cs_ensure_req add pos n
+  for i ulong n bound 128
+    put fg_cs_req_buf add pos i get fg_cs_host i
+  end
+  put fg_cs_req_len 0 add pos n
+end
+
+fn fg_cs_push_bkt_uri to void
+  fg_cs_req_push 47
+  bl = get fg_cs_bkt_len 0
+  pos = get fg_cs_req_len 0
+  fg_cs_ensure_req add pos bl
+  for i ulong bl bound 128
+    put fg_cs_req_buf add pos i get fg_cs_bkt i
+  end
+  put fg_cs_req_len 0 add pos bl
+  fg_cs_req_push 47
+  kl = get fg_cs_mp_klen 0
+  pos2 = get fg_cs_req_len 0
+  fg_cs_ensure_req add pos2 kl
+  for i ulong kl bound 256
+    put fg_cs_req_buf add pos2 i get fg_cs_mp_key i
+  end
+  put fg_cs_req_len 0 add pos2 kl
+end
+
+fn fg_cs_push_amz_date to void
+  pos = get fg_cs_req_len 0
+  fg_cs_ensure_req add pos 16
+  for i ulong 16
+    put fg_cs_req_buf add pos i get fg_cs_amz_date i
+  end
+  put fg_cs_req_len 0 add pos 16
+end
+
+fn fg_cs_sigv4_canon method view uchar * query view uchar * pay_hex view uchar 64 to void
+  put fg_cs_req_len 0 0
+  fg_cs_req_push_bytes method len method
+  fg_cs_req_push 10
+  fg_cs_push_bkt_uri
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes query len query
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes fg_cs_t_hdr_h len fg_cs_t_hdr_h
+  fg_cs_push_host_val
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes fg_cs_t_hdr_p len fg_cs_t_hdr_p
+  fg_cs_req_push_bytes pay_hex 64
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes fg_cs_t_hdr_d len fg_cs_t_hdr_d
+  fg_cs_push_amz_date
+  fg_cs_req_push 10
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes fg_cs_t_shdr len fg_cs_t_shdr
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes pay_hex 64
+end
+
+fn fg_cs_sts_push_byte b uchar to void
+  p = get fg_cs_sts_len 0
+  if lt p 512
+    put fg_cs_sts_buf p b
+    put fg_cs_sts_len 0 add p 1
+  end
+end
+
+fn fg_cs_sts_push_bytes s view uchar * n ulong to void
+  for i ulong n bound 512
+    fg_cs_sts_push_byte get s i
+  end
+end
+
+fn fg_cs_sigv4_build_sts canon_hex view uchar 64 to void
+  put fg_cs_sts_len 0 0
+  fg_cs_sts_push_bytes fg_cs_t_alg len fg_cs_t_alg
+  fg_cs_sts_push_byte 10
+  for i ulong 16
+    fg_cs_sts_push_byte get fg_cs_amz_date i
+  end
+  fg_cs_sts_push_byte 10
+  for i ulong 8
+    fg_cs_sts_push_byte get fg_cs_amz_date i
+  end
+  fg_cs_sts_push_byte 47
+  for i ulong get fg_cs_reg_len 0 bound 64
+    fg_cs_sts_push_byte get fg_cs_reg i
+  end
+  fg_cs_sts_push_byte 47
+  for i ulong get fg_cs_svc_len 0 bound 32
+    fg_cs_sts_push_byte get fg_cs_svc i
+  end
+  fg_cs_sts_push_byte 47
+  fg_cs_sts_push_bytes fg_cs_t_req4 len fg_cs_t_req4
+  fg_cs_sts_push_byte 10
+  fg_cs_sts_push_bytes canon_hex 64
+end
+
+fn fg_cs_auth_push b uchar to void
+  p = get fg_cs_auth_len 0
+  if lt p 512
+    put fg_cs_auth_buf p b
+    put fg_cs_auth_len 0 add p 1
+  end
+end
+
+fn fg_cs_auth_push_bytes s view uchar * n ulong to void
+  for i ulong n bound 512
+    fg_cs_auth_push get s i
+  end
+end
+
+fn fg_cs_sigv4_format_auth sig_hex view uchar 64 to void
+  put fg_cs_auth_len 0 0
+  fg_cs_auth_push_bytes fg_cs_t_alg len fg_cs_t_alg
+  fg_cs_auth_push_bytes fg_cs_t_cred_pfx len fg_cs_t_cred_pfx
+  for i ulong get fg_cs_ak_len 0 bound 128
+    fg_cs_auth_push get fg_cs_ak i
+  end
+  fg_cs_auth_push 47
+  for i ulong 8
+    fg_cs_auth_push get fg_cs_amz_date i
+  end
+  fg_cs_auth_push 47
+  for i ulong get fg_cs_reg_len 0 bound 64
+    fg_cs_auth_push get fg_cs_reg i
+  end
+  fg_cs_auth_push 47
+  for i ulong get fg_cs_svc_len 0 bound 32
+    fg_cs_auth_push get fg_cs_svc i
+  end
+  fg_cs_auth_push 47
+  fg_cs_auth_push_bytes fg_cs_t_req4 len fg_cs_t_req4
+  fg_cs_auth_push_bytes fg_cs_t_shdr_pfx len fg_cs_t_shdr_pfx
+  fg_cs_auth_push_bytes fg_cs_t_shdr len fg_cs_t_shdr
+  fg_cs_auth_push_bytes fg_cs_t_sig_pfx len fg_cs_t_sig_pfx
+  fg_cs_auth_push_bytes sig_hex 64
+end
+
+fn fg_cs_sigv4_sign_sts sig_h edit uchar 64 to void
+  sts = new uchar 512 0
+  ks = new uchar 32 0
+  sig_b = new uchar 32 0
+  stsl = get fg_cs_sts_len 0
+  for i ulong stsl bound 512
+    put sts i get fg_cs_sts_buf i
+  end
+  for i ulong 32
+    put ks i get fg_cs_k_sign i
+  end
+  fg_cs_hmac_sha256 view ks part sts 0 stsl sig_b
+  fg_cs_to_hex32 view sig_b sig_h
+end
+
+fn fg_cs_sigv4_sign method view uchar * query view uchar * pay_hex view uchar 64 to void
+  d8 = new uchar 8 0
+  ch_b = new uchar 32 0
+  ch_h = new uchar 64 0
+  sig_h = new uchar 64 0
+  for i ulong 8
+    put d8 i get fg_cs_amz_date i
+  end
+  fg_cs_sigv4_kdf view d8
+  fg_cs_sigv4_canon method query pay_hex
+  fg_cs_sha256_req ch_b
+  fg_cs_to_hex32 view ch_b ch_h
+  fg_cs_sigv4_build_sts view ch_h
+  fg_cs_sigv4_sign_sts sig_h
+  fg_cs_sigv4_format_auth view sig_h
+end
+
+fn fg_cs_load_tls_store st edit uchar * to ulong
+  cp = new uchar 256 0
+  cl = get fg_cs_ca_len 0
+  if gt cl 0
+    for i ulong cl bound 256
+      put cp i get fg_cs_ca_path i
+    end
+    ret tls_storef st part cp 0 cl
+  end
+  ret tls_store st
+end
+
+fn fg_cs_tls_open_conn to ulong
+  hn = new uchar 128 0
+  st = new uchar 262144 0
+  conn = new uchar 121696 0
+  fg_cs_ensure_tls
+  if ne fg_cs_load_tls_store st 0
+    ret FG_CS_ERR_TLS
+  end
+  hl = get fg_cs_host_len 0
+  for i ulong hl bound 128
+    put hn i get fg_cs_host i
+  end
+  fd_l = tls_dial part hn 0 hl get fg_cs_port 0
+  if lt fd_l 0
+    ret FG_CS_ERR_NET
+  end
+  fd = int fd_l
+  if ne tls_init conn part hn 0 hl 1 0
+    c = fclose fd
+    ret FG_CS_ERR_TLS
+  end
+  if ne tls_connect conn view st fd 0
+    tls_wipe conn
+    c = fclose fd
+    ret FG_CS_ERR_TLS
+  end
+  for i ulong FG_CS_TLCSZ bound 131072
+    put fg_cs_tls_conn i get conn i
+  end
+  for i ulong FG_CS_TLSTSZ bound 262144
+    put fg_cs_tls_st i get st i
+  end
+  put fg_cs_tls_open 0 1
+  ret FG_CS_OK
+end
+
+fn fg_cs_tls_close_conn to void
+  conn = new uchar 121696 0
+  if eq get fg_cs_tls_open 0 0
+    ret
+  end
+  for i ulong FG_CS_TLCSZ bound 131072
+    put conn i get fg_cs_tls_conn i
+  end
+  tls_close conn
+  tls_wipe conn
+  put fg_cs_tls_open 0 0
+end
+
+fn fg_cs_tls_send_req to ulong
+  conn = new uchar 121696 0
+  chunk = new uchar 16384 0
+  for i ulong FG_CS_TLCSZ bound 131072
+    put conn i get fg_cs_tls_conn i
+  end
+  tot = get fg_cs_req_len 0
+  pos = ulong 0
+  while lt pos tot bound 16777216
+    n = sub tot pos
+    if gt n 16384
+      n = 16384
+    end
+    for i ulong n bound 16384
+      put chunk i get fg_cs_req_buf add pos i
+    end
+    w = tls_write conn part chunk 0 n
+    if le w 0
+      ret FG_CS_ERR_TLS
+    end
+    pos = add pos ulong w
+  end
+  for i ulong FG_CS_TLCSZ bound 131072
+    put fg_cs_tls_conn i get conn i
+  end
+  ret FG_CS_OK
+end
+
+fn fg_cs_tls_recv_resp to ulong
+  conn = new uchar 121696 0
+  buf = new uchar 16384 0
+  for i ulong FG_CS_TLCSZ bound 131072
+    put conn i get fg_cs_tls_conn i
+  end
+  put fg_cs_resp_len 0 0
+  while true bound 65536
+    r = tls_read conn buf
+    if lt r 0
+      ret FG_CS_ERR_TLS
+    end
+    if eq r 0
+      break
+    end
+    pos = get fg_cs_resp_len 0
+    fg_cs_ensure_resp add pos ulong r
+    for i ulong ulong r bound 16384
+      put fg_cs_resp_buf add pos i get buf i
+    end
+    put fg_cs_resp_len 0 add pos ulong r
+  end
+  for i ulong FG_CS_TLCSZ bound 131072
+    put fg_cs_tls_conn i get conn i
+  end
+  ret FG_CS_OK
+end
+
+fn fg_cs_parse_http_resp to ulong
+  n = get fg_cs_resp_len 0
+  if lt n 12
+    ret FG_CS_ERR_HTTP
+  end
+  st = ulong 0
+  for i ulong 3
+    c = get fg_cs_resp_buf add 9 i
+    if lt c 48
+      ret FG_CS_ERR_HTTP
+    end
+    if gt c 57
+      ret FG_CS_ERR_HTTP
+    end
+    st = add mul st 10 ulong sub c 48
+  end
+  put fg_cs_http_status 0 st
+  p = ulong 0
+  while lt add p 3 n bound 65536
+    if eq get fg_cs_resp_buf p 13
+      if eq get fg_cs_resp_buf add p 1 10
+        if eq get fg_cs_resp_buf add p 2 13
+          if eq get fg_cs_resp_buf add p 3 10
+            put fg_cs_body_off 0 add p 4
+            put fg_cs_body_len 0 sub n add p 4
+            ret FG_CS_OK
+          end
+        end
+      end
+    end
+    p = add p 1
+  end
+  ret FG_CS_ERR_HTTP
+end
+
+fn fg_cs_push_auth_hdr to void
+  fg_cs_req_push_bytes fg_cs_t_auth len fg_cs_t_auth
+  al = get fg_cs_auth_len 0
+  pos = get fg_cs_req_len 0
+  fg_cs_ensure_req add pos al
+  for i ulong al bound 512
+    put fg_cs_req_buf add pos i get fg_cs_auth_buf i
+  end
+  put fg_cs_req_len 0 add pos al
+  fg_cs_req_push 13
+  fg_cs_req_push 10
+end
+
+fn fg_cs_build_http_req method view uchar * query view uchar * body view uchar * to void
+  pay_hex = new uchar 64 0
+  blen = len body
+  fg_cs_sha256_hex body blen pay_hex
+  fg_cs_sigv4_sign method query view pay_hex
+  put fg_cs_req_len 0 0
+  fg_cs_req_push_bytes method len method
+  fg_cs_req_push 32
+  fg_cs_push_bkt_uri
+  if gt len query 0
+    fg_cs_req_push 63
+    fg_cs_req_push_bytes query len query
+  end
+  fg_cs_req_push_bytes fg_cs_t_http11 len fg_cs_t_http11
+  fg_cs_req_push 13
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes fg_cs_t_host_hdr len fg_cs_t_host_hdr
+  fg_cs_push_host_val
+  fg_cs_req_push 13
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes fg_cs_t_hdr_p len fg_cs_t_hdr_p
+  fg_cs_req_push_bytes view pay_hex 64
+  fg_cs_req_push 13
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes fg_cs_t_hdr_d len fg_cs_t_hdr_d
+  fg_cs_push_amz_date
+  fg_cs_req_push 13
+  fg_cs_req_push 10
+  fg_cs_push_auth_hdr
+  rs = get fg_cs_rng_s 0
+  re = get fg_cs_rng_e 0
+  if gt re rs
+    fg_cs_req_push_bytes fg_cs_t_range len fg_cs_t_range
+    fg_cs_req_push_u64 rs
+    fg_cs_req_push 45
+    fg_cs_req_push_u64 sub re 1
+    fg_cs_req_push 13
+    fg_cs_req_push 10
+  end
+  fg_cs_req_push_bytes fg_cs_t_clen len fg_cs_t_clen
+  fg_cs_req_push_u64 blen
+  fg_cs_req_push 13
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes fg_cs_t_conn_close len fg_cs_t_conn_close
+  fg_cs_req_push 13
+  fg_cs_req_push 10
+  fg_cs_req_push 13
+  fg_cs_req_push 10
+  fg_cs_req_push_bytes body blen
+end
+
+fn fg_cs_find_resp_span tag view uchar * stop_c uchar out_se edit ulong 2 to bool
+  tlen = len tag
+  n = get fg_cs_resp_len 0
+  p = ulong 0
+  while lt add p tlen n bound 65536
+    ok = true
+    for i ulong tlen bound 64
+      if ne get fg_cs_resp_buf add p i get tag i
+        ok = false
+        break
+      end
+    end
+    if ok
+      s = add p tlen
+      e = s
+      while lt e n bound 256
+        if eq get fg_cs_resp_buf e stop_c
+          put out_se 0 s
+          put out_se 1 e
+          ret true
+        end
+        e = add e 1
+      end
+    end
+    p = add p 1
+  end
+  ret false
+end
+
+fn fg_cs_put_u64_arr buf edit uchar * off ulong v ulong to void
+  for i ulong 8
+    put buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn fg_cs_get_u64_arr buf view uchar * off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get buf add off i mul i 8
+  end
+  ret v
+end
+
+fn fg_cs_mf_save to ulong
+  hdr = new uchar 160 0
+  bm = new uchar 256 0
+  rp = new uchar 256 0
+  rlen = get fg_cs_mp_rplen 0
+  for i ulong rlen bound 256
+    put rp i get fg_cs_mp_rpath i
+  end
+  fd = fopen rp 0 rlen 577 420
+  if lt fd 0
+    ret FG_CS_ERR_IO
+  end
+  fg_cs_put_u64_arr hdr 0 FG_CS_MF_MAGIC
+  fg_cs_put_u64_arr hdr 8 get fg_cs_mp_dir 0
+  fg_cs_put_u64_arr hdr 16 get fg_cs_mp_psize 0
+  fg_cs_put_u64_arr hdr 24 get fg_cs_mp_tsize 0
+  fg_cs_put_u64_arr hdr 32 get fg_cs_mp_nparts 0
+  ul = get fg_cs_mp_uid_len 0
+  fg_cs_put_u64_arr hdr 40 ul
+  for i ulong ul bound 112
+    put hdr add 48 i get fg_cs_mp_uid i
+  end
+  w1 = write int fd hdr 0 160
+  for i ulong FG_CS_MAX_PARTS
+    put bm i uchar get fg_cs_mp_done i
+  end
+  w2 = write int fd bm 0 FG_CS_MAX_PARTS
+  s = fsync int fd
+  c = fclose int fd
+  if ne w1 160
+    ret FG_CS_ERR_IO
+  end
+  if ne w2 long FG_CS_MAX_PARTS
+    ret FG_CS_ERR_IO
+  end
+  ret FG_CS_OK
+end
+
+fn fg_cs_mf_load to ulong
+  hdr = new uchar 160 0
+  bm = new uchar 256 0
+  rp = new uchar 256 0
+  rlen = get fg_cs_mp_rplen 0
+  for i ulong rlen bound 256
+    put rp i get fg_cs_mp_rpath i
+  end
+  fd = fopen rp 0 rlen 0 0
+  if lt fd 0
+    ret FG_CS_ERR_RESUME
+  end
+  r1 = read int fd hdr 0 160
+  r2 = read int fd bm 0 FG_CS_MAX_PARTS
+  c = fclose int fd
+  if ne r1 160
+    ret FG_CS_ERR_RESUME
+  end
+  if ne r2 long FG_CS_MAX_PARTS
+    ret FG_CS_ERR_RESUME
+  end
+  if ne fg_cs_get_u64_arr view hdr 0 FG_CS_MF_MAGIC
+    ret FG_CS_ERR_RESUME
+  end
+  if ne fg_cs_get_u64_arr view hdr 16 get fg_cs_mp_psize 0
+    ret FG_CS_ERR_RESUME
+  end
+  if ne fg_cs_get_u64_arr view hdr 24 get fg_cs_mp_tsize 0
+    ret FG_CS_ERR_RESUME
+  end
+  ul = fg_cs_get_u64_arr view hdr 40
+  if gt ul 112
+    ret FG_CS_ERR_RESUME
+  end
+  put fg_cs_mp_uid_len 0 ul
+  for i ulong ul bound 112
+    put fg_cs_mp_uid i get hdr add 48 i
+  end
+  for i ulong FG_CS_MAX_PARTS
+    put fg_cs_mp_done i ulong get bm i
+  end
+  ret FG_CS_OK
+end
+
+fn fg_cs_mp_setup dir ulong psize ulong tsize ulong to ulong
+  if eq psize 0
+    ret FG_CS_ERR_CAP
+  end
+  np = div add tsize sub psize 1 psize
+  if eq np 0
+    np = 1
+  end
+  if gt np FG_CS_MAX_PARTS
+    ret FG_CS_ERR_CAP
+  end
+  put fg_cs_mp_dir 0 dir
+  put fg_cs_mp_psize 0 psize
+  put fg_cs_mp_tsize 0 tsize
+  put fg_cs_mp_nparts 0 np
+  for i ulong FG_CS_MAX_PARTS
+    put fg_cs_mp_done i 0
+  end
+  put fg_cs_mp_active 0 1
+  ret FG_CS_OK
+end
+
+fn fg_cs_roundtrip_http method view uchar * query view uchar * body view uchar * to ulong
+  rc = fg_cs_tls_open_conn
+  if ne rc FG_CS_OK
+    ret rc
+  end
+  fg_cs_build_http_req method query body
+  rc = fg_cs_tls_send_req
+  if eq rc FG_CS_OK
+    rc = fg_cs_tls_recv_resp
+  end
+  fg_cs_tls_close_conn
+  if ne rc FG_CS_OK
+    ret rc
+  end
+  ret fg_cs_parse_http_resp
+end
+
+fn fg_cs_mp_upload_init psize ulong tsize ulong to ulong
+  empty = new uchar 1 0
+  se = new ulong 2 0
+  rc = fg_cs_mp_setup 0 psize tsize
+  if ne rc FG_CS_OK
+    ret rc
+  end
+  if eq fg_cs_mf_load FG_CS_OK
+    ret FG_CS_OK
+  end
+  fg_cs_set_range 0 0
+  rc = fg_cs_roundtrip_http fg_cs_t_post fg_cs_t_uploads part empty 0 0
+  if ne rc FG_CS_OK
+    ret rc
+  end
+  if ne get fg_cs_http_status 0 200
+    ret FG_CS_ERR_HTTP
+  end
+  if not fg_cs_find_resp_span fg_cs_t_uid_open 60 se
+    ret FG_CS_ERR_HTTP
+  end
+  ul = sub get se 1 get se 0
+  if gt ul 112
+    ret FG_CS_ERR_CAP
+  end
+  put fg_cs_mp_uid_len 0 ul
+  for i ulong ul bound 112
+    put fg_cs_mp_uid i get fg_cs_resp_buf add get se 0 i
+  end
+  ret fg_cs_mf_save
+end
+
+fn fg_cs_mp_next_part to ulong
+  np = get fg_cs_mp_nparts 0
+  for i ulong np bound 256
+    if eq get fg_cs_mp_done i 0
+      ret i
+    end
+  end
+  ret FG_NONE
+end
+
+fn fg_cs_fmt_part_query idx ulong dst edit uchar 256 to ulong
+  p = ulong 0
+  for i ulong len fg_cs_t_partno
+    put dst p get fg_cs_t_partno i
+    p = add p 1
+  end
+  v = add idx 1
+  n = ulong 0
+  while gt v 0 bound 16
+    put fg_cs_num_tmp n uchar add 48 rem v 10
+    v = div v 10
+    n = add n 1
+  end
+  while gt n 0 bound 16
+    n = sub n 1
+    put dst p get fg_cs_num_tmp n
+    p = add p 1
+  end
+  for i ulong len fg_cs_t_amp_uid
+    put dst p get fg_cs_t_amp_uid i
+    p = add p 1
+  end
+  ul = get fg_cs_mp_uid_len 0
+  for i ulong ul bound 112
+    put dst p get fg_cs_mp_uid i
+    p = add p 1
+  end
+  ret p
+end
+
+fn fg_cs_read_local_part off ulong cnt ulong pbuf edit uchar 65536 to ulong
+  lp = new uchar 256 0
+  lpl = get fg_cs_mp_lplen 0
+  for i ulong lpl bound 256
+    put lp i get fg_cs_mp_lpath i
+  end
+  fd = fopen lp 0 lpl 0 0
+  if lt fd 0
+    ret FG_CS_ERR_IO
+  end
+  r = pread int fd pbuf 0 cnt long off
+  c = fclose int fd
+  if ne r long cnt
+    ret FG_CS_ERR_IO
+  end
+  ret FG_CS_OK
+end
+
+fn fg_cs_mp_upload_step to ulong
+  pbuf = new uchar 65536 0
+  qbuf = new uchar 256 0
+  if eq get fg_cs_mp_active 0 0
+    ret FG_CS_ERR_IO
+  end
+  idx = fg_cs_mp_next_part
+  if eq idx FG_NONE
+    ret FG_CS_DONE
+  end
+  ps = get fg_cs_mp_psize 0
+  off = mul idx ps
+  cnt = sub get fg_cs_mp_tsize 0 off
+  if gt cnt ps
+    cnt = ps
+  end
+  if gt cnt 65536
+    ret FG_CS_ERR_CAP
+  end
+  if ne fg_cs_read_local_part off cnt pbuf FG_CS_OK
+    ret FG_CS_ERR_IO
+  end
+  ql = fg_cs_fmt_part_query idx qbuf
+  fg_cs_set_range 0 0
+  rc = fg_cs_roundtrip_http fg_cs_t_put part qbuf 0 ql part pbuf 0 cnt
+  if ne rc FG_CS_OK
+    ret rc
+  end
+  if ne get fg_cs_http_status 0 200
+    ret FG_CS_ERR_HTTP
+  end
+  put fg_cs_mp_done idx 1
+  rc = fg_cs_mf_save
+  if ne rc FG_CS_OK
+    ret rc
+  end
+  if eq fg_cs_mp_next_part FG_NONE
+    ret FG_CS_DONE
+  end
+  ret FG_CS_IN_PROGRESS
+end
+
+fn fg_cs_mp_download_init psize ulong tsize ulong to ulong
+  rc = fg_cs_mp_setup 1 psize tsize
+  if ne rc FG_CS_OK
+    ret rc
+  end
+  if eq fg_cs_mf_load FG_CS_OK
+    ret FG_CS_OK
+  end
+  put fg_cs_mp_uid_len 0 0
+  ret fg_cs_mf_save
+end
+
+fn fg_cs_write_local_part off ulong cnt ulong to ulong
+  lp = new uchar 256 0
+  wbuf = new uchar 65536 0
+  if gt cnt 65536
+    ret FG_CS_ERR_CAP
+  end
+  lpl = get fg_cs_mp_lplen 0
+  for i ulong lpl bound 256
+    put lp i get fg_cs_mp_lpath i
+  end
+  fd = fopen lp 0 lpl 65 420
+  if lt fd 0
+    ret FG_CS_ERR_IO
+  end
+  boff = get fg_cs_body_off 0
+  for i ulong cnt bound 65536
+    put wbuf i get fg_cs_resp_buf add boff i
+  end
+  w = pwrite int fd wbuf 0 cnt long off
+  s = fsync int fd
+  c = fclose int fd
+  if ne w long cnt
+    ret FG_CS_ERR_IO
+  end
+  ret FG_CS_OK
+end
+
+fn fg_cs_mp_download_step to ulong
+  empty = new uchar 1 0
+  if eq get fg_cs_mp_active 0 0
+    ret FG_CS_ERR_IO
+  end
+  idx = fg_cs_mp_next_part
+  if eq idx FG_NONE
+    ret FG_CS_DONE
+  end
+  ps = get fg_cs_mp_psize 0
+  off = mul idx ps
+  cnt = sub get fg_cs_mp_tsize 0 off
+  if gt cnt ps
+    cnt = ps
+  end
+  fg_cs_set_range off add off cnt
+  rc = fg_cs_roundtrip_http fg_cs_t_get part empty 0 0 part empty 0 0
+  if ne rc FG_CS_OK
+    ret rc
+  end
+  st = get fg_cs_http_status 0
+  if ne st 200
+    if ne st 206
+      ret FG_CS_ERR_HTTP
+    end
+  end
+  if ne get fg_cs_body_len 0 cnt
+    ret FG_CS_ERR_HTTP
+  end
+  if ne fg_cs_write_local_part off cnt FG_CS_OK
+    ret FG_CS_ERR_IO
+  end
+  put fg_cs_mp_done idx 1
+  rc = fg_cs_mf_save
+  if ne rc FG_CS_OK
+    ret rc
+  end
+  if eq fg_cs_mp_next_part FG_NONE
+    ret FG_CS_DONE
+  end
+  ret FG_CS_IN_PROGRESS
+end
