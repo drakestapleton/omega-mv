@@ -1,0 +1,312 @@
+note train/forge/core/loss.om: Pure Seeded OM-2 loss functions.
+note Implements: cross-entropy (fwd/bwd), chunked cross-entropy, router/logit z-loss (fwd/bwd).
+
+const FG_LOSS_CHUNK_SIZE ulong 64
+
+note Config indices for fg_loss_zloss_bwd (len >= 3): [n_tok, vocab, coeff].
+const FG_LOSS_ZCFG_NTOK ulong 0
+const FG_LOSS_ZCFG_VOCAB ulong 1
+const FG_LOSS_ZCFG_COEFF ulong 2
+const FG_LOSS_ZCFG_LEN ulong 3
+
+note Cody-Waite f64 exp(x), matching train/omega-llm/native/math.om.
+fn fg_loss_exp x f64 to f64
+if ne x x
+ret x
+end
+if gt x 709.782712893384
+ret bitcast f64 ulong 9218868437227405312
+end
+if lt x -745.1332191019412
+ret 0.0f64
+end
+kf = mul x 1.4426950408889634
+if ge kf 0.0f64
+kf = add kf 0.5f64
+else
+kf = sub kf 0.5f64
+end
+k = long kf
+fk = f64 k
+r = sub sub x mul fk 0.6931471803691238 mul fk 1.9082149292705877e-10
+p = add mul r 1.6059043836821613e-10 2.08767569878681e-9
+p = add mul p r 2.505210838544172e-8
+p = add mul p r 2.755731922398589e-7
+p = add mul p r 2.7557319223985893e-6
+p = add mul p r 0.0000248015873015873
+p = add mul p r 0.0001984126984126984
+p = add mul p r 0.001388888888888889
+p = add mul p r 0.008333333333333333
+p = add mul p r 0.041666666666666664
+p = add mul p r 0.16666666666666666
+p = add mul p r 0.5f64
+p = add mul p r 1.0f64
+p = add mul p r 1.0f64
+k1 = div k 2
+k2 = sub k k1
+s1 = bitcast f64 shl ulong add k1 1023 52
+s2 = bitcast f64 shl ulong add k2 1023 52
+ret mul mul p s1 s2
+end
+
+note Natural log(x) for f64 x, matching train/omega-llm/native/math.om.
+fn fg_loss_log x f64 to f64
+if ne x x
+ret x
+end
+if lt x 0.0f64
+ret bitcast f64 ulong 9221120237041090560
+end
+if eq x 0.0f64
+ret bitcast f64 ulong 18442240474082181120
+end
+b = bitcast ulong x
+if eq b 9218868437227405312
+ret x
+end
+e = long 0
+if lt b 4503599627370496
+b = bitcast ulong mul x 18014398509481984.0f64
+e = long -54
+end
+e = add e sub long shr b 52 1023
+m = bitcast f64 or and b 4503599627370495 4607182418800017408
+if gt m 1.4142135623730951
+m = mul m 0.5f64
+e = add e 1
+end
+f = sub m 1.0f64
+s = div f add f 2.0f64
+z = mul s s
+q = add mul z 0.043478260869565216 0.047619047619047616
+q = add mul q z 0.05263157894736842
+q = add mul q z 0.058823529411764705
+q = add mul q z 0.06666666666666667
+q = add mul q z 0.07692307692307693
+q = add mul q z 0.09090909090909091
+q = add mul q z 0.1111111111111111
+q = add mul q z 0.14285714285714285
+q = add mul q z 0.2f64
+q = add mul q z 0.3333333333333333
+q = add mul q z 1.0f64
+lm = mul add s s q
+fe = f64 e
+ret add mul fe 0.6931471803691238 add lm mul fe 1.9082149292705877e-10
+end
+
+fn fg_loss_row_max logits view f64 * base ulong vocab ulong to f64
+requires gt vocab 0
+requires le add base vocab len logits
+m = get logits base
+v = ulong 1
+while lt v vocab bound 10000000
+val = get logits add base v
+if gt val m
+m = val
+end
+v = add v 1
+end
+ret m
+end
+
+fn fg_loss_row_sum_exp logits view f64 * base ulong vocab ulong m f64 to f64
+requires le add base vocab len logits
+s = 0.0f64
+v = ulong 0
+while lt v vocab bound 10000000
+s = add s fg_loss_exp sub get logits add base v m
+v = add v 1
+end
+ret s
+end
+
+fn fg_loss_ce_fwd_row logits view f64 * base ulong vocab ulong tgt ulong to f64
+m = fg_loss_row_max logits base vocab
+se = fg_loss_row_sum_exp logits base vocab m
+m = add m fg_loss_log se
+ret sub m get logits add base tgt
+end
+
+note Forward cross-entropy for n_tok = len targets, vocab = len logits / n_tok.
+note Writes per-token loss to out_losses[0..n_tok-1] and returns mean loss (6 slots).
+fn fg_loss_ce_fwd logits view f64 * targets view ulong * out_losses edit f64 * to f64
+requires ge len out_losses len targets
+n_tok = len targets
+if eq n_tok 0
+ret 0.0f64
+end
+vocab = div len logits n_tok
+if eq vocab 0
+trap 3
+end
+total = 0.0f64
+t = ulong 0
+while lt t n_tok bound 10000000
+if ge get targets t vocab
+trap 3
+end
+loss_t = fg_loss_ce_fwd_row logits mul t vocab vocab get targets t
+put out_losses t loss_t
+total = add total loss_t
+t = add t 1
+end
+ret div total f64 n_tok
+end
+
+note Internal helper: compute CE loss & gradient for one token row; row_cfg = [base, tgt, vocab, inv_n].
+fn fg_loss_ce_row logits view f64 * dlogits edit f64 * row_cfg view f64 * to f64
+requires ge len row_cfg 4
+base = ulong get row_cfg 0
+tgt = ulong get row_cfg 1
+vocab = ulong get row_cfg 2
+m = fg_loss_row_max logits base vocab
+se = fg_loss_row_sum_exp logits base vocab m
+lse = add m fg_loss_log se
+se = div get row_cfg 3 se
+v = ulong 0
+while lt v vocab bound 10000000
+prob = mul fg_loss_exp sub get logits add base v m se
+if eq v tgt
+put dlogits add base v sub prob get row_cfg 3
+else
+put dlogits add base v prob
+end
+v = add v 1
+end
+ret sub lse get logits add base tgt
+end
+
+note Cross-entropy forward + backward (6 slots).
+note Writes dlogits[t, v] = (softmax(logits[t, v]) - 1_{v==tgt}) / n_tok; returns mean loss.
+fn fg_loss_ce_bwd logits view f64 * targets view ulong * dlogits edit f64 * to f64
+requires ge len dlogits len logits
+n_tok = len targets
+if eq n_tok 0
+ret 0.0f64
+end
+vocab = div len logits n_tok
+if eq vocab 0
+trap 3
+end
+rcfg = new f64 4 0.0f64
+put rcfg 2 f64 vocab
+put rcfg 3 div 1.0f64 f64 n_tok
+total = 0.0f64
+t = ulong 0
+while lt t n_tok bound 10000000
+tgt = get targets t
+if ge tgt vocab
+trap 3
+end
+put rcfg 0 f64 mul t vocab
+put rcfg 1 f64 tgt
+total = add total fg_loss_ce_row logits dlogits view rcfg
+t = add t 1
+end
+ret div total f64 n_tok
+end
+
+note Chunked cross-entropy forward + backward (6 slots).
+note Processes tokens in FG_LOSS_CHUNK_SIZE chunks to bound per-chunk accumulation error.
+fn fg_loss_chunked_ce logits view f64 * targets view ulong * dlogits edit f64 * to f64
+requires ge len dlogits len logits
+n_tok = len targets
+if eq n_tok 0
+ret 0.0f64
+end
+vocab = div len logits n_tok
+if eq vocab 0
+trap 3
+end
+rcfg = new f64 4 0.0f64
+put rcfg 2 f64 vocab
+put rcfg 3 div 1.0f64 f64 n_tok
+total = 0.0f64
+c0 = ulong 0
+while lt c0 n_tok bound 10000000
+chunk_sum = 0.0f64
+t = c0
+while lt t n_tok bound 10000000
+if ge sub t c0 FG_LOSS_CHUNK_SIZE
+break
+end
+if ge get targets t vocab
+trap 3
+end
+put rcfg 0 f64 mul t vocab
+put rcfg 1 f64 get targets t
+chunk_sum = add chunk_sum fg_loss_ce_row logits dlogits view rcfg
+t = add t 1
+end
+total = add total chunk_sum
+c0 = add c0 FG_LOSS_CHUNK_SIZE
+end
+ret div total f64 n_tok
+end
+
+note Router / logit z-loss forward (5 slots): coeff * mean_t (log sum_v exp(logits[t, v]))^2.
+fn fg_loss_zloss_fwd logits view f64 * n_tok ulong vocab ulong coeff f64 to f64
+requires gt vocab 0
+requires ge len logits mul n_tok vocab
+if eq n_tok 0
+ret 0.0f64
+end
+total = 0.0f64
+t = ulong 0
+while lt t n_tok bound 10000000
+base = mul t vocab
+m = fg_loss_row_max logits base vocab
+se = fg_loss_row_sum_exp logits base vocab m
+lse = add m fg_loss_log se
+total = add total mul lse lse
+t = add t 1
+end
+ret mul coeff div total f64 n_tok
+end
+
+note Internal helper for z-loss backward on one token row; row_cfg = [base, vocab, scale].
+fn fg_loss_zloss_row logits view f64 * dlogits edit f64 * row_cfg view f64 * to f64
+requires ge len row_cfg 3
+base = ulong get row_cfg 0
+vocab = ulong get row_cfg 1
+m = fg_loss_row_max logits base vocab
+se = fg_loss_row_sum_exp logits base vocab m
+lse = add m fg_loss_log se
+se = div mul get row_cfg 2 lse se
+v = ulong 0
+while lt v vocab bound 10000000
+put dlogits add base v add get dlogits add base v mul se fg_loss_exp sub get logits add base v m
+v = add v 1
+end
+ret mul lse lse
+end
+
+note Router / logit z-loss backward (6 slots): adds d(zloss)/dlogits into dlogits, returns zloss.
+note cfg[0]=n_tok, cfg[1]=vocab, cfg[2]=coeff.
+fn fg_loss_zloss_bwd logits view f64 * dlogits edit f64 * cfg view f64 * to f64
+requires ge len cfg FG_LOSS_ZCFG_LEN
+requires ge len dlogits len logits
+n_tok = ulong get cfg FG_LOSS_ZCFG_NTOK
+vocab = ulong get cfg FG_LOSS_ZCFG_VOCAB
+coeff = get cfg FG_LOSS_ZCFG_COEFF
+if eq n_tok 0
+ret 0.0f64
+end
+if eq vocab 0
+trap 3
+end
+if lt len logits mul n_tok vocab
+trap 3
+end
+rcfg = new f64 3 0.0f64
+put rcfg 1 f64 vocab
+put rcfg 2 div mul 2.0f64 coeff f64 n_tok
+total = 0.0f64
+t = ulong 0
+while lt t n_tok bound 10000000
+put rcfg 0 f64 mul t vocab
+total = add total fg_loss_zloss_row logits dlogits view rcfg
+t = add t 1
+end
+ret mul coeff div total f64 n_tok
+end

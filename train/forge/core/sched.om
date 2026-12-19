@@ -1,0 +1,168 @@
+note train/forge/core/sched.om: Pure Seeded OM-2 learning-rate schedules.
+note Schedules: none (0), constant (1), linear (2), cosine (3), WSD (4), REX (5).
+
+const FG_SCHED_NONE ulong 0
+const FG_SCHED_CONSTANT ulong 1
+const FG_SCHED_LINEAR ulong 2
+const FG_SCHED_COSINE ulong 3
+const FG_SCHED_WSD ulong 4
+const FG_SCHED_REX ulong 5
+
+note Config array indices for fg_sched_eval (len >= 6):
+note   0: kind (0..5)
+note   1: total_steps (as f64)
+note   2: warmup_steps (as f64)
+note   3: decay_steps (as f64, used by WSD)
+note   4: base_lr
+note   5: min_lr
+const FG_SCHED_CFG_KIND ulong 0
+const FG_SCHED_CFG_TOTAL ulong 1
+const FG_SCHED_CFG_WARMUP ulong 2
+const FG_SCHED_CFG_DECAY ulong 3
+const FG_SCHED_CFG_BASE_LR ulong 4
+const FG_SCHED_CFG_MIN_LR ulong 5
+const FG_SCHED_CFG_LEN ulong 6
+
+const FG_SCHED_PI f64 3.1415926535897932
+const FG_SCHED_TWO_PI f64 6.2831853071795865
+const FG_SCHED_HALF_PI f64 1.5707963267948966
+
+note cos(x) for f64 x via 2*pi reduction + half-pi fold + degree-12 Taylor polynomial.
+fn fg_sched_cos x f64 to f64
+ax = fabs x
+k = long div ax FG_SCHED_TWO_PI
+r = sub ax mul f64 k FG_SCHED_TWO_PI
+if gt r FG_SCHED_PI
+r = sub FG_SCHED_TWO_PI r
+end
+sign = 1.0f64
+if gt r FG_SCHED_HALF_PI
+r = sub FG_SCHED_PI r
+sign = -1.0f64
+end
+z = mul r r
+p = add mul z 2.08767569878681e-9 -2.7557319223985893e-7
+p = add mul p z 0.0000248015873015873
+p = add mul p z -0.001388888888888889
+p = add mul p z 0.041666666666666664
+p = add mul p z -0.5
+p = add mul p z 1.0
+ret mul sign p
+end
+
+fn fg_sched_warmup step ulong warmup_steps ulong base_lr f64 to f64
+if eq warmup_steps 0
+ret base_lr
+end
+num = f64 add step 1
+den = f64 warmup_steps
+if ge num den
+ret base_lr
+end
+ret div mul base_lr num den
+end
+
+fn fg_sched_progress step ulong warmup_steps ulong total_steps ulong to f64
+if le step warmup_steps
+ret 0.0f64
+end
+if ge step total_steps
+ret 1.0f64
+end
+rem_s = sub total_steps warmup_steps
+if eq rem_s 0
+ret 1.0f64
+end
+ret div f64 sub step warmup_steps f64 rem_s
+end
+
+fn fg_sched_wsd_cfg cfg view f64 * step ulong to f64
+requires ge len cfg FG_SCHED_CFG_LEN
+total_s = ulong get cfg FG_SCHED_CFG_TOTAL
+warm_s = ulong get cfg FG_SCHED_CFG_WARMUP
+dec_s = ulong get cfg FG_SCHED_CFG_DECAY
+base_lr = get cfg FG_SCHED_CFG_BASE_LR
+min_lr = get cfg FG_SCHED_CFG_MIN_LR
+if lt step warm_s
+ret fg_sched_warmup step warm_s base_lr
+end
+if ge step total_s
+ret min_lr
+end
+if eq dec_s 0
+ret base_lr
+end
+stable_end = ulong 0
+if gt total_s dec_s
+stable_end = sub total_s dec_s
+end
+if lt step stable_end
+ret base_lr
+end
+t = div f64 sub step stable_end f64 dec_s
+if gt t 1.0f64
+t = 1.0f64
+end
+ret add min_lr mul sub base_lr min_lr sub 1.0f64 t
+end
+
+note Compute learning rate for a given step (6 slots: OM-1 and OM-2 safe).
+note For WSD with explicit decay_steps, use fg_sched_eval; here WSD uses 10% tail decay.
+fn fg_sched_lr kind ulong step ulong total_steps ulong warmup_steps ulong base_lr f64 min_lr f64 to f64
+if eq kind FG_SCHED_NONE
+ret base_lr
+end
+if eq kind FG_SCHED_CONSTANT
+if lt step warmup_steps
+ret fg_sched_warmup step warmup_steps base_lr
+end
+ret base_lr
+end
+if lt step warmup_steps
+ret fg_sched_warmup step warmup_steps base_lr
+end
+if ge step total_steps
+ret min_lr
+end
+if eq kind FG_SCHED_WSD
+dec_s = div total_steps 10
+if eq dec_s 0
+ret base_lr
+end
+stable_end = sub total_steps dec_s
+if lt step stable_end
+ret base_lr
+end
+t_w = div f64 sub step stable_end f64 dec_s
+ret add min_lr mul sub base_lr min_lr sub 1.0f64 t_w
+end
+t = fg_sched_progress step warmup_steps total_steps
+span = sub base_lr min_lr
+if eq kind FG_SCHED_LINEAR
+ret add min_lr mul span sub 1.0f64 t
+end
+if eq kind FG_SCHED_COSINE
+c = mul 0.5f64 add 1.0f64 fg_sched_cos mul FG_SCHED_PI t
+ret add min_lr mul span c
+end
+if eq kind FG_SCHED_REX
+z = sub 1.0f64 t
+den = add 0.5f64 mul 0.5f64 z
+ret add min_lr mul span div z den
+end
+ret base_lr
+end
+
+note Evaluate schedule from a flat config array cfg[0..5] (3 slots).
+fn fg_sched_eval cfg view f64 * step ulong to f64
+requires ge len cfg FG_SCHED_CFG_LEN
+kind = ulong get cfg FG_SCHED_CFG_KIND
+if eq kind FG_SCHED_WSD
+ret fg_sched_wsd_cfg cfg step
+end
+total_s = ulong get cfg FG_SCHED_CFG_TOTAL
+warm_s = ulong get cfg FG_SCHED_CFG_WARMUP
+base_lr = get cfg FG_SCHED_CFG_BASE_LR
+min_lr = get cfg FG_SCHED_CFG_MIN_LR
+ret fg_sched_lr kind step total_s warm_s base_lr min_lr
+end

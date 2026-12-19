@@ -1,0 +1,145 @@
+note train/forge/core/loss_scale.om: Dynamic FP16/BF16 loss scaler with deterministic
+note rank-agreed inf/nan backoff and growth window.
+
+const FG_LS_SCALE ulong 0
+const FG_LS_GROWTH_FACTOR ulong 1
+const FG_LS_BACKOFF_FACTOR ulong 2
+const FG_LS_GROWTH_INTERVAL ulong 3
+const FG_LS_GOOD_STEPS ulong 4
+const FG_LS_MIN_SCALE ulong 5
+const FG_LS_MAX_SCALE ulong 6
+const FG_LS_OVERFLOWS ulong 7
+const FG_LS_STEPS ulong 8
+const FG_LS_LAST_SKIP ulong 9
+const FG_LS_STATE_LEN ulong 10
+
+const FG_LS_ABS_MASK ulong 9223372036854775807
+const FG_LS_INF_BITS ulong 9218868437227405312
+
+note Initialize loss-scaler state (6 slots). Default growth=2.0, backoff=0.5.
+fn fg_lscale_init st edit f64 * init_scale f64 growth_interval ulong min_scale f64 max_scale f64 to void
+requires ge len st FG_LS_STATE_LEN
+put st FG_LS_SCALE init_scale
+put st FG_LS_GROWTH_FACTOR 2.0f64
+put st FG_LS_BACKOFF_FACTOR 0.5f64
+put st FG_LS_GROWTH_INTERVAL f64 growth_interval
+put st FG_LS_GOOD_STEPS 0.0f64
+put st FG_LS_MIN_SCALE min_scale
+put st FG_LS_MAX_SCALE max_scale
+put st FG_LS_OVERFLOWS 0.0f64
+put st FG_LS_STEPS 0.0f64
+put st FG_LS_LAST_SKIP 0.0f64
+end
+
+note Override growth and backoff factors (4 slots).
+fn fg_lscale_set_factors st edit f64 * growth_factor f64 backoff_factor f64 to void
+requires ge len st FG_LS_STATE_LEN
+put st FG_LS_GROWTH_FACTOR growth_factor
+put st FG_LS_BACKOFF_FACTOR backoff_factor
+end
+
+note Return 1 if x is Inf or NaN, else 0.
+fn fg_lscale_is_bad x f64 to ulong
+if ne x x
+ret ulong 1
+end
+bits = and bitcast ulong x FG_LS_ABS_MASK
+if ge bits FG_LS_INF_BITS
+ret ulong 1
+end
+ret ulong 0
+end
+
+note Return 1 if any element in buf[0..n-1] is Inf or NaN, else 0.
+fn fg_lscale_has_inf_nan buf view f64 * n ulong to ulong
+requires le n len buf
+limit = n
+if gt limit 10000000
+limit = ulong 10000000
+end
+i = ulong 0
+while lt i limit bound 10000000
+if ne fg_lscale_is_bad get buf i 0
+ret ulong 1
+end
+i = add i 1
+end
+ret ulong 0
+end
+
+note Deterministic rank-agreed Inf/NaN reduction across local_flags[0..nranks-1].
+note Returns 1 if any rank reported non-zero, else 0.
+fn fg_lscale_rank_agree local_flags view ulong * nranks ulong to ulong
+requires le nranks len local_flags
+agreed = ulong 0
+i = ulong 0
+while lt i nranks bound 1048576
+if ne get local_flags i 0
+agreed = ulong 1
+end
+i = add i 1
+end
+ret agreed
+end
+
+note Multiply grads[0..n-1] by inv_scale; return 1 if any unscaled grad is Inf/NaN.
+fn fg_lscale_unscale grads edit f64 * n ulong inv_scale f64 to ulong
+requires le n len grads
+bad = ulong 0
+i = ulong 0
+while lt i n bound 10000000
+v = mul get grads i inv_scale
+put grads i v
+if ne fg_lscale_is_bad v 0
+bad = ulong 1
+end
+i = add i 1
+end
+ret bad
+end
+
+note Update loss scaler state given rank-agreed found_inf (0 or 1).
+note Returns 1 if step must be skipped (backoff), 0 if step is accepted.
+fn fg_lscale_update st edit f64 * found_inf ulong to ulong
+requires ge len st FG_LS_STATE_LEN
+put st FG_LS_STEPS add get st FG_LS_STEPS 1.0f64
+scale = get st FG_LS_SCALE
+if ne found_inf 0
+next_s = mul scale get st FG_LS_BACKOFF_FACTOR
+min_s = get st FG_LS_MIN_SCALE
+if lt next_s min_s
+next_s = min_s
+end
+put st FG_LS_SCALE next_s
+put st FG_LS_GOOD_STEPS 0.0f64
+put st FG_LS_OVERFLOWS add get st FG_LS_OVERFLOWS 1.0f64
+put st FG_LS_LAST_SKIP 1.0f64
+ret ulong 1
+end
+put st FG_LS_LAST_SKIP 0.0f64
+good = add get st FG_LS_GOOD_STEPS 1.0f64
+interval = get st FG_LS_GROWTH_INTERVAL
+if ge good interval
+next_s = mul scale get st FG_LS_GROWTH_FACTOR
+max_s = get st FG_LS_MAX_SCALE
+if gt next_s max_s
+next_s = max_s
+end
+put st FG_LS_SCALE next_s
+put st FG_LS_GOOD_STEPS 0.0f64
+else
+put st FG_LS_GOOD_STEPS good
+end
+ret ulong 0
+end
+
+note Combined rank-agree + update step (5 slots).
+fn fg_lscale_step st edit f64 * local_flags view ulong * nranks ulong to ulong
+agreed = fg_lscale_rank_agree local_flags nranks
+ret fg_lscale_update st agreed
+end
+
+fn fg_lscale_get_scale st view f64 * to f64
+requires ge len st FG_LS_STATE_LEN
+ret get st FG_LS_SCALE
+end

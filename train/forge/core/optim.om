@@ -1,0 +1,294 @@
+note train/forge/core/optim.om: Pure Seeded OM-2 optimizers.
+note Implements: AdamW, Muon (Newton-Schulz orthogonalization), Lion, Schedule-Free AdamW.
+note All entrypoints use <= 6 param slots and <= 16 registers.
+
+const FG_OPT_LR ulong 0
+const FG_OPT_BETA1 ulong 1
+const FG_OPT_BETA2 ulong 2
+const FG_OPT_EPS ulong 3
+const FG_OPT_WD ulong 4
+const FG_OPT_STEP ulong 5
+const FG_OPT_AUX1 ulong 6
+const FG_OPT_AUX2 ulong 7
+const FG_OPT_HDR ulong 8
+
+fn fg_optim_pow b f64 n ulong to f64
+pw = 1.0f64
+i = ulong 0
+while lt i n bound 1000000
+pw = mul pw b
+i = add i 1
+end
+ret pw
+end
+
+note AdamW update (6 slots): st[0..7]=hp, st[8..8+n)=m, st[8+n..8+2n)=v.
+fn fg_optim_adamw_step p edit f64 * g view f64 * st edit f64 * to void
+requires ge len g len p
+requires ge len st add FG_OPT_HDR mul 2 len p
+n = len p
+step = ulong get st FG_OPT_STEP
+if eq step 0
+step = ulong 1
+end
+bc1 = sub 1.0f64 fg_optim_pow get st FG_OPT_BETA1 step
+bc2 = sub 1.0f64 fg_optim_pow get st FG_OPT_BETA2 step
+i = ulong 0
+while lt i n bound 10000000
+m = add mul get st FG_OPT_BETA1 get st add FG_OPT_HDR i mul sub 1.0f64 get st FG_OPT_BETA1 get g i
+v = add mul get st FG_OPT_BETA2 get st add add FG_OPT_HDR n i mul sub 1.0f64 get st FG_OPT_BETA2 mul get g i get g i
+put st add FG_OPT_HDR i m
+put st add add FG_OPT_HDR n i v
+m = div mul get st FG_OPT_LR div m bc1 add fsqrt div v bc2 get st FG_OPT_EPS
+put p i sub mul get p i sub 1.0f64 mul get st FG_OPT_LR get st FG_OPT_WD m
+i = add i 1
+end
+end
+
+note Lion update (6 slots): st[0..7]=hp (lr, beta1, beta2, eps, wd), st[8..8+n)=m.
+fn fg_optim_lion_step p edit f64 * g view f64 * st edit f64 * to void
+requires ge len g len p
+requires ge len st add FG_OPT_HDR len p
+n = len p
+lr = get st FG_OPT_LR
+wd_m = sub 1.0f64 mul lr get st FG_OPT_WD
+i = ulong 0
+while lt i n bound 10000000
+u = add mul get st FG_OPT_BETA1 get st add FG_OPT_HDR i mul sub 1.0f64 get st FG_OPT_BETA1 get g i
+sgn = 0.0f64
+if gt u 0.0f64
+sgn = 1.0f64
+else
+if lt u 0.0f64
+sgn = -1.0f64
+end
+end
+put p i sub mul get p i wd_m mul lr sgn
+put st add FG_OPT_HDR i add mul get st FG_OPT_BETA2 get st add FG_OPT_HDR i mul sub 1.0f64 get st FG_OPT_BETA2 get g i
+i = add i 1
+end
+end
+
+note Schedule-Free AdamW update (6 slots): st[0..7]=hp (aux1=c_t), st[8..8+3n)=[z, x, v].
+fn fg_optim_sf_adamw_step p edit f64 * g view f64 * st edit f64 * to void
+requires ge len g len p
+requires ge len st add FG_OPT_HDR mul 3 len p
+n = len p
+step = ulong get st FG_OPT_STEP
+if eq step 0
+step = ulong 1
+end
+bc2 = sub 1.0f64 fg_optim_pow get st FG_OPT_BETA2 step
+ct = get st FG_OPT_AUX1
+if le ct 0.0f64
+ct = div 1.0f64 f64 step
+end
+i = ulong 0
+while lt i n bound 10000000
+vi = add mul get st FG_OPT_BETA2 get st add add FG_OPT_HDR mul 2 n i mul sub 1.0f64 get st FG_OPT_BETA2 mul get g i get g i
+put st add add FG_OPT_HDR mul 2 n i vi
+vi = div mul get st FG_OPT_LR get g i add fsqrt div vi bc2 get st FG_OPT_EPS
+zi = sub mul get st add FG_OPT_HDR i sub 1.0f64 mul get st FG_OPT_LR get st FG_OPT_WD vi
+put st add FG_OPT_HDR i zi
+vi = add mul sub 1.0f64 ct get st add add FG_OPT_HDR n i mul ct zi
+put st add add FG_OPT_HDR n i vi
+put p i add mul sub 1.0f64 get st FG_OPT_BETA1 zi mul get st FG_OPT_BETA1 vi
+i = add i 1
+end
+end
+
+note Copy Schedule-Free evaluation iterate x into dst[0..n-1] (4 slots).
+fn fg_optim_sf_eval_x st view f64 * dst edit f64 * to void
+requires ge len st add FG_OPT_HDR mul 3 len dst
+n = len dst
+i = ulong 0
+while lt i n bound 10000000
+put dst i get st add add FG_OPT_HDR n i
+i = add i 1
+end
+end
+
+note Muon helper: compute A = X @ X^T (rows <= cols) in st[a_off .. a_off + rows*rows].
+fn fg_optim_muon_xxt st edit f64 * x_off ulong a_off ulong rows ulong cols ulong to void
+i = ulong 0
+while lt i rows bound 10000
+j = ulong 0
+while lt j rows bound 10000
+s = 0.0f64
+c = ulong 0
+while lt c cols bound 100000
+s = add s mul get st add x_off add mul i cols c get st add x_off add mul j cols c
+c = add c 1
+end
+put st add a_off add mul i rows j s
+j = add j 1
+end
+i = add i 1
+end
+end
+
+note Muon helper: compute A = X^T @ X (rows > cols) in st[a_off .. a_off + cols*cols].
+fn fg_optim_muon_xtx st edit f64 * x_off ulong a_off ulong rows ulong cols ulong to void
+i = ulong 0
+while lt i cols bound 10000
+j = ulong 0
+while lt j cols bound 10000
+s = 0.0f64
+r = ulong 0
+while lt r rows bound 100000
+s = add s mul get st add x_off add mul r cols i get st add x_off add mul r cols j
+r = add r 1
+end
+put st add a_off add mul i cols j s
+j = add j 1
+end
+i = add i 1
+end
+end
+
+note Muon helper: compute B = b*A + c*(A @ A) for k x k matrices (6 slots).
+fn fg_optim_muon_poly st edit f64 * a_off ulong b_off ulong aa_off ulong k ulong to void
+i = ulong 0
+while lt i k bound 10000
+j = ulong 0
+while lt j k bound 10000
+s = 0.0f64
+t = ulong 0
+while lt t k bound 10000
+s = add s mul get st add a_off add mul i k t get st add a_off add mul t k j
+t = add t 1
+end
+put st add aa_off add mul i k j s
+put st add b_off add mul i k j add mul -4.775f64 get st add a_off add mul i k j mul 2.0315f64 s
+j = add j 1
+end
+i = add i 1
+end
+end
+
+note Muon helper: X = a*X + B @ X (rows <= cols, 5 slots).
+fn fg_optim_muon_bx st edit f64 * x_off ulong b_off ulong xn_off ulong to void
+rows = ulong get st FG_OPT_AUX1
+cols = ulong get st FG_OPT_AUX2
+i = ulong 0
+while lt i rows bound 10000
+j = ulong 0
+while lt j cols bound 100000
+s = 0.0f64
+t = ulong 0
+while lt t rows bound 10000
+s = add s mul get st add b_off add mul i rows t get st add x_off add mul t cols j
+t = add t 1
+end
+put st add xn_off add mul i cols j add mul 3.4445f64 get st add x_off add mul i cols j s
+j = add j 1
+end
+i = add i 1
+end
+i = ulong 0
+while lt i mul rows cols bound 10000000
+put st add x_off i get st add xn_off i
+i = add i 1
+end
+end
+
+note Muon helper: X = a*X + X @ B (rows > cols, 5 slots).
+fn fg_optim_muon_xb st edit f64 * x_off ulong b_off ulong xn_off ulong to void
+rows = ulong get st FG_OPT_AUX1
+cols = ulong get st FG_OPT_AUX2
+i = ulong 0
+while lt i rows bound 100000
+j = ulong 0
+while lt j cols bound 10000
+s = 0.0f64
+t = ulong 0
+while lt t cols bound 10000
+s = add s mul get st add x_off add mul i cols t get st add b_off add mul t cols j
+t = add t 1
+end
+put st add xn_off add mul i cols j add mul 3.4445f64 get st add x_off add mul i cols j s
+j = add j 1
+end
+i = add i 1
+end
+i = ulong 0
+while lt i mul rows cols bound 10000000
+put st add x_off i get st add xn_off i
+i = add i 1
+end
+end
+
+fn fg_optim_muon_mom g view f64 * st edit f64 * n ulong x_off ulong to void
+ss = 0.0f64
+i = ulong 0
+while lt i n bound 10000000
+mi = add mul get st FG_OPT_BETA1 get st add FG_OPT_HDR i get g i
+put st add FG_OPT_HDR i mi
+mi = add get g i mul get st FG_OPT_BETA1 mi
+put st add x_off i mi
+ss = add ss mul mi mi
+i = add i 1
+end
+ss = div 1.0f64 add fsqrt ss 1.0e-7
+i = ulong 0
+while lt i n bound 10000000
+put st add x_off i mul get st add x_off i ss
+i = add i 1
+end
+end
+
+fn fg_optim_muon_apply p edit f64 * st view f64 * x_off ulong to void
+aspect = div get st FG_OPT_AUX1 get st FG_OPT_AUX2
+if lt aspect 1.0f64
+aspect = 1.0f64
+end
+sc = mul get st FG_OPT_LR fsqrt aspect
+wd_m = sub 1.0f64 mul get st FG_OPT_LR get st FG_OPT_WD
+i = ulong 0
+while lt i len p bound 10000000
+put p i sub mul get p i wd_m mul sc get st add x_off i
+i = add i 1
+end
+end
+
+note Muon step (6 slots): st[0..7]=hp (aux1=rows, aux2=cols, step=ns_steps),
+note st[8..8+3n+3*min(rows,cols)^2)=[m, X, A, B, AA, Xnext].
+fn fg_optim_muon_step p edit f64 * g view f64 * st edit f64 * to void
+requires ge len g len p
+requires ge len st FG_OPT_HDR
+rows = ulong get st FG_OPT_AUX1
+cols = ulong get st FG_OPT_AUX2
+if ne len p mul rows cols
+trap 3
+end
+k = rows
+if gt rows cols
+k = cols
+end
+if lt len st add add FG_OPT_HDR mul 3 len p mul 3 mul k k
+trap 3
+end
+fg_optim_muon_mom g st len p add FG_OPT_HDR len p
+ns = ulong get st FG_OPT_STEP
+if eq ns 0
+ns = ulong 5
+end
+a_off = add FG_OPT_HDR mul 2 len p
+b_off = add a_off mul k k
+it = ulong 0
+while lt it ns bound 64
+if le rows cols
+fg_optim_muon_xxt st add FG_OPT_HDR len p a_off rows cols
+else
+fg_optim_muon_xtx st add FG_OPT_HDR len p a_off rows cols
+end
+fg_optim_muon_poly st a_off b_off add b_off mul k k k
+if le rows cols
+fg_optim_muon_bx st add FG_OPT_HDR len p b_off add b_off mul 2 mul k k
+else
+fg_optim_muon_xb st add FG_OPT_HDR len p b_off add b_off mul 2 mul k k
+end
+it = add it 1
+end
+fg_optim_muon_apply p st add FG_OPT_HDR len p
+end
