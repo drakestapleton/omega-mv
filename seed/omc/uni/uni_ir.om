@@ -1,0 +1,738 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/omc/uni/uni_ir.om: Pure Seeded OM-2 Direct IR Engine Router for Unified Rung-6 omc.
+note Library unit (no om2 header, no fn main; all top-level symbols prefixed ui_ / UI_, locals u_*).
+note Composes after: omc-core, sha256_dyn, infix_front, om_mod_lib, target_desc, chips_tsv,
+note regalloc, seed/ng/src/ir, seed/ng/src/opt, seed/ng/egraph/ir_egraph, gpu/tile/ir,
+note gpu/tile/budget, seed/oxir/ox_lib, uni_cli, uni_dispatch.
+note
+note Routes three direct IR representations alongside classic OSC IR v1:
+note   1) Binary OSC1IR\0 (ΩIR v9/v10): ir_read -> canonical ir_wr, --opt (op_run),
+note      --egraph (eg3_* -> EGP3 binary bundle), or --sem-id (canonical per-fn SHA-256).
+note   2) Binary OXIR01\0\0 (OXIR v1): 20-col chips.tsv + ox_lib physics bouncer -> SEMANTIC_ID.
+note   3) Text tile\n (Tile IR): declarative chip/op/obs/dom/budget -> gpu/tile/ir + budget -> OM3C01.
+
+global ui_hex uchar 64
+global ui_t_chip uchar 64
+global ui_t_op uchar 64
+
+note ui_t_st layout:
+note   0 = chip_len, 1 = op_len
+note   2 = has_obs, 3 = obs_val
+note   4 = has_dom, 5 = dom_val
+note   6 = extra_regs
+note   7 = has_smem, 8 = smem_val
+note   9 = has_l2, 10 = l2_val
+note  11 = has_cryst, 12 = cryst_val
+note  13 = parse_err
+global ui_t_st ulong 16
+
+text ui_def_chips "seed/ng/target/chips.tsv"
+text ui_def_chip "sm121"
+text ui_s_x925 "x925"
+text ui_s_gx925 "grace-x925"
+
+text ui_k_chip "chip"
+text ui_k_op "op"
+text ui_k_obs "obs"
+text ui_k_dom "dom"
+text ui_k_exreg "extra_regs"
+text ui_k_smem "smem"
+text ui_k_l2 "l2"
+text ui_k_cryst "cryst"
+
+text ui_s_fn "fn "
+text ui_s_sp " "
+text ui_s_pur " pure="
+text ui_s_tier " tier="
+text ui_s_err " err="
+text ui_s_dl " deadline="
+text ui_s_hd " hard="
+text ui_s_pwr " power="
+text ui_s_sempfx "SEMANTIC_ID="
+text ui_s_nl "\n"
+
+text ui_t_ok "TILE_CHECK PASS chip="
+text ui_t_op_s " op="
+text ui_t_peak " peak_regs="
+text ui_t_avail " avail_regs="
+text ui_t_spill " spills="
+text ui_t_smem " smem="
+text ui_t_l2 " l2_kb="
+text ui_t_cryst " cryst_b="
+text ui_t_icap " icap_b="
+text ui_t_sem " semantic_id="
+text ui_t_cert " cert_fnv64=0x"
+
+text ui_e_oir_io "omc: oir stdin read error\n"
+text ui_e_oir_mem "omc: oir arena capacity exceeded\n"
+text ui_e_oir_cls "omc: oir refused class "
+text ui_e_oir_at " at "
+text ui_e_ox_io "omc: oxir stdin read error\n"
+text ui_e_ox_len "omc: oxir invalid wire length\n"
+text ui_e_ox_tsv "omc: oxir failed to load chips table\n"
+text ui_e_ox_chip "omc: oxir unknown chip\n"
+text ui_e_ox_ref "omc: oxir refused code="
+text ui_e_tl_dir "omc: tile invalid directive or value\n"
+text ui_e_tl_op0 "omc: tile requires op <name> or --op <name>\n"
+text ui_e_tl_tsv "omc: tile failed to load chips table\n"
+text ui_e_tl_chip "omc: tile unknown chip\n"
+text ui_e_tl_op "omc: tile unknown op\n"
+text ui_e_tl_ref "omc: tile refused rc="
+text ui_e_tl_rsn " reason="
+text ui_e_tl_cert "omc: tile failed to write --cert file\n"
+
+note ---- Shared helpers -------------------------------------------------------------------------
+
+fn ui_load_chips to int
+  u_cp = new uchar 1024 0
+  u_cl = ulong 0
+  if ne get uc_st 11 0
+    u_cl = get uc_st 12
+    for u_i ulong u_cl bound 1024
+      put u_cp u_i get uc_chips u_i
+    end
+  else
+    u_cl = len ui_def_chips
+    for u_j ulong u_cl bound 1024
+      put u_cp u_j get ui_def_chips u_j
+    end
+  end
+  ret ctLoadFile u_cp u_cl
+end
+
+fn ui_chip_eq_cli u_pat view uchar * to bool
+  if eq get uc_st 9 0
+    ret false
+  end
+  u_l = get uc_st 10
+  if ne u_l len u_pat
+    ret false
+  end
+  for u_i ulong u_l bound 64
+    if ne get uc_chip u_i get u_pat u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ui_chip_is_x925 to bool
+  if ui_chip_eq_cli ui_s_x925
+    ret true
+  end
+  ret ui_chip_eq_cli ui_s_gx925
+end
+
+note ---- Engine 1: Binary OSC1IR\0 (ΩIR v9/v10) -------------------------------------------------
+
+fn ui_load_ar_in to ulong
+  u_tot = get ud_st 0
+  u_off = ulong 0
+  while lt u_off u_tot bound 1000000
+    u_c = sub u_tot u_off
+    if gt u_c 65536
+      u_c = ulong 65536
+    end
+    for u_i ulong u_c bound 65536
+      put ar_wb u_i get ud_in add u_off u_i
+    end
+    put ar_inl 0 add u_off u_c
+    if ne ar_need 0 add u_off u_c 0
+      ret 2
+    end
+    ar_pack u_off u_c
+    u_off = add u_off u_c
+  end
+  put ar_inl 0 u_off
+  u_w = add shr u_off 3 8
+  if ne ar_need 0 sub shl u_w 3 1 0
+    ret 2
+  end
+  put ar_rw 0 u_w
+  put ar_top 0 u_w
+  put ar_gc 0 shl u_w 3
+  ar_init
+  ret 0
+end
+
+fn ui_oir_fail u_cls ulong u_off ulong to int
+  ctWriteAll 2 ui_e_oir_cls
+  ctWriteU64 2 u_cls
+  ctWriteAll 2 ui_e_oir_at
+  ctWriteU64 2 u_off
+  ctWriteAll 2 ui_s_nl
+  if ne get ar_fl 0 0
+    ar_rec 2
+  end
+  ret int u_cls
+end
+
+fn ui_oir_fn_sem_sha u_f uint to bool
+  u_m = ir_wfn_sem u_f
+  shEnsure u_m
+  for u_i ulong u_m bound 16777216
+    put sh_dat u_i ar_bg 1 u_i
+  end
+  sh_all u_m
+  ret true
+end
+
+fn ui_oir_emit_sem_ids to int
+  if ne ud_redir_out 0
+    ret 2
+  end
+  u_nf = get i_n 3
+  for u_fi ulong u_nf bound 65536
+    u_f = uint add u_fi 1
+    if not ui_oir_fn_sem_sha u_f
+      ret ui_oir_fail 23 0
+    end
+    for u_j ulong 32
+      u_b = uint get sh_dig u_j
+      put ui_hex mul u_j 2 sh_hexd shr u_b 4
+      put ui_hex add mul u_j 2 1 sh_hexd and u_b 15
+    end
+    ctWriteAll 1 ui_s_fn
+    ctWriteU64 1 u_fi
+    ctWriteAll 1 ui_s_sp
+    u_w = write 1 ui_hex 0 64
+    if ne u_w 64
+      ret 27
+    end
+    ctWriteAll 1 ui_s_pur
+    ctWriteU64 1 ulong get i_fpur u_f
+    ctWriteAll 1 ui_s_tier
+    ctWriteU64 1 ulong get i_fprc u_f
+    ctWriteAll 1 ui_s_err
+    ctWriteU64 1 get i_ferr u_f
+    ctWriteAll 1 ui_s_dl
+    ctWriteU64 1 get i_fdl u_f
+    ctWriteAll 1 ui_s_hd
+    ctWriteU64 1 ulong get i_fhd u_f
+    ctWriteAll 1 ui_s_pwr
+    ctWriteU64 1 get i_fpwr u_f
+    ctWriteAll 1 ui_s_nl
+  end
+  ret 0
+end
+
+fn ui_oir_emit_egraph to int
+  tdInitAll
+  if ui_chip_is_x925
+    eg3_set_costs_x925
+  else
+    eg3_set_costs_sm121
+  end
+  eg3_cert_init
+  u_nf = get i_n 3
+  for u_fi ulong u_nf bound 65536
+    u_f = uint add u_fi 1
+    u_b = get i_fb1 u_f
+    u_bi = ulong 0
+    while ne u_b 0 bound 1048577
+      u_d = eg3_opt_ir_block u_fi u_bi u_b 0 true
+      u_b = get i_bnx u_b
+      u_bi = add u_bi 1
+    end
+  end
+  if ne ud_redir_out 0
+    ret 2
+  end
+  u_n = get eg3_bpos 0
+  u_o = ulong 0
+  while lt u_o u_n bound 131072
+    u_k = write 1 eg3_buf u_o sub u_n u_o
+    if le u_k 0
+      ret 27
+    end
+    u_o = add u_o ulong u_k
+  end
+  ret 0
+end
+
+fn ui_run_oir to int
+  if ne get ud_st 2 0
+    ctWriteAll 2 ui_e_oir_io
+    ret 27
+  end
+  if ne ui_load_ar_in 0
+    ctWriteAll 2 ui_e_oir_mem
+    ret ui_oir_fail 23 get ar_inl 0
+  end
+  u_n = get ar_inl 0
+  u_r = ir_read 0 u_n
+  if ne u_r 0
+    ret ui_oir_fail u_r ir_badat
+  end
+  if ne get uc_st 17 0
+    op_run
+  end
+  if ne get uc_st 19 0
+    ret ui_oir_emit_sem_ids
+  end
+  if ne get uc_st 18 0
+    ret ui_oir_emit_egraph
+  end
+  u_w = ir_wr
+  if ne ud_redir_out 0
+    ret 2
+  end
+  if eq ar_out 1 1 0 u_w 0
+    ret 27
+  end
+  ret 0
+end
+
+note ---- Engine 2: Binary OXIR01\0\0 (OXIR v1) --------------------------------------------------
+
+fn ui_find_cli_chip to ulong
+  u_cn = new uchar 64 0
+  u_cl = ulong 0
+  if ne get uc_st 9 0
+    u_cl = get uc_st 10
+    for u_i ulong u_cl bound 64
+      put u_cn u_i get uc_chip u_i
+    end
+  else
+    u_cl = len ui_def_chip
+    for u_j ulong u_cl bound 64
+      put u_cn u_j get ui_def_chip u_j
+    end
+  end
+  ret ctFindChip u_cn u_cl
+end
+
+fn ui_run_oxir to int
+  if ne get ud_st 2 0
+    ctWriteAll 2 ui_e_ox_io
+    ret int OX_ERR_NONCANONICAL
+  end
+  if ne ui_load_chips 0
+    ctWriteAll 2 ui_e_ox_tsv
+    ret int CT_ERR_TSV
+  end
+  u_cid = ui_find_cli_chip
+  if eq u_cid CT_MISSING
+    ctWriteAll 2 ui_e_ox_chip
+    ret int CT_ERR_TSV
+  end
+  u_n = get ud_st 0
+  if or lt u_n 48 gt u_n OX_WIRE_CAP
+    ctWriteAll 2 ui_e_ox_len
+    ret int OX_ERR_NONCANONICAL
+  end
+  for u_i ulong u_n bound 32768
+    put ox_wire u_i get ud_in u_i
+  end
+  put ox_wire_len 0 u_n
+  u_rc = ox_verify u_cid
+  if ne u_rc OX_OK
+    ctWriteAll 2 ui_e_ox_ref
+    ctWriteU64 2 u_rc
+    ctWriteAll 2 ui_s_nl
+    ret int u_rc
+  end
+  ox_semantic_id
+  if ne ud_redir_out 0
+    ret 2
+  end
+  u_wc = ox_write_sem_line 1
+  if ne u_wc 0
+    ret 2
+  end
+  ret 0
+end
+
+note ---- Engine 3: Text tile\n (Tile IR + OM3C01 Budget Gate) -----------------------------------
+
+fn ui_is_ws u_b uchar to bool
+  if eq u_b 32
+    ret true
+  end
+  if eq u_b 9
+    ret true
+  end
+  ret false
+end
+
+fn ui_in_eq u_s ulong u_e ulong u_pat view uchar * to bool
+  u_n = sub u_e u_s
+  if ne u_n len u_pat
+    ret false
+  end
+  for u_i ulong u_n bound 64
+    if ne get ud_in add u_s u_i get u_pat u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ui_parse_u64 u_s ulong u_e ulong to ulong
+  if ge u_s u_e
+    put ui_t_st 13 1
+    ret 0
+  end
+  if gt sub u_e u_s 20
+    put ui_t_st 13 1
+    ret 0
+  end
+  u_v = ulong 0
+  u_p = u_s
+  while lt u_p u_e bound 32
+    u_c = get ud_in u_p
+    if or lt u_c 48 gt u_c 57
+      put ui_t_st 13 1
+      ret 0
+    end
+    u_d = ulong sub u_c 48
+    if or gt u_v 1844674407370955161 and eq u_v 1844674407370955161 gt u_d 5
+      put ui_t_st 13 1
+      ret 0
+    end
+    u_v = add mul u_v 10 u_d
+    u_p = add u_p 1
+  end
+  ret u_v
+end
+
+fn ui_tile_apply_kv u_k0 ulong u_k1 ulong u_v0 ulong u_v1 ulong to int
+  if ui_in_eq u_k0 u_k1 ui_k_chip
+    u_l = sub u_v1 u_v0
+    if or eq u_l 0 gt u_l 63
+      ret 2
+    end
+    for u_i ulong u_l bound 64
+      put ui_t_chip u_i get ud_in add u_v0 u_i
+    end
+    put ui_t_st 0 u_l
+    ret 0
+  end
+  if ui_in_eq u_k0 u_k1 ui_k_op
+    u_l2 = sub u_v1 u_v0
+    if or eq u_l2 0 gt u_l2 63
+      ret 2
+    end
+    for u_i2 ulong u_l2 bound 64
+      put ui_t_op u_i2 get ud_in add u_v0 u_i2
+    end
+    put ui_t_st 1 u_l2
+    ret 0
+  end
+  put ui_t_st 13 0
+  u_val = ui_parse_u64 u_v0 u_v1
+  if ne get ui_t_st 13 0
+    ret 2
+  end
+  if ui_in_eq u_k0 u_k1 ui_k_obs
+    put ui_t_st 2 1
+    put ui_t_st 3 u_val
+    ret 0
+  end
+  if ui_in_eq u_k0 u_k1 ui_k_dom
+    put ui_t_st 4 1
+    put ui_t_st 5 u_val
+    ret 0
+  end
+  if ui_in_eq u_k0 u_k1 ui_k_exreg
+    put ui_t_st 6 u_val
+    ret 0
+  end
+  if ui_in_eq u_k0 u_k1 ui_k_smem
+    put ui_t_st 7 1
+    put ui_t_st 8 u_val
+    ret 0
+  end
+  if ui_in_eq u_k0 u_k1 ui_k_l2
+    put ui_t_st 9 1
+    put ui_t_st 10 u_val
+    ret 0
+  end
+  if ui_in_eq u_k0 u_k1 ui_k_cryst
+    put ui_t_st 11 1
+    put ui_t_st 12 u_val
+    ret 0
+  end
+  ret 2
+end
+
+fn ui_tile_parse_line u_ls ulong u_le ulong to int
+  u_s = u_ls
+  while lt u_s u_le bound 4096
+    if not ui_is_ws get ud_in u_s
+      break
+    end
+    u_s = add u_s 1
+  end
+  u_e = u_le
+  while gt u_e u_s bound 4096
+    if not ui_is_ws get ud_in sub u_e 1
+      break
+    end
+    u_e = sub u_e 1
+  end
+  if eq u_s u_e
+    ret 0
+  end
+  if eq get ud_in u_s 35
+    ret 0
+  end
+  if ud_is_note_at u_s u_e
+    ret 0
+  end
+  u_k0 = u_s
+  while lt u_s u_e bound 4096
+    if ui_is_ws get ud_in u_s
+      break
+    end
+    u_s = add u_s 1
+  end
+  u_k1 = u_s
+  while lt u_s u_e bound 4096
+    if not ui_is_ws get ud_in u_s
+      break
+    end
+    u_s = add u_s 1
+  end
+  if ge u_s u_e
+    ret 2
+  end
+  u_v0 = u_s
+  while lt u_s u_e bound 4096
+    if ui_is_ws get ud_in u_s
+      break
+    end
+    u_s = add u_s 1
+  end
+  u_v1 = u_s
+  while lt u_s u_e bound 4096
+    if not ui_is_ws get ud_in u_s
+      break
+    end
+    u_s = add u_s 1
+  end
+  if lt u_s u_e
+    if ne get ud_in u_s 35
+      ret 2
+    end
+  end
+  ret ui_tile_apply_kv u_k0 u_k1 u_v0 u_v1
+end
+
+fn ui_tile_parse_body u_start ulong to int
+  u_n = get ud_st 0
+  u_p = u_start
+  while lt u_p u_n bound 65536
+    u_ls = u_p
+    while lt u_p u_n bound 65536
+      if eq get ud_in u_p 10
+        break
+      end
+      u_p = add u_p 1
+    end
+    u_le = u_p
+    if gt u_le u_ls
+      if eq get ud_in sub u_le 1 13
+        u_le = sub u_le 1
+      end
+    end
+    if lt u_p u_n
+      u_p = add u_p 1
+    end
+    u_rc = ui_tile_parse_line u_ls u_le
+    if ne u_rc 0
+      ret u_rc
+    end
+  end
+  ret 0
+end
+
+fn ui_tile_apply_cli to int
+  if ne get uc_st 9 0
+    u_cl = get uc_st 10
+    for u_i ulong u_cl bound 64
+      put ui_t_chip u_i get uc_chip u_i
+    end
+    put ui_t_st 0 u_cl
+  else
+    if eq get ui_t_st 0 0
+      u_dl = len ui_def_chip
+      for u_j ulong u_dl bound 64
+        put ui_t_chip u_j get ui_def_chip u_j
+      end
+      put ui_t_st 0 u_dl
+    end
+  end
+  if ne get uc_st 13 0
+    u_ol = get uc_st 14
+    for u_k ulong u_ol bound 64
+      put ui_t_op u_k get uc_op u_k
+    end
+    put ui_t_st 1 u_ol
+  end
+  if eq get ui_t_st 1 0
+    ctWriteAll 2 ui_e_tl_op0
+    ret 2
+  end
+  ret 0
+end
+
+fn ui_tile_find_chip to ulong
+  u_cn = new uchar 64 0
+  u_cl = get ui_t_st 0
+  for u_i ulong u_cl bound 64
+    put u_cn u_i get ui_t_chip u_i
+  end
+  ret ctFindChip u_cn u_cl
+end
+
+fn ui_tile_find_op to ulong
+  u_on = new uchar 64 0
+  u_ol = get ui_t_st 1
+  for u_i ulong u_ol bound 64
+    put u_on u_i get ui_t_op u_i
+  end
+  ret tiFindOp u_on u_ol
+end
+
+fn ui_tile_write_cert_path to ulong
+  u_cp = new uchar 1024 0
+  u_cl = get uc_st 16
+  for u_i ulong u_cl bound 1024
+    put u_cp u_i get uc_cert u_i
+  end
+  ret tbWriteCertFile u_cp u_cl
+end
+
+fn ui_tile_print_summary u_cid ulong u_opid ulong to void
+  ctWriteAll 1 ui_t_ok
+  ctWriteId 1 u_cid
+  ctWriteAll 1 ui_t_op_s
+  tiWriteOpName 1 u_opid
+  ctWriteAll 1 ui_t_peak
+  ctWriteU64 1 get tb_last_peak 0
+  ctWriteAll 1 ui_t_avail
+  ctWriteU64 1 get tb_last_avail 0
+  ctWriteAll 1 ui_t_spill
+  ctWriteU64 1 get tb_last_spill 0
+  ctWriteAll 1 ui_t_smem
+  ctWriteU64 1 get ti_req_smem 0
+  ctWriteAll 1 ui_t_l2
+  ctWriteU64 1 get ti_req_l2_kb 0
+  ctWriteAll 1 ui_t_cryst
+  ctWriteU64 1 get ti_cryst_bytes 0
+  ctWriteAll 1 ui_t_icap
+  ctWriteU64 1 get tb_last_icap 0
+  ctWriteAll 1 ui_t_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 ui_t_cert
+  tbWriteHex64 1 get tb_last_chk 0
+  ctWriteAll 1 ui_s_nl
+end
+
+fn ui_tile_write_cert_stdout to int
+  u_p = ulong 0
+  while lt u_p TB_CERT_LEN bound 16
+    u_w = write 1 tb_cert u_p sub TB_CERT_LEN u_p
+    if le u_w 0
+      ret int TB_ERR_IO
+    end
+    u_p = add u_p ulong u_w
+  end
+  ret 0
+end
+
+fn ui_run_tile u_body_start ulong to int
+  for u_k ulong 16
+    put ui_t_st u_k 0
+  end
+  if ne ui_tile_parse_body u_body_start 0
+    ctWriteAll 2 ui_e_tl_dir
+    ret 2
+  end
+  if ne ui_tile_apply_cli 0
+    ret 2
+  end
+  if ne ui_load_chips 0
+    ctWriteAll 2 ui_e_tl_tsv
+    ret int TB_ERR_TSV
+  end
+  u_cid = ui_tile_find_chip
+  if eq u_cid CT_MISSING
+    ctWriteAll 2 ui_e_tl_chip
+    ret int TB_ERR_TSV
+  end
+  u_opid = ui_tile_find_op
+  if eq u_opid TI_OP_NONE
+    ctWriteAll 2 ui_e_tl_op
+    ret 2
+  end
+  tdInitAll
+  if not tiBuildRecipe u_opid 0
+    ctWriteAll 2 ui_e_tl_op
+    ret 2
+  end
+  if ne get ui_t_st 2 0
+    put ti_obs_mask 0 get ui_t_st 3
+  end
+  if ne get ui_t_st 4 0
+    put ti_dom_units 0 get ui_t_st 5
+  end
+  if gt get ui_t_st 6 0
+    put ti_extra_regs 0 get ui_t_st 6
+  end
+  if ne get ui_t_st 7 0
+    put ti_req_smem 0 get ui_t_st 8
+  end
+  if ne get ui_t_st 9 0
+    put ti_req_l2_kb 0 get ui_t_st 10
+  end
+  if ne get ui_t_st 11 0
+    put ti_cryst_bytes 0 get ui_t_st 12
+  end
+  u_rc = tbVerifyBudget u_cid
+  if eq u_rc TB_OK
+    u_mc = ct_max_cryst_b u_cid
+    if and gt u_mc 0 gt get ti_cryst_bytes 0 u_mc
+      u_rc = TB_ERR_BUDGET
+      put tb_last_rc 0 TB_ERR_BUDGET
+      put tb_last_rsn 0 TB_RSN_ICACHE_CAP
+    end
+  end
+  if ne u_rc TB_OK
+    ctWriteAll 2 ui_e_tl_ref
+    ctWriteU64 2 u_rc
+    ctWriteAll 2 ui_e_tl_rsn
+    tbWriteReason 2 get tb_last_rsn 0
+    ctWriteAll 2 ui_s_nl
+    ret int u_rc
+  end
+  if ne get uc_st 15 0
+    u_wrc = ui_tile_write_cert_path
+    if ne u_wrc TB_OK
+      ctWriteAll 2 ui_e_tl_cert
+      ret int u_wrc
+    end
+    if ne ud_redir_out 0
+      ret 2
+    end
+    if ne get uc_st 19 0
+      ctWriteAll 1 ui_s_sempfx
+      tiWriteSemIdHex 1
+      ctWriteAll 1 ui_s_nl
+    else
+      ui_tile_print_summary u_cid u_opid
+    end
+    ret 0
+  end
+  if ne ud_redir_out 0
+    ret 2
+  end
+  if ne get uc_st 19 0
+    ctWriteAll 1 ui_s_sempfx
+    tiWriteSemIdHex 1
+    ctWriteAll 1 ui_s_nl
+    ret 0
+  end
+  ret ui_tile_write_cert_stdout
+end
