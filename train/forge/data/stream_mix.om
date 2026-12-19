@@ -1,0 +1,463 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/data/stream_mix.om: Zero-copy ring-buffer streaming reservoir shuffler,
+note weighted MixtureDataset, curriculum annealing phases, document-aware packing,
+note and 64-byte serializable checkpoint state for bit-exact mid-epoch resume.
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Composes after: gpu/tile/sha256_dyn.om ... gpu/tile/omg_strand.om, train/forge/core/strand_io.om.
+
+const FG_MIX_MAX_SOURCES ulong 8
+const FG_MIX_MAX_PHASES ulong 8
+const FG_MIX_RES_CAP ulong 64
+const FG_MIX_RING_CAP ulong 65536
+const FG_MIX_CKPT_BYTES ulong 64
+const FG_MIX_PAD_TOK uint 0
+const FG_MIX_SEC_CKPT ulong 6
+
+const FG_MIX_OK ulong 0
+const FG_MIX_ERR_ARG ulong 1
+const FG_MIX_ERR_HASH ulong 2
+const FG_MIX_ERR_EMPTY ulong 3
+
+global fg_mix_prng0 ulong 1
+global fg_mix_prng1 ulong 1
+global fg_mix_step ulong 1
+global fg_mix_n_src ulong 1
+global fg_mix_n_phases ulong 1
+global fg_mix_next_doc_id ulong 1
+
+global fg_mix_src_off ulong 8
+global fg_mix_src_len ulong 8
+global fg_mix_phase_step ulong 8
+global fg_mix_phase_w ulong 64
+
+global fg_mix_res_off ulong 64
+global fg_mix_res_len ulong 64
+global fg_mix_res_src ulong 64
+global fg_mix_res_did ulong 64
+global fg_mix_res_cnt ulong 1
+
+global fg_mix_ring_tok uint 65536
+global fg_mix_ring_head ulong 1
+global fg_mix_ring_tail ulong 1
+
+global fg_mix_ckpt_tmp uchar 64
+global fg_mix_pack_seq_len ulong 1
+global fg_mix_ckpt_blob uchar *
+
+fn fg_mix_splitmix64 x ulong to ulong
+  z = add x 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn fg_mix_prng_next to ulong
+  s0 = get fg_mix_prng0 0
+  s1 = get fg_mix_prng1 0
+  res = add s0 s1
+  s1 = xor s1 s0
+  put fg_mix_prng0 0 xor xor rotl s0 24 s1 shl s1 16
+  put fg_mix_prng1 0 rotl s1 37
+  ret res
+end
+
+fn fg_mix_init n_sources ulong seed ulong to ulong
+  if or eq n_sources 0 gt n_sources FG_MIX_MAX_SOURCES
+    ret FG_MIX_ERR_ARG
+  end
+  s0 = fg_mix_splitmix64 seed
+  s1 = fg_mix_splitmix64 add seed 1
+  if and eq s0 0 eq s1 0
+    s0 = ulong 0x123456789abcdef0
+    s1 = ulong 0x0fedcba987654321
+  end
+  put fg_mix_prng0 0 s0
+  put fg_mix_prng1 0 s1
+  put fg_mix_step 0 0
+  put fg_mix_n_src 0 n_sources
+  put fg_mix_n_phases 0 1
+  put fg_mix_next_doc_id 0 1
+  put fg_mix_res_cnt 0 0
+  put fg_mix_ring_head 0 0
+  put fg_mix_ring_tail 0 0
+  for i ulong FG_MIX_MAX_SOURCES
+    put fg_mix_src_off i 0
+    put fg_mix_src_len i 0
+  end
+  for p ulong FG_MIX_MAX_PHASES
+    put fg_mix_phase_step p 0
+    for s ulong FG_MIX_MAX_SOURCES
+      put fg_mix_phase_w add mul p FG_MIX_MAX_SOURCES s 0
+    end
+  end
+  for s ulong n_sources bound 8
+    put fg_mix_phase_w s 1000
+  end
+  ret FG_MIX_OK
+end
+
+fn fg_mix_set_source_len src_id ulong total_tokens ulong to ulong
+  if ge src_id get fg_mix_n_src 0
+    ret FG_MIX_ERR_ARG
+  end
+  put fg_mix_src_len src_id total_tokens
+  ret FG_MIX_OK
+end
+
+fn fg_mix_set_phase phase_id ulong start_step ulong to ulong
+  if ge phase_id FG_MIX_MAX_PHASES
+    ret FG_MIX_ERR_ARG
+  end
+  put fg_mix_phase_step phase_id start_step
+  if ge add phase_id 1 get fg_mix_n_phases 0
+    put fg_mix_n_phases 0 add phase_id 1
+  end
+  ret FG_MIX_OK
+end
+
+fn fg_mix_set_phase_weight phase_id ulong src_id ulong weight ulong to ulong
+  if or ge phase_id FG_MIX_MAX_PHASES ge src_id get fg_mix_n_src 0
+    ret FG_MIX_ERR_ARG
+  end
+  put fg_mix_phase_w add mul phase_id FG_MIX_MAX_SOURCES src_id weight
+  ret FG_MIX_OK
+end
+
+fn fg_mix_active_phase to ulong
+  step = get fg_mix_step 0
+  np = get fg_mix_n_phases 0
+  best = ulong 0
+  for p ulong np bound 8
+    if le get fg_mix_phase_step p step
+      best = p
+    end
+  end
+  ret best
+end
+
+fn fg_mix_pick_source to ulong
+  ns = get fg_mix_n_src 0
+  ph = fg_mix_active_phase
+  base = mul ph FG_MIX_MAX_SOURCES
+  tot = ulong 0
+  for s ulong ns bound 8
+    tot = add tot get fg_mix_phase_w add base s
+  end
+  if eq tot 0
+    ret rem fg_mix_prng_next ns
+  end
+  r = rem fg_mix_prng_next tot
+  acc = ulong 0
+  for s ulong ns bound 8
+    acc = add acc get fg_mix_phase_w add base s
+    if lt r acc
+      ret s
+    end
+  end
+  ret sub ns 1
+end
+
+fn fg_mix_ring_used to ulong
+  h = get fg_mix_ring_head 0
+  t = get fg_mix_ring_tail 0
+  if ge t h
+    ret sub t h
+  end
+  ret add sub FG_MIX_RING_CAP h t
+end
+
+fn fg_mix_push_doc src_id ulong toks view uint * dlen ulong to ulong
+  if or ge src_id get fg_mix_n_src 0 eq dlen 0
+    ret FG_MIX_ERR_ARG
+  end
+  if ge get fg_mix_res_cnt 0 FG_MIX_RES_CAP
+    ret FG_MIX_ERR_ARG
+  end
+  used = fg_mix_ring_used
+  if ge add used dlen FG_MIX_RING_CAP
+    ret FG_MIX_ERR_ARG
+  end
+  t = get fg_mix_ring_tail 0
+  roff = t
+  for i ulong dlen bound 65536
+    put fg_mix_ring_tok t get toks i
+    t = rem add t 1 FG_MIX_RING_CAP
+  end
+  put fg_mix_ring_tail 0 t
+  ridx = get fg_mix_res_cnt 0
+  put fg_mix_res_off ridx roff
+  put fg_mix_res_len ridx dlen
+  put fg_mix_res_src ridx src_id
+  did = get fg_mix_next_doc_id 0
+  put fg_mix_res_did ridx did
+  put fg_mix_next_doc_id 0 add did 1
+  put fg_mix_res_cnt 0 add ridx 1
+  put fg_mix_src_off src_id add get fg_mix_src_off src_id dlen
+  ret FG_MIX_OK
+end
+
+fn fg_mix_swap_res a ulong b ulong to void
+  if eq a b
+    ret
+  end
+  tmp_off = get fg_mix_res_off a
+  tl = get fg_mix_res_len a
+  ts = get fg_mix_res_src a
+  td = get fg_mix_res_did a
+  put fg_mix_res_off a get fg_mix_res_off b
+  put fg_mix_res_len a get fg_mix_res_len b
+  put fg_mix_res_src a get fg_mix_res_src b
+  put fg_mix_res_did a get fg_mix_res_did b
+  put fg_mix_res_off b tmp_off
+  put fg_mix_res_len b tl
+  put fg_mix_res_src b ts
+  put fg_mix_res_did b td
+end
+
+fn fg_mix_reservoir_hash to ulong
+  h = ulong 0xcbf29ce484222325
+  cnt = get fg_mix_res_cnt 0
+  h = mul xor h cnt 0x100000001b3
+  for i ulong cnt bound 64
+    roff = get fg_mix_res_off i
+    dlen = get fg_mix_res_len i
+    h = mul xor h dlen 0x100000001b3
+    h = mul xor h get fg_mix_res_src i 0x100000001b3
+    h = mul xor h get fg_mix_res_did i 0x100000001b3
+    for j ulong dlen bound 65536
+      pos = rem add roff j FG_MIX_RING_CAP
+      tok = ulong get fg_mix_ring_tok pos
+      h = mul xor h tok 0x100000001b3
+    end
+  end
+  ret h
+end
+
+fn fg_mix_pack_doc_into slot ulong dst edit uint * doc_ids edit uint * pos ulong to ulong
+  seq_len = get fg_mix_pack_seq_len 0
+  roff = get fg_mix_res_off slot
+  dlen = get fg_mix_res_len slot
+  did = uint get fg_mix_res_did slot
+  take = dlen
+  if gt add pos take seq_len
+    if gt pos 0
+      ret pos
+    end
+    take = seq_len
+  end
+  for i ulong take bound 65536
+    rpos = rem add roff i FG_MIX_RING_CAP
+    put dst add pos i get fg_mix_ring_tok rpos
+    put doc_ids add pos i did
+  end
+  last = sub get fg_mix_res_cnt 0 1
+  fg_mix_swap_res slot last
+  put fg_mix_res_cnt 0 last
+  ret add pos take
+end
+
+fn fg_mix_pack_seq seq_len ulong dst edit uint * doc_ids edit uint * to ulong
+  put fg_mix_pack_seq_len 0 seq_len
+  pos = ulong 0
+  cnt = get fg_mix_res_cnt 0
+  while and lt pos seq_len gt cnt 0 bound 256
+    pick = rem fg_mix_prng_next cnt
+    npos = fg_mix_pack_doc_into pick dst doc_ids pos
+    if eq npos pos
+      break
+    end
+    pos = npos
+    cnt = get fg_mix_res_cnt 0
+  end
+  rem_pad = sub seq_len pos
+  for p ulong rem_pad bound 65536
+    put dst add pos p FG_MIX_PAD_TOK
+    put doc_ids add pos p 0
+  end
+  put fg_mix_step 0 add get fg_mix_step 0 1
+  ret pos
+end
+
+fn fg_mix_same_doc doc_ids view uint * i ulong j ulong to bool
+  di = get doc_ids i
+  if eq di 0
+    ret false
+  end
+  ret eq di get doc_ids j
+end
+
+fn fg_mix_put_u32 dst edit uchar * off ulong v ulong to void
+  put dst off uchar and v 255
+  put dst add off 1 uchar and shr v 8 255
+  put dst add off 2 uchar and shr v 16 255
+  put dst add off 3 uchar and shr v 24 255
+end
+
+fn fg_mix_put_u64 dst edit uchar * off ulong v ulong to void
+  for b ulong 8
+    put dst add off b uchar and shr v mul b 8 255
+  end
+end
+
+fn fg_mix_get_u32 src view uchar * off ulong to ulong
+  b0 = ulong get src off
+  b1 = shl ulong get src add off 1 8
+  b2 = shl ulong get src add off 2 16
+  b3 = shl ulong get src add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn fg_mix_get_u64 src view uchar * off ulong to ulong
+  v = ulong 0
+  for b ulong 8
+    v = or v shl ulong get src add off b mul b 8
+  end
+  ret v
+end
+
+fn fg_mix_serialize_64b dst edit uchar * dcap ulong to ulong
+  if lt dcap FG_MIX_CKPT_BYTES
+    ret 0
+  end
+  fg_mix_put_u64 dst 0 get fg_mix_prng0 0
+  fg_mix_put_u64 dst 8 get fg_mix_prng1 0
+  for s ulong FG_MIX_MAX_SOURCES
+    fg_mix_put_u32 dst add 16 mul s 4 get fg_mix_src_off s
+  end
+  fg_mix_put_u32 dst 48 get fg_mix_step 0
+  fg_mix_put_u32 dst 52 or shl get fg_mix_res_cnt 0 16 get fg_mix_n_src 0
+  fg_mix_put_u64 dst 56 fg_mix_reservoir_hash
+  ret FG_MIX_CKPT_BYTES
+end
+
+fn fg_mix_deserialize_64b src view uchar * slen ulong to ulong
+  if lt slen FG_MIX_CKPT_BYTES
+    ret FG_MIX_ERR_ARG
+  end
+  put fg_mix_prng0 0 fg_mix_get_u64 src 0
+  put fg_mix_prng1 0 fg_mix_get_u64 src 8
+  for s ulong FG_MIX_MAX_SOURCES
+    put fg_mix_src_off s fg_mix_get_u32 src add 16 mul s 4
+  end
+  put fg_mix_step 0 fg_mix_get_u32 src 48
+  meta = fg_mix_get_u32 src 52
+  put fg_mix_n_src 0 and meta 65535
+  put fg_mix_res_cnt 0 shr meta 16
+  want_h = fg_mix_get_u64 src 56
+  got_h = fg_mix_reservoir_hash
+  if ne want_h got_h
+    ret FG_MIX_ERR_HASH
+  end
+  ret FG_MIX_OK
+end
+
+fn fg_mix_pack_res_blob dst edit uchar * cap ulong to ulong
+  cnt = get fg_mix_res_cnt 0
+  need = add 8 mul cnt 16
+  if gt need cap
+    ret 0
+  end
+  fg_mix_put_u32 dst 0 cnt
+  fg_mix_put_u32 dst 4 get fg_mix_next_doc_id 0
+  pos = ulong 8
+  for i ulong cnt bound 64
+    roff = get fg_mix_res_off i
+    dlen = get fg_mix_res_len i
+    fg_mix_put_u32 dst pos roff
+    fg_mix_put_u32 dst add pos 4 dlen
+    fg_mix_put_u32 dst add pos 8 get fg_mix_res_src i
+    fg_mix_put_u32 dst add pos 12 get fg_mix_res_did i
+    pos = add pos 16
+  end
+  for i ulong cnt bound 64
+    roff = get fg_mix_res_off i
+    dlen = get fg_mix_res_len i
+    if gt add pos mul dlen 4 cap
+      ret 0
+    end
+    for j ulong dlen bound 65536
+      rpos = rem add roff j FG_MIX_RING_CAP
+      fg_mix_put_u32 dst pos ulong get fg_mix_ring_tok rpos
+      pos = add pos 4
+    end
+  end
+  ret pos
+end
+
+fn fg_mix_save_omg_ckpt to ulong
+  ckpt = new uchar 64 0
+  r = fg_mix_serialize_64b ckpt 64
+  if ne r FG_MIX_CKPT_BYTES
+    ret 0
+  end
+  blob = new uchar 131072 0
+  blen = fg_mix_pack_res_blob blob 131072
+  if eq blen 0
+    ret 0
+  end
+  fg_strand_reset OMGS_KIND_RSI_SCHEDULE
+  s0 = fg_pack_section FG_MIX_SEC_CKPT OMGS_CODEC_RAW view ckpt 64
+  omgs_put_u32_hdr 0 1
+  omgs_put_u32_hdr 4 blen
+  omgs_put_u32_hdr 8 1
+  omgs_put_u32_hdr 12 0
+  s1 = omgsAddSectionPrefix OMGS_SEC_TENSOR_BLOB OMGS_CODEC_RAW view blob blen
+  ret fg_strand_finalize
+end
+
+fn fg_mix_unpack_res_blob src view uchar * slen ulong to ulong
+  if lt slen 8
+    ret FG_MIX_ERR_ARG
+  end
+  cnt = fg_mix_get_u32 src 0
+  if gt cnt FG_MIX_RES_CAP
+    ret FG_MIX_ERR_ARG
+  end
+  put fg_mix_res_cnt 0 cnt
+  put fg_mix_next_doc_id 0 fg_mix_get_u32 src 4
+  pos = add 8 mul cnt 16
+  if gt pos slen
+    ret FG_MIX_ERR_ARG
+  end
+  ring_pos = ulong 0
+  for i ulong cnt bound 64
+    ep = add 8 mul i 16
+    dlen = fg_mix_get_u32 src add ep 4
+    put fg_mix_res_off i ring_pos
+    put fg_mix_res_len i dlen
+    put fg_mix_res_src i fg_mix_get_u32 src add ep 8
+    put fg_mix_res_did i fg_mix_get_u32 src add ep 12
+    if gt add pos mul dlen 4 slen
+      ret FG_MIX_ERR_ARG
+    end
+    for j ulong dlen bound 65536
+      put fg_mix_ring_tok ring_pos uint fg_mix_get_u32 src pos
+      ring_pos = rem add ring_pos 1 FG_MIX_RING_CAP
+      pos = add pos 4
+    end
+  end
+  put fg_mix_ring_head 0 0
+  put fg_mix_ring_tail 0 ring_pos
+  ret FG_MIX_OK
+end
+
+fn fg_mix_load_omg_ckpt src view uchar * slen ulong to ulong
+  rc = fg_strand_verify_buf src slen
+  if ne rc 0
+    ret rc
+  end
+  blob = new uchar 131072 0
+  if ne fg_unpack_tensor OMGS_CODEC_RAW blob 131072 0
+    ret FG_TAMPER_RC
+  end
+  blen = get fg_unpacked_len 0
+  if ne fg_mix_unpack_res_blob view blob blen FG_MIX_OK
+    ret FG_TAMPER_RC
+  end
+  ckpt = new uchar 64 0
+  got = fg_unpack_section FG_MIX_SEC_CKPT OMGS_CODEC_RAW ckpt 64
+  if ne got FG_MIX_CKPT_BYTES
+    ret FG_TAMPER_RC
+  end
+  ret fg_mix_deserialize_64b view ckpt 64
+end

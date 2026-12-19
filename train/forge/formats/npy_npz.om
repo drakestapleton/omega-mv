@@ -1,0 +1,1358 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/formats/npy_npz.om: Native .npy (v1.0/v2.0) and .npz (uncompressed ZIP) <-> OMGS01 .omg library.
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Composes after: gpu/tile/sha256_dyn.om ... gpu/tile/omg_strand.om, train/forge/core/strand_io.om.
+
+const FG_NPY_OK ulong 0
+const FG_NPY_ERR_MAGIC ulong 1
+const FG_NPY_ERR_VER ulong 2
+const FG_NPY_ERR_HDR ulong 3
+const FG_NPY_ERR_DTYPE ulong 4
+const FG_NPY_ERR_SHAPE ulong 5
+const FG_NPY_ERR_TRUNC ulong 6
+const FG_NPY_ERR_CAP ulong 7
+const FG_NPZ_ERR_ZIP ulong 8
+const FG_NPZ_ERR_CRC ulong 9
+const FG_NPZ_ERR_METHOD ulong 10
+const FG_NPZ_ERR_MISSING ulong 11
+
+const FG_NPY_DTYPE_U8 ulong 1
+const FG_NPY_DTYPE_U16 ulong 2
+const FG_NPY_DTYPE_U32 ulong 3
+const FG_NPY_DTYPE_U64 ulong 4
+const FG_NPY_DTYPE_I32 ulong 5
+const FG_NPY_DTYPE_I64 ulong 6
+const FG_NPY_DTYPE_F32 ulong 7
+const FG_NPY_DTYPE_F64 ulong 8
+const FG_NPY_DTYPE_BF16 ulong 9
+const FG_NPY_DTYPE_F16 ulong 10
+
+global fg_npy_major ulong 1
+global fg_npy_minor ulong 1
+global fg_npy_dtype ulong 1
+global fg_npy_elem_bytes ulong 1
+global fg_npy_fortran ulong 1
+global fg_npy_ndim ulong 1
+global fg_npy_rows ulong 1
+global fg_npy_cols ulong 1
+global fg_npy_total_elems ulong 1
+global fg_npy_data_off ulong 1
+global fg_npy_data_len ulong 1
+
+global fg_npy_buf uchar *
+global fg_npy_buf_len ulong 1
+
+global fg_npz_buf uchar *
+global fg_npz_len ulong 1
+global fg_npz_count ulong 1
+global fg_npz_names uchar *
+global fg_npz_names_len ulong 1
+global fg_npz_ent_off ulong *
+global fg_npz_ent_len ulong *
+global fg_npz_ent_crc ulong *
+global fg_npz_ent_noff ulong *
+global fg_npz_ent_nlen ulong *
+global fg_npz_ent_doff ulong *
+
+global fg_npz_crc_tbl uint 256
+global fg_npz_crc_init ulong 1
+global fg_npz_tmp_name uchar 32
+global fg_npy_tmp_hdr uchar 128
+
+text fg_npy_t_hdr1 "{'descr': '"
+text fg_npy_t_hdr2 "', 'fortran_order': False, 'shape': ("
+text fg_npy_t_hdr3 "), }"
+text fg_npy_t_descr "descr"
+text fg_npy_t_fortran "fortran_order"
+text fg_npy_t_shape "shape"
+text fg_npy_t_true "True"
+text fg_npy_t_false "False"
+
+fn fg_npy_ensure need ulong to void
+  cur = len fg_npy_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_npy_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_npz_ensure need ulong to void
+  cur = len fg_npz_buf
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_npz_buf nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_npz_ensure_names need ulong to void
+  cur = len fg_npz_names
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 256
+    nc = ulong 256
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_npz_names nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_npz_ensure_ents need ulong to void
+  cur = len fg_npz_ent_off
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 32
+    nc = ulong 32
+  end
+  if lt nc need
+    nc = need
+  end
+  r1 = enlarge fg_npz_ent_off nc
+  r2 = enlarge fg_npz_ent_len nc
+  r3 = enlarge fg_npz_ent_crc nc
+  r4 = enlarge fg_npz_ent_noff nc
+  r5 = enlarge fg_npz_ent_nlen nc
+  r6 = enlarge fg_npz_ent_doff nc
+  if or lt r1 0 or lt r2 0 or lt r3 0 or lt r4 0 or lt r5 0 lt r6 0
+    trap 11
+  end
+end
+
+fn fg_npz_crc32_init to void
+  if ne get fg_npz_crc_init 0 0
+    ret
+  end
+  put fg_npz_crc_init 0 1
+  for i ulong 256
+    c = uint i
+    for k ulong 8
+      if ne and c 1 0
+        c = xor shr c 1 0xedb88320
+      else
+        c = shr c 1
+      end
+    end
+    put fg_npz_crc_tbl i c
+  end
+end
+
+fn fg_npz_crc32 src view uchar * off ulong cnt ulong to uint
+  fg_npz_crc32_init
+  c = uint 4294967295
+  i = ulong 0
+  while lt i cnt bound 67108864
+    b = uint get src add off i
+    idx = ulong and xor c b 255
+    c = xor shr c 8 get fg_npz_crc_tbl idx
+    i = add i 1
+  end
+  ret xor c 4294967295
+end
+
+fn fg_npy_put_u16_buf dst edit uchar * off ulong v ulong to void
+  put dst off uchar and v 255
+  put dst add off 1 uchar and shr v 8 255
+end
+
+fn fg_npy_put_u32_buf dst edit uchar * off ulong v ulong to void
+  put dst off uchar and v 255
+  put dst add off 1 uchar and shr v 8 255
+  put dst add off 2 uchar and shr v 16 255
+  put dst add off 3 uchar and shr v 24 255
+end
+
+fn fg_npy_get_u16 src view uchar * off ulong to ulong
+  b0 = ulong get src off
+  b1 = shl ulong get src add off 1 8
+  ret or b0 b1
+end
+
+fn fg_npy_get_u32 src view uchar * off ulong to ulong
+  b0 = ulong get src off
+  b1 = shl ulong get src add off 1 8
+  b2 = shl ulong get src add off 2 16
+  b3 = shl ulong get src add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn fg_npy_dtype_bytes dt ulong to ulong
+  if eq dt FG_NPY_DTYPE_U8
+    ret 1
+  end
+  if or eq dt FG_NPY_DTYPE_U16 or eq dt FG_NPY_DTYPE_BF16 eq dt FG_NPY_DTYPE_F16
+    ret 2
+  end
+  if or eq dt FG_NPY_DTYPE_U32 or eq dt FG_NPY_DTYPE_I32 eq dt FG_NPY_DTYPE_F32
+    ret 4
+  end
+  if or eq dt FG_NPY_DTYPE_U64 or eq dt FG_NPY_DTYPE_I64 eq dt FG_NPY_DTYPE_F64
+    ret 8
+  end
+  ret 0
+end
+
+fn fg_npy_set_shape rows ulong cols ulong to void
+  put fg_npy_rows 0 rows
+  put fg_npy_cols 0 cols
+  if eq cols 0
+    put fg_npy_ndim 0 1
+    put fg_npy_total_elems 0 rows
+  else
+    put fg_npy_ndim 0 2
+    put fg_npy_total_elems 0 mul rows cols
+  end
+end
+
+fn fg_npy_append_text dst edit uchar * pos ulong txt view uchar * to ulong
+  n = len txt
+  for i ulong n bound 128
+    put dst add pos i get txt i
+  end
+  ret add pos n
+end
+
+fn fg_npy_append_dec dst edit uchar * pos ulong v ulong to ulong
+  if eq v 0
+    put dst pos uchar 48
+    ret add pos 1
+  end
+  tmp = new uchar 24 0
+  idx = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp idx uchar add 48 rem x 10
+    x = div x 10
+    idx = add idx 1
+  end
+  outp = pos
+  while gt idx 0 bound 24
+    idx = sub idx 1
+    put dst outp get tmp idx
+    outp = add outp 1
+  end
+  ret outp
+end
+
+fn fg_npy_append_descr dst edit uchar * pos ulong dt ulong to ulong
+  if eq dt FG_NPY_DTYPE_U8
+    put dst pos uchar 124
+    put dst add pos 1 uchar 117
+    put dst add pos 2 uchar 49
+    ret add pos 3
+  end
+  put dst pos uchar 60
+  if eq dt FG_NPY_DTYPE_U16
+    put dst add pos 1 uchar 117
+    put dst add pos 2 uchar 50
+    ret add pos 3
+  end
+  if eq dt FG_NPY_DTYPE_U32
+    put dst add pos 1 uchar 117
+    put dst add pos 2 uchar 52
+    ret add pos 3
+  end
+  if eq dt FG_NPY_DTYPE_U64
+    put dst add pos 1 uchar 117
+    put dst add pos 2 uchar 56
+    ret add pos 3
+  end
+  if eq dt FG_NPY_DTYPE_I32
+    put dst add pos 1 uchar 105
+    put dst add pos 2 uchar 52
+    ret add pos 3
+  end
+  if eq dt FG_NPY_DTYPE_I64
+    put dst add pos 1 uchar 105
+    put dst add pos 2 uchar 56
+    ret add pos 3
+  end
+  if eq dt FG_NPY_DTYPE_F32
+    put dst add pos 1 uchar 102
+    put dst add pos 2 uchar 52
+    ret add pos 3
+  end
+  if eq dt FG_NPY_DTYPE_F64
+    put dst add pos 1 uchar 102
+    put dst add pos 2 uchar 56
+    ret add pos 3
+  end
+  if eq dt FG_NPY_DTYPE_BF16
+    put dst add pos 1 uchar 86
+    put dst add pos 2 uchar 50
+    ret add pos 3
+  end
+  if eq dt FG_NPY_DTYPE_F16
+    put dst add pos 1 uchar 102
+    put dst add pos 2 uchar 50
+    ret add pos 3
+  end
+  ret 0
+end
+
+fn fg_npy_write_magic_ver dst edit uchar * ver ulong hlen ulong to void
+  put dst 0 uchar 147
+  put dst 1 uchar 78
+  put dst 2 uchar 85
+  put dst 3 uchar 77
+  put dst 4 uchar 80
+  put dst 5 uchar 89
+  put dst 6 uchar ver
+  put dst 7 uchar 0
+  if eq ver 1
+    fg_npy_put_u16_buf dst 8 hlen
+  else
+    fg_npy_put_u32_buf dst 8 hlen
+  end
+end
+
+fn fg_npy_emit_hdr dtype ulong ver ulong dst edit uchar * dcap ulong to ulong
+  if eq fg_npy_dtype_bytes dtype 0
+    ret 0
+  end
+  if and ne ver 1 ne ver 2
+    ret 0
+  end
+  pref = ulong 10
+  if eq ver 2
+    pref = ulong 12
+  end
+  if lt dcap 64
+    ret 0
+  end
+  pos = pref
+  pos = fg_npy_append_text dst pos view fg_npy_t_hdr1
+  pos = fg_npy_append_descr dst pos dtype
+  pos = fg_npy_append_text dst pos view fg_npy_t_hdr2
+  pos = fg_npy_append_dec dst pos get fg_npy_rows 0
+  cols = get fg_npy_cols 0
+  if gt cols 0
+    put dst pos uchar 44
+    put dst add pos 1 uchar 32
+    pos = fg_npy_append_dec dst add pos 2 cols
+  else
+    put dst pos uchar 44
+    pos = add pos 1
+  end
+  pos = fg_npy_append_text dst pos view fg_npy_t_hdr3
+  pad_tot = add pos 1
+  if ne rem pad_tot 64 0
+    pad_tot = add pad_tot sub 64 rem pad_tot 64
+  end
+  if gt pad_tot dcap
+    ret 0
+  end
+  while lt pos sub pad_tot 1 bound 128
+    put dst pos uchar 32
+    pos = add pos 1
+  end
+  put dst pos uchar 10
+  fg_npy_write_magic_ver dst ver sub pad_tot pref
+  ret pad_tot
+end
+
+fn fg_npy_find_key src view uchar * start ulong hend ulong key view uchar * to ulong
+  klen = len key
+  if lt hend add start klen
+    ret FG_NONE
+  end
+  lim = sub hend klen
+  i = start
+  while le i lim bound 65536
+    ok = true
+    for j ulong klen bound 64
+      if ne get src add i j get key j
+        ok = false
+      end
+    end
+    if ok
+      ret add i klen
+    end
+    i = add i 1
+  end
+  ret FG_NONE
+end
+
+fn fg_npy_match_descr src view uchar * qoff ulong qlen ulong to ulong
+  if lt qlen 3
+    ret 0
+  end
+  c0 = get src qoff
+  c1 = get src add qoff 1
+  c2 = get src add qoff 2
+  if and or eq c0 60 eq c0 124 and eq c1 117 eq c2 49
+    ret FG_NPY_DTYPE_U8
+  end
+  if and eq c0 60 and eq c1 117 eq c2 50
+    ret FG_NPY_DTYPE_U16
+  end
+  if and eq c0 60 and eq c1 117 eq c2 52
+    ret FG_NPY_DTYPE_U32
+  end
+  if and eq c0 60 and eq c1 117 eq c2 56
+    ret FG_NPY_DTYPE_U64
+  end
+  if and eq c0 60 and eq c1 105 eq c2 52
+    ret FG_NPY_DTYPE_I32
+  end
+  if and eq c0 60 and eq c1 105 eq c2 56
+    ret FG_NPY_DTYPE_I64
+  end
+  if and eq c0 60 and eq c1 102 eq c2 52
+    ret FG_NPY_DTYPE_F32
+  end
+  if and eq c0 60 and eq c1 102 eq c2 56
+    ret FG_NPY_DTYPE_F64
+  end
+  if and eq c0 60 and eq c1 86 eq c2 50
+    ret FG_NPY_DTYPE_BF16
+  end
+  if and eq c0 60 and eq c1 102 eq c2 50
+    ret FG_NPY_DTYPE_F16
+  end
+  ret 0
+end
+
+fn fg_npy_parse_descr src view uchar * start ulong hend ulong to ulong
+  koff = fg_npy_find_key src start hend view fg_npy_t_descr
+  if eq koff FG_NONE
+    ret FG_NPY_ERR_HDR
+  end
+  p = koff
+  while lt p hend bound 128
+    if eq get src p 58
+      p = add p 1
+      break
+    end
+    p = add p 1
+  end
+  while lt p hend bound 128
+    ch = get src p
+    if or eq ch 39 eq ch 34
+      break
+    end
+    p = add p 1
+  end
+  if ge p hend
+    ret FG_NPY_ERR_HDR
+  end
+  q = get src p
+  p = add p 1
+  qstart = p
+  while lt p hend bound 32
+    if eq get src p q
+      break
+    end
+    p = add p 1
+  end
+  if ge p hend
+    ret FG_NPY_ERR_HDR
+  end
+  dt = fg_npy_match_descr src qstart sub p qstart
+  if eq dt 0
+    ret FG_NPY_ERR_DTYPE
+  end
+  put fg_npy_dtype 0 dt
+  put fg_npy_elem_bytes 0 fg_npy_dtype_bytes dt
+  ret FG_NPY_OK
+end
+
+fn fg_npy_parse_shape src view uchar * start ulong hend ulong to ulong
+  koff = fg_npy_find_key src start hend view fg_npy_t_shape
+  if eq koff FG_NONE
+    ret FG_NPY_ERR_SHAPE
+  end
+  p = koff
+  while lt p hend bound 64
+    if eq get src p 40
+      break
+    end
+    p = add p 1
+  end
+  if ge p hend
+    ret FG_NPY_ERR_SHAPE
+  end
+  p = add p 1
+  ndim = ulong 0
+  d0 = ulong 1
+  d1 = ulong 1
+  tot = ulong 1
+  while lt p hend bound 64
+    b = get src p
+    if eq b 41
+      break
+    end
+    if and ge b 48 le b 57
+      val = ulong 0
+      while lt p hend bound 32
+        if or lt get src p 48 gt get src p 57
+          break
+        end
+        val = add mul val 10 ulong sub get src p 48
+        p = add p 1
+      end
+      if eq ndim 0
+        d0 = val
+      else
+        if eq ndim 1
+          d1 = val
+        else
+          d1 = mul d1 val
+        end
+      end
+      tot = mul tot val
+      ndim = add ndim 1
+    else
+      p = add p 1
+    end
+  end
+  if ge p hend
+    ret FG_NPY_ERR_SHAPE
+  end
+  put fg_npy_ndim 0 ndim
+  put fg_npy_rows 0 d0
+  put fg_npy_cols 0 d1
+  put fg_npy_total_elems 0 tot
+  ret FG_NPY_OK
+end
+
+fn fg_npy_parse src view uchar * slen ulong to ulong
+  if lt slen 10
+    ret FG_NPY_ERR_TRUNC
+  end
+  if or ne get src 0 147 or ne get src 1 78 or ne get src 2 85 or ne get src 3 77 or ne get src 4 80 ne get src 5 89
+    ret FG_NPY_ERR_MAGIC
+  end
+  maj = ulong get src 6
+  min = ulong get src 7
+  if or and ne maj 1 ne maj 2 ne min 0
+    ret FG_NPY_ERR_VER
+  end
+  pref = ulong 10
+  hlen = ulong 0
+  if eq maj 1
+    hlen = fg_npy_get_u16 src 8
+  else
+    if lt slen 12
+      ret FG_NPY_ERR_TRUNC
+    end
+    pref = ulong 12
+    hlen = fg_npy_get_u32 src 8
+  end
+  hend = add pref hlen
+  if gt hend slen
+    ret FG_NPY_ERR_TRUNC
+  end
+  rc = fg_npy_parse_descr src pref hend
+  if ne rc FG_NPY_OK
+    ret rc
+  end
+  foff = fg_npy_find_key src pref hend view fg_npy_t_fortran
+  if ne foff FG_NONE
+    toff = fg_npy_find_key src foff hend view fg_npy_t_true
+    if ne toff FG_NONE
+      put fg_npy_fortran 0 1
+    else
+      put fg_npy_fortran 0 0
+    end
+  else
+    put fg_npy_fortran 0 0
+  end
+  rc2 = fg_npy_parse_shape src pref hend
+  if ne rc2 FG_NPY_OK
+    ret rc2
+  end
+  dlen = mul get fg_npy_total_elems 0 get fg_npy_elem_bytes 0
+  if gt add hend dlen slen
+    ret FG_NPY_ERR_TRUNC
+  end
+  put fg_npy_major 0 maj
+  put fg_npy_minor 0 min
+  put fg_npy_data_off 0 hend
+  put fg_npy_data_len 0 dlen
+  ret FG_NPY_OK
+end
+
+fn fg_npy_write_u32_tokens tokens view uint * ntok ulong dst edit uchar * dcap ulong to ulong
+  fg_npy_set_shape ntok 0
+  hlen = fg_npy_emit_hdr FG_NPY_DTYPE_U32 1 dst dcap
+  if eq hlen 0
+    ret 0
+  end
+  tot = add hlen mul ntok 4
+  if gt tot dcap
+    ret 0
+  end
+  for i ulong ntok bound 16777216
+    fg_npy_put_u32_buf dst add hlen mul i 4 ulong get tokens i
+  end
+  ret tot
+end
+
+fn fg_npy_read_u32_tokens src view uchar * slen ulong dst edit uint * dcap ulong to ulong
+  rc = fg_npy_parse src slen
+  if ne rc FG_NPY_OK
+    ret FG_NONE
+  end
+  if ne get fg_npy_dtype 0 FG_NPY_DTYPE_U32
+    ret FG_NONE
+  end
+  n = get fg_npy_total_elems 0
+  if gt n dcap
+    ret FG_NONE
+  end
+  doff = get fg_npy_data_off 0
+  for i ulong n bound 16777216
+    put dst i uint fg_npy_get_u32 src add doff mul i 4
+  end
+  ret n
+end
+
+fn fg_npy_write_u32_1d vals view uint * ntok ulong to ulong
+  fg_npy_set_shape ntok 0
+  need = add 128 mul ntok 4
+  fg_npy_ensure need
+  hdr = new uchar 128 0
+  hlen = fg_npy_emit_hdr FG_NPY_DTYPE_U32 1 hdr 128
+  if eq hlen 0
+    ret 0
+  end
+  for h ulong hlen bound 128
+    put fg_npy_buf h get hdr h
+  end
+  for i ulong ntok bound 16777216
+    off = add hlen mul i 4
+    v = ulong get vals i
+    put fg_npy_buf off uchar and v 255
+    put fg_npy_buf add off 1 uchar and shr v 8 255
+    put fg_npy_buf add off 2 uchar and shr v 16 255
+    put fg_npy_buf add off 3 uchar and shr v 24 255
+  end
+  tot = add hlen mul ntok 4
+  put fg_npy_buf_len 0 tot
+  ret tot
+end
+
+fn fg_npy_write_f32_2d vals view f32 * rows ulong cols ulong to ulong
+  fg_npy_set_shape rows cols
+  n = get fg_npy_total_elems 0
+  need = add 128 mul n 4
+  fg_npy_ensure need
+  hdr = new uchar 128 0
+  hlen = fg_npy_emit_hdr FG_NPY_DTYPE_F32 1 hdr 128
+  if eq hlen 0
+    ret 0
+  end
+  for h ulong hlen bound 128
+    put fg_npy_buf h get hdr h
+  end
+  for i ulong n bound 16777216
+    off = add hlen mul i 4
+    v = ulong bitcast uint get vals i
+    put fg_npy_buf off uchar and v 255
+    put fg_npy_buf add off 1 uchar and shr v 8 255
+    put fg_npy_buf add off 2 uchar and shr v 16 255
+    put fg_npy_buf add off 3 uchar and shr v 24 255
+  end
+  tot = add hlen mul n 4
+  put fg_npy_buf_len 0 tot
+  ret tot
+end
+
+fn fg_npy_write_f64_2d vals view f64 * rows ulong cols ulong to ulong
+  fg_npy_set_shape rows cols
+  n = get fg_npy_total_elems 0
+  need = add 128 mul n 8
+  fg_npy_ensure need
+  hdr = new uchar 128 0
+  hlen = fg_npy_emit_hdr FG_NPY_DTYPE_F64 1 hdr 128
+  if eq hlen 0
+    ret 0
+  end
+  for h ulong hlen bound 128
+    put fg_npy_buf h get hdr h
+  end
+  for i ulong n bound 16777216
+    off = add hlen mul i 8
+    v = bitcast ulong get vals i
+    for b ulong 8
+      put fg_npy_buf add off b uchar and shr v mul b 8 255
+    end
+  end
+  tot = add hlen mul n 8
+  put fg_npy_buf_len 0 tot
+  ret tot
+end
+
+fn fg_npy_write_raw_to_buf dtype ulong src view uchar * slen ulong to ulong
+  need = add 128 slen
+  fg_npy_ensure need
+  hdr = new uchar 128 0
+  hlen = fg_npy_emit_hdr dtype 1 hdr 128
+  if eq hlen 0
+    ret 0
+  end
+  for h ulong hlen bound 128
+    put fg_npy_buf h get hdr h
+  end
+  for i ulong slen bound 67108864
+    put fg_npy_buf add hlen i get src i
+  end
+  tot = add hlen slen
+  put fg_npy_buf_len 0 tot
+  ret tot
+end
+
+fn fg_npz_put_u16 off ulong v ulong to void
+  put fg_npz_buf off uchar and v 255
+  put fg_npz_buf add off 1 uchar and shr v 8 255
+end
+
+fn fg_npz_put_u32 off ulong v ulong to void
+  put fg_npz_buf off uchar and v 255
+  put fg_npz_buf add off 1 uchar and shr v 8 255
+  put fg_npz_buf add off 2 uchar and shr v 16 255
+  put fg_npz_buf add off 3 uchar and shr v 24 255
+end
+
+fn fg_npz_reset to void
+  put fg_npz_len 0 0
+  put fg_npz_count 0 0
+  put fg_npz_names_len 0 0
+end
+
+fn fg_npz_write_lfh lfh_off ulong nlen ulong slen ulong crc ulong to void
+  fg_npz_put_u32 lfh_off 0x04034b50
+  fg_npz_put_u16 add lfh_off 4 20
+  fg_npz_put_u16 add lfh_off 6 0
+  fg_npz_put_u16 add lfh_off 8 0
+  fg_npz_put_u16 add lfh_off 10 0
+  fg_npz_put_u16 add lfh_off 12 0
+  fg_npz_put_u32 add lfh_off 14 crc
+  fg_npz_put_u32 add lfh_off 18 slen
+  fg_npz_put_u32 add lfh_off 22 slen
+  fg_npz_put_u16 add lfh_off 26 nlen
+  fg_npz_put_u16 add lfh_off 28 0
+end
+
+fn fg_npz_crc32_npy_buf slen ulong to uint
+  fg_npz_crc32_init
+  c = uint 4294967295
+  i = ulong 0
+  while lt i slen bound 67108864
+    b = uint get fg_npy_buf i
+    cidx = ulong and xor c b 255
+    c = xor shr c 8 get fg_npz_crc_tbl cidx
+    i = add i 1
+  end
+  ret xor c 4294967295
+end
+
+fn fg_npz_record_ent idx ulong lfh_off ulong slen ulong crc ulong noff ulong nlen ulong to void
+  put fg_npz_ent_off idx lfh_off
+  put fg_npz_ent_len idx slen
+  put fg_npz_ent_crc idx crc
+  put fg_npz_ent_noff idx noff
+  put fg_npz_ent_nlen idx nlen
+  put fg_npz_ent_doff idx add lfh_off add 30 nlen
+  put fg_npz_count 0 add idx 1
+  put fg_npz_len 0 add lfh_off add 30 add nlen slen
+end
+
+fn fg_npz_push_name name view uchar * nlen ulong to ulong
+  noff = get fg_npz_names_len 0
+  fg_npz_ensure_names add noff nlen
+  for i ulong nlen bound 4096
+    put fg_npz_names add noff i get name i
+  end
+  put fg_npz_names_len 0 add noff nlen
+  ret noff
+end
+
+fn fg_npz_write_payload doff ulong npy_src view uchar * slen ulong to void
+  for k2 ulong slen bound 67108864
+    put fg_npz_buf add doff k2 get npy_src k2
+  end
+end
+
+fn fg_npz_add_npy name view uchar * nlen ulong npy_src view uchar * slen ulong to ulong
+  if or eq nlen 0 gt nlen 4096
+    ret FG_NPZ_ERR_ZIP
+  end
+  idx = get fg_npz_count 0
+  fg_npz_ensure_ents add idx 1
+  noff = fg_npz_push_name name nlen
+  crc = ulong fg_npz_crc32 npy_src 0 slen
+  lfh_off = get fg_npz_len 0
+  doff = add lfh_off add 30 nlen
+  fg_npz_ensure add doff slen
+  fg_npz_write_lfh lfh_off nlen slen crc
+  for k1 ulong nlen bound 4096
+    put fg_npz_buf add add lfh_off 30 k1 get name k1
+  end
+  fg_npz_write_payload doff npy_src slen
+  fg_npz_record_ent idx lfh_off slen crc noff nlen
+  ret FG_NPY_OK
+end
+
+fn fg_npz_add_npy_buf name view uchar * nlen ulong slen ulong to ulong
+  if or eq nlen 0 gt nlen 4096
+    ret FG_NPZ_ERR_ZIP
+  end
+  idx = get fg_npz_count 0
+  fg_npz_ensure_ents add idx 1
+  noff = fg_npz_push_name name nlen
+  crc = ulong fg_npz_crc32_npy_buf slen
+  lfh_off = get fg_npz_len 0
+  doff = add lfh_off add 30 nlen
+  fg_npz_ensure add doff slen
+  fg_npz_write_lfh lfh_off nlen slen crc
+  for k2 ulong nlen bound 4096
+    put fg_npz_buf add add lfh_off 30 k2 get name k2
+  end
+  for k3 ulong slen bound 67108864
+    put fg_npz_buf add doff k3 get fg_npy_buf k3
+  end
+  fg_npz_record_ent idx lfh_off slen crc noff nlen
+  ret FG_NPY_OK
+end
+
+fn fg_npz_add_f64 name view uchar * rows ulong cols ulong vals view f64 * to ulong
+  nbytes = fg_npy_write_f64_2d vals rows cols
+  if eq nbytes 0
+    ret FG_NPY_ERR_HDR
+  end
+  ret fg_npz_add_npy_buf name len name nbytes
+end
+
+fn fg_npz_add_f32 name view uchar * rows ulong cols ulong vals view f32 * to ulong
+  nbytes = fg_npy_write_f32_2d vals rows cols
+  if eq nbytes 0
+    ret FG_NPY_ERR_HDR
+  end
+  ret fg_npz_add_npy_buf name len name nbytes
+end
+
+fn fg_npz_add_u32 name view uchar * ntok ulong vals view uint * to ulong
+  nbytes = fg_npy_write_u32_1d vals ntok
+  if eq nbytes 0
+    ret FG_NPY_ERR_HDR
+  end
+  ret fg_npz_add_npy_buf name len name nbytes
+end
+
+fn fg_npz_write_cd_ent pos ulong i ulong to ulong
+  nlen = get fg_npz_ent_nlen i
+  noff = get fg_npz_ent_noff i
+  need = add pos add 46 nlen
+  fg_npz_ensure need
+  fg_npz_put_u32 pos 0x02014b50
+  fg_npz_put_u16 add pos 4 20
+  fg_npz_put_u16 add pos 6 20
+  fg_npz_put_u16 add pos 8 0
+  fg_npz_put_u16 add pos 10 0
+  fg_npz_put_u16 add pos 12 0
+  fg_npz_put_u16 add pos 14 0
+  fg_npz_put_u32 add pos 16 get fg_npz_ent_crc i
+  fg_npz_put_u32 add pos 20 get fg_npz_ent_len i
+  fg_npz_put_u32 add pos 24 get fg_npz_ent_len i
+  fg_npz_put_u16 add pos 28 nlen
+  fg_npz_put_u16 add pos 30 0
+  fg_npz_put_u16 add pos 32 0
+  fg_npz_put_u16 add pos 34 0
+  fg_npz_put_u16 add pos 36 0
+  fg_npz_put_u32 add pos 38 0
+  fg_npz_put_u32 add pos 42 get fg_npz_ent_off i
+  for j ulong nlen bound 4096
+    put fg_npz_buf add add pos 46 j get fg_npz_names add noff j
+  end
+  ret need
+end
+
+fn fg_npz_finalize to ulong
+  cnt = get fg_npz_count 0
+  cd_off = get fg_npz_len 0
+  pos = cd_off
+  for i ulong cnt bound 65536
+    pos = fg_npz_write_cd_ent pos i
+  end
+  cd_sz = sub pos cd_off
+  fg_npz_ensure add pos 22
+  fg_npz_put_u32 pos 0x06054b50
+  fg_npz_put_u16 add pos 4 0
+  fg_npz_put_u16 add pos 6 0
+  fg_npz_put_u16 add pos 8 cnt
+  fg_npz_put_u16 add pos 10 cnt
+  fg_npz_put_u32 add pos 12 cd_sz
+  fg_npz_put_u32 add pos 16 cd_off
+  fg_npz_put_u16 add pos 20 0
+  tot = add pos 22
+  put fg_npz_len 0 tot
+  ret tot
+end
+
+fn fg_npz_save_file path view uchar * plen ulong to ulong
+  pbuf = new uchar 512 0
+  if ge plen 512
+    ret 1
+  end
+  for i ulong plen
+    put pbuf i get path i
+  end
+  put pbuf plen 0
+  fd = fopen pbuf 0 plen 577 420
+  if lt fd 0
+    ret 1
+  end
+  ifd = int fd
+  tot = get fg_npz_len 0
+  pos = ulong 0
+  while lt pos tot bound 65536
+    wn = write ifd fg_npz_buf pos sub tot pos
+    if le wn 0
+      z = fclose ifd
+      ret 1
+    end
+    pos = add pos ulong wn
+  end
+  z = fclose ifd
+  ret 0
+end
+
+fn fg_npz_find_eocd src view uchar * slen ulong to ulong
+  if lt slen 22
+    ret FG_NONE
+  end
+  min_off = ulong 0
+  if gt slen 65557
+    min_off = sub slen 65557
+  end
+  pos = sub slen 22
+  while ge pos min_off bound 65560
+    if eq fg_npy_get_u32 src pos 0x06054b50
+      ret pos
+    end
+    if eq pos 0
+      break
+    end
+    pos = sub pos 1
+  end
+  ret FG_NONE
+end
+
+fn fg_npz_lfh_doff src view uchar * slen ulong lfh ulong usz ulong to ulong
+  if gt add lfh 30 slen
+    ret 0
+  end
+  if ne fg_npy_get_u32 src lfh 0x04034b50
+    ret 0
+  end
+  doff = add lfh add 30 add fg_npy_get_u16 src add lfh 26 fg_npy_get_u16 src add lfh 28
+  if gt add doff usz slen
+    ret 0
+  end
+  ret doff
+end
+
+fn fg_npz_store_ent src view uchar * pos ulong nlen ulong i ulong to ulong
+  noff = get fg_npz_names_len 0
+  fg_npz_ensure_names add noff nlen
+  for j ulong nlen bound 4096
+    put fg_npz_names add noff j get src add add pos 46 j
+  end
+  put fg_npz_names_len 0 add noff nlen
+  put fg_npz_ent_noff i noff
+  put fg_npz_ent_nlen i nlen
+  ret noff
+end
+
+fn fg_npz_open_ent src view uchar * slen ulong pos ulong i ulong to ulong
+  if gt add pos 46 slen
+    ret 0
+  end
+  if ne fg_npy_get_u32 src pos 0x02014b50
+    ret 0
+  end
+  if ne fg_npy_get_u16 src add pos 10 0
+    ret 0
+  end
+  crc = fg_npy_get_u32 src add pos 16
+  usz = fg_npy_get_u32 src add pos 24
+  if ne fg_npy_get_u32 src add pos 20 usz
+    ret 0
+  end
+  nlen = fg_npy_get_u16 src add pos 28
+  next_pos = add add pos 46 add nlen add fg_npy_get_u16 src add pos 30 fg_npy_get_u16 src add pos 32
+  if gt next_pos slen
+    ret 0
+  end
+  lfh = fg_npy_get_u32 src add pos 42
+  doff = fg_npz_lfh_doff src slen lfh usz
+  if eq doff 0
+    ret 0
+  end
+  if ne ulong fg_npz_crc32 src doff usz crc
+    ret 1
+  end
+  noff = fg_npz_store_ent src pos nlen i
+  put fg_npz_ent_off i lfh
+  put fg_npz_ent_len i usz
+  put fg_npz_ent_crc i crc
+  put fg_npz_ent_doff i doff
+  ret next_pos
+end
+
+fn fg_npz_open src view uchar * slen ulong to ulong
+  eocd = fg_npz_find_eocd src slen
+  if eq eocd FG_NONE
+    ret FG_NPZ_ERR_ZIP
+  end
+  cnt = fg_npy_get_u16 src add eocd 10
+  cd_sz = fg_npy_get_u32 src add eocd 12
+  cd_off = fg_npy_get_u32 src add eocd 16
+  if gt add cd_off cd_sz slen
+    ret FG_NPZ_ERR_ZIP
+  end
+  fg_npz_reset
+  fg_npz_ensure slen
+  for b ulong slen bound 67108864
+    put fg_npz_buf b get src b
+  end
+  put fg_npz_len 0 slen
+  fg_npz_ensure_ents cnt
+  pos = cd_off
+  for i ulong cnt bound 65536
+    np = fg_npz_open_ent src slen pos i
+    if eq np 0
+      ret FG_NPZ_ERR_ZIP
+    end
+    if eq np 1
+      ret FG_NPZ_ERR_CRC
+    end
+    pos = np
+  end
+  put fg_npz_count 0 cnt
+  ret FG_NPY_OK
+end
+
+fn fg_npz_find_entry name view uchar * nlen ulong to ulong
+  cnt = get fg_npz_count 0
+  for i ulong cnt bound 65536
+    el = get fg_npz_ent_nlen i
+    if eq el nlen
+      eo = get fg_npz_ent_noff i
+      ok = true
+      for j ulong nlen bound 4096
+        if ne get fg_npz_names add eo j get name j
+          ok = false
+        end
+      end
+      if ok
+        ret i
+      end
+    end
+  end
+  ret FG_NONE
+end
+
+fn fg_npz_get_entry_npy idx ulong dst edit uchar * dcap ulong to ulong
+  if ge idx get fg_npz_count 0
+    ret 0
+  end
+  doff = get fg_npz_ent_doff idx
+  dlen = get fg_npz_ent_len idx
+  if gt dlen dcap
+    ret 0
+  end
+  for i ulong dlen bound 67108864
+    put dst i get fg_npz_buf add doff i
+  end
+  rc = fg_npy_parse view dst dlen
+  if ne rc FG_NPY_OK
+    ret 0
+  end
+  ret dlen
+end
+
+fn fg_npy_dtype_to_omgs dt ulong to ulong
+  if eq dt FG_NPY_DTYPE_F32
+    ret OMGS_CODEC_FP32
+  end
+  if eq dt FG_NPY_DTYPE_BF16
+    ret OMGS_CODEC_BF16
+  end
+  ret OMGS_CODEC_RAW
+end
+
+fn fg_omg_add_tensor_from_npy_buf codec ulong dlen ulong to ulong
+  idx = get omgs_n_sec 0
+  omgs_ensure_meta mul add idx 1 4
+  poff = get omgs_pay_len 0
+  tot = add OMGS_TENSOR_HDR_LEN dlen
+  omgs_ensure_pay add poff tot
+  for h ulong OMGS_TENSOR_HDR_LEN
+    put omgs_pay_buf add poff h get omgs_tmp_hdr h
+  end
+  for i ulong dlen bound 67108864
+    put omgs_pay_buf add add poff OMGS_TENSOR_HDR_LEN i get fg_npy_buf i
+  end
+  base = mul idx 4
+  put omgs_sec_meta base OMGS_SEC_TENSOR_BLOB
+  put omgs_sec_meta add base 1 codec
+  put omgs_sec_meta add base 2 poff
+  put omgs_sec_meta add base 3 tot
+  put omgs_n_sec 0 add idx 1
+  put omgs_pay_len 0 add poff tot
+  ret idx
+end
+
+fn fg_npy_to_omg src view uchar * slen ulong to ulong
+  rc = fg_npy_parse src slen
+  if ne rc FG_NPY_OK
+    ret 0
+  end
+  fg_strand_reset OMGS_KIND_WEIGHT_TENSOR
+  dt = get fg_npy_dtype 0
+  codec = fg_npy_dtype_to_omgs dt
+  doff = get fg_npy_data_off 0
+  dlen = get fg_npy_data_len 0
+  fg_npy_ensure dlen
+  for i ulong dlen bound 67108864
+    put fg_npy_buf i get src add doff i
+  end
+  omgs_put_u32_hdr 0 get fg_npy_rows 0
+  omgs_put_u32_hdr 4 get fg_npy_cols 0
+  omgs_put_u32_hdr 8 1
+  omgs_put_u32_hdr 12 dt
+  sidx = fg_omg_add_tensor_from_npy_buf codec dlen
+  ret fg_strand_finalize
+end
+
+fn fg_omg_to_npy dtype ulong dst edit uchar * dcap ulong to ulong
+  rc = fg_find_tensor_meta OMGS_NONE
+  if ne rc 0
+    ret 0
+  end
+  dt = dtype
+  if eq dt 0
+    dt = get fg_unpacked_flags 0
+    if eq dt 0
+      cd = get fg_unpacked_codec 0
+      if eq cd OMGS_CODEC_FP32
+        dt = FG_NPY_DTYPE_F32
+      else
+        if eq cd OMGS_CODEC_BF16
+          dt = FG_NPY_DTYPE_BF16
+        else
+          dt = FG_NPY_DTYPE_U8
+        end
+      end
+    end
+  end
+  fg_npy_set_shape get fg_unpacked_rows 0 get fg_unpacked_cols 0
+  hlen = fg_npy_emit_hdr dt 1 dst dcap
+  if eq hlen 0
+    ret 0
+  end
+  plen = get fg_unpacked_len 0
+  if gt add hlen plen dcap
+    ret 0
+  end
+  poff = get fg_unpacked_off 0
+  for i ulong plen bound 67108864
+    put dst add hlen i get omgs_buf add poff i
+  end
+  ret add hlen plen
+end
+
+fn fg_npz_ent_to_omg src view uchar * slen ulong i ulong to ulong
+  doff = get fg_npz_ent_doff i
+  dlen = get fg_npz_ent_len i
+  fg_npy_ensure dlen
+  for j ulong dlen bound 67108864
+    put fg_npy_buf j get fg_npz_buf add doff j
+  end
+  prc = fg_npy_parse part src doff dlen dlen
+  if ne prc FG_NPY_OK
+    ret 1
+  end
+  dt = get fg_npy_dtype 0
+  codec = fg_npy_dtype_to_omgs dt
+  poff = get fg_npy_data_off 0
+  plen = get fg_npy_data_len 0
+  for k ulong plen bound 67108864
+    put fg_npy_buf k get fg_npy_buf add poff k
+  end
+  omgs_put_u32_hdr 0 get fg_npy_rows 0
+  omgs_put_u32_hdr 4 get fg_npy_cols 0
+  omgs_put_u32_hdr 8 1
+  omgs_put_u32_hdr 12 dt
+  sidx = fg_omg_add_tensor_from_npy_buf codec plen
+  ret 0
+end
+
+fn fg_npz_to_omg src view uchar * slen ulong to ulong
+  rc = fg_npz_open src slen
+  if ne rc FG_NPY_OK
+    ret 0
+  end
+  cnt = get fg_npz_count 0
+  if eq cnt 0
+    ret 0
+  end
+  fg_strand_reset OMGS_KIND_MODEL_BUNDLE
+  for i ulong cnt bound 4096
+    if ne fg_npz_ent_to_omg src slen i 0
+      ret 0
+    end
+  end
+  ret fg_strand_finalize
+end
+
+fn fg_npz_make_tensor_name idx ulong to ulong
+  tmp = new uchar 24 0
+  put fg_npz_tmp_name 0 uchar 116
+  put fg_npz_tmp_name 1 uchar 95
+  pos = ulong 2
+  if eq idx 0
+    put fg_npz_tmp_name 2 uchar 48
+    pos = ulong 3
+  else
+    dlen = ulong 0
+    x = idx
+    while gt x 0 bound 24
+      put tmp dlen uchar add 48 rem x 10
+      x = div x 10
+      dlen = add dlen 1
+    end
+    while gt dlen 0 bound 24
+      dlen = sub dlen 1
+      put fg_npz_tmp_name pos get tmp dlen
+      pos = add pos 1
+    end
+  end
+  put fg_npz_tmp_name pos uchar 46
+  put fg_npz_tmp_name add pos 1 uchar 110
+  put fg_npz_tmp_name add pos 2 uchar 112
+  put fg_npz_tmp_name add pos 3 uchar 121
+  ret add pos 4
+end
+
+fn fg_omg_sec_infer_dt cd ulong dt ulong to ulong
+  if ne dt 0
+    ret dt
+  end
+  if eq cd OMGS_CODEC_FP32
+    ret FG_NPY_DTYPE_F32
+  end
+  if eq cd OMGS_CODEC_BF16
+    ret FG_NPY_DTYPE_BF16
+  end
+  ret FG_NPY_DTYPE_U8
+end
+
+fn fg_npz_add_tmp_from_buf nlen ulong slen ulong to ulong
+  if or eq nlen 0 gt nlen 4096
+    ret FG_NPZ_ERR_ZIP
+  end
+  idx = get fg_npz_count 0
+  fg_npz_ensure_ents add idx 1
+  noff = get fg_npz_names_len 0
+  fg_npz_ensure_names add noff nlen
+  for i ulong nlen bound 4096
+    put fg_npz_names add noff i get fg_npz_tmp_name i
+  end
+  put fg_npz_names_len 0 add noff nlen
+  crc = ulong fg_npz_crc32_npy_buf slen
+  lfh_off = get fg_npz_len 0
+  doff = add lfh_off add 30 nlen
+  fg_npz_ensure add doff slen
+  fg_npz_write_lfh lfh_off nlen slen crc
+  for k1 ulong nlen bound 4096
+    put fg_npz_buf add add lfh_off 30 k1 get fg_npz_tmp_name k1
+  end
+  for k2 ulong slen bound 67108864
+    put fg_npz_buf add doff k2 get fg_npy_buf k2
+  end
+  fg_npz_record_ent idx lfh_off slen crc noff nlen
+  ret FG_NPY_OK
+end
+
+fn fg_npy_copy_from_omgs poff ulong plen ulong hlen ulong to void
+  for j ulong plen bound 67108864
+    put fg_npy_buf add hlen j get omgs_buf add poff j
+  end
+end
+
+fn fg_omg_sec_to_npz eo ulong pbase ulong tidx ulong to ulong
+  hdr = new uchar 128 0
+  cd = omgs_get_u32_buf add eo 4
+  off = add pbase omgs_get_u32_buf add eo 8
+  slen = omgs_get_u32_buf add eo 12
+  if lt slen OMGS_TENSOR_HDR_LEN
+    ret 1
+  end
+  dt = fg_omg_sec_infer_dt cd omgs_get_u32_buf add off 12
+  fg_npy_set_shape omgs_get_u32_buf off omgs_get_u32_buf add off 4
+  plen = sub slen OMGS_TENSOR_HDR_LEN
+  fg_npy_ensure add 128 plen
+  hlen = fg_npy_emit_hdr dt 1 hdr 128
+  if eq hlen 0
+    ret 1
+  end
+  for h ulong hlen bound 128
+    put fg_npy_buf h get hdr h
+  end
+  fg_npy_copy_from_omgs add off OMGS_TENSOR_HDR_LEN plen hlen
+  nlen = fg_npz_make_tensor_name tidx
+  ret fg_npz_add_tmp_from_buf nlen add hlen plen
+end
+
+fn fg_omg_to_npz to ulong
+  if ne omgsVerify 0
+    ret 0
+  end
+  fg_npz_reset
+  nsec = omgs_get_u32_buf 16
+  pbase = add OMGS_HDR_LEN mul nsec OMGS_SEC_ENTRY_LEN
+  tidx = ulong 0
+  for s ulong nsec bound 65536
+    eo = add OMGS_HDR_LEN mul s OMGS_SEC_ENTRY_LEN
+    if eq omgs_get_u32_buf eo OMGS_SEC_TENSOR_BLOB
+      if ne fg_omg_sec_to_npz eo pbase tidx 0
+        ret 0
+      end
+      tidx = add tidx 1
+    end
+  end
+  if eq tidx 0
+    ret 0
+  end
+  ret fg_npz_finalize
+end
