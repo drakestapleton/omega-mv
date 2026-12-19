@@ -1,0 +1,863 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/gb10_runner.om: Pure Seeded OM-2 Omega Forge Live GB10 Training Engine.
+note Composes Forge M1..M6 (strand_io, toml_cfg, sched, loss_scale, gpu_dispatch,
+note event_log, flamegraph, principia_seal) directly with the Zero-CUDA SM121 GB10
+note BF16/FP32 compute backend (train/omega-llm/native/ + gpu/).
+note Program unit (no om2 header; composed after Forge libs + ollm_gb10 libs with lio main renamed).
+
+const FGR_OK ulong 0
+const FGR_MAX_CONSEC_NAN ulong 5
+
+text fgr_t_cmd_run "forge-run"
+text fgr_t_cmd_self "forge-selftest"
+text fgr_t_run_id "forge-gb10-overnight"
+text fgr_t_nl "\n"
+
+text fgr_t_k_loss "loss"
+text fgr_t_k_lr "lr"
+text fgr_t_k_gnorm "grad_norm"
+text fgr_t_k_toks "tok_per_s"
+text fgr_t_k_eloss "eval_loss"
+text fgr_t_k_ebpb "eval_bpb"
+text fgr_t_k_ckpt "ckpt_step"
+text fgr_t_k_nan "nan_skip"
+text fgr_t_k_proof "omev02_roots"
+
+text fgr_t_sp_step "train_step"
+text fgr_t_sp_batch "batch"
+text fgr_t_sp_fwdbwd "gpu_fwd_bwd"
+text fgr_t_sp_adam "gpu_adam"
+text fgr_t_sp_eval "gpu_eval"
+text fgr_t_sp_ckpt "ckpt_save"
+
+text fgr_t_fn_sched "/schedule.omg"
+text fgr_t_fn_jsonl "/events.jsonl"
+text fgr_t_fn_wbh "/wandb_history.jsonl"
+text fgr_t_fn_wbs "/wandb_summary.json"
+text fgr_t_fn_tfev "/events.tfevents"
+text fgr_t_fn_omtr "/trace.omtr01"
+text fgr_t_fn_coll "/flamegraph.collapsed"
+text fgr_t_fn_svg "/flamegraph.svg"
+text fgr_t_fn_omps "/principia_bundle.omps01"
+text fgr_t_fn_man "/principia_manifest.json"
+text fgr_t_nm_sched "schedule.omg"
+text fgr_t_nm_wbs "wandb_summary.json"
+text fgr_t_nm_svg "flamegraph.svg"
+text fgr_t_nm_omtr "trace.omtr01"
+
+text fgr_t_p_init "FORGE_INIT backend="
+text fgr_t_p_bf16 " bf16="
+text fgr_t_p_sched " sched="
+text fgr_t_p_params " params="
+text fgr_t_p_step "FORGE_STEP step="
+text fgr_t_p_loss " loss_micro="
+text fgr_t_p_gn " gnorm_micro="
+text fgr_t_p_lr " lr_nano="
+text fgr_t_p_ts " tok_s="
+text fgr_t_p_el " elapsed_s="
+text fgr_t_p_eval "FORGE_EVAL step="
+text fgr_t_p_bpb " bpb_micro="
+text fgr_t_p_best " best="
+text fgr_t_p_ckpt "FORGE_CKPT step="
+text fgr_t_p_nan "FORGE_ALERT nan_skip step="
+text fgr_t_p_done "FORGE_DONE steps="
+text fgr_t_p_bestl " best_eval_micro="
+text fgr_t_p_skips " nan_skips="
+text fgr_t_p_seal " seal_bytes="
+text fgr_t_p_tamper " tamper_rc="
+text fgr_t_p_err "FORGE_ERR code="
+text fgr_t_st_pass "FORGE_GB10_SELFTEST PASS checks="
+text fgr_t_st_fail "FORGE_GB10_SELFTEST FAIL check="
+
+text fgr_t_rj1 "{\"engine\":\"omega-forge-gb10\",\"scope\":\"FULL_WORKLOAD_GPU_PASS\",\"steps\":"
+text fgr_t_rj2 ",\"tokens\":"
+text fgr_t_rj3 ",\"params\":"
+text fgr_t_rj4 ",\"bf16\":"
+text fgr_t_rj5 ",\"best_eval_micro\":"
+text fgr_t_rj6 ",\"final_eval_micro\":"
+text fgr_t_rj7 ",\"final_bpb_micro\":"
+text fgr_t_rj8 ",\"nan_skips\":"
+text fgr_t_rj9 ",\"elapsed_s\":"
+text fgr_t_rj10 "}\n"
+
+text fgr_t_st_toml "[model]\nvocab_size = 4096\nhidden_size = 384\nnum_layers = 8\nnum_heads = 6\nnum_kv_heads = 6\nhead_dim = 64\nintermediate_size = 1536\nmax_seq_len = 256\n[loop]\nloop_start = 2\nloop_end = 5\nloop_count = 2\n[train]\ndtype = \"bf16\"\nsdpa_backend = \"math\"\noptim = \"adamw\"\nsched = \"cosine\"\nbatch_size = 16\nmicro_batch_size = 16\ngrad_accum = 1\nmax_steps = 1000\nwarmup_steps = 50\ntp_size = 1\npp_size = 1\ndp_size = 1\n"
+text fgr_t_omsc "OMSC01"
+
+global fgr_u64_tmp uchar 32
+global fgr_u64_out uchar 32
+global fgr_pbuf uchar 512
+global fgr_cap_buf uchar 672
+global fgr_st_checks ulong 1
+
+note fgr_state ulong:
+note 0=sched_kind, 1=total_steps, 2=warmup_steps, 3=nan_skips, 4=nan_consec,
+note 5=start_ns, 6=max_secs, 7=steps_done, 8=start_step, 9=best_step, 10=eval_w, 11=bf16_on
+global fgr_st ulong 16
+note fgr_fp f64: 0=base_lr, 1=min_lr, 2=last_loss, 3=last_gnorm, 4=last_lr, 5=best_eval, 6=last_eval, 7=last_bpb
+global fgr_fp f64 8
+
+fn fgr_puts s view uchar * to void
+  n = len s
+  if gt n 0
+    r = write 1 s 0 n
+  end
+end
+
+fn fgr_putu v ulong to void
+  if eq v 0
+    put fgr_u64_out 0 uchar 48
+    r = write 1 fgr_u64_out 0 1
+    ret
+  end
+  idx = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put fgr_u64_tmp idx uchar add 48 rem x 10
+    x = div x 10
+    idx = add idx 1
+  end
+  j = ulong 0
+  while gt idx 0 bound 32
+    idx = sub idx 1
+    put fgr_u64_out j get fgr_u64_tmp idx
+    j = add j 1
+  end
+  r = write 1 fgr_u64_out 0 j
+end
+
+fn fgr_putl v long to void
+  if lt v 0
+    put fgr_u64_out 0 uchar 45
+    r = write 1 fgr_u64_out 0 1
+    fgr_putu ulong neg v
+    ret
+  end
+  fgr_putu ulong v
+end
+
+fn fgr_die code ulong to void
+  fgr_puts view fgr_t_p_err
+  fgr_putu code
+  fgr_puts view fgr_t_nl
+  exit int code
+end
+
+fn fgr_arg_eq idx ulong pat view uchar * to bool
+  r = oargr idx
+  if ne r long len pat
+    ret false
+  end
+  n = len pat
+  for i ulong n bound 64
+    if ne get oarg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fgr_join_out dir_idx ulong sfx view uchar * to ulong
+  dl = oargp dir_idx
+  sl = len sfx
+  if gt add dl sl 510
+    ret 0
+  end
+  for i ulong dl bound 480
+    put fgr_pbuf i get oarg i
+  end
+  for j ulong sl bound 64
+    put fgr_pbuf add dl j get sfx j
+  end
+  ret add dl sl
+end
+
+fn fgr_write_pbuf plen ulong src view uchar * n ulong to ulong
+  if eq plen 0
+    ret 70
+  end
+  fd = int fopen fgr_pbuf 0 plen 577 420
+  if lt fd 0
+    ret 70
+  end
+  pos = ulong 0
+  while lt pos n bound 1000000
+    w = write fd src pos sub n pos
+    if le w 0
+      z = fclose fd
+      ret 70
+    end
+    pos = add pos ulong w
+  end
+  z1 = fsync fd
+  z2 = fclose fd
+  ret 0
+end
+
+fn fgr_read_arg_file ai ulong dst edit uchar * cap ulong to long
+  pl = oargp ai
+  fd = int fopen oarg 0 pl 0 0
+  if lt fd 0
+    ret -1
+  end
+  pos = ulong 0
+  while lt pos cap bound 20000
+    r = read fd dst pos sub cap pos
+    if lt r 0
+      z = fclose fd
+      ret -1
+    end
+    if eq r 0
+      z2 = fclose fd
+      ret long pos
+    end
+    pos = add pos ulong r
+  end
+  z3 = fclose fd
+  ret long pos
+end
+
+note Map toml_cfg FG_TOML_SCHED_* to sched.om FG_SCHED_*
+fn fgr_map_sched tsched ulong to ulong
+  if eq tsched FG_TOML_SCHED_NONE
+    ret FG_SCHED_NONE
+  end
+  if eq tsched FG_TOML_SCHED_CONST
+    ret FG_SCHED_CONSTANT
+  end
+  if eq tsched FG_TOML_SCHED_LINEAR
+    ret FG_SCHED_LINEAR
+  end
+  if eq tsched FG_TOML_SCHED_COSINE
+    ret FG_SCHED_COSINE
+  end
+  if eq tsched FG_TOML_SCHED_WSD
+    ret FG_SCHED_WSD
+  end
+  if eq tsched FG_TOML_SCHED_REX
+    ret FG_SCHED_REX
+  end
+  ret FG_SCHED_COSINE
+end
+
+note Return 1 if both loss and grad_norm are finite, else 0.
+fn fgr_check_step_finite loss f64 gnorm f64 to ulong
+  if ne fg_lscale_is_bad loss 0
+    ret 0
+  end
+  if ne fg_lscale_is_bad gnorm 0
+    ret 0
+  end
+  ret 1
+end
+
+fn fgr_log_metric step ulong kind ulong key view uchar * val f64 to void
+  if lt fg_ev_count 980
+    z = fg_ev_log_f64 step kind key val
+  end
+end
+
+fn fgr_log_u64 step ulong kind ulong key view uchar * val ulong to void
+  if lt fg_ev_count 1020
+    z = fg_ev_log_u64 step kind key val
+  end
+end
+
+note In-process GPU held-out evaluation (always FP32 per CONTRACT-BF16.md).
+fn fgr_eval_held held_ai ulong train_ai ulong ww ulong to f64
+  old_bf = get gkbf 0
+  put gkbf 0 uint 0
+  odopen held_ai
+  put ggev 0 0.0f64
+  put ggen 0 0
+  bb = get og 6
+  nc = div add ww sub bb 1 bb
+  for c ulong nc bound 4096
+    ggevc c ww
+  end
+  lo = div get ggev 0 f64 ww
+  bp = div lo 0.6931471805599453
+  if gt get og 0 256
+    tt = get og 1
+    gn = get ggen 0
+    if gt gn 0
+      bp = div mul bp f64 mul ww tt f64 gn
+    end
+  end
+  put fgr_fp 6 lo
+  put fgr_fp 7 bp
+  odopen train_ai
+  put gkbf 0 old_bf
+  ret lo
+end
+
+note GPU SQN norm + Forge loss_scale Inf/NaN guard + Forge sched.om LR + GPU ADAM.
+fn fgr_gpu_adam_step s ulong ls f64 to bool
+  p = get og 8
+  nc = div ggp5 512
+  ggu 0 nc
+  ggpt 1 gga1 1
+  ggpt 2 gga1 23
+  ggrun 23 6 ggcd nc 64 1 1
+  h = get gbmem 5
+  so = get gga 23
+  ss = 0.0f64
+  for c ulong nc bound 65536
+    x = uint mapget h add so mul c 4 4
+    ss = add ss f64 bitcast f32 x
+  end
+  nr = fsqrt ss
+  put fgr_fp 3 nr
+  if eq fgr_check_step_finite ls nr 0
+    put fgr_st 3 add get fgr_st 3 1
+    put fgr_st 4 add get fgr_st 4 1
+    fgr_log_u64 s FG_EV_KIND_ALERT view fgr_t_k_nan get fgr_st 3
+    fgr_puts view fgr_t_p_nan
+    fgr_putu s
+    fgr_puts view fgr_t_nl
+    ret false
+  end
+  put fgr_st 4 0
+  cl = 1.0f64
+  if gt nr 1.0f64
+    cl = div 1.0f64 nr
+  end
+  lrs = fg_sched_lr get fgr_st 0 s get fgr_st 1 get fgr_st 2 get fgr_fp 0 get fgr_fp 1
+  put fgr_fp 4 lrs
+  bc1 = sub 1.0f64 opowb 0.9f64 s
+  bc2 = sub 1.0f64 opowb 0.99f64 s
+  ggu 0 p
+  ggpt 1 gga1 0
+  ggpt 2 gga1 21
+  ggpt 3 gga1 22
+  ggpt 4 gga1 1
+  ggu 10 ulong grf cl
+  ggu 11 ulong grf div lrs bc1
+  ggu 12 ulong grf div 1.0f64 bc2
+  ggrun 24 13 ggcd p 64 1 1
+  ret true
+end
+
+fn fgr_print_step s1 ulong ls f64 el_s ulong to void
+  toks_done = mul sub s1 get fgr_st 8 mul get og 6 get og 1
+  tps = ulong 0
+  if gt el_s 0
+    tps = div toks_done el_s
+  end
+  fgr_log_metric s1 FG_EV_KIND_STEP view fgr_t_k_loss ls
+  fgr_log_metric s1 FG_EV_KIND_STEP view fgr_t_k_lr get fgr_fp 4
+  fgr_log_metric s1 FG_EV_KIND_STEP view fgr_t_k_gnorm get fgr_fp 3
+  fgr_log_u64 s1 FG_EV_KIND_STEP view fgr_t_k_toks tps
+  fgr_puts view fgr_t_p_step
+  fgr_putu s1
+  fgr_puts view fgr_t_p_loss
+  fgr_putl rmic ls
+  fgr_puts view fgr_t_p_gn
+  fgr_putl rmic get fgr_fp 3
+  fgr_puts view fgr_t_p_lr
+  fgr_putl long mul get fgr_fp 4 1000000000.0f64
+  fgr_puts view fgr_t_p_ts
+  fgr_putu tps
+  fgr_puts view fgr_t_p_el
+  fgr_putu el_s
+  fgr_puts view fgr_t_nl
+end
+
+fn fgr_do_eval step ulong best_ai ulong held_ai ulong train_ai ulong ww ulong to void
+  z1 = fg_fg_begin view fgr_t_sp_eval
+  evl = fgr_eval_held held_ai train_ai ww
+  z2 = fg_fg_end
+  fgr_log_metric step FG_EV_KIND_EVAL view fgr_t_k_eloss evl
+  fgr_log_metric step FG_EV_KIND_EVAL view fgr_t_k_ebpb get fgr_fp 7
+  is_best = ulong 0
+  if lt evl get fgr_fp 5
+    put fgr_fp 5 evl
+    put fgr_st 9 step
+    is_best = 1
+    z3 = fg_fg_begin view fgr_t_sp_ckpt
+    ggdnst
+    ocksave best_ai
+    z4 = fg_fg_end
+    fgr_log_u64 step FG_EV_KIND_CKPT view fgr_t_k_ckpt step
+  end
+  fgr_puts view fgr_t_p_eval
+  fgr_putu step
+  fgr_puts view fgr_t_p_loss
+  fgr_putl rmic evl
+  fgr_puts view fgr_t_p_bpb
+  fgr_putl rmic get fgr_fp 7
+  fgr_puts view fgr_t_p_best
+  fgr_putu is_best
+  fgr_puts view fgr_t_nl
+end
+
+fn fgr_build_run_json dst edit uchar * el_s ulong to ulong
+  p = ulong 0
+  toks = mul get fgr_st 7 mul get og 6 get og 1
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj1
+  p = fg_ps_app_u64 edit dst p get fgr_st 7
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj2
+  p = fg_ps_app_u64 edit dst p toks
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj3
+  p = fg_ps_app_u64 edit dst p get og 8
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj4
+  p = fg_ps_app_u64 edit dst p get fgr_st 11
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj5
+  p = fg_ps_app_u64 edit dst p ulong rmic get fgr_fp 5
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj6
+  p = fg_ps_app_u64 edit dst p ulong rmic get fgr_fp 6
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj7
+  p = fg_ps_app_u64 edit dst p ulong rmic get fgr_fp 7
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj8
+  p = fg_ps_app_u64 edit dst p get fgr_st 3
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj9
+  p = fg_ps_app_u64 edit dst p el_s
+  p = fg_ps_app_bytes edit dst p view fgr_t_rj10
+  ret p
+end
+
+fn fgr_export_ev_files out_ai ulong buf edit uchar * to void
+  n1 = fg_ev_export_jsonl edit buf
+  pl = fgr_join_out out_ai view fgr_t_fn_jsonl
+  z = fgr_write_pbuf pl view buf n1
+  n2 = fg_ev_export_wandb_history edit buf
+  pl = fgr_join_out out_ai view fgr_t_fn_wbh
+  z = fgr_write_pbuf pl view buf n2
+  n3 = fg_ev_export_tfevents edit buf
+  pl = fgr_join_out out_ai view fgr_t_fn_tfev
+  z = fgr_write_pbuf pl view buf n3
+  n4 = fg_fg_export_collapsed edit buf
+  pl = fgr_join_out out_ai view fgr_t_fn_coll
+  z = fgr_write_pbuf pl view buf n4
+end
+
+fn fgr_add_buf_sum buf view uchar * n ulong fname view uchar * to ulong
+  flen = len fname
+  cur = get fg_ps_sums_len 0
+  if gt add add cur 67 flen FG_PS_SUMS_CAP
+    ret FG_PS_ERR_BUF
+  end
+  cn = n
+  if gt cn 65536
+    cn = 65536
+  end
+  shEnsure cn
+  for i ulong cn bound 65536
+    put sh_dat i get buf i
+  end
+  sh_all cn
+  p = cur
+  for j ulong 32
+    bv = uint get sh_dig j
+    put fg_ps_sums_buf p sh_hexd and shr bv 4 15
+    put fg_ps_sums_buf add p 1 sh_hexd and bv 15
+    p = add p 2
+  end
+  put fg_ps_sums_buf p uchar 32
+  put fg_ps_sums_buf add p 1 uchar 32
+  p = add p 2
+  for k ulong flen bound 512
+    put fg_ps_sums_buf p get fname k
+    p = add p 1
+  end
+  put fg_ps_sums_buf p uchar 10
+  put fg_ps_sums_len 0 add p 1
+  ret FG_PS_OK
+end
+
+fn fgr_set_run_len src view uchar * n ulong to ulong
+  if or eq n 0 gt n FG_PS_RUN_CAP
+    ret FG_PS_ERR_BUF
+  end
+  for i ulong n bound 32768
+    put fg_ps_run_buf i get src i
+  end
+  put fg_ps_run_len 0 n
+  ret FG_PS_OK
+end
+
+fn fgr_export_sealed_sums out_ai ulong buf edit uchar * to void
+  n_wbs = fg_ev_export_wandb_summary edit buf
+  pl = fgr_join_out out_ai view fgr_t_fn_wbs
+  z = fgr_write_pbuf pl view buf n_wbs
+  z = fgr_add_buf_sum view buf n_wbs view fgr_t_nm_wbs
+  n_omtr = fg_ev_export_omtr01 edit buf
+  if ne fg_ev_verify_omtr01 view buf n_omtr FG_EV_OK
+    fgr_die 81
+  end
+  pl = fgr_join_out out_ai view fgr_t_fn_omtr
+  z = fgr_write_pbuf pl view buf n_omtr
+  z = fgr_add_buf_sum view buf n_omtr view fgr_t_nm_omtr
+  n_svg = fg_fg_render_svg edit buf 1200 22
+  pl = fgr_join_out out_ai view fgr_t_fn_svg
+  z = fgr_write_pbuf pl view buf n_svg
+  z = fgr_add_buf_sum view buf n_svg view fgr_t_nm_svg
+end
+
+fn fgr_seal_and_write out_ai ulong buf edit uchar * el_s ulong to void
+  rj_tmp = new uchar 1024 0
+  rj_len = fgr_build_run_json edit rj_tmp el_s
+  if ne fgr_set_run_len view rj_tmp rj_len FG_PS_OK
+    fgr_die 84
+  end
+  slen = fg_ps_seal edit buf
+  if eq slen 0
+    fgr_die 85
+  end
+  if ne fg_ps_verify view buf slen FG_PS_OK
+    fgr_die 86
+  end
+  pl = fgr_join_out out_ai view fgr_t_fn_omps
+  if ne fgr_write_pbuf pl view buf slen 0
+    fgr_die 87
+  end
+  orig_b = get buf 100
+  put buf 100 uchar xor ulong orig_b 1
+  trc = fg_ps_verify view buf slen
+  put buf 100 orig_b
+  if ne trc FG_PS_TAMPER_RC
+    fgr_die 88
+  end
+  mlen = fg_ps_export_manifest edit buf
+  pl = fgr_join_out out_ai view fgr_t_fn_man
+  z = fgr_write_pbuf pl view buf mlen
+  fgr_puts view fgr_t_p_done
+  fgr_putu get fgr_st 7
+  fgr_puts view fgr_t_p_bestl
+  fgr_putl rmic get fgr_fp 5
+  fgr_puts view fgr_t_p_skips
+  fgr_putu get fgr_st 3
+  fgr_puts view fgr_t_p_seal
+  fgr_putu slen
+  fgr_puts view fgr_t_p_tamper
+  fgr_putu trc
+  fgr_puts view fgr_t_nl
+end
+
+fn fgr_export_m6 out_ai ulong el_s ulong to void
+  buf = new uchar 262144 0
+  fgr_export_ev_files out_ai edit buf
+  fg_ps_reset
+  if ne fg_ps_load_default_proof_roots FG_PS_OK
+    fgr_die 82
+  end
+  cap = new uchar 672 0
+  for ci ulong 672 bound 672
+    put cap ci get fgr_cap_buf ci
+  end
+  if ne fg_ps_set_capsule view cap FG_PS_OK
+    fgr_die 83
+  end
+  fgr_export_sealed_sums out_ai edit buf
+  fgr_seal_and_write out_ai edit buf el_s
+end
+
+fn fgr_setup_toml to void
+  tbuf = new uchar 16384 0
+  tlen = fgr_read_arg_file 2 edit tbuf 16384
+  if le tlen 0
+    fgr_die 71
+  end
+  if ne fg_toml_parse view tbuf ulong tlen FG_TOML_OK
+    fgr_die 72
+  end
+  if ne fg_toml_emit_strand FG_TOML_OK
+    fgr_die 73
+  end
+  olen = get omgs_len 0
+  obuf = new uchar 4096 0
+  for oi ulong olen bound 4096
+    put obuf oi get omgs_buf oi
+  end
+  pl = fgr_join_out 8 view fgr_t_fn_sched
+  if ne fgr_write_pbuf pl view obuf olen 0
+    fgr_die 74
+  end
+  cbuf = new uchar 672 0
+  clen = fgr_read_arg_file 13 edit cbuf 672
+  if ne clen 672
+    fgr_die 75
+  end
+  for j ulong 672 bound 672
+    put fgr_cap_buf j get cbuf j
+  end
+end
+
+fn fgr_init_run_state to void
+  bf_on = ulong 0
+  if eq get fg_cfg_dtype 0 FG_DTYPE_BF16
+    bf_on = 1
+  end
+  put gkbf 0 uint bf_on
+  put fgr_st 0 fgr_map_sched get fg_cfg_sched 0
+  put fgr_st 1 ulong get fg_cfg_steps 0
+  put fgr_st 2 ulong get fg_cfg_warmup 0
+  put fgr_st 3 0
+  put fgr_st 4 0
+  put fgr_st 5 ulong monons
+  put fgr_st 6 oargu 14
+  put fgr_st 7 0
+  put fgr_st 8 get og 41
+  put fgr_st 9 get og 41
+  eww = oargu 15
+  if eq eww 0
+    eww = 32
+  end
+  put fgr_st 10 eww
+  put fgr_st 11 bf_on
+  blr = bitcast f64 get og 43
+  put fgr_fp 0 blr
+  put fgr_fp 1 mul blr 0.1f64
+  put fgr_fp 5 1000000.0f64
+  put fgr_fp 6 1000000.0f64
+  put fgr_fp 7 1000000.0f64
+  fg_ev_reset
+  fg_ev_set_run view fgr_t_run_id
+  fg_fg_reset
+  fgr_log_u64 get og 41 FG_EV_KIND_PROOF view fgr_t_k_proof 6
+end
+
+fn fgr_save_latest s1 ulong to void
+  z1 = fg_fg_begin view fgr_t_sp_ckpt
+  ggdnst
+  ocksave 3
+  z2 = fg_fg_end
+  fgr_log_u64 s1 FG_EV_KIND_CKPT view fgr_t_k_ckpt s1
+  fgr_puts view fgr_t_p_ckpt
+  fgr_putu s1
+  fgr_puts view fgr_t_nl
+end
+
+fn fgr_train_one_step en ulong lev ulong eev ulong cev ulong to bool
+  s = get og 41
+  z = fg_fg_begin view fgr_t_sp_step
+  z = fg_fg_begin view fgr_t_sp_batch
+  obatch s
+  z = fg_fg_end
+  put og 10 0
+  z = fg_fg_begin view fgr_t_sp_fwdbwd
+  ls = ggpass false
+  z = fg_fg_end
+  z = fg_fg_begin view fgr_t_sp_adam
+  ok_ad = fgr_gpu_adam_step s ls
+  z = fg_fg_end
+  z = fg_fg_end
+  if eq ok_ad false
+    if ge get fgr_st 4 FGR_MAX_CONSEC_NAN
+      ret true
+    end
+    ret false
+  end
+  s1 = add s 1
+  put og 41 s1
+  put fgr_st 7 add get fgr_st 7 1
+  put fgr_fp 2 ls
+  el_s = div sub ulong monons get fgr_st 5 1000000000
+  if or eq rem s1 lev 0 eq s1 en
+    fgr_print_step s1 ls el_s
+  end
+  if eq rem s1 eev 0
+    fgr_do_eval s1 4 6 5 get fgr_st 10
+  end
+  if eq rem s1 cev 0
+    fgr_save_latest s1
+  end
+  mxs = get fgr_st 6
+  if gt mxs 0
+    if ge el_s mxs
+      ret true
+    end
+  end
+  ret false
+end
+
+fn fgr_run_loop to void
+  un = oargu 9
+  lev = oargu 10
+  eev = oargu 11
+  cev = oargu 12
+  if eq lev 0
+    lev = 1
+  end
+  if eq eev 0
+    eev = 100
+  end
+  if eq cev 0
+    cev = 100
+  end
+  en = get og 42
+  if lt un en
+    en = un
+  end
+  while lt get og 41 en bound 999999
+    if fgr_train_one_step en lev eev cev
+      break
+    end
+  end
+end
+
+note Enforce Zero-CUDA NVRM ioctl backend selection (allow_libcuda=0).
+fn fgr_select_zero_cuda to ulong
+  ret fg_gpu_select_backend 0 1
+end
+
+fn fgr_cmd_run to int
+  if ne oargc 16
+    fgr_die 2
+  end
+  fgr_setup_toml
+  fg_gpu_probe_devices
+  bk = fgr_select_zero_cuda
+  if ne bk FG_BACKEND_NVRM_IOCTL
+    fgr_die 76
+  end
+  ockloop 3
+  v = get og 0
+  if gt v 256
+    obload 7 v
+  end
+  odopen 5
+  fgr_init_run_state
+  fgr_puts view fgr_t_p_init
+  fgr_putu bk
+  fgr_puts view fgr_t_p_bf16
+  fgr_putu get fgr_st 11
+  fgr_puts view fgr_t_p_sched
+  fgr_putu get fgr_st 0
+  fgr_puts view fgr_t_p_params
+  fgr_putu get og 8
+  fgr_puts view fgr_t_nl
+  ggopen
+  ggupst
+  fgr_do_eval get og 41 4 6 5 get fgr_st 10
+  fgr_run_loop
+  fgr_save_latest get og 41
+  fgr_do_eval get og 41 4 6 5 get fgr_st 10
+  el_fin = div sub ulong monons get fgr_st 5 1000000000
+  r_nv = nvstop
+  fgr_export_m6 8 el_fin
+  ret 0
+end
+
+fn fgr_st_chk ok bool to void
+  c = add get fgr_st_checks 0 1
+  put fgr_st_checks 0 c
+  if eq ok false
+    fgr_puts view fgr_t_st_fail
+    fgr_putu c
+    fgr_puts view fgr_t_nl
+    exit 1
+  end
+end
+
+fn fgr_st_part1 to void
+  fgr_st_chk eq fg_toml_parse view fgr_t_st_toml len fgr_t_st_toml FG_TOML_OK
+  fgr_st_chk eq fg_toml_emit_strand FG_TOML_OK
+  fgr_st_chk eq get fg_cfg_dtype 0 FG_DTYPE_BF16
+  fgr_st_chk eq get fg_cfg_sched 0 FG_TOML_SCHED_COSINE
+  slen = get omgs_len 0
+  sbuf = new uchar 4096 0
+  for i ulong slen bound 4096
+    put sbuf i get omgs_buf i
+  end
+  fgr_st_chk eq fg_toml_load_strand view sbuf slen FG_TOML_OK
+  put sbuf 40 uchar xor ulong get sbuf 40 1
+  fgr_st_chk eq fg_toml_load_strand view sbuf slen OMGS_TAMPER_RC
+end
+
+fn fgr_st_part2 to void
+  fgr_st_chk eq fgr_map_sched FG_TOML_SCHED_COSINE FG_SCHED_COSINE
+  fgr_st_chk eq fgr_map_sched FG_TOML_SCHED_WSD FG_SCHED_WSD
+  fgr_st_chk eq fgr_map_sched FG_TOML_SCHED_CONST FG_SCHED_CONSTANT
+  fgr_st_chk eq fgr_map_sched FG_TOML_SCHED_LINEAR FG_SCHED_LINEAR
+  lr0 = fg_sched_lr FG_SCHED_COSINE 0 1000 50 0.0003f64 0.00003f64
+  lr50 = fg_sched_lr FG_SCHED_COSINE 50 1000 50 0.0003f64 0.00003f64
+  lr999 = fg_sched_lr FG_SCHED_COSINE 1000 1000 50 0.0003f64 0.00003f64
+  fgr_st_chk lt lr0 lr50
+  fgr_st_chk lt lr999 lr50
+  fgr_st_chk eq fgr_check_step_finite 2.5f64 0.8f64 1
+  nan_v = bitcast f64 ulong 9221120237041090560
+  inf_v = bitcast f64 ulong 9218868437227405312
+  fgr_st_chk eq fgr_check_step_finite nan_v 0.5f64 0
+  fgr_st_chk eq fgr_check_step_finite 2.5f64 inf_v 0
+  put fg_disp_nvrm_ok 0 1
+  put fg_disp_vfio_ok 0 0
+  put fg_disp_cuda_ok 0 1
+  fgr_st_chk eq fgr_select_zero_cuda FG_BACKEND_NVRM_IOCTL
+  put fg_disp_nvrm_ok 0 0
+  fgr_st_chk eq fgr_select_zero_cuda FG_BACKEND_NONE
+end
+
+fn fgr_st_part3 to void
+  fg_ev_reset
+  fg_ev_set_run view fgr_t_run_id
+  fgr_log_metric 1 FG_EV_KIND_STEP view fgr_t_k_loss 4.25f64
+  fgr_log_metric 1 FG_EV_KIND_STEP view fgr_t_k_lr 0.0003f64
+  buf = new uchar 65536 0
+  n_ev = fg_ev_export_omtr01 edit buf
+  fgr_st_chk gt n_ev 24
+  fgr_st_chk eq fg_ev_verify_omtr01 view buf n_ev FG_EV_OK
+  put buf 12 uchar xor ulong get buf 12 1
+  fgr_st_chk eq fg_ev_verify_omtr01 view buf n_ev FG_EV_TAMPER_RC
+  fg_fg_reset
+  fg_fg_set_clock_hook FG_FG_CLOCK_TEST 1000
+  z = fg_fg_begin view fgr_t_sp_step
+  z = fg_fg_begin view fgr_t_sp_fwdbwd
+  fg_fg_advance_clock 5000
+  z = fg_fg_end
+  z = fg_fg_end
+  n_svg = fg_fg_render_svg edit buf 800 20
+  fgr_st_chk gt n_svg 200
+end
+
+fn fgr_st_part4 to void
+  buf = new uchar 65536 0
+  fg_ps_reset
+  fgr_st_chk eq fg_ps_load_default_proof_roots FG_PS_OK
+  cap = new uchar 672 0
+  for j ulong 672 bound 672
+    put cap j uchar 65
+  end
+  for k ulong 6 bound 6
+    put cap k get fgr_t_omsc k
+  end
+  fgr_st_chk eq fg_ps_set_capsule view cap FG_PS_OK
+  put fgr_st 7 10
+  put fgr_st 11 1
+  put fgr_fp 5 2.1f64
+  put fgr_fp 6 2.1f64
+  put fgr_fp 7 1.5f64
+  rj_tmp = new uchar 1024 0
+  rjl = fgr_build_run_json edit rj_tmp 60
+  fgr_st_chk eq fgr_set_run_len view rj_tmp rjl FG_PS_OK
+  fgr_st_chk eq fgr_add_buf_sum view rj_tmp rjl view fgr_t_nm_wbs FG_PS_OK
+  pslen = fg_ps_seal edit buf
+  fgr_st_chk gt pslen 928
+  fgr_st_chk eq fg_ps_verify view buf pslen FG_PS_OK
+  put buf 120 uchar xor ulong get buf 120 1
+  fgr_st_chk eq fg_ps_verify view buf pslen FG_PS_TAMPER_RC
+end
+
+fn fgr_cmd_selftest to int
+  put fgr_st_checks 0 0
+  fgr_st_part1
+  fgr_st_part2
+  fgr_st_part3
+  fgr_st_part4
+  fgr_puts view fgr_t_st_pass
+  fgr_putu get fgr_st_checks 0
+  fgr_puts view fgr_t_nl
+  ret 0
+end
+
+fn main to int
+  if lt oargc 2
+    fgr_die 2
+  end
+  if fgr_arg_eq 1 view fgr_t_cmd_self
+    ret fgr_cmd_selftest
+  end
+  if fgr_arg_eq 1 view fgr_t_cmd_run
+    ret fgr_cmd_run
+  end
+  ret ocmd
+end
