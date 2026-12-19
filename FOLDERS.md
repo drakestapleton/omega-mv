@@ -44,6 +44,10 @@ Training, neural-network primitives and accelerator kernel labs of Sovereign Int
 
 The Omega coding benchmark of Omega LLM: `bench.om` (the tool), `tasks.om` (165 tasks, one behaviour each, with their shared inputs) and `expect.txt` (the frozen results of the references). The task set is frozen: a change to `tasks.om` or `expect.txt` makes earlier scores incomparable, and `bench check` must pass after any change. Written here, not imported.
 
+## `train/forge/`
+
+Omega Forge: 100% pure seeded-OM-2 dense, MoE, 5D distributed, cluster, and observability training suite (`core/`, `formats/`, `data/`, `moe/`, `dist/`, `cluster/`, `obs/`, `proofs/`, `tests/`), with zero Python, zero C/GCC, and zero CUDA dependencies, 6 zero-axiom Evidentia `OMEV02` proofs, and fail-closed M1-M6 regression gates (`gate_m1.sh` .. `gate_m6.sh`, `gate_all.sh`). See `train/forge/README.md` and `train/forge/UNITS.md`.
+
 ## `bench/inference_cost/`
 
 Held-out inference-cost benchmark: evaluate verified programs produced per unit of inference cost; `handover.om` decides from its run records whether a candidate model takes over a job (no real handover decided yet)

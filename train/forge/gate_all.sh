@@ -1,0 +1,22 @@
+#!/usr/bin/env sh
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# train/forge/gate_all.sh: Single-command M1-M6 regression runner for Omega Forge.
+# Fails closed if any milestone gate script is missing or returns non-zero.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+cd "$ROOT"
+
+PASS_COUNT=0
+for m in 1 2 3 4 5 6; do
+  GATE="train/forge/gate_m${m}.sh"
+  if [ ! -f "$GATE" ]; then
+    echo "[gate_all] FAIL: missing $GATE" >&2
+    exit 1
+  fi
+  echo "[gate_all] running $GATE"
+  sh "$GATE"
+  PASS_COUNT=$((PASS_COUNT + 1))
+done
+
+echo "[gate_all] GATE_ALL PASS milestones=$PASS_COUNT (M1..M6)"
