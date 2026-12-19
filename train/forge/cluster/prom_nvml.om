@@ -1,0 +1,547 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/cluster/prom_nvml.om: Pure Seeded OM-2 NVML/Xid/ECC/Thermal/MFU Scraper & Prometheus /metrics HTTP Exporter.
+note Aligned with bridge/nvml (gpu/nvidia/native/nvml/api.om) status codes and telemetry fields.
+note All functions use <= 6 param slots and <= 16 registers.
+
+note NVML return codes aligned with bridge/nvml (gpu/nvidia/native/nvml/api.om)
+const FG_NVML_SUCCESS ulong 0
+const FG_NVML_ERR_UNINITIALIZED ulong 1
+const FG_NVML_ERR_INVALID_ARG ulong 2
+const FG_NVML_ERR_NOT_SUPPORTED ulong 3
+const FG_NVML_ERR_TIMEOUT ulong 10
+const FG_NVML_ERR_GPU_IS_LOST ulong 15
+const FG_NVML_ERR_UNKNOWN ulong 999
+
+const FG_NVML_MAX_GPUS ulong 16
+const FG_NVML_HDR_LEN ulong 8
+const FG_NVML_GPU_STRIDE ulong 16
+const FG_NVML_STATE_LEN ulong 264
+
+note Header offsets (0..7)
+const FG_NVML_H_COUNT ulong 0
+const FG_NVML_H_SEQ ulong 1
+const FG_NVML_H_TS_NS ulong 2
+const FG_NVML_H_ALERT_MASK ulong 3
+const FG_NVML_H_XID_TOTAL ulong 4
+const FG_NVML_H_ECC_DBE_TOTAL ulong 5
+const FG_NVML_H_TEMP_MAX_C ulong 6
+const FG_NVML_H_PEAK_TFLOPS_X100 ulong 7
+
+note Per-GPU field offsets (stride 16, base = 8 + g * 16)
+const FG_NVML_G_INDEX ulong 0
+const FG_NVML_G_TEMP_C ulong 1
+const FG_NVML_G_POWER_MW ulong 2
+const FG_NVML_G_UTIL_GPU ulong 3
+const FG_NVML_G_UTIL_MEM ulong 4
+const FG_NVML_G_MEM_USED_MB ulong 5
+const FG_NVML_G_MEM_TOTAL_MB ulong 6
+const FG_NVML_G_SM_CLOCK_MHZ ulong 7
+const FG_NVML_G_XID_COUNT ulong 8
+const FG_NVML_G_LAST_XID ulong 9
+const FG_NVML_G_ECC_SBE ulong 10
+const FG_NVML_G_ECC_DBE ulong 11
+const FG_NVML_G_TFLOPS_X100 ulong 12
+const FG_NVML_G_MFU_BPS ulong 13
+const FG_NVML_G_RC ulong 14
+const FG_NVML_G_ALERTS ulong 15
+
+note Update input vector indices (len >= 12)
+const FG_NVML_IN_TEMP_C ulong 0
+const FG_NVML_IN_POWER_MW ulong 1
+const FG_NVML_IN_UTIL_GPU ulong 2
+const FG_NVML_IN_UTIL_MEM ulong 3
+const FG_NVML_IN_MEM_USED_MB ulong 4
+const FG_NVML_IN_MEM_TOTAL_MB ulong 5
+const FG_NVML_IN_SM_CLOCK_MHZ ulong 6
+const FG_NVML_IN_XID_COUNT ulong 7
+const FG_NVML_IN_LAST_XID ulong 8
+const FG_NVML_IN_ECC_SBE ulong 9
+const FG_NVML_IN_ECC_DBE ulong 10
+const FG_NVML_IN_TFLOPS_X100 ulong 11
+const FG_NVML_IN_LEN ulong 12
+
+note Alert threshold config offsets (6 ulongs)
+const FG_ALERT_TH_TEMP_WARN ulong 0
+const FG_ALERT_TH_TEMP_CRIT ulong 1
+const FG_ALERT_TH_XID_MAX ulong 2
+const FG_ALERT_TH_ECC_DBE_MAX ulong 3
+const FG_ALERT_TH_MIN_MFU_BPS ulong 4
+const FG_ALERT_TH_FLAGS ulong 5
+const FG_ALERT_TH_LEN ulong 6
+
+note Alert bitmask values
+const FG_ALERT_NONE ulong 0
+const FG_ALERT_THERMAL_WARN ulong 1
+const FG_ALERT_THERMAL_CRIT ulong 2
+const FG_ALERT_XID ulong 4
+const FG_ALERT_ECC_DBE ulong 8
+const FG_ALERT_LOW_MFU ulong 16
+const FG_ALERT_NVML_ERR ulong 32
+
+text fg_pm_h_temp "# HELP forge_nvml_gpu_temperature_celsius GPU temperature in Celsius\n# TYPE forge_nvml_gpu_temperature_celsius gauge\n"
+text fg_pm_m_temp "forge_nvml_gpu_temperature_celsius{gpu=\""
+text fg_pm_h_pwr "# HELP forge_nvml_gpu_power_milliwatts GPU power draw in milliwatts\n# TYPE forge_nvml_gpu_power_milliwatts gauge\n"
+text fg_pm_m_pwr "forge_nvml_gpu_power_milliwatts{gpu=\""
+text fg_pm_h_util "# HELP forge_nvml_gpu_utilization_percent GPU SM utilization percent\n# TYPE forge_nvml_gpu_utilization_percent gauge\n"
+text fg_pm_m_util "forge_nvml_gpu_utilization_percent{gpu=\""
+text fg_pm_h_memu "# HELP forge_nvml_gpu_memory_used_megabytes GPU memory used in MiB\n# TYPE forge_nvml_gpu_memory_used_megabytes gauge\n"
+text fg_pm_m_memu "forge_nvml_gpu_memory_used_megabytes{gpu=\""
+text fg_pm_h_memt "# HELP forge_nvml_gpu_memory_total_megabytes GPU total memory in MiB\n# TYPE forge_nvml_gpu_memory_total_megabytes gauge\n"
+text fg_pm_m_memt "forge_nvml_gpu_memory_total_megabytes{gpu=\""
+text fg_pm_h_clk "# HELP forge_nvml_gpu_sm_clock_mhz GPU SM clock in MHz\n# TYPE forge_nvml_gpu_sm_clock_mhz gauge\n"
+text fg_pm_m_clk "forge_nvml_gpu_sm_clock_mhz{gpu=\""
+text fg_pm_h_xid "# HELP forge_nvml_xid_errors_total Total NVML Xid errors observed\n# TYPE forge_nvml_xid_errors_total counter\n"
+text fg_pm_m_xid "forge_nvml_xid_errors_total{gpu=\""
+text fg_pm_h_xid_last "# HELP forge_nvml_xid_last_code Most recent NVML Xid error code\n# TYPE forge_nvml_xid_last_code gauge\n"
+text fg_pm_m_xid_last "forge_nvml_xid_last_code{gpu=\""
+text fg_pm_h_sbe "# HELP forge_nvml_ecc_sbe_errors_total Single-bit ECC errors\n# TYPE forge_nvml_ecc_sbe_errors_total counter\n"
+text fg_pm_m_sbe "forge_nvml_ecc_sbe_errors_total{gpu=\""
+text fg_pm_h_dbe "# HELP forge_nvml_ecc_dbe_errors_total Double-bit uncorrected ECC errors\n# TYPE forge_nvml_ecc_dbe_errors_total counter\n"
+text fg_pm_m_dbe "forge_nvml_ecc_dbe_errors_total{gpu=\""
+text fg_pm_h_mfu "# HELP forge_nvml_mfu_ratio Model FLOPs Utilization ratio\n# TYPE forge_nvml_mfu_ratio gauge\n"
+text fg_pm_m_mfu "forge_nvml_mfu_ratio{gpu=\""
+text fg_pm_h_alrt "# HELP forge_nvml_alert_active Per-GPU active alert bitmask\n# TYPE forge_nvml_alert_active gauge\n"
+text fg_pm_m_alrt "forge_nvml_alert_active{gpu=\""
+text fg_pm_m_seq "# HELP forge_nvml_scrape_seq Scrape sequence counter\n# TYPE forge_nvml_scrape_seq counter\nforge_nvml_scrape_seq "
+text fg_pm_m_amask "# HELP forge_nvml_alert_mask Cluster-wide alert bitmask\n# TYPE forge_nvml_alert_mask gauge\nforge_nvml_alert_mask "
+text fg_pm_lbl_end "\"} "
+text fg_pm_http_200_a "HTTP/1.1 200 OK\nContent-Type: text/plain; version=0.0.4\nConnection: close\nContent-Length: "
+text fg_pm_http_404 "HTTP/1.1 404 Not Found\nContent-Type: text/plain\nConnection: close\nContent-Length: 9\n\nnot found"
+text fg_pm_get_metrics "GET /metrics"
+text fg_pm_get_health "GET /health"
+text fg_pm_http_ok_health "HTTP/1.1 200 OK\nContent-Type: text/plain\nConnection: close\nContent-Length: 2\n\nok"
+
+fn fg_nvml_gpu_off g ulong to ulong
+  ret add FG_NVML_HDR_LEN mul g FG_NVML_GPU_STRIDE
+end
+
+note Initialize NVML telemetry state (5 param slots).
+fn fg_prom_nvml_init st edit ulong * gpu_count ulong peak_tflops_x100 ulong to ulong
+  if lt len st FG_NVML_STATE_LEN
+    ret FG_NVML_ERR_INVALID_ARG
+  end
+  if or eq gpu_count 0 gt gpu_count FG_NVML_MAX_GPUS
+    ret FG_NVML_ERR_INVALID_ARG
+  end
+  i = ulong 0
+  while lt i FG_NVML_STATE_LEN bound 264
+    put st i 0
+    i = add i 1
+  end
+  put st FG_NVML_H_COUNT gpu_count
+  put st FG_NVML_H_PEAK_TFLOPS_X100 peak_tflops_x100
+  put st FG_NVML_H_TS_NS ulong monons
+  g = ulong 0
+  while lt g gpu_count bound 16
+    off = fg_nvml_gpu_off g
+    put st add off FG_NVML_G_INDEX g
+    put st add off FG_NVML_G_RC FG_NVML_SUCCESS
+    g = add g 1
+  end
+  ret FG_NVML_SUCCESS
+end
+
+note Recompute cluster totals in header from per-GPU records.
+fn fg_prom_nvml_rollup st edit ulong * to void
+  cnt = get st FG_NVML_H_COUNT
+  xid_sum = ulong 0
+  dbe_sum = ulong 0
+  tmax = ulong 0
+  g = ulong 0
+  while lt g cnt bound 16
+    off = fg_nvml_gpu_off g
+    xid_sum = add xid_sum get st add off FG_NVML_G_XID_COUNT
+    dbe_sum = add dbe_sum get st add off FG_NVML_G_ECC_DBE
+    tc = get st add off FG_NVML_G_TEMP_C
+    if gt tc tmax
+      tmax = tc
+    end
+    g = add g 1
+  end
+  put st FG_NVML_H_XID_TOTAL xid_sum
+  put st FG_NVML_H_ECC_DBE_TOTAL dbe_sum
+  put st FG_NVML_H_TEMP_MAX_C tmax
+  put st FG_NVML_H_SEQ add get st FG_NVML_H_SEQ 1
+  put st FG_NVML_H_TS_NS ulong monons
+end
+
+note Update a single GPU record from vals[0..11] and compute MFU in basis points.
+fn fg_prom_nvml_update_gpu st edit ulong * gpu_idx ulong vals view ulong * to ulong
+  if lt len st FG_NVML_STATE_LEN
+    ret FG_NVML_ERR_INVALID_ARG
+  end
+  if lt len vals FG_NVML_IN_LEN
+    ret FG_NVML_ERR_INVALID_ARG
+  end
+  if ge gpu_idx get st FG_NVML_H_COUNT
+    ret FG_NVML_ERR_INVALID_ARG
+  end
+  off = fg_nvml_gpu_off gpu_idx
+  put st add off FG_NVML_G_TEMP_C get vals FG_NVML_IN_TEMP_C
+  put st add off FG_NVML_G_POWER_MW get vals FG_NVML_IN_POWER_MW
+  put st add off FG_NVML_G_UTIL_GPU get vals FG_NVML_IN_UTIL_GPU
+  put st add off FG_NVML_G_UTIL_MEM get vals FG_NVML_IN_UTIL_MEM
+  put st add off FG_NVML_G_MEM_USED_MB get vals FG_NVML_IN_MEM_USED_MB
+  put st add off FG_NVML_G_MEM_TOTAL_MB get vals FG_NVML_IN_MEM_TOTAL_MB
+  put st add off FG_NVML_G_SM_CLOCK_MHZ get vals FG_NVML_IN_SM_CLOCK_MHZ
+  put st add off FG_NVML_G_XID_COUNT get vals FG_NVML_IN_XID_COUNT
+  put st add off FG_NVML_G_LAST_XID get vals FG_NVML_IN_LAST_XID
+  put st add off FG_NVML_G_ECC_SBE get vals FG_NVML_IN_ECC_SBE
+  put st add off FG_NVML_G_ECC_DBE get vals FG_NVML_IN_ECC_DBE
+  tflops = get vals FG_NVML_IN_TFLOPS_X100
+  put st add off FG_NVML_G_TFLOPS_X100 tflops
+  peak = get st FG_NVML_H_PEAK_TFLOPS_X100
+  mfu_bps = ulong 0
+  if gt peak 0
+    mfu_bps = div mul tflops 10000 peak
+  end
+  put st add off FG_NVML_G_MFU_BPS mfu_bps
+  put st add off FG_NVML_G_RC FG_NVML_SUCCESS
+  fg_prom_nvml_rollup st
+  ret FG_NVML_SUCCESS
+end
+
+note Record NVML return status for a GPU (aligned with bridge/nvml).
+fn fg_prom_nvml_set_rc st edit ulong * gpu_idx ulong rc ulong to ulong
+  if lt len st FG_NVML_STATE_LEN
+    ret FG_NVML_ERR_INVALID_ARG
+  end
+  if ge gpu_idx get st FG_NVML_H_COUNT
+    ret FG_NVML_ERR_INVALID_ARG
+  end
+  off = fg_nvml_gpu_off gpu_idx
+  put st add off FG_NVML_G_RC rc
+  ret FG_NVML_SUCCESS
+end
+
+note Initialize threshold alert config (6 param slots).
+fn fg_prom_alerts_init thresh edit ulong * temp_warn_c ulong temp_crit_c ulong xid_max ulong ecc_dbe_max ulong to ulong
+  if lt len thresh FG_ALERT_TH_LEN
+    ret FG_NVML_ERR_INVALID_ARG
+  end
+  put thresh FG_ALERT_TH_TEMP_WARN temp_warn_c
+  put thresh FG_ALERT_TH_TEMP_CRIT temp_crit_c
+  put thresh FG_ALERT_TH_XID_MAX xid_max
+  put thresh FG_ALERT_TH_ECC_DBE_MAX ecc_dbe_max
+  put thresh FG_ALERT_TH_MIN_MFU_BPS 0
+  put thresh FG_ALERT_TH_FLAGS 1
+  ret FG_NVML_SUCCESS
+end
+
+fn fg_prom_alerts_set_min_mfu thresh edit ulong * min_mfu_bps ulong to void
+  if ge len thresh FG_ALERT_TH_LEN
+    put thresh FG_ALERT_TH_MIN_MFU_BPS min_mfu_bps
+  end
+end
+
+note Evaluate threshold alerts across all GPUs; returns cluster alert_mask.
+fn fg_prom_eval_alerts st edit ulong * thresh view ulong * to ulong
+  if lt len st FG_NVML_STATE_LEN
+    ret FG_ALERT_NONE
+  end
+  if lt len thresh FG_ALERT_TH_LEN
+    ret FG_ALERT_NONE
+  end
+  cnt = get st FG_NVML_H_COUNT
+  global_mask = ulong 0
+  g = ulong 0
+  while lt g cnt bound 16
+    off = fg_nvml_gpu_off g
+    gm = ulong 0
+    tc = get st add off FG_NVML_G_TEMP_C
+    if ge tc get thresh FG_ALERT_TH_TEMP_WARN
+      gm = or gm FG_ALERT_THERMAL_WARN
+    end
+    if ge tc get thresh FG_ALERT_TH_TEMP_CRIT
+      gm = or gm FG_ALERT_THERMAL_CRIT
+    end
+    if gt get st add off FG_NVML_G_XID_COUNT get thresh FG_ALERT_TH_XID_MAX
+      gm = or gm FG_ALERT_XID
+    end
+    if gt get st add off FG_NVML_G_ECC_DBE get thresh FG_ALERT_TH_ECC_DBE_MAX
+      gm = or gm FG_ALERT_ECC_DBE
+    end
+    min_mfu = get thresh FG_ALERT_TH_MIN_MFU_BPS
+    if gt min_mfu 0
+      if lt get st add off FG_NVML_G_MFU_BPS min_mfu
+        gm = or gm FG_ALERT_LOW_MFU
+      end
+    end
+    if ne get st add off FG_NVML_G_RC FG_NVML_SUCCESS
+      gm = or gm FG_ALERT_NVML_ERR
+    end
+    put st add off FG_NVML_G_ALERTS gm
+    global_mask = or global_mask gm
+    g = add g 1
+  end
+  put st FG_NVML_H_ALERT_MASK global_mask
+  ret global_mask
+end
+
+note ============================================================================
+note Prometheus Text Exposition Formatter & Pure-OM HTTP /metrics Exporter
+note ============================================================================
+
+fn fg_pm_append_bytes dst edit uchar * pos ulong src view uchar * to ulong
+  n = len src
+  cap = len dst
+  i = ulong 0
+  p = pos
+  while lt i n bound 65536
+    if ge p cap
+      ret p
+    end
+    put dst p get src i
+    p = add p 1
+    i = add i 1
+  end
+  ret p
+end
+
+fn fg_pm_append_u64 dst edit uchar * pos ulong val ulong to ulong
+  cap = len dst
+  if eq val 0
+    if lt pos cap
+      put dst pos uchar 48
+      ret add pos 1
+    end
+    ret pos
+  end
+  tmp = new uchar 24 0
+  idx = ulong 0
+  v = val
+  while gt v 0 bound 24
+    put tmp idx uchar add 48 rem v 10
+    v = div v 10
+    idx = add idx 1
+  end
+  p = pos
+  while gt idx 0 bound 24
+    if ge p cap
+      ret p
+    end
+    idx = sub idx 1
+    put dst p get tmp idx
+    p = add p 1
+  end
+  ret p
+end
+
+fn fg_pm_append_bps_ratio dst edit uchar * pos ulong bps ulong to ulong
+  cap = len dst
+  whole = div bps 10000
+  frac = rem bps 10000
+  p = fg_pm_append_u64 dst pos whole
+  if lt p cap
+    put dst p uchar 46
+    p = add p 1
+  end
+  d3 = div frac 1000
+  d2 = rem div frac 100 10
+  d1 = rem div frac 10 10
+  d0 = rem frac 10
+  if lt add p 3 cap
+    put dst p uchar add 48 d3
+    put dst add p 1 uchar add 48 d2
+    put dst add p 2 uchar add 48 d1
+    put dst add p 3 uchar add 48 d0
+    p = add p 4
+  end
+  ret p
+end
+
+fn fg_pm_append_nl dst edit uchar * pos ulong to ulong
+  if lt pos len dst
+    put dst pos uchar 10
+    ret add pos 1
+  end
+  ret pos
+end
+
+note Helper: emit one per-GPU gauge/counter line (6 param slots: dst(2), pos(1), prefix(2), g_idx(1)? Wait: 2+1+2+1=6! Plus val makes 7, so pass field_off and read from st? Or emit prefix+gpu+lbl_end, then caller appends value!).
+fn fg_pm_emit_gpu_hdr dst edit uchar * pos ulong prefix view uchar * g ulong to ulong
+  p = fg_pm_append_bytes dst pos prefix
+  p = fg_pm_append_u64 dst p g
+  p = fg_pm_append_bytes dst p view fg_pm_lbl_end
+  ret p
+end
+
+note Helper: emit one metric family across all GPUs (6 param slots: dst(2), pos(1), help(2), st(2) -> 7 slots! Keep <= 6: pass st(2), dst(2), pos(1), field_off(1) = 6!).
+fn fg_pm_emit_family st view ulong * dst edit uchar * pos ulong field_off ulong to ulong
+  cnt = get st FG_NVML_H_COUNT
+  p = pos
+  g = ulong 0
+  while lt g cnt bound 16
+    off = fg_nvml_gpu_off g
+    if eq field_off FG_NVML_G_TEMP_C
+      p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_temp g
+    else
+      if eq field_off FG_NVML_G_POWER_MW
+        p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_pwr g
+      else
+        if eq field_off FG_NVML_G_UTIL_GPU
+          p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_util g
+        else
+          if eq field_off FG_NVML_G_MEM_USED_MB
+            p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_memu g
+          else
+            if eq field_off FG_NVML_G_MEM_TOTAL_MB
+              p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_memt g
+            else
+              if eq field_off FG_NVML_G_SM_CLOCK_MHZ
+                p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_clk g
+              else
+                if eq field_off FG_NVML_G_XID_COUNT
+                  p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_xid g
+                else
+                  if eq field_off FG_NVML_G_LAST_XID
+                    p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_xid_last g
+                  else
+                    if eq field_off FG_NVML_G_ECC_SBE
+                      p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_sbe g
+                    else
+                      if eq field_off FG_NVML_G_ECC_DBE
+                        p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_dbe g
+                      else
+                        if eq field_off FG_NVML_G_ALERTS
+                          p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_alrt g
+                        else
+                          p = fg_pm_emit_gpu_hdr dst p view fg_pm_m_mfu g
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    val = get st add off field_off
+    if eq field_off FG_NVML_G_MFU_BPS
+      p = fg_pm_append_bps_ratio dst p val
+    else
+      p = fg_pm_append_u64 dst p val
+    end
+    p = fg_pm_append_nl dst p
+    g = add g 1
+  end
+  ret p
+end
+
+note Format all NVML/Xid/ECC/thermal/MFU metrics into Prometheus text exposition format.
+note Returns total bytes written into out_buf.
+fn fg_prom_format_metrics st view ulong * out_buf edit uchar * to ulong
+  if lt len st FG_NVML_STATE_LEN
+    ret 0
+  end
+  p = ulong 0
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_temp
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_TEMP_C
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_pwr
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_POWER_MW
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_util
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_UTIL_GPU
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_memu
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_MEM_USED_MB
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_memt
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_MEM_TOTAL_MB
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_clk
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_SM_CLOCK_MHZ
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_xid
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_XID_COUNT
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_xid_last
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_LAST_XID
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_sbe
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_ECC_SBE
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_dbe
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_ECC_DBE
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_mfu
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_MFU_BPS
+  p = fg_pm_append_bytes out_buf p view fg_pm_h_alrt
+  p = fg_pm_emit_family st out_buf p FG_NVML_G_ALERTS
+  p = fg_pm_append_bytes out_buf p view fg_pm_m_seq
+  p = fg_pm_append_u64 out_buf p get st FG_NVML_H_SEQ
+  p = fg_pm_append_nl out_buf p
+  p = fg_pm_append_bytes out_buf p view fg_pm_m_amask
+  p = fg_pm_append_u64 out_buf p get st FG_NVML_H_ALERT_MASK
+  p = fg_pm_append_nl out_buf p
+  ret p
+end
+
+fn fg_pm_starts_with buf view uchar * n ulong pat view uchar * to bool
+  pn = len pat
+  if lt n pn
+    ret false
+  end
+  i = ulong 0
+  while lt i pn bound 64
+    if ne get buf i get pat i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+note Handle an HTTP/1.1 request in req[0..req_len-1] and write full HTTP response into resp.
+note Returns total response bytes written. (6 param slots: req(2), req_len(1), st(2), resp(2) -> 7 slots! Split req_len or use len req!)
+fn fg_prom_http_handle_req req view uchar * st view ulong * resp edit uchar * to ulong
+  body = new uchar 16384 0
+  rn = len req
+  if fg_pm_starts_with req rn view fg_pm_get_metrics
+    blen = fg_prom_format_metrics st edit body
+    p = fg_pm_append_bytes resp 0 view fg_pm_http_200_a
+    p = fg_pm_append_u64 resp p blen
+    p = fg_pm_append_nl resp p
+    p = fg_pm_append_nl resp p
+    i = ulong 0
+    cap = len resp
+    while lt i blen bound 16384
+      if ge p cap
+        ret p
+      end
+      put resp p get body i
+      p = add p 1
+      i = add i 1
+    end
+    ret p
+  end
+  if fg_pm_starts_with req rn view fg_pm_get_health
+    ret fg_pm_append_bytes resp 0 view fg_pm_http_ok_health
+  end
+  ret fg_pm_append_bytes resp 0 view fg_pm_http_404
+end
+
+note Exact write loop over fd. Returns 0 on ok, -1 on error.
+fn fg_pm_write_all fd int buf view uchar * n ulong to int
+  p = ulong 0
+  while lt p n bound 65536
+    r = write fd buf p sub n p
+    if eq r -4
+      continue
+    end
+    if le r 0
+      ret -1
+    end
+    p = add p ulong r
+  end
+  ret 0
+end
+
+note Read one HTTP request from fd_in, serve /metrics or /health to fd_out, return bytes sent or < 0.
+fn fg_prom_http_serve_fd fd_in int fd_out int st view ulong * to long
+  req = new uchar 1024 0
+  n = read int fd_in req 0 1024
+  if le n 0
+    ret long -1
+  end
+  resp = new uchar 20480 0
+  rlen = fg_prom_http_handle_req part req 0 ulong n st edit resp
+  wr = fg_pm_write_all int fd_out view resp rlen
+  if ne wr 0
+    ret long -1
+  end
+  ret long rlen
+end

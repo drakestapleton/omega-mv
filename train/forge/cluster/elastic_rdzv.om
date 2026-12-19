@@ -1,0 +1,704 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/cluster/elastic_rdzv.om: Pure Seeded OM-2 Elastic Rendezvous, SLURM Preemption & NaN Auto-Rollback.
+note Implements:
+note   1. Lease-based dynamic elastic rendezvous (join/leave at step boundaries, shard re-mapping, monotonic epoch barrier).
+note   2. SLURM SIGTERM/SIGUSR1 preemption drain handler + bounded chained-job supervisor (KF #838/#839 fix).
+note   3. Cluster-wide NaN/Inf detector + rank-agreed auto-rollback with LR decay.
+note All functions use <= 6 param slots and <= 16 registers.
+
+const FG_RDZV_OK ulong 0
+const FG_RDZV_ERR_ARG ulong 1
+const FG_RDZV_ERR_FULL ulong 2
+const FG_RDZV_ERR_NOT_FOUND ulong 3
+const FG_RDZV_ERR_DUP_NODE ulong 4
+const FG_RDZV_ERR_STALE_EPOCH ulong 5
+const FG_RDZV_ERR_DEAD_NODE ulong 6
+const FG_RDZV_ERR_QUORUM ulong 7
+const FG_RDZV_ERR_BARRIER_WAIT ulong 8
+const FG_RDZV_ERR_MAX_REQUEUE ulong 9
+const FG_RDZV_ERR_NO_CKPT ulong 10
+const FG_RDZV_ERR_STATE ulong 11
+
+const FG_RDZV_MAX_NODES ulong 64
+
+note Node slot states
+const FG_RDZV_NODE_EMPTY ulong 0
+const FG_RDZV_NODE_ALIVE ulong 1
+const FG_RDZV_NODE_PENDING_JOIN ulong 2
+const FG_RDZV_NODE_PENDING_LEAVE ulong 3
+const FG_RDZV_NODE_DEAD ulong 4
+
+note Rendezvous state header offsets (0..15)
+const FG_RDZV_EPOCH ulong 0
+const FG_RDZV_STEP ulong 1
+const FG_RDZV_MIN_NODES ulong 2
+const FG_RDZV_MAX_SLOTS ulong 3
+const FG_RDZV_ACTIVE_CNT ulong 4
+const FG_RDZV_LEASE_TTL_MS ulong 5
+const FG_RDZV_PENDING_JOIN ulong 6
+const FG_RDZV_PENDING_LEAVE ulong 7
+const FG_RDZV_BARRIER_GEN ulong 8
+const FG_RDZV_COMMITTED_STEP ulong 9
+const FG_RDZV_COMMITTED_EPOCH ulong 10
+const FG_RDZV_FLAGS ulong 11
+const FG_RDZV_TOTAL_SHARDS ulong 12
+const FG_RDZV_ROLLBACK_CNT ulong 13
+const FG_RDZV_LAST_GOOD_STEP ulong 14
+const FG_RDZV_LAST_NOW_MS ulong 15
+
+note Rendezvous flags bitmask
+const FG_RDZV_FLAG_PREEMPT ulong 1
+const FG_RDZV_FLAG_ROLLBACK ulong 2
+
+note Per-node table: base=16, stride=8, max=64 => 16 + 512 = 528 ulongs
+const FG_RDZV_NODE_BASE ulong 16
+const FG_RDZV_NODE_STRIDE ulong 8
+const FG_RDZV_STATE_LEN ulong 528
+
+note Per-node field offsets
+const FG_RDZV_NF_ID ulong 0
+const FG_RDZV_NF_STATE ulong 1
+const FG_RDZV_NF_RANK ulong 2
+const FG_RDZV_NF_LEASE_EXP ulong 3
+const FG_RDZV_NF_LAST_STEP ulong 4
+const FG_RDZV_NF_SHARD_START ulong 5
+const FG_RDZV_NF_SHARD_COUNT ulong 6
+const FG_RDZV_NF_NAN_FLAG ulong 7
+
+note SLURM supervisor state offsets (12 ulongs)
+const FG_SLURM_STATE ulong 0
+const FG_SLURM_SIGNAL ulong 1
+const FG_SLURM_JOB_ID ulong 2
+const FG_SLURM_CHAIN_IDX ulong 3
+const FG_SLURM_MAX_REQUEUES ulong 4
+const FG_SLURM_GRACE_MS ulong 5
+const FG_SLURM_SIG_TS_MS ulong 6
+const FG_SLURM_CKPT_STEP ulong 7
+const FG_SLURM_RESUME_STEP ulong 8
+const FG_SLURM_REQUEUE_CNT ulong 9
+const FG_SLURM_EXIT_CODE ulong 10
+const FG_SLURM_FLAGS ulong 11
+const FG_SLURM_SUP_LEN ulong 12
+
+note SLURM supervisor states
+const FG_SLURM_ST_IDLE ulong 0
+const FG_SLURM_ST_RUNNING ulong 1
+const FG_SLURM_ST_PREEMPT_DRAIN ulong 2
+const FG_SLURM_ST_CKPT_SAVED ulong 3
+const FG_SLURM_ST_REQUEUE_READY ulong 4
+const FG_SLURM_ST_DONE ulong 5
+const FG_SLURM_ST_ABORTED ulong 6
+
+note SLURM signal numbers & requeue exit code
+const FG_SIG_SIGTERM ulong 15
+const FG_SIG_SIGUSR1_LINUX ulong 10
+const FG_SIG_SIGUSR1_MACOS ulong 30
+const FG_SLURM_REQUEUE_CODE ulong 99
+
+note SLURM flags
+const FG_SLURM_FL_DRAIN ulong 1
+const FG_SLURM_FL_CKPT ulong 2
+const FG_SLURM_FL_CHAIN ulong 4
+
+note LR rollback state offsets (6 f64s)
+const FG_LR_CURR ulong 0
+const FG_LR_DECAY ulong 1
+const FG_LR_MIN ulong 2
+const FG_LR_ROLLBACK_STEP ulong 3
+const FG_LR_ROLLBACK_CNT ulong 4
+const FG_LR_NAN_STREAK ulong 5
+const FG_LR_STATE_LEN ulong 6
+
+const FG_RDZV_ABS_MASK ulong 9223372036854775807
+const FG_RDZV_INF_BITS ulong 9218868437227405312
+
+note Helper: byte offset of node slot i in rdzv state.
+fn fg_rdzv_slot_off i ulong to ulong
+  ret add FG_RDZV_NODE_BASE mul i FG_RDZV_NODE_STRIDE
+end
+
+note Helper: find node slot index by node_id, or FG_RDZV_MAX_NODES if not found.
+fn fg_rdzv_find_slot rdzv view ulong * node_id ulong to ulong
+  if eq node_id 0
+    ret FG_RDZV_MAX_NODES
+  end
+  i = ulong 0
+  while lt i FG_RDZV_MAX_NODES bound 64
+    off = fg_rdzv_slot_off i
+    st = get rdzv add off FG_RDZV_NF_STATE
+    if ne st FG_RDZV_NODE_EMPTY
+      if eq get rdzv add off FG_RDZV_NF_ID node_id
+        ret i
+      end
+    end
+    i = add i 1
+  end
+  ret FG_RDZV_MAX_NODES
+end
+
+note Helper: find first EMPTY slot, or FG_RDZV_MAX_NODES if full.
+fn fg_rdzv_free_slot rdzv view ulong * to ulong
+  i = ulong 0
+  while lt i FG_RDZV_MAX_NODES bound 64
+    off = fg_rdzv_slot_off i
+    if eq get rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_EMPTY
+      ret i
+    end
+    i = add i 1
+  end
+  ret FG_RDZV_MAX_NODES
+end
+
+note Helper: recompute dense ranks (0..active_cnt-1) and balanced shard mapping for all ALIVE nodes.
+fn fg_rdzv_remap rdzv edit ulong * to void
+  cnt = ulong 0
+  i = ulong 0
+  while lt i FG_RDZV_MAX_NODES bound 64
+    off = fg_rdzv_slot_off i
+    if eq get rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_ALIVE
+      cnt = add cnt 1
+    end
+    i = add i 1
+  end
+  put rdzv FG_RDZV_ACTIVE_CNT cnt
+  if eq cnt 0
+    ret
+  end
+  total = get rdzv FG_RDZV_TOTAL_SHARDS
+  base = div total cnt
+  rem_s = rem total cnt
+  rank = ulong 0
+  cursor = ulong 0
+  j = ulong 0
+  while lt j FG_RDZV_MAX_NODES bound 64
+    off = fg_rdzv_slot_off j
+    if eq get rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_ALIVE
+      sc = base
+      if lt rank rem_s
+        sc = add sc 1
+      end
+      put rdzv add off FG_RDZV_NF_RANK rank
+      put rdzv add off FG_RDZV_NF_SHARD_START cursor
+      put rdzv add off FG_RDZV_NF_SHARD_COUNT sc
+      cursor = add cursor sc
+      rank = add rank 1
+    end
+    j = add j 1
+  end
+end
+
+note Initialize elastic rendezvous state (6 param slots: rdzv(2) + 4 scalars).
+fn fg_rdzv_init rdzv edit ulong * min_nodes ulong max_nodes ulong lease_ttl_ms ulong total_shards ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  if or eq min_nodes 0 gt max_nodes FG_RDZV_MAX_NODES
+    ret FG_RDZV_ERR_ARG
+  end
+  if gt min_nodes max_nodes
+    ret FG_RDZV_ERR_ARG
+  end
+  if eq lease_ttl_ms 0
+    ret FG_RDZV_ERR_ARG
+  end
+  i = ulong 0
+  while lt i FG_RDZV_STATE_LEN bound 528
+    put rdzv i 0
+    i = add i 1
+  end
+  put rdzv FG_RDZV_EPOCH 1
+  put rdzv FG_RDZV_MIN_NODES min_nodes
+  put rdzv FG_RDZV_MAX_SLOTS max_nodes
+  put rdzv FG_RDZV_LEASE_TTL_MS lease_ttl_ms
+  put rdzv FG_RDZV_TOTAL_SHARDS total_shards
+  ret FG_RDZV_OK
+end
+
+note Join node into rendezvous (at_boundary: 0=queue PENDING_JOIN, 1=immediate at step boundary).
+fn fg_rdzv_join rdzv edit ulong * node_id ulong now_ms ulong at_boundary ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  if eq node_id 0
+    ret FG_RDZV_ERR_ARG
+  end
+  existing = fg_rdzv_find_slot rdzv node_id
+  slot = existing
+  if lt existing FG_RDZV_MAX_NODES
+    off_e = fg_rdzv_slot_off existing
+    st_e = get rdzv add off_e FG_RDZV_NF_STATE
+    if ne st_e FG_RDZV_NODE_DEAD
+      ret FG_RDZV_ERR_DUP_NODE
+    end
+  else
+    slot = fg_rdzv_free_slot rdzv
+    if ge slot FG_RDZV_MAX_NODES
+      ret FG_RDZV_ERR_FULL
+    end
+  end
+  off = fg_rdzv_slot_off slot
+  ttl = get rdzv FG_RDZV_LEASE_TTL_MS
+  put rdzv add off FG_RDZV_NF_ID node_id
+  put rdzv add off FG_RDZV_NF_LEASE_EXP add now_ms ttl
+  put rdzv add off FG_RDZV_NF_LAST_STEP get rdzv FG_RDZV_STEP
+  put rdzv add off FG_RDZV_NF_NAN_FLAG 0
+  if eq at_boundary 0
+    put rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_PENDING_JOIN
+    put rdzv FG_RDZV_PENDING_JOIN add get rdzv FG_RDZV_PENDING_JOIN 1
+  else
+    put rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_ALIVE
+    put rdzv FG_RDZV_EPOCH add get rdzv FG_RDZV_EPOCH 1
+    fg_rdzv_remap rdzv
+  end
+  put rdzv FG_RDZV_LAST_NOW_MS now_ms
+  ret FG_RDZV_OK
+end
+
+note Graceful leave (at_boundary: 0=queue PENDING_LEAVE, 1=immediate at step boundary).
+fn fg_rdzv_leave rdzv edit ulong * node_id ulong at_boundary ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  slot = fg_rdzv_find_slot rdzv node_id
+  if ge slot FG_RDZV_MAX_NODES
+    ret FG_RDZV_ERR_NOT_FOUND
+  end
+  off = fg_rdzv_slot_off slot
+  st = get rdzv add off FG_RDZV_NF_STATE
+  if ne st FG_RDZV_NODE_ALIVE
+    ret FG_RDZV_ERR_STATE
+  end
+  if eq at_boundary 0
+    put rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_PENDING_LEAVE
+    put rdzv FG_RDZV_PENDING_LEAVE add get rdzv FG_RDZV_PENDING_LEAVE 1
+  else
+    put rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_DEAD
+    put rdzv FG_RDZV_EPOCH add get rdzv FG_RDZV_EPOCH 1
+    fg_rdzv_remap rdzv
+  end
+  ret FG_RDZV_OK
+end
+
+note Kill a node immediately (mid-step fault); increments epoch and remaps surviving ranks.
+fn fg_rdzv_kill_node rdzv edit ulong * node_id ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  slot = fg_rdzv_find_slot rdzv node_id
+  if ge slot FG_RDZV_MAX_NODES
+    ret FG_RDZV_ERR_NOT_FOUND
+  end
+  off = fg_rdzv_slot_off slot
+  st = get rdzv add off FG_RDZV_NF_STATE
+  if eq st FG_RDZV_NODE_EMPTY
+    ret FG_RDZV_ERR_NOT_FOUND
+  end
+  if eq st FG_RDZV_NODE_DEAD
+    ret FG_RDZV_OK
+  end
+  put rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_DEAD
+  put rdzv FG_RDZV_EPOCH add get rdzv FG_RDZV_EPOCH 1
+  fg_rdzv_remap rdzv
+  ret FG_RDZV_OK
+end
+
+note Renew node lease heartbeat.
+fn fg_rdzv_heartbeat rdzv edit ulong * node_id ulong now_ms ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  slot = fg_rdzv_find_slot rdzv node_id
+  if ge slot FG_RDZV_MAX_NODES
+    ret FG_RDZV_ERR_NOT_FOUND
+  end
+  off = fg_rdzv_slot_off slot
+  st = get rdzv add off FG_RDZV_NF_STATE
+  if ne st FG_RDZV_NODE_ALIVE
+    ret FG_RDZV_ERR_DEAD_NODE
+  end
+  ttl = get rdzv FG_RDZV_LEASE_TTL_MS
+  put rdzv add off FG_RDZV_NF_LEASE_EXP add now_ms ttl
+  put rdzv FG_RDZV_LAST_NOW_MS now_ms
+  ret FG_RDZV_OK
+end
+
+note Reap expired leases; returns count of newly reaped nodes and bumps epoch if > 0.
+fn fg_rdzv_reap_expired rdzv edit ulong * now_ms ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret 0
+  end
+  reaped = ulong 0
+  i = ulong 0
+  while lt i FG_RDZV_MAX_NODES bound 64
+    off = fg_rdzv_slot_off i
+    st = get rdzv add off FG_RDZV_NF_STATE
+    if eq st FG_RDZV_NODE_ALIVE
+      if gt now_ms get rdzv add off FG_RDZV_NF_LEASE_EXP
+        put rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_DEAD
+        reaped = add reaped 1
+      end
+    end
+    i = add i 1
+  end
+  if gt reaped 0
+    put rdzv FG_RDZV_EPOCH add get rdzv FG_RDZV_EPOCH 1
+    fg_rdzv_remap rdzv
+  end
+  put rdzv FG_RDZV_LAST_NOW_MS now_ms
+  ret reaped
+end
+
+note Process step boundary: apply pending joins/leaves, reap expired leases, bump epoch if changed, remap shards.
+fn fg_rdzv_step_boundary rdzv edit ulong * next_step ulong now_ms ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  changed = ulong 0
+  ttl = get rdzv FG_RDZV_LEASE_TTL_MS
+  i = ulong 0
+  while lt i FG_RDZV_MAX_NODES bound 64
+    off = fg_rdzv_slot_off i
+    st = get rdzv add off FG_RDZV_NF_STATE
+    if eq st FG_RDZV_NODE_PENDING_JOIN
+      put rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_ALIVE
+      put rdzv add off FG_RDZV_NF_LEASE_EXP add now_ms ttl
+      if gt next_step 0
+        put rdzv add off FG_RDZV_NF_LAST_STEP sub next_step 1
+      else
+        put rdzv add off FG_RDZV_NF_LAST_STEP 0
+      end
+      changed = 1
+    else
+      if eq st FG_RDZV_NODE_PENDING_LEAVE
+        put rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_DEAD
+        changed = 1
+      else
+        if eq st FG_RDZV_NODE_ALIVE
+          if gt now_ms get rdzv add off FG_RDZV_NF_LEASE_EXP
+            put rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_DEAD
+            changed = 1
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+  put rdzv FG_RDZV_PENDING_JOIN 0
+  put rdzv FG_RDZV_PENDING_LEAVE 0
+  if ne changed 0
+    put rdzv FG_RDZV_EPOCH add get rdzv FG_RDZV_EPOCH 1
+    fg_rdzv_remap rdzv
+  end
+  put rdzv FG_RDZV_STEP next_step
+  put rdzv FG_RDZV_BARRIER_GEN add get rdzv FG_RDZV_BARRIER_GEN 1
+  put rdzv FG_RDZV_LAST_NOW_MS now_ms
+  if lt get rdzv FG_RDZV_ACTIVE_CNT get rdzv FG_RDZV_MIN_NODES
+    ret FG_RDZV_ERR_QUORUM
+  end
+  ret FG_RDZV_OK
+end
+
+note Arrive at monotonic epoch barrier for (epoch, step). Rejects stale epoch or dead node.
+fn fg_rdzv_barrier_arrive rdzv edit ulong * node_id ulong epoch ulong step ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  if ne epoch get rdzv FG_RDZV_EPOCH
+    ret FG_RDZV_ERR_STALE_EPOCH
+  end
+  slot = fg_rdzv_find_slot rdzv node_id
+  if ge slot FG_RDZV_MAX_NODES
+    ret FG_RDZV_ERR_NOT_FOUND
+  end
+  off = fg_rdzv_slot_off slot
+  if ne get rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_ALIVE
+    ret FG_RDZV_ERR_DEAD_NODE
+  end
+  put rdzv add off FG_RDZV_NF_LAST_STEP step
+  ret FG_RDZV_OK
+end
+
+note Commit step only if epoch matches current, quorum holds, and all ALIVE nodes reached step.
+fn fg_rdzv_barrier_commit rdzv edit ulong * epoch ulong step ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  if ne epoch get rdzv FG_RDZV_EPOCH
+    ret FG_RDZV_ERR_STALE_EPOCH
+  end
+  if lt get rdzv FG_RDZV_ACTIVE_CNT get rdzv FG_RDZV_MIN_NODES
+    ret FG_RDZV_ERR_QUORUM
+  end
+  i = ulong 0
+  while lt i FG_RDZV_MAX_NODES bound 64
+    off = fg_rdzv_slot_off i
+    if eq get rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_ALIVE
+      if lt get rdzv add off FG_RDZV_NF_LAST_STEP step
+        ret FG_RDZV_ERR_BARRIER_WAIT
+      end
+    end
+    i = add i 1
+  end
+  put rdzv FG_RDZV_COMMITTED_STEP step
+  put rdzv FG_RDZV_COMMITTED_EPOCH epoch
+  ret FG_RDZV_OK
+end
+
+note Query helpers
+fn fg_rdzv_epoch rdzv view ulong * to ulong
+  ret get rdzv FG_RDZV_EPOCH
+end
+
+fn fg_rdzv_active_count rdzv view ulong * to ulong
+  ret get rdzv FG_RDZV_ACTIVE_CNT
+end
+
+fn fg_rdzv_node_rank rdzv view ulong * node_id ulong to ulong
+  slot = fg_rdzv_find_slot rdzv node_id
+  if ge slot FG_RDZV_MAX_NODES
+    ret FG_RDZV_MAX_NODES
+  end
+  off = fg_rdzv_slot_off slot
+  ret get rdzv add off FG_RDZV_NF_RANK
+end
+
+fn fg_rdzv_node_shard_start rdzv view ulong * node_id ulong to ulong
+  slot = fg_rdzv_find_slot rdzv node_id
+  if ge slot FG_RDZV_MAX_NODES
+    ret 0
+  end
+  off = fg_rdzv_slot_off slot
+  ret get rdzv add off FG_RDZV_NF_SHARD_START
+end
+
+fn fg_rdzv_node_shard_count rdzv view ulong * node_id ulong to ulong
+  slot = fg_rdzv_find_slot rdzv node_id
+  if ge slot FG_RDZV_MAX_NODES
+    ret 0
+  end
+  off = fg_rdzv_slot_off slot
+  ret get rdzv add off FG_RDZV_NF_SHARD_COUNT
+end
+
+fn fg_rdzv_node_state rdzv view ulong * node_id ulong to ulong
+  slot = fg_rdzv_find_slot rdzv node_id
+  if ge slot FG_RDZV_MAX_NODES
+    ret FG_RDZV_NODE_EMPTY
+  end
+  off = fg_rdzv_slot_off slot
+  ret get rdzv add off FG_RDZV_NF_STATE
+end
+
+note ============================================================================
+note SLURM SIGTERM/SIGUSR1 Preemption Handler + Chained-Job Supervisor (KF #838/#839)
+note ============================================================================
+
+fn fg_slurm_sup_init sup edit ulong * job_id ulong max_requeues ulong grace_ms ulong to ulong
+  if lt len sup FG_SLURM_SUP_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  i = ulong 0
+  while lt i FG_SLURM_SUP_LEN bound 16
+    put sup i 0
+    i = add i 1
+  end
+  put sup FG_SLURM_STATE FG_SLURM_ST_RUNNING
+  put sup FG_SLURM_JOB_ID job_id
+  put sup FG_SLURM_MAX_REQUEUES max_requeues
+  put sup FG_SLURM_GRACE_MS grace_ms
+  put sup FG_SLURM_FLAGS FG_SLURM_FL_CHAIN
+  ret FG_RDZV_OK
+end
+
+note Handle SIGTERM (15) or SIGUSR1 (10 Linux / 30 macOS): enter PREEMPT_DRAIN cleanly.
+fn fg_slurm_on_signal sup edit ulong * sig ulong now_ms ulong to ulong
+  if lt len sup FG_SLURM_SUP_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  is_term = eq sig FG_SIG_SIGTERM
+  is_usr1 = or eq sig FG_SIG_SIGUSR1_LINUX eq sig FG_SIG_SIGUSR1_MACOS
+  if not or is_term is_usr1
+    ret FG_RDZV_ERR_ARG
+  end
+  st = get sup FG_SLURM_STATE
+  if or eq st FG_SLURM_ST_DONE eq st FG_SLURM_ST_ABORTED
+    ret FG_RDZV_ERR_STATE
+  end
+  put sup FG_SLURM_SIGNAL sig
+  put sup FG_SLURM_SIG_TS_MS now_ms
+  put sup FG_SLURM_STATE FG_SLURM_ST_PREEMPT_DRAIN
+  put sup FG_SLURM_FLAGS or get sup FG_SLURM_FLAGS FG_SLURM_FL_DRAIN
+  ret FG_RDZV_OK
+end
+
+note Mark checkpoint flushed during preemption drain.
+fn fg_slurm_mark_ckpt_saved sup edit ulong * step ulong to ulong
+  if lt len sup FG_SLURM_SUP_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  put sup FG_SLURM_CKPT_STEP step
+  put sup FG_SLURM_FLAGS or get sup FG_SLURM_FLAGS FG_SLURM_FL_CKPT
+  if eq get sup FG_SLURM_STATE FG_SLURM_ST_PREEMPT_DRAIN
+    put sup FG_SLURM_STATE FG_SLURM_ST_CKPT_SAVED
+  end
+  ret FG_RDZV_OK
+end
+
+note Advance chained job to next requeue link; enforces ckpt-before-requeue and max_requeues bound.
+fn fg_slurm_chain_next sup edit ulong * new_job_id ulong to ulong
+  if lt len sup FG_SLURM_SUP_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  fl = get sup FG_SLURM_FLAGS
+  if eq and fl FG_SLURM_FL_CKPT 0
+    ret FG_RDZV_ERR_NO_CKPT
+  end
+  rcnt = get sup FG_SLURM_REQUEUE_CNT
+  if ge rcnt get sup FG_SLURM_MAX_REQUEUES
+    put sup FG_SLURM_STATE FG_SLURM_ST_ABORTED
+    put sup FG_SLURM_EXIT_CODE 1
+    ret FG_RDZV_ERR_MAX_REQUEUE
+  end
+  put sup FG_SLURM_REQUEUE_CNT add rcnt 1
+  put sup FG_SLURM_CHAIN_IDX add get sup FG_SLURM_CHAIN_IDX 1
+  put sup FG_SLURM_RESUME_STEP get sup FG_SLURM_CKPT_STEP
+  put sup FG_SLURM_JOB_ID new_job_id
+  put sup FG_SLURM_SIGNAL 0
+  put sup FG_SLURM_STATE FG_SLURM_ST_REQUEUE_READY
+  put sup FG_SLURM_EXIT_CODE FG_SLURM_REQUEUE_CODE
+  ret FG_RDZV_OK
+end
+
+note Resume chained job after requeue.
+fn fg_slurm_chain_resume sup edit ulong * to ulong
+  if lt len sup FG_SLURM_SUP_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  if ne get sup FG_SLURM_STATE FG_SLURM_ST_REQUEUE_READY
+    ret FG_RDZV_ERR_STATE
+  end
+  put sup FG_SLURM_STATE FG_SLURM_ST_RUNNING
+  put sup FG_SLURM_EXIT_CODE 0
+  put sup FG_SLURM_FLAGS FG_SLURM_FL_CHAIN
+  ret FG_RDZV_OK
+end
+
+note ============================================================================
+note NaN Detector + Rank-Agreed Auto-Rollback with LR Decay
+note ============================================================================
+
+fn fg_nan_is_bad x f64 to ulong
+  if ne x x
+    ret 1
+  end
+  bits = and bitcast ulong x FG_RDZV_ABS_MASK
+  if ge bits FG_RDZV_INF_BITS
+    ret 1
+  end
+  ret 0
+end
+
+note Scan f64 buffer for NaN or Inf. Returns 1 if any bad element found, else 0.
+fn fg_nan_detect_buf buf view f64 * n ulong to ulong
+  if gt n len buf
+    ret 1
+  end
+  i = ulong 0
+  while lt i n bound 10000000
+    if ne fg_nan_is_bad get buf i 0
+      ret 1
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+note Record local NaN detection flag on node_id in rdzv.
+fn fg_nan_rank_report rdzv edit ulong * node_id ulong has_nan ulong to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  slot = fg_rdzv_find_slot rdzv node_id
+  if ge slot FG_RDZV_MAX_NODES
+    ret FG_RDZV_ERR_NOT_FOUND
+  end
+  off = fg_rdzv_slot_off slot
+  if ne get rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_ALIVE
+    ret FG_RDZV_ERR_DEAD_NODE
+  end
+  v = ulong 0
+  if ne has_nan 0
+    v = 1
+  end
+  put rdzv add off FG_RDZV_NF_NAN_FLAG v
+  ret FG_RDZV_OK
+end
+
+note Rank-agreed NaN check: returns 1 if any ALIVE node reported NaN/Inf, else 0.
+fn fg_nan_rank_agreed rdzv view ulong * to ulong
+  i = ulong 0
+  while lt i FG_RDZV_MAX_NODES bound 64
+    off = fg_rdzv_slot_off i
+    if eq get rdzv add off FG_RDZV_NF_STATE FG_RDZV_NODE_ALIVE
+      if ne get rdzv add off FG_RDZV_NF_NAN_FLAG 0
+        ret 1
+      end
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+note Clear all node NaN flags.
+fn fg_nan_clear_flags rdzv edit ulong * to void
+  i = ulong 0
+  while lt i FG_RDZV_MAX_NODES bound 64
+    off = fg_rdzv_slot_off i
+    put rdzv add off FG_RDZV_NF_NAN_FLAG 0
+    i = add i 1
+  end
+end
+
+note Initialize LR rollback state (5 param slots).
+fn fg_lr_state_init lr_st edit f64 * init_lr f64 decay_factor f64 min_lr f64 to ulong
+  if lt len lr_st FG_LR_STATE_LEN
+    ret FG_RDZV_ERR_ARG
+  end
+  put lr_st FG_LR_CURR init_lr
+  put lr_st FG_LR_DECAY decay_factor
+  put lr_st FG_LR_MIN min_lr
+  put lr_st FG_LR_ROLLBACK_STEP 0.0f64
+  put lr_st FG_LR_ROLLBACK_CNT 0.0f64
+  put lr_st FG_LR_NAN_STREAK 0.0f64
+  ret FG_RDZV_OK
+end
+
+note Rank-agreed auto-rollback with LR decay. Returns 1 if rolled back, 0 if step was clean.
+fn fg_nan_auto_rollback rdzv edit ulong * lr_st edit f64 * to ulong
+  if lt len rdzv FG_RDZV_STATE_LEN
+    ret 0
+  end
+  if lt len lr_st FG_LR_STATE_LEN
+    ret 0
+  end
+  if ne fg_nan_rank_agreed rdzv 0
+    good_step = get rdzv FG_RDZV_LAST_GOOD_STEP
+    put rdzv FG_RDZV_STEP good_step
+    put rdzv FG_RDZV_ROLLBACK_CNT add get rdzv FG_RDZV_ROLLBACK_CNT 1
+    put rdzv FG_RDZV_FLAGS or get rdzv FG_RDZV_FLAGS FG_RDZV_FLAG_ROLLBACK
+    fg_nan_clear_flags rdzv
+    next_lr = mul get lr_st FG_LR_CURR get lr_st FG_LR_DECAY
+    min_lr = get lr_st FG_LR_MIN
+    if lt next_lr min_lr
+      next_lr = min_lr
+    end
+    put lr_st FG_LR_CURR next_lr
+    put lr_st FG_LR_ROLLBACK_STEP f64 good_step
+    put lr_st FG_LR_ROLLBACK_CNT add get lr_st FG_LR_ROLLBACK_CNT 1.0f64
+    put lr_st FG_LR_NAN_STREAK add get lr_st FG_LR_NAN_STREAK 1.0f64
+    ret 1
+  end
+  put rdzv FG_RDZV_LAST_GOOD_STEP get rdzv FG_RDZV_STEP
+  put lr_st FG_LR_NAN_STREAK 0.0f64
+  ret 0
+end
