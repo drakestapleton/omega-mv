@@ -1,0 +1,485 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/dist/fsdp_tp_pp_ep.om: Pure Seeded OM-2 FSDP2, TP (mandatory qk_norm sync),
+note 1F1B & GPipe PP (dense + M3 padded-slot MoE), and double-buffered async EP dispatch/combine.
+note Depends on: train/forge/dist/mesh_omnet.om.
+note All functions use <= 6 param slots and <= 16 registers.
+
+const FG_DIST_OK ulong 0
+const FG_DIST_ERR_DIM ulong 1
+const FG_DIST_ERR_RANK ulong 2
+const FG_DIST_ERR_OP ulong 3
+
+const FG_PP_OP_IDLE ulong 0
+const FG_PP_OP_FWD ulong 1
+const FG_PP_OP_BWD ulong 2
+
+const FG_DIST_PAD_TOK uint 4294967295
+
+note ============================================================================
+note 1. FSDP2: Sharded parameter/grad ownership, AllGather, ReduceScatter, Step
+note ============================================================================
+
+note Compute FSDP2 shard [start, len] for dp_rank in 0..dp_size-1.
+note out_bounds[0]=shard_start, out_bounds[1]=shard_len.
+fn fg_fsdp2_shard_bounds total_elems ulong dp_size ulong dp_rank ulong out_bounds edit ulong * to ulong
+  if or eq dp_size 0 ge dp_rank dp_size
+    ret FG_DIST_ERR_RANK
+  end
+  if lt len out_bounds 2
+    ret FG_DIST_ERR_DIM
+  end
+  base = div total_elems dp_size
+  rem_e = rem total_elems dp_size
+  if lt dp_rank rem_e
+    put out_bounds 0 mul dp_rank add base 1
+    put out_bounds 1 add base 1
+  else
+    put out_bounds 0 add mul rem_e add base 1 mul sub dp_rank rem_e base
+    put out_bounds 1 base
+  end
+  ret FG_DIST_OK
+end
+
+note FSDP2 AllGather: gather each DP rank's shard into full parameter buffer on all DP ranks.
+note meta = [dp_size, stride, shard_len, shard_off, full_off]
+fn fg_fsdp2_allgather_params dp_ranks view ulong * world_buf edit f64 * meta view ulong * to ulong
+  ret fg_mesh_allgather dp_ranks world_buf meta
+end
+
+note FSDP2 ReduceScatter: average gradients across DP ranks and scatter owned shard to each rank.
+note meta = [dp_size, stride, shard_len, grad_full_off, grad_shard_off]
+fn fg_fsdp2_reducescatter_grads dp_ranks view ulong * world_buf edit f64 * meta view ulong * to ulong
+  rs_meta = new ulong 6 0
+  if lt len meta 5
+    ret FG_DIST_ERR_DIM
+  end
+  put rs_meta 0 get meta 0
+  put rs_meta 1 get meta 1
+  put rs_meta 2 get meta 2
+  put rs_meta 3 get meta 3
+  put rs_meta 4 get meta 4
+  put rs_meta 5 FG_MESH_OP_AVG
+  ret fg_mesh_reducescatter dp_ranks world_buf view rs_meta
+end
+
+note Helper: integer power b^n for AdamW bias correction.
+fn fg_fsdp2_pow b f64 n ulong to f64
+  pw = 1.0f64
+  i = ulong 0
+  while lt i n bound 1000000
+    pw = mul pw b
+    i = add i 1
+  end
+  ret pw
+end
+
+note FSDP2 local AdamW step on owned parameter shard only (6 slots).
+note opt_st[0..5] = [lr, beta1, beta2, eps, wd, step], [6..7] = scratch, [8..8+n) = m, [8+n..8+2n) = v.
+fn fg_fsdp2_adamw_shard_step param_shard edit f64 * grad_shard view f64 * opt_st edit f64 * to ulong
+  n = len param_shard
+  if lt len grad_shard n
+    ret FG_DIST_ERR_DIM
+  end
+  if lt len opt_st add 8 mul 2 n
+    ret FG_DIST_ERR_DIM
+  end
+  step = ulong get opt_st 5
+  if eq step 0
+    step = ulong 1
+  end
+  put opt_st 6 sub 1.0f64 fg_fsdp2_pow get opt_st 1 step
+  put opt_st 7 sub 1.0f64 fg_fsdp2_pow get opt_st 2 step
+  i = ulong 0
+  while lt i n bound 10000000
+    g = get grad_shard i
+    m = add mul get opt_st 1 get opt_st add 8 i mul sub 1.0f64 get opt_st 1 g
+    put opt_st add 8 i m
+    v = add mul get opt_st 2 get opt_st add add 8 n i mul sub 1.0f64 get opt_st 2 mul g g
+    put opt_st add add 8 n i v
+    m = div mul get opt_st 0 div m get opt_st 6 add fsqrt div v get opt_st 7 get opt_st 3
+    put param_shard i sub mul get param_shard i sub 1.0f64 mul get opt_st 0 get opt_st 4 m
+    i = add i 1
+  end
+  ret FG_DIST_OK
+end
+
+note ============================================================================
+note 2. Tensor Parallelism: Col/Row Linear + Mandatory qk_norm Sync (KF #835)
+note ============================================================================
+
+note Helper: compute dot product y[r, j] = sum_k x[r, k] * w[j, k] (6 slots).
+note ctx = [x_row_base, w_row_base, d_in]
+fn fg_tp_dot_row x view f64 * w view f64 * ctx view ulong * to f64
+  xb = get ctx 0
+  wb = get ctx 1
+  din = get ctx 2
+  acc = 0.0f64
+  k = ulong 0
+  while lt k din bound 1000000
+    acc = add acc mul get x add xb k get w add wb k
+    k = add k 1
+  end
+  ret acc
+end
+
+note TP Column-Parallel Linear forward (local shard): Y_r = X @ W_r^T (6 slots).
+note buf = flat f64 buffer containing X, W_r, Y_r; meta = [rows, d_in, d_out_local, x_off, w_off, y_off]
+fn fg_tp_col_linear_fwd buf edit f64 * meta view ulong * to ulong
+  ctx = new ulong 3 0
+  if lt len meta 6
+    ret FG_DIST_ERR_DIM
+  end
+  put ctx 2 get meta 1
+  rows = get meta 0
+  dout = get meta 2
+  r = ulong 0
+  while lt r rows bound 100000
+    put ctx 0 add get meta 3 mul r get meta 1
+    j = ulong 0
+    while lt j dout bound 100000
+      put ctx 1 add get meta 4 mul j get meta 1
+      v = fg_tp_dot_row view buf view buf view ctx
+      put buf add get meta 5 add mul r dout j v
+      j = add j 1
+    end
+    r = add r 1
+  end
+  ret FG_DIST_OK
+end
+
+note Helper: compute one TP rank's local row-parallel partial Y_r = X_r @ W_r^T (5 slots).
+fn fg_tp_row_rank_fwd world_buf edit f64 * meta view ulong * base ulong to void
+  ctx = new ulong 3 0
+  put ctx 2 get meta 3
+  r = ulong 0
+  while lt r get meta 2 bound 100000
+    put ctx 0 add base add get meta 5 mul r get meta 3
+    yrow = add base add get meta 7 mul r get meta 4
+    j = ulong 0
+    while lt j get meta 4 bound 100000
+      put ctx 1 add base add get meta 6 mul j get meta 3
+      put world_buf add yrow j fg_tp_dot_row view world_buf view world_buf view ctx
+      j = add j 1
+    end
+    r = add r 1
+  end
+end
+
+note TP Row-Parallel Linear forward: local Y_r = X_r @ W_r^T, then AllReduce SUM across tp_ranks.
+note meta = [tp_size, stride, rows, d_in_local, d_out, x_off, w_off, y_off]
+fn fg_tp_row_linear_fwd tp_ranks view ulong * world_buf edit f64 * meta view ulong * to ulong
+  ar = new ulong 5 0
+  if lt len meta 8
+    ret FG_DIST_ERR_DIM
+  end
+  tp_sz = get meta 0
+  if gt tp_sz len tp_ranks
+    ret FG_DIST_ERR_DIM
+  end
+  g = ulong 0
+  while lt g tp_sz bound 128
+    fg_tp_row_rank_fwd world_buf meta mul get tp_ranks g get meta 1
+    g = add g 1
+  end
+  put ar 0 tp_sz
+  put ar 1 get meta 1
+  put ar 2 mul get meta 2 get meta 4
+  put ar 3 FG_MESH_OP_SUM
+  put ar 4 get meta 7
+  ret fg_mesh_allreduce tp_ranks world_buf view ar
+end
+
+note Helper: compute local sum-of-squares per row for qk_norm (6 slots).
+note ctx = [base, rows, d_local, x_off, scratch_off]
+fn fg_tp_qk_local_sq world_buf edit f64 * ctx view ulong * to void
+  base = get ctx 0
+  rows = get ctx 1
+  dloc = get ctx 2
+  r = ulong 0
+  while lt r rows bound 100000
+    xrow = add base add get ctx 3 mul r dloc
+    ss = 0.0f64
+    j = ulong 0
+    while lt j dloc bound 100000
+      v = get world_buf add xrow j
+      ss = add ss mul v v
+      j = add j 1
+    end
+    put world_buf add base add get ctx 4 r ss
+    r = add r 1
+  end
+end
+
+note Helper: apply qk_norm scaling using synchronized global sum-of-squares (6 slots).
+note ctx = [base, rows, d_local, x_off, g_off, y_off, scr_off, global_dim, eps_bits]
+fn fg_tp_qk_scale world_buf edit f64 * ctx view ulong * to void
+  base = get ctx 0
+  dloc = get ctx 2
+  r = ulong 0
+  while lt r get ctx 1 bound 100000
+    ss = get world_buf add base add get ctx 6 r
+    inv = div 1.0f64 fsqrt add div ss f64 get ctx 7 bitcast f64 get ctx 8
+    xr = add base add get ctx 3 mul r dloc
+    yr = add base add get ctx 5 mul r dloc
+    j = ulong 0
+    while lt j dloc bound 100000
+      gv = get world_buf add add base get ctx 4 j
+      put world_buf add yr j mul mul get world_buf add xr j inv gv
+      j = add j 1
+    end
+    r = add r 1
+  end
+end
+
+note TP QK-Norm forward with MANDATORY AllReduce sync across tp_ranks (structural fix for KF #835).
+note meta = [tp_size, stride, rows, d_local, x_off, gamma_off, y_off, scratch_off, eps_bits]
+fn fg_tp_qk_norm_fwd tp_ranks view ulong * world_buf edit f64 * meta view ulong * to ulong
+  ctx = new ulong 9 0
+  ar = new ulong 5 0
+  if lt len meta 9
+    ret FG_DIST_ERR_DIM
+  end
+  tp_sz = get meta 0
+  if eq tp_sz 0
+    ret FG_DIST_ERR_DIM
+  end
+  if gt tp_sz len tp_ranks
+    ret FG_DIST_ERR_DIM
+  end
+  put ctx 1 get meta 2
+  put ctx 2 get meta 3
+  put ctx 3 get meta 4
+  put ctx 4 get meta 7
+  g = ulong 0
+  while lt g tp_sz bound 128
+    put ctx 0 mul get tp_ranks g get meta 1
+    fg_tp_qk_local_sq world_buf view ctx
+    g = add g 1
+  end
+  put ar 0 tp_sz
+  put ar 1 get meta 1
+  put ar 2 get meta 2
+  put ar 3 FG_MESH_OP_SUM
+  put ar 4 get meta 7
+  rc = fg_mesh_allreduce tp_ranks world_buf view ar
+  if ne rc FG_MESH_OK
+    ret rc
+  end
+  put ctx 4 get meta 5
+  put ctx 5 get meta 6
+  put ctx 6 get meta 7
+  put ctx 7 mul tp_sz get meta 3
+  put ctx 8 get meta 8
+  g = ulong 0
+  while lt g tp_sz bound 128
+    put ctx 0 mul get tp_ranks g get meta 1
+    fg_tp_qk_scale world_buf view ctx
+    g = add g 1
+  end
+  ret FG_DIST_OK
+end
+
+note NEGATIVE CONTROL ONLY: QK-Norm with dropped AllReduce sync (reproduces KF #835 divergence).
+note meta = [tp_size, stride, rows, d_local, x_off, gamma_off, y_off, scratch_off, eps_bits]
+fn fg_tp_qk_norm_nosync_negctl tp_ranks view ulong * world_buf edit f64 * meta view ulong * to ulong
+  ctx = new ulong 9 0
+  if lt len meta 9
+    ret FG_DIST_ERR_DIM
+  end
+  tp_sz = get meta 0
+  if eq tp_sz 0
+    ret FG_DIST_ERR_DIM
+  end
+  if gt tp_sz len tp_ranks
+    ret FG_DIST_ERR_DIM
+  end
+  put ctx 1 get meta 2
+  put ctx 2 get meta 3
+  put ctx 3 get meta 4
+  put ctx 4 get meta 7
+  g = ulong 0
+  while lt g tp_sz bound 128
+    put ctx 0 mul get tp_ranks g get meta 1
+    fg_tp_qk_local_sq world_buf view ctx
+    g = add g 1
+  end
+  put ctx 4 get meta 5
+  put ctx 5 get meta 6
+  put ctx 6 get meta 7
+  put ctx 7 get meta 3
+  put ctx 8 get meta 8
+  g = ulong 0
+  while lt g tp_sz bound 128
+    put ctx 0 mul get tp_ranks g get meta 1
+    fg_tp_qk_scale world_buf view ctx
+    g = add g 1
+  end
+  ret FG_DIST_OK
+end
+
+note ============================================================================
+note 3. Pipeline Parallelism: GPipe & 1F1B Schedules (Dense + M3 Padded-Slot MoE)
+note ============================================================================
+
+note Emit GPipe schedule for stage_id into out_ops[2*k] = op, out_ops[2*k+1] = mb_idx.
+note Returns total schedule steps (2 * n_microbatches) or 0 on error.
+fn fg_pp_gpipe_schedule n_stages ulong n_microbatches ulong stage_id ulong out_ops edit ulong * to ulong
+  if or eq n_stages 0 ge stage_id n_stages
+    ret ulong 0
+  end
+  if lt len out_ops mul 2 n_microbatches
+    ret ulong 0
+  end
+  p = ulong 0
+  mb = ulong 0
+  while lt mb n_microbatches bound 10000
+    put out_ops mul p 2 FG_PP_OP_FWD
+    put out_ops add mul p 2 1 mb
+    p = add p 1
+    mb = add mb 1
+  end
+  mb = ulong 0
+  while lt mb n_microbatches bound 10000
+    put out_ops mul p 2 FG_PP_OP_BWD
+    put out_ops add mul p 2 1 sub sub n_microbatches 1 mb
+    p = add p 1
+    mb = add mb 1
+  end
+  ret p
+end
+
+note Emit 1F1B schedule for stage_id into out_ops[2*k] = op, out_ops[2*k+1] = mb_idx.
+note Returns total schedule steps (2 * n_microbatches) or 0 on error.
+fn fg_pp_1f1b_schedule n_stages ulong n_microbatches ulong stage_id ulong out_ops edit ulong * to ulong
+  if or eq n_stages 0 ge stage_id n_stages
+    ret ulong 0
+  end
+  if lt len out_ops mul 2 n_microbatches
+    ret ulong 0
+  end
+  warmup = sub sub n_stages stage_id 1
+  if gt warmup n_microbatches
+    warmup = n_microbatches
+  end
+  p = ulong 0
+  f_idx = ulong 0
+  while lt f_idx warmup bound 10000
+    put out_ops mul p 2 FG_PP_OP_FWD
+    put out_ops add mul p 2 1 f_idx
+    p = add p 1
+    f_idx = add f_idx 1
+  end
+  b_idx = ulong 0
+  while lt f_idx n_microbatches bound 10000
+    put out_ops mul p 2 FG_PP_OP_FWD
+    put out_ops add mul p 2 1 f_idx
+    p = add p 1
+    put out_ops mul p 2 FG_PP_OP_BWD
+    put out_ops add mul p 2 1 b_idx
+    p = add p 1
+    f_idx = add f_idx 1
+    b_idx = add b_idx 1
+  end
+  while lt b_idx n_microbatches bound 10000
+    put out_ops mul p 2 FG_PP_OP_BWD
+    put out_ops add mul p 2 1 b_idx
+    p = add p 1
+    b_idx = add b_idx 1
+  end
+  ret p
+end
+
+note Dense PP stage forward: Y = X @ W^T in buf (4 slots).
+note meta = [rows, d_in, d_out, x_off, w_off, y_off]
+fn fg_pp_stage_dense_fwd buf edit f64 * meta view ulong * to ulong
+  ret fg_tp_col_linear_fwd buf meta
+end
+
+note Static-shape padded-slot MoE PP stage forward (6 slots).
+note Skips padded slots (slot_tok[i] == FG_DIST_PAD_TOK) and scales active slots by slot_w.
+note act_buf holds X, W_expert, slot_w, and Y; meta = [cap, d, x_off, w_off, slot_w_off, y_off]
+fn fg_pp_stage_moe_slot act_buf edit f64 * meta view ulong * i ulong is_pad ulong to void
+  ctx = new ulong 3 0
+  d = get meta 1
+  ybase = add get meta 5 mul i d
+  if ne is_pad 0
+    j = ulong 0
+    while lt j d bound 10000
+      put act_buf add ybase j 0.0f64
+      j = add j 1
+    end
+  else
+    put ctx 2 d
+    put ctx 0 add get meta 2 mul i d
+    sw = get act_buf add get meta 4 i
+    j = ulong 0
+    while lt j d bound 10000
+      put ctx 1 add get meta 3 mul j d
+      v = fg_tp_dot_row view act_buf view act_buf view ctx
+      put act_buf add ybase j mul v sw
+      j = add j 1
+    end
+  end
+end
+
+fn fg_pp_stage_moe_fwd slot_tok view uint * act_buf edit f64 * meta view ulong * to ulong
+  if lt len meta 6
+    ret FG_DIST_ERR_DIM
+  end
+  cap = get meta 0
+  if gt cap len slot_tok
+    ret FG_DIST_ERR_DIM
+  end
+  i = ulong 0
+  while lt i cap bound 100000
+    is_pad = ulong 0
+    if eq get slot_tok i FG_DIST_PAD_TOK
+      is_pad = ulong 1
+    end
+    fg_pp_stage_moe_slot act_buf meta i is_pad
+    i = add i 1
+  end
+  ret FG_DIST_OK
+end
+
+note ============================================================================
+note 4. Double-Buffered Async Expert Parallelism (EP) Dispatch & Combine
+note ============================================================================
+
+note Double-buffered async EP AllToAll dispatch into buf_id (0 or 1).
+note meta = [ep_size, stride, chunk_count, send_off, buf0_off, buf1_off, buf_id]
+fn fg_ep_dispatch_async ep_ranks view ulong * world_buf edit f64 * meta view ulong * to ulong
+  a2a = new ulong 5 0
+  if lt len meta 7
+    ret FG_DIST_ERR_DIM
+  end
+  put a2a 0 get meta 0
+  put a2a 1 get meta 1
+  put a2a 2 get meta 2
+  put a2a 3 get meta 3
+  if eq and get meta 6 1 0
+    put a2a 4 get meta 4
+  else
+    put a2a 4 get meta 5
+  end
+  ret fg_mesh_alltoall ep_ranks world_buf view a2a
+end
+
+note Double-buffered async EP AllToAll combine from buf_id (0 or 1) into recv_off.
+note meta = [ep_size, stride, chunk_count, recv_off, buf0_off, buf1_off, buf_id]
+fn fg_ep_combine_async ep_ranks view ulong * world_buf edit f64 * meta view ulong * to ulong
+  a2a = new ulong 5 0
+  if lt len meta 7
+    ret FG_DIST_ERR_DIM
+  end
+  put a2a 0 get meta 0
+  put a2a 1 get meta 1
+  put a2a 2 get meta 2
+  if eq and get meta 6 1 0
+    put a2a 3 get meta 4
+  else
+    put a2a 3 get meta 5
+  end
+  put a2a 4 get meta 3
+  ret fg_mesh_alltoall ep_ranks world_buf view a2a
+end

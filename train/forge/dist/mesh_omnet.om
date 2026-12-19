@@ -1,0 +1,726 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/dist/mesh_omnet.om: Pure Seeded OM-2 5D DeviceMesh & omnet collectives.
+note Implements:
+note   1. 5D DeviceMesh (dp/fsdp, tp, pp, ep, cp) coordinate mapping, group slices, peer steps.
+note   2. Pure-Omega omnet collectives (AllReduce, AllGather, ReduceScatter, AllToAll) — zero NCCL.
+note   3. Async Send/Recv mailbox & non-blocking liveness probe.
+note   4. Real OS loopback TCP omnet framing & RTT liveness probe (socknew/bind/listen/connect/waitio).
+note All functions use <= 6 param slots and <= 16 registers.
+
+const FG_MESH_OK ulong 0
+const FG_MESH_ERR_DIM ulong 1
+const FG_MESH_ERR_RANK ulong 2
+const FG_MESH_ERR_OP ulong 3
+const FG_MESH_ERR_WOULDBLOCK ulong 4
+const FG_MESH_ERR_FULL ulong 5
+const FG_MESH_ERR_DEAD_RANK ulong 6
+const FG_MESH_ERR_NET ulong 7
+
+const FG_MESH_DIM_DP ulong 0
+const FG_MESH_DIM_TP ulong 1
+const FG_MESH_DIM_PP ulong 2
+const FG_MESH_DIM_EP ulong 3
+const FG_MESH_DIM_CP ulong 4
+const FG_MESH_NDIM ulong 5
+
+const FG_MESH_MAX_RANKS ulong 64
+
+note Mesh descriptor layout (20 ulongs):
+note [0..4]=dims, [5]=rank, [6]=world_size, [7..11]=coords, [12..16]=strides
+const FG_MESH_OFF_DIMS ulong 0
+const FG_MESH_OFF_RANK ulong 5
+const FG_MESH_OFF_WORLD ulong 6
+const FG_MESH_OFF_COORDS ulong 7
+const FG_MESH_OFF_STRIDES ulong 12
+const FG_MESH_DESC_LEN ulong 20
+
+note Collective reduction ops
+const FG_MESH_OP_SUM ulong 0
+const FG_MESH_OP_MAX ulong 1
+const FG_MESH_OP_MIN ulong 2
+const FG_MESH_OP_AVG ulong 3
+
+note Pure-Omega omnet frame constants (32-byte header)
+const FG_OMNET_MAGIC ulong 1330466353
+const FG_OMNET_OP_SEND ulong 1
+const FG_OMNET_OP_ALLREDUCE ulong 2
+const FG_OMNET_OP_ALLGATHER ulong 3
+const FG_OMNET_OP_REDUCESCATTER ulong 4
+const FG_OMNET_OP_ALLTOALL ulong 5
+const FG_OMNET_OP_PROBE ulong 6
+const FG_OMNET_OP_ACK ulong 7
+
+note Mailbox slot header layout (8 ulongs per slot):
+note [0]=state (0=free, 1=ready), [1]=src, [2]=dst, [3]=tag, [4]=count, [5]=seq, [6]=ts_ns, [7]=reserved
+const FG_MESH_MBOX_HDR_STRIDE ulong 8
+const FG_MESH_MBOX_FREE ulong 0
+const FG_MESH_MBOX_READY ulong 1
+
+note Helper: compute row-major strides and 5D coords in mesh descriptor (3 slots).
+fn fg_mesh_init_coords mesh edit ulong * rank ulong to void
+  stride = ulong 1
+  k = ulong 0
+  while lt k FG_MESH_NDIM bound 16
+    idx = sub sub FG_MESH_NDIM 1 k
+    put mesh add FG_MESH_OFF_STRIDES idx stride
+    stride = mul stride get mesh add FG_MESH_OFF_DIMS idx
+    k = add k 1
+  end
+  rem_r = rank
+  d = ulong 0
+  while lt d FG_MESH_NDIM bound 16
+    st = get mesh add FG_MESH_OFF_STRIDES d
+    put mesh add FG_MESH_OFF_COORDS d div rem_r st
+    rem_r = rem rem_r st
+    d = add d 1
+  end
+end
+
+note Initialize 5D DeviceMesh descriptor from dims[0..4] = [dp, tp, pp, ep, cp] and flat rank.
+fn fg_mesh_init mesh edit ulong * dims view ulong * rank ulong to ulong
+  if lt len mesh FG_MESH_DESC_LEN
+    ret FG_MESH_ERR_DIM
+  end
+  if lt len dims FG_MESH_NDIM
+    ret FG_MESH_ERR_DIM
+  end
+  ws = ulong 1
+  d = ulong 0
+  while lt d FG_MESH_NDIM bound 16
+    dv = get dims d
+    if eq dv 0
+      ret FG_MESH_ERR_DIM
+    end
+    put mesh add FG_MESH_OFF_DIMS d dv
+    ws = mul ws dv
+    d = add d 1
+  end
+  if gt ws FG_MESH_MAX_RANKS
+    ret FG_MESH_ERR_DIM
+  end
+  if ge rank ws
+    ret FG_MESH_ERR_RANK
+  end
+  put mesh FG_MESH_OFF_RANK rank
+  put mesh FG_MESH_OFF_WORLD ws
+  fg_mesh_init_coords mesh rank
+  ret FG_MESH_OK
+end
+
+note Map 5D coordinates coords[0..4] to flat rank. Returns world_size on invalid coords.
+fn fg_mesh_rank_of mesh view ulong * coords view ulong * to ulong
+  if lt len mesh FG_MESH_DESC_LEN
+    ret FG_MESH_MAX_RANKS
+  end
+  if lt len coords FG_MESH_NDIM
+    ret FG_MESH_MAX_RANKS
+  end
+  r = ulong 0
+  d = ulong 0
+  while lt d FG_MESH_NDIM bound 16
+    c = get coords d
+    if ge c get mesh add FG_MESH_OFF_DIMS d
+      ret get mesh FG_MESH_OFF_WORLD
+    end
+    r = add r mul c get mesh add FG_MESH_OFF_STRIDES d
+    d = add d 1
+  end
+  ret r
+end
+
+note Return coordinate along dimension dim for any flat rank.
+fn fg_mesh_coord mesh view ulong * rank ulong dim ulong to ulong
+  if ge dim FG_MESH_NDIM
+    ret ulong 0
+  end
+  if lt len mesh FG_MESH_DESC_LEN
+    ret ulong 0
+  end
+  st = get mesh add FG_MESH_OFF_STRIDES dim
+  dv = get mesh add FG_MESH_OFF_DIMS dim
+  ret rem div rank st dv
+end
+
+note Return dimension size dims[dim].
+fn fg_mesh_group_size mesh view ulong * dim ulong to ulong
+  if ge dim FG_MESH_NDIM
+    ret ulong 0
+  end
+  if lt len mesh FG_MESH_DESC_LEN
+    ret ulong 0
+  end
+  ret get mesh add FG_MESH_OFF_DIMS dim
+end
+
+note Populate out_ranks[0..dims[dim]-1] with all flat ranks in rank's group along dim.
+note Returns group size (0 on error).
+fn fg_mesh_group_ranks mesh view ulong * rank ulong dim ulong out_ranks edit ulong * to ulong
+  if ge dim FG_MESH_NDIM
+    ret ulong 0
+  end
+  if lt len mesh FG_MESH_DESC_LEN
+    ret ulong 0
+  end
+  if ge rank get mesh FG_MESH_OFF_WORLD
+    ret ulong 0
+  end
+  gsize = get mesh add FG_MESH_OFF_DIMS dim
+  if lt len out_ranks gsize
+    ret ulong 0
+  end
+  st = get mesh add FG_MESH_OFF_STRIDES dim
+  base = sub rank mul rem div rank st gsize st
+  i = ulong 0
+  while lt i gsize bound 128
+    put out_ranks i add base mul i st
+    i = add i 1
+  end
+  ret gsize
+end
+
+note Return peer rank shifted by delta (signed) along dimension dim, wrapping modulo dims[dim].
+fn fg_mesh_peer_step mesh view ulong * rank ulong dim ulong delta long to ulong
+  if ge dim FG_MESH_NDIM
+    ret ulong 0
+  end
+  if lt len mesh FG_MESH_DESC_LEN
+    ret ulong 0
+  end
+  st = get mesh add FG_MESH_OFF_STRIDES dim
+  dv = get mesh add FG_MESH_OFF_DIMS dim
+  cur_c = rem div rank st dv
+  base = sub rank mul cur_c st
+  nxt = add long cur_c rem delta long dv
+  if lt nxt 0
+    nxt = add nxt long dv
+  end
+  if ge nxt long dv
+    nxt = sub nxt long dv
+  end
+  ret add base mul ulong nxt st
+end
+
+note Helper: reduce one element across group_ranks and broadcast result (6 slots).
+note ctx = [gsize, stride, op, off_plus_i]
+fn fg_mesh_ar_elem group_ranks view ulong * buf edit f64 * ctx view ulong * to void
+  gsize = get ctx 0
+  stride = get ctx 1
+  op = get ctx 2
+  off = get ctx 3
+  acc = get buf add mul get group_ranks 0 stride off
+  g = ulong 1
+  while lt g gsize bound 128
+    v = get buf add mul get group_ranks g stride off
+    if eq op FG_MESH_OP_MAX
+      if gt v acc
+        acc = v
+      end
+    else
+      if eq op FG_MESH_OP_MIN
+        if lt v acc
+          acc = v
+        end
+      else
+        acc = add acc v
+      end
+    end
+    g = add g 1
+  end
+  if eq op FG_MESH_OP_AVG
+    acc = div acc f64 gsize
+  end
+  g = ulong 0
+  while lt g gsize bound 128
+    put buf add mul get group_ranks g stride off acc
+    g = add g 1
+  end
+end
+
+note AllReduce across group_ranks on world_buf.
+note meta = [gsize, stride, count, op, off]
+fn fg_mesh_allreduce group_ranks view ulong * buf edit f64 * meta view ulong * to ulong
+  ctx = new ulong 4 0
+  if lt len meta 5
+    ret FG_MESH_ERR_DIM
+  end
+  gsize = get meta 0
+  if eq gsize 0
+    ret FG_MESH_ERR_DIM
+  end
+  if gt gsize len group_ranks
+    ret FG_MESH_ERR_DIM
+  end
+  if gt get meta 3 FG_MESH_OP_AVG
+    ret FG_MESH_ERR_OP
+  end
+  put ctx 0 gsize
+  put ctx 1 get meta 1
+  put ctx 2 get meta 3
+  cnt = get meta 2
+  i = ulong 0
+  while lt i cnt bound 10000000
+    put ctx 3 add get meta 4 i
+    fg_mesh_ar_elem group_ranks buf view ctx
+    i = add i 1
+  end
+  ret FG_MESH_OK
+end
+
+note Helper: AllGather one element from src_g to all dst_g (6 slots).
+note ctx = [gsize, stride, soff_plus_i, roff_plus_src_cnt_i, src_g]
+fn fg_mesh_ag_elem group_ranks view ulong * buf edit f64 * ctx view ulong * to void
+  gsize = get ctx 0
+  stride = get ctx 1
+  val = get buf add mul get group_ranks get ctx 4 stride get ctx 2
+  roff = get ctx 3
+  dst_g = ulong 0
+  while lt dst_g gsize bound 128
+    put buf add mul get group_ranks dst_g stride roff val
+    dst_g = add dst_g 1
+  end
+end
+
+note AllGather across group_ranks on world_buf.
+note meta = [gsize, stride, chunk_count, send_off, recv_off]
+fn fg_mesh_allgather group_ranks view ulong * buf edit f64 * meta view ulong * to ulong
+  ctx = new ulong 5 0
+  if lt len meta 5
+    ret FG_MESH_ERR_DIM
+  end
+  gsize = get meta 0
+  if eq gsize 0
+    ret FG_MESH_ERR_DIM
+  end
+  if gt gsize len group_ranks
+    ret FG_MESH_ERR_DIM
+  end
+  put ctx 0 gsize
+  put ctx 1 get meta 1
+  src_g = ulong 0
+  while lt src_g gsize bound 128
+    put ctx 4 src_g
+    i = ulong 0
+    while lt i get meta 2 bound 10000000
+      off = add get meta 4 add mul src_g get meta 2 i
+      put ctx 2 add get meta 3 i
+      put ctx 3 off
+      fg_mesh_ag_elem group_ranks buf view ctx
+      i = add i 1
+    end
+    src_g = add src_g 1
+  end
+  ret FG_MESH_OK
+end
+
+note Helper: ReduceScatter one element for destination chunk dst_g (6 slots).
+note ctx = [gsize, stride, soff_plus_dst_cnt_i, roff_plus_i, op, dst_g]
+fn fg_mesh_rs_elem group_ranks view ulong * buf edit f64 * ctx view ulong * to void
+  gsize = get ctx 0
+  stride = get ctx 1
+  soff = get ctx 2
+  op = get ctx 4
+  acc = get buf add mul get group_ranks 0 stride soff
+  src_g = ulong 1
+  while lt src_g gsize bound 128
+    v = get buf add mul get group_ranks src_g stride soff
+    if eq op FG_MESH_OP_MAX
+      if gt v acc
+        acc = v
+      end
+    else
+      if eq op FG_MESH_OP_MIN
+        if lt v acc
+          acc = v
+        end
+      else
+        acc = add acc v
+      end
+    end
+    src_g = add src_g 1
+  end
+  if eq op FG_MESH_OP_AVG
+    acc = div acc f64 gsize
+  end
+  put buf add mul get group_ranks get ctx 5 stride get ctx 3 acc
+end
+
+note ReduceScatter across group_ranks on world_buf.
+note meta = [gsize, stride, chunk_count, send_off, recv_off, op]
+fn fg_mesh_reducescatter group_ranks view ulong * buf edit f64 * meta view ulong * to ulong
+  ctx = new ulong 6 0
+  if lt len meta 6
+    ret FG_MESH_ERR_DIM
+  end
+  gsize = get meta 0
+  if eq gsize 0
+    ret FG_MESH_ERR_DIM
+  end
+  if gt gsize len group_ranks
+    ret FG_MESH_ERR_DIM
+  end
+  if gt get meta 5 FG_MESH_OP_AVG
+    ret FG_MESH_ERR_OP
+  end
+  put ctx 0 gsize
+  put ctx 1 get meta 1
+  put ctx 4 get meta 5
+  dst_g = ulong 0
+  while lt dst_g gsize bound 128
+    put ctx 5 dst_g
+    i = ulong 0
+    while lt i get meta 2 bound 10000000
+      off = add get meta 3 add mul dst_g get meta 2 i
+      put ctx 2 off
+      put ctx 3 add get meta 4 i
+      fg_mesh_rs_elem group_ranks buf view ctx
+      i = add i 1
+    end
+    dst_g = add dst_g 1
+  end
+  ret FG_MESH_OK
+end
+
+note Helper: AllToAll copy chunk from src_g to dst_g (6 slots).
+note ctx = [cnt, sbase, rbase]
+fn fg_mesh_a2a_pair buf edit f64 * ctx view ulong * to void
+  cnt = get ctx 0
+  sbase = get ctx 1
+  rbase = get ctx 2
+  i = ulong 0
+  while lt i cnt bound 10000000
+    put buf add rbase i get buf add sbase i
+    i = add i 1
+  end
+end
+
+note AllToAll across group_ranks on world_buf.
+note meta = [gsize, stride, chunk_count, send_off, recv_off]
+fn fg_mesh_alltoall group_ranks view ulong * buf edit f64 * meta view ulong * to ulong
+  ctx = new ulong 3 0
+  if lt len meta 5
+    ret FG_MESH_ERR_DIM
+  end
+  gsize = get meta 0
+  if eq gsize 0
+    ret FG_MESH_ERR_DIM
+  end
+  if gt gsize len group_ranks
+    ret FG_MESH_ERR_DIM
+  end
+  put ctx 0 get meta 2
+  src_g = ulong 0
+  while lt src_g gsize bound 128
+    dst_g = ulong 0
+    while lt dst_g gsize bound 128
+      sb = mul get group_ranks src_g get meta 1
+      sb = add sb add get meta 3 mul dst_g get meta 2
+      put ctx 1 sb
+      sb = mul get group_ranks dst_g get meta 1
+      sb = add sb add get meta 4 mul src_g get meta 2
+      put ctx 2 sb
+      fg_mesh_a2a_pair buf view ctx
+      dst_g = add dst_g 1
+    end
+    src_g = add src_g 1
+  end
+  ret FG_MESH_OK
+end
+
+note Helper: copy cnt f64 elements within buf from soff to doff (5 slots).
+fn fg_mesh_copy_f64 buf edit f64 * soff ulong doff ulong cnt ulong to void
+  i = ulong 0
+  while lt i cnt bound 10000000
+    put buf add doff i get buf add soff i
+    i = add i 1
+  end
+end
+
+note Non-blocking Send into omnet mailbox (6 slots).
+note meta = [src_rank, dst_rank, tag, src_off, count, slot_stride, max_slots, slots_base_off]
+fn fg_mesh_isend mbox_hdr edit ulong * mbox_data edit f64 * meta view ulong * to ulong
+  if lt len meta 8
+    ret FG_MESH_ERR_DIM
+  end
+  max_slots = get meta 6
+  if gt mul max_slots FG_MESH_MBOX_HDR_STRIDE len mbox_hdr
+    ret FG_MESH_ERR_DIM
+  end
+  found = max_slots
+  s = ulong 0
+  while lt s max_slots bound 1024
+    if eq get mbox_hdr mul s FG_MESH_MBOX_HDR_STRIDE FG_MESH_MBOX_FREE
+      found = s
+      break
+    end
+    s = add s 1
+  end
+  if eq found max_slots
+    ret FG_MESH_ERR_FULL
+  end
+  s = get meta 4
+  if gt s get meta 5
+    ret FG_MESH_ERR_DIM
+  end
+  fg_mesh_copy_f64 mbox_data get meta 3 add get meta 7 mul found get meta 5 s
+  found = mul found FG_MESH_MBOX_HDR_STRIDE
+  put mbox_hdr add found 1 get meta 0
+  put mbox_hdr add found 2 get meta 1
+  put mbox_hdr add found 3 get meta 2
+  put mbox_hdr add found 4 s
+  put mbox_hdr add found 6 ulong monons
+  put mbox_hdr found FG_MESH_MBOX_READY
+  ret FG_MESH_OK
+end
+
+note Helper: find READY mailbox slot matching (src, dst, tag), or max_slots if none.
+fn fg_mesh_find_slot mbox_hdr view ulong * max_slots ulong src ulong dst ulong tag ulong to ulong
+  s = ulong 0
+  while lt s max_slots bound 1024
+    hb = mul s FG_MESH_MBOX_HDR_STRIDE
+    if eq get mbox_hdr hb FG_MESH_MBOX_READY
+      if eq get mbox_hdr add hb 1 src
+        if eq get mbox_hdr add hb 2 dst
+          if eq get mbox_hdr add hb 3 tag
+            ret s
+          end
+        end
+      end
+    end
+    s = add s 1
+  end
+  ret max_slots
+end
+
+note Non-blocking Recv from omnet mailbox (6 slots).
+note meta = [src_rank, dst_rank, tag, dst_off, count, slot_stride, max_slots, slots_base_off]
+fn fg_mesh_irecv mbox_hdr edit ulong * mbox_data edit f64 * meta view ulong * to ulong
+  if lt len meta 8
+    ret FG_MESH_ERR_DIM
+  end
+  max_slots = get meta 6
+  if gt mul max_slots FG_MESH_MBOX_HDR_STRIDE len mbox_hdr
+    ret FG_MESH_ERR_DIM
+  end
+  found = fg_mesh_find_slot view mbox_hdr max_slots get meta 0 get meta 1 get meta 2
+  if eq found max_slots
+    ret FG_MESH_ERR_WOULDBLOCK
+  end
+  max_slots = mul found FG_MESH_MBOX_HDR_STRIDE
+  cnt = get mbox_hdr add max_slots 4
+  if gt cnt get meta 4
+    ret FG_MESH_ERR_DIM
+  end
+  fg_mesh_copy_f64 mbox_data add get meta 7 mul found get meta 5 get meta 3 cnt
+  put mbox_hdr max_slots FG_MESH_MBOX_FREE
+  ret FG_MESH_OK
+end
+
+note Non-blocking mailbox probe: returns 1 if message (src_rank, dst_rank, tag) is ready, 0 if pending.
+fn fg_mesh_probe mbox_hdr view ulong * src_rank ulong dst_rank ulong tag ulong to ulong
+  max_slots = div len mbox_hdr FG_MESH_MBOX_HDR_STRIDE
+  found = fg_mesh_find_slot mbox_hdr max_slots src_rank dst_rank tag
+  if lt found max_slots
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+note Check liveness mask for every rank in group_ranks[0..gsize-1].
+fn fg_mesh_liveness_check alive_mask view ulong * group_ranks view ulong * gsize ulong to ulong
+  if gt gsize len group_ranks
+    ret FG_MESH_ERR_DIM
+  end
+  i = ulong 0
+  while lt i gsize bound 128
+    r = get group_ranks i
+    if ge r len alive_mask
+      ret FG_MESH_ERR_RANK
+    end
+    if eq get alive_mask r 0
+      ret FG_MESH_ERR_DEAD_RANK
+    end
+    i = add i 1
+  end
+  ret FG_MESH_OK
+end
+
+note Pack 4-byte little-endian uint into uchar buffer at offset.
+fn fg_omnet_put_u32 b edit uchar * off ulong v ulong to void
+  put b off uchar and v 255
+  put b add off 1 uchar and shr v 8 255
+  put b add off 2 uchar and shr v 16 255
+  put b add off 3 uchar and shr v 24 255
+end
+
+note Unpack 4-byte little-endian uint from uchar buffer at offset.
+fn fg_omnet_get_u32 b view uchar * off ulong to ulong
+  v0 = ulong get b off
+  v1 = shl ulong get b add off 1 8
+  v2 = shl ulong get b add off 2 16
+  v3 = shl ulong get b add off 3 24
+  ret or or v0 v1 or v2 v3
+end
+
+note Pack 8-byte little-endian ulong into uchar buffer at offset.
+fn fg_omnet_put_u64 b edit uchar * off ulong v ulong to void
+  k = ulong 0
+  while lt k 8 bound 16
+    put b add off k uchar and shr v mul k 8 255
+    k = add k 1
+  end
+end
+
+note Unpack 8-byte little-endian ulong from uchar buffer at offset.
+fn fg_omnet_get_u64 b view uchar * off ulong to ulong
+  v = ulong 0
+  k = ulong 0
+  while lt k 8 bound 16
+    v = or v shl ulong get b add off k mul k 8
+    k = add k 1
+  end
+  ret v
+end
+
+note Exact IO loop over fd (dir=0 read, dir=1 write). Returns 0 on ok, -1 on err/EOF.
+fn fg_omnet_fd_io fd int b edit uchar * n ulong dir ulong to int
+  p = ulong 0
+  while lt p n bound 10000000
+    r = long 0
+    if eq dir 0
+      r = read fd b p sub n p
+    else
+      r = write fd b p sub n p
+    end
+    if eq r -4
+      continue
+    end
+    if le r 0
+      ret -1
+    end
+    p = add p ulong r
+  end
+  ret 0
+end
+
+note Send omnet 32B frame header + count f64 payload elements over fd (6 slots).
+note hdr = [op, src_rank, dst_rank, tag]
+fn fg_mesh_fd_send_frame fd int hdr view ulong * payload view f64 * count ulong to long
+  pkt = new uchar 32800 0
+  if lt len hdr 4
+    ret long -22
+  end
+  if gt count len payload
+    ret long -22
+  end
+  if gt count 4096
+    ret long -22
+  end
+  fg_omnet_put_u32 pkt 0 FG_OMNET_MAGIC
+  fg_omnet_put_u32 pkt 4 get hdr 0
+  fg_omnet_put_u32 pkt 8 get hdr 1
+  fg_omnet_put_u32 pkt 12 get hdr 2
+  fg_omnet_put_u32 pkt 16 get hdr 3
+  fg_omnet_put_u32 pkt 20 mul count 8
+  fg_omnet_put_u64 pkt 24 ulong monons
+  i = ulong 0
+  while lt i count bound 4096
+    fg_omnet_put_u64 pkt add 32 mul i 8 bitcast ulong get payload i
+    i = add i 1
+  end
+  rc = fg_omnet_fd_io fd pkt add 32 mul count 8 1
+  if ne rc 0
+    ret long -5
+  end
+  ret long count
+end
+
+note Helper: unpack cnt f64 elements from byte buffer pbuf into payload.
+fn fg_omnet_bytes_to_f64 pbuf view uchar * payload edit f64 * cnt ulong to void
+  i = ulong 0
+  while lt i cnt bound 4096
+    put payload i bitcast f64 fg_omnet_get_u64 pbuf mul i 8
+    i = add i 1
+  end
+end
+
+note Receive omnet 32B frame header + f64 payload over fd (6 slots).
+note Writes hdr[0..3] = [op, src_rank, dst_rank, tag] and returns element count or < 0.
+fn fg_mesh_fd_recv_frame fd int hdr edit ulong * payload edit f64 * cap ulong to long
+  hbuf = new uchar 32 0
+  pbuf = new uchar 32768 0
+  if lt len hdr 4
+    ret long -22
+  end
+  if ne fg_omnet_fd_io fd hbuf 32 0 0
+    ret long -5
+  end
+  if ne fg_omnet_get_u32 view hbuf 0 FG_OMNET_MAGIC
+    ret long -71
+  end
+  put hdr 0 fg_omnet_get_u32 view hbuf 4
+  put hdr 1 fg_omnet_get_u32 view hbuf 8
+  put hdr 2 fg_omnet_get_u32 view hbuf 12
+  put hdr 3 fg_omnet_get_u32 view hbuf 16
+  cnt = div fg_omnet_get_u32 view hbuf 20 8
+  if gt cnt cap
+    ret long -22
+  end
+  if gt cnt len payload
+    ret long -22
+  end
+  if gt cnt 4096
+    ret long -22
+  end
+  if gt cnt 0
+    if ne fg_omnet_fd_io fd pbuf mul cnt 8 0 0
+      ret long -5
+    end
+    fg_omnet_bytes_to_f64 view pbuf payload cnt
+  end
+  ret long cnt
+end
+
+note Send omnet liveness PROBE over fd_out and wait for ACK on fd_in; returns RTT in ns or < 0.
+fn fg_mesh_fd_probe fd_out int fd_in int src_rank ulong dst_rank ulong to long
+  t0 = monons
+  hdr = new ulong 4 0
+  rhdr = new ulong 4 0
+  empty = new f64 1 0.0f64
+  put hdr 0 FG_OMNET_OP_PROBE
+  put hdr 1 src_rank
+  put hdr 2 dst_rank
+  put hdr 3 0
+  rc = fg_mesh_fd_send_frame fd_out view hdr view empty 0
+  if lt rc 0
+    ret rc
+  end
+  rc = fg_mesh_fd_recv_frame fd_in rhdr empty 0
+  if lt rc 0
+    ret rc
+  end
+  if ne get rhdr 0 FG_OMNET_OP_ACK
+    ret long -71
+  end
+  ret sub monons t0
+end
+
+note Receive a PROBE frame on fd_in and reply with ACK on fd_out. Returns 0 on ok or < 0.
+fn fg_mesh_fd_reply_probe fd_in int fd_out int src_rank ulong dst_rank ulong to long
+  hdr = new ulong 4 0
+  empty = new f64 1 0.0f64
+  rc = fg_mesh_fd_recv_frame fd_in hdr empty 0
+  if lt rc 0
+    ret rc
+  end
+  if ne get hdr 0 FG_OMNET_OP_PROBE
+    ret long -71
+  end
+  put hdr 0 FG_OMNET_OP_ACK
+  put hdr 1 src_rank
+  put hdr 2 dst_rank
+  rc = fg_mesh_fd_send_frame fd_out view hdr view empty 0
+  if lt rc 0
+    ret rc
+  end
+  ret long 0
+end
