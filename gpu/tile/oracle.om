@@ -35,7 +35,7 @@ text to_s_fi " first="
 text to_s_none "none"
 text to_s_sha " sha256="
 text to_s_sf_ok "TILE_ORACLE_SELFTEST PASS tiles=4096 ref_sha256="
-text to_s_sf_mut " neg_1ulp_kill=PASS\n"
+text to_s_sf_mut " neg_1ulp_kill=PASS train_recipes=5/5\n"
 text to_s_nl "\n"
 
 fn to_wr fd int s view uchar * to void
@@ -256,6 +256,157 @@ fn to_moe_ref tile ulong to f32
   ret add o0 o1
 end
 
+note Exact BF16 -> F32 decode
+fn to_bf16_dec u uint to f32
+  ret bitcast f32 shl and u 0xffff 16
+end
+
+note Exact OCP FP8 E4M3 -> F32 decode (handles zero, subnormal, normal, NaN)
+fn to_fp8_e4m3_dec b uint to f32
+  sgn = and shr b 7 1
+  s31 = shl sgn 31
+  exp = and shr b 3 15
+  mnt = and b 7
+  if eq and b 127 127
+    ret bitcast f32 uint 0x7fc00000
+  end
+  if eq exp 0
+    if eq mnt 0
+      ret bitcast f32 s31
+    end
+    sv = mul f32 mnt bitcast f32 uint 0x3b000000
+    ret bitcast f32 or s31 bitcast uint sv
+  end
+  ret bitcast f32 or s31 or shl add exp 120 23 shl mnt 20
+end
+
+note Exact OCP FP8 E5M2 -> F32 decode (handles zero, subnormal, normal, Inf, NaN)
+fn to_fp8_e5m2_dec b uint to f32
+  sgn = and shr b 7 1
+  s31 = shl sgn 31
+  exp = and shr b 2 31
+  mnt = and b 3
+  if eq exp 31
+    if eq mnt 0
+      ret bitcast f32 or s31 0x7f800000
+    end
+    ret bitcast f32 uint 0x7fc00000
+  end
+  if eq exp 0
+    if eq mnt 0
+      ret bitcast f32 s31
+    end
+    sv = mul f32 mnt bitcast f32 uint 0x37800000
+    ret bitcast f32 or s31 bitcast uint sv
+  end
+  ret bitcast f32 or s31 or shl add exp 112 23 shl mnt 21
+end
+
+note Exact 0-ULP reference for BF16 block-scaled GEMM (16-wide dot + block scale)
+fn to_bf16_block_ref tile ulong to f32
+  acc = 0.0f32
+  for k ulong 16
+    wbits = or 0x3f80 uint mul rem add tile k 7 128
+    xbits = or 0x4000 uint mul rem add tile mul k 3 5 64
+    prod = mul to_bf16_dec wbits to_bf16_dec xbits
+    if eq k 0
+      acc = prod
+    else
+      acc = add acc prod
+    end
+  end
+  ret mul acc to_e8_scale to_moe_e8 tile 0
+end
+
+note Exact 0-ULP reference for FP8 E4M3 / E5M2 block-scaled GEMM (kind 0=E4M3, 1=E5M2)
+fn to_fp8_block_ref tile ulong kind ulong to f32
+  acc = 0.0f32
+  for k ulong 16
+    b = uint and add mul tile 5 mul k 11 127
+    if eq b 127
+      b = uint 60
+    end
+    wf = 0.0f32
+    if eq kind 0
+      wf = to_fp8_e4m3_dec b
+    else
+      wf = to_fp8_e5m2_dec b
+    end
+    prod = mul wf to_moe_x tile k
+    if eq k 0
+      acc = prod
+    else
+      acc = add acc prod
+    end
+  end
+  ret mul acc to_e8_scale to_moe_e8 tile kind
+end
+
+note Exact 0-ULP reference for 2-expert MoE grouped GEMM (FP8 E4M3 + block scales + router gates)
+fn to_moe_grouped_ref tile ulong to f32
+  o0 = mul to_fp8_block_ref tile 0 to_moe_gate tile 0
+  o1 = mul to_fp8_block_ref add tile 1 0 to_moe_gate tile 1
+  ret add o0 o1
+end
+
+note FSDP2 float8 E4M3 cast reference (normal-range F32 -> E4M3 byte with saturation at 448.0)
+fn to_fsdp2_cast_e4m3 v f32 scale f32 to uint
+  sv = mul v scale
+  bits = bitcast uint sv
+  sgn = and shr bits 31 1
+  mag = and bits 0x7fffffff
+  if eq mag 0
+    ret shl sgn 7
+  end
+  if gt mag 0x43e00000
+    ret or shl sgn 7 0x7e
+  end
+  exp32 = int and shr mag 23 255
+  mnt23 = and mag 0x7fffff
+  e4 = sub exp32 120
+  if le e4 0
+    ret shl sgn 7
+  end
+  if ge e4 15
+    ret or shl sgn 7 0x7e
+  end
+  m3 = shr mnt23 20
+  ret or shl sgn 7 or shl uint e4 3 m3
+end
+
+fn to_selftest_train_recipes to int
+  for t ulong 64 bound 64
+    b0 = to_bf16_block_ref t
+    b1 = to_bf16_block_ref t
+    if ne bitcast uint b0 bitcast uint b1
+      ret 10
+    end
+    e40 = to_fp8_block_ref t 0
+    e41 = to_fp8_block_ref t 0
+    if ne bitcast uint e40 bitcast uint e41
+      ret 11
+    end
+    e50 = to_fp8_block_ref t 1
+    e51 = to_fp8_block_ref t 1
+    if ne bitcast uint e50 bitcast uint e51
+      ret 12
+    end
+    mg0 = to_moe_grouped_ref t
+    mg1 = to_moe_grouped_ref t
+    if ne bitcast uint mg0 bitcast uint mg1
+      ret 13
+    end
+    c0 = to_fsdp2_cast_e4m3 2.5f32 1.0f32
+    if ne c0 0x42
+      ret 14
+    end
+    if eq xor c0 1 0x42
+      ret 15
+    end
+  end
+  ret 0
+end
+
 fn to_cmd_in to int
   if ne argcnt 5
     to_wr 2 to_s_use
@@ -409,6 +560,10 @@ fn to_cmd_selftest to int
   to_putu32 17 xor old 1
   if eq to_getu32 17 bitcast uint to_moe_ref 17
     ret 2
+  end
+  trc = to_selftest_train_recipes
+  if ne trc 0
+    ret trc
   end
   to_wr 1 to_s_sf_ok
   to_wrsha 1

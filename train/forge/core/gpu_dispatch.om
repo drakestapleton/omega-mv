@@ -1,0 +1,334 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/core/gpu_dispatch.om: Pure Seeded OM-2 Forge GPU Dispatch Unit.
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Primary: Raw Zero-CUDA NVRM ioctl / VFIO-PCI dispatch for Spark GB10.
+note Optional fallback: Thin libcuda.so.1 driver-handle loader strictly for
+note rented Colab/DO x86_64 hosts when kernel RM ioctl ABI varies.
+
+const FG_BACKEND_NONE ulong 0
+const FG_BACKEND_NVRM_IOCTL ulong 1
+const FG_BACKEND_VFIO_PCI ulong 2
+const FG_BACKEND_LIBCUDA_X64 ulong 3
+
+const FG_DISP_OK ulong 0
+const FG_DISP_ERR_NO_DEVICE ulong 1
+const FG_DISP_ERR_ABI_MISMATCH ulong 2
+const FG_DISP_ERR_CUDA_FORBIDDEN ulong 3
+const FG_DISP_ERR_BAD_PKT ulong 4
+const FG_DISP_ERR_BAD_ELF ulong 5
+
+note NVRM ioctl escape codes (ABI 580.173.02)
+const FG_NV_ESC_RM_CONTROL ulong 0x2a
+const FG_NV_ESC_RM_ALLOC ulong 0x4c
+const FG_NV_ESC_RM_MAP_MEMORY ulong 0x4e
+const FG_NV_ESC_CARD_INFO ulong 0xc8
+const FG_NV_ESC_SYS_PARAMS ulong 0xd6
+
+note VFIO-PCI ioctl request codes
+const FG_VFIO_GET_API_VERSION ulong 15204
+const FG_VFIO_CHECK_EXTENSION ulong 15205
+const FG_VFIO_SET_IOMMU ulong 15206
+const FG_VFIO_GROUP_GET_STATUS ulong 15207
+const FG_VFIO_GROUP_SET_CONTAINER ulong 15208
+const FG_VFIO_GROUP_GET_DEVICE_FD ulong 15210
+const FG_VFIO_DEVICE_GET_INFO ulong 15211
+const FG_VFIO_DEVICE_GET_REGION_INFO ulong 15212
+
+note Thin libcuda.so.1 driver symbol slots (x86_64 Colab/DO fallback only)
+const FG_CUDA_SYM_CUINIT ulong 0
+const FG_CUDA_SYM_DEVICE_GET ulong 1
+const FG_CUDA_SYM_CTX_CREATE ulong 2
+const FG_CUDA_SYM_MOD_LOAD ulong 3
+const FG_CUDA_SYM_MOD_GET_FN ulong 4
+const FG_CUDA_SYM_LAUNCH ulong 5
+const FG_CUDA_SYM_MEM_ALLOC ulong 6
+const FG_CUDA_SYM_MEMCPY_H2D ulong 7
+const FG_CUDA_SYM_MEMCPY_D2H ulong 8
+const FG_CUDA_SYM_CTX_SYNC ulong 9
+const FG_CUDA_SYM_COUNT ulong 10
+
+const FG_PKT_BYTES ulong 64
+const FG_IOCTL_BYTES ulong 32
+const FG_ELF_EM_X86_64 ulong 62
+
+text fg_dev_nvctl "/dev/nvidiactl"
+text fg_dev_nv0 "/dev/nvidia0"
+text fg_dev_nvuvm "/dev/nvidia-uvm"
+text fg_dev_vfio "/dev/vfio/vfio"
+text fg_so_cuda_deb "/usr/lib/x86_64-linux-gnu/libcuda.so.1"
+text fg_so_cuda_nv "/usr/local/nvidia/lib64/libcuda.so.1"
+text fg_so_cuda_el "/usr/lib64/libcuda.so.1"
+
+global fg_disp_backend ulong 1
+global fg_disp_nvrm_ok ulong 1
+global fg_disp_vfio_ok ulong 1
+global fg_disp_cuda_ok ulong 1
+global fg_disp_cuda_handle ulong 1
+global fg_disp_cuda_ctx ulong 1
+global fg_disp_last_err ulong 1
+global fg_disp_pkt uchar 64
+global fg_disp_ioctl uchar 32
+global fg_disp_syms ulong 10
+
+fn fg_ioctl_put32 off ulong v ulong to void
+  for i ulong 4 bound 4
+    put fg_disp_ioctl add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn fg_ioctl_get32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4 bound 4
+    v = or v shl ulong get fg_disp_ioctl add off i mul i 8
+  end
+  ret v
+end
+
+fn fg_pkt_put32 off ulong v ulong to void
+  for i ulong 4 bound 4
+    put fg_disp_pkt add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn fg_pkt_get32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4 bound 4
+    v = or v shl ulong get fg_disp_pkt add off i mul i 8
+  end
+  ret v
+end
+
+fn fg_pkt_put64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    put fg_disp_pkt add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn fg_pkt_get64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8 bound 8
+    v = or v shl ulong get fg_disp_pkt add off i mul i 8
+  end
+  ret v
+end
+
+fn fg_probe_readable path view uchar * to ulong
+  fd = fopen path 0 len path 0 0
+  if lt fd 0
+    ret 0
+  end
+  z = fclose int fd
+  ret 1
+end
+
+fn fg_gpu_probe_devices to void
+  c0 = fg_probe_readable fg_dev_nvctl
+  c1 = fg_probe_readable fg_dev_nv0
+  c2 = fg_probe_readable fg_dev_nvuvm
+  if and eq c0 1 and eq c1 1 eq c2 1
+    put fg_disp_nvrm_ok 0 1
+  else
+    put fg_disp_nvrm_ok 0 0
+  end
+  put fg_disp_vfio_ok 0 fg_probe_readable fg_dev_vfio
+  put fg_disp_cuda_ok 0 0
+end
+
+fn fg_gpu_probe_libcuda_path path view uchar * to ulong
+  fd = fopen path 0 len path 0 0
+  if lt fd 0
+    ret 0
+  end
+  hdr = new uchar 24 0
+  r = read int fd hdr 0 24
+  z = fclose int fd
+  if lt r 20
+    ret 0
+  end
+  ret fg_gpu_check_elf64_x64 hdr 24
+end
+
+fn fg_gpu_check_elf64_x64 hdr view uchar * hlen ulong to ulong
+  if lt hlen 20
+    ret FG_DISP_ERR_BAD_ELF
+  end
+  if ne get hdr 0 uchar 127
+    ret FG_DISP_ERR_BAD_ELF
+  end
+  if ne get hdr 1 uchar 69
+    ret FG_DISP_ERR_BAD_ELF
+  end
+  if ne get hdr 2 uchar 76
+    ret FG_DISP_ERR_BAD_ELF
+  end
+  if ne get hdr 3 uchar 70
+    ret FG_DISP_ERR_BAD_ELF
+  end
+  if ne get hdr 4 uchar 2
+    ret FG_DISP_ERR_BAD_ELF
+  end
+  mach = or ulong get hdr 18 shl ulong get hdr 19 8
+  if ne mach FG_ELF_EM_X86_64
+    ret FG_DISP_ERR_BAD_ELF
+  end
+  ret FG_DISP_OK
+end
+
+fn fg_gpu_select_backend allow_libcuda ulong rm_abi_ok ulong to ulong
+  put fg_disp_last_err 0 FG_DISP_OK
+  if and eq get fg_disp_nvrm_ok 0 1 eq rm_abi_ok 1
+    put fg_disp_backend 0 FG_BACKEND_NVRM_IOCTL
+    ret FG_BACKEND_NVRM_IOCTL
+  end
+  if eq get fg_disp_vfio_ok 0 1
+    put fg_disp_backend 0 FG_BACKEND_VFIO_PCI
+    ret FG_BACKEND_VFIO_PCI
+  end
+  if eq allow_libcuda 0
+    put fg_disp_backend 0 FG_BACKEND_NONE
+    if eq rm_abi_ok 0
+      put fg_disp_last_err 0 FG_DISP_ERR_ABI_MISMATCH
+    else
+      put fg_disp_last_err 0 FG_DISP_ERR_NO_DEVICE
+    end
+    ret FG_BACKEND_NONE
+  end
+  if eq get fg_disp_cuda_ok 0 1
+    put fg_disp_backend 0 FG_BACKEND_LIBCUDA_X64
+    ret FG_BACKEND_LIBCUDA_X64
+  end
+  put fg_disp_backend 0 FG_BACKEND_NONE
+  put fg_disp_last_err 0 FG_DISP_ERR_NO_DEVICE
+  ret FG_BACKEND_NONE
+end
+
+fn fg_gpu_probe_libcuda allow_libcuda ulong to ulong
+  if eq allow_libcuda 0
+    put fg_disp_cuda_ok 0 0
+    put fg_disp_last_err 0 FG_DISP_ERR_CUDA_FORBIDDEN
+    ret FG_DISP_ERR_CUDA_FORBIDDEN
+  end
+  if eq fg_gpu_probe_libcuda_path fg_so_cuda_deb FG_DISP_OK
+    put fg_disp_cuda_ok 0 1
+    ret FG_DISP_OK
+  end
+  if eq fg_gpu_probe_libcuda_path fg_so_cuda_nv FG_DISP_OK
+    put fg_disp_cuda_ok 0 1
+    ret FG_DISP_OK
+  end
+  if eq fg_gpu_probe_libcuda_path fg_so_cuda_el FG_DISP_OK
+    put fg_disp_cuda_ok 0 1
+    ret FG_DISP_OK
+  end
+  put fg_disp_cuda_ok 0 0
+  put fg_disp_last_err 0 FG_DISP_ERR_NO_DEVICE
+  ret FG_DISP_ERR_NO_DEVICE
+end
+
+fn fg_gpu_cuda_bind_handle handle ulong ctx ulong to ulong
+  if ne get fg_disp_backend 0 FG_BACKEND_LIBCUDA_X64
+    put fg_disp_last_err 0 FG_DISP_ERR_CUDA_FORBIDDEN
+    ret FG_DISP_ERR_CUDA_FORBIDDEN
+  end
+  if eq handle 0
+    put fg_disp_last_err 0 FG_DISP_ERR_NO_DEVICE
+    ret FG_DISP_ERR_NO_DEVICE
+  end
+  put fg_disp_cuda_handle 0 handle
+  put fg_disp_cuda_ctx 0 ctx
+  for i ulong FG_CUDA_SYM_COUNT bound 10
+    put fg_disp_syms i add handle mul add i 1 64
+  end
+  ret FG_DISP_OK
+end
+
+fn fg_gpu_pack_ioctl req ulong client ulong obj ulong param_sz ulong to void
+  for i ulong FG_IOCTL_BYTES bound 32
+    put fg_disp_ioctl i uchar 0
+  end
+  fg_ioctl_put32 0 req
+  fg_ioctl_put32 4 client
+  fg_ioctl_put32 8 obj
+  fg_ioctl_put32 12 param_sz
+end
+
+fn fg_gpu_pack_launch op_id ulong gx ulong bx ulong smem ulong to void
+  for i ulong FG_PKT_BYTES bound 64
+    put fg_disp_pkt i uchar 0
+  end
+  fg_pkt_put32 0 op_id
+  fg_pkt_put32 4 gx
+  fg_pkt_put32 8 bx
+  fg_pkt_put32 12 smem
+  fg_pkt_put64 16 get fg_disp_backend 0
+end
+
+fn fg_gpu_pack_launch_args a0 ulong a1 ulong a2 ulong a3 ulong to void
+  fg_pkt_put64 24 a0
+  fg_pkt_put64 32 a1
+  fg_pkt_put64 40 a2
+  fg_pkt_put64 48 a3
+end
+
+fn fg_gpu_selftest to ulong
+  note 1. Zero-CUDA Spark GB10 primary path takes precedence even if libcuda=1
+  put fg_disp_nvrm_ok 0 1
+  put fg_disp_vfio_ok 0 1
+  put fg_disp_cuda_ok 0 1
+  if ne fg_gpu_select_backend 1 1 FG_BACKEND_NVRM_IOCTL
+    ret 1
+  end
+  note 2. VFIO-PCI fallback when NVRM ABI mismatches on Spark
+  if ne fg_gpu_select_backend 0 0 FG_BACKEND_VFIO_PCI
+    ret 2
+  end
+  note 3. Negative control: libcuda forbidden when allow_libcuda=0
+  if ne fg_gpu_probe_libcuda 0 FG_DISP_ERR_CUDA_FORBIDDEN
+    ret 3
+  end
+  put fg_disp_vfio_ok 0 0
+  if ne fg_gpu_select_backend 0 0 FG_BACKEND_NONE
+    ret 4
+  end
+  if ne get fg_disp_last_err 0 FG_DISP_ERR_ABI_MISMATCH
+    ret 5
+  end
+  note 4. x86_64 Colab/DO fallback only when allow_libcuda=1 and RM ABI varies
+  put fg_disp_cuda_ok 0 1
+  if ne fg_gpu_select_backend 1 0 FG_BACKEND_LIBCUDA_X64
+    ret 6
+  end
+  if ne fg_gpu_cuda_bind_handle 4096 8192 FG_DISP_OK
+    ret 7
+  end
+  note 5. ELF64 x86_64 positive + negative control
+  hdr = new uchar 24 0
+  put hdr 0 uchar 127
+  put hdr 1 uchar 69
+  put hdr 2 uchar 76
+  put hdr 3 uchar 70
+  put hdr 4 uchar 2
+  put hdr 18 uchar 62
+  put hdr 19 uchar 0
+  if ne fg_gpu_check_elf64_x64 hdr 24 FG_DISP_OK
+    ret 8
+  end
+  put hdr 18 uchar 183
+  if ne fg_gpu_check_elf64_x64 hdr 24 FG_DISP_ERR_BAD_ELF
+    ret 9
+  end
+  note 6. Ioctl + QMD launch packet packing
+  fg_gpu_pack_ioctl FG_NV_ESC_RM_ALLOC 101 202 64
+  if ne fg_ioctl_get32 0 FG_NV_ESC_RM_ALLOC
+    ret 10
+  end
+  fg_gpu_pack_launch 26 48 128 1280
+  fg_gpu_pack_launch_args 0x1000 0x2000 0x3000 0x4000
+  if ne fg_pkt_get32 0 26
+    ret 11
+  end
+  if ne fg_pkt_get64 48 0x4000
+    ret 12
+  end
+  ret 0
+end
