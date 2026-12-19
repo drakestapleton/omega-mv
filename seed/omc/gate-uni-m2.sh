@@ -231,7 +231,9 @@ check_sem_id_line() {
 
 # 1a. Verify canonical 20-column schema on seed/ng/target/chips.tsv
 HDR_OK=$(awk -F '\t' '
-  NR == 1 {
+  /^[[:space:]]*$/ || /^#/ { next }
+  !seen_hdr {
+    seen_hdr = 1
     if (NF != 20) { print "BAD_HDR_NF=" NF; exit 1 }
     if ($15 != "l0i_kb" || $16 != "l1i_kb" || $17 != "insn_b" || $18 != "max_cryst_b" || $19 != "max_barriers" || $20 != "notes") {
       print "BAD_HDR_COLS=" $15 "," $16 "," $17 "," $18 "," $19 "," $20
@@ -239,7 +241,6 @@ HDR_OK=$(awk -F '\t' '
     }
     next
   }
-  /^[[:space:]]*$/ || /^#/ { next }
   {
     if (NF != 20) { print "BAD_ROW_NF=" NR ":" NF; exit 1 }
     rows++
@@ -249,6 +250,7 @@ HDR_OK=$(awk -F '\t' '
     }
   }
   END {
+    if (!seen_hdr) { print "NO_HDR"; exit 1 }
     if (rows < 20) { print "TOO_FEW_ROWS=" rows; exit 1 }
     if (sm121_l2 != "24576") { print "BAD_SM121_L2=" sm121_l2; exit 1 }
     if (sm121_cryst != "4096") { print "BAD_SM121_CRYST=" sm121_cryst; exit 1 }
@@ -269,7 +271,7 @@ grep -q 'NG-CHIPS-TSV-GATE PASS' "$TMP/p1b.out" \
 pass "1b seed/ng/target/gate_chips_tsv.om PASS (20-col + 15-col legacy + negative controls)"
 
 # 1c. Direct legacy 15-col TSV compatibility & bad-column refusal through $OMC
-awk -F '\t' 'BEGIN{OFS="\t"} { print $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$20 }' \
+awk -F '\t' 'BEGIN{OFS="\t"} /^[[:space:]]*$/ || /^#/ { next } { print $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$20 }' \
   seed/ng/target/chips.tsv > "$TMP/legacy15.tsv"
 printf 'tile\nop mxfp4_gemv\n' | "$OMC" --chips "$TMP/legacy15.tsv" --chip sm121 --cert "$TMP/p1c.om3c" \
   > "$TMP/p1c.out" 2>"$TMP/p1c.err" \
@@ -277,7 +279,7 @@ printf 'tile\nop mxfp4_gemv\n' | "$OMC" --chips "$TMP/legacy15.tsv" --chip sm121
 [ "$(file_size "$TMP/p1c.om3c")" -eq 96 ] \
   || fail "1c legacy 15-col TSV did not produce 96B OM3C01 cert"
 
-awk -F '\t' 'BEGIN{OFS="\t"} NR<=2 { print $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17 }' \
+awk -F '\t' 'BEGIN{OFS="\t"} /^[[:space:]]*$/ || /^#/ { next } { n++; if (n <= 2) print $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17 }' \
   seed/ng/target/chips.tsv > "$TMP/bad17.tsv"
 neg_rc=0
 printf 'tile\nop mxfp4_gemv\n' | "$OMC" --chips "$TMP/bad17.tsv" --chip sm121 \
