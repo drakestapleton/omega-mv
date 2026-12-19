@@ -1,0 +1,1254 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/core/hooks_neuro.om: Pure Seeded OM-2 Neuro-Interpretability Hooks,
+note ActivationStore (.omg + .npz), Frozen-Core Specialist Cache (OLLMFH01), and Turing MDL Scorer.
+note Library unit (no om2 header, no fn main; prefix fg_ / FG_).
+note Composes after: train/forge/core/model_dense.om and train/forge/formats/npy_npz.om.
+note All functions use <= 6 param slots and <= 16 registers.
+
+const FG_NEURO_OK ulong 0
+const FG_NEURO_ERR_ARG ulong 1
+const FG_NEURO_ERR_TRUNC ulong 60
+const FG_NEURO_ERR_TAMPER ulong 61
+const FG_NEURO_ERR_MISMATCH ulong 62
+const FG_NEURO_ERR_TP_UNGATHERED ulong 63
+const FG_NEURO_ERR_CAP ulong 64
+
+const FG_HOOK_XIN ulong 0
+const FG_HOOK_XA ulong 1
+const FG_HOOK_Q_NORM ulong 2
+const FG_HOOK_K_NORM ulong 3
+const FG_HOOK_V ulong 4
+const FG_HOOK_ATTN_WEIGHTS ulong 5
+const FG_HOOK_ATTN_OUT ulong 6
+const FG_HOOK_MLP_H1 ulong 7
+const FG_HOOK_XOUT ulong 8
+const FG_HOOK_HF ulong 9
+
+const FG_NEURO_META_STRIDE ulong 8
+const FG_NEURO_META_PASS ulong 0
+const FG_NEURO_META_LAYER ulong 1
+const FG_NEURO_META_KIND ulong 2
+const FG_NEURO_META_ROWS ulong 3
+const FG_NEURO_META_COLS ulong 4
+const FG_NEURO_META_OFF ulong 5
+const FG_NEURO_META_LEN ulong 6
+const FG_NEURO_META_HEAD ulong 7
+
+const FG_NEURO_OMG_MAGIC ulong 5066642473493743430
+const FG_FH_MAGIC ulong 3544412373522336847
+const FG_FH_HDR_LEN ulong 48
+const FG_FH_MASK_BIT ulong 65536
+const FG_NEURO_NPZ_MAX_ELEMS ulong 65536
+const FG_NEURO_LN2 f64 0.6931471803691238
+const FG_NEURO_TURING_MAX_K ulong 64
+
+global fg_ns_data f64 *
+global fg_ns_data_len ulong 1
+global fg_ns_meta ulong *
+global fg_ns_count ulong 1
+global fg_ns_bytes uchar *
+global fg_ns_bytes_len ulong 1
+global fg_ns_hooks ulong 64
+global fg_ns_nhooks ulong 1
+global fg_ns_targets ulong *
+global fg_ns_fcache_w ulong 1
+global fg_ns_fcache_pos ulong 1
+global fg_ns_fcache_flay ulong 1
+global fg_ns_fcache_win_idx ulong 1
+
+fn fg_ns_ensure_data need ulong to void
+  cur = len fg_ns_data
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_ns_data nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_ns_ensure_meta need ulong to void
+  cur = len fg_ns_meta
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 256
+    nc = ulong 256
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_ns_meta nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_ns_ensure_bytes need ulong to void
+  cur = len fg_ns_bytes
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 4096
+    nc = ulong 4096
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_ns_bytes nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_ns_ensure_targets need ulong to void
+  cur = len fg_ns_targets
+  if le need cur
+    ret
+  end
+  nc = mul cur 2
+  if lt nc 256
+    nc = ulong 256
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge fg_ns_targets nc
+  if lt r 0
+    trap 11
+  end
+end
+
+fn fg_ns_put_bytes_u64 off ulong v ulong to void
+  for b ulong 8
+    put fg_ns_bytes add off b uchar and shr v mul b 8 255
+  end
+end
+
+fn fg_ns_get_bytes_u64 off ulong to ulong
+  v = ulong 0
+  for b ulong 8
+    v = or v shl ulong get fg_ns_bytes add off b mul b 8
+  end
+  ret v
+end
+
+fn fg_ns_get_u64_le src view uchar * off ulong to ulong
+  v = ulong 0
+  for b ulong 8
+    v = or v shl ulong get src add off b mul b 8
+  end
+  ret v
+end
+
+note ---- 1. TP-Gather-Aware Hook Validation & ActivationStore ----
+
+fn fg_neuro_check_tp_hook hook_kind ulong tp_size ulong tp_gathered ulong to ulong
+  is_qk = ulong 0
+  if eq hook_kind FG_HOOK_Q_NORM
+    is_qk = ulong 1
+  end
+  if eq hook_kind FG_HOOK_K_NORM
+    is_qk = ulong 1
+  end
+  if ne is_qk 0
+    if gt tp_size 1
+      if eq tp_gathered 0
+        ret FG_NEURO_ERR_TP_UNGATHERED
+      end
+    end
+  end
+  ret FG_NEURO_OK
+end
+
+fn fg_neuro_store_reset to void
+  put fg_ns_data_len 0 0
+  put fg_ns_count 0 0
+end
+
+fn fg_neuro_store_count to ulong
+  ret get fg_ns_count 0
+end
+
+fn fg_neuro_store_data_len to ulong
+  ret get fg_ns_data_len 0
+end
+
+fn fg_neuro_store_get_meta idx ulong fld ulong to ulong
+  if ge idx get fg_ns_count 0
+    trap 3
+  end
+  if ge fld FG_NEURO_META_STRIDE
+    trap 3
+  end
+  ret get fg_ns_meta add mul idx FG_NEURO_META_STRIDE fld
+end
+
+fn fg_neuro_store_read_val idx ulong elem_i ulong to f64
+  if ge idx get fg_ns_count 0
+    trap 3
+  end
+  base = mul idx FG_NEURO_META_STRIDE
+  off = get fg_ns_meta add base FG_NEURO_META_OFF
+  n = get fg_ns_meta add base FG_NEURO_META_LEN
+  if ge elem_i n
+    trap 3
+  end
+  ret get fg_ns_data add off elem_i
+end
+
+fn fg_neuro_write_store_meta cur_c ulong cur_d ulong n ulong hmeta view ulong * to void
+  mb = mul cur_c FG_NEURO_META_STRIDE
+  put fg_ns_meta add mb FG_NEURO_META_PASS get hmeta 0
+  put fg_ns_meta add mb FG_NEURO_META_LAYER get hmeta 1
+  put fg_ns_meta add mb FG_NEURO_META_KIND get hmeta 2
+  put fg_ns_meta add mb FG_NEURO_META_ROWS get hmeta 3
+  put fg_ns_meta add mb FG_NEURO_META_COLS get hmeta 4
+  put fg_ns_meta add mb FG_NEURO_META_OFF cur_d
+  put fg_ns_meta add mb FG_NEURO_META_LEN n
+  put fg_ns_meta add mb FG_NEURO_META_HEAD get hmeta 7
+end
+
+note Capture a slice from buf[off .. off + rows*cols) into ActivationStore (5 slots).
+note hmeta[0..7] = [pass_idx, layer_idx, kind, rows, cols, tp_size, tp_gathered, head_or_flags].
+fn fg_neuro_capture_slice buf view f64 * off ulong hmeta view ulong * to ulong
+  if lt len hmeta FG_NEURO_META_STRIDE
+    ret FG_NEURO_ERR_ARG
+  end
+  rc = fg_neuro_check_tp_hook get hmeta 2 get hmeta 5 get hmeta 6
+  if ne rc FG_NEURO_OK
+    ret rc
+  end
+  n = mul get hmeta 3 get hmeta 4
+  if eq n 0
+    ret FG_NEURO_ERR_ARG
+  end
+  if gt add off n len buf
+    ret FG_NEURO_ERR_ARG
+  end
+  cur_d = get fg_ns_data_len 0
+  cur_c = get fg_ns_count 0
+  fg_ns_ensure_data add cur_d n
+  fg_ns_ensure_meta mul add cur_c 1 FG_NEURO_META_STRIDE
+  i = ulong 0
+  while lt i n bound 10000000
+    put fg_ns_data add cur_d i get buf add off i
+    i = add i 1
+  end
+  fg_neuro_write_store_meta cur_c cur_d n hmeta
+  put fg_ns_data_len 0 add cur_d n
+  put fg_ns_count 0 add cur_c 1
+  ret FG_NEURO_OK
+end
+
+note Resolve slice offset & shape for a hook kind; input res[0..1]=[kind, hidx], output res[0..2]=[off, rows, cols] (6 slots).
+fn fg_neuro_hook_geom cfg view ulong * po view ulong * res edit ulong * to ulong
+  kind = get res 0
+  hidx = get res 1
+  t_len = get cfg FG_MD_SEQ_LEN
+  d = get cfg FG_MD_D_MODEL
+  nh = get cfg FG_MD_N_HEADS
+  if eq kind FG_HOOK_XIN
+    put res 0 get po 11
+    put res 1 t_len
+    put res 2 d
+    ret FG_NEURO_OK
+  end
+  if eq kind FG_HOOK_XA
+    put res 0 get po 0
+    put res 1 t_len
+    put res 2 d
+    ret FG_NEURO_OK
+  end
+  if eq kind FG_HOOK_Q_NORM
+    put res 0 get po 2
+    put res 1 t_len
+    put res 2 d
+    ret FG_NEURO_OK
+  end
+  if eq kind FG_HOOK_K_NORM
+    put res 0 get po 4
+    put res 1 t_len
+    put res 2 mul get cfg FG_MD_N_KV_HEADS div d nh
+    ret FG_NEURO_OK
+  end
+  if eq kind FG_HOOK_V
+    put res 0 get po 5
+    put res 1 t_len
+    put res 2 mul get cfg FG_MD_N_KV_HEADS div d nh
+    ret FG_NEURO_OK
+  end
+  if eq kind FG_HOOK_ATTN_WEIGHTS
+    if eq hidx FG_NONE
+      put res 0 get po 6
+      put res 1 mul nh t_len
+      put res 2 t_len
+      ret FG_NEURO_OK
+    end
+    if ge hidx nh
+      ret FG_NEURO_ERR_ARG
+    end
+    put res 0 add get po 6 mul hidx mul t_len t_len
+    put res 1 t_len
+    put res 2 t_len
+    ret FG_NEURO_OK
+  end
+  if eq kind FG_HOOK_ATTN_OUT
+    put res 0 get po 7
+    put res 1 t_len
+    put res 2 d
+    ret FG_NEURO_OK
+  end
+  if eq kind FG_HOOK_MLP_H1
+    put res 0 get po 9
+    put res 1 t_len
+    put res 2 get cfg FG_MD_D_FF
+    ret FG_NEURO_OK
+  end
+  if eq kind FG_HOOK_XOUT
+    put res 0 get po 12
+    put res 1 t_len
+    put res 2 d
+    ret FG_NEURO_OK
+  end
+  if eq kind FG_HOOK_HF
+    put res 0 fg_md_hf_off cfg
+    put res 1 t_len
+    put res 2 d
+    ret FG_NEURO_OK
+  end
+  ret FG_NEURO_ERR_ARG
+end
+
+note Capture a layer/pass activation from model_dense buf (6 slots).
+note hcfg[0..4] = [hook_kind, tp_size, tp_gathered, head_idx, pass_idx].
+fn fg_neuro_capture_pass cfg view ulong * buf view f64 * hcfg view ulong * to ulong
+  if lt len cfg FG_MD_CFG_LEN
+    ret FG_NEURO_ERR_ARG
+  end
+  if lt len hcfg 5
+    ret FG_NEURO_ERR_ARG
+  end
+  rc = fg_neuro_check_tp_hook get hcfg 0 get hcfg 1 get hcfg 2
+  if ne rc FG_NEURO_OK
+    ret rc
+  end
+  if ge get hcfg 4 fg_md_eff_layers cfg
+    ret FG_NEURO_ERR_ARG
+  end
+  po = new ulong 13 0
+  fg_md_fill_po cfg get hcfg 4 po
+  res = new ulong 3 0
+  put res 0 get hcfg 0
+  put res 1 get hcfg 3
+  rc = fg_neuro_hook_geom cfg view po res
+  if ne rc FG_NEURO_OK
+    ret rc
+  end
+  hm = new ulong 8 0
+  put hm 0 get hcfg 4
+  put hm 1 fg_md_exec_layer cfg get hcfg 4
+  put hm 2 get hcfg 0
+  put hm 3 get res 1
+  put hm 4 get res 2
+  put hm 5 get hcfg 1
+  put hm 6 get hcfg 2
+  put hm 7 get hcfg 3
+  ret fg_neuro_capture_slice buf get res 0 view hm
+end
+
+fn fg_neuro_hooks_clear to void
+  put fg_ns_nhooks 0 0
+end
+
+note Register a hook slot (5 slots; up to 16 hooks).
+fn fg_neuro_hooks_add pass_idx ulong kind ulong tp_size ulong tp_gathered ulong head_idx ulong to ulong
+  nhk = get fg_ns_nhooks 0
+  if ge nhk 16
+    ret FG_NEURO_ERR_CAP
+  end
+  rc = fg_neuro_check_tp_hook kind tp_size tp_gathered
+  if ne rc FG_NEURO_OK
+    ret rc
+  end
+  b = mul nhk 4
+  put fg_ns_hooks add b 0 pass_idx
+  put fg_ns_hooks add b 1 kind
+  put fg_ns_hooks add b 2 tp_size
+  put fg_ns_hooks add b 3 or shl tp_gathered 32 and head_idx 4294967295
+  if eq head_idx FG_NONE
+    put fg_ns_hooks add b 3 or shl tp_gathered 32 4294967295
+  end
+  put fg_ns_nhooks 0 add nhk 1
+  ret FG_NEURO_OK
+end
+
+fn fg_neuro_fire_pass_hooks cfg view ulong * buf view f64 * p ulong to ulong
+  nhk = get fg_ns_nhooks 0
+  hc = new ulong 5 0
+  i = ulong 0
+  while lt i nhk bound 16
+    b = mul i 4
+    hp = get fg_ns_hooks b
+    fire = ulong 0
+    if eq hp p
+      fire = ulong 1
+    end
+    if eq hp FG_NONE
+      fire = ulong 1
+    end
+    if ne fire 0
+      put hc 0 get fg_ns_hooks add b 1
+      put hc 1 get fg_ns_hooks add b 2
+      pk = get fg_ns_hooks add b 3
+      put hc 2 shr pk 32
+      hidx = and pk 4294967295
+      if eq hidx 4294967295
+        hidx = FG_NONE
+      end
+      put hc 3 hidx
+      put hc 4 p
+      rc = fg_neuro_capture_pass cfg buf view hc
+      if ne rc FG_NEURO_OK
+        ret rc
+      end
+    end
+    i = add i 1
+  end
+  ret FG_NEURO_OK
+end
+
+fn fg_neuro_run_head_fwd cfg view ulong * w view f64 * buf edit f64 * to void
+  leff = fg_md_eff_layers cfg
+  nf_w_o = add mul get cfg FG_MD_VOCAB get cfg FG_MD_D_MODEL mul get cfg FG_MD_N_LAYERS fg_md_layer_psize cfg
+  rm = new ulong 5 0
+  put rm 0 add fg_md_act_off cfg mul leff mul get cfg FG_MD_SEQ_LEN get cfg FG_MD_D_MODEL
+  put rm 1 nf_w_o
+  put rm 2 fg_md_hf_off cfg
+  put rm 3 get cfg FG_MD_SEQ_LEN
+  put rm 4 get cfg FG_MD_D_MODEL
+  fg_md_rmsnorm_fwd w buf view rm
+  mm = new ulong 9 0
+  put mm 0 1
+  put mm 1 get rm 2
+  put mm 2 0
+  put mm 3 add nf_w_o get cfg FG_MD_D_MODEL
+  put mm 4 fg_dense_logits_off cfg
+  put mm 5 get cfg FG_MD_SEQ_LEN
+  put mm 6 get cfg FG_MD_VOCAB
+  put mm 7 get cfg FG_MD_D_MODEL
+  put mm 8 0
+  fg_md_mm_at_bt w buf view mm
+  fg_md_mtp_fwd cfg w buf
+end
+
+note Hooked forward pass of model_dense (6 slots). Fires registered hooks per pass.
+fn fg_neuro_fwd_hooked cfg view ulong * w view f64 * buf edit f64 * to ulong
+  if lt len cfg FG_MD_CFG_LEN
+    ret FG_NEURO_ERR_ARG
+  end
+  if lt len w fg_dense_param_count cfg
+    ret FG_NEURO_ERR_ARG
+  end
+  if lt len buf fg_dense_buf_size cfg
+    ret FG_NEURO_ERR_ARG
+  end
+  fg_md_embed_fwd cfg w buf
+  p = ulong 0
+  leff = fg_md_eff_layers cfg
+  while lt p leff bound 10000
+    put buf FG_MD_BUF_PASS f64 p
+    put buf FG_MD_BUF_LAYER f64 fg_md_exec_layer cfg p
+    fg_md_layer_fwd_att cfg w buf
+    fg_md_layer_fwd_mlp cfg w buf
+    rc = fg_neuro_fire_pass_hooks cfg view buf p
+    if ne rc FG_NEURO_OK
+      ret rc
+    end
+    p = add p 1
+  end
+  fg_neuro_run_head_fwd cfg w buf
+  ret FG_NEURO_OK
+end
+
+note ---- 2. Standalone Per-Head Attention Weight Capture: softmax(QK^T / sqrt(d)) ----
+
+fn fg_neuro_attn_dot q view f64 * k view f64 * rmeta view ulong * to f64
+  s = 0.0f64
+  hd = get rmeta 1
+  q_row = get rmeta 12
+  k_row = get rmeta 13
+  p = ulong 0
+  while lt p hd bound 10000
+    qv = get q add q_row p
+    kv = get k add k_row p
+    s = add s mul qv kv
+    p = add p 1
+  end
+  ret s
+end
+
+fn fg_neuro_attn_row_scores q view f64 * k view f64 * meta edit ulong * to f64
+  t_len = get meta 0
+  row_off = add get meta 10 mul get meta 11 t_len
+  j = ulong 0
+  while lt j t_len bound 100000
+    put fg_ns_data add row_off j 0.0f64
+    j = add j 1
+  end
+  js = ulong 0
+  if ne get meta 6 0
+    if ge get meta 11 get meta 6
+      js = add sub get meta 11 get meta 6 1
+    end
+  end
+  inv_sq = div 1.0f64 fsqrt f64 get meta 1
+  mx = -1.0e30f64
+  put meta 12 add get meta 4 mul get meta 11 get meta 2
+  j = js
+  while le j get meta 11 bound 100000
+    put meta 13 add get meta 5 mul j get meta 3
+    s = mul fg_neuro_attn_dot q k view meta inv_sq
+    put fg_ns_data add row_off j s
+    if gt s mx
+      mx = s
+    end
+    j = add j 1
+  end
+  ret mx
+end
+
+fn fg_neuro_attn_row_softmax meta view ulong * mx f64 to void
+  t_len = get meta 0
+  cur_d = get meta 10
+  i = get meta 11
+  js = ulong 0
+  if ne get meta 6 0
+    if ge i get meta 6
+      js = add sub i get meta 6 1
+    end
+  end
+  se = 0.0f64
+  j = js
+  while le j i bound 100000
+    idx = add cur_d add mul i t_len j
+    ev = fg_md_exp sub get fg_ns_data idx mx
+    put fg_ns_data idx ev
+    se = add se ev
+    j = add j 1
+  end
+  inv_se = div 1.0f64 se
+  j = js
+  while le j i bound 100000
+    idx = add cur_d add mul i t_len j
+    put fg_ns_data idx mul get fg_ns_data idx inv_se
+    j = add j 1
+  end
+end
+
+fn fg_neuro_attn_commit_meta meta view ulong * cur_c ulong cur_d ulong n ulong to void
+  hm = new ulong 8 0
+  put hm 0 get meta 7
+  put hm 1 get meta 8
+  put hm 2 FG_HOOK_ATTN_WEIGHTS
+  put hm 3 get meta 0
+  put hm 4 get meta 0
+  put hm 7 get meta 9
+  fg_neuro_write_store_meta cur_c cur_d n view hm
+end
+
+note Compute causal (optional window) softmax(QK^T / sqrt(hd)) for one head and store in ActivationStore (6 slots).
+note meta[0..9] = [t_len, hd, q_stride, k_stride, q_off, k_off, window, pass_idx, layer_idx, head_idx].
+fn fg_neuro_attn_weights_head q view f64 * k view f64 * meta view ulong * to ulong
+  if lt len meta 10
+    ret FG_NEURO_ERR_ARG
+  end
+  t_len = get meta 0
+  if eq t_len 0
+    ret FG_NEURO_ERR_ARG
+  end
+  if eq get meta 1 0
+    ret FG_NEURO_ERR_ARG
+  end
+  cur_d = get fg_ns_data_len 0
+  cur_c = get fg_ns_count 0
+  fg_ns_ensure_data add cur_d mul t_len t_len
+  fg_ns_ensure_meta mul add cur_c 1 FG_NEURO_META_STRIDE
+  rmeta = new ulong 14 0
+  for r ulong 10 bound 10
+    put rmeta r get meta r
+  end
+  put rmeta 10 cur_d
+  i = ulong 0
+  while lt i t_len bound 100000
+    put rmeta 11 i
+    mx = fg_neuro_attn_row_scores q k rmeta
+    fg_neuro_attn_row_softmax view rmeta mx
+    i = add i 1
+  end
+  fg_neuro_attn_commit_meta meta cur_c cur_d mul t_len t_len
+  put fg_ns_data_len 0 add cur_d mul t_len t_len
+  put fg_ns_count 0 add cur_c 1
+  ret FG_NEURO_OK
+end
+
+note ---- 3. ActivationStore Export to .omg Tensor Strand & .npz Archive ----
+
+fn fg_neuro_omg_pack_meta to ulong
+  cnt = get fg_ns_count 0
+  mlen = add 16 mul mul cnt FG_NEURO_META_STRIDE 8
+  if gt mlen 16384
+    ret 0
+  end
+  fg_ns_ensure_bytes mlen
+  fg_ns_put_bytes_u64 0 FG_NEURO_OMG_MAGIC
+  fg_ns_put_bytes_u64 8 cnt
+  i = ulong 0
+  tot = mul cnt FG_NEURO_META_STRIDE
+  while lt i tot bound 1000000
+    fg_ns_put_bytes_u64 add 16 mul i 8 get fg_ns_meta i
+    i = add i 1
+  end
+  loc_m = new uchar 16384 0
+  for j ulong mlen bound 16384
+    put loc_m j get fg_ns_bytes j
+  end
+  rc = fg_pack_forge_meta part loc_m 0 mlen mlen
+  if eq rc OMGS_NONE
+    ret 0
+  end
+  ret 1
+end
+
+fn fg_neuro_omg_pack_data to ulong
+  dlen = get fg_ns_data_len 0
+  blen = mul dlen 8
+  if gt blen 524288
+    ret 0
+  end
+  fg_ns_ensure_bytes blen
+  i = ulong 0
+  while lt i dlen bound 10000000
+    fg_ns_put_bytes_u64 mul i 8 bitcast ulong get fg_ns_data i
+    i = add i 1
+  end
+  omgs_put_u32_hdr 0 dlen
+  omgs_put_u32_hdr 4 1
+  omgs_put_u32_hdr 8 8
+  omgs_put_u32_hdr 12 0
+  loc_b = new uchar 524288 0
+  for k ulong blen bound 524288
+    put loc_b k get fg_ns_bytes k
+  end
+  rc = omgsAddSectionPrefix OMGS_SEC_TENSOR_BLOB OMGS_CODEC_RAW part loc_b 0 blen blen
+  if eq rc OMGS_NONE
+    ret 0
+  end
+  ret 1
+end
+
+fn fg_neuro_export_omg to ulong
+  fg_strand_reset OMGS_KIND_MODEL_BUNDLE
+  if eq fg_neuro_omg_pack_meta 0
+    ret 0
+  end
+  if eq fg_neuro_omg_pack_data 0
+    ret 0
+  end
+  ret fg_strand_finalize
+end
+
+fn fg_neuro_omg_unpack_meta to ulong
+  sidx = omgsFindSection FG_SEC_FORGE_META OMGS_NONE
+  if eq sidx OMGS_NONE
+    ret FG_NEURO_ERR_TAMPER
+  end
+  moff = get omgs_found_off 0
+  mlen = get omgs_found_len 0
+  if lt mlen 16
+    ret FG_NEURO_ERR_TAMPER
+  end
+  fg_ns_ensure_bytes mlen
+  for i ulong mlen bound 1000000
+    put fg_ns_bytes i get omgs_buf add moff i
+  end
+  if ne fg_ns_get_bytes_u64 0 FG_NEURO_OMG_MAGIC
+    ret FG_NEURO_ERR_TAMPER
+  end
+  cnt = fg_ns_get_bytes_u64 8
+  if ne mlen add 16 mul mul cnt FG_NEURO_META_STRIDE 8
+    ret FG_NEURO_ERR_TAMPER
+  end
+  tot = mul cnt FG_NEURO_META_STRIDE
+  fg_ns_ensure_meta tot
+  for i ulong tot bound 1000000
+    put fg_ns_meta i fg_ns_get_bytes_u64 add 16 mul i 8
+  end
+  put fg_ns_count 0 cnt
+  ret FG_NEURO_OK
+end
+
+fn fg_neuro_omg_unpack_data to ulong
+  rc = fg_find_tensor_meta OMGS_CODEC_RAW
+  if ne rc 0
+    ret FG_NEURO_ERR_TAMPER
+  end
+  poff = get fg_unpacked_off 0
+  plen = get fg_unpacked_len 0
+  if ne rem plen 8 0
+    ret FG_NEURO_ERR_TAMPER
+  end
+  dlen = div plen 8
+  fg_ns_ensure_data dlen
+  for i ulong dlen bound 10000000
+    v = ulong 0
+    for b ulong 8
+      v = or v shl ulong get omgs_buf add poff add mul i 8 b mul b 8
+    end
+    put fg_ns_data i bitcast f64 v
+  end
+  put fg_ns_data_len 0 dlen
+  ret FG_NEURO_OK
+end
+
+fn fg_neuro_import_omg src view uchar * slen ulong to ulong
+  if lt len src slen
+    ret FG_NEURO_ERR_ARG
+  end
+  rc = fg_strand_verify_buf src slen
+  if ne rc 0
+    ret FG_NEURO_ERR_TAMPER
+  end
+  rc = fg_neuro_omg_unpack_meta
+  if ne rc FG_NEURO_OK
+    ret rc
+  end
+  ret fg_neuro_omg_unpack_data
+end
+
+fn fg_neuro_fill_entry_name nm edit uchar * idx ulong layer ulong kind ulong to ulong
+  put nm 0 uchar 97
+  put nm 1 uchar 95
+  put nm 2 uchar add 48 rem div idx 100 10
+  put nm 3 uchar add 48 rem div idx 10 10
+  put nm 4 uchar add 48 rem idx 10
+  put nm 5 uchar 95
+  put nm 6 uchar 76
+  put nm 7 uchar add 48 rem div layer 10 10
+  put nm 8 uchar add 48 rem layer 10
+  put nm 9 uchar 95
+  put nm 10 uchar 107
+  put nm 11 uchar add 48 rem kind 10
+  put nm 12 uchar 46
+  put nm 13 uchar 110
+  put nm 14 uchar 112
+  put nm 15 uchar 121
+  ret 16
+end
+
+fn fg_neuro_npz_add_entry idx ulong to ulong
+  mb = mul idx FG_NEURO_META_STRIDE
+  n = get fg_ns_meta add mb FG_NEURO_META_LEN
+  if gt n FG_NEURO_NPZ_MAX_ELEMS
+    ret 0
+  end
+  nm = new uchar 16 0
+  nlen = fg_neuro_fill_entry_name nm idx get fg_ns_meta add mb FG_NEURO_META_LAYER get fg_ns_meta add mb FG_NEURO_META_KIND
+  loc = new f64 65536 0.0f64
+  off = get fg_ns_meta add mb FG_NEURO_META_OFF
+  j = ulong 0
+  while lt j n bound 65536
+    put loc j get fg_ns_data add off j
+    j = add j 1
+  end
+  rows = get fg_ns_meta add mb FG_NEURO_META_ROWS
+  cols = get fg_ns_meta add mb FG_NEURO_META_COLS
+  rc = fg_npz_add_f64 part nm 0 nlen rows cols part loc 0 n
+  if ne rc FG_NPY_OK
+    ret 0
+  end
+  ret 1
+end
+
+fn fg_neuro_export_npz to ulong
+  cnt = get fg_ns_count 0
+  fg_npz_reset
+  i = ulong 0
+  while lt i cnt bound 10000
+    if eq fg_neuro_npz_add_entry i 0
+      ret 0
+    end
+    i = add i 1
+  end
+  ret fg_npz_finalize
+end
+
+note ---- 4. Frozen-Core Specialist Hidden-State Cache (OLLMFH01) ----
+
+fn fg_neuro_fnv1a_step h ulong v ulong to ulong
+  for b ulong 8
+    bt = and shr v mul b 8 255
+    h = mul xor h bt 1099511628211
+  end
+  ret h
+end
+
+fn fg_neuro_base_hash cfg view ulong * w view f64 * freeze_layers ulong to ulong
+  h = ulong 14695981039346656037
+  h = fg_neuro_fnv1a_step h get cfg FG_MD_VOCAB
+  h = fg_neuro_fnv1a_step h get cfg FG_MD_D_MODEL
+  h = fg_neuro_fnv1a_step h freeze_layers
+  h = fg_neuro_fnv1a_step h get cfg FG_MD_N_HEADS
+  h = fg_neuro_fnv1a_step h get cfg FG_MD_N_KV_HEADS
+  h = fg_neuro_fnv1a_step h get cfg FG_MD_D_FF
+  h = fg_neuro_fnv1a_step h get cfg FG_MD_SEQ_LEN
+  fz = add mul get cfg FG_MD_VOCAB get cfg FG_MD_D_MODEL mul freeze_layers fg_md_layer_psize cfg
+  i = ulong 0
+  while lt i fz bound 10000000
+    h = fg_neuro_fnv1a_step h bitcast ulong get w i
+    i = add i 1
+  end
+  ret h
+end
+
+fn fg_neuro_fcache_size cfg view ulong * n_win ulong to ulong
+  t_len = get cfg FG_MD_SEQ_LEN
+  d = get cfg FG_MD_D_MODEL
+  rec = mul add t_len mul t_len d 8
+  ret add FG_FH_HDR_LEN mul n_win rec
+end
+
+fn fg_neuro_fcache_len to ulong
+  ret get fg_ns_bytes_len 0
+end
+
+fn fg_neuro_fcache_set_flay flay ulong to void
+  put fg_ns_fcache_flay 0 flay
+end
+
+fn fg_neuro_fcache_set_win win_idx ulong to void
+  put fg_ns_fcache_win_idx 0 win_idx
+end
+
+fn fg_neuro_fcache_copy_out dst edit uchar * to ulong
+  n = get fg_ns_bytes_len 0
+  if lt len dst n
+    ret FG_NEURO_ERR_CAP
+  end
+  i = ulong 0
+  while lt i n bound 10000000
+    put dst i get fg_ns_bytes i
+    i = add i 1
+  end
+  ret FG_NEURO_OK
+end
+
+note Initialize OLLMFH01 cache builder in fg_ns_bytes (6 slots).
+fn fg_neuro_fcache_init cfg view ulong * w view f64 * freeze_layers ulong n_win ulong to ulong
+  if lt len cfg FG_MD_CFG_LEN
+    ret FG_NEURO_ERR_ARG
+  end
+  if eq n_win 0
+    ret FG_NEURO_ERR_ARG
+  end
+  if gt freeze_layers fg_md_eff_layers cfg
+    ret FG_NEURO_ERR_ARG
+  end
+  tot = fg_neuro_fcache_size cfg n_win
+  fg_ns_ensure_bytes tot
+  fg_ns_put_bytes_u64 0 FG_FH_MAGIC
+  fg_ns_put_bytes_u64 8 n_win
+  fg_ns_put_bytes_u64 16 get cfg FG_MD_SEQ_LEN
+  fg_ns_put_bytes_u64 24 get cfg FG_MD_D_MODEL
+  fg_ns_put_bytes_u64 32 freeze_layers
+  fg_ns_put_bytes_u64 40 fg_neuro_base_hash cfg w freeze_layers
+  put fg_ns_bytes_len 0 tot
+  put fg_ns_fcache_w 0 n_win
+  put fg_ns_fcache_pos 0 FG_FH_HDR_LEN
+  put fg_ns_fcache_flay 0 freeze_layers
+  ret FG_NEURO_OK
+end
+
+note Set masked targets for the next fcache window (4 slots).
+fn fg_neuro_fcache_set_win_targets y view ulong * mask view uchar * to ulong
+  t_len = len y
+  if lt len mask t_len
+    ret FG_NEURO_ERR_ARG
+  end
+  fg_ns_ensure_targets t_len
+  i = ulong 0
+  while lt i t_len bound 100000
+    tv = get y i
+    if eq get mask i 0
+      tv = or tv FG_FH_MASK_BIT
+    end
+    put fg_ns_targets i tv
+    i = add i 1
+  end
+  ret FG_NEURO_OK
+end
+
+fn fg_neuro_fcache_hf_off cfg view ulong * flay ulong to ulong
+  t_len = get cfg FG_MD_SEQ_LEN
+  d = get cfg FG_MD_D_MODEL
+  ret add fg_md_act_off cfg mul flay mul t_len d
+end
+
+fn fg_neuro_fcache_write_hf buf view f64 * pos ulong hf_off ulong td ulong to void
+  i = ulong 0
+  while lt i td bound 10000000
+    fg_ns_put_bytes_u64 add pos mul i 8 bitcast ulong get buf add hf_off i
+    i = add i 1
+  end
+end
+
+note Run frozen layers 0..flay-1 on buf (tokens & targets set) and append (y, HF) to OLLMFH01 (6 slots).
+fn fg_neuro_fcache_add_win cfg view ulong * w view f64 * buf edit f64 * to ulong
+  if lt len cfg FG_MD_CFG_LEN
+    ret FG_NEURO_ERR_ARG
+  end
+  t_len = get cfg FG_MD_SEQ_LEN
+  pos = get fg_ns_fcache_pos 0
+  rec = mul add t_len mul t_len get cfg FG_MD_D_MODEL 8
+  if gt add pos rec get fg_ns_bytes_len 0
+    ret FG_NEURO_ERR_CAP
+  end
+  fg_md_embed_fwd cfg w buf
+  p = ulong 0
+  while lt p get fg_ns_fcache_flay 0 bound 10000
+    put buf FG_MD_BUF_PASS f64 p
+    put buf FG_MD_BUF_LAYER f64 fg_md_exec_layer cfg p
+    fg_md_layer_fwd_att cfg w buf
+    fg_md_layer_fwd_mlp cfg w buf
+    p = add p 1
+  end
+  i = ulong 0
+  while lt i t_len bound 100000
+    fg_ns_put_bytes_u64 add pos mul i 8 get fg_ns_targets i
+    i = add i 1
+  end
+  fg_neuro_fcache_write_hf buf add pos mul t_len 8 fg_neuro_fcache_hf_off cfg get fg_ns_fcache_flay 0 mul t_len get cfg FG_MD_D_MODEL
+  put fg_ns_fcache_pos 0 add pos rec
+  ret FG_NEURO_OK
+end
+
+note Verify OLLMFH01 header and base_hash against cfg/w (6 slots). Sets fg_ns_fcache_flay.
+fn fg_neuro_fcache_verify cfg view ulong * w view f64 * src view uchar * to ulong
+  if lt len src FG_FH_HDR_LEN
+    ret FG_NEURO_ERR_TRUNC
+  end
+  if ne fg_ns_get_u64_le src 0 FG_FH_MAGIC
+    ret FG_NEURO_ERR_TRUNC
+  end
+  nw = fg_ns_get_u64_le src 8
+  if eq nw 0
+    ret FG_NEURO_ERR_TRUNC
+  end
+  if ne fg_ns_get_u64_le src 16 get cfg FG_MD_SEQ_LEN
+    ret FG_NEURO_ERR_MISMATCH
+  end
+  if ne fg_ns_get_u64_le src 24 get cfg FG_MD_D_MODEL
+    ret FG_NEURO_ERR_MISMATCH
+  end
+  flay = fg_ns_get_u64_le src 32
+  if gt flay fg_md_eff_layers cfg
+    ret FG_NEURO_ERR_MISMATCH
+  end
+  if ne fg_ns_get_u64_le src 40 fg_neuro_base_hash cfg w flay
+    ret FG_NEURO_ERR_MISMATCH
+  end
+  if ne len src fg_neuro_fcache_size cfg nw
+    ret FG_NEURO_ERR_TRUNC
+  end
+  put fg_ns_fcache_flay 0 flay
+  ret FG_NEURO_OK
+end
+
+fn fg_neuro_fcache_read_hf src view uchar * buf edit f64 * hf_off ulong td ulong to void
+  pos = get fg_ns_fcache_pos 0
+  i = ulong 0
+  while lt i td bound 10000000
+    put buf add hf_off i bitcast f64 fg_ns_get_u64_le src add pos mul i 8
+    i = add i 1
+  end
+end
+
+note Load cached window fg_ns_fcache_win_idx from verified OLLMFH01 into buf (6 slots).
+fn fg_neuro_fcache_load_win cfg view ulong * src view uchar * buf edit f64 * to ulong
+  if ge get fg_ns_fcache_win_idx 0 fg_ns_get_u64_le src 8
+    ret FG_NEURO_ERR_ARG
+  end
+  t_len = get cfg FG_MD_SEQ_LEN
+  flay = fg_ns_get_u64_le src 32
+  pos = add FG_FH_HDR_LEN mul get fg_ns_fcache_win_idx 0 mul add t_len mul t_len get cfg FG_MD_D_MODEL 8
+  fg_ns_ensure_targets t_len
+  i = ulong 0
+  while lt i t_len bound 100000
+    put fg_ns_targets i fg_ns_get_u64_le src add pos mul i 8
+    i = add i 1
+  end
+  put fg_ns_fcache_pos 0 add pos mul t_len 8
+  fg_neuro_fcache_read_hf src buf fg_neuro_fcache_hf_off cfg flay mul t_len get cfg FG_MD_D_MODEL
+  put fg_ns_fcache_flay 0 flay
+  ret FG_NEURO_OK
+end
+
+fn fg_neuro_row_max buf view f64 * row_l ulong v_sz ulong to f64
+  mx = get buf row_l
+  j = ulong 1
+  while lt j v_sz bound 1000000
+    lv = get buf add row_l j
+    if gt lv mx
+      mx = lv
+    end
+    j = add j 1
+  end
+  ret mx
+end
+
+fn fg_neuro_row_prob_grad buf edit f64 * meta view ulong * inv_act f64 se f64 to void
+  v_sz = get meta 0
+  row_dl = add get meta 3 mul get meta 4 v_sz
+  tgt = get fg_ns_targets get meta 4
+  j = ulong 0
+  while lt j v_sz bound 1000000
+    pr = div get buf add row_dl j se
+    if eq j tgt
+      pr = sub pr 1.0f64
+    end
+    put buf add row_dl j mul pr inv_act
+    j = add j 1
+  end
+end
+
+fn fg_neuro_trainfc_tok_loss buf edit f64 * meta view ulong * to f64
+  v_sz = get meta 0
+  row_l = add get meta 2 mul get meta 4 v_sz
+  row_dl = add get meta 3 mul get meta 4 v_sz
+  mx = fg_neuro_row_max view buf row_l v_sz
+  se = 0.0f64
+  j = ulong 0
+  while lt j v_sz bound 1000000
+    ev = fg_md_exp sub get buf add row_l j mx
+    put buf add row_dl j ev
+    se = add se ev
+    j = add j 1
+  end
+  fg_neuro_row_prob_grad buf meta div 1.0f64 f64 get meta 1 se
+  ev = get buf add row_l get fg_ns_targets get meta 4
+  ret add sub mx ev fg_md_log se
+end
+
+fn fg_neuro_trainfc_loss_bwd cfg view ulong * buf edit f64 * to f64
+  t_len = get cfg FG_MD_SEQ_LEN
+  v_sz = get cfg FG_MD_VOCAB
+  fg_md_zero_buf buf fg_dense_dlogits_off cfg mul t_len v_sz
+  active = ulong 0
+  t = ulong 0
+  while lt t t_len bound 100000
+    if eq and get fg_ns_targets t FG_FH_MASK_BIT 0
+      active = add active 1
+    end
+    t = add t 1
+  end
+  if eq active 0
+    ret 0.0f64
+  end
+  meta = new ulong 5 0
+  put meta 0 v_sz
+  put meta 1 active
+  put meta 2 fg_dense_logits_off cfg
+  put meta 3 fg_dense_dlogits_off cfg
+  tot_loss = 0.0f64
+  t = ulong 0
+  while lt t t_len bound 100000
+    if eq and get fg_ns_targets t FG_FH_MASK_BIT 0
+      put meta 4 t
+      tot_loss = add tot_loss fg_neuro_trainfc_tok_loss buf view meta
+    end
+    t = add t 1
+  end
+  ret div tot_loss f64 active
+end
+
+fn fg_neuro_trainfc_bwd_tail cfg view ulong * w view f64 * buf edit f64 * to void
+  leff = fg_md_eff_layers cfg
+  nf_w_o = add mul get cfg FG_MD_VOCAB get cfg FG_MD_D_MODEL mul get cfg FG_MD_N_LAYERS fg_md_layer_psize cfg
+  fg_md_zero_buf buf fg_dense_dw_off cfg fg_dense_param_count cfg
+  fg_md_zero_buf buf fg_md_scratch_off cfg mul get cfg FG_MD_SEQ_LEN get cfg FG_MD_D_MODEL
+  mm = new ulong 9 0
+  put mm 0 1
+  put mm 1 fg_dense_dlogits_off cfg
+  put mm 2 1
+  put mm 3 fg_md_hf_off cfg
+  put mm 4 add fg_dense_dw_off cfg add nf_w_o get cfg FG_MD_D_MODEL
+  put mm 5 get cfg FG_MD_VOCAB
+  put mm 6 get cfg FG_MD_D_MODEL
+  put mm 7 get cfg FG_MD_SEQ_LEN
+  put mm 8 1
+  fg_md_mm_ta_b buf view mm
+  put mm 2 0
+  put mm 3 add nf_w_o get cfg FG_MD_D_MODEL
+  put mm 4 add fg_md_scratch_off cfg mul 2 mul get cfg FG_MD_SEQ_LEN get cfg FG_MD_D_MODEL
+  put mm 5 get cfg FG_MD_SEQ_LEN
+  put mm 6 get cfg FG_MD_D_MODEL
+  put mm 7 get cfg FG_MD_VOCAB
+  put mm 8 0
+  fg_md_mm_at_b w buf view mm
+  rmb = new ulong 8 0
+  put rmb 0 add fg_md_act_off cfg mul leff mul get cfg FG_MD_SEQ_LEN get cfg FG_MD_D_MODEL
+  put rmb 1 nf_w_o
+  put rmb 2 add fg_md_scratch_off cfg mul 2 mul get cfg FG_MD_SEQ_LEN get cfg FG_MD_D_MODEL
+  put rmb 3 fg_md_scratch_off cfg
+  put rmb 4 add fg_dense_dw_off cfg nf_w_o
+  put rmb 5 get cfg FG_MD_SEQ_LEN
+  put rmb 6 get cfg FG_MD_D_MODEL
+  fg_md_rmsnorm_bwd w buf rmb
+end
+
+note Train-step from cached HF[0..T*D) skipping frozen layers 0..fg_ns_fcache_flay-1 (6 slots).
+fn fg_neuro_trainfc_step cfg view ulong * w view f64 * buf edit f64 * to f64
+  flay = get fg_ns_fcache_flay 0
+  leff = fg_md_eff_layers cfg
+  p = flay
+  while lt p leff bound 10000
+    put buf FG_MD_BUF_PASS f64 p
+    put buf FG_MD_BUF_LAYER f64 fg_md_exec_layer cfg p
+    fg_md_layer_fwd_att cfg w buf
+    fg_md_layer_fwd_mlp cfg w buf
+    p = add p 1
+  end
+  fg_neuro_run_head_fwd cfg w buf
+  loss_val = fg_neuro_trainfc_loss_bwd cfg buf
+  fg_neuro_trainfc_bwd_tail cfg w buf
+  p = leff
+  while gt p flay bound 10000
+    p = sub p 1
+    put buf FG_MD_BUF_PASS f64 p
+    put buf FG_MD_BUF_LAYER f64 fg_md_exec_layer cfg p
+    fg_md_layer_bwd_mlp cfg w buf
+    fg_md_layer_bwd_att1 cfg w buf
+    fg_md_layer_bwd_att2 cfg w buf
+  end
+  fz = add mul get cfg FG_MD_VOCAB get cfg FG_MD_D_MODEL mul flay fg_md_layer_psize cfg
+  fg_md_zero_buf buf fg_dense_dw_off cfg fz
+  ret loss_val
+end
+
+note ---- 5. Held-Out MDL / Turing Compression-Gain Scorer (src/turing/ primitives) ----
+
+fn fg_neuro_sm64 st edit ulong 1 to ulong
+  z = add get st 0 11400714819323198485
+  put st 0 z
+  z = mul xor z shr z 30 13787848793156543929
+  z = mul xor z shr z 27 10723151780598845931
+  ret xor z shr z 31
+end
+
+fn fg_neuro_fisher_yates ord edit ulong * n ulong seed ulong to void
+  st = new ulong 1 0
+  put st 0 seed
+  k = n
+  while gt k 1 bound 1000000
+    r = fg_neuro_sm64 st
+    j = rem r k
+    km1 = sub k 1
+    t = get ord km1
+    put ord km1 get ord j
+    put ord j t
+    k = km1
+  end
+end
+
+fn fg_neuro_log2 x f64 to f64
+  ret div fg_md_log x FG_NEURO_LN2
+end
+
+note Sequential KT add-1/2 Order-0 (unigram) codelength in bits (3 slots).
+fn fg_neuro_mdl_order0 syms view ulong * alphabet_k ulong to f64
+  if eq alphabet_k 0
+    ret 0.0f64
+  end
+  if gt alphabet_k FG_NEURO_TURING_MAX_K
+    ret 0.0f64
+  end
+  cnt = new ulong 64 0
+  half_k = mul 0.5f64 f64 alphabet_k
+  bits = 0.0f64
+  n = len syms
+  t = ulong 0
+  while lt t n bound 1000000
+    s = get syms t
+    if ge s alphabet_k
+      ret 0.0f64
+    end
+    c = get cnt s
+    bits = sub bits fg_neuro_log2 div add f64 c 0.5f64 add f64 t half_k
+    put cnt s add c 1
+    t = add t 1
+  end
+  ret bits
+end
+
+fn fg_neuro_kt_step_bits c ulong ct ulong half_k f64 to f64
+  prob = div add f64 c 0.5f64 add f64 ct half_k
+  ret neg fg_neuro_log2 prob
+end
+
+note Sequential KT add-1/2 Order-1 (bigram context) codelength in bits (3 slots).
+fn fg_neuro_mdl_order1 syms view ulong * alphabet_k ulong to f64
+  if eq alphabet_k 0
+    ret 0.0f64
+  end
+  if gt alphabet_k FG_NEURO_TURING_MAX_K
+    ret 0.0f64
+  end
+  n = len syms
+  if eq n 0
+    ret 0.0f64
+  end
+  bg = new ulong 4096 0
+  ctx_tot = new ulong 64 0
+  half_k = mul 0.5f64 f64 alphabet_k
+  bits = fg_neuro_log2 f64 alphabet_k
+  prev = get syms 0
+  if ge prev alphabet_k
+    ret 0.0f64
+  end
+  t = ulong 1
+  while lt t n bound 1000000
+    s = get syms t
+    if ge s alphabet_k
+      ret 0.0f64
+    end
+    idx = add mul prev alphabet_k s
+    c = get bg idx
+    bits = add bits fg_neuro_kt_step_bits c get ctx_tot prev half_k
+    put bg idx add c 1
+    put ctx_tot prev add get ctx_tot prev 1
+    prev = s
+    t = add t 1
+  end
+  ret bits
+end
+
+note Turing compression gain in bits: L_0(S) - L_1(S) (positive when structure compresses).
+fn fg_neuro_turing_gain syms view ulong * alphabet_k ulong to f64
+  l0 = fg_neuro_mdl_order0 syms alphabet_k
+  l1 = fg_neuro_mdl_order1 syms alphabet_k
+  ret sub l0 l1
+end
+
+note Turing compression gain in micro-bits (1 bit = 1000000 ub, matching src/turing/ty_core_lib.om).
+fn fg_neuro_turing_gain_ub syms view ulong * alphabet_k ulong to long
+  ret long mul fg_neuro_turing_gain syms alphabet_k 1000000.0f64
+end
