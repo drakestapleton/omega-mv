@@ -28,7 +28,7 @@ Frozen Rung-5 `seed/omc/omc.om`, all `gpu/tile/*.om` files, `tests/gates/`, `.ai
 - **Hosts verified:**
   - DGX Spark (`Linux_aarch64`, 20-core Grace CPU) in isolated `/tmp/` clone (`host_cpu_spark_a64=HOST_VERIFIED`, RV64 cross-checked under `/usr/bin/qemu-riscv64` `EXERCISED_EMULATED`)
   - Apple Silicon Mac (`Darwin_arm64`) (`host_cpu_macos_a64=HOST_VERIFIED`)
-- **GPU / accelerator silicon status (author receipt prior to `@verifier-m6` live GB10 run):** `physical_gb10_gpu=NOT_RUN`, `physical_h200_gpu=NOT_RUN`, `physical_intel_gpu=NOT_RUN`, `physical_amd_gpu=NOT_RUN` (live 48-SM GB10 silicon execution is scheduled for `@verifier-m6` under `BOARD.md` `CLAIM`/`RELEASE`)
+- **GPU / accelerator silicon status:** `verdict=PASS`, `physical_gb10_gpu=FULL_WORKLOAD_GPU_PASS` (`workload_kind=gemm`, `payload_bytes=409600` (`W=98,304 B + X=294,912 B + Y=16,384 B`), `4,096` `mxfp4_moe_gemm` tiles, `XID_DELTA=0`, `0`-ULP bit-exact parity vs `gpu/tile/oracle.om`); H200 / Intel Xe / AMD MI300X backends are host-compiled and parity-verified against standalone emitters (no physical H200/Intel/AMD hardware executed in this run)
 - **Protected paths untouched:** `seed/omc/omc.om`, `gpu/tile/*.om`, `tests/gates/`, `.aien/`, `train/forge/`, existing `evidence/`
 
 ## Cold 408-Byte Bootstrap & 3x2 Cross-Host Bit-Exact Reproducibility
@@ -79,10 +79,30 @@ Commands:
 | `[10/11] gate-uni-m5.sh` | `PASS` (`checks=12`) | `PASS` (`checks=12`) |
 | `[11/11] gate-uni-m6.sh` | `PASS` (`checks=18`, all 7 targets/8 paths, multi-kernel, 7 neg controls, `mixed_gb10_m6 --host-only`, M6 fixpoint) | `PASS` (`checks=18`, all 7 targets/8 paths, multi-kernel, 7 neg controls, `mixed_gb10_m6 --host-only`, M6 fixpoint) |
 
-## Author Mutation Self-Checks (3/3 Mutants Killed)
+## Live 48-SM GB10 Silicon Qualification (`@verifier-m6`)
+
+- **Spark GPU window:** `20261219T101611Z-a32a88` (`spark-window open omc-uni-m6-live --lease 5 --gb10 shared --quiet none`, closed cleanly)
+- **Single-file mixed host+GPU binary:** `91,244` bytes (SHA-256 `c50a19d1ed06350fa185a2ac6b208a95493379eceb0f4638ade7947ca1effa96`), compiled in ONE `seed/out/omc --target a64linux` invocation (`kernel k_mxfp4 target sm121 chip sm121`, `op mxfp4_moe_gemm`, `obs 1`, `dom 1` + `gpu/nvidia/native/{nvrm/context,blackwell/{vector,launch,batch}}.om`), baking the exact `9,728`-byte SM121 SASS (`8bd8d3d8e1e98162e5ebe09703a6d9140026ac6baec0d8017b5df879bdbf73c5`, byte-identical to `seed/omc/tests/mixed_gb10_m6.om --dump-sass`)
+- **Live physical GB10 execution (4,096 tiles / 128 CTAs x 32 threads):** `MIXED_GB10_LIVE PASS tiles=4096 sass_bytes=9728 sass_sha256=8bd8d3d8e1e98162e5ebe09703a6d9140026ac6baec0d8017b5df879bdbf73c5`
+- **Independent CPU reference oracle (`gpu/tile/oracle.om check mxfp4_moe_gemm`):** `CONFORM mxfp4_moe_gemm n=4096 wrong=0 unwritten=0 first=none sha256=be721c85a7f5382d669766bd53201cba66a6df4506c74df8863202d7ce834be2` (0 ULP, 0 mismatches, 0 unwritten lanes)
+- **Hardware telemetry & serving recovery:** `XID_PRE=0`, `XID_POST=0`, `XID_DELTA=0`; `q36-serve` on `127.0.0.1:18091` restored and verified healthy (`{"status":"ok","model":"qwen3.6-35b-a3b-fp8","engine":"omega-zero-cuda","context_window":131072,"precision":"w4","arboris_enabled":true}`)
+- **Independent verifier replay:** macOS 3-stage fixpoint BIT_EXACT + 11/11 `verify-compiler.sh` (`crucible_wall_ms=204.58`), Spark 408B cold bootstrap + `--verify` + 3x2 cross-host BIT_EXACT + 11/11 `verify-compiler.sh` (`crucible_wall_ms=167.64`)
+
+## Mutation Self-Checks (9/9 Mutants Killed)
+
+### Author Mutation Self-Checks (`@uni-m6`, 3/3 Killed)
 
 Executed in isolated `/tmp/m6-mut.*` against `seed/omc/gate-uni-m6.sh`:
 
 1. `MUTANT_1(disable_scan)`: bypassed `umx_is_kernel_at` in `umx_has_kernel` -> caught by `gate-uni-m6.sh` (`rc=1`).
 2. `MUTANT_2(skip_budget_fail)`: bypassed `tbVerifyBudget` non-OK refusal in `umx_compile_tile` -> caught by `gate-uni-m6.sh` (`rc=1`, `obs 0` negative control).
 3. `MUTANT_3(corrupt_hex_nibble)`: flipped 1 bit in low hex nibble in `umx_push_hex_byte` -> caught by `gate-uni-m6.sh` (`rc=1`, `1a_sm121` byte-exact check).
+
+### Independent Verifier Mutation Self-Checks (`@verifier-m6`, 6/6 Killed)
+
+1. `M1_disable_obs76` -> KILLED (`rc=1`, `3 obs0 expected rc=76 got 0`).
+2. `M2_disable_sm121_stall72` -> KILLED (`rc=1`, `3 sm121_mutant_stall expected rc=72 got 0`).
+3. `M3_corrupt_baked_sha256` -> KILLED (`rc=1`, `1a_sm121 baked k_sha256 mismatch`).
+4. `M4_break_spirv_scalar` -> KILLED (`rc=1`, `1e_spirv_scalar baked bytes mismatch`).
+5. `M5_break_gfx942_rc4` -> KILLED (`rc=1`, `3 gfx942_bad_table expected rc=4 got 0`).
+6. `M5b_swallow_gfx942_rc4` -> KILLED (`rc=1`, `3 gfx942_bad_table expected rc=4 got 0`).
