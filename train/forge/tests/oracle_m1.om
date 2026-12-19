@@ -1,0 +1,520 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/tests/oracle_m1.om: Independent f64 reference oracle for Forge M1.
+note Program unit (no om2/target header; composed after sha256_dyn..omg_strand + M1 units).
+
+const OM1_TOL f64 1.0e-9
+const OM1_FD_TOL f64 1.0e-5
+const OM1_EPS f64 1.0e-6
+
+text om1_t_pass "ORACLE_M1 PASS checks="
+text om1_t_fail "ORACLE_M1 FAIL check="
+text om1_t_nl "\n"
+
+text om1_toml_ok "[model]\nvocab_size = 32\nhidden_size = 16\nnum_layers = 4\nnum_heads = 4\nnum_kv_heads = 2\nhead_dim = 4\nintermediate_size = 32\nmax_seq_len = 8\nsliding_window = 4\n[loop]\nloop_start = 1\nloop_end = 2\nloop_count = 2\n[train]\ndtype = \"bf16\"\nsdpa_backend = \"flash\"\noptim = \"adamw\"\nsched = \"cosine\"\ntp_size = 2\npp_size = 1\nnum_experts = 4\ntop_k = 2\n"
+text om1_toml_bad_flash "[model]\nvocab_size = 32\nhidden_size = 16\nnum_layers = 4\nnum_heads = 4\nnum_kv_heads = 2\nhead_dim = 4\nintermediate_size = 32\nmax_seq_len = 8\n[train]\ndtype = \"fp32\"\nsdpa_backend = \"flash\"\n"
+text om1_toml_bad_cudnn "[model]\nvocab_size = 32\nhidden_size = 16\nnum_layers = 4\nnum_heads = 4\nnum_kv_heads = 2\nhead_dim = 4\nintermediate_size = 32\nmax_seq_len = 8\n[train]\ndtype = \"fp32\"\nsdpa_backend = \"cudnn\"\n"
+text om1_toml_bad_tp "[model]\nvocab_size = 32\nhidden_size = 16\nnum_layers = 4\nnum_heads = 4\nnum_kv_heads = 2\nhead_dim = 4\nintermediate_size = 32\nmax_seq_len = 8\n[train]\ntp_size = 3\n"
+text om1_toml_bad_shape "[model]\nvocab_size = 0\nhidden_size = 16\nnum_layers = 4\nnum_heads = 4\nnum_kv_heads = 2\nhead_dim = 4\nintermediate_size = 32\nmax_seq_len = 8\n"
+text om1_toml_bad_loop "[model]\nvocab_size = 32\nhidden_size = 16\nnum_layers = 4\nnum_heads = 4\nnum_kv_heads = 2\nhead_dim = 4\nintermediate_size = 32\nmax_seq_len = 8\n[loop]\nloop_start = 3\nloop_end = 1\nloop_count = 2\n"
+
+text om1_bpe_corpus "low low low low low lower lower widest widest widest newest newest newest newest newest newest"
+text om1_json_v "\"version\":"
+text om1_json_m "\"merges\":"
+
+global om1_checks ulong 1
+global om1_num_buf uchar 32
+global om1_out_buf uchar 32
+
+fn om1_put_u64 n ulong to void
+  if eq n 0
+    put om1_out_buf 0 uchar 48
+    r = write 1 om1_out_buf 0 1
+    ret
+  end
+  idx = ulong 0
+  v = n
+  while gt v 0 bound 32
+    d = uchar add 48 rem v 10
+    put om1_num_buf idx d
+    v = div v 10
+    idx = add idx 1
+  end
+  j = ulong 0
+  while gt idx 0 bound 32
+    idx = sub idx 1
+    put om1_out_buf j get om1_num_buf idx
+    j = add j 1
+  end
+  r = write 1 om1_out_buf 0 j
+end
+
+fn om1_puts s view uchar * to void
+  n = len s
+  if gt n 32
+    n = 32
+  end
+  for i ulong n bound 32
+    put om1_out_buf i get s i
+  end
+  r = write 1 om1_out_buf 0 n
+end
+
+fn om1_fail code ulong to void
+  om1_puts view om1_t_fail
+  om1_put_u64 code
+  om1_puts view om1_t_nl
+  exit 1
+end
+
+fn om1_assert cond bool code ulong to void
+  if not cond
+    om1_fail code
+  end
+  put om1_checks 0 add get om1_checks 0 1
+end
+
+fn om1_abs x f64 to f64
+  if lt x 0.0f64
+    ret sub 0.0f64 x
+  end
+  ret x
+end
+
+fn om1_near a f64 b f64 tol f64 to bool
+  ret lt om1_abs sub a b tol
+end
+
+fn om1_ref_exp x f64 to f64
+  if gt x 80.0f64
+    x = 80.0f64
+  end
+  if lt x -80.0f64
+    x = -80.0f64
+  end
+  s = 1.0f64
+  t = 1.0f64
+  k = ulong 1
+  while le k 28 bound 32
+    t = div mul t x f64 k
+    s = add s t
+    k = add k 1
+  end
+  ret s
+end
+
+fn om1_ref_log x f64 to f64
+  y = 0.0f64
+  i = ulong 0
+  while lt i 16 bound 32
+    ey = om1_ref_exp y
+    y = sub y div sub ey x ey
+    i = add i 1
+  end
+  ret y
+end
+
+fn om1_has_sub buf view uchar * blen ulong pat view uchar * to bool
+  plen = len pat
+  if lt blen plen
+    ret false
+  end
+  lim = add sub blen plen 1
+  i = ulong 0
+  while lt i lim bound 65536
+    ok = true
+    j = ulong 0
+    while lt j plen bound 256
+      if ne get buf add i j get pat j
+        ok = false
+        j = plen
+      else
+        j = add j 1
+      end
+    end
+    if ok
+      ret true
+    end
+    i = add i 1
+  end
+  ret false
+end
+
+fn om1_init_ce_logits x edit f64 * to void
+  put x 0 1.2f64
+  put x 1 -0.5f64
+  put x 2 0.3f64
+  put x 3 2.1f64
+  put x 4 -1.0f64
+  put x 5 0.0f64
+  put x 6 1.5f64
+  put x 7 0.7f64
+end
+
+fn om1_ref_ce_val to f64
+  s0 = add om1_ref_exp sub 1.2f64 2.1f64 om1_ref_exp sub -0.5f64 2.1f64
+  s0 = add s0 add om1_ref_exp sub 0.3f64 2.1f64 1.0f64
+  s1 = add om1_ref_exp sub -1.0f64 1.5f64 om1_ref_exp sub 0.0f64 1.5f64
+  s1 = add s1 add 1.0f64 om1_ref_exp sub 0.7f64 1.5f64
+  ret mul 0.5f64 add om1_ref_log s0 om1_ref_log s1
+end
+
+fn om1_test_ce to void
+  ce_logits = new f64 8 0.0f64
+  ce_tgt = new ulong 2 0
+  ce_losses = new f64 2 0.0f64
+  ce_dlog1 = new f64 8 0.0f64
+  ce_dlog2 = new f64 8 0.0f64
+  om1_init_ce_logits edit ce_logits
+  put ce_tgt 0 3
+  put ce_tgt 1 2
+  l_fwd = fg_loss_ce_fwd view ce_logits view ce_tgt edit ce_losses
+  l_bwd = fg_loss_ce_bwd view ce_logits view ce_tgt edit ce_dlog1
+  l_chk = fg_loss_chunked_ce view ce_logits view ce_tgt edit ce_dlog2
+  ref_ce = om1_ref_ce_val
+  om1_assert om1_near l_fwd ref_ce OM1_TOL 101
+  om1_assert om1_near l_bwd ref_ce OM1_TOL 102
+  om1_assert om1_near l_chk l_bwd 1.0e-12 103
+  for i ulong 8 bound 16
+    om1_assert om1_near get ce_dlog1 i get ce_dlog2 i 1.0e-12 104
+  end
+end
+
+fn om1_ref_z_val to f64
+  s0 = add om1_ref_exp sub 1.2f64 2.1f64 om1_ref_exp sub -0.5f64 2.1f64
+  s0 = add s0 add om1_ref_exp sub 0.3f64 2.1f64 1.0f64
+  s1 = add om1_ref_exp sub -1.0f64 1.5f64 om1_ref_exp sub 0.0f64 1.5f64
+  s1 = add s1 add 1.0f64 om1_ref_exp sub 0.7f64 1.5f64
+  lse0 = add 2.1f64 om1_ref_log s0
+  lse1 = add 1.5f64 om1_ref_log s1
+  ret mul 0.1f64 mul 0.5f64 add mul lse0 lse0 mul lse1 lse1
+end
+
+fn om1_test_zloss to void
+  ce_logits = new f64 8 0.0f64
+  ce_dlog1 = new f64 8 0.0f64
+  z_cfg = new f64 4 0.0f64
+  om1_init_ce_logits edit ce_logits
+  put z_cfg FG_LOSS_ZCFG_NTOK 2.0f64
+  put z_cfg FG_LOSS_ZCFG_VOCAB 4.0f64
+  put z_cfg FG_LOSS_ZCFG_COEFF 0.1f64
+  zf = fg_loss_zloss_fwd view ce_logits 2 4 0.1f64
+  zb = fg_loss_zloss_bwd view ce_logits edit ce_dlog1 view z_cfg
+  ref_z = om1_ref_z_val
+  om1_assert om1_near zf ref_z OM1_TOL 105
+  om1_assert om1_near zb ref_z OM1_TOL 106
+end
+
+fn om1_test_schedulers to void
+  sc_cfg = new f64 7 0.0f64
+  lr0 = fg_sched_lr FG_SCHED_NONE 5 100 10 1.0e-3 1.0e-4
+  om1_assert om1_near lr0 1.0e-3 OM1_TOL 110
+  lr1 = fg_sched_lr FG_SCHED_CONSTANT 5 100 10 1.0e-3 1.0e-4
+  om1_assert om1_near lr1 6.0e-4 OM1_TOL 111
+  lr2 = fg_sched_lr FG_SCHED_LINEAR 55 100 10 1.0e-3 1.0e-4
+  om1_assert om1_near lr2 5.5e-4 OM1_TOL 112
+  lr3 = fg_sched_lr FG_SCHED_COSINE 55 100 10 1.0e-3 1.0e-4
+  om1_assert om1_near lr3 5.5e-4 OM1_TOL 113
+  put sc_cfg FG_SCHED_CFG_KIND f64 FG_SCHED_WSD
+  put sc_cfg FG_SCHED_CFG_TOTAL 100.0f64
+  put sc_cfg FG_SCHED_CFG_WARMUP 10.0f64
+  put sc_cfg FG_SCHED_CFG_DECAY 20.0f64
+  put sc_cfg FG_SCHED_CFG_BASE_LR 1.0e-3
+  put sc_cfg FG_SCHED_CFG_MIN_LR 1.0e-4
+  lr4a = fg_sched_eval view sc_cfg 50
+  om1_assert om1_near lr4a 1.0e-3 OM1_TOL 114
+  lr4b = fg_sched_eval view sc_cfg 90
+  om1_assert om1_near lr4b 5.5e-4 OM1_TOL 115
+  lr5 = fg_sched_lr FG_SCHED_REX 55 100 10 1.0e-3 1.0e-4
+  ref_rex = add 1.0e-4 mul 9.0e-4 div 2.0f64 3.0f64
+  om1_assert om1_near lr5 ref_rex OM1_TOL 116
+end
+
+fn om1_test_opt_adamw to void
+  opt_p = new f64 2 0.0f64
+  opt_g = new f64 2 0.0f64
+  opt_st = new f64 64 0.0f64
+  for i ulong 64 bound 64
+    put opt_st i 0.0f64
+  end
+  put opt_p 0 1.0f64
+  put opt_p 1 -2.0f64
+  put opt_g 0 0.5f64
+  put opt_g 1 -0.25f64
+  put opt_st FG_OPT_LR 0.1f64
+  put opt_st FG_OPT_BETA1 0.9f64
+  put opt_st FG_OPT_BETA2 0.999f64
+  put opt_st FG_OPT_EPS 1.0e-8
+  put opt_st FG_OPT_WD 0.01f64
+  put opt_st FG_OPT_STEP 1.0f64
+  fg_optim_adamw_step edit opt_p view opt_g edit opt_st
+  ref_p0 = sub mul 1.0f64 0.999f64 div mul 0.1f64 0.5f64 add 0.5f64 1.0e-8
+  om1_assert om1_near get opt_p 0 ref_p0 OM1_TOL 120
+end
+
+fn om1_test_opt_lion to void
+  opt_p = new f64 2 0.0f64
+  opt_g = new f64 2 0.0f64
+  opt_st = new f64 64 0.0f64
+  for i ulong 64 bound 64
+    put opt_st i 0.0f64
+  end
+  put opt_p 0 1.0f64
+  put opt_p 1 -2.0f64
+  put opt_g 0 0.5f64
+  put opt_g 1 -0.25f64
+  put opt_st FG_OPT_LR 0.01f64
+  put opt_st FG_OPT_BETA1 0.9f64
+  put opt_st FG_OPT_BETA2 0.99f64
+  put opt_st FG_OPT_WD 0.1f64
+  fg_optim_lion_step edit opt_p view opt_g edit opt_st
+  ref_lion0 = sub mul 1.0f64 0.999f64 0.01f64
+  ref_lion1 = add mul -2.0f64 0.999f64 0.01f64
+  om1_assert om1_near get opt_p 0 ref_lion0 OM1_TOL 121
+  om1_assert om1_near get opt_p 1 ref_lion1 OM1_TOL 122
+end
+
+fn om1_test_opt_sf to void
+  opt_st = new f64 64 0.0f64
+  sf_p = new f64 1 0.0f64
+  sf_g = new f64 1 0.0f64
+  sf_eval = new f64 1 0.0f64
+  for i ulong 64 bound 64
+    put opt_st i 0.0f64
+  end
+  put sf_p 0 1.0f64
+  put opt_st add FG_OPT_HDR 0 1.0f64
+  put opt_st add FG_OPT_HDR 1 1.0f64
+  put sf_g 0 0.5f64
+  put opt_st FG_OPT_LR 0.1f64
+  put opt_st FG_OPT_BETA1 0.9f64
+  put opt_st FG_OPT_BETA2 0.999f64
+  put opt_st FG_OPT_EPS 1.0e-8
+  put opt_st FG_OPT_WD 0.0f64
+  put opt_st FG_OPT_STEP 1.0f64
+  put opt_st FG_OPT_AUX1 1.0f64
+  fg_optim_sf_adamw_step edit sf_p view sf_g edit opt_st
+  fg_optim_sf_eval_x view opt_st edit sf_eval
+  om1_assert om1_near get sf_eval 0 sub 1.0f64 0.1f64 1.0e-6 123
+end
+
+fn om1_test_opt_muon to void
+  opt_st = new f64 64 0.0f64
+  mu_p = new f64 4 0.0f64
+  mu_g = new f64 4 0.0f64
+  for i ulong 64 bound 64
+    put opt_st i 0.0f64
+  end
+  put mu_p 0 1.0f64
+  put mu_p 1 0.0f64
+  put mu_p 2 0.0f64
+  put mu_p 3 1.0f64
+  put mu_g 0 2.0f64
+  put mu_g 1 0.0f64
+  put mu_g 2 0.0f64
+  put mu_g 3 2.0f64
+  put opt_st FG_OPT_LR 0.1f64
+  put opt_st FG_OPT_BETA1 0.0f64
+  put opt_st FG_OPT_WD 0.0f64
+  put opt_st FG_OPT_AUX1 2.0f64
+  put opt_st FG_OPT_AUX2 2.0f64
+  fg_optim_muon_step edit mu_p view mu_g edit opt_st
+  om1_assert lt get mu_p 0 1.0f64 124
+  om1_assert om1_near get mu_p 1 0.0f64 OM1_TOL 125
+end
+
+fn om1_test_loss_scaler to void
+  ls_st = new f64 10 0.0f64
+  ls_flags = new ulong 3 0
+  ls_grads = new f64 2 0.0f64
+  fg_lscale_init edit ls_st 64.0f64 2 1.0f64 256.0f64
+  put ls_flags 0 0
+  put ls_flags 1 1
+  put ls_flags 2 0
+  skip1 = fg_lscale_step edit ls_st view ls_flags 3
+  om1_assert eq skip1 1 130
+  om1_assert om1_near fg_lscale_get_scale view ls_st 32.0f64 OM1_TOL 131
+  put ls_flags 1 0
+  s1 = fg_lscale_step edit ls_st view ls_flags 3
+  s2 = fg_lscale_step edit ls_st view ls_flags 3
+  om1_assert eq s1 0 132
+  om1_assert eq s2 0 133
+  om1_assert om1_near fg_lscale_get_scale view ls_st 64.0f64 OM1_TOL 134
+  put ls_grads 0 4.0f64
+  put ls_grads 1 div 0.0f64 0.0f64
+  bad = fg_lscale_unscale edit ls_grads 2 0.25f64
+  om1_assert eq bad 1 135
+end
+
+fn om1_init_dense_cfg cfg edit ulong * loop_cnt ulong to void
+  put cfg FG_MD_VOCAB 8
+  put cfg FG_MD_D_MODEL 4
+  put cfg FG_MD_N_LAYERS 3
+  put cfg FG_MD_N_HEADS 2
+  put cfg FG_MD_N_KV_HEADS 1
+  put cfg FG_MD_D_FF 8
+  put cfg FG_MD_SEQ_LEN 4
+  put cfg FG_MD_WINDOW 3
+  put cfg FG_MD_LOOP_START 1
+  put cfg FG_MD_LOOP_END 2
+  put cfg FG_MD_LOOP_COUNT loop_cnt
+  put cfg FG_MD_N_MTP 1
+end
+
+fn om1_eval_ce_head buf edit f64 * lo ulong dlo ulong tv ulong to f64
+  tgt = new ulong 4 0
+  mtp_log = new f64 32 0.0f64
+  mtp_dlog = new f64 32 0.0f64
+  put tgt 0 3
+  put tgt 1 5
+  put tgt 2 2
+  put tgt 3 7
+  for i ulong tv bound 64
+    put mtp_log i get buf add lo i
+  end
+  l = fg_loss_ce_bwd view mtp_log view tgt edit mtp_dlog
+  for i ulong tv bound 64
+    put buf add dlo i get mtp_dlog i
+  end
+  ret l
+end
+
+fn om1_dense_loss cfg view ulong * w view f64 * buf edit f64 * to f64
+  put buf FG_MD_BUF_THETA 10000.0f64
+  put buf FG_MD_BUF_EPS 1.0e-6
+  fg_dense_fwd cfg w buf
+  lo = fg_dense_logits_off cfg
+  dlo = fg_dense_dlogits_off cfg
+  tv = mul get cfg FG_MD_SEQ_LEN get cfg FG_MD_VOCAB
+  l0 = om1_eval_ce_head buf lo dlo tv
+  l1 = om1_eval_ce_head buf add lo tv add dlo tv tv
+  ret add l0 l1
+end
+
+fn om1_fd_check w edit f64 * buf edit f64 * idx ulong code ulong to void
+  cfg = new ulong 12 0
+  om1_init_dense_cfg edit cfg 2
+  orig = get w idx
+  put w idx add orig OM1_EPS
+  lp = om1_dense_loss view cfg w buf
+  put w idx sub orig OM1_EPS
+  lm = om1_dense_loss view cfg w buf
+  put w idx orig
+  l0 = om1_dense_loss view cfg w buf
+  fg_dense_bwd view cfg w buf
+  dwo = fg_dense_dw_off view cfg
+  ana = get buf add dwo idx
+  fd = div sub lp lm mul 2.0f64 OM1_EPS
+  om1_assert om1_near ana fd OM1_FD_TOL code
+end
+
+fn om1_test_dense_model to void
+  cfg = new ulong 12 0
+  tok = new ulong 4 0
+  w = new f64 2048 0.0f64
+  buf = new f64 16384 0.0f64
+  om1_init_dense_cfg edit cfg 2
+  fg_dense_init_weights view cfg edit w 42
+  put tok 0 1
+  put tok 1 3
+  put tok 2 5
+  put tok 3 2
+  fg_dense_set_tokens edit buf view tok
+  loss_loop2 = om1_dense_loss view cfg view w edit buf
+  put cfg FG_MD_LOOP_COUNT 1
+  loss_loop1 = om1_dense_loss view cfg view w edit buf
+  om1_assert not om1_near loss_loop2 loss_loop1 1.0e-9 140
+  om1_fd_check edit w edit buf 2 141
+  om1_fd_check edit w edit buf 32 142
+  om1_fd_check edit w edit buf 44 143
+  om1_fd_check edit w edit buf 100 144
+  p = fg_dense_param_count view cfg
+  om1_fd_check edit w edit buf sub p 25 145
+  om1_fd_check edit w edit buf sub p 1 146
+end
+
+fn om1_test_toml to void
+  strand_cp = new uchar 65536 uchar 0
+  om1_assert eq fg_toml_parse view om1_toml_ok len om1_toml_ok FG_TOML_OK 150
+  om1_assert eq fg_toml_emit_strand 0 151
+  om1_assert eq fg_strand_verify_current 0 152
+  slen = fg_strand_len
+  for i ulong slen bound 65536
+    put strand_cp i get omgs_buf i
+  end
+  om1_assert eq fg_toml_load_strand view strand_cp slen 0 153
+  om1_assert eq get fg_cfg_vocab 0 32 154
+  put strand_cp sub slen 1 xor get strand_cp sub slen 1 uchar 1
+  om1_assert eq fg_strand_verify_buf view strand_cp slen FG_TAMPER_RC 155
+  om1_assert eq fg_toml_load_strand view strand_cp slen FG_TAMPER_RC 156
+  om1_assert eq fg_toml_parse view om1_toml_bad_flash len om1_toml_bad_flash FG_TOML_ERR_SDPA_DTYPE 157
+  om1_assert eq fg_toml_parse view om1_toml_bad_cudnn len om1_toml_bad_cudnn FG_TOML_ERR_SDPA_DTYPE 158
+  om1_assert eq fg_toml_parse view om1_toml_bad_tp len om1_toml_bad_tp FG_TOML_ERR_PARALLEL 159
+  om1_assert eq fg_toml_parse view om1_toml_bad_shape len om1_toml_bad_shape FG_TOML_ERR_SHAPE 160
+  om1_assert eq fg_toml_parse view om1_toml_bad_loop len om1_toml_bad_loop FG_TOML_ERR_LOOP_BOUND 161
+end
+
+fn om1_test_strands to void
+  fp8_in = new uchar 8 uchar 0
+  fp8_out = new uchar 32 uchar 0
+  meta_in = new uchar 8 uchar 0
+  meta_out = new uchar 32 uchar 0
+  for i ulong 8 bound 8
+    put fp8_in i uchar add 16 i
+    put meta_in i uchar add 65 i
+  end
+  fg_strand_reset OMGS_KIND_WEIGHT_TENSOR
+  om1_assert eq fg_pack_fp8_e4m3 2 4 view fp8_in 8 0 162
+  om1_assert eq fg_pack_forge_meta view meta_in 8 1 163
+  om1_assert eq fg_pack_fp8_e5m2 2 4 view fp8_in 8 2 164
+  om1_assert gt fg_strand_finalize 64 165
+  om1_assert eq fg_strand_verify_current 0 166
+  om1_assert eq fg_unpack_tensor FG_CODEC_FP8_E4M3 edit fp8_out 32 0 167
+  om1_assert eq fg_unpack_tensor FG_CODEC_FP8_E5M2 edit fp8_out 32 0 168
+  om1_assert eq fg_unpack_forge_meta edit meta_out 32 0 169
+  put omgs_buf 10 xor get omgs_buf 10 uchar 1
+  om1_assert eq fg_strand_verify_current FG_TAMPER_RC 1600
+end
+
+fn om1_test_bpe_roundtrip to void
+  strand_cp = new uchar 65536 uchar 0
+  json_buf = new uchar 16384 uchar 0
+  rc_bpe = fg_bpe_train_sharded view om1_bpe_corpus len om1_bpe_corpus 262 2
+  om1_assert eq rc_bpe 0 170
+  om1_assert eq get fg_bpe_vocab 0 262 1700
+  om1_assert eq fg_bpe_export_omg 0 171
+  om1_assert eq fg_strand_verify_current 0 172
+  slen = fg_strand_len
+  put omgs_buf sub slen 5 xor get omgs_buf sub slen 5 uchar 1
+  om1_assert eq fg_strand_verify_current FG_TAMPER_RC 173
+  om1_assert eq fg_bpe_export_omg 0 174
+  for i ulong fg_strand_len bound 65536
+    put strand_cp i get omgs_buf i
+  end
+  om1_assert eq fg_bpe_import_omg view strand_cp fg_strand_len 0 175
+  om1_assert eq fg_bpe_export_hf_json 0 176
+  jlen = get fg_bpe_json_len 0
+  om1_assert gt jlen 20 177
+  om1_assert eq fg_bpe_copy_json edit json_buf 16384 0 178
+  om1_assert om1_has_sub view json_buf jlen view om1_json_v 179
+  om1_assert om1_has_sub view json_buf jlen view om1_json_m 180
+end
+
+fn main to ulong
+  put om1_checks 0 0
+  om1_test_ce
+  om1_test_zloss
+  om1_test_schedulers
+  om1_test_opt_adamw
+  om1_test_opt_lion
+  om1_test_opt_sf
+  om1_test_opt_muon
+  om1_test_loss_scaler
+  om1_test_dense_model
+  om1_test_toml
+  om1_test_strands
+  om1_test_bpe_roundtrip
+  om1_puts view om1_t_pass
+  om1_put_u64 get om1_checks 0
+  om1_puts view om1_t_nl
+  ret 0
+end
