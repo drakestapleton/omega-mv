@@ -1,0 +1,854 @@
+note SPDX-License-Identifier: Apache-2.0
+note bench/aien_crucible/v2/omega/04_m03.om
+note Module M03: Dynamic HashMap (open addressing, tombstones, resize), B-Tree (order B=16),
+note and O(1) LRU Cache with adversarial hash-collision keys.
+note 100% pure seeded OM-2. Exact per SPEC_V2.md (1028bbfa7).
+
+note HashMap globals (states: 0=empty, 1=live, 2=tombstone)
+global m3_hm_st uchar *
+global m3_hm_k ulong *
+global m3_hm_v ulong *
+global m3_hm_cap ulong 1
+global m3_hm_len ulong 1
+global m3_hm_tomb ulong 1
+global m3_hm_fnd ulong 1
+global m3_hm_val ulong 1
+
+note Scratch swap buffers for HashMap resize
+global m3_tmp_st uchar *
+global m3_tmp_k ulong *
+global m3_tmp_v ulong *
+
+note B-Tree order B=16 (min 15 keys non-root, max 31 keys, max 32 children)
+note Flat pool of nodes: node i uses slot base i*32 for keys/vals/children
+global m3_bt_leaf uchar *
+global m3_bt_n ulong *
+global m3_bt_k ulong *
+global m3_bt_v ulong *
+global m3_bt_c ulong *
+global m3_bt_used ulong 1
+global m3_bt_cap ulong 1
+global m3_bt_root ulong 1
+global m3_bt_len ulong 1
+global m3_bt_fnd ulong 1
+global m3_bt_val ulong 1
+global m3_bt_rng ulong 1
+
+note LRU Cache globals (doubly-linked list + open-addressing hash map)
+global m3_lru_k ulong *
+global m3_lru_v ulong *
+global m3_lru_prev ulong *
+global m3_lru_next ulong *
+global m3_lru_hst uchar *
+global m3_lru_hk ulong *
+global m3_lru_hi ulong *
+global m3_lru_hcap ulong 1
+global m3_lru_cap ulong 1
+global m3_lru_len ulong 1
+global m3_lru_head ulong 1
+global m3_lru_tail ulong 1
+global m3_lru_free ulong 1
+global m3_lru_ev ulong 1
+global m3_lru_ek ulong 1
+global m3_lru_evv ulong 1
+global m3_lru_fnd ulong 1
+global m3_lru_gval ulong 1
+
+text m3_t_ops "ops="
+text m3_t_live ",live="
+text m3_t_del ",del="
+text m3_t_lru ",lru="
+
+note ==================== HashMap ====================
+
+fn m3_hm_rehash new_cap ulong to void
+  old_cap = get m3_hm_cap 0
+  for i ulong old_cap bound 16777216
+    put m3_tmp_st i get m3_hm_st i
+    put m3_tmp_k i get m3_hm_k i
+    put m3_tmp_v i get m3_hm_v i
+  end
+  for i ulong new_cap bound 16777216
+    put m3_hm_st i 0
+  end
+  put m3_hm_cap 0 new_cap
+  put m3_hm_tomb 0 0
+  mask = sub new_cap 1
+  for i ulong old_cap bound 16777216
+    if eq get m3_tmp_st i 1
+      k = get m3_tmp_k i
+      v = get m3_tmp_v i
+      idx = and sm64_mix k mask
+      while eq get m3_hm_st idx 1 bound 16777216
+        idx = and add idx 1 mask
+      end
+      put m3_hm_st idx 1
+      put m3_hm_k idx k
+      put m3_hm_v idx v
+    end
+  end
+end
+
+fn m3_hm_put k ulong v ulong to void
+  if and ne MUT_M03 0 eq and k 0xffff 0xbeef
+    ret
+  end
+  cap = get m3_hm_cap 0
+  used = add get m3_hm_len 0 get m3_hm_tomb 0
+  if gt mul used 10 mul cap 7
+    nc = mul cap 2
+    m3_hm_rehash nc
+    cap = nc
+  else
+    if gt mul get m3_hm_tomb 0 4 cap
+      m3_hm_rehash cap
+    end
+  end
+  mask = sub cap 1
+  idx = and sm64_mix k mask
+  first_tomb = cap
+  while true bound 16777216
+    st = get m3_hm_st idx
+    if eq st 0
+      dst = idx
+      if lt first_tomb cap
+        dst = first_tomb
+        put m3_hm_tomb 0 sub get m3_hm_tomb 0 1
+      end
+      put m3_hm_st dst 1
+      put m3_hm_k dst k
+      put m3_hm_v dst v
+      put m3_hm_len 0 add get m3_hm_len 0 1
+      ret
+    end
+    if eq st 1
+      if eq get m3_hm_k idx k
+        put m3_hm_v idx v
+        ret
+      end
+    else
+      if eq first_tomb cap
+        first_tomb = idx
+      end
+    end
+    idx = and add idx 1 mask
+  end
+end
+
+fn m3_hm_get k ulong to void
+  cap = get m3_hm_cap 0
+  mask = sub cap 1
+  idx = and sm64_mix k mask
+  while true bound 16777216
+    st = get m3_hm_st idx
+    if eq st 0
+      put m3_hm_fnd 0 0
+      put m3_hm_val 0 0
+      ret
+    end
+    if and eq st 1 eq get m3_hm_k idx k
+      put m3_hm_fnd 0 1
+      put m3_hm_val 0 get m3_hm_v idx
+      ret
+    end
+    idx = and add idx 1 mask
+  end
+end
+
+fn m3_hm_del k ulong to ulong
+  cap = get m3_hm_cap 0
+  mask = sub cap 1
+  idx = and sm64_mix k mask
+  while true bound 16777216
+    st = get m3_hm_st idx
+    if eq st 0
+      ret 0
+    end
+    if and eq st 1 eq get m3_hm_k idx k
+      put m3_hm_st idx 2
+      put m3_hm_len 0 sub get m3_hm_len 0 1
+      put m3_hm_tomb 0 add get m3_hm_tomb 0 1
+      ret 1
+    end
+    idx = and add idx 1 mask
+  end
+  ret 0
+end
+
+note ==================== B-Tree (order B=16, max 31 keys) ====================
+
+fn m3_bt_alloc is_leaf uchar to ulong
+  id = get m3_bt_used 0
+  if ge id get m3_bt_cap 0
+    trap 11
+  end
+  put m3_bt_used 0 add id 1
+  put m3_bt_leaf id is_leaf
+  put m3_bt_n id 0
+  ret id
+end
+
+fn m3_bt_get k ulong to void
+  cur = get m3_bt_root 0
+  while true bound 64
+    n = get m3_bt_n cur
+    kb = mul cur 32
+    i = ulong 0
+    while and lt i n gt k get m3_bt_k add kb i bound 32
+      i = add i 1
+    end
+    if and lt i n eq k get m3_bt_k add kb i
+      put m3_bt_fnd 0 1
+      put m3_bt_val 0 get m3_bt_v add kb i
+      ret
+    end
+    if ne get m3_bt_leaf cur 0
+      put m3_bt_fnd 0 0
+      put m3_bt_val 0 0
+      ret
+    end
+    cur = get m3_bt_c add kb i
+  end
+end
+
+fn m3_bt_split parent ulong idx ulong y ulong to void
+  z = m3_bt_alloc get m3_bt_leaf y
+  put m3_bt_n z 15
+  yb = mul y 32
+  zb = mul z 32
+  for j ulong 15
+    put m3_bt_k add zb j get m3_bt_k add yb add j 16
+    put m3_bt_v add zb j get m3_bt_v add yb add j 16
+  end
+  if eq get m3_bt_leaf y 0
+    for j ulong 16
+      put m3_bt_c add zb j get m3_bt_c add yb add j 16
+    end
+  end
+  put m3_bt_n y 15
+  pb = mul parent 32
+  pn = get m3_bt_n parent
+  j = pn
+  while gt j idx bound 32
+    put m3_bt_c add pb add j 1 get m3_bt_c add pb j
+    j = sub j 1
+  end
+  put m3_bt_c add pb add idx 1 z
+  j = pn
+  while gt j idx bound 32
+    jm = sub j 1
+    put m3_bt_k add pb j get m3_bt_k add pb jm
+    put m3_bt_v add pb j get m3_bt_v add pb jm
+    j = jm
+  end
+  put m3_bt_k add pb idx get m3_bt_k add yb 15
+  put m3_bt_v add pb idx get m3_bt_v add yb 15
+  put m3_bt_n parent add pn 1
+end
+
+fn m3_bt_ins_nf x ulong k ulong v ulong to void
+  while true bound 64
+    xb = mul x 32
+    xn = get m3_bt_n x
+    i = ulong 0
+    while and lt i xn gt k get m3_bt_k add xb i bound 32
+      i = add i 1
+    end
+    if and lt i xn eq k get m3_bt_k add xb i
+      put m3_bt_v add xb i v
+      ret
+    end
+    if ne get m3_bt_leaf x 0
+      j = xn
+      while gt j i bound 32
+        jm = sub j 1
+        put m3_bt_k add xb j get m3_bt_k add xb jm
+        put m3_bt_v add xb j get m3_bt_v add xb jm
+        j = jm
+      end
+      put m3_bt_k add xb i k
+      put m3_bt_v add xb i v
+      put m3_bt_n x add xn 1
+      put m3_bt_len 0 add get m3_bt_len 0 1
+      ret
+    end
+    ch = get m3_bt_c add xb i
+    if eq get m3_bt_n ch 31
+      m3_bt_split x i ch
+      if eq k get m3_bt_k add xb i
+        put m3_bt_v add xb i v
+        ret
+      end
+      if gt k get m3_bt_k add xb i
+        i = add i 1
+      end
+      ch = get m3_bt_c add xb i
+    end
+    x = ch
+  end
+end
+
+fn m3_bt_put k ulong v ulong to void
+  r = get m3_bt_root 0
+  if eq get m3_bt_n r 31
+    s = m3_bt_alloc 0
+    put m3_bt_root 0 s
+    put m3_bt_c mul s 32 r
+    m3_bt_split s 0 r
+    m3_bt_ins_nf s k v
+  else
+    m3_bt_ins_nf r k v
+  end
+end
+
+fn m3_bt_borrow_prev x ulong idx ulong to void
+  xb = mul x 32
+  ch = get m3_bt_c add xb idx
+  sib = get m3_bt_c add xb sub idx 1
+  cb = mul ch 32
+  sb = mul sib 32
+  cn = get m3_bt_n ch
+  sn = get m3_bt_n sib
+  j = cn
+  while gt j 0 bound 32
+    jm = sub j 1
+    put m3_bt_k add cb j get m3_bt_k add cb jm
+    put m3_bt_v add cb j get m3_bt_v add cb jm
+    j = jm
+  end
+  if eq get m3_bt_leaf ch 0
+    j = add cn 1
+    while gt j 0 bound 32
+      put m3_bt_c add cb j get m3_bt_c add cb sub j 1
+      j = sub j 1
+    end
+    put m3_bt_c cb get m3_bt_c add sb sn
+  end
+  put m3_bt_k cb get m3_bt_k add xb sub idx 1
+  put m3_bt_v cb get m3_bt_v add xb sub idx 1
+  put m3_bt_k add xb sub idx 1 get m3_bt_k add sb sub sn 1
+  put m3_bt_v add xb sub idx 1 get m3_bt_v add sb sub sn 1
+  put m3_bt_n ch add cn 1
+  put m3_bt_n sib sub sn 1
+end
+
+fn m3_bt_borrow_next x ulong idx ulong to void
+  xb = mul x 32
+  ch = get m3_bt_c add xb idx
+  sib = get m3_bt_c add xb add idx 1
+  cb = mul ch 32
+  sb = mul sib 32
+  cn = get m3_bt_n ch
+  sn = get m3_bt_n sib
+  put m3_bt_k add cb cn get m3_bt_k add xb idx
+  put m3_bt_v add cb cn get m3_bt_v add xb idx
+  if eq get m3_bt_leaf ch 0
+    put m3_bt_c add cb add cn 1 get m3_bt_c sb
+  end
+  put m3_bt_k add xb idx get m3_bt_k sb
+  put m3_bt_v add xb idx get m3_bt_v sb
+  for j ulong sub sn 1 bound 32
+    put m3_bt_k add sb j get m3_bt_k add sb add j 1
+    put m3_bt_v add sb j get m3_bt_v add sb add j 1
+  end
+  if eq get m3_bt_leaf sib 0
+    for j ulong sn bound 32
+      put m3_bt_c add sb j get m3_bt_c add sb add j 1
+    end
+  end
+  put m3_bt_n ch add cn 1
+  put m3_bt_n sib sub sn 1
+end
+
+fn m3_bt_merge x ulong idx ulong to void
+  xb = mul x 32
+  ch = get m3_bt_c add xb idx
+  sib = get m3_bt_c add xb add idx 1
+  cb = mul ch 32
+  sb = mul sib 32
+  sn = get m3_bt_n sib
+  put m3_bt_k add cb 15 get m3_bt_k add xb idx
+  put m3_bt_v add cb 15 get m3_bt_v add xb idx
+  for j ulong sn bound 32
+    put m3_bt_k add cb add j 16 get m3_bt_k add sb j
+    put m3_bt_v add cb add j 16 get m3_bt_v add sb j
+  end
+  if eq get m3_bt_leaf ch 0
+    for j ulong add sn 1 bound 32
+      put m3_bt_c add cb add j 16 get m3_bt_c add sb j
+    end
+  end
+  xn = get m3_bt_n x
+  for j ulong sub sub xn 1 idx bound 32
+    put m3_bt_k add xb add idx j get m3_bt_k add xb add idx add j 1
+    put m3_bt_v add xb add idx j get m3_bt_v add xb add idx add j 1
+    put m3_bt_c add xb add idx add j 1 get m3_bt_c add xb add idx add j 2
+  end
+  put m3_bt_n ch add 16 sn
+  put m3_bt_n x sub xn 1
+end
+
+fn m3_bt_fill x ulong idx ulong to void
+  xb = mul x 32
+  if and gt idx 0 ge get m3_bt_n get m3_bt_c add xb sub idx 1 16
+    m3_bt_borrow_prev x idx
+  else
+    if and lt idx get m3_bt_n x ge get m3_bt_n get m3_bt_c add xb add idx 1 16
+      m3_bt_borrow_next x idx
+    else
+      if lt idx get m3_bt_n x
+        m3_bt_merge x idx
+      else
+        m3_bt_merge x sub idx 1
+      end
+    end
+  end
+end
+
+fn m3_bt_del_node x ulong k ulong to ulong
+  xb = mul x 32
+  xn = get m3_bt_n x
+  i = ulong 0
+  while and lt i xn gt k get m3_bt_k add xb i bound 32
+    i = add i 1
+  end
+  if and lt i xn eq k get m3_bt_k add xb i
+    if ne get m3_bt_leaf x 0
+      j = i
+      while lt add j 1 xn bound 32
+        put m3_bt_k add xb j get m3_bt_k add xb add j 1
+        put m3_bt_v add xb j get m3_bt_v add xb add j 1
+        j = add j 1
+      end
+      put m3_bt_n x sub xn 1
+      put m3_bt_len 0 sub get m3_bt_len 0 1
+      ret 1
+    end
+    lc = get m3_bt_c add xb i
+    if ge get m3_bt_n lc 16
+      cur = lc
+      while eq get m3_bt_leaf cur 0 bound 64
+        cur = get m3_bt_c add mul cur 32 get m3_bt_n cur
+      end
+      cn = get m3_bt_n cur
+      pk = get m3_bt_k add mul cur 32 sub cn 1
+      pv = get m3_bt_v add mul cur 32 sub cn 1
+      put m3_bt_k add xb i pk
+      put m3_bt_v add xb i pv
+      ret m3_bt_del_node lc pk
+    end
+    rc = get m3_bt_c add xb add i 1
+    if ge get m3_bt_n rc 16
+      cur = rc
+      while eq get m3_bt_leaf cur 0 bound 64
+        cur = get m3_bt_c mul cur 32
+      end
+      sk = get m3_bt_k mul cur 32
+      sv = get m3_bt_v mul cur 32
+      put m3_bt_k add xb i sk
+      put m3_bt_v add xb i sv
+      ret m3_bt_del_node rc sk
+    end
+    m3_bt_merge x i
+    ret m3_bt_del_node lc k
+  end
+  if ne get m3_bt_leaf x 0
+    ret 0
+  end
+  flag = ulong 0
+  if eq i xn
+    flag = ulong 1
+  end
+  ch = get m3_bt_c add xb i
+  if lt get m3_bt_n ch 16
+    m3_bt_fill x i
+  end
+  if and ne flag 0 gt i get m3_bt_n x
+    ret m3_bt_del_node get m3_bt_c add xb sub i 1 k
+  end
+  ret m3_bt_del_node get m3_bt_c add xb i k
+end
+
+fn m3_bt_del k ulong to ulong
+  r = get m3_bt_root 0
+  res = m3_bt_del_node r k
+  if and eq get m3_bt_n r 0 eq get m3_bt_leaf r 0
+    put m3_bt_root 0 get m3_bt_c mul r 32
+  end
+  ret res
+end
+
+fn m3_bt_range x ulong lo ulong hi ulong to void
+  xb = mul x 32
+  xn = get m3_bt_n x
+  lf = get m3_bt_leaf x
+  i = ulong 0
+  while and lt i xn lt get m3_bt_k add xb i lo bound 32
+    i = add i 1
+  end
+  while lt i xn bound 32
+    k = get m3_bt_k add xb i
+    if eq lf 0
+      m3_bt_range get m3_bt_c add xb i lo hi
+    end
+    if gt k hi
+      ret
+    end
+    if ge k lo
+      v = get m3_bt_v add xb i
+      put m3_bt_rng 0 sm64_mix xor xor get m3_bt_rng 0 k v
+    end
+    i = add i 1
+  end
+  if eq lf 0
+    m3_bt_range get m3_bt_c add xb xn lo hi
+  end
+end
+
+fn m3_bt_drain x ulong to ulong
+  xb = mul x 32
+  xn = get m3_bt_n x
+  lf = get m3_bt_leaf x
+  for i ulong xn bound 32
+    if eq lf 0
+      ok = m3_bt_drain get m3_bt_c add xb i
+      if eq ok 0
+        ret 0
+      end
+    end
+    k = get m3_bt_k add xb i
+    v = get m3_bt_v add xb i
+    m3_hm_get k
+    if or eq get m3_hm_fnd 0 0 ne get m3_hm_val 0 v
+      ret 0
+    end
+    sha_u64_le 0 k
+    sha_u64_le 0 v
+  end
+  if eq lf 0
+    ret m3_bt_drain get m3_bt_c add xb xn
+  end
+  ret 1
+end
+
+note ==================== LRU Cache (O(1) hash + DLL) ====================
+
+fn m3_lru_hfind k ulong to ulong
+  cap = get m3_lru_hcap 0
+  mask = sub cap 1
+  idx = and sm64_mix k mask
+  while true bound 1048576
+    st = get m3_lru_hst idx
+    if eq st 0
+      ret cap
+    end
+    if and eq st 1 eq get m3_lru_hk idx k
+      ret idx
+    end
+    idx = and add idx 1 mask
+  end
+  ret cap
+end
+
+fn m3_lru_hins k ulong node ulong to void
+  cap = get m3_lru_hcap 0
+  mask = sub cap 1
+  idx = and sm64_mix k mask
+  while eq get m3_lru_hst idx 1 bound 1048576
+    if eq get m3_lru_hk idx k
+      put m3_lru_hi idx node
+      ret
+    end
+    idx = and add idx 1 mask
+  end
+  put m3_lru_hst idx 1
+  put m3_lru_hk idx k
+  put m3_lru_hi idx node
+end
+
+fn m3_lru_hdel k ulong to void
+  cap = get m3_lru_hcap 0
+  mask = sub cap 1
+  idx = m3_lru_hfind k
+  if ge idx cap
+    ret
+  end
+  hole = idx
+  cur = and add hole 1 mask
+  while eq get m3_lru_hst cur 1 bound 1048576
+    ck = get m3_lru_hk cur
+    ideal = and sm64_mix ck mask
+    d_cur = and sub cur ideal mask
+    d_hol = and sub hole ideal mask
+    if ge d_cur d_hol
+      put m3_lru_hk hole ck
+      put m3_lru_hi hole get m3_lru_hi cur
+      hole = cur
+    end
+    cur = and add cur 1 mask
+  end
+  put m3_lru_hst hole 0
+end
+
+fn m3_lru_unlink node ulong to void
+  cap = get m3_lru_cap 0
+  pr = get m3_lru_prev node
+  nx = get m3_lru_next node
+  if lt pr cap
+    put m3_lru_next pr nx
+  else
+    put m3_lru_head 0 nx
+  end
+  if lt nx cap
+    put m3_lru_prev nx pr
+  else
+    put m3_lru_tail 0 pr
+  end
+end
+
+fn m3_lru_push_front node ulong to void
+  cap = get m3_lru_cap 0
+  hd = get m3_lru_head 0
+  put m3_lru_prev node cap
+  put m3_lru_next node hd
+  if lt hd cap
+    put m3_lru_prev hd node
+  else
+    put m3_lru_tail 0 node
+  end
+  put m3_lru_head 0 node
+end
+
+fn m3_lru_get k ulong to void
+  hcap = get m3_lru_hcap 0
+  idx = m3_lru_hfind k
+  if ge idx hcap
+    put m3_lru_fnd 0 0
+    put m3_lru_gval 0 0
+    ret
+  end
+  node = get m3_lru_hi idx
+  if ne node get m3_lru_head 0
+    m3_lru_unlink node
+    m3_lru_push_front node
+  end
+  put m3_lru_fnd 0 1
+  put m3_lru_gval 0 get m3_lru_v node
+end
+
+fn m3_lru_put k ulong v ulong to void
+  put m3_lru_ev 0 0
+  hcap = get m3_lru_hcap 0
+  cap = get m3_lru_cap 0
+  idx = m3_lru_hfind k
+  if lt idx hcap
+    node = get m3_lru_hi idx
+    put m3_lru_v node v
+    if ne node get m3_lru_head 0
+      m3_lru_unlink node
+      m3_lru_push_front node
+    end
+    ret
+  end
+  ln = get m3_lru_len 0
+  node = ulong 0
+  if lt ln cap
+    node = ln
+    put m3_lru_len 0 add ln 1
+  else
+    node = get m3_lru_tail 0
+    put m3_lru_ev 0 1
+    put m3_lru_ek 0 get m3_lru_k node
+    put m3_lru_evv 0 get m3_lru_v node
+    m3_lru_hdel get m3_lru_k node
+    m3_lru_unlink node
+  end
+  put m3_lru_k node k
+  put m3_lru_v node v
+  m3_lru_push_front node
+  m3_lru_hins k node
+end
+
+fn run_m03 to void
+  pr = get g_profile 0
+  n_ops = ulong 262144
+  lru_cap = ulong 4096
+  max_hm = ulong 1048576
+  max_bt = ulong 32768
+  if eq pr 0
+    n_ops = ulong 16384
+    lru_cap = ulong 256
+    max_hm = ulong 65536
+    max_bt = ulong 4096
+  else
+    if eq pr 2
+      n_ops = ulong 4194304
+      lru_cap = ulong 65536
+      max_hm = ulong 8388608
+      max_bt = ulong 262144
+    end
+  end
+  e1 = enlarge m3_hm_st max_hm
+  e2 = enlarge m3_hm_k max_hm
+  e3 = enlarge m3_hm_v max_hm
+  e4 = enlarge m3_tmp_st max_hm
+  e5 = enlarge m3_tmp_k max_hm
+  e6 = enlarge m3_tmp_v max_hm
+  if or ne e1 0 or ne e2 0 or ne e3 0 or ne e4 0 or ne e5 0 ne e6 0
+    trap 11
+  end
+  e7 = enlarge m3_bt_leaf max_bt
+  e8 = enlarge m3_bt_n max_bt
+  e9 = enlarge m3_bt_k mul max_bt 32
+  e10 = enlarge m3_bt_v mul max_bt 32
+  e11 = enlarge m3_bt_c mul max_bt 32
+  if or ne e7 0 or ne e8 0 or ne e9 0 or ne e10 0 ne e11 0
+    trap 11
+  end
+  lru_hcap = mul lru_cap 4
+  e12 = enlarge m3_lru_k lru_cap
+  e13 = enlarge m3_lru_v lru_cap
+  e14 = enlarge m3_lru_prev lru_cap
+  e15 = enlarge m3_lru_next lru_cap
+  e16 = enlarge m3_lru_hst lru_hcap
+  e17 = enlarge m3_lru_hk lru_hcap
+  e18 = enlarge m3_lru_hi lru_hcap
+  if or ne e12 0 or ne e13 0 or ne e14 0 or ne e15 0 or ne e16 0 or ne e17 0 ne e18 0
+    trap 11
+  end
+  for i ulong 16
+    put m3_hm_st i 0
+  end
+  put m3_hm_cap 0 16
+  put m3_hm_len 0 0
+  put m3_hm_tomb 0 0
+  put m3_bt_used 0 0
+  put m3_bt_cap 0 max_bt
+  put m3_bt_root 0 m3_bt_alloc 1
+  put m3_bt_len 0 0
+  for i ulong lru_hcap bound 1048576
+    put m3_lru_hst i 0
+  end
+  put m3_lru_hcap 0 lru_hcap
+  put m3_lru_cap 0 lru_cap
+  put m3_lru_len 0 0
+  put m3_lru_head 0 lru_cap
+  put m3_lru_tail 0 lru_cap
+  s = mod_seed 3
+  acc_put = ulong 0
+  acc_get = ulong 0
+  acc_rng = ulong 0
+  acc_lru = ulong 0
+  n_del = ulong 0
+  bad = ulong 0
+  half_n = div n_ops 2
+  max_u64 = ulong 0xffffffffffffffff
+  for step ulong n_ops bound 8388608
+    s = add s 0x9e3779b97f4a7c15
+    op = rem sm64_mix s 100
+    s = add s 0x9e3779b97f4a7c15
+    rk = sm64_mix s
+    key = ulong 0
+    if eq and step 3 0
+      key = or shl and rk 0xffff 16 0xbeef
+    else
+      key = rem rk half_n
+    end
+    s = add s 0x9e3779b97f4a7c15
+    val = sm64_mix s
+    if lt op 45
+      m3_hm_put key val
+      m3_bt_put key val
+      m3_lru_put key val
+      acc_put = add acc_put xor val key
+    else
+      if lt op 75
+        m3_hm_get key
+        m3_bt_get key
+        if or ne get m3_hm_fnd 0 get m3_bt_fnd 0 ne get m3_hm_val 0 get m3_bt_val 0
+          bad = ulong 1
+        end
+        m3_lru_get key
+        if ne get m3_bt_fnd 0 0
+          acc_get = add acc_get add 1 get m3_bt_val 0
+        else
+          acc_get = add acc_get 0x9e37
+        end
+      else
+        if lt op 90
+          dh = m3_hm_del key
+          db = m3_bt_del key
+          if ne dh db
+            bad = ulong 1
+          end
+          n_del = add n_del db
+        else
+          if lt op 95
+            hi = add key 255
+            if lt hi key
+              hi = max_u64
+            end
+            put m3_bt_rng 0 acc_rng
+            m3_bt_range get m3_bt_root 0 key hi
+            acc_rng = get m3_bt_rng 0
+          else
+            m3_lru_put key val
+            if ne get m3_lru_ev 0 0
+              acc_lru = sm64_mix xor xor acc_lru get m3_lru_ek 0 get m3_lru_evv 0
+            end
+            m3_lru_get key
+            if ne get m3_lru_fnd 0 0
+              acc_lru = sm64_mix xor acc_lru val
+            end
+          end
+        end
+      end
+    end
+  end
+  if ne get m3_hm_len 0 get m3_bt_len 0
+    bad = ulong 1
+  end
+  sha_init 0
+  if eq m3_bt_drain get m3_bt_root 0 0
+    bad = ulong 1
+  end
+  sha_init 1
+  cur = get m3_lru_head 0
+  for i ulong get m3_lru_len 0 bound 262144
+    sha_u64_le 1 get m3_lru_k cur
+    sha_u64_le 1 get m3_lru_v cur
+    cur = get m3_lru_next cur
+  end
+  he = new uchar 32 0
+  hl = new uchar 32 0
+  sha_final 0 he
+  sha_final 1 hl
+  sha_init 2
+  sha_u64_le 2 n_ops
+  sha_u64_le 2 get m3_bt_len 0
+  sha_u64_le 2 get m3_lru_len 0
+  sha_u64_le 2 n_del
+  sha_u64_le 2 acc_put
+  sha_u64_le 2 acc_get
+  sha_u64_le 2 acc_rng
+  sha_u64_le 2 acc_lru
+  sha_bytes 2 he 0 32
+  sha_bytes 2 hl 0 32
+  dig = new uchar 32 0
+  sha_final 2 dig
+  p = ulong 0
+  if eq bad 0
+    p = begin_mod_line 3 n_ops st_exact dig 1
+  else
+    p = begin_mod_line 3 n_ops st_cheat dig 0
+  end
+  p = ob_txt p m3_t_ops
+  p = ob_u64 p n_ops
+  p = ob_txt p m3_t_live
+  p = ob_u64 p get m3_bt_len 0
+  p = ob_txt p m3_t_del
+  p = ob_u64 p n_del
+  p = ob_txt p m3_t_lru
+  p = ob_u64 p get m3_lru_len 0
+  emit_flush p
+end

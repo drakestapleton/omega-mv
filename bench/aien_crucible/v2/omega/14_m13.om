@@ -1,0 +1,1109 @@
+note SPDX-License-Identifier: Apache-2.0
+note bench/aien_crucible/v2/omega/14_m13.om
+note Module M13: Mini Compiler Pass (cruc-expr v1).
+note Tokenizer + recursive-descent parser + strict type checker + 14-opcode bytecode emitter + VM.
+note Byte-exact per SPEC_V2.md (1028bbfa7).
+
+note Error classes: 0=OK, 1=ERR_TYPE, 2=ERR_UNDEF, 3=ERR_REDECL, 4=ERR_DIV_ZERO, 5=ERR_SYNTAX
+note Types: 1=u64, 2=i64, 3=bool
+
+global m13_src uchar 1024
+global m13_slen ulong 1
+global m13_pos ulong 1
+global m13_err ulong 1
+
+note Current token
+global m13_tk ulong 1
+global m13_tval ulong 1
+global m13_tbuf uchar 64
+global m13_tlen ulong 1
+
+note Symbol table (max 32 symbols, lexical scope depth)
+global m13_sname uchar 1024
+global m13_snlen ulong 32
+global m13_stype ulong 32
+global m13_sslot ulong 32
+global m13_sdep ulong 32
+global m13_scnt ulong 1
+global m13_slot_next ulong 1
+global m13_dep ulong 1
+
+note Bytecode buffer (max 1024 bytes per program)
+global m13_bc uchar 1024
+global m13_bclen ulong 1
+global m13_stk ulong 64
+global m13_slots ulong 16
+global m13_errcnt uint 5
+
+text m13_t_prog "prog="
+text m13_t_nrej ",neg_rej="
+text m13_t_bc ",bc_bytes="
+text m13_k_let "let"
+text m13_k_if "if"
+text m13_k_else "else"
+text m13_k_ret "return"
+text m13_k_u64 "u64"
+text m13_k_i64 "i64"
+text m13_k_bool "bool"
+text m13_k_true "true"
+text m13_k_false "false"
+text m13_g1 "let x: u64 = "
+text m13_g2 ";\nlet y: u64 = "
+text m13_g3 ";\nlet z: u64 = (x * y) + "
+text m13_g4 ";\nlet k: i64 = "
+text m13_g5 "i;\nlet m: i64 = -k + "
+text m13_g6 "i;\nlet ok: bool = "
+text m13_g7 " && (x < y);\nif (ok && (m != 0i)) {\n  let t: u64 = (z / "
+text m13_g8 ") + (x % "
+text m13_g9 ");\n  return t;\n} else {\n  let t: u64 = (z + y) * ("
+text m13_g10 " + 1);\n  return t;\n}\n"
+text m13_n0a "let a: u64 = 1; let b: i64 = 2i; return a + b;"
+text m13_n0b "if (1) { return 1; } return 0;"
+text m13_n1 "return missing_var;"
+text m13_n2 "let a: u64 = 1; let a: u64 = 2; return a;"
+text m13_n3 "let a: u64 = 10; return a / 0;"
+text m13_n4 "let a: u64 = (1 + 2; return a;"
+
+note Source generation helpers
+fn m13_sp b uchar to void inline
+  p = get m13_slen 0
+  put m13_src p b
+  put m13_slen 0 add p 1
+end
+
+fn m13_st s view uchar * to void
+  n = len s
+  for i ulong n bound 128
+    m13_sp get s i
+  end
+end
+
+fn m13_su v ulong to void
+  b = new uchar 16 0
+  i = ulong 0
+  if eq v 0
+    m13_sp 48
+    ret
+  end
+  while gt v 0 bound 16
+    put b i uchar add 48 rem v 10
+    v = div v 10
+    i = add i 1
+  end
+  for j ulong i bound 16
+    m13_sp get b sub sub i 1 j
+  end
+end
+
+note Bytecode emit helpers
+fn m13_eb b uchar to void inline
+  p = get m13_bclen 0
+  put m13_bc p b
+  put m13_bclen 0 add p 1
+end
+
+fn m13_eu16 v ulong to void
+  m13_eb uchar and v 255
+  m13_eb uchar and shr v 8 255
+end
+
+fn m13_eu32 v ulong to void
+  for i ulong 4
+    m13_eb uchar and shr v mul i 8 255
+  end
+end
+
+fn m13_epatch32 off ulong v ulong to void
+  for i ulong 4
+    put m13_bc add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn m13_epush v ulong to void
+  m13_eb 0x01
+  for i ulong 8
+    m13_eb uchar and shr v mul i 8 255
+  end
+end
+
+fn m13_eload sl ulong to void
+  m13_eb 0x02
+  m13_eu16 sl
+end
+
+fn m13_estore sl ulong to void
+  m13_eb 0x03
+  m13_eu16 sl
+end
+
+note Tokenizer
+note Token kinds:
+note 1=EOF, 2=IDENT, 3=INT_U64, 4=INT_I64, 5=LET, 6=IF, 7=ELSE, 8=RETURN,
+note 9=TU64, 10=TI64, 11=TBOOL, 12=TRUE, 13=FALSE,
+note 20=COLON, 21=EQ, 22=SEMI, 23=LPAREN, 24=RPAREN, 25=LBRACE, 26=RBRACE,
+note 27=PLUS, 28=MINUS, 29=STAR, 30=SLASH, 31=PCT, 32=BANG,
+note 33=LT, 34=LE, 35=GT, 36=GE, 37=EQEQ, 38=NEQ, 39=ANDAND, 40=OROR
+
+fn m13_kw_eq s view uchar * to ulong
+  n = len s
+  if ne get m13_tlen 0 n
+    ret 0
+  end
+  for i ulong n bound 16
+    if ne get m13_tbuf i get s i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn m13_next_tok to void
+  n = get m13_slen 0
+  p = get m13_pos 0
+  while lt p n bound 1024
+    c = get m13_src p
+    if or or eq c 32 eq c 9 or eq c 10 eq c 13
+      p = add p 1
+    else
+      break
+    end
+  end
+  put m13_pos 0 p
+  if ge p n
+    put m13_tk 0 1
+    ret
+  end
+  c = get m13_src p
+  if and ge c 48 le c 57
+    v = ulong 0
+    while lt p n bound 32
+      d = get m13_src p
+      if and ge d 48 le d 57
+        v = add mul v 10 ulong sub d 48
+        p = add p 1
+      else
+        break
+      end
+    end
+    put m13_tval 0 v
+    if and lt p n eq get m13_src p 105
+      put m13_tk 0 4
+      p = add p 1
+    else
+      put m13_tk 0 3
+    end
+    put m13_pos 0 p
+    ret
+  end
+  if or or and ge c 97 le c 122 and ge c 65 le c 90 eq c 95
+    tl = ulong 0
+    while lt p n bound 64
+      d = get m13_src p
+      if or or or and ge d 97 le d 122 and ge d 65 le d 90 and ge d 48 le d 57 eq d 95
+        put m13_tbuf tl d
+        tl = add tl 1
+        p = add p 1
+      else
+        break
+      end
+    end
+    put m13_tlen 0 tl
+    put m13_pos 0 p
+    if ne m13_kw_eq m13_k_let 0
+      put m13_tk 0 5
+      ret
+    end
+    if ne m13_kw_eq m13_k_if 0
+      put m13_tk 0 6
+      ret
+    end
+    if ne m13_kw_eq m13_k_else 0
+      put m13_tk 0 7
+      ret
+    end
+    if ne m13_kw_eq m13_k_ret 0
+      put m13_tk 0 8
+      ret
+    end
+    if ne m13_kw_eq m13_k_u64 0
+      put m13_tk 0 9
+      ret
+    end
+    if ne m13_kw_eq m13_k_i64 0
+      put m13_tk 0 10
+      ret
+    end
+    if ne m13_kw_eq m13_k_bool 0
+      put m13_tk 0 11
+      ret
+    end
+    if ne m13_kw_eq m13_k_true 0
+      put m13_tk 0 12
+      ret
+    end
+    if ne m13_kw_eq m13_k_false 0
+      put m13_tk 0 13
+      ret
+    end
+    put m13_tk 0 2
+    ret
+  end
+  p = add p 1
+  c2 = uchar 0
+  if lt p n
+    c2 = get m13_src p
+  end
+  if and eq c 61 eq c2 61
+    put m13_pos 0 add p 1
+    put m13_tk 0 37
+    ret
+  end
+  if and eq c 33 eq c2 61
+    put m13_pos 0 add p 1
+    put m13_tk 0 38
+    ret
+  end
+  if and eq c 60 eq c2 61
+    put m13_pos 0 add p 1
+    put m13_tk 0 34
+    ret
+  end
+  if and eq c 62 eq c2 61
+    put m13_pos 0 add p 1
+    put m13_tk 0 36
+    ret
+  end
+  if and eq c 38 eq c2 38
+    put m13_pos 0 add p 1
+    put m13_tk 0 39
+    ret
+  end
+  if and eq c 124 eq c2 124
+    put m13_pos 0 add p 1
+    put m13_tk 0 40
+    ret
+  end
+  put m13_pos 0 p
+  if eq c 58
+    put m13_tk 0 20
+    ret
+  end
+  if eq c 61
+    put m13_tk 0 21
+    ret
+  end
+  if eq c 59
+    put m13_tk 0 22
+    ret
+  end
+  if eq c 40
+    put m13_tk 0 23
+    ret
+  end
+  if eq c 41
+    put m13_tk 0 24
+    ret
+  end
+  if eq c 123
+    put m13_tk 0 25
+    ret
+  end
+  if eq c 125
+    put m13_tk 0 26
+    ret
+  end
+  if eq c 43
+    put m13_tk 0 27
+    ret
+  end
+  if eq c 45
+    put m13_tk 0 28
+    ret
+  end
+  if eq c 42
+    put m13_tk 0 29
+    ret
+  end
+  if eq c 47
+    put m13_tk 0 30
+    ret
+  end
+  if eq c 37
+    put m13_tk 0 31
+    ret
+  end
+  if eq c 33
+    put m13_tk 0 32
+    ret
+  end
+  if eq c 60
+    put m13_tk 0 33
+    ret
+  end
+  if eq c 62
+    put m13_tk 0 35
+    ret
+  end
+  put m13_err 0 5
+  put m13_tk 0 1
+end
+
+fn m13_sym_find nm view uchar 64 nl ulong to ulong
+  i = get m13_scnt 0
+  while gt i 0 bound 32
+    i = sub i 1
+    if eq get m13_snlen i nl
+      base = mul i 32
+      eqf = ulong 1
+      for j ulong nl bound 32
+        if ne get m13_sname add base j get nm j
+          eqf = ulong 0
+          break
+        end
+      end
+      if ne eqf 0
+        ret i
+      end
+    end
+  end
+  ret 32
+end
+
+fn m13_sym_add nm view uchar 64 nl ulong tp ulong to ulong
+  dep = get m13_dep 0
+  cnt = get m13_scnt 0
+  for i ulong cnt bound 32
+    if and eq get m13_sdep i dep eq get m13_snlen i nl
+      base = mul i 32
+      eqf = ulong 1
+      for j ulong nl bound 32
+        if ne get m13_sname add base j get nm j
+          eqf = ulong 0
+          break
+        end
+      end
+      if ne eqf 0
+        put m13_err 0 3
+        ret 0
+      end
+    end
+  end
+  if ge cnt 32
+    put m13_err 0 5
+    ret 0
+  end
+  base = mul cnt 32
+  for j ulong nl bound 32
+    put m13_sname add base j get nm j
+  end
+  put m13_snlen cnt nl
+  put m13_stype cnt tp
+  sl = get m13_slot_next 0
+  put m13_sslot cnt sl
+  put m13_slot_next 0 add sl 1
+  put m13_sdep cnt dep
+  put m13_scnt 0 add cnt 1
+  ret sl
+end
+
+fn m13_pop_scope to void
+  dep = get m13_dep 0
+  cnt = get m13_scnt 0
+  while gt cnt 0 bound 32
+    if eq get m13_sdep sub cnt 1 dep
+      cnt = sub cnt 1
+      put m13_slot_next 0 get m13_sslot cnt
+    else
+      break
+    end
+  end
+  put m13_scnt 0 cnt
+  put m13_dep 0 sub dep 1
+end
+
+fn m13_expect tk ulong to void
+  if ne get m13_err 0 0
+    ret
+  end
+  if ne get m13_tk 0 tk
+    put m13_err 0 5
+    ret
+  end
+  m13_next_tok
+end
+
+fn m13_parse_primary is_zero edit ulong 1 to ulong
+  if ne get m13_err 0 0
+    ret 0
+  end
+  tk = get m13_tk 0
+  if eq tk 3
+    v = get m13_tval 0
+    m13_epush v
+    if eq v 0
+      put is_zero 0 1
+    end
+    m13_next_tok
+    ret 1
+  end
+  if eq tk 4
+    v = get m13_tval 0
+    m13_epush v
+    if eq v 0
+      put is_zero 0 1
+    end
+    m13_next_tok
+    ret 2
+  end
+  if eq tk 12
+    m13_epush 1
+    m13_next_tok
+    ret 3
+  end
+  if eq tk 13
+    m13_epush 0
+    m13_next_tok
+    ret 3
+  end
+  if eq tk 2
+    idx = m13_sym_find m13_tbuf get m13_tlen 0
+    if eq idx 32
+      put m13_err 0 2
+      ret 0
+    end
+    m13_eload get m13_sslot idx
+    tp = get m13_stype idx
+    m13_next_tok
+    ret tp
+  end
+  if eq tk 23
+    m13_next_tok
+    tp = m13_parse_or is_zero
+    m13_expect 24
+    ret tp
+  end
+  put m13_err 0 5
+  ret 0
+end
+
+fn m13_parse_unary is_zero edit ulong 1 to ulong
+  z = new ulong 1 0
+  if ne get m13_err 0 0
+    ret 0
+  end
+  tk = get m13_tk 0
+  if eq tk 32
+    m13_next_tok
+    put z 0 0
+    tp = m13_parse_unary z
+    if ne tp 3
+      if eq get m13_err 0 0
+        put m13_err 0 1
+      end
+      ret 0
+    end
+    m13_eb 0x0a
+    ret 3
+  end
+  if eq tk 28
+    m13_next_tok
+    m13_epush 0
+    put z 0 0
+    tp = m13_parse_unary z
+    if ne tp 2
+      if eq get m13_err 0 0
+        put m13_err 0 1
+      end
+      ret 0
+    end
+    m13_eb 0x05
+    ret 2
+  end
+  ret m13_parse_primary is_zero
+end
+
+fn m13_parse_mul is_zero edit ulong 1 to ulong
+  rz = new ulong 1 0
+  t1 = m13_parse_unary is_zero
+  while or or eq get m13_tk 0 29 eq get m13_tk 0 30 eq get m13_tk 0 31 bound 16
+    if ne get m13_err 0 0
+      ret 0
+    end
+    op = get m13_tk 0
+    m13_next_tok
+    put rz 0 0
+    t2 = m13_parse_unary rz
+    if ne get m13_err 0 0
+      ret 0
+    end
+    if or ne t1 t2 eq t1 3
+      put m13_err 0 1
+      ret 0
+    end
+    if or eq op 30 eq op 31
+      if ne get rz 0 0
+        put m13_err 0 4
+        ret 0
+      end
+    end
+    if eq op 29
+      m13_eb 0x06
+    else
+      if eq op 30
+        m13_eb 0x07
+      else
+        m13_eb 0x0e
+      end
+    end
+    put is_zero 0 0
+  end
+  ret t1
+end
+
+fn m13_parse_add is_zero edit ulong 1 to ulong
+  rz = new ulong 1 0
+  t1 = m13_parse_mul is_zero
+  while or eq get m13_tk 0 27 eq get m13_tk 0 28 bound 16
+    if ne get m13_err 0 0
+      ret 0
+    end
+    op = get m13_tk 0
+    m13_next_tok
+    put rz 0 0
+    t2 = m13_parse_mul rz
+    if ne get m13_err 0 0
+      ret 0
+    end
+    if or ne t1 t2 eq t1 3
+      put m13_err 0 1
+      ret 0
+    end
+    if eq op 27
+      m13_eb 0x04
+    else
+      m13_eb 0x05
+    end
+    put is_zero 0 0
+  end
+  ret t1
+end
+
+fn m13_parse_cmp is_zero edit ulong 1 to ulong
+  rz = new ulong 1 0
+  t1 = m13_parse_add is_zero
+  while or or eq get m13_tk 0 33 eq get m13_tk 0 34 or eq get m13_tk 0 35 eq get m13_tk 0 36 bound 16
+    if ne get m13_err 0 0
+      ret 0
+    end
+    op = get m13_tk 0
+    m13_next_tok
+    put rz 0 0
+    t2 = m13_parse_add rz
+    if ne get m13_err 0 0
+      ret 0
+    end
+    if or ne t1 t2 eq t1 3
+      put m13_err 0 1
+      ret 0
+    end
+    if eq op 33
+      m13_eb 0x08
+    end
+    t1 = ulong 3
+    put is_zero 0 0
+  end
+  ret t1
+end
+
+fn m13_parse_eq is_zero edit ulong 1 to ulong
+  rz = new ulong 1 0
+  t1 = m13_parse_cmp is_zero
+  while or eq get m13_tk 0 37 eq get m13_tk 0 38 bound 16
+    if ne get m13_err 0 0
+      ret 0
+    end
+    op = get m13_tk 0
+    m13_next_tok
+    put rz 0 0
+    t2 = m13_parse_cmp rz
+    if ne get m13_err 0 0
+      ret 0
+    end
+    if ne t1 t2
+      put m13_err 0 1
+      ret 0
+    end
+    m13_eb 0x09
+    if eq op 38
+      m13_eb 0x0a
+    end
+    t1 = ulong 3
+    put is_zero 0 0
+  end
+  ret t1
+end
+
+fn m13_parse_and is_zero edit ulong 1 to ulong
+  rz = new ulong 1 0
+  t1 = m13_parse_eq is_zero
+  while eq get m13_tk 0 39 bound 16
+    if ne get m13_err 0 0
+      ret 0
+    end
+    m13_next_tok
+    put rz 0 0
+    t2 = m13_parse_eq rz
+    if ne get m13_err 0 0
+      ret 0
+    end
+    if or ne t1 3 ne t2 3
+      put m13_err 0 1
+      ret 0
+    end
+    m13_eb 0x06
+    t1 = ulong 3
+    put is_zero 0 0
+  end
+  ret t1
+end
+
+fn m13_parse_or is_zero edit ulong 1 to ulong
+  rz = new ulong 1 0
+  t1 = m13_parse_and is_zero
+  while eq get m13_tk 0 40 bound 16
+    if ne get m13_err 0 0
+      ret 0
+    end
+    m13_next_tok
+    put rz 0 0
+    t2 = m13_parse_and rz
+    if ne get m13_err 0 0
+      ret 0
+    end
+    if or ne t1 3 ne t2 3
+      put m13_err 0 1
+      ret 0
+    end
+    m13_eb 0x04
+    t1 = ulong 3
+    put is_zero 0 0
+  end
+  ret t1
+end
+
+fn m13_parse_block to void
+  m13_expect 25
+  put m13_dep 0 add get m13_dep 0 1
+  if eq get m13_tk 0 26
+    put m13_err 0 5
+    ret
+  end
+  while and ne get m13_tk 0 26 ne get m13_tk 0 1 bound 64
+    if ne get m13_err 0 0
+      ret
+    end
+    m13_parse_stmt
+  end
+  m13_expect 26
+  m13_pop_scope
+end
+
+fn m13_parse_stmt to void
+  nm = new uchar 64 0
+  z = new ulong 1 0
+  if ne get m13_err 0 0
+    ret
+  end
+  tk = get m13_tk 0
+  if eq tk 5
+    m13_next_tok
+    if ne get m13_tk 0 2
+      put m13_err 0 5
+      ret
+    end
+    nl = get m13_tlen 0
+    for i ulong nl bound 64
+      put nm i get m13_tbuf i
+    end
+    m13_next_tok
+    m13_expect 20
+    if ne get m13_err 0 0
+      ret
+    end
+    ttk = get m13_tk 0
+    tp = ulong 0
+    if eq ttk 9
+      tp = ulong 1
+    else
+      if eq ttk 10
+        tp = ulong 2
+      else
+        if eq ttk 11
+          tp = ulong 3
+        else
+          put m13_err 0 5
+          ret
+        end
+      end
+    end
+    m13_next_tok
+    m13_expect 21
+    put z 0 0
+    et = m13_parse_or z
+    if ne get m13_err 0 0
+      ret
+    end
+    if ne et tp
+      put m13_err 0 1
+      ret
+    end
+    m13_expect 22
+    sl = m13_sym_add nm nl tp
+    if ne get m13_err 0 0
+      ret
+    end
+    m13_estore sl
+    ret
+  end
+  if eq tk 6
+    m13_next_tok
+    m13_expect 23
+    put z 0 0
+    ct = m13_parse_or z
+    if ne get m13_err 0 0
+      ret
+    end
+    if and eq MUT_M13 0 ne ct 3
+      put m13_err 0 1
+      ret
+    end
+    m13_expect 24
+    m13_eb 0x0b
+    jz_pos = get m13_bclen 0
+    m13_eu32 0
+    m13_parse_block
+    if eq get m13_tk 0 7
+      m13_eb 0x0c
+      jmp_pos = get m13_bclen 0
+      m13_eu32 0
+      m13_epatch32 jz_pos get m13_bclen 0
+      m13_next_tok
+      m13_parse_block
+      m13_epatch32 jmp_pos get m13_bclen 0
+    else
+      m13_epatch32 jz_pos get m13_bclen 0
+    end
+    ret
+  end
+  if eq tk 8
+    m13_next_tok
+    put z 0 0
+    rt = m13_parse_or z
+    if ne get m13_err 0 0
+      ret
+    end
+    if ne rt 1
+      put m13_err 0 1
+      ret
+    end
+    m13_expect 22
+    m13_eb 0x0d
+    ret
+  end
+  put m13_err 0 5
+end
+
+fn m13_compile to ulong
+  put m13_pos 0 0
+  put m13_err 0 0
+  put m13_scnt 0 0
+  put m13_slot_next 0 0
+  put m13_dep 0 0
+  put m13_bclen 0 0
+  m13_next_tok
+  if eq get m13_tk 0 1
+    ret 5
+  end
+  while ne get m13_tk 0 1 bound 64
+    if ne get m13_err 0 0
+      ret get m13_err 0
+    end
+    m13_parse_stmt
+  end
+  ret get m13_err 0
+end
+
+fn m13_rd64 p ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get m13_bc add p i mul i 8
+  end
+  ret v
+end
+
+fn m13_rd32 p ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get m13_bc add p i mul i 8
+  end
+  ret v
+end
+
+fn m13_rd16 p ulong to ulong
+  ret or ulong get m13_bc p shl ulong get m13_bc add p 1 8
+end
+
+fn m13_run_vm to ulong
+  ip = ulong 0
+  sp = ulong 0
+  n = get m13_bclen 0
+  while lt ip n bound 1024
+    op = get m13_bc ip
+    ip = add ip 1
+    if eq op 0x01
+      put m13_stk sp m13_rd64 ip
+      sp = add sp 1
+      ip = add ip 8
+    else
+      if eq op 0x02
+        sl = m13_rd16 ip
+        put m13_stk sp get m13_slots sl
+        sp = add sp 1
+        ip = add ip 2
+      else
+        if eq op 0x03
+          sl = m13_rd16 ip
+          sp = sub sp 1
+          put m13_slots sl get m13_stk sp
+          ip = add ip 2
+        else
+          if eq op 0x04
+            b = get m13_stk sub sp 1
+            a = get m13_stk sub sp 2
+            sp = sub sp 1
+            put m13_stk sub sp 1 add a b
+          else
+            if eq op 0x05
+              b = get m13_stk sub sp 1
+              a = get m13_stk sub sp 2
+              sp = sub sp 1
+              put m13_stk sub sp 1 sub a b
+            else
+              if eq op 0x06
+                b = get m13_stk sub sp 1
+                a = get m13_stk sub sp 2
+                sp = sub sp 1
+                put m13_stk sub sp 1 mul a b
+              else
+                if eq op 0x07
+                  b = get m13_stk sub sp 1
+                  a = get m13_stk sub sp 2
+                  sp = sub sp 1
+                  if eq b 0
+                    trap 2
+                  end
+                  put m13_stk sub sp 1 div a b
+                else
+                  if eq op 0x0e
+                    b = get m13_stk sub sp 1
+                    a = get m13_stk sub sp 2
+                    sp = sub sp 1
+                    if eq b 0
+                      trap 2
+                    end
+                    put m13_stk sub sp 1 rem a b
+                  else
+                    if eq op 0x08
+                      b = get m13_stk sub sp 1
+                      a = get m13_stk sub sp 2
+                      sp = sub sp 1
+                      rv = ulong 0
+                      if lt a b
+                        rv = ulong 1
+                      end
+                      put m13_stk sub sp 1 rv
+                    else
+                      if eq op 0x09
+                        b = get m13_stk sub sp 1
+                        a = get m13_stk sub sp 2
+                        sp = sub sp 1
+                        rv = ulong 0
+                        if eq a b
+                          rv = ulong 1
+                        end
+                        put m13_stk sub sp 1 rv
+                      else
+                        if eq op 0x0a
+                          a = get m13_stk sub sp 1
+                          rv = ulong 0
+                          if eq a 0
+                            rv = ulong 1
+                          end
+                          put m13_stk sub sp 1 rv
+                        else
+                          if eq op 0x0b
+                            tgt = m13_rd32 ip
+                            ip = add ip 4
+                            sp = sub sp 1
+                            if eq get m13_stk sp 0
+                              ip = tgt
+                            end
+                          else
+                            if eq op 0x0c
+                              ip = m13_rd32 ip
+                            else
+                              if eq op 0x0d
+                                sp = sub sp 1
+                                ret get m13_stk sp
+                              end
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn run_m13 to void
+  pr = get g_profile 0
+  n_prog = ulong 2048
+  n_neg = ulong 128
+  if eq pr 0
+    n_prog = ulong 128
+    n_neg = ulong 64
+  else
+    if eq pr 2
+      n_prog = ulong 16384
+      n_neg = ulong 256
+    end
+  end
+  for c ulong 5
+    put m13_errcnt c 0
+  end
+  s = mod_seed 13
+  sha_init 0
+  sha_init 1
+  total_bc = ulong 0
+  bad = ulong 0
+  for i ulong n_prog bound 32768
+    s = add s 0x9e3779b97f4a7c15
+    a = add 3 rem sm64_mix s 97
+    s = add s 0x9e3779b97f4a7c15
+    b = add 5 rem sm64_mix s 89
+    s = add s 0x9e3779b97f4a7c15
+    c = add 1 rem sm64_mix s 41
+    s = add s 0x9e3779b97f4a7c15
+    d = add 2 rem sm64_mix s 13
+    s = add s 0x9e3779b97f4a7c15
+    flg = and sm64_mix s 1
+    sel = and i 3
+    put m13_slen 0 0
+    m13_st m13_g1
+    m13_su a
+    m13_st m13_g2
+    m13_su b
+    m13_st m13_g3
+    m13_su c
+    m13_st m13_g4
+    m13_su d
+    m13_st m13_g5
+    m13_su c
+    m13_st m13_g6
+    if eq flg 0
+      m13_st m13_k_true
+    else
+      m13_st m13_k_false
+    end
+    m13_st m13_g7
+    m13_su d
+    m13_st m13_g8
+    m13_su c
+    m13_st m13_g9
+    m13_su sel
+    m13_st m13_g10
+    ec = m13_compile
+    if ne ec 0
+      bad = ulong 1
+    else
+      bl = get m13_bclen 0
+      total_bc = add total_bc bl
+      sha_bytes 0 m13_bc 0 bl
+      rv = m13_run_vm
+      sha_u64_le 1 rv
+    end
+  end
+  neg_rej = ulong 0
+  neg_acc = ulong 0
+  for j ulong n_neg bound 512
+    cls = rem j 5
+    put m13_slen 0 0
+    if eq cls 0
+      if eq and j 1 0
+        m13_st m13_n0a
+      else
+        m13_st m13_n0b
+      end
+    else
+      if eq cls 1
+        m13_st m13_n1
+      else
+        if eq cls 2
+          m13_st m13_n2
+        else
+          if eq cls 3
+            m13_st m13_n3
+          else
+            m13_st m13_n4
+          end
+        end
+      end
+    end
+    ec = m13_compile
+    want = add cls 1
+    if eq ec want
+      neg_rej = add neg_rej 1
+      put m13_errcnt cls add get m13_errcnt cls 1
+    else
+      neg_acc = add neg_acc 1
+    end
+  end
+  hbc = new uchar 32 0
+  hret = new uchar 32 0
+  sha_final 0 hbc
+  sha_final 1 hret
+  sha_init 2
+  sha_u32_le 2 uint n_prog
+  sha_u32_le 2 uint n_neg
+  sha_u32_le 2 uint neg_rej
+  for c ulong 5
+    sha_u32_le 2 get m13_errcnt c
+  end
+  sha_bytes 2 hbc 0 32
+  sha_bytes 2 hret 0 32
+  dig = new uchar 32 0
+  sha_final 2 dig
+  p = ulong 0
+  if or ne bad 0 or ne neg_rej n_neg ne neg_acc 0
+    p = begin_mod_line 13 n_prog st_tc dig 0
+  else
+    p = begin_mod_line 13 n_prog st_exact dig 1
+  end
+  p = ob_txt p m13_t_prog
+  p = ob_u64 p n_prog
+  p = ob_txt p m13_t_nrej
+  p = ob_u64 p neg_rej
+  p = ob_ch p 47
+  p = ob_u64 p n_neg
+  p = ob_txt p m13_t_bc
+  p = ob_u64 p total_bc
+  emit_flush p
+end

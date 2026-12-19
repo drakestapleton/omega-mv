@@ -1,0 +1,901 @@
+note harness_calc.om - Pure Seeded OM-2 statistical, timing, PRNG, and SHA-256 helper for AIEN Crucible v2.0
+note Compiled by omc (zero Python/Perl/C scaffolding).
+note Subcommands:
+note   now_ns
+note   rand_seed
+note   ms_diff <t0_ns> <t1_ns>
+note   div_fmt <num> <den> <decimals>
+note   shuffle <seed_hex> <n>
+note   stats <mib_x1000> <seed_hex> <ns1> <ns2> ...
+note   geomean <x1_scaled_1000> <x2_scaled_1000> ...
+note   suite_hash <mode_id> <profile_id> <seed_hex> <h1> ... <h14>
+om2
+
+global g_vals ulong 4096
+global g_work ulong 4096
+global g_bmed ulong 1024
+global g_shuf ulong 1024
+global g_out uchar 65536
+global g_pos ulong 1
+
+note SHA-256 state and buffers for suite_hash
+global g_sh_h uint 8
+global g_sh_k uint 64
+global g_sh_blk uchar 64
+global g_sh_w uint 64
+global g_sh_msg uchar 1024
+
+fn sm64_mix x ulong to ulong
+  z = xor x shr x 30
+  z = mul z 0xbf58476d1ce4e5b9
+  z = xor z shr z 27
+  z = mul z 0x94d049bb133111eb
+  z = xor z shr z 31
+  ret z
+end
+
+fn sm64_next s edit ulong 1 to ulong
+  v = get s 0
+  v = add v 0x9e3779b97f4a7c15
+  put s 0 v
+  ret sm64_mix v
+end
+
+fn flush_out to int
+  n = get g_pos 0
+  off = ulong 0
+  while lt off n bound 65536
+    rem_n = sub n off
+    k = write 1 g_out off rem_n
+    if le k 0
+      ret 1
+    end
+    off = add off ulong k
+  end
+  put g_pos 0 0
+  ret 0
+end
+
+fn out_ch ch uchar to void
+  p = get g_pos 0
+  if lt p 65536
+    put g_out p ch
+    put g_pos 0 add p 1
+  end
+end
+
+fn out_u64_dec val ulong to void
+  tmp = new uchar 32 0
+  if eq val 0
+    out_ch 48
+    ret
+  end
+  cnt = ulong 0
+  v = val
+  while gt v 0 bound 32
+    d = rem v 10
+    put tmp cnt uchar add d 48
+    v = div v 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 32
+    cnt = sub cnt 1
+    out_ch get tmp cnt
+  end
+end
+
+fn out_u64_fixed val ulong decimals ulong to void
+  scale = ulong 1
+  i = ulong 0
+  while lt i decimals bound 16
+    scale = mul scale 10
+    i = add i 1
+  end
+  whole = div val scale
+  frac = rem val scale
+  out_u64_dec whole
+  if gt decimals 0
+    out_ch 46
+    div_p = div scale 10
+    j = ulong 0
+    while lt j decimals bound 16
+      d = div frac div_p
+      frac = rem frac div_p
+      out_ch uchar add d 48
+      if gt div_p 1
+        div_p = div div_p 10
+      end
+      j = add j 1
+    end
+  end
+end
+
+fn out_ns_as_ms ns ulong to void
+  note round to 2 decimals: (ns + 5000) / 10000 gives hundredths of ms
+  h = div add ns 5000 10000
+  out_u64_fixed h 2
+end
+
+fn hex_nib n ulong to uchar
+  if lt n 10
+    ret uchar add n 48
+  end
+  ret uchar add n 87
+end
+
+fn out_u64_hex16 val ulong to void
+  i = ulong 0
+  while lt i 16 bound 16
+    sh = mul sub 15 i 4
+    nib = and shr val sh 15
+    out_ch hex_nib nib
+    i = add i 1
+  end
+end
+
+fn out_u8_hex2 b uchar to void
+  v = ulong b
+  out_ch hex_nib shr v 4
+  out_ch hex_nib and v 15
+end
+
+fn parse_u64_dec buf view uchar * n ulong to ulong
+  acc = ulong 0
+  i = ulong 0
+  while lt i n bound 64
+    c = get buf i
+    if and ge c 48 le c 57
+      acc = add mul acc 10 ulong sub c 48
+    end
+    i = add i 1
+  end
+  ret acc
+end
+
+fn hex_val c uchar to ulong
+  if and ge c 48 le c 57
+    ret ulong sub c 48
+  end
+  if and ge c 97 le c 102
+    ret add ulong sub c 97 10
+  end
+  if and ge c 65 le c 70
+    ret add ulong sub c 65 10
+  end
+  ret 255
+end
+
+fn parse_u64_hex buf view uchar * n ulong to ulong
+  i = ulong 0
+  if ge n 2
+    c0 = get buf 0
+    c1 = get buf 1
+    if and eq c0 48 or eq c1 120 eq c1 88
+      i = 2
+    end
+  end
+  acc = ulong 0
+  while lt i n bound 64
+    hv = hex_val get buf i
+    if lt hv 16
+      acc = or shl acc 4 hv
+    end
+    i = add i 1
+  end
+  ret acc
+end
+
+fn str_eq a view uchar * alen ulong b view uchar * blen ulong to bool
+  if ne alen blen
+    ret false
+  end
+  i = ulong 0
+  while lt i alen bound 256
+    if ne get a i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn read_arg idx ulong dst edit uchar 256 to ulong
+  k = argread idx dst 0 255
+  if lt k 0
+    ret 0
+  end
+  ret ulong k
+end
+
+note Shell sort g_vals[0..n-1]
+fn sort_vals n ulong to void
+  gap = div n 2
+  while gt gap 0 bound 64
+    i = gap
+    while lt i n bound 4096
+      tmp = get g_vals i
+      j = i
+      while ge j gap bound 4096
+        prev = get g_vals sub j gap
+        if le prev tmp
+          break
+        end
+        put g_vals j prev
+        j = sub j gap
+      end
+      put g_vals j tmp
+      i = add i 1
+    end
+    gap = div gap 2
+  end
+end
+
+note Shell sort g_work[0..n-1]
+fn sort_work n ulong to void
+  gap = div n 2
+  while gt gap 0 bound 64
+    i = gap
+    while lt i n bound 4096
+      tmp = get g_work i
+      j = i
+      while ge j gap bound 4096
+        prev = get g_work sub j gap
+        if le prev tmp
+          break
+        end
+        put g_work j prev
+        j = sub j gap
+      end
+      put g_work j tmp
+      i = add i 1
+    end
+    gap = div gap 2
+  end
+end
+
+note Shell sort g_bmed[0..n-1]
+fn sort_bmed n ulong to void
+  gap = div n 2
+  while gt gap 0 bound 64
+    i = gap
+    while lt i n bound 1024
+      tmp = get g_bmed i
+      j = i
+      while ge j gap bound 1024
+        prev = get g_bmed sub j gap
+        if le prev tmp
+          break
+        end
+        put g_bmed j prev
+        j = sub j gap
+      end
+      put g_bmed j tmp
+      i = add i 1
+    end
+    gap = div gap 2
+  end
+end
+
+note Nearest-rank percentile: ceil(permille * n / 1000) - 1
+fn pct_idx n ulong permille ulong to ulong
+  if le n 1
+    ret 0
+  end
+  num = add mul permille n 999
+  rank = div num 1000
+  if eq rank 0
+    ret 0
+  end
+  idx = sub rank 1
+  if ge idx n
+    ret sub n 1
+  end
+  ret idx
+end
+
+note Integer-scaled div rounded half-up: (num * scale + den/2) / den
+fn div_round num ulong den ulong scale ulong to ulong
+  if eq den 0
+    ret 0
+  end
+  ret div add mul num scale div den 2 den
+end
+
+note Pure IEEE-754 ln(x) for x > 0 (range reduction + atanh series)
+fn om_ln x f64 to f64
+  ln2 = bitcast f64 ulong 0x3fe62e42fefa39ef
+  hi = bitcast f64 ulong 0x3ff6a09e667f3bcd
+  lo = bitcast f64 ulong 0x3fe6a09e667f3bcd
+  if le x 0.0f64
+    ret 0.0f64
+  end
+  m = x
+  e = long 0
+  while ge m 2.0f64 bound 2048
+    m = mul m 0.5f64
+    e = add e 1
+  end
+  while lt m 0.5f64 bound 2048
+    m = mul m 2.0f64
+    e = sub e 1
+  end
+  if gt m hi
+    m = mul m 0.5f64
+    e = add e 1
+  end
+  if lt m lo
+    m = mul m 2.0f64
+    e = sub e 1
+  end
+  y = div sub m 1.0f64 add m 1.0f64
+  y2 = mul y y
+  term = y
+  acc = y
+  k = ulong 1
+  while lt k 32 bound 32
+    term = mul term y2
+    d = f64 add mul k 2 1
+    acc = add acc div term d
+    k = add k 1
+  end
+  ret add mul 2.0f64 acc mul f64 e ln2
+end
+
+note Pure IEEE-754 exp(x) (range reduction + Taylor series)
+fn om_exp x f64 to f64
+  ln2 = bitcast f64 ulong 0x3fe62e42fefa39ef
+  inv_ln2 = bitcast f64 ulong 0x3ff71547652b82fe
+  if gt x 700.0f64
+    ret 1.0e300f64
+  end
+  if lt x -700.0f64
+    ret 0.0f64
+  end
+  kf = mul x inv_ln2
+  k = long kf
+  r = sub x mul f64 k ln2
+  term = 1.0f64
+  acc = 1.0f64
+  i = ulong 1
+  while lt i 30 bound 30
+    term = div mul term r f64 i
+    acc = add acc term
+    i = add i 1
+  end
+  if gt k 0
+    p = long 0
+    while lt p k bound 1024
+      acc = mul acc 2.0f64
+      p = add p 1
+    end
+  end
+  if lt k 0
+    p = long 0
+    lim = sub 0 k
+    while lt p lim bound 1024
+      acc = mul acc 0.5f64
+      p = add p 1
+    end
+  end
+  ret acc
+end
+
+note SHA-256 init constants (FIPS 180-4)
+fn sha256_init_k to void
+  put g_sh_k 0 0x428a2f98
+  put g_sh_k 1 0x71374491
+  put g_sh_k 2 0xb5c0fbcf
+  put g_sh_k 3 0xe9b5dba5
+  put g_sh_k 4 0x3956c25b
+  put g_sh_k 5 0x59f111f1
+  put g_sh_k 6 0x923f82a4
+  put g_sh_k 7 0xab1c5ed5
+  put g_sh_k 8 0xd807aa98
+  put g_sh_k 9 0x12835b01
+  put g_sh_k 10 0x243185be
+  put g_sh_k 11 0x550c7dc3
+  put g_sh_k 12 0x72be5d74
+  put g_sh_k 13 0x80deb1fe
+  put g_sh_k 14 0x9bdc06a7
+  put g_sh_k 15 0xc19bf174
+  put g_sh_k 16 0xe49b69c1
+  put g_sh_k 17 0xefbe4786
+  put g_sh_k 18 0x0fc19dc6
+  put g_sh_k 19 0x240ca1cc
+  put g_sh_k 20 0x2de92c6f
+  put g_sh_k 21 0x4a7484aa
+  put g_sh_k 22 0x5cb0a9dc
+  put g_sh_k 23 0x76f988da
+  put g_sh_k 24 0x983e5152
+  put g_sh_k 25 0xa831c66d
+  put g_sh_k 26 0xb00327c8
+  put g_sh_k 27 0xbf597fc7
+  put g_sh_k 28 0xc6e00bf3
+  put g_sh_k 29 0xd5a79147
+  put g_sh_k 30 0x06ca6351
+  put g_sh_k 31 0x14292967
+  put g_sh_k 32 0x27b70a85
+  put g_sh_k 33 0x2e1b2138
+  put g_sh_k 34 0x4d2c6dfc
+  put g_sh_k 35 0x53380d13
+  put g_sh_k 36 0x650a7354
+  put g_sh_k 37 0x766a0abb
+  put g_sh_k 38 0x81c2c92e
+  put g_sh_k 39 0x92722c85
+  put g_sh_k 40 0xa2bfe8a1
+  put g_sh_k 41 0xa81a664b
+  put g_sh_k 42 0xc24b8b70
+  put g_sh_k 43 0xc76c51a3
+  put g_sh_k 44 0xd192e819
+  put g_sh_k 45 0xd6990624
+  put g_sh_k 46 0xf40e3585
+  put g_sh_k 47 0x106aa070
+  put g_sh_k 48 0x19a4c116
+  put g_sh_k 49 0x1e376c08
+  put g_sh_k 50 0x2748774c
+  put g_sh_k 51 0x34b0bcb5
+  put g_sh_k 52 0x391c0cb3
+  put g_sh_k 53 0x4ed8aa4a
+  put g_sh_k 54 0x5b9cca4f
+  put g_sh_k 55 0x682e6ff3
+  put g_sh_k 56 0x748f82ee
+  put g_sh_k 57 0x78a5636f
+  put g_sh_k 58 0x84c87814
+  put g_sh_k 59 0x8cc70208
+  put g_sh_k 60 0x90befffa
+  put g_sh_k 61 0xa4506ceb
+  put g_sh_k 62 0xbef9a3f7
+  put g_sh_k 63 0xc67178f2
+end
+
+fn sha256_init_h to void
+  put g_sh_h 0 0x6a09e667
+  put g_sh_h 1 0xbb67ae85
+  put g_sh_h 2 0x3c6ef372
+  put g_sh_h 3 0xa54ff53a
+  put g_sh_h 4 0x510e527f
+  put g_sh_h 5 0x9b05688c
+  put g_sh_h 6 0x1f83d9ab
+  put g_sh_h 7 0x5be0cd19
+end
+
+fn sha256_compress to void
+  i = ulong 0
+  while lt i 16 bound 16
+    b0 = uint get g_sh_blk mul i 4
+    b1 = uint get g_sh_blk add mul i 4 1
+    b2 = uint get g_sh_blk add mul i 4 2
+    b3 = uint get g_sh_blk add mul i 4 3
+    w = or or shl b0 24 shl b1 16 or shl b2 8 b3
+    put g_sh_w i w
+    i = add i 1
+  end
+  while lt i 64 bound 64
+    wi15 = get g_sh_w sub i 15
+    s0 = xor xor rotr wi15 7 rotr wi15 18 shr wi15 3
+    wi2 = get g_sh_w sub i 2
+    s1 = xor xor rotr wi2 17 rotr wi2 19 shr wi2 10
+    wv = add add get g_sh_w sub i 16 s0 add get g_sh_w sub i 7 s1
+    put g_sh_w i wv
+    i = add i 1
+  end
+  a = get g_sh_h 0
+  b = get g_sh_h 1
+  c = get g_sh_h 2
+  d = get g_sh_h 3
+  e = get g_sh_h 4
+  f = get g_sh_h 5
+  g = get g_sh_h 6
+  h = get g_sh_h 7
+  r = ulong 0
+  while lt r 64 bound 64
+    es1 = xor xor rotr e 6 rotr e 11 rotr e 25
+    ch = xor and e f and not e g
+    t1 = add add add add h es1 ch get g_sh_k r get g_sh_w r
+    as0 = xor xor rotr a 2 rotr a 13 rotr a 22
+    mj = xor xor and a b and a c and b c
+    t2 = add as0 mj
+    h = g
+    g = f
+    f = e
+    e = add d t1
+    d = c
+    c = b
+    b = a
+    a = add t1 t2
+    r = add r 1
+  end
+  put g_sh_h 0 add get g_sh_h 0 a
+  put g_sh_h 1 add get g_sh_h 1 b
+  put g_sh_h 2 add get g_sh_h 2 c
+  put g_sh_h 3 add get g_sh_h 3 d
+  put g_sh_h 4 add get g_sh_h 4 e
+  put g_sh_h 5 add get g_sh_h 5 f
+  put g_sh_h 6 add get g_sh_h 6 g
+  put g_sh_h 7 add get g_sh_h 7 h
+end
+
+fn sha256_hash_msg mlen ulong out_digest edit uchar 32 to void
+  sha256_init_k
+  sha256_init_h
+  off = ulong 0
+  while le add off 64 mlen bound 64
+    j = ulong 0
+    while lt j 64 bound 64
+      put g_sh_blk j get g_sh_msg add off j
+      j = add j 1
+    end
+    sha256_compress
+    off = add off 64
+  end
+  rem_b = sub mlen off
+  j = ulong 0
+  while lt j 64 bound 64
+    put g_sh_blk j 0
+    j = add j 1
+  end
+  j = ulong 0
+  while lt j rem_b bound 64
+    put g_sh_blk j get g_sh_msg add off j
+    j = add j 1
+  end
+  put g_sh_blk rem_b 0x80
+  if gt rem_b 55
+    sha256_compress
+    j = ulong 0
+    while lt j 64 bound 64
+      put g_sh_blk j 0
+      j = add j 1
+    end
+  end
+  bits = mul mlen 8
+  put g_sh_blk 56 uchar and shr bits 56 255
+  put g_sh_blk 57 uchar and shr bits 48 255
+  put g_sh_blk 58 uchar and shr bits 40 255
+  put g_sh_blk 59 uchar and shr bits 32 255
+  put g_sh_blk 60 uchar and shr bits 24 255
+  put g_sh_blk 61 uchar and shr bits 16 255
+  put g_sh_blk 62 uchar and shr bits 8 255
+  put g_sh_blk 63 uchar and bits 255
+  sha256_compress
+  i = ulong 0
+  while lt i 8 bound 8
+    hv = get g_sh_h i
+    put out_digest mul i 4 uchar and shr hv 24 255
+    put out_digest add mul i 4 1 uchar and shr hv 16 255
+    put out_digest add mul i 4 2 uchar and shr hv 8 255
+    put out_digest add mul i 4 3 uchar and hv 255
+    i = add i 1
+  end
+end
+
+text c_now "now_ns"
+text c_rnd "rand_seed"
+text c_msd "ms_diff"
+text c_div "div_fmt"
+text c_shf "shuffle"
+text c_stt "stats"
+text c_geo "geomean"
+text c_shh "suite_hash"
+text t_prefix "AIEN_CRUCIBLE_V2_SUITE"
+
+fn cmd_now_ns to int
+  t = ulong monons
+  out_u64_dec t
+  out_ch 10
+  ret flush_out
+end
+
+fn cmd_rand_seed to int
+  rb = new uchar 8 0
+  r = random rb 0 8 0
+  if ne r 8
+    ret 1
+  end
+  v = ulong 0
+  i = ulong 0
+  while lt i 8 bound 8
+    v = or shl v 8 ulong get rb i
+    i = add i 1
+  end
+  out_u64_hex16 v
+  out_ch 10
+  ret flush_out
+end
+
+fn cmd_ms_diff ac ulong to int
+  if lt ac 4
+    ret 2
+  end
+  a1 = new uchar 256 0
+  a2 = new uchar 256 0
+  n1 = read_arg 2 a1
+  n2 = read_arg 3 a2
+  t0 = parse_u64_dec part a1 0 n1 n1
+  t1 = parse_u64_dec part a2 0 n2 n2
+  diff = ulong 0
+  if gt t1 t0
+    diff = sub t1 t0
+  end
+  out_ns_as_ms diff
+  out_ch 10
+  ret flush_out
+end
+
+fn cmd_div_fmt ac ulong to int
+  if lt ac 5
+    ret 2
+  end
+  a1 = new uchar 256 0
+  a2 = new uchar 256 0
+  a3 = new uchar 256 0
+  n1 = read_arg 2 a1
+  n2 = read_arg 3 a2
+  n3 = read_arg 4 a3
+  num = parse_u64_dec part a1 0 n1 n1
+  den = parse_u64_dec part a2 0 n2 n2
+  decs = parse_u64_dec part a3 0 n3 n3
+  if gt decs 9
+    decs = 9
+  end
+  scale = ulong 1
+  i = ulong 0
+  while lt i decs bound 16
+    scale = mul scale 10
+    i = add i 1
+  end
+  sv = div_round num den scale
+  out_u64_fixed sv decs
+  out_ch 10
+  ret flush_out
+end
+
+fn cmd_shuffle ac ulong to int
+  if lt ac 4
+    ret 2
+  end
+  a1 = new uchar 256 0
+  a2 = new uchar 256 0
+  n1 = read_arg 2 a1
+  n2 = read_arg 3 a2
+  seed = parse_u64_hex part a1 0 n1 n1
+  n = parse_u64_dec part a2 0 n2 n2
+  if gt n 1024
+    ret 3
+  end
+  i = ulong 0
+  while lt i n bound 1024
+    put g_shuf i i
+    i = add i 1
+  end
+  st = new ulong 1 0
+  put st 0 seed
+  if gt n 1
+    k = sub n 1
+    while gt k 0 bound 1024
+      rv = sm64_next st
+      j = rem rv add k 1
+      tmp = get g_shuf k
+      put g_shuf k get g_shuf j
+      put g_shuf j tmp
+      k = sub k 1
+    end
+  end
+  i = ulong 0
+  while lt i n bound 1024
+    if gt i 0
+      out_ch 32
+    end
+    out_u64_dec get g_shuf i
+    i = add i 1
+  end
+  out_ch 10
+  ret flush_out
+end
+
+fn cmd_stats ac ulong to int
+  if lt ac 5
+    ret 2
+  end
+  a1 = new uchar 256 0
+  a2 = new uchar 256 0
+  ab = new uchar 256 0
+  n1 = read_arg 2 a1
+  n2 = read_arg 3 a2
+  mib_x1000 = parse_u64_dec part a1 0 n1 n1
+  seed = parse_u64_hex part a2 0 n2 n2
+  cnt = ulong 0
+  ai = ulong 4
+  while lt ai ac bound 4096
+    if ge cnt 4096
+      break
+    end
+    al = read_arg ai ab
+    v = parse_u64_dec part ab 0 al al
+    put g_vals cnt v
+    cnt = add cnt 1
+    ai = add ai 1
+  end
+  if eq cnt 0
+    ret 2
+  end
+  sort_vals cnt
+  min_ns = get g_vals 0
+  p50_ns = get g_vals pct_idx cnt 500
+  p95_ns = get g_vals pct_idx cnt 950
+  p99_ns = get g_vals pct_idx cnt 990
+  p999_ns = get g_vals pct_idx cnt 999
+  jit_x1000 = ulong 1000
+  if gt p50_ns 0
+    jit_x1000 = div_round p99_ns p50_ns 1000
+  end
+  note 1000-resample bootstrap 95% CI on median
+  st = new ulong 1 0
+  put st 0 seed
+  b = ulong 0
+  while lt b 1000 bound 1000
+    k = ulong 0
+    while lt k cnt bound 4096
+      rv = sm64_next st
+      idx = rem rv cnt
+      put g_work k get g_vals idx
+      k = add k 1
+    end
+    sort_work cnt
+    put g_bmed b get g_work div cnt 2
+    b = add b 1
+  end
+  sort_bmed 1000
+  ci_lo = get g_bmed 25
+  ci_hi = get g_bmed 974
+  note mib_per_s = (mib_x1000 / 1000) / (p50_ns / 1e9) = mib_x1000 * 1e6 / p50_ns
+  mibs_x10 = ulong 0
+  if gt p50_ns 0
+    mibs_x10 = div_round mul mib_x1000 10000000 p50_ns 1
+  end
+  out_ns_as_ms p50_ns
+  out_ch 9
+  out_ns_as_ms p95_ns
+  out_ch 9
+  out_ns_as_ms p99_ns
+  out_ch 9
+  out_ns_as_ms p999_ns
+  out_ch 9
+  out_u64_fixed jit_x1000 3
+  out_ch 9
+  out_ns_as_ms ci_lo
+  out_ch 9
+  out_ns_as_ms ci_hi
+  out_ch 9
+  out_ns_as_ms min_ns
+  out_ch 9
+  out_u64_fixed mibs_x10 1
+  out_ch 10
+  ret flush_out
+end
+
+fn cmd_geomean ac ulong to int
+  if lt ac 3
+    ret 2
+  end
+  ab = new uchar 256 0
+  sum_ln = 0.0f64
+  cnt = ulong 0
+  ai = ulong 2
+  while lt ai ac bound 1024
+    al = read_arg ai ab
+    v = parse_u64_dec part ab 0 al al
+    if gt v 0
+      xf = div f64 v 1000.0f64
+      sum_ln = add sum_ln om_ln xf
+      cnt = add cnt 1
+    end
+    ai = add ai 1
+  end
+  if eq cnt 0
+    ret 2
+  end
+  mean_ln = div sum_ln f64 cnt
+  gm = om_exp mean_ln
+  scaled = ulong add mul gm 10000.0f64 0.5f64
+  out_u64_fixed scaled 4
+  out_ch 10
+  ret flush_out
+end
+
+fn cmd_suite_hash ac ulong to int
+  note args: suite_hash <mode_id> <profile_id> <seed_hex> <h1> ... <h14>
+  if ne ac 19
+    ret 2
+  end
+  a1 = new uchar 256 0
+  a2 = new uchar 256 0
+  ab = new uchar 256 0
+  n1 = read_arg 2 a1
+  n2 = read_arg 3 a2
+  mode_id = uchar parse_u64_dec part a1 0 n1 n1
+  prof_id = uchar parse_u64_dec part a2 0 n2 n2
+  ns = read_arg 4 ab
+  seed = parse_u64_hex part ab 0 ns ns
+  off = ulong 0
+  i = ulong 0
+  while lt i 22 bound 32
+    put g_sh_msg off get t_prefix i
+    off = add off 1
+    i = add i 1
+  end
+  put g_sh_msg off 0
+  off = add off 1
+  put g_sh_msg off mode_id
+  off = add off 1
+  put g_sh_msg off prof_id
+  off = add off 1
+  i = ulong 0
+  while lt i 8 bound 8
+    put g_sh_msg off uchar and shr seed mul i 8 255
+    off = add off 1
+    i = add i 1
+  end
+  mi = ulong 5
+  while lt mi 19 bound 16
+    hl = read_arg mi ab
+    if ne hl 64
+      ret 3
+    end
+    b = ulong 0
+    while lt b 32 bound 32
+      hi = hex_val get ab mul b 2
+      lo = hex_val get ab add mul b 2 1
+      if or ge hi 16 ge lo 16
+        ret 3
+      end
+      put g_sh_msg off uchar or shl hi 4 lo
+      off = add off 1
+      b = add b 1
+    end
+    mi = add mi 1
+  end
+  dig = new uchar 32 0
+  sha256_hash_msg off dig
+  i = ulong 0
+  while lt i 32 bound 32
+    out_u8_hex2 get dig i
+    i = add i 1
+  end
+  out_ch 10
+  ret flush_out
+end
+
+fn main to int
+  ac = ulong argcnt
+  if lt ac 2
+    ret 2
+  end
+  a0 = new uchar 256 0
+  clen = read_arg 1 a0
+  if str_eq part a0 0 clen clen view c_now len c_now
+    ret cmd_now_ns
+  end
+  if str_eq part a0 0 clen clen view c_rnd len c_rnd
+    ret cmd_rand_seed
+  end
+  if str_eq part a0 0 clen clen view c_msd len c_msd
+    ret cmd_ms_diff ac
+  end
+  if str_eq part a0 0 clen clen view c_div len c_div
+    ret cmd_div_fmt ac
+  end
+  if str_eq part a0 0 clen clen view c_shf len c_shf
+    ret cmd_shuffle ac
+  end
+  if str_eq part a0 0 clen clen view c_stt len c_stt
+    ret cmd_stats ac
+  end
+  if str_eq part a0 0 clen clen view c_geo len c_geo
+    ret cmd_geomean ac
+  end
+  if str_eq part a0 0 clen clen view c_shh len c_shh
+    ret cmd_suite_hash ac
+  end
+  ret 2
+end

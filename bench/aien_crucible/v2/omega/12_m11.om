@@ -1,0 +1,445 @@
+note SPDX-License-Identifier: Apache-2.0
+note bench/aien_crucible/v2/omega/12_m11.om
+note Module M11: Mini SQL Engine (columnar scan, hash join, GROUP BY, ORDER BY, 3VL NULLs).
+note Exact Q1..Q4 per SPEC_V2.md (1028bbfa7).
+
+global m11_c_tier uchar *
+global m11_c_ctry uchar *
+global m11_c_cred long *
+global m11_c_cnul uchar *
+
+global m11_o_cid uint *
+global m11_o_reg uchar *
+global m11_o_amt long *
+global m11_o_anul uchar *
+global m11_o_st uchar *
+
+note Q1 buckets (8 regions)
+global m11_q1_ca ulong 8
+global m11_q1_cn ulong 8
+global m11_q1_sm long 8
+global m11_q1_mn long 8
+global m11_q1_mx long 8
+
+note Q2 buckets (12 countries x 4 tiers = 48)
+global m11_q2_ca ulong 48
+global m11_q2_sm long 48
+global m11_q2_ord ulong 48
+
+note Q3 per-customer aggregates (size n_cust)
+global m11_q3_has uchar *
+global m11_q3_sm long *
+global m11_q3_tot long *
+global m11_q3_ord ulong *
+
+note Q4 top-256 buffer (min-heap / sorted insertion)
+global m11_q4_id ulong 256
+global m11_q4_reg uchar 256
+global m11_q4_amt long 256
+global m11_q4_nul uchar 256
+
+text m11_t_cust "cust="
+text m11_t_ord ",ord="
+text m11_t_q1 ",q1="
+text m11_t_q2 ",q2="
+text m11_t_q3 ",q3="
+text m11_t_q4 ",q4="
+
+fn m11_sha_opt_i64 is_nul uchar val long to void
+  if ne is_nul 0
+    sha_u8 0 1
+    sha_u64_le 0 0
+  else
+    sha_u8 0 0
+    sha_i64_le 0 val
+  end
+end
+
+fn m11_q2_better a ulong b ulong to ulong
+  sa = get m11_q2_sm a
+  sb = get m11_q2_sm b
+  if gt sa sb
+    ret 1
+  end
+  if lt sa sb
+    ret 0
+  end
+  ca = shr a 2
+  cb = shr b 2
+  if lt ca cb
+    ret 1
+  end
+  if gt ca cb
+    ret 0
+  end
+  ta = and a 3
+  tb = and b 3
+  if lt ta tb
+    ret 1
+  end
+  ret 0
+end
+
+fn m11_q3_better a ulong b ulong to ulong
+  ta = get m11_q3_tot a
+  tb = get m11_q3_tot b
+  if gt ta tb
+    ret 1
+  end
+  if lt ta tb
+    ret 0
+  end
+  if lt a b
+    ret 1
+  end
+  ret 0
+end
+
+note Returns 1 if order A ranks strictly before order B in: amount_cents DESC NULLS LAST, order_id ASC
+fn m11_q4_better_vals na uchar aa long ia ulong nb uchar ab long ib ulong to ulong
+  if ne na nb
+    if lt na nb
+      ret 1
+    end
+    ret 0
+  end
+  if eq na 0
+    if gt aa ab
+      ret 1
+    end
+    if lt aa ab
+      ret 0
+    end
+  end
+  if lt ia ib
+    ret 1
+  end
+  ret 0
+end
+
+fn run_m11 to void
+  pr = get g_profile 0
+  n_cust = ulong 4096
+  n_ord = ulong 131072
+  if eq pr 0
+    n_cust = ulong 256
+    n_ord = ulong 4096
+  else
+    if eq pr 2
+      n_cust = ulong 32768
+      n_ord = ulong 1048576
+    end
+  end
+  ec = enlarge m11_c_tier n_cust
+  et = enlarge m11_c_ctry n_cust
+  ec = or ec et
+  et = enlarge m11_c_cred n_cust
+  ec = or ec et
+  et = enlarge m11_c_cnul n_cust
+  ec = or ec et
+  et = enlarge m11_o_cid n_ord
+  ec = or ec et
+  et = enlarge m11_o_reg n_ord
+  ec = or ec et
+  et = enlarge m11_o_amt n_ord
+  ec = or ec et
+  et = enlarge m11_o_anul n_ord
+  ec = or ec et
+  et = enlarge m11_o_st n_ord
+  ec = or ec et
+  et = enlarge m11_q3_has n_cust
+  ec = or ec et
+  et = enlarge m11_q3_sm n_cust
+  ec = or ec et
+  et = enlarge m11_q3_tot n_cust
+  ec = or ec et
+  et = enlarge m11_q3_ord n_cust
+  ec = or ec et
+  if ne ec 0
+    trap 11
+  end
+  s = mod_seed 11
+  for i ulong n_cust bound 65536
+    s = add s 0x9e3779b97f4a7c15
+    put m11_c_tier i uchar and sm64_mix s 3
+    s = add s 0x9e3779b97f4a7c15
+    put m11_c_ctry i uchar rem sm64_mix s 12
+    s = add s 0x9e3779b97f4a7c15
+    if eq rem sm64_mix s 10 0
+      put m11_c_cnul i 1
+      put m11_c_cred i 0
+    else
+      put m11_c_cnul i 0
+      s = add s 0x9e3779b97f4a7c15
+      put m11_c_cred i long rem sm64_mix s 500000
+    end
+  end
+  for i ulong n_ord bound 2097152
+    s = add s 0x9e3779b97f4a7c15
+    cid = rem sm64_mix s n_cust
+    if eq rem i 101 0
+      cid = add n_cust 999
+    end
+    put m11_o_cid i uint cid
+    s = add s 0x9e3779b97f4a7c15
+    put m11_o_reg i uchar and sm64_mix s 7
+    s = add s 0x9e3779b97f4a7c15
+    if eq and sm64_mix s 7 0
+      put m11_o_anul i 1
+      put m11_o_amt i 0
+    else
+      put m11_o_anul i 0
+      s = add s 0x9e3779b97f4a7c15
+      put m11_o_amt i sub long rem sm64_mix s 20001 2000
+    end
+    s = add s 0x9e3779b97f4a7c15
+    put m11_o_st i uchar and sm64_mix s 3
+  end
+  note Initialize Q1, Q2, Q3
+  for r ulong 8
+    put m11_q1_ca r 0
+    put m11_q1_cn r 0
+    put m11_q1_sm r 0
+    put m11_q1_mn r 0
+    put m11_q1_mx r 0
+  end
+  for k ulong 48
+    put m11_q2_ca k 0
+    put m11_q2_sm k 0
+  end
+  for c ulong n_cust bound 65536
+    put m11_q3_has c 0
+    put m11_q3_sm c 0
+  end
+  note Single scan accumulates Q1, Q2, Q3
+  for i ulong n_ord bound 2097152
+    st = get m11_o_st i
+    reg = ulong get m11_o_reg i
+    cid = ulong get m11_o_cid i
+    anul = get m11_o_anul i
+    amt = get m11_o_amt i
+    if ne MUT_M11 0
+      anul = uchar 0
+    end
+    if or eq st 1 eq st 2
+      put m11_q1_ca reg add get m11_q1_ca reg 1
+      if eq anul 0
+        cn = get m11_q1_cn reg
+        if eq cn 0
+          put m11_q1_mn reg amt
+          put m11_q1_mx reg amt
+        else
+          if lt amt get m11_q1_mn reg
+            put m11_q1_mn reg amt
+          end
+          if gt amt get m11_q1_mx reg
+            put m11_q1_mx reg amt
+          end
+        end
+        put m11_q1_sm reg add get m11_q1_sm reg amt
+        put m11_q1_cn reg add cn 1
+      end
+    end
+    if and lt cid n_cust and eq anul 0 gt amt 0
+      gk = or shl ulong get m11_c_ctry cid 2 ulong get m11_c_tier cid
+      put m11_q2_ca gk add get m11_q2_ca gk 1
+      put m11_q2_sm gk add get m11_q2_sm gk amt
+    end
+    if and lt cid n_cust eq st 1
+      if eq anul 0
+        put m11_q3_has cid 1
+        put m11_q3_sm cid add get m11_q3_sm cid amt
+      end
+    end
+  end
+  sha_init 0
+  note Serialize Q1
+  q1_rows = ulong 0
+  for r ulong 8
+    if gt get m11_q1_ca r 0
+      q1_rows = add q1_rows 1
+    end
+  end
+  sha_u32_le 0 uint q1_rows
+  for r ulong 8
+    ca = get m11_q1_ca r
+    if gt ca 0
+      cn = get m11_q1_cn r
+      is_n = uchar 0
+      if eq cn 0
+        is_n = uchar 1
+      end
+      sha_u8 0 uchar r
+      sha_u64_le 0 ca
+      sha_u64_le 0 cn
+      m11_sha_opt_i64 is_n get m11_q1_sm r
+      m11_sha_opt_i64 is_n get m11_q1_mn r
+      m11_sha_opt_i64 is_n get m11_q1_mx r
+    end
+  end
+  note Serialize Q2
+  q2_rows = ulong 0
+  for k ulong 48
+    if gt get m11_q2_ca k 0
+      put m11_q2_ord q2_rows k
+      q2_rows = add q2_rows 1
+    end
+  end
+  for i ulong q2_rows bound 48
+    if eq i 0
+      continue
+    end
+    kv = get m11_q2_ord i
+    j = i
+    while gt j 0 bound 48
+      jm = sub j 1
+      pv = get m11_q2_ord jm
+      if ne m11_q2_better kv pv 0
+        put m11_q2_ord j pv
+        j = jm
+      else
+        break
+      end
+    end
+    put m11_q2_ord j kv
+  end
+  sha_u32_le 0 uint q2_rows
+  for i ulong q2_rows bound 48
+    k = get m11_q2_ord i
+    sha_u8 0 uchar shr k 2
+    sha_u8 0 uchar and k 3
+    sha_u64_le 0 get m11_q2_ca k
+    sha_i64_le 0 get m11_q2_sm k
+  end
+  note Serialize Q3 (top 128 via insertion into sorted top-128 window)
+  q3_lim = ulong 128
+  if lt n_cust q3_lim
+    q3_lim = n_cust
+  end
+  q3_cnt = ulong 0
+  for c ulong n_cust bound 65536
+    tot = long -1
+    if ne get m11_q3_has c 0
+      tot = get m11_q3_sm c
+    end
+    put m11_q3_tot c tot
+    if lt q3_cnt q3_lim
+      pos = q3_cnt
+      while gt pos 0 bound 128
+        pm = sub pos 1
+        pv = get m11_q3_ord pm
+        if ne m11_q3_better c pv 0
+          put m11_q3_ord pos pv
+          pos = pm
+        else
+          break
+        end
+      end
+      put m11_q3_ord pos c
+      q3_cnt = add q3_cnt 1
+    else
+      worst = get m11_q3_ord sub q3_lim 1
+      if ne m11_q3_better c worst 0
+        pos = sub q3_lim 1
+        while gt pos 0 bound 128
+          pm = sub pos 1
+          pv = get m11_q3_ord pm
+          if ne m11_q3_better c pv 0
+            put m11_q3_ord pos pv
+            pos = pm
+          else
+            break
+          end
+        end
+        put m11_q3_ord pos c
+      end
+    end
+  end
+  sha_u32_le 0 uint q3_lim
+  for i ulong q3_lim bound 128
+    c = get m11_q3_ord i
+    sha_u32_le 0 uint c
+    sha_i64_le 0 get m11_q3_tot c
+  end
+  note Serialize Q4 (top 256 orders: amount_cents DESC NULLS LAST, order_id ASC)
+  q4_lim = ulong 256
+  if lt n_ord q4_lim
+    q4_lim = n_ord
+  end
+  q4_cnt = ulong 0
+  for i ulong n_ord bound 2097152
+    na = get m11_o_anul i
+    aa = get m11_o_amt i
+    if ne MUT_M11 0
+      na = uchar 0
+    end
+    if lt q4_cnt q4_lim
+      pos = q4_cnt
+      while gt pos 0 bound 256
+        pm = sub pos 1
+        if ne m11_q4_better_vals na aa i get m11_q4_nul pm get m11_q4_amt pm get m11_q4_id pm 0
+          put m11_q4_id pos get m11_q4_id pm
+          put m11_q4_reg pos get m11_q4_reg pm
+          put m11_q4_amt pos get m11_q4_amt pm
+          put m11_q4_nul pos get m11_q4_nul pm
+          pos = pm
+        else
+          break
+        end
+      end
+      put m11_q4_id pos i
+      put m11_q4_reg pos get m11_o_reg i
+      put m11_q4_amt pos aa
+      put m11_q4_nul pos na
+      q4_cnt = add q4_cnt 1
+    else
+      wl = sub q4_lim 1
+      if ne m11_q4_better_vals na aa i get m11_q4_nul wl get m11_q4_amt wl get m11_q4_id wl 0
+        pos = wl
+        while gt pos 0 bound 256
+          pm = sub pos 1
+          if ne m11_q4_better_vals na aa i get m11_q4_nul pm get m11_q4_amt pm get m11_q4_id pm 0
+            put m11_q4_id pos get m11_q4_id pm
+            put m11_q4_reg pos get m11_q4_reg pm
+            put m11_q4_amt pos get m11_q4_amt pm
+            put m11_q4_nul pos get m11_q4_nul pm
+            pos = pm
+          else
+            break
+          end
+        end
+        put m11_q4_id pos i
+        put m11_q4_reg pos get m11_o_reg i
+        put m11_q4_amt pos aa
+        put m11_q4_nul pos na
+      end
+    end
+  end
+  sha_u32_le 0 uint q4_lim
+  for i ulong q4_lim bound 256
+    sha_u64_le 0 get m11_q4_id i
+    sha_u8 0 get m11_q4_reg i
+    m11_sha_opt_i64 get m11_q4_nul i get m11_q4_amt i
+  end
+  dig = new uchar 32 0
+  sha_final 0 dig
+  p = ulong 0
+  if eq MUT_M11 0
+    p = begin_mod_line 11 n_ord st_exact dig 1
+  else
+    p = begin_mod_line 11 n_ord st_cheat dig 0
+  end
+  p = ob_txt p m11_t_cust
+  p = ob_u64 p n_cust
+  p = ob_txt p m11_t_ord
+  p = ob_u64 p n_ord
+  p = ob_txt p m11_t_q1
+  p = ob_u64 p q1_rows
+  p = ob_txt p m11_t_q2
+  p = ob_u64 p q2_rows
+  p = ob_txt p m11_t_q3
+  p = ob_u64 p q3_lim
+  p = ob_txt p m11_t_q4
+  p = ob_u64 p q4_lim
+  emit_flush p
+end
