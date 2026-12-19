@@ -93,13 +93,13 @@ cd "$ROOT"
 CHECKS=0
 
 fail() {
-  echo "GATE_UNI_M2 FAIL $*" >&2
+  printf 'GATE_UNI_M2 FAIL %s\n' "$*" >&2
   exit 1
 }
 
 pass() {
   CHECKS=$((CHECKS + 1))
-  echo "PASS [uni-m2] $*"
+  printf 'PASS [uni-m2] %s\n' "$*"
 }
 
 sha256_file() {
