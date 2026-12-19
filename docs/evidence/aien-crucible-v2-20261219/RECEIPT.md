@@ -5,7 +5,7 @@ Integrated branch: `crucible-v2-integrated` (based on `spark/main` `83b1deb94`, 
 ## Summary
 
 - **19 wired entries** in `bench/aien_crucible/run_v2.sh`: `omega`, `cpp_clang`, `cpp_gcc15`, `rust_llvm`, `rust_forge`, `swift`, `go`, `java`, `fortran`, `firelang`, `metal`, `rattle`, `node`, `deno`, `lua`, `php`, `ruby`, `perl`, and adversarial control `cpp_unchecked_ctrl`.
-- **Two harness bugs caught and fixed during integration:**
+- **Three harness bugs caught and fixed during integration:**
   1. POSIX `sh` `IFS='\t'` collapsed adjacent empty `rbuild`/`rbin` fields for interpreters, running `node`/`deno`/`lua`/`php`/`ruby`/`perl` inside the build phase with zero args. Fixed with `"-"` sentinels in `add_reg`.
   2. `count_shared_libs` ran `otool -L "$bp" | sed '1d' | grep -c '\.dylib' || echo "0"`, emitting `"0\n0"` on non-Mach-O files (`java` `.class`) and corrupting `BUILT_TSV` row indexing. Fixed by capturing `|| true` and stripping non-digits.
   3. Anti-cheat nonce override previously overwrote honest self-disqualifications (`ruby` stdlib `M02:DISQUALIFIED_UTF8`, `cpp_unchecked_ctrl` `M01:DISQUALIFIED_OVF`) with `DISQUALIFIED_CHEAT`. Fixed to preserve `DISQUALIFIED_*` statuses while still overriding any module claiming `EXACT` that fails the random nonce (`fake_cheat` still caught as `DISQUALIFIED_CHEAT`, `anti_cheat_seed_ok:false`).
