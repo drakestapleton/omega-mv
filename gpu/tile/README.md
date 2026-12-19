@@ -45,6 +45,42 @@ The [T3 device comparison](../../docs/evidence/q36-tile-t3-replay-20261217/READM
 
 The resource check covers an IR schedule. Emission also requires an implemented backend operation. SPIR-V and Xe accept operations 1 through 8. SM121 accepts the two MXFP4 operations, RoPE, fused RMSNorm and SU3 SD5 scoring. AArch64 accepts only the two MXFP4 operations. WGSL accepts TSNC/cooperative-vector ops 16 through 20. Other requests on these backends return 72 before writing output or consulting the memo cache. The general TSNC decoder runs through the CPU and WGSL paths. Historical emission hashes alone do not demonstrate numerical equivalence.
 
+The [SPIR-V emitter](emit_spv.om) checks `tiPortableOp` before building a recipe. The [AArch64 emitter](emit_a64.om) requires an MXFP4 lowering. To reproduce both refusals and a supported control on AArch64 Linux, run this host check from the repository root. It uses fresh output paths so previous artifacts cannot mask a failure.
+
+```sh
+(
+  set -eu
+  d=$(mktemp -d)
+  (cd seed/out && sha256sum -c omc.sha256)
+  { printf 'om2\n'; cat $(cat gpu/tile/compiler.units) gpu/tile/tilec.om; } |
+    seed/out/omc > "$d/tilec"
+  chmod +x "$d/tilec"
+  "$d/tilec" selftest
+  for backend in spv a64; do
+    chip=spirv-vulkan
+    if [ "$backend" = a64 ]; then chip=arm-linux-a64; fi
+    for op in fp8_gemv_k5120 mxfp4_gemv; do
+      path="$d/$backend-$op"
+      rc=0
+      "$d/tilec" "emit-$backend" --chips seed/ng/target/chips.tsv \
+        --chip "$chip" --op "$op" --out "$path.bin" --cert "$path.cert" || rc=$?
+      if [ "$op" = fp8_gemv_k5120 ]; then
+        test "$rc" -eq 72
+        test ! -e "$path.bin"
+        test ! -e "$path.cert"
+      else
+        test "$rc" -eq 0
+        test -s "$path.bin"
+        test -s "$path.cert"
+      fi
+      echo "Host emission checked: $backend $op rc=$rc"
+    done
+  done
+)
+```
+
+This tests host emission and refusal only. Hardware execution and numerical parity require separate checks.
+
 ## Unified `omc` Integration (Rung-6 M5/M6)
 
 Unified `seed/out/omc` (`docs/evidence/omc-uni-m5-20261218/RECEIPT.md`, `docs/evidence/omc-uni-m6-20261218/RECEIPT.md`) embeds these backends directly with zero external subprocesses:

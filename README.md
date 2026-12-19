@@ -6,6 +6,22 @@
 
 Omega grows its own compiler from a small seed. Its [tile compiler](gpu/tile/README.md) turns model operations into code for CPUs and GPUs. It checks the schedule against the target's resources and emits a certificate you can inspect. [Open Intelligence](https://interplane.io/drakestapleton/open-intelligence) uses Omega to let people choose which computers can work together in a private pool.
 
+## Compiler and migration status
+
+The [legacy C and Rust migration](docs/migration/C-TO-OM-INVENTORY.md) closed on 2026-12-17. Omega builds its compiler from the seed. The repository retains C interfaces, comparison programs, test fixtures and historical evidence.
+
+On AArch64 Linux, `seed/out/omc` emits its own canonical program fingerprint and effect receipt when you set `OMC_RECEIPT=1`. The compiler writes the receipt to stderr and the compiled bytes to stdout. Try this from the repository root.
+
+```sh
+printf 'fn main to int\nt = monons\nexit 0\nend\n' | OMC_RECEIPT=1 seed/out/omc > /dev/null
+```
+
+The `omc-receipt 1` line includes `program_id`, `effects=20`, `effect_sites=2` (clock and exit), `output_sha256` and `receipt_id`. These describe the compilation. The example never runs the compiled program.
+
+[Tile backend checks](gpu/tile/README.md#supported-operations) reject unsupported kernels before writing code or certificates. Both SPIR-V and AArch64 reject `fp8_gemv_k5120` with exit code 72.
+
+## Model server measurements
+
 Omega also compiles a model server into a single static executable. These measurements come from the linked runs on one NVIDIA GB10.
 
 | What you get | What was measured | Record |
@@ -224,5 +240,4 @@ Apache License 2.0 with LLVM Exception (`Apache-2.0 WITH LLVM-exception`). See [
 
 ## For engineers
 
-The detailed notes that used to be on this page are in [ENGINEERING-NOTES.md](ENGINEERING-NOTES.md): the full
-state of each part, the checks for the older C code, and how the host checks behave on a busy machine.
+[Engineering notes](ENGINEERING-NOTES.md) cover subsystem status, migration history and host checks on a busy machine.

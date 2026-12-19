@@ -1,12 +1,24 @@
-# Remaining C → Om inventory (CLOSED 2026-12-17: Zero Handwritten First-Party C/Rust)
+# Legacy C and Rust migration completed 2026-12-17
+
+The first-party compiler, runtime and GPU implementation moved to seeded Omega. The October inventory counted files across the entire repository, including evidence and generated headers. Its totals describe the old tree.
+
+At `4c2401362` on 2026-12-19, Git tracked 7,347 Omega sources, 237 C sources and 37 headers. Of the 274 C and header paths, 164 were under immutable `evidence/`. The three C files under `src/` were the [BLAKE3 chunk adapter](../../src/omega_blake3.c) and the generated [caller](../../src/omega_om_units.c) and [filesystem](../../src/omega_om_units_fs.c) bindings. See [PARITY.tsv](PARITY.tsv) for individual cutovers.
+
+```sh
+git ls-files '*.om' | wc -l
+git ls-files '*.c' | wc -l
+git ls-files '*.h' | wc -l
+git ls-files 'evidence/*.c' 'evidence/*.h' | wc -l
+git ls-files 'src/*.c'
+```
 
 **Final Closure Update (2026-12-17, Full Zero-C & Zero-Legacy-Rust Retirement):** Retired **889 legacy files** (`250 .c`, `161 .h`, `40 .rs`, plus `438` archived `research/atemporal` & `research/m15/spbm` prototype files), including **275** handwritten legacy C/H files under `src/` (leaving only the 7 `omega-bridge`-generated `om-units` C-caller FFI shim files), **81** legacy GPU/numeric/runtime/fabric/kfd C/H test files under `tests/`, **8** superseded C/H tools under `tools/`, **all 40** legacy Rust prototype files under `research/atemporal/` (`mk/at0.mk`, `mk/at1.mk`), and **6** files under `research/m15/spbm/`. Cut over `Makefile` (77 legacy C rule blocks), `mk/*.mk` (`quiet.mk`, `numeric-lifecycle.mk`, `numeric-slices.mk`, `turing_exp001_eval.mk`, `gen-protocol.mk`, `gen-abstract.mk`, `om-encoder.mk`, `omega-gpu-engine.mk`, `prime_race_gb10.mk`), and `30` `tests/gates/*.gate` manifests to pure seeded OM-2. Updated `docs/migration/PARITY.tsv` (`534` rows, `0` errors) and `tests/gpu_om/STAGE2-GPU-AUDIT.tsv` (`RETIRED_OM2=55`, `KEEP_PROTECTED_GATE=0`, `KEEP_CHIP_SCRIPT=0`, `SILICON_LEGACY_NV=0`), verified natively via `tests/gpu_om/gate_gpu_stage2_host.om --audit tests/gpu_om/STAGE2-GPU-AUDIT.tsv` (`10/10` suites PASS, `125` checks, `79` controls). **Zero handwritten first-party C or Rust implementation remains in `omega-mv`** (remaining `.c`/`.h`/`.rs` paths outside immutable `evidence/` are strictly external FFI bindings in `bridge/`, cross-language benchmark competitors in `bench/`, generated `om-units` C-caller shims, and declared external qualification oracles/fixtures).
 
 Snapshot: `aien-dev/omega-mv` main **d863780eb42bd940349eba61a3d1c78b0b819941**, inspected 2026-10-24. [Exact-path CSV](C-TO-OM-INVENTORY.csv).
 
-Rechecked 2026-11-10 at main `a59a425b`: the totals below and the CSV are the 2026-10-24 snapshot and I have not re-triaged them per file. The tree now tracks **899 `.c` + 359 `.h` = 1,258** paths and **1,629 `.om`** (`git ls-files '*.c' | wc -l` and the same for `*.h`, `*.om`), so "no tracked `.om`" no longer holds. 568 of the `.c`/`.h` paths are under `src/` and 159 under `evidence/`. Subsystem rows changed only in two places: `src/` root files 195 -> 236, remaining families 78 -> 79 (`src/synapse` 1 is new). Every other row in the subsystem table matches today's count.
+Rechecked 2026-11-10 at main `a59a425b`: the totals below and the CSV are the 2026-10-24 snapshot and I have not re-triaged them per file. The tree then tracked **899 `.c` + 359 `.h` = 1,258** paths and **1,629 `.om`** (`git ls-files '*.c' | wc -l` and the same for `*.h`, `*.om`), so "no tracked `.om`" no longer holds. 568 of the `.c`/`.h` paths are under `src/` and 159 under `evidence/`. Subsystem rows changed only in two places: `src/` root files 195 -> 236, remaining families 78 -> 79 (`src/synapse` 1 is new). Every other row in the subsystem table matches the count on that date.
 
-Rechecked 2026-11-19 at main `100a9a914`: the tree now tracks **910 `.c` + 362 `.h` = 1,272** paths (568 under `src/` and 163 under `evidence/`) and **5,421 `.om`** paths (including the integrated pure-Omega Sovereign Intelligence layers `gpu/`, `aienux/`, `apps/`, `bridge/`, `core/`, `protocol/`, `si/`, and `train/`). The per-file role triage below remains the historical 2026-10-24 snapshot.
+Rechecked 2026-11-19 at main `100a9a914`: the tree then tracked **910 `.c` + 362 `.h` = 1,272** paths (568 under `src/` and 163 under `evidence/`) and **5,421 `.om`** paths (including the integrated pure-Omega Sovereign Intelligence layers `gpu/`, `aienux/`, `apps/`, `bridge/`, `core/`, `protocol/`, `si/`, and `train/`). The per-file role triage below remains the historical 2026-10-24 snapshot.
 
 Updated 2026-11-22 with the OM waves 29 to 36 change: the 48 CSV rows of C/H paths that change deletes (it deletes 49; `tools/gen/retrieval/genret.c` postdates the snapshot and has no row) (the Visor and language lanes, `tools/omega.c`, c2sat, the PD-0 planner, the TURING qrecord/qcont/PRD readers, `est_fit`/`est_eval` and their tests) now carry category `retired`, no build mention, and the pure OM-2 file that replaced each. They are no longer part of what is left. The role-triage totals below are still the 2026-10-24 snapshot and count them.
 
@@ -62,9 +74,9 @@ Updated 2026-11-27 (Stage 2 Host-GPU Zero-C Closure Wave 2): migrated `gpu/drive
 
 > **Superseded:** The sections below are the original 2026-10-24 triage snapshot preserved for audit history. See the Final Closure Update at the top of this file for the current zero-handwritten-C/Rust state (`HEAD 97891cb36`: `7,328 .om`, `237 .c`, `37 .h`, with `3 .c` + `4 .h` in `src/`).
 
-This is an inventory and cutover backlog, **not a retirement or deployment claim**. The main tree contains **674 `.c` + 331 `.h` = 1,005 tracked paths**, and no tracked `.om`. Candidate branches already contain seeded Om; main alone does not describe the whole programme. Counts cover this repository, not external PHYSICS/NVIDIA dependencies, other extensions, assembly or shell/Python automation.
+On 2026-10-24, revision `d863780e` contained 674 C files and 331 headers. The table records their roles at that revision. The migration closed on 2026-12-17.
 
-## Role triage
+## File roles on 2026-10-24
 
 | Role | `.c` | `.h` | Total |
 |---|---:|---:|---:|
@@ -73,13 +85,13 @@ This is an inventory and cutover backlog, **not a retirement or deployment claim
 | Explicit reference/model code | 4 | 3 | 7 |
 | Historical evidence copies and audit baseline | 63 | 27 | 90 |
 | Confirmed generated header | 0 | 1 | 1 |
-| **Total** | **674** | **331** | **1,005** |
+| **Historical total (2026-10-24)** | **674** | **331** | **1,005** |
 
 These categories are conservative **triage**, not complete per-file production reachability. A file under `src/` is not automatically deployed; a tool can be a production consumer. Conversely, absence from a literal Makefile search does not prove a file unused: variable expansion, wildcards, scripts, includes and external consumers matter. The CSV records literal references in `Makefile` and `mk/*.mk`, not a fully expanded dependency graph. No production or hardware tests were run for this inventory.
 
-### What the build establishes
+### Build at d863780e (2026-10-24)
 
-- Root `Makefile` defaults to `all`, which builds the C `omegatool`; `SRCS` explicitly includes core, codec, realization, CPU/GPU code, `tools/omegatool.c`, and external PHYSICS `m16_native.c`/`nvrm.c`. Active C is not merely a Linguist artefact.
+- At that revision the root `Makefile` defaulted to `all`, which builds the C `omegatool`; `SRCS` explicitly includes core, codec, realization, CPU/GPU code, `tools/omegatool.c`, and external PHYSICS `m16_native.c`/`nvrm.c`. Active C is not merely a Linguist artefact.
 - `-include mk/*.mk` adds independent compiler, checker, runtime, tensor, tool and test targets. `mk/compiler.mk` builds `src/compiler/*.c` through `OSC_LIB`; its model and model-generator sources are independent test machinery. “gen” in `osc_model_gen.c` means a handwritten sequence generator, **not generated source**.
 - `src/runtime/rx_seq_reference.{c,h}` explicitly identifies the R15 reference oracle, with Makefile R15 consumers. `src/turing/field_select_v0_retired.c` reproduces the recorded kill-test failure and remains in `TURING_SRCS`. These are active reference dependencies, not removable merely because their names say reference/retired.
 - Only `src/osh/osh_layout.h` is classified generated here: its header names `src/osh/osh_gen.sh` and `osh_layout.lst`, and `mk/osh.mk` wires regeneration/checking. Generation does not make its active ABI dependency disappear. `src/omega_numeric_transc_tables.h` is frozen shared constants moved verbatim from source; it is **not** classified generated.
@@ -87,7 +99,7 @@ These categories are conservative **triage**, not complete per-file production r
 
 The 389 support paths break down as: tests 273, tools 61, research 47, bench 7, calibration 1. A replacement must include first-party tests/build automation too; this grouping is not an exemption from the destination-language policy.
 
-## Subsystems and existing work
+## Subsystems on 2026-10-24
 
 Counts below include both C source and headers, before role exclusions. They locate work; issue links identify existing coordination, not newly assigned ownership.
 
@@ -103,7 +115,7 @@ Counts below include both C source and headers, before role exclusions. They loc
 | `src/physics0`, `src/turing` | 36 + 35 | [#599](https://github.com/aien-dev/omega-mv/issues/599), [#522 measured realization](https://github.com/aien-dev/omega-mv/issues/522); retain measurement validity and sealed evidence |
 | Remaining `src/` families | 78 | algebra 19, estimation 10, polyglot 9, crumbline 8, dual 8, fabric 8, dual_experiment 5, reservoir 4, ans 3, allen 2, path 2; reconcile exact owner through #599 before implementing |
 
-## Small bounded cutover candidates—not claims of readiness
+## Former cutover candidates (2026-10-24)
 
 1. **One hashing consumer, not the global hash ABI.** `migration/osc-to-seeded-omega` at `9b072eb492e106d23f7eed984c5645251601adee` contains `seed/native/sha256.om` and `tests/seed-migration/sha256.py`, with boundary/fragmentation/closed-input cases. The Om program accepts stdin up to 8 MiB and emits hex after EOF. Current `src/sha256.{c,h}` exposes incremental `sha256_init/update/final` used throughout the C tree. First select one compatible byte-stream consumer; qualify exact framing, size/refusal/exit behavior, seed/binary provenance and independent controls; switch that consumer and remove only its superseded implementation/dependency. This CLI is **not ABI-compatible** and does not authorize deleting shared SHA C. Reuse #635/#667 and the compiler owner.
 2. **One legacy compiler command consumer.** Existing successor source is `seed/omc/omc.om` on `seed/omega-in-omega` at `57f5f4258cebf3d5b2c22853cd062e351265c525`, also present on the inspected migration branch. Map a specific caller of `src/compiler/oscc_main.c` before changing it. `.osc` and `.om` are not interchangeable semantic profiles; migrate source and diagnostics/receipt expectations explicitly, run #621/#623/#624 conformance and #650 provenance checks, then remove the now-unused C entry point/dependencies. The inspected migration branch still contains the legacy compiler and C default build; branch presence alone is not cutover evidence.
@@ -111,6 +123,6 @@ Counts below include both C source and headers, before role exclusions. They loc
 
 The inspected `seed/retirement-integration` branch at `12251e3403d42931ada27dc1c54b3b610954be5d` contains `seed/retirement/trn1/trn1.om`, but its own `docs/retirement/README.md` explicitly reports **zero verified production retirements**: the framed native utility does not migrate the original Rust library ABI/callers. It is useful qualification precedent, not proof that remaining C has already been replaced.
 
-## Acceptance for each implementation PR
+## Historical acceptance criteria (2026-10-24)
 
 Link the existing issue/owner, name exact C paths and Om successor pins, inventory all callers/build dependencies, qualify equivalence and negative controls, switch real consumers, remove superseded active implementation and obsolete dependencies, and read back the final source/CI evidence. Keep unrun platform/hardware gates explicitly NOT_RUN. Do not merge/delete based on filename counts, author PASS, a wrapper, or a side-branch demonstration. Historical evidence remains intact.
