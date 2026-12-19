@@ -298,6 +298,111 @@ grep -q 'TILE_UNIFIED_GATE PASS locks=3/3' "$TMP/p1d.out" \
   || fail "1d gpu/tile/gate.om missing PASS banner: $(cat "$TMP/p1d.out")"
 pass "1d gpu/tile/gate.om PASS (locks=3/3)"
 
+# 1e. Pure-OM-2 probe verifying all 5 new 20-col physics getters (ct_l0i_kb, ct_l1i_kb,
+#     ct_insn_b, ct_max_cryst_b, ct_max_barriers) on 20-col chips.tsv, legacy 15-col defaults,
+#     and a non-default 20-col override row (catches hardcoded or broken column parsers).
+cat <<'EOF' > "$TMP/phys_custom.tsv"
+id	vendor	family	exec	isa	backend	ngpr	nvec	smem	subgroup	l1_kb	l2_kb	mma	feat	l0i_kb	l1i_kb	insn_b	max_cryst_b	max_barriers	notes
+sm121	NVIDIA	GB10-Custom	1	16	sm121	64	64	101376	32	128	24576	19	31753	77	88	12	6144	11	Custom 20-col physics override probe
+EOF
+cat <<'EOF' > "$TMP/probe_phys20.om"
+text pp_chips "seed/ng/target/chips.tsv"
+text pp_sm121 "sm121"
+text pp_apple "apple-m"
+text pp_mi300 "amd-mi300x"
+text pp_xe3 "intel-xe3-ptl"
+text pp_h200 "h200-sxm"
+global pp_arg uchar 1024
+
+fn pp_chk name view uchar * l0 ulong l1 ulong ib ulong mc ulong mb ulong base ulong to int
+  cid = ctFindChip name len name
+  if ge cid ctCount
+    ret int add base 1
+  end
+  if ne ct_l0i_kb cid l0
+    ret int add base 2
+  end
+  if ne ct_l1i_kb cid l1
+    ret int add base 3
+  end
+  if ne ct_insn_b cid ib
+    ret int add base 4
+  end
+  if ne ct_max_cryst_b cid mc
+    ret int add base 5
+  end
+  if ne ct_max_barriers cid mb
+    ret int add base 6
+  end
+  ret 0
+end
+
+fn main to int
+  tdInitAll
+  if ne ctLoadFile pp_chips len pp_chips 0
+    ret 10
+  end
+  r = pp_chk pp_sm121 16 32 16 4096 6 10
+  if ne r 0
+    ret r
+  end
+  r = pp_chk pp_apple 128 128 4 32768 0 20
+  if ne r 0
+    ret r
+  end
+  r = pp_chk pp_mi300 32 32 8 8192 8 30
+  if ne r 0
+    ret r
+  end
+  r = pp_chk pp_xe3 64 64 16 16384 16 40
+  if ne r 0
+    ret r
+  end
+  r = pp_chk pp_h200 16 32 16 4096 6 50
+  if ne r 0
+    ret r
+  end
+  al1 = argread 1 pp_arg 0 1024
+  if le al1 0
+    ret 60
+  end
+  if ne ctLoadFile pp_arg ulong al1 0
+    ret 61
+  end
+  r = pp_chk pp_sm121 16 32 16 4096 6 60
+  if ne r 0
+    ret r
+  end
+  r = pp_chk pp_mi300 32 32 8 8192 8 70
+  if ne r 0
+    ret r
+  end
+  r = pp_chk pp_xe3 64 64 16 16384 16 80
+  if ne r 0
+    ret r
+  end
+  al2 = argread 2 pp_arg 0 1024
+  if le al2 0
+    ret 90
+  end
+  if ne ctLoadFile pp_arg ulong al2 0
+    ret 91
+  end
+  r = pp_chk pp_sm121 77 88 12 6144 11 90
+  if ne r 0
+    ret r
+  end
+  ret 0
+end
+EOF
+build_om_om2 "$TMP/probe_phys20" \
+  seed/ng/target/target_desc.om \
+  seed/ng/target/chips_tsv.om \
+  "$TMP/probe_phys20.om"
+"$TMP/probe_phys20" "$TMP/legacy15.tsv" "$TMP/phys_custom.tsv" 2>"$TMP/p1e.err" \
+  || fail "1e 20-col/15-col physics getter probe failed (rc=$?): $(cat "$TMP/p1e.err")"
+pass "1e 20-col & 15-col physics getters verified (ct_l0i_kb/ct_l1i_kb/ct_insn_b/ct_max_cryst_b/ct_max_barriers + custom override)"
+
 # ---------------------------------------------------------------------------
 # 2. Direct OSC1IR\0 (Omega IR v9/v10) piped into $OMC
 # ---------------------------------------------------------------------------
