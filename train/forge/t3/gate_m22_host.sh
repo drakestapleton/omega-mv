@@ -19,8 +19,10 @@ TMP="$(mktemp -d /tmp/forge-t3-m22.XXXXXX)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 
+FORGE_DEPS="gpu/tile/sha256_dyn.om seed/ng/target/target_desc.om seed/ng/target/chips_tsv.om seed/ng/target/regalloc.om gpu/tile/ir.om gpu/tile/omg_strand.om"
+FORGE_CORE="train/forge/core/strand_io.om train/forge/formats/toml_cfg.om train/forge/formats/bpe_train.om train/forge/core/model_dense.om train/forge/core/optim.om train/forge/core/sched.om train/forge/core/loss.om train/forge/core/loss_scale.om train/forge/core/sym_teleport.om train/forge/core/eigen_swa.om"
 HOPPER_LIBS="gpu/nvidia/hopper/context.om gpu/nvidia/hopper/qmd.om gpu/nvidia/hopper/sm90_enc.om"
-T3_LIBS="train/forge/data/fineweb_bin.om train/forge/t3/model_t3_ref.om train/forge/t3/sm90_kernels.om"
+T3_LIBS="$FORGE_DEPS $FORGE_CORE train/forge/data/fineweb_bin.om train/forge/t3/model_t3_ref.om train/forge/t3/eigh_fast.om train/forge/t3/optim_v9.om train/forge/t3/sm90_kernels.om"
 RUNNER="train/forge/t3/h200_t3_runner.om"
 SUITE="train/forge/t3/test_m22_host.om"
 SCAN_FILES="train/forge/t3/sm90_kernels.om train/forge/t3/h200_t3_runner.om train/forge/t3/test_m22_host.om"
@@ -185,7 +187,7 @@ PK_CNT="$(printf '%s\n' "$SDRY_OUT" | grep -c '^PER_KERNEL_DRY_PASS ' || true)"
 [ "$PK_CNT" = "20" ] || { echo "FAIL: expected 20 PER_KERNEL_DRY_PASS lines, got $PK_CNT" >&2; exit 1; }
 SDRY_TAIL="$(printf '%s\n' "$SDRY_OUT" | tail -n 1)"
 echo "  $SDRY_TAIL (per_kernel_lines=$PK_CNT)"
-case "$SDRY_TAIL" in *"H200_T3_SELFTEST_DRY=PASS kernels=20 disjoint=1 guards=40 neg_controls=2"*) ;; *) echo "FAIL: sdry $SDRY_OUT" >&2; exit 1 ;; esac
+case "$SDRY_TAIL" in *"H200_T3_SELFTEST_DRY=PASS kernels=20 disjoint=1 guards=40 neg_controls=2 v9_smoke=1"*) ;; *) echo "FAIL: sdry $SDRY_OUT" >&2; exit 1 ;; esac
 
 mkdir -p "$TMP/sass"
 DUMP_OUT="$(timeout 60 $RUN_BIN --dump-sass "$TMP/sass")"
