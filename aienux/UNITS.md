@@ -56,7 +56,8 @@ pinned compiler supports its required operations.
 
 ## L554 offline work
 
-[Five L554 units](gsp/l554/README.md) cover the original range stream,
-the scalar and manager self-tests (`@run`), an offline request stream and
-a trace generator. The RV64 scalar test runs separately in the Omega
-simulator. These units never contact a GPU.
+[Eight L554 units](gsp/l554/README.md) cover the range stream, scalar and
+manager self-tests (`@run`), resource replay, queue service, framed service,
+trace generator and Aienux loopback peer. The last two run on the host.
+The other six also build for RV64 through `gpu/tile/omgc.mk`. Only the
+standalone CPU simulations run under the L554 targets.

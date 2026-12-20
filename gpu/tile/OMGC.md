@@ -1,4 +1,4 @@
-# Compile OMGS01 to SM121 SASS or a native host program with omgc
+# Compile Omega for SM121, native hosts and RV64 with omgc
 
 `omgc` is a standalone OM-2 program. It compiles one [OMGS01](../../docs/spec/OMGS01.md)
 strand from a file or standard input. The default output is raw Blackwell SM121
@@ -64,6 +64,48 @@ and a line feed for AArch64 Linux. For Apple Silicon or x86-64 Linux, put
 `omgc` accepts a filename or stdin for either mode. `--hex` selects hex
 output when packing. Native compilation returns the core's diagnostics and
 exit codes on source errors. Neither mode launches the compiled program.
+
+## RV64 programs
+
+These modes read an assembled Omega source file directly, or stdin when
+the filename is omitted. Build with `make -f gpu/tile/omgc.mk`. The
+[offline Aienux service](../../aienux/gsp/l554/README.md) exercises all
+three formats.
+
+* `--rv64` emits a static Linux RV64IM ELF with a single read-execute segment.
+  It uses standard input, standard output and exit only. Scalar programs
+  continue through the original `rv64_lib.om` emitter.
+* `--rv64-virt` emits a freestanding ELF for QEMU's RISC-V virt machine,
+  one CPU, 128 MiB RAM and no BIOS. This image boots at the RAM base.
+* `--rv64-rtl program.om [input.bin]` emits a byte-oriented `$readmemh`
+  image with optional input for Omega Immortal's 2 MiB testbench.
+
+### Supported subset
+
+Start with the scalar OSC1IR v1 dialect and a parameterless `main`.
+Use LF or CRLF and a space or tab between tokens. The added operations
+cover fixed `global` arrays of `uchar` and `ulong`, `get`, `put`, byte
+`read 0` and `write 1`, and fixed `new ulong N 0` local arrays passed
+to `view ulong N` parameters. Declare storage before use. Names beginning
+with `ogv` belong to the compiler. Source is limited to 1 MiB. There are
+16 array descriptors, a 16 KiB aligned arena and 32 IR functions including
+internal helpers. The scalar limits of 64 virtual registers and 32 blocks
+per function also apply. The ledger's host build remains the source type
+check. This restricted front end is intended for reviewed Omega units.
+
+The `omgc-core` composition mode wraps the shared expression parser so
+nested calls save and restore the enclosing call's six argument registers.
+Otherwise the last `word` in `dispatch word 0 word 8 word 16 word 24`
+overwrites the first argument with 24. Ordinary `omc-core` composition and
+the installed compiler remain unchanged.
+
+The [front end](omgc_rv64_front.om) emits typed internal calls with
+trapping bodies. The [linker](omgc_rv64.om) uses the existing OSC1IR
+validator, then emits the RV64 implementations and re-emits the validated
+callers. The address of each array and its bounds come from the compiler.
+The arena is zeroed before entry. Nonrecursive call order lets each local
+array use a fixed slot, cleared on each evaluation. Invalid accesses trap
+with status 103. These build modes contain no vendor firmware or GPU loader.
 
 ## GPU input and output
 

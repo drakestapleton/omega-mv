@@ -8,7 +8,7 @@ The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/a
 
 | Path | Contents |
 | --- | --- |
-| [`aienux/gsp/l554/`](gsp/l554/README.md) | Offline range checks, RV64 scalar test and host resource manager replay. |
+| [`aienux/gsp/l554/`](gsp/l554/README.md) | RV64 resource manager, queued service and Aienux message loopback for offline simulation. |
 | `aienux/gpu/` | Aienux GPU policy, 16 AArch64 function units, instruction checker, host test and separate M16 hardware program. |
 | `aienux/helix/` | Linux and AArch64 EFI Helix programs. |
 | `aienux/si2/` | OMRC01 receipt checks and SI2 runtime source. The executable-memory test requires compiler support for `wxseal` and `wxcall`. |
@@ -48,7 +48,27 @@ The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/a
 
 Moved files keep their Aienux Git history: `git log --follow aienux/net/tcp/tcp.om` shows its Aienux commits. Existing receipts stay in Aienux where they were written.
 
-## One compiler
+## Offline targets
+
+The [L554 build](gsp/l554/README.md) also compiles the same ledger sources
+with [omgc](../gpu/tile/OMGC.md) for the Omega interpreter, QEMU virt and
+Omega Immortal RTL. These executables do not use the SI2 memory gate.
+
+The SI2 `wxseal` and `wxcall` calls are AArch64 Linux host operations.
+The [guard](si2/omrc01_wx_gate.om) intends to make a writable page
+read-only and executable before calling it. The current compiler has
+neither operation. The signed test fixture in [the verifier](si2/omrc01_verify.om)
+is identified as `rsi_breaker_core.omrc`. The verifier never compares
+the staged instruction bytes with an authorized code digest. A successful
+receipt check alone cannot authorize the staged program.
+
+A host implementation needs a receipt binding the target, code digest,
+length and permitted entry, followed by per-handle enforcement of the
+writable-to-executable transition. Refuse writable aliases, failed
+mapping checks, calls before sealing and stale handles. Keep the existing
+guard closed until those properties have independent Linux tests.
+
+## Ledger compiler
 
 Every unit listed in `units.tsv` is built by `seed/out/omc`, and `aienux/units-gate.om` refuses any other compiler before it builds anything. The digest is read from `seed/out/omc.sha256`. No moved unit carries a separate compiler pin.
 

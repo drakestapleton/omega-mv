@@ -7,6 +7,7 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 
 | Model | What it did |
 |---|---|
+| Codex (under Drake Stapleton’s direction) | Extended omgc for bounded RV64 programs, repaired nested IR calls in its compiler, and ran the L554 manager, queues and Aienux loopback on the Mac and in three offline simulations. |
 | Codex (under Drake Stapleton’s direction) | Preserved L554’s Omega range routine and history, connected it to Aienux memory policy, and built host replay and RV64 scalar tests. |
 | Codex (under Drake Stapleton’s direction) | Integrated Aienux GPU, Helix and SI2 sources with history, bounded the host checks and tested OMRC01 receipt admission separately from executable memory. |
 | Codex (under Drake Stapleton’s direction) | Unified Qwen 3.6 BF16 final-head ranking for prefill, decode and speculative verification and added a missing-winner regression control. |

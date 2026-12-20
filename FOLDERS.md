@@ -380,6 +380,9 @@ Packed-list fixtures for #671: generated packet bytes (proven equal to packet-co
 
 ## `seed/rv64/`
 
+The interpreter accepts bounded standard input only under `--replay`.
+See `aienux/gsp/l554/README.md` for the service, simulator and RTL build commands.
+
 Pure Seeded OM-2 RISC-V 64 (`RV64IM`) backend library (`rv64_lib.om`, composed into unified Rung-6 `omc` for `target rv64`) emitting static Linux ELF64 `EM_RISCV=243` `W^X` (`p_flags=5`) executables from `OSC1IR` v1 with full Omega trap semantics, plus standalone ELF64 validator and RV64IM reference interpreter (`rv64_sim.om`).
 
 ## `seed/spirv/`

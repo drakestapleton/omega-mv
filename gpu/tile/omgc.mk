@@ -24,6 +24,7 @@ omgc: $(OUT_DIR)/omgc
 CORE := seed/omc/omc.om
 COMPOSE := $(OUT_DIR)/omgc-compose
 DRIVER := $(T)/omgc_host.om
+RV64 := seed/rv64/rv64_lib.om $(T)/omgc_rv64_front.om $(T)/omgc_rv64.om
 RULES := $(T)/omgc.mk
 
 $(COMPOSE): seed/omc/uni/omc_compose.om $(OMC) $(RULES)
@@ -40,12 +41,12 @@ $(OUT_DIR)/omgboot.om: $(T)/omgboot.om $(CORE) $(DRIVER) $(COMPOSE) $(RULES)
 	$(COMPOSE) --manifest $@.units --out $@.tmp
 	mv $@.tmp $@
 
-$(OUT_DIR)/omgc.om: $(T)/omgc.om $(CORE) $(DRIVER) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $(LIB) $(CHIPS) $(COMPOSE) $(RULES)
+$(OUT_DIR)/omgc.om: $(T)/omgc.om $(CORE) $(DRIVER) $(RV64) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $(LIB) $(CHIPS) $(COMPOSE) $(RULES)
 	@row=$$(grep '^sm121[[:space:]]' $(CHIPS)) && printf 'text og_chip "%s"\n' "$$row" > $@.chip
-	printf 'omc-core %s\n' $(CORE) > $@.units
+	printf 'omgc-core %s\n' $(CORE) > $@.units
 	printf 'raw %s\n' $@.chip >> $@.units
 	printf 'tile-unit %s\n' $(LIB) >> $@.units
-	printf 'raw %s\n' $(DRIVER) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $< >> $@.units
+	printf 'raw %s\n' $(DRIVER) $(RV64) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $< >> $@.units
 	$(COMPOSE) --manifest $@.units --out $@.tmp
 	mv $@.tmp $@
 
@@ -229,3 +230,133 @@ check-model-q36: model-q36 model-ollm
 	done
 	@rc=0; $(D)/omgc --model build q36 "$(Q36_DIR)" $(D)/ollm-runtime.om > $(D)/mismatch.raw || rc=$$?; test $$rc = 68 && test ! -s $(D)/mismatch.raw
 	@echo 'PASS Q36 host checks only. GB10 execution NOT_RUN by this target.'
+
+# L554. The same ledger sources feed host, RV64 Linux, QEMU virt and
+# Omega Immortal RTL. Only host build tools and local simulators run.
+L5 := $(D)/l554
+L5_UNITS := scalar ranges manager replay queue wire
+L5_PARTS = $(filter-out @run,$(wordlist 2,99,$(shell grep '^l554_$(1) ' aienux/units.tsv)))
+define L5_RULE
+$(L5)/$(1).om: $(call L5_PARTS,$(1)) aienux/units.tsv $(RULES)
+	@mkdir -p $$(@D)
+	cat $(call L5_PARTS,$(1)) > $$@.tmp
+	mv $$@.tmp $$@
+endef
+$(foreach u,$(L5_UNITS) trace loopback,$(eval $(call L5_RULE,$(u))))
+
+$(L5)/sim.om: seed/rv64/rv64_sim.om
+	@mkdir -p $(@D)
+	cp $< $@
+
+$(L5)/%.host: $(L5)/%.om $(OMC)
+	{ $(HOST_HEADER); cat $<; } | $(OMC) > $@.tmp
+	$(SIGN) $@.tmp
+	chmod 755 $@.tmp
+	mv $@.tmp $@
+
+$(L5)/%.elf: $(L5)/%.om $(D)/omgc
+	$(ISOLATED) $(D)/omgc --rv64 $< > $@.tmp
+	$(ISOLATED) $(D)/omgc --rv64 < $< > $@.again
+	cmp $@.tmp $@.again
+	mv $@.tmp $@
+
+$(L5)/%.virt: $(L5)/%.om $(D)/omgc
+	$(ISOLATED) $(D)/omgc --rv64-virt $< > $@.tmp
+	mv $@.tmp $@
+
+.PHONY: check-l554 check-l554-virt check-l554-rtl
+check-l554: $(L5)/sim.host $(L5)/trace.host $(L5)/loopback.host $(foreach u,$(L5_UNITS),$(L5)/$(u).elf $(L5)/$(u).host)
+	$(OMC) --target rv64 < $(L5)/scalar.om > $(L5)/scalar.stock
+	cmp $(L5)/scalar.stock $(L5)/scalar.elf
+	$(L5)/scalar.host
+	$(L5)/manager.host
+	$(L5)/sim.host $(L5)/scalar.elf
+	$(L5)/sim.host $(L5)/manager.elf --replay </dev/null
+	$(L5)/trace.host > $(L5)/example.bin
+	$(L5)/trace.host --stress > $(L5)/replay.bin
+	$(L5)/trace.host --stress --expect > $(L5)/replay.expected
+	$(L5)/trace.host --queued > $(L5)/queue.bin
+	$(L5)/trace.host --queued --expect > $(L5)/queue.expected
+	@test "$$(wc -c < $(L5)/replay.expected)" -eq 8560
+	@test "$$(wc -c < $(L5)/queue.expected)" -eq 5328
+	@set -e; for u in replay queue; do \
+	  $(L5)/$$u.host < $(L5)/$$u.bin > $(L5)/$$u.native; \
+	  cmp $(L5)/$$u.expected $(L5)/$$u.native; \
+	  $(L5)/sim.host $(L5)/$$u.elf --replay < $(L5)/$$u.bin > $(L5)/$$u.sim; \
+	  cmp $(L5)/$$u.expected $(L5)/$$u.sim; \
+	done
+	$(L5)/loopback.host --send < $(L5)/queue.bin > $(L5)/wire.bin
+	$(L5)/wire.host < $(L5)/wire.bin > $(L5)/wire.expected
+	$(L5)/sim.host $(L5)/wire.elf --replay < $(L5)/wire.bin > $(L5)/wire.sim
+	cmp $(L5)/wire.expected $(L5)/wire.sim
+	$(L5)/loopback.host --recv < $(L5)/wire.sim > $(L5)/wire.decoded
+	cmp $(L5)/queue.expected $(L5)/wire.decoded
+	cp $(L5)/wire.bin $(L5)/changed.bin
+	printf X | dd of=$(L5)/changed.bin bs=1 seek=80 conv=notrunc 2>/dev/null
+	@rc=0; $(L5)/sim.host $(L5)/wire.elf --replay < $(L5)/changed.bin > $(L5)/bad.out || rc=$$?; test $$rc = 5 && test ! -s $(L5)/bad.out
+	cp $(L5)/wire.expected $(L5)/changed.bin
+	printf X | dd of=$(L5)/changed.bin bs=1 seek=80 conv=notrunc 2>/dev/null
+	@rc=0; $(L5)/loopback.host --recv < $(L5)/changed.bin > $(L5)/bad.out || rc=$$?; test $$rc = 12 && test ! -s $(L5)/bad.out
+	dd if=$(L5)/wire.bin of=$(L5)/first.bin bs=112 count=1 2>/dev/null
+	cat $(L5)/first.bin $(L5)/first.bin > $(L5)/twice.bin
+	@rc=0; $(L5)/sim.host $(L5)/wire.elf --replay < $(L5)/twice.bin > $(L5)/duplicate || rc=$$?; test $$rc = 5 && test "$$(wc -c < $(L5)/duplicate)" -eq 104
+	$(L5)/replay.host < $(L5)/example.bin > $(L5)/example.native
+	$(L5)/sim.host $(L5)/replay.elf --replay < $(L5)/example.bin > $(L5)/example.sim
+	cmp $(L5)/example.native $(L5)/example.sim
+	$(L5)/ranges.host < $(L5)/replay.bin > $(L5)/ranges.native
+	$(L5)/sim.host $(L5)/ranges.elf --replay < $(L5)/replay.bin > $(L5)/ranges.sim
+	cmp $(L5)/ranges.native $(L5)/ranges.sim
+	@set -e; for u in ranges replay queue wire; do \
+	  rc=0; printf X | $(L5)/sim.host $(L5)/$$u.elf --replay > $(L5)/partial || rc=$$?; \
+	  test $$rc = 2; test ! -s $(L5)/partial; \
+	done
+	@rc=0; $(L5)/sim.host $(L5)/replay.elf </dev/null > $(L5)/no-input || rc=$$?; test $$rc = 92 && test ! -s $(L5)/no-input
+	sed 's/if and lt a add b m lt b add a n/if and le a add b m le b add a n/' $(L5)/manager.om > $(L5)/mutant.om
+	$(D)/omgc --rv64 $(L5)/mutant.om > $(L5)/mutant.elf
+	@rc=0; $(L5)/sim.host $(L5)/mutant.elf --replay </dev/null || rc=$$?; test $$rc = 11
+	@printf 'global arr ulong 1\nfn main to int\ni = ulong 1\nput arr i 33\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bounds.elf
+	@rc=0; $(L5)/sim.host $(L5)/bounds.elf || rc=$$?; test $$rc = 103
+	@rc=0; printf 'global bad ulong 2049\nfn main to int\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bad.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/bad.out
+	@rc=0; printf 'fn ogv00 to int\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bad.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/bad.out
+	@echo 'PASS L554 host + RV64 simulator, 535 resource requests, 222 queue requests, refusals and mutants'
+
+L5_QEMU ?= qemu-system-riscv64
+L5_VIRT = timeout 15 $(L5_QEMU) -machine virt -cpu rv64 -m 128M -smp 1 -nodefaults -nic none -nographic -bios none -monitor none -serial stdio -no-reboot
+check-l554-virt: check-l554 $(foreach u,$(L5_UNITS),$(L5)/$(u).virt)
+	$(L5_VIRT) -kernel $(L5)/scalar.virt </dev/null
+	$(L5_VIRT) -kernel $(L5)/manager.virt </dev/null
+	@set -e; for u in replay queue wire; do \
+	  bytes=$$(wc -c < $(L5)/$$u.bin | tr -d ' '); \
+	  $(L5_VIRT) -kernel $(L5)/$$u.virt -device loader,file=$(L5)/$$u.bin,addr=0x82000000,force-raw=on \
+	    -device loader,addr=0x81fffff8,data=$$bytes,data-len=8 </dev/null > $(L5)/$$u.uart; \
+	  cmp $(L5)/$$u.expected $(L5)/$$u.uart; \
+	done
+	$(D)/omgc --rv64-virt $(L5)/mutant.om > $(L5)/mutant.virt
+	@rc=0; $(L5_VIRT) -kernel $(L5)/mutant.virt </dev/null || rc=$$?; test $$rc = 11
+	@echo 'PASS L554 freestanding QEMU virt (one RV64 CPU, no BIOS or network)'
+
+IMMORTAL ?= ../omega-immortal
+L5_RTL := $(IMMORTAL)/rtl/rv64_om_core.v $(IMMORTAL)/rtl/tb_rv64_om_core.v
+$(L5)/rtl-sim: $(L5_RTL) $(RULES)
+	@mkdir -p $(@D)
+	verilator --binary --timing -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-TIMESCALEMOD \
+	  -Mdir $(abspath $(L5))/rtl-obj $(L5_RTL) --top-module tb_rv64_om_core -o $(abspath $@)
+
+check-l554-rtl: check-l554 $(L5)/rtl-sim
+	@set -e; for u in scalar manager mutant; do \
+	  $(D)/omgc --rv64-rtl $(L5)/$$u.om > $(L5)/$$u.hex; \
+	done
+	@set -e; for u in replay queue wire; do \
+	  $(D)/omgc --rv64-rtl $(L5)/$$u.om $(L5)/$$u.bin > $(L5)/$$u.hex; \
+	done
+	@set -e; for u in scalar manager replay queue wire mutant; do \
+	  expected=0; if test $$u = mutant; then expected=11; fi; \
+	  timeout 90 $(L5)/rtl-sim +PROG=$(L5)/$$u.hex +STDOUT=$(L5)/$$u.rtl +META=$(L5)/$$u.meta +MAX_CYCLES=100000000; \
+	  grep -qx "exit_code=$$expected" $(L5)/$$u.meta; grep -qx 'trap_illegal=0' $(L5)/$$u.meta; \
+	done
+	cmp $(L5)/replay.expected $(L5)/replay.rtl
+	cmp $(L5)/queue.expected $(L5)/queue.rtl
+	cmp $(L5)/wire.expected $(L5)/wire.rtl
+	$(L5)/loopback.host --recv < $(L5)/wire.rtl > $(L5)/wire.decoded-rtl
+	cmp $(L5)/queue.expected $(L5)/wire.decoded-rtl
+	@echo 'PASS L554 Omega Immortal RTL simulation. Physical hardware NOT_RUN.'
