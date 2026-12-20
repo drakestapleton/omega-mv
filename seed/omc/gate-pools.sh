@@ -2,10 +2,10 @@
 # gate-pools.sh [OMC] -- run-time pools (docs/RUNTIME-POOLS.md sections 3, 4, 5, 7 and 11). The compiler
 # under test is the argument, else $OMC, else seed/out/omc. The control CTRL (environment) defaults to the
 # base omc 1e628c80..., read from history (f615b139), with the pinned bool-field correction and the rules
-# copied from the pinned reference below. Run both historical controls, then build the
-# unified reference separately from the signed pre-release tree. Use that third compiler
-# for byte identity and run the refusal suite on all three. Cases: seed/omc/tests/pools
-# (NAME.om, NAME.want: stdout, then `status N`). One line per check; last line RC=0 when all passed.
+# copied from the pinned reference below. Retain the historical controls and
+# build the unified references separately from the signed pre-release tree.
+# Compare every non-pool unit and run the refusal suite on all five controls.
+# Cases in seed/omc/tests/pools (NAME.om, NAME.want: stdout, then `status N`). One line per check; last line RC=0 when all passed.
 #  0. Controls: CTRL refuses `global P ulong *` (error 16) and `enlarge` (error 3), and every pools case.
 #     The cases are generated: `python3 seed/omc/tests/pools/mk.py DIR` gives every committed NAME.om and
 #     NAME.want byte for byte (fuzz.py writes the fuzz units at run time).
@@ -453,9 +453,29 @@ PYBOOL
     ./builder < control.om > "$B/no-pools-typed"
     printf '%s  %s\n' 09e31b15b23d82ebff1c0cfda4a66a17a94d28b53c193c1d38e26fe6e8c1b8e9 "$B/no-pools-typed" | sha256sum -c --quiet -
     chmod 700 "$B/no-pools-typed"
+    # The reference without a budget check still records the two old E12s.
+    # Track registers directly in the reference allocator. Its guard handles
+    # ordinary leaves only. No compiler-under-test source enters this build.
+    patch --batch --fuzz=0 "$core" < "$R/$T/control-leaf.patch"
+    printf '%s  %s\n' 4fa1cd7584368abfcc9cd9bb8b4df157ac34fc2b912df5de98da7cac6b2ee665 "$core" | sha256sum -c --quiet -
+    ./composer --manifest "$units" --target a64linux --out leaves.om
+    sed '1s/^om2$/om2 stack256 oom/' leaves.om > balanced.om
+    printf '%s  %s\n' 9deacd2922ee2b756905c358d716e103930fc7fc54f7b186a4bf1cc53a048a66 balanced.om | sha256sum -c --quiet -
+    ./builder < balanced.om > "$B/no-pools-leaves"
+    printf '%s  %s\n' e492b0eb0b3a6891ac1cab089de3ed77fde69dd4af724a550eb31b15015a2a9b "$B/no-pools-leaves" | sha256sum -c --quiet -
+    chmod 700 "$B/no-pools-leaves"
   )
   untyped=$CTRL
-  CTRL=$B/no-pools-typed
+  pressure=$B/no-pools-typed
+  CTRL=$B/no-pools-leaves
+  for unit in seed/modules/rm6/gate_rm6.om train/omega-llm/tools/wscore/wscore.om; do
+    rc=0
+    "$pressure" < "$unit" > "$B/refused" 2>"$B/reason" || rc=$?
+    [ "$rc" = 12 ] && [ ! -s "$B/refused" ] && grep -Eq '^omc: line [0-9]+: error 12$' "$B/reason" || bad "missing historical register refusal: $unit"
+    "$CTRL" < "$unit" > "$B/recovered" || bad "reference failed on $unit"
+    [ -s "$B/recovered" ] || bad "empty reference artifact: $unit"
+    say "PASS reference: $unit historical error 12, current reference emits code"
+  done
 fi
 say "control $CTRL $(sha256sum "$CTRL" | cut -c1-16)"
 
@@ -508,7 +528,7 @@ run() { # run NAME: ck with the compiler under test, or fail the gate
 
 # 0. Run all the refusal checks against every pinned control when using the default.
 reference=$CTRL
-for CTRL in ${historical:+"$historical"} ${previous:+"$previous"} ${untyped:+"$untyped"} "$reference"; do
+for CTRL in ${historical:+"$historical"} ${previous:+"$previous"} ${untyped:+"$untyped"} ${pressure:+"$pressure"} "$reference"; do
 say "checking no-pools control $(sha256sum "$CTRL" | cut -c1-16)"
 printf 'global P ulong *\nfn main to int\nret 0\nend\n' > $B/w.om
 "$CTRL" < $B/w.om > /dev/null 2> $B/w.err && bad "control: CTRL accepted 'global P ulong *'"

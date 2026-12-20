@@ -75,6 +75,48 @@ OMEGA
 compile_run loop_arg "$TARGET_HDR" ""
 printf 'PASS loop_arg (automatic loop with nested argument)\n'
 
+# A short leaf has no loop of its own. Its caller builds the subscript inside
+# a loop. An ordinary call must not drop a byte or increment the count twice.
+cat > "$TMP/leaf_arg.body" <<'OMEGA'
+om2
+global bytes uchar 8192
+global count ulong 1
+global offset ulong 1
+text input "ab"
+fn append c uchar to void
+n = get count 0
+if lt n 8191
+put bytes n c
+put count 0 add n 1
+r = get offset 0
+k = add or ulong get bytes r shl ulong get bytes add r 1 8 1
+put bytes r uchar and k 255
+put bytes add r 1 uchar shr k 8
+end
+end
+fn copy t view uchar * to void
+for i ulong len t bound 8192
+append get t add i get offset 0
+end
+end
+fn main to int
+put count 0 2
+copy input
+if ne get count 0 4
+ret 1
+end
+if or ne get bytes 0 2 ne get bytes 1 0
+ret 2
+end
+if or ne get bytes 2 97 ne get bytes 3 98
+ret 3
+end
+ret 0
+end
+OMEGA
+compile_run leaf_arg "$TARGET_HDR" ""
+printf 'PASS leaf_arg (automatic leaf with nested argument)\n'
+
 # 1. 40 simultaneously live ulong locals + 50 sequential locals + 32 f64/f32 + 12-deep nested expr + spilled host write
 cat > "$TMP/regalloc.body" << 'EOF'
 om2
@@ -364,6 +406,7 @@ if command -v qemu-x86_64 >/dev/null 2>&1; then
   [ "$XOUT" = "OO" ] || { printf 'FAIL regalloc x86linux stdout=%s want=OO\n' "$XOUT" >&2; exit 1; }
   compile_run sim100 "target x86linux" "qemu-x86_64"
   compile_run loop_arg "target x86linux" "qemu-x86_64"
+  compile_run leaf_arg "target x86linux" "qemu-x86_64"
   compile_run f64_cmp_or "target x86linux" "qemu-x86_64"
   printf 'PASS regalloc + sim100 + f64_cmp_or x86linux (qemu-x86_64)\n'
 fi

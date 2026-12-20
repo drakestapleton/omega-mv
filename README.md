@@ -253,7 +253,7 @@ What happens if you build the same compiler four different ways? Each strand sta
 
 The 1.0 candidate corrects a loop bug. The compiler used to assume the index was inside the loop even when the loop was about to stop. That could skip the final invariant check. [This example](seed/omc/contracts/forcarry.om) now exits with `110` when the invariant fails. [A valid loop](seed/omc/contracts/forbodyrange.om) exits with `0`.
 
-On AArch64 Linux, `sha256sum -c seed/out/omc.sha256` checks your copy. The repaired compiler has SHA-256 `28aea02338ab3338e6a53299498b1739a4b1ae98ae517a2b34092b9096fe0ad8`. [Run the complete Omega 1.0.0 manifest](seed/conformance/README.md#full-c2-manifest) or [inspect all 5,876 cases](seed/qualification/om2/manifest-c2-1.0.0.txt).
+On AArch64 Linux, `sha256sum -c seed/out/omc.sha256` checks your copy. The repaired compiler has SHA-256 `5d6522e2fde2f8f522e8713c01603bf057c7e3c24e23dccb39282a48dba82406`. [Run the complete Omega 1.0.0 manifest](seed/conformance/README.md#full-c2-manifest) or [inspect all 5,876 cases](seed/qualification/om2/manifest-c2-1.0.0.txt).
 
 On AArch64 Linux, run either check from a fresh Git clone.
 
