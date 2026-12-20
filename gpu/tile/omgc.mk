@@ -234,12 +234,12 @@ check-model-q36: model-q36 model-ollm
 # L554. The same ledger sources feed host, RV64 Linux, QEMU virt and
 # Omega Immortal RTL. Only host build tools and local simulators run.
 L5 := $(D)/l554
-L5_UNITS := scalar ranges manager replay queue wire
+L5_UNITS := scalar ranges manager replay queue wire console
 L5_PARTS = $(filter-out @run,$(wordlist 2,99,$(shell grep '^l554_$(1) ' aienux/units.tsv)))
 define L5_RULE
 $(L5)/$(1).om: $(call L5_PARTS,$(1)) aienux/units.tsv $(RULES)
 	@mkdir -p $$(@D)
-	cat $(call L5_PARTS,$(1)) > $$@.tmp
+	@set -e; for part in $(call L5_PARTS,$(1)); do cat "$$$$part"; printf '\n'; done > $$@.tmp
 	mv $$@.tmp $$@
 endef
 $(foreach u,$(L5_UNITS) trace loopback,$(eval $(call L5_RULE,$(u))))
@@ -277,9 +277,11 @@ check-l554: $(L5)/sim.host $(L5)/trace.host $(L5)/loopback.host $(foreach u,$(L5
 	$(L5)/trace.host --stress --expect > $(L5)/replay.expected
 	$(L5)/trace.host --queued > $(L5)/queue.bin
 	$(L5)/trace.host --queued --expect > $(L5)/queue.expected
-	@test "$$(wc -c < $(L5)/replay.expected)" -eq 8560
-	@test "$$(wc -c < $(L5)/queue.expected)" -eq 5328
-	@set -e; for u in replay queue; do \
+	$(L5)/trace.host --prompt > $(L5)/console.bin
+	$(L5)/trace.host --prompt --expect > $(L5)/console.expected
+	@test "$$(wc -c < $(L5)/replay.expected)" -eq 16864
+	@test "$$(wc -c < $(L5)/queue.expected)" -eq 7896
+	@set -e; for u in replay queue console; do \
 	  $(L5)/$$u.host < $(L5)/$$u.bin > $(L5)/$$u.native; \
 	  cmp $(L5)/$$u.expected $(L5)/$$u.native; \
 	  $(L5)/sim.host $(L5)/$$u.elf --replay < $(L5)/$$u.bin > $(L5)/$$u.sim; \
@@ -294,18 +296,23 @@ check-l554: $(L5)/sim.host $(L5)/trace.host $(L5)/loopback.host $(foreach u,$(L5
 	cp $(L5)/wire.bin $(L5)/changed.bin
 	printf X | dd of=$(L5)/changed.bin bs=1 seek=80 conv=notrunc 2>/dev/null
 	@rc=0; $(L5)/sim.host $(L5)/wire.elf --replay < $(L5)/changed.bin > $(L5)/bad.out || rc=$$?; test $$rc = 5 && test ! -s $(L5)/bad.out
-	cp $(L5)/wire.expected $(L5)/changed.bin
-	printf X | dd of=$(L5)/changed.bin bs=1 seek=80 conv=notrunc 2>/dev/null
-	@rc=0; $(L5)/loopback.host --recv < $(L5)/changed.bin > $(L5)/bad.out || rc=$$?; test $$rc = 12 && test ! -s $(L5)/bad.out
+	cp $(L5)/wire.expected $(L5)/changed-reply.bin
+	printf X | dd of=$(L5)/changed-reply.bin bs=1 seek=80 conv=notrunc 2>/dev/null
+	@rc=0; $(L5)/loopback.host --recv < $(L5)/changed-reply.bin > $(L5)/bad.out || rc=$$?; test $$rc = 12 && test ! -s $(L5)/bad.out
 	dd if=$(L5)/wire.bin of=$(L5)/first.bin bs=112 count=1 2>/dev/null
 	cat $(L5)/first.bin $(L5)/first.bin > $(L5)/twice.bin
+	dd if=$(L5)/wire.expected of=$(L5)/twice.expected bs=104 count=1 2>/dev/null
+	@rc=0; $(L5)/wire.host < $(L5)/twice.bin > $(L5)/twice.native || rc=$$?; test $$rc = 5
+	cmp $(L5)/twice.native $(L5)/twice.expected
 	@rc=0; $(L5)/sim.host $(L5)/wire.elf --replay < $(L5)/twice.bin > $(L5)/duplicate || rc=$$?; test $$rc = 5 && test "$$(wc -c < $(L5)/duplicate)" -eq 104
+	cmp $(L5)/duplicate $(L5)/twice.expected
 	$(L5)/replay.host < $(L5)/example.bin > $(L5)/example.native
 	$(L5)/sim.host $(L5)/replay.elf --replay < $(L5)/example.bin > $(L5)/example.sim
 	cmp $(L5)/example.native $(L5)/example.sim
-	$(L5)/ranges.host < $(L5)/replay.bin > $(L5)/ranges.native
-	$(L5)/sim.host $(L5)/ranges.elf --replay < $(L5)/replay.bin > $(L5)/ranges.sim
-	cmp $(L5)/ranges.native $(L5)/ranges.sim
+	cp $(L5)/replay.bin $(L5)/ranges.bin
+	$(L5)/ranges.host < $(L5)/ranges.bin > $(L5)/ranges.expected
+	$(L5)/sim.host $(L5)/ranges.elf --replay < $(L5)/ranges.bin > $(L5)/ranges.sim
+	cmp $(L5)/ranges.expected $(L5)/ranges.sim
 	@set -e; for u in ranges replay queue wire; do \
 	  rc=0; printf X | $(L5)/sim.host $(L5)/$$u.elf --replay > $(L5)/partial || rc=$$?; \
 	  test $$rc = 2; test ! -s $(L5)/partial; \
@@ -316,19 +323,33 @@ check-l554: $(L5)/sim.host $(L5)/trace.host $(L5)/loopback.host $(foreach u,$(L5
 	@rc=0; $(L5)/sim.host $(L5)/mutant.elf --replay </dev/null || rc=$$?; test $$rc = 11
 	@printf 'global arr ulong 1\nfn main to int\ni = ulong 1\nput arr i 33\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bounds.elf
 	@rc=0; $(L5)/sim.host $(L5)/bounds.elf || rc=$$?; test $$rc = 103
-	@rc=0; printf 'global bad ulong 2049\nfn main to int\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bad.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/bad.out
+	@rc=0; printf 'global bad ulong 4097\nfn main to int\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bad.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/bad.out
+	@rc=0; printf 'fn update a view ulong 3 to void\nput a 0 1\nend\nfn main to int\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bad.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/bad.out
+	@printf 'fn update a edit ulong 3 i ulong to void\nput a i 1\nend\nfn main to int\na = new ulong 3 0\nupdate a 3\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/edit-bounds.elf
+	@rc=0; $(L5)/sim.host $(L5)/edit-bounds.elf || rc=$$?; test $$rc = 103
+	@set -e; for expr in 'touch 1 arr' 'touch alt arr' 'touch arr arr'; do \
+	  rc=0; printf 'fn touch a edit ulong 4 b view ulong 4 to void\nput a 0 get b 1\nend\nfn main to int\narr = new ulong 4 0\nalt = new ulong 5 0\n%s\nret 0\nend\n' "$$expr" \
+	    | $(D)/omgc --rv64 > $(L5)/bad.out || rc=$$?; test $$rc = 61; test ! -s $(L5)/bad.out; \
+	done
+	@rc=0; printf 'text msg "abc"\nfn main to int\nput msg 0 91\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bad.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/bad.out
+	@rc=0; printf 'text msg "abc"\nfn main to int\nn = read 0 msg 0 1\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bad.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/bad.out
+	@printf 'alloc 18446744073709551616 0 4096\nalloc 7 0 4096 extra\nalloc 7 0 4096\nfree 7 1\nquit\n' | $(L5)/sim.host $(L5)/console.elf --replay > $(L5)/invalid-lines
+	@printf 'error syntax\nerror syntax\nok handle=1\nok handle=1\n' > $(L5)/invalid-lines.expected
+	@tail -n +2 $(L5)/invalid-lines | cmp - $(L5)/invalid-lines.expected
 	@rc=0; printf 'fn ogv00 to int\nret 0\nend\n' | $(D)/omgc --rv64 > $(L5)/bad.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/bad.out
-	@echo 'PASS L554 host + RV64 simulator, 535 resource requests, 222 queue requests, refusals and mutants'
+	@echo 'PASS L554 host + RV64 simulator, 1054 resource requests, 329 queue requests, refusals and mutants'
 
 L5_QEMU ?= qemu-system-riscv64
 L5_VIRT = timeout 15 $(L5_QEMU) -machine virt -cpu rv64 -m 128M -smp 1 -nodefaults -nic none -nographic -bios none -monitor none -serial stdio -no-reboot
 check-l554-virt: check-l554 $(foreach u,$(L5_UNITS),$(L5)/$(u).virt)
 	$(L5_VIRT) -kernel $(L5)/scalar.virt </dev/null
 	$(L5_VIRT) -kernel $(L5)/manager.virt </dev/null
-	@set -e; for u in replay queue wire; do \
+	@set -e; for u in ranges replay queue wire console twice; do \
+	  guest=$$u; expected=0; if test $$u = twice; then guest=wire; expected=5; fi; \
 	  bytes=$$(wc -c < $(L5)/$$u.bin | tr -d ' '); \
-	  $(L5_VIRT) -kernel $(L5)/$$u.virt -device loader,file=$(L5)/$$u.bin,addr=0x82000000,force-raw=on \
-	    -device loader,addr=0x81fffff8,data=$$bytes,data-len=8 </dev/null > $(L5)/$$u.uart; \
+	  rc=0; $(L5_VIRT) -kernel $(L5)/$$guest.virt -device loader,file=$(L5)/$$u.bin,addr=0x82000000,force-raw=on \
+	    -device loader,addr=0x81fffff8,data=$$bytes,data-len=8 </dev/null > $(L5)/$$u.uart || rc=$$?; \
+	  test $$rc = $$expected; \
 	  cmp $(L5)/$$u.expected $(L5)/$$u.uart; \
 	done
 	$(D)/omgc --rv64-virt $(L5)/mutant.om > $(L5)/mutant.virt
@@ -346,17 +367,49 @@ check-l554-rtl: check-l554 $(L5)/rtl-sim
 	@set -e; for u in scalar manager mutant; do \
 	  $(D)/omgc --rv64-rtl $(L5)/$$u.om > $(L5)/$$u.hex; \
 	done
-	@set -e; for u in replay queue wire; do \
+	@set -e; for u in ranges replay queue wire console; do \
 	  $(D)/omgc --rv64-rtl $(L5)/$$u.om $(L5)/$$u.bin > $(L5)/$$u.hex; \
 	done
-	@set -e; for u in scalar manager replay queue wire mutant; do \
-	  expected=0; if test $$u = mutant; then expected=11; fi; \
+	$(D)/omgc --rv64-rtl $(L5)/wire.om $(L5)/twice.bin > $(L5)/twice.hex
+	@set -e; for u in scalar manager ranges replay queue wire console twice mutant; do \
+	  expected=0; if test $$u = mutant; then expected=11; fi; if test $$u = twice; then expected=5; fi; \
 	  timeout 90 $(L5)/rtl-sim +PROG=$(L5)/$$u.hex +STDOUT=$(L5)/$$u.rtl +META=$(L5)/$$u.meta +MAX_CYCLES=100000000; \
 	  grep -qx "exit_code=$$expected" $(L5)/$$u.meta; grep -qx 'trap_illegal=0' $(L5)/$$u.meta; \
 	done
+	cmp $(L5)/ranges.expected $(L5)/ranges.rtl
 	cmp $(L5)/replay.expected $(L5)/replay.rtl
 	cmp $(L5)/queue.expected $(L5)/queue.rtl
 	cmp $(L5)/wire.expected $(L5)/wire.rtl
+	cmp $(L5)/console.expected $(L5)/console.rtl
+	cmp $(L5)/twice.expected $(L5)/twice.rtl
 	$(L5)/loopback.host --recv < $(L5)/wire.rtl > $(L5)/wire.decoded-rtl
 	cmp $(L5)/queue.expected $(L5)/wire.decoded-rtl
 	@echo 'PASS L554 Omega Immortal RTL simulation. Physical hardware NOT_RUN.'
+
+# The kernel checks the arithmetic model. The RV64 test independently
+# checks the generation bound on the actual implementation and a mutant.
+L5_EV_DIR ?= $(HOME)/workspace/omega-evidentia
+L5_STORE ?= $(HOME)/.local/bin/evidentia_store
+L5_KERNEL ?= $(HOME)/.local/bin/evidentia_kernel_v2
+L5_BASE_ROOT := f9ff1ecb3b92405fda2d007c30fc7575058b252acd03589dc7110a8549db23b6
+L5_KEY_ROOT := 925ac17624fc0b9f7b60df3de16af55baccc90dc3d2112ec17ee2752d89cd92d
+L5_KEY_GOAL := 341ca203ff4f1b99e9059cc20200f15c484fc1c929cbe056d06ffa6c7f8bd43c
+.PHONY: check-l554-proof
+check-l554-proof: $(L5)/manager.elf $(L5)/sim.host
+	@set -e; p=$$(mktemp -d "$(L5)/proof.XXXXXX"); \
+	  $(L5_STORE) author "$(L5_EV_DIR)/specs/native/induction.evp" "$$p/nat"; \
+	  $(L5_STORE) author "$(L5_EV_DIR)/specs/native/arithmetic.evp" "$$p/base" "$$p/nat"; \
+	  $(L5_KERNEL) --verify-v2 "$$p/base" --no-axioms --require-root $(L5_BASE_ROOT); \
+	  $(L5_STORE) author proofs/l554/channel.evp "$$p/channel" "$$p/base"; \
+	  cmp "$$p/channel" proofs/l554/channel.omev2; \
+	  $(L5_KERNEL) --verify-v2 proofs/l554/channel.omev2 --no-axioms --require-root $(L5_KEY_ROOT); \
+	  $(L5_STORE) goals "$$p/channel" > "$$p/goals"; \
+	  grep -Fx 'goal L554.distinctChannelKeys $(L5_KEY_GOAL)' "$$p/goals"; \
+	  sed '/forall width/s/(Count.plus slot (Nat.succ room))/(Count.plus slot room)/' proofs/l554/channel.evp > "$$p/broken.evp"; \
+	  $(L5_STORE) author "$$p/broken.evp" "$$p/broken" "$$p/base"; \
+	  rc=0; $(L5_KERNEL) --verify-v2 "$$p/broken" --no-axioms || rc=$$?; test $$rc = 76; \
+	  sed 's/^if eq serial shr /if gt serial shr /' $(L5)/manager.om > "$$p/wrap.om"; \
+	  $(D)/omgc --rv64 "$$p/wrap.om" > "$$p/wrap.elf"; \
+	  $(L5)/sim.host $(L5)/manager.elf --replay </dev/null; \
+	  rc=0; $(L5)/sim.host "$$p/wrap.elf" --replay </dev/null || rc=$$?; test $$rc = 35
+	@echo 'PASS L554 key separation over natural numbers, broken premise rejected, RV64 wrap mutant rejected'

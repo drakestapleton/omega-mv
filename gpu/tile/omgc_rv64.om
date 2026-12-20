@@ -23,6 +23,7 @@ text ogv_hex "0123456789abcdef"
 text ogv_at "@000ffff8\n"
 global ogv_data uchar *
 global ogv_data_len ulong 1
+global ogv_reg_ref ulong 64
 
 fn ogv_is_rtl to bool
   ret eq get ogv_state 0 3
@@ -30,6 +31,34 @@ end
 
 fn ogv_board to bool
   ret eq get ogv_state 0 2
+end
+
+note Initialize literal slots a word at a time. No write or read-into
+note operation can be generated for these slots by the source front end.
+fn ogv_strings_init to void
+  for v_g ulong get ogv_state 5 bound 64
+    if ne get ogv_storage v_g 4
+      continue
+    end
+    rv_li RV_R_T0 get ogv_base v_g
+    rv_emit rv_enc_r 0 OGV_S1 RV_R_T0 0 RV_R_T0 0x33
+    v_n = get ogv_count v_g
+    v_a = get ogv_offset v_g
+    v_k = ulong 0
+    while lt v_k v_n bound 512
+      v_w = ulong 0
+      for v_i ulong 8
+        if lt add v_k v_i v_n
+          v_b = ulong get ogv_strings add v_a add v_k v_i
+          v_w = or v_w shl v_b mul v_i 8
+        end
+      end
+      rv_li RV_R_T1 v_w
+      rv_emit rv_enc_s 0 RV_R_T1 RV_R_T0 3 0x23
+      rv_emit rv_enc_i 8 RV_R_T0 0 RV_R_T0 0x13
+      v_k = add v_k 8
+    end
+  end
 end
 
 fn ogv_start to void
@@ -59,6 +88,7 @@ fn ogv_start to void
     rv_emit rv_enc_i sub ulong 0 8 RV_R_T0 0 RV_R_T0 0x13
     rv_emit rv_enc_b 8 RV_R_ZERO RV_R_T0 0
     rv_emit_jal_to RV_R_ZERO v_loop
+    ogv_strings_init
   end
 end
 
@@ -125,15 +155,15 @@ fn ogv_local_array v_g ulong to void
   rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
 end
 
-fn ogv_view_load v_g ulong to void
-  note A view is an arena slot number, never a raw address. Resolve only
+fn ogv_reference v_g ulong v_store bool to void
+  note A reference is an arena slot number, never a raw address. Resolve only
   note declared local arrays of matching shape. Reject globals and bad ids.
   v_n = get ogv_count v_g
   rv_li RV_R_T0 v_n
   rv_emit rv_enc_b 8 RV_R_T0 OGV_A1 6
   rv_emit_trap 3
   rv_emit rv_enc_i 3 OGV_A1 1 OGV_A1 0x13
-  for v_k ulong get ogv_state 5 bound 16
+  for v_k ulong get ogv_state 5 bound 64
     v_storage = get ogv_storage v_k
     if and eq v_storage 1 eq get ogv_count v_k v_n
       rv_li RV_R_T0 add v_k 1
@@ -142,7 +172,11 @@ fn ogv_view_load v_g ulong to void
       rv_li RV_R_T0 get ogv_base v_k
       rv_emit rv_enc_r 0 OGV_S1 RV_R_T0 0 RV_R_T0 0x33
       rv_emit rv_enc_r 0 OGV_A1 RV_R_T0 0 RV_R_T0 0x33
-      rv_emit rv_enc_i 0 RV_R_T0 3 RV_R_A0 0x03
+      if v_store
+        rv_emit rv_enc_s 0 OGV_A2 RV_R_T0 3 0x23
+      else
+        rv_emit rv_enc_i 0 RV_R_T0 3 RV_R_A0 0x03
+      end
       rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
       v_delta = mul sub get rv_st 7 v_skip 4
       put rv_code v_skip uint rv_enc_b v_delta RV_R_T0 RV_R_A0 1
@@ -154,9 +188,9 @@ end
 note Share one load and one store function for every ulong array. The
 note table of branches has no caller-provided addresses or lengths.
 fn ogv_words v_op ulong to void
-  for v_k ulong get ogv_state 5 bound 16
+  for v_k ulong get ogv_state 5 bound 64
     v_storage = get ogv_storage v_k
-    if and ne v_storage 2 eq get ogv_width v_k 8
+    if and eq v_storage 0 eq get ogv_width v_k 8
       rv_li RV_R_T0 v_k
       v_skip = get rv_st 7
       rv_emit 0
@@ -189,8 +223,8 @@ fn ogv_memory v_j ulong to void
     ogv_local_array v_g
     ret
   end
-  if eq v_op 5
-    ogv_view_load v_g
+  if ge v_op 5
+    ogv_reference v_g eq v_op 6
     ret
   end
   if v_word
@@ -233,6 +267,117 @@ fn ogv_memory v_j ulong to void
   rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
 end
 
+note References lower to integer registers in OSC1IR. Check their provenance
+note before publishing code. Only local allocations and formal parameters
+note can supply a reference. Never copy, return or modify a reference as a
+note scalar. A call may pass each array once, with matching length and access.
+fn ogv_check_call v_i ulong v_internal ulong to void
+  v_to = get rv_immed v_i
+  v_start = mul v_i 6
+  for v_p ulong get rv_nargs v_i bound 6
+    v_r = get rv_args add v_start v_p
+    v_source = get ogv_reg_ref v_r
+    v_required = ulong 0
+    v_write = false
+    if lt v_to v_internal
+      v_op = get ogv_kind v_to
+      if and ge v_op 5 eq v_p 0
+        v_required = add get ogv_array v_to 1
+        v_write = eq v_op 6
+      end
+    else
+      v_required = get ogv_formal add mul sub v_to v_internal 6 v_p
+      if ne v_required 0
+        v_write = eq get ogv_storage sub v_required 1 3
+      end
+    end
+    if eq v_required 0
+      if ne v_source 0
+        ogv_fail
+      end
+      continue
+    end
+    if eq v_source 0
+      ogv_fail
+    end
+    v_index = sub v_source 1
+    if ne get ogv_count v_index get ogv_count sub v_required 1
+      ogv_fail
+    end
+    if and v_write eq get ogv_storage v_index 2
+      ogv_fail
+    end
+    for v_k ulong v_p bound 6
+      if eq v_r get rv_args add v_start v_k
+        ogv_fail
+      end
+    end
+  end
+end
+
+fn ogv_check_refs v_f ulong v_internal ulong to void
+  v_regs = get rv_st 3
+  if gt v_regs 64
+    ogv_fail
+  end
+  for v_r ulong v_regs bound 64
+    put ogv_reg_ref v_r 0
+  end
+  for v_p ulong get rv_st 2 bound 6
+    v_formal = add mul sub v_f v_internal 6 v_p
+    put ogv_reg_ref v_p get ogv_formal v_formal
+  end
+  note Mark every allocation first so a later block cannot assign a scalar
+  note to the same register. The IR validator already checked definite use.
+  for v_i ulong get rv_st 5 bound 4096
+    if eq get rv_ops v_i 11
+      v_fn = get rv_immed v_i
+      if lt v_fn v_internal
+        if eq get ogv_kind v_fn 4
+          v_reg = get rv_dest v_i
+          if ne get ogv_reg_ref v_reg 0
+            ogv_fail
+          end
+          put ogv_reg_ref v_reg add get ogv_array v_fn 1
+        end
+      end
+    end
+  end
+  for v_j ulong get rv_st 5 bound 4096
+    v_op = get rv_ops v_j
+    if eq v_op 11
+      ogv_check_call v_j v_internal
+      v_callee = get rv_immed v_j
+      if lt v_callee v_internal
+        if eq get ogv_kind v_callee 4
+          continue
+        end
+      end
+    end
+    if or le v_op 6 eq v_op 11
+      v_d = get rv_dest v_j
+      if ne v_d 65535
+        if ne get ogv_reg_ref v_d 0
+          ogv_fail
+        end
+      end
+    end
+    if or and ge v_op 2 le v_op 6 or eq v_op 14 eq v_op 15
+      v_a = get rv_arg0 v_j
+      if ne v_a 65535
+        if ne get ogv_reg_ref v_a 0
+          ogv_fail
+        end
+      end
+    end
+    if or eq v_op 3 eq v_op 5
+      if ne get ogv_reg_ref get rv_arg1 v_j 0
+        ogv_fail
+      end
+    end
+  end
+end
+
 fn ogv_link to void
   v_main = get rv_st 9
   if not rv_is_main_fn v_main
@@ -242,11 +387,11 @@ fn ogv_link to void
     ogv_fail
   end
   v_n = get ogv_state 7
-  if ge v_n get rv_st 6
+  if ne add v_n get ogv_state 9 get rv_st 6
     ogv_fail
   end
   note Keep the stock ELF for programs with no globals or I/O on Linux.
-  if and eq v_n 0 eq get ogv_state 0 1
+  if and and eq v_n 0 eq get ogv_state 5 0 eq get ogv_state 0 1
     ret
   end
   note Re-emit validated functions with the private ABI. No binary rewriting.
@@ -268,11 +413,14 @@ fn ogv_link to void
     rv_li RV_R_A0 0
   end
   rv_emit_jal_to RV_R_ZERO v_exit
-  for v_f ulong get rv_st 6 bound 32
+  for v_f ulong get rv_st 6 bound 64
     if lt v_f v_n
       ogv_memory v_f
     else
       rv_emit_fn v_f
+      if eq get rv_last_err 0 0
+        ogv_check_refs v_f v_n
+      end
     end
     if ne get rv_last_err 0 0
       ogv_fail
@@ -371,7 +519,7 @@ fn ogv_emit v_region ulong v_p ulong v_end ulong to void
     end
     v_pos = add v_pos v_c
   end
-  v_rc = rv_run_in
+  v_rc = rv_run_bounded 64
   if ne v_rc 0
     exit int v_rc
   end

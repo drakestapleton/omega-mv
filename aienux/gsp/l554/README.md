@@ -1,9 +1,10 @@
 # L554 offline resource manager
 
 This is a pure Omega resource manager running on a host or simulated RV64
-CPU. It manages a single address space with 256 slots, ownership, pin
-counts, release and handle exhaustion. A queued service accepts commands
-from a test peer built with Aienux's existing message routines.
+CPU. It manages a single address space with 256 slots and 128 simulated
+channels. The console and the queue share the same manager, including
+Aienux's memory checks and channel allocator. The queued service accepts
+commands from a test peer built with Aienux's existing message routines.
 
 Everything runs offline. The freestanding image targets the **QEMU virt**
 machine. The memory image targets the **Omega Immortal RTL testbench**.
@@ -18,6 +19,34 @@ need no GPU and no network.
 
 ```sh
 make -f gpu/tile/omgc.mk OUT_DIR=build/offline check-l554
+d=build/offline/l554
+"$d/sim.host" "$d/console.elf" --replay
+```
+
+Type the following commands, one per line. Numbers are unsigned decimal.
+
+```text
+alloc 7 0 12288
+bind 7 1 512
+free 7 1
+unbind 7 1 128
+bind 7 1 8
+unbind 7 1 128
+inspect 7 1
+quit
+```
+
+The first allocation returns handle 1 for owner 7. Binding keeps the
+allocation live, so the first free returns 1000023. The next binding
+reuses slot 0 with key 256. Trying the old key 128 returns 1000044.
+`inspect` shows the current key. Each invocation starts a fresh session.
+The console accepts up to 4,096 lines. It rejects malformed commands and
+lines over 96 bytes. A line without a newline in the first 4,096 bytes
+hits the input bound. The interpreter's instruction budget still applies.
+
+For binary replay, run the following from the same checkout.
+
+```sh
 d=build/offline/l554
 "$d/sim.host" "$d/replay.elf" --replay < "$d/example.bin" > "$d/replies"
 od -An -tu8 -v "$d/replies"
@@ -49,7 +78,8 @@ The RTL reference is Omega Immortal
 `f9a86aa09e94c07d081880ce596b25daeaf9d649`, files `rtl/rv64_om_core.v`
 and `rtl/tb_rv64_om_core.v`. Check each guest's `.meta` file as well as
 the simulator process status. The deliberate adjacency mutant must exit 11.
-The other programs must exit 0 with `trap_illegal=0`.
+The duplicate request test must exit 5 after one valid reply. All other
+programs must exit 0. Every run must have `trap_illegal=0`.
 
 ### Run the freestanding service
 
@@ -82,11 +112,14 @@ each read destination against guest stack memory.
   compiler's scalar output.
 * `manager` runs the same self-test on all four paths. It compares valid
   allocations against Aienux's independent `overlap` routine. The final
-  checks force handle exhaustion without wrapping.
-* `replay` processes a 13-request example and a 535-request capacity test.
+  checks force handle and channel generation exhaustion without wrapping.
+* `replay` processes a 13-request example and a 1,054-request capacity test.
   `trace.host --stress --expect` generates the expected replies without
-  calling the manager.
-* `queue` exercises both rings with 222 requests. It checks backpressure,
+  calling the manager. The test fills both channel bitmap words, frees
+  slot 64, reuses it, rejects the old key and drains every live object.
+* `console` reads commands and prints replies in the RV64 guest. Its entire
+  transcript must match `trace.host --prompt --expect`.
+* `queue` exercises both rings with 329 requests. It checks backpressure,
   ordering, duplicate refusal, cross-owner operations and drain-before-reset.
 * `wire` runs the same queue through the Aienux frame codec. The host uses
   `agpu_rpc_seal`, `agpu_mq_put` and `agpu_mq_get`. It starts at slot 62 of
@@ -110,18 +143,60 @@ An empty range yields 0 even if the other endpoint overflows. Otherwise
 an overflowing endpoint yields 1. Two nonempty half-open ranges intersect
 only when they share a byte.
 
-`replay` takes `op owner a b` and returns `status handle`. Operations 0
+`replay` takes `op owner a b` and returns `status value`. Operations 0
 and 4 reserve address `a` with size `b` using the default or uncached
 request flag. Operations 1, 2 and 3 pin, unpin or release handle `a` and
-require `b = 0`. Failed operations return a zero handle. The owner is
+require `b = 0`. Failed operations return a zero value. The owner is
 supplied by the test. No device pages or cache policies are changed.
 
 The implementation calls [Aienux allocation policy](../../gpu/units/memchk.om),
 then checks each live extent with `ranges`. Release moves the tail slot
-with its handle, owner and pin count. Issued IDs never repeat. Codes
+with its handle, owner, pin count and channel binding. Memory handles never repeat. Codes
 1000020 through 1000025 identify invalid owner, pin limit, unpin at zero,
 still pinned, handle exhaustion and unknown handle respectively. Invalid
 operations return 1000099.
+
+### Channel lifetime
+
+* Operation 5 binds memory handle `a` to a channel with `b` ring entries.
+  The [Aienux channel routines](../../gpu/units/rmarg.om) validate the
+  parameters and choose the lowest available ID. The local profile allows
+  128 channels and one binding per extent. The ring needs eight bytes
+  per entry, rounded up to a 4 KiB boundary, then two 4 KiB pages for
+  USERD and error state. Entry counts are powers of two from 8 to 65,536.
+* The low seven bits of a nonzero key contain the channel ID. The upper
+  bits hold a monotonically increasing generation. Operation 6 takes
+  handle `a` and the full key `b`. It releases the channel while leaving
+  explicit pins alone. Operation 7 takes the handle and zero. It returns
+  the current key or zero for an unbound handle.
+* Codes 1000040 through 1000046 report an existing binding, invalid channel
+  parameters, insufficient space, full bitmap, stale key, exhausted
+  generation and inconsistent release respectively. The bitmap changes
+  only on success.
+
+The resource manager tracks these relationships in memory. The console
+never maps pages, rings a doorbell or launches GPU work.
+
+### Channel key check
+
+`make -f gpu/tile/omgc.mk OUT_DIR=build/offline check-l554-proof` rebuilds
+the [Evidentia proof](../../../proofs/l554/channel.evp) and compares it
+with the checked-in OMEV02 bytes. It needs the local `evidentia_store`,
+`evidentia_kernel_v2` and the induction and arithmetic sources under
+`$HOME/workspace/omega-evidentia/specs/native`. The build pins both
+declaration roots and the final theorem's type and requires zero axioms.
+
+`L554.distinctChannelKeys` proves that a key in one generation differs
+from every key at or beyond the next generation's base over natural
+numbers. For this manager, `base` is the current generation times 128,
+`stride` is 128, and `room` is 127 minus the current channel ID.
+`later` includes any skipped generations and the later slot. The proof
+requires the slot to be strictly below the stride. The kernel rejects a
+weaker premise allowing equality. In the executable, `claim_channel`
+checks that the ID fits seven bits and refuses to increment the last
+representable generation. The RV64 test catches a weakened overflow
+guard at exit 35. The natural-number proof does not verify the compiler,
+the bit operations or the entire manager.
 
 ### Queued commands
 

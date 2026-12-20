@@ -613,6 +613,10 @@ Pure seeded OM-2 Omega Realizer (`omega-realizer`, `OMRZ01`, unified `CXLOG001` 
 
 ## `proofs/`
 
+In `proofs/l554/`, `channel.evp` and `channel.omev2` check the arithmetic
+behind the offline manager's channel generations. Run `check-l554-proof`
+from `gpu/tile/omgc.mk` to rebuild the proof and exercise both controls.
+
 Repository-level proof artifacts: `proofs/flow/` (8 native Evidentia `OMEV02` proofs + 8 `-broken.evp` + 8 `.goals` + 8 `.omev2` = 32 files), `proofs/word_replay/` (`m3_word_replay.{evp,omev2}`), and `proofs/om3_om4/` (10 preserved historical `.lean` files for mandatory historical replay; new proofs use Evidentia `OMEV02`).
 
 ## `rtl/`

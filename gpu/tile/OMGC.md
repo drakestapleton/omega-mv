@@ -85,26 +85,32 @@ three formats.
 Start with the scalar OSC1IR v1 dialect and a parameterless `main`.
 Use LF or CRLF and a space or tab between tokens. The added operations
 cover fixed `global` arrays of `uchar` and `ulong`, `get`, `put`, byte
-`read 0` and `write 1`, and fixed `new ulong N 0` local arrays passed
-to `view ulong N` parameters. Declare storage before use. Names beginning
+`read 0` and `write 1`, `text` literals, `len`, and fixed `new ulong N 0`
+local arrays passed to `view ulong N` or `edit ulong N` parameters.
+Declare storage before use. Names beginning
 with `ogv` belong to the compiler. Source is limited to 1 MiB. There are
-16 array descriptors, a 16 KiB aligned arena and 32 IR functions including
-internal helpers. The scalar limits of 64 virtual registers and 32 blocks
+64 descriptors, a 32 KiB aligned arena and 64 private functions including
+up to 31 internal helpers. Decoded literals share a 4 KiB limit and
+cannot be written or used as input buffers. The scalar limits of 64 virtual registers and 32 blocks
 per function also apply. The ledger's host build remains the source type
 check. This restricted front end is intended for reviewed Omega units.
 
 The `omgc-core` composition mode wraps the shared expression parser so
 nested calls save and restore the enclosing call's six argument registers.
 Otherwise the last `word` in `dispatch word 0 word 8 word 16 word 24`
-overwrites the first argument with 24. Ordinary `omc-core` composition and
-the installed compiler remain unchanged.
+overwrites the first argument with 24. This composition mode also enlarges
+the private function tables. The public OSC1IR v1 reader keeps its original
+32-function limit. The installed compiler remains unchanged.
 
 The [front end](omgc_rv64_front.om) emits typed internal calls with
 trapping bodies. The [linker](omgc_rv64.om) uses the existing OSC1IR
 validator, then emits the RV64 implementations and re-emits the validated
 callers. The address of each array and its bounds come from the compiler.
 The arena is zeroed before entry. Nonrecursive call order lets each local
-array use a fixed slot, cleared on each evaluation. Invalid accesses trap
+array use a fixed slot, cleared on each evaluation. Before writing an
+image, the linker checks reference origins, shapes, edit rights and aliasing
+against the decoded calls. It rejects scalar arguments in array positions,
+reference arithmetic and writes through read-only views. Invalid accesses trap
 with status 103. These build modes contain no vendor firmware or GPU loader.
 
 ## GPU input and output
