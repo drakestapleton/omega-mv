@@ -270,10 +270,11 @@ run_mutant "M4_CORRUPT_QMD_GRID" "train/forge/t3/h200_t3_runner.om" 's/put va 3 
 run_mutant "M5_OVERLAP_ARENA" "train/forge/t3/h200_t3_runner.om" 's/put meta H2R_M_CUR add cur sz/put meta H2R_M_CUR cur/' "--dry"
 run_mutant "M6_SELFTEST_OVERLAP" "train/forge/t3/h200_t3_runner.om" 's/put st_desc add rb 5 add sb H2R_ST_OUT_O/put st_desc add rb 5 add sb H2R_ST_GPRE_O/' "--selftest-dry"
 run_mutant "M7_BAD_SHFL_ENC" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x00000000000e0000 t3s_cw 4 0 1 0x3f/t3s_emit_cw lo 0x000000000c001f00 t3s_cw 4 0 1 0x3f/'
-run_mutant "M8_BAD_STS_ENC" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x000000000800083f t3s_cw 4 0 1 0x3f/t3s_emit_cw lo 0x0000000008000804 t3s_cw 4 0 1 0x3f/'
+run_mutant "M8_BAD_STS_ENC" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x000000000800083f t3s_cw 4 7 1 0x3f/t3s_emit_cw lo 0x0000000008000804 t3s_cw 4 7 1 0x3f/'
 run_mutant "M9_LDG_DESC_UR0" "train/forge/t3/sm90_kernels.om" 's/0x0000000400007981/0x0000000000007981/'
 run_mutant "M10_STG_DESC_UR0" "train/forge/t3/sm90_kernels.om" 's/0x000000000c101904/0x000000000c101900/'
 run_mutant "M11_ZERO_WAIT_MASK" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x0000000000000000 t3s_cw 15 7 7 0x3f/t3s_emit_cw lo 0x0000000000000000 t3s_cw 1 7 7 0/'
 run_mutant "M12_BAD_BLOCKDIM_CB" "train/forge/t3/sm90_kernels.om" 's/sm90_ldc32 1 0x000 0x000e220000000800/sm90_ldc32 1 0x28 0x000e220000000800/'
+run_mutant "M13_STG_WB_SET" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x000000000c101904 t3s_cw 4 7 1 0x3f/t3s_emit_cw lo 0x000000000c101904 t3s_cw 4 0 1 0x3f/'
 
-echo "GATE_M22_HOST PASS kernels=20 mutants_killed=12"
+echo "GATE_M22_HOST PASS kernels=20 mutants_killed=13"
