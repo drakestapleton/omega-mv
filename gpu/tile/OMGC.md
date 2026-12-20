@@ -97,3 +97,95 @@ It checks fixed SASS digests for the sample and operations 25 through 30,
 and compares both forms of the sample HXP1 manifest to unified `omc`.
 These checks cover host compilation.
 Physical GPU execution and numerical checks are `NOT_RUN` by this target.
+
+## Omega Model Compiler
+
+The `--model` mode specializes a supported model to a native AArch64 Linux
+program. Its input is a checkpoint plus a trusted runtime source assembled
+by the Makefile. Its intermediate representation is an OMGS01 PROGRAM
+with a generated OM-2 translation unit. The executable needs neither
+`omgc` nor an external interpreter. The Qwen executable still uses the
+NVIDIA kernel driver on GB10.
+
+| Profile | Input | Executable |
+| --- | --- | --- |
+| `ollm` | Omega LLM CK01, byte vocabulary 256, context and width 16, 2 heads, FFN 32, batch 1, 1 to 8 blocks | CPU, embedded F64 parameters, greedy byte sampling |
+| `q36` | Qwen3.6-35B-A3B FP8, native split checkpoint | GB10, FP8 layer weights and the native two-pass output head |
+| `q36-w4` | Same FP8 files | GB10, W4 packing at load time |
+
+### Build and inspect
+
+Run in the repository root. Set `Q36_DIR` to the native checkpoint directory.
+The path must fit in 249 bytes. The example commands through `--check`
+are host-only. Run the compiled programs on AArch64 Linux.
+
+```sh
+make -f gpu/tile/omgc.mk model-q36
+build/omgc --model format
+build/omgc --model inspect q36-w4 "$Q36_DIR"
+build/omgc --model graph q36-w4 "$Q36_DIR"
+build/omgc --model plan q36-w4 "$Q36_DIR"
+build/omgc --model build q36-w4 "$Q36_DIR" build/q36-runtime.om > build/qwen.tmp &&
+  chmod 755 build/qwen.tmp && mv build/qwen.tmp build/qwen
+build/qwen "$Q36_DIR" --check
+build/qwen --image > build/qwen.sass
+```
+
+Replace `build` after `--model` with `source` or `strand` to inspect generated
+OM-2 or save the binary strand. Compile the latter with `omgc --native`.
+Treat backend files and program strands as source code. The backend marker
+checks the profile family. It does not authenticate supplied source.
+
+The Qwen layout check covers the config, sizes and complete headers of
+`outside.safetensors` and `layers-0.safetensors` through
+`layers-39.safetensors`. It intentionally allows payload changes within this
+layout. Verify the weight bytes separately against a trusted manifest.
+The native tokenizer authenticates `tokenizer.json`. No weights are copied
+into the Qwen executable. The native split layout and its exact config
+serialization are required. Generic Hugging Face shards are unsupported.
+
+The compiler uses the GDN and full attention block order to assign state
+indices and unroll prefill and decode. It computes slab and scale offsets.
+The production Q36 Tile registry supplies 65 precompiled SM121 images.
+The host build compares image and graph manifests with the pinned fixtures.
+The executable checks the combined image digest before opening the GPU.
+The native decoder provides the numerical kernels, cache, router, loaders
+and driver calls. The model mode does not synthesize new kernels from
+arbitrary model graphs.
+
+### Run inside a GB10 window
+
+```sh
+build/qwen "$Q36_DIR" 64
+build/qwen "$Q36_DIR" 24 'What is the capital of France?'
+```
+
+Omitting the prompt selects the native runner's 17-token benchmark.
+A supplied prompt uses the service chat template, which includes additional
+newlines. For parity use the default prompt on both sides and pass
+`64 w4` after the weight directory to the native `q36-decode`.
+One process handles one turn with 1 to 512 prompt tokens and 1 to 64
+generated tokens. The default generation count is 24. Token IDs include
+the whole fixed-length run. Display text stops at the first turn or text
+terminator. The BF16 comparison covers the first output head decision.
+
+### CPU example and regression tests
+
+```sh
+make -f gpu/tile/omgc.mk model-ollm
+build/omgc --model build ollm "$CK" build/ollm-runtime.om > build/tiny.tmp &&
+  chmod 755 build/tiny.tmp && mv build/tiny.tmp build/tiny
+build/tiny Omega 64 > build/sample.bin
+make -f gpu/tile/omgc.mk check-model
+make -f gpu/tile/omgc.mk check-model-q36 Q36_DIR="$Q36_DIR"
+```
+
+Both check targets run on AArch64 Linux without opening the GPU.
+The first initializes one and three block fixtures and checks the generated
+bytes against the original Omega LLM sampler. These fixtures exercise the
+inference path and have no trained language ability. The second checks both
+Qwen profiles, graph counts, native strand replay and backend rejection.
+
+The compiler is Apache-2.0 WITH LLVM-exception. Both model backends include
+AGPL-3.0-only code. Retain the source, license information and NOTICE when
+packaging the resulting model programs. Checkpoint terms are separate.

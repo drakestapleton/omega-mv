@@ -664,3 +664,4 @@ Update this table in the same commit as the work it credits.
 - December 20, 2026. Codex assisted Drake Stapleton with the standalone OM-2 `omgc` compiler for binary and hex OMGS01 strands, SM121 SASS and HXP1 output, and host checks in `gpu/tile/`.
 - December 20, 2026. Codex assisted Drake Stapleton with SM121 signed W4 unpacking, full BF16 and FP8 reductions, grouped FP8 routing, scaled E4M3 packing and `omgc` regression checks.
 - December 20, 2026. Codex assisted Drake Stapleton with OMGS01 native program mode, the standalone `omgboot` compiler and the bidirectional `omgc` bootstrap checks.
+- December 20, 2026. Codex assisted Drake Stapleton with the Omega Model Compiler extension to `omgc`, the Omega LLM and Qwen3.6 backends, and native runner comparisons on GB10.
