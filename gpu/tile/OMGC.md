@@ -101,6 +101,14 @@ The current leaf adds x and y modulo 2^64. Other targets reject these
 words. Invalid handle state, wrong bytes or a failed protection change
 trap with exit 103. These operations confer no signing authority.
 
+On the first eligible allocation the compiler checks the whole unit for
+either spelling, including code that appears later. If both are absent
+it emits the ordinary mapping sequence. A mention in a comment or string
+can retain the generation checks. Inputs over 1 GiB always retain them.
+The compiler refuses either operation if it previously omitted a tag.
+`check-unified` compares both Linux training programs that use private
+mappings with the pinned compiler, through direct and PROGRAM input.
+
 See [SI2](../../aienux/si2/README.md) for the authenticated consumer,
 the Linux guest test and limitations. The ordinary `omc-core` build and
 the installed compiler do not acquire these operations.

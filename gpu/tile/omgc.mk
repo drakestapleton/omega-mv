@@ -142,7 +142,9 @@ check-unified-strands: $(D)/omc $(D)/omgc_gate
 	@echo 'PASS outside checkout, eight HXP comparisons, fourteen strand refusals, explicit chip table controls'
 
 .PHONY: check-unified
-# Compile all six local Forge inputs. Execute only the CPU M1 oracle.
+# Also compare the two Linux units with private anonymous mappings. They
+# keep their original bytes and need no executable-page metadata. Execute
+# only the CPU M1 oracle.
 check-unified: bootstrap $(D)/omc check-unified-strands
 	cmp $(D)/omc $(D)/omgc
 	$(ISOLATED) $(D)/omc < $(D)/omgc.host.om > $(D)/self.raw
@@ -162,9 +164,9 @@ check-unified: bootstrap $(D)/omc check-unified-strands
 	@rc=0; $(ISOLATED) $(D)/omgc --rv64 $(D)/omgboot.omg > $(D)/wrong-arch.raw || rc=$$?; test $$rc = 61 && test ! -s $(D)/wrong-arch.raw
 	@rc=0; $(D)/omgc_gate --emit typo > $(D)/wrong.raw || rc=$$?; test $$rc = 2 && test ! -s $(D)/wrong.raw
 	@mkdir -p $(D)/forge
-	@set -e; for unit in forge_m1_oracle forge_m2_test forge_m3_test forge_m4_test forge_m5_test forge_m6_test; do \
+	@set -e; for unit in forge_m1_oracle forge_m2_test forge_m3_test forge_m4_test forge_m5_test forge_m6_test ollm_aarch64 ollm_gb10; do \
 	  f=$(D)/forge/$$unit; parts=$$(grep "^$$unit " train/units.tsv | cut -d' ' -f2-); test -n "$$parts"; \
-	  { $(HOST_HEADER); for p in $$parts; do cat "$$p"; printf '\n'; done; } > $$f.om; \
+	  { case $$unit in forge_*) $(HOST_HEADER);; esac; for p in $$parts; do cat "$$p"; printf '\n'; done; } > $$f.om; \
 	  $(OMC) < $$f.om > $$f.ref; \
 	  $(ISOLATED) $(D)/omc < $$f.om > $$f.direct; \
 	  $(ISOLATED) $(D)/omgc --pack-native $$f.om > $$f.omg; \
@@ -175,7 +177,7 @@ check-unified: bootstrap $(D)/omc check-unified-strands
 	chmod 755 $(D)/forge/oracle
 	$(SIGN) $(D)/forge/oracle
 	$(ISOLATED) $(D)/forge/oracle
-	@echo 'PASS single compiler, self-build, Tile and native controls, six Forge builds and CPU oracle'
+	@echo 'PASS single compiler, self-build, Tile and native controls, six Forge builds, CPU oracle and two Linux mapping regressions'
 
 .PHONY: check
 check: omgc $(OUT_DIR)/omgc_gate
