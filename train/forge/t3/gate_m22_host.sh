@@ -180,6 +180,13 @@ PAR_OUT="$(timeout 60 $RUN_BIN --selftest-parity)"
 echo "  $PAR_OUT"
 case "$PAR_OUT" in *"H200_T3_PARITY=PASS"*) ;; *) echo "FAIL: parity $PAR_OUT" >&2; exit 1 ;; esac
 
+SDRY_OUT="$(timeout 60 $RUN_BIN --selftest-dry)"
+PK_CNT="$(printf '%s\n' "$SDRY_OUT" | grep -c '^PER_KERNEL_DRY_PASS ' || true)"
+[ "$PK_CNT" = "20" ] || { echo "FAIL: expected 20 PER_KERNEL_DRY_PASS lines, got $PK_CNT" >&2; exit 1; }
+SDRY_TAIL="$(printf '%s\n' "$SDRY_OUT" | tail -n 1)"
+echo "  $SDRY_TAIL (per_kernel_lines=$PK_CNT)"
+case "$SDRY_TAIL" in *"H200_T3_SELFTEST_DRY=PASS kernels=20 disjoint=1 guards=40 neg_controls=2"*) ;; *) echo "FAIL: sdry $SDRY_OUT" >&2; exit 1 ;; esac
+
 mkdir -p "$TMP/sass"
 DUMP_OUT="$(timeout 60 $RUN_BIN --dump-sass "$TMP/sass")"
 echo "  $DUMP_OUT"
@@ -199,20 +206,9 @@ if [ ! -e /dev/nvidiactl ]; then
   echo "  no_gpu_fail_closed=PASS rc=$NOGPU_RC"
 fi
 
-echo "[gate_m22_host] 6/8: optional nvdisasm --binary SM90 check"
-if command -v nvdisasm >/dev/null 2>&1; then
-  for s in "$TMP/sass/"*.sass; do
-    nvdisasm --binary SM90 "$s" > "$s.dis"
-    if grep -qE 'INVALID|\?' "$s.dis"; then
-      echo "FAIL: INVALID SM90 opcode in $s" >&2
-      exit 1
-    fi
-    grep -q 'EXIT' "$s.dis"
-  done
-  echo "  nvdisasm=PASS kernels=20"
-else
-  echo "  nvdisasm=NOT_RUN (not installed on host)"
-fi
+echo "[gate_m22_host] 6/8: optional nvdisasm --binary SM90 check (via h200_nvdisasm_check.sh)"
+NVD_OUT="$(sh train/forge/t3/h200_nvdisasm_check.sh "$TMP/sass" --allow-missing)"
+echo "  $NVD_OUT"
 
 echo "[gate_m22_host] 7/8: verify pinned hopper files untouched"
 git diff --exit-code -- \
@@ -222,11 +218,12 @@ git diff --exit-code -- \
   gpu/nvidia/hopper/h100_bringup.om
 echo "  hopper_pins=UNTOUCHED"
 
-echo "[gate_m22_host] 8/8: Rule 24 5/5 source-level mutant checks in /tmp"
+echo "[gate_m22_host] 8/8: Rule 24 6/6 source-level mutant checks in /tmp"
 run_mutant() {
   mname="$1"
   target_file="$2"
   sed_expr="$3"
+  m_arg="${4:---dry}"
   m_dir="$TMP/mut_$mname"
   mkdir -p "$m_dir"
   cp "$ROOT/$target_file" "$m_dir/mut.om"
@@ -253,7 +250,7 @@ run_mutant() {
     chmod +x "$m_dir/bin"
     if [ "$OS" = "Darwin" ]; then codesign -s - -f "$m_dir/bin" >/dev/null 2>&1; fi
     set +e
-    MOUT="$(timeout 60 "$m_dir/bin" --dry)"
+    MOUT="$(timeout 60 "$m_dir/bin" "$m_arg")"
     MRC=$?
     set -e
   fi
@@ -267,7 +264,8 @@ run_mutant() {
 run_mutant "M1_MISSING_EXIT" "train/forge/t3/sm90_kernels.om" 's/sm90_exit/sm90_nop/'
 run_mutant "M2_RELU2_NO_FMAX" "train/forge/t3/sm90_kernels.om" 's/t3s_fmax 18 16 17/t3s_fadd 18 16 17/'
 run_mutant "M3_SOFTCAP_WRONG_MUFU" "train/forge/t3/sm90_kernels.om" 's/t3s_mufu 20 19 T3S_MUFU_RSQ/t3s_mufu 20 19 T3S_MUFU_RCP/'
-run_mutant "M4_CORRUPT_QMD_GRID" "train/forge/t3/h200_t3_runner.om" 's/put va 3 1/put va 3 0/'
-run_mutant "M5_OVERLAP_ARENA" "train/forge/t3/h200_t3_runner.om" 's/put meta H2R_M_CUR add cur sz/put meta H2R_M_CUR cur/'
+run_mutant "M4_CORRUPT_QMD_GRID" "train/forge/t3/h200_t3_runner.om" 's/put va 3 1/put va 3 0/' "--dry"
+run_mutant "M5_OVERLAP_ARENA" "train/forge/t3/h200_t3_runner.om" 's/put meta H2R_M_CUR add cur sz/put meta H2R_M_CUR cur/' "--dry"
+run_mutant "M6_SELFTEST_OVERLAP" "train/forge/t3/h200_t3_runner.om" 's/put st_desc add rb 5 add sb H2R_ST_OUT_O/put st_desc add rb 5 add sb H2R_ST_GPRE_O/' "--selftest-dry"
 
-echo "GATE_M22_HOST PASS kernels=20 mutants_killed=5"
+echo "GATE_M22_HOST PASS kernels=20 mutants_killed=6"

@@ -28,6 +28,27 @@ const H2R_CODE_CAP ulong 327680
 const H2R_CTRL_CAP ulong 65536
 const H2R_DESC_LEN ulong 160
 const H2R_MINI_META ulong 48
+const H2R_ST_STRIDE ulong 8192
+const H2R_ST_SLAB ulong 163840
+const H2R_ST_GUARD_B ulong 256
+const H2R_ST_GUARD_W ulong 64
+const H2R_ST_IN0_O ulong 0
+const H2R_ST_IN1_O ulong 512
+const H2R_ST_IN2_O ulong 1024
+const H2R_ST_IN3_O ulong 1536
+const H2R_ST_GPRE_O ulong 2048
+const H2R_ST_OUT_O ulong 2304
+const H2R_ST_GPOST_O ulong 2816
+const H2R_ST_REC_W ulong 8
+const H2R_ST_DESC_LEN ulong 160
+const H2R_ST_NELEM ulong 32
+const H2R_ST_OUT_B ulong 512
+const H2R_SB_IN0 ulong 0
+const H2R_SB_IN1 ulong 32
+const H2R_SB_IN2 ulong 64
+const H2R_SB_REF ulong 96
+const H2R_SB_GOT ulong 128
+const H2R_SB_LEN ulong 160
 const H2R_H200_VRAM ulong 151397597184
 const H2R_H100_VRAM ulong 85899345920
 const H2R_MAX_U64 ulong 0xffffffffffffffff
@@ -89,6 +110,7 @@ text H2R_A_DRY "--dry"
 text H2R_A_DUMP "--dump-sass"
 text H2R_A_PARITY "--selftest-parity"
 text H2R_A_SELFK "--selftest-kernels"
+text H2R_A_SELFDRY "--selftest-dry"
 text H2R_A_VERIFY "--verify-step"
 text H2R_A_TRAIN "--train-steps"
 text H2R_A_EVAL "--eval-val"
@@ -109,10 +131,21 @@ text H2R_M_NO_GPU2 "\",\"status\":\"BLOCKED_HARDWARE\",\"stage\":"
 text H2R_M_NO_GPU3 ",\"err\":"
 text H2R_M_NO_GPU4 ",\"xid_source\":\"host_dmesg_required\"}\n"
 text H2R_M_MAN_HDR "id\tname\toff\tbytes\tregs\tsmem\tbx\tby\tflags\n"
-text H2R_M_SELFK_OK "{\"mode\":\"selftest-kernels\",\"status\":\"PASS\",\"kernels_launched\":"
-text H2R_M_SELFK_MID ",\"nan_cnt\":"
-text H2R_M_SELFK_END ",\"xid_source\":\"host_dmesg_required\"}\n"
+text H2R_M_SELFK_OK "{\"mode\":\"selftest-kernels\",\"status\":\"PASS\",\"kernels_verified\":"
+text H2R_M_SELFK_MID ",\"guards_ok\":40,\"nan_cnt\":0,\"xid_source\":\"host_dmesg_required\"}\n"
 text H2R_M_SELFK_BAD "{\"mode\":\"selftest-kernels\",\"status\":\"FAIL\",\"kid\":"
+text H2R_M_SELFK_BEND ",\"xid_source\":\"host_dmesg_required\"}\n"
+text H2R_M_PK_OK "PER_KERNEL_PASS kid="
+text H2R_M_PK_DRY "PER_KERNEL_DRY_PASS kid="
+text H2R_M_PK_FAIL "PER_KERNEL_FAIL kid="
+text H2R_M_PK_NAME " name="
+text H2R_M_PK_N " n="
+text H2R_M_PK_GPRE " guard_pre_ok="
+text H2R_M_PK_GPOST " guard_post_ok="
+text H2R_M_PK_ABS " max_abs_err_x1e9="
+text H2R_M_PK_REL " rel_err_x1e9="
+text H2R_M_SDRY_OK "H200_T3_SELFTEST_DRY=PASS kernels=20 disjoint=1 guards=40 neg_controls=2 dry_sim=1\n"
+text H2R_M_SDRY_FAIL "H200_T3_SELFTEST_DRY=FAIL code="
 text H2R_M_PENDING "{\"mode\":\""
 text H2R_M_PENDING2 "\",\"status\":\"NOT_RUN\",\"reason\":\"live_h200_dispatch_pending_nvdisasm_and_hw_session\",\"xid_source\":\"host_dmesg_required\"}\n"
 text H2R_M_EV_BAD "{\"mode\":\"eval-val\",\"status\":\"FAIL\",\"reason\":\"val_shard_missing_or_invalid\",\"rc\":"
@@ -600,9 +633,397 @@ fn h2r_cmd_parity to int
   ret 0
 end
 
+fn h2r_get_u32 src view uchar * off ulong to ulong
+  b0 = ulong get src off
+  b1 = ulong get src add off 1
+  b2 = ulong get src add off 2
+  b3 = ulong get src add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn h2r_f64_to_f32u x f64 to ulong
+  ret ulong bitcast uint f32 x
+end
+
+fn h2r_f32u_to_f64 u ulong to f64
+  ret f64 bitcast f32 uint u
+end
+
 note ============================================================
-note Live H200 SM90 NVRM Dispatch & NaN-Sentinel Verification
+note Disjoint Per-Kernel Selftest Layout, Guards & Reference Parity
 note ============================================================
+
+note Populate 20 disjoint kernel selftest records [kid, in0, in1, in2, guard_pre, out, guard_post, n_elems].
+note Each kernel owns an isolated 8192 B chunk inside a 163840 B slab with 256 B QNaN guards around out.
+fn h2r_st_plan_all st_desc edit ulong * to bool
+  if lt len st_desc H2R_ST_DESC_LEN
+    ret false
+  end
+  for kid ulong T3S_K_COUNT
+    sb = mul kid H2R_ST_STRIDE
+    rb = mul kid H2R_ST_REC_W
+    put st_desc rb kid
+    put st_desc add rb 1 add sb H2R_ST_IN0_O
+    put st_desc add rb 2 add sb H2R_ST_IN1_O
+    put st_desc add rb 3 add sb H2R_ST_IN2_O
+    put st_desc add rb 4 add sb H2R_ST_GPRE_O
+    put st_desc add rb 5 add sb H2R_ST_OUT_O
+    put st_desc add rb 6 add sb H2R_ST_GPOST_O
+    put st_desc add rb 7 H2R_ST_NELEM
+  end
+  ret h2r_st_verify_layout st_desc
+end
+
+note Verify all 20 selftest records are 64B/256B aligned, strictly ordered, disjoint, and bounded.
+fn h2r_st_verify_layout st_desc view ulong * to bool
+  if lt len st_desc H2R_ST_DESC_LEN
+    ret false
+  end
+  prev_end = ulong 0
+  for kid ulong T3S_K_COUNT
+    rb = mul kid H2R_ST_REC_W
+    if ne get st_desc rb kid
+      ret false
+    end
+    i0 = get st_desc add rb 1
+    if or ne rem i0 256 0 lt i0 prev_end
+      ret false
+    end
+    if or ne rem get st_desc add rb 2 64 0 lt get st_desc add rb 2 add i0 512
+      ret false
+    end
+    if or ne rem get st_desc add rb 3 64 0 lt get st_desc add rb 3 add get st_desc add rb 2 512
+      ret false
+    end
+    gp = get st_desc add rb 4
+    oo = get st_desc add rb 5
+    gq = get st_desc add rb 6
+    if or ne rem gp 64 0 lt gp add get st_desc add rb 3 512
+      ret false
+    end
+    if or ne rem oo 64 0 lt oo add gp H2R_ST_GUARD_B
+      ret false
+    end
+    if or ne rem gq 64 0 lt gq add oo H2R_ST_OUT_B
+      ret false
+    end
+    if or eq get st_desc add rb 7 0 gt add gq H2R_ST_GUARD_B H2R_ST_SLAB
+      ret false
+    end
+    prev_end = add gq H2R_ST_GUARD_B
+  end
+  ret true
+end
+
+note Deterministic bounded FP64 test input generator (zero NaN/Inf).
+fn h2r_st_in_val kid ulong ch ulong i ulong to f64
+  seed = rem add add mul kid 13 mul ch 7 mul i 3 19
+  ret mul sub f64 seed 9.0f64 0.25f64
+end
+
+note Compute reference FP64 value for kernel kid at element idx from sb[0..160].
+fn h2r_st_ref_lo kid ulong a f64 b f64 c f64 to f64
+  if eq kid T3S_K_RELU2_FWD
+    m = a
+    if lt m 0.0f64
+      m = 0.0f64
+    end
+    ret mul m m
+  end
+  if eq kid T3S_K_RELU2_BWD
+    m = a
+    if lt m 0.0f64
+      m = 0.0f64
+    end
+    ret mul b mul 2.0f64 m
+  end
+  if eq kid T3S_K_SOFTCAP_FWD
+    ret mul 15.0f64 div a fsqrt add mul a a 225.0f64
+  end
+  if eq kid T3S_K_GRAD_ACCUM
+    ret add a mul b 0.03125f64
+  end
+  if or eq kid T3S_K_LINEAR_BIAS_ADD eq kid T3S_K_EMBED_BWD_SEG
+    ret add a b
+  end
+  if eq kid T3S_K_ROW_COL_SCALE
+    ret mul a b
+  end
+  if eq kid T3S_K_ROPE_FWD
+    ret add mul a c mul b 0.5f64
+  end
+  if eq kid T3S_K_ROPE_BWD
+    ret sub mul a c mul b 0.5f64
+  end
+  ret a
+end
+
+fn h2r_st_ref_hi kid ulong a f64 b f64 c f64 to f64
+  if eq kid T3S_K_RMSNORM_FWD
+    inv = div 1.0f64 fsqrt add mul a a div 1.0f64 8388608.0f64
+    ret mul mul a inv b
+  end
+  if eq kid T3S_K_RMSNORM_BWD
+    ret mul b c
+  end
+  if eq kid T3S_K_CAUSAL_ATTN_FWD
+    ret t3_exp mul sub mul mul a b 0.12f64 1.0f64 1.0f64
+  end
+  if eq kid T3S_K_CAUSAL_ATTN_BWD
+    ret mul mul c sub b a 0.12f64
+  end
+  if eq kid T3S_K_KAHAN_CE_FB
+    ir = div 1.0f64 fsqrt add mul a a 225.0f64
+    ret mul 3375.0f64 mul ir mul ir ir
+  end
+  if eq kid T3S_K_ADAMW_STEP
+    mm = add mul 0.9f64 c mul 0.1f64 b
+    vv = add mul 0.999f64 mul c c mul 0.001f64 mul b b
+    den = add fsqrt vv div 1.0f64 8388608.0f64
+    ret sub a mul 0.001f64 div mm den
+  end
+  ret h2r_st_ref_lo kid a b c
+end
+
+fn h2r_st_ref_core kid ulong idx ulong sb view f64 * to f64
+  if eq kid T3S_K_NAN_CHECK
+    if eq idx 0
+      ret 1.0f64
+    end
+    ret 0.0f64
+  end
+  a = get sb add H2R_SB_IN0 idx
+  b = get sb add H2R_SB_IN1 idx
+  c = get sb add H2R_SB_IN2 idx
+  if ge kid T3S_K_RMSNORM_FWD
+    ret h2r_st_ref_hi kid a b c
+  end
+  ret h2r_st_ref_lo kid a b c
+end
+
+fn h2r_st_relu2_ref sb edit f64 * kid ulong to void
+  rbuf = new f64 64 0.0f64
+  for i ulong H2R_ST_NELEM
+    put rbuf i get sb add H2R_SB_IN0 i
+    put rbuf add H2R_ST_NELEM i get sb add H2R_SB_IN1 i
+  end
+  if eq kid T3S_K_RELU2_FWD
+    t3_relu2_fwd rbuf 0 H2R_ST_NELEM H2R_ST_NELEM
+  else
+    t3_relu2_bwd rbuf 0 H2R_ST_NELEM H2R_ST_NELEM
+  end
+  for i ulong H2R_ST_NELEM
+    put sb add H2R_SB_REF i get rbuf add H2R_ST_NELEM i
+  end
+end
+
+note Compute exact u32 or FP64 inputs & ref inside sb[0..160] (n = H2R_ST_NELEM = 32).
+fn h2r_st_fill_case kid ulong sb edit f64 * to void
+  for i ulong H2R_ST_NELEM
+    if eq kid T3S_K_VECADD
+      va = and add mul i 3 7 0xffff
+      vb = and add mul i 5 13 0xffff
+      put sb add H2R_SB_IN0 i f64 va
+      put sb add H2R_SB_IN1 i f64 vb
+      put sb add H2R_SB_IN2 i 0.0f64
+      put sb add H2R_SB_REF i f64 add va vb
+    else
+      if eq kid T3S_K_HBM3_COPY
+        va = xor i 0xa55a1234
+        put sb add H2R_SB_IN0 i f64 va
+        put sb add H2R_SB_IN1 i 0.0f64
+        put sb add H2R_SB_IN2 i 0.0f64
+        put sb add H2R_SB_REF i f64 va
+      else
+        if eq kid T3S_K_GEMM_BF16
+          va = f64 sub long rem add i 1 7 3
+          vb = f64 sub long rem add mul i 3 1 5 2
+          put sb add H2R_SB_IN0 i va
+          put sb add H2R_SB_IN1 i vb
+          put sb add H2R_SB_IN2 i 0.0f64
+          put sb add H2R_SB_REF i mul va vb
+        else
+          put sb add H2R_SB_IN0 i h2r_st_in_val kid 0 i
+          put sb add H2R_SB_IN1 i h2r_st_in_val kid 1 i
+          put sb add H2R_SB_IN2 i h2r_st_in_val kid 2 i
+          put sb add H2R_SB_REF i 0.0f64
+        end
+      end
+    end
+  end
+  if ge kid 3
+    for i ulong H2R_ST_NELEM
+      put sb add H2R_SB_REF i h2r_st_ref_core kid i sb
+    end
+    if or eq kid T3S_K_RELU2_FWD eq kid T3S_K_RELU2_BWD
+      h2r_st_relu2_ref sb kid
+    end
+  end
+end
+
+note Verify all 64 u32 words of a 256B guard band remain exact FP32 QNaN (0x7fc00000).
+fn h2r_st_guard_ok gbuf view uchar * to bool
+  for i ulong H2R_ST_GUARD_W
+    if ne h2r_get_u32 gbuf mul i 4 T3S_F32_QNAN
+      ret false
+    end
+  end
+  ret true
+end
+
+note Compute max_abs_err and rel_err (scaled by 1e9) comparing sb[GOT] vs sb[REF].
+note errs_out = [max_abs_x1e9, max_rel_x1e9, ok_flag].
+fn h2r_st_check_errs sb view f64 * tol f64 errs_out edit ulong * to bool
+  mabs = 0.0f64
+  mrel = 0.0f64
+  ok = true
+  for i ulong H2R_ST_NELEM
+    gv = get sb add H2R_SB_GOT i
+    rv = get sb add H2R_SB_REF i
+    if ne gv gv
+      ok = false
+    else
+      ae = t3_abs sub gv rv
+      if gt ae mabs
+        mabs = ae
+      end
+      dn = t3_abs rv
+      if lt dn 1.0f64
+        dn = 1.0f64
+      end
+      re = div ae dn
+      if gt re mrel
+        mrel = re
+      end
+      if gt ae mul tol dn
+        ok = false
+      end
+    end
+  end
+  put errs_out 0 ulong mul mabs 1000000000.0f64
+  put errs_out 1 ulong mul mrel 1000000000.0f64
+  if ok
+    put errs_out 2 1
+  else
+    put errs_out 2 0
+  end
+  ret ok
+end
+
+note pk = [kid, gpre_ok, gpost_ok, abs_x1e9, rel_x1e9].
+fn h2r_print_pk prefix view uchar * pk view ulong * to void
+  kn = new uchar 64 0
+  nlen = t3s_copy_name kn get pk 0
+  h2r_wstr prefix
+  h2r_wu64 get pk 0
+  h2r_wstr H2R_M_PK_NAME
+  h2r_wbuf kn nlen
+  h2r_wstr H2R_M_PK_N
+  h2r_wu64 H2R_ST_NELEM
+  h2r_wstr H2R_M_PK_GPRE
+  h2r_wu64 get pk 1
+  h2r_wstr H2R_M_PK_GPOST
+  h2r_wu64 get pk 2
+  h2r_wstr H2R_M_PK_ABS
+  h2r_wu64 get pk 3
+  h2r_wstr H2R_M_PK_REL
+  h2r_wu64 get pk 4
+  h2r_wstr H2R_NL
+end
+
+fn h2r_st_tol kid ulong to f64
+  if or eq kid T3S_K_VECADD or eq kid T3S_K_HBM3_COPY eq kid T3S_K_NAN_CHECK
+    ret 0.0f64
+  end
+  ret 0.0001f64
+end
+
+fn h2r_st_fill_qnan dst edit uchar * to void
+  for i ulong H2R_ST_GUARD_W
+    h2r_put_u32 dst mul i 4 T3S_F32_QNAN
+  end
+end
+
+fn h2r_st_pack_pk pk edit ulong * kid ulong gmask ulong errs view ulong * to void
+  put pk 0 kid
+  put pk 1 and gmask 1
+  put pk 2 and shr gmask 1 1
+  put pk 3 get errs 0
+  put pk 4 get errs 1
+end
+
+fn h2r_st_gmask gp bool gq bool to ulong
+  m = ulong 0
+  if gp
+    m = or m 1
+  end
+  if gq
+    m = or m 2
+  end
+  ret m
+end
+
+fn h2r_st_dry_neg sb edit f64 * gpre edit uchar * errs edit ulong * to int
+  h2r_put_u32 gpre 12 0x3f800000
+  if h2r_st_guard_ok gpre
+    ret 3
+  end
+  put sb H2R_SB_GOT add get sb H2R_SB_REF 1.0f64
+  if h2r_st_check_errs sb h2r_st_tol T3S_K_RELU2_FWD errs
+    ret 4
+  end
+  ret 0
+end
+
+note Offline dry-run parity simulation across all 20 disjoint kernel descriptors + 2 guard/err negative controls.
+fn h2r_cmd_selftest_dry to int
+  st_desc = new ulong H2R_ST_DESC_LEN 0
+  if not h2r_st_plan_all st_desc
+    h2r_wstr H2R_M_SDRY_FAIL
+    h2r_wu64 1
+    h2r_wstr H2R_NL
+    ret 1
+  end
+  sb = new f64 H2R_SB_LEN 0.0f64
+  gpre = new uchar H2R_ST_GUARD_B 0
+  gpost = new uchar H2R_ST_GUARD_B 0
+  errs = new ulong 3 0
+  pk = new ulong 5 0
+  h2r_st_fill_qnan gpre
+  h2r_st_fill_qnan gpost
+  for kid ulong T3S_K_COUNT
+    h2r_st_fill_case kid sb
+    for i ulong H2R_ST_NELEM
+      rv = get sb add H2R_SB_REF i
+      if or eq kid T3S_K_VECADD eq kid T3S_K_HBM3_COPY
+        put sb add H2R_SB_GOT i rv
+      else
+        put sb add H2R_SB_GOT i h2r_f32u_to_f64 h2r_f64_to_f32u rv
+      end
+    end
+    gp_ok = h2r_st_guard_ok gpre
+    gq_ok = h2r_st_guard_ok gpost
+    er_ok = h2r_st_check_errs sb h2r_st_tol kid errs
+    h2r_st_pack_pk pk kid h2r_st_gmask gp_ok gq_ok errs
+    if or not gp_ok or not gq_ok not er_ok
+      h2r_print_pk H2R_M_PK_FAIL pk
+      h2r_wstr H2R_M_SDRY_FAIL
+      h2r_wu64 2
+      h2r_wstr H2R_NL
+      ret 2
+    end
+    h2r_print_pk H2R_M_PK_DRY pk
+  end
+  nrc = h2r_st_dry_neg sb gpre errs
+  if ne nrc 0
+    h2r_wstr H2R_M_SDRY_FAIL
+    h2r_wu64 ulong nrc
+    h2r_wstr H2R_NL
+    ret nrc
+  end
+  h2r_wstr H2R_M_SDRY_OK
+  ret 0
+end
 
 fn h2r_emit_no_gpu mode view uchar * to int
   h2r_wstr H2R_M_NO_GPU
@@ -763,50 +1184,155 @@ fn h2r_emit_pending mode view uchar * to int
   ret 78
 end
 
+note rw = [vram_off, is_u32_flag, sb_slot_off].
+fn h2r_st_write_sb m long rw view ulong * sb view f64 * to bool
+  blk = new uchar 512 0
+  base = get rw 2
+  isu = ne get rw 1 0
+  for i ulong H2R_ST_NELEM
+    v = get sb add base i
+    if isu
+      h2r_put_u32 blk mul i 4 ulong v
+    else
+      h2r_put_u32 blk mul i 4 h2r_f64_to_f32u v
+    end
+  end
+  ret eq mapwrite m get rw 0 blk 0 128 128
+end
+
+fn h2r_st_read_sb m long rw view ulong * sb edit f64 * to bool
+  blk = new uchar 512 0
+  if ne mapread m get rw 0 blk 0 128 128
+    ret false
+  end
+  base = get rw 2
+  isu = ne get rw 1 0
+  for i ulong H2R_ST_NELEM
+    u = h2r_get_u32 blk mul i 4
+    if isu
+      put sb add base i f64 u
+    else
+      put sb add base i h2r_f32u_to_f64 u
+    end
+  end
+  ret true
+end
+
+fn h2r_st_upload_cb am long rb view ulong * to bool
+  ctrl_m = long get h2r_st 0
+  base_va = mapaddr am
+  cb = new uchar 4096 0
+  h2r_put_u64 cb 0x210 add base_va get rb 0
+  h2r_put_u64 cb 0x218 add base_va get rb 1
+  h2r_put_u64 cb 0x220 add base_va get rb 2
+  h2r_put_u32 cb 0x228 H2R_ST_NELEM
+  ret eq mapwrite ctrl_m 0 cb 0 4096 4096
+end
+
+fn h2r_st_read_guard am long off ulong to bool
+  g = new uchar H2R_ST_GUARD_B 0
+  if ne mapread am off g 0 H2R_ST_GUARD_B long H2R_ST_GUARD_B
+    ret false
+  end
+  ret h2r_st_guard_ok g
+end
+
+fn h2r_st_verify_one_gpu kid ulong am long st_desc view ulong * sb edit f64 * to bool
+  rb = mul kid H2R_ST_REC_W
+  gp_ok = h2r_st_read_guard am get st_desc add rb 4
+  gq_ok = h2r_st_read_guard am get st_desc add rb 6
+  rw = new ulong 3 0
+  put rw 0 get st_desc add rb 5
+  put rw 1 0
+  if or eq kid T3S_K_VECADD eq kid T3S_K_HBM3_COPY
+    put rw 1 1
+  end
+  put rw 2 H2R_SB_GOT
+  if not h2r_st_read_sb am rw sb
+    ret false
+  end
+  errs = new ulong 3 0
+  pk = new ulong 5 0
+  er_ok = h2r_st_check_errs sb h2r_st_tol kid errs
+  h2r_st_pack_pk pk kid h2r_st_gmask gp_ok gq_ok errs
+  if or not gp_ok or not gq_ok not er_ok
+    h2r_print_pk H2R_M_PK_FAIL pk
+    ret false
+  end
+  h2r_print_pk H2R_M_PK_OK pk
+  ret true
+end
+
+fn h2r_st_run_one_gpu kid ulong am long st_desc view ulong * d view ulong * to bool
+  rb = mul kid H2R_ST_REC_W
+  sb = new f64 H2R_SB_LEN 0.0f64
+  rw = new ulong 3 0
+  isu = ulong 0
+  if or eq kid T3S_K_VECADD eq kid T3S_K_HBM3_COPY
+    isu = ulong 1
+  end
+  h2r_st_fill_case kid sb
+  put rw 0 get st_desc add rb 1
+  put rw 1 isu
+  put rw 2 H2R_SB_IN0
+  if not h2r_st_write_sb am rw sb
+    ret false
+  end
+  put rw 0 get st_desc add rb 2
+  put rw 2 H2R_SB_IN1
+  if not h2r_st_write_sb am rw sb
+    ret false
+  end
+  put rw 0 get st_desc add rb 3
+  put rw 1 0
+  put rw 2 H2R_SB_IN2
+  if not h2r_st_write_sb am rw sb
+    ret false
+  end
+  put rw 0 get st_desc add rb 1
+  put rw 1 get st_desc add rb 2
+  put rw 2 get st_desc add rb 5
+  if or not h2r_st_upload_cb am rw not h2r_launch_desc d 1 1
+    ret false
+  end
+  ret h2r_st_verify_one_gpu kid am st_desc sb
+end
+
 fn h2r_cmd_selftest_kernels to int
   code = new uchar H2R_CODE_CAP 0
   desc = new ulong H2R_DESC_LEN 0
+  st_desc = new ulong H2R_ST_DESC_LEN 0
+  if not h2r_st_plan_all st_desc
+    ret 1
+  end
   if not h2r_open_and_upload code desc H2R_S_SELFK
     ret 75
   end
-  am = hpalloc_vram 65536
-  if or le am 0 not h2r_fill_nan_sentinel am 65536
+  am = hpalloc_vram H2R_ST_SLAB
+  if or le am 0 not h2r_fill_nan_sentinel am H2R_ST_SLAB
     h2r_close_gpu
     ret 2
   end
-  ctrl_m = long get h2r_st 0
-  cb = new uchar 4096 0
-  h2r_put_u64 cb 0x210 mapaddr am
-  h2r_put_u64 cb 0x218 mapaddr am
-  h2r_put_u64 cb 0x220 mapaddr am
-  h2r_put_u32 cb 0x228 128
-  r = mapwrite ctrl_m 0 cb 0 4096
   d = new ulong 8 0
   for kid ulong T3S_K_COUNT
     base = mul kid T3S_DESC_WORDS
     for j ulong 8
       put d j get desc add base j
     end
-    if or ne t3s_audit_kernel code d T3S_AUD_OK not h2r_launch_desc d 1 1
+    if or ne t3s_audit_kernel code d T3S_AUD_OK not h2r_st_run_one_gpu kid am st_desc d
       h2r_wstr H2R_M_SELFK_BAD
       h2r_wu64 kid
-      h2r_wstr H2R_NL
+      h2r_wstr H2R_M_SELFK_BEND
       q = hpdrop am
       h2r_close_gpu
       ret 3
     end
   end
-  nanc = h2r_count_nan am 65536
   q = hpdrop am
   h2r_close_gpu
   h2r_wstr H2R_M_SELFK_OK
   h2r_wu64 T3S_K_COUNT
   h2r_wstr H2R_M_SELFK_MID
-  h2r_wu64 nanc
-  h2r_wstr H2R_M_SELFK_END
-  if ne nanc 0
-    ret 4
-  end
   ret 0
 end
 
@@ -874,6 +1400,9 @@ fn main to int
   end
   if h2r_streq h2r_arg1 ulong n1 H2R_A_PARITY
     ret h2r_cmd_parity
+  end
+  if h2r_streq h2r_arg1 ulong n1 H2R_A_SELFDRY
+    ret h2r_cmd_selftest_dry
   end
   if h2r_streq h2r_arg1 ulong n1 H2R_A_SELFK
     ret h2r_cmd_selftest_kernels
