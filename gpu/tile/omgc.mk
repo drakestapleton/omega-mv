@@ -546,3 +546,4 @@ check-l554-proof: $(L5)/manager.elf $(L5)/sim.host
 
 include $(T)/si2.mk
 include $(T)/g9.mk
+include $(T)/memory.mk

@@ -7,6 +7,7 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 
 | Model | What it did |
 |---|---|
+| Codex on Spark and Mac (under Drake Stapleton’s direction) | Spark built the omemc row compiler and its emitters. Mac integrated that source into omc and omgc and verified exact synthetic outputs on Apple Silicon and in an AArch64 Linux guest. |
 | Codex (under Drake Stapleton’s direction) | Kept ordinary Linux private mappings byte-identical to the seeded compiler and tested allocations that precede a later executable-page operation. |
 | Codex (under Drake Stapleton’s direction) | Connected the Discovery G9 SM121 emitter, independent residual checker and Flow reducer to unified omgc, proved arithmetic invariants in Evidentia, and replayed the archived replies and timings offline. |
 | Codex (under Drake Stapleton’s direction) | Connected the Aienux Stage C builders and reply checker to the L554 object manager, then tested allocation, scheduling, teardown and refusals on the host and simulated RV64 targets. |

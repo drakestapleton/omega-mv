@@ -48,6 +48,13 @@ The Omega coding benchmark of Omega LLM: `bench.om` (the tool), `tasks.om` (165 
 
 Omega Forge: 100% pure seeded-OM-2 dense, MoE, 5D distributed, cluster, and observability training suite (`core/`, `formats/`, `data/`, `moe/`, `dist/`, `cluster/`, `obs/`, `proofs/`, `tests/`), with zero Python, zero C/GCC, and zero CUDA dependencies, 6 zero-axiom Evidentia `OMEV02` proofs, fail-closed M1 to M6 regression gates (`gate_m1.sh` .. `gate_m6.sh`, `gate_all.sh`), and live GB10 overnight, GB10 RLVR, and 2x H100 receipts (`docs/evidence/forge-*`). See `train/forge/README.md` and `train/forge/UNITS.md`.
 
+## `train/forge/memc/`
+
+Shared library for the unified compiler's `--memory` command, standalone
+driver and test programs. `gpu/tile/memory.mk` compares the generated code
+and checks it against synthetic data. The diskless guest lives in
+`tests/memory/`. Keep model data and generated programs out of source control.
+
 ## `bench/inference_cost/`
 
 Held-out inference-cost benchmark: evaluate verified programs produced per unit of inference cost; `handover.om` decides from its run records whether a candidate model takes over a job (no real handover decided yet)

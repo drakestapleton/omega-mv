@@ -14,6 +14,7 @@ default of raw Blackwell SM121 machine code from a Tile strand.
 | Tile | `omc < kernel.omg` or `omgc --hxp kernel.omg` | HXP record |
 | Tile | `omgc kernel.omg` | Raw SM121 instructions |
 | [Discovery G9](discovery/g9/README.md) | `omgc --pair g9 a64macos --sm121 < training.tsv > scorer.omg 3> checker.omg 4> orders.sass` | Two PROGRAM strands and the SM121 image |
+| [Finite row function](../../train/forge/memc/README.md) | `omgc --memory --emit-om FIRST ROWS WIDTH < rows` | Exact OM-2 program for the given rows |
 | RV64 source | `omc --target rv64 < service.om` or `omgc --rv64 service.om` | RV64IM ELF |
 
 Redirect stdout to a file. For a pair, also open fd 3 and, with
