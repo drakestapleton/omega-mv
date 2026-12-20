@@ -51,6 +51,6 @@ Do not use the input path as the shell redirection destination.
 `make -f gpu/tile/omgc.mk check` exercises the Tile operation catalog,
 rejects altered graphs even after their checksums are recomputed, and
 checks wrong kinds, duplicate sections, wrong codecs and digest corruption.
-It compares the sample SASS to a fixed SHA-256 digest and both forms of
-the HXP1 manifest to unified `omc`. These checks cover host compilation.
+It checks fixed SASS digests for the sample and operations 25 through 30,
+and compares both forms of the sample HXP1 manifest to unified `omc`. These checks cover host compilation.
 Physical GPU execution and numerical checks are `NOT_RUN` by this target.

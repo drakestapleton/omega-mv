@@ -342,7 +342,9 @@ end
 note Op 25: OMGS01 W4/PTQ1_0 Register-Unpack GEMM (distinct signed-nibble unpack -> F32)
 fn tm_body_omg_unpack_gemm to void
   tm_emit_prologue 12 64 4
-  tm_movi 48 126
+  note The FP32 interval starting at 2^23 has unit spacing.
+  note Bias by 2^23 + 8 so even -8 stays in that interval.
+  tm_movi 48 0x4b000008
   tm_movi 49 0x00400000
   tm_movi 50 0x7fc00000
   tm_movi 51 1
@@ -355,17 +357,32 @@ fn tm_body_omg_unpack_gemm to void
   tm_ldg 53 10 4
   tm_ldg 54 10 8
   tm_wait_b0
-  tm_and_imm 37 36 15
-  tm_dec_mxfp4_reg
-  tm_dec_e8m0_reg
   tm_movi 34 0
-  zm = tm_emit 32 45 45 47 TM_NONE
-  za = tm_emit 33 34 45 16 34
-  tm_emit_moe_expert 0 35 TM_NONE
+  for k ulong 16
+    wreg = ulong 36
+    if ge k 8
+      wreg = ulong 53
+    end
+    nidx = rem k 8
+    if eq nidx 0
+      tm_and_imm 37 wreg 15
+    else
+      tm_shf_r 37 wreg mul nidx 4
+      tm_and_imm 37 37 15
+    end
+    note q - 16 * (q >> 3) sign extends the four-bit integer.
+    tm_shf_r 38 37 3
+    tm_imad_imm 39 38 0xfffffff0 37
+    zb = tm_emit 14 40 39 48 TM_RZ
+    zw = tm_emit 31 45 40 48 TM_NONE
+    zp = tm_emit 32 46 45 add 16 k TM_NONE
+    za = tm_emit 30 34 34 46 TM_NONE
+  end
+  tm_dec_e8m0_reg
   if eq get tm_mut_mode 0 1
-    zm = tm_emit 31 34 34 35 TM_NONE
+    zm = tm_emit 31 34 34 47 TM_NONE
   else
-    za = tm_emit 30 34 34 35 TM_NONE
+    zm = tm_emit 32 34 34 47 TM_NONE
   end
   tm_emit_epilogue 34
 end
@@ -442,15 +459,15 @@ note Op 26: BF16 Block-Scaled GEMM on SM121 Blackwell (packed 2x BF16/u32 + F32 
 fn tm_body_bf16_block_gemm to void
   tm_emit_prologue 36 32 4
   tm_movi 34 0
-  for k ulong 4
+  for k ulong 8
     tm_ldg add 16 k 10 mul k 4
-    tm_ldg add 20 k 12 mul k 4
+    tm_ldg add 24 k 12 mul k 4
   end
   tm_ldg 32 10 32
   tm_wait_b0
-  for k ulong 4
+  for k ulong 8
     wreg = add 16 k
-    xreg = add 20 k
+    xreg = add 24 k
     tm_and_imm 36 wreg 0xffff
     tm_imad_imm 36 36 65536 TM_RZ
     tm_and_imm 37 xreg 0xffff
@@ -470,134 +487,94 @@ fn tm_body_bf16_block_gemm to void
   tm_emit_epilogue 34
 end
 
-note Register-only FP8 E4M3 byte decode: q(R37) -> wf(R45), uses R48=120
-fn tm_dec_fp8_e4m3_reg to void
-  tm_shf_r 38 37 7
-  tm_imad_imm 38 38 0x80000000 TM_RZ
-  tm_shf_r 39 37 3
-  tm_and_imm 39 39 15
-  tm_and_imm 40 37 7
-  z0 = tm_emit 14 41 39 48 TM_RZ
-  tm_imad_imm 41 41 0x00800000 TM_RZ
-  tm_imad_imm 42 40 0x00100000 TM_RZ
-  tm_lop3 45 38 41 42 0xfe
-end
-
-note Register-only FP8 E5M2 byte decode: q(R37) -> wf(R45), uses R48=112
-fn tm_dec_fp8_e5m2_reg to void
-  tm_shf_r 38 37 7
-  tm_imad_imm 38 38 0x80000000 TM_RZ
-  tm_shf_r 39 37 2
-  tm_and_imm 39 39 31
-  tm_and_imm 40 37 3
-  z0 = tm_emit 14 41 39 48 TM_RZ
-  tm_imad_imm 41 41 0x00800000 TM_RZ
-  tm_imad_imm 42 40 0x00200000 TM_RZ
-  tm_lop3 45 38 41 42 0xfe
-end
-
-note Op 27: FP8 E4M3 Block-Scaled GEMM on SM121 Blackwell
-fn tm_body_fp8_e4m3_block_gemm to void
-  tm_emit_prologue 20 64 4
-  tm_movi 48 120
-  tm_movi 34 0
-  for k ulong 4
-    tm_ldg add 24 k 10 mul k 4
-    tm_ldg add 16 k 12 mul k 4
-  end
-  tm_ldg 32 10 16
-  tm_wait_b0
-  for widx ulong 4
-    wreg = add 24 widx
-    for bidx ulong 4
-      if eq bidx 0
-        tm_and_imm 37 wreg 255
-      else
-        tm_shf_r 37 wreg mul bidx 8
-        tm_and_imm 37 37 255
-      end
-      tm_dec_fp8_e4m3_reg
-      xreg = add 16 widx
-      z0 = tm_emit 32 46 45 xreg TM_NONE
-      z1 = tm_emit 30 34 34 46 TM_NONE
+note Ops 27..29. R16..31 hold the shared activation vector. Each expert
+note consumes four packed words and a scale. Keep the FP32 product and
+note sum separate so the accumulation rounds in the same order as the CPU.
+fn tm_fp8_dot wbase ulong scale ulong acc ulong e5 bool to void
+  for k ulong 16
+    wreg = add wbase div k 4
+    bidx = rem k 4
+    if eq bidx 0
+      tm_and_imm 37 wreg 255
+    else
+      tm_shf_r 37 wreg mul bidx 8
+      tm_and_imm 37 37 255
+    end
+    tm_and_imm 38 37 128
+    tm_imad_imm 38 38 0x01000000 TM_RZ
+    tm_and_imm 39 37 127
+    note Align the packed exponent and fraction, then add the FP32 bias correction.
+    if e5
+      tm_imad_imm 41 39 0x00200000 48
+    else
+      tm_imad_imm 41 39 0x00100000 48
+    end
+    note For exponent zero, remove the implicit one and double the fraction.
+    zs = tm_emit 31 42 41 48 TM_NONE
+    zd = tm_emit 30 42 42 42 TM_NONE
+    tm_isetp_ge 39 47
+    tm_sel 45 41 42
+    if e5
+      tm_isetp_ge 39 43
+      tm_sel 45 40 45
+    end
+    tm_lop3 45 38 45 TM_RZ 0xfc
+    tm_isetp_ge 39 49
+    tm_sel 45 44 45
+    if eq k 0
+      zp = tm_emit 32 acc 45 16 TM_NONE
+    else
+      zp = tm_emit 32 46 45 add 16 k TM_NONE
+      za = tm_emit 30 acc acc 46 TM_NONE
     end
   end
   if eq get tm_mut_mode 0 1
-    zm = tm_emit 31 34 34 32 TM_NONE
+    zm = tm_emit 31 acc acc scale TM_NONE
   else
-    zm = tm_emit 32 34 34 32 TM_NONE
+    zm = tm_emit 32 acc acc scale TM_NONE
   end
-  tm_emit_epilogue 34
 end
 
-note Op 28: FP8 E5M2 Block-Scaled GEMM on SM121 Blackwell
-fn tm_body_fp8_e5m2_block_gemm to void
-  tm_emit_prologue 20 64 4
-  tm_movi 48 112
-  tm_movi 34 0
-  for k ulong 4
-    tm_ldg add 24 k 10 mul k 4
+fn tm_body_fp8_block_gemm e5 bool twoExperts bool to void
+  if twoExperts
+    tm_emit_prologue 40 72 4
+  else
+    tm_emit_prologue 20 64 4
+  end
+  tm_movi 44 0x7fc00000
+  if e5
+    tm_movi 40 0x7f800000
+    tm_movi 43 124
+    tm_movi 47 4
+    tm_movi 48 shl ulong 112 23
+    tm_movi 49 125
+  else
+    tm_movi 47 8
+    tm_movi 48 shl ulong 120 23
+    tm_movi 49 127
+  end
+  for k ulong 16
     tm_ldg add 16 k 12 mul k 4
   end
-  tm_ldg 32 10 16
   tm_wait_b0
-  for widx ulong 4
-    wreg = add 24 widx
-    for bidx ulong 4
-      if eq bidx 0
-        tm_and_imm 37 wreg 255
-      else
-        tm_shf_r 37 wreg mul bidx 8
-        tm_and_imm 37 37 255
-      end
-      tm_dec_fp8_e5m2_reg
-      xreg = add 16 widx
-      z0 = tm_emit 32 46 45 xreg TM_NONE
-      z1 = tm_emit 30 34 34 46 TM_NONE
-    end
-  end
-  if eq get tm_mut_mode 0 1
-    zm = tm_emit 31 34 34 32 TM_NONE
-  else
-    zm = tm_emit 32 34 34 32 TM_NONE
-  end
-  tm_emit_epilogue 34
-end
-
-note Op 29: FP8 MoE Grouped GEMM on SM121 Blackwell (2 grouped experts + block scales + router gates)
-fn tm_body_fp8_moe_grouped_gemm to void
-  tm_emit_prologue 40 72 4
-  tm_movi 48 120
-  tm_movi 34 0
-  tm_movi 35 0
   for k ulong 4
-    tm_ldg add 16 k 12 mul k 4
-    tm_ldg add 24 k 10 mul k 4
+    tm_ldg add 52 k 10 mul k 4
   end
-  tm_ldg 32 12 64
-  tm_ldg 33 12 68
   tm_ldg 50 10 16
-  tm_ldg 51 10 36
-  tm_wait_b0
-  for widx ulong 2
-    wreg = add 24 widx
-    tm_and_imm 37 wreg 255
-    tm_dec_fp8_e4m3_reg
-    z0 = tm_emit 32 46 45 add 16 widx TM_NONE
-    z1 = tm_emit 30 34 34 46 TM_NONE
-    tm_shf_r 37 wreg 8
-    tm_and_imm 37 37 255
-    tm_dec_fp8_e4m3_reg
-    z2 = tm_emit 32 46 45 add 18 widx TM_NONE
-    z3 = tm_emit 30 35 35 46 TM_NONE
+  if twoExperts
+    for k ulong 4
+      tm_ldg add 56 k 10 add 20 mul k 4
+    end
+    tm_ldg 51 10 36
+    tm_ldg 32 12 64
+    tm_ldg 33 12 68
   end
-  z4 = tm_emit 32 34 34 50 TM_NONE
-  z5 = tm_emit 32 34 34 32 TM_NONE
-  z6 = tm_emit 32 35 35 51 TM_NONE
-  z7 = tm_emit 32 35 35 33 TM_NONE
-  if eq get tm_mut_mode 0 1
-    zf = tm_emit 31 34 34 35 TM_NONE
-  else
+  tm_wait_b0
+  tm_fp8_dot 52 50 34 e5
+  if twoExperts
+    tm_fp8_dot 56 51 35 e5
+    zg0 = tm_emit 32 34 34 32 TM_NONE
+    zg1 = tm_emit 32 35 35 33 TM_NONE
     zf = tm_emit 30 34 34 35 TM_NONE
   end
   tm_emit_epilogue 34
@@ -612,6 +589,12 @@ fn tm_body_fsdp2_fp8_cast to void
   tm_ldg 19 10 12
   tm_ldg 32 12 0
   tm_wait_b0
+  note Compare the exponent and top three fraction bits as one integer.
+  note Match to_fsdp2_cast_e4m3 including signed zero and saturation.
+  tm_movi 36 shl ulong 121 3
+  tm_movi 37 shl ulong 135 3
+  tm_movi 38 0xfffffc40
+  tm_movi 39 0x7e
   for k ulong 4
     r = add 16 k
     if eq get tm_mut_mode 0 1
@@ -619,8 +602,17 @@ fn tm_body_fsdp2_fp8_cast to void
     else
       z0 = tm_emit 32 add 20 k r 32 TM_NONE
     end
-    tm_shf_r add 24 k add 20 k 24
-    tm_and_imm add 24 k add 24 k 255
+    tm_shf_r 40 add 20 k 24
+    tm_and_imm 40 40 128
+    tm_and_imm 41 add 20 k 0x7fffffff
+    tm_shf_r 41 41 20
+    note Subtract the exponent bias difference (120 << 3).
+    ze = tm_emit 14 42 41 38 TM_RZ
+    tm_isetp_ge 41 36
+    tm_sel 42 42 TM_RZ
+    tm_isetp_ge 41 37
+    tm_sel 42 39 42
+    tm_lop3 add 24 k 40 42 TM_RZ 0xfc
   end
   tm_imad_imm 25 25 256 TM_RZ
   tm_imad_imm 26 26 65536 TM_RZ
@@ -863,13 +855,13 @@ fn tmEmitToBuf cid ulong opId ulong mutMode ulong to ulong
     tm_body_bf16_block_gemm
   end
   if eq opId TI_OP_FP8_E4M3_BLOCK_GEMM
-    tm_body_fp8_e4m3_block_gemm
+    tm_body_fp8_block_gemm false false
   end
   if eq opId TI_OP_FP8_E5M2_BLOCK_GEMM
-    tm_body_fp8_e5m2_block_gemm
+    tm_body_fp8_block_gemm true false
   end
   if eq opId TI_OP_FP8_MOE_GROUPED_GEMM
-    tm_body_fp8_moe_grouped_gemm
+    tm_body_fp8_block_gemm false true
   end
   if eq opId TI_OP_FSDP2_FP8_CAST
     tm_body_fsdp2_fp8_cast
