@@ -57,8 +57,8 @@ separately from this pinned-compiler ledger.
 
 ## L554 offline work
 
-[Nine L554 units](gsp/l554/README.md) cover the range stream, scalar and
+[Eleven L554 units](gsp/l554/README.md) include the range stream, scalar and
 manager self-tests (`@run`), resource replay, console, queue service, framed
-service, trace generator and Aienux loopback peer. The last two run on the
-host. The other seven also build for RV64 through `gpu/tile/omgc.mk`. Only the
-standalone CPU simulations run under the L554 targets.
+service and Stage C resource manager. All eight build for the host and RV64
+through `gpu/tile/omgc.mk`. The trace generator and two Aienux peers run on
+the host. All tests use offline CPU simulation.

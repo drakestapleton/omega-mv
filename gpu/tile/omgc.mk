@@ -270,15 +270,16 @@ check-model-q36: model-q36 model-ollm
 # L554. The same ledger sources feed host, RV64 Linux, QEMU virt and
 # Omega Immortal RTL. Only host build tools and local simulators run.
 L5 := $(D)/l554
-L5_UNITS := scalar ranges manager replay queue wire console
+L5_UNITS := scalar ranges manager replay queue wire console rpc
 L5_PARTS = $(filter-out @run,$(wordlist 2,99,$(shell grep '^l554_$(1) ' aienux/units.tsv)))
 define L5_RULE
 $(L5)/$(1).om: $(call L5_PARTS,$(1)) aienux/units.tsv $(RULES)
 	@mkdir -p $$(@D)
-	@set -e; for part in $(call L5_PARTS,$(1)); do cat "$$$$part"; printf '\n'; done > $$@.tmp
+	@set -e; for part in $(call L5_PARTS,$(1)); do cat "$$$$part"; printf '\n'; done > $$@.parts
+	@{ sed -En '/^(global|const|text) /p' $$@.parts; sed -E '/^(global|const|text) /d' $$@.parts; } > $$@.tmp
 	mv $$@.tmp $$@
 endef
-$(foreach u,$(L5_UNITS) trace loopback,$(eval $(call L5_RULE,$(u))))
+$(foreach u,$(L5_UNITS) trace loopback rpc_peer,$(eval $(call L5_RULE,$(u))))
 
 $(L5)/sim.om: seed/rv64/rv64_sim.om
 	@mkdir -p $(@D)
@@ -334,7 +335,35 @@ check-rv64-front: $(L5)/sim.host $(D)/omc $(D)/omgc_gate $(L5)/manager.elf
 	@rc=0; $(D)/omc --target x86linux < $(L5)/manager.omg > $(L5)/over.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/over.out
 	@echo 'PASS RV64 inputs, private 128 functions, public OSC1IR 32 functions'
 
-check-l554: check-rv64-front $(L5)/sim.host $(L5)/trace.host $(L5)/loopback.host $(foreach u,$(L5_UNITS),$(L5)/$(u).elf $(L5)/$(u).host)
+.PHONY: check-l554-rpc
+check-l554-rpc: $(L5)/sim.host $(L5)/rpc_peer.host $(L5)/rpc.elf $(L5)/rpc.host
+	$(L5)/rpc_peer.host --send > $(L5)/rpc.bin
+	@test "$$(wc -c < $(L5)/rpc.bin)" -eq 258048
+	$(L5)/rpc.host < $(L5)/rpc.bin > $(L5)/rpc.expected
+	$(L5)/rpc_peer.host --recv < $(L5)/rpc.expected
+	$(L5)/sim.host $(L5)/rpc.elf --replay < $(L5)/rpc.bin > $(L5)/rpc.sim
+	cmp $(L5)/rpc.expected $(L5)/rpc.sim
+	$(L5)/rpc_peer.host --recv < $(L5)/rpc.sim
+	@dd if=$(L5)/rpc.bin of=$(L5)/first.rpc bs=4096 count=1 2>/dev/null
+	@set -e; for pos in 80 4095; do \
+	  cp $(L5)/first.rpc $(L5)/broken.rpc; \
+	  printf X | dd of=$(L5)/broken.rpc bs=1 seek=$$pos conv=notrunc 2>/dev/null; \
+	  rc=0; $(L5)/sim.host $(L5)/rpc.elf --replay < $(L5)/broken.rpc > $(L5)/rpc.bad || rc=$$?; \
+	  test $$rc = 5 && test ! -s $(L5)/rpc.bad || exit 1; \
+	done
+	@rc=0; printf X | $(L5)/sim.host $(L5)/rpc.elf --replay > $(L5)/rpc.bad || rc=$$?; test $$rc = 2 && test ! -s $(L5)/rpc.bad
+	@rc=0; cat $(L5)/first.rpc $(L5)/first.rpc | $(L5)/sim.host $(L5)/rpc.elf --replay > $(L5)/rpc.bad || rc=$$?; test $$rc = 5 && test "$$(wc -c < $(L5)/rpc.bad)" -eq 4096
+	@rc=0; $(L5)/rpc_peer.host --recv < $(L5)/rpc.bad || rc=$$?; test $$rc = 2
+	@rc=0; $(L5)/rpc_peer.host --recv < $(L5)/rpc.bin || rc=$$?; test $$rc = 1
+	@# Request 13 is a root allocation. Its reserved byte 120 is outside the declared XOR.
+	@dd if=$(L5)/rpc.bin of=$(L5)/padding.rpc bs=4096 count=13 2>/dev/null
+	@printf X | dd of=$(L5)/padding.rpc bs=1 seek=$$((12 * 4096 + 120)) conv=notrunc 2>/dev/null
+	$(L5)/sim.host $(L5)/rpc.elf --replay < $(L5)/padding.rpc > $(L5)/rpc.bad
+	@rc=0; $(L5)/rpc_peer.host --recv < $(L5)/rpc.bad || rc=$$?; test $$rc = 13
+	@dd if=$(L5)/rpc.bad bs=1 skip=$$((12 * 4096 + 96)) count=4 2>/dev/null | od -An -tu4 | grep -w 1000101
+	@echo 'PASS L554 Aienux Stage C, 63 requests, all 17 builder operations and nine reply checks'
+
+check-l554: check-rv64-front check-l554-rpc $(L5)/sim.host $(L5)/trace.host $(L5)/loopback.host $(foreach u,$(L5_UNITS),$(L5)/$(u).elf $(L5)/$(u).host)
 	$(OMC) --target rv64 < $(L5)/scalar.om > $(L5)/scalar.stock
 	cmp $(L5)/scalar.stock $(L5)/scalar.elf
 	$(L5)/scalar.host
@@ -413,7 +442,7 @@ L5_VIRT = timeout 15 $(L5_QEMU) -machine virt -cpu rv64 -m 128M -smp 1 -nodefaul
 check-l554-virt: check-l554 $(foreach u,$(L5_UNITS),$(L5)/$(u).virt)
 	$(L5_VIRT) -kernel $(L5)/scalar.virt </dev/null
 	$(L5_VIRT) -kernel $(L5)/manager.virt </dev/null
-	@set -e; for u in ranges replay queue wire console twice; do \
+	@set -e; for u in ranges replay queue wire console rpc twice; do \
 	  guest=$$u; expected=0; if test $$u = twice; then guest=wire; expected=5; fi; \
 	  bytes=$$(wc -c < $(L5)/$$u.bin | tr -d ' '); \
 	  rc=0; $(L5_VIRT) -kernel $(L5)/$$guest.virt -device loader,file=$(L5)/$$u.bin,addr=0x82000000,force-raw=on \
@@ -437,11 +466,11 @@ check-l554-rtl: check-l554 $(L5)/rtl-sim
 	@set -e; for u in scalar manager; do \
 	  $(D)/omgc --rv64-rtl $(L5)/$$u.omg > $(L5)/$$u.hex; \
 	done
-	@set -e; for u in ranges replay queue wire console; do \
+	@set -e; for u in ranges replay queue wire console rpc; do \
 	  $(D)/omgc --rv64-rtl $(L5)/$$u.omg $(L5)/$$u.bin > $(L5)/$$u.hex; \
 	done
 	$(D)/omgc --rv64-rtl $(L5)/wire.omg $(L5)/twice.bin > $(L5)/twice.hex
-	@set -e; for u in scalar manager ranges replay queue wire console twice mutant; do \
+	@set -e; for u in scalar manager ranges replay queue wire console rpc twice mutant; do \
 	  expected=0; if test $$u = mutant; then expected=11; fi; if test $$u = twice; then expected=5; fi; \
 	  timeout 90 $(L5)/rtl-sim +PROG=$(L5)/$$u.hex +STDOUT=$(L5)/$$u.rtl +META=$(L5)/$$u.meta +MAX_CYCLES=100000000; \
 	  grep -qx "exit_code=$$expected" $(L5)/$$u.meta; grep -qx 'trap_illegal=0' $(L5)/$$u.meta; \
@@ -451,6 +480,8 @@ check-l554-rtl: check-l554 $(L5)/rtl-sim
 	cmp $(L5)/queue.expected $(L5)/queue.rtl
 	cmp $(L5)/wire.expected $(L5)/wire.rtl
 	cmp $(L5)/console.expected $(L5)/console.rtl
+	cmp $(L5)/rpc.expected $(L5)/rpc.rtl
+	$(L5)/rpc_peer.host --recv < $(L5)/rpc.rtl
 	cmp $(L5)/twice.expected $(L5)/twice.rtl
 	$(L5)/loopback.host --recv < $(L5)/wire.rtl > $(L5)/wire.decoded-rtl
 	cmp $(L5)/queue.expected $(L5)/wire.decoded-rtl

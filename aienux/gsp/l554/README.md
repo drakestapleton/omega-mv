@@ -63,6 +63,49 @@ is `1000006 0` for an overlap. Run the complete Aienux loopback as follows.
 cmp "$d/decoded" "$d/queue.expected"
 ```
 
+## Aienux Stage C
+
+```sh
+make -f gpu/tile/omgc.mk OUT_DIR=build/offline check-l554-rpc
+d=build/offline/l554
+"$d/rpc_peer.host" --send > "$d/session"
+"$d/sim.host" "$d/rpc.elf" --replay < "$d/session" > "$d/answers"
+"$d/rpc_peer.host" --recv < "$d/answers"
+```
+
+The peer drives all 17 operations from Aienux's `rm`, `rmchan` and
+`rmctl` builders through the actual seal and queue functions. It starts
+at slot 62, wraps and drains one slot at a time. The receiver checks the
+63 replies with `agpu_mq_get` and all nine `agpu_rm_check` operations.
+An exit code from 1 through 63 identifies the first unexpected reply.
+
+The server accepts one 4,096-byte element per request, at most 256 per
+stream. A fresh sequence starts at one and continues across guest unload.
+Version negotiation precedes static configuration. The six discovery
+queries describe a synthetic, host-driven runlist and placeholder internal
+handles 101 through 103. The 64 object slots are keyed by client and
+handle. Parent, address space, group and context references stay live
+until their dependants are gone. A channel gets a real reservation and
+generation key from the same local manager as the console. An enabled
+group needs promoted channels with compute children. Removing a compute
+child or channel clears the schedule. Unload requires an empty table,
+empty extent ledger and no occupied channel bits.
+
+These operations model lifecycle and validation. Descriptor addresses are
+numbers only. The service checks symbolic page ranges and relationships
+without touching page tables, submitting compute or programming hardware.
+The local profile requires user privilege, separate page-aligned backing
+descriptors and 4 KiB fault buffers. The queue XOR covers the declared
+length. ALLOC arguments beyond it receive structural checks, including
+reserved fields. The protocol offers no authentication. Keep it local.
+
+The tests include a bad checksum, nonzero tail, replay, truncation,
+bad parent, duplicate handle, wrong owner, overlapping reservation,
+premature schedule, busy unload, teardown and reuse. They also change an
+ALLOC field outside the XOR and check the specific refusal.
+
+## Independent simulation
+
 For the independent board and processor checks use the installed
 `qemu-system-riscv64`, `timeout`, Verilator and a local Omega Immortal
 checkout. Verilator builds the existing Verilog testbench as an independent
