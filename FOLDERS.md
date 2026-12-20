@@ -152,6 +152,12 @@ Rules:
 - `gpu/<vendor>/import/` is the record of a move (command, commit map); never edited after the landing that wrote it
 - receipts stay in CUDApp where they were written; new receipts are written in this repository's `evidence/`
 
+## `gpu/tile/discovery/`
+
+The G9 compiler emits a scorer, an independent response checker and an
+optional SM121 image. The decoder and warp model run on a host. See
+`g9/README.md` for the command, ordering rules and measurement limits.
+
 ## `gpu/amd/rest/`
 
 One slice of the AMD back end: the checks that CUDApp `84b524ca` ran in C, Python, shell and LLVM assembly, written in Omega: `gate.om` (step `gpu-amd-rest`) replays the verdicts those checkers recorded against the Omega-built units, `classify.om` writes `gpu/amd/NOT-YET-OMEGA.tsv` from `classes.tsv`. See its README.
@@ -471,6 +477,13 @@ Tests 1-10 for ANS (docs/ans/INERTIAL_ALIGNMENT_SPEC_V1.md): freeze/digest, host
 
 Native tape tests: differential checks, refusals, no-FMA control, compiled source mutants of native/autodiff664/tape.om
 
+## `tests/discovery/g9/`
+
+Synthetic G9 inputs, refusal cases, a diskless Linux guest and offline
+comparisons against a separately supplied private archive. The repository
+stores the expected digests. Keep the archive and specialized executables
+outside the checkout.
+
 ## `tests/dual_experiment/`
 
 Tests for the DUAL applicability experiment: determinism (same seed, byte-identical results digest), exact ledger at every step, predictor finite and bounded, shuffled and constant negative controls, pinned parameter digest. Run with make test-dual-applicability (plain + ASan/UBSan + purity).
@@ -612,6 +625,10 @@ Unified Rung-6 `omc` M1 to M6 (`omc-uni.units`, `omc_compose.om`, `uni_cli.om`, 
 Pure seeded OM-2 Omega Realizer (`omega-realizer`, `OMRZ01`, unified `CXLOG001` Cortex): `src/` (13 `.om` files), `spec/` (`CORTEX-UNIFIED.md`, `LANG-STRAND.md`, `OMRZ01.md`), `rung1/` (`r1_pipeline.om`), `race/` (Rung 2 split-class racing lowerer, 5 `.om`), `embed_worker/` (Tier 2 BERT/BGE CPU worker, 4 `.om`), `dsl/` (Rung 4 dual-DSL fusion, 4 `.om`), and `build.sh`. See `realizer/README.md`.
 
 ## `proofs/`
+
+In `proofs/g9/`, the residual arithmetic and quotient lemmas support the
+Discovery checker. Run `check-g9-proof` from `gpu/tile/omgc.mk` to replay
+the Evidentia bytes and reject a broken premise.
 
 In `proofs/l554/`, `channel.evp` and `channel.omev2` check the arithmetic
 behind the offline manager's channel generations. Run `check-l554-proof`

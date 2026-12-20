@@ -114,9 +114,36 @@ bootstrap: check $(D)/omgc-rebuilt
 	@rc=0; $(D)/omgboot < $(D)/bare.om > $(D)/bare.raw || rc=$$?; test $$rc = 61 && test ! -s $(D)/bare.raw
 	@echo 'PASS omgc -> omgboot -> omgc, omgboot self-build, GPU output and rejection controls'
 
+# Exercise the training contract from an empty directory. An explicit
+# --chips path remains authoritative even when the SM121 row is embedded.
+.PHONY: check-unified-strands
+check-unified-strands: $(D)/omc $(D)/omgc_gate
+	@set -eu; c="$(abspath $(D))"; w=$$(mktemp -d "$$c/strands.XXXXXX"); cd "$$w"; \
+	  for enc in 0 1; do for mode in 0 1 2 3 4 5 6 7 8; do \
+	    $(ISOLATED) "$$c/omgc_gate" --strand $$enc $$mode > input; \
+	    case $$mode in 0|5) \
+	      for opt in '' --hex; do \
+	        $(ISOLATED) "$$c/omgc" --hxp $$opt < input > reference; \
+	        $(ISOLATED) "$$c/omc" $$opt < input > actual; \
+	        test -s reference; cmp reference actual; \
+	      done ;; \
+	    *) want=61; if test $$mode = 7; then want=72; fi; a=0; b=0; \
+	      $(ISOLATED) "$$c/omgc" --hxp < input > reference 2> compat.err || a=$$?; \
+	      $(ISOLATED) "$$c/omc" --out result --cert certificate --hxp record < input > actual 2> auto.err || b=$$?; \
+	      test $$a = $$want; test $$b = $$want; test ! -s reference; test ! -s actual; \
+	      test ! -e result; test ! -e certificate; test ! -e record ;; \
+	    esac; \
+	  done; done; \
+	  $(ISOLATED) "$$c/omgc_gate" --strand 0 0 > input; \
+	  $(ISOLATED) "$$c/omc" --chip sm121 < input > embedded; \
+	  $(ISOLATED) "$$c/omc" --chips "$(abspath $(CHIPS))" < input > explicit; cmp embedded explicit; \
+	  rc=0; $(ISOLATED) "$$c/omc" --chips absent.tsv < input > actual 2> err || rc=$$?; \
+	  test $$rc = 72; test ! -s actual
+	@echo 'PASS outside checkout, eight HXP comparisons, fourteen strand refusals, explicit chip table controls'
+
 .PHONY: check-unified
 # Compile all six local Forge inputs. Execute only the CPU M1 oracle.
-check-unified: bootstrap $(D)/omc
+check-unified: bootstrap $(D)/omc check-unified-strands
 	cmp $(D)/omc $(D)/omgc
 	$(ISOLATED) $(D)/omc < $(D)/omgc.host.om > $(D)/self.raw
 	cmp $(D)/self.raw $(D)/omgc.raw
@@ -516,3 +543,4 @@ check-l554-proof: $(L5)/manager.elf $(L5)/sim.host
 	@echo 'PASS L554 key separation over natural numbers, broken premise rejected, RV64 wrap mutant rejected'
 
 include $(T)/si2.mk
+include $(T)/g9.mk

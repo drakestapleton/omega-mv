@@ -2,7 +2,7 @@
 
 `omc` and `omgc` are two names for the same executable. The
 [Rung-6 manifest](../../seed/omc/uni/omc-uni.units) assembles the compiler
-once. Both names accept the explicit native, model and RV64 commands below.
+once. Both names accept the explicit native, model, Discovery and RV64 commands below.
 Use `omc` for automatic input detection. Use `omgc` for the existing
 default of raw Blackwell SM121 machine code from a Tile strand.
 
@@ -13,9 +13,13 @@ default of raw Blackwell SM121 machine code from a Tile strand.
 | PROGRAM | `omc < app.omg` or `omgc --native app.omg` | Executable for its declared target |
 | Tile | `omc < kernel.omg` or `omgc --hxp kernel.omg` | HXP record |
 | Tile | `omgc kernel.omg` | Raw SM121 instructions |
+| [Discovery G9](discovery/g9/README.md) | `omgc --pair g9 a64macos --sm121 < training.tsv > scorer.omg 3> checker.omg 4> orders.sass` | Two PROGRAM strands and the SM121 image |
 | RV64 source | `omc --target rv64 < service.om` or `omgc --rv64 service.om` | RV64IM ELF |
 
-Redirect stdout to a file. Diagnostics go to stderr. The build leaves
+Redirect stdout to a file. For a pair, also open fd 3 and, with
+`--sm121`, fd 4. Use the outputs only after successful exit. The programs
+contain the specialized case data. Keep them with the input.
+Diagnostics go to stderr. The build leaves
 the installed bootstrap compiler alone.
 
 ## Build and try it
@@ -24,6 +28,11 @@ Run from the repository root on Apple Silicon or AArch64 Linux. The build uses
 `~/.local/bin/omc` on macOS and `seed/out/omc` on Linux. Set `OMC` to override.
 The compiler embeds the SM121 row from [chips.tsv](../../seed/ng/target/chips.tsv)
 and runs from any directory without a GPU or a separate Tile installation.
+Both names use that row for default OMGS01 Tile input. `omc --chips PATH`
+uses the chosen table and refuses a missing or invalid file. Other chip
+names still need a matching table. The standalone check
+`check-unified-strands` exercises the Forge R7 acceptance and rejection
+cases from an empty directory.
 
 ```sh
 make -f gpu/tile/omgc.mk check-unified check-rv64-front
