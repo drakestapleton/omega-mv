@@ -1,151 +1,69 @@
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-note Linux executable-memory tests require wxseal and wxcall. Compose after omrc01_verify.om.
-fn wx_scan_self_maps_rwx to ulong
-  fd = fopen wx_maps_path 0 len wx_maps_path int 0 int 0
-  if lt fd 0
-    ret ulong 0
+note Linux AArch64, omgc native. No input flag can skip either signature,
+note the zero-axiom policy, the code profile, a VMA check or the call.
+const WX_RC_MAP ulong 66
+const WX_RC_EXEC ulong 67
+global wx_readback uchar 4096
+
+fn wx_same_page h long to bool
+  if ne mapread h 0 wx_readback 0 4096 4096
+    ret false
   end
-  rwx = ulong 0
-  done = ulong 0
-  while eq done ulong 0 bound 64
-    k = read int fd wx_maps_buf 0 16384
-    if le k 0
-      done = ulong 1
-    else
-      n = ulong k
-      if ge n ulong 4
-        lim = sub n ulong 3
-        for i ulong lim bound 16384
-          if eq get wx_maps_buf i uchar 32
-            if eq get wx_maps_buf add i 1 uchar 114
-              if eq get wx_maps_buf add i 2 uchar 119
-                if eq get wx_maps_buf add i 3 uchar 120
-                  rwx = add rwx ulong 1
-                end
-              end
-            end
-          end
-        end
-      end
+  for i ulong 4096
+    if ne get wx_readback i get wx_code i
+      ret false
     end
   end
-  cl = fclose int fd
-  put wx_rwx_found 0 rwx
-  ret rwx
+  ret true
 end
 
-fn wx_execute_checked h long do_exec ulong to ulong
+fn wx_stage_checked h long to ulong
+  if not wx_scan_self_maps h false
+    ret WX_RC_MAP
+  end
+  if ne mapwrite h 0 wx_code 0 4096 4096
+    ret WX_RC_MAP
+  end
+  if not wx_same_page h
+    ret WX_RC_MAP
+  end
   if ne wxseal h 4096 0
-    ret WX_RC_TAMPER
+    ret WX_RC_MAP
   end
-  if ne wx_scan_self_maps_rwx ulong 0
-    ret WX_RC_TAMPER
+  if not wx_scan_self_maps h true
+    ret WX_RC_MAP
   end
-  if ne do_exec ulong 0
-    if ne wxcall h ulong 20 ulong 22 ulong 0 ulong 42
-      ret WX_RC_TAMPER
-    end
+  if not wx_same_page h
+    ret WX_RC_MAP
+  end
+  if ne wxcall h 20 22 0 42
+    ret WX_RC_EXEC
+  end
+  if ne wxcall h 88 15 7 103
+    ret WX_RC_EXEC
   end
   ret WX_RC_OK
 end
 
-fn wx_load_memfd_gated code_len ulong omrc_len ulong do_exec ulong to ulong
-  mfd = int memfd wx_mfd_name 0 len wx_mfd_name 0
-  if lt mfd 0
-    ret WX_RC_TAMPER
+fn wx_load_verified to ulong
+  parsed = wx_read_packet
+  if ne parsed WX_RC_OK
+    ret parsed
   end
-  if lt ftrunc mfd 4096 0
-    cl_t = fclose mfd
-    ret WX_RC_TAMPER
+  rc = wx_verify_execution 512 160 8 0
+  if ne rc WX_RC_OK
+    ret rc
   end
-  h = mapnew mfd 0 4096 3 1
+  if not wx_page_size_ok
+    ret WX_RC_MAP
+  end
+  h = mapnew int -1 0 4096 3 34
   if le h 0
-    cl_m = fclose mfd
-    ret WX_RC_TAMPER
+    ret WX_RC_MAP
   end
-  note Stage code into PROT_READ|PROT_WRITE memfd (NEVER executable yet): AArch64 ADD X0,X0,X1; RET
-  w0 = mapset h 0 4 ulong 0x8b010000
-  w1 = mapset h 4 4 ulong 0xd65f03c0
-  note Hard OMRC01 gate BEFORE wxseal (mprotect PROT_WRITE -> PROT_EXEC); zero bypass flags!
-  vrc = wx_verify_omrc omrc_len
-  if ne vrc WX_RC_OK
-    dr_rej = mapdrop h
-    cl_rej = fclose mfd
-    ret vrc
+  status = wx_stage_checked h
+  if ne mapdrop h 0
+    ret WX_RC_MAP
   end
-  note Only after valid sovereign-signed OMRC01 (0 sorry, axioms<=7, 100% mutants killed): transition RW -> RX
-  result = wx_execute_checked h do_exec
-  dr = mapdrop h
-  cl4 = fclose mfd
-  if ne result WX_RC_OK
-    ret result
-  end
-  put wx_grants 0 add get wx_grants 0 ulong 1
-  ret WX_RC_OK
-end
-
-fn wx_run_omrc_gate_selftest do_exec ulong to ulong
-  put wx_grants 0 ulong 0
-
-  note 1. Valid sovereign-signed OMRC01 receipt -> PASS (rc=0, wxseal RW->RX, maps_rwx=0, grants=1)
-  wx_load_fixture ulong 0
-  r1 = wx_load_memfd_gated ulong 8 WX_OMRC_LEN do_exec
-  grants1 = get wx_grants 0
-  if or ne r1 WX_RC_OK ne grants1 ulong 1
-    ret ulong 11
-  end
-
-  note 2. 1-bit tamper on OMRC01 body (byte 200) -> REFUSED BEFORE wxseal/mprotect (rc=61)
-  wx_load_fixture ulong 0
-  put wx_omrc 200 xor get wx_omrc 200 uchar 1
-  r2 = wx_load_memfd_gated ulong 8 WX_OMRC_LEN do_exec
-  grants2 = get wx_grants 0
-  if or ne r2 WX_RC_TAMPER ne grants2 ulong 1
-    ret ulong 12
-  end
-
-  note 3. Valid Ed25519 signature from WRONG pubkey -> REFUSED BEFORE wxseal/mprotect (rc=62)
-  wx_load_fixture ulong 1
-  r3 = wx_load_memfd_gated ulong 8 WX_OMRC_LEN do_exec
-  grants3 = get wx_grants 0
-  if or ne r3 WX_RC_SIG ne grants3 ulong 1
-    ret ulong 13
-  end
-
-  note 4. 1-bit tamper on Ed25519 signature (byte 470) -> REFUSED BEFORE wxseal/mprotect (rc=62)
-  wx_load_fixture ulong 0
-  put wx_omrc 470 xor get wx_omrc 470 uchar 1
-  r4 = wx_load_memfd_gated ulong 8 WX_OMRC_LEN do_exec
-  grants4 = get wx_grants 0
-  if or ne r4 WX_RC_SIG ne grants4 ulong 1
-    ret ulong 14
-  end
-
-  note 5. Surviving mutant (mutants_killed = 58 < 59, seal re-hashed) -> REFUSED BEFORE wxseal/mprotect (rc=63)
-  wx_load_fixture ulong 0
-  put wx_omrc 264 uchar 58
-  wx_sha_omrc_seal
-  for i ulong 32 bound 32
-    put wx_omrc add ulong 416 i get sh_dig i
-  end
-  r5 = wx_load_memfd_gated ulong 8 WX_OMRC_LEN do_exec
-  grants5 = get wx_grants 0
-  if or ne r5 WX_RC_MUTANT ne grants5 ulong 1
-    ret ulong 15
-  end
-
-  note 6. Non-zero sorry_count = 1 (seal re-hashed) -> REFUSED BEFORE wxseal/mprotect (rc=63)
-  wx_load_fixture ulong 0
-  put wx_omrc 240 uchar 1
-  wx_sha_omrc_seal
-  for i ulong 32 bound 32
-    put wx_omrc add ulong 416 i get sh_dig i
-  end
-  r6 = wx_load_memfd_gated ulong 8 WX_OMRC_LEN do_exec
-  grants6 = get wx_grants 0
-  if or ne r6 WX_RC_MUTANT ne grants6 ulong 1
-    ret ulong 16
-  end
-
-  ret ulong 0
+  ret status
 end

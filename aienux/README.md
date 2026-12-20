@@ -1,6 +1,6 @@
 # aienux: the OS layer of Sovereign Intelligence (SI)
 
-Aienux is the operating system layer of Sovereign Intelligence (SI). The [unit ledger](units.tsv) gives the ordered Omega sources for each build. [Import notes](import/step2-om/README.md) document provenance and the outstanding SI2 compiler dependency.
+Aienux is the operating system layer of Sovereign Intelligence (SI). The [unit ledger](units.tsv) gives the ordered Omega sources for each build. [Import notes](import/step2-om/README.md) document provenance. The [SI2 runtime](si2/README.md) uses the local omgc build.
 
 The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/aienux`, `rad:z2Q6ob2gL6Qo5oUMpyehukayVF7mN`) one piece at a time. **Only pure Omega moves in**: C, assembly, Rust, Python, shell and other files are rewritten in Omega first, or stay in Aienux and are listed in `aienux/NOT-YET-OMEGA.tsv`.
 
@@ -11,7 +11,7 @@ The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/a
 | [`aienux/gsp/l554/`](gsp/l554/README.md) | RV64 memory and channel manager, interactive console, queued service and Aienux message loopback for offline simulation. |
 | `aienux/gpu/` | Aienux GPU policy, 16 AArch64 function units, instruction checker, host test and separate M16 hardware program. |
 | `aienux/helix/` | Linux and AArch64 EFI Helix programs. |
-| `aienux/si2/` | OMRC01 receipt checks and SI2 runtime source. The executable-memory test requires compiler support for `wxseal` and `wxcall`. |
+| `aienux/si2/` | OMRC01 receipts, signed page authorization and AArch64 Linux runtime checks. |
 | `aienux/net/tcp/` | Native TCP/IPv4/ARP/Ethernet stack (`tcp.om`, `tcpd.om`, `link.om`, `peer.om`, `corpus.om`). |
 | `aienux/net/rtl8127/` | Native RTL8127 Ethernet driver (`rtl8127-omega`, `f53059a181a2`). |
 | `aienux/supervisor/` | Native OS service supervisor replacing systemd (`spark-supervisor`, `60c0c046b629`). |
@@ -54,19 +54,11 @@ The [L554 build](gsp/l554/README.md) also compiles the same ledger sources
 with [omgc](../gpu/tile/OMGC.md) for the Omega interpreter, QEMU virt and
 Omega Immortal RTL. These executables do not use the SI2 memory gate.
 
-The SI2 `wxseal` and `wxcall` calls are AArch64 Linux host operations.
-The [guard](si2/omrc01_wx_gate.om) intends to make a writable page
-read-only and executable before calling it. The current compiler has
-neither operation. The signed test fixture in [the verifier](si2/omrc01_verify.om)
-is identified as `rsi_breaker_core.omrc`. The verifier never compares
-the staged instruction bytes with an authorized code digest. A successful
-receipt check alone cannot authorize the staged program.
-
-A host implementation needs a receipt binding the target, code digest,
-length and permitted entry, followed by per-handle enforcement of the
-writable-to-executable transition. Refuse writable aliases, failed
-mapping checks, calls before sealing and stale handles. Keep the existing
-guard closed until those properties have independent Linux tests.
+The [SI2 gate](si2/README.md) checks a receipt and a separately signed
+authorization for the exact AArch64 page. `make -f gpu/tile/omgc.mk check-si2`
+builds the runtime and checks trust separation. `check-si2-guest` also
+tests Linux page permissions, calls, rejected inputs and stale handles
+in a diskless VM. It requires a local ARM64 kernel.
 
 ## Ledger compiler
 

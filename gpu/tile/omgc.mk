@@ -24,6 +24,7 @@ omgc: $(OUT_DIR)/omgc
 CORE := seed/omc/omc.om
 COMPOSE := $(OUT_DIR)/omgc-compose
 DRIVER := $(T)/omgc_host.om
+WX := $(T)/omgc_wx.om
 RV64 := seed/rv64/rv64_lib.om $(T)/omgc_rv64_front.om $(T)/omgc_rv64.om
 RULES := $(T)/omgc.mk
 
@@ -41,12 +42,12 @@ $(OUT_DIR)/omgboot.om: $(T)/omgboot.om $(CORE) $(DRIVER) $(COMPOSE) $(RULES)
 	$(COMPOSE) --manifest $@.units --out $@.tmp
 	mv $@.tmp $@
 
-$(OUT_DIR)/omgc.om: $(T)/omgc.om $(CORE) $(DRIVER) $(RV64) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $(LIB) $(CHIPS) $(COMPOSE) $(RULES)
+$(OUT_DIR)/omgc.om: $(T)/omgc.om $(CORE) $(DRIVER) $(WX) $(RV64) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $(LIB) $(CHIPS) $(COMPOSE) $(RULES)
 	@row=$$(grep '^sm121[[:space:]]' $(CHIPS)) && printf 'text og_chip "%s"\n' "$$row" > $@.chip
 	printf 'omgc-core %s\n' $(CORE) > $@.units
 	printf 'raw %s\n' $@.chip >> $@.units
 	printf 'tile-unit %s\n' $(LIB) >> $@.units
-	printf 'raw %s\n' $(DRIVER) $(RV64) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $< >> $@.units
+	printf 'raw %s\n' $(DRIVER) $(WX) $(RV64) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $< >> $@.units
 	$(COMPOSE) --manifest $@.units --out $@.tmp
 	mv $@.tmp $@
 
@@ -413,3 +414,5 @@ check-l554-proof: $(L5)/manager.elf $(L5)/sim.host
 	  $(L5)/sim.host $(L5)/manager.elf --replay </dev/null; \
 	  rc=0; $(L5)/sim.host "$$p/wrap.elf" --replay </dev/null || rc=$$?; test $$rc = 35
 	@echo 'PASS L554 key separation over natural numbers, broken premise rejected, RV64 wrap mutant rejected'
+
+include $(T)/si2.mk

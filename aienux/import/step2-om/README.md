@@ -23,11 +23,10 @@ evidence. The GPU, Helix and SI2 directories contribute 23 files. Three
 
 Local edits bound Helix loops, handle read failures and oversized kcheck
 input, and separate receipt checks from executable-memory operations.
-For the full Linux SI2 source, concatenate `si2_runtime.om`, the three
-dependencies above in order, `omrc01_verify.om` and `omrc01_wx_gate.om`.
-The pinned compiler rejects the first `wxseal` with error 3. The separate
-`si2_receipt` test never executes the guarded payload. Keep that distinction
-when reporting results.
+At import time the pinned compiler rejected `wxseal` with error 3.
+The separate `si2_receipt` test still verifies only the historical receipt.
+The [current SI2 build](../../si2/README.md) uses omgc for the runtime
+and a second signed record for executable-page authorization.
 
 M16 retains AGPL-3.0-only and stays a separate compile-only program.
 No hardware action is part of the import.

@@ -65,6 +65,21 @@ and a line feed for AArch64 Linux. For Apple Silicon or x86-64 Linux, put
 output when packing. Native compilation returns the core's diagnostics and
 exit codes on source errors. Neither mode launches the compiled program.
 
+## Linux AArch64 executable pages
+
+The [native backend](omgc_wx.om) provides two OM-2 program words.
+`wxseal h bytes` checks a private anonymous 4 KiB RW handle, drops
+write permission, validates the fixed ADD and RET leaf with zero padding,
+then enables RX. It returns long zero. `wxcall h x y z` invokes the
+sealed entry with three unsigned 64-bit arguments and returns X0.
+The current leaf adds x and y modulo 2^64. Other targets reject these
+words. Invalid handle state, wrong bytes or a failed protection change
+trap with exit 103. These operations confer no signing authority.
+
+See [SI2](../../aienux/si2/README.md) for the authenticated consumer,
+the Linux guest test and limitations. The ordinary `omc-core` build and
+the installed compiler do not acquire these operations.
+
 ## RV64 programs
 
 These modes read an assembled Omega source file directly, or stdin when
