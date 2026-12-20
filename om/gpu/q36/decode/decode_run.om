@@ -2,7 +2,7 @@ note SPDX-License-Identifier: AGPL-3.0-only
 note 100% Pure Seeded-Omega Zero-CUDA Real-Weight End-to-End Qwen 3.6 35B-A3B FP8 Decoder (q36-decode).
 note ZERO libcuda.so.1, ZERO libc, ZERO Python, ZERO C, ZERO Rust.
 note Loads ALL 40 real layers (layers-0..39.safetensors, ~33.6 GB) + outside.safetensors (lm_head, embed, norm)
-note directly into GB10 UVM, quantizes lm_head on-GPU to W4 block-32 (1.26 ms two-pass exact),
+note directly into GB10 UVM, keeps W4 for short drafts and ranks the full vocabulary in BF16,
 note runs real 40-layer GDN + Full-Attn + 256E top-8 MoE + Arboris prefill & greedy decode on GB10 silicon!
 note Compose after:
 note   gpu/nvidia/native/nvrm/context.om
@@ -63,6 +63,7 @@ const QDI_POS ulong 19
 const QDI_OUT_TOK ulong 20
 const QDI_TRACE ulong 21
 const QDI_ROPE ulong 22
+note Legacy slot 23 holds the full BF16 projection for final heads and W4 for short drafts.
 const QDI_LOGW4 ulong 23
 const QDI_LOGBF ulong 24
 const QDI_CIDS ulong 25
@@ -258,17 +259,17 @@ text qdBanner "=== QWEN 3.6 35B-A3B FP8 100% PURE SEEDED-OMEGA REAL-WEIGHT DECOD
 text qdUsage "usage: q36-decode /path/to/qwen3.6-35b-a3b-fp8 [num_gen_tokens]\n"
 text qdErr "FAIL: stage="
 text qdMsgLoad "Loading real checkpoint (~34.7 GB: outside + 40 layers) into GB10 UVM...\n"
-text qdMsgLoaded "Loaded all 40 real layers + quantized W4 lm_head in ms="
+text qdMsgLoaded "Loaded all 40 real layers + BF16 lm_head in ms="
 text qdMsgPrefill "Prefilling prompt tokens (len="
-text qdMsgParOk ") -> W4 Two-Pass Exact lm_head PARITY=EXACT vs Full BF16 (tok="
-text qdMsgParBad ") -> W4 Two-Pass Exact lm_head PARITY=MISMATCH (bf16="
+text qdMsgParOk ") -> BF16 ranked lm_head PARITY=EXACT vs Full BF16 (tok="
+text qdMsgParBad ") -> BF16 ranked lm_head PARITY=MISMATCH (bf16="
 text qdMsgGen "Generated token IDs: "
 text qdMsgSummary "\nREAL_Q36_35B_ZERO_CUDA_DECODE: gen_tokens="
 text qdMsgAvgMs " avg_us_per_tok="
 text qdMsgTps " tok_s_x100="
 text qdMsgArb " arboris_real_hit_pct="
 text qdMsgSp " "
-text qdMsgEq " w4="
+text qdMsgEq " selected="
 text qdMsgRp ")\n"
 text qdMsgNl "\n"
 global qdRefOut ulong 64
@@ -2221,7 +2222,7 @@ end
 if ne qdCheckedCandidate expected
 ret false
 end
-if ge qdDistribution qdLogW4 QD_VOCAB
+if ne qdDistribution qdLogW4 expected
 ret false
 end
 bfId = qdDistribution qdLogBf
@@ -2646,26 +2647,29 @@ end
 ret qdEmitFaTailAndMoe L
 end
 
-fn qdEmitFinalHead to bool
-qdPtr get qdLmW4Va 0
-qdPtr add get qdLmW4Va 0 254279680
-qdPtr qdW QDI_XN
-qdPtr qdW QDI_LOGW4
-qdArg uint QD_VOCAB
-if not qdPktEmitGy 3 7760 1 256
+note Score every row before narrowing. A W4 shortlist can omit the BF16 winner.
+note Kernel 24 ranks one row per warp. Strict verification independently uses
+note kernel 0 and a separate buffer. Kernel 4 rescores the partition candidates.
+fn qdEmitRankedHead xn ulong scores ulong ids ulong logits ulong to bool
+lm = mapaddr get qdLmBf16 0
+if not qdEmitBf161R xn lm scores uint QD_VOCAB
 ret false
 end
-qdPtr qdW QDI_LOGW4
-qdPtr qdW QDI_CIDS
+qdPtr scores
+qdPtr ids
 if not qdPktEmitGy 7 64 1 256
 ret false
 end
-qdPtr mapaddr get qdLmBf16 0
-qdPtr qdW QDI_XN
-qdPtr qdW QDI_CIDS
-qdPtr qdW QDI_CLOG
+qdPtr lm
+qdPtr xn
+qdPtr ids
+qdPtr logits
 qdArg 128
 ret qdPktEmitGy 4 128 1 32
+end
+
+fn qdEmitFinalHead to bool
+ret qdEmitRankedHead qdW QDI_XN qdW QDI_LOGW4 qdW QDI_CIDS qdW QDI_CLOG
 end
 
 fn qdEmitAll40Layers to bool
@@ -2698,7 +2702,7 @@ ret qdPktEmitGy 25 1 1 128
 end
 
 fn qdRecordAllPackets to bool
-note Slot 0: ALL 40 REAL LAYERS + FINAL NORM + W4 TWO-PASS EXACT LM_HEAD IN ONE SINGLE GPFIFO SUBMIT!!
+note Slot 0: ALL 40 REAL LAYERS + FINAL NORM + BF16 LM_HEAD IN ONE SINGLE GPFIFO SUBMIT!!
 qdPktStartAt qdO QDI_PKT
 if not qdEmitAll40Layers
 ret false

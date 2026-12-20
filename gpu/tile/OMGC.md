@@ -110,7 +110,7 @@ NVIDIA kernel driver on GB10.
 | Profile | Input | Executable |
 | --- | --- | --- |
 | `ollm` | Omega LLM CK01, byte vocabulary 256, context and width 16, 2 heads, FFN 32, batch 1, 1 to 8 blocks | CPU, embedded F64 parameters, greedy byte sampling |
-| `q36` | Qwen3.6-35B-A3B FP8, native split checkpoint | GB10, FP8 layer weights and the native two-pass output head |
+| `q36` | Qwen3.6-35B-A3B FP8, native split checkpoint | GB10, FP8 layer weights and the full BF16 output head |
 | `q36-w4` | Same FP8 files | GB10, W4 packing at load time |
 
 ### Build and inspect
@@ -167,7 +167,10 @@ newlines. For parity use the default prompt on both sides and pass
 One process handles one turn with 1 to 512 prompt tokens and 1 to 64
 generated tokens. The default generation count is 24. Token IDs include
 the whole fixed-length run. Display text stops at the first turn or text
-terminator. The BF16 comparison covers the first output head decision.
+terminator. Both profiles score every vocabulary row in BF16 before partition
+selection and BF16 rescoring. The standard CLI checks the first decision
+against a second full BF16 projection with a different kernel. A mismatch
+stops generation. W4 layer packing does not change final-head precision.
 
 ### CPU example and regression tests
 
