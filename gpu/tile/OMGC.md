@@ -53,4 +53,4 @@ rejects altered graphs even after their checksums are recomputed, and
 checks wrong kinds, duplicate sections, wrong codecs and digest corruption.
 It compares the sample SASS to a fixed SHA-256 digest and both forms of
 the HXP1 manifest to unified `omc`. These checks cover host compilation.
-Physical GPU execution and numerical correctness require separate tests.
+Physical GPU execution and numerical checks are `NOT_RUN` by this target.
