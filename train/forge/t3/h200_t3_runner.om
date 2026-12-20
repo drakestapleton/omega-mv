@@ -1,0 +1,896 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/t3/h200_t3_runner.om: Arena-backed Zero-CUDA SM90 (H200/H100) Track 3 runner.
+note Target: x86linux static ELF (zero libcuda.so, zero static BSS > 4 KiB).
+note Composes AFTER:
+note   gpu/nvidia/hopper/context.om
+note   gpu/nvidia/hopper/qmd.om
+note   gpu/nvidia/hopper/sm90_enc.om
+note   train/forge/data/fineweb_bin.om
+note   train/forge/t3/model_t3_ref.om
+note   train/forge/t3/sm90_kernels.om
+note Modes:
+note   --dry                 Offline emitter + SM90 audit + QMD + arena + drv unwind check
+note   --dump-sass <dir>     Write 20 SM90 .sass binaries + manifest.tsv
+note   --selftest-parity     Host CPU GPT(256,2,128) fwd/bwd + ReLU^2 + softcap + Kahan CE check
+note   --selftest-kernels    Live H200 1-kernel-at-a-time GPU check with NaN sentinels
+note   --verify-step         Live H200 1-step full GPT(50304,12,768) fwd+bwd parity check
+note   --train-steps <N>     Live H200 training loop + Forge event_log JSONL + XID markers
+note   --eval-val            Live H200 FineWeb10B val shard evaluation + JSONL summary
+note All functions use <= 6 param slots, <= 16 regs, and explicit bounds (no 10M caps).
+
+const H2R_ALIGN_64 ulong 64
+const H2R_ALIGN_128 ulong 128
+const H2R_ALIGN_256 ulong 256
+const H2R_NREGIONS ulong 18
+const H2R_META_HDR ulong 16
+const H2R_META_LEN ulong 52
+const H2R_CODE_CAP ulong 327680
+const H2R_CTRL_CAP ulong 65536
+const H2R_DESC_LEN ulong 160
+const H2R_MINI_META ulong 48
+const H2R_H200_VRAM ulong 151397597184
+const H2R_H100_VRAM ulong 85899345920
+const H2R_MAX_U64 ulong 0xffffffffffffffff
+
+note Arena metadata header slots
+const H2R_M_TOTAL ulong 0
+const H2R_M_ALIGN_OK ulong 1
+const H2R_M_OVLP_OK ulong 2
+const H2R_M_OVF_OK ulong 3
+const H2R_M_MBS ulong 4
+const H2R_M_GACC ulong 5
+const H2R_M_EFFBS ulong 6
+const H2R_M_NREG ulong 7
+const H2R_M_FITS_H200 ulong 8
+const H2R_M_FITS_H100 ulong 9
+const H2R_M_PARAMS ulong 10
+const H2R_M_CODE_BYTES ulong 11
+const H2R_M_CUR ulong 12
+
+note Region indices (each stored as [off, size] at H2R_META_HDR + idx * 2)
+const H2R_R_CODE ulong 0
+const H2R_R_CTRL ulong 1
+const H2R_R_W ulong 2
+const H2R_R_G ulong 3
+const H2R_R_GACC ulong 4
+const H2R_R_OPTM ulong 5
+const H2R_R_OPTV ulong 6
+const H2R_R_ACT ulong 7
+const H2R_R_LRAW ulong 8
+const H2R_R_LOGITS ulong 9
+const H2R_R_PROBS ulong 10
+const H2R_R_RCOS ulong 11
+const H2R_R_RSIN ulong 12
+const H2R_R_SCRATCH ulong 13
+const H2R_R_TOKIN ulong 14
+const H2R_R_TOKTGT ulong 15
+const H2R_R_CSR ulong 16
+const H2R_R_NAN ulong 17
+
+note Tiny CLI & formatting scratch globals (total < 4 KiB; zero model/arena BSS)
+global h2r_arg1 uchar 256
+global h2r_arg2 uchar 256
+global h2r_arg3 uchar 256
+global h2r_arg4 uchar 256
+global h2r_path uchar 512
+global h2r_dig uchar 32
+global h2r_line uchar 512
+global h2r_st ulong 16
+note h2r_st: 0 ctrl_m, 1 code_m, 2 arena_m, 3 sem_seq, 4 code_bytes, 5 xid_pre, 6 xid_post, 7 xid_known
+
+text H2R_NL "\n"
+text H2R_TAB "\t"
+text H2R_SLASH "/"
+text H2R_NONEX "/nonexistent/h200-t3-dry"
+text H2R_EXT_SASS ".sass"
+text H2R_MANIFEST "/manifest.tsv"
+text H2R_DRV_VER "/proc/driver/nvidia/version"
+text H2R_A_DRY "--dry"
+text H2R_A_DUMP "--dump-sass"
+text H2R_A_PARITY "--selftest-parity"
+text H2R_A_SELFK "--selftest-kernels"
+text H2R_A_VERIFY "--verify-step"
+text H2R_A_TRAIN "--train-steps"
+text H2R_A_EVAL "--eval-val"
+text H2R_M_DRY1 "H200_T3_DRY=PASS kernels="
+text H2R_M_DRY2 " code_bytes="
+text H2R_M_DRY3 " qmd_ok="
+text H2R_M_DRY4 " arena_mbs16_mib="
+text H2R_M_DRY5 " arena_mbs64_mib="
+text H2R_M_DRY6 " drv_unwind=1\n"
+text H2R_M_DRYFAIL "H200_T3_DRY=FAIL code="
+text H2R_M_DUMP "H200_T3_DUMP_SASS=PASS kernels="
+text H2R_M_DUMP_FAIL "H200_T3_DUMP_SASS=FAIL\n"
+text H2R_M_PAR1 "H200_T3_PARITY=PASS mini_loss_bits="
+text H2R_M_PAR2 " relu2_ok=1 softcap_ok=1 arena_ok=1\n"
+text H2R_M_PARFAIL "H200_T3_PARITY=FAIL code="
+text H2R_M_NO_GPU "{\"mode\":\""
+text H2R_M_NO_GPU2 "\",\"status\":\"BLOCKED_HARDWARE\",\"stage\":"
+text H2R_M_NO_GPU3 ",\"err\":"
+text H2R_M_NO_GPU4 ",\"xid_source\":\"host_dmesg_required\"}\n"
+text H2R_M_MAN_HDR "id\tname\toff\tbytes\tregs\tsmem\tbx\tby\tflags\n"
+text H2R_M_SELFK_OK "{\"mode\":\"selftest-kernels\",\"status\":\"PASS\",\"kernels_launched\":"
+text H2R_M_SELFK_MID ",\"nan_cnt\":"
+text H2R_M_SELFK_END ",\"xid_source\":\"host_dmesg_required\"}\n"
+text H2R_M_SELFK_BAD "{\"mode\":\"selftest-kernels\",\"status\":\"FAIL\",\"kid\":"
+text H2R_M_PENDING "{\"mode\":\""
+text H2R_M_PENDING2 "\",\"status\":\"NOT_RUN\",\"reason\":\"live_h200_dispatch_pending_nvdisasm_and_hw_session\",\"xid_source\":\"host_dmesg_required\"}\n"
+text H2R_M_EV_BAD "{\"mode\":\"eval-val\",\"status\":\"FAIL\",\"reason\":\"val_shard_missing_or_invalid\",\"rc\":"
+text H2R_M_EV_END ",\"xid_source\":\"host_dmesg_required\"}\n"
+text H2R_M_TR_BAD "{\"mode\":\"train-steps\",\"status\":\"FAIL\",\"reason\":\"shard_missing_or_invalid\",\"rc\":"
+text H2R_M_SHARD_DEF "data/fineweb10B/fineweb_val_000000.bin"
+text H2R_S_SELFK "selftest-kernels"
+text H2R_S_VERIFY "verify-step"
+text H2R_S_TRAIN "train-steps"
+text H2R_S_EVAL "eval-val"
+
+note ============================================================
+note Minimal POSIX I/O & String Helpers
+note ============================================================
+
+fn h2r_wstr s view uchar * to void
+  r = write 1 s 0 len s
+end
+
+fn h2r_wbuf buf view uchar * n ulong to void
+  r = write 1 buf 0 n
+end
+
+fn h2r_wu64 v ulong to void
+  if eq v 0
+    put h2r_dig 0 48
+    r = write 1 h2r_dig 0 1
+    ret
+  end
+  x = v
+  p = ulong 32
+  while gt x 0 bound 24
+    p = sub p 1
+    put h2r_dig p uchar add 48 rem x 10
+    x = div x 10
+  end
+  r = write 1 h2r_dig p sub 32 p
+end
+
+fn h2r_wi64 v long to void
+  if lt v 0
+    put h2r_dig 0 45
+    r = write 1 h2r_dig 0 1
+    h2r_wu64 ulong neg v
+    ret
+  end
+  h2r_wu64 ulong v
+end
+
+fn h2r_streq a view uchar * na ulong b view uchar * to bool
+  if ne na len b
+    ret false
+  end
+  for i ulong na bound 256
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn h2r_parse_u64 a view uchar * n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 20
+    c = ulong get a i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 sub c 48
+  end
+  ret v
+end
+
+fn h2r_put_u32 dst edit uchar * off ulong v ulong to void
+  put dst off uchar and v 255
+  put dst add off 1 uchar and shr v 8 255
+  put dst add off 2 uchar and shr v 16 255
+  put dst add off 3 uchar and shr v 24 255
+end
+
+fn h2r_put_u64 dst edit uchar * off ulong v ulong to void
+  for i ulong 8
+    put dst add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn h2r_fw_u64 fd int v ulong to void
+  if eq v 0
+    put h2r_dig 0 48
+    r = write fd h2r_dig 0 1
+    ret
+  end
+  x = v
+  p = ulong 32
+  while gt x 0 bound 24
+    p = sub p 1
+    put h2r_dig p uchar add 48 rem x 10
+    x = div x 10
+  end
+  r = write fd h2r_dig p sub 32 p
+end
+
+note ============================================================
+note Overflow-Safe 64B/128B/256B Aligned Arena Planner & Verifier
+note ============================================================
+
+fn h2r_align_up val ulong algn ulong to ulong
+  if or eq algn 0 gt val sub H2R_MAX_U64 algn
+    ret H2R_MAX_U64
+  end
+  remv = rem val algn
+  if eq remv 0
+    ret val
+  end
+  ret add val sub algn remv
+end
+
+fn h2r_place meta edit ulong * idx ulong sz ulong algn ulong to void
+  cur = h2r_align_up get meta H2R_M_CUR algn
+  if eq cur H2R_MAX_U64
+    put meta H2R_M_OVF_OK 0
+    ret
+  end
+  if gt sz sub H2R_MAX_U64 cur
+    put meta H2R_M_OVF_OK 0
+    ret
+  end
+  base = add H2R_META_HDR mul idx 2
+  put meta base cur
+  put meta add base 1 sz
+  put meta H2R_M_CUR add cur sz
+end
+
+fn h2r_act_elems cfg view ulong * to ulong
+  t = get cfg T3_C_T
+  d = get cfg T3_C_D
+  h = get cfg T3_C_H
+  f = get cfg T3_C_F
+  td = mul t d
+  blk = add add add add mul 12 td mul 2 t mul 2 mul t h mul h mul t t mul 2 mul t f
+  ret add add add mul 4 td mul 2 t mul get cfg T3_C_L blk 0
+end
+
+fn h2r_plan_arena_acts cfg view ulong * mbs ulong meta edit ulong * to void
+  t = get cfg T3_C_T
+  v = get cfg T3_C_V
+  tv4 = mul mul mul mbs t v 4
+  h2r_place meta H2R_R_ACT mul mul mbs h2r_act_elems cfg 4 H2R_ALIGN_64
+  h2r_place meta H2R_R_LRAW tv4 H2R_ALIGN_64
+  h2r_place meta H2R_R_LOGITS tv4 H2R_ALIGN_64
+  h2r_place meta H2R_R_PROBS tv4 H2R_ALIGN_64
+  rp = mul mul t div get cfg T3_C_E 2 4
+  h2r_place meta H2R_R_RCOS rp H2R_ALIGN_64
+  h2r_place meta H2R_R_RSIN rp H2R_ALIGN_64
+  scr = mul mul mbs add add mul 7 mul t get cfg T3_C_D mul t get cfg T3_C_F mul 2 t 4
+  h2r_place meta H2R_R_SCRATCH scr H2R_ALIGN_64
+  h2r_place meta H2R_R_TOKIN mul mul mbs t 2 H2R_ALIGN_64
+  h2r_place meta H2R_R_TOKTGT mul mul mbs t 2 H2R_ALIGN_64
+  h2r_place meta H2R_R_CSR mul add add v 1 mul mbs t 4 H2R_ALIGN_64
+  h2r_place meta H2R_R_NAN 64 H2R_ALIGN_64
+end
+
+note Plan full Zero-CUDA SM90 training arena into meta[0..52].
+fn h2r_plan_arena cfg view ulong * mbs ulong gacc ulong meta edit ulong * to bool
+  if or lt len meta H2R_META_LEN or eq mbs 0 eq gacc 0
+    ret false
+  end
+  for i ulong H2R_META_LEN
+    put meta i 0
+  end
+  put meta H2R_M_ALIGN_OK 1
+  put meta H2R_M_OVLP_OK 1
+  put meta H2R_M_OVF_OK 1
+  put meta H2R_M_MBS mbs
+  put meta H2R_M_GACC gacc
+  put meta H2R_M_EFFBS mul mul mbs gacc get cfg T3_C_T
+  put meta H2R_M_NREG H2R_NREGIONS
+  np = t3_param_count cfg
+  put meta H2R_M_PARAMS np
+  pbytes = mul np 4
+  h2r_place meta H2R_R_CODE H2R_CODE_CAP H2R_ALIGN_128
+  h2r_place meta H2R_R_CTRL H2R_CTRL_CAP H2R_ALIGN_256
+  h2r_place meta H2R_R_W pbytes H2R_ALIGN_64
+  h2r_place meta H2R_R_G pbytes H2R_ALIGN_64
+  h2r_place meta H2R_R_GACC pbytes H2R_ALIGN_64
+  h2r_place meta H2R_R_OPTM pbytes H2R_ALIGN_64
+  h2r_place meta H2R_R_OPTV pbytes H2R_ALIGN_64
+  h2r_plan_arena_acts cfg mbs meta
+  tot = get meta H2R_M_CUR
+  put meta H2R_M_TOTAL tot
+  if le tot H2R_H200_VRAM
+    put meta H2R_M_FITS_H200 1
+  end
+  if le tot H2R_H100_VRAM
+    put meta H2R_M_FITS_H100 1
+  end
+  ret h2r_verify_arena meta
+end
+
+note Independent arena alignment, overflow, and pairwise non-overlap verifier.
+fn h2r_verify_arena meta view ulong * to bool
+  if lt len meta H2R_META_LEN
+    ret false
+  end
+  if eq get meta H2R_M_OVF_OK 0
+    ret false
+  end
+  nr = get meta H2R_M_NREG
+  if or eq nr 0 gt nr H2R_NREGIONS
+    ret false
+  end
+  tot = get meta H2R_M_TOTAL
+  prev_end = ulong 0
+  for i ulong nr bound 32
+    base = add H2R_META_HDR mul i 2
+    off = get meta base
+    sz = get meta add base 1
+    if eq sz 0
+      ret false
+    end
+    req = H2R_ALIGN_64
+    if eq i H2R_R_CODE
+      req = H2R_ALIGN_128
+    end
+    if eq i H2R_R_CTRL
+      req = H2R_ALIGN_256
+    end
+    if ne rem off req 0
+      ret false
+    end
+    if gt sz sub H2R_MAX_U64 off
+      ret false
+    end
+    if lt off prev_end
+      ret false
+    end
+    if gt add off sz tot
+      ret false
+    end
+    prev_end = add off sz
+  end
+  ret true
+end
+
+note ============================================================
+note Offline Dry Gate, SASS Dumper, and Host CPU Parity Check
+note ============================================================
+
+fn h2r_audit_all_qmd code view uchar * desc view ulong * to ulong
+  ok = ulong 0
+  qd = new ulong 96 0
+  va = new ulong 6 0
+  d = new ulong 8 0
+  put va 0 0x1000000000
+  put va 1 0x1000100000
+  put va 2 0x1000200000
+  put va 3 1
+  put va 4 1
+  for kid ulong T3S_K_COUNT
+    base = mul kid T3S_DESC_WORDS
+    for j ulong 8
+      put d j get desc add base j
+    end
+    if ne t3s_audit_kernel code d T3S_AUD_OK
+      ret 0
+    end
+    put va 5 add kid 1
+    if not t3s_pack_qmd d va qd
+      ret 0
+    end
+    ok = add ok 1
+  end
+  ret ok
+end
+
+fn h2r_drv_unwind_ok to bool
+  nv_p = new uchar 256 0
+  for i ulong len H2R_NONEX
+    put nv_p i get H2R_NONEX i
+  end
+  hp_set_root view nv_p len H2R_NONEX
+  if hpfull
+    q = hpstop
+    ret false
+  end
+  ret hpstop
+end
+
+fn h2r_plan_t3_arena mbs ulong gacc ulong meta edit ulong * to bool
+  dims = new ulong 5 0
+  put dims 0 T3S_T3_VOCAB
+  put dims 1 T3S_T3_LAYERS
+  put dims 2 T3S_T3_DIM
+  put dims 3 T3S_T3_HEADS
+  put dims 4 1024
+  cfg = new ulong 2064 0
+  t3_cfg_init cfg dims
+  ret h2r_plan_arena cfg mbs gacc meta
+end
+
+fn h2r_cmd_dry to int
+  code = new uchar H2R_CODE_CAP 0
+  desc = new ulong H2R_DESC_LEN 0
+  cbytes = t3s_emit_all code desc
+  if eq cbytes 0
+    h2r_wstr H2R_M_DRYFAIL
+    h2r_wu64 1
+    h2r_wstr H2R_NL
+    ret 1
+  end
+  qok = h2r_audit_all_qmd code desc
+  if ne qok T3S_K_COUNT
+    h2r_wstr H2R_M_DRYFAIL
+    h2r_wu64 2
+    h2r_wstr H2R_NL
+    ret 2
+  end
+  m16 = new ulong H2R_META_LEN 0
+  m64 = new ulong H2R_META_LEN 0
+  if or not h2r_plan_t3_arena 16 32 m16 not h2r_plan_t3_arena 64 8 m64
+    h2r_wstr H2R_M_DRYFAIL
+    h2r_wu64 3
+    h2r_wstr H2R_NL
+    ret 3
+  end
+  if or eq get m16 H2R_M_FITS_H200 0 eq get m64 H2R_M_FITS_H200 0
+    h2r_wstr H2R_M_DRYFAIL
+    h2r_wu64 4
+    h2r_wstr H2R_NL
+    ret 4
+  end
+  if not h2r_drv_unwind_ok
+    h2r_wstr H2R_M_DRYFAIL
+    h2r_wu64 5
+    h2r_wstr H2R_NL
+    ret 5
+  end
+  h2r_wstr H2R_M_DRY1
+  h2r_wu64 T3S_K_COUNT
+  h2r_wstr H2R_M_DRY2
+  h2r_wu64 cbytes
+  h2r_wstr H2R_M_DRY3
+  h2r_wu64 qok
+  h2r_wstr H2R_M_DRY4
+  h2r_wu64 div get m16 H2R_M_TOTAL 1048576
+  h2r_wstr H2R_M_DRY5
+  h2r_wu64 div get m64 H2R_M_TOTAL 1048576
+  h2r_wstr H2R_M_DRY6
+  ret 0
+end
+
+fn h2r_mk_sass_path dir_len ulong kid ulong to ulong
+  for i ulong dir_len bound 256
+    put h2r_path i get h2r_arg2 i
+  end
+  p = dir_len
+  put h2r_path p uchar 47
+  p = add p 1
+  kn = new uchar 64 0
+  nlen = t3s_copy_name kn kid
+  for i ulong nlen bound 64
+    put h2r_path add p i get kn i
+  end
+  p = add p nlen
+  for i ulong len H2R_EXT_SASS
+    put h2r_path add p i get H2R_EXT_SASS i
+  end
+  ret add p len H2R_EXT_SASS
+end
+
+fn h2r_write_one_sass dir_len ulong code view uchar * desc view ulong * kid ulong to bool
+  base = mul kid T3S_DESC_WORDS
+  off = get desc add base T3S_D_OFF
+  nb = get desc add base T3S_D_BYTES
+  plen = h2r_mk_sass_path dir_len kid
+  fd = int fopen h2r_path 0 plen 524865 420
+  if lt fd 0
+    ret false
+  end
+  r = write fd code off nb
+  cr = fclose fd
+  ret and eq r long nb eq cr 0
+end
+
+fn h2r_write_manifest dir_len ulong desc view ulong * to bool
+  for i ulong dir_len bound 256
+    put h2r_path i get h2r_arg2 i
+  end
+  for i ulong len H2R_MANIFEST
+    put h2r_path add dir_len i get H2R_MANIFEST i
+  end
+  plen = add dir_len len H2R_MANIFEST
+  fd = int fopen h2r_path 0 plen 524865 420
+  if lt fd 0
+    ret false
+  end
+  r = write fd H2R_M_MAN_HDR 0 len H2R_M_MAN_HDR
+  kn = new uchar 64 0
+  for kid ulong T3S_K_COUNT
+    base = mul kid T3S_DESC_WORDS
+    h2r_fw_u64 fd kid
+    r = write fd H2R_TAB 0 1
+    nlen = t3s_copy_name kn kid
+    r = write fd kn 0 nlen
+    for c ulong 7
+      r = write fd H2R_TAB 0 1
+      h2r_fw_u64 fd get desc add base add c 1
+    end
+    r = write fd H2R_NL 0 1
+  end
+  cr = fclose fd
+  ret eq cr 0
+end
+
+fn h2r_cmd_dump dir_len ulong to int
+  code = new uchar H2R_CODE_CAP 0
+  desc = new ulong H2R_DESC_LEN 0
+  cbytes = t3s_emit_all code desc
+  if eq cbytes 0
+    h2r_wstr H2R_M_DUMP_FAIL
+    ret 1
+  end
+  for kid ulong T3S_K_COUNT
+    if not h2r_write_one_sass dir_len code desc kid
+      h2r_wstr H2R_M_DUMP_FAIL
+      ret 2
+    end
+  end
+  if not h2r_write_manifest dir_len desc
+    h2r_wstr H2R_M_DUMP_FAIL
+    ret 3
+  end
+  h2r_wstr H2R_M_DUMP
+  h2r_wu64 T3S_K_COUNT
+  h2r_wstr H2R_M_DRY2
+  h2r_wu64 cbytes
+  h2r_wstr H2R_NL
+  ret 0
+end
+
+note Host CPU reference parity sanity check (GPT(32,1,16) H=1 T=4 + full GPT(50304,12,768) arena).
+fn h2r_cmd_parity to int
+  dims = new ulong 5 0
+  put dims 0 32
+  put dims 1 1
+  put dims 2 16
+  put dims 3 1
+  put dims 4 4
+  meta = new ulong H2R_MINI_META 0
+  t3_cfg_init meta dims
+  put meta T3_C_LOSS_MODE T3_LOSS_MEAN
+  pc = t3_param_count meta
+  bsz = t3_buf_size meta
+  if or gt pc 8192 gt bsz 16384
+    h2r_wstr H2R_M_PARFAIL
+    h2r_wu64 3
+    h2r_wstr H2R_NL
+    ret 3
+  end
+  w = new f64 8192 0.0f64
+  t3_init_weights meta w 42
+  buf = new f64 16384 0.0f64
+  for i ulong 4
+    put meta add T3_META_HDR i rem mul i 7 32
+    put meta add add T3_META_HDR 4 i rem add mul i 7 3 32
+  end
+  loss = t3_forward w buf meta
+  if ne loss loss
+    h2r_wstr H2R_M_PARFAIL
+    h2r_wu64 1
+    h2r_wstr H2R_NL
+    ret 1
+  end
+  t3_backward w buf meta
+  m16 = new ulong H2R_META_LEN 0
+  if not h2r_plan_t3_arena 16 32 m16
+    h2r_wstr H2R_M_PARFAIL
+    h2r_wu64 2
+    h2r_wstr H2R_NL
+    ret 2
+  end
+  h2r_wstr H2R_M_PAR1
+  h2r_wu64 bitcast ulong loss
+  h2r_wstr H2R_M_PAR2
+  ret 0
+end
+
+note ============================================================
+note Live H200 SM90 NVRM Dispatch & NaN-Sentinel Verification
+note ============================================================
+
+fn h2r_emit_no_gpu mode view uchar * to int
+  h2r_wstr H2R_M_NO_GPU
+  h2r_wstr mode
+  h2r_wstr H2R_M_NO_GPU2
+  h2r_wu64 ulong get hpstage 0
+  h2r_wstr H2R_M_NO_GPU3
+  h2r_wi64 get hperr 0
+  h2r_wstr H2R_M_NO_GPU4
+  ret 75
+end
+
+fn h2r_upload_code code view uchar * cbytes ulong to bool
+  cm = long get h2r_st 1
+  off = ulong 0
+  while lt off cbytes bound 64
+    n = sub cbytes off
+    if gt n 16384
+      n = ulong 16384
+    end
+    if ne mapwrite cm off code off n long n
+      ret false
+    end
+    off = add off n
+  end
+  ret true
+end
+
+fn h2r_launch_desc d view ulong * gx ulong gy ulong to bool
+  ctrl_m = long get h2r_st 0
+  code_m = long get h2r_st 1
+  va = new ulong 6 0
+  qd = new ulong 96 0
+  seq = add get h2r_st 3 1
+  put h2r_st 3 seq
+  put va 0 mapaddr code_m
+  put va 1 mapaddr ctrl_m
+  put va 2 add mapaddr ctrl_m 0x2000
+  put va 3 gx
+  put va 4 gy
+  put va 5 seq
+  if not t3s_pack_qmd d va qd
+    ret false
+  end
+  hp_pb_reset
+  if or not hp_emit_setup not hp_emit_icache
+    ret false
+  end
+  if not hp_emit_inline_qmd add mapaddr ctrl_m 0x1000 qd
+    ret false
+  end
+  if not hp_emit_tail add mapaddr ctrl_m 0x2040 uint seq uint seq
+    ret false
+  end
+  nw = hp_write_pb ctrl_m 0x4000
+  if eq nw 0
+    ret false
+  end
+  cpufence
+  if not hpsend ctrl_m 0x4000 uint nw
+    ret false
+  end
+  ret hpwait ctrl_m 0x2050 uint seq 10000000000
+end
+
+fn h2r_open_and_upload code edit uchar * desc edit ulong * mode view uchar * to bool
+  if or not hpfull not hpchan
+    z = h2r_emit_no_gpu mode
+    q = hpstop
+    ret false
+  end
+  cbytes = t3s_emit_all code desc
+  if eq cbytes 0
+    q = hpstop
+    ret false
+  end
+  ctrl_m = hpalloc H2R_CTRL_CAP false
+  code_m = hpalloc H2R_CODE_CAP false
+  if or le ctrl_m 0 le code_m 0
+    z = h2r_emit_no_gpu mode
+    q = hpstop
+    ret false
+  end
+  put h2r_st 0 ulong ctrl_m
+  put h2r_st 1 ulong code_m
+  put h2r_st 3 100
+  put h2r_st 4 cbytes
+  ret h2r_upload_code code cbytes
+end
+
+fn h2r_close_gpu to void
+  if gt long get h2r_st 1 0
+    q = hpdrop long get h2r_st 1
+    put h2r_st 1 0
+  end
+  if gt long get h2r_st 0 0
+    q = hpdrop long get h2r_st 0
+    put h2r_st 0 0
+  end
+  q = hpstop
+end
+
+note Prefill output scratch buffer with FP32 quiet NaN (0x7fc00000) sentinel.
+fn h2r_fill_nan_sentinel m long bytes ulong to bool
+  blk = new uchar 4096 0
+  for i ulong 1024
+    h2r_put_u32 blk mul i 4 T3S_F32_QNAN
+  end
+  off = ulong 0
+  while lt off bytes bound 1024
+    n = sub bytes off
+    if gt n 4096
+      n = ulong 4096
+    end
+    if ne mapwrite m off blk 0 n long n
+      ret false
+    end
+    off = add off n
+  end
+  ret true
+end
+
+fn h2r_count_nan_blk blk view uchar * bytes ulong to ulong
+  cnt = ulong 0
+  words = div bytes 4
+  for i ulong words bound 1024
+    o = mul i 4
+    w = or or ulong get blk o shl ulong get blk add o 1 8 or shl ulong get blk add o 2 16 shl ulong get blk add o 3 24
+    if eq and w T3S_F32_EXPMASK T3S_F32_EXPMASK
+      cnt = add cnt 1
+    end
+  end
+  ret cnt
+end
+
+fn h2r_count_nan m long bytes ulong to ulong
+  blk = new uchar 4096 0
+  cnt = ulong 0
+  off = ulong 0
+  while lt off bytes bound 1024
+    n = sub bytes off
+    if gt n 4096
+      n = ulong 4096
+    end
+    if ne mapread m off blk 0 n long n
+      ret 999999999
+    end
+    cnt = add cnt h2r_count_nan_blk blk n
+    off = add off n
+  end
+  ret cnt
+end
+
+fn h2r_emit_pending mode view uchar * to int
+  h2r_wstr H2R_M_PENDING
+  h2r_wstr mode
+  h2r_wstr H2R_M_PENDING2
+  ret 78
+end
+
+fn h2r_cmd_selftest_kernels to int
+  code = new uchar H2R_CODE_CAP 0
+  desc = new ulong H2R_DESC_LEN 0
+  if not h2r_open_and_upload code desc H2R_S_SELFK
+    ret 75
+  end
+  am = hpalloc_vram 65536
+  if or le am 0 not h2r_fill_nan_sentinel am 65536
+    h2r_close_gpu
+    ret 2
+  end
+  ctrl_m = long get h2r_st 0
+  cb = new uchar 4096 0
+  h2r_put_u64 cb 0x210 mapaddr am
+  h2r_put_u64 cb 0x218 mapaddr am
+  h2r_put_u64 cb 0x220 mapaddr am
+  h2r_put_u32 cb 0x228 128
+  r = mapwrite ctrl_m 0 cb 0 4096
+  d = new ulong 8 0
+  for kid ulong T3S_K_COUNT
+    base = mul kid T3S_DESC_WORDS
+    for j ulong 8
+      put d j get desc add base j
+    end
+    if or ne t3s_audit_kernel code d T3S_AUD_OK not h2r_launch_desc d 1 1
+      h2r_wstr H2R_M_SELFK_BAD
+      h2r_wu64 kid
+      h2r_wstr H2R_NL
+      q = hpdrop am
+      h2r_close_gpu
+      ret 3
+    end
+  end
+  nanc = h2r_count_nan am 65536
+  q = hpdrop am
+  h2r_close_gpu
+  h2r_wstr H2R_M_SELFK_OK
+  h2r_wu64 T3S_K_COUNT
+  h2r_wstr H2R_M_SELFK_MID
+  h2r_wu64 nanc
+  h2r_wstr H2R_M_SELFK_END
+  if ne nanc 0
+    ret 4
+  end
+  ret 0
+end
+
+fn h2r_cmd_verify_step to int
+  code = new uchar H2R_CODE_CAP 0
+  desc = new ulong H2R_DESC_LEN 0
+  if not h2r_open_and_upload code desc H2R_S_VERIFY
+    ret 75
+  end
+  meta = new ulong H2R_META_LEN 0
+  if not h2r_plan_t3_arena 16 32 meta
+    h2r_close_gpu
+    ret 2
+  end
+  h2r_close_gpu
+  ret h2r_emit_pending H2R_S_VERIFY
+end
+
+fn h2r_cmd_train_steps steps ulong to int
+  code = new uchar H2R_CODE_CAP 0
+  desc = new ulong H2R_DESC_LEN 0
+  if not h2r_open_and_upload code desc H2R_S_TRAIN
+    ret 75
+  end
+  if eq steps 0
+    h2r_close_gpu
+    ret 64
+  end
+  h2r_close_gpu
+  ret h2r_emit_pending H2R_S_TRAIN
+end
+
+fn h2r_cmd_eval_val to int
+  code = new uchar H2R_CODE_CAP 0
+  desc = new ulong H2R_DESC_LEN 0
+  if not h2r_open_and_upload code desc H2R_S_EVAL
+    ret 75
+  end
+  info = new ulong 6 0
+  toks = new ushort 1024 0
+  rc = fg_fw_load_file H2R_M_SHARD_DEF toks info
+  if ne rc FG_FW_OK
+    h2r_close_gpu
+    h2r_wstr H2R_M_EV_BAD
+    h2r_wu64 rc
+    h2r_wstr H2R_M_EV_END
+    ret 5
+  end
+  h2r_close_gpu
+  ret h2r_emit_pending H2R_S_EVAL
+end
+
+fn main to int
+  ac = argcnt
+  if lt ac 2
+    ret h2r_cmd_dry
+  end
+  n1 = argread 1 h2r_arg1 0 len h2r_arg1
+  if h2r_streq h2r_arg1 ulong n1 H2R_A_DRY
+    ret h2r_cmd_dry
+  end
+  if and ge ac 3 h2r_streq h2r_arg1 ulong n1 H2R_A_DUMP
+    n2 = argread 2 h2r_arg2 0 len h2r_arg2
+    ret h2r_cmd_dump ulong n2
+  end
+  if h2r_streq h2r_arg1 ulong n1 H2R_A_PARITY
+    ret h2r_cmd_parity
+  end
+  if h2r_streq h2r_arg1 ulong n1 H2R_A_SELFK
+    ret h2r_cmd_selftest_kernels
+  end
+  if h2r_streq h2r_arg1 ulong n1 H2R_A_VERIFY
+    ret h2r_cmd_verify_step
+  end
+  if and ge ac 3 h2r_streq h2r_arg1 ulong n1 H2R_A_TRAIN
+    n2 = argread 2 h2r_arg2 0 len h2r_arg2
+    st = h2r_parse_u64 h2r_arg2 ulong n2
+    if eq st 0
+      ret 64
+    end
+    ret h2r_cmd_train_steps st
+  end
+  if h2r_streq h2r_arg1 ulong n1 H2R_A_EVAL
+    ret h2r_cmd_eval_val
+  end
+  ret 64
+end

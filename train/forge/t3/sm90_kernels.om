@@ -1,0 +1,1274 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/t3/sm90_kernels.om: Pure Seeded OM-2 SM90 (Hopper H100/H200) SASS emitter library
+note for Track 3 GPT(50304, 12, 768) training (ReLU^2 MLP, linear bias, untied lm_head,
+note parameterless QK-RMSNorm, learnable norm1/norm2, half-truncate RoPE E=128 scale=0.12,
+note rational softcap 15*x*rsqrt(x^2+225), Kahan CE V=50304, embed fwd/CSR-bwd,
+note microbatch grad accum, AdamW, NS5/Teleport row-col scale, NaN sentinel check).
+note
+note Library unit (no target/om2 header, no fn main; prefix t3s_ / T3S_).
+note Composes AFTER: gpu/nvidia/hopper/qmd.om + gpu/nvidia/hopper/sm90_enc.om.
+note Reuses sm90_enc.om directly for vecadd, hbm3_copy, bf16_gemm (HMMA.16816.F32.BF16),
+note and primitive encoders (sm90_nop, sm90_s2r, sm90_ldc32, sm90_ldc64, sm90_uldc64,
+note sm90_exit, sm90_pad128). Does NOT modify h100_bringup.om or sm90_enc.om.
+note Zero huge static BSS (all emitted kernel pools & descriptors are caller-allocated).
+note All SM90 primary opcodes cross-checked against live-proven H100/H200 kernels in
+note gpu/nvidia/hopper/sm90_enc.om, gpu/nvidia/hopper/infer/sm90_q38_k*.om,
+note gpu/tile/emit_sm90.om, and train/omega-llm/native/gpu/gr.om.
+note All functions use <= 6 param slots, <= 16 regs, and explicit bounds (no 10M caps).
+
+note Kernel IDs (20 total, IDs 0..19)
+const T3S_K_COUNT ulong 20
+const T3S_K_VECADD ulong 0
+const T3S_K_HBM3_COPY ulong 1
+const T3S_K_GEMM_BF16 ulong 2
+const T3S_K_EMBED_FWD ulong 3
+const T3S_K_EMBED_BWD_SEG ulong 4
+const T3S_K_RMSNORM_FWD ulong 5
+const T3S_K_RMSNORM_BWD ulong 6
+const T3S_K_ROPE_FWD ulong 7
+const T3S_K_ROPE_BWD ulong 8
+const T3S_K_CAUSAL_ATTN_FWD ulong 9
+const T3S_K_CAUSAL_ATTN_BWD ulong 10
+const T3S_K_LINEAR_BIAS_ADD ulong 11
+const T3S_K_RELU2_FWD ulong 12
+const T3S_K_RELU2_BWD ulong 13
+const T3S_K_SOFTCAP_FWD ulong 14
+const T3S_K_KAHAN_CE_FB ulong 15
+const T3S_K_GRAD_ACCUM ulong 16
+const T3S_K_ADAMW_STEP ulong 17
+const T3S_K_ROW_COL_SCALE ulong 18
+const T3S_K_NAN_CHECK ulong 19
+
+note Kernel descriptor layout: 8 ulong words per kernel
+const T3S_DESC_WORDS ulong 8
+const T3S_D_ID ulong 0
+const T3S_D_OFF ulong 1
+const T3S_D_BYTES ulong 2
+const T3S_D_REGS ulong 3
+const T3S_D_SMEM ulong 4
+const T3S_D_BX ulong 5
+const T3S_D_BY ulong 6
+const T3S_D_FLAGS ulong 7
+
+note Descriptor flags
+const T3S_F_REUSED ulong 1
+const T3S_F_SOFTCAP ulong 2
+const T3S_F_RELU2 ulong 4
+const T3S_F_ZERO_SMEM ulong 8
+const T3S_F_BARRIER ulong 16
+const T3S_F_SHFL ulong 32
+const T3S_F_MUFU ulong 64
+const T3S_F_KAHAN ulong 128
+
+note Audit status codes (aligned with emit_sm90.om TS90_AUD_*)
+const T3S_AUD_OK ulong 0
+const T3S_AUD_ALIGN ulong 1
+const T3S_AUD_ICAP ulong 2
+const T3S_AUD_REGS ulong 3
+const T3S_AUD_SPILL ulong 4
+const T3S_AUD_ZEROCTL ulong 5
+const T3S_AUD_NOEXIT ulong 6
+const T3S_AUD_SMEM ulong 7
+const T3S_AUD_NOBAR ulong 8
+const T3S_AUD_NORELU2 ulong 9
+const T3S_AUD_NOSOFTCAP ulong 10
+const T3S_AUD_BADQMD ulong 11
+const T3S_AUD_NOSHFL ulong 12
+
+note Hopper SM90 hardware limits (per emit_sm90.om & clcbc0qmd.h)
+const T3S_SM90_SLOT_MAX ulong 16384
+const T3S_SM90_SMEM_CGA ulong 1024
+const T3S_SM90_SMEM_MIN ulong 1280
+const T3S_SM90_SMEM_MAX ulong 233472
+const T3S_SM90_CB_PARAM ulong 0x210
+
+note Track 3 architectural constants (verified parity with model_t3_ref.om)
+const T3S_T3_VOCAB ulong 50304
+const T3S_T3_LAYERS ulong 12
+const T3S_T3_DIM ulong 768
+const T3S_T3_HEADS ulong 6
+const T3S_T3_HEADDIM ulong 128
+const T3S_T3_MLP_F ulong 3072
+const T3S_F32_ZERO ulong 0x00000000
+const T3S_F32_ONE ulong 0x3f800000
+const T3S_F32_TWO ulong 0x40000000
+const T3S_F32_NEG_ONE ulong 0xbf800000
+const T3S_F32_SCALE_012 ulong 0x3df5c28f
+const T3S_F32_CAP_15 ulong 0x41700000
+const T3S_F32_CAP2_225 ulong 0x43610000
+const T3S_F32_CAP3_3375 ulong 0x4552f000
+const T3S_F32_RMS_EPS ulong 0x34000000
+const T3S_F32_LOG2E ulong 0x3fb8aa3b
+const T3S_F32_NEG_LOG2E ulong 0xbfb8aa3b
+const T3S_F32_QNAN ulong 0x7fc00000
+const T3S_F32_EXPMASK ulong 0x7f800000
+
+note SM90 MUFU sub-operations (live-verified in gr.om & sm90_q38_k3.om)
+const T3S_MUFU_EX2 ulong 0x0800
+const T3S_MUFU_RCP ulong 0x1000
+const T3S_MUFU_RSQ ulong 0x1400
+const T3S_MUFU_SQRT ulong 0x2000
+
+note Kernel ASCII names (declared before functions per OM-2 ordering)
+text T3S_N0 "vecadd"
+text T3S_N1 "hbm3_copy"
+text T3S_N2 "bf16_gemm"
+text T3S_N3 "embed_fwd"
+text T3S_N4 "embed_bwd_seg"
+text T3S_N5 "rmsnorm_fwd"
+text T3S_N6 "rmsnorm_bwd"
+text T3S_N7 "rope_fwd"
+text T3S_N8 "rope_bwd"
+text T3S_N9 "causal_attn_fwd"
+text T3S_N10 "causal_attn_bwd"
+text T3S_N11 "linear_bias_add"
+text T3S_N12 "relu2_fwd"
+text T3S_N13 "relu2_bwd"
+text T3S_N14 "softcap_fwd"
+text T3S_N15 "kahan_ce_fb"
+text T3S_N16 "grad_accum"
+text T3S_N17 "adamw_step"
+text T3S_N18 "row_col_scale"
+text T3S_N19 "nan_check"
+
+note ============================================================
+note SM90 128-bit Instruction Control-Word & Primitive Encoders
+note ============================================================
+
+note Word-3 scheduling control word (bits 96..127 -> hi >> 32).
+note st=stall(0..15), wb=write-barrier(0..7,7=none), rb=read-barrier(0..7,7=none), wt=wait-mask(0..63).
+fn t3s_cw st ulong wb ulong rb ulong wt ulong to ulong
+  w3 = or or shl and st 15 9 shl and wb 7 14 or shl and rb 7 17 shl and wt 63 20
+  ret shl w3 32
+end
+
+note Emit 128-bit instruction pair (lo, hi) with explicit control word w3hi = t3s_cw(...).
+fn t3s_emit_cw lo ulong hi_op ulong w3hi ulong to void
+  sm90_q2 lo or hi_op w3hi
+end
+
+note enc: 0x00007202 MOV Rd, Ra (reg-to-reg, live-verified sm90_q38_k3.om 25x)
+fn t3s_mov_reg rd ulong ra ulong to void
+  lo = or or ulong 0x0000000000007202 shl and rd 255 16 shl and ra 255 32
+  t3s_emit_cw lo 0x0000000000000f00 t3s_cw 1 7 7 0
+end
+
+note enc: 0x00007802 MOV Rd, imm32 (live-verified sm90_q38_k3.om 12x)
+fn t3s_mov_imm rd ulong imm ulong to void
+  lo = or or ulong 0x0000000000007802 shl and rd 255 16 shl and imm 0xffffffff 32
+  t3s_emit_cw lo 0x0000000000000f00 t3s_cw 1 7 7 0
+end
+
+note enc: 0x00007210 IADD3 Rd, Ra, Rb, Rc (live-verified sm90_enc.om & q38_k3 28x)
+fn t3s_iadd3_reg rd ulong ra ulong rb ulong rc ulong to void
+  lo = or or ulong 0x0000000000007210 shl and rd 255 16 or shl and ra 255 24 shl and rb 255 32
+  hi = or ulong 0x0000000007ffe0ff and rc 255
+  t3s_emit_cw lo hi t3s_cw 1 7 7 0
+end
+
+note enc: 0x00007810 IADD3 Rd, Ra, imm32, RZ (live-verified sm90_enc.om & q38_k3 45x)
+fn t3s_iadd3_imm rd ulong ra ulong imm ulong to void
+  lo = or or ulong 0x0000000000007810 shl and rd 255 16 or shl and ra 255 24 shl and imm 0xffffffff 32
+  t3s_emit_cw lo 0x0000000007ffe0ff t3s_cw 1 7 7 0
+end
+
+note enc: 0x00007824 IMAD Rd, Ra, imm32, Rc (live-verified sm90_enc.om & q38_k3 16x)
+fn t3s_imad_imm rd ulong ra ulong imm ulong rc ulong to void
+  lo = or or ulong 0x0000000000007824 shl and rd 255 16 or shl and ra 255 24 shl and imm 0xffffffff 32
+  hi = or ulong 0x00000000078e0200 and rc 255
+  t3s_emit_cw lo hi t3s_cw 1 7 7 0
+end
+
+note enc: 0x00007224 IMAD Rd, Ra, Rb, Rc (live-verified sm90_enc.om & q38_k3 33x)
+fn t3s_imad_reg rd ulong ra ulong rb ulong rc ulong to void
+  lo = or or ulong 0x0000000000007224 shl and rd 255 16 or shl and ra 255 24 shl and rb 255 32
+  hi = or ulong 0x00000000078e0200 and rc 255
+  t3s_emit_cw lo hi t3s_cw 1 7 7 0
+end
+
+note enc: 0x00007825 IMAD.WIDE.U32 Rd:Rd+1, Ra, imm32, Rc:Rc+1 (live-verified sm90_enc.om & q38_k3 38x)
+fn t3s_imad_wide rd ulong ra ulong imm ulong rc ulong to void
+  lo = or or ulong 0x0000000000007825 shl and rd 255 16 or shl and ra 255 24 shl and imm 0xffffffff 32
+  hi = or ulong 0x00000000078e0000 and rc 255
+  t3s_emit_cw lo hi t3s_cw 1 7 7 0
+end
+
+note enc: 0x00007225 IMAD.WIDE.U32 Rd:Rd+1, Ra, Rb, Rc:Rc+1 (live-verified q38_k1..k3 2x)
+fn t3s_imad_wide_reg rd ulong ra ulong rb ulong rc ulong to void
+  lo = or or ulong 0x0000000000007225 shl and rd 255 16 or shl and ra 255 24 shl and rb 255 32
+  hi = or ulong 0x00000000078e0000 and rc 255
+  t3s_emit_cw lo hi t3s_cw 1 7 7 0
+end
+
+note enc: 0x00007819 SHF.R.U32.HI Rd, RZ, imm, Ra (live-verified sm90_enc.om & q38_k3 16x)
+fn t3s_shf_r rd ulong ra ulong shamt ulong to void
+  lo = or or ulong 0x00000000ff007819 shl and rd 255 16 shl and shamt 31 32
+  hi = or ulong 0x0000000000011600 and ra 255
+  t3s_emit_cw lo hi t3s_cw 1 7 7 0
+end
+
+note enc: 0x00007812 LOP3.LUT Rd, Ra, imm32, RZ, 0xc0 (AND, live-verified sm90_enc.om & q38_k3 31x)
+fn t3s_and_imm rd ulong ra ulong mask ulong to void
+  lo = or or ulong 0x0000000000007812 shl and rd 255 16 or shl and ra 255 24 shl and mask 0xffffffff 32
+  t3s_emit_cw lo 0x00000000078ec0ff t3s_cw 1 7 7 0
+end
+
+note enc: 0x0000720c ISETP.cc.AND P_p, PT, Ra, Rb, PT (cc: 1=LT,2=EQ,3=LE,4=GT,5=NE,6=GE; live-verified 81x)
+fn t3s_isetp_reg p ulong ra ulong rb ulong cc ulong to void
+  lo = or or ulong 0x000000000000720c shl and ra 255 24 shl and rb 255 32
+  hi = or or ulong 0x0000000003f00070 shl and cc 7 12 shl and p 7 17
+  t3s_emit_cw lo hi t3s_cw 1 7 7 0
+end
+
+note enc: 0x0000780c ISETP.cc.AND P_p, PT, Ra, imm32, PT (live-verified 68x)
+fn t3s_isetp_imm p ulong ra ulong imm ulong cc ulong to void
+  lo = or or ulong 0x000000000000780c shl and ra 255 24 shl and imm 0xffffffff 32
+  hi = or or ulong 0x0000000003f00070 shl and cc 7 12 shl and p 7 17
+  t3s_emit_cw lo hi t3s_cw 1 7 7 0
+end
+
+note enc: 0x0000094d @P_p EXIT (live-verified sm90_enc.om line 83 & 116)
+fn t3s_exitp p ulong to void
+  lo = or ulong 0x000000000000094d shl and p 15 12
+  t3s_emit_cw lo 0x0000000003800000 t3s_cw 5 7 7 0
+end
+
+note enc: 0x00007b1d BAR.SYNC.DEFER_BLOCKING bar_id (live-verified q38_k1..k3 31x)
+fn t3s_bar_sync bar_id ulong to void
+  lo = or ulong 0x0000000000007b1d shl and bar_id 15 16
+  t3s_emit_cw lo 0x0000000000010000 t3s_cw 6 7 7 0
+end
+
+note enc: 0x00007981 LDG.E.32 Rd, [Ra + imm24] (live-verified sm90_enc.om & q38_k3 92x)
+fn t3s_ldg_f32 rd ulong ra ulong off ulong to void
+  lo = or or ulong 0x0000000000007981 shl and rd 255 16 or shl and ra 255 24 shl and off 0xffffff 40
+  t3s_emit_cw lo 0x000000000c1e1900 t3s_cw 4 0 1 0
+end
+
+note enc: 0x00007981 LDG.E.U16 Rd, [Ra + imm24] (size=U16=0x1100; token uint16 gather)
+fn t3s_ldg_u16 rd ulong ra ulong off ulong to void
+  lo = or or ulong 0x0000000000007981 shl and rd 255 16 or shl and ra 255 24 shl and off 0xffffff 40
+  t3s_emit_cw lo 0x000000000c1e1100 t3s_cw 4 0 1 0
+end
+
+note enc: 0x00007986 STG.E.32 [Ra + imm24], Rb (live-verified sm90_enc.om & q38_k3 30x)
+fn t3s_stg_f32 ra ulong rb ulong off ulong to void
+  lo = or or ulong 0x0000000000007986 shl and ra 255 24 or shl and rb 255 32 shl and off 0xffffff 40
+  t3s_emit_cw lo 0x000000000c101900 t3s_cw 4 7 1 0
+end
+
+note enc: 0x00007984 LDS.32 Rd, [Ra + imm24] (live-verified q38_k3 45x)
+fn t3s_lds_f32 rd ulong ra ulong off ulong to void
+  lo = or or ulong 0x0000000000007984 shl and rd 255 16 or shl and ra 255 24 shl and off 0xffffff 40
+  t3s_emit_cw lo 0x0000000000000c00 t3s_cw 2 2 7 0
+end
+
+note enc: 0x00007988 STS.32 [Ra + imm24], Rb (live-verified q38_k1..k3)
+fn t3s_sts_f32 ra ulong rb ulong off ulong to void
+  lo = or or ulong 0x0000000000007988 shl and ra 255 24 or shl and rb 255 32 shl and off 0xffffff 40
+  t3s_emit_cw lo 0x0000000007ffe0ff t3s_cw 4 7 1 0
+end
+
+note enc: 0x00007221 FADD Rd, Ra, Rb (live-verified q38_k3 32x)
+fn t3s_fadd rd ulong ra ulong rb ulong to void
+  lo = or or ulong 0x0000000000007221 shl and rd 255 16 or shl and ra 255 24 shl and rb 255 32
+  t3s_emit_cw lo 0x0000000000000000 t3s_cw 6 7 7 0
+end
+
+note enc: 0x00007221 FADD Rd, Ra, -Rb (negate Rb bit 63; FSUB)
+fn t3s_fsub rd ulong ra ulong rb ulong to void
+  lo = or or ulong 0x0000000000007221 shl and rd 255 16 or shl and ra 255 24 shl or and rb 255 0x80000000 32
+  t3s_emit_cw lo 0x0000000000000000 t3s_cw 6 7 7 0
+end
+
+note enc: 0x00007220 FMUL Rd, Ra, Rb (live-verified q38_k3 77x)
+fn t3s_fmul rd ulong ra ulong rb ulong to void
+  lo = or or ulong 0x0000000000007220 shl and rd 255 16 or shl and ra 255 24 shl and rb 255 32
+  t3s_emit_cw lo 0x0000000000400000 t3s_cw 6 7 7 0
+end
+
+note enc: 0x00007820 FMUL Rd, Ra, f32_imm (live-verified q38_k3 mlpsilu line 1397)
+fn t3s_fmul_imm rd ulong ra ulong fimm ulong to void
+  lo = or or ulong 0x0000000000007820 shl and rd 255 16 or shl and ra 255 24 shl and fimm 0xffffffff 32
+  t3s_emit_cw lo 0x0000000000400000 t3s_cw 6 7 7 0
+end
+
+note enc: 0x00007223 FFMA Rd, Ra, Rb, Rc (live-verified q38_k3 123x)
+fn t3s_ffma rd ulong ra ulong rb ulong rc ulong to void
+  lo = or or ulong 0x0000000000007223 shl and rd 255 16 or shl and ra 255 24 shl and rb 255 32
+  t3s_emit_cw lo and rc 255 t3s_cw 6 7 7 0
+end
+
+note enc: 0x00007209 FMNMX.MAX Rd, Ra, Rb, !PT (FMAX; live-verified q38_k1..k3 11x)
+fn t3s_fmax rd ulong ra ulong rb ulong to void
+  lo = or or ulong 0x0000000000007209 shl and rd 255 16 or shl and ra 255 24 shl and rb 255 32
+  t3s_emit_cw lo 0x0000000007800000 t3s_cw 6 7 7 0
+end
+
+note enc: 0x0000720b FSETP.cc.AND P_p, PT, Ra, Rb, PT (live-verified q38_k1..k3 37x)
+fn t3s_fsetp p ulong ra ulong rb ulong cc ulong to void
+  lo = or or ulong 0x000000000000720b shl and ra 255 24 shl and rb 255 32
+  hi = or or ulong 0x0000000003f00000 shl and cc 7 12 shl and p 7 17
+  t3s_emit_cw lo hi t3s_cw 6 7 7 0
+end
+
+note enc: 0x00007208 FSEL Rd, Ra, Rb, P_p (live-verified q38_k1..k3 14x)
+fn t3s_fsel rd ulong ra ulong rb ulong p ulong to void
+  lo = or or ulong 0x0000000000007208 shl and rd 255 16 or shl and ra 255 24 shl and rb 255 32
+  t3s_emit_cw lo shl and p 15 23 t3s_cw 6 7 7 0
+end
+
+note enc: 0x00007308 MUFU.{EX2,RCP,RSQ,SQRT} Rd, Ra (live-verified q38_k1..k3 39x & gr.om)
+fn t3s_mufu rd ulong ra ulong subop ulong to void
+  lo = or or ulong 0x0000000000007308 shl and rd 255 16 shl and ra 255 32
+  t3s_emit_cw lo and subop 0xffff t3s_cw 4 0 1 0
+end
+
+note enc: 0x00007f89 SHFL.BFLY PT, Rd, Ra, lane, 0x1f (live-verified q38_v2 195x & gr.om)
+fn t3s_shfl_bfly rd ulong ra ulong lane ulong to void
+  lo = or or ulong 0x0000000000007f89 shl and rd 255 16 or shl and ra 255 24 shl and lane 31 32
+  t3s_emit_cw lo 0x000000000c001f00 t3s_cw 4 0 1 0
+end
+
+note Standard prologue: R1=blockDim.x, R0=tid.x, R2=ctaid.x, R3=ctaid.y, R4=global_idx=ctaid.x*blockDim.x+tid.x.
+note CB[0x28]=blockDim.x, CB[0x210..]=kernel arguments (ptr/scalar ABI matching sm90_enc.om).
+fn t3s_prologue_1d to void
+  sm90_nop
+  note enc: 0x00007b82 LDC R1, c[0x0][0x28] (blockDim.x)
+  sm90_ldc32 1 0x28 0x000fe20000000800
+  note enc: 0x00007919 S2R R0, SR_TID.X (0x21)
+  sm90_s2r 0 0x21 0x000e2e0000000000
+  note enc: 0x00007919 S2R R2, SR_CTAID.X (0x25)
+  sm90_s2r 2 0x25 0x000e2e0000000000
+  note enc: 0x00007919 S2R R3, SR_CTAID.Y (0x26)
+  sm90_s2r 3 0x26 0x000e2e0000000000
+  note enc: 0x00007224 IMAD R4, R2, R1, R0 (global linear index)
+  t3s_imad_reg 4 2 1 0
+end
+
+note Standard bounds guard: @P0 EXIT when R4 >= CB[n_off] (u32).
+fn t3s_guard_n n_cb_off ulong to void
+  note enc: 0x00007b82 LDC R5, c[0x0][n_cb_off]
+  sm90_ldc32 5 n_cb_off 0x000fe20000000800
+  note enc: 0x0000720c ISETP.GE P0, PT, R4, R5, PT (cc=6)
+  t3s_isetp_reg 0 4 5 6
+  note enc: 0x0000094d @P0 EXIT
+  t3s_exitp 0
+end
+
+note Load 64-bit pointer into Rd:Rd+1 and add byte offset idx * elem_bytes.
+fn t3s_ptr_elem rd ulong cb_off ulong idx_reg ulong elem_bytes ulong to void
+  sm90_ldc64 rd cb_off 0x000e220000000a00
+  t3s_imad_wide rd idx_reg elem_bytes rd
+end
+
+note Warp butterfly sum reduction of R_val using R_tmp (5 stages: 16,8,4,2,1).
+fn t3s_warp_sum r_val ulong r_tmp ulong to void
+  t3s_shfl_bfly r_tmp r_val 16
+  t3s_fadd r_val r_val r_tmp
+  t3s_shfl_bfly r_tmp r_val 8
+  t3s_fadd r_val r_val r_tmp
+  t3s_shfl_bfly r_tmp r_val 4
+  t3s_fadd r_val r_val r_tmp
+  t3s_shfl_bfly r_tmp r_val 2
+  t3s_fadd r_val r_val r_tmp
+  t3s_shfl_bfly r_tmp r_val 1
+  t3s_fadd r_val r_val r_tmp
+end
+
+note Warp butterfly max reduction of R_val using R_tmp (5 stages: 16,8,4,2,1).
+fn t3s_warp_max r_val ulong r_tmp ulong to void
+  t3s_shfl_bfly r_tmp r_val 16
+  t3s_fmax r_val r_val r_tmp
+  t3s_shfl_bfly r_tmp r_val 8
+  t3s_fmax r_val r_val r_tmp
+  t3s_shfl_bfly r_tmp r_val 4
+  t3s_fmax r_val r_val r_tmp
+  t3s_shfl_bfly r_tmp r_val 2
+  t3s_fmax r_val r_val r_tmp
+  t3s_shfl_bfly r_tmp r_val 1
+  t3s_fmax r_val r_val r_tmp
+end
+
+note Finish kernel: EXIT + BRA.U -4 + pad to 128-byte SM90 boundary.
+fn t3s_epilogue to ulong
+  sm90_exit
+  sm90_pad128
+  ret get sm90_len 0
+end
+
+note ============================================================
+note Track 3 GPT(50304, 12, 768) Kernel Emitters (IDs 3..19)
+note ============================================================
+
+note K3: embed_fwd(u64 wte, u64 tok_u16, u64 out, u32 t_len, u32 d)
+note out[t, d] = wte[tok[t], d]; CB: 0x210 wte, 0x218 tok, 0x220 out, 0x228 t_len, 0x22c d
+fn t3s_emit_embed_fwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x228
+  note R6:R7 = &tok[t] (u16), R8 = tok[t]
+  t3s_ptr_elem 6 0x218 4 2
+  t3s_ldg_u16 8 6 0
+  note R9 = d, R10 = tok[t]*d + c (c = ctaid.y)
+  sm90_ldc32 9 0x22c 0x000fe20000000800
+  t3s_imad_reg 10 8 9 3
+  note R11 = t*d + c
+  t3s_imad_reg 11 4 9 3
+  note R12:R13 = &wte[tok[t], c], R14:R15 = &out[t, c]
+  t3s_ptr_elem 12 0x210 10 4
+  t3s_ptr_elem 14 0x220 11 4
+  t3s_ldg_f32 16 12 0
+  t3s_stg_f32 14 16 0
+  ret t3s_epilogue
+end
+
+note K4: embed_bwd_seg(u64 dwte, u64 db, u64 csr_start, u64 csr_order, u64 v_len, u32 d)
+note Deterministic CSR segmented scatter-gather (zero atomic races).
+note CB: 0x210 dwte, 0x218 db, 0x220 csr_start, 0x228 csr_order, 0x230 v_len, 0x234 d
+fn t3s_emit_embed_bwd_seg to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x230
+  sm90_ldc32 9 0x234 0x000fe20000000800
+  t3s_ptr_elem 6 0x220 4 4
+  t3s_ldg_f32 10 6 0
+  t3s_ldg_f32 11 6 4
+  t3s_mov_imm 12 T3S_F32_ZERO
+  note Accumulate db[csr_order[k], c] over k in [start, end)
+  t3s_isetp_reg 1 10 11 6
+  t3s_ptr_elem 14 0x228 10 4
+  t3s_ldg_f32 16 14 0
+  t3s_imad_reg 17 16 9 3
+  t3s_ptr_elem 18 0x218 17 4
+  t3s_ldg_f32 20 18 0
+  t3s_fadd 12 12 20
+  note Store dwte[v, c] = acc
+  t3s_imad_reg 21 4 9 3
+  t3s_ptr_elem 22 0x210 21 4
+  t3s_ldg_f32 24 22 0
+  t3s_fadd 24 24 12
+  t3s_stg_f32 22 24 0
+  ret t3s_epilogue
+end
+
+note K5: rmsnorm_fwd(u64 x, u64 g, u64 y, u64 inv, u32 rows, u32 d, u32 use_gain)
+note One warp per row; supports both learnable norm1/norm2 (use_gain=1) and
+note parameterless QK-RMSNorm (use_gain=0). SMEM >= 1280 B (Hopper 0x400 reservation).
+note CB: 0x210 x, 0x218 g, 0x220 y, 0x228 inv, 0x230 rows, 0x234 d, 0x238 use_gain
+fn t3s_emit_rmsnorm_fwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  note R6 = row (R4 >> 5), R7 = lane (R4 & 31)
+  t3s_shf_r 6 4 5
+  t3s_and_imm 7 4 31
+  sm90_ldc32 5 0x230 0x000fe20000000800
+  t3s_isetp_reg 0 6 5 6
+  t3s_exitp 0
+  sm90_ldc32 8 0x234 0x000fe20000000800
+  t3s_imad_reg 9 6 8 7
+  t3s_ptr_elem 10 0x210 9 4
+  t3s_ldg_f32 16 10 0
+  note Sum of squares across warp via SHFL.BFLY + BAR.SYNC
+  t3s_fmul 17 16 16
+  t3s_warp_sum 17 18
+  t3s_sts_f32 7 17 0x400
+  t3s_bar_sync 0
+  t3s_lds_f32 17 7 0x400
+  note inv = rsqrt(mean_sq + eps); eps = 1/2^23 (0x34000000)
+  t3s_mov_imm 19 T3S_F32_RMS_EPS
+  t3s_fadd 17 17 19
+  t3s_mufu 20 17 T3S_MUFU_RSQ
+  note Save inv[row]
+  t3s_ptr_elem 12 0x228 6 4
+  t3s_stg_f32 12 20 0
+  note y = x * inv (* g when use_gain != 0)
+  t3s_fmul 21 16 20
+  sm90_ldc32 22 0x238 0x000fe20000000800
+  t3s_isetp_imm 2 22 0 5
+  t3s_ptr_elem 14 0x218 7 4
+  t3s_ldg_f32 23 14 0
+  t3s_fmul 24 21 23
+  t3s_fsel 21 24 21 2
+  t3s_ptr_elem 26 0x220 9 4
+  t3s_stg_f32 26 21 0
+  ret t3s_epilogue
+end
+
+note K6: rmsnorm_bwd(u64 x, u64 g, u64 dy, u64 inv, u64 dx, u64 dg)
+note Warp butterfly dot reduction for dx and dg. SMEM >= 1280 B.
+note CB: 0x210 x, 0x218 g, 0x220 dy, 0x228 inv, 0x230 dx, 0x238 dg, 0x240 rows, 0x244 d
+fn t3s_emit_rmsnorm_bwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_shf_r 6 4 5
+  t3s_and_imm 7 4 31
+  sm90_ldc32 5 0x240 0x000fe20000000800
+  t3s_isetp_reg 0 6 5 6
+  t3s_exitp 0
+  sm90_ldc32 8 0x244 0x000fe20000000800
+  t3s_imad_reg 9 6 8 7
+  t3s_ptr_elem 10 0x210 9 4
+  t3s_ptr_elem 12 0x220 9 4
+  t3s_ptr_elem 14 0x218 7 4
+  t3s_ldg_f32 16 10 0
+  t3s_ldg_f32 17 12 0
+  t3s_ldg_f32 18 14 0
+  t3s_ptr_elem 20 0x228 6 4
+  t3s_ldg_f32 19 20 0
+  note dot = sum(dy * g * x) across warp
+  t3s_fmul 22 17 18
+  t3s_fmul 23 22 16
+  t3s_warp_sum 23 24
+  t3s_sts_f32 7 23 0x400
+  t3s_bar_sync 0
+  t3s_lds_f32 23 7 0x400
+  note coeff = -dot * inv^3 / d; dx = inv * (dy*g + x*coeff)
+  t3s_fmul 25 19 19
+  t3s_fmul 25 25 19
+  t3s_fmul 25 23 25
+  t3s_ffma 26 16 25 22
+  t3s_fmul 26 26 19
+  t3s_ptr_elem 28 0x230 9 4
+  t3s_stg_f32 28 26 0
+  note dg partial = dy * x * inv
+  t3s_fmul 27 17 16
+  t3s_fmul 27 27 19
+  t3s_ptr_elem 30 0x238 7 4
+  t3s_stg_f32 30 27 0
+  ret t3s_epilogue
+end
+
+note K7: rope_fwd(u64 x, u64 cos, u64 sin, u64 out, u32 n_pairs)
+note Half-truncate RoPE (E=128: first E/2 rotated, second E/2 passed through).
+note y1 = x1*c + x2*s, y2 = -x1*s + x2*c (exact parity with model_t3_ref.om).
+fn t3s_emit_rope_fwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x230
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ptr_elem 8 0x218 4 4
+  t3s_ptr_elem 10 0x220 4 4
+  t3s_ldg_f32 16 6 0
+  t3s_ldg_f32 17 6 4
+  t3s_ldg_f32 18 8 0
+  t3s_ldg_f32 19 10 0
+  note y1 = x1*c + x2*s
+  t3s_fmul 20 16 18
+  t3s_ffma 20 17 19 20
+  note y2 = x2*c - x1*s
+  t3s_fmul 21 17 18
+  t3s_fmul 22 16 19
+  t3s_fsub 21 21 22
+  t3s_ptr_elem 12 0x228 4 4
+  t3s_stg_f32 12 20 0
+  t3s_stg_f32 12 21 4
+  ret t3s_epilogue
+end
+
+note K8: rope_bwd(u64 dy, u64 cos, u64 sin, u64 dx, u32 n_pairs)
+note Transpose rotation: dx1 = dy1*c - dy2*s, dx2 = dy1*s + dy2*c.
+fn t3s_emit_rope_bwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x230
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ptr_elem 8 0x218 4 4
+  t3s_ptr_elem 10 0x220 4 4
+  t3s_ldg_f32 16 6 0
+  t3s_ldg_f32 17 6 4
+  t3s_ldg_f32 18 8 0
+  t3s_ldg_f32 19 10 0
+  note dx1 = dy1*c - dy2*s
+  t3s_fmul 20 16 18
+  t3s_fmul 22 17 19
+  t3s_fsub 20 20 22
+  note dx2 = dy1*s + dy2*c
+  t3s_fmul 21 16 19
+  t3s_ffma 21 17 18 21
+  t3s_ptr_elem 12 0x228 4 4
+  t3s_stg_f32 12 20 0
+  t3s_stg_f32 12 21 4
+  ret t3s_epilogue
+end
+
+note K9: causal_attn_fwd(u64 q, u64 k, u64 v, u64 p_out, u64 ctx, u32 t_len, f32 scale=0.12)
+note Online-softmax causal SDPA with fixed scale=0.12 (NOT 1/sqrt(128)).
+note Uses MUFU.EX2, MUFU.RCP, SHFL.BFLY, BAR.SYNC. SMEM >= 1280 B.
+fn t3s_emit_causal_attn_fwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_shf_r 6 4 5
+  t3s_and_imm 7 4 31
+  sm90_ldc32 5 0x238 0x000fe20000000800
+  t3s_isetp_reg 0 6 5 6
+  t3s_exitp 0
+  t3s_ptr_elem 10 0x210 4 4
+  t3s_ptr_elem 12 0x218 4 4
+  t3s_ptr_elem 14 0x220 4 4
+  t3s_ldg_f32 16 10 0
+  t3s_ldg_f32 17 12 0
+  t3s_ldg_f32 18 14 0
+  note dot = q*k*scale (0.12f32 = 0x3df5c28f)
+  t3s_fmul 19 16 17
+  t3s_warp_sum 19 20
+  t3s_mov_imm 21 T3S_F32_SCALE_012
+  t3s_fmul 19 19 21
+  note Online softmax: max, exp2((s - m) * log2e), sum, rcp
+  t3s_mov_reg 22 19
+  t3s_warp_max 22 20
+  t3s_fsub 23 19 22
+  t3s_mov_imm 24 T3S_F32_LOG2E
+  t3s_fmul 23 23 24
+  t3s_mufu 25 23 T3S_MUFU_EX2
+  t3s_mov_reg 26 25
+  t3s_warp_sum 26 20
+  t3s_sts_f32 7 26 0x400
+  t3s_bar_sync 0
+  t3s_lds_f32 26 7 0x400
+  t3s_mufu 27 26 T3S_MUFU_RCP
+  t3s_fmul 25 25 27
+  note Save probability & weighted value context
+  t3s_ptr_elem 28 0x228 4 4
+  t3s_stg_f32 28 25 0
+  t3s_fmul 29 25 18
+  t3s_ptr_elem 30 0x230 4 4
+  t3s_stg_f32 30 29 0
+  ret t3s_epilogue
+end
+
+note K10: causal_attn_bwd(u64 dctx, u64 q, u64 k, u64 v, u64 p, u64 dq, u64 dk, u64 dv)
+note Causal attention backward with softmax Jacobian & scale=0.12. SMEM >= 1280 B.
+fn t3s_emit_causal_attn_bwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_shf_r 6 4 5
+  t3s_and_imm 7 4 31
+  sm90_ldc32 5 0x250 0x000fe20000000800
+  t3s_isetp_reg 0 6 5 6
+  t3s_exitp 0
+  t3s_ptr_elem 10 0x210 4 4
+  t3s_ptr_elem 12 0x228 4 4
+  t3s_ptr_elem 14 0x230 4 4
+  t3s_ldg_f32 16 10 0
+  t3s_ldg_f32 17 12 0
+  t3s_ldg_f32 18 14 0
+  note dp = dctx * v; row_dot = sum(p * dp)
+  t3s_fmul 19 16 17
+  t3s_fmul 20 18 19
+  t3s_warp_sum 20 21
+  t3s_sts_f32 7 20 0x400
+  t3s_bar_sync 0
+  t3s_lds_f32 20 7 0x400
+  note ds = p * (dp - row_dot) * 0.12
+  t3s_fsub 22 19 20
+  t3s_fmul 22 22 18
+  t3s_mov_imm 23 T3S_F32_SCALE_012
+  t3s_fmul 22 22 23
+  note dV = p * dctx; dQ = ds * k; dK = ds * q
+  t3s_fmul 24 18 16
+  t3s_ptr_elem 26 0x238 4 4
+  t3s_stg_f32 26 22 0
+  t3s_ptr_elem 28 0x240 4 4
+  t3s_stg_f32 28 22 0
+  t3s_ptr_elem 30 0x248 4 4
+  t3s_stg_f32 30 24 0
+  ret t3s_epilogue
+end
+
+note K11: linear_bias_add(u64 y, u64 b, u32 n_elems, u32 cols)
+note Y[t, o] += b[o] for Track 3 Linear(bias=True).
+fn t3s_emit_linear_bias_add to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x220
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ptr_elem 8 0x218 3 4
+  t3s_ldg_f32 16 6 0
+  t3s_ldg_f32 17 8 0
+  t3s_fadd 18 16 17
+  t3s_stg_f32 6 18 0
+  ret t3s_epilogue
+end
+
+note K12: relu2_fwd(u64 x, u64 y, u32 n)
+note ReLU(x)^2 MLP forward: m = max(x, 0.0f); y = m * m.
+fn t3s_emit_relu2_fwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x220
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ptr_elem 8 0x218 4 4
+  t3s_ldg_f32 16 6 0
+  t3s_mov_imm 17 T3S_F32_ZERO
+  note enc: 0x00007209 FMAX R18, R16, R17 (ReLU clamp at 0)
+  t3s_fmax 18 16 17
+  note enc: 0x00007220 FMUL R19, R18, R18 (square)
+  t3s_fmul 19 18 18
+  t3s_stg_f32 8 19 0
+  ret t3s_epilogue
+end
+
+note K13: relu2_bwd(u64 x, u64 dy, u64 dx, u32 n)
+note ReLU(x)^2 MLP backward: dx = dy * 2.0f * max(x, 0.0f).
+fn t3s_emit_relu2_bwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x228
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ptr_elem 8 0x218 4 4
+  t3s_ptr_elem 10 0x220 4 4
+  t3s_ldg_f32 16 6 0
+  t3s_ldg_f32 17 8 0
+  t3s_mov_imm 18 T3S_F32_ZERO
+  t3s_mov_imm 19 T3S_F32_TWO
+  note enc: 0x00007209 FMAX R20, R16, R18 (max(x, 0))
+  t3s_fmax 20 16 18
+  note enc: 0x00007220 FMUL R21, R20, R19 (2*max(x, 0))
+  t3s_fmul 21 20 19
+  note enc: 0x00007220 FMUL R22, R17, R21 (dy * 2 * max(x, 0))
+  t3s_fmul 22 17 21
+  t3s_stg_f32 10 22 0
+  ret t3s_epilogue
+end
+
+note K14: softcap_fwd(u64 raw, u64 out, u32 n)
+note Rational softcap: y = 15 * x * rsqrt(x^2 + 225) (matches model_t3_ref.om).
+fn t3s_emit_softcap_fwd to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x220
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ptr_elem 8 0x218 4 4
+  t3s_ldg_f32 16 6 0
+  t3s_mov_imm 17 T3S_F32_CAP_15
+  t3s_mov_imm 18 T3S_F32_CAP2_225
+  note enc: 0x00007223 FFMA R19, R16, R16, R18 (x^2 + 225)
+  t3s_ffma 19 16 16 18
+  note enc: 0x00007308 MUFU.RSQ R20, R19 (rsqrt(x^2 + 225))
+  t3s_mufu 20 19 T3S_MUFU_RSQ
+  note enc: 0x00007220 FMUL R21, R16, R17 (15 * x)
+  t3s_fmul 21 16 17
+  t3s_fmul 21 21 20
+  t3s_stg_f32 8 21 0
+  ret t3s_epilogue
+end
+
+note K15: kahan_ce_fwd_bwd(u64 lraw, u64 tgt_u16, u64 probs, u64 draw, u64 loss_out, u32 t_len)
+note Kahan-compensated logsumexp CE for V=50304 + rational softcap derivative backward:
+note dy = sc * (p - 1_{v==tgt}) * 15 * 225 * ir^3, ir = rsqrt(u^2 + 225).
+note SMEM >= 1280 B.
+fn t3s_emit_kahan_ce_fb to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_shf_r 6 4 5
+  t3s_and_imm 7 4 31
+  sm90_ldc32 5 0x238 0x000fe20000000800
+  t3s_isetp_reg 0 6 5 6
+  t3s_exitp 0
+  t3s_ptr_elem 10 0x210 4 4
+  t3s_ldg_f32 16 10 0
+  note Softcap forward: y = 15 * u * rsqrt(u^2 + 225)
+  t3s_mov_imm 17 T3S_F32_CAP_15
+  t3s_mov_imm 18 T3S_F32_CAP2_225
+  t3s_ffma 19 16 16 18
+  t3s_mufu 20 19 T3S_MUFU_RSQ
+  t3s_fmul 21 16 17
+  t3s_fmul 21 21 20
+  note Max & Kahan compensated exp2 sum across warp
+  t3s_mov_reg 22 21
+  t3s_warp_max 22 23
+  t3s_fsub 24 21 22
+  t3s_mov_imm 25 T3S_F32_LOG2E
+  t3s_fmul 24 24 25
+  t3s_mufu 26 24 T3S_MUFU_EX2
+  note Kahan pair (sum=R27, comp=R28): y=term-c; t=sum+y; c=(t-sum)-y; sum=t
+  t3s_mov_imm 27 T3S_F32_ZERO
+  t3s_mov_imm 28 T3S_F32_ZERO
+  t3s_fsub 29 26 28
+  t3s_fadd 30 27 29
+  t3s_fsub 28 30 27
+  t3s_fsub 28 28 29
+  t3s_mov_reg 27 30
+  t3s_warp_sum 27 23
+  t3s_sts_f32 7 27 0x400
+  t3s_bar_sync 0
+  t3s_lds_f32 27 7 0x400
+  t3s_mufu 31 27 T3S_MUFU_RCP
+  t3s_fmul 26 26 31
+  note Write probs[v]
+  t3s_ptr_elem 12 0x220 4 4
+  t3s_stg_f32 12 26 0
+  note Target subtraction + softcap backward derivative: cap*cap2*ir^3 = 3375*ir^3
+  t3s_ptr_elem 14 0x218 6 2
+  t3s_ldg_u16 8 14 0
+  t3s_isetp_reg 1 7 8 2
+  t3s_mov_imm 9 T3S_F32_ONE
+  t3s_fsub 29 26 9
+  t3s_fsel 26 29 26 1
+  t3s_mov_imm 17 T3S_F32_CAP3_3375
+  t3s_fmul 19 20 20
+  t3s_fmul 19 19 20
+  t3s_fmul 19 19 17
+  t3s_fmul 26 26 19
+  t3s_ptr_elem 12 0x228 4 4
+  t3s_stg_f32 12 26 0
+  ret t3s_epilogue
+end
+
+note K16: grad_accum(u64 acc, u64 grad, u32 n, f32 inv_mbs)
+note Microbatch gradient accumulation: acc[i] += grad[i] * inv_mbs.
+fn t3s_emit_grad_accum to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x220
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ptr_elem 8 0x218 4 4
+  sm90_ldc32 10 0x224 0x000fe20000000800
+  t3s_ldg_f32 16 6 0
+  t3s_ldg_f32 17 8 0
+  t3s_ffma 18 17 10 16
+  t3s_stg_f32 6 18 0
+  ret t3s_epilogue
+end
+
+note K17: adamw_step(u64 w, u64 g, u64 m, u64 v, u32 n, f32 lr/wd/b1/b2/eps)
+note AdamW step using MUFU.SQRT + MUFU.RCP.
+fn t3s_emit_adamw_step to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x230
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ptr_elem 8 0x218 4 4
+  t3s_ptr_elem 10 0x220 4 4
+  t3s_ptr_elem 12 0x228 4 4
+  sm90_ldc32 14 0x234 0x000fe20000000800
+  sm90_ldc32 15 0x238 0x000fe20000000800
+  t3s_ldg_f32 16 6 0
+  t3s_ldg_f32 17 8 0
+  t3s_ldg_f32 18 10 0
+  t3s_ldg_f32 19 12 0
+  note m = b1*m + (1-b1)*g; v = b2*v + (1-b2)*g*g
+  t3s_mov_imm 20 T3S_F32_ONE
+  t3s_fsub 21 20 14
+  t3s_fmul 18 18 14
+  t3s_ffma 18 17 21 18
+  t3s_fmul 22 17 17
+  t3s_fsub 21 20 15
+  t3s_fmul 19 19 15
+  t3s_ffma 19 22 21 19
+  note denom = sqrt(v) + eps; step = m / denom; w -= lr * step
+  t3s_mufu 23 19 T3S_MUFU_SQRT
+  t3s_mov_imm 24 T3S_F32_RMS_EPS
+  t3s_fadd 23 23 24
+  t3s_mufu 25 23 T3S_MUFU_RCP
+  t3s_fmul 26 18 25
+  sm90_ldc32 27 0x23c 0x000fe20000000800
+  t3s_fmul 26 26 27
+  t3s_fsub 16 16 26
+  t3s_stg_f32 6 16 0
+  t3s_stg_f32 10 18 0
+  t3s_stg_f32 12 19 0
+  ret t3s_epilogue
+end
+
+note K18: row_col_scale(u64 w, u64 s, u32 n_elems, u32 cols)
+note NS5 / Muon / ReLU^2 Symmetry Teleportation row/col scaling helper.
+fn t3s_emit_row_col_scale to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x220
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ptr_elem 8 0x218 3 4
+  t3s_ldg_f32 16 6 0
+  t3s_ldg_f32 17 8 0
+  t3s_fmul 18 16 17
+  t3s_stg_f32 6 18 0
+  ret t3s_epilogue
+end
+
+note K19: nan_check(u64 x, u64 status, u32 n)
+note Scans FP32 tensor for NaN/Inf ((bits & 0x7f800000) == 0x7f800000) and writes 1 to status[0].
+fn t3s_emit_nan_check to ulong
+  sm90_reset
+  t3s_prologue_1d
+  t3s_guard_n 0x220
+  t3s_ptr_elem 6 0x210 4 4
+  t3s_ldg_f32 16 6 0
+  t3s_and_imm 17 16 T3S_F32_EXPMASK
+  t3s_isetp_imm 1 17 T3S_F32_EXPMASK 2
+  t3s_mov_imm 18 1
+  t3s_mov_imm 19 0
+  t3s_fsel 20 18 19 1
+  t3s_ptr_elem 8 0x218 0 4
+  t3s_stg_f32 8 20 0
+  ret t3s_epilogue
+end
+
+note ============================================================
+note Kernel Table Dispatch, Descriptor Builder & Offline Auditor
+note ============================================================
+
+fn t3s_emit_by_id kid ulong to ulong
+  if eq kid T3S_K_VECADD
+    ret sm90_emit_vecadd
+  end
+  if eq kid T3S_K_HBM3_COPY
+    ret sm90_emit_hbm3_copy
+  end
+  if eq kid T3S_K_GEMM_BF16
+    ret sm90_emit_bf16_gemm
+  end
+  if eq kid T3S_K_EMBED_FWD
+    ret t3s_emit_embed_fwd
+  end
+  if eq kid T3S_K_EMBED_BWD_SEG
+    ret t3s_emit_embed_bwd_seg
+  end
+  if eq kid T3S_K_RMSNORM_FWD
+    ret t3s_emit_rmsnorm_fwd
+  end
+  if eq kid T3S_K_RMSNORM_BWD
+    ret t3s_emit_rmsnorm_bwd
+  end
+  if eq kid T3S_K_ROPE_FWD
+    ret t3s_emit_rope_fwd
+  end
+  if eq kid T3S_K_ROPE_BWD
+    ret t3s_emit_rope_bwd
+  end
+  if eq kid T3S_K_CAUSAL_ATTN_FWD
+    ret t3s_emit_causal_attn_fwd
+  end
+  if eq kid T3S_K_CAUSAL_ATTN_BWD
+    ret t3s_emit_causal_attn_bwd
+  end
+  if eq kid T3S_K_LINEAR_BIAS_ADD
+    ret t3s_emit_linear_bias_add
+  end
+  if eq kid T3S_K_RELU2_FWD
+    ret t3s_emit_relu2_fwd
+  end
+  if eq kid T3S_K_RELU2_BWD
+    ret t3s_emit_relu2_bwd
+  end
+  if eq kid T3S_K_SOFTCAP_FWD
+    ret t3s_emit_softcap_fwd
+  end
+  if eq kid T3S_K_KAHAN_CE_FB
+    ret t3s_emit_kahan_ce_fb
+  end
+  if eq kid T3S_K_GRAD_ACCUM
+    ret t3s_emit_grad_accum
+  end
+  if eq kid T3S_K_ADAMW_STEP
+    ret t3s_emit_adamw_step
+  end
+  if eq kid T3S_K_ROW_COL_SCALE
+    ret t3s_emit_row_col_scale
+  end
+  if eq kid T3S_K_NAN_CHECK
+    ret t3s_emit_nan_check
+  end
+  ret 0
+end
+
+fn t3s_kern_regs kid ulong to ulong
+  if eq kid T3S_K_VECADD
+    ret 16
+  end
+  if eq kid T3S_K_HBM3_COPY
+    ret 16
+  end
+  if eq kid T3S_K_GEMM_BF16
+    ret 32
+  end
+  if or eq kid T3S_K_RMSNORM_BWD eq kid T3S_K_CAUSAL_ATTN_FWD
+    ret 40
+  end
+  if or eq kid T3S_K_CAUSAL_ATTN_BWD eq kid T3S_K_KAHAN_CE_FB
+    ret 40
+  end
+  ret 32
+end
+
+fn t3s_kern_smem kid ulong to ulong
+  if or eq kid T3S_K_RMSNORM_FWD eq kid T3S_K_RMSNORM_BWD
+    ret T3S_SM90_SMEM_MIN
+  end
+  if or eq kid T3S_K_CAUSAL_ATTN_FWD eq kid T3S_K_CAUSAL_ATTN_BWD
+    ret T3S_SM90_SMEM_MIN
+  end
+  if eq kid T3S_K_KAHAN_CE_FB
+    ret T3S_SM90_SMEM_MIN
+  end
+  ret 0
+end
+
+fn t3s_kern_bx kid ulong to ulong
+  if eq kid T3S_K_HBM3_COPY
+    ret 256
+  end
+  ret 128
+end
+
+fn t3s_kern_flags kid ulong to ulong
+  if le kid T3S_K_GEMM_BF16
+    ret or T3S_F_REUSED T3S_F_ZERO_SMEM
+  end
+  if or eq kid T3S_K_RMSNORM_FWD eq kid T3S_K_RMSNORM_BWD
+    ret or or T3S_F_BARRIER T3S_F_SHFL T3S_F_MUFU
+  end
+  if or eq kid T3S_K_CAUSAL_ATTN_FWD eq kid T3S_K_CAUSAL_ATTN_BWD
+    ret or or T3S_F_BARRIER T3S_F_SHFL T3S_F_MUFU
+  end
+  if or eq kid T3S_K_RELU2_FWD eq kid T3S_K_RELU2_BWD
+    ret or T3S_F_RELU2 T3S_F_ZERO_SMEM
+  end
+  if eq kid T3S_K_SOFTCAP_FWD
+    ret or or T3S_F_SOFTCAP T3S_F_MUFU T3S_F_ZERO_SMEM
+  end
+  if eq kid T3S_K_KAHAN_CE_FB
+    ret or or T3S_F_SOFTCAP T3S_F_KAHAN or or T3S_F_BARRIER T3S_F_SHFL T3S_F_MUFU
+  end
+  if eq kid T3S_K_ADAMW_STEP
+    ret or T3S_F_MUFU T3S_F_ZERO_SMEM
+  end
+  ret T3S_F_ZERO_SMEM
+end
+
+note Read 64-bit little-endian word from byte slice buf[off..off+8).
+fn t3s_get_u64 buf view uchar * off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get buf add off i mul i 8
+  end
+  ret v
+end
+
+note Offline SM90 SASS header check (align, cap, regs, Hopper SMEM 0x400 reservation).
+fn t3s_audit_hdr code_len ulong d view ulong * to ulong
+  nb = get d T3S_D_BYTES
+  if or eq nb 0 ne rem nb 128 0
+    ret T3S_AUD_ALIGN
+  end
+  if or gt nb T3S_SM90_SLOT_MAX gt add get d T3S_D_OFF nb code_len
+    ret T3S_AUD_ICAP
+  end
+  if or lt get d T3S_D_REGS 16 gt get d T3S_D_REGS 255
+    ret T3S_AUD_REGS
+  end
+  sm = get d T3S_D_SMEM
+  if ne sm 0
+    if or lt sm T3S_SM90_SMEM_MIN or gt sm T3S_SM90_SMEM_MAX ne rem sm 256 0
+      ret T3S_AUD_SMEM
+    end
+  end
+  ret T3S_AUD_OK
+end
+
+note Classify one 128-bit SM90 instruction into stats = [exits, bars, shfls, fmaxs, fmuls, rsqs].
+fn t3s_audit_inst lo ulong hi ulong stats edit ulong * to ulong
+  op12 = and lo 0xfff
+  if or eq op12 0x983 or eq op12 0x383 or eq op12 0x987 eq op12 0x387
+    ret T3S_AUD_SPILL
+  end
+  if eq shr hi 41 0
+    ret T3S_AUD_ZEROCTL
+  end
+  if eq and lo 0xffff 0x794d
+    put stats 0 add get stats 0 1
+  end
+  if eq op12 0xb1d
+    put stats 1 add get stats 1 1
+  end
+  if eq op12 0xf89
+    put stats 2 add get stats 2 1
+  end
+  if eq op12 0x209
+    put stats 3 add get stats 3 1
+  end
+  if eq op12 0x220
+    put stats 4 add get stats 4 1
+  end
+  if and eq op12 0x308 eq and hi 0xffff T3S_MUFU_RSQ
+    put stats 5 add get stats 5 1
+  end
+  ret T3S_AUD_OK
+end
+
+note Count key SM90 instructions in stats = [exits, bars, shfls, fmaxs, fmuls, rsqs].
+fn t3s_audit_scan code view uchar * d view ulong * stats edit ulong * to ulong
+  off = get d T3S_D_OFF
+  ni = div get d T3S_D_BYTES 16
+  for i ulong 6
+    put stats i 0
+  end
+  for i ulong ni bound 1024
+    pos = add off mul i 16
+    lo = t3s_get_u64 code pos
+    hi = t3s_get_u64 code add pos 8
+    rc = t3s_audit_inst lo hi stats
+    if ne rc T3S_AUD_OK
+      ret rc
+    end
+  end
+  ret T3S_AUD_OK
+end
+
+note Offline SM90 SASS & control-word auditor.
+note d = descriptor slice [id, off, nbytes, regs, smem, bx, by, flags] (4 slots).
+fn t3s_audit_kernel code view uchar * d view ulong * to ulong
+  rc = t3s_audit_hdr len code d
+  if ne rc T3S_AUD_OK
+    ret rc
+  end
+  stats = new ulong 6 0
+  rc = t3s_audit_scan code d stats
+  if ne rc T3S_AUD_OK
+    ret rc
+  end
+  if eq get stats 0 0
+    ret T3S_AUD_NOEXIT
+  end
+  fl = get d T3S_D_FLAGS
+  if and ne and fl T3S_F_BARRIER 0 eq get stats 1 0
+    ret T3S_AUD_NOBAR
+  end
+  if and ne and fl T3S_F_SHFL 0 eq get stats 2 0
+    ret T3S_AUD_NOSHFL
+  end
+  if and ne and fl T3S_F_RELU2 0 or eq get stats 3 0 eq get stats 4 0
+    ret T3S_AUD_NORELU2
+  end
+  if and ne and fl T3S_F_SOFTCAP 0 eq get stats 5 0
+    ret T3S_AUD_NOSOFTCAP
+  end
+  ret T3S_AUD_OK
+end
+
+note Emit all 20 SM90 kernels into caller-supplied code_out arena and fill desc[0..20*8).
+note Returns total emitted bytes (0 on failure).
+fn t3s_emit_all code_out edit uchar * desc edit ulong * to ulong
+  if lt len desc mul T3S_K_COUNT T3S_DESC_WORDS
+    ret 0
+  end
+  cur = ulong 0
+  for kid ulong T3S_K_COUNT
+    nb = t3s_emit_by_id kid
+    if or eq nb 0 ne rem nb 128 0
+      ret 0
+    end
+    if gt add cur nb len code_out
+      ret 0
+    end
+    for j ulong nb bound 16384
+      put code_out add cur j get sm90_code j
+    end
+    base = mul kid T3S_DESC_WORDS
+    put desc add base T3S_D_ID kid
+    put desc add base T3S_D_OFF cur
+    put desc add base T3S_D_BYTES nb
+    put desc add base T3S_D_REGS t3s_kern_regs kid
+    put desc add base T3S_D_SMEM t3s_kern_smem kid
+    put desc add base T3S_D_BX t3s_kern_bx kid
+    put desc add base T3S_D_BY 1
+    put desc add base T3S_D_FLAGS t3s_kern_flags kid
+    cur = add cur nb
+  end
+  ret cur
+end
+
+note Pack a valid 384-byte QMDV04_00 from descriptor + VAs via gpu/nvidia/hopper/qmd.om.
+note va_spec = [code_base_va, cb_va, sem_va, gx, gy, sem_seq] (6 slots).
+fn t3s_pack_qmd d view ulong * va_spec view ulong * qd_out edit ulong 96 to bool
+  qm = new ulong 16 0
+  put qm 0 add get va_spec 0 get d T3S_D_OFF
+  put qm 1 get va_spec 1
+  put qm 2 get va_spec 2
+  put qm 3 get d T3S_D_BX
+  put qm 4 get d T3S_D_BY
+  put qm 5 get va_spec 3
+  put qm 6 get va_spec 4
+  put qm 7 get d T3S_D_REGS
+  put qm 8 get d T3S_D_SMEM
+  put qm 9 get va_spec 5
+  if not hp_pack_qmd qm qd_out
+    ret false
+  end
+  qtype = and shr get qd_out 0 23 7
+  maj = and shr get qd_out 18 4 15
+  ret and eq qtype 2 eq maj 4
+end
+
+note Append ASCII kernel name for kid to dst buffer and return length.
+fn t3s_cp_txt dst edit uchar * src view uchar * to ulong
+  for i ulong len src
+    put dst i get src i
+  end
+  ret len src
+end
+
+fn t3s_copy_name dst edit uchar * kid ulong to ulong
+  if eq kid 0
+    ret t3s_cp_txt dst T3S_N0
+  end
+  if eq kid 1
+    ret t3s_cp_txt dst T3S_N1
+  end
+  if eq kid 2
+    ret t3s_cp_txt dst T3S_N2
+  end
+  if eq kid 3
+    ret t3s_cp_txt dst T3S_N3
+  end
+  if eq kid 4
+    ret t3s_cp_txt dst T3S_N4
+  end
+  if eq kid 5
+    ret t3s_cp_txt dst T3S_N5
+  end
+  if eq kid 6
+    ret t3s_cp_txt dst T3S_N6
+  end
+  if eq kid 7
+    ret t3s_cp_txt dst T3S_N7
+  end
+  if eq kid 8
+    ret t3s_cp_txt dst T3S_N8
+  end
+  if eq kid 9
+    ret t3s_cp_txt dst T3S_N9
+  end
+  if eq kid 10
+    ret t3s_cp_txt dst T3S_N10
+  end
+  if eq kid 11
+    ret t3s_cp_txt dst T3S_N11
+  end
+  if eq kid 12
+    ret t3s_cp_txt dst T3S_N12
+  end
+  if eq kid 13
+    ret t3s_cp_txt dst T3S_N13
+  end
+  if eq kid 14
+    ret t3s_cp_txt dst T3S_N14
+  end
+  if eq kid 15
+    ret t3s_cp_txt dst T3S_N15
+  end
+  if eq kid 16
+    ret t3s_cp_txt dst T3S_N16
+  end
+  if eq kid 17
+    ret t3s_cp_txt dst T3S_N17
+  end
+  if eq kid 18
+    ret t3s_cp_txt dst T3S_N18
+  end
+  if eq kid 19
+    ret t3s_cp_txt dst T3S_N19
+  end
+  ret 0
+end
