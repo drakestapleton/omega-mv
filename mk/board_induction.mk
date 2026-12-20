@@ -81,3 +81,215 @@ test-selective-recall: test-xlang $(BI_OUT)/recall_bench
 	  grep -q ' cells=8192 ' "$$t.blog"; \
 	  echo "MATCH $$t"; tail -1 "$$t.nlog"; tail -1 "$$t.blog"; \
 	done; grep -q 'xyd' chain.proposal
+
+# KL1 correctness. Each admission receives a frozen proposal from another
+# process. All case selection and file handling here belong to the test.
+.PHONY: test-knowledge-library
+test-knowledge-library: test-selective-recall
+	@set -eu; cd $(BI_OUT); \
+	for t in S 2 4 8 U a b c d e f g h i j; do \
+	 for stage in F H P D; do printf '%s%s' "$$t" "$$stage"|./xlang_cases > "ex$$t.$$stage"; done; \
+	done; \
+	{ printf K; cat R.lesson; }|./xlang >seed.kl 2>seed.log; \
+	cp seed.kl state.kl; \
+	for t in S 2 4 8 U a b c d e f g h i j; do \
+	 echo "LEARN $$t"; \
+	 { printf F; cat state.kl ex$$t.F; }|./xlang >ex$$t.p0 2>ex$$t.log; \
+	 tail -1 ex$$t.log; \
+	 cat ex$$t.p0 ex$$t.H >ex$$t.admit; \
+	 { printf A; cat ex$$t.admit; }|./xlang >ex$$t.kl 2>ex$$t.gate; \
+	 tail -1 ex$$t.gate; \
+	 for stage in P D; do \
+	 { printf "$$stage"; cat ex$$t.admit; }|./xlang >pred 2>verify.log; \
+	 cmp pred "ex$$t.$$stage"; \
+	 done; \
+	 cp ex$$t.kl state.kl; \
+	done; \
+	{ printf I; cat state.kl; }|./xlang >directory 2>index.log; \
+	cat directory; \
+	grep -q "^rules=16 " directory; \
+	for t in S 2 4 8 U a b c d e f g h i j; do \
+	 { printf F; cat state.kl ex$$t.F; }|./xlang >recalled 2>ex$$t.hit; \
+	 tail -1 ex$$t.hit; \
+	 { printf A; cat recalled ex$$t.H; }|./xlang >duplicate.kl 2>duplicate.log; \
+	 tail -1 duplicate.log; \
+	 grep -q "rules=16 added=0" duplicate.log; \
+	 grep -Eq " hit=[1-9]" ex$$t.hit; \
+	done; \
+	for t in T C L A G Y V k l m; do \
+	 out=target$$t; \
+	 if test "$$t" = l; then out=route; fi; \
+	 for stage in F H P D; do printf '%s%s' "$$t" "$$stage"|./xlang_cases > "$$out.$$stage"; done; \
+	 echo "SOLVE $$t"; \
+	 { printf F; cat state.kl $$out.F; }|./xlang >$$out.p0 2>$$out.log; \
+	 tail -1 $$out.log; \
+	 cat $$out.p0 $$out.H >$$out.admit; \
+	 { printf A; cat $$out.admit; }|./xlang >$$out.kl 2>$$out.gate; \
+	 tail -1 $$out.gate; \
+	 for stage in P D; do \
+	 { printf "$$stage"; cat $$out.admit; }|./xlang >pred 2>verify.log; \
+	 cmp pred "$$out.$$stage"; \
+	 done; \
+	done; \
+	echo BASE_PASS;
+	@set -eu; cd $(BI_OUT); \
+	grep -q 'hit=16 ' targetm.log; \
+	grep -q 'candidates=2' targetm.log; \
+	grep -q 'refs=32768' targetm.gate; \
+	grep -q 'opened=5 ' route.log; \
+	{ printf F; cat targetk.kl targetk.F; }|./xlang >again 2>again.log; \
+	{ printf A; cat again targetk.H; }|./xlang >hot.kl 2>hot.log; \
+	{ printf I; cat hot.kl; }|./xlang >ranked 2>hot.log; \
+	cat ranked; \
+	grep -q 'rank=e/2/' ranked; \
+	{ printf F; cat hot.kl route.F; }|./xlang >promoted 2>promote.log; \
+	tail -1 promote.log; \
+	grep -q 'opened=1 ' promote.log; \
+	tail -c 15 promoted >expr1; \
+	tail -c 15 route.p0 >expr2; \
+	cmp expr1 expr2; \
+	for stage in P D; do \
+	 { printf "$$stage"; cat promoted route.H; }|./xlang >pred 2>verify.log; \
+	 cmp pred "route.$$stage"; \
+	done; \
+	for stage in F H P D; do printf 'n%s' "$$stage" |./xlang_cases >deep.$$stage; done; \
+	printf K|./xlang >empty.kl; \
+	{ printf F; cat empty.kl deep.F; }|./xlang >deep.p0; \
+	for stage in P D; do \
+	 { printf "$$stage"; cat deep.p0 deep.H; }|./xlang >pred 2>verify.log; \
+	 cmp pred "deep.$$stage"; \
+	done; \
+	for t in T C L A G Y V; do \
+	 { printf F; cat exS.kl "target$$t.F"; } > "small$$t.request"; \
+	 ./xlang <"small$$t.request" >"small$$t.gold" 2>"small$$t.log"; \
+	 { printf F; cat state.kl "target$$t.F"; } > "big$$t.request"; \
+	 tail -c 15 "small$$t.gold" >expr1; \
+	 tail -c 15 "target$$t.p0" >expr2; \
+	 cmp expr1 expr2; \
+	 { printf D; cat "small$$t.gold" "target$$t.H"; }|./xlang >pred 2>verify.log; \
+	 cmp pred "target$$t.D"; \
+	done; \
+	cp state.kl invalid; \
+	printf X|dd of=invalid bs=1 seek=604 conv=notrunc 2>/dev/null; \
+	for t in invalid truncated index; do \
+	 case "$$t" in truncated) head -c 72 state.kl >invalid;; index) cp state.kl invalid; printf X|dd of=invalid bs=1 seek=1610 conv=notrunc 2>/dev/null;; esac; \
+	 rc=0; { printf I; cat invalid; } |./xlang >denied 2>failed.log || rc=$$?; \
+	 test "$$rc" = 65; test ! -s denied; echo "$$t rejected $$rc"; \
+	done; \
+	rc=0; { printf A; cat targetm.p0 targetk.H; }|./xlang >denied 2>badgate || rc=$$?; \
+	test "$$rc" = 67; test ! -s denied; echo "wrong holdout rejected $$rc"; \
+	rc=0; { printf F; cat exS.kl targetk.F; }|./xlang >denied 2>nohit || rc=$$?; \
+	test "$$rc" = 66; test ! -s denied; echo "insufficient rules rejected $$rc"; \
+	echo KL_PASS;
+	@set -eu; cd $(BI_OUT); \
+	{ printf Q; cat state.kl; } >batch; \
+	: >answers; \
+	for q in targetT targetC targetL targetA targetG targetY targetV; do \
+	 cat "$$q.F" >>batch; \
+	 tail -c 15 "$$q.p0" >>answers; \
+	done; \
+	./xlang <batch >batch.out 2>batch.log; \
+	cmp answers batch.out; \
+	cp batch mixed; \
+	cp answers all; \
+	for q in targetm route targetk ex8 exj exS ex2 targetA targetm; do \
+	 cat "$$q.F" >>mixed; \
+	 tail -c 15 "$$q.p0" >>all; \
+	done; \
+	./xlang <mixed >mixed.out 2>mixed.log; \
+	cmp all mixed.out; \
+	{ printf Q; cat empty.kl deep.F targetT.F deep.F; }|./xlang >trees 2>trees.log; \
+	{ tail -c 15 deep.p0; tail -c 15 targetT.p0; tail -c 15 deep.p0; } >tree.gold; \
+	cmp trees tree.gold; \
+	rc=0; { cat batch; printf 3; }|./xlang >denied 2>badbatch ||rc=$$?; \
+	test "$$rc" = 65; test ! -s denied; echo "bad batch rejected $$rc"; \
+	echo BATCH_PASS;
+	@set -eu; cd $(BI_OUT); \
+	cp state.kl capacity.kl; \
+	for id in 041 042 043 044 045 046 047 050 051 052 053 054 055 056 057 060 061; do \
+	 echo "CAP $$id"; \
+	 for stage in F H P D; do printf "\\$$id%s" "$$stage" |./xlang_cases >"cap.$$stage"; done; \
+	 { printf F; cat capacity.kl cap.F; }|./xlang >cap.p0 2>cap.log; \
+	 tail -1 cap.log; \
+	 rc=0; { printf A; cat cap.p0 cap.H; }|./xlang >next.kl 2>cap.gate || rc=$$?; \
+	 tail -1 cap.gate; \
+	 if test "$$id" = 061; then \
+	  echo "full rc=$$rc"; test "$$rc" = 68; test ! -s next.kl; \
+	 else \
+	  test "$$rc" = 0; grep -q 'added=1' cap.gate; \
+	  for stage in P D; do \
+	   { printf "$$stage"; cat cap.p0 cap.H; }|./xlang >pred 2>verify.log; \
+	   cmp pred "cap.$$stage"; \
+	  done; \
+	  mv next.kl capacity.kl; \
+	 fi; \
+	done; \
+	{ printf I; cat capacity.kl; }|./xlang >full.idx 2>index.log; \
+	cat full.idx; \
+	grep -q '^rules=32 ' full.idx; \
+	echo CAPACITY_PASS;
+	@set -eu; cd $(BI_OUT); \
+	for stage in F H P D; do printf 'r%s' "$$stage"|./xlang_cases >"last.$$stage"; done; \
+	{ printf F; cat capacity.kl last.F; }|./xlang >last.p0 2>last.log; \
+	tail -1 last.log; \
+	grep -q 'hit=32 ' last.log; \
+	{ printf A; cat last.p0 last.H; }|./xlang >last.kl 2>last.gate; \
+	tail -1 last.gate; \
+	grep -q 'refs=2147483648' last.gate; \
+	for stage in P D; do \
+	 { printf "$$stage"; cat last.p0 last.H; }|./xlang >pred 2>verify.log; \
+	 cmp pred "last.$$stage"; \
+	done; \
+	{ printf I; cat last.kl; }|./xlang >last.idx 2>index.log; \
+	grep -q 'I/1/' last.idx; \
+	echo SLOT32_PASS;
+	@set -eu; cd $(BI_OUT); \
+	cp last.kl aged.kl; \
+	for round in 1 2 3 4 5 6 7 8; do \
+	 for step in 1 2 3 4 5 6 7 8; do \
+	  { printf F; cat aged.kl last.F; }|./xlang >again 2>aging.log; \
+	  { printf A; cat again last.H; }|./xlang >renew 2>age.gate; \
+	  mv renew aged.kl; \
+	 done; \
+	done; \
+	{ printf I; cat aged.kl; }|./xlang >aged.idx 2>verify.log; \
+	grep -q '^rules=32 rank=I/33/' aged.idx; \
+	cat aged.idx; \
+	echo AGING_PASS;
+
+# Supply the archived selective-recall executable in the private output directory.
+.PHONY: compare-knowledge-library
+compare-knowledge-library: test-knowledge-library
+	@set -eu; cd $(BI_OUT); \
+	for t in T C L A G Y V; do \
+	 { printf F; cat RS.mem "target$$t.F"; } >"base$$t.request"; \
+	 ./prior <"base$$t.request" >"base$$t.gold" 2>"base$$t.log"; \
+	 tail -c 15 "base$$t.gold" >expr1; \
+	 tail -c 15 "target$$t.p0" >expr2; \
+	 cmp expr1 expr2; \
+	 { printf A; cat "base$$t.gold" "target$$t.H"; }|./prior >old.mem 2>ogate; \
+	 for stage in P D; do \
+	 { printf "$$stage"; cat old.mem; }|./prior >pred 2>old.log; \
+	 cmp pred "target$$t.$$stage"; \
+	 done; \
+	 echo "$$t prior, KL2, KL16"; tail -1 "base$$t.log"; tail -1 "small$$t.log"; tail -1 "target$$t.log"; \
+	done; \
+	for t in targetk route targetm; do \
+	 for b in RS.mem S248.mem; do \
+	 rc=0; { printf F; cat "$$b" "$$t.F"; } |./prior >try 2>old.log ||rc=$$?; \
+	 echo "$$b $$t prior=$$rc"; tail -1 old.log; \
+	 if test "$$b" = RS.mem || test "$$t" = targetm; then \
+	 test "$$rc" = 66; test ! -s try; \
+	 else \
+	 test "$$rc" = 0; \
+	 { printf A; cat try "$$t.H"; }|./prior >base4.mem 2>base4.log; \
+	 { printf D; cat base4.mem; }|./prior >pred 2>old.log; \
+	 cmp pred "$$t.D"; \
+	 fi; \
+	 done; \
+	done; \
+	{ printf F; cat S248.mem exj.F; }|./prior >old5 2>old.log; \
+	{ printf A; cat old5 exj.H; }|./prior >old5.mem 2>old.log; \
+	rc=0; { printf F; cat old5.mem targetk.F; }|./prior >denied 2>old.log ||rc=$$?; \
+	echo "prior sixth fit with five saved rules rc=$$rc"; test "$$rc" = 65; test ! -s denied; \
+	echo COMPARE_PASS;
