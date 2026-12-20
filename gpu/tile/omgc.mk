@@ -336,6 +336,12 @@ $(L5)/%.virt: $(L5)/%.omg $(D)/omgc
 	$(ISOLATED) $(D)/omgc --rv64-virt $< > $@.tmp
 	mv $@.tmp $@
 
+$(L5)/%.serial: $(L5)/%.omg $(D)/omc
+	$(ISOLATED) $(D)/omgc --rv64-virt-uart $< > $@.tmp
+	$(ISOLATED) $(D)/omc --rv64-virt-uart $(L5)/$*.om > $@.direct
+	cmp $@.tmp $@.direct
+	mv $@.tmp $@
+
 .PHONY: check-l554 check-l554-virt check-l554-rtl
 .PHONY: check-rv64-front
 check-rv64-front: $(L5)/sim.host $(D)/omc $(D)/omgc_gate $(L5)/manager.elf
@@ -354,7 +360,7 @@ check-rv64-front: $(L5)/sim.host $(D)/omc $(D)/omgc_gate $(L5)/manager.elf
 	$(D)/omc --target rv64 --out $(L5)/manager.file < $(L5)/manager.omg > $(L5)/redirected
 	test ! -s $(L5)/redirected
 	cmp $(L5)/manager.elf $(L5)/manager.file
-	@set -e; for mode in rv64 rv64-virt rv64-rtl; do \
+	@set -e; for mode in rv64 rv64-virt rv64-virt-uart rv64-rtl; do \
 	  $(D)/omgc --$$mode $(L5)/manager.om > $(L5)/$$mode.raw; \
 	  $(D)/omgc --$$mode $(L5)/manager.omg > $(L5)/$$mode.bin; \
 	  $(D)/omgc --$$mode $(L5)/manager.omg.hex > $(L5)/$$mode.hex; \
@@ -390,6 +396,12 @@ check-l554-rpc: $(L5)/sim.host $(L5)/rpc_peer.host $(L5)/rpc.elf $(L5)/rpc.host
 	$(L5)/sim.host $(L5)/rpc.elf --replay < $(L5)/padding.rpc > $(L5)/rpc.bad
 	@rc=0; $(L5)/rpc_peer.host --recv < $(L5)/rpc.bad || rc=$$?; test $$rc = 13
 	@dd if=$(L5)/rpc.bad bs=1 skip=$$((12 * 4096 + 96)) count=4 2>/dev/null | od -An -tu4 | grep -w 1000101
+	$(L5)/rpc_peer.host --live < $(L5)/rpc.expected > $(L5)/live.tx 2> $(L5)/live.rx
+	cmp $(L5)/rpc.bin $(L5)/live.tx
+	cmp $(L5)/rpc.expected $(L5)/live.rx
+	@rc=0; $(L5)/rpc_peer.host --live < $(L5)/rpc.bad > $(L5)/stop.tx 2> $(L5)/stop.rx || rc=$$?; test $$rc = 13
+	@head -c 53248 $(L5)/rpc.bin | cmp - $(L5)/stop.tx
+	@head -c 49152 $(L5)/rpc.expected | cmp - $(L5)/stop.rx
 	@echo 'PASS L554 Aienux Stage C, 63 requests, all 17 builder operations and nine reply checks'
 
 check-l554: check-rv64-front check-l554-rpc $(L5)/sim.host $(L5)/trace.host $(L5)/loopback.host $(foreach u,$(L5_UNITS),$(L5)/$(u).elf $(L5)/$(u).host)
@@ -467,8 +479,43 @@ check-l554: check-rv64-front check-l554-rpc $(L5)/sim.host $(L5)/trace.host $(L5
 	@echo 'PASS L554 host + RV64 simulator, 1054 resource requests, 329 queue requests, refusals and mutants'
 
 L5_QEMU ?= qemu-system-riscv64
-L5_VIRT = timeout 15 $(L5_QEMU) -machine virt -cpu rv64 -m 128M -smp 1 -nodefaults -nic none -nographic -bios none -monitor none -serial stdio -no-reboot
-check-l554-virt: check-l554 $(foreach u,$(L5_UNITS),$(L5)/$(u).virt)
+L5_MACHINE = $(L5_QEMU) -machine virt -cpu rv64 -m 128M -smp 1 -nodefaults -nic none -nographic -bios none -monitor none -no-reboot
+L5_VIRT = timeout 15 $(L5_MACHINE) -serial stdio
+.PHONY: check-l554-uart
+# The length word caps reads. Unlike the RAM fixture there is no loader
+# payload. The peer must receive and validate an answer before it can send
+# the next request. Pipe endpoints and transcripts stay in a fresh directory.
+check-l554-uart: check-l554 $(L5)/console.serial $(L5)/rpc.serial
+	@set -eu; d=$(L5); umask 077; w=$$(mktemp -d "$$d/session.XXXXXX"); \
+	  echo "L554 serial session $$w"; \
+	  n=$$(wc -c < "$$d/console.bin" | tr -d ' '); \
+	  $(L5_VIRT) -kernel "$$d/console.serial" -device loader,addr=0x81fffff8,data=$$n,data-len=8 \
+	    < "$$d/console.bin" > "$$w/console"; cmp "$$d/console.expected" "$$w/console"; \
+	  tr '\n' '\r' < "$$d/console.bin" > "$$w/terminal"; \
+	  $(L5_VIRT) -kernel "$$d/console.serial" -device loader,addr=0x81fffff8,data=1048576,data-len=8 \
+	    < "$$w/terminal" > "$$w/cr"; cmp "$$w/console" "$$w/cr"; \
+	  printf 'help\r\nquit\r\n' > "$$w/paste"; \
+	  $(L5_VIRT) -kernel "$$d/console.serial" -device loader,addr=0x81fffff8,data=1048576,data-len=8 \
+	    < "$$w/paste" > "$$w/crlf"; head -n 6 "$$w/console" | cmp - "$$w/crlf"; \
+	  : > "$$w/empty"; head -c 4095 "$$d/first.rpc" > "$$w/short"; \
+	  cat "$$d/first.rpc" "$$d/first.rpc" > "$$w/repeat"; \
+	  for v in '0 empty 0' '1048577 empty 103' '4095 short 2' '8192 repeat 5'; do \
+	    set -- $$v; rc=0; $(L5_VIRT) -kernel "$$d/rpc.serial" -device loader,addr=0x81fffff8,data=$$1,data-len=8 \
+	      < "$$w/$$2" > "$$w/$$1.out" || rc=$$?; test $$rc = "$$3"; \
+	    if test "$$3" = 5; then head -c 4096 "$$d/rpc.expected" | cmp - "$$w/$$1.out"; else test ! -s "$$w/$$1.out"; fi; \
+	  done; \
+	  mkfifo "$$w/line.in" "$$w/line.out"; exec 7<>"$$w/line.in" 8<>"$$w/line.out"; \
+	  n=$$(wc -c < "$$d/rpc.bin" | tr -d ' '); \
+	  timeout 45 $(L5_MACHINE) -serial "pipe:$$w/line" -kernel "$$d/rpc.serial" \
+	    -device loader,addr=0x81fffff8,data=$$n,data-len=8 7>&- 8>&- </dev/null > "$$w/vm.log" 2>&1 & pid=$$!; \
+	  peer=0; timeout 40 "$$d/rpc_peer.host" --live <&8 >&7 2> "$$w/replies" || peer=$$?; \
+	  exec 7>&- 8>&-; vm=0; wait "$$pid" || vm=$$?; \
+	  unlink "$$w/line.in"; unlink "$$w/line.out"; \
+	  echo "L554 serial peer=$$peer guest=$$vm"; test $$peer = 0; test $$vm = 0; \
+	  cmp "$$d/rpc.expected" "$$w/replies"; "$$d/rpc_peer.host" --recv < "$$w/replies"
+	@echo 'PASS L554 QEMU virt serial console, 63 two-way Stage C exchanges and length, truncation and sequence controls'
+
+check-l554-virt: check-l554-uart $(foreach u,$(L5_UNITS),$(L5)/$(u).virt)
 	$(L5_VIRT) -kernel $(L5)/scalar.virt </dev/null
 	$(L5_VIRT) -kernel $(L5)/manager.virt </dev/null
 	@set -e; for u in ranges replay queue wire console rpc twice; do \

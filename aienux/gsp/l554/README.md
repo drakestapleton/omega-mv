@@ -40,8 +40,9 @@ The first allocation returns handle 1 for owner 7. Binding keeps the
 allocation live, so the first free returns 1000023. The next binding
 reuses slot 0 with key 256. Trying the old key 128 returns 1000044.
 `inspect` shows the current key. Each invocation starts a fresh session.
-The console accepts up to 4,096 lines. It rejects malformed commands and
-lines over 96 bytes. A line without a newline in the first 4,096 bytes
+The console accepts up to 4,096 lines with LF, CR or CRLF endings.
+It rejects malformed commands and lines over 96 bytes. A line without
+a newline in the first 4,096 bytes
 hits the input bound. The interpreter's instruction budget still applies.
 
 For binary replay, run the following from the same checkout.
@@ -103,6 +104,42 @@ The tests include a bad checksum, nonzero tail, replay, truncation,
 bad parent, duplicate handle, wrong owner, overlapping reservation,
 premature schedule, busy unload, teardown and reuse. They also change an
 ALLOC field outside the XOR and check the specific refusal.
+
+## Two-way serial session
+
+Run the Aienux peer and the freestanding service together on the local
+QEMU virt machine. This target also exercises the console.
+
+```sh
+make -f gpu/tile/omgc.mk OUT_DIR=build/offline check-l554-uart
+```
+
+The peer's `--live` mode sends a single request on stdout. It reads and
+validates one reply on stdin, copies the accepted bytes to file descriptor
+2 and only then builds the next request. Redirect all three descriptors.
+The test connects the peer to QEMU with two local named pipes. It checks
+each side's exit code, compares the transcript with the host service and
+passes it back through the receive checker. When the thirteenth reply
+is wrong, the peer must send exactly thirteen requests and keep only
+twelve replies.
+
+The guest now reads the serial port. The QEMU loader supplies only a
+little-endian byte budget between 0 and 1 MiB at `0x81fffff8`. Each
+read waits for its requested bytes up to the remaining budget. At
+zero the guest gets EOF. A silent peer can leave the guest waiting,
+so keep an external timeout. To start an interactive console after
+the test, run this from the repository root.
+
+```sh
+timeout --foreground 90 qemu-system-riscv64 -machine virt -cpu rv64 \
+  -m 128M -smp 1 -nodefaults -nic none -nographic -bios none \
+  -monitor none -serial stdio -no-reboot -kernel build/offline/l554/console.serial \
+  -device loader,addr=0x81fffff8,data=1048576,data-len=8
+```
+
+Type `help`, press Return and try the commands above. QEMU may suppress
+local echo. Type `quit` and press Return to stop. This UART is part of
+the simulated computer. The test uses no physical serial port or GPU.
 
 ## Independent simulation
 

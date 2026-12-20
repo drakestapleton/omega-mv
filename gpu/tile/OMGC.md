@@ -123,13 +123,17 @@ identifies the processor. The launch environment is chosen at emission.
 The same source and strand give identical output within each mode.
 Build with `make -f gpu/tile/omgc.mk`. The
 [offline Aienux service](../../aienux/gsp/l554/README.md) exercises all
-three formats.
+four modes.
 
 * `--rv64` emits a static Linux RV64IM ELF with a single read-execute segment.
   It uses standard input, standard output and exit only. Scalar programs
   continue through the original `rv64_lib.om` emitter.
 * `--rv64-virt` emits a freestanding ELF for QEMU's RISC-V virt machine,
   one CPU, 128 MiB RAM and no BIOS. This image boots at the RAM base.
+* `--rv64-virt-uart` uses the same virtual board and reads requests from
+  its UART. The loader supplies only the byte limit. Use
+  [the two-way test](../../aienux/gsp/l554/README.md#two-way-serial-session)
+  to exercise the service with a peer that waits for each reply.
 * `--rv64-rtl program.om [input.bin]` emits a byte-oriented `$readmemh`
   image with optional input for Omega Immortal's 2 MiB testbench.
 
