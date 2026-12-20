@@ -293,3 +293,166 @@ compare-knowledge-library: test-knowledge-library
 	rc=0; { printf F; cat old5.mem targetk.F; }|./prior >denied 2>old.log ||rc=$$?; \
 	echo "prior sixth fit with five saved rules rc=$$rc"; test "$$rc" = 65; test ! -s denied; \
 	echo COMPARE_PASS;
+
+# RM1. Stream requests to one process. Goldens come from independent
+# KL1 processes and the case generator, not from a second resident run.
+.PHONY: test-resident compare-resident time-resident
+test-resident: test-knowledge-library $(BI_OUT)/resident_mutant $(BI_OUT)/resident_bench
+	@set -eu; cd $(BI_OUT); \
+	{ printf RL; cat state.kl; printf F; cat route.F; printf A; cat route.H; printf DSX; }|./xlang >res1 2>res1.log; \
+	{ printf L; tail -c 15 route.p0; printf A; cat route.D route.kl; } >gold1; \
+	cmp res1 gold1; \
+	grep '^resident=' res1.log; \
+	rc=0; printf RLF |./xlang >deny || rc=$$?; test "$$rc" = 65; test ! -s deny; echo INVALID_OK;
+	@set -eu; cd $(BI_OUT); \
+	cp seed.kl alt.kl; \
+	for id in S 2 4 8 U a b c d e f g h i j; do \
+	 if test "$$id" = S; then printf 'yx-xy-+........' >alt.expr; else tail -c 15 "ex$$id.p0" >alt.expr; fi; \
+	 { printf A; cat alt.kl "ex$$id.F" alt.expr "ex$$id.H"; }|./xlang >alt.next 2>alt.log; \
+	 mv alt.next alt.kl; \
+	done; \
+	{ printf RL; cat state.kl; printf L; cat state.kl; printf L; cat hot.kl; printf L; cat alt.kl; printf F; cat route.F; printf A; cat route.H; printf D; printf C; cat state.kl; printf S; printf X; } |./xlang >swap 2>swap.log; \
+	{ printf LLLL; tail -c 15 route.p0; printf A; cat route.D; printf C; cat state.kl; } >swap.gold; \
+	cmp swap swap.gold; \
+	grep '^resident=' swap.log; \
+	grep -q 'rules=16 verified=4 affected=30 ' swap.log; \
+	test "$$(grep -c '^resident=L rules=16 verified=0 affected=0 ' swap.log)" = 2; \
+	{ printf RL; cat seed.kl; \
+	 for id in S 2 4 8 U a b c d e f g h i j; do printf F; cat "ex$$id.F"; printf A; cat "ex$$id.H"; done; \
+	 printf SX; } |./xlang >growth 2>growth.log; \
+	{ printf L; \
+	 for id in S 2 4 8 U a b c d e f g h i j; do tail -c 15 "ex$$id.p0"; printf A; done; \
+	 cat state.kl; } >growth.gold; \
+	cmp growth growth.gold; \
+	test "$$(grep -c '^resident=A .* verified=1 ' growth.log)" = 15; \
+	{ printf RL; cat state.kl; printf F; cat targetk.F; printf A; cat targetk.H; printf F; cat targetk.F; printf A; cat targetk.H; printf S; printf F; cat route.F; printf X; }|./xlang >ranks 2>ranks.log; \
+	{ printf L; tail -c 15 targetk.p0; printf A; tail -c 15 targetk.p0; printf A; cat hot.kl; tail -c 15 route.p0; } >ranks.gold; \
+	cmp ranks ranks.gold; \
+	grep -q '^resident=A rules=16 verified=0 ' ranks.log; \
+	grep -q 'opened=1 ' ranks.log; \
+	{ printf RL; cat capacity.kl; printf F; cat last.F; printf A; cat last.H; printf DSPX; }|./xlang >r32 2>r32.log; \
+	{ printf L; tail -c 15 last.p0; printf A; cat last.D last.kl last.P; } >r32.gold; \
+	cmp r32 r32.gold; \
+	echo RESIDENT_PASS;
+	@set -eu; cd $(BI_OUT); \
+	for s in F H P D; do printf '!%s' "$$s"|./xlang_cases >"leaf.$$s"; done; \
+	{ printf F; cat exi.kl leaf.F; }|./xlang >leaf.p0 2>leaf.fit; \
+	{ printf A; cat leaf.p0 leaf.H; }|./xlang >leaf.kl 2>leaf.gate; \
+	{ printf K; cat Q.lesson; }|./xlang >queen.kl 2>queen.log; \
+	{ printf F; cat empty.kl exS.F; }|./xlang >bare.p0 2>bare.fit; \
+	{ printf A; cat bare.p0 exS.H; }|./xlang >bare.kl 2>bare.gate; \
+	{ printf RL; cat state.kl; printf F; cat targetm.F; printf L; cat leaf.kl; printf F; cat leaf.F; printf A; cat leaf.H; printf D; printf L; cat state.kl; printf F; cat targetm.F; printf X; } |./xlang >replace 2>replace.log; \
+	{ printf L; tail -c 15 targetm.p0; printf L; tail -c 15 leaf.p0; printf A; cat leaf.D; printf L; tail -c 15 targetm.p0; } >replace.gold; \
+	cmp replace replace.gold; \
+	test "$$(grep -c 'rules=16 verified=1 affected=32768 ' replace.log)" = 2; \
+	grep -q '^resident=A rules=16 verified=0 ' replace.log; \
+	{ printf RL; cat capacity.kl; for f in state.kl empty.kl bare.kl queen.kl seed.kl exS.kl state.kl capacity.kl; do printf L; cat "$$f"; printf S; done; printf F; cat last.F; printf X; }|./xlang >resize 2>resize.log; \
+	{ printf L; for f in state.kl empty.kl bare.kl queen.kl seed.kl exS.kl state.kl capacity.kl; do printf L; cat "$$f"; done; tail -c 15 last.p0; } >resize.gold; \
+	cmp resize.gold resize; \
+	grep -q 'rules=0 verified=0 .*cells=0' resize.log; \
+	grep -q 'rules=32 verified=16 ' resize.log; \
+	{ printf RL; cat state.kl; printf F; cat route.F; printf A; cat route.H; printf L; cat alt.kl; printf F; cat route.F; printf A; cat route.H; printf D; printf X; }|./xlang >renewed 2>renewed.log; \
+	test "$$(grep -c '^resident=A rules=16 verified=1 ' renewed.log)" = 2; \
+	tail -c 4096 renewed >route.got; \
+	cmp route.D route.got; \
+	{ printf RL; cat state.kl; for t in T C L A G Y V; do printf F; cat "target$$t.F"; done; printf X; }|./xlang >group.out 2>group.log; \
+	{ printf L; cat answers; } >group.gold; \
+	cmp group.gold group.out; \
+	test "$$(grep -c '^resident=F rules=16 verified=0 ' group.log)" = 7; \
+	echo TRANSITIONS_PASS;
+	@set -eu; cd $(BI_OUT); \
+	{ cat state.kl; tail -c 96 exb.admit; }|./resident_mutant >stale.kl; \
+	rc=0; ./resident_mutant <state.kl >deny ||rc=$$?; test "$$rc" = 65; test ! -s deny; \
+	for cmd in L C; do \
+	 rc=0; { printf RL; cat state.kl; printf "$$cmd"; cat stale.kl; printf SX; }|./xlang >deny 2>"stale.$$cmd" ||rc=$$?; \
+	 echo "stale dependency $$cmd=$$rc"; \
+	 test "$$rc" = 65; \
+	 printf L >allowed; \
+	 cmp allowed deny; \
+	 tail -1 "stale.$$cmd"; \
+	 grep -q 'postfix=xyx-+' "stale.$$cmd"; \
+	done; \
+	cp state.kl bad.kl; \
+	printf X |dd of=bad.kl bs=1 seek=149 conv=notrunc 2>/dev/null; \
+	for mode in seal truncated ticket badlabel replaylabel dangling oversize; do \
+	 printf L >allowed; \
+	 { printf RL; cat state.kl; } >broken; \
+	 case "$$mode" in \
+	 seal) { printf L; cat bad.kl; } >>broken;; \
+	 truncated) { printf L; head -c 200 state.kl; } >>broken;; \
+	 ticket) { printf F; cat targetA.F; printf L; cat hot.kl; printf A; cat targetA.H; } >>broken; tail -c 15 targetA.p0 >>allowed; printf L >>allowed;; \
+	 badlabel) { printf F; cat targetm.F; printf A; cat targetk.H; } >>broken; tail -c 15 targetm.p0 >>allowed;; \
+	 replaylabel) { printf F; cat targetk.F; printf A; cat targetk.H; printf F; cat targetk.F; printf A; cat targetm.H; } >>broken; { tail -c 15 targetk.p0; printf A; tail -c 15 targetk.p0; } >>allowed;; \
+	 dangling) printf F3 >>broken;; \
+	 oversize) printf 'LK1z' >>broken;; \
+	 esac; \
+	 rc=0; ./xlang <broken >deny 2>rejection ||rc=$$?; \
+	 echo "$$mode reject=$$rc"; \
+	 case "$$mode" in badlabel|replaylabel) test "$$rc" = 67;; *) test "$$rc" = 65;; esac; \
+	 cmp allowed deny; \
+	done; \
+	echo REJECTIONS_PASS;
+	@set -eu; cd $(BI_OUT); \
+	{ printf RL; cat state.kl; printf F; cat targetm.F; } >generations; \
+	{ printf L; tail -c 15 targetm.p0; } >generations.gold; \
+	{ printf L; cat leaf.kl; printf L; cat state.kl; } >round1; \
+	printf LL >expected1; \
+	for r in 2 4 8 16 32 64 128; do \
+	 cat round1 round1 >twice; \
+	 mv twice round1; \
+	 cat expected1 expected1 >twice; \
+	 mv twice expected1; \
+	done; \
+	cat round1 >>generations; \
+	cat expected1 >>generations.gold; \
+	{ printf F; cat targetm.F; printf A; cat targetm.H; printf DX; } >>generations; \
+	{ tail -c 15 targetm.p0; printf A; cat targetm.D; } >>generations.gold; \
+	./xlang <generations >epochs 2>epochs.log; \
+	cmp epochs generations.gold; \
+	test "$$(grep -c 'verified=1 affected=32768 ' epochs.log)" = 256; \
+	echo GENERATIONS_PASS;
+
+# Install the pinned KL1 xlang as prior in the private build directory first.
+compare-resident: test-resident
+	@set -eu; cd $(BI_OUT); \
+	./prior <batch >previous.out 2>previous.log; \
+	cmp previous.out answers; \
+	for task in targetT targetC targetL targetA targetG targetY targetV last; do \
+	 lib=state.kl; \
+	 if test "$$task" = last; then lib=capacity.kl; fi; \
+	 { printf Q; cat "$$lib" "$$task.F"; } >"$$task.query"; \
+	 tail -c 15 "$$task.p0" >"$$task.answer"; \
+	 ./prior <"$$task.query" >previous.out 2>previous.log; \
+	 cmp previous.out "$$task.answer"; \
+	 { printf A; cat "$$task.p0" "$$task.H"; }|./prior >old.kl 2>prior.gate; \
+	 cmp old.kl "$$task.kl"; \
+	 { printf D; cat "$$task.p0" "$$task.H"; }|./prior >old.D 2>prior.gate; \
+	 cmp old.D "$$task.D"; \
+	 { printf RL; cat "$$lib"; printf F; cat "$$task.F"; printf A; cat "$$task.H"; printf DSX; }|./xlang >current 2>current.log; \
+	 { printf L; cat "$$task.answer"; printf A; cat old.D old.kl; } >old.out; \
+	 cmp old.out current; \
+	 echo "MATCH $$task"; \
+	done; \
+	cp targetT.answer expected; \
+	rc=0; timeout 10 ./resident_bench <targetL.query >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 65; test ! -s deny; echo "incorrect benchmark answer rejected $$rc"; \
+	echo PRIOR_PASS;
+
+# Run after compare-resident inside the host's quiet CPU scheduler.
+time-resident:
+	@set -eu; cd $(BI_OUT); \
+	for t in targetT targetC targetL targetA targetG targetY targetV last; do \
+	 cp "$$t.answer" expected; \
+	 timeout 12 ./resident_bench <"$$t.query" >"$$t.times"; \
+	 echo "$$t"; tail -1 "$$t.times"; \
+	done; \
+	cp answers expected; \
+	timeout 12 ./resident_bench <batch >seven.times; \
+	echo seven; tail -1 seven.times; \
+	for pair in state:state state:hot state:leaf state:alt exi:state; do \
+	 from=$${pair%:*}; to=$${pair#*:}; \
+	 cp "$$to.kl" expected; \
+	 timeout 12 ./resident_bench delta <"$$from.kl" >"$$from-$$to.times"; \
+	 echo "$$pair"; tail -1 "$$from-$$to.times"; \
+	done; \
+	echo TIMING_PASS;

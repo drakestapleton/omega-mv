@@ -1,5 +1,7 @@
 # KL1 | An indexed library for XL1
 
+Use [RM1](RM1.md) to retain a verified KL1 library across interactive requests and refresh changed dependencies in place.
+
 The same xlang executable accepts the original XL1 streams and a new
 versioned snapshot. KL1 keeps up to 32 binary rules, including an
 optional BI1 board lesson. It accepts anonymous tables with the same

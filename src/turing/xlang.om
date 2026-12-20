@@ -17,6 +17,24 @@ text xl_rate " microT_per_case="
 text xl_added " binary_slots="
 global xl_buf uchar 8193
 global kl_mode ulong 1
+note RM1 trust exists only within this process. No persisted validity bits.
+global rm_active ulong 1
+global rm_prev uchar 4096
+global rm_end ulong 1
+global rm_old ulong 1
+global rm_reset ulong 1
+global rm_dirty ulong 1
+global rm_checked ulong 1
+global rm_ticket ulong 1
+global rm_cmd uchar 1
+global rm_last uchar 592
+global rm_deps ulong 1
+global rm_valid ulong 1
+text rm_event "resident="
+text rm_rules " rules="
+text rm_count " verified="
+text rm_mask " affected="
+
 global xl_out uchar 4096
 global xl_tables uchar 131072
 global xl_slots ulong 1
@@ -38,7 +56,9 @@ global sr_filled ulong 1
 global sr_board ulong 1
 global sr_native ulong 1
 global sr_body ulong 480
-global sr_valid uchar 131072
+global sr_valid uint 131072
+global sr_epoch ulong 32
+global sr_live ulong 32
 global sr_key ulong 32
 global sr_pc ulong 32
 global sr_sp ulong 32
@@ -171,9 +191,18 @@ fn sr_enter depth ulong key ulong to void
   put sr_sp depth mul depth 16
 end
 
+note A cell is live only in its owner's current generation. Zero means
+note never filled. At most one invalidation per slot per command, with
+note a session capped at 1048576 commands, so a 32-bit stamp cannot wrap.
+fn sr_stale key ulong to bool
+  ret ne ulong get sr_valid key add get sr_epoch div key 4096 1
+end
+
 fn sr_commit key ulong v ulong to void
+  id = div key 4096
   put xl_tables key uchar v
-  put sr_valid key 1
+  put sr_valid key uint add get sr_epoch id 1
+  put sr_live id add get sr_live id 1
   put sr_filled 0 add get sr_filled 0 1
 end
 
@@ -213,7 +242,7 @@ fn sr_frame depth ulong to ulong
       child = sub token 7
       xl_check lt child slot
       k = add mul child 4096 add mul a 64 b
-      if eq get sr_valid k 0
+      if sr_stale k
         sr_enter add depth 1 k
         ret 2
       end
@@ -251,7 +280,7 @@ fn xl_op op ulong a ulong b ulong to ulong
   end
   key = add mul sub op 7 4096 add mul a 64 b
   if or eq get xl_buf 0 70 ne get kl_mode 0 0
-    if eq get sr_valid key 0
+    if sr_stale key
       sr_fill key
     end
   end
@@ -687,6 +716,9 @@ fn xl_predict offset ulong to void
     put xl_out i uchar add 32 xl_row i 16 offset
   end
   xl_check eq write 1 xl_out 0 n long n
+  if ne get rm_active 0 0
+    ret
+  end
   exit 0
 end
 
@@ -851,6 +883,7 @@ fn kl_define id ulong pos ulong to void
 end
 
 fn kl_board to void
+  put rm_checked 0 add get rm_checked 0 1
   xl_board 4
   h = ulong 0
   for j ulong 16
@@ -894,6 +927,7 @@ fn kl_tokens count ulong to ulong
 end
 
 fn kl_replay pos ulong to void
+  put rm_checked 0 add get rm_checked 0 1
   count = xl_decode pos
   direct = ulong 0
   for i ulong count bound 15
@@ -948,6 +982,59 @@ fn kl_sort to void
   end
 end
 
+note Positional comparison is sound only under the same board layout.
+note All dependencies are earlier stable IDs, and kl_parents is transitive.
+fn rm_same p ulong n ulong to bool
+  for j ulong n bound 4096
+    if ne get xl_buf add p j get rm_prev add p j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rm_clear id ulong to void
+  put sr_epoch id add get sr_epoch id 1
+  put sr_filled 0 sub get sr_filled 0 get sr_live id
+  put sr_live id 0
+  put kl_offset id 0
+  put kl_hits id 0
+  put kl_parents id 0
+  put kl_cost id 0
+  put rm_dirty 0 or get rm_dirty 0 shl ulong 1 id
+end
+
+fn rm_changed id ulong p ulong n ulong to bool
+  if eq get rm_active 0 0
+    ret true
+  end
+  bit = shl ulong 1 id
+  if ge id get rm_old 0
+    put rm_dirty 0 or get rm_dirty 0 bit
+    ret true
+  end
+  upstream = and get kl_parents id get rm_dirty 0
+  if and eq upstream 0 eq get rm_reset 0 0
+    if rm_same p n
+      ret false
+    end
+  end
+  rm_clear id
+  ret true
+end
+
+fn rm_index size ulong to void
+  for i ulong 64
+    put kl_head i 0
+  end
+  for j ulong size bound 32
+    id = get kl_order sub sub size j 1
+    key = get kl_sig id
+    put kl_next id get kl_head key
+    put kl_head key add id 1
+  end
+end
+
 fn kl_save to void
   n = get xl_slots 0
   put xl_buf 3 uchar add 32 n
@@ -961,6 +1048,11 @@ fn kl_save to void
   end
   stop = add get kl_end 0 mul n 3
   kl_seal stop false
+  if ne get rm_active 0 0
+    put rm_end 0 add stop 64
+    rm_index n
+    ret
+  end
   xl_send add stop 63
 end
 
@@ -991,14 +1083,41 @@ fn kl_load n ulong to ulong
   stop = add tail mul size 3
   xl_check le add stop 64 n
   kl_seal stop true
+  if ne get rm_active 0 0
+    put rm_old 0 get xl_slots 0
+    put xl_slots 0 0
+    if ne get rm_prev 2 get xl_buf 2
+      put rm_reset 0 1
+    end
+    if eq board 0
+      put sr_native 0 0
+    end
+    for i ulong 64
+      put kl_head i 0
+    end
+    if lt size get rm_old 0
+      for j ulong sub get rm_old 0 size bound 32
+        rm_clear add size j
+      end
+    end
+  end
   if ne board 0
-    kl_board
+    if rm_changed 0 4 132
+      kl_board
+    else
+      put xl_slots 0 1
+    end
   end
   for i ulong sub size board bound 32
-    xl_config pos
-    xl_check eq get xl_arity 0 2
-    kl_replay add pos 17
-    kl_define get xl_slots 0 pos
+    id = get xl_slots 0
+    if rm_changed id pos 96
+      xl_config pos
+      xl_check eq get xl_arity 0 2
+      kl_replay add pos 17
+      kl_define id pos
+    else
+      put xl_slots 0 add id 1
+    end
     pos = add pos 96
   end
   put kl_end 0 tail
@@ -1462,6 +1581,15 @@ fn kl_search pos ulong to void
   kl_deep
 end
 
+fn kl_begin_fit to void
+  put kl_rows 0 0
+  put kl_count 0 0
+  put kl_open 0 0
+  put kl_key 0 0
+  put kl_checked 0 0
+  put kl_found 0 0
+end
+
 note Q runs a sequence of anonymous fit panels against one immutable
 note snapshot. Only validated definitions and computed cells are shared.
 note All-or-nothing stdout. Individual admissions still require A and H.
@@ -1475,12 +1603,7 @@ fn kl_batch pos ulong n ulong to void
     xl_config pos
     pos = add add pos 1 get xl_train 0
     xl_check le pos n
-    put kl_rows 0 0
-    put kl_count 0 0
-    put kl_open 0 0
-    put kl_key 0 0
-    put kl_checked 0 0
-    put kl_found 0 0
+    kl_begin_fit
     kl_search pos
     if eq get kl_found 0 0
       exit 66
@@ -1531,8 +1654,200 @@ fn kl_run n ulong to int
   ret 65
 end
 
+note Resident messages are self-delimiting by KL1 header or panel arity.
+note On any failure stop before acknowledging the failing operation.
+fn rm_read p ulong n ulong to void
+  stop = add p n
+  xl_check le stop 8192
+  while lt p stop bound 8192
+    r = read 0 xl_buf p sub stop p
+    xl_check gt r 0
+    p = add p ulong r
+  end
+end
+
+fn rm_status to void
+  tv_clr
+  tv_txt rm_event
+  tv_b get rm_cmd 0
+  tv_txt rm_rules
+  tv_u64 get xl_slots 0
+  tv_txt rm_count
+  tv_u64 get rm_checked 0
+  tv_txt rm_mask
+  tv_u64 get rm_dirty 0
+  tv_txt sr_cells
+  tv_u64 get sr_filled 0
+  xl_log
+end
+
+fn rm_ack to void
+  rm_status
+  xl_check eq write 1 rm_cmd 0 1 1
+end
+
+fn rm_remember to void
+  for i ulong sub get rm_end 0 1 bound 4095
+    put rm_prev add i 1 get xl_buf add i 1
+  end
+end
+
+fn rm_load force bool to void
+  put rm_ticket 0 0
+  rm_read 1 3
+  xl_check eq get xl_buf 1 75
+  flag = ulong get xl_buf 2
+  xl_check or eq flag 48 eq flag 49
+  board = sub flag 48
+  size = kl_byte 3
+  xl_check and ge size board le size 32
+  n = add 68 add mul 99 size mul 36 board
+  rm_read 4 sub n 4
+  if and not force eq n get rm_end 0
+    if rm_same 1 sub n 1
+      rm_ack
+      ret
+    end
+  end
+  put rm_reset 0 bi_bit force 1
+  xl_check eq kl_load n n
+  if or force ne and get rm_deps 0 get rm_dirty 0 0
+    put rm_valid 0 0
+  end
+  put rm_end 0 n
+  rm_remember
+  rm_ack
+end
+
+fn rm_fit to void
+  p = get rm_end 0
+  rm_read p 1
+  xl_config p
+  rm_read add p 1 get xl_train 0
+  code = add add p 1 get xl_train 0
+  kl_begin_fit
+  kl_search code
+  if eq get kl_found 0 0
+    exit 66
+  end
+  for i ulong 15
+    put xl_buf add code i get kl_answer i
+  end
+  put rm_ticket 0 1
+  rm_status
+  xl_check eq write 1 kl_answer 0 15 15
+end
+
+note Reuse admission only for exactly the same training bytes, formula,
+note holdout and still-valid dependencies. A matching bucket is insufficient.
+fn rm_known data ulong to bool
+  if eq get xl_arity 0 2
+    for i ulong get xl_slots 0 bound 32
+      p = get kl_offset i
+      if ne p 0
+        same = true
+        for j ulong 96
+          if ne get xl_buf add data j get xl_buf add p j
+            same = false
+            break
+          end
+        end
+        if same
+          ret true
+        end
+      end
+    end
+    ret false
+  end
+  if eq get rm_valid 0 0
+    ret false
+  end
+  for i ulong 592
+    if ne get xl_buf add data i get rm_last i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rm_admit to void
+  xl_check eq get rm_ticket 0 1
+  data = get rm_end 0
+  code = add add data 1 get xl_train 0
+  rm_read add code 15 get xl_test 0
+  if rm_known data
+    count = xl_decode code
+    refs = ulong 0
+    for i ulong count bound 15
+      refs = or refs sr_mask get xl_term i
+    end
+    put kl_refs_now 0 refs
+    tv_clr
+  else
+    kl_replay code
+    if eq get xl_arity 0 3
+      for i ulong 592
+        put rm_last i get xl_buf add data i
+      end
+      put rm_deps 0 get kl_refs_now 0
+      put rm_valid 0 1
+    end
+  end
+  prev = get xl_slots 0
+  kl_update data
+  if ne prev get xl_slots 0
+    put rm_dirty 0 shl ulong 1 prev
+  end
+  rm_remember
+  put rm_ticket 0 2
+  rm_ack
+end
+
+fn rm_session to int
+  put rm_active 0 1
+  put kl_mode 0 1
+  note Q semantics keep the proposal inside the learner until requested.
+  put xl_buf 0 81
+  for frame ulong 1048576
+    got = read 0 rm_cmd 0 1
+    xl_check eq got 1
+    cmd = get rm_cmd 0
+    put rm_checked 0 0
+    put rm_dirty 0 0
+    if eq cmd 88
+      ret 0
+    end
+    if or eq cmd 76 eq cmd 67
+      rm_load eq cmd 67
+    else
+      xl_check ne get rm_end 0 0
+      if eq cmd 70
+        rm_fit
+      else
+        if eq cmd 65
+          rm_admit
+        else
+          if eq cmd 83
+            n = sub get rm_end 0 1
+            xl_check eq write 1 xl_buf 1 n long n
+          else
+            xl_check eq get rm_ticket 0 2
+            xl_check or eq cmd 80 eq cmd 68
+            xl_predict bi_bit eq cmd 68 16
+          end
+        end
+      end
+    end
+  end
+  ret 65
+end
+
 fn main to int
-  n = ulong 0
+  xl_check eq read 0 xl_buf 0 1 1
+  if eq get xl_buf 0 82
+    ret rm_session
+  end
+  n = ulong 1
   while lt n 8193 bound 8194
     k = read 0 xl_buf n sub 8193 n
     xl_check ge k 0
