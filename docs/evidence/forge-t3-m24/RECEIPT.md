@@ -21,15 +21,15 @@ Pure Seeded OM-2 Track 3 `#424`/`#434` optimizer stack (`eigh_fast.om`, `optim_v
 | File | SHA-256 | Role |
 |---|---|---|
 | `train/forge/t3/eigh_fast.om` | `ed2aecc9e83248d003a8b2f211fe1059cf722158aad7ec566bae3e15d92a0a82` | EISPACK `tred2` Householder tridiagonalization + `tql2` implicit-shift Wilkinson QL symmetric eigensolver + descending sort (`bound 65536`, zero static BSS globals, scales to `768x768` and `3072x3072`) |
-| `train/forge/t3/optim_v9.om` | `3ca41f8d5aa6a8d9a168d3bf1657031120947053910f4e5f03e1234e1cd6b987` | Pure-OM-2 `#424`/`#434` optimizer stack: `ov9_ns5` (FP64 + BF16 RNE), `ov9_soap_eigh`, `ov9_soap_apply`, `ov9_kls_invsqrt_eigh`, `ov9_kls_invsqrt_cans` (10-stage CANS + `ov9_kls_root_ok` fallback), `ov9_normuon`, `ov9_neu_rotate_ip` (neuron + 128-dim QK head fibers), `ov9_right_polar_blend`, `ov9_gain_step_softplus`, `ov9_gain_step_head_md`, `ov9_muon_radial_step`, `ov9_eman_before_fwd`, `ov9_eman_after_step`, `ov9_anchor_update`, `ov9_xkfac_row_weights`, `ov9_xkfac_blend_cov`, `ov9_bimaxwell_step`, `ov9_rownorm_embed_eig_cov` |
-| `train/forge/t3/test_m24_optim.om` | `47bb81cbaebca5a5db2f489633b35718f84d48276ab90cf1d0319431621315ae` | Pure-OM-2 verification suite (`TEST_M24 PASS checks=139`) covering 5/5 PyTorch golden dumps, `eigh_fast` 16x16 & 64x64 (`<= 1e-12`), analytical unit checks for all section 5/6 ops, and `sym_teleport.om`/`eigen_swa.om` interop |
-| `train/forge/t3/gate_m24.sh` | `5a4f0fac9018aada330d274fd1f3a92a124d9359bf2ba020741ee7fa6f111bad` | End-to-end verification gate (`GATE_M24 PASS`) |
+| `train/forge/t3/optim_v9.om` | `22b215d15dd3df9c68b545ea39d9d8900079def5ada566696d7dc7f084edb8e1` | Pure-OM-2 `#424`/`#434` optimizer stack incl. zero-cap caller-arena `ov9_ns5_arena` and `ov9_kls_invsqrt_eigh_arena` (`trap 3` on undersized buffers, 64K-chunked helpers for `768x768`/`3072x3072`), `ov9_ns5`, `ov9_soap_eigh`, `ov9_soap_apply`, `ov9_kls_invsqrt_{eigh,cans}`, `ov9_normuon`, `ov9_neu_rotate_ip`, `ov9_right_polar_blend`, `ov9_gain_step_{softplus,head_md}`, `ov9_muon_radial_step`, `ov9_eman_{before_fwd,after_step}`, `ov9_anchor_update`, `ov9_xkfac_{row_weights,blend_cov}`, `ov9_bimaxwell_step`, `ov9_rownorm_embed_eig_cov` |
+| `train/forge/t3/test_m24_optim.om` | `1c29993178875845e54e34b694be4da7f8ad1e030aa43a76cd3530bc133f5290` | Pure-OM-2 verification suite (`TEST_M24 PASS checks=148`) covering 5/5 PyTorch golden dumps, `eigh_fast` 16x16 & 64x64 (`<= 1e-12`), arena parity + `n=192` KLS `eigh` (`<= 1e-10`), analytical unit checks for all section 5/6 ops, and `sym_teleport.om`/`eigen_swa.om` interop |
+| `train/forge/t3/gate_m24.sh` | `539d2e1581100e1a196fb0352153bfa3827116cec8a363a0ba8150762d6cf6d2` | End-to-end verification gate (`GATE_M24 PASS`) incl. undersized-buffer `trap 3` (`rc=103`) negative controls |
 
 ## `omega-inspector scan --strict`
 
 - `train/forge/t3/eigh_fast.om`: `{"tool":"omega-inspector","command":"scan","engine":"pnp","rc":0,"verdict":"CLEAN","functions":17,"edges":18,"max_regs":15,"reg_warn":7,"reg_over":0,"spill_regs":0,"param_over6":0,"decl_after_fn":0,"nested_new":0,"long_ident":0,"eager_bounds":0,"unbounded_while":0,"witt_xor_guard":0,"call_cycles":0,"zeon_retry_trap":0,"err16_syntax":0,"err11_ambig":0,"err9_params":0,"err25_target":0}`
-- `train/forge/t3/optim_v9.om`: `{"tool":"omega-inspector","command":"scan","engine":"pnp","rc":0,"verdict":"CLEAN","functions":68,"edges":80,"max_regs":15,"reg_warn":36,"reg_over":0,"spill_regs":0,"param_over6":0,"decl_after_fn":0,"nested_new":0,"long_ident":0,"eager_bounds":0,"unbounded_while":0,"witt_xor_guard":0,"call_cycles":0,"zeon_retry_trap":0,"err16_syntax":0,"err11_ambig":0,"err9_params":0,"err25_target":0}`
-- `train/forge/t3/test_m24_optim.om`: `{"tool":"omega-inspector","command":"scan","engine":"pnp","rc":0,"verdict":"CLEAN","functions":24,"edges":58,"max_regs":15,"reg_warn":5,"reg_over":0,"spill_regs":0,"param_over6":0,"decl_after_fn":0,"nested_new":0,"long_ident":0,"eager_bounds":1,"unbounded_while":0,"witt_xor_guard":0,"call_cycles":0,"zeon_retry_trap":0,"err16_syntax":0,"err11_ambig":0,"err9_params":0,"err25_target":0}`
+- `train/forge/t3/optim_v9.om`: `{"tool":"omega-inspector","command":"scan","engine":"pnp","rc":0,"verdict":"CLEAN","functions":74,"edges":93,"max_regs":15,"reg_warn":37,"reg_over":0,"spill_regs":0,"param_over6":0,"decl_after_fn":0,"nested_new":0,"long_ident":0,"eager_bounds":0,"unbounded_while":0,"witt_xor_guard":0,"call_cycles":0,"zeon_retry_trap":0,"err16_syntax":0,"err11_ambig":0,"err9_params":0,"err25_target":0}`
+- `train/forge/t3/test_m24_optim.om`: `{"tool":"omega-inspector","command":"scan","engine":"pnp","rc":0,"verdict":"CLEAN","functions":26,"edges":65,"max_regs":15,"reg_warn":6,"reg_over":0,"spill_regs":0,"param_over6":0,"decl_after_fn":0,"nested_new":0,"long_ident":0,"eager_bounds":1,"unbounded_while":0,"witt_xor_guard":0,"call_cycles":0,"zeon_retry_trap":0,"err16_syntax":0,"err11_ambig":0,"err9_params":0,"err25_target":0}`
 - **Capsule:** `672B` `OMSC01` verified clean; 1-bit flip at byte 16 rejected with `tamper_rc=61`.
 
 ## Gate Output (`sh train/forge/t3/gate_m24.sh`)
@@ -38,9 +38,11 @@ Pure Seeded OM-2 Track 3 `#424`/`#434` optimizer stack (`eigh_fast.om`, `optim_v
 [gate_m24] 1/4: omega-inspector strict scan + 672B OMSC01 capsule
   inspector=CLEAN capsule=672B tamper_rc=61
 [gate_m24] 2/4: PyTorch Track 1 golden optimizer parity + unit suite (Darwin/arm64)
-  Darwin/arm64: ns5_rel_e6=6561 ns5_cos_e6=999978 soap_dot_e6=1000000 kls_eigh_e9=3111 kls_cans_e6=18 normuon_e9=220 neurot_e9=280 rpolar_e9=1754 muon_cos_e6=812249 muon_nr_e6=1017381 TEST_M24 PASS checks=139
-[gate_m24] 3/4: x86_64 Linux cross-compile check
-  x86_64_cross: ELF built (936612 bytes)
+  Darwin/arm64: ns5_rel_e6=6561 ns5_cos_e6=999978 soap_dot_e6=1000000 kls_eigh_e9=3111 kls_cans_e6=18 normuon_e9=220 neurot_e9=280 rpolar_e9=1754 muon_cos_e6=812249 muon_nr_e6=1017381 TEST_M24 PASS checks=148
+[gate_m24] 3/4: arena undersized-buffer trap 3 refusals + x86_64 cross-compile
+  neg_ns5_arena_undersized: refused rc=103
+  neg_kls_arena_undersized: refused rc=103
+  x86_64_cross: ELF built (951373 bytes)
 [gate_m24] 4/4: GATE_M24 PASS
 ```
 
@@ -75,5 +77,5 @@ MUTANTS_M24 PASS killed=6/6
 
 ## Open Notes
 
-- No live `768x768` or `3072x3072` benchmark was timed on CPU (kept CPU tests small and fast per task rules; `eigh_fast.om` loop bounds are `65536` with zero static BSS globals and verified on `16x16` and `64x64` at `<= 1e-12` orthogonality and residual error).
-- `target x86linux` cross-ELF compilation passed (`936612 bytes`), but runtime execution under `qemu-x86_64` and native Spark aarch64 host execution are `NOT_RUN`.
+- No live `768x768` or `3072x3072` benchmark was timed on CPU (kept CPU tests small and fast per task rules; `eigh_fast.om`, `ov9_ns5_arena`, `ov9_kls_invsqrt_eigh_arena`, and `ov9_soap_eigh` use 64K-chunked loops with zero fixed local caps for scaling and are verified at `16x16`, `64x64`, and `192x192` — strictly exceeding the legacy `n <= 128` wrapper cap).
+- `target x86linux` cross-ELF compilation passed (`951373 bytes`), but runtime execution under `qemu-x86_64` and native Spark aarch64 host execution are `NOT_RUN`.

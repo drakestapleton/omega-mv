@@ -114,7 +114,61 @@ compile_and_run "$SUITE" "$TMP/test_m24_optim" "TEST_M24 PASS checks="
 rm -f "$GOLD_LINK"
 GOLD_LINK=""
 
-echo "[gate_m24] 3/4: x86_64 Linux cross-compile check"
+echo "[gate_m24] 3/4: arena undersized-buffer trap 3 refusals + x86_64 cross-compile"
+cat > "$TMP/neg_ns5.om" <<'EOF'
+fn main to long
+  x = new f64 16 0.0f64
+  o = new f64 16 0.0f64
+  w = new f64 8 0.0f64
+  put w 0 4.0f64
+  put w 1 4.0f64
+  put w 2 1.0f64
+  put w 3 0.0f64
+  ov9_ns5_arena x o w
+  ret 0
+end
+EOF
+cat > "$TMP/neg_kls.om" <<'EOF'
+fn main to long
+  q = new f64 16 0.0f64
+  o = new f64 16 0.0f64
+  d = new f64 8 0.0f64
+  put d 0 4.0f64
+  put d 1 0.001f64
+  rc = ov9_kls_invsqrt_eigh_arena q o d
+  ret long rc
+end
+EOF
+run_neg_trap() {
+  src="$1"
+  out="$2"
+  label="$3"
+  set +e
+  if [ "$OS" = "Darwin" ]; then
+    OMC_BIN="${OMC_BIN:-/Users/drakestapleton/.local/bin/omc}"
+    { printf 'target a64macos\nom2\n'; cat $DEPS $FORGE_CORE $T3_OPT "$src"; } | "$OMC_BIN" > "$out"
+    chmod +x "$out"
+    codesign -s - -f "$out" >/dev/null 2>&1
+  elif [ "$OS" = "Linux" ] && [ "$ARCH" = "aarch64" ]; then
+    OMC_BIN="${OMC_BIN:-$ROOT/seed/out/omc}"
+    { printf 'om2\n'; cat $DEPS $FORGE_CORE $T3_OPT "$src"; } | "$OMC_BIN" > "$out"
+    chmod +x "$out"
+  else
+    OMC_BIN="${OMC_BIN:-$ROOT/seed/out/omc-x86_64}"
+    { printf 'target x86linux\nom2\n'; cat $DEPS $FORGE_CORE $T3_OPT "$src"; } | "$OMC_BIN" > "$out"
+    chmod +x "$out"
+  fi
+  timeout 60 "$out" >/dev/null 2>&1
+  NRC=$?
+  set -e
+  if [ "$NRC" -ne 103 ]; then
+    echo "FAIL: $label expected trap 3 (rc=103), got rc=$NRC" >&2
+    exit 1
+  fi
+  echo "  $label: refused rc=$NRC"
+}
+run_neg_trap "$TMP/neg_ns5.om" "$TMP/neg_ns5" "neg_ns5_arena_undersized"
+run_neg_trap "$TMP/neg_kls.om" "$TMP/neg_kls" "neg_kls_arena_undersized"
 if [ "$OS" = "Darwin" ]; then
   OMC_BIN="${OMC_BIN:-/Users/drakestapleton/.local/bin/omc}"
   { printf 'target x86linux\nom2\n'; cat $DEPS $FORGE_CORE $T3_OPT "$SUITE"; } | "$OMC_BIN" > "$TMP/test_m24_x86"
