@@ -37,6 +37,44 @@ compile_run() {
   fi
 }
 
+# A computed index fills six registers before this automatic loop expands.
+# Its first entry should expire. The second is at the threshold and must stay.
+cat > "$TMP/loop_arg.body" <<'OMEGA'
+om2
+global values ulong 128
+global base ulong 160
+global active ulong 64
+fn expire s ulong to void
+r = ulong 0
+while lt r 64 bound 64
+a = get active r
+if ne a 0
+if lt get values add get base 93 sub add add a get base r get base r 1 s
+put active r 0
+end
+end
+r = add r 1
+end
+end
+fn run w ulong to void
+expire get values add get base 92 get values add get base 92 w
+end
+fn main to int
+put active 1 2
+put active 2 4
+put values 0 2
+put values 2 4
+put values 3 4
+run 0
+if ne get active 2 4
+ret 3
+end
+ret int get active 1
+end
+OMEGA
+compile_run loop_arg "$TARGET_HDR" ""
+printf 'PASS loop_arg (automatic loop with nested argument)\n'
+
 # 1. 40 simultaneously live ulong locals + 50 sequential locals + 32 f64/f32 + 12-deep nested expr + spilled host write
 cat > "$TMP/regalloc.body" << 'EOF'
 om2
@@ -325,6 +363,7 @@ if command -v qemu-x86_64 >/dev/null 2>&1; then
   XOUT=$(compile_run regalloc "target x86linux" "qemu-x86_64")
   [ "$XOUT" = "OO" ] || { printf 'FAIL regalloc x86linux stdout=%s want=OO\n' "$XOUT" >&2; exit 1; }
   compile_run sim100 "target x86linux" "qemu-x86_64"
+  compile_run loop_arg "target x86linux" "qemu-x86_64"
   compile_run f64_cmp_or "target x86linux" "qemu-x86_64"
   printf 'PASS regalloc + sim100 + f64_cmp_or x86linux (qemu-x86_64)\n'
 fi

@@ -176,6 +176,9 @@ Unless added by a recorded architectural decision and a new profile specificatio
 
 ## 7. Written 1.x Compatibility Promise (C1 / C2 / C3 / C4)
 
+The [Omega 1.0.0 C2 manifest](../seed/qualification/om2/manifest-c2-1.0.0.txt) lists all 5,876 inputs and expected results for AArch64 Linux. The [replay instructions](../seed/conformance/README.md#full-c2-manifest) explain how to run it directly and how to reconstruct it from the frozen corpus and six named amendments. Publishing a new list still requires review of the amendments.
+
+
 Every compiler release numbered `1.x` (e.g., `1.0`, `1.1`, `1.2`) commits to four binding invariants:
 
 1. **C1: Semantic & Diagnostic Preservation:** Every `OM-1.0` program (whether accepted or refused) MUST preserve its compile verdict, exact `omc` error code (`1..30`) and line number, stdout bytes, exit status, runtime trap code (`1..14`), and trap evaluation order on every later `1.x` compiler.

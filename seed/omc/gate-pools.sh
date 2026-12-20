@@ -2,9 +2,9 @@
 # gate-pools.sh [OMC] -- run-time pools (docs/RUNTIME-POOLS.md sections 3, 4, 5, 7 and 11). The compiler
 # under test is the argument, else $OMC, else seed/out/omc. The control CTRL (environment) defaults to the
 # base omc 1e628c80..., read from history (f615b139), with the pinned bool-field correction and the rules
-# copied from the current compiler below. Run the historical control and a second compiler
-# frozen after register recycling and the language extensions. Only the latter can serve as
-# the byte-for-byte reference for today's non-pool language. Cases: seed/omc/tests/pools
+# copied from the pinned reference below. Run both historical controls, then build the
+# unified reference separately from the signed pre-release tree. Use that third compiler
+# for byte identity and run the refusal suite on all three. Cases: seed/omc/tests/pools
 # (NAME.om, NAME.want: stdout, then `status N`). One line per check; last line RC=0 when all passed.
 #  0. Controls: CTRL refuses `global P ulong *` (error 16) and `enlarge` (error 3), and every pools case.
 #     The cases are generated: `python3 seed/omc/tests/pools/mk.py DIR` gives every committed NAME.om and
@@ -74,6 +74,7 @@ FUZZOPS=400
 say "compiler under test $S $(sha256sum "$S" | cut -c1-16)"
 
 historical=
+previous=
 BASE=1e628c80d5bd2ad0b08eb46d8abff66eff284a74e5a302e589c2d61cfe9f7347
 if [ -n "${CTRL:-}" ]; then
   case $CTRL in /*) ;; *) CTRL=$O0/$CTRL ;; esac
@@ -84,10 +85,10 @@ else
   chmod +x $B/ctrl
   # Historical no-pools compiler (f615b139). The bool-field opcode correction is
   # checked on its own pinned image. The reference then learns later rules by
-  # copying them out of the current seed/omc/omc.om (the fourth argument), not
-  # by freezing that source:
+  # copying them from the source at the commit that recorded both reference pins.
+  # Later optimizations must not change the oracle before the trial starts.
   #   kwa, kwx, and the kfdctl/kfdmap/kfdres keyword ids 241..243
-  #   fn kfdreg through fn hostval, which is the current KFD lowering, including
+  #   fn kfdreg through fn hostval, the reference KFD lowering, including
   #   the drm/xe ioctl allowlist and kxezero
   #   mnew, xhmnew, aret, aefival
   #   a64efi: xefa, bare-unit error 25, host words error 25, read/write error 25,
@@ -96,7 +97,9 @@ else
   #   stays error 16, because this control still has no pool lowering
   mv "$B/ctrl" "$B/ctrl-raw"
   git cat-file blob f615b139:seed/omc/omc.om > "$B/ctrl-src.om"
-  python3 - "$B/ctrl-raw" "$B/ctrl-src.om" "$B/ctrl" "$R/seed/omc/omc.om" <<'PYBOOL'
+  git cat-file blob f214bec5703200eafa032f30e1e7a141429d36d8:seed/omc/omc.om > "$B/ctrl-rules.om"
+  printf '%s  %s\n' be377ca6ca0773ae9e70ffd52c8748a24dc2f92eea1e52fb2cf0f3bab987a502 "$B/ctrl-rules.om" | sha256sum -c --quiet -
+  python3 - "$B/ctrl-raw" "$B/ctrl-src.om" "$B/ctrl" "$B/ctrl-rules.om" <<'PYBOOL'
 from pathlib import Path
 import hashlib, subprocess, sys
 raw, source, out, current = map(Path, sys.argv[1:])
@@ -403,6 +406,56 @@ PYBOOL
   seed/rung4/om4.bin < "$B/frozen.om" > "$CTRL"
   printf '%s  %s\n' 207f2d655b8cca9704981284c8b51f9654934e51d2b651b5f67c460437773c25 "$CTRL" | sha256sum -c --quiet -
   chmod 700 "$CTRL"
+  previous=$CTRL
+
+  # Build the M1 reference with the pinned om4 rung. Neither the source nor
+  # the binary under test is used to construct the comparison compiler.
+  # Keep runtime pools in the builder so it can compile the unified parser.
+  # Remove them from the language accepted by the reference itself.
+  stock=6984253cbcd79ae9135530a2afabc4af68a03db6
+  CTRL=$B/no-pools-m1
+  (
+    set -eu
+    mkdir "$B/m1"
+    units=seed/omc/uni/omc-uni.units
+    git cat-file blob "$stock:$units" > "$B/units"
+    printf '%s  %s\n' 929428ba875ad94f4c593542dff17e3798ba3156c00c3187e25bce5d2d227d34 "$B/units" | sha256sum -c --quiet -
+    git archive "$stock" seed/omc/uni/omc_compose.om "$units" \
+      $(awk 'NF == 2 && $1 !~ /^#/ {print $2}' "$B/units") > "$B/m1.tar"
+    tar -xf "$B/m1.tar" -C "$B/m1"
+    cd "$B/m1"
+    core=seed/omc/omc.om
+    printf '%s  %s\n' 2da855ad72af473b2ea1ccdf040545e2bcfb2674a096cf07a7b44e342722f6b4 "$core" | sha256sum -c --quiet -
+    patch --batch --fuzz=0 "$core" < "$R/$T/control-stack.patch"
+    printf '%s  %s\n' 02a2d585e5f399a6051f51e725eb6f5f62c42131d6b44e37d6ef1678023ae8d3 "$core" | sha256sum -c --quiet -
+    "$R/seed/rung4/om4.bin" < "$core" > builder
+    printf '%s  %s\n' 2b478d7307a6f9ae7ca764a7729e79c319f427e1a34a9a9315c3a774dd957ca1 builder | sha256sum -c --quiet -
+    chmod 700 builder
+    ./builder < seed/omc/uni/omc_compose.om > composer
+    printf '%s  %s\n' e74fb138376aa7cae44ce18334fcb936804cffc543a8b37cb1b870a9391ea55a composer | sha256sum -c --quiet -
+    chmod 700 composer
+    patch --batch --fuzz=0 "$core" < "$R/$T/control-no-pools.patch"
+    printf '%s  %s\n' 90eed9abc62c95ca98abdc9b008e6717afcc2023d1333fc6b21509f3bb099a92 "$core" | sha256sum -c --quiet -
+    ./composer --manifest "$units" --target a64linux --out ordinary.om
+    sed '1s/^om2$/om2 stack256 oom/' ordinary.om > reference.om
+    printf '%s  %s\n' 544beef96a8ada6f59c7cc0c27203ca359c18c3a7749efce742abd6e950256ed reference.om | sha256sum -c --quiet -
+    ./builder < reference.om > "$CTRL"
+    printf '%s  %s\n' 62f6e240d71cab2d287b950c708f4d9e3e35838ae98f29988dc5af749668f4b0 "$CTRL" | sha256sum -c --quiet -
+    chmod 700 "$CTRL"
+    # Keep the uncorrected M1 as a refusal control. An input register's
+    # range is invalid after a rotate. Model only the type bounds here,
+    # independently of the optimizer and the compiler under test.
+    patch --batch --fuzz=0 "$core" < "$R/$T/control-rotate.patch"
+    printf '%s  %s\n' 42053257abdf3d99b033334260e465c89f72a3a5d8c3f795d0c620b9e7815747 "$core" | sha256sum -c --quiet -
+    ./composer --manifest "$units" --target a64linux --out ranges.om
+    sed '1s/^om2$/om2 stack256 oom/' ranges.om > control.om
+    printf '%s  %s\n' 55585ce877eafc9742d16ca3f8440efd26d1b12f9507b2e10d4175f3018f37c0 control.om | sha256sum -c --quiet -
+    ./builder < control.om > "$B/no-pools-typed"
+    printf '%s  %s\n' 09e31b15b23d82ebff1c0cfda4a66a17a94d28b53c193c1d38e26fe6e8c1b8e9 "$B/no-pools-typed" | sha256sum -c --quiet -
+    chmod 700 "$B/no-pools-typed"
+  )
+  untyped=$CTRL
+  CTRL=$B/no-pools-typed
 fi
 say "control $CTRL $(sha256sum "$CTRL" | cut -c1-16)"
 
@@ -453,9 +506,9 @@ run() { # run NAME: ck with the compiler under test, or fail the gate
   ck "$S" $1 || bad "$(cat $B/why)"
 }
 
-# 0. Run all the refusal checks against both controls when using the default.
+# 0. Run all the refusal checks against every pinned control when using the default.
 reference=$CTRL
-for CTRL in ${historical:+"$historical"} "$reference"; do
+for CTRL in ${historical:+"$historical"} ${previous:+"$previous"} ${untyped:+"$untyped"} "$reference"; do
 say "checking no-pools control $(sha256sum "$CTRL" | cut -c1-16)"
 printf 'global P ulong *\nfn main to int\nret 0\nend\n' > $B/w.om
 "$CTRL" < $B/w.om > /dev/null 2> $B/w.err && bad "control: CTRL accepted 'global P ulong *'"

@@ -253,7 +253,7 @@ What happens if you build the same compiler four different ways? Each strand sta
 
 The 1.0 candidate corrects a loop bug. The compiler used to assume the index was inside the loop even when the loop was about to stop. That could skip the final invariant check. [This example](seed/omc/contracts/forcarry.om) now exits with `110` when the invariant fails. [A valid loop](seed/omc/contracts/forbodyrange.om) exits with `0`.
 
-On AArch64 Linux, `sha256sum -c seed/out/omc.sha256` checks your copy. The repaired compiler has SHA-256 `d45baa680c7285315baa763f15385d5e9d34e17737a75e330f0a9c3db2dfba76`. The [replay instructions](seed/conformance/README.md) cover both the original byte expectations and the proposed update.
+On AArch64 Linux, `sha256sum -c seed/out/omc.sha256` checks your copy. The repaired compiler has SHA-256 `28aea02338ab3338e6a53299498b1739a4b1ae98ae517a2b34092b9096fe0ad8`. [Run the complete Omega 1.0.0 manifest](seed/conformance/README.md#full-c2-manifest) or [inspect all 5,876 cases](seed/qualification/om2/manifest-c2-1.0.0.txt).
 
 On AArch64 Linux, run either check from a fresh Git clone.
 
@@ -279,7 +279,7 @@ The four bootstrap paths agreed at both revisions. The unified compiler reproduc
 
 The original suite stopped at step 24 on both revisions. The bytes for [x-two.om](seed/omc/om2/s4/x-two.om) differed from the [original expectation](seed/conformance/gate_om_1_0_conformance.om#L94).
 
-The repaired compiler rebuilds from the seed to the exact bytes in this candidate. It passes all 50 contract cases and 52 checks with the updated optimizer expectations. The original 5,876-case manifest still reports 74 differences. The [proposed amendment](seed/qualification/om2/manifest-c2-unified.txt) and five earlier amendments account for all 74. The new expectations need review before the 1.0 compatibility promise is final.
+The candidate reproduced its own binary from the seed and passed 50 contract tests, 52 language checks and all 5,876 cases in the [Omega 1.0.0 manifest](seed/qualification/om2/manifest-c2-1.0.0.txt). The December 17 compiler independently passed the same 5,876 cases. The [historical manifest](seed/qualification/om2/manifest-c2.txt) still reports 74 differences. Five earlier amendments and the [unified amendment](seed/qualification/om2/manifest-c2-unified.txt) account for all 74. The updated expectations still require compatibility review.
 
 </details>
 

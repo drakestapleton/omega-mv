@@ -3,6 +3,7 @@
 Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table below credits the AI contributions to the project.
 
 | Model | What it did |
+| Codex (under Drake Stapleton’s direction) | Built and replayed the complete Omega 1.0.0 manifest against two compilers, fixed register pressure in automatic loop expansion and stale ranges after rotations, and added regression checks for both. |
 |---|---|
 | Codex (under Drake Stapleton’s direction) | Corrected loop invariant checks on AArch64 and x86-64, restored bounded compiler startup and parser behavior, rebuilt the unified compiler for three hosts and added regression cases and reproducible compatibility checks. |
 | Codex and OpenAI image generation (under Drake Stapleton’s direction) | Organized the Omega 1.0 README, illustrated the four strands and examples, and checked the bootstrap and unified compiler results on AArch64 Linux. |

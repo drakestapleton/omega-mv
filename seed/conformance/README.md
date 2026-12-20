@@ -50,34 +50,38 @@ Running either compiler with the other profile should fail at step 24.
 
 ### Full C2 manifest
 
-The 52 checks include a sample. The full replay uses all 5,876 cases.
-The proposed [unified delta](../qualification/om2/manifest-c2-unified.txt)
-records answers from the earlier compiler in `967c7d0e3`. It requires
-review under [section 7 of the profile](../../docs/OM-1.0-PROFILE.md).
-The original manifest stays intact. Across all six deltas, 74 distinct
-rows change. The profile builder checks a fixed digest of the ordered
-input as well as each case name, operation and source specification.
-It never reads the candidate compiler's answers.
-
-Continue in the same shell to reproduce the proposed profile.
+The [Omega 1.0.0 manifest](../qualification/om2/manifest-c2-1.0.0.txt) contains all 5,876 compiler checks for AArch64 Linux. The 52 checks above include a sample. Run the full list directly from the repository root.
 
 ```sh
+set -eu
 q=seed/qualification/om2
+work=$(mktemp -d)
+manifest="$q/manifest-c2-1.0.0.txt"
+sha256sum -c seed/out/omc.sha256
+printf '%s  %s\n' 732d46879537e935929e9fca738bb275cea86a5fd6913d9de5b511cfe409d294 "$manifest" | sha256sum -c -
+seed/out/omc < "$q/gate.om" > "$work/replay"
+chmod +x "$work/replay"
+"$work/replay" "$PWD/seed/out/omc" "$(cut -d' ' -f1 seed/out/omc.sha256)" "$manifest" "$work/cases"
+```
+
+A clean run ends with `OM2GATE PASS cases=5876 pass=5876 fail=0 invalid=0 not_run=0`. To check the historical baseline, run the last command with `"$q/manifest-c2.txt"` and a fresh output directory. That file still has its original bytes.
+
+### Reproduce the 1.0.0 manifest
+
+The compiler in `967c7d0e3` and the candidate both pass the complete 1.0.0 list. It retains every case ID, operation and input from the [original manifest](../qualification/om2/manifest-c2.txt). Six named amendments change the expected output for 74 distinct cases. The [unified amendment](../qualification/om2/manifest-c2-unified.txt) records results from `967c7d0e3` and requires [compatibility review](../../docs/OM-1.0-PROFILE.md) before release.
+
+The profile builder checks the ordered input digest and the identity of every amended case. It never reads the candidate's answers. Continue in the same shell to rebuild the file and check every byte.
+
+```sh
 { printf 'om2\n'; cat seed/ng/sha256.om "$q/c2_profile.om"; } > "$work/profile.om"
 seed/out/omc < "$work/profile.om" > "$work/profile"
-seed/out/omc < "$q/gate.om" > "$work/replay"
-chmod +x "$work/profile" "$work/replay"
+chmod +x "$work/profile"
 cat "$q/manifest-c2.txt" "$q/manifest-c2-capacity.txt" "$q/manifest-c2-batch2.txt" \
     "$q/manifest-c2-fpvreg.txt" "$q/manifest-c2-closerange.txt" \
     "$q/manifest-c2-longnames.txt" "$q/manifest-c2-unified.txt" > "$work/input"
-"$work/profile" < "$work/input" > "$work/amended"
-printf '%s  %s\n' c7edd96febb44cfa98279b8c299ca9d36bac4a8aa4c1c1cade20825a1956a362 "$work/amended" | sha256sum -c -
-"$work/replay" "$PWD/seed/out/omc" "$(cut -d' ' -f1 seed/out/omc.sha256)" "$work/amended" "$work/cases"
+"$work/profile" < "$work/input" > "$work/rebuilt"
+cmp "$manifest" "$work/rebuilt"
 ```
-
-For the historical comparison, pass `"$q/manifest-c2.txt"` in place of
-`"$work/amended"` and choose a fresh scratch directory. A disagreement
-with that file remains a failure of the original profile.
 
 ### Loop checks and compiler startup
 

@@ -1435,6 +1435,27 @@ fn main to int
   ret 0
 end'
 
+# A rotate can reuse a register, but its old numeric range no longer applies.
+run_case "rotr_narrow" 105 'om2
+fn main to int
+ret int rotr uint 3 1
+end'
+
+run_case "rotl_narrow" 105 'om2
+fn main to int
+ret int rotl uint 1073741824 1
+end'
+
+run_case "rotate_ok" 3 'om2
+fn main to int
+ret int rotr uint 6 1
+end'
+
+run_case "rotate_count" 107 'om2
+fn main to int
+ret int rotr uint 6 32
+end'
+
 # 58. H1 Negative: out-of-range narrowing cast MUST still trap 105
 run_case "neg_h1_cast_105" 105 'om2
 fn main to int

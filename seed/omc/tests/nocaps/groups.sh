@@ -73,8 +73,9 @@ awk 'BEGIN { print "fn main to int"; print "y = ulong 7"; printf "x = "; for (i 
   print "y"; print "ret int rem x 256"; print "end" }' > "$D/depth.om"
 echo 7 > "$D/depth.want"
 printf 'depth 65\n' > "$D/depth.grp"
+# Read zero from a global so the optimizer cannot fold all 300 additions before diagnostics.
 # site: an om2 diag unit with 300 trap sites (one omc-site record each on stderr): 300 mod 256 = 44.
-awk 'BEGIN { print "om2 diag"; print "fn main to int"; print "x = long 0"; for (i = 0; i < 300; i++) print "x = add x long 1"
+awk 'BEGIN { print "om2 diag"; print "global z long 1"; print "fn main to int"; print "x = get z 0"; for (i = 0; i < 300; i++) print "x = add x long 1"
   print "ret int rem x long 256"; print "end" }' > "$D/site.om"
 echo 44 > "$D/site.want"
 printf 'site 65\n' > "$D/site.grp"
