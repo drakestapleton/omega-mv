@@ -3,8 +3,9 @@
 XL1 learns expressions over unsigned values from 0 through 63. It starts
 with capped addition, subtraction floored at zero and equality returning
 zero or one. Each accepted binary expression becomes a callable operator
-when a later fit reads its lesson. The interpreter builds its complete
-64 by 64 table from the definition. A later expression can invoke it on
+when a later fit reads its lesson. Selective fitting computes table
+entries on demand. Replay rebuilds the full 64 by 64 table from the
+definition. A later expression can invoke it on
 any pair of subexpressions, including other learned calls. The vocabulary
 grows by composition within this finite domain. The compiler stays fixed.
 
@@ -14,7 +15,7 @@ From the checkout root on AArch64 Linux with the pinned compiler and
 Inspector installed, use a fresh output directory.
 
 ```sh
-make -f mk/board_induction.mk test-xlang BI_OMC="$HOME/.local/bin/omc"
+make -f mk/board_induction.mk test-selective-recall BI_OMC="$HOME/.local/bin/omc"
 cd build/board-induction
 { printf P; cat RSL.mem; } | ./xlang > predictions
 cmp predictions L.P
@@ -40,12 +41,11 @@ set -eu
 * F reads an optional library and a fit set. A fit set begins with ASCII
   2 or 3 for arity. The rest is one byte per output, offset by 32, with
   inputs in lexicographic order over 0 through 3 on each axis. There is
-  no task ID. The first matching expression in increasing binary node
-  count wins. The ceiling is 65,536 candidates per fit including leaves,
-  regardless of library size. Ordering within a size follows left size,
-  left expression, right expression and operator index. This compares
-  search attempts. It excludes the cost of learning and installing earlier
-  rules and makes no equal-time claim.
+  no task ID. F uses selective recall by default. B retains the previous
+  full search in increasing binary node count. Both have a ceiling of
+  65,536 candidates per fit including leaves, regardless of library size.
+  The first exact fit wins. Counts exclude the original cost of learning
+  the library and do not measure time.
 * A reads that proposal and the labels over 4 through 11 on each axis.
   The fit process cannot read those labels. A verifies the expression,
   fit and held-out behavior and emits the extended library on success.
@@ -72,6 +72,52 @@ a through d for imported binary operators in order. The four-slot limit,
 15 tokens and 4,096-byte input bound are deliberate. Exit 65 indicates an
 invalid record or failed audit, 66 exhausted search and 67 failed admission.
 The files are local reproducible lessons. They carry no signing authority.
+
+## Selective recall
+
+F checks every supplied record first. It tries shallow primitive formulas
+before computing any learned table cells for the new fit. It builds a
+small set of features by applying binary operations directly to inputs,
+keeping one expression for each distinct vector of training outputs.
+It tries a feature with a raw input before joining two features. Within
+each phase it favors fewer distinct learned operators, skips reversed
+addition and equality, and tries primitive roots first. A mismatching
+row ends a probe. If the probes miss, the original enumeration gets the
+remaining budget, charging repeated work again. This can lose a solution
+near the limit. Agreement on small inputs can also hide different behavior
+under saturation. For instance, doubling two positions before measuring
+their gap can lose information. The nested scaling tests check that case.
+
+The fit log reports the supplied slot count (bank), distinct learned
+table entries evaluated (cells), direct references in the winning program
+(used, one bit per operator in insertion order), probe count and full
+enumeration count. The last two sum to searched. A slot may be tested
+and discarded. A referenced slot may itself use earlier slots. F retains
+the full chain and charges all ancestors at admission. This selects rules
+from a supplied library. It does not fetch lessons from a global store.
+
+The paired gate uses the same two rules for each task. G adds a fee to
+distance, Y permutes the stream and V changes the overlap argument order.
+Exercise V is separate from the V audit command. The 2, 4 and 8 exercises
+scale a gap and check reuse through four saved definitions.
+
+For a timed comparison on AArch64 Linux, install the trusted previous
+XL1 executable as ./prior in a private build directory after the gate.
+Run the following there with a quiet CPU. The benchmark warms each once,
+alternates order for 16 pairs and times fork through child exit including
+file setup, library validation and fit. It checks every exit and compares
+the proposal bytes outside the clock. Admission and prediction are separate.
+
+```sh
+set -eu
+for t in T C L A G Y V; do
+  cp "$t.request" request
+  cp "$t.gold" expected
+  ./recall_bench > "$t.times"
+  echo "$t"
+  tail -1 "$t.times"
+done
+```
 
 ## Turing profile
 

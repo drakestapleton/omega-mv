@@ -1,6 +1,6 @@
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 note XL1 synthesis. No task selector, external executable or file IO.
-note F + library + fit table -> frozen proposal
+note F selects, B uses the original full search. Both emit frozen proposals.
 note A + proposal + held-out table -> extended library
 note P or D + library -> 0..15 or 16..31 predictions for last task
 text xl_version "XL1"
@@ -30,6 +30,57 @@ global xl_hist ulong 64
 global xl_begin ulong 9
 global xl_code ulong 65536
 global xl_values uchar 4194304
+
+note Selection only affects fit. Keep all sealed dependencies for replay.
+text sr_cells " cells="
+global sr_filled ulong 1
+global sr_board ulong 1
+global sr_native ulong 1
+global sr_body ulong 60
+global sr_valid uchar 16384
+global sr_key ulong 4
+global sr_pc ulong 4
+global sr_sp ulong 4
+global sr_stack ulong 64
+text sr_bank " bank="
+text sr_used " used="
+text sr_probes " probes="
+text sr_back " exhaustive="
+global sr_degrees ulong 16
+global sr_seen ulong 1
+global sr_prior ulong 1
+global sr_limit ulong 1
+global sr_active ulong 1
+global sr_pos ulong 1
+global sr_rows ulong 1
+global sr_owner ulong 66
+global sr_width ulong 66
+
+fn sr_mask op ulong to ulong
+  if lt op 7
+    ret 0
+  end
+  ret shl ulong 1 sub op 7
+end
+
+fn sr_report n ulong code ulong to void
+  mask = ulong 0
+  v = code
+  for i ulong 15
+    mask = or mask sr_mask rem v 16
+    v = div v 16
+  end
+  tv_txt sr_bank
+  tv_u64 get xl_slots 0
+  tv_txt sr_cells
+  tv_u64 get sr_filled 0
+  tv_txt sr_used
+  tv_u64 mask
+  tv_txt sr_probes
+  tv_u64 get sr_seen 0
+  tv_txt sr_back
+  tv_u64 sub n get sr_seen 0
+end
 
 fn xl_check ok bool to void
   if not ok
@@ -74,9 +125,15 @@ fn xl_board to void
   tv_clr
   tv_txt bi_replay
   bi_test rule
-  for i ulong 4096
-    f = bi_features div i 64 rem i 64
-    put xl_tables i uchar bi_bit ne and f rule 0 1
+  if eq get xl_buf 0 70
+    put sr_native 0 1
+    put sr_board 0 rule
+  else
+    for i ulong 4096
+      f = bi_features div i 64 rem i 64
+      put xl_tables i uchar bi_bit ne and f rule 0 1
+    end
+    put sr_filled 0 4096
   end
   put xl_slots 0 1
   put xl_charge 0 8
@@ -84,7 +141,7 @@ end
 
 note Values live on the closed integer domain 0..63. Each accepted
 note binary definition becomes a new ordinary token with its own table.
-fn xl_op op ulong a ulong b ulong to ulong
+fn sr_basic op ulong a ulong b ulong to ulong
   if eq op 4
     if gt add a b 63
       ret 63
@@ -100,8 +157,104 @@ fn xl_op op ulong a ulong b ulong to ulong
   if eq op 6
     ret bi_bit eq a b 1
   end
-  off = mul sub op 7 4096
-  ret ulong get xl_tables add off add mul a 64 b
+  exit 65
+end
+
+note Each call descends to an earlier verified binary definition.
+note The key packs (slot,x,y). The calling frame retries its operator
+note after the child has installed the single requested cell.
+fn sr_enter depth ulong key ulong to void
+  xl_check lt depth 4
+  put sr_key depth key
+  put sr_pc depth 0
+  put sr_sp depth mul depth 16
+end
+
+fn sr_commit key ulong v ulong to void
+  put xl_tables key uchar v
+  put sr_valid key 1
+  put sr_filled 0 add get sr_filled 0 1
+end
+
+fn sr_frame depth ulong to ulong
+  key = get sr_key depth
+  slot = div key 4096
+  if and eq slot 0 ne get sr_native 0 0
+    f = bi_features rem div key 64 64 rem key 64
+    sr_commit key bi_bit ne and f get sr_board 0 0 1
+    ret 0
+  end
+  pc = get sr_pc depth
+  sp = get sr_sp depth
+  token = ulong 0
+  if lt pc 15
+    token = get sr_body add mul slot 15 pc
+  end
+  if eq token 0
+    xl_check eq sp add mul depth 16 1
+    sr_commit key get sr_stack sub sp 1
+    ret 0
+  end
+  if le token 2
+    v = rem key 64
+    if eq token 1
+      v = rem div key 64 64
+    end
+    put sr_stack sp v
+    put sr_sp depth add sp 1
+  else
+    a = get sr_stack sub sp 2
+    b = get sr_stack sub sp 1
+    result = ulong 0
+    if lt token 7
+      result = sr_basic token a b
+    else
+      child = sub token 7
+      xl_check lt child slot
+      k = add mul child 4096 add mul a 64 b
+      if eq get sr_valid k 0
+        sr_enter add depth 1 k
+        ret 2
+      end
+      result = ulong get xl_tables k
+    end
+    put sr_stack sub sp 2 result
+    put sr_sp depth sub sp 1
+  end
+  put sr_pc depth add pc 1
+  ret 1
+end
+
+fn sr_fill key ulong to void
+  sr_enter 0 key
+  d = ulong 0
+  note Four levels, at most seven children and 15 tokens per frame.
+  while true bound 10000
+    step = sr_frame d
+    if eq step 0
+      if eq d 0
+        ret
+      end
+      d = sub d 1
+    else
+      if eq step 2
+        d = add d 1
+      end
+    end
+  end
+end
+
+fn xl_op op ulong a ulong b ulong to ulong
+  if lt op 7
+    ret sr_basic op a b
+  end
+  key = add mul sub op 7 4096 add mul a 64 b
+  if eq get xl_buf 0 70
+    if eq get sr_valid key 0
+      sr_fill key
+    end
+  end
+  ret ulong get xl_tables key
 end
 
 fn xl_config pos ulong to void
@@ -144,7 +297,8 @@ end
 fn xl_propose n ulong code ulong pos ulong to void
   tv_clr
   tv_txt xl_search
-  tv_u64 n
+  tv_u64 add n get sr_prior 0
+  sr_report add n get sr_prior 0 code
   tv_txt xl_budget
   tv_txt xl_expr
   v = code
@@ -164,6 +318,142 @@ fn xl_combine idx ulong left ulong right ulong op ulong to void
     b = ulong get xl_values add mul right 64 j
     put xl_values add mul idx 64 j uchar xl_op op a b
   end
+end
+
+note Bounded fit-only recall. At most 3 terminals plus 7 x 9
+note applications. Store exactly one representative per fit vector.
+note Equality on this panel is a heuristic, never proof of equivalence.
+fn sr_same a ulong b ulong to bool
+  for j ulong get xl_train 0 bound 64
+    if ne get xl_values add mul a 64 j get xl_values add mul b 64 j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn sr_push code ulong width ulong bank ulong to void
+  idx = get sr_rows 0
+  put sr_seen 0 add get sr_seen 0 1
+  if xl_score_fit idx
+    xl_propose get sr_seen 0 code get sr_pos 0
+  end
+  for i ulong idx bound 66
+    if sr_same idx i
+      ret
+    end
+  end
+  put xl_code idx code
+  put sr_width idx width
+  put sr_owner idx bank
+  put sr_rows 0 add idx 1
+end
+
+fn sr_add op ulong to void
+  for i ulong get xl_arity 0 bound 3
+    for j ulong get xl_arity 0 bound 3
+      code = or add i 1 shl add j 1 4
+      xl_combine get sr_rows 0 i j op
+      sr_push or code shl op 8 12 sr_mask op
+    end
+  end
+end
+
+note Each attempted root costs one candidate even if the first row
+note contradicts the goal. A hit must satisfy the entire training grid.
+fn sr_try left ulong right ulong op ulong to void
+  put sr_seen 0 add get sr_seen 0 1
+  data = get xl_start 0
+  for j ulong get xl_train 0 bound 64
+    a = ulong get xl_values add mul left 64 j
+    b = ulong get xl_values add mul right 64 j
+    if ne add 32 xl_op op a b ulong get xl_buf add data j
+      ret
+    end
+  end
+  w = get sr_width left
+  both = or get xl_code left shl get xl_code right w
+  code = or both shl op add w get sr_width right
+  xl_propose get sr_seen 0 code get sr_pos 0
+end
+
+fn sr_size mask ulong to ulong
+  count = ulong 0
+  for i ulong 4
+    count = add count and shr mask i 1
+  end
+  ret count
+end
+
+note Each expression is tested only in its smallest vocabulary.
+note Try a terminal and a feature before joining two features.
+note When two explanations agree on the small panel, try reusing
+note learned functions on the raw arguments before transforming their
+note inputs. Capped intermediate sums can erase an input distinction.
+fn sr_join_part need ulong terms ulong start ulong stop ulong to void
+  size = get sr_rows 0
+  for l ulong size bound 66
+    for r ulong size bound 66
+      leaves = add bi_bit eq get sr_width l 4 1 bi_bit eq get sr_width r 4 1
+      if eq leaves terms
+        used = or get sr_owner l get sr_owner r
+        for k ulong sub stop start bound 7
+          op = add start k
+          if eq get sr_degrees or used sr_mask op need
+            note Both primitive addition and equality are commutative.
+            note The reverse order has already been checked in this pass.
+            skip = and gt l r or eq op 4 eq op 6
+            if not skip
+              sr_try l r op
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn sr_join need ulong terms ulong to void
+  sr_join_part need terms 4 7
+  if gt need 0
+    sr_join_part need terms 7 add 7 get sr_active 0
+  end
+end
+
+fn sr_select pos ulong to void
+  put sr_pos 0 pos
+  for mask ulong 16
+    put sr_degrees mask sr_size mask
+  end
+  for i ulong get xl_arity 0 bound 3
+    for j ulong get xl_train 0 bound 64
+      put xl_values add mul i 64 j uchar xl_leaf add i 1 j 4
+    end
+    sr_push add i 1 4 0
+  end
+  for k ulong 3
+    sr_add add k 4
+  end
+  sr_join 0 1
+  for k ulong get xl_slots 0 bound 4
+    sr_add add k 7
+  end
+  put sr_active 0 get xl_slots 0
+  if gt get sr_active 0 0
+    sr_join 1 1
+    sr_join 2 1
+  end
+  for i ulong 4
+    if le i get sr_active 0
+      sr_join i 0
+    end
+  end
+  note Deeper programs return to the original enumerator. Charge
+  note every probe again if the fallback revisits it.
+  probes = get sr_seen 0
+  xl_check lt probes 65536
+  put sr_prior 0 probes
+  put sr_limit 0 sub 65536 probes
 end
 
 note Exhaustive binary expression trees in increasing operator count.
@@ -187,7 +477,7 @@ fn xl_layer depth ulong idx ulong pos ulong to ulong
             xl_propose add idx 1 code pos
           end
           idx = add idx 1
-          if eq idx 65536
+          if eq idx get sr_limit 0
             ret idx
           end
         end
@@ -211,13 +501,14 @@ fn xl_search_fit pos ulong to void
   for i ulong 7
     put xl_begin add i 1 idx
     idx = xl_layer add i 1 idx pos
-    if eq idx 65536
+    if eq idx get sr_limit 0
       break
     end
   end
   tv_clr
   tv_txt xl_search
-  tv_u64 idx
+  tv_u64 add idx get sr_prior 0
+  sr_report add idx get sr_prior 0 0
   tv_txt xl_budget
   xl_log
   exit 66
@@ -362,9 +653,16 @@ fn xl_install to void
   xl_check eq get xl_arity 0 2
   slot = get xl_slots 0
   xl_check lt slot 4
-  for i ulong 4096
-    v = xl_eval div i 64 rem i 64 0
-    put xl_tables add mul slot 4096 i uchar v
+  if eq get xl_buf 0 70
+    for i ulong 15
+      put sr_body add mul slot 15 i get xl_term i
+    end
+  else
+    for i ulong 4096
+      v = xl_eval div i 64 rem i 64 0
+      put xl_tables add mul slot 4096 i uchar v
+    end
+    put sr_filled 0 add get sr_filled 0 4096
   end
   put xl_slots 0 add slot 1
   tv_txt xl_added
@@ -438,7 +736,11 @@ fn xl_parse n ulong to int
       ok = xl_label add get xl_start 0 j
     end
     if eq code n
-      xl_check eq cmd 70
+      xl_check or eq cmd 70 eq cmd 66
+      put sr_limit 0 65536
+      if eq cmd 70
+        sr_select code
+      end
       xl_search_fit code
     end
     stop = add add code 15 get xl_test 0

@@ -34,11 +34,12 @@ $(BI_OUT)/board_induce.om $(BI_OUT)/xlang.om: src/turing/board_core.om
 .PHONY: test-xlang
 test-xlang: test-board-induction $(BI_OUT)/xlang $(BI_OUT)/xlang_cases $(BI_OUT)/xlang_schedule
 	@set -eu; cd $(BI_OUT); : >none; \
-	for id in S L A C T U; do \
+	for id in S L A C T U Y V G 2 4 8; do \
 	  for stage in F H P D; do printf '%s%s' "$$id" "$$stage" | ./xlang_cases > "$$id.$$stage"; done; \
 	done; \
 	for test in none:S:S R.lesson:S:RS Q.lesson:S:QS none:U:U none:T:T S.mem:T:ST \
-	  RS.mem:T:RST RS.mem:C:RSC RS.mem:L:RSL S.mem:L:SL S.mem:C:SC RS.mem:A:RSA; do \
+	  RS.mem:T:RST RS.mem:C:RSC RS.mem:L:RSL S.mem:L:SL S.mem:C:SC RS.mem:A:RSA \
+	  RS.mem:G:RSG RS.mem:Y:RSY RS.mem:V:RSV S.mem:2:S2 S2.mem:4:S24 S24.mem:8:S248 S248.mem:8:chain; do \
 	  lib=$${test%%:*}; task=$${test#*:}; task=$${task%%:*}; job=$${test##*:}; \
 	  echo "RUN $$job"; \
 	  { printf F; cat "$$lib" "$$task.F"; } | ./xlang >"$$job.proposal"; \
@@ -66,3 +67,17 @@ test-xlang: test-board-induction $(BI_OUT)/xlang $(BI_OUT)/xlang_cases $(BI_OUT)
 	@set -eu; cd $(BI_OUT); { printf V; cat RSA.mem; } | ./xlang; \
 	rc=0; { printf V; cat RSL.mem; } | ./xlang >denied || rc=$$?; \
 	echo "wrong_audit=$$rc"; test "$$rc" = 65; test ! -s denied
+
+.PHONY: test-selective-recall
+test-selective-recall: test-xlang $(BI_OUT)/recall_bench
+	@set -eu; cd $(BI_OUT); \
+	for t in T C L A G Y V; do \
+	  { printf F; cat RS.mem "$$t.F"; } >"$$t.request"; \
+	  ./xlang <"$$t.request" >"$$t.new" 2>"$$t.nlog"; \
+	  { printf B; cat RS.mem "$$t.F"; } | ./xlang >"$$t.gold" 2>"$$t.blog"; \
+	  cmp "$$t.new" "$$t.gold"; cmp "$$t.new" "RS$$t.proposal"; \
+	  case $$t in T) mask=0; grep -q ' cells=0 ' "$$t.nlog";; A|Y) mask=3;; *) mask=2;; esac; \
+	  grep -q " used=$$mask .* exhaustive=0 " "$$t.nlog"; \
+	  grep -q ' cells=8192 ' "$$t.blog"; \
+	  echo "MATCH $$t"; tail -1 "$$t.nlog"; tail -1 "$$t.blog"; \
+	done; grep -q 'xyd' chain.proposal
