@@ -456,3 +456,142 @@ time-resident:
 	 echo "$$pair"; tail -1 "$$from-$$to.times"; \
 	done; \
 	echo TIMING_PASS;
+
+# HK1 only writes private, disposable test fixtures in BI_OUT.
+.PHONY: test-hierarchy compare-hierarchy time-hierarchy
+test-hierarchy: test-resident
+	@set -eu; cd $(BI_OUT); \
+	for id in 061 200 201 202 203 204 205 206 207 210 211 212 213 214 215 216 217; do \
+	 for stage in F H P D; do printf "\\$$id%s" "$$stage"|./xlang_cases >"h$$id.$$stage"; done; \
+	done; \
+	{ printf HL; cat capacity.kl; } >learn.in; \
+	for id in 061 200 201 202 203 204 205 206 207 210 211 212 213 214 215 216; do \
+	 { printf F; cat "h$$id.F"; printf A; cat "h$$id.H"; printf PD; } >>learn.in; \
+	done; \
+	printf X >>learn.in; \
+	: >learn.hk; \
+	./xlang 3<>learn.hk <learn.in >learn.out 2>learn.log; \
+	grep '^archive=' learn.log|tail -3; \
+	grep -q 'archive=48 ' learn.log; \
+	cp learn.hk before.hk; \
+	{ printf HO; printf F; cat h217.F; printf A; cat h217.H; printf PDX; }|./xlang 3<>learn.hk >new.out 2>new.log; \
+	tail -c 8192 new.out >new.pd; \
+	cat h217.P h217.D >new.gold; \
+	cmp new.gold new.pd; \
+	tail -6 new.log; \
+	echo GROWTH_PASS; \
+	exec 4<learn.out; \
+	dd bs=1 count=1 <&4 >ack 2>/dev/null; \
+	printf L|cmp - ack; \
+	for id in 061 200 201 202 203 204 205 206 207 210 211 212 213 214 215 216; do \
+	 dd bs=1 count=15 <&4 >"h$$id.expr" 2>/dev/null; \
+	 dd bs=1 count=1 <&4 >ack 2>/dev/null; \
+	 printf A|cmp - ack; \
+	 for stage in P D; do \
+	  dd bs=256 count=1 <&4 >check 2>/dev/null; \
+	  cmp check "h$$id.$$stage"; \
+	 done; \
+	done; \
+	cat <&4 >end.out; \
+	test ! -s end.out; \
+	exec 4<&-; \
+	echo PANELS_PASS; \
+	{ printf HO; for t in T C L A G Y V; do printf F; cat "target$$t.F"; done; printf X; }|./xlang 3<learn.hk >large7 2>seven.log; \
+	{ printf O; cat answers; } >gold7; \
+	cmp gold7 large7; \
+	grep '^archive=' seven.log|tail -8; \
+	echo SEVEN_PASS;
+	@set -eu; cd $(BI_OUT); \
+	{ printf HO; for id in 061 200 061 061; do printf F; cat "h$$id.F"; done; printf X; } |./xlang 3<learn.hk >cycle.out 2>cycle.log; \
+	grep '^archive=' cycle.log; \
+	test "$$(grep -c 'reads=1 evicted=1 matched=33 ' cycle.log)" = 2; \
+	grep -q 'reads=0 evicted=0 matched=33 ' cycle.log; \
+	grep -q 'reads=1 evicted=1 matched=34 ' cycle.log; \
+	grep -q '^resident=O rules=8 verified=48 ' cycle.log; \
+	test "$$(grep -c '^resident=F rules=8 verified=0 ' cycle.log)" = 4; \
+	cp learn.hk promotion.hk; \
+	{ printf HOF; cat h061.F; printf A; cat h061.H; printf PDSX; } |./xlang 3<>promotion.hk >use.out 2>use.log; \
+	grep -q '^resident=A rules=8 verified=0 ' use.log; \
+	dd if=use.out bs=1 skip=17 count=512 2>/dev/null >use.pd; \
+	cat h061.P h061.D|cmp - use.pd; \
+	dd if=use.out bs=1 skip=529 2>/dev/null >active.kl; \
+	{ printf RL; cat active.kl; printf SX; } |./xlang >project.out 2>project.log; \
+	{ printf L; cat active.kl; } |cmp - project.out; \
+	printf HOX|./xlang 3<promotion.hk >reopened 2>reopen.log; \
+	grep -q 'local_ids=1 2 3 4 5 6 12 48 ' seven.log; \
+	grep 'local_ids=1 2 3 4 5 12 33 48 ' reopen.log; \
+	for t in T C L A G Y V; do \
+	 cp learn.hk entry.hk; \
+	 { printf HOF; cat "target$$t.F"; printf A; cat "target$$t.H"; printf PDX; } |./xlang 3<>entry.hk >entry.out 2>entry.log; \
+	 tail -c 8192 entry.out >entry.pd; \
+	 cat "target$$t.P" "target$$t.D"|cmp - entry.pd; \
+	done; \
+	echo RETENTION_PASS; \
+	cp learn.hk bad.hk; \
+	rc=0; { printf HOF; cat h217.F; printf A; cat targetA.H; printf X; } |./xlang 3<>bad.hk >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 67; cmp learn.hk bad.hk; \
+	rc=0; printf HL|./xlang 3<>bad.hk >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 69; cmp learn.hk bad.hk; \
+	printf Z|dd of=bad.hk bs=1 seek=8470 conv=notrunc 2>/dev/null; \
+	cp learn.hk partial.hk; printf Z >>partial.hk; \
+	for file in bad.hk partial.hk; do \
+	 rc=0; printf HOX|./xlang 3<"$$file" >deny 2>reject ||rc=$$?; \
+	 test "$$rc" = 69; test ! -s deny; \
+	done; \
+	echo ARCHIVE_CONTROLS_PASS;
+	@set -eu; cd $(BI_OUT); \
+	cp learn.hk restore.hk; \
+	for id in 061 200 201 202 203 204 205 206 207 210 211 212 213 214 215 216; do \
+	 if test "$$id" = 216; then \
+	  cp restore.hk transfer.hk; \
+	  { printf HOF; cat h217.F; printf A; cat h217.H; printf PDX; }|./xlang 3<>transfer.hk >transfer.out 2>transfer.log; \
+	  grep 'reads=1 evicted=1 matched=48 ' transfer.log; \
+	  tail -c 8192 transfer.out|cmp - new.gold; \
+	 fi; \
+	 { printf HOF; cat "h$$id.F"; printf A; cat "h$$id.H"; printf PDX; }|./xlang 3<>restore.hk >retrieved 2>"h$$id.restore"; \
+	 grep -q '^resident=O rules=8 verified=48 ' "h$$id.restore"; \
+	 grep -q '^resident=A rules=8 verified=0 ' "h$$id.restore"; \
+	 grep -q '^rules=8 added=0 ' "h$$id.restore"; \
+	 tail -c 512 retrieved >check; \
+	 cat "h$$id.P" "h$$id.D"|cmp - check; \
+	done; \
+	echo RETRIEVAL_PASS;
+
+# Place the exact previous RM1 executable in BI_OUT/prior.
+compare-hierarchy: test-hierarchy
+	@set -eu; cd $(BI_OUT); \
+	rc=0; { printf RL; cat capacity.kl; printf F; cat h061.F; printf A; cat h061.H; printf X; }|./prior >limit.out 2>limit.log ||rc=$$?; \
+	test "$$rc" = 68; echo "prior rule 33 rejected $$rc"; \
+	for lib in state capacity; do \
+	 : >"$$lib.hk"; \
+	 { printf HL; cat "$$lib.kl"; printf X; }|./xlang 3<>"$$lib.hk" >ok 2>"$$lib.load"; \
+	 { printf Q; cat "$$lib.kl"; for t in T C L A G Y V; do cat "target$$t.F"; done; } >"$$lib.q"; \
+	 ./prior <"$$lib.q" >response 2>reference.log; \
+	 cmp response answers; \
+	done; \
+	{ printf Q; cat capacity.kl h061.F targetT.F; } >switch.q; \
+	./prior <switch.q >switch.answer 2>switch.base; \
+	{ printf HOF; cat h061.F; printf F; cat targetT.F; printf X; }|./xlang 3<learn.hk >switch.out 2>switch.log; \
+	{ printf O; cat switch.answer; }|cmp - switch.out; \
+	test "$$(grep -c 'reads=1 evicted=1 ' switch.log)" = 2; \
+	cp learn.hk benchmark.hk; \
+	cp answers expected; \
+	printf Z|dd of=expected bs=1 seek=3 conv=notrunc 2>/dev/null; \
+	rc=0; timeout 12 ./resident_bench hot archive <state.q >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 65; test ! -s deny; \
+	echo HIERARCHY_COMPARE_PASS;
+
+# Run after compare-hierarchy under the host quiet CPU scheduler.
+time-hierarchy:
+	@set -eu; cd $(BI_OUT); \
+	cp answers expected; \
+	for pair in state:state capacity:capacity capacity:learn state:learn; do \
+	 from=$${pair%:*}; to=$${pair#*:}; \
+	 cp "$$to.hk" benchmark.hk; \
+	 timeout 12 ./resident_bench hot archive <"$$from.q" >"$$from-$$to.times"; \
+	 echo "$$pair"; tail -1 "$$from-$$to.times"; \
+	done; \
+	cp switch.answer expected; \
+	timeout 12 ./resident_bench hot archive <switch.q >switch.times; \
+	echo switch; tail -1 switch.times; \
+	echo HIERARCHY_TIMING_PASS;

@@ -1,5 +1,5 @@
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-note XL1 synthesis. No task selector, external executable or file IO.
+note XL1 synthesis. Only H mode accesses a caller-owned archive descriptor.
 note F selects, B uses the original full search. Both emit frozen proposals.
 note A + proposal + held-out table -> extended library
 note P or D + library -> 0..15 or 16..31 predictions for last task
@@ -18,6 +18,8 @@ text xl_added " binary_slots="
 global xl_buf uchar 8193
 global kl_mode ulong 1
 note RM1 trust exists only within this process. No persisted validity bits.
+global hk_active ulong 1
+global hk_refs ulong 1
 global rm_active ulong 1
 global rm_prev uchar 4096
 global rm_end ulong 1
@@ -926,8 +928,7 @@ fn kl_tokens count ulong to ulong
   ret add m 2
 end
 
-fn kl_replay pos ulong to void
-  put rm_checked 0 add get rm_checked 0 1
+fn kl_prepare pos ulong to ulong
   count = xl_decode pos
   direct = ulong 0
   for i ulong count bound 15
@@ -953,6 +954,12 @@ fn kl_replay pos ulong to void
     put kl_parents get xl_slots 0 deps
     put kl_cost get xl_slots 0 add 4 mul count 6
   end
+  ret count
+end
+
+fn kl_replay pos ulong to void
+  put rm_checked 0 add get rm_checked 0 1
+  count = kl_prepare pos
   for i ulong get xl_train 0 bound 64
     xl_check eq xl_row i 4 0 xl_label add get xl_start 0 i
   end
@@ -1185,6 +1192,7 @@ fn kl_update data ulong to void
       end
     end
   end
+  put hk_refs 0 refs
   note Age the usage counters together before any increment overflows.
   age = false
   for i ulong size bound 32
@@ -1715,15 +1723,13 @@ fn rm_load force bool to void
     put rm_valid 0 0
   end
   put rm_end 0 n
-  rm_remember
-  rm_ack
+  if eq get hk_active 0 0
+    rm_remember
+    rm_ack
+  end
 end
 
-fn rm_fit to void
-  p = get rm_end 0
-  rm_read p 1
-  xl_config p
-  rm_read add p 1 get xl_train 0
+fn rm_search p ulong to void
   code = add add p 1 get xl_train 0
   kl_begin_fit
   kl_search code
@@ -1740,6 +1746,14 @@ end
 
 note Reuse admission only for exactly the same training bytes, formula,
 note holdout and still-valid dependencies. A matching bucket is insufficient.
+fn rm_fit to void
+  p = get rm_end 0
+  rm_read p 1
+  xl_config p
+  rm_read add p 1 get xl_train 0
+  rm_search p
+end
+
 fn rm_known data ulong to bool
   if eq get xl_arity 0 2
     for i ulong get xl_slots 0 bound 32
@@ -1798,9 +1812,11 @@ fn rm_admit to void
   if ne prev get xl_slots 0
     put rm_dirty 0 shl ulong 1 prev
   end
-  rm_remember
   put rm_ticket 0 2
-  rm_ack
+  if eq get hk_active 0 0
+    rm_remember
+    rm_ack
+  end
 end
 
 fn rm_session to int
@@ -1842,8 +1858,778 @@ fn rm_session to int
   ret 65
 end
 
+note HK1 archive mode. Caller supplies an exclusive regular file on fd 3.
+note Stable IDs are 1..256. Only an eight-rule projection executes.
+note Each immutable 256-byte page binds its ordinal and 192-byte payload.
+global hk_page uchar 256
+global hk_cache uchar 2048
+global hk_owner ulong 8
+global hk_where ulong 257
+global hk_pages ulong 1
+global hk_size ulong 1
+global hk_head ulong 64
+global hk_next ulong 257
+global hk_seek uchar 16
+global hk_board ulong 1
+global hk_pin uchar 16448
+global hk_at ulong 257
+global hk_fit uchar 4112
+global hk_heat ulong 257
+global hk_age ulong 257
+global hk_need ulong 2056
+global hk_len ulong 257
+global hk_want uchar 257
+global hk_ids ulong 32
+global hk_hot ulong 1
+global hk_n ulong 1
+global hk_input uchar 65
+global hk_clock ulong 1
+global hk_reads ulong 1
+global hk_evicted ulong 1
+global hk_match ulong 1
+global hk_max ulong 1
+text hk_sample "benchmark.hk"
+text hk_name "HK1"
+text hk_total "archive="
+text hk_live " live="
+text hk_read " reads="
+text hk_drop " evicted="
+text hk_hit " matched="
+text hk_slots " local_ids="
+
+fn hk_valid b bool to void
+  if not b
+    exit 69
+  end
+end
+
+fn hk_get p ulong to ulong
+  ret add ulong get hk_page p mul ulong get hk_page add p 1 256
+end
+
+fn hk_put p ulong v ulong to void
+  put hk_page p uchar rem v 256
+  put hk_page add p 1 uchar div v 256
+end
+
+fn hk_blank kind uchar to void
+  for i ulong 256
+    put hk_page i 0
+  end
+  for i ulong 3
+    put hk_page i get hk_name i
+  end
+  put hk_page 3 kind
+end
+
+fn hk_digest page ulong checking bool to void
+  hk_valid lt page 1048833
+  sh_init
+  for i ulong 4
+    sh_byte uchar rem shr page mul i 8 256
+  end
+  for i ulong 192
+    sh_byte get hk_page i
+  end
+  sh_final 0
+  tv_clr
+  tv_dig 0
+  for i ulong 64
+    if checking
+      hk_valid eq get g_tv i get hk_page add i 192
+    else
+      put hk_page add i 192 get g_tv i
+    end
+  end
+  tv_clr
+end
+
+fn hk_read_page page ulong to bool
+  r = pread 3 hk_page 0 256 long mul page 256
+  if eq r 0
+    ret false
+  end
+  hk_valid eq r 256
+  for i ulong 3
+    hk_valid eq get hk_page i get hk_name i
+  end
+  hk_digest page true
+  ret true
+end
+
+fn hk_append to void
+  page = get hk_pages 0
+  hk_digest page false
+  hk_valid eq pwrite 3 hk_page 0 256 long mul page 256 256
+  put hk_pages 0 add page 1
+end
+
+fn hk_parent id ulong dep ulong to void
+  hk_valid and gt dep 0 lt dep id
+  n = get hk_len id
+  for j ulong n bound 7
+    if eq get hk_need add mul id 8 j dep
+      ret
+    end
+  end
+  hk_valid lt n 7
+  put hk_need add mul id 8 n dep
+  put hk_len id add n 1
+end
+
+fn hk_register page ulong to void
+  id = add get hk_size 0 1
+  hk_valid le id 256
+  kind = get hk_page 3
+  h = ulong get hk_page 4
+  hk_valid lt h 64
+  put hk_heat id h
+  put hk_at id page
+  for i ulong 64
+    put hk_pin add mul id 64 i get hk_page add 192 i
+  end
+  if eq kind 66
+    hk_valid eq id 1
+    put hk_board 0 1
+  else
+    hk_valid eq kind 78
+    hk_valid eq get hk_page 5 50
+    key = ulong 0
+    for i ulong 16
+      value = get hk_page add i 6
+      hk_valid and ge value 32 le value 95
+      key = kl_hash key sub ulong value 32
+      put hk_fit add mul id 16 i value
+    end
+    put hk_next id get hk_head key
+    put hk_head key id
+    for i ulong 15
+      dep = hk_get add 137 mul i 2
+      token = get hk_page add i 22
+      if ne dep 0
+        hk_valid eq token 64
+        hk_parent id dep
+        for j ulong get hk_len dep bound 7
+          hk_parent id get hk_need add mul dep 8 j
+        end
+      else
+        simple = false
+        for j ulong 7
+          if eq token get xl_tokens j
+            simple = true
+          end
+        end
+        hk_valid simple
+      end
+    end
+    if ne get hk_board 0 0
+      hk_parent id 1
+    end
+  end
+  put hk_size 0 id
+end
+
+note A checked use raises frequency and breaks retention ties by recency.
+note Halve all counters together before saturation, as in KL1.
+fn hk_touch to void
+  n = ulong get hk_page 181
+  hk_valid le n 7
+  age = false
+  prev = ulong 0
+  for i ulong n bound 7
+    id = hk_get add 167 mul 2 i
+    hk_valid and gt id prev le id get hk_size 0
+    prev = id
+    if eq get hk_heat id 63
+      age = true
+    end
+  end
+  if age
+    for i ulong get hk_size 0 bound 256
+      p = add i 1
+      put hk_heat p div get hk_heat p 2
+    end
+  end
+  put hk_clock 0 add get hk_clock 0 1
+  for i ulong n bound 7
+    id = hk_get add 167 mul 2 i
+    put hk_heat id add get hk_heat id 1
+    put hk_age id get hk_clock 0
+  end
+end
+
+fn hk_store slot ulong refs ulong to void
+  if eq slot 32
+    hk_blank 85
+  else
+    hk_valid lt get hk_size 0 256
+    id = add get hk_size 0 1
+    put hk_ids slot id
+    p = get kl_offset slot
+    if eq p 0
+      hk_blank 66
+      for i ulong 132
+        put hk_page add 5 i get xl_buf add 4 i
+      end
+    else
+      hk_blank 78
+      for i ulong 96
+        put hk_page add 5 i get xl_buf add p i
+      end
+      for i ulong 15
+        op = get sr_body add mul slot 15 i
+        if ge op 7
+          hk_valid lt sub op 7 slot
+          hk_put add 137 mul 2 i get hk_ids sub op 7
+          put hk_page add 22 i 64
+        end
+      end
+    end
+    put hk_page 4 uchar get kl_hits slot
+  end
+  n = ulong 0
+  for i ulong get xl_slots 0 bound 32
+    if ne and refs shl ulong 1 i 0
+      hk_valid lt n 7
+      hk_put add 167 mul 2 n get hk_ids i
+      n = add n 1
+    end
+  end
+  put hk_page 181 uchar n
+  hk_append
+  hk_touch
+  if ne slot 32
+    hk_register sub get hk_pages 0 1
+  end
+end
+
+fn hk_clear to void
+  for i ulong get hk_size 0 bound 256
+    put hk_want add i 1 0
+  end
+  put hk_n 0 0
+  if ne get hk_board 0 0
+    put hk_want 1 1
+    put hk_n 0 1
+  end
+end
+
+fn hk_take id ulong to bool
+  if eq get hk_want id 1
+    ret true
+  end
+  total = add get hk_n 0 1
+  for j ulong get hk_len id bound 7
+    dep = get hk_need add mul id 8 j
+    if ne get hk_want dep 1
+      total = add total 1
+    end
+  end
+  if gt total get hk_max 0
+    ret false
+  end
+  put hk_want id 1
+  put hk_n 0 total
+  for j ulong get hk_len id bound 7
+    dep = get hk_need add mul id 8 j
+    put hk_want dep 1
+  end
+  ret true
+end
+
+fn hk_prefer id ulong other ulong to bool
+  if eq other 0
+    ret true
+  end
+  if ne get hk_heat id get hk_heat other
+    ret gt get hk_heat id get hk_heat other
+  end
+  if ne get hk_age id get hk_age other
+    ret gt get hk_age id get hk_age other
+  end
+  ret and ne get hk_where id 0 eq get hk_where other 0
+end
+
+fn hk_fill to void
+  for step ulong get hk_size 0 bound 256
+    if ge get hk_n 0 get hk_max 0
+      break
+    end
+    best = ulong 0
+    for i ulong get hk_size 0 bound 256
+      id = add i 1
+      if and eq get hk_want id 0 hk_prefer id best
+        best = id
+      end
+    end
+    if eq best 0
+      break
+    end
+    if not hk_take best
+      put hk_want best 2
+    end
+  end
+end
+note Slots hold physical pages, independent of the execution token order.
+fn hk_keep id ulong to void
+  for i ulong 8
+    if eq get hk_owner i 0
+      put hk_owner i id
+      put hk_where id add i 1
+      for j ulong 256
+        put hk_cache add mul i 256 j get hk_page j
+      end
+      ret
+    end
+  end
+  exit 69
+end
+
+fn hk_release id ulong to void
+  loc = get hk_where id
+  hk_valid ne loc 0
+  put hk_owner sub loc 1 0
+  put hk_where id 0
+  for j ulong 256
+    put hk_cache add mul sub loc 1 256 j 0
+  end
+end
+
+fn hk_fetch id ulong to void
+  loc = get hk_where id
+  if ne loc 0
+    for j ulong 256
+      put hk_page j get hk_cache add mul sub loc 1 256 j
+    end
+    ret
+  end
+  hk_valid hk_read_page get hk_at id
+  put hk_reads 0 add get hk_reads 0 1
+  for i ulong 64
+    hk_valid eq get hk_page add i 192 get hk_pin add mul id 64 i
+  end
+  hk_keep id
+end
+
+fn hk_recover id ulong pos ulong verifying bool to void
+  hk_fetch id
+  if eq get hk_page 3 66
+    for j ulong 132
+      put xl_buf add 4 j get hk_page add 5 j
+    end
+    kl_board
+  else
+    for j ulong 96
+      put xl_buf add pos j get hk_page add 5 j
+    end
+    for j ulong 15
+      dep = hk_get add 137 mul 2 j
+      if ne dep 0
+        matched = false
+        for i ulong get xl_slots 0 bound 8
+          if eq get hk_ids i dep
+            put xl_buf add add pos 17 j get xl_tokens add i 7
+            matched = true
+          end
+        end
+        hk_valid matched
+      end
+    end
+    xl_config pos
+    if verifying
+      kl_replay add pos 17
+    else
+      note Rebinding a prior verified immutable page only needs its
+      note expression, closure and cost. No holdout replay within a session.
+      count = kl_prepare add pos 17
+    end
+    kl_define get xl_slots 0 pos
+  end
+end
+
+note Stable birth order gives a dependency-safe local dictionary.
+note Keep the unchanged prefix, invalidate remapped cell generations.
+fn hk_project verify ulong to void
+  n = get hk_n 0
+  old = get hk_hot 0
+  prefix = ulong 0
+  for i ulong old bound 8
+    id = get hk_ids i
+    if ne get hk_want id 1
+      hk_release id
+      put hk_evicted 0 add get hk_evicted 0 1
+    end
+  end
+  k = ulong 0
+  for i ulong get hk_size 0 bound 256
+    id = add i 1
+    if eq get hk_want id 1
+      if and eq k prefix lt k old
+        if eq get hk_ids k id
+          prefix = add prefix 1
+        end
+      end
+      put hk_ids k id
+      k = add k 1
+    end
+  end
+  hk_valid and eq k n le k 8
+  if and eq prefix old eq old n
+    if ne get rm_end 0 0
+      ret
+    end
+  end
+  put rm_valid 0 0
+  for i ulong sub old prefix bound 8
+    slot = add prefix i
+    rm_clear slot
+    for j ulong 15
+      put sr_body add mul slot 15 j 0
+    end
+  end
+  put xl_slots 0 prefix
+  put xl_buf 1 75
+  put xl_buf 2 uchar add 48 get hk_board 0
+  pos = add 4 mul 96 prefix
+  if and ne prefix 0 ne get hk_board 0 0
+    pos = add pos 36
+  end
+  for i ulong sub n prefix bound 8
+    slot = add prefix i
+    id = get hk_ids slot
+    hk_recover id pos eq verify id
+    pos = add pos 96
+    if and eq slot 0 ne get hk_board 0 0
+      pos = add pos 36
+    end
+  end
+  for i ulong n bound 8
+    put kl_hits i get hk_heat get hk_ids i
+    put kl_order i i
+  end
+  put kl_end 0 pos
+  put hk_hot 0 n
+  kl_save
+end
+
+fn hk_import to void
+  hk_valid eq pread 3 hk_page 0 1 0 0
+  rm_load true
+  n = get xl_slots 0
+  note Reject an unrepresentable closure before writing even the header.
+  for slot ulong n bound 32
+    deps = get kl_parents slot
+    if ne get sr_native 0 0
+      deps = or deps 1
+    end
+    count = ulong 0
+    for j ulong slot bound 32
+      count = add count and shr deps j 1
+    end
+    hk_valid lt count 8
+  end
+  hk_blank 72
+  put hk_page 4 uchar n
+  hk_append
+  for i ulong n bound 32
+    hk_store i 0
+  end
+  hk_valid eq fsync 3 0
+  for i ulong n bound 32
+    rm_clear i
+  end
+  for i ulong 480
+    put sr_body i 0
+  end
+  for i ulong 4096
+    put xl_buf i 0
+  end
+  put xl_buf 0 81
+  put xl_slots 0 0
+  put rm_end 0 0
+end
+
+fn hk_open to void
+  hk_valid hk_read_page 0
+  hk_valid eq get hk_page 3 72
+  initial = ulong get hk_page 4
+  hk_valid le initial 32
+  put hk_pages 0 1
+  for i ulong 1048832
+    page = add i 1
+    if not hk_read_page page
+      break
+    end
+    put hk_pages 0 add page 1
+    kind = get hk_page 3
+    hk_touch
+    if ne kind 85
+      hk_register page
+      id = get hk_size 0
+      hk_clear
+      hk_valid hk_take id
+      hk_project id
+    end
+  end
+  hk_valid ge get hk_size 0 initial
+  note Restore persisted preferences even when the selected set is unchanged.
+  for i ulong get hk_hot 0 bound 8
+    put kl_hits i get hk_heat get hk_ids i
+    put kl_order i i
+  end
+  if ne get hk_hot 0 0
+    kl_save
+  end
+end
+
+note Search the compact fit index before touching the cold programs.
+note For a ternary panel try each choice of removable additive input.
+fn hk_matches axis ulong to bool
+  if or eq axis 0 gt axis 3
+    ret true
+  end
+  for i ulong 64
+    x = div i 16
+    y = rem div i 4 4
+    z = rem i 4
+    j = div i 4
+    term = z
+    if eq axis 2
+      j = add mul x 4 z
+      term = y
+    end
+    if eq axis 1
+      j = rem i 16
+      term = x
+    end
+    a = sub ulong get hk_seek j 32
+    if ne add 32 sr_basic 4 a term ulong get hk_input add i 1
+      ret false
+    end
+  end
+  ret true
+end
+
+note Candidate signatures for binary expansion include doubling a
+note primitive and adding one raw input. Only use invertible examples.
+fn hk_find axis ulong to ulong
+  key = ulong 0
+  for j ulong 16
+    p = j
+    if eq axis 3
+      p = mul j 4
+    end
+    if eq axis 2
+      p = add mul div j 4 16 rem j 4
+    end
+    v = sub ulong get hk_input add p 1 32
+    if ge axis 4
+      if eq v 63
+        ret 0
+      end
+      if eq axis 4
+        if ne rem v 2 0
+          ret 0
+        end
+        v = div v 2
+      else
+        term = div j 4
+        if eq axis 6
+          term = rem j 4
+        end
+        if gt term v
+          ret 0
+        end
+        v = sub v term
+      end
+    end
+    put hk_seek j uchar add v 32
+    key = kl_hash key v
+  end
+  id = get hk_head key
+  best = ulong 0
+  for i ulong 256
+    if eq id 0
+      break
+    end
+    same = true
+    for j ulong 16
+      if ne get hk_seek j get hk_fit add mul id 16 j
+        same = false
+        break
+      end
+    end
+    if and same hk_prefer id best
+      if hk_matches axis
+        best = id
+      end
+    end
+    id = get hk_next id
+  end
+  ret best
+end
+
+fn hk_report to void
+  tv_clr
+  tv_txt hk_total
+  tv_u64 get hk_size 0
+  tv_txt hk_live
+  tv_u64 get hk_hot 0
+  tv_txt hk_read
+  tv_u64 get hk_reads 0
+  tv_txt hk_drop
+  tv_u64 get hk_evicted 0
+  tv_txt hk_hit
+  tv_u64 get hk_match 0
+  tv_txt hk_slots
+  for i ulong get hk_hot 0 bound 8
+    tv_u64 get hk_ids i
+    tv_b 32
+  end
+  xl_log
+end
+
+fn hk_query to void
+  rm_read 4096 1
+  xl_config 4096
+  rm_read 4097 get xl_train 0
+  n = add 1 get xl_train 0
+  for i ulong n bound 65
+    if ne i 0
+      value = kl_byte add 4096 i
+    end
+    put hk_input i get xl_buf add 4096 i
+  end
+  hk_clear
+  put hk_max 0 8
+  if eq n 17
+    id = hk_find 0
+    if ne id 0
+      hk_valid hk_take id
+      put hk_match 0 id
+    else
+      note Reserve one slot for a new binary lesson.
+      put hk_max 0 7
+      for j ulong 3
+        parent = hk_find add j 4
+        if ne parent 0
+          if hk_take parent
+            put hk_match 0 parent
+            break
+          end
+        end
+      end
+    end
+  else
+    for j ulong 3
+      id = hk_find sub 3 j
+      if ne id 0
+        if hk_take id
+          put hk_match 0 id
+        end
+      end
+    end
+  end
+  hk_fill
+  hk_project 0
+  p = get rm_end 0
+  for i ulong n bound 65
+    put xl_buf add p i get hk_input i
+  end
+  xl_config p
+  hk_report
+  rm_search p
+end
+
+fn hk_admit to void
+  old = get hk_hot 0
+  rm_admit
+  refs = get hk_refs 0
+  n = get xl_slots 0
+  hk_valid le n 8
+  if ne old n
+    hk_store old refs
+    hk_keep get hk_size 0
+    put hk_hot 0 n
+  else
+    if ne refs 0
+      hk_store 32 refs
+    end
+  end
+  if or ne old n ne refs 0
+    hk_valid eq fsync 3 0
+  end
+  for i ulong n bound 8
+    put kl_hits i get hk_heat get hk_ids i
+    put kl_order i i
+  end
+  kl_save
+  hk_report
+  rm_ack
+end
+
+fn hk_session to int
+  put hk_active 0 1
+  put rm_active 0 1
+  put kl_mode 0 1
+  put xl_buf 0 81
+  put hk_max 0 8
+  xl_check eq read 0 rm_cmd 0 1 1
+  sample = eq get rm_cmd 0 66
+  if sample
+    note Linux execprog closes all inherited descriptors above stderr.
+    note Use a read-only, no-follow fixture for paired measurements.
+    hk_valid eq fopen hk_sample 0 len hk_sample 32768 0 3
+    put rm_cmd 0 79
+  end
+  if eq get rm_cmd 0 76
+    hk_import
+  else
+    xl_check eq get rm_cmd 0 79
+    hk_open
+  end
+  hk_clear
+  hk_fill
+  hk_project 0
+  hk_report
+  rm_ack
+  for frame ulong 1048576
+    xl_check eq read 0 rm_cmd 0 1 1
+    cmd = get rm_cmd 0
+    put rm_checked 0 0
+    put rm_dirty 0 0
+    put hk_reads 0 0
+    put hk_evicted 0 0
+    put hk_match 0 0
+    if eq cmd 88
+      ret 0
+    end
+    if eq cmd 70
+      hk_query
+    else
+      if eq cmd 65
+        hk_valid not sample
+        hk_admit
+      else
+        if eq cmd 83
+          n = sub get rm_end 0 1
+          xl_check eq write 1 xl_buf 1 n long n
+        else
+          xl_check eq get rm_ticket 0 2
+          xl_check or eq cmd 80 eq cmd 68
+          xl_predict bi_bit eq cmd 68 16
+        end
+      end
+    end
+  end
+  ret 65
+end
+
 fn main to int
   xl_check eq read 0 xl_buf 0 1 1
+  if eq get xl_buf 0 72
+    ret hk_session
+  end
   if eq get xl_buf 0 82
     ret rm_session
   end

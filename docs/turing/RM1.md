@@ -1,5 +1,7 @@
 # RM1 | A resident KL1 session
 
+For a larger archive with an automatically selected working set, see [HK1](HK1.md).
+
 RM1 adds an interactive mode to the native xlang executable. It keeps
 one verified [KL1](KL1.md) snapshot, the ranked index, dependency masks
 and computed table entries in a process owned by its caller. It has no
