@@ -1,8 +1,22 @@
-# Compile Omega for SM121, native hosts and RV64 with omgc
+# One Omega compiler for native hosts, SM121 and RV64
 
-`omgc` is a standalone OM-2 program. It compiles one [OMGS01](../../docs/spec/OMGS01.md)
-strand from a file or standard input. The default output is raw Blackwell SM121
-machine code. Redirect stdout to a file. Diagnostics go to stderr.
+`omc` and `omgc` are two names for the same executable. The
+[Rung-6 manifest](../../seed/omc/uni/omc-uni.units) assembles the compiler
+once. Both names accept the explicit native, model and RV64 commands below.
+Use `omc` for automatic input detection. Use `omgc` for the existing
+default of raw Blackwell SM121 machine code from a Tile strand.
+
+| Input | Command | Output |
+|---|---|---|
+| Host source | `omc < app.om` | Native program |
+| Host or RV64 source with a target header | `omgc --pack-native app.om` | [OMGS01](../../docs/spec/OMGS01.md) PROGRAM |
+| PROGRAM | `omc < app.omg` or `omgc --native app.omg` | Executable for its declared target |
+| Tile | `omc < kernel.omg` or `omgc --hxp kernel.omg` | HXP record |
+| Tile | `omgc kernel.omg` | Raw SM121 instructions |
+| RV64 source | `omc --target rv64 < service.om` or `omgc --rv64 service.om` | RV64IM ELF |
+
+Redirect stdout to a file. Diagnostics go to stderr. The build leaves
+the installed bootstrap compiler alone.
 
 ## Build and try it
 
@@ -12,13 +26,15 @@ The compiler embeds the SM121 row from [chips.tsv](../../seed/ng/target/chips.ts
 and runs from any directory without a GPU or a separate Tile installation.
 
 ```sh
-make -f gpu/tile/omgc.mk check
+make -f gpu/tile/omgc.mk check-unified check-rv64-front
 build/omgc build/check.omg > kernel.sass
 build/omgc --hxp < build/check.omg.hex > kernel.hxp
 build/omgc --hex build/check.omg > kernel.sass.hex
 ```
 
-The check target creates both example inputs for `omg_nvfp4_gemm_fwd`.
+The unified check runs the Tile checks, recompiles the compiler with itself,
+compares all six Forge test builds against the pinned compiler and runs
+the Forge M1 CPU oracle. It creates both inputs for `omg_nvfp4_gemm_fwd`.
 To build just the compiler, use `make -f gpu/tile/omgc.mk`. To create other
 strands, use [tilec](README.md#build--verify) with
 `pack-omg --op rope_f32 --out rope.omg`. Add `--hex` for a hex strand.
@@ -82,8 +98,12 @@ the installed compiler do not acquire these operations.
 
 ## RV64 programs
 
-These modes read an assembled Omega source file directly, or stdin when
-the filename is omitted. Build with `make -f gpu/tile/omgc.mk`. The
+These modes read assembled source, a binary PROGRAM or its hex encoding
+from a file or stdin. To package a service, prepend `target rv64` and
+`om2`, each on its own line, then use `--pack-native`. Its target
+identifies the processor. The launch environment is chosen at emission.
+The same source and strand give identical output within each mode.
+Build with `make -f gpu/tile/omgc.mk`. The
 [offline Aienux service](../../aienux/gsp/l554/README.md) exercises all
 three formats.
 
@@ -104,7 +124,7 @@ cover fixed `global` arrays of `uchar` and `ulong`, `get`, `put`, byte
 local arrays passed to `view ulong N` or `edit ulong N` parameters.
 Declare storage before use. Names beginning
 with `ogv` belong to the compiler. Source is limited to 1 MiB. There are
-64 descriptors, a 32 KiB aligned arena and 64 private functions including
+64 descriptors, a 32 KiB aligned arena and 128 private functions including
 up to 31 internal helpers. Decoded literals share a 4 KiB limit and
 cannot be written or used as input buffers. The scalar limits of 64 virtual registers and 32 blocks
 per function also apply. The ledger's host build remains the source type

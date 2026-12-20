@@ -7,6 +7,7 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 
 | Model | What it did |
 |---|---|
+| Codex (under Drake Stapleton’s direction) | Unified the Rung-6 omc and omgc builds, shared the Tile recipe and PROGRAM checks, and tested native Forge builds, self-compilation and RV64 limits. |
 | Codex (under Drake Stapleton’s direction) | Bound SI2 admission to a signed page, added omgc AArch64 Linux wxseal and wxcall, and verified permissions and rejection paths in a diskless guest. |
 | Codex (under Drake Stapleton’s direction) | Connected the Aienux channel allocator to the L554 manager, extended omgc with mutable array and text checks, ran the RV64 console and proved the channel key arithmetic in Evidentia. |
 | Codex (under Drake Stapleton’s direction) | Extended omgc for bounded RV64 programs, repaired nested IR calls in its compiler, and ran the L554 manager, queues and Aienux loopback on the Mac and in three offline simulations. |

@@ -15,17 +15,21 @@ endif
 
 LIB := $(T)/sha256_dyn.om seed/ng/target/target_desc.om seed/ng/target/chips_tsv.om \
        seed/ng/target/regalloc.om om/encoder/bw_enc_sm121.om $(T)/ir.om \
-       $(T)/omg_strand.om $(T)/budget.om $(T)/sm121_addresses.om $(T)/emit_sm121.om $(T)/omgc_core.om
+       $(T)/omg_strand.om $(T)/budget.om $(T)/sm121_addresses.om $(T)/emit_sm121.om \
+       $(T)/omgs_recipe.om $(T)/omgc_core.om
 CHIPS := seed/ng/target/chips.tsv
 
-.PHONY: omgc
-omgc: $(OUT_DIR)/omgc
+.PHONY: omgc omc unified
+omgc omc unified: $(OUT_DIR)/omgc $(OUT_DIR)/omc
+
+$(OUT_DIR)/omc: $(OUT_DIR)/omgc
+	ln -f $< $@
 
 CORE := seed/omc/omc.om
 COMPOSE := $(OUT_DIR)/omgc-compose
 DRIVER := $(T)/omgc_host.om
-WX := $(T)/omgc_wx.om
-RV64 := seed/rv64/rv64_lib.om $(T)/omgc_rv64_front.om $(T)/omgc_rv64.om
+UNITS := seed/omc/uni/omc-uni.units
+UNI_PARTS := $(shell grep -E '^[[:alnum:]]' $(UNITS) | cut -d' ' -f2)
 RULES := $(T)/omgc.mk
 
 $(COMPOSE): seed/omc/uni/omc_compose.om $(OMC) $(RULES)
@@ -42,13 +46,8 @@ $(OUT_DIR)/omgboot.om: $(T)/omgboot.om $(CORE) $(DRIVER) $(COMPOSE) $(RULES)
 	$(COMPOSE) --manifest $@.units --out $@.tmp
 	mv $@.tmp $@
 
-$(OUT_DIR)/omgc.om: $(T)/omgc.om $(CORE) $(DRIVER) $(WX) $(RV64) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $(LIB) $(CHIPS) $(COMPOSE) $(RULES)
-	@row=$$(grep '^sm121[[:space:]]' $(CHIPS)) && printf 'text og_chip "%s"\n' "$$row" > $@.chip
-	printf 'omgc-core %s\n' $(CORE) > $@.units
-	printf 'raw %s\n' $@.chip >> $@.units
-	printf 'tile-unit %s\n' $(LIB) >> $@.units
-	printf 'raw %s\n' $(DRIVER) $(WX) $(RV64) $(T)/omgc_native.om $(T)/model/inventory.om $(T)/model/compiler.om $< >> $@.units
-	$(COMPOSE) --manifest $@.units --out $@.tmp
+$(OUT_DIR)/omgc.om: $(UNITS) $(UNI_PARTS) $(COMPOSE) $(RULES)
+	$(COMPOSE) --manifest $(UNITS) --out $@.tmp
 	mv $@.tmp $@
 
 $(OUT_DIR)/omgc_gate.om: $(T)/omgc_gate.om $(LIB) $(CHIPS) $(RULES) si/directives/om2.om
@@ -114,6 +113,42 @@ bootstrap: check $(D)/omgc-rebuilt
 	printf 'om2\nfn square x ulong to ulong\nret mul x x\nend\n' > $(D)/bare.om
 	@rc=0; $(D)/omgboot < $(D)/bare.om > $(D)/bare.raw || rc=$$?; test $$rc = 61 && test ! -s $(D)/bare.raw
 	@echo 'PASS omgc -> omgboot -> omgc, omgboot self-build, GPU output and rejection controls'
+
+.PHONY: check-unified
+# Compile all six local Forge inputs. Execute only the CPU M1 oracle.
+check-unified: bootstrap $(D)/omc
+	cmp $(D)/omc $(D)/omgc
+	$(ISOLATED) $(D)/omc < $(D)/omgc.host.om > $(D)/self.raw
+	cmp $(D)/self.raw $(D)/omgc.raw
+	$(ISOLATED) $(D)/omc < $(D)/omgboot.omg > $(D)/auto.raw
+	cmp $(D)/auto.raw $(D)/omgboot.raw
+	$(ISOLATED) $(D)/omc < $(D)/check.omg > $(D)/auto.hxp
+	cmp $(D)/auto.hxp $(D)/check.hxp
+	$(D)/omgc_gate --emit noncanonical > $(D)/other-graph.omg
+	@set -e; for c in omc omgc; do \
+	  for input in other-graph tampered; do \
+	    rc=0; $(ISOLATED) $(D)/$$c < $(D)/$$input.omg > $(D)/refused.raw || rc=$$?; \
+	    test $$rc = 61 && test ! -s $(D)/refused.raw || exit 1; \
+	  done; \
+	done
+	@rc=0; $(ISOLATED) $(D)/omc --target rv64 < $(D)/omgboot.omg > $(D)/wrong-arch.raw || rc=$$?; test $$rc = 61 && test ! -s $(D)/wrong-arch.raw
+	@rc=0; $(ISOLATED) $(D)/omgc --rv64 $(D)/omgboot.omg > $(D)/wrong-arch.raw || rc=$$?; test $$rc = 61 && test ! -s $(D)/wrong-arch.raw
+	@rc=0; $(D)/omgc_gate --emit typo > $(D)/wrong.raw || rc=$$?; test $$rc = 2 && test ! -s $(D)/wrong.raw
+	@mkdir -p $(D)/forge
+	@set -e; for unit in forge_m1_oracle forge_m2_test forge_m3_test forge_m4_test forge_m5_test forge_m6_test; do \
+	  f=$(D)/forge/$$unit; parts=$$(grep "^$$unit " train/units.tsv | cut -d' ' -f2-); test -n "$$parts"; \
+	  { $(HOST_HEADER); for p in $$parts; do cat "$$p"; printf '\n'; done; } > $$f.om; \
+	  $(OMC) < $$f.om > $$f.ref; \
+	  $(ISOLATED) $(D)/omc < $$f.om > $$f.direct; \
+	  $(ISOLATED) $(D)/omgc --pack-native $$f.om > $$f.omg; \
+	  $(ISOLATED) $(D)/omgc --native $$f.omg > $$f.packed; \
+	  cmp $$f.ref $$f.direct; cmp $$f.ref $$f.packed; \
+	done
+	cp $(D)/forge/forge_m1_oracle.packed $(D)/forge/oracle
+	chmod 755 $(D)/forge/oracle
+	$(SIGN) $(D)/forge/oracle
+	$(ISOLATED) $(D)/forge/oracle
+	@echo 'PASS single compiler, self-build, Tile and native controls, six Forge builds and CPU oracle'
 
 .PHONY: check
 check: omgc $(OUT_DIR)/omgc_gate
@@ -255,18 +290,51 @@ $(L5)/%.host: $(L5)/%.om $(OMC)
 	chmod 755 $@.tmp
 	mv $@.tmp $@
 
-$(L5)/%.elf: $(L5)/%.om $(D)/omgc
-	$(ISOLATED) $(D)/omgc --rv64 $< > $@.tmp
-	$(ISOLATED) $(D)/omgc --rv64 < $< > $@.again
+.PRECIOUS: $(L5)/%.omg
+$(L5)/%.omg: $(L5)/%.om $(D)/omgc
+	{ printf 'target rv64\nom2\n'; cat $<; } > $@.source
+	$(ISOLATED) $(D)/omgc --pack-native $@.source > $@.tmp
+	mv $@.tmp $@
+
+$(L5)/%.elf: $(L5)/%.omg $(L5)/%.om $(D)/omc
+	$(ISOLATED) $(D)/omgc --native $< > $@.tmp
+	$(ISOLATED) $(D)/omc --target rv64 < $(L5)/$*.om > $@.again
 	cmp $@.tmp $@.again
 	mv $@.tmp $@
 
-$(L5)/%.virt: $(L5)/%.om $(D)/omgc
+$(L5)/%.virt: $(L5)/%.omg $(D)/omgc
 	$(ISOLATED) $(D)/omgc --rv64-virt $< > $@.tmp
 	mv $@.tmp $@
 
 .PHONY: check-l554 check-l554-virt check-l554-rtl
-check-l554: $(L5)/sim.host $(L5)/trace.host $(L5)/loopback.host $(foreach u,$(L5_UNITS),$(L5)/$(u).elf $(L5)/$(u).host)
+.PHONY: check-rv64-front
+check-rv64-front: $(L5)/sim.host $(D)/omc $(D)/omgc_gate $(L5)/manager.elf
+	$(D)/omgc_gate --rv64-limit > $(L5)/limit.om
+	$(D)/omgc --rv64 $(L5)/limit.om > $(L5)/limit.elf
+	@rc=0; $(L5)/sim.host $(L5)/limit.elf --replay </dev/null || rc=$$?; test $$rc = 7
+	{ printf 'global cell ulong 1\n'; head -n 381 $(L5)/limit.om; printf 'fn main to int\nput cell 0 7\nret 0\nend\n'; } > $(L5)/over.om
+	@rc=0; $(D)/omgc --rv64 $(L5)/over.om > $(L5)/over.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/over.out
+	{ printf 'ir\n'; head -n 96 $(L5)/limit.om; } | $(D)/omc > $(L5)/max.ir
+	$(D)/omc --target rv64 < $(L5)/max.ir > $(L5)/max.elf
+	@rc=0; { printf 'ir\n'; head -n 99 $(L5)/limit.om; } | $(D)/omc > $(L5)/over.out || rc=$$?; test $$rc = 14 && test ! -s $(L5)/over.out
+	cp $(L5)/max.ir $(L5)/over.ir
+	@printf '\041' | dd of=$(L5)/over.ir bs=1 seek=8 conv=notrunc 2>/dev/null
+	@rc=0; $(D)/omc --target rv64 < $(L5)/over.ir > $(L5)/over.out || rc=$$?; test $$rc = 23 && test ! -s $(L5)/over.out
+	{ printf 'target rv64\nom2\n'; cat $(L5)/manager.om; } | $(D)/omgc --pack-native --hex > $(L5)/manager.omg.hex
+	$(D)/omc --target rv64 --out $(L5)/manager.file < $(L5)/manager.omg > $(L5)/redirected
+	test ! -s $(L5)/redirected
+	cmp $(L5)/manager.elf $(L5)/manager.file
+	@set -e; for mode in rv64 rv64-virt rv64-rtl; do \
+	  $(D)/omgc --$$mode $(L5)/manager.om > $(L5)/$$mode.raw; \
+	  $(D)/omgc --$$mode $(L5)/manager.omg > $(L5)/$$mode.bin; \
+	  $(D)/omgc --$$mode $(L5)/manager.omg.hex > $(L5)/$$mode.hex; \
+	  cmp $(L5)/$$mode.raw $(L5)/$$mode.bin; cmp $(L5)/$$mode.raw $(L5)/$$mode.hex; \
+	done
+	cmp $(L5)/rv64.raw $(L5)/manager.elf
+	@rc=0; $(D)/omc --target x86linux < $(L5)/manager.omg > $(L5)/over.out || rc=$$?; test $$rc = 61 && test ! -s $(L5)/over.out
+	@echo 'PASS RV64 inputs, private 128 functions, public OSC1IR 32 functions'
+
+check-l554: check-rv64-front $(L5)/sim.host $(L5)/trace.host $(L5)/loopback.host $(foreach u,$(L5_UNITS),$(L5)/$(u).elf $(L5)/$(u).host)
 	$(OMC) --target rv64 < $(L5)/scalar.om > $(L5)/scalar.stock
 	cmp $(L5)/scalar.stock $(L5)/scalar.elf
 	$(L5)/scalar.host
@@ -365,13 +433,14 @@ $(L5)/rtl-sim: $(L5_RTL) $(RULES)
 	  -Mdir $(abspath $(L5))/rtl-obj $(L5_RTL) --top-module tb_rv64_om_core -o $(abspath $@)
 
 check-l554-rtl: check-l554 $(L5)/rtl-sim
-	@set -e; for u in scalar manager mutant; do \
-	  $(D)/omgc --rv64-rtl $(L5)/$$u.om > $(L5)/$$u.hex; \
+	$(D)/omgc --rv64-rtl $(L5)/mutant.om > $(L5)/mutant.hex
+	@set -e; for u in scalar manager; do \
+	  $(D)/omgc --rv64-rtl $(L5)/$$u.omg > $(L5)/$$u.hex; \
 	done
 	@set -e; for u in ranges replay queue wire console; do \
-	  $(D)/omgc --rv64-rtl $(L5)/$$u.om $(L5)/$$u.bin > $(L5)/$$u.hex; \
+	  $(D)/omgc --rv64-rtl $(L5)/$$u.omg $(L5)/$$u.bin > $(L5)/$$u.hex; \
 	done
-	$(D)/omgc --rv64-rtl $(L5)/wire.om $(L5)/twice.bin > $(L5)/twice.hex
+	$(D)/omgc --rv64-rtl $(L5)/wire.omg $(L5)/twice.bin > $(L5)/twice.hex
 	@set -e; for u in scalar manager ranges replay queue wire console twice mutant; do \
 	  expected=0; if test $$u = mutant; then expected=11; fi; if test $$u = twice; then expected=5; fi; \
 	  timeout 90 $(L5)/rtl-sim +PROG=$(L5)/$$u.hex +STDOUT=$(L5)/$$u.rtl +META=$(L5)/$$u.meta +MAX_CYCLES=100000000; \
