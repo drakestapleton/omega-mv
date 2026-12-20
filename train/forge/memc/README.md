@@ -105,7 +105,9 @@ The 15 Omega files here came from the Spark Forge workspace on
 2026-12-20, based on `80b2ef78a4961c125b8dca5b50860e9571fdde43`.
 The files were uncommitted when imported. Their sorted sha256sum
 manifest, using repository-relative paths, has SHA-256
-`9df5a6028ea790295c2ee66a3323bcfb69354a8182caadb9b97c56379cda366c`.
+`c4c6bbd05c11ec90f3b595c149b71d2c596714831264b8d62dc3980fdcd59f8f`.
+This snapshot includes the shared `omemcMixTerm` emitter. The batch
+runtime is separate and is not linked into the compiler.
 The Rung-6 manifest includes the eleven library files. The remaining
 four supply the standalone driver, example data, exhaustive test and
 checkpoint frontend.
