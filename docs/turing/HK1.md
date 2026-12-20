@@ -1,5 +1,7 @@
 # HK1 | Hierarchical Turing memory
 
+See [MP1](MP1.md) for per-workload policy learning and proposal reuse.
+
 The native xlang learner has an optional archive mode. The same executable
 still accepts [RM1](RM1.md), [KL1](KL1.md) and XL1. The archive belongs
 to a single caller. There is no background process, model or network call.

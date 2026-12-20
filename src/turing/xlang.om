@@ -1,5 +1,5 @@
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-note XL1 synthesis. Only H mode accesses a caller-owned archive descriptor.
+note XL1 synthesis. H, M and N support a caller-owned archive.
 note F selects, B uses the original full search. Both emit frozen proposals.
 note A + proposal + held-out table -> extended library
 note P or D + library -> 0..15 or 16..31 predictions for last task
@@ -1267,6 +1267,10 @@ fn kl_emit code ulong direct ulong to void
   tv_b 32
   tv_txt kl_size
   tv_u64 get xl_slots 0
+  if ne get mp_on 0 0
+    tv_txt mp_scanned
+    tv_u64 get mp_full 0
+  end
   tv_txt kl_vis
   tv_u64 get kl_open 0
   tv_txt kl_hit
@@ -1414,12 +1418,13 @@ fn kl_add_op op ulong to void
   end
 end
 
+global mp_full ulong 1
+text mp_scanned " joins="
 fn kl_join l ulong r ulong op ulong to void
-  kl_tick
   for j ulong get xl_train 0 bound 64
     a = ulong get xl_values add mul l 64 j
     b = ulong get xl_values add mul r 64 j
-    if ne xl_op op a b kl_byte add get xl_start 0 j
+    if ne add 32 xl_op op a b ulong get xl_buf add get xl_start 0 j
       ret
     end
   end
@@ -1432,22 +1437,53 @@ note Each expansion visits only combinations introduced by the new
 note operator. Short combinations precede feature pairs in each group.
 fn kl_combos prev_n ulong op_count ulong leaves ulong to void
   n = get kl_rows 0
+  ar = get xl_arity 0
+  probe = ulong 6
+  if eq ar 3
+    probe = 27
+  end
+  target = kl_byte add get xl_start 0 probe
   for k ulong op_count bound 35
     op = get kl_ops k
+    commutes = or eq op 4 eq op 6
     for l ulong n bound 318
-      for r ulong n bound 318
-        old = and lt l prev_n lt r prev_n
-        skip_old = and old lt add k 1 op_count
-        ar = get xl_arity 0
-        raw = add bi_bit lt l ar 1 bi_bit lt r ar 1
-        if and eq raw leaves not skip_old
-          skip = and gt l r or eq op 4 eq op 6
-          if not skip
-            kl_join l r op
-            if ne get kl_found 0 0
-              ret
-            end
-          end
+      first = ar
+      stop = n
+      if lt l ar
+        if eq leaves 0
+          continue
+        end
+      else
+        if ne leaves 0
+          first = 0
+          stop = ar
+        end
+      end
+      if and lt l prev_n lt add k 1 op_count
+        if lt first prev_n
+          first = prev_n
+        end
+      end
+      if and commutes lt first l
+        first = l
+      end
+      if ge first stop
+        continue
+      end
+      a = ulong get xl_values add mul l 64 probe
+      for j ulong sub stop first bound 318
+        r = add first j
+        note Screen one unequal-input row before invoking a full join.
+        note Preserve the exact 65536 candidate budget and traversal.
+        kl_tick
+        b = ulong get xl_values add mul r 64 probe
+        if ne xl_op op a b target
+          continue
+        end
+        put mp_full 0 add get mp_full 0 1
+        kl_join l r op
+        if ne get kl_found 0 0
+          ret
         end
       end
     end
@@ -1590,6 +1626,7 @@ fn kl_search pos ulong to void
 end
 
 fn kl_begin_fit to void
+  put mp_full 0 0
   put kl_rows 0 0
   put kl_count 0 0
   put kl_open 0 0
@@ -2031,6 +2068,182 @@ end
 
 note A checked use raises frequency and breaks retention ties by recency.
 note Halve all counters together before saturation, as in KL1.
+note MP1. Each workload keeps two shadow dictionaries of IDs only.
+note Code the next confirmed ID before learning it. One flag and either
+note a 3-bit slot or an 8-bit archive index. No future outcomes in rank.
+global mp_on ulong 1
+global mp_group ulong 1
+global mp_lane ulong 1
+global mp_seen ulong 9
+global mp_count ulong 2313
+global mp_stamp ulong 2313
+global mp_roots ulong 144
+global mp_used ulong 18
+global mp_list ulong 9
+global mp_member uchar 4626
+global mp_wins ulong 18
+global mp_choice ulong 9
+global mp_nominee ulong 9
+text mp_using " using="
+text mp_laneinfo " lane="
+text mp_msg "policy_lane="
+text mp_num " samples="
+text mp_phase " discovery="
+text mp_freq " frequency_hits="
+text mp_rec " recency_hits="
+text mp_candidate " candidate="
+text mp_pick " selected="
+text mp_g " T_ideal_micro="
+text mp_unit " microT_per_use="
+text mp_n " n=16"
+
+fn mp_better lane ulong a ulong b ulong recent bool to bool
+  i = add mul lane 257 a
+  j = add mul lane 257 b
+  if not recent
+    if ne get mp_count i get mp_count j
+      ret gt get mp_count i get mp_count j
+    end
+  end
+  ret gt get mp_stamp i get mp_stamp j
+end
+
+note A miss may install only the new request and its required parents.
+note There is no prefetch from an evicted root's accumulated count.
+fn mp_refresh lane ulong id ulong recent ulong to void
+  bank = add mul lane 2 recent
+  base = mul bank 8
+  n = ulong 1
+  put mp_list 0 id
+  for i ulong get mp_used bank bound 8
+    old = get mp_roots add base i
+    if ne old id
+      k = n
+      for j ulong n bound 8
+        other = get mp_list sub k 1
+        if not mp_better lane old other ne recent 0
+          break
+        end
+        put mp_list k other
+        k = sub k 1
+      end
+      put mp_list k old
+      n = add n 1
+    end
+  end
+  hk_clear
+  put mp_used bank 0
+  for i ulong n bound 9
+    root = get mp_list i
+    if hk_take root
+      k = get mp_used bank
+      hk_valid lt k 8
+      put mp_roots add base k root
+      put mp_used bank add k 1
+    end
+  end
+  for i ulong get hk_size 0 bound 256
+    j = add i 1
+    put mp_member add mul bank 257 j get hk_want j
+  end
+end
+
+fn mp_decide lane ulong seen ulong to void
+  left = mul lane 2
+  right = add left 1
+  f = get mp_wins left
+  r = get mp_wins right
+  current = get mp_choice lane
+  discovery = eq rem seen 32 16
+  gain = long 0
+  if discovery
+    pick = current
+    if gt r f
+      pick = 1
+    end
+    if gt f r
+      pick = 0
+    end
+    put mp_nominee lane pick
+  else
+    alt = get mp_nominee lane
+    a = get mp_wins add left current
+    b = get mp_wins add left alt
+    note 16 nine-bit misses cost 144 bits. Each hit saves five bits.
+    note The challenger must also pay one bit to identify its policy.
+    hk_valid eq ty_dl sub 144 mul 5 a 0 TY_OK
+    base = get g_ty_ret_i 0
+    charge = bi_bit ne current alt 1
+    hk_valid eq ty_dl add charge sub 144 mul 5 b 0 TY_OK
+    hk_valid eq ty_gain base get g_ty_ret_i 0 TY_OK
+    gain = get g_ty_ret_i 0
+    if gt gain 0
+      put mp_choice lane alt
+    end
+  end
+  put mp_wins left 0
+  put mp_wins right 0
+  tv_clr
+  tv_txt mp_msg
+  tv_u64 lane
+  tv_txt mp_num
+  tv_u64 seen
+  tv_txt mp_phase
+  tv_u64 bi_bit discovery 1
+  tv_txt mp_freq
+  tv_u64 f
+  tv_txt mp_rec
+  tv_u64 r
+  tv_txt mp_candidate
+  tv_u64 get mp_nominee lane
+  tv_txt mp_pick
+  tv_u64 get mp_choice lane
+  if not discovery
+    tv_txt mp_n
+    tv_txt mp_g
+    tv_i64 gain
+    tv_txt mp_unit
+    tv_i64 div gain long 16
+  end
+  xl_log
+end
+
+fn mp_observe lane ulong id ulong to void
+  seen = add get mp_seen lane 1
+  put mp_seen lane seen
+  for side ulong 2
+    k = add mul lane 2 side
+    if ne get mp_member add mul k 257 id 0
+      put mp_wins k add get mp_wins k 1
+    end
+  end
+  if eq rem seen 16 0
+    mp_decide lane seen
+  end
+  p = add mul lane 257 id
+  if eq get mp_count p 63
+    for i ulong get hk_size 0 bound 256
+      j = add add mul lane 257 i 1
+      put mp_count j div get mp_count j 2
+    end
+  end
+  put mp_count p add get mp_count p 1
+  put mp_stamp p seen
+  old = get hk_max 0
+  put hk_max 0 8
+  mp_refresh lane id 0
+  mp_refresh lane id 1
+  put hk_max 0 old
+end
+
+fn mp_fill to void
+  lane = get mp_lane 0
+  bank = add mul lane 2 get mp_choice lane
+  for i ulong get mp_used bank bound 8
+    accepted = hk_take get mp_roots add mul bank 8 i
+  end
+end
+
 fn hk_touch to void
   n = ulong get hk_page 181
   hk_valid le n 7
@@ -2044,12 +2257,23 @@ fn hk_touch to void
       age = true
     end
   end
+  lane = ulong get hk_page 182
+  if ne lane 0
+    hk_valid and le lane 8 eq n 1
+    hk_valid eq get hk_page 3 85
+    if ne get mp_on 0 0
+      mp_observe lane prev
+      note Keep lane feedback out of the shared fallback ranking.
+      ret
+    end
+  end
   if age
     for i ulong get hk_size 0 bound 256
       p = add i 1
       put hk_heat p div get hk_heat p 2
     end
   end
+  put mp_sorted 0 0
   put hk_clock 0 add get hk_clock 0 1
   for i ulong n bound 7
     id = hk_get add 167 mul 2 i
@@ -2096,6 +2320,9 @@ fn hk_store slot ulong refs ulong to void
     end
   end
   put hk_page 181 uchar n
+  if and eq slot 32 eq n 1
+    put hk_page 182 uchar get mp_lane 0
+  end
   hk_append
   hk_touch
   if ne slot 32
@@ -2481,12 +2708,156 @@ fn hk_report to void
   tv_u64 get hk_evicted 0
   tv_txt hk_hit
   tv_u64 get hk_match 0
+  if ne get mp_on 0 0
+    tv_txt mp_laneinfo
+    tv_u64 get mp_lane 0
+    tv_txt mp_using
+    tv_u64 get mp_choice get mp_lane 0
+  end
   tv_txt hk_slots
   for i ulong get hk_hot 0 bound 8
     tv_u64 get hk_ids i
     tv_b 32
   end
   xl_log
+end
+
+note Cache only proposals, never admission. A matching entry requires
+note an identical panel, lane and ordered dictionary. Any A clears all
+note proposals because it can change preferences even without a new rule.
+global mp_key uchar 1040
+global mp_slots ulong 128
+global mp_ans uchar 240
+global mp_len ulong 16
+global mp_width ulong 16
+global mp_groupkey ulong 16
+global mp_matches ulong 16
+global mp_turn ulong 1
+text mp_reused "searched=0 memo=1"
+
+fn mp_lookup n ulong to bool
+  if ne get mp_on 0 1
+    ret false
+  end
+  active = get hk_hot 0
+  for k ulong 16
+    if ne get mp_len k n
+      continue
+    end
+    if ne get mp_groupkey k get mp_lane 0
+      continue
+    end
+    if ne get mp_width k active
+      continue
+    end
+    same = true
+    for j ulong n bound 65
+      if ne get mp_key add mul k 65 j get hk_input j
+        same = false
+        break
+      end
+    end
+    if not same
+      continue
+    end
+    for j ulong active bound 8
+      if ne get mp_slots add mul k 8 j get hk_ids j
+        same = false
+        break
+      end
+    end
+    if same
+      for j ulong 15
+        put kl_answer j get mp_ans add mul k 15 j
+      end
+      put hk_match 0 get mp_matches k
+      ret true
+    end
+  end
+  ret false
+end
+
+fn mp_keep n ulong to void
+  if ne get mp_on 0 1
+    ret
+  end
+  k = get mp_turn 0
+  put mp_turn 0 rem add k 1 16
+  put mp_len k n
+  put mp_width k get hk_hot 0
+  put mp_groupkey k get mp_lane 0
+  put mp_matches k get hk_match 0
+  for j ulong n bound 65
+    put mp_key add mul k 65 j get hk_input j
+  end
+  for j ulong get hk_hot 0 bound 8
+    put mp_slots add mul k 8 j get hk_ids j
+  end
+  for j ulong 15
+    put mp_ans add mul k 15 j get kl_answer j
+  end
+end
+
+note Rank the archive once per preference change. Within equal rank,
+note prefer a resident page, then the lower ID, as in hk_fill.
+global mp_rank ulong 256
+global mp_sorted ulong 1
+fn mp_ranked to void
+  if ge get hk_n 0 get hk_max 0
+    ret
+  end
+  n = get hk_size 0
+  if eq get mp_sorted 0 0
+    for j ulong n bound 256
+      id = add j 1
+      pos = j
+      for i ulong j bound 256
+        prev = get mp_rank sub pos 1
+        if gt get hk_heat prev get hk_heat id
+          break
+        end
+        if eq get hk_heat prev get hk_heat id
+          if ge get hk_age prev get hk_age id
+            break
+          end
+        end
+        put mp_rank pos prev
+        pos = sub pos 1
+      end
+      put mp_rank pos id
+    end
+    put mp_sorted 0 1
+  end
+  a = ulong 0
+  while lt a n bound 256
+    if ge get hk_n 0 get hk_max 0
+      ret
+    end
+    key = get mp_rank a
+    b = add a 1
+    while lt b n bound 256
+      id = get mp_rank b
+      if ne get hk_heat id get hk_heat key
+        break
+      end
+      if ne get hk_age id get hk_age key
+        break
+      end
+      b = add b 1
+    end
+    for pass ulong 2
+      for j ulong sub b a bound 256
+        id = get mp_rank add a j
+        if eq bi_bit eq get hk_where id 0 1 pass
+          accepted = hk_take id
+          if ge get hk_n 0 get hk_max 0
+            ret
+          end
+        end
+      end
+    end
+    a = b
+  end
 end
 
 fn hk_query to void
@@ -2502,6 +2873,31 @@ fn hk_query to void
   end
   hk_clear
   put hk_max 0 8
+  if ne get mp_on 0 0
+    lane = get mp_group 0
+    if eq lane 0
+      lane = sub get xl_arity 0 1
+    end
+    put mp_lane 0 lane
+  end
+  if mp_lookup n
+    p = get rm_end 0
+    for j ulong n bound 65
+      put xl_buf add p j get hk_input j
+    end
+    xl_config p
+    for j ulong 15
+      put xl_buf add add p n j get kl_answer j
+    end
+    put rm_ticket 0 1
+    hk_report
+    tv_clr
+    tv_txt mp_reused
+    xl_log
+    rm_status
+    xl_check eq write 1 kl_answer 0 15 15
+    ret
+  end
   if eq n 17
     id = hk_find 0
     if ne id 0
@@ -2530,7 +2926,12 @@ fn hk_query to void
       end
     end
   end
-  hk_fill
+  mp_fill
+  if eq get mp_on 0 0
+    hk_fill
+  else
+    mp_ranked
+  end
   hk_project 0
   p = get rm_end 0
   for i ulong n bound 65
@@ -2539,9 +2940,13 @@ fn hk_query to void
   xl_config p
   hk_report
   rm_search p
+  mp_keep n
 end
 
 fn hk_admit to void
+  for j ulong 16
+    put mp_len j 0
+  end
   old = get hk_hot 0
   rm_admit
   refs = get hk_refs 0
@@ -2604,6 +3009,16 @@ fn hk_session to int
     if eq cmd 88
       ret 0
     end
+    if eq cmd 87
+      hk_valid ne get mp_on 0 0
+      xl_check eq read 0 rm_cmd 0 1 1
+      b = ulong get rm_cmd 0
+      xl_check and ge b 48 le b 56
+      put mp_group 0 sub b 48
+      put rm_ticket 0 0
+      xl_check eq write 1 rm_cmd 0 1 1
+      continue
+    end
     if eq cmd 70
       hk_query
     else
@@ -2627,6 +3042,15 @@ end
 
 fn main to int
   xl_check eq read 0 xl_buf 0 1 1
+  if eq get xl_buf 0 78
+    note Uncached control for the identical policy and candidate search.
+    put mp_on 0 2
+    ret hk_session
+  end
+  if eq get xl_buf 0 77
+    put mp_on 0 1
+    ret hk_session
+  end
   if eq get xl_buf 0 72
     ret hk_session
   end

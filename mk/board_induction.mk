@@ -595,3 +595,147 @@ time-hierarchy:
 	timeout 12 ./resident_bench hot archive <switch.q >switch.times; \
 	echo switch; tail -1 switch.times; \
 	echo HIERARCHY_TIMING_PASS;
+
+# MP1 automatically learns from accepted single-reference reuse events.
+.PHONY: test-memory-policy compare-memory-policy time-memory-policy
+test-memory-policy: test-hierarchy
+	@set -eu; cd $(BI_OUT); \
+	for mode in M N; do \
+	 { printf "%sO" "$$mode"; for repeat in 1 2; do for t in T C L A G Y V; do printf F; cat "target$$t.F"; done; done; printf X; }|./xlang 3<learn.hk >"seven$$mode" 2>"seven$$mode.log"; \
+	 { printf O; cat answers answers; }|cmp - "seven$$mode"; \
+	done; \
+	test "$$(grep -c 'memo=1' sevenM.log)" = 7; \
+	test "$$(grep -c 'memo=1' sevenN.log)" = 0; \
+	echo SEVEN_OK;
+	@set -eu; cd $(BI_OUT); \
+	warm="061 200 201 202 203 204 061 200 201 202 203 204 061 200 201 202"; \
+	shifted="205 206 207 210 211 212 205 206 207 210 211 212 205 206 207 210"; \
+	scan="061 200 201 202 203 204 205 206 207 210 211 212 061 200 201 202"; \
+	for series in warm shifted scan; do \
+	 case "$$series" in \
+	 warm) items=$$warm ;; \
+	 shifted) items=$$shifted ;; \
+	 scan) items=$$scan ;; \
+	 esac; \
+	 for id in $$items; do printf F; cat "h$$id.F"; printf A; cat "h$$id.H"; done >"$$series.block"; \
+	done; \
+	cat warm.block warm.block warm.block warm.block warm.block warm.block >prelude; \
+	cat shifted.block shifted.block >recent; \
+	cat scan.block scan.block scan.block scan.block >pressure; \
+	cat prelude recent >first; \
+	cat first pressure >all.frames; \
+	cp learn.hk learned.hk; \
+	{ printf MO; cat first; printf X; } |./xlang 3<>learned.hk >first.out 2>first.log; \
+	grep '^policy_lane=1 samples=128 .*selected=1 .*T_ideal_micro=79000000 ' first.log; \
+	cp learned.hk reversed.hk; \
+	{ printf MO; cat pressure; printf X; } |./xlang 3<>reversed.hk >returned.out 2>returned.log; \
+	grep '^policy_lane=1 samples=160 .*selected=0 .*T_ideal_micro=29000000 ' returned.log; \
+	cp learn.hk together.hk; \
+	{ printf MO; cat all.frames; printf X; } |./xlang 3<>together.hk >combined.out 2>combined.log; \
+	cmp reversed.hk together.hk; \
+	grep '^policy_lane=' returned.log >resumed.decisions; \
+	grep '^policy_lane=' combined.log |cmp - resumed.decisions; \
+	cp learn.hk fooled.hk; \
+	{ printf MO; cat warm.block warm.block shifted.block warm.block; printf X; } |./xlang 3<>fooled.hk >fooled.out 2>fooled.log; \
+	grep '^policy_lane=1 samples=64 .*candidate=1 selected=0 .*T_ideal_micro=-31000000 ' fooled.log; \
+	echo DECISIONS_PASS;
+	@set -eu; cd $(BI_OUT); \
+	cp learned.hk trial.hk; \
+	{ printf MOW3; cat warm.block warm.block shifted.block warm.block; printf W1F; cat h205.F; printf W3F; cat h205.F; printf X; }|./xlang 3<>trial.hk >lanes.out 2>lanes.log; \
+	grep -q 'lane=1 using=1 ' lanes.log; \
+	grep -q 'lane=3 using=0 ' lanes.log; \
+	grep -q 'policy_lane=3 samples=64 .*candidate=1 selected=0' lanes.log; \
+	{ printf MO; for t in T C L A G Y V; do printf F; cat "target$$t.F"; done; printf X; } |./xlang 3<learned.hk >protected.out 2>protected.log; \
+	{ printf O; cat answers; } |cmp - protected.out; \
+	test "$$(grep -c 'lane=2 using=0 ' protected.log)" = 7; \
+	for t in T C L A G Y V; do \
+	 cp learned.hk panel.hk; \
+	 { printf MOF; cat "target$$t.F"; printf F; cat "target$$t.F"; printf A; cat "target$$t.H"; printf PDX; }|./xlang 3<>panel.hk >panel.out 2>panel.log; \
+	 grep -q 'memo=1' panel.log; \
+	 tail -c 8192 panel.out >panel.pd; \
+	 cat "target$$t.P" "target$$t.D"|cmp - panel.pd; \
+	done; \
+	cp learned.hk guard.hk; \
+	rc=0; { printf MOF; cat h205.F; printf F; cat h205.F; printf A; cat h206.H; printf X; }|./xlang 3<>guard.hk >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 67; grep -q 'memo=1' reject; cmp guard.hk learned.hk; \
+	rc=0; { printf MOF; cat h205.F; printf W3A; cat h205.H; printf X; }|./xlang 3<>guard.hk >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 65; cmp guard.hk learned.hk; \
+	rc=0; printf MOW9X|./xlang 3<guard.hk >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 65; \
+	printf Z |dd of=guard.hk bs=1 seek=12982 conv=notrunc 2>/dev/null; \
+	rc=0; printf MOX|./xlang 3<guard.hk >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 69; test ! -s deny; \
+	echo ISOLATION_PASS;
+
+# Supply the unmodified HK1 executable from 7c1aa0d2 as BI_OUT/prior.
+compare-memory-policy: test-memory-policy
+	@set -eu; cd $(BI_OUT); \
+	rc=0; { printf RL; cat capacity.kl; printf F; cat h061.F; printf A; cat h061.H; printf X; }|./prior >limit.out 2>limit.log ||rc=$$?; \
+	test "$$rc" = 68; echo "prior rule 33 rejected $$rc"; \
+	for lib in state capacity; do \
+	 : >"$$lib.hk"; \
+	 { printf HL; cat "$$lib.kl"; printf X; }|./xlang 3<>"$$lib.hk" >ok 2>"$$lib.load"; \
+	 { printf Q; cat "$$lib.kl"; for t in T C L A G Y V; do cat "target$$t.F"; done; } >"$$lib.q"; \
+	 ./prior <"$$lib.q" >response 2>reference.log; \
+	 cmp response answers; \
+	done; \
+	{ printf Q; cat capacity.kl h061.F targetT.F; } >switch.q; \
+	./prior <switch.q >switch.answer 2>switch.base; \
+	{ printf HOF; cat h061.F; printf F; cat targetT.F; printf X; }|./xlang 3<learn.hk >switch.out 2>switch.log; \
+	{ printf O; cat switch.answer; }|cmp - switch.out; \
+	test "$$(grep -c 'reads=1 evicted=1 ' switch.log)" = 2; \
+	cp learn.hk benchmark.hk; \
+	cp answers expected; \
+	printf Z|dd of=expected bs=1 seek=3 conv=notrunc 2>/dev/null; \
+	rc=0; timeout 12 ./resident_bench hot archive <state.q >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 65; test ! -s deny; \
+	echo HIERARCHY_COMPARE_PASS;
+	@set -eu; cd $(BI_OUT); \
+	cp learn.hk original.hk; \
+	{ printf HO; cat first; printf X; }|./prior 3<>original.hk >original.out 2>original.log; \
+	cmp original.out first.out; \
+	printf Q >move.q; \
+	cat state.kl >>move.q; \
+	for id in 205 206 207 210 211 212 211 210 207 206 205 212; do cat "h$$id.F"; done >>move.q; \
+	for pair in prior:H xlang:M xlang:N; do \
+	 bin=$${pair%:*}; mode=$${pair#*:}; \
+	 { printf "%sO" "$$mode"; for id in 205 206 207 210 211 212 211 210 207 206 205 212; do printf F; cat "h$$id.F"; done; printf X; }|./"$$bin" 3<learned.hk >"move$$mode.out" 2>"move$$mode.log"; \
+	done; \
+	cmp moveH.out moveM.out; \
+	cmp moveH.out moveN.out; \
+	tail -c 180 moveH.out >move.answer; \
+	test "$$(grep -c '^archive=48 live=8 reads=1 evicted=1 ' moveH.log)" = 12; \
+	test "$$(grep -c '^archive=48 live=8 reads=6 evicted=6 ' moveM.log)" = 1; \
+	test "$$(grep -c '^archive=48 live=8 reads=0 evicted=0 ' moveM.log)" = 11; \
+	cp learned.hk exercise.hk; \
+	for id in 205 206 207 210 211 212; do \
+	 { printf MOF; cat "h$$id.F"; printf A; cat "h$$id.H"; printf PDX; }|./xlang 3<>exercise.hk >result.out 2>result.log; \
+	 tail -c 512 result.out >result.pd; \
+	 cat "h$$id.P" "h$$id.D"|cmp - result.pd; \
+	done; \
+	echo RECALL_COMPARE_PASS;
+	@set -eu; cd $(BI_OUT); \
+	cp learn.hk benchmark.hk; \
+	cp answers expected; \
+	printf Z|dd of=expected bs=1 seek=2 conv=notrunc 2>/dev/null; \
+	rc=0; timeout 10 ./resident_bench policy hot fits <batch >deny 2>reject ||rc=$$?; \
+	test "$$rc" = 65; test ! -s deny; \
+	echo POLICY_COMPARE_PASS;
+
+# Run after compare-memory-policy on a quiet CPU.
+time-memory-policy:
+	@set -eu; cd $(BI_OUT); \
+	for pair in state:seven capacity:seven learn:seven learn:switch learned:move; do \
+	 lib=$${pair%:*}; item=$${pair#*:}; \
+	 cp "$$lib.hk" benchmark.hk; \
+	 q=batch; answer=answers; \
+	 if test "$$item" != seven; then q="$$item.q"; answer="$$item.answer"; fi; \
+	 cp "$$answer" expected; \
+	 for mode in search reuse; do \
+	  if test "$$mode" = search; then set -- policy hot fits uncached; else set -- policy hot fits; fi; \
+	  f="result-$$lib-$$item-$$mode.times"; \
+	  timeout 13 ./resident_bench "$$@" <"$$q" >"$$f"; \
+	  echo "$$lib $$item $$mode"; tail -1 "$$f"; \
+	 done; \
+	done; \
+	echo POLICY_TIMING_PASS;
