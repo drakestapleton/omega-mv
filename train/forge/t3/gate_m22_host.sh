@@ -270,6 +270,6 @@ run_mutant "M4_CORRUPT_QMD_GRID" "train/forge/t3/h200_t3_runner.om" 's/put va 3 
 run_mutant "M5_OVERLAP_ARENA" "train/forge/t3/h200_t3_runner.om" 's/put meta H2R_M_CUR add cur sz/put meta H2R_M_CUR cur/' "--dry"
 run_mutant "M6_SELFTEST_OVERLAP" "train/forge/t3/h200_t3_runner.om" 's/put st_desc add rb 5 add sb H2R_ST_OUT_O/put st_desc add rb 5 add sb H2R_ST_GPRE_O/' "--selftest-dry"
 run_mutant "M7_BAD_SHFL_ENC" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x00000000000e0000 t3s_cw 4 0 1 0/t3s_emit_cw lo 0x000000000c001f00 t3s_cw 4 0 1 0/'
-run_mutant "M8_BAD_STS_ENC" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x0000000008000804 t3s_cw 4 7 1 0/t3s_emit_cw lo 0x0000000007ffe0ff t3s_cw 4 7 1 0/'
+run_mutant "M8_BAD_STS_ENC" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x000000000800083f t3s_cw 4 7 1 0/t3s_emit_cw lo 0x0000000008000804 t3s_cw 4 7 1 0/'
 
 echo "GATE_M22_HOST PASS kernels=20 mutants_killed=8"
