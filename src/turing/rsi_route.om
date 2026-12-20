@@ -1,0 +1,167 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Causal workload router. Every workload starts with the same program.
+note The first 32 requests remain charged. Starting at request 33 only,
+note a learned path selects a complete policy, with no cache reset.
+const WG_WARM ulong 2048
+const WG_ROOT ulong 2176
+global wg_tree uchar 32
+global wg_profile uchar 4
+global wg_choice ulong 1
+global wg_buf uchar 4097
+global wg_slot ulong 1
+global wg_prev uchar 32
+text wg_magic "OMRTE01\n"
+text wg_path "routes"
+
+fn wg_model g ulong to ulong
+  ret add WG_ROOT mul g 128
+end
+
+fn wg_match predicate ulong invert ulong profile view uchar * offset ulong to bool
+  high = gt ulong get profile add offset div predicate 64 rem predicate 64
+  ret ne high ne invert 0
+end
+
+fn wg_route profile view uchar * offset ulong to ulong
+  g = ulong 0
+  for j ulong sub ulong get wg_tree 0 1 bound 7
+    i = add j 1
+    parent = ulong get wg_tree i
+    if eq rem parent 8 g
+      if wg_match ulong get wg_tree add 8 i div parent 8 profile offset
+        g = i
+      end
+    end
+  end
+  ret g
+end
+
+note Same program cost as the inner search. Bill the common prefix,
+note 4 header bits, all specialists and 12 bits for every branch
+note (3 parent, 1 direction, 2 feature and 6 threshold).
+fn wg_fee to ulong
+  n = ulong get wg_tree 0
+  rt_need and gt n 0 le n 8
+  fee = add add 4 rt_fee WG_WARM mul sub n 1 12
+  for g ulong n bound 8
+    if ne g 0
+      p = ulong get wg_tree g
+      cut = ulong get wg_tree add g 8
+      rt_need and lt p 16 lt rem p 8 g
+      rt_need lt rem cut 64 32
+    end
+    fee = add fee rt_fee wg_model g
+  end
+  ret fee
+end
+
+fn wg_reset to void
+  av_reset
+  for i ulong 4
+    put wg_profile i 0
+  end
+  put wg_choice 0 0
+end
+
+note Anonymous counts from the observed prefix. Distinct items,
+note misses under the advisor, short reuses and repeated transitions.
+fn wg_observe id ulong victim ulong to ulong
+  t = get rt_tick 0
+  rt_need lt t 32
+  prior = get rt_last id
+  if eq prior 0
+    put wg_profile 0 add get wg_profile 0 1
+  end
+  if eq get rt_advice id 0
+    put wg_profile 1 add get wg_profile 1 1
+  end
+  if and ne prior 0 le sub add t 1 prior 8
+    put wg_profile 2 add get wg_profile 2 1
+  end
+  edge = add mul get rt_prev 0 257 id
+  if eq get rt_when edge get rt_epoch 0
+    put wg_profile 3 add get wg_profile 3 1
+  end
+  miss = av_use WG_WARM id victim
+  if eq t 31
+    put wg_choice 0 wg_route wg_profile 0
+  end
+  ret miss
+end
+
+fn wg_use id ulong victim ulong to ulong
+  if lt get rt_tick 0 32
+    ret wg_observe id victim
+  end
+  ret av_use wg_model get wg_choice 0 id victim
+end
+
+fn wg_get offset ulong to ulong
+  base = add get wg_slot 0 offset
+  v = ulong 0
+  for j ulong 8
+    v = or v shl ulong get wg_buf add base j mul j 8
+  end
+  ret v
+end
+
+fn wg_digest p ulong to void
+  sh_init
+  for i ulong 2016
+    sh_byte get wg_buf add p i
+  end
+  sh_final 4
+end
+
+fn wg_valid p ulong to bool
+  for i ulong 8
+    if ne get wg_buf add p i get wg_magic i
+      ret false
+    end
+  end
+  wg_digest p
+  for i ulong 32
+    if ne get wg_buf add add p 2016 i get g_dig add 128 i
+      ret false
+    end
+  end
+  ret true
+end
+
+note Each slot is also usable as a frozen policy. Verify the chain
+note between consecutive slots before trusting a two-slot journal.
+fn wg_load fd int to bool
+  n = pread fd wg_buf 0 4097 0
+  rt_need and ge n 0 le n 4096
+  if eq n 0
+    ret false
+  end
+  a = and ge n 2048 wg_valid 0
+  b = and eq n 4096 wg_valid 2048
+  rt_need or a b
+  put wg_slot 0 0
+  if and b or not a gt wg_get 2056 wg_get 8
+    put wg_slot 0 2048
+  end
+  p = get wg_slot 0
+  if and a b
+    other = sub 2048 p
+    put wg_slot 0 other
+    prior = wg_get 8
+    put wg_slot 0 p
+    rt_need eq wg_get 8 add prior 1
+    for i ulong 32
+      rt_need eq get wg_buf add add p 96 i get wg_buf add add other 2016 i
+    end
+  end
+  rt_need and ne wg_get 8 0 and gt wg_get 24 0 le wg_get 24 16
+  for i ulong 32
+    put wg_tree i get wg_buf add add p 128 i
+    put wg_prev i get wg_buf add add p 2016 i
+  end
+  for i ulong 1152
+    put rt_code add WG_WARM i get wg_buf add add p 160 i
+  end
+  rt_need eq wg_fee wg_get 32
+  ret true
+end

@@ -3,7 +3,8 @@ OUT_DIR ?= build
 BI_OUT := $(OUT_DIR)/board-induction
 BI_OMC ?= seed/out/omc
 BI_INSPECT ?= omega-inspector
-BI_UNITS = src/turing/ty_core_lib.om $(filter %board_core.om %xlang_synthesis.om,$^) src/turing/$*.om
+BI_EVOLVE := $(addprefix src/turing/,rsi_policy.om rsi_rank.om rsi_host.om rsi_state.om rsi_search.om xlang_evolve.om)
+BI_UNITS = src/turing/ty_core_lib.om $(filter %board_core.om %xlang_synthesis.om $(BI_EVOLVE),$^) src/turing/$*.om
 .PRECIOUS: $(BI_OUT)/%.om
 $(BI_OUT)/%.om: src/turing/ty_core_lib.om src/turing/%.om mk/board_induction.mk
 	@mkdir -p $(@D)
@@ -30,7 +31,7 @@ test-board-induction: $(BI_OUT)/board_induce $(BI_OUT)/board_oracle
 
 # XL1. Only the learner and the BI1 executable share the board predicate.
 $(BI_OUT)/board_induce.om $(BI_OUT)/xlang.om: src/turing/board_core.om
-$(BI_OUT)/xlang.om: src/turing/xlang_synthesis.om
+$(BI_OUT)/xlang.om: src/turing/xlang_synthesis.om $(BI_EVOLVE)
 
 .PHONY: test-xlang
 test-xlang: test-board-induction $(BI_OUT)/xlang $(BI_OUT)/xlang_cases $(BI_OUT)/xlang_schedule

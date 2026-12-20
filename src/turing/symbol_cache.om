@@ -1,0 +1,226 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Symbolicate a stream of little endian ushort function IDs, with
+note at most eight live symbol pages. Emit fixed 256-byte records.
+note Input on stdin, read-only directory on fd 3. Assign short IDs at
+note first occurrence. Never reveal the next ID to the predictor.
+global cs_raw uchar 65536
+global cs_buf uchar 65536
+global cs_rows uchar 2048
+global cs_left ulong 4096
+global cs_right ulong 257
+global cs_events ulong 1
+global cs_last ulong 257
+global cs_meta uchar 4
+global cs_pages ulong 1
+global cs_misses ulong 1
+global cs_next ulong 1
+global cs_output uchar 16384
+global cs_bytes ulong 1
+global cs_logging ulong 1
+global cs_option uchar 12
+text cs_logarg "trace"
+text cs_log0 "events="
+text cs_log1 " unique="
+text cs_log2 " demand_misses="
+text cs_log3 " page_reads="
+text cs_log4 " elapsed_ns="
+
+fn cs_page root ulong to ulong
+  j = get hk_where root
+  hk_valid gt j 0
+  ret mul sub j 1 256
+end
+
+fn cs_resolve wanted ulong to void
+  for j ulong get hk_hot 0 bound 8
+    id = get hk_ids j
+    if eq get hk_want id 0
+      put hk_owner sub get hk_where id 1 0
+      put hk_where id 0
+    end
+  end
+  k = ulong 0
+  for i ulong get hk_size 0 bound 256
+    id = add i 1
+    if ne get hk_want id 1
+      continue
+    end
+    hk_valid lt k 8
+    put hk_ids k id
+    k = add k 1
+    if eq get hk_where id 0
+      for s ulong 8
+        if eq get hk_owner s 0
+          put hk_where id add s 1
+          put hk_owner s id
+          break
+        end
+      end
+      p = cs_page id
+      key = get cs_right id
+      off = mul sub key 1 256
+      hk_valid eq pread 3 cs_rows p 256 long off 256
+      hk_valid eq add ulong get cs_rows p mul ulong get cs_rows add p 1 256 key
+      put cs_pages 0 add get cs_pages 0 1
+    end
+  end
+  hk_valid eq k get hk_n 0
+  put hk_hot 0 k
+  p = cs_page wanted
+  w = get cs_next 0
+  for j ulong 256
+    put cs_buf add w j get cs_rows add p j
+  end
+  w = add w 256
+  if eq w 65536
+    hk_valid eq write 1 cs_buf 0 w 65536
+    w = 0
+  end
+  put cs_next 0 w
+end
+
+note Optional causal witness, four bytes for each successful lookup.
+note Store a victim only when the projection removes exactly one ID.
+note Multiple victims are possible for MP2, whose read count is used.
+fn cs_victim to ulong
+  evicted = ulong 0
+  for i ulong get hk_hot 0 bound 8
+    old = get hk_ids i
+    if eq get hk_want old 0
+      if ne evicted 0
+        ret 257
+      end
+      evicted = old
+    end
+  end
+  ret evicted
+end
+
+fn cs_flush to void
+  n = get cs_bytes 0
+  if ne n 0
+    hk_valid eq write 5 cs_output 0 n long n
+    put cs_bytes 0 0
+  end
+end
+
+fn cs_sample id ulong old ulong reads ulong to void
+  p = get cs_bytes 0
+  put cs_output p uchar sub id 1
+  put cs_output add p 1 uchar reads
+  put cs_output add p 2 0
+  put cs_output add p 3 0
+  if ne old 0
+    if eq old 257
+      put cs_output add p 3 2
+    else
+      put cs_output add p 2 uchar sub old 1
+      put cs_output add p 3 1
+    end
+  end
+  put cs_bytes 0 add p 4
+  if eq get cs_bytes 0 16384
+    cs_flush
+  end
+end
+
+fn cs_consume key ulong to void
+  hk_valid and gt key 0 lt key 4096
+  id = get cs_left key
+  if eq id 0
+    id = add get hk_size 0 1
+    hk_valid le id 256
+    put hk_size 0 id
+    put cs_left key id
+    put cs_right id key
+    put mp_sorted 0 0
+  end
+  if eq get hk_where id 0
+    put cs_misses 0 add get cs_misses 0 1
+  end
+  for j ulong 4
+    put hk_page add j 184 get cs_meta j
+  end
+  put hk_match 0 id
+  hk_clear
+  hk_valid hk_take id
+  cs_plan id
+  old = ulong 0
+  before = get cs_pages 0
+  if ne get cs_logging 0 0
+    old = cs_victim
+  end
+  cs_resolve id
+  cs_accept id
+  if ne get cs_logging 0 0
+    cs_sample id old sub get cs_pages 0 before
+  end
+  t = add get cs_events 0 1
+  put cs_events 0 t
+  gap = sub t get cs_last id
+  if or gt gap 63 eq get cs_last id 0
+    gap = 63
+  end
+  put cs_last id t
+  put cs_meta 3 get cs_meta 1
+  put cs_meta 2 get cs_meta 0
+  put cs_meta 1 uchar gap
+  put cs_meta 0 uchar rem id 64
+end
+
+fn main to int
+  if eq argcnt 2
+    if eq argread 1 cs_option 0 12 5
+      put cs_logging 0 1
+      for i ulong 5
+        if ne get cs_option i get cs_logarg i
+          put cs_logging 0 0
+        end
+      end
+    end
+  end
+  put hk_max 0 8
+  put hk_input 0 50
+  put mp_lane 0 1
+  put mp_on 0 2
+  put ms_on 0 1
+  t = monons
+  pending = ulong 0
+  for frame ulong 8388609
+    n = read 0 cs_raw pending sub 65536 pending
+    hk_valid ge n 0
+    if eq n 0
+      break
+    end
+    size = add ulong n pending
+    for i ulong div size 2 bound 32768
+      j = mul i 2
+      cs_consume add ulong get cs_raw j mul ulong get cs_raw add j 1 256
+    end
+    pending = rem size 2
+    if eq pending 1
+      put cs_raw 0 get cs_raw sub size 1
+    end
+  end
+  hk_valid and eq pending 0 gt get cs_events 0 0
+  k = get cs_next 0
+  if gt k 0
+    hk_valid eq write 1 cs_buf 0 k long k
+  end
+  cs_flush
+  elapsed = sub monons t
+  cs_finish
+  tv_clr
+  tv_txt cs_log0
+  tv_u64 get cs_events 0
+  tv_txt cs_log1
+  tv_u64 get hk_size 0
+  tv_txt cs_log2
+  tv_u64 get cs_misses 0
+  tv_txt cs_log3
+  tv_u64 get cs_pages 0
+  tv_txt cs_log4
+  tv_i64 elapsed
+  xl_log
+  ret 0
+end

@@ -1,0 +1,266 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note GB10 Tile search. Each physical thread scores one 12-pair tile of
+note one program. 16 tiles x 256 programs, 32 threads/CTA. No atomics.
+note This is an integer IMAD kernel. Native RM launch, no model runtime.
+text rpg_label "RSI_SM121 code_bytes="
+text rpg_hash " sha256="
+text rpg_budget " budget_error="
+text rpg_bad " bad_thread="
+text rpg_expect " expected="
+text rpg_actual " observed="
+text rpg_point "RSI_GPU_FAIL step="
+text rpg_stage " rm_stage="
+text rpg_code " rm_code_bits="
+text rpg_n " grids="
+text rpg_missing " stale="
+text rpg_first " first="
+text rpg_last " last="
+text rpg_changed " changed_after_read="
+
+fn rpg_emit mutant bool to ulong
+  tdInitAll
+  rp_require eq ctLoadFile rg_def_chips len rg_def_chips 0
+  cid = ctFindChip rg_id_sm121 len rg_id_sm121
+  rp_require lt cid ctCount
+  rp_require eq ctBackend cid CT_BK_SM121
+  tiReset
+  note Private recipe ID, outside the portable tilec opcode space.
+  put ti_op_id 0 0x52534933
+  put ti_acc_regs 0 2
+  ti_set_reqs 0 128 32 0 4096
+  a = ti_add_node TI_PRIM_ORDERED_REDUCE 0 256 12 6
+  ti_set_node_meta a 32 0 TI_NF_CONTRACTION_OFF TI_NO_DEP
+  b = ti_add_node TI_PRIM_ORDERED_REDUCE 1 256 1 12
+  ti_set_node_meta b 4 0 TI_NF_CONTRACTION_OFF a
+  ti_bind_add 0 TI_BIND_RO TI_ELEM_U32
+  ti_bind_add 1 TI_BIND_RO TI_ELEM_U32
+  ti_bind_add 2 TI_BIND_RW TI_ELEM_U32
+  if ne tbVerifyBudget cid TB_OK
+    ctWriteAll 2 rpg_budget
+    ctWriteU64 2 get tb_last_rsn 0
+    rp_require false
+  end
+  put tm_ninst 0 0
+  put tm_max_reg 0 0
+  put tm_mut_mode 0 0
+  put tm_alu_ctl 0 tm_qcw 6 7 7 0 0
+  if mutant
+    put tm_alu_ctl 0 tm_qcw 1 7 7 0 0
+  end
+  tm_emit_prologue 0 0 4
+  tm_and_imm 16 9 255
+  tm_shf_r 17 9 8
+  tm_imad_wide 10 16 24 0
+  tm_imad_wide 12 17 340 2
+  for j ulong 6
+    tm_ldg add 18 j 10 mul j 4
+  end
+  tm_ldg 31 12 336
+  note Absolute sum <= 6 * 31 * 4096 + 4096 < 2^20.
+  note Count losses via the sign bit. Keep P0 for the entry guard.
+  tm_wait_b0
+  for k ulong 12
+    for j ulong 7
+      tm_ldg add 24 j 12 add mul k 28 mul j 4
+    end
+    tm_wait_b0
+    tm_imad_imm 34 30 1 TM_RZ
+    for j ulong 6
+      idx = tm_emit 8 34 add 18 j add 24 j 34
+    end
+    tm_shf_r 35 34 31
+    tm_and_imm 35 35 1
+    tm_imad_imm 31 35 1 31
+  end
+  tm_emit_epilogue 31
+  nb = tm_encode_buf get tm_ninst 0
+  rp_require and gt nb 0 le nb 4096
+  rp_require lt get tm_max_reg 0 62
+  rp_require eq tmStallsValid 1
+  rp_require eq taCheck nb 0
+  sh_all nb
+  ctWriteAll 2 rpg_label
+  ctWriteU64 2 nb
+  ctWriteAll 2 rpg_hash
+  rg_wr_sha 2
+  ctWriteAll 2 rg_s_nl
+  ret nb
+end
+
+fn rpg_diagnose step ulong to void
+  ctWriteAll 2 rpg_point
+  ctWriteU64 2 step
+  ctWriteAll 2 rpg_stage
+  ctWriteU64 2 ulong get nvstage 0
+  ctWriteAll 2 rpg_code
+  ctWriteU64 2 bitcast ulong get nverr 0
+  ctWriteAll 2 rpg_n
+  ctWriteU64 2 get rp_grids 0
+  ctWriteAll 2 rg_s_nl
+end
+
+fn rp_close to void
+  if ne get rp_device 0 0
+    put rp_device 0 0
+    if not nvstop
+      rpg_diagnose 10
+      rp_require false
+    end
+  end
+end
+
+fn rpg_guard step ulong ok bool to void
+  if not ok
+    rpg_diagnose step
+    rp_close
+    rp_require false
+  end
+end
+
+note Refresh shader caches at the handoff between host-written batches.
+note Check both the QMD completion word and the post-flush marker.
+fn rpg_submit to bool
+  if not gbbegin 1
+    ret false
+  end
+  put gbused 0 0
+  gbsetup
+  gbmth 1 540 1
+  gbemit 4113
+  if not gbbcopy
+    ret false
+  end
+  if not rg_gpu_body RG_NTILES
+    ret false
+  end
+  if not gbappend 1 0
+    ret false
+  end
+  ret gbbsubmit 5000000000
+end
+
+fn rp_open device bool mutant bool to void
+  nb = rpg_emit mutant
+  rp_require not mutant
+  put rp_weights 0 -31
+  put rp_pairs 0 -4096
+  rpg_pack
+  rp_require and eq get rg_wbuf 0 225 eq get rg_wbuf 3 255
+  rp_require and eq get rg_xbuf 1 240 eq get rg_xbuf 3 255
+  put rp_weights 0 0
+  put rp_pairs 0 0
+  if device
+    put rp_device 0 1
+    rpg_guard 1 rg_gpu_init nb
+    rpg_guard 2 gbbopen
+    for i ulong 4096
+      rpg_guard 5 eq mapset get rg_ymap 0 mul i 4 4 RG_POISON 0
+    end
+  end
+end
+
+fn rpg_pack to void
+  for i ulong 1536
+    v = bitcast ulong get rp_weights i
+    for j ulong 4
+      put rg_wbuf add mul i 4 j uchar and shr v mul j 8 255
+    end
+  end
+  for i ulong 1344
+    v = bitcast ulong get rp_pairs i
+    p = add mul i 4 mul div i 84 4
+    for j ulong 4
+      put rg_xbuf add p j uchar and shr v mul j 8 255
+    end
+  end
+  note Every result carries the current grid number. A prior successful
+  note score can never pass the next readback, even for identical inputs.
+  stamp = mul add get rp_grids 0 1 16
+  for i ulong 16
+    for j ulong 4
+      put rg_xbuf add add mul i 340 336 j uchar and shr stamp mul j 8 255
+    end
+  end
+end
+
+note A completion marker alone is insufficient evidence for this grid.
+fn rpg_frame p ulong to ulong
+  word = ulong 0
+  for j ulong 4
+    word = or word shl ulong get rg_xbuf add p j mul j 8
+  end
+  ret word
+end
+
+fn rpg_stale th ulong word ulong to void
+  ctWriteAll 2 rpg_bad
+  ctWriteU64 2 th
+  ctWriteAll 2 rpg_actual
+  ctWriteU64 2 word
+  n = ulong 0
+  first = ulong 4096
+  last = ulong 0
+  changed = ulong 0
+  for i ulong 4096
+    off = mul i 4
+    v = rpg_frame off
+    if ne v mapget get rg_ymap 0 off 4
+      changed = add changed 1
+    end
+    if ne shr v 4 add get rp_grids 0 1
+      n = add n 1
+      if lt i first
+        first = i
+      end
+      last = i
+    end
+  end
+  ctWriteAll 2 rpg_missing
+  ctWriteU64 2 n
+  ctWriteAll 2 rpg_first
+  ctWriteU64 2 first
+  ctWriteAll 2 rpg_last
+  ctWriteU64 2 last
+  ctWriteAll 2 rpg_changed
+  ctWriteU64 2 changed
+  ctWriteAll 2 rg_s_nl
+  rpg_guard 8 false
+end
+
+fn rp_launch verifyAll bool to void
+  rpg_guard 5 lt get rp_grids 0 67108863
+  rpg_pack
+  rpg_guard 3 eq mapwrite get rg_wmap 0 0 rg_wbuf 0 6144 6144
+  rpg_guard 4 eq mapwrite get rg_xmap 0 0 rg_xbuf 0 5440 5440
+  ym = get rg_ymap 0
+  rpg_guard 6 rpg_submit
+  rpg_guard 7 eq mapread ym 0 rg_xbuf 0 RG_Y_BYTES long RG_Y_BYTES
+  for lane ulong 256
+    score = ulong 0
+    for tile ulong 16
+      th = add lane mul 256 tile
+      p = mul th 4
+      word = rpg_frame p
+      if ne shr word 4 add get rp_grids 0 1
+        rpg_stale th word
+      end
+      rpg_guard 9 le and word 15 12
+      v = sub 12 and word 15
+      if or verifyAll or eq lane 0 eq lane 255
+        expected = rp_expected lane tile
+        if ne v expected
+          ctWriteAll 2 rpg_bad
+          ctWriteU64 2 th
+          ctWriteAll 2 rpg_expect
+          ctWriteU64 2 expected
+          ctWriteAll 2 rpg_actual
+          ctWriteU64 2 v
+          ctWriteAll 2 rg_s_nl
+          rpg_guard 9 false
+        end
+      end
+      score = add score v
+    end
+    put rp_scores lane score
+  end
+end

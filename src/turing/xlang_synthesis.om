@@ -17,6 +17,10 @@ global ms_hits ulong 9
 global ms_gap ulong 4883
 global ms_cache ulong 152
 global ms_used ulong 19
+global ms_memo ulong 32
+global ms_previous ulong 256
+global ms_prior_data uchar 1024
+global ms_write ulong 1
 text ms_msg "synthesis="
 text ms_size " uses="
 text ms_pred " predicate="
@@ -31,6 +35,22 @@ text ms_restore " reset_micro="
 
 note Six signed terminals. The first observed gap is zero. Even at the
 note archive limit, the product of two local timestamps fits in a long.
+
+note Exact accelerated replay of the 32-event nomination window.
+note At most 32 observations, so MP1's 63-count aging cannot fire.
+note Score only the changed ID. The other roots keep their ordering.
+note A dependency can itself become a root, even on a hit.
+global mf_roots ulong 9
+global mf_values long 9
+global mf_ids ulong 32
+global mf_prev ulong 257
+global mf_mark ulong 257
+global mf_epoch ulong 1
+global mf_ever ulong 257
+global mf_upper ulong 1
+global mf_fill ulong 1
+const MF_BASE ulong 4369
+
 fn ms_atom symbol ulong i ulong to long
   name = rem symbol 3
   x = get mp_stamp i
@@ -209,6 +229,151 @@ fn ms_replay tree ulong side ulong id ulong to ulong
   ret hit
 end
 
+fn mf_cover id ulong to void
+  put mf_ever id 1
+  for j ulong get hk_len id bound 7
+    put mf_ever get hk_need add mul id 8 j 1
+  end
+end
+
+note Scratch lane 17 stores immutable per-event count, time and gap for
+note ms_eval. A first occurrence cannot hit unless a parent was pulled in.
+fn mf_prepare start ulong rule ulong side ulong to ulong
+  for i ulong 32
+    id = get ms_ids add start i
+    put mf_prev id 0
+    put mf_ever id 0
+  end
+  n = ulong 0
+  upper = ulong 0
+  for i ulong 32
+    pos = add start i
+    if ne side ms_side rule ms_data mul pos 4
+      continue
+    end
+    id = get ms_ids pos
+    upper = add upper get mf_ever id
+    mf_cover id
+    put mf_ids n id
+    old = get mf_prev id
+    n = add n 1
+    p = add MF_BASE n
+    put mp_stamp p n
+    if eq old 0
+      put mp_count p 1
+      put ms_gap p 0
+    else
+      put mp_count p add get mp_count add MF_BASE old 1
+      put ms_gap p sub n old
+    end
+    put mf_prev id n
+  end
+  put mf_upper 0 upper
+  ret n
+end
+
+fn mf_take id ulong token ulong to bool
+  if eq get mf_mark id token
+    ret true
+  end
+  count = add get mf_fill 0 1
+  if gt count 8
+    ret false
+  end
+  for j ulong get hk_len id bound 7
+    dep = get hk_need add mul id 8 j
+    if ne get mf_mark dep token
+      count = add count 1
+    end
+  end
+  if gt count 8
+    ret false
+  end
+  put mf_mark id token
+  for j ulong get hk_len id bound 7
+    put mf_mark get hk_need add mul id 8 j token
+  end
+  put mf_fill 0 count
+  ret true
+end
+
+fn mf_value code ulong pos ulong to long
+  if eq code 0
+    ret long get mp_count pos
+  end
+  if eq code 1
+    ret long get mp_stamp pos
+  end
+  ret ms_eval sub code 2 pos
+end
+
+fn mf_trim count ulong token ulong to ulong
+  put mf_fill 0 0
+  if ne get hk_board 0 0
+    put mf_mark 1 token
+    put mf_fill 0 1
+  end
+  keep = ulong 0
+  for j ulong count bound 9
+    root = get mf_roots j
+    if mf_take root token
+      put mf_roots keep root
+      put mf_values keep get mf_values j
+      keep = add keep 1
+    end
+  end
+  ret keep
+end
+
+fn mf_run n ulong code ulong to ulong
+  token = add get mf_epoch 0 1
+  count = ulong 0
+  hits = ulong 0
+  for i ulong n bound 32
+    id = get mf_ids i
+    v = mf_value code add add MF_BASE i 1
+    hit = eq get mf_mark id token
+    note Remove the old instance, then insert before equals. Its stamp
+    note is newest. All other scores are unchanged in the short window.
+    k = count
+    for j ulong count bound 8
+      if eq get mf_roots j id
+        k = j
+        break
+      end
+    end
+    if lt k count
+      count = sub count 1
+      for j ulong sub count k bound 8
+        p = add k j
+        put mf_roots p get mf_roots add p 1
+        put mf_values p get mf_values add p 1
+      end
+    end
+    k = count
+    for j ulong count bound 8
+      prior = sub k 1
+      if gt get mf_values prior v
+        break
+      end
+      put mf_roots k get mf_roots prior
+      put mf_values k get mf_values prior
+      k = prior
+    end
+    put mf_roots k id
+    put mf_values k v
+    count = add count 1
+    if hit
+      hits = add hits 1
+    else
+      token = add token 1
+      count = mf_trim count token
+    end
+  end
+  put mf_epoch 0 token
+  ret hits
+end
+
 note Rank observed cuts under the same frequency rule on both sides.
 note Require support on both sides before fitting independent programs.
 fn ms_partition start ulong to ulong
@@ -226,15 +391,11 @@ fn ms_partition start ulong to ulong
       end
       put ms_marks key 1
       rule = add key 1
-      ms_reset 17 0
-      ms_reset 18 0
-      hits = ulong 0
-      for j ulong 32
-        pos = add start j
-        lane = add 17 ms_side rule ms_data mul pos 4
-        hits = add hits ms_step lane get ms_ids pos
-      end
-      if and ge get mp_seen 17 6 ge get mp_seen 18 6
+      left = mf_prepare start rule 0
+      if and ge left 6 le left 26
+        hits = mf_run left 0
+        right = mf_prepare start rule 1
+        hits = add hits mf_run right 0
         if gt hits top
           top = hits
           best = rule
@@ -250,8 +411,11 @@ note after installing it. Search simpler parent policies first on ties.
 fn ms_fit start ulong rule ulong side ulong dst ulong to ulong
   best = ulong 0
   top = ulong 0
+  n = mf_prepare start rule side
   for code ulong 116
-    lane = ulong 17
+    if eq top get mf_upper 0
+      break
+    end
     if ge code 8
       note Commutative operators need only one ordering of each pair.
       pair = sub code 8
@@ -259,14 +423,7 @@ fn ms_fit start ulong rule ulong side ulong dst ulong to ulong
         continue
       end
     end
-    ms_reset lane code
-    hits = ulong 0
-    for i ulong 32
-      pos = add start i
-      if eq side ms_side rule ms_data mul pos 4
-        hits = add hits ms_step lane get ms_ids pos
-      end
-    end
+    hits = mf_run n code
     if gt hits top
       top = hits
       best = code
@@ -276,13 +433,41 @@ fn ms_fit start ulong rule ulong side ulong dst ulong to ulong
   ret top
 end
 
-fn ms_train lane ulong to void
-  tree = add 9 mul sub lane 1 4
-  if eq tree get ms_live lane
-    tree = add tree 2
+note IDs are stable in this session. A later definition cannot alter
+note an earlier ID's immutable parent set. Compare the full nomination
+note input, never just a hash. Reuse no hits, residency or validation.
+fn ms_repeat start ulong prior ulong to bool
+  for i ulong 32
+    p = add start i
+    q = add prior i
+    if ne get ms_ids p get ms_previous q
+      ret false
+    end
+    for j ulong 4
+      k = add mul p 4 j
+      if ne get ms_data k get ms_prior_data add mul q 4 j
+        ret false
+      end
+    end
   end
-  put ms_trial lane tree
-  start = mul lane 32
+  ret true
+end
+
+fn ms_propose lane ulong start ulong tree ulong to void
+  for i ulong 8
+    index = mul i 4
+    if ne get ms_memo index lane
+      continue
+    end
+    if ms_repeat start mul i 32
+      put ms_tree tree get ms_memo add index 1
+      ms_reset tree get ms_memo add index 2
+      if ne get ms_tree tree 0
+        ms_reset add tree 1 get ms_memo add index 3
+      end
+      ret
+    end
+  end
   cut = ms_partition start
   full = ms_fit start 0 0 tree
   single = get mp_choice tree
@@ -297,6 +482,36 @@ fn ms_train lane ulong to void
       ms_reset tree single
     end
   end
+  ms_remember lane start tree
+end
+
+fn ms_remember lane ulong start ulong tree ulong to void
+  slot = get ms_write 0
+  put ms_write 0 rem add slot 1 8
+  p = mul slot 4
+  put ms_memo p lane
+  put ms_memo add p 1 get ms_tree tree
+  put ms_memo add p 2 get mp_choice tree
+  put ms_memo add p 3 get mp_choice add tree 1
+  for i ulong 32
+    pos = add start i
+    q = add mul slot 32 i
+    put ms_previous q get ms_ids pos
+    for j ulong 4
+      k = add mul pos 4 j
+      put ms_prior_data add mul q 4 j get ms_data k
+    end
+  end
+end
+
+fn ms_train lane ulong to void
+  tree = add 9 mul sub lane 1 4
+  if eq tree get ms_live lane
+    tree = add tree 2
+  end
+  put ms_trial lane tree
+  start = mul lane 32
+  ms_propose lane start tree
   put ms_used tree 0
   for i ulong 32
     pos = add start i
