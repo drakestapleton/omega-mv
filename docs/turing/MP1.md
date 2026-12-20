@@ -1,5 +1,7 @@
 # MP1 | Learning what to keep
 
+For automatic threshold discovery and synthesized ranking programs, see [MP2](MP2.md). M and N retain MP1 behavior.
+
 MP1 is the adaptive session for [HK1](HK1.md) archives. It can change
 which rule bodies occupy the eight active slots. Turing also continues
 to check proposed programs against their held-out answers.

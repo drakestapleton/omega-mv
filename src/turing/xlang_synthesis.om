@@ -1,0 +1,404 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note MP2. A tree is either a leaf or a threshold with two leaves.
+note Its leaves are ranking programs over count, local timestamp and gap.
+note Each automatic arity has two trees. Train the inactive tree, then
+note score both online before each update. Replay never reads a future ID.
+global ms_on ulong 1
+global ms_route ulong 1
+global ms_features uchar 4
+global ms_total ulong 3
+global ms_live ulong 3
+global ms_trial ulong 3
+global ms_tree ulong 19
+global ms_ids ulong 96
+global ms_data uchar 384
+global ms_marks uchar 256
+global ms_hits ulong 9
+global ms_gap ulong 4883
+global ms_cache ulong 152
+global ms_used ulong 19
+text ms_msg "synthesis="
+text ms_size " uses="
+text ms_pred " predicate="
+text ms_formula " programs="
+text ms_base " mp1_hits="
+text ms_old " live_hits="
+text ms_new " trial_hits="
+text ms_fee " bits="
+text ms_net " n=32 T_ideal_micro="
+text ms_winner " active="
+text ms_restore " reset_micro="
+
+note Six signed terminals. The first observed gap is zero. Even at the
+note archive limit, the product of two local timestamps fits in a long.
+fn ms_atom symbol ulong i ulong to long
+  name = rem symbol 3
+  x = get mp_stamp i
+  if eq name 1
+    x = get mp_count i
+  end
+  if eq name 2
+    x = get ms_gap i
+  end
+  if ge symbol 3
+    ret sub long 0 long x
+  end
+  ret long x
+end
+
+note Encode either an atom or an operator applied to two atoms.
+fn ms_eval word ulong i ulong to long
+  if lt word 6
+    ret ms_atom word i
+  end
+  op = sub word 6
+  x = ms_atom rem div op 6 6 i
+  y = ms_atom rem op 6 i
+  if lt op 36
+    ret add x y
+  end
+  if lt op 72
+    ret mul x y
+  end
+  if lt x y
+    ret x
+  end
+  ret y
+end
+
+fn ms_serving to ulong
+  if ne get ms_route 0 0
+    ret get ms_route 0
+  end
+  ret get mp_lane 0
+end
+
+note On an indexed binary match, rank the actual resident pages.
+note Never swap in a whole predicted group. Honor required parents
+note first, then prefer IDs known to this group over unseen ones.
+fn ms_prefer tree ulong lane ulong a ulong b ulong to bool
+  past = ne get mp_stamp add mul lane 257 a 0
+  other = ne get mp_stamp add mul lane 257 b 0
+  if ne past other
+    ret past
+  end
+  if past
+    ret mp_better lane a b false
+  end
+  if ne get ms_tree tree 0
+    sibling = add tree bi_bit eq tree lane 1
+    x = ne get mp_stamp add mul sibling 257 a 0
+    y = ne get mp_stamp add mul sibling 257 b 0
+    if ne x y
+      ret x
+    end
+    if x
+      ret mp_better sibling a b false
+    end
+  end
+  ret lt a b
+end
+
+fn ms_rank tree ulong lane ulong ids view ulong * start ulong count ulong to void
+  for i ulong count bound 8
+    id = get ids add start i
+    k = i
+    for j ulong i bound 8
+      prior = get mp_list sub k 1
+      if not ms_prefer tree lane id prior
+        break
+      end
+      put mp_list k prior
+      k = sub k 1
+    end
+    put mp_list k id
+  end
+  for i ulong count bound 8
+    accepted = hk_take get mp_list i
+  end
+end
+
+fn ms_resident lane ulong to void
+  ms_rank get ms_live get mp_lane 0 lane hk_ids 0 get hk_hot 0
+end
+
+note A zero predicate never splits. Otherwise encode feature and cutoff.
+fn ms_side rule ulong features view uchar * start ulong to ulong
+  if eq rule 0
+    ret 0
+  end
+  index = sub rule 1
+  ret bi_bit gt ulong get features add start div index 64 rem index 64 1
+end
+
+fn ms_classify lane ulong n ulong to void
+  peak = ulong 0
+  total = ulong 0
+  for j ulong sub n 1 bound 64
+    x = sub ulong get hk_input add j 1 32
+    if gt x peak
+      peak = x
+    end
+    total = add total x
+  end
+  put ms_features 0 uchar peak
+  put ms_features 1 uchar div total sub n 1
+  put ms_features 2 sub get hk_input 2 32
+  put ms_features 3 sub get hk_input 5 32
+  tree = get ms_live lane
+  if ne tree 0
+    put ms_route 0 add tree ms_side get ms_tree tree ms_features 0
+  end
+end
+
+fn ms_reset lane ulong code ulong to void
+  put mp_choice lane code
+  put mp_used mul lane 2 0
+  put mp_seen lane 0
+  for i ulong get hk_size 0 bound 256
+    k = add i 1
+    p = add mul lane 257 k
+    put mp_stamp p 0
+    put mp_count p 0
+    put ms_gap p 0
+    put mp_member add mul lane 514 k 0
+  end
+end
+
+fn ms_step lane ulong id ulong to ulong
+  hit = ulong get mp_member add mul lane 514 id
+  seen = add get mp_seen lane 1
+  p = add mul lane 257 id
+  if ne get mp_stamp p 0
+    put ms_gap p sub seen get mp_stamp p
+  end
+  put mp_seen lane seen
+  mp_update lane id seen
+  ret hit
+end
+
+note Each tree gets ONE eight-slot prediction, even after a split.
+note Score the pre-request set, then project the actual demand and
+note dependencies before updating the leaf. No archive reads here.
+fn ms_replay tree ulong side ulong id ulong to ulong
+  lane = add tree side
+  start = mul tree 8
+  count = get ms_used tree
+  hit = ulong 0
+  for j ulong count bound 8
+    if eq get ms_cache add start j id
+      hit = 1
+    end
+  end
+  limit = get hk_max 0
+  put hk_max 0 8
+  hk_clear
+  hk_valid hk_take id
+  ms_rank tree lane ms_cache start count
+  n = ulong 0
+  for j ulong get hk_size 0 bound 256
+    if eq get hk_want add j 1 1
+      hk_valid lt n 8
+      put ms_cache add start n add j 1
+      n = add n 1
+    end
+  end
+  put ms_used tree n
+  put hk_max 0 limit
+  localhit = ms_step lane id
+  ret hit
+end
+
+note Rank observed cuts under the same frequency rule on both sides.
+note Require support on both sides before fitting independent programs.
+fn ms_partition start ulong to ulong
+  for i ulong 256
+    put ms_marks i 0
+  end
+  top = ulong 0
+  best = ulong 0
+  for f ulong 4
+    for i ulong 32
+      x = ulong get ms_data add mul add start i 4 f
+      key = add mul f 64 x
+      if ne get ms_marks key 0
+        continue
+      end
+      put ms_marks key 1
+      rule = add key 1
+      ms_reset 17 0
+      ms_reset 18 0
+      hits = ulong 0
+      for j ulong 32
+        pos = add start j
+        lane = add 17 ms_side rule ms_data mul pos 4
+        hits = add hits ms_step lane get ms_ids pos
+      end
+      if and ge get mp_seen 17 6 ge get mp_seen 18 6
+        if gt hits top
+          top = hits
+          best = rule
+        end
+      end
+    end
+  end
+  ret best
+end
+
+note Training resets the winner for joint replay. Never score a request
+note after installing it. Search simpler parent policies first on ties.
+fn ms_fit start ulong rule ulong side ulong dst ulong to ulong
+  best = ulong 0
+  top = ulong 0
+  for code ulong 116
+    lane = ulong 17
+    if ge code 8
+      note Commutative operators need only one ordering of each pair.
+      pair = sub code 8
+      if gt rem div pair 6 6 rem pair 6
+        continue
+      end
+    end
+    ms_reset lane code
+    hits = ulong 0
+    for i ulong 32
+      pos = add start i
+      if eq side ms_side rule ms_data mul pos 4
+        hits = add hits ms_step lane get ms_ids pos
+      end
+    end
+    if gt hits top
+      top = hits
+      best = code
+    end
+  end
+  ms_reset dst best
+  ret top
+end
+
+fn ms_train lane ulong to void
+  tree = add 9 mul sub lane 1 4
+  if eq tree get ms_live lane
+    tree = add tree 2
+  end
+  put ms_trial lane tree
+  start = mul lane 32
+  cut = ms_partition start
+  full = ms_fit start 0 0 tree
+  single = get mp_choice tree
+  put ms_tree tree 0
+  if ne cut 0
+    a = ms_fit start cut 0 tree
+    b = ms_fit start cut 1 add tree 1
+    note A split adds a threshold byte and one seven-bit program.
+    if gt ms_gain full add a b 15 0
+      put ms_tree tree cut
+    else
+      ms_reset tree single
+    end
+  end
+  put ms_used tree 0
+  for i ulong 32
+    pos = add start i
+    side = ms_side get ms_tree tree ms_data mul pos 4
+    hit = ms_replay tree side get ms_ids pos
+  end
+end
+
+fn ms_gain baseline ulong hits ulong fee ulong to long
+  hk_valid eq ty_dl sub 288 mul 5 baseline 0 TY_OK
+  prior = get g_ty_ret_i 0
+  hk_valid eq ty_dl add fee sub 288 mul 5 hits 0 TY_OK
+  hk_valid eq ty_gain prior get g_ty_ret_i 0 TY_OK
+  ret get g_ty_ret_i 0
+end
+
+fn ms_decide lane ulong to void
+  offset = mul lane 3
+  base = get ms_hits offset
+  old = get ms_hits add offset 1
+  trial = get ms_hits add offset 2
+  tree = get ms_trial lane
+  rule = get ms_tree tree
+  note One tag for reset vs tree, one split bit and seven bits per leaf.
+  fee = add 9 bi_bit ne rule 0 15
+  rival = old
+  if gt base rival
+    rival = base
+  end
+  gain = ms_gain rival trial fee
+  reset = ms_gain old base 1
+  if gt gain 0
+    put ms_live lane tree
+  else
+    if gt reset 0
+      put ms_live lane 0
+    end
+  end
+  tv_clr
+  tv_txt ms_msg
+  tv_u64 lane
+  tv_txt ms_size
+  tv_u64 get ms_total lane
+  tv_txt ms_pred
+  tv_u64 rule
+  tv_txt ms_formula
+  tv_u64 get mp_choice tree
+  if ne rule 0
+    tv_b 44
+    tv_u64 get mp_choice add tree 1
+  end
+  tv_txt ms_base
+  tv_u64 base
+  tv_txt ms_old
+  tv_u64 old
+  tv_txt ms_new
+  tv_u64 trial
+  tv_txt ms_fee
+  tv_u64 fee
+  tv_txt ms_net
+  tv_i64 gain
+  tv_txt mp_unit
+  tv_i64 div gain long 32
+  tv_txt ms_restore
+  tv_i64 reset
+  tv_txt ms_winner
+  tv_u64 get ms_live lane
+  xl_log
+  for i ulong 3
+    put ms_hits add offset i 0
+  end
+end
+
+fn ms_observe lane ulong id ulong to void
+  t = get ms_total lane
+  put ms_total lane add t 1
+  step = rem t 64
+  live = get ms_live lane
+  bank = add mul lane 2 get mp_choice lane
+  base = ulong get mp_member add mul bank 257 id
+  actual = base
+  if ne live 0
+    actual = ms_replay live ms_side get ms_tree live hk_page 184 id
+  end
+  if lt step 32
+    index = add mul lane 32 step
+    put ms_ids index id
+    for j ulong 4
+      put ms_data add mul index 4 j get hk_page add j 184
+    end
+    if eq step 31
+      ms_train lane
+    end
+    ret
+  end
+  trial = get ms_trial lane
+  hit = ms_replay trial ms_side get ms_tree trial hk_page 184 id
+  p = mul lane 3
+  put ms_hits p add get ms_hits p base
+  put ms_hits add p 1 add get ms_hits add p 1 actual
+  put ms_hits add p 2 add get ms_hits add p 2 hit
+  if eq step 63
+    ms_decide lane
+  end
+end

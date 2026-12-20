@@ -3,7 +3,7 @@ OUT_DIR ?= build
 BI_OUT := $(OUT_DIR)/board-induction
 BI_OMC ?= seed/out/omc
 BI_INSPECT ?= omega-inspector
-BI_UNITS = src/turing/ty_core_lib.om $(filter %board_core.om,$^) src/turing/$*.om
+BI_UNITS = src/turing/ty_core_lib.om $(filter %board_core.om %xlang_synthesis.om,$^) src/turing/$*.om
 .PRECIOUS: $(BI_OUT)/%.om
 $(BI_OUT)/%.om: src/turing/ty_core_lib.om src/turing/%.om mk/board_induction.mk
 	@mkdir -p $(@D)
@@ -30,6 +30,7 @@ test-board-induction: $(BI_OUT)/board_induce $(BI_OUT)/board_oracle
 
 # XL1. Only the learner and the BI1 executable share the board predicate.
 $(BI_OUT)/board_induce.om $(BI_OUT)/xlang.om: src/turing/board_core.om
+$(BI_OUT)/xlang.om: src/turing/xlang_synthesis.om
 
 .PHONY: test-xlang
 test-xlang: test-board-induction $(BI_OUT)/xlang $(BI_OUT)/xlang_cases $(BI_OUT)/xlang_schedule
@@ -734,8 +735,75 @@ time-memory-policy:
 	 for mode in search reuse; do \
 	  if test "$$mode" = search; then set -- policy hot fits uncached; else set -- policy hot fits; fi; \
 	  f="result-$$lib-$$item-$$mode.times"; \
-	  timeout 13 ./resident_bench "$$@" <"$$q" >"$$f"; \
+	  timeout 13 ./resident_bench $(BI_SYNTH) "$$@" <"$$q" >"$$f"; \
 	  echo "$$lib $$item $$mode"; tail -1 "$$f"; \
 	 done; \
 	done; \
 	echo POLICY_TIMING_PASS;
+
+# MP2. Put the MP1 executable in prior. The earlier full compatibility
+# gates are prerequisites. Compare P and D, since local token IDs may move.
+.PHONY: compare-synthesis time-synthesis
+compare-synthesis: compare-memory-policy
+	@set -eu; cd $(BI_OUT); \
+	for scenario in cycle groups formula burst transfer; do \
+	 case $$scenario in \
+	  cycle) ids="061 200 201 202 203 204 205"; before=32; after=6 ;; \
+	  groups) ids="061 200 201 202 203 204 205 206"; before=32; after=25 ;; \
+	  formula) ids="202 201 205 061 061 200 206 200 061 203 061 203 200 200 202 202"; before=6; after=3 ;; \
+	  burst) ids="200 201 202 203 204 205 200 201 206 207 210 211 212 213 206 207"; before=16; after=16 ;; \
+	  transfer) ids="202 206 061 205 204 200 203 201 205 061 206 201 202 200 204 203 061 205 204 200 203 201 202 206 206 201 202 200 204 203 205 061"; before=16; after=15 ;; \
+	 esac; \
+	 for rep in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do for id in $$ids; do echo "$$id"; done; done >series; \
+	 if test "$$scenario" = transfer; then \
+	  { head -64 groups.ids; head -32 series; } >transfer.ids; \
+	 else head -96 series >"$$scenario.ids"; fi; \
+	 while read -r id; do printf F; cat "h$$id.F"; printf A; cat "h$$id.H"; done <"$$scenario.ids" >"$$scenario.frames"; \
+	 head -c 5312 "$$scenario.frames" >"$$scenario.train"; \
+	 tail -32 "$$scenario.ids" >post.ids; \
+	 while read -r id; do printf F; cat "h$$id.F"; printf A; cat "h$$id.H"; printf PD; done <post.ids >post.frames; \
+	 while read -r id; do cat "h$$id.P" "h$$id.D"; done <post.ids >gold; \
+	 for mode in M J; do \
+	  bin=xlang; want=$$after; if test "$$mode" = M; then bin=prior; want=$$before; fi; \
+	  p="$$scenario-$$mode"; cp learn.hk "$$p.hk"; \
+	  { printf "%sO" "$$mode"; cat "$$scenario.train" post.frames; printf X; } |./"$$bin" 3<>"$$p.hk" >"$$p.out" 2>"$$p.log"; \
+	  grep '^archive=.* matched=[1-9]' "$$p.log" >fits; test "$$(wc -l <fits)" -eq 96; \
+	  tail -32 fits >"$$p.post"; \
+	  test "$$(grep -c ' reads=1 ' "$$p.post")" = "$$want"; \
+	  test "$$(grep -Ec ' reads=[01] ' "$$p.post")" = 32; \
+	  tail -c 16896 "$$p.out" >pd; \
+	  for i in $$(seq 0 31); do dd if=pd bs=528 skip="$$i" count=1 2>/dev/null|tail -c 512; done |cmp gold -; \
+	  echo "$$p post=32 reads=$$want predictions=PASS"; \
+	 done; \
+	done; \
+	grep '^synthesis=.*predicate=0 programs=5 .*T_ideal_micro=126000000 .*active=9$$' cycle-J.log; \
+	grep '^synthesis=.*predicate=130 programs=0,0 .*T_ideal_micro=16000000 .*active=9$$' groups-J.log; \
+	grep -q 'lane=9 ' groups-J.post; grep -q 'lane=10 ' groups-J.post; \
+	grep '^synthesis=.*predicate=0 programs=31 .*T_ideal_micro=11000000 .*active=9$$' formula-J.log; \
+	grep '^synthesis=.*T_ideal_micro=-64000000 .*active=0$$' burst-J.log
+	@set -eu; cd $(BI_OUT); \
+	cp learn.hk continuous.hk; cp learn.hk resumed.hk; \
+	{ printf JO; cat groups.train burst.train; printf X; }|./xlang 3<>continuous.hk >full.out 2>full.log; \
+	head -c 3320 groups.train >opening; tail -c 1992 groups.train >ending; \
+	{ printf JO; cat opening; printf X; }|./xlang 3<>resumed.hk >start.out 2>start.log; \
+	if grep -q '^synthesis=' start.log; then exit 1; fi; \
+	{ printf jO; cat ending burst.train; printf X; }|./xlang 3<>resumed.hk >end.out 2>end.log; \
+	cmp continuous.hk resumed.hk; grep '^synthesis=' full.log >decisions; grep '^synthesis=' end.log |cmp - decisions; \
+	grep '^synthesis=.*uses=128 .*reset_micro=4000000 active=0$$' decisions; \
+	{ printf JOW3; cat groups.train; printf X; }|./xlang 3<>resumed.hk >manual.out 2>manual.log; \
+	grep '^synthesis=' manual.log|cmp - decisions; \
+	{ printf JO; for t in T C L A G Y V; do printf F; cat "target$$t.F"; done; printf X; }|./xlang 3<groups-J.hk >protected2 2>protected2.log; \
+	{ printf O; cat answers; }|cmp - protected2; \
+	cp groups-J.hk rejected.hk; rc=0; \
+	{ printf JOF; cat h205.F; printf A; cat h206.H; printf X; }|./xlang 3<>rejected.hk >deny 2>wrong.log ||rc=$$?; \
+	test "$$rc" = 67; cmp rejected.hk groups-J.hk; \
+	printf '?'|dd of=rejected.hk bs=1 seek=12984 conv=notrunc 2>/dev/null; \
+	rc=0; printf JOX|./xlang 3<rejected.hk >deny 2>tamper.log ||rc=$$?; test "$$rc" = 69; test ! -s deny; \
+	cp learn.hk dims.hk; \
+	{ printf JO; for i in $$(seq 1 64); do printf F; cat h217.F; printf A; cat h217.H; done; printf PDX; }|./xlang 3<>dims.hk >dims.out 2>dims.log; \
+	grep '^synthesis=2 uses=64 .*active=0$$' dims.log; \
+	tail -c 8192 dims.out >dims.pd; cat h217.P h217.D|cmp - dims.pd; \
+	echo SYNTHESIS_PASS
+
+time-synthesis: BI_SYNTH = paired synthesis
+time-synthesis: time-memory-policy
