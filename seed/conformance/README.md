@@ -22,18 +22,76 @@ Total verified assertions per clean run: **52 checks**.
 
 Build twice with the pinned seeded compiler (`seed/out/omc`, pinned in `seed/out/omc.sha256`) and verify 2x bit-identical output:
 
-```sh
-{ printf 'om2\n'; cat seed/ng/sha256.om seed/conformance/gate_om_1_0_conformance.om; } | seed/out/omc > /tmp/om_sw_conf10/gate_1
-{ printf 'om2\n'; cat seed/ng/sha256.om seed/conformance/gate_om_1_0_conformance.om; } | seed/out/omc > /tmp/om_sw_conf10/gate_2
-cmp /tmp/om_sw_conf10/gate_1 /tmp/om_sw_conf10/gate_2
-chmod +x /tmp/om_sw_conf10/gate_1
-```
-
-Run the full conformance suite:
+Run these commands from the repository root in a shell with `set -e`.
 
 ```sh
-/tmp/om_sw_conf10/gate_1 <OMC_BIN> <REPO_ROOT> <SCRATCH_DIR>
+work=$(mktemp -d)
+sha256sum -c seed/out/omc.sha256
+{ printf 'om2\n'; cat seed/ng/sha256.om seed/conformance/gate_om_1_0_conformance.om; } > "$work/check.om"
+seed/out/omc < "$work/check.om" > "$work/gate_1"
+seed/out/omc < "$work/check.om" > "$work/gate_2"
+cmp "$work/gate_1" "$work/gate_2"
+chmod +x "$work/gate_1"
+"$work/gate_1" "$PWD/seed/out/omc" "$PWD" "$work/run"
 ```
+
+### Selecting an exact compiler profile
+
+The default `m1-c2` profile uses three byte expectations measured with the
+unmodified compiler in `6984253cb`. They cover the optimized `x-two` entry,
+the sized output in `o-out` and the matching release and erased contract
+artifacts. A wrong digest fails immediately. The other byte checks and the
+runtime, refusal, ordering and fault checks apply to both profiles.
+
+To replay the original expectations, set `old` to a separate checkout of
+`967c7d0e355337c6e5aeb3af50bda190115a0ab0` and run
+`"$work/gate_1" "$old/seed/out/omc" "$old" "$work/previous" pre-m1-c2`.
+Running either compiler with the other profile should fail at step 24.
+
+### Full C2 manifest
+
+The 52 checks include a sample. The full replay uses all 5,876 cases.
+The proposed [unified delta](../qualification/om2/manifest-c2-unified.txt)
+records answers from the earlier compiler in `967c7d0e3`. It requires
+review under [section 7 of the profile](../../docs/OM-1.0-PROFILE.md).
+The original manifest stays intact. Across all six deltas, 74 distinct
+rows change. The profile builder checks a fixed digest of the ordered
+input as well as each case name, operation and source specification.
+It never reads the candidate compiler's answers.
+
+Continue in the same shell to reproduce the proposed profile.
+
+```sh
+q=seed/qualification/om2
+{ printf 'om2\n'; cat seed/ng/sha256.om "$q/c2_profile.om"; } > "$work/profile.om"
+seed/out/omc < "$work/profile.om" > "$work/profile"
+seed/out/omc < "$q/gate.om" > "$work/replay"
+chmod +x "$work/profile" "$work/replay"
+cat "$q/manifest-c2.txt" "$q/manifest-c2-capacity.txt" "$q/manifest-c2-batch2.txt" \
+    "$q/manifest-c2-fpvreg.txt" "$q/manifest-c2-closerange.txt" \
+    "$q/manifest-c2-longnames.txt" "$q/manifest-c2-unified.txt" > "$work/input"
+"$work/profile" < "$work/input" > "$work/amended"
+printf '%s  %s\n' c7edd96febb44cfa98279b8c299ca9d36bac4a8aa4c1c1cade20825a1956a362 "$work/amended" | sha256sum -c -
+"$work/replay" "$PWD/seed/out/omc" "$(cut -d' ' -f1 seed/out/omc.sha256)" "$work/amended" "$work/cases"
+```
+
+For the historical comparison, pass `"$q/manifest-c2.txt"` in place of
+`"$work/amended"` and choose a fresh scratch directory. A disagreement
+with that file remains a failure of the original profile.
+
+### Loop checks and compiler startup
+
+Run `sh seed/omc/verify-compiler.sh` on AArch64 Linux to include the
+contract suite. Invariants run before testing for exit, including zero
+iterations, the final failed comparison and a return through `continue`.
+Only the body may assume an index below the loop limit.
+
+The first `omc-host` row of [the unified manifest](../omc/uni/omc-uni.units)
+selects `om2 stack256 oom` for the host compiler. This reserves 256 MiB
+of virtual stack for recursive parsing. Linux can report error 14 and
+leave stdout empty if the reservation fails. Normal programs and
+`omc-core` consumers keep the standard stack. A bare function cannot
+request the host startup path.
 
 ### External Fail-Closed Negative Control Modes
 

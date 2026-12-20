@@ -117,6 +117,10 @@ chmod 755 "$ENC_BIN"
 
 echo "=== [4/11] compiler suites ==="
 if [ "$OS" = "Linux" ]; then
+  "$OMC" < seed/qualification/om2/gate.om > "$TMP/contracts-gate"
+  chmod 755 "$TMP/contracts-gate"
+  "$TMP/contracts-gate" "$OMC" "$(sha256_file "$OMC")" \
+    seed/omc/contracts/contracts.cases "$TMP/contracts"
   for g in \
     seed/omc/gate-range.sh \
     seed/omc/gate-simd.sh \
