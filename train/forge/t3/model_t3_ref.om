@@ -1,0 +1,1594 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/t3/model_t3_ref.om: Pure Seeded OM-2 FP64 CPU Reference Model for Track 3 GPT.
+note Exact architecture parity with KellerJordan/modded-nanogpt PR #434 train_gpt_v9_solo1.py:
+note   - Configurable (vocab, n_layer, n_embd, n_head, head_dim, T)
+note     supports mini GPT(256, 2, 128) and full GPT(50304, 12, 768) with zero static globals.
+note   - Untied embed[V, D] and proj[V, D] (with bias[V]).
+note   - Linear biases on attn q/k/v/proj, mlp fc/proj, and lm_head proj.
+note   - Post-embed RMSNorm(gains), block pre-attn/pre-MLP RMSNorm(gains), pre-head RMSNorm(gains).
+note   - Parameterless QK-RMSNorm immediately before half-truncate RoPE:
+note     angular_freq = [(1/1024)^lin(0, 1, steps=E/4), zeros(E/4)], y1=x1*c+x2*s, y2=-x1*s+x2*c.
+note   - Causal SDPA with fixed scale=0.12 (NOT 1/sqrt(head_dim)).
+note   - MLP with ReLU(x)^2 activation and bias on fc and proj (ROW_COL layout for sym_teleport.om).
+note   - Rational logit softcap: 15 * x * rsqrt(x^2 + 225).
+note   - Cross-entropy loss (both sum and mean; backward respects loss_mode).
+note   - Exact PyTorch Track 3 init: embed ~ N(0,1), Linear w,b ~ U(-1/sqrt(fan_in), 1/sqrt(fan_in)), RMSNorm gains = 1.
+note All functions use <= 6 param slots, <= 16 regs, and nested/chunked loops (no 10M while cap).
+
+const T3_META_HDR ulong 16
+const T3_C_V ulong 0
+const T3_C_L ulong 1
+const T3_C_D ulong 2
+const T3_C_H ulong 3
+const T3_C_E ulong 4
+const T3_C_T ulong 5
+const T3_C_LOSS_MODE ulong 6
+const T3_C_RMS_EPS ulong 7
+const T3_C_ATTN_SCALE ulong 8
+const T3_C_F ulong 9
+const T3_C_SOFTCAP ulong 10
+const T3_C_SOFTCAP2 ulong 11
+const T3_C_CUR_LAYER ulong 12
+const T3_C_CUR_VI ulong 13
+const T3_C_CUR_DY ulong 14
+
+const T3_LOSS_SUM ulong 0
+const T3_LOSS_MEAN ulong 1
+
+note Block parameter sub-indices inside t3_blk_off(cfg, l, slot).
+const T3_B_N1 ulong 0
+const T3_B_QW ulong 1
+const T3_B_QB ulong 2
+const T3_B_KW ulong 3
+const T3_B_KB ulong 4
+const T3_B_VW ulong 5
+const T3_B_VB ulong 6
+const T3_B_PW ulong 7
+const T3_B_PB ulong 8
+const T3_B_N2 ulong 9
+const T3_B_FCW ulong 10
+const T3_B_FCB ulong 11
+const T3_B_PRW ulong 12
+const T3_B_PRB ulong 13
+
+note Activation slot indices inside one layer of act[].
+const T3_A_XIN ulong 0
+const T3_A_N1OUT ulong 1
+const T3_A_N1INV ulong 2
+const T3_A_QRAW ulong 3
+const T3_A_KRAW ulong 4
+const T3_A_V ulong 5
+const T3_A_QNORM ulong 6
+const T3_A_QINV ulong 7
+const T3_A_KNORM ulong 8
+const T3_A_KINV ulong 9
+const T3_A_QROPE ulong 10
+const T3_A_KROPE ulong 11
+const T3_A_ATTNP ulong 12
+const T3_A_CTX ulong 13
+const T3_A_XMID ulong 14
+const T3_A_N2OUT ulong 15
+const T3_A_N2INV ulong 16
+const T3_A_MLPPRE ulong 17
+const T3_A_MLPACT ulong 18
+
+note Scratch slot indices inside scratch region (for backward).
+const T3_S_DA ulong 0
+const T3_S_DB ulong 1
+const T3_S_DQ ulong 2
+const T3_S_DK ulong 3
+const T3_S_DV ulong 4
+const T3_S_DQR ulong 5
+const T3_S_DKR ulong 6
+const T3_S_DM ulong 7
+const T3_S_DP ulong 8
+const T3_S_DSC ulong 9
+
+note ============================================================
+note Local FP64 math helpers (zero external deps, < 1e-14 error)
+note ============================================================
+
+fn t3_abs x f64 to f64
+  if lt x 0.0f64
+    ret sub 0.0f64 x
+  end
+  ret x
+end
+
+fn t3_exp x f64 to f64
+  if ne x x
+    ret x
+  end
+  if gt x 709.782712893384
+    ret bitcast f64 ulong 9218868437227405312
+  end
+  if lt x -745.1332191019412
+    ret 0.0f64
+  end
+  kf = mul x 1.4426950408889634
+  if ge kf 0.0f64
+    kf = add kf 0.5f64
+  else
+    kf = sub kf 0.5f64
+  end
+  k = long kf
+  r = sub sub x mul f64 k 0.6931471803691238 mul f64 k 1.9082149292705877e-10
+  p = add mul r 1.6059043836821613e-10 2.08767569878681e-9
+  p = add mul p r 2.505210838544172e-8
+  p = add mul p r 2.755731922398589e-7
+  p = add mul p r 2.7557319223985893e-6
+  p = add mul p r 0.0000248015873015873
+  p = add mul p r 0.0001984126984126984
+  p = add mul p r 0.001388888888888889
+  p = add mul p r 0.008333333333333333
+  p = add mul p r 0.041666666666666664
+  p = add mul p r 0.16666666666666666
+  p = add mul p r 0.5f64
+  p = add mul p r 1.0f64
+  p = add mul p r 1.0f64
+  k1 = div k 2
+  ret mul mul p bitcast f64 shl ulong add k1 1023 52 bitcast f64 shl ulong add sub k k1 1023 52
+end
+
+fn t3_log x f64 to f64
+  if ne x x
+    ret x
+  end
+  if lt x 0.0f64
+    ret bitcast f64 ulong 9221120237041090560
+  end
+  if eq x 0.0f64
+    ret bitcast f64 ulong 18442240474082181120
+  end
+  b = bitcast ulong x
+  e = long 0
+  if lt b 4503599627370496
+    b = bitcast ulong mul x 18014398509481984.0f64
+    e = long -54
+  end
+  e = add e sub long shr b 52 1023
+  m = bitcast f64 or and b 4503599627370495 4607182418800017408
+  if gt m 1.4142135623730951
+    m = mul m 0.5f64
+    e = add e 1
+  end
+  s = div sub m 1.0f64 add m 1.0f64
+  z = mul s s
+  q = add mul z 0.043478260869565216 0.047619047619047616
+  q = add mul q z 0.05263157894736842
+  q = add mul q z 0.058823529411764705
+  q = add mul q z 0.06666666666666667
+  q = add mul q z 0.07692307692307693
+  q = add mul q z 0.09090909090909091
+  q = add mul q z 0.1111111111111111
+  q = add mul q z 0.14285714285714285
+  q = add mul q z 0.2f64
+  q = add mul q z 0.3333333333333333
+  ret add mul 2.0f64 add s mul s mul z q mul f64 e 0.6931471805599453
+end
+
+fn t3_pow base f64 ex f64 to f64
+  if eq ex 0.0f64
+    ret 1.0f64
+  end
+  if le base 0.0f64
+    ret 0.0f64
+  end
+  ret t3_exp mul ex t3_log base
+end
+
+fn t3_sin_poly r f64 to f64
+  z = mul r r
+  p = add mul z 1.6059043836821613e-10 -2.505210838544172e-8
+  p = add mul p z 2.7557319223985893e-6
+  p = add mul p z -0.0001984126984126984
+  p = add mul p z 0.008333333333333333
+  p = add mul p z -0.16666666666666666
+  p = add mul p z 1.0f64
+  ret mul r p
+end
+
+fn t3_cos_poly r f64 to f64
+  z = mul r r
+  p = add mul z 2.08767569878681e-9 -2.755731922398589e-7
+  p = add mul p z 2.48015873015873e-5
+  p = add mul p z -0.001388888888888889
+  p = add mul p z 0.041666666666666664
+  p = add mul p z -0.5f64
+  p = add mul p z 1.0f64
+  ret p
+end
+
+fn t3_sincos x f64 sc_out edit f64 * to void
+  qf = mul x 0.6366197723675814
+  if ge qf 0.0f64
+    qf = add qf 0.5f64
+  else
+    qf = sub qf 0.5f64
+  end
+  qi = long qf
+  kf = f64 qi
+  r = sub sub x mul kf 1.5707963267341256 mul kf 6.077100506506192e-11
+  sp = t3_sin_poly r
+  cp = t3_cos_poly r
+  quad = and ulong qi 3
+  if eq quad 0
+    put sc_out 0 sp
+    put sc_out 1 cp
+    ret
+  end
+  if eq quad 1
+    put sc_out 0 cp
+    put sc_out 1 sub 0.0f64 sp
+    ret
+  end
+  if eq quad 2
+    put sc_out 0 sub 0.0f64 sp
+    put sc_out 1 sub 0.0f64 cp
+    ret
+  end
+  put sc_out 0 sub 0.0f64 cp
+  put sc_out 1 sp
+end
+
+note ============================================================
+note Deterministic xorshift64* PRNG for Track 3 init
+note ============================================================
+
+fn t3_rng_next st edit ulong * to ulong
+  x = get st 0
+  x = xor x shr x 12
+  x = xor x shl x 25
+  x = xor x shr x 27
+  put st 0 x
+  ret mul x 2685821657736338717
+end
+
+fn t3_rng_u01 st edit ulong * to f64
+  u = shr t3_rng_next st 11
+  ret mul f64 u 1.1102230246251565e-16
+end
+
+fn t3_rng_gauss st edit ulong * to f64
+  u1 = t3_rng_u01 st
+  if lt u1 1.0e-15
+    u1 = 1.0e-15
+  end
+  u2 = t3_rng_u01 st
+  rad = fsqrt mul -2.0f64 t3_log u1
+  sc = new f64 2 0.0f64
+  t3_sincos mul 6.283185307179586 u2 sc
+  ret mul rad get sc 1
+end
+
+note ============================================================
+note Config & offset layout helpers (nested/chunked, zero caps)
+note ============================================================
+
+note Initialize meta[0..15] from dims = [V, L, D, H, T] (4 slots).
+fn t3_cfg_init meta edit ulong * dims view ulong * to void
+  if lt len dims 5
+    trap 3
+  end
+  if lt len meta add T3_META_HDR mul 2 get dims 4
+    trap 3
+  end
+  if eq get dims 3 0
+    trap 8
+  end
+  if ne rem get dims 2 get dims 3 0
+    trap 8
+  end
+  e = div get dims 2 get dims 3
+  if ne rem e 4 0
+    trap 8
+  end
+  put meta T3_C_V get dims 0
+  put meta T3_C_L get dims 1
+  put meta T3_C_D get dims 2
+  put meta T3_C_H get dims 3
+  put meta T3_C_E e
+  put meta T3_C_T get dims 4
+  put meta T3_C_LOSS_MODE T3_LOSS_SUM
+  put meta T3_C_RMS_EPS bitcast ulong div 1.0f64 8388608.0f64
+  put meta T3_C_ATTN_SCALE bitcast ulong 0.12f64
+  put meta T3_C_F mul 4 get dims 2
+  put meta T3_C_SOFTCAP bitcast ulong 15.0f64
+  put meta T3_C_SOFTCAP2 bitcast ulong 225.0f64
+  put meta T3_C_CUR_LAYER 0
+end
+
+fn t3_blk_stride cfg view ulong * to ulong
+  d = get cfg T3_C_D
+  f = get cfg T3_C_F
+  ret add add add mul 4 mul d d mul 2 mul d f f mul 7 d
+end
+
+fn t3_param_count cfg view ulong * to ulong
+  v = get cfg T3_C_V
+  l = get cfg T3_C_L
+  d = get cfg T3_C_D
+  ret add add add mul 2 mul v d mul 2 d mul l t3_blk_stride cfg v
+end
+
+fn t3_emb_w_off cfg view ulong * to ulong
+  ret 0
+end
+
+fn t3_n1_g_off cfg view ulong * to ulong
+  ret mul get cfg T3_C_V get cfg T3_C_D
+end
+
+fn t3_blk_base_off cfg view ulong * layer ulong to ulong
+  d = get cfg T3_C_D
+  ret add add mul get cfg T3_C_V d d mul layer t3_blk_stride cfg
+end
+
+fn t3_blk_off cfg view ulong * layer ulong slot ulong to ulong
+  d = get cfg T3_C_D
+  f = get cfg T3_C_F
+  dd = mul d d
+  o = t3_blk_base_off cfg layer
+  if eq slot T3_B_N1
+    ret o
+  end
+  o = add o d
+  if eq slot T3_B_QW
+    ret o
+  end
+  o = add o dd
+  if eq slot T3_B_QB
+    ret o
+  end
+  o = add o d
+  if eq slot T3_B_KW
+    ret o
+  end
+  o = add o dd
+  if eq slot T3_B_KB
+    ret o
+  end
+  o = add o d
+  if eq slot T3_B_VW
+    ret o
+  end
+  o = add o dd
+  if eq slot T3_B_VB
+    ret o
+  end
+  o = add o d
+  if eq slot T3_B_PW
+    ret o
+  end
+  o = add o dd
+  if eq slot T3_B_PB
+    ret o
+  end
+  o = add o d
+  if eq slot T3_B_N2
+    ret o
+  end
+  o = add o d
+  if eq slot T3_B_FCW
+    ret o
+  end
+  o = add o mul d f
+  if eq slot T3_B_FCB
+    ret o
+  end
+  o = add o f
+  if eq slot T3_B_PRW
+    ret o
+  end
+  ret add o mul d f
+end
+
+fn t3_n2_g_off cfg view ulong * to ulong
+  d = get cfg T3_C_D
+  ret add add mul get cfg T3_C_V d d mul get cfg T3_C_L t3_blk_stride cfg
+end
+
+fn t3_head_w_off cfg view ulong * to ulong
+  ret add t3_n2_g_off cfg get cfg T3_C_D
+end
+
+fn t3_head_b_off cfg view ulong * to ulong
+  ret add t3_head_w_off cfg mul get cfg T3_C_V get cfg T3_C_D
+end
+
+fn t3_act_blk_stride cfg view ulong * to ulong
+  t = get cfg T3_C_T
+  d = get cfg T3_C_D
+  h = get cfg T3_C_H
+  f = get cfg T3_C_F
+  ret add add add add mul 12 mul t d mul 2 t mul 2 mul t h mul h mul t t mul 2 mul t f
+end
+
+fn t3_act_emb_off cfg view ulong * to ulong
+  ret 0
+end
+
+fn t3_act_x0_off cfg view ulong * to ulong
+  ret mul get cfg T3_C_T get cfg T3_C_D
+end
+
+fn t3_act_embinv_off cfg view ulong * to ulong
+  ret mul 2 mul get cfg T3_C_T get cfg T3_C_D
+end
+
+fn t3_act_blk_off cfg view ulong * layer ulong slot ulong to ulong
+  t = get cfg T3_C_T
+  td = mul t get cfg T3_C_D
+  th = mul t get cfg T3_C_H
+  o = add add mul 2 td t mul layer t3_act_blk_stride cfg
+  if eq slot T3_A_XIN
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_N1OUT
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_N1INV
+    ret o
+  end
+  o = add o t
+  if eq slot T3_A_QRAW
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_KRAW
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_V
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_QNORM
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_QINV
+    ret o
+  end
+  o = add o th
+  if eq slot T3_A_KNORM
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_KINV
+    ret o
+  end
+  o = add o th
+  if eq slot T3_A_QROPE
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_KROPE
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_ATTNP
+    ret o
+  end
+  o = add o mul get cfg T3_C_H mul t t
+  if eq slot T3_A_CTX
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_XMID
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_N2OUT
+    ret o
+  end
+  o = add o td
+  if eq slot T3_A_N2INV
+    ret o
+  end
+  o = add o t
+  if eq slot T3_A_MLPPRE
+    ret o
+  end
+  ret add o mul t get cfg T3_C_F
+end
+
+fn t3_act_xfinal_off cfg view ulong * to ulong
+  t = get cfg T3_C_T
+  td = mul t get cfg T3_C_D
+  ret add add mul 2 td t mul get cfg T3_C_L t3_act_blk_stride cfg
+end
+
+fn t3_act_nhead_off cfg view ulong * to ulong
+  ret add t3_act_xfinal_off cfg mul get cfg T3_C_T get cfg T3_C_D
+end
+
+fn t3_act_nhinv_off cfg view ulong * to ulong
+  ret add t3_act_nhead_off cfg mul get cfg T3_C_T get cfg T3_C_D
+end
+
+fn t3_act_lraw_off cfg view ulong * to ulong
+  ret add t3_act_nhinv_off cfg get cfg T3_C_T
+end
+
+fn t3_logits_off cfg view ulong * to ulong
+  ret add t3_act_lraw_off cfg mul get cfg T3_C_T get cfg T3_C_V
+end
+
+fn t3_probs_off cfg view ulong * to ulong
+  ret add t3_logits_off cfg mul get cfg T3_C_T get cfg T3_C_V
+end
+
+fn t3_rope_cos_off cfg view ulong * to ulong
+  ret add t3_probs_off cfg mul get cfg T3_C_T get cfg T3_C_V
+end
+
+fn t3_rope_sin_off cfg view ulong * to ulong
+  ret add t3_rope_cos_off cfg mul get cfg T3_C_T div get cfg T3_C_E 2
+end
+
+fn t3_scratch_off cfg view ulong * to ulong
+  ret add t3_rope_sin_off cfg mul get cfg T3_C_T div get cfg T3_C_E 2
+end
+
+fn t3_scratch_slot_off cfg view ulong * slot ulong to ulong
+  t = get cfg T3_C_T
+  td = mul t get cfg T3_C_D
+  o = t3_scratch_off cfg
+  if lt slot 7
+    ret add o mul slot td
+  end
+  o = add o mul 7 td
+  if eq slot T3_S_DM
+    ret o
+  end
+  o = add o mul t get cfg T3_C_F
+  if eq slot T3_S_DP
+    ret o
+  end
+  ret add o t
+end
+
+fn t3_dw_off cfg view ulong * to ulong
+  t = get cfg T3_C_T
+  ret add t3_scratch_off cfg add add mul 7 mul t get cfg T3_C_D mul t get cfg T3_C_F mul 2 t
+end
+
+fn t3_loss_off cfg view ulong * to ulong
+  ret add t3_dw_off cfg t3_param_count cfg
+end
+
+fn t3_buf_size cfg view ulong * to ulong
+  ret add t3_loss_off cfg 2
+end
+
+note Populate sym_teleport.om meta = [w_fc_off, w_proj_off, b_fc_off, D, F, 1].
+fn t3_tp_fill_meta cfg view ulong * layer ulong tp_meta edit ulong * to void
+  if lt len tp_meta 6
+    trap 3
+  end
+  put tp_meta 0 t3_blk_off cfg layer T3_B_FCW
+  put tp_meta 1 t3_blk_off cfg layer T3_B_PRW
+  put tp_meta 2 t3_blk_off cfg layer T3_B_FCB
+  put tp_meta 3 get cfg T3_C_D
+  put tp_meta 4 get cfg T3_C_F
+  put tp_meta 5 1
+end
+
+note ============================================================
+note Weight Initialization (exact Track 3 PyTorch distributions)
+note ============================================================
+
+note sp = [off, n_rows, n_cols] (6 slots).
+fn t3_fill_uniform w edit f64 * sp view ulong * rng edit ulong * to void
+  bnd = div 1.0f64 fsqrt f64 get sp 2
+  r = ulong 0
+  while lt r get sp 1 bound 1000000
+    rb = add get sp 0 mul r get sp 2
+    c = ulong 0
+    while lt c get sp 2 bound 1000000
+      u = sub mul 2.0f64 t3_rng_u01 rng 1.0f64
+      put w add rb c mul u bnd
+      c = add c 1
+    end
+    r = add r 1
+  end
+end
+
+note sp = [off, n_out, fan_in] (6 slots).
+fn t3_fill_bias w edit f64 * sp view ulong * rng edit ulong * to void
+  bnd = div 1.0f64 fsqrt f64 get sp 2
+  i = ulong 0
+  while lt i get sp 1 bound 1000000
+    u = sub mul 2.0f64 t3_rng_u01 rng 1.0f64
+    put w add get sp 0 i mul u bnd
+    i = add i 1
+  end
+end
+
+fn t3_fill_ones w edit f64 * off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 1000000
+    put w add off i 1.0f64
+    i = add i 1
+  end
+end
+
+fn t3_init_lin w edit f64 * sp edit ulong * rng edit ulong * to void
+  note sp = [w_off, out_d, in_d, b_off]
+  t3_fill_uniform w view sp rng
+  put sp 0 get sp 3
+  t3_fill_bias w view sp rng
+end
+
+fn t3_init_block w edit f64 * cfg view ulong * rng edit ulong * to void
+  l = get cfg T3_C_CUR_LAYER
+  d = get cfg T3_C_D
+  f = get cfg T3_C_F
+  sp = new ulong 4 0
+  t3_fill_ones w t3_blk_off cfg l T3_B_N1 d
+  put sp 1 d
+  put sp 2 d
+  put sp 0 t3_blk_off cfg l T3_B_QW
+  put sp 3 t3_blk_off cfg l T3_B_QB
+  t3_init_lin w sp rng
+  put sp 0 t3_blk_off cfg l T3_B_KW
+  put sp 3 t3_blk_off cfg l T3_B_KB
+  t3_init_lin w sp rng
+  put sp 0 t3_blk_off cfg l T3_B_VW
+  put sp 3 t3_blk_off cfg l T3_B_VB
+  t3_init_lin w sp rng
+  put sp 0 t3_blk_off cfg l T3_B_PW
+  put sp 3 t3_blk_off cfg l T3_B_PB
+  t3_init_lin w sp rng
+  t3_fill_ones w t3_blk_off cfg l T3_B_N2 d
+  put sp 0 t3_blk_off cfg l T3_B_FCW
+  put sp 1 f
+  put sp 2 d
+  put sp 3 t3_blk_off cfg l T3_B_FCB
+  t3_init_lin w sp rng
+  put sp 0 t3_blk_off cfg l T3_B_PRW
+  put sp 1 d
+  put sp 2 f
+  put sp 3 t3_blk_off cfg l T3_B_PRB
+  t3_init_lin w sp rng
+end
+
+fn t3_init_weights cfg edit ulong * w edit f64 * seed ulong to void
+  if lt len w t3_param_count cfg
+    trap 3
+  end
+  rng = new ulong 1 0
+  put rng 0 or seed 1
+  r = ulong 0
+  while lt r get cfg T3_C_V bound 1000000
+    rb = mul r get cfg T3_C_D
+    c = ulong 0
+    while lt c get cfg T3_C_D bound 1000000
+      put w add rb c t3_rng_gauss rng
+      c = add c 1
+    end
+    r = add r 1
+  end
+  t3_fill_ones w t3_n1_g_off view cfg get cfg T3_C_D
+  li = ulong 0
+  while lt li get cfg T3_C_L bound 1024
+    put cfg T3_C_CUR_LAYER li
+    t3_init_block w view cfg rng
+    li = add li 1
+  end
+  t3_fill_ones w t3_n2_g_off view cfg get cfg T3_C_D
+  sp = new ulong 4 0
+  put sp 0 t3_head_w_off view cfg
+  put sp 1 get cfg T3_C_V
+  put sp 2 get cfg T3_C_D
+  put sp 3 t3_head_b_off view cfg
+  t3_init_lin w sp rng
+end
+
+note ============================================================
+note Primitive Forward Kernels (<= 6 slots, <= 15 regs)
+note ============================================================
+
+note sp = [x_off, w_off, b_off, y_off, T, in_d, out_d]
+fn t3_linear_fwd w view f64 * buf edit f64 * sp view ulong * to void
+  t = ulong 0
+  while lt t get sp 4 bound 100000
+    o = ulong 0
+    while lt o get sp 6 bound 1000000
+      acc = get w add get sp 2 o
+      xb = add get sp 0 mul t get sp 5
+      wb = add get sp 1 mul o get sp 5
+      i = ulong 0
+      while lt i get sp 5 bound 100000
+        acc = add acc mul get buf add xb i get w add wb i
+        i = add i 1
+      end
+      put buf add get sp 3 add mul t get sp 6 o acc
+      o = add o 1
+    end
+    t = add t 1
+  end
+end
+
+note RMSNorm with optional gains. sp = [x_off, g_off, y_off, inv_off, T, D, has_g, eps_bits].
+fn t3_rmsnorm_fwd w view f64 * buf edit f64 * sp view ulong * to void
+  t = ulong 0
+  while lt t get sp 4 bound 100000
+    ss = 0.0f64
+    j = ulong 0
+    while lt j get sp 5 bound 100000
+      xv = get buf add add get sp 0 mul t get sp 5 j
+      ss = add ss mul xv xv
+      j = add j 1
+    end
+    inv = div 1.0f64 fsqrt add div ss f64 get sp 5 bitcast f64 get sp 7
+    put buf add get sp 3 t inv
+    j = ulong 0
+    while lt j get sp 5 bound 100000
+      xv = mul get buf add add get sp 0 mul t get sp 5 j inv
+      if ne get sp 6 0
+        xv = mul xv get w add get sp 1 j
+      end
+      put buf add add get sp 2 mul t get sp 5 j xv
+      j = add j 1
+    end
+    t = add t 1
+  end
+end
+
+fn t3_build_rope buf edit f64 * cfg view ulong * to void
+  if gt div get cfg T3_C_E 2 256
+    trap 8
+  end
+  freqs = new f64 256 0.0f64
+  i = ulong 0
+  while lt i div get cfg T3_C_E 4 bound 1024
+    frac = 0.0f64
+    if gt div get cfg T3_C_E 4 1
+      frac = div f64 i f64 sub div get cfg T3_C_E 4 1
+    end
+    put freqs i t3_pow div 1.0f64 1024.0f64 frac
+    i = add i 1
+  end
+  sc = new f64 2 0.0f64
+  p = ulong 0
+  while lt p get cfg T3_C_T bound 100000
+    j = ulong 0
+    while lt j div get cfg T3_C_E 2 bound 1024
+      t3_sincos mul f64 p get freqs j sc
+      put buf add t3_rope_cos_off cfg add mul p div get cfg T3_C_E 2 j get sc 1
+      put buf add t3_rope_sin_off cfg add mul p div get cfg T3_C_E 2 j get sc 0
+      j = add j 1
+    end
+    p = add p 1
+  end
+end
+
+note sp = [x_off, y_off, T, H, E, cos_off, sin_off].
+fn t3_rope_pair buf edit f64 * sp view ulong * t ulong h ulong to void
+  half = div get sp 4 2
+  xb = add get sp 0 add mul t mul get sp 3 get sp 4 mul h get sp 4
+  yb = add get sp 1 add mul t mul get sp 3 get sp 4 mul h get sp 4
+  j = ulong 0
+  while lt j half bound 1024
+    x1 = get buf add xb j
+    x2 = get buf add xb add j half
+    put buf add yb j add mul x1 get buf add get sp 5 add mul t half j mul x2 get buf add get sp 6 add mul t half j
+    put buf add yb add j half add mul sub 0.0f64 x1 get buf add get sp 6 add mul t half j mul x2 get buf add get sp 5 add mul t half j
+    j = add j 1
+  end
+end
+
+fn t3_rope_fwd buf edit f64 * sp view ulong * to void
+  t = ulong 0
+  while lt t get sp 2 bound 100000
+    h = ulong 0
+    while lt h get sp 3 bound 1024
+      t3_rope_pair buf sp t h
+      h = add h 1
+    end
+    t = add t 1
+  end
+end
+
+note Causal SDPA forward for one (head, query_t) row.
+note sp = [q_off, k_off, v_off, p_off, ctx_off, T, H, E, scale_bits].
+fn t3_attn_fwd_scores buf edit f64 * sp view ulong * h ulong t ulong to f64
+  pb = add get sp 3 add mul h mul get sp 5 get sp 5 mul t get sp 5
+  qb = add get sp 0 add mul t mul get sp 6 get sp 7 mul h get sp 7
+  mx = bitcast f64 ulong 18442240474082181120
+  s = ulong 0
+  while le s t bound 100000
+    dot = 0.0f64
+    j = ulong 0
+    while lt j get sp 7 bound 1024
+      dot = add dot mul get buf add qb j get buf add add get sp 1 add mul s mul get sp 6 get sp 7 mul h get sp 7 j
+      j = add j 1
+    end
+    dot = mul dot bitcast f64 get sp 8
+    put buf add pb s dot
+    if gt dot mx
+      mx = dot
+    end
+    s = add s 1
+  end
+  ret mx
+end
+
+fn t3_attn_fwd_row buf edit f64 * sp view ulong * h ulong t ulong to void
+  mx = t3_attn_fwd_scores buf sp h t
+  pb = add get sp 3 add mul h mul get sp 5 get sp 5 mul t get sp 5
+  sum_e = 0.0f64
+  s = ulong 0
+  while le s t bound 100000
+    ev = t3_exp sub get buf add pb s mx
+    put buf add pb s ev
+    sum_e = add sum_e ev
+    s = add s 1
+  end
+  inv_s = div 1.0f64 sum_e
+  s = ulong 0
+  while lt s get sp 5 bound 100000
+    if le s t
+      put buf add pb s mul get buf add pb s inv_s
+    else
+      put buf add pb s 0.0f64
+    end
+    s = add s 1
+  end
+end
+
+fn t3_attn_fwd_ctx buf edit f64 * sp view ulong * h ulong t ulong to void
+  d = mul get sp 6 get sp 7
+  pb = add get sp 3 add mul h mul get sp 5 get sp 5 mul t get sp 5
+  cb = add get sp 4 add mul t d mul h get sp 7
+  j = ulong 0
+  while lt j get sp 7 bound 1024
+    acc = 0.0f64
+    s = ulong 0
+    while le s t bound 100000
+      vb = add get sp 2 add mul s d mul h get sp 7
+      acc = add acc mul get buf add pb s get buf add vb j
+      s = add s 1
+    end
+    put buf add cb j acc
+    j = add j 1
+  end
+end
+
+fn t3_attn_fwd buf edit f64 * sp view ulong * to void
+  h = ulong 0
+  while lt h get sp 6 bound 1024
+    t = ulong 0
+    while lt t get sp 5 bound 100000
+      t3_attn_fwd_row buf sp h t
+      t3_attn_fwd_ctx buf sp h t
+      t = add t 1
+    end
+    h = add h 1
+  end
+end
+
+fn t3_add_vec buf edit f64 * a_off ulong b_off ulong dst_off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 1000000
+    put buf add dst_off i add get buf add a_off i get buf add b_off i
+    i = add i 1
+  end
+end
+
+fn t3_relu2_fwd buf edit f64 * src_off ulong dst_off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 1000000
+    xv = get buf add src_off i
+    if gt xv 0.0f64
+      put buf add dst_off i mul xv xv
+    else
+      put buf add dst_off i 0.0f64
+    end
+    i = add i 1
+  end
+end
+
+fn t3_copy_slice buf edit f64 * src_off ulong dst_off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 1000000
+    put buf add dst_off i get buf add src_off i
+    i = add i 1
+  end
+end
+
+note Forward attention sub-block of layer meta[T3_C_CUR_LAYER] (6 slots).
+fn t3_blk_attn_fwd w view f64 * buf edit f64 * meta view ulong * to void
+  l = get meta T3_C_CUR_LAYER
+  sp = new ulong 9 0
+  put sp 0 t3_act_blk_off meta l T3_A_XIN
+  put sp 1 t3_blk_off meta l T3_B_N1
+  put sp 2 t3_act_blk_off meta l T3_A_N1OUT
+  put sp 3 t3_act_blk_off meta l T3_A_N1INV
+  put sp 4 get meta T3_C_T
+  put sp 5 get meta T3_C_D
+  put sp 6 1
+  put sp 7 get meta T3_C_RMS_EPS
+  t3_rmsnorm_fwd w buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_N1OUT
+  put sp 4 get meta T3_C_T
+  put sp 5 get meta T3_C_D
+  put sp 6 get meta T3_C_D
+  put sp 1 t3_blk_off meta l T3_B_QW
+  put sp 2 t3_blk_off meta l T3_B_QB
+  put sp 3 t3_act_blk_off meta l T3_A_QRAW
+  t3_linear_fwd w buf view sp
+  put sp 1 t3_blk_off meta l T3_B_KW
+  put sp 2 t3_blk_off meta l T3_B_KB
+  put sp 3 t3_act_blk_off meta l T3_A_KRAW
+  t3_linear_fwd w buf view sp
+  put sp 1 t3_blk_off meta l T3_B_VW
+  put sp 2 t3_blk_off meta l T3_B_VB
+  put sp 3 t3_act_blk_off meta l T3_A_V
+  t3_linear_fwd w buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_QRAW
+  put sp 1 0
+  put sp 2 t3_act_blk_off meta l T3_A_QNORM
+  put sp 3 t3_act_blk_off meta l T3_A_QINV
+  put sp 4 mul get meta T3_C_T get meta T3_C_H
+  put sp 5 get meta T3_C_E
+  put sp 6 0
+  put sp 7 get meta T3_C_RMS_EPS
+  t3_rmsnorm_fwd w buf view sp
+  put sp 0 t3_act_blk_off meta l T3_A_KRAW
+  put sp 2 t3_act_blk_off meta l T3_A_KNORM
+  put sp 3 t3_act_blk_off meta l T3_A_KINV
+  t3_rmsnorm_fwd w buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_QNORM
+  put sp 1 t3_act_blk_off meta l T3_A_QROPE
+  put sp 2 get meta T3_C_T
+  put sp 3 get meta T3_C_H
+  put sp 4 get meta T3_C_E
+  put sp 5 t3_rope_cos_off meta
+  put sp 6 t3_rope_sin_off meta
+  t3_rope_fwd buf view sp
+  put sp 0 t3_act_blk_off meta l T3_A_KNORM
+  put sp 1 t3_act_blk_off meta l T3_A_KROPE
+  t3_rope_fwd buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_QROPE
+  put sp 1 t3_act_blk_off meta l T3_A_KROPE
+  put sp 2 t3_act_blk_off meta l T3_A_V
+  put sp 3 t3_act_blk_off meta l T3_A_ATTNP
+  put sp 4 t3_act_blk_off meta l T3_A_CTX
+  put sp 5 get meta T3_C_T
+  put sp 6 get meta T3_C_H
+  put sp 7 get meta T3_C_E
+  put sp 8 get meta T3_C_ATTN_SCALE
+  t3_attn_fwd buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_CTX
+  put sp 1 t3_blk_off meta l T3_B_PW
+  put sp 2 t3_blk_off meta l T3_B_PB
+  put sp 3 t3_act_blk_off meta l T3_A_XMID
+  put sp 4 get meta T3_C_T
+  put sp 5 get meta T3_C_D
+  put sp 6 get meta T3_C_D
+  t3_linear_fwd w buf view sp
+  t3_add_vec buf t3_act_blk_off meta l T3_A_XIN t3_act_blk_off meta l T3_A_XMID t3_act_blk_off meta l T3_A_XMID mul get meta T3_C_T get meta T3_C_D
+end
+
+note Forward MLP sub-block of layer meta[T3_C_CUR_LAYER] (6 slots).
+fn t3_blk_mlp_fwd w view f64 * buf edit f64 * meta view ulong * to void
+  l = get meta T3_C_CUR_LAYER
+  sp = new ulong 8 0
+  put sp 0 t3_act_blk_off meta l T3_A_XMID
+  put sp 1 t3_blk_off meta l T3_B_N2
+  put sp 2 t3_act_blk_off meta l T3_A_N2OUT
+  put sp 3 t3_act_blk_off meta l T3_A_N2INV
+  put sp 4 get meta T3_C_T
+  put sp 5 get meta T3_C_D
+  put sp 6 1
+  put sp 7 get meta T3_C_RMS_EPS
+  t3_rmsnorm_fwd w buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_N2OUT
+  put sp 1 t3_blk_off meta l T3_B_FCW
+  put sp 2 t3_blk_off meta l T3_B_FCB
+  put sp 3 t3_act_blk_off meta l T3_A_MLPPRE
+  put sp 4 get meta T3_C_T
+  put sp 5 get meta T3_C_D
+  put sp 6 get meta T3_C_F
+  t3_linear_fwd w buf view sp
+
+  t3_relu2_fwd buf t3_act_blk_off meta l T3_A_MLPPRE t3_act_blk_off meta l T3_A_MLPACT mul get meta T3_C_T get meta T3_C_F
+
+  out_off = t3_act_xfinal_off meta
+  if lt add l 1 get meta T3_C_L
+    out_off = t3_act_blk_off meta add l 1 T3_A_XIN
+  end
+  put sp 0 t3_act_blk_off meta l T3_A_MLPACT
+  put sp 1 t3_blk_off meta l T3_B_PRW
+  put sp 2 t3_blk_off meta l T3_B_PRB
+  put sp 3 out_off
+  put sp 4 get meta T3_C_T
+  put sp 5 get meta T3_C_F
+  put sp 6 get meta T3_C_D
+  t3_linear_fwd w buf view sp
+  t3_add_vec buf t3_act_blk_off meta l T3_A_XMID out_off out_off mul get meta T3_C_T get meta T3_C_D
+end
+
+fn t3_embed_fwd w view f64 * buf edit f64 * meta view ulong * to void
+  d = get meta T3_C_D
+  v = get meta T3_C_V
+  t = ulong 0
+  while lt t get meta T3_C_T bound 100000
+    tok = get meta add T3_META_HDR t
+    if ge tok v
+      trap 8
+    end
+    j = ulong 0
+    while lt j d bound 100000
+      put buf add add t3_act_emb_off meta mul t d j get w add mul tok d j
+      j = add j 1
+    end
+    t = add t 1
+  end
+end
+
+fn t3_softcap_row buf edit f64 * meta view ulong * t ulong to f64
+  v = get meta T3_C_V
+  rb = add t3_act_lraw_off meta mul t v
+  lb = add t3_logits_off meta mul t v
+  mx = bitcast f64 ulong 18442240474082181120
+  vi = ulong 0
+  while lt vi v bound 1000000
+    u = get buf add rb vi
+    lv = div mul bitcast f64 get meta T3_C_SOFTCAP u fsqrt add mul u u bitcast f64 get meta T3_C_SOFTCAP2
+    put buf add lb vi lv
+    if gt lv mx
+      mx = lv
+    end
+    vi = add vi 1
+  end
+  ret mx
+end
+
+fn t3_softcap_ce_row buf edit f64 * meta view ulong * t ulong to f64
+  mx = t3_softcap_row buf meta t
+  sum_e = 0.0f64
+  vi = ulong 0
+  while lt vi get meta T3_C_V bound 1000000
+    ev = t3_exp sub get buf add add t3_logits_off meta mul t get meta T3_C_V vi mx
+    put buf add add t3_probs_off meta mul t get meta T3_C_V vi ev
+    sum_e = add sum_e ev
+    vi = add vi 1
+  end
+  vi = ulong 0
+  while lt vi get meta T3_C_V bound 1000000
+    ev = div get buf add add t3_probs_off meta mul t get meta T3_C_V vi sum_e
+    put buf add add t3_probs_off meta mul t get meta T3_C_V vi ev
+    vi = add vi 1
+  end
+  if ge get meta add add T3_META_HDR get meta T3_C_T t get meta T3_C_V
+    trap 8
+  end
+  ret sub 0.0f64 sub sub get buf add add t3_logits_off meta mul t get meta T3_C_V get meta add add T3_META_HDR get meta T3_C_T t mx t3_log sum_e
+end
+
+note Complete Track 3 GPT forward pass (6 slots: meta=[cfg(16), inp(T), tgt(T)]).
+fn t3_forward w view f64 * buf edit f64 * meta edit ulong * to f64
+  t_len = get meta T3_C_T
+  if lt len w t3_param_count view meta
+    trap 3
+  end
+  if lt len buf t3_buf_size view meta
+    trap 3
+  end
+  if lt len meta add T3_META_HDR mul 2 t_len
+    trap 3
+  end
+  t3_build_rope buf view meta
+  t3_embed_fwd w buf view meta
+
+  sp = new ulong 8 0
+  put sp 0 t3_act_emb_off view meta
+  put sp 1 t3_n1_g_off view meta
+  put sp 2 t3_act_x0_off view meta
+  put sp 3 t3_act_embinv_off view meta
+  put sp 4 t_len
+  put sp 5 get meta T3_C_D
+  put sp 6 1
+  put sp 7 get meta T3_C_RMS_EPS
+  t3_rmsnorm_fwd w buf view sp
+
+  first_off = t3_act_xfinal_off view meta
+  if gt get meta T3_C_L 0
+    first_off = t3_act_blk_off view meta 0 T3_A_XIN
+  end
+  t3_copy_slice buf t3_act_x0_off view meta first_off mul t_len get meta T3_C_D
+
+  li = ulong 0
+  while lt li get meta T3_C_L bound 1024
+    put meta T3_C_CUR_LAYER li
+    t3_blk_attn_fwd w buf view meta
+    t3_blk_mlp_fwd w buf view meta
+    li = add li 1
+  end
+
+  put sp 0 t3_act_xfinal_off view meta
+  put sp 1 t3_n2_g_off view meta
+  put sp 2 t3_act_nhead_off view meta
+  put sp 3 t3_act_nhinv_off view meta
+  put sp 4 t_len
+  put sp 5 get meta T3_C_D
+  put sp 6 1
+  put sp 7 get meta T3_C_RMS_EPS
+  t3_rmsnorm_fwd w buf view sp
+
+  put sp 0 t3_act_nhead_off view meta
+  put sp 1 t3_head_w_off view meta
+  put sp 2 t3_head_b_off view meta
+  put sp 3 t3_act_lraw_off view meta
+  put sp 4 t_len
+  put sp 5 get meta T3_C_D
+  put sp 6 get meta T3_C_V
+  t3_linear_fwd w buf view sp
+
+  sum_loss = 0.0f64
+  t = ulong 0
+  while lt t t_len bound 100000
+    sum_loss = add sum_loss t3_softcap_ce_row buf view meta t
+    t = add t 1
+  end
+  mean_loss = div sum_loss f64 t_len
+  put buf t3_loss_off view meta sum_loss
+  put buf add t3_loss_off view meta 1 mean_loss
+  if eq get meta T3_C_LOSS_MODE T3_LOSS_MEAN
+    ret mean_loss
+  end
+  ret sum_loss
+end
+
+note ============================================================
+note Primitive Backward Kernels (<= 6 slots, <= 15 regs)
+note ============================================================
+
+fn t3_zero_slice buf edit f64 * off ulong n ulong to void
+  base = ulong 0
+  while lt base n bound 1000000
+    cnt = sub n base
+    if gt cnt 65536
+      cnt = 65536
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      put buf add off add base i 0.0f64
+      i = add i 1
+    end
+    base = add base cnt
+  end
+end
+
+note sp = [x_off, w_off, dw_w_off, dw_b_off, dy_off, dx_off, T, in_d, out_d, accum_dx].
+fn t3_linear_bwd w view f64 * buf edit f64 * sp view ulong * to void
+  if eq get sp 9 0
+    t3_zero_slice buf get sp 5 mul get sp 6 get sp 7
+  end
+  t = ulong 0
+  while lt t get sp 6 bound 100000
+    o = ulong 0
+    while lt o get sp 8 bound 1000000
+      dy = get buf add get sp 4 add mul t get sp 8 o
+      put buf add get sp 3 o add get buf add get sp 3 o dy
+      i = ulong 0
+      while lt i get sp 7 bound 100000
+        dwi = add get sp 2 add mul o get sp 7 i
+        put buf dwi add get buf dwi mul dy get buf add get sp 0 add mul t get sp 7 i
+        dxi = add get sp 5 add mul t get sp 7 i
+        put buf dxi add get buf dxi mul dy get w add get sp 1 add mul o get sp 7 i
+        i = add i 1
+      end
+      o = add o 1
+    end
+    t = add t 1
+  end
+end
+
+note RMSNorm backward helper for row t = sp[10] (6 slots).
+note sp = [x_off, g_off, dg_off, inv_off, dy_off, dx_off, T, D, has_g, accum_dx, cur_t].
+fn t3_rmsnorm_bwd_row w view f64 * buf edit f64 * sp view ulong * to void
+  inv = get buf add get sp 3 get sp 10
+  dot = 0.0f64
+  j = ulong 0
+  while lt j get sp 7 bound 100000
+    gv = 1.0f64
+    if ne get sp 8 0
+      gv = get w add get sp 1 j
+      put buf add get sp 2 j add get buf add get sp 2 j mul get buf add add get sp 4 mul get sp 10 get sp 7 j mul get buf add add get sp 0 mul get sp 10 get sp 7 j inv
+    end
+    dot = add dot mul mul get buf add add get sp 4 mul get sp 10 get sp 7 j gv get buf add add get sp 0 mul get sp 10 get sp 7 j
+    j = add j 1
+  end
+  dot = mul mul dot div 1.0f64 f64 get sp 7 mul inv inv
+  j = ulong 0
+  while lt j get sp 7 bound 100000
+    gv = 1.0f64
+    if ne get sp 8 0
+      gv = get w add get sp 1 j
+    end
+    dxv = mul inv sub mul get buf add add get sp 4 mul get sp 10 get sp 7 j gv mul get buf add add get sp 0 mul get sp 10 get sp 7 j dot
+    if ne get sp 9 0
+      put buf add get sp 5 add mul get sp 10 get sp 7 j add get buf add get sp 5 add mul get sp 10 get sp 7 j dxv
+    else
+      put buf add get sp 5 add mul get sp 10 get sp 7 j dxv
+    end
+    j = add j 1
+  end
+end
+
+fn t3_rmsnorm_bwd w view f64 * buf edit f64 * sp edit ulong * to void
+  t = ulong 0
+  while lt t get sp 6 bound 100000
+    put sp 10 t
+    t3_rmsnorm_bwd_row w buf view sp
+    t = add t 1
+  end
+end
+
+note RoPE backward (exact transpose): dx1 = dy1*c - dy2*s, dx2 = dy1*s + dy2*c.
+note sp = [dy_off, dx_off, T, H, E, cos_off, sin_off].
+fn t3_rope_bwd_pair buf edit f64 * sp view ulong * t ulong h ulong to void
+  half = div get sp 4 2
+  dyb = add get sp 0 add mul t mul get sp 3 get sp 4 mul h get sp 4
+  dxb = add get sp 1 add mul t mul get sp 3 get sp 4 mul h get sp 4
+  j = ulong 0
+  while lt j half bound 1024
+    y1 = get buf add dyb j
+    y2 = get buf add dyb add j half
+    put buf add dxb j sub mul y1 get buf add get sp 5 add mul t half j mul y2 get buf add get sp 6 add mul t half j
+    put buf add dxb add j half add mul y1 get buf add get sp 6 add mul t half j mul y2 get buf add get sp 5 add mul t half j
+    j = add j 1
+  end
+end
+
+fn t3_rope_bwd buf edit f64 * sp view ulong * to void
+  t = ulong 0
+  while lt t get sp 2 bound 100000
+    h = ulong 0
+    while lt h get sp 3 bound 1024
+      t3_rope_bwd_pair buf sp t h
+      h = add h 1
+    end
+    t = add t 1
+  end
+end
+
+note Causal SDPA backward helpers (keep <= 12 locals each).
+note sp = [q_off, k_off, v_off, p_off, dctx_off, dq_off, dk_off, dv_off, dp_off, dsc_off, T, H, E, scale_bits].
+fn t3_attn_bwd_dvdp buf edit f64 * sp view ulong * h ulong t ulong to f64
+  dcb = add get sp 4 add mul t mul get sp 11 get sp 12 mul h get sp 12
+  dot = 0.0f64
+  s = ulong 0
+  while le s t bound 100000
+    pv = get buf add add get sp 3 add mul h mul get sp 10 get sp 10 mul t get sp 10 s
+    dpv = 0.0f64
+    j = ulong 0
+    while lt j get sp 12 bound 1024
+      dc = get buf add dcb j
+      dpv = add dpv mul dc get buf add add get sp 2 add mul s mul get sp 11 get sp 12 mul h get sp 12 j
+      put buf add add get sp 7 add mul s mul get sp 11 get sp 12 mul h get sp 12 j add get buf add add get sp 7 add mul s mul get sp 11 get sp 12 mul h get sp 12 j mul pv dc
+      j = add j 1
+    end
+    put buf add get sp 8 s dpv
+    dot = add dot mul pv dpv
+    s = add s 1
+  end
+  ret dot
+end
+
+fn t3_attn_bwd_dqdk buf edit f64 * sp view ulong * h ulong t ulong to void
+  s = ulong 0
+  while le s t bound 100000
+    j = ulong 0
+    while lt j get sp 12 bound 1024
+      put buf add add get sp 5 add mul t mul get sp 11 get sp 12 mul h get sp 12 j add get buf add add get sp 5 add mul t mul get sp 11 get sp 12 mul h get sp 12 j mul get buf add get sp 9 s get buf add add get sp 1 add mul s mul get sp 11 get sp 12 mul h get sp 12 j
+      put buf add add get sp 6 add mul s mul get sp 11 get sp 12 mul h get sp 12 j add get buf add add get sp 6 add mul s mul get sp 11 get sp 12 mul h get sp 12 j mul get buf add get sp 9 s get buf add add get sp 0 add mul t mul get sp 11 get sp 12 mul h get sp 12 j
+      j = add j 1
+    end
+    s = add s 1
+  end
+end
+
+fn t3_attn_bwd buf edit f64 * sp view ulong * to void
+  td = mul get sp 10 mul get sp 11 get sp 12
+  t3_zero_slice buf get sp 5 td
+  t3_zero_slice buf get sp 6 td
+  t3_zero_slice buf get sp 7 td
+  h = ulong 0
+  while lt h get sp 11 bound 1024
+    t = ulong 0
+    while lt t get sp 10 bound 100000
+      dot = t3_attn_bwd_dvdp buf sp h t
+      pb = add get sp 3 add mul h mul get sp 10 get sp 10 mul t get sp 10
+      s = ulong 0
+      while le s t bound 100000
+        pv = get buf add pb s
+        put buf add get sp 9 s mul bitcast f64 get sp 13 mul pv sub get buf add get sp 8 s dot
+        s = add s 1
+      end
+      t3_attn_bwd_dqdk buf sp h t
+      t = add t 1
+    end
+    h = add h 1
+  end
+end
+
+fn t3_relu2_bwd buf edit f64 * pre_off ulong dy_off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 1000000
+    xv = get buf add pre_off i
+    if gt xv 0.0f64
+      put buf add dy_off i mul mul 2.0f64 xv get buf add dy_off i
+    else
+      put buf add dy_off i 0.0f64
+    end
+    i = add i 1
+  end
+end
+
+fn t3_blk_mlp_bwd w view f64 * buf edit f64 * meta view ulong * to void
+  l = get meta T3_C_CUR_LAYER
+  dwb = t3_dw_off meta
+  da = t3_scratch_slot_off meta T3_S_DA
+  db = t3_scratch_slot_off meta T3_S_DB
+  dm = t3_scratch_slot_off meta T3_S_DM
+  sp = new ulong 11 0
+  put sp 0 t3_act_blk_off meta l T3_A_MLPACT
+  put sp 1 t3_blk_off meta l T3_B_PRW
+  put sp 2 add dwb t3_blk_off meta l T3_B_PRW
+  put sp 3 add dwb t3_blk_off meta l T3_B_PRB
+  put sp 4 da
+  put sp 5 dm
+  put sp 6 get meta T3_C_T
+  put sp 7 get meta T3_C_F
+  put sp 8 get meta T3_C_D
+  put sp 9 0
+  t3_linear_bwd w buf view sp
+
+  t3_relu2_bwd buf t3_act_blk_off meta l T3_A_MLPPRE dm mul get meta T3_C_T get meta T3_C_F
+
+  put sp 0 t3_act_blk_off meta l T3_A_N2OUT
+  put sp 1 t3_blk_off meta l T3_B_FCW
+  put sp 2 add dwb t3_blk_off meta l T3_B_FCW
+  put sp 3 add dwb t3_blk_off meta l T3_B_FCB
+  put sp 4 dm
+  put sp 5 db
+  put sp 6 get meta T3_C_T
+  put sp 7 get meta T3_C_D
+  put sp 8 get meta T3_C_F
+  put sp 9 0
+  t3_linear_bwd w buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_XMID
+  put sp 1 t3_blk_off meta l T3_B_N2
+  put sp 2 add dwb t3_blk_off meta l T3_B_N2
+  put sp 3 t3_act_blk_off meta l T3_A_N2INV
+  put sp 4 db
+  put sp 5 da
+  put sp 6 get meta T3_C_T
+  put sp 7 get meta T3_C_D
+  put sp 8 1
+  put sp 9 1
+  put sp 10 0
+  t3_rmsnorm_bwd w buf sp
+end
+
+fn t3_blk_attn_bwd w view f64 * buf edit f64 * meta view ulong * to void
+  l = get meta T3_C_CUR_LAYER
+  dwb = t3_dw_off meta
+  da = t3_scratch_slot_off meta T3_S_DA
+  db = t3_scratch_slot_off meta T3_S_DB
+  sp = new ulong 14 0
+
+  put sp 0 t3_act_blk_off meta l T3_A_CTX
+  put sp 1 t3_blk_off meta l T3_B_PW
+  put sp 2 add dwb t3_blk_off meta l T3_B_PW
+  put sp 3 add dwb t3_blk_off meta l T3_B_PB
+  put sp 4 da
+  put sp 5 db
+  put sp 6 get meta T3_C_T
+  put sp 7 get meta T3_C_D
+  put sp 8 get meta T3_C_D
+  put sp 9 0
+  t3_linear_bwd w buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_QROPE
+  put sp 1 t3_act_blk_off meta l T3_A_KROPE
+  put sp 2 t3_act_blk_off meta l T3_A_V
+  put sp 3 t3_act_blk_off meta l T3_A_ATTNP
+  put sp 4 db
+  put sp 5 t3_scratch_slot_off meta T3_S_DQR
+  put sp 6 t3_scratch_slot_off meta T3_S_DKR
+  put sp 7 t3_scratch_slot_off meta T3_S_DV
+  put sp 8 t3_scratch_slot_off meta T3_S_DP
+  put sp 9 t3_scratch_slot_off meta T3_S_DSC
+  put sp 10 get meta T3_C_T
+  put sp 11 get meta T3_C_H
+  put sp 12 get meta T3_C_E
+  put sp 13 get meta T3_C_ATTN_SCALE
+  t3_attn_bwd buf view sp
+
+  put sp 0 t3_scratch_slot_off meta T3_S_DQR
+  put sp 1 t3_scratch_slot_off meta T3_S_DQ
+  put sp 2 get meta T3_C_T
+  put sp 3 get meta T3_C_H
+  put sp 4 get meta T3_C_E
+  put sp 5 t3_rope_cos_off meta
+  put sp 6 t3_rope_sin_off meta
+  t3_rope_bwd buf view sp
+  put sp 0 t3_scratch_slot_off meta T3_S_DKR
+  put sp 1 t3_scratch_slot_off meta T3_S_DK
+  t3_rope_bwd buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_QRAW
+  put sp 1 0
+  put sp 2 0
+  put sp 3 t3_act_blk_off meta l T3_A_QINV
+  put sp 4 t3_scratch_slot_off meta T3_S_DQ
+  put sp 5 t3_scratch_slot_off meta T3_S_DQR
+  put sp 6 mul get meta T3_C_T get meta T3_C_H
+  put sp 7 get meta T3_C_E
+  put sp 8 0
+  put sp 9 0
+  t3_rmsnorm_bwd w buf sp
+  put sp 0 t3_act_blk_off meta l T3_A_KRAW
+  put sp 3 t3_act_blk_off meta l T3_A_KINV
+  put sp 4 t3_scratch_slot_off meta T3_S_DK
+  put sp 5 t3_scratch_slot_off meta T3_S_DKR
+  t3_rmsnorm_bwd w buf sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_N1OUT
+  put sp 4 t3_scratch_slot_off meta T3_S_DQR
+  put sp 5 db
+  put sp 6 get meta T3_C_T
+  put sp 7 get meta T3_C_D
+  put sp 8 get meta T3_C_D
+  put sp 1 t3_blk_off meta l T3_B_QW
+  put sp 2 add dwb t3_blk_off meta l T3_B_QW
+  put sp 3 add dwb t3_blk_off meta l T3_B_QB
+  put sp 9 0
+  t3_linear_bwd w buf view sp
+  put sp 1 t3_blk_off meta l T3_B_KW
+  put sp 2 add dwb t3_blk_off meta l T3_B_KW
+  put sp 3 add dwb t3_blk_off meta l T3_B_KB
+  put sp 4 t3_scratch_slot_off meta T3_S_DKR
+  put sp 9 1
+  t3_linear_bwd w buf view sp
+  put sp 1 t3_blk_off meta l T3_B_VW
+  put sp 2 add dwb t3_blk_off meta l T3_B_VW
+  put sp 3 add dwb t3_blk_off meta l T3_B_VB
+  put sp 4 t3_scratch_slot_off meta T3_S_DV
+  put sp 9 1
+  t3_linear_bwd w buf view sp
+
+  put sp 0 t3_act_blk_off meta l T3_A_XIN
+  put sp 1 t3_blk_off meta l T3_B_N1
+  put sp 2 add dwb t3_blk_off meta l T3_B_N1
+  put sp 3 t3_act_blk_off meta l T3_A_N1INV
+  put sp 4 db
+  put sp 5 da
+  put sp 6 get meta T3_C_T
+  put sp 7 get meta T3_C_D
+  put sp 8 1
+  put sp 9 1
+  t3_rmsnorm_bwd w buf sp
+end
+
+note CE + rational softcap + LM head backward for row t = meta[T3_C_CUR_LAYER] (6 slots).
+fn t3_head_bwd_vec w view f64 * buf edit f64 * meta view ulong * to void
+  dy = bitcast f64 get meta T3_C_CUR_DY
+  d = get meta T3_C_D
+  j = ulong 0
+  while lt j d bound 100000
+    wi = add t3_head_w_off meta add mul get meta T3_C_CUR_VI d j
+    dxi = add t3_scratch_slot_off meta T3_S_DB add mul get meta T3_C_CUR_LAYER d j
+    put buf add t3_dw_off meta wi add get buf add t3_dw_off meta wi mul dy get buf add t3_act_nhead_off meta add mul get meta T3_C_CUR_LAYER d j
+    put buf dxi add get buf dxi mul dy get w wi
+    j = add j 1
+  end
+end
+
+fn t3_head_bwd_row w view f64 * buf edit f64 * meta edit ulong * to void
+  sc = 1.0f64
+  if eq get meta T3_C_LOSS_MODE T3_LOSS_MEAN
+    sc = div 1.0f64 f64 get meta T3_C_T
+  end
+  vi = ulong 0
+  while lt vi get meta T3_C_V bound 1000000
+    pv = get buf add add t3_probs_off view meta mul get meta T3_C_CUR_LAYER get meta T3_C_V vi
+    if eq vi get meta add add T3_META_HDR get meta T3_C_T get meta T3_C_CUR_LAYER
+      pv = sub pv 1.0f64
+    end
+    u = get buf add add t3_act_lraw_off view meta mul get meta T3_C_CUR_LAYER get meta T3_C_V vi
+    ir = div 1.0f64 fsqrt add mul u u bitcast f64 get meta T3_C_SOFTCAP2
+    dy = mul mul sc pv mul mul bitcast f64 get meta T3_C_SOFTCAP bitcast f64 get meta T3_C_SOFTCAP2 mul ir mul ir ir
+    pv = add get buf add add t3_dw_off view meta t3_head_b_off view meta vi dy
+    put buf add add t3_dw_off view meta t3_head_b_off view meta vi pv
+    put meta T3_C_CUR_VI vi
+    put meta T3_C_CUR_DY bitcast ulong dy
+    t3_head_bwd_vec w buf view meta
+    vi = add vi 1
+  end
+end
+
+fn t3_embed_bwd buf edit f64 * meta view ulong * to void
+  d = get meta T3_C_D
+  dwb = t3_dw_off meta
+  db = t3_scratch_slot_off meta T3_S_DB
+  t = ulong 0
+  while lt t get meta T3_C_T bound 100000
+    tok = get meta add T3_META_HDR t
+    j = ulong 0
+    while lt j d bound 100000
+      ei = add dwb add mul tok d j
+      put buf ei add get buf ei get buf add db add mul t d j
+      j = add j 1
+    end
+    t = add t 1
+  end
+end
+
+note Complete Track 3 GPT backward pass (6 slots).
+fn t3_backward w view f64 * buf edit f64 * meta edit ulong * to void
+  t_len = get meta T3_C_T
+  dwb = t3_dw_off view meta
+  t3_zero_slice buf dwb t3_param_count view meta
+  t3_zero_slice buf t3_scratch_slot_off view meta T3_S_DB mul t_len get meta T3_C_D
+
+  t = ulong 0
+  while lt t t_len bound 100000
+    put meta T3_C_CUR_LAYER t
+    t3_head_bwd_row w buf meta
+    t = add t 1
+  end
+
+  sp = new ulong 11 0
+  put sp 0 t3_act_xfinal_off view meta
+  put sp 1 t3_n2_g_off view meta
+  put sp 2 add dwb t3_n2_g_off view meta
+  put sp 3 t3_act_nhinv_off view meta
+  put sp 4 t3_scratch_slot_off view meta T3_S_DB
+  put sp 5 t3_scratch_slot_off view meta T3_S_DA
+  put sp 6 t_len
+  put sp 7 get meta T3_C_D
+  put sp 8 1
+  put sp 9 0
+  put sp 10 0
+  t3_rmsnorm_bwd w buf sp
+
+  li = get meta T3_C_L
+  while gt li 0 bound 1024
+    li = sub li 1
+    put meta T3_C_CUR_LAYER li
+    t3_blk_mlp_bwd w buf view meta
+    t3_blk_attn_bwd w buf view meta
+  end
+
+  put sp 0 t3_act_emb_off view meta
+  put sp 1 t3_n1_g_off view meta
+  put sp 2 add dwb t3_n1_g_off view meta
+  put sp 3 t3_act_embinv_off view meta
+  put sp 4 t3_scratch_slot_off view meta T3_S_DA
+  put sp 5 t3_scratch_slot_off view meta T3_S_DB
+  put sp 6 t_len
+  put sp 7 get meta T3_C_D
+  put sp 8 1
+  put sp 9 0
+  put sp 10 0
+  t3_rmsnorm_bwd w buf sp
+
+  t3_embed_bwd buf view meta
+end

@@ -1,0 +1,501 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/t3/test_m21.om: Pure Seeded OM-2 verification suite for Phase 3 M2.1:
+note   1. FineWeb10B .bin loader positive + negative controls (magic/ver/trunc/extra/wrap/rank/EOF).
+note   2. Track 3 GPT(50304, 12, 768) exact parameter count & layout audit.
+note   3. Half-truncate RoPE, fixed attn scale=0.12, ReLU^2, and rational softcap checks.
+note   4. End-to-end sym_teleport.om ReLU^2 cubic teleportation invariance (rel |dy| <= 1e-14).
+note   5. Eigen-SWA EMA + RMS-65 row-norm smoke integration on model_t3_ref.om weights.
+note   6. Central finite-difference gradient check across all Track 3 parameter families.
+
+text tm_t_pass "TEST_M21 PASS checks="
+text tm_t_fail "TEST_M21 FAIL check="
+text tm_t_nl "\n"
+text tm_t_sh0 "/tmp/fw_m21_s0.bin"
+text tm_t_sh1 "/tmp/fw_m21_s1.bin"
+text tm_t_bad "/tmp/fw_m21_does_not_exist.bin"
+
+global tm_num_buf uchar 32
+global tm_checks ulong 1
+global tm_pbuf uchar 256
+
+fn tm_puts s view uchar * to void
+  n = len s
+  if gt n 64
+    n = 64
+  end
+  r = write 1 s 0 n
+end
+
+fn tm_put_u64 v ulong to void
+  if eq v 0
+    put tm_num_buf 0 48
+    r = write 1 tm_num_buf 0 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put tm_num_buf sub 31 i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  r = write 1 tm_num_buf sub 32 i i
+end
+
+fn tm_fail code ulong to void
+  tm_puts view tm_t_fail
+  tm_put_u64 code
+  tm_puts view tm_t_nl
+  exit 1
+end
+
+fn tm_ok cond bool code ulong to void
+  if not cond
+    tm_fail code
+  end
+  put tm_checks 0 add get tm_checks 0 1
+end
+
+fn tm_abs x f64 to f64
+  if lt x 0.0f64
+    ret sub 0.0f64 x
+  end
+  ret x
+end
+
+fn tm_rel_err a f64 b f64 to f64
+  d = tm_abs sub a b
+  den = tm_abs a
+  if gt tm_abs b den
+    den = tm_abs b
+  end
+  if lt den 1.0e-12
+    ret d
+  end
+  ret div d den
+end
+
+fn tm_write_file path view uchar * data view uchar * n ulong to bool
+  pl = len path
+  i = ulong 0
+  while lt i pl bound 256
+    put tm_pbuf i get path i
+    i = add i 1
+  end
+  put tm_pbuf pl 0
+  fd = int fopen tm_pbuf 0 pl 577 420
+  if lt fd 0
+    ret false
+  end
+  pos = ulong 0
+  while lt pos n bound 100000
+    w = write fd data pos sub n pos
+    if le w 0
+      z0 = fclose fd
+      ret false
+    end
+    pos = add pos ulong w
+  end
+  z1 = fclose fd
+  ret true
+end
+
+fn tm_copy_path_slot paths edit uchar * slot ulong s view uchar * to void
+  base = mul slot FG_FW_PATH_MAX
+  i = ulong 0
+  while lt i len s bound 256
+    put paths add base i get s i
+    i = add i 1
+  end
+  put paths add base len s 0
+end
+
+note ============================================================
+note Section 1: FineWeb10B .bin loader tests (in-memory + disk)
+note ============================================================
+
+fn tm_test_fw_buf to void
+  raw = new uchar 2048 0
+  toks = new ushort 128 0
+  info = new ulong 6 0
+  nb = fg_fw_build_synth raw 16 256 10
+  tm_ok eq nb 1056 10
+  put info FG_FW_INFO_RAWLEN nb
+  put info FG_FW_INFO_TOKCAP 128
+  tm_ok eq fg_fw_load_buf view raw toks info FG_FW_OK 11
+  tm_ok eq get info FG_FW_INFO_NTOK 16 12
+  tm_ok eq ulong get toks 0 10 13
+  tm_ok eq ulong get toks 1 47 14
+  tm_ok eq ulong get toks 15 53 15
+
+  note Negative: bad magic
+  put raw 0 xor get raw 0 1
+  tm_ok eq fg_fw_load_buf view raw toks info FG_FW_ERR_MAGIC 16
+  put raw 0 xor get raw 0 1
+
+  note Negative: bad version
+  put raw 4 2
+  tm_ok eq fg_fw_load_buf view raw toks info FG_FW_ERR_VER 17
+  put raw 4 1
+
+  note Negative: zero token count
+  put raw 8 0
+  tm_ok eq fg_fw_load_buf view raw toks info FG_FW_ERR_COUNT 18
+  put raw 8 16
+
+  note Negative: truncated payload (missing 2 bytes)
+  put info FG_FW_INFO_RAWLEN sub nb 2
+  tm_ok eq fg_fw_load_buf view raw toks info FG_FW_ERR_TRUNC 19
+
+  note Negative: trailing extra byte
+  put info FG_FW_INFO_RAWLEN add nb 1
+  tm_ok eq fg_fw_load_buf view raw toks info FG_FW_ERR_EXTRA 20
+
+  note Negative: short header
+  put info FG_FW_INFO_RAWLEN 512
+  tm_ok eq fg_fw_load_buf view raw toks info FG_FW_ERR_HDR_LEN 21
+
+  note Negative: capacity too small
+  put info FG_FW_INFO_RAWLEN nb
+  put info FG_FW_INFO_TOKCAP 8
+  tm_ok eq fg_fw_load_buf view raw toks info FG_FW_ERR_CAP 22
+end
+
+fn tm_test_fw_disk_setup paths edit uchar * to void
+  sh0 = new uchar 1074 0
+  sh1 = new uchar 1074 0
+  n0 = fg_fw_build_synth sh0 25 256 100
+  n1 = fg_fw_build_synth sh1 25 256 200
+  tm_ok tm_write_file view tm_t_sh0 view sh0 n0 23
+  tm_ok tm_write_file view tm_t_sh1 view sh1 n1 24
+  tm_copy_path_slot paths 0 view tm_t_sh0
+  tm_copy_path_slot paths 1 view tm_t_sh1
+end
+
+fn tm_test_fw_disk_and_stream to void
+  paths = new uchar 512 0
+  tm_test_fw_disk_setup paths
+  toks = new ushort 64 0
+  info = new ulong 6 0
+  tm_ok eq fg_fw_load_file view tm_t_bad toks info FG_FW_ERR_OPEN 25
+  tm_ok eq fg_fw_load_file view tm_t_sh0 toks info FG_FW_OK 26
+  tm_ok eq get info FG_FW_INFO_NTOK 25 27
+  tm_ok eq ulong get toks 0 100 28
+
+  st = new ulong 9 0
+  tm_ok eq fg_fw_stream_init st 10 4 0 2 FG_FW_ERR_CFG 29
+  tm_ok eq fg_fw_stream_init st 8 2 2 2 FG_FW_ERR_CFG 30
+  tm_ok eq fg_fw_stream_init st 8 2 1 2 FG_FW_OK 31
+
+  io = new ulong 8 0
+  tm_ok eq fg_fw_multi_load_shard st view paths toks FG_FW_OK 32
+  tm_ok eq fg_fw_stream_next st view toks io FG_FW_OK 33
+  tm_ok eq get io 0 248 34
+  tm_ok eq get io 4 29 35
+  tm_ok eq fg_fw_stream_next st view toks io FG_FW_OK 36
+  tm_ok eq get io 0 32 37
+  tm_ok eq fg_fw_stream_next st view toks io FG_FW_NEED_SHARD 38
+  tm_ok eq fg_fw_multi_load_shard st view paths toks FG_FW_OK 39
+  tm_ok eq fg_fw_stream_next st view toks io FG_FW_OK 40
+  tm_ok eq get io 0 92 41
+  tm_ok eq fg_fw_multi_load_shard st view paths toks FG_FW_OK 42
+  tm_ok eq fg_fw_stream_next st view toks io FG_FW_OK 43
+  tm_ok eq get io 0 248 44
+  put st FG_FW_ST_WRAP 0
+  put st FG_FW_ST_SHARD 2
+  tm_ok eq fg_fw_multi_load_shard st view paths toks FG_FW_ERR_EOF 45
+end
+
+note ============================================================
+note Section 2: Track 3 Full GPT(50304, 12, 768) layout check
+note ============================================================
+
+fn tm_test_full_cfg to void
+  meta = new ulong 20 0
+  dims = new ulong 5 0
+  put dims 0 50304
+  put dims 1 12
+  put dims 2 768
+  put dims 3 6
+  put dims 4 2
+  t3_cfg_init meta view dims
+  tm_ok eq get meta T3_C_E 128 50
+  tm_ok eq get meta T3_C_F 3072 51
+  tm_ok eq t3_param_count view meta 162354816 52
+  tm_ok lt t3_blk_off view meta 0 T3_B_FCW t3_blk_off view meta 0 T3_B_FCB 53
+  tm_ok lt t3_blk_off view meta 0 T3_B_FCB t3_blk_off view meta 0 T3_B_PRW 54
+  tm_ok lt t3_blk_off view meta 11 T3_B_PRB t3_n2_g_off view meta 55
+  tm_ok lt t3_n2_g_off view meta t3_head_w_off view meta 56
+  tm_ok lt t3_head_w_off view meta t3_head_b_off view meta 57
+  tm_ok eq add t3_head_b_off view meta 50304 t3_param_count view meta 58
+  tm_ok gt t3_buf_size view meta t3_param_count view meta 59
+end
+
+note ============================================================
+note Section 3: Architectural checks (RoPE, scale=0.12, ReLU^2, softcap)
+note ============================================================
+
+fn tm_setup_mini1 meta edit ulong * to void
+  dims = new ulong 5 0
+  put dims 0 16
+  put dims 1 1
+  put dims 2 16
+  put dims 3 1
+  put dims 4 4
+  t3_cfg_init meta view dims
+  put meta 16 1
+  put meta 17 3
+  put meta 18 5
+  put meta 19 7
+  put meta 20 2
+  put meta 21 4
+  put meta 22 6
+  put meta 23 8
+end
+
+fn tm_check_rope_buf buf view f64 * meta view ulong * to void
+  p = ulong 0
+  while lt p 4 bound 16
+    j = ulong 4
+    while lt j 8 bound 16
+      tm_ok lt tm_abs sub get buf add t3_rope_cos_off meta add mul p 8 j 1.0f64 1.0e-14 60
+      tm_ok lt tm_abs get buf add t3_rope_sin_off meta add mul p 8 j 1.0e-14 61
+      j = add j 1
+    end
+    p = add p 1
+  end
+  tm_ok lt tm_abs sub get buf add t3_rope_sin_off meta 8 0.8414709848078965 1.0e-13 62
+end
+
+fn tm_check_relu2_buf buf view f64 * meta view ulong * to void
+  found_pos = ulong 0
+  i = ulong 0
+  while lt i 256 bound 512
+    xv = get buf add t3_act_blk_off meta 0 T3_A_MLPPRE i
+    yv = get buf add t3_act_blk_off meta 0 T3_A_MLPACT i
+    if gt xv 0.01f64
+      tm_ok lt tm_rel_err yv mul xv xv 1.0e-14 64
+      found_pos = add found_pos 1
+    end
+    if le xv 0.0f64
+      tm_ok eq yv 0.0f64 65
+    end
+    i = add i 1
+  end
+  tm_ok gt found_pos 10 66
+end
+
+fn tm_test_arch_exact to void
+  meta = new ulong 24 0
+  tm_setup_mini1 meta
+  w = new f64 8192 0.0f64
+  buf = new f64 16384 0.0f64
+  t3_init_weights meta w 42
+  la = t3_forward w buf meta
+  tm_check_rope_buf view buf view meta
+
+  put meta T3_C_ATTN_SCALE bitcast ulong div 1.0f64 fsqrt 16.0f64
+  lw = t3_forward w buf meta
+  tm_ok gt tm_abs sub la lw 1.0e-5 63
+  put meta T3_C_ATTN_SCALE bitcast ulong 0.12f64
+  note Verify t3_cfg_init default attn_scale is strictly 0.12 (kills M3_WRONG_ATTN_SCALE).
+  meta_chk = new ulong 24 0
+  tm_setup_mini1 meta_chk
+  tm_ok eq bitcast f64 get meta_chk T3_C_ATTN_SCALE 0.12f64 68
+
+  la = t3_forward w buf meta
+  tm_check_relu2_buf view buf view meta
+
+  u0 = get buf t3_act_lraw_off view meta
+  y0 = get buf t3_logits_off view meta
+  tm_ok lt tm_rel_err y0 div mul 15.0f64 u0 fsqrt add mul u0 u0 225.0f64 1.0e-14 67
+end
+
+note ============================================================
+note Section 4: sym_teleport.om ReLU^2 cubic invariance + Eigen-SWA
+note ============================================================
+
+fn tm_setup_mini2 meta edit ulong * seed ulong to void
+  dims = new ulong 5 0
+  put dims 0 16
+  put dims 1 2
+  put dims 2 16
+  put dims 3 1
+  put dims 4 4
+  t3_cfg_init meta view dims
+  put meta 16 rem add seed 1 16
+  put meta 17 rem add seed 4 16
+  put meta 18 rem add seed 7 16
+  put meta 19 rem add seed 10 16
+  put meta 20 rem add seed 4 16
+  put meta 21 rem add seed 7 16
+  put meta 22 rem add seed 10 16
+  put meta 23 rem add seed 2 16
+end
+
+fn tm_apply_tp_all w edit f64 * buf view f64 * meta view ulong * to void
+  g_tmp = new f64 16384 0.0f64
+  i = ulong 0
+  while lt i t3_param_count meta bound 32768
+    put g_tmp i get buf add t3_dw_off meta i
+    i = add i 1
+  end
+  tp_st = new f64 256 0.0f64
+  fg_tp_init tp_st 64 FG_TP_DEG_QUAD FG_TP_LAYOUT_ROW_COL
+  tp_m = new ulong 6 0
+  gm = new ulong 5 0
+  li = ulong 0
+  while lt li 2 bound 8
+    t3_tp_fill_meta meta li tp_m
+    put gm 0 get tp_m 0
+    put gm 1 get tp_m 1
+    put gm 2 get tp_m 3
+    put gm 3 get tp_m 4
+    put gm 4 1
+    fg_tp_update_grad_ema view g_tmp tp_st view gm
+    fg_tp_compute_scales view w tp_st view gm
+    fg_tp_apply_weights w view tp_st view tp_m
+    li = add li 1
+  end
+end
+
+fn tm_smoke_eswa w edit f64 * meta view ulong * to void
+  eswa_st = new f64 128 0.0f64
+  em = new f64 8 0.0f64
+  put em 0 120.0f64
+  put em 1 65.0f64
+  put em 2 -0.2f64
+  put em 3 1.0f64
+  put em 4 0.0f64
+  put em 5 0.0f64
+  put em 6 64.0f64
+  put em 7 4.0f64
+  fg_eswa_init eswa_st view em
+  um = new ulong 5 0
+  put um 0 t3_blk_off meta 0 T3_B_FCW
+  put um 1 0
+  put um 2 64
+  put um 3 0
+  put um 4 16
+  fg_eswa_update_ema view w eswa_st view um
+  put um 2 4
+  put um 3 16
+  put um 4 0
+  fg_eswa_update_rms view w eswa_st view um
+  fg_eswa_restore_row_rms w view eswa_st view um
+  tm_ok eq get eswa_st 4 1.0f64 72
+  tm_ok eq get eswa_st 5 1.0f64 73
+end
+
+fn tm_test_teleport_and_eswa to void
+  meta = new ulong 24 0
+  tm_setup_mini2 meta 1
+  w = new f64 16384 0.0f64
+  buf = new f64 32768 0.0f64
+  t3_init_weights meta w 99
+  loss0 = t3_forward w buf meta
+  t3_backward w buf meta
+  l0 = new f64 64 0.0f64
+  i = ulong 0
+  while lt i 64 bound 128
+    put l0 i get buf add t3_logits_off view meta i
+    i = add i 1
+  end
+  tm_apply_tp_all w view buf view meta
+  loss1 = t3_forward w buf meta
+  tm_ok le tm_rel_err loss0 loss1 1.0e-14 70
+  num_rl = 0.0f64
+  den_rl = 0.0f64
+  i = ulong 0
+  while lt i 64 bound 128
+    lv0 = get l0 i
+    df = sub lv0 get buf add t3_logits_off view meta i
+    num_rl = add num_rl mul df df
+    den_rl = add den_rl mul lv0 lv0
+    i = add i 1
+  end
+  tm_ok le fsqrt div num_rl den_rl 1.0e-14 71
+  tm_smoke_eswa w view meta
+end
+
+note ============================================================
+note Section 5: Finite-difference gradient check (all param families)
+note ============================================================
+
+fn tm_fill_fd_idxs idxs edit ulong * meta view ulong * to void
+  put idxs 0 19
+  put idxs 1 add t3_n1_g_off meta 2
+  put idxs 2 add t3_blk_off meta 0 T3_B_N1 5
+  put idxs 3 add t3_blk_off meta 0 T3_B_QW 19
+  put idxs 4 add t3_blk_off meta 0 T3_B_QB 4
+  put idxs 5 add t3_blk_off meta 0 T3_B_KW 33
+  put idxs 6 add t3_blk_off meta 0 T3_B_KB 7
+  put idxs 7 add t3_blk_off meta 0 T3_B_VW 12
+  put idxs 8 add t3_blk_off meta 0 T3_B_VB 2
+  put idxs 9 add t3_blk_off meta 0 T3_B_PW 21
+  put idxs 10 add t3_blk_off meta 0 T3_B_PB 1
+  put idxs 11 add t3_blk_off meta 0 T3_B_N2 6
+  put idxs 12 add t3_blk_off meta 0 T3_B_FCW 35
+  put idxs 13 add t3_blk_off meta 0 T3_B_FCB 9
+  put idxs 14 add t3_blk_off meta 0 T3_B_PRW 42
+  put idxs 15 add t3_blk_off meta 0 T3_B_PRB 3
+  put idxs 16 add t3_head_w_off meta 37
+  put idxs 17 add t3_head_b_off meta 10
+end
+
+fn tm_run_fd_loop w edit f64 * buf edit f64 * meta edit ulong * to void
+  dw_save = new f64 16384 0.0f64
+  i = ulong 0
+  while lt i t3_param_count view meta bound 32768
+    put dw_save i get buf add t3_dw_off view meta i
+    i = add i 1
+  end
+  idxs = new ulong 18 0
+  tm_fill_fd_idxs idxs view meta
+  k = ulong 0
+  while lt k 18 bound 32
+    orig = get w get idxs k
+    put w get idxs k add orig 1.0e-6
+    lp = t3_forward w buf meta
+    put w get idxs k sub orig 1.0e-6
+    lm = t3_forward w buf meta
+    put w get idxs k orig
+    tm_ok le tm_rel_err get dw_save get idxs k div sub lp lm 2.0e-6 1.0e-5 add 80 k
+    k = add k 1
+  end
+end
+
+fn tm_test_grad_fd to void
+  meta = new ulong 24 0
+  tm_setup_mini2 meta 0
+  w = new f64 16384 0.0f64
+  buf = new f64 32768 0.0f64
+  t3_init_weights meta w 777
+  put w add t3_head_b_off view meta 10 12.0f64
+  put w add t3_head_b_off view meta 2 -10.0f64
+
+  put meta T3_C_LOSS_MODE T3_LOSS_SUM
+  ls = t3_forward w buf meta
+  t3_backward w buf meta
+  tm_run_fd_loop w buf meta
+
+  g_sum_hw = get buf add t3_dw_off view meta add t3_head_w_off view meta 37
+  put meta T3_C_LOSS_MODE T3_LOSS_MEAN
+  lmean = t3_forward w buf meta
+  t3_backward w buf meta
+  tm_ok le tm_rel_err lmean div ls 4.0f64 1.0e-14 98
+  tm_ok le tm_rel_err get buf add t3_dw_off view meta add t3_head_w_off view meta 37 div g_sum_hw 4.0f64 1.0e-14 99
+end
+
+fn main to long
+  tm_test_fw_buf
+  tm_test_fw_disk_and_stream
+  tm_test_full_cfg
+  tm_test_arch_exact
+  tm_test_teleport_and_eswa
+  tm_test_grad_fd
+  tm_puts view tm_t_pass
+  tm_put_u64 get tm_checks 0
+  tm_puts view tm_t_nl
+  ret 0
+end

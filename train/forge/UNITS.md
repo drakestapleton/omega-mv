@@ -93,6 +93,15 @@ Every `train/forge/` build composes after the following repository units (in ord
 | `train/forge/core/eigen_swa.om` | Self-contained Eigen-SWA (diagonal, right `Q_R`, Kronecker `Q_L,Q_R`), RMS-65 row-norm restoration, deterministic cyclic Jacobi `fg_eswa_sym_eigh`, 64K-chunked loops | None (local Cody-Waite `exp`/`log`/stable `sigmoid`) |
 | `train/forge/tests/test_geom.om` | Geometric optimizer verification suite (`TEST_GEOM PASS checks=57`, 200-step synthetic LM A/B) | M1 + `sym_teleport.om` + `eigen_swa.om` |
 
+### Track 3 GPT-2 Reference & FineWeb10B Data Pipeline (Milestone M2.1)
+
+| Module | Role | Direct Dependencies |
+|---|---|---|
+| `train/forge/data/fineweb_bin.om` | Pure-OM-2 FineWeb10B `.bin` shard reader (256-int32 header, chunked LE `uint16` decode, strict refusals, rank slicing, multi-shard wrap) | None |
+| `train/forge/t3/model_t3_ref.om` | Configurable FP64 CPU reference of Track 3 `GPT(50304, 12, 768)` (`162354816` params, half-truncate RoPE, `scale=0.12`, `ReLU^2`, softcap, FD-verified bwd, `sym_teleport.om` meta helper) | None (`t3_tp_fill_meta` pairs with `sym_teleport.om`) |
+| `train/forge/t3/test_m21.om` | M2.1 verification suite (`TEST_M21 PASS checks=363`, `sym_teleport.om` invariance `<= 1e-14`, 18/18 FD grads) | M1 + `sym_teleport.om` + `eigen_swa.om` + `fineweb_bin.om` + `model_t3_ref.om` |
+| `train/forge/t3/test_m21_parity.om` | Pure-OM-2 PyTorch H200 `track2_golden.tar.gz` parity verifier (`mini`, `mini2h`, `Eigen-SWA`) | Same as `test_m21.om` |
+
 ## Registered `train/units.tsv` Targets
 
 | Unit Name | Gate Target | Status in `train/units.tsv` |

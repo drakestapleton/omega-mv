@@ -1,0 +1,414 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/data/fineweb_bin.om: Pure Seeded OM-2 FineWeb10B .bin shard reader.
+note Format (modded-nanogpt Track 3 train_gpt_v9_solo1.py):
+note   Header: 256 little-endian int32 words (1024 bytes):
+note     header[0] == 20240520 (magic)
+note     header[1] == 1        (version)
+note     header[2] == num_tokens (claimed uint16 token count)
+note   Payload at byte offset 1024: num_tokens little-endian uint16 tokens
+note   (exact byte length == 2 * num_tokens).
+note Generator contract (matches distributed_data_generator verbatim):
+note   local_batch_size = batch_size / world_size
+note   if pos + batch_size + 1 >= cur_tokens -> load next shard, pos = 0
+note   buf = tokens[pos + rank * local_batch_size .. + local_batch_size + 1]
+note   inputs = buf[0..local_batch_size-1], targets = buf[1..local_batch_size]
+note   pos += batch_size
+note All functions use <= 6 param slots, <= 16 regs, and chunked loops (no 10M cap).
+
+const FG_FW_MAGIC long 20240520
+const FG_FW_VERSION long 1
+const FG_FW_HDR_BYTES ulong 1024
+const FG_FW_CHUNK_TOKS ulong 32768
+const FG_FW_PATH_MAX ulong 256
+
+const FG_FW_OK ulong 0
+const FG_FW_ERR_HDR_LEN ulong 1
+const FG_FW_ERR_MAGIC ulong 2
+const FG_FW_ERR_VER ulong 3
+const FG_FW_ERR_COUNT ulong 4
+const FG_FW_ERR_TRUNC ulong 5
+const FG_FW_ERR_CAP ulong 6
+const FG_FW_ERR_OPEN ulong 7
+const FG_FW_ERR_READ ulong 8
+const FG_FW_ERR_CFG ulong 9
+const FG_FW_NEED_SHARD ulong 10
+const FG_FW_ERR_EOF ulong 11
+const FG_FW_ERR_EXTRA ulong 12
+
+note info[0..5] = [magic, version, num_tokens, expected_file_bytes, raw_len, tok_cap].
+const FG_FW_INFO_MAGIC ulong 0
+const FG_FW_INFO_VER ulong 1
+const FG_FW_INFO_NTOK ulong 2
+const FG_FW_INFO_FBYTES ulong 3
+const FG_FW_INFO_RAWLEN ulong 4
+const FG_FW_INFO_TOKCAP ulong 5
+
+note stream state st[0..8]:
+note   [batch_size, world_size, rank, local_bs, pos, shard_idx, cur_tokens, n_shards, wrap_flag].
+const FG_FW_ST_HDR ulong 9
+const FG_FW_ST_BS ulong 0
+const FG_FW_ST_WS ulong 1
+const FG_FW_ST_RANK ulong 2
+const FG_FW_ST_LBS ulong 3
+const FG_FW_ST_POS ulong 4
+const FG_FW_ST_SHARD ulong 5
+const FG_FW_ST_CTOK ulong 6
+const FG_FW_ST_NSHARDS ulong 7
+const FG_FW_ST_WRAP ulong 8
+
+global fg_fw_path_buf uchar 256
+global fg_fw_tail_buf uchar 1
+
+fn fg_fw_read_u32_le buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  b2 = ulong get buf add off 2
+  b3 = ulong get buf add off 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn fg_fw_read_i32_le buf view uchar * off ulong to long
+  v = fg_fw_read_u32_le buf off
+  if ge v 2147483648
+    ret sub long v 4294967296
+  end
+  ret long v
+end
+
+fn fg_fw_read_u16_le buf view uchar * off ulong to ushort
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  ret ushort or b0 shl b1 8
+end
+
+fn fg_fw_write_u32_le buf edit uchar * off ulong val ulong to void
+  put buf off uchar and val 255
+  put buf add off 1 uchar and shr val 8 255
+  put buf add off 2 uchar and shr val 16 255
+  put buf add off 3 uchar and shr val 24 255
+end
+
+fn fg_fw_write_u16_le buf edit uchar * off ulong val ulong to void
+  put buf off uchar and val 255
+  put buf add off 1 uchar and shr val 8 255
+end
+
+note Parse and validate a 1024-byte FineWeb10B header (5 slots).
+fn fg_fw_parse_header hdr view uchar * hdr_len ulong info edit ulong * to ulong
+  if lt len info 4
+    trap 3
+  end
+  if lt hdr_len FG_FW_HDR_BYTES
+    ret FG_FW_ERR_HDR_LEN
+  end
+  if lt len hdr FG_FW_HDR_BYTES
+    ret FG_FW_ERR_HDR_LEN
+  end
+  magic = fg_fw_read_i32_le hdr 0
+  ver = fg_fw_read_i32_le hdr 4
+  ntok = fg_fw_read_i32_le hdr 8
+  put info FG_FW_INFO_MAGIC ulong magic
+  put info FG_FW_INFO_VER ulong ver
+  if ne magic FG_FW_MAGIC
+    ret FG_FW_ERR_MAGIC
+  end
+  if ne ver FG_FW_VERSION
+    ret FG_FW_ERR_VER
+  end
+  if le ntok 0
+    ret FG_FW_ERR_COUNT
+  end
+  un = ulong ntok
+  put info FG_FW_INFO_NTOK un
+  put info FG_FW_INFO_FBYTES add FG_FW_HDR_BYTES mul un 2
+  ret FG_FW_OK
+end
+
+note Chunked decode of n_tok LE uint16 tokens from raw[raw_off..] into tok_out[dst_off..].
+note spec = [raw_off, dst_off, n_tok] (6 slots).
+fn fg_fw_decode_u16_chunk raw view uchar * tok_out edit ushort * spec view ulong * to void
+  base = ulong 0
+  while lt base get spec 2 bound 1000000
+    cnt = sub get spec 2 base
+    if gt cnt FG_FW_CHUNK_TOKS
+      cnt = FG_FW_CHUNK_TOKS
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      idx = add base i
+      t = fg_fw_read_u16_le raw add get spec 0 mul idx 2
+      put tok_out add get spec 1 idx t
+      i = add i 1
+    end
+    base = add base cnt
+  end
+end
+
+note Validate and load a FineWeb10B shard from an in-memory buffer (strict size check).
+note info[4] = raw_len, info[5] = tok_cap (6 slots).
+fn fg_fw_load_buf raw view uchar * tok_out edit ushort * info edit ulong * to ulong
+  if lt len info 6
+    trap 3
+  end
+  if gt get info FG_FW_INFO_RAWLEN len raw
+    trap 3
+  end
+  rc = fg_fw_parse_header raw get info FG_FW_INFO_RAWLEN info
+  if ne rc FG_FW_OK
+    ret rc
+  end
+  ntok = get info FG_FW_INFO_NTOK
+  need_bytes = get info FG_FW_INFO_FBYTES
+  if lt get info FG_FW_INFO_RAWLEN need_bytes
+    ret FG_FW_ERR_TRUNC
+  end
+  if gt get info FG_FW_INFO_RAWLEN need_bytes
+    ret FG_FW_ERR_EXTRA
+  end
+  if gt ntok get info FG_FW_INFO_TOKCAP
+    ret FG_FW_ERR_CAP
+  end
+  if gt ntok len tok_out
+    ret FG_FW_ERR_CAP
+  end
+  ds = new ulong 3 0
+  put ds 0 FG_FW_HDR_BYTES
+  put ds 1 0
+  put ds 2 ntok
+  fg_fw_decode_u16_chunk raw tok_out view ds
+  ret FG_FW_OK
+end
+
+note Read exactly n bytes from fd into dst[0..n) (4 slots).
+fn fg_fw_read_exact fd int dst edit uchar * n ulong to ulong
+  got = ulong 0
+  while lt got n bound 1000000
+    r = read fd dst got sub n got
+    if lt r 0
+      ret FG_FW_ERR_READ
+    end
+    if eq r 0
+      ret FG_FW_ERR_TRUNC
+    end
+    got = add got ulong r
+  end
+  if lt got n
+    ret FG_FW_ERR_READ
+  end
+  ret FG_FW_OK
+end
+
+note Copy NUL-terminated path bytes into fg_fw_path_buf (returns length, 2 slots).
+fn fg_fw_copy_path_nul path view uchar * to ulong
+  lim = len path
+  if gt lim FG_FW_PATH_MAX
+    lim = FG_FW_PATH_MAX
+  end
+  i = ulong 0
+  while lt i lim bound 256
+    c = get path i
+    if eq c 0
+      put fg_fw_path_buf i 0
+      ret i
+    end
+    put fg_fw_path_buf i c
+    i = add i 1
+  end
+  if lt lim FG_FW_PATH_MAX
+    put fg_fw_path_buf lim 0
+    ret lim
+  end
+  ret 0
+end
+
+note Read and decode shard body from open fd into tok_out (5 slots).
+fn fg_fw_read_body fd int tok_out edit ushort * ntok ulong to ulong
+  io_buf = new uchar 65536 0
+  base = ulong 0
+  ds = new ulong 3 0
+  put ds 0 0
+  while lt base ntok bound 1000000
+    cnt = sub ntok base
+    if gt cnt FG_FW_CHUNK_TOKS
+      cnt = FG_FW_CHUNK_TOKS
+    end
+    rc = fg_fw_read_exact fd io_buf mul cnt 2
+    if ne rc FG_FW_OK
+      ret rc
+    end
+    put ds 1 base
+    put ds 2 cnt
+    fg_fw_decode_u16_chunk view io_buf tok_out view ds
+    base = add base cnt
+  end
+  extra = read fd fg_fw_tail_buf 0 1
+  if lt extra 0
+    ret FG_FW_ERR_READ
+  end
+  if gt extra 0
+    ret FG_FW_ERR_EXTRA
+  end
+  ret FG_FW_OK
+end
+
+note Load a FineWeb10B .bin shard directly from disk via streaming 64 KiB chunks (6 slots).
+note Strict refusal on open error, bad magic/ver/count, truncated payload, or trailing bytes.
+fn fg_fw_load_file path view uchar * tok_out edit ushort * info edit ulong * to ulong
+  cp_n = fg_fw_copy_path_nul path
+  if eq cp_n 0
+    ret FG_FW_ERR_OPEN
+  end
+  fd = int fopen fg_fw_path_buf 0 cp_n 0 0
+  if lt fd 0
+    ret FG_FW_ERR_OPEN
+  end
+  hdr_buf = new uchar 1024 0
+  rc = fg_fw_read_exact fd hdr_buf FG_FW_HDR_BYTES
+  if ne rc FG_FW_OK
+    z0 = fclose fd
+    ret rc
+  end
+  rc = fg_fw_parse_header view hdr_buf FG_FW_HDR_BYTES info
+  if ne rc FG_FW_OK
+    z1 = fclose fd
+    ret rc
+  end
+  if gt get info FG_FW_INFO_NTOK len tok_out
+    z2 = fclose fd
+    ret FG_FW_ERR_CAP
+  end
+  rc = fg_fw_read_body fd tok_out get info FG_FW_INFO_NTOK
+  z3 = fclose fd
+  ret rc
+end
+
+note Build a valid synthetic FineWeb10B shard in dst_buf (5 slots).
+note tokens[i] = (seed + i * 37) % vocab.
+fn fg_fw_build_synth dst edit uchar * ntok ulong vocab ulong seed ulong to ulong
+  need = add FG_FW_HDR_BYTES mul ntok 2
+  if lt len dst need
+    trap 3
+  end
+  i = ulong 0
+  while lt i FG_FW_HDR_BYTES bound 2048
+    put dst i 0
+    i = add i 1
+  end
+  fg_fw_write_u32_le dst 0 ulong FG_FW_MAGIC
+  fg_fw_write_u32_le dst 4 ulong FG_FW_VERSION
+  fg_fw_write_u32_le dst 8 ntok
+  base = ulong 0
+  while lt base ntok bound 1000000
+    cnt = sub ntok base
+    if gt cnt FG_FW_CHUNK_TOKS
+      cnt = FG_FW_CHUNK_TOKS
+    end
+    j = ulong 0
+    while lt j cnt bound 65536
+      idx = add base j
+      tok = rem add seed mul idx 37 vocab
+      fg_fw_write_u16_le dst add FG_FW_HDR_BYTES mul idx 2 tok
+      j = add j 1
+    end
+    base = add base cnt
+  end
+  ret need
+end
+
+note Initialize distributed FineWeb10B stream state st[0..8] (6 slots).
+fn fg_fw_stream_init st edit ulong * bs ulong ws ulong rank ulong n_shards ulong to ulong
+  if lt len st FG_FW_ST_HDR
+    trap 3
+  end
+  if eq bs 0
+    ret FG_FW_ERR_CFG
+  end
+  if eq ws 0
+    ret FG_FW_ERR_CFG
+  end
+  if ge rank ws
+    ret FG_FW_ERR_CFG
+  end
+  if ne rem bs ws 0
+    ret FG_FW_ERR_CFG
+  end
+  put st FG_FW_ST_BS bs
+  put st FG_FW_ST_WS ws
+  put st FG_FW_ST_RANK rank
+  put st FG_FW_ST_LBS div bs ws
+  put st FG_FW_ST_POS 0
+  put st FG_FW_ST_SHARD 0
+  put st FG_FW_ST_CTOK 0
+  put st FG_FW_ST_NSHARDS n_shards
+  put st FG_FW_ST_WRAP 1
+  ret FG_FW_OK
+end
+
+note Attach a newly loaded shard length to stream state (resets pos=0, 3 slots).
+fn fg_fw_stream_set_shard st edit ulong * cur_tokens ulong to void
+  put st FG_FW_ST_CTOK cur_tokens
+  put st FG_FW_ST_POS 0
+end
+
+note Slice next (inputs, targets) batch for st[FG_FW_ST_RANK] into io_out[0..2*lbs) (6 slots).
+note io_out[0..lbs) = inputs, io_out[lbs..2*lbs) = targets.
+note Matches train_gpt_v9_solo1.py: if pos + bs + 1 >= cur_tokens -> FG_FW_NEED_SHARD.
+fn fg_fw_stream_next st edit ulong * tok_buf view ushort * io_out edit ulong * to ulong
+  bs = get st FG_FW_ST_BS
+  lbs = get st FG_FW_ST_LBS
+  if lt len io_out mul 2 lbs
+    ret FG_FW_ERR_CAP
+  end
+  if ge add add get st FG_FW_ST_POS bs 1 get st FG_FW_ST_CTOK
+    ret FG_FW_NEED_SHARD
+  end
+  rbase = add get st FG_FW_ST_POS mul get st FG_FW_ST_RANK lbs
+  base = ulong 0
+  while lt base lbs bound 1000000
+    cnt = sub lbs base
+    if gt cnt FG_FW_CHUNK_TOKS
+      cnt = FG_FW_CHUNK_TOKS
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      idx = add base i
+      put io_out idx ulong get tok_buf add rbase idx
+      put io_out add lbs idx ulong get tok_buf add add rbase idx 1
+      i = add i 1
+    end
+    base = add base cnt
+  end
+  put st FG_FW_ST_POS add get st FG_FW_ST_POS bs
+  ret FG_FW_OK
+end
+
+note Multi-shard loader: opens next shard at paths[shard_idx * 256..] (6 slots).
+note Wraps to shard 0 if st[FG_FW_ST_WRAP] != 0, else returns FG_FW_ERR_EOF.
+fn fg_fw_multi_load_shard st edit ulong * paths view uchar * tok_buf edit ushort * to ulong
+  n_sh = get st FG_FW_ST_NSHARDS
+  if eq n_sh 0
+    ret FG_FW_ERR_EOF
+  end
+  si = get st FG_FW_ST_SHARD
+  if ge si n_sh
+    if eq get st FG_FW_ST_WRAP 0
+      ret FG_FW_ERR_EOF
+    end
+    si = rem si n_sh
+  end
+  base = mul si FG_FW_PATH_MAX
+  pbuf = new uchar 256 0
+  i = ulong 0
+  while lt i FG_FW_PATH_MAX bound 256
+    put pbuf i get paths add base i
+    i = add i 1
+  end
+  info = new ulong 6 0
+  rc = fg_fw_load_file view pbuf tok_buf info
+  if ne rc FG_FW_OK
+    ret rc
+  end
+  fg_fw_stream_set_shard st get info FG_FW_INFO_NTOK
+  put st FG_FW_ST_SHARD add si 1
+  ret FG_FW_OK
+end

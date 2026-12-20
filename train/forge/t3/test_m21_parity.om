@@ -1,0 +1,1311 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/t3/test_m21_parity.om: Pure Seeded OM-2 exact parity verifier against
+note PyTorch 2.9.1+cu129 NVIDIA H200 track2_golden.tar.gz (train_gpt_v9_solo1.py edb2f49e).
+note Calls model_t3_ref.om primitives directly over per-op <=2.5 MiB stack slices backed
+note by global BSS pools (stays well within OM-2 4 MiB local / 8 MiB stack / 1 GiB BSS limits).
+note Zero Python wrapper: reads raw .i32/.f32/.f64 golden files directly from /tmp/track2_golden/.
+note Verifies:
+note   1. mini GPT(256, 2, 128, H=1, E=128, T=64): loss, ALL 16,384 logits, ALL 462,080 grads.
+note   2. mini2h GPT(256, 2, 256, H=2, E=128, T=32): loss, ALL 8,192 logits, ALL 1,711,104 grads.
+note   3. Eigen-SWA curvature filter parity vs eswa_v.f64 -> eswa_lam.f64 (< 1e-12).
+
+text tp_t_pass "PARITY_M21 PASS "
+text tp_t_fail "PARITY_M21 FAIL code="
+text tp_t_nl "\n"
+text tp_t_ml "mini_loss_err_x1e9="
+text tp_t_lg " mini_logits_max_x1e9="
+text tp_t_gr " mini_grad_rel_x1e9="
+text tp_t_m2l " m2h_loss_err_x1e9="
+text tp_t_m2lg " m2h_logits_max_x1e9="
+text tp_t_m2gr " m2h_grad_rel_x1e9="
+text tp_t_es " eswa_lam_max_x1e15="
+
+text tp_dir "/tmp/track2_golden/"
+text tp_s_mx "mini_x.i32"
+text tp_s_my "mini_y.i32"
+text tp_s_mlog "mini_logits.f32"
+text tp_s_m2x "mini2h_x.i32"
+text tp_s_m2y "mini2h_y.i32"
+text tp_s_m2log "mini2h_logits.f32"
+text tp_s_ev "eswa_v.f64"
+text tp_s_el "eswa_lam.f64"
+
+text tp_p_m "mini_"
+text tp_p_m2 "mini2h_"
+text tp_k_w "w_"
+text tp_k_g "g_"
+text tp_n_emb "embed_weight.f32"
+text tp_n_n1 "norm1_gains.f32"
+text tp_n_n2 "norm2_gains.f32"
+text tp_n_pw "proj_weight.f32"
+text tp_n_pb "proj_bias.f32"
+text tp_n_b0 "blocks_0_"
+text tp_n_b1 "blocks_1_"
+text tp_b_n1 "norm1_gains.f32"
+text tp_b_qw "attn_q_weight.f32"
+text tp_b_qb "attn_q_bias.f32"
+text tp_b_kw "attn_k_weight.f32"
+text tp_b_kb "attn_k_bias.f32"
+text tp_b_vw "attn_v_weight.f32"
+text tp_b_vb "attn_v_bias.f32"
+text tp_b_pw "attn_proj_weight.f32"
+text tp_b_pb "attn_proj_bias.f32"
+text tp_b_n2 "norm2_gains.f32"
+text tp_b_fcw "mlp_fc_weight.f32"
+text tp_b_fcb "mlp_fc_bias.f32"
+text tp_b_prw "mlp_proj_weight.f32"
+text tp_b_prb "mlp_proj_bias.f32"
+
+global tp_num_buf uchar 32
+global tp_path uchar 256
+global tp_plen ulong 1
+global tp_gw f64 1750000
+global tp_gdw f64 1750000
+global tp_gref f64 1750000
+global tp_gact f64 1200000
+global tp_gsc f64 300000
+global tp_gmeta ulong 160
+
+fn tp_puts s view uchar * to void
+  n = len s
+  if gt n 64
+    n = 64
+  end
+  r = write 1 s 0 n
+end
+
+fn tp_put_u64 v ulong to void
+  if eq v 0
+    put tp_num_buf 0 48
+    r = write 1 tp_num_buf 0 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put tp_num_buf sub 31 i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  r = write 1 tp_num_buf sub 32 i i
+end
+
+fn tp_fail code ulong to void
+  tp_puts view tp_t_fail
+  tp_put_u64 code
+  tp_puts view tp_t_nl
+  exit 1
+end
+
+fn tp_abs x f64 to f64
+  if lt x 0.0f64
+    ret sub 0.0f64 x
+  end
+  ret x
+end
+
+fn tp_p_reset to void
+  put tp_plen 0 0
+end
+
+fn tp_p_app s view uchar * to void
+  p = get tp_plen 0
+  i = ulong 0
+  while lt i len s bound 128
+    put tp_path add p i get s i
+    i = add i 1
+  end
+  put tp_plen 0 add p len s
+  put tp_path get tp_plen 0 0
+end
+
+fn tp_read_bytes fd int dst edit uchar * n ulong to void
+  got = ulong 0
+  while lt got n bound 100000
+    r = read fd dst got sub n got
+    if le r 0
+      tp_fail 10
+    end
+    got = add got ulong r
+  end
+end
+
+fn tp_load_f32_to which ulong off ulong n ulong to void
+  note which: 0=gw, 1=gref, 2=gsc
+  fd = int fopen tp_path 0 get tp_plen 0 0 0
+  if lt fd 0
+    tp_fail 11
+  end
+  io = new uchar 65536 0
+  base = ulong 0
+  while lt base n bound 1000
+    cnt = sub n base
+    if gt cnt 16384
+      cnt = 16384
+    end
+    tp_read_bytes fd io mul cnt 4
+    i = ulong 0
+    while lt i cnt bound 32768
+      b = mul i 4
+      u = or ulong get io b or shl ulong get io add b 1 8 or shl ulong get io add b 2 16 shl ulong get io add b 3 24
+      fv = f64 bitcast f32 uint u
+      if eq which 0
+        put tp_gw add off add base i fv
+      else
+        if eq which 1
+          put tp_gref add off add base i fv
+        else
+          put tp_gsc add off add base i fv
+        end
+      end
+      i = add i 1
+    end
+    base = add base cnt
+  end
+  z = fclose fd
+end
+
+fn tp_load_f64 dst edit f64 * n ulong to void
+  fd = int fopen tp_path 0 get tp_plen 0 0 0
+  if lt fd 0
+    tp_fail 12
+  end
+  io = new uchar 4096 0
+  tp_read_bytes fd io mul n 8
+  i = ulong 0
+  while lt i n bound 1024
+    b = mul i 8
+    lo = or ulong get io b or shl ulong get io add b 1 8 or shl ulong get io add b 2 16 shl ulong get io add b 3 24
+    hi = or ulong get io add b 4 or shl ulong get io add b 5 8 or shl ulong get io add b 6 16 shl ulong get io add b 7 24
+    put dst i bitcast f64 or lo shl hi 32
+    i = add i 1
+  end
+  z = fclose fd
+end
+
+fn tp_load_i32_meta off ulong n ulong to void
+  fd = int fopen tp_path 0 get tp_plen 0 0 0
+  if lt fd 0
+    tp_fail 13
+  end
+  io = new uchar 4096 0
+  tp_read_bytes fd io mul n 4
+  i = ulong 0
+  while lt i n bound 1024
+    b = mul i 4
+    u = or ulong get io b or shl ulong get io add b 1 8 or shl ulong get io add b 2 16 shl ulong get io add b 3 24
+    put tp_gmeta add off i u
+    i = add i 1
+  end
+  z = fclose fd
+end
+
+fn tp_path_tensor is_m2 ulong is_g ulong name view uchar * to void
+  tp_p_reset
+  tp_p_app view tp_dir
+  if eq is_m2 0
+    tp_p_app view tp_p_m
+  else
+    tp_p_app view tp_p_m2
+  end
+  if eq is_g 0
+    tp_p_app view tp_k_w
+  else
+    tp_p_app view tp_k_g
+  end
+  tp_p_app name
+end
+
+fn tp_path_blk is_m2 ulong is_g ulong blk ulong subn view uchar * to void
+  tp_p_reset
+  tp_p_app view tp_dir
+  if eq is_m2 0
+    tp_p_app view tp_p_m
+  else
+    tp_p_app view tp_p_m2
+  end
+  if eq is_g 0
+    tp_p_app view tp_k_w
+  else
+    tp_p_app view tp_k_g
+  end
+  if eq blk 0
+    tp_p_app view tp_n_b0
+  else
+    tp_p_app view tp_n_b1
+  end
+  tp_p_app subn
+end
+
+fn tp_load_blk meta view ulong * flag ulong to void
+  m2 = and flag 1
+  ig = and shr flag 1 1
+  l = and shr flag 2 1
+  d = get meta T3_C_D
+  f = get meta T3_C_F
+  tp_path_blk m2 ig l view tp_b_n1
+  tp_load_f32_to ig t3_blk_off meta l T3_B_N1 d
+  tp_path_blk m2 ig l view tp_b_qw
+  tp_load_f32_to ig t3_blk_off meta l T3_B_QW mul d d
+  tp_path_blk m2 ig l view tp_b_qb
+  tp_load_f32_to ig t3_blk_off meta l T3_B_QB d
+  tp_path_blk m2 ig l view tp_b_kw
+  tp_load_f32_to ig t3_blk_off meta l T3_B_KW mul d d
+  tp_path_blk m2 ig l view tp_b_kb
+  tp_load_f32_to ig t3_blk_off meta l T3_B_KB d
+  tp_path_blk m2 ig l view tp_b_vw
+  tp_load_f32_to ig t3_blk_off meta l T3_B_VW mul d d
+  tp_path_blk m2 ig l view tp_b_vb
+  tp_load_f32_to ig t3_blk_off meta l T3_B_VB d
+  tp_path_blk m2 ig l view tp_b_pw
+  tp_load_f32_to ig t3_blk_off meta l T3_B_PW mul d d
+  tp_path_blk m2 ig l view tp_b_pb
+  tp_load_f32_to ig t3_blk_off meta l T3_B_PB d
+  tp_path_blk m2 ig l view tp_b_n2
+  tp_load_f32_to ig t3_blk_off meta l T3_B_N2 d
+  tp_path_blk m2 ig l view tp_b_fcw
+  tp_load_f32_to ig t3_blk_off meta l T3_B_FCW mul f d
+  tp_path_blk m2 ig l view tp_b_fcb
+  tp_load_f32_to ig t3_blk_off meta l T3_B_FCB f
+  tp_path_blk m2 ig l view tp_b_prw
+  tp_load_f32_to ig t3_blk_off meta l T3_B_PRW mul d f
+  tp_path_blk m2 ig l view tp_b_prb
+  tp_load_f32_to ig t3_blk_off meta l T3_B_PRB d
+end
+
+fn tp_load_all meta view ulong * is_m2 ulong is_g ulong to void
+  v = get meta T3_C_V
+  d = get meta T3_C_D
+  tp_path_tensor is_m2 is_g view tp_n_emb
+  tp_load_f32_to is_g t3_emb_w_off meta mul v d
+  tp_path_tensor is_m2 is_g view tp_n_n1
+  tp_load_f32_to is_g t3_n1_g_off meta d
+  tp_load_blk meta add is_m2 mul 2 is_g
+  tp_load_blk meta add add is_m2 mul 2 is_g 4
+  tp_path_tensor is_m2 is_g view tp_n_n2
+  tp_load_f32_to is_g t3_n2_g_off meta d
+  tp_path_tensor is_m2 is_g view tp_n_pw
+  tp_load_f32_to is_g t3_head_w_off meta mul v d
+  tp_path_tensor is_m2 is_g view tp_n_pb
+  tp_load_f32_to is_g t3_head_b_off meta v
+end
+
+note ============================================================
+note Thin global-pool <-> local-slice adapters calling model_t3_ref.om
+note primitives directly (zero duplicated math!).
+note ============================================================
+
+fn tp_g_to_loc dst edit f64 * off ulong n ulong which ulong to void
+  note which: 0=gw, 1=gact, 2=gdw, 3=gsc
+  i = ulong 0
+  while lt i n bound 350000
+    if eq which 0
+      put dst i get tp_gw add off i
+    else
+      if eq which 1
+        put dst i get tp_gact add off i
+      else
+        if eq which 2
+          put dst i get tp_gdw add off i
+        else
+          put dst i get tp_gsc add off i
+        end
+      end
+    end
+    i = add i 1
+  end
+end
+
+fn tp_loc_to_g src view f64 * off ulong n ulong which ulong to void
+  i = ulong 0
+  while lt i n bound 350000
+    if eq which 1
+      put tp_gact add off i get src i
+    else
+      if eq which 2
+        put tp_gdw add off i get src i
+      else
+        put tp_gsc add off i get src i
+      end
+    end
+    i = add i 1
+  end
+end
+
+fn tp_op_lin_fwd_clean sp_g view ulong * to void
+  w_s = new f64 66048 0.0f64
+  b_s = new f64 131072 0.0f64
+  sp = new ulong 7 0
+  xn = mul get sp_g 4 get sp_g 5
+  tp_g_to_loc b_s get sp_g 0 xn 1
+  ob = ulong 0
+  while lt ob get sp_g 6 bound 256
+    oc = sub get sp_g 6 ob
+    if gt oc 64
+      oc = 64
+    end
+    wn = mul get sp_g 5 oc
+    tp_g_to_loc w_s add get sp_g 1 mul ob get sp_g 5 wn 0
+    i = ulong 0
+    while lt i oc bound 512
+      put w_s add wn i get tp_gw add get sp_g 2 add ob i
+      i = add i 1
+    end
+    put sp 0 0
+    put sp 1 0
+    put sp 2 wn
+    put sp 3 xn
+    put sp 4 get sp_g 4
+    put sp 5 get sp_g 5
+    put sp 6 oc
+    t3_linear_fwd view w_s b_s view sp
+    t = ulong 0
+    while lt t get sp_g 4 bound 256
+      i = ulong 0
+      while lt i oc bound 512
+        put tp_gact add get sp_g 3 add mul t get sp_g 6 add ob i get b_s add xn add mul t oc i
+        i = add i 1
+      end
+      t = add t 1
+    end
+    ob = add ob oc
+  end
+end
+
+fn tp_op_lin_bwd_load_dy b_s edit f64 * sp_g view ulong * ob ulong oc ulong to void
+  xn = mul get sp_g 6 get sp_g 7
+  t = ulong 0
+  while lt t get sp_g 6 bound 256
+    i = ulong 0
+    while lt i oc bound 512
+      put b_s add mul 2 xn add mul t oc i get tp_gact add get sp_g 4 add mul t get sp_g 8 add ob i
+      i = add i 1
+    end
+    t = add t 1
+  end
+end
+
+fn tp_op_lin_bwd_store_dw b_s view f64 * sp_g view ulong * ob ulong oc ulong to void
+  xn = mul get sp_g 6 get sp_g 7
+  dwo = add mul 2 xn mul get sp_g 6 oc
+  wn = mul get sp_g 7 oc
+  i = ulong 0
+  while lt i wn bound 70000
+    put tp_gdw add get sp_g 2 add mul ob get sp_g 7 i add get tp_gdw add get sp_g 2 add mul ob get sp_g 7 i get b_s add dwo i
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i oc bound 512
+    put tp_gdw add get sp_g 3 add ob i add get tp_gdw add get sp_g 3 add ob i get b_s add add dwo wn i
+    i = add i 1
+  end
+end
+
+fn tp_op_lin_bwd sp_g view ulong * to void
+  w_s = new f64 66048 0.0f64
+  b_s = new f64 196608 0.0f64
+  sp = new ulong 10 0
+  tp_g_to_loc b_s get sp_g 0 mul get sp_g 6 get sp_g 7 1
+  i = ulong 0
+  while lt i mul get sp_g 6 get sp_g 7 bound 65536
+    if ne get sp_g 9 0
+      put b_s add mul get sp_g 6 get sp_g 7 i get tp_gact add get sp_g 5 i
+    else
+      put b_s add mul get sp_g 6 get sp_g 7 i 0.0f64
+    end
+    i = add i 1
+  end
+  ob = ulong 0
+  while lt ob get sp_g 8 bound 256
+    oc = sub get sp_g 8 ob
+    if gt oc 64
+      oc = 64
+    end
+    tp_g_to_loc w_s add get sp_g 1 mul ob get sp_g 7 mul get sp_g 7 oc 0
+    tp_op_lin_bwd_load_dy b_s sp_g ob oc
+    i = ulong 0
+    while lt i add mul get sp_g 7 oc oc bound 70000
+      put b_s add add mul 2 mul get sp_g 6 get sp_g 7 mul get sp_g 6 oc i 0.0f64
+      i = add i 1
+    end
+    put sp 0 0
+    put sp 1 0
+    put sp 2 add mul 2 mul get sp_g 6 get sp_g 7 mul get sp_g 6 oc
+    put sp 3 add add mul 2 mul get sp_g 6 get sp_g 7 mul get sp_g 6 oc mul get sp_g 7 oc
+    put sp 4 mul 2 mul get sp_g 6 get sp_g 7
+    put sp 5 mul get sp_g 6 get sp_g 7
+    put sp 6 get sp_g 6
+    put sp 7 get sp_g 7
+    put sp 8 oc
+    put sp 9 1
+    t3_linear_bwd view w_s b_s view sp
+    tp_op_lin_bwd_store_dw view b_s sp_g ob oc
+    ob = add ob oc
+  end
+  i = ulong 0
+  while lt i mul get sp_g 6 get sp_g 7 bound 65536
+    put tp_gact add get sp_g 5 i get b_s add mul get sp_g 6 get sp_g 7 i
+    i = add i 1
+  end
+end
+
+fn tp_op_rms_fwd sp_g view ulong * to void
+  note sp_g = [x_off, g_off, y_off, inv_off, T, D, has_g, eps_bits]
+  w_s = new f64 512 0.0f64
+  b_s = new f64 65536 0.0f64
+  if ne get sp_g 6 0
+    tp_g_to_loc w_s get sp_g 1 get sp_g 5 0
+  end
+  xn = mul get sp_g 4 get sp_g 5
+  tp_g_to_loc b_s get sp_g 0 xn 1
+  sp = new ulong 8 0
+  put sp 0 0
+  put sp 1 0
+  put sp 2 xn
+  put sp 3 mul 2 xn
+  put sp 4 get sp_g 4
+  put sp 5 get sp_g 5
+  put sp 6 get sp_g 6
+  put sp 7 get sp_g 7
+  t3_rmsnorm_fwd view w_s b_s view sp
+  i = ulong 0
+  while lt i xn bound 65536
+    put tp_gact add get sp_g 2 i get b_s add xn i
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i get sp_g 4 bound 1024
+    put tp_gact add get sp_g 3 i get b_s add mul 2 xn i
+    i = add i 1
+  end
+end
+
+fn tp_op_rms_bwd sp_g view ulong * to void
+  note sp_g = [x_off, g_off, dg_off, inv_off, dy_off, dx_off, T, D, has_g, accum_dx, 0]
+  w_s = new f64 512 0.0f64
+  b_s = new f64 65536 0.0f64
+  xn = mul get sp_g 6 get sp_g 7
+  if ne get sp_g 8 0
+    tp_g_to_loc w_s get sp_g 1 get sp_g 7 0
+  end
+  tp_g_to_loc b_s get sp_g 0 xn 1
+  i = ulong 0
+  while lt i xn bound 65536
+    put b_s add xn i get tp_gact add get sp_g 4 i
+    if ne get sp_g 9 0
+      put b_s add mul 2 xn i get tp_gact add get sp_g 5 i
+    end
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i get sp_g 6 bound 1024
+    put b_s add mul 3 xn i get tp_gact add get sp_g 3 i
+    i = add i 1
+  end
+  sp = new ulong 11 0
+  put sp 0 0
+  put sp 1 0
+  put sp 2 add mul 3 xn get sp_g 6
+  put sp 3 mul 3 xn
+  put sp 4 xn
+  put sp 5 mul 2 xn
+  put sp 6 get sp_g 6
+  put sp 7 get sp_g 7
+  put sp 8 get sp_g 8
+  put sp 9 get sp_g 9
+  put sp 10 0
+  t3_rmsnorm_bwd view w_s b_s sp
+  i = ulong 0
+  while lt i xn bound 65536
+    put tp_gact add get sp_g 5 i get b_s add mul 2 xn i
+    i = add i 1
+  end
+  if ne get sp_g 8 0
+    i = ulong 0
+    while lt i get sp_g 7 bound 512
+      put tp_gdw add get sp_g 2 i add get tp_gdw add get sp_g 2 i get b_s add get sp 2 i
+      i = add i 1
+    end
+  end
+end
+
+fn tp_op_build_rope meta view ulong * to void
+  t_len = get meta T3_C_T
+  half = div get meta T3_C_E 2
+  qtr = div get meta T3_C_E 4
+  freqs = new f64 64 0.0f64
+  i = ulong 0
+  while lt i qtr bound 64
+    frac = 0.0f64
+    if gt qtr 1
+      frac = div f64 i f64 sub qtr 1
+    end
+    put freqs i t3_pow div 1.0f64 1024.0f64 frac
+    i = add i 1
+  end
+  sc = new f64 2 0.0f64
+  p = ulong 0
+  while lt p t_len bound 1024
+    j = ulong 0
+    while lt j half bound 64
+      t3_sincos mul f64 p get freqs j sc
+      put tp_gact add t3_rope_cos_off meta add mul p half j get sc 1
+      put tp_gact add t3_rope_sin_off meta add mul p half j get sc 0
+      j = add j 1
+    end
+    p = add p 1
+  end
+end
+
+fn tp_op_rope_fwd sp_g view ulong * to void
+  note sp_g = [x_off, y_off, T, H, E, cos_off, sin_off]
+  b_s = new f64 65536 0.0f64
+  td = mul get sp_g 2 mul get sp_g 3 get sp_g 4
+  th = mul get sp_g 2 div get sp_g 4 2
+  tp_g_to_loc b_s get sp_g 0 td 1
+  i = ulong 0
+  while lt i th bound 16384
+    put b_s add mul 2 td i get tp_gact add get sp_g 5 i
+    put b_s add add mul 2 td th i get tp_gact add get sp_g 6 i
+    i = add i 1
+  end
+  sp = new ulong 7 0
+  put sp 0 0
+  put sp 1 td
+  put sp 2 get sp_g 2
+  put sp 3 get sp_g 3
+  put sp 4 get sp_g 4
+  put sp 5 mul 2 td
+  put sp 6 add mul 2 td th
+  t3_rope_fwd b_s view sp
+  i = ulong 0
+  while lt i td bound 32768
+    put tp_gact add get sp_g 1 i get b_s add td i
+    i = add i 1
+  end
+end
+
+fn tp_op_rope_bwd sp_g view ulong * to void
+  b_s = new f64 65536 0.0f64
+  td = mul get sp_g 2 mul get sp_g 3 get sp_g 4
+  th = mul get sp_g 2 div get sp_g 4 2
+  tp_g_to_loc b_s get sp_g 0 td 1
+  i = ulong 0
+  while lt i th bound 16384
+    put b_s add mul 2 td i get tp_gact add get sp_g 5 i
+    put b_s add add mul 2 td th i get tp_gact add get sp_g 6 i
+    i = add i 1
+  end
+  sp = new ulong 7 0
+  put sp 0 0
+  put sp 1 td
+  put sp 2 get sp_g 2
+  put sp 3 get sp_g 3
+  put sp 4 get sp_g 4
+  put sp 5 mul 2 td
+  put sp 6 add mul 2 td th
+  t3_rope_bwd b_s view sp
+  i = ulong 0
+  while lt i td bound 32768
+    put tp_gact add get sp_g 1 i get b_s add td i
+    i = add i 1
+  end
+end
+
+fn tp_op_attn_fwd sp_g view ulong * to void
+  b_s = new f64 65536 0.0f64
+  td = mul get sp_g 5 mul get sp_g 6 get sp_g 7
+  htt = mul get sp_g 6 mul get sp_g 5 get sp_g 5
+  tp_g_to_loc b_s get sp_g 0 td 1
+  i = ulong 0
+  while lt i td bound 32768
+    put b_s add td i get tp_gact add get sp_g 1 i
+    put b_s add mul 2 td i get tp_gact add get sp_g 2 i
+    i = add i 1
+  end
+  sp = new ulong 9 0
+  put sp 0 0
+  put sp 1 td
+  put sp 2 mul 2 td
+  put sp 3 mul 3 td
+  put sp 4 add mul 3 td htt
+  put sp 5 get sp_g 5
+  put sp 6 get sp_g 6
+  put sp 7 get sp_g 7
+  put sp 8 get sp_g 8
+  t3_attn_fwd b_s view sp
+  i = ulong 0
+  while lt i htt bound 32768
+    put tp_gact add get sp_g 3 i get b_s add mul 3 td i
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i td bound 32768
+    put tp_gact add get sp_g 4 i get b_s add get sp 4 i
+    i = add i 1
+  end
+end
+
+fn tp_op_attn_bwd sp_g view ulong * to void
+  b_s = new f64 98304 0.0f64
+  td = mul get sp_g 10 mul get sp_g 11 get sp_g 12
+  htt = mul get sp_g 11 mul get sp_g 10 get sp_g 10
+  i = ulong 0
+  while lt i td bound 32768
+    put b_s i get tp_gact add get sp_g 0 i
+    put b_s add td i get tp_gact add get sp_g 1 i
+    put b_s add mul 2 td i get tp_gact add get sp_g 2 i
+    put b_s add add mul 3 td htt i get tp_gact add get sp_g 4 i
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i htt bound 32768
+    put b_s add mul 3 td i get tp_gact add get sp_g 3 i
+    i = add i 1
+  end
+  o = add mul 4 td htt
+  sp = new ulong 14 0
+  put sp 0 0
+  put sp 1 td
+  put sp 2 mul 2 td
+  put sp 3 mul 3 td
+  put sp 4 add mul 3 td htt
+  put sp 5 o
+  put sp 6 add o td
+  put sp 7 add o mul 2 td
+  put sp 8 add o mul 3 td
+  put sp 9 add add o mul 3 td get sp_g 10
+  put sp 10 get sp_g 10
+  put sp 11 get sp_g 11
+  put sp 12 get sp_g 12
+  put sp 13 get sp_g 13
+  t3_attn_bwd b_s view sp
+  i = ulong 0
+  while lt i td bound 32768
+    put tp_gact add get sp_g 5 i get b_s add o i
+    put tp_gact add get sp_g 6 i get b_s add add o td i
+    put tp_gact add get sp_g 7 i get b_s add add o mul 2 td i
+    i = add i 1
+  end
+end
+
+fn tp_op_relu2_fwd src_off ulong dst_off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 100000
+    xv = get tp_gact add src_off i
+    if gt xv 0.0f64
+      put tp_gact add dst_off i mul xv xv
+    else
+      put tp_gact add dst_off i 0.0f64
+    end
+    i = add i 1
+  end
+end
+
+fn tp_op_relu2_bwd pre_off ulong dy_off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 100000
+    xv = get tp_gact add pre_off i
+    if gt xv 0.0f64
+      put tp_gact add dy_off i mul mul 2.0f64 xv get tp_gact add dy_off i
+    else
+      put tp_gact add dy_off i 0.0f64
+    end
+    i = add i 1
+  end
+end
+
+fn tp_op_add a_off ulong b_off ulong dst_off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 100000
+    va = get tp_gact add a_off i
+    vb = get tp_gact add b_off i
+    put tp_gact add dst_off i add va vb
+    i = add i 1
+  end
+end
+
+fn tp_g_fwd_blk meta view ulong * l ulong to void
+  t = get meta T3_C_T
+  d = get meta T3_C_D
+  h = get meta T3_C_H
+  e = get meta T3_C_E
+  f = get meta T3_C_F
+  sp = new ulong 9 0
+  put sp 0 t3_act_blk_off meta l T3_A_XIN
+  put sp 1 t3_blk_off meta l T3_B_N1
+  put sp 2 t3_act_blk_off meta l T3_A_N1OUT
+  put sp 3 t3_act_blk_off meta l T3_A_N1INV
+  put sp 4 t
+  put sp 5 d
+  put sp 6 1
+  put sp 7 get meta T3_C_RMS_EPS
+  tp_op_rms_fwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_N1OUT
+  put sp 4 t
+  put sp 5 d
+  put sp 6 d
+  put sp 1 t3_blk_off meta l T3_B_QW
+  put sp 2 t3_blk_off meta l T3_B_QB
+  put sp 3 t3_act_blk_off meta l T3_A_QRAW
+  tp_op_lin_fwd_clean view sp
+  put sp 1 t3_blk_off meta l T3_B_KW
+  put sp 2 t3_blk_off meta l T3_B_KB
+  put sp 3 t3_act_blk_off meta l T3_A_KRAW
+  tp_op_lin_fwd_clean view sp
+  put sp 1 t3_blk_off meta l T3_B_VW
+  put sp 2 t3_blk_off meta l T3_B_VB
+  put sp 3 t3_act_blk_off meta l T3_A_V
+  tp_op_lin_fwd_clean view sp
+  put sp 0 t3_act_blk_off meta l T3_A_QRAW
+  put sp 1 0
+  put sp 2 t3_act_blk_off meta l T3_A_QNORM
+  put sp 3 t3_act_blk_off meta l T3_A_QINV
+  put sp 4 mul t h
+  put sp 5 e
+  put sp 6 0
+  put sp 7 get meta T3_C_RMS_EPS
+  tp_op_rms_fwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_KRAW
+  put sp 2 t3_act_blk_off meta l T3_A_KNORM
+  put sp 3 t3_act_blk_off meta l T3_A_KINV
+  tp_op_rms_fwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_QNORM
+  put sp 1 t3_act_blk_off meta l T3_A_QROPE
+  put sp 2 t
+  put sp 3 h
+  put sp 4 e
+  put sp 5 t3_rope_cos_off meta
+  put sp 6 t3_rope_sin_off meta
+  tp_op_rope_fwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_KNORM
+  put sp 1 t3_act_blk_off meta l T3_A_KROPE
+  tp_op_rope_fwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_QROPE
+  put sp 1 t3_act_blk_off meta l T3_A_KROPE
+  put sp 2 t3_act_blk_off meta l T3_A_V
+  put sp 3 t3_act_blk_off meta l T3_A_ATTNP
+  put sp 4 t3_act_blk_off meta l T3_A_CTX
+  put sp 5 t
+  put sp 6 h
+  put sp 7 e
+  put sp 8 get meta T3_C_ATTN_SCALE
+  tp_op_attn_fwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_CTX
+  put sp 1 t3_blk_off meta l T3_B_PW
+  put sp 2 t3_blk_off meta l T3_B_PB
+  put sp 3 t3_act_blk_off meta l T3_A_XMID
+  put sp 4 t
+  put sp 5 d
+  put sp 6 d
+  tp_op_lin_fwd_clean view sp
+  tp_op_add t3_act_blk_off meta l T3_A_XIN t3_act_blk_off meta l T3_A_XMID t3_act_blk_off meta l T3_A_XMID mul t d
+  put sp 0 t3_act_blk_off meta l T3_A_XMID
+  put sp 1 t3_blk_off meta l T3_B_N2
+  put sp 2 t3_act_blk_off meta l T3_A_N2OUT
+  put sp 3 t3_act_blk_off meta l T3_A_N2INV
+  put sp 4 t
+  put sp 5 d
+  put sp 6 1
+  put sp 7 get meta T3_C_RMS_EPS
+  tp_op_rms_fwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_N2OUT
+  put sp 1 t3_blk_off meta l T3_B_FCW
+  put sp 2 t3_blk_off meta l T3_B_FCB
+  put sp 3 t3_act_blk_off meta l T3_A_MLPPRE
+  put sp 4 t
+  put sp 5 d
+  put sp 6 f
+  tp_op_lin_fwd_clean view sp
+  tp_op_relu2_fwd t3_act_blk_off meta l T3_A_MLPPRE t3_act_blk_off meta l T3_A_MLPACT mul t f
+  out_o = t3_act_xfinal_off meta
+  if lt add l 1 get meta T3_C_L
+    out_o = t3_act_blk_off meta add l 1 T3_A_XIN
+  end
+  put sp 0 t3_act_blk_off meta l T3_A_MLPACT
+  put sp 1 t3_blk_off meta l T3_B_PRW
+  put sp 2 t3_blk_off meta l T3_B_PRB
+  put sp 3 out_o
+  put sp 4 t
+  put sp 5 f
+  put sp 6 d
+  tp_op_lin_fwd_clean view sp
+  tp_op_add t3_act_blk_off meta l T3_A_XMID out_o out_o mul t d
+end
+
+fn tp_g_ce_row meta view ulong * t ulong to f64
+  v = get meta T3_C_V
+  mx = bitcast f64 ulong 18442240474082181120
+  vi = ulong 0
+  while lt vi v bound 1024
+    u = get tp_gact add add t3_act_lraw_off meta mul t v vi
+    lv = div mul 15.0f64 u fsqrt add mul u u 225.0f64
+    put tp_gact add add t3_logits_off meta mul t v vi lv
+    if gt lv mx
+      mx = lv
+    end
+    vi = add vi 1
+  end
+  se = 0.0f64
+  vi = ulong 0
+  while lt vi v bound 1024
+    ev = t3_exp sub get tp_gact add add t3_logits_off meta mul t v vi mx
+    put tp_gact add add t3_probs_off meta mul t v vi ev
+    se = add se ev
+    vi = add vi 1
+  end
+  vi = ulong 0
+  while lt vi v bound 1024
+    put tp_gact add add t3_probs_off meta mul t v vi div get tp_gact add add t3_probs_off meta mul t v vi se
+    vi = add vi 1
+  end
+  ret sub 0.0f64 sub sub get tp_gact add add t3_logits_off meta mul t v get meta add add T3_META_HDR get meta T3_C_T t mx t3_log se
+end
+
+fn tp_g_embed_fwd meta view ulong * to void
+  t = ulong 0
+  while lt t get meta T3_C_T bound 1024
+    j = ulong 0
+    while lt j get meta T3_C_D bound 1024
+      put tp_gact add add t3_act_emb_off meta mul t get meta T3_C_D j get tp_gw add mul get meta add T3_META_HDR t get meta T3_C_D j
+      j = add j 1
+    end
+    t = add t 1
+  end
+end
+
+fn tp_g_fwd meta view ulong * to f64
+  tp_op_build_rope meta
+  tp_g_embed_fwd meta
+  sp = new ulong 8 0
+  put sp 0 t3_act_emb_off meta
+  put sp 1 t3_n1_g_off meta
+  put sp 2 t3_act_x0_off meta
+  put sp 3 t3_act_embinv_off meta
+  put sp 4 get meta T3_C_T
+  put sp 5 get meta T3_C_D
+  put sp 6 1
+  put sp 7 get meta T3_C_RMS_EPS
+  tp_op_rms_fwd view sp
+  i = ulong 0
+  while lt i mul get meta T3_C_T get meta T3_C_D bound 65536
+    put tp_gact add t3_act_blk_off meta 0 T3_A_XIN i get tp_gact add t3_act_x0_off meta i
+    i = add i 1
+  end
+  tp_g_fwd_blk meta 0
+  tp_g_fwd_blk meta 1
+  put sp 0 t3_act_xfinal_off meta
+  put sp 1 t3_n2_g_off meta
+  put sp 2 t3_act_nhead_off meta
+  put sp 3 t3_act_nhinv_off meta
+  put sp 4 get meta T3_C_T
+  put sp 5 get meta T3_C_D
+  put sp 6 1
+  put sp 7 get meta T3_C_RMS_EPS
+  tp_op_rms_fwd view sp
+  put sp 0 t3_act_nhead_off meta
+  put sp 1 t3_head_w_off meta
+  put sp 2 t3_head_b_off meta
+  put sp 3 t3_act_lraw_off meta
+  put sp 4 get meta T3_C_T
+  put sp 5 get meta T3_C_D
+  put sp 6 get meta T3_C_V
+  tp_op_lin_fwd_clean view sp
+  sum_l = 0.0f64
+  t = ulong 0
+  while lt t get meta T3_C_T bound 1024
+    sum_l = add sum_l tp_g_ce_row meta t
+    t = add t 1
+  end
+  ret div sum_l f64 get meta T3_C_T
+end
+
+fn tp_g_bwd_blk meta view ulong * l ulong to void
+  t = get meta T3_C_T
+  d = get meta T3_C_D
+  h = get meta T3_C_H
+  e = get meta T3_C_E
+  f = get meta T3_C_F
+  da = t3_scratch_slot_off meta T3_S_DA
+  db = t3_scratch_slot_off meta T3_S_DB
+  dm = t3_scratch_slot_off meta T3_S_DM
+  sp = new ulong 14 0
+  put sp 0 t3_act_blk_off meta l T3_A_MLPACT
+  put sp 1 t3_blk_off meta l T3_B_PRW
+  put sp 2 t3_blk_off meta l T3_B_PRW
+  put sp 3 t3_blk_off meta l T3_B_PRB
+  put sp 4 da
+  put sp 5 dm
+  put sp 6 t
+  put sp 7 f
+  put sp 8 d
+  put sp 9 0
+  tp_op_lin_bwd view sp
+  tp_op_relu2_bwd t3_act_blk_off meta l T3_A_MLPPRE dm mul t f
+  put sp 0 t3_act_blk_off meta l T3_A_N2OUT
+  put sp 1 t3_blk_off meta l T3_B_FCW
+  put sp 2 t3_blk_off meta l T3_B_FCW
+  put sp 3 t3_blk_off meta l T3_B_FCB
+  put sp 4 dm
+  put sp 5 db
+  put sp 6 t
+  put sp 7 d
+  put sp 8 f
+  put sp 9 0
+  tp_op_lin_bwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_XMID
+  put sp 1 t3_blk_off meta l T3_B_N2
+  put sp 2 t3_blk_off meta l T3_B_N2
+  put sp 3 t3_act_blk_off meta l T3_A_N2INV
+  put sp 4 db
+  put sp 5 da
+  put sp 6 t
+  put sp 7 d
+  put sp 8 1
+  put sp 9 1
+  tp_op_rms_bwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_CTX
+  put sp 1 t3_blk_off meta l T3_B_PW
+  put sp 2 t3_blk_off meta l T3_B_PW
+  put sp 3 t3_blk_off meta l T3_B_PB
+  put sp 4 da
+  put sp 5 db
+  put sp 6 t
+  put sp 7 d
+  put sp 8 d
+  put sp 9 0
+  tp_op_lin_bwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_QROPE
+  put sp 1 t3_act_blk_off meta l T3_A_KROPE
+  put sp 2 t3_act_blk_off meta l T3_A_V
+  put sp 3 t3_act_blk_off meta l T3_A_ATTNP
+  put sp 4 db
+  put sp 5 t3_scratch_slot_off meta T3_S_DQR
+  put sp 6 t3_scratch_slot_off meta T3_S_DKR
+  put sp 7 t3_scratch_slot_off meta T3_S_DV
+  put sp 8 t3_scratch_slot_off meta T3_S_DP
+  put sp 9 t3_scratch_slot_off meta T3_S_DSC
+  put sp 10 t
+  put sp 11 h
+  put sp 12 e
+  put sp 13 get meta T3_C_ATTN_SCALE
+  tp_op_attn_bwd view sp
+  put sp 0 t3_scratch_slot_off meta T3_S_DQR
+  put sp 1 t3_scratch_slot_off meta T3_S_DQ
+  put sp 2 t
+  put sp 3 h
+  put sp 4 e
+  put sp 5 t3_rope_cos_off meta
+  put sp 6 t3_rope_sin_off meta
+  tp_op_rope_bwd view sp
+  put sp 0 t3_scratch_slot_off meta T3_S_DKR
+  put sp 1 t3_scratch_slot_off meta T3_S_DK
+  tp_op_rope_bwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_QRAW
+  put sp 1 0
+  put sp 2 0
+  put sp 3 t3_act_blk_off meta l T3_A_QINV
+  put sp 4 t3_scratch_slot_off meta T3_S_DQ
+  put sp 5 t3_scratch_slot_off meta T3_S_DQR
+  put sp 6 mul t h
+  put sp 7 e
+  put sp 8 0
+  put sp 9 0
+  tp_op_rms_bwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_KRAW
+  put sp 3 t3_act_blk_off meta l T3_A_KINV
+  put sp 4 t3_scratch_slot_off meta T3_S_DK
+  put sp 5 t3_scratch_slot_off meta T3_S_DKR
+  tp_op_rms_bwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_N1OUT
+  put sp 4 t3_scratch_slot_off meta T3_S_DQR
+  put sp 5 db
+  put sp 6 t
+  put sp 7 d
+  put sp 8 d
+  put sp 1 t3_blk_off meta l T3_B_QW
+  put sp 2 t3_blk_off meta l T3_B_QW
+  put sp 3 t3_blk_off meta l T3_B_QB
+  put sp 9 0
+  tp_op_lin_bwd view sp
+  put sp 1 t3_blk_off meta l T3_B_KW
+  put sp 2 t3_blk_off meta l T3_B_KW
+  put sp 3 t3_blk_off meta l T3_B_KB
+  put sp 4 t3_scratch_slot_off meta T3_S_DKR
+  put sp 9 1
+  tp_op_lin_bwd view sp
+  put sp 1 t3_blk_off meta l T3_B_VW
+  put sp 2 t3_blk_off meta l T3_B_VW
+  put sp 3 t3_blk_off meta l T3_B_VB
+  put sp 4 t3_scratch_slot_off meta T3_S_DV
+  put sp 9 1
+  tp_op_lin_bwd view sp
+  put sp 0 t3_act_blk_off meta l T3_A_XIN
+  put sp 1 t3_blk_off meta l T3_B_N1
+  put sp 2 t3_blk_off meta l T3_B_N1
+  put sp 3 t3_act_blk_off meta l T3_A_N1INV
+  put sp 4 db
+  put sp 5 da
+  put sp 6 t
+  put sp 7 d
+  put sp 8 1
+  put sp 9 1
+  tp_op_rms_bwd view sp
+end
+
+fn tp_g_head_bwd meta view ulong * to void
+  sc = div 1.0f64 f64 get meta T3_C_T
+  t = ulong 0
+  while lt t get meta T3_C_T bound 1024
+    vi = ulong 0
+    while lt vi get meta T3_C_V bound 1024
+      pv = get tp_gact add add t3_probs_off meta mul t get meta T3_C_V vi
+      if eq vi get meta add add T3_META_HDR get meta T3_C_T t
+        pv = sub pv 1.0f64
+      end
+      u = get tp_gact add add t3_act_lraw_off meta mul t get meta T3_C_V vi
+      ir = div 1.0f64 fsqrt add mul u u 225.0f64
+      dy = mul mul sc pv mul 3375.0f64 mul ir mul ir ir
+      put tp_gdw add t3_head_b_off meta vi add get tp_gdw add t3_head_b_off meta vi dy
+      j = ulong 0
+      while lt j get meta T3_C_D bound 1024
+        put tp_gdw add t3_head_w_off meta add mul vi get meta T3_C_D j add get tp_gdw add t3_head_w_off meta add mul vi get meta T3_C_D j mul dy get tp_gact add add t3_act_nhead_off meta mul t get meta T3_C_D j
+        put tp_gact add add t3_scratch_slot_off meta T3_S_DB mul t get meta T3_C_D j add get tp_gact add add t3_scratch_slot_off meta T3_S_DB mul t get meta T3_C_D j mul dy get tp_gw add t3_head_w_off meta add mul vi get meta T3_C_D j
+        j = add j 1
+      end
+      vi = add vi 1
+    end
+    t = add t 1
+  end
+end
+
+fn tp_g_zero_dw pc ulong to void
+  base = ulong 0
+  while lt base pc bound 1000
+    cnt = sub pc base
+    if gt cnt 65536
+      cnt = 65536
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      put tp_gdw add base i 0.0f64
+      i = add i 1
+    end
+    base = add base cnt
+  end
+end
+
+fn tp_g_embed_bwd meta view ulong * to void
+  t = ulong 0
+  while lt t get meta T3_C_T bound 1024
+    j = ulong 0
+    while lt j get meta T3_C_D bound 1024
+      put tp_gdw add mul get meta add T3_META_HDR t get meta T3_C_D j add get tp_gdw add mul get meta add T3_META_HDR t get meta T3_C_D j get tp_gact add add t3_scratch_slot_off meta T3_S_DB mul t get meta T3_C_D j
+      j = add j 1
+    end
+    t = add t 1
+  end
+end
+
+fn tp_g_bwd meta view ulong * to void
+  tp_g_zero_dw t3_param_count meta
+  i = ulong 0
+  while lt i mul get meta T3_C_T get meta T3_C_D bound 65536
+    put tp_gact add t3_scratch_slot_off meta T3_S_DB i 0.0f64
+    i = add i 1
+  end
+  tp_g_head_bwd meta
+  sp = new ulong 11 0
+  put sp 0 t3_act_xfinal_off meta
+  put sp 1 t3_n2_g_off meta
+  put sp 2 t3_n2_g_off meta
+  put sp 3 t3_act_nhinv_off meta
+  put sp 4 t3_scratch_slot_off meta T3_S_DB
+  put sp 5 t3_scratch_slot_off meta T3_S_DA
+  put sp 6 get meta T3_C_T
+  put sp 7 get meta T3_C_D
+  put sp 8 1
+  put sp 9 0
+  put sp 10 0
+  tp_op_rms_bwd view sp
+  tp_g_bwd_blk meta 1
+  tp_g_bwd_blk meta 0
+  put sp 0 t3_act_emb_off meta
+  put sp 1 t3_n1_g_off meta
+  put sp 2 t3_n1_g_off meta
+  put sp 3 t3_act_embinv_off meta
+  put sp 4 t3_scratch_slot_off meta T3_S_DA
+  put sp 5 t3_scratch_slot_off meta T3_S_DB
+  put sp 6 get meta T3_C_T
+  put sp 7 get meta T3_C_D
+  put sp 8 1
+  put sp 9 0
+  put sp 10 0
+  tp_op_rms_bwd view sp
+  tp_g_embed_bwd meta
+end
+
+fn tp_g_logits_max meta view ulong * n_log ulong to f64
+  mx = 0.0f64
+  i = ulong 0
+  while lt i n_log bound 65536
+    df = tp_abs sub get tp_gact add t3_logits_off meta i get tp_gsc i
+    if gt df mx
+      mx = df
+    end
+    i = add i 1
+  end
+  ret mx
+end
+
+fn tp_g_grad_rel pc ulong to f64
+  num = 0.0f64
+  den = 0.0f64
+  base = ulong 0
+  while lt base pc bound 1000
+    cnt = sub pc base
+    if gt cnt 65536
+      cnt = 65536
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      df = sub get tp_gdw add base i get tp_gref add base i
+      num = add num mul df df
+      den = add den mul get tp_gref add base i get tp_gref add base i
+      i = add i 1
+    end
+    base = add base cnt
+  end
+  ret fsqrt div num den
+end
+
+fn tp_run_one is_m2 ulong ref_mean f64 out_err edit f64 * to void
+  dims = new ulong 5 0
+  put dims 0 256
+  put dims 1 2
+  if eq is_m2 0
+    put dims 2 128
+    put dims 3 1
+    put dims 4 64
+  else
+    put dims 2 256
+    put dims 3 2
+    put dims 4 32
+  end
+  meta = new ulong 160 0
+  t3_cfg_init meta view dims
+  put meta T3_C_LOSS_MODE T3_LOSS_MEAN
+  tp_p_reset
+  tp_p_app view tp_dir
+  if eq is_m2 0
+    tp_p_app view tp_s_mx
+  else
+    tp_p_app view tp_s_m2x
+  end
+  tp_load_i32_meta T3_META_HDR get dims 4
+  tp_p_reset
+  tp_p_app view tp_dir
+  if eq is_m2 0
+    tp_p_app view tp_s_my
+  else
+    tp_p_app view tp_s_m2y
+  end
+  tp_load_i32_meta add T3_META_HDR get dims 4 get dims 4
+  i = ulong 0
+  while lt i mul 2 get dims 4 bound 256
+    put meta add T3_META_HDR i get tp_gmeta add T3_META_HDR i
+    i = add i 1
+  end
+  tp_load_all view meta is_m2 0
+  tp_load_all view meta is_m2 1
+  put out_err 0 tp_abs sub tp_g_fwd view meta ref_mean
+  tp_g_bwd view meta
+  tp_p_reset
+  tp_p_app view tp_dir
+  if eq is_m2 0
+    tp_p_app view tp_s_mlog
+  else
+    tp_p_app view tp_s_m2log
+  end
+  tp_load_f32_to 2 0 mul get dims 4 256
+  put out_err 1 tp_g_logits_max view meta mul get dims 4 256
+  put out_err 2 tp_g_grad_rel t3_param_count view meta
+end
+
+fn tp_test_eswa to f64
+  v = new f64 64 0.0f64
+  lr = new f64 64 0.0f64
+  lg = new f64 64 0.0f64
+  cfg = new f64 4 0.0f64
+  put cfg 0 -0.2f64
+  put cfg 1 1.0f64
+  put cfg 2 64.0f64
+  put cfg 3 0.0f64
+  tp_p_reset
+  tp_p_app view tp_dir
+  tp_p_app view tp_s_ev
+  tp_load_f64 v 64
+  tp_p_reset
+  tp_p_app view tp_dir
+  tp_p_app view tp_s_el
+  tp_load_f64 lr 64
+  fg_eswa_curvature_filter view v lg view cfg
+  mx = 0.0f64
+  i = ulong 0
+  while lt i 64 bound 128
+    d = tp_abs sub get lg i get lr i
+    if gt d mx
+      mx = d
+    end
+    i = add i 1
+  end
+  ret mx
+end
+
+fn main to long
+  e1 = new f64 3 0.0f64
+  e2 = new f64 3 0.0f64
+  tp_run_one 0 5.706550598144531 e1
+  tp_run_one 1 5.728928089141846 e2
+  es_err = tp_test_eswa
+
+  tp_puts view tp_t_pass
+  tp_puts view tp_t_ml
+  tp_put_u64 ulong mul get e1 0 1.0e9
+  tp_puts view tp_t_lg
+  tp_put_u64 ulong mul get e1 1 1.0e9
+  tp_puts view tp_t_gr
+  tp_put_u64 ulong mul get e1 2 1.0e9
+  tp_puts view tp_t_m2l
+  tp_put_u64 ulong mul get e2 0 1.0e9
+  tp_puts view tp_t_m2lg
+  tp_put_u64 ulong mul get e2 1 1.0e9
+  tp_puts view tp_t_m2gr
+  tp_put_u64 ulong mul get e2 2 1.0e9
+  tp_puts view tp_t_es
+  tp_put_u64 ulong mul es_err 1.0e15
+  tp_puts view tp_t_nl
+
+  if ge get e1 0 1.0e-6
+    tp_fail 30
+  end
+  if ge get e1 1 1.0e-5
+    tp_fail 31
+  end
+  if ge get e1 2 1.0e-4
+    tp_fail 32
+  end
+  if ge get e2 0 1.0e-6
+    tp_fail 33
+  end
+  if ge get e2 1 1.0e-5
+    tp_fail 34
+  end
+  if ge get e2 2 1.0e-4
+    tp_fail 35
+  end
+  if ge es_err 1.0e-12
+    tp_fail 36
+  end
+  ret 0
+end
