@@ -102,6 +102,14 @@ Every `train/forge/` build composes after the following repository units (in ord
 | `train/forge/t3/test_m21.om` | M2.1 verification suite (`TEST_M21 PASS checks=363`, `sym_teleport.om` invariance `<= 1e-14`, 18/18 FD grads) | M1 + `sym_teleport.om` + `eigen_swa.om` + `fineweb_bin.om` + `model_t3_ref.om` |
 | `train/forge/t3/test_m21_parity.om` | Pure-OM-2 PyTorch H200 `track2_golden.tar.gz` parity verifier (`mini`, `mini2h`, `Eigen-SWA`) | Same as `test_m21.om` |
 
+### Track 3 `#424`/`#434` Optimizer Stack (Milestone M2.4)
+
+| Module | Role | Direct Dependencies |
+|---|---|---|
+| `train/forge/t3/eigh_fast.om` | EISPACK `tred2` + `tql2` symmetric eigensolver with descending sort (`bound 65536`, zero static BSS globals, scales to `768x768` and `3072x3072`) | None |
+| `train/forge/t3/optim_v9.om` | Pure-OM-2 `#424`/`#434` optimizer stack (`ov9_ns5`, `ov9_soap_eigh`, `ov9_soap_apply`, `ov9_kls_invsqrt_{eigh,cans}`, `ov9_normuon`, `ov9_neu_rotate_ip`, `ov9_right_polar_blend`, `ov9_gain_step_{softplus,head_md}`, `ov9_muon_radial_step`, `ov9_eman_{before_fwd,after_step}`, `ov9_anchor_update`, `ov9_xkfac_{row_weights,blend_cov}`, `ov9_bimaxwell_step`, `ov9_rownorm_embed_eig_cov`) | `eigh_fast.om` |
+| `train/forge/t3/test_m24_optim.om` | M2.4 verification suite (`TEST_M24 PASS checks=139`, 5/5 PyTorch golden dumps, 64x64 `eigh`, `sym_teleport.om`/`eigen_swa.om` interop) | M1 + `sym_teleport.om` + `eigen_swa.om` + `eigh_fast.om` + `optim_v9.om` |
+
 ## Registered `train/units.tsv` Targets
 
 | Unit Name | Gate Target | Status in `train/units.tsv` |

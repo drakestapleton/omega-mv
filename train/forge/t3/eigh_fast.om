@@ -1,0 +1,370 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/t3/eigh_fast.om: Pure Seeded OM-2 symmetric eigensolver.
+note Implements EISPACK tred2 Householder tridiagonalization + tql2 implicit-shift
+note Wilkinson QL iteration with zero static BSS globals and caller-owned f64 slices.
+note Scales cleanly to 768x768 and 3072x3072 (O(n^3) tridiag + O(n^2) eigenvalue
+note reduction + descending eigenvector sort matching Track 3 _soap_eigh q.flip(-1)).
+note All functions use <= 6 param slots, <= 15 regs, and nested/chunked loops.
+
+const EF_MAX_ITERS ulong 60
+
+fn ef_abs x f64 to f64
+  if lt x 0.0f64
+    ret sub 0.0f64 x
+  end
+  ret x
+end
+
+fn ef_hypot a f64 b f64 to f64
+  aa = ef_abs a
+  bb = ef_abs b
+  if gt aa bb
+    r = div bb aa
+    ret mul aa fsqrt add 1.0f64 mul r r
+  end
+  if eq bb 0.0f64
+    ret 0.0f64
+  end
+  r = div aa bb
+  ret mul bb fsqrt add 1.0f64 mul r r
+end
+
+fn ef_copysign mag f64 sgn f64 to f64
+  if lt sgn 0.0f64
+    ret sub 0.0f64 ef_abs mag
+  end
+  ret ef_abs mag
+end
+
+fn ef_work_size n ulong to ulong
+  ret add mul n n mul 4 n
+end
+
+fn ef_symmetrize a edit f64 * n ulong to void
+  i = ulong 0
+  while lt i n bound 65536
+    j = add i 1
+    while lt j n bound 65536
+      v = mul 0.5f64 add get a add mul i n j get a add mul j n i
+      put a add mul i n j v
+      put a add mul j n i v
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note sp = [n, i]. Returns Householder scale h and stores e[i] in d_e[n+i].
+fn ef_tred2_row q edit f64 * d_e edit f64 * sp view ulong * to f64
+  scale = 0.0f64
+  k = ulong 0
+  while lt k get sp 1 bound 65536
+    scale = add scale ef_abs get q add mul get sp 1 get sp 0 k
+    k = add k 1
+  end
+  if eq scale 0.0f64
+    put d_e add get sp 0 get sp 1 get q add mul get sp 1 get sp 0 sub get sp 1 1
+    ret 0.0f64
+  end
+  if eq get sp 1 1
+    put d_e add get sp 0 get sp 1 get q add mul get sp 1 get sp 0 sub get sp 1 1
+    ret 0.0f64
+  end
+  h = 0.0f64
+  k = ulong 0
+  while lt k get sp 1 bound 65536
+    qk = div get q add mul get sp 1 get sp 0 k scale
+    put q add mul get sp 1 get sp 0 k qk
+    h = add h mul qk qk
+    k = add k 1
+  end
+  f = get q add mul get sp 1 get sp 0 sub get sp 1 1
+  g = sub 0.0f64 ef_copysign fsqrt h f
+  put d_e add get sp 0 get sp 1 mul scale g
+  put q add mul get sp 1 get sp 0 sub get sp 1 1 sub f g
+  ret sub h mul f g
+end
+
+note sp = [n, i, h_bits]. Compute p = A*u/h and shift hh = (u^T p) / (2h).
+fn ef_tred2_p q edit f64 * d_e edit f64 * sp view ulong * to f64
+  n = get sp 0
+  i = get sp 1
+  f = 0.0f64
+  j = ulong 0
+  while lt j i bound 65536
+    put q add mul j n i div get q add mul i n j bitcast f64 get sp 2
+    g = 0.0f64
+    k = ulong 0
+    while le k j bound 65536
+      g = add g mul get q add mul j n k get q add mul i n k
+      k = add k 1
+    end
+    k = add j 1
+    while lt k i bound 65536
+      g = add g mul get q add mul k n j get q add mul i n k
+      k = add k 1
+    end
+    put d_e add n j div g bitcast f64 get sp 2
+    f = add f mul get d_e add n j get q add mul i n j
+    j = add j 1
+  end
+  ret div f add bitcast f64 get sp 2 bitcast f64 get sp 2
+end
+
+note sp = [n, i, hh_bits]. Rank-2 symmetric update on q[0..i, 0..i].
+fn ef_tred2_upd q edit f64 * d_e edit f64 * sp view ulong * to void
+  n = get sp 0
+  i = get sp 1
+  j = ulong 0
+  while lt j i bound 65536
+    put d_e add n j sub get d_e add n j mul bitcast f64 get sp 2 get q add mul i n j
+    k = ulong 0
+    while le k j bound 65536
+      nv = add mul get q add mul i n j get d_e add n k mul get d_e add n j get q add mul i n k
+      nv = sub get q add mul j n k nv
+      put q add mul j n k nv
+      k = add k 1
+    end
+    j = add j 1
+  end
+end
+
+fn ef_tred2_accum_col q edit f64 * n ulong i ulong j ulong to void
+  g = 0.0f64
+  k = ulong 0
+  while lt k i bound 65536
+    g = add g mul get q add mul i n k get q add mul k n j
+    k = add k 1
+  end
+  k = ulong 0
+  while lt k i bound 65536
+    put q add mul k n j sub get q add mul k n j mul g get q add mul k n i
+    k = add k 1
+  end
+end
+
+note Accumulate Q from Householder vectors stored in lower triangle of q.
+fn ef_tred2_accum q edit f64 * d_e edit f64 * n ulong to void
+  i = ulong 0
+  while lt i n bound 65536
+    if gt i 0
+      if ne get d_e i 0.0f64
+        j = ulong 0
+        while lt j i bound 65536
+          ef_tred2_accum_col q n i j
+          j = add j 1
+        end
+      end
+    end
+    put d_e i get q add mul i n i
+    put q add mul i n i 1.0f64
+    j = ulong 0
+    while lt j i bound 65536
+      put q add mul j n i 0.0f64
+      put q add mul i n j 0.0f64
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note EISPACK tred2 Householder tridiagonalization (6 slots).
+fn ef_tridiag q edit f64 * d_e edit f64 * n ulong to void
+  if eq n 0
+    ret
+  end
+  if eq n 1
+    put d_e 0 get q 0
+    put d_e 1 0.0f64
+    put q 0 1.0f64
+    ret
+  end
+  sp = new ulong 3 0
+  put sp 0 n
+  i = sub n 1
+  while gt i 0 bound 65536
+    put sp 1 i
+    h = ef_tred2_row q d_e view sp
+    if ne h 0.0f64
+      put sp 2 bitcast ulong h
+      hh = ef_tred2_p q d_e view sp
+      put sp 2 bitcast ulong hh
+      ef_tred2_upd q d_e view sp
+    end
+    put d_e i h
+    i = sub i 1
+  end
+  put d_e 0 0.0f64
+  ef_tred2_accum q d_e n
+  i = ulong 1
+  while lt i n bound 65536
+    put d_e add n sub i 1 get d_e add n i
+    i = add i 1
+  end
+  put d_e add n sub n 1 0.0f64
+end
+
+note Rotate columns i and i+1 of q[0..n*n) by (c, s): [c, s; -s, c].
+note sp = [n, col_i, c_bits, s_bits].
+fn ef_rot_cols q edit f64 * sp view ulong * to void
+  c = bitcast f64 get sp 2
+  s = bitcast f64 get sp 3
+  k = ulong 0
+  while lt k get sp 0 bound 65536
+    f = get q add mul k get sp 0 add get sp 1 1
+    g = get q add mul k get sp 0 get sp 1
+    put q add mul k get sp 0 add get sp 1 1 add mul s g mul c f
+    put q add mul k get sp 0 get sp 1 sub mul c g mul s f
+    k = add k 1
+  end
+end
+
+note One implicit-shift Wilkinson QL bulge-chase step on [l..m].
+note sp = [n, l, m] (6 slots).
+fn ef_tql2_step d_e edit f64 * q edit f64 * sp view ulong * to void
+  rs = new ulong 4 0
+  st = new f64 4 0.0f64
+  put rs 0 get sp 0
+  put st 0 1.0f64
+  put st 1 1.0f64
+  put st 2 0.0f64
+  g = div sub get d_e add get sp 1 1 get d_e get sp 1 mul 2.0f64 get d_e add get sp 0 get sp 1
+  g = add sub get d_e get sp 2 get d_e get sp 1 div get d_e add get sp 0 get sp 1 add g ef_copysign ef_hypot g 1.0f64 g
+  i = get sp 2
+  while gt i get sp 1 bound 65536
+    i = sub i 1
+    f = mul get st 1 get d_e add get sp 0 i
+    put st 3 mul get st 0 get d_e add get sp 0 i
+    r = ef_hypot f g
+    put d_e add get sp 0 add i 1 r
+    if eq r 0.0f64
+      put d_e add i 1 sub get d_e add i 1 get st 2
+      put d_e add get sp 0 get sp 2 0.0f64
+      ret
+    end
+    put st 1 div f r
+    put st 0 div g r
+    g = sub get d_e add i 1 get st 2
+    r = add mul sub get d_e i g get st 1 mul 2.0f64 mul get st 0 get st 3
+    put st 2 mul get st 1 r
+    put d_e add i 1 add g get st 2
+    g = sub mul get st 0 r get st 3
+    put rs 1 i
+    put rs 2 bitcast ulong get st 0
+    put rs 3 bitcast ulong get st 1
+    ef_rot_cols q view rs
+  end
+  put d_e get sp 1 sub get d_e get sp 1 get st 2
+  put d_e add get sp 0 get sp 1 g
+  put d_e add get sp 0 get sp 2 0.0f64
+end
+
+note EISPACK tql2 implicit QL iteration (6 slots). Returns 0 on convergence.
+fn ef_tql2 d_e edit f64 * q edit f64 * n ulong to ulong
+  sp = new ulong 3 0
+  put sp 0 n
+  l = ulong 0
+  while lt l n bound 65536
+    iter = ulong 0
+    done = false
+    while not done bound 128
+      m = l
+      while lt add m 1 n bound 65536
+        tst1 = add ef_abs get d_e m ef_abs get d_e add m 1
+        if eq add tst1 ef_abs get d_e add n m tst1
+          break
+        end
+        m = add m 1
+      end
+      if eq m l
+        done = true
+      else
+        if ge iter EF_MAX_ITERS
+          ret add l 1
+        end
+        iter = add iter 1
+        put sp 1 l
+        put sp 2 m
+        ef_tql2_step d_e q view sp
+      end
+    end
+    l = add l 1
+  end
+  ret 0
+end
+
+fn ef_swap_cols q edit f64 * n ulong a ulong b ulong to void
+  if eq a b
+    ret
+  end
+  k = ulong 0
+  while lt k n bound 65536
+    tmp = get q add mul k n a
+    put q add mul k n a get q add mul k n b
+    put q add mul k n b tmp
+    k = add k 1
+  end
+end
+
+note sp = [n, desc]. desc=1 sorts descending (matches Track 3 _soap_eigh q.flip(-1)).
+fn ef_sort_eigh d_e edit f64 * q edit f64 * sp view ulong * to void
+  i = ulong 0
+  while lt i get sp 0 bound 65536
+    best = i
+    j = add i 1
+    while lt j get sp 0 bound 65536
+      if ne get sp 1 0
+        if gt get d_e j get d_e best
+          best = j
+        end
+      else
+        if lt get d_e j get d_e best
+          best = j
+        end
+      end
+      j = add j 1
+    end
+    if ne best i
+      tmp = get d_e i
+      put d_e i get d_e best
+      put d_e best tmp
+      ef_swap_cols q get sp 0 i best
+    end
+    i = add i 1
+  end
+end
+
+note Full symmetric eigensolver (6 slots):
+note   a[0..n*n)   = input symmetric matrix (view, untouched)
+note   q[0..n*n)   = output orthonormal eigenvectors (columns, sorted descending)
+note   d_e[0..2*n) = output eigenvalues in d_e[0..n), scratch subdiag in d_e[n..2n)
+note Returns 0 on full convergence.
+fn ef_sym_eigh a view f64 * q edit f64 * d_e edit f64 * to ulong
+  n = div len d_e 2
+  if lt len a mul n n
+    trap 3
+  end
+  if lt len q mul n n
+    trap 3
+  end
+  i = ulong 0
+  while lt i n bound 65536
+    j = ulong 0
+    while lt j n bound 65536
+      v = mul 0.5f64 add get a add mul i n j get a add mul j n i
+      put q add mul i n j v
+      j = add j 1
+    end
+    i = add i 1
+  end
+  ef_tridiag q d_e n
+  rc = ef_tql2 d_e q n
+  if ne rc 0
+    ret rc
+  end
+  sp = new ulong 2 0
+  put sp 0 n
+  put sp 1 1
+  ef_sort_eigh d_e q view sp
+  ret 0
+end

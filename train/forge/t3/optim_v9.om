@@ -1,0 +1,1371 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/t3/optim_v9.om: Pure Seeded OM-2 Track 3 #424/#434 Optimizer Stack.
+note Exact port of Fermion Research train_gpt_v9_solo1.py (PR #434 edb2f49e):
+note   - zeropower_via_newtonschulz5 (a=2, b=-1.5, c=0.5, 12 steps, FP64 + BF16 RNE mode)
+note   - _soap_eigh (symmetrize + 1e-6 * mean(diag) shift + descending ef_sym_eigh)
+note   - inv_sqrt_eigh + 10-stage inv_sqrt_cans + kls_root_ok fallback
+note   - normuon (axis 0/1), neu_rotate (CAUT_TAN=2.0, neuron + 128-dim QK head_fibers)
+note   - _right_polar_blend (gh = U^T U + 1e-6*mean*I, eigh, norm-match lerp blend=0.75)
+note   - X-KFAC importance-weighted row scaling (alpha=0.5, clip=5.0) & cov blend
+note   - Bi-Maxwell dual momentum (BMX_FAST=0.82, BMX_SLOW=0.98, BMX_W=0.45, SLOW_TAN=0.04)
+note   - RowNorm-EmbedEig / HeadXKFAC active row-normalized gradient covariance
+note   - MuonHMDKLS radial brake (RADIAL=0.5, CWD=0.035477) & softplus gain Adam step
+note   - AuxAdamW B-HeadMD tanh-exp gain step (TAU=0.7, GAIN_WD=0.05) + SOAP apply
+note   - EMANesterov (lookahead=0.3, ema=0.99) and AnchorEMA (tau=100.0)
+note Composes after train/forge/t3/eigh_fast.om.
+note Zero static BSS globals, <= 6 param slots, <= 15 regs, nested/chunked loops.
+
+note ============================================================
+note Scalar math & exact IEEE-754 BF16 RNE rounding
+note ============================================================
+
+fn ov9_abs x f64 to f64
+  if lt x 0.0f64
+    ret sub 0.0f64 x
+  end
+  ret x
+end
+
+fn ov9_max a f64 b f64 to f64
+  if gt a b
+    ret a
+  end
+  ret b
+end
+
+fn ov9_min a f64 b f64 to f64
+  if lt a b
+    ret a
+  end
+  ret b
+end
+
+fn ov9_exp x f64 to f64
+  if ne x x
+    ret x
+  end
+  if gt x 709.782712893384
+    ret bitcast f64 ulong 9218868437227405312
+  end
+  if lt x -745.1332191019412
+    ret 0.0f64
+  end
+  kf = mul x 1.4426950408889634
+  if ge kf 0.0f64
+    kf = add kf 0.5f64
+  else
+    kf = sub kf 0.5f64
+  end
+  k = long kf
+  r = sub sub x mul f64 k 0.6931471803691238 mul f64 k 1.9082149292705877e-10
+  p = add mul r 1.6059043836821613e-10 2.08767569878681e-9
+  p = add mul p r 2.505210838544172e-8
+  p = add mul p r 2.755731922398589e-7
+  p = add mul p r 2.7557319223985893e-6
+  p = add mul p r 0.0000248015873015873
+  p = add mul p r 0.0001984126984126984
+  p = add mul p r 0.001388888888888889
+  p = add mul p r 0.008333333333333333
+  p = add mul p r 0.041666666666666664
+  p = add mul p r 0.16666666666666666
+  p = add mul p r 0.5f64
+  p = add mul p r 1.0f64
+  p = add mul p r 1.0f64
+  k1 = div k 2
+  ret mul mul p bitcast f64 shl ulong add k1 1023 52 bitcast f64 shl ulong add sub k k1 1023 52
+end
+
+fn ov9_log x f64 to f64
+  if le x 0.0f64
+    ret bitcast f64 ulong 18442240474082181120
+  end
+  b = bitcast ulong x
+  e = long 0
+  if lt b 4503599627370496
+    b = bitcast ulong mul x 18014398509481984.0f64
+    e = long -54
+  end
+  e = add e sub long shr b 52 1023
+  m = bitcast f64 or and b 4503599627370495 4607182418800017408
+  if gt m 1.4142135623730951
+    m = mul m 0.5f64
+    e = add e 1
+  end
+  s = div sub m 1.0f64 add m 1.0f64
+  z = mul s s
+  q = add mul z 0.043478260869565216 0.047619047619047616
+  q = add mul q z 0.05263157894736842
+  q = add mul q z 0.058823529411764705
+  q = add mul q z 0.06666666666666667
+  q = add mul q z 0.07692307692307693
+  q = add mul q z 0.09090909090909091
+  q = add mul q z 0.1111111111111111
+  q = add mul q z 0.14285714285714285
+  q = add mul q z 0.2f64
+  q = add mul q z 0.3333333333333333
+  ret add mul 2.0f64 add s mul s mul z q mul f64 e 0.6931471805599453
+end
+
+fn ov9_sigmoid x f64 to f64
+  if ge x 0.0f64
+    ret div 1.0f64 add 1.0f64 ov9_exp sub 0.0f64 x
+  end
+  ex = ov9_exp x
+  ret div ex add 1.0f64 ex
+end
+
+fn ov9_softplus x f64 to f64
+  if gt x 20.0f64
+    ret x
+  end
+  ret ov9_log add 1.0f64 ov9_exp x
+end
+
+fn ov9_tanh x f64 to f64
+  if gt x 20.0f64
+    ret 1.0f64
+  end
+  if lt x -20.0f64
+    ret -1.0f64
+  end
+  ep = ov9_exp mul 2.0f64 x
+  ret div sub ep 1.0f64 add ep 1.0f64
+end
+
+fn ov9_bf16_rne x f64 to f64
+  u = ulong bitcast uint f32 x
+  l = and shr u 16 1
+  u = and add add u 32767 l 4294901760
+  ret f64 bitcast f32 uint u
+end
+
+fn ov9_pow_int base f64 exp_n ulong to f64
+  acc = 1.0f64
+  k = ulong 0
+  while lt k exp_n bound 100000
+    acc = mul acc base
+    k = add k 1
+  end
+  ret acc
+end
+
+note ============================================================
+note Dense matrix helpers (all <= 6 slots, <= 15 regs)
+note ============================================================
+
+fn ov9_frob_norm a view f64 * n ulong to f64
+  ss = 0.0f64
+  base = ulong 0
+  while lt base n bound 100000
+    cnt = sub n base
+    if gt cnt 65536
+      cnt = 65536
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      v = get a add base i
+      ss = add ss mul v v
+      i = add i 1
+    end
+    base = add base cnt
+  end
+  ret fsqrt ss
+end
+
+fn ov9_diag_mean mat view f64 * n ulong to f64
+  s = 0.0f64
+  i = ulong 0
+  while lt i n bound 65536
+    s = add s get mat add mul i n i
+    i = add i 1
+  end
+  ret div s f64 n
+end
+
+fn ov9_transpose src view f64 * dst edit f64 * rows ulong cols ulong to void
+  i = ulong 0
+  while lt i rows bound 65536
+    j = ulong 0
+    while lt j cols bound 65536
+      put dst add mul j rows i get src add mul i cols j
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+fn ov9_gram_xxt x view f64 * out_g edit f64 * m ulong k ulong to void
+  i = ulong 0
+  while lt i m bound 65536
+    j = ulong 0
+    while le j i bound 65536
+      acc = 0.0f64
+      p = ulong 0
+      while lt p k bound 65536
+        acc = add acc mul get x add mul i k p get x add mul j k p
+        p = add p 1
+      end
+      put out_g add mul i m j acc
+      put out_g add mul j m i acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+fn ov9_gram_xtx x view f64 * out_g edit f64 * m ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 65536
+    j = ulong 0
+    while le j i bound 65536
+      acc = 0.0f64
+      p = ulong 0
+      while lt p m bound 65536
+        acc = add acc mul get x add mul p n i get x add mul p n j
+        p = add p 1
+      end
+      put out_g add mul i n j acc
+      put out_g add mul j n i acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note In-place buffer matmul: ab[0..m*k)=A, ab[a2..a2+k*n)=B, out_c[0..m*n)=C (6 slots).
+note spec = [m, k, n, b_off, bf16_flag].
+fn ov9_mm_ab ab view f64 * out_c edit f64 * spec view ulong * to void
+  i = ulong 0
+  while lt i get spec 0 bound 65536
+    j = ulong 0
+    while lt j get spec 2 bound 65536
+      acc = 0.0f64
+      p = ulong 0
+      while lt p get spec 1 bound 65536
+        acc = add acc mul get ab add mul i get spec 1 p get ab add get spec 3 add mul p get spec 2 j
+        p = add p 1
+      end
+      if ne get spec 4 0
+        acc = ov9_bf16_rne acc
+      end
+      put out_c add mul i get spec 2 j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note C = alpha * A @ B + beta * C using packed buf (6 slots).
+note ab[0..n*n)=A, ab[n*n..2*n*n)=B, spec=[n, alpha_bits, beta_bits].
+fn ov9_addmm_sq ab view f64 * c edit f64 * spec view ulong * to void
+  i = ulong 0
+  while lt i get spec 0 bound 65536
+    j = ulong 0
+    while lt j get spec 0 bound 65536
+      acc = 0.0f64
+      p = ulong 0
+      while lt p get spec 0 bound 65536
+        acc = add acc mul get ab add mul i get spec 0 p get ab add mul get spec 0 get spec 0 add mul p get spec 0 j
+        p = add p 1
+      end
+      acc = mul bitcast f64 get spec 1 acc
+      acc = add acc mul bitcast f64 get spec 2 get c add mul i get spec 0 j
+      put c add mul i get spec 0 j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note Build P = Q * diag(inv) * Q^T. qi[0..n*n)=Q, qi[n*n..n*n+n)=inv (6 slots).
+fn ov9_reconstruct_invsqrt qi view f64 * out_p edit f64 * n ulong to void
+  i = ulong 0
+  while lt i n bound 65536
+    j = ulong 0
+    while le j i bound 65536
+      acc = 0.0f64
+      k = ulong 0
+      while lt k n bound 65536
+        acc = add acc mul mul get qi add mul i n k get qi add mul n n k get qi add mul j n k
+        k = add k 1
+      end
+      put out_p add mul i n j acc
+      put out_p add mul j n i acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note ============================================================
+note 1. zeropower_via_newtonschulz5 (a=2, b=-1.5, c=0.5, 12 steps)
+note ============================================================
+
+fn ov9_ns5_ab x view f64 * work edit f64 * dm view ulong * to void
+  ov9_gram_xxt x work get dm 0 get dm 1
+  if ne get dm 2 0
+    i = ulong 0
+    while lt i mul get dm 0 get dm 0 bound 65536
+      put work i ov9_bf16_rne get work i
+      i = add i 1
+    end
+  end
+  i = ulong 0
+  while lt i get dm 0 bound 65536
+    j = ulong 0
+    while lt j get dm 0 bound 65536
+      acc = 0.0f64
+      p = ulong 0
+      while lt p get dm 0 bound 65536
+        acc = add acc mul get work add mul i get dm 0 p get work add mul p get dm 0 j
+        p = add p 1
+      end
+      if ne get dm 2 0
+        acc = ov9_bf16_rne acc
+      end
+      put work add mul get dm 0 get dm 0 add mul i get dm 0 j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i mul get dm 0 get dm 0 bound 65536
+    if ne get dm 2 0
+      acc = add ov9_bf16_rne mul -1.5f64 get work i ov9_bf16_rne mul 0.5f64 get work add mul get dm 0 get dm 0 i
+      put work add mul 2 mul get dm 0 get dm 0 i ov9_bf16_rne acc
+    else
+      acc = add mul -1.5f64 get work i mul 0.5f64 get work add mul get dm 0 get dm 0 i
+      put work add mul 2 mul get dm 0 get dm 0 i acc
+    end
+    i = add i 1
+  end
+end
+
+fn ov9_ns5_bx x edit f64 * work edit f64 * dm view ulong * to void
+  rr = mul get dm 0 get dm 0
+  i = ulong 0
+  while lt i get dm 0 bound 65536
+    j = ulong 0
+    while lt j get dm 1 bound 65536
+      acc = 0.0f64
+      p = ulong 0
+      while lt p get dm 0 bound 65536
+        acc = add acc mul get work add mul 2 rr add mul i get dm 0 p get x add mul p get dm 1 j
+        p = add p 1
+      end
+      if ne get dm 2 0
+        acc = ov9_bf16_rne acc
+        acc = ov9_bf16_rne add ov9_bf16_rne mul 2.0f64 get x add mul i get dm 1 j acc
+        put work add mul 3 rr add mul i get dm 1 j acc
+      else
+        acc = add mul 2.0f64 get x add mul i get dm 1 j acc
+        put work add mul 3 rr add mul i get dm 1 j acc
+      end
+      j = add j 1
+    end
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i mul get dm 0 get dm 1 bound 65536
+    put x i get work add mul 3 rr i
+    i = add i 1
+  end
+end
+
+fn ov9_ns5_copy_in g view f64 * x edit f64 * dm view ulong * to void
+  if gt get dm 0 get dm 1
+    ov9_transpose g x get dm 0 get dm 1
+  else
+    i = ulong 0
+    while lt i mul get dm 0 get dm 1 bound 16384
+      put x i get g i
+      i = add i 1
+    end
+  end
+end
+
+fn ov9_ns5_norm x edit f64 * dm view ulong * to void
+  if ne get dm 2 0
+    i = ulong 0
+    while lt i mul get dm 0 get dm 1 bound 16384
+      put x i ov9_bf16_rne get x i
+      i = add i 1
+    end
+  end
+  dn = add ov9_frob_norm view x mul get dm 0 get dm 1 1.0e-7
+  i = ulong 0
+  while lt i mul get dm 0 get dm 1 bound 16384
+    if ne get dm 2 0
+      put x i ov9_bf16_rne div get x i dn
+    else
+      put x i div get x i dn
+    end
+    i = add i 1
+  end
+end
+
+fn ov9_ns5_copy_out x view f64 * out_u edit f64 * spec view ulong * to void
+  if gt get spec 0 get spec 1
+    ov9_transpose x out_u get spec 1 get spec 0
+  else
+    i = ulong 0
+    while lt i mul get spec 0 get spec 1 bound 16384
+      put out_u i get x i
+      i = add i 1
+    end
+  end
+end
+
+note zeropower_via_newtonschulz5 (6 slots). spec = [m, n, steps, bf16_flag].
+fn ov9_ns5 g view f64 * out_u edit f64 * spec view ulong * to void
+  x = new f64 16384 0.0f64
+  work = new f64 65536 0.0f64
+  dm = new ulong 3 0
+  put dm 0 get spec 0
+  put dm 1 get spec 1
+  put dm 2 get spec 3
+  ov9_ns5_copy_in g x view dm
+  if gt get spec 0 get spec 1
+    put dm 0 get spec 1
+    put dm 1 get spec 0
+  end
+  ov9_ns5_norm x view dm
+  st = ulong 0
+  while lt st get spec 2 bound 64
+    ov9_ns5_ab view x work view dm
+    ov9_ns5_bx x work view dm
+    st = add st 1
+  end
+  ov9_ns5_copy_out view x out_u spec
+end
+
+note ============================================================
+note 2. _soap_eigh (descending eigenvectors, 1e-6 * mean(diag) shift)
+note ============================================================
+
+fn ov9_soap_eigh_fill mat view f64 * work edit f64 * d ulong to void
+  i = ulong 0
+  while lt i d bound 65536
+    j = ulong 0
+    while lt j d bound 65536
+      put work add mul i d j mul 0.5f64 add get mat add mul i d j get mat add mul j d i
+      j = add j 1
+    end
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i d bound 65536
+    put work add mul i d i add get work add mul i d i mul 1.0e-6 ov9_max ov9_diag_mean view work d 1.0e-20
+    i = add i 1
+  end
+end
+
+fn ov9_soap_eigh mat view f64 * q_out edit f64 * work edit f64 * to ulong
+  d = ulong 1
+  while lt mul d d len q_out bound 65536
+    d = add d 1
+  end
+  if ne mul d d len q_out
+    trap 8
+  end
+  ov9_soap_eigh_fill mat work d
+  de = new f64 8192 0.0f64
+  sp = new ulong 2 0
+  i = ulong 0
+  while lt i mul d d bound 65536
+    put q_out i get work i
+    i = add i 1
+  end
+  ef_tridiag q_out de d
+  i = ef_tql2 de q_out d
+  if eq i 0
+    put sp 0 d
+    put sp 1 1
+    ef_sort_eigh de q_out view sp
+  end
+  ret i
+end
+
+note ============================================================
+note 3. KL-Shampoo inv_sqrt_eigh, inv_sqrt_cans & kls_root_ok
+note ============================================================
+
+note Exact inv_sqrt_eigh (6 slots). cfg = [n_f64, damping].
+fn ov9_kls_invsqrt_eigh s view f64 * out_p edit f64 * cfg view f64 * to ulong
+  if gt ulong get cfg 0 128
+    trap 3
+  end
+  qi = new f64 16512 0.0f64
+  de = new f64 256 0.0f64
+  sp = new ulong 2 0
+  i = ulong 0
+  while lt i mul ulong get cfg 0 ulong get cfg 0 bound 16384
+    put qi i get s i
+    i = add i 1
+  end
+  ef_symmetrize qi ulong get cfg 0
+  shift = add mul get cfg 1 ov9_diag_mean view qi ulong get cfg 0 1.0e-30
+  ef_tridiag qi de ulong get cfg 0
+  i = ef_tql2 de qi ulong get cfg 0
+  if ne i 0
+    ret i
+  end
+  put sp 0 ulong get cfg 0
+  put sp 1 1
+  ef_sort_eigh de qi view sp
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 128
+    put qi add mul ulong get cfg 0 ulong get cfg 0 i div 1.0f64 fsqrt add ov9_max get de i 0.0f64 shift
+    i = add i 1
+  end
+  ov9_reconstruct_invsqrt view qi out_p ulong get cfg 0
+  ret 0
+end
+
+fn ov9_max_eig_ub s view f64 * n ulong to f64
+  mean = ov9_diag_mean s n
+  sq = 0.0f64
+  rmx = 0.0f64
+  i = ulong 0
+  while lt i n bound 65536
+    rs = 0.0f64
+    j = ulong 0
+    while lt j n bound 65536
+      v = get s add mul i n j
+      sq = add sq mul v v
+      rs = add rs ov9_abs v
+      j = add j 1
+    end
+    if gt rs rmx
+      rmx = rs
+    end
+    i = add i 1
+  end
+  if gt n 1
+    ret ov9_min add mean mul fsqrt ov9_max sub div sq f64 n mul mean mean 0.0f64 fsqrt f64 sub n 1 rmx
+  end
+  ret ov9_min mean rmx
+end
+
+fn ov9_cans_step_y st edit f64 * p_tmp view f64 * dm view ulong * to void
+  j = ulong 0
+  while lt j get dm 0 bound 128
+    k = ulong 0
+    while lt k get dm 0 bound 128
+      acc = 0.0f64
+      q = ulong 0
+      while lt q get dm 0 bound 128
+        acc = add acc mul get st add mul 4 mul get dm 0 get dm 0 add mul j get dm 0 q get p_tmp add mul q get dm 0 k
+        q = add q 1
+      end
+      acc = mul bitcast f64 get dm 3 acc
+      acc = add mul bitcast f64 get dm 2 get st add mul 4 mul get dm 0 get dm 0 add mul j get dm 0 k acc
+      put st add mul j get dm 0 k acc
+      k = add k 1
+    end
+    j = add j 1
+  end
+end
+
+fn ov9_cans_step_z st edit f64 * p_tmp view f64 * dm view ulong * to void
+  j = ulong 0
+  while lt j get dm 0 bound 128
+    k = ulong 0
+    while lt k get dm 0 bound 128
+      acc = 0.0f64
+      q = ulong 0
+      while lt q get dm 0 bound 128
+        acc = add acc mul get p_tmp add mul j get dm 0 q get st add mul 3 mul get dm 0 get dm 0 add mul q get dm 0 k
+        q = add q 1
+      end
+      acc = mul bitcast f64 get dm 3 acc
+      acc = add mul bitcast f64 get dm 2 get st add mul 3 mul get dm 0 get dm 0 add mul j get dm 0 k acc
+      put st add mul get dm 0 get dm 0 add mul j get dm 0 k acc
+      k = add k 1
+    end
+    j = add j 1
+  end
+end
+
+fn ov9_cans_step_yz st edit f64 * p_tmp view f64 * dm view ulong * to void
+  if eq get dm 1 0
+    ov9_cans_step_y st p_tmp dm
+  end
+  ov9_cans_step_z st p_tmp dm
+end
+
+note Packed CANS step: st[0..nn)=y, st[nn..2nn)=z, st[2nn..3nn)=p, st[3nn..5nn)=ab.
+fn ov9_cans_step st edit f64 * dm view ulong * to void
+  i = ulong 0
+  while lt i mul get dm 0 get dm 0 bound 16384
+    put st add mul 3 mul get dm 0 get dm 0 i get st add mul get dm 0 get dm 0 i
+    put st add mul 4 mul get dm 0 get dm 0 i get st i
+    i = add i 1
+  end
+  p_tmp = new f64 16384 0.0f64
+  j = ulong 0
+  while lt j get dm 0 bound 128
+    k = ulong 0
+    while lt k get dm 0 bound 128
+      acc = 0.0f64
+      q = ulong 0
+      while lt q get dm 0 bound 128
+        acc = add acc mul get st add mul get dm 0 get dm 0 add mul j get dm 0 q get st add mul q get dm 0 k
+        q = add q 1
+      end
+      put p_tmp add mul j get dm 0 k acc
+      k = add k 1
+    end
+    j = add j 1
+  end
+  ov9_cans_step_yz st view p_tmp dm
+end
+
+fn ov9_cans_init_coeffs ca edit f64 * cb edit f64 * to void
+  put ca 0 5.182503604966906f64
+  put cb 0 -5.178098480082684f64
+  put ca 1 2.586120737395915f64
+  put cb 1 -0.6479542005271643f64
+  put ca 2 2.567364126726186f64
+  put cb 2 -0.6454968804392178f64
+  put ca 3 2.520560084348265f64
+  put cb 3 -0.6393528082067044f64
+  put ca 4 2.410759275435182f64
+  put cb 4 -0.6248683598710716f64
+  put ca 5 2.1883348130094173f64
+  put cb 5 -0.5952022073798908f64
+  put ca 6 1.8595760874873613f64
+  put cb 6 -0.5504490972723968f64
+  put ca 7 1.589020160467417f64
+  put cb 7 -0.5126569802066718f64
+  put ca 8 1.5051653981684994f64
+  put cb 8 -0.5007377068751799f64
+  put ca 9 1.5f64
+  put cb 9 -0.5f64
+end
+
+fn ov9_cans_prep_sq st edit f64 * n ulong to void
+  i = ulong 0
+  while lt i n bound 128
+    j = ulong 0
+    while lt j n bound 128
+      acc = 0.0f64
+      p = ulong 0
+      while lt p n bound 128
+        acc = add acc mul get st add mul i n p get st add mul p n j
+        p = add p 1
+      end
+      acc = add mul 5.182503604966906f64 get st add mul i n j mul -5.178098480082684f64 acc
+      put st add mul 2 mul n n add mul i n j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i mul n n bound 16384
+    put st i get st add mul 2 mul n n i
+    i = add i 1
+  end
+end
+
+fn ov9_cans_prep s view f64 * st edit f64 * cfg view f64 * to f64
+  i = ulong 0
+  while lt i mul ulong get cfg 0 ulong get cfg 0 bound 16384
+    put st i get s i
+    i = add i 1
+  end
+  sh = add mul get cfg 1 ov9_diag_mean view st ulong get cfg 0 1.0e-30
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 128
+    put st add mul i ulong get cfg 0 i add get st add mul i ulong get cfg 0 i sh
+    i = add i 1
+  end
+  sh = ov9_max mul ov9_max_eig_ub view st ulong get cfg 0 1.01f64 1.0e-30
+  i = ulong 0
+  while lt i mul ulong get cfg 0 ulong get cfg 0 bound 16384
+    put st i div get st i sh
+    put st add mul ulong get cfg 0 ulong get cfg 0 i mul get st i -5.178098480082684f64
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 128
+    put st add mul ulong get cfg 0 ulong get cfg 0 add mul i ulong get cfg 0 i add get st add mul ulong get cfg 0 ulong get cfg 0 add mul i ulong get cfg 0 i 5.182503604966906f64
+    i = add i 1
+  end
+  ov9_cans_prep_sq st ulong get cfg 0
+  ret sh
+end
+
+fn ov9_cans_finish st view f64 * out_p edit f64 * n ulong bnd f64 to void
+  i = ulong 0
+  while lt i n bound 128
+    j = ulong 0
+    while lt j n bound 128
+      acc = add get st add mul n n add mul i n j get st add mul n n add mul j n i
+      put out_p add mul i n j mul div 0.5f64 fsqrt bnd acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note 10-stage coupled Newton-Schulz inverse square root (6 slots). cfg=[n_f64, damping].
+fn ov9_kls_invsqrt_cans s view f64 * out_p edit f64 * cfg view f64 * to void
+  if gt ulong get cfg 0 128
+    trap 3
+  end
+  st = new f64 81920 0.0f64
+  ca = new f64 10 0.0f64
+  cb = new f64 10 0.0f64
+  ov9_cans_init_coeffs ca cb
+  dm = new ulong 5 0
+  put dm 4 bitcast ulong ov9_cans_prep s st cfg
+  put dm 0 ulong get cfg 0
+  k = ulong 1
+  while lt k 10 bound 16
+    put dm 1 0
+    if eq k 9
+      put dm 1 1
+    end
+    put dm 2 bitcast ulong get ca k
+    put dm 3 bitcast ulong get cb k
+    ov9_cans_step st view dm
+    k = add k 1
+  end
+  ov9_cans_finish view st out_p ulong get cfg 0 bitcast f64 get dm 4
+end
+
+fn ov9_kls_root_ok roots view f64 * s view f64 * cfg view f64 * to bool
+  n = ulong get cfg 0
+  limit = div 2.0f64 fsqrt add mul get cfg 1 ov9_diag_mean s n 1.0e-30
+  i = ulong 0
+  while lt i mul n n bound 65536
+    v = get roots i
+    if ne v v
+      ret false
+    end
+    if gt ov9_abs v limit
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn ov9_kls_invsqrt s view f64 * out_p edit f64 * cfg view f64 * to ulong
+  ov9_kls_invsqrt_cans s out_p cfg
+  if ov9_kls_root_ok view out_p s cfg
+    ret 0
+  end
+  ret ov9_kls_invsqrt_eigh s out_p cfg
+end
+
+note ============================================================
+note 4. normuon, neu_rotate (neuron + QK head_fibers), _right_polar_blend
+note ============================================================
+
+fn ov9_normuon_row u view f64 * out_u edit f64 * cfg view f64 * to void
+  r = ulong 0
+  while lt r ulong get cfg 0 bound 65536
+    ss = 0.0f64
+    c = ulong 0
+    while lt c ulong get cfg 1 bound 65536
+      ss = add ss mul get u add mul r ulong get cfg 1 c get u add mul r ulong get cfg 1 c
+      c = add c 1
+    end
+    dn = add fsqrt div ss get cfg 1 get cfg 3
+    c = ulong 0
+    while lt c ulong get cfg 1 bound 65536
+      put out_u add mul r ulong get cfg 1 c div get u add mul r ulong get cfg 1 c dn
+      c = add c 1
+    end
+    r = add r 1
+  end
+end
+
+fn ov9_normuon_col u view f64 * out_u edit f64 * cfg view f64 * to void
+  c = ulong 0
+  while lt c ulong get cfg 1 bound 65536
+    ss = 0.0f64
+    r = ulong 0
+    while lt r ulong get cfg 0 bound 65536
+      ss = add ss mul get u add mul r ulong get cfg 1 c get u add mul r ulong get cfg 1 c
+      r = add r 1
+    end
+    dn = add fsqrt div ss get cfg 0 get cfg 3
+    r = ulong 0
+    while lt r ulong get cfg 0 bound 65536
+      put out_u add mul r ulong get cfg 1 c div get u add mul r ulong get cfg 1 c dn
+      r = add r 1
+    end
+    c = add c 1
+  end
+end
+
+note cfg = [m_f64, n_f64, axis_f64(0|1), eps_f64].
+fn ov9_normuon u view f64 * out_u edit f64 * cfg view f64 * to void
+  if eq ulong get cfg 2 1
+    ov9_normuon_row u out_u cfg
+    ret
+  end
+  ov9_normuon_col u out_u cfg
+end
+
+fn ov9_caut_scale coeff f64 alpha f64 to f64
+  if lt coeff 0.0f64
+    ret ov9_min 0.95f64 mul alpha 2.0f64
+  end
+  ret 0.0f64
+end
+
+note Single-slice tangent rotation helper (6 slots). sp = [start, count, stride, alpha_bits, eps_bits].
+fn ov9_neu_rot_slice y edit f64 * d view f64 * sp view ulong * to void
+  xd = 0.0f64
+  dd = 0.0f64
+  xx = 0.0f64
+  i = ulong 0
+  while lt i get sp 1 bound 65536
+    xd = add xd mul get y add get sp 0 mul i get sp 2 get d add get sp 0 mul i get sp 2
+    dd = add dd mul get d add get sp 0 mul i get sp 2 get d add get sp 0 mul i get sp 2
+    xx = add xx mul get y add get sp 0 mul i get sp 2 get y add get sp 0 mul i get sp 2
+    i = add i 1
+  end
+  dd = mul ov9_caut_scale div xd add dd bitcast f64 get sp 4 bitcast f64 get sp 3 div xd add dd bitcast f64 get sp 4
+  xd = 0.0f64
+  i = ulong 0
+  while lt i get sp 1 bound 65536
+    idx = add get sp 0 mul i get sp 2
+    put y idx sub get y idx mul dd get d idx
+    xd = add xd mul get y idx get y idx
+    i = add i 1
+  end
+  xx = div fsqrt xx ov9_max fsqrt xd bitcast f64 get sp 4
+  i = ulong 0
+  while lt i get sp 1 bound 65536
+    idx = add get sp 0 mul i get sp 2
+    put y idx mul get y idx xx
+    i = add i 1
+  end
+end
+
+note neu_rotate in-place (6 slots). meta = [m, n, axis(0|1), alpha_bits, head_fibers(0|1), eps_bits].
+fn ov9_neu_rotate_ip y edit f64 * d view f64 * meta view ulong * to void
+  sp = new ulong 5 0
+  put sp 3 get meta 3
+  put sp 4 get meta 5
+  if ne get meta 4 0
+    put sp 1 mul 128 get meta 1
+    put sp 2 1
+    h = ulong 0
+    while lt h div get meta 0 128 bound 1024
+      put sp 0 mul h mul 128 get meta 1
+      ov9_neu_rot_slice y d view sp
+      h = add h 1
+    end
+    ret
+  end
+  if eq get meta 2 1
+    put sp 1 get meta 1
+    put sp 2 1
+    r = ulong 0
+    while lt r get meta 0 bound 65536
+      put sp 0 mul r get meta 1
+      ov9_neu_rot_slice y d view sp
+      r = add r 1
+    end
+    ret
+  end
+  put sp 1 get meta 0
+  put sp 2 get meta 1
+  c = ulong 0
+  while lt c get meta 1 bound 65536
+    put sp 0 c
+    ov9_neu_rot_slice y d view sp
+    c = add c 1
+  end
+end
+
+fn ov9_rpolar_blend_norm u view f64 * out_u edit f64 * cfg view f64 * to void
+  un = ov9_max ov9_frob_norm u mul ulong get cfg 0 ulong get cfg 1 1.0e-20
+  pn = ov9_max ov9_frob_norm view out_u mul ulong get cfg 0 ulong get cfg 1 1.0e-20
+  i = ulong 0
+  while lt i mul ulong get cfg 0 ulong get cfg 1 bound 65536
+    put out_u i add get u i mul get cfg 2 sub mul get out_u i div un pn get u i
+    i = add i 1
+  end
+  pn = ov9_max ov9_frob_norm view out_u mul ulong get cfg 0 ulong get cfg 1 1.0e-20
+  i = ulong 0
+  while lt i mul ulong get cfg 0 ulong get cfg 1 bound 65536
+    put out_u i mul get out_u i div un pn
+    i = add i 1
+  end
+end
+
+note qi[0..n*n) = Q, qi[n*n..n*n+n) = inv_ev, inv_m = Q * diag(inv) * Q^T; multiply out_u = u @ inv_m.
+fn ov9_rpolar_mm u view f64 * inv_m view f64 * out_u edit f64 * to void
+  i = ulong 0
+  while lt i div len u 16 bound 65536
+    j = ulong 0
+    while lt j 16 bound 128
+      acc = 0.0f64
+      p = ulong 0
+      while lt p 16 bound 128
+        acc = add acc mul get u add mul i 16 p get inv_m add mul p 16 j
+        p = add p 1
+      end
+      put out_u add mul i 16 j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note General n-column right multiply: out_u = u @ inv_m (6 slots, packs n via inv_m[n*n]).
+fn ov9_rpolar_mm_n u view f64 * inv_m view f64 * out_u edit f64 * to void
+  i = ulong 0
+  while lt i div len u ulong get inv_m sub len inv_m 1 bound 65536
+    j = ulong 0
+    while lt j ulong get inv_m sub len inv_m 1 bound 128
+      acc = 0.0f64
+      p = ulong 0
+      while lt p ulong get inv_m sub len inv_m 1 bound 128
+        acc = add acc mul get u add mul i ulong get inv_m sub len inv_m 1 p get inv_m add mul p ulong get inv_m sub len inv_m 1 j
+        p = add p 1
+      end
+      put out_u add mul i ulong get inv_m sub len inv_m 1 j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note _right_polar_blend (6 slots). cfg = [m_f64, n_f64, blend_f64].
+fn ov9_right_polar_blend u view f64 * out_u edit f64 * cfg view f64 * to ulong
+  if gt ulong get cfg 1 128
+    trap 3
+  end
+  qi = new f64 16512 0.0f64
+  inv_m = new f64 16385 0.0f64
+  de = new f64 256 0.0f64
+  sp = new ulong 2 0
+  ov9_gram_xtx u inv_m ulong get cfg 0 ulong get cfg 1
+  i = ulong 0
+  while lt i ulong get cfg 1 bound 128
+    put inv_m add mul i ulong get cfg 1 i add get inv_m add mul i ulong get cfg 1 i mul 1.0e-6 ov9_max ov9_diag_mean view inv_m ulong get cfg 1 1.0e-20
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i mul ulong get cfg 1 ulong get cfg 1 bound 16384
+    put qi i get inv_m i
+    i = add i 1
+  end
+  ef_tridiag qi de ulong get cfg 1
+  i = ef_tql2 de qi ulong get cfg 1
+  if ne i 0
+    ret i
+  end
+  put sp 0 ulong get cfg 1
+  put sp 1 1
+  ef_sort_eigh de qi view sp
+  i = ulong 0
+  while lt i ulong get cfg 1 bound 128
+    put qi add mul ulong get cfg 1 ulong get cfg 1 i div 1.0f64 fsqrt ov9_max get de i 1.0e-20
+    i = add i 1
+  end
+  ov9_reconstruct_invsqrt view qi inv_m ulong get cfg 1
+  put inv_m 16384 get cfg 1
+  ov9_rpolar_mm_n u view inv_m out_u
+  ov9_rpolar_blend_norm u out_u cfg
+  ret 0
+end
+
+note ============================================================
+note 5. SOAP apply, radial brake, gain steps, EMANesterov & AnchorEMA
+note ============================================================
+
+fn ov9_soap_apply_r pack view f64 * tmp edit f64 * cfg view f64 * to void
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 128
+    j = ulong 0
+    while lt j ulong get cfg 1 bound 128
+      acc = 0.0f64
+      p = ulong 0
+      while lt p ulong get cfg 1 bound 128
+        acc = add acc mul get pack add add add mul ulong get cfg 0 ulong get cfg 0 mul ulong get cfg 1 ulong get cfg 1 mul i ulong get cfg 1 p get pack add mul ulong get cfg 0 ulong get cfg 0 add mul p ulong get cfg 1 j
+        p = add p 1
+      end
+      put tmp add mul i ulong get cfg 1 j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note tmp_rot[0..mn)=tmp, tmp_rot[mn..2*mn)=rot. cfg=[m_f64, n_f64].
+fn ov9_soap_apply_l pack view f64 * tmp_rot edit f64 * cfg view f64 * to void
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 128
+    j = ulong 0
+    while lt j ulong get cfg 1 bound 128
+      acc = 0.0f64
+      p = ulong 0
+      while lt p ulong get cfg 0 bound 128
+        acc = add acc mul get pack add mul p ulong get cfg 0 i get tmp_rot add mul p ulong get cfg 1 j
+        p = add p 1
+      end
+      acc = div acc get pack add add add add mul ulong get cfg 0 ulong get cfg 0 mul ulong get cfg 1 ulong get cfg 1 mul ulong get cfg 0 ulong get cfg 1 mul i ulong get cfg 1 j
+      put tmp_rot add mul ulong get cfg 0 ulong get cfg 1 add mul i ulong get cfg 1 j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+fn ov9_soap_apply_r_back pack view f64 * tmp_rot edit f64 * cfg view f64 * to void
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 128
+    j = ulong 0
+    while lt j ulong get cfg 1 bound 128
+      acc = 0.0f64
+      p = ulong 0
+      while lt p ulong get cfg 1 bound 128
+        acc = add acc mul get tmp_rot add mul ulong get cfg 0 ulong get cfg 1 add mul i ulong get cfg 1 p get pack add mul ulong get cfg 0 ulong get cfg 0 add mul j ulong get cfg 1 p
+        p = add p 1
+      end
+      put tmp_rot add mul i ulong get cfg 1 j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+fn ov9_soap_apply_l_back pack view f64 * tmp_rot view f64 * out_u edit f64 * to void
+  i = ulong 0
+  while lt i ulong get tmp_rot 32768 bound 128
+    j = ulong 0
+    while lt j ulong get tmp_rot 32769 bound 128
+      acc = 0.0f64
+      p = ulong 0
+      while lt p ulong get tmp_rot 32768 bound 128
+        acc = add acc mul get pack add mul i ulong get tmp_rot 32768 p get tmp_rot add mul p ulong get tmp_rot 32769 j
+        p = add p 1
+      end
+      put out_u add mul i ulong get tmp_rot 32769 j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+fn ov9_soap_apply pack view f64 * out_u edit f64 * cfg view f64 * to void
+  if gt mul ulong get cfg 0 ulong get cfg 1 16384
+    trap 3
+  end
+  tmp_rot = new f64 32770 0.0f64
+  ov9_soap_apply_r pack tmp_rot cfg
+  ov9_soap_apply_l pack tmp_rot cfg
+  ov9_soap_apply_r_back pack tmp_rot cfg
+  put tmp_rot 32768 get cfg 0
+  put tmp_rot 32769 get cfg 1
+  ov9_soap_apply_l_back pack view tmp_rot out_u
+end
+
+fn ov9_gain_step_softplus st_g edit f64 * grad view f64 * cfg view f64 * to void
+  n = ulong get cfg 0
+  bc1 = sub 1.0f64 ov9_pow_int 0.9f64 ulong get cfg 1
+  bc2 = sub 1.0f64 ov9_pow_int 0.95f64 ulong get cfg 1
+  i = ulong 0
+  while lt i n bound 65536
+    gs = mul get grad i ov9_sigmoid get st_g i
+    put st_g add n i add mul 0.9f64 get st_g add n i mul 0.1f64 gs
+    put st_g add mul 2 n i add mul 0.95f64 get st_g add mul 2 n i mul 0.05f64 mul gs gs
+    gs = div div get st_g add n i bc1 add fsqrt div get st_g add mul 2 n i bc2 1.0e-10
+    put st_g i sub get st_g i mul get cfg 2 gs
+    i = add i 1
+  end
+end
+
+fn ov9_gain_step_head_md st_g edit f64 * grad view f64 * cfg view f64 * to void
+  hm = 0.0f64
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 65536
+    th = ov9_tanh div get st_g i 0.7f64
+    gs = mul get grad i mul ov9_exp mul 0.7f64 th sub 1.0f64 mul th th
+    th = add mul 0.9f64 get st_g add ulong get cfg 0 i mul 0.1f64 gs
+    put st_g add ulong get cfg 0 i th
+    th = add mul 0.95f64 get st_g add mul 2 ulong get cfg 0 i mul 0.05f64 mul gs gs
+    put st_g add mul 2 ulong get cfg 0 i th
+    gs = div get st_g add ulong get cfg 0 i sub 1.0f64 ov9_pow_int 0.9f64 ulong get cfg 1
+    gs = div gs add fsqrt div get st_g add mul 2 ulong get cfg 0 i sub 1.0f64 ov9_pow_int 0.95f64 ulong get cfg 1 1.0e-10
+    th = sub mul get st_g i sub 1.0f64 mul get cfg 2 0.05f64 mul get cfg 2 gs
+    put st_g i th
+    hm = add hm th
+    i = add i 1
+  end
+  if ne ulong get cfg 3 0
+    hm = div hm get cfg 0
+    i = ulong 0
+    while lt i ulong get cfg 0 bound 65536
+      put st_g i sub get st_g i hm
+      i = add i 1
+    end
+  end
+end
+
+note MuonHMDKLS radial brake + CWD update (6 slots). cfg = [mn_f64, lr, elr].
+fn ov9_muon_radial_step d_io edit f64 * u_io edit f64 * cfg view f64 * to void
+  dn = ov9_max ov9_frob_norm view d_io ulong get cfg 0 1.0e-8
+  un = ov9_max ov9_frob_norm view u_io ulong get cfg 0 1.0e-8
+  ud = 0.0f64
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 65536
+    ud = add ud mul get u_io i get d_io i
+    i = add i 1
+  end
+  ud = div ud mul dn dn
+  un = div mul get cfg 1 dn un
+  if lt ud 0.0f64
+    dn = ov9_max mul dn sub 1.0f64 mul un mul 0.5f64 ud 1.0e-8
+  else
+    dn = ov9_max mul dn sub 1.0f64 mul un ud 1.0e-8
+  end
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 65536
+    if lt ud 0.0f64
+      put u_io i mul sub get u_io i mul ud get d_io i div get cfg 2 get cfg 1
+      put u_io i add get u_io i mul mul 0.5f64 ud get d_io i
+    else
+      put u_io i mul sub get u_io i mul ud get d_io i div get cfg 2 get cfg 1
+      put u_io i add get u_io i mul ud get d_io i
+    end
+    put d_io i sub get d_io i mul get u_io i un
+    if gt mul get u_io i add get d_io i mul get u_io i un 0.0f64
+      put u_io i 1.0f64
+    else
+      put u_io i 0.0f64
+    end
+    i = add i 1
+  end
+  un = ov9_max ov9_frob_norm view d_io ulong get cfg 0 1.0e-8
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 65536
+    put d_io i mul mul get d_io i div dn un sub 1.0f64 mul get cfg 1 mul 0.035477f64 get u_io i
+    i = add i 1
+  end
+end
+
+note EMANesterov before_forward (6 slots). cfg = [n_f64, lookahead_x_lr_ratio].
+fn ov9_eman_before_fwd p edit f64 * buf view f64 * cfg view f64 * to void
+  n = ulong get cfg 0
+  base = ulong 0
+  while lt base n bound 100000
+    cnt = sub n base
+    if gt cnt 65536
+      cnt = 65536
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      put p add base i add get p add base i mul get cfg 1 get buf add base i
+      i = add i 1
+    end
+    base = add base cnt
+  end
+end
+
+note EMANesterov after_step (6 slots). state[0..2n)=[prev, buf]. cfg=[n_f64, ema].
+fn ov9_eman_after_step p view f64 * state edit f64 * cfg view f64 * to void
+  base = ulong 0
+  while lt base ulong get cfg 0 bound 100000
+    cnt = sub ulong get cfg 0 base
+    if gt cnt 65536
+      cnt = 65536
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      j = add base i
+      v = add mul get cfg 1 get state add ulong get cfg 0 j mul sub 1.0f64 get cfg 1 sub get p j get state j
+      put state add ulong get cfg 0 j v
+      put state j get p j
+      i = add i 1
+    end
+    base = add base cnt
+  end
+end
+
+note AnchorEMA update (6 slots). cfg = [n_f64, tau].
+fn ov9_anchor_update p view f64 * anchor edit f64 * cfg view f64 * to void
+  n = ulong get cfg 0
+  a = div 1.0f64 get cfg 1
+  base = ulong 0
+  while lt base n bound 100000
+    cnt = sub n base
+    if gt cnt 65536
+      cnt = 65536
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      j = add base i
+      v = add mul sub 1.0f64 a get anchor j mul a get p j
+      put anchor j v
+      i = add i 1
+    end
+    base = add base cnt
+  end
+end
+
+note ============================================================
+note 6. X-KFAC, Bi-Maxwell dual momentum & RowNorm-EmbedEig
+note ============================================================
+
+note X-KFAC importance-weighted row scaling (6 slots).
+note Computes w[i] = sqrt(min(clip, (||x_i||^2 / max(mean, 1e-30))^alpha)).
+note cfg = [rows_f64, cols_f64, alpha, clip].
+fn ov9_xkfac_row_norms x view f64 * w_out edit f64 * cfg view f64 * to f64
+  mean = 0.0f64
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 65536
+    ss = 0.0f64
+    j = ulong 0
+    while lt j ulong get cfg 1 bound 65536
+      v = get x add mul i ulong get cfg 1 j
+      ss = add ss mul v v
+      j = add j 1
+    end
+    put w_out i ss
+    mean = add mean ss
+    i = add i 1
+  end
+  ret ov9_max div mean get cfg 0 1.0e-30
+end
+
+fn ov9_xkfac_row_weights x view f64 * w_out edit f64 * cfg view f64 * to void
+  mean = ov9_xkfac_row_norms x w_out cfg
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 65536
+    v = ov9_exp mul get cfg 2 ov9_log ov9_max div get w_out i mean 1.0e-30
+    put w_out i fsqrt ov9_min v get cfg 3
+    i = add i 1
+  end
+end
+
+note KFAC trace-matched covariance blend (6 slots).
+note cov = (1 - blend) * cov + blend * kf * (tr(cov) / max(tr(kf), 1e-20)).
+note cfg = [n_f64, blend].
+fn ov9_xkfac_blend_cov cov edit f64 * kf view f64 * cfg view f64 * to void
+  n = ulong get cfg 0
+  trc = 0.0f64
+  trk = 0.0f64
+  i = ulong 0
+  while lt i n bound 65536
+    j = add mul i n i
+    trc = add trc get cov j
+    trk = add trk get kf j
+    i = add i 1
+  end
+  sc = div ov9_max trc 1.0e-20 ov9_max trk 1.0e-20
+  i = ulong 0
+  while lt i mul n n bound 65536
+    v = add mul sub 1.0f64 get cfg 1 get cov i mul get cfg 1 mul get kf i sc
+    put cov i v
+    i = add i 1
+  end
+end
+
+note Bi-Maxwell dual momentum step (6 slots).
+note state[0..mn)=buf_fast, state[mn..2mn)=slow, state[2mn..3mn)=d, state[3mn..4mn)=out_m.
+note meta = [m, n, mu_bits, bmx_fast_bits, bmx_slow_bits, bmx_w_bits].
+note Uses SLOW_TAN=0.04, eps=1e-8 on slow branch tangent rotation.
+fn ov9_bimaxwell_d_copy state view f64 * d_buf edit f64 * mn ulong to void
+  i = ulong 0
+  while lt i mn bound 16384
+    put d_buf i get state add mul 2 mn i
+    i = add i 1
+  end
+end
+
+fn ov9_bimaxwell_mix state edit f64 * srot view f64 * meta view ulong * to void
+  mn = mul get meta 0 get meta 1
+  i = ulong 0
+  while lt i mn bound 16384
+    v = add mul sub 1.0f64 bitcast f64 get meta 5 get srot i mul bitcast f64 get meta 5 get state i
+    v = add mul bitcast f64 get meta 2 v mul sub 1.0f64 bitcast f64 get meta 2 get state add mul 3 mn i
+    put state add mul 3 mn i v
+    i = add i 1
+  end
+end
+
+fn ov9_bimaxwell_step g view f64 * state edit f64 * meta view ulong * to void
+  mn = mul get meta 0 get meta 1
+  if gt mn 16384
+    trap 3
+  end
+  srot = new f64 16384 0.0f64
+  d_buf = new f64 16384 0.0f64
+  rm = new ulong 6 0
+  put rm 0 get meta 0
+  put rm 1 get meta 1
+  put rm 2 0
+  put rm 3 bitcast ulong 0.04f64
+  put rm 4 0
+  put rm 5 bitcast ulong 0.00000001f64
+  i = ulong 0
+  while lt i mn bound 16384
+    v = add mul bitcast f64 get meta 3 get state i mul sub 1.0f64 bitcast f64 get meta 3 get g i
+    put state i v
+    v = add mul bitcast f64 get meta 4 get state add mn i mul sub 1.0f64 bitcast f64 get meta 4 get g i
+    put state add mn i v
+    put srot i v
+    put state add mul 3 mn i get g i
+    i = add i 1
+  end
+  ov9_bimaxwell_d_copy view state d_buf mn
+  ov9_neu_rotate_ip srot view d_buf view rm
+  ov9_bimaxwell_mix state view srot meta
+end
+
+note RowNorm-EmbedEig / HeadXKFAC covariance (6 slots).
+note C_batch = (gu^T @ gu) / max(n_act, 1.0), gu[r] = g[r]/||g[r]|| if ||g[r]|| > 1e-12.
+note cfg = [m_f64, n_f64].
+fn ov9_rownorm_fill_gu g view f64 * gu edit f64 * cfg view f64 * to ulong
+  act = ulong 0
+  i = ulong 0
+  while lt i ulong get cfg 0 bound 65536
+    rn = 0.0f64
+    j = ulong 0
+    while lt j ulong get cfg 1 bound 65536
+      v = get g add mul i ulong get cfg 1 j
+      rn = add rn mul v v
+      j = add j 1
+    end
+    rn = fsqrt rn
+    if gt rn 1.0e-12
+      act = add act 1
+      j = ulong 0
+      while lt j ulong get cfg 1 bound 65536
+        put gu add mul i ulong get cfg 1 j div get g add mul i ulong get cfg 1 j rn
+        j = add j 1
+      end
+    end
+    i = add i 1
+  end
+  ret act
+end
+
+fn ov9_rownorm_embed_eig_cov g view f64 * out_c edit f64 * cfg view f64 * to ulong
+  if gt mul ulong get cfg 0 ulong get cfg 1 16384
+    trap 3
+  end
+  gu = new f64 16384 0.0f64
+  act = ov9_rownorm_fill_gu g gu cfg
+  ov9_gram_xtx view gu out_c ulong get cfg 0 ulong get cfg 1
+  rn = 1.0f64
+  if gt act 1
+    rn = f64 act
+  end
+  i = ulong 0
+  while lt i mul ulong get cfg 1 ulong get cfg 1 bound 65536
+    put out_c i div get out_c i rn
+    i = add i 1
+  end
+  ret act
+end
