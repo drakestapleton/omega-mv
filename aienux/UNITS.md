@@ -53,3 +53,10 @@ The [second import](import/step2-om/README.md) adds 22 rows. The gate compiles
 them. Only the GPU policy self-test and the standalone SI2 receipt test use
 `@run`. The full SI2 executable-memory test is outside the ledger until the
 pinned compiler supports its required operations.
+
+## L554 offline work
+
+[Five L554 units](gsp/l554/README.md) cover the original range stream,
+the scalar and manager self-tests (`@run`), an offline request stream and
+a trace generator. The RV64 scalar test runs separately in the Omega
+simulator. These units never contact a GPU.

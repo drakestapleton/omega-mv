@@ -8,6 +8,7 @@ The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/a
 
 | Path | Contents |
 | --- | --- |
+| [`aienux/gsp/l554/`](gsp/l554/README.md) | Offline range checks, RV64 scalar test and host resource manager replay. |
 | `aienux/gpu/` | Aienux GPU policy, 16 AArch64 function units, instruction checker, host test and separate M16 hardware program. |
 | `aienux/helix/` | Linux and AArch64 EFI Helix programs. |
 | `aienux/si2/` | OMRC01 receipt checks and SI2 runtime source. The executable-memory test requires compiler support for `wxseal` and `wxcall`. |

@@ -205,8 +205,10 @@ These are what the project is built toward. The notes under each say how far it 
   programs in other languages call compiled Omega.
 - [aien-architecture-mv](https://interplane.io/drakestapleton/aien-architecture-mv) holds the decision records
   and the order of the work.
-- [aienux](https://interplane.io/drakestapleton/aienux) is the core of AienOS, the operating system Omega is
-  meant to run on.
+- [Aienux](aienux/README.md) is the core of AienOS. Its Omega units live here,
+  including the [offline L554 work](aienux/gsp/l554/README.md). The
+  [upstream repository](https://interplane.io/drakestapleton/aienux) retains
+  the original evidence and components awaiting migration.
 
 ## Papers
 
