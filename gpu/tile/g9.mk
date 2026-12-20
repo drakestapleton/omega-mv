@@ -337,3 +337,118 @@ check-g9-variants: $(G9OUT)/fixture.exe
 	    done; \
 	  done; test "$$(wc -l < "$$p/checks.log")" -eq 30
 	@echo 'PASS 10 independent synthetic problems by 3 orders, 30 exact stream and ranking comparisons'
+
+
+# Execute emitted SM121 words with the independent checked interpreter.
+# No device files are used. The page layout is validated outside the compiler.
+G9REUSE_HASH := 5ad9cec4ea45758d8188b47a9bfe21ed7869c8da2fb009d01648be591a9b4634
+G9PLAN_HASH := 6e99cb675f3a9ec177f996183a6507701e99dd7b7b46e7deaaa7eac1ff313a26
+$(G9OUT)/reuse.exe: $(G9OUT)/warp.exe $(G9T)/reuse.om $(G9SRC)/plan.om $(T)/g9.mk
+	@set -eu; f=$(G9OUT)/reuse; sed '/^fn main /,$$d' $(G9OUT)/warp.om > "$$f.sim"; \
+	  set -- "$$f.sim" $(G9SRC)/plan.om $(G9T)/reuse.om; \
+	  { $(HOST_HEADER); echo om2; sed -nE '/^(const|text|global) /p' "$$@"; \
+	    sed -E '/^(target|om2|global|text|const)( |$$)/d' "$$@"; } > "$$f.om"; \
+	  $(G9BUILD); $(G9SCAN) scan "$$f.om" --strict --json > "$$f.scan"
+
+.PHONY: check-g9-reuse
+check-g9-reuse: check-g9-compose check-g9 $(G9OUT)/reuse.exe
+	@set -eu; d=$(G9OUT); p="$$d/pages"; mkdir -p "$$p"; \
+	  for cc in omgc omc; do \
+	    $(ISOLATED) $(D)/$$cc --pair g9 $(G9TARGET) --sm121-reuse < "$$d/training" \
+	      > "$$p/score.$$cc" 3> "$$p/verify.$$cc" 4> "$$p/images.$$cc" 5> "$$p/edges.$$cc"; \
+	  done; \
+	  for n in score verify images edges; do cmp "$$p/$$n.omgc" "$$p/$$n.omc"; done; \
+	  printf '%s  %s\n' $(G9REUSE_HASH) "$$p/images.omgc" $(G9PLAN_HASH) "$$p/edges.omgc" | shasum -a 256 -c -; \
+	  for u in score verify; do f="$$p/$$u"; \
+	    dd if="$$f.omgc" of="$$f.om" bs=80 skip=1 2>/dev/null; $(G9BUILD); \
+	    $(ISOLATED) $(D)/omgc --native "$$f.omgc" > "$$f.native"; cmp "$$f.raw" "$$f.native"; \
+	    $(G9SCAN) scan "$$f.om" --strict --json > "$$f.scan"; \
+	    $(ISOLATED) "$$f.exe" --check-image < "$$p/images.omgc" > "$$f.id"; cmp "$$d/id" "$$f.id"; \
+	    rc=0; $(ISOLATED) "$$f.exe" --check-image < "$$d/orders.sass" > "$$p/bad" || rc=$$?; test $$rc = 65; test ! -s "$$p/bad"; \
+	  done; \
+	  for pair in $(G9ORDERS); do j=$${pair%:*}; epoch=$${pair#*:}; \
+	    $(ISOLATED) "$$p/score.exe" $$j $$epoch --pages > "$$p/p$$j" 3> "$$p/x$$j" 4> "$$p/t$$j"; \
+	    cmp "$$p/t0" "$$p/t$$j"; cmp "$$d/x$$j" "$$p/x$$j"; \
+	    $(ISOLATED) "$$d/reuse.exe" $$epoch 0 < "$$p/images.omgc" 3< "$$p/p$$j" 4< "$$p/x$$j" \
+	      5< "$$p/edges.omgc" 6< "$$p/t$$j" > "$$p/r$$j"; \
+	    cmp "$$d/reply$$j" "$$p/r$$j"; \
+	    $(ISOLATED) "$$p/verify.exe" $$j $$epoch < "$$p/r$$j" > "$$p/win$$j" 3> "$$p/stream$$j"; \
+	    cmp "$$d/stream0" "$$p/stream$$j"; cmp "$$d/win0" "$$p/win$$j"; \
+	  done
+	@set -eu; d=$(G9OUT); p="$$d/pages"; \
+	  { head -c 4 "$$p/p0"; head -c 4 "$$p/p0"; tail -c +9 "$$p/p0"; } > "$$p/duplicate"; \
+	  { printf '\007\374\377\377'; tail -c +5 "$$p/p0"; } > "$$p/range"; \
+	  { printf '\377\377\377\377'; tail -c +5 "$$p/t0"; } > "$$p/token"; \
+	  { printf '\000'; tail -c +2 "$$p/edges.omgc"; } > "$$p/edge"; \
+	  { head -c 192088 "$$p/edges.omgc"; head -c 8 "$$p/edges.omgc"; } > "$$p/pad"; \
+	  for kind in 1 2 3 duplicate range p1 token edge pad; do \
+	    fault=0; pg=p0; dict=t0; plan=edges.omgc; \
+	    case $$kind in 1|2|3) fault=$$kind;; token) dict=$$kind;; edge|pad) plan=$$kind;; *) pg=$$kind;; esac; \
+	    rc=0; $(ISOLATED) "$$d/reuse.exe" 7 $$fault < "$$p/images.omgc" 3< "$$p/$$pg" \
+	      4< "$$p/x0" 5< "$$p/$$plan" 6< "$$p/$$dict" > "$$p/wrong" || rc=$$?; \
+	    if test $$fault = 1 || test $$fault = 2; then \
+	      test $$rc = 0; if cmp -s "$$p/wrong" "$$p/r0"; then exit 1; fi; \
+	      $(ISOLATED) "$$p/verify.exe" 0 7 < "$$p/wrong" > "$$p/vote" 3> "$$p/bytes" || rc=$$?; \
+	      test ! -s "$$p/vote"; test ! -s "$$p/bytes"; \
+	    else test ! -s "$$p/wrong"; fi; test $$rc = 65; \
+	  done; \
+	  rc=0; $(ISOLATED) $(D)/omgc --pair g9 $(G9TARGET) --sm121-reuse < "$$d/training" > "$$p/bad" 3> "$$p/v" 4> "$$p/img" 5>&- 2> "$$p/log" || rc=$$?; \
+	  test $$rc = 3; test ! -s "$$p/bad"; test ! -s "$$p/v"; grep -q 'writable fd 5' "$$p/log"; \
+	  for u in "$$d/execute.exe" "$$p/score.exe"; do epoch=7; if test "$$u" = "$$p/score.exe"; then epoch=0; fi; \
+	    rc=0; $(ISOLATED) "$$u" 0 $$epoch --pages > "$$p/bad" 3> "$$p/v" 4> "$$p/img" || rc=$$?; \
+	    test $$rc = 65; test ! -s "$$p/bad"; test ! -s "$$p/v"; test ! -s "$$p/img"; \
+	  done
+	@echo 'PASS G9 SM121 marginal reuse, page expansion, full decoded replies and negative controls'
+
+# G9 incremental hardware qualification. No build or check here opens a device.
+# PARENT is the complete matched launcher source from the original sealed run.
+G9PARENT_SHA := c474e6087aec414bbdf885311ef2f54b1cb285487d58f3e200b2af13736698a6
+G9DEVICE_SRC := $(T)/discovery/decode.om $(G9SRC)/plan.om $(G9SRC)/gb10.om
+.PHONY: g9-reuse-launcher
+g9-reuse-launcher: $(D)/omgc $(G9DEVICE_SRC) $(T)/g9.mk
+	@set -eu; test -r "$(PARENT)"; \
+	  printf '%s  %s\n' $(G9PARENT_SHA) "$(PARENT)" | shasum -a 256 -c -; \
+	  mkdir -p $(G9OUT); f=$(G9OUT)/launcher; \
+	  sed -E '/^global so_/d; /^text bl_digest /d; /^fn so_/,/^end$$/d; /^fn bl_(image|capacity|length|finish|padding|launch_ok|start|upload|submit|trial) /,/^end$$/d; s/get gbmem fault bl_length fault/get gr_mem fault bl_length fault/; /^fn bg_configure /,/^end$$/d; s/arg_number 2 13$$/arg_number 2 24/; s/put gbargs 6 418752$$/put gbargs 6 418751/' \
+	    "$(PARENT)" > "$$f.base"; \
+	  set -- "$$f.base" $(G9DEVICE_SRC); \
+	  { echo om2; sed -nE '/^(const|global|text) /p' "$$@"; \
+	    sed -E '/^(const|global|text|om2)( |$$)/d' "$$@"; } > "$$f.om"; \
+	  $(ISOLATED) $(D)/omgc --pack-native "$$f.om" > "$$f.omg"; \
+	  $(ISOLATED) $(D)/omgc --native "$$f.omg" > "$$f.new"; \
+	  $(OMC) < "$$f.om" > "$$f.pin"; cmp "$$f.new" "$$f.pin"; \
+	  $(G9SCAN) scan "$$f.om" --strict --json > "$$f.inspect"; \
+	  chmod 500 "$$f.new"; mv -f "$$f.new" "$$f.elf"
+
+# Optional startup-inclusive comparison. Compile only. The admission process
+# supplies a private, empty work directory for each authorized run.
+.PHONY: g9-reuse-sessions
+g9-reuse-sessions: g9-reuse-launcher $(G9T)/session.om
+	@set -eu; f=$(G9OUT)/session; \
+	  sed 's/^fn main to int$$/fn gs_original to int/' $(G9OUT)/launcher.om > "$$f.base"; \
+	  set -- "$$f.base" $(G9T)/session.om; \
+	  { echo om2; sed -nE '/^(const|global|text) /p' "$$@"; \
+	    sed -E '/^(const|global|text|om2)( |$$)/d' "$$@"; } > "$$f.om"; \
+	  $(ISOLATED) $(D)/omgc --pack-native "$$f.om" > "$$f.omg"; \
+	  $(ISOLATED) $(D)/omgc --native "$$f.omg" > "$$f.new"; \
+	  $(OMC) < "$$f.om" > "$$f.pin"; cmp "$$f.new" "$$f.pin"; \
+	  $(G9SCAN) scan "$$f.om" --strict --json > "$$f.inspect"; \
+	  chmod 500 "$$f.new"; mv -f "$$f.new" "$$f.elf"
+
+# The source:NAME manifest mode embeds a byte-exact template in one text.
+.PHONY: check-g9-compose
+check-g9-compose: $(COMPOSE) $(D)/omc $(G9T)/echo.om
+	@set -eu; p=$(G9OUT)/literal; mkdir -p "$$p"; f=$$p/test; \
+	  printf 'text greeting "line\\n"\r\nnote\tquotes " and \\\n' > "$$p/data"; \
+	  printf 'source:test_template %s\nraw %s\n' "$$p/data" $(G9T)/echo.om > "$$p/units"; \
+	  $(ISOLATED) $(COMPOSE) --manifest "$$p/units" --target $(G9TARGET) > "$$f.om"; \
+	  $(G9BUILD); $(ISOLATED) "$$f.exe" > "$$p/out"; cmp "$$p/data" "$$p/out"; \
+	  for name in '' 9name bad.name bad-name abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl; do \
+	    printf 'source:%s %s\n' "$$name" "$$p/data" > "$$p/bad"; \
+	    rc=0; $(ISOLATED) $(COMPOSE) --manifest "$$p/bad" > "$$p/out" 2> "$$p/err" || rc=$$?; \
+	    test $$rc = 3; test ! -s "$$p/out"; grep -q 'invalid manifest line' "$$p/err"; \
+	  done; \
+	  printf 'note invalid\001byte\n' > "$$p/data"; \
+	  rc=0; $(ISOLATED) $(COMPOSE) --manifest "$$p/units" > "$$p/out" 2> "$$p/err" || rc=$$?; \
+	  test $$rc = 3; test ! -s "$$p/out"; grep -q 'invalid manifest line' "$$p/err"
+	@echo 'PASS G9 source literal round trip and malformed manifest rejection'

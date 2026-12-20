@@ -7,6 +7,7 @@ The current development method is [Human-Directed Agentic Engineering (HDAE)](RE
 
 | Model | What it did |
 |---|---|
+| Codex (under Drake Stapleton's direction) | Taught omgc to share G9 score calculations across candidates on SM121, added compact page submission and checked complete replies against independent enumeration and optimized CPU runs. |
 | Codex (under Drake Stapleton’s direction) | Added bounded UART input for QEMU virt, connected the Aienux peer to the freestanding RV64 service and tested live exchanges and refusal behavior. |
 | Codex on Spark and Mac (under Drake Stapleton’s direction) | Spark built the omemc row compiler and shared coefficient emitter. Mac integrated that source into omc and omgc and verified exact synthetic outputs on Apple Silicon and in an AArch64 Linux guest. |
 | Codex (under Drake Stapleton’s direction) | Corrected Forge proof checks to rebuild each certificate and require distinct kernel rejections for a false theorem and a damaged file. |

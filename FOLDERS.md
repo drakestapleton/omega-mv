@@ -161,8 +161,9 @@ Rules:
 
 ## `gpu/tile/discovery/`
 
-The G9 compiler emits a scorer, an independent response checker and an
-optional SM121 image. The decoder and warp model run on a host. See
+The G9 compiler emits a scorer, an independent response checker and
+optionally one SM121 image or two cooperating images and a marginal
+plan. The decoder and warp model run on a host. See
 `g9/README.md` for the command, ordering rules and measurement limits.
 
 ## `gpu/amd/rest/`
@@ -486,7 +487,7 @@ Native tape tests: differential checks, refusals, no-FMA control, compiled sourc
 
 ## `tests/discovery/g9/`
 
-Synthetic G9 inputs, refusal cases, a diskless Linux guest and offline
+Synthetic G9 inputs, refusal cases, startup comparisons, a diskless Linux guest and offline
 comparisons against a separately supplied private archive. The repository
 stores the expected digests. Keep the archive and specialized executables
 outside the checkout.

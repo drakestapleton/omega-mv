@@ -5,7 +5,49 @@ ordinary OMGS01 PROGRAM strands to a numeric training table. Add
 `--sm121` to generate the exact SM121 image as a third output. None of
 these programs opens a GPU. The image is an integer scoring kernel.
 It has no firmware, boot or device management role.
-The physical GPU verdict for this compiler is **NOT_RUN**.
+For the two-kernel path add `--sm121-reuse` in place of `--sm121` and
+write the 192,096-byte plan on fd 5. Use the scorer's `--pages` option
+with an epoch from 1 to 1023 for page words on stdout, cases on fd 3
+and the dictionary on fd 4. Check both images as one file.
+
+## What the GPU reuses
+
+A batch covers 418,752 ordered candidates across four panels. Many
+different prefixes reach the same remaining cases and allowance. Once a
+case has hit or run out of allowance it contributes no further change.
+For the other cases, the panel, the set of operations already tried and
+the next operation determine the change in score. The order still
+matters to the accumulated score and the tie breakers.
+
+The compiler emits two integer SM121 kernels and an unscored address
+plan. Both kernels run again on each submission.
+
+1. The first kernel computes 24,011 distinct changes in score. Each warp
+   evaluates the 30 cases with two spare lanes. A separate zero entry
+   supplies padding and records the current batch token.
+2. The second kernel expands one page number and token into 64 descriptors
+   using a read-only dictionary. One thread per candidate gathers five
+   terms, including zero padding, and returns the score and tagged
+   descriptor. Empty candidates participate.
+
+The dictionary contains 418,752 untagged descriptors. The dynamic page
+list is 26,172 bytes instead of 1,675,008 descriptor bytes. The 8,704
+case bytes and the full 3,350,016 reply bytes remain in the protocol.
+Only the address plan, dictionary and executable code are reusable across
+batches. Score values are recomputed every time.
+
+In the matched launcher the host rebuilds the tree while the first
+kernel runs. It recomputes the expected scores from the input while the
+second kernel runs. It waits for completion, reads back the full reply,
+checks the token, restores order with Flow and compares every score and
+descriptor before ranking. All eight choices are checked in the run
+against an independently generated reference. No score or winner from
+the reference is an input to either kernel.
+
+The exact compact launcher passed hardware verification in the isolated
+G9 trial at `d8b9753ba`. Its startup-inclusive variant was tested at
+`0ed8f7c2c`. Both were built from the same matched parent. Qualification
+belongs to the recorded executable bytes and launch configuration.
 
 ## Run the public example on Apple Silicon
 
@@ -31,7 +73,7 @@ cmp canonical g9/stream0
 ```
 
 Use `a64linux` or `x86linux` for Linux hosts and skip the Mac signing steps.
-Without `--sm121`, omit fd 4. The two PROGRAMs then have no bound image
+Without either image flag, omit fds 4 and 5. The two PROGRAMs then have no bound image
 and reject `--check-image`. The program strands can also be compiled with
 `omgc --native`. The compiler does its work in process using the composed
 Omega sources. Both compiler names accept the same pair command.
@@ -114,12 +156,12 @@ refuses that input. Zero-cost misses remain legal.
    an independent exhaustive enumeration and replays received device
    bytes. An independently decoded warp model checks the encoded SASS.
 
-The SM121 path calls the shared Tile encoder, its stall checker and its
+The original single-kernel SM121 path calls the shared Tile encoder, its stall checker and its
 address lifetime checker. It requires 126 instructions, highest explicit
 register R37, 2,048 bytes with padding and the historical image SHA-256
 `44731cea157492af5d2d8ff76930d2e143d51004d57fc1b182cf9a5dbaf7157e`.
 The [emitter](../orders.om), [decoder](../decode.om) and [warp model](../warp.om)
-are the matching Discovery sources from `38fcbbdc84a6344f90e8bec15f501ffd68d75f42`.
+extend the original Discovery implementation with the two-kernel path.
 The prior device measurement was at `a12724a45672526f8245032def475c71e66bebdd`.
 No old hardware qualification transfers to a new build.
 
@@ -140,7 +182,7 @@ to a local uncompressed Linux arm64 test Image. The guest has no disks,
 network adapter, host directory mounts or device pass-through.
 
 ```sh
-make -f gpu/tile/omgc.mk check-g9-targets check-g9-inspect check-g9-proof check-g9-warp
+make -f gpu/tile/omgc.mk check-g9-targets check-g9-inspect check-g9-proof check-g9-warp check-g9-reuse
 make -f gpu/tile/omgc.mk check-g9-guest ARM64_KERNEL="$image"
 ```
 
