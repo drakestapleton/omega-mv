@@ -220,7 +220,7 @@ git diff --exit-code -- \
   gpu/nvidia/hopper/h100_bringup.om
 echo "  hopper_pins=UNTOUCHED"
 
-echo "[gate_m22_host] 8/8: Rule 24 6/6 source-level mutant checks in /tmp"
+echo "[gate_m22_host] 8/8: Rule 24 8/8 source-level mutant checks in /tmp"
 run_mutant() {
   mname="$1"
   target_file="$2"
@@ -269,5 +269,7 @@ run_mutant "M3_SOFTCAP_WRONG_MUFU" "train/forge/t3/sm90_kernels.om" 's/t3s_mufu 
 run_mutant "M4_CORRUPT_QMD_GRID" "train/forge/t3/h200_t3_runner.om" 's/put va 3 1/put va 3 0/' "--dry"
 run_mutant "M5_OVERLAP_ARENA" "train/forge/t3/h200_t3_runner.om" 's/put meta H2R_M_CUR add cur sz/put meta H2R_M_CUR cur/' "--dry"
 run_mutant "M6_SELFTEST_OVERLAP" "train/forge/t3/h200_t3_runner.om" 's/put st_desc add rb 5 add sb H2R_ST_OUT_O/put st_desc add rb 5 add sb H2R_ST_GPRE_O/' "--selftest-dry"
+run_mutant "M7_BAD_SHFL_ENC" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x00000000000e0000 t3s_cw 4 0 1 0/t3s_emit_cw lo 0x000000000c001f00 t3s_cw 4 0 1 0/'
+run_mutant "M8_BAD_STS_ENC" "train/forge/t3/sm90_kernels.om" 's/t3s_emit_cw lo 0x0000000008000804 t3s_cw 4 7 1 0/t3s_emit_cw lo 0x0000000007ffe0ff t3s_cw 4 7 1 0/'
 
-echo "GATE_M22_HOST PASS kernels=20 mutants_killed=6"
+echo "GATE_M22_HOST PASS kernels=20 mutants_killed=8"
