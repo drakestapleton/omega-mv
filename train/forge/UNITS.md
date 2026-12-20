@@ -85,6 +85,14 @@ Every `train/forge/` build composes after the following repository units (in ord
 | `train/forge/obs/principia_seal.om` | Seals training run + all 6 OMEV02 proof roots + `OMSC01` 672B capsule + `SHA256SUMS.txt` (`rc=61` on 1-bit tamper) | `sha256_dyn.om`, `strand_io.om` |
 | `train/forge/tests/test_m6.om` | M6 verification suite (JSONL/WandB/TB/`OMTR01`, SVG flamegraph, Principia seal + `rc=61` tamper) | M1..M6 library units |
 
+### Geometric Optimizers (Track 3: Symmetry Teleportation, Eigen-SWA, RMS-65)
+
+| Module | Role | Direct Dependencies |
+|---|---|---|
+| `train/forge/core/sym_teleport.om` | Self-contained MLP symmetry teleportation (`ReLU^2` degree-2 + bias, `SwiGLU`/`ReLU` degree-1, `ROW_COL`/`COL_ROW`, covariant optimizer/EMA/Gram transport, `model_dense.om` wrappers skipping `wo[8]`) | None (local Cody-Waite `exp`/`log`; dense wrappers use `model_dense.om`) |
+| `train/forge/core/eigen_swa.om` | Self-contained Eigen-SWA (diagonal, right `Q_R`, Kronecker `Q_L,Q_R`), RMS-65 row-norm restoration, deterministic cyclic Jacobi `fg_eswa_sym_eigh`, 64K-chunked loops | None (local Cody-Waite `exp`/`log`/stable `sigmoid`) |
+| `train/forge/tests/test_geom.om` | Geometric optimizer verification suite (`TEST_GEOM PASS checks=57`, 200-step synthetic LM A/B) | M1 + `sym_teleport.om` + `eigen_swa.om` |
+
 ## Registered `train/units.tsv` Targets
 
 | Unit Name | Gate Target | Status in `train/units.tsv` |
@@ -95,3 +103,4 @@ Every `train/forge/` build composes after the following repository units (in ord
 | `forge_m4_test` | `train/forge/tests/test_m4.om` | Registered (M4) |
 | `forge_m5_test` | `train/forge/tests/test_m5.om` | Registered (M5) |
 | `forge_m6_test` | `train/forge/tests/test_m6.om` | Registered (M6) |
+| `forge_geom_test` | `train/forge/tests/test_geom.om` | Registered (Track 3 geom) |

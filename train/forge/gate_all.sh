@@ -20,4 +20,12 @@ for m in 1 2 3 4 5 6; do
   PASS_COUNT=$((PASS_COUNT + 1))
 done
 
-echo "[gate_all] GATE_ALL PASS milestones=$PASS_COUNT (M1..M6)"
+if [ ! -f "train/forge/gate_geom.sh" ]; then
+  echo "[gate_all] FAIL: missing train/forge/gate_geom.sh" >&2
+  exit 1
+fi
+echo "[gate_all] running train/forge/gate_geom.sh"
+sh train/forge/gate_geom.sh
+PASS_COUNT=$((PASS_COUNT + 1))
+
+echo "[gate_all] GATE_ALL PASS milestones=$PASS_COUNT (M1..M6+geom)"

@@ -47,6 +47,7 @@ make -s -f train/forge/proofs/check.mk PROOF_OUT="$work" check
 | M4 | `cp_ring_online_softmax.omev2` | 44 | `0fb9d2019126aa82f224122785cd84d8a04ab3f588fd562689ad0f11e6709e6f` |
 | M4 | `grad_ef_residual_bound.omev2` | 23 | `908cfc51a1123f9f3a33ab71715fd52cf0ac57400a195919aa46616df9b74351` |
 | M5 | `elastic_epoch_mono.omev2` | 71 | `a6edf2b87222bfa772848a3e6dfaf795d5e9a5b905426c6e127f8416ec643dbe` |
+| Track 3 geom | `geom_opt_invariance.omev2` | 29 | `1b9c8346f2debade13fb1c44707f5a94b0ef7007ba5dc2c54ab81d0c90375392` |
 
 ## Verification Gates
 
@@ -64,7 +65,8 @@ sh train/forge/gate_all.sh
 | `train/forge/gate_m4.sh` | M4 inspector + 672B `OMSC01` (`rc=61`), `test_m4` (90 checks), 2 OMEV02 proofs + 4 neg controls | `GATE_M4 PASS` (`a64macos`, Spark `a64linux`, `qemu-x86_64`) |
 | `train/forge/gate_m5.sh` | M5 inspector + 672B `OMSC01` (`rc=61`), `test_m5` (199 checks), `elastic_epoch_mono.omev2` + 2 neg controls | `GATE_M5 PASS` (`a64macos`, Spark `a64linux`, `qemu-x86_64`) |
 | `train/forge/gate_m6.sh` | M6 observability, SVG flamegraph, Principia seal (`rc=61` tamper), all 6 OMEV02 proofs | `GATE_M6 PASS` (`a64macos`, Spark `a64linux`, `qemu-x86_64`, `test_m6` 71 checks) |
-| `train/forge/gate_all.sh` | Fail-closed M1 to M6 regression runner (`gate_m1.sh` .. `gate_m6.sh`) | `GATE_ALL PASS milestones=6 (M1..M6)` |
+| `train/forge/gate_geom.sh` | Geometric optimizers inspector + 672B `OMSC01` (`rc=61`), `test_geom` (57 checks, 200-step A/B), `geom_opt_invariance.omev2` + neg controls (`rc=76`, `rc=74`) | `GATE_GEOM PASS` (`a64macos`, `x86linux` cross-ELF) |
+| `train/forge/gate_all.sh` | Fail-closed M1 to M6 + geom regression runner (`gate_m1.sh` .. `gate_m6.sh`, `gate_geom.sh`) | `GATE_ALL PASS milestones=7 (M1..M6+geom)` |
 
 ## Honest Hardware and Execution Scope
 

@@ -1,0 +1,808 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/core/eigen_swa.om: Pure Seeded OM-2 Eigen-SWA + RMS-65 Row-Norm Restoration.
+note Includes diagonal AdamW, one-sided right eigenbasis (Q_R for embed/lm_head),
+note two-sided Kronecker eigenbasis (Q_L, Q_R for trunk matrices), and deterministic
+note cyclic Jacobi symmetric eigensolver (fg_eswa_sym_eigh).
+note All functions use <= 6 param slots, <= 16 registers, and chunked/nested loops.
+
+const FG_ESWA_HDR ulong 8
+const FG_ESWA_EMA_TAU ulong 0
+const FG_ESWA_RMS_TAU ulong 1
+const FG_ESWA_LAM_MIN ulong 2
+const FG_ESWA_LAM_MAX ulong 3
+const FG_ESWA_INIT_EMA ulong 4
+const FG_ESWA_INIT_RMS ulong 5
+const FG_ESWA_N_PARAMS ulong 6
+const FG_ESWA_N_ROWS ulong 7
+
+const FG_ESWA_CHUNK ulong 65536
+const FG_ESWA_FLAG_2D ulong 1
+const FG_ESWA_FLAG_RMS ulong 2
+const FG_ESWA_FLAG_CUSTOM_LAM ulong 4
+
+fn fg_eswa_abs x f64 to f64
+  if lt x 0.0f64
+    ret sub 0.0f64 x
+  end
+  ret x
+end
+
+fn fg_eswa_exp x f64 to f64
+  if ne x x
+    ret x
+  end
+  if gt x 709.782712893384
+    ret bitcast f64 ulong 9218868437227405312
+  end
+  if lt x -745.1332191019412
+    ret 0.0f64
+  end
+  kf = mul x 1.4426950408889634
+  if ge kf 0.0f64
+    kf = add kf 0.5f64
+  else
+    kf = sub kf 0.5f64
+  end
+  k = long kf
+  r = sub sub x mul f64 k 0.6931471803691238 mul f64 k 1.9082149292705877e-10
+  p = add mul r 1.6059043836821613e-10 2.08767569878681e-9
+  p = add mul p r 2.505210838544172e-8
+  p = add mul p r 2.755731922398589e-7
+  p = add mul p r 2.7557319223985893e-6
+  p = add mul p r 0.0000248015873015873
+  p = add mul p r 0.0001984126984126984
+  p = add mul p r 0.001388888888888889
+  p = add mul p r 0.008333333333333333
+  p = add mul p r 0.041666666666666664
+  p = add mul p r 0.16666666666666666
+  p = add mul p r 0.5f64
+  p = add mul p r 1.0f64
+  p = add mul p r 1.0f64
+  k1 = div k 2
+  ret mul mul p bitcast f64 shl ulong add k1 1023 52 bitcast f64 shl ulong add sub k k1 1023 52
+end
+
+fn fg_eswa_log x f64 to f64
+  if ne x x
+    ret x
+  end
+  if lt x 0.0f64
+    ret bitcast f64 ulong 9221120237041090560
+  end
+  if eq x 0.0f64
+    ret bitcast f64 ulong 18442240474082181120
+  end
+  b = bitcast ulong x
+  e = long 0
+  if lt b 4503599627370496
+    b = bitcast ulong mul x 18014398509481984.0f64
+    e = long -54
+  end
+  e = add e sub long shr b 52 1023
+  m = bitcast f64 or and b 4503599627370495 4607182418800017408
+  if gt m 1.4142135623730951
+    m = mul m 0.5f64
+    e = add e 1
+  end
+  s = div sub m 1.0f64 add m 1.0f64
+  z = mul s s
+  q = add mul z 0.043478260869565216 0.047619047619047616
+  q = add mul q z 0.05263157894736842
+  q = add mul q z 0.058823529411764705
+  q = add mul q z 0.06666666666666667
+  q = add mul q z 0.07692307692307693
+  q = add mul q z 0.09090909090909091
+  q = add mul q z 0.1111111111111111
+  q = add mul q z 0.14285714285714285
+  q = add mul q z 0.2f64
+  q = add mul q z 0.3333333333333333
+  q = add mul q z 1.0f64
+  ret add mul f64 e 0.6931471803691238 add mul add s s q mul f64 e 1.9082149292705877e-10
+end
+
+fn fg_eswa_sigmoid x f64 to f64
+  if ge x 0.0f64
+    ret div 1.0f64 add 1.0f64 fg_eswa_exp neg x
+  end
+  e = fg_eswa_exp x
+  ret div e add 1.0f64 e
+end
+
+fn fg_eswa_chunk_end base ulong total ulong to ulong
+  rem_n = sub total base
+  if gt rem_n FG_ESWA_CHUNK
+    ret FG_ESWA_CHUNK
+  end
+  ret rem_n
+end
+
+note Internal: zero eswa_st[FG_ESWA_HDR .. FG_ESWA_HDR + tot) (3 slots).
+fn fg_eswa_zero_tail buf edit f64 * tot ulong to void
+  base = ulong 0
+  while lt base tot bound 1000000
+    chunk = fg_eswa_chunk_end base tot
+    j = ulong 0
+    while lt j chunk bound 65536
+      put buf add FG_ESWA_HDR add base j 0.0f64
+      j = add j 1
+    end
+    base = add base chunk
+  end
+end
+
+note Initialize eswa_st (4 slots): meta = [ema_tau, rms_tau, lam_min, lam_max, n_params, n_rows].
+fn fg_eswa_init eswa_st edit f64 * meta view f64 * to void
+  if lt len eswa_st add add FG_ESWA_HDR ulong get meta 4 ulong get meta 5
+    trap 3
+  end
+  if le get meta 0 0.0f64
+    put eswa_st FG_ESWA_EMA_TAU 120.0f64
+  else
+    put eswa_st FG_ESWA_EMA_TAU get meta 0
+  end
+  if le get meta 1 0.0f64
+    put eswa_st FG_ESWA_RMS_TAU 65.0f64
+  else
+    put eswa_st FG_ESWA_RMS_TAU get meta 1
+  end
+  put eswa_st FG_ESWA_LAM_MIN get meta 2
+  put eswa_st FG_ESWA_LAM_MAX get meta 3
+  put eswa_st FG_ESWA_INIT_EMA 0.0f64
+  put eswa_st FG_ESWA_INIT_RMS 0.0f64
+  put eswa_st FG_ESWA_N_PARAMS get meta 4
+  put eswa_st FG_ESWA_N_ROWS get meta 5
+  fg_eswa_zero_tail eswa_st add ulong get meta 4 ulong get meta 5
+end
+
+note Update E_120 trailing EMA (6 slots), chunked to avoid 10M while cap.
+note meta = [theta_off, ema_off, n, optional_mode(0=auto, 1=clone, 2=lerp)].
+fn fg_eswa_update_ema theta view f64 * eswa_st edit f64 * meta view ulong * to void
+  do_init = false
+  if ge len meta 4
+    if eq get meta 3 1
+      do_init = true
+    end
+  else
+    if eq get eswa_st FG_ESWA_INIT_EMA 0.0f64
+      do_init = true
+    end
+  end
+  a = div 1.0f64 get eswa_st FG_ESWA_EMA_TAU
+  base = ulong 0
+  while lt base get meta 2 bound 1000000
+    chunk = fg_eswa_chunk_end base get meta 2
+    j = ulong 0
+    while lt j chunk bound 65536
+      if do_init
+        put eswa_st add add FG_ESWA_HDR get meta 1 add base j get theta add get meta 0 add base j
+      else
+        ei = add add FG_ESWA_HDR get meta 1 add base j
+        tv = get theta add get meta 0 add base j
+        put eswa_st ei add mul sub 1.0f64 a get eswa_st ei mul a tv
+      end
+      j = add j 1
+    end
+    base = add base chunk
+  end
+  if lt len meta 4
+    put eswa_st FG_ESWA_INIT_EMA 1.0f64
+  else
+    if eq get meta 3 0
+      put eswa_st FG_ESWA_INIT_EMA 1.0f64
+    end
+  end
+end
+
+note Internal: squared L2 norm of one row buf[row_base .. row_base + cols) (4 slots).
+fn fg_eswa_row_sq buf view f64 * row_base ulong cols ulong to f64
+  ss = 0.0f64
+  base = ulong 0
+  while lt base cols bound 100000
+    chunk = fg_eswa_chunk_end base cols
+    c = ulong 0
+    while lt c chunk bound 65536
+      v = get buf add row_base add base c
+      ss = add ss mul v v
+      c = add c 1
+    end
+    base = add base chunk
+  end
+  ret ss
+end
+
+note Internal: scale one row buf[row_base .. row_base + cols) by sc (5 slots).
+fn fg_eswa_row_scale buf edit f64 * row_base ulong cols ulong sc f64 to void
+  base = ulong 0
+  while lt base cols bound 100000
+    chunk = fg_eswa_chunk_end base cols
+    c = ulong 0
+    while lt c chunk bound 65536
+      put buf add row_base add base c mul get buf add row_base add base c sc
+      c = add c 1
+    end
+    base = add base chunk
+  end
+end
+
+note Update EMA_65 squared row norms (6 slots).
+note meta = [w_off, rms_row_off, rows, cols, optional_mode(0=auto, 1=clone, 2=lerp)].
+fn fg_eswa_update_rms theta view f64 * eswa_st edit f64 * meta view ulong * to void
+  do_init = false
+  if ge len meta 5
+    if eq get meta 4 1
+      do_init = true
+    end
+  else
+    if eq get eswa_st FG_ESWA_INIT_RMS 0.0f64
+      do_init = true
+    end
+  end
+  a = div 1.0f64 get eswa_st FG_ESWA_RMS_TAU
+  r = ulong 0
+  while lt r get meta 2 bound 1000000
+    ss = fg_eswa_row_sq theta add get meta 0 mul r get meta 3 get meta 3
+    if do_init
+      put eswa_st add add add FG_ESWA_HDR ulong get eswa_st FG_ESWA_N_PARAMS get meta 1 r ss
+    else
+      ri = add add add FG_ESWA_HDR ulong get eswa_st FG_ESWA_N_PARAMS get meta 1 r
+      put eswa_st ri add mul sub 1.0f64 a get eswa_st ri mul a ss
+    end
+    r = add r 1
+  end
+  if lt len meta 5
+    put eswa_st FG_ESWA_INIT_RMS 1.0f64
+  else
+    if eq get meta 4 0
+      put eswa_st FG_ESWA_INIT_RMS 1.0f64
+    end
+  end
+end
+
+note Internal: find max(max(v[v_off..+n]), 1e-30) (4 slots).
+fn fg_eswa_vmax buf view f64 * v_off ulong n ulong to f64
+  vmax = f64 1.0e-30
+  base = ulong 0
+  while lt base n bound 1000000
+    chunk = fg_eswa_chunk_end base n
+    j = ulong 0
+    while lt j chunk bound 65536
+      val = get buf add v_off add base j
+      if eq val val
+        if gt val vmax
+          vmax = val
+        end
+      end
+      j = add j 1
+    end
+    base = add base chunk
+  end
+  ret vmax
+end
+
+note Internal: write log(max(v, flr)) into out[l_off..+n] and return sum (6 slots).
+note spec = [v_off, l_off, n, flr_bits].
+fn fg_eswa_log_fill v view f64 * dst edit f64 * spec view ulong * to f64
+  ls = 0.0f64
+  base = ulong 0
+  while lt base get spec 2 bound 1000000
+    chunk = fg_eswa_chunk_end base get spec 2
+    j = ulong 0
+    while lt j chunk bound 65536
+      val = get v add get spec 0 add base j
+      if lt val bitcast f64 get spec 3
+        val = bitcast f64 get spec 3
+      end
+      if ne val val
+        val = bitcast f64 get spec 3
+      end
+      lv = fg_eswa_log val
+      put dst add get spec 1 add base j lv
+      ls = add ls lv
+      j = add j 1
+    end
+    base = add base chunk
+  end
+  ret ls
+end
+
+note Internal: in-place log(max(work[v_off..], flr)) -> work[l_off..] (4 slots, avoids error 19 aliasing).
+note spec = [v_off, l_off, n, flr_bits].
+fn fg_eswa_log_fill_same work edit f64 * spec view ulong * to f64
+  ls = 0.0f64
+  base = ulong 0
+  while lt base get spec 2 bound 1000000
+    chunk = fg_eswa_chunk_end base get spec 2
+    j = ulong 0
+    while lt j chunk bound 65536
+      val = get work add get spec 0 add base j
+      if lt val bitcast f64 get spec 3
+        val = bitcast f64 get spec 3
+      end
+      if ne val val
+        val = bitcast f64 get spec 3
+      end
+      lv = fg_eswa_log val
+      put work add get spec 1 add base j lv
+      ls = add ls lv
+      j = add j 1
+    end
+    base = add base chunk
+  end
+  ret ls
+end
+
+note Internal: population std (unbiased=False) of out[l_off..+n], clamped >= 1e-12 (5 slots).
+fn fg_eswa_pop_std src view f64 * l_off ulong n ulong mean f64 to f64
+  vs = 0.0f64
+  base = ulong 0
+  while lt base n bound 1000000
+    chunk = fg_eswa_chunk_end base n
+    j = ulong 0
+    while lt j chunk bound 65536
+      d = sub get src add l_off add base j mean
+      vs = add vs mul d d
+      j = add j 1
+    end
+    base = add base chunk
+  end
+  sd = fsqrt div vs f64 n
+  if lt sd 1.0e-12
+    ret f64 1.0e-12
+  end
+  ret sd
+end
+
+fn fg_eswa_lerp_lam sz f64 spec view ulong * to f64
+  lmin = bitcast f64 get spec 2
+  lmax = bitcast f64 get spec 3
+  ret add lmin mul sub lmax lmin sz
+end
+
+note Internal: map log-values in dst[l_off..+n] -> lam_min + (lam_max-lam_min)*sigmoid(z) (6 slots).
+note spec = [l_off, n, lam_min_bits, lam_max_bits].
+fn fg_eswa_sig_map dst edit f64 * spec view ulong * mean f64 std f64 to void
+  base = ulong 0
+  while lt base get spec 1 bound 1000000
+    chunk = fg_eswa_chunk_end base get spec 1
+    j = ulong 0
+    while lt j chunk bound 65536
+      z = fg_eswa_sigmoid div sub get dst add get spec 0 add base j mean std
+      put dst add get spec 0 add base j fg_eswa_lerp_lam z spec
+      j = add j 1
+    end
+    base = add base chunk
+  end
+end
+
+note Compute exact Fermion curvature filter lambda = lam_min + (lam_max - lam_min) * sigmoid(z) (6 slots).
+note cfg = [lam_min, lam_max, n_f64].
+fn fg_eswa_curvature_filter v view f64 * out_lam edit f64 * cfg view f64 * to void
+  ls = new ulong 4 0
+  ss = new ulong 4 0
+  if eq ulong get cfg 2 0
+    ret
+  end
+  put ls 0 0
+  put ls 1 0
+  put ls 2 ulong get cfg 2
+  put ls 3 bitcast ulong mul fg_eswa_vmax v 0 ulong get cfg 2 1.0e-12
+  mean = div fg_eswa_log_fill v out_lam view ls get cfg 2
+  sd = fg_eswa_pop_std view out_lam 0 ulong get cfg 2 mean
+  put ss 0 0
+  put ss 1 ulong get cfg 2
+  put ss 2 bitcast ulong get cfg 0
+  put ss 3 bitcast ulong get cfg 1
+  fg_eswa_sig_map out_lam view ss mean sd
+end
+
+note Restore each row L2 norm of w to sqrt(EMA_65_rms_sq[r]) (6 slots).
+note meta = [w_off, rms_row_off, rows, cols].
+fn fg_eswa_restore_row_rms w edit f64 * eswa_st view f64 * meta view ulong * to void
+  r = ulong 0
+  while lt r get meta 2 bound 1000000
+    cur = fsqrt fg_eswa_row_sq view w add get meta 0 mul r get meta 3 get meta 3
+    if lt cur 1.0e-12
+      cur = f64 1.0e-12
+    end
+    t_sq = get eswa_st add add add FG_ESWA_HDR ulong get eswa_st FG_ESWA_N_PARAMS get meta 1 r
+    if lt t_sq 0.0f64
+      t_sq = 0.0f64
+    end
+    fg_eswa_row_scale w add get meta 0 mul r get meta 3 get meta 3 div fsqrt t_sq cur
+    r = add r 1
+  end
+end
+
+note Internal: restore row RMS when target array lives inside work buffer at rms_off (6 slots).
+note spec = [w_off, rms_off, rows, cols].
+fn fg_eswa_restore_rms_slice w edit f64 * work view f64 * spec view ulong * to void
+  r = ulong 0
+  while lt r get spec 2 bound 1000000
+    cur = fsqrt fg_eswa_row_sq view w add get spec 0 mul r get spec 3 get spec 3
+    if lt cur 1.0e-12
+      cur = f64 1.0e-12
+    end
+    t_sq = get work add get spec 1 r
+    if lt t_sq 0.0f64
+      t_sq = 0.0f64
+    end
+    fg_eswa_row_scale w add get spec 0 mul r get spec 3 get spec 3 div fsqrt t_sq cur
+    r = add r 1
+  end
+end
+
+note Internal: compute curvature filter on work[v_off..+n] -> work[lam_off..+n] (4 slots).
+note spec = [v_off, lam_off, n, flags, lam_min_bits, lam_max_bits].
+fn fg_eswa_filter_in_work work edit f64 * spec view ulong * to void
+  ls = new ulong 4 0
+  ss = new ulong 4 0
+  if eq get spec 2 0
+    ret
+  end
+  put ls 0 get spec 0
+  put ls 1 get spec 1
+  put ls 2 get spec 2
+  put ls 3 bitcast ulong mul fg_eswa_vmax view work get spec 0 get spec 2 1.0e-12
+  mean = div fg_eswa_log_fill_same work view ls f64 get spec 2
+  sd = fg_eswa_pop_std view work get spec 1 get spec 2 mean
+  put ss 0 get spec 1
+  put ss 1 get spec 2
+  if ne and get spec 3 FG_ESWA_FLAG_CUSTOM_LAM 0
+    put ss 2 get spec 4
+    put ss 3 get spec 5
+  else
+    put ss 2 bitcast ulong -0.2f64
+    put ss 3 bitcast ulong 1.0f64
+  end
+  fg_eswa_sig_map work view ss mean sd
+end
+
+fn fg_eswa_diag_blend_one th f64 lam f64 ev f64 to f64
+  ret add th mul lam sub ev th
+end
+
+note Internal: blend w_io = theta + lam * (E - theta) (6 slots).
+fn fg_eswa_diag_blend w_io edit f64 * work view f64 * meta view ulong * to void
+  base = ulong 0
+  while lt base mul get meta 5 get meta 6 bound 1000000
+    chunk = fg_eswa_chunk_end base mul get meta 5 get meta 6
+    j = ulong 0
+    while lt j chunk bound 65536
+      th = get w_io add get meta 0 add base j
+      lam = get work add get meta 3 add base j
+      ev = get work add get meta 2 add base j
+      put w_io add get meta 0 add base j fg_eswa_diag_blend_one th lam ev
+      j = add j 1
+    end
+    base = add base chunk
+  end
+end
+
+note Internal: copy work[e_off..+n] -> w_io[w_off..+n] (6 slots).
+fn fg_eswa_diag_copy w_io edit f64 * work view f64 * meta view ulong * to void
+  base = ulong 0
+  while lt base mul get meta 5 get meta 6 bound 1000000
+    chunk = fg_eswa_chunk_end base mul get meta 5 get meta 6
+    j = ulong 0
+    while lt j chunk bound 65536
+      put w_io add get meta 0 add base j get work add get meta 2 add base j
+      j = add j 1
+    end
+    base = add base chunk
+  end
+end
+
+note Diagonal AdamW Eigen-SWA (6 slots): w_io = theta + lam * (E - theta), or pure E for 1D.
+note meta = [w_off, v_off, e_off, lam_off, rms_off, rows, cols, flags, lam_min_bits, lam_max_bits].
+fn fg_eswa_apply_diag w_io edit f64 * work edit f64 * meta view ulong * to void
+  fs = new ulong 6 0
+  rs = new ulong 4 0
+  if eq and get meta 7 FG_ESWA_FLAG_2D 0
+    fg_eswa_diag_copy w_io view work meta
+    ret
+  end
+  put fs 0 get meta 1
+  put fs 1 get meta 3
+  put fs 2 mul get meta 5 get meta 6
+  put fs 3 get meta 7
+  put fs 4 get meta 8
+  put fs 5 get meta 9
+  fg_eswa_filter_in_work work view fs
+  fg_eswa_diag_blend w_io view work meta
+  if ne and get meta 7 FG_ESWA_FLAG_RMS 0
+    put rs 0 get meta 0
+    put rs 1 get meta 4
+    put rs 2 get meta 5
+    put rs 3 get meta 6
+    fg_eswa_restore_rms_slice w_io view work view rs
+  end
+end
+
+note Internal: tmp = (E - theta) @ Q_R scaled by column lambda (6 slots).
+note meta = [w_off, qr_off, v_off, e_off, lam_off, rms_off, tmp_off, rows, cols, flags, lam_min_bits, lam_max_bits].
+fn fg_eswa_right_fwd w_io view f64 * work edit f64 * meta view ulong * to void
+  r = ulong 0
+  while lt r get meta 7 bound 1000000
+    c = ulong 0
+    while lt c get meta 8 bound 100000
+      s = 0.0f64
+      k = ulong 0
+      while lt k get meta 8 bound 100000
+        di = add mul r get meta 8 k
+        dv = sub get work add get meta 3 di get w_io add get meta 0 di
+        s = add s mul dv get work add get meta 1 add mul k get meta 8 c
+        k = add k 1
+      end
+      put work add get meta 6 add mul r get meta 8 c mul s get work add get meta 4 c
+      c = add c 1
+    end
+    r = add r 1
+  end
+end
+
+note Internal: w_io += tmp @ Q_R^T (6 slots).
+fn fg_eswa_right_bwd w_io edit f64 * work view f64 * meta view ulong * to void
+  r = ulong 0
+  while lt r get meta 7 bound 1000000
+    j = ulong 0
+    while lt j get meta 8 bound 100000
+      s = 0.0f64
+      c = ulong 0
+      while lt c get meta 8 bound 100000
+        s = add s mul get work add get meta 6 add mul r get meta 8 c get work add get meta 1 add mul j get meta 8 c
+        c = add c 1
+      end
+      put w_io add get meta 0 add mul r get meta 8 j add get w_io add get meta 0 add mul r get meta 8 j s
+      j = add j 1
+    end
+    r = add r 1
+  end
+end
+
+note One-sided right eigenbasis Eigen-SWA for [rows, cols] embed/lm_head (6 slots).
+note meta = [w_off, qr_off, v_off, e_off, lam_off, rms_off, tmp_off, rows, cols, flags, lam_min_bits, lam_max_bits].
+fn fg_eswa_apply_right w_io edit f64 * work edit f64 * meta view ulong * to void
+  fs = new ulong 6 0
+  rs = new ulong 4 0
+  put fs 0 get meta 2
+  put fs 1 get meta 4
+  put fs 2 get meta 8
+  put fs 3 get meta 9
+  put fs 4 get meta 10
+  put fs 5 get meta 11
+  fg_eswa_filter_in_work work view fs
+  fg_eswa_right_fwd view w_io work meta
+  fg_eswa_right_bwd w_io view work meta
+  if ne and get meta 9 FG_ESWA_FLAG_RMS 0
+    put rs 0 get meta 0
+    put rs 1 get meta 5
+    put rs 2 get meta 7
+    put rs 3 get meta 8
+    fg_eswa_restore_rms_slice w_io view work view rs
+  end
+end
+
+note Internal Kron stage 1: t1 = Q_L^T @ (E - theta) (6 slots).
+note meta = [w_off, ql_off, qr_off, v_off, e_off, lam_off, rms_off, tmp_off, tmp2_off, rows, cols, flags, lam_min_bits, lam_max_bits].
+fn fg_eswa_kron_s1 w_io view f64 * work edit f64 * meta view ulong * to void
+  i = ulong 0
+  while lt i get meta 9 bound 100000
+    j = ulong 0
+    while lt j get meta 10 bound 100000
+      s = 0.0f64
+      k = ulong 0
+      while lt k get meta 9 bound 100000
+        di = add mul k get meta 10 j
+        dv = sub get work add get meta 4 di get w_io add get meta 0 di
+        s = add s mul get work add get meta 1 add mul k get meta 9 i dv
+        k = add k 1
+      end
+      put work add get meta 7 add mul i get meta 10 j s
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note Internal Kron stage 2: t2 = lam * (t1 @ Q_R) (4 slots).
+fn fg_eswa_kron_s2 work edit f64 * meta view ulong * to void
+  i = ulong 0
+  while lt i get meta 9 bound 100000
+    j = ulong 0
+    while lt j get meta 10 bound 100000
+      s = 0.0f64
+      k = ulong 0
+      while lt k get meta 10 bound 100000
+        s = add s mul get work add get meta 7 add mul i get meta 10 k get work add get meta 2 add mul k get meta 10 j
+        k = add k 1
+      end
+      put work add get meta 8 add mul i get meta 10 j mul s get work add get meta 5 add mul i get meta 10 j
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note Internal Kron stage 3: t1 = Q_L @ t2 (4 slots).
+fn fg_eswa_kron_s3 work edit f64 * meta view ulong * to void
+  i = ulong 0
+  while lt i get meta 9 bound 100000
+    j = ulong 0
+    while lt j get meta 10 bound 100000
+      s = 0.0f64
+      k = ulong 0
+      while lt k get meta 9 bound 100000
+        s = add s mul get work add get meta 1 add mul i get meta 9 k get work add get meta 8 add mul k get meta 10 j
+        k = add k 1
+      end
+      put work add get meta 7 add mul i get meta 10 j s
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note Internal Kron stage 4: w_io += t1 @ Q_R^T (6 slots).
+fn fg_eswa_kron_s4 w_io edit f64 * work view f64 * meta view ulong * to void
+  i = ulong 0
+  while lt i get meta 9 bound 100000
+    j = ulong 0
+    while lt j get meta 10 bound 100000
+      s = 0.0f64
+      k = ulong 0
+      while lt k get meta 10 bound 100000
+        s = add s mul get work add get meta 7 add mul i get meta 10 k get work add get meta 2 add mul j get meta 10 k
+        k = add k 1
+      end
+      put w_io add get meta 0 add mul i get meta 10 j add get w_io add get meta 0 add mul i get meta 10 j s
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note Two-sided Kronecker eigenbasis Eigen-SWA for [rows, cols] trunk matrices (6 slots).
+note meta = [w_off, ql_off, qr_off, v_off, e_off, lam_off, rms_off, tmp_off, tmp2_off, rows, cols, flags, lam_min_bits, lam_max_bits].
+fn fg_eswa_apply_kron w_io edit f64 * work edit f64 * meta view ulong * to void
+  fs = new ulong 6 0
+  rs = new ulong 4 0
+  put fs 0 get meta 3
+  put fs 1 get meta 5
+  put fs 2 mul get meta 9 get meta 10
+  put fs 3 get meta 11
+  put fs 4 get meta 12
+  put fs 5 get meta 13
+  fg_eswa_filter_in_work work view fs
+  fg_eswa_kron_s1 view w_io work meta
+  fg_eswa_kron_s2 work meta
+  fg_eswa_kron_s3 work meta
+  fg_eswa_kron_s4 w_io view work meta
+  if ne and get meta 11 FG_ESWA_FLAG_RMS 0
+    put rs 0 get meta 0
+    put rs 1 get meta 6
+    put rs 2 get meta 9
+    put rs 3 get meta 10
+    fg_eswa_restore_rms_slice w_io view work view rs
+  end
+end
+
+fn fg_eswa_jacobi_rot_col sq edit f64 * spec view ulong * i ulong to void
+  c = bitcast f64 get spec 3
+  s = bitcast f64 get spec 4
+  qp = get sq add mul get spec 0 get spec 0 add mul i get spec 0 get spec 1
+  qq = get sq add mul get spec 0 get spec 0 add mul i get spec 0 get spec 2
+  put sq add mul get spec 0 get spec 0 add mul i get spec 0 get spec 1 sub mul c qp mul s qq
+  put sq add mul get spec 0 get spec 0 add mul i get spec 0 get spec 2 add mul s qp mul c qq
+end
+
+note Internal: apply Givens rotation (c, s) to off-diag A and Q columns (p, q) (5 slots).
+note spec = [n, p, q, c_bits, s_bits].
+fn fg_eswa_jacobi_apply sq edit f64 * spec view ulong * to void
+  i = ulong 0
+  while lt i get spec 0 bound 10000
+    if ne i get spec 1
+      if ne i get spec 2
+        ip = get sq add mul i get spec 0 get spec 1
+        iq = get sq add mul i get spec 0 get spec 2
+        put sq add mul i get spec 0 get spec 1 sub mul bitcast f64 get spec 3 ip mul bitcast f64 get spec 4 iq
+        put sq add mul get spec 1 get spec 0 i get sq add mul i get spec 0 get spec 1
+        put sq add mul i get spec 0 get spec 2 add mul bitcast f64 get spec 4 ip mul bitcast f64 get spec 3 iq
+        put sq add mul get spec 2 get spec 0 i get sq add mul i get spec 0 get spec 2
+      end
+    end
+    fg_eswa_jacobi_rot_col sq spec i
+    i = add i 1
+  end
+end
+
+note Internal: single Jacobi Givens rotation on (p, q) (5 slots).
+fn fg_eswa_jacobi_rot sq edit f64 * n ulong p ulong q ulong to void
+  sp = new ulong 5 0
+  apq = get sq add mul p n q
+  if le fg_eswa_abs apq mul 1.0e-16 add fg_eswa_abs get sq add mul p n p add fg_eswa_abs get sq add mul q n q 1.0e-30
+    ret
+  end
+  tau = div sub get sq add mul q n q get sq add mul p n p add apq apq
+  t = 0.0f64
+  if ge tau 0.0f64
+    t = div 1.0f64 add tau fsqrt add 1.0f64 mul tau tau
+  else
+    t = div -1.0f64 add fg_eswa_abs tau fsqrt add 1.0f64 mul tau tau
+  end
+  c = div 1.0f64 fsqrt add 1.0f64 mul t t
+  put sq add mul p n p sub get sq add mul p n p mul t apq
+  put sq add mul q n q add get sq add mul q n q mul t apq
+  put sq add mul p n q 0.0f64
+  put sq add mul q n p 0.0f64
+  put sp 0 n
+  put sp 1 p
+  put sp 2 q
+  put sp 3 bitcast ulong c
+  put sp 4 bitcast ulong mul t c
+  fg_eswa_jacobi_apply sq view sp
+end
+
+note Internal: check convergence of off-diagonal entries (3 slots).
+fn fg_eswa_jacobi_converged sq view f64 * n ulong to bool
+  max_off = 0.0f64
+  d_scale = 1.0f64
+  i = ulong 0
+  while lt i n bound 10000
+    dv = fg_eswa_abs get sq add mul i n i
+    if gt dv d_scale
+      d_scale = dv
+    end
+    j = add i 1
+    while lt j n bound 10000
+      ov = fg_eswa_abs get sq add mul i n j
+      if gt ov max_off
+        max_off = ov
+      end
+      j = add j 1
+    end
+    i = add i 1
+  end
+  ret le max_off mul 1.0e-15 d_scale
+end
+
+note Deterministic Pure-OM-2 cyclic Jacobi symmetric eigensolver (4 slots).
+note sym_and_q[0..n^2) = input symmetric A (overwritten with diagonal evals).
+note sym_and_q[n^2..2*n^2) = output orthonormal Q (columns are eigenvectors).
+fn fg_eswa_sym_eigh sym_and_q edit f64 * n ulong max_sweeps ulong to ulong
+  if lt len sym_and_q mul 2 mul n n
+    trap 3
+  end
+  if eq max_sweeps 0
+    max_sweeps = ulong 50
+  end
+  i = ulong 0
+  while lt i n bound 10000
+    j = ulong 0
+    while lt j n bound 10000
+      if eq i j
+        put sym_and_q add mul n n add mul i n j 1.0f64
+      else
+        put sym_and_q add mul n n add mul i n j 0.0f64
+      end
+      j = add j 1
+    end
+    i = add i 1
+  end
+  sweep = ulong 0
+  while lt sweep max_sweeps bound 10000
+    if fg_eswa_jacobi_converged view sym_and_q n
+      ret sweep
+    end
+    p = ulong 0
+    while lt p n bound 10000
+      q = add p 1
+      while lt q n bound 10000
+        fg_eswa_jacobi_rot sym_and_q n p q
+        q = add q 1
+      end
+      p = add p 1
+    end
+    sweep = add sweep 1
+  end
+  ret sweep
+end

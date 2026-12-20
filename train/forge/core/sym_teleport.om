@@ -1,0 +1,561 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/core/sym_teleport.om: Pure Seeded OM-2 MLP Symmetry Teleportation.
+note Supports degree-1 linear (SwiGLU W_up/W_proj, plain ReLU) and degree-2 quadratic
+note (ReLU^2 with optional bias b_fc), in both ROW_COL and COL_ROW weight layouts.
+note All functions use <= 6 param slots, <= 16 registers, and chunked/nested loops.
+note Composes cleanly as a standalone library unit (local Cody-Waite exp/log).
+
+const FG_TP_HDR ulong 8
+const FG_TP_ALPHA ulong 0
+const FG_TP_CLAMP_MIN ulong 1
+const FG_TP_CLAMP_MAX ulong 2
+const FG_TP_EMA_ALPHA ulong 3
+const FG_TP_W_EPS ulong 4
+const FG_TP_G_EPS ulong 5
+const FG_TP_DEGREE ulong 6
+const FG_TP_LAYOUT ulong 7
+
+const FG_TP_DEG_LINEAR ulong 1
+const FG_TP_DEG_QUAD ulong 2
+
+const FG_TP_LAYOUT_ROW_COL ulong 0
+const FG_TP_LAYOUT_COL_ROW ulong 1
+
+const FG_TP_OPT_ADAMW ulong 1
+const FG_TP_OPT_MUON ulong 2
+const FG_TP_OPT_LION ulong 3
+const FG_TP_OPT_SF_ADAMW ulong 4
+
+const FG_TP_EXP_CONTRA ulong 0
+const FG_TP_EXP_COV ulong 1
+const FG_TP_EXP_COV2 ulong 2
+
+const FG_TP_SIDE_BOTH ulong 0
+const FG_TP_SIDE_IN ulong 1
+const FG_TP_SIDE_OUT ulong 2
+
+const FG_TP_GRAM_NEG1 ulong 0
+const FG_TP_GRAM_POSD ulong 1
+const FG_TP_GRAM_POS1 ulong 2
+const FG_TP_GRAM_NEGD ulong 3
+
+fn fg_tp_clamp x f64 lo f64 hi f64 to f64
+  if lt x lo
+    ret lo
+  end
+  if gt x hi
+    ret hi
+  end
+  ret x
+end
+
+fn fg_tp_exp x f64 to f64
+  if ne x x
+    ret x
+  end
+  if gt x 709.782712893384
+    ret bitcast f64 ulong 9218868437227405312
+  end
+  if lt x -745.1332191019412
+    ret 0.0f64
+  end
+  kf = mul x 1.4426950408889634
+  if ge kf 0.0f64
+    kf = add kf 0.5f64
+  else
+    kf = sub kf 0.5f64
+  end
+  k = long kf
+  r = sub sub x mul f64 k 0.6931471803691238 mul f64 k 1.9082149292705877e-10
+  p = add mul r 1.6059043836821613e-10 2.08767569878681e-9
+  p = add mul p r 2.505210838544172e-8
+  p = add mul p r 2.755731922398589e-7
+  p = add mul p r 2.7557319223985893e-6
+  p = add mul p r 0.0000248015873015873
+  p = add mul p r 0.0001984126984126984
+  p = add mul p r 0.001388888888888889
+  p = add mul p r 0.008333333333333333
+  p = add mul p r 0.041666666666666664
+  p = add mul p r 0.16666666666666666
+  p = add mul p r 0.5f64
+  p = add mul p r 1.0f64
+  p = add mul p r 1.0f64
+  k1 = div k 2
+  ret mul mul p bitcast f64 shl ulong add k1 1023 52 bitcast f64 shl ulong add sub k k1 1023 52
+end
+
+fn fg_tp_log x f64 to f64
+  if ne x x
+    ret x
+  end
+  if lt x 0.0f64
+    ret bitcast f64 ulong 9221120237041090560
+  end
+  if eq x 0.0f64
+    ret bitcast f64 ulong 18442240474082181120
+  end
+  b = bitcast ulong x
+  e = long 0
+  if lt b 4503599627370496
+    b = bitcast ulong mul x 18014398509481984.0f64
+    e = long -54
+  end
+  e = add e sub long shr b 52 1023
+  m = bitcast f64 or and b 4503599627370495 4607182418800017408
+  if gt m 1.4142135623730951
+    m = mul m 0.5f64
+    e = add e 1
+  end
+  s = div sub m 1.0f64 add m 1.0f64
+  z = mul s s
+  q = add mul z 0.043478260869565216 0.047619047619047616
+  q = add mul q z 0.05263157894736842
+  q = add mul q z 0.058823529411764705
+  q = add mul q z 0.06666666666666667
+  q = add mul q z 0.07692307692307693
+  q = add mul q z 0.09090909090909091
+  q = add mul q z 0.1111111111111111
+  q = add mul q z 0.14285714285714285
+  q = add mul q z 0.2f64
+  q = add mul q z 0.3333333333333333
+  q = add mul q z 1.0f64
+  ret add mul f64 e 0.6931471803691238 add mul add s s q mul f64 e 1.9082149292705877e-10
+end
+
+fn fg_tp_pow_in c f64 exp_code ulong to f64
+  if eq exp_code FG_TP_EXP_CONTRA
+    ret c
+  end
+  if eq exp_code FG_TP_EXP_COV
+    ret div 1.0f64 c
+  end
+  inv_c = div 1.0f64 c
+  ret mul inv_c inv_c
+end
+
+fn fg_tp_pow_out c f64 deg ulong exp_code ulong to f64
+  cd = c
+  if eq deg FG_TP_DEG_QUAD
+    cd = mul c c
+  end
+  if eq exp_code FG_TP_EXP_CONTRA
+    ret div 1.0f64 cd
+  end
+  if eq exp_code FG_TP_EXP_COV
+    ret cd
+  end
+  ret mul cd cd
+end
+
+fn fg_tp_gram_pow c f64 deg ulong pcode ulong to f64
+  if eq pcode FG_TP_GRAM_NEG1
+    ret div 1.0f64 c
+  end
+  if eq pcode FG_TP_GRAM_POSD
+    if eq deg FG_TP_DEG_QUAD
+      ret mul c c
+    end
+    ret c
+  end
+  if eq pcode FG_TP_GRAM_NEGD
+    ic = div 1.0f64 c
+    if eq deg FG_TP_DEG_QUAD
+      ret mul ic ic
+    end
+    ret ic
+  end
+  ret c
+end
+
+note Initialize tp_st (5 slots): header [0..7] + [g_in_ema_sq(F), g_out_ema_sq(F), c_scales(F)].
+fn fg_tp_init tp_st edit f64 * d_ff ulong deg ulong lay ulong to void
+  if lt len tp_st add FG_TP_HDR mul 3 d_ff
+    trap 3
+  end
+  if ne deg FG_TP_DEG_LINEAR
+    if ne deg FG_TP_DEG_QUAD
+      trap 3
+    end
+  end
+  if ne lay FG_TP_LAYOUT_ROW_COL
+    if ne lay FG_TP_LAYOUT_COL_ROW
+      trap 3
+    end
+  end
+  put tp_st FG_TP_ALPHA 0.25f64
+  put tp_st FG_TP_CLAMP_MIN 0.5f64
+  put tp_st FG_TP_CLAMP_MAX 2.0f64
+  put tp_st FG_TP_EMA_ALPHA 0.05f64
+  put tp_st FG_TP_W_EPS f64 1.0e-8
+  put tp_st FG_TP_G_EPS f64 1.0e-12
+  put tp_st FG_TP_DEGREE f64 deg
+  put tp_st FG_TP_LAYOUT f64 lay
+  k = ulong 0
+  while lt k d_ff bound 1000000
+    put tp_st add FG_TP_HDR k 0.0f64
+    put tp_st add add FG_TP_HDR d_ff k 0.0f64
+    put tp_st add add FG_TP_HDR mul 2 d_ff k 1.0f64
+    k = add k 1
+  end
+end
+
+note Internal: squared norm of neuron k in W_in (6 slots): spec = [off, d_model, d_ff, layout, k].
+fn fg_tp_sq_in buf view f64 * spec view ulong * to f64
+  ss = 0.0f64
+  j = ulong 0
+  while lt j get spec 1 bound 1000000
+    idx = ulong 0
+    if eq get spec 3 FG_TP_LAYOUT_ROW_COL
+      idx = add get spec 0 add mul get spec 4 get spec 1 j
+    else
+      idx = add get spec 0 add mul j get spec 2 get spec 4
+    end
+    v = get buf idx
+    ss = add ss mul v v
+    j = add j 1
+  end
+  ret ss
+end
+
+note Internal: squared norm of neuron k in W_out (6 slots): spec = [off, d_model, d_ff, layout, k].
+fn fg_tp_sq_out buf view f64 * spec view ulong * to f64
+  ss = 0.0f64
+  i = ulong 0
+  while lt i get spec 1 bound 1000000
+    idx = ulong 0
+    if eq get spec 3 FG_TP_LAYOUT_ROW_COL
+      idx = add get spec 0 add mul i get spec 2 get spec 4
+    else
+      idx = add get spec 0 add mul get spec 4 get spec 1 i
+    end
+    v = get buf idx
+    ss = add ss mul v v
+    i = add i 1
+  end
+  ret ss
+end
+
+fn fg_tp_ema_upd tp_st edit f64 * idx ulong val f64 init_flag ulong to void
+  if ne init_flag 0
+    put tp_st idx val
+    ret
+  end
+  ea = get tp_st FG_TP_EMA_ALPHA
+  old = get tp_st idx
+  put tp_st idx add mul sub 1.0f64 ea old mul ea val
+end
+
+note Update per-neuron gradient squared-norm EMAs (6 slots).
+note meta = [g_in_off, g_out_off, d_model, d_ff, init_flag].
+fn fg_tp_update_grad_ema g view f64 * tp_st edit f64 * meta view ulong * to void
+  sp = new ulong 5 0
+  if lt len tp_st add FG_TP_HDR mul 3 get meta 3
+    trap 3
+  end
+  put sp 1 get meta 2
+  put sp 2 get meta 3
+  put sp 3 ulong get tp_st FG_TP_LAYOUT
+  k = ulong 0
+  while lt k get meta 3 bound 1000000
+    put sp 4 k
+    put sp 0 get meta 0
+    s_in = fg_tp_sq_in g view sp
+    fg_tp_ema_upd tp_st add FG_TP_HDR k s_in get meta 4
+    put sp 0 get meta 1
+    s_out = fg_tp_sq_out g view sp
+    fg_tp_ema_upd tp_st add add FG_TP_HDR get meta 3 k s_out get meta 4
+    k = add k 1
+  end
+end
+
+note Internal: compute raw log-scale u_k for neuron k, or -inf if dead (6 slots).
+fn fg_tp_neuron_u w view f64 * tp_st view f64 * sp edit ulong * to f64
+  ak = fsqrt fg_tp_sq_in w view sp
+  if lt ak get tp_st FG_TP_W_EPS
+    ret bitcast f64 ulong 18442240474082181120
+  end
+  put sp 0 get sp 5
+  bk = fsqrt fg_tp_sq_out w view sp
+  if lt bk get tp_st FG_TP_W_EPS
+    ret bitcast f64 ulong 18442240474082181120
+  end
+  gi = fsqrt get tp_st add FG_TP_HDR get sp 4
+  if lt gi get tp_st FG_TP_G_EPS
+    ret bitcast f64 ulong 18442240474082181120
+  end
+  go = fsqrt get tp_st add add FG_TP_HDR get sp 2 get sp 4
+  if lt go get tp_st FG_TP_G_EPS
+    ret bitcast f64 ulong 18442240474082181120
+  end
+  exp_d = 0.25f64
+  if eq ulong get tp_st FG_TP_DEGREE FG_TP_DEG_QUAD
+    exp_d = div 1.0f64 6.0f64
+  end
+  ret mul exp_d fg_tp_log div div gi ak div go bk
+end
+
+note Compute damped geometric-mean-1 neuron scales c_k (6 slots).
+note meta = [w_in_off, w_out_off, d_model, d_ff].
+fn fg_tp_compute_scales w view f64 * tp_st edit f64 * meta view ulong * to void
+  sp = new ulong 6 0
+  if lt len tp_st add FG_TP_HDR mul 3 get meta 3
+    trap 3
+  end
+  put sp 1 get meta 2
+  put sp 2 get meta 3
+  put sp 3 ulong get tp_st FG_TP_LAYOUT
+  put sp 5 get meta 1
+  u_sum = 0.0f64
+  n_act = ulong 0
+  k = ulong 0
+  while lt k get meta 3 bound 1000000
+    put sp 0 get meta 0
+    put sp 4 k
+    uk = fg_tp_neuron_u w view tp_st sp
+    put tp_st add add FG_TP_HDR mul 2 get meta 3 k uk
+    if ne uk bitcast f64 ulong 18442240474082181120
+      u_sum = add u_sum uk
+      n_act = add n_act 1
+    end
+    k = add k 1
+  end
+  if gt n_act 0
+    u_sum = div u_sum f64 n_act
+  end
+  k = ulong 0
+  while lt k get meta 3 bound 1000000
+    uk = get tp_st add add FG_TP_HDR mul 2 get meta 3 k
+    if eq uk bitcast f64 ulong 18442240474082181120
+      put tp_st add add FG_TP_HDR mul 2 get meta 3 k 1.0f64
+    else
+      v = fg_tp_exp mul get tp_st FG_TP_ALPHA sub uk u_sum
+      v = fg_tp_clamp v get tp_st FG_TP_CLAMP_MIN get tp_st FG_TP_CLAMP_MAX
+      put tp_st add add FG_TP_HDR mul 2 get meta 3 k v
+    end
+    k = add k 1
+  end
+end
+
+note Internal: scale W_in / optional b_in for one exponent code (6 slots).
+note spec = [w_in_off, b_in_off, d_model, d_ff, has_bias, exp_code].
+fn fg_tp_scale_in buf edit f64 * tp_st view f64 * spec view ulong * to void
+  k = ulong 0
+  while lt k get spec 3 bound 1000000
+    s = fg_tp_pow_in get tp_st add add FG_TP_HDR mul 2 get spec 3 k get spec 5
+    j = ulong 0
+    while lt j get spec 2 bound 1000000
+      idx = ulong 0
+      if eq ulong get tp_st FG_TP_LAYOUT FG_TP_LAYOUT_ROW_COL
+        idx = add get spec 0 add mul k get spec 2 j
+      else
+        idx = add get spec 0 add mul j get spec 3 k
+      end
+      put buf idx mul get buf idx s
+      j = add j 1
+    end
+    if ne get spec 4 0
+      put buf add get spec 1 k mul get buf add get spec 1 k s
+    end
+    k = add k 1
+  end
+end
+
+note Internal: scale W_out for one exponent code (6 slots).
+note spec = [w_out_off, d_model, d_ff, exp_code].
+fn fg_tp_scale_out buf edit f64 * tp_st view f64 * spec view ulong * to void
+  k = ulong 0
+  while lt k get spec 2 bound 1000000
+    ck = get tp_st add add FG_TP_HDR mul 2 get spec 2 k
+    s = fg_tp_pow_out ck ulong get tp_st FG_TP_DEGREE get spec 3
+    i = ulong 0
+    while lt i get spec 1 bound 1000000
+      idx = ulong 0
+      if eq ulong get tp_st FG_TP_LAYOUT FG_TP_LAYOUT_ROW_COL
+        idx = add get spec 0 add mul i get spec 2 k
+      else
+        idx = add get spec 0 add mul k get spec 1 i
+      end
+      put buf idx mul get buf idx s
+      i = add i 1
+    end
+    k = add k 1
+  end
+end
+
+note Internal: apply in/out/bias scaling with chosen exp_code and side (6 slots).
+note spec = [base_off, w_in_off, w_out_off, b_in_off, d_model, d_ff, has_bias, exp_code, side].
+fn fg_tp_scale_pair buf edit f64 * tp_st view f64 * spec view ulong * to void
+  si = new ulong 6 0
+  so = new ulong 4 0
+  if ne get spec 8 FG_TP_SIDE_OUT
+    put si 0 add get spec 0 get spec 1
+    put si 1 add get spec 0 get spec 3
+    put si 2 get spec 4
+    put si 3 get spec 5
+    put si 4 get spec 6
+    put si 5 get spec 7
+    fg_tp_scale_in buf tp_st view si
+  end
+  if ne get spec 8 FG_TP_SIDE_IN
+    put so 0 add get spec 0 get spec 2
+    put so 1 get spec 4
+    put so 2 get spec 5
+    put so 3 get spec 7
+    fg_tp_scale_out buf tp_st view so
+  end
+end
+
+note Apply contravariant teleportation to weights (6 slots). NEVER touches W_gate.
+note meta = [w_in_off, w_out_off, b_in_off, d_model, d_ff, has_bias].
+fn fg_tp_apply_weights w edit f64 * tp_st view f64 * meta view ulong * to void
+  sp = new ulong 9 0
+  put sp 0 0
+  put sp 1 get meta 0
+  put sp 2 get meta 1
+  put sp 3 get meta 2
+  put sp 4 get meta 3
+  put sp 5 get meta 4
+  put sp 6 get meta 5
+  put sp 7 FG_TP_EXP_CONTRA
+  put sp 8 FG_TP_SIDE_BOTH
+  fg_tp_scale_pair w tp_st view sp
+end
+
+note Contravariant transport for E_120, anchor_ema, or EMANesterov buffers (6 slots).
+note meta = [w_in_off, w_out_off, b_in_off, d_model, d_ff, has_bias].
+fn fg_tp_transport_weight_buf buf edit f64 * tp_st view f64 * meta view ulong * to void
+  fg_tp_apply_weights buf tp_st meta
+end
+
+note Transport gradients covariantly (6 slots).
+note meta = [g_in_off, g_out_off, gb_in_off, d_model, d_ff, has_bias].
+fn fg_tp_transport_grads g edit f64 * tp_st view f64 * meta view ulong * to void
+  sp = new ulong 9 0
+  put sp 0 0
+  put sp 1 get meta 0
+  put sp 2 get meta 1
+  put sp 3 get meta 2
+  put sp 4 get meta 3
+  put sp 5 get meta 4
+  put sp 6 get meta 5
+  put sp 7 FG_TP_EXP_COV
+  put sp 8 FG_TP_SIDE_BOTH
+  fg_tp_scale_pair g tp_st view sp
+end
+
+note Covariant transport of AdamW optimizer state (6 slots).
+note meta = [p_total_n, w_in_off, w_out_off, b_in_off, d_model, d_ff, has_bias].
+fn fg_tp_transport_adamw opt_st edit f64 * tp_st view f64 * meta view ulong * to void
+  sp = new ulong 9 0
+  put sp 0 FG_TP_HDR
+  put sp 1 get meta 1
+  put sp 2 get meta 2
+  put sp 3 get meta 3
+  put sp 4 get meta 4
+  put sp 5 get meta 5
+  put sp 6 get meta 6
+  put sp 7 FG_TP_EXP_COV
+  put sp 8 FG_TP_SIDE_BOTH
+  if ge len meta 9
+    put sp 8 get meta 8
+  end
+  fg_tp_scale_pair opt_st tp_st view sp
+  put sp 0 add FG_TP_HDR get meta 0
+  put sp 7 FG_TP_EXP_COV2
+  fg_tp_scale_pair opt_st tp_st view sp
+end
+
+note Covariant/contravariant transport for Lion, Muon, SF-AdamW, or AdamW (6 slots).
+note meta = [p_total_n, w_in_off, w_out_off, b_in_off, d_model, d_ff, has_bias, opt_kind, optional_side].
+fn fg_tp_transport_opt_mom opt_st edit f64 * tp_st view f64 * meta view ulong * to void
+  sp = new ulong 9 0
+  if eq get meta 7 FG_TP_OPT_ADAMW
+    fg_tp_transport_adamw opt_st tp_st meta
+    ret
+  end
+  put sp 0 FG_TP_HDR
+  put sp 1 get meta 1
+  put sp 2 get meta 2
+  put sp 3 get meta 3
+  put sp 4 get meta 4
+  put sp 5 get meta 5
+  put sp 6 get meta 6
+  put sp 8 FG_TP_SIDE_BOTH
+  if ge len meta 9
+    put sp 8 get meta 8
+  end
+  if eq get meta 7 FG_TP_OPT_SF_ADAMW
+    put sp 7 FG_TP_EXP_CONTRA
+    fg_tp_scale_pair opt_st tp_st view sp
+    put sp 0 add FG_TP_HDR get meta 0
+    fg_tp_scale_pair opt_st tp_st view sp
+    put sp 0 add FG_TP_HDR mul 2 get meta 0
+    put sp 7 FG_TP_EXP_COV2
+    fg_tp_scale_pair opt_st tp_st view sp
+    ret
+  end
+  put sp 7 FG_TP_EXP_COV
+  fg_tp_scale_pair opt_st tp_st view sp
+end
+
+note Symmetric congruence transport D^p @ S @ D^p for Kronecker/SOAP Gram matrices (6 slots).
+note meta = [gram_off, d_ff, power_code].
+fn fg_tp_transport_gram gram edit f64 * tp_st view f64 * meta view ulong * to void
+  i = ulong 0
+  while lt i get meta 1 bound 100000
+    ci = get tp_st add add FG_TP_HDR mul 2 get meta 1 i
+    si = fg_tp_gram_pow ci ulong get tp_st FG_TP_DEGREE get meta 2
+    j = ulong 0
+    while lt j get meta 1 bound 100000
+      cj = get tp_st add add FG_TP_HDR mul 2 get meta 1 j
+      sj = fg_tp_gram_pow cj ulong get tp_st FG_TP_DEGREE get meta 2
+      idx = add get meta 0 add mul i get meta 1 j
+      put gram idx mul get gram idx mul si sj
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note Convenience helper for model_dense.om SwiGLU layers (5 slots).
+note Populates meta[0..8] for wo[10] (W_up) and wo[9] (W_proj), strictly skipping wo[8] (W_gate).
+note meta = [w_up_off, w_proj_off, b_off(0), d_model, d_ff, has_bias(0), g_up_off, g_proj_off, p_total_n].
+fn fg_tp_dense_fill_meta cfg view ulong * layer_idx ulong meta edit ulong * to void
+  wo = new ulong 11 0
+  fg_md_fill_wo cfg layer_idx wo
+  dw_off = fg_dense_dw_off cfg
+  put meta 0 get wo 10
+  put meta 1 get wo 9
+  put meta 2 0
+  put meta 3 get cfg FG_MD_D_MODEL
+  put meta 4 get cfg FG_MD_D_FF
+  put meta 5 0
+  put meta 6 add dw_off get wo 10
+  put meta 7 add dw_off get wo 9
+  put meta 8 fg_dense_param_count cfg
+end
+
+note Update grad EMA for a model_dense.om SwiGLU layer from buf (6 slots). Never touches wo[8].
+fn fg_tp_dense_layer_grad_ema buf view f64 * tp_st edit f64 * meta view ulong * to void
+  gm = new ulong 5 0
+  put gm 0 get meta 6
+  put gm 1 get meta 7
+  put gm 2 get meta 3
+  put gm 3 get meta 4
+  put gm 4 0
+  if ge len meta 10
+    put gm 4 get meta 9
+  end
+  fg_tp_update_grad_ema buf tp_st view gm
+end
+
+note Compute scales and apply teleportation to a model_dense.om SwiGLU layer (6 slots). Never touches wo[8].
+fn fg_tp_dense_layer_step_weights w edit f64 * tp_st edit f64 * meta view ulong * to void
+  cm = new ulong 4 0
+  put cm 0 get meta 0
+  put cm 1 get meta 1
+  put cm 2 get meta 3
+  put cm 3 get meta 4
+  fg_tp_compute_scales view w tp_st view cm
+  fg_tp_apply_weights w view tp_st meta
+end
