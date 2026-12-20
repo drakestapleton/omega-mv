@@ -23,7 +23,7 @@ Total canonical strand size = `64 + n_sections * 16 + payload_bytes`.
 
 | Offset | Size | Type | Field | Description |
 |---|---|---|---|---|
-| `0` | `4` | `u32` | `sec_type` | `1=SEC_OMG_AST`, `2=SEC_TILE_IR`, `3=SEC_TENSOR_BLOB`, `4=SEC_PROOF_SEAL`, `5=SEC_FORGE_META` |
+| `0` | `4` | `u32` | `sec_type` | `1=SEC_OMG_AST`, `2=SEC_TILE_IR`, `3=SEC_TENSOR_BLOB`, `4=SEC_PROOF_SEAL`, `5=SEC_FORGE_META`, `6=SEC_OM2_SOURCE` |
 | `4` | `4` | `u32` | `codec` | `0=RAW`, `1=NVFP4`, `2=PTQ1_0`, `3=W4`, `4=FP32`, `5=BF16`, `6=SP2`, `7=FP8_E4M3`, `8=FP8_E5M2`, `9=OLLMCK03` |
 | `8` | `4` | `u32` | `offset` | Byte offset relative to payload base (`64 + n_sections * 16`) |
 | `12` | `4` | `u32` | `length` | Byte length of section payload |
@@ -48,6 +48,17 @@ Each `SEC_TENSOR_BLOB` section begins with a 16-byte descriptor followed immedia
 - `40..48`: `req_mma (u64)`
 - `48..56`: `req_cryst (u64)`
 - Followed by `n_nodes * 9` `u64` words (`prim, stage, m, n, k, regs, smem, flags, dep`).
+
+### 1.5 Native program source
+
+The `omgc --native` profile uses `kind=1` (PROGRAM) and a single
+`SEC_OM2_SOURCE` section (type 6, codec 0, offset 0, length equal to
+`payload_bytes`). The payload contains the original OM-2 source bytes,
+including any host target directive. It has no extra framing or terminator.
+`SEC_OMG_AST` remains reserved for the existing AST representation.
+The native reader checks the envelope, kind, exact section layout and
+source header before compilation. See [omgc](../../gpu/tile/OMGC.md)
+for accepted host targets and examples.
 
 ## 2. Fail-Closed Verification (`omgsVerify`)
 
