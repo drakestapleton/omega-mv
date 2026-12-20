@@ -16,6 +16,10 @@ ARCH="$(uname -m)"
 
 echo "[gate_gb10_host] 1/3: inspector + 672B OMSC01 capsule + tamper rc=61"
 sh train/forge/build_gb10_runner.sh "$TMP/forge_gb10_train" "$TMP/forge_gb10_train.omsc01"
+# The unit table's external entry uses the pinned Helix assembly, not a vendored copy.
+grep -Fxq '# external forge_gb10_runner train/forge/gb10_runner.om train/forge/build_gb10_runner.sh' train/units.tsv
+sh train/forge/build_gb10_runner.sh "$TMP/rebuilt" "$TMP/rebuilt.omsc01"
+cmp "$TMP/forge_gb10_train" "$TMP/rebuilt"
 if [ -x "$INSPECTOR" ]; then
   cp "$TMP/forge_gb10_train.omsc01" "$TMP/bad.omsc01"
   dd if="$TMP/bad.omsc01" of="$TMP/b16.bin" bs=1 skip=16 count=1 2>/dev/null
@@ -38,6 +42,29 @@ if [ "$OS" = "Linux" ] && [ "$ARCH" = "aarch64" ]; then
     *"FORGE_GB10_SELFTEST PASS checks="*) ;;
     *) echo "FAIL: unexpected selftest output: $OUT" >&2; exit 1 ;;
   esac
+  mkdir "$TMP/run"
+  "$TMP/forge_gb10_train" forge-eventtest "$TMP/run" > "$TMP/run/sums"
+  (
+    cd "$TMP/run"
+    [ "$(wc -l < events.jsonl)" -eq 4097 ]
+    [ "$(wc -l < wandb_history.jsonl)" -eq 4097 ]
+    grep -Fq '"omev02_roots":6' wandb_summary.json
+    grep -Fq '"tok_per_s":2047' wandb_summary.json
+    # Check the entire contiguous sequence, including page boundaries.
+    sed -n 's/^{"seq":\([0-9]*\),.*/\1/p' events.jsonl > actual
+    seq 0 4096 > expected
+    cmp expected actual
+    sha256sum -c sums
+    [ "$(wc -c < trace.omtr01)" -gt 65536 ]
+    printf '\377' | dd of=trace.omtr01 bs=1 seek=65536 conv=notrunc 2>/dev/null
+    if sha256sum -c sums >/dev/null 2>&1; then exit 1; fi
+  )
+  if "$TMP/forge_gb10_train" forge-eventtest "$TMP/missing" > "$TMP/io.log"; then
+    exit 1
+  else
+    [ "$?" = 70 ]
+  fi
+  echo '  events=4097 sequence=PASS full_sha256=PASS tail_mutation=REJECTED io_error=REJECTED'
   # Create a 40 MiB zero-filled valid u16 token stream (> 32 MiB ODCAP) and verify tail + random pread
   truncate -s 41943040 "$TMP/big40m.tok"
   SOUT="$("$TMP/forge_gb10_train" forge-streamtest "$TMP/big40m.tok")"

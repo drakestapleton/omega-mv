@@ -19,6 +19,9 @@ Everything moved under `train/` is pure seeded Omega (`.om`) built by `omega-mv`
 | `train/forge/` | native `omega-mv` ([`train/forge/README.md`](forge/README.md), M1-M6 + GB10/H100 receipts) | native | 52 | native | 0 |
 
 Total in `train/`: **272 `.om` files** on disk (195 imported across 168 history-preserving commits, plus 15 Omega LLM docs (130 commits), additional native `train/omega-llm/` (69 `.om` total) and `train/blas/` (2 `.om` total) files, `train/forge/` (52 `.om`), and `train/units-gate.om`; 1730 non-`.om` first-party files from the imported repos stayed upstream and are listed in [`train/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
+| `train/forge/` | native `omega-mv` ([`train/forge/README.md`](forge/README.md), M1-M6 + GB10/H100 receipts) | native | 39 | native | 0 |
+
+Total in `train/`: **259 `.om` files** on disk (195 imported across 168 history-preserving commits, plus 15 Omega LLM docs (130 commits), additional native `train/omega-llm/` (69 `.om` total) and `train/blas/` (2 `.om` total) files, `train/forge/` (39 `.om`), and `train/units-gate.om`; 1730 non-`.om` first-party files from the imported repos stayed upstream and are listed in [`train/NOT-YET-OMEGA.tsv`](NOT-YET-OMEGA.tsv)).
 
 ## One compiler
 
