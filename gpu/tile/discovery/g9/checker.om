@@ -1,0 +1,258 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note G9 independent response admission and reduction. Keep the accepted
+note scores in the checker. No partial vote, ranking or stream is exposed.
+global gc_arrival ulong 6543
+global gc_choices ulong 8
+global gc_ready ulong 1
+global gc_ranked ulong 1
+global gc_num uchar 20
+global gc_line uchar 256
+global gc_len ulong 1
+text gc_timing "--measure"
+text gc_series "--time-series"
+text gc_stdout "--stdio"
+global gc_ns ulong 3
+
+fn gc_field v ulong to void
+  pos = get gc_len 0
+  if ne pos 0
+    put gc_line pos 9
+    pos = add pos 1
+  end
+  n = ulong 0
+  while or eq n 0 ne v 0 bound 20
+    put gc_num n uchar add 48 rem v 10
+    v = div v 10
+    n = add n 1
+  end
+  for i ulong n bound 20
+    put gc_line add pos i get gc_num sub sub n 1 i
+  end
+  put gc_len 0 add pos n
+end
+
+fn gc_finish fd int to void
+  n = get gc_len 0
+  put gc_line n 10
+  send_all fd gc_line add n 1
+  put gc_len 0 0
+end
+
+fn gc_word pos ulong to ulong inline
+  lo = or ulong get bg_results pos shl ulong get bg_results add pos 1 8
+  hi = or ulong get bg_results add pos 2 shl ulong get bg_results add pos 3 8
+  ret or lo shl hi 16
+end
+
+fn gc_read last bool to void
+  pos = ulong 0
+  while lt pos BO_RESULT_BYTES bound 3350016
+    got = read 0 bg_results pos sub BO_RESULT_BYTES pos
+    bo_need gt got 0
+    pos = add pos ulong got
+  end
+  if last
+    bo_need eq read 0 g9_arg 0 1 0
+  end
+end
+
+fn gc_page seq ulong pos ulong token ulong to void
+  bo_need lt pos BO_PAGES
+  bo_need eq get gc_arrival pos seq
+  first = mul seq 64
+  offset = mul pos 512
+  note OR of differences cannot cancel, including equal errors in two rows.
+  err = ulong 0
+  for j ulong 64
+    id = add first j
+    row = add offset mul j 8
+    score = gc_word row
+    tag = gc_word add row 4
+    err = or err or xor tag or token ulong get bo_tags id xor score ulong get bm_scores id
+  end
+  bo_need eq err 0
+end
+
+fn gc_begin to void
+  put gc_ready 0 0
+  put gc_ranked 0 0
+  put fr_out_len 0 0
+  ft_reorder_init BO_PAGES
+end
+
+fn gc_arrive p ulong to void
+  bo_need lt p BO_PAGES
+  bo_need eq ft_reorder_insert get gc_arrival p p FT_OK
+end
+
+fn gc_close epoch ulong to void
+  bo_need eq ft_reorder_drain BO_PAGES
+  bo_need eq get ft_reorder_expect 0 BO_PAGES
+  bo_need eq get fr_out_len 0 mul BO_PAGES 8
+  bo_need eq ft_reorder_insert 0 0 FT_ERR_DUP_COMMIT
+  for seq ulong BO_PAGES
+    pos = ulong 0
+    for i ulong 8
+      pos = or pos shl ulong get fr_out add mul seq 8 i mul i 8
+    end
+    gc_page seq pos shl epoch 22
+  end
+  put gc_ready 0 1
+end
+
+fn gc_verify epoch ulong to void
+  gc_begin
+  for p ulong BO_PAGES
+    gc_arrive p
+  end
+  gc_close epoch
+end
+
+note Lexicographic ranking uses separate fields. Empty candidates count.
+note For ties favor the smaller numeric code after work and length.
+fn gc_rank h ulong to void
+  bo_need eq get gc_ready 0 1
+  bo_need lt h 4
+  bo_need eq and get gc_ranked 0 shl ulong 1 h 0
+  start = get bo_offsets h
+  n = sub get bo_offsets add h 1 start
+  regular = start
+  guarded = start
+  high = ulong 0
+  safe = ulong 0
+  for j ulong n bound 396076
+    id = add start j
+    packed = ulong get bm_scores id
+    note Both keys prefer less work and fewer wrong outcomes. The
+    note guarded order already matches the bit positions in the score.
+    keys = xor packed 0x1f07fff
+    shorter = sub 5 ulong get bo_depth id
+    direct = or shl and packed 0xf8000 5 or shr and keys 0x1f00000 5 and keys 32767
+    a = or shl direct 3 shorter
+    b = or shl keys 3 shorter
+    if ge a high
+      if or gt a high lt get bo_code id get bo_code regular
+        high = a
+        regular = id
+      end
+    end
+    if ge b safe
+      if or gt b safe lt get bo_code id get bo_code guarded
+        safe = b
+        guarded = id
+      end
+    end
+  end
+  put gc_choices mul h 2 regular
+  put gc_choices add mul h 2 1 guarded
+  put gc_ranked 0 or get gc_ranked 0 shl ulong 1 h
+end
+
+fn gc_commit output int to void
+  bo_need eq get gc_ready 0 1
+  bo_need eq get gc_ranked 0 15
+  put gc_ready 0 0
+  for i ulong BO_TOTAL
+    bg_return mul i 8 ulong get bm_scores i
+    bg_return add mul i 8 4 ulong get bo_tags i
+  end
+  send_all output bg_results BO_RESULT_BYTES
+  for i ulong 8
+    h = div i 2
+    id = get gc_choices i
+    s = ulong get bm_scores id
+    gc_field h
+    gc_field rem i 2
+    gc_field get bo_size h
+    gc_field shr s 25
+    gc_field and shr s 15 31
+    gc_field and shr s 20 31
+    gc_field and s 32767
+    gc_field ulong get bo_depth id
+    gc_field get bo_code id
+    gc_finish 1
+  end
+end
+
+fn gc_batch epoch ulong iteration ulong measure bool to void
+  put gc_ready 0 0
+  begin = monons
+  gq_compute
+  checked = monons
+  gc_verify epoch
+  ordered = monons
+  for h ulong 4
+    gc_rank h
+  end
+  stop = monons
+  put gc_ns 0 ulong sub checked begin
+  put gc_ns 1 ulong sub ordered checked
+  put gc_ns 2 ulong sub stop ordered
+  if measure
+    gc_field iteration
+    gc_field ulong sub checked begin
+    gc_field ulong sub ordered checked
+    gc_field ulong sub stop ordered
+    gc_field get bm_stats 0
+    gc_finish 2
+  end
+end
+
+fn main to int
+  if g9_identity
+    ret 0
+  end
+  start = monons
+  n = g9_plan gc_series
+  series = g9_flag 1 gc_series
+  output = int 3
+  measure = false
+  if and eq argcnt 4 not or series g9_flag 1 g9_series
+    if g9_flag 3 gc_stdout
+      output = 1
+    else
+      bo_need g9_flag 3 gc_timing
+      measure = true
+    end
+  end
+  g9_init
+  gq_validate
+  bo_topology
+  for i ulong n bound 1024
+    put gc_ready 0 0
+    schedule = ulong get g9_orders i
+    epoch = ulong get g9_epochs i
+    for p ulong BO_PAGES
+      put gc_arrival p bg_index p schedule
+    end
+    prepared = monons
+    gc_read eq add i 1 n
+    loaded = monons
+    if measure
+      for j ulong 21
+        gc_batch epoch j true
+      end
+    else
+      gc_batch epoch 0 false
+    end
+    reduced = monons
+    gc_commit output
+    written = monons
+    if series
+      gc_field i
+      gc_field schedule
+      gc_field epoch
+      gc_field ulong sub prepared start
+      gc_field ulong sub loaded prepared
+      for k ulong 3
+        gc_field get gc_ns k
+      end
+      gc_field ulong sub written reduced
+      gc_field ulong sub written start
+      gc_field get bm_stats 0
+      gc_finish 2
+    end
+    start = monons
+  end
+  ret 0
+end

@@ -7,7 +7,7 @@ Two crumb files already under evidence/ stay, because existing evidence is never
 
 ## `aienux/`
 
-Aienux, the OS layer of Sovereign Intelligence (SI), mirroring `gpu/`: pure-Omega units moved here from canonical Aienux (`rad:z2Q6ob2gL6Qo5oUMpyehukayVF7mN`, `1f12818d`) plus its OS-layer siblings `rtl8127-omega`, `spark-supervisor`, and `spark-connector` with full Git history, and pure-Omega conversions of `atlas` (`aienux/atlas/`), `pi-register` (`aienux/pi-register/`), `spark-debugger` (`aienux/debugger/`), `capability`, `store`, `boot`, `argus`, `disk`, `net/core`, `kernel/core`, `kernel/hal`, `kernel/mm`, `kernel/arch`, `kernel/artifact`, `aegis`, and all 21 remaining Wave 4 Rust crates (`aienux/crates/`). `aienux/README.md` gives the layout and `aienux/UNITS.md` lists the 112 verified units (42 `@run` behavioral suites).
+Aienux, the OS layer of Sovereign Intelligence (SI), mirroring `gpu/`: pure-Omega units moved here from canonical Aienux (`rad:z2Q6ob2gL6Qo5oUMpyehukayVF7mN`, `1f12818d`) plus its OS-layer siblings `rtl8127-omega`, `spark-supervisor`, and `spark-connector` with full Git history, and pure-Omega conversions of `atlas` (`aienux/atlas/`), `pi-register` (`aienux/pi-register/`), `spark-debugger` (`aienux/debugger/`), `capability`, `store`, `boot`, `argus`, `disk`, `net/core`, `kernel/core`, `kernel/hal`, `kernel/mm`, `kernel/arch`, `kernel/artifact`, `aegis`, and all 21 remaining Wave 4 Rust crates (`aienux/crates/`). `aienux/README.md` gives the layout and `aienux/UNITS.md` describes the unit ledger, including the GPU, Helix and SI2 additions from Aienux `71a521f3` and offline L554 work under `aienux/gsp/l554/`.
 
 Rules:
 
@@ -47,6 +47,13 @@ The Omega coding benchmark of Omega LLM: `bench.om` (the tool), `tasks.om` (165 
 ## `train/forge/`
 
 Omega Forge: 100% pure seeded-OM-2 dense, MoE, 5D distributed, cluster, and observability training suite (`core/`, `formats/`, `data/`, `moe/`, `dist/`, `cluster/`, `obs/`, `proofs/`, `tests/`), with zero Python, zero C/GCC, and zero CUDA dependencies, 6 zero-axiom Evidentia `OMEV02` proofs, fail-closed M1 to M6 regression gates (`gate_m1.sh` .. `gate_m6.sh`, `gate_all.sh`), and live GB10 overnight, GB10 RLVR, and 2x H100 receipts (`docs/evidence/forge-*`). See `train/forge/README.md` and `train/forge/UNITS.md`.
+
+## `train/forge/memc/`
+
+Shared library for the unified compiler's `--memory` command, standalone
+driver and test programs. `gpu/tile/memory.mk` compares the generated code
+and checks it against synthetic data. The diskless guest lives in
+`tests/memory/`. Keep model data and generated programs out of source control.
 
 ## `bench/inference_cost/`
 
@@ -151,6 +158,17 @@ Rules:
 - `gpu/<vendor>/card.tsv` records the bytes the receipts record (what ran on hardware, and host-built references marked `host`), written once from the receipts it names; never regenerated from a build
 - `gpu/<vendor>/import/` is the record of a move (command, commit map); never edited after the landing that wrote it
 - receipts stay in CUDApp where they were written; new receipts are written in this repository's `evidence/`
+
+## `gpu/tile/` compiler example
+
+`nvfp4-gemm.omg.hex` is the NVFP4 Tile input emitted by `omgc_gate --hex`. Recreate it with `make -f gpu/tile/omgc.mk check` and compare `build/check.omg.hex`.
+
+## `gpu/tile/discovery/`
+
+The G9 compiler emits a scorer, an independent response checker and
+optionally one SM121 image or two cooperating images and a marginal
+plan. The decoder and warp model run on a host. See
+`g9/README.md` for the command, ordering rules and measurement limits.
 
 ## `gpu/amd/rest/`
 
@@ -380,6 +398,9 @@ Packed-list fixtures for #671: generated packet bytes (proven equal to packet-co
 
 ## `seed/rv64/`
 
+The interpreter accepts bounded standard input only under `--replay`.
+See `aienux/gsp/l554/README.md` for the service, simulator and RTL build commands.
+
 Pure Seeded OM-2 RISC-V 64 (`RV64IM`) backend library (`rv64_lib.om`, composed into unified Rung-6 `omc` for `target rv64`) emitting static Linux ELF64 `EM_RISCV=243` `W^X` (`p_flags=5`) executables from `OSC1IR` v1 with full Omega trap semantics, plus standalone ELF64 validator and RV64IM reference interpreter (`rv64_sim.om`).
 
 ## `seed/spirv/`
@@ -467,6 +488,13 @@ Tests 1-10 for ANS (docs/ans/INERTIAL_ALIGNMENT_SPEC_V1.md): freeze/digest, host
 ## `tests/autodiff664/`
 
 Native tape tests: differential checks, refusals, no-FMA control, compiled source mutants of native/autodiff664/tape.om
+
+## `tests/discovery/g9/`
+
+Synthetic G9 inputs, refusal cases, startup comparisons, a diskless Linux guest and offline
+comparisons against a separately supplied private archive. The repository
+stores the expected digests. Keep the archive and specialized executables
+outside the checkout.
 
 ## `tests/dual_experiment/`
 
@@ -609,6 +637,14 @@ Unified Rung-6 `omc` M1 to M6 (`omc-uni.units`, `omc_compose.om`, `uni_cli.om`, 
 Pure seeded OM-2 Omega Realizer (`omega-realizer`, `OMRZ01`, unified `CXLOG001` Cortex): `src/` (13 `.om` files), `spec/` (`CORTEX-UNIFIED.md`, `LANG-STRAND.md`, `OMRZ01.md`), `rung1/` (`r1_pipeline.om`), `race/` (Rung 2 split-class racing lowerer, 5 `.om`), `embed_worker/` (Tier 2 BERT/BGE CPU worker, 4 `.om`), `dsl/` (Rung 4 dual-DSL fusion, 4 `.om`), and `build.sh`. See `realizer/README.md`.
 
 ## `proofs/`
+
+In `proofs/g9/`, the residual arithmetic and quotient lemmas support the
+Discovery checker. Run `check-g9-proof` from `gpu/tile/omgc.mk` to replay
+the Evidentia bytes and reject a broken premise.
+
+In `proofs/l554/`, `channel.evp` and `channel.omev2` check the arithmetic
+behind the offline manager's channel generations. Run `check-l554-proof`
+from `gpu/tile/omgc.mk` to rebuild the proof and exercise both controls.
 
 Repository-level proof artifacts: `proofs/flow/` (8 native Evidentia `OMEV02` proofs + 8 `-broken.evp` + 8 `.goals` + 8 `.omev2` = 32 files), `proofs/word_replay/` (`m3_word_replay.{evp,omev2}`), and `proofs/om3_om4/` (10 preserved historical `.lean` files for mandatory historical replay; new proofs use Evidentia `OMEV02`).
 

@@ -1,6 +1,6 @@
 # aienux: the OS layer of Sovereign Intelligence (SI)
 
-Mirrors [gpu/README.md](../gpu/README.md) for Aienux, the operating system layer of Sovereign Intelligence (SI). Everything under `aienux/` is seeded Omega (`.om`) built by this repository's own compiler, `seed/out/omc`, plus the provenance tables describing what moved and what has not yet been rewritten in Omega.
+Aienux is the operating system layer of Sovereign Intelligence (SI). The [unit ledger](units.tsv) gives the ordered Omega sources for each build. [Import notes](import/step2-om/README.md) document provenance. The [SI2 runtime](si2/README.md) uses the local omgc build.
 
 The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/aienux`, `rad:z2Q6ob2gL6Qo5oUMpyehukayVF7mN`) one piece at a time. **Only pure Omega moves in**: C, assembly, Rust, Python, shell and other files are rewritten in Omega first, or stay in Aienux and are listed in `aienux/NOT-YET-OMEGA.tsv`.
 
@@ -8,6 +8,10 @@ The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/a
 
 | Path | Contents |
 | --- | --- |
+| [`aienux/gsp/l554/`](gsp/l554/README.md) | RV64 memory and channel manager, console, queues and Stage C RPC service with an Aienux host peer. |
+| `aienux/gpu/` | Aienux GPU policy, 16 AArch64 function units, instruction checker, host test and separate M16 hardware program. |
+| `aienux/helix/` | Linux and AArch64 EFI Helix programs. |
+| `aienux/si2/` | OMRC01 receipts, signed page authorization and AArch64 Linux runtime checks. |
 | `aienux/net/tcp/` | Native TCP/IPv4/ARP/Ethernet stack (`tcp.om`, `tcpd.om`, `link.om`, `peer.om`, `corpus.om`). |
 | `aienux/net/rtl8127/` | Native RTL8127 Ethernet driver (`rtl8127-omega`, `f53059a181a2`). |
 | `aienux/supervisor/` | Native OS service supervisor replacing systemd (`spark-supervisor`, `60c0c046b629`). |
@@ -36,7 +40,7 @@ The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/a
 | `aienux/store/` | Pure-Omega Store v1 format, content-addressed append-only engine, and torn-write-safe dual-slot record (converted from `native/store/`, 5 `.om` files). |
 | `aienux/net/core/` | Pure-Omega AIENOS M6-A protocol stack (RFC 1071 checksum, Eth/ARP/IPv4/UDP, ARP cache), boot-report broadcast framing, and Virtio 1.x PCI/split-virtqueue net driver with IOMMU fail-closed checks (converted from `native/net/`, 3 `.om` files). |
 | `aienux/crates/` | Pure-Omega ports of all 21 Aienux Rust crates (`aienos-anchor`, `aienos-c1-tree`, `aienos-capability-ffi`, `aienos-evidence`, `aienos-store-tool`, `aienos-accel`, `aienos-agent-state`, `aienos-artifact`, `aienos-artifact-tool`, `aienos-cortex`, `aienos-crypto`, `aienos-explain`, `aienos-fpu-probe`, `aienos-infer-kernel`, `allen-design-tokens`, `aienos-boot`, `aienos-infer`, `allen-courier`, `allen-reflex`, `allen-reflex-kernel`, `aienos-kernel`, 52 `.om` files; `aienos-aegis` and `aienos-capability` live in `aienux/aegis/` and `aienux/capability/`). |
-| `aienux/units.tsv` | Unit table listing every composable pure-Omega unit, optional `@run`/`@qemu` mode tag, and ordered parts (112 units, 42 `@run` behavioral suites). |
+| `aienux/units.tsv` | Unit table listing every composable pure-Omega unit, optional `@run`/`@qemu` mode tag, and ordered parts. |
 | `aienux/units-gate.om` | Seeded-Omega compile-reproducibility, behavioral (`@run`), and optional QEMU (`@qemu`) gate (`OMEGA-AIENUX-UNITS`). |
 | `aienux/CODE-TRIAGE.tsv` | Filtered triage table of actual non-Omega code from `NOT-YET-OMEGA.tsv` (925 code rows retained, 972 docs/fixtures/retired stripped), grouped by bottom-up port wave. |
 | `aienux/NOT-YET-OMEGA.tsv` | Generated inventory of every non-Omega first-party file still in Aienux awaiting rewrite or retirement. |
@@ -44,9 +48,21 @@ The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/a
 
 Moved files keep their Aienux Git history: `git log --follow aienux/net/tcp/tcp.om` shows its Aienux commits. Existing receipts stay in Aienux where they were written.
 
-## One compiler
+## Offline targets
 
-Every unit here is built by `seed/out/omc`, and `aienux/units-gate.om` refuses any other compiler before it builds anything. The digest is read from `seed/out/omc.sha256`. No moved unit carries a separate compiler pin.
+The [L554 build](gsp/l554/README.md) also compiles the same ledger sources
+with [omgc](../gpu/tile/OMGC.md) for the Omega interpreter, QEMU virt and
+Omega Immortal RTL. These executables do not use the SI2 memory gate.
+
+The [SI2 gate](si2/README.md) checks a receipt and a separately signed
+authorization for the exact AArch64 page. `make -f gpu/tile/omgc.mk check-si2`
+builds the runtime and checks trust separation. `check-si2-guest` also
+tests Linux page permissions, calls, rejected inputs and stale handles
+in a diskless VM. It requires a local ARM64 kernel.
+
+## Ledger compiler
+
+Every unit listed in `units.tsv` is built by `seed/out/omc`, and `aienux/units-gate.om` refuses any other compiler before it builds anything. The digest is read from `seed/out/omc.sha256`. No moved unit carries a separate compiler pin.
 
 ## Gate
 

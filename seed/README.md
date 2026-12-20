@@ -1,15 +1,17 @@
 # seed/: a compiler chain born from nothing
 
-## Current State (HEAD `97891cb36`, Rung-6 unified `omc` M1-M6)
+## Omega 1.0 candidate
 
-Rung-6 unified `omc` M1-M6 is shipped (`seed/omc/uni/`, `seed/rv64/`, receipts in `docs/evidence/omc-uni-m1-20261218/` through `docs/evidence/omc-uni-m6-20261218/`). First-party code is 100% pure seeded `.om`; legacy handwritten C and CUDA++ are retired archive. New formal proofs use Evidentia `OMEV02` (historical Lean 4 artifacts are preserved for replay only). Canonical forge: `https://interplane.io/drakestapleton/omega-mv`.
+One [Rung-6 manifest](omc/uni/omc-uni.units) builds [both commands](../gpu/tile/OMGC.md) for each host. The `omgc` names link to the matching `omc` binaries in [out/](out/). Each accepts native program strands, Discovery pairs and memory compiler commands. For Tile input, `omgc` defaults to raw SM121 code and `omc` defaults to HXP. [Try the example](../README.md#compile-a-gpu-kernel-with-omgc).
+
+The sample kernel compiled to the same 5,120 bytes on Apple Silicon, AArch64 Linux and x86-64 Linux under QEMU. Execution of this sample on a physical GB10 was `NOT_RUN`.
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `seed/out/omc` (AArch64 Linux static ELF64) | 2,463,124 | `7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7` |
-| `seed/out/omc-macos` (Apple Silicon Mach-O) | 2,576,032 | `6bd89bf668eedaaa854965cb4dbae398a7cea462f089da1397a1675fab6b7cf4` |
-| `seed/out/omc-x86_64` (x86-64 Linux static ELF64) | 5,118,359 | `8c1be04509e56faf54863b5a6c2f2663c5ad8dfce3b0b91f9682349a877a30f8` |
-| `seed/omc/omc.om` (frozen Rung-5 core, 37,839 lines) | 769,774 | `2da855ad72af473b2ea1ccdf040545e2bcfb2674a096cf07a7b44e342722f6b4` |
+| `seed/out/omc` (AArch64 Linux) | 2,663,500 | `7a1069718f5cefff5affae888a74d5b0514619864b59a9bec27673bedf931b19` |
+| `seed/out/omc-macos` (Apple Silicon) | 2,790,688 | `23bb81013c1fa05381725ca55f76a94d8054e66049c0da97571cd2f8d93cc144` |
+| `seed/out/omc-x86_64` (x86-64 Linux) | 5,535,533 | `bba1237726646b8fc24dc585f96c01578eec8f638a109077b0a3bcd197a481b7` |
+| `seed/omc/omc.om` (Rung-5 source) | 786,964 | `7d376b720c45145256489563327b10ebb2e83c0e98aded523d67825640697e3b` |
 | `seed/rung4/om4.bin` | 16,200 | `69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77` |
 
 Compiler verification runs all **11 stages** of `seed/omc/verify-compiler.sh` (`[1/11]` corpus, `[2/11]` differential, `[3/11]` encoding, `[4/11]` compiler suites, `[5/11]` AIEN Crucible, `[6/11]..[11/11]` `gate-uni-m1.sh`..`gate-uni-m6.sh`).

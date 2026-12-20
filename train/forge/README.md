@@ -21,7 +21,21 @@ See [UNITS.md](UNITS.md) for the full module-by-module dependency table.
 
 ## Six Zero-Axiom Evidentia `OMEV02` Proofs
 
-Every proof in `train/forge/proofs/` verifies under `evidentia_kernel_v2 --verify-v2 --no-axioms` (`axiom_mask=0`) with both a failing `*_bad.evp` control (`rc=86` via `evidentia_store author`) and a 1-bit tampered `.omev2` control (`rc=74`):
+The [shared proof checks](proofs/check.mk) replay all six pinned roots with
+`evidentia_kernel_v2 --verify-v2 --no-axioms`. They rebuild each proof from
+source and require a byte-for-byte match with the checked-in certificate.
+Each `*_bad.evp` must also encode successfully. The kernel must then reject
+its theorem with code 76. Changing one bit of the valid certificate must
+give code 74. A missing tool or a source error fails the check.
+
+Run the proof checks alone from the repository root. They use the tools
+in `$HOME/.local/bin` by default. Set `EVIDENTIA_STORE` and
+`EVIDENTIA_KERNEL_V2` to override their paths.
+
+```sh
+work=$(mktemp -d)
+make -s -f train/forge/proofs/check.mk PROOF_OUT="$work" check
+```
 
 | Milestone | Proof (`train/forge/proofs/`) | Decls | Verified `slab_merkle_root` |
 |---|---|---|---|

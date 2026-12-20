@@ -16,12 +16,8 @@ M3_LIBS="train/forge/moe/router.om train/forge/moe/compact_mrmoe.om train/forge/
 M4_LIBS="train/forge/dist/mesh_omnet.om train/forge/dist/fsdp_tp_pp_ep.om train/forge/dist/cp_ring.om train/forge/dist/zero_offload.om train/forge/dist/grad_compress.om"
 TEST_M4="train/forge/tests/test_m4.om"
 
-INSPECTOR="${OMEGA_INSPECTOR:-/Users/drakestapleton/.local/bin/omega-inspector}"
-EVIDENTIA_V2="${EVIDENTIA_KERNEL_V2:-/Users/drakestapleton/.local/bin/evidentia_kernel_v2}"
-EVIDENTIA_STORE="${EVIDENTIA_STORE:-/Users/drakestapleton/.local/bin/evidentia_store}"
+INSPECTOR="${OMEGA_INSPECTOR:-$HOME/.local/bin/omega-inspector}"
 
-ROOT_CP="0fb9d2019126aa82f224122785cd84d8a04ab3f588fd562689ad0f11e6709e6f"
-ROOT_EF="908cfc51a1123f9f3a33ab71715fd52cf0ac57400a195919aa46616df9b74351"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -52,7 +48,7 @@ fi
 
 echo "[gate_m4] 2/4: compile & run test_m4 ($OS/$ARCH)"
 if [ "$OS" = "Darwin" ]; then
-  OMC_BIN="${OMC_BIN:-/Users/drakestapleton/.local/bin/omc}"
+  OMC_BIN="${OMC_BIN:-$HOME/.local/bin/omc}"
   { printf 'target a64macos\nom2\n'; cat $DEPS $M1_LIBS $M2_LIBS $M3_LIBS $M4_LIBS $TEST_M4; } | "$OMC_BIN" > "$TMP/test_m4"
   chmod +x "$TMP/test_m4"
   codesign -s - -f "$TMP/test_m4" >/dev/null 2>&1
@@ -101,34 +97,6 @@ else
 fi
 
 echo "[gate_m4] 3/4: Evidentia OMEV02 proofs + negative controls"
-if [ -x "$EVIDENTIA_V2" ]; then
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/cp_ring_online_softmax.omev2 --no-axioms --require-root "$ROOT_CP"
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/grad_ef_residual_bound.omev2 --no-axioms --require-root "$ROOT_EF"
-  for bad_evp in train/forge/proofs/cp_ring_online_softmax_bad.evp train/forge/proofs/grad_ef_residual_bound_bad.evp; do
-    if [ -x "$EVIDENTIA_STORE" ]; then
-      set +e
-      "$EVIDENTIA_STORE" author "$bad_evp" --out "$TMP/bad.omev2" >/dev/null 2>&1
-      BAD_RC=$?
-      set -e
-      [ "$BAD_RC" -ne 0 ]
-      echo "  neg_bad_evp ($bad_evp): rejected rc=$BAD_RC"
-    fi
-  done
-  for good_omev2 in train/forge/proofs/cp_ring_online_softmax.omev2 train/forge/proofs/grad_ef_residual_bound.omev2; do
-    cp "$good_omev2" "$TMP/tampered.omev2"
-    dd if="$TMP/tampered.omev2" of="$TMP/p100.bin" bs=1 skip=100 count=1 2>/dev/null
-    b="$(od -An -tu1 "$TMP/p100.bin" | tr -d ' ')"
-    nb=$(( (b ^ 1) ))
-    printf "\\$(printf '%03o' "$nb")" | dd of="$TMP/tampered.omev2" bs=1 seek=100 count=1 conv=notrunc 2>/dev/null
-    set +e
-    "$EVIDENTIA_V2" --verify-v2 "$TMP/tampered.omev2" --no-axioms >/dev/null 2>&1
-    TAMP_RC=$?
-    set -e
-    [ "$TAMP_RC" -ne 0 ]
-    echo "  neg_tamper_omev2 ($good_omev2): rejected rc=$TAMP_RC"
-  done
-else
-  echo "  evidentia: SKIPPED (not present on this host)"
-fi
+make -s -f train/forge/proofs/check.mk PROOF_OUT="$TMP" m4
 
 echo "[gate_m4] 4/4: GATE_M4 PASS"

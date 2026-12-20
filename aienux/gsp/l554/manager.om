@@ -1,0 +1,204 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note One simulated address space. Serialize calls. No device or allocator effects.
+note Count, last issued handle, reply value and last channel generation.
+global ledger ulong 4
+global extents ulong 512
+global owners ulong 256
+global handles ulong 256
+global pin_count ulong 256
+global binding ulong 256
+global occupied ulong 2
+
+fn reserve owner ulong va ulong size ulong flags ulong to ulong
+if eq owner 0
+ret 1000020
+end
+note alloc takes a 32-bit flags field. Reject high bits before narrowing.
+if gt flags 1
+ret 1000005
+end
+rc = alloc size va flags
+if ne rc 0
+ret rc
+end
+n = get ledger 0
+if ge n 256
+ret 1000008
+end
+prev = get ledger 1
+if eq prev ulong 18446744073709551615
+ret 1000024
+end
+for i ulong n bound 256
+base = get extents mul i 2
+length = get extents add mul i 2 1
+if ne ranges va size base length 0
+ret 1000006
+end
+end
+id = add prev 1
+put extents mul n 2 va
+put extents add mul n 2 1 size
+put owners n owner
+put handles n id
+put pin_count n 0
+put binding n 0
+put ledger 1 id
+put ledger 0 add n 1
+ret 0
+end
+
+fn retire i ulong n ulong to void
+note Move the tail with its handle and pin count. Never recycle an issued id.
+last = sub n 1
+put owners i get owners last
+put handles i get handles last
+put pin_count i get pin_count last
+put binding i get binding last
+put extents mul i 2 get extents mul last 2
+put extents add mul i 2 1 get extents add mul last 2 1
+put ledger 0 last
+end
+
+fn operate caller ulong id ulong op ulong to ulong
+n = get ledger 0
+if gt n 256
+ret 1000007
+end
+for i ulong n bound 256
+if eq get handles i id
+pins = get pin_count i
+rc = check_op get owners i caller pins op
+if ne rc 0
+ret rc
+end
+if eq op 1
+put pin_count i add pins 1
+else
+if eq op 2
+put pin_count i sub pins 1
+else
+if ne get binding i 0
+ret 1000023
+end
+retire i n
+end
+end
+ret 0
+end
+end
+ret 1000025
+end
+
+note The offline profile limits IDs to 0..127. Each channel keeps its
+note backing extent live independently of the owner's explicit pin count.
+note Commit the bitmap only after the Aienux allocator accepts the operation.
+fn claim_channel slot ulong entries ulong to ulong
+if ne get binding slot 0
+ret 1000040
+end
+serial = get ledger 3
+if eq serial shr ulong 18446744073709551615 7
+ret 1000045
+end
+if gt entries 65536
+ret 1000041
+end
+bm = new ulong 64 0
+args = new ulong 64 0
+note One extent holds the ring, then separate pages for USERD and errors.
+off = and add mul entries 8 4095 not ulong 4095
+id = get handles slot
+put args 0 entries
+put args 2 off
+put args 3 id
+put args 4 id
+put args 5 id
+if ne agpu_rm_arg 3 bm args 0
+ret 1000041
+end
+if lt get extents add mul slot 2 1 add off 8192
+ret 1000042
+end
+put bm 0 get occupied 0
+put bm 1 get occupied 1
+put args 0 128
+cid = agpu_rm_arg 1 bm args
+if ge cid 128
+ret 1000043
+end
+serial = add serial 1
+key = or shl serial 7 cid
+put occupied 0 get bm 0
+put occupied 1 get bm 1
+put binding slot key
+put ledger 3 serial
+put ledger 2 key
+ret 0
+end
+
+fn close_channel slot ulong key ulong to ulong
+if or eq key 0 ne key get binding slot
+ret 1000044
+end
+bm = new ulong 64 0
+args = new ulong 64 0
+put bm 0 get occupied 0
+put bm 1 get occupied 1
+put args 0 128
+put args 1 and key 127
+if ne agpu_rm_arg 2 bm args 0
+ret 1000046
+end
+put occupied 0 get bm 0
+put occupied 1 get bm 1
+put binding slot 0
+put ledger 2 key
+ret 0
+end
+
+fn channel op ulong caller ulong id ulong param ulong to ulong
+for i ulong get ledger 0 bound 256
+if eq get handles i id
+if ne caller get owners i
+ret 1000020
+end
+if eq op 5
+ret claim_channel i param
+end
+if eq op 6
+ret close_channel i param
+end
+if ne param 0
+ret 1000099
+end
+put ledger 2 get binding i
+ret 0
+end
+end
+ret 1000025
+end
+
+note Shared dispatch for the simple stream and the queued service. The last
+note successful handle is valid only on rc 0, and reset before each request.
+fn manage op ulong caller ulong a ulong b ulong to ulong
+put ledger 2 0
+if or eq op 0 eq op 4
+rc = reserve caller a b shr op 2
+if eq rc 0
+put ledger 2 get ledger 1
+end
+ret rc
+end
+if and le op 3 eq b 0
+status = operate caller a op
+if eq status 0
+put ledger 2 a
+end
+ret status
+end
+if and ge op 5 le op 7
+ret channel op caller a b
+end
+ret 1000099
+end

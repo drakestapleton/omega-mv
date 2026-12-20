@@ -15,12 +15,8 @@ M2_LIBS="train/forge/formats/npy_npz.om train/forge/data/stream_mix.om train/for
 M3_LIBS="train/forge/moe/router.om train/forge/moe/compact_mrmoe.om train/forge/moe/rev_feistel.om train/forge/core/gpu_dispatch.om"
 TEST_M3="train/forge/tests/test_m3.om"
 
-INSPECTOR="${OMEGA_INSPECTOR:-/Users/drakestapleton/.local/bin/omega-inspector}"
-EVIDENTIA_V2="${EVIDENTIA_KERNEL_V2:-/Users/drakestapleton/.local/bin/evidentia_kernel_v2}"
-EVIDENTIA_STORE="${EVIDENTIA_STORE:-/Users/drakestapleton/.local/bin/evidentia_store}"
+INSPECTOR="${OMEGA_INSPECTOR:-$HOME/.local/bin/omega-inspector}"
 
-ROOT_CAUSAL="e9d77a099a2e9fbb8a0428a59826efe0c7b5dafa559366ca13c3c293bdf2861a"
-ROOT_FEISTEL="5fddd9c9b2485e5bd697ecded86d3adde4fc960362ad0a17fd44925833757ab0"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -51,7 +47,7 @@ fi
 
 echo "[gate_m3] 2/4: compile & run test_m3 + gpu/tile/gate.om ($OS/$ARCH)"
 if [ "$OS" = "Darwin" ]; then
-  OMC_BIN="${OMC_BIN:-/Users/drakestapleton/.local/bin/omc}"
+  OMC_BIN="${OMC_BIN:-$HOME/.local/bin/omc}"
   { printf 'target a64macos\nom2\n'; cat $DEPS $M1_LIBS $M2_LIBS $M3_LIBS $TEST_M3; } | "$OMC_BIN" > "$TMP/test_m3"
   chmod +x "$TMP/test_m3"
   codesign -s - -f "$TMP/test_m3" >/dev/null 2>&1
@@ -125,34 +121,6 @@ else
 fi
 
 echo "[gate_m3] 3/4: Evidentia OMEV02 proofs + negative controls"
-if [ -x "$EVIDENTIA_V2" ]; then
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/mrmoe_prefix_causality.omev2 --no-axioms --require-root "$ROOT_CAUSAL"
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/om4_feistel_exact_inv.omev2 --no-axioms --require-root "$ROOT_FEISTEL"
-  for bad_evp in train/forge/proofs/mrmoe_prefix_causality_bad.evp train/forge/proofs/om4_feistel_exact_inv_bad.evp; do
-    if [ -x "$EVIDENTIA_STORE" ]; then
-      set +e
-      "$EVIDENTIA_STORE" author "$bad_evp" --out "$TMP/bad.omev2" >/dev/null 2>&1
-      BAD_RC=$?
-      set -e
-      [ "$BAD_RC" -ne 0 ]
-      echo "  neg_bad_evp ($bad_evp): rejected rc=$BAD_RC"
-    fi
-  done
-  for good_omev2 in train/forge/proofs/mrmoe_prefix_causality.omev2 train/forge/proofs/om4_feistel_exact_inv.omev2; do
-    cp "$good_omev2" "$TMP/tampered.omev2"
-    dd if="$TMP/tampered.omev2" of="$TMP/p100.bin" bs=1 skip=100 count=1 2>/dev/null
-    b="$(od -An -tu1 "$TMP/p100.bin" | tr -d ' ')"
-    nb=$(( (b ^ 1) ))
-    printf "\\$(printf '%03o' "$nb")" | dd of="$TMP/tampered.omev2" bs=1 seek=100 count=1 conv=notrunc 2>/dev/null
-    set +e
-    "$EVIDENTIA_V2" --verify-v2 "$TMP/tampered.omev2" --no-axioms >/dev/null 2>&1
-    TAMP_RC=$?
-    set -e
-    [ "$TAMP_RC" -ne 0 ]
-    echo "  neg_tamper_omev2 ($good_omev2): rejected rc=$TAMP_RC"
-  done
-else
-  echo "  evidentia: SKIPPED (not present on this host)"
-fi
+make -s -f train/forge/proofs/check.mk PROOF_OUT="$TMP" m3
 
 echo "[gate_m3] 4/4: GATE_M3 PASS"

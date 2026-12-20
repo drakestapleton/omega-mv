@@ -1,6 +1,10 @@
 # train/: Pure-Omega units (87 verified units)
 
-This layer holds **256 pure-Omega (`.om`) files** on disk across **5 canonical Interplane repositories** (full Git history preserved under `train/import/<repo>/`), plus native Omega Forge (`train/forge/`, 36 `.om` files, M1-M6 + 6 zero-axiom Evidentia `OMEV02` proofs).
+This layer holds **272 pure-Omega (`.om`) files** on disk across **5 canonical Interplane repositories** (full Git history preserved under `train/import/<repo>/`), plus native Omega Forge (`train/forge/`, 52 `.om` files, M1-M6 + 6 zero-axiom Evidentia `OMEV02` proofs).
+
+The 15 files in [`train/forge/memc/`](forge/memc/README.md) are checked
+with the compiler through `check-memory` and `check-memory-guest`. Their
+standalone builds are outside the training unit count.
 
 ## Unit table and gate
 

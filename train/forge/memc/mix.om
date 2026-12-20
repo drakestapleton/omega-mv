@@ -1,0 +1,166 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note A dense integer function, one independent output per byte position.
+note Rotate the sign below the magnitude and translate FP8 values near zero.
+note Let z(i) be that bijection of byte i in one output column.
+note c(i) = z(i) + z(i+1), with z(n) = (-1)^(n+1) z(0).
+note For any in-domain input x, the value of 2 z(x) is exactly
+note sum_i (-1)^(i+x+[i<x]) c(i). Terms telescope. All n coefficients
+note participate for every x, and the input changes signs only.
+note Unsigned wraparound throughout, including negative coefficients.
+global omemcTape uchar 7208960
+global omemcTapeBits ulong 1
+global omemcCosts ulong 4
+global omemcShift ulong 1
+
+fn omemcRotate v ulong to ulong
+  ret or shl and v 127 1 shr v 7
+end
+
+fn omemcCenter v ulong to ulong inline
+  ret sub omemcRotate v get omemcShift 0
+end
+
+fn omemcZig value ulong to ulong
+  ret xor shl value 1 sub ulong 0 shr value 63
+end
+
+fn omemcCoeff i ulong stop ulong width ulong negate bool to ulong inline
+  v = omemcCenter ulong get omemcInput i
+  next = add i width
+  if ge next stop
+    next = sub next stop
+  end
+  u = omemcCenter ulong get omemcInput next
+  if and negate lt next width
+    ret omemcZig sub v u
+  end
+  ret omemcZig add v u
+end
+
+note Select one Rice parameter for the complete function. No row metadata.
+fn omemcCandidate n ulong width ulong to ulong
+  stop = mul n width
+  negate = eq and n 1 0
+  for k ulong 4
+    put omemcCosts k mul stop add k 5
+  end
+  for i ulong stop bound 1081344
+    code = omemcCoeff i stop width negate
+    for k ulong 4
+      put omemcCosts k add get omemcCosts k shr code add k 4
+    end
+  end
+  best = ulong 0
+  for k ulong 4
+    if lt get omemcCosts k get omemcCosts best
+      best = k
+    end
+  end
+  ret add 4 best
+end
+
+note Compare the FP8 prior against the observed rounded mean. Each candidate
+note uses one immediate for the complete function, with the same code size.
+fn omemcCost n ulong width ulong to ulong
+  stop = mul n width
+  total = ulong 0
+  for i ulong stop bound 1081344
+    total = add total omemcRotate ulong get omemcInput i
+  end
+  center = div add total div stop 2 stop
+  put omemcShift 0 192
+  priorK = omemcCandidate n width
+  priorBits = get omemcCosts sub priorK 4
+  if ne center 192
+    put omemcShift 0 center
+    adaptK = omemcCandidate n width
+    if lt get omemcCosts sub adaptK 4 priorBits
+      ret adaptK
+    end
+    put omemcShift 0 192
+    put omemcCosts sub priorK 4 priorBits
+  end
+  ret priorK
+end
+
+note Each coefficient is a unary quotient followed by k low bits (LSB first).
+note At most 52 bits per term, including the terminating one.
+fn omemcMixEncode n ulong width ulong k ulong to void
+  stop = mul n width
+  negate = eq and n 1 0
+  cursor = ulong 0
+  pending = ulong 0
+  count = ulong 0
+  mask = sub shl ulong 1 k 1
+  for i ulong stop bound 1081344
+    code = omemcCoeff i stop width negate
+    q = shr code k
+    pending = or pending shl or 1 shl and code mask 1 add q count
+    count = add count add add q k 1
+    while ge count 8 bound 7
+      put omemcTape cursor uchar and pending 255
+      cursor = add cursor 1
+      pending = shr pending 8
+      count = sub count 8
+    end
+  end
+  bits = add mul cursor 8 count
+  put omemcTapeBits 0 bits
+  omemcRequire eq bits get omemcCosts sub k 4
+  if ne count 0
+    put omemcTape cursor uchar pending
+    cursor = add cursor 1
+  end
+  for j ulong 8
+    put omemcTape add cursor j 0
+  end
+end
+
+note Re-read the emitted bits, check each equation and the signed cyclic sum.
+note The sum is 2*z(0). This proves uniqueness over the integer domain,
+note including n=1. The generated evaluator uses a different algorithm.
+fn omemcMixVerify n ulong width ulong k ulong to void
+  total = new ulong 264 0
+  pos = ulong 0
+  stop = mul n width
+  for i ulong n
+    for j ulong width
+      q = ulong 0
+      while true bound 48
+        bit = and 1 shr ulong get omemcTape shr pos 3 and pos 7
+        pos = add pos 1
+        if ne bit 0
+          break
+        end
+        q = add q 1
+      end
+      bytePos = shr pos 3
+      pair = or ulong get omemcTape bytePos shl ulong get omemcTape add bytePos 1 8
+      remBits = and shr pair and pos 7 sub shl ulong 1 k 1
+      pos = add pos k
+      code = or shl q k remBits
+      c = xor shr code 1 sub ulong 0 and code 1
+      p = add mul i width j
+      current = omemcCenter ulong get omemcInput p
+      after = sub c current
+      expected = ulong 0
+      if lt add p width stop
+        expected = omemcCenter ulong get omemcInput add p width
+      else
+        expected = omemcCenter ulong get omemcInput j
+        if eq and n 1 0
+          expected = sub ulong 0 expected
+        end
+      end
+      omemcRequire eq after expected
+      if ne and i 1 0
+        c = sub ulong 0 c
+      end
+      put total j add get total j c
+    end
+  end
+  omemcRequire eq pos get omemcTapeBits 0
+  for j ulong width
+    omemcRequire eq get total j mul 2 omemcCenter ulong get omemcInput j
+  end
+end

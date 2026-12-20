@@ -1,0 +1,193 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note AArch64 code generator. All learned values are instruction immediates.
+note AAPCS64 leaf: x0 global row, x1 destination, x2 byte capacity.
+note x0 returns 0 or 2. Only x0 through x17 are clobbered. No loads.
+global omemcCode uint 1200000
+global omemcPC ulong 1
+
+fn omemcIns word ulong to void inline
+  pos = get omemcPC 0
+  put omemcCode pos uint word
+  put omemcPC 0 add pos 1
+end
+
+fn omemcHere to ulong inline
+  ret get omemcPC 0
+end
+
+fn omemcFix pos ulong op ulong target ulong bits ulong shift ulong to void
+  mask = sub shl ulong 1 bits 1
+  delta = sub target pos
+  omemcRequire or lt delta shl ulong 1 sub bits 1 le sub pos target shl ulong 1 sub bits 1
+  put omemcCode pos uint or op shl and mask delta shift
+end
+
+note Prefer MOVN when it avoids more MOVKs than MOVZ.
+fn omemcLoad rd ulong value ulong to void
+  ones = ulong 0
+  zeros = ulong 0
+  for k ulong 4
+    h = and shr value mul k 16 65535
+    if eq h 0
+      zeros = add zeros 1
+    end
+    if eq h 65535
+      ones = add ones 1
+    end
+  end
+  fill = ulong 0
+  opcode = ulong 0xd2800000
+  if gt ones zeros
+    fill = 65535
+    opcode = 0x92800000
+  end
+  first = true
+  for k ulong 4
+    h = and shr value mul k 16 65535
+    if ne h fill
+      if first
+        h = xor h fill
+        first = false
+      end
+      omemcIns or opcode or shl k 21 or shl h 5 rd
+      opcode = 0xf2800000
+    end
+  end
+  if first
+    omemcIns or opcode rd
+  end
+end
+
+note x16 = -1 iff every variable of this monomial is present in x0.
+fn omemcMask term ulong to void
+  if eq and term sub term 1 0
+    bit = ulong 0
+    while ne shl ulong 1 bit term bound 12
+      bit = add bit 1
+    end
+    note SBFX x16,x0,#bit,#1
+    omemcIns or 0x93400010 or shl bit 16 shl bit 10
+    ret
+  end
+  note MOVZ x16,#term. BICS xzr,x16,x0. CSETM x16,eq
+  omemcIns or 0xd2800010 shl term 5
+  omemcIns 0xea20021f
+  omemcIns 0xda9f13f0
+end
+
+note Compute A + B*x + C*x*(x-1)/2. x < 4096.
+fn omemcSeed rd ulong k ulong to void
+  omemcLoad rd get omemcA k
+  if eq get omemcKind k OMEMC_BOOLEAN
+    ret
+  end
+  if ne get omemcB k 0
+    omemcLoad 17 get omemcB k
+    note MADD rd,x0,x17,rd
+    omemcIns or 0x9b110000 or shl rd 10 rd
+  end
+  if ne get omemcC k 0
+    note SUB x16,x0,#1. MUL x16,x0,x16. LSR x16,x16,#1
+    omemcIns 0xd1000410
+    omemcIns 0x9b107c10
+    omemcIns 0xd341fe10
+    omemcLoad 17 get omemcC k
+    omemcIns or 0x9b110200 or shl rd 10 rd
+  end
+end
+
+note At most fourteen simultaneous output words. Compute each mask once
+note per group and reuse equal adjacent coefficients in the same term.
+fn omemcGroup start ulong size ulong n ulong w ulong to void
+  nonlinear = false
+  for j ulong size
+    k = add start j
+    omemcSeed add j 2 k
+    if eq get omemcKind k OMEMC_BOOLEAN
+      nonlinear = true
+    end
+  end
+  if nonlinear
+    for t ulong sub n 1
+      term = add t 1
+      ready = false
+      last = ulong 0
+      for j ulong size
+        k = add start j
+        if ne get omemcKind k OMEMC_BOOLEAN
+          continue
+        end
+        c = get omemcCoef add mul term w k
+        if eq c 0
+          continue
+        end
+        if not ready
+          omemcMask term
+          ready = true
+        end
+        rd = add j 2
+        src = ulong 16
+        if ne c 18446744073709551615
+          if ne last c
+            omemcLoad 17 c
+            note AND x17,x17,x16
+            omemcIns 0x8a100231
+            last = c
+          end
+          src = 17
+        end
+        note EOR rd,rd,src
+        omemcIns or 0xca000000 or shl src 16 or shl rd 5 rd
+      end
+    end
+  end
+  for j ulong size
+    note STR x(2+j),[x1,#8*(start+j)]
+    omemcIns or 0xf9000020 or shl add start j 10 add j 2
+  end
+end
+
+fn omemcGuard origin ulong n ulong w ulong to void
+  note Guard destination pointer, capacity, and the complete address domain.
+  nilGuard = omemcHere
+  omemcIns 0
+  omemcIns or 0xf100005f shl mul w 8 10
+  lengthGuard = omemcHere
+  omemcIns 0
+  if ne origin 0
+    omemcLoad 17 origin
+    omemcIns 0xcb110000
+  end
+  if eq n 4096
+    omemcIns 0xf140041f
+  else
+    if lt n 4096
+      omemcIns or 0xf100001f shl n 10
+    else
+      omemcLoad 17 n
+      omemcIns 0xeb11001f
+    end
+  end
+  valid = omemcHere
+  omemcIns 0
+  omemcFix nilGuard 0xb4000001 omemcHere 19 5
+  omemcFix lengthGuard 0x54000003 omemcHere 19 5
+  omemcIns 0xd2800040
+  omemcIns 0xd65f03c0
+  omemcFix valid 0x54000003 omemcHere 19 5
+end
+
+fn omemcKernel origin ulong n ulong w ulong to void
+  omemcGuard origin n w
+  start = ulong 0
+  while lt start w bound 3
+    size = sub w start
+    if gt size 14
+      size = 14
+    end
+    omemcGroup start size n w
+    start = add start size
+  end
+  omemcIns 0xd2800000
+  omemcIns 0xd65f03c0
+end

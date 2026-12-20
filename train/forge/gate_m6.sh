@@ -19,8 +19,7 @@ M5_LIBS="train/forge/formats/safetensors.om train/forge/cluster/ckpt_mgr.om trai
 M6_LIBS="train/forge/obs/event_log.om train/forge/obs/flamegraph.om train/forge/obs/principia_seal.om"
 TEST_M6="train/forge/tests/test_m6.om"
 
-INSPECTOR="${OMEGA_INSPECTOR:-/Users/drakestapleton/.local/bin/omega-inspector}"
-EVIDENTIA_V2="${EVIDENTIA_KERNEL_V2:-/Users/drakestapleton/.local/bin/evidentia_kernel_v2}"
+INSPECTOR="${OMEGA_INSPECTOR:-$HOME/.local/bin/omega-inspector}"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -51,7 +50,7 @@ fi
 
 echo "[gate_m6] 2/4: compile & run test_m6 ($OS/$ARCH)"
 if [ "$OS" = "Darwin" ]; then
-  OMC_BIN="${OMC_BIN:-/Users/drakestapleton/.local/bin/omc}"
+  OMC_BIN="${OMC_BIN:-$HOME/.local/bin/omc}"
   { printf 'target a64macos\nom2\n'; cat $DEPS $M1_LIBS $M2_LIBS $M3_LIBS $M4_LIBS $TLS_STUB $M5_LIBS $M6_LIBS $TEST_M6; } | "$OMC_BIN" > "$TMP/test_m6"
   chmod +x "$TMP/test_m6"
   codesign -s - -f "$TMP/test_m6" >/dev/null 2>&1
@@ -100,15 +99,6 @@ else
 fi
 
 echo "[gate_m6] 3/4: all 6/6 Evidentia OMEV02 proof roots (--no-axioms)"
-if [ -x "$EVIDENTIA_V2" ]; then
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/loss_scale_progress.omev2 --no-axioms --require-root 4b5798a7b9a69fdb7ff658353929195a5c3a17db4a0764282efdccef8843efa6
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/mrmoe_prefix_causality.omev2 --no-axioms --require-root e9d77a099a2e9fbb8a0428a59826efe0c7b5dafa559366ca13c3c293bdf2861a
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/om4_feistel_exact_inv.omev2 --no-axioms --require-root 5fddd9c9b2485e5bd697ecded86d3adde4fc960362ad0a17fd44925833757ab0
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/cp_ring_online_softmax.omev2 --no-axioms --require-root 0fb9d2019126aa82f224122785cd84d8a04ab3f588fd562689ad0f11e6709e6f
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/grad_ef_residual_bound.omev2 --no-axioms --require-root 908cfc51a1123f9f3a33ab71715fd52cf0ac57400a195919aa46616df9b74351
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/elastic_epoch_mono.omev2 --no-axioms --require-root a6edf2b87222bfa772848a3e6dfaf795d5e9a5b905426c6e127f8416ec643dbe
-else
-  echo "  evidentia: SKIPPED (not present on this host)"
-fi
+make -s -f train/forge/proofs/check.mk PROOF_OUT="$TMP" m6
 
 echo "[gate_m6] 4/4: GATE_M6 PASS"

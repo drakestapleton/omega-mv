@@ -89,6 +89,8 @@ Unified `seed/out/omc` (`docs/evidence/omc-uni-m5-20261218/RECEIPT.md`, `docs/ev
 
 ### Host checks for NVIDIA tile kernels
 
+[Compile a Tile kernel using the packaged omgc](../../README.md#compile-a-gpu-kernel-with-omgc) or [rebuild the unified compiler](OMGC.md#build-and-try-it).
+
 The unified gate replays the encoded SM121 normalization instructions on four 16-lane inputs and compares each result with an independent double-precision reference (epsilon 1e-6, absolute tolerance 1e-5). The emitter checks the encoded stall count against its six-cycle ALU schedule before exposing SASS or HXP output.
 
 The SM90 audit tracks both halves of a global pointer and the general register of a shared address. It propagates outstanding reads through direct branches, both paths of predicated branches, loop backedges and direct calls. Returns conservatively join every call continuation. An invalid target or unfinished fixed point fails the audit. The gate includes skipped waits, loop-carried hazards, calls and returns, plus positive controls with matching waits. The checks model ordered loads and grouped barriers in these seven kernels. Uniform registers have a separate register file. The audit covers general register lifetimes and does not prove uniform address safety, dynamic targets, reconvergence or device timing.

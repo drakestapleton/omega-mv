@@ -1,0 +1,271 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Aienux SI2 offline runtime checks. Assemble with omgc and one
+note compile-time authority. Live thermal data is optional for this test.
+const ERR_WILDCARD_IP  ulong 12
+const ERR_OVERTEMP     ulong 13
+const ERR_IMPURE_MEMO  ulong 61
+const ERR_OTKJ_TAMPER  ulong 62
+const ERR_RESULT       ulong 63
+
+const MEMO_CAP         ulong 64
+const OTKJ_CAP         ulong 64
+const TEMP_LIMIT_MC    ulong 85000
+
+note OMEGA-MEMO table
+global memo_used       uchar 64
+global memo_key        ulong 64
+global memo_val        ulong 64
+
+note OTKJ hash-chained replay journal
+global otkj_tok        ulong 64
+global otkj_hash       ulong 64
+global otkj_len        ulong 1
+global slab_ckpt       ulong 4
+
+note Thermal & I/O buffers
+global tbuf            uchar 64
+global obuf            uchar 2048
+global olen            ulong 1
+
+text tz0_path "/sys/class/thermal/thermal_zone0/temp"
+text s_hdr    "AIENUX_SI2_RUNTIME_GATE\n"
+text s_p1     "  wx PASS OMRC01+OMWX01 axioms=0 rw-p/r-xp calls=42,103 page_released=1\n"
+text s_p2     "  memo PASS stored_value=1008 rejected_impure=61\n"
+text s_no_t   "  live_temperature NOT_RUN\n"
+text s_p3a    "  live_temperature t_mc="
+text s_p3b    "  thermal_policy PASS normal=45000 refused=92000\n"
+text s_p4     "  journal PASS entries=4 checkpoint=2 rejected_tamper=62\n"
+text s_p5     "  bind_policy PASS rejected_wildcard=12\n"
+text s_ok     "AIENUX_SI2_RUNTIME offline_checks PASS\n"
+text s_fail   "AIENUX_SI2_RUNTIME: FAIL rc="
+text s_nl     "\n"
+
+fn oput c uchar to void
+n = get olen 0
+if lt n 2048
+put obuf n c
+put olen 0 add n 1
+end
+end
+
+fn ostr s view uchar * to void
+for i ulong len s
+oput get s i
+end
+end
+
+fn odec v ulong to void
+d = new uchar 24 0
+n = ulong 0
+x = v
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+while gt x 0 bound 24
+put d n uchar add rem x 10 48
+n = add n 1
+x = div x 10
+end
+while gt n 0 bound 24
+n = sub n 1
+oput get d n
+end
+end
+
+fn oflush to void
+n = get olen 0
+if gt n 0
+r = write 1 obuf 0 n
+if ne r long n
+exit 68
+end
+put olen 0 0
+end
+end
+
+fn fail_rc rc ulong to void
+ostr s_fail
+odec rc
+ostr s_nl
+oflush
+exit int rc
+end
+
+fn hash_mix a ulong b ulong to ulong
+h = xor a b
+h = mul h 0x9e3779b97f4a7c15
+h = xor h shr h 30
+h = mul h 0xbf58476d1ce4e5b9
+ret xor h shr h 27
+end
+
+note Pillar 2: OMEGA-MEMO @pure cache (pure_flag must be 1)
+fn p2_memo_put key ulong val ulong pure_flag ulong to ulong
+if ne pure_flag 1
+ret ERR_IMPURE_MEMO
+end
+idx = and key 63
+put memo_used idx 1
+put memo_key idx key
+put memo_val idx val
+ret 0
+end
+
+fn p2_memo_get key ulong to ulong
+idx = and key 63
+occupied = get memo_used idx
+stored = get memo_key idx
+if and eq occupied 1 eq stored key
+ret get memo_val idx
+end
+ret 0
+end
+
+note Pillar 3: Live read-only thermal poll (hw_writes=0) + WattCBF guard
+fn p3_read_temp_mc to ulong
+fd = fopen tz0_path 0 len tz0_path int 0 int 0
+if lt fd 0
+ret 0
+end
+nr = read int fd tbuf 0 32
+c = fclose int fd
+if or le nr 0 gt nr 8
+ret 0
+end
+v = ulong 0
+for i ulong ulong nr bound 32
+ch = get tbuf i
+if and ge ch 48 le ch 57
+v = add mul v 10 ulong sub ch 48
+else
+if or ne ch 10 ne add i 1 ulong nr
+ret 0
+end
+break
+end
+end
+if eq v 0
+ret 0
+end
+ret v
+end
+
+fn p3_wattcbf_admit t_mc ulong to ulong
+if ge t_mc TEMP_LIMIT_MC
+ret ERR_OVERTEMP
+end
+ret 0
+end
+
+note Pillar 4: OTKJ hash-chained replay journal + SLAB checkpoint rewind
+fn p4_otkj_append tok ulong to void
+n = get otkj_len 0
+if lt n OTKJ_CAP
+prev = ulong 0xcbf29ce484222325
+if gt n 0
+prev = get otkj_hash sub n 1
+end
+put otkj_tok n tok
+put otkj_hash n hash_mix prev tok
+put otkj_len 0 add n 1
+end
+end
+
+fn p4_otkj_verify to ulong
+n = get otkj_len 0
+prev = ulong 0xcbf29ce484222325
+for i ulong n bound 65
+exp = hash_mix prev get otkj_tok i
+if ne get otkj_hash i exp
+ret ERR_OTKJ_TAMPER
+end
+prev = exp
+end
+ret 0
+end
+
+note Pillar 5: Explicit-IP bind guard (refuses 0.0.0.0 wildcard)
+fn p5_check_bind ip_u32 ulong to ulong
+if eq ip_u32 0
+ret ERR_WILDCARD_IP
+end
+ret 0
+end
+
+fn main to int
+ostr s_hdr
+
+wxrc = wx_load_verified
+if ne wxrc ulong 0
+fail_rc wxrc
+end
+ostr s_p1
+
+note Pillar 2 checks
+if ne p2_memo_put 0x1008 1008 1 0
+fail_rc ERR_RESULT
+end
+if ne p2_memo_get 0x1008 1008
+fail_rc ERR_RESULT
+end
+if ne p2_memo_put 0x2000 999 0 ERR_IMPURE_MEMO
+fail_rc ERR_IMPURE_MEMO
+end
+ostr s_p2
+
+note Pillar 3 checks
+tmc = p3_read_temp_mc
+if eq tmc 0
+ostr s_no_t
+else
+if ne p3_wattcbf_admit tmc 0
+fail_rc ERR_OVERTEMP
+end
+ostr s_p3a
+odec tmc
+ostr s_nl
+end
+if ne p3_wattcbf_admit 45000 0
+fail_rc ERR_OVERTEMP
+end
+if ne p3_wattcbf_admit 92000 ERR_OVERTEMP
+fail_rc ERR_OVERTEMP
+end
+ostr s_p3b
+
+note Pillar 4 checks (append 4 tokens, checkpoint at 2, OOD rewind, verify tamper rejection)
+put otkj_len 0 0
+p4_otkj_append 11
+p4_otkj_append 22
+put slab_ckpt 0 get otkj_len 0
+p4_otkj_append 33
+p4_otkj_append 44
+if ne p4_otkj_verify 0
+fail_rc ERR_OTKJ_TAMPER
+end
+note Tamper token 1 -> must fail closed with rc=62
+put otkj_tok 1 xor get otkj_tok 1 1
+if ne p4_otkj_verify ERR_OTKJ_TAMPER
+fail_rc ERR_OTKJ_TAMPER
+end
+note Rewind to SLAB checkpoint (len=2) and restore clean state
+put otkj_tok 1 xor get otkj_tok 1 1
+put otkj_len 0 get slab_ckpt 0
+if ne p4_otkj_verify 0
+fail_rc ERR_OTKJ_TAMPER
+end
+ostr s_p4
+
+note Pillar 5 checks
+if ne p5_check_bind 3232235884 0
+fail_rc ERR_WILDCARD_IP
+end
+if ne p5_check_bind 0 ERR_WILDCARD_IP
+fail_rc ERR_WILDCARD_IP
+end
+ostr s_p5
+
+ostr s_ok
+oflush
+ret 0
+end

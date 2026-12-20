@@ -54,11 +54,18 @@ Each `SEC_TENSOR_BLOB` section begins with a 16-byte descriptor followed immedia
 The `omgc --native` profile uses `kind=1` (PROGRAM) and a single
 `SEC_OM2_SOURCE` section (type 6, codec 0, offset 0, length equal to
 `payload_bytes`). The payload contains the original OM-2 source bytes,
-including any host target directive. It has no extra framing or terminator.
+including the target directive when present. It has no extra framing or terminator.
 `SEC_OMG_AST` remains reserved for the existing AST representation.
+For native hosts the first line after any target directive must be exactly
+`om2` or `om2 stack256 oom`, terminated by LF. The latter is the compiler
+profile with a larger parser stack and a startup allocation failure handler.
 The native reader checks the envelope, kind, exact section layout and
-source header before compilation. See [omgc](../../gpu/tile/OMGC.md)
-for accepted host targets and examples.
+source header before compilation. Explicit target conflicts fail with 61.
+The unified compiler accepts the same section through `omc` input detection
+and `omgc --native`. An RV64 section begins with the literal bytes
+`target rv64\nom2\n`, followed by at most 1 MiB of source. Its three
+environments use one payload. The integrity check does not grant execution
+authority. See [omgc](../../gpu/tile/OMGC.md) for command examples.
 
 ## 2. Fail-Closed Verification (`omgsVerify`)
 

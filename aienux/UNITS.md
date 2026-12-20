@@ -1,4 +1,4 @@
-# aienux/: Pure-Omega Aienux units (step 1)
+# Pure-Omega Aienux units
 
 Aienux is the operating system layer of Sovereign Intelligence (SI). Step 1 brought all 132 non-evidence pure-Omega (`.om`) files from canonical Aienux (`rad:z2Q6ob2gL6Qo5oUMpyehukayVF7mN`) main `1f12818d06ab0eb89cd592f83e13197477b36c07` into `omega-mv` with their Git history (22 commits). Command and maps: `aienux/import/step1-om/`.
 
@@ -16,7 +16,7 @@ One additional 1-line Omega directive file, `aienux/allen/target-x86efi.om` (`ta
 
 ## The units and their gate
 
-`aienux/units.tsv` lists **112 units** (`NAME [@run|@qemu]` followed by ordered `.om` parts, single spaces; 42 behavioral self-test units are tagged `@run`):
+The original 112 units in `aienux/units.tsv` included 42 host self-tests. The original groups were
 
 - 48 core Aienux units (`tcp_*` 4, `nvme_*` 4, `x86_*` 4, `lm1b` 1, `platform_unit` 1, `spark_image`/`imac_image`/`hwgates` 3, `allen_fw` `target x86efi` + `allen_main` + `allen_provider` + `allen_stdio_overflow` + 27 `allen_test_*` = 31)
 - 19 OS-layer sibling units from `rtl8127-omega` (`rtl8127_probe`, `rtl8127_driver`), `spark-supervisor` (`aien_supervise`, `aien_supervise_root`, `aien_watch`, `supervisor_tests_load`), and `spark-connector` (`connector_signer`, `connector_celldrv`, plus 11 standalone gate/runner units).
@@ -45,3 +45,20 @@ Every non-Omega first-party file outside `evidence/` and `vendor/` at Aienux `1f
 - `retired` (97): retired crumb metadata (DRA-97).
 
 Pure-Omega kernel modules now live under `aienux/kernel/{core,hal,mm,arch,arm64,artifact,x86}/` (33 `.om` files total); remaining low-level bare-metal C/assembly entry files listed in `aienux/NOT-YET-OMEGA.tsv` remain upstream pending final hardware-boot retirement.
+
+## Step 2
+
+The [second import](import/step2-om/README.md) adds 22 rows. The gate compiles
+16 GPU function units, kcheck, M16 and two Helix programs without executing
+them. Only the GPU policy self-test and the standalone SI2 receipt test use
+`@run`. The later `si2_check` row builds the non-executing packet
+verifier. The Linux executable-memory test uses [omgc](si2/README.md)
+separately from this pinned-compiler ledger.
+
+## L554 offline work
+
+[Eleven L554 units](gsp/l554/README.md) include the range stream, scalar and
+manager self-tests (`@run`), resource replay, console, queue service, framed
+service and Stage C resource manager. All eight build for the host and RV64
+through `gpu/tile/omgc.mk`. The trace generator and two Aienux peers run on
+the host. All tests use offline CPU simulation.

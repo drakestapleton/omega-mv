@@ -2,6 +2,7 @@
 
 <p align="center">
   <a href="#try-omega"><b>Try Omega</b></a> ·
+  <a href="#compile-a-gpu-kernel-with-omgc"><b>omgc</b></a> ·
   <a href="#learn-omega"><b>Learn</b></a> ·
   <a href="#time-portal"><b>Time Portal</b></a> ·
   <a href="#inference-and-training"><b>Inference and training</b></a> ·
@@ -110,6 +111,19 @@ seed/out/omc-x86_64 < seven.om > seven && chmod +x seven && { ./seven; echo $?; 
 ```
 
 </details>
+
+### Compile a GPU kernel with omgc
+
+`omc` and [`omgc`](gpu/tile/OMGC.md) use the same executable. Given a Tile kernel, `omgc` writes raw SM121 instructions. `omc` writes a record that includes the launch information. Use `omgc --hxp` to request that record explicitly.
+
+Try the [NVFP4 matrix multiplication example](gpu/tile/nvfp4-gemm.omg.hex) on Apple Silicon. On Arm Linux, replace `omgc-macos` with `omgc`. On x86-64 Linux, use `omgc-x86_64`.
+
+```sh
+seed/out/omgc-macos gpu/tile/nvfp4-gemm.omg.hex > kernel.sass &&
+shasum -a 256 kernel.sass
+```
+
+The 5,120-byte file should have SHA-256 `aba576c8146501ec3948ddb1d1be3986a023ff7ddc947158f5cf1d41738ab71b`. This tests code generation. It runs entirely on the CPU.
 
 ## Learn Omega
 
@@ -253,7 +267,7 @@ What happens if you build the same compiler four different ways? Each strand sta
 
 The 1.0 candidate corrects a loop bug. The compiler used to assume the index was inside the loop even when the loop was about to stop. That could skip the final invariant check. [This example](seed/omc/contracts/forcarry.om) now exits with `110` when the invariant fails. [A valid loop](seed/omc/contracts/forbodyrange.om) exits with `0`.
 
-On AArch64 Linux, `sha256sum -c seed/out/omc.sha256` checks your copy. The repaired compiler has SHA-256 `5d6522e2fde2f8f522e8713c01603bf057c7e3c24e23dccb39282a48dba82406`. [Run the complete Omega 1.0.0 manifest](seed/conformance/README.md#full-c2-manifest) or [inspect all 5,876 cases](seed/qualification/om2/manifest-c2-1.0.0.txt).
+On AArch64 Linux, `sha256sum -c seed/out/omc.sha256` checks your copy. The repaired compiler has SHA-256 `7a1069718f5cefff5affae888a74d5b0514619864b59a9bec27673bedf931b19`. [Run the complete Omega 1.0.0 manifest](seed/conformance/README.md#full-c2-manifest) or [inspect all 5,876 cases](seed/qualification/om2/manifest-c2-1.0.0.txt).
 
 On AArch64 Linux, run either check from a fresh Git clone.
 
@@ -291,6 +305,7 @@ The candidate reproduced its own binary from the seed and passed 50 contract tes
 | Hardware | [GPU stack](docs/handbook/06-gpu-and-inference-stack.md) · [SPIR-V](docs/SPIRV.md) · [UEFI](docs/A64-EFI.md) |
 | Verification | [Checks and evidence](docs/handbook/09-verification-gates-and-evidence.md) · [Evidentia proofs](proofs/flow/) · [Crucible](bench/aien_crucible/README.md) |
 | Source map | [All folders](FOLDERS.md) · [Sovereign Intelligence](si/README.md) · [Engineering notes](ENGINEERING-NOTES.md) |
+| Operating system | [Aienux](aienux/README.md) is the core of AienOS. [Replay L554 offline](aienux/gsp/l554/README.md) or inspect the original evidence in the [upstream repository](https://interplane.io/drakestapleton/aienux). |
 
 <details>
 <summary><b>Papers and citation</b></summary>

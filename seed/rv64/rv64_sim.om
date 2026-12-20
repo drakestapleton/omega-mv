@@ -1,6 +1,7 @@
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 note seed/rv64/rv64_sim.om: Standalone Pure Seeded OM-2 RV64IM ELF64 Validator & Reference Interpreter.
-note Usage: rv64_sim <elf_path>
+note Usage: rv64_sim <elf_path> [--replay]
+note --replay permits up to 1 MiB on stdin, stack destinations only, 100M steps.
 note Validates static Linux ELF64 EM_RISCV=243 (0x00f3) with strict W^X (p_flags=5, no PF_W|PF_X)
 note and executes RV64IM instructions (including ecall a7=93/94 exit status).
 note Exit codes: guest exit code (0..255) on clean ecall exit; 90=usage/IO, 91=bad ELF/W^X, 92=fault/illegal, 93=step limit.
@@ -20,12 +21,14 @@ global sim_elf_len ulong 1
 global sim_stack uchar 65536
 global sim_x ulong 32
 global sim_arg uchar 4096
+text sim_replay_flag "--replay"
+global sim_remaining ulong 1
 global sim_rbuf uchar 65536
 
 note [0]=entry [1]=code_vaddr [2]=code_off [3]=code_filesz [4]=pc [5]=next_pc [6]=fault [7]=halted [8]=exit_code
 global sim_st ulong 16
 
-text sim_e_use "rv64_sim: usage: rv64_sim <elf_path>\n"
+text sim_e_use "rv64_sim: usage: rv64_sim <elf_path> [--replay]\n"
 text sim_e_io "rv64_sim: cannot read ELF file\n"
 text sim_e_elf "rv64_sim: invalid ELF64 EM_RISCV or W^X header\n"
 text sim_e_fault "rv64_sim: execution fault or illegal RV64IM instruction\n"
@@ -79,8 +82,21 @@ fn sim_sext u_v ulong u_bits ulong to ulong
 end
 
 fn sim_load_file to void
-  if ne argcnt 2
-    sim_fail SIM_ERR_IO sim_e_use
+  if eq argcnt 3
+    u_len = argread 2 sim_arg 0 4095
+    if ne u_len long len sim_replay_flag
+      sim_fail SIM_ERR_IO sim_e_use
+    end
+    for u_k ulong len sim_replay_flag
+      if ne get sim_arg u_k get sim_replay_flag u_k
+        sim_fail SIM_ERR_IO sim_e_use
+      end
+    end
+    put sim_remaining 0 1048576
+  else
+    if ne argcnt 2
+      sim_fail SIM_ERR_IO sim_e_use
+    end
   end
   u_al = argread 1 sim_arg 0 4095
   if le u_al 0
@@ -592,11 +608,52 @@ fn sim_exec_op u_w ulong to void
   put sim_x u_rd u_r
 end
 
+fn sim_read_stdin to void
+  u_buf = get sim_x 11
+  u_count = get sim_x 12
+  u_end = add SIM_STACK_BASE SIM_STACK_SIZE
+  if or lt u_buf SIM_STACK_BASE gt u_buf u_end
+    put sim_st 6 1
+    ret
+  end
+  if or gt u_count sub u_end u_buf ne get sim_x 10 0
+    put sim_st 6 1
+    ret
+  end
+  if eq u_count 0
+    put sim_x 10 0
+    ret
+  end
+  u_left = get sim_remaining 0
+  if gt u_count u_left
+    u_count = u_left
+  end
+  if eq u_left 0
+    note Refuse excess input instead of pretending that the stream ended.
+    u_more = read 0 sim_rbuf 0 1
+    if ne u_more 0
+      put sim_st 6 1
+      ret
+    end
+    put sim_x 10 0
+    ret
+  end
+  u_read = read 0 sim_stack sub u_buf SIM_STACK_BASE u_count
+  if gt u_read 0
+    put sim_remaining 0 sub u_left ulong u_read
+  end
+  put sim_x 10 bitcast ulong u_read
+end
+
 fn sim_exec_ecall to void
   u_sys = get sim_x 17
   if or eq u_sys 93 eq u_sys 94
     put sim_st 7 1
     put sim_st 8 and get sim_x 10 255
+    ret
+  end
+  if and eq u_sys 63 eq argcnt 3
+    sim_read_stdin
     ret
   end
   if eq u_sys 64
@@ -710,7 +767,11 @@ fn main to int
   put sim_st 7 0
   put sim_st 8 0
   u_steps = ulong 0
-  while lt u_steps SIM_MAX_STEPS bound 5000000
+  u_limit = SIM_MAX_STEPS
+  if eq argcnt 3
+    u_limit = 100000000
+  end
+  while lt u_steps u_limit bound 100000000
     sim_step
     if ne get sim_st 6 0
       sim_fail SIM_ERR_FAULT sim_e_fault
