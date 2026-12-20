@@ -18,11 +18,8 @@ TLS_STUB="train/forge/tests/tls_loopback_stub.om"
 M5_LIBS="train/forge/formats/safetensors.om train/forge/cluster/ckpt_mgr.om train/forge/cluster/cloud_sync.om train/forge/cluster/elastic_rdzv.om train/forge/cluster/prom_nvml.om"
 TEST_M5="train/forge/tests/test_m5.om"
 
-INSPECTOR="${OMEGA_INSPECTOR:-/Users/drakestapleton/.local/bin/omega-inspector}"
-EVIDENTIA_V2="${EVIDENTIA_KERNEL_V2:-/Users/drakestapleton/.local/bin/evidentia_kernel_v2}"
-EVIDENTIA_STORE="${EVIDENTIA_STORE:-/Users/drakestapleton/.local/bin/evidentia_store}"
+INSPECTOR="${OMEGA_INSPECTOR:-$HOME/.local/bin/omega-inspector}"
 
-ROOT_M5="a6edf2b87222bfa772848a3e6dfaf795d5e9a5b905426c6e127f8416ec643dbe"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -53,7 +50,7 @@ fi
 
 echo "[gate_m5] 2/4: compile & run test_m5 ($OS/$ARCH)"
 if [ "$OS" = "Darwin" ]; then
-  OMC_BIN="${OMC_BIN:-/Users/drakestapleton/.local/bin/omc}"
+  OMC_BIN="${OMC_BIN:-$HOME/.local/bin/omc}"
   { printf 'target a64macos\nom2\n'; cat $DEPS $M1_LIBS $M2_LIBS $M3_LIBS $M4_LIBS $TLS_STUB $M5_LIBS $TEST_M5; } | "$OMC_BIN" > "$TMP/test_m5"
   chmod +x "$TMP/test_m5"
   codesign -s - -f "$TMP/test_m5" >/dev/null 2>&1
@@ -102,29 +99,6 @@ else
 fi
 
 echo "[gate_m5] 3/4: Evidentia OMEV02 proof + negative controls"
-if [ -x "$EVIDENTIA_V2" ]; then
-  "$EVIDENTIA_V2" --verify-v2 train/forge/proofs/elastic_epoch_mono.omev2 --no-axioms --require-root "$ROOT_M5"
-  if [ -x "$EVIDENTIA_STORE" ]; then
-    set +e
-    "$EVIDENTIA_STORE" author train/forge/proofs/elastic_epoch_mono_bad.evp --out "$TMP/bad.omev2" >/dev/null 2>&1
-    BAD_RC=$?
-    set -e
-    [ "$BAD_RC" -ne 0 ]
-    echo "  neg_bad_evp: rejected rc=$BAD_RC"
-  fi
-  cp train/forge/proofs/elastic_epoch_mono.omev2 "$TMP/tampered.omev2"
-  dd if="$TMP/tampered.omev2" of="$TMP/p100.bin" bs=1 skip=100 count=1 2>/dev/null
-  b="$(od -An -tu1 "$TMP/p100.bin" | tr -d ' ')"
-  nb=$(( (b ^ 1) ))
-  printf "\\$(printf '%03o' "$nb")" | dd of="$TMP/tampered.omev2" bs=1 seek=100 count=1 conv=notrunc 2>/dev/null
-  set +e
-  "$EVIDENTIA_V2" --verify-v2 "$TMP/tampered.omev2" --no-axioms >/dev/null 2>&1
-  TAMP_RC=$?
-  set -e
-  [ "$TAMP_RC" -ne 0 ]
-  echo "  neg_tamper_omev2: rejected rc=$TAMP_RC"
-else
-  echo "  evidentia: SKIPPED (not present on this host)"
-fi
+make -s -f train/forge/proofs/check.mk PROOF_OUT="$TMP" m5
 
 echo "[gate_m5] 4/4: GATE_M5 PASS"

@@ -14,7 +14,7 @@ M1_LIBS="train/forge/core/strand_io.om train/forge/formats/toml_cfg.om train/for
 M2_LIBS="train/forge/formats/npy_npz.om train/forge/data/stream_mix.om train/forge/core/hooks_neuro.om"
 TEST_M2="train/forge/tests/test_m2.om"
 
-INSPECTOR="${OMEGA_INSPECTOR:-/Users/drakestapleton/.local/bin/omega-inspector}"
+INSPECTOR="${OMEGA_INSPECTOR:-$HOME/.local/bin/omega-inspector}"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -45,7 +45,7 @@ fi
 
 echo "[gate_m2] 2/3: compile & run test_m2 ($OS/$ARCH)"
 if [ "$OS" = "Darwin" ]; then
-  OMC_BIN="${OMC_BIN:-/Users/drakestapleton/.local/bin/omc}"
+  OMC_BIN="${OMC_BIN:-$HOME/.local/bin/omc}"
   { printf 'target a64macos\nom2\n'; cat $DEPS $M1_LIBS $M2_LIBS $TEST_M2; } | "$OMC_BIN" > "$TMP/test_m2"
   chmod +x "$TMP/test_m2"
   codesign -s - -f "$TMP/test_m2" >/dev/null 2>&1
