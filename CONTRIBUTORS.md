@@ -4,6 +4,7 @@ Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table be
 
 | Model | What it did |
 |---|---|
+| Gemini (via Antigravity, under Drake Stapleton's direction) | Renamed the reserved `sendfd` parameter to `record_fd` in `tests/arboris/probe-common.om`, verified the Arboris mutation control (`sendfd` -> `rc=16`, `record_fd` -> `rc=0`), and completed exact-head Omega 1.0.0 qualification and native Interplane release landing. |
 | Codex (under Drake Stapleton’s direction) | Requalified WebAssembly and SPIR-V for the unified compiler, checked the system calls of the bootstrap and unified builds separately, refreshed the generated bridge bindings and removed seven retired callers from the legacy AArch64 list. |
 | Codex (under Drake Stapleton’s direction) | Recorded the Omega 1.0.0 review procedure and updated the compiler trust check for the unified executable. Tested five kernels on the DGX Spark GB10 at `e5999687b` (`MICROKERNEL_SASS_PASS`, `XID_DELTA=0`). Four matched bit for bit and RMSNorm passed its numerical tolerance. |
 | Codex (under Drake Stapleton’s direction) | Integrated the unified `omc` and `omgc` compiler with the repaired host core, corrected stack header handling and x86-64 generation, and packaged the commands with a reproducible Tile example. This build passed the SM121 simulator. Physical GB10 execution of this compiler example was NOT_RUN. |
