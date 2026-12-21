@@ -56,3 +56,16 @@ capabilities-doc: $(SM_OUT)/catalog
 intelligence-check: $(SM_OUT)/catalog
 	@$(SM_OUT)/catalog <$(SM_ROWS) >$(SM_OUT)/checked.md
 	@cmp $(SM_OUT)/checked.md CAPABILITIES.md
+
+# The archive verifier and the single-shard CLI use one strict decoder.
+$(SM_OUT)/vault.om: $(SM_OUT)/codec.om om/tls/sha2.om $(SM_DIR)/vault.om | $(SM_OUT)
+	@{ sed '/^fn main to int/,$$d' $<; cat om/tls/sha2.om $(SM_DIR)/vault.om; } >$@.parts
+	@$(sm_assemble)
+semantic-memory-tools: $(SM_OUT)/vault
+
+# Native Omega LLM on the host, with the upstream GPU and server stubs.
+SM_LLM := $(addprefix train/omega-llm/native/,$(addsuffix .om,math data lpool model adam ckpt bpe spec cli noserve nogpu lio))
+$(SM_OUT)/ollm.om: $(SM_LLM) mk/semantic-memory.mk | $(SM_OUT)
+	@{ echo om2; cat $(SM_LLM); } >$@.parts
+	@$(sm_assemble)
+semantic-memory-tools: $(SM_OUT)/ollm

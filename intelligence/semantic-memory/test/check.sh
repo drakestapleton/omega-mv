@@ -13,14 +13,20 @@ codec=$build/codec
 omgc=$root/seed/out/omgc
 export OMEGA_INSPECTOR=${OMEGA_INSPECTOR:-$HOME/.local/bin/omega-inspector}
 printf "2b996a2f142ce66b74a3db24dfce50fe9047c922f028a19dae220ad8c14bf655  %s\n" "$OMEGA_INSPECTOR" | sha256sum --quiet -c -
+store=${EVIDENTIA_STORE:-$HOME/.local/bin/evidentia_store}
+kernel=${EVIDENTIA_KERNEL_V2:-$HOME/.local/bin/evidentia_kernel_v2}
+printf "f82d0e926b79bbbd3637d01c61d7e3464dbdd94f1900b74b78cfc57448889049  %s\n" "$store" | sha256sum --quiet -c -
+printf "a660e71cdff2f96a90afdcac826ab643e9eb45d270e970b9facb5808020f60dc  %s\n" "$kernel" | sha256sum --quiet -c -
 echo "Synthetic results in $out"
 test "$omgc" -ef seed/out/omc
-for unit in codec measure; do
+for unit in codec measure vault; do
   timeout 10 "$OMEGA_INSPECTOR" scan "$testdir/../$unit.om" --strict --json >"$out/$unit.unit.scan"
   grep -Fq '"verdict":"CLEAN"' "$out/$unit.unit.scan"
   timeout 10 "$OMEGA_INSPECTOR" scan "$build/$unit.om" --strict --json >"$out/$unit.scan"
   grep -Fq '"verdict":"CLEAN"' "$out/$unit.scan"
 done
+timeout 10 "$OMEGA_INSPECTOR" scan "$build/ollm.om" --strict --json >"$out/ollm.scan"
+grep -Fq '"verdict":"CLEAN"' "$out/ollm.scan"
 # These two Forge commands only pack and verify a section. No device is opened.
 OMC_BIN=$root/seed/out/omc timeout 25 sh train/forge/build_gb10_runner.sh "$out/forge"
 sed '1d' omega-helix/tools/omkc/omkc.om | timeout 15 seed/out/omc >"$out/stock"
@@ -86,6 +92,17 @@ reject 61 "$codec" trace 2
 reject 70 "$codec" trace 3
 reject 2 "$codec" trace 0
 echo 'PASS OMK01, frozen token IDs, Forge integrity and cross-shard retrieval'
+# Each synthetic catalog has explicit IDs, groups, offsets and byte sources.
+add_fixture() {
+  local n digest
+  n=$(wc -c <"$4")
+  digest=$(sha256sum <"$4" | cut -c1-64)
+  printf '%s\t%d\t%d\t%s\t%s\tfixture-%s\n' "$2" "$3" "$n" "$digest" "$digest" "$1" >>catalog.tsv
+  printf '%-24s%010d%010d\n' "$2" "$3" "$n" >>locations
+}
+. "$testdir/vault.sh"
+. "$testdir/train.sh"
+. "$testdir/proof.sh"
 
 "$omgc" --memory --emit-om 0 16 8 <fit.tsv >rows.om
 "$omgc" --pack-native rows.om >rows.omg
@@ -105,6 +122,23 @@ echo 'PASS MEMC exact retrieval through OMGC, all IDs, repeated query and invali
 
 "$build/measure" <recalled 3<held.tsv 4>graph >result
 cmp "$testdir/expected.tsv" result
+"$codec" pack graph >graph.omk
+./forge forge-pack-strand graph.omk graph.omg
+./forge forge-verify-strand graph.omg graph.checked
+cmp graph.omk graph.checked
+"$codec" unpack graph.checked >graph.restored
+cmp graph graph.restored
+"$build/measure" replay <recalled 3<held.tsv 4<graph.restored >replayed
+cmp result replayed
+head -c -1 graph >short
+cat graph graph >extra
+cp graph changed
+printf '\377' | dd of=changed bs=1 seek=1 conv=notrunc status=none
+for failure in short extra changed; do
+  reject 61 "$build/measure" replay <recalled 3<held.tsv 4<"$failure"
+done
+reject 2 "$build/measure" replayX <recalled 3<held.tsv 4<graph
+reject 2 "$build/measure" replay extra <recalled 3<held.tsv 4<graph
 sed '1s/B/A/' held.tsv >overlap
 reject 61 "$build/measure" <recalled 3<overlap 4>rejected-graph
 sed '1s/addx/junk/' held.tsv >unknown

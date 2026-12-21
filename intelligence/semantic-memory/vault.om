@@ -1,0 +1,487 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Trusted local vault. Catalog order assigns IDs, the first use owns the bytes.
+note No names, content, token values or checksums appear in the audit output.
+text vaCatalog "catalog.tsv"
+text vaInventory "inventory"
+text vaAudit "audit"
+text vaTokens "tokens"
+text vaColumns "groups\tentries\tunique\tlogical_bytes\tunique_bytes"
+text vaStats "first\tgroups\tentries\tunique\tlogical_bytes\tunique_bytes\tshards\tpacked_bytes\ttokens"
+const VA_LIMIT ulong 131072
+const VA_BUCKETS ulong 1024
+global vaBlock uchar 65536
+global vaLine uchar 8192
+global vaField ulong 7
+global vaDigest uchar 4194304
+global vaTable uint 262144
+global vaOrigin uint 131072
+global vaGroup uint 131072
+global vaStart ulong 131072
+global vaLength ulong 131072
+global vaNames uchar 24576
+global vaSize ulong 1024
+global vaCount ulong 5
+global vaSummary ulong 7
+global vaPage ulong 2
+
+fn vaFields n ulong to bool
+  col = ulong 0
+  put vaField 0 0
+  for i ulong n bound 8192
+    ch = get vaLine i
+    if or eq ch 0 eq ch 13
+      ret false
+    end
+    if eq ch 9
+      if or ge col 5 eq i get vaField col
+        ret false
+      end
+      col = add col 1
+      put vaField col add i 1
+    end
+  end
+  put vaField 6 add n 1
+  ret and eq col 5 gt n get vaField 5
+end
+
+fn vaWidth column ulong to ulong
+  ret sub sub get vaField add column 1 get vaField column 1
+end
+
+fn vaNumber column ulong to ulong
+  n = vaWidth column
+  if gt n 10
+    ret 100000000000
+  end
+  pos = get vaField column
+  v = ulong 0
+  for i ulong n bound 10
+    b = ulong get vaLine add pos i
+    if or lt b 48 gt b 57
+      ret 100000000000
+    end
+    v = add mul v 10 sub b 48
+  end
+  ret v
+end
+
+fn vaHex b uchar to ulong
+  if and ge b 48 le b 57
+    ret sub ulong b 48
+  end
+  if and ge b 97 le b 102
+    ret sub ulong b 87
+  end
+  ret 16
+end
+
+note Only the payload digest belongs to the decoded bytes. The original
+note source may have been compressed before collection and has its own digest.
+fn vaReadDigest row ulong to bool
+  if or ne vaWidth 3 64 ne vaWidth 4 64
+    ret false
+  end
+  for i ulong 32
+    k = add get vaField 3 mul i 2
+    a = vaHex get vaLine k
+    b = vaHex get vaLine add k 1
+    if or gt a 15 gt b 15
+      ret false
+    end
+    put vaDigest add mul row 32 i uchar add mul a 16 b
+  end
+  for i ulong 64
+    if gt vaHex get vaLine add get vaField 4 i 15
+      ret false
+    end
+  end
+  ret true
+end
+
+fn vaSame a ulong b ulong to bool
+  for i ulong 32
+    if ne get vaDigest add mul a 32 i get vaDigest add mul b 32 i
+      ret false
+    end
+  end
+  ret true
+end
+
+note Open addressing selects candidate rows. Compare all 32 bytes on a hit.
+fn vaOwner row ulong to ulong
+  pos = mul row 32
+  h = ulong 0
+  for i ulong 3
+    h = add shl h 8 ulong get vaDigest add pos i
+  end
+  for i ulong 4096
+    slot = and add h i 262143
+    seen = ulong get vaTable slot
+    if eq seen 0
+      put vaTable slot uint add row 1
+      ret row
+    end
+    if vaSame row sub seen 1
+      ret sub seen 1
+    end
+  end
+  ret VA_LIMIT
+end
+
+fn vaNamed g ulong to bool
+  for j ulong 24
+    if ne get vaNames add mul g 24 j get argb j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn vaBucket to ulong
+  width = vaWidth 0
+  if or gt width 24 eq shardName 0 0
+    ret VA_BUCKETS
+  end
+  for j ulong 24
+    b = uchar 32
+    if lt j width
+      b = get vaLine j
+      if eq b 32
+        ret VA_BUCKETS
+      end
+    end
+    if ne b get argb j
+      ret VA_BUCKETS
+    end
+  end
+  groups = get vaCount 0
+  for g ulong groups bound 1024
+    if vaNamed g
+      ret g
+    end
+  end
+  if ge groups VA_BUCKETS
+    ret VA_BUCKETS
+  end
+  for j ulong 24
+    put vaNames add mul groups 24 j get argb j
+  end
+  put vaCount 0 add groups 1
+  ret groups
+end
+
+fn vaLocation g ulong row ulong owner ulong to bool
+  pos = vaNumber 1
+  n = vaNumber 2
+  if gt add pos n 78643200000
+    ret false
+  end
+  if or ne pos numberAt 24 10 ne n numberAt 34 10
+    ret false
+  end
+  if eq owner row
+    if ne pos get vaSize g
+      ret false
+    end
+    put vaSize g add pos n
+    put vaCount 2 add get vaCount 2 1
+    put vaCount 4 add get vaCount 4 n
+  else
+    if ne g ulong get vaGroup owner
+      ret false
+    end
+    if or ne pos get vaStart owner ne n get vaLength owner
+      ret false
+    end
+  end
+  put vaOrigin row uint owner
+  put vaGroup row uint g
+  put vaStart row pos
+  put vaLength row n
+  put vaCount 1 add row 1
+  put vaCount 3 add get vaCount 3 n
+  ret true
+end
+
+fn vaRow fd int n ulong to bool
+  row = get vaCount 1
+  if or ge row VA_LIMIT not vaFields n
+    ret false
+  end
+  if ne pread fd argb 0 45 long mul row 45 45
+    ret false
+  end
+  if or ne get argb 44 10 not vaReadDigest row
+    ret false
+  end
+  g = vaBucket
+  owner = vaOwner row
+  if or ge g VA_BUCKETS ge owner VA_LIMIT
+    ret false
+  end
+  ret vaLocation g row owner
+end
+
+fn vaParse catfd int locfd int to bool
+  used = ulong 0
+  for block ulong 1048576
+    n = read catfd vaBlock 0 65536
+    if lt n 0
+      ret false
+    end
+    if eq n 0
+      if or ne used 0 eq get vaCount 1 0
+        ret false
+      end
+      ret eq pread locfd argb 0 1 long mul get vaCount 1 45 0
+    end
+    for j ulong ulong n bound 65536
+      c = get vaBlock j
+      if eq c 10
+        if not vaRow locfd used
+          ret false
+        end
+        used = 0
+      else
+        if ge used len vaLine
+          ret false
+        end
+        put vaLine used c
+        used = add used 1
+      end
+    end
+  end
+  ret false
+end
+
+fn vaInput to int
+  catfd = int fopen vaCatalog 0 len vaCatalog 0 0
+  if lt catfd 0
+    ret 70
+  end
+  locfd = int fopen locFile 0 len locFile 0 0
+  if lt locfd 0
+    c = fclose catfd
+    ret 70
+  end
+  ok = vaParse catfd locfd
+  c = fclose catfd
+  c = fclose locfd
+  if not ok
+    ret 61
+  end
+  ret 0
+end
+
+note Retain a decoded shard when several payloads share it. Every group
+note starts at byte zero with a fresh, explicitly compared dictionary.
+fn vaLoad g ulong page ulong to bool
+  pos = mul page SHARD
+  if ge pos get vaSize g
+    ret false
+  end
+  expect = sub get vaSize g pos
+  if gt expect SHARD
+    expect = SHARD
+  end
+  if ne readShard page long expect
+    ret false
+  end
+  if eq page 0
+    put vaPage 1 smFreeze
+  else
+    if not smMatches get vaPage 1
+      ret false
+    end
+  end
+  put vaPage 0 add page 1
+  nt = get gstate 1
+  size = add get gstate 2 div add mul nt 10 7 8
+  put vaSummary 4 add get vaSummary 4 1
+  put vaSummary 5 add get vaSummary 5 size
+  put vaSummary 6 add get vaSummary 6 nt
+  ret true
+end
+
+fn vaOpen g ulong to bool
+  for i ulong 24
+    put argb i get vaNames add mul g 24 i
+  end
+  put vaPage 0 0
+  if eq get vaSize g 0
+    ret true
+  end
+  ret vaLoad g 0
+end
+
+fn vaSpan ctx edit ulong * start ulong n ulong to void
+  buf = new uchar 8192 0
+  done = ulong 0
+  while lt done n bound 96
+    take = sub n done
+    if gt take len buf
+      take = len buf
+    end
+    pos = add start done
+    for i ulong take bound 8192
+      put buf i get outbuf add pos i
+    end
+    sha256_update ctx part buf 0 take
+    done = add done take
+  end
+end
+
+fn vaCheck ctx edit ulong * row ulong to bool
+  digest = new uchar 32 0
+  sha256_final ctx digest
+  for i ulong 32
+    if ne get digest i get vaDigest add mul row 32 i
+      ret false
+    end
+  end
+  ret true
+end
+
+note Export re-encodes only this record's bytes. A motif may straddle two
+note records in storage. Its numerical ID cannot safely be sliced out.
+fn vaVisit row ulong emitIds bool to bool
+  ctx = new ulong 40 0
+  sha256_init ctx
+  g = ulong get vaGroup row
+  pos = get vaStart row
+  left = get vaLength row
+  while gt left 0 bound 12717
+    page = div pos SHARD
+    if ne get vaPage 0 add page 1
+      if not vaLoad g page
+        ret false
+      end
+    end
+    start = rem pos SHARD
+    take = sub SHARD start
+    if gt take left
+      take = left
+    end
+    vaSpan ctx start take
+    if emitIds
+      for i ulong take bound 786432
+        put inbuf i get outbuf add start i
+      end
+      smWriteTokens foldSymbols take
+    end
+    left = sub left take
+    pos = add pos take
+  end
+  ret vaCheck ctx row
+end
+
+fn vaVerify g ulong to bool
+  if not vaOpen g
+    ret false
+  end
+  for i ulong get vaCount 1 bound 131072
+    if eq ulong get vaGroup i g
+      n = get vaLength i
+      put vaSummary 0 add get vaSummary 0 1
+      put vaSummary 2 add get vaSummary 2 n
+      if eq i ulong get vaOrigin i
+        if not vaVisit i false
+          ret false
+        end
+        put vaSummary 1 add get vaSummary 1 1
+        put vaSummary 3 add get vaSummary 3 n
+      end
+    end
+  end
+  ret true
+end
+
+fn vaAuditRange first ulong count ulong to int
+  if or eq first 0 eq count 0
+    ret 2
+  end
+  lo = sub first 1
+  if gt add lo count get vaCount 0
+    ret 2
+  end
+  for j ulong count bound 1024
+    if not vaVerify add lo j
+      ret 61
+    end
+  end
+  tab_s vaStats
+  finish_line 1
+  tab_u first
+  tab_u count
+  for i ulong 7
+    tab_u get vaSummary i
+  end
+  finish_line 1
+  ret 0
+end
+
+fn vaExport id ulong to int
+  if or eq id 0 gt id get vaCount 1
+    ret 2
+  end
+  if le smDecode smFile 3 0
+    ret 61
+  end
+  note The lookup in pcnt is independent of each storage dictionary in mot_a and mot_b.
+  smIndexPairs
+  row = sub id 1
+  g = ulong get vaGroup row
+  note First validate the whole record without releasing a prefix.
+  if not vaOpen g
+    ret 61
+  end
+  if not vaVisit row false
+    ret 61
+  end
+  if not vaOpen g
+    ret 61
+  end
+  if not vaVisit row true
+    ret 61
+  end
+  ret 0
+end
+
+fn vaArgument k ulong to ulong
+  n = argread k argb 0 64
+  if or le n 0 gt n 6
+    ret 0
+  end
+  ret numberAt 0 ulong n
+end
+
+fn main to int
+  if and ne argcnt 2 ne argcnt 4
+    ret 2
+  end
+  rc = vaInput
+  if ne rc 0
+    ret rc
+  end
+  if eq argcnt 2
+    if not arg_eq 1 vaInventory
+      ret 2
+    end
+    tab_s vaColumns
+    finish_line 1
+    for i ulong 5
+      tab_u get vaCount i
+    end
+    finish_line 1
+    ret 0
+  end
+  if arg_eq 1 vaAudit
+    first = vaArgument 2
+    count = vaArgument 3
+    ret vaAuditRange first count
+  end
+  if arg_eq 1 vaTokens
+    ret vaExport vaArgument 2
+  end
+  ret 2
+end
