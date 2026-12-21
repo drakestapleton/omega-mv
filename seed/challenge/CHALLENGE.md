@@ -71,7 +71,7 @@ Besides the hashes, the script checks that seed0 and hex1 rebuild themselves, th
 
 ## Pure-Omega log verifier
 
-`si/seed-challenge/challenge.om` accepts both `aarch64` tables (default when `arch` is omitted) and `arch x86_64` tables, rejecting mismatched `host` lines (e.g., an `aarch64` log against an `x86_64` table or vice versa). `si/seed-challenge/test.om` runs 14 positive and negative controls covering both architectures.
+`si/seed-challenge/challenge.om` accepts both `aarch64` tables (default when `arch` is omitted) and `arch x86_64` tables, rejecting mismatched `host` lines (e.g., an `aarch64` log against an `x86_64` table or vice versa). `si/seed-challenge/test.om` runs 16 positive and negative controls covering both architectures.
 
 ## Watch it pass, post your result
 
