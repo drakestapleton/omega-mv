@@ -14,7 +14,7 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 | # | Prompt | Platforms | What it unlocks |
 | ---: | --- | --- | --- |
 | 1 | [Install and run the 5 starter lessons](#1-install-and-run-the-5-starter-lessons) | Mac, ARM Linux, x86-64 Linux | Clone or unpack Omega 1.0, check the compiler hash, and run all 5 starter programs |
-| 2 | [Verify every byte from the 408-byte seed](#2-verify-every-byte-from-the-408-byte-seed) | ARM Linux | Rebuild `omc` from `seed/rung0/seed0.hex`, check all 4 strands, and run the 11-stage compiler gate |
+| 2 | [Verify every byte from the seed](#2-verify-every-byte-from-the-seed) | ARM Linux, x86-64 Linux | Rebuild `omc` from `seed0.hex` (ARM, 408 B) or `seed0_x86_64.hex` (x86-64, 328 B) and run the challenge and gate checks |
 | 3 | [Compile a GPU kernel with omgc and mixed host+GPU](#3-compile-a-gpu-kernel-with-omgc-and-mixed-hostgpu) | Mac, ARM Linux, x86-64 Linux | Emit raw NVFP4 SM121 GPU instructions on CPU and inspect single-file mixed host+GPU syntax |
 | 4 | [Run the tilec proof-carrying tile compiler across backends](#4-run-the-tilec-proof-carrying-tile-compiler-across-backends) | Mac, ARM Linux | Build `tilec`, run `selftest`, verify `mxfp4_gemv` emission and `rc=72` unsupported-op refusal |
 | 5 | [Write a new Omega program with contracts](#5-write-a-new-omega-program-with-contracts) | Mac, ARM Linux, x86-64 Linux | Have your agent write `.om` code with runtime-checked rules and a failing negative control |
@@ -57,24 +57,32 @@ Set up Omega 1.0 in this folder (or clone https://interplane.io/projects/omega-m
 
 ---
 
-## 2. Verify every byte from the 408-byte seed
+## 2. Verify every byte from the seed
 
-**What this unlocks:** Prove independently that the compiler comes from the 408-byte hand-written seed and passes its bootstrap, 4-strand fault injection, and 11-stage compiler gates.
+**What this unlocks:** Rebuild the compiler from the hand-written seed on AArch64 Linux or x86-64 Linux and verify every rung against its pinned table.
 
-**Platforms:** AArch64 Linux.
+**Platforms:** AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Work in a disposable clone of https://interplane.io/projects/omega-mv/repo.git on AArch64 Linux. Do not leave modified files in my main checkout.
+Work in a full clone of https://interplane.io/projects/omega-mv/repo.git (not `--depth 1`, so the pinned challenge commit is present). Do not leave modified files in my main checkout.
 
+On x86-64 Linux / WSL 2:
+1. Run `sh seed/challenge/run.sh` (auto-selects `seed/challenge/expected-x86_64.txt`) and confirm `CHALLENGE PASS` (exit 0) for `seed0_x86_64 -> hex1 -> asm2 -> om4 -> omc_s1 -> omc (stage2 == stage3) -> omc_uni`, plus `r5b_fwd.om` exiting `7`.
+2. Confirm cross-arch refusal: `sh seed/challenge/run.sh --expect seed/challenge/expected.txt` prints `CHALLENGE NOT_RUN` and exits `3`.
+3. Compile `si/seed-challenge/challenge.om` and `si/seed-challenge/test.om` with `target x86linux` + `seed/out/omc-x86_64` into a temp directory. Verify `challenge.om` accepts `build/seed/challenge/challenge.log` (exit 0), refuses a forged log and an `aarch64` host line (exit 1), and `test.om` prints `SEED-CHALLENGE TEST SUITE PASS (14/14)`.
+4. Delete the temp directory and report exact commands, exit codes, and SHA-256 digests.
+
+On AArch64 Linux:
 1. Save a copy of the shipped compiler as /tmp/omc.before and verify `sha256sum -c seed/out/omc.sha256`.
-2. Rebuild from the 408-byte seed (`seed/rung0/seed0.hex`) by running `sh seed/omega-from-seed.sh` and compare `/tmp/omc.before` against the rebuilt `seed/out/omc` with `cmp`.
-3. Run the 4-strand bootstrap and fault-injection check: `sh seed/helix/braid4-verify.sh`.
-4. Run the 11-stage compiler verification suite: `sh seed/omc/verify-compiler.sh`.
-5. Check the Omega 1.0.0 manifest guide at `seed/conformance/README.md` and report how `seed/qualification/om2/manifest-c2-1.0.0.txt` (5,876 cases) replays on this host.
-6. Remove `/tmp/omc.before` and any scratch files, and report exact commands, exit codes, and SHA-256 digests. Call out any skipped or NOT_RUN step honestly.
+2. Run `sh seed/challenge/run.sh` (auto-selects `seed/challenge/expected.txt`) and confirm `CHALLENGE PASS` (exit 0); confirm `sh seed/challenge/run.sh --expect seed/challenge/expected-x86_64.txt` prints `CHALLENGE NOT_RUN` and exits `3`.
+3. Rebuild from the 408-byte seed (`seed/rung0/seed0.hex`) by running `sh seed/omega-from-seed.sh` and compare `/tmp/omc.before` against the rebuilt `seed/out/omc` with `cmp`.
+4. Run the 4-strand bootstrap and fault-injection check: `sh seed/helix/braid4-verify.sh`.
+5. Run the 11-stage compiler verification suite: `sh seed/omc/verify-compiler.sh`.
+6. Check the Omega 1.0.0 manifest guide at `seed/conformance/README.md` and report how `seed/qualification/om2/manifest-c2-1.0.0.txt` (5,876 cases) replays on this host.
+7. Remove `/tmp/omc.before` and any scratch files, and report exact commands, exit codes, and SHA-256 digests. Call out any skipped or NOT_RUN step honestly.
 ```
 
-**What your agent should show back:** Matching SHA-256 for `seed/out/omc`, `cmp` exit `0`, `braid4-verify.sh` pass with fault detection, 11/11 stages passing in `verify-compiler.sh`, and honest status for anything skipped.
+**What your agent should show back:** Matching rung and compiler SHA-256 digests, `CHALLENGE PASS` (exit `0`), cross-arch refusal (`CHALLENGE NOT_RUN`, exit `3`), verifier acceptance and negative-control refusals (`14/14` in `test.om` on x86-64; `cmp` exit `0`, `braid4-verify.sh`, and `verify-compiler.sh` on AArch64), and honest status for anything skipped.
 
 ---
 

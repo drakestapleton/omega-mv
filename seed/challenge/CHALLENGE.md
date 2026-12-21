@@ -14,46 +14,36 @@ rung is a program written by the rung before it.
 
 ## Run it
 
-Needs AArch64 Linux (a Raspberry Pi 4/5 on a 64-bit OS, an Ampere or Graviton box, Apple silicon running
-an arm64 Linux VM, a DGX Spark) with `git`, `sh`, `awk`, `sed`, `tar` and coreutils. No root, no
-network after the clone, no compiler.
+Needs AArch64 Linux (Raspberry Pi 4/5, Ampere, Graviton, arm64 Linux VM, DGX Spark) or x86-64 Linux / WSL 2, with `git`, `sh`, `awk`, `sed`, `tar`, and coreutils. No root, no network after the clone, no compiler.
 
-Get a copy of the project from its page, <https://interplane.io/drakestapleton/omega-mv> (the page shows how),
-then:
+Get a copy of the project from its page, <https://interplane.io/drakestapleton/omega-mv> (the page shows how), then:
 
 ```sh
 cd omega-mv
 sh seed/challenge/run.sh
 ```
 
-It prints one line per input file and per rung, and ends with `CHALLENGE PASS` (exit 0) or
-`CHALLENGE FAIL` (exit 1). On another architecture it prints `CHALLENGE NOT_RUN` and exits 3: the seed
-programs are AArch64 Linux ELF files and are never emulated or translated by this script. The full log,
-with every hash, is `build/seed/challenge/challenge.log`.
+Without `--expect`, `run.sh` selects `seed/challenge/expected.txt` on `Linux/aarch64` and `seed/challenge/expected-x86_64.txt` on `Linux/x86_64`. With `--expect FILE`, it checks the table's `arch` line (default `aarch64`) against `uname -s`/`uname -m` and prints `CHALLENGE NOT_RUN` (exit 3) on mismatch. It never emulates.
 
-The script builds in `build/seed/challenge/` from `git archive <pin>`: it never runs
-`seed/omega-from-seed.sh` and never rewrites a tracked file.
+It prints one line per input file and per rung, and ends with `CHALLENGE PASS` (exit 0) or `CHALLENGE FAIL` (exit 1). The full log, with every hash, is `build/seed/challenge/challenge.log`.
 
-Use a full clone. In a `git clone --depth 1` the pinned commit is missing, and the script stops with
-`CHALLENGE NOT_RUN: pin … is not in this clone` (exit 3). Running
-`git fetch --depth 1 origin <pin>` (the `pin` line of the table) first makes a shallow clone work.
+The script builds in `build/seed/challenge/` from `git archive <pin>`: it never runs `seed/omega-from-seed.sh` and never rewrites a tracked file.
+
+Use a full clone. In a `git clone --depth 1` the pinned commit is missing, and the script stops with `CHALLENGE NOT_RUN: pin … is not in this clone` (exit 3). Running `git fetch --depth 1 origin <pin>` (the `pin` line of the table) first makes a shallow clone work.
 
 ## The published values
 
-The challenge is versioned. Each version is a table naming a pin and the sha256 and size of each input
-and each rung. Every value was read from the file committed at the pin (`git show <pin>:<path> |
-sha256sum`) before anything was rebuilt, so a table does not come from the build it checks. A new version
-adds a table; an old one is never rewritten, so a result reproduced against it stays checkable.
+The challenge is versioned. Each version is a table naming a pin and the sha256 and size of each input and each rung. Every value was read from the file committed at the pin (`git show <pin>:<path> | sha256sum`) before anything was rebuilt, so a table does not come from the build it checks. A new version adds a table; an old one is never rewritten, so a result reproduced against it stays checkable.
 
-| Version | Table | Pin | Why |
-|---|---|---|---|
-| v2 (default) | `seed/challenge/expected.txt` | `c945f974674cd5ba0276759d161888bc6735fd56` | om4's function table grows from 512 to 4096 entries (omega#1013) |
-| v1 | `seed/challenge/expected-v1.txt` | `369dbc96daa1684db2d7c2c7085bbf16b3fd77ee` | first published table |
+| Version | Table | Arch | Pin | Why |
+|---|---|---|---|---|
+| v2 (AArch64 default) | `seed/challenge/expected.txt` | `aarch64` | `c945f974674cd5ba0276759d161888bc6735fd56` | om4's function table grows from 512 to 4096 entries (omega#1013) |
+| v1 | `seed/challenge/expected-v1.txt` | `aarch64` | `369dbc96daa1684db2d7c2c7085bbf16b3fd77ee` | first published table |
+| x86-64 v1 (x86-64 default) | `seed/challenge/expected-x86_64.txt` | `x86_64` | `fdec00b34d770c99a54a8385e59d6b0561130b03` | native x86-64 Linux ladder (`seed0_x86_64` through `omc_uni`) |
 
-`sh seed/challenge/run.sh` checks v2; `sh seed/challenge/run.sh --expect seed/challenge/expected-v1.txt`
-checks v1. Until omega#1013 the v1 table was `expected.txt`.
+`sh seed/challenge/run.sh` checks `expected.txt` on AArch64 or `expected-x86_64.txt` on x86-64; `sh seed/challenge/run.sh --expect seed/challenge/expected-v1.txt` checks v1 on AArch64. Until omega#1013 the v1 table was `expected.txt`.
 
-v2:
+AArch64 v2:
 
 | Rung | Written by | Bytes | sha256 |
 |---|---|---:|---|
@@ -63,13 +53,25 @@ v2:
 | om4 | asm2 from `table.s2 table3.s2 table4.s2 om4.s` | 14,224 | `bfc1cfd197348c398be19425b21704ad5ea79d28e33c0e1eff676142f47812b7` |
 | omc (stages 1, 2 and 3) | om4, then omc itself, from `seed/omc/omc.om` | 625,676 | `3ad9f10f64309e7acf8a725082b28e23a2a4aeb07e98322fb4dc0fcd8fc93194` |
 
-v1 differs in om4 (`d0da40e45f1fcc45d9a39c9c52c9d745b545e076970729e51c12d76ef519efab`, 14,224 B) and omc
-(`2c82480596bbdc50cda9626866209ef662d5834f278f839ff4ce0250c495029f`, 325,524 B); seed0, hex1 and asm2 are
-the same.
+v1 differs in om4 (`d0da40e45f1fcc45d9a39c9c52c9d745b545e076970729e51c12d76ef519efab`, 14,224 B) and omc (`2c82480596bbdc50cda9626866209ef662d5834f278f839ff4ce0250c495029f`, 325,524 B); seed0, hex1 and asm2 are the same.
 
-Besides the hashes, the script checks that seed0 and hex1 rebuild themselves, that the `p_filesz` field
-of `om4.s` already holds the size of the image it describes, and that stage3 compiles
-`seed/rung4/tests/r5b_fwd.om` into a program that exits 7.
+x86-64 v1 (`seed/x86_64/`):
+
+| Rung | Written by | Bytes | sha256 |
+|---|---|---:|---|
+| seed0 | `load0.sh` from `seed0_x86_64.hex` | 328 | `8b288c766cdcf5383af109364d7712c5d173fd79925eb7eaa350a9ce4d667d15` |
+| hex1 | seed0 from `hex1_x86_64.hex` | 888 | `5afcf55cb4c097ab5c70352d751e65e9613d17199f5718a9fc7cc823136e82e9` |
+| asm2 | hex1 from `asm2_x86_64.hex1` | 2,134 | `709b9daf5bd1d8ccc93cbba38b6c009e97862547ee42b38118eb18f653a1edd3` |
+| om4 | asm2 from `table_x86_64.s2 om4_x86_64.s` | 15,950 | `45c2542787dea12c6e21a5678c4c8448030ba59cf1ff1154f065d6be7e1d91c3` |
+| omc_s1 (stage 1) | om4 from `seed/omc/omc.om` | 1,390,071 | `d01c4350a28d8ae14cfc3b33f89e9c3a3528d97a2d7832c01dd52299c0b11c76` |
+| omc (stages 2 and 3) | stage1, then stage2, from `target-x86linux.om seed/omc/omc.om` | 2,361,685 | `d3a63229f3e4c8d28df663004d7c23cdeab068cab6098922f0f763a0bc3c0709` |
+| omc_uni | stage3 via `omc_compose.om` + `omc-uni.units` | 5,535,533 | `bba1237726646b8fc24dc585f96c01578eec8f638a109077b0a3bcd197a481b7` |
+
+Besides the hashes, the script checks that seed0 and hex1 rebuild themselves, that `om4.s` `p_filesz` (and on x86-64 `om4_x86_64.s` `p_filesz`/`p_memsz`) already holds the size of the image it describes, that stage3 compiles `seed/rung4/tests/r5b_fwd.om` (with `target-x86linux.om` on x86-64) into a program that exits 7, and on x86-64 that `omc_uni` self-rebuilds identically to `seed/out/omc-x86_64`.
+
+## Pure-Omega log verifier
+
+`si/seed-challenge/challenge.om` accepts both `aarch64` tables (default when `arch` is omitted) and `arch x86_64` tables, rejecting mismatched `host` lines (e.g., an `aarch64` log against an `x86_64` table or vice versa). `si/seed-challenge/test.om` runs 14 positive and negative controls covering both architectures.
 
 ## Watch it pass, post your result
 
