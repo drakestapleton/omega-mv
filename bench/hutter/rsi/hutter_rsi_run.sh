@@ -18,6 +18,16 @@ GPU_INTERVAL="${GPU_INTERVAL:-120}"
 MAX_ROUNDS="${MAX_ROUNDS:-0}"
 MAX_M10_SEC="${MAX_M10_SEC:-60}"
 MAX_RSS_KB="${MAX_RSS_KB:-4194304}"
+PAR_WORKERS="${PAR_WORKERS:-6}"
+CPU_SET="${CPU_SET:-0-5}"
+
+run_pinned() {
+  if command -v taskset >/dev/null 2>&1 && [ -n "$CPU_SET" ]; then
+    taskset -c "$CPU_SET" nice -n 10 "$@"
+  else
+    nice -n 10 "$@"
+  fi
+}
 
 CHIPS_SRC="${CHIPS_TSV:-/home/drakestapleton/work/mp3-wga4f2/final/seed/ng/target/chips.tsv}"
 mkdir -p "$WORK/slices" "$WORK/traces" "$WORK/tmp" "$WORK/seed/ng/target"
@@ -57,27 +67,53 @@ pol_nleaves() {
 dump_traces() {
   pol="$1"
   : > "$WORK/traces/fit.list"
+  pids=""
   for off in $FIT_OFFSETS; do
     t="$WORK/traces/fit_${off}.tr"
-    nice -n 10 "$CODEC" t "$pol" "$t" < "$WORK/slices/fit_${off}.bin" > /dev/null 2> "$WORK/tmp/tr.et"
+    (
+      run_pinned "$CODEC" t "$pol" "$t" < "$WORK/slices/fit_${off}.bin" > /dev/null 2> "$WORK/tmp/tr_${off}.et"
+      echo $? > "$WORK/tmp/tr_${off}.rc"
+    ) &
+    pids="$pids $!"
     echo "$t" >> "$WORK/traces/fit.list"
   done
+  for pid in $pids; do wait "$pid" || true; done
+  for off in $FIT_OFFSETS; do
+    rc="$(cat "$WORK/tmp/tr_${off}.rc" 2>/dev/null || echo 1)"
+    [ "$rc" -eq 0 ] || return 1
+  done
+  return 0
 }
 
 measure_group_enc_only() {
   pol="$1"
   prefix="$2"
   offsets="$3"
-  tot=0
-  csv=""
+  pids=""
   for off in $offsets; do
     in="$WORK/slices/${prefix}_${off}.bin"
     arc="$WORK/tmp/${prefix}_${off}.arc"
-    if ! nice -n 10 "$CODEC" e "$pol" < "$in" > "$arc" 2> "$WORK/tmp/m.et"; then
-      echo "0 FAIL rc_enc"
+    rm -f "$WORK/tmp/${prefix}_${off}.rc" "$WORK/tmp/${prefix}_${off}.sz"
+    (
+      if run_pinned "$CODEC" e "$pol" < "$in" > "$arc" 2> "$WORK/tmp/${prefix}_${off}.et"; then
+        stat -c %s "$arc" > "$WORK/tmp/${prefix}_${off}.sz"
+        echo 0 > "$WORK/tmp/${prefix}_${off}.rc"
+      else
+        echo $? > "$WORK/tmp/${prefix}_${off}.rc"
+      fi
+    ) &
+    pids="$pids $!"
+  done
+  for pid in $pids; do wait "$pid" || true; done
+  tot=0
+  csv=""
+  for off in $offsets; do
+    rc="$(cat "$WORK/tmp/${prefix}_${off}.rc" 2>/dev/null || echo 1)"
+    if [ "$rc" -ne 0 ]; then
+      echo "0 FAIL rc_enc_${off}_${rc}"
       return 1
     fi
-    sz="$(stat -c %s "$arc")"
+    sz="$(cat "$WORK/tmp/${prefix}_${off}.sz" 2>/dev/null || echo 0)"
     tot=$((tot + sz))
     if [ -z "$csv" ]; then csv="$sz"; else csv="${csv},${sz}"; fi
   done
@@ -89,15 +125,25 @@ verify_group_dec() {
   pol="$1"
   prefix="$2"
   offsets="$3"
+  pids=""
   for off in $offsets; do
     in="$WORK/slices/${prefix}_${off}.bin"
     arc="$WORK/tmp/${prefix}_${off}.arc"
     dec="$WORK/tmp/${prefix}_${off}.dec"
-    if ! nice -n 10 "$CODEC" d "$pol" < "$arc" > "$dec" 2> "$WORK/tmp/m.dt"; then
-      echo "FAIL_DEC_${off}"
-      return 1
-    fi
-    if ! cmp -s "$in" "$dec"; then
+    rm -f "$WORK/tmp/${prefix}_${off}.drc"
+    (
+      if run_pinned "$CODEC" d "$pol" < "$arc" > "$dec" 2> "$WORK/tmp/${prefix}_${off}.dt" && cmp -s "$in" "$dec"; then
+        echo 0 > "$WORK/tmp/${prefix}_${off}.drc"
+      else
+        echo 1 > "$WORK/tmp/${prefix}_${off}.drc"
+      fi
+    ) &
+    pids="$pids $!"
+  done
+  for pid in $pids; do wait "$pid" || true; done
+  for off in $offsets; do
+    rc="$(cat "$WORK/tmp/${prefix}_${off}.drc" 2>/dev/null || echo 1)"
+    if [ "$rc" -ne 0 ]; then
       echo "FAIL_CMP_${off}"
       return 1
     fi
@@ -106,35 +152,15 @@ verify_group_dec() {
   return 0
 }
 
-# Measure exact byte-verified archive size across a set of slices
+# Measure exact byte-verified archive size across a set of slices in parallel
 # Outputs: total_bytes per_slice_csv fail_flag
 measure_group() {
   pol="$1"
   prefix="$2"
   offsets="$3"
-  tot=0
-  csv=""
-  for off in $offsets; do
-    in="$WORK/slices/${prefix}_${off}.bin"
-    arc="$WORK/tmp/${prefix}_${off}.arc"
-    dec="$WORK/tmp/${prefix}_${off}.dec"
-    if ! nice -n 10 "$CODEC" e "$pol" < "$in" > "$arc" 2> "$WORK/tmp/m.et"; then
-      echo "0 FAIL rc_enc"
-      return 1
-    fi
-    if ! nice -n 10 "$CODEC" d "$pol" < "$arc" > "$dec" 2> "$WORK/tmp/m.dt"; then
-      echo "0 FAIL rc_dec"
-      return 1
-    fi
-    if ! cmp -s "$in" "$dec"; then
-      echo "0 FAIL cmp_${off}"
-      return 1
-    fi
-    sz="$(stat -c %s "$arc")"
-    tot=$((tot + sz))
-    if [ -z "$csv" ]; then csv="$sz"; else csv="${csv},${sz}"; fi
-  done
-  echo "$tot $csv OK"
+  res_e="$(measure_group_enc_only "$pol" "$prefix" "$offsets")" || { echo "$res_e"; return 1; }
+  verify_group_dec "$pol" "$prefix" "$offsets" >/dev/null || { echo "0 FAIL cmp_${prefix}"; return 1; }
+  echo "$res_e"
   return 0
 }
 
@@ -239,6 +265,9 @@ gpu_programs=0
 gpu_bursts=0
 full_checks=0
 last_gpu_ts=0
+start_ts="$(date -u +%s)"
+last_fit_s=0
+last_round_s=0
 
 if [ ! -f "$WORK/champion.pol" ]; then
   "$EVAL" default "$WORK/champion.pol"
@@ -278,16 +307,22 @@ EOF
 write_status() {
   diag_line="$1"
   verdict="$2"
+  now_s="$(date -u +%s)"
+  up_s=$((now_s - start_ts))
+  [ "$up_s" -gt 0 ] || up_s=1
+  c_per_min=$(( (full_checks * 60) / up_s ))
+  r_per_hr=$(( (round * 3600) / up_s ))
   cat > "$WORK/latest.txt.tmp" <<EOF
-HRSI round=$round accepted=$accepted leaves=$champ_nl pol_bits=$champ_pbits fit_bytes=$fit_best base_fit=$fit_base sep_bytes=$sep_best base_sep=$sep_base m10_bytes=$m10_best base_m10=$m10_base m10_enc_s=$m10_enc m10_rss_kb=$m10_rss cpu_programs=$cpu_programs gpu_programs=$gpu_programs gpu_bursts=$gpu_bursts full_checks=$full_checks verdict=$verdict $diag_line
+HRSI round=$round accepted=$accepted leaves=$champ_nl pol_bits=$champ_pbits fit_bytes=$fit_best base_fit=$fit_base sep_bytes=$sep_best base_sep=$sep_base m10_bytes=$m10_best base_m10=$m10_base m10_enc_s=$m10_enc m10_rss_kb=$m10_rss par_workers=$PAR_WORKERS cpu_set=$CPU_SET fit_screen_s=$last_fit_s round_s=$last_round_s checks_per_min=$c_per_min rounds_per_hr=$r_per_hr cpu_programs=$cpu_programs gpu_programs=$gpu_programs gpu_bursts=$gpu_bursts full_checks=$full_checks verdict=$verdict $diag_line
 EOF
   mv -f "$WORK/latest.txt.tmp" "$WORK/latest.txt"
   cat > "$WORK/feedback.txt.tmp" <<EOF
 Hutter Turing RSI Live Status ($(date -u +"%Y-%m-%dT%H:%M:%SZ"))
-Round: $round | Accepted promotions: $accepted | Policy: ${champ_nl} leaves (${champ_pbits} MDL bits)
+Round: $round | Accepted promotions: $accepted | Policy: ${champ_nl} leaves (${champ_pbits} MDL bits) | Parallel: ${PAR_WORKERS}x (cpus ${CPU_SET})
 Fit/later (6x512KB): ${fit_best} B (baseline ${fit_base} B, delta $((fit_best - fit_base)) B)
 Unseen sep (4x512KB): ${sep_best} B (baseline ${sep_base} B, delta $((sep_best - sep_base)) B)
 m10 (10MB): ${m10_best} B (baseline ${m10_base} B, delta $((m10_best - m10_base)) B) | enc=${m10_enc}s | rss=${m10_rss}KB
+Throughput: fit_screen=${last_fit_s}s | round=${last_round_s}s | ${c_per_min} checks/min | ${r_per_hr} rounds/hr
 Search: CPU_programs=${cpu_programs} | GPU_programs=${gpu_programs} (${gpu_bursts} GB10 bursts) | full_checks=${full_checks}
 Latest verdict: $verdict
 Diagnosis: $diag_line
@@ -301,12 +336,15 @@ try_admit() {
   full_checks=$((full_checks + 1))
   c_pbits="$(pol_bits "$cand")"
   c_nl="$(pol_nleaves "$cand")"
-  # Fast encode-only screening on 6 fit/later slices (2x faster rejection);
+  # Fast 6-way parallel encode-only screening on 6 fit/later slices;
   # full decode + cmp runs on EVERY candidate that passes the size filter.
+  ft0="$(date -u +%s)"
   if ! res_f="$(measure_group_enc_only "$cand" fit "$FIT_OFFSETS")"; then
+    last_fit_s=$(( $(date -u +%s) - ft0 ))
     echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tag REJECT fit_err" >> "$WORK/decisions.log"
     return 1
   fi
+  last_fit_s=$(( $(date -u +%s) - ft0 ))
   read -r c_fit c_fit_csv c_fok <<EOF
 $res_f
 EOF
@@ -385,7 +423,8 @@ while :; do
     exit 0
   fi
   round=$((round + 1))
-  seed=$(( round * 2654435761 + $(date -u +%s) ))
+  rt0="$(date -u +%s)"
+  seed=$(( round * 2654435761 + rt0 ))
   diag="$(nice -n 10 "$EVAL" diag "$WORK/champion.pol" "$WORK/traces/fit.list")"
   verdict="NO_CHANGE"
 
@@ -427,5 +466,6 @@ while :; do
     fi
   fi
 
+  last_round_s=$(( $(date -u +%s) - rt0 ))
   write_status "$diag" "$verdict"
 done
