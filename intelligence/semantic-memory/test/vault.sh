@@ -44,6 +44,30 @@
   head -c 1572862 /dev/zero >zeros.u16
   "$vault" tokens 7 ../one.omk | cmp - zeros.u16
 
+  # Count actual per-record exports with two different 258-symbol tables.
+  # The alias at ID 4 contributes only to the logical total.
+  for basis in ../one.omk ../two.omk; do
+    ids=0
+    unique=0
+    for id in {1..8}; do
+      bytes=$("$vault" tokens "$id" "$basis" | wc -c)
+      test "$((bytes%2))" = 0
+      ids=$((ids+bytes/2))
+      if [[ $id != 4 ]]; then unique=$((unique+bytes/2)); fi
+    done
+    "$vault" density 1 3 "$basis" >density
+    printf '1\t3\t8\t7\t786452\t786451\t258\t%d\t%d\n' "$ids" "$unique" | cmp - <(tail -1 density)
+    if [[ $basis == ../one.omk ]]; then test "$unique" = 786447; else test "$unique" = 786445; fi
+  done
+  "$vault" density 3 1 ../one.omk | tail -1 | grep -Fxq $'3\t1\t2\t2\t786435\t786435\t258\t786434\t786434'
+  "$vault" density 1 3 omk/cross/00000.omk | tail -1 | grep -Fxq $'1\t3\t8\t7\t786452\t786451\t256\t786452\t786451'
+  reject 61 "$vault" density 1 3 ../bad
+  reject 2 "$vault" density 1 3
+  reject 2 "$vault" density 0 1 ../one.omk
+  reject 2 "$vault" density 2 3 ../one.omk
+  reject 2 "$vault" audit 1 3 ../one.omk
+  echo 'PASS frozen vocabulary density matches exported IDs, aliases, raw bytes and a group subset'
+
   cp locations saved
   head -c -1 saved >locations
   reject 61 "$vault" inventory
@@ -66,11 +90,13 @@
   # Every mutated shard below is independently valid OMK01.
   cp ../three.omk omk/cross/00001.omk
   reject 61 "$vault" audit 3 1
+  reject 61 "$vault" density 1 3 ../one.omk
   reject 61 "$vault" tokens 8 ../one.omk
   "$codec" encode omk/cross/00000.omk a >omk/cross/00001.omk
   reject 61 "$vault" audit 3 1
   cp ../one.omk omk/second/00000.omk
   reject 61 "$vault" audit 2 1
+  reject 61 "$vault" density 1 2 ../one.omk
   reject 61 "$vault" tokens 6 ../one.omk
   echo 'PASS catalog, aliases, SHA-256, shared dictionary, record boundaries and token export'
 )

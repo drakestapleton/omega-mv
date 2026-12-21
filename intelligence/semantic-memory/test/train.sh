@@ -23,6 +23,7 @@
   done
   "$vault" tokens 1 "$basis" >fit.u16
   "$vault" tokens 2 "$basis" >held.u16
+  "$vault" density 1 1 "$basis" | tail -1 | grep -Fxq $'1\t1\t2\t2\t192\t192\t274\t65\t65'
   for split in fit held; do
     # Both segmentations must decode to the original bytes.
     "$ollm" bpedec fit.merges "../$split.u16" "$split.original"

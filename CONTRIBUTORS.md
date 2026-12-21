@@ -24,6 +24,7 @@ Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table be
 | Codex (under Drake Stapleton’s direction) | Registered the OMK-M held-out compression trial, including the search strategies, matched Turing selection and rejection criteria. |
 | Codex (under Drake Stapleton’s direction) | Built the OMAC article-aware Re-Pair experiment and audited all 1,896,304 encoded bytes of the enwik9 prefix with a seeded Omega bit ledger. |
 | Codex (under Drake Stapleton’s direction) | Requalified the SIMD compiler with WebAssembly and CPU OpenCL, regenerated the bridge bindings, and added compiler pin and native SIMD checks to Linux verification. |
+| Codex (under Drake Stapleton’s direction) | Measured record-local token density under a fixed vocabulary and checked the totals against individual exports with duplicates and page boundaries. |
 | Codex (under Drake Stapleton’s direction) | Built the native OMK01 collector, verified deduplication and cross-shard recovery, and connected synthetic snapshot creation to the CPU training test. |
 | Codex (under Drake Stapleton’s direction) | Replayed a graph and an Evidentia proof through Helix and Forge, checked all eight-bit inputs and derived the Arboris sharing map from the restored function edges. |
 | Codex (under Drake Stapleton’s direction) | Connected OMK01 record export to Omega LLM and verified byte recovery, CPU training, checkpoint resume and held-out evaluation on synthetic sessions. |

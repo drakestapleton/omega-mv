@@ -64,6 +64,31 @@ tool=$PWD/build/semantic-memory/vault
 
 Verify independent file manifests such as `CORE.sha256` and `SHARDS.sha256` against a trusted copy before using the vault. Compare the listed shards with the actual directory inventory. The native reader follows catalog ranges only. It cannot detect an unrelated extra file or a coordinated replacement of the archive and its local hashes.
 
+## Test a shared dictionary
+
+`vault density FIRST COUNT BASIS.omk` runs the same audit and reports the number of record-local IDs under one frozen vocabulary. It writes no decoded text, IDs, paths or hashes. Select the basis and evaluation groups before comparing results. Do not mine the basis from a mixture of training and evaluation records. Keep related sessions and copies on one side of the split. A group number describes storage ownership, which alone cannot guarantee an independent population.
+
+Use the fresh directory printed by `make semantic-memory-check` as `run` for this example. Its test learns the table from A alone. The storage dictionary is different.
+
+```sh
+tool=$PWD/build/semantic-memory/vault
+(
+  cd "$run/sessions" || exit 1
+  "$tool" density 1 1 ../fit.checked
+)
+```
+
+The two synthetic sessions contain 192 bytes. With vocabulary 274 the command counts 65 IDs, ten in A and 55 in B. Use `vault tokens` for a single session. The aggregate includes A here to check the two exports together. It is not a held-out score.
+
+| Pair of columns | Population |
+|---|---|
+| `logical_bytes`, `logical_ids` | All paths, with each repeated path contributing its owner's ID count |
+| `unique_bytes`, `unique_ids` | Each distinct payload once, including zero-length files |
+
+For a nonempty population the reduction from byte tokens is `1 - unique_ids / unique_bytes`. Add counts before dividing when combining disjoint ranges. The little-endian training export takes two bytes per ID. Use `audit` for actual stored shard bytes and packed tokens. Storage motifs can span several records, while the exporter resets at record and page boundaries. A 256-entry table counts one ID per byte. Matching vocabulary sizes do not imply matching IDs or equal density.
+
+The [test](test/vault.sh) compares the counts against individual binary exports, including an alias, a cross-page file, an empty file and two different dictionaries of equal size. The command validates the basis and every selected group before printing any result. It measures representation size only. It does not train a model, measure quality or assign a Turing gain.
+
 ## Recover tokens for one record
 
 `vault tokens ID TRAIN.omk` writes little-endian 16-bit IDs to stdout. Supply a previously checked basis mined only from the intended training split. Treat the basis, exported IDs and their lineage as sensitive material.
