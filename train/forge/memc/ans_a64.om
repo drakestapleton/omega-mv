@@ -1,0 +1,1106 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Linux AArch64 ELF64 and AAPCS64 leaf emitter for the causal-anchored
+note telescoping + 4-way interleaved 11-bit packed-LUT rANS v2 backend.
+note Supports K=1..4 column contexts, per-context anchor mode, zero-sdiv
+note 36-bit reciprocal averaging, branchless 1st-byte renorm, single-block
+note K=1 specialization, and multi-block linked executables.
+note Leaf ABI: x0=row, x1=dst, x2=byte_capacity -> x0=0, 2, or 61.
+note Stack frame layout (40960 bytes, sp 16-byte aligned):
+note   x19 = sp        : packed u32 LUT[4*2048] (32768 B)
+note   x20 = sp + 32768: CTX=0(272), AM=272(16), TX=288, K=296, N=304,
+note                       DST=312, X=320, END=328, ACC=400(1056),
+note                       S=1456(1056), SUMS=2512(1056), MAXS=3568(1056),
+note                       FREQ=4624(2048)
+const OMEMC_A64_OFF_CTX ulong 0
+const OMEMC_A64_OFF_AM ulong 272
+const OMEMC_A64_OFF_TX ulong 288
+const OMEMC_A64_OFF_K ulong 296
+const OMEMC_A64_OFF_N ulong 304
+const OMEMC_A64_OFF_DST ulong 312
+const OMEMC_A64_OFF_X ulong 320
+const OMEMC_A64_OFF_END ulong 328
+const OMEMC_A64_OFF_ACC ulong 400
+const OMEMC_A64_OFF_S ulong 1456
+const OMEMC_A64_OFF_SUMS ulong 2512
+const OMEMC_A64_OFF_MAXS ulong 3568
+const OMEMC_A64_OFF_FREQ ulong 4624
+
+global omemcA64BadPos ulong 80
+global omemcA64BadOp ulong 80
+global omemcA64BadBits ulong 80
+global omemcA64BadShift ulong 80
+global omemcA64BadN ulong 1
+
+fn omemcA64AddBad pos ulong op ulong bits ulong shift ulong to void
+  n = get omemcA64BadN 0
+  omemcRequire lt n 80
+  put omemcA64BadPos n pos
+  put omemcA64BadOp n op
+  put omemcA64BadBits n bits
+  put omemcA64BadShift n shift
+  put omemcA64BadN 0 add n 1
+end
+
+fn omemcA64BrBad cond ulong to void
+  p = omemcHere
+  omemcIns 0
+  omemcA64AddBad p or 0x54000000 cond 19 5
+end
+
+fn omemcA64CbzBad x64 bool rt ulong nz bool to void
+  p = omemcHere
+  omemcIns 0
+  op = ulong 0x34000000
+  if x64
+    op = 0xb4000000
+  end
+  if nz
+    op = or op 0x01000000
+  end
+  omemcA64AddBad p or op rt 19 5
+end
+
+fn omemcA64PatchBad target ulong to void
+  n = get omemcA64BadN 0
+  for i ulong n bound 80
+    omemcFix get omemcA64BadPos i get omemcA64BadOp i target get omemcA64BadBits i get omemcA64BadShift i
+  end
+  put omemcA64BadN 0 0
+end
+
+note Fixed 4-instruction MOVZ+3xMOVK loader for linked ELF backpatching.
+fn omemcAnsA64LoadFixed rd ulong val ulong to void
+  note MOVZ Xd,#(val&0xffff),LSL #0
+  omemcIns or 0xd2800000 or shl and val 65535 5 rd
+  note MOVK Xd,#((val>>16)&0xffff),LSL #16
+  omemcIns or 0xf2a00000 or shl and shr val 16 65535 5 rd
+  note MOVK Xd,#((val>>32)&0xffff),LSL #32
+  omemcIns or 0xf2c00000 or shl and shr val 32 65535 5 rd
+  note MOVK Xd,#((val>>48)&0xffff),LSL #48
+  omemcIns or 0xf2e00000 or shl and shr val 48 65535 5 rd
+end
+
+note Standalone entry mirroring omemcEntry, preserving leaf exit code (2 or 61).
+fn omemcAnsA64Entry width ulong to void
+  note SUB sp,sp,#288
+  omemcIns 0xd10483ff
+  request = omemcHere
+  omemcLoad 19 0
+  again = omemcHere
+  omemcLoad 0 0
+  note ADD x1,sp,x19. MOV x2,#8. SUB x2,x2,x19. SVC #0 (read=63)
+  omemcIns 0x910003e1
+  omemcIns 0x8b130021
+  omemcLoad 2 8
+  omemcIns 0xcb130042
+  omemcSyscall 63
+  note CMN x0,#4. B.EQ again. CBZ x0,eof. TBNZ x0,#63,badIO
+  omemcIns 0xb100101f
+  retryRead = omemcHere
+  omemcIns 0
+  omemcFix retryRead 0x54000000 again 19 5
+  eof = omemcHere
+  omemcIns 0
+  badRead = omemcHere
+  omemcIns 0
+  note ADD x19,x19,x0. CMP x19,#8. B.LO again
+  omemcIns 0x8b000273
+  omemcIns 0xf100227f
+  more = omemcHere
+  omemcIns 0
+  omemcFix more 0x54000003 again 19 5
+  note LDR x0,[sp]. ADD x1,sp,#16. MOV x2,#width. BL leaf. CBNZ x0,leafErr
+  omemcIns 0xf94003e0
+  omemcIns 0x910043e1
+  omemcLoad 2 width
+  callSite = omemcHere
+  omemcIns 0
+  leafErr = omemcHere
+  omemcIns 0
+  omemcLoad 20 0
+  emitLoop = omemcHere
+  omemcLoad 0 1
+  note ADD x1,sp,#16. ADD x1,x1,x20. SUB x2,x2,x20. SVC #0 (write=64)
+  omemcIns 0x910043e1
+  omemcIns 0x8b140021
+  omemcLoad 2 width
+  omemcIns 0xcb140042
+  omemcSyscall 64
+  note CMN x0,#4. B.EQ emitLoop. CMP x0,#0. B.LE badIO
+  omemcIns 0xb100101f
+  retry = omemcHere
+  omemcIns 0
+  omemcFix retry 0x54000000 emitLoop 19 5
+  omemcIns 0xf100001f
+  badWrite = omemcHere
+  omemcIns 0
+  note ADD x20,x20,x0. CMP x20,#width. B.LO emitLoop. B request
+  omemcIns 0x8b000294
+  omemcIns or 0xf100029f shl width 10
+  tail = omemcHere
+  omemcIns 0
+  omemcFix tail 0x54000003 emitLoop 19 5
+  restart = omemcHere
+  omemcIns 0
+  omemcFix restart 0x14000000 request 26 0
+  omemcFix eof 0xb4000000 omemcHere 19 5
+  partial = omemcHere
+  omemcIns 0
+  omemcExit 0
+  omemcFix partial 0xb5000013 omemcHere 19 5
+  omemcExit 2
+  omemcFix leafErr 0xb5000000 omemcHere 19 5
+  note exit(x0) preserving 2 or 61
+  omemcSyscall 93
+  omemcFix badRead 0xb7f80000 omemcHere 14 5
+  omemcFix badWrite 0x5400000d omemcHere 19 5
+  omemcExit 70
+  omemcFix callSite 0x94000000 omemcHere 26 0
+end
+
+fn omemcAnsA64PrologueGuard origin ulong limit ulong width ulong to void
+  note Guard dst!=0, cap>=width, origin<=row<origin+limit before alloc.
+  nilGuard = omemcHere
+  omemcIns 0
+  note CMP x2,#width. B.LO bad2
+  omemcIns or 0xf100005f shl width 10
+  capGuard = omemcHere
+  omemcIns 0
+  if ne origin 0
+    omemcLoad 17 origin
+    note SUB x0,x0,x17
+    omemcIns 0xcb110000
+  end
+  if eq limit 4096
+    note CMP x0,#1,LSL #12
+    omemcIns 0xf140041f
+  else
+    if lt limit 4096
+      note CMP x0,#limit
+      omemcIns or 0xf100001f shl limit 10
+    else
+      omemcLoad 17 limit
+      note CMP x0,x17
+      omemcIns 0xeb11001f
+    end
+  end
+  rngGuard = omemcHere
+  omemcIns 0
+  skipBad2 = omemcHere
+  omemcIns 0
+  bad2 = omemcHere
+  omemcFix nilGuard 0xb4000001 bad2 19 5
+  omemcFix capGuard 0x54000003 bad2 19 5
+  omemcFix rngGuard 0x54000002 bad2 19 5
+  omemcLoad 0 2
+  note RET
+  omemcIns 0xd65f03c0
+  omemcFix skipBad2 0x14000000 omemcHere 26 0
+  note Save x19..x30 (96 bytes) and allocate 40960-byte frame.
+  note STP x19,x20,[sp,#-96]!
+  omemcIns 0xa9ba53f3
+  note STP x21,x22,[sp,#16]
+  omemcIns 0xa9015bf5
+  note STP x23,x24,[sp,#32]
+  omemcIns 0xa90263f7
+  note STP x25,x26,[sp,#48]
+  omemcIns 0xa9036bf9
+  note STP x27,x28,[sp,#64]
+  omemcIns 0xa90473fb
+  note STP x29,x30,[sp,#80]
+  omemcIns 0xa9057bfd
+  note SUB sp,sp,#10,LSL #12
+  omemcIns 0xd1402bff
+  note MOV x19,sp (lutBase). ADD x20,sp,#8,LSL #12 (workBase).
+  omemcIns 0x910003f3
+  omemcIns 0x914023f4
+  note STR x1,[x20,#DST]. STR x0,[x20,#X].
+  omemcIns or 0xf9000281 shl div OMEMC_A64_OFF_DST 8 10
+  omemcIns or 0xf9000280 shl div OMEMC_A64_OFF_X 8 10
+end
+
+fn omemcAnsA64Epilogue to void
+  note ADD sp,sp,#10,LSL #12
+  omemcIns 0x91402bff
+  note LDP x29,x30,[sp,#80]
+  omemcIns 0xa9457bfd
+  note LDP x27,x28,[sp,#64]
+  omemcIns 0xa94473fb
+  note LDP x25,x26,[sp,#48]
+  omemcIns 0xa9436bf9
+  note LDP x23,x24,[sp,#32]
+  omemcIns 0xa94263f7
+  note LDP x21,x22,[sp,#16]
+  omemcIns 0xa9415bf5
+  note LDP x19,x20,[sp],#96
+  omemcIns 0xa8c653f3
+  note RET
+  omemcIns 0xd65f03c0
+end
+
+note Zero qwordCount 8-byte words starting at x20 + off (clobbers x1, x2).
+fn omemcAnsA64Zero off ulong qwordCount ulong to void
+  if lt off 4096
+    note ADD x1,x20,#off
+    omemcIns or 0x91000281 shl off 10
+  else
+    omemcLoad 1 off
+    note ADD x1,x20,x1
+    omemcIns 0x8b010281
+  end
+  omemcLoad 2 qwordCount
+  zLoop = omemcHere
+  note STR xzr,[x1],#8
+  omemcIns 0xf800843f
+  note SUBS x2,x2,#1. B.NE zLoop
+  omemcIns 0xf1000442
+  bZ = omemcHere
+  omemcIns 0
+  omemcFix bZ 0x54000001 zLoop 19 5
+end
+
+note Signed truncating avg(w0, inv=x27) -> w0 (clobbers x0, w9).
+fn omemcAnsA64RecipAvg to void
+  note ASR w9,w0,#31
+  omemcIns 0x131f7c09
+  note EOR w0,w0,w9
+  omemcIns 0x4a090000
+  note SUB w0,w0,w9
+  omemcIns 0x4b090000
+  note MUL x0,x0,x27
+  omemcIns 0x9b1b7c00
+  note LSR x0,x0,#36
+  omemcIns 0xd364fc00
+  note EOR w0,w0,w9
+  omemcIns 0x4a090000
+  note SUB w0,w0,w9
+  omemcIns 0x4b090000
+end
+
+note 1-lane packed-LUT decode. stReg in {23,24,25,26}. Writes r to w(10+lane).
+fn omemcAnsA64DecodeLane lane ulong stReg ulong singleK1 bool to void
+  note AND w1,stReg,#2047
+  omemcIns or 0x12002801 shl stReg 5
+  if not singleK1
+    note ADD x0,x15,#lane. LDRB w0,[x20,x0]. ORR w1,w1,w0,LSL #11
+    omemcIns or 0x910001e0 shl lane 10
+    omemcIns 0x38606a80
+    omemcIns 0x2a002c21
+  end
+  note LDR w0,[x19,x1,LSL #2]
+  omemcIns 0xb8617a60
+  note UBFX w2,w0,#11,#12 (freq). AND w3,w0,#2047 (bias).
+  omemcIns 0x530b5802
+  omemcIns 0x12002803
+  note LSR w4,stReg,#11. MADD stReg,w4,w2,w3
+  omemcIns or 0x530b7c04 shl stReg 5
+  omemcIns or 0x1b020c80 stReg
+  note LSR w0,w0,#23. SUB w(10+lane),w0,#256
+  omemcIns 0x53177c00
+  omemcIns or 0x51040000 add 10 lane
+end
+
+note Branchless 1st-byte rANS renorm + rare 2nd-byte bounds-checked fallback.
+fn omemcAnsA64RenormLane stReg ulong to void
+  note CMP x21,x22. B.HS slow
+  omemcIns 0xeb1602bf
+  bSlow = omemcHere
+  omemcIns 0
+  note LDRB w0,[x21]. ORR w1,w0,stReg,LSL #8
+  omemcIns 0x394002a0
+  omemcIns or 0x2a002001 shl stReg 16
+  note CMP stReg,#16,LSL #12 (65536). CSEL stReg,w1,stReg,LO. CINC x21,x21,LO
+  omemcIns or 0x7140401f shl stReg 5
+  omemcIns or 0x1a803020 or shl stReg 16 stReg
+  omemcIns 0x9a9526b5
+  note CMP stReg,#16,LSL #12. B.HS done
+  omemcIns or 0x7140401f shl stReg 5
+  bFastDone = omemcHere
+  omemcIns 0
+  slow = omemcHere
+  omemcFix bSlow 0x54000002 slow 19 5
+  note CMP stReg,#16,LSL #12. B.HS done
+  omemcIns or 0x7140401f shl stReg 5
+  bDone = omemcHere
+  omemcIns 0
+  note CMP x21,x22. B.HS bad61
+  omemcIns 0xeb1602bf
+  omemcA64BrBad 2
+  note LDRB w0,[x21],#1. ORR stReg,w0,stReg,LSL #8. B slow
+  omemcIns 0x384016a0
+  omemcIns or 0x2a002000 or shl stReg 16 stReg
+  bBack = omemcHere
+  omemcIns 0
+  omemcFix bBack 0x14000000 slow 26 0
+  done = omemcHere
+  omemcFix bFastDone 0x54000002 done 19 5
+  omemcFix bDone 0x54000002 done 19 5
+end
+
+fn omemcAnsA64HeaderParse width ulong singleK1 bool sTx ulong sAm ulong to void
+  note Need x21 + 20 <= x22
+  note ADD x0,x21,#20. CMP x0,x22. B.HI bad61
+  omemcIns 0x910052a0
+  omemcIns 0xeb16001f
+  omemcA64BrBad 8
+  if singleK1
+    note LDRB w0,[x21],#1. CMP w0,#wantHdr0. B.NE bad61
+    omemcIns 0x384016a0
+    omemcIns or 0x7100001f shl or 32 sTx 10
+    omemcA64BrBad 1
+    note LDRB w0,[x21],#1. CMP w0,#sAm. B.NE bad61
+    omemcIns 0x384016a0
+    omemcIns or 0x7100001f shl sAm 10
+    omemcA64BrBad 1
+    ret
+  end
+  note LDRB w0,[x21],#1 (hdr0). LDRB w1,[x21],#1 (amPack)
+  omemcIns 0x384016a0
+  omemcIns 0x384016a1
+  note LSR w2,w0,#4. CMP w2,#2. B.NE bad61
+  omemcIns 0x53047c02
+  omemcIns 0x7100085f
+  omemcA64BrBad 1
+  note UBFX w3,w0,#2,#2. ADD w3,w3,#1. STR x3,[x20,#K]
+  omemcIns 0x53020c03
+  omemcIns 0x11000463
+  omemcIns or 0xf9000283 shl div OMEMC_A64_OFF_K 8 10
+  note AND w2,w0,#3. CMP w2,#2. B.HI bad61. STR x2,[x20,#TX]
+  omemcIns 0x12000402
+  omemcIns 0x7100085f
+  omemcA64BrBad 8
+  omemcIns or 0xf9000282 shl div OMEMC_A64_OFF_TX 8 10
+  note Unpack amPack (w1) for k = 0..3; k<K => am<=2, else am==0.
+  omemcLoad 4 0
+  note ADD x5,x20,#AM
+  omemcIns or 0x91000285 shl OMEMC_A64_OFF_AM 10
+  amLoop = omemcHere
+  note AND w6,w1,#3. CMP w4,w3. B.HS amUnused
+  omemcIns 0x12000426
+  omemcIns 0x6b03009f
+  bAmUnused = omemcHere
+  omemcIns 0
+  note CMP w6,#2. B.HI bad61. STR w6,[x5,x4,LSL #2]. B amNext
+  omemcIns 0x710008df
+  omemcA64BrBad 8
+  omemcIns 0xb82478a6
+  bAmNext = omemcHere
+  omemcIns 0
+  amUnused = omemcHere
+  omemcFix bAmUnused 0x54000002 amUnused 19 5
+  note CBNZ w6,bad61
+  omemcA64CbzBad false 6 true
+  amNext = omemcHere
+  omemcFix bAmNext 0x14000000 amNext 26 0
+  note LSR w1,w1,#2. ADD w4,w4,#1. CMP w4,#4. B.LO amLoop
+  omemcIns 0x53027c21
+  omemcIns 0x11000484
+  omemcIns 0x7100109f
+  bAmBack = omemcHere
+  omemcIns 0
+  omemcFix bAmBack 0x54000003 amLoop 19 5
+
+  note If K > 1, unpack width/4 bytes into CTX[0..width-1], verify each < K.
+  note CMP w3,#1. B.LS noMap
+  omemcIns 0x7100047f
+  bNoMap = omemcHere
+  omemcIns 0
+  mapBytes = div width 4
+  note ADD x0,x21,#mapBytes. CMP x0,x22. B.HI bad61
+  omemcIns or 0x910002a0 shl mapBytes 10
+  omemcIns 0xeb16001f
+  omemcA64BrBad 8
+  omemcLoad 4 0
+  mapLoop = omemcHere
+  note LDRB w0,[x21],#1
+  omemcIns 0x384016a0
+  omemcLoad 5 0
+  mapIn = omemcHere
+  note AND w6,w0,#3. CMP w6,w3. B.HS bad61. STRB w6,[x20,x4]
+  omemcIns 0x12000406
+  omemcIns 0x6b0300df
+  omemcA64BrBad 2
+  omemcIns 0x38246a86
+  note ADD x4,x4,#1. LSR w0,w0,#2. ADD w5,w5,#1. CMP w5,#4. B.LO mapIn
+  omemcIns 0x91000484
+  omemcIns 0x53027c00
+  omemcIns 0x110004a5
+  omemcIns 0x710010bf
+  bMapIn = omemcHere
+  omemcIns 0
+  omemcFix bMapIn 0x54000003 mapIn 19 5
+  note CMP x4,#width. B.LO mapLoop
+  omemcIns or 0xf100009f shl width 10
+  bMapLoop = omemcHere
+  omemcIns 0
+  omemcFix bMapLoop 0x54000003 mapLoop 19 5
+  omemcFix bNoMap 0x54000009 omemcHere 19 5
+end
+
+fn omemcAnsA64Tables singleK1 bool to void
+  note x16 = ctx (0..K-1), x15 = FREQ base (x20 + 4624).
+  omemcLoad 15 OMEMC_A64_OFF_FREQ
+  note ADD x15,x20,x15
+  omemcIns 0x8b0f028f
+  omemcLoad 16 0
+  tblLoop = omemcHere
+  omemcAnsA64Zero OMEMC_A64_OFF_FREQ 256
+  note Read tf byte (0=dense, 1=sparse).
+  note CMP x21,x22. B.HS bad61. LDRB w0,[x21],#1. CMP w0,#1. B.HI bad61
+  omemcIns 0xeb1602bf
+  omemcA64BrBad 2
+  omemcIns 0x384016a0
+  omemcIns 0x7100041f
+  omemcA64BrBad 8
+  bSparse = omemcHere
+  omemcIns 0
+
+  note Dense table: u16 lo, u16 span-1, span varints.
+  note ADD x0,x21,#4. CMP x0,x22. B.HI bad61
+  omemcIns 0x910012a0
+  omemcIns 0xeb16001f
+  omemcA64BrBad 8
+  note LDRH w1,[x21],#2 (lo). LDRH w2,[x21],#2 (span-1). ADD w2,w2,#1
+  omemcIns 0x784026a1
+  omemcIns 0x784026a2
+  omemcIns 0x11000442
+  note ADD w2,w1,w2 (endSym). CMP w2,#512. B.HI bad61
+  omemcIns 0x0b020022
+  omemcIns 0x7108005f
+  omemcA64BrBad 8
+  dLoop = omemcHere
+  note CMP w1,w2. B.HS dDone
+  omemcIns 0x6b02003f
+  bDDone = omemcHere
+  omemcIns 0
+  note Read varint into w0: CMP x21,x22; B.HS bad61; LDRB w0,[x21],#1
+  omemcIns 0xeb1602bf
+  omemcA64BrBad 2
+  omemcIns 0x384016a0
+  note TBZ w0,#7,d1B
+  bD1B = omemcHere
+  omemcIns 0
+  note CMP x21,x22; B.HS bad61; LDRB w3,[x21],#1; AND w0,w0,#127; ORR w0,w3,w0,LSL #8
+  omemcIns 0xeb1602bf
+  omemcA64BrBad 2
+  omemcIns 0x384016a3
+  omemcIns 0x12001800
+  omemcIns 0x2a002060
+  omemcFix bD1B 0x36380000 omemcHere 14 5
+  note CMP w0,#2048. B.HI bad61. STR w0,[x15,x1,LSL #2]. ADD w1,w1,#1. B dLoop
+  omemcIns 0x7120001f
+  omemcA64BrBad 8
+  omemcIns 0xb82179e0
+  omemcIns 0x11000421
+  bDNext = omemcHere
+  omemcIns 0
+  omemcFix bDNext 0x14000000 dLoop 26 0
+  bAfterDense = omemcHere
+  omemcIns 0
+
+  note Sparse table: u16 active-1, pairs (u16 sym, varint freq), reject duplicates.
+  omemcFix bSparse 0x35000000 omemcHere 19 5
+  note ADD x0,x21,#2. CMP x0,x22. B.HI bad61
+  omemcIns 0x91000aa0
+  omemcIns 0xeb16001f
+  omemcA64BrBad 8
+  note LDRH w2,[x21],#2 (active-1). ADD w2,w2,#1. CMP w2,#512. B.HI bad61
+  omemcIns 0x784026a2
+  omemcIns 0x11000442
+  omemcIns 0x7108005f
+  omemcA64BrBad 8
+  sLoop = omemcHere
+  note ADD x0,x21,#3. CMP x0,x22. B.HI bad61
+  omemcIns 0x91000ea0
+  omemcIns 0xeb16001f
+  omemcA64BrBad 8
+  note LDRH w1,[x21],#2 (sym). CMP w1,#512. B.HS bad61
+  omemcIns 0x784026a1
+  omemcIns 0x7108003f
+  omemcA64BrBad 2
+  note LDR w3,[x15,x1,LSL #2]. CBNZ w3,bad61 (duplicate!)
+  omemcIns 0xb86179e3
+  omemcA64CbzBad false 3 true
+  note Read varint into w0
+  omemcIns 0x384016a0
+  bS1B = omemcHere
+  omemcIns 0
+  note CMP x21,x22; B.HS bad61; LDRB w3,[x21],#1; AND w0,w0,#127; ORR w0,w3,w0,LSL #8
+  omemcIns 0xeb1602bf
+  omemcA64BrBad 2
+  omemcIns 0x384016a3
+  omemcIns 0x12001800
+  omemcIns 0x2a002060
+  omemcFix bS1B 0x36380000 omemcHere 14 5
+  note CBZ w0,bad61. CMP w0,#2048. B.HI bad61. STR w0,[x15,x1,LSL #2]
+  omemcA64CbzBad false 0 false
+  omemcIns 0x7120001f
+  omemcA64BrBad 8
+  omemcIns 0xb82179e0
+  note SUBS w2,w2,#1. B.NE sLoop
+  omemcIns 0x71000442
+  bSNext = omemcHere
+  omemcIns 0
+  omemcFix bSNext 0x54000001 sLoop 19 5
+
+  buildTbl = omemcHere
+  omemcFix bDDone 0x54000002 buildTbl 19 5
+  omemcFix bAfterDense 0x14000000 buildTbl 26 0
+  if singleK1
+    note MOV x1,x19
+    omemcIns 0x91000261
+  else
+    note ADD x1,x19,x16,LSL #13
+    omemcIns 0x8b103661
+  end
+  note x2 = sym = 0, x3 = cum = 0
+  omemcLoad 2 0
+  omemcLoad 3 0
+  bLoop = omemcHere
+  note LDR w0,[x15,x2,LSL #2] (freq)
+  omemcIns 0xb86279e0
+  note ADD w4,w3,w0 (cum+freq). CMP w4,#2048. B.HI bad61
+  omemcIns 0x0b000064
+  omemcIns 0x7120009f
+  omemcA64BrBad 8
+  note w5 = (sym<<23) | (freq<<11)
+  note LSL w5,w2,#23. LSL w6,w0,#11. ORR w5,w5,w6
+  omemcIns 0x53092045
+  omemcIns 0x53155006
+  omemcIns 0x2a0600a5
+  omemcLoad 6 0
+  fillLoop = omemcHere
+  note CMP w3,w4. B.HS fillDone
+  omemcIns 0x6b04007f
+  bFillDone = omemcHere
+  omemcIns 0
+  note ORR w7,w5,w6. STR w7,[x1,x3,LSL #2]. ADD w6,w6,#1. ADD w3,w3,#1. B fillLoop
+  omemcIns 0x2a0600a7
+  omemcIns 0xb8237827
+  omemcIns 0x110004c6
+  omemcIns 0x11000463
+  bFillBack = omemcHere
+  omemcIns 0
+  omemcFix bFillBack 0x14000000 fillLoop 26 0
+  omemcFix bFillDone 0x54000002 omemcHere 19 5
+  note ADD x2,x2,#1. CMP x2,#512. B.LO bLoop
+  omemcIns 0x91000442
+  omemcIns 0xf108005f
+  bBLoop = omemcHere
+  omemcIns 0
+  omemcFix bBLoop 0x54000003 bLoop 19 5
+  note CMP w3,#2048. B.NE bad61
+  omemcIns 0x7120007f
+  omemcA64BrBad 1
+  if not singleK1
+    note ADD x16,x16,#1. LDR x0,[x20,#K]. CMP x16,x0. B.LO tblLoop
+    omemcIns 0x91000610
+    omemcIns or 0xf9400280 shl div OMEMC_A64_OFF_K 8 10
+    omemcIns 0xeb00021f
+    bNextTbl = omemcHere
+    omemcIns 0
+    omemcFix bNextTbl 0x54000003 tblLoop 19 5
+  end
+end
+
+fn omemcAnsA64CausalCol lane ulong singleK1 bool sAm ulong to void
+  note x1 = x15 + lane (col), w2 = w(10+lane) (r), x14 = row, x27 = inv, w28 = mask.
+  note ADD x1,x15,#lane. MOV w2,w(10+lane)
+  omemcIns or 0x910001e1 shl lane 10
+  omemcIns or 0x2a0003e2 shl add 10 lane 16
+  if singleK1
+    note LDR x0,[x20,#N]. ADD x3,x14,#1. CMP x3,x0. B.EQ isLast
+    omemcIns or 0xf9400280 shl div OMEMC_A64_OFF_N 8 10
+    omemcIns 0x910005c3
+    omemcIns 0xeb00007f
+    bIsLast = omemcHere
+    omemcIns 0
+    if eq sAm 0
+      note MOV w0,w2
+      omemcIns 0x2a0203e0
+    end
+    if eq sAm 1
+      note x4 = S base, x5 = SUMS base. w6 = S[col], w0 = SUMS[col]
+      omemcIns or 0x91000284 shl OMEMC_A64_OFF_S 10
+      omemcIns or 0x91000285 shl OMEMC_A64_OFF_SUMS 10
+      omemcIns 0xb8617886
+      omemcIns 0xb86178a0
+      omemcAnsA64RecipAvg
+      note w3 = w6 - w0 (pred). w0 = w2 - w3 (c). w6 += w0. S[col]=w6. SUMS[col]+=w6.
+      omemcIns 0x4b0000c3
+      omemcIns 0x4b030040
+      omemcIns 0x0b0000c6
+      omemcIns 0xb8217886
+      omemcIns 0xb86178a3
+      omemcIns 0x0b060063
+      omemcIns 0xb82178a3
+    end
+    if eq sAm 2
+      note x4 = S base, x6 = MAXS base. w7 = S[col], w3 = MAXS[col]
+      omemcIns or 0x91000284 shl OMEMC_A64_OFF_S 10
+      omemcIns or 0x91000286 shl OMEMC_A64_OFF_MAXS 10
+      omemcIns 0xb8617887
+      omemcIns 0xb86178c3
+      note w0 = w2 - (w7 - w3). w7 += w0. S[col]=w7. MAXS[col]=max(w3,w7).
+      omemcIns 0x4b0300e0
+      omemcIns 0x4b000040
+      omemcIns 0x0b0000e7
+      omemcIns 0xb8217887
+      omemcIns 0x6b07007f
+      omemcIns 0x1a87c063
+      omemcIns 0xb82178c3
+    end
+    bDoneNL = omemcHere
+    omemcIns 0
+    omemcFix bIsLast 0x54000000 omemcHere 19 5
+    if eq sAm 0
+      note ADD w0,w2,#255
+      omemcIns 0x1103fc40
+    end
+    if eq sAm 1
+      note w0 = SUMS[col] -> avg. w0 = ((w0+128)<<1) - S[col] + w2
+      omemcIns or 0x91000285 shl OMEMC_A64_OFF_SUMS 10
+      omemcIns 0xb86178a0
+      omemcAnsA64RecipAvg
+      omemcIns 0x11020000
+      omemcIns 0x531f7800
+      omemcIns or 0x91000284 shl OMEMC_A64_OFF_S 10
+      omemcIns 0xb8617883
+      omemcIns 0x4b030000
+      omemcIns 0x0b020000
+    end
+    if eq sAm 2
+      note w0 = (MAXS[col]<<1) - S[col] + 256 + w2
+      omemcIns or 0x91000286 shl OMEMC_A64_OFF_MAXS 10
+      omemcIns 0xb86178c0
+      omemcIns 0x531f7800
+      omemcIns or 0x91000284 shl OMEMC_A64_OFF_S 10
+      omemcIns 0xb8617883
+      omemcIns 0x4b030000
+      omemcIns 0x11040000
+      omemcIns 0x0b020000
+    end
+    omemcFix bDoneNL 0x14000000 omemcHere 26 0
+  else
+    note Generic K=1..4: w8 = AM[CTX[col]]
+    note LDRB w0,[x20,x1]. ADD x3,x20,#AM. LDR w8,[x3,x0,LSL #2]
+    omemcIns 0x38616a80
+    omemcIns or 0x91000283 shl OMEMC_A64_OFF_AM 10
+    omemcIns 0xb8607868
+    note LDR x0,[x20,#N]. ADD x3,x14,#1. CMP x3,x0. B.EQ isLast
+    omemcIns or 0xf9400280 shl div OMEMC_A64_OFF_N 8 10
+    omemcIns 0x910005c3
+    omemcIns 0xeb00007f
+    bIsLast = omemcHere
+    omemcIns 0
+    note CBZ w8,nlAm0. CMP w8,#1. B.EQ nlAm1
+    bNLAm0 = omemcHere
+    omemcIns 0
+    omemcIns 0x7100051f
+    bNLAm1 = omemcHere
+    omemcIns 0
+    note am==2
+    omemcIns or 0x91000284 shl OMEMC_A64_OFF_S 10
+    omemcIns or 0x91000286 shl OMEMC_A64_OFF_MAXS 10
+    omemcIns 0xb8617887
+    omemcIns 0xb86178c3
+    omemcIns 0x4b0300e0
+    omemcIns 0x4b000040
+    bNLUpd1 = omemcHere
+    omemcIns 0
+    note am==1
+    omemcFix bNLAm1 0x54000000 omemcHere 19 5
+    omemcIns or 0x91000284 shl OMEMC_A64_OFF_S 10
+    omemcIns or 0x91000285 shl OMEMC_A64_OFF_SUMS 10
+    omemcIns 0xb8617887
+    omemcIns 0xb86178a0
+    omemcAnsA64RecipAvg
+    omemcIns 0x4b0000e3
+    omemcIns 0x4b030040
+    nlUpd = omemcHere
+    omemcFix bNLUpd1 0x14000000 nlUpd 26 0
+    note Update S, SUMS, MAXS (w7 = S[col], w0 = c, x4 = S base)
+    omemcIns 0x0b0000e7
+    omemcIns 0xb8217887
+    omemcIns or 0x91000285 shl OMEMC_A64_OFF_SUMS 10
+    omemcIns 0xb86178a3
+    omemcIns 0x0b070063
+    omemcIns 0xb82178a3
+    omemcIns or 0x91000286 shl OMEMC_A64_OFF_MAXS 10
+    omemcIns 0xb86178c3
+    omemcIns 0x6b07007f
+    omemcIns 0x1a87c063
+    omemcIns 0xb82178c3
+    bAcc1 = omemcHere
+    omemcIns 0
+    omemcFix bNLAm0 0x34000008 omemcHere 19 5
+    omemcIns 0x2a0203e0
+    bAcc2 = omemcHere
+    omemcIns 0
+    note Last row
+    omemcFix bIsLast 0x54000000 omemcHere 19 5
+    bLAm0 = omemcHere
+    omemcIns 0
+    omemcIns 0x7100051f
+    bLAm1 = omemcHere
+    omemcIns 0
+    note am==2
+    omemcIns or 0x91000286 shl OMEMC_A64_OFF_MAXS 10
+    omemcIns 0xb86178c0
+    omemcIns 0x531f7800
+    omemcIns or 0x91000284 shl OMEMC_A64_OFF_S 10
+    omemcIns 0xb8617883
+    omemcIns 0x4b030000
+    omemcIns 0x11040000
+    omemcIns 0x0b020000
+    bAcc3 = omemcHere
+    omemcIns 0
+    note am==1
+    omemcFix bLAm1 0x54000000 omemcHere 19 5
+    omemcIns or 0x91000285 shl OMEMC_A64_OFF_SUMS 10
+    omemcIns 0xb86178a0
+    omemcAnsA64RecipAvg
+    omemcIns 0x11020000
+    omemcIns 0x531f7800
+    omemcIns or 0x91000284 shl OMEMC_A64_OFF_S 10
+    omemcIns 0xb8617883
+    omemcIns 0x4b030000
+    omemcIns 0x0b020000
+    bAcc4 = omemcHere
+    omemcIns 0
+    omemcFix bLAm0 0x34000008 omemcHere 19 5
+    omemcIns 0x1103fc40
+    acc = omemcHere
+    omemcFix bAcc1 0x14000000 acc 26 0
+    omemcFix bAcc2 0x14000000 acc 26 0
+    omemcFix bAcc3 0x14000000 acc 26 0
+    omemcFix bAcc4 0x14000000 acc 26 0
+  end
+  note Branchless sign & accumulate: EOR w0,w0,w28; SUB w0,w0,w28; ACC[col]+=w0
+  omemcIns 0x4a1c0000
+  omemcIns 0x4b1c0000
+  omemcIns or 0x91000283 shl OMEMC_A64_OFF_ACC 10
+  omemcIns 0xb8617864
+  omemcIns 0x0b000084
+  omemcIns 0xb8217864
+end
+
+note Decode block: x21=ptr, x22=end, x3=n_block, x0=x_local, x1=dst.
+fn omemcAnsA64DecodeBlock width ulong singleK1 bool sTx ulong sAm ulong hasExt bool extPos ulong to void
+  put omemcA64BadN 0 0
+  if hasExt
+    omemcA64AddBad extPos 0x14000000 26 0
+  end
+  note Save N, X, DST, END
+  omemcIns or 0xf9000283 shl div OMEMC_A64_OFF_N 8 10
+  omemcIns or 0xf9000280 shl div OMEMC_A64_OFF_X 8 10
+  omemcIns or 0xf9000281 shl div OMEMC_A64_OFF_DST 8 10
+  omemcIns or 0xf9000296 shl div OMEMC_A64_OFF_END 8 10
+  if and singleK1 eq sAm 0
+    omemcAnsA64Zero OMEMC_A64_OFF_ACC 132
+  else
+    omemcAnsA64Zero OMEMC_A64_OFF_ACC 528
+  end
+  if not singleK1
+    omemcAnsA64Zero OMEMC_A64_OFF_CTX 36
+  end
+  omemcAnsA64HeaderParse width singleK1 sTx sAm
+  omemcAnsA64Tables singleK1
+
+  note Read 4 BE u32 initial states into w23..w26, verify [65536, 16777216).
+  note ADD x0,x21,#16. CMP x0,x22. B.HI bad61
+  omemcIns 0x910042a0
+  omemcIns 0xeb16001f
+  omemcA64BrBad 8
+  omemcIns 0xb84046b7
+  omemcIns 0x5ac00af7
+  omemcIns 0xb84046b8
+  omemcIns 0x5ac00b18
+  omemcIns 0xb84046b9
+  omemcIns 0x5ac00b39
+  omemcIns 0xb84046ba
+  omemcIns 0x5ac00b5a
+  note MOVZ w0,#0x0100,LSL #16 (16777216)
+  omemcIns 0x52a02000
+  for r ulong 4
+    st = add 23 r
+    omemcIns or 0x7140401f shl st 5
+    omemcA64BrBad 3
+    omemcIns or 0x6b00001f shl st 5
+    omemcA64BrBad 2
+  end
+
+  note Fixed oblivious row-major 4-way interleaved decode loop.
+  omemcLoad 14 0
+  rowLoop = omemcHere
+  note LDR x0,[x20,#X]. CMP x14,x0. CSETM w28,LO
+  omemcIns or 0xf9400280 shl div OMEMC_A64_OFF_X 8 10
+  omemcIns 0xeb0001df
+  omemcIns 0x5a9f23fc
+  if or not singleK1 eq sAm 1
+    note x0 = row+1; x27 = ((1<<36) + x0 - 1) / x0
+    omemcIns 0x910005c0
+    omemcIns 0xd2c00201
+    omemcIns 0x8b000021
+    omemcIns 0xd1000421
+    omemcIns 0x9ac0083b
+  end
+  omemcLoad 15 0
+  colLoop = omemcHere
+  omemcAnsA64DecodeLane 0 23 singleK1
+  omemcAnsA64DecodeLane 1 24 singleK1
+  omemcAnsA64DecodeLane 2 25 singleK1
+  omemcAnsA64DecodeLane 3 26 singleK1
+  omemcAnsA64RenormLane 23
+  omemcAnsA64RenormLane 24
+  omemcAnsA64RenormLane 25
+  omemcAnsA64RenormLane 26
+  omemcAnsA64CausalCol 0 singleK1 sAm
+  omemcAnsA64CausalCol 1 singleK1 sAm
+  omemcAnsA64CausalCol 2 singleK1 sAm
+  omemcAnsA64CausalCol 3 singleK1 sAm
+  note ADD x15,x15,#4. CMP x15,#width. B.LO colLoop
+  omemcIns 0x910011ef
+  omemcIns or 0xf10001ff shl width 10
+  bColBack = omemcHere
+  omemcIns 0
+  omemcFix bColBack 0x54000003 colLoop 19 5
+  note ADD x14,x14,#1. LDR x0,[x20,#N]. CMP x14,x0. B.LO rowLoop
+  omemcIns 0x910005ce
+  omemcIns or 0xf9400280 shl div OMEMC_A64_OFF_N 8 10
+  omemcIns 0xeb0001df
+  bRowBack = omemcHere
+  omemcIns 0
+  omemcFix bRowBack 0x54000003 rowLoop 19 5
+
+  note Post-loop exact end checks: ptr==end and st0..st3==65536
+  omemcIns 0xeb1602bf
+  omemcA64BrBad 1
+  for r ulong 4
+    st = add 23 r
+    omemcIns or 0x7140401f shl st 5
+    omemcA64BrBad 1
+  end
+
+  note Output loop: dynamic or specialized inverse tx.
+  omemcIns or 0xf9400281 shl div OMEMC_A64_OFF_DST 8 10
+  if not singleK1
+    omemcIns or 0xf9400282 shl div OMEMC_A64_OFF_TX 8 10
+  end
+  omemcIns or 0x91000283 shl OMEMC_A64_OFF_ACC 10
+  omemcLoad 15 0
+  outLoop = omemcHere
+  note LDR w0,[x3,x15,LSL #2]. TST w0,#1. B.NE bad61. ASR w0,w0,#1. CMP w0,#255. B.HI bad61
+  omemcIns 0xb86f7860
+  omemcIns 0x7200001f
+  omemcA64BrBad 1
+  omemcIns 0x13017c00
+  omemcIns 0x7103fc1f
+  omemcA64BrBad 8
+  if singleK1
+    if eq sTx 0
+      note AND w4,w0,#1. LSR w0,w0,#1. ORR w0,w0,w4,LSL #7
+      omemcIns 0x12000004
+      omemcIns 0x53017c00
+      omemcIns 0x2a041c00
+    end
+    if eq sTx 1
+      note AND w4,w0,#1. NEG w4,w4. LSR w0,w0,#1. EOR w0,w0,w4
+      omemcIns 0x12000004
+      omemcIns 0x4b0403e4
+      omemcIns 0x53017c00
+      omemcIns 0x4a040000
+    end
+  else
+    bTx0 = omemcHere
+    omemcIns 0
+    omemcIns 0x7100045f
+    bTx1 = omemcHere
+    omemcIns 0
+    bTxStore = omemcHere
+    omemcIns 0
+    omemcFix bTx0 0x34000002 omemcHere 19 5
+    omemcIns 0x12000004
+    omemcIns 0x53017c00
+    omemcIns 0x2a041c00
+    bTxStore2 = omemcHere
+    omemcIns 0
+    omemcFix bTx1 0x54000000 omemcHere 19 5
+    omemcIns 0x12000004
+    omemcIns 0x4b0403e4
+    omemcIns 0x53017c00
+    omemcIns 0x4a040000
+    txStore = omemcHere
+    omemcFix bTxStore 0x14000000 txStore 26 0
+    omemcFix bTxStore2 0x14000000 txStore 26 0
+  end
+  note STRB w0,[x1,x15]. ADD x15,x15,#1. CMP x15,#width. B.LO outLoop
+  omemcIns 0x382f6820
+  omemcIns 0x910005ef
+  omemcIns or 0xf10001ff shl width 10
+  bOutBack = omemcHere
+  omemcIns 0
+  omemcFix bOutBack 0x54000003 outLoop 19 5
+  omemcLoad 0 0
+  bOk = omemcHere
+  omemcIns 0
+  omemcA64PatchBad omemcHere
+  omemcLoad 0 61
+  omemcFix bOk 0x14000000 omemcHere 26 0
+  omemcAnsA64Epilogue
+end
+
+fn omemcAnsA64Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong kOut ulong am0 ulong to void
+  omemcAnsA64PrologueGuard origin n width
+  adrPos = omemcHere
+  omemcIns 0
+  omemcLoad 22 payloadLen
+  note ADD x22,x21,x22
+  omemcIns 0x8b1602b6
+  omemcLoad 3 n
+  omemcAnsA64DecodeBlock width eq kOut 1 tx am0 false 0
+  omemcFix adrPos 0x10000015 omemcHere 19 5
+end
+
+note Multi-block linked AArch64 leaf: O(log B) binary search over 24-byte descriptors.
+fn omemcAnsA64LinkedLeaf origin ulong total ulong width ulong descOff ulong numBlocks ulong to void
+  omemcAnsA64PrologueGuard origin total width
+  note x9 = blobBase, x10 = descOff, x11 = descTable, x12 = numBlocks
+  adrPos = omemcHere
+  omemcIns 0
+  omemcAnsA64LoadFixed 10 descOff
+  note ADD x11,x9,x10
+  omemcIns 0x8b0a012b
+  omemcAnsA64LoadFixed 12 numBlocks
+  omemcLoad 13 0
+  note MOV x14,x12
+  omemcIns 0xaa0c03ee
+  bsLoop = omemcHere
+  note CMP x13,x14. B.HS badExt
+  omemcIns 0xeb0e01bf
+  bNotFound = omemcHere
+  omemcIns 0
+  note ADD x1,x13,x14. LSR x1,x1,#1. ADD x2,x1,x1,LSL #1. LSL x2,x2,#3. ADD x2,x11,x2
+  omemcIns 0x8b0e01a1
+  omemcIns 0xd341fc21
+  omemcIns 0x8b010422
+  omemcIns 0xd37df042
+  omemcIns 0x8b020162
+  note LDR w3,[x2,#0] (rowStart). LDR w4,[x2,#4] (rowCount)
+  omemcIns 0xb9400043
+  omemcIns 0xb9400444
+  note CMP x0,x3. B.LO goLeft
+  omemcIns 0xeb03001f
+  bGoLeft = omemcHere
+  omemcIns 0
+  note ADD x5,x3,x4. CMP x0,x5. B.HS goRight
+  omemcIns 0x8b040065
+  omemcIns 0xeb05001f
+  bGoRight = omemcHere
+  omemcIns 0
+  bFound = omemcHere
+  omemcIns 0
+  omemcFix bGoLeft 0x54000003 omemcHere 19 5
+  note MOV x14,x1. B bsLoop
+  omemcIns 0xaa0103ee
+  bBs1 = omemcHere
+  omemcIns 0
+  omemcFix bBs1 0x14000000 bsLoop 26 0
+  omemcFix bGoRight 0x54000002 omemcHere 19 5
+  note ADD x13,x1,#1. B bsLoop
+  omemcIns 0x9100042d
+  bBs2 = omemcHere
+  omemcIns 0
+  omemcFix bBs2 0x14000000 bsLoop 26 0
+
+  omemcFix bFound 0x14000000 omemcHere 26 0
+  note Validate: 1 <= rowCount <= 4096, pad0 == 0, payloadLen >= 20, payloadOff + payloadLen <= descOff
+  bBadRC0 = omemcHere
+  omemcIns 0
+  note CMP w4,#1,LSL #12. B.HI badExt
+  omemcIns 0x7140049f
+  bBadRC1 = omemcHere
+  omemcIns 0
+  note LDR w5,[x2,#12]. CBNZ w5,badExt
+  omemcIns 0xb9400c45
+  bBadPad = omemcHere
+  omemcIns 0
+  note LDR w5,[x2,#8]. CMP w5,#20. B.LO badExt
+  omemcIns 0xb9400845
+  omemcIns 0x710050bf
+  bBadPL = omemcHere
+  omemcIns 0
+  note LDR x6,[x2,#16]. CMP x6,x10. B.HI badExt
+  omemcIns 0xf9400846
+  omemcIns 0xeb0a00df
+  bBadOff1 = omemcHere
+  omemcIns 0
+  note SUB x7,x10,x6. CMP x5,x7. B.HI badExt
+  omemcIns 0xcb060147
+  omemcIns 0xeb0700bf
+  bBadOff2 = omemcHere
+  omemcIns 0
+  note SUB x0,x0,x3. ADD x21,x9,x6. ADD x22,x21,x5. MOV x3,x4. LDR x1,[x20,#DST]
+  omemcIns 0xcb030000
+  omemcIns 0x8b060135
+  omemcIns 0x8b0502b6
+  omemcIns 0xaa0403e3
+  omemcIns or 0xf9400281 shl div OMEMC_A64_OFF_DST 8 10
+  bEnterDec = omemcHere
+  omemcIns 0
+  badExt = omemcHere
+  omemcFix bNotFound 0x54000002 badExt 19 5
+  omemcFix bBadRC0 0x34000004 badExt 19 5
+  omemcFix bBadRC1 0x54000008 badExt 19 5
+  omemcFix bBadPad 0x35000005 badExt 19 5
+  omemcFix bBadPL 0x54000003 badExt 19 5
+  omemcFix bBadOff1 0x54000008 badExt 19 5
+  omemcFix bBadOff2 0x54000008 badExt 19 5
+  bToBad61 = omemcHere
+  omemcIns 0
+  omemcFix bEnterDec 0x14000000 omemcHere 26 0
+  omemcAnsA64DecodeBlock width false 3 3 true bToBad61
+  omemcFix adrPos 0x10000009 omemcHere 19 5
+end
+
+fn omemcAnsA64Build origin ulong n ulong width ulong payloadLen ulong tx ulong kOut ulong am0 ulong standalone bool to ulong
+  put omemcPC 0 0
+  if standalone
+    for j ulong 44
+      omemcIns 0
+    end
+    omemcAnsA64Entry width
+  end
+  omemcAnsA64Leaf origin n width payloadLen tx kOut am0
+  bytes = add mul omemcHere 4 payloadLen
+  if standalone
+    omemcELFHeader bytes
+  end
+  ret bytes
+end
+
+fn omemcAnsA64LinkedBuild origin ulong total ulong width ulong descOff ulong numBlocks ulong totalBytes ulong to ulong
+  put omemcPC 0 0
+  for j ulong 44
+    omemcIns 0
+  end
+  omemcAnsA64Entry width
+  omemcAnsA64LinkedLeaf origin total width descOff numBlocks
+  omemcELFHeader totalBytes
+  ret mul omemcHere 4
+end
+
+fn omemcAnsA64Machine origin ulong n ulong width ulong standalone bool to void
+  omemcAnsFit n width
+  omemcAnsVerify n width
+  payloadLen = get omemcAnsMeta 0
+  tx = get omemcAnsMeta 1
+  kOut = get omemcAnsMeta 2
+  am0 = get omemcAnsMeta 4
+  bytes = omemcAnsA64Build origin n width payloadLen tx kOut am0 standalone
+  omemcRequire eq add mul omemcHere 4 payloadLen bytes
+  omemcWriteCode
+  for i ulong payloadLen bound 2708960
+    omemcByte omemcAnsGetOut i
+  end
+end
