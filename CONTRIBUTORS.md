@@ -4,6 +4,7 @@ Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table be
 
 | Model | What it did |
 |---|---|
+| Antigravity (under Drake Stapleton’s direction) | Installed `omega-inspector` and `omega-evidentia` natively on x86-64 Linux, enabled x86-64 host builds in `gpu/tile/omgc.mk`, extended `train/forge/memc/` with a lossless causal-anchored telescoping + 12-bit rANS backend (`ans.om`, `ans_x86.om`, `ans_om.om`, five `--emit-ans-*`/`--scan-ans` modes, FP8 synthetic fixtures), and proved the telescoping recovery and 8-bit bijections in zero-axiom Evidentia `OMEV02` (`proofs/memc/telescoping.evp`). |
 | Gemini (via Antigravity, under Drake Stapleton's direction) | Renamed the reserved `sendfd` parameter to `record_fd` in `tests/arboris/probe-common.om`, verified the Arboris mutation control (`sendfd` -> `rc=16`, `record_fd` -> `rc=0`), and completed exact-head Omega 1.0.0 qualification and native Interplane release landing. |
 | Codex (under Drake Stapleton’s direction) | Requalified WebAssembly and SPIR-V for the unified compiler, checked the system calls of the bootstrap and unified builds separately, refreshed the generated bridge bindings and removed seven retired callers from the legacy AArch64 list. |
 | Codex (under Drake Stapleton’s direction) | Recorded the Omega 1.0.0 review procedure and updated the compiler trust check for the unified executable. Tested five kernels on the DGX Spark GB10 at `e5999687b` (`MICROKERNEL_SASS_PASS`, `XID_DELTA=0`). Four matched bit for bit and RMSNorm passed its numerical tolerance. |

@@ -3,10 +3,15 @@
 OUT_DIR ?= build
 T := gpu/tile
 HOST := $(shell uname -s)
+ARCH := $(shell uname -m)
 ifeq ($(HOST),Darwin)
 OMC ?= $(HOME)/.local/bin/omc
 HOST_HEADER = printf 'target a64macos\n'
 SIGN = codesign --force --sign -
+else ifeq ($(ARCH),x86_64)
+OMC ?= seed/out/omc-x86_64
+HOST_HEADER = printf 'target x86linux\n'
+SIGN = :
 else
 OMC ?= seed/out/omc
 HOST_HEADER = :

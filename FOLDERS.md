@@ -51,9 +51,12 @@ Omega Forge: 100% pure seeded-OM-2 dense, MoE, 5D distributed, cluster, and obse
 ## `train/forge/memc/`
 
 Shared library for the unified compiler's `--memory` command, standalone
-driver and test programs. `gpu/tile/memory.mk` compares the generated code
-and checks it against synthetic data. The diskless guest lives in
-`tests/memory/`. Keep model data and generated programs out of source control.
+driver and test programs, including the causal-anchored telescoping + 12-bit
+rANS backend (`ans.om`, `ans_x86.om`, `ans_om.om`). `gpu/tile/memory.mk`
+compares the generated code and checks it against synthetic data (with the
+zero-axiom Evidentia `OMEV02` proof in `proofs/memc/`). The diskless guest
+lives in `tests/memory/`. Keep model data and generated programs out of source
+control.
 
 ## `bench/inference_cost/`
 
