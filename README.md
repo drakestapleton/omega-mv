@@ -123,7 +123,7 @@ seed/out/omgc-macos gpu/tile/nvfp4-gemm.omg.hex > kernel.sass &&
 shasum -a 256 kernel.sass
 ```
 
-The 5,120-byte file should have SHA-256 `aba576c8146501ec3948ddb1d1be3986a023ff7ddc947158f5cf1d41738ab71b`. This tests code generation. It runs entirely on the CPU.
+The 5,120-byte file should have SHA-256 `aba576c8146501ec3948ddb1d1be3986a023ff7ddc947158f5cf1d41738ab71b`. This command runs entirely on the CPU. In a separate [hardware check](gpu/tile/check_gb10.om) at commit `e5999687b`, the same instructions ran on a DGX Spark GB10. All 4,096 outputs matched the CPU reference bit for bit.
 
 ## Learn Omega
 

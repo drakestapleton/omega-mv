@@ -8,16 +8,36 @@ Evidence status: **`HOST_VERIFIED` (historical snapshot)** (DGX Spark Linux AArc
 
 David A. Wheeler's Diverse Double Compilation (DDC) test verifies that a self-hosted compiler binary `c` corresponds to its audited source code `s_C` (and does not harbor a binary-only *Trusting Trust* implant) by compiling `s_C` with a second, diverse compiler `T` to produce `c_1 = T(s_C)`, then compiling `s_C` with `c_1` to produce `c_2 = c_1(s_C)`, and asserting **byte-for-byte identity** `c_2 == c`.
 
-### Build and Run (Linux AArch64)
+### Checking a unified compiler on AArch64 Linux
+
+The three builds compare the Rung 5 core against the last digest in
+`seed/omc/size-history.tsv`. The verified core builds the composer and
+compiles the unified source. The next two unified builds must agree byte for
+byte with each other and with `seed/out/omc`. The gate separately checks
+`seed/out/omc.sha256`. All three paths share this composition step. Their
+diversity applies to the core, and the final comparison tests reproducibility
+of the unified executable.
+
+Set `NG` to the absolute path of the separately built `ng` executable. Each
+run creates its own scratch directory and refuses to reuse an existing one.
 
 ```sh
-{ printf 'om2\n'; cat seed/ng/sha256.om seed/ddc/gate_ddc.om; } | seed/out/omc > /tmp/gate_ddc
-chmod +x /tmp/gate_ddc
-/tmp/gate_ddc . /path/to/ng /tmp/ddc_scratch          # PASS (exit 0)
-/tmp/gate_ddc . /path/to/ng /tmp/ddc_wrong wrong      # FAIL-CLOSED control (exit 60)
+set -eu
+work=$(mktemp -d)
+{ printf 'om2\n'; cat seed/ng/sha256.om seed/ddc/gate_ddc.om; } > "$work/check.om"
+seed/out/omc < "$work/check.om" > "$work/gate_ddc"
+chmod +x "$work/gate_ddc"
+"$work/gate_ddc" "$PWD" "$NG" "$work/clean"
+rc=0
+"$work/gate_ddc" "$PWD" "$NG" "$work/wrong" wrong || rc=$?
+test "$rc" -eq 60
 ```
 
-### Three Verified Diverse Paths on `seed/omc/omc.om`
+The wrong core digest fails at step 19. An incorrect unified digest fails at
+step 77. A different shipped executable with an intact digest file fails at
+step 78.
+
+### Historical results for the standalone core
 
 Source under test: `seed/omc/omc.om` (`sha256 = 83965aef702718c3f248dbd5e640553d9a5d04e691812820477744886de5603e`).
 Pinned target binary: `seed/out/omc.sha256` (`85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`).

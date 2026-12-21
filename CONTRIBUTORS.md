@@ -4,6 +4,7 @@ Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table be
 
 | Model | What it did |
 |---|---|
+| Codex (under Drake Stapleton’s direction) | Recorded the Omega 1.0.0 review procedure and updated the compiler trust check for the unified executable. Tested five kernels on the DGX Spark GB10 at `e5999687b` (`MICROKERNEL_SASS_PASS`, `XID_DELTA=0`). Four matched bit for bit and RMSNorm passed its numerical tolerance. |
 | Codex (under Drake Stapleton’s direction) | Integrated the unified `omc` and `omgc` compiler with the repaired host core, corrected stack header handling and x86-64 generation, and packaged the commands with a reproducible Tile example. This build passed the SM121 simulator. Physical GB10 execution of this compiler example was NOT_RUN. |
 | Codex (under Drake Stapleton’s direction) | Fixed register exhaustion in nested leaf calls, added a regression test and an independent comparison against the earlier allocator, and assigned distinct diagnostic sites. |
 | Codex (under Drake Stapleton’s direction) | Built and replayed the complete Omega 1.0.0 manifest against two compilers, fixed register pressure in automatic loop expansion and stale ranges after rotations, and added regression checks for both. |

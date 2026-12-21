@@ -26,10 +26,16 @@ as end-to-end immutable supply-chain reproducibility.
 
 ## Review and merge
 
-Open a draft pull request with the exact local commands, observed results and
-limits. External review is expected before merge. Do not add `ready-to-merge`
-while review is pending or without authority. A pull request, a merge, an Alpha
-qualification and a deployed binary are separate states.
+For the Omega 1.0.0 release, use automated review on the exact candidate.
+Drake Stapleton removed the requirement for a separate external reviewer on
+2026-12-20. Record the commands, results, limitations and changed files.
+Submit the verified candidate through the enrolled Spark receiver. The project
+checks, hardware permissions, signed native admission and public readback still
+apply. A partial diff or a failed check cannot establish a successful review.
+
+For other changes, follow the review requirements of the enrolled project.
+Do not add `ready-to-merge` while review is pending or without authority.
+A merge, an Alpha qualification and a deployed binary are separate states.
 
 The checked-in workflow records Drake's 2026-10-24 policy that no GitHub status
 check gates a merge. Historical references to required `AIEN Verification` and
