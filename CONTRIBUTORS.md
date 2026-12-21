@@ -4,6 +4,7 @@ Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table be
 
 | Model | What it did |
 |---|---|
+| Codex (under Drake Stapleton’s direction) | Updated the seed challenge verifier to check the Linux machine field and require the stage 3 program to exit with status 7. Added six regression tests. |
 | Gemini (via Antigravity) and gpt-6.3-astra (under Drake Stapleton's direction) | Reworked `README.md` around Omega's purpose and agent-first onboarding, added the 13-prompt `docs/PROMPT-KIT.md` (including `gpu/tile/`, `omgc`, and `tilec` checks), and generated the reworked `docs/img/launch/12-ManyChips.png` graphic. |
 | Gemini (via Antigravity, under Drake Stapleton's direction) | Renamed the reserved `sendfd` parameter to `record_fd` in `tests/arboris/probe-common.om`, verified the Arboris mutation control (`sendfd` -> `rc=16`, `record_fd` -> `rc=0`), and completed exact-head Omega 1.0.0 qualification and native Interplane release landing. |
 | Codex (under Drake Stapleton’s direction) | Requalified WebAssembly and SPIR-V for the unified compiler, checked the system calls of the bootstrap and unified builds separately, refreshed the generated bridge bindings and removed seven retired callers from the legacy AArch64 list. |
