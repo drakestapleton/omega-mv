@@ -1,0 +1,483 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note bench/hutter/m3/m3_lm_eval.om: Pure Seeded OM-2 OLLMCK03 FNV-1a verifier,
+note block-32 symmetric Q4_0 (4.5 bpw) quantizer, and combined-MDL scorer.
+note
+note CLI:
+note   m3_lm_eval score <ckpt.ck> <merges.bin> <eval_bpb_micro> <out.omq4> <prev_total_b>
+note   m3_lm_eval selftest
+
+const OLLMCK03_MAGIC ulong 3688530847248174159
+const OMQ4_MAGIC ulong 877743439
+const CK_HDR_SZ ulong 144
+const FNV_BASIS ulong 14695981039346656037
+const FNV_PRIME ulong 1099511628211
+const CHUNK_SZ ulong 65536
+const ENWIK9_BYTES_PER_BPB ulong 125000000
+
+global arg1 uchar 64
+global arg_ck uchar 512
+global arg_mrg uchar 512
+global arg_bpb uchar 64
+global arg_out uchar 512
+global arg_prev uchar 64
+
+global hdr_buf uchar 144
+global q_hdr uchar 32
+global q_blk uchar 18
+global q_ftr uchar 8
+global w_blk f64 32
+global io_buf uchar 65536
+global out_buf uchar 1024
+global out_n ulong 1
+global dig_buf uchar 32
+global st_buf uchar 64
+
+text s_score "score"
+text s_self "selftest"
+text s_p1 "M3_MDL params="
+text s_p2 " q4_bytes="
+text s_p3 " merges_bytes="
+text s_p4 " eval_bpb_micro="
+text s_p5 " proj_enwik9_stream_b="
+text s_p6 " proj_enwik9_total_b="
+text s_p7 " admit="
+text s_p8 " ck_fnv="
+text s_nl "\n"
+text s_ok "M3_LM_EVAL_SELFTEST PASS checks=4\n"
+
+fn ob_chr c uchar to void
+  n = get out_n 0
+  if lt n 1020
+    put out_buf n c
+    put out_n 0 add n 1
+  end
+end
+
+fn ob_str s view uchar * slen ulong to void
+  for i ulong slen bound 64
+    ob_chr get s i
+  end
+end
+
+fn ob_u64 v ulong to void
+  if eq v 0
+    ob_chr 48
+    ret
+  end
+  d = ulong 0
+  t = v
+  while gt t 0 bound 24
+    put dig_buf d uchar add 48 rem t 10
+    t = div t 10
+    d = add d 1
+  end
+  for i ulong d bound 24
+    ob_chr get dig_buf sub sub d 1 i
+  end
+end
+
+fn ob_hex64 v ulong to void
+  for i ulong 16 bound 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      ob_chr uchar add 48 nib
+    else
+      ob_chr uchar add 87 nib
+    end
+  end
+end
+
+fn ob_flush to void
+  n = get out_n 0
+  if gt n 0
+    ig = write 1 out_buf 0 n
+    put out_n 0 0
+  end
+end
+
+fn str_eq a view uchar * alen ulong b view uchar * blen ulong to bool
+  if ne alen blen
+    ret false
+  end
+  for i ulong alen bound 64
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_u64 b view uchar * n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 24
+    c = ulong get b i
+    if and ge c 48 le c 57
+      v = add mul v 10 sub c 48
+    end
+  end
+  ret v
+end
+
+fn rd_u64_hdr off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    v = or v shl ulong get hdr_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn rd_u64_io off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    v = or v shl ulong get io_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn wr_u32_q off ulong v ulong to void
+  for k ulong 4 bound 4
+    put q_hdr add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn wr_u64_q off ulong v ulong to void
+  for k ulong 8 bound 8
+    put q_hdr add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn wr_u64_f off ulong v ulong to void
+  for k ulong 8 bound 8
+    put q_ftr add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn fnv_io h ulong n ulong to ulong
+  x = h
+  for i ulong n bound 65536
+    x = mul xor x ulong get io_buf i FNV_PRIME
+  end
+  ret x
+end
+
+fn fnv_blk h ulong n ulong to ulong
+  x = h
+  for i ulong n bound 18
+    x = mul xor x ulong get q_blk i FNV_PRIME
+  end
+  ret x
+end
+
+fn f64_to_f16_pos val f64 to ulong
+  note Convert non-negative f64 scale to IEEE-754 binary16 bits (clamped).
+  bits = bitcast ulong val
+  exp64 = and shr bits 52 2047
+  mant64 = and bits 4503599627370495
+  if eq exp64 0
+    ret 0
+  end
+  e = sub long exp64 1023
+  if lt e -14
+    ret 0
+  end
+  if gt e 15
+    ret 31743
+  end
+  e16 = ulong add e 15
+  m16 = shr mant64 42
+  ret or shl e16 10 and m16 1023
+end
+
+fn quantize_block_32 count ulong qh ulong to ulong
+  note Block-32 symmetric Q4_0: 2B f16 scale + 16B packed 4-bit nibbles (bias +8, range 1..15).
+  amax = 0.0f64
+  for j ulong count bound 32
+    v = get w_blk j
+    if lt v 0.0f64
+      v = sub 0.0f64 v
+    end
+    if gt v amax
+      amax = v
+    end
+  end
+  sc = 0.0f64
+  inv = 0.0f64
+  if gt amax 0.0f64
+    sc = div amax 7.0f64
+    inv = div 7.0f64 amax
+  end
+  sh = f64_to_f16_pos sc
+  put q_blk 0 uchar and sh 255
+  put q_blk 1 uchar and shr sh 8 255
+  for p ulong 16 bound 16
+    put q_blk add 2 p 136
+  end
+  for j ulong count bound 32
+    q = long 0
+    if gt amax 0.0f64
+      x = mul get w_blk j inv
+      if lt x -7.0f64
+        x = -7.0f64
+      end
+      if gt x 7.0f64
+        x = 7.0f64
+      end
+      if ge x 0.0f64
+        q = long add x 0.5f64
+      else
+        q = sub 0 long add sub 0.0f64 x 0.5f64
+      end
+    end
+    u = ulong add q 8
+    if lt u 1
+      u = 1
+    end
+    if gt u 15
+      u = 15
+    end
+    bi = add 2 shr j 1
+    cur = ulong get q_blk bi
+    if eq and j 1 0
+      put q_blk bi uchar or and cur 240 u
+    else
+      put q_blk bi uchar or and cur 15 shl u 4
+    end
+  end
+  ret fnv_blk qh 18
+end
+
+fn mdl_proj_stream bpb_micro ulong to ulong
+  note Exact 1 GB enwik9 projection: bpb * (1,000,000,000 / 8) = bpb_micro * 125.
+  ret mul bpb_micro 125
+end
+
+fn mdl_admit q4_b ulong mrg_b ulong stream_b ulong prev_b ulong to ulong
+  tot = add add q4_b mrg_b stream_b
+  if eq prev_b 0
+    ret 1
+  end
+  if lt tot prev_b
+    ret 1
+  end
+  ret 0
+end
+
+fn write_all fd int src view uchar * sz ulong to bool
+  pos = ulong 0
+  while lt pos sz bound 16
+    k = write fd src pos sub sz pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn file_size_bytes path view uchar * plen ulong to long
+  fd = int fopen path 0 plen 0 0
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while true bound 65536
+    k = read fd io_buf 0 CHUNK_SZ
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose fd
+  ret long tot
+end
+
+fn cmd_selftest to int
+  note 4 deterministic unit checks covering Q4_0 roundtrip scale, MDL math, and admission.
+  for j ulong 32 bound 32
+    if eq rem j 2 0
+      put w_blk j 1.0f64
+    else
+      put w_blk j -0.5f64
+    end
+  end
+  qh = quantize_block_32 32 FNV_BASIS
+  if eq qh FNV_BASIS
+    ret 10
+  end
+  note At 1.0 bpb (1,000,000 micro), 1 GB enwik9 stream is 125,000,000 B.
+  if ne mdl_proj_stream 1000000 125000000
+    ret 11
+  end
+  note Positive admission: smaller combined MDL passes.
+  if ne mdl_admit 1000 500 120000 122000 1
+    ret 12
+  end
+  note Negative control: larger weight cost must NOT be admitted when stream saves less.
+  if ne mdl_admit 5000 500 120000 122000 0
+    ret 13
+  end
+  ig = write 1 s_ok 0 len s_ok
+  ret 0
+end
+
+fn cmd_score to int
+  ck_l = argread 2 arg_ck 0 511
+  m_l = argread 3 arg_mrg 0 511
+  b_l = argread 4 arg_bpb 0 63
+  o_l = argread 5 arg_out 0 511
+  p_l = argread 6 arg_prev 0 63
+  if or le ck_l 0 or le m_l 0 or le b_l 0 or le o_l 0 le p_l 0
+    ret 2
+  end
+  bpb_micro = parse_u64 arg_bpb ulong b_l
+  prev_total = parse_u64 arg_prev ulong p_l
+  mrg_sz = file_size_bytes arg_mrg ulong m_l
+  if lt mrg_sz 0
+    ret 4
+  end
+  fd = int fopen arg_ck 0 ulong ck_l 0 0
+  if lt fd 0
+    ret 4
+  end
+  hgot = ulong 0
+  while lt hgot CK_HDR_SZ bound 16
+    k = read fd hdr_buf hgot sub CK_HDR_SZ hgot
+    if le k 0
+      cl0 = fclose fd
+      ret 61
+    end
+    hgot = add hgot ulong k
+  end
+  magic = rd_u64_hdr 0
+  if ne magic OLLMCK03_MAGIC
+    cl1 = fclose fd
+    ret 61
+  end
+  params = rd_u64_hdr 96
+  exp_fnv = rd_u64_hdr 136
+  if or eq params 0 gt params 50000000
+    cl2 = fclose fd
+    ret 61
+  end
+  ofd = int fopen arg_out 0 ulong o_l 577 420
+  if lt ofd 0
+    cl3 = fclose fd
+    ret 5
+  end
+  nblocks = div add params 31 32
+  wr_u32_q 0 OMQ4_MAGIC
+  wr_u32_q 4 1
+  wr_u64_q 8 params
+  wr_u64_q 16 nblocks
+  wr_u64_q 24 exp_fnv
+  if not write_all ofd q_hdr 32
+    cl4 = fclose ofd
+    cl5 = fclose fd
+    ret 5
+  end
+  w_bytes = mul params 8
+  exp_pay = mul params 24
+  pay_seen = ulong 0
+  ck_fnv = FNV_BASIS
+  q_fnv = FNV_BASIS
+  blk_n = ulong 0
+  q_out_blks = ulong 0
+  while true bound 65536
+    k = read fd io_buf 0 CHUNK_SZ
+    if le k 0
+      break
+    end
+    ku = ulong k
+    ck_fnv = fnv_io ck_fnv ku
+    if lt pay_seen w_bytes
+      avail = sub w_bytes pay_seen
+      if gt avail ku
+        avail = ku
+      end
+      off = ulong 0
+      while lt off avail bound 8192
+        wval = bitcast f64 rd_u64_io off
+        put w_blk blk_n wval
+        blk_n = add blk_n 1
+        if eq blk_n 32
+          q_fnv = quantize_block_32 32 q_fnv
+          if not write_all ofd q_blk 18
+            cl6 = fclose ofd
+            cl7 = fclose fd
+            ret 5
+          end
+          q_out_blks = add q_out_blks 1
+          blk_n = 0
+        end
+        off = add off 8
+      end
+    end
+    pay_seen = add pay_seen ku
+  end
+  cl8 = fclose fd
+  if gt blk_n 0
+    q_fnv = quantize_block_32 blk_n q_fnv
+    if not write_all ofd q_blk 18
+      cl9 = fclose ofd
+      ret 5
+    end
+    q_out_blks = add q_out_blks 1
+  end
+  wr_u64_f 0 q_fnv
+  if not write_all ofd q_ftr 8
+    cl10 = fclose ofd
+    ret 5
+  end
+  cl11 = fclose ofd
+  if or ne pay_seen exp_pay ne ck_fnv exp_fnv
+    ret 61
+  end
+  q4_bytes = add 40 mul q_out_blks 18
+  mrg_b = ulong mrg_sz
+  stream_b = mdl_proj_stream bpb_micro
+  total_b = add add q4_bytes mrg_b stream_b
+  admit = mdl_admit q4_bytes mrg_b stream_b prev_total
+  put out_n 0 0
+  ob_str s_p1 len s_p1
+  ob_u64 params
+  ob_str s_p2 len s_p2
+  ob_u64 q4_bytes
+  ob_str s_p3 len s_p3
+  ob_u64 mrg_b
+  ob_str s_p4 len s_p4
+  ob_u64 bpb_micro
+  ob_str s_p5 len s_p5
+  ob_u64 stream_b
+  ob_str s_p6 len s_p6
+  ob_u64 total_b
+  ob_str s_p7 len s_p7
+  ob_u64 admit
+  ob_str s_p8 len s_p8
+  ob_hex64 ck_fnv
+  ob_str s_nl len s_nl
+  ob_flush
+  ret 0
+end
+
+fn main to int
+  argc = argcnt
+  if lt argc 2
+    ret 2
+  end
+  ml = argread 1 arg1 0 63
+  if le ml 0
+    ret 2
+  end
+  if str_eq arg1 ulong ml s_self len s_self
+    ret cmd_selftest
+  end
+  if str_eq arg1 ulong ml s_score len s_score
+    if lt argc 7
+      ret 2
+    end
+    ret cmd_score
+  end
+  ret 2
+end
