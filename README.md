@@ -24,6 +24,8 @@ On Linux, the first program is [408 bytes on AArch64](seed/rung0/seed0.hex) or [
 
 Omega 1.2.0 adds multi-architecture GPU targets across a 39-row chip table ([`seed/ng/target/chips.tsv`](seed/ng/target/chips.tsv)): WebGPU WGSL core ops 1..8 ([`gpu/tile/emit_wgsl.om`](gpu/tile/emit_wgsl.om)), Vulkan 1.3 GLCompute SPIR-V with 8x16x16 BF16 MMA ([`gpu/tile/emit_spv.om`](gpu/tile/emit_spv.om)), 7-architecture AMD HSACO/KFD support ([`gpu/amd/gate_multiarch.om`](gpu/amd/gate_multiarch.om)), and Blackwell `sm_120`/`sm_121` plus Intel Lunar Lake Xe2 admission ([`gpu/qual/gate_tier1_unlock.om`](gpu/qual/gate_tier1_unlock.om)), alongside dual-arch GitLab CI (`linux-arm64-phase1a` + zero-C `linux-x86_64-seed-verify`).
 
+Run [Omega semantic memory](intelligence/semantic-memory/README.md) with `make semantic-memory-check` to follow synthetic training records through compression, verified retrieval, the meaning graph and a Turing comparison.
+
 Today, AI runs on a fragile pile of Python glue, C++ wrappers, proprietary CUDA and ROCm binaries, and massive C toolchains that almost nobody can audit end to end. Every time you switch chip vendors, you rebuild the stack from scratch.
 
 Omega replaces that stack with one self-hosted language. One executable (`omc` for host programs, `omgc` for GPU kernels) compiles your code straight to native CPU and GPU instructions with zero CUDA, zero ROCm, zero LLVM, and zero C runtime.

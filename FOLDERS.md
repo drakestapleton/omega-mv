@@ -7,6 +7,10 @@ These notes were kept from the retired crumb files (Drake, 2026-11-08: "get rid 
 makes a note wrong, fix the note in the same change. Folders with no written note are not listed.
 Two crumb files already under evidence/ stay, because existing evidence is never deleted; their notes are still listed here.
 
+## `intelligence/` and `omega-helix/`
+
+[Semantic memory](intelligence/semantic-memory/README.md) owns the host integration and synthetic checks. The catalog indexes the example. The Omega Helix compiler source stays with its original license and notice. Private histories stay outside Git.
+
 ## `aienux/`
 
 Aienux, the OS layer of Sovereign Intelligence (SI), mirroring `gpu/`: pure-Omega units moved here from canonical Aienux (`rad:z2Q6ob2gL6Qo5oUMpyehukayVF7mN`, `1f12818d`) plus its OS-layer siblings `rtl8127-omega`, `spark-supervisor`, and `spark-connector` with full Git history, and pure-Omega conversions of `atlas` (`aienux/atlas/`), `pi-register` (`aienux/pi-register/`), `spark-debugger` (`aienux/debugger/`), `capability`, `store`, `boot`, `argus`, `disk`, `net/core`, `kernel/core`, `kernel/hal`, `kernel/mm`, `kernel/arch`, `kernel/artifact`, `aegis`, and all 21 remaining Wave 4 Rust crates (`aienux/crates/`). `aienux/README.md` gives the layout and `aienux/UNITS.md` describes the unit ledger, including the GPU, Helix and SI2 additions from Aienux `71a521f3` and offline L554 work under `aienux/gsp/l554/`.
