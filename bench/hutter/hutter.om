@@ -1,0 +1,484 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Derived from gpu/nvidia/coder/erc.om (Drake Stapleton, 2026).
+note stdin to stdout. No arguments compress. One argument d decompresses.
+note 100000 symbols/frame, <=6 intervals per symbol, <=2 bytes per interval.
+global RB uchar 100000
+global SC uchar 1200020
+global EV uint 600000
+global CRT ulong 256
+global ctl ulong 8
+global arg uchar 2
+global pred uint 4194304
+global tags uint 4194304
+global probs ulong 64
+global esc ulong 262144
+global buckets ushort *
+global excluded uint 256
+note ctl: 0 rANS state (zero to encode), 1 next input byte, 2 limit,
+note 3 number of intervals, 4 rolling history, 5 match streak,
+note 6 byte position (exclusion stamp), 7 any exclusion active.
+
+fn st32 o ulong v ulong to void
+for j ulong 4
+put SC add o j uchar and shr v mul j 8 255
+end
+end
+
+fn ld32 o ulong to ulong
+v = ulong 0
+for j ulong 4
+v = or v shl ulong get SC add o j mul j 8
+end
+ret v
+end
+
+fn crcinit to void
+for n ulong 256
+c = n
+for k ulong 8
+if eq and c 1 1
+c = xor shr c 1 3988292384
+else
+c = shr c 1
+end
+end
+put CRT n c
+end
+end
+
+fn checksum n ulong to ulong
+c = ulong 4294967295
+for i ulong n
+c = xor shr c 8 get CRT and xor c ulong get RB i 255
+end
+ret xor c 4294967295
+end
+
+note ERC1 erow with per-event frequencies and cumulative counts.
+fn erow to ulong
+p = len SC
+x = ulong 8388608
+i = get ctl 3
+while gt i 0 bound 600000
+i = sub i 1
+v = ulong get EV i
+f = shr v 14
+while ge x shl f 17 bound 2
+p = sub p 1
+put SC p uchar and x 255
+x = shr x 8
+end
+x = add add shl div x f 14 rem x f and v 16383
+end
+p = sub p 4
+st32 p x
+ret p
+end
+
+note ERC1 drowcore inverse. A decoder consumes intervals immediately.
+fn code lo ulong hi ulong to void
+x = get ctl 0
+if eq x 0
+i = get ctl 3
+put EV i uint or shl sub hi lo 14 lo
+put ctl 3 add i 1
+else
+x = add mul sub hi lo shr x 14 sub and x 16383 lo
+while lt x 8388608 bound 2
+p = get ctl 1
+if ge p get ctl 2
+exit 11
+end
+x = or shl x 8 ulong get SC p
+put ctl 1 add p 1
+end
+put ctl 0 x
+end
+end
+
+note A bucket header packs sum of counts and number of entries in radix 256.
+note Entries pack count and byte. Decay the entire bucket before overflow.
+fn cool b ulong n ulong to void
+t = ulong 0
+for j ulong n
+k = add add b 1 j
+v = ulong get buckets k
+c = shr add v 256 9
+put buckets k ushort or shl c 8 and v 255
+t = add t c
+end
+put buckets b ushort add shl t 8 n
+end
+
+fn insert b ulong cap ulong s ulong to void
+h = ulong get buckets b
+n = and h 255
+if lt n cap
+n = add n 1
+h = add h 1
+else
+h = sub h and ulong get buckets add b n 65280
+end
+j = n
+while gt j 1 bound 128
+put buckets add b j get buckets sub add b j 1
+j = sub j 1
+end
+put buckets add b 1 ushort add 256 s
+put buckets b ushort add h 256
+if ge h 65024
+cool b n
+end
+end
+
+note Estimate escape independently by order, diversity and total count.
+fn adjust idx ulong p ulong miss bool to void
+if miss
+put esc idx add p shr sub 16384 p 6
+else
+put esc idx sub p shr p 6
+end
+end
+
+fn remaining b ulong n ulong to ulong
+t = ulong 0
+for i ulong n
+v = ulong get buckets add add b 1 i
+if ne get excluded and v 255 uint get ctl 6
+t = add t sub shl shr v 8 2 2
+end
+end
+ret t
+end
+
+fn order b ulong s ulong plane ulong to ulong
+h = ulong get buckets b
+if eq h 0
+ret 256
+end
+n = and h 255
+tot = sub shl shr h 8 2 shl n 1
+if ne get ctl 7 0
+tot = remaining b n
+if eq tot 0
+ret 256
+end
+end
+idx = add plane h
+mass = get esc idx
+if eq mass 0
+mass = div shl add shl n 1 1 14 add shl shr h 8 2 1
+end
+mass = sub 16384 mass
+if lt mass tot
+mass = tot
+end
+x = get ctl 0
+slot = div sub mul add and x 16383 1 tot 1 mass
+a = ulong 0
+j = ulong 1
+while le j n bound 128
+v = ulong get buckets add b j
+if eq get excluded and v 255 uint get ctl 6
+j = add j 1
+continue
+end
+z = add a sub shl shr v 8 2 2
+if or eq and v 255 s and ne x 0 lt slot z
+code div mul a mass tot div mul z mass tot
+adjust idx sub 16384 mass false
+while gt j 1 bound 128
+put buckets add b j get buckets sub add b j 1
+j = sub j 1
+end
+put buckets add b 1 ushort add v 256
+put buckets b ushort add h 256
+if ge h 65024
+cool b n
+end
+ret and v 255
+end
+a = z
+put excluded and v 255 uint get ctl 6
+j = add j 1
+end
+put ctl 7 1
+code mass 16384
+adjust idx sub 16384 mass true
+ret 256
+end
+
+note Only escaped contexts learn the backoff result.
+fn lower hist ulong s ulong to ulong
+b = add 33554432 mul and hist 65535 33
+v = order b s 131072
+if eq v 256
+d = add 35717120 mul and hist 255 129
+v = order d s 196608
+if eq v 256
+v = s
+if eq s 256
+v = shr and get ctl 0 16383 6
+end
+code shl v 6 shl add v 1 6
+insert d 128 v
+end
+insert b 32 v
+end
+ret v
+end
+
+fn backoff hist ulong s ulong to ulong
+b = shl shr mul and hist 1099511627775 11400714819323198485 42 3
+tag = uint and hist 4294967295
+if ne get tags shr b 3 tag
+put tags shr b 3 tag
+put buckets b 0
+end
+v = order b s 0
+if eq v 256
+d = add 35750144 shl shr mul and hist 16777215 11400714819323198485 44 4
+v = order d s 65536
+if eq v 256
+v = lower hist s
+insert d 15 v
+end
+insert b 7 v
+end
+ret v
+end
+
+note Direct-mapped eight-byte prediction with a fingerprint and adaptive streak model.
+fn predict hist ulong s ulong to ulong
+hash = mul xor hist shr hist 33 11400714819323198485
+i = shr hash 42
+tag = or and shr hash 10 4294967040 256
+old = ulong get pred i
+v = ulong 256
+put ctl 6 add get ctl 6 1
+put ctl 7 0
+if eq and old 4294967040 tag
+k = get ctl 5
+p = get probs k
+hit = eq s and old 255
+if eq s 256
+hit = lt and get ctl 0 16383 p
+end
+if hit
+code 0 p
+put probs k add p shr sub 16384 p 5
+if lt k 63
+put ctl 5 add k 1
+end
+ret and old 255
+end
+code p 16384
+put excluded and old 255 uint get ctl 6
+put ctl 7 1
+put probs k sub p shr p 5
+end
+put ctl 5 0
+v = backoff hist s
+put pred i uint or tag v
+ret v
+end
+
+fn frame n ulong dec bool to void
+hist = get ctl 4
+for j ulong n
+s = ulong 256
+if not dec
+s = ulong get RB j
+end
+v = predict hist s
+if dec
+put RB j uchar v
+end
+hist = or shl hist 8 v
+end
+put ctl 4 hist
+end
+
+fn output image bool off ulong count ulong to void
+i = off
+e = add off count
+while lt i e bound 1200020
+k = long 0
+if image
+k = write 1 SC i sub e i
+else
+k = write 1 RB i sub e i
+end
+if le k 0
+exit 4
+end
+i = add i ulong k
+end
+end
+
+fn input image bool count ulong to ulong
+i = ulong 0
+while lt i count bound 1200020
+k = long 0
+if image
+k = read 0 SC i sub count i
+else
+k = read 0 RB i sub count i
+end
+if lt k 0
+exit 4
+end
+if eq k 0
+break
+end
+i = add i ulong k
+end
+ret i
+end
+
+fn encode n ulong to void
+put ctl 3 0
+frame n false
+p = erow
+q = sub p 12
+st32 q n
+st32 add q 4 sub len SC p
+st32 add q 8 checksum n
+output true q sub len SC q
+end
+
+fn decode n ulong to void
+m = ld32 4
+c = ld32 8
+if or lt m 4 gt m add 4 mul n 12
+exit 6
+end
+if ne input true m m
+exit 7
+end
+x = ld32 0
+if or lt x 8388608 ge x 2147483648
+exit 8
+end
+put ctl 0 x
+put ctl 1 4
+put ctl 2 m
+frame n true
+if or ne get ctl 0 8388608 ne get ctl 1 m
+exit 9
+end
+if ne c checksum n
+exit 10
+end
+output false 0 n
+end
+
+note Each 1000-frame member is independent. Only the final member can be short.
+fn reset to void
+for i ulong len buckets bound 52527360
+put buckets i 0
+end
+for i ulong len pred bound 4194304
+put pred i 0
+put tags i 0
+end
+for i ulong len esc
+put esc i 0
+end
+for i ulong len excluded
+put excluded i 0
+end
+for i ulong len ctl
+put ctl i 0
+end
+for k ulong 64
+put probs k 8192
+end
+end
+
+fn finish count ulong to void
+st32 0 0
+st32 4 count
+st32 8 825382991
+output true 0 12
+end
+
+fn main to int
+dec = eq argcnt 2
+if dec
+if ne argread 1 arg 0 2 1
+ret 2
+end
+if ne get arg 0 100
+ret 2
+end
+else
+if ne argcnt 1
+ret 2
+end
+end
+r = enlarge buckets 52527360
+if lt r 0
+ret 3
+end
+crcinit
+for k ulong 64
+put probs k 8192
+end
+count = ulong 0
+members = ulong 0
+shorter = false
+for j ulong 10012
+if dec
+got = input true 12
+if and eq got 0 and eq count 0 gt members 0
+ret 0
+end
+if ne got 12
+ret 5
+end
+n = ld32 0
+if eq n 0
+if or ne ld32 4 count ne ld32 8 825382991
+ret 12
+end
+if or shorter or lt count 1000 ge members 9
+if ne input true 1 0
+ret 13
+end
+ret 0
+end
+members = add members 1
+count = 0
+reset
+continue
+end
+if or shorter or gt n len RB eq count 1000
+ret 14
+end
+shorter = lt n len RB
+decode n
+else
+n = input false len RB
+if eq n 0
+if or ne count 0 eq members 0
+finish count
+end
+ret 0
+end
+if eq members 10
+ret 14
+end
+encode n
+end
+count = add count 1
+if and not dec eq count 1000
+finish count
+members = add members 1
+count = 0
+reset
+end
+end
+ret 15
+end
