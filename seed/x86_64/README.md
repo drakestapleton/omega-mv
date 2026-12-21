@@ -1,6 +1,6 @@
 # `seed/x86_64/`: Native x86-64 Seed-Chain Bootstrap Ladder
 
-Cold-bootstrap Omega natively on **x86-64 Linux** from the 328-byte hand-written seed ([`seed0_x86_64.hex`](../substrate/m2_multi_isa/seed0_x86_64.hex)) through Rungs 0–5 (and Rung-6 unified [`seed/out/omc-x86_64`](../out/omc-x86_64)) with zero C compiler, zero external assembler, zero linker, and zero emulation:
+Rebuilds Omega natively on x86-64 Linux from [`seed0_x86_64.hex`](../substrate/m2_multi_isa/seed0_x86_64.hex) through Rungs 0–5 and Rung-6 [`seed/out/omc-x86_64`](../out/omc-x86_64). Only `seed/rung0/load0.sh` (POSIX `printf`) sits outside the chain:
 
 ```text
 seed0_x86_64.hex --load0.sh (POSIX printf)--> seed0_x86_64 (328 B, PF_R|PF_X)

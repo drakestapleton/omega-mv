@@ -403,6 +403,10 @@ See `aienux/gsp/l554/README.md` for the service, simulator and RTL build command
 
 Pure Seeded OM-2 RISC-V 64 (`RV64IM`) backend library (`rv64_lib.om`, composed into unified Rung-6 `omc` for `target rv64`) emitting static Linux ELF64 `EM_RISCV=243` `W^X` (`p_flags=5`) executables from `OSC1IR` v1 with full Omega trap semantics, plus standalone ELF64 validator and RV64IM reference interpreter (`rv64_sim.om`).
 
+## `seed/x86_64/`
+
+Native x86-64 Linux seed-chain bootstrap ladder (`hex1_x86_64.{hex,hex1,bin}`, `asm2_x86_64.{hex1,bin}`, `table_x86_64.s2`, `om4_x86_64.{s,bin}`) grown from `seed/substrate/m2_multi_isa/seed0_x86_64.hex` through `omc_s1`, `omc` (stage2 == stage3), and Rung-6 `omc_uni` (`seed/out/omc-x86_64`). Verified by `sh seed/challenge/run.sh` against `seed/challenge/expected-x86_64.txt`. See `seed/x86_64/README.md`.
+
 ## `seed/spirv/`
 
 Seeded Omega OSC IR v1 to SPIR-V OpenCL Kernel backend with CPU differential verification and demo
