@@ -1,0 +1,1363 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure Seeded OM-2 Hutter Turing RSI Evaluator, Counterfactual Diagnoser,
+note and Batch Policy Search Engine (mirrors MP3 Turing RSI op0..op7).
+note
+note CLI modes:
+note   hutter_rsi_eval default <out.pol>
+note   hutter_rsi_eval eval    <pol.bin> <trace_list_file>
+note   hutter_rsi_eval diag    <pol.bin> <trace_list_file>
+note   hutter_rsi_eval step    <parent.pol> <trace_list_file> <out_cand.pol> <seed> <round>
+note   hutter_rsi_eval pairs   <pol.bin> <trace_list_file> <out_pairs.bin> <seed>
+note   hutter_rsi_eval apply   <parent.pol> <leaf> <weights_6_csv> <out_cand.pol>
+note   hutter_rsi_eval outer   <parent.pol> <out_cand.pol> <seed> <round>
+
+const MAGIC_HPOL ulong 1819234376
+const POL_SZ ulong 512
+const TRACE_REC ulong 40
+const MAX_TRACES ulong 8
+const MAX_BITS_PER_TR ulong 32768
+const MAX_TOTAL_BITS ulong 262144
+const LOG_MAX long 2047
+const SQUASH_SZ ulong 4095
+
+global crt uint 256
+global squash ushort 4095
+global stretch ushort 65536
+global nlog2_tab ulong 65537
+global m_log_tbl ulong 65
+
+global arg_buf uchar 512
+global arg_buf2 uchar 512
+global arg_buf3 uchar 512
+global arg_buf4 uchar 512
+global list_buf uchar 8192
+global tr_paths uchar 4096
+global tr_plens ulong 8
+global tr_nfiles ulong 1
+global tr_off ulong 8
+global tr_len ulong 8
+global tr_mid ulong 8
+global tr_nbits ulong 1
+global tr_all uchar *
+
+global pol_buf uchar 512
+global cand_buf uchar 512
+global best_buf uchar 512
+global tmp_buf uchar 512
+global io_buf uchar 128
+
+global p_nleaves ulong 1
+global p_bits ulong 1
+global p_rp uchar 15
+global p_rf uchar 15
+global p_rt uchar 15
+global p_lr ulong 16
+global p_ap0b ulong 16
+global p_ap1b ulong 16
+global p_apdec ulong 16
+global p_gsc long 96
+global p_iw long 64
+global p_ibias long 16
+
+global rng_s ulong 1
+global out_buf uchar 1024
+global out_n ulong 1
+global pairs_buf uchar 6144
+global pair_diff long 1344
+global cand_w long 1536
+
+global leaf_cnt ulong 16
+global leaf_regret long 16
+global tr_regret long 8
+global tr_mix_reg long 8
+global tr_blind_reg long 8
+global res_fit long 1
+global res_later long 1
+global res_total long 1
+global res_bits ulong 1
+
+text s_default "default"
+text s_eval "eval"
+text s_diag "diag"
+text s_step "step"
+text s_pairs "pairs"
+text s_apply "apply"
+text s_outer "outer"
+text s_sp " "
+text s_nl "\n"
+text s_fit "FIT_MBITS="
+text s_lat " LAT_MBITS="
+text s_tot " TOT_MBITS="
+text s_pbits " POL_BITS="
+text s_nlv " LEAVES="
+text s_fst "FOCUS_STREAM="
+text s_flf " FOCUS_LEAF="
+text s_mreg " MIX_REGRET="
+text s_breg " BLIND_REGRET="
+text s_op "OP="
+text s_keep " KEEP="
+text s_dmb " DELTA_TOT_MBITS="
+text s_dfit " DELTA_FIT_MBITS="
+text s_dlat " DELTA_LAT_MBITS="
+text s_dpb " DELTA_POL_BITS="
+text s_sc " SCORE="
+text s_c2 " NL="
+text s_g0 " G0="
+text s_sep ","
+
+fn need ok bool code int to void
+  if not ok
+    exit code
+  end
+end
+
+fn rng_next to ulong
+  x = get rng_s 0
+  if eq x 0
+    x = 88172645463325252
+  end
+  x = xor x shl x 13
+  x = xor x shr x 7
+  x = xor x shl x 17
+  put rng_s 0 x
+  ret x
+end
+
+fn rng_range n ulong to ulong
+  if le n 1
+    ret 0
+  end
+  ret rem rng_next n
+end
+
+fn ob_reset to void
+  put out_n 0 0
+end
+
+fn ob_chr c uchar to void
+  n = get out_n 0
+  if lt n 1020
+    put out_buf n c
+    put out_n 0 add n 1
+  end
+end
+
+fn ob_str s view uchar * slen ulong to void
+  for i ulong slen bound 128
+    ob_chr get s i
+  end
+end
+
+fn ob_u64 v ulong to void
+  if eq v 0
+    ob_chr 48
+    ret
+  end
+  d = ulong 0
+  t = v
+  while gt t 0 bound 24
+    put io_buf d uchar add 48 rem t 10
+    t = div t 10
+    d = add d 1
+  end
+  for i ulong d bound 24
+    ob_chr get io_buf sub sub d 1 i
+  end
+end
+
+fn ob_i64 v long to void
+  if lt v 0
+    ob_chr 45
+    ob_u64 ulong sub 0 v
+  else
+    ob_u64 ulong v
+  end
+end
+
+fn ob_flush to void
+  n = get out_n 0
+  if gt n 0
+    ig = write 1 out_buf 0 n
+    put out_n 0 0
+  end
+end
+
+fn crcinit to void
+  for i ulong 256 bound 256
+    c = i
+    for k ulong 8 bound 8
+      if ne and c 1 0
+        c = xor shr c 1 3988292384
+      else
+        c = shr c 1
+      end
+    end
+    put crt i uint c
+  end
+end
+
+fn crc_buf b view uchar * n ulong to ulong
+  c = uint 4294967295
+  for i ulong n bound 512
+    idx = and xor ulong c ulong get b i 255
+    c = xor shr c 8 get crt idx
+  end
+  ret xor ulong c 4294967295
+end
+
+fn ld32 b view uchar * off ulong to ulong
+  b0 = ulong get b off
+  b1 = ulong get b add off 1
+  b2 = ulong get b add off 2
+  b3 = ulong get b add off 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn get_pol w ulong i ulong to uchar
+  if eq w 0
+    ret get pol_buf i
+  end
+  if eq w 1
+    ret get cand_buf i
+  end
+  ret get best_buf i
+end
+
+fn put_pol w ulong i ulong v uchar to void
+  if eq w 0
+    put pol_buf i v
+  else
+    if eq w 1
+      put cand_buf i v
+    else
+      put best_buf i v
+    end
+  end
+end
+
+fn st32_w w ulong off ulong v ulong to void
+  put_pol w off uchar and v 255
+  put_pol w add off 1 uchar and shr v 8 255
+  put_pol w add off 2 uchar and shr v 16 255
+  put_pol w add off 3 uchar and shr v 24 255
+end
+
+fn st32_pairs off ulong v long to void
+  u = bitcast ulong v
+  for k ulong 4 bound 4
+    put pairs_buf add off k uchar and shr u mul k 8 255
+  end
+end
+
+fn exp_neg_q16 x_q8 ulong to ulong
+  note Compute round(65536 * exp(-x_q8 / 256)) for x_q8 in 0..2047 using 2^k + series
+  note Split x / (256*ln(2)) -> k = floor(x * 369 / 65536), ln(2)*256 ~= 177.445678
+  note Actually use exact fixed-point Taylor around 0 on step size 1/16!
+  steps = div x_q8 16
+  remx = rem x_q8 16
+  note Start at 65536 * 2^16 = 4294967296
+  e = ulong 16777216
+  note Multiply by exp(-1/16) = 0.9394130628 ~= 15760736 / 16777216
+  for i ulong steps bound 128
+    e = shr mul e 15760736 24
+  end
+  note Multiply by exp(-remx/256) via 3-term Taylor: 1 - r + r^2/2 - r^3/6
+  if gt remx 0
+    r = shl remx 16
+    r2 = shr mul r r 24
+    t1 = r
+    t2 = shr r2 1
+    t3 = div shr mul r2 r 24 6
+    fac = sub add sub 16777216 t1 t2 t3
+    e = shr mul e fac 24
+  end
+  ret shr e 8
+end
+
+fn init_math to void
+  note Build squash[0..4094] matching m2_codec.om 1/(1 + exp(-t/256))
+  for i ulong SQUASH_SZ bound 4095
+    t = sub long i LOG_MAX
+    if ge t 0
+      en = exp_neg_q16 ulong t
+      num = ulong 65536
+      den = add 65536 en
+      p = div mul num 65536 den
+      if lt p 1
+        p = 1
+      end
+      if gt p 65535
+        p = 65535
+      end
+      put squash i ushort p
+    else
+      en = exp_neg_q16 ulong sub 0 t
+      num = mul en 65536
+      den = add 65536 en
+      p = div num den
+      if lt p 1
+        p = 1
+      end
+      if gt p 65535
+        p = 65535
+      end
+      put squash i ushort p
+    end
+  end
+  note Invert squash -> stretch[0..65535]
+  last = ulong 0
+  for i ulong SQUASH_SZ bound 4095
+    p = ulong get squash i
+    while le last p bound 65536
+      put stretch last ushort i
+      last = add last 1
+    end
+  end
+  while le last 65535 bound 65536
+    put stretch last ushort 4094
+    last = add last 1
+  end
+  note Build m_log_tbl[0..64]: round(1024 * log2(1 + k/64)) via repeated squaring
+  put m_log_tbl 0 0
+  put m_log_tbl 64 1024
+  for k ulong 63 bound 64
+    if eq k 0
+      continue
+    end
+    x = div shl add 64 k 20 64
+    acc = ulong 0
+    w = ulong 512
+    for b ulong 10 bound 10
+      x = shr mul x x 20
+      if ge x 2097152
+        x = shr x 1
+        acc = add acc w
+      end
+      w = shr w 1
+    end
+    put m_log_tbl k acc
+  end
+  note Build nlog2_tab[1..65535]: round(1024 * (-log2(p/65536))) in milli-bits
+  put nlog2_tab 0 16384
+  put nlog2_tab 65536 0
+  for p ulong 65535 bound 65536
+    if eq p 0
+      continue
+    end
+    note Find msb b so 2^b <= p < 2^(b+1)
+    b = ulong 0
+    tmp = p
+    while ge tmp 2 bound 20
+      tmp = shr tmp 1
+      b = add b 1
+    end
+    note Fraction f = (p - 2^b) / 2^b scaled to 0..64
+    base = shl ulong 1 b
+    frac = shr shl sub p base 6 b
+    if gt frac 63
+      frac = 63
+    end
+    lg2_p = add mul b 1024 get m_log_tbl frac
+    nl = sub 16384 lg2_p
+    put nlog2_tab p nl
+  end
+end
+
+fn crc_pol_w w ulong n ulong to ulong
+  c = uint 4294967295
+  for i ulong n bound 512
+    idx = and xor ulong c ulong get_pol w i 255
+    c = xor shr c 8 get crt idx
+  end
+  ret xor ulong c 4294967295
+end
+
+fn ld32_w w ulong off ulong to ulong
+  b0 = ulong get_pol w off
+  b1 = ulong get_pol w add off 1
+  b2 = ulong get_pol w add off 2
+  b3 = ulong get_pol w add off 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn ld16u_tr off ulong to ulong
+  ret or ulong get tr_all off shl ulong get tr_all add off 1 8
+end
+
+fn ld16s_tr off ulong to long
+  u = ld16u_tr off
+  if ge u 32768
+    ret sub long u 65536
+  end
+  ret long u
+end
+
+fn pol_bits_of w ulong to ulong
+  nl = ulong get_pol w 5
+  if lt nl 1
+    nl = 1
+  end
+  if gt nl 16
+    nl = 16
+  end
+  ret add 16 add mul sub nl 1 15 add mul nl 52 192
+end
+
+fn pol_reseal w ulong to void
+  bits = pol_bits_of w
+  put_pol w 6 uchar and bits 255
+  put_pol w 7 uchar and shr bits 8 255
+  c = crc_pol_w w 508
+  st32_w w 508 c
+end
+
+fn pol_unpack w ulong to bool
+  if ne ld32_w w 0 MAGIC_HPOL
+    ret false
+  end
+  if ne ulong get_pol w 4 1
+    ret false
+  end
+  nl = ulong get_pol w 5
+  if or lt nl 1 gt nl 16
+    ret false
+  end
+  if ne ld32_w w 508 crc_pol_w w 508
+    ret false
+  end
+  put p_nleaves 0 nl
+  for k ulong 15 bound 15
+    rb = add 8 mul k 4
+    put p_rp k uchar and ulong get_pol w rb 15
+    put p_rf k uchar and ulong get_pol w add rb 1 7
+    put p_rt k uchar and ulong get_pol w add rb 2 31
+  end
+  for l ulong 16 bound 16
+    lb = add 68 mul l 16
+    put p_lr l add 64 mul ulong get_pol w lb 8
+    ab0 = ulong get_pol w add lb 1
+    if gt ab0 7
+      ab0 = 7
+    end
+    put p_ap0b l ab0
+    ab1 = ulong get_pol w add lb 2
+    if gt ab1 7
+      ab1 = 7
+    end
+    put p_ap1b l ab1
+    dc = ulong get_pol w add lb 3
+    if lt dc 4
+      dc = 4
+    end
+    if gt dc 7
+      dc = 7
+    end
+    put p_apdec l dc
+    for g ulong 6 bound 6
+      sc = long get_pol w add add lb 4 g
+      if lt sc 8
+        sc = 8
+      end
+      if gt sc 192
+        sc = 192
+      end
+      put p_gsc add mul l 6 g sc
+    end
+    for w2 ulong 4 bound 4
+      put p_iw add mul l 4 w2 sub long ulong get_pol w add add lb 10 w2 128
+    end
+    put p_ibias l sub long ulong get_pol w add lb 14 128
+  end
+  put p_bits 0 pol_bits_of w
+  ret true
+end
+
+fn pol_copy dst_w ulong src_w ulong to void
+  for i ulong POL_SZ bound 512
+    put_pol dst_w i get_pol src_w i
+  end
+end
+
+fn load_pol path view uchar * plen ulong to long
+  fd = int fopen path 0 plen 0 0
+  if lt fd 0
+    ret -1
+  end
+  got = ulong 0
+  while lt got POL_SZ bound 16
+    k = read fd pol_buf got sub POL_SZ got
+    if le k 0
+      break
+    end
+    got = add got ulong k
+  end
+  cl = fclose fd
+  ret long got
+end
+
+fn load_list path view uchar * plen ulong to long
+  fd = int fopen path 0 plen 0 0
+  if lt fd 0
+    ret -1
+  end
+  got = ulong 0
+  while lt got 8192 bound 64
+    k = read fd list_buf got sub 8192 got
+    if le k 0
+      break
+    end
+    got = add got ulong k
+  end
+  cl = fclose fd
+  ret long got
+end
+
+fn save_file path view uchar * plen ulong src view uchar * sz ulong to bool
+  fd = int fopen path 0 plen 577 420
+  if lt fd 0
+    ret false
+  end
+  putn = ulong 0
+  while lt putn sz bound 16
+    k = write fd src putn sub sz putn
+    if le k 0
+      cl0 = fclose fd
+      ret false
+    end
+    putn = add putn ulong k
+  end
+  cl = fclose fd
+  ret eq putn sz
+end
+
+fn str_eq a view uchar * alen ulong b view uchar * blen ulong to bool
+  if ne alen blen
+    ret false
+  end
+  for i ulong alen bound 64
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_u64 b view uchar * n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 24
+    c = ulong get b i
+    if and ge c 48 le c 57
+      v = add mul v 10 sub c 48
+    end
+  end
+  ret v
+end
+
+fn parse_i64 b view uchar * n ulong to long
+  is_neg = false
+  st = ulong 0
+  if and gt n 0 eq get b 0 45
+    is_neg = true
+    st = 1
+  end
+  v = long 0
+  for i ulong sub n st bound 24
+    c = ulong get b add st i
+    if and ge c 48 le c 57
+      v = add mul v 10 long sub c 48
+    end
+  end
+  if is_neg
+    ret sub 0 v
+  end
+  ret v
+end
+
+fn load_traces list_path view uchar * list_plen ulong to bool
+  n = load_list list_path list_plen
+  if le n 0
+    ret false
+  end
+  er = enlarge tr_all mul MAX_TOTAL_BITS TRACE_REC
+  if lt er 0
+    ret false
+  end
+  nf = ulong 0
+  cur = ulong 0
+  ul = ulong n
+  while and lt cur ul lt nf MAX_TRACES bound 32
+    while and lt cur ul or eq get list_buf cur 10 or eq get list_buf cur 13 eq get list_buf cur 32 bound 64
+      cur = add cur 1
+    end
+    st = cur
+    while and lt cur ul and ne get list_buf cur 10 ne get list_buf cur 13 bound 256
+      cur = add cur 1
+    end
+    pl = sub cur st
+    if gt pl 0
+      if gt pl 255
+        pl = 255
+      end
+      base = mul nf 512
+      for k ulong pl bound 256
+        put tr_paths add base k get list_buf add st k
+      end
+      put tr_plens nf pl
+      fd = int fopen tr_paths base pl 0 0
+      if lt fd 0
+        ret false
+      end
+      toff = get tr_nbits 0
+      put tr_off nf toff
+      rem_bytes = mul sub MAX_TOTAL_BITS toff TRACE_REC
+      if gt rem_bytes mul MAX_BITS_PER_TR TRACE_REC
+        rem_bytes = mul MAX_BITS_PER_TR TRACE_REC
+      end
+      got = ulong 0
+      while lt got rem_bytes bound 64
+        k = read fd tr_all add mul toff TRACE_REC got sub rem_bytes got
+        if le k 0
+          break
+        end
+        got = add got ulong k
+      end
+      cl = fclose fd
+      nb = div got TRACE_REC
+      put tr_len nf nb
+      put tr_mid nf shr nb 1
+      put tr_nbits 0 add toff nb
+      nf = add nf 1
+    end
+  end
+  put tr_nfiles 0 nf
+  ret gt nf 0
+end
+
+fn route_rec o ulong to ulong
+  g = ulong 0
+  nl = get p_nleaves 0
+  if le nl 1
+    ret 0
+  end
+  br = sub nl 1
+  for k ulong br bound 15
+    if eq ulong get p_rp k g
+      f = ulong get p_rf k
+      th = ulong get p_rt k
+      if gt ulong get tr_all add o f th
+        g = add k 1
+      end
+    end
+  end
+  if ge g nl
+    g = rem g nl
+  end
+  ret g
+end
+
+fn pol_init_default w ulong to void
+  for i ulong POL_SZ bound 512
+    put_pol w i 0
+  end
+  st32_w w 0 MAGIC_HPOL
+  put_pol w 4 1
+  put_pol w 5 1
+  for l ulong 16 bound 16
+    b = add 68 mul l 16
+    put_pol w b 120
+    put_pol w add b 1 6
+    put_pol w add b 2 2
+    put_pol w add b 3 6
+    for g ulong 6 bound 6
+      put_pol w add add b 4 g 64
+    end
+    for wi ulong 4 bound 4
+      put_pol w add add b 10 wi 128
+    end
+    put_pol w add b 14 128
+  end
+  for m ulong 32 bound 32
+    put_pol w add 324 m uchar m
+  end
+  put_pol w 356 2
+  put_pol w 357 4
+  put_pol w 358 4
+  put_pol w 359 64
+  put_pol w 360 7
+  pol_reseal w
+end
+
+fn score_rec o ulong leaf ulong to ulong
+  note Exact replay from trace record o under unpacked policy (leaf):
+  note t_raw (before ibias/inter_w) + pol_ibias[leaf] + sum(iw * tr_is) / 1024
+  tbase = ld16s_tr add o 28
+  ib = mul leaf 4
+  isum = long 0
+  for w ulong 4 bound 4
+    iw = get p_iw add ib w
+    if ne iw 0
+      isum = add isum mul iw ld16s_tr add o add 20 mul w 2
+    end
+  end
+  t = add add tbase div isum 1024 get p_ibias leaf
+  if lt t -2047
+    t = -2047
+  end
+  if gt t 2047
+    t = 2047
+  end
+  pmix = ulong get squash ulong add t LOG_MAX
+  pa0 = ld16u_tr add o 30
+  pa1 = ld16u_tr add o 32
+  ab0 = get p_ap0b leaf
+  p1 = shr add mul ab0 pa0 mul sub 8 ab0 pmix 3
+  if lt p1 1
+    p1 = 1
+  end
+  if gt p1 65535
+    p1 = 65535
+  end
+  ab1 = get p_ap1b leaf
+  pout = shr add mul ab1 pa1 mul sub 8 ab1 p1 3
+  if lt pout 1
+    pout = 1
+  end
+  if gt pout 65535
+    pout = 65535
+  end
+  ret pout
+end
+
+fn eval_policy pw ulong do_diag bool to void
+  ok = pol_unpack pw
+  need ok 15
+  fit_mb = long 0
+  lat_mb = long 0
+  if do_diag
+    for l ulong 16 bound 16
+      put leaf_cnt l 0
+      put leaf_regret l 0
+    end
+  end
+  nf = get tr_nfiles 0
+  for s ulong nf bound 8
+    off = get tr_off s
+    nb = get tr_len s
+    mid = get tr_mid s
+    sreg = long 0
+    smix = long 0
+    sbli = long 0
+    for i ulong nb bound 32768
+      o = mul add off i TRACE_REC
+      leaf = route_rec o
+      pout = score_rec o leaf
+      y = ulong get tr_all add o 36
+      py = pout
+      if eq y 0
+        py = sub 65536 pout
+      end
+      mb = long get nlog2_tab py
+      if lt i mid
+        fit_mb = add fit_mb mb
+      else
+        lat_mb = add lat_mb mb
+      end
+      if do_diag
+        put leaf_cnt leaf add get leaf_cnt leaf 1
+        put leaf_regret leaf add get leaf_regret leaf mb
+        sreg = add sreg mb
+        note Split mixing regret (disagreement across pa0/pa1/pout) vs blind regret (high surprise everywhere)
+        pa0 = ld16u_tr add o 30
+        pa1 = ld16u_tr add o 32
+        p0y = pa0
+        p1y = pa1
+        if eq y 0
+          p0y = sub 65536 pa0
+          p1y = sub 65536 pa1
+        end
+        best_p = py
+        if gt p0y best_p
+          best_p = p0y
+        end
+        if gt p1y best_p
+          best_p = p1y
+        end
+        bmb = long get nlog2_tab best_p
+        mr = sub mb bmb
+        if lt mr 0
+          mr = 0
+        end
+        smix = add smix mr
+        if gt bmb 1024
+          sbli = add sbli bmb
+        end
+      end
+    end
+    if do_diag
+      put tr_regret s sreg
+      put tr_mix_reg s smix
+      put tr_blind_reg s sbli
+    end
+  end
+  put res_fit 0 fit_mb
+  put res_later 0 lat_mb
+  put res_total 0 add fit_mb lat_mb
+  put res_bits 0 get p_bits 0
+end
+
+fn leaf_mutate pw ulong leaf ulong mag ulong to void
+  note Inner trace-replay search: mutate ONLY exact trace-replayable leaf params
+  note (ap0_blend, ap1_blend, inter_w[0..3] gentle, init_bias gentle).
+  lb = add 68 mul leaf 16
+  kind = rng_range 4
+  if eq kind 0
+    note Interaction weight tweak (gentle +/-1..8)
+    w = rng_range 4
+    cur = long get_pol pw add add lb 10 w
+    step = long add 1 rng_range 8
+    if eq rng_range 2 0
+      step = sub 0 step
+    end
+    nv = add cur step
+    if lt nv 96
+      nv = 96
+    end
+    if gt nv 160
+      nv = 160
+    end
+    put_pol pw add add lb 10 w uchar ulong nv
+  end
+  if eq kind 1
+    note APM stage 0 blend
+    cur = long get_pol pw add lb 1
+    if eq rng_range 2 0
+      cur = add cur 1
+    else
+      cur = sub cur 1
+    end
+    if lt cur 0
+      cur = 0
+    end
+    if gt cur 7
+      cur = 7
+    end
+    put_pol pw add lb 1 uchar ulong cur
+  end
+  if eq kind 2
+    note APM stage 1 blend
+    cur = long get_pol pw add lb 2
+    if eq rng_range 2 0
+      cur = add cur 1
+    else
+      cur = sub cur 1
+    end
+    if lt cur 0
+      cur = 0
+    end
+    if gt cur 7
+      cur = 7
+    end
+    put_pol pw add lb 2 uchar ulong cur
+  end
+  if eq kind 3
+    note Init bias tweak (gentle +/-1..4)
+    cur = long get_pol pw add lb 14
+    step = long add 1 rng_range 4
+    if eq rng_range 2 0
+      step = sub 0 step
+    end
+    nv = add cur step
+    if lt nv 112
+      nv = 112
+    end
+    if gt nv 144
+      nv = 144
+    end
+    put_pol pw add lb 14 uchar ulong nv
+  end
+end
+
+fn apply_op pw ulong op ulong focus_leaf ulong to void
+  nl = ulong get_pol pw 5
+  if eq op 0
+    note op0: Vary routing split threshold or feature
+    if gt nl 1
+      k = rng_range sub nl 1
+      rb = add 8 mul k 4
+      if eq rng_range 2 0
+        put_pol pw add rb 1 uchar rng_range 8
+      end
+      put_pol pw add rb 2 uchar rng_range 16
+    else
+      leaf_mutate pw 0 12
+    end
+  end
+  if eq op 1
+    note op1: Rewrite a group_scale or interaction term on focus leaf
+    leaf_mutate pw focus_leaf 16
+  end
+  if eq op 2
+    note op2: Move a split boundary by +/- 1..3
+    if gt nl 1
+      k = rng_range sub nl 1
+      rb = add 8 mul k 4
+      cur = long get_pol pw add rb 2
+      step = long add 1 rng_range 3
+      if eq rng_range 2 0
+        step = sub 0 step
+      end
+      nv = add cur step
+      if lt nv 0
+        nv = 0
+      end
+      if gt nv 15
+        nv = 15
+      end
+      put_pol pw add rb 2 uchar ulong nv
+    else
+      leaf_mutate pw 0 8
+    end
+  end
+  if eq op 3
+    note op3: Simplify (merge last leaf back into parent -> -67 policy bits MDL credit!)
+    if gt nl 1
+      put_pol pw 5 uchar sub nl 1
+    else
+      leaf_mutate pw 0 6
+    end
+  end
+  if eq op 4
+    note op4: Multi-step refit of responsible focus leaf
+    for t ulong 3 bound 3
+      leaf_mutate pw focus_leaf 12
+    end
+  end
+  if eq op 5
+    note op5: Split focus leaf + refit both sides
+    if lt nl 16
+      k = sub nl 1
+      rb = add 8 mul k 4
+      put_pol pw rb uchar focus_leaf
+      put_pol pw add rb 1 uchar rng_range 8
+      put_pol pw add rb 2 uchar rng_range 14
+      src_b = add 68 mul focus_leaf 16
+      dst_b = add 68 mul nl 16
+      for i ulong 16 bound 16
+        put_pol pw add dst_b i get_pol pw add src_b i
+      end
+      leaf_mutate pw nl 14
+      put_pol pw 5 uchar add nl 1
+    else
+      leaf_mutate pw focus_leaf 10
+    end
+  end
+  if eq op 6
+    note op6: Split root/random leaf + refit new leaf
+    if lt nl 16
+      par = rng_range nl
+      k = sub nl 1
+      rb = add 8 mul k 4
+      put_pol pw rb uchar par
+      put_pol pw add rb 1 uchar rng_range 8
+      put_pol pw add rb 2 uchar rng_range 14
+      src_b = add 68 mul par 16
+      dst_b = add 68 mul nl 16
+      for i ulong 16 bound 16
+        put_pol pw add dst_b i get_pol pw add src_b i
+      end
+      leaf_mutate pw nl 18
+      put_pol pw 5 uchar add nl 1
+    else
+      leaf_mutate pw rng_range nl 10
+    end
+  end
+  if eq op 7
+    note op7: Refit another leaf
+    other = rng_range nl
+    leaf_mutate pw other 12
+    leaf_mutate pw other 8
+  end
+  pol_reseal pw
+end
+
+fn mdl_score fit_mb long lat_mb long pbits ulong to long
+  note Strict Turing MDL: total milli-bits + 1024 * policy_bits (since 1 policy bit = 1024 mbits)
+  ret add add fit_mb lat_mb mul long pbits 1024
+end
+
+fn do_outer_mutate round ulong to void
+  note Outer full-codec search: online-dynamics parameters only
+  pol_copy 1 0
+  nl = ulong get cand_buf 5
+  which = rem add round rng_range 6 6
+  if eq which 0
+    note Replace 1 outer context recipe slot (24..31 primarily, sometimes 8..23)
+    slot = add 24 rng_range 8
+    if eq rng_range 3 0
+      slot = add 8 rng_range 16
+    end
+    put cand_buf add 324 slot uchar rng_range 48
+  end
+  if eq which 1
+    note Mutate FSM right-shift (1..4) and dmin (2..6)
+    rsh = ulong add 1 rng_range 4
+    dmn = ulong add 2 rng_range 5
+    put cand_buf 356 uchar rsh
+    put cand_buf 357 uchar dmn
+  end
+  if eq which 2
+    note Mutate match min len (4..8) and match scale (32..192)
+    put cand_buf 358 uchar add 4 rng_range 5
+    put cand_buf 359 uchar add 32 rng_range 161
+  end
+  if eq which 3
+    note Adjust lr_code within [80..168] (lr_div 704..1408 at step 8)
+    l = rng_range nl
+    lb = add 68 mul l 16
+    cur = long get cand_buf lb
+    st = long add 2 rng_range 16
+    if eq rng_range 2 0
+      st = sub 0 st
+    end
+    nv = add cur st
+    if lt nv 80
+      nv = 80
+    end
+    if gt nv 168
+      nv = 168
+    end
+    put cand_buf lb uchar ulong nv
+  end
+  if eq which 4
+    note Mutate ap_decay within [4..7] on a leaf
+    l = rng_range nl
+    lb = add 68 mul l 16
+    dc = ulong add 4 rng_range 4
+    put cand_buf add lb 3 uchar dc
+  end
+  if eq which 5
+    note Bounded group_scale nudge +/-4..16 around 64 on a leaf
+    l = rng_range nl
+    lb = add 68 mul l 16
+    g = rng_range 6
+    cur = long get cand_buf add add lb 4 g
+    st = long add 4 rng_range 13
+    if eq rng_range 2 0
+      st = sub 0 st
+    end
+    nv = add cur st
+    if lt nv 24
+      nv = 24
+    end
+    if gt nv 128
+      nv = 128
+    end
+    put cand_buf add add lb 4 g uchar ulong nv
+  end
+  pol_reseal 1
+end
+
+fn cmd_diag to int
+  eval_policy 0 true
+  nf = get tr_nfiles 0
+  best_s = ulong 0
+  best_sr = long -1
+  tot_mix = long 0
+  tot_bli = long 0
+  for s ulong nf bound 8
+    r = get tr_regret s
+    tot_mix = add tot_mix get tr_mix_reg s
+    tot_bli = add tot_bli get tr_blind_reg s
+    if gt r best_sr
+      best_sr = r
+      best_s = s
+    end
+  end
+  nl = get p_nleaves 0
+  best_l = ulong 0
+  best_lr = long -1
+  for l ulong nl bound 16
+    r = get leaf_regret l
+    if gt r best_lr
+      best_lr = r
+      best_l = l
+    end
+  end
+  ob_reset
+  ob_str s_fst len s_fst
+  ob_u64 best_s
+  ob_str s_flf len s_flf
+  ob_u64 best_l
+  ob_str s_mreg len s_mreg
+  ob_i64 tot_mix
+  ob_str s_breg len s_breg
+  ob_i64 tot_bli
+  ob_str s_tot len s_tot
+  ob_i64 get res_total 0
+  ob_str s_pbits len s_pbits
+  ob_u64 get res_bits 0
+  ob_str s_nlv len s_nlv
+  ob_u64 nl
+  ob_str s_nl len s_nl
+  ob_flush
+  ret 0
+end
+
+fn cmd_pairs to int
+  ol = argread 4 arg_buf4 0 511
+  need gt ol 0 2
+  sl = argread 5 arg_buf 0 511
+  need gt sl 0 2
+  put rng_s 0 parse_u64 arg_buf ulong sl
+  eval_policy 0 true
+  nb = get tr_nbits 0
+  need ge nb 384 7
+  note Emit 192 high-leverage signed feature-diff pairs (7 x i32 LE = 28 B each, 5376 B total)
+  for idx ulong 192 bound 192
+    i0 = rng_range nb
+    i1 = rng_range nb
+    o0 = mul i0 TRACE_REC
+    o1 = mul i1 TRACE_REC
+    y0 = ulong get tr_all add o0 36
+    y1 = ulong get tr_all add o1 36
+    p0 = ld16u_tr add o0 34
+    p1 = ld16u_tr add o1 34
+    s0 = long 1
+    if eq y0 0
+      s0 = -1
+    end
+    s1 = long 1
+    if eq y1 0
+      s1 = -1
+    end
+    base = mul idx 7
+    for g ulong 6 bound 6
+      f0 = mul s0 ld16s_tr add o0 add 8 mul g 2
+      f1 = mul s1 ld16s_tr add o1 add 8 mul g 2
+      d = div sub f0 f1 4
+      if lt d -4096
+        d = -4096
+      end
+      if gt d 4096
+        d = 4096
+      end
+      put pair_diff add base g d
+    end
+    off_b = long 0
+    if lt p0 p1
+      off_b = 0
+    else
+      off_b = -1
+    end
+    put pair_diff add base 6 off_b
+  end
+  for i ulong 1344 bound 1344
+    st32_pairs mul i 4 get pair_diff i
+  end
+  need save_file arg_buf4 ulong ol pairs_buf 5376 5
+  ret 0
+end
+
+fn cmd_step to int
+  ol = argread 4 arg_buf4 0 511
+  sl = argread 5 arg_buf 0 511
+  need and gt ol 0 gt sl 0 2
+  put rng_s 0 parse_u64 arg_buf ulong sl
+  rl = argread 6 arg_buf 0 511
+  rd = parse_u64 arg_buf ulong rl
+  eval_policy 0 true
+  base_fit = get res_fit 0
+  base_lat = get res_later 0
+  base_tot = get res_total 0
+  base_bits = get res_bits 0
+  base_sc = mdl_score base_fit base_lat base_bits
+  nl = get p_nleaves 0
+  focus_leaf = ulong 0
+  best_lr = long -1
+  for l ulong nl bound 16
+    if gt get leaf_regret l best_lr
+      best_lr = get leaf_regret l
+      focus_leaf = l
+    end
+  end
+  pol_copy 2 0
+  best_sc = base_sc
+  best_fit = base_fit
+  best_lat = base_lat
+  best_tot = base_tot
+  best_bits = base_bits
+  best_op = ulong 0
+  kept = ulong 0
+  for c ulong 256 bound 256
+    op = rem add c rd 8
+    pol_copy 1 0
+    apply_op 1 op focus_leaf
+    eval_policy 1 false
+    cf = get res_fit 0
+    cl = get res_later 0
+    ct = get res_total 0
+    cb = get res_bits 0
+    cs = mdl_score cf cl cb
+    if and lt cs best_sc and le cf base_fit le cl base_lat
+      best_sc = cs
+      best_fit = cf
+      best_lat = cl
+      best_tot = ct
+      best_bits = cb
+      best_op = op
+      pol_copy 2 1
+      kept = 1
+    end
+  end
+  need save_file arg_buf4 ulong ol best_buf POL_SZ 5
+  ob_reset
+  ob_str s_op len s_op
+  ob_u64 best_op
+  ob_str s_keep len s_keep
+  ob_u64 kept
+  ob_str s_dmb len s_dmb
+  ob_i64 sub best_tot base_tot
+  ob_str s_dfit len s_dfit
+  ob_i64 sub best_fit base_fit
+  ob_str s_dlat len s_dlat
+  ob_i64 sub best_lat base_lat
+  ob_str s_dpb len s_dpb
+  ob_i64 sub long best_bits long base_bits
+  ob_str s_sc len s_sc
+  ob_i64 sub best_sc base_sc
+  ob_str s_c2 len s_c2
+  ob_u64 ulong get best_buf 5
+  ob_str s_nl len s_nl
+  ob_flush
+  ret 0
+end
+
+fn cmd_apply to int
+  pl = argread 2 arg_buf2 0 511
+  ll = argread 3 arg_buf3 0 511
+  wl = argread 4 arg_buf4 0 511
+  need and gt pl 0 and gt ll 0 gt wl 0 2
+  got = load_pol arg_buf2 ulong pl
+  need eq got long POL_SZ 4
+  need pol_unpack 0 15
+  leaf = parse_u64 arg_buf3 ulong ll
+  need lt leaf 16 6
+  lb = add 68 mul leaf 16
+  pol_copy 1 0
+  cur = ulong 0
+  idx = ulong 0
+  wlu = ulong wl
+  while and lt cur wlu lt idx 6 bound 16
+    st = cur
+    while and lt cur wlu ne get arg_buf4 cur 44 bound 24
+      cur = add cur 1
+    end
+    pl2 = sub cur st
+    if gt pl2 0
+      for k ulong pl2 bound 24
+        put io_buf k get arg_buf4 add st k
+      end
+      dw = parse_i64 io_buf pl2
+      nv = add long get cand_buf add add lb 4 idx dw
+      if lt nv 8
+        nv = 8
+      end
+      if gt nv 192
+        nv = 192
+      end
+      put cand_buf add add lb 4 idx uchar ulong nv
+    end
+    idx = add idx 1
+    if lt cur wlu
+      cur = add cur 1
+    end
+  end
+  pol_reseal 1
+  ol = argread 5 arg_buf3 0 511
+  need gt ol 0 2
+  need save_file arg_buf3 ulong ol cand_buf POL_SZ 5
+  ret 0
+end
+
+fn main to int
+  argc = argcnt
+  need ge argc 3 2
+  ml = argread 1 arg_buf 0 511
+  need gt ml 0 2
+  crcinit
+  init_math
+
+  if str_eq arg_buf ulong ml s_default len s_default
+    ol = argread 2 arg_buf2 0 511
+    need gt ol 0 2
+    pol_init_default 1
+    need save_file arg_buf2 ulong ol cand_buf POL_SZ 5
+    ret 0
+  end
+
+  need ge argc 4 2
+
+  if str_eq arg_buf ulong ml s_outer len s_outer
+    need ge argc 6 2
+    pl = argread 2 arg_buf2 0 511
+    ol = argread 3 arg_buf3 0 511
+    sl = argread 4 arg_buf4 0 511
+    need and gt pl 0 and gt ol 0 gt sl 0 2
+    got = load_pol arg_buf2 ulong pl
+    need eq got long POL_SZ 4
+    need pol_unpack 0 15
+    put rng_s 0 parse_u64 arg_buf4 ulong sl
+    rl = argread 5 arg_buf4 0 511
+    rd = parse_u64 arg_buf4 ulong rl
+    do_outer_mutate rd
+    need save_file arg_buf3 ulong ol cand_buf POL_SZ 5
+    ret 0
+  end
+
+  if str_eq arg_buf ulong ml s_apply len s_apply
+    need ge argc 6 2
+    ret cmd_apply
+  end
+
+  pl = argread 2 arg_buf2 0 511
+  tl = argread 3 arg_buf3 0 511
+  need and gt pl 0 gt tl 0 2
+  got = load_pol arg_buf2 ulong pl
+  need eq got long POL_SZ 4
+  need load_traces arg_buf3 ulong tl 6
+
+  if str_eq arg_buf ulong ml s_eval len s_eval
+    eval_policy 0 false
+    ob_reset
+    ob_str s_fit len s_fit
+    ob_i64 get res_fit 0
+    ob_str s_lat len s_lat
+    ob_i64 get res_later 0
+    ob_str s_tot len s_tot
+    ob_i64 get res_total 0
+    ob_str s_pbits len s_pbits
+    ob_u64 get res_bits 0
+    ob_str s_nlv len s_nlv
+    ob_u64 get p_nleaves 0
+    ob_str s_nl len s_nl
+    ob_flush
+    ret 0
+  end
+
+  if str_eq arg_buf ulong ml s_diag len s_diag
+    ret cmd_diag
+  end
+
+  if str_eq arg_buf ulong ml s_pairs len s_pairs
+    need ge argc 6 2
+    ret cmd_pairs
+  end
+
+  if str_eq arg_buf ulong ml s_step len s_step
+    need ge argc 7 2
+    ret cmd_step
+  end
+
+  exit 2
+end
