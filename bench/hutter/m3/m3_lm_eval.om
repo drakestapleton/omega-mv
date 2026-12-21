@@ -5,6 +5,7 @@ note block-32 symmetric Q4_0 (4.5 bpw) quantizer, and combined-MDL scorer.
 note
 note CLI:
 note   m3_lm_eval score <ckpt.ck> <merges.bin> <eval_bpb_micro> <out.omq4> <prev_total_b>
+note   m3_lm_eval dequant <src_template.ck> <in.omq4> <out.ck>
 note   m3_lm_eval selftest
 
 const OLLMCK03_MAGIC ulong 3688530847248174159
@@ -27,6 +28,8 @@ global q_hdr uchar 32
 global q_blk uchar 18
 global q_ftr uchar 8
 global w_blk f64 32
+global dq_blk f64 32
+global dq_out uchar 256
 global io_buf uchar 65536
 global out_buf uchar 1024
 global out_n ulong 1
@@ -34,6 +37,7 @@ global dig_buf uchar 32
 global st_buf uchar 64
 
 text s_score "score"
+text s_deq "dequant"
 text s_self "selftest"
 text s_p1 "M3_MDL params="
 text s_p2 " q4_bytes="
@@ -43,8 +47,12 @@ text s_p5 " proj_enwik9_stream_b="
 text s_p6 " proj_enwik9_total_b="
 text s_p7 " admit="
 text s_p8 " ck_fnv="
+text s_dq1 "M3_DEQUANT params="
+text s_dq2 " blocks="
+text s_dq3 " q4_fnv="
+text s_dq4 " out_fnv="
 text s_nl "\n"
-text s_ok "M3_LM_EVAL_SELFTEST PASS checks=4\n"
+text s_ok "M3_LM_EVAL_SELFTEST PASS checks=7\n"
 
 fn ob_chr c uchar to void
   n = get out_n 0
@@ -136,6 +144,36 @@ fn rd_u64_io off ulong to ulong
   ret v
 end
 
+fn rd_u32_q off ulong to ulong
+  v = ulong 0
+  for k ulong 4 bound 4
+    v = or v shl ulong get q_hdr add off k mul k 8
+  end
+  ret v
+end
+
+fn rd_u64_q off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    v = or v shl ulong get q_hdr add off k mul k 8
+  end
+  ret v
+end
+
+fn rd_u64_f off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    v = or v shl ulong get q_ftr add off k mul k 8
+  end
+  ret v
+end
+
+fn wr_u64_hdr off ulong v ulong to void
+  for k ulong 8 bound 8
+    put hdr_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
 fn wr_u32_q off ulong v ulong to void
   for k ulong 4 bound 4
     put q_hdr add off k uchar and shr v mul k 8 255
@@ -171,7 +209,7 @@ fn fnv_blk h ulong n ulong to ulong
 end
 
 fn f64_to_f16_pos val f64 to ulong
-  note Convert non-negative f64 scale to IEEE-754 binary16 bits (clamped).
+  note Convert non-negative f64 scale to IEEE-754 binary16 bits (RNE + subnormals, clamped).
   bits = bitcast ulong val
   exp64 = and shr bits 52 2047
   mant64 = and bits 4503599627370495
@@ -179,15 +217,74 @@ fn f64_to_f16_pos val f64 to ulong
     ret 0
   end
   e = sub long exp64 1023
-  if lt e -14
-    ret 0
-  end
   if gt e 15
     ret 31743
   end
-  e16 = ulong add e 15
-  m16 = shr mant64 42
-  ret or shl e16 10 and m16 1023
+  if lt e -25
+    ret 0
+  end
+  if ge e -14
+    m16 = shr mant64 42
+    rem_b = and mant64 4398046511103
+    half = ulong 2199023255552
+    if or gt rem_b half and eq rem_b half eq and m16 1 1
+      m16 = add m16 1
+    end
+    if eq m16 1024
+      m16 = 0
+      e = add e 1
+      if gt e 15
+        ret 31743
+      end
+    end
+    e16 = ulong add e 15
+    ret or shl e16 10 and m16 1023
+  end
+  full_m = or ulong 4503599627370496 mant64
+  sh = ulong sub 28 e
+  q = shr full_m sh
+  rmask = sub shl ulong 1 sh 1
+  rhalf = shl ulong 1 sub sh 1
+  rem_s = and full_m rmask
+  if or gt rem_s rhalf and eq rem_s rhalf eq and q 1 1
+    q = add q 1
+  end
+  ret q
+end
+
+fn f16_to_f64_pos h ulong to f64
+  note Convert non-negative IEEE-754 binary16 bits back to exact f64.
+  e16 = and shr h 10 31
+  m16 = and h 1023
+  if eq e16 0
+    if eq m16 0
+      ret 0.0f64
+    end
+    two_m24 = bitcast f64 shl ulong 999 52
+    ret mul f64 m16 two_m24
+  end
+  if eq e16 31
+    ret 0.0f64
+  end
+  exp64 = add e16 1008
+  ret bitcast f64 or shl exp64 52 shl m16 42
+end
+
+fn dequantize_block_32 count ulong to void
+  sh = or ulong get q_blk 0 shl ulong get q_blk 1 8
+  sc = f16_to_f64_pos sh
+  for j ulong count bound 32
+    bi = add 2 shr j 1
+    bv = ulong get q_blk bi
+    u = ulong 0
+    if eq and j 1 0
+      u = and bv 15
+    else
+      u = and shr bv 4 15
+    end
+    q = sub long u 8
+    put dq_blk j mul f64 q sc
+  end
 end
 
 fn quantize_block_32 count ulong qh ulong to ulong
@@ -293,8 +390,76 @@ fn file_size_bytes path view uchar * plen ulong to long
   ret long tot
 end
 
+fn read_exact_hdr fd int to bool
+  pos = ulong 0
+  while lt pos CK_HDR_SZ bound 16
+    k = read fd hdr_buf pos sub CK_HDR_SZ pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn read_exact_qhdr fd int to bool
+  pos = ulong 0
+  while lt pos 32 bound 16
+    k = read fd q_hdr pos sub 32 pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn read_exact_qblk fd int to bool
+  pos = ulong 0
+  while lt pos 18 bound 16
+    k = read fd q_blk pos sub 18 pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn read_exact_qftr fd int to bool
+  pos = ulong 0
+  while lt pos 8 bound 16
+    k = read fd q_ftr pos sub 8 pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn fnv_dq_out h ulong n ulong to ulong
+  x = h
+  for i ulong n bound 256
+    x = mul xor x ulong get dq_out i FNV_PRIME
+  end
+  ret x
+end
+
+fn pack_dq_f64 count ulong to ulong
+  off = ulong 0
+  for j ulong count bound 32
+    bits = bitcast ulong get dq_blk j
+    for k ulong 8 bound 8
+      put dq_out add off k uchar and shr bits mul k 8 255
+    end
+    off = add off 8
+  end
+  ret off
+end
+
 fn cmd_selftest to int
-  note 4 deterministic unit checks covering Q4_0 roundtrip scale, MDL math, and admission.
+  note 7 deterministic unit checks: Q4_0 hash, MDL math, admission, f16 RNE/subnormal, Q4_0 round-trip.
   for j ulong 32 bound 32
     if eq rem j 2 0
       put w_blk j 1.0f64
@@ -318,7 +483,234 @@ fn cmd_selftest to int
   if ne mdl_admit 5000 500 120000 122000 0
     ret 13
   end
+  note Check 5: f16 round-to-nearest-even (1.0 + 2^-11 + 2^-12 must round up to 0x3C01) and overflow clamp.
+  t_rne = add 1.0f64 add bitcast f64 shl ulong 1012 52 bitcast f64 shl ulong 1011 52
+  if ne f64_to_f16_pos t_rne 15361
+    ret 14
+  end
+  if ne f64_to_f16_pos 1000000000.0f64 31743
+    ret 15
+  end
+  note Check 6: f16 subnormal round-trip (2^-16 -> h=256 -> exact 2^-16).
+  t_sub = bitcast f64 shl ulong 1007 52
+  h_sub = f64_to_f16_pos t_sub
+  if or ne h_sub 256 ne f16_to_f64_pos h_sub t_sub
+    ret 16
+  end
+  note Check 7: Q4_0 quantize -> dequantize error bounded by half-step (sc/2 + 1e-3).
+  dequantize_block_32 32
+  sc_rt = div 1.0f64 7.0f64
+  max_err = add mul sc_rt 0.5f64 0.001f64
+  for j ulong 32 bound 32
+    err = sub get dq_blk j get w_blk j
+    if lt err 0.0f64
+      err = sub 0.0f64 err
+    end
+    if gt err max_err
+      ret 17
+    end
+  end
   ig = write 1 s_ok 0 len s_ok
+  ret 0
+end
+
+fn cmd_dequant to int
+  note Dequantize verified OMQ4 back into an executable OLLMCK03 checkpoint (2-pass, atomic fail-closed).
+  ck_l = argread 2 arg_ck 0 511
+  q_l = argread 3 arg_mrg 0 511
+  o_l = argread 4 arg_out 0 511
+  if or le ck_l 0 or le q_l 0 le o_l 0
+    ret 2
+  end
+  fd = int fopen arg_ck 0 ulong ck_l 0 0
+  if lt fd 0
+    ret 4
+  end
+  if not read_exact_hdr fd
+    cl0 = fclose fd
+    ret 61
+  end
+  if ne rd_u64_hdr 0 OLLMCK03_MAGIC
+    cl1 = fclose fd
+    ret 61
+  end
+  params = rd_u64_hdr 96
+  exp_fnv = rd_u64_hdr 136
+  if or eq params 0 gt params 50000000
+    cl2 = fclose fd
+    ret 61
+  end
+  cl_h = fclose fd
+  qfd = int fopen arg_mrg 0 ulong q_l 0 0
+  if lt qfd 0
+    ret 4
+  end
+  if not read_exact_qhdr qfd
+    clq0 = fclose qfd
+    ret 61
+  end
+  exp_blks = div add params 31 32
+  if or ne rd_u32_q 0 OMQ4_MAGIC or ne rd_u32_q 4 1 or ne rd_u64_q 8 params or ne rd_u64_q 16 exp_blks ne rd_u64_q 24 exp_fnv
+    clq1 = fclose qfd
+    ret 61
+  end
+  note Pass 1: verify every OMQ4 block + trailing FNV-1a + exact EOF, while computing new weight FNV-1a.
+  q_fnv = FNV_BASIS
+  out_fnv = FNV_BASIS
+  rem_p = params
+  for bi ulong exp_blks bound 2000000
+    if not read_exact_qblk qfd
+      clq2 = fclose qfd
+      ret 61
+    end
+    q_fnv = fnv_blk q_fnv 18
+    cnt = ulong 32
+    if lt rem_p 32
+      cnt = rem_p
+    end
+    dequantize_block_32 cnt
+    nb = pack_dq_f64 cnt
+    out_fnv = fnv_dq_out out_fnv nb
+    rem_p = sub rem_p cnt
+  end
+  if not read_exact_qftr qfd
+    clq3 = fclose qfd
+    ret 61
+  end
+  if ne q_fnv rd_u64_f 0
+    clq4 = fclose qfd
+    ret 61
+  end
+  extra = read qfd q_ftr 0 1
+  clq5 = fclose qfd
+  if gt extra 0
+    ret 61
+  end
+  note Pass 1b: verify source OLLMCK03 payload integrity and fold verbatim m/v tail into out_fnv.
+  w_bytes = mul params 8
+  exp_pay = mul params 24
+  fd2 = int fopen arg_ck 0 ulong ck_l 0 0
+  if lt fd2 0
+    ret 4
+  end
+  if not read_exact_hdr fd2
+    cl2a = fclose fd2
+    ret 61
+  end
+  src_fnv = FNV_BASIS
+  pay_seen = ulong 0
+  while true bound 65536
+    k = read fd2 io_buf 0 CHUNK_SZ
+    if le k 0
+      break
+    end
+    ku = ulong k
+    src_fnv = fnv_io src_fnv ku
+    if gt add pay_seen ku w_bytes
+      skip_b = ulong 0
+      if lt pay_seen w_bytes
+        skip_b = sub w_bytes pay_seen
+      end
+      for ti ulong sub ku skip_b bound 65536
+        out_fnv = mul xor out_fnv ulong get io_buf add skip_b ti FNV_PRIME
+      end
+    end
+    pay_seen = add pay_seen ku
+  end
+  cl2b = fclose fd2
+  if or ne pay_seen exp_pay ne src_fnv exp_fnv
+    ret 61
+  end
+  note Pass 2: emit verified OLLMCK03 header (updated FNV-1a), dequantized weights, and original m/v tail.
+  wr_u64_hdr 136 out_fnv
+  ofd = int fopen arg_out 0 ulong o_l 577 420
+  if lt ofd 0
+    ret 5
+  end
+  if not write_all ofd hdr_buf CK_HDR_SZ
+    clo0 = fclose ofd
+    ret 5
+  end
+  qfd2 = int fopen arg_mrg 0 ulong q_l 0 0
+  if lt qfd2 0
+    clo1 = fclose ofd
+    ret 4
+  end
+  if not read_exact_qhdr qfd2
+    clo2 = fclose ofd
+    clq6 = fclose qfd2
+    ret 61
+  end
+  rem_p2 = params
+  for bi ulong exp_blks bound 2000000
+    if not read_exact_qblk qfd2
+      clo3 = fclose ofd
+      clq7 = fclose qfd2
+      ret 61
+    end
+    cnt = ulong 32
+    if lt rem_p2 32
+      cnt = rem_p2
+    end
+    dequantize_block_32 cnt
+    nb = pack_dq_f64 cnt
+    if not write_all ofd dq_out nb
+      clo4 = fclose ofd
+      clq8 = fclose qfd2
+      ret 5
+    end
+    rem_p2 = sub rem_p2 cnt
+  end
+  clq9 = fclose qfd2
+  fd3 = int fopen arg_ck 0 ulong ck_l 0 0
+  if lt fd3 0
+    clo5 = fclose ofd
+    ret 4
+  end
+  if not read_exact_hdr fd3
+    clo6 = fclose ofd
+    cl3a = fclose fd3
+    ret 61
+  end
+  pay_seen2 = ulong 0
+  while true bound 65536
+    k = read fd3 io_buf 0 CHUNK_SZ
+    if le k 0
+      break
+    end
+    ku = ulong k
+    if gt add pay_seen2 ku w_bytes
+      skip_b = ulong 0
+      if lt pay_seen2 w_bytes
+        skip_b = sub w_bytes pay_seen2
+      end
+      tail_n = sub ku skip_b
+      pos = ulong 0
+      while lt pos tail_n bound 16
+        wk = write ofd io_buf add skip_b pos sub tail_n pos
+        if le wk 0
+          clo7 = fclose ofd
+          cl3b = fclose fd3
+          ret 5
+        end
+        pos = add pos ulong wk
+      end
+    end
+    pay_seen2 = add pay_seen2 ku
+  end
+  cl3c = fclose fd3
+  clo8 = fclose ofd
+  put out_n 0 0
+  ob_str s_dq1 len s_dq1
+  ob_u64 params
+  ob_str s_dq2 len s_dq2
+  ob_u64 exp_blks
+  ob_str s_dq3 len s_dq3
+  ob_hex64 q_fnv
+  ob_str s_dq4 len s_dq4
+  ob_hex64 out_fnv
+  ob_str s_nl len s_nl
+  ob_flush
   ret 0
 end
 
@@ -472,6 +864,12 @@ fn main to int
   end
   if str_eq arg1 ulong ml s_self len s_self
     ret cmd_selftest
+  end
+  if str_eq arg1 ulong ml s_deq len s_deq
+    if lt argc 5
+      ret 2
+    end
+    ret cmd_dequant
   end
   if str_eq arg1 ulong ml s_score len s_score
     if lt argc 7

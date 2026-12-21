@@ -121,13 +121,37 @@ realizer_lease() {
   fi
 }
 
-round=0
-promoted=0
-total_steps=0
-best_total_b=0
-best_bpb_micro=0
-best_q4_b=0
+# Restore cumulative state across restarts (fallback to latest.ck header offset 72).
+if [ -f "$WORK/state.env" ]; then
+  # shellcheck disable=SC1091
+  . "$WORK/state.env"
+else
+  round=0
+  promoted=0
+  total_steps=0
+  best_total_b=0
+  best_bpb_micro=0
+  best_q4_b=0
+fi
+if [ -f "$WORK/run/latest.ck" ]; then
+  ck_step_init="$(od -An -t u8 -j 72 -N 8 "$WORK/run/latest.ck" 2>/dev/null | tr -d ' \n' || true)"
+  if [ -n "$ck_step_init" ] && [ "$ck_step_init" -gt "$total_steps" ] 2>/dev/null; then
+    total_steps="$ck_step_init"
+  fi
+fi
 mrg_b="$(stat -c %s "$WORK/data/merges_wiki4096.bin")"
+
+save_state() {
+  cat > "$WORK/state.env.tmp" <<EOF
+round=$round
+promoted=$promoted
+total_steps=$total_steps
+best_total_b=$best_total_b
+best_bpb_micro=$best_bpb_micro
+best_q4_b=$best_q4_b
+EOF
+  mv -f "$WORK/state.env.tmp" "$WORK/state.env"
+}
 
 write_status() {
   verdict="$1"
@@ -211,13 +235,29 @@ while :; do
   fi
 
   done_line="$(grep 'FORGE_DONE' "$WORK/tmp/forge.log" | tail -n 1 || true)"
-  eval_line="$(grep 'FORGE_EVAL' "$WORK/tmp/forge.log" | tail -n 1 || true)"
-  steps_now="$(printf '%s' "$done_line" | sed -n 's/.*steps=\([0-9]*\).*/\1/p')"
+  ckpt_line="$(grep 'FORGE_CKPT' "$WORK/tmp/forge.log" | tail -n 1 || true)"
+  # gb10_runner writes run/best.ck on every FORGE_EVAL line with best=1.
+  # Score and promote best.ck (lowest bpb_micro in this burst) while keeping
+  # run/latest.ck as the continuous resume checkpoint.
+  eval_line="$(grep 'FORGE_EVAL' "$WORK/tmp/forge.log" | grep 'best=1' | tail -n 1 || true)"
+  cand_src="best.ck"
+  if [ -z "$eval_line" ]; then
+    eval_line="$(grep 'FORGE_EVAL' "$WORK/tmp/forge.log" | tail -n 1 || true)"
+    cand_src="latest.ck"
+  fi
+  cand_ck="$WORK/run/$cand_src"
+  cand_step="$(printf '%s' "$eval_line" | sed -n 's/.*step=\([0-9]*\).*/\1/p')"
+  steps_delta="$(printf '%s' "$done_line" | sed -n 's/.*steps=\([0-9]*\).*/\1/p')"
+  ckpt_step="$(printf '%s' "$ckpt_line" | sed -n 's/.*step=\([0-9]*\).*/\1/p')"
   nan_skips="$(printf '%s' "$done_line" | sed -n 's/.*nan_skips=\([0-9]*\).*/\1/p')"
   bpb_micro="$(printf '%s' "$eval_line" | sed -n 's/.*bpb_micro=\([0-9]*\).*/\1/p')"
-  [ -n "$steps_now" ] || steps_now="$total_steps"
+  [ -n "$steps_delta" ] || steps_delta=0
+  if [ -n "$ckpt_step" ]; then
+    total_steps="$ckpt_step"
+  else
+    total_steps=$((total_steps + steps_delta))
+  fi
   [ -n "$nan_skips" ] || nan_skips=0
-  total_steps="$steps_now"
 
   if [ -z "$bpb_micro" ] || [ "$nan_skips" -ne 0 ]; then
     echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round SKIP steps=$total_steps nan_skips=$nan_skips bpb=$bpb_micro" >> "$WORK/decisions.log"
@@ -226,23 +266,24 @@ while :; do
     continue
   fi
 
-  # Pure-OM FNV-1a verify + Q4_0 quantize + exact combined MDL gate
-  mdl_out="$(run_cpu "$EVAL" score "$WORK/run/latest.ck" "$WORK/data/merges_wiki4096.bin" "$bpb_micro" "$WORK/tmp/cand.omq4" "$best_total_b")"
-  echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round $mdl_out" >> "$WORK/decisions.log"
+  # Pure-OM FNV-1a verify + Q4_0 quantize + exact combined MDL gate on best.ck
+  mdl_out="$(run_cpu "$EVAL" score "$cand_ck" "$WORK/data/merges_wiki4096.bin" "$bpb_micro" "$WORK/tmp/cand.omq4" "$best_total_b")"
+  echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round src=$cand_src step=$cand_step $mdl_out" >> "$WORK/decisions.log"
   admit="$(printf '%s' "$mdl_out" | sed -n 's/.*admit=\([0-9]*\).*/\1/p')"
   cand_tot="$(printf '%s' "$mdl_out" | sed -n 's/.*proj_enwik9_total_b=\([0-9]*\).*/\1/p')"
   cand_q4="$(printf '%s' "$mdl_out" | sed -n 's/.*q4_bytes=\([0-9]*\).*/\1/p')"
   if [ "$admit" = "1" ]; then
     cp -f "$WORK/tmp/cand.omq4" "$WORK/champion.omq4.tmp" && mv -f "$WORK/champion.omq4.tmp" "$WORK/champion.omq4"
-    cp -f "$WORK/run/latest.ck" "$WORK/champion.ck.tmp" && mv -f "$WORK/champion.ck.tmp" "$WORK/champion.ck"
+    cp -f "$cand_ck" "$WORK/champion.ck.tmp" && mv -f "$WORK/champion.ck.tmp" "$WORK/champion.ck"
     best_total_b="$cand_tot"
     best_bpb_micro="$bpb_micro"
     best_q4_b="$cand_q4"
     promoted=$((promoted + 1))
-    echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round PROMOTE steps=$total_steps bpb_micro=$best_bpb_micro total_b=$best_total_b" >> "$WORK/decisions.log"
-    write_status "PROMOTED" "$mdl_out"
+    echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round PROMOTE src=$cand_src cand_step=$cand_step steps=$total_steps bpb_micro=$best_bpb_micro total_b=$best_total_b" >> "$WORK/decisions.log"
+    write_status "PROMOTED" "src=$cand_src cand_step=$cand_step $mdl_out"
   else
-    write_status "HELD" "$mdl_out"
+    write_status "HELD" "src=$cand_src cand_step=$cand_step $mdl_out"
   fi
+  save_state
   sleep "$BURST_COOLDOWN"
 done
