@@ -69,7 +69,7 @@ Work in a full clone of https://interplane.io/projects/omega-mv/repo.git (not `-
 On x86-64 Linux / WSL 2:
 1. Run `sh seed/challenge/run.sh` (auto-selects `seed/challenge/expected-x86_64.txt`) and confirm `CHALLENGE PASS` (exit 0) for `seed0_x86_64 -> hex1 -> asm2 -> om4 -> omc_s1 -> omc (stage2 == stage3) -> omc_uni`, plus `r5b_fwd.om` exiting `7`.
 2. Confirm cross-arch refusal: `sh seed/challenge/run.sh --expect seed/challenge/expected.txt` prints `CHALLENGE NOT_RUN` and exits `3`.
-3. Compile `si/seed-challenge/challenge.om` and `si/seed-challenge/test.om` with `target x86linux` + `seed/out/omc-x86_64` into a temp directory. Verify `challenge.om` accepts `build/seed/challenge/challenge.log` (exit 0), refuses a forged log and an `aarch64` host line (exit 1), and `test.om` prints `SEED-CHALLENGE TEST SUITE PASS (14/14)`.
+3. Compile `si/seed-challenge/challenge.om` and `si/seed-challenge/test.om` with `target x86linux` + `seed/out/omc-x86_64` into a temp directory. Verify `challenge.om` accepts `build/seed/challenge/challenge.log` (exit 0), rejects a forged digest, an `aarch64` machine field even when the kernel release contains `x86_64`, and a missing `r5b_fwd.om` result (exit 1), and `test.om` prints `SEED-CHALLENGE TEST SUITE PASS (20/20)`.
 4. Delete the temp directory and report exact commands, exit codes, and SHA-256 digests.
 
 On AArch64 Linux:
@@ -82,7 +82,7 @@ On AArch64 Linux:
 7. Remove `/tmp/omc.before` and any scratch files, and report exact commands, exit codes, and SHA-256 digests. Call out any skipped or NOT_RUN step honestly.
 ```
 
-**What your agent should show back:** Matching rung and compiler SHA-256 digests, `CHALLENGE PASS` (exit `0`), cross-arch refusal (`CHALLENGE NOT_RUN`, exit `3`), verifier acceptance and negative-control refusals (`14/14` in `test.om` on x86-64; `cmp` exit `0`, `braid4-verify.sh`, and `verify-compiler.sh` on AArch64), and honest status for anything skipped.
+**What your agent should show back:** Matching rung and compiler SHA-256 digests, `CHALLENGE PASS` (exit `0`), cross-arch refusal (`CHALLENGE NOT_RUN`, exit `3`), verifier acceptance and negative-control refusals (`20/20` in `test.om` on x86-64; `cmp` exit `0`, `braid4-verify.sh`, and `verify-compiler.sh` on AArch64), and honest status for anything skipped.
 
 ---
 
