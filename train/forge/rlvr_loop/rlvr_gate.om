@@ -1,0 +1,988 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note train/forge/rlvr_loop/rlvr_gate.om: Pure Seeded OM-2 fail-closed RLVR score gate
+note and streaming OLLMCK03 checkpoint prep/soup utility (zero C, zero Python).
+note
+note CLI:
+note   rlvr_gate selftest
+note   rlvr_gate ck-prep <in.ck> <out.ck> <total_steps> <lr_micro> <seed> <reset_adam>
+note   rlvr_gate ck-soup <ck_a> <ck_b> <out.ck> <w_a_pct>
+note   rlvr_gate score-gate <score_file> <best_pass> <best_compile> <best_bpb_micro> <cand_bpb_micro> <nan_skips>
+
+const OLLMCK03_MAGIC ulong 3688530847248174159
+const CK_HDR_SZ ulong 144
+const FNV_BASIS ulong 14695981039346656037
+const FNV_PRIME ulong 1099511628211
+const CHUNK_SZ ulong 65536
+const MAX_PARAMS ulong 50000000
+const SCORE_BUF_CAP ulong 262144
+
+const RC_OK int 0
+const RC_USAGE int 2
+const RC_IO int 4
+const RC_LEAK int 41
+const RC_PASSCUT int 42
+const RC_NAN int 43
+const RC_BAD_SCORE int 44
+const RC_BAD_CK int 61
+const RC_SHAPE_MM int 62
+
+global arg1 uchar 64
+global arg_p1 uchar 512
+global arg_p2 uchar 512
+global arg_p3 uchar 512
+global arg_n1 uchar 64
+global arg_n2 uchar 64
+global arg_n3 uchar 64
+global arg_n4 uchar 64
+global arg_n5 uchar 64
+
+global hdr_a uchar 144
+global hdr_b uchar 144
+global hdr_out uchar 144
+global io_a uchar 65536
+global io_b uchar 65536
+global io_o uchar 65536
+global score_buf uchar 262144
+global out_buf uchar 1024
+global out_n ulong 1
+global dig_buf uchar 32
+
+global parsed_res ulong 5
+global gate_cfg ulong 5
+global ck_cfg ulong 5
+global wa_cfg ulong 2
+
+text s_self "selftest"
+text s_prep "ck-prep"
+text s_soup "ck-soup"
+text s_gate "score-gate"
+
+text s_score_prefix "SCORE "
+text s_tasks "tasks "
+text s_pass "pass "
+text s_passcut "passcut "
+text s_seen "seen "
+text s_nocompile "nocompile"
+
+text s_g1 "RLVR_GATE decision="
+text s_prom "PROMOTE"
+text s_keep "KEEP"
+text s_g2 " tasks="
+text s_g3 " pass="
+text s_g4 " compile="
+text s_g5 " passcut="
+text s_g6 " seen="
+text s_g7 " bpb_micro="
+text s_g8 " nan_skips="
+
+text s_cp1 "CK_PREP_OK params="
+text s_cp2 " step=0 total="
+text s_cp3 " lr_micro="
+text s_cp4 " in_fnv="
+text s_cp5 " out_fnv="
+
+text s_cs1 "CK_SOUP_OK params="
+text s_cs2 " w_a="
+text s_cs3 " fnv="
+
+text s_nl "\n"
+text s_st_ok "RLVR_GATE_SELFTEST PASS checks=14\n"
+text s_st_score_win "R u-001 arith pass\nR u-002 arith nocompile\nSCORE tasks 165 pass 27 passcut 0 seen 0\n"
+text s_st_score_tie "R u-001 arith pass\nR u-002 arith nocompile\nSCORE tasks 165 pass 26 passcut 0 seen 0\n"
+text s_st_score_comp "R u-001 arith pass\nSCORE tasks 165 pass 26 passcut 0 seen 0\n"
+text s_st_score_leak "R u-001 arith pass\nSCORE tasks 165 pass 30 passcut 0 seen 1\n"
+text s_st_score_cut "R u-001 arith pass\nSCORE tasks 165 pass 30 passcut 2 seen 0\n"
+text s_st_score_bad "R u-001 arith pass\nNO_SUMMARY_HERE\n"
+text s_st_f1 "/tmp/rlvr_gate_st_a.ck"
+text s_st_f2 "/tmp/rlvr_gate_st_b.ck"
+text s_st_f3 "/tmp/rlvr_gate_st_p.ck"
+text s_st_f4 "/tmp/rlvr_gate_st_s.ck"
+
+fn ob_chr c uchar to void
+  n = get out_n 0
+  if lt n 1020
+    put out_buf n c
+    put out_n 0 add n 1
+  end
+end
+
+fn ob_str s view uchar * slen ulong to void
+  for i ulong slen bound 64
+    ob_chr get s i
+  end
+end
+
+fn ob_u64 v ulong to void
+  if eq v 0
+    ob_chr 48
+    ret
+  end
+  d = ulong 0
+  t = v
+  while gt t 0 bound 24
+    put dig_buf d uchar add 48 rem t 10
+    t = div t 10
+    d = add d 1
+  end
+  for i ulong d bound 24
+    ob_chr get dig_buf sub sub d 1 i
+  end
+end
+
+fn ob_hex64 v ulong to void
+  for i ulong 16 bound 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      ob_chr uchar add 48 nib
+    else
+      ob_chr uchar add 87 nib
+    end
+  end
+end
+
+fn ob_flush to void
+  n = get out_n 0
+  if gt n 0
+    ig = write 1 out_buf 0 n
+    put out_n 0 0
+  end
+end
+
+fn str_eq a view uchar * alen ulong b view uchar * blen ulong to bool
+  if ne alen blen
+    ret false
+  end
+  for i ulong alen bound 64
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_u64_slice b view uchar * off ulong n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 24
+    c = ulong get b add off i
+    if and ge c 48 le c 57
+      v = add mul v 10 sub c 48
+    else
+      break
+    end
+  end
+  ret v
+end
+
+fn match_at buf view uchar * blen ulong pos ulong pat view uchar * plen ulong to bool
+  if gt add pos plen blen
+    ret false
+  end
+  for i ulong plen bound 32
+    if ne get buf add pos i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn find_key_u64 buf view uchar * start ulong end_p ulong key view uchar * klen ulong to long
+  p = start
+  while le add p klen end_p bound 512
+    if match_at buf end_p p key klen
+      vp = add p klen
+      if ge vp end_p
+        ret -1
+      end
+      ch = ulong get buf vp
+      if or lt ch 48 gt ch 57
+        ret -1
+      end
+      ret long parse_u64_slice buf vp sub end_p vp
+    end
+    p = add p 1
+  end
+  ret -1
+end
+
+fn rd_u64_buf b view uchar * off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    v = or v shl ulong get b add off k mul k 8
+  end
+  ret v
+end
+
+fn wr_u64_ho off ulong v ulong to void
+  for k ulong 8 bound 8
+    put hdr_out add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn wr_u64_io off ulong v ulong to void
+  for k ulong 8 bound 8
+    put io_o add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn fnv_chunk h ulong b view uchar * n ulong to ulong
+  x = h
+  for i ulong n bound 65536
+    x = mul xor x ulong get b i FNV_PRIME
+  end
+  ret x
+end
+
+fn rd_hdr_a fd int to bool
+  got = ulong 0
+  while lt got CK_HDR_SZ bound 16
+    k = read fd hdr_a got sub CK_HDR_SZ got
+    if le k 0
+      ret false
+    end
+    got = add got ulong k
+  end
+  ret true
+end
+
+fn rd_hdr_b fd int to bool
+  got = ulong 0
+  while lt got CK_HDR_SZ bound 16
+    k = read fd hdr_b got sub CK_HDR_SZ got
+    if le k 0
+      ret false
+    end
+    got = add got ulong k
+  end
+  ret true
+end
+
+fn rd_io_a_exact fd int sz ulong to bool
+  got = ulong 0
+  while lt got sz bound 16
+    k = read fd io_a got sub sz got
+    if le k 0
+      ret false
+    end
+    got = add got ulong k
+  end
+  ret true
+end
+
+fn write_exact fd int src view uchar * sz ulong to bool
+  pos = ulong 0
+  while lt pos sz bound 16
+    k = write fd src pos sub sz pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn parse_score_buf buf view uchar * blen ulong to int
+  put parsed_res 0 0
+  put parsed_res 1 0
+  put parsed_res 2 0
+  put parsed_res 3 0
+  put parsed_res 4 0
+  nocomp = ulong 0
+  found = false
+  ls = ulong 0
+  i = ulong 0
+  while le i blen bound 262144
+    is_eol = eq i blen
+    if not is_eol
+      is_eol = eq ulong get buf i 10
+    end
+    if is_eol
+      if gt i ls
+        if and eq ulong get buf ls 82 eq ulong get buf add ls 1 32
+          p = ls
+          while le add p 9 i bound 512
+            if match_at buf i p s_nocompile len s_nocompile
+              nocomp = add nocomp 1
+              break
+            end
+            p = add p 1
+          end
+        end
+        if match_at buf i ls s_score_prefix len s_score_prefix
+          tk = find_key_u64 buf ls i s_tasks len s_tasks
+          ps = find_key_u64 buf ls i s_pass len s_pass
+          pc = find_key_u64 buf ls i s_passcut len s_passcut
+          sn = find_key_u64 buf ls i s_seen len s_seen
+          if and ge tk 0 and ge ps 0 and ge pc 0 ge sn 0
+            put parsed_res 0 ulong tk
+            put parsed_res 1 ulong ps
+            put parsed_res 2 ulong pc
+            put parsed_res 3 ulong sn
+            found = true
+          end
+        end
+      end
+      ls = add i 1
+    end
+    i = add i 1
+  end
+  if not found
+    ret RC_BAD_SCORE
+  end
+  tasks = get parsed_res 0
+  if eq tasks 0
+    ret RC_BAD_SCORE
+  end
+  if gt nocomp tasks
+    put parsed_res 4 0
+  else
+    put parsed_res 4 sub tasks nocomp
+  end
+  ret RC_OK
+end
+
+fn eval_admit to int
+  tasks = get parsed_res 0
+  pass = get parsed_res 1
+  passcut = get parsed_res 2
+  seen = get parsed_res 3
+  compile = get parsed_res 4
+  best_pass = get gate_cfg 0
+  best_compile = get gate_cfg 1
+  best_bpb = get gate_cfg 2
+  cand_bpb = get gate_cfg 3
+  nan_skips = get gate_cfg 4
+  if eq tasks 0
+    ret RC_BAD_SCORE
+  end
+  if ne seen 0
+    ret RC_LEAK
+  end
+  if ne passcut 0
+    ret RC_PASSCUT
+  end
+  if ne nan_skips 0
+    ret RC_NAN
+  end
+  if gt pass best_pass
+    ret 1
+  end
+  if eq pass best_pass
+    if gt compile best_compile
+      ret 1
+    end
+    if and eq compile best_compile lt cand_bpb best_bpb
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn valid_ck_hdr h view uchar * to ulong
+  mg = rd_u64_buf h 0
+  if ne mg OLLMCK03_MAGIC
+    ret 0
+  end
+  p = rd_u64_buf h 96
+  if or eq p 0 gt p MAX_PARAMS
+    ret 0
+  end
+  ret p
+end
+
+fn shapes_match ha view uchar * hb view uchar * to bool
+  for idx ulong 7 bound 7
+    off = add 8 mul idx 8
+    if ne rd_u64_buf ha off rd_u64_buf hb off
+      ret false
+    end
+  end
+  if ne rd_u64_buf ha 96 rd_u64_buf hb 96
+    ret false
+  end
+  if ne rd_u64_buf ha 104 rd_u64_buf hb 104
+    ret false
+  end
+  if ne rd_u64_buf ha 112 rd_u64_buf hb 112
+    ret false
+  end
+  if ne rd_u64_buf ha 120 rd_u64_buf hb 120
+    ret false
+  end
+  if ne rd_u64_buf ha 128 rd_u64_buf hb 128
+    ret false
+  end
+  ret true
+end
+
+fn copy_hdr_a_to_out to void
+  for i ulong CK_HDR_SZ bound 144
+    put hdr_out i get hdr_a i
+  end
+end
+
+fn zero_hdr_out to void
+  for i ulong CK_HDR_SZ bound 144
+    put hdr_out i 0
+  end
+end
+
+fn set_arg_p1 src view uchar * slen ulong to void
+  for i ulong slen bound 512
+    put arg_p1 i get src i
+  end
+end
+
+fn set_arg_p2 src view uchar * slen ulong to void
+  for i ulong slen bound 512
+    put arg_p2 i get src i
+  end
+end
+
+fn set_arg_p3 src view uchar * slen ulong to void
+  for i ulong slen bound 512
+    put arg_p3 i get src i
+  end
+end
+
+fn do_ck_prep in_l ulong out_l ulong to int
+  total_steps = get ck_cfg 0
+  lr_micro = get ck_cfg 1
+  seed_v = get ck_cfg 2
+  reset_adam = get ck_cfg 3
+  quiet = eq get ck_cfg 4 1
+  ifd = int fopen arg_p1 0 in_l 0 0
+  if lt ifd 0
+    ret RC_IO
+  end
+  if not rd_hdr_a ifd
+    cl0 = fclose ifd
+    ret RC_BAD_CK
+  end
+  params = valid_ck_hdr hdr_a
+  if eq params 0
+    cl1 = fclose ifd
+    ret RC_BAD_CK
+  end
+  in_fnv_exp = rd_u64_buf hdr_a 136
+  ofd = int fopen arg_p2 0 out_l 577 420
+  if lt ofd 0
+    cl2 = fclose ifd
+    ret RC_IO
+  end
+  zero_hdr_out
+  if not write_exact ofd hdr_out CK_HDR_SZ
+    cl3 = fclose ofd
+    cl4 = fclose ifd
+    ret RC_IO
+  end
+  w_bytes = mul params 8
+  exp_pay = mul params 24
+  seen = ulong 0
+  in_fnv = FNV_BASIS
+  out_fnv = FNV_BASIS
+  while true bound 65536
+    k = read ifd io_a 0 CHUNK_SZ
+    if le k 0
+      break
+    end
+    ku = ulong k
+    in_fnv = fnv_chunk in_fnv io_a ku
+    if and ne reset_adam 0 ge seen w_bytes
+      for j ulong ku bound 65536
+        put io_o j 0
+      end
+      out_fnv = fnv_chunk out_fnv io_o ku
+      if not write_exact ofd io_o ku
+        cl5 = fclose ofd
+        cl6 = fclose ifd
+        ret RC_IO
+      end
+    else
+      if and ne reset_adam 0 gt add seen ku w_bytes
+        keep_n = sub w_bytes seen
+        for j ulong keep_n bound 65536
+          put io_o j get io_a j
+        end
+        z_n = sub ku keep_n
+        for j ulong z_n bound 65536
+          put io_o add keep_n j 0
+        end
+        out_fnv = fnv_chunk out_fnv io_o ku
+        if not write_exact ofd io_o ku
+          cl7 = fclose ofd
+          cl8 = fclose ifd
+          ret RC_IO
+        end
+      else
+        out_fnv = fnv_chunk out_fnv io_a ku
+        if not write_exact ofd io_a ku
+          cl9 = fclose ofd
+          cl10 = fclose ifd
+          ret RC_IO
+        end
+      end
+    end
+    seen = add seen ku
+  end
+  cl11 = fclose ifd
+  if or ne seen exp_pay ne in_fnv in_fnv_exp
+    cl12 = fclose ofd
+    ret RC_BAD_CK
+  end
+  copy_hdr_a_to_out
+  wr_u64_ho 64 seed_v
+  wr_u64_ho 72 0
+  wr_u64_ho 80 total_steps
+  lr_f = div f64 lr_micro 1000000.0f64
+  wr_u64_ho 88 bitcast ulong lr_f
+  wr_u64_ho 136 out_fnv
+  pk = pwrite ofd hdr_out 0 CK_HDR_SZ 0
+  if ne pk long CK_HDR_SZ
+    cl13 = fclose ofd
+    ret RC_IO
+  end
+  cl14 = fclose ofd
+  if not quiet
+    put out_n 0 0
+    ob_str s_cp1 len s_cp1
+    ob_u64 params
+    ob_str s_cp2 len s_cp2
+    ob_u64 total_steps
+    ob_str s_cp3 len s_cp3
+    ob_u64 lr_micro
+    ob_str s_cp4 len s_cp4
+    ob_hex64 in_fnv
+    ob_str s_cp5 len s_cp5
+    ob_hex64 out_fnv
+    ob_str s_nl len s_nl
+    ob_flush
+  end
+  ret RC_OK
+end
+
+fn soup_mix_chunk ku ulong seen ulong w_bytes ulong wa f64 wb f64 to void
+  off = ulong 0
+  while lt off ku bound 8192
+    if lt add seen off w_bytes
+      av = bitcast f64 rd_u64_buf io_a off
+      bv = bitcast f64 rd_u64_buf io_b off
+      ov = add mul wa av mul wb bv
+      wr_u64_io off bitcast ulong ov
+    else
+      wr_u64_io off 0
+    end
+    off = add off 8
+  end
+end
+
+fn do_ck_soup pal ulong pbl ulong pol ulong to int
+  wa_pct = get wa_cfg 0
+  quiet = eq get wa_cfg 1 1
+  if gt wa_pct 100
+    ret RC_USAGE
+  end
+  fda = int fopen arg_p1 0 pal 0 0
+  if lt fda 0
+    ret RC_IO
+  end
+  fdb = int fopen arg_p2 0 pbl 0 0
+  if lt fdb 0
+    ca0 = fclose fda
+    ret RC_IO
+  end
+  if or not rd_hdr_a fda not rd_hdr_b fdb
+    cb0 = fclose fdb
+    ca1 = fclose fda
+    ret RC_BAD_CK
+  end
+  params = valid_ck_hdr hdr_a
+  if or eq params 0 eq valid_ck_hdr hdr_b 0
+    cb1 = fclose fdb
+    ca2 = fclose fda
+    ret RC_BAD_CK
+  end
+  if not shapes_match hdr_a hdr_b
+    cb2 = fclose fdb
+    ca3 = fclose fda
+    ret RC_SHAPE_MM
+  end
+  exp_fa = rd_u64_buf hdr_a 136
+  exp_fb = rd_u64_buf hdr_b 136
+  fdo = int fopen arg_p3 0 pol 577 420
+  if lt fdo 0
+    cb3 = fclose fdb
+    ca4 = fclose fda
+    ret RC_IO
+  end
+  zero_hdr_out
+  if not write_exact fdo hdr_out CK_HDR_SZ
+    co0 = fclose fdo
+    cb4 = fclose fdb
+    ca5 = fclose fda
+    ret RC_IO
+  end
+  wa = div f64 wa_pct 100.0f64
+  wb = div f64 sub 100 wa_pct 100.0f64
+  w_bytes = mul params 8
+  exp_pay = mul params 24
+  seen = ulong 0
+  fa = FNV_BASIS
+  fb = FNV_BASIS
+  fo = FNV_BASIS
+  while true bound 65536
+    ka = read fda io_a 0 CHUNK_SZ
+    kb = read fdb io_b 0 CHUNK_SZ
+    if and le ka 0 le kb 0
+      break
+    end
+    if or le ka 0 le kb 0
+      co1 = fclose fdo
+      cb5 = fclose fdb
+      ca6 = fclose fda
+      ret RC_BAD_CK
+    end
+    if ne ka kb
+      co1b = fclose fdo
+      cb5b = fclose fdb
+      ca6b = fclose fda
+      ret RC_BAD_CK
+    end
+    ku = ulong ka
+    rk = rem ku 8
+    if ne rk 0
+      co1c = fclose fdo
+      cb5c = fclose fdb
+      ca6c = fclose fda
+      ret RC_BAD_CK
+    end
+    fa = fnv_chunk fa io_a ku
+    fb = fnv_chunk fb io_b ku
+    soup_mix_chunk ku seen w_bytes wa wb
+    fo = fnv_chunk fo io_o ku
+    if not write_exact fdo io_o ku
+      co2 = fclose fdo
+      cb6 = fclose fdb
+      ca7 = fclose fda
+      ret RC_IO
+    end
+    seen = add seen ku
+  end
+  cb7 = fclose fdb
+  ca8 = fclose fda
+  if or ne seen exp_pay or ne fa exp_fa ne fb exp_fb
+    co3 = fclose fdo
+    ret RC_BAD_CK
+  end
+  copy_hdr_a_to_out
+  wr_u64_ho 72 0
+  wr_u64_ho 136 fo
+  pk = pwrite fdo hdr_out 0 CK_HDR_SZ 0
+  if ne pk long CK_HDR_SZ
+    co4 = fclose fdo
+    ret RC_IO
+  end
+  co5 = fclose fdo
+  if not quiet
+    put out_n 0 0
+    ob_str s_cs1 len s_cs1
+    ob_u64 params
+    ob_str s_cs2 len s_cs2
+    ob_u64 wa_pct
+    ob_str s_cs3 len s_cs3
+    ob_hex64 fo
+    ob_str s_nl len s_nl
+    ob_flush
+  end
+  ret RC_OK
+end
+
+fn write_synth_ck path view uchar * plen ulong val_base f64 to int
+  params = ulong 16
+  fd = int fopen path 0 plen 577 420
+  if lt fd 0
+    ret RC_IO
+  end
+  pay_n = mul params 24
+  for j ulong pay_n bound 1024
+    put io_o j 0
+  end
+  for i ulong params bound 16
+    v = add val_base f64 i
+    wr_u64_io mul i 8 bitcast ulong v
+  end
+  fh = fnv_chunk FNV_BASIS io_o pay_n
+  zero_hdr_out
+  wr_u64_ho 0 OLLMCK03_MAGIC
+  wr_u64_ho 8 4096
+  wr_u64_ho 16 256
+  wr_u64_ho 24 384
+  wr_u64_ho 32 6
+  wr_u64_ho 40 1536
+  wr_u64_ho 48 12
+  wr_u64_ho 56 16
+  wr_u64_ho 64 42
+  wr_u64_ho 72 100
+  wr_u64_ho 80 1000
+  wr_u64_ho 88 bitcast ulong 0.00006f64
+  wr_u64_ho 96 params
+  wr_u64_ho 104 1
+  wr_u64_ho 112 2
+  wr_u64_ho 120 4
+  wr_u64_ho 128 2
+  wr_u64_ho 136 fh
+  if not write_exact fd hdr_out CK_HDR_SZ
+    c0 = fclose fd
+    ret RC_IO
+  end
+  if not write_exact fd io_o pay_n
+    c1 = fclose fd
+    ret RC_IO
+  end
+  c2 = fclose fd
+  ret RC_OK
+end
+
+fn run_st_score buf view uchar * blen ulong to int
+  prc = parse_score_buf buf blen
+  if ne prc RC_OK
+    ret prc
+  end
+  ret eval_admit
+end
+
+fn set_gate_cfg bp ulong bc ulong bb ulong cb ulong ns ulong to void
+  put gate_cfg 0 bp
+  put gate_cfg 1 bc
+  put gate_cfg 2 bb
+  put gate_cfg 3 cb
+  put gate_cfg 4 ns
+end
+
+fn set_ck_cfg tot ulong lrm ulong sd ulong rst ulong qt ulong to void
+  put ck_cfg 0 tot
+  put ck_cfg 1 lrm
+  put ck_cfg 2 sd
+  put ck_cfg 3 rst
+  put ck_cfg 4 qt
+end
+
+fn cmd_selftest_ck to int
+  if ne write_synth_ck s_st_f1 len s_st_f1 1.0f64 RC_OK
+    ret 19
+  end
+  if ne write_synth_ck s_st_f2 len s_st_f2 3.0f64 RC_OK
+    ret 20
+  end
+  set_ck_cfg 1000 50 777 1 1
+  set_arg_p1 s_st_f1 len s_st_f1
+  set_arg_p2 s_st_f3 len s_st_f3
+  if ne do_ck_prep len s_st_f1 len s_st_f3 RC_OK
+    ret 21
+  end
+  put wa_cfg 0 50
+  put wa_cfg 1 1
+  set_arg_p2 s_st_f2 len s_st_f2
+  set_arg_p3 s_st_f4 len s_st_f4
+  if ne do_ck_soup len s_st_f1 len s_st_f2 len s_st_f4 RC_OK
+    ret 22
+  end
+  fs = int fopen s_st_f4 0 len s_st_f4 0 0
+  if lt fs 0
+    ret 23
+  end
+  ok_r = and rd_hdr_a fs rd_io_a_exact fs 384
+  cs0 = fclose fs
+  if not ok_r
+    ret 23
+  end
+  w0 = bitcast f64 rd_u64_buf io_a 0
+  if or lt w0 1.999f64 gt w0 2.001f64
+    ret 23
+  end
+  ft = int fopen s_st_f1 0 len s_st_f1 2 0
+  if lt ft 0
+    ret 24
+  end
+  put io_b 0 99
+  pk = pwrite ft io_b 0 1 150
+  ct0 = fclose ft
+  if ne pk 1
+    ret 24
+  end
+  set_ck_cfg 1000 50 777 1 1
+  set_arg_p1 s_st_f1 len s_st_f1
+  set_arg_p2 s_st_f3 len s_st_f3
+  if ne do_ck_prep len s_st_f1 len s_st_f3 RC_BAD_CK
+    ret 24
+  end
+  ret RC_OK
+end
+
+fn cmd_selftest to int
+  set_gate_cfg 26 164 1071291 1100000 0
+  if ne run_st_score s_st_score_win len s_st_score_win 1
+    ret 11
+  end
+  if ne run_st_score s_st_score_comp len s_st_score_comp 1
+    ret 12
+  end
+  set_gate_cfg 26 164 1071291 1060000 0
+  if ne run_st_score s_st_score_tie len s_st_score_tie 1
+    ret 13
+  end
+  set_gate_cfg 26 164 1071291 1080000 0
+  if ne run_st_score s_st_score_tie len s_st_score_tie 0
+    ret 14
+  end
+  set_gate_cfg 26 164 1071291 1000000 0
+  if ne run_st_score s_st_score_leak len s_st_score_leak RC_LEAK
+    ret 15
+  end
+  if ne run_st_score s_st_score_cut len s_st_score_cut RC_PASSCUT
+    ret 16
+  end
+  set_gate_cfg 26 164 1071291 1000000 1
+  if ne run_st_score s_st_score_win len s_st_score_win RC_NAN
+    ret 17
+  end
+  set_gate_cfg 26 164 1071291 1000000 0
+  if ne run_st_score s_st_score_bad len s_st_score_bad RC_BAD_SCORE
+    ret 18
+  end
+  ckrc = cmd_selftest_ck
+  if ne ckrc RC_OK
+    ret ckrc
+  end
+  ig = write 1 s_st_ok 0 len s_st_ok
+  ret RC_OK
+end
+
+fn cmd_ck_prep to int
+  l1 = argread 2 arg_p1 0 511
+  l2 = argread 3 arg_p2 0 511
+  n1 = argread 4 arg_n1 0 63
+  n2 = argread 5 arg_n2 0 63
+  n3 = argread 6 arg_n3 0 63
+  n4 = argread 7 arg_n4 0 63
+  if or le l1 0 or le l2 0 or le n1 0 or le n2 0 or le n3 0 le n4 0
+    ret RC_USAGE
+  end
+  tot = parse_u64_slice arg_n1 0 ulong n1
+  lrm = parse_u64_slice arg_n2 0 ulong n2
+  sd = parse_u64_slice arg_n3 0 ulong n3
+  rst = parse_u64_slice arg_n4 0 ulong n4
+  set_ck_cfg tot lrm sd rst 0
+  ret do_ck_prep ulong l1 ulong l2
+end
+
+fn cmd_ck_soup to int
+  l1 = argread 2 arg_p1 0 511
+  l2 = argread 3 arg_p2 0 511
+  l3 = argread 4 arg_p3 0 511
+  n1 = argread 5 arg_n1 0 63
+  if or le l1 0 or le l2 0 or le l3 0 le n1 0
+    ret RC_USAGE
+  end
+  wp = parse_u64_slice arg_n1 0 ulong n1
+  put wa_cfg 0 wp
+  put wa_cfg 1 0
+  ret do_ck_soup ulong l1 ulong l2 ulong l3
+end
+
+fn cmd_score_gate to int
+  l1 = argread 2 arg_p1 0 511
+  n1 = argread 3 arg_n1 0 63
+  n2 = argread 4 arg_n2 0 63
+  n3 = argread 5 arg_n3 0 63
+  n4 = argread 6 arg_n4 0 63
+  n5 = argread 7 arg_n5 0 63
+  if or le l1 0 or le n1 0 or le n2 0 or le n3 0 or le n4 0 le n5 0
+    ret RC_USAGE
+  end
+  fd = int fopen arg_p1 0 ulong l1 0 0
+  if lt fd 0
+    ret RC_IO
+  end
+  tot = ulong 0
+  while lt tot SCORE_BUF_CAP bound 16
+    k = read fd score_buf tot sub SCORE_BUF_CAP tot
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl0 = fclose fd
+  prc = parse_score_buf score_buf tot
+  if ne prc RC_OK
+    ret prc
+  end
+  bp = parse_u64_slice arg_n1 0 ulong n1
+  bc = parse_u64_slice arg_n2 0 ulong n2
+  bb = parse_u64_slice arg_n3 0 ulong n3
+  cb = parse_u64_slice arg_n4 0 ulong n4
+  ns = parse_u64_slice arg_n5 0 ulong n5
+  set_gate_cfg bp bc bb cb ns
+  dec = eval_admit
+  if gt dec 1
+    ret dec
+  end
+  put out_n 0 0
+  ob_str s_g1 len s_g1
+  if eq dec 1
+    ob_str s_prom len s_prom
+  else
+    ob_str s_keep len s_keep
+  end
+  ob_str s_g2 len s_g2
+  ob_u64 get parsed_res 0
+  ob_str s_g3 len s_g3
+  ob_u64 get parsed_res 1
+  ob_str s_g4 len s_g4
+  ob_u64 get parsed_res 4
+  ob_str s_g5 len s_g5
+  ob_u64 get parsed_res 2
+  ob_str s_g6 len s_g6
+  ob_u64 get parsed_res 3
+  ob_str s_g7 len s_g7
+  ob_u64 cb
+  ob_str s_g8 len s_g8
+  ob_u64 ns
+  ob_str s_nl len s_nl
+  ob_flush
+  ret RC_OK
+end
+
+fn main to int
+  argc = argcnt
+  if lt argc 2
+    ret RC_USAGE
+  end
+  ml = argread 1 arg1 0 63
+  if le ml 0
+    ret RC_USAGE
+  end
+  if str_eq arg1 ulong ml s_self len s_self
+    ret cmd_selftest
+  end
+  if str_eq arg1 ulong ml s_prep len s_prep
+    if lt argc 8
+      ret RC_USAGE
+    end
+    ret cmd_ck_prep
+  end
+  if str_eq arg1 ulong ml s_soup len s_soup
+    if lt argc 6
+      ret RC_USAGE
+    end
+    ret cmd_ck_soup
+  end
+  if str_eq arg1 ulong ml s_gate len s_gate
+    if lt argc 8
+      ret RC_USAGE
+    end
+    ret cmd_score_gate
+  end
+  ret RC_USAGE
+end

@@ -1,0 +1,361 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note tools/rsi_fleet_dash/fleet_dash_httpd.om: Pure Seeded OM-2 loopback-only HTTP/1.1
+note server for the live Omega RSI Fleet Dashboard (zero C, zero Python, zero Node).
+note
+note CLI:
+note   fleet_dash_httpd selftest
+note   fleet_dash_httpd <port> <html_path> <json_path> <svg_path> <css_path>
+
+const REQ_CAP ulong 4096
+const BODY_CAP ulong 65536
+const HDR_CAP ulong 512
+
+global arg_port uchar 32
+global arg_html uchar 512
+global arg_json uchar 512
+global arg_svg uchar 512
+global arg_css uchar 512
+
+global sa_buf uchar 16
+global sopt_buf uchar 4
+global req_buf uchar 4096
+global body_buf uchar 65536
+global hdr_buf uchar 512
+global hdr_len ulong 1
+global dig_buf uchar 32
+global cfg_lens ulong 4
+
+text s_self "selftest"
+text s_status_ok "HTTP/1.1 200 OK"
+text s_ct_html "Content-Type: text/html; charset=utf-8"
+text s_ct_json "Content-Type: application/json; charset=utf-8"
+text s_ct_svg "Content-Type: image/svg+xml"
+text s_ct_css "Content-Type: text/css; charset=utf-8"
+text s_cc_none "Cache-Control: no-store"
+text s_cc_pub "Cache-Control: public, max-age=3600"
+text s_nosniff "X-Content-Type-Options: nosniff"
+text s_clen "Content-Length: "
+text s_conn_close "Connection: close"
+text s_nf_status "HTTP/1.1 404 Not Found"
+text s_nf_ct "Content-Type: text/plain; charset=utf-8"
+text s_nf_cl "Content-Length: 9"
+text s_nf_body "Not found"
+
+text s_p_root "GET / "
+text s_p_idx "GET /index.html"
+text s_p_json "GET /api/state.json"
+text s_p_svg "GET /aienos-mark.svg"
+text s_p_css "GET /tokens.css"
+text s_st_ok "FLEET_DASH_HTTPD_SELFTEST PASS checks=4\n"
+
+fn parse_u64 b view uchar * n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 16
+    c = ulong get b i
+    if and ge c 48 le c 57
+      v = add mul v 10 sub c 48
+    else
+      break
+    end
+  end
+  ret v
+end
+
+fn str_eq a view uchar * alen ulong b view uchar * blen ulong to bool
+  if ne alen blen
+    ret false
+  end
+  for i ulong alen bound 64
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn starts_with buf view uchar * blen ulong pat view uchar * plen ulong to bool
+  if gt plen blen
+    ret false
+  end
+  for i ulong plen bound 64
+    if ne get buf i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fill_loopback_sa port ulong to void
+  for i ulong 16 bound 16
+    put sa_buf i 0
+  end
+  put sa_buf 0 2
+  put sa_buf 1 0
+  put sa_buf 2 uchar and shr port 8 255
+  put sa_buf 3 uchar and port 255
+  put sa_buf 4 127
+  put sa_buf 5 0
+  put sa_buf 6 0
+  put sa_buf 7 1
+end
+
+fn hb_byte c uchar to void
+  p = get hdr_len 0
+  if lt p HDR_CAP
+    put hdr_buf p c
+    put hdr_len 0 add p 1
+  end
+end
+
+fn hb_crlf to void
+  hb_byte 13
+  hb_byte 10
+end
+
+fn hb_app s view uchar * slen ulong to void
+  p = get hdr_len 0
+  for i ulong slen bound 256
+    if lt p HDR_CAP
+      put hdr_buf p get s i
+      p = add p 1
+    end
+  end
+  put hdr_len 0 p
+end
+
+fn hb_line s view uchar * slen ulong to void
+  hb_app s slen
+  hb_crlf
+end
+
+fn hb_u64 v ulong to void
+  if eq v 0
+    hb_byte 48
+    ret
+  end
+  d = ulong 0
+  t = v
+  while gt t 0 bound 24
+    put dig_buf d uchar add 48 rem t 10
+    t = div t 10
+    d = add d 1
+  end
+  for i ulong d bound 24
+    hb_byte get dig_buf sub sub d 1 i
+  end
+end
+
+fn build_hdr kind ulong blen ulong to void
+  put hdr_len 0 0
+  hb_line s_status_ok len s_status_ok
+  if eq kind 1
+    hb_line s_ct_html len s_ct_html
+    hb_line s_cc_none len s_cc_none
+  else
+    if eq kind 2
+      hb_line s_ct_json len s_ct_json
+      hb_line s_cc_none len s_cc_none
+    else
+      if eq kind 3
+        hb_line s_ct_svg len s_ct_svg
+        hb_line s_cc_pub len s_cc_pub
+      else
+        hb_line s_ct_css len s_ct_css
+        hb_line s_cc_pub len s_cc_pub
+      end
+    end
+  end
+  hb_line s_nosniff len s_nosniff
+  hb_app s_clen len s_clen
+  hb_u64 blen
+  hb_crlf
+  hb_line s_conn_close len s_conn_close
+  hb_crlf
+end
+
+fn build_404 to void
+  put hdr_len 0 0
+  hb_line s_nf_status len s_nf_status
+  hb_line s_nf_ct len s_nf_ct
+  hb_line s_nf_cl len s_nf_cl
+  hb_line s_conn_close len s_conn_close
+  hb_crlf
+  hb_app s_nf_body len s_nf_body
+end
+
+fn write_all_hdr fd int to bool
+  sz = get hdr_len 0
+  pos = ulong 0
+  while lt pos sz bound 8
+    k = write fd hdr_buf pos sub sz pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn write_all_body fd int sz ulong to bool
+  pos = ulong 0
+  while lt pos sz bound 32
+    k = write fd body_buf pos sub sz pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn load_file_kind kind ulong to long
+  fd = int -1
+  if eq kind 1
+    fd = int fopen arg_html 0 get cfg_lens 0 0 0
+  else
+    if eq kind 2
+      fd = int fopen arg_json 0 get cfg_lens 1 0 0
+    else
+      if eq kind 3
+        fd = int fopen arg_svg 0 get cfg_lens 2 0 0
+      else
+        fd = int fopen arg_css 0 get cfg_lens 3 0 0
+      end
+    end
+  end
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot BODY_CAP bound 32
+    k = read fd body_buf tot sub BODY_CAP tot
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose fd
+  ret long tot
+end
+
+fn handle_client cfd int to void
+  n = read cfd req_buf 0 REQ_CAP
+  if le n 0
+    ret
+  end
+  nu = ulong n
+  kind = ulong 0
+  if starts_with req_buf nu s_p_json len s_p_json
+    kind = 2
+  else
+    if starts_with req_buf nu s_p_svg len s_p_svg
+      kind = 3
+    else
+      if starts_with req_buf nu s_p_css len s_p_css
+        kind = 4
+      else
+        if or starts_with req_buf nu s_p_root len s_p_root starts_with req_buf nu s_p_idx len s_p_idx
+          kind = 1
+        end
+      end
+    end
+  end
+  if eq kind 0
+    build_404
+    ok4 = write_all_hdr cfd
+    ret
+  end
+  bsz = load_file_kind kind
+  if lt bsz 0
+    build_404
+    ok4b = write_all_hdr cfd
+    ret
+  end
+  build_hdr kind ulong bsz
+  if not write_all_hdr cfd
+    ret
+  end
+  ok_b = write_all_body cfd ulong bsz
+end
+
+fn cmd_selftest to int
+  fill_loopback_sa 18777
+  if or ne ulong get sa_buf 0 2 ne ulong get sa_buf 4 127
+    ret 11
+  end
+  if or ne ulong get sa_buf 2 73 ne ulong get sa_buf 3 89
+    ret 12
+  end
+  build_hdr 2 123
+  if le get hdr_len 0 60
+    ret 13
+  end
+  build_404
+  if le get hdr_len 0 40
+    ret 14
+  end
+  ig = write 1 s_st_ok 0 len s_st_ok
+  ret 0
+end
+
+fn main to int
+  argc = argcnt
+  if lt argc 2
+    ret 2
+  end
+  pl = argread 1 arg_port 0 31
+  if le pl 0
+    ret 2
+  end
+  if str_eq arg_port ulong pl s_self len s_self
+    ret cmd_selftest
+  end
+  if lt argc 6
+    ret 2
+  end
+  l_html = argread 2 arg_html 0 511
+  l_json = argread 3 arg_json 0 511
+  l_svg = argread 4 arg_svg 0 511
+  l_css = argread 5 arg_css 0 511
+  if or le l_html 0 or le l_json 0 or le l_svg 0 le l_css 0
+    ret 2
+  end
+  put cfg_lens 0 ulong l_html
+  put cfg_lens 1 ulong l_json
+  put cfg_lens 2 ulong l_svg
+  put cfg_lens 3 ulong l_css
+  port = parse_u64 arg_port ulong pl
+  if or eq port 0 gt port 65535
+    ret 2
+  end
+  lfd = socknew 2 1 0
+  if lt lfd 0
+    ret 3
+  end
+  put sopt_buf 0 1
+  put sopt_buf 1 0
+  put sopt_buf 2 0
+  put sopt_buf 3 0
+  sr = sockopt int lfd 1 2 sopt_buf 0 4
+  fill_loopback_sa port
+  br = bind int lfd sa_buf 0 16
+  if ne br 0
+    c0 = fclose int lfd
+    ret 4
+  end
+  lr = listen int lfd 16
+  if ne lr 0
+    c1 = fclose int lfd
+    ret 5
+  end
+  while true bound 9999999
+    cfd = accept int lfd 0
+    if ge cfd 0
+      handle_client int cfd
+      cl = fclose int cfd
+    end
+  end
+  c2 = fclose int lfd
+  ret 0
+end
