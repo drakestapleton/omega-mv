@@ -57,8 +57,12 @@ sequence the compiler emits is relied on for that, as it was before this rule wa
   ioctl 29; `vfiomap`, `vfiomapw`: mmap 222) and `eventfd` is `fd` (eventfd2 19). `enlarge` (run-time
   pools) maps the process's own anonymous memory and is in the dedicated `mem` class (mmap 222 at the
   first growth, mremap 216 past the capacity) so verifiers can grow pools without allowing `device` ioctl 29.
-  `omc.om` has exactly 7 SVC emit sites (a new site means the table needs review); `fn en_help` holds
-  two of them, the omc_enlarge helper's mremap and mmap
+  `omc.om` has nine SVC emit sites. Five belong to `vs_call`, `hsys`, `stubs`, `eof_prog`
+  and `stmt`. Two in `en_help` handle mremap and mmap. The two in `toolmap` allocate
+  memory with mmap and exit on failure. Review the table whenever a site changes.
+- The gate checks the core against its own build, then composes the full compiler,
+  reproduces the pinned executable and checks its effects against the assembled source.
+  As a negative control, the core alone must fail to account for the unified executable.
 - probe parity: one compiled probe per word; the ELF syscalls equal the table row. A row
   lists any number of syscalls (`execpure` lowers to ten, `execprog` to execve and close_range). A word
   that cannot be an expression names a whole probe program instead (`enlarge|@probe-enlarge.om` in

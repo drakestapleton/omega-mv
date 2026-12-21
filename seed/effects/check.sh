@@ -54,10 +54,11 @@ else bad "cpufence/cpurelax/fma probe does not compile: $(cat "$B/probe/cpuord.e
 "$E" table | cut -d' ' -f1 | grep -v -x -e read -e write | sort > "$B/tab.txt"
 if cmp -s "$B/kw.txt" "$B/tab.txt"; then ok "closure: $(wc -l < "$B/kw.txt") host keywords == table"
 else bad "closure: host keywords differ from table"; diff "$B/kw.txt" "$B/tab.txt"; fi
-# omc emits SVC at exactly these sites; a new site means the table must be re-reviewed. The 7: fn vs_call,
-# hsys, stubs, eof_prog, stmt, and fn en_help's two (the omc_enlarge helper's mremap 216 and mmap 222).
+# Review new SVC emit sites against the table. vs_call, hsys, stubs, eof_prog
+# and stmt have one each. en_help emits mremap (216) and mmap (222).
+# toolmap emits mmap (222) for tool memory and exit (93) on allocation failure.
 n=$(grep -c '^emit 3556769793$' seed/omc/omc.om)
-if [ "$n" = 7 ]; then ok "omc.om SVC emit sites = 7"; else bad "omc.om SVC emit sites = $n (expected 7): review table"; fi
+if [ "$n" = 9 ]; then ok "omc.om SVC emit sites = 9"; else bad "omc.om SVC emit sites = $n (expected 9): review table"; fi
 
 # 2. Probe parity: compile one program per table word with the pinned omc and read the
 #    syscalls back out of the ELF; they must equal the table row (93 = exit is always present).
@@ -116,7 +117,15 @@ for s in seed/host/tests/*.om seed/rung4/tests/*.om; do
     "$E" verify "$s" "$o" > "$o.v" || { cf=$((cf + 1)); echo "  corpus FAIL $s: $(tail -1 "$o.v")"; }
 done
 [ $cn -gt 0 ] && [ $cf = 0 ] && ok "corpus verify: $cn compiled programs, binary syscalls within source manifest" || bad "corpus verify: $cf of $cn"
-"$E" verify seed/omc/omc.om "$OMC" > "$B/omc.v"; want "verify omc.om vs pinned omc" 0 $?
+# Check the core and the complete executable against their respective sources.
+build seed/omc/omc.om "$B/core" || exit 1
+"$E" verify seed/omc/omc.om "$B/core" > "$B/core.v"; want "verify Rung 5 core" 0 $?
+build seed/omc/uni/omc_compose.om "$B/compose" || exit 1
+"$B/compose" --manifest seed/omc/uni/omc-uni.units --root "$ROOT" > "$B/unified.om" || exit 1
+build "$B/unified.om" "$B/unified" || exit 1
+cmp "$B/unified" "$OMC"; want "rebuild pinned unified omc" 0 $?
+"$E" verify "$B/unified.om" "$OMC" > "$B/omc.v"; want "verify unified source vs pinned omc" 0 $?
+"$E" verify seed/omc/omc.om "$OMC" > "$B/wrong-core.v"; want "NEGATIVE core alone omits unified effects" 1 $?
 
 # 6. Dynamic oracle: syscalls observed by strace (after the initial execve) within the ELF set.
 dyn() { # dyn NAME BINARY [ARGS] < stdin

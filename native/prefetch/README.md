@@ -15,11 +15,10 @@ it sets the prefetch-specific switch printed in the log instead.
 
 ## Build and invocation
 
-Use the qualified native host compiler. The development qualification consumes
-L788's compiler executable with SHA256
+Use the qualified native host compiler pinned in [compiler.sha256](compiler.sha256).
+The original development qualification used L788's compiler with SHA-256
 `1d1aad082539399920bc6c90ff41f0a0c3a1ca3225e518fd0d259e0aeb71732d`.
-It is a proposed compiler dependency, not a compiler merged into this base.
-Its existing reconstruction is documented in the native host/compiler lane.
+The native host compiler records describe how to reconstruct that version.
 
 Compile `classify.om` by feeding its source to that compiler and saving stdout
 to a new executable file. Check compilation succeeds before making it executable.
@@ -88,14 +87,20 @@ Its entry is the existing experiment script with `--host-qualification`.
 This mode never enters the GPU experiment. It checks both compiler source and
 executable against `compiler.sha256`, creates private scratch, builds `gate.om`,
 and runs it. The gate itself builds the classifier and the two independent
-fixture generators, executes all53 cases, and compares exact exits and verdict
-bytes. Each child has a30-second deadline. Scratch and child outputs remain
-available for inspection; the shell creates a separate directory on each run.
+fixture generators, executes all 53 cases, and compares exact exits and verdict
+bytes. Each child has a 30-second deadline. The shell creates a separate
+directory on each run and retains the outputs for inspection.
 
-The required compiler is this branch's seeded `seed/out/omc`, executable
+The Omega 1.0.0 unified compiler has SHA-256
+`7a1069718f5cefff5affae888a74d5b0514619864b59a9bec27673bedf931b19`.
+The source digest in `compiler.sha256` identifies its Rung 5 core.
+The AArch64 host gate passed all 53 cases with this build. GPU execution
+of the prefetch experiment was `NOT_RUN`.
+
+The previous host qualification used executable
 `26540e6de62402d5784b30b24d7c6faae488137c1f8a4b3e784fd0b5d5528991`, built from
-`seed/omc/omc.om` `9977db63aae76ee41c35a7a5715d7dc40427f3c7711597f31e5b60697ef8e7ef`
-(both pinned in `compiler.sha256`). The original qualification used the corrected
+`seed/omc/omc.om` `9977db63aae76ee41c35a7a5715d7dc40427f3c7711597f31e5b60697ef8e7ef`.
+The original qualification used the corrected
 mapping profile from Omega PR676 commit `1dffceaeb0dd26fb69ea64d367a49a9950c25a62`,
 executable 9f48f66a; the pin moved with each reseed (62775d2a, then 1578b357, then be8c5130,
 then b4f45121, then 3ad9f10f, then b1d9cff6, then 5f90edea, then cfd96b48, then 0f2de851, then 6d1b1cf5, then b87c8b65, then 564c5835, then 6844d173, then 0ed21175, then f4fa7951, then c52e986e, then 1e628c80, then 2495bc25, then a5613368, then 106558ba, then 5fe037d9, then bef974c1, then 46dedc0a, then 26540e6d) and the gate was rerun (no rerun is
