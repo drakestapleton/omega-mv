@@ -1,0 +1,282 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Idempotent self-healing reconciler for the DGX Spark Omega RSI fleet & dashboard.
+# Supervised by aien-studio nested aien-supervise (~/.config/aien-studio/services/omega-rsi-fleet.svc).
+# Zero cron, zero new systemd units, zero Python.
+# Modes:
+#   omega-rsi-fleet-ensure           -> single reconcile pass
+#   omega-rsi-fleet-ensure --daemon  -> persistent loop (every 30s) inside aien-supervise
+# Controls:
+#   touch ~/work/fleet-dash-live/STOP_FLEET  -> pause all auto-restarts
+#   touch <loop_work_dir>/STOP               -> keep that single loop stopped
+set -eu
+
+HOME_DIR="${HOME:-/home/drakestapleton}"
+LOG_DIR="$HOME_DIR/.local/state/omega-rsi-fleet"
+LOG="$LOG_DIR/ensure.log"
+BOARD="${BOARD_MD:-$HOME_DIR/handoffs/BOARD.md}"
+DRY_RUN="${OMEGA_FLEET_DRYRUN:-0}"
+LOCK_FILE="$LOG_DIR/ensure.lock"
+INTERVAL="${OMEGA_FLEET_INTERVAL:-30}"
+
+export HOME="$HOME_DIR"
+export USER="drakestapleton"
+export LOGNAME="drakestapleton"
+export LANG="en_US.utf8"
+export TMPDIR="/tmp"
+export XDG_RUNTIME_DIR="/run/user/1000"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus"
+export PATH="$HOME_DIR/.local/bin:/usr/local/bin:/usr/bin:/bin"
+
+mkdir -p "$LOG_DIR"
+
+log() {
+  printf "%s %s\n" "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" "$1" >> "$LOG"
+  if [ "$DRY_RUN" = "1" ]; then
+    printf "%s %s\n" "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" "$1"
+  fi
+}
+
+rotate_log() {
+  if [ -f "$LOG" ]; then
+    lsz="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
+    if [ "$lsz" -gt 2097152 ]; then
+      tail -n 1000 "$LOG" > "${LOG}.tmp" && mv -f "${LOG}.tmp" "$LOG"
+    fi
+  fi
+}
+
+# Release any strictly pre-reboot stale GPU CLAIM via Cortex realizer API.
+# Never touches current-boot claims (ts >= btime) or alive PIDs.
+check_stale_gpu_claim() {
+  [ -f "$BOARD" ] || return 0
+  btime="${FAKE_BTIME:-$(awk "/^btime /{print \$2}" /proc/stat 2>/dev/null || echo 0)}"
+  case "$btime" in ""|*[!0-9]*) return 0 ;; esac
+  [ "$btime" -gt 0 ] || return 0
+
+  last="$(grep -E " (CLAIM|RELEASE) " "$BOARD" | grep "board_ref=gpu" | tail -n 1 || true)"
+  [ -n "$last" ] || return 0
+  case "$last" in
+    *" CLAIM "*) ;;
+    *) return 0 ;;
+  esac
+
+  lpid="$(printf "%s" "$last" | sed -n "s/.* pid=\([0-9]*\).*/\1/p")"
+  lts="$(printf "%s" "$last" | sed -n "s/.* ts=\([0-9]*\).*/\1/p")"
+  lholder="$(printf "%s" "$last" | sed -n "s/.* holder=\([^ ]*\).*/\1/p")"
+  ljob="$(printf "%s" "$last" | sed -n "s/.* lane_job=\([^ ]*\).*/\1/p")"
+  [ -n "$lpid" ] && [ -n "$lts" ] && [ -n "$lholder" ] && [ -n "$ljob" ] || return 0
+
+  if [ "$lts" -ge "$btime" ]; then
+    log "BOARD_KEEP reason=current_boot pid=$lpid ts=$lts btime=$btime"
+    return 0
+  fi
+  if kill -0 "$lpid" 2>/dev/null; then
+    log "BOARD_KEEP reason=pid_alive pid=$lpid ts=$lts btime=$btime"
+    return 0
+  fi
+  if [ "$DRY_RUN" = "1" ]; then
+    log "BOARD_WOULD_RELEASE holder=$lholder lane_job=$ljob pid=$lpid ts=$lts btime=$btime"
+    return 0
+  fi
+  if ! curl -sf --max-time 2 http://127.0.0.1:18080/health >/dev/null 2>&1; then
+    log "BOARD_WAIT reason=cortex_down pid=$lpid"
+    return 0
+  fi
+  payload="{\"holder\":\"${lholder}\",\"lane_job\":\"${ljob}\",\"board_ref\":\"gpu\",\"device_mask\":1,\"mode\":\"exclusive\",\"ttl_sec\":0,\"pid\":${lpid},\"xid_delta\":0}"
+  if command -v atlas-vault >/dev/null 2>&1; then
+    if out="$(atlas-vault run CORTEX_TOKEN -- /usr/bin/curl -q --noproxy "*" --fail --silent --max-time 5 \
+      --variable "%CORTEX_TOKEN" --expand-header "Authorization: Bearer {{CORTEX_TOKEN}}" \
+      -H "Content-Type: application/json" --data "$payload" \
+      "http://127.0.0.1:18080/api/realizer/lease/release" 9>&- 2>&1)"; then
+      log "BOARD_RELEASED holder=$lholder lane_job=$ljob pid=$lpid ts=$lts out=$out"
+    else
+      log "BOARD_RELEASE_ERR holder=$lholder pid=$lpid out=$out"
+    fi
+  fi
+}
+
+sess_alive() {
+  name="$1"
+  tmux has-session -t "$name" 9>&- 2>/dev/null || return 1
+  dead="$(tmux list-panes -t "$name" -F "#{pane_dead}" 9>&- 2>/dev/null | head -n 1 || echo 1)"
+  [ "$dead" = "0" ]
+}
+
+ensure_tmux() {
+  name="$1"
+  stop_file="$2"
+  cwd="$3"
+  cmd="$4"
+  shift 4
+
+  if [ -n "$stop_file" ] && [ -f "$stop_file" ]; then
+    return 0
+  fi
+  if sess_alive "$name"; then
+    return 0
+  fi
+  for req in "$@"; do
+    if [ ! -e "$req" ]; then
+      log "MISSING_DEP session=$name missing=$req"
+      return 0
+    fi
+  done
+  if [ "$DRY_RUN" = "1" ]; then
+    log "WOULD_START session=$name cwd=$cwd"
+    return 0
+  fi
+  if tmux has-session -t "$name" 9>&- 2>/dev/null; then
+    tmux kill-session -t "$name" 9>&- 2>/dev/null || true
+  fi
+  # Always close flock fd 9 so spawned tmux server/children never inherit the lock.
+  tmux new-session -d -s "$name" -c "$cwd" "$cmd" 9>&-
+  log "STARTED session=$name cwd=$cwd"
+}
+
+reconcile_once() {
+  rotate_log
+  if [ -f "$HOME_DIR/work/fleet-dash-live/STOP_FLEET" ]; then
+    [ "$DRY_RUN" = "1" ] && log "SKIP master_stop=STOP_FLEET"
+    return 0
+  fi
+
+  check_stale_gpu_claim
+  if [ "${OMEGA_FLEET_ONLY_BOARD:-0}" = "1" ]; then
+    return 0
+  fi
+
+  if ! curl -sf --max-time 2 http://127.0.0.1:18090/health >/dev/null 2>&1; then
+    log "ROUTER_DOWN triggering aien-supervise start omega-router"
+    [ "$DRY_RUN" = "1" ] || "$HOME_DIR/.local/bin/aien-supervise" start omega-router 9>&- >/dev/null 2>&1 || true
+  fi
+
+  ensure_tmux "omega-mp3-rsi" \
+    "$HOME_DIR/work/mp3-wga4f2/live/STOP" \
+    "$HOME_DIR/work/mp3-wga4f2/live" \
+    "exec ./owner R" \
+    "$HOME_DIR/work/mp3-wga4f2/live/owner"
+
+  ensure_tmux "omega-mp3-files" \
+    "$HOME_DIR/work/mp3-wga4f2/witness/STOP" \
+    "$HOME_DIR/work/mp3-wga4f2/witness" \
+    "exec ./audit route" \
+    "$HOME_DIR/work/mp3-wga4f2/witness/audit"
+
+  ensure_tmux "omega-rsi-view" \
+    "$HOME_DIR/work/mp3-wga4f2/live/STOP_VIEW" \
+    "$HOME_DIR/work/mp3-wga4f2/live" \
+    "exec ../run/view5" \
+    "$HOME_DIR/work/mp3-wga4f2/run/view5"
+
+  ensure_tmux "omega-hutter-rsi" \
+    "$HOME_DIR/work/hutter-rsi-live/STOP" \
+    "$HOME_DIR/work/hutter-rsi-live" \
+    "HUTTER_RSI_WORK=$HOME_DIR/work/hutter-rsi-live HUTTER_RSI_BIN=$HOME_DIR/work/hutter-rsi-live/bin ENWIK9_PATH=$HOME_DIR/datasets/hutter/enwik9 M10_PATH=$HOME_DIR/datasets/hutter/m10 PAR_WORKERS=6 CPU_SET=0-5 exec sh $HOME_DIR/work/hutter-rsi-live/rsi/hutter_rsi_run.sh >> $HOME_DIR/work/hutter-rsi-live/stdout.log 2>&1" \
+    "$HOME_DIR/work/hutter-rsi-live/bin/m2_v5" \
+    "$HOME_DIR/work/hutter-rsi-live/bin/hutter_rsi_eval" \
+    "$HOME_DIR/work/hutter-rsi-live/bin/hutter_rsi_gpu" \
+    "$HOME_DIR/work/hutter-rsi-live/rsi/hutter_rsi_run.sh" \
+    "$HOME_DIR/datasets/hutter/enwik9" \
+    "$HOME_DIR/datasets/hutter/m10"
+
+  ensure_tmux "omega-hutter-m3-lm" \
+    "$HOME_DIR/work/hutter-m3-lm-live/STOP" \
+    "$HOME_DIR/work/hutter-m3-lm-live" \
+    "M3_LM_WORK=$HOME_DIR/work/hutter-m3-lm-live M3_LM_BIN=$HOME_DIR/work/hutter-m3-lm-live/bin ENWIK9_PATH=$HOME_DIR/datasets/hutter/enwik9 CPU_SET=6-7 exec sh $HOME_DIR/work/hutter-m3-lm-live/m3/m3_lm_run.sh >> $HOME_DIR/work/hutter-m3-lm-live/stdout.log 2>&1" \
+    "$HOME_DIR/work/hutter-m3-lm-live/bin/m3_lm_eval" \
+    "$HOME_DIR/work/hutter-m3-lm-live/m3/m3_lm_run.sh" \
+    "$HOME_DIR/datasets/hutter/enwik9"
+
+  ensure_tmux "omega-forge-rlvr" \
+    "$HOME_DIR/work/forge-rlvr-live/STOP" \
+    "$HOME_DIR/work/forge-rlvr-live" \
+    "exec sh $HOME_DIR/work/forge-rlvr-live/rlvr_loop_run.sh >> $HOME_DIR/work/forge-rlvr-live/tmux.log 2>&1" \
+    "$HOME_DIR/work/forge-rlvr-live/rlvr_loop_run.sh" \
+    "$HOME_DIR/work/forge-rlvr-live/bin/rlvr_gate"
+
+  ensure_tmux "omega-tile-rsi" \
+    "$HOME_DIR/work/tile-rsi-live/STOP" \
+    "$HOME_DIR/work/tile-rsi-live" \
+    "exec sh $HOME_DIR/work/tile-rsi-live/tile_rsi_run.sh >> $HOME_DIR/work/tile-rsi-live/tmux.log 2>&1" \
+    "$HOME_DIR/work/tile-rsi-live/tile_rsi_run.sh" \
+    "$HOME_DIR/work/tile-rsi-live/bin/tile_rsi_search"
+
+  ensure_tmux "omega-crucible-rsi" \
+    "$HOME_DIR/work/crucible-rsi-live/STOP" \
+    "$HOME_DIR/work/crucible-rsi-live" \
+    "exec sh $HOME_DIR/work/crucible-rsi-live/crucible_rsi_run.sh >> $HOME_DIR/work/crucible-rsi-live/tmux.log 2>&1" \
+    "$HOME_DIR/work/crucible-rsi-live/crucible_rsi_run.sh" \
+    "$HOME_DIR/work/crucible-rsi-live/bin/crucible_rsi_eval" \
+    "$HOME_DIR/work/crucible-rsi-live/bin/crucible_262144"
+
+  DASH_DIR="$HOME_DIR/work/fleet-dash-live"
+  if [ ! -f "$DASH_DIR/STOP" ]; then
+    COLL_CMD="nice -n 15 sh $DASH_DIR/fleet_dash_collect.sh >> $DASH_DIR/collect.log 2>&1"
+    HTTP_CMD="exec $DASH_DIR/fleet_dash_httpd 18779 $DASH_DIR/index.html $DASH_DIR/state.json $DASH_DIR/aienos-mark.svg $DASH_DIR/tokens.css >> $DASH_DIR/httpd.log 2>&1"
+    if [ ! -x "$DASH_DIR/fleet_dash_httpd" ] || [ ! -f "$DASH_DIR/fleet_dash_collect.sh" ]; then
+      log "MISSING_DEP session=omega-fleet-dash"
+    elif ! tmux has-session -t omega-fleet-dash 9>&- 2>/dev/null; then
+      if [ "$DRY_RUN" = "1" ]; then
+        log "WOULD_START session=omega-fleet-dash"
+      else
+        tmux new-session -d -s omega-fleet-dash -c "$DASH_DIR" "$COLL_CMD" 9>&-
+        tmux split-window -d -t omega-fleet-dash:0 -c "$DASH_DIR" "$HTTP_CMD" 9>&-
+        log "STARTED session=omega-fleet-dash"
+      fi
+    else
+      p0_dead="$(tmux list-panes -t omega-fleet-dash -F "#{pane_index} #{pane_dead}" 9>&- 2>/dev/null | awk "\$1==0{print \$2}")"
+      p1_dead="$(tmux list-panes -t omega-fleet-dash -F "#{pane_index} #{pane_dead}" 9>&- 2>/dev/null | awk "\$1==1{print \$2}")"
+      if [ "$p0_dead" != "0" ]; then
+        if [ "$DRY_RUN" = "1" ]; then
+          log "WOULD_RESTART pane=omega-fleet-dash:0.0"
+        else
+          if [ -n "$p0_dead" ]; then
+            tmux respawn-pane -k -t omega-fleet-dash:0.0 -c "$DASH_DIR" "$COLL_CMD" 9>&-
+          else
+            tmux split-window -d -b -t omega-fleet-dash:0.0 -c "$DASH_DIR" "$COLL_CMD" 9>&-
+          fi
+          log "RESTARTED pane=omega-fleet-dash:0.0"
+        fi
+      fi
+      if [ "$p1_dead" != "0" ] || ! curl -sf --max-time 2 http://127.0.0.1:18779/ >/dev/null 2>&1; then
+        if [ "$DRY_RUN" = "1" ]; then
+          log "WOULD_RESTART pane=omega-fleet-dash:0.1"
+        else
+          if [ -n "$p1_dead" ]; then
+            tmux respawn-pane -k -t omega-fleet-dash:0.1 -c "$DASH_DIR" "$HTTP_CMD" 9>&-
+          else
+            tmux split-window -d -t omega-fleet-dash:0 -c "$DASH_DIR" "$HTTP_CMD" 9>&-
+          fi
+          log "RESTARTED pane=omega-fleet-dash:0.1"
+        fi
+      fi
+    fi
+  fi
+}
+
+if [ "${1:-}" = "--daemon" ]; then
+  if [ "$DRY_RUN" != "1" ]; then
+    exec 9>"$LOCK_FILE"
+    flock -n 9 || { log "DAEMON_LOCK_BUSY"; exit 0; }
+  fi
+  stop_now=0
+  trap "stop_now=1" TERM INT
+  log "DAEMON_START interval=${INTERVAL}s"
+  while [ "$stop_now" -eq 0 ]; do
+    reconcile_once || log "RECONCILE_ERR rc=$?"
+    i=0
+    while [ "$stop_now" -eq 0 ] && [ "$i" -lt "$INTERVAL" ]; do
+      sleep 1
+      i=$((i + 1))
+    done
+  done
+  log "DAEMON_STOP"
+  exit 0
+fi
+
+if [ "$DRY_RUN" != "1" ]; then
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || exit 0
+fi
+reconcile_once
