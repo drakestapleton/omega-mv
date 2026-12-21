@@ -61,7 +61,10 @@ intelligence-check: $(SM_OUT)/catalog
 $(SM_OUT)/vault.om: $(SM_OUT)/codec.om om/tls/sha2.om $(SM_DIR)/vault.om | $(SM_OUT)
 	@{ sed '/^fn main to int/,$$d' $<; cat om/tls/sha2.om $(SM_DIR)/vault.om; } >$@.parts
 	@$(sm_assemble)
-semantic-memory-tools: $(SM_OUT)/vault
+$(SM_OUT)/collect.om: $(SM_OUT)/vault.om $(SM_DIR)/collect.om | $(SM_OUT)
+	@{ sed '/^fn main to int/,$$d' $<; cat $(SM_DIR)/collect.om; } >$@.parts
+	@$(sm_assemble)
+semantic-memory-tools: $(SM_OUT)/vault $(SM_OUT)/collect
 
 # Native Omega LLM on the host, with the upstream GPU and server stubs.
 SM_LLM := $(addprefix train/omega-llm/native/,$(addsuffix .om,math data lpool model adam ckpt bpe spec cli noserve nogpu lio))

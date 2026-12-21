@@ -1,4 +1,39 @@
-# Verifying a local OMK01 vault
+# Building and verifying a local OMK01 vault
+
+## Create a new snapshot
+
+Run `make semantic-memory-tools` in the repository on Linux AArch64. [The collector](collect.om) takes an explicit list on standard input. It never enumerates the home directory or interprets file contents. Choose stable, ordinary files and a trusted private parent directory outside Git.
+
+The example below archives only the two synthetic fixtures. It creates a fresh destination, reopens the catalog, audits all groups and checks the first record against its source.
+
+```sh
+(
+  set -eu
+  umask 077
+  tools=$PWD/build/semantic-memory
+  fixtures=$PWD/intelligence/semantic-memory/test
+  work=$(mktemp -d "${TMPDIR:-/tmp}/omega-records.XXXXXXXX")
+  printf 'example\t%s\n' "$fixtures/fit.tsv" "$fixtures/held.tsv" >"$work/sources.tsv"
+  "$tools/collect" "$work/vault" <"$work/sources.tsv" >"$work/expected"
+  cd "$work/vault"
+  "$tools/vault" inventory >../actual
+  cmp ../expected ../actual
+  "$tools/vault" audit 1 1
+  "$tools/codec" trace 1 >../first
+  cmp "$fixtures/fit.tsv" ../first
+  pwd
+)
+```
+
+For each source, supply a group, a tab, an absolute path and LF. Group names use 1 to 24 lowercase ASCII letters, digits or hyphens. Paths may contain spaces. Each is limited to 4,095 bytes and cannot contain ASCII control characters. Use trusted parent paths. Final symlinks, directories and pipes are refused. The destination must be an absolute path that does not exist. Directories use mode 0700 and files use 0600, subject to the caller's umask.
+
+Keep each group's files together. The first occurrence of a payload owns the bytes. Later copies retain their source paths and reuse that first location, even if the requested group is different. Only a new payload opens a group. A new payload cannot reopen a closed group. Each group starts with a fresh dictionary mined from its first 786,432 bytes or fewer. Subsequent pages use that same dictionary. A file may span multiple pages and an empty file needs no payload. The reader's limits below apply, including ten decimal digits each for the starting offset and record length. Split larger collections into more groups or independent snapshots.
+
+The writer hashes each input, reads unique data again from the same descriptor, and compares its identity, size and modification metadata. It then reopens both indices, decodes the shards and checks the payload hashes before renaming `catalog.pending` to `catalog.tsv` without replacement. Exit 2 indicates usage, 61 indicates rejected input, layout or replay, and 70 indicates a filesystem or input stability problem. Treat **any** nonzero exit as a failed capture. A failure may leave private partial files. Keep the originals and retry in a new directory. This is a file-by-file capture without a system-wide freeze or a guarantee against power loss.
+
+Both hashes are equal for new records because the collector preserves input bytes exactly, including any preexisting compression. It creates the three native inputs below. External database exports, optional SQLite indexes and checksums for the original snapshot remain separate. Paths, IDs, tables, shards and decoded data are sensitive. Compression provides no confidentiality. A successful replay gives no permission to train on private data.
+
+## Read the format
 
 `make semantic-memory-tools` builds `build/semantic-memory/vault` on Linux AArch64. The [semantic memory test](test/vault.sh) uses a synthetic three-group fixture. No private data or database engine is required to build or test this tool.
 

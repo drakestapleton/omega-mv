@@ -1,0 +1,426 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Linux AArch64. Read a trusted list of group TAB absolute path LF.
+note Write only inside a newly created directory. Publish the catalog last.
+text coRoot "omk"
+text coPending "catalog.pending"
+text coHex "0123456789abcdef"
+global coData uchar 65536
+global coPage ulong 4
+global coStat uchar 128
+
+note Compare device, inode, mode, size, mtime and ctime across the read.
+note The access time can change when we read a file.
+fn coStable fd int to bool
+  b = new uchar 128 0
+  if ne fstat fd b 0 128 0
+    ret false
+  end
+  for i ulong 120
+    if or lt i 20 or and ge i 48 lt i 56 ge i 88
+      if ne get coStat i get b i
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn coHash fd int row ulong size ulong to bool
+  ctx = new ulong 40 0
+  digest = new uchar 32 0
+  sha256_init ctx
+  pos = ulong 0
+  while lt pos size bound 262144
+    want = sub size pos
+    if gt want len coData
+      want = len coData
+    end
+    n = pread fd coData 0 want long pos
+    if le n 0
+      ret false
+    end
+    sha256_update ctx part coData 0 ulong n
+    pos = add pos ulong n
+  end
+  if ne pread fd coData 0 1 long size 0
+    ret false
+  end
+  sha256_final ctx digest
+  for i ulong 32
+    put vaDigest add mul row 32 i get digest i
+  end
+  ret true
+end
+
+fn coName g ulong to ulong
+  n = ulong 0
+  for i ulong 24
+    ch = get vaNames add mul g 24 i
+    put argb i ch
+    if ne ch 32
+      n = add n 1
+    end
+  end
+  ret n
+end
+
+note First page learns a table. OMKC uses pcnt as mining scratch.
+note Clear those counts before indexing exactly this group's pairs for reuse.
+fn coEncode size ulong to ulong
+  if eq get coPage 1 0
+    total = omk_pack_mem size
+    if eq size SHARD
+      nm = dec_le outbuf 8 4
+      put coPage 3 add 16 mul 4 nm
+      put gstate 0 nm
+      for i ulong 1048576
+        put pcnt i 0
+      end
+      smIndexPairs
+    end
+    ret total
+  end
+  nt = foldSymbols size
+  ob_w32 12 nt
+  ret omk_emit_stream get coPage 3 nt
+end
+
+note coPage holds group, page index, uncompressed fill and header length.
+fn coFlush to bool
+  size = get coPage 2
+  if eq size 0
+    ret true
+  end
+  name = coName get coPage 0
+  number = get coPage 1
+  if or eq name 0 ge number 100000
+    ret false
+  end
+  path = shardName number
+  if eq path 0
+    ret false
+  end
+  fd = int fopen obuf 0 path 193 384
+  if lt fd 0
+    ret false
+  end
+  total = coEncode size
+  send_all fd outbuf total
+  put coPage 1 add number 1
+  put coPage 2 0
+  ret eq fclose fd 0
+end
+
+fn coGroup g ulong to bool
+  if not coFlush
+    ret false
+  end
+  n = coName g
+  if or eq n 0 eq shardName 0 0
+    ret false
+  end
+  put coPage 0 g
+  put coPage 1 0
+  ret eq makedir obuf 0 add n 4 448 0
+end
+
+fn coAppend fd int size ulong to bool
+  pos = ulong 0
+  while lt pos size bound 262144
+    used = get coPage 2
+    want = sub SHARD used
+    if gt want sub size pos
+      want = sub size pos
+    end
+    n = pread fd inbuf used want long pos
+    if le n 0
+      ret false
+    end
+    pos = add pos ulong n
+    put coPage 2 add used ulong n
+    if eq get coPage 2 SHARD
+      if not coFlush
+        ret false
+      end
+    end
+  end
+  ret eq pread fd coData 0 1 long size 0
+end
+
+fn coPlace fd int row ulong owner ulong size ulong to bool
+  if ne owner row
+    ret eq size get vaLength owner
+  end
+  groups = get vaCount 0
+  g = vaBucket
+  if ge g VA_BUCKETS
+    ret false
+  end
+  if eq g groups
+    if not coGroup g
+      ret false
+    end
+  else
+    if ne g get coPage 0
+      ret false
+    end
+  end
+  pos = get vaSize g
+  if or gt pos 9999999999 gt add pos size 78643200000
+    ret false
+  end
+  put vaSize g add pos size
+  put vaStart row pos
+  put vaLength row size
+  put vaGroup row uint g
+  ret coAppend fd size
+end
+
+fn coDecimal slot ulong v ulong to void
+  for j ulong 10
+    put argb sub add slot 9 j uchar add 48 rem v 10
+    v = div v 10
+  end
+end
+
+fn coWrite catfd int locfd int owner ulong n ulong to void
+  width = coName ulong get vaGroup owner
+  pos = get vaStart owner
+  size = get vaLength owner
+  coDecimal 24 pos
+  coDecimal 34 size
+  put argb 44 10
+  send_all locfd argb 45
+  tab_s part argb 0 width
+  tab_u pos
+  tab_u size
+  digest = new uchar 64 0
+  for j ulong 32
+    ch = ulong get vaDigest add mul owner 32 j
+    put digest mul j 2 get coHex shr ch 4
+    put digest add mul j 2 1 get coHex and ch 15
+  end
+  note Input bytes are archived verbatim. Source and payload hashes coincide.
+  tab_s digest
+  tab_s digest
+  start = get vaField 1
+  tab_s part vaLine start sub n start
+  finish_line catfd
+end
+
+fn coRow catfd int locfd int n ulong to int
+  row = get vaCount 1
+  if or ge row VA_LIMIT lt n 4
+    ret 61
+  end
+  start = ulong 0
+  for i ulong n bound 4120
+    c = get vaLine i
+    if eq c 9
+      if or ne start 0 or eq i 0 gt i 24
+        ret 61
+      end
+      start = add i 1
+    else
+      if or lt c 32 eq c 127
+        ret 61
+      end
+    end
+  end
+  if or eq start 0 ge start n
+    ret 61
+  end
+  width = sub n start
+  if or ne get vaLine start 47 gt width 4095
+    ret 61
+  end
+  put vaField 0 0
+  put vaField 1 start
+  for j ulong 24
+    put argb j 32
+    if lt j sub start 1
+      if eq get vaLine j 32
+        ret 61
+      end
+      put argb j get vaLine j
+    end
+  end
+  if eq shardName 0 0
+    ret 61
+  end
+  if ne lstat vaLine start width coStat 0 128 0
+    ret 70
+  end
+  if ne and dec_le coStat 16 4 61440 32768
+    ret 61
+  end
+  size = dec_le coStat 48 8
+  if gt size 9999999999
+    ret 61
+  end
+  note AArch64 Linux O_CLOEXEC, O_NOFOLLOW and O_NONBLOCK, read only.
+  fd = int fopen vaLine start width 559104 0
+  if lt fd 0
+    ret 70
+  end
+  ok = coStable fd
+  if ok
+    ok = coHash fd row size
+  end
+  if ok
+    owner = vaOwner row
+    ok = lt owner VA_LIMIT
+    if ok
+      ok = coPlace fd row owner size
+      if ok
+        coWrite catfd locfd owner n
+      end
+    end
+  end
+  stable = coStable fd
+  closed = fclose fd
+  if or ne closed 0 not stable
+    ret 70
+  end
+  if not ok
+    ret 61
+  end
+  put vaCount 1 add row 1
+  ret 0
+end
+
+fn coRead catfd int locfd int to int
+  used = ulong 0
+  for block ulong 1048576
+    n = read 0 vaBlock 0 65536
+    if lt n 0
+      ret 70
+    end
+    if eq n 0
+      if or ne used 0 eq get vaCount 1 0
+        ret 61
+      end
+      if not coFlush
+        ret 70
+      end
+      ret 0
+    end
+    for j ulong ulong n bound 65536
+      c = get vaBlock j
+      if eq c 10
+        rc = coRow catfd locfd used
+        if ne rc 0
+          ret rc
+        end
+        used = 0
+      else
+        if ge used 4120
+          ret 61
+        end
+        put vaLine used c
+        used = add used 1
+      end
+    end
+  end
+  ret 61
+end
+
+note Reopen the new indices and check every decoded payload with the reader.
+fn coReplay to bool
+  rows = get vaCount 1
+  groups = get vaCount 0
+  for i ulong 5
+    put vaCount i 0
+  end
+  for i ulong 1024
+    put vaSize i 0
+  end
+  for i ulong 262144
+    put vaTable i 0
+  end
+  catfd = int fopen coPending 0 len coPending 0 0
+  locfd = int fopen locFile 0 len locFile 0 0
+  if or lt catfd 0 lt locfd 0
+    ret false
+  end
+  ok = vaParse catfd locfd
+  a = fclose catfd
+  b = fclose locfd
+  if or not ok or ne a 0 ne b 0
+    ret false
+  end
+  if or ne rows get vaCount 1 ne groups get vaCount 0
+    ret false
+  end
+  for g ulong groups bound 1024
+    if not vaVerify g
+      ret false
+    end
+  end
+  ret true
+end
+
+fn coPublish to bool
+  paths = new uchar 64 0
+  enc_le paths 0 2 2
+  enc_le paths 2 2 len coPending
+  for i ulong len coPending bound 32
+    put paths add 4 i get coPending i
+  end
+  pos = add 4 len coPending
+  enc_le paths pos 2 len vaCatalog
+  pos = add pos 2
+  for i ulong len vaCatalog bound 24
+    put paths add pos i get vaCatalog i
+  end
+  ret eq renames paths 0 add pos len vaCatalog 1 0
+end
+
+fn main to int
+  if ne argcnt 2
+    ret 2
+  end
+  n = argread 1 vaLine 0 4096
+  if or le n 0 ge n 4096
+    ret 2
+  end
+  if ne get vaLine 0 47
+    ret 2
+  end
+  if ne makedir vaLine 0 ulong n 448 0
+    ret 70
+  end
+  if ne chdir vaLine 0 ulong n 0
+    ret 70
+  end
+  if ne makedir coRoot 0 len coRoot 448 0
+    ret 70
+  end
+  catfd = int fopen coPending 0 len coPending 193 384
+  locfd = int fopen locFile 0 len locFile 193 384
+  if or lt catfd 0 lt locfd 0
+    ret 70
+  end
+  rc = coRead catfd locfd
+  a = fclose catfd
+  b = fclose locfd
+  if ne rc 0
+    ret rc
+  end
+  if or ne a 0 ne b 0
+    ret 70
+  end
+  if not coReplay
+    ret 61
+  end
+  if not coPublish
+    ret 70
+  end
+  tab_s vaColumns
+  finish_line 1
+  for i ulong 5
+    tab_u get vaCount i
+  end
+  finish_line 1
+  ret 0
+end

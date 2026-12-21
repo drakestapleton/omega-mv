@@ -46,7 +46,7 @@ The [expected report](test/expected.tsv) uses integer microbits. Net gain is 34.
 This is conditional ideal codelength on a small development fixture. It cannot establish realized bitstream gain, energy savings, generalization or better reasoning. The [four-arm Forge run](../../docs/evidence/forge-omg-compare/RECEIPT.md) measured a different representation, learned over canonical program structure. It recorded 5.60x density and 39/40 compilations with zero exact arithmetic witnesses. Its [.omk-1024 grammar](../../docs/evidence/forge-omk-mask-rlvr/RECEIPT.md) does not apply to arbitrary transcript bytes.
 
 ## Private archive interface
-Use the [vault verifier](VAULT.md) for complete catalog checks, per-record SHA-256 replay and export with a selected dictionary. The single-shard commands below handle trusted raw files.
+Use the [vault tools](VAULT.md) to build a new snapshot from an explicit file list, verify the catalog, replay each payload by SHA-256 and export with a selected dictionary. The single-shard commands below handle trusted raw files.
 
 
 `make semantic-memory-tools` builds `build/semantic-memory/codec`. The commands below write binary output to stdout. Use a trusted local directory and private, fresh output names. Discard partial output on any failure. Verify restored payloads against the original SHA-256 catalog before use. Neither compression nor a digest provides confidentiality.

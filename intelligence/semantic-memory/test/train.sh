@@ -3,12 +3,11 @@
 (
   vault=$build/vault
   ollm=$build/ollm
-  mkdir -p sessions/omk/mixed
+  printf 'mixed\t%s\n' "$out/fit.tsv" "$out/held.tsv" | "$build/collect" "$out/sessions" >sessions.tsv
   cd sessions
-  add_fixture 1 mixed 0 ../fit.tsv
-  add_fixture 2 mixed 128 ../held.tsv
+  "$vault" inventory | cmp - ../sessions.tsv
   cat ../fit.tsv ../held.tsv >both
-  "$codec" pack both >omk/mixed/00000.omk
+  "$codec" pack both | cmp - omk/mixed/00000.omk
   "$vault" audit 1 1 | tail -1 | cut -f1-7 | grep -Fxq $'1\t1\t2\t2\t192\t192\t1'
   # Do not learn from the mixed archive. The verified basis contains A only.
   basis=../fit.checked

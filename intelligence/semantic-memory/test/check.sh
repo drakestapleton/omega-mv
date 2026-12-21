@@ -19,7 +19,7 @@ printf "f82d0e926b79bbbd3637d01c61d7e3464dbdd94f1900b74b78cfc57448889049  %s\n" 
 printf "a660e71cdff2f96a90afdcac826ab643e9eb45d270e970b9facb5808020f60dc  %s\n" "$kernel" | sha256sum --quiet -c -
 echo "Synthetic results in $out"
 test "$omgc" -ef seed/out/omc
-for unit in codec measure vault; do
+for unit in codec measure vault collect; do
   timeout 10 "$OMEGA_INSPECTOR" scan "$testdir/../$unit.om" --strict --json >"$out/$unit.unit.scan"
   grep -Fq '"verdict":"CLEAN"' "$out/$unit.unit.scan"
   timeout 10 "$OMEGA_INSPECTOR" scan "$build/$unit.om" --strict --json >"$out/$unit.scan"
@@ -101,6 +101,7 @@ add_fixture() {
   printf '%-24s%010d%010d\n' "$2" "$3" "$n" >>locations
 }
 . "$testdir/vault.sh"
+. "$testdir/collect.sh"
 . "$testdir/train.sh"
 . "$testdir/proof.sh"
 
