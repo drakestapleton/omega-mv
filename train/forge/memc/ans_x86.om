@@ -1,23 +1,33 @@
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 note Linux x86-64 ELF64 and SysV AMD64 leaf emitter for the causal-anchored
-note telescoping + 12-bit rANS backend. Baseline x86-64 instructions only.
+note telescoping + 4-way interleaved 11-bit packed-LUT rANS v2 backend.
+note Supports K=1..4 column contexts, per-context anchor mode, zero-idiv
+note 36-bit reciprocal averaging, branchless 1st-byte renorm, single-block
+note K=1 specialization, and multi-block linked executables.
 note Leaf ABI: rdi=row, rsi=dst, rdx=byte_capacity -> rax=0, 2, or 61.
-note Every coefficient participates in every query; only the sign mask in
-note r13d depends on the requested row ID after the domain guard.
-const OMEMC_X86_CAP ulong 8192
+const OMEMC_X86_CAP ulong 16384
 const OMEMC_X86_OFF_LUT ulong 0
-const OMEMC_X86_OFF_FREQ ulong 8192
-const OMEMC_X86_OFF_CUM ulong 10240
-const OMEMC_X86_OFF_ACC ulong 12288
-const OMEMC_X86_OFF_S ulong 13344
-const OMEMC_X86_OFF_SUMS ulong 14400
-const OMEMC_X86_OFF_MAXS ulong 15456
-const OMEMC_X86_OFF_DST ulong 16512
-const OMEMC_X86_OFF_X ulong 16520
-const OMEMC_X86_OFF_END ulong 16528
-const OMEMC_X86_FRAME ulong 16568
-global omemcX86 uchar 8192
+const OMEMC_X86_OFF_FREQ ulong 32768
+const OMEMC_X86_OFF_ACC ulong 34816
+const OMEMC_X86_OFF_S ulong 35872
+const OMEMC_X86_OFF_SUMS ulong 36928
+const OMEMC_X86_OFF_MAXS ulong 37984
+const OMEMC_X86_OFF_CTX ulong 39040
+const OMEMC_X86_OFF_AM ulong 39312
+const OMEMC_X86_OFF_TX ulong 39328
+const OMEMC_X86_OFF_K ulong 39336
+const OMEMC_X86_OFF_N ulong 39344
+const OMEMC_X86_OFF_DST ulong 39352
+const OMEMC_X86_OFF_X ulong 39360
+const OMEMC_X86_OFF_END ulong 39368
+const OMEMC_X86_OFF_ROW ulong 39384
+const OMEMC_X86_OFF_MASK ulong 39392
+const OMEMC_X86_OFF_R4 ulong 39400
+const OMEMC_X86_FRAME ulong 39448
+global omemcX86 uchar 16384
 global omemcX86PC ulong 1
+global omemcX86Bad ulong 64
+global omemcX86BadN ulong 1
 
 fn omemcX86B b ulong to void
   p = get omemcX86PC 0
@@ -60,7 +70,6 @@ fn omemcX86Rel32 pos ulong target ulong to void
   omemcX86PatchD pos rel
 end
 
-note Emit Jcc rel32 (0x0f 0x80+cc disp32), return displacement offset.
 fn omemcX86Jcc cc ulong to ulong
   omemcX86B 0x0f
   omemcX86B add 0x80 cc
@@ -69,7 +78,6 @@ fn omemcX86Jcc cc ulong to ulong
   ret p
 end
 
-note Emit JMP rel32 (0xe9 disp32), return displacement offset.
 fn omemcX86Jmp to ulong
   omemcX86B 0xe9
   p = omemcX86Here
@@ -77,7 +85,6 @@ fn omemcX86Jmp to ulong
   ret p
 end
 
-note Emit CALL rel32 (0xe8 disp32), return displacement offset.
 fn omemcX86Call to ulong
   omemcX86B 0xe8
   p = omemcX86Here
@@ -85,9 +92,27 @@ fn omemcX86Call to ulong
   ret p
 end
 
+fn omemcX86AddBad slot ulong to void
+  n = get omemcX86BadN 0
+  omemcRequire lt n 64
+  put omemcX86Bad n slot
+  put omemcX86BadN 0 add n 1
+end
+
+fn omemcX86JccBad cc ulong to void
+  omemcX86AddBad omemcX86Jcc cc
+end
+
+fn omemcX86PatchBad target ulong to void
+  n = get omemcX86BadN 0
+  for i ulong n bound 64
+    omemcX86Rel32 get omemcX86Bad i target
+  end
+  put omemcX86BadN 0 0
+end
+
 fn omemcX86MovR64I reg ulong val ulong to void
   if eq val 0
-    note xor r32, r32 (clears full 64-bit register)
     if ge reg 8
       omemcX86B 0x45
     end
@@ -97,7 +122,6 @@ fn omemcX86MovR64I reg ulong val ulong to void
     ret
   end
   if le val 0xffffffff
-    note mov r32, imm32 (zero-extends to 64-bit)
     if ge reg 8
       omemcX86B 0x41
     end
@@ -105,7 +129,6 @@ fn omemcX86MovR64I reg ulong val ulong to void
     omemcX86D val
     ret
   end
-  note mov r64, imm64
   if ge reg 8
     omemcX86B 0x49
   else
@@ -115,9 +138,39 @@ fn omemcX86MovR64I reg ulong val ulong to void
   omemcX86Q val
 end
 
+note Always emit 10-byte movabs r64, imm64 for fixed-size linked backpatching.
+fn omemcX86MovR64IFixed reg ulong val ulong to void
+  if ge reg 8
+    omemcX86B 0x49
+  else
+    omemcX86B 0x48
+  end
+  omemcX86B add 0xb8 and reg 7
+  omemcX86Q val
+end
+
+fn omemcX86RspDisp op1 ulong op2 ulong modrm ulong disp ulong to void
+  omemcX86B op1
+  if ne op2 0x100
+    omemcX86B op2
+  end
+  omemcX86B modrm
+  omemcX86B 0x24
+  omemcX86D disp
+end
+
+fn omemcX86RspRdiS4 op1 ulong op2 ulong modrm ulong disp ulong to void
+  omemcX86B op1
+  if ne op2 0x100
+    omemcX86B op2
+  end
+  omemcX86B modrm
+  omemcX86B 0xbc
+  omemcX86D disp
+end
+
 fn omemcX86ELFHeader totalBytes ulong to void
   put omemcX86PC 0 0
-  note ELF64 header (64 bytes), EM_X86_64 = 0x3e, entry = 0x4000b0
   omemcX86D 0x464c457f
   omemcX86D 0x00010102
   omemcX86Q 0
@@ -134,7 +187,6 @@ fn omemcX86ELFHeader totalBytes ulong to void
   omemcX86W 0
   omemcX86W 0
   omemcX86W 0
-  note PT_LOAD (56 bytes): PF_R|PF_X = 5, vaddr=paddr=0x400000, align=4096
   omemcX86D 1
   omemcX86D 5
   omemcX86Q 0
@@ -143,7 +195,6 @@ fn omemcX86ELFHeader totalBytes ulong to void
   omemcX86Q totalBytes
   omemcX86Q totalBytes
   omemcX86Q 4096
-  note PT_GNU_STACK (56 bytes): PF_R|PF_W = 6, align=16
   omemcX86D 0x6474e551
   omemcX86D 6
   omemcX86Q 0
@@ -157,24 +208,19 @@ end
 fn omemcX86ExitImm code ulong to void
   omemcX86MovR64I 7 code
   omemcX86MovR64I 0 60
-  note syscall
   omemcX86B 0x0f
   omemcX86B 0x05
 end
 
 fn omemcX86Entry width ulong to void
-  note sub rsp, 288
   omemcX86B 0x48
   omemcX86B 0x81
   omemcX86B 0xec
   omemcX86D 288
 
   reqLoop = omemcX86Here
-  note xor r12d, r12d
   omemcX86MovR64I 12 0
-
   readLoop = omemcX86Here
-  note mov edi, 0; lea rsi, [rsp + r12]; mov edx, 8; sub rdx, r12; xor eax, eax; syscall
   omemcX86MovR64I 7 0
   omemcX86B 0x4a
   omemcX86B 0x8d
@@ -187,20 +233,17 @@ fn omemcX86Entry width ulong to void
   omemcX86MovR64I 0 0
   omemcX86B 0x0f
   omemcX86B 0x05
-  note cmp rax, -4; je readLoop
   omemcX86B 0x48
   omemcX86B 0x83
   omemcX86B 0xf8
   omemcX86B 0xfc
   jRetryR = omemcX86Jcc 4
   omemcX86Rel32 jRetryR readLoop
-  note test rax, rax; je eof; js badIO
   omemcX86B 0x48
   omemcX86B 0x85
   omemcX86B 0xc0
   jEof = omemcX86Jcc 4
   jBadR = omemcX86Jcc 8
-  note add r12, rax; cmp r12, 8; jb readLoop
   omemcX86B 0x49
   omemcX86B 0x01
   omemcX86B 0xc4
@@ -211,7 +254,6 @@ fn omemcX86Entry width ulong to void
   jMoreR = omemcX86Jcc 2
   omemcX86Rel32 jMoreR readLoop
 
-  note mov rdi, [rsp]; lea rsi, [rsp + 16]; mov edx, width; call leaf
   omemcX86B 0x48
   omemcX86B 0x8b
   omemcX86B 0x3c
@@ -223,16 +265,13 @@ fn omemcX86Entry width ulong to void
   omemcX86B 16
   omemcX86MovR64I 2 width
   callLeaf = omemcX86Call
-  note test rax, rax; jnz leafErr
   omemcX86B 0x48
   omemcX86B 0x85
   omemcX86B 0xc0
   jLeafErr = omemcX86Jcc 5
 
-  note xor r13d, r13d
   omemcX86MovR64I 13 0
   writeLoop = omemcX86Here
-  note mov edi, 1; lea rsi, [rsp + 16 + r13]; mov edx, width; sub rdx, r13; mov eax, 1; syscall
   omemcX86MovR64I 7 1
   omemcX86B 0x4a
   omemcX86B 0x8d
@@ -246,19 +285,16 @@ fn omemcX86Entry width ulong to void
   omemcX86MovR64I 0 1
   omemcX86B 0x0f
   omemcX86B 0x05
-  note cmp rax, -4; je writeLoop
   omemcX86B 0x48
   omemcX86B 0x83
   omemcX86B 0xf8
   omemcX86B 0xfc
   jRetryW = omemcX86Jcc 4
   omemcX86Rel32 jRetryW writeLoop
-  note test rax, rax; jle badIO
   omemcX86B 0x48
   omemcX86B 0x85
   omemcX86B 0xc0
   jBadW = omemcX86Jcc 14
-  note add r13, rax; cmp r13, width; jb writeLoop; jmp reqLoop
   omemcX86B 0x49
   omemcX86B 0x01
   omemcX86B 0xc5
@@ -271,60 +307,29 @@ fn omemcX86Entry width ulong to void
   jNext = omemcX86Jmp
   omemcX86Rel32 jNext reqLoop
 
-  note eof: if r12 != 0 exit(2) else exit(0)
   omemcX86Rel32 jEof omemcX86Here
   omemcX86B 0x4d
   omemcX86B 0x85
   omemcX86B 0xe4
   jPartial = omemcX86Jcc 5
   omemcX86ExitImm 0
-
-  note partial: exit(2)
   omemcX86Rel32 jPartial omemcX86Here
   omemcX86ExitImm 2
-
-  note leafErr: exit(rax)
   omemcX86Rel32 jLeafErr omemcX86Here
-  note mov rdi, rax; mov eax, 60; syscall
   omemcX86B 0x48
   omemcX86B 0x89
   omemcX86B 0xc7
   omemcX86MovR64I 0 60
   omemcX86B 0x0f
   omemcX86B 0x05
-
-  note badIO: exit(70)
   badIO = omemcX86Here
   omemcX86Rel32 jBadR badIO
   omemcX86Rel32 jBadW badIO
   omemcX86ExitImm 70
-
   omemcX86Rel32 callLeaf omemcX86Here
 end
 
-note Emit: mov rdx, [rsp+disp32] or helper for [rsp+r12*4+disp32]
-fn omemcX86RspDisp op1 ulong op2 ulong modrm ulong disp ulong to void
-  omemcX86B op1
-  if ne op2 0x100
-    omemcX86B op2
-  end
-  omemcX86B modrm
-  omemcX86B 0x24
-  omemcX86D disp
-end
-
-fn omemcX86RspR12S4 op1 ulong op2 ulong modrm ulong disp ulong to void
-  omemcX86B op1
-  if ne op2 0x100
-    omemcX86B op2
-  end
-  omemcX86B modrm
-  omemcX86B 0xa4
-  omemcX86D disp
-end
-
-fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ulong to ulong
-  note Save callee-saved regs (6 pushes = 48B). Aligns stack with FRAME=16568.
+fn omemcX86PrologueGuard origin ulong limit ulong width ulong to void
   omemcX86B 0x53
   omemcX86B 0x55
   omemcX86B 0x41
@@ -335,14 +340,10 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x56
   omemcX86B 0x41
   omemcX86B 0x57
-
-  note Domain guards BEFORE touching stack frame.
-  note test rsi, rsi; jz bad2
   omemcX86B 0x48
   omemcX86B 0x85
   omemcX86B 0xf6
   jNil = omemcX86Jcc 4
-  note cmp rdx, width; jb bad2
   omemcX86B 0x48
   omemcX86B 0x81
   omemcX86B 0xfa
@@ -350,65 +351,172 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   jCap = omemcX86Jcc 2
   if ne origin 0
     omemcX86MovR64I 0 origin
-    note sub rdi, rax
     omemcX86B 0x48
     omemcX86B 0x29
     omemcX86B 0xc7
   end
-  note cmp rdi, n; jae bad2
   omemcX86B 0x48
   omemcX86B 0x81
   omemcX86B 0xff
-  omemcX86D n
+  omemcX86D limit
   jRng = omemcX86Jcc 3
-
-  note Allocate frame: sub rsp, OMEMC_X86_FRAME
   omemcX86B 0x48
   omemcX86B 0x81
   omemcX86B 0xec
   omemcX86D OMEMC_X86_FRAME
-
-  note Save dst=rsi and x=rdi
-  note mov [rsp+OFF_DST], rsi; mov [rsp+OFF_X], rdi
   omemcX86RspDisp 0x48 0x89 0xb4 OMEMC_X86_OFF_DST
   omemcX86RspDisp 0x48 0x89 0xbc OMEMC_X86_OFF_X
+  jSkipBad2 = omemcX86Jmp
+  bad2 = omemcX86Here
+  omemcX86Rel32 jNil bad2
+  omemcX86Rel32 jCap bad2
+  omemcX86Rel32 jRng bad2
+  omemcX86MovR64I 0 2
+  omemcX86B 0x41
+  omemcX86B 0x5f
+  omemcX86B 0x41
+  omemcX86B 0x5e
+  omemcX86B 0x41
+  omemcX86B 0x5d
+  omemcX86B 0x41
+  omemcX86B 0x5c
+  omemcX86B 0x5d
+  omemcX86B 0x5b
+  omemcX86B 0xc3
+  omemcX86Rel32 jSkipBad2 omemcX86Here
+end
 
-  note Locate embedded payload: lea r8, [rip + disp32]
-  omemcX86B 0x4c
-  omemcX86B 0x8d
-  omemcX86B 0x05
-  leaPayload = omemcX86Here
-  omemcX86D 0
+note Emit 1-lane packed-LUT decode. stReg in {10, 11, 13, 14}. Clobbers rax, rcx, rsi.
+fn omemcX86DecodeLane lane ulong stReg ulong singleK1 bool to void
+  rLow = and stReg 7
+  if singleK1
+    note mov esi, stReg; and esi, 2047
+    omemcX86B 0x44
+    omemcX86B 0x89
+    omemcX86B or 0xc6 shl rLow 3
+    omemcX86B 0x81
+    omemcX86B 0xe6
+    omemcX86D 2047
+    note mov eax, [rsp + rsi*4 + OFF_LUT]
+    omemcX86B 0x8b
+    omemcX86B 0x84
+    omemcX86B 0xb4
+    omemcX86D OMEMC_X86_OFF_LUT
+  else
+    note movzx ecx, byte [rsp + r12 + OFF_CTX + lane]
+    omemcX86B 0x42
+    omemcX86B 0x0f
+    omemcX86B 0xb6
+    omemcX86B 0x8c
+    omemcX86B 0x24
+    omemcX86D add OMEMC_X86_OFF_CTX lane
+    note mov esi, stReg; and esi, 2047
+    omemcX86B 0x44
+    omemcX86B 0x89
+    omemcX86B or 0xc6 shl rLow 3
+    omemcX86B 0x81
+    omemcX86B 0xe6
+    omemcX86D 2047
+    note shl ecx, 11; add ecx, esi
+    omemcX86B 0xc1
+    omemcX86B 0xe1
+    omemcX86B 11
+    omemcX86B 0x01
+    omemcX86B 0xf1
+    note mov eax, [rsp + rcx*4 + OFF_LUT]
+    omemcX86B 0x8b
+    omemcX86B 0x84
+    omemcX86B 0x8c
+    omemcX86D OMEMC_X86_OFF_LUT
+  end
+  note mov esi, eax; shr esi, 11; and esi, 4095
+  omemcX86B 0x89
+  omemcX86B 0xc6
+  omemcX86B 0xc1
+  omemcX86B 0xee
+  omemcX86B 11
+  omemcX86B 0x81
+  omemcX86B 0xe6
+  omemcX86D 4095
+  note shr stReg, 11; imul stReg, esi
+  omemcX86B 0x41
+  omemcX86B 0xc1
+  omemcX86B add 0xe8 rLow
+  omemcX86B 11
+  omemcX86B 0x44
+  omemcX86B 0x0f
+  omemcX86B 0xaf
+  omemcX86B or 0xc6 shl rLow 3
+  note mov esi, eax; and esi, 2047; add stReg, esi
+  omemcX86B 0x89
+  omemcX86B 0xc6
+  omemcX86B 0x81
+  omemcX86B 0xe6
+  omemcX86D 2047
+  omemcX86B 0x41
+  omemcX86B 0x01
+  omemcX86B add 0xf0 rLow
+  note shr eax, 23; sub eax, 256; mov [rsp + OFF_R4 + lane*4], eax
+  omemcX86B 0xc1
+  omemcX86B 0xe8
+  omemcX86B 23
+  omemcX86B 0x2d
+  omemcX86D 256
+  omemcX86RspDisp 0x89 0x100 0x84 add OMEMC_X86_OFF_R4 mul lane 4
+end
 
-  note lea r9, [r8 + payloadLen]; mov [rsp+OFF_END], r9
-  omemcX86B 0x4d
-  omemcX86B 0x8d
-  omemcX86B 0x88
-  omemcX86D payloadLen
-  omemcX86RspDisp 0x4c 0x89 0x8c OMEMC_X86_OFF_END
-
-  note Zero freq[512] (256 qwords) and acc..maxS (528 qwords)
-  omemcX86B 0xfc
-  omemcX86MovR64I 0 0
-  note lea rdi, [rsp+OFF_FREQ]; mov ecx, 256; rep stosq
-  omemcX86RspDisp 0x48 0x8d 0xbc OMEMC_X86_OFF_FREQ
-  omemcX86MovR64I 1 256
-  omemcX86B 0xf3
-  omemcX86B 0x48
-  omemcX86B 0xab
-  note lea rdi, [rsp+OFF_ACC]; mov ecx, 528; rep stosq
-  omemcX86RspDisp 0x48 0x8d 0xbc OMEMC_X86_OFF_ACC
-  omemcX86MovR64I 1 528
-  omemcX86B 0xf3
-  omemcX86B 0x48
-  omemcX86B 0xab
-
-  note Check payloadLen >= 8 via cmp r8, r9; jae bad61 (actually check r8 >= r9 per read)
+note Branchless 1st-byte rANS renorm + rare 2nd-byte bounds-checked fallback.
+fn omemcX86RenormLane stReg ulong to void
+  rLow = and stReg 7
+  note cmp r8, r9; jae slowLoop
   omemcX86B 0x4d
   omemcX86B 0x39
   omemcX86B 0xc8
-  jF0 = omemcX86Jcc 3
-  note movzx eax, byte [r8]; inc r8
+  jSlow = omemcX86Jcc 3
+  note movzx eax, byte [r8]
+  omemcX86B 0x41
+  omemcX86B 0x0f
+  omemcX86B 0xb6
+  omemcX86B 0x00
+  note mov ecx, stReg; shl ecx, 8; or ecx, eax
+  omemcX86B 0x44
+  omemcX86B 0x89
+  omemcX86B or 0xc1 shl rLow 3
+  omemcX86B 0xc1
+  omemcX86B 0xe1
+  omemcX86B 8
+  omemcX86B 0x09
+  omemcX86B 0xc1
+  note cmp stReg, 65536; cmovb stReg, ecx; adc r8, 0
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B add 0xf8 rLow
+  omemcX86D 65536
+  omemcX86B 0x44
+  omemcX86B 0x0f
+  omemcX86B 0x42
+  omemcX86B or 0xc1 shl rLow 3
+  omemcX86B 0x49
+  omemcX86B 0x83
+  omemcX86B 0xd0
+  omemcX86B 0
+  note cmp stReg, 65536; jae done
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B add 0xf8 rLow
+  omemcX86D 65536
+  jFastDone = omemcX86Jcc 3
+  slowLoop = omemcX86Here
+  omemcX86Rel32 jSlow slowLoop
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B add 0xf8 rLow
+  omemcX86D 65536
+  jDone = omemcX86Jcc 3
+  omemcX86B 0x4d
+  omemcX86B 0x39
+  omemcX86B 0xc8
+  omemcX86JccBad 3
   omemcX86B 0x41
   omemcX86B 0x0f
   omemcX86B 0xb6
@@ -416,24 +524,238 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x49
   omemcX86B 0xff
   omemcX86B 0xc0
-  note Check (eax & 127) == (tx << 2) | am
-  note mov ecx, eax; and ecx, 127; cmp ecx, wantMode; jne bad61
+  omemcX86B 0x41
+  omemcX86B 0xc1
+  omemcX86B add 0xe0 rLow
+  omemcX86B 8
+  omemcX86B 0x41
+  omemcX86B 0x09
+  omemcX86B add 0xc0 rLow
+  jBack = omemcX86Jmp
+  omemcX86Rel32 jBack slowLoop
+  done = omemcX86Here
+  omemcX86Rel32 jFastDone done
+  omemcX86Rel32 jDone done
+end
+
+note Emit exact signed truncating avg(eax, inv=r15) -> eax (clobbers rax, rcx).
+fn omemcX86RecipAvg to void
   omemcX86B 0x89
   omemcX86B 0xc1
+  omemcX86B 0xc1
+  omemcX86B 0xf9
+  omemcX86B 31
+  omemcX86B 0x31
+  omemcX86B 0xc8
+  omemcX86B 0x29
+  omemcX86B 0xc8
+  omemcX86B 0x49
+  omemcX86B 0x0f
+  omemcX86B 0xaf
+  omemcX86B 0xc7
+  omemcX86B 0x48
+  omemcX86B 0xc1
+  omemcX86B 0xe8
+  omemcX86B 36
+  omemcX86B 0x31
+  omemcX86B 0xc8
+  omemcX86B 0x29
+  omemcX86B 0xc8
+end
+
+fn omemcX86EmitHeaderParse width ulong singleK1 bool sTx ulong sAm ulong to void
+  note Need >= 20 bytes total payload.
+  omemcX86B 0x49
+  omemcX86B 0x8d
+  omemcX86B 0x40
+  omemcX86B 20
+  omemcX86B 0x4c
+  omemcX86B 0x39
+  omemcX86B 0xc8
+  omemcX86JccBad 7
+  if singleK1
+    note cmp byte [r8], (2<<4)|sTx; jne bad61; cmp byte [r8+1], sAm; jne bad61; add r8, 2
+    omemcX86B 0x41
+    omemcX86B 0x80
+    omemcX86B 0x38
+    omemcX86B or 32 sTx
+    omemcX86JccBad 5
+    omemcX86B 0x41
+    omemcX86B 0x80
+    omemcX86B 0x78
+    omemcX86B 1
+    omemcX86B sAm
+    omemcX86JccBad 5
+    omemcX86B 0x49
+    omemcX86B 0x83
+    omemcX86B 0xc0
+    omemcX86B 2
+    ret
+  end
+  omemcX86B 0x41
+  omemcX86B 0x0f
+  omemcX86B 0xb6
+  omemcX86B 0x00
+  omemcX86B 0x41
+  omemcX86B 0x0f
+  omemcX86B 0xb6
+  omemcX86B 0x58
+  omemcX86B 1
+  omemcX86B 0x49
   omemcX86B 0x83
-  omemcX86B 0xe1
-  omemcX86B 0x7f
+  omemcX86B 0xc0
+  omemcX86B 2
+  omemcX86B 0x89
+  omemcX86B 0xc1
+  omemcX86B 0xc1
+  omemcX86B 0xe9
+  omemcX86B 4
   omemcX86B 0x83
   omemcX86B 0xf9
-  omemcX86B or shl tx 2 am
-  jBadMode = omemcX86Jcc 5
-  note test eax, 128; jnz sparseTbl
-  omemcX86B 0xa9
-  omemcX86D 128
-  jSparse = omemcX86Jcc 5
+  omemcX86B 2
+  omemcX86JccBad 5
+  omemcX86B 0x89
+  omemcX86B 0xc2
+  omemcX86B 0xc1
+  omemcX86B 0xea
+  omemcX86B 2
+  omemcX86B 0x83
+  omemcX86B 0xe2
+  omemcX86B 3
+  omemcX86B 0xff
+  omemcX86B 0xc2
+  omemcX86RspDisp 0x48 0x89 0x94 OMEMC_X86_OFF_K
+  omemcX86B 0x83
+  omemcX86B 0xe0
+  omemcX86B 3
+  omemcX86B 0x83
+  omemcX86B 0xf8
+  omemcX86B 2
+  omemcX86JccBad 7
+  omemcX86RspDisp 0x48 0x89 0x84 OMEMC_X86_OFF_TX
+  omemcX86MovR64I 1 0
+  amLoop = omemcX86Here
+  omemcX86B 0x89
+  omemcX86B 0xd8
+  omemcX86B 0x83
+  omemcX86B 0xe3
+  omemcX86B 3
+  omemcX86B 0x39
+  omemcX86B 0xd1
+  jAmUnused = omemcX86Jcc 3
+  omemcX86B 0x83
+  omemcX86B 0xfb
+  omemcX86B 2
+  omemcX86JccBad 7
+  omemcX86B 0x89
+  omemcX86B 0x9c
+  omemcX86B 0x8c
+  omemcX86D OMEMC_X86_OFF_AM
+  jAmNext = omemcX86Jmp
+  omemcX86Rel32 jAmUnused omemcX86Here
+  omemcX86B 0x85
+  omemcX86B 0xdb
+  omemcX86JccBad 5
+  omemcX86Rel32 jAmNext omemcX86Here
+  omemcX86B 0x89
+  omemcX86B 0xc3
+  omemcX86B 0xc1
+  omemcX86B 0xeb
+  omemcX86B 2
+  omemcX86B 0xff
+  omemcX86B 0xc1
+  omemcX86B 0x83
+  omemcX86B 0xf9
+  omemcX86B 4
+  jAmLoop = omemcX86Jcc 2
+  omemcX86Rel32 jAmLoop amLoop
+  omemcX86B 0x83
+  omemcX86B 0xfa
+  omemcX86B 1
+  jNoMap = omemcX86Jcc 6
+  mapBytes = div width 4
+  omemcX86B 0x49
+  omemcX86B 0x8d
+  omemcX86B 0x80
+  omemcX86D mapBytes
+  omemcX86B 0x4c
+  omemcX86B 0x39
+  omemcX86B 0xc8
+  omemcX86JccBad 7
+  omemcX86MovR64I 12 0
+  mapLoop = omemcX86Here
+  omemcX86B 0x41
+  omemcX86B 0x0f
+  omemcX86B 0xb6
+  omemcX86B 0x00
+  omemcX86B 0x49
+  omemcX86B 0xff
+  omemcX86B 0xc0
+  omemcX86MovR64I 1 0
+  mapInner = omemcX86Here
+  omemcX86B 0x89
+  omemcX86B 0xc3
+  omemcX86B 0x83
+  omemcX86B 0xe3
+  omemcX86B 3
+  omemcX86B 0x39
+  omemcX86B 0xd3
+  omemcX86JccBad 3
+  omemcX86B 0x42
+  omemcX86B 0x88
+  omemcX86B 0x9c
+  omemcX86B 0x24
+  omemcX86D OMEMC_X86_OFF_CTX
+  omemcX86B 0x49
+  omemcX86B 0xff
+  omemcX86B 0xc4
+  omemcX86B 0xc1
+  omemcX86B 0xe8
+  omemcX86B 2
+  omemcX86B 0xff
+  omemcX86B 0xc1
+  omemcX86B 0x83
+  omemcX86B 0xf9
+  omemcX86B 4
+  jMapIn = omemcX86Jcc 2
+  omemcX86Rel32 jMapIn mapInner
+  omemcX86B 0x49
+  omemcX86B 0x81
+  omemcX86B 0xfc
+  omemcX86D width
+  jMapBack = omemcX86Jcc 2
+  omemcX86Rel32 jMapBack mapLoop
+  omemcX86Rel32 jNoMap omemcX86Here
+end
 
-  note ---- Dense table: u16 lo, u16 span-1, span varint freqs ----
-  note lea rax, [r8+4]; cmp rax, r9; ja bad61
+fn omemcX86EmitTables singleK1 bool to void
+  omemcX86MovR64I 12 0
+  tblLoop = omemcX86Here
+  omemcX86B 0xfc
+  omemcX86MovR64I 0 0
+  omemcX86RspDisp 0x48 0x8d 0xbc OMEMC_X86_OFF_FREQ
+  omemcX86MovR64I 1 256
+  omemcX86B 0xf3
+  omemcX86B 0x48
+  omemcX86B 0xab
+  omemcX86B 0x4d
+  omemcX86B 0x39
+  omemcX86B 0xc8
+  omemcX86JccBad 3
+  omemcX86B 0x41
+  omemcX86B 0x0f
+  omemcX86B 0xb6
+  omemcX86B 0x00
+  omemcX86B 0x49
+  omemcX86B 0xff
+  omemcX86B 0xc0
+  omemcX86B 0x83
+  omemcX86B 0xf8
+  omemcX86B 1
+  omemcX86JccBad 7
+  omemcX86B 0x85
+  omemcX86B 0xc0
+  jSparse = omemcX86Jcc 5
   omemcX86B 0x49
   omemcX86B 0x8d
   omemcX86B 0x40
@@ -441,8 +763,7 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x4c
   omemcX86B 0x39
   omemcX86B 0xc8
-  jD0 = omemcX86Jcc 7
-  note movzx ecx, word [r8]; movzx edx, word [r8+2]; inc edx; add r8, 4
+  omemcX86JccBad 7
   omemcX86B 0x41
   omemcX86B 0x0f
   omemcX86B 0xb7
@@ -458,25 +779,22 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x83
   omemcX86B 0xc0
   omemcX86B 4
-  note Check lo + span <= 512: lea eax, [rcx+rdx]; cmp eax, 512; ja bad61
   omemcX86B 0x8d
   omemcX86B 0x04
   omemcX86B 0x11
   omemcX86B 0x3d
   omemcX86D 512
-  jD1 = omemcX86Jcc 7
-  note add edx, ecx (edx = lo + span)
+  omemcX86JccBad 7
   omemcX86B 0x01
   omemcX86B 0xca
   dLoop = omemcX86Here
   omemcX86B 0x39
   omemcX86B 0xd1
   jDDone = omemcX86Jcc 3
-  note cmp r8, r9; jae bad61; movzx eax, byte [r8]; inc r8
   omemcX86B 0x4d
   omemcX86B 0x39
   omemcX86B 0xc8
-  jD2 = omemcX86Jcc 3
+  omemcX86JccBad 3
   omemcX86B 0x41
   omemcX86B 0x0f
   omemcX86B 0xb6
@@ -484,15 +802,13 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x49
   omemcX86B 0xff
   omemcX86B 0xc0
-  note test eax, 128; jz dStore
   omemcX86B 0xa9
   omemcX86D 128
   jD1B = omemcX86Jcc 4
   omemcX86B 0x4d
   omemcX86B 0x39
   omemcX86B 0xc8
-  jD3 = omemcX86Jcc 3
-  note and eax, 127; shl eax, 8; movzx ebx, byte [r8]; inc r8; or eax, ebx
+  omemcX86JccBad 3
   omemcX86B 0x83
   omemcX86B 0xe0
   omemcX86B 0x7f
@@ -509,7 +825,9 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x09
   omemcX86B 0xd8
   omemcX86Rel32 jD1B omemcX86Here
-  note mov [rsp+rcx*4+OFF_FREQ], eax; inc ecx; jmp dLoop
+  omemcX86B 0x3d
+  omemcX86D 2048
+  omemcX86JccBad 7
   omemcX86B 0x89
   omemcX86B 0x84
   omemcX86B 0x8c
@@ -520,9 +838,7 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86Rel32 jDNext dLoop
   jAfterDense = omemcX86Jmp
 
-  note ---- Sparse table: u16 active-1, pairs (u16 sym, varint freq) ----
   omemcX86Rel32 jSparse omemcX86Here
-  note lea rax, [r8+2]; cmp rax, r9; ja bad61
   omemcX86B 0x49
   omemcX86B 0x8d
   omemcX86B 0x40
@@ -530,8 +846,7 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x4c
   omemcX86B 0x39
   omemcX86B 0xc8
-  jS0 = omemcX86Jcc 7
-  note movzx edx, word [r8]; inc edx; add r8, 2; cmp edx, 512; ja bad61
+  omemcX86JccBad 7
   omemcX86B 0x41
   omemcX86B 0x0f
   omemcX86B 0xb7
@@ -545,9 +860,8 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x81
   omemcX86B 0xfa
   omemcX86D 512
-  jS1 = omemcX86Jcc 7
+  omemcX86JccBad 7
   sLoop = omemcX86Here
-  note lea rax, [r8+3]; cmp rax, r9; ja bad61
   omemcX86B 0x49
   omemcX86B 0x8d
   omemcX86B 0x40
@@ -555,8 +869,7 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x4c
   omemcX86B 0x39
   omemcX86B 0xc8
-  jS2 = omemcX86Jcc 7
-  note movzx ecx, word [r8]; movzx eax, byte [r8+2]; add r8, 3; cmp ecx, 512; jae bad61
+  omemcX86JccBad 7
   omemcX86B 0x41
   omemcX86B 0x0f
   omemcX86B 0xb7
@@ -573,14 +886,20 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x81
   omemcX86B 0xf9
   omemcX86D 512
-  jS3 = omemcX86Jcc 3
+  omemcX86JccBad 3
+  omemcX86B 0x83
+  omemcX86B 0xbc
+  omemcX86B 0x8c
+  omemcX86D OMEMC_X86_OFF_FREQ
+  omemcX86B 0
+  omemcX86JccBad 5
   omemcX86B 0xa9
   omemcX86D 128
   jS1B = omemcX86Jcc 4
   omemcX86B 0x4d
   omemcX86B 0x39
   omemcX86B 0xc8
-  jS4 = omemcX86Jcc 3
+  omemcX86JccBad 3
   omemcX86B 0x83
   omemcX86B 0xe0
   omemcX86B 0x7f
@@ -597,11 +916,12 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x09
   omemcX86B 0xd8
   omemcX86Rel32 jS1B omemcX86Here
-  note test eax, eax; jz bad61
   omemcX86B 0x85
   omemcX86B 0xc0
-  jS5 = omemcX86Jcc 4
-  note mov [rsp+rcx*4+OFF_FREQ], eax; dec edx; jnz sLoop
+  omemcX86JccBad 4
+  omemcX86B 0x3d
+  omemcX86D 2048
+  omemcX86JccBad 7
   omemcX86B 0x89
   omemcX86B 0x84
   omemcX86B 0x8c
@@ -611,49 +931,67 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   jSNext = omemcX86Jcc 5
   omemcX86Rel32 jSNext sLoop
 
-  note ---- Build cum[512] and lut[4096], verify sum == 4096 ----
   buildTbl = omemcX86Here
   omemcX86Rel32 jDDone buildTbl
   omemcX86Rel32 jAfterDense buildTbl
-  note ecx = cum = 0; esi = sym = 0
+  if singleK1
+    omemcX86B 0x48
+    omemcX86B 0x89
+    omemcX86B 0xe7
+  else
+    omemcX86B 0x4c
+    omemcX86B 0x89
+    omemcX86B 0xe7
+    omemcX86B 0xc1
+    omemcX86B 0xe7
+    omemcX86B 13
+    omemcX86B 0x48
+    omemcX86B 0x01
+    omemcX86B 0xe7
+  end
   omemcX86MovR64I 1 0
   omemcX86MovR64I 6 0
   bLoop = omemcX86Here
-  note mov [rsp+rsi*4+OFF_CUM], ecx
-  omemcX86B 0x89
-  omemcX86B 0x8c
-  omemcX86B 0xb4
-  omemcX86D OMEMC_X86_OFF_CUM
-  note mov eax, [rsp+rsi*4+OFF_FREQ]
   omemcX86B 0x8b
   omemcX86B 0x84
   omemcX86B 0xb4
   omemcX86D OMEMC_X86_OFF_FREQ
-  note lea edx, [rcx+rax]; cmp edx, 4096; ja bad61
   omemcX86B 0x8d
   omemcX86B 0x14
   omemcX86B 0x01
   omemcX86B 0x81
   omemcX86B 0xfa
-  omemcX86D 4096
-  jL0 = omemcX86Jcc 7
+  omemcX86D 2048
+  omemcX86JccBad 7
+  omemcX86B 0x89
+  omemcX86B 0xf3
+  omemcX86B 0xc1
+  omemcX86B 0xe3
+  omemcX86B 23
+  omemcX86B 0xc1
+  omemcX86B 0xe0
+  omemcX86B 11
+  omemcX86B 0x09
+  omemcX86B 0xc3
+  omemcX86MovR64I 5 0
   fillLoop = omemcX86Here
-  note cmp ecx, edx; jae fillDone
   omemcX86B 0x39
   omemcX86B 0xd1
   jFillDone = omemcX86Jcc 3
-  note mov word [rsp+rcx*2+OFF_LUT], si; inc ecx; jmp fillLoop
-  omemcX86B 0x66
   omemcX86B 0x89
-  omemcX86B 0xb4
-  omemcX86B 0x4c
-  omemcX86D OMEMC_X86_OFF_LUT
+  omemcX86B 0xd8
+  omemcX86B 0x09
+  omemcX86B 0xe8
+  omemcX86B 0x89
+  omemcX86B 0x04
+  omemcX86B 0x8f
+  omemcX86B 0xff
+  omemcX86B 0xc5
   omemcX86B 0xff
   omemcX86B 0xc1
   jFillNext = omemcX86Jmp
   omemcX86Rel32 jFillNext fillLoop
   omemcX86Rel32 jFillDone omemcX86Here
-  note inc esi; cmp esi, 512; jb bLoop
   omemcX86B 0xff
   omemcX86B 0xc6
   omemcX86B 0x81
@@ -661,237 +999,389 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86D 512
   jBLoop = omemcX86Jcc 2
   omemcX86Rel32 jBLoop bLoop
-  note cmp ecx, 4096; jne bad61
   omemcX86B 0x81
   omemcX86B 0xf9
-  omemcX86D 4096
-  jBadSum = omemcX86Jcc 5
+  omemcX86D 2048
+  omemcX86JccBad 5
+  if not singleK1
+    omemcX86B 0x49
+    omemcX86B 0xff
+    omemcX86B 0xc4
+    omemcX86RspDisp 0x4c 0x3b 0xa4 OMEMC_X86_OFF_K
+    jNextTbl = omemcX86Jcc 2
+    omemcX86Rel32 jNextTbl tblLoop
+  end
+end
 
-  note ---- Read 4-byte BE initial state into r10d ----
-  note lea rax, [r8+4]; cmp rax, r9; ja bad61
+fn omemcX86EmitCausalCol singleK1 bool sAm ulong to void
+  note edi = r12 + rbp (col), esi = [rsp + rbp*4 + OFF_R4] (r)
+  omemcX86B 0x4c
+  omemcX86B 0x89
+  omemcX86B 0xe7
+  omemcX86B 0x48
+  omemcX86B 0x01
+  omemcX86B 0xef
+  omemcX86B 0x8b
+  omemcX86B 0xb4
+  omemcX86B 0xac
+  omemcX86D OMEMC_X86_OFF_R4
+  if singleK1
+    omemcX86RspDisp 0x48 0x8b 0x84 OMEMC_X86_OFF_ROW
+    omemcX86B 0x48
+    omemcX86B 0xff
+    omemcX86B 0xc0
+    omemcX86RspDisp 0x48 0x3b 0x84 OMEMC_X86_OFF_N
+    jIsLast = omemcX86Jcc 4
+    if eq sAm 0
+      omemcX86B 0x89
+      omemcX86B 0xf0
+    end
+    if eq sAm 1
+      omemcX86RspRdiS4 0x8b 0x100 0x9c OMEMC_X86_OFF_S
+      omemcX86RspRdiS4 0x8b 0x100 0x84 OMEMC_X86_OFF_SUMS
+      omemcX86RecipAvg
+      omemcX86B 0x89
+      omemcX86B 0xd9
+      omemcX86B 0x29
+      omemcX86B 0xc1
+      omemcX86B 0x89
+      omemcX86B 0xf0
+      omemcX86B 0x29
+      omemcX86B 0xc8
+      omemcX86B 0x01
+      omemcX86B 0xc3
+      omemcX86RspRdiS4 0x89 0x100 0x9c OMEMC_X86_OFF_S
+      omemcX86RspRdiS4 0x01 0x100 0x9c OMEMC_X86_OFF_SUMS
+    end
+    if eq sAm 2
+      omemcX86RspRdiS4 0x8b 0x100 0x9c OMEMC_X86_OFF_S
+      omemcX86B 0x89
+      omemcX86B 0xd9
+      omemcX86RspRdiS4 0x2b 0x100 0x8c OMEMC_X86_OFF_MAXS
+      omemcX86B 0x89
+      omemcX86B 0xf0
+      omemcX86B 0x29
+      omemcX86B 0xc8
+      omemcX86B 0x01
+      omemcX86B 0xc3
+      omemcX86RspRdiS4 0x89 0x100 0x9c OMEMC_X86_OFF_S
+      omemcX86RspRdiS4 0x8b 0x100 0x8c OMEMC_X86_OFF_MAXS
+      omemcX86B 0x39
+      omemcX86B 0xcb
+      omemcX86B 0x0f
+      omemcX86B 0x4f
+      omemcX86B 0xcb
+      omemcX86RspRdiS4 0x89 0x100 0x8c OMEMC_X86_OFF_MAXS
+    end
+    jDoneNL = omemcX86Jmp
+    omemcX86Rel32 jIsLast omemcX86Here
+    if eq sAm 0
+      omemcX86B 0x8d
+      omemcX86B 0x86
+      omemcX86D 255
+    end
+    if eq sAm 1
+      omemcX86RspRdiS4 0x8b 0x100 0x84 OMEMC_X86_OFF_SUMS
+      omemcX86RecipAvg
+      omemcX86B 0x05
+      omemcX86D 128
+      omemcX86B 0xd1
+      omemcX86B 0xe0
+      omemcX86RspRdiS4 0x2b 0x100 0x84 OMEMC_X86_OFF_S
+      omemcX86B 0x01
+      omemcX86B 0xf0
+    end
+    if eq sAm 2
+      omemcX86RspRdiS4 0x8b 0x100 0x84 OMEMC_X86_OFF_MAXS
+      omemcX86B 0xd1
+      omemcX86B 0xe0
+      omemcX86RspRdiS4 0x2b 0x100 0x84 OMEMC_X86_OFF_S
+      omemcX86B 0x05
+      omemcX86D 256
+      omemcX86B 0x01
+      omemcX86B 0xf0
+    end
+    omemcX86Rel32 jDoneNL omemcX86Here
+    ret
+  end
+  omemcX86B 0x0f
+  omemcX86B 0xb6
+  omemcX86B 0x84
+  omemcX86B 0x3c
+  omemcX86D OMEMC_X86_OFF_CTX
+  omemcX86B 0x8b
+  omemcX86B 0x94
+  omemcX86B 0x84
+  omemcX86D OMEMC_X86_OFF_AM
+  omemcX86RspDisp 0x48 0x8b 0x84 OMEMC_X86_OFF_ROW
+  omemcX86B 0x48
+  omemcX86B 0xff
+  omemcX86B 0xc0
+  omemcX86RspDisp 0x48 0x3b 0x84 OMEMC_X86_OFF_N
+  jIsLast = omemcX86Jcc 4
+  omemcX86B 0x85
+  omemcX86B 0xd2
+  jNLAm0 = omemcX86Jcc 4
+  omemcX86B 0x83
+  omemcX86B 0xfa
+  omemcX86B 1
+  jNLAm1 = omemcX86Jcc 4
+  omemcX86RspRdiS4 0x8b 0x100 0x9c OMEMC_X86_OFF_S
+  omemcX86B 0x89
+  omemcX86B 0xd9
+  omemcX86RspRdiS4 0x2b 0x100 0x8c OMEMC_X86_OFF_MAXS
+  omemcX86B 0x89
+  omemcX86B 0xf0
+  omemcX86B 0x29
+  omemcX86B 0xc8
+  jNLUpd = omemcX86Jmp
+  omemcX86Rel32 jNLAm1 omemcX86Here
+  omemcX86RspRdiS4 0x8b 0x100 0x9c OMEMC_X86_OFF_S
+  omemcX86RspRdiS4 0x8b 0x100 0x84 OMEMC_X86_OFF_SUMS
+  omemcX86RecipAvg
+  omemcX86B 0x89
+  omemcX86B 0xd9
+  omemcX86B 0x29
+  omemcX86B 0xc1
+  omemcX86B 0x89
+  omemcX86B 0xf0
+  omemcX86B 0x29
+  omemcX86B 0xc8
+  omemcX86Rel32 jNLUpd omemcX86Here
+  omemcX86B 0x01
+  omemcX86B 0xc3
+  omemcX86RspRdiS4 0x89 0x100 0x9c OMEMC_X86_OFF_S
+  omemcX86RspRdiS4 0x01 0x100 0x9c OMEMC_X86_OFF_SUMS
+  omemcX86RspRdiS4 0x8b 0x100 0x8c OMEMC_X86_OFF_MAXS
+  omemcX86B 0x39
+  omemcX86B 0xcb
+  omemcX86B 0x0f
+  omemcX86B 0x4f
+  omemcX86B 0xcb
+  omemcX86RspRdiS4 0x89 0x100 0x8c OMEMC_X86_OFF_MAXS
+  jAccum1 = omemcX86Jmp
+  omemcX86Rel32 jNLAm0 omemcX86Here
+  omemcX86B 0x89
+  omemcX86B 0xf0
+  jAccum2 = omemcX86Jmp
+  omemcX86Rel32 jIsLast omemcX86Here
+  omemcX86B 0x85
+  omemcX86B 0xd2
+  jLAm0 = omemcX86Jcc 4
+  omemcX86B 0x83
+  omemcX86B 0xfa
+  omemcX86B 1
+  jLAm1 = omemcX86Jcc 4
+  omemcX86RspRdiS4 0x8b 0x100 0x84 OMEMC_X86_OFF_MAXS
+  omemcX86B 0xd1
+  omemcX86B 0xe0
+  omemcX86RspRdiS4 0x2b 0x100 0x84 OMEMC_X86_OFF_S
+  omemcX86B 0x05
+  omemcX86D 256
+  omemcX86B 0x01
+  omemcX86B 0xf0
+  jAccum3 = omemcX86Jmp
+  omemcX86Rel32 jLAm1 omemcX86Here
+  omemcX86RspRdiS4 0x8b 0x100 0x84 OMEMC_X86_OFF_SUMS
+  omemcX86RecipAvg
+  omemcX86B 0x05
+  omemcX86D 128
+  omemcX86B 0xd1
+  omemcX86B 0xe0
+  omemcX86RspRdiS4 0x2b 0x100 0x84 OMEMC_X86_OFF_S
+  omemcX86B 0x01
+  omemcX86B 0xf0
+  jAccum4 = omemcX86Jmp
+  omemcX86Rel32 jLAm0 omemcX86Here
+  omemcX86B 0x8d
+  omemcX86B 0x86
+  omemcX86D 255
+  accum = omemcX86Here
+  omemcX86Rel32 jAccum1 accum
+  omemcX86Rel32 jAccum2 accum
+  omemcX86Rel32 jAccum3 accum
+  omemcX86Rel32 jAccum4 accum
+end
+
+fn omemcX86DecodeBlock width ulong singleK1 bool sTx ulong sAm ulong jBadExt ulong hasExt bool to void
+  put omemcX86BadN 0 0
+  if hasExt
+    omemcX86AddBad jBadExt
+  end
+  omemcX86RspDisp 0x48 0x89 0x84 OMEMC_X86_OFF_N
+  omemcX86RspDisp 0x48 0x89 0xbc OMEMC_X86_OFF_X
+  omemcX86RspDisp 0x48 0x89 0xb4 OMEMC_X86_OFF_DST
+  omemcX86RspDisp 0x4c 0x89 0x8c OMEMC_X86_OFF_END
+
+  omemcX86B 0xfc
+  omemcX86MovR64I 0 0
+  omemcX86RspDisp 0x48 0x8d 0xbc OMEMC_X86_OFF_ACC
+  if and singleK1 eq sAm 0
+    omemcX86MovR64I 1 132
+    omemcX86B 0xf3
+    omemcX86B 0x48
+    omemcX86B 0xab
+  else
+    omemcX86MovR64I 1 528
+    omemcX86B 0xf3
+    omemcX86B 0x48
+    omemcX86B 0xab
+  end
+  if not singleK1
+    omemcX86RspDisp 0x48 0x8d 0xbc OMEMC_X86_OFF_CTX
+    omemcX86MovR64I 1 36
+    omemcX86B 0xf3
+    omemcX86B 0x48
+    omemcX86B 0xab
+  end
+
+  omemcX86EmitHeaderParse width singleK1 sTx sAm
+  omemcX86EmitTables singleK1
+
+  note Read 4 BE u32 initial states into r10d, r11d, r13d, r14d.
   omemcX86B 0x49
   omemcX86B 0x8d
   omemcX86B 0x40
-  omemcX86B 4
+  omemcX86B 16
   omemcX86B 0x4c
   omemcX86B 0x39
   omemcX86B 0xc8
-  jSt0 = omemcX86Jcc 7
-  note mov r10d, dword [r8]; bswap r10d; add r8, 4; cmp r10d, 65536; jb bad61
+  omemcX86JccBad 7
   omemcX86B 0x45
   omemcX86B 0x8b
   omemcX86B 0x10
   omemcX86B 0x41
   omemcX86B 0x0f
   omemcX86B 0xca
+  omemcX86B 0x45
+  omemcX86B 0x8b
+  omemcX86B 0x58
+  omemcX86B 4
+  omemcX86B 0x41
+  omemcX86B 0x0f
+  omemcX86B 0xcb
+  omemcX86B 0x45
+  omemcX86B 0x8b
+  omemcX86B 0x68
+  omemcX86B 8
+  omemcX86B 0x41
+  omemcX86B 0x0f
+  omemcX86B 0xcd
+  omemcX86B 0x45
+  omemcX86B 0x8b
+  omemcX86B 0x70
+  omemcX86B 12
+  omemcX86B 0x41
+  omemcX86B 0x0f
+  omemcX86B 0xce
   omemcX86B 0x49
   omemcX86B 0x83
   omemcX86B 0xc0
-  omemcX86B 4
+  omemcX86B 16
   omemcX86B 0x41
   omemcX86B 0x81
   omemcX86B 0xfa
   omemcX86D 65536
-  jSt1 = omemcX86Jcc 2
+  omemcX86JccBad 2
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfa
+  omemcX86D 16777216
+  omemcX86JccBad 3
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfb
+  omemcX86D 65536
+  omemcX86JccBad 2
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfb
+  omemcX86D 16777216
+  omemcX86JccBad 3
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfd
+  omemcX86D 65536
+  omemcX86JccBad 2
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfd
+  omemcX86D 16777216
+  omemcX86JccBad 3
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfe
+  omemcX86D 65536
+  omemcX86JccBad 2
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfe
+  omemcX86D 16777216
+  omemcX86JccBad 3
 
-  note ---- Fixed oblivious row-major decode + causal anchoring + accumulation ----
-  note r11 = i = 0, r14 = n - 1
-  omemcX86MovR64I 11 0
-  omemcX86MovR64I 14 sub n 1
+  omemcX86MovR64I 0 0
+  omemcX86RspDisp 0x48 0x89 0x84 OMEMC_X86_OFF_ROW
 
   rowLoop = omemcX86Here
-  note r13d = (i < x) ? -1 : 0  (branchless!)
-  note cmp r11, [rsp+OFF_X]; sbb r13d, r13d
-  omemcX86RspDisp 0x4c 0x3b 0x9c OMEMC_X86_OFF_X
-  omemcX86B 0x45
+  omemcX86RspDisp 0x48 0x8b 0x84 OMEMC_X86_OFF_ROW
+  omemcX86RspDisp 0x48 0x3b 0x84 OMEMC_X86_OFF_X
   omemcX86B 0x19
-  omemcX86B 0xed
-  note r15d = i + 1
-  omemcX86B 0x45
-  omemcX86B 0x8d
-  omemcX86B 0x7b
-  omemcX86B 1
-  note r12 = j = 0
-  omemcX86MovR64I 12 0
-
-  colLoop = omemcX86Here
-  note rANS decode one symbol:
-  note mov ecx, r10d; and ecx, 4095
-  omemcX86B 0x44
-  omemcX86B 0x89
-  omemcX86B 0xd1
-  omemcX86B 0x81
-  omemcX86B 0xe1
-  omemcX86D 4095
-  note movzx esi, word [rsp+rcx*2+OFF_LUT]
-  omemcX86B 0x0f
-  omemcX86B 0xb7
-  omemcX86B 0xb4
-  omemcX86B 0x4c
-  omemcX86D OMEMC_X86_OFF_LUT
-  note mov eax, [rsp+rsi*4+OFF_FREQ]
-  omemcX86B 0x8b
-  omemcX86B 0x84
-  omemcX86B 0xb4
-  omemcX86D OMEMC_X86_OFF_FREQ
-  note shr r10d, 12; imul r10d, eax; add r10d, ecx; sub r10d, [rsp+rsi*4+OFF_CUM]
-  omemcX86B 0x41
-  omemcX86B 0xc1
-  omemcX86B 0xea
-  omemcX86B 12
-  omemcX86B 0x44
-  omemcX86B 0x0f
-  omemcX86B 0xaf
-  omemcX86B 0xd0
-  omemcX86B 0x41
-  omemcX86B 0x01
-  omemcX86B 0xca
-  omemcX86B 0x44
-  omemcX86B 0x2b
-  omemcX86B 0x94
-  omemcX86B 0xb4
-  omemcX86D OMEMC_X86_OFF_CUM
-  renorm = omemcX86Here
-  note cmp r10d, 65536; jae renormDone
-  omemcX86B 0x41
-  omemcX86B 0x81
-  omemcX86B 0xfa
-  omemcX86D 65536
-  jRenDone = omemcX86Jcc 3
-  note cmp r8, r9; jae bad61; movzx eax, byte [r8]; inc r8; shl r10d, 8; or r10d, eax; jmp renorm
-  omemcX86B 0x4d
-  omemcX86B 0x39
-  omemcX86B 0xc8
-  jR0 = omemcX86Jcc 3
-  omemcX86B 0x41
-  omemcX86B 0x0f
-  omemcX86B 0xb6
-  omemcX86B 0x00
-  omemcX86B 0x49
-  omemcX86B 0xff
-  omemcX86B 0xc0
-  omemcX86B 0x41
-  omemcX86B 0xc1
-  omemcX86B 0xe2
-  omemcX86B 8
-  omemcX86B 0x41
-  omemcX86B 0x09
-  omemcX86B 0xc2
-  jRenBack = omemcX86Jmp
-  omemcX86Rel32 jRenBack renorm
-  omemcX86Rel32 jRenDone omemcX86Here
-
-  note sub esi, 256 (esi = r)
-  omemcX86B 0x81
-  omemcX86B 0xee
-  omemcX86D 256
-
-  note cmp r11, r14; je isLast
-  omemcX86B 0x4d
-  omemcX86B 0x39
-  omemcX86B 0xf3
-  jIsLast = omemcX86Jcc 4
-
-  note Non-last row: compute c into eax, update causal state if am != 0.
-  if eq am 0
-    note mov eax, esi
-    omemcX86B 0x89
-    omemcX86B 0xf0
-  end
-  if eq am 1
-    note ebx = S[j]; eax = sumS[j]; cdq; idiv r15d; ecx = ebx - eax; eax = esi - ecx
-    omemcX86RspR12S4 0x42 0x8b 0x9c OMEMC_X86_OFF_S
-    omemcX86RspR12S4 0x42 0x8b 0x84 OMEMC_X86_OFF_SUMS
-    omemcX86B 0x99
-    omemcX86B 0x41
-    omemcX86B 0xf7
+  omemcX86B 0xc9
+  omemcX86RspDisp 0x89 0x100 0x8c OMEMC_X86_OFF_MASK
+  if or not singleK1 eq sAm 1
+    omemcX86RspDisp 0x48 0x8b 0x8c OMEMC_X86_OFF_ROW
+    omemcX86B 0x48
     omemcX86B 0xff
-    omemcX86B 0x89
-    omemcX86B 0xd9
-    omemcX86B 0x29
     omemcX86B 0xc1
-    omemcX86B 0x89
-    omemcX86B 0xf0
-    omemcX86B 0x29
-    omemcX86B 0xc8
-  end
-  if eq am 2
-    note ebx = S[j]; ecx = ebx - maxS[j]; eax = esi - ecx
-    omemcX86RspR12S4 0x42 0x8b 0x9c OMEMC_X86_OFF_S
-    omemcX86B 0x89
-    omemcX86B 0xd9
-    omemcX86RspR12S4 0x42 0x2b 0x8c OMEMC_X86_OFF_MAXS
-    omemcX86B 0x89
-    omemcX86B 0xf0
-    omemcX86B 0x29
-    omemcX86B 0xc8
-  end
-  if ne am 0
-    note ebx += eax; S[j] = ebx; sumS[j] += ebx; maxS[j] = max(maxS[j], ebx)
-    omemcX86B 0x01
-    omemcX86B 0xc3
-    omemcX86RspR12S4 0x42 0x89 0x9c OMEMC_X86_OFF_S
-    omemcX86RspR12S4 0x42 0x01 0x9c OMEMC_X86_OFF_SUMS
-    omemcX86RspR12S4 0x42 0x8b 0x8c OMEMC_X86_OFF_MAXS
-    note cmp ebx, ecx; cmovg ecx, ebx
-    omemcX86B 0x39
-    omemcX86B 0xcb
-    omemcX86B 0x0f
-    omemcX86B 0x4f
-    omemcX86B 0xcb
-    omemcX86RspR12S4 0x42 0x89 0x8c OMEMC_X86_OFF_MAXS
-  end
-  jToAccum = omemcX86Jmp
-
-  note Last row (i == n - 1): compute c into eax.
-  omemcX86Rel32 jIsLast omemcX86Here
-  if eq am 0
-    note lea eax, [rsi + 255]
+    omemcX86MovR64I 0 68719476736
+    omemcX86B 0x48
     omemcX86B 0x8d
-    omemcX86B 0x86
-    omemcX86D 255
-  end
-  if eq am 1
-    note eax = sumS[j]; cdq; idiv r15d; eax = ((eax+128)<<1) - S[j] + esi
-    omemcX86RspR12S4 0x42 0x8b 0x84 OMEMC_X86_OFF_SUMS
-    omemcX86B 0x99
-    omemcX86B 0x41
-    omemcX86B 0xf7
+    omemcX86B 0x44
+    omemcX86B 0x08
     omemcX86B 0xff
-    omemcX86B 0x05
-    omemcX86D 128
-    omemcX86B 0xd1
-    omemcX86B 0xe0
-    omemcX86RspR12S4 0x42 0x2b 0x84 OMEMC_X86_OFF_S
-    omemcX86B 0x01
-    omemcX86B 0xf0
-  end
-  if eq am 2
-    note eax = (maxS[j]<<1) - S[j] + 256 + esi
-    omemcX86RspR12S4 0x42 0x8b 0x84 OMEMC_X86_OFF_MAXS
-    omemcX86B 0xd1
-    omemcX86B 0xe0
-    omemcX86RspR12S4 0x42 0x2b 0x84 OMEMC_X86_OFF_S
-    omemcX86B 0x05
-    omemcX86D 256
-    omemcX86B 0x01
-    omemcX86B 0xf0
+    omemcX86MovR64I 2 0
+    omemcX86B 0x48
+    omemcX86B 0xf7
+    omemcX86B 0xf1
+    omemcX86B 0x49
+    omemcX86B 0x89
+    omemcX86B 0xc7
   end
 
-  omemcX86Rel32 jToAccum omemcX86Here
-  note Branchless sign: xor eax, r13d; sub eax, r13d; add [rsp+r12*4+OFF_ACC], eax
-  omemcX86B 0x44
+  omemcX86MovR64I 12 0
+  colLoop = omemcX86Here
+  omemcX86DecodeLane 0 10 singleK1
+  omemcX86DecodeLane 1 11 singleK1
+  omemcX86DecodeLane 2 13 singleK1
+  omemcX86DecodeLane 3 14 singleK1
+  omemcX86RenormLane 10
+  omemcX86RenormLane 11
+  omemcX86RenormLane 13
+  omemcX86RenormLane 14
+
+  omemcX86MovR64I 5 0
+  kLoop = omemcX86Here
+  omemcX86EmitCausalCol singleK1 sAm
+  omemcX86RspDisp 0x8b 0x100 0x8c OMEMC_X86_OFF_MASK
   omemcX86B 0x31
-  omemcX86B 0xe8
-  omemcX86B 0x44
+  omemcX86B 0xc8
   omemcX86B 0x29
-  omemcX86B 0xe8
-  omemcX86RspR12S4 0x42 0x01 0x84 OMEMC_X86_OFF_ACC
-
-  note inc r12; cmp r12, width; jb colLoop
-  omemcX86B 0x49
+  omemcX86B 0xc8
+  omemcX86RspRdiS4 0x01 0x100 0x84 OMEMC_X86_OFF_ACC
+  omemcX86B 0x48
   omemcX86B 0xff
+  omemcX86B 0xc5
+  omemcX86B 0x48
+  omemcX86B 0x83
+  omemcX86B 0xfd
+  omemcX86B 4
+  jKBack = omemcX86Jcc 2
+  omemcX86Rel32 jKBack kLoop
+
+  omemcX86B 0x49
+  omemcX86B 0x83
   omemcX86B 0xc4
+  omemcX86B 4
   omemcX86B 0x49
   omemcX86B 0x81
   omemcX86B 0xfc
@@ -899,45 +1389,93 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   jColBack = omemcX86Jcc 2
   omemcX86Rel32 jColBack colLoop
 
-  note inc r11; cmp r11, n; jb rowLoop
-  omemcX86B 0x49
-  omemcX86B 0xff
-  omemcX86B 0xc3
-  omemcX86B 0x49
-  omemcX86B 0x81
-  omemcX86B 0xfb
-  omemcX86D n
+  omemcX86RspDisp 0x48 0xff 0x84 OMEMC_X86_OFF_ROW
+  omemcX86RspDisp 0x48 0x8b 0x84 OMEMC_X86_OFF_ROW
+  omemcX86RspDisp 0x48 0x3b 0x84 OMEMC_X86_OFF_N
   jRowBack = omemcX86Jcc 2
   omemcX86Rel32 jRowBack rowLoop
 
-  note Post-loop exact end checks: ptr == end && state == 65536
-  omemcX86B 0x4d
-  omemcX86B 0x39
-  omemcX86B 0xc8
-  jBadEnd = omemcX86Jcc 5
+  omemcX86RspDisp 0x4c 0x3b 0x84 OMEMC_X86_OFF_END
+  omemcX86JccBad 5
   omemcX86B 0x41
   omemcX86B 0x81
   omemcX86B 0xfa
   omemcX86D 65536
-  jBadStEnd = omemcX86Jcc 5
+  omemcX86JccBad 5
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfb
+  omemcX86D 65536
+  omemcX86JccBad 5
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfd
+  omemcX86D 65536
+  omemcX86JccBad 5
+  omemcX86B 0x41
+  omemcX86B 0x81
+  omemcX86B 0xfe
+  omemcX86D 65536
+  omemcX86JccBad 5
 
-  note Output loop: mov rdi, [rsp+OFF_DST]; xor r12d, r12d
   omemcX86RspDisp 0x48 0x8b 0xbc OMEMC_X86_OFF_DST
+  if not singleK1
+    omemcX86RspDisp 0x48 0x8b 0x94 OMEMC_X86_OFF_TX
+  end
   omemcX86MovR64I 12 0
   outLoop = omemcX86Here
-  note mov eax, [rsp+r12*4+OFF_ACC]
-  omemcX86RspR12S4 0x42 0x8b 0x84 OMEMC_X86_OFF_ACC
-  note test eax, 1; jnz bad61; sar eax, 1; cmp eax, 255; ja bad61
+  omemcX86B 0x42
+  omemcX86B 0x8b
+  omemcX86B 0x84
+  omemcX86B 0xa4
+  omemcX86D OMEMC_X86_OFF_ACC
   omemcX86B 0xa9
   omemcX86D 1
-  jOdd = omemcX86Jcc 5
+  omemcX86JccBad 5
   omemcX86B 0xd1
   omemcX86B 0xf8
   omemcX86B 0x3d
   omemcX86D 255
-  jOutRng = omemcX86Jcc 7
-  if eq tx 0
-    note inv FP8 rot: ((z & 1) << 7) | (z >> 1)
+  omemcX86JccBad 7
+  if singleK1
+    if eq sTx 0
+      omemcX86B 0x89
+      omemcX86B 0xc1
+      omemcX86B 0x83
+      omemcX86B 0xe1
+      omemcX86B 1
+      omemcX86B 0xc1
+      omemcX86B 0xe1
+      omemcX86B 7
+      omemcX86B 0xd1
+      omemcX86B 0xe8
+      omemcX86B 0x09
+      omemcX86B 0xc8
+    end
+    if eq sTx 1
+      omemcX86B 0x89
+      omemcX86B 0xc1
+      omemcX86B 0x83
+      omemcX86B 0xe1
+      omemcX86B 1
+      omemcX86B 0xf7
+      omemcX86B 0xd9
+      omemcX86B 0xd1
+      omemcX86B 0xe8
+      omemcX86B 0x31
+      omemcX86B 0xc8
+    end
+  else
+    omemcX86B 0x83
+    omemcX86B 0xfa
+    omemcX86B 0
+    jTx0 = omemcX86Jcc 4
+    omemcX86B 0x83
+    omemcX86B 0xfa
+    omemcX86B 1
+    jTx1 = omemcX86Jcc 4
+    jTxStore = omemcX86Jmp
+    omemcX86Rel32 jTx0 omemcX86Here
     omemcX86B 0x89
     omemcX86B 0xc1
     omemcX86B 0x83
@@ -950,9 +1488,8 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
     omemcX86B 0xe8
     omemcX86B 0x09
     omemcX86B 0xc8
-  end
-  if eq tx 1
-    note inv zigzag: (z >> 1) ^ -(z & 1)
+    jTxStore2 = omemcX86Jmp
+    omemcX86Rel32 jTx1 omemcX86Here
     omemcX86B 0x89
     omemcX86B 0xc1
     omemcX86B 0x83
@@ -964,13 +1501,14 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
     omemcX86B 0xe8
     omemcX86B 0x31
     omemcX86B 0xc8
+    txStore = omemcX86Here
+    omemcX86Rel32 jTxStore txStore
+    omemcX86Rel32 jTxStore2 txStore
   end
-  note mov byte [rdi + r12], al
   omemcX86B 0x42
   omemcX86B 0x88
   omemcX86B 0x04
   omemcX86B 0x27
-  note inc r12; cmp r12, width; jb outLoop
   omemcX86B 0x49
   omemcX86B 0xff
   omemcX86B 0xc4
@@ -981,51 +1519,17 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   jOutBack = omemcX86Jcc 2
   omemcX86Rel32 jOutBack outLoop
 
-  note Return 0
   omemcX86MovR64I 0 0
   jOk = omemcX86Jmp
 
-  note bad61: return 61
-  bad61 = omemcX86Here
-  omemcX86Rel32 jF0 bad61
-  omemcX86Rel32 jBadMode bad61
-  omemcX86Rel32 jD0 bad61
-  omemcX86Rel32 jD1 bad61
-  omemcX86Rel32 jD2 bad61
-  omemcX86Rel32 jD3 bad61
-  omemcX86Rel32 jS0 bad61
-  omemcX86Rel32 jS1 bad61
-  omemcX86Rel32 jS2 bad61
-  omemcX86Rel32 jS3 bad61
-  omemcX86Rel32 jS4 bad61
-  omemcX86Rel32 jS5 bad61
-  omemcX86Rel32 jL0 bad61
-  omemcX86Rel32 jBadSum bad61
-  omemcX86Rel32 jSt0 bad61
-  omemcX86Rel32 jSt1 bad61
-  omemcX86Rel32 jR0 bad61
-  omemcX86Rel32 jBadEnd bad61
-  omemcX86Rel32 jBadStEnd bad61
-  omemcX86Rel32 jOdd bad61
-  omemcX86Rel32 jOutRng bad61
+  omemcX86PatchBad omemcX86Here
   omemcX86MovR64I 0 61
 
-  note Epilogue (frame already allocated)
   omemcX86Rel32 jOk omemcX86Here
   omemcX86B 0x48
   omemcX86B 0x81
   omemcX86B 0xc4
   omemcX86D OMEMC_X86_FRAME
-  jEpi = omemcX86Jmp
-
-  note bad2: return 2 (frame not allocated)
-  bad2 = omemcX86Here
-  omemcX86Rel32 jNil bad2
-  omemcX86Rel32 jCap bad2
-  omemcX86Rel32 jRng bad2
-  omemcX86MovR64I 0 2
-
-  omemcX86Rel32 jEpi omemcX86Here
   omemcX86B 0x41
   omemcX86B 0x5f
   omemcX86B 0x41
@@ -1037,19 +1541,174 @@ fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong am ul
   omemcX86B 0x5d
   omemcX86B 0x5b
   omemcX86B 0xc3
+end
 
-  note Patch lea r8, [rip+disp32] to exact payload start (immediately after ret).
+fn omemcX86Leaf origin ulong n ulong width ulong payloadLen ulong tx ulong kOut ulong am0 ulong to ulong
+  omemcX86PrologueGuard origin n width
+  omemcX86B 0x4c
+  omemcX86B 0x8d
+  omemcX86B 0x05
+  leaPayload = omemcX86Here
+  omemcX86D 0
+  omemcX86B 0x4d
+  omemcX86B 0x8d
+  omemcX86B 0x88
+  omemcX86D payloadLen
+  omemcX86MovR64I 0 n
+  omemcX86DecodeBlock width eq kOut 1 tx am0 0 false
   omemcX86Rel32 leaPayload omemcX86Here
   ret omemcX86Here
 end
 
-fn omemcAnsX86Build origin ulong n ulong width ulong payloadLen ulong tx ulong am ulong standalone bool to ulong
+note Multi-block linked leaf: O(log B) binary search over 24-byte descriptors
+note (u32 rowStart, u32 rowCount, u32 payloadLen, u32 pad0, u64 payloadOff).
+fn omemcX86LinkedLeaf origin ulong total ulong width ulong descOff ulong numBlocks ulong to ulong
+  omemcX86PrologueGuard origin total width
+  omemcX86B 0x4c
+  omemcX86B 0x8d
+  omemcX86B 0x15
+  leaBlob = omemcX86Here
+  omemcX86D 0
+  omemcX86MovR64IFixed 11 descOff
+  omemcX86B 0x4f
+  omemcX86B 0x8d
+  omemcX86B 0x24
+  omemcX86B 0x1a
+  omemcX86MovR64IFixed 13 numBlocks
+  omemcX86MovR64I 14 0
+  omemcX86B 0x4d
+  omemcX86B 0x89
+  omemcX86B 0xef
+  bsLoop = omemcX86Here
+  omemcX86B 0x4d
+  omemcX86B 0x39
+  omemcX86B 0xfe
+  jNotFound = omemcX86Jcc 3
+  omemcX86B 0x4b
+  omemcX86B 0x8d
+  omemcX86B 0x04
+  omemcX86B 0x3e
+  omemcX86B 0x48
+  omemcX86B 0xd1
+  omemcX86B 0xe8
+  omemcX86B 0x48
+  omemcX86B 0x8d
+  omemcX86B 0x1c
+  omemcX86B 0x40
+  omemcX86B 0x48
+  omemcX86B 0xc1
+  omemcX86B 0xe3
+  omemcX86B 3
+  omemcX86B 0x4c
+  omemcX86B 0x01
+  omemcX86B 0xe3
+  omemcX86B 0x8b
+  omemcX86B 0x0b
+  omemcX86B 0x8b
+  omemcX86B 0x53
+  omemcX86B 4
+  omemcX86B 0x48
+  omemcX86B 0x39
+  omemcX86B 0xcf
+  jGoLeft = omemcX86Jcc 2
+  omemcX86B 0x48
+  omemcX86B 0x8d
+  omemcX86B 0x2c
+  omemcX86B 0x11
+  omemcX86B 0x48
+  omemcX86B 0x39
+  omemcX86B 0xef
+  jGoRight = omemcX86Jcc 3
+  jFound = omemcX86Jmp
+  omemcX86Rel32 jGoLeft omemcX86Here
+  omemcX86B 0x49
+  omemcX86B 0x89
+  omemcX86B 0xc7
+  jBs1 = omemcX86Jmp
+  omemcX86Rel32 jBs1 bsLoop
+  omemcX86Rel32 jGoRight omemcX86Here
+  omemcX86B 0x4c
+  omemcX86B 0x8d
+  omemcX86B 0x70
+  omemcX86B 1
+  jBs2 = omemcX86Jmp
+  omemcX86Rel32 jBs2 bsLoop
+
+  omemcX86Rel32 jFound omemcX86Here
+  omemcX86B 0x85
+  omemcX86B 0xd2
+  jBadRC0 = omemcX86Jcc 4
+  omemcX86B 0x81
+  omemcX86B 0xfa
+  omemcX86D 4096
+  jBadRC1 = omemcX86Jcc 7
+  omemcX86B 0x83
+  omemcX86B 0x7b
+  omemcX86B 12
+  omemcX86B 0
+  jBadPad = omemcX86Jcc 5
+  omemcX86B 0x8b
+  omemcX86B 0x43
+  omemcX86B 8
+  omemcX86B 0x83
+  omemcX86B 0xf8
+  omemcX86B 20
+  jBadPL = omemcX86Jcc 2
+  omemcX86B 0x4c
+  omemcX86B 0x8b
+  omemcX86B 0x43
+  omemcX86B 16
+  omemcX86B 0x4d
+  omemcX86B 0x39
+  omemcX86B 0xd8
+  jBadOff1 = omemcX86Jcc 7
+  omemcX86B 0x4d
+  omemcX86B 0x89
+  omemcX86B 0xde
+  omemcX86B 0x4d
+  omemcX86B 0x29
+  omemcX86B 0xc6
+  omemcX86B 0x4c
+  omemcX86B 0x39
+  omemcX86B 0xf0
+  jBadOff2 = omemcX86Jcc 7
+  omemcX86B 0x48
+  omemcX86B 0x29
+  omemcX86B 0xcf
+  omemcX86B 0x4d
+  omemcX86B 0x01
+  omemcX86B 0xd0
+  omemcX86B 0x4d
+  omemcX86B 0x8d
+  omemcX86B 0x0c
+  omemcX86B 0x00
+  omemcX86B 0x48
+  omemcX86B 0x89
+  omemcX86B 0xd0
+  omemcX86RspDisp 0x48 0x8b 0xb4 OMEMC_X86_OFF_DST
+  jEnterDec = omemcX86Jmp
+  badExt = omemcX86Here
+  omemcX86Rel32 jNotFound badExt
+  omemcX86Rel32 jBadRC0 badExt
+  omemcX86Rel32 jBadRC1 badExt
+  omemcX86Rel32 jBadPad badExt
+  omemcX86Rel32 jBadPL badExt
+  omemcX86Rel32 jBadOff1 badExt
+  omemcX86Rel32 jBadOff2 badExt
+  jToBad61 = omemcX86Jmp
+  omemcX86Rel32 jEnterDec omemcX86Here
+  omemcX86DecodeBlock width false 3 3 jToBad61 true
+  omemcX86Rel32 leaBlob omemcX86Here
+  ret omemcX86Here
+end
+
+fn omemcAnsX86Build origin ulong n ulong width ulong payloadLen ulong tx ulong kOut ulong am0 ulong standalone bool to ulong
   put omemcX86PC 0 0
   if standalone
     omemcX86ELFHeader 0
     omemcX86Entry width
   end
-  codeEnd = omemcX86Leaf origin n width payloadLen tx am
+  codeEnd = omemcX86Leaf origin n width payloadLen tx kOut am0
   total = add codeEnd payloadLen
   if standalone
     saved = omemcX86Here
@@ -1059,16 +1718,28 @@ fn omemcAnsX86Build origin ulong n ulong width ulong payloadLen ulong tx ulong a
   ret total
 end
 
+fn omemcAnsX86LinkedBuild origin ulong total ulong width ulong descOff ulong numBlocks ulong totalBytes ulong to ulong
+  put omemcX86PC 0 0
+  omemcX86ELFHeader 0
+  omemcX86Entry width
+  codeEnd = omemcX86LinkedLeaf origin total width descOff numBlocks
+  saved = omemcX86Here
+  omemcX86ELFHeader totalBytes
+  put omemcX86PC 0 saved
+  ret codeEnd
+end
+
 fn omemcAnsX86Machine origin ulong n ulong width ulong standalone bool to void
   omemcAnsFit n width
   omemcAnsVerify n width
   payloadLen = get omemcAnsMeta 0
   tx = get omemcAnsMeta 1
-  am = get omemcAnsMeta 2
-  total = omemcAnsX86Build origin n width payloadLen tx am standalone
+  kOut = get omemcAnsMeta 2
+  am0 = get omemcAnsMeta 4
+  total = omemcAnsX86Build origin n width payloadLen tx kOut am0 standalone
   codeBytes = omemcX86Here
   omemcRequire eq add codeBytes payloadLen total
-  for i ulong codeBytes bound 8192
+  for i ulong codeBytes bound 16384
     omemcByte ulong get omemcX86 i
   end
   for i ulong payloadLen bound 2708960

@@ -1,30 +1,116 @@
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-note Causal-anchored telescoping + 12-bit byte-renormalized rANS backend.
+note Causal-anchored telescoping + 4-way interleaved 11-bit packed-LUT rANS
+note backend (v2) with up to K=4 column contexts and per-context anchor mode.
 note Reuses omemcTape to keep static BSS small:
 note   [0 .. 2162687]       N*width residual symbols as 2-byte LE ushort
 note   [2162688 .. 4499999] reversed rANS encoder scratch
-note   [4500000 .. 7208959] final forward payload (flags + table + state + bytes)
-note Every coefficient participates in every row query; only the sign depends
-note on the requested row ID. Zero row tables and zero per-column metadata.
-const OMEMC_ANS_M ulong 4096
+note   [4500000 .. 7208959] final forward payload (header + tables + states + bytes)
+note Wire format v2:
+note   byte 0: (2 << 4) | ((K - 1) << 2) | tx    (tx in 0..2, K in 1..4)
+note   byte 1: amPack (2 bits per ctx k in 0..2, unused high bits 0)
+note   if K > 1: width/4 bytes packing colCtx[j] in 2 bits LE per byte
+note   K freq tables (flag 0=dense span, 1=sparse pairs, varint freqs)
+note   16 bytes: 4 big-endian u32 initial states in [65536, 16777215]
+note   interleaved byte stream (lane = j & 3)
+const OMEMC_ANS_VER ulong 2
+const OMEMC_ANS_M ulong 2048
+const OMEMC_ANS_MASK ulong 2047
 const OMEMC_ANS_L ulong 65536
+const OMEMC_ANS_MAX_ST ulong 16777216
 const OMEMC_ANS_SYMS ulong 512
+const OMEMC_ANS_MAX_CTX ulong 4
 const OMEMC_ANS_SYM_OFF ulong 0
 const OMEMC_ANS_REV_OFF ulong 2162688
 const OMEMC_ANS_REV_CAP ulong 2337312
 const OMEMC_ANS_OUT_OFF ulong 4500000
 const OMEMC_ANS_OUT_CAP ulong 2708960
-global omemcAnsCnt ulong 512
-global omemcAnsFreq ulong 512
-global omemcAnsCum ulong 512
+const OMEMC_ANS_RECIP_NUM ulong 68719476736
+
+global omemcAnsCtxCnt ulong 2048
+global omemcAnsCtxFreq ulong 2048
+global omemcAnsCtxCum ulong 2048
 global omemcAnsOrder ulong 512
-global omemcAnsLut ushort 4096
+global omemcAnsLut uint 8192
 global omemcAnsS long 264
 global omemcAnsSumS long 264
 global omemcAnsMaxS long 264
 global omemcAnsTot long 264
 global omemcAnsPref long 264
 global omemcAnsMeta ulong 8
+global omemcAnsColCtx uchar 264
+global omemcAnsCtxAm ulong 4
+global omemcAnsBestColCtx uchar 264
+global omemcAnsBestCtxAm ulong 4
+global omemcAnsColAm uchar 264
+global omemcAnsColScore ulong 264
+global omemcAnsColOrder ulong 264
+global omemcAnsColTmpCnt ulong 512
+global omemcAnsCtxTotals ulong 4
+global omemcAnsLogTbl ulong 16
+global omemcAnsLogReady ulong 1
+global omemcAnsSt ulong 4
+global omemcAnsRemap ulong 4
+global omemcAnsNewAm ulong 4
+global omemcAnsTmpCtx uchar 264
+
+fn omemcAnsInitLogTbl to void
+  if ne get omemcAnsLogReady 0 0
+    ret
+  end
+  put omemcAnsLogTbl 0 0
+  put omemcAnsLogTbl 1 22
+  put omemcAnsLogTbl 2 43
+  put omemcAnsLogTbl 3 64
+  put omemcAnsLogTbl 4 82
+  put omemcAnsLogTbl 5 100
+  put omemcAnsLogTbl 6 117
+  put omemcAnsLogTbl 7 134
+  put omemcAnsLogTbl 8 150
+  put omemcAnsLogTbl 9 165
+  put omemcAnsLogTbl 10 179
+  put omemcAnsLogTbl 11 193
+  put omemcAnsLogTbl 12 206
+  put omemcAnsLogTbl 13 219
+  put omemcAnsLogTbl 14 232
+  put omemcAnsLogTbl 15 244
+  put omemcAnsLogReady 0 1
+end
+
+fn omemcAnsLog2Q8 v ulong to ulong
+  if eq v 0
+    ret 0
+  end
+  msb = ulong 0
+  tmp = v
+  while gt tmp 1 bound 64
+    tmp = shr tmp 1
+    msb = add msb 1
+  end
+  frac = ulong 0
+  if ge msb 4
+    frac = and shr v sub msb 4 15
+  else
+    frac = and shl v sub 4 msb 15
+  end
+  ret add shl msb 8 get omemcAnsLogTbl frac
+end
+
+fn omemcAnsRecip d ulong to ulong
+  ret div add OMEMC_ANS_RECIP_NUM sub d 1 d
+end
+
+fn omemcAnsAvg s long inv ulong to long
+  isNeg = lt s 0
+  mag = s
+  if isNeg
+    mag = sub 0 s
+  end
+  q = shr mul ulong mag inv 36
+  if isNeg
+    ret sub 0 long q
+  end
+  ret long q
+end
 
 fn omemcAnsTx tx ulong b ulong to long
   if eq tx 0
@@ -71,76 +157,185 @@ fn omemcAnsGetOut pos ulong to ulong
   ret ulong get omemcTape add OMEMC_ANS_OUT_OFF pos
 end
 
-fn omemcAnsBuildResiduals n ulong width ulong tx ulong am ulong to void
+fn omemcAnsColHist n ulong width ulong tx ulong col ulong am ulong to void
   for s ulong OMEMC_ANS_SYMS
-    put omemcAnsCnt s 0
+    put omemcAnsColTmpCnt s 0
+  end
+  sCur = long 0
+  sumCur = long 0
+  maxCur = long 0
+  lastRow = sub n 1
+  for i ulong n bound 4096
+    isLast = eq i lastRow
+    z0 = omemcAnsTx tx ulong get omemcInput add mul i width col
+    nxtBase = mul add i 1 width
+    if isLast
+      nxtBase = 0
+    end
+    z1 = omemcAnsTx tx ulong get omemcInput add nxtBase col
+    r = long 0
+    if not isLast
+      c = sub z0 z1
+      pred = long 0
+      if eq am 1
+        inv = omemcAnsRecip add i 1
+        avg = omemcAnsAvg sumCur inv
+        pred = sub sCur avg
+      end
+      if eq am 2
+        pred = sub sCur maxCur
+      end
+      r = add c pred
+      sCur = add sCur c
+      sumCur = add sumCur sCur
+      if gt sCur maxCur
+        maxCur = sCur
+      end
+    else
+      c = add z0 z1
+      pred = long 255
+      if eq am 1
+        inv = omemcAnsRecip n
+        avg = omemcAnsAvg sumCur inv
+        pred = sub mul 2 add avg 128 sCur
+      end
+      if eq am 2
+        pred = add sub mul 2 maxCur sCur 256
+      end
+      r = sub c pred
+    end
+    sym = ulong add r long 256
+    put omemcAnsColTmpCnt sym add get omemcAnsColTmpCnt sym 1
+  end
+end
+
+fn omemcAnsColSelfEnt n ulong to ulong
+  logN = omemcAnsLog2Q8 n
+  score = ulong 0
+  for s ulong OMEMC_ANS_SYMS
+    cnt = get omemcAnsColTmpCnt s
+    if gt cnt 0
+      score = add score mul cnt sub logN omemcAnsLog2Q8 cnt
+    end
+  end
+  ret score
+end
+
+fn omemcAnsResCell rowBase ulong nxtBase ulong j ulong isLast bool inv ulong tx ulong idx ulong to void
+  ctx = ulong get omemcAnsColCtx j
+  am = get omemcAnsCtxAm ctx
+  z0 = omemcAnsTx tx ulong get omemcInput add rowBase j
+  z1 = omemcAnsTx tx ulong get omemcInput add nxtBase j
+  sCur = get omemcAnsS j
+  sumCur = get omemcAnsSumS j
+  maxCur = get omemcAnsMaxS j
+  r = long 0
+  if not isLast
+    c = sub z0 z1
+    pred = long 0
+    if eq am 1
+      avg = omemcAnsAvg sumCur inv
+      pred = sub sCur avg
+    end
+    if eq am 2
+      pred = sub sCur maxCur
+    end
+    r = add c pred
+    sCur = add sCur c
+    sumCur = add sumCur sCur
+    if gt sCur maxCur
+      maxCur = sCur
+    end
+    put omemcAnsS j sCur
+    put omemcAnsSumS j sumCur
+    put omemcAnsMaxS j maxCur
+  else
+    c = add z0 z1
+    pred = long 255
+    if eq am 1
+      avg = omemcAnsAvg sumCur inv
+      t1 = add avg 128
+      t2 = mul 2 t1
+      pred = sub t2 sCur
+    end
+    if eq am 2
+      t1 = mul 2 maxCur
+      t2 = sub t1 sCur
+      pred = add t2 256
+    end
+    r = sub c pred
+  end
+  omemcRequire and ge r long -256 le r long 255
+  sym = ulong add r long 256
+  omemcAnsPutSym idx sym
+  cntIdx = add mul ctx OMEMC_ANS_SYMS sym
+  put omemcAnsCtxCnt cntIdx add get omemcAnsCtxCnt cntIdx 1
+end
+
+fn omemcAnsBuildResidualsCtx n ulong width ulong tx ulong kCnt ulong to void
+  for t ulong mul kCnt OMEMC_ANS_SYMS
+    put omemcAnsCtxCnt t 0
+  end
+  for k ulong OMEMC_ANS_MAX_CTX
+    put omemcAnsCtxTotals k 0
   end
   for j ulong width bound 264
     put omemcAnsS j long 0
     put omemcAnsSumS j long 0
     put omemcAnsMaxS j long 0
+    ctx = ulong get omemcAnsColCtx j
+    put omemcAnsCtxTotals ctx add get omemcAnsCtxTotals ctx n
   end
   lastRow = sub n 1
   idx = ulong 0
   for i ulong n bound 4096
     isLast = eq i lastRow
+    dRow = add i 1
+    if isLast
+      dRow = n
+    end
+    inv = omemcAnsRecip dRow
     rowBase = mul i width
     nxtBase = mul add i 1 width
     if isLast
       nxtBase = 0
     end
     for j ulong width bound 264
-      z0 = omemcAnsTx tx ulong get omemcInput add rowBase j
-      z1 = omemcAnsTx tx ulong get omemcInput add nxtBase j
-      sCur = get omemcAnsS j
-      sumCur = get omemcAnsSumS j
-      maxCur = get omemcAnsMaxS j
-      r = long 0
-      if not isLast
-        c = sub z0 z1
-        pred = long 0
-        if eq am 1
-          avg = div sumCur long add i 1
-          pred = sub sCur avg
-        end
-        if eq am 2
-          pred = sub sCur maxCur
-        end
-        r = add c pred
-        sCur = add sCur c
-        sumCur = add sumCur sCur
-        if gt sCur maxCur
-          maxCur = sCur
-        end
-        put omemcAnsS j sCur
-        put omemcAnsSumS j sumCur
-        put omemcAnsMaxS j maxCur
-      else
-        c = add z0 z1
-        pred = long 255
-        if eq am 1
-          avg = div sumCur long n
-          pred = sub mul 2 add avg 128 sCur
-        end
-        if eq am 2
-          pred = add sub mul 2 maxCur sCur 256
-        end
-        r = sub c pred
-      end
-      omemcRequire and ge r long -256 le r long 255
-      sym = ulong add r long 256
-      omemcAnsPutSym idx sym
-      put omemcAnsCnt sym add get omemcAnsCnt sym 1
+      omemcAnsResCell rowBase nxtBase j isLast inv tx idx
       idx = add idx 1
     end
   end
 end
 
-fn omemcAnsNormalize total ulong to ulong
+fn omemcAnsCompactCtx width ulong kIn ulong to ulong
+  for k ulong OMEMC_ANS_MAX_CTX
+    put omemcAnsRemap k 255
+    put omemcAnsNewAm k 0
+  end
+  kOut = ulong 0
+  for j ulong width bound 264
+    c = ulong get omemcAnsColCtx j
+    omemcRequire lt c kIn
+    if eq get omemcAnsRemap c 255
+      put omemcAnsRemap c kOut
+      put omemcAnsNewAm kOut get omemcAnsCtxAm c
+      kOut = add kOut 1
+    end
+    put omemcAnsColCtx j uchar get omemcAnsRemap c
+  end
+  for k ulong OMEMC_ANS_MAX_CTX
+    put omemcAnsCtxAm k get omemcAnsNewAm k
+  end
+  omemcRequire and gt kOut 0 le kOut OMEMC_ANS_MAX_CTX
+  ret kOut
+end
+
+fn omemcAnsNormalizeCtx ctx ulong total ulong to ulong
+  base = mul ctx OMEMC_ANS_SYMS
   active = ulong 0
   for s ulong OMEMC_ANS_SYMS
-    put omemcAnsFreq s 0
-    if gt get omemcAnsCnt s 0
+    put omemcAnsCtxFreq add base s 0
+    if gt get omemcAnsCtxCnt add base s 0
       put omemcAnsOrder active s
       active = add active 1
     end
@@ -148,29 +343,28 @@ fn omemcAnsNormalize total ulong to ulong
   omemcRequire gt active 0
   if eq active 1
     onlySym = get omemcAnsOrder 0
-    put omemcAnsFreq onlySym OMEMC_ANS_M
+    put omemcAnsCtxFreq add base onlySym OMEMC_ANS_M
     ret active
   end
   half = div total 2
   sumF = ulong 0
   for a ulong active bound 512
     s = get omemcAnsOrder a
-    cnt = get omemcAnsCnt s
+    cnt = get omemcAnsCtxCnt add base s
     f = div add mul cnt OMEMC_ANS_M half total
     if eq f 0
       f = 1
     end
-    put omemcAnsFreq s f
+    put omemcAnsCtxFreq add base s f
     sumF = add sumF f
   end
-  note Insertion sort active symbols by descending count for deterministic adjustment.
   for i ulong active bound 512
     cur = get omemcAnsOrder i
-    curC = get omemcAnsCnt cur
+    curC = get omemcAnsCtxCnt add base cur
     k = i
     while gt k 0 bound 512
       prev = get omemcAnsOrder sub k 1
-      prevC = get omemcAnsCnt prev
+      prevC = get omemcAnsCtxCnt add base prev
       if or gt prevC curC and eq prevC curC lt prev cur
         break
       end
@@ -182,16 +376,16 @@ fn omemcAnsNormalize total ulong to ulong
   idx = ulong 0
   while lt sumF OMEMC_ANS_M bound 65536
     s = get omemcAnsOrder rem idx active
-    put omemcAnsFreq s add get omemcAnsFreq s 1
+    put omemcAnsCtxFreq add base s add get omemcAnsCtxFreq add base s 1
     sumF = add sumF 1
     idx = add idx 1
   end
   idx = ulong 0
   while gt sumF OMEMC_ANS_M bound 65536
     s = get omemcAnsOrder rem idx active
-    f = get omemcAnsFreq s
+    f = get omemcAnsCtxFreq add base s
     if gt f 1
-      put omemcAnsFreq s sub f 1
+      put omemcAnsCtxFreq add base s sub f 1
       sumF = sub sumF 1
     end
     idx = add idx 1
@@ -210,12 +404,13 @@ fn omemcAnsPutVar pos ulong f ulong to ulong
   ret add pos 2
 end
 
-fn omemcAnsWriteTable tx ulong am ulong active ulong to ulong
+fn omemcAnsWriteTable pos ulong ctx ulong active ulong to ulong
+  base = mul ctx OMEMC_ANS_SYMS
   lo = ulong 512
   hi = ulong 0
   varBytes = ulong 0
   for s ulong OMEMC_ANS_SYMS
-    f = get omemcAnsFreq s
+    f = get omemcAnsCtxFreq add base s
     if gt f 0
       if lt s lo
         lo = s
@@ -233,22 +428,20 @@ fn omemcAnsWriteTable tx ulong am ulong active ulong to ulong
   span = add sub hi lo 1
   denseSize = add 5 varBytes
   for s ulong span bound 512
-    if eq get omemcAnsFreq add lo s 0
+    if eq get omemcAnsCtxFreq add base add lo s 0
       denseSize = add denseSize 1
     end
   end
   sparseSize = add 3 add mul active 2 varBytes
-  pos = ulong 0
   if lt sparseSize denseSize
-    flags = or 128 or shl tx 2 am
-    omemcAnsPutOut pos flags
+    omemcAnsPutOut pos 1
     pos = add pos 1
     actM1 = sub active 1
     omemcAnsPutOut pos and actM1 255
     omemcAnsPutOut add pos 1 shr actM1 8
     pos = add pos 2
     for s ulong OMEMC_ANS_SYMS
-      f = get omemcAnsFreq s
+      f = get omemcAnsCtxFreq add base s
       if gt f 0
         omemcAnsPutOut pos and s 255
         omemcAnsPutOut add pos 1 shr s 8
@@ -257,8 +450,7 @@ fn omemcAnsWriteTable tx ulong am ulong active ulong to ulong
       end
     end
   else
-    flags = or shl tx 2 am
-    omemcAnsPutOut pos flags
+    omemcAnsPutOut pos 0
     pos = add pos 1
     omemcAnsPutOut pos and lo 255
     omemcAnsPutOut add pos 1 shr lo 8
@@ -268,34 +460,74 @@ fn omemcAnsWriteTable tx ulong am ulong active ulong to ulong
     omemcAnsPutOut add pos 1 shr spanM1 8
     pos = add pos 2
     for i ulong span bound 512
-      f = get omemcAnsFreq add lo i
+      f = get omemcAnsCtxFreq add base add lo i
       pos = omemcAnsPutVar pos f
     end
   end
   ret pos
 end
 
-fn omemcAnsEncodeCore n ulong width ulong tx ulong am ulong to ulong
-  total = mul n width
-  omemcAnsBuildResiduals n width tx am
-  active = omemcAnsNormalize total
-  c = ulong 0
-  for s ulong OMEMC_ANS_SYMS
-    put omemcAnsCum s c
-    c = add c get omemcAnsFreq s
+fn omemcAnsWriteHeader width ulong tx ulong kOut ulong to ulong
+  pos = ulong 0
+  hdr0 = or shl OMEMC_ANS_VER 4 or shl sub kOut 1 2 tx
+  omemcAnsPutOut pos hdr0
+  pos = add pos 1
+  amPack = ulong 0
+  for k ulong kOut bound 4
+    amPack = or amPack shl and get omemcAnsCtxAm k 3 mul k 2
   end
-  omemcRequire eq c OMEMC_ANS_M
-  hdrLen = omemcAnsWriteTable tx am active
-  state = OMEMC_ANS_L
+  omemcAnsPutOut pos amPack
+  pos = add pos 1
+  if gt kOut 1
+    mapBytes = div width 4
+    for b ulong mapBytes bound 66
+      jBase = mul b 4
+      v = ulong 0
+      for lane ulong 4
+        v = or v shl and ulong get omemcAnsColCtx add jBase lane 3 mul lane 2
+      end
+      omemcAnsPutOut pos v
+      pos = add pos 1
+    end
+  end
+  ret pos
+end
+
+fn omemcAnsEncodeCore n ulong width ulong tx ulong kIn ulong to ulong
+  kOut = omemcAnsCompactCtx width kIn
+  total = mul n width
+  omemcAnsBuildResidualsCtx n width tx kOut
+  pos = omemcAnsWriteHeader width tx kOut
+  for k ulong kOut bound 4
+    totK = get omemcAnsCtxTotals k
+    active = omemcAnsNormalizeCtx k totK
+    base = mul k OMEMC_ANS_SYMS
+    c = ulong 0
+    for s ulong OMEMC_ANS_SYMS
+      put omemcAnsCtxCum add base s c
+      c = add c get omemcAnsCtxFreq add base s
+    end
+    omemcRequire eq c OMEMC_ANS_M
+    pos = omemcAnsWriteTable pos k active
+  end
+  hdrLen = pos
+  for l ulong 4
+    put omemcAnsSt l OMEMC_ANS_L
+  end
   rpos = ulong 0
   i = total
   while gt i 0 bound 1081344
     i = sub i 1
+    col = rem i width
+    lane = and col 3
+    ctx = ulong get omemcAnsColCtx col
+    base = mul ctx OMEMC_ANS_SYMS
     sym = omemcAnsGetSym i
-    f = get omemcAnsFreq sym
-    cum = get omemcAnsCum sym
+    f = get omemcAnsCtxFreq add base sym
+    cum = get omemcAnsCtxCum add base sym
     omemcRequire gt f 0
-    xmax = mul 4096 f
+    state = get omemcAnsSt lane
+    xmax = shl f 13
     while ge state xmax bound 4
       omemcRequire lt rpos OMEMC_ANS_REV_CAP
       put omemcTape add OMEMC_ANS_REV_OFF rpos uchar and state 255
@@ -304,65 +536,314 @@ fn omemcAnsEncodeCore n ulong width ulong tx ulong am ulong to ulong
     end
     q = div state f
     remv = rem state f
-    state = add add shl q 12 remv cum
+    state = add add shl q 11 remv cum
+    put omemcAnsSt lane state
   end
-  omemcRequire le add rpos 4 OMEMC_ANS_REV_CAP
-  put omemcTape add OMEMC_ANS_REV_OFF rpos uchar and state 255
-  put omemcTape add OMEMC_ANS_REV_OFF add rpos 1 uchar and shr state 8 255
-  put omemcTape add OMEMC_ANS_REV_OFF add rpos 2 uchar and shr state 16 255
-  put omemcTape add OMEMC_ANS_REV_OFF add rpos 3 uchar and shr state 24 255
-  rpos = add rpos 4
-  omemcRequire le add hdrLen rpos OMEMC_ANS_OUT_CAP
+  omemcRequire le add hdrLen add 16 rpos OMEMC_ANS_OUT_CAP
+  for l ulong 4
+    st = get omemcAnsSt l
+    omemcRequire and ge st OMEMC_ANS_L lt st OMEMC_ANS_MAX_ST
+    sp = add hdrLen mul l 4
+    omemcAnsPutOut sp and shr st 24 255
+    omemcAnsPutOut add sp 1 and shr st 16 255
+    omemcAnsPutOut add sp 2 and shr st 8 255
+    omemcAnsPutOut add sp 3 and st 255
+  end
+  streamOff = add hdrLen 16
   for k ulong rpos bound 2337312
     src = sub sub rpos 1 k
     v = ulong get omemcTape add OMEMC_ANS_REV_OFF src
-    omemcAnsPutOut add hdrLen k v
+    omemcAnsPutOut add streamOff k v
   end
-  payloadLen = add hdrLen rpos
+  payloadLen = add streamOff rpos
   put omemcAnsMeta 0 payloadLen
   put omemcAnsMeta 1 tx
-  put omemcAnsMeta 2 am
+  put omemcAnsMeta 2 kOut
   put omemcAnsMeta 3 hdrLen
+  put omemcAnsMeta 4 get omemcAnsCtxAm 0
   ret payloadLen
 end
 
+fn omemcAnsSaveBest width ulong kOut ulong to void
+  for k ulong 4
+    put omemcAnsBestCtxAm k get omemcAnsCtxAm k
+  end
+  for j ulong width bound 264
+    put omemcAnsBestColCtx j get omemcAnsColCtx j
+  end
+  put omemcAnsMeta 2 kOut
+end
+
+fn omemcAnsSortCols width ulong useAm bool to void
+  for i ulong width bound 264
+    put omemcAnsColOrder i i
+  end
+  for i ulong width bound 264
+    cur = get omemcAnsColOrder i
+    curA = ulong 0
+    if useAm
+      curA = ulong get omemcAnsColAm cur
+    end
+    curS = get omemcAnsColScore cur
+    k = i
+    while gt k 0 bound 264
+      prev = get omemcAnsColOrder sub k 1
+      prevA = ulong 0
+      if useAm
+        prevA = ulong get omemcAnsColAm prev
+      end
+      prevS = get omemcAnsColScore prev
+      if or lt prevA curA and eq prevA curA or lt prevS curS and eq prevS curS lt prev cur
+        break
+      end
+      put omemcAnsColOrder k prev
+      k = sub k 1
+    end
+    put omemcAnsColOrder k cur
+  end
+end
+
+fn omemcAnsColCost k ulong to ulong
+  base = mul k OMEMC_ANS_SYMS
+  totK = get omemcAnsCtxTotals k
+  logDenom = omemcAnsLog2Q8 add totK OMEMC_ANS_SYMS
+  cost = ulong 0
+  for s ulong OMEMC_ANS_SYMS
+    cnt = get omemcAnsColTmpCnt s
+    if gt cnt 0
+      num = add get omemcAnsCtxCnt add base s 1
+      cost = add cost mul cnt sub logDenom omemcAnsLog2Q8 num
+    end
+  end
+  ret cost
+end
+
+fn omemcAnsTryShared n ulong width ulong tx ulong am ulong kTry ulong bestLen ulong to ulong
+  for j ulong width bound 264
+    omemcAnsColHist n width tx j am
+    put omemcAnsColAm j uchar am
+    put omemcAnsColScore j omemcAnsColSelfEnt n
+  end
+  omemcAnsSortCols width false
+  for r ulong width bound 264
+    col = get omemcAnsColOrder r
+    put omemcAnsColCtx col uchar div mul r kTry width
+  end
+  for k ulong 4
+    put omemcAnsCtxAm k am
+  end
+  for iter ulong 2
+    omemcAnsBuildResidualsCtx n width tx kTry
+    for j ulong width bound 264
+      omemcAnsColHist n width tx j am
+      bestK = ulong 0
+      bestC = ulong 18446744073709551615
+      for k ulong kTry bound 4
+        if gt get omemcAnsCtxTotals k 0
+          c = omemcAnsColCost k
+          if lt c bestC
+            bestC = c
+            bestK = k
+          end
+        end
+      end
+      put omemcAnsTmpCtx j uchar bestK
+    end
+    for j ulong width bound 264
+      put omemcAnsColCtx j get omemcAnsTmpCtx j
+    end
+  end
+  sz = omemcAnsEncodeCore n width tx kTry
+  if lt sz bestLen
+    omemcAnsSaveBest width get omemcAnsMeta 2
+    ret sz
+  end
+  ret bestLen
+end
+
+fn omemcAnsAssignMajorAm width ulong kTry ulong to void
+  for k ulong kTry bound 4
+    c0 = ulong 0
+    c1 = ulong 0
+    c2 = ulong 0
+    for j ulong width bound 264
+      if eq ulong get omemcAnsColCtx j k
+        a = ulong get omemcAnsColAm j
+        if eq a 0
+          c0 = add c0 1
+        end
+        if eq a 1
+          c1 = add c1 1
+        end
+        if eq a 2
+          c2 = add c2 1
+        end
+      end
+    end
+    bestA = ulong 0
+    bestCnt = c0
+    if gt c1 bestCnt
+      bestCnt = c1
+      bestA = 1
+    end
+    if gt c2 bestCnt
+      bestA = 2
+    end
+    put omemcAnsCtxAm k bestA
+  end
+end
+
+fn omemcAnsTryMixed n ulong width ulong tx ulong kTry ulong bestLen ulong to ulong
+  for j ulong width bound 264
+    bAm = ulong 0
+    bSc = ulong 18446744073709551615
+    for am ulong 3
+      omemcAnsColHist n width tx j am
+      sc = omemcAnsColSelfEnt n
+      if lt sc bSc
+        bSc = sc
+        bAm = am
+      end
+    end
+    put omemcAnsColAm j uchar bAm
+    put omemcAnsColScore j bSc
+  end
+  omemcAnsSortCols width true
+  for r ulong width bound 264
+    col = get omemcAnsColOrder r
+    put omemcAnsColCtx col uchar div mul r kTry width
+  end
+  omemcAnsAssignMajorAm width kTry
+  for iter ulong 2
+    omemcAnsBuildResidualsCtx n width tx kTry
+    for j ulong width bound 264
+      bestK = ulong 0
+      bestC = ulong 18446744073709551615
+      lastAm = ulong 99
+      for k ulong kTry bound 4
+        if gt get omemcAnsCtxTotals k 0
+          am = get omemcAnsCtxAm k
+          if ne am lastAm
+            omemcAnsColHist n width tx j am
+            lastAm = am
+          end
+          c = omemcAnsColCost k
+          if lt c bestC
+            bestC = c
+            bestK = k
+          end
+        end
+      end
+      put omemcAnsTmpCtx j uchar bestK
+    end
+    for j ulong width bound 264
+      put omemcAnsColCtx j get omemcAnsTmpCtx j
+    end
+    omemcAnsAssignMajorAm width kTry
+  end
+  sz = omemcAnsEncodeCore n width tx kTry
+  if lt sz bestLen
+    omemcAnsSaveBest width get omemcAnsMeta 2
+    ret sz
+  end
+  ret bestLen
+end
+
 fn omemcAnsFit n ulong width ulong to void
+  omemcAnsInitLogTbl
   bestLen = ulong 18446744073709551615
   bestTx = ulong 0
-  bestAm = ulong 0
+  bestK = ulong 1
+  for j ulong width bound 264
+    put omemcAnsColCtx j 0
+  end
   for tx ulong 3
+    bestTxAm = ulong 0
+    bestTxLen = ulong 18446744073709551615
+    for j ulong width bound 264
+      put omemcAnsColCtx j 0
+    end
     for am ulong 3
-      sz = omemcAnsEncodeCore n width tx am
+      put omemcAnsCtxAm 0 am
+      sz = omemcAnsEncodeCore n width tx 1
+      if lt sz bestTxLen
+        bestTxLen = sz
+        bestTxAm = am
+      end
       if lt sz bestLen
         bestLen = sz
         bestTx = tx
-        bestAm = am
+        bestK = 1
+        omemcAnsSaveBest width 1
+      end
+    end
+    if and ge width 8 ge n 8
+      prevBest = bestLen
+      bestLen = omemcAnsTryShared n width tx bestTxAm 2 bestLen
+      if lt bestLen prevBest
+        bestTx = tx
+        bestK = get omemcAnsMeta 2
+      end
+      prevBest = bestLen
+      bestLen = omemcAnsTryShared n width tx bestTxAm 4 bestLen
+      if lt bestLen prevBest
+        bestTx = tx
+        bestK = get omemcAnsMeta 2
+      end
+      prevBest = bestLen
+      bestLen = omemcAnsTryMixed n width tx 2 bestLen
+      if lt bestLen prevBest
+        bestTx = tx
+        bestK = get omemcAnsMeta 2
+      end
+      prevBest = bestLen
+      bestLen = omemcAnsTryMixed n width tx 4 bestLen
+      if lt bestLen prevBest
+        bestTx = tx
+        bestK = get omemcAnsMeta 2
       end
     end
   end
-  finalLen = omemcAnsEncodeCore n width bestTx bestAm
+  for k ulong 4
+    put omemcAnsCtxAm k get omemcAnsBestCtxAm k
+  end
+  for j ulong width bound 264
+    put omemcAnsColCtx j get omemcAnsBestColCtx j
+  end
+  finalLen = omemcAnsEncodeCore n width bestTx bestK
   omemcRequire eq finalLen bestLen
   put omemcAnsMeta 0 finalLen
   put omemcAnsMeta 1 bestTx
-  put omemcAnsMeta 2 bestAm
+  put omemcAnsMeta 2 bestK
+  put omemcAnsMeta 4 get omemcAnsCtxAm 0
 end
 
-fn omemcAnsVerify n ulong width ulong to void
-  payloadLen = get omemcAnsMeta 0
-  wantTx = get omemcAnsMeta 1
-  wantAm = get omemcAnsMeta 2
-  omemcRequire ge payloadLen 8
-  pos = ulong 0
-  flags = omemcAnsGetOut pos
+fn omemcAnsVerifyReadVar pos ulong payloadLen ulong outPos edit ulong * to ulong
+  omemcRequire lt pos payloadLen
+  b0 = omemcAnsGetOut pos
   pos = add pos 1
-  sparse = shr flags 7
-  tx = and shr flags 2 3
-  am = and flags 3
-  omemcRequire and eq tx wantTx eq am wantAm
-  for s ulong OMEMC_ANS_SYMS
-    put omemcAnsFreq s 0
+  f = b0
+  if ne and b0 128 0
+    omemcRequire lt pos payloadLen
+    b1 = omemcAnsGetOut pos
+    pos = add pos 1
+    f = or shl and b0 127 8 b1
   end
-  if ne sparse 0
+  put outPos 0 pos
+  ret f
+end
+
+fn omemcAnsVerifyTable ctx ulong pos ulong payloadLen ulong to ulong
+  base = mul ctx OMEMC_ANS_SYMS
+  for s ulong OMEMC_ANS_SYMS
+    put omemcAnsCtxFreq add base s 0
+  end
+  omemcRequire lt pos payloadLen
+  tf = omemcAnsGetOut pos
+  pos = add pos 1
+  omemcRequire le tf 1
+  curPos = new ulong 1 0
+  if eq tf 1
     omemcRequire le add pos 2 payloadLen
     a0 = omemcAnsGetOut pos
     a1 = omemcAnsGetOut add pos 1
@@ -376,17 +857,11 @@ fn omemcAnsVerify n ulong width ulong to void
       pos = add pos 2
       sym = or s0 shl s1 8
       omemcRequire lt sym OMEMC_ANS_SYMS
-      b0 = omemcAnsGetOut pos
-      pos = add pos 1
-      f = b0
-      if ne and b0 128 0
-        omemcRequire lt pos payloadLen
-        b1 = omemcAnsGetOut pos
-        pos = add pos 1
-        f = or shl and b0 127 8 b1
-      end
-      omemcRequire gt f 0
-      put omemcAnsFreq sym f
+      omemcRequire eq get omemcAnsCtxFreq add base sym 0
+      f = omemcAnsVerifyReadVar pos payloadLen edit curPos
+      pos = get curPos 0
+      omemcRequire and gt f 0 le f OMEMC_ANS_M
+      put omemcAnsCtxFreq add base sym f
     end
   else
     omemcRequire le add pos 4 payloadLen
@@ -399,38 +874,150 @@ fn omemcAnsVerify n ulong width ulong to void
     span = add or p0 shl p1 8 1
     omemcRequire le add lo span OMEMC_ANS_SYMS
     for i ulong span bound 512
-      omemcRequire lt pos payloadLen
-      b0 = omemcAnsGetOut pos
-      pos = add pos 1
-      f = b0
-      if ne and b0 128 0
-        omemcRequire lt pos payloadLen
-        b1 = omemcAnsGetOut pos
-        pos = add pos 1
-        f = or shl and b0 127 8 b1
-      end
-      put omemcAnsFreq add lo i f
+      f = omemcAnsVerifyReadVar pos payloadLen edit curPos
+      pos = get curPos 0
+      omemcRequire le f OMEMC_ANS_M
+      put omemcAnsCtxFreq add base add lo i f
     end
   end
+  lutBase = mul ctx OMEMC_ANS_M
   cum = ulong 0
   for s ulong OMEMC_ANS_SYMS
-    put omemcAnsCum s cum
-    f = get omemcAnsFreq s
+    f = get omemcAnsCtxFreq add base s
     omemcRequire le add cum f OMEMC_ANS_M
-    for k ulong f bound 4096
-      put omemcAnsLut add cum k ushort s
+    for k ulong f bound 2048
+      packed = or or shl s 23 shl f 11 k
+      put omemcAnsLut add lutBase add cum k uint packed
     end
     cum = add cum f
   end
   omemcRequire eq cum OMEMC_ANS_M
-  omemcRequire le add pos 4 payloadLen
-  st0 = omemcAnsGetOut pos
-  st1 = omemcAnsGetOut add pos 1
-  st2 = omemcAnsGetOut add pos 2
-  st3 = omemcAnsGetOut add pos 3
-  pos = add pos 4
-  state = or or shl st0 24 shl st1 16 or shl st2 8 st3
-  omemcRequire ge state OMEMC_ANS_L
+  ret pos
+end
+
+fn omemcAnsVerifyStep lane ulong ctx ulong pos ulong payloadLen ulong outPos edit ulong * to long
+  st = get omemcAnsSt lane
+  slot = and st OMEMC_ANS_MASK
+  packed = ulong get omemcAnsLut add mul ctx OMEMC_ANS_M slot
+  sym = shr packed 23
+  f = and shr packed 11 4095
+  subv = and packed OMEMC_ANS_MASK
+  st = add mul f shr st 11 subv
+  while lt st OMEMC_ANS_L bound 4
+    omemcRequire lt pos payloadLen
+    nb = omemcAnsGetOut pos
+    pos = add pos 1
+    st = or shl st 8 nb
+  end
+  put omemcAnsSt lane st
+  put outPos 0 pos
+  ret sub long sym long 256
+end
+
+fn omemcAnsVerifyCell j ulong isLast bool inv ulong pos ulong payloadLen ulong idx ulong outPos edit ulong * to ulong
+  ctx = ulong get omemcAnsColCtx j
+  am = get omemcAnsCtxAm ctx
+  r = omemcAnsVerifyStep and j 3 ctx pos payloadLen edit outPos
+  newPos = get outPos 0
+  sCur = get omemcAnsS j
+  sumCur = get omemcAnsSumS j
+  maxCur = get omemcAnsMaxS j
+  c = long 0
+  if not isLast
+    pred = long 0
+    if eq am 1
+      avg = omemcAnsAvg sumCur inv
+      pred = sub sCur avg
+    end
+    if eq am 2
+      pred = sub sCur maxCur
+    end
+    c = sub r pred
+    sCur = add sCur c
+    sumCur = add sumCur sCur
+    if gt sCur maxCur
+      maxCur = sCur
+    end
+    put omemcAnsS j sCur
+    put omemcAnsSumS j sumCur
+    put omemcAnsMaxS j maxCur
+  else
+    pred = long 255
+    if eq am 1
+      avg = omemcAnsAvg sumCur inv
+      t1 = add avg 128
+      t2 = mul 2 t1
+      pred = sub t2 sCur
+    end
+    if eq am 2
+      t1 = mul 2 maxCur
+      t2 = sub t1 sCur
+      pred = add t2 256
+    end
+    c = add r pred
+  end
+  omemcAnsPutSym idx ulong add c long 1024
+  put omemcAnsTot j add get omemcAnsTot j c
+  ret newPos
+end
+
+fn omemcAnsVerify n ulong width ulong to void
+  payloadLen = get omemcAnsMeta 0
+  wantTx = get omemcAnsMeta 1
+  wantK = get omemcAnsMeta 2
+  omemcRequire ge payloadLen 20
+  pos = ulong 0
+  hdr0 = omemcAnsGetOut pos
+  pos = add pos 1
+  ver = shr hdr0 4
+  kOut = add and shr hdr0 2 3 1
+  tx = and hdr0 3
+  omemcRequire and eq ver OMEMC_ANS_VER and eq kOut wantK eq tx wantTx
+  omemcRequire and le tx 2 and ge kOut 1 le kOut OMEMC_ANS_MAX_CTX
+  amPack = omemcAnsGetOut pos
+  pos = add pos 1
+  for k ulong OMEMC_ANS_MAX_CTX
+    am = and shr amPack mul k 2 3
+    if lt k kOut
+      omemcRequire le am 2
+      put omemcAnsCtxAm k am
+    else
+      omemcRequire eq am 0
+      put omemcAnsCtxAm k 0
+    end
+  end
+  if eq kOut 1
+    for j ulong width bound 264
+      put omemcAnsColCtx j 0
+    end
+  else
+    mapBytes = div width 4
+    omemcRequire le add pos mapBytes payloadLen
+    for b ulong mapBytes bound 66
+      v = omemcAnsGetOut pos
+      pos = add pos 1
+      jBase = mul b 4
+      for lane ulong 4
+        c = and shr v mul lane 2 3
+        omemcRequire lt c kOut
+        put omemcAnsColCtx add jBase lane uchar c
+      end
+    end
+  end
+  for k ulong kOut bound 4
+    pos = omemcAnsVerifyTable k pos payloadLen
+  end
+  omemcRequire le add pos 16 payloadLen
+  for l ulong 4
+    b0 = omemcAnsGetOut pos
+    b1 = omemcAnsGetOut add pos 1
+    b2 = omemcAnsGetOut add pos 2
+    b3 = omemcAnsGetOut add pos 3
+    pos = add pos 4
+    st = or or shl b0 24 shl b1 16 or shl b2 8 b3
+    omemcRequire and ge st OMEMC_ANS_L lt st OMEMC_ANS_MAX_ST
+    put omemcAnsSt l st
+  end
   for j ulong width bound 264
     put omemcAnsS j long 0
     put omemcAnsSumS j long 0
@@ -438,63 +1025,25 @@ fn omemcAnsVerify n ulong width ulong to void
     put omemcAnsTot j long 0
     put omemcAnsPref j long 0
   end
+  outPos = new ulong 1 0
   lastRow = sub n 1
   idx = ulong 0
   for i ulong n bound 4096
     isLast = eq i lastRow
+    dRow = add i 1
+    if isLast
+      dRow = n
+    end
+    inv = omemcAnsRecip dRow
     for j ulong width bound 264
-      slot = and state 4095
-      sym = ulong get omemcAnsLut slot
-      f = get omemcAnsFreq sym
-      cs = get omemcAnsCum sym
-      state = sub add mul f shr state 12 slot cs
-      while lt state OMEMC_ANS_L bound 4
-        omemcRequire lt pos payloadLen
-        nb = omemcAnsGetOut pos
-        pos = add pos 1
-        state = or shl state 8 nb
-      end
-      r = sub long sym long 256
-      sCur = get omemcAnsS j
-      sumCur = get omemcAnsSumS j
-      maxCur = get omemcAnsMaxS j
-      c = long 0
-      if not isLast
-        pred = long 0
-        if eq am 1
-          avg = div sumCur long add i 1
-          pred = sub sCur avg
-        end
-        if eq am 2
-          pred = sub sCur maxCur
-        end
-        c = sub r pred
-        sCur = add sCur c
-        sumCur = add sumCur sCur
-        if gt sCur maxCur
-          maxCur = sCur
-        end
-        put omemcAnsS j sCur
-        put omemcAnsSumS j sumCur
-        put omemcAnsMaxS j maxCur
-      else
-        pred = long 255
-        if eq am 1
-          avg = div sumCur long n
-          pred = sub mul 2 add avg 128 sCur
-        end
-        if eq am 2
-          pred = add sub mul 2 maxCur sCur 256
-        end
-        c = add r pred
-      end
-      omemcAnsPutSym idx ulong add c long 1024
-      put omemcAnsTot j add get omemcAnsTot j c
+      pos = omemcAnsVerifyCell j isLast inv pos payloadLen idx edit outPos
       idx = add idx 1
     end
   end
   omemcRequire eq pos payloadLen
-  omemcRequire eq state OMEMC_ANS_L
+  for l ulong 4
+    omemcRequire eq get omemcAnsSt l OMEMC_ANS_L
+  end
   idx = ulong 0
   for i ulong n bound 4096
     rowBase = mul i width
