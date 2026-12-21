@@ -1,0 +1,142 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Multi-shard streaming object format and O(1)-RAM linker for causal-anchored
+note 4-way 11-bit rANS v2 executables (x86-64 Linux and AArch64 Linux).
+note Object format ("OMNA02"): 64-byte LE header + payloadLen raw v2 bytes.
+note   0: magic   0x3230414e4d4f ("OMNA02")
+note   1: offset  block start row offset within [0, total)
+note   2: count   rows in block (1..4096)
+note   3: total   total rows across linked table (1..4294967296)
+note   4: width   bytes per row (multiple of 8, 8..264)
+note   5: payload byte length of verified v2 rANS block
+note   6: fnv1a   FNV-1a 64-bit checksum of payload bytes
+note   7: meta    (tx << 8) | kOut
+note Linked layout: [fixed code prefix][concatenated payloads][24B * numBlocks descriptors]
+const OMEMC_ANS_OBJECT ulong 0x3230414e4d4f
+const OMEMC_ANS_MAX_BLOCKS ulong 16384
+
+fn omemcAnsTapeU32 pos ulong val ulong to void
+  put omemcTape pos uchar and val 255
+  put omemcTape add pos 1 uchar and shr val 8 255
+  put omemcTape add pos 2 uchar and shr val 16 255
+  put omemcTape add pos 3 uchar and shr val 24 255
+end
+
+fn omemcAnsTapeU64 pos ulong val ulong to void
+  omemcAnsTapeU32 pos and val 4294967295
+  omemcAnsTapeU32 add pos 4 shr val 32
+end
+
+fn omemcAnsObject offset ulong count ulong width ulong total ulong to int
+  if or or eq count 0 gt count OMEMC_MAX or eq total 0 gt total 4294967296
+    ret 2
+  end
+  if or gt offset total gt count sub total offset
+    ret 2
+  end
+  omemcRead mul count width
+  omemcEndInput
+  omemcAnsFit count width
+  omemcAnsVerify count width
+  payloadLen = get omemcAnsMeta 0
+  tx = get omemcAnsMeta 1
+  kOut = get omemcAnsMeta 2
+  checksum = OMEMC_FNV
+  for i ulong payloadLen bound 2708960
+    v = omemcAnsGetOut i
+    checksum = omemcCheckByte checksum v
+  end
+  omemcWrite64 OMEMC_ANS_OBJECT
+  omemcWrite64 offset
+  omemcWrite64 count
+  omemcWrite64 total
+  omemcWrite64 width
+  omemcWrite64 payloadLen
+  omemcWrite64 checksum
+  omemcWrite64 or shl tx 8 kOut
+  for i ulong payloadLen bound 2708960
+    omemcByte omemcAnsGetOut i
+  end
+  omemcFlush
+  ret 0
+end
+
+fn omemcAnsLinkBuildPrefix origin ulong total ulong width ulong descOff ulong numBlocks ulong totalBytes ulong isA64 bool to ulong
+  if isA64
+    ret omemcAnsA64LinkedBuild origin total width descOff numBlocks totalBytes
+  end
+  ret omemcAnsX86LinkedBuild origin total width descOff numBlocks totalBytes
+end
+
+fn omemcAnsLink origin ulong total ulong width ulong isA64 bool to int
+  if or eq total 0 or gt total 4294967296 or gt origin 4294967296 gt total sub 4294967296 origin
+    ret 2
+  end
+  codeBytes = omemcAnsLinkBuildPrefix origin total width 0 0 0 isA64
+  omemcReserve codeBytes
+  done = ulong 0
+  curOff = ulong 0
+  numBlocks = ulong 0
+  while lt done total bound 16384
+    omemcRead 64
+    omemcRequire eq omemcWord 0 OMEMC_ANS_OBJECT
+    omemcRequire eq omemcWord 1 done
+    count = omemcWord 2
+    omemcRequire and gt count 0 and le count OMEMC_MAX le count sub total done
+    omemcRequire eq omemcWord 3 total
+    omemcRequire eq omemcWord 4 width
+    payloadLen = omemcWord 5
+    expected = omemcWord 6
+    meta = omemcWord 7
+    tx = shr meta 8
+    kOut = and meta 255
+    omemcRequire and le tx 2 and ge kOut 1 le kOut OMEMC_ANS_MAX_CTX
+    omemcRequire and ge payloadLen 20 le payloadLen OMEMC_ANS_OUT_CAP
+    omemcRequire lt numBlocks OMEMC_ANS_MAX_BLOCKS
+    descPos = mul numBlocks 24
+    omemcAnsTapeU32 descPos done
+    omemcAnsTapeU32 add descPos 4 count
+    omemcAnsTapeU32 add descPos 8 payloadLen
+    omemcAnsTapeU32 add descPos 12 0
+    omemcAnsTapeU64 add descPos 16 curOff
+    checksum = OMEMC_FNV
+    left = payloadLen
+    while gt left 0 bound 2708960
+      n = left
+      if gt n 1048576
+        n = 1048576
+      end
+      omemcRead n
+      for i ulong n bound 1048576
+        v = ulong get omemcInput i
+        checksum = omemcCheckByte checksum v
+        omemcByte v
+      end
+      left = sub left n
+    end
+    omemcRequire eq checksum expected
+    curOff = add curOff payloadLen
+    done = add done count
+    numBlocks = add numBlocks 1
+  end
+  omemcEndInput
+  omemcRequire gt numBlocks 0
+  descBytes = mul numBlocks 24
+  for i ulong descBytes bound 393216
+    omemcByte ulong get omemcTape i
+  end
+  omemcFlush
+  totalBytes = add codeBytes add curOff descBytes
+  omemcRequire eq fseek 1 0 2 long totalBytes
+  newCodeBytes = omemcAnsLinkBuildPrefix origin total width curOff numBlocks totalBytes isA64
+  omemcRequire eq newCodeBytes codeBytes
+  omemcPatchStart
+  if isA64
+    omemcWriteCode
+  else
+    for i ulong newCodeBytes bound 16384
+      omemcByte ulong get omemcX86 i
+    end
+  end
+  omemcFlush
+  ret 0
+end
