@@ -1,5 +1,7 @@
 # Omega enwik9 experiment
 
+See the separate [OMAC m10 experiment](omkc/README.md) for the article-aware Re-Pair codec and its per-byte report.
+
 This is a local research candidate for the [Hutter Prize](http://prize.hutter1.net/).
 It uses the same executable in both directions. There is no external dictionary,
 accelerator, network input, runtime dependency or temporary file. An encoder reads
