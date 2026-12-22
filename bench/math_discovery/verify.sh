@@ -38,7 +38,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "=== 1. omega-inspector scan --strict ==="
-for src in intake.om eval_client.om score_deterministic.om mock_server.om refute_check.om; do
+for src in intake.om eval_client.om score_deterministic.om mock_server.om refute_check.om pilot_runner.om; do
   timeout --kill-after=10s 60s "$INSPECTOR" scan --strict "$HERE/$src"
 done
 
@@ -90,6 +90,15 @@ chmod +x "$B/mock_server"
 
 timeout --kill-after=10s 120s "$OMC" < "$HERE/refute_check.om" > "$B/refute_check"
 chmod +x "$B/refute_check"
+
+{
+  printf 'om2\n'
+  sed '/^om2$/d' "$HERE/pilot_runner.om" | sed '/^fn /,$d'
+  cat "$ROOT/om/tls/sha2.om"
+  sed '/^om2$/d' "$HERE/pilot_runner.om" | sed -n '/^fn /,$p'
+} > "$B/pr_full.om"
+timeout --kill-after=10s 120s "$OMC" < "$B/pr_full.om" > "$B/pilot_runner"
+chmod +x "$B/pilot_runner"
 
 echo "=== 3. M0 fixture manifest, hashes, and anti-leakage checks ==="
 while IFS="$(printf '\t')" read -r ds sha lic pol rel rows bytes hsh method; do
@@ -270,5 +279,40 @@ rc=0
 timeout --kill-after=10s 60s "$EVK" --verify-v2 "$B/refutation.tampered" --no-axioms >"$B/tamp.log" 2>&1 || rc=$?
 test "$rc" = 74 && grep -qx 'OMEV02_KERNEL_V2_REJECT rc=74' "$B/tamp.log" || { echo "FAIL: tampered omev2 expected rc=74 got $rc" >&2; exit 1; }
 echo "  neg_tamper_omev2 rc=74 OK"
+
+echo "=== 8. M3 pilot_runner self-test, 24+24 prep, mock pipeline, tamper, & BOARD guard ==="
+timeout --kill-after=10s 30s "$B/pilot_runner" --self-test
+PSHA_1126=$("$B/intake" hash "$HERE/fixtures/brokenarxiv-1126.prompts.tsv" | awk '{print $1}')
+GSHA_1126=$("$B/intake" hash "$HERE/fixtures/brokenarxiv-1126.grader.tsv" | awk '{print $1}')
+timeout --kill-after=10s 30s "$B/pilot_runner" prepare \
+  "$HERE/fixtures/brokenarxiv-1126.prompts.tsv" "$PSHA_1126" \
+  "$HERE/fixtures/brokenarxiv-1126.grader.tsv" "$GSHA_1126" \
+  24 "$B/f24.tsv" "$B/t24.tsv" "$B/e24.tsv" "$B/s24.txt"
+test "$(wc -l < "$B/f24.tsv" | tr -d ' ')" = "24"
+test "$(wc -l < "$B/t24.tsv" | tr -d ' ')" = "24"
+test "$(wc -l < "$B/e24.tsv" | tr -d ' ')" = "48"
+timeout --kill-after=10s 120s sh "$HERE/run_m3_pilot.sh" --mock --count 1 --port 19424 --out-dir "$B/m3_rcpts"
+RCPT_FILE=$(ls "$B/m3_rcpts/"m3-mock.*.json)
+cp "$RCPT_FILE" "$B/m3_tampered.json"
+# Flip 1 byte in copied receipt while keeping same sha256 filename
+RCPT_NAME=$(basename "$RCPT_FILE")
+cp "$RCPT_FILE" "$B/$RCPT_NAME"
+printf ' ' >> "$B/$RCPT_NAME"
+rc=0
+timeout --kill-after=10s 30s "$B/pilot_runner" verify-receipt "$B/$RCPT_NAME" >/dev/null 2>&1 || rc=$?
+test "$rc" = 6 || { echo "FAIL: tampered receipt expected rc=6 got $rc" >&2; exit 1; }
+echo "  neg_tamper_receipt rc=6 OK"
+
+# Busy BOARD.md guard test (using isolated temp BOARD.md + empty nvidia-smi shim)
+mkdir -p "$B/shim"
+printf '#!/bin/sh\nexit 0\n' > "$B/shim/nvidia-smi"
+chmod +x "$B/shim/nvidia-smi"
+NOW_TS=$(date -u +%s)
+printf -- '- 2026-12-22T00:00:00Z CLAIM mode=exclusive dev_mask=1 pid=%s ttl=3600 ts=%s board_ref=gpu holder=test lane_job=guard-test xid_delta=0\n' "$$" "$NOW_TS" > "$B/busy_board.md"
+rc=0
+PATH="$B/shim:$PATH" M3_BOARD_FILE="$B/busy_board.md" M3_SKIP_PS_GUARD=1 \
+  timeout --kill-after=10s 30s sh "$HERE/run_m3_pilot.sh" --port 19426 --out-dir "$B/m3_guard_out" >"$B/g.out" 2>"$B/g.err" || rc=$?
+test "$rc" = 75 && grep -q 'BLOCKED_HARDWARE' "$B/g.err" || { echo "FAIL: busy BOARD guard expected rc=75 got $rc" >&2; exit 1; }
+echo "  neg_busy_board_guard rc=75 OK"
 
 echo "MATH_DISCOVERY_VERIFY PASS"
