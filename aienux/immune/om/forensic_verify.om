@@ -1,0 +1,223 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/forensic_verify.om: Tamper-Evident FIPS 180-4 SHA-256 Chain Verifier (catches any 1-bit tamper).
+note Composes after om/sha256.om and om/forensic_ledger.om in an om2 unit.
+
+global fl_vbuf uchar 65536
+global fl_vcur uchar 32
+global fl_vexp uchar 32
+global fl_vseq ulong 1
+global fl_vreason ulong 1
+global fl_vline ulong 1
+
+text t_fl_ver_ok "CHAIN_VERIFIED entries="
+text t_fl_ver_hd " head="
+text t_fl_ver_bad "CHAIN_TAMPER_CAUGHT line="
+text t_fl_ver_rsn " reason="
+
+fn fl_parse_hex64_vbuf off ulong dst_which ulong to bool
+  for i ulong 32
+    hi = fl_hex_nib get fl_vbuf add off mul i 2
+    lo = fl_hex_nib get fl_vbuf add off add mul i 2 1
+    if or lt hi 0 lt lo 0
+      ret false
+    end
+    b = uchar add mul hi 16 lo
+    if eq dst_which 0
+      if ne b get fl_vcur i
+        ret false
+      end
+    else
+      put fl_vexp i b
+    end
+  end
+  ret true
+end
+
+fn fl_vbuf_eq off ulong s view uchar * to bool
+  for i ulong len s bound 32
+    if ne get fl_vbuf add off i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fl_verify_line lo ulong hi ulong exp_seq ulong to ulong
+  llen = sub hi lo
+  if lt llen 160
+    ret 1
+  end
+  if gt llen 510
+    ret 2
+  end
+  for i ulong llen bound 512
+    c = get fl_vbuf add lo i
+    if or lt c 32 gt c 126
+      ret 3
+    end
+  end
+  if not fl_vbuf_eq lo t_fl_seq
+    ret 4
+  end
+  p = add lo 4
+  sv = ulong 0
+  dcnt = ulong 0
+  while lt p hi bound 24
+    c = get fl_vbuf p
+    if eq c 124
+      break
+    end
+    if or ge dcnt 20 or lt c 48 gt c 57
+      ret 4
+    end
+    sv = add mul sv 10 ulong sub c 48
+    dcnt = add dcnt 1
+    p = add p 1
+  end
+  if or eq dcnt 0 ne sv exp_seq
+    ret 5
+  end
+  hpos = sub hi 70
+  if not fl_vbuf_eq hpos t_fl_hash
+    ret 6
+  end
+  ppos = sub hpos 70
+  if not fl_vbuf_eq ppos t_fl_prev
+    ret 7
+  end
+  if not fl_parse_hex64_vbuf add ppos 6 0
+    ret 8
+  end
+  if not fl_parse_hex64_vbuf add hpos 6 1
+    ret 9
+  end
+  plen = sub hpos lo
+  for i ulong plen bound 512
+    put sh_dat i get fl_vbuf add lo i
+  end
+  sh_all plen
+  for i ulong 32
+    if ne get sh_dig i get fl_vexp i
+      ret 10
+    end
+  end
+  for i ulong 32
+    put fl_vcur i get sh_dig i
+  end
+  ret 0
+end
+
+fn fl_find_nl pos ulong tot ulong to ulong
+  nl = pos
+  while lt nl tot bound 65536
+    if eq get fl_vbuf nl 10
+      ret nl
+    end
+    nl = add nl 1
+  end
+  ret 999999
+end
+
+fn fl_shift_vbuf pos ulong carry ulong to void
+  for i ulong carry bound 512
+    put fl_vbuf i get fl_vbuf add pos i
+  end
+end
+
+fn fl_verify_chunk tot ulong to ulong
+  pos = ulong 0
+  while lt pos tot bound 2048
+    nl = fl_find_nl pos tot
+    if eq nl 999999
+      break
+    end
+    exp_seq = add get fl_vseq 0 1
+    rc = fl_verify_line pos nl exp_seq
+    if ne rc 0
+      put fl_vline 0 exp_seq
+      put fl_vreason 0 rc
+      ret 999999
+    end
+    put fl_vseq 0 exp_seq
+    pos = add nl 1
+  end
+  carry = sub tot pos
+  if gt carry 512
+    put fl_vline 0 add get fl_vseq 0 1
+    put fl_vreason 0 2
+    ret 999999
+  end
+  fl_shift_vbuf pos carry
+  ret carry
+end
+
+fn fl_verify_file path view uchar * to ulong
+  sh_init
+  put fl_vseq 0 0
+  put fl_vreason 0 0
+  put fl_vline 0 0
+  for i ulong 32
+    put fl_vcur i 0
+  end
+  fd = fopen path 0 len path 0 0
+  if lt fd 0
+    put fl_vreason 0 99
+    ret 99
+  end
+  carry = ulong 0
+  for chunk ulong 10000 bound 10000
+    r = read int fd fl_vbuf carry sub 65536 carry
+    if eq r -4
+      continue
+    end
+    if lt r 0
+      x = fclose int fd
+      put fl_vreason 0 98
+      ret 98
+    end
+    tot = add carry ulong r
+    if eq r 0
+      if gt tot 0
+        x = fclose int fd
+        put fl_vline 0 add get fl_vseq 0 1
+        put fl_vreason 0 11
+        ret 11
+      end
+      break
+    end
+    carry = fl_verify_chunk tot
+    if eq carry 999999
+      x = fclose int fd
+      ret get fl_vreason 0
+    end
+  end
+  x = fclose int fd
+  if eq get fl_vseq 0 0
+    put fl_vreason 0 12
+    ret 12
+  end
+  ret 0
+end
+
+fn fl_print_verify_result rc ulong to void
+  nl = new uchar 1 10
+  hx = new uchar 64 0
+  if eq rc 0
+    w1 = write 1 t_fl_ver_ok 0 len t_fl_ver_ok
+    fl_write_u64 1 get fl_vseq 0
+    w2 = write 1 t_fl_ver_hd 0 len t_fl_ver_hd
+    for i ulong 32
+      b = uint get fl_vcur i
+      put hx mul i 2 sh_hexd shr b 4
+      put hx add mul i 2 1 sh_hexd and b 15
+    end
+    w3 = write 1 hx 0 64
+    w4 = write 1 nl 0 1
+  else
+    w1 = write 1 t_fl_ver_bad 0 len t_fl_ver_bad
+    fl_write_u64 1 get fl_vline 0
+    w2 = write 1 t_fl_ver_rsn 0 len t_fl_ver_rsn
+    fl_write_u64 1 rc
+    w3 = write 1 nl 0 1
+  end
+end
