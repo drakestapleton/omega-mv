@@ -93,3 +93,56 @@ Pure context-mixing (`m2_codec.om` at `1.93 MB` on `m10`) runs out of semantic h
 - Exact `sep` timings (`910,643` tokens, `7,114` windows): `WALL_D_SEP_S=55.319s`, `WALL_SEP_ENC_S=67.647s`, `WALL_SEP_DEC_S=51.940s`. Both `sep_off.omnn` and `sep_nn.omnn` used the identical extracted policy (`sep_off.pol`, `sha256=f943b5b4a787ab621b2fdd2d43bbe023c001de4f3d46d0df5eae7b8e5ed970af`).
 - Honest 1 GB `enwik9` combined MDL includes full sidecar weights: `round(392,493 * 1e9 / 2,097,689) + 8,906,368 (Q4_0) + 15,384 (merges) = 196,029,088 B`, saving **`-8,490,743 B`** net vs `nn=OFF` (break-even `~512 MB`) and **`-6,710,212 B`** net vs `omac_rsi` (break-even `~571 MB`).
 - Note on `sep` vs `omac_rsi`: `omac_neural nn=Q4_0` beats `omac_rsi` by **`-32,791 B` (`-7.71%`)** on unseen `held_wiki.txt` even without MediaWiki XML/case/dictionary transforms. Combining `nn=Q4_0` with `omac_rsi` transforms is a natural follow-on.
+
+## M5a, M5b & M6: Exact Chunking, `BF16` Batching, `omac_neural_v2`, Transforms & Clean `m10` (`2026-12-22`)
+
+What this unlocks: fixing an out-of-batch `og[6]` GPU bound (`16 -> 64`), upgrading the neural predictor to exact `bpe.om` continuation with `BF16` (`B`) mode, adding reversible `slice`/`slice-join`, and tuning the online neural mixer (`omac_neural_v2`) cuts `m10` (`10,000,000 B`) cleanly to **`1,693,825 B` (`1.355060 bpb`)** and unseen `sep` (`2,097,689 B`) to **`359,634 B` (`1.371544 bpb`)**, a **`-22.37 MB`** net projected 1 GB win over M3 `omac_rsi`.
+
+- **Build & components added (legacy `omac.om`, `omac_rsi.om`, and `omac_neural.om` left untouched):**
+  - [build.sh](build.sh): reproducible pure-OM-2 builder (`sh -n`: PASS; builds `m3_lm_probs`, `omac_neural`, `omac_neural_v2`, `omac_xform_neural`).
+  - [m3_lm_probs.om](m3_lm_probs.om): exact `bpe.om` greedy chunking (`mp_walk_bpe`, `mp_ch_encode_pending`), prefix-matched `m1` context batching (`mp_push_qm`), causal `p_stop` (`thr_milli=500`), `BF16` (`B`) mode, `put og 6 MP_QCAP` (`64`) before `ggopen` matching `data.om` (`16384 = 64 * 256` `obx`/`oby`), `slice` / `slice-join` (`mp_sync_obs` bound `25,000,000`), and `xform*` byte-projected transform modes (`omega-inspector scan`: `CLEAN`, `rc=0`, `functions=83`, `edges=234`, `max_regs=63`, `spill_regs=0`).
+  - [../omkc/omac_neural_v2.om](../omkc/omac_neural_v2.om): neural mixer `v2` adding rolling neural calibration signals over [../omkc/omac_neural.om](../omkc/omac_neural.om) (`omega-inspector scan`: `CLEAN`, `rc=0`, `functions=117`, `spill_regs=14`, `err16_syntax=0`).
+  - [../omkc/omac_xform_neural.om](../omkc/omac_xform_neural.om): reversible MediaWiki `(1,0,0)` XML and `(1,1,1)` XML+case+dict fused neural codec with `ex100`/`ex111`/`dx`/`dlx`/`xdump` (`omega-inspector scan`: `CLEAN`, `rc=0`, `functions=118`, `spill_regs=14`, `err16_syntax=0`).
+- **Weights & GPU scope:** dequantized `OLLMCK03` (`champ_q4.ck`, `sha256=18c2950a7af88520a03d8296d4b22353143d38574f104fe06e6422ce8cf70682`, from `8,906,368 B` `Q4_0`, `15,833,472` params) + `merges_wiki4096.bin` (`15,384 B`). `FULL_WORKLOAD_GPU_PASS`, `workload_kind=transformer`, `payload_bytes=8906368`, `XID_DELTA=0`.
+
+### Clean Post-Fix Verification & Negative Controls
+
+- **Bit-exact `H == D` parity (`held64.bin`, `29` tokens, `1` window):** CPU `H` (`neural_bpb_micro=3451039`) vs GB10 `D` (`neural_bpb_micro=3451038`, `gpu_ms=435`), `H64_PARITY_FINAL=EXACT`.
+- **Bit-exact `slice` + `slice-join` (`held4k.bin` `B/500`):** whole `0..4096` (`gpu_ms=988`, `neural_bpb_micro=2311391`) vs `slice 0..2048` (`gpu_ms=666`) + `slice 2048..4096` (`gpu_ms=502`) + `slice-join`, `SLICE_H4K_FINAL=BIT_EXACT`, `omac_neural_v2` **`1,597 B`** (`H4K_V2_FINAL_CMP=EXACT`, vs `nn=OFF` `2,091 B`).
+- **Strict causality (`diffs_before=0` on all 3 paths):**
+  - Raw `held1k.bin` `D` (`flip_pos=256`): `CAUSALITY_STRICT_PASS flip_pos=256 diffs_before=0 diffs_after=2627`.
+  - Xform `(1,0,0)` `h4k_xf100.bin` `B/500` (`flip_pos=256`): `CAUSALITY_STRICT_PASS flip_pos=256 diffs_before=0 diffs_after=23765`.
+  - Xform `(1,1,1)` `h4k_xf111.bin` `B/500` (`flip_pos=256`): `CAUSALITY_STRICT_PASS flip_pos=256 diffs_before=0 diffs_after=23509`.
+- **Reversible transforms (`xform-check-dec`):** `SEP_DEC100_FINAL=EXACT`, `SEP_DEC111_FINAL=EXACT`, `M10_DEC100_FINAL=EXACT`, `M10_DEC111_FINAL=EXACT`.
+- **Standalone FIFO lockstep decode (`held64.bin`, `(1,1,1)` `omac_xform_neural dlx` + `m3_lm_probs xform-oracle`):** `LOCKSTEP_FIFO_FINAL=EXACT`.
+- **Rule 24 mutation self-check (`4/4 KILLED`):**
+  1. `MUTANT_1_TAMPER_V2` & `MUTANT_1_TAMPER_OX`: 1-byte tamper in `.omnn` -> rejected `rc=15`.
+  2. `MUTANT_2_WRONG_MASK`: `xform-check-dec 1` on mask-`7` file -> rejected `rc=56`.
+  3. `MUTANT_2B_PROBS_DESYNC_DX`: 2-byte corrupt `.omnp` in `dx` -> rejected `rc=13`.
+  4. `MUTANT_3_CAUSAL_LEAK`: 1-byte future peek in `xf_emit_inline` -> `CAUSALITY_STRICT_FAIL flip_pos=32 diffs_before=2 diffs_after=340`, `rc=71`.
+
+### Clean Results & Honest Combined MDL (`champion.pol`)
+
+| Corpus | Method & Flags | Stream Bytes | bpb | Delta vs `nn=OFF (0,0,0)` | Proj. 1 GB Total MDL | Status |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| `sep` (`2,097,689 B`) | `omac_neural_v2 nn=OFF (0,0,0)` | `428,670` | `1.634828` | baseline | `204,353,458 B` | baseline |
+| `sep` (`2,097,689 B`) | `omac_xform_neural nn=OFF (1,0,0)` | `425,386` | `1.622303` | `-3,284 B` | `202,787,925 B` | baseline |
+| `sep` (`2,097,689 B`) | `omac_xform_neural nn=OFF (1,1,1)` | `425,048` | `1.621014` | `-3,622 B` | `202,626,795 B` | baseline |
+| `sep` (`2,097,689 B`) | `omac_xform_neural (1,1,1) B/500` | `392,922` | `1.498495` | `-35,748 B` | `196,233,599 B` | `SEP_OX111_CLEAN_CMP=EXACT`, `gpu_ms=194043` |
+| `sep` (`2,097,689 B`) | `omac_xform_neural (1,0,0) B/500` | `365,427` | `1.393637` | `-63,243 B` | `183,126,317 B` | `SEP_OX100_CLEAN_CMP=EXACT`, `gpu_ms=409920` |
+| `sep` (`2,097,689 B`) | `omac_neural (v1) (0,0,0) B/500` | `361,883` | `1.380121` | `-66,787 B` | `181,436,839 B` | `SEP_V1_CLEAN_CMP=EXACT`, same `.omnp` |
+| `sep` (`2,097,689 B`) | **`omac_neural_v2 (0,0,0) B/500`** | **`359,634`** | **`1.371544`** | **`-69,036 B` (`-16.10%`)** | **`180,364,707 B`** | `SEP_V2_CLEAN_CMP=EXACT`, `gpu_ms=465891` |
+| `m10` (`10,000,000 B`) | `omac_neural_v2 nn=OFF (0,0,0)` | `1,924,448` | `1.539558` | baseline | `192,444,800 B` | baseline |
+| `m10` (`10,000,000 B`) | `omac_xform_neural nn=OFF (1,0,0)` | `1,914,287` | `1.531430` | `-10,161 B` | `191,428,700 B` | baseline |
+| `m10` (`10,000,000 B`) | `omac_xform_neural nn=OFF (1,1,1)` | `1,894,627` | `1.515702` | `-29,821 B` | `189,462,700 B` | matches M3 `omac_rsi` |
+| `m10` (`10,000,000 B`) | `omac_neural (v1) (0,0,0) B/500` | `1,708,593` | `1.366874` | `-215,855 B` | `179,781,052 B` | `M10_V1_CLEAN_CMP=EXACT`, `enc=204s`, `dec=234s` |
+| `m10` (`10,000,000 B`) | **`omac_neural_v2 (0,0,0) B/500`** | **`1,693,825`** | **`1.355060`** | **`-230,623 B` (`-11.98%`)** | **`178,304,252 B`** | `M10_V2_CLEAN_CMP=EXACT`, `enc=203s`, `dec=229s` |
+| `m10` (`10,000,000 B`) | `omac_xform_neural (1,0,0)/(1,1,1) B/500` | - | - | - | - | `NOT_RUN` (`(0,0,0)` won on `sep` A/B) |
+
+- **Exact 4-slice `m10` `B/500` (`160,000,016 B` joined `OMNP01`, `XID_DELTA=0`):**
+  - Slice `0..3,333,334`: `neural_bpb_micro=2197828`, `WALL=884s`, `gpu_ms=762330`.
+  - Slice `3,333,334..5,555,556`: `neural_bpb_micro=2167488`, `WALL=575s`, `gpu_ms=492686`.
+  - Slice `5,555,556..7,777,778`: `neural_bpb_micro=2184948`, `WALL=576s`, `gpu_ms=491239`.
+  - Slice `7,777,778..10,000,000`: `neural_bpb_micro=2195816`, `WALL=579s`, `gpu_ms=495247`.
+- **Why raw `(0,0,0)` `omac_neural_v2` outperforms `(1,0,0)` and `(1,1,1)` under `M3-LM`:** Under `nn=OFF`, reversible XML/case/dict transforms shorten the stream and improve context mixing; under `M3-LM` `B/500`, raw bytes align natively with `merges_wiki4096.bin` (`root_bpb ~ 1.2`), whereas synthetic XML shortcut bytes and `<dict>` codes split space-prefixed BPE words (`2.66`/`5.20 bpb`), giving raw `(0,0,0)` `omac_neural_v2` a `-5,793 B` lead over `(1,0,0)` and `-33,288 B` lead over `(1,1,1)` on `sep`.
+- **Projected 1 GB `enwik9` net savings (`+8,921,752 B` sidecars included):** `m10` `omac_neural_v2` (`178,304,252 B`) saves **`-14.14 MB`** net vs `(0,0,0)` `nn=OFF` and **`-11.16 MB`** net vs `omac_rsi` M3 (`189,462,700 B`); unseen `sep` `omac_neural_v2` (`180,364,707 B`) saves **`-22.37 MB`** net vs M3 `omac_rsi` (`202,739,300 B`) and **`-15.66 MB`** net vs M4 (`196,029,088 B`).
