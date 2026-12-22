@@ -2502,4 +2502,29 @@ fn main to int
   ret run 1
 end'
 
+run_case "pos_canail_rv_s_inline" 0 'om2
+fn v3_rv_s u_imm ulong u_rs2 ulong u_rs1 ulong u_f3 ulong to ulong
+  ret or or shl and shr u_imm 5 127 25 shl and u_rs2 31 20 or or shl and u_rs1 31 15 shl and u_f3 7 12 or shl and u_imm 31 7 0x23
+end
+fn main to int
+  a = ulong 0
+  b = ulong 1
+  c = ulong 2
+  d = ulong 3
+  e = ulong 4
+  f = ulong 5
+  g = ulong 6
+  h = ulong 7
+  w = v3_rv_s add a 8 add b 1 add c 1 3
+  if eq w 0
+    ret 1
+  end
+  s = add add add a b c d
+  s = add s add add e f add g h
+  if ne s 28
+    ret 2
+  end
+  ret 0
+end'
+
 echo "GATE-RANGE PASS"
