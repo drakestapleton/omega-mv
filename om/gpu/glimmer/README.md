@@ -1,6 +1,6 @@
 # Meta Muse Glimmer 1.5 (30B NVFP4) Pure Seeded Omega SM121 Kernels
 
-This package runs Meta Muse Glimmer 1.5 (30B dense NVFP4 text architecture) directly on NVIDIA Blackwell GB10 silicon using 100% pure seeded Omega (`.om` compiled by `seed/out/omc`) with zero C, zero CUDA toolkit, zero `libcuda.so.1`, and zero Python scaffolding. One static 263 KB AArch64 ELF binary (`glimmer-native`) audits every emitted SM121 instruction stream statically, verifies 14/14 live GB10 CPU-vs-GPU parity checks, and executes all 52 layers plus the 202,048-vocabulary NVFP4 `lm_head` and logit softcap in a single native GPFIFO submission.
+This package runs Meta Muse Glimmer 1.5 (30B dense NVFP4 text architecture) directly on NVIDIA Blackwell GB10 silicon using 100% pure seeded Omega (`.om` compiled by `seed/out/omc`) with zero C, zero CUDA toolkit, zero `libcuda.so.1`, and zero Python scaffolding. Two static AArch64 ELF binaries (`glimmer-native` and `glimmer-decode`) audit every emitted SM121 instruction stream statically, verify 14/14 live GB10 CPU-vs-GPU parity checks, stream all 1,463 real text tensors (15.67 GB across Shards 1-4) into UVM, and generate coherent English responses at ~10 tok/s in single-submit native GPFIFO execution.
 
 ## Architecture Implemented (Verified Against Pinned HF `10be8b0a`)
 
@@ -23,22 +23,31 @@ Note on NVFP4 Tensor Core `OMMA.SF.16864`: `gpu/tile/sm121_addresses.om` (`taWid
 - `emit_fast.om`: Pipelined SM121 SASS emitter (9 kernels `a`..`i`, `<= R61`, 6-cycle ALU floor, tiled 2048-float SMEM `x` for arbitrary `K%256==0`, Split-K GQA-16 flash attention + fused sigmoid gate).
 - `native_run.om`: Static SM121 SASS auditor (`--audit`), SASS emitter CLI (`--emit-ref`, `--emit-fast`), live GB10 14/14 CPU-vs-GPU parity suite (`--parity-only`), and 52-layer single-submit GPFIFO benchmark.
 - `kernels.list`: Manifest of all 9 fast kernels (registers, SMEM bytes, parameter ABI) for `seed/kflow/kpack.om`.
-- `build.sh`: Pure-Omega build, `ldd` static-ELF check, `--audit` gate, and `.cubin` packer.
+- `decoder/safetensors.om`: Pure OM-2 multi-shard safetensors parser & 4-arena UVM loader resolving all 1,463 text tensors (`15,670,315,656 B`) by exact header name across Shards 1-4 (handling L2, L29, L47 shard splits fail-closed) and widening all 209 BF16 RMSNorm weights to FP32.
+- `decoder/tokenizer.om`: Pure OM-2 ByteLevel BPE tokenizer reading `tokenizer.json` directly (`200,000` base + `2,048` added = `202,048` vocab) with exact `chat_template.jinja` framing (`BOS=200000`, `EOS=[200001, 200008]`, `EOM=200007`, `<|start|>=200022`, `<|message|>=200023`, `<|patch|>=200092`).
+- `decoder/decode.om` + `decoder/decode-cli.om`: Full 52-layer real-weight GB10 text decoder (`glimmer-decode`) with 39 local rolling `W=2048` KV rings (`L%4!=3`, RoPE `theta=500000`), 13 global `T_cap=4096` NoPE KV buffers (`L%4==3`), plus `--embed-in <f32file>` (splices `[N_vis, 6656]` vision embeddings at `<|patch|>` `200092`) and `--dump-hidden <f32file>` hooks for M5 multimodal integration.
+- `build.sh`: Pure-Omega build, `ldd` static-ELF check (`glimmer-native` and `glimmer-decode`), `--audit` gate, and `.cubin` packer.
 
 ## Build & Verify (DGX Spark AArch64)
 
 ```bash
 sh om/gpu/glimmer/build.sh /tmp/glimmer-out
 ldd /tmp/glimmer-out/glimmer-native        # not a dynamic executable
+ldd /tmp/glimmer-out/glimmer-decode        # not a dynamic executable
 /tmp/glimmer-out/glimmer-native --audit    # CPU-only static SASS audit (18/18 kernels)
+/tmp/glimmer-out/glimmer-decode --check-weights   # CPU-only 1,463-tensor header check
+/tmp/glimmer-out/glimmer-decode --selftest-tok    # CPU-only tokenizer roundtrip check
 ```
 
-Live GB10 parity + 52-layer single-submit GPFIFO benchmark (inside an exclusive `spark-window` on Spark):
+Live GB10 real-weight 52-layer text generation (inside an exclusive `spark-window` on Spark):
 
 ```bash
-WID=$(spark-window open glimmer-m2-live --lease 10 --gb10 exclusive --quiet exclusive --wait | tail -n 1)
+WID=$(spark-window open glimmer-m3-real --lease 15 --gb10 exclusive --quiet exclusive --wait | tail -n 1)
 trap 'spark-window close "$WID" >/dev/null 2>&1 || true' EXIT
-spark-window run /tmp/glimmer-out/glimmer-native
+spark-window run /tmp/glimmer-out/glimmer-decode --max-tokens 96 \
+  --prompt "What is the capital of France? Answer in one sentence." \
+  --prompt "Compute 17 * 23 and explain briefly." \
+  --prompt "Write a one-line Python function to reverse a string."
 ```
 
 ## Verified Results (Spark GB10, `XID_DELTA=0`)
@@ -95,3 +104,25 @@ Metadata: `workload_kind=transformer`, `model=muse-glimmer-1.5-30b-nvfp4`, `payl
 | `mut3_rope_on_nope` | Forced RoPE when `apply_rope == 0` in `glfQkNormRopeFast` | Live GB10 Check 9 (`qk_norm_nope_q_global`) | `max_abs_err = 13.252553`, `rc=11` |
 | `mut4_inv_ws2` | Inverted `weight_scale_2` (`1 / ws2`) in `glfNvfp4GemvFast` | Live GB10 Check 5 (`nvfp4_gemv_k6656`) | `max_abs_err = 12,112,542.93`, `rc=11` |
 | `mut5_static_hazard` | Injected `LDS` WAR address hazard on `R37` in `glfQkNormRopeFast` | Static `--audit` (`sm121_addresses.om`) | `AUDIT_FAIL: kernel=3 status=1 pc=95->97 R37`, `rc=72` |
+
+### Real-Weight 52-Layer Text Decoder on GB10 (`FULL_WORKLOAD_GPU_PASS`, `XID_DELTA=0`)
+
+Metadata: `workload_kind=transformer`, `model=muse-glimmer-1.5-30b-nvfp4`, `payload_bytes=15670315656` (1,463 real text tensors streamed across Shards 1-4 from pinned HF `10be8b0a`), `layers=52`, `D=6656`, `I=19968`, `V=202048`, `H=32`, `Hkv=2`, `W=2048`, `XID_DELTA=0` (`spark-window` `20261222T134335Z-a87f38`):
+
+- Checkpoint load: `21,408 ms` cold (`12,094-12,890 ms` warm page cache), `tensors=1463`, `payload_bytes=15670315656`.
+- Speed vs GB10 `236.9 GB/s` LPDDR5X roofline (`15.67 GB / 236.9 GB/s = 66.1 ms/tok = 15.12 tok/s`):
+  - Prompt prefill (token-by-token 52L): `10.32-10.52 tok/s` (`95-97 ms/tok`).
+  - Decode (52L + 202K `lm_head` + softcap): **`9.82-10.24 tok/s`** (`98-102 ms/tok`, **67.7% of measured DRAM roofline** with `stall=6` ALU floor and zero CUDA).
+- Verbatim real-weight generations (exact `chat_template.jinja` framing, `reasoning_effort=low` / `Reasoning strength: 8.`):
+  1. `"What is the capital of France? Answer in one sentence."` -> `...<|eom|><|start|>assistant to=user<|message|>The capital of France is Paris.` (`34 tok`, `10.06 tok/s`, natural `EOS_EOT(200008)`).
+  2. `"Compute 17 * 23 and explain briefly."` -> `...17*23 = 17*20 + 17*3 = 340 + 51 = 391...<|eom|><|start|>assistant to=user<|message|>$17 \times 23 = 391$ Break it down: $17 \times` (`96 tok`, `9.82 tok/s`).
+  3. `"Write a one-line Python function to reverse a string."` -> `...<|eom|><|start|>assistant to=user<|message|>def reverse(s): return s[::-1]` (`42 tok`, `10.24 tok/s`, natural `EOS_EOT(200008)`).
+- Multimodal hooks verified live: `--dump-hidden` wrote `26,624 B` (`6656` f32); `--embed-in` spliced 1 vision row at `<|patch|>` (`200092`) cleanly (`10.08 tok/s`).
+
+### M3 Real-Weight Mutation Self-Checks (3/3 Caught, `XID_DELTA=0`)
+
+| Mutant | Injected Defect | Caught By | Observed Failure |
+|---|---|---|---|
+| `mut1_bad_tensor` | Corrupted `.mlp.down_proj.weight` lookup in `safetensors.om` | CPU `--check-weights` | Fail-closed `rc=16` (`loaded_tensors=32`) |
+| `mut2_uncen_norm` | Flipped `input_layernorm` centered `1+w` (`mode=1`) to `*w` (`mode=2`) in `decode.om` | Live GB10 Prompt 1 | Output collapsed to 16 repeated newlines `GEN_IDS=[368,368,...,368]` |
+| `mut3_rope_global` | Forced `applyRope=1` on all 13 global NoPE layers (`L%4==3`) in `decode.om` | Live GB10 Prompt 1 | Diverged at generated token #3 (`[328,19669,200023,2991,...]` vs clean `[328,19669,200023,3668,...]`, 13/16 tokens changed) |

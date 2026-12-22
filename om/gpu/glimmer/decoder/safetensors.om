@@ -1,0 +1,623 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure seeded OM-2 multi-shard safetensors parser & UVM arena loader for Meta Muse Glimmer 1.5 (30B NVFP4).
+note Streams all 1,463 text tensors (7 global + 52 layers x 28 tensors) across Shards 1..4 (~15.67 GB)
+note into 4 GPU-cached UVM arenas (256-byte aligned), resolving every tensor by exact header name across shards
+note (handling L2, L29, L47 shard splits cleanly) and verifying exact dtype & byte size fail-closed.
+note Widens all 209 BF16 RMSNorm weight vectors (6656 elems) to FP32 on load.
+
+const GS_ARENA_SZ ulong 4831838208
+const GS_HDR_MAX ulong 131072
+const GS_SHARDS ulong 4
+
+global gsShardFd int 4
+global gsHdr uchar 524288
+global gsHdrLen ulong 4
+global gsDataBase ulong 4
+global gsIoBuf uchar 1048576
+global gsF32Buf uchar 1048576
+global gsArena long 4
+global gsArenaVa ulong 4
+global gsArenaCur ulong 1
+global gsArenaPos ulong 4
+global gsCurAr ulong 1
+global gsCurOff ulong 1
+global gsNameBuf uchar 256
+global gsPathBuf uchar 512
+global gsTotalBytes ulong 1
+global gsLoadedCount ulong 1
+global gsCheckOnly ulong 1
+
+note Global non-layer text tensor VAs (7 slots):
+note  0: embed.weight         (U8      [202048,3328]  672415744 B)
+note  1: embed.weight_scale   (F8_E4M3 [202048,416]    84051968 B)
+note  2: embed.weight_scale_2 (F32     [1]                    4 B)
+note  3: lm_head.weight       (U8      [202048,3328]  672415744 B)
+note  4: lm_head.weight_scale (F8_E4M3 [202048,416]    84051968 B)
+note  5: lm_head.weight_scale_2 (F32   [1]                    4 B)
+note  6: final norm.weight    (BF16->F32 [6656]    13312->26624 B)
+global gsGW ulong 8
+
+note Per-layer tensor VAs (52 layers x 28 slots = 1456):
+note  0: input_layernorm.weight           (BF16->F32 13312->26624)
+note  1: post_attention_layernorm.weight  (BF16->F32 13312->26624)
+note  2: pre_feedforward_layernorm.weight (BF16->F32 13312->26624)
+note  3: post_feedforward_layernorm.weight(BF16->F32 13312->26624)
+note  4..6:   self_attn.q_proj.{weight, weight_scale, weight_scale_2}
+note  7..9:   self_attn.k_proj.{weight, weight_scale, weight_scale_2}
+note 10..12:  self_attn.v_proj.{weight, weight_scale, weight_scale_2}
+note 13..15:  self_attn.gate_proj.{weight, weight_scale, weight_scale_2}
+note 16..18:  self_attn.o_proj.{weight, weight_scale, weight_scale_2}
+note 19..21:  mlp.gate_proj.{weight, weight_scale, weight_scale_2}
+note 22..24:  mlp.up_proj.{weight, weight_scale, weight_scale_2}
+note 25..27:  mlp.down_proj.{weight, weight_scale, weight_scale_2}
+global gsLW ulong 1456
+
+text gsSuf1 "/model-00001-of-00005.safetensors"
+text gsSuf2 "/model-00002-of-00005.safetensors"
+text gsSuf3 "/model-00003-of-00005.safetensors"
+text gsSuf4 "/model-00004-of-00005.safetensors"
+
+text gsDtU8 "U8"
+text gsDtF8 "F8_E4M3"
+text gsDtF32 "F32"
+text gsDtBf16 "BF16"
+
+text gsNEmbedW "model.language_model.embed_tokens.weight"
+text gsNEmbedS "model.language_model.embed_tokens.weight_scale"
+text gsNEmbedS2 "model.language_model.embed_tokens.weight_scale_2"
+text gsNLmW "lm_head.weight"
+text gsNLmS "lm_head.weight_scale"
+text gsNLmS2 "lm_head.weight_scale_2"
+text gsNNorm "model.language_model.norm.weight"
+
+text gsLPre "model.language_model.layers."
+text gsL0 ".input_layernorm.weight"
+text gsL1 ".post_attention_layernorm.weight"
+text gsL2 ".pre_feedforward_layernorm.weight"
+text gsL3 ".post_feedforward_layernorm.weight"
+text gsL4 ".self_attn.q_proj.weight"
+text gsL5 ".self_attn.q_proj.weight_scale"
+text gsL6 ".self_attn.q_proj.weight_scale_2"
+text gsL7 ".self_attn.k_proj.weight"
+text gsL8 ".self_attn.k_proj.weight_scale"
+text gsL9 ".self_attn.k_proj.weight_scale_2"
+text gsL10 ".self_attn.v_proj.weight"
+text gsL11 ".self_attn.v_proj.weight_scale"
+text gsL12 ".self_attn.v_proj.weight_scale_2"
+text gsL13 ".self_attn.gate_proj.weight"
+text gsL14 ".self_attn.gate_proj.weight_scale"
+text gsL15 ".self_attn.gate_proj.weight_scale_2"
+text gsL16 ".self_attn.o_proj.weight"
+text gsL17 ".self_attn.o_proj.weight_scale"
+text gsL18 ".self_attn.o_proj.weight_scale_2"
+text gsL19 ".mlp.gate_proj.weight"
+text gsL20 ".mlp.gate_proj.weight_scale"
+text gsL21 ".mlp.gate_proj.weight_scale_2"
+text gsL22 ".mlp.up_proj.weight"
+text gsL23 ".mlp.up_proj.weight_scale"
+text gsL24 ".mlp.up_proj.weight_scale_2"
+text gsL25 ".mlp.down_proj.weight"
+text gsL26 ".mlp.down_proj.weight_scale"
+text gsL27 ".mlp.down_proj.weight_scale_2"
+
+fn gsAlign256 v ulong to ulong
+  ret and add v 255 0xffffffffffffff00
+end
+
+fn gsPreadHdr fd int shard ulong off ulong n ulong to bool
+  base = mul shard GS_HDR_MAX
+  done = ulong 0
+  while lt done n bound 65536
+    r = pread fd gsHdr add base done sub n done long add off done
+    if eq r -4
+      continue
+    end
+    if le r 0
+      ret false
+    end
+    done = add done ulong r
+  end
+  ret true
+end
+
+fn gsPreadIo fd int off ulong n ulong to bool
+  done = ulong 0
+  while lt done n bound 65536
+    r = pread fd gsIoBuf done sub n done long add off done
+    if eq r -4
+      continue
+    end
+    if le r 0
+      ret false
+    end
+    done = add done ulong r
+  end
+  ret true
+end
+
+fn gsBuildPath dir view uchar * dlen ulong suf view uchar * to ulong
+  for i ulong dlen bound 384
+    put gsPathBuf i get dir i
+  end
+  sl = len suf
+  for i ulong sl bound 128
+    put gsPathBuf add dlen i get suf i
+  end
+  ret add dlen sl
+end
+
+fn gsOpenShard dir view uchar * dlen ulong idx ulong to bool
+  plen = ulong 0
+  if eq idx 0
+    plen = gsBuildPath dir dlen gsSuf1
+  end
+  if eq idx 1
+    plen = gsBuildPath dir dlen gsSuf2
+  end
+  if eq idx 2
+    plen = gsBuildPath dir dlen gsSuf3
+  end
+  if eq idx 3
+    plen = gsBuildPath dir dlen gsSuf4
+  end
+  fd = fopen gsPathBuf 0 plen 0 0
+  if lt fd 0
+    ret false
+  end
+  if not gsPreadIo int fd 0 8
+    rc = fclose int fd
+    ret false
+  end
+  hlen = ulong 0
+  for i ulong 8
+    hlen = or hlen shl ulong get gsIoBuf i mul i 8
+  end
+  if or eq hlen 0 gt hlen GS_HDR_MAX
+    rc = fclose int fd
+    ret false
+  end
+  if not gsPreadHdr int fd idx 8 hlen
+    rc = fclose int fd
+    ret false
+  end
+  put gsShardFd idx int fd
+  put gsHdrLen idx hlen
+  put gsDataBase idx add hlen 8
+  ret true
+end
+
+fn gsCloseShards to void
+  for i ulong GS_SHARDS
+    fd = get gsShardFd i
+    if ge fd 0
+      rc = fclose fd
+      put gsShardFd i -1
+    end
+  end
+end
+
+fn gsParseU64 base ulong pos ulong lim ulong dst edit ulong 2 to ulong
+  v = ulong 0
+  p = pos
+  while lt p lim bound 32
+    c = get gsHdr add base p
+    if or lt c 48 gt c 57
+      break
+    end
+    v = add mul v 10 ulong sub c 48
+    p = add p 1
+  end
+  put dst 0 v
+  put dst 1 p
+  ret p
+end
+
+fn gsSkipToBr base ulong s ulong qlim ulong to ulong
+  p = s
+  while lt p qlim bound 32
+    if eq get gsHdr add base p 91
+      ret p
+    end
+    p = add p 1
+  end
+  ret qlim
+end
+
+fn gsSkipSep base ulong s ulong qlim ulong to ulong
+  p = s
+  while lt p qlim bound 16
+    c = get gsHdr add base p
+    if and ne c 44 ne c 32
+      ret p
+    end
+    p = add p 1
+  end
+  ret qlim
+end
+
+note Verify dtype string inside entry [qStart..qlim) and extract data_offsets [lo, hi] into dst[0..1].
+fn gsParseEntry shard ulong qStart ulong dt view uchar * dst edit ulong 2 to bool
+  tmp = new ulong 2 0
+  base = mul shard GS_HDR_MAX
+  hlen = get gsHdrLen shard
+  qlim = add qStart 220
+  if gt qlim hlen
+    qlim = hlen
+  end
+  dtOk = false
+  dtl = len dt
+  q = qStart
+  while lt q qlim bound 256
+    if eq get gsHdr add base q 100
+      if eq get gsHdr add base add q 1 116
+        if eq get gsHdr add base add q 2 121
+          if eq get gsHdr add base add q 3 112
+            if eq get gsHdr add base add q 4 101
+              p = add q 6
+              while and lt p qlim ne get gsHdr add base p 34 bound 16
+                p = add p 1
+              end
+              p = add p 1
+              if le add p dtl qlim
+                m = true
+                for j ulong dtl bound 16
+                  if ne get gsHdr add base add p j get dt j
+                    m = false
+                    break
+                  end
+                end
+                if and m eq get gsHdr add base add p dtl 34
+                  dtOk = true
+                end
+              end
+            end
+          end
+        end
+      end
+      if eq get gsHdr add base add q 1 97
+        if eq get gsHdr add base add q 2 116
+          if eq get gsHdr add base add q 3 97
+            if eq get gsHdr add base add q 12 34
+              s = gsSkipToBr base add q 13 qlim
+              if lt s qlim
+                s = gsParseU64 base add s 1 qlim tmp
+                lo = get tmp 0
+                s = gsSkipSep base s qlim
+                s = gsParseU64 base s qlim tmp
+                hi = get tmp 0
+                put dst 0 lo
+                put dst 1 hi
+                ret and dtOk gt hi lo
+              end
+            end
+          end
+        end
+      end
+    end
+    q = add q 1
+  end
+  ret false
+end
+
+fn gsFindInShard shard ulong nlen ulong dt view uchar * dst edit ulong 2 to bool
+  base = mul shard GS_HDR_MAX
+  hlen = get gsHdrLen shard
+  if lt hlen add nlen 16
+    ret false
+  end
+  p = ulong 0
+  lim = sub hlen add nlen 4
+  while lt p lim bound 140000
+    if eq get gsHdr add base p 34
+      if eq get gsHdr add base add add p 1 nlen 34
+        if eq get gsHdr add base add add p 2 nlen 58
+          ok = true
+          for j ulong nlen bound 256
+            if ne get gsHdr add base add add p 1 j get gsNameBuf j
+              ok = false
+              break
+            end
+          end
+          if ok
+            ret gsParseEntry shard add add p 3 nlen dt dst
+          end
+        end
+      end
+    end
+    p = add p 1
+  end
+  ret false
+end
+
+note Search all 4 shards for exact tensor name in gsNameBuf[0..nlen), verify dtype and exact byte size.
+note Returns shard index 0..3 or 255 on failure. Writes [lo, hi] into dst[0..1].
+fn gsFindAny nlen ulong dt view uchar * wantBytes ulong dst edit ulong 2 to ulong
+  for sh ulong GS_SHARDS
+    if gsFindInShard sh nlen dt dst
+      nb = sub get dst 1 get dst 0
+      if eq nb wantBytes
+        ret sh
+      end
+      ret 255
+    end
+  end
+  ret 255
+end
+
+fn gsAlloc nbytes ulong to bool
+  a = get gsArenaCur 0
+  off = gsAlign256 get gsArenaPos a
+  if gt add off nbytes GS_ARENA_SZ
+    a = add a 1
+    if ge a 4
+      ret false
+    end
+    put gsArenaCur 0 a
+    off = ulong 0
+  end
+  put gsArenaPos a add off nbytes
+  put gsCurAr 0 a
+  put gsCurOff 0 off
+  ret true
+end
+
+fn gsLoadTensor nlen ulong dt view uchar * wantBytes ulong widenBf16 bool to ulong
+  ext = new ulong 2 0
+  sh = gsFindAny nlen dt wantBytes ext
+  if eq sh 255
+    ret 18446744073709551615
+  end
+  put gsTotalBytes 0 add get gsTotalBytes 0 wantBytes
+  put gsLoadedCount 0 add get gsLoadedCount 0 1
+  if ne get gsCheckOnly 0 0
+    ret 0
+  end
+  allocBytes = wantBytes
+  if widenBf16
+    allocBytes = mul wantBytes 2
+  end
+  if not gsAlloc allocBytes
+    ret 18446744073709551615
+  end
+  fd = get gsShardFd sh
+  fbase = add get gsDataBase sh get ext 0
+  ar = get gsArena get gsCurAr 0
+  aoff = get gsCurOff 0
+  if not widenBf16
+    done = ulong 0
+    while lt done wantBytes bound 1024
+      chunk = sub wantBytes done
+      if gt chunk 1048576
+        chunk = ulong 1048576
+      end
+      if not gsPreadIo fd add fbase done chunk
+        ret 18446744073709551615
+      end
+      if ne mapwrite ar add aoff done gsIoBuf 0 chunk long chunk
+        ret 18446744073709551615
+      end
+      done = add done chunk
+    end
+  else
+    note Widen BF16 (2 B/elem) -> FP32 (4 B/elem): [0, 0, lo, hi] little-endian
+    elems = div wantBytes 2
+    if not gsPreadIo fd fbase wantBytes
+      ret 18446744073709551615
+    end
+    for i ulong elems bound 65536
+      put gsF32Buf mul i 4 0
+      put gsF32Buf add mul i 4 1 0
+      put gsF32Buf add mul i 4 2 get gsIoBuf mul i 2
+      put gsF32Buf add mul i 4 3 get gsIoBuf add mul i 2 1
+    end
+    if ne mapwrite ar aoff gsF32Buf 0 allocBytes long allocBytes
+      ret 18446744073709551615
+    end
+  end
+  ret add get gsArenaVa get gsCurAr 0 aoff
+end
+
+fn gsSetName s view uchar * to ulong
+  n = len s
+  for i ulong n bound 256
+    put gsNameBuf i get s i
+  end
+  ret n
+end
+
+fn gsSetLayerName layer ulong suf view uchar * to ulong
+  pos = ulong 0
+  pl = len gsLPre
+  for i ulong pl bound 64
+    put gsNameBuf pos get gsLPre i
+    pos = add pos 1
+  end
+  if ge layer 10
+    put gsNameBuf pos uchar add 48 div layer 10
+    pos = add pos 1
+  end
+  put gsNameBuf pos uchar add 48 rem layer 10
+  pos = add pos 1
+  sl = len suf
+  for i ulong sl bound 64
+    put gsNameBuf pos get suf i
+    pos = add pos 1
+  end
+  ret pos
+end
+
+fn gsLoadSlot layer ulong slot ulong suf view uchar * dt view uchar * nb ulong widen bool to bool
+  nlen = gsSetLayerName layer suf
+  va = gsLoadTensor nlen dt nb widen
+  if eq va 18446744073709551615
+    ret false
+  end
+  put gsLW add mul layer 28 slot va
+  ret true
+end
+
+fn gsLoadLayer l ulong to bool
+  if not gsLoadSlot l 0 gsL0 gsDtBf16 13312 true
+    ret false
+  end
+  if not gsLoadSlot l 1 gsL1 gsDtBf16 13312 true
+    ret false
+  end
+  if not gsLoadSlot l 2 gsL2 gsDtBf16 13312 true
+    ret false
+  end
+  if not gsLoadSlot l 3 gsL3 gsDtBf16 13312 true
+    ret false
+  end
+  if not gsLoadSlot l 4 gsL4 gsDtU8 13631488 false
+    ret false
+  end
+  if not gsLoadSlot l 5 gsL5 gsDtF8 1703936 false
+    ret false
+  end
+  if not gsLoadSlot l 6 gsL6 gsDtF32 4 false
+    ret false
+  end
+  if not gsLoadSlot l 7 gsL7 gsDtU8 851968 false
+    ret false
+  end
+  if not gsLoadSlot l 8 gsL8 gsDtF8 106496 false
+    ret false
+  end
+  if not gsLoadSlot l 9 gsL9 gsDtF32 4 false
+    ret false
+  end
+  if not gsLoadSlot l 10 gsL10 gsDtU8 851968 false
+    ret false
+  end
+  if not gsLoadSlot l 11 gsL11 gsDtF8 106496 false
+    ret false
+  end
+  if not gsLoadSlot l 12 gsL12 gsDtF32 4 false
+    ret false
+  end
+  if not gsLoadSlot l 13 gsL13 gsDtU8 13631488 false
+    ret false
+  end
+  if not gsLoadSlot l 14 gsL14 gsDtF8 1703936 false
+    ret false
+  end
+  if not gsLoadSlot l 15 gsL15 gsDtF32 4 false
+    ret false
+  end
+  if not gsLoadSlot l 16 gsL16 gsDtU8 13631488 false
+    ret false
+  end
+  if not gsLoadSlot l 17 gsL17 gsDtF8 1703936 false
+    ret false
+  end
+  if not gsLoadSlot l 18 gsL18 gsDtF32 4 false
+    ret false
+  end
+  if not gsLoadSlot l 19 gsL19 gsDtU8 66453504 false
+    ret false
+  end
+  if not gsLoadSlot l 20 gsL20 gsDtF8 8306688 false
+    ret false
+  end
+  if not gsLoadSlot l 21 gsL21 gsDtF32 4 false
+    ret false
+  end
+  if not gsLoadSlot l 22 gsL22 gsDtU8 66453504 false
+    ret false
+  end
+  if not gsLoadSlot l 23 gsL23 gsDtF8 8306688 false
+    ret false
+  end
+  if not gsLoadSlot l 24 gsL24 gsDtF32 4 false
+    ret false
+  end
+  if not gsLoadSlot l 25 gsL25 gsDtU8 66453504 false
+    ret false
+  end
+  if not gsLoadSlot l 26 gsL26 gsDtF8 8306688 false
+    ret false
+  end
+  ret gsLoadSlot l 27 gsL27 gsDtF32 4 false
+end
+
+fn gsLoadAll dir view uchar * dlen ulong checkOnly bool to bool
+  put gsTotalBytes 0 0
+  put gsLoadedCount 0 0
+  if checkOnly
+    put gsCheckOnly 0 1
+  else
+    put gsCheckOnly 0 0
+  end
+  for i ulong GS_SHARDS
+    put gsShardFd i -1
+    put gsArenaPos i 0
+  end
+  put gsArenaCur 0 0
+  if not checkOnly
+    for i ulong 4
+      m = nvalloc GS_ARENA_SZ true
+      if le m 0
+        ret false
+      end
+      put gsArena i m
+      put gsArenaVa i mapaddr m
+    end
+  end
+  for i ulong GS_SHARDS
+    if not gsOpenShard dir dlen i
+      gsCloseShards
+      ret false
+    end
+  end
+  va = gsLoadTensor gsSetName gsNEmbedW gsDtU8 672415744 false
+  if eq va 18446744073709551615
+    gsCloseShards
+    ret false
+  end
+  put gsGW 0 va
+  va = gsLoadTensor gsSetName gsNEmbedS gsDtF8 84051968 false
+  if eq va 18446744073709551615
+    gsCloseShards
+    ret false
+  end
+  put gsGW 1 va
+  va = gsLoadTensor gsSetName gsNEmbedS2 gsDtF32 4 false
+  if eq va 18446744073709551615
+    gsCloseShards
+    ret false
+  end
+  put gsGW 2 va
+  va = gsLoadTensor gsSetName gsNLmW gsDtU8 672415744 false
+  if eq va 18446744073709551615
+    gsCloseShards
+    ret false
+  end
+  put gsGW 3 va
+  va = gsLoadTensor gsSetName gsNLmS gsDtF8 84051968 false
+  if eq va 18446744073709551615
+    gsCloseShards
+    ret false
+  end
+  put gsGW 4 va
+  va = gsLoadTensor gsSetName gsNLmS2 gsDtF32 4 false
+  if eq va 18446744073709551615
+    gsCloseShards
+    ret false
+  end
+  put gsGW 5 va
+  va = gsLoadTensor gsSetName gsNNorm gsDtBf16 13312 true
+  if eq va 18446744073709551615
+    gsCloseShards
+    ret false
+  end
+  put gsGW 6 va
+  for l ulong 52
+    if not gsLoadLayer l
+      gsCloseShards
+      ret false
+    end
+  end
+  gsCloseShards
+  ret true
+end

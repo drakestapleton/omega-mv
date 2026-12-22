@@ -55,4 +55,31 @@ while read -r kind name regs smem args; do
   "$TMP/kpack" 121-tk "$name" "$TMP/$name.bin" "$out/$name.cubin" "$regs" "$smem" $args
 done < om/gpu/glimmer/kernels.list
 
-echo "PASS glimmer build -> $out (glimmer-native, decode.f32le, 9 SM121 .cubins)"
+# 6. Build static zero-CUDA AArch64 ELF glimmer-decode (52-layer real-weight text decoder)
+{
+  printf 'om2\n'
+  cat gpu/tile/sha256_dyn.om
+  cat gpu/tile/sm121_addresses.om
+  cat gpu/nvidia/native/nvrm/context.om
+  cat gpu/nvidia/native/blackwell/vector.om
+  cat gpu/nvidia/native/blackwell/launch.om
+  cat gpu/nvidia/native/blackwell/batch.om
+  cat om/encoder/bw_enc_sm121.om
+  cat om/gpu/glimmer/emit_fast.om
+  cat om/gpu/glimmer/decoder/safetensors.om
+  cat om/gpu/glimmer/decoder/tokenizer.om
+  cat om/gpu/glimmer/decoder/decode.om
+  cat om/gpu/glimmer/decoder/decode-cli.om
+} > "$TMP/glimmer-decode.om"
+"$OMC" < "$TMP/glimmer-decode.om" > "$out/glimmer-decode"
+chmod 755 "$out/glimmer-decode"
+
+if command -v ldd >/dev/null 2>&1; then
+  if ldd "$out/glimmer-decode" 2>&1 | grep -qv "not a dynamic executable\|statically linked"; then
+    echo "FAIL: glimmer-decode is not a static executable" >&2
+    ldd "$out/glimmer-decode" >&2
+    exit 1
+  fi
+fi
+
+echo "PASS glimmer build -> $out (glimmer-native, glimmer-decode, decode.f32le, 9 SM121 .cubins)"

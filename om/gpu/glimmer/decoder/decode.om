@@ -1,0 +1,926 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure seeded OM-2 real-weight 52-layer text decoder on NVIDIA Blackwell GB10
+note for Meta Muse Glimmer 1.5 (30B NVFP4). ZERO C, ZERO CUDA, ZERO libcuda.so.1, ZERO Python.
+note Compose after:
+note   gpu/tile/sha256_dyn.om
+note   gpu/tile/sm121_addresses.om
+note   gpu/nvidia/native/nvrm/context.om
+note   gpu/nvidia/native/blackwell/vector.om
+note   gpu/nvidia/native/blackwell/launch.om
+note   gpu/nvidia/native/blackwell/batch.om
+note   om/encoder/bw_enc_sm121.om
+note   om/gpu/glimmer/emit_fast.om
+note   om/gpu/glimmer/decoder/safetensors.om
+note   om/gpu/glimmer/decoder/tokenizer.om
+
+const GD_D ulong 6656
+const GD_I ulong 19968
+const GD_V ulong 202048
+const GD_HQ ulong 32
+const GD_HKV ulong 2
+const GD_HD ulong 128
+const GD_QDIM ulong 4096
+const GD_KVDIM ulong 256
+const GD_WIN ulong 2048
+const GD_MAX_POS ulong 4096
+const GD_IMG_TOK uint 200092
+
+global gdSinkMode ulong 1
+global gdSinkLen ulong 1
+global gdCodePos ulong 1
+global gdEntry ulong 16
+global gdSmem ulong 16
+global gdCodeMap long 1
+global gdCodeFail uint 1
+global gdBind uint 32
+global gdBindN ulong 1
+
+global gdLut long 1
+global gdRope long 1
+global gdWork long 1
+global gdLogits long 1
+global gdKvLocal long 1
+global gdKvGlobal long 1
+global gdPkt long 1
+global gdPktPos ulong 1
+global gdPktBytes ulong 1
+
+global gdRopeFreq f64 64
+global gdLogitChunk uchar 65536
+global gdHiddenBuf uchar 26624
+
+note Optional M5 vision embedding splice buffer (up to 512 vision tokens x 6656 f32 = 13.0 MiB)
+global gdVisEmbed uchar 13631488
+global gdVisCount ulong 1
+global gdVisCursor ulong 1
+
+global gdPromptIds uint 4096
+global gdGenIds uint 1024
+global gdArgmaxLogit f32 1
+
+text gdMsgAudFail "FAIL: static SM121 SASS preflight audit failed on kernel="
+text gdMsgOpenFail "FAIL: native GB10 /dev/nvidia* open/alloc failed stage="
+text gdMsgLoadFail "FAIL: safetensors checkpoint load failed (loaded_tensors="
+text gdMsgTokFail "FAIL: tokenizer.json load failed\n"
+text gdMsgSubFail "FAIL: GPFIFO submit failed at pos="
+text gdMsgNl "\n"
+text gdMsgSp " "
+text gdMsgComma ","
+text gdMsgRp ")\n"
+
+fn gdPrint s view uchar * to void
+  r = write 1 s 0 len s
+end
+
+fn gdPrintU x ulong to void
+  b = new uchar 24 0
+  pos = ulong 24
+  v = x
+  while true bound 24
+    pos = sub pos 1
+    put b pos uchar add 48 rem v 10
+    v = div v 10
+    if eq v 0
+      break
+    end
+  end
+  r = write 1 b pos sub 24 pos
+end
+
+fn glfWrite w view ulong 4 to void
+  b = new uchar 16 0
+  for i ulong 16
+    put b i uchar and shr get w div i 4 mul rem i 4 8 255
+  end
+  if eq get gdSinkMode 0 1
+    p = get gdSinkLen 0
+    shEnsure add p 16
+    for i ulong 16
+      put sh_dat add p i get b i
+    end
+    put gdSinkLen 0 add p 16
+    ret
+  end
+  p = get gdCodePos 0
+  if gt get gdCodeMap 0 0
+    if ne mapwrite get gdCodeMap 0 p b 0 16 16
+      put gdCodeFail 0 1
+    end
+  end
+  put gdCodePos 0 add p 16
+end
+
+fn gdAuditFastAll to bool
+  put gdSinkMode 0 1
+  for k ulong 9
+    put gdSinkLen 0 0
+    put glfPc 0 0
+    put glfGuard 0 0
+    if not glfKernel uchar add 97 k
+      ret false
+    end
+    glfDone
+    st = taCheck get gdSinkLen 0
+    if ne st 0
+      gdPrint gdMsgAudFail
+      gdPrintU k
+      gdPrint gdMsgNl
+      ret false
+    end
+  end
+  put gdSinkMode 0 0
+  ret true
+end
+
+fn gdEmitAllFast to void
+  put gdSinkMode 0 0
+  put gdCodePos 0 0
+  for i ulong 9
+    p = mul div add get gdCodePos 0 255 256 256
+    put gdEntry i p
+    put gdCodePos 0 p
+    put glfPc 0 0
+    put glfGuard 0 0
+    if not glfKernel uchar add 97 i
+      exit 4
+    end
+    glfDone
+  end
+  put gdSmem 0 1152
+  put gdSmem 1 256
+  put gdSmem 2 9280
+  put gdSmem 3 576
+  put gdSmem 4 0
+  put gdSmem 5 6144
+  put gdSmem 6 0
+  put gdSmem 7 0
+  put gdSmem 8 0
+end
+
+fn gdExp64 x f64 to f64
+  if lt x -80.0f64
+    ret 0.0f64
+  end
+  kf = mul x 1.4426950408889634f64
+  ki = long 0
+  if ge kf 0.0f64
+    ki = long add kf 0.5f64
+  else
+    ki = long sub kf 0.5f64
+  end
+  r = sub x mul f64 ki 0.6931471805599453f64
+  p = f64 1.0f64
+  p = add 1.0f64 mul r div p 10.0f64
+  p = add 1.0f64 mul r div p 9.0f64
+  p = add 1.0f64 mul r div p 8.0f64
+  p = add 1.0f64 mul r div p 7.0f64
+  p = add 1.0f64 mul r div p 6.0f64
+  p = add 1.0f64 mul r div p 5.0f64
+  p = add 1.0f64 mul r div p 4.0f64
+  p = add 1.0f64 mul r div p 3.0f64
+  p = add 1.0f64 mul r div p 2.0f64
+  p = add 1.0f64 mul r p
+  eb = shl ulong add ki 1023 52
+  ret mul p bitcast f64 eb
+end
+
+fn gdSinCos64 theta f64 isCos bool to f64
+  inv2pi = f64 0.15915494309189535f64
+  twopi = f64 6.2831853071795865f64
+  pi = f64 3.1415926535897932f64
+  hp = f64 1.5707963267948966f64
+  k = mul theta inv2pi
+  ki = long 0
+  if ge k 0.0f64
+    ki = long add k 0.5f64
+  else
+    ki = long sub k 0.5f64
+  end
+  x = sub theta mul f64 ki twopi
+  if isCos
+    x = add x hp
+    if gt x pi
+      x = sub x twopi
+    end
+  end
+  if gt x hp
+    x = sub pi x
+  end
+  if lt x neg hp
+    x = sub neg pi x
+  end
+  x2 = mul x x
+  r = sub 1.0f64 div x2 210.0f64
+  r = sub 1.0f64 mul div x2 156.0f64 r
+  r = sub 1.0f64 mul div x2 110.0f64 r
+  r = sub 1.0f64 mul div x2 72.0f64 r
+  r = sub 1.0f64 mul div x2 42.0f64 r
+  r = sub 1.0f64 mul div x2 20.0f64 r
+  r = sub 1.0f64 mul div x2 6.0f64 r
+  ret mul x r
+end
+
+fn gdWriteRope m long maxPos ulong to bool
+  lnTheta = f64 13.122363377404328f64
+  for j ulong 64
+    e = div mul f64 mul j 2 lnTheta 128.0f64
+    put gdRopeFreq j gdExp64 neg e
+  end
+  for pos ulong maxPos bound 4096
+    base = mul pos 512
+    for j ulong 64
+      ang = mul f64 pos get gdRopeFreq j
+      cv = f32 gdSinCos64 ang true
+      sv = f32 gdSinCos64 ang false
+      if ne mapset m add base mul j 4 4 ulong bitcast uint cv 0
+        ret false
+      end
+      if ne mapset m add base add 256 mul j 4 4 ulong bitcast uint sv 0
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn gdWriteLut m long to bool
+  for code ulong 256
+    exp = and shr code 3 15
+    frac = and code 7
+    bits = uint 0
+    if and eq exp 15 eq frac 7
+      bits = uint 0x7fc00000
+    else
+      v = f32 0.0
+      if eq exp 0
+        v = div f32 frac f32 512.0
+      else
+        p = f32 1.0
+        if ge exp 7
+          for s ulong sub exp 7 bound 16
+            p = mul p f32 2.0
+          end
+        else
+          for s ulong sub 7 exp bound 16
+            p = mul p f32 0.5
+          end
+        end
+        v = mul add f32 1.0 div f32 frac f32 8.0 p
+      end
+      if ne and code 128 0
+        v = sub f32 0.0 v
+      end
+      bits = bitcast uint v
+    end
+    if ne mapset m mul code 4 4 ulong bits 0
+      ret false
+    end
+  end
+  fp4 = new f32 16 0.0f32
+  put fp4 0 0.0f32
+  put fp4 1 0.5f32
+  put fp4 2 1.0f32
+  put fp4 3 1.5f32
+  put fp4 4 2.0f32
+  put fp4 5 3.0f32
+  put fp4 6 4.0f32
+  put fp4 7 6.0f32
+  for k ulong 8
+    put fp4 add 8 k sub 0.0f32 get fp4 k
+  end
+  for k ulong 16
+    if ne mapset m mul add 256 k 4 4 ulong bitcast uint get fp4 k 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn gdF32Bits v f32 to uint
+  ret bitcast uint v
+end
+
+fn gdArg u uint to void
+  i = get gdBindN 0
+  put gdBind i u
+  put gdBindN 0 add i 1
+end
+
+fn gdPtr va ulong to void
+  gdArg gblo va
+  gdArg gbhi va
+end
+
+fn gdW off ulong to ulong
+  ret add mapaddr get gdWork 0 off
+end
+
+fn gdFastBegin to bool
+  put gdPktPos 0 0
+  put gbused 0 0
+  gbsetup
+  gbmth 0 40 4
+  gbemit 0
+  gbemit 0
+  gbemit 0
+  gbemit 2281701376
+  cb = mapaddr get gbmem 1
+  gbdriver cb
+  gbdma cb 224
+  for j ulong 224
+    gbemit get gbcb j
+  end
+  n = get gbused 0
+  if ne mapwrite get gdPkt 0 0 gbcmd 0 n long n
+    ret false
+  end
+  put gdPktPos 0 n
+  ret true
+end
+
+fn gdFastFinish to bool
+  put gbused 0 0
+  gbtail
+  n = get gbused 0
+  pos = get gdPktPos 0
+  if ne mapwrite get gdPkt 0 pos gbcmd 0 n long n
+    ret false
+  end
+  put gdPktBytes 0 add pos n
+  ret true
+end
+
+fn gdRecord id ulong gx uint gy uint gz uint bx uint to bool
+  gbqmd 1
+  a = add mapaddr get gdCodeMap 0 get gdEntry id
+  put gbq1 32 gblo shr a 4
+  put gbq1 33 or uint and shr a 36 2097151 20971520
+  put gbq1 59 gblo shr a 8
+  put gbq1 34 or uint 65536 bx
+  put gbq1 35 or uint 131073 shl uint 64 8
+  sm = get gdSmem id
+  s7 = ulong 8
+  if ne sm 0
+    s7 = div add sm 127 128
+  end
+  put gbq1 36 uint or 78923776 s7
+  put gbq1 37 0
+  put gbq1 39 gx
+  put gbq1 40 gy
+  put gbq1 41 gz
+  put gbcb 216 bx
+  put gbcb 220 gx
+  put gbcb 221 gy
+  put gbcb 222 gz
+  cb = mapaddr get gbmem 1
+  words = get gdBindN 0
+  endva = add cb add 896 mul words 4
+  put gbcb 212 gbhi endva
+  put gbcb 213 gblo endva
+  put gbused 0 0
+  gbdma add cb 896 uint words
+  for j ulong words
+    gbemit get gdBind j
+  end
+  q = mapaddr get gbmem 2
+  gbinline q false
+  gbdma add q 8192 1
+  gbemit 1
+  gbinline add q 4096 true
+  gbrel add mapaddr get gbmem 3 32 6
+  put gdBindN 0 0
+  n = get gbused 0
+  pos = get gdPktPos 0
+  if gt add pos n 4190000
+    ret false
+  end
+  if ne mapwrite get gdPkt 0 pos gbcmd 0 n long n
+    ret false
+  end
+  put gdPktPos 0 add pos n
+  ret true
+end
+
+fn gdLVA layer ulong slot ulong to ulong
+  ret get gsLW add mul layer 28 slot
+end
+
+fn gdRecordLayer layer ulong pos ulong to bool
+  isGlobal = eq rem layer 4 3
+  lutva = mapaddr get gdLut 0
+  ropeva = mapaddr get gdRope 0
+  note Workspace layout inside 2 MiB gdWork:
+  note  0x000000: h[6656]
+  note  0x008000: h_norm[6656]
+  note  0x010000: Q[4096]
+  note  0x015000: K[256]
+  note  0x016000: V[256]
+  note  0x017000: attn_gate[4096]
+  note  0x01c000: attn_out[4096]
+  note  0x021000: o_out[6656]
+  note  0x029000: p_ml[32*4*2]
+  note  0x02a000: p_o[32*4*128] (64 KiB -> 0x03a000)
+  note  0x040000: mlp_gate[19968] (78 KiB -> 0x053800)
+  note  0x058000: mlp_up[19968]   (78 KiB -> 0x06b800)
+  note  0x070000: mlp_act[19968]  (78 KiB -> 0x083800)
+  note  0x088000: mlp_down[6656]
+
+  note 1. input_layernorm (Centered 1+w, eps=1e-5)
+  gdPtr gdW 0
+  gdPtr gdLVA layer 0
+  gdPtr 0
+  gdPtr gdW 0x008000
+  gdArg uint GD_D
+  gdArg gdF32Bits 0.00001f32
+  gdArg 1
+  if not gdRecord 1 1 1 1 256
+    ret false
+  end
+  note 2. q_proj (6656 -> 4096)
+  gdPtr gdW 0x008000
+  gdPtr gdLVA layer 4
+  gdPtr gdLVA layer 5
+  gdPtr gdLVA layer 6
+  gdPtr lutva
+  gdPtr gdW 0x010000
+  gdArg uint GD_D
+  gdArg uint GD_QDIM
+  if not gdRecord 2 128 1 1 256
+    ret false
+  end
+  note 3. k_proj (6656 -> 256)
+  gdPtr gdW 0x008000
+  gdPtr gdLVA layer 7
+  gdPtr gdLVA layer 8
+  gdPtr gdLVA layer 9
+  gdPtr lutva
+  gdPtr gdW 0x015000
+  gdArg uint GD_D
+  gdArg uint GD_KVDIM
+  if not gdRecord 2 8 1 1 256
+    ret false
+  end
+  note 4. v_proj (6656 -> 256)
+  gdPtr gdW 0x008000
+  gdPtr gdLVA layer 10
+  gdPtr gdLVA layer 11
+  gdPtr gdLVA layer 12
+  gdPtr lutva
+  gdPtr gdW 0x016000
+  gdArg uint GD_D
+  gdArg uint GD_KVDIM
+  if not gdRecord 2 8 1 1 256
+    ret false
+  end
+  note 5. attn_gate_proj (6656 -> 4096)
+  gdPtr gdW 0x008000
+  gdPtr gdLVA layer 13
+  gdPtr gdLVA layer 14
+  gdPtr gdLVA layer 15
+  gdPtr lutva
+  gdPtr gdW 0x017000
+  gdArg uint GD_D
+  gdArg uint GD_QDIM
+  if not gdRecord 2 128 1 1 256
+    ret false
+  end
+  note 6 & 7. QK-Norm (eps=1e-5) + Q*=3.87 + RoPE on local (L%4!=3) / NoPE on global (L%4==3)
+  applyRope = uint 1
+  if isGlobal
+    applyRope = uint 0
+  end
+  gdPtr gdW 0x010000
+  gdPtr ropeva
+  gdPtr gdW 0x010000
+  gdArg uint GD_HQ
+  gdArg uint pos
+  gdArg gdF32Bits 0.00001f32
+  gdArg gdF32Bits 3.87f32
+  gdArg applyRope
+  if not gdRecord 3 uint GD_HQ 1 1 128
+    ret false
+  end
+  gdPtr gdW 0x015000
+  gdPtr ropeva
+  gdPtr gdW 0x015000
+  gdArg uint GD_HKV
+  gdArg uint pos
+  gdArg gdF32Bits 0.00001f32
+  gdArg gdF32Bits 1.0f32
+  gdArg applyRope
+  if not gdRecord 3 uint GD_HKV 1 1 128
+    ret false
+  end
+  note 8. Dedicated per-layer KV append (39 local rolling W=2048 rings; 13 global T_cap=4096 linear)
+  kvBase = ulong 0
+  kvVOff = ulong 0
+  kvCap = uint 0
+  kvSlot = uint 0
+  if isGlobal
+    gIdx = div layer 4
+    kvBase = add mapaddr get gdKvGlobal 0 mul gIdx 8388608
+    kvVOff = ulong 4194304
+    kvCap = uint GD_MAX_POS
+    kvSlot = uint pos
+  else
+    lIdx = sub layer div layer 4
+    kvBase = add mapaddr get gdKvLocal 0 mul lIdx 4194304
+    kvVOff = ulong 2097152
+    kvCap = uint GD_WIN
+    kvSlot = uint and pos 2047
+  end
+  gdPtr gdW 0x015000
+  gdPtr gdW 0x016000
+  gdPtr kvBase
+  gdPtr add kvBase kvVOff
+  gdArg kvCap
+  gdArg kvSlot
+  if not gdRecord 4 uint GD_HKV 1 1 128
+    ret false
+  end
+  note 9. 16:1 GQA Flash-Split (S=4)
+  gdPtr gdW 0x010000
+  gdPtr kvBase
+  gdPtr add kvBase kvVOff
+  gdPtr gdW 0x029000
+  gdPtr gdW 0x02a000
+  gdArg uint GD_HQ
+  gdArg uint GD_HKV
+  gdArg kvCap
+  gdArg uint pos
+  if isGlobal
+    gdArg 0
+    gdArg 4
+    gdArg 0xffffffff
+  else
+    gdArg uint GD_WIN
+    gdArg 4
+    gdArg 2047
+  end
+  if not gdRecord 5 uint GD_HQ 4 1 256
+    ret false
+  end
+  note 10. Split-K reduce + fused sigmoid(attn_gate)
+  gdPtr gdW 0x029000
+  gdPtr gdW 0x02a000
+  gdPtr gdW 0x017000
+  gdPtr gdW 0x01c000
+  gdArg uint GD_HQ
+  gdArg 4
+  if not gdRecord 6 uint GD_HQ 1 1 32
+    ret false
+  end
+  note 11. o_proj (4096 -> 6656)
+  gdPtr gdW 0x01c000
+  gdPtr gdLVA layer 16
+  gdPtr gdLVA layer 17
+  gdPtr gdLVA layer 18
+  gdPtr lutva
+  gdPtr gdW 0x021000
+  gdArg uint GD_QDIM
+  gdArg uint GD_D
+  if not gdRecord 2 208 1 1 256
+    ret false
+  end
+  note 12. post_attention_layernorm (Centered 1+w, eps=1e-8) + residual -> h
+  gdPtr gdW 0x021000
+  gdPtr gdLVA layer 1
+  gdPtr gdW 0
+  gdPtr gdW 0
+  gdArg uint GD_D
+  gdArg gdF32Bits 0.00000001f32
+  gdArg 1
+  if not gdRecord 1 1 1 1 256
+    ret false
+  end
+  note 13. pre_feedforward_layernorm (Centered 1+w, eps=1e-5)
+  gdPtr gdW 0
+  gdPtr gdLVA layer 2
+  gdPtr 0
+  gdPtr gdW 0x008000
+  gdArg uint GD_D
+  gdArg gdF32Bits 0.00001f32
+  gdArg 1
+  if not gdRecord 1 1 1 1 256
+    ret false
+  end
+  note 14. mlp.gate_proj (6656 -> 19968)
+  gdPtr gdW 0x008000
+  gdPtr gdLVA layer 19
+  gdPtr gdLVA layer 20
+  gdPtr gdLVA layer 21
+  gdPtr lutva
+  gdPtr gdW 0x040000
+  gdArg uint GD_D
+  gdArg uint GD_I
+  if not gdRecord 2 624 1 1 256
+    ret false
+  end
+  note 15. mlp.up_proj (6656 -> 19968)
+  gdPtr gdW 0x008000
+  gdPtr gdLVA layer 22
+  gdPtr gdLVA layer 23
+  gdPtr gdLVA layer 24
+  gdPtr lutva
+  gdPtr gdW 0x058000
+  gdArg uint GD_D
+  gdArg uint GD_I
+  if not gdRecord 2 624 1 1 256
+    ret false
+  end
+  note 16. SwiGLU (19968)
+  gdPtr gdW 0x040000
+  gdPtr gdW 0x058000
+  gdPtr gdW 0x070000
+  gdArg uint GD_I
+  if not gdRecord 7 78 1 1 256
+    ret false
+  end
+  note 17. mlp.down_proj (19968 -> 6656)
+  gdPtr gdW 0x070000
+  gdPtr gdLVA layer 25
+  gdPtr gdLVA layer 26
+  gdPtr gdLVA layer 27
+  gdPtr lutva
+  gdPtr gdW 0x088000
+  gdArg uint GD_I
+  gdArg uint GD_D
+  if not gdRecord 2 208 1 1 256
+    ret false
+  end
+  note 18. post_feedforward_layernorm (Centered 1+w, eps=1e-8) + residual -> h
+  gdPtr gdW 0x088000
+  gdPtr gdLVA layer 3
+  gdPtr gdW 0
+  gdPtr gdW 0
+  gdArg uint GD_D
+  gdArg gdF32Bits 0.00000001f32
+  gdArg 1
+  ret gdRecord 1 1 1 1 256
+end
+
+fn gdWaitFast budget ulong to bool
+  t0 = monons
+  while lt ulong sub monons t0 budget bound 6000000
+    if eq mapget get gbmem 3 16 4 1179010630
+      put nvret 0 get nvput 0
+      ret true
+    end
+    r = sleepns long 5000
+  end
+  ret false
+end
+
+fn gdArgmax to ulong
+  bestId = ulong 0
+  bestVal = f32 -1e30f32
+  lm = get gdLogits 0
+  totalBytes = mul GD_V 4
+  off = ulong 0
+  idx = ulong 0
+  while lt off totalBytes bound 16
+    chunk = sub totalBytes off
+    if gt chunk 65536
+      chunk = ulong 65536
+    end
+    if ne mapread lm off gdLogitChunk 0 chunk long chunk
+      ret 0
+    end
+    nfloats = div chunk 4
+    for i ulong nfloats bound 16384
+      b0 = ulong get gdLogitChunk mul i 4
+      b1 = shl ulong get gdLogitChunk add mul i 4 1 8
+      b2 = shl ulong get gdLogitChunk add mul i 4 2 16
+      b3 = shl ulong get gdLogitChunk add mul i 4 3 24
+      u = uint or or b0 b1 or b2 b3
+      v = bitcast f32 u
+      if gt v bestVal
+        bestVal = v
+        bestId = idx
+      end
+      idx = add idx 1
+    end
+    off = add off chunk
+  end
+  put gdArgmaxLogit 0 bestVal
+  ret bestId
+end
+
+fn gdStageVisEmbed row ulong to bool
+  base = mul row 26624
+  for i ulong 26624
+    put gdHiddenBuf i get gdVisEmbed add base i
+  end
+  ret eq mapwrite get gdWork 0 0 gdHiddenBuf 0 26624 26624
+end
+
+fn gdDumpHidden path view uchar * plen ulong to bool
+  if ne mapread get gdWork 0 0 gdHiddenBuf 0 26624 26624
+    ret false
+  end
+  fd = fopen path 0 plen 577 420
+  if lt fd 0
+    ret false
+  end
+  w = write int fd gdHiddenBuf 0 26624
+  rc = fclose int fd
+  ret eq w 26624
+end
+
+fn gdLoadVisEmbedFile path view uchar * plen ulong to bool
+  fd = fopen path 0 plen 0 0
+  if lt fd 0
+    ret false
+  end
+  sz = fseek int fd 0 2
+  if or le sz 0 or ne rem ulong sz 26624 0 gt ulong sz 13631488
+    rc = fclose int fd
+    ret false
+  end
+  fp = fseek int fd 0 0
+  done = ulong 0
+  while lt done ulong sz bound 65536
+    r = read int fd gdVisEmbed done sub ulong sz done
+    if eq r -4
+      continue
+    end
+    if le r 0
+      rc = fclose int fd
+      ret false
+    end
+    done = add done ulong r
+  end
+  rc = fclose int fd
+  put gdVisCount 0 div done 26624
+  ret true
+end
+
+fn gdStepToken tokId uint pos ulong needLogits bool to ulong
+  useExt = false
+  if and eq tokId GD_IMG_TOK lt get gdVisCursor 0 get gdVisCount 0
+    if not gdStageVisEmbed get gdVisCursor 0
+      ret 18446744073709551615
+    end
+    put gdVisCursor 0 add get gdVisCursor 0 1
+    useExt = true
+  end
+  if not gdFastBegin
+    ret 18446744073709551615
+  end
+  lutva = mapaddr get gdLut 0
+  if not useExt
+    gdPtr get gsGW 0
+    gdPtr get gsGW 1
+    gdPtr get gsGW 2
+    gdPtr lutva
+    gdPtr gdW 0
+    gdArg tokId
+    gdArg uint GD_D
+    gdArg gdF32Bits 0.00001f32
+    if not gdRecord 0 1 1 1 256
+      ret 18446744073709551615
+    end
+  end
+  for l ulong 52
+    if not gdRecordLayer l pos
+      ret 18446744073709551615
+    end
+  end
+  if needLogits
+    note Final STANDARD RMSNorm (*w, mode=2, eps=1e-5) -> lm_head[202048,6656] -> logit_softcap
+    gdPtr gdW 0
+    gdPtr get gsGW 6
+    gdPtr 0
+    gdPtr gdW 0x008000
+    gdArg uint GD_D
+    gdArg gdF32Bits 0.00001f32
+    gdArg 2
+    if not gdRecord 1 1 1 1 256
+      ret 18446744073709551615
+    end
+    lva = mapaddr get gdLogits 0
+    gdPtr gdW 0x008000
+    gdPtr get gsGW 3
+    gdPtr get gsGW 4
+    gdPtr get gsGW 5
+    gdPtr lutva
+    gdPtr lva
+    gdArg uint GD_D
+    gdArg uint GD_V
+    if not gdRecord 2 6314 1 1 256
+      ret 18446744073709551615
+    end
+    gdPtr lva
+    gdPtr lva
+    gdArg uint GD_V
+    gdArg gdF32Bits 20.0f32
+    gdArg gdF32Bits 0.19611613513818404f32
+    if not gdRecord 8 790 1 1 256
+      ret 18446744073709551615
+    end
+  end
+  if not gdFastFinish
+    ret 18446744073709551615
+  end
+  r = mapset get gbmem 2 8192 4 0
+  r = mapset get gbmem 3 0 4 0
+  r = mapset get gbmem 3 16 4 0
+  nb = get gdPktBytes 0
+  if not nvsend get gdPkt 0 0 uint div nb 4
+    ret 18446744073709551615
+  end
+  if not gdWaitFast 30000000000
+    ret 18446744073709551615
+  end
+  if ne mapget get gbmem 3 0 4 1145324612
+    ret 18446744073709551615
+  end
+  if needLogits
+    ret gdArgmax
+  end
+  ret 0
+end
+
+fn gdInitAll dir view uchar * dlen ulong to int
+  if not gdAuditFastAll
+    ret 72
+  end
+  if not gtTokLoadDir dir dlen
+    gdPrint gdMsgTokFail
+    ret 2
+  end
+  if not gbopen 1
+    gdPrint gdMsgOpenFail
+    gdPrintU ulong get nvstage 0
+    gdPrint gdMsgNl
+    ret 3
+  end
+  if not gbbopen
+    gdPrint gdMsgOpenFail
+    gdPrintU ulong get nvstage 0
+    gdPrint gdMsgNl
+    ret 4
+  end
+  put gdCodeMap 0 0
+  gdEmitAllFast
+  csize = mul div add get gdCodePos 0 4095 4096 4096
+  cm = nvalloc csize false
+  if le cm 0
+    ret 5
+  end
+  put gdCodeMap 0 cm
+  put gdCodeFail 0 0
+  gdEmitAllFast
+  if ne get gdCodeFail 0 0
+    ret 6
+  end
+  lm = nvalloc 4096 true
+  if le lm 0
+    ret 7
+  end
+  put gdLut 0 lm
+  if not gdWriteLut lm
+    ret 8
+  end
+  rm = nvalloc 2097152 true
+  if le rm 0
+    ret 9
+  end
+  put gdRope 0 rm
+  if not gdWriteRope rm GD_MAX_POS
+    ret 10
+  end
+  wm = nvalloc 2097152 true
+  if le wm 0
+    ret 11
+  end
+  put gdWork 0 wm
+  lg = nvalloc 1048576 false
+  if le lg 0
+    ret 12
+  end
+  put gdLogits 0 lg
+  note 39 local rolling W=2048 KV rings (39 * 4 MiB = 163,577,856 B) + 13 global T_cap=4096 KV buffers (13 * 8 MiB = 109,051,904 B)
+  kvl = nvalloc 163577856 true
+  if le kvl 0
+    ret 13
+  end
+  put gdKvLocal 0 kvl
+  kvg = nvalloc 109051904 true
+  if le kvg 0
+    ret 14
+  end
+  put gdKvGlobal 0 kvg
+  pk = nvalloc 4194304 false
+  if le pk 0
+    ret 15
+  end
+  put gdPkt 0 pk
+  if not gsLoadAll dir dlen false
+    gdPrint gdMsgLoadFail
+    gdPrintU get gsLoadedCount 0
+    gdPrint gdMsgRp
+    ret 16
+  end
+  ret 0
+end
