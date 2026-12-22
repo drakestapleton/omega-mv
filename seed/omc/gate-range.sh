@@ -2414,4 +2414,92 @@ fn main to int
   ret int f mn
 end'
 
+run_case "pos_vfill_128_tail" 0 'om2
+fn main to int
+  a = new ulong 16 18446744073709551615
+  b = new ulong 31 0x55aa55aa55aa55aa
+  c = new ulong 128 0x123456789abcdef0
+  for i ulong 16
+    if ne get a i 18446744073709551615
+      ret 1
+    end
+  end
+  for i ulong 31
+    if ne get b i 0x55aa55aa55aa55aa
+      ret 2
+    end
+  end
+  for i ulong 128
+    if ne get c i 0x123456789abcdef0
+      ret 3
+    end
+  end
+  ret 0
+end'
+
+run_case "pos_cmn_neg1" 0 'om2
+global gx ulong 2
+global gs long 2
+fn main to int
+  put gx 0 18446744073709551615
+  put gx 1 1
+  put gs 0 -1
+  put gs 1 1
+  a = get gx 0
+  b = get gx 1
+  if ne a 18446744073709551615
+    ret 1
+  end
+  if eq b 18446744073709551615
+    ret 2
+  end
+  sa = get gs 0
+  sb = get gs 1
+  if ne sa -1
+    ret 3
+  end
+  if eq sb -1
+    ret 4
+  end
+  ret 0
+end'
+
+run_case "pos_elemaddr_lsl12" 0 'om2
+global gbig ulong 4096
+global gidx ulong 1
+fn main to int
+  put gidx 0 4095
+  put gbig get gidx 0 77
+  if ne get gbig get gidx 0 77
+    ret 1
+  end
+  ret 0
+end'
+
+run_case "neg_elemaddr_lsl12_oob" 103 'om2
+global gbig ulong 4096
+global gi ulong 1
+fn main to int
+  put gi 0 4096
+  ret int get gbig get gi 0
+end'
+
+run_case "neg_varstep_forb_oob_103" 103 'om2
+fn run step ulong to int
+  arr = new ulong 10 0
+  i = ulong 2
+  if gt step 0
+    i = ulong 5
+  end
+  j = ulong 0
+  while lt j 100 bound 3
+    put arr j 1
+    j = add j i
+  end
+  ret 0
+end
+fn main to int
+  ret run 1
+end'
+
 echo "GATE-RANGE PASS"
