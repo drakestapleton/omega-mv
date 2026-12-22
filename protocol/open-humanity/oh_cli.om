@@ -1,0 +1,879 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note om/oh_cli.om: Pure Seeded OM-2 Peer-Help Client (OHRL01 + Personal Data Firewall + Encrypted Store + OMQT01).
+note Compose after: om/om2.om om/lib.om om/sha256.om om/sha512.om om/ed25519.om om/trace_contract.om om/oh_relay_core.om
+
+text oc_m_ohrl "OHRL01"
+text oc_dom_ohrl "OHRL01-RELAY-V1"
+text oc_hex "0123456789abcdef"
+text oc_usage "usage: oh-cli <identity|teach|ask|listen|fetch|quarantine|status> ...\n"
+text oc_c_id "identity"
+text oc_c_teach "teach"
+text oc_c_ask "ask"
+text oc_c_listen "listen"
+text oc_c_fetch "fetch"
+text oc_c_quar "quarantine"
+text oc_c_stat "status"
+
+text oc_p_pem "-----BEGIN "
+text oc_p_tok "Bearer "
+text oc_p_pth "/home/"
+
+text oc_o_id "IDENTITY pub="
+text oc_o_teach "TEACH_OK\n"
+text oc_o_ask "ASK_SENT req_id="
+text oc_o_ans "LISTEN_ANSWERED req_id="
+text oc_o_fetch "FETCH_OK sol="
+text oc_o_quar "QUARANTINE_OK\n"
+text oc_o_st1 "OH-STATUS signals="
+text oc_o_st2 " answers="
+text oc_o_st3 " quarantined="
+text oc_o_st4 " refused="
+text oc_o_st5 " realm_blocks="
+text oc_o_st6 " env_blocks="
+text oc_o_st7 " uptime_s="
+text oc_nl "\n"
+
+const OC_HDR ulong 144
+
+global oc_sa uchar 16
+global oc_arg uchar 512
+global oc_path uchar 4096
+global oc_frm uchar 2192
+global oc_rsp uchar 2200
+global oc_buf uchar 65536
+global oc_hexout uchar 64
+global oc_num uchar 24
+global oc_seed uchar 32
+global oc_pk uchar 32
+global oc_h1 uchar 32
+global oc_h2 uchar 32
+global oc_h3 uchar 32
+global oc_tmp1 uchar 512
+global oc_tmp2 uchar 512
+global oc_cfg ulong 4
+
+fn oc_write_u64 fd int v ulong to void
+  x = v
+  n = ulong 0
+  if eq x 0
+    put oc_num 23 48
+    n = 1
+  else
+    while gt x 0 bound 20
+      put oc_num sub 23 n uchar add 48 rem x 10
+      x = div x 10
+      n = add n 1
+    end
+  end
+  r = write fd oc_num sub 24 n n
+end
+
+fn oc_to_hex src view uchar 32 to void
+  for i ulong 32
+    b = ulong get src i
+    put oc_hexout mul i 2 get oc_hex shr b 4
+    put oc_hexout add mul i 2 1 get oc_hex and b 15
+  end
+end
+
+fn oc_hex_val c uchar to ulong
+  if and ge c 48 le c 57
+    ret ulong sub c 48
+  end
+  if and ge c 97 le c 102
+    ret add 10 ulong sub c 97
+  end
+  if and ge c 65 le c 70
+    ret add 10 ulong sub c 65
+  end
+  ret 255
+end
+
+fn oc_parse_hex32 idx ulong dst edit uchar 32 to ulong
+  n = argread idx oc_arg 0 128
+  if ne n 64
+    ret 0
+  end
+  for i ulong 32
+    hi = oc_hex_val get oc_arg mul i 2
+    lo = oc_hex_val get oc_arg add mul i 2 1
+    if or gt hi 15 gt lo 15
+      ret 0
+    end
+    put dst i uchar or shl hi 4 lo
+  end
+  ret 1
+end
+
+fn oc_put_u16le_f off ulong v ulong to void
+  put oc_frm off uchar and v 255
+  put oc_frm add off 1 uchar and shr v 8 255
+end
+
+fn oc_put_u64le_f off ulong v ulong to void
+  for i ulong 8
+    put oc_frm add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn oc_u16le_r off ulong to ulong
+  ret add ulong get oc_rsp off mul ulong get oc_rsp add off 1 256
+end
+
+fn oc_u64le_r off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get oc_rsp add off i mul i 8
+  end
+  ret v
+end
+
+fn oc_parse_u64 idx ulong to ulong
+  n = argread idx oc_arg 0 64
+  if lt n 1
+    ret 0
+  end
+  v = ulong 0
+  for i ulong ulong n
+    c = get oc_arg i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn oc_parse_ipv4 idx ulong to ulong
+  n = argread idx oc_arg 0 64
+  if lt n 7
+    ret 0
+  end
+  oct = ulong 0
+  cur = ulong 0
+  ip = ulong 0
+  for i ulong add ulong n 1
+    done = ulong 0
+    if eq i ulong n
+      done = 1
+    else
+      if eq get oc_arg i 46
+        done = 1
+      end
+    end
+    if eq done 1
+      if gt cur 255
+        ret 0
+      end
+      ip = or shl ip 8 cur
+      cur = 0
+      oct = add oct 1
+    else
+      c = get oc_arg i
+      if or lt c 48 gt c 57
+        ret 0
+      end
+      cur = add mul cur 10 ulong sub c 48
+    end
+  end
+  if ne oct 4
+    ret 0
+  end
+  ret ip
+end
+
+fn oc_hash_bytes n ulong dst edit uchar 32 to void
+  t = new uchar 65536 0
+  for i ulong n
+    put t i get oc_buf i
+  end
+  s256_hash_buf t n dst
+end
+
+fn oc_fw_scan n ulong to ulong
+  if gt n 65000
+    ret 76
+  end
+  if ge n len oc_p_pem
+    lim = add sub n len oc_p_pem 1
+    for i ulong lim
+      hit = ulong 1
+      for j ulong len oc_p_pem
+        if ne get oc_buf add i j get oc_p_pem j
+          hit = 0
+          break
+        end
+      end
+      if eq hit 1
+        ret 71
+      end
+    end
+  end
+  if ge n len oc_p_tok
+    lim = add sub n len oc_p_tok 1
+    for i ulong lim
+      hit = ulong 1
+      for j ulong len oc_p_tok
+        if ne get oc_buf add i j get oc_p_tok j
+          hit = 0
+          break
+        end
+      end
+      if eq hit 1
+        ret 72
+      end
+    end
+  end
+  if ge n len oc_p_pth
+    lim = add sub n len oc_p_pth 1
+    for i ulong lim
+      hit = ulong 1
+      for j ulong len oc_p_pth
+        if ne get oc_buf add i j get oc_p_pth j
+          hit = 0
+          break
+        end
+      end
+      if eq hit 1
+        ret 73
+      end
+    end
+  end
+  ret 0
+end
+
+fn oc_load_or_init_key idx ulong create_ok ulong to ulong
+  pl = argread idx oc_path 0 4095
+  if lt pl 1
+    ret 0
+  end
+  fd = fopen oc_path 0 ulong pl 0 0
+  if ge fd 0
+    rn = read int fd oc_seed 0 32
+    c = fclose int fd
+    if ne rn 32
+      ret 0
+    end
+  else
+    if eq create_ok 0
+      ret 0
+    end
+    gn = random oc_seed 0 32 0
+    if ne gn 32
+      ret 0
+    end
+    wfd = fopen oc_path 0 ulong pl 577 384
+    if lt wfd 0
+      ret 0
+    end
+    wn = write int wfd oc_seed 0 32
+    c2 = fclose int wfd
+    if ne wn 32
+      ret 0
+    end
+  end
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  for i ulong 32
+    put sd i get oc_seed i
+  end
+  ohtx_ed_pubkey sd pk
+  for i ulong 32
+    put oc_pk i get pk i
+  end
+  ret 1
+end
+
+fn oc_sign_frame op uchar rmode uchar plen ulong to void
+  for i ulong 6
+    put oc_frm i get oc_m_ohrl i
+  end
+  oc_put_u16le_f 6 1
+  oc_put_u16le_f 8 1
+  oc_put_u16le_f 10 1
+  put oc_frm 12 op
+  put oc_frm 13 rmode
+  oc_put_u16le_f 14 plen
+  for i ulong 32
+    put oc_frm add 16 i get oc_pk i
+  end
+  sd = new uchar 32 0
+  m = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 32
+    put sd i get oc_seed i
+  end
+  dl = len oc_dom_ohrl
+  for i ulong dl
+    put m i get oc_dom_ohrl i
+  end
+  put m dl 0
+  for i ulong 80
+    put m add add dl 1 i get oc_frm i
+  end
+  for i ulong plen
+    put m add add add dl 1 80 i get oc_frm add OC_HDR i
+  end
+  ohtx_ed_sign sd m add add add dl 1 80 plen sg
+  for i ulong 64
+    put oc_frm add 80 i get sg i
+  end
+end
+
+fn oc_dial_and_xchg ip ulong port ulong flen ulong to ulong
+  fd = socknew 2 1 0
+  if lt fd 0
+    ret 90
+  end
+  put oc_sa 0 2
+  put oc_sa 1 0
+  put oc_sa 2 uchar and shr port 8 255
+  put oc_sa 3 uchar and port 255
+  put oc_sa 4 uchar and shr ip 24 255
+  put oc_sa 5 uchar and shr ip 16 255
+  put oc_sa 6 uchar and shr ip 8 255
+  put oc_sa 7 uchar and ip 255
+  if ne connect int fd oc_sa 0 16 0
+    ig = fclose int fd
+    ret 91
+  end
+  off = ulong 0
+  while lt off flen bound 128
+    r = send int fd oc_frm off sub flen off 0
+    if le r 0
+      ig = fclose int fd
+      ret 92
+    end
+    off = add off ulong r
+  end
+  off = 0
+  while lt off 3 bound 32
+    r = recv int fd oc_rsp off sub 3 off 0
+    if le r 0
+      ig = fclose int fd
+      ret 93
+    end
+    off = add off ulong r
+  end
+  rc = ulong get oc_rsp 0
+  rlen = oc_u16le_r 1
+  if gt rlen 2192
+    ig = fclose int fd
+    ret 94
+  end
+  off = 0
+  while lt off rlen bound 128
+    r = recv int fd oc_rsp add 3 off sub rlen off 0
+    if le r 0
+      ig = fclose int fd
+      ret 93
+    end
+    off = add off ulong r
+  end
+  ig = fclose int fd
+  put oc_cfg 3 rlen
+  ret rc
+end
+
+fn oc_xor_stream key32 view uchar 32 salt ulong slen ulong to void
+  ks = new uchar 32 0
+  for i ulong 32
+    put oc_buf add 4096 i get key32 i
+  end
+  for i ulong 8
+    put oc_buf add 4128 i uchar and shr salt mul i 8 255
+  end
+  t = new uchar 65536 0
+  for i ulong 40
+    put t i get oc_buf add 4096 i
+  end
+  s256_hash_buf t 40 ks
+  for i ulong slen
+    put oc_tmp1 i xor get oc_tmp1 i get ks rem i 32
+  end
+end
+
+fn oc_cmd_eq idx ulong cid ulong to ulong
+  n = argread idx oc_arg 0 64
+  if lt n 1
+    ret 0
+  end
+  wl = ulong 0
+  if eq cid 0
+    wl = len oc_c_id
+  end
+  if eq cid 1
+    wl = len oc_c_teach
+  end
+  if eq cid 2
+    wl = len oc_c_ask
+  end
+  if eq cid 3
+    wl = len oc_c_listen
+  end
+  if eq cid 4
+    wl = len oc_c_fetch
+  end
+  if eq cid 5
+    wl = len oc_c_quar
+  end
+  if eq cid 6
+    wl = len oc_c_stat
+  end
+  if ne ulong n wl
+    ret 0
+  end
+  for i ulong wl
+    wc = uchar 0
+    if eq cid 0
+      wc = get oc_c_id i
+    end
+    if eq cid 1
+      wc = get oc_c_teach i
+    end
+    if eq cid 2
+      wc = get oc_c_ask i
+    end
+    if eq cid 3
+      wc = get oc_c_listen i
+    end
+    if eq cid 4
+      wc = get oc_c_fetch i
+    end
+    if eq cid 5
+      wc = get oc_c_quar i
+    end
+    if eq cid 6
+      wc = get oc_c_stat i
+    end
+    if ne get oc_arg i wc
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn oc_do_identity to int
+  if eq oc_load_or_init_key 2 1 0
+    ret 65
+  end
+  pk = new uchar 32 0
+  for i ulong 32
+    put pk i get oc_pk i
+  end
+  oc_to_hex pk
+  r1 = write 1 oc_o_id 0 len oc_o_id
+  r2 = write 1 oc_hexout 0 64
+  r3 = write 1 oc_nl 0 len oc_nl
+  ret 0
+end
+
+fn oc_write_store_rec pl ulong eh view uchar 32 sn ulong to ulong
+  fd = fopen oc_path 0 pl 1089 384
+  if lt fd 0
+    ret 65
+  end
+  for i ulong 32
+    put oc_buf i get eh i
+  end
+  put oc_buf 32 uchar and sn 255
+  put oc_buf 33 uchar and shr sn 8 255
+  for i ulong sn
+    put oc_buf add 34 i get oc_tmp1 i
+  end
+  wn = write int fd oc_buf 0 add 34 sn
+  c = fclose int fd
+  if ne wn long add 34 sn
+    ret 65
+  end
+  ret 0
+end
+
+fn oc_do_teach to int
+  if eq oc_load_or_init_key 2 1 0
+    ret 65
+  end
+  en = argread 5 oc_buf 0 512
+  if lt en 1
+    ret 64
+  end
+  if ne oc_fw_scan ulong en 0
+    ret int oc_fw_scan ulong en
+  end
+  eh = new uchar 32 0
+  oc_hash_bytes ulong en eh
+  sn = argread 6 oc_buf 0 512
+  if lt sn 1
+    ret 64
+  end
+  if ne oc_fw_scan ulong sn 0
+    ret int oc_fw_scan ulong sn
+  end
+  for i ulong ulong sn
+    put oc_tmp1 i get oc_buf i
+  end
+  sd = new uchar 32 0
+  for i ulong 32
+    put sd i get oc_seed i
+  end
+  oc_xor_stream sd 0x5445414348 ulong sn
+  pl = argread 3 oc_path 0 4095
+  if lt pl 1
+    ret 64
+  end
+  wrc = oc_write_store_rec ulong pl eh ulong sn
+  if ne wrc 0
+    ret int wrc
+  end
+  r = write 1 oc_o_teach 0 len oc_o_teach
+  ret 0
+end
+
+fn oc_prep_ask_hashes to ulong
+  tn = argread 5 oc_buf 0 512
+  if lt tn 1
+    ret 64
+  end
+  th = new uchar 32 0
+  oc_hash_bytes ulong tn th
+  for i ulong 32
+    put oc_h1 i get th i
+  end
+  en = argread 6 oc_buf 0 512
+  if lt en 1
+    ret 64
+  end
+  fw = oc_fw_scan ulong en
+  if ne fw 0
+    ret fw
+  end
+  eh = new uchar 32 0
+  oc_hash_bytes ulong en eh
+  for i ulong 32
+    put oc_h2 i get eh i
+  end
+  ret 0
+end
+
+fn oc_do_ask ac ulong to int
+  put oc_cfg 0 oc_parse_ipv4 2
+  put oc_cfg 1 oc_parse_u64 3
+  if eq oc_load_or_init_key 4 1 0
+    ret 65
+  end
+  if ne oc_parse_u64 7 1
+    ret 63
+  end
+  rmode = ulong 0
+  if ge ac 9
+    rmode = oc_parse_u64 8
+  end
+  hrc = oc_prep_ask_hashes
+  if ne hrc 0
+    ret int hrc
+  end
+  for i ulong 32
+    put oc_frm add 48 i 0
+  end
+  if eq rmode 1
+    put oc_frm 48 0xde
+    put oc_frm 49 0xad
+  end
+  oc_put_u64le_f OC_HDR 42
+  for i ulong 32
+    put oc_frm add 152 i get oc_h1 i
+    put oc_frm add 184 i get oc_h2 i
+  end
+  oc_sign_frame 1 uchar rmode 72
+  rc = oc_dial_and_xchg get oc_cfg 0 get oc_cfg 1 216
+  if ne rc 0
+    ret int rc
+  end
+  r1 = write 1 oc_o_ask 0 len oc_o_ask
+  oc_write_u64 1 42
+  r2 = write 1 oc_nl 0 len oc_nl
+  ret 0
+end
+
+fn oc_find_in_store pl ulong eh view uchar 32 to ulong
+  fd = fopen oc_path 0 pl 0 0
+  if lt fd 0
+    ret 0
+  end
+  rn = read int fd oc_buf 0 65536
+  c = fclose int fd
+  if le rn 34
+    ret 0
+  end
+  pos = ulong 0
+  tot = ulong rn
+  while le add pos 34 tot bound 512
+    slen = add ulong get oc_buf add pos 32 mul ulong get oc_buf add pos 33 256
+    if gt add add pos 34 slen tot
+      break
+    end
+    eqh = ulong 1
+    for i ulong 32
+      if ne get oc_buf add pos i get eh i
+        eqh = 0
+        break
+      end
+    end
+    if eq eqh 1
+      for i ulong slen
+        put oc_tmp1 i get oc_buf add add pos 34 i
+      end
+      ret slen
+    end
+    pos = add add pos 34 slen
+  end
+  ret 0
+end
+
+fn oc_encrypt_answer req_id ulong slen ulong poison ulong to void
+  sd = new uchar 32 0
+  asker = new uchar 32 0
+  tag = new uchar 32 0
+  for i ulong 32
+    put sd i get oc_seed i
+    put asker i get oc_h1 i
+  end
+  oc_xor_stream sd 0x5445414348 slen
+  if eq poison 1
+    put oc_tmp1 0 xor get oc_tmp1 0 0x55
+  end
+  for i ulong 32
+    put oc_buf i get asker i
+  end
+  for i ulong 8
+    put oc_buf add 32 i uchar and shr req_id mul i 8 255
+  end
+  for i ulong slen
+    put oc_buf add 40 i get oc_tmp1 i
+  end
+  oc_hash_bytes add 40 slen tag
+  for i ulong 32
+    put oc_tmp1 add slen i get tag i
+  end
+  oc_xor_stream asker req_id add slen 32
+end
+
+fn oc_send_answer slen ulong to ulong
+  for i ulong 32
+    put oc_frm add 48 i 0
+    put oc_frm add 152 i get oc_h1 i
+  end
+  oc_put_u64le_f OC_HDR get oc_cfg 2
+  for i ulong add slen 32
+    put oc_frm add 184 i get oc_tmp1 i
+  end
+  oc_sign_frame 3 0 add 72 slen
+  ret oc_dial_and_xchg get oc_cfg 0 get oc_cfg 1 add 216 slen
+end
+
+fn oc_do_listen ac ulong to int
+  put oc_cfg 0 oc_parse_ipv4 2
+  put oc_cfg 1 oc_parse_u64 3
+  if eq oc_load_or_init_key 4 1 0
+    ret 65
+  end
+  poison = ulong 0
+  if ge ac 8
+    poison = oc_parse_u64 7
+  end
+  tn = argread 6 oc_buf 0 512
+  if lt tn 1
+    ret 64
+  end
+  th = new uchar 32 0
+  oc_hash_bytes ulong tn th
+  for i ulong 32
+    put oc_frm add 48 i 0
+    put oc_frm add OC_HDR i get th i
+  end
+  oc_sign_frame 2 0 32
+  rc = oc_dial_and_xchg get oc_cfg 0 get oc_cfg 1 176
+  if ne rc 0
+    ret int rc
+  end
+  put oc_cfg 2 oc_u64le_r 147
+  eh = new uchar 32 0
+  for i ulong 32
+    put oc_h1 i get oc_rsp add 19 i
+    put eh i get oc_rsp add 187 i
+  end
+  pl = argread 5 oc_path 0 4095
+  slen = oc_find_in_store ulong pl eh
+  if eq slen 0
+    ret 1
+  end
+  oc_encrypt_answer get oc_cfg 2 slen poison
+  rc2 = oc_send_answer slen
+  if ne rc2 0
+    ret int rc2
+  end
+  r1 = write 1 oc_o_ans 0 len oc_o_ans
+  oc_write_u64 1 get oc_cfg 2
+  r2 = write 1 oc_nl 0 len oc_nl
+  ret 0
+end
+
+fn oc_decrypt_verify req_id ulong slen ulong to ulong
+  pk = new uchar 32 0
+  tag = new uchar 32 0
+  for i ulong 32
+    put pk i get oc_pk i
+  end
+  oc_xor_stream pk req_id add slen 32
+  for i ulong 32
+    put oc_buf i get pk i
+  end
+  for i ulong 8
+    put oc_buf add 32 i uchar and shr req_id mul i 8 255
+  end
+  for i ulong slen
+    put oc_buf add 40 i get oc_tmp1 i
+  end
+  oc_hash_bytes add 40 slen tag
+  for i ulong 32
+    if ne get tag i get oc_tmp1 add slen i
+      ret 61
+    end
+  end
+  ret 0
+end
+
+fn oc_do_fetch ac ulong to int
+  put oc_cfg 0 oc_parse_ipv4 2
+  put oc_cfg 1 oc_parse_u64 3
+  if eq oc_load_or_init_key 4 0 0
+    ret 65
+  end
+  put oc_cfg 2 oc_parse_u64 5
+  tamper = ulong 0
+  if ge ac 7
+    tamper = oc_parse_u64 6
+  end
+  for i ulong 32
+    put oc_frm add 48 i 0
+  end
+  oc_put_u64le_f OC_HDR get oc_cfg 2
+  oc_sign_frame 4 0 8
+  rc = oc_dial_and_xchg get oc_cfg 0 get oc_cfg 1 152
+  if ne rc 0
+    ret int rc
+  end
+  rlen = get oc_cfg 3
+  if lt rlen 217
+    ret 61
+  end
+  clen = sub rlen 184
+  slen = sub clen 32
+  for i ulong clen
+    put oc_tmp1 i get oc_rsp add 187 i
+  end
+  if eq tamper 1
+    put oc_tmp1 0 xor get oc_tmp1 0 1
+  end
+  if ne oc_decrypt_verify get oc_cfg 2 slen 0
+    ret 61
+  end
+  r1 = write 1 oc_o_fetch 0 len oc_o_fetch
+  r2 = write 1 oc_tmp1 0 slen
+  r3 = write 1 oc_nl 0 len oc_nl
+  ret 0
+end
+
+fn oc_do_quar to int
+  ip = oc_parse_ipv4 2
+  port = oc_parse_u64 3
+  if eq oc_load_or_init_key 4 0 0
+    ret 65
+  end
+  tpk = new uchar 32 0
+  if eq oc_parse_hex32 5 tpk 0
+    ret 64
+  end
+  fc = oc_parse_u64 6
+  pc = oc_parse_u64 7
+  hq = oc_parse_u64 8
+  for i ulong 32
+    put oc_frm add 48 i get tpk i
+  end
+  oc_put_u64le_f OC_HDR fc
+  oc_put_u64le_f 152 pc
+  oc_put_u64le_f 160 hq
+  oc_sign_frame 5 0 24
+  rc = oc_dial_and_xchg ip port 168
+  if ne rc 0
+    ret int rc
+  end
+  r = write 1 oc_o_quar 0 len oc_o_quar
+  ret 0
+end
+
+fn oc_do_status to int
+  ip = oc_parse_ipv4 2
+  port = oc_parse_u64 3
+  for i ulong 144
+    put oc_frm i 0
+  end
+  for i ulong 6
+    put oc_frm i get oc_m_ohrl i
+  end
+  oc_put_u16le_f 6 1
+  oc_put_u16le_f 8 1
+  oc_put_u16le_f 10 1
+  put oc_frm 12 6
+  rc = oc_dial_and_xchg ip port OC_HDR
+  if ne rc 0
+    ret int rc
+  end
+  r1 = write 1 oc_o_st1 0 len oc_o_st1
+  oc_write_u64 1 oc_u64le_r 3
+  r2 = write 1 oc_o_st2 0 len oc_o_st2
+  oc_write_u64 1 oc_u64le_r 11
+  r3 = write 1 oc_o_st3 0 len oc_o_st3
+  oc_write_u64 1 oc_u64le_r 19
+  r4 = write 1 oc_o_st4 0 len oc_o_st4
+  oc_write_u64 1 oc_u64le_r 27
+  r5 = write 1 oc_o_st5 0 len oc_o_st5
+  oc_write_u64 1 oc_u64le_r 35
+  r6 = write 1 oc_o_st6 0 len oc_o_st6
+  oc_write_u64 1 oc_u64le_r 43
+  r7 = write 1 oc_o_st7 0 len oc_o_st7
+  oc_write_u64 1 oc_u64le_r 59
+  r8 = write 1 oc_nl 0 len oc_nl
+  ret 0
+end
+
+fn main to int
+  ac = argcnt
+  if lt ac 2
+    r = write 2 oc_usage 0 len oc_usage
+    ret 64
+  end
+  if eq oc_cmd_eq 1 0 1
+    ret oc_do_identity
+  end
+  if eq oc_cmd_eq 1 1 1
+    ret oc_do_teach
+  end
+  if eq oc_cmd_eq 1 2 1
+    ret oc_do_ask ulong ac
+  end
+  if eq oc_cmd_eq 1 3 1
+    ret oc_do_listen ulong ac
+  end
+  if eq oc_cmd_eq 1 4 1
+    ret oc_do_fetch ulong ac
+  end
+  if eq oc_cmd_eq 1 5 1
+    ret oc_do_quar
+  end
+  if eq oc_cmd_eq 1 6 1
+    ret oc_do_status
+  end
+  r = write 2 oc_usage 0 len oc_usage
+  ret 64
+end

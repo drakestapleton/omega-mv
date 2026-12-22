@@ -1,0 +1,579 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note om/oh_relay.om: Pure Seeded OM-2 Peer-Help Relay Daemon (OHRL01 over TCP/OMTN01).
+note Compose after: om/om2.om om/lib.om om/sha256.om om/sha512.om om/ed25519.om om/trace_contract.om om/oh_relay_core.om
+note Usage: oh-relay [bind_ipv4] [port] [realm_root_hex] (also reads BEACON_BIND/BEACON_PORT or OH_BIND/OH_PORT)
+
+text or_m_ohrl "OHRL01"
+text or_dom_ohrl "OHRL01-RELAY-V1"
+text or_env_bind1 "OH_BIND"
+text or_env_bind2 "BEACON_BIND"
+text or_env_port1 "OH_PORT"
+text or_env_port2 "BEACON_PORT"
+text or_started "OH-RELAY READY proto=OHRL01 port="
+text or_nl "\n"
+
+const OR_HDR ulong 144
+const OR_MAX_PAY ulong 2048
+const OR_MAX_FRM ulong 2192
+const OR_MAX_SLOTS ulong 32
+const OR_MAX_QUAR ulong 64
+
+global or_sa uchar 16
+global or_opt uchar 4
+global or_arg uchar 128
+global or_ev uchar 256
+global or_frm uchar 2192
+global or_rsp uchar 2200
+global or_realm uchar 32
+global or_has_realm ulong 1
+global or_t0 ulong 1
+global or_num uchar 24
+
+note In-memory bounded ring buffers (zero disk PII, zero IP logging)
+global or_sig_used ulong 32
+global or_sig_req ulong 32
+global or_sig_len ulong 32
+global or_sig_buf uchar 70144
+global or_ans_used ulong 32
+global or_ans_req ulong 32
+global or_ans_len ulong 32
+global or_ans_buf uchar 70144
+global or_quar_cnt ulong 1
+global or_quar_pks uchar 2048
+
+note Zero-PII aggregate counters: 0=signals_ok 1=answers_ok 2=quarantined 3=refused 4=realm_blocks 5=env_blocks
+global or_cnt ulong 8
+global or_cfg ulong 2
+
+fn or_write_u64 fd int v ulong to void
+  x = v
+  n = ulong 0
+  if eq x 0
+    put or_num 23 48
+    n = 1
+  else
+    while gt x 0 bound 20
+      put or_num sub 23 n uchar add 48 rem x 10
+      x = div x 10
+      n = add n 1
+    end
+  end
+  r = write fd or_num sub 24 n n
+end
+
+fn or_u16le_f off ulong to ulong
+  ret add ulong get or_frm off mul ulong get or_frm add off 1 256
+end
+
+fn or_u64le_f off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get or_frm add off i mul i 8
+  end
+  ret v
+end
+
+fn or_put_u16le_r off ulong v ulong to void
+  put or_rsp off uchar and v 255
+  put or_rsp add off 1 uchar and shr v 8 255
+end
+
+fn or_put_u64le_r off ulong v ulong to void
+  for i ulong 8
+    put or_rsp add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn or_parse_u64_ev n ulong to ulong
+  v = ulong 0
+  for i ulong n
+    c = get or_ev i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn or_parse_ipv4_ev n ulong to ulong
+  oct = ulong 0
+  cur = ulong 0
+  ip = ulong 0
+  for i ulong add n 1
+    done = ulong 0
+    if eq i n
+      done = 1
+    else
+      if eq get or_ev i 46
+        done = 1
+      end
+    end
+    if eq done 1
+      if gt cur 255
+        ret 0
+      end
+      ip = or shl ip 8 cur
+      cur = 0
+      oct = add oct 1
+    else
+      c = get or_ev i
+      if or lt c 48 gt c 57
+        ret 0
+      end
+      cur = add mul cur 10 ulong sub c 48
+    end
+  end
+  if ne oct 4
+    ret 0
+  end
+  ret ip
+end
+
+fn or_env_match k_id ulong to ulong
+  ec = ulong envcnt
+  if gt ec 512
+    ec = 512
+  end
+  for i ulong ec
+    n = envread i or_ev 0 255
+    if lt n 2
+      continue
+    end
+    klen = ulong 0
+    if eq k_id 0
+      klen = len or_env_bind1
+    end
+    if eq k_id 1
+      klen = len or_env_bind2
+    end
+    if eq k_id 2
+      klen = len or_env_port1
+    end
+    if eq k_id 3
+      klen = len or_env_port2
+    end
+    if le ulong n klen
+      continue
+    end
+    if ne get or_ev klen 61
+      continue
+    end
+    ok = ulong 1
+    for j ulong klen
+      wc = uchar 0
+      if eq k_id 0
+        wc = get or_env_bind1 j
+      end
+      if eq k_id 1
+        wc = get or_env_bind2 j
+      end
+      if eq k_id 2
+        wc = get or_env_port1 j
+      end
+      if eq k_id 3
+        wc = get or_env_port2 j
+      end
+      if ne get or_ev j wc
+        ok = 0
+        break
+      end
+    end
+    if eq ok 1
+      vlen = sub ulong n add klen 1
+      for j ulong vlen
+        put or_ev j get or_ev add add klen 1 j
+      end
+      ret vlen
+    end
+  end
+  ret 0
+end
+
+fn or_send_all fd int n ulong to ulong
+  off = ulong 0
+  while lt off n bound 128
+    r = send fd or_rsp off sub n off 0
+    if le r 0
+      ret 0
+    end
+    off = add off ulong r
+  end
+  ret 1
+end
+
+fn or_recv_exact fd int n ulong to ulong
+  off = ulong 0
+  while lt off n bound 128
+    r = recv fd or_frm off sub n off 0
+    if le r 0
+      ret 0
+    end
+    off = add off ulong r
+  end
+  ret 1
+end
+
+fn or_is_quarantined off ulong to ulong
+  qc = get or_quar_cnt 0
+  for i ulong qc
+    base = mul i 32
+    eqp = ulong 1
+    for j ulong 32
+      if ne get or_quar_pks add base j get or_frm add off j
+        eqp = 0
+        break
+      end
+    end
+    if eq eqp 1
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn or_add_quarantine off ulong to void
+  if eq or_is_quarantined off 1
+    ret
+  end
+  qc = get or_quar_cnt 0
+  if ge qc OR_MAX_QUAR
+    ret
+  end
+  base = mul qc 32
+  for j ulong 32
+    put or_quar_pks add base j get or_frm add off j
+  end
+  put or_quar_cnt 0 add qc 1
+  put or_cnt 2 add get or_cnt 2 1
+end
+
+fn or_verify_sig plen ulong to ulong
+  pk = new uchar 32 0
+  sg = new uchar 64 0
+  m = new uchar 65536 0
+  for i ulong 32
+    put pk i get or_frm add 16 i
+  end
+  for i ulong 64
+    put sg i get or_frm add 80 i
+  end
+  dl = len or_dom_ohrl
+  for i ulong dl
+    put m i get or_dom_ohrl i
+  end
+  put m dl 0
+  for i ulong 80
+    put m add add dl 1 i get or_frm i
+  end
+  for i ulong plen
+    put m add add add dl 1 80 i get or_frm add OR_HDR i
+  end
+  ret edverify pk m add add add dl 1 80 plen sg 0
+end
+
+fn or_check_realm rmode ulong to ulong
+  if eq rmode 0
+    ret rl_realm_ok 0 0 0
+  end
+  if eq get or_has_realm 0 0
+    ret rl_realm_ok 1 0 0
+  end
+  rm = ulong 1
+  for i ulong 32
+    if ne get or_frm add 48 i get or_realm i
+      rm = 0
+      break
+    end
+  end
+  ret rl_realm_ok 1 rm 1
+end
+
+fn or_store_sig req_id ulong flen ulong to void
+  idx = rem req_id OR_MAX_SLOTS
+  put or_sig_used idx 1
+  put or_sig_req idx req_id
+  put or_sig_len idx flen
+  base = mul idx OR_MAX_FRM
+  for i ulong flen
+    put or_sig_buf add base i get or_frm i
+  end
+  put or_cnt 0 add get or_cnt 0 1
+end
+
+fn or_store_ans req_id ulong flen ulong to void
+  idx = rem req_id OR_MAX_SLOTS
+  put or_ans_used idx 1
+  put or_ans_req idx req_id
+  put or_ans_len idx flen
+  base = mul idx OR_MAX_FRM
+  for i ulong flen
+    put or_ans_buf add base i get or_frm i
+  end
+  put or_cnt 1 add get or_cnt 1 1
+end
+
+fn or_send_rc fd int rc uchar to void
+  put or_rsp 0 rc
+  put or_rsp 1 0
+  put or_rsp 2 0
+  ig = or_send_all fd 3
+end
+
+fn or_handle_poll fd int to void
+  for s ulong OR_MAX_SLOTS
+    if eq get or_sig_used s 1
+      base = mul s OR_MAX_FRM
+      eqt = ulong 1
+      for j ulong 32
+        if ne get or_sig_buf add add base add OR_HDR 8 j get or_frm add OR_HDR j
+          eqt = 0
+          break
+        end
+      end
+      if eq eqt 1
+        fl = get or_sig_len s
+        put or_rsp 0 0
+        or_put_u16le_r 1 fl
+        for i ulong fl
+          put or_rsp add 3 i get or_sig_buf add base i
+        end
+        ig = or_send_all fd add 3 fl
+        ret
+      end
+    end
+  end
+  or_send_rc fd 1
+end
+
+fn or_handle_fetch fd int to void
+  req_id = or_u64le_f OR_HDR
+  idx = rem req_id OR_MAX_SLOTS
+  if and eq get or_ans_used idx 1 eq get or_ans_req idx req_id
+    fl = get or_ans_len idx
+    base = mul idx OR_MAX_FRM
+    put or_rsp 0 0
+    or_put_u16le_r 1 fl
+    for i ulong fl
+      put or_rsp add 3 i get or_ans_buf add base i
+    end
+    ig = or_send_all fd add 3 fl
+    ret
+  end
+  or_send_rc fd 1
+end
+
+fn or_handle_status fd int to void
+  if ne rl_status_zero_pii_ok 0 0 1
+    or_send_rc fd 61
+    ret
+  end
+  put or_rsp 0 0
+  or_put_u16le_r 1 64
+  for i ulong 6
+    or_put_u64le_r add 3 mul i 8 get or_cnt i
+  end
+  or_put_u64le_r 51 1
+  now_s = div ulong monons 1000000000
+  up = ulong 0
+  if ge now_s get or_t0 0
+    up = sub now_s get or_t0 0
+  end
+  or_put_u64le_r 59 up
+  ig = or_send_all fd 67
+end
+
+fn or_handle_conn fd int to void
+  if eq or_recv_exact fd OR_HDR 0
+    ret
+  end
+  for i ulong 6
+    if ne get or_frm i get or_m_ohrl i
+      put or_cnt 3 add get or_cnt 3 1
+      or_send_rc fd 61
+      ret
+    end
+  end
+  eok = rl_envelope_ok or_u16le_f 6 or_u16le_f 8 or_u16le_f 10
+  if ne eok 1
+    put or_cnt 5 add get or_cnt 5 1
+    put or_cnt 3 add get or_cnt 3 1
+    or_send_rc fd 64
+    ret
+  end
+  op = ulong get or_frm 12
+  rmode = ulong get or_frm 13
+  plen = or_u16le_f 14
+  if gt plen OR_MAX_PAY
+    put or_cnt 3 add get or_cnt 3 1
+    or_send_rc fd 61
+    ret
+  end
+  if gt plen 0
+    off = ulong 0
+    while lt off plen bound 128
+      r = recv fd or_frm add OR_HDR off sub plen off 0
+      if le r 0
+        ret
+      end
+      off = add off ulong r
+    end
+  end
+  if eq op 6
+    or_handle_status fd
+    ret
+  end
+  rok = or_check_realm rmode
+  if ne rok 1
+    put or_cnt 4 add get or_cnt 4 1
+    put or_cnt 3 add get or_cnt 3 1
+    or_send_rc fd 61
+    ret
+  end
+  if eq or_is_quarantined 16 1
+    put or_cnt 3 add get or_cnt 3 1
+    or_send_rc fd 63
+    ret
+  end
+  sok = or_verify_sig plen
+  if ne rl_frame_admit eok rok 0 1 1 sok 1
+    put or_cnt 3 add get or_cnt 3 1
+    or_send_rc fd 61
+    ret
+  end
+  if eq op 1
+    if lt plen 72
+      or_send_rc fd 61
+      ret
+    end
+    or_store_sig or_u64le_f OR_HDR add OR_HDR plen
+    or_send_rc fd 0
+    ret
+  end
+  if eq op 2
+    if lt plen 32
+      or_send_rc fd 61
+      ret
+    end
+    or_handle_poll fd
+    ret
+  end
+  if eq op 3
+    if lt plen 40
+      or_send_rc fd 61
+      ret
+    end
+    or_store_ans or_u64le_f OR_HDR add OR_HDR plen
+    or_send_rc fd 0
+    ret
+  end
+  if eq op 4
+    if lt plen 8
+      or_send_rc fd 61
+      ret
+    end
+    or_handle_fetch fd
+    ret
+  end
+  if eq op 5
+    if lt plen 24
+      or_send_rc fd 61
+      ret
+    end
+    fc = or_u64le_f OR_HDR
+    pc = or_u64le_f add OR_HDR 8
+    hq = or_u64le_f add OR_HDR 16
+    if eq rl_quarantine_eval fc pc hq 1
+      or_add_quarantine 48
+      or_send_rc fd 0
+      ret
+    end
+    or_send_rc fd 61
+    ret
+  end
+  or_send_rc fd 61
+end
+
+fn or_load_cfg to void
+  put or_cfg 0 0x7f000001
+  put or_cfg 1 18098
+  vn = or_env_match 0
+  if eq vn 0
+    vn = or_env_match 1
+  end
+  if gt vn 0
+    pip = or_parse_ipv4_ev vn
+    if gt pip 0
+      put or_cfg 0 pip
+    end
+  end
+  pn = or_env_match 2
+  if eq pn 0
+    pn = or_env_match 3
+  end
+  if gt pn 0
+    pp = or_parse_u64_ev pn
+    if gt pp 0
+      put or_cfg 1 pp
+    end
+  end
+  ac = argcnt
+  if ge ac 2
+    n1 = argread 1 or_ev 0 64
+    if gt n1 0
+      pip = or_parse_ipv4_ev ulong n1
+      if gt pip 0
+        put or_cfg 0 pip
+      end
+    end
+  end
+  if ge ac 3
+    n2 = argread 2 or_ev 0 64
+    if gt n2 0
+      pp = or_parse_u64_ev ulong n2
+      if gt pp 0
+        put or_cfg 1 pp
+      end
+    end
+  end
+end
+
+fn main to int
+  put or_t0 0 div ulong monons 1000000000
+  or_load_cfg
+  ip = get or_cfg 0
+  port = get or_cfg 1
+  lfd = socknew 2 1 0
+  if lt lfd 0
+    ret 10
+  end
+  put or_opt 0 1
+  ig1 = sockopt int lfd 1 2 or_opt 0 4
+  put or_sa 0 2
+  put or_sa 1 0
+  put or_sa 2 uchar and shr port 8 255
+  put or_sa 3 uchar and port 255
+  put or_sa 4 uchar and shr ip 24 255
+  put or_sa 5 uchar and shr ip 16 255
+  put or_sa 6 uchar and shr ip 8 255
+  put or_sa 7 uchar and ip 255
+  if ne bind int lfd or_sa 0 16 0
+    ig2 = fclose int lfd
+    ret 11
+  end
+  if ne listen int lfd 64 0
+    ig3 = fclose int lfd
+    ret 12
+  end
+  r1 = write 1 or_started 0 len or_started
+  or_write_u64 1 port
+  r2 = write 1 or_nl 0 len or_nl
+  while true bound 100000000
+    cfd = accept int lfd 0
+    if ge cfd 0
+      or_handle_conn int cfd
+      igc = fclose int cfd
+    end
+  end
+  ret 0
+end
