@@ -1,24 +1,40 @@
 om2
 note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-note Pure Seeded OM-2 GB10 SM121 Batch Policy Evaluator for Hutter Turing RSI.
-note Linked with tile-lib.om (shared rsi_rank_sm121.om IMAD kernel, 256 programs x 16 tiles x 12 pairs).
+note Pure Seeded OM-2 GB10 SM121 Multi-Batch Policy Evaluator for Hutter Turing RSI.
+note Linked with tile-lib.om (shared rsi_rank_sm121.om IMAD kernel, 256 programs/batch x 16 tiles x 12 pairs).
+note Live D mode executes 256 consecutive batches (65,536 GPU programs) inside one rp_open/rp_close window.
 note CLI: hutter_rsi_gpu <H|D> <pairs.bin> <seed>
-note   H = Host CPU reference check / SASS emit verification (never opens GPU)
-note   D = Live GB10 SM121 native RM batch execution with bit-exact rp_check parity
+note   H = Host CPU reference check (4 batches = 1,024 programs, never opens GPU)
+note   D = Live GB10 SM121 native RM batch execution (256 batches = 65,536 programs, bit-exact rp_check parity)
+
+const HG_MAX_BATCHES_D ulong 256
+const HG_MAX_BATCHES_H ulong 4
+const HG_TOP_K ulong 4
 
 global hg_mode uchar 8
 global hg_path uchar 512
 global hg_sarg uchar 64
 global hg_pbuf uchar 5376
 global hg_rng ulong 1
-global hg_out uchar 512
+global hg_out uchar 1024
 global hg_on ulong 1
 global hg_dig uchar 32
+
+global hg_top_s ulong 4
+global hg_top_l ulong 4
+global hg_top_w long 24
+global hg_top_n ulong 1
+global hg_cur_w long 6
 
 text hg_t_lane "GPU_BEST_LANE="
 text hg_t_score " GPU_BEST_SCORE="
 text hg_t_base " GPU_BASE_SCORE="
-text hg_t_prog " GPU_PROGRAMS=256 RP_CHECK=PASS WEIGHTS="
+text hg_t_prog " GPU_PROGRAMS="
+text hg_t_batch " GPU_BATCHES="
+text hg_t_rp " RP_CHECK=PASS WEIGHTS="
+text hg_t_w1 " WEIGHTS1="
+text hg_t_w2 " WEIGHTS2="
+text hg_t_w3 " WEIGHTS3="
 text hg_t_nl "\n"
 
 fn hg_rng_next to ulong
@@ -55,7 +71,7 @@ end
 
 fn hg_put_c c uchar to void
   n = get hg_on 0
-  if lt n 508
+  if lt n 1020
     put hg_out n c
     put hg_on 0 add n 1
   end
@@ -93,6 +109,16 @@ fn hg_put_i64 v long to void
   end
 end
 
+fn hg_put_weights_slot slot ulong to void
+  wb = mul slot 6
+  for j ulong 6 bound 6
+    if gt j 0
+      hg_put_c 44
+    end
+    hg_put_i64 get hg_top_w add wb j
+  end
+end
+
 fn hg_load_pairs plen ulong to void
   fd = int fopen hg_path 0 plen 0 0
   rp_require ge fd 0
@@ -118,6 +144,75 @@ fn hg_load_pairs plen ulong to void
   end
 end
 
+fn hg_same_weights slot ulong to bool
+  wb = mul slot 6
+  for j ulong 6 bound 6
+    if ne get hg_top_w add wb j get hg_cur_w j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn hg_try_insert gid ulong score ulong to bool
+  n = get hg_top_n 0
+  for k ulong n bound 4
+    if hg_same_weights k
+      if gt score get hg_top_s k
+        put hg_top_s k score
+        put hg_top_l k gid
+        ret true
+      end
+      ret false
+    end
+  end
+  pos = n
+  for k ulong n bound 4
+    if gt score get hg_top_s k
+      pos = k
+      break
+    end
+  end
+  if ge pos HG_TOP_K
+    ret false
+  end
+  last = n
+  if ge last HG_TOP_K
+    last = sub HG_TOP_K 1
+  end
+  if lt n HG_TOP_K
+    put hg_top_n 0 add n 1
+  end
+  i = last
+  while gt i pos bound 4
+    pm1 = sub i 1
+    put hg_top_s i get hg_top_s pm1
+    put hg_top_l i get hg_top_l pm1
+    dst = mul i 6
+    src = mul pm1 6
+    for j ulong 6 bound 6
+      put hg_top_w add dst j get hg_top_w add src j
+    end
+    i = pm1
+  end
+  put hg_top_s pos score
+  put hg_top_l pos gid
+  wb = mul pos 6
+  for j ulong 6 bound 6
+    put hg_top_w add wb j get hg_cur_w j
+  end
+  ret true
+end
+
+fn hg_capture_lane b ulong lane ulong to bool
+  base = mul lane 6
+  for j ulong 6 bound 6
+    put hg_cur_w j get rp_weights add base j
+  end
+  gid = add mul b 256 lane
+  ret hg_try_insert gid get rp_scores lane
+end
+
 fn main to int
   rp_require eq argcnt 4
   ml = argread 1 hg_mode 0 8
@@ -128,47 +223,95 @@ fn main to int
   rp_require or eq cmd 72 eq cmd 68
   put hg_rng 0 hg_parse_u64 ulong sl
   hg_load_pairs ulong pl
-  note Lane 0 is the zero-delta baseline control.
-  for j ulong 6 bound 6
-    put rp_weights j 0
+  nbatches = HG_MAX_BATCHES_H
+  if eq cmd 68
+    nbatches = HG_MAX_BATCHES_D
   end
-  for lane ulong 255 bound 255
-    base = mul add lane 1 6
-    for j ulong 6 bound 6
-      r = long rem hg_rng_next 33
-      put rp_weights add base j sub r 16
-    end
+  put hg_top_n 0 0
+  for k ulong 4 bound 4
+    put hg_top_s k 0
+    put hg_top_l k 0
   end
+  base_s = ulong 0
   rp_open eq cmd 68 false
-  rp_batch true
-  best_l = ulong 0
-  best_s = get rp_scores 0
-  base_s = get rp_scores 0
-  for lane ulong 256 bound 256
-    sc = get rp_scores lane
-    if gt sc best_s
-      best_s = sc
-      best_l = lane
+  for b ulong nbatches bound 256
+    start_l = ulong 0
+    if eq b 0
+      note Batch 0 lane 0 is the zero-delta baseline control.
+      for j ulong 6 bound 6
+        put rp_weights j 0
+      end
+      start_l = 1
+    end
+    lane = start_l
+    while lt lane 256 bound 256
+      wb = mul lane 6
+      for j ulong 6 bound 6
+        r = long rem hg_rng_next 33
+        put rp_weights add wb j sub r 16
+      end
+      lane = add lane 1
+    end
+    rp_batch eq b 0
+    if eq b 0
+      base_s = get rp_scores 0
+      ig0 = hg_capture_lane 0 0
+    end
+    b_best_l = ulong 0
+    b_best_s = get rp_scores 0
+    for l1 ulong 256 bound 256
+      sc1 = get rp_scores l1
+      if gt sc1 b_best_s
+        b_best_s = sc1
+        b_best_l = l1
+      end
+    end
+    improved = hg_capture_lane b b_best_l
+    note Capture a second distinct runner-up in this batch when helpful.
+    b_sec_l = ulong 0
+    b_sec_s = ulong 0
+    for l2 ulong 256 bound 256
+      if ne l2 b_best_l
+        sc2 = get rp_scores l2
+        if gt sc2 b_sec_s
+          b_sec_s = sc2
+          b_sec_l = l2
+        end
+      end
+    end
+    ig2 = hg_capture_lane b b_sec_l
+    if or improved or eq b 0 eq add b 1 nbatches
+      rp_check 0
+      rp_check b_best_l
+      rp_check 255
     end
   end
-  rp_check 0
-  rp_check best_l
-  rp_check 255
   rp_close
+  tot_progs = mul nbatches 256
   put hg_on 0 0
   hg_put_s hg_t_lane len hg_t_lane
-  hg_put_u64 best_l
+  hg_put_u64 get hg_top_l 0
   hg_put_s hg_t_score len hg_t_score
-  hg_put_u64 best_s
+  hg_put_u64 get hg_top_s 0
   hg_put_s hg_t_base len hg_t_base
   hg_put_u64 base_s
   hg_put_s hg_t_prog len hg_t_prog
-  wb = mul best_l 6
-  for j ulong 6 bound 6
-    if gt j 0
-      hg_put_c 44
-    end
-    hg_put_i64 get rp_weights add wb j
+  hg_put_u64 tot_progs
+  hg_put_s hg_t_batch len hg_t_batch
+  hg_put_u64 nbatches
+  hg_put_s hg_t_rp len hg_t_rp
+  hg_put_weights_slot 0
+  if gt get hg_top_n 0 1
+    hg_put_s hg_t_w1 len hg_t_w1
+    hg_put_weights_slot 1
+  end
+  if gt get hg_top_n 0 2
+    hg_put_s hg_t_w2 len hg_t_w2
+    hg_put_weights_slot 2
+  end
+  if gt get hg_top_n 0 3
+    hg_put_s hg_t_w3 len hg_t_w3
+    hg_put_weights_slot 3
   end
   hg_put_s hg_t_nl len hg_t_nl
   ig = write 1 hg_out 0 get hg_on 0

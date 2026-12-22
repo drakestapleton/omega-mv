@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Pure-OM-2 Hutter Turing RSI live supervisor (mirrors tmux omega-mp3-rsi).
-# Runs on DGX Spark in /home/drakestapleton/work/hutter-rsi-live/ (never touches omega-mp3-rsi).
+# M1 Turbo: 12-core dual-candidate parallel OMAC screening (slotA=0-5, slotB=6-11)
+# + 30s multi-batch GB10 SM121 bursts (65,536 programs/burst, top-2 screened concurrently).
 # Controls: touch $WORK/PAUSE to pause between rounds; touch $WORK/STOP to exit cleanly.
 set -eu
 
@@ -9,28 +10,43 @@ WORK="${HUTTER_RSI_WORK:-/home/drakestapleton/work/hutter-rsi-live}"
 BIN_DIR="${HUTTER_RSI_BIN:-/tmp/hutter-m1}"
 ENWIK9="${ENWIK9_PATH:-/tmp/hutter-semantic.4QA1opOG/enwik9}"
 M10="${M10_PATH:-/tmp/hutter-semantic.4QA1opOG/m10}"
-CODEC="${CODEC_BIN:-$BIN_DIR/m2_v5}"
+CODEC="${CODEC_BIN:-$BIN_DIR/omac_rsi}"
 EVAL="${EVAL_BIN:-$BIN_DIR/hutter_rsi_eval}"
 GPU="${GPU_BIN:-$BIN_DIR/hutter_rsi_gpu}"
 BOARD="${BOARD_MD:-$HOME/handoffs/BOARD.md}"
 SLICE_SZ="${SLICE_SZ:-524288}"
-GPU_INTERVAL="${GPU_INTERVAL:-120}"
+GPU_INTERVAL="${GPU_INTERVAL:-30}"
 MAX_ROUNDS="${MAX_ROUNDS:-0}"
-MAX_M10_SEC="${MAX_M10_SEC:-60}"
+MAX_M10_SEC="${MAX_M10_SEC:-140}"
 MAX_RSS_KB="${MAX_RSS_KB:-4194304}"
 PAR_WORKERS="${PAR_WORKERS:-6}"
-CPU_SET="${CPU_SET:-0-5}"
+PAR_CONCURRENT="${PAR_CONCURRENT:-2}"
+CPU_SET="${CPU_SET:-0-11}"
 
-run_pinned() {
-  if command -v taskset >/dev/null 2>&1 && [ -n "$CPU_SET" ]; then
-    taskset -c "$CPU_SET" nice -n 10 "$@"
+if [ "$PAR_CONCURRENT" -eq 2 ] && [ "$CPU_SET" = "0-11" ]; then
+  CPU_SET_A="0-5"
+  CPU_SET_B="6-11"
+else
+  CPU_SET_A="$CPU_SET"
+  CPU_SET_B="$CPU_SET"
+fi
+
+run_pinned_set() {
+  cset="$1"
+  shift
+  if command -v taskset >/dev/null 2>&1 && [ -n "$cset" ]; then
+    taskset -c "$cset" nice -n 10 "$@"
   else
     nice -n 10 "$@"
   fi
 }
 
+run_pinned() {
+  run_pinned_set "$CPU_SET_A" "$@"
+}
+
 CHIPS_SRC="${CHIPS_TSV:-/home/drakestapleton/work/mp3-wga4f2/final/seed/ng/target/chips.tsv}"
-mkdir -p "$WORK/slices" "$WORK/traces" "$WORK/tmp" "$WORK/seed/ng/target"
+mkdir -p "$WORK/slices" "$WORK/traces" "$WORK/tmp" "$WORK/tmp/slotA" "$WORK/tmp/slotB" "$WORK/seed/ng/target"
 [ -f "$WORK/seed/ng/target/chips.tsv" ] || [ ! -f "$CHIPS_SRC" ] || cp -f "$CHIPS_SRC" "$WORK/seed/ng/target/chips.tsv"
 cd "$WORK"
 
@@ -89,17 +105,20 @@ measure_group_enc_only() {
   pol="$1"
   prefix="$2"
   offsets="$3"
+  slot_dir="${4:-$WORK/tmp/slotA}"
+  slot_cpus="${5:-$CPU_SET_A}"
+  mkdir -p "$slot_dir"
   pids=""
   for off in $offsets; do
     in="$WORK/slices/${prefix}_${off}.bin"
-    arc="$WORK/tmp/${prefix}_${off}.arc"
-    rm -f "$WORK/tmp/${prefix}_${off}.rc" "$WORK/tmp/${prefix}_${off}.sz"
+    arc="$slot_dir/${prefix}_${off}.arc"
+    rm -f "$slot_dir/${prefix}_${off}.rc" "$slot_dir/${prefix}_${off}.sz"
     (
-      if run_pinned "$CODEC" e "$pol" < "$in" > "$arc" 2> "$WORK/tmp/${prefix}_${off}.et"; then
-        stat -c %s "$arc" > "$WORK/tmp/${prefix}_${off}.sz"
-        echo 0 > "$WORK/tmp/${prefix}_${off}.rc"
+      if run_pinned_set "$slot_cpus" "$CODEC" e "$pol" < "$in" > "$arc" 2> "$slot_dir/${prefix}_${off}.et"; then
+        stat -c %s "$arc" > "$slot_dir/${prefix}_${off}.sz"
+        echo 0 > "$slot_dir/${prefix}_${off}.rc"
       else
-        echo $? > "$WORK/tmp/${prefix}_${off}.rc"
+        echo $? > "$slot_dir/${prefix}_${off}.rc"
       fi
     ) &
     pids="$pids $!"
@@ -108,12 +127,12 @@ measure_group_enc_only() {
   tot=0
   csv=""
   for off in $offsets; do
-    rc="$(cat "$WORK/tmp/${prefix}_${off}.rc" 2>/dev/null || echo 1)"
+    rc="$(cat "$slot_dir/${prefix}_${off}.rc" 2>/dev/null || echo 1)"
     if [ "$rc" -ne 0 ]; then
       echo "0 FAIL rc_enc_${off}_${rc}"
       return 1
     fi
-    sz="$(cat "$WORK/tmp/${prefix}_${off}.sz" 2>/dev/null || echo 0)"
+    sz="$(cat "$slot_dir/${prefix}_${off}.sz" 2>/dev/null || echo 0)"
     tot=$((tot + sz))
     if [ -z "$csv" ]; then csv="$sz"; else csv="${csv},${sz}"; fi
   done
@@ -125,24 +144,26 @@ verify_group_dec() {
   pol="$1"
   prefix="$2"
   offsets="$3"
+  slot_dir="${4:-$WORK/tmp/slotA}"
+  slot_cpus="${5:-$CPU_SET_A}"
   pids=""
   for off in $offsets; do
     in="$WORK/slices/${prefix}_${off}.bin"
-    arc="$WORK/tmp/${prefix}_${off}.arc"
-    dec="$WORK/tmp/${prefix}_${off}.dec"
-    rm -f "$WORK/tmp/${prefix}_${off}.drc"
+    arc="$slot_dir/${prefix}_${off}.arc"
+    dec="$slot_dir/${prefix}_${off}.dec"
+    rm -f "$slot_dir/${prefix}_${off}.drc"
     (
-      if run_pinned "$CODEC" d "$pol" < "$arc" > "$dec" 2> "$WORK/tmp/${prefix}_${off}.dt" && cmp -s "$in" "$dec"; then
-        echo 0 > "$WORK/tmp/${prefix}_${off}.drc"
+      if run_pinned_set "$slot_cpus" "$CODEC" d "$pol" < "$arc" > "$dec" 2> "$slot_dir/${prefix}_${off}.dt" && cmp -s "$in" "$dec"; then
+        echo 0 > "$slot_dir/${prefix}_${off}.drc"
       else
-        echo 1 > "$WORK/tmp/${prefix}_${off}.drc"
+        echo 1 > "$slot_dir/${prefix}_${off}.drc"
       fi
     ) &
     pids="$pids $!"
   done
   for pid in $pids; do wait "$pid" || true; done
   for off in $offsets; do
-    rc="$(cat "$WORK/tmp/${prefix}_${off}.drc" 2>/dev/null || echo 1)"
+    rc="$(cat "$slot_dir/${prefix}_${off}.drc" 2>/dev/null || echo 1)"
     if [ "$rc" -ne 0 ]; then
       echo "FAIL_CMP_${off}"
       return 1
@@ -152,14 +173,14 @@ verify_group_dec() {
   return 0
 }
 
-# Measure exact byte-verified archive size across a set of slices in parallel
-# Outputs: total_bytes per_slice_csv fail_flag
 measure_group() {
   pol="$1"
   prefix="$2"
   offsets="$3"
-  res_e="$(measure_group_enc_only "$pol" "$prefix" "$offsets")" || { echo "$res_e"; return 1; }
-  verify_group_dec "$pol" "$prefix" "$offsets" >/dev/null || { echo "0 FAIL cmp_${prefix}"; return 1; }
+  slot_dir="${4:-$WORK/tmp/slotA}"
+  slot_cpus="${5:-$CPU_SET_A}"
+  res_e="$(measure_group_enc_only "$pol" "$prefix" "$offsets" "$slot_dir" "$slot_cpus")" || { echo "$res_e"; return 1; }
+  verify_group_dec "$pol" "$prefix" "$offsets" "$slot_dir" "$slot_cpus" >/dev/null || { echo "0 FAIL cmp_${prefix}"; return 1; }
   echo "$res_e"
   return 0
 }
@@ -213,12 +234,13 @@ realizer_lease() {
 
 run_gpu_burst() {
   seed="$1"
-  out_csv="$WORK/tmp/gpu_weights.txt"
+  out_w0="$WORK/tmp/gpu_weights.txt"
+  out_w1="$WORK/tmp/gpu_weights1.txt"
+  rm -f "$out_w0" "$out_w1"
   [ -x "$GPU" ] || return 1
   board_is_free || return 1
   pairs="$WORK/tmp/pairs.bin"
   nice -n 10 "$EVAL" pairs "$WORK/champion.pol" "$WORK/traces/fit.list" "$pairs" "$seed" || return 1
-  # Sanctioned cooperative GB10 claim: spark-window chip lock + atlas-vault realizer lease
   wid=""
   if command -v spark-window >/dev/null 2>&1; then
     wid="$(spark-window open hutter-rsi --lease 3 --gb10 exclusive --quiet none 2>/dev/null | tail -n 1 || true)"
@@ -234,7 +256,6 @@ run_gpu_burst() {
   gpu_out="$(timeout --kill-after=10s 90s "$GPU" D "$pairs" "$seed" 2> "$WORK/tmp/gpu.err")" || gpu_rc=$?
   realizer_lease release 0 0 >/dev/null 2>&1 || true
   [ -z "$wid" ] || spark-window close "$wid" >/dev/null 2>&1 || true
-  # Non-blocking health check on shared router / GPU serving endpoint
   curl -sf --max-time 3 http://127.0.0.1:18090/health >/dev/null 2>&1 || true
   if [ "$gpu_rc" -ne 0 ]; then
     echo "GPU_FAIL rc=$gpu_rc err=$(tr '\n' ' ' < "$WORK/tmp/gpu.err")" >> "$WORK/decisions.log"
@@ -242,10 +263,14 @@ run_gpu_burst() {
   fi
   case "$gpu_out" in
     *"RP_CHECK=PASS"*)
-      w="$(printf '%s' "$gpu_out" | sed -n 's/.*WEIGHTS=\([^ ]*\).*/\1/p')"
-      [ -n "$w" ] || return 1
-      echo "$w" > "$out_csv"
-      gpu_programs=$((gpu_programs + 256))
+      w0="$(printf '%s' "$gpu_out" | sed -n 's/.*WEIGHTS=\([^ ]*\).*/\1/p')"
+      w1="$(printf '%s' "$gpu_out" | sed -n 's/.*WEIGHTS1=\([^ ]*\).*/\1/p')"
+      gp="$(printf '%s' "$gpu_out" | sed -n 's/.*GPU_PROGRAMS=\([0-9]*\).*/\1/p')"
+      [ -n "$w0" ] || return 1
+      [ -n "$gp" ] || gp=256
+      echo "$w0" > "$out_w0"
+      [ -n "$w1" ] && echo "$w1" > "$out_w1"
+      gpu_programs=$((gpu_programs + gp))
       gpu_bursts=$((gpu_bursts + 1))
       echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") GPU_BURST ok=1 $gpu_out" >> "$WORK/decisions.log"
       return 0
@@ -274,13 +299,13 @@ if [ ! -f "$WORK/champion.pol" ]; then
 fi
 cp -f "$WORK/champion.pol" "$WORK/baseline.pol"
 
-echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") INIT computing baseline traces & full-codec sizes" >> "$WORK/decisions.log"
+echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") INIT computing baseline traces & full-codec sizes (codec=$CODEC concurrent=$PAR_CONCURRENT cpus=$CPU_SET gpu_interval=${GPU_INTERVAL}s)" >> "$WORK/decisions.log"
 dump_traces "$WORK/champion.pol"
 read -r fit_best fit_csv fit_ok <<EOF
-$(measure_group "$WORK/champion.pol" fit "$FIT_OFFSETS")
+$(measure_group "$WORK/champion.pol" fit "$FIT_OFFSETS" "$WORK/tmp/slotA" "$CPU_SET_A")
 EOF
 read -r sep_best sep_csv sep_ok <<EOF
-$(measure_group "$WORK/champion.pol" sep "$SEP_OFFSETS")
+$(measure_group "$WORK/champion.pol" sep "$SEP_OFFSETS" "$WORK/tmp/slotA" "$CPU_SET_A")
 EOF
 read -r m10_best m10_enc m10_rss m10_ok <<EOF
 $(measure_m10 "$WORK/champion.pol")
@@ -313,12 +338,12 @@ write_status() {
   c_per_min=$(( (full_checks * 60) / up_s ))
   r_per_hr=$(( (round * 3600) / up_s ))
   cat > "$WORK/latest.txt.tmp" <<EOF
-HRSI round=$round accepted=$accepted leaves=$champ_nl pol_bits=$champ_pbits fit_bytes=$fit_best base_fit=$fit_base sep_bytes=$sep_best base_sep=$sep_base m10_bytes=$m10_best base_m10=$m10_base m10_enc_s=$m10_enc m10_rss_kb=$m10_rss par_workers=$PAR_WORKERS cpu_set=$CPU_SET fit_screen_s=$last_fit_s round_s=$last_round_s checks_per_min=$c_per_min rounds_per_hr=$r_per_hr cpu_programs=$cpu_programs gpu_programs=$gpu_programs gpu_bursts=$gpu_bursts full_checks=$full_checks verdict=$verdict $diag_line
+HRSI round=$round accepted=$accepted leaves=$champ_nl pol_bits=$champ_pbits fit_bytes=$fit_best base_fit=$fit_base sep_bytes=$sep_best base_sep=$sep_base m10_bytes=$m10_best base_m10=$m10_base m10_enc_s=$m10_enc m10_rss_kb=$m10_rss par_workers=$PAR_WORKERS par_concurrent=$PAR_CONCURRENT cpu_set=$CPU_SET fit_screen_s=$last_fit_s round_s=$last_round_s checks_per_min=$c_per_min rounds_per_hr=$r_per_hr cpu_programs=$cpu_programs gpu_programs=$gpu_programs gpu_bursts=$gpu_bursts full_checks=$full_checks verdict=$verdict $diag_line
 EOF
   mv -f "$WORK/latest.txt.tmp" "$WORK/latest.txt"
   cat > "$WORK/feedback.txt.tmp" <<EOF
 Hutter Turing RSI Live Status ($(date -u +"%Y-%m-%dT%H:%M:%SZ"))
-Round: $round | Accepted promotions: $accepted | Policy: ${champ_nl} leaves (${champ_pbits} MDL bits) | Parallel: ${PAR_WORKERS}x (cpus ${CPU_SET})
+Round: $round | Accepted promotions: $accepted | Policy: ${champ_nl} leaves (${champ_pbits} MDL bits) | Parallel: ${PAR_CONCURRENT}x${PAR_WORKERS} (cpus ${CPU_SET})
 Fit/later (6x512KB): ${fit_best} B (baseline ${fit_base} B, delta $((fit_best - fit_base)) B)
 Unseen sep (4x512KB): ${sep_best} B (baseline ${sep_base} B, delta $((sep_best - sep_base)) B)
 m10 (10MB): ${m10_best} B (baseline ${m10_base} B, delta $((m10_best - m10_base)) B) | enc=${m10_enc}s | rss=${m10_rss}KB
@@ -330,31 +355,20 @@ EOF
   mv -f "$WORK/feedback.txt.tmp" "$WORK/feedback.txt"
 }
 
-try_admit() {
+finish_admit() {
   cand="$1"
   tag="$2"
-  full_checks=$((full_checks + 1))
+  slot_dir="$3"
+  slot_cpus="$4"
+  c_fit="$5"
+  c_fit_csv="$6"
   c_pbits="$(pol_bits "$cand")"
   c_nl="$(pol_nleaves "$cand")"
-  # Fast 6-way parallel encode-only screening on 6 fit/later slices;
-  # full decode + cmp runs on EVERY candidate that passes the size filter.
-  ft0="$(date -u +%s)"
-  if ! res_f="$(measure_group_enc_only "$cand" fit "$FIT_OFFSETS")"; then
-    last_fit_s=$(( $(date -u +%s) - ft0 ))
-    echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tag REJECT fit_err" >> "$WORK/decisions.log"
-    return 1
-  fi
-  last_fit_s=$(( $(date -u +%s) - ft0 ))
-  read -r c_fit c_fit_csv c_fok <<EOF
-$res_f
-EOF
-  # Net MDL comparison on fit/later (byte-rounded policy cost delta)
   p_delta_b=$(( (c_pbits - champ_pbits) / 8 ))
   if [ $((c_fit + p_delta_b)) -ge "$fit_best" ]; then
     echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tag REJECT fit_bytes=$c_fit best=$fit_best pdeltaB=$p_delta_b" >> "$WORK/decisions.log"
     return 1
   fi
-  # Check per-slice regression <= 128 B
   idx=1
   for off in $FIT_OFFSETS; do
     old_s="$(printf '%s' "$fit_csv" | cut -d, -f"$idx")"
@@ -365,13 +379,11 @@ EOF
     fi
     idx=$((idx + 1))
   done
-  # Verify 100% byte-exact round-trip on all 6 fit/later slices before testing unseen sep
-  v_fit="$(verify_group_dec "$cand" fit "$FIT_OFFSETS")" || {
+  v_fit="$(verify_group_dec "$cand" fit "$FIT_OFFSETS" "$slot_dir" "$slot_cpus")" || {
     echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tag REJECT fit_rt=$v_fit" >> "$WORK/decisions.log"
     return 1
   }
-  # Gate on 4 unseen separate slices
-  if ! res_s="$(measure_group "$cand" sep "$SEP_OFFSETS")"; then
+  if ! res_s="$(measure_group "$cand" sep "$SEP_OFFSETS" "$slot_dir" "$slot_cpus")"; then
     echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tag REJECT sep_err" >> "$WORK/decisions.log"
     return 1
   fi
@@ -382,7 +394,6 @@ EOF
     echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tag REJECT sep_bytes=$c_sep best=$sep_best" >> "$WORK/decisions.log"
     return 1
   fi
-  # Final gate on m10: exact cmp + <= 45s + <= 4 GB RSS + strict win
   if ! res_m="$(measure_m10 "$cand")"; then
     echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tag REJECT m10_err" >> "$WORK/decisions.log"
     return 1
@@ -407,6 +418,78 @@ EOF
   return 0
 }
 
+try_admit() {
+  cand="$1"
+  tag="$2"
+  full_checks=$((full_checks + 1))
+  ft0="$(date -u +%s)"
+  if ! res_f="$(measure_group_enc_only "$cand" fit "$FIT_OFFSETS" "$WORK/tmp/slotA" "$CPU_SET_A")"; then
+    last_fit_s=$(( $(date -u +%s) - ft0 ))
+    echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tag REJECT fit_err" >> "$WORK/decisions.log"
+    return 1
+  fi
+  last_fit_s=$(( $(date -u +%s) - ft0 ))
+  read -r c_fit c_fit_csv c_fok <<EOF
+$res_f
+EOF
+  finish_admit "$cand" "$tag" "$WORK/tmp/slotA" "$CPU_SET_A" "$c_fit" "$c_fit_csv"
+}
+
+PAIR_WIN_TAG=""
+try_admit_pair() {
+  candA="$1"; tagA="$2"; candB="$3"; tagB="$4"
+  PAIR_WIN_TAG=""
+  if [ "$PAR_CONCURRENT" -lt 2 ]; then
+    if try_admit "$candA" "$tagA"; then PAIR_WIN_TAG="$tagA"; return 0; fi
+    if try_admit "$candB" "$tagB"; then PAIR_WIN_TAG="$tagB"; return 0; fi
+    return 1
+  fi
+  full_checks=$((full_checks + 2))
+  ft0="$(date -u +%s)"
+  rm -f "$WORK/tmp/slotA.res" "$WORK/tmp/slotB.res" "$WORK/tmp/slotA.rc" "$WORK/tmp/slotB.rc"
+  (
+    if measure_group_enc_only "$candA" fit "$FIT_OFFSETS" "$WORK/tmp/slotA" "$CPU_SET_A" > "$WORK/tmp/slotA.res"; then
+      echo 0 > "$WORK/tmp/slotA.rc"
+    else
+      echo 1 > "$WORK/tmp/slotA.rc"
+    fi
+  ) &
+  pa=$!
+  (
+    if measure_group_enc_only "$candB" fit "$FIT_OFFSETS" "$WORK/tmp/slotB" "$CPU_SET_B" > "$WORK/tmp/slotB.res"; then
+      echo 0 > "$WORK/tmp/slotB.rc"
+    else
+      echo 1 > "$WORK/tmp/slotB.rc"
+    fi
+  ) &
+  pb=$!
+  wait "$pa" || true
+  wait "$pb" || true
+  last_fit_s=$(( $(date -u +%s) - ft0 ))
+  rcA="$(cat "$WORK/tmp/slotA.rc" 2>/dev/null || echo 1)"
+  rcB="$(cat "$WORK/tmp/slotB.rc" 2>/dev/null || echo 1)"
+  fitA=999999999; csvA=""
+  fitB=999999999; csvB=""
+  if [ "$rcA" -eq 0 ]; then
+    read -r fitA csvA _ < "$WORK/tmp/slotA.res"
+  else
+    echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tagA REJECT fit_err" >> "$WORK/decisions.log"
+  fi
+  if [ "$rcB" -eq 0 ]; then
+    read -r fitB csvB _ < "$WORK/tmp/slotB.res"
+  else
+    echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round tag=$tagB REJECT fit_err" >> "$WORK/decisions.log"
+  fi
+  if [ "$fitA" -le "$fitB" ]; then
+    [ "$rcA" -eq 0 ] && if finish_admit "$candA" "$tagA" "$WORK/tmp/slotA" "$CPU_SET_A" "$fitA" "$csvA"; then PAIR_WIN_TAG="$tagA"; return 0; fi
+    [ "$rcB" -eq 0 ] && if finish_admit "$candB" "$tagB" "$WORK/tmp/slotB" "$CPU_SET_B" "$fitB" "$csvB"; then PAIR_WIN_TAG="$tagB"; return 0; fi
+  else
+    [ "$rcB" -eq 0 ] && if finish_admit "$candB" "$tagB" "$WORK/tmp/slotB" "$CPU_SET_B" "$fitB" "$csvB"; then PAIR_WIN_TAG="$tagB"; return 0; fi
+    [ "$rcA" -eq 0 ] && if finish_admit "$candA" "$tagA" "$WORK/tmp/slotA" "$CPU_SET_A" "$fitA" "$csvA"; then PAIR_WIN_TAG="$tagA"; return 0; fi
+  fi
+  return 1
+}
+
 write_status "INIT" "BASELINE_READY"
 
 while :; do
@@ -428,40 +511,49 @@ while :; do
   diag="$(nice -n 10 "$EVAL" diag "$WORK/champion.pol" "$WORK/traces/fit.list")"
   verdict="NO_CHANGE"
 
-  # 1. Inner trace-replay search (256 candidates/round)
   step_out="$(nice -n 10 "$EVAL" step "$WORK/champion.pol" "$WORK/traces/fit.list" "$WORK/tmp/cand_inner.pol" "$seed" "$round")"
   cpu_programs=$((cpu_programs + 256))
+  nice -n 10 "$EVAL" outer "$WORK/champion.pol" "$WORK/tmp/cand_outer.pol" "$((seed + 17))" "$round"
   case "$step_out" in
     *"KEEP=1"*)
-      if try_admit "$WORK/tmp/cand_inner.pol" "inner"; then
-        verdict="PROMOTED_INNER"
+      if try_admit_pair "$WORK/tmp/cand_inner.pol" "inner" "$WORK/tmp/cand_outer.pol" "outer"; then
+        if [ "$PAIR_WIN_TAG" = "inner" ]; then
+          verdict="PROMOTED_INNER"
+        else
+          verdict="PROMOTED_OUTER"
+        fi
       else
-        verdict="REJECTED_INNER"
+        verdict="REJECTED_PAIR"
+      fi
+      ;;
+    *)
+      nice -n 10 "$EVAL" outer "$WORK/champion.pol" "$WORK/tmp/cand_outer2.pol" "$((seed + 53))" "$((round + 1))"
+      if try_admit_pair "$WORK/tmp/cand_outer.pol" "outer" "$WORK/tmp/cand_outer2.pol" "outer2"; then
+        verdict="PROMOTED_OUTER"
+      else
+        verdict="REJECTED_OUTER_PAIR"
       fi
       ;;
   esac
 
-  # 2. Outer online-dynamics mutation (ctx/fsm/match/lr/decay/gsc)
-  if [ $((round % 2)) -eq 0 ] || [ "$verdict" = "NO_CHANGE" ]; then
-    nice -n 10 "$EVAL" outer "$WORK/champion.pol" "$WORK/tmp/cand_outer.pol" "$((seed + 17))" "$round"
-    if try_admit "$WORK/tmp/cand_outer.pol" "outer"; then
-      verdict="PROMOTED_OUTER"
-    elif [ "$verdict" = "NO_CHANGE" ]; then
-      verdict="REJECTED_OUTER"
-    fi
-  fi
-
-  # 3. Cooperative GB10 SM121 burst every >= GPU_INTERVAL seconds when BOARD.md is free
   now_ts="$(date -u +%s)"
   if [ $((now_ts - last_gpu_ts)) -ge "$GPU_INTERVAL" ]; then
     last_gpu_ts="$now_ts"
     focus_leaf="$(printf '%s' "$diag" | sed -n 's/.*FOCUS_LEAF=\([0-9]*\).*/\1/p')"
     [ -n "$focus_leaf" ] || focus_leaf=0
     if run_gpu_burst "$((seed + 99))"; then
-      wcsv="$(cat "$WORK/tmp/gpu_weights.txt")"
-      "$EVAL" apply "$WORK/champion.pol" "$focus_leaf" "$wcsv" "$WORK/tmp/cand_gpu.pol"
-      if try_admit "$WORK/tmp/cand_gpu.pol" "gb10"; then
-        verdict="PROMOTED_GB10"
+      w0="$(cat "$WORK/tmp/gpu_weights.txt")"
+      "$EVAL" apply "$WORK/champion.pol" "$focus_leaf" "$w0" "$WORK/tmp/cand_gpu0.pol"
+      if [ -s "$WORK/tmp/gpu_weights1.txt" ]; then
+        w1="$(cat "$WORK/tmp/gpu_weights1.txt")"
+        "$EVAL" apply "$WORK/champion.pol" "$focus_leaf" "$w1" "$WORK/tmp/cand_gpu1.pol"
+        if try_admit_pair "$WORK/tmp/cand_gpu0.pol" "gb10_0" "$WORK/tmp/cand_gpu1.pol" "gb10_1"; then
+          verdict="PROMOTED_GB10"
+        fi
+      else
+        if try_admit "$WORK/tmp/cand_gpu0.pol" "gb10_0"; then
+          verdict="PROMOTED_GB10"
+        fi
       fi
     fi
   fi
