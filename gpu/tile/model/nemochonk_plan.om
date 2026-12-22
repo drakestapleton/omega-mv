@@ -1,0 +1,217 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.1
+note gpu/tile/model/nemochonk_plan.om: OMMODEL1 layout, slab, and GB10 memory-budget planner
+note for Mistral 5 Nano (NemoChonk-95B-A7B-Preview) text-only MVP (skips vision and MTP).
+note Library unit (no om2 header, no fn main; prefix ncp_ / NCP_).
+note Composes after: gpu/tile/model/safetensors_multi.om.
+
+const NCP_OK ulong 0
+const NCP_ERR_PATTERN ulong 1
+const NCP_ERR_LAYOUT ulong 2
+const NCP_ERR_OOM ulong 3
+const NCP_ERR_BYTES ulong 4
+
+const NCP_KIND_GDP ulong 1
+const NCP_KIND_MOE ulong 2
+const NCP_KIND_MQA ulong 3
+const NCP_KIND_DENSE ulong 4
+
+const NCP_TEXT_BYTES ulong 58066149822
+const NCP_VIS_BYTES ulong 3339231232
+const NCP_MTP_BYTES ulong 1878470656
+const NCP_FLASH_SAFETENSORS_BYTES ulong 258266030870
+const NCP_GB10_TOTAL_BYTES ulong 130660888576
+const NCP_SLAB_CAP ulong 4294967296
+const NCP_SLAB_MAX ulong 20
+const NCP_OS_LO_BYTES ulong 4294967296
+const NCP_OS_HI_BYTES ulong 8589934592
+const NCP_SCRATCH_BYTES ulong 2147483648
+const NCP_GDP_STATE_F32 ulong 25165824
+const NCP_CONV3_BF16 ulong 3244032
+const NCP_KV_FP8_PER_TOK ulong 528
+const NCP_IDX_FP8_PER_TOK ulong 132
+const NCP_MTP_KV_PER_TOK ulong 1156
+const NCP_FP8_TRUNK_SAVE ulong 1233125376
+const NCP_LMHEAD_W4_SAVE ulong 1157627904
+
+const NCP_GDP_LAYER_BYTES ulong 123411552
+const NCP_MOE_LAYER_BYTES ulong 1777346054
+const NCP_MQA_LAYER_BYTES ulong 60985856
+const NCP_DENSE_LAYER_BYTES ulong 160432128
+const NCP_FIXED_OUTSIDE_BYTES ulong 3221231622
+
+global ncp_kind ulong 72
+global ncp_state_id ulong 72
+global ncp_slab ulong 72
+global ncp_off ulong 72
+global ncp_bytes ulong 72
+global ncp_slab_used ulong 20
+global ncp_slab_cnt ulong 1
+global ncp_total_planned ulong 1
+global ncp_last_raw_lo ulong 1
+global ncp_last_raw_hi ulong 1
+global ncp_last_opt_lo ulong 1
+global ncp_last_opt_hi ulong 1
+
+text ncp_pat "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-"
+text ncp_banner "OMMODEL1 nemochonk-nano text_only layers=72 vocab=262144 experts=512 top=10 text_bytes=58066149822\n"
+
+fn ncp_build_graph pat view uchar * plen ulong to ulong
+  if ne plen 72
+    ret NCP_ERR_PATTERN
+  end
+  ng = ulong 0
+  ne0 = ulong 0
+  nm = ulong 0
+  nd = ulong 0
+  for i ulong 72
+    c = get pat i
+    kind = ulong 0
+    sid = ulong 0
+    if eq c uchar 77
+      kind = NCP_KIND_GDP
+      sid = ng
+      ng = add ng 1
+    else
+      if eq c uchar 69
+        kind = NCP_KIND_MOE
+        sid = ne0
+        ne0 = add ne0 1
+      else
+        if eq c uchar 42
+          kind = NCP_KIND_MQA
+          sid = nm
+          nm = add nm 1
+        else
+          if eq c uchar 45
+            kind = NCP_KIND_DENSE
+            sid = nd
+            nd = add nd 1
+          else
+            ret NCP_ERR_PATTERN
+          end
+        end
+      end
+    end
+    put ncp_kind i kind
+    put ncp_state_id i sid
+  end
+  if or ne ng 32 ne ne0 28
+    ret NCP_ERR_PATTERN
+  end
+  if or ne nm 8 ne nd 4
+    ret NCP_ERR_PATTERN
+  end
+  ret NCP_OK
+end
+
+note Exact per-sublayer byte accounting matching Nano safetensors headers (excl. vision and MTP).
+note M (32): attn(wq/wk/wv/wo + extras) + attn_norm + wr_attn(18) + ffn_norm + wr_ffn(18) = 123,423,876 B
+note Wait: check exact per-layer norm/wr counts from safetensors headers:
+note   40 attention_norm (32 GDP + 8 MQA), 32 ffn_norm (28 MoE + 4 dense), 1 final norm
+note   40 attention_connection (32 GDP + 8 MQA, 18 B each), 32 ffn_connection (28 MoE + 4 dense, 18 B each), 1 readout (6 B)
+fn ncp_exact_sublayer_bytes kind ulong to ulong
+  if eq kind NCP_KIND_GDP
+    ret add add NCP_GDP_LAYER_BYTES 6144 18
+  end
+  if eq kind NCP_KIND_MQA
+    ret add add NCP_MQA_LAYER_BYTES 6144 18
+  end
+  if eq kind NCP_KIND_MOE
+    ret add add NCP_MOE_LAYER_BYTES 6144 18
+  end
+  if eq kind NCP_KIND_DENSE
+    ret add add NCP_DENSE_LAYER_BYTES 6144 18
+  end
+  ret 0
+end
+
+fn ncp_plan_slabs to ulong
+  for s ulong NCP_SLAB_MAX
+    put ncp_slab_used s 0
+  end
+  curSlab = ulong 0
+  tot = ulong 0
+  for i ulong 72
+    nb = ncp_exact_sublayer_bytes get ncp_kind i
+    if eq nb 0
+      ret NCP_ERR_LAYOUT
+    end
+    used = get ncp_slab_used curSlab
+    if gt add used nb NCP_SLAB_CAP
+      curSlab = add curSlab 1
+      if ge curSlab NCP_SLAB_MAX
+        ret NCP_ERR_LAYOUT
+      end
+      used = ulong 0
+    end
+    put ncp_slab i curSlab
+    put ncp_off i used
+    put ncp_bytes i nb
+    put ncp_slab_used curSlab add used nb
+    tot = add tot nb
+  end
+  put ncp_slab_cnt 0 add curSlab 1
+  tot = add tot NCP_FIXED_OUTSIDE_BYTES
+  put ncp_total_planned 0 tot
+  if ne tot NCP_TEXT_BYTES
+    ret NCP_ERR_BYTES
+  end
+  ret NCP_OK
+end
+
+note Compute single-sequence Spark GB10 unified memory budget (bytes) for ctx tokens.
+note includeMtp: 0 or 1; includeVis: 0 or 1. Returns NCP_OK if fits within 121.69 GiB even at 8 GiB OS.
+fn ncp_budget_check weightBytes ulong ctx ulong includeMtp ulong includeVis ulong to ulong
+  if or eq ctx 0 gt ctx 1048576
+    ret NCP_ERR_LAYOUT
+  end
+  w = weightBytes
+  if ne includeMtp 0
+    w = add w NCP_MTP_BYTES
+  end
+  if ne includeVis 0
+    w = add w NCP_VIS_BYTES
+  end
+  state = add NCP_GDP_STATE_F32 NCP_CONV3_BF16
+  kv = mul mul 8 ctx add NCP_KV_FP8_PER_TOK NCP_IDX_FP8_PER_TOK
+  if ne includeMtp 0
+    kv = add kv mul ctx NCP_MTP_KV_PER_TOK
+  end
+  base = add add add w state kv NCP_SCRATCH_BYTES
+  rawLo = add base NCP_OS_LO_BYTES
+  rawHi = add base NCP_OS_HI_BYTES
+  put ncp_last_raw_lo 0 rawLo
+  put ncp_last_raw_hi 0 rawHi
+  optSave = ulong 0
+  if eq weightBytes NCP_TEXT_BYTES
+    optSave = add NCP_FP8_TRUNK_SAVE NCP_LMHEAD_W4_SAVE
+  end
+  optLo = sub rawLo optSave
+  optHi = sub rawHi optSave
+  put ncp_last_opt_lo 0 optLo
+  put ncp_last_opt_hi 0 optHi
+  if gt rawHi NCP_GB10_TOTAL_BYTES
+    ret NCP_ERR_OOM
+  end
+  ret NCP_OK
+end
+
+fn ncp_plan_nano pat view uchar * plen ulong to ulong
+  rc = ncp_build_graph pat plen
+  if ne rc STM_OK
+    ret rc
+  end
+  rc = ncp_plan_slabs
+  if ne rc NCP_OK
+    ret rc
+  end
+  rc = ncp_budget_check NCP_TEXT_BYTES 32768 0 0
+  if ne rc NCP_OK
+    ret rc
+  end
+  rc = ncp_budget_check NCP_TEXT_BYTES 131072 0 0
+  if ne rc NCP_OK
+    ret rc
+  end
+  ret ncp_budget_check NCP_TEXT_BYTES 1048576 0 0
+end

@@ -1,0 +1,295 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.1
+note gpu/tile/mxfp4_b32_ref.om: Pure seeded OM-2 independent CPU reference oracles for
+note NemoChonk-Nano M1 operations:
+note   1. Block-32 SoA OCP MXFP4 (weight U8 [out, K/2], weight_scale U8 [out, K/32], low nibble even)
+note   2. Grouped top-10 of 512 latent MoE (K=32 tile oracle + 3072<->768<->4096<->768<->3072 forward)
+note   3. Non-gated clamped squared ReLU: relu(16.0 * tanh(x / 16.0))^2 (NaN propagating)
+note   4. 512-expert NORMALIZED_SIGMOID score-bias top-10 router (routed_scale = 3.16)
+note   5. Latent bottleneck RMSNorm (D=768, eps=1e-5)
+note Library unit (no om2 header, no fn main; prefix mb_ / MB_).
+
+const MB_BLOCK ulong 32
+const MB_NUM_EXPERTS ulong 512
+const MB_TOP_K ulong 10
+const MB_DIM ulong 3072
+const MB_LATENT ulong 768
+const MB_HIDDEN ulong 4096
+const MB_CLAMP f32 16.0
+const MB_INV_CLAMP f32 0.0625
+const MB_ROUTED_SCALE f32 3.16
+const MB_EPS f32 0.00001
+
+global mb_sel_ids ulong 10
+global mb_sel_w f32 10
+global mb_sel_keys f32 10
+global mb_cur_k ulong 1
+global mb_cur_dlen ulong 1
+global mb_cur_rows ulong 1
+global mb_cur_cols ulong 1
+global mb_cur_gates f32 10
+
+fn mb_set_k k ulong to void
+  put mb_cur_k 0 k
+end
+
+fn mb_set_dlen d ulong to void
+  put mb_cur_dlen 0 d
+end
+
+fn mb_set_shape rows ulong cols ulong to void
+  put mb_cur_rows 0 rows
+  put mb_cur_cols 0 cols
+end
+
+fn mb_set_gates gates view f32 * to void
+  for i ulong MB_TOP_K
+    put mb_cur_gates i get gates i
+  end
+end
+
+note Exact IEEE-754 OCP MXFP4 E2M1 nibble decode (0..15 -> f32)
+fn mb_e2m1_dec q uint to f32
+  sgn = and shr q 3 1
+  s31 = shl sgn 31
+  exp = and shr q 1 3
+  mnt = and q 1
+  if eq exp 0
+    mag = uint 0
+    if eq mnt 1
+      mag = 0x3f000000
+    end
+    ret bitcast f32 or s31 mag
+  end
+  ret bitcast f32 or s31 or shl add exp 126 23 shl mnt 22
+end
+
+note Exact IEEE-754 OCP E8M0 scale decode (0 -> 2^-127, 1..254 -> 2^(e-127), 255 -> qNaN)
+fn mb_e8m0_dec e uint to f32
+  if eq e 0
+    ret bitcast f32 uint 0x00400000
+  end
+  if eq e 255
+    ret bitcast f32 uint 0x7fc00000
+  end
+  ret bitcast f32 shl e 23
+end
+
+note High-precision binary64 exp(x) via range reduction x = k*ln2 + r and degree-11 Taylor polynomial.
+note Accurate to < 1e-12 relative error across [-700, 700].
+fn mb_exp_f64 x f64 to f64
+  if gt x 700.0f64
+    ret 1.0e300f64
+  end
+  if lt x -700.0f64
+    ret 0.0f64
+  end
+  invLn2 = 1.4426950408889634f64
+  ln2 = 0.6931471805599453f64
+  kf = mul x invLn2
+  k = long kf
+  if and lt kf 0.0f64 ne f64 k kf
+    k = sub k 1
+  end
+  r = sub x mul f64 k ln2
+  p = 1.0f64
+  t = 1.0f64
+  for i ulong 14
+    t = div mul t r f64 add i 1
+    p = add p t
+  end
+  if ge k 0
+    ex = ulong k
+    sh = shl add ex 1023 52
+    ret mul p bitcast f64 sh
+  end
+  exn = ulong neg k
+  if ge exn 1022
+    ret 0.0f64
+  end
+  shn = shl sub 1023 exn 52
+  ret mul p bitcast f64 shn
+end
+
+fn mb_sigmoid_f64 x f64 to f64
+  if ge x 35.0f64
+    ret 1.0f64
+  end
+  if le x -35.0f64
+    ret 0.0f64
+  end
+  if ge x 0.0f64
+    em = mb_exp_f64 neg x
+    ret div 1.0f64 add 1.0f64 em
+  end
+  ep = mb_exp_f64 x
+  ret div ep add 1.0f64 ep
+end
+
+fn mb_sigmoid_f32 x f32 to f32
+  xb = bitcast uint x
+  if ge and xb 0x7fffffff 0x7f800001
+    ret x
+  end
+  ret f32 mb_sigmoid_f64 f64 x
+end
+
+fn mb_tanh_f64 x f64 to f64
+  if ge x 20.0f64
+    ret 1.0f64
+  end
+  if le x -20.0f64
+    ret -1.0f64
+  end
+  s = mb_sigmoid_f64 mul 2.0f64 x
+  ret sub mul 2.0f64 s 1.0f64
+end
+
+note Non-gated clamped squared ReLU: relu(16.0 * tanh(x / 16.0))^2 (propagates NaN)
+fn mb_clamped_relu2 x f32 to f32
+  xb = bitcast uint x
+  if ge and xb 0x7fffffff 0x7f800001
+    ret x
+  end
+  t = mb_tanh_f64 mul f64 x 0.0625f64
+  clamped = mul 16.0f64 t
+  if le clamped 0.0f64
+    ret 0.0f32
+  end
+  ret f32 mul clamped clamped
+end
+
+fn mb_dot_block wRow view uchar * x view f32 * b ulong to f32
+  acc = 0.0f32
+  for j ulong 16
+    raw = uint get wRow add mul b 16 j
+    p0 = mul mb_e2m1_dec and raw 15 get x add mul b 32 mul j 2
+    if eq j 0
+      acc = p0
+    else
+      acc = add acc p0
+    end
+    acc = add acc mul mb_e2m1_dec shr raw 4 get x add mul b 32 add mul j 2 1
+  end
+  ret acc
+end
+
+note SoA block-32 MXFP4 dot product for one row (K % 32 == 0). Caller sets K via mb_set_k.
+note wRow holds K/2 packed U8 bytes (even element in low nibble, odd in high nibble).
+note sRow holds K/32 linear E8M0 U8 scale bytes.
+fn mb_mxfp4_b32_dot wRow view uchar * sRow view uchar * x view f32 * to f32
+  kLen = get mb_cur_k 0
+  if or eq kLen 0 ne rem kLen MB_BLOCK 0
+    trap 8
+  end
+  nblk = div kLen MB_BLOCK
+  total = 0.0f32
+  for b ulong nblk bound 4096
+    sc = mul mb_dot_block wRow x b mb_e8m0_dec uint get sRow b
+    if eq b 0
+      total = sc
+    else
+      total = add total sc
+    end
+  end
+  ret total
+end
+
+note Single K=32 block dot product across 10 routed experts (matches SM121 op 32 bit-for-bit).
+note Caller sets gates via mb_set_gates.
+fn mb_mxfp4_b32_moe10_tile wBuf view uchar * sBuf view uchar * x view f32 * to f32
+  tot = 0.0f32
+  for e ulong MB_TOP_K
+    sc = mul mul mb_dot_block part wBuf mul e 16 16 x 0 mb_e8m0_dec uint get sBuf e get mb_cur_gates e
+    tot = add tot sc
+  end
+  ret tot
+end
+
+fn mb_router_insert id ulong key f32 s f32 to void
+  pos = MB_TOP_K
+  for r ulong MB_TOP_K
+    if gt key get mb_sel_keys r
+      pos = r
+      break
+    end
+  end
+  if lt pos MB_TOP_K
+    j = sub MB_TOP_K 1
+    while gt j pos bound 10
+      jm = sub j 1
+      put mb_sel_keys j get mb_sel_keys jm
+      put mb_sel_ids j get mb_sel_ids jm
+      put mb_sel_w j get mb_sel_w jm
+      j = jm
+    end
+    put mb_sel_keys pos key
+    put mb_sel_ids pos id
+    put mb_sel_w pos s
+  end
+end
+
+note Full NemoChonk-Nano 512-expert NORMALIZED_SIGMOID score-space bias Top-10 router.
+note Selection key: sigmoid(logit[i]) + bias[i]; tie-break: lower expert ID wins.
+note Weight: sigmoid(logit[id]) / sum(sigmoid(logit[selected])) * 3.16.
+fn mb_router_sigmoid_top10 logits view f32 * bias view f32 * nExp ulong to void
+  if or eq nExp 0 lt nExp MB_TOP_K
+    trap 8
+  end
+  for slot ulong MB_TOP_K
+    put mb_sel_ids slot 0
+    put mb_sel_w slot 0.0f32
+    put mb_sel_keys slot -1.0e30f32
+  end
+  for i ulong nExp bound 1024
+    s = mb_sigmoid_f32 get logits i
+    key = add s get bias i
+    if ge and bitcast uint key 0x7fffffff 0x7f800001
+      key = bitcast f32 uint 0x7f800000
+    end
+    mb_router_insert i key s
+  end
+  wsum = 0.0f32
+  for r ulong MB_TOP_K
+    wsum = add wsum get mb_sel_w r
+  end
+  if gt wsum 0.0f32
+    for r ulong MB_TOP_K
+      put mb_sel_w r mul div get mb_sel_w r wsum MB_ROUTED_SCALE
+    end
+  end
+end
+
+note Latent bottleneck RMSNorm (D=768 or arbitrary dim, eps=1e-5) computed in f64 then cast to f32.
+note Caller sets dim via mb_set_dlen.
+fn mb_rmsnorm_f32 x view f32 * w view f32 * dst edit f32 * to void
+  dlen = get mb_cur_dlen 0
+  if eq dlen 0
+    trap 8
+  end
+  ss = 0.0f64
+  for i ulong dlen bound 8192
+    v = f64 get x i
+    ss = add ss mul v v
+  end
+  mean = add div ss f64 dlen 0.00001f64
+  inv = div 1.0f64 fsqrt mean
+  for i ulong dlen bound 8192
+    val = mul mul f64 get x i inv f64 get w i
+    put dst i f32 val
+  end
+end
+
+note Pure-OM-2 F32 dense matrix-vector helper for latent projections (3072 <-> 768).
+note Caller sets rows, cols via mb_set_shape.
+fn mb_f32_gemv mat view f32 * x view f32 * dst edit f32 * to void
+  rows = get mb_cur_rows 0
+  cols = get mb_cur_cols 0
+  for r ulong rows bound 8192
+    base = mul r cols
+    acc = 0.0f32
+    for c ulong cols bound 8192
+      acc = add acc mul get mat add base c get x c
+    end
+    put dst r acc
+  end
+end
