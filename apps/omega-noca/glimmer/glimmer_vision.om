@@ -1,0 +1,3487 @@
+note ========================================================================
+note Meta Muse-Glimmer-1.5 Vision Encoder + Adapter + Projection (Pure OM-2)
+note   - Zero C, zero Python, zero external libs
+note   - Base64 + RFC 1950/1951 PNG decoder + Smart-Resize + Lanczos-3
+note   - 50-layer ViT (H=1536, I=8960, 16 heads, hd=96, 2D Axial RoPE, Window/Full)
+note   - MXFP8 (E4M3 + E8M0 scale_inv) & W4A16_NVFP4 (E2M1 + E4M3 + F32 scale_2)
+note     dequantized in 16-core Grace parallel to BF16 on GB10 HMMA (kid 56)
+note   - Pixel Shuffle (2x2 interleaved permute(0,2,1)) -> Vision Adapter (2x GELU)
+note     -> Vision Projection (4096->6656) -> Weightless perception_emb_norm
+note ========================================================================
+
+const VIS_WSIZE ulong 32768
+const VIS_WMASK ulong 32767
+const VIS_MAX_RAW ulong 67108864
+
+const VIS_DEPTH ulong 50
+const VIS_H ulong 1536
+const VIS_QKV_N ulong 4608
+const VIS_HEADS ulong 16
+const VIS_HD ulong 96
+const VIS_HALF_HD ulong 48
+const VIS_ROPE_SP ulong 24
+const VIS_MLP_I ulong 8960
+const VIS_PATCH_K ulong 1176
+const VIS_PATCH_KPAD ulong 1216
+const VIS_POS_SIDE ulong 32
+const VIS_POS_N ulong 1024
+const VIS_WIN_SIDE ulong 32
+const VIS_SHUF_H ulong 6144
+const VIS_AD_H ulong 4096
+const VIS_OUT_H ulong 6656
+const VIS_MAX_TOKENS ulong 256
+const VIS_MAX_PATCHES ulong 1024
+const VIS_MAX_EMB_TOKS ulong 2048
+
+const VIS_SLAB_BYTES ulong 2147483648
+const VIS_ACT_BYTES ulong 83886080
+const VIS_ACT_Y_OFF ulong 41943040
+const VIS_SHM_BYTES ulong 40894464
+const VIS_HEAD_STRIDE ulong 393216
+const VIS_Q_SHM_OFF ulong 0
+const VIS_K_SHM_OFF ulong 6291456
+const VIS_V_SHM_OFF ulong 12582912
+const VIS_O_SHM_OFF ulong 18874368
+const VIS_CU_SHM_OFF ulong 25165824
+const VIS_HID_SHM_OFF ulong 25166848
+const VIS_RCOS_SHM_OFF ulong 31458304
+const VIS_RSIN_SHM_OFF ulong 31654912
+
+const VIS_PATCH_W_OFF ulong 0
+const VIS_AD1_W_OFF ulong 3735552
+const VIS_AD2_W_OFF ulong 54067200
+const VIS_PROJ_W_OFF ulong 87621632
+const VIS_LAYERS_OFF0 ulong 142147584
+const VIS_LAYER_BYTES ulong 73924608
+const VIS_OFF_Q ulong 0
+const VIS_OFF_K ulong 4718592
+const VIS_OFF_V ulong 9437184
+const VIS_OFF_P ulong 14155776
+const VIS_OFF_FC1 ulong 18874368
+const VIS_OFF_FC2 ulong 46399488
+
+note PNG + Base64 + Resize buffers
+global visPngBuf uchar *
+global visPngCap ulong 1
+global visPngLen ulong 1
+global visZlibBuf uchar *
+global visZlibCap ulong 1
+global visZlibLen ulong 1
+global visRawBuf uchar *
+global visRawCap ulong 1
+global visRawLen ulong 1
+global visRgbBuf uchar *
+global visRgbCap ulong 1
+global visRgbLen ulong 1
+global visTmpRgb f32 *
+global visTmpRgbCap ulong 1
+global visResRgb f32 *
+global visResRgbCap ulong 1
+global visPatchBuf f32 *
+global visPatchCap ulong 1
+global visPlte uchar 768
+global visPlteN ulong 1
+
+note Lanczos-3 filter scratch (up to 64 taps per output pixel)
+global visLanOff ulong 2048
+global visLanCnt ulong 2048
+global visLanW f64 131072
+
+note Image geometry & splice interface globals
+global visImgW ulong 1
+global visImgH ulong 1
+global visGridH ulong 1
+global visGridW ulong 1
+global visNumPatches ulong 1
+global visNumTokens ulong 1
+global visOutEmb f32 *
+global visOutEmbCap ulong 1
+global visOutEmbCnt ulong 1
+global visOutEmbCur ulong 1
+global visReqHasImg ulong 1
+global visReqImgCnt ulong 1
+
+note DEFLATE state
+global visInfErr ulong 1
+global visInfPos ulong 1
+global visBitB ulong 1
+global visBitN ulong 1
+global visWin uchar 32768
+global visWpos ulong 1
+global visOtot ulong 1
+global visOlim ulong 1
+global visHtyp ulong 1
+global visOrd uchar 19
+global visLbase ushort 29
+global visLext uchar 29
+global visDbase ushort 30
+global visDext uchar 30
+global visHlen uchar 340
+global visHcnt ushort 32
+global visHoff ushort 16
+global visHsym ushort 576
+global visTabReady ulong 1
+
+note GPU slabs & VAs
+global visLoaded ulong 1
+global visWSlab0 long 1
+global visWSlab0Va ulong 1
+global visWSlab1 long 1
+global visWSlab1Va ulong 1
+global visActSlab long 1
+global visActXVa ulong 1
+global visActYVa ulong 1
+global visAttnShm long 1
+
+global visPatchWVa ulong 1
+global visAd1WVa ulong 1
+global visAd2WVa ulong 1
+global visVProjWVa ulong 1
+global visQkvWVa ulong 50
+global visProjWVa ulong 50
+global visFc1WVa ulong 50
+global visFc2WVa ulong 50
+global visLayerSlab ulong 50
+global visLayerOff ulong 50
+
+note Pre-resolved safetensors tensor IDs for parallel worker dequantization
+global visShardFd int 1
+global visTidQW ulong 50
+global visTidQS ulong 50
+global visTidKW ulong 50
+global visTidKS ulong 50
+global visTidVW ulong 50
+global visTidVS ulong 50
+global visTidPW ulong 50
+global visTidPS ulong 50
+global visTidF1W ulong 50
+global visTidF1S ulong 50
+global visTidF1S2 f32 50
+global visTidF2W ulong 50
+global visTidF2S ulong 50
+
+note Dequantization LUTs
+global visFp8Lut f32 256
+global visE8m0Lut f32 256
+global visFp4Lut f32 16
+global visWReadW uchar 262144
+global visWReadS uchar 16384
+global visWOutBf uchar 524288
+
+note CPU f32 small weights (~10 MiB total)
+global visPosEmb f32 *
+global visLnPreW f32 1536
+global visLnPreB f32 1536
+global visLnPostW f32 1536
+global visLnPostB f32 1536
+global visN1W f32 76800
+global visN1B f32 76800
+global visQkvB f32 230400
+global visProjB f32 76800
+global visN2W f32 76800
+global visN2B f32 76800
+global visFc1B f32 448000
+global visFc2B f32 76800
+
+note ViT CPU activation buffers
+global visHidden f32 *
+global visNormBuf f32 *
+global visGemmBuf f32 *
+global visQh f32 *
+global visKh f32 *
+global visVh f32 *
+global visAttnOut f32 *
+global visScores f32 2048
+global visWQLoc f32 98304
+global visWKLoc f32 98304
+global visWVLoc f32 98304
+global visWOLoc f32 98304
+global visRopeCos f32 *
+global visRopeSin f32 *
+global visInvFreq f64 24
+global visPosTapIdx ulong 4
+global visPosTapW f32 4
+global visAxTapI ulong 4
+global visAxTapW f64 4
+global visWinIdx ulong 2048
+global visCuWin ulong 65
+global visNumWin ulong 1
+global visWCuLoc ulong 65
+
+note 16-core Grace worker pool state
+global visWPids long 16
+global visWGoFds int 16
+global visWResFds int 16
+global visWReady ulong 1
+global visWMsg uchar 24
+global visWDone uchar 8
+global visNameBuf uchar 128
+global visDig uchar 32
+global visDebugDir uchar 256
+global visDebugDirLen ulong 1
+
+text vtPatchW "model.vision_tower.patch_embedder.patch_embedding.weight"
+text vtPosEmb "model.vision_tower.patch_embedder.position_embedding_table.weight"
+text vtLnPreW "model.vision_tower.ln_pre.weight"
+text vtLnPreB "model.vision_tower.ln_pre.bias"
+text vtLnPostW "model.vision_tower.ln_post.weight"
+text vtLnPostB "model.vision_tower.ln_post.bias"
+text vtAd1W "model.vision_adapter.fc1.weight"
+text vtAd2W "model.vision_adapter.fc2.weight"
+text vtVProjW "model.vision_projection.weight"
+text vtBlkPfx "model.vision_tower.layers."
+text vtSufN1W ".norm1.weight"
+text vtSufN1B ".norm1.bias"
+text vtSufQW ".attn.q_proj.weight"
+text vtSufQS ".attn.q_proj.weight_scale_inv"
+text vtSufQB ".attn.q_proj.bias"
+text vtSufKW ".attn.k_proj.weight"
+text vtSufKS ".attn.k_proj.weight_scale_inv"
+text vtSufKB ".attn.k_proj.bias"
+text vtSufVW ".attn.v_proj.weight"
+text vtSufVS ".attn.v_proj.weight_scale_inv"
+text vtSufVB ".attn.v_proj.bias"
+text vtSufPW ".attn.proj.weight"
+text vtSufPS ".attn.proj.weight_scale_inv"
+text vtSufPB ".attn.proj.bias"
+text vtSufN2W ".norm2.weight"
+text vtSufN2B ".norm2.bias"
+text vtSufF1W ".mlp.fc1.weight"
+text vtSufF1S ".mlp.fc1.weight_scale"
+text vtSufF1S2 ".mlp.fc1.weight_scale_2"
+text vtSufF1B ".mlp.fc1.bias"
+text vtSufF2W ".mlp.fc2.weight"
+text vtSufF2S ".mlp.fc2.weight_scale_inv"
+text vtSufF2B ".mlp.fc2.bias"
+text vtMsgLoaded "  [glimmer_vision] Loaded 1159 tensors (50L MXFP8+NVFP4->BF16) onto GB10 HMMA in ms="
+text vtMsgEnc "  [glimmer_vision] Encoded image grid="
+text vtMsgX "x"
+text vtMsgToks " tokens="
+text vtMsgMs " ms="
+text vtNl "\n"
+
+fn visPrint s view uchar * to void
+r = write 1 s 0 len s
+end
+
+fn visPrintU x ulong to void
+if eq x 0
+put visDig 0 48
+r = write 1 visDig 0 1
+ret
+end
+v = x
+p = ulong 32
+while gt v 0 bound 24
+p = sub p 1
+put visDig p uchar add 48 rem v 10
+v = div v 10
+end
+r = write 1 visDig p sub 32 p
+end
+
+fn visPutU32Io off ulong w uint to void
+put engIoBuf off uchar and w 255
+put engIoBuf add off 1 uchar and shr w 8 255
+put engIoBuf add off 2 uchar and shr w 16 255
+put engIoBuf add off 3 uchar and shr w 24 255
+end
+
+fn visGetU32Io p ulong to uint
+b0 = uint get engIoBuf p
+b1 = shl uint get engIoBuf add p 1 8
+b2 = shl uint get engIoBuf add p 2 16
+b3 = shl uint get engIoBuf add p 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn visPutU32Out off ulong w uint to void
+put visWOutBf off uchar and w 255
+put visWOutBf add off 1 uchar and shr w 8 255
+put visWOutBf add off 2 uchar and shr w 16 255
+put visWOutBf add off 3 uchar and shr w 24 255
+end
+
+fn visGetU32W p ulong to uint
+b0 = uint get visWReadW p
+b1 = shl uint get visWReadW add p 1 8
+b2 = shl uint get visWReadW add p 2 16
+b3 = shl uint get visWReadW add p 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn visGetU32Out p ulong to uint
+b0 = uint get visWOutBf p
+b1 = shl uint get visWOutBf add p 1 8
+b2 = shl uint get visWOutBf add p 2 16
+b3 = shl uint get visWOutBf add p 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn visPinCore h ulong to void
+cpu = h
+if lt h 5
+cpu = add h 5
+else
+if lt h 10
+cpu = add h 10
+else
+if lt h 15
+cpu = sub h 10
+else
+cpu = ulong 10
+end
+end
+end
+m = new uchar 8 0
+put m div cpu 8 uchar shl ulong 1 rem cpu 8
+r = cpuset 0 m 0 8
+end
+
+fn visGetI32 b view uchar * off ulong to int
+b0 = uint get b off
+b1 = shl uint get b add off 1 8
+b2 = shl uint get b add off 2 16
+b3 = shl uint get b add off 3 24
+ret int or or b0 b1 or b2 b3
+end
+
+fn visFloor x f64 to long
+k = long x
+if gt f64 k x
+k = sub k 1
+end
+ret k
+end
+
+fn visCeil x f64 to long
+k = long x
+if lt f64 k x
+k = add k 1
+end
+ret k
+end
+
+fn visRound x f64 to long
+ret visFloor add x f64 0.5f64
+end
+
+fn visAbs64 x f64 to f64
+if lt x f64 0.0f64
+ret neg x
+end
+ret x
+end
+
+fn visFastExpNegF32 x f32 to f32
+if lt x f32 -87.0f32
+ret f32 0.0f32
+end
+if ge x f32 0.0f32
+ret f32 1.0f32
+end
+t = mul x f32 1.4426950408889634f32
+k = int sub t f32 0.5f32
+if lt k -126
+ret f32 0.0f32
+end
+if gt k 0
+k = int 0
+end
+r = sub x mul f32 k f32 0.6931471805599453f32
+p = add f32 0.008333334f32 mul r f32 0.0013888889f32
+p = add f32 0.041666668f32 mul r p
+p = add f32 0.16666667f32 mul r p
+p = add f32 0.5f32 mul r p
+p = add f32 1.0f32 mul r p
+p = add f32 1.0f32 mul r p
+eb = shl uint add k 127 23
+ret mul p bitcast f32 eb
+end
+
+fn visGeluFast x f32 to f32
+u = mul x f32 0.7071067811865475f32
+sgn = f32 1.0f32
+au = u
+if lt u f32 0.0f32
+sgn = f32 -1.0f32
+au = neg u
+end
+if gt au f32 6.0f32
+if gt u f32 0.0f32
+ret x
+end
+ret f32 0.0f32
+end
+t = div f32 1.0f32 add f32 1.0f32 mul f32 0.3275911f32 au
+p = add f32 -1.453152027f32 mul t f32 1.061405429f32
+p = add f32 1.421413741f32 mul t p
+p = add f32 -0.284496736f32 mul t p
+p = add f32 0.254829592f32 mul t p
+p = mul t p
+e = visFastExpNegF32 neg mul au au
+erfV = mul sgn sub f32 1.0f32 mul p e
+ret mul mul f32 0.5f32 x add f32 1.0f32 erfV
+end
+
+fn visBf16Bits v f32 to uint
+u = bitcast uint v
+lsb = and shr u 16 1
+ret shr add u add 32767 lsb 16
+end
+
+note ========================================================================
+note Part 1: Base64 + RFC 1950/1951 PNG Decoder
+note ========================================================================
+
+fn visEnsurePng cap ulong to bool
+if le cap get visPngCap 0
+ret true
+end
+rc = enlarge visPngBuf cap
+if lt rc 0
+ret false
+end
+put visPngCap 0 cap
+ret true
+end
+
+fn visEnsureZlib cap ulong to bool
+if le cap get visZlibCap 0
+ret true
+end
+rc = enlarge visZlibBuf cap
+if lt rc 0
+ret false
+end
+put visZlibCap 0 cap
+ret true
+end
+
+fn visEnsureRaw cap ulong to bool
+if le cap get visRawCap 0
+ret true
+end
+rc = enlarge visRawBuf cap
+if lt rc 0
+ret false
+end
+put visRawCap 0 cap
+ret true
+end
+
+fn visEnsureRgb cap ulong to bool
+if le cap get visRgbCap 0
+ret true
+end
+rc = enlarge visRgbBuf cap
+if lt rc 0
+ret false
+end
+put visRgbCap 0 cap
+ret true
+end
+
+fn visEnsureTmpRgb cap ulong to bool
+if le cap get visTmpRgbCap 0
+ret true
+end
+rc = enlarge visTmpRgb cap
+if lt rc 0
+ret false
+end
+put visTmpRgbCap 0 cap
+ret true
+end
+
+fn visEnsureResRgb cap ulong to bool
+if le cap get visResRgbCap 0
+ret true
+end
+rc = enlarge visResRgb cap
+if lt rc 0
+ret false
+end
+put visResRgbCap 0 cap
+ret true
+end
+
+fn visEnsurePatch cap ulong to bool
+if le cap get visPatchCap 0
+ret true
+end
+rc = enlarge visPatchBuf cap
+if lt rc 0
+ret false
+end
+put visPatchCap 0 cap
+ret true
+end
+
+fn visB64Val c uchar to int
+if and ge c 65 le c 90
+ret int sub c 65
+end
+if and ge c 97 le c 122
+ret int add sub c 97 26
+end
+if and ge c 48 le c 57
+ret int add sub c 48 52
+end
+if eq c 43
+ret 62
+end
+if eq c 47
+ret 63
+end
+ret -1
+end
+
+fn visDecodeBase64Req s ulong e ulong to bool
+if le e s
+ret false
+end
+need = add div mul sub e s 3 4 16
+if not visEnsurePng need
+ret false
+end
+outPos = ulong 0
+acc = ulong 0
+bits = ulong 0
+p = s
+while lt p e bound 16777216
+c = get ecReqBuf p
+p = add p 1
+if eq c 61
+break
+end
+v = visB64Val c
+if lt v 0
+continue
+end
+acc = or shl acc 6 ulong v
+bits = add bits 6
+if ge bits 8
+bits = sub bits 8
+put visPngBuf outPos uchar and shr acc bits 255
+outPos = add outPos 1
+end
+end
+put visPngLen 0 outPos
+ret gt outPos 32
+end
+
+fn visTabInit to void
+if eq get visTabReady 0 1
+ret
+end
+put visOrd 0 16
+put visOrd 1 17
+put visOrd 2 18
+put visOrd 3 0
+put visOrd 4 8
+put visOrd 5 7
+put visOrd 6 9
+put visOrd 7 6
+put visOrd 8 10
+put visOrd 9 5
+put visOrd 10 11
+put visOrd 11 4
+put visOrd 12 12
+put visOrd 13 3
+put visOrd 14 13
+put visOrd 15 2
+put visOrd 16 14
+put visOrd 17 1
+put visOrd 18 15
+b = ushort 3
+for i ulong 28
+e = ulong 0
+if ge i 8
+e = sub div i 4 1
+end
+put visLbase i b
+put visLext i uchar e
+b = add b ushort shl ulong 1 e
+end
+put visLbase 28 258
+put visLext 28 0
+d = ushort 1
+for i ulong 30
+e = ulong 0
+if ge i 4
+e = sub div i 2 1
+end
+put visDbase i d
+put visDext i uchar e
+d = add d ushort shl ulong 1 e
+end
+put visTabReady 0 1
+end
+
+fn visInByte to ulong
+p = get visInfPos 0
+if ge p get visZlibLen 0
+put visInfErr 0 1
+ret 0
+end
+v = ulong get visZlibBuf p
+put visInfPos 0 add p 1
+ret v
+end
+
+fn visNeedB n ulong to void
+c = get visBitN 0
+if ge c n
+ret
+end
+b = get visBitB 0
+while lt c n bound 9
+b = or b shl visInByte c
+c = add c 8
+end
+put visBitB 0 b
+put visBitN 0 c
+end
+
+fn visBits n ulong to ulong
+visNeedB n
+b = get visBitB 0
+v = and b sub shl ulong 1 n 1
+put visBitB 0 shr b n
+put visBitN 0 sub get visBitN 0 n
+ret v
+end
+
+fn visHbuild t ulong n ulong lo ulong to long
+co = mul t 16
+so = mul t 288
+for l ulong 16
+put visHcnt add co l 0
+end
+for s ulong n bound 320
+k = add co ulong get visHlen add lo s
+put visHcnt k add get visHcnt k 1
+end
+left = long 1
+for l ulong 15
+left = sub shl left 1 long get visHcnt add co add l 1
+if lt left 0
+ret left
+end
+end
+put visHoff 1 0
+for l ulong 14
+m = add l 1
+put visHoff add m 1 add get visHoff m get visHcnt add co m
+end
+for s ulong n bound 320
+k = ulong get visHlen add lo s
+if ne k 0
+o = ulong get visHoff k
+put visHsym add so o ushort s
+put visHoff k ushort add o 1
+end
+end
+ret left
+end
+
+fn visHdec t ulong to ulong
+co = mul t 16
+so = mul t 288
+code = ulong 0
+first = ulong 0
+index = ulong 0
+b = get visBitB 0
+c = get visBitN 0
+for l ulong 15
+if eq c 0
+b = visInByte
+if ne get visInfErr 0 0
+ret 0
+end
+c = 8
+end
+code = or code and b 1
+b = shr b 1
+c = sub c 1
+n = ulong get visHcnt add co add l 1
+if lt code add first n
+put visBitB 0 b
+put visBitN 0 c
+ret ulong get visHsym add so add index sub code first
+end
+index = add index n
+first = shl add first n 1
+code = shl code 1
+end
+put visInfErr 0 19
+ret 0
+end
+
+fn visHsingle t ulong n ulong to bool
+co = mul t 16
+ret eq n add ulong get visHcnt co ulong get visHcnt add co 1
+end
+
+fn visFixed to void
+if eq get visHtyp 0 1
+ret
+end
+for s ulong 288
+v = uchar 8
+if ge s 144
+v = 9
+end
+if ge s 256
+v = 7
+end
+if ge s 280
+v = 8
+end
+put visHlen s v
+end
+for s ulong 32
+put visHlen add 288 s 5
+end
+l = visHbuild 0 288 0
+l = visHbuild 1 32 288
+put visHtyp 0 1
+end
+
+fn visDynamic to void
+put visHtyp 0 0
+nlen = add visBits 5 257
+ndist = add visBits 5 1
+ncode = add visBits 4 4
+if or gt nlen 286 gt ndist 30
+put visInfErr 0 13
+ret
+end
+for i ulong 19
+put visHlen add 320 i 0
+end
+for i ulong ncode bound 19
+put visHlen add 320 ulong get visOrd i uchar visBits 3
+end
+l = visHbuild 0 19 320
+if or ne l 0 eq ulong get visHcnt 0 19
+put visInfErr 0 14
+ret
+end
+tot = add nlen ndist
+i = ulong 0
+while lt i tot bound 320
+s = visHdec 0
+if ne get visInfErr 0 0
+ret
+end
+if lt s 16
+put visHlen i uchar s
+i = add i 1
+continue
+end
+v = uchar 0
+r = ulong 0
+if eq s 16
+if eq i 0
+put visInfErr 0 15
+ret
+end
+v = get visHlen sub i 1
+r = add visBits 2 3
+else
+if eq s 17
+r = add visBits 3 3
+else
+r = add visBits 7 11
+end
+end
+if gt add i r tot
+put visInfErr 0 15
+ret
+end
+for j ulong r bound 138
+put visHlen add i j v
+end
+i = add i r
+end
+if eq get visHlen 256 0
+put visInfErr 0 18
+ret
+end
+l = visHbuild 0 nlen 0
+if lt l 0
+put visInfErr 0 16
+ret
+end
+if and gt l 0 not visHsingle 0 nlen
+put visInfErr 0 16
+ret
+end
+l = visHbuild 1 ndist nlen
+if lt l 0
+put visInfErr 0 17
+ret
+end
+if and gt l 0 not visHsingle 1 ndist
+put visInfErr 0 17
+ret
+end
+end
+
+fn visWflush n ulong to void
+if eq n 0
+ret
+end
+off = get visRawLen 0
+if gt add off n get visOlim 0
+put visInfErr 0 22
+ret
+end
+for i ulong n bound 32768
+put visRawBuf add off i get visWin i
+end
+put visRawLen 0 add off n
+end
+
+fn visOutB v ulong to void
+t = add get visOtot 0 1
+if gt t get visOlim 0
+put visInfErr 0 22
+ret
+end
+put visOtot 0 t
+p = get visWpos 0
+put visWin p uchar and v 255
+p = add p 1
+if eq p VIS_WSIZE
+visWflush VIS_WSIZE
+p = 0
+end
+put visWpos 0 p
+end
+
+fn visWcopy d ulong n ulong to void
+if gt d get visOtot 0
+put visInfErr 0 21
+ret
+end
+t = add get visOtot 0 n
+if gt t get visOlim 0
+put visInfErr 0 22
+ret
+end
+put visOtot 0 t
+p = get visWpos 0
+s = and sub add p VIS_WSIZE d VIS_WMASK
+for i ulong n bound 258
+put visWin p get visWin s
+p = add p 1
+s = and add s 1 VIS_WMASK
+if eq p VIS_WSIZE
+visWflush VIS_WSIZE
+p = 0
+end
+end
+put visWpos 0 p
+end
+
+fn visCodes to void
+while eq get visInfErr 0 0 bound 67108864
+s = visHdec 0
+if ne get visInfErr 0 0
+ret
+end
+if lt s 256
+visOutB s
+continue
+end
+if eq s 256
+ret
+end
+s = sub s 257
+if ge s 29
+put visInfErr 0 19
+ret
+end
+n = add ulong get visLbase s visBits ulong get visLext s
+x = visHdec 1
+if ne get visInfErr 0 0
+ret
+end
+if ge x 30
+put visInfErr 0 20
+ret
+end
+d = add ulong get visDbase x visBits ulong get visDext x
+visWcopy d n
+end
+end
+
+fn visStored to void
+put visBitB 0 0
+put visBitN 0 0
+a = visInByte
+b = visInByte
+n = or a shl b 8
+a = visInByte
+b = visInByte
+m = or a shl b 8
+if ne get visInfErr 0 0
+ret
+end
+if ne n xor m 65535
+put visInfErr 0 12
+ret
+end
+if gt add get visOtot 0 n get visOlim 0
+put visInfErr 0 22
+ret
+end
+for i ulong n bound 65535
+visOutB visInByte
+if ne get visInfErr 0 0
+ret
+end
+end
+end
+
+fn visZlibInflate expectOut ulong to bool
+visTabInit
+put visInfErr 0 0
+put visInfPos 0 0
+put visBitB 0 0
+put visBitN 0 0
+put visWpos 0 0
+put visOtot 0 0
+put visRawLen 0 0
+put visOlim 0 expectOut
+put visHtyp 0 0
+if not visEnsureRaw expectOut
+ret false
+end
+a = visInByte
+b = visInByte
+if ne get visInfErr 0 0
+ret false
+end
+if ne and a 15 8
+ret false
+end
+if gt shr a 4 7
+ret false
+end
+if ne rem or shl a 8 b 31 0
+ret false
+end
+if ne and b 32 0
+ret false
+end
+last = ulong 0
+while and eq last 0 eq get visInfErr 0 0 bound 1048576
+last = visBits 1
+t = visBits 2
+if ne get visInfErr 0 0
+break
+end
+if eq t 0
+visStored
+continue
+end
+if eq t 1
+visFixed
+visCodes
+continue
+end
+if eq t 2
+visDynamic
+if eq get visInfErr 0 0
+visCodes
+end
+continue
+end
+put visInfErr 0 11
+end
+if ne get visInfErr 0 0
+ret false
+end
+visWflush get visWpos 0
+ret and eq get visInfErr 0 0 eq get visRawLen 0 expectOut
+end
+
+fn visReadBe32 p ulong to ulong
+b0 = ulong get visPngBuf p
+b1 = ulong get visPngBuf add p 1
+b2 = ulong get visPngBuf add p 2
+b3 = ulong get visPngBuf add p 3
+ret or shl b0 24 or shl b1 16 or shl b2 8 b3
+end
+
+fn visAbsDiff a long b long to long
+if ge a b
+ret sub a b
+end
+ret sub b a
+end
+
+fn visPaeth a0 uchar b0 uchar c0 uchar to uchar
+a = long a0
+b = long b0
+c = long c0
+p = sub add a b c
+pa = visAbsDiff p a
+pb = visAbsDiff p b
+pc = visAbsDiff p c
+if and le pa pb le pa pc
+ret a0
+end
+if le pb pc
+ret b0
+end
+ret c0
+end
+
+fn visUnfilterRow y ulong dstOff ulong rowIn ulong stride ulong bpp ulong ftype ulong to bool
+if eq ftype 1
+for x ulong stride bound 32768
+if ge x bpp
+v = add ulong get visRawBuf add dstOff x ulong get visRawBuf sub add dstOff x bpp
+put visRawBuf add dstOff x uchar and v 255
+end
+end
+ret true
+end
+if eq ftype 2
+if gt y 0
+prevOff = add mul sub y 1 rowIn 1
+for x ulong stride bound 32768
+v = add ulong get visRawBuf add dstOff x ulong get visRawBuf add prevOff x
+put visRawBuf add dstOff x uchar and v 255
+end
+end
+ret true
+end
+if eq ftype 3
+for x ulong stride bound 32768
+a = ulong 0
+if ge x bpp
+a = ulong get visRawBuf sub add dstOff x bpp
+end
+b = ulong 0
+if gt y 0
+b = ulong get visRawBuf add add mul sub y 1 rowIn 1 x
+end
+v = add ulong get visRawBuf add dstOff x shr add a b 1
+put visRawBuf add dstOff x uchar and v 255
+end
+ret true
+end
+if eq ftype 4
+for x ulong stride bound 32768
+a = uchar 0
+if ge x bpp
+a = get visRawBuf sub add dstOff x bpp
+end
+b = uchar 0
+c = uchar 0
+if gt y 0
+prevOff = add mul sub y 1 rowIn 1
+b = get visRawBuf add prevOff x
+if ge x bpp
+c = get visRawBuf sub add prevOff x bpp
+end
+end
+pr = ulong visPaeth a b c
+v = add ulong get visRawBuf add dstOff x pr
+put visRawBuf add dstOff x uchar and v 255
+end
+ret true
+end
+ret eq ftype 0
+end
+
+fn visRowToRgb y ulong dstOff ulong w ulong bpp ulong ctype ulong to void
+rgbRow = mul mul y w 3
+for x ulong w bound 8192
+src = add dstOff mul x bpp
+dst = add rgbRow mul x 3
+if or eq ctype 2 eq ctype 6
+put visRgbBuf dst get visRawBuf src
+put visRgbBuf add dst 1 get visRawBuf add src 1
+put visRgbBuf add dst 2 get visRawBuf add src 2
+else
+if or eq ctype 0 eq ctype 4
+g = get visRawBuf src
+put visRgbBuf dst g
+put visRgbBuf add dst 1 g
+put visRgbBuf add dst 2 g
+else
+idx = ulong get visRawBuf src
+if lt idx get visPlteN 0
+pi = mul idx 3
+put visRgbBuf dst get visPlte pi
+put visRgbBuf add dst 1 get visPlte add pi 1
+put visRgbBuf add dst 2 get visPlte add pi 2
+else
+put visRgbBuf dst 0
+put visRgbBuf add dst 1 0
+put visRgbBuf add dst 2 0
+end
+end
+end
+end
+end
+
+fn visUnfilterPng w ulong h ulong ctype ulong to bool
+bpp = ulong 3
+if eq ctype 6
+bpp = ulong 4
+else
+if or eq ctype 0 eq ctype 3
+bpp = ulong 1
+else
+if eq ctype 4
+bpp = ulong 2
+end
+end
+end
+stride = mul w bpp
+rowIn = add stride 1
+if not visEnsureRgb mul mul w h 3
+ret false
+end
+for y ulong h bound 8192
+rOff = mul y rowIn
+ftype = ulong get visRawBuf rOff
+dstOff = add rOff 1
+if not visUnfilterRow y dstOff rowIn stride bpp ftype
+ret false
+end
+visRowToRgb y dstOff w bpp ctype
+end
+put visImgW 0 w
+put visImgH 0 h
+put visRgbLen 0 mul mul w h 3
+ret true
+end
+
+fn visDecodePng to bool
+plen = get visPngLen 0
+if lt plen 33
+ret false
+end
+if or ne get visPngBuf 0 137 or ne get visPngBuf 1 80 or ne get visPngBuf 2 78 ne get visPngBuf 3 71
+ret false
+end
+if or ne get visPngBuf 4 13 or ne get visPngBuf 5 10 or ne get visPngBuf 6 26 ne get visPngBuf 7 10
+ret false
+end
+if not visEnsureZlib plen
+ret false
+end
+put visZlibLen 0 0
+put visPlteN 0 0
+w = ulong 0
+h = ulong 0
+ctype = ulong 0
+hasIhdr = false
+pos = ulong 8
+for chIdx ulong 4096
+if gt add pos 12 plen
+break
+end
+clen = visReadBe32 pos
+t0 = get visPngBuf add pos 4
+t1 = get visPngBuf add pos 5
+t2 = get visPngBuf add pos 6
+t3 = get visPngBuf add pos 7
+dpos = add pos 8
+if gt add dpos add clen 4 plen
+ret false
+end
+if and eq t0 73 and eq t1 72 and eq t2 68 eq t3 82
+if lt clen 13
+ret false
+end
+w = visReadBe32 dpos
+h = visReadBe32 add dpos 4
+bitd = ulong get visPngBuf add dpos 8
+ctype = ulong get visPngBuf add dpos 9
+if or eq w 0 or eq h 0 or gt w 8192 gt h 8192
+ret false
+end
+if or ne bitd 8 or ne get visPngBuf add dpos 10 0 or ne get visPngBuf add dpos 11 0 ne get visPngBuf add dpos 12 0
+ret false
+end
+hasIhdr = true
+else
+if and eq t0 80 and eq t1 76 and eq t2 84 eq t3 69
+np = div clen 3
+if gt np 256
+np = ulong 256
+end
+for pi ulong mul np 3 bound 768
+put visPlte pi get visPngBuf add dpos pi
+end
+put visPlteN 0 np
+else
+if and eq t0 73 and eq t1 68 and eq t2 65 eq t3 84
+zo = get visZlibLen 0
+if not visEnsureZlib add zo clen
+ret false
+end
+for zi ulong clen bound 16777216
+put visZlibBuf add zo zi get visPngBuf add dpos zi
+end
+put visZlibLen 0 add zo clen
+else
+if and eq t0 73 and eq t1 69 and eq t2 78 eq t3 68
+break
+end
+end
+end
+end
+pos = add dpos add clen 4
+end
+if or not hasIhdr eq get visZlibLen 0 0
+ret false
+end
+bpp = ulong 3
+if eq ctype 6
+bpp = ulong 4
+else
+if or eq ctype 0 eq ctype 3
+bpp = ulong 1
+else
+if eq ctype 4
+bpp = ulong 2
+else
+if ne ctype 2
+ret false
+end
+end
+end
+end
+expectRaw = mul h add mul w bpp 1
+if gt expectRaw VIS_MAX_RAW
+ret false
+end
+if not visZlibInflate expectRaw
+ret false
+end
+ret visUnfilterPng w h ctype
+end
+
+note ========================================================================
+note Part 2: Muse-Glimmer Smart Resize + Separable Lanczos-3 + Patchifier
+note ========================================================================
+
+fn visSmartResize h ulong w ulong to void
+ih = div f64 h f64 28.0f64
+iw = div f64 w f64 28.0f64
+ratio = f64 1.0f64
+if gt ih f64 0.0f64
+ratio = div iw ih
+end
+if gt mul ih iw f64 VIS_MAX_TOKENS
+ih = fsqrt div f64 VIS_MAX_TOKENS ratio
+iw = mul ih ratio
+end
+fh = visFloor ih
+ch = visCeil ih
+fw = visFloor iw
+cw = visCeil iw
+tgtRatio = div f64 h f64 w
+bestErr = f64 1.0e30f64
+bestH = ulong 0
+bestW = ulong 0
+for ai ulong 2
+ph = fh
+if eq ai 1
+ph = ch
+end
+for bi ulong 2
+pw = fw
+if eq bi 1
+pw = cw
+end
+if and ge ph 1 ge pw 1
+prod = mul ulong ph ulong pw
+if le prod VIS_MAX_TOKENS
+err = visAbs64 sub div f64 ph f64 pw tgtRatio
+if lt err bestErr
+bestErr = err
+bestH = ulong ph
+bestW = ulong pw
+end
+end
+end
+end
+end
+if eq bestH 0
+rh = visRound ih
+rw = visRound iw
+if lt rh 1
+rh = long 1
+end
+if lt rw 1
+rw = long 1
+end
+bestH = ulong rh
+bestW = ulong rw
+end
+put visGridH 0 mul bestH 2
+put visGridW 0 mul bestW 2
+put visNumPatches 0 mul get visGridH 0 get visGridW 0
+put visNumTokens 0 mul bestH bestW
+end
+
+fn visLanczos3 u f64 to f64
+au = visAbs64 u
+if lt au f64 1.0e-7f64
+ret f64 1.0f64
+end
+if ge au f64 3.0f64
+ret f64 0.0f64
+end
+pi = f64 3.141592653589793f64
+x1 = mul pi au
+x2 = div x1 f64 3.0f64
+s1 = div engMathSinCos64 x1 false x1
+s2 = div engMathSinCos64 x2 false x2
+ret mul s1 s2
+end
+
+fn visBuildLanTab srcLen ulong dstLen ulong to void
+scale = div f64 srcLen f64 dstLen
+fscale = scale
+if lt fscale f64 1.0f64
+fscale = f64 1.0f64
+end
+sup = mul f64 3.0f64 fscale
+if gt sup f64 31.0f64
+sup = f64 31.0f64
+end
+for x ulong dstLen bound 2048
+center = mul add f64 x f64 0.5f64 scale
+lo = visFloor sub center sup
+hi = visCeil add center sup
+if lt lo 0
+lo = long 0
+end
+if gt hi long srcLen
+hi = long srcLen
+end
+if le hi lo
+hi = add lo 1
+if gt hi long srcLen
+lo = sub long srcLen 1
+hi = long srcLen
+end
+end
+cnt = ulong sub hi lo
+if gt cnt 64
+cnt = ulong 64
+end
+put visLanOff x ulong lo
+put visLanCnt x cnt
+wsum = f64 0.0f64
+base = mul x 64
+for k ulong cnt bound 64
+ix = add lo long k
+u = div sub add f64 ix f64 0.5f64 center fscale
+wt = visLanczos3 u
+put visLanW add base k wt
+wsum = add wsum wt
+end
+if gt visAbs64 wsum f64 1.0e-12f64
+inv = div f64 1.0f64 wsum
+for k ulong cnt bound 64
+put visLanW add base k mul get visLanW add base k inv
+end
+else
+put visLanCnt x 1
+put visLanW base f64 1.0f64
+end
+end
+end
+
+fn visClampNorm255 v f64 to f32
+x = v
+if lt x f64 0.0f64
+x = f64 0.0f64
+end
+if gt x f64 255.0f64
+x = f64 255.0f64
+end
+ret f32 sub mul x f64 0.00784313725490196f64 f64 1.0f64
+end
+
+fn visLanHPix srcRow ulong dstOff ulong x ulong to void
+lo = get visLanOff x
+cnt = get visLanCnt x
+wBase = mul x 64
+r0 = f64 0.0f64
+g0 = f64 0.0f64
+b0 = f64 0.0f64
+for k ulong cnt bound 64
+wt = get visLanW add wBase k
+sp = add srcRow mul add lo k 3
+r0 = add r0 mul wt f64 get visRgbBuf sp
+g0 = add g0 mul wt f64 get visRgbBuf add sp 1
+b0 = add b0 mul wt f64 get visRgbBuf add sp 2
+end
+put visTmpRgb dstOff f32 r0
+put visTmpRgb add dstOff 1 f32 g0
+put visTmpRgb add dstOff 2 f32 b0
+end
+
+fn visLanVPix y ulong x ulong tw ulong dstOff ulong to void
+lo = get visLanOff y
+cnt = get visLanCnt y
+wBase = mul y 64
+r0 = f64 0.0f64
+g0 = f64 0.0f64
+b0 = f64 0.0f64
+rowS = mul tw 3
+xOff = mul x 3
+for k ulong cnt bound 64
+wt = get visLanW add wBase k
+sp = add mul add lo k rowS xOff
+r0 = add r0 mul wt f64 get visTmpRgb sp
+g0 = add g0 mul wt f64 get visTmpRgb add sp 1
+b0 = add b0 mul wt f64 get visTmpRgb add sp 2
+end
+put visResRgb dstOff visClampNorm255 r0
+put visResRgb add dstOff 1 visClampNorm255 g0
+put visResRgb add dstOff 2 visClampNorm255 b0
+end
+
+fn visResizeToResRgb w ulong h ulong tw ulong th ulong to bool
+if not visEnsureResRgb mul mul tw th 3
+ret false
+end
+if and eq w tw eq h th
+tot = mul mul w h 3
+for i ulong tot bound 16777216
+v = f64 get visRgbBuf i
+put visResRgb i f32 sub mul v f64 0.00784313725490196f64 f64 1.0f64
+end
+ret true
+end
+if not visEnsureTmpRgb mul mul tw h 3
+ret false
+end
+visBuildLanTab w tw
+for y ulong h bound 8192
+srcRow = mul mul y w 3
+dstRow = mul mul y tw 3
+for x ulong tw bound 2048
+visLanHPix srcRow add dstRow mul x 3 x
+end
+end
+visBuildLanTab h th
+for y ulong th bound 2048
+dstRow = mul mul y tw 3
+for x ulong tw bound 2048
+visLanVPix y x tw add dstRow mul x 3
+end
+end
+ret true
+end
+
+fn visFillOnePatch pIdx ulong row ulong col ulong tw ulong to void
+pBase = mul pIdx VIS_PATCH_KPAD
+for py ulong 14
+yy = add mul row 14 py
+yOff = mul yy tw
+for px ulong 14
+xx = add mul col 14 px
+sp = mul add yOff xx 3
+offP = add mul py 14 px
+v0 = get visResRgb sp
+v1 = get visResRgb add sp 1
+v2 = get visResRgb add sp 2
+put visPatchBuf add pBase offP v0
+put visPatchBuf add pBase add 196 offP v1
+put visPatchBuf add pBase add 392 offP v2
+put visPatchBuf add pBase add 588 offP v0
+put visPatchBuf add pBase add 784 offP v1
+put visPatchBuf add pBase add 980 offP v2
+end
+end
+for z ulong 40
+put visPatchBuf add pBase add VIS_PATCH_K z f32 0.0f32
+end
+end
+
+fn visBuildPatches to bool
+w = get visImgW 0
+h = get visImgH 0
+visSmartResize h w
+gh = get visGridH 0
+gw = get visGridW 0
+th = mul gh 14
+tw = mul gw 14
+nPatch = get visNumPatches 0
+if or eq nPatch 0 gt nPatch VIS_MAX_PATCHES
+ret false
+end
+if not visResizeToResRgb w h tw th
+ret false
+end
+if not visEnsurePatch mul nPatch VIS_PATCH_KPAD
+ret false
+end
+for row ulong gh bound 128
+for col ulong gw bound 128
+pIdx = add mul row gw col
+visFillOnePatch pIdx row col tw
+end
+end
+ret true
+end
+
+note ========================================================================
+note Part 3: LUTs, Weight Loader & Parallel 16-Core MXFP8/NVFP4 Dequantizer
+note ========================================================================
+
+fn visInitLuts to void
+for b ulong 256
+s = f64 1.0f64
+if ne and b 128 0
+s = f64 -1.0f64
+end
+e = and shr b 3 15
+m = and b 7
+val = f64 0.0f64
+if eq e 0
+val = mul s mul f64 0.015625f64 div f64 m f64 8.0f64
+else
+if and eq e 15 eq m 7
+val = f64 0.0f64
+else
+p2 = f64 1.0f64
+if ge e 7
+for i ulong sub e 7 bound 16
+p2 = mul p2 f64 2.0f64
+end
+else
+for i ulong sub 7 e bound 16
+p2 = mul p2 f64 0.5f64
+end
+end
+val = mul s mul p2 add f64 1.0f64 div f64 m f64 8.0f64
+end
+end
+put visFp8Lut b f32 val
+end
+
+for b ulong 256
+if eq b 255
+put visE8m0Lut b f32 0.0f32
+else
+if eq b 0
+put visE8m0Lut b f32 0.0f32
+else
+eb = shl uint b 23
+put visE8m0Lut b bitcast f32 eb
+end
+end
+end
+
+put visFp4Lut 0 f32 0.0f32
+put visFp4Lut 1 f32 0.5f32
+put visFp4Lut 2 f32 1.0f32
+put visFp4Lut 3 f32 1.5f32
+put visFp4Lut 4 f32 2.0f32
+put visFp4Lut 5 f32 3.0f32
+put visFp4Lut 6 f32 4.0f32
+put visFp4Lut 7 f32 6.0f32
+put visFp4Lut 8 f32 -0.0f32
+put visFp4Lut 9 f32 -0.5f32
+put visFp4Lut 10 f32 -1.0f32
+put visFp4Lut 11 f32 -1.5f32
+put visFp4Lut 12 f32 -2.0f32
+put visFp4Lut 13 f32 -3.0f32
+put visFp4Lut 14 f32 -4.0f32
+put visFp4Lut 15 f32 -6.0f32
+
+lnTh = engMathLn64 f64 10000.0f64
+for k ulong VIS_ROPE_SP
+e = div mul neg f64 mul k 2 lnTh f64 48.0f64
+put visInvFreq k engMathExp64 e
+end
+end
+
+fn visBuildBlkName L ulong suf view uchar * to ulong
+p = ulong 0
+for i ulong len vtBlkPfx bound 48
+put visNameBuf p get vtBlkPfx i
+p = add p 1
+end
+if ge L 10
+put visNameBuf p uchar add 48 div L 10
+p = add p 1
+end
+put visNameBuf p uchar add 48 rem L 10
+p = add p 1
+for i ulong len suf bound 48
+put visNameBuf p get suf i
+p = add p 1
+end
+ret p
+end
+
+fn visFindBlkTensor L ulong suf view uchar * to long
+nlen = visBuildBlkName L suf
+tmp = new uchar 128 0
+for i ulong nlen bound 128
+put tmp i get visNameBuf i
+end
+ret stFindExact part tmp 0 nlen nlen
+end
+
+fn visStreamRawToSlab tid ulong dstMap long dstOff ulong to bool
+fid = get stFileId tid
+foff = get stByteOff tid
+bytes = get stByteLen tid
+fd = stOpenFile fid
+if lt fd int 0
+ret false
+end
+done = ulong 0
+while lt done bytes bound 2048
+chunk = sub bytes done
+if gt chunk 1048576
+chunk = ulong 1048576
+end
+got = pread fd engIoBuf 0 chunk long add foff done
+if ne got long chunk
+ret false
+end
+if ne mapwrite dstMap add dstOff done engIoBuf 0 chunk long chunk
+ret false
+end
+done = add done chunk
+end
+ret true
+end
+
+fn visLoadPatchWPad tid ulong dstMap long dstOff ulong to bool
+fid = get stFileId tid
+foff = get stByteOff tid
+rawRowB = mul VIS_PATCH_K 2
+padRowB = mul VIS_PATCH_KPAD 2
+padZeroB = sub padRowB rawRowB
+if ne get stByteLen tid mul VIS_H rawRowB
+ret false
+end
+fd = stOpenFile fid
+if lt fd int 0
+ret false
+end
+for r ulong VIS_H bound 1600
+got = pread fd engIoBuf 0 rawRowB long add foff mul r rawRowB
+if ne got long rawRowB
+ret false
+end
+for z ulong padZeroB bound 128
+put engIoBuf add rawRowB z 0
+end
+if ne mapwrite dstMap add dstOff mul r padRowB engIoBuf 0 padRowB long padRowB
+ret false
+end
+end
+ret true
+end
+
+fn visLoadPosEmb tid ulong to bool
+fid = get stFileId tid
+foff = get stByteOff tid
+cnt = mul VIS_POS_N VIS_H
+if ne get stByteLen tid mul cnt 2
+ret false
+end
+fd = stOpenFile fid
+if lt fd int 0
+ret false
+end
+done = ulong 0
+while lt done cnt bound 256
+chunk = sub cnt done
+if gt chunk 65536
+chunk = ulong 65536
+end
+wantB = mul chunk 2
+got = pread fd engIoBuf 0 wantB long add foff mul done 2
+if ne got long wantB
+ret false
+end
+for i ulong chunk bound 65536
+lo = uint get engIoBuf mul i 2
+hi = uint get engIoBuf add mul i 2 1
+put visPosEmb add done i bitcast f32 shl or lo shl hi 8 16
+end
+done = add done chunk
+end
+ret true
+end
+
+fn visLoadBf16Flat tid ulong dstOff ulong cnt ulong which ulong to bool
+fid = get stFileId tid
+foff = get stByteOff tid
+if ne get stByteLen tid mul cnt 2
+ret false
+end
+fd = stOpenFile fid
+if lt fd int 0
+ret false
+end
+done = ulong 0
+while lt done cnt bound 256
+chunk = sub cnt done
+if gt chunk 65536
+chunk = ulong 65536
+end
+wantB = mul chunk 2
+got = pread fd engIoBuf 0 wantB long add foff mul done 2
+if ne got long wantB
+ret false
+end
+for i ulong chunk bound 65536
+lo = uint get engIoBuf mul i 2
+hi = uint get engIoBuf add mul i 2 1
+v = bitcast f32 shl or lo shl hi 8 16
+idx = add dstOff add done i
+if eq which 0
+put visLnPreW idx v
+else
+if eq which 1
+put visLnPreB idx v
+else
+if eq which 2
+put visLnPostW idx v
+else
+if eq which 3
+put visLnPostB idx v
+else
+if eq which 4
+put visN1W idx v
+else
+if eq which 5
+put visN1B idx v
+else
+if eq which 6
+put visQkvB idx v
+else
+if eq which 7
+put visProjB idx v
+else
+if eq which 8
+put visN2W idx v
+else
+if eq which 9
+put visN2B idx v
+else
+if eq which 10
+put visFc1B idx v
+else
+put visFc2B idx v
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+done = add done chunk
+end
+ret true
+end
+
+fn visLoadF32Scalar tid ulong to f32
+fid = get stFileId tid
+foff = get stByteOff tid
+fd = stOpenFile fid
+if lt fd int 0
+ret f32 0.0f32
+end
+got = pread fd engIoBuf 0 4 long foff
+if ne got 4
+ret f32 0.0f32
+end
+ret bitcast f32 visGetU32Io 0
+end
+
+fn visDequantMxfp8Group wOff ulong oOff ulong sf f32 to void
+for j ulong 16
+b0 = ulong get visWReadW add wOff mul j 2
+b1 = ulong get visWReadW add wOff add mul j 2 1
+v0 = mul get visFp8Lut b0 sf
+v1 = mul get visFp8Lut b1 sf
+pk = or visBf16Bits v0 shl visBf16Bits v1 16
+visPutU32Out add oOff mul j 4 pk
+end
+end
+
+fn visDequantMxfp8Chunk cnt ulong K ulong to void
+nGrp = div K 32
+rowOutB = mul K 2
+for ri ulong cnt bound 16
+rWOff = mul ri K
+rSOff = mul ri nGrp
+rOOff = mul ri rowOutB
+for g ulong nGrp bound 320
+sf = get visE8m0Lut ulong get visWReadS add rSOff g
+visDequantMxfp8Group add rWOff mul g 32 add rOOff mul g 64 sf
+end
+end
+end
+
+fn visLoadMxfp8Mat fd int tidW ulong tidS ulong slab long dstOff ulong N ulong K ulong to bool
+nGrp = div K 32
+r0 = ulong 0
+while lt r0 N bound 2048
+cnt = sub N r0
+if gt cnt 16
+cnt = ulong 16
+end
+wB = mul cnt K
+sB = mul cnt nGrp
+if ne pread fd visWReadW 0 wB long add get stByteOff tidW mul r0 K long wB
+ret false
+end
+if ne pread fd visWReadS 0 sB long add get stByteOff tidS mul r0 nGrp long sB
+ret false
+end
+visDequantMxfp8Chunk cnt K
+oB = mul wB 2
+if ne mapwrite slab add dstOff mul mul r0 K 2 visWOutBf 0 oB long oB
+ret false
+end
+r0 = add r0 cnt
+end
+ret true
+end
+
+fn visDequantNvfp4Group wOff ulong oOff ulong effS f32 to void
+for j ulong 8
+b = ulong get visWReadW add wOff j
+v0 = mul get visFp4Lut and b 15 effS
+v1 = mul get visFp4Lut shr b 4 effS
+pk = or visBf16Bits v0 shl visBf16Bits v1 16
+visPutU32Out add oOff mul j 4 pk
+end
+end
+
+fn visDequantNvfp4Chunk cnt ulong K ulong scale2 f32 to void
+halfK = div K 2
+nGrp = div K 16
+rowOutB = mul K 2
+for ri ulong cnt bound 64
+rWOff = mul ri halfK
+rSOff = mul ri nGrp
+rOOff = mul ri rowOutB
+for g ulong nGrp bound 128
+effS = mul get visFp8Lut ulong get visWReadS add rSOff g scale2
+visDequantNvfp4Group add rWOff mul g 8 add rOOff mul g 32 effS
+end
+end
+end
+
+fn visLoadNvfp4Mat fd int tidW ulong tidS ulong scale2 f32 slab long dstOff ulong N ulong K ulong to bool
+halfK = div K 2
+nGrp = div K 16
+r0 = ulong 0
+while lt r0 N bound 1024
+cnt = sub N r0
+if gt cnt 64
+cnt = ulong 64
+end
+wB = mul cnt halfK
+sB = mul cnt nGrp
+if ne pread fd visWReadW 0 wB long add get stByteOff tidW mul r0 halfK long wB
+ret false
+end
+if ne pread fd visWReadS 0 sB long add get stByteOff tidS mul r0 nGrp long sB
+ret false
+end
+visDequantNvfp4Chunk cnt K scale2
+oB = mul cnt mul K 2
+if ne mapwrite slab add dstOff mul mul r0 K 2 visWOutBf 0 oB long oB
+ret false
+end
+r0 = add r0 cnt
+end
+ret true
+end
+
+fn visLoadLayerGpuWorker fd int L ulong to bool
+slab = get visWSlab0 0
+if eq get visLayerSlab L 1
+slab = get visWSlab1 0
+end
+lOff = get visLayerOff L
+if not visLoadMxfp8Mat fd get visTidQW L get visTidQS L slab add lOff VIS_OFF_Q VIS_H VIS_H
+ret false
+end
+if not visLoadMxfp8Mat fd get visTidKW L get visTidKS L slab add lOff VIS_OFF_K VIS_H VIS_H
+ret false
+end
+if not visLoadMxfp8Mat fd get visTidVW L get visTidVS L slab add lOff VIS_OFF_V VIS_H VIS_H
+ret false
+end
+if not visLoadMxfp8Mat fd get visTidPW L get visTidPS L slab add lOff VIS_OFF_P VIS_H VIS_H
+ret false
+end
+if not visLoadNvfp4Mat fd get visTidF1W L get visTidF1S L get visTidF1S2 L slab add lOff VIS_OFF_FC1 VIS_MLP_I VIS_H
+ret false
+end
+if not visLoadMxfp8Mat fd get visTidF2W L get visTidF2S L slab add lOff VIS_OFF_FC2 VIS_H VIS_MLP_I
+ret false
+end
+ret true
+end
+
+note ========================================================================
+note Part 4: 16-Core Grace Parallel Worker Pool (Attn + GELU + Weight Dequant)
+note ========================================================================
+
+fn visAttnScoresRow qOff ulong kStart ulong segLen ulong to f32
+scale = f32 0.10206207261596575f32
+mx = f32 -1.0e30f32
+kOff = kStart
+for jj ulong segLen bound 2048
+acc = vsplat v4f32 f32 0.0f32
+for g ulong 24
+d = mul g 4
+vq = vload v4f32 visWQLoc add qOff d
+vk = vload v4f32 visWKLoc add kOff d
+acc = vfma vq vk acc
+end
+sc = mul add add vext acc 0 vext acc 1 add vext acc 2 vext acc 3 scale
+put visScores jj sc
+if gt sc mx
+mx = sc
+end
+kOff = add kOff VIS_HD
+end
+ret mx
+end
+
+fn visAttnAccumRow dstOff ulong vStart ulong segLen ulong invS f32 to void
+vz = vsplat v4f32 f32 0.0f32
+for g ulong 24
+vstore visWOLoc add dstOff mul g 4 vz
+end
+vOff = vStart
+for jj ulong segLen bound 2048
+w = mul get visScores jj invS
+if gt w f32 0.0f32
+vw = vsplat v4f32 w
+for g ulong 24
+d = mul g 4
+vo = vload v4f32 visWOLoc add dstOff d
+vv = vload v4f32 visWVLoc add vOff d
+vo = vfma vw vv vo
+vstore visWOLoc add dstOff d vo
+end
+end
+vOff = add vOff VIS_HD
+end
+end
+
+fn visAttnSegLocal a ulong b ulong to void
+segLen = sub b a
+kvStart = mul a VIS_HD
+for ii ulong segLen bound 2048
+rowOff = mul add a ii VIS_HD
+mx = visAttnScoresRow rowOff kvStart segLen
+sumE = f32 0.0f32
+for jj ulong segLen bound 2048
+e = visFastExpNegF32 sub get visScores jj mx
+put visScores jj e
+sumE = add sumE e
+end
+invS = div f32 1.0f32 sumE
+visAttnAccumRow rowOff kvStart segLen invS
+end
+end
+
+fn visPackHeadToShm shmOff ulong srcKind ulong srcBase ulong nF ulong to bool
+for k ulong nF bound 196608
+v = get visWOLoc add srcBase k
+visPutU32Io mul k 4 bitcast uint v
+end
+nb = mul nF 4
+ret eq mapwrite get visAttnShm 0 shmOff engIoBuf 0 nb long nb
+end
+
+fn visUnpackHeadFromShm shmOff ulong dstKind ulong nF ulong to bool
+nb = mul nF 4
+if ne mapread get visAttnShm 0 shmOff engIoBuf 0 nb long nb
+ret false
+end
+if eq dstKind 0
+for k ulong nF bound 196608
+put visWQLoc k bitcast f32 visGetU32Io mul k 4
+end
+else
+if eq dstKind 1
+for k ulong nF bound 196608
+put visWKLoc k bitcast f32 visGetU32Io mul k 4
+end
+else
+for k ulong nF bound 196608
+put visWVLoc k bitcast f32 visGetU32Io mul k 4
+end
+end
+end
+ret true
+end
+
+fn visGeluRowInplace bBase ulong to void
+for d ulong VIS_MLP_I bound 9000
+p = mul d 4
+v = add bitcast f32 visGetU32Out p get visFc1B add bBase d
+visPutU32Out p bitcast uint visGeluFast v
+end
+end
+
+fn visWorkerGeluSlice h ulong S ulong L ulong to bool
+r0 = div mul h S VIS_HEADS
+r1 = div mul add h 1 S VIS_HEADS
+if le r1 r0
+ret true
+end
+rowB = mul VIS_MLP_I 4
+bBase = mul L VIS_MLP_I
+yOff = ulong VIS_ACT_Y_OFF
+aslab = get visActSlab 0
+for r ulong sub r1 r0 bound 256
+row = add r0 r
+byteOff = mul row rowB
+if ne mapread aslab add yOff byteOff visWOutBf 0 rowB long rowB
+ret false
+end
+visGeluRowInplace bBase
+if ne mapwrite aslab byteOff visWOutBf 0 rowB long rowB
+ret false
+end
+end
+ret true
+end
+
+fn visWorkerReadMsg goFd int to bool
+got = ulong 0
+while lt got 24 bound 32
+rd = read goFd visWMsg got sub 24 got
+if le rd 0
+ret false
+end
+got = add got ulong rd
+end
+ret true
+end
+
+fn visMsgGet64 off ulong to ulong
+v = ulong 0
+for bi ulong 8
+v = or v shl ulong get visWMsg add off bi mul bi 8
+end
+ret v
+end
+
+fn visMsgPut64 off ulong v ulong to void
+for bi ulong 8
+put visWMsg add off bi uchar and shr v mul bi 8 255
+end
+end
+
+fn visWorkerOpAttn h ulong S ulong nSeg ulong to bool
+nF = mul S VIS_HD
+hOff = mul h VIS_HEAD_STRIDE
+cuB = mul add nSeg 1 4
+if ne mapread get visAttnShm 0 VIS_CU_SHM_OFF engIoBuf 0 cuB long cuB
+ret false
+end
+for si ulong add nSeg 1 bound 65
+put visWCuLoc si ulong visGetU32Io mul si 4
+end
+if not visUnpackHeadFromShm add VIS_Q_SHM_OFF hOff 0 nF
+ret false
+end
+if not visUnpackHeadFromShm add VIS_K_SHM_OFF hOff 1 nF
+ret false
+end
+if not visUnpackHeadFromShm add VIS_V_SHM_OFF hOff 2 nF
+ret false
+end
+for seg ulong nSeg bound 64
+visAttnSegLocal get visWCuLoc seg get visWCuLoc add seg 1
+end
+ret visPackHeadToShm add VIS_O_SHM_OFF hOff 3 0 nF
+end
+
+fn visWorkerLnFromHid0 kind ulong L ulong to void
+sum = f64 0.0f64
+for d ulong VIS_H bound 1600
+sum = add sum f64 get visHidden d
+end
+mean = div sum f64 VIS_H
+var = f64 0.0f64
+for d ulong VIS_H bound 1600
+df = sub f64 get visHidden d mean
+var = add var mul df df
+end
+inv = div f64 1.0f64 fsqrt add div var f64 VIS_H f64 0.00001f64
+lOff = mul L VIS_H
+for d ulong VIS_H bound 1600
+xn = mul sub f64 get visHidden d mean inv
+w = f64 get visN1W add lOff d
+b = f64 get visN1B add lOff d
+if eq kind 2
+w = f64 get visN2W add lOff d
+b = f64 get visN2B add lOff d
+end
+visPutU32Out mul d 4 bitcast uint f32 add mul xn w b
+end
+end
+
+fn visWorkerNorm1Slice h ulong S ulong L ulong to bool
+r0 = div mul h S VIS_HEADS
+r1 = div mul add h 1 S VIS_HEADS
+if le r1 r0
+ret true
+end
+shm = get visAttnShm 0
+aslab = get visActSlab 0
+rowB = mul VIS_H 4
+for ri ulong sub r1 r0 bound 256
+row = add r0 ri
+off = mul row rowB
+if ne mapread shm add VIS_HID_SHM_OFF off visWOutBf 0 rowB long rowB
+ret false
+end
+for d ulong VIS_H bound 1600
+put visHidden d bitcast f32 visGetU32Out mul d 4
+end
+visWorkerLnFromHid0 1 L
+if ne mapwrite aslab off visWOutBf 0 rowB long rowB
+ret false
+end
+end
+ret true
+end
+
+fn visWUnpackQ qSrc ulong qBOff ulong rBase ulong hBase ulong to void
+for d ulong VIS_HALF_HD
+d2 = add d VIS_HALF_HD
+cV = get visRopeCos add rBase d
+sV = get visRopeSin add rBase d
+x0 = add bitcast f32 visGetU32W add qSrc mul d 4 get visQkvB add qBOff d
+x1 = add bitcast f32 visGetU32W add qSrc mul d2 4 get visQkvB add qBOff d2
+put visQh add hBase d sub mul x0 cV mul x1 sV
+put visQh add hBase d2 add mul x1 cV mul x0 sV
+end
+end
+
+fn visWUnpackK kSrc ulong kBOff ulong rBase ulong hBase ulong to void
+for d ulong VIS_HALF_HD
+d2 = add d VIS_HALF_HD
+cV = get visRopeCos add rBase d
+sV = get visRopeSin add rBase d
+y0 = add bitcast f32 visGetU32W add kSrc mul d 4 get visQkvB add kBOff d
+y1 = add bitcast f32 visGetU32W add kSrc mul d2 4 get visQkvB add kBOff d2
+put visKh add hBase d sub mul y0 cV mul y1 sV
+put visKh add hBase d2 add mul y1 cV mul y0 sV
+end
+end
+
+fn visWUnpackV vSrc ulong vBOff ulong hBase ulong to void
+for d ulong VIS_HD
+put visVh add hBase d add bitcast f32 visGetU32W add vSrc mul d 4 get visQkvB add vBOff d
+end
+end
+
+fn visWorkerQkvRowUnpack ri ulong cnt ulong bOff ulong to void
+rBase = mul ri VIS_HALF_HD
+for hd ulong VIS_HEADS
+hdOff = mul hd VIS_HD
+hBase = add mul mul hd cnt VIS_HD mul ri VIS_HD
+visWUnpackQ mul hdOff 4 add bOff hdOff rBase hBase
+visWUnpackK mul add VIS_H hdOff 4 add bOff add VIS_H hdOff rBase hBase
+visWUnpackV mul add mul VIS_H 2 hdOff 4 add bOff add mul VIS_H 2 hdOff hBase
+end
+end
+
+fn visWorkerWriteSliceShm shmOff ulong kind ulong hBase ulong nF ulong to bool
+for k ulong nF bound 65536
+v = f32 0.0f32
+if eq kind 0
+v = get visQh add hBase k
+else
+if eq kind 1
+v = get visKh add hBase k
+else
+v = get visVh add hBase k
+end
+end
+visPutU32Out mul k 4 bitcast uint v
+end
+nb = mul nF 4
+ret eq mapwrite get visAttnShm 0 shmOff visWOutBf 0 nb long nb
+end
+
+fn visWorkerQkvRopeSlice h ulong S ulong L ulong to bool
+r0 = div mul h S VIS_HEADS
+r1 = div mul add h 1 S VIS_HEADS
+if le r1 r0
+ret true
+end
+cnt = sub r1 r0
+shm = get visAttnShm 0
+ropeB = mul cnt mul VIS_HALF_HD 4
+ropeOff = mul r0 mul VIS_HALF_HD 4
+if ne mapread shm add VIS_RCOS_SHM_OFF ropeOff visWOutBf 0 ropeB long ropeB
+ret false
+end
+for i ulong mul cnt VIS_HALF_HD bound 65536
+put visRopeCos i bitcast f32 visGetU32Out mul i 4
+end
+if ne mapread shm add VIS_RSIN_SHM_OFF ropeOff visWOutBf 0 ropeB long ropeB
+ret false
+end
+for i ulong mul cnt VIS_HALF_HD bound 65536
+put visRopeSin i bitcast f32 visGetU32Out mul i 4
+end
+aslab = get visActSlab 0
+rowB = mul VIS_QKV_N 4
+bOff = mul L VIS_QKV_N
+for ri ulong cnt bound 256
+row = add r0 ri
+if ne mapread aslab add VIS_ACT_Y_OFF mul row rowB visWReadW 0 rowB long rowB
+ret false
+end
+visWorkerQkvRowUnpack ri cnt bOff
+end
+nF = mul cnt VIS_HD
+r0B = mul r0 mul VIS_HD 4
+for hd ulong VIS_HEADS
+hBase = mul hd nF
+hOff = add mul hd VIS_HEAD_STRIDE r0B
+if not visWorkerWriteSliceShm add VIS_Q_SHM_OFF hOff 0 hBase nF
+ret false
+end
+if not visWorkerWriteSliceShm add VIS_K_SHM_OFF hOff 1 hBase nF
+ret false
+end
+if not visWorkerWriteSliceShm add VIS_V_SHM_OFF hOff 2 hBase nF
+ret false
+end
+end
+ret true
+end
+
+fn visWorkerUnpackOSlice h ulong S ulong to bool
+r0 = div mul h S VIS_HEADS
+r1 = div mul add h 1 S VIS_HEADS
+if le r1 r0
+ret true
+end
+cnt = sub r1 r0
+shm = get visAttnShm 0
+hdRowB = mul VIS_HD 4
+nB = mul cnt hdRowB
+r0B = mul r0 hdRowB
+for hd ulong VIS_HEADS
+hOff = add VIS_O_SHM_OFF add mul hd VIS_HEAD_STRIDE r0B
+if ne mapread shm hOff visWReadW 0 nB long nB
+ret false
+end
+hdOff = mul hd VIS_HD
+for ri ulong cnt bound 256
+dstBase = add mul ri VIS_H hdOff
+srcBase = mul ri VIS_HD
+for d ulong VIS_HD
+put visAttnOut add dstBase d bitcast f32 visGetU32W mul add srcBase d 4
+end
+end
+end
+totF = mul cnt VIS_H
+for k ulong totF bound 131072
+visPutU32Out mul k 4 bitcast uint get visAttnOut k
+end
+totB = mul totF 4
+ret eq mapwrite get visActSlab 0 mul r0 mul VIS_H 4 visWOutBf 0 totB long totB
+end
+
+fn visWAddResidRow bOff ulong isFc2 bool to void
+for d ulong VIS_H bound 1600
+p = mul d 4
+bv = get visProjB add bOff d
+if isFc2
+bv = get visFc2B add bOff d
+end
+nv = add bitcast f32 visGetU32Out p add bitcast f32 visGetU32W p bv
+put visHidden d nv
+visPutU32Out p bitcast uint nv
+end
+end
+
+fn visWorkerResidNormSlice h ulong S ulong L ulong isFc2 bool to bool
+r0 = div mul h S VIS_HEADS
+r1 = div mul add h 1 S VIS_HEADS
+if le r1 r0
+ret true
+end
+shm = get visAttnShm 0
+aslab = get visActSlab 0
+rowB = mul VIS_H 4
+bOff = mul L VIS_H
+for ri ulong sub r1 r0 bound 256
+row = add r0 ri
+off = mul row rowB
+if ne mapread aslab add VIS_ACT_Y_OFF off visWReadW 0 rowB long rowB
+ret false
+end
+if ne mapread shm add VIS_HID_SHM_OFF off visWOutBf 0 rowB long rowB
+ret false
+end
+visWAddResidRow bOff isFc2
+if ne mapwrite shm add VIS_HID_SHM_OFF off visWOutBf 0 rowB long rowB
+ret false
+end
+if not isFc2
+visWorkerLnFromHid0 2 L
+if ne mapwrite aslab off visWOutBf 0 rowB long rowB
+ret false
+end
+else
+if lt add L 1 VIS_DEPTH
+visWorkerLnFromHid0 1 add L 1
+if ne mapwrite aslab off visWOutBf 0 rowB long rowB
+ret false
+end
+end
+end
+end
+ret true
+end
+
+fn visWorkerLoop h ulong goFd int resFd int to void
+visPinCore h
+put visWDone 0 1
+wr0 = write resFd visWDone 0 1
+for round ulong 10000000
+if not visWorkerReadMsg goFd
+exit 0
+end
+op = visMsgGet64 0
+a1 = visMsgGet64 8
+a2 = visMsgGet64 16
+if eq op 0
+exit 0
+end
+status = uchar 1
+if eq op 1
+if not visWorkerOpAttn h a1 a2
+status = uchar 2
+end
+else
+if eq op 2
+if not visWorkerGeluSlice h a1 a2
+status = uchar 2
+end
+else
+if eq op 3
+fd = get visShardFd 0
+L = h
+while lt L VIS_DEPTH bound 8
+if not visLoadLayerGpuWorker fd L
+status = uchar 2
+break
+end
+L = add L VIS_HEADS
+end
+else
+if eq op 4
+if not visWorkerNorm1Slice h a1 a2
+status = uchar 2
+end
+else
+if eq op 5
+if not visWorkerQkvRopeSlice h a1 a2
+status = uchar 2
+end
+else
+if eq op 6
+if not visWorkerUnpackOSlice h a1
+status = uchar 2
+end
+else
+if eq op 7
+if not visWorkerResidNormSlice h a1 a2 false
+status = uchar 2
+end
+else
+if eq op 8
+if not visWorkerResidNormSlice h a1 a2 true
+status = uchar 2
+end
+end
+end
+end
+end
+end
+end
+end
+end
+put visWDone 0 status
+wr1 = write resFd visWDone 0 1
+end
+exit 0
+end
+
+fn visWorkersInit to bool
+if eq get visWReady 0 1
+ret true
+end
+pGo = new uchar 8 0
+pRes = new uchar 8 0
+for h ulong VIS_HEADS
+r1 = pipefds pGo 0 8 0
+r2 = pipefds pRes 0 8 0
+goRd = visGetI32 pGo 0
+goWr = visGetI32 pGo 4
+resRd = visGetI32 pRes 0
+resWr = visGetI32 pRes 4
+pid = fork
+if eq pid 0
+c1 = fclose goWr
+c2 = fclose resRd
+visWorkerLoop h goRd resWr
+end
+c3 = fclose goRd
+c4 = fclose resWr
+put visWPids h pid
+put visWGoFds h goWr
+put visWResFds h resRd
+end
+for h ulong VIS_HEADS
+rd = read get visWResFds h visWDone 0 1
+if le rd 0
+ret false
+end
+end
+put visWReady 0 1
+ret true
+end
+
+fn visDispatchWorkers op ulong a1 ulong a2 ulong to bool
+visMsgPut64 0 op
+visMsgPut64 8 a1
+visMsgPut64 16 a2
+for h ulong VIS_HEADS
+wr = write get visWGoFds h visWMsg 0 24
+if ne wr 24
+ret false
+end
+end
+ok = true
+for h ulong VIS_HEADS
+rd = read get visWResFds h visWDone 0 1
+if or le rd 0 ne get visWDone 0 1
+ok = false
+end
+end
+ret ok
+end
+
+fn visShutdownWorkers to void
+if eq get visWReady 0 0
+ret
+end
+visMsgPut64 0 0
+visMsgPut64 8 0
+visMsgPut64 16 0
+for h ulong VIS_HEADS
+wr = write get visWGoFds h visWMsg 0 24
+c1 = fclose get visWGoFds h
+c2 = fclose get visWResFds h
+end
+st = new uchar 4 0
+for h ulong VIS_HEADS
+w = waitpid int get visWPids h st 0 4 0
+end
+put visWReady 0 0
+end
+
+note ========================================================================
+note Part 5: Master Weight Load Entry Point
+note ========================================================================
+
+fn visResolveLayerTids L ulong to bool
+t = visFindBlkTensor L vtSufN1W
+if or lt t 0 not visLoadBf16Flat ulong t mul L VIS_H VIS_H 4
+ret false
+end
+t = visFindBlkTensor L vtSufN1B
+if or lt t 0 not visLoadBf16Flat ulong t mul L VIS_H VIS_H 5
+ret false
+end
+t = visFindBlkTensor L vtSufQB
+if or lt t 0 not visLoadBf16Flat ulong t mul L VIS_QKV_N VIS_H 6
+ret false
+end
+t = visFindBlkTensor L vtSufKB
+if or lt t 0 not visLoadBf16Flat ulong t add mul L VIS_QKV_N VIS_H VIS_H 6
+ret false
+end
+t = visFindBlkTensor L vtSufVB
+if or lt t 0 not visLoadBf16Flat ulong t add mul L VIS_QKV_N mul VIS_H 2 VIS_H 6
+ret false
+end
+t = visFindBlkTensor L vtSufPB
+if or lt t 0 not visLoadBf16Flat ulong t mul L VIS_H VIS_H 7
+ret false
+end
+t = visFindBlkTensor L vtSufN2W
+if or lt t 0 not visLoadBf16Flat ulong t mul L VIS_H VIS_H 8
+ret false
+end
+t = visFindBlkTensor L vtSufN2B
+if or lt t 0 not visLoadBf16Flat ulong t mul L VIS_H VIS_H 9
+ret false
+end
+t = visFindBlkTensor L vtSufF1B
+if or lt t 0 not visLoadBf16Flat ulong t mul L VIS_MLP_I VIS_MLP_I 10
+ret false
+end
+t = visFindBlkTensor L vtSufF2B
+if or lt t 0 not visLoadBf16Flat ulong t mul L VIS_H VIS_H 11
+ret false
+end
+
+t0 = visFindBlkTensor L vtSufQW
+t1 = visFindBlkTensor L vtSufQS
+if or lt t0 0 lt t1 0
+ret false
+end
+put visTidQW L ulong t0
+put visTidQS L ulong t1
+
+t0 = visFindBlkTensor L vtSufKW
+t1 = visFindBlkTensor L vtSufKS
+if or lt t0 0 lt t1 0
+ret false
+end
+put visTidKW L ulong t0
+put visTidKS L ulong t1
+
+t0 = visFindBlkTensor L vtSufVW
+t1 = visFindBlkTensor L vtSufVS
+if or lt t0 0 lt t1 0
+ret false
+end
+put visTidVW L ulong t0
+put visTidVS L ulong t1
+
+t0 = visFindBlkTensor L vtSufPW
+t1 = visFindBlkTensor L vtSufPS
+if or lt t0 0 lt t1 0
+ret false
+end
+put visTidPW L ulong t0
+put visTidPS L ulong t1
+
+t0 = visFindBlkTensor L vtSufF1W
+t1 = visFindBlkTensor L vtSufF1S
+t2 = visFindBlkTensor L vtSufF1S2
+if or lt t0 0 or lt t1 0 lt t2 0
+ret false
+end
+put visTidF1W L ulong t0
+put visTidF1S L ulong t1
+put visTidF1S2 L visLoadF32Scalar ulong t2
+
+t0 = visFindBlkTensor L vtSufF2W
+t1 = visFindBlkTensor L vtSufF2S
+if or lt t0 0 lt t1 0
+ret false
+end
+put visTidF2W L ulong t0
+put visTidF2S L ulong t1
+ret true
+end
+
+fn visAllocBuffers to bool
+rc = enlarge visPosEmb mul VIS_POS_N VIS_H
+if lt rc 0
+ret false
+end
+rc = enlarge visHidden mul VIS_MAX_PATCHES VIS_H
+if lt rc 0
+ret false
+end
+rc = enlarge visNormBuf mul VIS_MAX_PATCHES VIS_H
+if lt rc 0
+ret false
+end
+rc = enlarge visGemmBuf mul VIS_MAX_PATCHES VIS_QKV_N
+if lt rc 0
+ret false
+end
+rc = enlarge visQh mul VIS_MAX_PATCHES VIS_H
+if lt rc 0
+ret false
+end
+rc = enlarge visKh mul VIS_MAX_PATCHES VIS_H
+if lt rc 0
+ret false
+end
+rc = enlarge visVh mul VIS_MAX_PATCHES VIS_H
+if lt rc 0
+ret false
+end
+rc = enlarge visAttnOut mul VIS_MAX_PATCHES VIS_H
+if lt rc 0
+ret false
+end
+rc = enlarge visRopeCos mul VIS_MAX_PATCHES VIS_HALF_HD
+if lt rc 0
+ret false
+end
+rc = enlarge visRopeSin mul VIS_MAX_PATCHES VIS_HALF_HD
+if lt rc 0
+ret false
+end
+rc = enlarge visOutEmb mul VIS_MAX_EMB_TOKS VIS_OUT_H
+if lt rc 0
+ret false
+end
+put visOutEmbCap 0 VIS_MAX_EMB_TOKS
+ret true
+end
+
+fn visLoadWeights to bool
+if eq get visLoaded 0 1
+ret true
+end
+t0 = ulong monons
+visInitLuts
+if not visAllocBuffers
+ret false
+end
+
+ws0 = nvalloc VIS_SLAB_BYTES true
+if le ws0 0
+ret false
+end
+put visWSlab0 0 ws0
+put visWSlab0Va 0 nvva ws0
+
+ws1 = nvalloc VIS_SLAB_BYTES true
+if le ws1 0
+ret false
+end
+put visWSlab1 0 ws1
+put visWSlab1Va 0 nvva ws1
+
+aslab = nvalloc VIS_ACT_BYTES false
+if le aslab 0
+ret false
+end
+put visActSlab 0 aslab
+put visActXVa 0 nvva aslab
+put visActYVa 0 add nvva aslab VIS_ACT_Y_OFF
+
+vshm = nvalloc VIS_SHM_BYTES true
+if le vshm 0
+ret false
+end
+put visAttnShm 0 vshm
+
+put visPatchWVa 0 add get visWSlab0Va 0 VIS_PATCH_W_OFF
+put visAd1WVa 0 add get visWSlab0Va 0 VIS_AD1_W_OFF
+put visAd2WVa 0 add get visWSlab0Va 0 VIS_AD2_W_OFF
+put visVProjWVa 0 add get visWSlab0Va 0 VIS_PROJ_W_OFF
+
+for L ulong VIS_DEPTH
+if lt L 25
+put visLayerSlab L 0
+lOff = add VIS_LAYERS_OFF0 mul L VIS_LAYER_BYTES
+put visLayerOff L lOff
+vaBase = add get visWSlab0Va 0 lOff
+put visQkvWVa L add vaBase VIS_OFF_Q
+put visProjWVa L add vaBase VIS_OFF_P
+put visFc1WVa L add vaBase VIS_OFF_FC1
+put visFc2WVa L add vaBase VIS_OFF_FC2
+else
+put visLayerSlab L 1
+lOff = mul sub L 25 VIS_LAYER_BYTES
+put visLayerOff L lOff
+vaBase = add get visWSlab1Va 0 lOff
+put visQkvWVa L add vaBase VIS_OFF_Q
+put visProjWVa L add vaBase VIS_OFF_P
+put visFc1WVa L add vaBase VIS_OFF_FC1
+put visFc2WVa L add vaBase VIS_OFF_FC2
+end
+end
+
+t = stFindExact vtPatchW len vtPatchW
+if or lt t 0 not visLoadPatchWPad ulong t ws0 VIS_PATCH_W_OFF
+ret false
+end
+t = stFindExact vtPosEmb len vtPosEmb
+if or lt t 0 not visLoadPosEmb ulong t
+ret false
+end
+t = stFindExact vtLnPreW len vtLnPreW
+if or lt t 0 not visLoadBf16Flat ulong t 0 VIS_H 0
+ret false
+end
+t = stFindExact vtLnPreB len vtLnPreB
+if or lt t 0 not visLoadBf16Flat ulong t 0 VIS_H 1
+ret false
+end
+t = stFindExact vtLnPostW len vtLnPostW
+if or lt t 0 not visLoadBf16Flat ulong t 0 VIS_H 2
+ret false
+end
+t = stFindExact vtLnPostB len vtLnPostB
+if or lt t 0 not visLoadBf16Flat ulong t 0 VIS_H 3
+ret false
+end
+t = stFindExact vtAd1W len vtAd1W
+if or lt t 0 not visStreamRawToSlab ulong t ws0 VIS_AD1_W_OFF
+ret false
+end
+t = stFindExact vtAd2W len vtAd2W
+if or lt t 0 not visStreamRawToSlab ulong t ws0 VIS_AD2_W_OFF
+ret false
+end
+t = stFindExact vtVProjW len vtVProjW
+if or lt t 0 not visStreamRawToSlab ulong t ws0 VIS_PROJ_W_OFF
+ret false
+end
+
+for L ulong VIS_DEPTH
+if not visResolveLayerTids L
+ret false
+end
+end
+
+fd = stOpenFile get stFileId get visTidQW 0
+if lt fd int 0
+ret false
+end
+put visShardFd 0 fd
+
+if not visWorkersInit
+ret false
+end
+if not visDispatchWorkers 3 0 0
+ret false
+end
+
+put visLoaded 0 1
+t1 = ulong monons
+visPrint vtMsgLoaded
+visPrintU div sub t1 t0 1000000
+visPrint vtNl
+ret true
+end
+
+note ========================================================================
+note Part 6: GPU HMMA GEMM Dispatch + LayerNorm + PosEmb + Window + RoPE
+note ========================================================================
+
+fn visUploadF32ToActX srcKind ulong nFloats ulong to bool
+done = ulong 0
+aslab = get visActSlab 0
+while lt done nFloats bound 1024
+chunk = sub nFloats done
+if gt chunk 262144
+chunk = ulong 262144
+end
+for i ulong chunk bound 262144
+v = f32 0.0f32
+idx = add done i
+if eq srcKind 0
+v = get visPatchBuf idx
+else
+if eq srcKind 1
+v = get visNormBuf idx
+else
+if eq srcKind 2
+v = get visAttnOut idx
+else
+v = get visGemmBuf idx
+end
+end
+end
+visPutU32Io mul i 4 bitcast uint v
+end
+wb = mul chunk 4
+if ne mapwrite aslab mul done 4 engIoBuf 0 wb long wb
+ret false
+end
+done = add done chunk
+end
+ret true
+end
+
+fn visDownloadActYToGemm nFloats ulong to bool
+done = ulong 0
+aslab = get visActSlab 0
+while lt done nFloats bound 1024
+chunk = sub nFloats done
+if gt chunk 262144
+chunk = ulong 262144
+end
+rdB = mul chunk 4
+if ne mapread aslab add VIS_ACT_Y_OFF mul done 4 engIoBuf 0 rdB long rdB
+ret false
+end
+for i ulong chunk bound 262144
+put visGemmBuf add done i bitcast f32 visGetU32Io mul i 4
+end
+done = add done chunk
+end
+ret true
+end
+
+fn visRunGpuGemm wVa ulong S ulong K ulong N ulong to bool
+gx = uint div add N 63 64
+xBase = get visActXVa 0
+yBase = get visActYVa 0
+engPktStart
+row = ulong 0
+while lt row S bound 512
+bCnt = sub S row
+if gt bCnt 8
+bCnt = ulong 8
+end
+engPtr wVa
+engPtr add xBase mul row mul K 4
+engPtr add yBase mul row mul N 4
+engArg uint K
+engArg uint N
+engArg uint bCnt
+if not engPktEmitGyNoSync 56 gx 1 128
+ret false
+end
+row = add row bCnt
+end
+if not engPktSyncBarrier
+ret false
+end
+ret engPktRun
+end
+
+fn visComputeAxisTap idx ulong sz ulong slot ulong to void
+src = sub div mul add f64 idx f64 0.5f64 f64 VIS_POS_SIDE f64 sz f64 0.5f64
+fl = visFloor src
+d = sub src f64 fl
+w0 = sub f64 1.0f64 d
+w1 = d
+if or lt fl 0 ge fl long VIS_POS_SIDE
+w0 = f64 0.0f64
+end
+fl1 = add fl 1
+if or lt fl1 0 ge fl1 long VIS_POS_SIDE
+w1 = f64 0.0f64
+end
+t0 = fl
+if lt t0 0
+t0 = long 0
+end
+if ge t0 long VIS_POS_SIDE
+t0 = sub long VIS_POS_SIDE 1
+end
+t1 = fl1
+if lt t1 0
+t1 = long 0
+end
+if ge t1 long VIS_POS_SIDE
+t1 = sub long VIS_POS_SIDE 1
+end
+put visAxTapI slot ulong t0
+put visAxTapI add slot 1 ulong t1
+put visAxTapW slot w0
+put visAxTapW add slot 1 w1
+end
+
+fn visAddSwappedPosEmb gh ulong gw ulong to void
+S = mul gh gw
+for p ulong S bound 2048
+visComputeAxisTap div p gh gw 0
+visComputeAxisTap rem p gh gh 2
+ht0 = get visAxTapI 0
+ht1 = get visAxTapI 1
+wt0 = get visAxTapI 2
+wt1 = get visAxTapI 3
+put visPosTapIdx 0 mul add mul ht0 VIS_POS_SIDE wt0 VIS_H
+put visPosTapIdx 1 mul add mul ht0 VIS_POS_SIDE wt1 VIS_H
+put visPosTapIdx 2 mul add mul ht1 VIS_POS_SIDE wt0 VIS_H
+put visPosTapIdx 3 mul add mul ht1 VIS_POS_SIDE wt1 VIS_H
+put visPosTapW 0 f32 mul get visAxTapW 0 get visAxTapW 2
+put visPosTapW 1 f32 mul get visAxTapW 0 get visAxTapW 3
+put visPosTapW 2 f32 mul get visAxTapW 1 get visAxTapW 2
+put visPosTapW 3 f32 mul get visAxTapW 1 get visAxTapW 3
+visCombinePos4 p
+end
+end
+
+fn visCombinePos4 p ulong to void
+e00 = get visPosTapIdx 0
+e01 = get visPosTapIdx 1
+e10 = get visPosTapIdx 2
+e11 = get visPosTapIdx 3
+c00 = get visPosTapW 0
+c01 = get visPosTapW 1
+c10 = get visPosTapW 2
+c11 = get visPosTapW 3
+pBase = mul p VIS_H
+for d ulong VIS_H bound 1600
+pe = add mul c00 get visPosEmb add e00 d mul c01 get visPosEmb add e01 d
+pe = add pe add mul c10 get visPosEmb add e10 d mul c11 get visPosEmb add e11 d
+put visHidden add pBase d add get visGemmBuf add pBase d pe
+end
+end
+
+fn visFillWinRect wh ulong hEnd ulong ww ulong wEnd ulong gw ulong idx0 ulong to ulong
+idx = idx0
+r = wh
+while lt r hEnd bound 64
+c = ww
+while lt c wEnd bound 64
+put visWinIdx idx add mul r gw c
+idx = add idx 1
+c = add c 1
+end
+r = add r 1
+end
+ret idx
+end
+
+fn visBuildWindows gh ulong gw ulong to void
+idx = ulong 0
+put visCuWin 0 0
+nWin = ulong 0
+wh = ulong 0
+while lt wh gh bound 16
+hEnd = add wh VIS_WIN_SIDE
+if gt hEnd gh
+hEnd = gh
+end
+ww = ulong 0
+while lt ww gw bound 16
+wEnd = add ww VIS_WIN_SIDE
+if gt wEnd gw
+wEnd = gw
+end
+newIdx = visFillWinRect wh hEnd ww wEnd gw idx
+if gt newIdx idx
+nWin = add nWin 1
+put visCuWin nWin newIdx
+idx = newIdx
+end
+ww = add ww VIS_WIN_SIDE
+end
+wh = add wh VIS_WIN_SIDE
+end
+put visNumWin 0 nWin
+end
+
+fn visFillRopePatch i ulong gw ulong to void
+orig = get visWinIdx i
+posW = f64 add rem orig gw 1
+posH = f64 add div orig gw 1
+rBase = mul i VIS_HALF_HD
+for k ulong VIS_ROPE_SP
+f = get visInvFreq k
+angW = mul posW f
+put visRopeCos add rBase k f32 engMathSinCos64 angW true
+put visRopeSin add rBase k f32 engMathSinCos64 angW false
+angH = mul posH f
+put visRopeCos add rBase add VIS_ROPE_SP k f32 engMathSinCos64 angH true
+put visRopeSin add rBase add VIS_ROPE_SP k f32 engMathSinCos64 angH false
+end
+end
+
+fn visBuildWindowAndRope gh ulong gw ulong to void
+visBuildWindows gh gw
+S = mul gh gw
+for i ulong S bound 2048
+visFillRopePatch i gw
+end
+end
+
+fn visLnOneRow base ulong kind ulong lOff ulong to void
+sum = f64 0.0f64
+if eq kind 3
+for d ulong VIS_H bound 1600
+sum = add sum f64 get visNormBuf add base d
+end
+else
+for d ulong VIS_H bound 1600
+sum = add sum f64 get visHidden add base d
+end
+end
+mean = div sum f64 VIS_H
+var = f64 0.0f64
+if eq kind 3
+for d ulong VIS_H bound 1600
+df = sub f64 get visNormBuf add base d mean
+var = add var mul df df
+end
+else
+for d ulong VIS_H bound 1600
+df = sub f64 get visHidden add base d mean
+var = add var mul df df
+end
+end
+inv = div f64 1.0f64 fsqrt add div var f64 VIS_H f64 0.00001f64
+for d ulong VIS_H bound 1600
+xv = f64 0.0f64
+if eq kind 3
+xv = f64 get visNormBuf add base d
+else
+xv = f64 get visHidden add base d
+end
+xn = mul sub xv mean inv
+w = f64 0.0f64
+b = f64 0.0f64
+if eq kind 0
+w = f64 get visLnPreW d
+b = f64 get visLnPreB d
+else
+if eq kind 1
+w = f64 get visN1W add lOff d
+b = f64 get visN1B add lOff d
+else
+if eq kind 2
+w = f64 get visN2W add lOff d
+b = f64 get visN2B add lOff d
+else
+w = f64 get visLnPostW d
+b = f64 get visLnPostB d
+end
+end
+end
+yv = f32 add mul xn w b
+if eq kind 3
+put visHidden add base d yv
+else
+put visNormBuf add base d yv
+end
+end
+end
+
+fn visLayerNormCore S ulong kind ulong L ulong to void
+lOff = mul L VIS_H
+for p ulong S bound 2048
+visLnOneRow mul p VIS_H kind lOff
+end
+end
+
+fn visPrepQOne srcOff ulong bOff ulong rBase ulong hBase ulong to void
+for d ulong VIS_HALF_HD
+d2 = add d VIS_HALF_HD
+cV = get visRopeCos add rBase d
+sV = get visRopeSin add rBase d
+x0 = add get visGemmBuf add srcOff d get visQkvB add bOff d
+x1 = add get visGemmBuf add srcOff d2 get visQkvB add bOff d2
+put visQh add hBase d sub mul x0 cV mul x1 sV
+put visQh add hBase d2 add mul x1 cV mul x0 sV
+end
+end
+
+fn visPrepKOne srcOff ulong bOff ulong rBase ulong hBase ulong to void
+for d ulong VIS_HALF_HD
+d2 = add d VIS_HALF_HD
+cV = get visRopeCos add rBase d
+sV = get visRopeSin add rBase d
+x0 = add get visGemmBuf add srcOff d get visQkvB add bOff d
+x1 = add get visGemmBuf add srcOff d2 get visQkvB add bOff d2
+put visKh add hBase d sub mul x0 cV mul x1 sV
+put visKh add hBase d2 add mul x1 cV mul x0 sV
+end
+end
+
+fn visPrepVOne srcOff ulong bOff ulong hBase ulong to void
+for d ulong VIS_HD
+put visVh add hBase d add get visGemmBuf add srcOff d get visQkvB add bOff d
+end
+end
+
+fn visPrepQkvRope S ulong L ulong to void
+bOff = mul L VIS_QKV_N
+for p ulong S bound 2048
+src = mul p VIS_QKV_N
+rBase = mul p VIS_HALF_HD
+for h ulong VIS_HEADS
+hdOff = mul h VIS_HD
+hBase = add mul mul h S VIS_HD mul p VIS_HD
+visPrepQOne add src hdOff add bOff hdOff rBase hBase
+visPrepKOne add src add VIS_H hdOff add bOff add VIS_H hdOff rBase hBase
+visPrepVOne add src add mul VIS_H 2 hdOff add bOff add mul VIS_H 2 hdOff hBase
+end
+end
+end
+
+fn visRunAttnParallel S ulong isFull bool to bool
+nF = mul S VIS_HD
+nSeg = get visNumWin 0
+if isFull
+nSeg = ulong 1
+visPutU32Io 0 0
+visPutU32Io 4 uint S
+else
+for si ulong add nSeg 1 bound 65
+visPutU32Io mul si 4 uint get visCuWin si
+end
+end
+cuB = mul add nSeg 1 4
+if ne mapwrite get visAttnShm 0 VIS_CU_SHM_OFF engIoBuf 0 cuB long cuB
+ret false
+end
+for h ulong VIS_HEADS
+hBase = mul mul h S VIS_HD
+hOff = mul h VIS_HEAD_STRIDE
+if not visPackHeadToShm add VIS_Q_SHM_OFF hOff 0 hBase nF
+ret false
+end
+if not visPackHeadToShm add VIS_K_SHM_OFF hOff 1 hBase nF
+ret false
+end
+if not visPackHeadToShm add VIS_V_SHM_OFF hOff 2 hBase nF
+ret false
+end
+end
+if not visDispatchWorkers 1 S nSeg
+ret false
+end
+nb = mul nF 4
+for h ulong VIS_HEADS
+hOff = mul h VIS_HEAD_STRIDE
+if ne mapread get visAttnShm 0 add VIS_O_SHM_OFF hOff engIoBuf 0 nb long nb
+ret false
+end
+hdOff = mul h VIS_HD
+for i ulong S bound 2048
+dstBase = add mul i VIS_H hdOff
+srcBase = mul i VIS_HD
+for d ulong VIS_HD
+put visAttnOut add dstBase d bitcast f32 visGetU32Io mul add srcBase d 4
+end
+end
+end
+ret true
+end
+
+fn visAddResidBias S ulong L ulong isFc2 bool to void
+bOff = mul L VIS_H
+for p ulong S bound 2048
+base = mul p VIS_H
+for d ulong VIS_H bound 1600
+bv = get visProjB add bOff d
+if isFc2
+bv = get visFc2B add bOff d
+end
+put visHidden add base d add get visHidden add base d add get visGemmBuf add base d bv
+end
+end
+end
+
+fn visPixelShuffle gh ulong gw ulong to void
+bhN = div gh 2
+bwN = div gw 2
+tIdx = ulong 0
+for br ulong bhN bound 64
+for bc ulong bwN bound 64
+p0 = add mul mul br 2 gw mul bc 2
+p1 = add p0 1
+p2 = add p0 gw
+p3 = add p2 1
+b0 = mul p0 VIS_H
+b1 = mul p1 VIS_H
+b2 = mul p2 VIS_H
+b3 = mul p3 VIS_H
+dstBase = mul tIdx VIS_SHUF_H
+for d ulong VIS_H bound 1600
+dd = add dstBase mul d 4
+put visNormBuf dd get visHidden add b0 d
+put visNormBuf add dd 1 get visHidden add b1 d
+put visNormBuf add dd 2 get visHidden add b2 d
+put visNormBuf add dd 3 get visHidden add b3 d
+end
+tIdx = add tIdx 1
+end
+end
+end
+
+fn visUploadHidAndRopeToShm S ulong to bool
+shm = get visAttnShm 0
+totF = mul S VIS_H
+done = ulong 0
+while lt done totF bound 128
+chunk = sub totF done
+if gt chunk 262144
+chunk = ulong 262144
+end
+for i ulong chunk bound 262144
+visPutU32Io mul i 4 bitcast uint get visHidden add done i
+end
+wb = mul chunk 4
+if ne mapwrite shm add VIS_HID_SHM_OFF mul done 4 engIoBuf 0 wb long wb
+ret false
+end
+done = add done chunk
+end
+rF = mul S VIS_HALF_HD
+for i ulong rF bound 131072
+visPutU32Io mul i 4 bitcast uint get visRopeCos i
+end
+rB = mul rF 4
+if ne mapwrite shm VIS_RCOS_SHM_OFF engIoBuf 0 rB long rB
+ret false
+end
+for i ulong rF bound 131072
+visPutU32Io mul i 4 bitcast uint get visRopeSin i
+end
+ret eq mapwrite shm VIS_RSIN_SHM_OFF engIoBuf 0 rB long rB
+end
+
+fn visDownloadHidFromShm S ulong to bool
+shm = get visAttnShm 0
+totF = mul S VIS_H
+done = ulong 0
+while lt done totF bound 128
+chunk = sub totF done
+if gt chunk 262144
+chunk = ulong 262144
+end
+rdB = mul chunk 4
+if ne mapread shm add VIS_HID_SHM_OFF mul done 4 engIoBuf 0 rdB long rdB
+ret false
+end
+for i ulong chunk bound 262144
+put visHidden add done i bitcast f32 visGetU32Io mul i 4
+end
+done = add done chunk
+end
+ret true
+end
+
+fn visWriteCuToShm S ulong isFull bool to ulong
+nSeg = get visNumWin 0
+if isFull
+nSeg = ulong 1
+visPutU32Io 0 0
+visPutU32Io 4 uint S
+else
+for si ulong add nSeg 1 bound 65
+visPutU32Io mul si 4 uint get visCuWin si
+end
+end
+cuB = mul add nSeg 1 4
+if ne mapwrite get visAttnShm 0 VIS_CU_SHM_OFF engIoBuf 0 cuB long cuB
+ret 0
+end
+ret nSeg
+end
+
+fn visRunVitAndProject embDstOff ulong to bool
+gh = get visGridH 0
+gw = get visGridW 0
+S = get visNumPatches 0
+nTok = get visNumTokens 0
+if or eq S 0 gt S VIS_MAX_PATCHES
+ret false
+end
+
+note 1. Patch embedding on GPU (HMMA: [S, 1216] -> [S, 1536]) + swapped pos_embed
+if not visUploadF32ToActX 0 mul S VIS_PATCH_KPAD
+ret false
+end
+if not visRunGpuGemm get visPatchWVa 0 S VIS_PATCH_KPAD VIS_H
+ret false
+end
+if not visDownloadActYToGemm mul S VIS_H
+ret false
+end
+visAddSwappedPosEmb gh gw
+
+note 2. ln_pre + window reorder + 2D Axial RoPE
+visLayerNormCore S 0 0
+visBuildWindowAndRope gh gw
+for i ulong S bound 2048
+srcBase = mul get visWinIdx i VIS_H
+dstBase = mul i VIS_H
+for d ulong VIS_H bound 1600
+put visHidden add dstBase d get visNormBuf add srcBase d
+end
+end
+
+note 3. 50 Vision Encoder Layers (100% 16-core Grace parallel + Blackwell HMMA)
+if not visUploadHidAndRopeToShm S
+ret false
+end
+if not visDispatchWorkers 4 S 0
+ret false
+end
+for L ulong VIS_DEPTH
+if not visRunGpuGemm get visQkvWVa L S VIS_H VIS_QKV_N
+ret false
+end
+if not visDispatchWorkers 5 S L
+ret false
+end
+isFull = or eq rem L 4 3 eq L 49
+nSeg = visWriteCuToShm S isFull
+if eq nSeg 0
+ret false
+end
+if not visDispatchWorkers 1 S nSeg
+ret false
+end
+if not visDispatchWorkers 6 S 0
+ret false
+end
+if not visRunGpuGemm get visProjWVa L S VIS_H VIS_H
+ret false
+end
+if not visDispatchWorkers 7 S L
+ret false
+end
+if not visRunGpuGemm get visFc1WVa L S VIS_H VIS_MLP_I
+ret false
+end
+if not visDispatchWorkers 2 S L
+ret false
+end
+if not visRunGpuGemm get visFc2WVa L S VIS_MLP_I VIS_H
+ret false
+end
+if not visDispatchWorkers 8 S L
+ret false
+end
+end
+if not visDownloadHidFromShm S
+ret false
+end
+
+note 4. Reverse window reorder -> ln_post -> pixel_shuffle (2x2 interleaved permute(0,2,1))
+for i ulong S bound 2048
+srcBase = mul i VIS_H
+dstBase = mul get visWinIdx i VIS_H
+for d ulong VIS_H bound 1600
+put visNormBuf add dstBase d get visHidden add srcBase d
+end
+end
+visLayerNormCore S 3 0
+visPixelShuffle gh gw
+
+note 5. vision_adapter: fc1(6144->4096) -> GELU -> fc2(4096->4096) -> GELU
+if not visUploadF32ToActX 1 mul nTok VIS_SHUF_H
+ret false
+end
+if not visRunGpuGemm get visAd1WVa 0 nTok VIS_SHUF_H VIS_AD_H
+ret false
+end
+if not visDownloadActYToGemm mul nTok VIS_AD_H
+ret false
+end
+for k ulong mul nTok VIS_AD_H bound 2097152
+put visGemmBuf k visGeluFast get visGemmBuf k
+end
+if not visUploadF32ToActX 3 mul nTok VIS_AD_H
+ret false
+end
+if not visRunGpuGemm get visAd2WVa 0 nTok VIS_AD_H VIS_AD_H
+ret false
+end
+if not visDownloadActYToGemm mul nTok VIS_AD_H
+ret false
+end
+for k ulong mul nTok VIS_AD_H bound 2097152
+put visGemmBuf k visGeluFast get visGemmBuf k
+end
+
+note 6. vision_projection(4096->6656) + weightless perception_emb_norm (RMSNorm eps=1e-5)
+if not visUploadF32ToActX 3 mul nTok VIS_AD_H
+ret false
+end
+if not visRunGpuGemm get visVProjWVa 0 nTok VIS_AD_H VIS_OUT_H
+ret false
+end
+if not visDownloadActYToGemm mul nTok VIS_OUT_H
+ret false
+end
+eps = f64 0.00001f64
+for ti ulong nTok bound 512
+srcBase = mul ti VIS_OUT_H
+dstBase = mul add embDstOff ti VIS_OUT_H
+ss = f64 0.0f64
+for d ulong VIS_OUT_H bound 7000
+v = f64 get visGemmBuf add srcBase d
+ss = add ss mul v v
+end
+inv = div f64 1.0f64 fsqrt add div ss f64 VIS_OUT_H eps
+for d ulong VIS_OUT_H bound 7000
+v = f64 get visGemmBuf add srcBase d
+put visOutEmb add dstBase d f32 mul v inv
+end
+end
+ret true
+end
+
+fn visEncodePngBytes to bool
+t0 = ulong monons
+if not visLoadWeights
+ret false
+end
+if not visDecodePng
+ret false
+end
+if not visBuildPatches
+ret false
+end
+nTok = get visNumTokens 0
+embOff = get visOutEmbCnt 0
+if gt add embOff nTok get visOutEmbCap 0
+ret false
+end
+if not visRunVitAndProject embOff
+ret false
+end
+put visOutEmbCnt 0 add embOff nTok
+t1 = ulong monons
+visPrint vtMsgEnc
+visPrintU get visGridH 0
+visPrint vtMsgX
+visPrintU get visGridW 0
+visPrint vtMsgToks
+visPrintU nTok
+visPrint vtMsgMs
+visPrintU div sub t1 t0 1000000
+visPrint vtNl
+ret true
+end
+
+fn visEncodeReqImage b64S ulong b64E ulong to bool
+if not visDecodeBase64Req b64S b64E
+ret false
+end
+ret visEncodePngBytes
+end
