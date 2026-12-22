@@ -1,0 +1,229 @@
+#!/bin/bash
+# interplane: your own Interplane store, on your own machine.
+#
+#   interplane list                          the projects in your store
+#   interplane new NAME [--public]           a new empty project (private unless --public)
+#   interplane import SOURCE [NAME] [--public] [--branch BRANCH]
+#                                            bring in a Git repository you choose (a URL or a folder)
+#   interplane get NAME [FOLDER]             a working copy of a project to change
+#   interplane land NAME [FOLDER] [--receipt FILE] [--verdict FILE]
+#                                            record the working copy's current branch head in your store
+#   interplane verify [NAME]                 check every signed record (all projects when no NAME)
+#   interplane share [--listen ADDR] [--port PORT]
+#                                            serve your public projects read-only over git:// (Ctrl-C stops).
+#                                            Only this machine can reach it unless you give --listen
+#                                            (0.0.0.0 for every network this machine is on)
+#   interplane where                         where your store, key and tools are
+#
+# Private projects are never served. Visibility is chosen when a project is made and is part of its
+# signed first record; changing it later is not built yet.
+# git:// has no encryption and no sign-in: anyone who can reach the address can read what you share,
+# and what they receive is the Git history only, not your signed records.
+# Every change is signed with your owner key and checked by Interplane's store tool (ipl, built from
+# Interplane's source by the installer with the Omega compiler). This command only puts the steps in
+# order; the store tool decides what is accepted. It is shell glue, like ipl itself, and moves to
+# Omega with ipl's own decisions.
+# Exit: 0 done; 1 usage; 2 refused (says why); 3 your store or a project does not verify.
+set -u
+UMASK0=$(umask); umask 077
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}/interplane
+die() { local c=$1; shift; printf 'interplane: %s\n' "$*" >&2; exit "$c"; }
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$(readlink -f "$0")"; }
+[ -f "$CONF/config" ] || die 2 "not installed for this user ($CONF/config is missing); run the installer"
+conf() { sed -n "s/^$1=//p" "$CONF/config" | head -n 1; }
+STORE=$(conf store); TOOLS=$(conf tools); KEY=$(conf key)
+IPL=$TOOLS/ipl/ipl
+[ -d "$STORE/projects" ] && [ -x "$TOOLS/ipl/bin/landrec" ] && [ -f "$KEY" ] || die 2 "the installation is incomplete; run the installer again"
+DATA=$(dirname "$TOOLS"); RECS=$DATA/records; mkdir -p "$RECS"
+ipl() { bash "$IPL" "$@"; }
+utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+reqid() { printf '%s-%s-%s' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"; }
+vis_of() { awk -F'\t' -v n="$1" '$1 == n {print $5}' "$STORE/catalog.tsv" 2>/dev/null; }
+# the name ipl would accept: letters, digits, . _ -; starting with a letter or digit, not ending in .
+# put FILE: what comes in on stdin becomes FILE whole or not at all (a kill cannot leave half of it)
+put() { cat > "$1.new" && mv -f "$1.new" "$1"; }
+# part_way RC WHAT: say that a command stopped part-way and how to finish it; exit with its code
+part_way() { echo "interplane: the $2 stopped part-way; run the same command again to finish it" >&2; exit "$1"; }
+chain_lines() { if [ -f "$1" ]; then wc -l < "$1"; else echo 0; fi; }
+name_ok() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ $1 != *. ]]; }
+
+cmd=${1:-help}; [ $# -gt 0 ] && shift
+case $cmd in
+help | -h | --help) usage ;;
+
+list)
+	[ -s "$STORE/catalog.tsv" ] || { echo "Your store is empty."; exit 0; }
+	printf '%-28s %-8s %-10s %s\n' PROJECT SHARED BRANCH HEAD
+	awk -F'\t' '{printf "%-28s %-8s %-10s %s\n", $1, ($5 == "public" ? "yes" : "no"), $3, substr($4, 1, 12)}' "$STORE/catalog.tsv" ;;
+
+new)
+	[ $# -ge 1 ] || die 1 "usage: interplane new NAME [--public]"
+	name=$1; shift; vis=private
+	while [ $# -gt 0 ]; do case $1 in --public) vis=public ;; *) die 1 "unknown option $1" ;; esac; shift; done
+	name_ok "$name" || die 2 "a name is letters, digits, . _ and -, starting with a letter or digit"
+	p=$STORE/projects/$name
+	[ -z "$(vis_of "$name")" ] || die 2 "$name already exists"
+	# a folder with no chain is what a killed command left (or an empty folder); one with a chain is an
+	# init that stopped part-way, which ipl finishes when the terms are the same
+	[ ! -e "$p" ] || [ -e "$p/chain.tsv" ] || rm -rf "$p"
+	mkdir -p "$p" || die 2 "cannot make $p"
+	rm -rf "$p/repo.git.new"
+	[ -d "$p/repo.git" ] || { git init -q --bare -b main "$p/repo.git.new" && mv "$p/repo.git.new" "$p/repo.git"; } || die 2 "cannot make $p"
+	ipl init "$STORE" "$name" main "$vis" - "$KEY" >/dev/null || { rc=$?; [ "$rc" -ge 1 ] && [ "$rc" -le 4 ] && exit "$rc"; part_way "$rc" "new project"; }
+	echo "Made $name ($vis). Next: interplane get $name" ;;
+
+import)
+	[ $# -ge 1 ] || die 1 "usage: interplane import SOURCE [NAME] [--public] [--branch BRANCH]"
+	src=$1; shift; name= vis=private br=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--public) vis=public ;;
+		--branch) [ $# -ge 2 ] || die 1 "--branch needs a name"; br=$2; shift ;;
+		-*) die 1 "unknown option $1" ;;
+		*) [ -z "$name" ] || die 1 "one NAME only"; name=$1 ;;
+		esac; shift
+	done
+	[ -d "$src" ] && src=$(cd "$src" && pwd)
+	if [ -z "$name" ]; then name=$(basename "${src%/}"); name=${name%.git}; [ "$name" != repo ] || name=$(basename "$(dirname "${src%/}")"); fi
+	name_ok "$name" || die 2 "'$name' cannot be a project name; give one: interplane import SOURCE NAME"
+	p=$STORE/projects/$name
+	ev=$RECS/$name.import-evidence; nt=$RECS/$name.import-note; rq=$RECS/$name.import-request
+	# what is recorded never holds a password or token from the address
+	shown=$(printf '%s' "$src" | sed 's#^\([a-z+]*://\)[^/]*@#\1#')
+	# a folder with no chain and no request is what a killed command left: it is not a project
+	[ ! -e "$p" ] || [ -e "$p/chain.tsv" ] || [ -f "$rq" ] || rm -rf "$p"
+	# the same command again (same source, visibility and branch) goes on from the step that is missing;
+	# anything else is refused
+	row=$(awk -F'\t' -v n="$name" '$1 == n {print $4}' "$STORE/catalog.tsv" 2>/dev/null)
+	resume=0
+	if [ -f "$rq" ] && [ "$(sed -n 's/^source //p' "$rq")" = "$shown" ] && [ "$(sed -n 's/^visibility //p' "$rq")" = "$vis" ] &&
+		[ "$(sed -n 's/^branch //p' "$rq")" = "${br:--}" ] && { [ -z "$row" ] || [ "$row" = none ]; }; then resume=1; fi
+	[ "$resume" = 1 ] || [ ! -e "$p" ] || die 2 "$name already exists in your store; give another name"
+	if [ "$resume" = 1 ]; then req=$(sed -n 's/^request //p' "$rq")
+	else
+		req=$(reqid import)
+		printf 'request %s\nsource %s\nvisibility %s\nbranch %s\n' "$req" "$shown" "$vis" "${br:--}" | put "$rq" || die 2 "cannot write $rq"
+	fi
+	mkdir -p "$p" || die 2 "cannot make $p"
+	if [ ! -d "$p/repo.git" ]; then
+		rm -rf "$p/repo.git.new"
+		if [ -n "$br" ]; then git clone -q --bare --single-branch --branch "$br" -- "$src" "$p/repo.git.new"
+		else git clone -q --bare --single-branch -- "$src" "$p/repo.git.new"; fi &&
+			git --git-dir="$p/repo.git.new" remote remove origin 2>/dev/null
+		if [ ! -d "$p/repo.git.new" ]; then rm -rf "$p"; rm -f "$rq"; die 2 "could not clone $shown"; fi
+		mv "$p/repo.git.new" "$p/repo.git" || { rm -rf "$p"; rm -f "$rq"; die 2 "could not put $name in your store"; }
+	fi
+	if [ -f "$ev" ] && [ "$resume" = 1 ]; then br=$(sed -n 's/^branch //p' "$ev")
+	else
+		[ -n "$br" ] || br=$(git --git-dir="$p/repo.git" symbolic-ref --short HEAD 2>/dev/null)
+		head=$(git --git-dir="$p/repo.git" rev-parse -q --verify "refs/heads/$br") || { rm -rf "$p"; rm -f "$rq"; die 2 "$shown has no branch to import"; }
+		printf 'interplane import\nsource %s\nbranch %s\nhead %s\nutc %s\n' "$shown" "$br" "$head" "$(utc)" | put "$ev"
+		printf 'Imported by the owner as it was cloned: not gated or reviewed here.\n' | put "$nt"
+	fi
+	[ -f "$nt" ] || printf 'Imported by the owner as it was cloned: not gated or reviewed here.\n' | put "$nt"
+	head=$(git --git-dir="$p/repo.git" rev-parse -q --verify "refs/heads/$br") || die 2 "$name in your store has no branch $br"
+	if [ "$(chain_lines "$p/chain.tsv")" -lt 2 ]; then
+		ipl init "$STORE" "$name" "$br" "$vis" - "$KEY" >/dev/null || { rc=$?; if [ "$rc" -ge 1 ] && [ "$rc" -le 4 ]; then rm -rf "$p"; rm -f "$rq"; exit "$rc"; fi; part_way "$rc" import; }
+	fi
+	ipl import "$STORE" "$name" "$br" "$ev" "$nt" "$req" "$KEY" >/dev/null || part_way $? import
+	if [ "$resume" = 1 ]; then echo "Imported $name ($(vis_of "$name")), $br (finished an import that had stopped)."
+	else echo "Imported $name ($vis), $br at ${head:0:12}."; fi ;;
+
+get)
+	[ $# -ge 1 ] || die 1 "usage: interplane get NAME [FOLDER]"
+	name=$1; dir=${2:-$1}
+	[ -n "$(vis_of "$name")" ] || die 2 "no project $name in your store (interplane list)"
+	(umask "$UMASK0" && git clone -q "$STORE/projects/$name/repo.git" "$dir") || die 2 "could not make $dir"
+	echo "Working copy of $name in $dir. Commit there, then: interplane land $name $dir"
+	# the copy follows your own umask; a private project's history is then readable by other accounts when it is open
+	if [ "$(vis_of "$name")" != public ]; then
+		m=$(stat -c %a "$dir")
+		case $m in *00) ;; *) echo "note: $name is a private project, and $dir is accessible to other accounts on this machine (mode $m, from your umask $UMASK0): they can read its whole history. To close it: chmod -R go-rwx $dir" ;; esac
+	fi ;;
+
+land)
+	[ $# -ge 1 ] || die 1 "usage: interplane land NAME [FOLDER] [--receipt FILE] [--verdict FILE]"
+	name=$1; shift; dir=. rf= vf=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--receipt) [ $# -ge 2 ] || die 1 "--receipt needs a file"; rf=$2; shift ;;
+		--verdict) [ $# -ge 2 ] || die 1 "--verdict needs a file"; vf=$2; shift ;;
+		-*) die 1 "unknown option $1" ;;
+		*) dir=$1 ;;
+		esac; shift
+	done
+	[ -n "$(vis_of "$name")" ] || die 2 "no project $name in your store (interplane list)"
+	dir=$(cd "$dir" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || die 2 "$dir is not a Git working copy"
+	[ -z "$(git -C "$dir" status --porcelain)" ] || die 2 "$dir has changes that are not committed; commit them first"
+	br=$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null) || die 2 "$dir is not on a branch"
+	new=$(git -C "$dir" rev-parse HEAD) || die 2 "$dir has no commit"
+	# A landing that stopped part-way left its request in $pend. The same head again finishes it with the
+	# same request, receipt and verdict; another head first finishes (or finds nothing of) the old one.
+	pend=$RECS/$name.land-pending
+	req=
+	if [ -f "$pend" ]; then
+		if [ "$(sed -n 's/^head //p' "$pend")" = "$new" ] && [ "$(sed -n 's/^branch //p' "$pend")" = "$br" ]; then
+			req=$(sed -n 's/^request //p' "$pend"); rf=$(sed -n 's/^receipt //p' "$pend"); vf=$(sed -n 's/^verdict //p' "$pend")
+		else
+			ipl land "$STORE" "$name" "$(sed -n 's/^branch //p' "$pend")" "$(sed -n 's/^head //p' "$pend")" - \
+				"$(sed -n 's/^receipt //p' "$pend")" "$(sed -n 's/^verdict //p' "$pend")" "$(sed -n 's/^request //p' "$pend")" "$KEY" >/dev/null
+			rc=$?
+			if [ "$rc" = 0 ] || { [ "$rc" -ge 1 ] && [ "$rc" -le 4 ]; }; then rm -f "$pend"; else part_way "$rc" landing; fi
+		fi
+	fi
+	if [ -z "$req" ]; then
+		req=$(reqid land)
+		if [ -z "$rf" ]; then rf=$RECS/$name.$req.receipt; printf 'interplane land by the owner\nfrom %s\nbranch %s\nhead %s\nutc %s\nchecks none were run by this command\n' "$dir" "$br" "$new" "$(utc)" | put "$rf"; fi
+		if [ -z "$vf" ]; then vf=$RECS/$name.$req.verdict; printf 'no review: landed by the owner on their own machine\n' | put "$vf"; fi
+		printf 'request %s\nbranch %s\nhead %s\nreceipt %s\nverdict %s\n' "$req" "$br" "$new" "$rf" "$vf" | put "$pend" || die 2 "cannot write $pend"
+	fi
+	ipl land "$STORE" "$name" "$br" "$new" "$dir" "$rf" "$vf" "$req" "$KEY" >/dev/null; rc=$?
+	if [ "$rc" = 0 ] || { [ "$rc" -ge 1 ] && [ "$rc" -le 4 ]; }; then rm -f "$pend"; else part_way "$rc" landing; fi
+	[ "$rc" = 0 ] || exit "$rc"
+	echo "Landed $name $br at ${new:0:12}." ;;
+
+verify)
+	if [ $# -ge 1 ]; then out=$(ipl verify "$STORE" "$1") || exit $?; echo "$out"; exit 0; fi
+	rc=0
+	for d in "$STORE"/projects/*/; do
+		[ -f "$d/chain.tsv" ] || continue
+		n=$(basename "$d")
+		if out=$(ipl verify "$STORE" "$n" 2>&1); then echo "$out"; else echo "FAIL $n: $out"; rc=3; fi
+	done
+	exit $rc ;;
+
+share)
+	listen=127.0.0.1 port=9418
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--listen) [ $# -ge 2 ] || die 1 "--listen needs an address"; listen=$2; shift ;;
+		--port) [ $# -ge 2 ] || die 1 "--port needs a number"; port=$2; shift ;;
+		*) die 1 "unknown option $1" ;;
+		esac; shift
+	done
+	[[ $port =~ ^[0-9]+$ ]] || die 1 "--port needs a number"
+	# Only a project that verifies and whose signed first record says public is exported; every other
+	# repository loses its export mark first, so a private project is never served.
+	n=0
+	for d in "$STORE"/projects/*/; do
+		b=$(basename "$d"); rm -f "$d/repo.git/git-daemon-export-ok"
+		if [ "$(vis_of "$b")" = public ] && ipl verify "$STORE" "$b" >/dev/null 2>&1; then
+			: > "$d/repo.git/git-daemon-export-ok"; n=$((n + 1)); echo "sharing git://$listen:$port/$b/repo.git"
+		fi
+	done
+	[ "$n" -gt 0 ] || die 2 "you have no public projects to share (make one with --public)"
+	case $listen in
+	127.*|localhost|::1) echo "Read-only. Only this machine can reach it. To let others clone, stop and run: interplane share --listen 0.0.0.0" ;;
+	*) echo "Read-only, no encryption and no sign-in: anyone who can reach $listen:$port can clone the projects above." ;;
+	esac
+	echo "Clone with: git clone git://ADDRESS:$port/NAME/repo.git   (Ctrl-C stops)"
+	exec git daemon --reuseaddr --listen="$listen" --port="$port" --base-path="$STORE/projects" "$STORE/projects" ;;
+
+where)
+	echo "store  $STORE"
+	echo "key    $KEY  $(ssh-keygen -lf "$KEY.pub" | awk '{print $2}')"
+	echo "tools  $TOOLS  (Interplane $(git -C "$TOOLS" rev-parse --short=12 HEAD))"
+	command -v omc >/dev/null && echo "omc    $(command -v omc)  sha256 $(sha256sum < "$(command -v omc)" | cut -c1-12)" ;;
+
+*) die 1 "unknown command $cmd (try: interplane help)" ;;
+esac
