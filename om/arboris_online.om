@@ -4,7 +4,8 @@ note Shared Arboris online co-activation prefetcher core (zero globals, zero hea
 note Caller supplies all state buffers; fits any layer/expert/top-k/loop geometry.
 note
 note Config layout (`cfg view ulong 6`):
-note   0: n_trans   transition tables (0..n_trans-2 for L->L+1; n_trans-1 for loop wrap)
+note   0: n_trans   transition tables (non-looped: 0..n_trans-1 for L->L+1 across layers 0..n_trans;
+note                    looped: 0..n_trans-2 for L->L+1 and n_trans-1 for loop wrap across layers 0..n_trans-1)
 note   1: n_exp     experts per layer (1..65535; packed into 16-bit edge target field)
 note   2: top_k     active experts per layer per stream (1..n_exp)
 note   3: n_slots   Space-Saving slots per source expert row (>= 1)
@@ -14,7 +15,7 @@ note
 note Edge packing: `(count << 16) | target_eid` in `uint`, decayed by halving at AO_DECAY_AT.
 note Single-stream `prev_state` (`len >= 2 * top_k + 1`):
 note   [0 .. top_k - 1]          prev_ids
-note   [top_k]                   prev_layer (n_trans = token-reset sentinel)
+note   [top_k]                   prev_layer (layer_limit = token-reset sentinel)
 note   [top_k + 1 .. 2 * top_k]  cur_ids scratch staged by ao_stage_cur
 
 const AO_NONE ulong 0xffffffff
@@ -57,11 +58,23 @@ fn ao_pack cnt ulong tgt ulong to uint
   ret or shl uint cnt 16 uint tgt
 end
 
+fn ao_layer_limit cfg view ulong 6 to ulong
+  n_tr = get cfg 0
+  if eq get cfg 4 AO_NONE
+    ret add n_tr 1
+  end
+  ret n_tr
+end
+
 fn ao_resolve_step n_tr ulong l_f ulong l_t ulong prev_l ulong layer ulong to ulong
-  if ge layer n_tr
+  max_l = n_tr
+  if eq l_f AO_NONE
+    max_l = add n_tr 1
+  end
+  if ge layer max_l
     ret n_tr
   end
-  if and gt layer 0 eq add prev_l 1 layer
+  if and gt layer 0 and lt prev_l n_tr eq add prev_l 1 layer
     ret prev_l
   end
   if ne l_f AO_NONE
@@ -83,16 +96,15 @@ fn ao_reset_token cfg view ulong 6 prev_state edit uint * to bool
   if not ao_cfg_valid cfg
     ret false
   end
-  n_tr = get cfg 0
   t_k = get cfg 2
   need = add mul 2 t_k 1
   if lt len prev_state need
     ret false
   end
-  for i ulong mul 2 t_k bound 131072
+  for i ulong need bound 131073
     put prev_state i uint AO_NONE
   end
-  put prev_state t_k uint n_tr
+  put prev_state t_k uint ao_layer_limit cfg
   ret true
 end
 
@@ -229,7 +241,7 @@ fn ao_observe cfg view ulong 6 edges edit uint * prev_state edit uint * layer ul
     ret false
   end
   t_k = get cfg 2
-  if or ge layer get cfg 0 lt len prev_state add mul 2 t_k 1
+  if or ge layer ao_layer_limit cfg lt len prev_state add mul 2 t_k 1
     ret false
   end
   if lt len edges ao_table_words cfg
@@ -436,7 +448,7 @@ fn ao_mask_resident cfg view ulong 6 next_layer ulong resident view long * score
   end
   n_tr = get cfg 0
   n_ex = get cfg 1
-  if or ge next_layer n_tr lt len scores n_ex
+  if or ge next_layer ao_layer_limit cfg lt len scores n_ex
     ret long -1
   end
   if eq len resident 0

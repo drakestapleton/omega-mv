@@ -1,0 +1,122 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Host regression gate for om/gpu/engine/arboris_q4.om bugfixes:
+note   1. Dynamic MS_TOPK stride (topK=8) avoids 320B over-read and cross-layer shift
+note   2. q4ArbTop16CovX10 counts tied top-16 frequencies properly
+note   3. q4ArbResetAll clears q4ArbFreq and q4ArbObsToks
+note   4. q4ArbHalve clears count-1 entries to 0 without creating duplicate targets
+
+fn mockPutU32 byteOff ulong v uint to void
+  put mockShm byteOff uchar and v 255
+  put mockShm add byteOff 1 uchar and shr v 8 255
+  put mockShm add byteOff 2 uchar and shr v 16 255
+  put mockShm add byteOff 3 uchar and shr v 24 255
+end
+
+fn seedStride8Trace to void
+  for L ulong 40
+    for k ulong 8
+      id = uint add add 1 mul L 6 k
+      mockPutU32 mul add mul L 8 k 4 id
+    end
+  end
+  note Poison bytes 1280..1599 (where buggy stride-10 reads past stream buffer!)
+  for i ulong 80
+    mockPutU32 add 1280 mul i 4 uint 99
+  end
+end
+
+fn ckStride8 to int
+  put engSpec MS_LAYERS 40
+  put engSpec MS_TOPK 8
+  q4ArbResetAll
+  seedStride8Trace
+  note Pass 1: warm transitions 0..38 on stride-8 trace
+  q4ArbProcessTrace 1 0
+  if ne get q4ArbObsToks 0 1
+    ret 10
+  end
+  note Verify layer 38->39 never saw poison 99 from byte 1280..1599
+  for s ulong 16
+    base = mul add mul ulong 38 Q4A_NEXP 229 16
+    w = get q4ArbEdges add base s
+    if and ne w 0 eq and w 65535 99
+      ret 11
+    end
+  end
+  note Pass 2: repeating stride-8 trace must score 100.0% (1000) across all 39 transitions
+  put q4ArbHits 0 0
+  put q4ArbTotal 0 0
+  q4ArbProcessTrace 1 0
+  if ne get q4ArbTotal 0 312
+    ret 12
+  end
+  if ne get q4ArbHits 0 312
+    ret 13
+  end
+  if ne q4ArbHitPctX10 1000
+    ret 14
+  end
+  ret 0
+end
+
+fn ckTiesAndReset to int
+  put engSpec MS_LAYERS 1
+  put engSpec MS_TOPK 8
+  q4ArbResetAll
+  note 16 tied experts (freq=5) + 240 experts (freq=1) -> hot=80, tot=320, cov=250
+  for e ulong 16
+    put q4ArbFreq e 5
+  end
+  for e ulong 240
+    put q4ArbFreq add 16 e 1
+  end
+  put q4ArbObsToks 0 42
+  if ne q4ArbTop16CovX10 250
+    ret 20
+  end
+  q4ArbResetAll
+  if ne get q4ArbObsToks 0 0
+    ret 21
+  end
+  if ne get q4ArbFreq 0 0
+    ret 22
+  end
+  if ne get q4ArbFreq 12287 0
+    ret 23
+  end
+  ret 0
+end
+
+fn ckHalveNoDup to int
+  q4ArbResetAll
+  base = mul add mul ulong 0 Q4A_NEXP 5 16
+  put q4ArbEdges base q4ArbPack 65000 10
+  put q4ArbEdges add base 1 q4ArbPack 1 20
+  put q4ArbEdges add base 2 q4ArbPack 4 30
+  note Trigger halve via slot 0 (65000 -> 65001 -> halve -> slot 1 must become 0!)
+  q4ArbUpdateEdge 0 5 10
+  if ne get q4ArbEdges add base 1 0
+    ret 30
+  end
+  note Now update target 30 (located AFTER the zero hole at slot 1): must NOT duplicate!
+  q4ArbUpdateEdge 0 5 30
+  if ne get q4ArbEdges add base 1 0
+    ret 31
+  end
+  if ne ulong shr get q4ArbEdges add base 2 16 3
+    ret 32
+  end
+  ret 0
+end
+
+fn main to int
+  rc = ckStride8
+  if ne rc 0
+    ret rc
+  end
+  rc = ckTiesAndReset
+  if ne rc 0
+    ret rc
+  end
+  ret ckHalveNoDup
+end
