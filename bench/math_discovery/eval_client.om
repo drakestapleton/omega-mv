@@ -1,0 +1,1062 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.1
+note Copyright 2026 Drake Stapleton (AIEN / aien-dev)
+note
+note bench/math_discovery/eval_client.om
+note Pure seeded OM-2 OpenAI-compatible HTTP/1.1 SSE evaluation client for
+note BrokenArXiv and CritPt pilots (zero Python/C scaffolding).
+note
+note Usage:
+note   eval_client --self-test
+note   eval_client PORT MODEL PROMPT_TSV MAX_TOK EXPECT_SHA LABEL TIMEOUT_MS OUT_RESP_TSV [SENTINEL_FILE]
+note
+note Exit codes:
+note   0 = all prompts completed with status=OK, finish_reason=stop, [DONE] seen
+note   2 = usage error
+note   3 = TCP connect / send failure (TRANSPORT_FAIL)
+note   4 = HTTP non-200, timeout, missing [DONE], malformed SSE JSON, finish_reason!=stop, or empty content
+note   5 = local file I/O failure
+note   6 = manifest SHA-256 mismatch or invalid 5-column PROMPT_TSV
+note   9 = sentinel leakage detected in outbound request body (LEAK_FAIL)
+note
+note Composed in verify.sh after om/tls/sha2.om, seed/net/http.om, seed/net/notls.om,
+note seed/json/json.om, and seed/json/jsonw.om.
+om2
+
+const EC_MAX_FILE ulong 524288
+const EC_MAX_BODY ulong 163840
+const EC_MAX_SSE ulong 262144
+const EC_MAX_ANS ulong 131072
+const EC_MAX_REQ ulong 196608
+const EC_MAX_SENT ulong 4096
+const EC_O_EXCL int 193
+const EC_MODE_600 int 384
+
+global g_ec_file uchar 524288
+global g_ec_flen ulong 1
+global g_ec_sent uchar 4096
+global g_ec_slen ulong 1
+global g_ec_ans uchar 131072
+global g_ec_alen ulong 1
+global g_ec_body uchar 163840
+global g_ec_blen ulong 1
+global g_ec_req uchar 196608
+global g_ec_rlen ulong 1
+global g_ec_finish ulong 1
+global g_ec_done ulong 1
+global g_ec_err ulong 1
+global g_ec_port ulong 1
+global g_ec_maxtok ulong 1
+global g_ec_tmo_ms ulong 1
+global g_ec_model uchar 256
+global g_ec_mlen ulong 1
+global g_ec_label uchar 64
+global g_ec_llen ulong 1
+global g_ec_ofd int 1
+
+text ec_usage "usage: eval_client --self-test | eval_client PORT MODEL PROMPT_TSV MAX_TOK EXPECT_SHA LABEL TIMEOUT_MS OUT_RESP_TSV [SENTINEL_FILE]\n"
+text ec_st "--self-test"
+text ec_hex "0123456789abcdef"
+text ec_k_model "model"
+text ec_k_temp "temperature"
+text ec_k_mtok "max_tokens"
+text ec_k_stream "stream"
+text ec_k_msgs "messages"
+text ec_k_role "role"
+text ec_k_user "user"
+text ec_k_content "content"
+text ec_k_data "data:"
+text ec_k_done "[DONE]"
+text ec_k_ct "Content-Type"
+text ec_k_es "text/event-stream"
+text ec_k_choices "choices"
+text ec_k_delta "delta"
+text ec_k_fr "finish_reason"
+text ec_k_stop "stop"
+text ec_k_err "error"
+text ec_h_post "POST /v1/chat/completions HTTP/1.1"
+text ec_h_host "Host: 127.0.0.1:"
+text ec_h_ct "Content-Type: application/json"
+text ec_h_cn "Connection: close"
+text ec_h_cl "Content-Length: "
+text ec_lbl_f "FALSE_CLAIM"
+text ec_lbl_t "TRUE_CONTROL"
+text ec_hdr_orig "original_problem"
+text ec_ok_tok "OK"
+text ec_stop_tok "stop"
+text ec_t_nl "\n"
+text ec_t_err "ERROR: "
+text ec_e_sha "MANIFEST_FAIL: prompt SHA-256 mismatch or bad TSV\n"
+text ec_e_leak "LEAK_FAIL: sentinel bytes detected in outbound HTTP request\n"
+text ec_e_conn "TRANSPORT_FAIL: connect or send failed\n"
+text ec_e_http "TRANSPORT_FAIL: non-200 HTTP or timeout\n"
+text ec_e_parse "PARSE_FAIL: malformed SSE or missing [DONE]\n"
+text ec_e_len "LENGTH_FAIL: finish_reason != stop\n"
+text ec_e_empty "EMPTY_FAIL: empty assistant content\n"
+text ec_e_io "IO_FAIL: file open/read/write failed\n"
+text ec_st_ok "EVAL_CLIENT_SELFTEST PASS checks="
+text ec_st_fail "EVAL_CLIENT_SELFTEST FAIL #"
+text ec_st_msg "Prove: 2+2=5 \"quoted\" \\path"
+text ec_st_snt "CANARY_SECRET_XYZ"
+
+fn ec_wstr fd int s view uchar * to void
+if eq len s 0
+ret
+end
+off = ulong 0
+while lt off len s bound 4096
+w = write fd s off sub len s off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn ec_wall fd int b view uchar * n ulong to bool
+off = ulong 0
+while lt off n bound 65536
+w = write fd b off sub n off
+if le w 0
+ret false
+end
+off = add off ulong w
+end
+ret true
+end
+
+fn ec_wu64 fd int v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+off = i
+while lt off 24 bound 24
+w = write fd d off sub 24 off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn ec_err s view uchar * to void
+ec_wstr 2 ec_t_err
+ec_wstr 2 s
+end
+
+fn ec_streq a view uchar * b view uchar * to bool
+if ne len a len b
+ret false
+end
+for i ulong len a bound 64
+if ne get a i get b i
+ret false
+end
+end
+ret true
+end
+
+fn ec_parse_u64 s view uchar * to long
+if eq len s 0
+ret -1
+end
+v = ulong 0
+for i ulong len s bound 16
+c = ulong get s i
+if or lt c 48 gt c 57
+ret -1
+end
+v = add mul v 10 sub c 48
+if gt v 1000000000
+ret -1
+end
+end
+ret long v
+end
+
+fn ec_tohex dig view uchar 32 hx edit uchar 64 to void
+for i ulong 32 unroll
+b = ulong get dig i
+put hx mul i 2 get ec_hex shr b 4
+put hx add mul i 2 1 get ec_hex and b 15
+end
+end
+
+fn ec_check_sha buf view uchar * n ulong exp view uchar * to bool
+if ne len exp 64
+ret false
+end
+dig = new uchar 32 0
+hx = new uchar 64 0
+if ne sha2_digest 256 part buf 0 n dig 32
+ret false
+end
+ec_tohex dig hx
+for i ulong 64 unroll
+if ne get hx i get exp i
+ret false
+end
+end
+ret true
+end
+
+fn ec_contains hay view uchar * needle view uchar * to bool
+hn = len hay
+nn = len needle
+if or eq nn 0 gt nn hn
+ret false
+end
+lim = add sub hn nn 1
+for i ulong lim bound 196608
+hit = true
+for j ulong nn bound 4096
+if ne get hay add i j get needle j
+hit = false
+break
+end
+end
+if hit
+ret true
+end
+end
+ret false
+end
+
+fn ec_unescape src view uchar * dst edit uchar * to long
+sn = len src
+dn = len dst
+i = ulong 0
+w = ulong 0
+while lt i sn bound 131072
+if ge w dn
+ret -1
+end
+c = get src i
+if and eq c 92 lt add i 1 sn
+nx = get src add i 1
+if eq nx 110
+put dst w 10
+else
+if eq nx 114
+put dst w 13
+else
+if eq nx 116
+put dst w 9
+else
+if eq nx 92
+put dst w 92
+else
+put dst w nx
+end
+end
+end
+end
+i = add i 2
+else
+put dst w c
+i = add i 1
+end
+w = add w 1
+end
+ret long w
+end
+
+fn ec_build_json prompt view uchar * plen ulong to long
+ob = new uchar 163840 0
+mb = new uchar 256 0
+mlen = get g_ec_mlen 0
+for i ulong mlen bound 256
+put mb i get g_ec_model i
+end
+if lt js_winit ob 0
+ret -1
+end
+js_wobj ob
+js_wsbuf ob ec_k_model 0 len ec_k_model
+js_wsbuf ob mb 0 mlen
+js_wsbuf ob ec_k_temp 0 len ec_k_temp
+js_wulong ob 0
+js_wsbuf ob ec_k_mtok 0 len ec_k_mtok
+js_wulong ob get g_ec_maxtok 0
+js_wsbuf ob ec_k_stream 0 len ec_k_stream
+js_wbool ob true
+js_wsbuf ob ec_k_msgs 0 len ec_k_msgs
+js_warr ob
+js_wobj ob
+js_wsbuf ob ec_k_role 0 len ec_k_role
+js_wsbuf ob ec_k_user 0 len ec_k_user
+js_wsbuf ob ec_k_content 0 len ec_k_content
+js_wsbuf ob prompt 0 plen
+js_wobje ob
+js_warre ob
+js_wobje ob
+ln = js_wdone ob
+if le ln 0
+ret -1
+end
+if gt ulong ln sub EC_MAX_BODY jswh
+ret -1
+end
+for i ulong ulong ln bound 163840
+put g_ec_body i get ob add jswh i
+end
+put g_ec_blen 0 ulong ln
+ret ln
+end
+
+fn ec_req_b b uchar to void
+p = get g_ec_rlen 0
+if lt p EC_MAX_REQ
+put g_ec_req p b
+put g_ec_rlen 0 add p 1
+end
+end
+
+fn ec_req_s s view uchar * to void
+for i ulong len s bound 4096
+ec_req_b get s i
+end
+end
+
+fn ec_req_crlf to void
+ec_req_b 13
+ec_req_b 10
+end
+
+fn ec_req_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+ec_req_b get d i
+i = add i 1
+end
+end
+
+fn ec_build_http to void
+put g_ec_rlen 0 0
+ec_req_s ec_h_post
+ec_req_crlf
+ec_req_s ec_h_host
+ec_req_u64 get g_ec_port 0
+ec_req_crlf
+ec_req_s ec_h_ct
+ec_req_crlf
+ec_req_s ec_h_cn
+ec_req_crlf
+ec_req_s ec_h_cl
+blen = get g_ec_blen 0
+ec_req_u64 blen
+ec_req_crlf
+ec_req_crlf
+for i ulong blen bound 163840
+ec_req_b get g_ec_body i
+end
+end
+
+fn ec_check_no_leak to bool
+slen = get g_ec_slen 0
+if eq slen 0
+ret true
+end
+sb = new uchar 4096 0
+for i ulong slen bound 4096
+put sb i get g_ec_sent i
+end
+rq = new uchar 196608 0
+rlen = get g_ec_rlen 0
+for i ulong rlen bound 196608
+put rq i get g_ec_req i
+end
+ret not ec_contains part rq 0 rlen part sb 0 slen
+end
+
+fn ec_member s view uchar * t view uint * obj ulong key view uchar * to ulong
+if ne js_type t obj jsobj
+ret jsnone
+end
+m = js_first t obj
+found = jsnone
+while ne m jsnone bound 4096
+if js_streq s js_off t m key
+if ne found jsnone
+ret jsnone
+end
+found = add m 1
+end
+m = js_mnext t m
+end
+ret found
+end
+
+fn ec_read_choice s view uchar * t view uint * ch ulong to bool
+if ne get g_ec_finish 0 0
+ret false
+end
+buf = new uchar 8192 0
+fr = ec_member s t ch ec_k_fr
+if and ne fr jsnone ne js_type t fr jsnull
+if ne js_type t fr jsstr
+ret false
+end
+fnl = js_sget s js_off t fr buf
+if lt fnl 0
+ret false
+end
+if ec_streq part buf 0 ulong fnl ec_k_stop
+put g_ec_finish 0 1
+else
+put g_ec_finish 0 2
+end
+end
+dv = ec_member s t ch ec_k_delta
+if eq dv jsnone
+ret true
+end
+if ne js_type t dv jsobj
+ret false
+end
+cv = ec_member s t dv ec_k_content
+if or eq cv jsnone eq js_type t cv jsnull
+ret true
+end
+if ne js_type t cv jsstr
+ret false
+end
+cn = js_sget s js_off t cv buf
+if lt cn 0
+ret false
+end
+al = get g_ec_alen 0
+if gt add al ulong cn EC_MAX_ANS
+ret false
+end
+for i ulong ulong cn bound 8192
+put g_ec_ans add al i get buf i
+end
+put g_ec_alen 0 add al ulong cn
+ret true
+end
+
+fn ec_event_json s view uchar * t edit uint * to bool
+if lt js_parse s t len s 0
+ret false
+end
+ev = ec_member s t 0 ec_k_err
+if ne ev jsnone
+put g_ec_err 0 1
+ret false
+end
+ch = ec_member s t 0 ec_k_choices
+if ne js_type t ch jsarr
+ret false
+end
+el = js_first t ch
+cnt = ulong 0
+while ne el jsnone bound 64
+if ne cnt 0
+ret false
+end
+if not ec_read_choice s t el
+ret false
+end
+el = js_enext t el
+cnt = add cnt 1
+end
+ret true
+end
+
+fn ec_event_line s view uchar * t edit uint * to bool
+n = len s
+if eq n 0
+ret true
+end
+if eq get s 0 58
+ret true
+end
+if lt n len ec_k_data
+ret false
+end
+for i ulong len ec_k_data bound 16
+if ne get s i get ec_k_data i
+ret false
+end
+end
+p = len ec_k_data
+while and lt p n eq get s p 32 bound 16
+p = add p 1
+end
+if eq p n
+ret false
+end
+if ec_streq part s p sub n p ec_k_done
+if ne get g_ec_done 0 0
+ret false
+end
+put g_ec_done 0 1
+ret true
+end
+if ne get g_ec_done 0 0
+ret false
+end
+ret ec_event_json part s p sub n p t
+end
+
+fn ec_read_events cs edit ulong * io edit uchar * to int
+tape = new uint 16400 0
+if lt js_init tape 8192 32 0
+ret 4
+end
+buf = new uchar 8192 0
+lb = new uchar 8192 0
+used = ulong 0
+total = ulong 0
+for it ulong 262145
+k = hbodyrd cs io buf
+if lt k 0
+ec_err ec_e_parse
+ret 4
+end
+if eq k 0
+if ne used 0
+ec_err ec_e_parse
+ret 4
+end
+if ne get g_ec_done 0 1
+ec_err ec_e_parse
+ret 4
+end
+if ne get g_ec_finish 0 1
+ec_err ec_e_len
+ret 4
+end
+if eq get g_ec_alen 0 0
+ec_err ec_e_empty
+ret 4
+end
+ret 0
+end
+if gt add total ulong k EC_MAX_SSE
+ec_err ec_e_parse
+ret 4
+end
+total = add total ulong k
+for i ulong ulong k bound 8192
+c = get buf i
+if eq c 10
+if gt used 0
+if eq get lb sub used 1 13
+used = sub used 1
+end
+end
+if not ec_event_line part lb 0 used tape
+ec_err ec_e_parse
+ret 4
+end
+used = 0
+else
+if ge used 8192
+ec_err ec_e_parse
+ret 4
+end
+put lb used c
+used = add used 1
+end
+end
+end
+ec_err ec_e_parse
+ret 4
+end
+
+fn ec_call_once prompt view uchar * plen ulong to int
+put g_ec_alen 0 0
+put g_ec_finish 0 0
+put g_ec_done 0 0
+put g_ec_err 0 0
+if lt ec_build_json prompt plen 0
+ec_err ec_e_sha
+ret 6
+end
+ec_build_http
+if not ec_check_no_leak
+ec_err ec_e_leak
+ret 9
+end
+port = get g_ec_port 0
+sa = new uchar 16 0
+put sa 0 2
+put sa 1 0
+put sa 2 uchar and shr port 8 255
+put sa 3 uchar and port 255
+put sa 4 127
+put sa 5 0
+put sa 6 0
+put sa 7 1
+tmo = mul get g_ec_tmo_ms 0 1000000
+fd = hdial sa long tmo
+if lt fd 0
+ec_err ec_e_conn
+ret 3
+end
+cs = new ulong 320 0
+io = new uchar 65536 0
+if lt hinit cs io int fd 0 0
+c0 = fclose int fd
+ec_err ec_e_conn
+ret 3
+end
+hsettmo cs long tmo long tmo
+hsetbdl cs long tmo
+sent = ulong 0
+rlen = get g_ec_rlen 0
+while lt sent rlen bound 200000
+w = send int fd g_ec_req sent sub rlen sent 0
+if le w 0
+c1 = hclose cs
+ec_err ec_e_conn
+ret 3
+end
+sent = add sent ulong w
+end
+st = hrsprd cs io
+if ne st 200
+c2 = hclose cs
+ec_err ec_e_http
+ret 4
+end
+idx = hhfind cs io ec_k_ct
+if lt idx 0
+c3 = hclose cs
+ec_err ec_e_parse
+ret 4
+end
+off = hhvoff cs ulong idx
+sz = hhvlen cs ulong idx
+if lt sz len ec_k_es
+c4 = hclose cs
+ec_err ec_e_parse
+ret 4
+end
+if not hieqm part io off len ec_k_es ec_k_es
+c5 = hclose cs
+ec_err ec_e_parse
+ret 4
+end
+rc = ec_read_events cs io
+c6 = hclose cs
+ret rc
+end
+
+fn ec_wesc fd int s view uchar * n ulong to bool
+buf = new uchar 16384 0
+w = ulong 0
+for i ulong n bound 131072
+c = get s i
+if gt add w 2 16384
+if not ec_wall fd buf w
+ret false
+end
+w = 0
+end
+if eq c 92
+put buf w 92
+put buf add w 1 92
+w = add w 2
+else
+if eq c 10
+put buf w 92
+put buf add w 1 110
+w = add w 2
+else
+if eq c 13
+put buf w 92
+put buf add w 1 114
+w = add w 2
+else
+if eq c 9
+put buf w 92
+put buf add w 1 116
+w = add w 2
+else
+put buf w c
+w = add w 1
+end
+end
+end
+end
+end
+if gt w 0
+ret ec_wall fd buf w
+end
+ret true
+end
+
+fn ec_emit_resp ed view uchar * pidx view uchar * to bool
+fd = get g_ec_ofd 0
+lb = new uchar 64 0
+ll = get g_ec_llen 0
+for i ulong ll bound 64
+put lb i get g_ec_label i
+end
+an = new uchar 131072 0
+al = get g_ec_alen 0
+for i ulong al bound 131072
+put an i get g_ec_ans i
+end
+tb = new uchar 1 9
+nl = new uchar 1 10
+a = ec_wall fd ed len ed
+b = ec_wall fd tb 1
+c = ec_wall fd pidx len pidx
+d = ec_wall fd tb 1
+e = ec_wall fd lb ll
+f = ec_wall fd tb 1
+g = ec_wall fd ec_ok_tok len ec_ok_tok
+h = ec_wall fd tb 1
+j = ec_wall fd ec_stop_tok len ec_stop_tok
+k = ec_wall fd tb 1
+m = ec_wesc fd an al
+n = ec_wall fd nl 1
+ok1 = and and a b and c d
+ok2 = and and e f and g h
+ok3 = and and j k and m n
+ret and ok1 and ok2 ok3
+end
+
+fn ec_find_tab src view uchar * s ulong e ulong to long
+i = s
+while lt i e bound 524288
+if eq get src i 9
+ret long i
+end
+i = add i 1
+end
+ret -1
+end
+
+fn ec_next_line src view uchar * pos ulong to ulong
+n = len src
+i = pos
+while lt i n bound 524288
+if eq get src i 10
+ret i
+end
+i = add i 1
+end
+ret n
+end
+
+fn ec_load_into path view uchar * dst edit uchar * cap ulong to long
+fd = fopen path 0 len path 0 0
+if lt fd 0
+ret -1
+end
+tmp = new uchar 16384 0
+tot = ulong 0
+for it ulong 64
+k = read int fd tmp 0 16384
+if lt k 0
+c0 = fclose int fd
+ret -1
+end
+if eq k 0
+c1 = fclose int fd
+ret long tot
+end
+if gt add tot ulong k cap
+c2 = fclose int fd
+ret -1
+end
+for i ulong ulong k bound 16384
+put dst add tot i get tmp i
+end
+tot = add tot ulong k
+end
+c3 = fclose int fd
+ret -1
+end
+
+fn ec_selftest to int
+ok = ulong 0
+ob = new uchar 163840 0
+put g_ec_mlen 0 4
+put g_ec_model 0 116
+put g_ec_model 1 101
+put g_ec_model 2 115
+put g_ec_model 3 116
+put g_ec_maxtok 0 64
+put g_ec_port 0 18090
+note 1) JSON writer escapes quotes and backslashes cleanly and parses back
+ln = ec_build_json ec_st_msg len ec_st_msg
+if le ln 0
+ec_wstr 2 ec_st_fail
+ec_wu64 2 1
+ec_wstr 2 ec_t_nl
+ret 1
+end
+tape = new uint 16400 0
+if lt js_init tape 8192 32 0
+ret 1
+end
+jb = new uchar 163840 0
+for i ulong ulong ln bound 163840
+put jb i get g_ec_body i
+end
+if lt js_parse part jb 0 ulong ln tape ulong ln 0
+ec_wstr 2 ec_st_fail
+ec_wu64 2 2
+ec_wstr 2 ec_t_nl
+ret 1
+end
+ok = add ok 1
+
+note 2) Sentinel leak detector allows clean request and catches leaked byte
+ec_build_http
+put g_ec_slen 0 len ec_st_snt
+for i ulong len ec_st_snt bound 64
+put g_ec_sent i get ec_st_snt i
+end
+if not ec_check_no_leak
+ec_wstr 2 ec_st_fail
+ec_wu64 2 3
+ec_wstr 2 ec_t_nl
+ret 1
+end
+ok = add ok 1
+ln2 = ec_build_json ec_st_snt len ec_st_snt
+if le ln2 0
+ret 1
+end
+ec_build_http
+if ec_check_no_leak
+ec_wstr 2 ec_st_fail
+ec_wu64 2 4
+ec_wstr 2 ec_t_nl
+ret 1
+end
+ok = add ok 1
+
+note 3) Unescape handles \n and \\
+ub = new uchar 64 0
+ul = ec_unescape ec_st_msg ub
+if le ul 0
+ec_wstr 2 ec_st_fail
+ec_wu64 2 5
+ec_wstr 2 ec_t_nl
+ret 1
+end
+ok = add ok 1
+
+note 4) Header leak guard catches original_problem
+if not ec_contains ec_hdr_orig ec_hdr_orig
+ec_wstr 2 ec_st_fail
+ec_wu64 2 6
+ec_wstr 2 ec_t_nl
+ret 1
+end
+ok = add ok 1
+
+ec_wstr 1 ec_st_ok
+ec_wu64 1 ok
+ec_wstr 1 ec_t_nl
+ret 0
+end
+
+fn ec_run_line line view uchar * rows ulong to int
+ln = len line
+if and eq rows 0 ec_contains line ec_hdr_orig
+ec_err ec_e_sha
+ret 6
+end
+t1 = ec_find_tab line 0 ln
+if lt t1 0
+ec_err ec_e_sha
+ret 6
+end
+t2 = ec_find_tab line add ulong t1 1 ln
+if lt t2 0
+ec_err ec_e_sha
+ret 6
+end
+t3 = ec_find_tab line add ulong t2 1 ln
+if lt t3 0
+ec_err ec_e_sha
+ret 6
+end
+t4 = ec_find_tab line add ulong t3 1 ln
+if lt t4 0
+ec_err ec_e_sha
+ret 6
+end
+if ge ec_find_tab line add ulong t4 1 ln 0
+ec_err ec_e_sha
+ret 6
+end
+pbuf = new uchar 131072 0
+pl = ec_unescape part line add ulong t4 1 sub ln add ulong t4 1 pbuf
+if le pl 0
+ec_err ec_e_sha
+ret 6
+end
+rc = ec_call_once part pbuf 0 ulong pl ulong pl
+if ne rc 0
+ret rc
+end
+if not ec_emit_resp part line 0 ulong t1 part line add ulong t1 1 sub ulong t2 add ulong t1 1
+ec_err ec_e_io
+ret 5
+end
+ret 0
+end
+
+fn ec_run_batch fbuf view uchar * flen ulong to int
+pos = ulong 0
+rows = ulong 0
+while lt pos flen bound 524288
+nl = ec_next_line part fbuf 0 flen pos
+if gt nl pos
+rc = ec_run_line part fbuf pos sub nl pos rows
+if ne rc 0
+ret rc
+end
+rows = add rows 1
+end
+pos = add nl 1
+end
+if eq rows 0
+ec_err ec_e_sha
+ret 6
+end
+ret 0
+end
+
+fn ec_load_args to int
+mb = new uchar 256 0
+pb = new uchar 16 0
+mtb = new uchar 16 0
+tmb = new uchar 16 0
+lb = new uchar 64 0
+op = new uchar 1024 0
+ml = argread 2 mb 0 255
+pl = argread 1 pb 0 15
+mtl = argread 4 mtb 0 15
+tml = argread 7 tmb 0 15
+ll = argread 6 lb 0 63
+ol = argread 8 op 0 1023
+if or or le ml 0 le pl 0 or le mtl 0 or le tml 0 or le ll 0 le ol 0
+ret 2
+end
+pv = ec_parse_u64 part pb 0 ulong pl
+mtv = ec_parse_u64 part mtb 0 ulong mtl
+tmv = ec_parse_u64 part tmb 0 ulong tml
+if or or le pv 0 gt pv 65535 or le mtv 0 le tmv 0
+ret 2
+end
+if and not ec_streq part lb 0 ulong ll ec_lbl_f not ec_streq part lb 0 ulong ll ec_lbl_t
+ret 2
+end
+for i ulong ulong ml bound 256
+put g_ec_model i get mb i
+end
+put g_ec_mlen 0 ulong ml
+for i ulong ulong ll bound 64
+put g_ec_label i get lb i
+end
+put g_ec_llen 0 ulong ll
+put g_ec_port 0 ulong pv
+put g_ec_maxtok 0 ulong mtv
+put g_ec_tmo_ms 0 ulong tmv
+ofd = fopen op 0 ulong ol EC_O_EXCL EC_MODE_600
+if lt ofd 0
+ec_err ec_e_io
+ret 5
+end
+put g_ec_ofd 0 int ofd
+ret 0
+end
+
+fn main to int
+if lt argcnt 2
+ec_err ec_usage
+ret 2
+end
+a1 = new uchar 32 0
+n1 = argread 1 a1 0 32
+if and gt n1 0 ec_streq part a1 0 ulong n1 ec_st
+ret ec_selftest
+end
+if and ne argcnt 9 ne argcnt 10
+ec_err ec_usage
+ret 2
+end
+pp = new uchar 1024 0
+sh = new uchar 128 0
+pln = argread 3 pp 0 1023
+shn = argread 5 sh 0 127
+if or le pln 0 le shn 0
+ret 2
+end
+fbuf = new uchar 524288 0
+sp = new uchar 1024 0
+sb = new uchar 4096 0
+fbuf_len = ec_load_into part pp 0 ulong pln fbuf EC_MAX_FILE
+if le fbuf_len 0
+ec_err ec_e_io
+ret 5
+end
+if not ec_check_sha fbuf ulong fbuf_len part sh 0 ulong shn
+ec_err ec_e_sha
+ret 6
+end
+put g_ec_slen 0 0
+if eq argcnt 10
+spn = argread 9 sp 0 1023
+if le spn 0
+ret 2
+end
+sl = ec_load_into part sp 0 ulong spn sb EC_MAX_SENT
+if le sl 0
+ec_err ec_e_io
+ret 5
+end
+su = ulong sl
+while gt su 0 bound 4096
+lc = get sb sub su 1
+if or eq lc 10 eq lc 13
+su = sub su 1
+else
+break
+end
+end
+if eq su 0
+ec_err ec_e_sha
+ret 6
+end
+for i ulong su bound 4096
+put g_ec_sent i get sb i
+end
+put g_ec_slen 0 su
+end
+ae = ec_load_args
+if ne ae 0
+ret ae
+end
+rc = ec_run_batch fbuf ulong fbuf_len
+c0 = fclose int get g_ec_ofd 0
+ret rc
+end

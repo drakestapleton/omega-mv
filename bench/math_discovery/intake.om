@@ -1,0 +1,864 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.1
+note Copyright 2026 Drake Stapleton (AIEN / aien-dev)
+note
+note bench/math_discovery/intake.om
+note Pure seeded OM-2 HTTPS JSON intake, SHA-256 hasher, and fixture splitter
+note for MathArena/BrokenArXiv and CritPt pilot metadata (eval-only).
+note
+note Modes:
+note   intake fetch HOST PORT STOREFILE PATH OUT_FILE
+note   intake hash FILE
+note   intake split-ba EDITION EXPECT_ROWS PROMPT_OUT GRADER_OUT PAGE1 [PAGE2 ...]
+note   intake split-critpt EXPECT_ROWS PILOT_OUT PAGE1 [PAGE2 ...]
+note
+note Composed in verify.sh after om/tls/*.om, seed/json/json.om, seed/net/http.om,
+note and seed/net/https.om (then patched with om/tls/build.sh -p for fips_itool).
+om2
+
+const MI_MAX_BODY ulong 2097152
+const MI_PAGE_MAX ulong 524288
+const MI_TAPE_LEN ulong 131072
+const MI_STR_MAX ulong 131072
+const MI_MAX_ROWS ulong 1024
+const MI_O_EXCL int 193
+const MI_MODE_644 int 420
+
+global g_mi_body uchar 2097152
+global g_mi_blen ulong 1
+global g_mi_seen uchar 1024
+global g_mi_cnt ulong 1
+global g_mi_pfd int 1
+global g_mi_gfd int 1
+global g_mi_ed uchar 64
+global g_mi_edlen ulong 1
+
+text mi_usage "usage: intake fetch HOST PORT STORE PATH OUT | hash FILE | split-ba ED N PROMPT GRADER P... | split-critpt N PILOT P...\n"
+text mi_m_fetch "fetch"
+text mi_m_hash "hash"
+text mi_m_sba "split-ba"
+text mi_m_scp "split-critpt"
+text mi_get "GET"
+text mi_h_host "Host"
+text mi_h_ua "User-Agent"
+text mi_ua_val "omega-math-discovery/1"
+text mi_hex "0123456789abcdef"
+text mi_k_rows "rows"
+text mi_k_row "row"
+text mi_k_pidx "problem_idx"
+text mi_k_pts "points"
+text mi_k_prob "problem"
+text mi_k_orig "original_problem"
+text mi_k_src "source"
+text mi_k_title "title"
+text mi_k_auth "authors"
+text mi_k_pid "problem_id"
+text mi_k_ptype "problem_type"
+text mi_k_tag "metadata_tag"
+text mi_k_ctpl "code_template"
+text mi_k_pdesc "problem_description"
+text mi_t_st "STATUS="
+text mi_t_by " BYTES="
+text mi_t_sh " SHA256="
+text mi_t_sp2 "  "
+text mi_t_nl "\n"
+text mi_t_err "ERROR: "
+text mi_t_tls "HTTPSERR "
+text mi_t_det " TLSDETAIL "
+text mi_t_cnt "row count mismatch\n"
+text mi_t_json "invalid JSON\n"
+text mi_t_dup "duplicate or out-of-range problem_idx\n"
+text mi_t_fld "missing or invalid required field\n"
+text mi_t_io "file open/read/write error\n"
+text mi_t_conn "DNS or TCP connect failed\n"
+text mi_t_http "non-200 HTTP status\n"
+text mi_t_ok_ba "SPLIT_BA OK rows="
+text mi_t_ok_cp "SPLIT_CRITPT OK rows="
+
+fn mi_wstr fd int s view uchar * to bool
+if eq len s 0
+ret true
+end
+off = ulong 0
+while lt off len s bound 4096
+w = write fd s off sub len s off
+if le w 0
+ret false
+end
+off = add off ulong w
+end
+ret true
+end
+
+fn mi_wall fd int b view uchar * n ulong to bool
+off = ulong 0
+while lt off n bound 65536
+w = write fd b off sub n off
+if le w 0
+ret false
+end
+off = add off ulong w
+end
+ret true
+end
+
+fn mi_wu64 fd int v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+off = i
+while lt off 24 bound 24
+w = write fd d off sub 24 off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn mi_wi64 fd int v long to void
+m = new uchar 1 45
+if lt v 0
+x = write fd m 0 1
+if eq v -9223372036854775808
+mi_wu64 fd 9223372036854775808
+ret
+end
+mi_wu64 fd ulong neg v
+ret
+end
+mi_wu64 fd ulong v
+end
+
+fn mi_tohex dig view uchar 32 outx edit uchar 64 to void
+for i ulong 32 unroll
+b = ulong get dig i
+put outx mul i 2 get mi_hex shr b 4
+put outx add mul i 2 1 get mi_hex and b 15
+end
+end
+
+fn mi_streq a view uchar * b view uchar * to bool
+if ne len a len b
+ret false
+end
+for i ulong len a bound 64
+if ne get a i get b i
+ret false
+end
+end
+ret true
+end
+
+fn mi_parse_u64 s view uchar * to long
+if eq len s 0
+ret -1
+end
+v = ulong 0
+for i ulong len s bound 20
+c = ulong get s i
+if or lt c 48 gt c 57
+ret -1
+end
+if gt v 1844674407370955161
+ret -1
+end
+v = add mul v 10 sub c 48
+end
+if gt v 9223372036854775807
+ret -1
+end
+ret long v
+end
+
+fn mi_err s view uchar * to void
+x = mi_wstr 2 mi_t_err
+y = mi_wstr 2 s
+end
+
+fn mi_arg_eq idx ulong s view uchar * to bool
+b = new uchar 64 0
+n = argread idx b 0 64
+if le n 0
+ret false
+end
+ret mi_streq part b 0 ulong n s
+end
+
+fn mi_hash_file path view uchar * dig edit uchar 32 to long
+fd = fopen path 0 len path 0 0
+if lt fd 0
+ret -1
+end
+ctx = new ulong 40 0
+buf = new uchar 65536 0
+sha256_init ctx
+total = ulong 0
+for it ulong 999999
+k = read int fd buf 0 65536
+if lt k 0
+c0 = fclose int fd
+ret -1
+end
+if eq k 0
+break
+end
+sha256_update ctx part buf 0 ulong k
+total = add total ulong k
+end
+c1 = fclose int fd
+sha256_final ctx dig
+ret long total
+end
+
+fn mi_cmd_hash to int
+if ne argcnt 3
+mi_err mi_usage
+ret 2
+end
+path = new uchar 1024 0
+pn = argread 2 path 0 1023
+if le pn 0
+ret 2
+end
+dig = new uchar 32 0
+hx = new uchar 64 0
+n = mi_hash_file part path 0 ulong pn dig
+if lt n 0
+mi_err mi_t_io
+ret 5
+end
+mi_tohex dig hx
+a = mi_wall 1 hx 64
+b = mi_wstr 1 mi_t_sp2
+c = mi_wall 1 path ulong pn
+d = mi_wstr 1 mi_t_nl
+if not and and a b and c d
+ret 5
+end
+ret 0
+end
+
+fn mi_read_body cs edit ulong * io edit uchar * to long
+tmp = new uchar 16384 0
+total = ulong 0
+for it ulong 999999
+k = hbodyrd cs io tmp
+if lt k 0
+ret k
+end
+if eq k 0
+put g_mi_blen 0 total
+ret long total
+end
+if gt add total ulong k MI_MAX_BODY
+ret HEBIG
+end
+for i ulong ulong k bound 16384
+put g_mi_body add total i get tmp i
+end
+total = add total ulong k
+end
+ret HEBIG
+end
+
+fn mi_validate_json to bool
+tape = new uint 131072 0
+n = get g_mi_blen 0
+if or eq n 0 gt n MI_PAGE_MAX
+ret false
+end
+raw = new uchar 524288 0
+for i ulong n bound 524288
+put raw i get g_mi_body i
+end
+if lt js_init tape MI_PAGE_MAX 64 0
+ret false
+end
+ret ge js_parse part raw 0 n tape n 0
+end
+
+fn mi_fetch_once host view uchar * port ulong store view uchar * path view uchar * to long
+fd = tls_dial host port
+if lt fd 0
+ret -1000
+end
+cs = new ulong 320 0
+io = new uchar 262144 0
+st = new uchar 262144 0
+e = ulong 0
+if and eq len store 1 eq get store 0 45
+e = tls_store st
+else
+e = tls_storef st store
+end
+if ne e 0
+c0 = fclose int fd
+ret sub HETLS long e
+end
+r = hinit cs io int fd 0
+hsettmo cs 30000000000 30000000000
+htlsdl cs 60000000000
+r = hfe r htlsinit cs io host
+if ge r 0
+r = htlsconn cs io st
+end
+if ge r 0
+r = hreqst cs io mi_get
+r = hfe r hreqtg cs io path
+r = hfe r hhname cs io mi_h_host
+r = hfe r hhval cs io host
+r = hfe r hhname cs io mi_h_ua
+r = hfe r hhval cs io mi_ua_val
+r = hfe r hhend cs io 0 0
+r = hfe r hwfin cs io
+end
+if ge r 0
+r = hrsprd cs io
+end
+if lt r 0
+dt = htlsdet cs io
+x0 = mi_wstr 2 mi_t_tls
+mi_wi64 2 r
+if ne dt 0
+x1 = mi_wstr 2 mi_t_det
+mi_wi64 2 long dt
+end
+x2 = mi_wstr 2 mi_t_nl
+x3 = htlsend cs io
+ret r
+end
+if ne r 200
+x4 = htlsend cs io
+ret sub -2000 r
+end
+br = mi_read_body cs io
+x5 = htlsend cs io
+ret br
+end
+
+fn mi_cmd_fetch to int
+if ne argcnt 7
+mi_err mi_usage
+ret 2
+end
+host = new uchar 256 0
+portb = new uchar 16 0
+store = new uchar 1024 0
+path = new uchar 1024 0
+op = new uchar 1024 0
+hl = argread 2 host 0 255
+pl = argread 3 portb 0 15
+sl = argread 4 store 0 1023
+tl = argread 5 path 0 1023
+ol = argread 6 op 0 1023
+if or or le hl 0 le pl 0 or le sl 0 or le tl 0 le ol 0
+ret 2
+end
+pv = mi_parse_u64 part portb 0 ulong pl
+if or le pv 0 gt pv 65535
+ret 2
+end
+r = mi_fetch_once part host 0 ulong hl ulong pv part store 0 ulong sl part path 0 ulong tl
+if eq r -1000
+mi_err mi_t_conn
+ret 3
+end
+if le r -2000
+mi_err mi_t_http
+ret 4
+end
+if lt r 0
+ret 4
+end
+if not mi_validate_json
+mi_err mi_t_json
+ret 6
+end
+fd = fopen op 0 ulong ol MI_O_EXCL MI_MODE_644
+if lt fd 0
+mi_err mi_t_io
+ret 5
+end
+blen = get g_mi_blen 0
+ctx = new ulong 40 0
+sha256_init ctx
+off = ulong 0
+chk = new uchar 16384 0
+while lt off blen bound 256
+n = sub blen off
+if gt n 16384
+n = 16384
+end
+for i ulong n bound 16384
+put chk i get g_mi_body add off i
+end
+if not mi_wall int fd chk n
+c0 = fclose int fd
+ret 5
+end
+sha256_update ctx part chk 0 n
+off = add off n
+end
+c1 = fclose int fd
+dig = new uchar 32 0
+hx = new uchar 64 0
+sha256_final ctx dig
+mi_tohex dig hx
+a = mi_wstr 1 mi_t_st
+mi_wu64 1 200
+b = mi_wstr 1 mi_t_by
+mi_wu64 1 blen
+c = mi_wstr 1 mi_t_sh
+d = mi_wall 1 hx 64
+e = mi_wstr 1 mi_t_nl
+ret 0
+end
+
+fn mi_member s view uchar * t view uint * obj ulong key view uchar * to ulong
+if ne js_type t obj jsobj
+ret jsnone
+end
+m = js_first t obj
+found = jsnone
+while ne m jsnone bound 4096
+if js_streq s js_off t m key
+if ne found jsnone
+ret jsnone
+end
+found = add m 1
+end
+m = js_mnext t m
+end
+ret found
+end
+
+fn mi_wesc fd int s view uchar * n ulong to bool
+buf = new uchar 16384 0
+w = ulong 0
+for i ulong n bound 131072
+c = get s i
+if gt add w 2 16384
+if not mi_wall fd buf w
+ret false
+end
+w = 0
+end
+if eq c 92
+put buf w 92
+put buf add w 1 92
+w = add w 2
+else
+if eq c 10
+put buf w 92
+put buf add w 1 110
+w = add w 2
+else
+if eq c 13
+put buf w 92
+put buf add w 1 114
+w = add w 2
+else
+if eq c 9
+put buf w 92
+put buf add w 1 116
+w = add w 2
+else
+put buf w c
+w = add w 1
+end
+end
+end
+end
+end
+if gt w 0
+ret mi_wall fd buf w
+end
+ret true
+end
+
+fn mi_wtab fd int to bool
+tb = new uchar 1 9
+ret mi_wall fd tb 1
+end
+
+fn mi_wnl fd int to bool
+nl = new uchar 1 10
+ret mi_wall fd nl 1
+end
+
+fn mi_field_str fd int s view uchar * t view uint * obj ulong key view uchar * to long
+v = mi_member s t obj key
+if ne js_type t v jsstr
+ret -1
+end
+sb = new uchar 131072 0
+sn = js_sget s js_off t v sb
+if lt sn 0
+ret -1
+end
+if not mi_wesc fd sb ulong sn
+ret -1
+end
+ret sn
+end
+
+fn mi_field_i64 s view uchar * t view uint * obj ulong key view uchar * to long
+v = mi_member s t obj key
+if ne js_type t v jsnum
+ret -1
+end
+p = js_off t v
+if not js_isu s p
+ret -1
+end
+ret long js_tou s p
+end
+
+fn mi_load_file path view uchar * dst edit uchar * cap ulong to long
+fd = fopen path 0 len path 0 0
+if lt fd 0
+ret -1
+end
+tot = ulong 0
+tmp = new uchar 16384 0
+for it ulong 128
+k = read int fd tmp 0 16384
+if lt k 0
+c0 = fclose int fd
+ret -1
+end
+if eq k 0
+c1 = fclose int fd
+ret long tot
+end
+if gt add tot ulong k cap
+c2 = fclose int fd
+ret -1
+end
+for i ulong ulong k bound 16384
+put dst add tot i get tmp i
+end
+tot = add tot ulong k
+end
+c3 = fclose int fd
+ret -1
+end
+
+fn mi_emit_ba_row s view uchar * t view uint * row ulong expect ulong to bool
+pidx = mi_field_i64 s t row mi_k_pidx
+pts = mi_field_i64 s t row mi_k_pts
+if or le pidx 0 gt ulong pidx expect
+mi_err mi_t_dup
+ret false
+end
+if or ge ulong pidx MI_MAX_ROWS le pts 0
+mi_err mi_t_dup
+ret false
+end
+if ne get g_mi_seen ulong pidx 0
+mi_err mi_t_dup
+ret false
+end
+put g_mi_seen ulong pidx 1
+pfd = get g_mi_pfd 0
+gfd = get g_mi_gfd 0
+ed = new uchar 64 0
+eln = get g_mi_edlen 0
+for i ulong eln bound 64
+put ed i get g_mi_ed i
+end
+note Prompt file: edition, problem_idx, points, source, problem (NO original_problem)
+a = mi_wall pfd ed eln
+b = mi_wtab pfd
+mi_wu64 pfd ulong pidx
+c = mi_wtab pfd
+mi_wu64 pfd ulong pts
+d = mi_wtab pfd
+e = gt mi_field_str pfd s t row mi_k_src 0
+f = mi_wtab pfd
+g = gt mi_field_str pfd s t row mi_k_prob 0
+h = mi_wnl pfd
+ok1 = and and a b and c d
+ok2 = and and e f and g h
+if not and ok1 ok2
+mi_err mi_t_fld
+ret false
+end
+note Grader-only file: edition, problem_idx, points, source, title, authors, original_problem
+ga = mi_wall gfd ed eln
+gb = mi_wtab gfd
+mi_wu64 gfd ulong pidx
+gc = mi_wtab gfd
+mi_wu64 gfd ulong pts
+gd = mi_wtab gfd
+g_s = gt mi_field_str gfd s t row mi_k_src 0
+gf = mi_wtab gfd
+gg = gt mi_field_str gfd s t row mi_k_title 0
+gh = mi_wtab gfd
+gi = gt mi_field_str gfd s t row mi_k_auth 0
+gj = mi_wtab gfd
+gk = gt mi_field_str gfd s t row mi_k_orig 0
+gl = mi_wnl gfd
+ok1 = and and ga gb and gc gd
+ok2 = and and g_s gf and gg gh
+ok3 = and and gi gj and gk gl
+if not and ok1 and ok2 ok3
+mi_err mi_t_fld
+ret false
+end
+put g_mi_cnt 0 add get g_mi_cnt 0 1
+ret true
+end
+
+fn mi_ba_page path view uchar * expect ulong to bool
+raw = new uchar 524288 0
+tape = new uint 131072 0
+n = mi_load_file path raw MI_PAGE_MAX
+if le n 0
+mi_err mi_t_io
+ret false
+end
+if lt js_init tape MI_PAGE_MAX 64 0
+ret false
+end
+if lt js_parse part raw 0 ulong n tape ulong n 0
+mi_err mi_t_json
+ret false
+end
+arr = mi_member part raw 0 ulong n tape 0 mi_k_rows
+if ne js_type tape arr jsarr
+mi_err mi_t_json
+ret false
+end
+el = js_first tape arr
+while ne el jsnone bound 1024
+robj = mi_member part raw 0 ulong n tape el mi_k_row
+if ne js_type tape robj jsobj
+mi_err mi_t_fld
+ret false
+end
+if not mi_emit_ba_row part raw 0 ulong n tape robj expect
+ret false
+end
+el = js_enext tape el
+end
+ret true
+end
+
+fn mi_cmd_split_ba to int
+if lt argcnt 7
+mi_err mi_usage
+ret 2
+end
+ed = new uchar 64 0
+eln = argread 2 ed 0 63
+nb = new uchar 16 0
+nn = argread 3 nb 0 15
+pp = new uchar 1024 0
+pn = argread 4 pp 0 1023
+gp = new uchar 1024 0
+gn = argread 5 gp 0 1023
+if or or le eln 0 le nn 0 or le pn 0 le gn 0
+ret 2
+end
+exl = mi_parse_u64 part nb 0 ulong nn
+if or le exl 0 ge ulong exl MI_MAX_ROWS
+ret 2
+end
+expect = ulong exl
+for i ulong ulong eln bound 64
+put g_mi_ed i get ed i
+end
+put g_mi_edlen 0 ulong eln
+put g_mi_cnt 0 0
+for i ulong MI_MAX_ROWS
+put g_mi_seen i 0
+end
+pfd = fopen pp 0 ulong pn MI_O_EXCL MI_MODE_644
+if lt pfd 0
+mi_err mi_t_io
+ret 5
+end
+gfd = fopen gp 0 ulong gn MI_O_EXCL MI_MODE_644
+if lt gfd 0
+c0 = fclose int pfd
+mi_err mi_t_io
+ret 5
+end
+put g_mi_pfd 0 int pfd
+put g_mi_gfd 0 int gfd
+pg = new uchar 1024 0
+idx = ulong 6
+ok = true
+while lt idx ulong argcnt bound 64
+pl = argread idx pg 0 1023
+if le pl 0
+ok = false
+break
+end
+if not mi_ba_page part pg 0 ulong pl expect
+ok = false
+break
+end
+idx = add idx 1
+end
+c1 = fclose int pfd
+c2 = fclose int gfd
+if not ok
+ret 6
+end
+if ne get g_mi_cnt 0 expect
+mi_err mi_t_cnt
+ret 6
+end
+for i ulong expect bound 1024
+if ne get g_mi_seen add i 1 1
+mi_err mi_t_dup
+ret 6
+end
+end
+a = mi_wstr 1 mi_t_ok_ba
+mi_wu64 1 expect
+b = mi_wstr 1 mi_t_nl
+ret 0
+end
+
+fn mi_emit_cp_row s view uchar * t view uint * row ulong to bool
+pfd = get g_mi_pfd 0
+a = gt mi_field_str pfd s t row mi_k_pid 0
+b = mi_wtab pfd
+c = gt mi_field_str pfd s t row mi_k_ptype 0
+d = mi_wtab pfd
+e = ge mi_field_str pfd s t row mi_k_tag 0
+f = mi_wtab pfd
+g = ge mi_field_str pfd s t row mi_k_ctpl 0
+h = mi_wtab pfd
+i = gt mi_field_str pfd s t row mi_k_pdesc 0
+j = mi_wnl pfd
+ok1 = and and a b and c d
+ok2 = and and e f and g h
+ok3 = and i j
+if not and ok1 and ok2 ok3
+mi_err mi_t_fld
+ret false
+end
+put g_mi_cnt 0 add get g_mi_cnt 0 1
+ret true
+end
+
+fn mi_cp_page path view uchar * to bool
+raw = new uchar 524288 0
+tape = new uint 131072 0
+n = mi_load_file path raw MI_PAGE_MAX
+if le n 0
+mi_err mi_t_io
+ret false
+end
+if lt js_init tape MI_PAGE_MAX 64 0
+ret false
+end
+if lt js_parse part raw 0 ulong n tape ulong n 0
+mi_err mi_t_json
+ret false
+end
+arr = mi_member part raw 0 ulong n tape 0 mi_k_rows
+if ne js_type tape arr jsarr
+mi_err mi_t_json
+ret false
+end
+el = js_first tape arr
+while ne el jsnone bound 1024
+robj = mi_member part raw 0 ulong n tape el mi_k_row
+if ne js_type tape robj jsobj
+mi_err mi_t_fld
+ret false
+end
+if not mi_emit_cp_row part raw 0 ulong n tape robj
+ret false
+end
+el = js_enext tape el
+end
+ret true
+end
+
+fn mi_cmd_split_cp to int
+if lt argcnt 5
+mi_err mi_usage
+ret 2
+end
+nb = new uchar 16 0
+nn = argread 2 nb 0 15
+pp = new uchar 1024 0
+pn = argread 3 pp 0 1023
+if or le nn 0 le pn 0
+ret 2
+end
+exl = mi_parse_u64 part nb 0 ulong nn
+if or le exl 0 ge ulong exl MI_MAX_ROWS
+ret 2
+end
+expect = ulong exl
+put g_mi_cnt 0 0
+pfd = fopen pp 0 ulong pn MI_O_EXCL MI_MODE_644
+if lt pfd 0
+mi_err mi_t_io
+ret 5
+end
+put g_mi_pfd 0 int pfd
+pg = new uchar 1024 0
+idx = ulong 4
+ok = true
+while lt idx ulong argcnt bound 64
+pl = argread idx pg 0 1023
+if le pl 0
+ok = false
+break
+end
+if not mi_cp_page part pg 0 ulong pl
+ok = false
+break
+end
+idx = add idx 1
+end
+c1 = fclose int pfd
+if not ok
+ret 6
+end
+if ne get g_mi_cnt 0 expect
+mi_err mi_t_cnt
+ret 6
+end
+a = mi_wstr 1 mi_t_ok_cp
+mi_wu64 1 expect
+b = mi_wstr 1 mi_t_nl
+ret 0
+end
+
+fn main to int
+if lt argcnt 2
+mi_err mi_usage
+ret 2
+end
+if mi_arg_eq 1 mi_m_fetch
+ret mi_cmd_fetch
+end
+if mi_arg_eq 1 mi_m_hash
+ret mi_cmd_hash
+end
+if mi_arg_eq 1 mi_m_sba
+ret mi_cmd_split_ba
+end
+if mi_arg_eq 1 mi_m_scp
+ret mi_cmd_split_cp
+end
+mi_err mi_usage
+ret 2
+end
