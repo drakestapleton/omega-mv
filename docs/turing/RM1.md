@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # RM1 | A resident KL1 session
 
 For a larger archive with an automatically selected working set, see [HK1](HK1.md).

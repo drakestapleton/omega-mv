@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMK-M trial 1 before test
 
 Profile `2374df3e4c6b515eea823124329b432ff698b8e2`. At freeze the sealed measurement was NOT_RUN. The only access to that slice by this trial was its SHA-256 commitment. The local selection directory contains the two model files, the comparisons and the complete executable and input hashes. The freeze manifest includes source paths specific to the build machine. Individual tool and model hashes below identify the replayable content.

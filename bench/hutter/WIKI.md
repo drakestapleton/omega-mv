@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Wikipedia structure and online prediction in Omega
 
 This experiment starts with [mix.om](mix.om) from a798f8c44. The [previous results](MEASUREMENTS.md) include the full enwik9 result for the older byte model and the Qwen weight evidence. This experiment uses the same ten independent 10,000,000-byte samples as the earlier bit mixer. The first sample was used in development.

@@ -1,5 +1,6 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # All inference and coding are native seeded OM-2. Test fixtures use only
 # the small example and, optionally, the disclosed discovery block.
 set -euo pipefail

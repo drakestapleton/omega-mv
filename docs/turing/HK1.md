@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # HK1 | Hierarchical Turing memory
 
 See [MP1](MP1.md) for per-workload policy learning and proposal reuse.

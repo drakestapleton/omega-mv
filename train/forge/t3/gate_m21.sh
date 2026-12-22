@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # train/forge/t3/gate_m21.sh: Phase 3 Milestone M2.1 verification gate.
 # Verifies FineWeb10B .bin loader, Track 3 GPT(50304,12,768) CPU reference,
 # sym_teleport.om ReLU^2 invariance, eigen_swa.om integration, FD gradients,

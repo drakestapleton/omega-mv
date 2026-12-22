@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega semantic memory
 
 The question is whether two implementations of the same function should share what the system learns about their execution. Repeated bytes, a verified function and a good prediction are three different observations. This host experiment measures each separately.
@@ -67,7 +69,7 @@ For an existing private vault run `"$codec" trace 1 >recovered.raw` from the vau
 
 ## Provenance and further checks
 
-[Helix OMKC](../../omega-helix/tools/omkc/omkc.om) comes from Omega Helix at `1e1f30018e1070f1d5fc3b8a31bcffb43e96a9ee`. Its [notice](../../omega-helix/NOTICE) and license accompany the original file. The integration uses the [shared I/O routines](../lab/common/io.om) and the experiment design from the Unified Intelligence II work at `38fcbbdc84a6344f90e8bec15f501ffd68d75f42`. Original source hashes are checked before the build. The existing Arboris unit is AGPL-3.0-only. Generated executables stay local.
+[Helix OMKC](../../omega-helix/tools/omkc/omkc.om) comes from Omega Helix at `1e1f30018e1070f1d5fc3b8a31bcffb43e96a9ee`. Its [notice](../../omega-helix/NOTICE) and license accompany the original file. The integration uses the [shared I/O routines](../lab/common/io.om) and the experiment design from the Unified Intelligence II work at `38fcbbdc84a6344f90e8bec15f501ffd68d75f42`. Original source hashes are checked before the build. The existing Arboris unit is licensed under LicenseRef-SRCL-1.3. Generated executables stay local.
 
 The larger historical experiment rejected adoption. On 384 tasks, sharing solved 292, separate credit solved 293 and the fixed policy solved 298. This first host example is independent of that study and of the [TY-2 receipt](../../evidence/TURING_YIELD/ty2_heldout_receipt.txt). Each has a different evaluation population.
 

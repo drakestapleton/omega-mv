@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # MP2 | Synthesizing rule retention
 
 Use J in place of [MP1](MP1.md) M, or lowercase j to disable proposal

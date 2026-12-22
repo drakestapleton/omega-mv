@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Forge Continuous RLVR Self-Play Loop (`train/forge/rlvr_loop/`)
 
 ## What This Unlocks for You

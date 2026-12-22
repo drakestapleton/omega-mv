@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # MP3 | Learning memory policies from replay
 
 Omega searches for rules that keep useful records in eight slots. There are

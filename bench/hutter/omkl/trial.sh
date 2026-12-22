@@ -1,5 +1,6 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Local reproduction only. Shell moves files, invokes native tools and compares results.
 # All learning, probabilities, selection and gain calculations execute in seeded Omega.
 set -euo pipefail

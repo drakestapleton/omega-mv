@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # enwik9 measurements, 20 December 2026
 
 The full-corpus codec is [hutter.om](hutter.om), source commit

@@ -1,5 +1,6 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # The loaded programs never receive files with solutions, only public queries.
 # The audit path sees witnesses separately. Use a new root for every freeze.
 set -euo pipefail

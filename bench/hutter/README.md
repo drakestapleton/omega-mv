@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega enwik9 experiment
 
 See the separate [OMAC m10 experiment](omkc/README.md) for the article-aware Re-Pair codec and its per-byte report.

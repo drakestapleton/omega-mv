@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMAC on the first 10,000,000 bytes of enwik9
 
 The AArch64 Linux codec produced 1,896,304 bytes and restored all 10,000,000 bytes.

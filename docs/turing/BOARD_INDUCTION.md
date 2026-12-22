@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # BI1 board induction
 
 Run `make -f mk/board_induction.mk test-board-induction` on Linux with

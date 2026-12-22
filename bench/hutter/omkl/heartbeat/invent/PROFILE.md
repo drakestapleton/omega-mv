@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Can a short OMK-L program improve discovery?
 
 The six-generation experiment is complete. Its referee is fixed by commit `253b1e8287430a60b3538dd278e5f87ca923d39a`, binary manifest SHA-256 `53753420364edff37e177392a18c3de5e9a77ae9457a38576d018ba662bc98b8`. This second measurement is registered before the first scored search. All fourteen draws are NOT_RUN at registration. The disclosed software test uses only shard 21. It does not supply learning data.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMK-M Turing trial 1
 
 Frozen measurement plan for a local CPU experiment. The question is whether a search instruction discovered by OMK-M pays for itself on different Wikipedia text. The 10 MB pilot already showed a smaller program and a larger indexed archive. That pilot is development evidence. This plan fixes a new comparison before fitting the six trial models or measuring their validation and test losses. No universal compression, prize, hardware energy, reasoning or intelligence claim is at stake.

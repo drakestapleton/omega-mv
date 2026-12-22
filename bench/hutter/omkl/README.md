@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMK-L
 
 Write a message as calls to rules. The receiver can run the calls exactly, including whitespace and spelling. It can also return just one kind of record, change the order of its fields or apply a new presentation rule. OMK-L is a local experiment in Pure Seeded OM-2. The name and formats are provisional.

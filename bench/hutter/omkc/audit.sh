@@ -1,5 +1,6 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 set -eu
 sed -e '/^global CRT/r audit_globals.om' -e '/^fn emit_tmp /e cat audit_functions.om' -e '/^  put tmpbuf p uchar b$/a\  ph = get audit_ctl 0\n  a = uint get audit_ctl 1\n  if eq ph 1\n    put pos_xml p a\n  end\n  if eq ph 2\n    put pos_case p get pos_xml ulong a\n  end\n  if eq ph 3\n    put pos_final p get pos_case ulong a\n  end' \
 -e '/^fn xform_xml_enc/,/^end$/ {

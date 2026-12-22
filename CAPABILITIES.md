@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega capabilities
 
 [Semantic memory](intelligence/semantic-memory/README.md) runs on Linux AArch64 with `make intelligence-check`. Search with `make capabilities CAP=omkc`.

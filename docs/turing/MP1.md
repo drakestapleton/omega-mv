@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # MP1 | Learning what to keep
 
 For automatic threshold discovery and synthesized ranking programs, see [MP2](MP2.md). M and N retain MP1 behavior.

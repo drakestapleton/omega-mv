@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # A frozen vocabulary on unfamiliar programs
 
 This profile precedes the six scored generations. Their state at registration is NOT_RUN. Shard 21 is reserved for software development and disclosed results. It can never qualify a model. The discovery algorithm stays fixed for this run. A later comparison of discovery strategies needs a new commitment, new shards and the saved history.

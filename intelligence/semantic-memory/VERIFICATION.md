@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # What the graph and the kernel verify
 
 `make semantic-memory-check` runs both checks locally. A verified storage envelope only establishes which bytes came back. The meaning graph and Evidentia each check their own claims after recovery.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMK-L reference
 
 All numbers below are unsigned and little endian except where stated. These are experimental formats. Keep the paired sources for reproducibility.

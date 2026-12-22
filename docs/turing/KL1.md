@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # KL1 | An indexed library for XL1
 
 Use [RM1](RM1.md) to retain a verified KL1 library across interactive requests and refresh changed dependencies in place.

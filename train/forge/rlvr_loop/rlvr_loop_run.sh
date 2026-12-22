@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Continuous Pure-Omega Forge RLVR Coding-Intelligence Self-Play Loop on DGX Spark.
 # Pinned to CPU cores 8-11 with polite cooperative 5-minute GB10 spark-window bursts.
 # Zero C, zero Python, zero CUDA in production code.

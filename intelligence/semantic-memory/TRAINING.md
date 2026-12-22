@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # From OMK01 records to Omega LLM
 
 Run `make semantic-memory-check` on Linux AArch64. It builds [Omega LLM](../../train/omega-llm/README.md) with its CPU pool, Linux I/O and the upstream `nogpu` and `noserve` stubs. The [training check](test/train.sh) uses only the two public fixtures in this directory. No model download, private archive, service or GPU is needed.

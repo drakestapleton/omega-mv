@@ -1,5 +1,6 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # The policy receives numeric Wake-only requests. No other lane or gate
 # can provide it with scores. Only the reserved draw may read exclusions.
 set -euo pipefail

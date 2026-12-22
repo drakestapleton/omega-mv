@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # train/forge/t3/gate_m22_host.sh: Phase 3 M2.2 + M2.3 host verification gate.
 # Verifies:
 #   1. omega-inspector scan --strict + 672B OMSC01 capsule (tamper_rc=61)

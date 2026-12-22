@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Does cheaper discovery repay the cost of running it?
 
 Register this six-batch follow-up before drawing any of its scored data. All measurements on shard 21 are development only. The first study showed promising trial-level savings but lost 13,033,699 work units when the cost of all 51 replays was included across six workloads. The second study tested independent cold searches and produced two policies. Here they have to live with their choices.

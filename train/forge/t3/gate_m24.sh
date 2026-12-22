@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # train/forge/t3/gate_m24.sh: Phase 3 Milestone M2.4 verification gate.
 # Verifies eigh_fast.om, optim_v9.om (#424/#434 optimizer stack), Track 3
 # sym_teleport.om/eigen_swa.om interop, all 5/5 PyTorch H200 golden optimizer

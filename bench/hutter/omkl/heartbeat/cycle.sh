@@ -1,5 +1,6 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Run one phase at a time. All learning, search, execution, receipt checks,
 # tokenization, pricing and accept/reject decisions run in seeded Omega.
 set -euo pipefail

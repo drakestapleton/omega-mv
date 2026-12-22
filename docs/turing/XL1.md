@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # XL1 | Reuse learned binary operations across tasks
 
 For larger libraries see [KL1](KL1.md). The XL1 format and its four-slot replay remain available for earlier lessons and paired comparisons.

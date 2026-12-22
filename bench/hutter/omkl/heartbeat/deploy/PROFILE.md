@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Can a frozen system repay discovery?
 
 This is a new test, planned **after** seeing the six-batch comparison. M1 used 41,683,710 more work units and 167 more bytes than the fixed vocabulary over those six batches. That result stands. No additional batch may influence a rule, weight, policy, price or stopping decision in this test. At registration the new draws are NOT_RUN.
