@@ -10,22 +10,26 @@ DGX Spark now continuously evolves and verifies genuine 128-bit Blackwell SM121 
 
 ## Verification Receipts
 
-- **Static inspection (`omega-inspector scan --strict tile_rsi_search.om`):** `rc=0`, `CLEAN` (`functions=20`, `edges=25`, `max_regs=10`, `reg_warn=0`, `reg_over=0`, `spill_regs=0`, `param_over6=0`, `witt_xor_guard=0`).
-- **Built-in self-test:** `TILE_RSI_SELFTEST PASS specs=3/3 neg=3/3`.
-- **Rule 24 Mutation Self-Check (`3/3` killed, cleanly restored):**
+- **Static inspection (`omega-inspector scan --strict tile_rsi_search.om`):** `rc=0`, `CLEAN` (`functions=25`, `edges=34`, `max_regs=10`, `reg_warn=0`, `reg_over=0`, `spill_regs=0`, `param_over6=0`, `witt_xor_guard=0`).
+- **Built-in self-test:** `TILE_RSI_SELFTEST PASS specs=3/3 neg=4/4` (includes `tr_neg_uninit_reg` reproducing the exact GB10-caught `R22` genome `18073, 5123, 4610, 33372, 32910`).
+- **Rule 24 Mutation Self-Check (`5/5` killed, cleanly restored):**
 
 | Mutant | Injected Defect | Observed Result |
 |---|---|---|
 | `MUT1 disable_stall_floor` | Changed `if lt stall 4` to `if lt stall 0` | Caught by `selftest` (`rc=21`) |
 | `MUT2 break_fp8_oracle` | Changed `if eq got want` to `if ne got 999999999` | Caught by `selftest` (`rc=12`) |
 | `MUT3 disable_shfl_wb_barrier` | Bypassed `ge wb 6` and `shflPend` guards in `wrDecodeSm121` | Caught by `selftest` (`rc=27`) |
+| `MUT4a bypass_token_defuse` | Changed `tr_check_def_use` entry `mask = ulong 1` to `ulong 255` | Caught by `selftest` (`rc=28`) |
+| `MUT4b bypass_sm121_defuse` | Short-circuited `tr_check_sm121_defuse` to `ret true` | Caught by `selftest` (`rc=31`) |
 
-- **Live Spark Silicon (`tmux omega-tile-rsi`, cores `12-13`, `XID_DELTA=0`):**
-  - `spec=1 E2M1_NORM` (`iters=400`, `14:08:58Z -> 14:09:00Z`): `valid_hits=56`, `score=517`, `insts=32`, `bytes=512`, `word_replay=PASS`, **`MICROKERNEL_SASS_PASS median_64_grids_ns=308417 tps=849966117 xid_delta=0`**.
-  - `spec=2 FP8_E4M3_NORM` baseline (`iters=0`): `insts=32`, `bytes=512`, `sass_sha256=97989d38d3d0aae1e065e2fb73035c54ed841b8ba8053e2467945a3c2ad9d803`, **`MICROKERNEL_SASS_PASS median_64_grids_ns=307618 tps=852173799 output_sha256=0ca8b7cc70c83dd30a1e9de96d293954e425d61e07f4f597dfd23cacf0bb051a`**.
-  - `spec=3 WARP_REDUCE_XOR` (`iters=400`): `valid_hits=64`, `insts=40`, `bytes=640`, `sass_sha256=b83da39ef3aa856a065fffc1b10826099e4759e9e74c33db28a33e27b0ddd769`, **`MICROKERNEL_SASS_PASS median_64_grids_ns=307121 tps=853552834 output_sha256=997db5bc21ebe00f4fd579a80701ebf164e944200cc42ffda981cf5ab7dd6043`**.
-  - **Real-silicon differential catch (`spec=2`, seed `2026122494`, `iters=400`):** Evolved variant `sass_sha256=75ee7a3631788d8560c587866966d910736c9468810a9d7ead37aaee3125c258` passed `238/238` host oracle + `wrReplaySm121` + 1-grid warmup, then was **caught and rejected by live GB10 64-grid execution** (`S2_EVOLVED_RC=49`, `MISMATCH idx=0 got=1015021696 want=1015021568`, delta `+128` = `0x80`), proving the live silicon gate is strictly stronger than static replay alone. Preserved as an open follow-up discrepancy (`word_replay` vs physical SM121 `64`-grid state).
-  - Rounds 1-14 ran cleanly (`50-75` valid variants per round, `xid_delta=0`).
+- **Root Cause & Fix for `spec=2` SM121 Mismatch (`0x80`):**
+  - **Cause (`nvdisasm -b SM121`):** Evolved genome `TOKS=18073 5123 4610 33372 32910` (`sass_sha256=75ee7a36...`) emitted `MOV R28, 0x3c000000; IMAD.IADD R23, R22, 0x1, R28` before `R22` was written by `LOP3.LUT R22, R20, 0x80, RZ, 0xc0, !PT`. Host simulators (`hole_synth.om`, `word_replay.om`) zero-initialize registers so they missed the read; on physical GB10 hardware, negative FP8 threads left `R22 = 0x80`, producing `0x3c800080` (`1015021696`) instead of `0x3c800000` (`1015021568`).
+  - **Fix (zero edits to evidence-pinned `gpu/tile/{hole_synth,word_replay}.om`):** Added two-layer definite-assignment enforcement in `tile_rsi_search.om`: `tr_check_def_use` on the 16-bit token genome (only `r0` defined at entry) and `tr_check_sm121_defuse` independently on decoded raw SM121 SASS (`wr_s_*`).
+  - **Post-fix Live GB10 Verification (`XID_DELTA=0`, `ROUTER_HTTP=200`):**
+    - `spec=2 seed=2026122494 iters=400` (previously failing case): `valid_hits=53`, `sass_sha256=18c4d580aabea757613afa3b728a2725ff5e2c06c39c9470611e90239013ea52`, **`MICROKERNEL_SASS_PASS median_64_grids_ns=1066934 tps=245698421 output_sha256=0ca8b7cc70c83dd30a1e9de96d293954e425d61e07f4f597dfd23cacf0bb051a`** (bit-exact match with Milestone 3).
+    - `spec=1 seed=2026122297 iters=400`: `valid_hits=56`, `sass_sha256=9331652c278720f16272e153f2bff3c698cd575f034d461c246451e257b6e32e`, **`MICROKERNEL_SASS_PASS median_64_grids_ns=913141 tps=287079432 output_sha256=26fba5d4a233f06bd63202b1c2e350437dc9ebcd1bfbb9aee27ff445fd4025a5`**.
+    - `spec=3 seed=2026122691 iters=400`: `valid_hits=64`, `sass_sha256=b83da39ef3aa856a065fffc1b10826099e4759e9e74c33db28a33e27b0ddd769`, **`MICROKERNEL_SASS_PASS median_64_grids_ns=1079174 tps=242911708 output_sha256=997db5bc21ebe00f4fd579a80701ebf164e944200cc42ffda981cf5ab7dd6043`**.
+    - Live `tmux omega-tile-rsi` atomically upgraded (`r=40 MICROKERNEL_SASS_PASS`, cruising at `r=54`, `0` `LIVE_WARN`, `xid_delta=0`).
 - **Honest Scope:** `physical_gb10_gpu=MICROKERNEL_SASS_PASS` (bounded 512B/640B micro-kernels, `XID_DELTA=0`), `host_cpu_spark_a64=HOST_VERIFIED`, `host_cpu_macos_a64=NOT_RUN`, `physical_amd_gpu=NOT_RUN`, `physical_intel_gpu=NOT_RUN`.
 
 ## Live Operations (Spark)
