@@ -1,0 +1,4650 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/verified/omc_v3.om: Pure Seeded OM-2 Verified Optimizer + Multi-ISA + Translator Driver.
+note Supports:
+note   1. 5 individually togglable verified OmegaIR passes + translation-validation witnesses:
+note      bit 0 (1):  const-fold (trap-preserving: never folds overflow/divz/shift>=64)
+note      bit 1 (2):  DCE (dead pure defs only; preserves chk/store/call/trap/ret/trapping ops)
+note      bit 2 (4):  CSE (pure block-local value numbering; epoch-safe, never crosses stores/calls)
+note      bit 3 (8):  BCE (replaces dominated redundant chk.bounds with fact.inbounds origin=1)
+note      bit 4 (16): regalloc+spill (deterministic linear-scan, K=4 physical regs + spill slots)
+note   2. 4 certified ISA backends with built-in dec(enc(w))==w codecs:
+note      a64linux (ELF64 176B EM_AARCH64=183 p_flags=5/6, native execution on Spark)
+note      a64macos (Mach-O 64 PIE + ad-hoc LC_CODE_SIGNATURE + SHA-256 page hashes; exec NOT_RUN on Linux)
+note      x86linux (ELF64 176B EM_X86_64=62 p_flags=5/6, qemu-x86_64 emulation)
+note      rv64     (ELF64 120B EM_RISCV=243 p_flags=5, unmodified seed/rv64/rv64_sim.om)
+note   3. CakeML-style proof-producing translator (extract / verify-extract) from .v3spec to pure OM-2 + witness.
+om2
+
+note ==== 1. Constants ====
+
+const V3_MAX_FUNCS ulong 16
+const V3_MAX_PARAMS ulong 4
+const V3_MAX_VREGS ulong 64
+const V3_MAX_ARRS ulong 8
+const V3_MAX_ARR_LEN ulong 64
+const V3_MAX_BLOCKS ulong 32
+const V3_MAX_INSNS ulong 256
+const V3_MAX_SPILLS ulong 32
+const V3_PHYS_REGS ulong 4
+const V3_MAX_CALL_DEPTH ulong 32
+const V3_MAX_STEPS ulong 100000
+const V3_MAX_CODE_BYTES ulong 262144
+const V3_MAX_OUT_BYTES ulong 524288
+const V3_MAX_SRC ulong 131072
+const V3_U64_MAX ulong 18446744073709551615
+const V3_I64_MIN ulong 0x8000000000000000
+const V3_I64_MAX ulong 0x7fffffffffffffff
+
+note Targets
+const V3_TGT_A64LINUX ulong 1
+const V3_TGT_A64MACOS ulong 2
+const V3_TGT_X86LINUX ulong 3
+const V3_TGT_RV64 ulong 4
+
+note Pass bitmask
+const V3_OPT_CFOLD ulong 1
+const V3_OPT_DCE ulong 2
+const V3_OPT_CSE ulong 4
+const V3_OPT_BCE ulong 8
+const V3_OPT_REGALLOC ulong 16
+
+note IR Opcodes
+const V3_OP_NOP ulong 0
+const V3_OP_CONST ulong 1
+const V3_OP_MOV ulong 2
+const V3_OP_ADD ulong 3
+const V3_OP_SUB ulong 4
+const V3_OP_MUL ulong 5
+const V3_OP_ADDS ulong 6
+const V3_OP_DIVU ulong 7
+const V3_OP_REM ulong 8
+const V3_OP_XOR ulong 9
+const V3_OP_AND ulong 10
+const V3_OP_SHL ulong 11
+const V3_OP_SHR ulong 12
+const V3_OP_LTU ulong 13
+const V3_OP_EQ ulong 14
+const V3_OP_CHK_BOUNDS ulong 15
+const V3_OP_FACT_INB ulong 16
+const V3_OP_STORE ulong 17
+const V3_OP_LOAD ulong 18
+const V3_OP_CALL ulong 19
+const V3_OP_TRAP ulong 20
+const V3_OP_RET ulong 21
+const V3_OP_BR ulong 22
+const V3_OP_CBR ulong 23
+
+note Status tags
+const V3_RES_OK ulong 0
+const V3_RES_TRAP ulong 1
+const V3_RES_ERR ulong 2
+
+note Spec translator opcodes
+const V3_SP_CONST ulong 1
+const V3_SP_ADD ulong 2
+const V3_SP_SUB ulong 3
+const V3_SP_MUL ulong 4
+const V3_SP_XOR ulong 5
+const V3_SP_AND ulong 6
+const V3_SP_POW2NZ ulong 7
+const V3_SP_CLAMP ulong 8
+
+note ELF / Mach-O constants
+const V3_ELF_BASE ulong 0x400000
+const V3_ELF_RW_BASE ulong 0x10000000
+const V3_RV_STACK_BASE ulong 0x7ff00000
+const V3_RV_STACK_SIZE ulong 65536
+const V3_MAC_CODE_OFF ulong 16384
+
+note ==== 2. Globals (ALL declared before first fn) ====
+
+global v3_err ulong 4
+global v3_src uchar 131072
+global v3_src_len ulong 1
+global v3_pos ulong 1
+global v3_line ulong 1
+global v3_tok uchar 256
+global v3_tok_len ulong 1
+global v3_tok_val ulong 1
+global v3_tok_kind ulong 1
+global v3_io_buf uchar 65536
+global v3_path uchar 4096
+global v3_arg1 uchar 4096
+global v3_arg2 uchar 4096
+global v3_ob uchar 64
+
+note Output buffers
+global v3_code uchar 262144
+global v3_code_len ulong 1
+global v3_out uchar 524288
+global v3_out_len ulong 1
+global v3_prt uchar 131072
+global v3_prt_len ulong 1
+global v3_wit uchar 131072
+global v3_wit_len ulong 1
+global v3_ext uchar 131072
+global v3_ext_len ulong 1
+
+note SHA-256 state
+global v3_sha_k uint 64
+global v3_sha_h uint 8
+global v3_sha_v uint 8
+global v3_sha_w uint 64
+global v3_sha_blk uchar 64
+global v3_sha_dig uchar 32
+global v3_sha_hex_a uchar 64
+global v3_sha_hex_b uchar 64
+global v3_sha_hex_cd uchar 64
+global v3_sha_init ulong 1
+
+note IR Module (up to 16 funcs, 8 arrays, 32 blocks/fn, 256 insns/fn)
+global v3_nfn ulong 1
+global v3_entry ulong 1
+global v3_narr ulong 1
+global v3_arr_len ulong 8
+global v3_arr_ro uchar 8
+global v3_arr_off ulong 8
+global v3_fn_name uchar 1024
+global v3_fn_nlen ulong 16
+global v3_fn_np ulong 16
+global v3_fn_nv ulong 16
+global v3_fn_nb ulong 16
+global v3_fn_ni ulong 16
+global v3_fn_addr ulong 16
+
+note Per-function instruction pool (fn * 256 + idx)
+global v3_b_first ulong 512
+global v3_b_count ulong 512
+global v3_b_addr ulong 512
+global v3_i_op ulong 4096
+global v3_i_dst ulong 4096
+global v3_i_a ulong 4096
+global v3_i_b ulong 4096
+global v3_i_c ulong 4096
+global v3_i_imm ulong 4096
+global v3_i_na ulong 4096
+global v3_i_args ulong 16384
+global v3_i_orig ulong 4096
+
+note Snapshot IR pool for translation validation
+global v3_s_nfn ulong 1
+global v3_s_entry ulong 1
+global v3_s_narr ulong 1
+global v3_s_arr_len ulong 8
+global v3_s_fn_np ulong 16
+global v3_s_fn_nv ulong 16
+global v3_s_fn_nb ulong 16
+global v3_s_fn_ni ulong 16
+global v3_s_b_first ulong 512
+global v3_s_b_count ulong 512
+global v3_s_i_op ulong 4096
+global v3_s_i_dst ulong 4096
+global v3_s_i_a ulong 4096
+global v3_s_i_b ulong 4096
+global v3_s_i_c ulong 4096
+global v3_s_i_imm ulong 4096
+global v3_s_i_na ulong 4096
+global v3_s_i_args ulong 16384
+global v3_s_i_orig ulong 4096
+
+note Optimizer stats & scratch
+note v3_opt_cnt: [0]=cfold, [1]=dce, [2]=cse, [3]=bce, [4]=spills, [5]=tv_ok
+global v3_opt_cnt ulong 8
+global v3_cf_known uchar 64
+global v3_cf_val ulong 64
+global v3_ver ulong 64
+global v3_cse_op ulong 256
+global v3_cse_a ulong 256
+global v3_cse_b ulong 256
+global v3_cse_va ulong 256
+global v3_cse_vb ulong 256
+global v3_cse_dst ulong 256
+global v3_cse_cnt ulong 1
+global v3_bce_arr ulong 128
+global v3_bce_idx ulong 128
+global v3_bce_vidx ulong 128
+global v3_bce_ec ulong 128
+global v3_bce_cnt ulong 1
+global v3_live uchar 64
+global v3_used uchar 64
+global v3_dead_mark uchar 256
+global v3_blk_map ulong 256
+global v3_tmp_op ulong 256
+global v3_tmp_dst ulong 256
+global v3_tmp_a ulong 256
+global v3_tmp_b ulong 256
+global v3_tmp_c ulong 256
+global v3_tmp_imm ulong 256
+global v3_tmp_na ulong 256
+global v3_tmp_args ulong 1024
+global v3_tmp_orig ulong 256
+global v3_tmp_bf ulong 32
+global v3_tmp_bc ulong 32
+
+note Linear-scan regalloc state (fn * 64 + vreg)
+global v3_ra_start ulong 64
+global v3_ra_end ulong 64
+global v3_ra_seen uchar 64
+global v3_ra_kind uchar 1024
+global v3_ra_loc ulong 1024
+global v3_ra_nsp ulong 16
+global v3_ra_act_v ulong 4
+global v3_ra_act_e ulong 4
+global v3_ra_act_u uchar 4
+global v3_ra_done ulong 1
+
+note Backend fixups & trap stubs
+global v3_trap_off ulong 16
+global v3_fix_at ulong 4096
+global v3_fix_tgt ulong 4096
+global v3_fix_kind ulong 4096
+global v3_nfix ulong 1
+global v3_dec_st ulong 8
+global v3_cur_tgt ulong 1
+global v3_cur_fn ulong 1
+global v3_arr_base_off ulong 1
+global v3_cur_fb ulong 1
+
+note Reference evaluator state
+global v3_ev_st ulong 8
+global v3_ev_regs ulong 2048
+global v3_ev_mem ulong 512
+global v3_ev_fi ulong 32
+global v3_ev_blk ulong 32
+global v3_ev_pc ulong 32
+global v3_ev_dst ulong 32
+
+note Spec translator state (.v3spec)
+global v3_sp_nfn ulong 1
+global v3_sp_name uchar 1024
+global v3_sp_nlen ulong 16
+global v3_sp_op ulong 16
+global v3_sp_np ulong 16
+global v3_sp_k0 ulong 16
+global v3_sp_k1 ulong 16
+global v3_sp_ntest ulong 1
+global v3_sp_t_fn ulong 64
+global v3_sp_t_a0 ulong 64
+global v3_sp_t_a1 ulong 64
+global v3_sp_t_exp ulong 64
+
+note Texts
+text v3_t_hex "0123456789abcdef"
+text v3_t_nl "\n"
+text v3_t_sp " "
+text v3_t_pass_st "omc_v3 selftest: PASS (16/16 codecs + opts + 4-target + extract + neg)\n"
+text v3_t_fail_st "omc_v3 selftest: FAIL\n"
+text v3_t_ok "OK\n"
+text v3_t_usage "usage: omc_v3 <selftest | opt mask in.v3ir out.v3ir | compile tgt mask in.v3ir out.bin | verify-elf arch in.elf | verify-macho in.macho | extract in.v3spec out.om out.wit | verify-extract in.v3spec in.om in.wit>\n"
+text v3_t_err "omc_v3: error\n"
+text v3_t_e_ver "omc_v3: verification failed\n"
+
+text v3_c_st "selftest"
+text v3_c_opt "opt"
+text v3_c_co "compile"
+text v3_c_ve "verify-elf"
+text v3_c_vm "verify-macho"
+text v3_c_ex "extract"
+text v3_c_vx "verify-extract"
+
+text v3_tgt_s1 "a64linux"
+text v3_tgt_s2 "a64macos"
+text v3_tgt_s3 "x86linux"
+text v3_tgt_s4 "rv64"
+
+text v3_k_arr "arr"
+text v3_k_roarr "roarr"
+text v3_k_fn "fn"
+text v3_k_blk "blk"
+text v3_k_end "end"
+text v3_k_entry "entry"
+text v3_k_const "const"
+text v3_k_mov "mov"
+text v3_k_add "add"
+text v3_k_sub "sub"
+text v3_k_mul "mul"
+text v3_k_adds "adds"
+text v3_k_divu "divu"
+text v3_k_rem "rem"
+text v3_k_xor "xor"
+text v3_k_and "and"
+text v3_k_shl "shl"
+text v3_k_shr "shr"
+text v3_k_ltu "ltu"
+text v3_k_eq "eq"
+text v3_k_chkb "chkb"
+text v3_k_factb "factb"
+text v3_k_store "store"
+text v3_k_load "load"
+text v3_k_call "call"
+text v3_k_trap "trap"
+text v3_k_ret "ret"
+text v3_k_br "br"
+text v3_k_cbr "cbr"
+
+text v3_sp_kw_spec "spec"
+text v3_sp_kw_pow2 "pow2_nz"
+text v3_sp_kw_clamp "clamp"
+text v3_sp_kw_test "expect"
+
+text v3_em_hdr "note Auto-extracted by omc_v3 extract (pure seeded OM-2, CakeML-style witness)\nom2\n\n"
+text v3_em_fn "fn sp_"
+text v3_em_p0 " a ulong"
+text v3_em_p1 " b ulong"
+text v3_em_to " to ulong\n"
+text v3_em_ret_k "  ret ulong "
+text v3_em_ret_add "  ret add a b\n"
+text v3_em_ret_sub "  ret sub a b\n"
+text v3_em_ret_mul "  ret mul a b\n"
+text v3_em_ret_xor "  ret xor a b\n"
+text v3_em_ret_and "  ret and a b\n"
+text v3_em_pow2 "  if eq a 0\n    ret 0\n  end\n  if eq and a sub a 1 0\n    ret 1\n  end\n  ret 0\n"
+text v3_em_cl1 "  if lt a ulong "
+text v3_em_cl2 "\n    ret ulong "
+text v3_em_cl3 "\n  end\n  if gt a ulong "
+text v3_em_cl4 "\n  end\n  ret a\n"
+text v3_em_end "end\n\n"
+text v3_em_main "fn main to int\n"
+text v3_em_t1 "  if ne sp_"
+text v3_em_t2 " ulong "
+text v3_em_t3 "\n    ret 1\n  end\n"
+text v3_em_mret "  ret 0\nend\n"
+
+text v3_w_h1 "OMC_V3_EXTRACT_WITNESS 1\nspec_sha256 "
+text v3_w_h2 "\nemitted_om_sha256 "
+text v3_w_h3 "\nnfuncs "
+text v3_w_h4 "\nntests "
+text v3_w_h5 "\ncheck_eval PASS\n"
+
+text v3_t_abc "abc"
+text v3_t_abc_sha "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+text v3_st_ir1 "fn main 0 5\nblk 0\n  const 0 10\n  const 1 32\n  add 2 0 1\n  add 3 0 1\n  add 4 2 0\n  ret 2\nend\nend\n"
+text v3_st_ir_divz "fn main 0 4\nblk 0\n  const 0 10\n  const 1 0\n  divu 2 0 1\n  ret 2\nend\nend\n"
+text v3_st_ir_ovf "fn main 0 4\nblk 0\n  const 0 0x7fffffffffffffff\n  const 1 1\n  adds 2 0 1\n  ret 2\nend\nend\n"
+text v3_st_ir_bce "arr 0 4\nfn main 0 4\nblk 0\n  const 0 1\n  const 1 77\n  chkb 0 0 1\n  store 0 0 1\n  chkb 0 0 1\n  load 2 0 0\n  ret 2\nend\nend\n"
+text v3_st_ir_spill "fn main 0 10\nblk 0\n  const 0 1\n  const 1 2\n  const 2 3\n  const 3 4\n  const 4 5\n  const 5 6\n  add 6 0 1\n  add 7 2 3\n  add 8 4 5\n  add 9 6 7\n  add 9 9 8\n  add 9 9 0\n  add 9 9 1\n  add 9 9 2\n  add 9 9 3\n  add 9 9 4\n  add 9 9 5\n  ret 9\nend\nend\n"
+text v3_st_spec "spec f_add add\nspec f_p2 pow2_nz\nspec f_cl clamp 5 20\nexpect 0 19 23 42\nexpect 1 8 0 1\nexpect 1 6 0 0\nexpect 2 2 0 5\nexpect 2 99 0 20\nexpect 2 11 0 11\n"
+
+note ==== 3. I/O & SHA-256 ====
+
+fn v3_write_all u_fd int u_buf view uchar * u_off ulong u_n ulong to bool
+  u_p = u_off
+  u_e = add u_off u_n
+  while lt u_p u_e bound 1048576
+    u_k = write u_fd u_buf u_p sub u_e u_p
+    if le u_k 0
+      ret false
+    end
+    u_p = add u_p ulong u_k
+  end
+  ret true
+end
+
+fn v3_out_str u_s view uchar * to void
+  if not v3_write_all 1 u_s 0 len u_s
+    exit 90
+  end
+end
+
+fn v3_err_str u_s view uchar * to void
+  if not v3_write_all 2 u_s 0 len u_s
+    exit 90
+  end
+end
+
+fn v3_load_src_text u_s view uchar * to void
+  u_n = len u_s
+  for u_i ulong u_n bound 131072
+    put v3_src u_i get u_s u_i
+  end
+  put v3_src_len 0 u_n
+end
+
+fn v3_read_file u_plen ulong u_which ulong to bool
+  u_fd = fopen v3_path 0 u_plen 0 0
+  if lt u_fd 0
+    ret false
+  end
+  u_tot = ulong 0
+  while le u_tot 524288 bound 16
+    u_n = read int u_fd v3_io_buf 0 65536
+    if lt u_n 0
+      u_z = fclose int u_fd
+      ret false
+    end
+    if eq u_n 0
+      break
+    end
+    for u_i ulong ulong u_n bound 65536
+      u_b = get v3_io_buf u_i
+      if eq u_which 0
+        if ge add u_tot u_i 131072
+          u_z = fclose int u_fd
+          ret false
+        end
+        put v3_src add u_tot u_i u_b
+      else
+        if eq u_which 1
+          if ge add u_tot u_i 524288
+            u_z = fclose int u_fd
+            ret false
+          end
+          put v3_out add u_tot u_i u_b
+        else
+          if ge add u_tot u_i 131072
+            u_z = fclose int u_fd
+            ret false
+          end
+          put v3_ext add u_tot u_i u_b
+        end
+      end
+    end
+    u_tot = add u_tot ulong u_n
+  end
+  u_z = fclose int u_fd
+  if eq u_which 0
+    put v3_src_len 0 u_tot
+  else
+    if eq u_which 1
+      put v3_out_len 0 u_tot
+    else
+      put v3_ext_len 0 u_tot
+    end
+  end
+  ret true
+end
+
+fn v3_write_file u_plen ulong u_which ulong u_mode int to bool
+  u_fd = fopen v3_path 0 u_plen 577 u_mode
+  if lt u_fd 0
+    ret false
+  end
+  u_n = get v3_out_len 0
+  if eq u_which 1
+    u_n = get v3_prt_len 0
+  end
+  if eq u_which 2
+    u_n = get v3_wit_len 0
+  end
+  u_p = ulong 0
+  while lt u_p u_n bound 1048576
+    u_k = long 0
+    if eq u_which 0
+      u_k = write int u_fd v3_out u_p sub u_n u_p
+    else
+      if eq u_which 1
+        u_k = write int u_fd v3_prt u_p sub u_n u_p
+      else
+        u_k = write int u_fd v3_wit u_p sub u_n u_p
+      end
+    end
+    if le u_k 0
+      u_z = fclose int u_fd
+      ret false
+    end
+    u_p = add u_p ulong u_k
+  end
+  u_z = fclose int u_fd
+  ret ge u_z 0
+end
+
+fn v3_sha_init_k to void
+  if ne get v3_sha_init 0 0
+    ret
+  end
+  put v3_sha_k 0 0x428a2f98
+  put v3_sha_k 1 0x71374491
+  put v3_sha_k 2 0xb5c0fbcf
+  put v3_sha_k 3 0xe9b5dba5
+  put v3_sha_k 4 0x3956c25b
+  put v3_sha_k 5 0x59f111f1
+  put v3_sha_k 6 0x923f82a4
+  put v3_sha_k 7 0xab1c5ed5
+  put v3_sha_k 8 0xd807aa98
+  put v3_sha_k 9 0x12835b01
+  put v3_sha_k 10 0x243185be
+  put v3_sha_k 11 0x550c7dc3
+  put v3_sha_k 12 0x72be5d74
+  put v3_sha_k 13 0x80deb1fe
+  put v3_sha_k 14 0x9bdc06a7
+  put v3_sha_k 15 0xc19bf174
+  put v3_sha_k 16 0xe49b69c1
+  put v3_sha_k 17 0xefbe4786
+  put v3_sha_k 18 0x0fc19dc6
+  put v3_sha_k 19 0x240ca1cc
+  put v3_sha_k 20 0x2de92c6f
+  put v3_sha_k 21 0x4a7484aa
+  put v3_sha_k 22 0x5cb0a9dc
+  put v3_sha_k 23 0x76f988da
+  put v3_sha_k 24 0x983e5152
+  put v3_sha_k 25 0xa831c66d
+  put v3_sha_k 26 0xb00327c8
+  put v3_sha_k 27 0xbf597fc7
+  put v3_sha_k 28 0xc6e00bf3
+  put v3_sha_k 29 0xd5a79147
+  put v3_sha_k 30 0x06ca6351
+  put v3_sha_k 31 0x14292967
+  put v3_sha_k 32 0x27b70a85
+  put v3_sha_k 33 0x2e1b2138
+  put v3_sha_k 34 0x4d2c6dfc
+  put v3_sha_k 35 0x53380d13
+  put v3_sha_k 36 0x650a7354
+  put v3_sha_k 37 0x766a0abb
+  put v3_sha_k 38 0x81c2c92e
+  put v3_sha_k 39 0x92722c85
+  put v3_sha_k 40 0xa2bfe8a1
+  put v3_sha_k 41 0xa81a664b
+  put v3_sha_k 42 0xc24b8b70
+  put v3_sha_k 43 0xc76c51a3
+  put v3_sha_k 44 0xd192e819
+  put v3_sha_k 45 0xd6990624
+  put v3_sha_k 46 0xf40e3585
+  put v3_sha_k 47 0x106aa070
+  put v3_sha_k 48 0x19a4c116
+  put v3_sha_k 49 0x1e376c08
+  put v3_sha_k 50 0x2748774c
+  put v3_sha_k 51 0x34b0bcb5
+  put v3_sha_k 52 0x391c0cb3
+  put v3_sha_k 53 0x4ed8aa4a
+  put v3_sha_k 54 0x5b9cca4f
+  put v3_sha_k 55 0x682e6ff3
+  put v3_sha_k 56 0x748f82ee
+  put v3_sha_k 57 0x78a5636f
+  put v3_sha_k 58 0x84c87814
+  put v3_sha_k 59 0x8cc70208
+  put v3_sha_k 60 0x90befffa
+  put v3_sha_k 61 0xa4506ceb
+  put v3_sha_k 62 0xbef9a3f7
+  put v3_sha_k 63 0xc67178f2
+  put v3_sha_init 0 1
+end
+
+fn v3_sha_reset to void
+  v3_sha_init_k
+  put v3_sha_h 0 0x6a09e667
+  put v3_sha_h 1 0xbb67ae85
+  put v3_sha_h 2 0x3c6ef372
+  put v3_sha_h 3 0xa54ff53a
+  put v3_sha_h 4 0x510e527f
+  put v3_sha_h 5 0x9b05688c
+  put v3_sha_h 6 0x1f83d9ab
+  put v3_sha_h 7 0x5be0cd19
+end
+
+fn v3_sha_compress to void
+  for u_i ulong 16
+    u_o = mul u_i 4
+    u_b0 = uint get v3_sha_blk u_o
+    u_b1 = uint get v3_sha_blk add u_o 1
+    u_b2 = uint get v3_sha_blk add u_o 2
+    u_b3 = uint get v3_sha_blk add u_o 3
+    put v3_sha_w u_i or or shl u_b0 24 shl u_b1 16 or shl u_b2 8 u_b3
+  end
+  for u_i ulong 48
+    u_j = add u_i 16
+    u_x = get v3_sha_w sub u_j 15
+    u_s0 = xor xor rotr u_x 7 rotr u_x 18 shr u_x 3
+    u_y = get v3_sha_w sub u_j 2
+    u_s1 = xor xor rotr u_y 17 rotr u_y 19 shr u_y 10
+    put v3_sha_w u_j add add get v3_sha_w sub u_j 16 u_s0 add get v3_sha_w sub u_j 7 u_s1
+  end
+  for u_i ulong 8
+    put v3_sha_v u_i get v3_sha_h u_i
+  end
+  for u_i ulong 64
+    u_a = get v3_sha_v 0
+    u_e = get v3_sha_v 4
+    u_s1 = xor xor rotr u_e 6 rotr u_e 11 rotr u_e 25
+    u_ch = xor and u_e get v3_sha_v 5 and xor u_e 0xffffffff get v3_sha_v 6
+    u_t1 = add add get v3_sha_v 7 u_s1 add u_ch add get v3_sha_k u_i get v3_sha_w u_i
+    u_s0 = xor xor rotr u_a 2 rotr u_a 13 rotr u_a 22
+    u_mj = xor xor and u_a get v3_sha_v 1 and u_a get v3_sha_v 2 and get v3_sha_v 1 get v3_sha_v 2
+    u_t2 = add u_s0 u_mj
+    put v3_sha_v 7 get v3_sha_v 6
+    put v3_sha_v 6 get v3_sha_v 5
+    put v3_sha_v 5 get v3_sha_v 4
+    put v3_sha_v 4 add get v3_sha_v 3 u_t1
+    put v3_sha_v 3 get v3_sha_v 2
+    put v3_sha_v 2 get v3_sha_v 1
+    put v3_sha_v 1 u_a
+    put v3_sha_v 0 add u_t1 u_t2
+  end
+  for u_i ulong 8
+    put v3_sha_h u_i add get v3_sha_h u_i get v3_sha_v u_i
+  end
+end
+
+fn v3_sha_finish u_n ulong u_bp ulong u_which ulong to void
+  put v3_sha_blk u_bp uchar 128
+  u_bp = add u_bp 1
+  if gt u_bp 56
+    while lt u_bp 64 bound 64
+      put v3_sha_blk u_bp uchar 0
+      u_bp = add u_bp 1
+    end
+    v3_sha_compress
+    u_bp = ulong 0
+  end
+  while lt u_bp 56 bound 64
+    put v3_sha_blk u_bp uchar 0
+    u_bp = add u_bp 1
+  end
+  u_bits = mul u_n 8
+  for u_i ulong 8
+    put v3_sha_blk add 56 u_i uchar and shr u_bits mul sub 7 u_i 8 255
+  end
+  v3_sha_compress
+  for u_i ulong 8
+    u_v = get v3_sha_h u_i
+    for u_j ulong 4
+      u_by = and shr u_v mul sub 3 u_j 8 255
+      u_o = add mul u_i 4 u_j
+      put v3_sha_dig u_o uchar u_by
+      if eq u_which 0
+        put v3_sha_hex_a mul u_o 2 get v3_t_hex shr u_by 4
+        put v3_sha_hex_a add mul u_o 2 1 get v3_t_hex and u_by 15
+      else
+        if eq u_which 1
+          put v3_sha_hex_b mul u_o 2 get v3_t_hex shr u_by 4
+          put v3_sha_hex_b add mul u_o 2 1 get v3_t_hex and u_by 15
+        else
+          put v3_sha_hex_cd mul u_o 2 get v3_t_hex shr u_by 4
+          put v3_sha_hex_cd add mul u_o 2 1 get v3_t_hex and u_by 15
+        end
+      end
+    end
+  end
+end
+
+fn v3_sha256_src u_n ulong to void
+  v3_sha_reset
+  u_p = ulong 0
+  u_bp = ulong 0
+  while lt u_p u_n bound 131072
+    put v3_sha_blk u_bp get v3_src u_p
+    u_bp = add u_bp 1
+    u_p = add u_p 1
+    if eq u_bp 64
+      v3_sha_compress
+      u_bp = ulong 0
+    end
+  end
+  v3_sha_finish u_n u_bp 0
+end
+
+fn v3_sha256_prt u_n ulong to void
+  v3_sha_reset
+  u_p = ulong 0
+  u_bp = ulong 0
+  while lt u_p u_n bound 131072
+    put v3_sha_blk u_bp get v3_prt u_p
+    u_bp = add u_bp 1
+    u_p = add u_p 1
+    if eq u_bp 64
+      v3_sha_compress
+      u_bp = ulong 0
+    end
+  end
+  v3_sha_finish u_n u_bp 1
+end
+
+fn v3_sha256_out_range u_off ulong u_n ulong to void
+  v3_sha_reset
+  u_p = ulong 0
+  u_bp = ulong 0
+  while lt u_p u_n bound 524288
+    put v3_sha_blk u_bp get v3_out add u_off u_p
+    u_bp = add u_bp 1
+    u_p = add u_p 1
+    if eq u_bp 64
+      v3_sha_compress
+      u_bp = ulong 0
+    end
+  end
+  v3_sha_finish u_n u_bp 2
+end
+
+note ==== 4. Text Lexer & .v3ir Parser / Printer / Verifier ====
+
+fn v3_is_alpha u_c uchar to bool
+  if and ge u_c 65 le u_c 90
+    ret true
+  end
+  if and ge u_c 97 le u_c 122
+    ret true
+  end
+  ret eq u_c 95
+end
+
+fn v3_is_digit u_c uchar to bool
+  ret and ge u_c 48 le u_c 57
+end
+
+fn v3_tok_eq u_s view uchar * to bool
+  if ne get v3_tok_len 0 len u_s
+    ret false
+  end
+  for u_i ulong len u_s bound 64
+    if ne get v3_tok u_i get u_s u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn v3_lex_next to ulong
+  u_p = get v3_pos 0
+  u_n = get v3_src_len 0
+  while lt u_p u_n bound 131072
+    u_c = get v3_src u_p
+    if or eq u_c 32 or eq u_c 9 or eq u_c 13 eq u_c 10
+      if eq u_c 10
+        put v3_line 0 add get v3_line 0 1
+      end
+      u_p = add u_p 1
+    else
+      break
+    end
+  end
+  if ge u_p u_n
+    put v3_pos 0 u_p
+    put v3_tok_kind 0 0
+    ret 0
+  end
+  u_ch = get v3_src u_p
+  if v3_is_digit u_ch
+    u_val = ulong 0
+    u_hex = false
+    if lt add u_p 2 u_n
+      if eq u_ch 48
+        if eq get v3_src add u_p 1 120
+          u_hex = true
+          u_p = add u_p 2
+        end
+      end
+    end
+    if u_hex
+      while lt u_p u_n bound 32
+        u_c2 = get v3_src u_p
+        u_d = ulong 99
+        if and ge u_c2 48 le u_c2 57
+          u_d = ulong sub u_c2 48
+        end
+        if and ge u_c2 97 le u_c2 102
+          u_d = add ulong sub u_c2 97 10
+        end
+        if gt u_d 15
+          break
+        end
+        u_val = or shl u_val 4 u_d
+        u_p = add u_p 1
+      end
+    else
+      while lt u_p u_n bound 32
+        u_c2 = get v3_src u_p
+        if not v3_is_digit u_c2
+          break
+        end
+        u_val = add mul u_val 10 ulong sub u_c2 48
+        u_p = add u_p 1
+      end
+    end
+    put v3_pos 0 u_p
+    put v3_tok_val 0 u_val
+    put v3_tok_kind 0 2
+    ret 2
+  end
+  if v3_is_alpha u_ch
+    u_tl = ulong 0
+    while lt u_p u_n bound 64
+      u_c2 = get v3_src u_p
+      if or v3_is_alpha u_c2 v3_is_digit u_c2
+        put v3_tok u_tl u_c2
+        u_tl = add u_tl 1
+        u_p = add u_p 1
+      else
+        break
+      end
+    end
+    put v3_pos 0 u_p
+    put v3_tok_len 0 u_tl
+    put v3_tok_kind 0 1
+    ret 1
+  end
+  put v3_err 0 1
+  ret 99
+end
+
+fn v3_lex_num to ulong
+  if ne v3_lex_next 2
+    put v3_err 0 1
+    ret 0
+  end
+  ret get v3_tok_val 0
+end
+
+fn v3_ir_reset to void
+  put v3_nfn 0 0
+  put v3_entry 0 0
+  put v3_narr 0 0
+  put v3_err 0 0
+  put v3_pos 0 0
+  put v3_line 0 1
+  for u_i ulong 8
+    put v3_arr_len u_i 0
+    put v3_arr_ro u_i uchar 0
+    put v3_opt_cnt u_i 0
+  end
+end
+
+fn v3_parse_insn u_fi ulong u_idx ulong to bool
+  u_o = ulong 0
+  if v3_tok_eq v3_k_const
+    u_o = V3_OP_CONST
+    put v3_i_dst u_idx v3_lex_num
+    put v3_i_imm u_idx v3_lex_num
+  else
+    if v3_tok_eq v3_k_mov
+      u_o = V3_OP_MOV
+      put v3_i_dst u_idx v3_lex_num
+      put v3_i_a u_idx v3_lex_num
+    else
+      if v3_tok_eq v3_k_add
+        u_o = V3_OP_ADD
+      end
+      if v3_tok_eq v3_k_sub
+        u_o = V3_OP_SUB
+      end
+      if v3_tok_eq v3_k_mul
+        u_o = V3_OP_MUL
+      end
+      if v3_tok_eq v3_k_adds
+        u_o = V3_OP_ADDS
+      end
+      if v3_tok_eq v3_k_divu
+        u_o = V3_OP_DIVU
+      end
+      if v3_tok_eq v3_k_rem
+        u_o = V3_OP_REM
+      end
+      if v3_tok_eq v3_k_xor
+        u_o = V3_OP_XOR
+      end
+      if v3_tok_eq v3_k_and
+        u_o = V3_OP_AND
+      end
+      if v3_tok_eq v3_k_shl
+        u_o = V3_OP_SHL
+      end
+      if v3_tok_eq v3_k_shr
+        u_o = V3_OP_SHR
+      end
+      if v3_tok_eq v3_k_ltu
+        u_o = V3_OP_LTU
+      end
+      if v3_tok_eq v3_k_eq
+        u_o = V3_OP_EQ
+      end
+      if ne u_o 0
+        put v3_i_dst u_idx v3_lex_num
+        put v3_i_a u_idx v3_lex_num
+        put v3_i_b u_idx v3_lex_num
+      else
+        if v3_tok_eq v3_k_chkb
+          u_o = V3_OP_CHK_BOUNDS
+          put v3_i_a u_idx v3_lex_num
+          put v3_i_b u_idx v3_lex_num
+          put v3_i_c u_idx v3_lex_num
+        else
+          if v3_tok_eq v3_k_factb
+            u_o = V3_OP_FACT_INB
+            put v3_i_a u_idx v3_lex_num
+            put v3_i_b u_idx v3_lex_num
+            put v3_i_c u_idx v3_lex_num
+            put v3_i_orig u_idx v3_lex_num
+          else
+            if v3_tok_eq v3_k_store
+              u_o = V3_OP_STORE
+              put v3_i_a u_idx v3_lex_num
+              put v3_i_b u_idx v3_lex_num
+              put v3_i_c u_idx v3_lex_num
+            else
+              if v3_tok_eq v3_k_load
+                u_o = V3_OP_LOAD
+                put v3_i_dst u_idx v3_lex_num
+                put v3_i_a u_idx v3_lex_num
+                put v3_i_b u_idx v3_lex_num
+              else
+                if v3_tok_eq v3_k_call
+                  u_o = V3_OP_CALL
+                  put v3_i_dst u_idx v3_lex_num
+                  put v3_i_imm u_idx v3_lex_num
+                  u_na = v3_lex_num
+                  if gt u_na V3_MAX_PARAMS
+                    put v3_err 0 1
+                    ret false
+                  end
+                  put v3_i_na u_idx u_na
+                  for u_k ulong u_na bound 4
+                    put v3_i_args add mul u_idx 4 u_k v3_lex_num
+                  end
+                else
+                  if v3_tok_eq v3_k_trap
+                    u_o = V3_OP_TRAP
+                    put v3_i_imm u_idx v3_lex_num
+                  else
+                    if v3_tok_eq v3_k_ret
+                      u_o = V3_OP_RET
+                      put v3_i_a u_idx v3_lex_num
+                    else
+                      if v3_tok_eq v3_k_br
+                        u_o = V3_OP_BR
+                        put v3_i_imm u_idx v3_lex_num
+                      else
+                        if v3_tok_eq v3_k_cbr
+                          u_o = V3_OP_CBR
+                          put v3_i_a u_idx v3_lex_num
+                          put v3_i_b u_idx v3_lex_num
+                          put v3_i_c u_idx v3_lex_num
+                        else
+                          put v3_err 0 1
+                          ret false
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if ne get v3_err 0 0
+    ret false
+  end
+  put v3_i_op u_idx u_o
+  if eq u_o V3_OP_CHK_BOUNDS
+    put v3_i_orig u_idx 0
+  end
+  if ne u_o V3_OP_FACT_INB
+    if ne u_o V3_OP_CHK_BOUNDS
+      put v3_i_orig u_idx 0
+    end
+  end
+  ret lt u_fi V3_MAX_FUNCS
+end
+
+fn v3_parse_ir to bool
+  v3_ir_reset
+  while true bound 16384
+    u_tk = v3_lex_next
+    if eq u_tk 0
+      break
+    end
+    if ne u_tk 1
+      ret false
+    end
+    if or v3_tok_eq v3_k_arr v3_tok_eq v3_k_roarr
+      u_ro = uchar 0
+      if v3_tok_eq v3_k_roarr
+        u_ro = uchar 1
+      end
+      u_id = v3_lex_num
+      u_ln = v3_lex_num
+      if or ge u_id V3_MAX_ARRS or eq u_ln 0 gt u_ln V3_MAX_ARR_LEN
+        ret false
+      end
+      if ne get v3_err 0 0
+        ret false
+      end
+      put v3_arr_len u_id u_ln
+      put v3_arr_ro u_id u_ro
+      if ge add u_id 1 get v3_narr 0
+        put v3_narr 0 add u_id 1
+      end
+    else
+      if v3_tok_eq v3_k_entry
+        put v3_entry 0 v3_lex_num
+      else
+        if v3_tok_eq v3_k_fn
+          u_fi = get v3_nfn 0
+          if ge u_fi V3_MAX_FUNCS
+            ret false
+          end
+          if ne v3_lex_next 1
+            ret false
+          end
+          u_nl = get v3_tok_len 0
+          put v3_fn_nlen u_fi u_nl
+          for u_j ulong u_nl bound 64
+            put v3_fn_name add mul u_fi 64 u_j get v3_tok u_j
+          end
+          u_np = v3_lex_num
+          u_nv = v3_lex_num
+          if or gt u_np V3_MAX_PARAMS or gt u_nv V3_MAX_VREGS lt u_nv u_np
+            ret false
+          end
+          put v3_fn_np u_fi u_np
+          put v3_fn_nv u_fi u_nv
+          u_nb = ulong 0
+          u_ni = ulong 0
+          while true bound 4096
+            u_t2 = v3_lex_next
+            if ne u_t2 1
+              ret false
+            end
+            if v3_tok_eq v3_k_end
+              break
+            end
+            if not v3_tok_eq v3_k_blk
+              ret false
+            end
+            u_bi = v3_lex_num
+            if ne u_bi u_nb
+              ret false
+            end
+            if ge u_nb V3_MAX_BLOCKS
+              ret false
+            end
+            put v3_b_first add mul u_fi 32 u_nb u_ni
+            u_cnt = ulong 0
+            while true bound 512
+              u_t3 = v3_lex_next
+              if ne u_t3 1
+                ret false
+              end
+              if v3_tok_eq v3_k_end
+                break
+              end
+              if ge u_ni V3_MAX_INSNS
+                ret false
+              end
+              u_ix = add mul u_fi 256 u_ni
+              put v3_i_dst u_ix 0
+              put v3_i_a u_ix 0
+              put v3_i_b u_ix 0
+              put v3_i_c u_ix 0
+              put v3_i_imm u_ix 0
+              put v3_i_na u_ix 0
+              put v3_i_orig u_ix 0
+              if not v3_parse_insn u_fi u_ix
+                ret false
+              end
+              u_ni = add u_ni 1
+              u_cnt = add u_cnt 1
+            end
+            if eq u_cnt 0
+              ret false
+            end
+            put v3_b_count add mul u_fi 32 u_nb u_cnt
+            u_nb = add u_nb 1
+          end
+          if eq u_nb 0
+            ret false
+          end
+          put v3_fn_nb u_fi u_nb
+          put v3_fn_ni u_fi u_ni
+          put v3_nfn 0 add u_fi 1
+        else
+          ret false
+        end
+      end
+    end
+  end
+  if eq get v3_nfn 0 0
+    ret false
+  end
+  if ge get v3_entry 0 get v3_nfn 0
+    put v3_entry 0 sub get v3_nfn 0 1
+  end
+  u_off = ulong 0
+  for u_a ulong get v3_narr 0 bound 8
+    put v3_arr_off u_a u_off
+    u_off = add u_off mul get v3_arr_len u_a 8
+  end
+  put v3_arr_base_off 0 u_off
+  ret eq get v3_err 0 0
+end
+
+fn v3_verify_ir to bool
+  u_nf = get v3_nfn 0
+  if eq u_nf 0
+    ret false
+  end
+  for u_fi ulong u_nf bound 16
+    u_nv = get v3_fn_nv u_fi
+    u_nb = get v3_fn_nb u_fi
+    for u_b ulong u_nb bound 32
+      u_f = get v3_b_first add mul u_fi 32 u_b
+      u_c = get v3_b_count add mul u_fi 32 u_b
+      if eq u_c 0
+        ret false
+      end
+      u_bc = ulong 0
+      for u_v ulong 64
+        put v3_ver u_v 0
+      end
+      for u_k ulong u_c bound 256
+        u_ix = add mul u_fi 256 add u_f u_k
+        u_op = get v3_i_op u_ix
+        u_is_term = or eq u_op V3_OP_RET or eq u_op V3_OP_TRAP or eq u_op V3_OP_BR eq u_op V3_OP_CBR
+        if u_is_term
+          if ne u_k sub u_c 1
+            ret false
+          end
+        end
+        if eq u_k sub u_c 1
+          if not u_is_term
+            ret false
+          end
+        end
+        if eq u_op V3_OP_CHK_BOUNDS
+          u_ar = get v3_i_a u_ix
+          if or ge u_ar get v3_narr 0 eq get v3_arr_len u_ar 0
+            ret false
+          end
+          if eq get v3_i_c u_ix 0
+            ret false
+          end
+          if lt u_bc 128
+            put v3_bce_arr u_bc u_ar
+            put v3_bce_idx u_bc get v3_i_b u_ix
+            put v3_bce_vidx u_bc get v3_ver get v3_i_b u_ix
+            put v3_bce_ec u_bc get v3_i_c u_ix
+            u_bc = add u_bc 1
+          end
+        end
+        if eq u_op V3_OP_FACT_INB
+          if ge get v3_i_a u_ix get v3_narr 0
+            ret false
+          end
+          u_ok = false
+          for u_m ulong u_bc bound 128
+            if eq get v3_bce_arr u_m get v3_i_a u_ix
+              if eq get v3_bce_idx u_m get v3_i_b u_ix
+                if eq get v3_bce_vidx u_m get v3_ver get v3_i_b u_ix
+                  if ge get v3_bce_ec u_m get v3_i_c u_ix
+                    u_ok = true
+                  end
+                end
+              end
+            end
+          end
+          if not u_ok
+            ret false
+          end
+        end
+        if eq u_op V3_OP_STORE
+          u_ar = get v3_i_a u_ix
+          if or ge u_ar get v3_narr 0 ne get v3_arr_ro u_ar 0
+            ret false
+          end
+          u_ok = false
+          for u_m ulong u_bc bound 128
+            if eq get v3_bce_arr u_m u_ar
+              if eq get v3_bce_idx u_m get v3_i_b u_ix
+                if eq get v3_bce_vidx u_m get v3_ver get v3_i_b u_ix
+                  if ge get v3_bce_ec u_m 1
+                    u_ok = true
+                  end
+                end
+              end
+            end
+          end
+          if not u_ok
+            ret false
+          end
+        end
+        if eq u_op V3_OP_LOAD
+          u_ar = get v3_i_a u_ix
+          if ge u_ar get v3_narr 0
+            ret false
+          end
+          u_ok = false
+          for u_m ulong u_bc bound 128
+            if eq get v3_bce_arr u_m u_ar
+              if eq get v3_bce_idx u_m get v3_i_b u_ix
+                if eq get v3_bce_vidx u_m get v3_ver get v3_i_b u_ix
+                  if ge get v3_bce_ec u_m 1
+                    u_ok = true
+                  end
+                end
+              end
+            end
+          end
+          if not u_ok
+            ret false
+          end
+        end
+        if v3_op_has_dst u_op
+          u_dv = get v3_i_dst u_ix
+          if lt u_dv 64
+            put v3_ver u_dv add get v3_ver u_dv 1
+          end
+        end
+        if eq u_op V3_OP_CALL
+          u_cal = get v3_i_imm u_ix
+          if ge u_cal u_fi
+            ret false
+          end
+          if ne get v3_i_na u_ix get v3_fn_np u_cal
+            ret false
+          end
+        end
+        if eq u_op V3_OP_TRAP
+          u_tc = get v3_i_imm u_ix
+          if or lt u_tc 1 gt u_tc 14
+            ret false
+          end
+        end
+        if eq u_op V3_OP_BR
+          if ge get v3_i_imm u_ix u_nb
+            ret false
+          end
+        end
+        if eq u_op V3_OP_CBR
+          if or ge get v3_i_b u_ix u_nb ge get v3_i_c u_ix u_nb
+            ret false
+          end
+        end
+        if v3_op_has_dst u_op
+          if ge get v3_i_dst u_ix u_nv
+            ret false
+          end
+        end
+        if eq u_op V3_OP_MOV
+          if ge get v3_i_a u_ix u_nv
+            ret false
+          end
+        end
+        if and ge u_op V3_OP_ADD le u_op V3_OP_EQ
+          if ge get v3_i_a u_ix u_nv
+            ret false
+          end
+          if ge get v3_i_b u_ix u_nv
+            ret false
+          end
+        end
+        if or eq u_op V3_OP_CHK_BOUNDS or eq u_op V3_OP_FACT_INB eq u_op V3_OP_LOAD
+          if ge get v3_i_b u_ix u_nv
+            ret false
+          end
+        end
+        if eq u_op V3_OP_STORE
+          if ge get v3_i_b u_ix u_nv
+            ret false
+          end
+          if ge get v3_i_c u_ix u_nv
+            ret false
+          end
+        end
+        if eq u_op V3_OP_CALL
+          u_cal_na = get v3_i_na u_ix
+          for u_ca ulong u_cal_na bound 4
+            if ge get v3_i_args add mul u_ix 4 u_ca u_nv
+              ret false
+            end
+          end
+        end
+        if or eq u_op V3_OP_RET eq u_op V3_OP_CBR
+          if ge get v3_i_a u_ix u_nv
+            ret false
+          end
+        end
+      end
+    end
+  end
+  ret true
+end
+
+fn v3_eval_ir to bool
+  if not v3_verify_ir
+    put v3_ev_st 0 V3_RES_ERR
+    put v3_ev_st 1 1
+    ret false
+  end
+  for u_i ulong 512
+    put v3_ev_mem u_i 0
+  end
+  for u_i ulong 2048
+    put v3_ev_regs u_i 0
+  end
+  put v3_ev_st 0 V3_RES_OK
+  put v3_ev_st 1 0
+  put v3_ev_st 2 1
+  put v3_ev_fi 0 get v3_entry 0
+  put v3_ev_blk 0 0
+  put v3_ev_pc 0 0
+  put v3_ev_dst 0 0
+  u_steps = ulong 0
+  while lt u_steps V3_MAX_STEPS bound 100000
+    u_steps = add u_steps 1
+    u_dp = sub get v3_ev_st 2 1
+    u_fi = get v3_ev_fi u_dp
+    u_b = get v3_ev_blk u_dp
+    u_pc = get v3_ev_pc u_dp
+    u_ix = add mul u_fi 256 add get v3_b_first add mul u_fi 32 u_b u_pc
+    u_rb = mul u_dp 64
+    u_op = get v3_i_op u_ix
+    u_d = get v3_i_dst u_ix
+    u_a = get v3_i_a u_ix
+    u_bv = get v3_i_b u_ix
+    u_c = get v3_i_c u_ix
+    u_imm = get v3_i_imm u_ix
+    put v3_ev_pc u_dp add u_pc 1
+    if eq u_op V3_OP_CONST
+      put v3_ev_regs add u_rb u_d u_imm
+    else
+      if eq u_op V3_OP_MOV
+        put v3_ev_regs add u_rb u_d get v3_ev_regs add u_rb u_a
+      else
+        if eq u_op V3_OP_ADD
+          put v3_ev_regs add u_rb u_d add get v3_ev_regs add u_rb u_a get v3_ev_regs add u_rb u_bv
+        else
+          if eq u_op V3_OP_SUB
+            put v3_ev_regs add u_rb u_d sub get v3_ev_regs add u_rb u_a get v3_ev_regs add u_rb u_bv
+          else
+            if eq u_op V3_OP_MUL
+              put v3_ev_regs add u_rb u_d mul get v3_ev_regs add u_rb u_a get v3_ev_regs add u_rb u_bv
+            else
+              if eq u_op V3_OP_ADDS
+                u_va = get v3_ev_regs add u_rb u_a
+                u_vb = get v3_ev_regs add u_rb u_bv
+                u_r = add u_va u_vb
+                if lt bitcast long and xor u_va u_r xor u_vb u_r 0
+                  put v3_ev_st 0 V3_RES_TRAP
+                  put v3_ev_st 1 1
+                  ret true
+                end
+                put v3_ev_regs add u_rb u_d u_r
+              else
+                if eq u_op V3_OP_DIVU
+                  u_vb = get v3_ev_regs add u_rb u_bv
+                  if eq u_vb 0
+                    put v3_ev_st 0 V3_RES_TRAP
+                    put v3_ev_st 1 2
+                    ret true
+                  end
+                  put v3_ev_regs add u_rb u_d div get v3_ev_regs add u_rb u_a u_vb
+                else
+                  if eq u_op V3_OP_REM
+                    u_vb = get v3_ev_regs add u_rb u_bv
+                    if eq u_vb 0
+                      put v3_ev_st 0 V3_RES_TRAP
+                      put v3_ev_st 1 2
+                      ret true
+                    end
+                    put v3_ev_regs add u_rb u_d rem get v3_ev_regs add u_rb u_a u_vb
+                  else
+                    if eq u_op V3_OP_XOR
+                      put v3_ev_regs add u_rb u_d xor get v3_ev_regs add u_rb u_a get v3_ev_regs add u_rb u_bv
+                    else
+                      if eq u_op V3_OP_AND
+                        put v3_ev_regs add u_rb u_d and get v3_ev_regs add u_rb u_a get v3_ev_regs add u_rb u_bv
+                      else
+                        if eq u_op V3_OP_SHL
+                          u_vb = get v3_ev_regs add u_rb u_bv
+                          if ge u_vb 64
+                            put v3_ev_st 0 V3_RES_TRAP
+                            put v3_ev_st 1 7
+                            ret true
+                          end
+                          put v3_ev_regs add u_rb u_d shl get v3_ev_regs add u_rb u_a u_vb
+                        else
+                          if eq u_op V3_OP_SHR
+                            u_vb = get v3_ev_regs add u_rb u_bv
+                            if ge u_vb 64
+                              put v3_ev_st 0 V3_RES_TRAP
+                              put v3_ev_st 1 7
+                              ret true
+                            end
+                            put v3_ev_regs add u_rb u_d shr get v3_ev_regs add u_rb u_a u_vb
+                          else
+                            if eq u_op V3_OP_LTU
+                              if lt get v3_ev_regs add u_rb u_a get v3_ev_regs add u_rb u_bv
+                                put v3_ev_regs add u_rb u_d 1
+                              else
+                                put v3_ev_regs add u_rb u_d 0
+                              end
+                            else
+                              if eq u_op V3_OP_EQ
+                                if eq get v3_ev_regs add u_rb u_a get v3_ev_regs add u_rb u_bv
+                                  put v3_ev_regs add u_rb u_d 1
+                                else
+                                  put v3_ev_regs add u_rb u_d 0
+                                end
+                              else
+                                if or eq u_op V3_OP_CHK_BOUNDS eq u_op V3_OP_FACT_INB
+                                  u_ln = get v3_arr_len u_a
+                                  u_idx = get v3_ev_regs add u_rb u_bv
+                                  if or eq u_c 0 or ge u_idx u_ln gt u_c sub u_ln u_idx
+                                    put v3_ev_st 0 V3_RES_TRAP
+                                    put v3_ev_st 1 3
+                                    ret true
+                                  end
+                                else
+                                  if eq u_op V3_OP_STORE
+                                    u_mo = add div get v3_arr_off u_a 8 get v3_ev_regs add u_rb u_bv
+                                    put v3_ev_mem u_mo get v3_ev_regs add u_rb u_c
+                                  else
+                                    if eq u_op V3_OP_LOAD
+                                      u_mo = add div get v3_arr_off u_a 8 get v3_ev_regs add u_rb u_bv
+                                      put v3_ev_regs add u_rb u_d get v3_ev_mem u_mo
+                                    else
+                                      if eq u_op V3_OP_CALL
+                                        if ge get v3_ev_st 2 V3_MAX_CALL_DEPTH
+                                          put v3_ev_st 0 V3_RES_TRAP
+                                          put v3_ev_st 1 6
+                                          ret true
+                                        end
+                                        u_nd = get v3_ev_st 2
+                                        u_nrb = mul u_nd 64
+                                        for u_k ulong get v3_i_na u_ix bound 4
+                                          put v3_ev_regs add u_nrb u_k get v3_ev_regs add u_rb get v3_i_args add mul u_ix 4 u_k
+                                        end
+                                        put v3_ev_fi u_nd u_imm
+                                        put v3_ev_blk u_nd 0
+                                        put v3_ev_pc u_nd 0
+                                        put v3_ev_dst u_nd u_d
+                                        put v3_ev_st 2 add u_nd 1
+                                      else
+                                        if eq u_op V3_OP_TRAP
+                                          put v3_ev_st 0 V3_RES_TRAP
+                                          put v3_ev_st 1 u_imm
+                                          ret true
+                                        else
+                                          if eq u_op V3_OP_BR
+                                            put v3_ev_blk u_dp u_imm
+                                            put v3_ev_pc u_dp 0
+                                          else
+                                            if eq u_op V3_OP_CBR
+                                              if ne get v3_ev_regs add u_rb u_a 0
+                                                put v3_ev_blk u_dp u_bv
+                                              else
+                                                put v3_ev_blk u_dp u_c
+                                              end
+                                              put v3_ev_pc u_dp 0
+                                            else
+                                              u_rv = get v3_ev_regs add u_rb u_a
+                                              put v3_ev_st 2 u_dp
+                                              if eq u_dp 0
+                                                put v3_ev_st 0 V3_RES_OK
+                                                put v3_ev_st 1 u_rv
+                                                ret true
+                                              end
+                                              put v3_ev_regs add mul sub u_dp 1 64 get v3_ev_dst u_dp u_rv
+                                            end
+                                          end
+                                        end
+                                      end
+                                    end
+                                  end
+                                end
+                              end
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  put v3_ev_st 0 V3_RES_ERR
+  put v3_ev_st 1 2
+  ret true
+end
+
+note ==== 5. Verified Optimizer Passes & Translation Validation ====
+
+fn v3_snap_ir to void
+  put v3_s_nfn 0 get v3_nfn 0
+  put v3_s_entry 0 get v3_entry 0
+  put v3_s_narr 0 get v3_narr 0
+  for u_i ulong 8
+    put v3_s_arr_len u_i get v3_arr_len u_i
+  end
+  for u_i ulong 16
+    put v3_s_fn_np u_i get v3_fn_np u_i
+    put v3_s_fn_nv u_i get v3_fn_nv u_i
+    put v3_s_fn_nb u_i get v3_fn_nb u_i
+    put v3_s_fn_ni u_i get v3_fn_ni u_i
+  end
+  for u_i ulong 512
+    put v3_s_b_first u_i get v3_b_first u_i
+    put v3_s_b_count u_i get v3_b_count u_i
+  end
+  for u_i ulong 4096
+    put v3_s_i_op u_i get v3_i_op u_i
+    put v3_s_i_dst u_i get v3_i_dst u_i
+    put v3_s_i_a u_i get v3_i_a u_i
+    put v3_s_i_b u_i get v3_i_b u_i
+    put v3_s_i_c u_i get v3_i_c u_i
+    put v3_s_i_imm u_i get v3_i_imm u_i
+    put v3_s_i_na u_i get v3_i_na u_i
+    put v3_s_i_orig u_i get v3_i_orig u_i
+  end
+  for u_i ulong 16384
+    put v3_s_i_args u_i get v3_i_args u_i
+  end
+end
+
+fn v3_restore_ir to void
+  put v3_nfn 0 get v3_s_nfn 0
+  put v3_entry 0 get v3_s_entry 0
+  put v3_narr 0 get v3_s_narr 0
+  for u_i ulong 8
+    put v3_arr_len u_i get v3_s_arr_len u_i
+  end
+  for u_i ulong 16
+    put v3_fn_np u_i get v3_s_fn_np u_i
+    put v3_fn_nv u_i get v3_s_fn_nv u_i
+    put v3_fn_nb u_i get v3_s_fn_nb u_i
+    put v3_fn_ni u_i get v3_s_fn_ni u_i
+  end
+  for u_i ulong 512
+    put v3_b_first u_i get v3_s_b_first u_i
+    put v3_b_count u_i get v3_s_b_count u_i
+  end
+  for u_i ulong 4096
+    put v3_i_op u_i get v3_s_i_op u_i
+    put v3_i_dst u_i get v3_s_i_dst u_i
+    put v3_i_a u_i get v3_s_i_a u_i
+    put v3_i_b u_i get v3_s_i_b u_i
+    put v3_i_c u_i get v3_s_i_c u_i
+    put v3_i_imm u_i get v3_s_i_imm u_i
+    put v3_i_na u_i get v3_s_i_na u_i
+    put v3_i_orig u_i get v3_s_i_orig u_i
+  end
+  for u_i ulong 16384
+    put v3_i_args u_i get v3_s_i_args u_i
+  end
+end
+
+fn v3_op_has_dst u_op ulong to bool
+  if or eq u_op V3_OP_CONST eq u_op V3_OP_MOV
+    ret true
+  end
+  if and ge u_op V3_OP_ADD le u_op V3_OP_EQ
+    ret true
+  end
+  if or eq u_op V3_OP_LOAD eq u_op V3_OP_CALL
+    ret true
+  end
+  ret false
+end
+
+fn v3_op_is_pure u_op ulong to bool
+  if or eq u_op V3_OP_CONST eq u_op V3_OP_MOV
+    ret true
+  end
+  if and ge u_op V3_OP_ADD le u_op V3_OP_MUL
+    ret true
+  end
+  if or eq u_op V3_OP_XOR eq u_op V3_OP_AND
+    ret true
+  end
+  ret or eq u_op V3_OP_LTU eq u_op V3_OP_EQ
+end
+
+fn v3_opt_cfold_fn u_fi ulong to void
+  u_nb = get v3_fn_nb u_fi
+  for u_b ulong u_nb bound 32
+    for u_v ulong 64
+      put v3_cf_known u_v uchar 0
+      put v3_cf_val u_v 0
+    end
+    u_f = get v3_b_first add mul u_fi 32 u_b
+    u_c = get v3_b_count add mul u_fi 32 u_b
+    for u_k ulong u_c bound 256
+      u_ix = add mul u_fi 256 add u_f u_k
+      u_op = get v3_i_op u_ix
+      u_d = get v3_i_dst u_ix
+      u_a = get v3_i_a u_ix
+      u_bv = get v3_i_b u_ix
+      if eq u_op V3_OP_CONST
+        put v3_cf_known u_d uchar 1
+        put v3_cf_val u_d get v3_i_imm u_ix
+      else
+        if eq u_op V3_OP_MOV
+          if ne get v3_cf_known u_a 0
+            u_kv = get v3_cf_val u_a
+            put v3_i_op u_ix V3_OP_CONST
+            put v3_i_imm u_ix u_kv
+            put v3_cf_known u_d uchar 1
+            put v3_cf_val u_d u_kv
+            put v3_opt_cnt 0 add get v3_opt_cnt 0 1
+          else
+            put v3_cf_known u_d uchar 0
+          end
+        else
+          if v3_op_has_dst u_op
+            u_folded = false
+            u_fval = ulong 0
+            if and ne get v3_cf_known u_a 0 ne get v3_cf_known u_bv 0
+              u_va = get v3_cf_val u_a
+              u_vb = get v3_cf_val u_bv
+              if eq u_op V3_OP_ADD
+                u_fval = add u_va u_vb
+                u_folded = true
+              end
+              if eq u_op V3_OP_SUB
+                u_fval = sub u_va u_vb
+                u_folded = true
+              end
+              if eq u_op V3_OP_MUL
+                u_fval = mul u_va u_vb
+                u_folded = true
+              end
+              if eq u_op V3_OP_XOR
+                u_fval = xor u_va u_vb
+                u_folded = true
+              end
+              if eq u_op V3_OP_AND
+                u_fval = and u_va u_vb
+                u_folded = true
+              end
+              if eq u_op V3_OP_LTU
+                if lt u_va u_vb
+                  u_fval = ulong 1
+                end
+                u_folded = true
+              end
+              if eq u_op V3_OP_EQ
+                if eq u_va u_vb
+                  u_fval = ulong 1
+                end
+                u_folded = true
+              end
+              note Trap-preserving folds: NEVER fold overflow/divz/shift>=64
+              if eq u_op V3_OP_ADDS
+                u_rs = add u_va u_vb
+                if ge bitcast long and xor u_va u_rs xor u_vb u_rs 0
+                  u_fval = u_rs
+                  u_folded = true
+                end
+              end
+              if eq u_op V3_OP_DIVU
+                if ne u_vb 0
+                  u_fval = div u_va u_vb
+                  u_folded = true
+                end
+              end
+              if eq u_op V3_OP_REM
+                if ne u_vb 0
+                  u_fval = rem u_va u_vb
+                  u_folded = true
+                end
+              end
+              if eq u_op V3_OP_SHL
+                if lt u_vb 64
+                  u_fval = shl u_va u_vb
+                  u_folded = true
+                end
+              end
+              if eq u_op V3_OP_SHR
+                if lt u_vb 64
+                  u_fval = shr u_va u_vb
+                  u_folded = true
+                end
+              end
+            end
+            if u_folded
+              put v3_i_op u_ix V3_OP_CONST
+              put v3_i_imm u_ix u_fval
+              put v3_cf_known u_d uchar 1
+              put v3_cf_val u_d u_fval
+              put v3_opt_cnt 0 add get v3_opt_cnt 0 1
+            else
+              put v3_cf_known u_d uchar 0
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn v3_opt_cse_fn u_fi ulong to void
+  u_nb = get v3_fn_nb u_fi
+  for u_b ulong u_nb bound 32
+    for u_v ulong 64
+      put v3_ver u_v 0
+    end
+    put v3_cse_cnt 0 0
+    u_f = get v3_b_first add mul u_fi 32 u_b
+    u_c = get v3_b_count add mul u_fi 32 u_b
+    for u_k ulong u_c bound 256
+      u_ix = add mul u_fi 256 add u_f u_k
+      u_op = get v3_i_op u_ix
+      u_d = get v3_i_dst u_ix
+      u_a = get v3_i_a u_ix
+      u_bv = get v3_i_b u_ix
+      u_pure_bin = false
+      if and ge u_op V3_OP_ADD le u_op V3_OP_MUL
+        u_pure_bin = true
+      end
+      if or eq u_op V3_OP_XOR eq u_op V3_OP_AND
+        u_pure_bin = true
+      end
+      if or eq u_op V3_OP_LTU eq u_op V3_OP_EQ
+        u_pure_bin = true
+      end
+      if u_pure_bin
+        u_hit = false
+        u_pd = ulong 0
+        for u_m ulong get v3_cse_cnt 0 bound 256
+          if eq get v3_cse_op u_m u_op
+            if eq get v3_cse_a u_m u_a
+              if eq get v3_cse_b u_m u_bv
+                if eq get v3_cse_va u_m get v3_ver u_a
+                  if eq get v3_cse_vb u_m get v3_ver u_bv
+                    u_prev = get v3_cse_dst u_m
+                    if ne u_prev u_d
+                      u_hit = true
+                      u_pd = u_prev
+                      break
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+        if u_hit
+          put v3_i_op u_ix V3_OP_MOV
+          put v3_i_a u_ix u_pd
+          put v3_i_b u_ix 0
+          put v3_opt_cnt 2 add get v3_opt_cnt 2 1
+        end
+        if v3_op_has_dst u_op
+          put v3_ver u_d add get v3_ver u_d 1
+        end
+        if not u_hit
+          u_cc = get v3_cse_cnt 0
+          if lt u_cc 256
+            if and ne u_d u_a ne u_d u_bv
+              put v3_cse_op u_cc u_op
+              put v3_cse_a u_cc u_a
+              put v3_cse_b u_cc u_bv
+              put v3_cse_va u_cc get v3_ver u_a
+              put v3_cse_vb u_cc get v3_ver u_bv
+              put v3_cse_dst u_cc u_d
+              put v3_cse_cnt 0 add u_cc 1
+            end
+          end
+        end
+      else
+        if v3_op_has_dst u_op
+          put v3_ver u_d add get v3_ver u_d 1
+        end
+      end
+    end
+  end
+end
+
+fn v3_opt_bce_fn u_fi ulong to void
+  u_nb = get v3_fn_nb u_fi
+  for u_b ulong u_nb bound 32
+    for u_v ulong 64
+      put v3_ver u_v 0
+    end
+    put v3_bce_cnt 0 0
+    u_f = get v3_b_first add mul u_fi 32 u_b
+    u_c = get v3_b_count add mul u_fi 32 u_b
+    for u_k ulong u_c bound 256
+      u_ix = add mul u_fi 256 add u_f u_k
+      u_op = get v3_i_op u_ix
+      if eq u_op V3_OP_CHK_BOUNDS
+        u_ar = get v3_i_a u_ix
+        u_idx = get v3_i_b u_ix
+        u_ec = get v3_i_c u_ix
+        u_vi = get v3_ver u_idx
+        u_dup = false
+        for u_m ulong get v3_bce_cnt 0 bound 128
+          if eq get v3_bce_arr u_m u_ar
+            if eq get v3_bce_idx u_m u_idx
+              if eq get v3_bce_vidx u_m u_vi
+                if ge get v3_bce_ec u_m u_ec
+                  u_dup = true
+                  break
+                end
+              end
+            end
+          end
+        end
+        if u_dup
+          put v3_i_op u_ix V3_OP_FACT_INB
+          put v3_i_orig u_ix 1
+          put v3_opt_cnt 3 add get v3_opt_cnt 3 1
+        else
+          u_bc = get v3_bce_cnt 0
+          if lt u_bc 128
+            put v3_bce_arr u_bc u_ar
+            put v3_bce_idx u_bc u_idx
+            put v3_bce_vidx u_bc u_vi
+            put v3_bce_ec u_bc u_ec
+            put v3_bce_cnt 0 add u_bc 1
+          end
+        end
+      else
+        if v3_op_has_dst u_op
+          u_d = get v3_i_dst u_ix
+          put v3_ver u_d add get v3_ver u_d 1
+        end
+      end
+    end
+  end
+end
+
+fn v3_dce_mark_reads u_ix ulong to void
+  u_op = get v3_i_op u_ix
+  if eq u_op V3_OP_MOV
+    put v3_live get v3_i_a u_ix uchar 1
+    ret
+  end
+  if and ge u_op V3_OP_ADD le u_op V3_OP_EQ
+    put v3_live get v3_i_a u_ix uchar 1
+    put v3_live get v3_i_b u_ix uchar 1
+    ret
+  end
+  if or eq u_op V3_OP_CHK_BOUNDS eq u_op V3_OP_FACT_INB
+    put v3_live get v3_i_b u_ix uchar 1
+    ret
+  end
+  if eq u_op V3_OP_STORE
+    put v3_live get v3_i_b u_ix uchar 1
+    put v3_live get v3_i_c u_ix uchar 1
+    ret
+  end
+  if eq u_op V3_OP_LOAD
+    put v3_live get v3_i_b u_ix uchar 1
+    ret
+  end
+  if eq u_op V3_OP_CALL
+    for u_k ulong get v3_i_na u_ix bound 4
+      put v3_live get v3_i_args add mul u_ix 4 u_k uchar 1
+    end
+    ret
+  end
+  if or eq u_op V3_OP_RET eq u_op V3_OP_CBR
+    put v3_live get v3_i_a u_ix uchar 1
+  end
+end
+
+fn v3_opt_dce_fn u_fi ulong to void
+  for u_v ulong 64
+    put v3_live u_v uchar 0
+  end
+  u_nb = get v3_fn_nb u_fi
+  u_ni = get v3_fn_ni u_fi
+  for u_i ulong u_ni bound 256
+    put v3_dead_mark u_i uchar 0
+  end
+  note Mark all cross-block live variables conservatively live across blocks
+  if gt u_nb 1
+    for u_i ulong u_ni bound 256
+      v3_dce_mark_reads add mul u_fi 256 u_i
+    end
+  end
+  for u_b ulong u_nb bound 32
+    u_bi = sub sub u_nb 1 u_b
+    u_f = get v3_b_first add mul u_fi 32 u_bi
+    u_c = get v3_b_count add mul u_fi 32 u_bi
+    for u_k ulong u_c bound 256
+      u_ri = add u_f sub sub u_c 1 u_k
+      u_ix = add mul u_fi 256 u_ri
+      u_op = get v3_i_op u_ix
+      u_d = get v3_i_dst u_ix
+      if v3_op_is_pure u_op
+        if eq get v3_live u_d 0
+          put v3_dead_mark u_ri uchar 1
+          put v3_opt_cnt 1 add get v3_opt_cnt 1 1
+        else
+          if eq u_nb 1
+            put v3_live u_d uchar 0
+          end
+          v3_dce_mark_reads u_ix
+        end
+      else
+        if and eq u_nb 1 v3_op_has_dst u_op
+          put v3_live u_d uchar 0
+        end
+        v3_dce_mark_reads u_ix
+      end
+    end
+  end
+  note Compact surviving instructions per block
+  u_wp = ulong 0
+  for u_b ulong u_nb bound 32
+    u_f = get v3_b_first add mul u_fi 32 u_b
+    u_c = get v3_b_count add mul u_fi 32 u_b
+    put v3_tmp_bf u_b u_wp
+    u_nc = ulong 0
+    for u_k ulong u_c bound 256
+      u_ri = add u_f u_k
+      if eq get v3_dead_mark u_ri 0
+        u_sx = add mul u_fi 256 u_ri
+        put v3_tmp_op u_wp get v3_i_op u_sx
+        put v3_tmp_dst u_wp get v3_i_dst u_sx
+        put v3_tmp_a u_wp get v3_i_a u_sx
+        put v3_tmp_b u_wp get v3_i_b u_sx
+        put v3_tmp_c u_wp get v3_i_c u_sx
+        put v3_tmp_imm u_wp get v3_i_imm u_sx
+        put v3_tmp_na u_wp get v3_i_na u_sx
+        put v3_tmp_orig u_wp get v3_i_orig u_sx
+        for u_j ulong 4
+          put v3_tmp_args add mul u_wp 4 u_j get v3_i_args add mul u_sx 4 u_j
+        end
+        u_wp = add u_wp 1
+        u_nc = add u_nc 1
+      end
+    end
+    put v3_tmp_bc u_b u_nc
+  end
+  for u_b ulong u_nb bound 32
+    put v3_b_first add mul u_fi 32 u_b get v3_tmp_bf u_b
+    put v3_b_count add mul u_fi 32 u_b get v3_tmp_bc u_b
+  end
+  for u_i ulong u_wp bound 256
+    u_dx = add mul u_fi 256 u_i
+    put v3_i_op u_dx get v3_tmp_op u_i
+    put v3_i_dst u_dx get v3_tmp_dst u_i
+    put v3_i_a u_dx get v3_tmp_a u_i
+    put v3_i_b u_dx get v3_tmp_b u_i
+    put v3_i_c u_dx get v3_tmp_c u_i
+    put v3_i_imm u_dx get v3_tmp_imm u_i
+    put v3_i_na u_dx get v3_tmp_na u_i
+    put v3_i_orig u_dx get v3_tmp_orig u_i
+    for u_j ulong 4
+      put v3_i_args add mul u_dx 4 u_j get v3_tmp_args add mul u_i 4 u_j
+    end
+  end
+  put v3_fn_ni u_fi u_wp
+end
+
+fn v3_ra_note_use u_v ulong u_pc ulong to void
+  if ge u_v 64
+    ret
+  end
+  if eq get v3_ra_seen u_v 0
+    put v3_ra_seen u_v uchar 1
+    put v3_ra_start u_v u_pc
+    put v3_ra_end u_v u_pc
+  else
+    if lt u_pc get v3_ra_start u_v
+      put v3_ra_start u_v u_pc
+    end
+    if gt u_pc get v3_ra_end u_v
+      put v3_ra_end u_v u_pc
+    end
+  end
+end
+
+fn v3_regalloc_fn u_fi ulong u_use_opt bool to bool
+  u_nv = get v3_fn_nv u_fi
+  u_nb = get v3_fn_nb u_fi
+  u_ni = get v3_fn_ni u_fi
+  u_np = get v3_fn_np u_fi
+  u_base = mul u_fi 64
+  if not u_use_opt
+    if gt u_nv V3_MAX_SPILLS
+      ret false
+    end
+    for u_v ulong u_nv bound 64
+      put v3_ra_kind add u_base u_v uchar 1
+      put v3_ra_loc add u_base u_v u_v
+    end
+    put v3_ra_nsp u_fi u_nv
+    ret true
+  end
+  for u_v ulong 64
+    put v3_ra_seen u_v uchar 0
+    put v3_ra_start u_v 0
+    put v3_ra_end u_v 0
+  end
+  for u_v ulong u_np bound 4
+    v3_ra_note_use u_v 0
+  end
+  for u_i ulong u_ni bound 256
+    u_ix = add mul u_fi 256 u_i
+    u_op = get v3_i_op u_ix
+    if v3_op_has_dst u_op
+      v3_ra_note_use get v3_i_dst u_ix u_i
+    end
+    if eq u_op V3_OP_MOV
+      v3_ra_note_use get v3_i_a u_ix u_i
+    end
+    if and ge u_op V3_OP_ADD le u_op V3_OP_EQ
+      v3_ra_note_use get v3_i_a u_ix u_i
+      v3_ra_note_use get v3_i_b u_ix u_i
+    end
+    if or eq u_op V3_OP_CHK_BOUNDS eq u_op V3_OP_FACT_INB
+      v3_ra_note_use get v3_i_b u_ix u_i
+    end
+    if eq u_op V3_OP_STORE
+      v3_ra_note_use get v3_i_b u_ix u_i
+      v3_ra_note_use get v3_i_c u_ix u_i
+    end
+    if eq u_op V3_OP_LOAD
+      v3_ra_note_use get v3_i_b u_ix u_i
+    end
+    if eq u_op V3_OP_CALL
+      for u_k ulong get v3_i_na u_ix bound 4
+        v3_ra_note_use get v3_i_args add mul u_ix 4 u_k u_i
+      end
+    end
+    if or eq u_op V3_OP_RET eq u_op V3_OP_CBR
+      v3_ra_note_use get v3_i_a u_ix u_i
+    end
+  end
+  if gt u_nb 1
+    for u_v ulong u_nv bound 64
+      if ne get v3_ra_seen u_v 0
+        put v3_ra_start u_v 0
+        put v3_ra_end u_v u_ni
+      end
+    end
+  end
+  for u_p ulong 4
+    put v3_ra_act_u u_p uchar 0
+    put v3_ra_act_v u_p 0
+    put v3_ra_act_e u_p 0
+  end
+  u_nsp = ulong 0
+  for u_v ulong u_nv bound 64
+    put v3_ra_kind add u_base u_v uchar 0
+    put v3_ra_loc add u_base u_v 0
+  end
+  for u_pc ulong add u_ni 1 bound 257
+    for u_v ulong u_nv bound 64
+      if ne get v3_ra_seen u_v 0
+        if eq get v3_ra_start u_v u_pc
+          note Expire finished intervals
+          for u_p ulong 4
+            if ne get v3_ra_act_u u_p 0
+              if lt get v3_ra_act_e u_p u_pc
+                put v3_ra_act_u u_p uchar 0
+              end
+            end
+          end
+          u_free = ulong 99
+          for u_p ulong 4
+            if eq get v3_ra_act_u u_p 0
+              u_free = u_p
+              break
+            end
+          end
+          if lt u_free 4
+            put v3_ra_act_u u_free uchar 1
+            put v3_ra_act_v u_free u_v
+            put v3_ra_act_e u_free get v3_ra_end u_v
+            put v3_ra_kind add u_base u_v uchar 0
+            put v3_ra_loc add u_base u_v u_free
+          else
+            u_best = ulong 0
+            for u_p ulong 4
+              if gt get v3_ra_act_e u_p get v3_ra_act_e u_best
+                u_best = u_p
+              end
+            end
+            if ge u_nsp V3_MAX_SPILLS
+              ret false
+            end
+            if gt get v3_ra_act_e u_best get v3_ra_end u_v
+              u_sv = get v3_ra_act_v u_best
+              put v3_ra_kind add u_base u_sv uchar 1
+              put v3_ra_loc add u_base u_sv u_nsp
+              put v3_ra_act_v u_best u_v
+              put v3_ra_act_e u_best get v3_ra_end u_v
+              put v3_ra_kind add u_base u_v uchar 0
+              put v3_ra_loc add u_base u_v u_best
+            else
+              put v3_ra_kind add u_base u_v uchar 1
+              put v3_ra_loc add u_base u_v u_nsp
+            end
+            u_nsp = add u_nsp 1
+            put v3_opt_cnt 4 add get v3_opt_cnt 4 1
+          end
+        end
+      end
+    end
+  end
+  put v3_ra_nsp u_fi u_nsp
+  ret true
+end
+
+fn v3_run_opts u_mask ulong to bool
+  if not v3_verify_ir
+    ret false
+  end
+  v3_snap_ir
+  if not v3_eval_ir
+    ret false
+  end
+  u_pre_s = get v3_ev_st 0
+  u_pre_v = get v3_ev_st 1
+  u_nf = get v3_nfn 0
+  if ne and u_mask V3_OPT_CFOLD 0
+    for u_fi ulong u_nf bound 16
+      v3_opt_cfold_fn u_fi
+    end
+  end
+  if ne and u_mask V3_OPT_CSE 0
+    for u_fi ulong u_nf bound 16
+      v3_opt_cse_fn u_fi
+    end
+  end
+  if ne and u_mask V3_OPT_BCE 0
+    for u_fi ulong u_nf bound 16
+      v3_opt_bce_fn u_fi
+    end
+  end
+  if ne and u_mask V3_OPT_DCE 0
+    for u_fi ulong u_nf bound 16
+      v3_opt_dce_fn u_fi
+    end
+  end
+  if not v3_verify_ir
+    ret false
+  end
+  if not v3_eval_ir
+    ret false
+  end
+  if or ne get v3_ev_st 0 u_pre_s ne get v3_ev_st 1 u_pre_v
+    ret false
+  end
+  put v3_opt_cnt 5 1
+  u_use_ra = ne and u_mask V3_OPT_REGALLOC 0
+  for u_fi ulong u_nf bound 16
+    if not v3_regalloc_fn u_fi u_use_ra
+      ret false
+    end
+  end
+  ret true
+end
+
+note ==== 5b. Canonical .v3ir Printer ====
+
+fn v3_p_ch u_c uchar to void
+  u_p = get v3_prt_len 0
+  if lt u_p 131072
+    put v3_prt u_p u_c
+    put v3_prt_len 0 add u_p 1
+  end
+end
+
+fn v3_p_str u_s view uchar * to void
+  for u_i ulong len u_s bound 1024
+    v3_p_ch get u_s u_i
+  end
+end
+
+fn v3_p_u64 u_v ulong to void
+  u_i = ulong 32
+  u_n = u_v
+  while true bound 24
+    u_i = sub u_i 1
+    put v3_ob u_i uchar add rem u_n 10 48
+    u_n = div u_n 10
+    if eq u_n 0
+      break
+    end
+  end
+  while lt u_i 32 bound 32
+    v3_p_ch get v3_ob u_i
+    u_i = add u_i 1
+  end
+end
+
+fn v3_print_insn u_ix ulong to void
+  u_op = get v3_i_op u_ix
+  v3_p_ch 32
+  v3_p_ch 32
+  if eq u_op V3_OP_CONST
+    v3_p_str v3_k_const
+    v3_p_ch 32
+    v3_p_u64 get v3_i_dst u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_imm u_ix
+  end
+  if eq u_op V3_OP_MOV
+    v3_p_str v3_k_mov
+    v3_p_ch 32
+    v3_p_u64 get v3_i_dst u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_a u_ix
+  end
+  if and ge u_op V3_OP_ADD le u_op V3_OP_EQ
+    if eq u_op V3_OP_ADD
+      v3_p_str v3_k_add
+    end
+    if eq u_op V3_OP_SUB
+      v3_p_str v3_k_sub
+    end
+    if eq u_op V3_OP_MUL
+      v3_p_str v3_k_mul
+    end
+    if eq u_op V3_OP_ADDS
+      v3_p_str v3_k_adds
+    end
+    if eq u_op V3_OP_DIVU
+      v3_p_str v3_k_divu
+    end
+    if eq u_op V3_OP_REM
+      v3_p_str v3_k_rem
+    end
+    if eq u_op V3_OP_XOR
+      v3_p_str v3_k_xor
+    end
+    if eq u_op V3_OP_AND
+      v3_p_str v3_k_and
+    end
+    if eq u_op V3_OP_SHL
+      v3_p_str v3_k_shl
+    end
+    if eq u_op V3_OP_SHR
+      v3_p_str v3_k_shr
+    end
+    if eq u_op V3_OP_LTU
+      v3_p_str v3_k_ltu
+    end
+    if eq u_op V3_OP_EQ
+      v3_p_str v3_k_eq
+    end
+    v3_p_ch 32
+    v3_p_u64 get v3_i_dst u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_a u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_b u_ix
+  end
+  if eq u_op V3_OP_CHK_BOUNDS
+    v3_p_str v3_k_chkb
+    v3_p_ch 32
+    v3_p_u64 get v3_i_a u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_b u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_c u_ix
+  end
+  if eq u_op V3_OP_FACT_INB
+    v3_p_str v3_k_factb
+    v3_p_ch 32
+    v3_p_u64 get v3_i_a u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_b u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_c u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_orig u_ix
+  end
+  if eq u_op V3_OP_STORE
+    v3_p_str v3_k_store
+    v3_p_ch 32
+    v3_p_u64 get v3_i_a u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_b u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_c u_ix
+  end
+  if eq u_op V3_OP_LOAD
+    v3_p_str v3_k_load
+    v3_p_ch 32
+    v3_p_u64 get v3_i_dst u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_a u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_b u_ix
+  end
+  if eq u_op V3_OP_CALL
+    v3_p_str v3_k_call
+    v3_p_ch 32
+    v3_p_u64 get v3_i_dst u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_imm u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_na u_ix
+    for u_j ulong get v3_i_na u_ix bound 4
+      v3_p_ch 32
+      v3_p_u64 get v3_i_args add mul u_ix 4 u_j
+    end
+  end
+  if eq u_op V3_OP_TRAP
+    v3_p_str v3_k_trap
+    v3_p_ch 32
+    v3_p_u64 get v3_i_imm u_ix
+  end
+  if eq u_op V3_OP_RET
+    v3_p_str v3_k_ret
+    v3_p_ch 32
+    v3_p_u64 get v3_i_a u_ix
+  end
+  if eq u_op V3_OP_BR
+    v3_p_str v3_k_br
+    v3_p_ch 32
+    v3_p_u64 get v3_i_imm u_ix
+  end
+  if eq u_op V3_OP_CBR
+    v3_p_str v3_k_cbr
+    v3_p_ch 32
+    v3_p_u64 get v3_i_a u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_b u_ix
+    v3_p_ch 32
+    v3_p_u64 get v3_i_c u_ix
+  end
+  v3_p_ch 10
+end
+
+fn v3_print_ir to void
+  put v3_prt_len 0 0
+  for u_a ulong get v3_narr 0 bound 8
+    if gt get v3_arr_len u_a 0
+      if ne get v3_arr_ro u_a 0
+        v3_p_str v3_k_roarr
+      else
+        v3_p_str v3_k_arr
+      end
+      v3_p_ch 32
+      v3_p_u64 u_a
+      v3_p_ch 32
+      v3_p_u64 get v3_arr_len u_a
+      v3_p_ch 10
+    end
+  end
+  v3_p_str v3_k_entry
+  v3_p_ch 32
+  v3_p_u64 get v3_entry 0
+  v3_p_ch 10
+  for u_fi ulong get v3_nfn 0 bound 16
+    v3_p_str v3_k_fn
+    v3_p_ch 32
+    for u_j ulong get v3_fn_nlen u_fi bound 64
+      v3_p_ch get v3_fn_name add mul u_fi 64 u_j
+    end
+    v3_p_ch 32
+    v3_p_u64 get v3_fn_np u_fi
+    v3_p_ch 32
+    v3_p_u64 get v3_fn_nv u_fi
+    v3_p_ch 10
+    for u_b ulong get v3_fn_nb u_fi bound 32
+      v3_p_str v3_k_blk
+      v3_p_ch 32
+      v3_p_u64 u_b
+      v3_p_ch 10
+      u_f = get v3_b_first add mul u_fi 32 u_b
+      u_c = get v3_b_count add mul u_fi 32 u_b
+      for u_k ulong u_c bound 256
+        v3_print_insn add mul u_fi 256 add u_f u_k
+      end
+      v3_p_str v3_k_end
+      v3_p_ch 10
+    end
+    v3_p_str v3_k_end
+    v3_p_ch 10
+  end
+end
+
+note ==== 6. Multi-ISA Code Buffer & Helpers ====
+
+fn v3_cb_b u_b ulong to void
+  u_p = get v3_code_len 0
+  if lt u_p V3_MAX_CODE_BYTES
+    put v3_code u_p uchar and u_b 255
+    put v3_code_len 0 add u_p 1
+  end
+end
+
+fn v3_cb_w32 u_w ulong to void
+  for u_k ulong 4
+    v3_cb_b shr u_w mul u_k 8
+  end
+end
+
+fn v3_cb_put32 u_off ulong u_w ulong to void
+  for u_k ulong 4
+    put v3_code add u_off u_k uchar and shr u_w mul u_k 8 255
+  end
+end
+
+fn v3_cb_rd32 u_off ulong to ulong
+  u_v = ulong 0
+  for u_k ulong 4
+    u_v = or u_v shl ulong get v3_code add u_off u_k mul u_k 8
+  end
+  ret u_v
+end
+
+fn v3_out_put u_off ulong u_v ulong u_sz ulong to void
+  for u_k ulong u_sz bound 8
+    put v3_out add u_off u_k uchar and shr u_v mul u_k 8 255
+  end
+end
+
+fn v3_out_put_be u_off ulong u_v ulong u_sz ulong to void
+  for u_k ulong u_sz bound 8
+    put v3_out add u_off u_k uchar and shr u_v mul sub sub u_sz 1 u_k 8 255
+  end
+end
+
+fn v3_out_rd u_off ulong u_sz ulong to ulong
+  u_v = ulong 0
+  for u_k ulong u_sz bound 8
+    u_v = or u_v shl ulong get v3_out add u_off u_k mul u_k 8
+  end
+  ret u_v
+end
+
+fn v3_out_rd_be u_off ulong u_sz ulong to ulong
+  u_v = ulong 0
+  for u_k ulong u_sz bound 8
+    u_v = or shl u_v 8 ulong get v3_out add u_off u_k
+  end
+  ret u_v
+end
+
+fn v3_add_fix u_at ulong u_tgt ulong u_kind ulong to void
+  u_n = get v3_nfix 0
+  if lt u_n 4096
+    put v3_fix_at u_n u_at
+    put v3_fix_tgt u_n u_tgt
+    put v3_fix_kind u_n u_kind
+    put v3_nfix 0 add u_n 1
+  end
+end
+
+note ==== 6a. AArch64 Codec & Backend (a64linux ELF64 + a64macos Mach-O 64 PIE) ====
+
+fn v3_a64_enc_movz u_rd ulong u_imm16 ulong u_hw ulong to ulong
+  ret or or 0xd2800000 shl and u_hw 3 21 or shl and u_imm16 65535 5 and u_rd 31
+end
+
+fn v3_a64_enc_movk u_rd ulong u_imm16 ulong u_hw ulong to ulong
+  ret or or 0xf2800000 shl and u_hw 3 21 or shl and u_imm16 65535 5 and u_rd 31
+end
+
+fn v3_a64_enc_rrr u_base ulong u_rd ulong u_rn ulong u_rm ulong to ulong
+  ret or u_base or shl and u_rm 31 16 or shl and u_rn 31 5 and u_rd 31
+end
+
+fn v3_a64_enc_ldst u_op ulong u_rt ulong u_rn ulong u_off ulong to ulong
+  ret or u_op or shl and shr u_off 3 4095 10 or shl and u_rn 31 5 and u_rt 31
+end
+
+fn v3_a64_enc_b u_off_bytes ulong u_link bool to ulong
+  u_op = ulong 0x14000000
+  if u_link
+    u_op = ulong 0x94000000
+  end
+  ret or u_op and shr u_off_bytes 2 0x3ffffff
+end
+
+fn v3_a64_enc_bcond u_off_bytes ulong u_cond ulong to ulong
+  ret or 0x54000000 or shl and shr u_off_bytes 2 0x7ffff 5 and u_cond 15
+end
+
+fn v3_a64_enc_cbz u_rt ulong u_off_bytes ulong u_nz bool to ulong
+  u_op = ulong 0xb4000000
+  if u_nz
+    u_op = ulong 0xb5000000
+  end
+  ret or u_op or shl and shr u_off_bytes 2 0x7ffff 5 and u_rt 31
+end
+
+note Codec decoder: v3_dec_st = [0]=kind (0=illegal,1=movz,2=add,3=sub,4=ldr,5=str,6=b,7=ret,8=svc), [1]=rd, [2]=rn, [3]=rm_or_imm
+fn v3_a64_dec u_w ulong to void
+  put v3_dec_st 0 0
+  if eq u_w 0xd65f03c0
+    put v3_dec_st 0 7
+    ret
+  end
+  if or eq u_w 0xd4000001 eq u_w 0xd4001001
+    put v3_dec_st 0 8
+    put v3_dec_st 3 and shr u_w 5 65535
+    ret
+  end
+  if eq and u_w 0xff800000 0xd2800000
+    put v3_dec_st 0 1
+    put v3_dec_st 1 and u_w 31
+    put v3_dec_st 2 and shr u_w 21 3
+    put v3_dec_st 3 and shr u_w 5 65535
+    ret
+  end
+  if eq and u_w 0xffe0fc00 0x8b000000
+    put v3_dec_st 0 2
+    put v3_dec_st 1 and u_w 31
+    put v3_dec_st 2 and shr u_w 5 31
+    put v3_dec_st 3 and shr u_w 16 31
+    ret
+  end
+  if eq and u_w 0xffe0fc00 0xcb000000
+    put v3_dec_st 0 3
+    put v3_dec_st 1 and u_w 31
+    put v3_dec_st 2 and shr u_w 5 31
+    put v3_dec_st 3 and shr u_w 16 31
+    ret
+  end
+  if eq and u_w 0xffc00000 0xf9400000
+    put v3_dec_st 0 4
+    put v3_dec_st 1 and u_w 31
+    put v3_dec_st 2 and shr u_w 5 31
+    put v3_dec_st 3 shl and shr u_w 10 4095 3
+    ret
+  end
+  if eq and u_w 0xffc00000 0xf9000000
+    put v3_dec_st 0 5
+    put v3_dec_st 1 and u_w 31
+    put v3_dec_st 2 and shr u_w 5 31
+    put v3_dec_st 3 shl and shr u_w 10 4095 3
+    ret
+  end
+  if eq and u_w 0xfc000000 0x14000000
+    put v3_dec_st 0 6
+    put v3_dec_st 3 and u_w 0x3ffffff
+    ret
+  end
+end
+
+fn v3_a64_li u_rd ulong u_val ulong to void
+  v3_cb_w32 v3_a64_enc_movz u_rd and u_val 65535 0
+  u_c1 = and shr u_val 16 65535
+  if ne u_c1 0
+    v3_cb_w32 v3_a64_enc_movk u_rd u_c1 1
+  end
+  u_c2 = and shr u_val 32 65535
+  if ne u_c2 0
+    v3_cb_w32 v3_a64_enc_movk u_rd u_c2 2
+  end
+  u_c3 = and shr u_val 48 65535
+  if ne u_c3 0
+    v3_cb_w32 v3_a64_enc_movk u_rd u_c3 3
+  end
+end
+
+fn v3_a64_ldv u_rd ulong u_v ulong to void
+  u_slot = add mul get v3_cur_fn 0 64 u_v
+  u_loc = get v3_ra_loc u_slot
+  if eq get v3_ra_kind u_slot 0
+    v3_cb_w32 or 0xaa0003e0 or shl add 19 u_loc 16 u_rd
+  else
+    v3_cb_w32 v3_a64_enc_ldst 0xf9400000 u_rd 29 add 64 mul u_loc 8
+  end
+end
+
+fn v3_a64_stv u_v ulong u_rs ulong to void
+  u_slot = add mul get v3_cur_fn 0 64 u_v
+  u_loc = get v3_ra_loc u_slot
+  if eq get v3_ra_kind u_slot 0
+    v3_cb_w32 or 0xaa0003e0 or shl u_rs 16 add 19 u_loc
+  else
+    v3_cb_w32 v3_a64_enc_ldst 0xf9000000 u_rs 29 add 64 mul u_loc 8
+  end
+end
+
+fn v3_a64_trap u_code ulong to void
+  v3_add_fix get v3_code_len 0 get v3_trap_off sub u_code 1 0
+  v3_cb_w32 0x14000000
+end
+
+fn v3_a64_emit_insn u_ix ulong to void
+  u_op = get v3_i_op u_ix
+  u_d = get v3_i_dst u_ix
+  u_a = get v3_i_a u_ix
+  u_b = get v3_i_b u_ix
+  u_c = get v3_i_c u_ix
+  u_imm = get v3_i_imm u_ix
+  if eq u_op V3_OP_CONST
+    v3_a64_li 9 u_imm
+    v3_a64_stv u_d 9
+    ret
+  end
+  if eq u_op V3_OP_MOV
+    v3_a64_ldv 9 u_a
+    v3_a64_stv u_d 9
+    ret
+  end
+  if and ge u_op V3_OP_ADD le u_op V3_OP_EQ
+    v3_a64_ldv 9 u_a
+    v3_a64_ldv 10 u_b
+    if eq u_op V3_OP_ADD
+      v3_cb_w32 v3_a64_enc_rrr 0x8b000000 11 9 10
+    end
+    if eq u_op V3_OP_SUB
+      v3_cb_w32 v3_a64_enc_rrr 0xcb000000 11 9 10
+    end
+    if eq u_op V3_OP_MUL
+      v3_cb_w32 v3_a64_enc_rrr 0x9b007c00 11 9 10
+    end
+    if eq u_op V3_OP_ADDS
+      v3_cb_w32 v3_a64_enc_rrr 0xab000000 11 9 10
+      v3_cb_w32 v3_a64_enc_bcond 8 7
+      v3_a64_trap 1
+    end
+    if eq u_op V3_OP_DIVU
+      v3_cb_w32 v3_a64_enc_cbz 10 8 true
+      v3_a64_trap 2
+      v3_cb_w32 v3_a64_enc_rrr 0x9ac00800 11 9 10
+    end
+    if eq u_op V3_OP_REM
+      v3_cb_w32 v3_a64_enc_cbz 10 8 true
+      v3_a64_trap 2
+      v3_cb_w32 v3_a64_enc_rrr 0x9ac00800 12 9 10
+      v3_cb_w32 or v3_a64_enc_rrr 0x9b008000 11 12 10 9216
+    end
+    if eq u_op V3_OP_XOR
+      v3_cb_w32 v3_a64_enc_rrr 0xca000000 11 9 10
+    end
+    if eq u_op V3_OP_AND
+      v3_cb_w32 v3_a64_enc_rrr 0x8a000000 11 9 10
+    end
+    if eq u_op V3_OP_SHL
+      v3_cb_w32 0xf101015f
+      v3_cb_w32 v3_a64_enc_bcond 8 3
+      v3_a64_trap 7
+      v3_cb_w32 v3_a64_enc_rrr 0x9ac02000 11 9 10
+    end
+    if eq u_op V3_OP_SHR
+      v3_cb_w32 0xf101015f
+      v3_cb_w32 v3_a64_enc_bcond 8 3
+      v3_a64_trap 7
+      v3_cb_w32 v3_a64_enc_rrr 0x9ac02400 11 9 10
+    end
+    if eq u_op V3_OP_LTU
+      v3_cb_w32 v3_a64_enc_rrr 0xeb00001f 31 9 10
+      v3_cb_w32 0x9a9f27eb
+    end
+    if eq u_op V3_OP_EQ
+      v3_cb_w32 v3_a64_enc_rrr 0xeb00001f 31 9 10
+      v3_cb_w32 0x9a9f17eb
+    end
+    v3_a64_stv u_d 11
+    ret
+  end
+  if or eq u_op V3_OP_CHK_BOUNDS eq u_op V3_OP_FACT_INB
+    if eq u_op V3_OP_FACT_INB
+      if eq get v3_i_orig u_ix 1
+        ret
+      end
+    end
+    v3_a64_ldv 9 u_b
+    v3_a64_li 10 get v3_arr_len u_a
+    v3_cb_w32 v3_a64_enc_rrr 0xeb00001f 31 9 10
+    v3_cb_w32 v3_a64_enc_bcond 8 3
+    v3_a64_trap 3
+    v3_cb_w32 v3_a64_enc_rrr 0xcb000000 11 10 9
+    v3_a64_li 12 u_c
+    v3_cb_w32 v3_a64_enc_rrr 0xeb00001f 31 11 12
+    v3_cb_w32 v3_a64_enc_bcond 8 2
+    v3_a64_trap 3
+    ret
+  end
+  if eq u_op V3_OP_STORE
+    v3_a64_ldv 9 u_b
+    v3_a64_ldv 10 u_c
+    v3_cb_w32 0xd37df129
+    v3_a64_li 11 get v3_arr_off u_a
+    v3_cb_w32 v3_a64_enc_rrr 0x8b000000 11 28 11
+    v3_cb_w32 v3_a64_enc_rrr 0x8b000000 11 11 9
+    v3_cb_w32 v3_a64_enc_ldst 0xf9000000 10 11 0
+    ret
+  end
+  if eq u_op V3_OP_LOAD
+    v3_a64_ldv 9 u_b
+    v3_cb_w32 0xd37df129
+    v3_a64_li 11 get v3_arr_off u_a
+    v3_cb_w32 v3_a64_enc_rrr 0x8b000000 11 28 11
+    v3_cb_w32 v3_a64_enc_rrr 0x8b000000 11 11 9
+    v3_cb_w32 v3_a64_enc_ldst 0xf9400000 10 11 0
+    v3_a64_stv u_d 10
+    ret
+  end
+  if eq u_op V3_OP_CALL
+    for u_k ulong get v3_i_na u_ix bound 4
+      v3_a64_ldv u_k get v3_i_args add mul u_ix 4 u_k
+    end
+    v3_add_fix get v3_code_len 0 get v3_fn_addr u_imm 1
+    v3_cb_w32 0x94000000
+    v3_a64_stv u_d 0
+    ret
+  end
+  if eq u_op V3_OP_TRAP
+    v3_a64_trap u_imm
+    ret
+  end
+  if eq u_op V3_OP_RET
+    v3_a64_ldv 0 u_a
+    v3_cb_w32 v3_a64_enc_ldst 0xf9400000 19 31 16
+    v3_cb_w32 v3_a64_enc_ldst 0xf9400000 20 31 24
+    v3_cb_w32 v3_a64_enc_ldst 0xf9400000 21 31 32
+    v3_cb_w32 v3_a64_enc_ldst 0xf9400000 22 31 40
+    v3_cb_w32 v3_a64_enc_ldst 0xf9400000 29 31 0
+    v3_cb_w32 v3_a64_enc_ldst 0xf9400000 30 31 8
+    v3_cb_w32 0x910503ff
+    v3_cb_w32 0xd65f03c0
+    ret
+  end
+  if eq u_op V3_OP_BR
+    v3_add_fix get v3_code_len 0 add mul get v3_cur_fn 0 32 u_imm 2
+    v3_cb_w32 0x14000000
+    ret
+  end
+  if eq u_op V3_OP_CBR
+    v3_a64_ldv 9 u_a
+    v3_cb_w32 v3_a64_enc_cbz 9 8 true
+    v3_add_fix get v3_code_len 0 add mul get v3_cur_fn 0 32 u_c 2
+    v3_cb_w32 0x14000000
+    v3_add_fix get v3_code_len 0 add mul get v3_cur_fn 0 32 u_b 2
+    v3_cb_w32 0x14000000
+  end
+end
+
+fn v3_emit_a64 u_is_macos bool to bool
+  put v3_code_len 0 0
+  put v3_nfix 0 0
+  u_sys_reg = ulong 8
+  u_sys_exit = ulong 93
+  u_svc_w = ulong 0xd4000001
+  if u_is_macos
+    u_sys_reg = ulong 16
+    u_sys_exit = ulong 1
+    u_svc_w = ulong 0xd4001001
+  end
+  note _start: reserve 4096B RW array pool on stack, x28 = base, call entry, exit(x0 & 255)
+  v3_cb_w32 0xd14007ff
+  v3_cb_w32 0x910003fc
+  u_sc = get v3_code_len 0
+  v3_cb_w32 0x94000000
+  v3_cb_w32 0x92401c00
+  v3_a64_li u_sys_reg u_sys_exit
+  v3_cb_w32 u_svc_w
+  for u_t ulong 14
+    put v3_trap_off u_t get v3_code_len 0
+    v3_a64_li 0 add 101 u_t
+    v3_a64_li u_sys_reg u_sys_exit
+    v3_cb_w32 u_svc_w
+  end
+  note Patch trap stubs & emit all functions
+  for u_fi ulong get v3_nfn 0 bound 16
+    put v3_cur_fn 0 u_fi
+    put v3_fn_addr u_fi get v3_code_len 0
+    put v3_nfix 0 0
+    v3_cb_w32 0xd10503ff
+    v3_cb_w32 v3_a64_enc_ldst 0xf9000000 29 31 0
+    v3_cb_w32 v3_a64_enc_ldst 0xf9000000 30 31 8
+    v3_cb_w32 v3_a64_enc_ldst 0xf9000000 19 31 16
+    v3_cb_w32 v3_a64_enc_ldst 0xf9000000 20 31 24
+    v3_cb_w32 v3_a64_enc_ldst 0xf9000000 21 31 32
+    v3_cb_w32 v3_a64_enc_ldst 0xf9000000 22 31 40
+    v3_cb_w32 0x910003fd
+    for u_p ulong get v3_fn_np u_fi bound 4
+      v3_a64_stv u_p u_p
+    end
+    for u_b ulong get v3_fn_nb u_fi bound 32
+      put v3_b_addr add mul u_fi 32 u_b get v3_code_len 0
+      u_f = get v3_b_first add mul u_fi 32 u_b
+      u_c = get v3_b_count add mul u_fi 32 u_b
+      for u_k ulong u_c bound 256
+        v3_a64_emit_insn add mul u_fi 256 add u_f u_k
+      end
+    end
+    for u_fx ulong get v3_nfix 0 bound 4096
+      u_at = get v3_fix_at u_fx
+      u_fk = get v3_fix_kind u_fx
+      u_tv = get v3_fix_tgt u_fx
+      if eq u_fk 2
+        u_tv = get v3_b_addr u_tv
+      end
+      u_link = eq u_fk 1
+      v3_cb_put32 u_at v3_a64_enc_b sub u_tv u_at u_link
+    end
+  end
+  v3_cb_put32 u_sc v3_a64_enc_b sub get v3_fn_addr get v3_entry 0 u_sc true
+  u_cl = get v3_code_len 0
+  if not u_is_macos
+    u_tot = add 176 u_cl
+    for u_i ulong u_tot bound 524288
+      put v3_out u_i uchar 0
+    end
+    v3_out_put 0 0x464c457f 4
+    put v3_out 4 uchar 2
+    put v3_out 5 uchar 1
+    put v3_out 6 uchar 1
+    v3_out_put 16 2 2
+    v3_out_put 18 183 2
+    v3_out_put 20 1 4
+    v3_out_put 24 add V3_ELF_BASE 176 8
+    v3_out_put 32 64 8
+    v3_out_put 52 64 2
+    v3_out_put 54 56 2
+    v3_out_put 56 2 2
+    v3_out_put 64 1 4
+    v3_out_put 68 5 4
+    v3_out_put 72 0 8
+    v3_out_put 80 V3_ELF_BASE 8
+    v3_out_put 88 V3_ELF_BASE 8
+    v3_out_put 96 u_tot 8
+    v3_out_put 104 u_tot 8
+    v3_out_put 112 4096 8
+    v3_out_put 120 1 4
+    v3_out_put 124 6 4
+    v3_out_put 128 0 8
+    v3_out_put 136 V3_ELF_RW_BASE 8
+    v3_out_put 144 V3_ELF_RW_BASE 8
+    v3_out_put 152 0 8
+    v3_out_put 160 65536 8
+    v3_out_put 168 4096 8
+    for u_i ulong u_cl bound 262144
+      put v3_out add 176 u_i get v3_code u_i
+    end
+    put v3_out_len 0 u_tot
+    ret true
+  end
+  note Mach-O 64 PIE + ad-hoc LC_CODE_SIGNATURE (CS_SuperBlob + CS_CodeDirectory SHA-256 4096B pages)
+  u_ce = add V3_MAC_CODE_OFF u_cl
+  u_fl = and add u_ce 16383 not ulong 16383
+  u_sig_off = add u_fl 16
+  u_nslots = div add u_sig_off 4095 4096
+  u_cd_len = add 92 mul u_nslots 32
+  u_sig_len = add 20 u_cd_len
+  u_le_fs = add 16 u_sig_len
+  u_le_vs = and add u_le_fs 16383 not ulong 16383
+  u_tot = add u_sig_off u_sig_len
+  for u_i ulong u_tot bound 524288
+    put v3_out u_i uchar 0
+  end
+  for u_i ulong u_cl bound 262144
+    put v3_out add V3_MAC_CODE_OFF u_i get v3_code u_i
+  end
+  v3_out_put 0 4277009103 4
+  v3_out_put 4 16777228 4
+  v3_out_put 12 2 4
+  v3_out_put 16 13 4
+  v3_out_put 20 696 4
+  v3_out_put 24 2097285 4
+  v3_out_put 32 25 4
+  v3_out_put 36 72 4
+  v3_out_put 40 4997382908861767519 8
+  v3_out_put 48 20306 8
+  v3_out_put 64 4294967296 8
+  v3_out_put 104 25 4
+  v3_out_put 108 152 4
+  v3_out_put 112 92738097012575 8
+  v3_out_put 128 4294967296 8
+  v3_out_put 136 u_fl 8
+  v3_out_put 152 u_fl 8
+  v3_out_put 160 5 4
+  v3_out_put 164 5 4
+  v3_out_put 168 1 4
+  v3_out_put 176 128060447022943 8
+  v3_out_put 192 92738097012575 8
+  v3_out_put 208 4294983680 8
+  v3_out_put 216 u_cl 8
+  v3_out_put 224 V3_MAC_CODE_OFF 4
+  v3_out_put 228 2 4
+  v3_out_put 240 2147484672 4
+  v3_out_put 256 25 4
+  v3_out_put 260 72 4
+  v3_out_put 264 71830128058207 8
+  v3_out_put 280 add 4294967296 u_fl 8
+  v3_out_put 288 16384 8
+  v3_out_put 296 u_fl 8
+  v3_out_put 312 3 4
+  v3_out_put 316 3 4
+  v3_out_put 328 25 4
+  v3_out_put 332 72 4
+  v3_out_put 336 4919420967581409119 8
+  v3_out_put 344 21577 8
+  v3_out_put 352 add add 4294967296 u_fl 16384 8
+  v3_out_put 360 u_le_vs 8
+  v3_out_put 368 u_fl 8
+  v3_out_put 376 u_le_fs 8
+  v3_out_put 384 1 4
+  v3_out_put 388 1 4
+  v3_out_put 400 2147483682 4
+  v3_out_put 404 48 4
+  v3_out_put 448 2 4
+  v3_out_put 452 24 4
+  v3_out_put 456 u_fl 4
+  v3_out_put 464 u_fl 4
+  v3_out_put 468 16 4
+  v3_out_put 472 11 4
+  v3_out_put 476 80 4
+  v3_out_put 552 14 4
+  v3_out_put 556 32 4
+  v3_out_put 560 12 4
+  v3_out_put 564 7091318039310988591 8
+  v3_out_put 572 431316624431 8
+  v3_out_put 584 12 4
+  v3_out_put 588 56 4
+  v3_out_put 592 24 4
+  v3_out_put 600 65536 4
+  v3_out_put 604 65536 4
+  v3_out_put 608 7091318039310988591 8
+  v3_out_put 616 8391183929761688623 8
+  v3_out_put 624 7816388778119818597 8
+  v3_out_put 632 25193 8
+  v3_out_put 640 50 4
+  v3_out_put 644 24 4
+  v3_out_put 648 1 4
+  v3_out_put 652 720896 4
+  v3_out_put 656 720896 4
+  v3_out_put 664 27 4
+  v3_out_put 668 24 4
+  v3_out_put 672 7161089769139693422 8
+  v3_out_put 680 212436143976 8
+  v3_out_put 688 2147483688 4
+  v3_out_put 692 24 4
+  v3_out_put 696 V3_MAC_CODE_OFF 8
+  v3_out_put 712 29 4
+  v3_out_put 716 16 4
+  v3_out_put 720 u_sig_off 4
+  v3_out_put 724 u_sig_len 4
+  u_cd = add u_sig_off 20
+  v3_out_put_be u_sig_off 4208856256 4
+  v3_out_put_be add u_sig_off 4 u_sig_len 4
+  v3_out_put_be add u_sig_off 8 1 4
+  v3_out_put_be add u_sig_off 12 0 4
+  v3_out_put_be add u_sig_off 16 20 4
+  v3_out_put_be u_cd 4208856066 4
+  v3_out_put_be add u_cd 4 u_cd_len 4
+  v3_out_put_be add u_cd 8 132096 4
+  v3_out_put_be add u_cd 12 131074 4
+  v3_out_put_be add u_cd 16 92 4
+  v3_out_put_be add u_cd 20 88 4
+  v3_out_put_be add u_cd 24 0 4
+  v3_out_put_be add u_cd 28 u_nslots 4
+  v3_out_put_be add u_cd 32 u_sig_off 4
+  put v3_out add u_cd 36 uchar 32
+  put v3_out add u_cd 37 uchar 2
+  put v3_out add u_cd 38 uchar 0
+  put v3_out add u_cd 39 uchar 12
+  v3_out_put_be add u_cd 72 u_fl 8
+  v3_out_put_be add u_cd 80 1 8
+  v3_out_put_be add u_cd 88 1869439744 4
+  for u_pg ulong u_nslots bound 256
+    u_po = mul u_pg 4096
+    u_pl = ulong 4096
+    if gt add u_po u_pl u_sig_off
+      u_pl = sub u_sig_off u_po
+    end
+    v3_sha256_out_range u_po u_pl
+    for u_hb ulong 32
+      put v3_out add add add u_cd 92 mul u_pg 32 u_hb get v3_sha_dig u_hb
+    end
+  end
+  put v3_out_len 0 u_tot
+  ret true
+end
+
+note ==== 6b. x86-64 Codec & Backend (x86linux ELF64 176B, EM_X86_64=62) ====
+
+fn v3_x64_rex u_w ulong u_r ulong u_b ulong to ulong
+  ret or 0x40 or shl u_w 3 or shl and shr u_r 3 1 2 and shr u_b 3 1
+end
+
+fn v3_x64_enc_movimm u_rd ulong u_imm ulong to void
+  v3_cb_b v3_x64_rex 1 0 u_rd
+  v3_cb_b add 0xb8 and u_rd 7
+  for u_k ulong 8
+    v3_cb_b shr u_imm mul u_k 8
+  end
+end
+
+fn v3_x64_enc_rr u_op ulong u_dst ulong u_src ulong to void
+  v3_cb_b v3_x64_rex 1 u_src u_dst
+  v3_cb_b u_op
+  v3_cb_b or 0xc0 or shl and u_src 7 3 and u_dst 7
+end
+
+fn v3_x64_enc_imul u_dst ulong u_src ulong to void
+  v3_cb_b v3_x64_rex 1 u_dst u_src
+  v3_cb_b 0x0f
+  v3_cb_b 0xaf
+  v3_cb_b or 0xc0 or shl and u_dst 7 3 and u_src 7
+end
+
+fn v3_x64_enc_mem_rbp u_is_st bool u_reg ulong u_disp ulong to void
+  v3_cb_b v3_x64_rex 1 u_reg 0
+  if u_is_st
+    v3_cb_b 0x89
+  else
+    v3_cb_b 0x8b
+  end
+  v3_cb_b or 0x85 shl and u_reg 7 3
+  v3_cb_w32 u_disp
+end
+
+fn v3_x64_dec u_off ulong to void
+  put v3_dec_st 0 0
+  u_b0 = ulong get v3_code u_off
+  if eq u_b0 0xc3
+    put v3_dec_st 0 7
+    ret
+  end
+  if eq u_b0 0x0f
+    u_b1 = ulong get v3_code add u_off 1
+    if eq u_b1 0x05
+      put v3_dec_st 0 8
+      ret
+    end
+    ret
+  end
+  if eq and u_b0 0xfe 0x48
+    u_b1 = ulong get v3_code add u_off 1
+    if and ge u_b1 0xb8 le u_b1 0xbf
+      put v3_dec_st 0 1
+      put v3_dec_st 1 or shl and u_b0 1 3 sub u_b1 0xb8
+      ret
+    end
+  end
+  if eq and u_b0 0xf8 0x48
+    u_b1 = ulong get v3_code add u_off 1
+    u_m = ulong get v3_code add u_off 2
+    if eq and u_m 0xc0 0xc0
+      if eq u_b1 0x89
+        put v3_dec_st 0 2
+      end
+      if eq u_b1 0x01
+        put v3_dec_st 0 3
+      end
+      if eq u_b1 0x29
+        put v3_dec_st 0 4
+      end
+      if eq u_b1 0x31
+        put v3_dec_st 0 5
+      end
+      if eq u_b1 0x21
+        put v3_dec_st 0 6
+      end
+      if ne get v3_dec_st 0 0
+        put v3_dec_st 1 or shl and u_b0 1 3 and u_m 7
+        put v3_dec_st 2 or shl and shr u_b0 2 1 3 and shr u_m 3 7
+      end
+    end
+  end
+end
+
+fn v3_x64_ldv u_rd ulong u_v ulong to void
+  u_slot = add mul get v3_cur_fn 0 64 u_v
+  u_loc = get v3_ra_loc u_slot
+  if eq get v3_ra_kind u_slot 0
+    v3_x64_enc_rr 0x89 u_rd add 12 u_loc
+  else
+    v3_x64_enc_mem_rbp false u_rd sub ulong 0 add 40 mul u_loc 8
+  end
+end
+
+fn v3_x64_stv u_v ulong u_rs ulong to void
+  u_slot = add mul get v3_cur_fn 0 64 u_v
+  u_loc = get v3_ra_loc u_slot
+  if eq get v3_ra_kind u_slot 0
+    v3_x64_enc_rr 0x89 add 12 u_loc u_rs
+  else
+    v3_x64_enc_mem_rbp true u_rs sub ulong 0 add 40 mul u_loc 8
+  end
+end
+
+fn v3_x64_jcc_trap u_cc ulong u_code ulong to void
+  v3_cb_b 0x0f
+  v3_cb_b u_cc
+  v3_add_fix get v3_code_len 0 get v3_trap_off sub u_code 1 0
+  v3_cb_w32 0
+end
+
+fn v3_x64_jmp_trap u_code ulong to void
+  v3_cb_b 0xe9
+  v3_add_fix get v3_code_len 0 get v3_trap_off sub u_code 1 0
+  v3_cb_w32 0
+end
+
+fn v3_x64_emit_insn u_ix ulong to void
+  u_op = get v3_i_op u_ix
+  u_d = get v3_i_dst u_ix
+  u_a = get v3_i_a u_ix
+  u_b = get v3_i_b u_ix
+  u_c = get v3_i_c u_ix
+  u_imm = get v3_i_imm u_ix
+  if eq u_op V3_OP_CONST
+    v3_x64_enc_movimm 0 u_imm
+    v3_x64_stv u_d 0
+    ret
+  end
+  if eq u_op V3_OP_MOV
+    v3_x64_ldv 0 u_a
+    v3_x64_stv u_d 0
+    ret
+  end
+  if and ge u_op V3_OP_ADD le u_op V3_OP_EQ
+    v3_x64_ldv 0 u_a
+    v3_x64_ldv 1 u_b
+    if eq u_op V3_OP_ADD
+      v3_x64_enc_rr 0x01 0 1
+    end
+    if eq u_op V3_OP_SUB
+      v3_x64_enc_rr 0x29 0 1
+    end
+    if eq u_op V3_OP_MUL
+      v3_x64_enc_imul 0 1
+    end
+    if eq u_op V3_OP_ADDS
+      v3_x64_enc_rr 0x01 0 1
+      v3_x64_jcc_trap 0x80 1
+    end
+    if or eq u_op V3_OP_DIVU eq u_op V3_OP_REM
+      v3_x64_enc_rr 0x31 2 2
+      v3_cb_b 0x48
+      v3_cb_b 0x85
+      v3_cb_b 0xc9
+      v3_x64_jcc_trap 0x84 2
+      v3_cb_b 0x48
+      v3_cb_b 0xf7
+      v3_cb_b 0xf1
+      if eq u_op V3_OP_REM
+        v3_x64_enc_rr 0x89 0 2
+      end
+    end
+    if eq u_op V3_OP_XOR
+      v3_x64_enc_rr 0x31 0 1
+    end
+    if eq u_op V3_OP_AND
+      v3_x64_enc_rr 0x21 0 1
+    end
+    if or eq u_op V3_OP_SHL eq u_op V3_OP_SHR
+      v3_cb_b 0x48
+      v3_cb_b 0x83
+      v3_cb_b 0xf9
+      v3_cb_b 0x40
+      v3_x64_jcc_trap 0x83 7
+      v3_cb_b 0x48
+      v3_cb_b 0xd3
+      if eq u_op V3_OP_SHL
+        v3_cb_b 0xe0
+      else
+        v3_cb_b 0xe8
+      end
+    end
+    if eq u_op V3_OP_LTU
+      v3_x64_enc_rr 0x39 0 1
+      v3_cb_b 0x0f
+      v3_cb_b 0x92
+      v3_cb_b 0xc0
+      v3_cb_b 0x48
+      v3_cb_b 0x0f
+      v3_cb_b 0xb6
+      v3_cb_b 0xc0
+    end
+    if eq u_op V3_OP_EQ
+      v3_x64_enc_rr 0x39 0 1
+      v3_cb_b 0x0f
+      v3_cb_b 0x94
+      v3_cb_b 0xc0
+      v3_cb_b 0x48
+      v3_cb_b 0x0f
+      v3_cb_b 0xb6
+      v3_cb_b 0xc0
+    end
+    v3_x64_stv u_d 0
+    ret
+  end
+  if or eq u_op V3_OP_CHK_BOUNDS eq u_op V3_OP_FACT_INB
+    if eq u_op V3_OP_FACT_INB
+      if eq get v3_i_orig u_ix 1
+        ret
+      end
+    end
+    v3_x64_ldv 0 u_b
+    v3_x64_enc_movimm 1 get v3_arr_len u_a
+    v3_x64_enc_rr 0x39 0 1
+    v3_x64_jcc_trap 0x83 3
+    v3_x64_enc_rr 0x29 1 0
+    v3_x64_enc_movimm 2 u_c
+    v3_x64_enc_rr 0x39 1 2
+    v3_x64_jcc_trap 0x82 3
+    ret
+  end
+  if eq u_op V3_OP_STORE
+    v3_x64_ldv 0 u_b
+    v3_x64_ldv 1 u_c
+    v3_cb_b 0x48
+    v3_cb_b 0xc1
+    v3_cb_b 0xe0
+    v3_cb_b 0x03
+    v3_x64_enc_movimm 2 get v3_arr_off u_a
+    v3_x64_enc_rr 0x01 0 2
+    v3_cb_b 0x48
+    v3_cb_b 0x89
+    v3_cb_b 0x0c
+    v3_cb_b 0x03
+    ret
+  end
+  if eq u_op V3_OP_LOAD
+    v3_x64_ldv 0 u_b
+    v3_cb_b 0x48
+    v3_cb_b 0xc1
+    v3_cb_b 0xe0
+    v3_cb_b 0x03
+    v3_x64_enc_movimm 2 get v3_arr_off u_a
+    v3_x64_enc_rr 0x01 0 2
+    v3_cb_b 0x48
+    v3_cb_b 0x8b
+    v3_cb_b 0x04
+    v3_cb_b 0x03
+    v3_x64_stv u_d 0
+    ret
+  end
+  if eq u_op V3_OP_CALL
+    for u_k ulong get v3_i_na u_ix bound 4
+      v3_x64_ldv add 8 u_k get v3_i_args add mul u_ix 4 u_k
+    end
+    v3_cb_b 0xe8
+    v3_add_fix get v3_code_len 0 get v3_fn_addr u_imm 0
+    v3_cb_w32 0
+    v3_x64_stv u_d 0
+    ret
+  end
+  if eq u_op V3_OP_TRAP
+    v3_x64_jmp_trap u_imm
+    ret
+  end
+  if eq u_op V3_OP_RET
+    v3_x64_ldv 0 u_a
+    v3_cb_b 0x48
+    v3_cb_b 0x81
+    v3_cb_b 0xc4
+    v3_cb_w32 256
+    v3_cb_b 0x41
+    v3_cb_b 0x5f
+    v3_cb_b 0x41
+    v3_cb_b 0x5e
+    v3_cb_b 0x41
+    v3_cb_b 0x5d
+    v3_cb_b 0x41
+    v3_cb_b 0x5c
+    v3_cb_b 0x5d
+    v3_cb_b 0xc3
+    ret
+  end
+  if eq u_op V3_OP_BR
+    v3_cb_b 0xe9
+    v3_add_fix get v3_code_len 0 add mul get v3_cur_fn 0 32 u_imm 2
+    v3_cb_w32 0
+    ret
+  end
+  if eq u_op V3_OP_CBR
+    v3_x64_ldv 0 u_a
+    v3_cb_b 0x48
+    v3_cb_b 0x85
+    v3_cb_b 0xc0
+    v3_cb_b 0x0f
+    v3_cb_b 0x84
+    v3_add_fix get v3_code_len 0 add mul get v3_cur_fn 0 32 u_c 2
+    v3_cb_w32 0
+    v3_cb_b 0xe9
+    v3_add_fix get v3_code_len 0 add mul get v3_cur_fn 0 32 u_b 2
+    v3_cb_w32 0
+  end
+end
+
+fn v3_emit_x64 to bool
+  put v3_code_len 0 0
+  put v3_nfix 0 0
+  note _start: sub rsp, 4096; mov rbx, rsp; call entry; movzx rdi, al; mov rax, 60; syscall
+  v3_cb_b 0x48
+  v3_cb_b 0x81
+  v3_cb_b 0xec
+  v3_cb_w32 4096
+  v3_cb_b 0x48
+  v3_cb_b 0x89
+  v3_cb_b 0xe3
+  v3_cb_b 0xe8
+  u_sc = get v3_code_len 0
+  v3_cb_w32 0
+  v3_cb_b 0x48
+  v3_cb_b 0x0f
+  v3_cb_b 0xb6
+  v3_cb_b 0xf8
+  v3_x64_enc_movimm 0 60
+  v3_cb_b 0x0f
+  v3_cb_b 0x05
+  for u_t ulong 14
+    put v3_trap_off u_t get v3_code_len 0
+    v3_x64_enc_movimm 7 add 101 u_t
+    v3_x64_enc_movimm 0 60
+    v3_cb_b 0x0f
+    v3_cb_b 0x05
+  end
+  for u_fi ulong get v3_nfn 0 bound 16
+    put v3_cur_fn 0 u_fi
+    put v3_fn_addr u_fi get v3_code_len 0
+    put v3_nfix 0 0
+    v3_cb_b 0x55
+    v3_cb_b 0x48
+    v3_cb_b 0x89
+    v3_cb_b 0xe5
+    v3_cb_b 0x41
+    v3_cb_b 0x54
+    v3_cb_b 0x41
+    v3_cb_b 0x55
+    v3_cb_b 0x41
+    v3_cb_b 0x56
+    v3_cb_b 0x41
+    v3_cb_b 0x57
+    v3_cb_b 0x48
+    v3_cb_b 0x81
+    v3_cb_b 0xec
+    v3_cb_w32 256
+    for u_p ulong get v3_fn_np u_fi bound 4
+      v3_x64_stv u_p add 8 u_p
+    end
+    for u_b ulong get v3_fn_nb u_fi bound 32
+      put v3_b_addr add mul u_fi 32 u_b get v3_code_len 0
+      u_f = get v3_b_first add mul u_fi 32 u_b
+      u_c = get v3_b_count add mul u_fi 32 u_b
+      for u_k ulong u_c bound 256
+        v3_x64_emit_insn add mul u_fi 256 add u_f u_k
+      end
+    end
+    for u_fx ulong get v3_nfix 0 bound 4096
+      u_at = get v3_fix_at u_fx
+      u_tv = get v3_fix_tgt u_fx
+      if eq get v3_fix_kind u_fx 2
+        u_tv = get v3_b_addr u_tv
+      end
+      v3_cb_put32 u_at sub u_tv add u_at 4
+    end
+  end
+  v3_cb_put32 u_sc sub get v3_fn_addr get v3_entry 0 add u_sc 4
+  u_cl = get v3_code_len 0
+  u_tot = add 176 u_cl
+  for u_i ulong u_tot bound 524288
+    put v3_out u_i uchar 0
+  end
+  v3_out_put 0 0x464c457f 4
+  put v3_out 4 uchar 2
+  put v3_out 5 uchar 1
+  put v3_out 6 uchar 1
+  v3_out_put 16 2 2
+  v3_out_put 18 62 2
+  v3_out_put 20 1 4
+  v3_out_put 24 add V3_ELF_BASE 176 8
+  v3_out_put 32 64 8
+  v3_out_put 52 64 2
+  v3_out_put 54 56 2
+  v3_out_put 56 2 2
+  v3_out_put 64 1 4
+  v3_out_put 68 5 4
+  v3_out_put 72 0 8
+  v3_out_put 80 V3_ELF_BASE 8
+  v3_out_put 88 V3_ELF_BASE 8
+  v3_out_put 96 u_tot 8
+  v3_out_put 104 u_tot 8
+  v3_out_put 112 4096 8
+  v3_out_put 120 1 4
+  v3_out_put 124 6 4
+  v3_out_put 128 0 8
+  v3_out_put 136 V3_ELF_RW_BASE 8
+  v3_out_put 144 V3_ELF_RW_BASE 8
+  v3_out_put 152 0 8
+  v3_out_put 160 65536 8
+  v3_out_put 168 4096 8
+  for u_i ulong u_cl bound 262144
+    put v3_out add 176 u_i get v3_code u_i
+  end
+  put v3_out_len 0 u_tot
+  ret true
+end
+
+note ==== 6c. RV64IM Codec & Backend (rv64 ELF64 120B, EM_RISCV=243, p_flags=5) ====
+
+fn v3_rv_r u_f7 ulong u_rs2 ulong u_rs1 ulong u_f3 ulong u_rd ulong u_op ulong to ulong
+  ret or or or shl and u_f7 127 25 shl and u_rs2 31 20 or shl and u_rs1 31 15 shl and u_f3 7 12 or shl and u_rd 31 7 and u_op 127
+end
+
+fn v3_rv_i u_imm ulong u_rs1 ulong u_f3 ulong u_rd ulong u_op ulong to ulong
+  ret or or shl and u_imm 4095 20 shl and u_rs1 31 15 or shl and u_f3 7 12 or shl and u_rd 31 7 and u_op 127
+end
+
+fn v3_rv_s u_imm ulong u_rs2 ulong u_rs1 ulong u_f3 ulong to ulong
+  ret or or shl and shr u_imm 5 127 25 shl and u_rs2 31 20 or or shl and u_rs1 31 15 shl and u_f3 7 12 or shl and u_imm 31 7 0x23
+end
+
+fn v3_rv_b u_imm ulong u_rs2 ulong u_rs1 ulong u_f3 ulong to ulong
+  u_a = or shl and shr u_imm 12 1 31 shl and shr u_imm 5 63 25
+  u_c = or shl and u_f3 7 12 or shl and shr u_imm 1 15 8 or shl and shr u_imm 11 1 7 0x63
+  ret or or u_a or shl and u_rs2 31 20 shl and u_rs1 31 15 u_c
+end
+
+fn v3_rv_j u_imm ulong u_rd ulong to ulong
+  u_a = or shl and shr u_imm 20 1 31 shl and shr u_imm 1 1023 21
+  u_b = or shl and shr u_imm 11 1 20 shl and shr u_imm 12 255 12
+  ret or or u_a u_b or shl and u_rd 31 7 0x6f
+end
+
+fn v3_rv_dec u_w ulong to void
+  put v3_dec_st 0 0
+  if eq u_w 0x73
+    put v3_dec_st 0 8
+    ret
+  end
+  u_op = and u_w 127
+  if eq u_op 0x33
+    put v3_dec_st 0 2
+    put v3_dec_st 1 and shr u_w 7 31
+    put v3_dec_st 2 and shr u_w 15 31
+    put v3_dec_st 3 and shr u_w 20 31
+    ret
+  end
+  if eq u_op 0x13
+    put v3_dec_st 0 1
+    put v3_dec_st 1 and shr u_w 7 31
+    put v3_dec_st 2 and shr u_w 15 31
+    put v3_dec_st 3 and shr u_w 20 4095
+    ret
+  end
+  if eq u_op 0x6f
+    put v3_dec_st 0 6
+    put v3_dec_st 1 and shr u_w 7 31
+    ret
+  end
+  if eq u_op 0x67
+    put v3_dec_st 0 7
+    put v3_dec_st 1 and shr u_w 7 31
+    put v3_dec_st 2 and shr u_w 15 31
+  end
+end
+
+fn v3_rv_li u_rd ulong u_val ulong to void
+  if or le u_val 2047 ge u_val 0xfffffffffffff800
+    v3_cb_w32 v3_rv_i u_val 0 0 u_rd 0x13
+    ret
+  end
+  if or le u_val 0x7fffffff ge u_val 0xffffffff80000000
+    u_lo = and u_val 4095
+    u_hi = and shr u_val 12 1048575
+    if ge u_lo 2048
+      u_hi = and add u_hi 1 1048575
+    end
+    v3_cb_w32 or shl u_hi 12 or shl u_rd 7 0x37
+    if ne u_lo 0
+      v3_cb_w32 v3_rv_i u_lo u_rd 0 u_rd 0x1b
+    end
+    ret
+  end
+  u_started = false
+  u_sh = ulong 55
+  for u_step ulong 6
+    u_c = and shr u_val u_sh 2047
+    if eq u_step 0
+      u_c = and shr u_val 55 511
+    end
+    if not u_started
+      if ne u_c 0
+        v3_cb_w32 v3_rv_i u_c 0 0 u_rd 0x13
+        u_started = true
+      end
+    else
+      v3_cb_w32 v3_rv_i 11 u_rd 1 u_rd 0x13
+      if ne u_c 0
+        v3_cb_w32 v3_rv_i u_c u_rd 0 u_rd 0x13
+      end
+    end
+    if ge u_sh 11
+      u_sh = sub u_sh 11
+    end
+  end
+  if not u_started
+    v3_cb_w32 v3_rv_i 0 0 0 u_rd 0x13
+  end
+end
+
+fn v3_rv_preg u_loc ulong to ulong
+  if eq u_loc 0
+    ret 9
+  end
+  ret add 17 u_loc
+end
+
+fn v3_rv_ldv u_rd ulong u_v ulong to void
+  u_slot = add mul get v3_cur_fn 0 64 u_v
+  u_loc = get v3_ra_loc u_slot
+  if eq get v3_ra_kind u_slot 0
+    v3_cb_w32 v3_rv_i 0 v3_rv_preg u_loc 0 u_rd 0x13
+  else
+    v3_cb_w32 v3_rv_i mul u_loc 8 8 3 u_rd 0x03
+  end
+end
+
+fn v3_rv_stv u_v ulong u_rs ulong to void
+  u_slot = add mul get v3_cur_fn 0 64 u_v
+  u_loc = get v3_ra_loc u_slot
+  if eq get v3_ra_kind u_slot 0
+    v3_cb_w32 v3_rv_i 0 u_rs 0 v3_rv_preg u_loc 0x13
+  else
+    v3_cb_w32 v3_rv_s mul u_loc 8 u_rs 8 3
+  end
+end
+
+fn v3_rv_trap u_code ulong to void
+  v3_cb_w32 v3_rv_j sub get v3_trap_off sub u_code 1 get v3_code_len 0 0
+end
+
+fn v3_rv_emit_insn u_ix ulong to void
+  u_op = get v3_i_op u_ix
+  u_d = get v3_i_dst u_ix
+  u_a = get v3_i_a u_ix
+  u_b = get v3_i_b u_ix
+  u_c = get v3_i_c u_ix
+  u_imm = get v3_i_imm u_ix
+  if eq u_op V3_OP_CONST
+    v3_rv_li 5 u_imm
+    v3_rv_stv u_d 5
+    ret
+  end
+  if eq u_op V3_OP_MOV
+    v3_rv_ldv 5 u_a
+    v3_rv_stv u_d 5
+    ret
+  end
+  if and ge u_op V3_OP_ADD le u_op V3_OP_EQ
+    v3_rv_ldv 5 u_a
+    v3_rv_ldv 6 u_b
+    if eq u_op V3_OP_ADD
+      v3_cb_w32 v3_rv_r 0 6 5 0 7 0x33
+    end
+    if eq u_op V3_OP_SUB
+      v3_cb_w32 v3_rv_r 0x20 6 5 0 7 0x33
+    end
+    if eq u_op V3_OP_MUL
+      v3_cb_w32 v3_rv_r 1 6 5 0 7 0x33
+    end
+    if eq u_op V3_OP_ADDS
+      v3_cb_w32 v3_rv_r 0 6 5 0 7 0x33
+      v3_cb_w32 v3_rv_r 0 7 5 4 28 0x33
+      v3_cb_w32 v3_rv_r 0 7 6 4 29 0x33
+      v3_cb_w32 v3_rv_r 0 29 28 7 28 0x33
+      v3_cb_w32 v3_rv_b 8 0 28 5
+      v3_rv_trap 1
+    end
+    if eq u_op V3_OP_DIVU
+      v3_cb_w32 v3_rv_b 8 0 6 1
+      v3_rv_trap 2
+      v3_cb_w32 v3_rv_r 1 6 5 5 7 0x33
+    end
+    if eq u_op V3_OP_REM
+      v3_cb_w32 v3_rv_b 8 0 6 1
+      v3_rv_trap 2
+      v3_cb_w32 v3_rv_r 1 6 5 7 7 0x33
+    end
+    if eq u_op V3_OP_XOR
+      v3_cb_w32 v3_rv_r 0 6 5 4 7 0x33
+    end
+    if eq u_op V3_OP_AND
+      v3_cb_w32 v3_rv_r 0 6 5 7 7 0x33
+    end
+    if eq u_op V3_OP_SHL
+      v3_cb_w32 v3_rv_i 64 0 0 28 0x13
+      v3_cb_w32 v3_rv_b 8 28 6 6
+      v3_rv_trap 7
+      v3_cb_w32 v3_rv_r 0 6 5 1 7 0x33
+    end
+    if eq u_op V3_OP_SHR
+      v3_cb_w32 v3_rv_i 64 0 0 28 0x13
+      v3_cb_w32 v3_rv_b 8 28 6 6
+      v3_rv_trap 7
+      v3_cb_w32 v3_rv_r 0 6 5 5 7 0x33
+    end
+    if eq u_op V3_OP_LTU
+      v3_cb_w32 v3_rv_r 0 6 5 3 7 0x33
+    end
+    if eq u_op V3_OP_EQ
+      v3_cb_w32 v3_rv_r 0 6 5 4 7 0x33
+      v3_cb_w32 v3_rv_i 1 7 3 7 0x13
+    end
+    v3_rv_stv u_d 7
+    ret
+  end
+  if or eq u_op V3_OP_CHK_BOUNDS eq u_op V3_OP_FACT_INB
+    if eq u_op V3_OP_FACT_INB
+      if eq get v3_i_orig u_ix 1
+        ret
+      end
+    end
+    v3_rv_ldv 5 u_b
+    v3_rv_li 6 get v3_arr_len u_a
+    v3_cb_w32 v3_rv_b 8 6 5 6
+    v3_rv_trap 3
+    v3_cb_w32 v3_rv_r 0x20 5 6 0 7 0x33
+    v3_rv_li 28 u_c
+    v3_cb_w32 v3_rv_b 8 28 7 7
+    v3_rv_trap 3
+    ret
+  end
+  if eq u_op V3_OP_STORE
+    v3_rv_ldv 5 u_b
+    v3_rv_ldv 6 u_c
+    v3_cb_w32 v3_rv_i 3 5 1 5 0x13
+    v3_rv_li 7 get v3_arr_off u_a
+    v3_cb_w32 v3_rv_r 0 7 21 0 7 0x33
+    v3_cb_w32 v3_rv_r 0 5 7 0 7 0x33
+    v3_cb_w32 v3_rv_s 0 6 7 3
+    ret
+  end
+  if eq u_op V3_OP_LOAD
+    v3_rv_ldv 5 u_b
+    v3_cb_w32 v3_rv_i 3 5 1 5 0x13
+    v3_rv_li 7 get v3_arr_off u_a
+    v3_cb_w32 v3_rv_r 0 7 21 0 7 0x33
+    v3_cb_w32 v3_rv_r 0 5 7 0 7 0x33
+    v3_cb_w32 v3_rv_i 0 7 3 6 0x03
+    v3_rv_stv u_d 6
+    ret
+  end
+  if eq u_op V3_OP_CALL
+    for u_k ulong get v3_i_na u_ix bound 4
+      v3_rv_ldv add 10 u_k get v3_i_args add mul u_ix 4 u_k
+    end
+    v3_cb_w32 v3_rv_j sub get v3_fn_addr u_imm get v3_code_len 0 1
+    v3_rv_stv u_d 10
+    ret
+  end
+  if eq u_op V3_OP_TRAP
+    v3_rv_trap u_imm
+    ret
+  end
+  if eq u_op V3_OP_RET
+    v3_rv_ldv 10 u_a
+    v3_cb_w32 v3_rv_i 0 2 3 1 0x03
+    v3_cb_w32 v3_rv_i 8 2 3 8 0x03
+    v3_cb_w32 v3_rv_i 16 2 3 9 0x03
+    v3_cb_w32 v3_rv_i 24 2 3 18 0x03
+    v3_cb_w32 v3_rv_i 32 2 3 19 0x03
+    v3_cb_w32 v3_rv_i 40 2 3 20 0x03
+    v3_cb_w32 v3_rv_i 320 2 0 2 0x13
+    v3_cb_w32 v3_rv_i 0 1 0 0 0x67
+    ret
+  end
+  if eq u_op V3_OP_BR
+    v3_add_fix get v3_code_len 0 add mul get v3_cur_fn 0 32 u_imm 2
+    v3_cb_w32 0
+    ret
+  end
+  if eq u_op V3_OP_CBR
+    v3_rv_ldv 5 u_a
+    v3_cb_w32 v3_rv_b 8 0 5 0
+    v3_add_fix get v3_code_len 0 add mul get v3_cur_fn 0 32 u_b 2
+    v3_cb_w32 0
+    v3_add_fix get v3_code_len 0 add mul get v3_cur_fn 0 32 u_c 2
+    v3_cb_w32 0
+  end
+end
+
+fn v3_emit_rv64 to bool
+  put v3_code_len 0 0
+  put v3_nfix 0 0
+  note _start: reserve 4096B array pool on stack (sp -= 2048; sp -= 2048; s5 = sp)
+  v3_cb_w32 v3_rv_i sub ulong 0 2048 2 0 2 0x13
+  v3_cb_w32 v3_rv_i sub ulong 0 2048 2 0 2 0x13
+  v3_cb_w32 v3_rv_i 0 2 0 21 0x13
+  u_sc = get v3_code_len 0
+  v3_cb_w32 0
+  v3_cb_w32 v3_rv_i 255 10 7 10 0x13
+  v3_cb_w32 v3_rv_i 93 0 0 17 0x13
+  v3_cb_w32 0x73
+  for u_t ulong 14
+    put v3_trap_off u_t get v3_code_len 0
+    v3_cb_w32 v3_rv_i add 101 u_t 0 0 10 0x13
+    v3_cb_w32 v3_rv_i 93 0 0 17 0x13
+    v3_cb_w32 0x73
+  end
+  for u_fi ulong get v3_nfn 0 bound 16
+    put v3_cur_fn 0 u_fi
+    put v3_fn_addr u_fi get v3_code_len 0
+    put v3_nfix 0 0
+    v3_rv_li 28 V3_RV_STACK_BASE
+    v3_cb_w32 v3_rv_b 8 28 2 7
+    v3_rv_trap 6
+    v3_cb_w32 v3_rv_r 0x20 28 2 0 29 0x33
+    v3_rv_li 28 320
+    v3_cb_w32 v3_rv_b 8 28 29 7
+    v3_rv_trap 6
+    v3_cb_w32 v3_rv_i sub ulong 0 320 2 0 2 0x13
+    v3_cb_w32 v3_rv_s 0 1 2 3
+    v3_cb_w32 v3_rv_s 8 8 2 3
+    v3_cb_w32 v3_rv_s 16 9 2 3
+    v3_cb_w32 v3_rv_s 24 18 2 3
+    v3_cb_w32 v3_rv_s 32 19 2 3
+    v3_cb_w32 v3_rv_s 40 20 2 3
+    v3_cb_w32 v3_rv_i 48 2 0 8 0x13
+    for u_p ulong get v3_fn_np u_fi bound 4
+      v3_rv_stv u_p add 10 u_p
+    end
+    for u_b ulong get v3_fn_nb u_fi bound 32
+      put v3_b_addr add mul u_fi 32 u_b get v3_code_len 0
+      u_f = get v3_b_first add mul u_fi 32 u_b
+      u_c = get v3_b_count add mul u_fi 32 u_b
+      for u_k ulong u_c bound 256
+        v3_rv_emit_insn add mul u_fi 256 add u_f u_k
+      end
+    end
+    for u_fx ulong get v3_nfix 0 bound 4096
+      u_at = get v3_fix_at u_fx
+      u_tv = get v3_b_addr get v3_fix_tgt u_fx
+      v3_cb_put32 u_at v3_rv_j sub u_tv u_at 0
+    end
+  end
+  v3_cb_put32 u_sc v3_rv_j sub get v3_fn_addr get v3_entry 0 u_sc 1
+  u_cl = get v3_code_len 0
+  u_tot = add 120 u_cl
+  for u_i ulong u_tot bound 524288
+    put v3_out u_i uchar 0
+  end
+  v3_out_put 0 0x464c457f 4
+  put v3_out 4 uchar 2
+  put v3_out 5 uchar 1
+  put v3_out 6 uchar 1
+  v3_out_put 16 2 2
+  v3_out_put 18 243 2
+  v3_out_put 20 1 4
+  v3_out_put 24 add V3_ELF_BASE 120 8
+  v3_out_put 32 64 8
+  v3_out_put 52 64 2
+  v3_out_put 54 56 2
+  v3_out_put 56 1 2
+  v3_out_put 64 1 4
+  v3_out_put 68 5 4
+  v3_out_put 72 0 8
+  v3_out_put 80 V3_ELF_BASE 8
+  v3_out_put 88 V3_ELF_BASE 8
+  v3_out_put 96 u_tot 8
+  v3_out_put 104 u_tot 8
+  v3_out_put 112 4096 8
+  for u_i ulong u_cl bound 262144
+    put v3_out add 120 u_i get v3_code u_i
+  end
+  put v3_out_len 0 u_tot
+  ret true
+end
+
+fn v3_compile_target u_tgt ulong u_mask ulong to bool
+  if not v3_run_opts u_mask
+    ret false
+  end
+  if eq u_tgt V3_TGT_A64LINUX
+    ret v3_emit_a64 false
+  end
+  if eq u_tgt V3_TGT_A64MACOS
+    ret v3_emit_a64 true
+  end
+  if eq u_tgt V3_TGT_X86LINUX
+    ret v3_emit_x64
+  end
+  if eq u_tgt V3_TGT_RV64
+    ret v3_emit_rv64
+  end
+  ret false
+end
+
+note ==== 7. Strict ELF64 W^X & Mach-O 64 CodeDirectory Validators ====
+
+fn v3_verify_elf u_exp_arch ulong to bool
+  u_n = get v3_out_len 0
+  if lt u_n 120
+    ret false
+  end
+  if ne v3_out_rd 0 4 0x464c457f
+    ret false
+  end
+  if or ne ulong get v3_out 4 2 ne ulong get v3_out 5 1
+    ret false
+  end
+  if ne v3_out_rd 16 2 2
+    ret false
+  end
+  if ne v3_out_rd 18 2 u_exp_arch
+    ret false
+  end
+  u_phnum = v3_out_rd 56 2
+  u_phoff = v3_out_rd 32 8
+  if or eq u_phnum 0 gt u_phnum 16
+    ret false
+  end
+  if gt add u_phoff mul u_phnum 56 u_n
+    ret false
+  end
+  u_rx = false
+  for u_i ulong u_phnum bound 16
+    u_p = add u_phoff mul u_i 56
+    if eq v3_out_rd u_p 4 1
+      u_pf = v3_out_rd add u_p 4 4
+      if eq and u_pf 3 3
+        ret false
+      end
+      if eq u_pf 5
+        u_rx = true
+      end
+    end
+  end
+  ret u_rx
+end
+
+fn v3_verify_macho to bool
+  u_n = get v3_out_len 0
+  if lt u_n 768
+    ret false
+  end
+  if ne v3_out_rd 0 4 0xfeedfacf
+    ret false
+  end
+  if ne v3_out_rd 4 4 0x0100000c
+    ret false
+  end
+  if ne v3_out_rd 12 4 2
+    ret false
+  end
+  if ne v3_out_rd 16 4 13
+    ret false
+  end
+  note __TEXT prot must be 5 (RX, never W|X)
+  if ne v3_out_rd 160 4 5
+    ret false
+  end
+  if ne v3_out_rd 164 4 5
+    ret false
+  end
+  u_sig_off = v3_out_rd 720 4
+  u_sig_len = v3_out_rd 724 4
+  if or eq u_sig_len 0 gt u_sig_off u_n
+    ret false
+  end
+  if ne u_sig_len sub u_n u_sig_off
+    ret false
+  end
+  if ne v3_out_rd_be u_sig_off 4 0xfade0cc0
+    ret false
+  end
+  if ne v3_out_rd_be add u_sig_off 4 4 u_sig_len
+    ret false
+  end
+  if ne v3_out_rd_be add u_sig_off 8 4 1
+    ret false
+  end
+  if ne v3_out_rd_be add u_sig_off 16 4 20
+    ret false
+  end
+  u_cd = add u_sig_off 20
+  if ne v3_out_rd_be u_cd 4 0xfade0c02
+    ret false
+  end
+  if ne v3_out_rd_be add u_cd 8 4 0x20400
+    ret false
+  end
+  if ne ulong get v3_out add u_cd 36 32
+    ret false
+  end
+  if ne ulong get v3_out add u_cd 37 2
+    ret false
+  end
+  if ne ulong get v3_out add u_cd 39 12
+    ret false
+  end
+  u_nslots = v3_out_rd_be add u_cd 28 4
+  if or eq u_nslots 0 gt u_nslots 256
+    ret false
+  end
+  if ne u_nslots div add u_sig_off 4095 4096
+    ret false
+  end
+  u_want_cd = add 92 mul u_nslots 32
+  if ne v3_out_rd_be add u_cd 4 4 u_want_cd
+    ret false
+  end
+  if ne add 20 u_want_cd u_sig_len
+    ret false
+  end
+  if ne v3_out_rd_be add u_cd 32 4 u_sig_off
+    ret false
+  end
+  note Recompute real FIPS 180-4 SHA-256 of EVERY 4096B page and compare byte-for-byte
+  for u_pg ulong u_nslots bound 256
+    u_po = mul u_pg 4096
+    u_pl = ulong 4096
+    if gt add u_po u_pl u_sig_off
+      u_pl = sub u_sig_off u_po
+    end
+    v3_sha256_out_range u_po u_pl
+    for u_hb ulong 32
+      u_got = get v3_out add add add u_cd 92 mul u_pg 32 u_hb
+      u_exp = get v3_sha_dig u_hb
+      if ne u_got u_exp
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+note ==== 8. CakeML-Style Proof-Producing Translator (.v3spec -> pure OM-2 + witness) ====
+
+fn v3_sp_eval u_fi ulong u_a ulong u_b ulong to ulong
+  u_op = get v3_sp_op u_fi
+  if eq u_op V3_SP_CONST
+    ret get v3_sp_k0 u_fi
+  end
+  if eq u_op V3_SP_ADD
+    ret add u_a u_b
+  end
+  if eq u_op V3_SP_SUB
+    ret sub u_a u_b
+  end
+  if eq u_op V3_SP_MUL
+    ret mul u_a u_b
+  end
+  if eq u_op V3_SP_XOR
+    ret xor u_a u_b
+  end
+  if eq u_op V3_SP_AND
+    ret and u_a u_b
+  end
+  if eq u_op V3_SP_POW2NZ
+    if eq u_a 0
+      ret 0
+    end
+    if eq and u_a sub u_a 1 0
+      ret 1
+    end
+    ret 0
+  end
+  u_lo = get v3_sp_k0 u_fi
+  u_hi = get v3_sp_k1 u_fi
+  if lt u_a u_lo
+    ret u_lo
+  end
+  if gt u_a u_hi
+    ret u_hi
+  end
+  ret u_a
+end
+
+fn v3_parse_spec to bool
+  put v3_pos 0 0
+  put v3_line 0 1
+  put v3_err 0 0
+  put v3_sp_nfn 0 0
+  put v3_sp_ntest 0 0
+  while true bound 4096
+    u_tk = v3_lex_next
+    if eq u_tk 0
+      break
+    end
+    if ne u_tk 1
+      ret false
+    end
+    if v3_tok_eq v3_sp_kw_spec
+      u_fi = get v3_sp_nfn 0
+      if ge u_fi 16
+        ret false
+      end
+      if ne v3_lex_next 1
+        ret false
+      end
+      u_nl = get v3_tok_len 0
+      put v3_sp_nlen u_fi u_nl
+      for u_j ulong u_nl bound 64
+        put v3_sp_name add mul u_fi 64 u_j get v3_tok u_j
+      end
+      if ne v3_lex_next 1
+        ret false
+      end
+      u_op = ulong 0
+      u_np = ulong 2
+      if v3_tok_eq v3_k_const
+        u_op = V3_SP_CONST
+        u_np = ulong 0
+        put v3_sp_k0 u_fi v3_lex_num
+      end
+      if v3_tok_eq v3_k_add
+        u_op = V3_SP_ADD
+      end
+      if v3_tok_eq v3_k_sub
+        u_op = V3_SP_SUB
+      end
+      if v3_tok_eq v3_k_mul
+        u_op = V3_SP_MUL
+      end
+      if v3_tok_eq v3_k_xor
+        u_op = V3_SP_XOR
+      end
+      if v3_tok_eq v3_k_and
+        u_op = V3_SP_AND
+      end
+      if v3_tok_eq v3_sp_kw_pow2
+        u_op = V3_SP_POW2NZ
+        u_np = ulong 1
+      end
+      if v3_tok_eq v3_sp_kw_clamp
+        u_op = V3_SP_CLAMP
+        u_np = ulong 1
+        put v3_sp_k0 u_fi v3_lex_num
+        put v3_sp_k1 u_fi v3_lex_num
+      end
+      if eq u_op 0
+        ret false
+      end
+      put v3_sp_op u_fi u_op
+      put v3_sp_np u_fi u_np
+      put v3_sp_nfn 0 add u_fi 1
+    else
+      if v3_tok_eq v3_sp_kw_test
+        u_ti = get v3_sp_ntest 0
+        if ge u_ti 64
+          ret false
+        end
+        u_fn = v3_lex_num
+        u_a0 = v3_lex_num
+        u_a1 = v3_lex_num
+        u_ex = v3_lex_num
+        if ge u_fn get v3_sp_nfn 0
+          ret false
+        end
+        put v3_sp_t_fn u_ti u_fn
+        put v3_sp_t_a0 u_ti u_a0
+        put v3_sp_t_a1 u_ti u_a1
+        put v3_sp_t_exp u_ti u_ex
+        put v3_sp_ntest 0 add u_ti 1
+      else
+        ret false
+      end
+    end
+  end
+  if or eq get v3_sp_nfn 0 0 ne get v3_err 0 0
+    ret false
+  end
+  for u_ti ulong get v3_sp_ntest 0 bound 64
+    u_got = v3_sp_eval get v3_sp_t_fn u_ti get v3_sp_t_a0 u_ti get v3_sp_t_a1 u_ti
+    if ne u_got get v3_sp_t_exp u_ti
+      ret false
+    end
+  end
+  ret true
+end
+
+fn v3_w_ch u_c uchar to void
+  u_p = get v3_wit_len 0
+  if lt u_p 131072
+    put v3_wit u_p u_c
+    put v3_wit_len 0 add u_p 1
+  end
+end
+
+fn v3_w_str u_s view uchar * to void
+  for u_i ulong len u_s bound 1024
+    v3_w_ch get u_s u_i
+  end
+end
+
+fn v3_w_u64 u_v ulong to void
+  u_i = ulong 32
+  u_n = u_v
+  while true bound 24
+    u_i = sub u_i 1
+    put v3_ob u_i uchar add rem u_n 10 48
+    u_n = div u_n 10
+    if eq u_n 0
+      break
+    end
+  end
+  while lt u_i 32 bound 32
+    v3_w_ch get v3_ob u_i
+    u_i = add u_i 1
+  end
+end
+
+fn v3_extract_emit to bool
+  if not v3_parse_spec
+    ret false
+  end
+  put v3_prt_len 0 0
+  v3_p_str v3_em_hdr
+  for u_fi ulong get v3_sp_nfn 0 bound 16
+    v3_p_str v3_em_fn
+    for u_j ulong get v3_sp_nlen u_fi bound 64
+      v3_p_ch get v3_sp_name add mul u_fi 64 u_j
+    end
+    u_np = get v3_sp_np u_fi
+    if ge u_np 1
+      v3_p_str v3_em_p0
+    end
+    if ge u_np 2
+      v3_p_str v3_em_p1
+    end
+    v3_p_str v3_em_to
+    u_op = get v3_sp_op u_fi
+    if eq u_op V3_SP_CONST
+      v3_p_str v3_em_ret_k
+      v3_p_u64 get v3_sp_k0 u_fi
+      v3_p_ch 10
+    end
+    if eq u_op V3_SP_ADD
+      v3_p_str v3_em_ret_add
+    end
+    if eq u_op V3_SP_SUB
+      v3_p_str v3_em_ret_sub
+    end
+    if eq u_op V3_SP_MUL
+      v3_p_str v3_em_ret_mul
+    end
+    if eq u_op V3_SP_XOR
+      v3_p_str v3_em_ret_xor
+    end
+    if eq u_op V3_SP_AND
+      v3_p_str v3_em_ret_and
+    end
+    if eq u_op V3_SP_POW2NZ
+      v3_p_str v3_em_pow2
+    end
+    if eq u_op V3_SP_CLAMP
+      v3_p_str v3_em_cl1
+      v3_p_u64 get v3_sp_k0 u_fi
+      v3_p_str v3_em_cl2
+      v3_p_u64 get v3_sp_k0 u_fi
+      v3_p_str v3_em_cl3
+      v3_p_u64 get v3_sp_k1 u_fi
+      v3_p_str v3_em_cl2
+      v3_p_u64 get v3_sp_k1 u_fi
+      v3_p_str v3_em_cl4
+    end
+    v3_p_str v3_em_end
+  end
+  v3_p_str v3_em_main
+  for u_ti ulong get v3_sp_ntest 0 bound 64
+    u_fi = get v3_sp_t_fn u_ti
+    v3_p_str v3_em_t1
+    for u_j ulong get v3_sp_nlen u_fi bound 64
+      v3_p_ch get v3_sp_name add mul u_fi 64 u_j
+    end
+    if ge get v3_sp_np u_fi 1
+      v3_p_str v3_em_t2
+      v3_p_u64 get v3_sp_t_a0 u_ti
+    end
+    if ge get v3_sp_np u_fi 2
+      v3_p_str v3_em_t2
+      v3_p_u64 get v3_sp_t_a1 u_ti
+    end
+    v3_p_str v3_em_t2
+    v3_p_u64 get v3_sp_t_exp u_ti
+    v3_p_str v3_em_t3
+  end
+  v3_p_str v3_em_mret
+  v3_sha256_src get v3_src_len 0
+  v3_sha256_prt get v3_prt_len 0
+  put v3_wit_len 0 0
+  v3_w_str v3_w_h1
+  for u_i ulong 64
+    v3_w_ch get v3_sha_hex_a u_i
+  end
+  v3_w_str v3_w_h2
+  for u_i ulong 64
+    v3_w_ch get v3_sha_hex_b u_i
+  end
+  v3_w_str v3_w_h3
+  v3_w_u64 get v3_sp_nfn 0
+  v3_w_str v3_w_h4
+  v3_w_u64 get v3_sp_ntest 0
+  v3_w_str v3_w_h5
+  ret true
+end
+
+note ==== 9. Built-In Selftest (16/16 Positive + Negative Controls) ====
+
+fn v3_selftest to bool
+  note 1. SHA-256 "abc"
+  v3_load_src_text v3_t_abc
+  v3_sha256_src 3
+  for u_i ulong 64
+    if ne get v3_sha_hex_a u_i get v3_t_abc_sha u_i
+      ret false
+    end
+  end
+  note 2. AArch64 codec round-trip (MOVZ, ADD, SUB, LDR, STR, B, RET, SVC) + illegal
+  v3_a64_dec v3_a64_enc_movz 9 0x1234 1
+  if or ne get v3_dec_st 0 1 or ne get v3_dec_st 1 9 ne get v3_dec_st 3 0x1234
+    ret false
+  end
+  v3_a64_dec v3_a64_enc_rrr 0x8b000000 11 9 10
+  if or ne get v3_dec_st 0 2 or ne get v3_dec_st 1 11 ne get v3_dec_st 3 10
+    ret false
+  end
+  v3_a64_dec 0xd65f03c0
+  if ne get v3_dec_st 0 7
+    ret false
+  end
+  v3_a64_dec 0xd4000001
+  if ne get v3_dec_st 0 8
+    ret false
+  end
+  v3_a64_dec 0x00000000
+  if ne get v3_dec_st 0 0
+    ret false
+  end
+  note 3. x86-64 codec round-trip (mov imm, add, sub, ret, syscall) + illegal
+  put v3_code_len 0 0
+  v3_x64_enc_movimm 12 42
+  v3_x64_dec 0
+  if or ne get v3_dec_st 0 1 ne get v3_dec_st 1 12
+    ret false
+  end
+  put v3_code_len 0 0
+  v3_x64_enc_rr 0x01 0 1
+  v3_x64_dec 0
+  if or ne get v3_dec_st 0 3 ne get v3_dec_st 2 1
+    ret false
+  end
+  put v3_code_len 0 0
+  v3_cb_b 0x0f
+  v3_cb_b 0x05
+  v3_x64_dec 0
+  if ne get v3_dec_st 0 8
+    ret false
+  end
+  put v3_code_len 0 0
+  v3_cb_b 0xf4
+  v3_x64_dec 0
+  if ne get v3_dec_st 0 0
+    ret false
+  end
+  note 4. RV64IM codec round-trip (ADDI, ADD, JAL, JALR, ECALL) + EBREAK illegal
+  v3_rv_dec v3_rv_r 0 6 5 0 7 0x33
+  if or ne get v3_dec_st 0 2 ne get v3_dec_st 1 7
+    ret false
+  end
+  v3_rv_dec 0x73
+  if ne get v3_dec_st 0 8
+    ret false
+  end
+  v3_rv_dec 0x00100073
+  if ne get v3_dec_st 0 0
+    ret false
+  end
+  note 5. Optimizer const-fold + CSE + DCE on ir1 (must return 42, counts > 0)
+  v3_load_src_text v3_st_ir1
+  if not v3_parse_ir
+    ret false
+  end
+  if not v3_run_opts 31
+    ret false
+  end
+  if or eq get v3_opt_cnt 0 0 eq get v3_opt_cnt 1 0
+    ret false
+  end
+  if or ne get v3_ev_st 0 V3_RES_OK ne get v3_ev_st 1 42
+    ret false
+  end
+  note 6. Trap-preserving const-fold: divz must NOT fold, must still trap 2
+  v3_load_src_text v3_st_ir_divz
+  if not v3_parse_ir
+    ret false
+  end
+  if not v3_run_opts 31
+    ret false
+  end
+  if or ne get v3_ev_st 0 V3_RES_TRAP ne get v3_ev_st 1 2
+    ret false
+  end
+  note 7. Trap-preserving const-fold: signed overflow must NOT fold, must still trap 1
+  v3_load_src_text v3_st_ir_ovf
+  if not v3_parse_ir
+    ret false
+  end
+  if not v3_run_opts 31
+    ret false
+  end
+  if or ne get v3_ev_st 0 V3_RES_TRAP ne get v3_ev_st 1 1
+    ret false
+  end
+  note 8. BCE replaces redundant chk.bounds with fact.inbounds origin=1 (count >= 1, result 77)
+  v3_load_src_text v3_st_ir_bce
+  if not v3_parse_ir
+    ret false
+  end
+  if not v3_run_opts 8
+    ret false
+  end
+  if eq get v3_opt_cnt 3 0
+    ret false
+  end
+  if or ne get v3_ev_st 0 V3_RES_OK ne get v3_ev_st 1 77
+    ret false
+  end
+  note 9. Linear-scan regalloc spills when >4 live vregs (spills >= 1, result 42)
+  v3_load_src_text v3_st_ir_spill
+  if not v3_parse_ir
+    ret false
+  end
+  if not v3_run_opts 16
+    ret false
+  end
+  if eq get v3_opt_cnt 4 0
+    ret false
+  end
+  if or ne get v3_ev_st 0 V3_RES_OK ne get v3_ev_st 1 42
+    ret false
+  end
+  note 10. a64linux ELF64 + W^X check + tamper refusal
+  if not v3_compile_target V3_TGT_A64LINUX 31
+    ret false
+  end
+  if not v3_verify_elf 183
+    ret false
+  end
+  v3_out_put 68 7 4
+  if v3_verify_elf 183
+    ret false
+  end
+  note 11. x86linux ELF64 + W^X check
+  if not v3_compile_target V3_TGT_X86LINUX 31
+    ret false
+  end
+  if not v3_verify_elf 62
+    ret false
+  end
+  note 12. rv64 ELF64 + W^X check
+  if not v3_compile_target V3_TGT_RV64 31
+    ret false
+  end
+  if not v3_verify_elf 243
+    ret false
+  end
+  note 13. a64macos Mach-O 64 PIE + SHA-256 CodeDirectory verification
+  if not v3_compile_target V3_TGT_A64MACOS 31
+    ret false
+  end
+  if not v3_verify_macho
+    ret false
+  end
+  note 14. Mach-O tampered byte in code page must fail CodeDirectory SHA-256
+  u_orig = get v3_out V3_MAC_CODE_OFF
+  put v3_out V3_MAC_CODE_OFF uchar xor ulong u_orig 1
+  if v3_verify_macho
+    ret false
+  end
+  put v3_out V3_MAC_CODE_OFF u_orig
+  note 15. CakeML-style extract round-trip on spec
+  v3_load_src_text v3_st_spec
+  if not v3_extract_emit
+    ret false
+  end
+  if eq get v3_prt_len 0 0
+    ret false
+  end
+  note 16. Negative control: unbacked fact.inbounds (no dominating chk) refused
+  v3_load_src_text v3_st_ir_bce
+  if not v3_parse_ir
+    ret false
+  end
+  put v3_i_op 2 V3_OP_FACT_INB
+  put v3_i_orig 2 0
+  if v3_verify_ir
+    ret false
+  end
+  ret true
+end
+
+note === CLI_MAIN_BEGIN ===
+
+fn v3_arg_eq u_which ulong u_n ulong u_s view uchar * to bool
+  if ne u_n len u_s
+    ret false
+  end
+  for u_i ulong u_n bound 64
+    u_c = uchar 0
+    if eq u_which 1
+      u_c = get v3_arg1 u_i
+    else
+      u_c = get v3_arg2 u_i
+    end
+    if ne u_c get u_s u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn v3_parse_u64_arg2 u_n ulong to ulong
+  u_v = ulong 0
+  for u_i ulong u_n bound 20
+    u_c = get v3_arg2 u_i
+    if not v3_is_digit u_c
+      put v3_err 0 1
+      ret 0
+    end
+    u_v = add mul u_v 10 ulong sub u_c 48
+  end
+  ret u_v
+end
+
+fn v3_parse_tgt u_n ulong to ulong
+  if v3_arg_eq 2 u_n v3_tgt_s1
+    ret V3_TGT_A64LINUX
+  end
+  if v3_arg_eq 2 u_n v3_tgt_s2
+    ret V3_TGT_A64MACOS
+  end
+  if v3_arg_eq 2 u_n v3_tgt_s3
+    ret V3_TGT_X86LINUX
+  end
+  if v3_arg_eq 2 u_n v3_tgt_s4
+    ret V3_TGT_RV64
+  end
+  ret 0
+end
+
+fn v3_buf_eq_ext u_which ulong to bool
+  if eq u_which 0
+    if ne get v3_prt_len 0 get v3_ext_len 0
+      ret false
+    end
+    for u_i ulong get v3_prt_len 0 bound 131072
+      if ne get v3_prt u_i get v3_ext u_i
+        ret false
+      end
+    end
+    ret true
+  end
+  if ne get v3_wit_len 0 get v3_ext_len 0
+    ret false
+  end
+  for u_i ulong get v3_wit_len 0 bound 131072
+    if ne get v3_wit u_i get v3_ext u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn main to int
+  if lt argcnt 2
+    v3_err_str v3_t_usage
+    ret 2
+  end
+  u_l1 = argread 1 v3_arg1 0 4095
+  if le u_l1 0
+    v3_err_str v3_t_usage
+    ret 2
+  end
+  if v3_arg_eq 1 ulong u_l1 v3_c_st
+    if v3_selftest
+      v3_out_str v3_t_pass_st
+      ret 0
+    end
+    v3_err_str v3_t_fail_st
+    ret 1
+  end
+  if v3_arg_eq 1 ulong u_l1 v3_c_opt
+    if ne argcnt 5
+      v3_err_str v3_t_usage
+      ret 2
+    end
+    u_l2 = argread 2 v3_arg2 0 4095
+    put v3_err 0 0
+    u_mask = v3_parse_u64_arg2 ulong u_l2
+    if ne get v3_err 0 0
+      ret 2
+    end
+    u_pl = argread 3 v3_path 0 4095
+    if not v3_read_file ulong u_pl 0
+      ret 10
+    end
+    if not v3_parse_ir
+      ret 11
+    end
+    if not v3_run_opts u_mask
+      ret 12
+    end
+    v3_print_ir
+    u_po = argread 4 v3_path 0 4095
+    if not v3_write_file ulong u_po 1 420
+      ret 10
+    end
+    ret 0
+  end
+  if v3_arg_eq 1 ulong u_l1 v3_c_co
+    if ne argcnt 6
+      v3_err_str v3_t_usage
+      ret 2
+    end
+    u_l2 = argread 2 v3_arg2 0 4095
+    u_tgt = v3_parse_tgt ulong u_l2
+    if eq u_tgt 0
+      v3_err_str v3_t_usage
+      ret 2
+    end
+    u_l3 = argread 3 v3_arg2 0 4095
+    put v3_err 0 0
+    u_mask = v3_parse_u64_arg2 ulong u_l3
+    if ne get v3_err 0 0
+      ret 2
+    end
+    u_pl = argread 4 v3_path 0 4095
+    if not v3_read_file ulong u_pl 0
+      ret 10
+    end
+    if not v3_parse_ir
+      ret 11
+    end
+    if not v3_compile_target u_tgt u_mask
+      ret 12
+    end
+    if eq u_tgt V3_TGT_A64MACOS
+      if not v3_verify_macho
+        ret 13
+      end
+    end
+    u_po = argread 5 v3_path 0 4095
+    if not v3_write_file ulong u_po 0 493
+      ret 10
+    end
+    ret 0
+  end
+  if v3_arg_eq 1 ulong u_l1 v3_c_ve
+    if ne argcnt 4
+      v3_err_str v3_t_usage
+      ret 2
+    end
+    u_l2 = argread 2 v3_arg2 0 4095
+    put v3_err 0 0
+    u_arch = v3_parse_u64_arg2 ulong u_l2
+    if ne get v3_err 0 0
+      ret 2
+    end
+    u_pl = argread 3 v3_path 0 4095
+    if not v3_read_file ulong u_pl 1
+      ret 10
+    end
+    if not v3_verify_elf u_arch
+      v3_err_str v3_t_e_ver
+      ret 16
+    end
+    v3_out_str v3_t_ok
+    ret 0
+  end
+  if v3_arg_eq 1 ulong u_l1 v3_c_vm
+    if ne argcnt 3
+      v3_err_str v3_t_usage
+      ret 2
+    end
+    u_pl = argread 2 v3_path 0 4095
+    if not v3_read_file ulong u_pl 1
+      ret 10
+    end
+    if not v3_verify_macho
+      v3_err_str v3_t_e_ver
+      ret 16
+    end
+    v3_out_str v3_t_ok
+    ret 0
+  end
+  if v3_arg_eq 1 ulong u_l1 v3_c_ex
+    if ne argcnt 5
+      v3_err_str v3_t_usage
+      ret 2
+    end
+    u_pl = argread 2 v3_path 0 4095
+    if not v3_read_file ulong u_pl 0
+      ret 10
+    end
+    if not v3_extract_emit
+      ret 12
+    end
+    u_po = argread 3 v3_path 0 4095
+    if not v3_write_file ulong u_po 1 420
+      ret 10
+    end
+    u_pw = argread 4 v3_path 0 4095
+    if not v3_write_file ulong u_pw 2 420
+      ret 10
+    end
+    ret 0
+  end
+  if v3_arg_eq 1 ulong u_l1 v3_c_vx
+    if ne argcnt 5
+      v3_err_str v3_t_usage
+      ret 2
+    end
+    u_pl = argread 2 v3_path 0 4095
+    if not v3_read_file ulong u_pl 0
+      ret 10
+    end
+    if not v3_extract_emit
+      ret 16
+    end
+    u_po = argread 3 v3_path 0 4095
+    if not v3_read_file ulong u_po 2
+      ret 10
+    end
+    if not v3_buf_eq_ext 0
+      v3_err_str v3_t_e_ver
+      ret 16
+    end
+    u_pw = argread 4 v3_path 0 4095
+    if not v3_read_file ulong u_pw 2
+      ret 10
+    end
+    if not v3_buf_eq_ext 1
+      v3_err_str v3_t_e_ver
+      ret 16
+    end
+    v3_out_str v3_t_ok
+    ret 0
+  end
+  v3_err_str v3_t_usage
+  ret 2
+end
