@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Continuous CPU-Only AIEN Crucible & NG E-Graph Superoptimizer Loop on DGX Spark.
 # Pinned to Grace cores 16-17, ZERO GPU usage. NEVER auto-commits to seed/omc/omc.om.
 # Controls: touch $WORK/PAUSE to pause; touch $WORK/STOP to stop cleanly.

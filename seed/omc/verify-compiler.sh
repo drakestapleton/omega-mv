@@ -6,7 +6,7 @@
 #   1. gate-corpus.sh (auto-discovers real first-party build targets)
 #   2. gate_diff.om   (deterministic Pure-OM-2 differential & regression suite)
 #   3. gate_enc.om    (note enc: tag check + compiled AArch64 probe word checks)
-#   4. core compiler suites (gate-range, gate-simd, gate-fma, gate-regalloc,
+#   4. core compiler suites (gate-range, gate-simd, gate-avx2, gate-fma, gate-regalloc,
 #      gate-recursion, gate-params8, gate-global-view, gate-contracts-v2, gate-macos-lib on Darwin)
 #   5. AIEN Crucible (gate_crucible.sh golden 3/3 + 7/7 mutants, plus 64 MiB timing check;
 #      fails if BASE_OMC is set and candidate regresses >10% unless CRUCIBLE_ALLOW_REGRESS=1)
@@ -63,6 +63,21 @@ if [ "$OS" = "Darwin" ]; then
   TGT_PREFIX="target a64macos
 "
   MODE="macos"
+fi
+
+# A seed rebuild also writes omc.sha256. Check the independent consumer
+# pins before stamping the shipped compiler. Allow separate trial binaries.
+if [ "$OS" = Linux ] && [ "$OMC" -ef seed/out/omc ]; then
+  sha256sum -c seed/out/omc.sha256 native/prefetch/compiler.sha256
+  pin=$(sha256_file "$OMC")
+  for gate in seed/wasm/gate-irwasm.sh seed/spirv/gate-irspirv.sh; do
+    [ "$(sed -n 's/^pin=//p' "$gate")" = "$pin" ] ||
+      { echo "VERIFY_COMPILER FAIL stale compiler pin in $gate" >&2; exit 1; }
+  done
+  [ "$(sed -n 's/^OMC_PIN=//p' om/units.sh)" = "$pin" ] ||
+    { echo "VERIFY_COMPILER FAIL stale compiler pin in om/units.sh" >&2; exit 1; }
+  [ "$(sed -n 's/^omc //p' native/orig4/orig4.pin)" = "$pin" ] ||
+    { echo "VERIFY_COMPILER FAIL stale compiler pin in native/orig4/orig4.pin" >&2; exit 1; }
 fi
 
 echo "=== [1/11] gate-corpus.sh ==="
@@ -125,6 +140,7 @@ if [ "$OS" = "Linux" ]; then
   for g in \
     seed/omc/gate-range.sh \
     seed/omc/gate-simd.sh \
+    seed/omc/gate-avx2.sh \
     seed/omc/gate-fma.sh \
     seed/omc/gate-regalloc.sh \
     seed/omc/gate-recursion.sh \

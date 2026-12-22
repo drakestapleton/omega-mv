@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible & NG E-Graph Superoptimizer Loop (`bench/aien_crucible/rsi/`)
 
 ## What This Unlocks for You
