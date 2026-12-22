@@ -13,6 +13,8 @@ M10="${M10_PATH:-/tmp/hutter-semantic.4QA1opOG/m10}"
 CODEC="${CODEC_BIN:-$BIN_DIR/omac_rsi}"
 EVAL="${EVAL_BIN:-$BIN_DIR/hutter_rsi_eval}"
 GPU="${GPU_BIN:-$BIN_DIR/hutter_rsi_gpu}"
+GPU_TRACE="${GPU_TRACE_BIN:-$BIN_DIR/hutter_trace_sm121}"
+GPU_TRACE_WAVES="${GPU_TRACE_WAVES:-24}"
 BOARD="${BOARD_MD:-$HOME/handoffs/BOARD.md}"
 SLICE_SZ="${SLICE_SZ:-524288}"
 GPU_INTERVAL="${GPU_INTERVAL:-30}"
@@ -236,8 +238,11 @@ run_gpu_burst() {
   seed="$1"
   out_w0="$WORK/tmp/gpu_weights.txt"
   out_w1="$WORK/tmp/gpu_weights1.txt"
+  out_gt0="$WORK/tmp/cand_gt0.pol"
+  out_gt1="$WORK/tmp/cand_gt1.pol"
+  rm -f "$out_gt0" "$out_gt1"
   rm -f "$out_w0" "$out_w1"
-  [ -x "$GPU" ] || return 1
+  [ -x "$GPU" ] || [ -x "$GPU_TRACE" ] || return 1
   board_is_free || return 1
   pairs="$WORK/tmp/pairs.bin"
   nice -n 10 "$EVAL" pairs "$WORK/champion.pol" "$WORK/traces/fit.list" "$pairs" "$seed" || return 1
@@ -253,33 +258,63 @@ run_gpu_burst() {
   fi
   gpu_out=""
   gpu_rc=0
-  gpu_out="$(timeout --kill-after=10s 90s "$GPU" D "$pairs" "$seed" 2> "$WORK/tmp/gpu.err")" || gpu_rc=$?
+  if [ -x "$GPU" ]; then
+    gpu_out="$(timeout --kill-after=10s 90s "$GPU" D "$pairs" "$seed" 2> "$WORK/tmp/gpu.err")" || gpu_rc=$?
+  else
+    gpu_rc=127
+  fi
+  gt_out=""
+  gt_rc=0
+  if [ -x "$GPU_TRACE" ]; then
+    gt_out="$(timeout --kill-after=5s 20s "$GPU_TRACE" D "$WORK/champion.pol" "$WORK/traces/fit.list" "$out_gt0" "$out_gt1" "$((seed + 131))" "$GPU_TRACE_WAVES" 2> "$WORK/tmp/gpu_trace.err")" || gt_rc=$?
+  else
+    gt_rc=127
+  fi
   realizer_lease release 0 0 >/dev/null 2>&1 || true
   [ -z "$wid" ] || spark-window close "$wid" >/dev/null 2>&1 || true
   curl -sf --max-time 3 http://127.0.0.1:18090/health >/dev/null 2>&1 || true
+  ok_any=1
   if [ "$gpu_rc" -ne 0 ]; then
-    echo "GPU_FAIL rc=$gpu_rc err=$(tr '\n' ' ' < "$WORK/tmp/gpu.err")" >> "$WORK/decisions.log"
-    return 1
+    [ "$gpu_rc" -eq 127 ] || echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") GPU_FAIL rc=$gpu_rc err=$(tr '\n' ' ' < "$WORK/tmp/gpu.err")" >> "$WORK/decisions.log"
+  else
+    case "$gpu_out" in
+      *"RP_CHECK=PASS"*)
+        w0="$(printf '%s' "$gpu_out" | sed -n 's/.*WEIGHTS=\([^ ]*\).*/\1/p')"
+        w1="$(printf '%s' "$gpu_out" | sed -n 's/.*WEIGHTS1=\([^ ]*\).*/\1/p')"
+        gp="$(printf '%s' "$gpu_out" | sed -n 's/.*GPU_PROGRAMS=\([0-9]*\).*/\1/p')"
+        if [ -n "$w0" ]; then
+          [ -n "$gp" ] || gp=256
+          echo "$w0" > "$out_w0"
+          [ -n "$w1" ] && echo "$w1" > "$out_w1"
+          gpu_programs=$((gpu_programs + gp))
+          gpu_bursts=$((gpu_bursts + 1))
+          echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") GPU_BURST ok=1 $gpu_out" >> "$WORK/decisions.log"
+          ok_any=0
+        fi
+        ;;
+      *)
+        echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") GPU_BURST ok=0 $gpu_out" >> "$WORK/decisions.log"
+        ;;
+    esac
   fi
-  case "$gpu_out" in
-    *"RP_CHECK=PASS"*)
-      w0="$(printf '%s' "$gpu_out" | sed -n 's/.*WEIGHTS=\([^ ]*\).*/\1/p')"
-      w1="$(printf '%s' "$gpu_out" | sed -n 's/.*WEIGHTS1=\([^ ]*\).*/\1/p')"
-      gp="$(printf '%s' "$gpu_out" | sed -n 's/.*GPU_PROGRAMS=\([0-9]*\).*/\1/p')"
-      [ -n "$w0" ] || return 1
-      [ -n "$gp" ] || gp=256
-      echo "$w0" > "$out_w0"
-      [ -n "$w1" ] && echo "$w1" > "$out_w1"
-      gpu_programs=$((gpu_programs + gp))
-      gpu_bursts=$((gpu_bursts + 1))
-      echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") GPU_BURST ok=1 $gpu_out" >> "$WORK/decisions.log"
-      return 0
-      ;;
-    *)
-      echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") GPU_BURST ok=0 $gpu_out" >> "$WORK/decisions.log"
-      return 1
-      ;;
-  esac
+  if [ "$gt_rc" -ne 0 ]; then
+    [ "$gt_rc" -eq 127 ] || echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") GPU_TRACE_BURST ok=0 rc=$gt_rc err=$(tr '\n' ' ' < "$WORK/tmp/gpu_trace.err")" >> "$WORK/decisions.log"
+  else
+    case "$gt_out" in
+      *"HT_SM121_PASS"*"parity=EXACT"*)
+        tp="$(printf '%s' "$gt_out" | sed -n 's/.*policies=\([0-9]*\).*/\1/p')"
+        [ -n "$tp" ] || tp=0
+        gpu_programs=$((gpu_programs + tp))
+        [ "$ok_any" -eq 0 ] || gpu_bursts=$((gpu_bursts + 1))
+        echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") GPU_TRACE_BURST ok=1 $gt_out" >> "$WORK/decisions.log"
+        ok_any=0
+        ;;
+      *)
+        echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") GPU_TRACE_BURST ok=0 $gt_out" >> "$WORK/decisions.log"
+        ;;
+    esac
+  fi
+  return "$ok_any"
 }
 
 # Initialize champion & baseline
@@ -542,17 +577,28 @@ while :; do
     focus_leaf="$(printf '%s' "$diag" | sed -n 's/.*FOCUS_LEAF=\([0-9]*\).*/\1/p')"
     [ -n "$focus_leaf" ] || focus_leaf=0
     if run_gpu_burst "$((seed + 99))"; then
-      w0="$(cat "$WORK/tmp/gpu_weights.txt")"
-      "$EVAL" apply "$WORK/champion.pol" "$focus_leaf" "$w0" "$WORK/tmp/cand_gpu0.pol"
-      if [ -s "$WORK/tmp/gpu_weights1.txt" ]; then
-        w1="$(cat "$WORK/tmp/gpu_weights1.txt")"
-        "$EVAL" apply "$WORK/champion.pol" "$focus_leaf" "$w1" "$WORK/tmp/cand_gpu1.pol"
-        if try_admit_pair "$WORK/tmp/cand_gpu0.pol" "gb10_0" "$WORK/tmp/cand_gpu1.pol" "gb10_1"; then
-          verdict="PROMOTED_GB10"
+      if [ -s "$WORK/tmp/gpu_weights.txt" ]; then
+        w0="$(cat "$WORK/tmp/gpu_weights.txt")"
+        "$EVAL" apply "$WORK/champion.pol" "$focus_leaf" "$w0" "$WORK/tmp/cand_gpu0.pol"
+        if [ -s "$WORK/tmp/gpu_weights1.txt" ]; then
+          w1="$(cat "$WORK/tmp/gpu_weights1.txt")"
+          "$EVAL" apply "$WORK/champion.pol" "$focus_leaf" "$w1" "$WORK/tmp/cand_gpu1.pol"
+          if try_admit_pair "$WORK/tmp/cand_gpu0.pol" "gb10_0" "$WORK/tmp/cand_gpu1.pol" "gb10_1"; then
+            verdict="PROMOTED_GB10"
+          fi
+        else
+          if try_admit "$WORK/tmp/cand_gpu0.pol" "gb10_0"; then
+            verdict="PROMOTED_GB10"
+          fi
         fi
-      else
-        if try_admit "$WORK/tmp/cand_gpu0.pol" "gb10_0"; then
-          verdict="PROMOTED_GB10"
+      fi
+      if [ -s "$WORK/tmp/cand_gt0.pol" ] && [ -s "$WORK/tmp/cand_gt1.pol" ]; then
+        if try_admit_pair "$WORK/tmp/cand_gt0.pol" "gb10_tr0" "$WORK/tmp/cand_gt1.pol" "gb10_tr1"; then
+          verdict="PROMOTED_GB10_TRACE"
+        fi
+      elif [ -s "$WORK/tmp/cand_gt0.pol" ]; then
+        if try_admit "$WORK/tmp/cand_gt0.pol" "gb10_tr0"; then
+          verdict="PROMOTED_GB10_TRACE"
         fi
       fi
     fi
