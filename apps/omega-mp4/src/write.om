@@ -1,0 +1,595 @@
+note omega-mp4 src/write.om: woutput writes the plan of plan.om as one new file (writer owner,
+note names w*). Layout: ftyp (copied from the first input, 14496-12 4.3), moov (built fresh in mb,
+note 8.2.1) before mdat (8.1.1), so the file plays progressively. Every sample is copied unchanged
+note from its input; nothing is re-encoded. The whole moov is built, and every refusal made,
+note before wcreate creates the output (O_EXCL); a later I/O failure calls quit, which removes it.
+note
+note Boxes written (14496-12 sections; QuickTime File Format names the same atoms):
+note   4.2 box header: 32-bit size, or size 1 with a 64-bit largesize (used for mdat over 4 GiB)
+note   8.2.2 mvhd, 8.3.2 tkhd, 8.4.2 mdhd: version 1 (64-bit times) only when a value needs it
+note   8.4.3 hdlr, 8.4.5 vmhd/smhd media header, 8.5.2 stsd: copied byte for byte from the source
+note   8.7.1 dinf, 8.7.2 dref: one self-contained entry ('url ' flags 1; QuickTime 'alis' flags 1)
+note   8.6.5 edts, 8.6.6 elst: version 1 only when a duration or media time needs 64 bits
+note   8.6.1.2 stts, 8.6.1.3 ctts, 8.6.2 stss, 8.7.3.2 stsz, 8.7.4 stsc (one entry {1, 1, 1}: one
+note   sample per chunk), 8.7.5 stco, or co64 when any chunk offset passes 2^32 - 1.
+note Not written: udta, tref, meta and other optional boxes of the input.
+
+global wsb uchar 4096
+global wsn ulong 1
+global wco ulong 1
+global wbase ulong 1
+global wqt ulong 1
+
+note ---- the moov buffer mb (io.om) ----
+fn wm8 v ulong to void
+n = get mbn 0
+if ge n MBCAP
+quit 34 ebound
+end
+put mb n uchar and v 255
+put mbn 0 add n 1
+end
+
+fn wm32 v ulong to void
+wm8 shr v 24
+wm8 shr v 16
+wm8 shr v 8
+wm8 v
+end
+
+fn wm64 v ulong to void
+wm32 shr v 32
+wm32 v
+end
+
+fn wmput p ulong v ulong to void
+put mb p uchar and shr v 24 255
+put mb add p 1 uchar and shr v 16 255
+put mb add p 2 uchar and shr v 8 255
+put mb add p 3 uchar and v 255
+end
+
+note wmbox: open a box (4.2); wmend writes its 32-bit size (moov is at most 16 MiB).
+fn wmbox ty ulong to ulong
+p = get mbn 0
+wm32 0
+wm32 ty
+ret p
+end
+
+note wmfull: open a full box (4.2 FullBox: 8-bit version, 24-bit flags).
+fn wmfull ty ulong ver ulong fg ulong to ulong
+p = wmbox ty
+wm32 or shl ver 24 and fg 16777215
+ret p
+end
+
+fn wmend p ulong to void
+wmput p sub get mbn 0 p
+end
+
+note wmcopy: n bytes of input f at p appended to mb unchanged.
+fn wmcopy f ulong p ulong n ulong to void
+m = get mbn 0
+if gt n sub MBCAP m
+quit 34 ebound
+end
+if gt padd p n fget f FSZ
+quit 20 ebox
+end
+r = pread get ffd f mb m n plong p
+if ne r plong n
+quit 60 eio
+end
+put mbn 0 add m n
+end
+
+note ---- a source header box read into wsb ----
+fn wrd f ulong p ulong n ulong to void
+if lt n 8
+quit 20 ebox
+end
+if gt n 4096
+quit 20 ebox
+end
+if gt padd p n fget f FSZ
+quit 20 ebox
+end
+r = pread get ffd f wsb 0 n plong p
+if ne r plong n
+quit 60 eio
+end
+put wsn 0 n
+end
+
+fn wg8 o ulong to ulong
+if ge o get wsn 0
+quit 20 ebox
+end
+ret ulong get wsb o
+end
+
+fn wg32 o ulong to ulong
+ret or or shl wg8 o 24 shl wg8 add o 1 16 or shl wg8 add o 2 8 wg8 add o 3
+end
+
+fn wg64 o ulong to ulong
+ret or shl wg32 o 32 wg32 add o 4
+end
+
+note whdr: header length of the box in wsb: 16 when size is 1 (largesize follows), else 8 (4.2).
+fn whdr to ulong
+if eq wg32 0 1
+ret 16
+end
+ret 8
+end
+
+note wver: the version of the source full box in wsb; only 0 and 1 are defined (8.2.2, 8.3.2,
+note 8.4.2); any other is refused 20.
+fn wver h ulong to ulong
+v = wg8 h
+if gt v 1
+quit 20 ebox
+end
+ret v
+end
+
+note wneed: version 1 when one of three times does not fit 32 bits.
+fn wneed a ulong c ulong d ulong to ulong
+if gt a 4294967295
+ret 1
+end
+if gt c 4294967295
+ret 1
+end
+if gt d 4294967295
+ret 1
+end
+ret 0
+end
+
+fn wtime ver ulong v ulong to void
+if eq ver 1
+wm64 v
+ret
+end
+wm32 v
+end
+
+fn wmraw o ulong n ulong to void
+for i ulong n bound 4096
+wm8 wg8 add o i
+end
+end
+
+note ---- headers ----
+note wmvhd (8.2.2): creation and modification times, rate, volume, matrix copied from the source
+note mvhd; timescale is the source's; duration is the longest output track (tkhd duration);
+note next_track_ID follows the renumbered tracks 1 .. N.
+fn wmvhd to void
+f = get pmf 0
+wrd f fget f FMVP fget f FMVS
+h = whdr
+v = wver h
+o = add h 4
+ct = wg32 o
+mt = wg32 add o 4
+o = add o 16
+if eq v 1
+ct = wg64 add h 4
+mt = wg64 add h 12
+o = add add h 4 28
+end
+d = get pmdur 0
+ver = wneed ct mt d
+p = wmfull 0x6d766864 ver and wg32 h 16777215
+wtime ver ct
+wtime ver mt
+wm32 get pmts 0
+wtime ver d
+wmraw o 76
+wm32 add get pnt 0 1
+wmend p
+end
+
+note wtkhd (8.3.2): flags, times, layer, alternate group, volume, matrix, width and height
+note copied; track_ID is t + 1; duration is the output edit total in movie ticks.
+fn wtkhd t ulong to void
+s = pget t PSLOT
+f = tg s KFILE
+wrd f tg s KTKP tg s KTKS
+h = whdr
+v = wver h
+o = add h 4
+ct = wg32 o
+mt = wg32 add o 4
+o = add o 20
+if eq v 1
+ct = wg64 add h 4
+mt = wg64 add h 12
+o = add add h 4 32
+end
+d = pget t PTKD
+ver = wneed ct mt d
+p = wmfull 0x746b6864 ver and wg32 h 16777215
+wtime ver ct
+wtime ver mt
+wm32 add t 1
+wm32 0
+wtime ver d
+wmraw o 60
+wmend p
+end
+
+note wmdhd (8.4.2): times and language copied; timescale is the source's; duration is the sum of
+note the output sample durations.
+fn wmdhd t ulong to void
+s = pget t PSLOT
+f = tg s KFILE
+wrd f tg s KMDHP tg s KMDHS
+h = whdr
+v = wver h
+o = add h 4
+ct = wg32 o
+mt = wg32 add o 4
+o = add o 16
+if eq v 1
+ct = wg64 add h 4
+mt = wg64 add h 12
+o = add add h 4 28
+end
+d = pget t PMDUR
+ver = wneed ct mt d
+p = wmfull 0x6d646864 ver and wg32 h 16777215
+wtime ver ct
+wtime ver mt
+wm32 pget t PTS
+wtime ver d
+wmraw o 4
+wmend p
+end
+
+note welst (8.6.5, 8.6.6): the plan's edits; media rate 1.0 (integer 1, fraction 0); -1 is an
+note empty edit.
+fn welst t ulong to void
+k = pget t PNE
+if eq k 0
+ret
+end
+b = mul t 64
+ver = ulong 0
+for e ulong k bound 64
+if gt get pel add b e 4294967295
+ver = 1
+end
+if gt get pem add b e 2147483647
+ver = 1
+end
+end
+pe = wmbox 0x65647473
+p = wmfull 0x656c7374 ver 0
+wm32 k
+for e ulong k bound 64
+d = get pel add b e
+m = bitcast ulong get pem add b e
+wtime ver d
+if eq ver 1
+wm64 m
+end
+if eq ver 0
+wm32 and m 4294967295
+end
+wm32 65536
+end
+wmend p
+wmend pe
+end
+
+note wdinf (8.7.1, 8.7.2): one data reference with flags 1 (media in this file). QuickTime
+note files (major brand 'qt  ') get an 'alis' entry, others 'url '.
+fn wdinf to void
+pd = wmbox 0x64696e66
+pr = wmfull 0x64726566 0 0
+wm32 1
+ty = ulong 0x75726c20
+if eq get wqt 0 1
+ty = 0x616c6973
+end
+pu = wmfull ty 0 1
+wmend pu
+wmend pr
+wmend pd
+end
+
+note ---- sample tables ----
+fn wsamp t ulong j ulong to ulong
+ret get pidx add pget t PSB j
+end
+
+note wstts (8.6.1.2): run-length sample durations.
+fn wstts t ulong to void
+n = pget t PNS
+p = wmfull 0x73747473 0 0
+pc = get mbn 0
+wm32 0
+cnt = ulong 0
+rn = ulong 0
+lv = ulong 0
+for j ulong n bound 1048576
+d = ulong get sdur wsamp t j
+if gt rn 0
+if eq d lv
+rn = add rn 1
+continue
+end
+wm32 rn
+wm32 lv
+cnt = add cnt 1
+end
+lv = d
+rn = 1
+end
+if gt rn 0
+wm32 rn
+wm32 lv
+cnt = add cnt 1
+end
+wmput pc cnt
+wmend p
+end
+
+note wctts (8.6.1.3): run-length composition offsets; version 1 (signed) when one is negative.
+fn wctts t ulong to void
+cv = pget t PCTV
+if eq cv 0
+ret
+end
+n = pget t PNS
+p = wmfull 0x63747473 sub cv 1 0
+pc = get mbn 0
+wm32 0
+cnt = ulong 0
+rn = ulong 0
+lv = ulong 0
+for j ulong n bound 1048576
+d = and bitcast ulong get scto wsamp t j 4294967295
+if gt rn 0
+if eq d lv
+rn = add rn 1
+continue
+end
+wm32 rn
+wm32 lv
+cnt = add cnt 1
+end
+lv = d
+rn = 1
+end
+if gt rn 0
+wm32 rn
+wm32 lv
+cnt = add cnt 1
+end
+wmput pc cnt
+wmend p
+end
+
+note wstss (8.6.2): written only when some sample is not a sync sample (absent: all are sync).
+fn wstss t ulong to void
+n = pget t PNS
+if eq pget t PNSYN n
+ret
+end
+p = wmfull 0x73747373 0 0
+wm32 pget t PNSYN
+for j ulong n bound 1048576
+if ne get ssync wsamp t j 0
+wm32 add j 1
+end
+end
+wmend p
+end
+
+note wstsc (8.7.4): every chunk (from chunk 1) holds one sample of description 1.
+fn wstsc t ulong to void
+p = wmfull 0x73747363 0 0
+if eq pget t PNS 0
+wm32 0
+wmend p
+ret
+end
+wm32 1
+wm32 1
+wm32 1
+wm32 1
+wmend p
+end
+
+note wstsz (8.7.3.2): sample_size 0 and one size per sample.
+fn wstsz t ulong to void
+n = pget t PNS
+p = wmfull 0x7374737a 0 0
+wm32 0
+wm32 n
+for j ulong n bound 1048576
+wm32 ulong get ssz wsamp t j
+end
+wmend p
+end
+
+note wstco (8.7.5): one chunk per sample at wbase (first mdat payload byte) + its mdat offset.
+fn wstco t ulong to void
+n = pget t PNS
+q0 = pget t PSB
+ty = ulong 0x7374636f
+if eq get wco 0 1
+ty = 0x636f3634
+end
+p = wmfull ty 0 0
+wm32 n
+for j ulong n bound 1048576
+o = padd get wbase 0 get pofs add q0 j
+if eq get wco 0 1
+wm64 o
+continue
+end
+if gt o 4294967295
+quit 34 ebound
+end
+wm32 o
+end
+wmend p
+end
+
+note ---- moov ----
+fn wstbl t ulong s ulong to void
+p = wmbox 0x7374626c
+wmcopy tg s KFILE tg s KSDP tg s KSDS
+wstts t
+wctts t
+wstss t
+wstsc t
+wstsz t
+wstco t
+wmend p
+end
+
+fn wtrak t ulong to void
+s = pget t PSLOT
+f = tg s KFILE
+pt0 = wmbox 0x7472616b
+wtkhd t
+welst t
+pm = wmbox 0x6d646961
+wmdhd t
+wmcopy f tg s KHDLP tg s KHDLS
+pn0 = wmbox 0x6d696e66
+if gt tg s KMINS 0
+wmcopy f tg s KMINP tg s KMINS
+end
+wdinf
+wstbl t s
+wmend pn0
+wmend pm
+wmend pt0
+end
+
+fn wmoov to void
+put mbn 0 0
+p = wmbox 0x6d6f6f76
+wmvhd
+for t ulong get pnt 0 bound 8
+wtrak t
+end
+wmend p
+end
+
+note wbrand: wqt = 1 when the first input's ftyp major brand is 'qt  ' (QuickTime).
+fn wbrand to void
+put wqt 0 0
+f = get pmf 0
+n = fget f FFTS
+if lt n 12
+ret
+end
+if gt n 32
+n = 32
+end
+wrd f fget f FFTP n
+o = whdr
+if gt add o 4 n
+ret
+end
+if eq wg32 o 0x71742020
+put wqt 0 1
+end
+end
+
+note wcheck: every planned sample lies inside its input file (the parser checked it too).
+fn wcheck to void
+for k ulong get pn 0 bound 1048576
+g = get pidx k
+f = ulong get pfil k
+if gt padd get soff g ulong get ssz g fget f FSZ
+quit 23 etable
+end
+end
+end
+
+fn wmdhdr to ulong
+if gt get ppay 0 4294967287
+ret 16
+end
+ret 8
+end
+
+note wmdat: the mdat header (8.1.1): 32-bit size, or size 1 and a 64-bit largesize (4.2).
+fn wmdat mh ulong to void
+if eq mh 16
+wbe32 1
+wbe32 0x6d646174
+msz = padd get ppay 0 16
+wbe32 shr msz 32
+wbe32 msz
+ret
+end
+wbe32 add get ppay 0 8
+wbe32 0x6d646174
+end
+
+note wsamps: every planned sample, unchanged, in mdat order (pord).
+fn wsamps to void
+for k ulong get pn 0 bound 1048576
+j = get pord k
+g = get pidx j
+f = ulong get pfil j
+wfrom f get soff g ulong get ssz g
+end
+end
+
+note wsize: ftyp + moov + mdat header, the offset of the first mdat payload byte.
+fn wsize mh ulong to ulong
+ret padd padd fget get pmf 0 FFTS get mbn 0 mh
+end
+
+note woutput: build the moov with chunk offsets from wbase = ftyp + moov + mdat header. moov's
+note size does not depend on wbase (only on stco versus co64), so a first build measures it, co64 is
+note chosen when the last offset would pass 2^32 - 1, and the final build has the real offsets.
+fn woutput to void
+if eq get pnt 0 0
+quit 22 emiss
+end
+wcheck
+wbrand
+mh = wmdhdr
+put wco 0 0
+put wbase 0 0
+wmoov
+base = wsize mh
+if gt padd base get ppay 0 4294967296
+put wco 0 1
+wmoov
+base = wsize mh
+end
+put wbase 0 base
+wmoov
+if ne wsize mh base
+quit 23 etable
+end
+tot = padd base get ppay 0
+wcreate
+f = get pmf 0
+ft = fget f FFTS
+if gt ft 0
+wfrom f fget f FFTP ft
+end
+wmb
+wmdat mh
+wsamps
+wflush
+if ne get wtot 0 tot
+quit 60 eio
+end
+wclose
+end

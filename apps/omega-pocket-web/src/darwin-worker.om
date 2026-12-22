@@ -1,0 +1,297 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Use a fixed binary and a private socket pair. No prompt in argv, env,
+note files, links or logs. Child descriptors are confined to standard I/O.
+fn jobIdentity to void
+  reg 0 ulong libptr randomBytes 0 16
+  reg 8 16
+  z = sys 14
+  for i ulong 16 bound 16
+    c = ulong get randomBytes i
+    put keyData mul i 2 get letters shr c 4
+    put keyData add mul i 2 1 get letters and c 15
+    put randomBytes i 0
+  end
+  put runtime 2 add get runtime 2 1
+  put jobState DRAFT get runtime 2
+  put jobState BEGAN nowSeconds
+end
+
+fn prepareArgs to void
+  argument 0 fileProgram
+  if eq get jobState BITS 8
+    argument 1 fileModel8
+  else
+    argument 1 fileModel16
+  end
+  argument 2 fileTokenizer
+  n = get jobState LIMIT
+  if eq n 4
+    argument 3 count4
+  end
+  if eq n 8
+    argument 3 count8
+  end
+  if eq n 16
+    argument 3 count16
+  end
+  if eq n 32
+    argument 3 count32
+  end
+end
+
+fn socketFd off ulong to ulong
+  fd = ulong 0
+  for i ulong 4 bound 4
+    fd = or fd shl ulong get socketPair add off i mul i 8
+  end
+  ret fd
+end
+
+fn redirectFd a ulong b ulong to bool
+  reg 0 ulong libptr fileActions 0 64
+  reg 8 a
+  reg 16 b
+  ret eq sysInt 17 0
+end
+
+fn dropFd fd ulong to bool
+  if lt fd 3
+    ret true
+  end
+  reg 0 ulong libptr fileActions 0 64
+  reg 8 fd
+  ret eq sysInt 18 0
+end
+
+fn spawnChild a ulong b ulong to bool
+  if not and redirectFd b 0 redirectFd b 1
+    ret false
+  end
+  if not and dropFd a dropFd b
+    ret false
+  end
+  if not and dropFd get runtime CLIENT dropFd get runtime LISTENER
+    ret false
+  end
+  for i ulong 16 bound 16
+    fd = get watching add i 1
+    if and ne fd 0 ne fd get runtime CLIENT
+      if not dropFd fd
+        ret false
+      end
+    end
+  end
+  prepareArgs
+  reg 0 ulong libptr pidBytes 0 8
+  reg 8 ulong libptr argBytes 0 512
+  reg 16 ulong libptr fileActions 0 64
+  reg 24 0
+  reg 32 ulong libptr argvBytes 0 48
+  reg 40 add ulong libptr argvBytes 0 48 40
+  if ne sysInt 20 0
+    ret false
+  end
+  pid = ulong 0
+  for i ulong 4 bound 4
+    pid = or pid shl ulong get pidBytes i mul i 8
+  end
+  if le pid 1
+    ret false
+  end
+  put jobState CHILD pid
+  put jobState CONN a
+  put jobState STAGE RUNNING
+  ret true
+end
+
+fn runWorker to bool
+  reg 0 1
+  reg 8 1
+  reg 16 0
+  reg 24 ulong libptr socketPair 0 8
+  if ne sysInt 15 0
+    ret false
+  end
+  a = socketFd 0
+  b = socketFd 4
+  ok = false
+  if haveSocket a
+    reg 0 ulong libptr fileActions 0 64
+    if eq sysInt 16 0
+      ok = spawnChild a b
+      reg 0 ulong libptr fileActions 0 64
+      z = sys 19
+    end
+  end
+  releaseFd b
+  if not ok
+    releaseFd a
+    ret false
+  end
+  sent = transmit a ulong libptr promptData 0 129 get jobState INPUT
+  reg 0 a
+  reg 8 1
+  ret and sent eq sysInt 23 0
+end
+
+fn drainWorker to void
+  a = get jobState CONN
+  n = get jobState ACCUM
+  while lt n 2060 bound 2060
+    if not readable a 0
+      break
+    end
+    got = receive a add ulong libptr outputData 0 2060 n sub 2060 n
+    if le got 0
+      break
+    end
+    n = add n ulong got
+  end
+  put jobState ACCUM n
+end
+
+fn reapChild mode ulong to long
+  reg 0 get jobState CHILD
+  reg 8 ulong libptr waitBytes 0 8
+  reg 16 mode
+  ret sysInt 21
+end
+
+fn detachChild to void
+  releaseFd get jobState CONN
+  put jobState CONN 0
+  put jobState CHILD 0
+end
+
+fn stopWorker why ulong to void
+  if and eq get jobState STAGE RUNNING gt get jobState CHILD 1
+    reg 0 get jobState CHILD
+    reg 8 15
+    z = sys 22
+    w = reapChild 0
+    detachChild
+  end
+  put jobState STAGE why
+  put jobState ACCUM 0
+end
+
+fn updateWorker to void
+  if eq get jobState STAGE 0
+    ret
+  end
+  age = sub nowSeconds get jobState BEGAN
+  if eq get jobState STAGE RUNNING
+    drainWorker
+    rc = reapChild 1
+    if eq rc 0
+      if gt age 180
+        stopWorker FAILED
+      end
+      ret
+    end
+    drainWorker
+    detachChild
+    put jobState STAGE FAILED
+    if or lt rc 0 ne and get waitBytes 0 127 0
+      ret
+    end
+    if eq get waitBytes 1 3
+      put jobState STAGE LONGPROMPT
+    end
+    if eq get waitBytes 1 0
+      if readReply
+        put jobState STAGE SUCCESS
+      end
+    end
+  end
+  if ge age JOBTTL
+    clearJob
+  end
+end
+
+fn sameDraft to bool
+  if not ownsJob
+    ret false
+  end
+  n = get sizes SUBMIT
+  if or eq n 0 gt n 12
+    ret false
+  end
+  v = ulong 0
+  for i ulong n bound 12
+    c = ulong fieldByte SUBMIT i
+    if not digitQ c
+      ret false
+    end
+    v = add mul v 10 sub c 48
+  end
+  ret eq v get jobState DRAFT
+end
+
+fn backToCode to void
+  put web TYPE REDIRECT
+  put web STATUS 303
+end
+
+fn editorPage to void
+  id = get web ROUTE
+  defaultEditor
+  if or eq id CODE eq id POLLJOB
+    if ownsJob
+      showJob
+      put web SECONDS sub nowSeconds get jobState BEGAN
+    else
+      if ne get web SESSION 0
+        put web WARN STALE
+        put web SENDKEY 2
+      end
+    end
+    ret
+  end
+  if and ge id MAINCODE le id HELLO
+    put web EXAMPLE sub id CODE
+    ret
+  end
+  if or eq id GENERATE eq id SELFTEST
+    if prepareRun
+      jobIdentity
+      if not runWorker
+        stopWorker FAILED
+      end
+      put web SENDKEY 1
+      backToCode
+    end
+    ret
+  end
+  if not sameDraft
+    put web WARN STALE
+    ret
+  end
+  showJob
+  if eq id CANCEL
+    if eq get jobState STAGE RUNNING
+      stopWorker STOPPED
+    end
+    backToCode
+    ret
+  end
+  if eq id FORGET
+    if eq get jobState STAGE RUNNING
+      stopWorker STOPPED
+    end
+    clearJob
+    put web SENDKEY 2
+    backToCode
+    ret
+  end
+  if ne get jobState STAGE SUCCESS
+    backToCode
+    ret
+  end
+  if eq id APPEND
+    ok = useReply
+  end
+  if eq id EXPORTCODE
+    put web TYPE SAVECODE
+  end
+end

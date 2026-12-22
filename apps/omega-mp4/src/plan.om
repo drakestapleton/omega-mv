@@ -1,0 +1,641 @@
+note omega-mp4 src/plan.om: the output plan for trim and join (writer owner, names p*/P*).
+note ptrim and pjoin read only what bparse stored (io.om representation), check every value they
+note use, and fill the plan below. Every refusal happens here or in write.om before the output is
+note created (wcreate), so a refused plan never leaves a file.
+note
+note Time model (14496-12 8.6.5, 8.6.6). Movie time is in the mvhd timescale (8.2.2), media time in
+note the mdhd timescale (8.4.2). A track is presented over the movie interval [KE0, KE0 + KED); at
+note movie time KE0 + u it shows media time KMT + u * mdhd_timescale / mvhd_timescale. A sample's
+note composition (presentation) time is its decode time plus its composition offset (8.6.1.3).
+note
+note Output plan: per output track 64 ulong fields in pt (P* constants), its samples as indices into
+note the parsed sample arrays (pidx, with the input file in pfil), its edits in pel/pem, and the
+note mdat layout (pord: output samples in file order; pofs: byte offset of each sample in mdat).
+note One sample per chunk (8.7.4): the writer emits one stsc entry {1, 1, 1} for every track.
+
+const PSLOT ulong 0
+const PSB ulong 1
+const PNS ulong 2
+const PTS ulong 3
+const PNE ulong 4
+const PMDUR ulong 5
+const PTKD ulong 6
+const PCTV ulong 7
+const PNSYN ulong 8
+const PSZ ulong 9
+
+note PSLOT source track slot whose tkhd, mdhd, hdlr, media header and stsd are written
+note PSB first output sample (index into pidx); PNS output sample count; PTS media timescale
+note PNE output edit count; PMDUR sum of sample durations (media ticks, mdhd duration)
+note PTKD sum of output edit durations (movie ticks, tkhd duration, 8.3.2)
+note PCTV 0 no ctts, 1 ctts version 0, 2 ctts version 1 (8.6.1.3); PNSYN sync samples (8.6.2)
+note PSZ mdat bytes of the track
+global pt ulong 512
+global pnt ulong 1
+global pidx ulong 1048576
+global pfil uchar 1048576
+global pn ulong 1
+global pel ulong 512
+global pem long 512
+global pmts ulong 1
+global pmdur ulong 1
+global pmf ulong 1
+global pord ulong 1048576
+global pofs ulong 1048576
+global ppay ulong 1
+global pcur ulong 8
+global pdts ulong 8
+global pca uchar 65536
+global pcb uchar 65536
+
+fn pget t ulong k ulong to ulong
+ret get pt add mul t 64 k
+end
+
+fn pset t ulong k ulong v ulong to void
+put pt add mul t 64 k v
+end
+
+note ---- checked arithmetic (unsigned wrap is refused, signed conversion is checked first) ----
+fn padd a ulong c ulong to ulong
+if gt a sub 18446744073709551615 c
+quit 34 ebound
+end
+ret add a c
+end
+
+fn pmul a ulong c ulong to ulong
+if ne a 0
+if gt c div 18446744073709551615 a
+quit 34 ebound
+end
+end
+ret mul a c
+end
+
+fn plong v ulong to long
+if gt v 9223372036854775807
+quit 34 ebound
+end
+ret long v
+end
+
+fn pladd a long c long to long
+if gt c 0
+if gt a sub 9223372036854775807 c
+quit 34 ebound
+end
+end
+if lt c 0
+if lt a sub -9223372036854775808 c
+quit 34 ebound
+end
+end
+ret add a c
+end
+
+note pmd: x * y / z rounded down (up false) or up (up true), exactly, without a 128-bit product:
+note x = q*z + r gives x*y/z = q*y + r*y/z, and r*y < z*y fits because timescales are 32-bit.
+fn pmd x ulong y ulong z ulong up bool to ulong
+if eq z 0
+quit 23 etable
+end
+q = div x z
+r = rem x z
+lo = pmul r y
+v = padd pmul q y div lo z
+if up
+if ne rem lo z 0
+v = padd v 1
+end
+end
+ret v
+end
+
+note pct: composition time of parsed sample g = decode time + composition offset (8.6.1.3).
+fn pct g ulong to long
+ret pladd plong get sdts g get scto g
+end
+
+note prange: a track slot's samples lie inside the parsed arrays and its timescale is a nonzero
+note 32-bit value (8.4.2 declares timescale unsigned int(32)).
+note A complex edit list (KEDM 2: several media edits, 8.6.6) is refused 33 for trim and join.
+fn prange s ulong to void
+e = padd tg s KSB tg s KNS
+if gt e get ns 0
+quit 23 etable
+end
+ts = tg s KTS
+if eq ts 0
+quit 23 etable
+end
+if gt ts 4294967295
+quit 23 etable
+end
+if eq tg s KKEEP 0
+quit 32 eother
+end
+if eq tg s KEDM 2
+quit 33 eunsup
+end
+end
+
+fn pinit f ulong to void
+put pnt 0 0
+put pn 0 0
+put pmdur 0 0
+put ppay 0 0
+put pmf 0 f
+m = fget f FMTS
+if eq m 0
+quit 23 etable
+end
+if gt m 4294967295
+quit 23 etable
+end
+put pmts 0 m
+end
+
+fn pnew s ulong to ulong
+t = get pnt 0
+if ge t NTF
+quit 34 ebound
+end
+for k ulong 64
+pset t k 0
+end
+pset t PSLOT s
+pset t PSB get pn 0
+pset t PTS tg s KTS
+put pnt 0 add t 1
+ret t
+end
+
+note pedit: append an output edit (8.6.6): duration in movie ticks, media time m (-1 = empty edit).
+fn pedit t ulong d ulong m long to void
+e = pget t PNE
+if ge e NE
+quit 34 ebound
+end
+put pel add mul t 64 e d
+put pem add mul t 64 e m
+pset t PNE add e 1
+end
+
+note ptake: append samples [x0, x1) of track slot s, in decode order, to output track t.
+fn ptake t ulong s ulong x0 ulong x1 ulong to void
+f = tg s KFILE
+gs = tg s KSB
+m = sub x1 x0
+for j ulong m bound 1048576
+g = add gs add x0 j
+k = get pn 0
+if ge k NS
+quit 34 ebound
+end
+put pidx k g
+put pfil k uchar f
+put pn 0 add k 1
+pset t PNS add pget t PNS 1
+pset t PMDUR padd pget t PMDUR ulong get sdur g
+pset t PSZ padd pget t PSZ ulong get ssz g
+end
+end
+
+note ---- trim ----
+note pfirst: first decode sample to keep. whole (the trim starts at or before the track's
+note presentation): sample 0, so encoder priming and leading samples stay. Otherwise c is the
+note sample shown at media time mta (largest composition time <= mta). Audio keeps one packet
+note before c as decoder pre-roll (14496-12 10.1 roll recovery; AAC frames overlap their
+note predecessor); every audio sample is a sync sample here. Other tracks start at the latest sync
+note sample (8.6.2) at or before c in decode order whose own composition time is <= mta, so every
+note sample presented from mta on is decoded from that sync sample forward, including reordered
+note (B) frames that decode after a later sync sample. No such sample: start at 0.
+fn pfirst s ulong mta ulong whole bool to ulong
+if whole
+ret 0
+end
+gs = tg s KSB
+n = tg s KNS
+lim = plong mta
+c = n
+cbest = long 0
+for j ulong n bound 1048576
+ct = pct add gs j
+if le ct lim
+if eq c n
+c = j
+cbest = ct
+end
+if gt ct cbest
+c = j
+cbest = ct
+end
+end
+end
+if eq c n
+ret 0
+end
+if eq tg s KHDLR 0x736f756e
+if gt c 0
+ret sub c 1
+end
+ret 0
+end
+k = add c 1
+for j ulong k bound 1048576
+x = sub c j
+if ne get ssync add gs x 0
+if le pct add gs x lim
+ret x
+end
+end
+end
+ret 0
+end
+
+note plast: end (exclusive) of the contiguous decode run. whole (the trim ends at or after the
+note track's presentation end): every sample, so the tail stays. Otherwise one past the last
+note decode sample from x0 on whose composition time is below mtb; the run is contiguous in
+note decode order, so every reference a kept sample needs (earlier in decode order) is kept.
+fn plast s ulong x0 ulong mtb ulong whole bool to ulong
+n = tg s KNS
+if le n x0
+quit 36 eempty
+end
+if whole
+ret n
+end
+gs = tg s KSB
+lim = plong mtb
+e = x0
+m = sub n x0
+for j ulong m bound 1048576
+if lt pct add gs add x0 j lim
+e = add add x0 j 1
+end
+end
+if eq e x0
+quit 36 eempty
+end
+ret e
+end
+
+note pcut: output track for slot s presented over movie [a, b) of the trim [start, ...).
+note Media time at a is rounded down and at b up: composition times are integers, so the sample
+note shown at movie time a is the same as at the exact (fractional) media time, and the output
+note edit keeps the exact movie-tick START (empty edit a - start, then b - a ticks of media).
+note The output decode timeline starts at the first kept sample (decode time r0 becomes 0), so
+note the edit's media time is mta - r0; negative (a composition offset before the first decoded
+note sample) is refused 33.
+fn pmt s ulong x ulong up bool to ulong
+d = sub x tg s KE0
+ret padd tg s KMT pmd d tg s KTS get pmts 0 up
+end
+
+note pend: end of the kept decode run of slot s for a trim ending at movie time b.
+fn pend s ulong x0 ulong b ulong to ulong
+we = padd tg s KE0 tg s KED
+mtb = pmt s b true
+ret plast s x0 mtb eq b we
+end
+
+note pmedia: the output edit's media time, mta less the first kept sample's decode time.
+fn pmedia s ulong x0 ulong mta ulong to long
+d0 = plong get sdts add tg s KSB x0
+m = sub plong mta d0
+if lt m 0
+quit 33 eunsup
+end
+ret m
+end
+
+fn pcut s ulong a ulong b ulong start ulong to void
+mta = pmt s a false
+x0 = pfirst s mta eq a tg s KE0
+x1 = pend s x0 b
+t = pnew s
+ptake t s x0 x1
+m = pmedia s x0 mta
+if gt a start
+pedit t sub a start -1
+end
+pedit t sub b a m
+pset t PTKD sub b start
+end
+
+fn ptrack s ulong start ulong finish ulong to void
+prange s
+ws = tg s KE0
+we = padd ws tg s KED
+a = start
+if gt ws a
+a = ws
+end
+b = finish
+if lt we b
+b = we
+end
+if ge a b
+quit 36 eempty
+end
+pcut s a b start
+end
+
+note ptrim: START and END in movie ticks of file f. Refused 35 unless START < END and START is
+note below the movie duration; END may pass the duration (each track ends at its own end).
+note Every track is kept (main refuses 32 for non-media handlers; prange checks KKEEP too).
+fn ptrim f ulong start ulong finish ulong to void
+pinit f
+if ge start finish
+quit 35 erange
+end
+if ge start fget f FMDUR
+quit 35 erange
+end
+nt = fget f FNTK
+if eq nt 0
+quit 22 emiss
+end
+if gt nt NTF
+quit 34 ebound
+end
+base = fget f FTK0
+for t ulong nt bound 8
+ptrack add base t start finish
+end
+pfin
+end
+
+note ---- join ----
+note pconv: movie ticks of file k to output movie ticks (file 0's mvhd timescale), exactly;
+note an inexact conversion is refused 43 (timescales differ).
+fn pconv k ulong v ulong to ulong
+mk = fget k FMTS
+m0 = get pmts 0
+if eq mk m0
+ret v
+end
+lo = pmd v m0 mk false
+if ne lo pmd v m0 mk true
+quit 43 ejts
+end
+ret lo
+end
+
+note plen: the presentation length of file k: its movie duration or its longest track
+note presentation (KE0 + KED), whichever is longer, in output movie ticks.
+fn plen k ulong to ulong
+v = fget k FMDUR
+s0 = fget k FTK0
+for t ulong fget k FNTK bound 8
+e = padd tg add s0 t KE0 tg add s0 t KED
+if gt e v
+v = e
+end
+end
+ret pconv k v
+end
+
+note pdiff: true when the two sample description boxes (stsd, 8.5.2) are not byte-equal.
+fn pdiff a ulong c ulong to bool
+n = tg a KSDS
+if ne n tg c KSDS
+ret true
+end
+if gt n SDCAP
+quit 34 ebound
+end
+o = ulong 0
+while lt o n bound 1048576
+m = sub n o
+if gt m 65536
+m = 65536
+end
+pldsa a o m
+pldsb c o m
+if pcmp m
+ret true
+end
+o = add o m
+end
+ret false
+end
+
+note pldsa / pldsb: m bytes of slot s's stsd from offset o into pca / pcb.
+fn pldsa s ulong o ulong m ulong to void
+p = plong padd tg s KSDP o
+r = pread get ffd tg s KFILE pca 0 m p
+if ne r plong m
+quit 60 eio
+end
+end
+
+fn pldsb s ulong o ulong m ulong to void
+p = plong padd tg s KSDP o
+r = pread get ffd tg s KFILE pcb 0 m p
+if ne r plong m
+quit 60 eio
+end
+end
+
+fn pcmp m ulong to bool
+for j ulong m bound 65536
+if ne get pca j get pcb j
+ret true
+end
+end
+ret false
+end
+
+note pjcheck: track s of a later input must match track s0 of input 0: handler 41, media
+note timescale 43, sample description bytes 42 (the copied stsd describes every part).
+fn pjcheck s0 ulong s ulong to void
+prange s
+if ne tg s KHDLR tg s0 KHDLR
+quit 41 ejhdlr
+end
+if ne tg s KTS tg s0 KTS
+quit 43 ejts
+end
+if pdiff s0 s
+quit 42 ejdesc
+end
+end
+
+note pjpart: append part k (track slot s) starting at output movie time p after the edits that
+note end at cur. Its own edit is kept: an empty edit fills any gap, then its media edit moves by
+note the media already written (PMDUR) less the part's first decode time. Returns the new end.
+fn pjpart tn ulong s ulong k ulong p ulong cur ulong to ulong
+st = padd p pconv k tg s KE0
+if lt st cur
+quit 23 etable
+end
+if gt st cur
+pedit tn sub st cur -1
+end
+ed = pconv k tg s KED
+d0 = ulong 0
+if gt tg s KNS 0
+d0 = get sdts tg s KSB
+end
+m = sub plong padd pget tn PMDUR tg s KMT plong d0
+if lt m 0
+quit 33 eunsup
+end
+if gt ed 0
+pedit tn ed m
+end
+ptake tn s 0 tg s KNS
+ret padd st ed
+end
+
+fn pjtrack count ulong t ulong to void
+s0 = add fget 0 FTK0 t
+prange s0
+tn = pnew s0
+cur = ulong 0
+p = ulong 0
+for k ulong count bound 16
+s = add fget k FTK0 t
+pjcheck s0 s
+cur = pjpart tn s k p cur
+p = padd p plen k
+end
+pset tn PTKD cur
+end
+
+note pjoin: concatenate already parsed inputs [0, count). Tracks pair by position; every input
+note must have the same track count (40). Output headers come from input 0.
+fn pjoin count ulong to void
+if lt count 1
+quit 1 eusage
+end
+if gt count NF
+quit 34 ebound
+end
+pinit 0
+nt = fget 0 FNTK
+if eq nt 0
+quit 22 emiss
+end
+if gt nt NTF
+quit 34 ebound
+end
+for k ulong count bound 16
+if ne fget k FNTK nt
+quit 40 ejcount
+end
+end
+for t ulong nt bound 8
+pjtrack count t
+end
+pfin
+end
+
+note ---- finish: ctts version, sync count, movie duration, mdat order ----
+note pscan: ctts (8.6.1.3) version 0 holds unsigned offsets, version 1 signed; both 32-bit.
+note Offsets that do not fit are refused 33. All offsets zero: no ctts.
+fn pscan t ulong to void
+q0 = pget t PSB
+n = pget t PNS
+lo = long 0
+hi = long 0
+nsyn = ulong 0
+for j ulong n bound 1048576
+g = get pidx add q0 j
+c = get scto g
+if lt c lo
+lo = c
+end
+if gt c hi
+hi = c
+end
+if ne get ssync g 0
+nsyn = add nsyn 1
+end
+end
+pset t PNSYN nsyn
+pset t PCTV 0
+if lt lo 0
+if lt lo -2147483648
+quit 33 eunsup
+end
+if gt hi 2147483647
+quit 33 eunsup
+end
+pset t PCTV 2
+ret
+end
+if gt hi 0
+if gt hi 4294967295
+quit 33 eunsup
+end
+pset t PCTV 1
+end
+end
+
+note pkey: decode time as seconds * 2^20 (saturating), for interleaving tracks in mdat.
+fn pkey d ulong ts ulong to ulong
+s = div d ts
+if gt s 1099511627775
+s = 1099511627775
+end
+ret add shl s 20 div shl rem d ts 20 ts
+end
+
+fn pnext to ulong
+nt = get pnt 0
+sel = nt
+sk = ulong 0
+for t ulong nt bound 8
+if lt get pcur t pget t PNS
+kv = pkey get pdts t pget t PTS
+if eq sel nt
+sel = t
+sk = kv
+end
+if lt kv sk
+sel = t
+sk = kv
+end
+end
+end
+if eq sel nt
+quit 23 etable
+end
+ret sel
+end
+
+note porder: mdat order interleaves tracks by decode time (one sample per chunk, 8.7.4); pofs
+note is each sample's offset from the first mdat payload byte.
+fn porder to void
+for t ulong 8
+put pcur t 0
+put pdts t 0
+end
+ofs = ulong 0
+for k ulong get pn 0 bound 1048576
+t = pnext
+j = add pget t PSB get pcur t
+g = get pidx j
+put pord k j
+put pofs j ofs
+ofs = padd ofs ulong get ssz g
+put pdts t padd get pdts t ulong get sdur g
+put pcur t add get pcur t 1
+end
+put ppay 0 ofs
+end
+
+fn pfin to void
+md = ulong 0
+for t ulong get pnt 0 bound 8
+pscan t
+if gt pget t PTKD md
+md = pget t PTKD
+end
+end
+put pmdur 0 md
+porder
+end

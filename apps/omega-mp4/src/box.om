@@ -1,0 +1,1173 @@
+note omega-mp4 (command ovideo), src/box.om: the box parser. Entry: bparse f (after openin arg f).
+note Helpers, constants and globals start with b / B. Sources: ISO/IEC 14496-12 (ISO base media file
+note format), cited "14496-12 n.n.n" (clause numbers of editions 5 and 6); the QuickTime File Format
+note uses the same box (atom) syntax for every box read here; ISO/IEC 23001-7 (common encryption) for
+note pssh and senc. bparse fills the file fields fl (fset), one track slot per trak (tset), the edit
+note entries eld/elm/elr and the sample arrays soff/ssz/sdts/scto/sdur/ssync, then advances ns.
+note Refusals (exit code, io.om text):
+note   20 ebox    box header below its header length, past its parent or the file, a box version or a
+note              fixed field the standard does not allow (timescale 0, track_ID 0, data reference 0)
+note   22 emiss   a required box missing or repeated (ftyp, moov, mvhd, trak, tkhd, mdia, mdhd, hdlr,
+note              minf, stbl, stsd, stts, stsc, stsz, stco/co64; also edts, elst, dinf, dref and the
+note              minf media header when repeated)
+note   23 etable  sample table counts disagree, a count exceeds its box, stss/stsc order, a sample
+note              description index other than 1, a decode time or offset past 2^64 - 1, or a chunk
+note              whose samples do not lie inside one mdat payload
+note   30 efrag   fragmented: moof, mfra, styp, sidx or ssix at top level, mvex in moov
+note   31 eenc    protected: sample entry encv, enca, enct, encs, encf, encm or resv, pssh in moov,
+note              senc in stbl
+note   33 eunsup  stz2, more than one sample description, a data reference without the self-contained
+note              flag, an edit list entry with media_time below -1 or a media edit at a rate other
+note              than 1 (any list of empty edits and rate-1 media edits is accepted; see bedit)
+note   34 ebound/edepth  more than 8 traks, 128 track slots, 64 edit entries, 1048576 samples or
+note              chunks or table entries, 65536 boxes visited, a 1 MiB sample description box
+note   60 eio     read failure (io.om need)
+note Every count read from a box is checked against the bytes of that box before a loop uses it, every
+note index is checked against its bound before the array is indexed, and every sum (decode time,
+note sample offset) is checked against 2^64 - 1 before it is formed. Box walks follow box sizes from
+note the top of the file; nothing is found by searching bytes for a type.
+
+note Box types: the four ASCII bytes of the type read as one big-endian 32-bit number (14496-12 4.2).
+const BFTYP ulong 1718909296
+const BMOOV ulong 1836019574
+const BMDAT ulong 1835295092
+const BMOOF ulong 1836019558
+const BMFRA ulong 1835430497
+const BSTYP ulong 1937013104
+const BSIDX ulong 1936286840
+const BSSIX ulong 1936943480
+const BMVEX ulong 1836475768
+const BMVHD ulong 1836476516
+const BTRAK ulong 1953653099
+const BTKHD ulong 1953196132
+const BEDTS ulong 1701082227
+const BELST ulong 1701606260
+const BMDIA ulong 1835297121
+const BMDHD ulong 1835296868
+const BHDLR ulong 1751411826
+const BMINF ulong 1835626086
+const BSTBL ulong 1937007212
+const BSTSD ulong 1937011556
+const BSTTS ulong 1937011827
+const BCTTS ulong 1668576371
+const BSTSS ulong 1937011571
+const BSTSC ulong 1937011555
+const BSTSZ ulong 1937011578
+const BSTZ2 ulong 1937013298
+const BSTCO ulong 1937007471
+const BCO64 ulong 1668232756
+const BVMHD ulong 1986881636
+const BSMHD ulong 1936549988
+const BHMHD ulong 1752000612
+const BNMHD ulong 1852663908
+const BSTHD ulong 1937008740
+const BGMHD ulong 1735223396
+const BDINF ulong 1684631142
+const BDREF ulong 1685218662
+const BUUID ulong 1970628964
+const BPSSH ulong 1886614376
+const BSENC ulong 1936027235
+const BENCV ulong 1701733238
+const BENCA ulong 1701733217
+const BENCT ulong 1701733236
+const BENCS ulong 1701733235
+const BENCF ulong 1701733222
+const BENCM ulong 1701733229
+const BRESV ulong 1919251318
+const BVIDE ulong 1986618469
+const BSOUN ulong 1936684398
+
+note bhd: the last header read by bhdr: type, header length, box size, payload length.
+global bhd ulong 4
+note bmdp, bmde: payload start and end of each mdat box of the input being parsed, in file order
+note (so both ascend); bnmd their count (at most 65536: every mdat is a visited box).
+global bmdp ulong 65536
+global bmde ulong 65536
+global bnmd ulong 1
+note bdrc: entry count of the dref box of the track being parsed, 0 when its minf has none.
+global bdrc ulong 1
+note bch: the chunk offsets (stco/co64) of the track being parsed.
+global bch ulong 1048576
+note bdt: the running decode time of bstts. bsc: the stsc walk (0 the next track sample, 1 the
+note previous entry's first_chunk, 2 its samples_per_chunk).
+global bdt ulong 1
+global bsc ulong 3
+
+note ---- box headers ----
+note bhdr: the box at p inside a parent that ends at e (14496-12 4.2): size (32), type (32); size 1:
+note largesize (64) follows; size 0: the box runs to the end of the file, accepted only when its
+note parent ends there; type uuid: a 16-byte extended type follows. The size must cover the header
+note and stay inside the parent. Counts one visited box against NB.
+fn bhdr f ulong p ulong e ulong to void
+put nbox 0 add get nbox 0 1
+if gt get nbox 0 NB
+quit 34 edepth
+end
+if gt p e
+quit 20 ebox
+end
+if lt sub e p 8
+quit 20 ebox
+end
+s = rd32 f p
+t = rd32 f add p 4
+h = ulong 8
+if eq s 1
+if lt sub e p 16
+quit 20 ebox
+end
+s = rd64 f add p 8
+h = 16
+else
+if eq s 0
+if ne e fget f FSZ
+quit 20 ebox
+end
+s = sub e p
+end
+end
+if eq t BUUID
+h = add h 16
+end
+if lt s h
+quit 20 ebox
+end
+if gt s sub e p
+quit 20 ebox
+end
+put bhd 0 t
+put bhd 1 h
+put bhd 2 s
+put bhd 3 sub s h
+end
+
+note bneed: a payload of h bytes must hold at least n (the fixed fields of its box).
+fn bneed n ulong h ulong to void
+if lt h n
+quit 20 ebox
+end
+end
+
+note bonce: a box that may appear once was already seen (v is its recorded size, nonzero once seen).
+fn bonce v ulong to void
+if ne v 0
+quit 22 emiss
+end
+end
+
+note breq: the box recorded at size field k of track slot sl is required.
+fn breq sl ulong k ulong to void
+if eq tg sl k 0
+quit 22 emiss
+end
+end
+
+note bloc: record the box at a, size z, at location field k (size field k + 1) of slot sl, once.
+fn bloc sl ulong k ulong a ulong z ulong to void
+bonce tg sl add k 1
+tset sl k a
+tset sl add k 1 z
+end
+
+note bopen: re-read the whole box recorded at fields k, k + 1 of slot sl; its payload start (the
+note payload length is in bhd 3).
+fn bopen f ulong sl ulong k ulong to ulong
+p = tg sl k
+bhdr f p add p tg sl add k 1
+ret add p get bhd 1
+end
+
+note bcnt: a table with 8 bytes of version, flags and entry_count, then c entries of w bytes: c must
+note fit the payload (code 23) and the 1048576 entry bound (code 34).
+fn bcnt c ulong w ulong to void
+if lt get bhd 3 8
+quit 20 ebox
+end
+if gt c div sub get bhd 3 8 w
+quit 23 etable
+end
+if gt c NS
+quit 34 ebound
+end
+end
+
+note bsx32: a 32-bit two's complement field (read unsigned) as a signed value.
+fn bsx32 x ulong to long
+y = bitcast long x
+if ge x 2147483648
+y = sub y 4294967296
+end
+ret y
+end
+
+note bfragt: top-level boxes of fragmented or segmented files: moof (8.8.4), mfra (8.8.9), styp
+note (8.16.2), sidx (8.16.3), ssix (8.16.4).
+fn bfragt t ulong to ulong
+if or eq t BMOOF eq t BMFRA
+ret 1
+end
+if or eq t BSTYP eq t BSIDX
+ret 1
+end
+if eq t BSSIX
+ret 1
+end
+ret 0
+end
+
+note benct: protected sample entry types: encv, enca, enct, encs (14496-12 8.12: the original
+note format moves into sinf and the entry type signals protection), encf and encm (also refused as
+note protected, conservatively), resv (restricted scheme, 14496-12 8.15).
+fn benct t ulong to ulong
+if or eq t BENCV eq t BENCA
+ret 1
+end
+if or eq t BENCT eq t BENCS
+ret 1
+end
+if or eq t BENCF eq t BENCM
+ret 1
+end
+if eq t BRESV
+ret 1
+end
+ret 0
+end
+
+note bmhdt: media header boxes of minf: vmhd (12.1.2), smhd (12.2.2), hmhd (12.4.2), nmhd (8.4.5.2),
+note sthd (12.6.2) and the QuickTime base media header gmhd.
+fn bmhdt t ulong to ulong
+if or eq t BVMHD eq t BSMHD
+ret 1
+end
+if or eq t BHMHD eq t BNMHD
+ret 1
+end
+if or eq t BSTHD eq t BGMHD
+ret 1
+end
+ret 0
+end
+
+note ---- entry ----
+note bparse: walk the top level, then moov. The caller has run openin for file f.
+fn bparse f ulong to void
+if ge f NF
+quit 34 ebound
+end
+put nbox 0 0
+put bnmd 0 0
+btop f
+bmoov f
+end
+
+note btop: the top-level boxes in file order (14496-12 4.2, 6.2): ftyp (4.3) and moov (8.2.1) once
+note each and required; every mdat (8.1.1) payload extent recorded; fragment boxes refused 30; any
+note other box (free, skip, wide, udta, meta, uuid ...) is skipped by its size.
+fn btop f ulong to void
+z = fget f FSZ
+p = ulong 0
+while lt p z bound 65537
+bhdr f p z
+t = get bhd 0
+h = get bhd 1
+s = get bhd 2
+if eq t BFTYP
+bonce fget f FFTS
+fset f FFTP p
+fset f FFTS s
+end
+if eq t BMOOV
+bonce fget f FMOOVS
+fset f FMOOVP p
+fset f FMOOVS s
+end
+if eq t BMDAT
+bmdat f add p h add p s
+end
+if eq bfragt t 1
+fset f FFRAG 1
+quit 30 efrag
+end
+p = add p s
+end
+if eq fget f FFTS 0
+quit 22 emiss
+end
+if eq fget f FMOOVS 0
+quit 22 emiss
+end
+end
+
+note bmdat: one mdat payload [a, b); FMDATP is the first payload, FNMDAT the count.
+fn bmdat f ulong a ulong b ulong to void
+n = get bnmd 0
+if ge n NB
+quit 34 edepth
+end
+put bmdp n a
+put bmde n b
+if eq n 0
+fset f FMDATP a
+end
+put bnmd 0 add n 1
+fset f FNMDAT add n 1
+end
+
+note ---- moov (8.2.1) ----
+note bmoov: mvhd once (required), trak at least once (at most 8), mvex (8.8.1) refused 30, pssh
+note (23001-7 8.1) refused 31; other children (udta, meta, iods ...) skipped. Then mvhd, then each
+note trak into the next track slot; FTK0 is the first slot of this file, FNTK the count.
+fn bmoov f ulong to void
+a = fget f FMOOVP
+e = add a fget f FMOOVS
+ta = new ulong 8 0
+tz = new ulong 8 0
+bhdr f a e
+q = add a get bhd 1
+n = ulong 0
+while lt q e bound 65537
+bhdr f q e
+t = get bhd 0
+z = get bhd 2
+if eq t BMVHD
+bonce fget f FMVS
+fset f FMVP q
+fset f FMVS z
+end
+if eq t BTRAK
+if ge n NTF
+quit 34 ebound
+end
+put ta n q
+put tz n z
+n = add n 1
+end
+if eq t BMVEX
+fset f FFRAG 1
+quit 30 efrag
+end
+if eq t BPSSH
+quit 31 eenc
+end
+q = add q z
+end
+if eq fget f FMVS 0
+quit 22 emiss
+end
+if eq n 0
+quit 22 emiss
+end
+bmvhd f
+fset f FTK0 get ntk 0
+for i ulong n bound 8
+btrak f get ta i get tz i
+end
+fset f FNTK n
+end
+
+note bmvhd (8.2.2): FullBox; version 1: creation_time (64), modification_time (64), timescale (32),
+note duration (64); version 0: 32, 32, 32, 32; then rate, volume, reserved, matrix, pre_defined,
+note next_track_ID (80 bytes). Payload at least 112 (v1) or 100 (v0) bytes; timescale not 0.
+fn bmvhd f ulong to void
+a = fget f FMVP
+bhdr f a add a fget f FMVS
+q = add a get bhd 1
+bneed 4 get bhd 3
+v = rd8 f q
+ts = ulong 0
+d = ulong 0
+if eq v 1
+bneed 112 get bhd 3
+ts = rd32 f add q 20
+d = rd64 f add q 24
+else
+if ne v 0
+quit 20 ebox
+end
+bneed 100 get bhd 3
+ts = rd32 f add q 12
+d = rd32 f add q 16
+end
+if eq ts 0
+quit 20 ebox
+end
+fset f FMTS ts
+fset f FMDUR d
+fset f FMVV v
+end
+
+note ---- trak (8.3.1) ----
+note btrak: claim the next track slot (fields and edit entries zeroed), then tkhd once (required),
+note edts once (optional), mdia once (required); tref, udta, meta and others skipped.
+fn btrak f ulong a ulong s ulong to void
+sl = get ntk 0
+if ge sl NT
+quit 34 ebound
+end
+for k ulong 64
+tset sl k 0
+put eld add mul sl 64 k 0
+put elm add mul sl 64 k 0
+put elr add mul sl 64 k 0
+end
+put ntk 0 add sl 1
+tset sl KFILE f
+tset sl KTRKP a
+tset sl KTRKS s
+e = add a s
+bhdr f a e
+q = add a get bhd 1
+ea = ulong 0
+ez = ulong 0
+ma = ulong 0
+mz = ulong 0
+while lt q e bound 65537
+bhdr f q e
+t = get bhd 0
+z = get bhd 2
+if eq t BTKHD
+bonce tg sl KTKS
+tset sl KTKP q
+tset sl KTKS z
+end
+if eq t BEDTS
+bonce ez
+ea = q
+ez = z
+end
+if eq t BMDIA
+bonce mz
+ma = q
+mz = z
+end
+q = add q z
+end
+breq sl KTKS
+if eq mz 0
+quit 22 emiss
+end
+btkhd f sl
+if ne ez 0
+bedts f sl ea ez
+end
+bedit sl
+bmdia f sl ma mz
+end
+
+note btkhd (8.3.2): FullBox; version 1: creation_time (64), modification_time (64), track_ID (32),
+note reserved (32), duration (64); version 0: 32 each; then reserved, layer, alternate_group,
+note volume, reserved, matrix, width, height (60 bytes). Payload at least 96 (v1) or 84 (v0) bytes;
+note track_ID cannot be 0 (8.3.2.3). KTKD is the duration in movie timescale units.
+fn btkhd f ulong sl ulong to void
+q = bopen f sl KTKP
+bneed 4 get bhd 3
+v = rd8 f q
+id = ulong 0
+d = ulong 0
+if eq v 1
+bneed 96 get bhd 3
+id = rd32 f add q 20
+d = rd64 f add q 28
+else
+if ne v 0
+quit 20 ebox
+end
+bneed 84 get bhd 3
+id = rd32 f add q 12
+d = rd32 f add q 20
+end
+if eq id 0
+quit 20 ebox
+end
+tset sl KTID id
+tset sl KTKD d
+end
+
+note bedts (8.6.5): the edit box holds at most one edit list box.
+fn bedts f ulong sl ulong a ulong s ulong to void
+e = add a s
+bhdr f a e
+q = add a get bhd 1
+while lt q e bound 65537
+bhdr f q e
+t = get bhd 0
+z = get bhd 2
+if eq t BELST
+bonce tg sl KELS
+tset sl KELP q
+tset sl KELS z
+end
+q = add q z
+end
+if ne tg sl KELS 0
+belst f sl
+end
+end
+
+note belst (8.6.6): FullBox; entry_count (32); per entry, version 1: segment_duration (64, movie
+note timescale), media_time (signed 64, media timescale, -1 = empty edit); version 0: 32 and signed
+note 32; then media_rate_integer (16) and media_rate_fraction (16), kept as one fixed 16.16 value.
+note The count must fit the payload (code 20) and the 64-entry bound (code 34).
+fn belst f ulong sl ulong to void
+o = bopen f sl KELP
+bneed 8 get bhd 3
+v = rd8 f o
+w = ulong 12
+if eq v 1
+w = 20
+else
+if ne v 0
+quit 20 ebox
+end
+end
+c = rd32 f add o 4
+if gt c div sub get bhd 3 8 w
+quit 20 ebox
+end
+if gt c NE
+quit 34 ebound
+end
+tset sl KNE c
+tset sl KEDM 1
+b = mul sl 64
+o = add o 8
+for i ulong c bound 64
+d = ulong 0
+m = long 0
+if eq v 1
+d = rd64 f o
+m = bitcast long rd64 f add o 8
+o = add o 16
+else
+d = rd32 f o
+m = bsx32 rd32 f add o 4
+o = add o 8
+end
+put eld add b i d
+put elm add b i m
+put elr add b i rd32 f o
+o = add o 4
+end
+end
+
+note bedit: classify the edit list (8.6.6) into KEDM and the normalized fields KE0, KMT, KED.
+note Every entry must be an empty edit (media_time -1, rate not checked) or a media edit (media_time
+note >= 0) at rate 1.0 (fixed 16.16 65536); any other entry is refused 33. Then:
+note   KEDM 0  no edit list: KE0 0, KMT 0, KED the tkhd duration.
+note   KEDM 1  simple: [one empty edit] then exactly one media edit: KE0 the empty edit's
+note           segment_duration (0 without one), KMT the media edit's media_time, KED its
+note           segment_duration.
+note   KEDM 2  complex: any other accepted list (no entries, only empty edits, several media edits,
+note           an empty edit after a media edit): KE0, KMT and KED are 0; the entries stay in
+note           eld/elm/elr. info and dump accept it; trim and join refuse it (plan.om, code 33).
+fn bedit sl ulong to void
+if eq tg sl KEDM 0
+tset sl KE0 0
+tset sl KMT 0
+tset sl KED tg sl KTKD
+ret
+end
+c = tg sl KNE
+b = mul sl 64
+for i ulong c bound 64
+m = get elm add b i
+if lt m -1
+quit 33 eunsup
+end
+if ge m 0
+if ne get elr add b i 65536
+quit 33 eunsup
+end
+end
+end
+tset sl KE0 0
+tset sl KMT 0
+tset sl KED 0
+j = ulong 0
+e0 = ulong 0
+if gt c 0
+if eq get elm b -1
+e0 = get eld b
+j = 1
+end
+end
+if ne sub c j 1
+tset sl KEDM 2
+ret
+end
+k = add b j
+if lt get elm k 0
+tset sl KEDM 2
+ret
+end
+tset sl KE0 e0
+tset sl KMT bitcast ulong get elm k
+tset sl KED get eld k
+end
+
+note ---- mdia (8.4.1) ----
+note bmdia: mdhd, hdlr and minf, each exactly once.
+fn bmdia f ulong sl ulong a ulong s ulong to void
+e = add a s
+bhdr f a e
+q = add a get bhd 1
+ma = ulong 0
+mz = ulong 0
+while lt q e bound 65537
+bhdr f q e
+t = get bhd 0
+z = get bhd 2
+if eq t BMDHD
+bonce tg sl KMDHS
+tset sl KMDHP q
+tset sl KMDHS z
+end
+if eq t BHDLR
+bonce tg sl KHDLS
+tset sl KHDLP q
+tset sl KHDLS z
+end
+if eq t BMINF
+bonce mz
+ma = q
+mz = z
+end
+q = add q z
+end
+breq sl KMDHS
+breq sl KHDLS
+if eq mz 0
+quit 22 emiss
+end
+bmdhd f sl
+bhdlr f sl
+bminf f sl ma mz
+end
+
+note bmdhd (8.4.2): FullBox; version 1: creation_time (64), modification_time (64), timescale (32),
+note duration (64); version 0: 32 each; then pad + language (16), pre_defined (16). Payload at least
+note 36 (v1) or 24 (v0) bytes; timescale not 0.
+fn bmdhd f ulong sl ulong to void
+q = bopen f sl KMDHP
+bneed 4 get bhd 3
+v = rd8 f q
+ts = ulong 0
+d = ulong 0
+if eq v 1
+bneed 36 get bhd 3
+ts = rd32 f add q 20
+d = rd64 f add q 24
+else
+if ne v 0
+quit 20 ebox
+end
+bneed 24 get bhd 3
+ts = rd32 f add q 12
+d = rd32 f add q 16
+end
+if eq ts 0
+quit 20 ebox
+end
+tset sl KTS ts
+tset sl KMDUR d
+end
+
+note bhdlr (8.4.3): FullBox; pre_defined (32); handler_type (32); reserved (3 x 32); name. The
+note QuickTime handler (component type, subtype, manufacturer, flags, mask, name) has its subtype at
+note the same offset. KKEEP is 1 for vide and soun.
+fn bhdlr f ulong sl ulong to void
+q = bopen f sl KHDLP
+bneed 24 get bhd 3
+h = rd32 f add q 8
+tset sl KHDLR h
+k = ulong 0
+if or eq h BVIDE eq h BSOUN
+k = 1
+end
+tset sl KKEEP k
+end
+
+note bminf (8.4.4): one media header (bmhdt; optional, recorded once as KMINP/KMINS/KMINH), dinf
+note (8.7.1, optional, once), stbl (8.5.1, required, once). A QuickTime data handler hdlr here is
+note skipped: the media handler is the one in mdia.
+fn bminf f ulong sl ulong a ulong s ulong to void
+e = add a s
+bhdr f a e
+q = add a get bhd 1
+put bdrc 0 0
+dn = ulong 0
+while lt q e bound 65537
+bhdr f q e
+t = get bhd 0
+z = get bhd 2
+if eq bmhdt t 1
+bonce tg sl KMINS
+tset sl KMINP q
+tset sl KMINS z
+tset sl KMINH t
+end
+if eq t BDINF
+bonce dn
+dn = 1
+bdinf f q z
+end
+if eq t BSTBL
+bonce tg sl KSTBS
+tset sl KSTBP q
+tset sl KSTBS z
+end
+q = add q z
+end
+breq sl KSTBS
+bstbl f sl
+end
+
+note bdinf (8.7.1): at most one dref.
+fn bdinf f ulong a ulong s ulong to void
+e = add a s
+bhdr f a e
+q = add a get bhd 1
+dn = ulong 0
+while lt q e bound 65537
+bhdr f q e
+t = get bhd 0
+z = get bhd 2
+if eq t BDREF
+bonce dn
+dn = 1
+bdref f q z
+end
+q = add q z
+end
+end
+
+note bdref (8.7.2): FullBox; entry_count (32), at least 1 and each entry a FullBox of at least 12
+note bytes (url , urn , QuickTime alis); flag 1 means the media data is in this file. An entry
+note without it is an external data reference: refused 33.
+fn bdref f ulong a ulong s ulong to void
+e = add a s
+bhdr f a e
+q = add a get bhd 1
+bneed 8 get bhd 3
+c = rd32 f add q 4
+if eq c 0
+quit 20 ebox
+end
+if gt c div sub get bhd 3 8 12
+quit 20 ebox
+end
+if gt c NB
+quit 34 edepth
+end
+o = add q 8
+for i ulong c bound 65536
+bhdr f o e
+if lt get bhd 3 4
+quit 20 ebox
+end
+g = rd32 f add o get bhd 1
+if eq and g 1 0
+quit 33 eunsup
+end
+o = add o get bhd 2
+end
+put bdrc 0 c
+end
+
+note ---- stbl (8.5.1) ----
+note bstbl: record stsd, stts, ctts, stss, stsc, stsz, stco or co64 (each once; stco and co64 share
+note one location, so both present is a repeat); stz2 (8.7.3.3) refused 33; senc (23001-7 7.2)
+note refused 31; other children (sdtp, sbgp, sgpd, subs, cslg, stps, saiz, saio) skipped. Then the
+note tables in an order where each pass reads one table front to back (the input window is 1 MiB).
+fn bstbl f ulong sl ulong to void
+q = bopen f sl KSTBP
+e = add tg sl KSTBP tg sl KSTBS
+while lt q e bound 65537
+bhdr f q e
+t = get bhd 0
+z = get bhd 2
+if eq t BSTSD
+bloc sl KSDP q z
+end
+if eq t BSTTS
+bloc sl KSTTP q z
+end
+if eq t BCTTS
+bloc sl KCTP q z
+end
+if eq t BSTSS
+bloc sl KSSP q z
+end
+if eq t BSTSC
+bloc sl KSCP q z
+end
+if eq t BSTSZ
+bloc sl KSZP q z
+end
+if eq t BSTCO
+bloc sl KCOP q z
+tset sl KCO 32
+end
+if eq t BCO64
+bloc sl KCOP q z
+tset sl KCO 64
+end
+if eq t BSTZ2
+quit 33 eunsup
+end
+if eq t BSENC
+tset sl KENC 1
+quit 31 eenc
+end
+q = add q z
+end
+breq sl KSDS
+breq sl KSTTS
+breq sl KSCS
+breq sl KSZS
+breq sl KCOS
+bstsd f sl
+bstsz f sl
+bstts f sl
+bctts f sl
+bstss f sl
+bstco f sl
+bstsc f sl
+put ns 0 add tg sl KSB tg sl KNS
+end
+
+note bstsd (8.5.2): FullBox; entry_count (32), exactly 1 (0: 22, more: 33); the entry is a box
+note (8.5.2.2 SampleEntry: 6 reserved bytes, data_reference_index (16), format fields). Protected
+note or restricted entry types refuse 31. data_reference_index is 1 .. the dref entry count. The
+note whole stsd box is at most SDCAP bytes. KCC is the entry type.
+fn bstsd f ulong sl ulong to void
+if gt tg sl KSDS SDCAP
+quit 34 ebound
+end
+q = bopen f sl KSDP
+e = add tg sl KSDP tg sl KSDS
+bneed 8 get bhd 3
+c = rd32 f add q 4
+if eq c 0
+quit 22 emiss
+end
+if gt c 1
+quit 33 eunsup
+end
+o = add q 8
+bhdr f o e
+t = get bhd 0
+h = get bhd 1
+if eq benct t 1
+tset sl KENC 1
+quit 31 eenc
+end
+bneed 8 get bhd 3
+r = rd16 f add add o h 6
+if eq r 0
+quit 20 ebox
+end
+d = get bdrc 0
+if ne d 0
+if gt r d
+quit 20 ebox
+end
+end
+tset sl KCC t
+end
+
+note bstsz (8.7.3.2): FullBox; sample_size (32); sample_count (32); when sample_size is 0,
+note sample_count entry_size values (32) follow. KNS is sample_count, KSB the first global sample.
+fn bstsz f ulong sl ulong to void
+o = bopen f sl KSZP
+bneed 12 get bhd 3
+k = rd32 f add o 4
+c = rd32 f add o 8
+if eq k 0
+if gt c div sub get bhd 3 12 4
+quit 23 etable
+end
+end
+b = get ns 0
+if gt c sub NS b
+quit 34 ebound
+end
+tset sl KNS c
+tset sl KSB b
+o = add o 12
+for i ulong c bound 1048576
+x = k
+if eq k 0
+x = rd32 f o
+o = add o 4
+end
+put ssz add b i uint x
+end
+end
+
+note bstts (8.6.1.2): FullBox; entry_count (32); entries sample_count (32), sample_delta (32). The
+note counts add up to the stsz sample count; DT(n+1) = DT(n) + delta(n), DT(0) = 0.
+fn bstts f ulong sl ulong to void
+o = bopen f sl KSTTP
+bneed 8 get bhd 3
+c = rd32 f add o 4
+bcnt c 8
+o = add o 8
+n = tg sl KNS
+b = tg sl KSB
+j = ulong 0
+put bdt 0 0
+for i ulong c bound 1048576
+a = rd32 f o
+if gt a sub n j
+quit 23 etable
+end
+bdts add b j a rd32 f add o 4
+j = add j a
+o = add o 8
+end
+if ne j n
+quit 23 etable
+end
+end
+
+note bdts: global samples s .. s + a - 1 get duration x and decode times from bdt; bdt advances.
+fn bdts s ulong a ulong x ulong to void
+t = get bdt 0
+for k ulong a bound 1048576
+put sdts add s k t
+put sdur add s k uint x
+if gt x sub 18446744073709551615 t
+quit 23 etable
+end
+t = add t x
+end
+put bdt 0 t
+end
+
+note bctts (8.6.1.3): FullBox (version 0 or 1); entry_count (32); entries sample_count (32),
+note sample_offset (version 0 unsigned 32, version 1 signed 32); CT(n) = DT(n) + offset(n). The
+note counts add up to the sample count. No ctts: every offset is 0 (KCTTS 0).
+fn bctts f ulong sl ulong to void
+n = tg sl KNS
+b = tg sl KSB
+if eq tg sl KCTS 0
+bcto b n 0
+ret
+end
+o = bopen f sl KCTP
+bneed 8 get bhd 3
+v = rd8 f o
+if gt v 1
+quit 20 ebox
+end
+tset sl KCTTS 1
+tset sl KCTV v
+c = rd32 f add o 4
+bcnt c 8
+o = add o 8
+j = ulong 0
+for i ulong c bound 1048576
+a = rd32 f o
+if gt a sub n j
+quit 23 etable
+end
+m = bitcast long rd32 f add o 4
+if eq v 1
+m = bsx32 rd32 f add o 4
+end
+bcto add b j a m
+j = add j a
+o = add o 8
+end
+if ne j n
+quit 23 etable
+end
+end
+
+note bcto: global samples s .. s + a - 1 get composition offset m.
+fn bcto s ulong a ulong m long to void
+for k ulong a bound 1048576
+put scto add s k m
+end
+end
+
+note bsyn: global samples s .. s + a - 1 get sync flag y.
+fn bsyn s ulong a ulong y uchar to void
+for k ulong a bound 1048576
+put ssync add s k y
+end
+end
+
+note bstss (8.6.2): FullBox; entry_count (32); sample_number (32, 1-based) values in strictly
+note increasing order, each at most the sample count. No stss: every sample is a sync sample.
+fn bstss f ulong sl ulong to void
+n = tg sl KNS
+b = tg sl KSB
+if eq tg sl KSSS 0
+bsyn b n 1
+tset sl KNSYN n
+ret
+end
+bsyn b n 0
+tset sl KSTSS 1
+o = bopen f sl KSSP
+bneed 8 get bhd 3
+c = rd32 f add o 4
+bcnt c 4
+if gt c n
+quit 23 etable
+end
+o = add o 8
+l = ulong 0
+for k ulong c bound 1048576
+x = rd32 f o
+if le x l
+quit 23 etable
+end
+if gt x n
+quit 23 etable
+end
+put ssync add b sub x 1 1
+l = x
+o = add o 4
+end
+tset sl KNSYN c
+end
+
+note bstco (8.7.5): FullBox; entry_count (32); chunk_offset values of 32 bits (stco) or 64 bits
+note (co64), file offsets, read into bch. KNCH is the chunk count (at most NC).
+fn bstco f ulong sl ulong to void
+o = bopen f sl KCOP
+bneed 8 get bhd 3
+c = rd32 f add o 4
+w = ulong 4
+if eq tg sl KCO 64
+w = 8
+end
+bcnt c w
+if gt c NC
+quit 34 ebound
+end
+o = add o 8
+for i ulong c bound 1048576
+x = ulong 0
+if eq w 8
+x = rd64 f o
+else
+x = rd32 f o
+end
+put bch i x
+o = add o w
+end
+tset sl KNCH c
+end
+
+note bstsc (8.7.4): FullBox; entry_count (32); entries first_chunk (32, 1-based),
+note samples_per_chunk (32), sample_description_index (32). The first entry's first_chunk is 1, they
+note increase strictly and stay within the chunk count; each entry covers its first_chunk up to the
+note next entry's first_chunk - 1, the last one through the last chunk. The samples, in decode
+note order, fill the chunks in order and must number exactly the sample count. The only sample
+note description index allowed is 1 (bstsd accepts one entry).
+fn bstsc f ulong sl ulong to void
+o = bopen f sl KSCP
+bneed 8 get bhd 3
+c = rd32 f add o 4
+bcnt c 12
+o = add o 8
+put bsc 0 0
+put bsc 1 0
+put bsc 2 0
+for i ulong c bound 1048576
+bsce f sl o i
+o = add o 12
+end
+if gt c 0
+brun sl sub get bsc 1 1 tg sl KNCH get bsc 2
+end
+if ne get bsc 0 tg sl KNS
+quit 23 etable
+end
+end
+
+note bsce: stsc entry i at o. Its first_chunk is checked (1 for the first entry, above the previous
+note one, at most the chunk count) before the previous entry's chunks are laid out.
+fn bsce f ulong sl ulong o ulong i ulong to void
+a = rd32 f o
+if ne rd32 f add o 8 1
+quit 23 etable
+end
+if gt a tg sl KNCH
+quit 23 etable
+end
+l = get bsc 1
+if eq i 0
+if ne a 1
+quit 23 etable
+end
+else
+if le a l
+quit 23 etable
+end
+brun sl sub l 1 sub a 1 get bsc 2
+end
+put bsc 1 a
+put bsc 2 rd32 f add o 4
+end
+
+note brun: chunks c0 .. c1 - 1 (0-based, c1 <= KNCH) of slot sl hold m samples each, from track
+note sample bsc 0, which advances. Each chunk with samples must lie inside one mdat payload.
+fn brun sl ulong c0 ulong c1 ulong m ulong to void
+b = tg sl KSB
+n = tg sl KNS
+k = get bsc 0
+for c ulong sub c1 c0 bound 1048576
+if gt m sub n k
+quit 23 etable
+end
+o = get bch add c0 c
+if gt m 0
+bmdin o bchunk add b k m o
+end
+k = add k m
+end
+put bsc 0 k
+end
+
+note bchunk: global samples s .. s + m - 1 lie back to back from file offset o (8.7.4.1: a sample's
+note offset is its chunk offset plus the sizes of the earlier samples of the chunk); the end offset.
+fn bchunk s ulong m ulong o ulong to ulong
+a = o
+for i ulong m bound 1048576
+x = ulong get ssz add s i
+put soff add s i a
+if gt x sub 18446744073709551615 a
+quit 23 etable
+end
+a = add a x
+end
+ret a
+end
+
+note bmdin: the bytes [a, z) of one chunk must lie inside one mdat payload (binary search over the
+note ascending payload starts). The samples of a chunk are contiguous and the header of the next box
+note separates two payloads, so this is the same as checking every sample of the chunk.
+fn bmdin a ulong z ulong to void
+lo = ulong 0
+hi = get bnmd 0
+while lt lo hi bound 64
+m = div add lo hi 2
+if le get bmdp m a
+lo = add m 1
+else
+hi = m
+end
+end
+if eq lo 0
+quit 23 etable
+end
+if gt z get bmde sub lo 1
+quit 23 etable
+end
+end
