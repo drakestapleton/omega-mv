@@ -20,7 +20,7 @@ Pure context-mixing (`m2_codec.om` at `1.93 MB` on `m10`) runs out of semantic h
 - `held_wiki.txt` (`2,097,689 B` -> `911,047` tokens): exact concatenation of the 4 unseen `sep` slices (`50M, 350M, 650M, 950M`).
 - Native Pure-OM Wikipedia BPE (`ollm bpefit` 4,096 vocab): `merges_wiki4096.bin` = `15,384 B`.
 
-## First live cooperative GB10 burst (`FULL_WORKLOAD_GPU_PASS`, `xid_delta=0`)
+## First live cooperative GB10 burst (`FULL_WORKLOAD_GPU_PASS`, `workload_kind=training`, `payload_bytes=8906368`, `xid_delta=0`)
 
 - Window: `2026-12-21T13:27:45Z` `CLAIM` to `13:29:41Z` `RELEASE` (`holder=agy-hutter-m3-lm`, `lane_job=hutter-m3-lm`, `xid_delta=0`, `:18090` `HTTP=200`).
 - Training throughput: **1,500 steps in `106 s` (`57,962 tok/s`, `nan_skips=0`, `seal_bytes=1402`, `tamper_rc=61`)**.
@@ -61,7 +61,7 @@ Pure context-mixing (`m2_codec.om` at `1.93 MB` on `m10`) runs out of semantic h
   - `bench/hutter/m3/m3_lm_probs.om`: strictly causal BPE-to-byte neural predictor (`OMNP01` wire format, DFS-ordered prefix-sum marginalization over the BPE trie, `p_stop` weighted by strictly-causal `mp_start_cnt`/`mp_start_tot` token-start prior, exact `omac_neural` `squash`/`stretch` binary-search table, `mx - 16.0` `fexp` cutoff, bulk per-window `mapread`, `H`/`D`/`verify-causal`/`oracle` modes; `omega-inspector scan`: `CLEAN`, `rc=0`, `functions=33`, `spill_regs=0`, `err16_syntax=0`, `err11_ambig=0`).
   - `bench/hutter/omkc/omac_neural.om`: derived from `omac_rsi.om` with `XFORM_XML=0`, `XFORM_CASE=0`, `XFORM_DICT=0`, `MAGIC_OMAC=1313754447` (`OMNN`), online-adaptive `nn_w[2048]` (init `1024`) + `nn_wb[256]` (init `0`), and `e`/`d`/`dl` lockstep CLI modes (`omega-inspector scan`: `CLEAN`, `rc=0`, `functions=117`, `reg_over=0`, `err16_syntax=0`).
 - **Weights & vocab source:** dequantized `champion.omq4` (`8,906,368 B`, `15,833,472` params, `q4_fnv=2af2c94a303e8320`, `out_fnv=1f94b04d052c8e1c`) + `merges_wiki4096.bin` (`15,384 B`).
-- **GPU scope:** `FULL_WORKLOAD_GPU_PASS` (`m3_lm_probs D` on physical GB10, `XID_DELTA=0`).
+- **GPU scope:** `FULL_WORKLOAD_GPU_PASS` (`workload_kind=transformer`, `payload_bytes=8906368`, `m3_lm_probs D` on physical GB10, `XID_DELTA=0`).
 
 ### Verification & Negative Controls
 
