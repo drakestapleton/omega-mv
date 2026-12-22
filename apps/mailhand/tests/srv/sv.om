@@ -1,0 +1,343 @@
+note ======== tests/srv/sv.om: shared code of the fake mail servers (tests only, prefix sv_) ========
+note "srv imap DIR", "srv smtp DIR SCRIPT COUNT" and "srv acct OUT DIR NAME KIND HOST USER PASS MODE".
+note Each server listens on 127.0.0.1 at a port chosen at random in 19000..19999 for every run (a busy
+note port is retried), writes it to DIR/port, serves its connections (plain, or TLS through the
+note omtls test server, ot_ts_load and ot_ts_accept, then ot_tl_read/write/close) and logs to DIR/log.
+note Mail is synthetic (example.org / example.test names). Nothing here is used by mailhand itself.
+global sv_v ulong 16
+note sv_v: 0 connection fd + 1, 1 TLS on (1), 2 window read position, 3 window bytes, 4 listen fd + 1,
+note 5 port, 6 DIR length, 7 accept deadline ns
+global sv_rb uchar 65536
+global sv_dir uchar 4096
+text sv_kport "port"
+text sv_klog "log"
+text sv_crlf "\n"
+
+note sv_path: gp = DIR "/" t
+fn sv_path t view uchar * to void
+p_reset
+for i ulong get sv_v 6 bound 4096
+p_c get sv_dir i
+end
+p_c 47
+p_t t
+end
+
+note sv_logs: append store range [o, +n) and a newline to DIR/log
+fn sv_logs s ulong o ulong n ulong to void
+w_reset
+w_s s o n
+w_b 10
+sv_path sv_klog
+zl = f_app
+end
+
+fn sv_logt t view uchar * to void
+w_reset
+w_t t
+w_b 10
+sv_path sv_klog
+zl = f_app
+end
+
+note sv_listen: bind a random free port in 19000..19999 and listen; writes DIR/port
+fn sv_listen to bool
+r = new uchar 2 0
+a = new uchar 16 0
+fd = socknew 2 526337 0
+if lt fd 0
+ret false
+end
+put a 0 2
+put a 4 127
+put a 7 1
+ok = false
+for t ulong 4000
+z = random r 0 2 0
+port = add 19000 rem or shl ulong get r 0 8 ulong get r 1 1000
+put a 2 uchar shr port 8
+put a 3 uchar and port 255
+b = bind int fd a 0 16
+if eq b 0
+put sv_v 5 port
+ok = true
+break
+end
+end
+if not ok
+ret false
+end
+if lt listen int fd 8 0
+ret false
+end
+put sv_v 4 add ulong fd 1
+w_reset
+w_u get sv_v 5
+w_b 10
+sv_path sv_kport
+ret eq f_put 0
+end
+
+note sv_accept: the next connection within ns; true when one arrived
+fn sv_accept ns long to bool
+put sv_v 1 0
+put sv_v 2 0
+put sv_v 3 0
+lf = int sub get sv_v 4 1
+t = add monons ns
+while true bound 9223372036854775807
+r = sub t monons
+if le r 0
+ret false
+end
+z = waitio lf 1 r
+if eq z -4
+continue
+end
+if le z 0
+ret false
+end
+c = accept lf 526336
+if ge c 0
+put sv_v 0 add ulong c 1
+ret true
+end
+if and ne c -11 ne c -4
+ret false
+end
+end
+ret false
+end
+
+fn sv_fd to int
+ret int sub get sv_v 0 1
+end
+
+fn sv_tls to bool
+c = new uchar 4096 0
+k = new uchar 4096 0
+cn = s_read S_DEC 0 c
+kn = s_read S_MIME 0 k
+if not ot_ts_load part c 0 cn part k 0 kn
+ret false
+end
+if ne ot_ts_accept sv_fd 0
+ret false
+end
+put sv_v 1 1
+ret true
+end
+
+fn sv_write d view uchar * to bool
+if eq get sv_v 1 1
+ret ot_tl_write d
+end
+ret sv_raw sv_fd d
+end
+
+fn sv_wt t view uchar * to bool
+ret sv_write t
+end
+
+note sv_ws: write store range [o, +n)
+fn sv_ws s ulong o ulong n ulong to bool
+b = new uchar 65536 0
+p = ulong 0
+while lt p n bound 9223372036854775807
+m = sub n p
+if gt m 65536
+m = 65536
+end
+k = s_read s add o p part b 0 m
+if eq k 0
+ret false
+end
+if not sv_write part b 0 k
+ret false
+end
+p = add p k
+end
+ret true
+end
+
+fn sv_fill to long
+put sv_v 2 0
+put sv_v 3 0
+b = new uchar 65536 0
+r = long 0
+if eq get sv_v 1 1
+r = ot_tl_read b
+else
+fd = sv_fd
+t = add monons 30000000000
+while true bound 9223372036854775807
+if not sv_until fd 1 t
+ret -110
+end
+r = recv fd b 0 65536 0
+if and ne r -4 ne r -11
+break
+end
+end
+end
+if le r 0
+ret r
+end
+for i ulong ulong r bound 65536
+put sv_rb i get b i
+end
+put sv_v 3 ulong r
+ret r
+end
+
+fn sv_getc to long
+p = get sv_v 2
+if ge p get sv_v 3
+if le sv_fill 0
+ret -1
+end
+p = 0
+end
+put sv_v 2 add p 1
+ret long get sv_rb p
+end
+
+note sv_pending: bytes already received but not yet read
+fn sv_pending to bool
+ret lt get sv_v 2 get sv_v 3
+end
+
+note sv_line: one line into S_AUX without CR LF; false at the end of the stream
+fn sv_line to bool
+z = s_mem S_AUX
+while true bound 9223372036854775807
+c = sv_getc
+if lt c 0
+ret false
+end
+if eq c 10
+n = s_len S_AUX
+if gt n 0
+if eq s_get S_AUX sub n 1 13
+s_trunc S_AUX sub n 1
+end
+end
+ret true
+end
+z = s_add S_AUX uchar c
+end
+ret false
+end
+
+note sv_bytes: n received bytes appended to store s
+fn sv_bytes s ulong n ulong to bool
+for i ulong n bound 9223372036854775807
+c = sv_getc
+if lt c 0
+ret false
+end
+z = s_add s uchar c
+end
+ret true
+end
+
+fn sv_close to void
+if gt get sv_v 0 0
+if eq get sv_v 1 1
+ot_tl_close
+else
+z = fclose sv_fd
+end
+end
+put sv_v 0 0
+put sv_v 1 0
+end
+
+note sv_num: decimal value of store range (0 when not a number)
+fn sv_num s ulong o ulong n ulong to ulong
+v = ulong 0
+for i ulong n bound 20
+c = s_get s add o i
+if or lt c 48 gt c 57
+ret v
+end
+v = add mul v 10 ulong sub c 48
+end
+ret v
+end
+
+note sv_b64: decode base64 store range into store d; false when malformed
+text sv_b64a "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+fn sv_b64 s ulong o ulong n ulong d ulong to bool
+if ne rem n 4 0
+ret false
+end
+x = ulong 0
+k = ulong 0
+for i ulong n bound 9223372036854775807
+c = s_get s add o i
+v = sv_b64v c
+if eq c 61
+k = add k 1
+v = 0
+else
+if gt v 63
+ret false
+end
+end
+x = or shl x 6 v
+if eq rem add i 1 4 0
+z = s_add d uchar and shr x 16 255
+if lt k 2
+z = s_add d uchar and shr x 8 255
+end
+if lt k 1
+z = s_add d uchar and x 255
+end
+x = 0
+end
+end
+ret true
+end
+
+fn sv_b64v c uchar to ulong
+for j ulong 64
+if eq c get sv_b64a j
+ret j
+end
+end
+ret 64
+end
+
+note sv_until: poll fd for ev until the monotonic deadline (EINTR: retry)
+fn sv_until fd int ev int until long to bool
+r = sub until monons
+if le r 0
+ret false
+end
+z = waitio fd ev r
+if eq z -4
+ret true
+end
+ret gt z 0
+end
+
+note sv_raw: all of d on the plain socket fd (partial sends and EINTR/EAGAIN looped, 30 s deadline)
+fn sv_raw fd int d view uchar * to bool
+p = ulong 0
+t = add monons 30000000000
+while lt p len d bound 9223372036854775807
+if not sv_until fd 4 t
+ret false
+end
+r = send fd d p sub len d p 0
+if or eq r -4 eq r -11
+continue
+end
+if le r 0
+ret false
+end
+p = add p ulong r
+end
+ret true
+end

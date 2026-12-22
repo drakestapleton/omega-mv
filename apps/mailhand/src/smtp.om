@@ -1,0 +1,325 @@
+text sm_lit1 "unix:"
+text sm_lit2 "127.0.0.1:"
+text sm_lit3 "RCPT TO:<"
+text sm_lit4 ">"
+text sm_lit5 "."
+text sm_lit6 "smtp"
+text sm_lit7 "EHLO "
+text sm_lit8 "helo"
+text sm_lit9 "localhost"
+text sm_lit10 "me"
+text sm_lit11 "MAIL FROM:<"
+text sm_lit12 "DATA"
+text sm_lit13 "QUIT"
+text sm_lit14 "account:"
+text sm_lit15 "smtp: "
+note SMTP client. Every byte goes through the transport (src/tx.om): the loopback endpoints
+note (unix:PATH, 127.0.0.1:PORT) as plain connections, and "smtp account:NAME" as SMTP submission
+note over TLS (src/ss.om). Deadlines, EINTR and partial writes are handled by tx_.
+note 110 bytes is Linux sockaddr_un; 65536 byte arrays are streaming windows, not input limits.
+const SM_NS long 30000000000
+fn sm_write b view uchar * to bool
+ret tx_write b
+end
+note One line into S_AUX; no line size limit. Return false for EOF/timeouts/errors.
+fn sm_line to bool
+sm_fresh S_AUX
+while true bound 9223372036854775807
+c = tx_getc
+if lt c 0
+ret false
+end
+if not s_add S_AUX uchar c
+ret false
+end
+if eq c 10
+ret true
+end
+end
+ret false
+end
+fn sm_reply expected ulong to bool
+while true bound 9223372036854775807
+if not sm_line
+ret false
+end
+if not sm_code expected
+ret false
+end
+if eq s_get S_AUX 3 32
+ret true
+end
+end
+ret false
+end
+note sm_code: S_AUX is a reply line "NNN-..." or "NNN ..." with code expected (else it is shown)
+fn sm_code expected ulong to bool
+if lt s_len S_AUX 5
+z = s_wfd S_AUX 2
+ret false
+end
+v = ulong 0
+for i ulong 3
+c = s_get S_AUX i
+if or lt c 48 gt c 57
+z = s_wfd S_AUX 2
+ret false
+end
+v = add mul v 10 ulong sub c 48
+end
+if ne v expected
+z = s_wfd S_AUX 2
+ret false
+end
+c3 = s_get S_AUX 3
+if and ne c3 32 ne c3 45
+z = s_wfd S_AUX 2
+ret false
+end
+ret true
+end
+fn sm_endpoint s ulong o ulong n ulong to long
+a = new uchar 110 0
+if ge n 6
+if s_eqt s o 5 sm_lit1
+if ne s_get s add o 5 47
+ret -22
+end
+m = sub n 5
+if ge m 108
+ret -36
+end
+put a 0 1
+for i ulong m bound 108
+c = s_get s add add o 5 i
+if eq c 0
+ret -22
+end
+put a add 2 i c
+end
+ret sm_connect 1 part a 0 add m 3
+end
+end
+if le n 10
+ret -22
+end
+if not s_eqt s o 10 sm_lit2
+ret -22
+end
+v = ulong 0
+for i ulong sub n 10 bound 9223372036854775807
+c = s_get s add add o 10 i
+if or lt c 48 gt c 57
+ret -22
+end
+if gt v 6553
+ret -22
+end
+v = add mul v 10 ulong sub c 48
+end
+if or eq v 0 gt v 65535
+ret -22
+end
+put a 0 2
+put a 2 uchar shr v 8
+put a 3 uchar and v 255
+put a 4 127
+put a 7 1
+ret sm_connect 2 part a 0 16
+end
+fn sm_connect family int a view uchar * to long
+fd = socknew family 526337 0
+if lt fd 0
+ret fd
+end
+r = connect int fd a 0 len a
+if eq r -115
+if tx_wait int fd 4 add monons SM_NS
+ret fd
+end
+end
+if eq r 0
+ret fd
+end
+z = fclose int fd
+ret -5
+end
+fn sm_cmd cmd view uchar * code ulong to bool
+if not sm_write cmd
+ret false
+end
+ret sm_reply code
+end
+fn sm_crlf to void
+w_b 13
+w_b 10
+end
+fn sm_command code ulong to bool
+if not tx_wstore S_W 0 s_len S_W
+ret false
+end
+ret sm_reply code
+end
+note Caller supplies trusted checked envelope addresses in a newline-separated store range.
+fn sm_envelope s ulong o ulong n ulong to bool
+p = o
+e = add o n
+while lt p e bound 9223372036854775807
+q = p
+while lt q e bound 9223372036854775807
+if eq s_get s q 10
+break
+end
+q = add q 1
+end
+w_reset
+w_t sm_lit3
+w_s s p sub q p
+w_t sm_lit4
+sm_crlf
+if not sm_command 250
+ret false
+end
+p = add q 1
+end
+ret true
+end
+note Message canonicalization: accept LF or CRLF; emit CRLF and SMTP dot stuffing.
+fn sm_data to bool
+b = new uchar 65536 0
+p = ulong 0
+k = ulong 0
+bol = true
+while lt p s_len S_MSG bound 9223372036854775807
+c = s_get S_MSG p
+p = add p 1
+if eq c 13
+if eq s_get S_MSG p 10
+continue
+end
+end
+if and bol eq c 46
+put b k 46
+k = add k 1
+end
+if eq c 10
+put b k 13
+k = add k 1
+end
+put b k c
+k = add k 1
+bol = eq c 10
+if ge k 65532
+if not sm_write part b 0 k
+ret false
+end
+k = ulong 0
+end
+end
+if not bol
+put b k 13
+put b add k 1 10
+k = add k 2
+end
+if not sm_write part b 0 k
+ret false
+end
+w_reset
+w_t sm_lit5
+sm_crlf
+ret sm_command 250
+end
+note sm_submit takes the endpoint from config; S_MSG holds the immutable draft snapshot. The send
+note gate (sd_gate) has already passed when this runs: no connection is opened before it.
+fn sm_submit s ulong o ulong n ulong to bool
+if not cf_get sm_lit6
+ret false
+end
+tx_timeout
+co = get gv VCFO
+cn = get gv VCFN
+if ge cn len sm_lit14
+if s_eqt S_CFG co len sm_lit14 sm_lit14
+ret ss_submit add co len sm_lit14 sub cn len sm_lit14 s o n
+end
+end
+fd = sm_endpoint S_CFG co cn
+if lt fd 0
+ret false
+end
+tx_plain fd
+ok = false
+if sm_hello
+ok = sm_mail s o n
+end
+if not ok
+tx_diag sm_lit15
+end
+tx_close
+ret ok
+end
+note sm_hello: greeting and EHLO on the loopback endpoints (no authentication there)
+fn sm_hello to bool
+if not sm_reply 220
+ret false
+end
+if not sm_ehlo
+ret false
+end
+ret sm_reply 250
+end
+note sm_ehlo: send "EHLO name" (config helo, else localhost); the caller reads the reply
+fn sm_ehlo to bool
+w_reset
+w_t sm_lit7
+if cf_get sm_lit8
+if not sd_header_safe S_CFG get gv VCFO get gv VCFN
+ret false
+end
+w_s S_CFG get gv VCFO get gv VCFN
+else
+w_t sm_lit9
+end
+sm_crlf
+ret tx_wstore S_W 0 s_len S_W
+end
+note sm_mail: one transaction (MAIL, RCPT, DATA, QUIT) on a greeted (and authenticated) session
+fn sm_mail s ulong o ulong n ulong to bool
+if not cf_get sm_lit10
+ret false
+end
+if not sd_addr_safe S_CFG get gv VCFO get gv VCFN
+ret false
+end
+w_reset
+w_t sm_lit11
+w_s S_CFG get gv VCFO get gv VCFN
+w_t sm_lit4
+sm_crlf
+if not sm_command 250
+ret false
+end
+if not sm_envelope s o n
+ret false
+end
+w_reset
+w_t sm_lit12
+sm_crlf
+if not sm_command 354
+ret false
+end
+if not sm_data
+ret false
+end
+note DATA 250 is the delivery boundary; QUIT failure cannot undo acceptance.
+w_reset
+w_t sm_lit13
+sm_crlf
+ok = sm_command 221
+ret true
+end
+note sm_fresh: store s becomes a new empty memfd. s_reset cannot empty a store that s_file opened
+note read-only (it would keep serving the old file's bytes), and S_AUX is loaded that way by sd_file.
+fn sm_fresh s ulong to void
+z = s_mem s
+end
