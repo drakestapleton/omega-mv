@@ -41,7 +41,7 @@ trap 'spark-window close "$WID" >/dev/null 2>&1 || true' EXIT
 spark-window run /tmp/glimmer-out/glimmer-native
 ```
 
-## Verified Results (Spark GB10, `XID_DELTA=0`, `FULL_WORKLOAD_GPU_PASS`)
+## Verified Results (Spark GB10, `XID_DELTA=0`)
 
 ### Static SM121 SASS Audit (`18/18` Kernels: 9 ref + 9 fast)
 
@@ -80,7 +80,7 @@ Every kernel passes `gpu/tile/sm121_addresses.om` (`taCheck == 0`), peak GPR `<=
 
 ### Synthetic 52-Layer Single-Submit GPFIFO Benchmark (`FULL_WORKLOAD_GPU_PASS`, `XID_DELTA=0`)
 
-4 rotating 272.2 MB layer weight banks (1.09 GB > 24 MiB L2) + full 202,048-vocab NVFP4 `lm_head` (756.5 MB) + 52 layers (937 / 940 kernel launches in one GPFIFO submit):
+Metadata: `workload_kind=transformer`, `model=muse-glimmer-1.5-30b-nvfp4`, `payload_bytes=1911062528` (`4 * 288,358,400 B` rotating layer NVFP4 banks = `1,153,433,600 B` > 24 MiB L2 + `757,628,928 B` embed and full 202,048-vocab NVFP4 `lm_head`), `layers=52`, `D=6656`, `I=19968`, `V=202048`, `H=32`, `Hkv=2`, `W=2048`, `XID_DELTA=0` (937 / 940 kernel launches in one native GPFIFO submit):
 
 - `NATIVE_GPFIFO_52L_NO_LMHEAD`: `median_us = 198,281` (`5.04 tok/s`, `finite=OK`)
 - `NATIVE_GPFIFO_52L_FULL_202K_LMHEAD`: `median_us = 209,752` (`4.76 tok/s`, `finite=OK`)
