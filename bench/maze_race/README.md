@@ -57,6 +57,18 @@ sh bench/maze_race/render_video.sh \
   --out dist/maze_race_x86_64_4way.mp4
 ```
 
+## 2026-12-22 RCCA Progression (Untraceable Fast Path + `omc` Fixes)
+
+After specializing `bfs_small_fast`/`bfs_large_fast` (eliminating 100% of x86-64 local spilling while keeping 100% bounds checks active) and applying the 2026-12-22 `seed/omc/omc.om` fixes (`canail`, `rg_wbnd`, `CMN #1`, `CMP LSL #12`, `vfill_a`, x86-64 `canonto`/`rep stosq`/`s_while`/`wlmark`), 250k-solve 14-round interleaved medians improved across all three architectures:
+
+| Host & Scope | Rust `race.rt` | Forge `v0.2.3` `race.rt` | Rattle `3237c14-1` (0% bounds) | Rust `flat_control.rs` | Forge `v0.2.3` `flat_control.rs` | Omega `omega_maze` (100% bounds) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **DGX Spark `Cortex-X925` (CPU 5, `a64linux`)** | 104.85 ms | 112.51 ms (2026-12-20 ref) | `BLOCKED_HARDWARE` | 114.67 ms | 76.57 ms (2026-12-20 ref) | **61.13 ms** |
+| **Apple Silicon M2 (`a64macos`)** | 133.58 ms | 158.75 ms (2026-12-20 ref) | `BLOCKED_HARDWARE` | 85.69 ms | 85.78 ms (2026-12-20 ref) | **83.28 ms** (81.04 idle) |
+| **Google Colab `Intel(R) Xeon(R) CPU @ 2.20GHz` (CPU 0, `x86linux` AVX2)** | 533.63 ms | 360.38 ms | 219.13 ms (min 198.67) | 202.51 ms | **190.60 ms** | **217.58 ms** (17 KB) |
+
+On Google Colab `x86_64` (2026-12-22 Intel Xeon vs 2026-12-20 AMD EPYC; ratio comparison), `omega_maze` moved from `1.368x` slower than `rattle_race` to **`0.993x`** (faster on median while keeping 100% bounds checks), `1.091x -> 0.604x` vs `forge_race`, `0.719x -> 0.408x` vs `rust_race`, `1.137x -> 1.074x` vs `rust_flat`, and `1.257x -> 1.142x` vs `forge_flat`. Full receipt and verbatim PSV: [docs/evidence/rcca-competitor-sweep-20261222/RECEIPT.md](../../docs/evidence/rcca-competitor-sweep-20261222/RECEIPT.md).
+
 ## Evidence Bundle
 
-All raw 12-sample PSV files, SHA-256 digests, and build/test records are committed under [docs/evidence/maze-race-20261220/](../../docs/evidence/maze-race-20261220/).
+All raw 12-sample PSV files, SHA-256 digests, and build/test records are committed under [docs/evidence/maze-race-20261220/](../../docs/evidence/maze-race-20261220/) and [docs/evidence/rcca-competitor-sweep-20261222/](../../docs/evidence/rcca-competitor-sweep-20261222/).
