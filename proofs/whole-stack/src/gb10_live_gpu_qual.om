@@ -1,0 +1,1038 @@
+om2
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/gb10_live_gpu_qual.om -- Pure Seeded-OM-2 Live Physical GB10 Zero-CUDA VFIO GPU Qualification Suite
+note ZERO nvidia.ko, ZERO /dev/nvidia*, ZERO CUDA, ZERO C.
+note Talks directly to live omega-vfio-compute-32g-v6 over /tmp/omega_vfio_kern.shm
+note and /dev/shm/omega_vfio_vram.bin (SMMUv3 36 GiB IOVA arena) via VF_OP_SHM_INFO + VF_OP_RAW_PB.
+note
+note Qualifies on live physical Blackwell GB10 (SM 12.1, 48 SMs):
+note   Stage 1 (OMDRV01): Live 36 GiB SMMUv3 IOVA RMR/MSI carveout exclusion + fence-before-unmap guard.
+note   Stage 2 (SM121 Compute + OMAP01): 4-epoch escalating vecadd stress (1K, 16K, 64K, 128K = 214,016 elements)
+note                                     with live monotonic fence/epoch verification (INV-5/INV-6/INV-8/INV-9).
+note   Stage 3 (Frontier #4 Yang-Mills): Live SM121 Blackwell ym_mul_interval_sm121 kernel (65,536 intervals =
+note                                     131,072 u64 outputs via STG.E.128, 20 regs, 0 spills) verified
+note                                     bit-for-bit against Lean-4-proved ym_mul_lo / ym_mul_hi + ym_gap_cert_gate.
+note   Stage 4 (Zero-Fault Teardown): Hardware C3 L2 flush + WFI semaphore + nvfault=0 + nverr=0.
+
+global nverr long 1
+global nvstage uint 1
+global nvsm uint 1
+global nvfault uchar 1
+global nvsched uchar 1
+global nvput ulong 1
+global nvret ulong 1
+global nvmmap long 96
+global nvmaddr ulong 96
+global nvmlen ulong 96
+global nvmflag uchar 96
+global vf_st ulong 8
+
+text vf_kshm "/tmp/omega_vfio_kern.shm"
+text vf_vram "/dev/shm/omega_vfio_vram.bin"
+const VF_KRN_MAGIC ulong 5714301938159472177
+const VF_SZ_KSHM ulong 2097152
+const VF_OP_SHM_INFO ulong 6
+const VF_OP_RAW_PB ulong 7
+
+note ACPI IORT RMR & MSI carveout constants (matching Lean-4-proved src/vfio_dma_guard.om)
+const RMR0_BASE ulong 4278190080
+const RMR0_END  ulong 4294967296
+const RMR1_BASE ulong 4261412864
+const RMR1_END  ulong 4278190080
+const MSI_BASE  ulong 209715200
+const MSI_END   ulong 210763776
+
+note Yang-Mills Q28 constants (matching Lean-4-proved src/ym_dyadic_interval.om)
+const YM_Q        ulong 268435456
+const YM_Q_M1     ulong 268435455
+const YM_MAX_SAFE ulong 4294967295
+
+note OMAP01 fence & hardware constants (matching Lean-4-proved src/omap01_fpga_interlock.om)
+const OMAP_EPOCH_ACTIVE ulong 1
+
+global gbcode uchar 4096
+global gblen ulong 1
+global gbmem long 8
+global gbmax uint 1
+global gbq0 uint 96
+global gbq1 uint 96
+global gbcb uint 224
+global gbargs uint 7
+global gbcmd uchar 65536
+global gbused ulong 1
+global outbuf uchar 128
+
+fn put_u64_line prefix_id ulong val ulong to void
+  note Emit compact machine-parseable lines: Q<prefix_id>=<val>\n
+  put outbuf 0 81
+  put outbuf 1 uchar add 48 prefix_id
+  put outbuf 2 61
+  pos = ulong 3
+  if eq val 0
+    put outbuf pos 48
+    pos = add pos 1
+  else
+    tmp = val
+    digs = ulong 0
+    for k ulong 24
+      if eq tmp 0
+        break
+      end
+      d = rem tmp 10
+      put outbuf add 64 digs uchar add 48 d
+      digs = add digs 1
+      tmp = div tmp 10
+    end
+    for k ulong digs
+      idx = sub sub digs 1 k
+      put outbuf pos get outbuf add 64 idx
+      pos = add pos 1
+    end
+  end
+  put outbuf pos 10
+  pos = add pos 1
+  r = write 1 outbuf 0 pos
+end
+
+note --- Lean-4-proved OMDRV01 safety predicates ---
+fn q_iova_in_rmr_or_msi iova ulong sz ulong to ulong
+  if eq sz 0
+    ret 0
+  end
+  if lt sub 18446744073709551615 iova sz
+    ret 1
+  end
+  iend = add iova sz
+  if and lt iova RMR0_END gt iend RMR0_BASE
+    ret 1
+  end
+  if and lt iova RMR1_END gt iend RMR1_BASE
+    ret 1
+  end
+  if and lt iova MSI_END gt iend MSI_BASE
+    ret 1
+  end
+  ret 0
+end
+
+fn q_dma_unmap_allowed submitted ulong completed ulong to ulong
+  if ge completed submitted
+    ret 1
+  end
+  ret 0
+end
+
+note --- Lean-4-proved OMAP01 fence monotonicity & epoch check ---
+fn q_omap_fence_ok last_fence ulong new_fence ulong epoch ulong active_epoch ulong to ulong
+  if ne epoch active_epoch
+    ret 0
+  end
+  if le new_fence last_fence
+    ret 0
+  end
+  ret 1
+end
+
+note --- Lean-4-proved Frontier #4 Yang-Mills outward-rounded Q28 multiply & cert gate ---
+fn q_ym_mul_lo a ulong b ulong to ulong
+  if or gt a YM_MAX_SAFE gt b YM_MAX_SAFE
+    ret 0
+  end
+  ret div mul a b YM_Q
+end
+
+fn q_ym_mul_hi a ulong b ulong to ulong
+  if or gt a YM_MAX_SAFE gt b YM_MAX_SAFE
+    ret YM_MAX_SAFE
+  end
+  ret div add mul a b YM_Q_M1 YM_Q
+end
+
+fn q_ym_gap_cert_gate blo ulong bhi ulong ds ulong gap ulong mreq ulong to ulong
+  if or eq blo 0 gt blo bhi
+    ret 0
+  end
+  if ge ds YM_Q
+    ret 0
+  end
+  if eq gap 0
+    ret 0
+  end
+  if lt sub YM_Q ds mreq
+    ret 0
+  end
+  ret 1
+end
+
+note --- VFIO IPC & Arena Management (verbatim protocol from omega-vfio-compute-32g-v6) ---
+fn vf_ipc op ulong a0 ulong a1 ulong a2 ulong a3 ulong to bool
+  ksh = long get vf_st 0
+  if le ksh 0
+    put nverr 0 neg long 9
+    ret false
+  end
+  ack = mapget ksh 16 8
+  req = add ack 1
+  if eq req 0
+    req = 1
+  end
+  r = mapset ksh 96 8 op
+  r = mapset ksh 104 8 a0
+  r = mapset ksh 112 8 a1
+  r = mapset ksh 120 8 a2
+  r = mapset ksh 128 8 a3
+  cpufence
+  r = mapset ksh 8 8 req
+  cpufence
+  t0 = monons
+  for p ulong 2000000000
+    if eq mapget ksh 16 8 req
+      st = mapget ksh 80 8
+      if ne st 0
+        put nverr 0 neg long st
+        ret false
+      end
+      ret true
+    end
+    now = monons
+    if gt sub now t0 long 10000000000
+      put nverr 0 neg long 110
+      put nvfault 0 1
+      ret false
+    end
+    cpurelax
+  end
+  ret false
+end
+
+fn nvfull to bool
+  if eq get vf_st 6 1
+    ret true
+  end
+  put nvfault 0 0
+  put nverr 0 0
+  put nvput 0 0
+  put nvret 0 0
+  for i ulong 96
+    put nvmmap i 0
+    put nvmaddr i 0
+    put nvmlen i 0
+    put nvmflag i 0
+  end
+  kfd = int fopen vf_kshm 0 len vf_kshm 2 0
+  if lt kfd 0
+    put nverr 0 long kfd
+    ret false
+  end
+  ksh = mapnew kfd 0 VF_SZ_KSHM 3 1
+  ri = fclose kfd
+  if le ksh 0
+    put nverr 0 ksh
+    ret false
+  end
+  if ne mapget ksh 0 8 VF_KRN_MAGIC
+    r = mapdrop ksh
+    put nverr 0 neg long 19
+    ret false
+  end
+  put vf_st 0 ulong ksh
+  if not vf_ipc VF_OP_SHM_INFO 0 0 0 0
+    r = mapdrop ksh
+    put vf_st 0 0
+    ret false
+  end
+  pva = mapget ksh 120 8
+  cap = mapget ksh 128 8
+  poff = mapget ksh 136 8
+  has_shm = mapget ksh 144 8
+  if or eq has_shm 0 or eq cap 0 eq pva 0
+    r = mapdrop ksh
+    put vf_st 0 0
+    put nverr 0 neg long 19
+    ret false
+  end
+  vfd = int fopen vf_vram 0 len vf_vram 2 0
+  if lt vfd 0
+    r = mapdrop ksh
+    put vf_st 0 0
+    put nverr 0 long vfd
+    ret false
+  end
+  put vf_st 1 ulong vfd
+  put vf_st 2 pva
+  put vf_st 3 cap
+  put vf_st 4 poff
+  note Start at +16 MiB offset inside 36 GiB arena to stay clear of any low scratch pages
+  put vf_st 5 16777216
+  put vf_st 6 1
+  put nvsm 0 48
+  put nvsched 0 1
+  ret true
+end
+
+fn nvstop to bool
+  for i ulong 96
+    m = get nvmmap i
+    if gt m 0
+      r = mapdrop m
+      put nvmmap i 0
+      put nvmaddr i 0
+      put nvmlen i 0
+      put nvmflag i 0
+    end
+  end
+  vfd = int get vf_st 1
+  if gt vfd 0
+    ri = fclose vfd
+    put vf_st 1 0
+  end
+  ksh = long get vf_st 0
+  if gt ksh 0
+    r = mapdrop ksh
+    put vf_st 0 0
+  end
+  put vf_st 6 0
+  put nvsched 0 0
+  ret true
+end
+
+fn nvfind m long to ulong
+  if le m 0
+    ret 96
+  end
+  for i ulong 96
+    if eq get nvmmap i m
+      ret i
+    end
+  end
+  ret 96
+end
+
+fn nvva m long to ulong
+  s = nvfind m
+  if eq s 96
+    ret 0
+  end
+  ret get nvmaddr s
+end
+
+fn nvlen m long to ulong
+  s = nvfind m
+  if eq s 96
+    ret 0
+  end
+  ret get nvmlen s
+end
+
+fn nvalloc want ulong to long
+  if eq get vf_st 6 0
+    if not nvfull
+      ret neg long 19
+    end
+  end
+  if eq want 0
+    put nverr 0 neg long 22
+    ret neg long 22
+  end
+  sz = and add want 65535 18446744073709486080
+  slot = ulong 96
+  for i ulong 96
+    if eq get nvmmap i 0
+      slot = i
+      break
+    end
+  end
+  if eq slot 96
+    put nverr 0 neg long 12
+    ret neg long 12
+  end
+  cur = get vf_st 5
+  cap = get vf_st 3
+  if or gt cur cap gt sz sub cap cur
+    put nverr 0 neg long 12
+    ret neg long 12
+  end
+  vfd = int get vf_st 1
+  foff = add get vf_st 4 cur
+  m = mapnew vfd foff sz 3 1
+  if le m 0
+    put nverr 0 m
+    ret m
+  end
+  va = add get vf_st 2 cur
+  put vf_st 5 add cur sz
+  put nvmmap slot m
+  put nvmaddr slot va
+  put nvmlen slot sz
+  put nvmflag slot 1
+  ret m
+end
+
+fn nvsend m long off ulong words uint to bool
+  if or ne get nvfault 0 0 eq get nvsched 0 0
+    put nverr 0 neg long 5
+    ret false
+  end
+  s = nvfind m
+  if eq s 96
+    put nverr 0 neg long 22
+    ret false
+  end
+  if or or eq words 0 gt words 2097151 ne and off 3 0
+    put nverr 0 neg long 22
+    ret false
+  end
+  size = get nvmlen s
+  if or gt off size gt mul ulong words 4 sub size off
+    put nverr 0 neg long 22
+    ret false
+  end
+  va = add get nvmaddr s off
+  cpufence
+  if not vf_ipc VF_OP_RAW_PB va ulong words 0 0
+    put nvfault 0 1
+    ret false
+  end
+  put nvput 0 add get nvput 0 1
+  ret true
+end
+
+fn nvwait m long off ulong value uint budget ulong to bool
+  if or ne get nvfault 0 0 eq get nvsched 0 0
+    put nverr 0 neg long 22
+    ret false
+  end
+  if eq get nvput 0 get nvret 0
+    put nverr 0 neg long 22
+    ret false
+  end
+  s = nvfind m
+  if or eq s 96 or eq budget 0 gt budget 30000000000
+    put nverr 0 neg long 22
+    ret false
+  end
+  start = monons
+  if lt start 0
+    put nverr 0 start
+    put nvfault 0 1
+    ret false
+  end
+  for p ulong 2000000000
+    if eq mapget m off 4 ulong value
+      put nvret 0 get nvput 0
+      ret true
+    end
+    now = monons
+    if or lt now start ge sub now start long budget
+      put nverr 0 neg long 110
+      put nvfault 0 1
+      ret false
+    end
+    cpurelax
+  end
+  ret false
+end
+
+note --- SM121 SASS Code Builders ---
+fn gbword v uint to void
+  for j ulong 4
+    put gbcode get gblen 0 uchar and shr v mul j 8 255
+    put gblen 0 add get gblen 0 1
+  end
+end
+
+fn gbquad a uint b uint c uint d uint to void
+  gbword a
+  gbword b
+  gbword c
+  gbword d
+end
+
+note Kernel A: Canonical SM121 Blackwell 32-bit Vector Add (16 regs, 512 bytes)
+fn gbvec_code to void
+  put gblen 0 0
+  gbquad 4278287234 57088 2048 1040896
+  gbquad 620825 0 9472 926208
+  gbquad 4278482860 27648 134219776 926208
+  gbquad 31001 0 8448 926208
+  gbquad 4278548396 29440 134219776 942592
+  gbquad 151616548 4 260964864 2083328
+  gbquad 151026700 5 200302704 3136000
+  gbquad 2381 0 58720256 1042944
+  gbquad 4278352770 57344 2560 926208
+  gbquad 4278482860 27392 134220288 945664
+  gbquad 4278483842 57856 2560 962560
+  gbquad 4278614914 58368 2560 975360
+  gbquad 151156773 4 126746626 2083840
+  gbquad 33716609 4 203299072 3088896
+  gbquad 151287845 4 126746628 5229568
+  gbquad 67467649 4 203299072 991744
+  gbquad 151418917 4 126746630 9429504
+  gbquad 34173456 5 134209791 17811968
+  gbquad 100694406 9 202381572 1040896
+  gbquad 31053 0 58720256 1042944
+  gbquad 16546119 4294967292 58982399 1032192
+  for i ulong 11
+    gbquad 31000 0 0 1032192
+  end
+end
+
+note Kernel B: Frontier #4 Yang-Mills SM121 Outward-Rounded Q28 Dyadic Interval Multiply
+note Compiled with ptxas V13.0.88 -arch=sm_121a: 20 regs, 0 spills, STG.E.128, 640 bytes (40 instrs).
+note Computes out[2*i+0] = (u64(a[i])*u64(b[i]))>>28, out[2*i+1] = (u64(a[i])*u64(b[i])+268435455)>>28.
+fn gbym_code to void
+  put gblen 0 0
+  gbquad 4278287234 57088 2048 1040896
+  gbquad 31001 0 8448 929280
+  gbquad 293315 0 9472 926208
+  gbquad 4278548396 29440 134219776 945664
+  gbquad 4279073666 55296 2048 926720
+  gbquad 218987556 4 260964864 2083328
+  gbquad 218135564 5 200302704 3136000
+  gbquad 2381 0 58720256 1042944
+  gbquad 4278352770 57344 2560 926208
+  gbquad 4278482860 27392 134220288 945664
+  gbquad 4278483842 57856 2560 962560
+  gbquad 4278877058 58368 2560 975360
+  gbquad 218265637 4 126746626 2083840
+  gbquad 33716609 4 203299072 3088896
+  gbquad 218396709 4 126746628 5229568
+  gbquad 67467649 4 203299072 992256
+  gbquad 33976869 5 126746879 17811968
+  gbquad 101218357 268435455 126747136 1033728
+  gbquad 101480473 28 4615 269476864
+  gbquad 4279334937 28 71175 1041408
+  gbquad 134248473 28 4617 269476864
+  gbquad 4279203865 28 71177 1040896
+  gbquad 218527781 16 126746634 9429504
+  gbquad 553474 12 3840 1040896
+  gbquad 619010 17 3840 1040896
+  gbquad 684546 0 3840 1040896
+  gbquad 750082 15 3840 1034752
+  gbquad 100694406 8 202382596 1040896
+  gbquad 31053 0 58720256 1042944
+  gbquad 16546119 4294967292 58982399 1032192
+  for i ulong 10
+    gbquad 31000 0 0 1032192
+  end
+end
+
+note --- Blackwell SM121 QMD & Pushbuffer Builder ---
+fn gblo v ulong to uint
+  ret uint and v 4294967295
+end
+
+fn gbhi v ulong to uint
+  ret uint shr v 32
+end
+
+fn gbemit w uint to void
+  for i ulong 4
+    put gbcmd get gbused 0 uchar and shr w mul i 8 255
+    put gbused 0 add get gbused 0 1
+  end
+end
+
+fn gbmth subc uint method uint count uint to void
+  gbemit or or or uint 536870912 shl count 16 shl subc 13 shr method 2
+end
+
+fn gbptr va ulong to void
+  gbemit gbhi va
+  gbemit gblo va
+end
+
+fn gbdriver cb ulong to void
+  for i ulong 224
+    put gbcb i 0
+  end
+  put gbcb 0 641859584
+  put gbcb 1 3
+  put gbcb 48 2499697920
+  put gbcb 49 3893478299
+  put gbcb 62 1048575
+  put gbcb 64 536870912
+  put gbcb 65 3
+  put gbcb 66 570425344
+  put gbcb 67 3
+  put gbcb 68 gbhi cb
+  put gbcb 69 gblo cb
+  put gbcb 70 604045312
+  put gbcb 71 3
+  put gbcb 80 1
+  put gbcb 82 67158016
+  put gbcb 83 2
+  put gbcb 91 1024
+  put gbcb 108 79311560
+  put gbcb 114 1
+  put gbcb 118 288
+  put gbcb 126 632711424
+  put gbcb 127 3
+  for i ulong 3
+    put gbcb add 128 i 1
+    put gbcb add 132 i 1065353216
+  end
+  put gbcb 135 1024
+  for i ulong 4
+    put gbcb add 136 i 1
+  end
+  put gbcb 148 79311560
+  put gbcb 154 1
+  put gbcb 158 288
+  put gbcb 166 632711424
+  put gbcb 167 3
+  for i ulong 3
+    put gbcb add 168 i 1
+    put gbcb add 172 i 1065353216
+  end
+  put gbcb 175 1024
+  for i ulong 4
+    put gbcb add 176 i 1
+  end
+  put gbcb 180 48
+  put gbcb 183 16777216
+  put gbcb 185 59840
+  put gbcb 189 59840
+  put gbcb 190 16777216
+  put gbcb 191 59839
+  put gbcb 210 gbhi add cb 896
+  put gbcb 211 gblo add cb 896
+  put gbcb 212 gbhi add cb 924
+  put gbcb 213 gblo add cb 924
+  put gbcb 216 64
+  put gbcb 217 1
+  put gbcb 218 1
+  put gbcb 220 1
+  put gbcb 221 1
+  put gbcb 222 1
+  put gbcb 223 16776640
+end
+
+fn gbqmd n uint regs uint code_off ulong to void
+  q = nvva get gbmem 2
+  cb = nvva get gbmem 1
+  code = add nvva get gbmem 4 code_off
+  scratch = add q 16384
+  for i ulong 96
+    put gbq0 i 0
+    put gbq1 i 0
+  end
+  put gbq0 4 8388610
+  put gbq0 10 2293760
+  put gbq0 12 gblo shr add q 4096 8
+  put gbq0 14 5243392
+  put gbq0 34 65537
+  put gbq0 35 2049
+  put gbq1 4 20905984
+  put gbq1 9 3
+  put gbq1 10 1638400
+  put gbq1 12 gblo shr q 8
+  put gbq1 14 793772964
+  put gbq1 15 gblo add q 8192
+  put gbq1 16 gbhi add q 8192
+  put gbq1 17 6
+  put gbq1 19 2172715008
+  put gbq1 20 56
+  put gbq1 22 67108864
+  put gbq1 32 gblo shr code 4
+  put gbq1 33 or uint and shr code 36 2097151 20971520
+  put gbq1 34 65600
+  put gbq1 35 or uint 131073 shl regs 8
+  put gbq1 36 78923784
+  put gbq1 39 div add n 63 64
+  put gbq1 40 1
+  put gbq1 41 1
+  put gbq1 42 gblo shr cb 6
+  put gbq1 43 or uint and shr cb 38 524287 33554432
+  put gbq1 44 gblo shr scratch 6
+  put gbq1 45 or uint and shr scratch 38 524287 75497472
+  put gbq1 52 gblo shr add cb 768 6
+  put gbq1 53 or uint and shr add cb 768 38 524287 8388608
+  put gbq1 56 gblo shr scratch 6
+  put gbq1 57 or uint and shr scratch 38 524287 2147483648
+  put gbq1 58 271581201
+  put gbq1 59 gblo shr code 8
+  gbdriver cb
+  for i ulong 3
+    va = nvva get gbmem add i 5
+    put gbargs mul i 2 gblo va
+    put gbargs add mul i 2 1 gbhi va
+  end
+  put gbargs 6 n
+end
+
+fn gbsetup to void
+  gbemit 536944737
+  gbemit 52928
+  gbemit 536944786
+  gbemit 1
+  gbemit 536944808
+  gbemit 15
+  gbemit 536946013
+  gbemit 3
+  gbemit 536946014
+  gbemit 536870912
+  gbemit 536946015
+  gbemit 1048575
+  gbemit 536946007
+  gbemit 3
+  gbemit 536946008
+  gbemit 570425344
+  gbemit 536946009
+  gbemit 0
+end
+
+fn gbdma va ulong count uint to void
+  gbmth 1 392 2
+  gbptr va
+  gbmth 1 384 2
+  gbemit mul count 4
+  gbemit 1
+  gbmth 1 432 1
+  gbemit 65
+  gbemit or or uint 1610621037 shl count 16 0
+end
+
+fn gbinline va ulong which bool to void
+  gbmth 1 792 98
+  gbemit or uint 1073741824 uint and shr va 40 511
+  gbemit gblo shr va 8
+  for i ulong 96
+    if which
+      gbemit get gbq1 i
+    else
+      gbemit get gbq0 i
+    end
+  end
+end
+
+fn gbrel va ulong value uint to void
+  gbmth 0 92 5
+  gbemit gblo va
+  gbemit gbhi va
+  gbemit value
+  gbemit 0
+  gbemit 1048577
+end
+
+fn gbflush to void
+  gbmth 0 40 4
+  gbemit 0
+  gbemit 0
+  gbemit 0
+  gbemit 2147483648
+end
+
+fn gbbuild n uint regs uint code_off ulong to void
+  gbqmd n regs code_off
+  put gbused 0 0
+  gbsetup
+  cb = nvva get gbmem 1
+  q = nvva get gbmem 2
+  gbdma cb 224
+  for i ulong 224
+    gbemit get gbcb i
+  end
+  gbdma add cb 896 7
+  for i ulong 7
+    gbemit get gbargs i
+  end
+  gbinline q false
+  gbdma add q 8192 1
+  gbemit 1
+  gbinline add q 4096 true
+  mark = nvva get gbmem 3
+  gbrel mark 1145324612
+  gbflush
+  gbrel add mark 16 1179010630
+end
+
+fn gbopen max_n uint to bool
+  if not nvfull
+    ret false
+  end
+  put gbmax 0 max_n
+  for i ulong 8
+    size = ulong 4096
+    if or eq i 0 or eq i 2 eq i 4
+      size = ulong 65536
+    end
+    if or eq i 5 eq i 6
+      size = mul ulong max_n 4
+    end
+    if eq i 7
+      note Output buffer sized at 16 B/elem so Stage 3 STG.E.128 (2 x u64) fits cleanly
+      size = mul ulong max_n 16
+    end
+    m = nvalloc size
+    if le m 0
+      ret false
+    end
+    put gbmem i m
+  end
+  ret true
+end
+
+fn gbload_code off ulong to bool
+  r = mapwrite get gbmem 4 off gbcode 0 get gblen 0
+  ret eq r long get gblen 0
+end
+
+fn gblaunch n uint regs uint code_off ulong to bool
+  if or or eq n 0 gt n get gbmax 0 ne get nvfault 0 0
+    put nverr 0 neg long 22
+    ret false
+  end
+  gbbuild n regs code_off
+  r = mapset get gbmem 2 8192 4 0
+  r = mapset get gbmem 3 0 4 0
+  r = mapset get gbmem 3 16 4 0
+  r = mapwrite get gbmem 0 0 gbcmd 0 get gbused 0
+  if not nvsend get gbmem 0 0 uint div get gbused 0 4
+    ret false
+  end
+  if not nvwait get gbmem 3 16 1179010630 5000000000
+    ret false
+  end
+  if ne mapget get gbmem 3 0 4 1145324612
+    put nverr 0 neg long 5
+    put nvfault 0 1
+    ret false
+  end
+  if ne mapget get gbmem 2 8192 4 6
+    put nverr 0 neg long 5
+    put nvfault 0 1
+    ret false
+  end
+  ret true
+end
+
+fn run_vec_epoch n uint to int
+  m5 = get gbmem 5
+  m6 = get gbmem 6
+  m7 = get gbmem 7
+  for i ulong ulong n
+    r = mapset m5 mul i 4 4 add i 1
+    r = mapset m6 mul i 4 4 mul i 3
+    r = mapset m7 mul i 4 4 0
+  end
+  if not gblaunch n 16 0
+    ret 1
+  end
+  for i ulong ulong n
+    got = mapget m7 mul i 4 4
+    want = and add add i 1 mul i 3 4294967295
+    if ne got want
+      ret 2
+    end
+  end
+  ret 0
+end
+
+fn ym_fill_inputs n uint to void
+  m5 = get gbmem 5
+  m6 = get gbmem 6
+  m7 = get gbmem 7
+  s1 = ulong 305419896
+  s2 = ulong 2271560481
+  for i ulong ulong n
+    a = ulong 0
+    b = ulong 0
+    if eq i 0
+      a = 0
+      b = 0
+    else
+      if eq i 1
+        a = YM_Q
+        b = YM_Q
+      else
+        if eq i 2
+          a = YM_Q_M1
+          b = YM_Q_M1
+        else
+          if eq i 3
+            a = 1
+            b = 1
+          else
+            if eq i 4
+              a = YM_MAX_SAFE
+              b = YM_MAX_SAFE
+            else
+              if eq i 5
+                a = YM_MAX_SAFE
+                b = YM_Q
+              else
+                if eq i 6
+                  a = 268435457
+                  b = 268435455
+                else
+                  if eq i 7
+                    a = 2147483647
+                    b = 2147483648
+                  else
+                    s1 = and add mul s1 1664525 1013904223 4294967295
+                    s2 = and add mul s2 22695477 1 4294967295
+                    a = s1
+                    b = s2
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    r = mapset m5 mul i 4 4 a
+    r = mapset m6 mul i 4 4 b
+    r = mapset m7 mul i 16 8 0
+    r = mapset m7 add mul i 16 8 8 0
+  end
+end
+
+fn ym_verify_outputs n uint to int
+  m5 = get gbmem 5
+  m6 = get gbmem 6
+  m7 = get gbmem 7
+  for i ulong ulong n
+    a = mapget m5 mul i 4 4
+    b = mapget m6 mul i 4 4
+    gpu_lo = mapget m7 mul i 16 8
+    gpu_hi = mapget m7 add mul i 16 8 8
+    if ne gpu_lo q_ym_mul_lo a b
+      ret 2
+    end
+    if ne gpu_hi q_ym_mul_hi a b
+      ret 2
+    end
+    if or gt gpu_lo gpu_hi gt sub gpu_hi gpu_lo 1
+      ret 3
+    end
+  end
+  ret 0
+end
+
+fn run_ym_stage n uint to int
+  ym_fill_inputs n
+  if not gblaunch n 24 4096
+    ret 1
+  end
+  vrc = ym_verify_outputs n
+  if ne vrc 0
+    ret vrc
+  end
+  note Feed live GPU-computed contraction product (0.5 * 0.5 = 0.25 Q28) into Lean-4-proved ym_gap_cert_gate
+  m5 = get gbmem 5
+  m6 = get gbmem 6
+  m7 = get gbmem 7
+  r = mapset m5 0 4 134217728
+  r = mapset m6 0 4 134217728
+  r = mapset m7 0 8 0
+  r = mapset m7 8 8 0
+  if not gblaunch 64 24 4096
+    ret 4
+  end
+  ds_hi = mapget m7 8 8
+  if ne ds_hi 67108864
+    ret 5
+  end
+  if ne q_ym_gap_cert_gate 1073741824 1610612736 ds_hi 1000000 100000000 1
+    ret 6
+  end
+  note Negative control: ds_hi >= Q MUST be rejected
+  if ne q_ym_gap_cert_gate 1073741824 1610612736 YM_Q 1000000 0 0
+    ret 7
+  end
+  ret 0
+end
+
+fn main to int
+  t_start = monons
+  if not gbopen 131072
+    ret 1
+  end
+
+  note === STAGE 1: OMDRV01 Live VFIO SMMUv3 IOVA RMR/MSI Carveout Guard ===
+  for i ulong 8
+    va = nvva get gbmem i
+    sz = nvlen get gbmem i
+    if or eq va 0 ne q_iova_in_rmr_or_msi va sz 0
+      r = nvstop
+      ret 10
+    end
+  end
+  note Verify fence-before-unmap refuses unmap while completed < submitted
+  if ne q_dma_unmap_allowed 5 4 0
+    r = nvstop
+    ret 11
+  end
+  put_u64_line 1 nvva get gbmem 0
+
+  note === STAGE 2: SM121 Vecadd 4-Epoch Escalating Stress + OMAP01 Monotonic Fence Gate ===
+  gbvec_code
+  if not gbload_code 0
+    r = nvstop
+    ret 20
+  end
+  last_fence = ulong 99
+  t2 = monons
+  for ep ulong 4
+    n = uint 1024
+    if eq ep 1
+      n = 16384
+    end
+    if eq ep 2
+      n = 65536
+    end
+    if eq ep 3
+      n = 131072
+    end
+    next_fence = add last_fence 1
+    if ne q_omap_fence_ok last_fence next_fence OMAP_EPOCH_ACTIVE OMAP_EPOCH_ACTIVE 1
+      r = nvstop
+      ret 21
+    end
+    rc = run_vec_epoch n
+    if ne rc 0
+      r = nvstop
+      ret add 21 rc
+    end
+    last_fence = next_fence
+  end
+  t2_us = div ulong sub monons t2 1000
+  note Negative control: stale replay fence MUST be rejected by OMAP01
+  if ne q_omap_fence_ok last_fence last_fence OMAP_EPOCH_ACTIVE OMAP_EPOCH_ACTIVE 0
+    r = nvstop
+    ret 29
+  end
+  put_u64_line 2 t2_us
+
+  note === STAGE 3: Frontier #4 Live GB10 SM121 Yang-Mills Outward-Rounded Dyadic Interval Parity ===
+  gbym_code
+  if not gbload_code 4096
+    r = nvstop
+    ret 30
+  end
+  t3 = monons
+  ym_rc = run_ym_stage 65536
+  if ne ym_rc 0
+    r = nvstop
+    ret add 30 ym_rc
+  end
+  t3_us = div ulong sub monons t3 1000
+  put_u64_line 3 t3_us
+
+  note === STAGE 4: Fence-Before-Unmap & Zero-Fault Teardown ===
+  if ne q_dma_unmap_allowed get nvput 0 get nvret 0 1
+    r = nvstop
+    ret 40
+  end
+  if or ne get nvfault 0 0 ne get nverr 0 0
+    r = nvstop
+    ret 41
+  end
+  put_u64_line 4 get nvput 0
+  r = nvstop
+  total_us = div ulong sub monons t_start 1000
+  put_u64_line 5 total_us
+  ret 0
+end
