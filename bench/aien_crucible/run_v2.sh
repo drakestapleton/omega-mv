@@ -356,8 +356,10 @@ add_reg() {
 
 # 1. Pure Seeded Omega (omc Rung-6)
 if [ -x "$SCRIPT_DIR/v2/omega/build.sh" ] && [ -f "$SCRIPT_DIR/v2/omega/99_main.om" ]; then
-  add_reg "omega" "Omega (omc Rung-6)" "pure" "target $TARGET_ARCH" \
-    "sh '$SCRIPT_DIR/v2/omega/build.sh' --out '$TMP/bin_omega_pure'" \
+  OM_TARGET="$TARGET_ARCH"
+  [ "$OM_TARGET" = "x86_64" ] && OM_TARGET="x86linux"
+  add_reg "omega" "Omega (omc Rung-6)" "pure" "target $OM_TARGET" \
+    "sh '$SCRIPT_DIR/v2/omega/build.sh' --target '$OM_TARGET' --omc '$OMC_BIN' --out '$TMP/bin_omega_pure'" \
     "$TMP/bin_omega_pure" "$TMP/bin_omega_pure"
 fi
 
