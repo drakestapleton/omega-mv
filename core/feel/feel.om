@@ -1,0 +1,717 @@
+note feel: the decision core of SPEC.md. Per class of work it decides which arm (way of running a
+note kernel) runs next. Rules: SPEC.md section 3. Program form (trace in, events out): section 4.
+note
+note What an engine calls (SPEC.md section 4 is the contract). Every entry checks its arguments and
+note the order of calls before it changes anything. A refusal changes nothing and is a result, not a
+note trap: setup, verdict and observe return 0 or an error code, choose returns ERR plus the code.
+note   setup c K         declare class c with K arms, once. K from 2 to KMAX.
+note   r = choose c      once per launch of class c, and only when the last launch of c is settled.
+note                     The arm to run is (and r 65535). (and shr r 32 3) says what is owed:
+note                     0 nothing; 1 verdict c equal for arm (and shr r 16 65535), run on the same
+note                     input into scratch memory; 2 observe c t, the time of this launch.
+note   verdict c equal   equal is 1 when that arm's output equals the reference bit for bit, else 0.
+note   observe c t       t is the time the chosen arm took, below TMAX.
+note Every number is a non-negative ulong. A time is below 10^15, so that 256 pairs and the
+note multiplication by 64 in the mean rule stay below 2^64.
+note The constants of section 3.
+const H ulong 12
+const NMIN ulong 32
+const NMAX ulong 256
+const V ulong 3
+const WARM ulong 64
+const REST0 ulong 1024
+const RESTMAX ulong 65536
+note Adopt by mean needs MDEN * challenger below MNUM * incumbent, in both halves of the duel.
+const MNUM ulong 63
+const MDEN ulong 64
+note The order generator of 3.1: z = (z * LCGA + LCGC) mod LCGM.
+const LCGA ulong 1103515245
+const LCGC ulong 12345
+const LCGM ulong 2147483648
+note The limits of the interface. Each is a width of the machine word, not a size of a table: no
+note table here has a fixed size, every one grows with the classes and arms that are declared.
+note   TMAX    a time is below 10^15 (256 pairs times 64 times a time stays below 2^64).
+note   KMAX    arm numbers travel in 16 bits of the word choose returns.
+note   CTOP    conservative class input bound. One table of 2^52 ulong entries would occupy 32 PiB.
+note   KTRACE  the trace form writes the equal-output mask as a decimal below 10^15, which has room
+note           for 49 arms (2^49 - 1 is below 10^15).
+note   ERR     choose returns ERR plus an error code when it refuses; a result is below 2^63.
+const TMAX ulong 1000000000000000
+const KMAX ulong 65535
+const CTOP ulong 4503599627370496
+const KTRACE ulong 49
+const ERR ulong 9223372036854775808
+note Error codes: 1 class not declared, 2 call out of order, 3 argument out of range, 4 class
+note already declared, 5 memory refused by the host.
+const E_CLASS ulong 1
+const E_STATE ulong 2
+const E_ARG ulong 3
+const E_DUP ulong 4
+const E_MEM ulong 5
+note
+note State of one class, index c, in run-time pools that grow when a class is declared. s_K is 0
+note until the class is declared. Modes: 0 rest, 1 shadow, 2 duel. s_owed: what the last choose
+note left owing (0 nothing, 1 a verdict, 2 a time). Per arm, in s_status and s_counts at index
+note s_base c + arm: status (0 untested, 1 admitted, 2 banned), count of launches.
+global s_K ulong *
+global s_inc ulong *
+global s_mode ulong *
+global s_rest ulong *
+global s_restlen ulong *
+global s_next ulong *
+global s_ch ulong *
+global s_vcount ulong *
+global s_k ulong *
+global s_w ulong *
+global s_l ulong *
+global s_n ulong *
+global s_sI ulong *
+global s_sC ulong *
+global s_hI ulong *
+global s_hC ulong *
+global s_tfirst ulong *
+global s_o ulong *
+global s_z ulong *
+global s_i ulong *
+global s_owed ulong *
+global s_base ulong *
+global s_status ulong *
+global s_counts ulong *
+global g_arms ulong 1
+note
+note The trace reader's own memory: input and output buffers, the times of one line, the byte
+note that ended the last number, the line number.
+global g_ib uchar 65536
+global g_ip ulong 1
+global g_il ulong 1
+global g_ob uchar 65536
+global g_op ulong 1
+global g_tm ulong *
+global g_term ulong 1
+global g_line ulong 1
+text t_bad "feel: bad input, line "
+text t_io "feel: cannot read standard input\n"
+text t_mem "feel: out of memory, line "
+note
+note Output: bytes gather in g_ob; oflush writes them all to fd. A failed write ends with status 3.
+fn oflush fd int to void
+n = get g_op 0
+off = ulong 0
+while lt off n bound 9223372036854775807
+r = write fd g_ob off sub n off
+if le r 0
+exit 3
+end
+off = add off ulong r
+end
+put g_op 0 0
+end
+fn ochr b ulong to void
+p = get g_op 0
+if ge p 65536
+oflush 1
+p = 0
+end
+put g_ob p uchar b
+put g_op 0 add p 1
+end
+note onum writes v in decimal; osn writes a space, then v.
+fn onum v ulong to void
+d = new uchar 20 0
+x = v
+m = ulong 0
+put d 0 uchar add 48 rem x 10
+x = div x 10
+while gt x 0 bound 20
+m = add m 1
+put d m uchar add 48 rem x 10
+x = div x 10
+end
+for j ulong add m 1
+ochr ulong get d sub m j
+end
+end
+fn osn v ulong to void
+ochr 32
+onum v
+end
+note
+note A duel starts (3.1): the counters of the pairs go to zero.
+fn start c ulong to void
+put s_mode c 2
+put s_k c 0
+put s_w c 0
+put s_l c 0
+put s_sI c 0
+put s_sC c 0
+put s_hI c 0
+put s_hC c 0
+put s_n c 0
+end
+note Growing the tables. growby n makes every per-class pool hold n classes: 0, or E_MEM when the host
+note refuses. s_K goes last, so a class number below len s_K has every pool behind it. Growing by the
+note one class asked for is enough: the run-time pool allocates ahead of its length, so a long run of
+note declarations is not quadratic. tests/run.sh has an alarm on the memory a long run needs.
+fn growby n ulong to ulong
+r = enlarge s_inc n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_mode n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_rest n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_restlen n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_next n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_ch n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_vcount n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_k n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_w n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_l n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_n n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_sI n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_sC n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_hI n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_hC n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_tfirst n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_o n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_z n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_i n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_owed n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_base n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_K n
+if ne r 0
+ret E_MEM
+end
+ret 0
+end
+fn growto n ulong to ulong
+if ge len s_K n
+ret 0
+end
+ret growby n
+end
+note The same for the arm pools: they must hold n arms.
+fn growarms n ulong to ulong
+if ge len s_status n
+ret 0
+end
+r = enlarge s_status n
+if ne r 0
+ret E_MEM
+end
+r = enlarge s_counts n
+if ne r 0
+ret E_MEM
+end
+ret 0
+end
+note known c is 1 when class c has been declared, else 0.
+fn known c ulong to ulong
+if ge c len s_K
+ret 0
+end
+if eq get s_K c 0
+ret 0
+end
+ret 1
+end
+note ix c a is the place of arm a of class c in s_status and s_counts.
+fn ix c ulong a ulong to ulong
+ret add get s_base c a
+end
+note A new class: arm 0 is the admitted reference and the incumbent. Every refusal leaves the class
+note tables as they were: nothing is written before the memory is there.
+fn setup c ulong kk ulong to ulong
+if or ge c CTOP or lt kk 2 gt kk KMAX
+ret E_ARG
+end
+if lt c len s_K
+if ne get s_K c 0
+ret E_DUP
+end
+end
+m = growto add c 1
+if ne m 0
+ret E_MEM
+end
+base = get g_arms 0
+m = growarms add base kk
+if ne m 0
+ret E_MEM
+end
+put g_arms 0 add base kk
+put s_base c base
+put s_status base 1
+put s_rest c WARM
+put s_restlen c REST0
+put s_z c 1
+put s_K c kk
+ret 0
+end
+note
+note Events. evshadow: CLASS B|M ARM I. evduel: CLASS A|R|Am|D ARM I N W L SI SC.
+fn evshadow c ulong letter ulong to void
+onum c
+ochr 32
+ochr letter
+osn get s_ch c
+osn get s_i c
+ochr 10
+end
+fn evduel c ulong out ulong to void
+onum c
+ochr 32
+if eq out 1
+ochr 65
+end
+if eq out 2
+ochr 82
+end
+if eq out 3
+ochr 65
+ochr 109
+end
+if eq out 4
+ochr 68
+end
+osn get s_ch c
+osn get s_i c
+osn get s_n c
+osn get s_w c
+osn get s_l c
+osn get s_sI c
+osn get s_sC c
+ochr 10
+end
+note
+note 3.1 Choose. pick is the round-robin: the first arm after s_next that is not the incumbent
+note and not banned, or K when there is none.
+fn pick c ulong to ulong
+kk = get s_K c
+inc = get s_inc c
+nx = get s_next c
+for s ulong kk
+a = rem add add nx s 1 kk
+if ne a inc
+if ne get s_status ix c a 2
+ret a
+end
+end
+end
+ret kk
+end
+fn choose c ulong to ulong
+if eq known c 0
+ret add ERR E_CLASS
+end
+if ne get s_owed c 0
+ret add ERR E_STATE
+end
+put s_i c add get s_i c 1
+inc = get s_inc c
+arm = inc
+if eq get s_mode c 0
+if gt get s_rest c 0
+put s_rest c sub get s_rest c 1
+else
+kk = get s_K c
+found = pick c
+if eq found kk
+put s_rest c get s_restlen c
+else
+put s_ch c found
+put s_next c found
+if eq get s_status ix c found 0
+put s_mode c 1
+put s_vcount c 0
+else
+start c
+end
+end
+end
+end
+kind = get s_mode c
+if eq kind 2
+k = get s_k c
+if eq and k 1 0
+z = rem add mul get s_z c LCGA LCGC LCGM
+put s_z c z
+put s_o c and shr z 16 1
+end
+if ne and k 1 get s_o c
+arm = get s_ch c
+end
+end
+ai = ix c arm
+put s_counts ai add get s_counts ai 1
+put s_owed c kind
+ret or arm or shl kind 32 shl get s_ch c 16
+end
+note
+note 3.2 Verdict.
+fn verdict c ulong equal ulong to ulong
+if eq known c 0
+ret E_CLASS
+end
+if ne get s_owed c 1
+ret E_STATE
+end
+if gt equal 1
+ret E_ARG
+end
+put s_owed c 0
+ci = ix c get s_ch c
+if eq equal 0
+put s_status ci 2
+evshadow c 66
+put s_mode c 0
+put s_rest c get s_restlen c
+else
+vc = add get s_vcount c 1
+put s_vcount c vc
+if eq vc V
+put s_status ci 1
+evshadow c 77
+start c
+end
+end
+ret 0
+end
+note
+note 3.3 Observe. Rule 2, at NMAX pairs; nothing is adopted before it. The first half of the
+note duel is (hI, hC), the second (rI, rC).
+note mean: 3 adopt by mean when the challenger's sum is below MNUM / MDEN of the incumbent's in
+note both halves, else 4 draw.
+fn mean c ulong to ulong
+hI = get s_hI c
+hC = get s_hC c
+rI = sub get s_sI c hI
+rC = sub get s_sC c hC
+if and lt mul MDEN hC mul MNUM hI lt mul MDEN rC mul MNUM rI
+ret 3
+end
+ret 4
+end
+note full: 1 adopt when the challenger's sum is lower in both halves and it leads the count by H;
+note otherwise what mean says.
+fn full c ulong to ulong
+hI = get s_hI c
+hC = get s_hC c
+rI = sub get s_sI c hI
+rC = sub get s_sC c hC
+w = get s_w c
+l = get s_l c
+if and lt hC hI and lt rC rI ge w add l H
+ret 1
+end
+ret mean c
+end
+note pair adds one finished pair (tI the incumbent's time, tC the challenger's) and gives how
+note the duel ends: 0 not yet, 1 adopt, 2 reject, 3 adopt by mean, 4 draw. Rule 1, the early
+note reject: the incumbent leads the count by H after NMIN pairs or more and the sums agree.
+fn pair c ulong tI ulong tC ulong to ulong
+sI = add get s_sI c tI
+sC = add get s_sC c tC
+put s_sI c sI
+put s_sC c sC
+w = get s_w c
+l = get s_l c
+if lt tC tI
+w = add w 1
+end
+if gt tC tI
+l = add l 1
+end
+put s_w c w
+put s_l c l
+n = add get s_n c 1
+put s_n c n
+if eq n div NMAX 2
+put s_hI c sI
+put s_hC c sC
+end
+if and ge n NMIN and ge l add w H ge sC sI
+ret 2
+end
+if ge n NMAX
+ret full c
+end
+ret 0
+end
+note observe: the first launch of a pair is kept; the second completes the pair. In the second
+note launch (k odd) the incumbent ran when the order bit is 1, the challenger when it is 0.
+fn observe c ulong t ulong to ulong
+if eq known c 0
+ret E_CLASS
+end
+if ne get s_owed c 2
+ret E_STATE
+end
+if ge t TMAX
+ret E_ARG
+end
+put s_owed c 0
+k = get s_k c
+if eq and k 1 0
+put s_tfirst c t
+else
+out = ulong 0
+if eq get s_o c 1
+out = pair c t get s_tfirst c
+else
+out = pair c get s_tfirst c t
+end
+if ne out 0
+evduel c out
+if or eq out 1 eq out 3
+put s_inc c get s_ch c
+put s_restlen c REST0
+else
+rl = mul get s_restlen c 2
+if gt rl RESTMAX
+rl = RESTMAX
+end
+put s_restlen c rl
+end
+put s_rest c get s_restlen c
+put s_mode c 0
+end
+end
+put s_k c add k 1
+ret 0
+end
+note
+note One launch, as an engine would run it: choose, then the verdict or the time that is owed.
+fn step c ulong mask ulong to void
+r = choose c
+if ge r ERR
+trap 8
+end
+what = and shr r 32 3
+e = ulong 0
+if eq what 1
+e = verdict c and shr mask and shr r 16 65535 1
+end
+if eq what 2
+e = observe c get g_tm and r 65535
+end
+if ne e 0
+trap 8
+end
+end
+note
+note The trace reader (section 4). Bad input: the events so far, one line on standard error, status 2.
+fn bad to void
+oflush 1
+for j ulong len t_bad
+ochr ulong get t_bad j
+end
+onum get g_line 0
+ochr 10
+oflush 2
+exit 2
+end
+note nomem: the host refused memory for the tables. The events so far, one line on standard error,
+note status 4.
+fn nomem to void
+oflush 1
+for j ulong len t_mem
+ochr ulong get t_mem j
+end
+onum get g_line 0
+ochr 10
+oflush 2
+exit 4
+end
+note getc gives the next input byte, or 256 at the end of input.
+fn getc to ulong
+p = get g_ip 0
+if ge p get g_il 0
+r = read 0 g_ib 0 65536
+if lt r 0
+oflush 1
+for j ulong len t_io
+ochr ulong get t_io j
+end
+oflush 2
+exit 3
+end
+if eq r 0
+ret 256
+end
+put g_il 0 ulong r
+p = 0
+end
+put g_ip 0 add p 1
+ret ulong get g_ib p
+end
+note num reads a decimal number of 1 to 15 digits and leaves the byte after it in g_term.
+fn num to ulong
+v = ulong 0
+nd = ulong 0
+b = getc
+while and ge b 48 le b 57 bound 9223372036854775807
+if ge nd 15
+bad
+end
+v = add mul v 10 sub b 48
+nd = add nd 1
+b = getc
+end
+if eq nd 0
+bad
+end
+put g_term 0 b
+ret v
+end
+note sep refuses the line unless the last number ended with byte want (32 space, 10 newline).
+fn sep want ulong to void
+if ne get g_term 0 want
+bad
+end
+end
+note c CLASS K
+fn cline to void
+if ne getc 32
+bad
+end
+c = num
+sep 32
+kk = num
+sep 10
+if or lt kk 2 gt kk KTRACE
+bad
+end
+r = setup c kk
+if eq r E_MEM
+nomem
+end
+if ne r 0
+bad
+end
+m = enlarge g_tm kk
+if ne m 0
+nomem
+end
+end
+note t CLASS t0 .. t(K-1) OKMASK
+fn tline to void
+if ne getc 32
+bad
+end
+c = num
+sep 32
+if eq known c 0
+bad
+end
+kk = get s_K c
+for j ulong kk
+put g_tm j num
+sep 32
+end
+mask = num
+sep 10
+if ge mask shl 1 kk
+bad
+end
+step c mask
+end
+note At end of input: CLASS F INC RESTLEN COUNTS.. STATUS.. for each declared class.
+fn finals to void
+nc = len s_K
+for c ulong nc bound 9223372036854775807
+kk = get s_K c
+if ne kk 0
+onum c
+ochr 32
+ochr 70
+osn get s_inc c
+osn get s_restlen c
+for a ulong kk
+osn get s_counts ix c a
+end
+for e ulong kk
+osn get s_status ix c e
+end
+ochr 10
+end
+end
+end
+fn main to int
+b = getc
+while ne b 256 bound 9223372036854775807
+put g_line 0 add get g_line 0 1
+if eq b 99
+cline
+else
+if eq b 116
+tline
+else
+bad
+end
+end
+b = getc
+end
+finals
+oflush 1
+ret 0
+end
