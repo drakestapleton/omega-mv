@@ -102,3 +102,23 @@ timeout 45 bash check.sh legacy "$HOME/work/omk-seed-helix/omk"
 ```
 
 Use [the language and wire reference](WIRE.md) for the other commands and resource limits. Check a pipeline's exit status before accepting output. The streaming receiver can emit data before discovering a bad checksum. For unknown data, write to a separate temporary file and use it only on success. The checksums detect accidental corruption. They provide no authentication.
+
+## Read rewritten programs in the original vocabulary (`omview`)
+
+When a learned suffix vocabulary hides top-level base calls from direct `omkl` queries (for example, `omkl calls 256` saw only `9` of `3,121` page records on the frozen `sealed.5.ml` Wikipedia program), `omview` projects the learned suffix back into the caller basis before executing `restore`, `calls`, `only`, `field`, or `rewrite`. `build-view.sh` compiles `view.om` together with the unchanged `omcheck.om` parser and finite definition flattener, checking both the parser SHA-256 and the pinned `omc` SHA-256.
+
+```bash
+OUT_DIR=. bash build-view.sh
+timeout 180 bash verify-view.sh /tmp/omview-check "$wiki_dir" "$experiment_dir"
+timeout 180 bash verify-meta.sh /tmp/ommeta-check "$m10"
+timeout 120 bash recount.sh "$experiment_dir"
+timeout 180 bash check-context.sh /tmp/omctx-check "$m10"
+```
+
+Verified on AArch64 Linux with `seed/out/omc` (`1ab34108e7a96436cabbf530e3201349681534dafbeb2e8c68937d44e1221782`):
+
+* `verify-view.sh`: `PASS queries=387 controls=10 exact projection and reconstruction` (`omview.scan` `CLEAN`), recovering all `1,326` listings on `verify-meta-1` (`11,523`-byte reply) and all `3,121` page calls on `experiment/sealed.5.ml` (vs `9` with `omkl`). Fixed the `sed` escaping in the `wide` fixture generator to match `"v24" ` portably.
+* `verify-meta.sh`: `PASS` on transform, proposal, inversion, rename, chunking, fit, pricing, packet, `controls=10`, and `m10` reversal (`1,326` calls recovered; all `6` inspector scans `CLEAN`).
+* `recount.sh`: `PASS integrity, gains, independent audit, exact decoding, budgets, controls and indexed regression` on the frozen `experiment` directory.
+* `check-context.sh`: `PASS` on empty/binary/mixed fixtures, `5` damaged records, exact `1,928,569`-byte `m10` archive (`24f86b095e7d7ccfc861b01654fd1c736211fc73e88a40f94ce1980570ae1d2d`), and inverse `cmp` roundtrip (`context.scan` `CLEAN`).
+* Mutation checks on `view.om`: `3/3` killed (`changed-basis` `exit 32 -> 0`, `hidden-root` `exit 27 -> 0`, and `vHits` `+1 -> +2`).
