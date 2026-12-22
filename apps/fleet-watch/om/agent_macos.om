@@ -1,0 +1,722 @@
+note SPDX-License-Identifier: Apache-2.0
+note omega-fleet-watch/om/agent_macos.om: Pure Omega native Apple Silicon macOS ARM64 Mach-O push agent
+note Compiled via Omega NG (@ng front-ir -> @ng opt -> @ng a64 macho) with target macos + om2.
+note Uses pure-OM-2 RFC 8032 Ed25519 signing (ues_sign) and Darwin libSystem calls (popen/socket/connect/send).
+note Config strictly from environment variables (zero hardcoded private keys or IPs in repo!):
+note   FLEET_DEV_ID, FLEET_KEY_FILE, FLEET_PRIMARY_IP, FLEET_FALLBACK_IP, FLEET_PORT, FLEET_MAC_CHECK=1
+note Compose after om/crypto/{sha512,ed25519,ed_sign}.om (prepend `target macos\nom2\n`).
+
+global mc_rg uchar 128
+global mc_nm uchar 256
+global mc_fn ulong 24
+global mc_out uchar 4096
+global mc_olen ulong 1
+global mc_dev uchar 32
+global mc_dev_len ulong 1
+global mc_seed uchar 32
+global mc_pri_ip uchar 4
+global mc_fb_ip uchar 4
+global mc_port ulong 1
+global mc_body uchar 4096
+global mc_blen ulong 1
+global mc_http uchar 6144
+global mc_hlen ulong 1
+global mc_m ulong 16
+
+text s_mc_hex "0123456789abcdef"
+text s_mc_popen "popen"
+text s_mc_fread "fread"
+text s_mc_pclose "pclose"
+text s_mc_getenv "getenv"
+text s_mc_time "time"
+text s_mc_fopen "fopen"
+text s_mc_fclose "fclose"
+text s_mc_socket "socket"
+text s_mc_connect "connect"
+text s_mc_send "send"
+text s_mc_recv "recv"
+text s_mc_close "close"
+text s_mc_write "write"
+text s_mc_strlen "strlen"
+text s_mc_memcpy "memcpy"
+text s_mc_setsockopt "setsockopt"
+
+text s_env_dev "FLEET_DEV_ID"
+text s_env_key "FLEET_KEY_FILE"
+text s_env_pri "FLEET_PRIMARY_IP"
+text s_env_fb "FLEET_FALLBACK_IP"
+text s_env_port "FLEET_PORT"
+text s_env_chk "FLEET_MAC_CHECK"
+
+note Standard read-only macOS telemetry probe (APFS container disk usage + anchored kern.boottime)
+text s_cmd_metrics "sh -c 'L=$(sysctl -n vm.loadavg | tr -d \"{}\"); L1=$(echo $L | awk \"{printf \\\"%d\\\", \\$1*100}\"); L5=$(echo $L | awk \"{printf \\\"%d\\\", \\$2*100}\"); MT=$(($(sysctl -n hw.memsize)/1048576)); PS=$(pagesize); VS=$(vm_stat); PA=$(echo \"$VS\" | awk \"/Pages active|Pages wired down|Pages occupied by compressor/ {gsub(/\\./,\\\"\\\",\\$NF); s+=\\$NF} END {print s+0}\"); MU=$((PA*PS/1048576)); MP=$((MT>0 ? MU*1000/MT : 0)); DF=$((df -k /System/Volumes/Data 2>/dev/null || df -k /) | tail -1); DT=$(echo $DF | awk \"{print int(\\$2/1024)}\"); DA=$(echo $DF | awk \"{print int(\\$4/1024)}\"); DP=$(( DT>0 && DT>=DA ? (DT-DA)*1000/DT : 0 )); BT=$(sysctl -n kern.boottime | awk \"{gsub(/,/,\\\"\\\",\\$4); print \\$4}\"); NW=$(date +%s); UP=$(( (BT>0 && NW>=BT) ? NW-BT : 0 )); CP=$(top -l 2 -n 0 -s 1 2>/dev/null | grep \"CPU usage\" | tail -1 | awk \"{gsub(/%/,\\\"\\\"); printf \\\"%d\\\", (\\$3+\\$5)*10}\"); echo \"M $CP $MP $DP $L1 $L5 $MU $MT $DA $DT $UP\"'"
+
+text s_mc_omfw "OMFW1|dev="
+text s_mc_ts "|ts="
+text s_mc_seq "|seq="
+text s_mc_cpu "|cpu="
+text s_mc_mem "|mem="
+text s_mc_dr "|droot="
+text s_mc_de "|dext=0"
+text s_mc_l1 "|l1="
+text s_mc_l5 "|l5="
+text s_mc_tp "|temp=0"
+text s_mc_mu "|mused="
+text s_mc_mt "|mtot="
+text s_mc_rf "|rfree="
+text s_mc_rt "|rtot="
+text s_mc_ef "|efree=0|etot=0|up="
+text s_mc_ds "|dstate=0|sec=0"
+text s_mc_post "POST /api/v1/ingest HTTP/1.1"
+text s_mc_host "Host: fleet-watch"
+text s_mc_hdev "X-Fleet-Device: "
+text s_mc_hsig "X-Fleet-Sig: "
+text s_mc_hcl "Content-Length: "
+text s_mc_hcls "Connection: close"
+text s_mc_chk_ok "FLEET_MAC_CHECK PASS\n"
+text s_mc_chk_bad "FLEET_MAC_CHECK FAIL\n"
+text s_mc_push_ok "MAC_PUSH_OK\n"
+text s_mc_push_bad "MAC_PUSH_FAIL\n"
+text s_mc_rfc_sk "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+text s_mc_rfc_pk "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+
+fn mc_p64 o ulong v ulong to void
+  for i ulong 8
+    put mc_rg add o i uchar and shr v mul i ulong 8 ulong 255
+  end
+end
+
+fn mc_set_nm s view uchar * to void
+  n = len s
+  if gt n ulong 250
+    n = ulong 250
+  end
+  for i ulong n bound 256
+    put mc_nm i get s i
+  end
+  put mc_nm n uchar 0
+end
+
+fn mc_sym s view uchar * to ulong
+  mc_set_nm s
+  mc_p64 ulong 0 ulong 18446744073709551614
+  mc_p64 ulong 8 ulong libptr mc_nm 0 256
+  ret ulong libcall ulong libfn 1 mc_rg 0 128
+end
+
+fn mc_init_syms to void
+  put mc_fn 0 mc_sym s_mc_popen
+  put mc_fn 1 mc_sym s_mc_fread
+  put mc_fn 2 mc_sym s_mc_pclose
+  put mc_fn 3 mc_sym s_mc_getenv
+  put mc_fn 4 mc_sym s_mc_time
+  put mc_fn 5 mc_sym s_mc_fopen
+  put mc_fn 6 mc_sym s_mc_fclose
+  put mc_fn 7 mc_sym s_mc_socket
+  put mc_fn 8 mc_sym s_mc_connect
+  put mc_fn 9 mc_sym s_mc_send
+  put mc_fn 10 mc_sym s_mc_recv
+  put mc_fn 11 mc_sym s_mc_close
+  put mc_fn 12 mc_sym s_mc_write
+  put mc_fn 13 mc_sym s_mc_strlen
+  put mc_fn 14 mc_sym s_mc_memcpy
+  put mc_fn 15 mc_sym s_mc_setsockopt
+end
+
+fn mc_write_msg s view uchar * to void
+  tmp = new uchar 256 0
+  n = len s
+  if gt n 250
+    n = 250
+  end
+  for i ulong n bound 250
+    put tmp i get s i
+  end
+  mc_p64 ulong 0 ulong 1
+  mc_p64 ulong 8 ulong libptr tmp 0 256
+  mc_p64 ulong 16 n
+  r = libcall get mc_fn 12 mc_rg 0 128
+end
+
+fn mc_time_now to ulong
+  mc_p64 ulong 0 ulong 0
+  ret ulong libcall get mc_fn 4 mc_rg 0 128
+end
+
+fn mc_popen_read cmd view uchar * to ulong
+  md = new uchar 4 0
+  put md 0 uchar 114
+  put md 1 uchar 0
+  cmdb = new uchar 1024 0
+  cn = len cmd
+  if gt cn 1020
+    cn = 1020
+  end
+  for i ulong cn bound 1024
+    put cmdb i get cmd i
+  end
+  put cmdb cn uchar 0
+  mc_p64 ulong 0 ulong libptr cmdb 0 1024
+  mc_p64 ulong 8 ulong libptr md 0 4
+  fp = ulong libcall get mc_fn 0 mc_rg 0 128
+  if eq fp ulong 0
+    put mc_olen 0 0
+    ret 0
+  end
+  mc_p64 ulong 0 ulong libptr mc_out 0 4096
+  mc_p64 ulong 8 ulong 1
+  mc_p64 ulong 16 ulong 4000
+  mc_p64 ulong 24 fp
+  rd = ulong libcall get mc_fn 1 mc_rg 0 128
+  put mc_olen 0 rd
+  mc_p64 ulong 0 fp
+  pc = libcall get mc_fn 2 mc_rg 0 128
+  ret rd
+end
+
+fn mc_getenv_copy name view uchar * dst edit uchar 256 to ulong
+  mc_set_nm name
+  mc_p64 ulong 0 ulong libptr mc_nm 0 256
+  ptr = ulong libcall get mc_fn 3 mc_rg 0 128
+  if eq ptr ulong 0
+    ret 0
+  end
+  mc_p64 ulong 0 ptr
+  n = ulong libcall get mc_fn 13 mc_rg 0 128
+  if eq n 0
+    ret 0
+  end
+  if gt n 250
+    n = 250
+  end
+  mc_p64 ulong 0 ulong libptr dst 0 256
+  mc_p64 ulong 8 ptr
+  mc_p64 ulong 16 n
+  cp = libcall get mc_fn 14 mc_rg 0 128
+  while gt n 0 bound 256
+    c = get dst sub n 1
+    if or eq c 10 eq c 13
+      n = sub n 1
+    else
+      break
+    end
+  end
+  put dst n uchar 0
+  ret n
+end
+
+fn mc_read_file_direct path view uchar 256 plen ulong dst edit uchar 256 to ulong
+  if or eq plen 0 gt plen 250
+    ret 0
+  end
+  pbuf = new uchar 256 0
+  for i ulong plen bound 250
+    put pbuf i get path i
+  end
+  put pbuf plen uchar 0
+  md = new uchar 4 0
+  put md 0 uchar 114
+  put md 1 uchar 0
+  mc_p64 ulong 0 ulong libptr pbuf 0 256
+  mc_p64 ulong 8 ulong libptr md 0 4
+  fp = ulong libcall get mc_fn 5 mc_rg 0 128
+  if eq fp ulong 0
+    ret 0
+  end
+  mc_p64 ulong 0 ulong libptr dst 0 256
+  mc_p64 ulong 8 ulong 1
+  mc_p64 ulong 16 ulong 128
+  mc_p64 ulong 24 fp
+  rd = ulong libcall get mc_fn 1 mc_rg 0 128
+  mc_p64 ulong 0 fp
+  cl = libcall get mc_fn 6 mc_rg 0 128
+  while gt rd 0 bound 130
+    c = get dst sub rd 1
+    if or eq c 10 or eq c 13 eq c 32
+      rd = sub rd 1
+    else
+      break
+    end
+  end
+  ret rd
+end
+
+fn mc_hex_nib c uchar to ulong
+  if and ge c 48 le c 57
+    ret ulong sub c 48
+  end
+  if and ge c 97 le c 102
+    ret add 10 ulong sub c 97
+  end
+  if and ge c 65 le c 70
+    ret add 10 ulong sub c 65
+  end
+  ret 255
+end
+
+fn mc_hex_dec src view uchar * nbytes ulong dst edit uchar * to bool
+  for i ulong nbytes bound 64
+    hi = mc_hex_nib get src mul i 2
+    lo = mc_hex_nib get src add mul i 2 1
+    if or gt hi 15 gt lo 15
+      ret false
+    end
+    put dst i uchar or shl hi 4 lo
+  end
+  ret true
+end
+
+fn mc_parse_ipv4 s view uchar 256 n ulong dst edit uchar 4 to bool
+  oct = ulong 0
+  val = ulong 0
+  got = false
+  for i ulong n bound 32
+    c = get s i
+    if eq c 46
+      if or not got ge oct 3
+        ret false
+      end
+      put dst oct uchar and val 255
+      oct = add oct 1
+      val = 0
+      got = false
+    else
+      if and ge c 48 le c 57
+        val = add mul val 10 ulong sub c 48
+        got = true
+      else
+        ret false
+      end
+    end
+  end
+  if and got eq oct 3
+    put dst 3 uchar and val 255
+    ret true
+  end
+  ret false
+end
+
+fn mc_parse_metrics n ulong to bool
+  pos = ulong 0
+  while lt pos n bound 128
+    if and eq get mc_out pos 77 eq get mc_out add pos 1 32
+      pos = add pos 2
+      break
+    end
+    pos = add pos 1
+  end
+  if ge pos n
+    ret false
+  end
+  for col ulong 10
+    while lt pos n bound 32
+      if ne get mc_out pos 32
+        break
+      end
+      pos = add pos 1
+    end
+    v = ulong 0
+    while lt pos n bound 20
+      c = get mc_out pos
+      if or lt c 48 gt c 57
+        break
+      end
+      v = add mul v 10 ulong sub c 48
+      pos = add pos 1
+    end
+    put mc_m col v
+  end
+  ret true
+end
+
+fn mc_b_ch c uchar to void
+  p = get mc_blen 0
+  if lt p 4000
+    put mc_body p c
+    put mc_blen 0 add p 1
+  end
+end
+
+fn mc_b_txt s view uchar * to void
+  p = get mc_blen 0
+  for i ulong len s bound 128
+    if lt p 4000
+      put mc_body p get s i
+      p = add p 1
+    end
+  end
+  put mc_blen 0 p
+end
+
+fn mc_b_u64 v ulong to void
+  if eq v 0
+    mc_b_ch uchar 48
+    ret
+  end
+  tmp = new uchar 24 0
+  c = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp c uchar add 48 rem x 10
+    x = div x 10
+    c = add c 1
+  end
+  while gt c 0 bound 24
+    c = sub c 1
+    mc_b_ch get tmp c
+  end
+end
+
+fn mc_h_txt s view uchar * to void
+  p = get mc_hlen 0
+  for i ulong len s bound 128
+    if lt p 6000
+      put mc_http p get s i
+      p = add p 1
+    end
+  end
+  put mc_hlen 0 p
+end
+
+fn mc_h_crlf to void
+  p = get mc_hlen 0
+  if lt add p 2 6000
+    put mc_http p uchar 13
+    put mc_http add p 1 uchar 10
+    put mc_hlen 0 add p 2
+  end
+end
+
+fn mc_h_u64 v ulong to void
+  p = get mc_hlen 0
+  if eq v 0
+    put mc_http p uchar 48
+    put mc_hlen 0 add p 1
+    ret
+  end
+  tmp = new uchar 24 0
+  c = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp c uchar add 48 rem x 10
+    x = div x 10
+    c = add c 1
+  end
+  while gt c 0 bound 24
+    c = sub c 1
+    put mc_http p get tmp c
+    p = add p 1
+  end
+  put mc_hlen 0 p
+end
+
+fn mc_build_body now_s ulong to void
+  put mc_blen 0 0
+  mc_b_txt s_mc_omfw
+  dl = get mc_dev_len 0
+  for i ulong dl bound 32
+    mc_b_ch get mc_dev i
+  end
+  mc_b_txt s_mc_ts
+  mc_b_u64 now_s
+  mc_b_txt s_mc_seq
+  mc_b_u64 mul now_s 1000
+  mc_b_txt s_mc_cpu
+  mc_b_u64 get mc_m 0
+  mc_b_txt s_mc_mem
+  mc_b_u64 get mc_m 1
+  mc_b_txt s_mc_dr
+  mc_b_u64 get mc_m 2
+  mc_b_txt s_mc_de
+  mc_b_txt s_mc_l1
+  mc_b_u64 get mc_m 3
+  mc_b_txt s_mc_l5
+  mc_b_u64 get mc_m 4
+  mc_b_txt s_mc_tp
+  mc_b_txt s_mc_mu
+  mc_b_u64 get mc_m 5
+  mc_b_txt s_mc_mt
+  mc_b_u64 get mc_m 6
+  mc_b_txt s_mc_rf
+  mc_b_u64 get mc_m 7
+  mc_b_txt s_mc_rt
+  mc_b_u64 get mc_m 8
+  mc_b_txt s_mc_ef
+  mc_b_u64 get mc_m 9
+  mc_b_txt s_mc_ds
+end
+
+fn mc_build_signed_http to void
+  blen = get mc_blen 0
+  seed = new uchar 32 0
+  for i ulong 32
+    put seed i get mc_seed i
+  end
+  msg = new uchar 65536 0
+  for i ulong blen bound 4000
+    put msg i get mc_body i
+  end
+  sg = new uchar 64 0
+  ues_sign seed msg blen sg
+  put mc_hlen 0 0
+  mc_h_txt s_mc_post
+  mc_h_crlf
+  mc_h_txt s_mc_host
+  mc_h_crlf
+  mc_h_txt s_mc_hdev
+  p = get mc_hlen 0
+  for i ulong get mc_dev_len 0 bound 32
+    put mc_http p get mc_dev i
+    p = add p 1
+  end
+  put mc_hlen 0 p
+  mc_h_crlf
+  mc_h_txt s_mc_hsig
+  p = get mc_hlen 0
+  for i ulong 64
+    b = get sg i
+    put mc_http p get s_mc_hex ulong shr b 4
+    put mc_http add p 1 get s_mc_hex ulong and b 15
+    p = add p 2
+  end
+  put mc_hlen 0 p
+  mc_h_crlf
+  mc_h_txt s_mc_hcl
+  mc_h_u64 blen
+  mc_h_crlf
+  mc_h_txt s_mc_hcls
+  mc_h_crlf
+  mc_h_crlf
+  p = get mc_hlen 0
+  for i ulong blen bound 4000
+    put mc_http p get mc_body i
+    p = add p 1
+  end
+  put mc_hlen 0 p
+end
+
+note Darwin sockaddr_in: byte 0 = sin_len(16), byte 1 = AF_INET(2), bytes 2..3 = BE port, bytes 4..7 = IPv4
+fn mc_set_sock_timeouts fd ulong to void
+  one = new uchar 4 0
+  put one 0 uchar 1
+  mc_p64 ulong 0 fd
+  mc_p64 ulong 8 ulong 65535
+  mc_p64 ulong 16 ulong 4130
+  mc_p64 ulong 24 ulong libptr one 0 4
+  mc_p64 ulong 32 ulong 4
+  r0 = libcall get mc_fn 15 mc_rg 0 128
+  sec3 = new uchar 4 0
+  put sec3 0 uchar 3
+  mc_p64 ulong 0 fd
+  mc_p64 ulong 8 ulong 6
+  mc_p64 ulong 16 ulong 32
+  mc_p64 ulong 24 ulong libptr sec3 0 4
+  mc_p64 ulong 32 ulong 4
+  rt = libcall get mc_fn 15 mc_rg 0 128
+  tv = new uchar 16 0
+  put tv 0 uchar 3
+  mc_p64 ulong 0 fd
+  mc_p64 ulong 8 ulong 65535
+  mc_p64 ulong 16 ulong 4101
+  mc_p64 ulong 24 ulong libptr tv 0 16
+  mc_p64 ulong 32 ulong 16
+  r1 = libcall get mc_fn 15 mc_rg 0 128
+  mc_p64 ulong 0 fd
+  mc_p64 ulong 8 ulong 65535
+  mc_p64 ulong 16 ulong 4102
+  mc_p64 ulong 24 ulong libptr tv 0 16
+  mc_p64 ulong 32 ulong 16
+  r2 = libcall get mc_fn 15 mc_rg 0 128
+end
+
+fn mc_send_ip b0 uchar b1 uchar b2 uchar b3 uchar port ulong to bool
+  sa = new uchar 16 0
+  rb = new uchar 256 0
+  mc_p64 ulong 0 ulong 2
+  mc_p64 ulong 8 ulong 1
+  mc_p64 ulong 16 ulong 0
+  fd = libcall get mc_fn 7 mc_rg 0 128
+  if lt fd long 0
+    ret false
+  end
+  mc_set_sock_timeouts ulong fd
+  put sa 0 uchar 16
+  put sa 1 uchar 2
+  put sa 2 uchar and shr port 8 255
+  put sa 3 uchar and port 255
+  put sa 4 b0
+  put sa 5 b1
+  put sa 6 b2
+  put sa 7 b3
+  mc_p64 ulong 0 ulong fd
+  mc_p64 ulong 8 ulong libptr sa 0 16
+  mc_p64 ulong 16 ulong 16
+  cr = libcall get mc_fn 8 mc_rg 0 128
+  if lt cr long 0
+    mc_p64 ulong 0 ulong fd
+    cl = libcall get mc_fn 11 mc_rg 0 128
+    ret false
+  end
+  tot = get mc_hlen 0
+  base_p = ulong libptr mc_http 0 6144
+  sent = ulong 0
+  while lt sent tot bound 256
+    mc_p64 ulong 0 ulong fd
+    mc_p64 ulong 8 add base_p sent
+    mc_p64 ulong 16 sub tot sent
+    mc_p64 ulong 24 ulong 0
+    sr = libcall get mc_fn 9 mc_rg 0 128
+    if le sr long 0
+      break
+    end
+    sent = add sent ulong sr
+  end
+  ok = false
+  if eq sent tot
+    mc_p64 ulong 0 ulong fd
+    mc_p64 ulong 8 ulong libptr rb 0 256
+    mc_p64 ulong 16 ulong 250
+    mc_p64 ulong 24 ulong 0
+    rr = libcall get mc_fn 10 mc_rg 0 128
+    if ge rr long 12
+      if and eq get rb 9 50 and eq get rb 10 48 eq get rb 11 48
+        ok = true
+      end
+    end
+  end
+  mc_p64 ulong 0 ulong fd
+  cl = libcall get mc_fn 11 mc_rg 0 128
+  ret ok
+end
+
+fn mc_self_check to int
+  seed = new uchar 32 0
+  exp_pk = new uchar 32 0
+  got_pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  if not mc_hex_dec s_mc_rfc_sk 32 seed
+    mc_write_msg s_mc_chk_bad
+    ret 1
+  end
+  if not mc_hex_dec s_mc_rfc_pk 32 exp_pk
+    mc_write_msg s_mc_chk_bad
+    ret 1
+  end
+  ues_pubkey seed got_pk
+  for i ulong 32
+    if ne get got_pk i get exp_pk i
+      mc_write_msg s_mc_chk_bad
+      ret 1
+    end
+  end
+  ues_sign seed msg 0 sg
+  if ne edverify got_pk msg 0 sg 0 1
+    mc_write_msg s_mc_chk_bad
+    ret 1
+  end
+  n = mc_popen_read s_cmd_metrics
+  if not mc_parse_metrics n
+    mc_write_msg s_mc_chk_bad
+    ret 1
+  end
+  if eq get mc_m 6 0
+    mc_write_msg s_mc_chk_bad
+    ret 1
+  end
+  if or eq get mc_m 2 0 gt get mc_m 2 1000
+    mc_write_msg s_mc_chk_bad
+    ret 1
+  end
+  if or eq get mc_m 9 0 ge get mc_m 9 315360000
+    mc_write_msg s_mc_chk_bad
+    ret 1
+  end
+  mc_write_msg s_mc_chk_ok
+  ret 0
+end
+
+fn main to int
+  mc_init_syms
+  mc_set_nm s_env_chk
+  mc_p64 ulong 0 ulong libptr mc_nm 0 256
+  chk_p = ulong libcall get mc_fn 3 mc_rg 0 128
+  if ne chk_p ulong 0
+    ret mc_self_check
+  end
+  tmp = new uchar 256 0
+  kbuf = new uchar 256 0
+  dl = mc_getenv_copy s_env_dev tmp
+  if or eq dl 0 gt dl 24
+    mc_write_msg s_mc_push_bad
+    ret 1
+  end
+  for i ulong dl bound 24
+    put mc_dev i get tmp i
+  end
+  put mc_dev_len 0 dl
+  kpl = mc_getenv_copy s_env_key tmp
+  kl = mc_read_file_direct tmp kpl kbuf
+  if lt kl 64
+    mc_write_msg s_mc_push_bad
+    ret 1
+  end
+  sd = new uchar 32 0
+  if not mc_hex_dec kbuf 32 sd
+    mc_write_msg s_mc_push_bad
+    ret 1
+  end
+  for i ulong 32
+    put mc_seed i get sd i
+  end
+  pl = mc_getenv_copy s_env_pri tmp
+  pip = new uchar 4 0
+  if not mc_parse_ipv4 tmp pl pip
+    mc_write_msg s_mc_push_bad
+    ret 1
+  end
+  for i ulong 4
+    put mc_pri_ip i get pip i
+  end
+  fl = mc_getenv_copy s_env_fb tmp
+  fip = new uchar 4 0
+  has_fb = mc_parse_ipv4 tmp fl fip
+  if has_fb
+    for i ulong 4
+      put mc_fb_ip i get fip i
+    end
+  end
+  ptl = mc_getenv_copy s_env_port tmp
+  port = ulong 18620
+  if gt ptl 0
+    pv = ulong 0
+    for i ulong ptl bound 8
+      c = get tmp i
+      if and ge c 48 le c 57
+        pv = add mul pv 10 ulong sub c 48
+      end
+    end
+    if and gt pv 0 lt pv 65536
+      port = pv
+    end
+  end
+  put mc_port 0 port
+  mn = mc_popen_read s_cmd_metrics
+  if not mc_parse_metrics mn
+    mc_write_msg s_mc_push_bad
+    ret 1
+  end
+  now_s = mc_time_now
+  mc_build_body now_s
+  mc_build_signed_http
+  ok = mc_send_ip get mc_pri_ip 0 get mc_pri_ip 1 get mc_pri_ip 2 get mc_pri_ip 3 port
+  if and not ok has_fb
+    ok = mc_send_ip get mc_fb_ip 0 get mc_fb_ip 1 get mc_fb_ip 2 get mc_fb_ip 3 port
+  end
+  if ok
+    mc_write_msg s_mc_push_ok
+    ret 0
+  end
+  mc_write_msg s_mc_push_bad
+  ret 2
+end

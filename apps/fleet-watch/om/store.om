@@ -1,0 +1,1465 @@
+note SPDX-License-Identifier: Apache-2.0
+note omega-fleet-watch/om/store.om: Private ring storage (7d 1-min / 90d hourly / 1yr daily), device table,
+note Tailnet presence, and tamper-evident SHA-256 hash-chained ops & anonymized edge security timeline.
+note Pure seeded OM-2. Zero global array args. Compose after om/common.om.
+
+const ST_DIR_CAP ulong 256
+const ST_DEV_STR ulong 32
+const ST_TAIL_STR ulong 32
+const ST_EVT_LINE ulong 384
+
+global g_ddir uchar 256
+global g_ddir_len ulong 1
+global g_rdir uchar 256
+global g_rdir_len ulong 1
+global g_heal_cd ulong 1
+
+note Device registry (up to 16 devices)
+global g_dev_cnt ulong 1
+global g_dev_id uchar 512
+global g_dev_id_len ulong 16
+global g_dev_lbl uchar 512
+global g_dev_lbl_len ulong 16
+global g_dev_role uchar 512
+global g_dev_role_len ulong 16
+global g_dev_arch uchar 512
+global g_dev_arch_len ulong 16
+global g_dev_pk uchar 512
+note Per-device config & runtime state: 8 ulongs per device [cores, disk_warn_x10, load_warn_x100, temp_warn_x10, last_seq, last_ts, alert_mask, last_heal_ts]
+global g_dev_cfg ulong 128
+note Per-device monotonic ops sequence counter for /api/v1/ops replay protection
+global g_dev_ops_seq ulong 16
+note Latest 64-byte OMFW01 record per device
+global g_dev_cur uchar 1024
+note Hourly rollup accumulators per device: 12 ulongs [bucket_hr, count, sum_cpu, sum_mem, max_droot, max_dext, max_l1, max_l5, max_temp, last_mused, last_mtot, last_rfree]
+global g_hr_acc ulong 192
+note Daily rollup accumulators per device: 12 ulongs [bucket_day, count, sum_cpu, sum_mem, max_droot, max_dext, max_l1, max_l5, max_temp, last_mused, last_mtot, last_rfree]
+global g_day_acc ulong 192
+note Extra latest fields for rollups per device: 6 ulongs [rtot, efree, etot, up, max_dstate, sum_sec]
+global g_hr_ext ulong 96
+global g_day_ext ulong 96
+
+note Scratch series buffer for chart rendering & 24h digest stats (2400 * 64 = 153600 B)
+global g_ser uchar 153600
+global g_ser_cnt ulong 1
+
+note Tailnet presence table (up to 16 peers; zero raw IPs!)
+global g_tn_cnt ulong 1
+global g_tn_name uchar 512
+global g_tn_name_len ulong 16
+global g_tn_os uchar 512
+global g_tn_os_len ulong 16
+global g_tn_stat uchar 512
+global g_tn_stat_len ulong 16
+global g_tn_seen uchar 512
+global g_tn_seen_len ulong 16
+global g_tn_online ulong 16
+global g_tn_upd ulong 1
+
+note Hash-chained Ops & Anonymized Edge Security timeline (128 newest in memory; <=1024 on disk)
+global g_evt_seq ulong 1
+global g_evt_cnt ulong 1
+global g_evt_head uchar 64
+global g_evt_ok ulong 1
+global g_evt_buf uchar 49152
+global g_evt_len ulong 128
+global g_evt_disk_cnt ulong 1
+global g_evt_trunc ulong 1
+
+note Global summary counters for digest
+global g_sec_24h ulong 1
+global g_heal_cnt ulong 1
+global g_git_msg uchar 128
+global g_git_len ulong 1
+
+text t_st_slash "/"
+text t_st_kdev "/keys/devices.tsv"
+text t_st_data "/data"
+text t_st_min "/data/min_"
+text t_st_hr "/data/hr_"
+text t_st_day "/data/day_"
+text t_st_bin ".bin"
+text t_st_tn "/data/tailnet.tsv"
+text t_st_evt "/data/events.log"
+text t_st_magic "OMFW01"
+text t_st_gen64 "0000000000000000000000000000000000000000000000000000000000000000"
+text t_st_seq "seq="
+text t_st_pts "|ts="
+text t_st_pcat "|cat="
+text t_st_pdev "|dev="
+text t_st_pmsg "|msg="
+text t_st_pprev "|prev="
+text t_st_phash "|hash="
+text t_st_cat_alert "ALERT"
+text t_st_cat_ops "OPS"
+text t_st_cat_git "GIT"
+text t_st_cat_heal "HEAL"
+text t_st_cat_edge "EDGE"
+text t_st_m_disk "root disk warning threshold exceeded"
+text t_st_m_disk_ok "root disk recovered below threshold"
+text t_st_m_load "load average warning threshold exceeded"
+text t_st_m_temp "silicon temperature warning threshold exceeded"
+text t_st_m_mem "memory utilization warning threshold exceeded"
+text t_st_m_wrap "event ring wrapped prior_head="
+text t_st_pi5 "pi5"
+text t_st_ch_heal "|cat=HEAL|"
+
+fn st_set_ddir s view uchar * n ulong to void
+  if gt n 200
+    n = 200
+  end
+  for i ulong n bound 200
+    put g_ddir i get s i
+  end
+  put g_ddir_len 0 n
+end
+
+fn st_set_rdir s view uchar * n ulong to void
+  if gt n 200
+    n = 200
+  end
+  for i ulong n bound 200
+    put g_rdir i get s i
+  end
+  put g_rdir_len 0 n
+end
+
+fn st_build_path out_p edit uchar * cap ulong suf view uchar * to ulong
+  dn = get g_ddir_len 0
+  sn = len suf
+  if gt add dn sn cap
+    ret 0
+  end
+  for i ulong dn bound 200
+    put out_p i get g_ddir i
+  end
+  for i ulong sn bound 128
+    put out_p add dn i get suf i
+  end
+  ret add dn sn
+end
+
+fn st_build_ring_path out_p edit uchar * cap ulong dev_idx ulong tier ulong to ulong
+  dn = get g_ddir_len 0
+  p = ulong 0
+  for i ulong dn bound 200
+    put out_p p get g_ddir i
+    p = add p 1
+  end
+  if eq tier 0
+    for i ulong len t_st_min bound 32
+      put out_p p get t_st_min i
+      p = add p 1
+    end
+  else
+    if eq tier 1
+      for i ulong len t_st_hr bound 32
+        put out_p p get t_st_hr i
+        p = add p 1
+      end
+    else
+      for i ulong len t_st_day bound 32
+        put out_p p get t_st_day i
+        p = add p 1
+      end
+    end
+  end
+  il = get g_dev_id_len dev_idx
+  ioff = mul dev_idx ST_DEV_STR
+  for i ulong il bound 32
+    put out_p p get g_dev_id add ioff i
+    p = add p 1
+  end
+  for i ulong len t_st_bin bound 16
+    put out_p p get t_st_bin i
+    p = add p 1
+  end
+  if gt p cap
+    ret 0
+  end
+  ret p
+end
+
+fn st_find_dev id view uchar * off ulong n ulong to long
+  cnt = get g_dev_cnt 0
+  for d ulong cnt bound 16
+    if eq get g_dev_id_len d n
+      base = mul d ST_DEV_STR
+      ok = true
+      for i ulong n bound 32
+        if ne get g_dev_id add base i get id add off i
+          ok = false
+          break
+        end
+      end
+      if ok
+        ret long d
+      end
+    end
+  end
+  ret -1
+end
+
+fn st_copy_dev_str_id d ulong src view uchar * off ulong n ulong to void
+  if gt n 24
+    n = 24
+  end
+  base = mul d ST_DEV_STR
+  for i ulong n bound 24
+    put g_dev_id add base i get src add off i
+  end
+  put g_dev_id_len d n
+end
+
+fn st_copy_dev_str_lbl d ulong src view uchar * off ulong n ulong to void
+  if gt n 31
+    n = 31
+  end
+  base = mul d ST_DEV_STR
+  for i ulong n bound 31
+    put g_dev_lbl add base i get src add off i
+  end
+  put g_dev_lbl_len d n
+end
+
+fn st_copy_dev_str_role d ulong src view uchar * off ulong n ulong to void
+  if gt n 31
+    n = 31
+  end
+  base = mul d ST_DEV_STR
+  for i ulong n bound 31
+    put g_dev_role add base i get src add off i
+  end
+  put g_dev_role_len d n
+end
+
+fn st_copy_dev_str_arch d ulong src view uchar * off ulong n ulong to void
+  if gt n 31
+    n = 31
+  end
+  base = mul d ST_DEV_STR
+  for i ulong n bound 31
+    put g_dev_arch add base i get src add off i
+  end
+  put g_dev_arch_len d n
+end
+
+fn st_find_tab buf view uchar * pos ulong lim ulong to ulong
+  i = pos
+  while lt i lim bound 512
+    if eq get buf i 9
+      ret i
+    end
+    i = add i 1
+  end
+  ret lim
+end
+
+fn st_parse_dev_cfg d ulong buf view uchar * pos ulong hi ulong to void
+  cb = mul d 8
+  put g_dev_cfg cb 4
+  put g_dev_cfg add cb 1 750
+  put g_dev_cfg add cb 2 400
+  put g_dev_cfg add cb 3 750
+  put g_dev_cfg add cb 4 0
+  put g_dev_cfg add cb 5 0
+  put g_dev_cfg add cb 6 0
+  put g_dev_cfg add cb 7 0
+  p = pos
+  for idx ulong 4
+    if ge p hi
+      break
+    end
+    nxt = st_find_tab buf p hi
+    v = parse_u64_slice buf p sub nxt p
+    if gt v 0
+      put g_dev_cfg add cb idx v
+    end
+    p = add nxt 1
+  end
+end
+
+fn st_parse_dev_line buf view uchar * lo ulong hi ulong to void
+  d = get g_dev_cnt 0
+  if ge d FW_MAX_DEVS
+    ret
+  end
+  if or eq lo hi eq get buf lo 35
+    ret
+  end
+  t0 = st_find_tab buf lo hi
+  if or not is_valid_dev_id buf lo sub t0 lo ge t0 hi
+    ret
+  end
+  t1 = st_find_tab buf add t0 1 hi
+  if ge t1 hi
+    ret
+  end
+  t2 = st_find_tab buf add t1 1 hi
+  if ge t2 hi
+    ret
+  end
+  t3 = st_find_tab buf add t2 1 hi
+  if ge t3 hi
+    ret
+  end
+  t4 = st_find_tab buf add t3 1 hi
+  if ne sub t4 add t3 1 64
+    ret
+  end
+  pk = new uchar 32 0
+  if not hex_decode_into buf add t3 1 32 pk
+    ret
+  end
+  st_copy_dev_str_id d buf lo sub t0 lo
+  st_copy_dev_str_lbl d buf add t0 1 sub t1 add t0 1
+  st_copy_dev_str_role d buf add t1 1 sub t2 add t1 1
+  st_copy_dev_str_arch d buf add t2 1 sub t3 add t2 1
+  pbase = mul d 32
+  for i ulong 32
+    put g_dev_pk add pbase i get pk i
+  end
+  st_parse_dev_cfg d buf add t4 1 hi
+  put g_dev_cnt 0 add d 1
+end
+
+fn st_load_devices to ulong
+  put g_dev_cnt 0 0
+  path = new uchar 384 0
+  pl = st_build_path path 384 t_st_kdev
+  if eq pl 0
+    ret 0
+  end
+  fd = fopen path 0 pl 0 0
+  if lt fd 0
+    ret 0
+  end
+  buf = new uchar 8192 0
+  rd = read int fd buf 0 8192
+  fc = fclose int fd
+  if le rd 0
+    ret 0
+  end
+  tot = ulong rd
+  pos = ulong 0
+  while lt pos tot bound 64
+    nl = pos
+    while lt nl tot bound 512
+      c = get buf nl
+      if or eq c 10 eq c 13
+        break
+      end
+      nl = add nl 1
+    end
+    st_parse_dev_line buf pos nl
+    pos = nl
+    while lt pos tot bound 8
+      c = get buf pos
+      if and ne c 10 ne c 13
+        break
+      end
+      pos = add pos 1
+    end
+  end
+  ret get g_dev_cnt 0
+end
+
+note Ring file I/O: 64-byte header + cap * 64-byte records
+fn st_ring_cap tier ulong to ulong
+  if eq tier 0
+    ret FW_MIN_CAP
+  end
+  if eq tier 1
+    ret FW_HR_CAP
+  end
+  ret FW_DAY_CAP
+end
+
+fn st_hdr_magic_ok hdr view uchar 64 to bool
+  if ne get hdr 0 79
+    ret false
+  end
+  if ne get hdr 1 77
+    ret false
+  end
+  if ne get hdr 2 70
+    ret false
+  end
+  ret eq get hdr 3 87
+end
+
+fn st_ring_write_slot fd int rec view uchar 64 hdr edit uchar 64 seq ulong to bool
+  cap = le_get64 hdr 8
+  cnt = le_get64 hdr 16
+  head = le_get64 hdr 24
+  if ge head cap
+    head = 0
+  end
+  off = add FW_RING_HDR mul head FW_REC_SZ
+  if ne pwrite fd rec 0 FW_REC_SZ long off 64
+    ret false
+  end
+  head = add head 1
+  if ge head cap
+    head = 0
+  end
+  if lt cnt cap
+    cnt = add cnt 1
+  end
+  le_put64 hdr 16 cnt
+  le_put64 hdr 24 head
+  le_put64 hdr 32 le_get64 rec 0
+  le_put64 hdr 40 seq
+  ret eq pwrite fd hdr 0 64 0 64
+end
+
+fn st_ring_append dev_idx ulong tier ulong rec view uchar 64 seq ulong to bool
+  path = new uchar 384 0
+  hdr = new uchar 64 0
+  pl = st_build_ring_path path 384 dev_idx tier
+  if eq pl 0
+    ret false
+  end
+  fd = fopen path 0 pl 66 384
+  if lt fd 0
+    ret false
+  end
+  cap = st_ring_cap tier
+  if not and eq pread int fd hdr 0 64 0 64 st_hdr_magic_ok hdr
+    for i ulong 64
+      put hdr i 0
+    end
+    for i ulong 6
+      put hdr i get t_st_magic i
+    end
+    le_put64 hdr 8 cap
+  else
+    cf = le_get64 hdr 8
+    if or eq cf 0 gt cf FW_MIN_CAP
+      le_put64 hdr 8 cap
+    end
+  end
+  ok = st_ring_write_slot int fd rec hdr seq
+  fc = fclose int fd
+  ret ok
+end
+
+fn st_build_rollup_rec dev_idx ulong tier ulong rec edit uchar 64 to ulong
+  ab = mul dev_idx 12
+  eb = mul dev_idx 6
+  cnt = ulong 0
+  bkt = ulong 0
+  if eq tier 1
+    bkt = get g_hr_acc ab
+    cnt = get g_hr_acc add ab 1
+  else
+    bkt = get g_day_acc ab
+    cnt = get g_day_acc add ab 1
+  end
+  if eq cnt 0
+    ret 0
+  end
+  if eq tier 1
+    le_put64 rec 0 mul bkt 3600
+    le_put16 rec 8 div get g_hr_acc add ab 2 cnt
+    le_put16 rec 10 div get g_hr_acc add ab 3 cnt
+    le_put16 rec 12 get g_hr_acc add ab 4
+    le_put16 rec 14 get g_hr_acc add ab 5
+    le_put16 rec 16 get g_hr_acc add ab 6
+    le_put16 rec 18 get g_hr_acc add ab 7
+    le_put16 rec 20 get g_hr_acc add ab 8
+    le_put16 rec 22 1
+    le_put32 rec 24 get g_hr_acc add ab 9
+    le_put32 rec 28 get g_hr_acc add ab 10
+    le_put32 rec 32 get g_hr_acc add ab 11
+    le_put32 rec 36 get g_hr_ext eb
+    le_put32 rec 40 get g_hr_ext add eb 1
+    le_put32 rec 44 get g_hr_ext add eb 2
+    le_put64 rec 48 get g_hr_ext add eb 3
+    le_put32 rec 56 get g_hr_ext add eb 4
+    le_put32 rec 60 get g_hr_ext add eb 5
+  else
+    le_put64 rec 0 mul bkt 86400
+    le_put16 rec 8 div get g_day_acc add ab 2 cnt
+    le_put16 rec 10 div get g_day_acc add ab 3 cnt
+    le_put16 rec 12 get g_day_acc add ab 4
+    le_put16 rec 14 get g_day_acc add ab 5
+    le_put16 rec 16 get g_day_acc add ab 6
+    le_put16 rec 18 get g_day_acc add ab 7
+    le_put16 rec 20 get g_day_acc add ab 8
+    le_put16 rec 22 1
+    le_put32 rec 24 get g_day_acc add ab 9
+    le_put32 rec 28 get g_day_acc add ab 10
+    le_put32 rec 32 get g_day_acc add ab 11
+    le_put32 rec 36 get g_day_ext eb
+    le_put32 rec 40 get g_day_ext add eb 1
+    le_put32 rec 44 get g_day_ext add eb 2
+    le_put64 rec 48 get g_day_ext add eb 3
+    le_put32 rec 56 get g_day_ext add eb 4
+    le_put32 rec 60 get g_day_ext add eb 5
+  end
+  ret bkt
+end
+
+fn st_flush_rollup dev_idx ulong tier ulong to void
+  rec = new uchar 64 0
+  bkt = st_build_rollup_rec dev_idx tier rec
+  if eq bkt 0
+    ret
+  end
+  ok = st_ring_append dev_idx tier rec bkt
+end
+
+fn st_append_live_rollup dev_idx ulong tier ulong out_i ulong to ulong
+  if or eq tier 0 ge out_i FW_SER_CAP
+    ret out_i
+  end
+  rec = new uchar 64 0
+  bkt = st_build_rollup_rec dev_idx tier rec
+  if eq bkt 0
+    ret out_i
+  end
+  bts = le_get64 rec 0
+  if gt out_i 0
+    lo = mul sub out_i 1 64
+    lts = ulong 0
+    for i ulong 8
+      lts = or lts shl ulong get g_ser add lo i mul i 8
+    end
+    if le bts lts
+      ret out_i
+    end
+  end
+  obase = mul out_i 64
+  for b ulong 64
+    put g_ser add obase b get rec b
+  end
+  ret add out_i 1
+end
+
+fn st_seed_one_rec d ulong fd int idx ulong lhr ulong lday ulong to void
+  tmp = new uchar 64 0
+  off = add FW_RING_HDR mul idx FW_REC_SZ
+  if ne pread fd tmp 0 64 long off 64
+    ret
+  end
+  ts = le_get64 tmp 0
+  if eq div ts 3600 lhr
+    st_update_hr_acc d tmp
+  end
+  if eq div ts 86400 lday
+    st_update_day_acc d tmp
+  end
+end
+
+fn st_seed_rollups_from_min d ulong fd int cap ulong rcnt ulong head ulong latest_ts ulong to void
+  ab = mul d 12
+  put g_hr_acc add ab 1 0
+  put g_day_acc add ab 1 0
+  if eq latest_ts 0
+    ret
+  end
+  if gt rcnt cap
+    rcnt = cap
+  end
+  if ge head cap
+    head = 0
+  end
+  take = rcnt
+  if gt take 1440
+    take = 1440
+  end
+  idx = ulong 0
+  if ge head take
+    idx = sub head take
+  else
+    idx = sub add head cap take
+  end
+  lhr = div latest_ts 3600
+  lday = div latest_ts 86400
+  for k ulong take bound 1445
+    st_seed_one_rec d fd idx lhr lday
+    idx = add idx 1
+    if ge idx cap
+      idx = 0
+    end
+  end
+end
+
+fn st_load_one_ring_fd d ulong fd int to void
+  hdr = new uchar 64 0
+  rec = new uchar 64 0
+  if ne pread fd hdr 0 64 0 64
+    ret
+  end
+  cap = le_get64 hdr 8
+  rcnt = le_get64 hdr 16
+  head = le_get64 hdr 24
+  if or eq rcnt 0 or eq cap 0 gt cap FW_MIN_CAP
+    ret
+  end
+  pidx = sub cap 1
+  if gt head 0
+    pidx = sub head 1
+  end
+  off = add FW_RING_HDR mul pidx FW_REC_SZ
+  if ne pread fd rec 0 64 long off 64
+    ret
+  end
+  cbase = mul d 64
+  for i ulong 64
+    put g_dev_cur add cbase i get rec i
+  end
+  cb = mul d 8
+  lts = le_get64 rec 0
+  am = and le_get16 rec 22 30
+  put g_dev_cfg add cb 4 le_get64 hdr 40
+  put g_dev_cfg add cb 5 lts
+  put g_dev_cfg add cb 6 am
+  st_seed_rollups_from_min d fd cap rcnt head lts
+end
+
+fn st_load_one_ring d ulong to void
+  path = new uchar 384 0
+  pl = st_build_ring_path path 384 d 0
+  if eq pl 0
+    ret
+  end
+  fd = fopen path 0 pl 0 0
+  if lt fd 0
+    ret
+  end
+  st_load_one_ring_fd d int fd
+  fc = fclose int fd
+end
+
+fn st_load_latest_rings to void
+  cnt = get g_dev_cnt 0
+  for d ulong cnt bound 16
+    st_load_one_ring d
+  end
+end
+
+fn st_read_one_ser fd int idx ulong out_i ulong to ulong
+  tmp = new uchar 64 0
+  off = add FW_RING_HDR mul idx FW_REC_SZ
+  if ne pread fd tmp 0 64 long off 64
+    ret out_i
+  end
+  obase = mul out_i 64
+  for b ulong 64
+    put g_ser add obase b get tmp b
+  end
+  ret add out_i 1
+end
+
+fn st_read_series_stride fd int cap ulong start ulong take ulong stride ulong to ulong
+  out_i = ulong 0
+  k = ulong 0
+  last_k = ulong 0
+  has_last = false
+  while and lt k take lt out_i FW_SER_CAP bound 2405
+    nxt_i = st_read_one_ser fd rem add start k cap out_i
+    if gt nxt_i out_i
+      out_i = nxt_i
+      last_k = k
+      has_last = true
+    end
+    k = add k stride
+  end
+  if and gt take 0 lt out_i FW_SER_CAP
+    need_last = or not has_last ne last_k sub take 1
+    if need_last
+      out_i = st_read_one_ser fd rem add start sub take 1 cap out_i
+    end
+  end
+  ret out_i
+end
+
+fn st_read_series_fd fd int max_span ulong out_cap ulong to ulong
+  hdr = new uchar 64 0
+  if ne pread fd hdr 0 64 0 64
+    ret 0
+  end
+  cap = le_get64 hdr 8
+  rcnt = le_get64 hdr 16
+  head = le_get64 hdr 24
+  if or eq rcnt 0 or eq cap 0 gt cap FW_MIN_CAP
+    ret 0
+  end
+  if gt rcnt cap
+    rcnt = cap
+  end
+  if ge head cap
+    head = 0
+  end
+  take = rcnt
+  if gt take max_span
+    take = max_span
+  end
+  start = ulong 0
+  if ge head take
+    start = sub head take
+  else
+    start = sub add head cap take
+  end
+  stride = ulong 1
+  if gt take out_cap
+    stride = div add take sub out_cap 1 out_cap
+  end
+  ret st_read_series_stride fd cap start take stride
+end
+
+note Read up to max_span chronological records strided into <= out_cap slots in g_ser (plus live rollup for tier 1/2)
+fn st_read_series_span dev_idx ulong tier ulong max_span ulong out_cap ulong to ulong
+  put g_ser_cnt 0 0
+  if gt out_cap FW_SER_CAP
+    out_cap = FW_SER_CAP
+  end
+  if eq out_cap 0
+    ret 0
+  end
+  path = new uchar 384 0
+  pl = st_build_ring_path path 384 dev_idx tier
+  out_i = ulong 0
+  if gt pl 0
+    fd = fopen path 0 pl 0 0
+    if ge fd 0
+      out_i = st_read_series_fd int fd max_span out_cap
+      fc = fclose int fd
+    end
+  end
+  out_i = st_append_live_rollup dev_idx tier out_i
+  put g_ser_cnt 0 out_i
+  ret out_i
+end
+
+note Read up to max_pts chronological points (oldest..newest) into g_ser[0..g_ser_cnt*64)
+fn st_read_series dev_idx ulong tier ulong max_pts ulong to ulong
+  ret st_read_series_span dev_idx tier max_pts max_pts
+end
+
+fn st_update_hr_acc dev_idx ulong rec view uchar 64 to void
+  ts = le_get64 rec 0
+  bkt = div ts 3600
+  ab = mul dev_idx 12
+  eb = mul dev_idx 6
+  cur_b = get g_hr_acc ab
+  cur_c = get g_hr_acc add ab 1
+  if and gt cur_c 0 ne cur_b bkt
+    st_flush_rollup dev_idx 1
+    cur_c = 0
+  end
+  if eq cur_c 0
+    put g_hr_acc ab bkt
+    put g_hr_acc add ab 1 1
+    put g_hr_acc add ab 2 le_get16 rec 8
+    put g_hr_acc add ab 3 le_get16 rec 10
+    put g_hr_acc add ab 4 le_get16 rec 12
+    put g_hr_acc add ab 5 le_get16 rec 14
+    put g_hr_acc add ab 6 le_get16 rec 16
+    put g_hr_acc add ab 7 le_get16 rec 18
+    put g_hr_acc add ab 8 le_get16 rec 20
+    put g_hr_acc add ab 9 le_get32 rec 24
+    put g_hr_acc add ab 10 le_get32 rec 28
+    put g_hr_acc add ab 11 le_get32 rec 32
+    put g_hr_ext eb le_get32 rec 36
+    put g_hr_ext add eb 1 le_get32 rec 40
+    put g_hr_ext add eb 2 le_get32 rec 44
+    put g_hr_ext add eb 3 le_get64 rec 48
+    put g_hr_ext add eb 4 le_get32 rec 56
+    put g_hr_ext add eb 5 le_get32 rec 60
+    ret
+  end
+  put g_hr_acc add ab 1 add cur_c 1
+  put g_hr_acc add ab 2 add get g_hr_acc add ab 2 le_get16 rec 8
+  put g_hr_acc add ab 3 add get g_hr_acc add ab 3 le_get16 rec 10
+  v = le_get16 rec 12
+  if gt v get g_hr_acc add ab 4
+    put g_hr_acc add ab 4 v
+  end
+  v = le_get16 rec 14
+  if gt v get g_hr_acc add ab 5
+    put g_hr_acc add ab 5 v
+  end
+  v = le_get16 rec 16
+  if gt v get g_hr_acc add ab 6
+    put g_hr_acc add ab 6 v
+  end
+  v = le_get16 rec 18
+  if gt v get g_hr_acc add ab 7
+    put g_hr_acc add ab 7 v
+  end
+  v = le_get16 rec 20
+  if gt v get g_hr_acc add ab 8
+    put g_hr_acc add ab 8 v
+  end
+  put g_hr_acc add ab 9 le_get32 rec 24
+  put g_hr_acc add ab 10 le_get32 rec 28
+  put g_hr_acc add ab 11 le_get32 rec 32
+  put g_hr_ext eb le_get32 rec 36
+  put g_hr_ext add eb 1 le_get32 rec 40
+  put g_hr_ext add eb 2 le_get32 rec 44
+  put g_hr_ext add eb 3 le_get64 rec 48
+  ds = le_get32 rec 56
+  if gt ds get g_hr_ext add eb 4
+    put g_hr_ext add eb 4 ds
+  end
+  ds = add get g_hr_ext add eb 5 le_get32 rec 60
+  put g_hr_ext add eb 5 ds
+end
+
+fn st_update_day_acc dev_idx ulong rec view uchar 64 to void
+  ts = le_get64 rec 0
+  bkt = div ts 86400
+  ab = mul dev_idx 12
+  eb = mul dev_idx 6
+  cur_b = get g_day_acc ab
+  cur_c = get g_day_acc add ab 1
+  if and gt cur_c 0 ne cur_b bkt
+    st_flush_rollup dev_idx 2
+    cur_c = 0
+  end
+  if eq cur_c 0
+    put g_day_acc ab bkt
+    put g_day_acc add ab 1 1
+    put g_day_acc add ab 2 le_get16 rec 8
+    put g_day_acc add ab 3 le_get16 rec 10
+    put g_day_acc add ab 4 le_get16 rec 12
+    put g_day_acc add ab 5 le_get16 rec 14
+    put g_day_acc add ab 6 le_get16 rec 16
+    put g_day_acc add ab 7 le_get16 rec 18
+    put g_day_acc add ab 8 le_get16 rec 20
+    put g_day_acc add ab 9 le_get32 rec 24
+    put g_day_acc add ab 10 le_get32 rec 28
+    put g_day_acc add ab 11 le_get32 rec 32
+    put g_day_ext eb le_get32 rec 36
+    put g_day_ext add eb 1 le_get32 rec 40
+    put g_day_ext add eb 2 le_get32 rec 44
+    put g_day_ext add eb 3 le_get64 rec 48
+    put g_day_ext add eb 4 le_get32 rec 56
+    put g_day_ext add eb 5 le_get32 rec 60
+    ret
+  end
+  put g_day_acc add ab 1 add cur_c 1
+  put g_day_acc add ab 2 add get g_day_acc add ab 2 le_get16 rec 8
+  put g_day_acc add ab 3 add get g_day_acc add ab 3 le_get16 rec 10
+  v = le_get16 rec 12
+  if gt v get g_day_acc add ab 4
+    put g_day_acc add ab 4 v
+  end
+  v = le_get16 rec 14
+  if gt v get g_day_acc add ab 5
+    put g_day_acc add ab 5 v
+  end
+  v = le_get16 rec 16
+  if gt v get g_day_acc add ab 6
+    put g_day_acc add ab 6 v
+  end
+  v = le_get16 rec 18
+  if gt v get g_day_acc add ab 7
+    put g_day_acc add ab 7 v
+  end
+  v = le_get16 rec 20
+  if gt v get g_day_acc add ab 8
+    put g_day_acc add ab 8 v
+  end
+  put g_day_acc add ab 9 le_get32 rec 24
+  put g_day_acc add ab 10 le_get32 rec 28
+  put g_day_acc add ab 11 le_get32 rec 32
+  put g_day_ext eb le_get32 rec 36
+  put g_day_ext add eb 1 le_get32 rec 40
+  put g_day_ext add eb 2 le_get32 rec 44
+  put g_day_ext add eb 3 le_get64 rec 48
+  ds = le_get32 rec 56
+  if gt ds get g_day_ext add eb 4
+    put g_day_ext add eb 4 ds
+  end
+  ds = add get g_day_ext add eb 5 le_get32 rec 60
+  put g_day_ext add eb 5 ds
+end
+
+note Hash-chained Ops & Anonymized Edge Security Event Log
+fn st_evt_init to void
+  put g_evt_seq 0 0
+  put g_evt_cnt 0 0
+  put g_evt_disk_cnt 0 0
+  put g_evt_ok 0 1
+  put g_heal_cnt 0 0
+  put g_git_len 0 0
+  for i ulong 64
+    put g_evt_head i get t_st_gen64 i
+  end
+end
+
+fn st_evt_shift_mem to void
+  for k ulong sub FW_MAX_EVT_MEM 1 bound 128
+    dst = mul k ST_EVT_LINE
+    src = mul add k 1 ST_EVT_LINE
+    nl = get g_evt_len add k 1
+    for b ulong nl bound 384
+      ch = get g_evt_buf add src b
+      put g_evt_buf add dst b ch
+    end
+    put g_evt_len k nl
+  end
+end
+
+fn st_evt_push_mem line view uchar * n ulong to void
+  if gt n 383
+    n = 383
+  end
+  cnt = get g_evt_cnt 0
+  if ge cnt FW_MAX_EVT_MEM
+    st_evt_shift_mem
+    cnt = sub FW_MAX_EVT_MEM 1
+  end
+  dst = mul cnt ST_EVT_LINE
+  for b ulong n bound 384
+    put g_evt_buf add dst b get line b
+  end
+  put g_evt_len cnt n
+  put g_evt_cnt 0 add cnt 1
+end
+
+fn st_buf_put_txt dst edit uchar * pos ulong cap ulong s view uchar * to ulong
+  n = len s
+  for i ulong n bound 128
+    if lt pos cap
+      put dst pos get s i
+      pos = add pos 1
+    end
+  end
+  ret pos
+end
+
+fn st_buf_put_san dst edit uchar 384 pos ulong cap ulong s view uchar * n ulong to ulong
+  for i ulong n bound 200
+    c = get s i
+    if or lt c 32 or gt c 126 eq c 124
+      c = uchar 32
+    end
+    if lt pos cap
+      put dst pos c
+      pos = add pos 1
+    end
+  end
+  ret pos
+end
+
+fn st_buf_put_u64 dst edit uchar 384 pos ulong cap ulong v ulong to ulong
+  if eq v 0
+    if lt pos cap
+      put dst pos uchar 48
+      ret add pos 1
+    end
+    ret pos
+  end
+  tmp = new uchar 24 0
+  c = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp c uchar add 48 rem x 10
+    x = div x 10
+    c = add c 1
+  end
+  while gt c 0 bound 24
+    c = sub c 1
+    if lt pos cap
+      put dst pos get tmp c
+      pos = add pos 1
+    end
+  end
+  ret pos
+end
+
+fn st_put_cat dst edit uchar 384 pos ulong cat_id ulong to ulong
+  if eq cat_id 1
+    ret st_buf_put_txt dst pos 300 t_st_cat_alert
+  end
+  if eq cat_id 2
+    ret st_buf_put_txt dst pos 300 t_st_cat_heal
+  end
+  if eq cat_id 3
+    ret st_buf_put_txt dst pos 300 t_st_cat_git
+  end
+  if eq cat_id 4
+    ret st_buf_put_txt dst pos 300 t_st_cat_edge
+  end
+  ret st_buf_put_txt dst pos 300 t_st_cat_ops
+end
+
+fn st_evt_write_disk_mode line view uchar 384 n ulong to void
+  path = new uchar 384 0
+  pl = st_build_path path 384 t_st_evt
+  if eq pl 0
+    ret
+  end
+  flags = int 1089
+  if ne get g_evt_trunc 0 0
+    flags = int 577
+    put g_evt_disk_cnt 0 0
+    put g_evt_trunc 0 0
+  end
+  fd = fopen path 0 pl flags 384
+  if ge fd 0
+    ok = write_all int fd line 0 n
+    fc = fclose int fd
+    put g_evt_disk_cnt 0 add get g_evt_disk_cnt 0 1
+  end
+end
+
+fn st_evt_emit_one ts ulong cat_id ulong dev view uchar * msg view uchar * to void
+  line = new uchar 384 0
+  hhex = new uchar 64 0
+  seq = add get g_evt_seq 0 1
+  p = ulong 0
+  p = st_buf_put_txt line p 220 t_st_seq
+  p = st_buf_put_u64 line p 220 seq
+  p = st_buf_put_txt line p 220 t_st_pts
+  p = st_buf_put_u64 line p 220 ts
+  p = st_buf_put_txt line p 220 t_st_pcat
+  p = st_put_cat line p cat_id
+  p = st_buf_put_txt line p 220 t_st_pdev
+  p = st_buf_put_san line p 220 dev len dev
+  p = st_buf_put_txt line p 220 t_st_pmsg
+  p = st_buf_put_san line p 220 msg len msg
+  p = st_buf_put_txt line p 240 t_st_pprev
+  for i ulong 64
+    if lt p 312
+      put line p get g_evt_head i
+      p = add p 1
+    end
+  end
+  sha256_of_slice line 0 p hhex
+  p = st_buf_put_txt line p 320 t_st_phash
+  for i ulong 64
+    if lt p 383
+      put line p get hhex i
+      p = add p 1
+    end
+  end
+  put line p uchar 10
+  p = add p 1
+  put g_evt_seq 0 seq
+  for i ulong 64
+    put g_evt_head i get hhex i
+  end
+  st_evt_push_mem line sub p 1
+  if eq cat_id 3
+    gl = len msg
+    if gt gl 120
+      gl = 120
+    end
+    for i ulong gl bound 120
+      put g_git_msg i get msg i
+    end
+    put g_git_len 0 gl
+  end
+  if eq cat_id 2
+    put g_heal_cnt 0 add get g_heal_cnt 0 1
+  end
+  st_evt_write_disk_mode line p
+end
+
+fn st_evt_append ts ulong cat_id ulong dev view uchar * msg view uchar * to void
+  amsg = new uchar 128 0
+  if ge get g_evt_disk_cnt 0 FW_MAX_EVT_DISK
+    ap = ulong 0
+    for i ulong len t_st_m_wrap bound 64
+      put amsg ap get t_st_m_wrap i
+      ap = add ap 1
+    end
+    for i ulong 64
+      put amsg ap get g_evt_head i
+      ap = add ap 1
+    end
+    for i ulong 64
+      put g_evt_head i get t_st_gen64 i
+    end
+    put g_evt_trunc 0 1
+    st_evt_emit_one ts 0 t_st_pi5 part amsg 0 ap
+  end
+  put g_evt_trunc 0 0
+  st_evt_emit_one ts cat_id dev msg
+end
+
+fn st_evt_append_dev dev_idx ulong ts ulong cat_id ulong msg view uchar * to void
+  db = new uchar 32 0
+  il = get g_dev_id_len dev_idx
+  ioff = mul dev_idx ST_DEV_STR
+  for i ulong il bound 32
+    put db i get g_dev_id add ioff i
+  end
+  st_evt_append ts cat_id part db 0 il msg
+end
+
+note Verify a single event log line against expected prev_hex; updates prev_hex on success
+fn st_verify_evt_line line view uchar * lo ulong hi ulong prev_hex edit uchar 64 to bool
+  hpos = ulong 0
+  found = false
+  if lt sub hi lo 72
+    ret false
+  end
+  i = lo
+  lim = sub hi 70
+  while le i lim bound 512
+    if mem_has_prefix line i sub hi i t_st_phash
+      hpos = i
+      found = true
+      break
+    end
+    i = add i 1
+  end
+  if not found
+    ret false
+  end
+  hstart = add hpos len t_st_phash
+  if ne sub hi hstart 64
+    ret false
+  end
+  ppos = sub hpos 64
+  if lt ppos add lo 6
+    ret false
+  end
+  if not mem_has_prefix line sub ppos 6 6 t_st_pprev
+    ret false
+  end
+  for k ulong 64
+    if ne get line add ppos k get prev_hex k
+      ret false
+    end
+  end
+  calc = new uchar 64 0
+  sha256_of_slice line lo sub hpos lo calc
+  for k ulong 64
+    if ne get line add hstart k get calc k
+      ret false
+    end
+  end
+  for k ulong 64
+    put prev_hex k get calc k
+  end
+  ret true
+end
+
+fn st_line_has_txt line view uchar 512 ll ulong pat view uchar * to bool
+  pn = len pat
+  if lt ll pn
+    ret false
+  end
+  lim = add sub ll pn 1
+  for i ulong lim bound 512
+    if mem_has_prefix line i sub ll i pat
+      ret true
+    end
+  end
+  ret false
+end
+
+fn st_line_parse_seq line view uchar 512 ll ulong to ulong
+  if not mem_has_prefix line 0 ll t_st_seq
+    ret 0
+  end
+  p = len t_st_seq
+  v = ulong 0
+  while lt p ll bound 24
+    c = get line p
+    if or lt c 48 gt c 57
+      break
+    end
+    v = add mul v 10 ulong sub c 48
+    p = add p 1
+  end
+  ret v
+end
+
+fn st_process_loaded_line lbuf view uchar 512 ll ulong prev edit uchar 64 st_meta edit ulong 3 to void
+  if eq ll 0
+    ret
+  end
+  if not st_verify_evt_line lbuf 0 ll prev
+    put st_meta 0 0
+  end
+  put st_meta 1 add get st_meta 1 1
+  sq = st_line_parse_seq lbuf ll
+  if gt sq get st_meta 2
+    put st_meta 2 sq
+  end
+  if st_line_has_txt lbuf ll t_st_ch_heal
+    put g_heal_cnt 0 add get g_heal_cnt 0 1
+  end
+  st_evt_push_mem lbuf ll
+end
+
+fn st_load_evt_fd fd int prev edit uchar 64 st_meta edit ulong 3 to void
+  cbuf = new uchar 16384 0
+  lbuf = new uchar 512 0
+  ll = ulong 0
+  ovf = false
+  for chk ulong 128
+    rd = read fd cbuf 0 16384
+    if le rd 0
+      break
+    end
+    for i ulong ulong rd bound 16384
+      c = get cbuf i
+      if eq c 10
+        if ovf
+          put st_meta 0 0
+          put st_meta 1 add get st_meta 1 1
+        else
+          st_process_loaded_line lbuf ll prev st_meta
+        end
+        ll = 0
+        ovf = false
+      else
+        if ne c 13
+          if lt ll 510
+            put lbuf ll c
+            ll = add ll 1
+          else
+            ovf = true
+          end
+        end
+      end
+    end
+  end
+  if or gt ll 0 ovf
+    if ovf
+      put st_meta 0 0
+      put st_meta 1 add get st_meta 1 1
+    else
+      st_process_loaded_line lbuf ll prev st_meta
+    end
+  end
+end
+
+fn st_load_and_verify_events to bool
+  st_evt_init
+  path = new uchar 384 0
+  prev = new uchar 64 0
+  st_meta = new ulong 3 0
+  put st_meta 0 1
+  pl = st_build_path path 384 t_st_evt
+  if eq pl 0
+    ret true
+  end
+  fd = fopen path 0 pl 0 0
+  if lt fd 0
+    ret true
+  end
+  for i ulong 64
+    put prev i get t_st_gen64 i
+  end
+  st_load_evt_fd int fd prev st_meta
+  fc = fclose int fd
+  nlines = get st_meta 1
+  mseq = get st_meta 2
+  if eq mseq 0
+    mseq = nlines
+  end
+  put g_evt_seq 0 mseq
+  put g_evt_disk_cnt 0 nlines
+  for i ulong 64
+    put g_evt_head i get prev i
+  end
+  ok_all = ne get st_meta 0 0
+  if ok_all
+    put g_evt_ok 0 1
+  else
+    put g_evt_ok 0 0
+  end
+  ret ok_all
+end
+
+note Tailnet presence loader & writer (name\tos\tonline01\tlast_seen_str) — ZERO raw IPs!
+fn st_tn_set_field idx ulong fld ulong buf view uchar * lo ulong hi ulong to void
+  n = sub hi lo
+  if gt n 31
+    n = 31
+  end
+  base = mul idx ST_TAIL_STR
+  if eq fld 0
+    for i ulong n bound 31
+      put g_tn_name add base i get buf add lo i
+    end
+    put g_tn_name_len idx n
+    ret
+  end
+  if eq fld 1
+    for i ulong n bound 31
+      put g_tn_os add base i get buf add lo i
+    end
+    put g_tn_os_len idx n
+    ret
+  end
+  for i ulong n bound 31
+    put g_tn_seen add base i get buf add lo i
+  end
+  put g_tn_seen_len idx n
+end
+
+fn st_parse_tn_line buf view uchar 4096 lo ulong hi ulong to void
+  idx = get g_tn_cnt 0
+  if or ge idx FW_MAX_TAIL eq lo hi
+    ret
+  end
+  t0 = st_find_tab buf lo hi
+  if ge t0 hi
+    ret
+  end
+  t1 = st_find_tab buf add t0 1 hi
+  if ge t1 hi
+    ret
+  end
+  t2 = st_find_tab buf add t1 1 hi
+  st_tn_set_field idx 0 buf lo t0
+  st_tn_set_field idx 1 buf add t0 1 t1
+  put g_tn_online idx parse_u64_slice buf add t1 1 sub t2 add t1 1
+  if lt t2 hi
+    st_tn_set_field idx 2 buf add t2 1 hi
+  else
+    put g_tn_seen_len idx 0
+  end
+  put g_tn_cnt 0 add idx 1
+end
+
+fn st_load_tailnet to void
+  put g_tn_cnt 0 0
+  path = new uchar 384 0
+  pl = st_build_path path 384 t_st_tn
+  if eq pl 0
+    ret
+  end
+  fd = fopen path 0 pl 0 0
+  if lt fd 0
+    ret
+  end
+  buf = new uchar 4096 0
+  rd = read int fd buf 0 4096
+  fc = fclose int fd
+  if le rd 0
+    ret
+  end
+  tot = ulong rd
+  pos = ulong 0
+  while lt pos tot bound 32
+    nl = pos
+    while lt nl tot bound 256
+      c = get buf nl
+      if or eq c 10 eq c 13
+        break
+      end
+      nl = add nl 1
+    end
+    st_parse_tn_line buf pos nl
+    pos = nl
+    while lt pos tot bound 8
+      c = get buf pos
+      if and ne c 10 ne c 13
+        break
+      end
+      pos = add pos 1
+    end
+  end
+end
+
+fn st_save_tailnet body view uchar * off ulong n ulong ts ulong to bool
+  path = new uchar 384 0
+  pl = st_build_path path 384 t_st_tn
+  if eq pl 0
+    ret false
+  end
+  fd = fopen path 0 pl 577 384
+  if lt fd 0
+    ret false
+  end
+  ok = write_all int fd body off n
+  fc = fclose int fd
+  if ok
+    put g_tn_upd 0 ts
+    st_load_tailnet
+  end
+  ret ok
+end
+
+fn st_emit_alert_diffs dev_idx ulong ts ulong old_m ulong new_m ulong to void
+  if ne and new_m 2 0
+    if eq and old_m 2 0
+      st_evt_append_dev dev_idx ts 1 t_st_m_disk
+    end
+  else
+    if ne and old_m 2 0
+      st_evt_append_dev dev_idx ts 0 t_st_m_disk_ok
+    end
+  end
+  if ne and new_m 4 0
+    if eq and old_m 4 0
+      st_evt_append_dev dev_idx ts 1 t_st_m_load
+    end
+  end
+  if ne and new_m 8 0
+    if eq and old_m 8 0
+      st_evt_append_dev dev_idx ts 1 t_st_m_temp
+    end
+  end
+  if ne and new_m 16 0
+    if eq and old_m 16 0
+      st_evt_append_dev dev_idx ts 1 t_st_m_mem
+    end
+  end
+end
+
+note Evaluate threshold alerts on newly ingested device telemetry
+fn st_eval_alerts dev_idx ulong rec edit uchar 64 to void
+  ts = le_get64 rec 0
+  cb = mul dev_idx 8
+  old_m = get g_dev_cfg add cb 6
+  flags = or ulong 1 and le_get16 rec 22 32
+  new_m = ulong 0
+  if ge le_get16 rec 12 get g_dev_cfg add cb 1
+    flags = or flags 2
+    new_m = or new_m 2
+  end
+  if ge le_get16 rec 16 get g_dev_cfg add cb 2
+    flags = or flags 4
+    new_m = or new_m 4
+  end
+  tmp = le_get16 rec 20
+  if and gt tmp 0 ge tmp get g_dev_cfg add cb 3
+    flags = or flags 8
+    new_m = or new_m 8
+  end
+  if ge le_get16 rec 10 850
+    flags = or flags 16
+    new_m = or new_m 16
+  end
+  if gt le_get32 rec 56 0
+    flags = or flags 64
+  end
+  if gt le_get32 rec 60 0
+    put g_sec_24h 0 le_get32 rec 60
+  end
+  le_put16 rec 22 flags
+  put g_dev_cfg add cb 6 new_m
+  st_emit_alert_diffs dev_idx ts old_m new_m
+end
+
+fn st_ingest_rec dev_idx ulong rec edit uchar 64 seq ulong to bool
+  st_eval_alerts dev_idx rec
+  ok = st_ring_append dev_idx 0 rec seq
+  if not ok
+    ret false
+  end
+  cbase = mul dev_idx 64
+  for i ulong 64
+    put g_dev_cur add cbase i get rec i
+  end
+  cb = mul dev_idx 8
+  put g_dev_cfg add cb 4 seq
+  put g_dev_cfg add cb 5 le_get64 rec 0
+  st_update_hr_acc dev_idx rec
+  st_update_day_acc dev_idx rec
+  ret true
+end

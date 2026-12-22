@@ -1,0 +1,1391 @@
+note SPDX-License-Identifier: Apache-2.0
+note omega-fleet-watch/om/agent_linux.om: Pure seeded OM-2 signed Linux push agent (Pi 5 & DGX Spark)
+note Reads /proc/stat (250ms delta CPU%), /proc/meminfo, /proc/loadavg, /proc/uptime, /proc D-state count,
+note /sys/class/thermal & hwmon temps, df -Pk / (and /mnt/omega-sd), signs with RFC 8032 Ed25519,
+note and pushes over LAN TCP with Tailscale fallback. Optional --pi5-ops pushes Tailnet peer presence
+note (zero raw IPs!) and anonymized omega-edge unit & Git mirror health.
+note Compose after om/crypto/{sha256,sha512,ed25519,ed_sign}.om and om/common.om.
+
+global ag_dev uchar 32
+global ag_dev_len ulong 1
+global ag_seed uchar 32
+global ag_pri_ip uchar 4
+global ag_pri_port ulong 1
+global ag_fb_ip uchar 4
+global ag_fb_port ulong 1
+global ag_pi5_ops ulong 1
+global ag_ev_mode ulong 1
+global ag_ev_cat uchar 16
+global ag_ev_cat_len ulong 1
+global ag_ev_msg uchar 160
+global ag_ev_msg_len ulong 1
+global ag_body uchar 8192
+global ag_blen ulong 1
+global ag_http uchar 12288
+global ag_hlen ulong 1
+global ag_cmd_out uchar 16384
+global ag_cmd_len ulong 1
+
+note Metrics collected by agent (18 ulongs)
+global ag_m ulong 20
+
+text t_ag_pstat "/proc/stat"
+text t_ag_pmem "/proc/meminfo"
+text t_ag_pload "/proc/loadavg"
+text t_ag_pup "/proc/uptime"
+text t_ag_proc "/proc"
+text t_ag_pstat_s "/stat"
+text t_ag_tz0 "/sys/class/thermal/thermal_zone0/temp"
+text t_ag_hw0 "/sys/class/hwmon/hwmon0/temp1_input"
+text t_ag_hw1 "/sys/class/hwmon/hwmon1/temp1_input"
+text t_ag_hw2 "/sys/class/hwmon/hwmon2/temp1_input"
+text t_ag_hw3 "/sys/class/hwmon/hwmon3/temp1_input"
+text t_ag_mtot "MemTotal:"
+text t_ag_mavl "MemAvailable:"
+text t_ag_df "/bin/df"
+text t_ag_df_arg "-Pk"
+text t_ag_root "/"
+text t_ag_sd "/mnt/omega-sd"
+text t_ag_ts "/usr/bin/tailscale"
+text t_ag_ts_st "status"
+text t_ag_sctl "/usr/bin/systemctl"
+text t_ag_sctl_a "is-active"
+text t_ag_sctl_t "omega-edge.target"
+text t_ag_flag_pi5 "--pi5-ops"
+text t_ag_flag_evt "--event"
+text t_ag_f2b "/var/log/fail2ban.log"
+text t_ag_f2b_ban " Ban "
+text t_ag_exp "/var/lib/readings-window/exposure.json"
+text t_ag_exp_ok "\"status\":\"ok\""
+text t_ag_exp_upnp "\"upnp\":\"off\""
+text t_ag_state "/tmp/omega-fleet-pi5-edge.state"
+text t_ag_omfw "OMFW1|dev="
+text t_ag_ts_k "|ts="
+text t_ag_seq_k "|seq="
+text t_ag_cpu_k "|cpu="
+text t_ag_mem_k "|mem="
+text t_ag_dr_k "|droot="
+text t_ag_de_k "|dext="
+text t_ag_l1_k "|l1="
+text t_ag_l5_k "|l5="
+text t_ag_tp_k "|temp="
+text t_ag_mu_k "|mused="
+text t_ag_mt_k "|mtot="
+text t_ag_rf_k "|rfree="
+text t_ag_rt_k "|rtot="
+text t_ag_ef_k "|efree="
+text t_ag_et_k "|etot="
+text t_ag_up_k "|up="
+text t_ag_ds_k "|dstate="
+text t_ag_sc_k "|sec="
+text t_ag_post_ing "POST /api/v1/ingest HTTP/1.1\nHost: fleet-watch\nX-Fleet-Device: "
+text t_ag_post_ops "POST /api/v1/ops HTTP/1.1\nHost: fleet-watch\nX-Fleet-Device: "
+text t_ag_hdr_sig "\nX-Fleet-Sig: "
+text t_ag_hdr_cl "\nContent-Length: "
+text t_ag_hdr_end "\nConnection: close\n\n"
+text t_ag_tn_pfx "TAILNET|ts="
+text t_ag_ev_pfx "EVENT|ts="
+text t_ag_ev_cat "|cat="
+text t_ag_ev_dev "|dev="
+text t_ag_ev_msg "|msg="
+text t_ag_ev_edge "|cat=EDGE|dev=pi5|msg=omega-edge="
+text t_ag_ev_exp_ok " exposure=ok"
+text t_ag_ev_exp_wn " exposure=check"
+text t_ag_ev_bans " f2b_bans="
+text t_ag_ev_git " sd_repos="
+text t_ag_sd_git "/mnt/omega-sd/interplane-git"
+text t_ag_ok_out "AGENT_PUSH_OK\n"
+text t_ag_err_out "AGENT_PUSH_FAIL\n"
+text t_ag_usage "usage: fleet-agent-linux <dev_id> <seed_file> <pri_ip:port> <fb_ip:port> [--pi5-ops | --event <CAT> <MSG>]\n"
+text t_ag_offline "offline"
+text t_ag_active "active"
+
+fn ag_b_reset to void
+  put ag_blen 0 0
+end
+
+fn ag_b_ch c uchar to void
+  p = get ag_blen 0
+  if lt p 8000
+    put ag_body p c
+    put ag_blen 0 add p 1
+  end
+end
+
+fn ag_b_txt s view uchar * to void
+  n = len s
+  p = get ag_blen 0
+  if gt add p n 8000
+    ret
+  end
+  for i ulong n bound 256
+    put ag_body add p i get s i
+  end
+  put ag_blen 0 add p n
+end
+
+fn ag_b_u64 v ulong to void
+  if eq v 0
+    ag_b_ch uchar 48
+    ret
+  end
+  tmp = new uchar 24 0
+  c = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp c uchar add 48 rem x 10
+    x = div x 10
+    c = add c 1
+  end
+  while gt c 0 bound 24
+    c = sub c 1
+    ag_b_ch get tmp c
+  end
+end
+
+fn ag_parse_ipv4_port s view uchar * n ulong out_ip edit uchar 4 to ulong
+  oct = ulong 0
+  val = ulong 0
+  got_d = false
+  port = ulong 18620
+  in_port = false
+  for i ulong n bound 64
+    c = get s i
+    if not in_port
+      if eq c 46
+        if or not got_d ge oct 3
+          ret 0
+        end
+        put out_ip oct uchar and val 255
+        oct = add oct 1
+        val = 0
+        got_d = false
+      else
+        if eq c 58
+          if or not got_d ne oct 3
+            ret 0
+          end
+          put out_ip 3 uchar and val 255
+          in_port = true
+          port = 0
+        else
+          if and ge c 48 le c 57
+            val = add mul val 10 ulong sub c 48
+            got_d = true
+          else
+            ret 0
+          end
+        end
+      end
+    else
+      if and ge c 48 le c 57
+        port = add mul port 10 ulong sub c 48
+      end
+    end
+  end
+  if not in_port
+    if and got_d eq oct 3
+      put out_ip 3 uchar and val 255
+      ret 18620
+    end
+    ret 0
+  end
+  ret port
+end
+
+fn ag_read_file path view uchar * out_b edit uchar 4096 to ulong
+  fd = fopen path 0 len path 0 0
+  if lt fd 0
+    ret 0
+  end
+  rd = read int fd out_b 0 4095
+  fc = fclose int fd
+  if le rd 0
+    ret 0
+  end
+  ret ulong rd
+end
+
+note Run external binary with packed argv via pipefds+fork+dupfd+execprog, reading stdout into ag_cmd_out
+fn ag_pack_add pkt edit uchar 512 pos ulong s view uchar * to ulong
+  n = len s
+  le_put16 pkt pos n
+  pos = add pos 2
+  for i ulong n bound 128
+    put pkt add pos i get s i
+  end
+  ret add pos n
+end
+
+fn ag_run_cmd pkt view uchar 512 plen ulong to ulong
+  put ag_cmd_len 0 0
+  pfd = new uchar 8 0
+  if lt pipefds pfd 0 8 0 0
+    ret 0
+  end
+  rfd = int le_get32 pfd 0
+  wfd = int le_get32 pfd 4
+  pid = fork
+  if lt pid 0
+    c1 = fclose rfd
+    c2 = fclose wfd
+    ret 0
+  end
+  if eq pid 0
+    c1 = fclose rfd
+    d1 = dupfd wfd 1 0
+    d2 = dupfd wfd 2 0
+    c2 = fclose wfd
+    ex = execprog pkt 0 plen
+    exit 127
+  end
+  c2 = fclose wfd
+  tot = ulong 0
+  for pass ulong 128
+    if ge tot 16000
+      break
+    end
+    w = waitio rfd 1 3000000000
+    if le w 0
+      break
+    end
+    k = read rfd ag_cmd_out tot sub 16000 tot
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  c1 = fclose rfd
+  wst = new uchar 8 0
+  wp = waitpid int pid wst 0 8 0
+  put ag_cmd_len 0 tot
+  ret tot
+end
+
+note Parse /proc/stat first line (cpu user nice sys idle iowait irq softirq steal) -> out_tot, out_idle
+fn ag_read_cpu_ticks out_p edit ulong 2 to bool
+  buf = new uchar 4096 0
+  n = ag_read_file t_ag_pstat buf
+  if lt n 16
+    ret false
+  end
+  pos = ulong 4
+  tot = ulong 0
+  idle = ulong 0
+  fld = ulong 0
+  while and lt pos n lt fld 8 bound 64
+    while lt pos n bound 32
+      if ne get buf pos 32
+        break
+      end
+      pos = add pos 1
+    end
+    if or ge pos n eq get buf pos 10
+      break
+    end
+    v = ulong 0
+    while lt pos n bound 24
+      c = get buf pos
+      if or lt c 48 gt c 57
+        break
+      end
+      v = add mul v 10 ulong sub c 48
+      pos = add pos 1
+    end
+    tot = add tot v
+    if or eq fld 3 eq fld 4
+      idle = add idle v
+    end
+    fld = add fld 1
+  end
+  put out_p 0 tot
+  put out_p 1 idle
+  ret gt tot 0
+end
+
+fn ag_collect_cpu to void
+  t0 = new ulong 2 0
+  t1 = new ulong 2 0
+  if not ag_read_cpu_ticks t0
+    put ag_m 0 0
+    ret
+  end
+  sl = sleepns 250000000
+  if not ag_read_cpu_ticks t1
+    put ag_m 0 0
+    ret
+  end
+  dt = ulong 0
+  if gt get t1 0 get t0 0
+    dt = sub get t1 0 get t0 0
+  end
+  di = ulong 0
+  if gt get t1 1 get t0 1
+    di = sub get t1 1 get t0 1
+  end
+  if or eq dt 0 ge di dt
+    put ag_m 0 0
+    ret
+  end
+  busy = sub dt di
+  put ag_m 0 div mul busy 1000 dt
+end
+
+fn ag_find_mem_kb buf view uchar 4096 n ulong key view uchar * to ulong
+  kn = len key
+  pos = ulong 0
+  while lt pos n bound 256
+    nl = pos
+    while lt nl n bound 256
+      if eq get buf nl 10
+        break
+      end
+      nl = add nl 1
+    end
+    if mem_has_prefix buf pos sub nl pos key
+      p = add pos kn
+      while lt p nl bound 64
+        c = get buf p
+        if and ge c 48 le c 57
+          break
+        end
+        p = add p 1
+      end
+      v = ulong 0
+      while lt p nl bound 24
+        c = get buf p
+        if or lt c 48 gt c 57
+          break
+        end
+        v = add mul v 10 ulong sub c 48
+        p = add p 1
+      end
+      ret v
+    end
+    pos = add nl 1
+  end
+  ret 0
+end
+
+fn ag_collect_mem to void
+  buf = new uchar 4096 0
+  n = ag_read_file t_ag_pmem buf
+  if eq n 0
+    ret
+  end
+  mt = ag_find_mem_kb buf n t_ag_mtot
+  ma = ag_find_mem_kb buf n t_ag_mavl
+  if eq mt 0
+    ret
+  end
+  mu = ulong 0
+  if gt mt ma
+    mu = sub mt ma
+  end
+  put ag_m 1 div mul mu 1000 mt
+  put ag_m 8 div mu 1024
+  put ag_m 9 div mt 1024
+end
+
+note Parse float X.YY into x100 ulong
+fn ag_parse_f100 buf view uchar 4096 pos ulong n ulong out_next edit ulong 1 to ulong
+  while lt pos n bound 32
+    if ne get buf pos 32
+      break
+    end
+    pos = add pos 1
+  end
+  whole = ulong 0
+  while lt pos n bound 16
+    c = get buf pos
+    if or lt c 48 gt c 57
+      break
+    end
+    whole = add mul whole 10 ulong sub c 48
+    pos = add pos 1
+  end
+  frac = ulong 0
+  if and lt pos n eq get buf pos 46
+    pos = add pos 1
+    d1 = ulong 0
+    d2 = ulong 0
+    if lt pos n
+      c = get buf pos
+      if and ge c 48 le c 57
+        d1 = ulong sub c 48
+        pos = add pos 1
+      end
+    end
+    if lt pos n
+      c = get buf pos
+      if and ge c 48 le c 57
+        d2 = ulong sub c 48
+        pos = add pos 1
+      end
+    end
+    frac = add mul d1 10 d2
+  end
+  put out_next 0 pos
+  ret add mul whole 100 frac
+end
+
+fn ag_collect_load_up to void
+  buf = new uchar 4096 0
+  nx = new ulong 1 0
+  n = ag_read_file t_ag_pload buf
+  if gt n 0
+    l1 = ag_parse_f100 buf 0 n nx
+    l5 = ag_parse_f100 buf get nx 0 n nx
+    put ag_m 4 l1
+    put ag_m 5 l5
+  end
+  n2 = ag_read_file t_ag_pup buf
+  if gt n2 0
+    up = ulong 0
+    for i ulong n2 bound 20
+      c = get buf i
+      if or lt c 48 gt c 57
+        break
+      end
+      up = add mul up 10 ulong sub c 48
+    end
+    put ag_m 14 up
+  end
+end
+
+fn ag_try_temp path view uchar * to ulong
+  buf = new uchar 4096 0
+  n = ag_read_file path buf
+  if eq n 0
+    ret 0
+  end
+  v = ulong 0
+  got = false
+  for i ulong n bound 16
+    c = get buf i
+    if and ge c 48 le c 57
+      v = add mul v 10 ulong sub c 48
+      got = true
+    else
+      if got
+        break
+      end
+      if eq c 45
+        ret 0
+      end
+    end
+  end
+  if not got
+    ret 0
+  end
+  if gt v 1000
+    ret div v 100
+  end
+  ret mul v 10
+end
+
+fn ag_collect_temp to void
+  t = ag_try_temp t_ag_tz0
+  if eq t 0
+    t = ag_try_temp t_ag_hw0
+  end
+  if eq t 0
+    t = ag_try_temp t_ag_hw1
+  end
+  if eq t 0
+    t = ag_try_temp t_ag_hw2
+  end
+  if eq t 0
+    t = ag_try_temp t_ag_hw3
+  end
+  put ag_m 6 t
+end
+
+fn ag_parse_df_cols pos ulong n ulong nums edit ulong 4 to void
+  p = pos
+  for col ulong 3
+    while lt p n bound 64
+      if ne get ag_cmd_out p 32
+        break
+      end
+      p = add p 1
+    end
+    v = ulong 0
+    while lt p n bound 24
+      c = get ag_cmd_out p
+      if or lt c 48 gt c 57
+        break
+      end
+      v = add mul v 10 ulong sub c 48
+      p = add p 1
+    end
+    put nums col v
+  end
+end
+
+fn ag_store_df nums view ulong 4 out_pct ulong out_free ulong out_tot ulong to void
+  tot_kb = get nums 0
+  used_kb = get nums 1
+  avail_kb = get nums 2
+  if eq tot_kb 0
+    ret
+  end
+  denom = add used_kb avail_kb
+  if eq denom 0
+    denom = tot_kb
+  end
+  pct = div mul used_kb 1000 denom
+  put ag_m out_pct pct
+  put ag_m out_free div avail_kb 1024
+  put ag_m out_tot div tot_kb 1024
+end
+
+note Parse second line of `df -Pk <mount>` (Filesystem 1024-blocks Used Available Capacity Mounted)
+fn ag_collect_df mnt view uchar * out_pct ulong out_free ulong out_tot ulong to void
+  pkt = new uchar 512 0
+  nums = new ulong 4 0
+  le_put16 pkt 0 3
+  p = ulong 2
+  p = ag_pack_add pkt p t_ag_df
+  p = ag_pack_add pkt p t_ag_df_arg
+  p = ag_pack_add pkt p mnt
+  n = ag_run_cmd pkt p
+  if lt n 20
+    ret
+  end
+  pos = ulong 0
+  while lt pos n bound 512
+    if eq get ag_cmd_out pos 10
+      pos = add pos 1
+      break
+    end
+    pos = add pos 1
+  end
+  if ge pos n
+    ret
+  end
+  while lt pos n bound 256
+    if eq get ag_cmd_out pos 32
+      break
+    end
+    pos = add pos 1
+  end
+  ag_parse_df_cols pos n nums
+  ag_store_df nums out_pct out_free out_tot
+end
+
+note Count uninterruptible D-state processes from /proc/<pid>/stat
+fn ag_check_pid_dstate pbuf view uchar 4096 noff ulong nlen ulong to ulong
+  if or eq nlen 0 gt nlen 10
+    ret 0
+  end
+  for i ulong nlen bound 10
+    c = get pbuf add noff i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+  end
+  path = new uchar 64 0
+  p = ulong 0
+  for i ulong len t_ag_proc bound 8
+    put path p get t_ag_proc i
+    p = add p 1
+  end
+  put path p uchar 47
+  p = add p 1
+  for i ulong nlen bound 10
+    put path p get pbuf add noff i
+    p = add p 1
+  end
+  for i ulong len t_ag_pstat_s bound 8
+    put path p get t_ag_pstat_s i
+    p = add p 1
+  end
+  fd = fopen path 0 p 0 0
+  if lt fd 0
+    ret 0
+  end
+  sb = new uchar 256 0
+  rd = read int fd sb 0 250
+  fc = fclose int fd
+  if lt rd 10
+    ret 0
+  end
+  rp = ulong 0
+  for i ulong ulong rd bound 250
+    if eq get sb i 41
+      rp = i
+    end
+  end
+  if and gt rp 0 lt add rp 2 ulong rd
+    if eq get sb add rp 2 68
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn ag_collect_dstate to void
+  dfd = fopen t_ag_proc 0 len t_ag_proc 16384 0
+  if lt dfd 0
+    ret
+  end
+  dbuf = new uchar 4096 0
+  dcnt = ulong 0
+  for pass ulong 64
+    n = getdnts int dfd dbuf 0 4096
+    if le n 0
+      break
+    end
+    pos = ulong 0
+    while lt pos ulong n bound 256
+      reclen = le_get16 dbuf add pos 16
+      if lt reclen 20
+        break
+      end
+      noff = add pos 19
+      nlen = ulong 0
+      while lt add noff nlen add pos reclen bound 64
+        if eq get dbuf add noff nlen 0
+          break
+        end
+        nlen = add nlen 1
+      end
+      dcnt = add dcnt ag_check_pid_dstate dbuf noff nlen
+      pos = add pos reclen
+    end
+  end
+  fc = fclose int dfd
+  put ag_m 15 dcnt
+end
+
+note Sign ag_body[0..ag_blen) with Ed25519 and POST to ip:port
+fn ag_h_put_crlf s view uchar * to void
+  p = get ag_hlen 0
+  for i ulong len s bound 256
+    c = get s i
+    if eq c 10
+      put ag_http p uchar 13
+      p = add p 1
+      put ag_http p uchar 10
+      p = add p 1
+    else
+      put ag_http p c
+      p = add p 1
+    end
+  end
+  put ag_hlen 0 p
+end
+
+fn ag_h_put_u64 v ulong to void
+  p = get ag_hlen 0
+  if eq v 0
+    put ag_http p uchar 48
+    put ag_hlen 0 add p 1
+    ret
+  end
+  tmp = new uchar 24 0
+  cnt = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp cnt uchar add 48 rem x 10
+    x = div x 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 24
+    cnt = sub cnt 1
+    put ag_http p get tmp cnt
+    p = add p 1
+  end
+  put ag_hlen 0 p
+end
+
+fn ag_sign_body shex edit uchar 128 to void
+  blen = get ag_blen 0
+  seed = new uchar 32 0
+  msg = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 32
+    put seed i get ag_seed i
+  end
+  for i ulong blen bound 8000
+    put msg i get ag_body i
+  end
+  ues_sign seed msg blen sg
+  hex_encode_into sg 0 64 shex
+end
+
+fn ag_build_signed_post is_ops bool to void
+  shex = new uchar 128 0
+  ag_sign_body shex
+  put ag_hlen 0 0
+  if is_ops
+    ag_h_put_crlf t_ag_post_ops
+  else
+    ag_h_put_crlf t_ag_post_ing
+  end
+  p = get ag_hlen 0
+  for i ulong get ag_dev_len 0 bound 32
+    put ag_http p get ag_dev i
+    p = add p 1
+  end
+  put ag_hlen 0 p
+  ag_h_put_crlf t_ag_hdr_sig
+  p = get ag_hlen 0
+  for i ulong 128
+    put ag_http p get shex i
+    p = add p 1
+  end
+  put ag_hlen 0 p
+  ag_h_put_crlf t_ag_hdr_cl
+  ag_h_put_u64 get ag_blen 0
+  ag_h_put_crlf t_ag_hdr_end
+  p = get ag_hlen 0
+  for i ulong get ag_blen 0 bound 8000
+    put ag_http p get ag_body i
+    p = add p 1
+  end
+  put ag_hlen 0 p
+end
+
+fn ag_recv_is_200 fd int to bool
+  rb = new uchar 256 0
+  if le waitio fd 1 4000000000 0
+    ret false
+  end
+  rd = recv fd rb 0 250 0
+  if lt rd 12
+    ret false
+  end
+  if ne get rb 9 50
+    ret false
+  end
+  if ne get rb 10 48
+    ret false
+  end
+  ret eq get rb 11 48
+end
+
+fn ag_http_send_ip b0 uchar b1 uchar b2 uchar b3 uchar port ulong to bool
+  sa = new uchar 16 0
+  fd = socknew 2 2049 0
+  if lt fd 0
+    ret false
+  end
+  put sa 0 uchar 2
+  put sa 1 uchar 0
+  put sa 2 uchar and shr port 8 255
+  put sa 3 uchar and port 255
+  put sa 4 b0
+  put sa 5 b1
+  put sa 6 b2
+  put sa 7 b3
+  cr = connect int fd sa 0 16
+  if lt cr 0
+    if ne cr -115
+      fc = fclose int fd
+      ret false
+    end
+    w = waitio int fd 4 3000000000
+    if le w 0
+      fc = fclose int fd
+      ret false
+    end
+  end
+  tot = get ag_hlen 0
+  sent = ulong 0
+  while lt sent tot bound 1024
+    k = send int fd ag_http sent sub tot sent 16384
+    if lt k 0
+      if eq k -11
+        w = waitio int fd 4 3000000000
+        if le w 0
+          fc = fclose int fd
+          ret false
+        end
+        continue
+      end
+      fc = fclose int fd
+      ret false
+    end
+    if eq k 0
+      fc = fclose int fd
+      ret false
+    end
+    sent = add sent ulong k
+  end
+  ok = ag_recv_is_200 int fd
+  fc = fclose int fd
+  ret ok
+end
+
+fn ag_post_with_fallback is_ops bool to bool
+  ag_build_signed_post is_ops
+  if ag_http_send_ip get ag_pri_ip 0 get ag_pri_ip 1 get ag_pri_ip 2 get ag_pri_ip 3 get ag_pri_port 0
+    ret true
+  end
+  if gt get ag_fb_port 0 0
+    if ag_http_send_ip get ag_fb_ip 0 get ag_fb_ip 1 get ag_fb_ip 2 get ag_fb_ip 3 get ag_fb_port 0
+      ret true
+    end
+  end
+  ret false
+end
+
+note Parse `tailscale status` lines stripping column 0 (IP) completely -> TAILNET|name\tos\t0|1\tstatus\n
+fn ag_skip_ws pos ulong lim ulong to ulong
+  while lt pos lim bound 128
+    c = get ag_cmd_out pos
+    if and ne c 32 ne c 9
+      break
+    end
+    pos = add pos 1
+  end
+  ret pos
+end
+
+fn ag_skip_tok pos ulong lim ulong to ulong
+  while lt pos lim bound 128
+    c = get ag_cmd_out pos
+    if or eq c 32 or eq c 9 or eq c 10 eq c 13
+      break
+    end
+    pos = add pos 1
+  end
+  ret pos
+end
+
+fn ag_b_cmd_tok s ulong e ulong to void
+  n = sub e s
+  if gt n 31
+    n = 31
+  end
+  for k ulong n bound 31
+    ag_b_ch get ag_cmd_out add s k
+  end
+end
+
+fn ag_b_cmd_status c4 ulong nl ulong to void
+  is_off = false
+  if ge sub nl c4 7
+    if eq get ag_cmd_out c4 111
+      if eq get ag_cmd_out add c4 1 102
+        if eq get ag_cmd_out add c4 2 102
+          is_off = true
+        end
+      end
+    end
+  end
+  if is_off
+    ag_b_ch uchar 48
+  else
+    ag_b_ch uchar 49
+  end
+  ag_b_ch uchar 9
+  rem_l = sub nl c4
+  if gt rem_l 31
+    rem_l = 31
+  end
+  e = ulong 0
+  for k ulong rem_l bound 31
+    ch = get ag_cmd_out add c4 k
+    if or eq ch 59 eq ch 124
+      break
+    end
+    e = add k 1
+  end
+  while gt e 0 bound 32
+    ch = get ag_cmd_out add c4 sub e 1
+    if or eq ch 32 or eq ch 9 or eq ch 13 eq ch 10
+      e = sub e 1
+    else
+      break
+    end
+  end
+  for k ulong e bound 31
+    ch = get ag_cmd_out add c4 k
+    if and ge ch 32 le ch 126
+      ag_b_ch ch
+    end
+  end
+  ag_b_ch uchar 10
+end
+
+fn ag_parse_tn_row pos ulong nl ulong to bool
+  p = ag_skip_ws pos nl
+  if ge p nl
+    ret false
+  end
+  ch0 = get ag_cmd_out p
+  if or lt ch0 48 gt ch0 57
+    ret false
+  end
+  p = ag_skip_tok p nl
+  c1 = ag_skip_ws p nl
+  c1e = ag_skip_tok c1 nl
+  p = ag_skip_ws c1e nl
+  p = ag_skip_tok p nl
+  c3 = ag_skip_ws p nl
+  c3e = ag_skip_tok c3 nl
+  if or le c1e c1 le c3e c3
+    ret false
+  end
+  ag_b_cmd_tok c1 c1e
+  ag_b_ch uchar 9
+  ag_b_cmd_tok c3 c3e
+  ag_b_ch uchar 9
+  c4 = ag_skip_ws c3e nl
+  ag_b_cmd_status c4 nl
+  ret true
+end
+
+fn ag_push_tailnet_ops now_s ulong seq ulong to void
+  pkt = new uchar 512 0
+  le_put16 pkt 0 2
+  p = ulong 2
+  p = ag_pack_add pkt p t_ag_ts
+  p = ag_pack_add pkt p t_ag_ts_st
+  n = ag_run_cmd pkt p
+  if eq n 0
+    ret
+  end
+  ag_b_reset
+  ag_b_txt t_ag_tn_pfx
+  ag_b_u64 now_s
+  ag_b_txt t_ag_seq_k
+  ag_b_u64 seq
+  ag_b_ch uchar 10
+  pos = ulong 0
+  rows = ulong 0
+  while and lt pos n lt rows 16 bound 256
+    nl = pos
+    while lt nl n bound 512
+      if eq get ag_cmd_out nl 10
+        break
+      end
+      nl = add nl 1
+    end
+    if ag_parse_tn_row pos nl
+      rows = add rows 1
+    end
+    pos = add nl 1
+  end
+  if gt rows 0
+    ok = ag_post_with_fallback true
+  end
+end
+
+fn ag_buf_has_txt buf view uchar 4096 n ulong pat view uchar * to bool
+  pn = len pat
+  if lt n pn
+    ret false
+  end
+  lim = add sub n pn 1
+  for i ulong lim bound 4096
+    if mem_has_prefix buf i sub n i pat
+      ret true
+    end
+  end
+  ret false
+end
+
+note Count anonymized fail2ban Ban entries (integer count ONLY, zero raw IP extraction)
+fn ag_count_f2b_bans to ulong
+  fd = fopen t_ag_f2b 0 len t_ag_f2b 0 0
+  if lt fd 0
+    ret 0
+  end
+  buf = new uchar 4096 0
+  bans = ulong 0
+  for pass ulong 64
+    rd = read int fd buf 0 4096
+    if le rd 0
+      break
+    end
+    n = ulong rd
+    if ge n 5
+      lim = sub n 4
+      for i ulong lim bound 4096
+        if mem_has_prefix buf i sub n i t_ag_f2b_ban
+          bans = add bans 1
+        end
+      end
+    end
+  end
+  fc = fclose int fd
+  ret bans
+end
+
+note Check exposure.json status/upnp flags ONLY (zero public IP read or transmitted)
+fn ag_check_exposure_ok to bool
+  buf = new uchar 4096 0
+  n = ag_read_file t_ag_exp buf
+  if eq n 0
+    ret true
+  end
+  if not ag_buf_has_txt buf n t_ag_exp_ok
+    ret false
+  end
+  ret ag_buf_has_txt buf n t_ag_exp_upnp
+end
+
+fn ag_count_sd_repos to ulong
+  dfd = fopen t_ag_sd_git 0 len t_ag_sd_git 16384 0
+  if lt dfd 0
+    ret 0
+  end
+  dbuf = new uchar 4096 0
+  cnt = ulong 0
+  for pass ulong 32
+    n = getdnts int dfd dbuf 0 4096
+    if le n 0
+      break
+    end
+    pos = ulong 0
+    while lt pos ulong n bound 256
+      reclen = le_get16 dbuf add pos 16
+      if lt reclen 20
+        break
+      end
+      noff = add pos 19
+      if ne get dbuf noff 46
+        cnt = add cnt 1
+      end
+      pos = add pos reclen
+    end
+  end
+  fc = fclose int dfd
+  ret cnt
+end
+
+fn ag_edge_state_changed sig ulong to bool
+  buf = new uchar 4096 0
+  n = ag_read_file t_ag_state buf
+  if gt n 0
+    prev = parse_u64_slice buf 0 n
+    if eq prev sig
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ag_edge_state_save sig ulong to void
+  tmp = new uchar 32 0
+  obuf = new uchar 32 0
+  cnt = ulong 0
+  x = sig
+  if eq x 0
+    put obuf 0 uchar 48
+    put obuf 1 uchar 10
+    cnt = 2
+  else
+    while gt x 0 bound 24
+      put tmp cnt uchar add 48 rem x 10
+      x = div x 10
+      cnt = add cnt 1
+    end
+    for i ulong cnt bound 24
+      put obuf i get tmp sub sub cnt 1 i
+    end
+    put obuf cnt uchar 10
+    cnt = add cnt 1
+  end
+  fd = fopen t_ag_state 0 len t_ag_state 577 384
+  if ge fd 0
+    ok = write_all int fd obuf 0 cnt
+    fc = fclose int fd
+  end
+end
+
+fn ag_cmd_starts_active n ulong to bool
+  if lt n 6
+    ret false
+  end
+  for i ulong 6
+    if ne get ag_cmd_out i get t_ag_active i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ag_emit_edge_body now_s ulong seq ulong n ulong exp_ok ulong bans ulong to void
+  rcnt = ag_count_sd_repos
+  ag_b_reset
+  ag_b_txt t_ag_ev_pfx
+  ag_b_u64 now_s
+  ag_b_txt t_ag_seq_k
+  ag_b_u64 seq
+  ag_b_txt t_ag_ev_edge
+  if gt n 0
+    el = n
+    if gt el 16
+      el = 16
+    end
+    for i ulong el bound 16
+      c = get ag_cmd_out i
+      if or eq c 10 eq c 13
+        break
+      end
+      ag_b_ch c
+    end
+  else
+    ag_b_ch uchar 63
+  end
+  if eq exp_ok 1
+    ag_b_txt t_ag_ev_exp_ok
+  else
+    ag_b_txt t_ag_ev_exp_wn
+  end
+  ag_b_txt t_ag_ev_bans
+  ag_b_u64 bans
+  ag_b_txt t_ag_ev_git
+  ag_b_u64 rcnt
+end
+
+fn ag_push_pi5_edge_ops now_s ulong seq ulong bans ulong to void
+  pkt = new uchar 512 0
+  le_put16 pkt 0 3
+  p = ulong 2
+  p = ag_pack_add pkt p t_ag_sctl
+  p = ag_pack_add pkt p t_ag_sctl_a
+  p = ag_pack_add pkt p t_ag_sctl_t
+  n = ag_run_cmd pkt p
+  edge_ok = ulong 0
+  if ag_cmd_starts_active n
+    edge_ok = 1
+  end
+  exp_ok = ulong 0
+  if ag_check_exposure_ok
+    exp_ok = 1
+  end
+  sig = mul div now_s 3600 10000
+  sig = add sig mul edge_ok 1000
+  sig = add sig mul exp_ok 100
+  sig = add sig rem bans 100
+  if not ag_edge_state_changed sig
+    ret
+  end
+  ag_emit_edge_body now_s seq n exp_ok bans
+  if ag_post_with_fallback true
+    ag_edge_state_save sig
+  end
+end
+
+fn ag_push_custom_event now_s ulong seq ulong to bool
+  ag_b_reset
+  ag_b_txt t_ag_ev_pfx
+  ag_b_u64 now_s
+  ag_b_txt t_ag_seq_k
+  ag_b_u64 seq
+  ag_b_txt t_ag_ev_cat
+  for i ulong get ag_ev_cat_len 0 bound 16
+    ag_b_ch get ag_ev_cat i
+  end
+  ag_b_txt t_ag_ev_dev
+  for i ulong get ag_dev_len 0 bound 32
+    ag_b_ch get ag_dev i
+  end
+  ag_b_txt t_ag_ev_msg
+  for i ulong get ag_ev_msg_len 0 bound 150
+    ag_b_ch get ag_ev_msg i
+  end
+  ret ag_post_with_fallback true
+end
+
+fn ag_build_telemetry_body now_s ulong seq ulong to void
+  ag_b_reset
+  ag_b_txt t_ag_omfw
+  for i ulong get ag_dev_len 0 bound 32
+    ag_b_ch get ag_dev i
+  end
+  ag_b_txt t_ag_ts_k
+  ag_b_u64 now_s
+  ag_b_txt t_ag_seq_k
+  ag_b_u64 seq
+  ag_b_txt t_ag_cpu_k
+  ag_b_u64 get ag_m 0
+  ag_b_txt t_ag_mem_k
+  ag_b_u64 get ag_m 1
+  ag_b_txt t_ag_dr_k
+  ag_b_u64 get ag_m 2
+  ag_b_txt t_ag_de_k
+  ag_b_u64 get ag_m 3
+  ag_b_txt t_ag_l1_k
+  ag_b_u64 get ag_m 4
+  ag_b_txt t_ag_l5_k
+  ag_b_u64 get ag_m 5
+  ag_b_txt t_ag_tp_k
+  ag_b_u64 get ag_m 6
+  ag_b_txt t_ag_mu_k
+  ag_b_u64 get ag_m 8
+  ag_b_txt t_ag_mt_k
+  ag_b_u64 get ag_m 9
+  ag_b_txt t_ag_rf_k
+  ag_b_u64 get ag_m 10
+  ag_b_txt t_ag_rt_k
+  ag_b_u64 get ag_m 11
+  ag_b_txt t_ag_ef_k
+  ag_b_u64 get ag_m 12
+  ag_b_txt t_ag_et_k
+  ag_b_u64 get ag_m 13
+  ag_b_txt t_ag_up_k
+  ag_b_u64 get ag_m 14
+  ag_b_txt t_ag_ds_k
+  ag_b_u64 get ag_m 15
+  ag_b_txt t_ag_sc_k
+  ag_b_u64 get ag_m 16
+end
+
+fn ag_load_seed_arg to bool
+  a2 = new uchar 256 0
+  sbuf = new uchar 128 0
+  sd = new uchar 32 0
+  n2 = argread 2 a2 0 240
+  if le n2 0
+    ret false
+  end
+  fd = fopen a2 0 ulong n2 0 0
+  if lt fd 0
+    ret false
+  end
+  rd = read int fd sbuf 0 128
+  fc = fclose int fd
+  if lt rd 64
+    ret false
+  end
+  if not hex_decode_into sbuf 0 32 sd
+    ret false
+  end
+  for i ulong 32
+    put ag_seed i get sd i
+  end
+  ret true
+end
+
+fn ag_load_ep_args to bool
+  a3 = new uchar 64 0
+  a4 = new uchar 64 0
+  pip = new uchar 4 0
+  fip = new uchar 4 0
+  n3 = argread 3 a3 0 60
+  if le n3 0
+    ret false
+  end
+  pp = ag_parse_ipv4_port a3 ulong n3 pip
+  if eq pp 0
+    ret false
+  end
+  for i ulong 4
+    put ag_pri_ip i get pip i
+  end
+  put ag_pri_port 0 pp
+  n4 = argread 4 a4 0 60
+  if gt n4 0
+    fp = ag_parse_ipv4_port a4 ulong n4 fip
+    for i ulong 4
+      put ag_fb_ip i get fip i
+    end
+    put ag_fb_port 0 fp
+  end
+  ret true
+end
+
+fn ag_load_args to bool
+  ac = argcnt
+  if lt ac 5
+    ret false
+  end
+  a1 = new uchar 64 0
+  a5 = new uchar 64 0
+  a6 = new uchar 32 0
+  a7 = new uchar 160 0
+  n1 = argread 1 a1 0 32
+  if le n1 0
+    ret false
+  end
+  for i ulong ulong n1 bound 32
+    put ag_dev i get a1 i
+  end
+  put ag_dev_len 0 ulong n1
+  if not ag_load_seed_arg
+    ret false
+  end
+  if not ag_load_ep_args
+    ret false
+  end
+  put ag_pi5_ops 0 0
+  put ag_ev_mode 0 0
+  if ge ac 6
+    n5 = argread 5 a5 0 60
+    if and gt n5 0 mem_eq_txt a5 0 ulong n5 t_ag_flag_pi5
+      put ag_pi5_ops 0 1
+    end
+    if and gt n5 0 mem_eq_txt a5 0 ulong n5 t_ag_flag_evt
+      if lt ac 8
+        ret false
+      end
+      n6 = argread 6 a6 0 16
+      n7 = argread 7 a7 0 150
+      if or le n6 0 le n7 0
+        ret false
+      end
+      for i ulong ulong n6 bound 16
+        put ag_ev_cat i get a6 i
+      end
+      put ag_ev_cat_len 0 ulong n6
+      for i ulong ulong n7 bound 150
+        put ag_ev_msg i get a7 i
+      end
+      put ag_ev_msg_len 0 ulong n7
+      put ag_ev_mode 0 1
+    end
+  end
+  ret true
+end
+
+fn main to int
+  if not ag_load_args
+    x = write 2 t_ag_usage 0 len t_ag_usage
+    ret 1
+  end
+  ns = ulong realns
+  now_s = div ns 1000000000
+  ms_seq = div ns 1000000
+  if ne get ag_ev_mode 0 0
+    if ag_push_custom_event now_s ms_seq
+      x = write 1 t_ag_ok_out 0 len t_ag_ok_out
+      ret 0
+    end
+    x = write 2 t_ag_err_out 0 len t_ag_err_out
+    ret 2
+  end
+  ag_collect_cpu
+  ag_collect_mem
+  ag_collect_load_up
+  ag_collect_temp
+  ag_collect_df t_ag_root 2 10 11
+  ag_collect_df t_ag_sd 3 12 13
+  ag_collect_dstate
+  bans = ulong 0
+  if ne get ag_pi5_ops 0 0
+    bans = ag_count_f2b_bans
+    put ag_m 16 bans
+  end
+  ns = ulong realns
+  now_s = div ns 1000000000
+  base_seq = mul now_s 1000
+  ag_build_telemetry_body now_s base_seq
+  ok = ag_post_with_fallback false
+  if ne get ag_pi5_ops 0 0
+    ag_push_tailnet_ops now_s add base_seq 1
+    ag_push_pi5_edge_ops now_s add base_seq 2 bans
+  end
+  if ok
+    x = write 1 t_ag_ok_out 0 len t_ag_ok_out
+    ret 0
+  end
+  x = write 2 t_ag_err_out 0 len t_ag_err_out
+  ret 2
+end

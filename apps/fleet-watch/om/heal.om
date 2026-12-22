@@ -1,0 +1,462 @@
+note SPDX-License-Identifier: Apache-2.0
+note omega-fleet-watch/om/heal.om: Pure seeded OM-2 automatic safe self-healing on Pi 5
+note When Pi 5 root disk >= 75%, prunes old timestamped releases under <releases_root>/releases/
+note strictly preserving: (1) current symlink target, (2) previous-release target, (3) 3 newest releases.
+note Refuses symlinks, dot-paths, and any name not matching exact 16-byte YYYYMMDDTHHMMSSZ format.
+note Zero shell, zero rm -rf, zero sudo. Compose after om/store.om.
+
+const HL_MAX_RELS ulong 64
+const HL_O_DIR_NOF int 49152
+
+global g_hl_names uchar 1024
+global g_hl_cnt ulong 1
+global g_hl_cur uchar 32
+global g_hl_cur_len ulong 1
+global g_hl_prev uchar 32
+global g_hl_prev_len ulong 1
+global g_hl_bytes ulong 1
+global g_hl_pruned ulong 1
+global g_hl_kept ulong 1
+
+text t_hl_cur "/current"
+text t_hl_prev "/previous-release"
+text t_hl_rels "/releases"
+text t_hl_msg_a "auto-heal pruned="
+text t_hl_msg_b " kept="
+text t_hl_msg_c " freed_kb="
+text t_hl_msg_d " trigger_disk_x10="
+
+fn hl_is_valid_rel_name buf view uchar * off ulong n ulong to bool
+  if ne n 16
+    ret false
+  end
+  for i ulong 8
+    c = get buf add off i
+    if or lt c 48 gt c 57
+      ret false
+    end
+  end
+  if ne get buf add off 8 84
+    ret false
+  end
+  for i ulong 6
+    c = get buf add off add 9 i
+    if or lt c 48 gt c 57
+      ret false
+    end
+  end
+  if ne get buf add off 15 90
+    ret false
+  end
+  ret true
+end
+
+fn hl_extract_base src view uchar * n ulong dst edit uchar * to ulong
+  e = n
+  while gt e 0 bound 256
+    c = get src sub e 1
+    if or eq c 10 or eq c 13 or eq c 32 eq c 47
+      e = sub e 1
+    else
+      break
+    end
+  end
+  s = e
+  while gt s 0 bound 256
+    if eq get src sub s 1 47
+      break
+    end
+    s = sub s 1
+  end
+  bl = sub e s
+  if not hl_is_valid_rel_name src s bl
+    ret 0
+  end
+  for i ulong 16
+    put dst i get src add s i
+  end
+  ret 16
+end
+
+fn hl_join_path out_p edit uchar 512 a view uchar * b view uchar * to ulong
+  al = len a
+  bl = len b
+  if gt add add al 1 bl 512
+    ret 0
+  end
+  for i ulong al bound 384
+    put out_p i get a i
+  end
+  put out_p al uchar 47
+  for i ulong bl bound 128
+    put out_p add add al 1 i get b i
+  end
+  ret add add al 1 bl
+end
+
+fn hl_join_txt out_p edit uchar 384 a view uchar * suf view uchar * to ulong
+  al = len a
+  sl = len suf
+  if gt add al sl 384
+    ret 0
+  end
+  for i ulong al bound 256
+    put out_p i get a i
+  end
+  for i ulong sl bound 64
+    put out_p add al i get suf i
+  end
+  ret add al sl
+end
+
+fn hl_is_dot buf view uchar * off ulong n ulong to bool
+  if and eq n 1 eq get buf off 46
+    ret true
+  end
+  if and eq n 2 and eq get buf off 46 eq get buf add off 1 46
+    ret true
+  end
+  ret false
+end
+
+fn hl_dname_len buf view uchar * noff ulong lim ulong to ulong
+  nl = ulong 0
+  while lt add noff nl lim bound 256
+    if eq get buf add noff nl 0
+      break
+    end
+    nl = add nl 1
+  end
+  ret nl
+end
+
+fn hl_rm_child path view uchar 512 plen ulong dbuf view uchar 4096 pos ulong depth ulong to void
+  reclen = le_get16 dbuf add pos 16
+  noff = add pos 19
+  nlen = hl_dname_len dbuf noff add pos reclen
+  if or eq nlen 0 hl_is_dot dbuf noff nlen
+    ret
+  end
+  child = new uchar 512 0
+  cl = hl_join_path child part path 0 plen part dbuf noff nlen
+  if gt cl 0
+    ok = hl_rm_tree child cl add depth 1
+  end
+end
+
+fn hl_rm_dir path view uchar 512 plen ulong depth ulong to bool
+  dfd = fopen path 0 plen HL_O_DIR_NOF 0
+  if lt dfd 0
+    ret false
+  end
+  dbuf = new uchar 4096 0
+  for pass ulong 512
+    n = getdnts int dfd dbuf 0 4096
+    if le n 0
+      break
+    end
+    pos = ulong 0
+    while lt pos ulong n bound 256
+      reclen = le_get16 dbuf add pos 16
+      if lt reclen 20
+        break
+      end
+      hl_rm_child path plen dbuf pos depth
+      pos = add pos reclen
+    end
+  end
+  fc = fclose int dfd
+  ret eq rmdir path 0 plen 0
+end
+
+fn hl_rm_tree path view uchar 512 plen ulong depth ulong to bool
+  if gt depth 16
+    ret false
+  end
+  st = new uchar 128 0
+  if ne lstat path 0 plen st 0 128 0
+    ret false
+  end
+  ftype = and le_get32 st 16 61440
+  if ne ftype 16384
+    sz = le_get64 st 48
+    if eq unlink path 0 plen 0
+      put g_hl_bytes 0 add get g_hl_bytes 0 sz
+      ret true
+    end
+    ret false
+  end
+  ret hl_rm_dir path plen depth
+end
+
+fn hl_cmp_desc a_idx ulong b_idx ulong to bool
+  ao = mul a_idx 16
+  bo = mul b_idx 16
+  for i ulong 16
+    ca = get g_hl_names add ao i
+    cb = get g_hl_names add bo i
+    if ne ca cb
+      ret gt ca cb
+    end
+  end
+  ret false
+end
+
+fn hl_swap_names a_idx ulong b_idx ulong to void
+  ao = mul a_idx 16
+  bo = mul b_idx 16
+  for i ulong 16
+    t = get g_hl_names add ao i
+    put g_hl_names add ao i get g_hl_names add bo i
+    put g_hl_names add bo i t
+  end
+end
+
+fn hl_sort_desc to void
+  n = get g_hl_cnt 0
+  if le n 1
+    ret
+  end
+  for i ulong n bound 64
+    j = add i 1
+    while lt j n bound 64
+      if hl_cmp_desc j i
+        hl_swap_names i j
+      end
+      j = add j 1
+    end
+  end
+end
+
+fn hl_matches_pinned idx ulong to bool
+  off = mul idx 16
+  if eq get g_hl_cur_len 0 16
+    eqc = true
+    for i ulong 16
+      if ne get g_hl_names add off i get g_hl_cur i
+        eqc = false
+        break
+      end
+    end
+    if eqc
+      ret true
+    end
+  end
+  if eq get g_hl_prev_len 0 16
+    eqp = true
+    for i ulong 16
+      if ne get g_hl_names add off i get g_hl_prev i
+        eqp = false
+        break
+      end
+    end
+    if eqp
+      ret true
+    end
+  end
+  ret false
+end
+
+fn hl_read_pins root view uchar * rlen ulong to void
+  pbuf = new uchar 384 0
+  rbuf = new uchar 256 0
+  b16 = new uchar 16 0
+  cl = hl_join_txt pbuf part root 0 rlen t_hl_cur
+  if gt cl 0
+    rl = readlnk pbuf 0 cl rbuf 0 250
+    if gt rl 0
+      if eq hl_extract_base rbuf ulong rl b16 16
+        for i ulong 16
+          put g_hl_cur i get b16 i
+        end
+        put g_hl_cur_len 0 16
+      end
+    end
+  end
+  pl = hl_join_txt pbuf part root 0 rlen t_hl_prev
+  if gt pl 0
+    rlp = readlnk pbuf 0 pl rbuf 0 250
+    if gt rlp 0
+      if eq hl_extract_base rbuf ulong rlp b16 16
+        for i ulong 16
+          put g_hl_prev i get b16 i
+        end
+        put g_hl_prev_len 0 16
+      end
+    else
+      pfd = fopen pbuf 0 pl 0 0
+      if ge pfd 0
+        pr = read int pfd rbuf 0 128
+        fc = fclose int pfd
+        if gt pr 0
+          if eq hl_extract_base rbuf ulong pr b16 16
+            for i ulong 16
+              put g_hl_prev i get b16 i
+            end
+            put g_hl_prev_len 0 16
+          end
+        end
+      end
+    end
+  end
+end
+
+fn hl_try_add_rel rdir view uchar 384 rlp ulong dbuf view uchar 4096 noff ulong nlen ulong to void
+  if ge get g_hl_cnt 0 HL_MAX_RELS
+    ret
+  end
+  if not hl_is_valid_rel_name dbuf noff nlen
+    ret
+  end
+  cand = new uchar 512 0
+  st = new uchar 128 0
+  cp = hl_join_path cand part rdir 0 rlp part dbuf noff nlen
+  if eq cp 0
+    ret
+  end
+  if ne lstat cand 0 cp st 0 128 0
+    ret
+  end
+  if ne and le_get32 st 16 61440 16384
+    ret
+  end
+  idx = get g_hl_cnt 0
+  dst = mul idx 16
+  for k ulong 16
+    put g_hl_names add dst k get dbuf add noff k
+  end
+  put g_hl_cnt 0 add idx 1
+end
+
+fn hl_scan_releases rdir view uchar 384 rlp ulong to void
+  dfd = fopen rdir 0 rlp HL_O_DIR_NOF 0
+  if lt dfd 0
+    ret
+  end
+  dbuf = new uchar 4096 0
+  for pass ulong 32
+    n = getdnts int dfd dbuf 0 4096
+    if le n 0
+      break
+    end
+    pos = ulong 0
+    while lt pos ulong n bound 256
+      reclen = le_get16 dbuf add pos 16
+      if lt reclen 20
+        break
+      end
+      noff = add pos 19
+      nlen = hl_dname_len dbuf noff add pos reclen
+      hl_try_add_rel rdir rlp dbuf noff nlen
+      pos = add pos reclen
+    end
+  end
+  fc = fclose int dfd
+end
+
+fn hl_prune_one rdir view uchar 384 rlp ulong idx ulong to void
+  name16 = new uchar 16 0
+  cand = new uchar 512 0
+  off = mul idx 16
+  for k ulong 16
+    put name16 k get g_hl_names add off k
+  end
+  cp = hl_join_path cand part rdir 0 rlp part name16 0 16
+  if gt cp 0
+    if hl_rm_tree cand cp 0
+      put g_hl_pruned 0 add get g_hl_pruned 0 1
+    else
+      put g_hl_kept 0 add get g_hl_kept 0 1
+    end
+  end
+end
+
+fn heal_prune_releases root view uchar * rlen ulong keep_n ulong to ulong
+  put g_hl_cnt 0 0
+  put g_hl_cur_len 0 0
+  put g_hl_prev_len 0 0
+  put g_hl_bytes 0 0
+  put g_hl_pruned 0 0
+  put g_hl_kept 0 0
+  if eq rlen 0
+    ret 0
+  end
+  hl_read_pins root rlen
+  if ne get g_hl_cur_len 0 16
+    ret 0
+  end
+  rdir = new uchar 384 0
+  rlp = hl_join_txt rdir part root 0 rlen t_hl_rels
+  if eq rlp 0
+    ret 0
+  end
+  hl_scan_releases rdir rlp
+  hl_sort_desc
+  tot_r = get g_hl_cnt 0
+  for i ulong tot_r bound 64
+    if or lt i keep_n hl_matches_pinned i
+      put g_hl_kept 0 add get g_hl_kept 0 1
+    else
+      hl_prune_one rdir rlp i
+    end
+  end
+  ret get g_hl_pruned 0
+end
+
+fn hl_log_heal dev_idx ulong ts ulong pruned ulong droot ulong to void
+  msg = new uchar 384 0
+  db = new uchar 32 0
+  p = ulong 0
+  p = st_buf_put_txt msg p 200 t_hl_msg_a
+  p = st_buf_put_u64 msg p 200 pruned
+  p = st_buf_put_txt msg p 200 t_hl_msg_b
+  p = st_buf_put_u64 msg p 200 get g_hl_kept 0
+  p = st_buf_put_txt msg p 200 t_hl_msg_c
+  p = st_buf_put_u64 msg p 200 div get g_hl_bytes 0 1024
+  p = st_buf_put_txt msg p 200 t_hl_msg_d
+  p = st_buf_put_u64 msg p 200 droot
+  ioff = mul dev_idx ST_DEV_STR
+  for i ulong 3
+    put db i get g_dev_id add ioff i
+  end
+  st_evt_append ts 2 part db 0 3 part msg 0 p
+end
+
+fn heal_maybe_run dev_idx ulong rec edit uchar 64 to bool
+  if or eq get g_rdir_len 0 0 ne get g_dev_id_len dev_idx 3
+    ret false
+  end
+  ioff = mul dev_idx ST_DEV_STR
+  if ne get g_dev_id ioff 112
+    ret false
+  end
+  if ne get g_dev_id add ioff 1 105
+    ret false
+  end
+  if ne get g_dev_id add ioff 2 53
+    ret false
+  end
+  droot = le_get16 rec 12
+  cb = mul dev_idx 8
+  if lt droot get g_dev_cfg add cb 1
+    ret false
+  end
+  ts = le_get64 rec 0
+  last_h = get g_dev_cfg add cb 7
+  if and gt last_h 0 lt sub ts last_h get g_heal_cd 0
+    ret false
+  end
+  rroot = new uchar 256 0
+  rl = get g_rdir_len 0
+  for i ulong rl bound 200
+    put rroot i get g_rdir i
+  end
+  pruned = heal_prune_releases rroot rl 3
+  put g_dev_cfg add cb 7 ts
+  if eq pruned 0
+    ret false
+  end
+  le_put16 rec 22 or le_get16 rec 22 32
+  hl_log_heal dev_idx ts pruned droot
+  ret true
+end

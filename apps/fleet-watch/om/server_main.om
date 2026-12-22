@@ -1,0 +1,1136 @@
+note SPDX-License-Identifier: Apache-2.0
+note omega-fleet-watch/om/server_main.om: Pure seeded OM-2 private fleet HTTP server (fleet-watchd)
+note Enforces RFC1918/Tailscale/Loopback peername allowlist, RFC 8032 Ed25519 signature verification,
+note anti-replay seq/timestamp window, zero-JS CSP headers, and Pi 5 safe auto-healing.
+note Compose after om/crypto/*, om/common.om, om/store.om, om/heal.om, om/render.om.
+
+const SV_RBUF_CAP ulong 16384
+const SV_MAX_WAIT ulong 32
+const SV_IDLE_NS ulong 15000000000
+
+global g_req uchar 16384
+global g_rlen ulong 1
+global g_hdr_end ulong 1
+global g_clen ulong 1
+global g_hdev uchar 32
+global g_hdev_len ulong 1
+global g_hsig uchar 128
+global g_hsig_len ulong 1
+global g_path uchar 256
+global g_path_len ulong 1
+global g_method ulong 1
+global g_wfd int 32
+global g_wts ulong 32
+global g_wcnt ulong 1
+global g_pfd uchar 264
+
+text t_sv_200_html "HTTP/1.1 200 OK\nContent-Type: text/html; charset=utf-8\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'\nX-Content-Type-Options: nosniff\nReferrer-Policy: no-referrer\nCache-Control: no-store\nConnection: close\nContent-Length: "
+text t_sv_200_txt "HTTP/1.1 200 OK\nContent-Type: text/plain; charset=utf-8\nX-Content-Type-Options: nosniff\nCache-Control: no-store\nConnection: close\nContent-Length: "
+text t_sv_204 "HTTP/1.1 204 No Content\nConnection: close\n\n"
+text t_sv_400 "HTTP/1.1 400 Bad Request\nConnection: close\nContent-Length: 12\n\nbad request\n"
+text t_sv_403 "HTTP/1.1 403 Forbidden\nConnection: close\nContent-Length: 10\n\nforbidden\n"
+text t_sv_404 "HTTP/1.1 404 Not Found\nConnection: close\nContent-Length: 10\n\nnot found\n"
+text t_sv_409 "HTTP/1.1 409 Conflict\nConnection: close\nContent-Length: 7\n\nreplay\n"
+text t_sv_500 "HTTP/1.1 500 Internal Server Error\nConnection: close\nContent-Length: 14\n\nstorage error\n"
+text t_sv_h_cl "content-length:"
+text t_sv_h_dev "x-fleet-device:"
+text t_sv_h_sig "x-fleet-sig:"
+text t_sv_p_root "/"
+text t_sv_p_fav "/favicon.ico"
+text t_sv_p_hlth "/health"
+text t_sv_p_dig "/digest"
+text t_sv_p_tl "/timeline"
+text t_sv_p_dev "/device/"
+text t_sv_p_ing "/api/v1/ingest"
+text t_sv_p_ops "/api/v1/ops"
+text t_sv_w7 "win=7d"
+text t_sv_w90 "win=90d"
+text t_sv_w1y "win=1y"
+text t_sv_omfw1 "OMFW1|"
+text t_sv_tn_pfx "TAILNET|"
+text t_sv_ev_pfx "EVENT|"
+text t_sv_ok_hlth "ok fleet-watchd devs="
+text t_sv_ok_ev " events="
+text t_sv_ok_ch " chain="
+text t_sv_ok "ok"
+text t_sv_bad "tamper"
+text t_sv_ing_ok "ok seq="
+text t_sv_ing_hl " healed="
+text t_sv_ops_ok "ok ops\n"
+text t_sv_k_ts "ts"
+text t_sv_k_seq "seq"
+text t_sv_k_cpu "cpu"
+text t_sv_k_mem "mem"
+text t_sv_k_droot "droot"
+text t_sv_k_dext "dext"
+text t_sv_k_l1 "l1"
+text t_sv_k_l5 "l5"
+text t_sv_k_temp "temp"
+text t_sv_k_mused "mused"
+text t_sv_k_mtot "mtot"
+text t_sv_k_rfree "rfree"
+text t_sv_k_rtot "rtot"
+text t_sv_k_efree "efree"
+text t_sv_k_etot "etot"
+text t_sv_k_up "up"
+text t_sv_k_ds "dstate"
+text t_sv_k_sec "sec"
+text t_sv_k_cat "cat"
+text t_sv_k_dev "dev"
+text t_sv_k_msg "msg"
+text t_sv_c_alert "ALERT"
+text t_sv_c_heal "HEAL"
+text t_sv_c_git "GIT"
+text t_sv_c_edge "EDGE"
+text t_sv_badsig_msg "rejected ingest with invalid Ed25519 signature"
+text t_sv_ops_badsig "rejected ops post with invalid Ed25519 signature"
+text t_sv_start_msg "fleet-watchd started (pure seeded OM-2, zero JS, Ed25519 verified)"
+text t_sv_self_dev "pi5"
+
+fn sv_low c uchar to uchar
+  if and ge c 65 le c 90
+    ret add c 32
+  end
+  ret c
+end
+
+fn sv_hdr_put_u64 hbuf edit uchar 1024 p ulong v ulong to ulong
+  if eq v 0
+    put hbuf p uchar 48
+    ret add p 1
+  end
+  tmp = new uchar 24 0
+  cnt = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp cnt uchar add 48 rem x 10
+    x = div x 10
+    cnt = add cnt 1
+  end
+  while gt cnt 0 bound 24
+    cnt = sub cnt 1
+    put hbuf p get tmp cnt
+    p = add p 1
+  end
+  ret p
+end
+
+note Emit LF-separated text as strict HTTP CRLF into local header buffer
+fn sv_send_crlf_hdr fd int tmpl view uchar * blen ulong to bool
+  hbuf = new uchar 1024 0
+  p = ulong 0
+  tn = len tmpl
+  for i ulong tn bound 512
+    c = get tmpl i
+    if eq c 10
+      put hbuf p uchar 13
+      p = add p 1
+      put hbuf p uchar 10
+      p = add p 1
+    else
+      put hbuf p c
+      p = add p 1
+    end
+  end
+  p = sv_hdr_put_u64 hbuf p blen
+  put hbuf p uchar 13
+  put hbuf add p 1 uchar 10
+  put hbuf add p 2 uchar 13
+  put hbuf add p 3 uchar 10
+  p = add p 4
+  ret send_all fd hbuf 0 p
+end
+
+fn sv_send_static_err fd int tmpl view uchar * to void
+  hbuf = new uchar 256 0
+  p = ulong 0
+  tn = len tmpl
+  for i ulong tn bound 200
+    c = get tmpl i
+    if eq c 10
+      put hbuf p uchar 13
+      p = add p 1
+      put hbuf p uchar 10
+      p = add p 1
+    else
+      put hbuf p c
+      p = add p 1
+    end
+  end
+  ok = send_all fd hbuf 0 p
+end
+
+fn sv_send_html_out fd int to void
+  blen = get g_olen 0
+  if sv_send_crlf_hdr fd t_sv_200_html blen
+    if ne get g_method 0 3
+      ok = o_send_fd fd
+    end
+  end
+end
+
+fn sv_send_txt_out fd int to void
+  blen = get g_olen 0
+  if sv_send_crlf_hdr fd t_sv_200_txt blen
+    if ne get g_method 0 3
+      ok = o_send_fd fd
+    end
+  end
+end
+
+fn sv_find_hdr_end n ulong to ulong
+  if lt n 4
+    ret 0
+  end
+  lim = sub n 3
+  for i ulong lim bound 16384
+    if eq get g_req i 13
+      if eq get g_req add i 1 10
+        if eq get g_req add i 2 13
+          if eq get g_req add i 3 10
+            ret add i 4
+          end
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn sv_hdr_match_ci pos ulong lim ulong pat view uchar * to bool
+  pn = len pat
+  if lt sub lim pos pn
+    ret false
+  end
+  for i ulong pn bound 32
+    if ne sv_low get g_req add pos i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn sv_parse_req_line lim ulong to bool
+  put g_method 0 0
+  put g_path_len 0 0
+  sp1 = ulong 0
+  while lt sp1 lim bound 16
+    if eq get g_req sp1 32
+      break
+    end
+    if ge sp1 8
+      ret false
+    end
+    sp1 = add sp1 1
+  end
+  if eq sp1 3
+    if eq get g_req 0 71
+      if eq get g_req 1 69
+        if eq get g_req 2 84
+          put g_method 0 1
+        end
+      end
+    end
+  end
+  if eq sp1 4
+    if eq get g_req 0 80
+      if eq get g_req 1 79
+        if eq get g_req 2 83
+          if eq get g_req 3 84
+            put g_method 0 2
+          end
+        end
+      end
+    end
+    if eq get g_req 0 72
+      if eq get g_req 1 69
+        if eq get g_req 2 65
+          if eq get g_req 3 68
+            put g_method 0 3
+          end
+        end
+      end
+    end
+  end
+  if eq get g_method 0 0
+    ret false
+  end
+  p0 = add sp1 1
+  p1 = p0
+  while lt p1 lim bound 16384
+    if eq get g_req p1 32
+      break
+    end
+    p1 = add p1 1
+  end
+  pl = sub p1 p0
+  if or eq pl 0 gt pl 240
+    ret false
+  end
+  for i ulong pl bound 240
+    put g_path i get g_req add p0 i
+  end
+  put g_path_len 0 pl
+  ret true
+end
+
+fn sv_trim_hdr_end v0 ulong ln ulong to ulong
+  e = ln
+  while gt e v0 bound 8192
+    c = get g_req sub e 1
+    if or eq c 32 eq c 9
+      e = sub e 1
+    else
+      break
+    end
+  end
+  ret e
+end
+
+fn sv_skip_hdr_ws v0 ulong ln ulong to ulong
+  while lt v0 ln bound 8192
+    c = get g_req v0
+    if and ne c 32 ne c 9
+      break
+    end
+    v0 = add v0 1
+  end
+  ret v0
+end
+
+fn sv_parse_one_hdr pos ulong ln ulong to bool
+  if sv_hdr_match_ci pos ln t_sv_h_cl
+    v0 = sv_skip_hdr_ws add pos len t_sv_h_cl ln
+    ve = sv_trim_hdr_end v0 ln
+    vlen = sub ve v0
+    if or eq vlen 0 gt vlen 8
+      ret false
+    end
+    cl = ulong 0
+    for k ulong vlen bound 8
+      c = get g_req add v0 k
+      if or lt c 48 gt c 57
+        ret false
+      end
+      cl = add mul cl 10 ulong sub c 48
+    end
+    if gt cl 8192
+      ret false
+    end
+    put g_clen 0 cl
+  end
+  if sv_hdr_match_ci pos ln t_sv_h_dev
+    v0 = sv_skip_hdr_ws add pos len t_sv_h_dev ln
+    ve = sv_trim_hdr_end v0 ln
+    vl = sub ve v0
+    if gt vl 24
+      vl = 24
+    end
+    for k ulong vl bound 24
+      put g_hdev k get g_req add v0 k
+    end
+    put g_hdev_len 0 vl
+  end
+  if sv_hdr_match_ci pos ln t_sv_h_sig
+    v0 = sv_skip_hdr_ws add pos len t_sv_h_sig ln
+    ve = sv_trim_hdr_end v0 ln
+    vl = sub ve v0
+    if eq vl 128
+      for k ulong 128
+        put g_hsig k get g_req add v0 k
+      end
+      put g_hsig_len 0 128
+    end
+  end
+  ret true
+end
+
+fn sv_parse_headers hend ulong to bool
+  put g_clen 0 0
+  put g_hdev_len 0 0
+  put g_hsig_len 0 0
+  eol0 = ulong 0
+  while lt eol0 hend bound 16384
+    if eq get g_req eol0 13
+      break
+    end
+    eol0 = add eol0 1
+  end
+  if or ge eol0 hend gt eol0 512
+    ret false
+  end
+  if not sv_parse_req_line eol0
+    ret false
+  end
+  pos = add eol0 2
+  end_lim = sub hend 2
+  hdrs = ulong 0
+  while lt pos end_lim bound 65
+    hdrs = add hdrs 1
+    if gt hdrs 64
+      ret false
+    end
+    ln = pos
+    while lt ln end_lim bound 16384
+      if eq get g_req ln 13
+        break
+      end
+      ln = add ln 1
+    end
+    if gt sub ln pos 8192
+      ret false
+    end
+    if not sv_parse_one_hdr pos ln
+      ret false
+    end
+    pos = add ln 2
+  end
+  ret true
+end
+
+fn sv_read_http_rest fd int init_tot ulong to bool
+  put g_rlen 0 0
+  put g_hdr_end 0 0
+  tot = init_tot
+  got_h = false
+  want = ulong 0
+  he0 = sv_find_hdr_end tot
+  if gt he0 0
+    got_h = true
+    put g_hdr_end 0 he0
+    if not sv_parse_headers he0
+      ret false
+    end
+    want = add he0 get g_clen 0
+    if gt want SV_RBUF_CAP
+      ret false
+    end
+    if ge tot want
+      put g_rlen 0 tot
+      ret true
+    end
+  else
+    if ge tot SV_RBUF_CAP
+      ret false
+    end
+  end
+  for pass ulong 64
+    w = waitio fd 1 2500000000
+    if le w 0
+      break
+    end
+    rem_c = sub SV_RBUF_CAP tot
+    if eq rem_c 0
+      break
+    end
+    k = recv fd g_req tot rem_c 0
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+    if not got_h
+      he = sv_find_hdr_end tot
+      if gt he 0
+        got_h = true
+        put g_hdr_end 0 he
+        if not sv_parse_headers he
+          ret false
+        end
+        want = add he get g_clen 0
+        if gt want SV_RBUF_CAP
+          ret false
+        end
+      end
+    end
+    if and got_h ge tot want
+      put g_rlen 0 tot
+      ret true
+    end
+  end
+  put g_rlen 0 tot
+  ret and got_h ge tot want
+end
+
+fn sv_find_hdr_dev to long
+  dl = get g_hdev_len 0
+  if or eq dl 0 ne get g_hsig_len 0 128
+    ret -1
+  end
+  idb = new uchar 32 0
+  for i ulong dl bound 32
+    put idb i get g_hdev i
+  end
+  ret st_find_dev idb 0 dl
+end
+
+fn sv_decode_hdr_sig sg edit uchar 64 to bool
+  sig_hex = new uchar 128 0
+  for i ulong 128
+    put sig_hex i get g_hsig i
+  end
+  ret hex_decode_into sig_hex 0 64 sg
+end
+
+note Verify Ed25519 signature of request body [boff..boff+blen) against authorized device pubkey
+fn sv_verify_body_sig boff ulong blen ulong to long
+  sg = new uchar 64 0
+  pk = new uchar 32 0
+  msg = new uchar 65536 0
+  if gt blen 8192
+    ret -1
+  end
+  di = sv_find_hdr_dev
+  if lt di 0
+    ret -1
+  end
+  if not sv_decode_hdr_sig sg
+    ret -1
+  end
+  pbase = mul ulong di 32
+  for i ulong 32
+    put pk i get g_dev_pk add pbase i
+  end
+  for i ulong blen bound 8192
+    put msg i get g_req add boff i
+  end
+  if ne edverify pk msg blen sg 0 1
+    ret -2
+  end
+  ret di
+end
+
+fn sv_kv_match pos ulong nxt ulong key view uchar * to bool
+  kn = len key
+  if le sub nxt pos add kn 1
+    ret false
+  end
+  for i ulong kn bound 16
+    if ne get g_req add pos i get key i
+      ret false
+    end
+  end
+  ret eq get g_req add pos kn 61
+end
+
+fn sv_parse_req_u64 vo ulong vl ulong to ulong
+  v = ulong 0
+  for i ulong vl bound 20
+    c = get g_req add vo i
+    if or lt c 48 gt c 57
+      break
+    end
+    if lt v 1844674407370955161
+      v = add mul v 10 ulong sub c 48
+    end
+  end
+  ret v
+end
+
+note Extract decimal value for key=... inside pipe-separated OMFW1 / ops header line
+fn sv_kv_u64 boff ulong blen ulong key view uchar * to ulong
+  pos = boff
+  lim = add boff blen
+  while lt pos lim bound 128
+    nxt = pos
+    while lt nxt lim bound 8192
+      c = get g_req nxt
+      if or eq c 124 or eq c 10 eq c 13
+        break
+      end
+      nxt = add nxt 1
+    end
+    if sv_kv_match pos nxt key
+      vo = add pos add len key 1
+      ret sv_parse_req_u64 vo sub nxt vo
+    end
+    if lt nxt lim
+      ch = get g_req nxt
+      if or eq ch 10 eq ch 13
+        break
+      end
+    end
+    pos = add nxt 1
+  end
+  ret 0
+end
+
+fn sv_copy_req_slice vo ulong vl ulong out_b edit uchar 256 to ulong
+  if gt vl 200
+    vl = 200
+  end
+  for i ulong vl bound 200
+    put out_b i get g_req add vo i
+  end
+  ret vl
+end
+
+note Extract string value for key=... inside pipe-separated body into out_b
+fn sv_kv_str boff ulong blen ulong key view uchar * out_b edit uchar 256 to ulong
+  pos = boff
+  lim = add boff blen
+  while lt pos lim bound 128
+    nxt = pos
+    while lt nxt lim bound 8192
+      c = get g_req nxt
+      if or eq c 124 or eq c 10 eq c 13
+        break
+      end
+      nxt = add nxt 1
+    end
+    if sv_kv_match pos nxt key
+      vo = add pos add len key 1
+      ret sv_copy_req_slice vo sub nxt vo out_b
+    end
+    if lt nxt lim
+      ch = get g_req nxt
+      if or eq ch 10 eq ch 13
+        break
+      end
+    end
+    pos = add nxt 1
+  end
+  ret 0
+end
+
+fn sv_body_has_prefix boff ulong blen ulong pat view uchar * to bool
+  pn = len pat
+  if lt blen pn
+    ret false
+  end
+  for i ulong pn bound 32
+    if ne get g_req add boff i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn sv_dev_matches_hdr boff ulong blen ulong to bool
+  db = new uchar 256 0
+  dl = sv_kv_str boff blen t_sv_k_dev db
+  if ne dl get g_hdev_len 0
+    ret false
+  end
+  for i ulong dl bound 24
+    if ne get db i get g_hdev i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn sv_fill_rec boff ulong blen ulong ts ulong rec edit uchar 64 to void
+  le_put64 rec 0 ts
+  le_put16 rec 8 sv_kv_u64 boff blen t_sv_k_cpu
+  le_put16 rec 10 sv_kv_u64 boff blen t_sv_k_mem
+  le_put16 rec 12 sv_kv_u64 boff blen t_sv_k_droot
+  le_put16 rec 14 sv_kv_u64 boff blen t_sv_k_dext
+  le_put16 rec 16 sv_kv_u64 boff blen t_sv_k_l1
+  le_put16 rec 18 sv_kv_u64 boff blen t_sv_k_l5
+  le_put16 rec 20 sv_kv_u64 boff blen t_sv_k_temp
+  le_put16 rec 22 1
+  le_put32 rec 24 sv_kv_u64 boff blen t_sv_k_mused
+  le_put32 rec 28 sv_kv_u64 boff blen t_sv_k_mtot
+  le_put32 rec 32 sv_kv_u64 boff blen t_sv_k_rfree
+  le_put32 rec 36 sv_kv_u64 boff blen t_sv_k_rtot
+  le_put32 rec 40 sv_kv_u64 boff blen t_sv_k_efree
+  le_put32 rec 44 sv_kv_u64 boff blen t_sv_k_etot
+  le_put64 rec 48 sv_kv_u64 boff blen t_sv_k_up
+  le_put32 rec 56 sv_kv_u64 boff blen t_sv_k_ds
+  le_put32 rec 60 sv_kv_u64 boff blen t_sv_k_sec
+end
+
+fn sv_handle_ingest fd int now_s ulong to void
+  rec = new uchar 64 0
+  boff = get g_hdr_end 0
+  blen = get g_clen 0
+  if lt blen 16
+    sv_send_static_err fd t_sv_400
+    ret
+  end
+  di = sv_verify_body_sig boff blen
+  if lt di 0
+    if eq di -2
+      st_evt_append now_s 1 t_sv_self_dev t_sv_badsig_msg
+    end
+    sv_send_static_err fd t_sv_403
+    ret
+  end
+  if not sv_body_has_prefix boff blen t_sv_omfw1
+    sv_send_static_err fd t_sv_400
+    ret
+  end
+  if not sv_dev_matches_hdr boff blen
+    sv_send_static_err fd t_sv_403
+    ret
+  end
+  d = ulong di
+  ts = sv_kv_u64 boff blen t_sv_k_ts
+  seq = sv_kv_u64 boff blen t_sv_k_seq
+  if eq seq 0
+    sv_send_static_err fd t_sv_400
+    ret
+  end
+  if gt ts add now_s 300
+    sv_send_static_err fd t_sv_409
+    ret
+  end
+  if and gt now_s 300 lt ts sub now_s 300
+    sv_send_static_err fd t_sv_409
+    ret
+  end
+  cb = mul d 8
+  lseq = get g_dev_cfg add cb 4
+  if and gt lseq 0 le seq lseq
+    sv_send_static_err fd t_sv_409
+    ret
+  end
+  sv_fill_rec boff blen ts rec
+  healed = heal_maybe_run d rec
+  ok = st_ingest_rec d rec seq
+  if not ok
+    sv_send_static_err fd t_sv_500
+    ret
+  end
+  o_reset
+  o_txt t_sv_ing_ok
+  o_u64 seq
+  o_txt t_sv_ing_hl
+  if healed
+    o_u64 1
+  else
+    o_u64 0
+  end
+  o_ch uchar 10
+  sv_send_txt_out fd
+end
+
+fn sv_ops_tailnet fd int boff ulong blen ulong now_s ulong to void
+  tb = new uchar 4096 0
+  nl = boff
+  lim = add boff blen
+  while lt nl lim bound 8192
+    if eq get g_req nl 10
+      nl = add nl 1
+      break
+    end
+    nl = add nl 1
+  end
+  if ge nl lim
+    sv_send_static_err fd t_sv_400
+    ret
+  end
+  tl = sub lim nl
+  if gt tl 4096
+    tl = 4096
+  end
+  for i ulong tl bound 4096
+    put tb i get g_req add nl i
+  end
+  ok = st_save_tailnet tb 0 tl now_s
+  if not ok
+    sv_send_static_err fd t_sv_500
+    ret
+  end
+  o_reset
+  o_txt t_sv_ops_ok
+  sv_send_txt_out fd
+end
+
+fn sv_ops_cat_id boff ulong blen ulong to ulong
+  cbuf = new uchar 256 0
+  cl = sv_kv_str boff blen t_sv_k_cat cbuf
+  if mem_eq_txt cbuf 0 cl t_sv_c_alert
+    ret 1
+  end
+  if mem_eq_txt cbuf 0 cl t_sv_c_heal
+    ret 2
+  end
+  if mem_eq_txt cbuf 0 cl t_sv_c_git
+    ret 3
+  end
+  if mem_eq_txt cbuf 0 cl t_sv_c_edge
+    ret 4
+  end
+  ret 0
+end
+
+fn sv_ops_event fd int boff ulong blen ulong now_s ulong to void
+  dbuf = new uchar 256 0
+  mbuf = new uchar 256 0
+  cid = sv_ops_cat_id boff blen
+  dl = sv_kv_str boff blen t_sv_k_dev dbuf
+  ml = sv_kv_str boff blen t_sv_k_msg mbuf
+  if and gt dl 0 gt ml 0
+    st_evt_append now_s cid part dbuf 0 dl part mbuf 0 ml
+  end
+  o_reset
+  o_txt t_sv_ops_ok
+  sv_send_txt_out fd
+end
+
+fn sv_handle_ops fd int now_s ulong to void
+  boff = get g_hdr_end 0
+  blen = get g_clen 0
+  if lt blen 12
+    sv_send_static_err fd t_sv_400
+    ret
+  end
+  di = sv_verify_body_sig boff blen
+  if lt di 0
+    if eq di -2
+      st_evt_append now_s 1 t_sv_self_dev t_sv_ops_badsig
+    end
+    sv_send_static_err fd t_sv_403
+    ret
+  end
+  d = ulong di
+  ts = sv_kv_u64 boff blen t_sv_k_ts
+  seq = sv_kv_u64 boff blen t_sv_k_seq
+  if eq seq 0
+    sv_send_static_err fd t_sv_400
+    ret
+  end
+  if gt ts add now_s 300
+    sv_send_static_err fd t_sv_409
+    ret
+  end
+  if and gt now_s 300 lt ts sub now_s 300
+    sv_send_static_err fd t_sv_409
+    ret
+  end
+  lops = get g_dev_ops_seq d
+  if and gt lops 0 le seq lops
+    sv_send_static_err fd t_sv_409
+    ret
+  end
+  if sv_body_has_prefix boff blen t_sv_tn_pfx
+    put g_dev_ops_seq d seq
+    sv_ops_tailnet fd boff blen now_s
+    ret
+  end
+  if sv_body_has_prefix boff blen t_sv_ev_pfx
+    put g_dev_ops_seq d seq
+    sv_ops_event fd boff blen now_s
+    ret
+  end
+  sv_send_static_err fd t_sv_400
+end
+
+fn sv_parse_win pbuf view uchar 256 qpos ulong plen ulong to ulong
+  if ge qpos plen
+    ret 0
+  end
+  remn = sub plen add qpos 1
+  if mem_has_prefix pbuf add qpos 1 remn t_sv_w7
+    ret 1
+  end
+  if mem_has_prefix pbuf add qpos 1 remn t_sv_w90
+    ret 2
+  end
+  if mem_has_prefix pbuf add qpos 1 remn t_sv_w1y
+    ret 3
+  end
+  ret 0
+end
+
+fn sv_dispatch fd int now_s ulong to void
+  pl = get g_path_len 0
+  pbuf = new uchar 256 0
+  for i ulong pl bound 256
+    put pbuf i get g_path i
+  end
+  qpos = ulong 0
+  while lt qpos pl bound 256
+    if eq get pbuf qpos 63
+      break
+    end
+    qpos = add qpos 1
+  end
+  if eq get g_method 0 2
+    if mem_eq_txt pbuf 0 qpos t_sv_p_ing
+      sv_handle_ingest fd now_s
+      ret
+    end
+    if mem_eq_txt pbuf 0 qpos t_sv_p_ops
+      sv_handle_ops fd now_s
+      ret
+    end
+    sv_send_static_err fd t_sv_404
+    ret
+  end
+  if mem_eq_txt pbuf 0 qpos t_sv_p_hlth
+    o_reset
+    o_txt t_sv_ok_hlth
+    o_u64 get g_dev_cnt 0
+    o_txt t_sv_ok_ev
+    o_u64 get g_evt_seq 0
+    o_txt t_sv_ok_ch
+    if eq get g_evt_ok 0 1
+      o_txt t_sv_ok
+    else
+      o_txt t_sv_bad
+    end
+    o_ch uchar 10
+    sv_send_txt_out fd
+    ret
+  end
+  if mem_eq_txt pbuf 0 qpos t_sv_p_root
+    render_overview now_s
+    sv_send_html_out fd
+    ret
+  end
+  if mem_eq_txt pbuf 0 qpos t_sv_p_fav
+    sv_send_static_err fd t_sv_204
+    ret
+  end
+  if mem_eq_txt pbuf 0 qpos t_sv_p_dig
+    render_digest now_s
+    sv_send_html_out fd
+    ret
+  end
+  if mem_eq_txt pbuf 0 qpos t_sv_p_tl
+    render_timeline now_s
+    sv_send_html_out fd
+    ret
+  end
+  if mem_has_prefix pbuf 0 qpos t_sv_p_dev
+    ioff = len t_sv_p_dev
+    ilen = sub qpos ioff
+    di = st_find_dev pbuf ioff ilen
+    if lt di 0
+      sv_send_static_err fd t_sv_404
+      ret
+    end
+    win = sv_parse_win pbuf qpos pl
+    render_device ulong di win now_s
+    sv_send_html_out fd
+    ret
+  end
+  sv_send_static_err fd t_sv_404
+end
+
+fn sv_peer_allowed fd int to bool
+  sa = new uchar 32 0
+  r = peername fd sa 0 32
+  if lt r 8
+    ret false
+  end
+  fam = le_get16 sa 0
+  if ne fam 2
+    ret false
+  end
+  ret is_private_ipv4 get sa 4 get sa 5
+end
+
+fn sv_listen_tcp port ulong to int
+  lfd = socknew 2 1 0
+  if lt lfd 0
+    ret -1
+  end
+  one = new uchar 4 0
+  put one 0 uchar 1
+  so = sockopt int lfd 1 2 one 0 4
+  sa = new uchar 16 0
+  put sa 0 uchar 2
+  put sa 1 uchar 0
+  put sa 2 uchar and shr port 8 255
+  put sa 3 uchar and port 255
+  if lt bind int lfd sa 0 16 0
+    fc = fclose int lfd
+    ret -1
+  end
+  if lt listen int lfd 64 0
+    fc = fclose int lfd
+    ret -1
+  end
+  ret int lfd
+end
+
+fn sv_pfd_set slot ulong fd int ev ulong to void
+  off = mul slot 8
+  ufd = ulong uint fd
+  put g_pfd off uchar and ufd 255
+  put g_pfd add off 1 uchar and shr ufd 8 255
+  put g_pfd add off 2 uchar and shr ufd 16 255
+  put g_pfd add off 3 uchar and shr ufd 24 255
+  put g_pfd add off 4 uchar and ev 255
+  put g_pfd add off 5 uchar and shr ev 8 255
+  put g_pfd add off 6 0
+  put g_pfd add off 7 0
+end
+
+fn sv_pfd_rev slot ulong to ulong
+  off = mul slot 8
+  ret or ulong get g_pfd add off 6 shl ulong get g_pfd add off 7 8
+end
+
+fn sv_wait_remove idx ulong to void
+  wc = get g_wcnt 0
+  if ge idx wc
+    ret
+  end
+  last = sub wc 1
+  if lt idx last
+    put g_wfd idx get g_wfd last
+    put g_wts idx get g_wts last
+  end
+  put g_wcnt 0 last
+end
+
+fn sv_evict_oldest_wait to void
+  wc = get g_wcnt 0
+  if eq wc 0
+    ret
+  end
+  best_i = ulong 0
+  best_t = get g_wts 0
+  i = ulong 1
+  while lt i wc bound 64
+    t = get g_wts i
+    if lt t best_t
+      best_t = t
+      best_i = i
+    end
+    i = add i 1
+  end
+  cfd = get g_wfd best_i
+  fc = fclose cfd
+  sv_wait_remove best_i
+end
+
+fn sv_handle_ready_client cfd int rev ulong to void
+  if eq and rev 1 0
+    fc = fclose cfd
+    ret
+  end
+  k = recv cfd g_req 0 SV_RBUF_CAP 64
+  if le k 0
+    fc = fclose cfd
+    ret
+  end
+  now_s = div ulong realns 1000000000
+  if sv_read_http_rest cfd ulong k
+    sv_dispatch cfd now_s
+  else
+    sv_send_static_err cfd t_sv_400
+  end
+  fc = fclose cfd
+end
+
+fn sv_process_ready wc ulong to void
+  i = wc
+  while gt i 0 bound 64
+    rev = sv_pfd_rev i
+    idx = sub i 1
+    if ne rev 0
+      cfd = get g_wfd idx
+      sv_wait_remove idx
+      sv_handle_ready_client cfd rev
+    end
+    i = idx
+  end
+end
+
+fn sv_accept_waiting lfd int now_mono ulong to void
+  for acc ulong 8
+    w = waitio lfd 1 0
+    if le w 0
+      break
+    end
+    cfd = accept lfd 524288
+    if lt cfd 0
+      break
+    end
+    if not sv_peer_allowed int cfd
+      sv_send_static_err int cfd t_sv_403
+      fc = fclose int cfd
+      continue
+    end
+    if ge get g_wcnt 0 SV_MAX_WAIT
+      sv_evict_oldest_wait
+    end
+    wc = get g_wcnt 0
+    put g_wfd wc int cfd
+    put g_wts wc now_mono
+    put g_wcnt 0 add wc 1
+  end
+end
+
+fn sv_sweep_idle now_mono ulong to void
+  i = get g_wcnt 0
+  while gt i 0 bound 64
+    idx = sub i 1
+    if ge sub now_mono get g_wts idx SV_IDLE_NS
+      cfd = get g_wfd idx
+      fc = fclose cfd
+      sv_wait_remove idx
+    end
+    i = idx
+  end
+end
+
+fn sv_build_pfd lfd int to ulong
+  wc = get g_wcnt 0
+  sv_pfd_set 0 lfd 1
+  for i ulong wc bound 64
+    sv_pfd_set add i 1 get g_wfd i 1
+  end
+  ret add wc 1
+end
+
+fn main to int
+  a1 = new uchar 64 0
+  a2 = new uchar 256 0
+  a3 = new uchar 256 0
+  port = ulong 18620
+  put g_heal_cd 0 900
+  put g_wcnt 0 0
+  ac = argcnt
+  if ge ac 2
+    n1 = argread 1 a1 0 60
+    if gt n1 0
+      p = parse_u64_slice a1 0 ulong n1
+      if and gt p 0 lt p 65536
+        port = p
+      end
+    end
+  end
+  if ge ac 3
+    n2 = argread 2 a2 0 240
+    if gt n2 0
+      st_set_ddir a2 ulong n2
+    end
+  end
+  if ge ac 4
+    n3 = argread 3 a3 0 240
+    if gt n3 0
+      st_set_rdir a3 ulong n3
+    end
+  end
+  nd = st_load_devices
+  st_load_latest_rings
+  st_load_tailnet
+  ok_ev = st_load_and_verify_events
+  now_s = div ulong realns 1000000000
+  if eq get g_evt_seq 0 0
+    st_evt_append now_s 0 t_sv_self_dev t_sv_start_msg
+  end
+  lfd = sv_listen_tcp port
+  if lt lfd 0
+    ret 2
+  end
+  while true bound 9223372036854775807
+    nfds = sv_build_pfd lfd
+    nready = pollfds g_pfd 0 mul nfds 8 500000000
+    if gt nready 0
+      sv_process_ready sub nfds 1
+      now_mono = ulong monons
+      if ne and sv_pfd_rev 0 1 0
+        sv_accept_waiting lfd now_mono
+      end
+    end
+    sv_sweep_idle ulong monons
+  end
+  ret 0
+end
