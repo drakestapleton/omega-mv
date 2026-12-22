@@ -1,16 +1,20 @@
 note SPDX-License-Identifier: LicenseRef-SRCL-1.3
 note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 note bench/aien_crucible/v2/omega/lib_darwin.om
-note Minimal Darwin libSystem.B.dylib OS primitive resolver for M07 (fork/mmap/OSAtomicAdd64)
-note and M08 (socket/bind/listen/accept/connect/send/recv/pipe/poll/fcntl/rename/fsync/stat/unlink).
-note 100% pure seeded OM-2 (target a64macos libfn/libptr/libcall). Zero C, zero gcc, zero FFI shims.
+note Darwin libSystem.B.dylib OS primitive layer for M07 and M08.
+note 100% pure seeded OM-2 (target a64macos libfn/libptr/libcall). Zero C, zero gcc.
+
+const OS_HAS_SHM_ATOMICS ulong 1
 
 global dl_rg uchar 128
 global dl_nm uchar 64
 global dl_inited ulong 1
-
-note Cached libSystem function pointers (slots 0..27)
-global fp_os ulong 28
+global fp_os ulong 30
+global dl_u64b uchar 8
+global dl_stbuf uchar 8
+global dl_one uchar 4
+global dl_alen uchar 8
+global dl_stat uchar 144
 
 text ls_fork "fork"
 text ls_waitpid "waitpid"
@@ -40,13 +44,19 @@ text ls_fsync "fsync"
 text ls_rename "rename"
 text ls_stat "stat"
 text ls_unlink "unlink"
-text ls_hw_ncpu "hw.logicalcpu"
 text ls_memcpy "memcpy"
+text ls_creat "creat"
+text ls_hw_ncpu "hw.logicalcpu"
 
-fn dl_p64 o ulong v ulong to void
-  for i ulong 8
-    put dl_rg add o i uchar and shr v mul i 8 255
-  end
+fn dl_p64 o ulong v ulong to void inline
+  put dl_rg o uchar and v 255
+  put dl_rg add o 1 uchar and shr v 8 255
+  put dl_rg add o 2 uchar and shr v 16 255
+  put dl_rg add o 3 uchar and shr v 24 255
+  put dl_rg add o 4 uchar and shr v 32 255
+  put dl_rg add o 5 uchar and shr v 40 255
+  put dl_rg add o 6 uchar and shr v 48 255
+  put dl_rg add o 7 uchar and shr v 56 255
 end
 
 fn dl_sym_str s view uchar * to ulong
@@ -60,7 +70,7 @@ fn dl_sym_str s view uchar * to ulong
   ret ulong libcall ulong libfn 1 dl_rg 0 128
 end
 
-fn dl_init to void
+fn os_init to void
   if ne get dl_inited 0 0
     ret
   end
@@ -93,6 +103,8 @@ fn dl_init to void
   put fp_os 25 dl_sym_str ls_rename
   put fp_os 26 dl_sym_str ls_stat
   put fp_os 27 dl_sym_str ls_unlink
+  put fp_os 28 dl_sym_str ls_memcpy
+  put fp_os 29 dl_sym_str ls_creat
 end
 
 fn os_call0 idx ulong to long
@@ -144,8 +156,20 @@ fn os_call6 idx ulong a ulong b ulong c ulong d ulong e ulong f ulong to long
   ret libcall get fp_os idx dl_rg 0 128
 end
 
+fn os_fork to long
+  ret os_call0 0
+end
+
+fn os_waitpid pid ulong to long
+  ret os_call3 1 pid ulong libptr dl_stbuf 0 8 0
+end
+
+fn os_exit code ulong to void
+  r = os_call1 2 code
+end
+
 fn os_ncpu to ulong
-  dl_init
+  os_init
   key = new uchar 32 0
   n = len ls_hw_ncpu
   for i ulong n bound 20
@@ -170,11 +194,173 @@ fn os_ncpu to ulong
   ret nc
 end
 
-fn os_host_memcpy dst ulong src ulong n ulong to void
-  note Direct memcpy using dlsym cached lazily? Better: use write/read? No, use dlsym memcpy!
-  p_mc = dl_sym_str ls_memcpy
-  dl_p64 0 dst
-  dl_p64 8 src
-  dl_p64 16 n
-  r = libcall p_mc dl_rg 0 128
+note M07 shared memory + atomic primitives (Darwin mmap MAP_SHARED|MAP_ANON + OSAtomicAdd64Barrier)
+fn os_shm_alloc bytes ulong to ulong
+  ret ulong os_call6 3 0 bytes 3 0x1001 0xffffffffffffffff 0
+end
+
+fn os_shm_free base ulong bytes ulong to void
+  r = os_call2 4 base bytes
+end
+
+fn os_shm_atomic_add addr ulong delta ulong to ulong inline
+  ret ulong os_call2 5 delta addr
+end
+
+fn os_shm_get_u64 base ulong idx ulong to ulong
+  r = os_call3 28 ulong libptr dl_u64b 0 8 add base shl idx 3 8
+  v0 = or or ulong get dl_u64b 0 shl ulong get dl_u64b 1 8 or shl ulong get dl_u64b 2 16 shl ulong get dl_u64b 3 24
+  v1 = or or shl ulong get dl_u64b 4 32 shl ulong get dl_u64b 5 40 or shl ulong get dl_u64b 6 48 shl ulong get dl_u64b 7 56
+  ret or v0 v1
+end
+
+fn os_shm_put_u64 base ulong idx ulong v ulong to void
+  put dl_u64b 0 uchar and v 255
+  put dl_u64b 1 uchar and shr v 8 255
+  put dl_u64b 2 uchar and shr v 16 255
+  put dl_u64b 3 uchar and shr v 24 255
+  put dl_u64b 4 uchar and shr v 32 255
+  put dl_u64b 5 uchar and shr v 40 255
+  put dl_u64b 6 uchar and shr v 48 255
+  put dl_u64b 7 uchar and shr v 56 255
+  r = os_call3 28 add base shl idx 3 ulong libptr dl_u64b 0 8 8
+end
+
+fn os_shm_copy_to dst ulong n ulong to void
+  r = os_call3 28 dst ulong libptr m7_chunk_out 0 2048 n
+end
+
+fn os_shm_copy_from src ulong n ulong to void
+  r = os_call3 28 ulong libptr m7_chunk_out 0 2048 src n
+end
+
+note M08 socket, pipe, and file primitives (Darwin libSystem)
+fn os_tcp_listen to long
+  lfd_s = os_call3 7 2 1 0
+  if lt lfd_s 0
+    ret -1
+  end
+  lfd = ulong lfd_s
+  put dl_one 0 1
+  put dl_one 1 0
+  put dl_one 2 0
+  put dl_one 3 0
+  rso = os_call5 13 lfd 0xffff 4 ulong libptr dl_one 0 4 4
+  for i ulong 16
+    put m8_addr i 0
+  end
+  put m8_addr 0 16
+  put m8_addr 1 2
+  put m8_addr 4 127
+  put m8_addr 5 0
+  put m8_addr 6 0
+  put m8_addr 7 1
+  rb = os_call3 8 lfd ulong libptr m8_addr 0 16 16
+  rl = os_call2 9 lfd 1
+  if or ne rb 0 ne rl 0
+    rc = os_call1 23 lfd
+    ret -1
+  end
+  put dl_alen 0 16
+  put dl_alen 1 0
+  put dl_alen 2 0
+  put dl_alen 3 0
+  rg = os_call3 12 lfd ulong libptr m8_addr 0 16 ulong libptr dl_alen 0 8
+  ret lfd_s
+end
+
+fn os_tcp_connect to long
+  cfd_s = os_call3 7 2 1 0
+  if lt cfd_s 0
+    ret -1
+  end
+  rcn = os_call3 11 ulong cfd_s ulong libptr m8_addr 0 16 16
+  if ne rcn 0
+    rc = os_call1 23 ulong cfd_s
+    ret -1
+  end
+  ret cfd_s
+end
+
+fn os_tcp_accept lfd ulong to long
+  ret os_call3 10 lfd 0 0
+end
+
+fn os_sock_send fd ulong off ulong n ulong to long
+  wp = ulong libptr m8_wbuf off n
+  ret os_call4 14 fd wp n 0
+end
+
+fn os_sock_recv fd ulong n ulong to long
+  rp = ulong libptr m8_wbuf 0 n
+  ret os_call4 15 fd rp n 0
+end
+
+fn os_sock_shutdown fd ulong how ulong to long
+  ret os_call2 16 fd how
+end
+
+fn os_pipe_open to long
+  ret os_call1 17 ulong libptr m8_pfd 0 8
+end
+
+fn os_fd_write fd ulong off ulong n ulong to long
+  wp = ulong libptr m8_wbuf off n
+  ret os_call3 22 fd wp n
+end
+
+fn os_fd_read fd ulong n ulong to long
+  rp = ulong libptr m8_wbuf 0 n
+  ret os_call3 21 fd rp n
+end
+
+fn os_fd_close fd ulong to void
+  r = os_call1 23 fd
+end
+
+fn os_fd_fsync fd ulong to void
+  r = os_call1 24 fd
+end
+
+fn os_file_creat_tmp plen ulong to long
+  ret os_call2 29 ulong libptr m8_tmp 0 128 420
+end
+
+fn os_file_open_fin plen ulong to long
+  ret os_call2 20 ulong libptr m8_fin 0 128 0
+end
+
+fn os_file_rename_tf slen ulong dlen ulong to long
+  ret os_call2 25 ulong libptr m8_tmp 0 128 ulong libptr m8_fin 0 128
+end
+
+fn os_dir_fsync_m8 dlen ulong to void
+  dfd_s = os_call2 20 ulong libptr m8_dir 0 16 0
+  if ge dfd_s 0
+    rfs = os_call1 24 ulong dfd_s
+    rc = os_call1 23 ulong dfd_s
+  end
+end
+
+fn os_file_stat_fin plen ulong expected ulong to ulong
+  rst = os_call2 26 ulong libptr m8_fin 0 128 ulong libptr dl_stat 0 144
+  if ne rst 0
+    ret 0
+  end
+  fmode = or ulong get dl_stat 4 shl ulong get dl_stat 5 8
+  v0 = or or ulong get dl_stat 96 shl ulong get dl_stat 97 8 or shl ulong get dl_stat 98 16 shl ulong get dl_stat 99 24
+  v1 = or or shl ulong get dl_stat 100 32 shl ulong get dl_stat 101 40 or shl ulong get dl_stat 102 48 shl ulong get dl_stat 103 56
+  fsize = or v0 v1
+  if and eq and fmode 0xf000 0x8000 eq fsize expected
+    ret 1
+  end
+  ret 0
+end
+
+fn os_file_unlink_fin plen ulong to void
+  r = os_call1 27 ulong libptr m8_fin 0 128
+end
+
+fn os_file_unlink_tmp plen ulong to void
+  r = os_call1 27 ulong libptr m8_tmp 0 128
 end

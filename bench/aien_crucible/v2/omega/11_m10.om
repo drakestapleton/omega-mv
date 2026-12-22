@@ -3,7 +3,8 @@ note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 note bench/aien_crucible/v2/omega/11_m10.om
 note Module M10: BigInt & 256-Bit Modular Exponentiation (4 x u64 LE limbs).
 note Curve25519 prime P25519 = 2^255-19 and 256-bit RSA modulus N_RSA = p1*p2.
-note Exact per SPEC_V2.md (1028bbfa7). Zero overflow via 32x32->64 half-limb mul.
+note Exact per SPEC_V2.md (1028bbfa7). Inline 32x32->64 mul256, SOS Montgomery for N_RSA,
+note and 4-bit fixed-window MSB-skipping modular exponentiation.
 
 global m10_p255 ulong 4
 global m10_p255m2 ulong 4
@@ -11,12 +12,11 @@ global m10_p255m1 ulong 4
 global m10_nrsa ulong 4
 global m10_drsa ulong 4
 global m10_ersa ulong 4
-global m10_prod ulong 8
-global m10_t1 ulong 4
-global m10_t2 ulong 4
-global m10_t3 ulong 4
-global m10_t4 ulong 4
-global m10_t5 ulong 4
+global m10_r1 ulong 4
+global m10_r2 ulong 4
+global m10_prod ulong 9
+global m10_wtbl ulong 64
+global m10_wcur ulong 4
 global m10_zero ulong 4
 global m10_one ulong 4
 
@@ -43,6 +43,15 @@ fn m10_init_consts to void
   put m10_nrsa 1 0x0000000000000000
   put m10_nrsa 2 0xfffffffffffffeb4
   put m10_nrsa 3 0xffffffffffffffff
+  note R1 = 2^256 mod N_RSA, R2 = 2^512 mod N_RSA (N0_INV = -n0^-1 mod 2^64 = 0x7cba8b3f46c24e45)
+  put m10_r1 0 0xffffffffffff948d
+  put m10_r1 1 0xffffffffffffffff
+  put m10_r1 2 0x000000000000014b
+  put m10_r1 3 0x0000000000000000
+  put m10_r2 0 0xffffffff7861baf9
+  put m10_r2 1 0xffffffffffffffff
+  put m10_r2 2 0x000000000117b077
+  put m10_r2 3 0x0000000000000000
   note D_RSA = 0x9b7a64859b7a64859b7a64859b7a63bac1cb3e34c1cb3e34c1cb3e34c1cb8041
   put m10_drsa 0 0xc1cb3e34c1cb8041
   put m10_drsa 1 0xc1cb3e34c1cb3e34
@@ -59,20 +68,21 @@ fn m10_init_consts to void
   put m10_one 0 1
 end
 
-fn m10_copy dst edit ulong 4 src view ulong 4 to void
-  for i ulong 4
-    put dst i get src i
-  end
+fn m10_copy dst edit ulong 4 src view ulong 4 to void inline
+  put dst 0 get src 0
+  put dst 1 get src 1
+  put dst 2 get src 2
+  put dst 3 get src 3
 end
 
-fn m10_set_u64 dst edit ulong 4 v ulong to void
+fn m10_set_u64 dst edit ulong 4 v ulong to void inline
   put dst 0 v
   put dst 1 0
   put dst 2 0
   put dst 3 0
 end
 
-fn m10_is_zero a view ulong 4 to ulong
+fn m10_is_zero a view ulong 4 to ulong inline
   if eq or or get a 0 get a 1 or get a 2 get a 3 0
     ret 1
   end
@@ -208,51 +218,46 @@ fn m10_submod dst edit ulong 4 a view ulong 4 b view ulong 4 modp view ulong 4 t
   end
 end
 
-note Exact 64x64->128 multiply using 32x32->64 half-limbs (lo->res[0], hi->res[1])
-fn m10_mul64 a ulong b ulong res edit ulong 2 to void
-  al = and a 0xffffffff
-  ah = shr a 32
-  bl = and b 0xffffffff
-  bh = shr b 32
-  p0 = mul al bl
-  p1 = mul al bh
-  p2 = mul ah bl
-  p3 = mul ah bh
-  mid = add add shr p0 32 and p1 0xffffffff and p2 0xffffffff
-  lo = or and p0 0xffffffff shl and mid 0xffffffff 32
-  hi = add add p3 shr p1 32 add shr p2 32 shr mid 32
-  put res 0 lo
-  put res 1 hi
-end
-
-note 256x256 -> 512-bit product in m10_prod[0..7]
+note Inline-expanded 256x256 -> 512-bit product in m10_prod[0..7] (zero mul64 calls)
 fn m10_mul256 a view ulong 4 b view ulong 4 to void
-  for i ulong 8
-    put m10_prod i 0
-  end
-  lh = new ulong 2 0
+  put m10_prod 0 0
+  put m10_prod 1 0
+  put m10_prod 2 0
+  put m10_prod 3 0
+  put m10_prod 4 0
+  put m10_prod 5 0
+  put m10_prod 6 0
+  put m10_prod 7 0
   for i ulong 4
     ai = get a i
+    al = and ai 0xffffffff
+    ah = shr ai 32
     cy = ulong 0
     for j ulong 4
       if and ne MUT_M10 0 and eq i 2 eq j 2
         continue
       end
-      m10_mul64 ai get b j lh
+      bj = get b j
+      bl = and bj 0xffffffff
+      bh = shr bj 32
+      p0 = mul al bl
+      p1 = mul al bh
+      p2 = mul ah bl
+      mid = add add shr p0 32 and p1 0xffffffff and p2 0xffffffff
+      lo = or and p0 0xffffffff shl and mid 0xffffffff 32
+      hi = add add mul ah bh shr p1 32 add shr p2 32 shr mid 32
       k = add i j
       pk = get m10_prod k
-      s1 = add pk get lh 0
-      c1 = ulong 0
+      s1 = add pk lo
       if lt s1 pk
-        c1 = ulong 1
+        hi = add hi 1
       end
       s2 = add s1 cy
-      c2 = ulong 0
       if lt s2 s1
-        c2 = ulong 1
+        hi = add hi 1
       end
       put m10_prod k s2
-      cy = add get lh 1 add c1 c2
+      cy = hi
     end
     put m10_prod add i 4 cy
   end
@@ -260,83 +265,160 @@ end
 
 note Fast exact reduction of 512-bit m10_prod modulo P25519 (2^255 - 19 => 2^256 == 38)
 fn m10_red_p255 dst edit ulong 4 to void
-  lh = new ulong 2 0
-  r = new ulong 5 0
-  for i ulong 4
-    put r i get m10_prod i
+  r0 = get m10_prod 0
+  r1 = get m10_prod 1
+  r2 = get m10_prod 2
+  r3 = get m10_prod 3
+  note Fold high limbs m10_prod[4..7] * 38 (38 < 2^6, so half-limb mul needs only 2 muls!)
+  h = get m10_prod 4
+  p0 = mul and h 0xffffffff 38
+  p1 = add mul shr h 32 38 shr p0 32
+  lo = or and p0 0xffffffff shl and p1 0xffffffff 32
+  cy = shr p1 32
+  s1 = add r0 lo
+  if lt s1 r0
+    cy = add cy 1
   end
-  put r 4 0
-  cy = ulong 0
-  for i ulong 4
-    m10_mul64 get m10_prod add i 4 38 lh
-    ri = get r i
-    s1 = add ri get lh 0
-    c1 = ulong 0
-    if lt s1 ri
-      c1 = ulong 1
+  r0 = s1
+  h = get m10_prod 5
+  p0 = mul and h 0xffffffff 38
+  p1 = add mul shr h 32 38 shr p0 32
+  lo = or and p0 0xffffffff shl and p1 0xffffffff 32
+  hi = shr p1 32
+  s1 = add r1 lo
+  if lt s1 r1
+    hi = add hi 1
+  end
+  s2 = add s1 cy
+  if lt s2 s1
+    hi = add hi 1
+  end
+  r1 = s2
+  cy = hi
+  h = get m10_prod 6
+  p0 = mul and h 0xffffffff 38
+  p1 = add mul shr h 32 38 shr p0 32
+  lo = or and p0 0xffffffff shl and p1 0xffffffff 32
+  hi = shr p1 32
+  s1 = add r2 lo
+  if lt s1 r2
+    hi = add hi 1
+  end
+  s2 = add s1 cy
+  if lt s2 s1
+    hi = add hi 1
+  end
+  r2 = s2
+  cy = hi
+  h = get m10_prod 7
+  p0 = mul and h 0xffffffff 38
+  p1 = add mul shr h 32 38 shr p0 32
+  lo = or and p0 0xffffffff shl and p1 0xffffffff 32
+  hi = shr p1 32
+  s1 = add r3 lo
+  if lt s1 r3
+    hi = add hi 1
+  end
+  s2 = add s1 cy
+  if lt s2 s1
+    hi = add hi 1
+  end
+  r3 = s2
+  r4 = hi
+  note Fold high bits above bit 254: top = (r4 << 1) | (r3 >> 63), top <= 77, top*19 <= 1463
+  top = or shl r4 1 shr r3 63
+  r3 = and r3 0x7fffffffffffffff
+  ov = mul top 19
+  s1 = add r0 ov
+  cy2 = ulong 0
+  if lt s1 r0
+    cy2 = ulong 1
+  end
+  r0 = s1
+  if ne cy2 0
+    r1 = add r1 1
+    if eq r1 0
+      r2 = add r2 1
+      if eq r2 0
+        r3 = add r3 1
+      end
     end
-    s2 = add s1 cy
-    c2 = ulong 0
-    if lt s2 s1
-      c2 = ulong 1
-    end
-    put r i s2
-    cy = add get lh 1 add c1 c2
   end
-  put r 4 cy
-  note Fold high bits above bit 254 (top = (r[4] << 1) | (r[3] >> 63)) * 19
-  top = or shl get r 4 1 shr get r 3 63
-  put r 3 and get r 3 0x7fffffffffffffff
-  m10_mul64 top 19 lh
-  ov = new ulong 4 0
-  put ov 0 get lh 0
-  put ov 1 get lh 1
-  put ov 2 0
-  put ov 3 0
-  for i ulong 4
-    put dst i get r i
-  end
-  cy2 = m10_add_ip dst ov
-  note Repeat once if bit 255 or cy2 set
-  top2 = or shl cy2 1 shr get dst 3 63
+  top2 = shr r3 63
   if ne top2 0
-    put dst 3 and get dst 3 0x7fffffffffffffff
-    put ov 0 mul top2 19
-    put ov 1 0
-    put ov 2 0
-    put ov 3 0
-    cy3 = m10_add_ip dst ov
+    r3 = and r3 0x7fffffffffffffff
+    s1 = add r0 19
+    if lt s1 r0
+      r1 = add r1 1
+      if eq r1 0
+        r2 = add r2 1
+        if eq r2 0
+          r3 = add r3 1
+        end
+      end
+    end
+    r0 = s1
   end
-  while ge m10_cmp dst m10_p255 1 bound 4
+  put dst 0 r0
+  put dst 1 r1
+  put dst 2 r2
+  put dst 3 r3
+  if ge m10_cmp dst m10_p255 1
     br = m10_sub_ip dst m10_p255
   end
 end
 
-note Exact 512-bit mod 256-bit reduction via shift-subtract (for N_RSA)
-fn m10_red_nrsa dst edit ulong 4 to void
-  rmv = new ulong 4 0
+note Exact 4-limb SOS Montgomery reduction of 512-bit m10_prod[0..7] mod N_RSA
+fn m10_mont_red_nrsa dst edit ulong 4 to void
+  put m10_prod 8 0
   for i ulong 4
-    put rmv i get m10_prod add i 4
-  end
-  while ge m10_cmp rmv m10_nrsa 1 bound 4
-    br = m10_sub_ip rmv m10_nrsa
-  end
-  for bit ulong 256
-    widx = sub 3 shr bit 6
-    bidx = sub 63 and bit 63
-    b_in = and shr get m10_prod widx bidx 1
-    c_in = b_in
+    mv = mul get m10_prod i 0x7cba8b3f46c24e45
+    ml = and mv 0xffffffff
+    mh = shr mv 32
+    cy = ulong 0
     for j ulong 4
-      v = get rmv j
-      c_out = shr v 63
-      put rmv j or shl v 1 c_in
-      c_in = c_out
+      nj = get m10_nrsa j
+      nl = and nj 0xffffffff
+      nh = shr nj 32
+      p0 = mul ml nl
+      p1 = mul ml nh
+      p2 = mul mh nl
+      mid = add add shr p0 32 and p1 0xffffffff and p2 0xffffffff
+      lo = or and p0 0xffffffff shl and mid 0xffffffff 32
+      hi = add add mul mh nh shr p1 32 add shr p2 32 shr mid 32
+      k = add i j
+      pk = get m10_prod k
+      s1 = add pk lo
+      if lt s1 pk
+        hi = add hi 1
+      end
+      s2 = add s1 cy
+      if lt s2 s1
+        hi = add hi 1
+      end
+      put m10_prod k s2
+      cy = hi
     end
-    if or ne c_in 0 ge m10_cmp rmv m10_nrsa 1
-      br = m10_sub_ip rmv m10_nrsa
+    k = add i 4
+    while and ne cy 0 le k 8 bound 6
+      pk = get m10_prod k
+      s1 = add pk cy
+      if lt s1 pk
+        cy = ulong 1
+      else
+        cy = ulong 0
+      end
+      put m10_prod k s1
+      k = add k 1
     end
   end
-  m10_copy dst rmv
+  put dst 0 get m10_prod 4
+  put dst 1 get m10_prod 5
+  put dst 2 get m10_prod 6
+  put dst 3 get m10_prod 7
+  if or ne get m10_prod 8 0 ge m10_cmp dst m10_nrsa 1
+    br = m10_sub_ip dst m10_nrsa
+  end
 end
 
 fn m10_mulmod_p dst edit ulong 4 a view ulong 4 b view ulong 4 to void
@@ -344,11 +426,28 @@ fn m10_mulmod_p dst edit ulong 4 a view ulong 4 b view ulong 4 to void
   m10_red_p255 dst
 end
 
-fn m10_mulmod_n dst edit ulong 4 a view ulong 4 b view ulong 4 to void
+fn m10_mont_mul_n dst edit ulong 4 a view ulong 4 b view ulong 4 to void
   m10_mul256 a b
-  m10_red_nrsa dst
+  m10_mont_red_nrsa dst
 end
 
+fn m10_wtbl_store idx ulong v view ulong 4 to void inline
+  o = shl idx 2
+  put m10_wtbl o get v 0
+  put m10_wtbl add o 1 get v 1
+  put m10_wtbl add o 2 get v 2
+  put m10_wtbl add o 3 get v 3
+end
+
+fn m10_wtbl_load idx ulong to void inline
+  o = shl idx 2
+  put m10_wcur 0 get m10_wtbl o
+  put m10_wcur 1 get m10_wtbl add o 1
+  put m10_wcur 2 get m10_wtbl add o 2
+  put m10_wcur 3 get m10_wtbl add o 3
+end
+
+note 4-bit fixed-window MSB-skipping modular exponentiation mod P25519
 fn m10_powmod_p dst edit ulong 4 base view ulong 4 exp view ulong 4 to void
   res = new ulong 4 0
   b = new ulong 4 0
@@ -356,51 +455,119 @@ fn m10_powmod_p dst edit ulong 4 base view ulong 4 exp view ulong 4 to void
   m10_set_u64 res 1
   m10_copy b base
   m10_reduce b m10_p255
-  for w ulong 4
-    ew = get exp w
-    for bi ulong 64
-      if ne and shr ew bi 1 0
-        m10_mulmod_p tmp res b
-        m10_copy res tmp
+  if ne m10_is_zero exp 0
+    m10_copy dst res
+    ret
+  end
+  m10_wtbl_store 0 res
+  m10_wtbl_store 1 b
+  for k ulong 14
+    m10_wtbl_load add k 1
+    m10_mulmod_p tmp m10_wcur b
+    m10_wtbl_store add k 2 tmp
+  end
+  started = ulong 0
+  wi = ulong 4
+  while gt wi 0 bound 4
+    wi = sub wi 1
+    ew = get exp wi
+    if and eq started 0 eq ew 0
+      continue
+    end
+    ni = ulong 16
+    while gt ni 0 bound 16
+      ni = sub ni 1
+      nib = and shr ew shl ni 2 15
+      if ne started 0
+        m10_mulmod_p tmp res res
+        m10_mulmod_p res tmp tmp
+        m10_mulmod_p tmp res res
+        m10_mulmod_p res tmp tmp
+        if ne nib 0
+          m10_wtbl_load nib
+          m10_mulmod_p tmp res m10_wcur
+          m10_copy res tmp
+        end
+      else
+        if ne nib 0
+          m10_wtbl_load nib
+          m10_copy res m10_wcur
+          started = ulong 1
+        end
       end
-      m10_mulmod_p tmp b b
-      m10_copy b tmp
     end
   end
   m10_copy dst res
 end
 
+note 4-bit fixed-window Montgomery modular exponentiation mod N_RSA
 fn m10_powmod_n dst edit ulong 4 base view ulong 4 exp view ulong 4 to void
   res = new ulong 4 0
   b = new ulong 4 0
   tmp = new ulong 4 0
-  m10_set_u64 res 1
   m10_copy b base
   m10_reduce b m10_nrsa
-  for w ulong 4
-    ew = get exp w
-    for bi ulong 64
-      if ne and shr ew bi 1 0
-        m10_mulmod_n tmp res b
-        m10_copy res tmp
+  if ne m10_is_zero exp 0
+    m10_set_u64 dst 1
+    ret
+  end
+  m10_mont_mul_n tmp b m10_r2
+  m10_copy b tmp
+  m10_wtbl_store 0 m10_r1
+  m10_wtbl_store 1 b
+  for k ulong 14
+    m10_wtbl_load add k 1
+    m10_mont_mul_n tmp m10_wcur b
+    m10_wtbl_store add k 2 tmp
+  end
+  m10_copy res m10_r1
+  started = ulong 0
+  wi = ulong 4
+  while gt wi 0 bound 4
+    wi = sub wi 1
+    ew = get exp wi
+    if and eq started 0 eq ew 0
+      continue
+    end
+    ni = ulong 16
+    while gt ni 0 bound 16
+      ni = sub ni 1
+      nib = and shr ew shl ni 2 15
+      if ne started 0
+        m10_mont_mul_n tmp res res
+        m10_mont_mul_n res tmp tmp
+        m10_mont_mul_n tmp res res
+        m10_mont_mul_n res tmp tmp
+        if ne nib 0
+          m10_wtbl_load nib
+          m10_mont_mul_n tmp res m10_wcur
+          m10_copy res tmp
+        end
+      else
+        if ne nib 0
+          m10_wtbl_load nib
+          m10_copy res m10_wcur
+          started = ulong 1
+        end
       end
-      m10_mulmod_n tmp b b
-      m10_copy b tmp
     end
   end
-  m10_copy dst res
+  m10_mont_mul_n dst res m10_one
 end
 
 fn m10_powmod_e65537 dst edit ulong 4 base view ulong 4 to void
   b = new ulong 4 0
+  m = new ulong 4 0
   tmp = new ulong 4 0
-  m10_copy b base
-  m10_reduce b m10_nrsa
-  for i ulong 16
-    m10_mulmod_n tmp b b
-    m10_copy b tmp
+  m10_copy m base
+  m10_reduce m m10_nrsa
+  m10_mont_mul_n b m m10_r2
+  for i ulong 8
+    m10_mont_mul_n tmp b b
+    m10_mont_mul_n b tmp tmp
   end
-  m10_mulmod_n dst b base
+  note MontMul(m^(2^16) * R, m) = m^65537 mod N_RSA directly
+  m10_mont_mul_n dst b m
 end
 
 fn m10_sha_256 ctx ulong a view ulong 4 to void

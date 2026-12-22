@@ -14,8 +14,7 @@ global key_lo ulong *
 global g_next ulong *
 global g_state uchar *
 global g_stk ulong *
-global q_lo ulong 128
-global q_hi ulong 128
+global rad_cnt ulong 2048
 global vm_op uchar 16
 global vm_im ulong 16
 global vm_r ulong 8
@@ -158,14 +157,30 @@ fn sha_compress to void
   put sh_h 7 add get sh_h 7 h
 end
 
-fn sha_blk_1024 to void
+fn bswap32_u32 v uint to uint inline
+  ret or or shl and v 255 24 shl and v 65280 8 or shr and v 16711680 8 shr v 24
+end
+
+fn sha_keys_64 base ulong m_valid ulong to void
   sha_reset
   for b ulong 16
-    base = mul b 64
-    for i ulong 16
-      o = add base mul i 4
-      v = or or shl uint get sh_blk o 24 shl uint get sh_blk add o 1 16 or shl uint get sh_blk add o 2 8 uint get sh_blk add o 3
-      put sh_w i v
+    kb = add base shl b 2
+    for k ulong 4
+      idx = add kb k
+      wo = shl k 2
+      if lt idx m_valid
+        hi = get key_hi idx
+        lo = get key_lo idx
+        put sh_w wo bswap32_u32 uint and hi 0xffffffff
+        put sh_w add wo 1 bswap32_u32 uint shr hi 32
+        put sh_w add wo 2 bswap32_u32 uint and lo 0xffffffff
+        put sh_w add wo 3 bswap32_u32 uint shr lo 32
+      else
+        put sh_w wo 0
+        put sh_w add wo 1 0
+        put sh_w add wo 2 0
+        put sh_w add wo 3 0
+      end
     end
     sha_compress
   end
@@ -271,13 +286,12 @@ fn stage1_decode hdr_off ulong hdr_len ulong hdr_tag ulong f ulong to ulong
   rend = add hdr_off hdr_len
   acc = hdr_tag
   for i ulong 16
-    flg = get_bits bp 1
-    bp = add bp 1
-    nib = get_bits bp 4
-    bp = add bp 4
+    w9 = get_bits bp 9
+    bp = add bp 9
+    flg = and w9 1
+    nib = and shr w9 1 15
     q = ctz or nib 16
-    r4 = get_bits bp 4
-    bp = add bp 4
+    r4 = and shr w9 5 15
     rice = or shl q 4 r4
     rlow = and rans 4095
     sym = shr rlow 8
@@ -380,96 +394,68 @@ fn sort_128 m ulong to void
   if le m 1
     ret
   end
-  put q_lo 0 0
-  put q_hi 0 sub m 1
-  sp = ulong 1
-  while gt sp 0 bound 2097152
-    sp = sub sp 1
-    lo = get q_lo sp
-    hi = get q_hi sp
-    while lt add lo 24 hi bound 64
-      mid = shr add lo hi 1
-      if ne cmp_k mid lo 0
-        swap_k lo mid
-      end
-      if ne cmp_k hi mid 0
-        swap_k mid hi
-        if ne cmp_k mid lo 0
-          swap_k lo mid
-        end
-      end
-      ph = get key_hi mid
-      pl = get key_lo mid
-      i = lo
-      j = hi
-      while true bound 524288
-        while true bound 524288
-          ah = get key_hi i
-          if lt ah ph
-            i = add i 1
-          else
-            if and eq ah ph lt get key_lo i pl
-              i = add i 1
-            else
-              break
-            end
-          end
-        end
-        while true bound 524288
-          bh = get key_hi j
-          if gt bh ph
-            j = sub j 1
-          else
-            if and eq bh ph gt get key_lo j pl
-              j = sub j 1
-            else
-              break
-            end
-          end
-        end
-        if ge i j
-          break
-        end
-        swap_k i j
-        i = add i 1
-        j = sub j 1
-      end
-      if lt sub j lo sub hi j
-        if lt add j 1 hi
-          put q_lo sp add j 1
-          put q_hi sp hi
-          sp = add sp 1
-        end
-        hi = j
+  note 2-pass 11-bit radix sort on top 22 bits of key_hi (reusing dead g_next/g_stk as tmp) + insertion sort
+  for b ulong 2048
+    put rad_cnt b 0
+  end
+  for i ulong m bound 1048576
+    b = and shr get key_hi i 42 2047
+    put rad_cnt b add get rad_cnt b 1
+  end
+  sum = ulong 0
+  for b ulong 2048
+    c = get rad_cnt b
+    put rad_cnt b sum
+    sum = add sum c
+  end
+  for i ulong m bound 1048576
+    kh = get key_hi i
+    b = and shr kh 42 2047
+    dst = get rad_cnt b
+    put rad_cnt b add dst 1
+    put g_next dst kh
+    put g_stk dst get key_lo i
+  end
+  for b ulong 2048
+    put rad_cnt b 0
+  end
+  for i ulong m bound 1048576
+    b = shr get g_next i 53
+    put rad_cnt b add get rad_cnt b 1
+  end
+  sum = ulong 0
+  for b ulong 2048
+    c = get rad_cnt b
+    put rad_cnt b sum
+    sum = add sum c
+  end
+  for i ulong m bound 1048576
+    kh = get g_next i
+    b = shr kh 53
+    dst = get rad_cnt b
+    put rad_cnt b add dst 1
+    put key_hi dst kh
+    put key_lo dst get g_stk i
+  end
+  k = ulong 1
+  while lt k m bound 1048576
+    kh = get key_hi k
+    kl = get key_lo k
+    j = k
+    while gt j 0 bound 1048576
+      jm = sub j 1
+      ph2 = get key_hi jm
+      if or gt ph2 kh and eq ph2 kh gt get key_lo jm kl
+        put key_hi j ph2
+        put key_lo j get key_lo jm
+        j = jm
       else
-        if lt lo j
-          put q_lo sp lo
-          put q_hi sp j
-          sp = add sp 1
-        end
-        lo = add j 1
+        break
       end
     end
-    k = add lo 1
-    while le k hi bound 32
-      kh = get key_hi k
-      kl = get key_lo k
-      j = k
-      while gt j lo bound 32
-        jm = sub j 1
-        ph2 = get key_hi jm
-        if or gt ph2 kh and eq ph2 kh gt get key_lo jm kl
-          put key_hi j ph2
-          put key_lo j get key_lo jm
-          j = jm
-        else
-          break
-        end
-      end
-      put key_hi j kh
-      put key_lo j kl
-      k = add k 1
-    end
+    put key_hi j kh
+    put key_lo j kl
+    k = add k 1
   end
 end
 
@@ -808,20 +794,8 @@ fn main to int
   put_u64_le_leaf 56 s6_xor
 
   for b ulong n_blks bound 32768
-    base = mul b 64
-    for j ulong 64
-      idx = add base j
-      bo = mul j 16
-      if lt idx m_valid
-        put_u64_le_blk bo get key_hi idx
-        put_u64_le_blk add bo 8 get key_lo idx
-      else
-        put_u64_le_blk bo 0
-        put_u64_le_blk add bo 8 0
-      end
-    end
-    sha_blk_1024
-    lo = add 64 mul b 32
+    sha_keys_64 shl b 6 m_valid
+    lo = add 64 shl b 5
     for d ulong 32
       put sh_leaf add lo d get sh_dig d
     end

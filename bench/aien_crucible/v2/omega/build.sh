@@ -7,7 +7,16 @@
 set -eu
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-OMC="${OMC:-/Users/drakestapleton/.local/bin/omc}"
+REPO_ROOT="$(cd "$DIR/../../../.." && pwd)"
+OS_U="$(uname -s)"
+ARCH_U="$(uname -m)"
+case "${OS_U}_${ARCH_U}" in
+  Darwin_arm64)  DEF_OMC="$REPO_ROOT/seed/out/omc-macos" ;;
+  Linux_x86_64)  DEF_OMC="$REPO_ROOT/seed/out/omc-x86_64" ;;
+  *)             DEF_OMC="$REPO_ROOT/seed/out/omc" ;;
+esac
+[ -x "$DEF_OMC" ] || DEF_OMC="$HOME/.local/bin/omc"
+OMC="${OMC:-$DEF_OMC}"
 OUT="$DIR/crucible_v2"
 TGT="a64macos"
 MUT="NONE"
@@ -39,6 +48,8 @@ SRC="$TMP/crucible_v2_all.om"
   cat "$DIR/01_common.om"
   if [ "$TGT" = "a64macos" ]; then
     cat "$DIR/lib_darwin.om"
+  else
+    cat "$DIR/lib_linux.om"
   fi
   for f in 02_m01.om 03_m02.om 04_m03.om 05_m04.om 06_m05.om 07_m06.om 08_m07.om 09_m08.om 10_m09.om 11_m10.om 12_m11.om 13_m12.om 14_m13.om 15_m14.om 99_main.om; do
     cat "$DIR/$f"

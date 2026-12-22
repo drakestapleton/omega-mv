@@ -2,19 +2,13 @@ note SPDX-License-Identifier: LicenseRef-SRCL-1.3
 note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 note bench/aien_crucible/v2/omega/08_m07.om
 note Module M07: Multi-Core Work-Stealing & Atomics.
-note Engineered in 100% Pure OM-2 on target a64macos using libSystem:
-note fork() + mmap(MAP_SHARED|MAP_ANON) + OSAtomicAdd64Barrier (zero C, zero gcc).
-note Reports impl=fork_shm in metrics. Clean waitpid reaping (zero zombies).
+note 100% Pure OM-2: Darwin uses fork_shm + OSAtomicAdd64Barrier; Linux reports
+note honest MISSING_PRIMITIVE(atomics) until omc exposes MAP_SHARED + atomic_add.
+note Uses shared sc_u64_0 (tseed) and sc_u64_1 (out1); streams shm_base directly to SHA.
 
-global m7_tseed ulong *
-global m7_out1 ulong *
-global m7_outn ulong *
 global m7_h1 ulong 1024
 global m7_hn ulong 1024
-global m7_chunk_out uchar 512
 global m7_pids ulong 256
-global m7_u64b uchar 8
-global m7_mc_fp ulong 1
 
 text m7_t_tasks "tasks="
 text m7_t_thr ",threads="
@@ -22,53 +16,29 @@ text m7_t_w1 ",wall_1t_ms="
 text m7_t_wn ",wall_nt_ms="
 text m7_t_eff ",scaling_eff="
 text m7_t_impl ",impl=fork_shm"
-text m7_s_mc "memcpy"
+text m7_t_miss ",impl=missing_atomics"
+text st_m_atom "MISSING_PRIMITIVE(atomics)"
 
-fn m7_work_item x ulong to ulong inline
+fn m7_work_item x ulong to ulong
   h = x
+  c1 = ulong 0x9e3779b97f4a7c15
+  c2 = ulong 0xbf58476d1ce4e5b9
+  c3 = ulong 0x94d049bb133111eb
+  rk = ulong 0
   for r ulong 256
-    h = sm64_mix xor h mul r 0x9e3779b97f4a7c15
+    z = xor h rk
+    z = mul xor z shr z 30 c2
+    z = mul xor z shr z 27 c3
+    h = xor z shr z 31
+    rk = add rk c1
   end
   ret h
 end
 
-fn m7_mc_init to void
-  if eq get m7_mc_fp 0 0
-    put m7_mc_fp 0 dl_sym_str m7_s_mc
-  end
-end
-
-fn m7_mc dst ulong src ulong n ulong to void inline
-  dl_p64 0 dst
-  dl_p64 8 src
-  dl_p64 16 n
-  r = libcall get m7_mc_fp 0 dl_rg 0 128
-end
-
-fn m7_shm_get_u64 base ulong idx ulong to ulong
-  m7_mc ulong libptr m7_u64b 0 8 add base mul idx 8 8
-  v = ulong 0
-  for i ulong 8
-    v = or v shl ulong get m7_u64b i mul i 8
-  end
-  ret v
-end
-
-fn m7_shm_put_u64 base ulong idx ulong v ulong to void
-  for i ulong 8
-    put m7_u64b i uchar and shr v mul i 8 255
-  end
-  m7_mc add base mul idx 8 ulong libptr m7_u64b 0 8 8
-end
-
-fn m7_atomic_add64 addr ulong delta ulong to ulong inline
-  ret ulong os_call2 5 delta addr
-end
-
 fn m7_worker base ulong n_tasks ulong to void
-  chunk = ulong 64
+  chunk = ulong 256
   while true bound 131072
-    nxt = m7_atomic_add64 base chunk
+    nxt = os_shm_atomic_add base chunk
     start = sub nxt chunk
     if ge start n_tasks
       break
@@ -77,31 +47,35 @@ fn m7_worker base ulong n_tasks ulong to void
     if gt add start cnt n_tasks
       cnt = sub n_tasks start
     end
-    for i ulong cnt bound 64
+    for i ulong cnt bound 256
       idx = add start i
-      hv = m7_work_item get m7_tseed idx
-      co = mul i 8
-      for jb ulong 8
-        put m7_chunk_out add co jb uchar and shr hv mul jb 8 255
-      end
+      hv = m7_work_item get sc_u64_0 idx
+      co = shl i 3
+      put m7_chunk_out co uchar and hv 255
+      put m7_chunk_out add co 1 uchar and shr hv 8 255
+      put m7_chunk_out add co 2 uchar and shr hv 16 255
+      put m7_chunk_out add co 3 uchar and shr hv 24 255
+      put m7_chunk_out add co 4 uchar and shr hv 32 255
+      put m7_chunk_out add co 5 uchar and shr hv 40 255
+      put m7_chunk_out add co 6 uchar and shr hv 48 255
+      put m7_chunk_out add co 7 uchar and shr hv 56 255
       bin = and hv 1023
-      ha = add base mul add 1 bin 8
+      ha = add base shl add 1 bin 3
       if eq MUT_M07 0
-        nv = m7_atomic_add64 ha 1
+        nv = os_shm_atomic_add ha 1
       else
-        ov = m7_shm_get_u64 base add 1 bin
-        m7_shm_put_u64 base add 1 bin add ov 1
+        ov = os_shm_get_u64 base add 1 bin
+        os_shm_put_u64 base add 1 bin add ov 1
       end
     end
-    dst = add base mul add 1025 start 8
-    m7_mc dst ulong libptr m7_chunk_out 0 512 mul cnt 8
+    dst = add base shl add 1025 start 3
+    os_shm_copy_to dst shl cnt 3
   end
 end
 
 fn run_m07 to void
-  st_buf = new uchar 8 0
-  dl_init
-  m7_mc_init
+  zdig = new uchar 32 0
+  os_init
   pr = get g_profile 0
   n_tasks = ulong 262144
   if eq pr 0
@@ -121,16 +95,25 @@ fn run_m07 to void
   if lt threads 1
     threads = ulong 1
   end
-  e1 = enlarge m7_tseed n_tasks
-  e2 = enlarge m7_out1 n_tasks
-  e3 = enlarge m7_outn n_tasks
-  if or ne e1 0 or ne e2 0 ne e3 0
+  if eq OS_HAS_SHM_ATOMICS 0
+    p = begin_mod_line 7 n_tasks st_m_atom zdig 0
+    p = ob_txt p m7_t_tasks
+    p = ob_u64 p n_tasks
+    p = ob_txt p m7_t_thr
+    p = ob_u64 p threads
+    p = ob_txt p m7_t_miss
+    emit_flush p
+    ret
+  end
+  e1 = enlarge sc_u64_0 n_tasks
+  e2 = enlarge sc_u64_1 n_tasks
+  if or ne e1 0 ne e2 0
     trap 11
   end
   s = mod_seed 7
   for i ulong n_tasks bound 8388608
     s = add s 0x9e3779b97f4a7c15
-    put m7_tseed i sm64_mix s
+    put sc_u64_0 i sm64_mix s
   end
   for b ulong 1024
     put m7_h1 b 0
@@ -139,8 +122,8 @@ fn run_m07 to void
   note Pass 1: single-threaded baseline
   t0 = monons
   for i ulong n_tasks bound 8388608
-    hv = m7_work_item get m7_tseed i
-    put m7_out1 i hv
+    hv = m7_work_item get sc_u64_0 i
+    put sc_u64_1 i hv
     bin = and hv 1023
     put m7_h1 bin add get m7_h1 bin 1
   end
@@ -151,26 +134,26 @@ fn run_m07 to void
   end
   note Allocate shared memory region: [cursor, hist[1024], out[n_tasks]]
   shm_words = add 1025 n_tasks
-  shm_bytes = mul shm_words 8
-  shm_base = ulong os_call6 3 0 shm_bytes 3 0x1001 0xffffffffffffffff 0
+  shm_bytes = shl shm_words 3
+  shm_base = os_shm_alloc shm_bytes
   if eq shm_base 0xffffffffffffffff
     trap 11
   end
-  m7_shm_put_u64 shm_base 0 0
+  os_shm_put_u64 shm_base 0 0
   for b ulong 1024
-    m7_shm_put_u64 shm_base add 1 b 0
+    os_shm_put_u64 shm_base add 1 b 0
   end
-  note Pass 2: parallel fork_shm workers + lock-free OSAtomicAdd64Barrier
+  note Pass 2: parallel fork_shm workers + lock-free atomic fetch-add
   tn0 = monons
   if eq threads 1
     m7_worker shm_base n_tasks
   else
     spawned = ulong 0
     for w ulong threads bound 64
-      pid = os_call0 0
+      pid = os_fork
       if eq pid 0
         m7_worker shm_base n_tasks
-        r_ex = os_call1 2 0
+        os_exit 0
       else
         if gt pid 0
           put m7_pids spawned ulong pid
@@ -179,8 +162,7 @@ fn run_m07 to void
       end
     end
     for w ulong spawned bound 64
-      pid_w = get m7_pids w
-      rw = os_call3 1 pid_w ulong libptr st_buf 0 8 0
+      rw = os_waitpid get m7_pids w
     end
   end
   tn1 = monons
@@ -188,29 +170,10 @@ fn run_m07 to void
   if eq wn_ns 0
     wn_ns = ulong 1
   end
-  note Copy shared results back and unmap
+  note Verify shared results and stream directly to SHA-256 before unmap
   for b ulong 1024
-    put m7_hn b m7_shm_get_u64 shm_base add 1 b
+    put m7_hn b os_shm_get_u64 shm_base add 1 b
   end
-  pos = ulong 0
-  while lt pos n_tasks bound 8388608
-    chk = ulong 64
-    if gt add pos chk n_tasks
-      chk = sub n_tasks pos
-    end
-    src = add shm_base mul add 1025 pos 8
-    m7_mc ulong libptr m7_chunk_out 0 512 src mul chk 8
-    for i ulong chk bound 64
-      co = mul i 8
-      hv = ulong 0
-      for jb ulong 8
-        hv = or hv shl ulong get m7_chunk_out add co jb mul jb 8
-      end
-      put m7_outn add pos i hv
-    end
-    pos = add pos chk
-  end
-  ru = os_call2 4 shm_base shm_bytes
   bad = ulong 0
   for b ulong 1024
     if ne get m7_hn b get m7_h1 b
@@ -218,18 +181,31 @@ fn run_m07 to void
       break
     end
   end
-  if eq bad 0
-    for i ulong n_tasks bound 8388608
-      if ne get m7_outn i get m7_out1 i
-        bad = ulong 1
-        break
+  sha_init 0
+  pos = ulong 0
+  while lt pos n_tasks bound 8388608
+    chk = ulong 256
+    if gt add pos chk n_tasks
+      chk = sub n_tasks pos
+    end
+    src = add shm_base shl add 1025 pos 3
+    cbytes = shl chk 3
+    os_shm_copy_from src cbytes
+    sha_bytes 0 m7_chunk_out 0 cbytes
+    if eq bad 0
+      for i ulong chk bound 256
+        co = shl i 3
+        v0 = or or ulong get m7_chunk_out co shl ulong get m7_chunk_out add co 1 8 or shl ulong get m7_chunk_out add co 2 16 shl ulong get m7_chunk_out add co 3 24
+        v1 = or or shl ulong get m7_chunk_out add co 4 32 shl ulong get m7_chunk_out add co 5 40 or shl ulong get m7_chunk_out add co 6 48 shl ulong get m7_chunk_out add co 7 56
+        if ne or v0 v1 get sc_u64_1 add pos i
+          bad = ulong 1
+          break
+        end
       end
     end
+    pos = add pos chk
   end
-  sha_init 0
-  for i ulong n_tasks bound 8388608
-    sha_u64_le 0 get m7_outn i
-  end
+  os_shm_free shm_base shm_bytes
   ho = new uchar 32 0
   sha_final 0 ho
   sha_init 1

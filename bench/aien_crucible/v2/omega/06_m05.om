@@ -3,12 +3,8 @@ note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 note bench/aien_crucible/v2/omega/06_m05.om
 note Module M05: Compression Round-Trip (Pure LZ77 AZ77 + Castagnoli CRC32C).
 note Enforces byte-exact round-trip, CRC32C match, and <= 0.68x ratio floor.
+note Uses shared sc_u8_0 (src & in-place dst), sc_u8_1 (cmp), sc_u32_0 (32K direct-mapped head table).
 
-global m5_src uchar *
-global m5_cmp uchar *
-global m5_dst uchar *
-global m5_head int 16384
-global m5_prev int *
 global m5_tpl uchar 384
 global m5_tlen ulong 8
 
@@ -71,32 +67,32 @@ fn m5_init_tpl to void
 end
 
 fn m5_put_u32_src off ulong v uint to void inline
-  put m5_src off uchar and v 255
-  put m5_src add off 1 uchar and shr v 8 255
-  put m5_src add off 2 uchar and shr v 16 255
-  put m5_src add off 3 uchar and shr v 24 255
+  put sc_u8_0 off uchar and v 255
+  put sc_u8_0 add off 1 uchar and shr v 8 255
+  put sc_u8_0 add off 2 uchar and shr v 16 255
+  put sc_u8_0 add off 3 uchar and shr v 24 255
 end
 
 fn m5_hash3 pos ulong to ulong inline
-  b0 = ulong get m5_src pos
-  b1 = ulong get m5_src add pos 1
-  b2 = ulong get m5_src add pos 2
+  b0 = ulong get sc_u8_0 pos
+  b1 = ulong get sc_u8_0 add pos 1
+  b2 = ulong get sc_u8_0 add pos 2
   h = or or b0 shl b1 8 shl b2 16
-  ret and shr mul h 0x9e3779b1 18 16383
+  ret and shr mul h 0x9e3779b1 17 32767
 end
 
 fn m5_flush_lit cp ulong lstart ulong llen ulong to ulong
   off = lstart
   rem_l = llen
-  while gt rem_l 0 bound 65536
+  while gt rem_l 0 bound 131072
     chk = rem_l
     if gt chk 128
       chk = ulong 128
     end
-    put m5_cmp cp uchar sub chk 1
+    put sc_u8_1 cp uchar sub chk 1
     cp = add cp 1
     for i ulong chk bound 128
-      put m5_cmp cp get m5_src add off i
+      put sc_u8_1 cp get sc_u8_0 add off i
       cp = add cp 1
     end
     off = add off chk
@@ -111,7 +107,10 @@ fn m5_match_len cpos ulong pos ulong n ulong to ulong
     lim = ulong 258
   end
   ml = ulong 0
-  while and lt ml lim eq get m5_src add cpos ml get m5_src add pos ml bound 258
+  while lt ml lim bound 258
+    if ne get sc_u8_0 add cpos ml get sc_u8_0 add pos ml
+      break
+    end
     ml = add ml 1
   end
   ret ml
@@ -119,36 +118,36 @@ end
 
 fn m5_emit_match cp ulong best_len ulong best_dist ulong to ulong
   if le best_len 129
-    put m5_cmp cp uchar add 128 sub best_len 3
+    put sc_u8_1 cp uchar add 128 sub best_len 3
     cp = add cp 1
   else
-    put m5_cmp cp 255
+    put sc_u8_1 cp 255
     cp = add cp 1
-    put m5_cmp cp uchar sub best_len 130
+    put sc_u8_1 cp uchar sub best_len 130
     cp = add cp 1
   end
   dm1 = sub best_dist 1
-  put m5_cmp cp uchar and dm1 255
+  put sc_u8_1 cp uchar and dm1 255
   cp = add cp 1
-  put m5_cmp cp uchar and shr dm1 8 255
+  put sc_u8_1 cp uchar and shr dm1 8 255
   ret add cp 1
 end
 
 fn m5_compress n ulong to ulong
-  put m5_cmp 0 65
-  put m5_cmp 1 90
-  put m5_cmp 2 55
-  put m5_cmp 3 55
-  put m5_cmp 4 uchar and n 255
-  put m5_cmp 5 uchar and shr n 8 255
-  put m5_cmp 6 uchar and shr n 16 255
-  put m5_cmp 7 uchar and shr n 24 255
+  put sc_u8_1 0 65
+  put sc_u8_1 1 90
+  put sc_u8_1 2 55
+  put sc_u8_1 3 55
+  put sc_u8_1 4 uchar and n 255
+  put sc_u8_1 5 uchar and shr n 8 255
+  put sc_u8_1 6 uchar and shr n 16 255
+  put sc_u8_1 7 uchar and shr n 24 255
   cp = ulong 8
   if ne MUT_M05 0
     ret m5_flush_lit cp 0 n
   end
-  for i ulong 16384
-    put m5_head i int -1
+  for i ulong 32768
+    put sc_u32_0 i 0xffffffff
   end
   pos = ulong 0
   lit_start = ulong 0
@@ -158,25 +157,17 @@ fn m5_compress n ulong to ulong
     best_dist = ulong 0
     if le add pos 3 n
       hv = m5_hash3 pos
-      cand = get m5_head hv
-      put m5_prev pos cand
-      put m5_head hv int pos
-      steps = ulong 0
-      while and ge cand 0 lt steps 16 bound 16
-        cpos = ulong cand
-        if gt sub pos cpos 32768
-          break
-        end
-        ml = m5_match_len cpos pos n
-        if gt ml best_len
-          best_len = ml
-          best_dist = sub pos cpos
-          if eq ml 258
-            break
+      cand = ulong get sc_u32_0 hv
+      put sc_u32_0 hv uint pos
+      if ne cand 0xffffffff
+        if and ge sub pos cand 1 le sub pos cand 32768
+          best_len = m5_match_len cand pos n
+          if ge best_len 3
+            best_dist = sub pos cand
+          else
+            best_len = ulong 0
           end
         end
-        cand = get m5_prev cpos
-        steps = add steps 1
       end
     end
     if ge best_len 3
@@ -188,9 +179,7 @@ fn m5_compress n ulong to ulong
       limit = add pos best_len
       pos = add pos 1
       while and lt pos limit le add pos 3 n bound 260
-        hv2 = m5_hash3 pos
-        put m5_prev pos get m5_head hv2
-        put m5_head hv2 int pos
+        put sc_u32_0 m5_hash3 pos uint pos
         pos = add pos 1
       end
       pos = limit
@@ -213,14 +202,14 @@ fn m5_decompress clen ulong to ulong
   if lt clen 8
     ret 0
   end
-  if or ne get m5_cmp 0 65 or ne get m5_cmp 1 90 or ne get m5_cmp 2 55 ne get m5_cmp 3 55
+  if or ne get sc_u8_1 0 65 or ne get sc_u8_1 1 90 or ne get sc_u8_1 2 55 ne get sc_u8_1 3 55
     ret 0
   end
-  out_n = or or ulong get m5_cmp 4 shl ulong get m5_cmp 5 8 or shl ulong get m5_cmp 6 16 shl ulong get m5_cmp 7 24
+  out_n = or or ulong get sc_u8_1 4 shl ulong get sc_u8_1 5 8 or shl ulong get sc_u8_1 6 16 shl ulong get sc_u8_1 7 24
   cp = ulong 8
   dp = ulong 0
   while lt cp clen bound 67108864
-    tag = ulong get m5_cmp cp
+    tag = ulong get sc_u8_1 cp
     cp = add cp 1
     if lt tag 128
       ln = add tag 1
@@ -228,7 +217,7 @@ fn m5_decompress clen ulong to ulong
         ret 0
       end
       for i ulong ln bound 128
-        put m5_dst add dp i get m5_cmp add cp i
+        put sc_u8_0 add dp i get sc_u8_1 add cp i
       end
       cp = add cp ln
       dp = add dp ln
@@ -240,13 +229,13 @@ fn m5_decompress clen ulong to ulong
         if ge cp clen
           ret 0
         end
-        ml = add 130 ulong get m5_cmp cp
+        ml = add 130 ulong get sc_u8_1 cp
         cp = add cp 1
       end
       if gt add cp 2 clen
         ret 0
       end
-      dm1 = or ulong get m5_cmp cp shl ulong get m5_cmp add cp 1 8
+      dm1 = or ulong get sc_u8_1 cp shl ulong get sc_u8_1 add cp 1 8
       cp = add cp 2
       dist = add dm1 1
       if or gt dist dp gt add dp ml out_n
@@ -254,7 +243,7 @@ fn m5_decompress clen ulong to ulong
       end
       base = sub dp dist
       for i ulong ml bound 258
-        put m5_dst add dp i get m5_dst add base i
+        put sc_u8_0 add dp i get sc_u8_0 add base i
       end
       dp = add dp ml
     end
@@ -277,11 +266,10 @@ fn run_m05 to void
     end
   end
   cmp_cap = add src_bytes add div src_bytes 64 1024
-  e1 = enlarge m5_src src_bytes
-  e2 = enlarge m5_cmp cmp_cap
-  e3 = enlarge m5_dst src_bytes
-  e4 = enlarge m5_prev src_bytes
-  if or ne e1 0 or ne e2 0 or ne e3 0 ne e4 0
+  e1 = enlarge sc_u8_0 src_bytes
+  e2 = enlarge sc_u8_1 cmp_cap
+  e3 = enlarge sc_u32_0 32768
+  if or ne e1 0 or ne e2 0 ne e3 0
     trap 11
   end
   m5_init_tpl
@@ -299,7 +287,7 @@ fn run_m05 to void
       tl = rem_t
     end
     for i ulong tl bound 64
-      put m5_src add pos i get m5_tpl add tb i
+      put sc_u8_0 add pos i get m5_tpl add tb i
     end
     pos = add pos tl
   end
@@ -341,7 +329,7 @@ fn run_m05 to void
       put rec 14 uchar and shr flg 16 255
       put rec 15 uchar and shr flg 24 255
       for i ulong rem_b bound 16
-        put m5_src add pos i get rec i
+        put sc_u8_0 add pos i get rec i
       end
       pos = add pos rem_b
     end
@@ -355,43 +343,47 @@ fn run_m05 to void
       take = rem_r
     end
     for i ulong take bound 8
-      put m5_src add pos i uchar and shr rv mul i 8 255
+      put sc_u8_0 add pos i uchar and shr rv mul i 8 255
     end
     pos = add pos take
   end
+  crc32c_init
+  crc_src = uint 0xffffffff
+  for i ulong src_bytes bound 33554432
+    crc_src = crc32c_step crc_src get sc_u8_0 i
+  end
+  crc_src = xor crc_src 0xffffffff
+  sha_init 0
+  sha_sc_u8_0 0 src_bytes
+  hs = new uchar 32 0
+  sha_final 0 hs
   comp_bytes = m5_compress src_bytes
   dec_ok = m5_decompress comp_bytes
   match_ok = dec_ok
+  crc_dst = uint 0xffffffff
+  for i ulong src_bytes bound 33554432
+    crc_dst = crc32c_step crc_dst get sc_u8_0 i
+  end
+  crc_dst = xor crc_dst 0xffffffff
+  if ne crc_src crc_dst
+    match_ok = ulong 0
+  end
+  sha_init 0
+  sha_sc_u8_0 0 src_bytes
+  hd = new uchar 32 0
+  sha_final 0 hd
   if ne match_ok 0
-    for i ulong src_bytes bound 33554432
-      if ne get m5_dst i get m5_src i
+    for i ulong 32
+      if ne get hd i get hs i
         match_ok = ulong 0
         break
       end
     end
   end
-  crc32c_init
-  crc_src = uint 0xffffffff
-  crc_dst = uint 0xffffffff
-  for i ulong src_bytes bound 33554432
-    crc_src = crc32c_step crc_src get m5_src i
-    crc_dst = crc32c_step crc_dst get m5_dst i
-  end
-  crc_src = xor crc_src 0xffffffff
-  crc_dst = xor crc_dst 0xffffffff
-  if ne crc_src crc_dst
-    match_ok = ulong 0
-  end
   ratio_ok = ulong 0
   if le mul comp_bytes 100 mul src_bytes 68
     ratio_ok = ulong 1
   end
-  sha_init 0
-  for i ulong src_bytes bound 33554432
-    sha_u8 0 get m5_dst i
-  end
-  hd = new uchar 32 0
-  sha_final 0 hd
   sha_init 1
   sha_u64_le 1 src_bytes
   sha_u32_le 1 crc_src
