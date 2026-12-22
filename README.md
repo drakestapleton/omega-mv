@@ -1,4 +1,4 @@
-# ![Omega 1.2. The Language of Open Intelligence. AArch64 starts with 408 bytes. x86-64 starts with 328 bytes. Engineered by one human for AI. Built for independent verification. Don’t trust me. You can check it yourself. Every. Single. Byte.](docs/img/launch/omega.png "Don’t trust me. You can check it yourself. Every. Single. Byte.")
+# ![New in Omega 1.2: One Compiler. 39 Chips. Zero CUDA. WebGPU WGSL + Vulkan 1.3 SPIR-V. Blackwell, 7-Arch AMD & Intel Xe2. 408 B AArch64 & 328 B x86-64 Seeds. Check every single byte yourself.](docs/img/launch/omega.png "Check every single byte yourself.")
 
 <p align="center">
   <a href="#why-omega"><b>Why Omega</b></a> ·
