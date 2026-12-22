@@ -89,3 +89,42 @@ evidentia_kernel_v2 --verify-v2 "$d/quantization.omev2" --no-axioms --require-ro
 ```
 
 The two natural-number identities cover additivity of the common power offset over time and the sum of opposing active and idle error magnitudes. They apply to the duration multipliers in `integrate_window` and `run_reduce`. Meter accuracy, interpolation, machine arithmetic and execution correspondence remain outside this proof.
+
+## V2 Benchmark Suite (Multi-Arm Energy Savings)
+
+**What this unlocks for you:** One pure-Omega, zero-Python benchmark that replaces the disqualified M2 prose-briefing workload with unambiguous, natural-stop prompts (`short` decode and `~5k`-token `long` needle-in-a-haystack), compares `R >= 3` repeated trials per arm directly from `energy_reduce` outputs, and refuses to crown a fake winner whenever UPS `10 W` quantization bands or empirical trial ranges overlap.
+
+Physical GPU serving verdict remains `NOT_RUN` (the box was running `aien-manager` during setup and M3 remains held on `L1340`).
+
+### Components added in V2
+
+| File | Purpose |
+| --- | --- |
+| `energy_suite.om` | Pure seeded OM-2 deterministic corpus generator (`short_hash=5711f239908cbfa4`, `long_hash=65062913812c579e`, `23,594-23,814 B` ~5k-token regime), strict `ANSWER: <exact>` verifier, HTTP/1.1 SSE client, and cache-OFF probe check (`8/8` self-tests). |
+| `energy_compare.om` | Pure seeded OM-2 multi-arm comparator reading unmodified `energy_reduce` outputs (`10/10` self-tests). Enforces `R >= 3` trials, `VERDICT=VALID`, `grounded_ok=10/10`, `cache_off_ok=10/10`, matching model/corpus/workload metadata, monotonic band order, and non-shrinking interval adjudication (`CANDIDATE_SAVES_ENERGY_FULLBIN`, `CANDIDATE_SAVES_ENERGY_CENTERED`, `BASELINE_SAVES_ENERGY_*`, or `INCONCLUSIVE_OVERLAP`). |
+| `test_suite_mock.om` | Loopback SSE mock for `energy_suite` (close-delimited, chunked, wrong answer, HTTP 503, `finish_reason=length`, bad usage). |
+| `savings_compare.evp` | Companion Evidentia `OMEV02` proof (`axiom_mask=0`, root `575cb4ce3ac97a3a421ddc6b62a79111bbfd4add418e2414357445241f39c00d`) covering batch scaling, offset conservation, and doubled-band error accounting. |
+| `verify.sh` | One-command CPU-only verification gate (static scan, `seed/out/omc` compile of all 8 units, 32/32 self-tests, 18/18 hostile regressions, loopback SSE E2E, comparator E2E, Evidentia `OMEV02` replay + tamper control). |
+| `run_arm.sh` | Turnkey per-arm runner enforcing watchdog-safe 60 s idle windows outside `/tmp/aien-gb10.lock`, sensor pre-audit, zero-GPU-tenant check, `R >= 3` trials, `SHA256SUMS.txt` sealing, and `--dry-run`. |
+
+### Runbook (quiet Spark GB10 window)
+
+```sh
+# 1. CPU-only verification gate (any time, zero GPU contact)
+sh bench/energy_h2h/verify.sh
+
+# 2. Dry-run preflight against live spark-sensors CSV (zero GPU contact)
+sh bench/energy_h2h/run_arm.sh --arm omega --mode long --trials 3 --out /tmp/eh2h-dry --dry-run
+
+# 3. Live quiet-box run (requires 0 compute apps, no background tenants, authorized window)
+sh bench/energy_h2h/run_arm.sh --arm vllm   --mode long --trials 3 --port 18950 --out ~/yardsticks/energy-v2/vllm-long --server-cmd "<vllm launch with --no-enable-prefix-caching>"
+sh bench/energy_h2h/run_arm.sh --arm omega  --mode long --trials 3 --port 18950 --out ~/yardsticks/energy-v2/omega-long --server-cmd "<q36-serve launch>"
+sh bench/energy_h2h/run_arm.sh --arm sglang --mode long --trials 3 --port 18950 --out ~/yardsticks/energy-v2/sglang-long --server-cmd "<sglang launch with --disable-radix-cache>"
+
+# 4. Compare arms (zero Python/jq glue)
+/tmp/eh2h-dry/bin/energy_compare ~/yardsticks/energy-v2/vllm-long/vllm.man ~/yardsticks/energy-v2/omega-long/omega.man
+```
+
+### Repair note (`energy_reduce.om`)
+
+Factored `integrate_gpu_seg` out of `integrate_window` to clear `seed/out/omc` `error 12` (16-register scalar pool exhaustion on line 782) while keeping exact bit-for-bit behavior across all 8/8 self-tests and 18/18 hostile regressions.

@@ -1,0 +1,1400 @@
+note SPDX-License-Identifier: Apache-2.0
+note Copyright 2026 Drake Stapleton (AIEN / aien-dev)
+note
+note bench/energy_h2h/energy_compare.om
+note Pure seeded OM-2 multi-arm LLM serving energy comparator and fail-closed
+note uncertainty adjudicator. Consumes native energy_reduce outputs directly
+note (zero Python/jq glue).
+note
+note Refuses to report savings if any arm has <3 valid trials, failed grounding,
+note failed cache-OFF probe, mismatched model/corpus/workload metadata, or
+note invalid reducer verdict. Uses non-shrinking quantization bands and reports
+note INCONCLUSIVE_OVERLAP whenever quantization bands or trial ranges overlap.
+note
+note Usage:
+note   energy_compare --self-test
+note   energy_compare BASE_MANIFEST CAND_MANIFEST
+om2
+
+const MAX_FILE ulong 65536
+const MAX_TBUF ulong 131072
+const MAX_ARM_TRIALS ulong 16
+const MIN_TRIALS ulong 3
+
+global g_arg1 uchar 512
+global g_arg2 uchar 512
+global g_buf uchar 131072
+global g_out uchar 32768
+global g_out_pos ulong 1
+
+note Arm metadata (arm 0 = baseline, arm 1 = candidate)
+global g_name0 uchar 64
+global g_name1 uchar 64
+global g_mod0 uchar 128
+global g_mod1 uchar 128
+global g_cor0 uchar 128
+global g_cor1 uchar 128
+global g_mode0 uchar 32
+global g_mode1 uchar 32
+note meta lengths and scalars:
+note 0=name_len 1=mod_len 2=cor_len 3=mode_len 4=max_tok 5=ctx_len 6=ntrials 7=med_idx
+global g_m0 long 8
+global g_m1 long 8
+
+note Trial path table (flat 16 * 512 = 8192 bytes per arm)
+global g_paths0 uchar 8192
+global g_paths1 uchar 8192
+global g_plen0 long 16
+global g_plen1 long 16
+
+note Parsed per-trial metrics (16 slots per arm, all in integer millijoules or counts):
+note slot offsets: 0=valid 1=gross_mj 2=g_clo 3=g_chi 4=g_flo 5=g_fhi
+note               6=incr_mj 7=i_clo 8=i_chi 9=i_flo 10=i_fhi
+note               11=gtok_mj 12=itok_mj 13=cold_mj 14=ans_ok 15=out_tok
+global g_d0 long 256
+global g_d1 long 256
+global g_err_code long 1
+global g_sort_idx long 16
+global g_adj long 12
+global g_tpath uchar 512
+
+text t_st "--self-test"
+text t_usage "usage: energy_compare --self-test | energy_compare BASE_MANIFEST CAND_MANIFEST\n"
+text t_nl "\n"
+text t_comma ","
+text t_rbr "]"
+text t_open_br "["
+text t_eq "="
+
+text k_arm "arm"
+text k_mod "model_sha256"
+text k_cor "corpus_hash"
+text k_mode "mode"
+text k_maxt "max_tokens"
+text k_ctx "context_len"
+text k_tri "trial"
+
+text r_hdr "ENERGY_COMPARE_OM2 v1 source=UPS_LOAD_ESTIMATE calibration=UNKNOWN uncertainty=QUANTIZATION_ONLY\n"
+text r_inv "COMPARE_VERDICT=INVALID reason="
+text r_ver "COMPARE_VERDICT="
+text r_bad_few "INSUFFICIENT_TRIALS"
+text r_bad_mod "MODEL_MISMATCH"
+text r_bad_cor "CORPUS_MISMATCH"
+text r_bad_wkl "WORKLOAD_MISMATCH"
+text r_bad_val "TRIAL_NOT_VALID"
+text r_bad_qual "QUALITY_OR_CACHE_FAIL"
+text r_bad_ans "ANSWER_COUNT_MISMATCH"
+text r_bad_parse "MANIFEST_OR_TRIAL_PARSE_FAIL"
+text r_bad_open "FILE_OPEN_FAIL"
+
+text v_cand_f "CANDIDATE_SAVES_ENERGY_FULLBIN"
+text v_cand_c "CANDIDATE_SAVES_ENERGY_CENTERED"
+text v_base_f "BASELINE_SAVES_ENERGY_FULLBIN"
+text v_base_c "BASELINE_SAVES_ENERGY_CENTERED"
+text v_inc "INCONCLUSIVE_OVERLAP"
+
+text p_ver_ok "VERDICT=VALID"
+text p_stdy "STEADY_BATCH answers_ok="
+text p_otok " out_tokens="
+text p_qual "QUALITY grounded_ok="
+text p_coff " cache_off_ok="
+text p_hl "HEADLINE_GROSS_UPS_EST_J_PER_ANSWER="
+text p_hl_c "HEADLINE_GROSS_UPS_EST_J_PER_ANSWER_CENTERED_5W=["
+text p_hl_f "HEADLINE_GROSS_UPS_EST_J_PER_ANSWER_FULLBIN_10W=["
+text p_in "COMPANION_INCR_UPS_EST_J_PER_ANSWER="
+text p_in_c "COMPANION_INCR_UPS_EST_J_PER_ANSWER_CENTERED_10W=["
+text p_in_f "COMPANION_INCR_UPS_EST_J_PER_ANSWER_FULLBIN_20W=["
+text p_gtok "COMPANION_GROSS_UPS_EST_J_PER_TOKEN="
+text p_itok "COMPANION_INCR_UPS_EST_J_PER_TOKEN="
+text p_cold "COLD_START_TO_ANS1 "
+text p_cgj "gross_ups_est_J="
+
+text o_base "BASE arm="
+text o_cand "CAND arm="
+text o_ntri " trials="
+text o_med " med_gross_J_per_ans="
+text o_rng " range_J=["
+text o_cb " centered_5W=["
+text o_fb " fullbin_10W=["
+text o_incj " med_incr_J_per_ans="
+text o_gtok " med_gross_J_per_tok="
+text o_itok " med_incr_J_per_tok="
+text o_cold " med_cold_to_ans1_J="
+text o_delta "DELTA_GROSS_J_PER_ANSWER="
+text o_pct "DELTA_GROSS_SAVINGS_PCT="
+text o_ratio "GROSS_BASE_OVER_CAND_RATIO="
+text o_rrng " fullbin_ratio_band=["
+text o_tpct "DELTA_GROSS_TOK_SAVINGS_PCT="
+text o_idelt "DELTA_INCR_J_PER_ANSWER="
+text o_iver "INCR_ADJUDICATION="
+text o_pcts "%"
+text o_x "x"
+text o_meta "MATCHED model_sha256="
+text o_mcor " corpus_hash="
+text o_mmode " mode="
+text o_mmax " max_tokens="
+text o_mctx " context_len="
+
+text st_1 "  [PASS] C1_CAND_SAVES_FULLBIN: full-bin non-overlapping win adjudicated\n"
+text st_2 "  [PASS] C2_CAND_SAVES_CENTERED: centered win inside full-bin overlap separated cleanly\n"
+text st_3 "  [PASS] C3_BASE_SAVES_FULLBIN: baseline win reported symmetrically\n"
+text st_4 "  [PASS] C4_INCONCLUSIVE_QUANT: overlapping +/-5W bands refuse fake winner\n"
+text st_5 "  [PASS] C5_INCONCLUSIVE_SPREAD: overlapping min/max ranges refuse fake winner\n"
+text st_6 "  [PASS] C6_NEG_FEW_TRIALS: R=2 (<3) rejected\n"
+text st_7 "  [PASS] C7_NEG_CORPUS_MISMATCH: mismatched corpus_hash rejected\n"
+text st_8 "  [PASS] C8_NEG_MODEL_MISMATCH: mismatched model_sha256 rejected\n"
+text st_9 "  [PASS] C9_NEG_UNGROUNDED: grounded_ok=9/10 rejected\n"
+text st_10 "  [PASS] C10_NEG_INVALID_VERDICT: VERDICT=INVALID rejected\n"
+text st_fail "  [FAIL] compare self-test #"
+text st_ok "COMPARE_SELFTEST PASS passed="
+text st_no "COMPARE_SELFTEST FAIL passed="
+text st_sl10 "/10\n"
+
+text fx_tr_bad_v "ENERGY_REDUCE_OM2 v2\nVERDICT=INVALID reason=UNGROUNDED_ANSWER\n"
+text fx_tr_bad_q "ENERGY_REDUCE_OM2 v2\nSTEADY_BATCH answers_ok=10 out_tokens=150 total_dur_ms=5000\nQUALITY grounded_ok=9/10 cache_off_ok=10/10\nHEADLINE_GROSS_UPS_EST_J_PER_ANSWER=1000.000\nVERDICT=VALID\n"
+
+note ---- Output helpers ----
+
+fn out_flush to void
+u = get g_out_pos 0
+if eq u 0
+ret
+end
+p = ulong 0
+while lt p u bound 32768
+w = write 1 g_out p sub u p
+if le w 0
+exit 6
+end
+p = add p ulong w
+end
+put g_out_pos 0 0
+end
+
+fn out_b b uchar to void
+u = get g_out_pos 0
+if ge u 32768
+out_flush
+u = get g_out_pos 0
+end
+put g_out u b
+put g_out_pos 0 add u 1
+end
+
+fn out_s s view uchar * to void
+for i ulong len s bound 4096
+out_b get s i
+end
+end
+
+fn out_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+out_b get d i
+i = add i 1
+end
+end
+
+fn out_i64 v long to void
+if lt v 0
+out_b 45
+q = div v -10
+r = rem v 10
+if lt r 0
+r = neg r
+end
+if gt q 0
+out_u64 ulong q
+end
+out_b uchar add 48 ulong r
+ret
+end
+out_u64 ulong v
+end
+
+fn out_milli v long to void
+whole = ulong 0
+frac = ulong 0
+if lt v 0
+out_b 45
+q = div v -1000
+r = rem v 1000
+if lt r 0
+r = neg r
+end
+whole = ulong q
+frac = ulong r
+else
+whole = ulong div v 1000
+frac = ulong rem v 1000
+end
+out_u64 whole
+out_b 46
+if lt frac 100
+out_b 48
+end
+if lt frac 10
+out_b 48
+end
+out_u64 frac
+end
+
+fn out_permille v long to void
+whole = ulong 0
+frac = ulong 0
+if lt v 0
+out_b 45
+q = div v -10
+r = rem v 10
+if lt r 0
+r = neg r
+end
+whole = ulong q
+frac = ulong r
+else
+whole = ulong div v 10
+frac = ulong rem v 10
+end
+out_u64 whole
+out_b 46
+out_u64 frac
+end
+
+fn out_gb buf view uchar * n long to void
+for i ulong ulong n bound 256
+out_b get buf i
+end
+end
+
+note ---- Buffer & parsing helpers ----
+
+fn is_dig c uchar to bool
+if lt c 48
+ret false
+end
+ret le c 57
+end
+
+fn buf_eq a view uchar * na ulong b view uchar * nb ulong to bool
+if ne na nb
+ret false
+end
+for i ulong na bound 256
+if ne get a i get b i
+ret false
+end
+end
+ret true
+end
+
+fn slice_eq s ulong e ulong t view uchar * to bool
+if ne sub e s len t
+ret false
+end
+for i ulong len t bound 256
+if ne get g_buf add s i get t i
+ret false
+end
+end
+ret true
+end
+
+fn slice_starts s ulong e ulong t view uchar * to bool
+if lt sub e s len t
+ret false
+end
+for i ulong len t bound 256
+if ne get g_buf add s i get t i
+ret false
+end
+end
+ret true
+end
+
+fn find_byte s ulong e ulong ch uchar to ulong
+p = s
+while lt p e bound 131072
+if eq get g_buf p ch
+ret p
+end
+p = add p 1
+end
+ret e
+end
+
+fn find_sub s ulong e ulong t view uchar * to ulong
+tl = len t
+if or eq tl 0 lt sub e s tl
+ret e
+end
+lim = add sub e tl 1
+p = s
+while lt p lim bound 4096
+ok = true
+for j ulong tl bound 128
+if ne get g_buf add p j get t j
+ok = false
+break
+end
+end
+if ok
+ret p
+end
+p = add p 1
+end
+ret e
+end
+
+fn parse_u64_s s ulong e ulong to long
+if or ge s e gt sub e s 14
+ret -1
+end
+v = long 0
+p = s
+while lt p e bound 32
+c = get g_buf p
+if not is_dig c
+ret -1
+end
+v = add mul v 10 long sub c 48
+p = add p 1
+end
+ret v
+end
+
+note Parse signed decimal D.DDD (or integer) from g_buf[s..e) into millivalue.
+note Sets g_err_code=1 on failure.
+fn parse_milli_s s ulong e ulong to long
+put g_err_code 0 0
+if or ge s e gt sub e s 16
+put g_err_code 0 1
+ret 0
+end
+p = s
+negf = long 0
+if eq get g_buf p 45
+negf = 1
+p = add p 1
+end
+if ge p e
+put g_err_code 0 1
+ret 0
+end
+whole = long 0
+while lt p e bound 32
+c = get g_buf p
+if eq c 46
+p = add p 1
+break
+end
+if not is_dig c
+put g_err_code 0 1
+ret 0
+end
+whole = add mul whole 10 long sub c 48
+p = add p 1
+end
+frac = long 0
+fd = long 0
+while lt p e bound 32
+c = get g_buf p
+if not is_dig c
+put g_err_code 0 1
+ret 0
+end
+if lt fd 3
+frac = add mul frac 10 long sub c 48
+fd = add fd 1
+end
+p = add p 1
+end
+while lt fd 3 bound 4
+frac = mul frac 10
+fd = add fd 1
+end
+v = add mul whole 1000 frac
+if eq negf 1
+ret neg v
+end
+ret v
+end
+
+fn load_file path view uchar * plen ulong maxb ulong to long
+fd = fopen path 0 plen 0 0
+if lt fd 0
+ret -1
+end
+tot = ulong 0
+while lt tot maxb bound 10000
+k = read int fd g_buf tot sub maxb tot
+if lt k 0
+c0 = fclose int fd
+ret -1
+end
+if eq k 0
+break
+end
+tot = add tot ulong k
+end
+c1 = fclose int fd
+if ge tot maxb
+ret -1
+end
+ret long tot
+end
+
+fn copy_dst_check vs ulong ve ulong cap ulong to long
+n = sub ve vs
+if or eq n 0 gt n cap
+ret -1
+end
+ret long n
+end
+
+fn clear_arm arm long to void
+for k ulong 8
+if eq arm 0
+put g_m0 k 0
+else
+put g_m1 k 0
+end
+end
+for k ulong 16
+if eq arm 0
+put g_plen0 k 0
+else
+put g_plen1 k 0
+end
+end
+for k ulong 256
+if eq arm 0
+put g_d0 k 0
+else
+put g_d1 k 0
+end
+end
+end
+
+fn store_meta_val arm long key_id long vs ulong ve ulong to bool
+if eq arm 0
+if eq key_id 1
+n = copy_dst_check vs ve 64
+if lt n 0
+ret false
+end
+for i ulong ulong n bound 64
+put g_name0 i get g_buf add vs i
+end
+put g_m0 0 n
+ret true
+end
+if eq key_id 2
+n = copy_dst_check vs ve 128
+if lt n 0
+ret false
+end
+for i ulong ulong n bound 128
+put g_mod0 i get g_buf add vs i
+end
+put g_m0 1 n
+ret true
+end
+if eq key_id 3
+n = copy_dst_check vs ve 128
+if lt n 0
+ret false
+end
+for i ulong ulong n bound 128
+put g_cor0 i get g_buf add vs i
+end
+put g_m0 2 n
+ret true
+end
+if eq key_id 4
+n = copy_dst_check vs ve 32
+if lt n 0
+ret false
+end
+for i ulong ulong n bound 32
+put g_mode0 i get g_buf add vs i
+end
+put g_m0 3 n
+ret true
+end
+if eq key_id 5
+v = parse_u64_s vs ve
+if le v 0
+ret false
+end
+put g_m0 4 v
+ret true
+end
+if eq key_id 6
+v = parse_u64_s vs ve
+if le v 0
+ret false
+end
+put g_m0 5 v
+ret true
+end
+if eq key_id 7
+idx = get g_m0 6
+if ge idx long MAX_ARM_TRIALS
+ret false
+end
+n = copy_dst_check vs ve 512
+if lt n 0
+ret false
+end
+base0 = mul ulong idx 512
+for i ulong ulong n bound 512
+put g_paths0 add base0 i get g_buf add vs i
+end
+put g_plen0 ulong idx n
+put g_m0 6 add idx 1
+ret true
+end
+else
+if eq key_id 1
+n = copy_dst_check vs ve 64
+if lt n 0
+ret false
+end
+for i ulong ulong n bound 64
+put g_name1 i get g_buf add vs i
+end
+put g_m1 0 n
+ret true
+end
+if eq key_id 2
+n = copy_dst_check vs ve 128
+if lt n 0
+ret false
+end
+for i ulong ulong n bound 128
+put g_mod1 i get g_buf add vs i
+end
+put g_m1 1 n
+ret true
+end
+if eq key_id 3
+n = copy_dst_check vs ve 128
+if lt n 0
+ret false
+end
+for i ulong ulong n bound 128
+put g_cor1 i get g_buf add vs i
+end
+put g_m1 2 n
+ret true
+end
+if eq key_id 4
+n = copy_dst_check vs ve 32
+if lt n 0
+ret false
+end
+for i ulong ulong n bound 32
+put g_mode1 i get g_buf add vs i
+end
+put g_m1 3 n
+ret true
+end
+if eq key_id 5
+v = parse_u64_s vs ve
+if le v 0
+ret false
+end
+put g_m1 4 v
+ret true
+end
+if eq key_id 6
+v = parse_u64_s vs ve
+if le v 0
+ret false
+end
+put g_m1 5 v
+ret true
+end
+if eq key_id 7
+idx = get g_m1 6
+if ge idx long MAX_ARM_TRIALS
+ret false
+end
+n = copy_dst_check vs ve 512
+if lt n 0
+ret false
+end
+base1 = mul ulong idx 512
+for i ulong ulong n bound 512
+put g_paths1 add base1 i get g_buf add vs i
+end
+put g_plen1 ulong idx n
+put g_m1 6 add idx 1
+ret true
+end
+end
+ret false
+end
+
+fn parse_manifest_line arm long ls ulong le_pos ulong to bool
+if or eq ls le_pos eq get g_buf ls 35
+ret true
+end
+tab = find_byte ls le_pos 9
+if ge tab le_pos
+ret false
+end
+vs = add tab 1
+if slice_eq ls tab k_arm
+ret store_meta_val arm 1 vs le_pos
+end
+if slice_eq ls tab k_mod
+ret store_meta_val arm 2 vs le_pos
+end
+if slice_eq ls tab k_cor
+ret store_meta_val arm 3 vs le_pos
+end
+if slice_eq ls tab k_mode
+ret store_meta_val arm 4 vs le_pos
+end
+if slice_eq ls tab k_maxt
+ret store_meta_val arm 5 vs le_pos
+end
+if slice_eq ls tab k_ctx
+ret store_meta_val arm 6 vs le_pos
+end
+if slice_eq ls tab k_tri
+ret store_meta_val arm 7 vs le_pos
+end
+ret false
+end
+
+fn parse_manifest arm long blen ulong to bool
+clear_arm arm
+p = ulong 0
+while lt p blen bound 65536
+ls = p
+le_pos = find_byte p blen 10
+endp = le_pos
+if gt endp ls
+if eq get g_buf sub endp 1 13
+endp = sub endp 1
+end
+end
+if not parse_manifest_line arm ls endp
+ret false
+end
+p = add le_pos 1
+end
+if eq arm 0
+if or eq get g_m0 0 0 or eq get g_m0 1 0 eq get g_m0 2 0
+ret false
+end
+if or eq get g_m0 3 0 or le get g_m0 4 0 le get g_m0 5 0
+ret false
+end
+else
+if or eq get g_m1 0 0 or eq get g_m1 1 0 eq get g_m1 2 0
+ret false
+end
+if or eq get g_m1 3 0 or le get g_m1 4 0 le get g_m1 5 0
+ret false
+end
+end
+ret true
+end
+
+note ---- Trial (energy_reduce output) parser ----
+
+fn d_put arm long tidx ulong slot ulong val long to void
+idx = add mul tidx 16 slot
+if eq arm 0
+put g_d0 idx val
+else
+put g_d1 idx val
+end
+end
+
+fn d_get arm long tidx ulong slot ulong to long
+idx = add mul tidx 16 slot
+if eq arm 0
+ret get g_d0 idx
+end
+ret get g_d1 idx
+end
+
+fn parse_pair arm long tidx ulong ls ulong lend ulong sl_lo ulong sl_hi ulong to bool
+cm = find_byte ls lend 44
+rb = find_byte ls lend 93
+if or ge cm rb ge rb lend
+ret false
+end
+vlo = parse_milli_s ls cm
+if ne get g_err_code 0 0
+ret false
+end
+vhi = parse_milli_s add cm 1 rb
+if ne get g_err_code 0 0
+ret false
+end
+d_put arm tidx sl_lo vlo
+d_put arm tidx sl_hi vhi
+ret true
+end
+
+fn parse_trial_line arm long tidx ulong ls ulong lend ulong to void
+if slice_eq ls lend p_ver_ok
+d_put arm tidx 0 1
+ret
+end
+if slice_starts ls lend p_hl
+v = parse_milli_s add ls len p_hl lend
+if eq get g_err_code 0 0
+d_put arm tidx 1 v
+end
+ret
+end
+if slice_starts ls lend p_hl_c
+ok = parse_pair arm tidx add ls len p_hl_c lend 2 3
+ret
+end
+if slice_starts ls lend p_hl_f
+ok = parse_pair arm tidx add ls len p_hl_f lend 4 5
+ret
+end
+if slice_starts ls lend p_in
+v = parse_milli_s add ls len p_in lend
+if eq get g_err_code 0 0
+d_put arm tidx 6 v
+end
+ret
+end
+if slice_starts ls lend p_in_c
+ok = parse_pair arm tidx add ls len p_in_c lend 7 8
+ret
+end
+if slice_starts ls lend p_in_f
+ok = parse_pair arm tidx add ls len p_in_f lend 9 10
+ret
+end
+if slice_starts ls lend p_gtok
+v = parse_milli_s add ls len p_gtok lend
+if eq get g_err_code 0 0
+d_put arm tidx 11 v
+end
+ret
+end
+if slice_starts ls lend p_itok
+v = parse_milli_s add ls len p_itok lend
+if eq get g_err_code 0 0
+d_put arm tidx 12 v
+end
+ret
+end
+if slice_starts ls lend p_cold
+cp = find_sub ls lend p_cgj
+if lt cp lend
+vs = add cp len p_cgj
+ve = find_byte vs lend 32
+v = parse_milli_s vs ve
+if eq get g_err_code 0 0
+d_put arm tidx 13 v
+end
+end
+ret
+end
+if slice_starts ls lend p_stdy
+vs = add ls len p_stdy
+ve = find_byte vs lend 32
+d_put arm tidx 14 parse_u64_s vs ve
+tp = find_sub ls lend p_otok
+if lt tp lend
+ts = add tp len p_otok
+te = find_byte ts lend 32
+d_put arm tidx 15 parse_u64_s ts te
+end
+ret
+end
+if slice_starts ls lend p_qual
+gs = add ls len p_qual
+sl1 = find_byte gs lend 47
+sp1 = find_byte gs lend 32
+gok = parse_u64_s gs sl1
+gtot = parse_u64_s add sl1 1 sp1
+cp = find_sub ls lend p_coff
+cs = add cp len p_coff
+sl2 = find_byte cs lend 47
+cok = parse_u64_s cs sl2
+ctot = parse_u64_s add sl2 1 lend
+if or ne gok gtot or ne cok ctot le gtot 0
+d_put arm tidx 14 -99
+end
+ret
+end
+end
+
+note Returns 0=OK, 1=NOT_VALID, 2=QUALITY_FAIL, 3=ANSWER_COUNT, 4=PARSE_FAIL
+fn parse_trial_buf arm long tidx ulong blen ulong to int
+p = ulong 0
+while lt p blen bound 131072
+ls = p
+le_pos = find_byte p blen 10
+endp = le_pos
+if gt endp ls
+if eq get g_buf sub endp 1 13
+endp = sub endp 1
+end
+end
+parse_trial_line arm tidx ls endp
+p = add le_pos 1
+end
+if ne d_get arm tidx 0 1
+ret 1
+end
+if eq d_get arm tidx 14 -99
+ret 2
+end
+if ne d_get arm tidx 14 10
+ret 3
+end
+if le d_get arm tidx 15 0
+ret 4
+end
+if le d_get arm tidx 1 0
+ret 4
+end
+if or gt d_get arm tidx 4 d_get arm tidx 2 gt d_get arm tidx 2 d_get arm tidx 1
+ret 4
+end
+if or gt d_get arm tidx 1 d_get arm tidx 3 gt d_get arm tidx 3 d_get arm tidx 5
+ret 4
+end
+if le d_get arm tidx 5 0
+ret 4
+end
+ret 0
+end
+
+note ---- Sorting, median & adjudication ----
+
+fn sort_arm arm long n ulong to void
+for i ulong n bound 16
+put g_sort_idx i long i
+end
+for i ulong n bound 16
+for j ulong sub n 1 bound 16
+if lt j i
+continue
+end
+a = ulong get g_sort_idx i
+b = ulong get g_sort_idx j
+if gt d_get arm a 1 d_get arm b 1
+put g_sort_idx i long b
+put g_sort_idx j long a
+end
+end
+end
+end
+
+fn arm_min_max arm long n ulong out_pair edit long * to void
+lo = d_get arm 0 1
+hi = lo
+for i ulong n bound 16
+v = d_get arm i 1
+if lt v lo
+lo = v
+end
+if gt v hi
+hi = v
+end
+end
+put out_pair 0 lo
+put out_pair 1 hi
+end
+
+note Returns verdict code: 1=CAND_FULL, 2=CAND_CENT, 3=BASE_FULL, 4=BASE_CENT, 0=INCONCLUSIVE
+note Reads g_adj[0..11]: 0=b_clo 1=b_chi 2=b_flo 3=b_fhi 4=c_clo 5=c_chi 6=c_flo 7=c_fhi 8=bmin 9=bmax 10=cmin 11=cmax
+fn adjudicate to long
+if and lt get g_adj 7 get g_adj 2 lt get g_adj 11 get g_adj 8
+ret 1
+end
+if and lt get g_adj 5 get g_adj 0 lt get g_adj 11 get g_adj 8
+ret 2
+end
+if and lt get g_adj 3 get g_adj 6 lt get g_adj 9 get g_adj 10
+ret 3
+end
+if and lt get g_adj 1 get g_adj 4 lt get g_adj 9 get g_adj 10
+ret 4
+end
+ret 0
+end
+
+fn adjudicate_simple to long
+if lt get g_adj 7 get g_adj 2
+ret 1
+end
+if lt get g_adj 5 get g_adj 0
+ret 2
+end
+if lt get g_adj 3 get g_adj 6
+ret 3
+end
+if lt get g_adj 1 get g_adj 4
+ret 4
+end
+ret 0
+end
+
+fn adj_load_bands med0 ulong med1 ulong is_incr bool to void
+if is_incr
+put g_adj 0 d_get 0 med0 7
+put g_adj 1 d_get 0 med0 8
+put g_adj 2 d_get 0 med0 9
+put g_adj 3 d_get 0 med0 10
+put g_adj 4 d_get 1 med1 7
+put g_adj 5 d_get 1 med1 8
+put g_adj 6 d_get 1 med1 9
+put g_adj 7 d_get 1 med1 10
+else
+put g_adj 0 d_get 0 med0 2
+put g_adj 1 d_get 0 med0 3
+put g_adj 2 d_get 0 med0 4
+put g_adj 3 d_get 0 med0 5
+put g_adj 4 d_get 1 med1 2
+put g_adj 5 d_get 1 med1 3
+put g_adj 6 d_get 1 med1 4
+put g_adj 7 d_get 1 med1 5
+end
+end
+
+fn adj_set_test b_clo long b_chi long c_clo long c_chi long spread long to void
+put g_adj 0 b_clo
+put g_adj 1 b_chi
+put g_adj 2 sub b_clo spread
+put g_adj 3 add b_chi spread
+put g_adj 4 c_clo
+put g_adj 5 c_chi
+put g_adj 6 sub c_clo spread
+put g_adj 7 add c_chi spread
+end
+
+fn out_verdict code long to void
+if eq code 1
+out_s v_cand_f
+ret
+end
+if eq code 2
+out_s v_cand_c
+ret
+end
+if eq code 3
+out_s v_base_f
+ret
+end
+if eq code 4
+out_s v_base_c
+ret
+end
+out_s v_inc
+end
+
+fn check_metadata to int
+if not buf_eq g_mod0 ulong get g_m0 1 g_mod1 ulong get g_m1 1
+ret 2
+end
+if not buf_eq g_cor0 ulong get g_m0 2 g_cor1 ulong get g_m1 2
+ret 3
+end
+if not buf_eq g_mode0 ulong get g_m0 3 g_mode1 ulong get g_m1 3
+ret 4
+end
+if or ne get g_m0 4 get g_m1 4 ne get g_m0 5 get g_m1 5
+ret 4
+end
+if or lt get g_m0 6 long MIN_TRIALS lt get g_m1 6 long MIN_TRIALS
+ret 1
+end
+ret 0
+end
+
+fn fail_invalid reason view uchar * to int
+out_s r_hdr
+out_s r_inv
+out_s reason
+out_s t_nl
+out_flush
+ret 1
+end
+
+fn emit_arm_summary tag view uchar * arm long med ulong rmin long rmax long to void
+out_s tag
+if eq arm 0
+out_gb g_name0 get g_m0 0
+out_s o_ntri
+out_i64 get g_m0 6
+else
+out_gb g_name1 get g_m1 0
+out_s o_ntri
+out_i64 get g_m1 6
+end
+out_s o_med
+out_milli d_get arm med 1
+out_s o_rng
+out_milli rmin
+out_s t_comma
+out_milli rmax
+out_s t_rbr
+out_s o_cb
+out_milli d_get arm med 2
+out_s t_comma
+out_milli d_get arm med 3
+out_s t_rbr
+out_s o_fb
+out_milli d_get arm med 4
+out_s t_comma
+out_milli d_get arm med 5
+out_s t_rbr
+out_s o_incj
+out_milli d_get arm med 6
+out_s o_gtok
+out_milli d_get arm med 11
+out_s o_itok
+out_milli d_get arm med 12
+out_s o_cold
+out_milli d_get arm med 13
+out_s t_nl
+end
+
+fn run_compare to int
+mrc = check_metadata
+if eq mrc 1
+ret fail_invalid r_bad_few
+end
+if eq mrc 2
+ret fail_invalid r_bad_mod
+end
+if eq mrc 3
+ret fail_invalid r_bad_cor
+end
+if eq mrc 4
+ret fail_invalid r_bad_wkl
+end
+
+n0 = ulong get g_m0 6
+for i ulong n0 bound 16
+pl0 = ulong get g_plen0 i
+for k ulong pl0 bound 512
+put g_tpath k get g_paths0 add mul i 512 k
+end
+bl = load_file g_tpath pl0 MAX_TBUF
+if lt bl 0
+ret fail_invalid r_bad_open
+end
+rc = parse_trial_buf 0 i ulong bl
+if eq rc 1
+ret fail_invalid r_bad_val
+end
+if eq rc 2
+ret fail_invalid r_bad_qual
+end
+if eq rc 3
+ret fail_invalid r_bad_ans
+end
+if ne rc 0
+ret fail_invalid r_bad_parse
+end
+end
+
+n1 = ulong get g_m1 6
+for i ulong n1 bound 16
+pl1 = ulong get g_plen1 i
+for k ulong pl1 bound 512
+put g_tpath k get g_paths1 add mul i 512 k
+end
+bl = load_file g_tpath pl1 MAX_TBUF
+if lt bl 0
+ret fail_invalid r_bad_open
+end
+rc = parse_trial_buf 1 i ulong bl
+if eq rc 1
+ret fail_invalid r_bad_val
+end
+if eq rc 2
+ret fail_invalid r_bad_qual
+end
+if eq rc 3
+ret fail_invalid r_bad_ans
+end
+if ne rc 0
+ret fail_invalid r_bad_parse
+end
+end
+
+sort_arm 0 n0
+med0 = ulong get g_sort_idx div n0 2
+sort_arm 1 n1
+med1 = ulong get g_sort_idx div n1 2
+mm0 = new long 2 0
+mm1 = new long 2 0
+arm_min_max 0 n0 mm0
+arm_min_max 1 n1 mm1
+
+out_s r_hdr
+out_s o_meta
+out_gb g_mod0 get g_m0 1
+out_s o_mcor
+out_gb g_cor0 get g_m0 2
+out_s o_mmode
+out_gb g_mode0 get g_m0 3
+out_s o_mmax
+out_i64 get g_m0 4
+out_s o_mctx
+out_i64 get g_m0 5
+out_s t_nl
+
+emit_arm_summary o_base 0 med0 get mm0 0 get mm0 1
+emit_arm_summary o_cand 1 med1 get mm1 0 get mm1 1
+
+bm = d_get 0 med0 1
+cm = d_get 1 med1 1
+delta = sub bm cm
+pct = div mul delta 1000 bm
+ratio = div mul bm 1000 cm
+rlo = long 0
+if gt d_get 1 med1 5 0
+rlo = div mul d_get 0 med0 4 1000 d_get 1 med1 5
+end
+rhi = long 0
+if gt d_get 1 med1 4 0
+rhi = div mul d_get 0 med0 5 1000 d_get 1 med1 4
+end
+
+out_s o_delta
+out_milli delta
+out_s t_nl
+out_s o_pct
+out_permille pct
+out_s o_pcts
+out_s t_nl
+out_s o_ratio
+out_milli ratio
+out_s o_x
+out_s o_rrng
+out_milli rlo
+out_s o_x
+out_s t_comma
+out_milli rhi
+out_s o_x
+out_s t_rbr
+out_s t_nl
+
+bt = d_get 0 med0 11
+ct = d_get 1 med1 11
+if gt bt 0
+out_s o_tpct
+out_permille div mul sub bt ct 1000 bt
+out_s o_pcts
+out_s t_nl
+end
+
+out_s o_idelt
+out_milli sub d_get 0 med0 6 d_get 1 med1 6
+out_s t_nl
+adj_load_bands med0 med1 true
+iv = adjudicate_simple
+out_s o_iver
+out_verdict iv
+out_s t_nl
+
+adj_load_bands med0 med1 false
+put g_adj 8 get mm0 0
+put g_adj 9 get mm0 1
+put g_adj 10 get mm1 0
+put g_adj 11 get mm1 1
+gv = adjudicate
+out_s r_ver
+out_verdict gv
+out_s t_nl
+out_flush
+ret 0
+end
+
+note ---- Self-test suite ----
+
+fn st_set_meta arm long ntrials long mod view uchar * cor view uchar * to void
+clear_arm arm
+if eq arm 0
+for i ulong len mod bound 128
+put g_mod0 i get mod i
+end
+for i ulong len cor bound 128
+put g_cor0 i get cor i
+end
+put g_m0 1 long len mod
+put g_m0 2 long len cor
+put g_m0 3 4
+put g_m0 4 256
+put g_m0 5 131072
+put g_m0 6 ntrials
+else
+for i ulong len mod bound 128
+put g_mod1 i get mod i
+end
+for i ulong len cor bound 128
+put g_cor1 i get cor i
+end
+put g_m1 1 long len mod
+put g_m1 2 long len cor
+put g_m1 3 4
+put g_m1 4 256
+put g_m1 5 131072
+put g_m1 6 ntrials
+end
+end
+
+fn st_rep ok bool idx long msg view uchar * to long
+if ok
+out_s msg
+ret 1
+end
+out_s st_fail
+out_i64 idx
+out_s t_nl
+ret 0
+end
+
+fn st_load_text s view uchar * to ulong
+n = len s
+for i ulong n bound 4096
+put g_buf i get s i
+end
+ret n
+end
+
+fn run_selftest to int
+pass = long 0
+
+adj_set_test 1950000 2050000 1450000 1550000 50000
+put g_adj 8 1980000
+put g_adj 9 2020000
+put g_adj 10 1480000
+put g_adj 11 1520000
+c1 = adjudicate
+pass = add pass st_rep eq c1 1 1 st_1
+
+adj_set_test 1950000 2050000 1750000 1850000 50000
+put g_adj 8 1980000
+put g_adj 9 2020000
+put g_adj 10 1780000
+put g_adj 11 1820000
+c2 = adjudicate
+pass = add pass st_rep eq c2 2 2 st_2
+
+adj_set_test 1450000 1550000 1950000 2050000 50000
+put g_adj 8 1480000
+put g_adj 9 1520000
+put g_adj 10 1980000
+put g_adj 11 2020000
+c3 = adjudicate
+pass = add pass st_rep eq c3 3 3 st_3
+
+adj_set_test 1950000 2050000 1900000 2000000 50000
+put g_adj 8 1980000
+put g_adj 9 2020000
+put g_adj 10 1940000
+put g_adj 11 1960000
+c4 = adjudicate
+pass = add pass st_rep eq c4 0 4 st_4
+
+adj_set_test 1950000 2050000 1450000 1550000 50000
+put g_adj 8 1490000
+put g_adj 9 2020000
+put g_adj 10 1480000
+put g_adj 11 1600000
+c5 = adjudicate
+pass = add pass st_rep eq c5 0 5 st_5
+
+st_set_meta 0 2 k_mod k_cor
+st_set_meta 1 3 k_mod k_cor
+pass = add pass st_rep eq check_metadata 1 6 st_6
+
+st_set_meta 0 3 k_mod k_cor
+st_set_meta 1 3 k_mod k_arm
+pass = add pass st_rep eq check_metadata 3 7 st_7
+
+st_set_meta 0 3 k_mod k_cor
+st_set_meta 1 3 k_arm k_cor
+pass = add pass st_rep eq check_metadata 2 8 st_8
+
+clear_arm 0
+bl9 = st_load_text fx_tr_bad_q
+pass = add pass st_rep eq parse_trial_buf 0 0 bl9 2 9 st_9
+
+clear_arm 0
+bl10 = st_load_text fx_tr_bad_v
+pass = add pass st_rep eq parse_trial_buf 0 0 bl10 1 10 st_10
+
+if eq pass 10
+out_s st_ok
+out_i64 pass
+out_s st_sl10
+out_flush
+ret 0
+end
+out_s st_no
+out_i64 pass
+out_s st_sl10
+out_flush
+ret 1
+end
+
+fn main to int
+ac = argcnt
+if lt ac 2
+out_s t_usage
+out_flush
+ret 2
+end
+n1 = argread 1 g_arg1 0 512
+if le n1 0
+ret 2
+end
+if buf_eq g_arg1 ulong n1 t_st len t_st
+ret run_selftest
+end
+if ne ac 3
+out_s t_usage
+out_flush
+ret 2
+end
+n2 = argread 2 g_arg2 0 512
+if le n2 0
+ret 2
+end
+b0 = load_file g_arg1 ulong n1 MAX_FILE
+if lt b0 0
+ret fail_invalid r_bad_open
+end
+if not parse_manifest 0 ulong b0
+ret fail_invalid r_bad_parse
+end
+b1 = load_file g_arg2 ulong n2 MAX_FILE
+if lt b1 0
+ret fail_invalid r_bad_open
+end
+if not parse_manifest 1 ulong b1
+ret fail_invalid r_bad_parse
+end
+ret run_compare
+end

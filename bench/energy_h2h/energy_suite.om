@@ -1,0 +1,1435 @@
+note SPDX-License-Identifier: Apache-2.0
+note Copyright 2026 Drake Stapleton (AIEN / aien-dev)
+note
+note bench/energy_h2h/energy_suite.om
+note Pure seeded OM-2 deterministic, objectively verifiable multi-prompt corpus
+note generator, HTTP/1.1 SSE client, and cache-OFF checker for LLM serving
+note energy head-to-head benchmarks (short decode + ~5k long-context regimes).
+note
+note Solves the M2 factual-qualification failure by using unambiguous,
+note machine-verifiable single-line answers (ANSWER: <exact>) that stop naturally
+note well inside max_tokens=256..512 across all engines.
+note
+note Assemble with seed/net/http.om, seed/net/notls.om, and seed/json/json.om
+note (same assembly pattern as energy_bench.om; see README.md / verify.sh).
+note
+note Usage:
+note   energy_suite --self-test
+note   energy_suite --corpus-hash MODE
+note   energy_suite --dump-prompt MODE ANS_ID
+note   energy_suite --dump-expect MODE ANS_ID
+note   energy_suite --gen-manifest
+note   energy_suite PORT MODEL MODE MAX_TOK TRIAL_ID ANS_ID KIND REF_TTFT_MS SSE_OUT [LAUNCH_MS]
+om2
+
+const MAX_PROMPT ulong 65536
+const MAX_BODY ulong 163840
+const MAX_REQ ulong 196608
+const MAX_SSE ulong 524288
+const MAX_ANS ulong 65536
+const MAX_EXP ulong 256
+const LONG_RECORDS ulong 220
+
+global g_prompt uchar 65536
+global g_prompt_len ulong 1
+global g_expect uchar 256
+global g_expect_len ulong 1
+
+global g_body uchar 163840
+global g_body_len ulong 1
+global g_req uchar 196608
+global g_req_len ulong 1
+global g_sse uchar 524288
+global g_sse_len ulong 1
+global g_ans uchar 65536
+global g_ans_len ulong 1
+global g_out uchar 65536
+global g_out_pos ulong 1
+
+global g_a1 uchar 256
+global g_model uchar 256
+global g_mode uchar 32
+global g_kind uchar 64
+global g_sseout uchar 512
+
+note 0=port 1=mlen 2=mode_id(1=short,2=long) 3=max_tok 4=tid 5=aid 6=klen 7=ref_ms 8=sseo_len 9=launch_ms
+global g_cfg long 12
+global g_prompt_cnt long 1
+global g_finish long 1
+global g_done long 1
+global g_tok_cnt long 1
+global g_err_code long 1
+
+text t_st "--self-test"
+text t_chash "--corpus-hash"
+text t_dp "--dump-prompt"
+text t_de "--dump-expect"
+text t_gm "--gen-manifest"
+text t_short "short"
+text t_long "long"
+text t_usage "usage: energy_suite --self-test | --corpus-hash MODE | --gen-manifest | --dump-prompt MODE ANS_ID | --dump-expect MODE ANS_ID | PORT MODEL MODE MAX_TOK TRIAL_ID ANS_ID KIND REF_TTFT_MS SSE_OUT [LAUNCH_MS]\n"
+text t_nl "\n"
+text t_tab "\t"
+
+text k_data "data:"
+text k_done "[DONE]"
+text k_type "Content-Type"
+text k_event "text/event-stream"
+text k_delta "delta"
+text k_content "content"
+text k_choices "choices"
+text k_usage "usage"
+text k_prompt "prompt_tokens"
+text k_completion "completion_tokens"
+text k_total "total_tokens"
+text k_finish "finish_reason"
+text k_stop "stop"
+text k_error "error"
+text k_cold "COLD_ANS1"
+text k_probe "CACHE_PROBE"
+text k_steady "STEADY_ANS"
+
+text h_p1 "POST /v1/chat/completions HTTP/1.1"
+text h_p2 "Host: 127.0.0.1:"
+text h_p3 "Content-Type: application/json"
+text h_p4 "Connection: close"
+text h_p5 "Content-Length: "
+
+text j_p1 "{\"model\":\""
+text j_p2 "\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"temperature\":0,\"top_k\":1,\"max_tokens\":"
+text j_p3 ",\"chat_template_kwargs\":{\"enable_thinking\":false},\"messages\":[{\"role\":\"user\",\"content\":\"[run="
+text j_p4 " ans="
+text j_p5 " mode="
+text j_p6 "]\\n"
+text j_p7 "\"}]}"
+
+text p_sh_1 "Task: Read the compact inventory table below and compute the exact integer sum of the values for the requested site code. Output one short final line in the exact format ANSWER: <integer> with no extra words after it.\n\n"
+text p_sh_row "ROW idx="
+text p_sh_site " site="
+text p_sh_val " qty="
+text p_sh_tag " status="
+text p_sh_ok "OK"
+text p_sh_hold "HOLD"
+text p_sh_q "\nQuestion: What is the sum of qty for all rows where site="
+text p_sh_q2 " and status=OK? End with exact line:\nANSWER: <integer>\n"
+
+text p_lg_1 "Task: Scan the telemetry ledger below. Exactly one record has marker=TARGET. Extract its site name, record id, and compute a + b. Do not summarize other records. End immediately with one exact line:\nANSWER: <site>|<id>|<sum>\n\n"
+text p_lg_rec "REC id="
+text p_lg_site " site="
+text p_lg_mark_n " marker=NORMAL"
+text p_lg_mark_t " marker=TARGET"
+text p_lg_a " a="
+text p_lg_b " b="
+text p_lg_note " note=nominal_telemetry_frame_checksum_verified_seq_"
+text p_lg_q "\nFind the single record with marker=TARGET. Compute sum = a + b. Reply only with the exact final line:\nANSWER: <site>|<id>|<sum>\n"
+
+text t_ans_pfx "ANSWER: "
+text t_pipe "|"
+text t_site0 "ALDER"
+text t_site1 "BIRCH"
+text t_site2 "CEDAR"
+text t_site3 "DELTA"
+text t_site4 "ELM"
+text t_site5 "FERN"
+text t_site6 "GROVE"
+text t_site7 "HEATH"
+text t_man_hdr "mode\taid\tprompt_bytes\tprompt_fnv64\texpect\n"
+text t_hex "0123456789abcdef"
+
+text fx_sse1 "data: {\"choices\":[{\"delta\":{\"content\":\"Checking TARGET record.\\n\"}}]}"
+text fx_sse2 "data: {\"choices\":[{\"delta\":{\"content\":\"ANSWER: "
+text fx_sse3 "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4812,\"completion_tokens\":14,\"total_tokens\":4826}}"
+text fx_done "data: [DONE]"
+text fx_bad_num "ANSWER: 999999"
+text fx_extra " extra"
+text fx_bare_num "12345"
+
+text t_st_1 "  [PASS] S1_SHORT_DETERMINISM: short corpus hashes match across rebuilds\n"
+text t_st_2 "  [PASS] S2_LONG_SIZE_AND_HASH: long prompt in ~5k token regime (>=22000 B) and deterministic\n"
+text t_st_3 "  [PASS] S3_EXACT_POS: exact ANSWER line accepted (short and long)\n"
+text t_st_4 "  [PASS] S4_EXACT_NEG_DIGIT: wrong integer/sum rejected\n"
+text t_st_5 "  [PASS] S5_EXACT_NEG_TRAIL: trailing extra words rejected\n"
+text t_st_6 "  [PASS] S6_EXACT_NEG_PREFIX: missing ANSWER: prefix rejected\n"
+text t_st_7 "  [PASS] S7_SSE_DECODE: streamed chunks + usage + stop + DONE verified\n"
+text t_st_8 "  [PASS] S8_CACHE_OFF_CTRL: matched TTFT accepted, <50% collapsed TTFT rejected\n"
+text t_st_fail "  [FAIL] suite self-test #"
+text t_st_ok "SUITE_SELFTEST PASS passed="
+text t_st_no "SUITE_SELFTEST FAIL passed="
+text t_sl8 "/8\n"
+text t_econn "ERROR: socket/connect failed\n"
+
+note ---- Output buffer helpers ----
+
+fn bo_flush to void
+u = get g_out_pos 0
+if eq u 0
+ret
+end
+p = ulong 0
+while lt p u bound 65536
+w = write 1 g_out p sub u p
+if le w 0
+exit 6
+end
+p = add p ulong w
+end
+put g_out_pos 0 0
+end
+
+fn bo_b b uchar to void
+u = get g_out_pos 0
+if ge u 65536
+bo_flush
+u = get g_out_pos 0
+end
+put g_out u b
+put g_out_pos 0 add u 1
+end
+
+fn bo_s s view uchar * to void
+for i ulong len s bound 4096
+bo_b get s i
+end
+end
+
+fn bo_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+bo_b get d i
+i = add i 1
+end
+end
+
+fn bo_i64 v long to void
+if lt v 0
+bo_b 45
+q = div v -10
+r = rem v 10
+if lt r 0
+r = neg r
+end
+if gt q 0
+bo_u64 ulong q
+end
+bo_b uchar add 48 ulong r
+ret
+end
+bo_u64 ulong v
+end
+
+fn bo_hex64 v ulong to void
+sh = ulong 60
+for i ulong 16
+nib = and shr v sh 15
+bo_b get t_hex nib
+if ge sh 4
+sh = sub sh 4
+end
+end
+end
+
+note ---- Prompt / Expect buffer helpers ----
+
+fn pr_b b uchar to void
+p = get g_prompt_len 0
+if lt p MAX_PROMPT
+put g_prompt p b
+put g_prompt_len 0 add p 1
+end
+end
+
+fn pr_s s view uchar * to void
+for i ulong len s bound 4096
+pr_b get s i
+end
+end
+
+fn pr_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+pr_b get d i
+i = add i 1
+end
+end
+
+fn ex_b b uchar to void
+p = get g_expect_len 0
+if lt p MAX_EXP
+put g_expect p b
+put g_expect_len 0 add p 1
+end
+end
+
+fn ex_s s view uchar * to void
+for i ulong len s bound 256
+ex_b get s i
+end
+end
+
+fn ex_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+ex_b get d i
+i = add i 1
+end
+end
+
+fn site_emit_pr idx ulong to void
+k = rem idx 8
+if eq k 0
+pr_s t_site0
+end
+if eq k 1
+pr_s t_site1
+end
+if eq k 2
+pr_s t_site2
+end
+if eq k 3
+pr_s t_site3
+end
+if eq k 4
+pr_s t_site4
+end
+if eq k 5
+pr_s t_site5
+end
+if eq k 6
+pr_s t_site6
+end
+if eq k 7
+pr_s t_site7
+end
+end
+
+fn site_emit_ex idx ulong to void
+k = rem idx 8
+if eq k 0
+ex_s t_site0
+end
+if eq k 1
+ex_s t_site1
+end
+if eq k 2
+ex_s t_site2
+end
+if eq k 3
+ex_s t_site3
+end
+if eq k 4
+ex_s t_site4
+end
+if eq k 5
+ex_s t_site5
+end
+if eq k 6
+ex_s t_site6
+end
+if eq k 7
+ex_s t_site7
+end
+end
+
+note ---- 64-bit FNV-1a hash (exact deterministic digest) ----
+
+fn fnv_step h ulong b uchar to ulong
+x = xor h ulong b
+ret mul x 1099511628211
+end
+
+fn hash_prompt to ulong
+h = ulong 14695981039346656037
+n = get g_prompt_len 0
+for i ulong n bound 65536
+h = fnv_step h get g_prompt i
+end
+ret h
+end
+
+note ---- Deterministic Corpus Generators ----
+note aid in 1..11 (1=COLD_ANS1, 2..11=STEADY_ANS; CACHE_PROBE reuses aid=11).
+
+fn gen_short_prompt aid ulong to void
+put g_prompt_len 0 0
+put g_expect_len 0 0
+target_site = rem add mul aid 3 1 4
+pr_s p_sh_1
+sum = ulong 0
+for r ulong 16
+s_idx = rem add mul r 5 mul aid 7 4
+amt = add 10 rem add mul add r 1 37 mul aid 19 89
+is_ok = rem add mul r 3 aid 3
+pr_s p_sh_row
+pr_u64 add r 1
+pr_s p_sh_site
+site_emit_pr s_idx
+pr_s p_sh_val
+pr_u64 amt
+pr_s p_sh_tag
+if ne is_ok 0
+pr_s p_sh_ok
+if eq s_idx target_site
+sum = add sum amt
+end
+else
+pr_s p_sh_hold
+end
+pr_b 10
+end
+pr_s p_sh_q
+site_emit_pr target_site
+pr_s p_sh_q2
+ex_s t_ans_pfx
+ex_u64 sum
+end
+
+fn gen_long_row r ulong tpos ulong aid ulong to ulong
+rec_id = add mul aid 1000 add 100 r
+s_idx = rem add mul r 7 mul aid 3 8
+va = add 110 rem add mul add r 1 53 mul aid 29 701
+vb = add 205 rem add mul add r 1 41 mul aid 17 613
+pr_s p_lg_rec
+pr_u64 rec_id
+pr_s p_lg_site
+site_emit_pr s_idx
+if eq r tpos
+pr_s p_lg_mark_t
+ex_s t_ans_pfx
+site_emit_ex s_idx
+ex_s t_pipe
+ex_u64 rec_id
+ex_s t_pipe
+ex_u64 add va vb
+else
+pr_s p_lg_mark_n
+end
+pr_s p_lg_a
+pr_u64 va
+pr_s p_lg_b
+pr_u64 vb
+pr_s p_lg_note
+pr_u64 add mul aid 977 add mul r 31 10000
+pr_b 10
+ret 1
+end
+
+fn gen_long_prompt aid ulong to void
+put g_prompt_len 0 0
+put g_expect_len 0 0
+tpos = add 17 rem mul aid 37 187
+pr_s p_lg_1
+for r ulong LONG_RECORDS bound 256
+ok = gen_long_row r tpos aid
+end
+pr_s p_lg_q
+end
+
+fn gen_prompt mode_id long aid ulong to bool
+if or lt aid 1 gt aid 11
+ret false
+end
+if eq mode_id 1
+gen_short_prompt aid
+ret true
+end
+if eq mode_id 2
+gen_long_prompt aid
+ret true
+end
+ret false
+end
+
+fn corpus_hash mode_id long to ulong
+h = ulong 14695981039346656037
+for aid ulong 11
+id = add aid 1
+ok = gen_prompt mode_id id
+ph = hash_prompt
+h = fnv_step h uchar and ph 255
+h = fnv_step h uchar and shr ph 8 255
+h = fnv_step h uchar and shr ph 16 255
+h = fnv_step h uchar and shr ph 24 255
+h = fnv_step h uchar and shr ph 32 255
+h = fnv_step h uchar and shr ph 40 255
+h = fnv_step h uchar and shr ph 48 255
+h = fnv_step h uchar and shr ph 56 255
+el = get g_expect_len 0
+for j ulong el bound 256
+h = fnv_step h get g_expect j
+end
+end
+ret h
+end
+
+note ---- Arg helpers ----
+
+fn eq_buf buf view uchar * n ulong t view uchar * to bool
+if ne n len t
+ret false
+end
+for i ulong n bound 256
+if ne get buf i get t i
+ret false
+end
+end
+ret true
+end
+
+fn parse_arg_i64 idx ulong to long
+b = new uchar 64 0
+n = argread idx b 0 64
+if or le n 0 gt n 14
+ret -1
+end
+v = long 0
+for i ulong ulong n bound 32
+c = get b i
+if or lt c 48 gt c 57
+ret -1
+end
+v = add mul v 10 long sub c 48
+end
+ret v
+end
+
+fn parse_mode buf view uchar * n ulong to long
+if eq_buf buf n t_short
+ret 1
+end
+if eq_buf buf n t_long
+ret 2
+end
+ret 0
+end
+
+note ---- JSON & HTTP builders ----
+
+fn body_b b uchar to void
+p = get g_body_len 0
+if lt p MAX_BODY
+put g_body p b
+put g_body_len 0 add p 1
+end
+end
+
+fn body_s s view uchar * to void
+for i ulong len s bound 4096
+body_b get s i
+end
+end
+
+fn body_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+body_b get d i
+i = add i 1
+end
+end
+
+fn body_json_esc b uchar to void
+if eq b 34
+body_b 92
+body_b 34
+ret
+end
+if eq b 92
+body_b 92
+body_b 92
+ret
+end
+if eq b 10
+body_b 92
+body_b 110
+ret
+end
+if eq b 13
+body_b 92
+body_b 114
+ret
+end
+if eq b 9
+body_b 92
+body_b 116
+ret
+end
+if lt b 32
+body_b 32
+ret
+end
+body_b b
+end
+
+fn build_json_body mlen ulong max_tok ulong tid ulong aid ulong to void
+put g_body_len 0 0
+body_s j_p1
+for i ulong mlen bound 256
+body_json_esc get g_model i
+end
+body_s j_p2
+body_u64 max_tok
+body_s j_p3
+body_u64 tid
+body_s j_p4
+body_u64 aid
+body_s j_p5
+if eq get g_cfg 2 1
+body_s t_short
+else
+body_s t_long
+end
+body_s j_p6
+plen = get g_prompt_len 0
+for i ulong plen bound 65536
+body_json_esc get g_prompt i
+end
+body_s j_p7
+end
+
+fn req_b b uchar to void
+p = get g_req_len 0
+if lt p MAX_REQ
+put g_req p b
+put g_req_len 0 add p 1
+end
+end
+
+fn req_s s view uchar * to void
+for i ulong len s bound 4096
+req_b get s i
+end
+end
+
+fn req_crlf to void
+req_b 13
+req_b 10
+end
+
+fn req_u64 v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+while lt i 24 bound 24
+req_b get d i
+i = add i 1
+end
+end
+
+fn build_http_req port ulong to void
+put g_req_len 0 0
+req_s h_p1
+req_crlf
+req_s h_p2
+req_u64 port
+req_crlf
+req_s h_p3
+req_crlf
+req_s h_p4
+req_crlf
+req_s h_p5
+req_u64 get g_body_len 0
+req_crlf
+req_crlf
+blen = get g_body_len 0
+for i ulong blen bound 163840
+req_b get g_body i
+end
+end
+
+note ---- Strict exact-line grounding verifier ----
+
+fn check_exact_answer to long
+n = get g_ans_len 0
+while gt n 0 bound 65536
+if gt get g_ans sub n 1 32
+break
+end
+n = sub n 1
+end
+el = get g_expect_len 0
+if or eq el 0 lt n el
+ret 0
+end
+p = sub n el
+if gt p 0
+if ne get g_ans sub p 1 10
+ret 0
+end
+end
+for i ulong el bound 256
+if ne get g_ans add p i get g_expect i
+ret 0
+end
+end
+ret 1
+end
+
+fn check_cache_off ttft_ms long ref_ms long to long
+if le ref_ms 0
+ret 1
+end
+if lt mul ttft_ms 2 ref_ms
+ret 0
+end
+ret 1
+end
+
+note ---- Strict SSE + JSON decoding ----
+
+fn member s view uchar * t view uint * obj ulong key view uchar * to ulong
+if ne js_type t obj jsobj
+ret jsnone
+end
+m = js_first t obj
+found = jsnone
+while ne m jsnone bound 4096
+if js_streq s js_off t m key
+if ne found jsnone
+exit 4
+end
+found = add m 1
+end
+m = js_mnext t m
+end
+ret found
+end
+
+fn count_field s view uchar * t view uint * obj ulong key view uchar * to long
+v = member s t obj key
+if ne js_type t v jsnum
+ret -1
+end
+p = js_off t v
+if not js_isu s p
+ret -1
+end
+n = js_tou s p
+if gt n 131072
+ret -1
+end
+ret long n
+end
+
+fn read_choice s view uchar * t view uint * ch ulong to bool
+buf = new uchar 8192 0
+if ne get g_finish 0 0
+ret false
+end
+d = member s t ch k_delta
+if ne js_type t d jsobj
+ret false
+end
+c = member s t d k_content
+if ne c jsnone
+if ne js_type t c jsnull
+if ne js_type t c jsstr
+ret false
+end
+n = js_sget s js_off t c buf
+if lt n 0
+ret false
+end
+pos = get g_ans_len 0
+if gt add pos ulong n MAX_ANS
+ret false
+end
+for i ulong ulong n bound 8192
+put g_ans add pos i get buf i
+end
+put g_ans_len 0 add pos ulong n
+end
+end
+f = member s t ch k_finish
+if ne f jsnone
+if ne js_type t f jsnull
+if ne js_type t f jsstr
+ret false
+end
+if not js_streq s js_off t f k_stop
+ret false
+end
+put g_finish 0 1
+end
+end
+ret true
+end
+
+fn event_json s view uchar * t edit uint * to bool
+if lt js_parse s t len s 0
+ret false
+end
+if ne member s t 0 k_error jsnone
+ret false
+end
+arr = member s t 0 k_choices
+if ne js_type t arr jsarr
+ret false
+end
+size = js_nkids t arr
+if gt size 1
+ret false
+end
+if eq size 1
+if not read_choice s t js_first t arr
+ret false
+end
+end
+u = member s t 0 k_usage
+if ne u jsnone
+if ne js_type t u jsnull
+if ne get g_finish 0 1
+ret false
+end
+if ne get g_tok_cnt 0 0
+ret false
+end
+pn = count_field s t u k_prompt
+cn = count_field s t u k_completion
+if or le pn 0 le cn 0
+ret false
+end
+if gt cn get g_cfg 3
+ret false
+end
+if ne count_field s t u k_total add pn cn
+ret false
+end
+put g_tok_cnt 0 cn
+put g_prompt_cnt 0 pn
+end
+end
+ret true
+end
+
+fn event_line s view uchar * t edit uint * to bool
+n = len s
+if eq n 0
+if eq get g_done 0 1
+put g_done 0 2
+end
+ret true
+end
+if ne get g_done 0 0
+ret false
+end
+if eq get s 0 58
+ret true
+end
+if lt n 6
+ret false
+end
+if not heq view part s 0 5 k_data
+ret false
+end
+p = ulong 5
+if eq get s p 32
+p = add p 1
+end
+if heq view part s p sub n p k_done
+if le get g_tok_cnt 0 0
+ret false
+end
+if eq get g_ans_len 0 0
+ret false
+end
+put g_done 0 1
+ret true
+end
+ret event_json view part s p sub n p t
+end
+
+fn read_events cs edit ulong * io edit uchar * start long to long
+tape = new uint 16400 0
+if lt js_init tape 8192 32 0
+ret -1
+end
+buf = new uchar 8192 0
+linebuf = new uchar 8192 0
+used = ulong 0
+total = ulong 0
+first = long -1
+for it ulong 524289
+n = hbodyrd cs io buf
+if lt n 0
+ret -1
+end
+if eq n 0
+if ne used 0
+ret -1
+end
+if ne get g_done 0 2
+ret -1
+end
+put g_sse_len 0 total
+ret first
+end
+if gt add total ulong n MAX_SSE
+ret -1
+end
+now = monons
+for i ulong ulong n bound 8192
+c = get buf i
+put g_sse total c
+total = add total 1
+if eq c 10
+if gt used 0
+if eq get linebuf sub used 1 13
+used = sub used 1
+end
+end
+if not event_line view part linebuf 0 used tape
+ret -1
+end
+if lt first 0
+if gt get g_ans_len 0 0
+first = div sub now start 1000000
+end
+end
+used = 0
+else
+if ge used 8192
+ret -1
+end
+put linebuf used c
+used = add used 1
+end
+end
+end
+ret -1
+end
+
+fn read_response fd int start long to long
+cs = new ulong 320 0
+io = new uchar 65536 0
+if lt hinit cs io fd 0 0
+ret -1
+end
+hsettmo cs 60000000000 90000000000
+hsetbdl cs 180000000000
+if ne hrsprd cs io 200
+ret -1
+end
+idx = hhfind cs io k_type
+if lt idx 0
+ret -1
+end
+off = hhvoff cs ulong idx
+size = hhvlen cs ulong idx
+if lt size len k_event
+ret -1
+end
+if not hieqm view part io off len k_event k_event
+ret -1
+end
+if gt size len k_event
+if ne get io add off len k_event 59
+ret -1
+end
+end
+ret read_events cs io start
+end
+
+note ---- Self-test helpers ----
+
+fn set_ans s view uchar * to void
+put g_ans_len 0 len s
+for i ulong len s bound 4096
+put g_ans i get s i
+end
+end
+
+fn set_ans_expect_plus s view uchar * to void
+el = get g_expect_len 0
+for i ulong el bound 256
+put g_ans i get g_expect i
+end
+for j ulong len s bound 256
+put g_ans add el j get s j
+end
+put g_ans_len 0 add el len s
+end
+
+fn set_ans_expect to void
+el = get g_expect_len 0
+for i ulong el bound 256
+put g_ans i get g_expect i
+end
+put g_ans_len 0 el
+end
+
+fn st_report ok bool idx long msg view uchar * to long
+if ok
+bo_s msg
+ret 1
+end
+bo_s t_st_fail
+bo_i64 idx
+bo_s t_nl
+ret 0
+end
+
+fn test_sse_roundtrip to bool
+put g_finish 0 0
+put g_done 0 0
+put g_tok_cnt 0 0
+put g_prompt_cnt 0 0
+put g_ans_len 0 0
+put g_cfg 3 256
+ok0 = gen_prompt 2 3
+if not ok0
+ret false
+end
+tape = new uint 16400 0
+if lt js_init tape 8192 32 0
+ret false
+end
+if not event_line fx_sse1 tape
+ret false
+end
+l2 = new uchar 512 0
+p = ulong 0
+for i ulong len fx_sse2 bound 256
+put l2 p get fx_sse2 i
+p = add p 1
+end
+el = get g_expect_len 0
+for i ulong el bound 256
+if ge i 8
+put l2 p get g_expect i
+p = add p 1
+end
+end
+for i ulong len fx_sse3 bound 256
+put l2 p get fx_sse3 i
+p = add p 1
+end
+if not event_line view part l2 0 p tape
+ret false
+end
+if not event_line fx_done tape
+ret false
+end
+if ne get g_tok_cnt 0 14
+ret false
+end
+if ne get g_prompt_cnt 0 4812
+ret false
+end
+ret eq check_exact_answer 1
+end
+
+fn run_selftest to int
+pass = long 0
+
+h1 = corpus_hash 1
+h2 = corpus_hash 1
+pass = add pass st_report and eq h1 h2 ne h1 0 1 t_st_1
+
+ok_l = gen_prompt 2 1
+ll1 = get g_prompt_len 0
+lh1 = corpus_hash 2
+lh2 = corpus_hash 2
+pass = add pass st_report and ok_l and ge ll1 22000 eq lh1 lh2 2 t_st_2
+
+ok_s = gen_prompt 1 2
+set_ans_expect
+p3a = eq check_exact_answer 1
+ok_l2 = gen_prompt 2 7
+set_ans_expect
+p3b = eq check_exact_answer 1
+pass = add pass st_report and ok_s and ok_l2 and p3a p3b 3 t_st_3
+
+ok_s2 = gen_prompt 1 2
+set_ans_expect_plus t_site0
+p4a = eq check_exact_answer 0
+ok_d = gen_prompt 1 2
+set_ans fx_bad_num
+p4b = eq check_exact_answer 0
+ok_same = gen_prompt 1 2
+set_ans_expect
+el4 = get g_expect_len 0
+last_d = get g_ans sub el4 1
+if eq last_d 57
+put g_ans sub el4 1 56
+else
+put g_ans sub el4 1 add last_d 1
+end
+p4c = eq check_exact_answer 0
+pass = add pass st_report and ok_s2 and ok_d and ok_same and p4a and p4b p4c 4 t_st_4
+
+ok_t = gen_prompt 2 5
+set_ans_expect_plus fx_extra
+pass = add pass st_report and ok_t eq check_exact_answer 0 5 t_st_5
+
+ok_p = gen_prompt 1 4
+set_ans fx_bare_num
+p6a = eq check_exact_answer 0
+el6 = get g_expect_len 0
+put g_ans 0 88
+for i6 ulong el6 bound 256
+put g_ans add i6 1 get g_expect i6
+end
+put g_ans_len 0 add el6 1
+p6b = eq check_exact_answer 0
+pass = add pass st_report and ok_p and p6a p6b 6 t_st_6
+
+pass = add pass st_report test_sse_roundtrip 7 t_st_7
+
+cpos = eq check_cache_off 5500 5600 1
+cneg = eq check_cache_off 2799 5600 0
+pass = add pass st_report and cpos cneg 8 t_st_8
+
+if eq pass 8
+bo_s t_st_ok
+bo_i64 pass
+bo_s t_sl8
+bo_flush
+ret 0
+end
+bo_s t_st_no
+bo_i64 pass
+bo_s t_sl8
+bo_flush
+ret 1
+end
+
+note ---- Manifest & dump commands ----
+
+fn run_gen_manifest to int
+bo_s t_man_hdr
+for m ulong 2
+mid = long add m 1
+for i ulong 11
+aid = add i 1
+ok = gen_prompt mid aid
+if not ok
+ret 1
+end
+if eq mid 1
+bo_s t_short
+else
+bo_s t_long
+end
+bo_s t_tab
+bo_u64 aid
+bo_s t_tab
+bo_u64 get g_prompt_len 0
+bo_s t_tab
+bo_hex64 hash_prompt
+bo_s t_tab
+for j ulong get g_expect_len 0 bound 256
+bo_b get g_expect j
+end
+bo_s t_nl
+end
+end
+bo_flush
+ret 0
+end
+
+note ---- Live HTTP SSE execution ----
+
+fn save_sse_file to bool
+sseo_len = ulong get g_cfg 8
+fdo = fopen g_sseout 0 sseo_len 193 384
+if lt fdo 0
+ret false
+end
+wp = ulong 0
+slen = get g_sse_len 0
+while lt wp slen bound 524288
+wk = write int fdo g_sse wp sub slen wp
+if le wk 0
+break
+end
+wp = add wp ulong wk
+end
+c4 = fclose int fdo
+ret and eq wp slen eq c4 0
+end
+
+fn emit_tsv_row prompt_count long t0_ms long ttft_ms long t1_ms long toks long gnd long to void
+klen = ulong get g_cfg 6
+tid = ulong get g_cfg 4
+aid = ulong get g_cfg 5
+coff = check_cache_off ttft_ms get g_cfg 7
+for i ulong klen bound 64
+bo_b get g_kind i
+end
+bo_s t_tab
+bo_u64 tid
+bo_s t_tab
+bo_u64 aid
+bo_s t_tab
+bo_i64 t0_ms
+bo_s t_tab
+bo_i64 ttft_ms
+bo_s t_tab
+bo_i64 t1_ms
+bo_s t_tab
+bo_i64 prompt_count
+bo_s t_tab
+bo_i64 toks
+bo_s t_tab
+bo_i64 gnd
+bo_s t_tab
+bo_i64 coff
+bo_s t_nl
+bo_flush
+end
+
+fn run_live to int
+if not gen_prompt get g_cfg 2 ulong get g_cfg 5
+ret 2
+end
+build_json_body ulong get g_cfg 1 ulong get g_cfg 3 ulong get g_cfg 4 ulong get g_cfg 5
+if ge get g_body_len 0 MAX_BODY
+ret 2
+end
+build_http_req ulong get g_cfg 0
+
+sfd = socknew 2 1 0
+if lt sfd 0
+bo_s t_econn
+bo_flush
+ret 3
+end
+port = ulong get g_cfg 0
+sa = new uchar 16 0
+put sa 0 2
+put sa 1 0
+put sa 2 uchar and shr port 8 255
+put sa 3 uchar and port 255
+put sa 4 127
+put sa 5 0
+put sa 6 0
+put sa 7 1
+
+t0_ms = div realns 1000000
+m0_ns = monons
+rc = connect int sfd sa 0 16
+if lt rc 0
+c1 = fclose int sfd
+bo_s t_econn
+bo_flush
+ret 3
+end
+sent = ulong 0
+rlen = get g_req_len 0
+while lt sent rlen bound 196608
+w = send int sfd g_req sent sub rlen sent 0
+if le w 0
+c2 = fclose int sfd
+bo_s t_econn
+bo_flush
+ret 3
+end
+sent = add sent ulong w
+end
+ttft_ms = read_response int sfd m0_ns
+t1_ms = div realns 1000000
+c3 = fclose int sfd
+if or le get g_sse_len 0 0 lt ttft_ms 0
+ret 4
+end
+if not save_sse_file
+ret 5
+end
+gnd = check_exact_answer
+launch = get g_cfg 9
+if gt launch 0
+if ge launch t0_ms
+ret 2
+end
+t0_ms = launch
+end
+emit_tsv_row get g_prompt_cnt 0 t0_ms ttft_ms t1_ms get g_tok_cnt 0 gnd
+if ne gnd 1
+ret 7
+end
+if ne check_cache_off ttft_ms get g_cfg 7 1
+ret 8
+end
+ret 0
+end
+
+fn kind_eq s view uchar * n long to bool
+if ne n long len s
+ret false
+end
+for i ulong len s bound 64
+if ne get g_kind i get s i
+ret false
+end
+end
+ret true
+end
+
+fn valid_phase n long aid long ref_ms long to bool
+if kind_eq k_cold n
+if or ne argcnt 11 ne aid 1
+ret false
+end
+launch = parse_arg_i64 10
+put g_cfg 9 launch
+ret and gt launch 0 eq ref_ms 0
+end
+if ne argcnt 10
+ret false
+end
+if kind_eq k_probe n
+ret and eq aid 11 gt ref_ms 0
+end
+if not kind_eq k_steady n
+ret false
+end
+ret and eq ref_ms 0 and ge aid 2 le aid 11
+end
+
+fn main to int
+ac = argcnt
+if lt ac 2
+bo_s t_usage
+bo_flush
+ret 2
+end
+n1 = argread 1 g_a1 0 256
+if le n1 0
+ret 2
+end
+if eq_buf g_a1 ulong n1 t_st
+ret run_selftest
+end
+if eq_buf g_a1 ulong n1 t_gm
+ret run_gen_manifest
+end
+if eq_buf g_a1 ulong n1 t_chash
+if ne ac 3
+ret 2
+end
+nm = argread 2 g_mode 0 32
+if le nm 0
+ret 2
+end
+mid = parse_mode g_mode ulong nm
+if eq mid 0
+ret 2
+end
+bo_hex64 corpus_hash mid
+bo_s t_nl
+bo_flush
+ret 0
+end
+if or eq_buf g_a1 ulong n1 t_dp eq_buf g_a1 ulong n1 t_de
+if ne ac 4
+ret 2
+end
+nm2 = argread 2 g_mode 0 32
+aid2 = parse_arg_i64 3
+if le nm2 0
+ret 2
+end
+mid2 = parse_mode g_mode ulong nm2
+if not gen_prompt mid2 ulong aid2
+ret 2
+end
+if eq_buf g_a1 ulong n1 t_dp
+for i ulong get g_prompt_len 0 bound 65536
+bo_b get g_prompt i
+end
+else
+for i ulong get g_expect_len 0 bound 256
+bo_b get g_expect i
+end
+bo_s t_nl
+end
+bo_flush
+ret 0
+end
+if lt ac 10
+bo_s t_usage
+bo_flush
+ret 2
+end
+port_l = parse_arg_i64 1
+n2 = argread 2 g_model 0 256
+n3 = argread 3 g_mode 0 32
+maxt_l = parse_arg_i64 4
+tid_l = parse_arg_i64 5
+aid_l = parse_arg_i64 6
+n7 = argread 7 g_kind 0 64
+ref_l = parse_arg_i64 8
+n9 = argread 9 g_sseout 0 512
+mid3 = parse_mode g_mode ulong n3
+if or lt port_l 1 gt port_l 65535
+ret 2
+end
+if or le n2 0 or eq mid3 0 le n9 0
+ret 2
+end
+if or le tid_l 0 or lt maxt_l 64 gt maxt_l 1024
+ret 2
+end
+if not valid_phase n7 aid_l ref_l
+bo_s t_usage
+bo_flush
+ret 2
+end
+put g_cfg 0 port_l
+put g_cfg 1 n2
+put g_cfg 2 mid3
+put g_cfg 3 maxt_l
+put g_cfg 4 tid_l
+put g_cfg 5 aid_l
+put g_cfg 6 n7
+put g_cfg 7 ref_l
+put g_cfg 8 n9
+ret run_live
+end
