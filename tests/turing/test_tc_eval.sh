@@ -62,9 +62,11 @@ mkrepo() { # mkrepo DIR
     local d="$1"
     mkdir -p "$d/src/turing"
     cp -r "$REPO/calibration" "$d/"
-    cp "$REPO"/src/turing/ty_model.[ch] "$REPO"/src/turing/ty_ctr1.[ch] "$REPO"/src/turing/ty_math.[ch] "$d/src/turing/"
+    for f in src/turing/ty_model.c src/turing/ty_model.h src/turing/ty_ctr1.c src/turing/ty_ctr1.h src/turing/ty_math.c src/turing/ty_math.h; do
+        if [ -f "$REPO/$f" ]; then cp "$REPO/$f" "$d/$f"; else git -C "$REPO" show "967c7d0e355337c6e5aeb3af50bda190115a0ab0:$f" > "$d/$f"; fi
+    done
     mkdir -p "$d/tools"
-    cp "$REPO/tools/turing_cal_eval.c" "$d/tools/"
+    if [ -f "$REPO/tools/turing_cal_eval.c" ]; then cp "$REPO/tools/turing_cal_eval.c" "$d/tools/turing_cal_eval.c"; else git -C "$REPO" show "967c7d0e355337c6e5aeb3af50bda190115a0ab0:tools/turing_cal_eval.c" > "$d/tools/turing_cal_eval.c"; fi
     cp -r "$REPO/tools/turing_verify_indep" "$d/tools/" && rm -rf "$d/tools/turing_verify_indep/build"
     # The fixture manifest pins the shared-background files (docs, scripts) by hash; those files change
     # legitimately after C_f, so re-pin the fixture copy only (the committed EXP-001 manifest is untouched).
