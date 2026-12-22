@@ -1,0 +1,6 @@
+qubits 3
+X 1
+X 2
+TOFFOLI 1 2 3
+H 3
+TOFFOLI 3 1 2

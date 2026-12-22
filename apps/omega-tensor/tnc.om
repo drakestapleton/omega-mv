@@ -1,0 +1,1222 @@
+note tnc: tensor network contraction, the native Omega counterpart of the core of
+note WolframResearch/TensorNetworks (MIT): TensorNetworkContract[TensorNetwork[{tensors}, {labels} -> {out}]].
+note
+note Input on stdin. A word starting with # begins a comment that runs to the end of its line.
+note   tensor L:D L:D ...   a tensor whose legs carry the labels L (numbers from 1) of dimension D (from 1),
+note                        followed by its entries in row-major order (last leg fastest), each written as
+note                        two integers, the real and the imaginary part, across any number of lines.
+note                        A tensor with no legs has one entry.
+note   out L L ...          the labels of the result, in order (at most once each; none for a scalar).
+note Every label must have one dimension wherever it appears, and every out label must be on a tensor.
+note Meaning (einsum): the result at the out labels is the sum, over every value of every other label, of
+note the product of all tensors. A label on two tensors is a bond, on three or more a hyperedge, twice on
+note one tensor a diagonal, on one tensor and not in out a sum over that leg. TensorNetworkContract
+note agrees except where a label twice on one tensor is also in out (README, "Repeated labels").
+note Order (tnc's own greedy rule): of the pairs of live tensors that share a label, the pair whose result
+note has the fewest entries is contracted next (first pair on a tie); only when no live pair shares a label
+note is an outer product taken, by the same rule. The labels kept are those in out or on another live
+note tensor; the last tensor is then summed and put in out's order. The order is not GreedyContractionPath's.
+note Which intermediates exist depends on the order, so a range refusal can depend on it (README, "Range").
+note Cost of the search: each step scores only the pairs that share a label, found through the label's
+note holders, or, when none does, picks the outer product from each tensor's out size in one pass. It
+note still passes over every label and tensor slot and rescores each label's holder pairs at every step.
+note Storage: retired tensors are dropped and the live ones moved down whenever the retired tensors or
+note their entries outnumber the live ones, so storage stays within about twice what is live.
+note Output: one line per entry of the result in row-major order: the out indices (from 1), then the real
+note and the imaginary part. Entries are exact Gaussian integers: every part, every product and every
+note partial sum must lie within -(2^63 - 1) .. 2^63 - 1, else the run is refused.
+note Exit 0 done; 2 refused input (stderr: tnc: line L: reason, or tnc: a value does not fit in 64 bits);
+note 3 the host refused memory, input or output (stderr: tnc: ...). No fixed sizes: every table grows with
+note enlarge.
+om2
+
+global ib uchar *
+global lb ulong *
+global tt ulong *
+global lg ulong *
+global ol ulong *
+global vr long *
+global vi long *
+global ac long 4
+global cx ulong *
+global kl ulong *
+global sl ulong *
+global ho ulong *
+global hp ulong *
+global sv ulong *
+global ob uchar 65536
+global on ulong 1
+global st ulong 16
+global pk ulong 3
+
+note st: 0 read position, 1 input length, 2 line number, 3 retired tensors, 4 entries of retired tensors,
+note 5 token start, 6 token end, 7 labels, 8 tensors, 9 legs used, 10 entries used, 11 out labels,
+note 12 line of out (0: none yet), 13 kept labels of a step, 14 summed labels of a step
+note lb: 4 words per label: value, dimension (0: only in out so far), live tensors holding it, place in out (from 1, 0 none)
+note tt: 4 words per tensor: rank, first leg in lg, first entry in vr and vi, live (1) or contracted (0)
+note ho, hp: the live holders of each label, in tensor order (hp: end of each label's run in ho)
+note sv: per live tensor, in order: its index, its out size, and the least out size of the tensors after it
+
+text msgline "tnc: line "
+text msgio "tnc: "
+text msgsep ": "
+text msgnl "\n"
+text mnum "expected a number"
+text mint "expected an integer"
+text mbig "number does not fit in 64 bits"
+text mleg "expected label:dimension"
+text mlab "labels are numbers from 1"
+text mdim "dimensions are numbers from 1"
+text mdiff "a label's dimension differs between legs"
+text mmissing "missing entries"
+text mouttwice "out given twice"
+text moutrep "a label appears twice in out"
+text mnotin "an out label is on no tensor"
+text mnotensor "no tensor"
+text mnoout "missing out statement"
+text munknown "unknown statement"
+text mval "tnc: a value does not fit in 64 bits"
+text mmem "tensor does not fit in memory"
+text minmem "input does not fit in memory"
+text mread "read failed"
+text mout "write failed"
+text ttensor "tensor"
+text tout "out"
+
+fn putall fd int b view uchar * off ulong n ulong to bool
+p = ulong 0
+note every pass writes at least one byte or returns
+while lt p n bound 9223372036854775807
+w = write fd b add off p sub n p
+if le w 0
+ret false
+end
+p = add p ulong w
+end
+ret true
+end
+
+fn decstr d edit uchar 24 v ulong to ulong
+note writes v in decimal at the end of d and returns the index of its first digit
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add rem x 10 48
+x = div x 10
+if eq x 0
+break
+end
+end
+ret i
+end
+
+fn fail t view uchar * code int to void
+d = new uchar 24 0
+i = decstr edit d get st 2
+ok = putall 2 msgline 0 len msgline
+ok = putall 2 d i sub 24 i
+ok = putall 2 msgsep 0 len msgsep
+ok = putall 2 t 0 len t
+ok = putall 2 msgnl 0 len msgnl
+exit code
+end
+
+note failio: a failure of the host (reading stdin, memory, writing stdout) belongs to no input line
+fn failio t view uchar * to void
+ok = putall 2 msgio 0 len msgio
+ok = putall 2 t 0 len t
+ok = putall 2 msgnl 0 len msgnl
+exit 3
+end
+
+fn failval to void
+ok = putall 2 mval 0 len mval
+ok = putall 2 msgnl 0 len msgnl
+exit 2
+end
+
+fn oflush to void
+n = get on 0
+k = ulong 0
+while lt k n bound 9223372036854775807
+w = write 1 ob k sub n k
+if le w 0
+put on 0 0
+failio mout
+end
+k = add k ulong w
+end
+put on 0 0
+end
+
+fn oput b uchar to void
+if eq get on 0 len ob
+oflush
+end
+n = get on 0
+put ob n b
+put on 0 add n 1
+end
+
+fn odec v ulong to void
+d = new uchar 24 0
+i = decstr edit d v
+while lt i 24 bound 24
+oput get d i
+i = add i 1
+end
+end
+
+fn olong v long to void
+if lt v 0
+oput uchar 45
+odec ulong sub 0 v
+ret
+end
+odec ulong v
+end
+
+fn slurp to void
+n = ulong 0
+r = enlarge ib 65536
+if lt r 0
+failio minmem
+end
+note every pass reads at least one byte, grows the pool, or returns
+while true bound 9223372036854775807
+if eq n len ib
+r = enlarge ib mul len ib 2
+if lt r 0
+failio minmem
+end
+end
+k = read 0 ib n sub len ib n
+if lt k 0
+failio mread
+end
+if eq k 0
+put st 1 n
+ret
+end
+n = add n ulong k
+end
+end
+
+note grow: the next size of a table that must hold n elements and has c now (doubling, at least n)
+fn grow n ulong c ulong to ulong
+m = mul c 2
+if lt m n
+m = n
+end
+ret m
+end
+
+fn needlb n ulong to void
+if gt n len lb
+r = enlarge lb grow n len lb
+if lt r 0
+failio mmem
+end
+end
+end
+
+fn needtt n ulong to void
+if gt n len tt
+r = enlarge tt grow n len tt
+if lt r 0
+failio mmem
+end
+end
+end
+
+fn needlg n ulong to void
+if gt n len lg
+r = enlarge lg grow n len lg
+if lt r 0
+failio mmem
+end
+end
+end
+
+fn needol n ulong to void
+if gt n len ol
+r = enlarge ol grow n len ol
+if lt r 0
+failio mmem
+end
+end
+end
+
+fn needv n ulong to void
+if gt n len vr
+m = grow n len vr
+r = enlarge vr m
+if lt r 0
+failio mmem
+end
+r = enlarge vi m
+if lt r 0
+failio mmem
+end
+end
+end
+
+fn needsc n ulong to void
+if gt n len kl
+m = grow n len kl
+r = enlarge kl m
+if lt r 0
+failio mmem
+end
+r = enlarge sl m
+if lt r 0
+failio mmem
+end
+end
+end
+
+fn isws c uchar to bool
+ret or or eq c 32 eq c 9 eq c 13
+end
+
+fn skipline to void
+p = get st 0
+e = get st 1
+while lt p e bound 9223372036854775807
+if eq get ib p 10
+break
+end
+p = add p 1
+end
+put st 0 p
+end
+
+fn marktok to void
+note marks the word that starts at the read position in st 5, st 6 and steps past it
+p = get st 0
+e = get st 1
+put st 5 p
+while lt p e bound 9223372036854775807
+c = get ib p
+if eq c 10
+break
+end
+if isws c
+break
+end
+p = add p 1
+end
+put st 6 p
+put st 0 p
+end
+
+fn nexttok to bool
+note the next word on this line: at a newline, a comment or the end it returns false
+p = get st 0
+e = get st 1
+while lt p e bound 9223372036854775807
+if not isws get ib p
+break
+end
+p = add p 1
+end
+put st 0 p
+if eq p e
+ret false
+end
+if eq get ib p 10
+ret false
+end
+if eq get ib p 35
+skipline
+ret false
+end
+marktok
+ret true
+end
+
+fn nextword to bool
+note the next word on any line, past blanks, newlines and comments: false only at the end
+while true bound 9223372036854775807
+p = get st 0
+e = get st 1
+while lt p e bound 9223372036854775807
+if not isws get ib p
+break
+end
+p = add p 1
+end
+put st 0 p
+if eq p e
+ret false
+end
+c = get ib p
+if eq c 10
+put st 0 add p 1
+put st 2 add get st 2 1
+else
+if eq c 35
+skipline
+else
+marktok
+ret true
+end
+end
+end
+ret false
+end
+
+fn tokis t view uchar * to bool
+s = get st 5
+n = sub get st 6 s
+if ne n len t
+ret false
+end
+for i ulong n bound 9223372036854775807
+if ne get ib add s i get t i
+ret false
+end
+end
+ret true
+end
+
+fn digits s ulong e ulong m view uchar * to ulong
+note the decimal number in ib s..e; m is the refusal for an empty range or a character that is not a digit
+if eq s e
+fail m 2
+end
+v = ulong 0
+p = s
+while lt p e bound 9223372036854775807
+c = get ib p
+if lt c 48
+fail m 2
+end
+if gt c 57
+fail m 2
+end
+d = ulong sub c 48
+if gt v div sub 18446744073709551615 d 10
+fail mbig 2
+end
+v = add mul v 10 d
+p = add p 1
+end
+ret v
+end
+
+fn toklong to long
+note the current word as an integer within -(2^63 - 1) .. 2^63 - 1
+s = get st 5
+e = get st 6
+isneg = false
+if eq get ib s 45
+isneg = true
+s = add s 1
+end
+v = digits s e mint
+if gt v 9223372036854775807
+fail mbig 2
+end
+x = long v
+if isneg
+ret sub 0 x
+end
+ret x
+end
+
+fn labid lab ulong dim ulong to ulong
+note the label table index of label lab, added if new; dim 0 means not known here (an out label)
+n = get st 7
+for i ulong n bound 9223372036854775807
+b = mul i 4
+if eq get lb b lab
+if ne dim 0
+d = get lb add b 1
+if eq d 0
+put lb add b 1 dim
+else
+if ne d dim
+fail mdiff 2
+end
+end
+end
+ret i
+end
+end
+needlb mul add n 1 4
+b = mul n 4
+put lb b lab
+put lb add b 1 dim
+put st 7 add n 1
+ret n
+end
+
+fn ldim l ulong to ulong
+ret get lb add mul l 4 1
+end
+
+fn lcount l ulong d ulong up bool to void
+a = add mul l 4 2
+if up
+put lb a add get lb a d
+else
+put lb a sub get lb a d
+end
+end
+
+fn hasleg t ulong l ulong to bool
+b = mul t 4
+r = get tt b
+f = get tt add b 1
+for i ulong r bound 9223372036854775807
+if eq get lg add f i l
+ret true
+end
+end
+ret false
+end
+
+fn firstleg t ulong i ulong to bool
+note whether leg i of tensor t is the first leg of t with its label
+b = mul t 4
+f = get tt add b 1
+l = get lg add f i
+for j ulong i bound 9223372036854775807
+if eq get lg add f j l
+ret false
+end
+end
+ret true
+end
+
+fn countlabels t ulong up bool to void
+note adds (or removes) tensor t to the live count of each of its labels, once per label
+b = mul t 4
+r = get tt b
+f = get tt add b 1
+for i ulong r bound 9223372036854775807
+if firstleg t i
+lcount get lg add f i 1 up
+end
+end
+end
+
+fn cmul a long b long to long
+note a b, refused unless it lies within -(2^63 - 1) .. 2^63 - 1 (a and b are inside it)
+if eq a 0
+ret 0
+end
+if eq b 0
+ret 0
+end
+x = a
+if lt x 0
+x = sub 0 x
+end
+y = b
+if lt y 0
+y = sub 0 y
+end
+if gt x div 9223372036854775807 y
+failval
+end
+ret mul a b
+end
+
+fn cadd a long b long to long
+note a + b, refused unless it lies within -(2^63 - 1) .. 2^63 - 1 (a and b are inside it)
+if gt b 0
+if gt a sub 9223372036854775807 b
+failval
+end
+end
+if lt b 0
+if lt a sub -9223372036854775807 b
+failval
+end
+end
+ret add a b
+end
+
+fn tensor to void
+t = get st 8
+needtt mul add t 1 4
+f = get st 9
+rank = ulong 0
+size = ulong 1
+while nexttok bound 9223372036854775807
+s = get st 5
+e = get st 6
+c = s
+while lt c e bound 9223372036854775807
+if eq get ib c 58
+break
+end
+c = add c 1
+end
+if eq c e
+fail mleg 2
+end
+lab = digits s c mleg
+dim = digits add c 1 e mleg
+if eq lab 0
+fail mlab 2
+end
+if eq dim 0
+fail mdim 2
+end
+l = labid lab dim
+needlg add add f rank 1
+put lg add f rank l
+rank = add rank 1
+if gt size div 18446744073709551615 dim
+failio mmem
+end
+size = mul size dim
+end
+d0 = get st 10
+if gt size sub 18446744073709551615 d0
+failio mmem
+end
+needv add d0 size
+k = ulong 0
+while lt k size bound 9223372036854775807
+if not nextword
+fail mmissing 2
+end
+put vr add d0 k toklong
+if not nextword
+fail mmissing 2
+end
+put vi add d0 k toklong
+k = add k 1
+end
+b = mul t 4
+put tt b rank
+put tt add b 1 f
+put tt add b 2 d0
+put tt add b 3 1
+put st 8 add t 1
+put st 9 add f rank
+put st 10 add d0 size
+countlabels t true
+end
+
+fn outst to void
+if ne get st 12 0
+fail mouttwice 2
+end
+put st 12 get st 2
+k = ulong 0
+while nexttok bound 9223372036854775807
+lab = digits get st 5 get st 6 mnum
+if eq lab 0
+fail mlab 2
+end
+l = labid lab 0
+a = add mul l 4 3
+if ne get lb a 0
+fail moutrep 2
+end
+needol add k 1
+put ol k l
+put lb a add k 1
+k = add k 1
+end
+put st 11 k
+end
+
+fn inlist p ulong n ulong l ulong to bool
+note whether label l is among the first n of kl (p 0) or sl (p 1)
+for i ulong n bound 9223372036854775807
+if eq p 0
+if eq get kl i l
+ret true
+end
+else
+if eq get sl i l
+ret true
+end
+end
+end
+ret false
+end
+
+fn keptp l ulong a ulong b ulong hasb bool to bool
+note whether label l stays after contracting a with b: it is in out or on another live tensor
+if ne get lb add mul l 4 3 0
+ret true
+end
+c = get lb add mul l 4 2
+if hasleg a l
+c = sub c 1
+end
+if hasb
+if hasleg b l
+c = sub c 1
+end
+end
+ret gt c 0
+end
+
+fn sortone x ulong t ulong hasb bool b ulong final bool to void
+note adds tensor x's labels not yet listed to kl (kept) or sl (summed); counts in st 13 and st 14
+xb = mul x 4
+xr = get tt xb
+xf = get tt add xb 1
+for i ulong xr bound 9223372036854775807
+l = get lg add xf i
+if not or inlist 0 get st 13 l inlist 1 get st 14 l
+kp = false
+if not final
+kp = keptp l t b hasb
+end
+if kp
+put kl get st 13 l
+put st 13 add get st 13 1
+else
+put sl get st 14 l
+put st 14 add get st 14 1
+end
+end
+end
+end
+
+fn sortlegs t ulong hasb bool b ulong final bool to void
+note fills kl with the labels kept (out's order when final, else first appearance) and sl with the summed ones
+need = add get tt mul t 4 get st 11
+if hasb
+need = add need get tt mul b 4
+end
+needsc need
+put st 13 0
+put st 14 0
+if final
+put st 13 get st 11
+for i ulong get st 11 bound 9223372036854775807
+put kl i get ol i
+end
+end
+sortone t t hasb b final
+if hasb
+sortone b t hasb b final
+end
+end
+
+fn span p ulong n ulong to ulong
+note the number of values of the first n labels of kl (p 0) or sl (p 1); refused past 2^64 - 1
+z = ulong 1
+for i ulong n bound 9223372036854775807
+l = get kl i
+if eq p 1
+l = get sl i
+end
+d = ldim l
+if gt z div 18446744073709551615 d
+failio mmem
+end
+z = mul z d
+end
+ret z
+end
+
+fn spread p ulong n ulong v ulong to void
+note sets cx of the first n labels of kl (p 0) or sl (p 1) to the row-major digits of v
+x = v
+for j ulong n bound 9223372036854775807
+i = sub sub n 1 j
+l = get kl i
+if eq p 1
+l = get sl i
+end
+d = ldim l
+put cx l rem x d
+x = div x d
+end
+end
+
+fn entry t ulong to ulong
+note the index in vr and vi of tensor t's entry at the indices in cx
+b = mul t 4
+r = get tt b
+f = get tt add b 1
+o = ulong 0
+for i ulong r bound 9223372036854775807
+l = get lg add f i
+o = add mul o ldim l get cx l
+end
+ret add get tt add b 2 o
+end
+
+fn newtensor nk ulong rs ulong to ulong
+note appends a tensor that is not live yet, with the nk labels of kl and room for rs entries; returns its index
+n = get st 8
+needtt mul add n 1 4
+f = get st 9
+if gt nk sub 18446744073709551615 f
+failio mmem
+end
+needlg add f nk
+for i ulong nk bound 9223372036854775807
+put lg add f i get kl i
+end
+d0 = get st 10
+if gt rs sub 18446744073709551615 d0
+failio mmem
+end
+needv add d0 rs
+if lt len cx get st 7
+r = enlarge cx get st 7
+if lt r 0
+failio mmem
+end
+end
+nb = mul n 4
+put tt nb nk
+put tt add nb 1 f
+put tt add nb 2 d0
+put tt add nb 3 0
+put st 8 add n 1
+put st 9 add f nk
+put st 10 add d0 rs
+ret n
+end
+
+fn pairprod t ulong hasb bool b ulong to void
+note ac 2 and ac 3: tensor t's entry at cx, times tensor b's when hasb
+e = entry t
+xr = get vr e
+xi = get vi e
+if hasb
+e = entry b
+yr = get vr e
+yi = get vi e
+put ac 2 cadd cmul xr yr sub 0 cmul xi yi
+put ac 3 cadd cmul xr yi cmul xi yr
+ret
+end
+put ac 2 xr
+put ac 3 xi
+end
+
+fn cellsum t ulong hasb bool b ulong ns ulong ss ulong to void
+note ac 0 and ac 1: the sum over the summed labels of the product at the kept indices in cx
+put ac 0 0
+put ac 1 0
+s = ulong 0
+while lt s ss bound 9223372036854775807
+spread 1 ns s
+pairprod t hasb b
+put ac 0 cadd get ac 0 get ac 2
+put ac 1 cadd get ac 1 get ac 3
+s = add s 1
+end
+end
+
+fn tsize t ulong to ulong
+note the number of entries of tensor t: they run up to the next tensor's first entry, or to the end
+e = get st 10
+if lt add t 1 get st 8
+e = get tt add mul add t 1 4 2
+end
+ret sub e get tt add mul t 4 2
+end
+
+fn retire t ulong hasb bool b ulong n ulong to void
+note t (and b) stop being live, counted in st 3 and st 4; the new tensor n becomes live
+countlabels t false
+put tt add mul t 4 3 0
+put st 3 add get st 3 1
+put st 4 add get st 4 tsize t
+if hasb
+countlabels b false
+put tt add mul b 4 3 0
+put st 3 add get st 3 1
+put st 4 add get st 4 tsize b
+end
+put tt add mul n 4 3 1
+countlabels n true
+end
+
+fn movelegs s ulong f ulong n ulong to void
+note copies n legs from s down to f (f not past s)
+for q ulong n bound 9223372036854775807
+put lg add f q get lg add s q
+end
+end
+
+fn moveents s ulong d ulong n ulong to void
+note copies n entries from s down to d (d not past s)
+for k ulong n bound 9223372036854775807
+put vr add d k get vr add s k
+put vi add d k get vi add s k
+end
+end
+
+fn movet i ulong w ulong f ulong d ulong to void
+note moves live tensor i down to place w, its legs to f and its entries to d (w, f, d not past i's own)
+rk = get tt mul i 4
+movelegs get tt add mul i 4 1 f rk
+moveents get tt add mul i 4 2 d tsize i
+wb = mul w 4
+put tt wb rk
+put tt add wb 1 f
+put tt add wb 2 d
+put tt add wb 3 1
+end
+
+fn compact to void
+note drops the retired tensors and moves the live ones down, in order, with their legs and entries
+w = ulong 0
+f = ulong 0
+d = ulong 0
+for i ulong get st 8 bound 9223372036854775807
+if eq get tt add mul i 4 3 1
+rk = get tt mul i 4
+z = tsize i
+movet i w f d
+w = add w 1
+f = add f rk
+d = add d z
+end
+end
+put st 8 w
+put st 9 f
+put st 10 d
+put st 3 0
+put st 4 0
+end
+
+fn step t ulong hasb bool b ulong final bool to void
+note contracts t with b (or sums t alone) into a new live tensor; t and b stop being live
+sortlegs t hasb b final
+nk = get st 13
+ns = get st 14
+rs = span 0 nk
+ss = span 1 ns
+n = newtensor nk rs
+d0 = get tt add mul n 4 2
+k = ulong 0
+while lt k rs bound 9223372036854775807
+spread 0 nk k
+cellsum t hasb b ns ss
+put vr add d0 k get ac 0
+put vi add d0 k get ac 1
+k = add k 1
+end
+retire t hasb b n
+tidy
+end
+
+fn tidy to void
+note compacts once the retired tensors outnumber the live ones, or their entries the live entries
+dt = get st 3
+de = get st 4
+if or gt dt sub get st 8 dt gt de sub get st 10 de
+compact
+end
+end
+
+fn paircost i ulong j ulong to ulong
+note the number of entries of the result of contracting i with j, or 2^64 - 1 when that is larger
+z = ulong 1
+for pass ulong 2
+x = i
+if eq pass 1
+x = j
+end
+xb = mul x 4
+xr = get tt xb
+xf = get tt add xb 1
+for q ulong xr bound 9223372036854775807
+l = get lg add xf q
+seen = false
+if eq pass 1
+seen = hasleg i l
+end
+if not seen
+if not firstleg x q
+seen = true
+end
+end
+if not seen
+if keptp l i j true
+d = ldim l
+if gt z div 18446744073709551615 d
+ret 18446744073709551615
+end
+z = mul z d
+end
+end
+end
+end
+ret z
+end
+
+fn smul a ulong b ulong to ulong
+note a b for b from 1, or 2^64 - 1 when that is larger
+if gt a div 18446744073709551615 b
+ret 18446744073709551615
+end
+ret mul a b
+end
+
+fn better c ulong i ulong j ulong found bool to bool
+note whether the pair i, j with c entries comes before the one in pk: fewer entries, then first i, then first j
+if not found
+ret true
+end
+p = get pk 2
+if ne c p
+ret lt c p
+end
+a = get pk 0
+if ne i a
+ret lt i a
+end
+ret lt j get pk 1
+end
+
+fn holders to void
+note fills ho with the live holders of every label, each label's run in tensor order, and hp with each run's end
+nl = get st 7
+if lt len hp nl
+r = enlarge hp grow nl len hp
+if lt r 0
+failio mmem
+end
+end
+s = ulong 0
+for l ulong nl bound 9223372036854775807
+put hp l s
+s = add s get lb add mul l 4 2
+end
+if lt len ho s
+r = enlarge ho grow s len ho
+if lt r 0
+failio mmem
+end
+end
+for i ulong get st 8 bound 9223372036854775807
+tb = mul i 4
+if eq get tt add tb 3 1
+rk = get tt tb
+f = get tt add tb 1
+for q ulong rk bound 9223372036854775807
+if firstleg i q
+l = get lg add f q
+h = get hp l
+put ho h i
+put hp l add h 1
+end
+end
+end
+end
+end
+
+fn scanshared to bool
+note finds the live pair that shares a label whose result has the fewest entries (first on a tie), going
+note through each label's holders; leaves it in pk (i, j, entries) and says whether one was found
+holders
+found = false
+for l ulong get st 7 bound 9223372036854775807
+c = get lb add mul l 4 2
+if gt c 1
+e = get hp l
+a = sub e c
+while lt a e bound 9223372036854775807
+i = get ho a
+q = add a 1
+while lt q e bound 9223372036854775807
+j = get ho q
+x = paircost i j
+if better x i j found
+put pk 0 i
+put pk 1 j
+put pk 2 x
+found = true
+end
+q = add q 1
+end
+a = add a 1
+end
+end
+end
+ret found
+end
+
+fn osize x ulong to ulong
+note the number of values of tensor x's distinct out labels, or 2^64 - 1 when that is larger
+xb = mul x 4
+xr = get tt xb
+xf = get tt add xb 1
+z = ulong 1
+for q ulong xr bound 9223372036854775807
+if firstleg x q
+l = get lg add xf q
+if ne get lb add mul l 4 3 0
+z = smul z ldim l
+end
+end
+end
+ret z
+end
+
+fn scanouter to bool
+note when no live pair shares a label, every label of a live tensor is kept only if it is in out, so a pair's
+note result has osize i times osize j entries. Finds the pair with the fewest (first on a tie) in one pass
+note through sv; leaves it in pk (i, j, entries) and says whether one was found
+n = get st 8
+if lt len sv mul n 3
+r = enlarge sv grow mul n 3 len sv
+if lt r 0
+failio mmem
+end
+end
+m = ulong 0
+for i ulong n bound 9223372036854775807
+if eq get tt add mul i 4 3 1
+put sv mul m 3 i
+put sv add mul m 3 1 osize i
+m = add m 1
+end
+end
+if lt m 2
+ret false
+end
+leastafter m
+p = minprod m
+ret pickpair m p
+end
+
+fn leastafter m ulong to void
+note sv word 2 of each live tensor: the least out size of the live tensors after it (2^64 - 1 for the last)
+lo = ulong 18446744073709551615
+k = m
+while gt k 0 bound 9223372036854775807
+k = sub k 1
+put sv add mul k 3 2 lo
+s = get sv add mul k 3 1
+if lt s lo
+lo = s
+end
+end
+end
+
+fn minprod m ulong to ulong
+note the fewest entries of any outer product of two live tensors
+p = ulong 18446744073709551615
+for k ulong sub m 1 bound 9223372036854775807
+u = get sv add mul k 3 1
+v = get sv add mul k 3 2
+x = smul u v
+if lt x p
+p = x
+end
+end
+ret p
+end
+
+fn pickpair m ulong p ulong to bool
+note the first pair of live tensors (by the first, then the second) whose outer product has p entries, into pk
+for a ulong sub m 1 bound 9223372036854775807
+sa = get sv add mul a 3 1
+v = get sv add mul a 3 2
+if eq smul sa v p
+q = add a 1
+while lt q m bound 9223372036854775807
+w = get sv add mul q 3 1
+if eq smul sa w p
+put pk 0 get sv mul a 3
+put pk 1 get sv mul q 3
+put pk 2 p
+ret true
+end
+q = add q 1
+end
+end
+end
+ret false
+end
+
+fn contract to ulong
+note contracts the live tensors down to one, greedily, and returns it
+while true bound 9223372036854775807
+found = scanshared
+if not found
+found = scanouter
+end
+if not found
+for i ulong get st 8 bound 9223372036854775807
+if eq get tt add mul i 4 3 1
+ret i
+end
+end
+end
+step get pk 0 true get pk 1 false
+end
+ret 0
+end
+
+fn emit t ulong to void
+b = mul t 4
+nk = get st 11
+rs = span 0 nk
+d0 = get tt add b 2
+k = ulong 0
+while lt k rs bound 9223372036854775807
+spread 0 nk k
+for i ulong nk bound 9223372036854775807
+odec add get cx get kl i 1
+oput uchar 32
+end
+olong get vr add d0 k
+oput uchar 32
+olong get vi add d0 k
+oput uchar 10
+k = add k 1
+end
+oflush
+end
+
+fn main to int
+slurp
+put st 2 1
+while nextword bound 9223372036854775807
+if tokis ttensor
+tensor
+else
+if tokis tout
+outst
+else
+fail munknown 2
+end
+end
+end
+if eq get st 8 0
+fail mnotensor 2
+end
+if eq get st 12 0
+fail mnoout 2
+end
+for l ulong get st 7 bound 9223372036854775807
+if eq ldim l 0
+put st 2 get st 12
+fail mnotin 2
+end
+end
+note an out tensor of 2^60 entries or more would pass the 64-bit address space at 16 bytes an entry
+z = ulong 1
+for i ulong get st 11 bound 9223372036854775807
+z = smul z ldim get ol i
+end
+if ge z 1152921504606846976
+failio mmem
+end
+t = contract
+step t false 0 true
+emit sub get st 8 1
+ret 0
+end

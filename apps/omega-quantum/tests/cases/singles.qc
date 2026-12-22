@@ -1,0 +1,12 @@
+qubits 3
+H 1
+H 2
+H 3
+X 1
+Y 2
+Z 3
+S 1
+T 2
+SDG 3
+TDG 1
+I 2

@@ -1,0 +1,581 @@
+qubits 2
+T 2
+CZ 2 1
+CZ 2 1
+TDG 2
+TDG 1
+H 2
+X 1
+H 2
+Z 1
+T 1
+H 2
+SDG 2
+X 1
+SWAP 2 1
+SDG 2
+SWAP 2 1
+S 2
+TDG 1
+TDG 2
+Y 1
+TDG 2
+I 2
+H 1
+S 1
+S 1
+Y 1
+H 1
+CZ 1 2
+Y 1
+H 2
+H 2
+X 2
+Y 1
+T 1
+S 1
+H 1
+CNOT 2 1
+I 1
+TDG 2
+H 1
+CNOT 2 1
+H 1
+H 2
+H 1
+Z 2
+CZ 2 1
+H 1
+H 1
+T 1
+TDG 1
+H 2
+H 2
+T 1
+Y 1
+Z 1
+X 1
+Z 2
+I 1
+CNOT 1 2
+T 2
+H 1
+SWAP 2 1
+SWAP 2 1
+CNOT 1 2
+Z 1
+CNOT 1 2
+H 2
+CNOT 2 1
+T 1
+CZ 1 2
+CNOT 1 2
+Z 2
+TDG 2
+H 2
+X 2
+SWAP 1 2
+CZ 2 1
+H 1
+SWAP 2 1
+H 2
+CNOT 1 2
+H 2
+T 1
+Z 2
+X 2
+SDG 1
+Y 1
+SDG 1
+H 2
+I 2
+T 1
+H 2
+Y 2
+CNOT 2 1
+S 1
+H 1
+I 2
+T 2
+T 2
+CNOT 2 1
+Z 2
+X 1
+H 2
+Z 1
+H 2
+TDG 1
+T 2
+TDG 2
+Z 2
+T 2
+CNOT 1 2
+CNOT 1 2
+T 1
+CZ 2 1
+T 2
+I 2
+Y 2
+CNOT 2 1
+CZ 2 1
+S 1
+T 2
+CZ 2 1
+SWAP 1 2
+CNOT 2 1
+SWAP 2 1
+SWAP 1 2
+CNOT 2 1
+TDG 2
+H 1
+Z 1
+S 2
+T 2
+Y 1
+H 2
+T 2
+T 2
+SWAP 1 2
+Z 2
+H 2
+Z 2
+S 2
+Z 1
+H 2
+H 2
+TDG 1
+T 2
+H 1
+X 1
+Z 1
+T 2
+TDG 1
+SWAP 1 2
+SDG 1
+H 1
+CNOT 1 2
+I 2
+TDG 1
+Y 2
+CZ 2 1
+CZ 2 1
+CNOT 1 2
+TDG 2
+Z 2
+SDG 2
+H 2
+CNOT 2 1
+H 1
+CNOT 2 1
+Z 1
+TDG 1
+T 2
+T 1
+CNOT 2 1
+TDG 1
+H 1
+H 2
+H 1
+Y 2
+T 2
+I 2
+H 2
+S 1
+CNOT 2 1
+TDG 2
+H 2
+TDG 1
+X 2
+CNOT 2 1
+S 1
+H 2
+Z 1
+I 2
+H 1
+SDG 2
+CZ 2 1
+CNOT 2 1
+S 2
+T 1
+X 1
+H 1
+T 2
+H 2
+CNOT 2 1
+X 1
+CNOT 1 2
+CNOT 2 1
+H 1
+X 2
+S 1
+TDG 1
+CNOT 1 2
+CNOT 1 2
+SDG 2
+CNOT 1 2
+I 1
+Y 2
+CNOT 1 2
+CNOT 1 2
+H 2
+Z 1
+T 1
+I 1
+H 1
+SDG 2
+H 1
+T 1
+Y 2
+Y 1
+Z 1
+CNOT 1 2
+I 2
+SDG 2
+SWAP 2 1
+S 2
+X 2
+S 1
+H 1
+Z 1
+CNOT 1 2
+T 1
+TDG 1
+H 1
+T 1
+CNOT 2 1
+S 2
+T 2
+Y 2
+CZ 1 2
+Y 2
+TDG 2
+I 1
+X 1
+CNOT 1 2
+CNOT 1 2
+H 2
+H 2
+SDG 2
+T 1
+I 1
+I 1
+Z 2
+CZ 2 1
+H 2
+H 2
+CZ 1 2
+I 1
+H 1
+CNOT 2 1
+SWAP 2 1
+H 2
+Y 1
+H 1
+H 2
+CNOT 1 2
+Y 1
+I 2
+H 1
+T 2
+CNOT 1 2
+CZ 1 2
+T 2
+TDG 1
+Z 1
+T 1
+Y 1
+Z 1
+Z 1
+SDG 2
+SWAP 1 2
+Y 2
+Y 2
+SDG 1
+TDG 2
+CZ 2 1
+H 1
+SWAP 2 1
+H 1
+CNOT 1 2
+SWAP 2 1
+SWAP 1 2
+S 2
+H 1
+SDG 2
+Z 2
+S 2
+SDG 1
+T 2
+H 1
+CZ 2 1
+T 2
+T 1
+Z 2
+Z 2
+Y 1
+Y 1
+H 2
+SDG 1
+T 1
+H 2
+H 1
+TDG 2
+S 2
+CNOT 1 2
+SWAP 1 2
+H 1
+CNOT 2 1
+CZ 2 1
+H 2
+SDG 2
+H 2
+SDG 1
+SWAP 1 2
+H 1
+SDG 2
+Z 1
+H 2
+CZ 2 1
+H 2
+X 2
+CZ 1 2
+TDG 2
+Y 1
+H 1
+CZ 2 1
+H 2
+T 2
+H 2
+SWAP 2 1
+CNOT 1 2
+H 2
+I 2
+X 1
+H 1
+H 2
+I 2
+I 1
+T 1
+Y 2
+Z 1
+T 1
+TDG 2
+CNOT 2 1
+CNOT 1 2
+H 2
+X 1
+X 2
+H 2
+CNOT 1 2
+SDG 1
+CNOT 2 1
+SDG 2
+X 1
+Y 1
+T 2
+CNOT 1 2
+CZ 1 2
+Y 1
+S 1
+Y 2
+SWAP 1 2
+SDG 2
+TDG 1
+CNOT 2 1
+H 2
+T 2
+Z 1
+S 2
+H 1
+S 2
+S 1
+Y 2
+CNOT 1 2
+SWAP 1 2
+CZ 2 1
+CZ 2 1
+SWAP 1 2
+SDG 1
+SWAP 2 1
+T 1
+SDG 2
+H 2
+Y 2
+SDG 1
+CNOT 2 1
+Z 2
+Y 2
+CNOT 1 2
+H 1
+CNOT 1 2
+I 1
+TDG 2
+S 2
+SDG 2
+Y 2
+X 1
+SWAP 1 2
+T 1
+CZ 2 1
+X 1
+H 2
+X 2
+I 2
+CZ 1 2
+T 2
+H 1
+H 1
+I 2
+SWAP 2 1
+H 2
+CNOT 1 2
+T 2
+Y 1
+I 1
+TDG 1
+SWAP 1 2
+TDG 1
+CZ 1 2
+X 1
+H 1
+H 2
+H 1
+Z 2
+X 2
+SDG 2
+CNOT 2 1
+TDG 2
+T 1
+S 2
+T 1
+CNOT 2 1
+TDG 2
+TDG 1
+H 1
+Z 2
+Y 2
+S 2
+CNOT 2 1
+CZ 2 1
+T 1
+SWAP 2 1
+Y 1
+I 1
+I 1
+H 2
+T 2
+T 1
+Y 1
+TDG 2
+SWAP 2 1
+CNOT 1 2
+TDG 2
+H 2
+T 2
+Z 2
+X 2
+CNOT 1 2
+X 1
+Y 1
+T 1
+CNOT 1 2
+CNOT 1 2
+T 1
+TDG 2
+T 2
+SDG 1
+CNOT 2 1
+X 1
+T 1
+H 1
+H 1
+CNOT 2 1
+Y 1
+X 2
+T 2
+CNOT 1 2
+H 2
+S 2
+CZ 1 2
+I 2
+S 1
+T 1
+CZ 2 1
+T 2
+CZ 1 2
+S 1
+S 1
+CZ 1 2
+T 2
+TDG 2
+SDG 1
+CZ 1 2
+I 2
+H 1
+S 2
+Y 2
+SDG 1
+CNOT 2 1
+CZ 1 2
+H 2
+H 2
+H 2
+S 1
+SWAP 1 2
+I 2
+T 1
+H 1
+CNOT 1 2
+H 1
+SDG 2
+Z 1
+SWAP 2 1
+Z 1
+Z 2
+H 2
+H 2
+I 1
+CNOT 2 1
+Z 2
+CNOT 1 2
+T 1
+H 1
+T 1
+Z 1
+H 2
+H 2
+SDG 2
+X 2
+SDG 2
+SDG 1
+Z 1
+CZ 1 2
+H 1
+S 1
+SDG 1
+CZ 1 2
+SWAP 2 1
+I 1
+S 1
+H 2
+T 2
+X 1
+SWAP 2 1
+CNOT 2 1
+S 2
+TDG 1
+Y 2
+SDG 1
+CNOT 2 1
+Z 1
+T 1
+H 2
+SDG 2
+T 1
+S 2
+Z 2
+CNOT 2 1
+CNOT 1 2
+TDG 2
+SWAP 2 1
+I 1

@@ -1,0 +1,5 @@
+qubits 4
+H 1
+CNOT 1 2
+CNOT 2 3
+CNOT 3 4

@@ -1,0 +1,21 @@
+qubits 6
+H 6
+T 1
+T 3
+S 6
+H 2
+T 2
+X 3
+T 6
+H 4
+TOFFOLI 3 2 6
+X 4
+I 1
+H 1
+TOFFOLI 5 4 2
+H 5
+T 2
+SDG 3
+CZ 3 6
+H 4
+SDG 3

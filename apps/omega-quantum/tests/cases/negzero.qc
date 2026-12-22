@@ -1,0 +1,10 @@
+qubits 1
+H 1
+T 1
+H 1
+TDG 1
+H 1
+T 1
+H 1
+TDG 1
+H 1

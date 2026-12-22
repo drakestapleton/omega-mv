@@ -1,0 +1,25 @@
+qubits 5
+SWAP 3 5
+X 3
+I 3
+SWAP 3 5
+H 4
+X 1
+CNOT 1 4
+H 4
+T 5
+H 5
+H 2
+Z 2
+CNOT 3 4
+S 2
+SDG 2
+X 1
+Z 4
+X 5
+SWAP 4 1
+Z 1
+S 1
+SDG 5
+TOFFOLI 3 2 4
+S 3
