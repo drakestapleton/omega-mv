@@ -1,0 +1,429 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note gpu/tile/rsi/tile_rsi_search.om: Pure Seeded OM-2 SM121 Micro-Kernel Superoptimizer
+note and fail-closed GB10 verifier (Milestone 4).
+note Composes after: si/directives/om2.om, gpu/tile/compiler.units, hole_synth.om,
+note word_replay.om, NVRM/Blackwell units, pre-main run_gb10.om, pre-main check_hole_gb10.om.
+note
+note CLI:
+note   tile_rsi_search selftest
+note   tile_rsi_search search <spec 1|2|3> <seed> <iters> <prev_score> <live 0|1>
+
+global tr_rng ulong 1
+global tr_el_tok ushort 32
+global tr_el_len ulong 1
+global tr_el_score ulong 1
+global tr_el_insts ulong 1
+global tr_el_bytes ulong 1
+global tr_cfg ulong 6
+global tr_st ulong 6
+global tr_arg uchar 64
+
+text tr_s_self "selftest"
+text tr_s_srch "search"
+text tr_s_st_ok "TILE_RSI_SELFTEST PASS specs=3/3 neg=3/3\n"
+text tr_s_r1 "TILE_RSI spec="
+text tr_s_r2 " seed="
+text tr_s_r3 " iters="
+text tr_s_r4 " valid_hits="
+text tr_s_r5 " base_score="
+text tr_s_r6 " best_score="
+text tr_s_r7 " best_insts="
+text tr_s_r8 " best_bytes="
+text tr_s_r9 " improved="
+text tr_s_r10 " word_replay=PASS sass_sha256="
+text tr_s_lv1 " MICROKERNEL_SASS_PASS median_64_grids_ns="
+text tr_s_lv2 " threads_per_sec="
+text tr_s_lv3 " output_sha256="
+text tr_s_nl "\n"
+
+fn tr_rand to ulong
+  x = get tr_rng 0
+  if eq x 0
+    x = 0x9e3779b97f4a7c15
+  end
+  x = add mul x 6364136223846793005 1442695040888963407
+  put tr_rng 0 x
+  ret shr x 17
+end
+
+fn tr_parse_u64 b view uchar * n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 24
+    c = ulong get b i
+    if and ge c 48 le c 57
+      v = add mul v 10 sub c 48
+    else
+      break
+    end
+  end
+  ret v
+end
+
+fn tr_arg_eq idx ulong pat view uchar * to bool
+  n = argread idx tr_arg 0 63
+  if ne n long len pat
+    ret false
+  end
+  for i ulong len pat bound 64
+    if ne get tr_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tr_spec_inbits spec ulong to ulong
+  if eq spec HS_SPEC_FP8_NORM
+    ret 8
+  end
+  if eq spec HS_SPEC_WARP_REDUCE
+    ret 32
+  end
+  ret 4
+end
+
+fn tr_spec_maxins spec ulong to ulong
+  if eq spec HS_SPEC_WARP_REDUCE
+    ret 10
+  end
+  ret 8
+end
+
+fn tr_load_elite to ulong
+  n = get tr_el_len 0
+  for i ulong n bound 24
+    put hs_cand i get tr_el_tok i
+  end
+  ret n
+end
+
+fn tr_save_elite n ulong score ulong to void
+  for i ulong n bound 24
+    put tr_el_tok i get hs_cand i
+  end
+  put tr_el_len 0 n
+  put tr_el_score 0 score
+  put tr_el_insts 0 get hs_sm_ninst 0
+  put tr_el_bytes 0 get hs_sm_nbytes 0
+end
+
+fn tr_eval_cand spec ulong n ulong tot ulong to ulong
+  if eq n 0
+    ret 999999
+  end
+  if ne hsValidateTokens HS_TGT_SM121 n HS_OK
+    ret 999999
+  end
+  if ne hs_score_spec spec n tot
+    ret 999999
+  end
+  if ne hsLowerSm121 n HS_OK
+    ret 999999
+  end
+  nb = get hs_sm_nbytes 0
+  if or eq nb 0 gt nb 4096
+    ret 999999
+  end
+  if ne wrReplaySm121 spec nb 0 WR_OK
+    ret 999999
+  end
+  ret add mul get hs_sm_ninst 0 16 hs_prog_cost n
+end
+
+fn tr_pick_shfl_off r ulong to ulong
+  m = rem r 5
+  if eq m 0
+    ret 16
+  end
+  if eq m 1
+    ret 8
+  end
+  if eq m 2
+    ret 4
+  end
+  if eq m 3
+    ret 2
+  end
+  ret 1
+end
+
+fn tr_mut_tok spec ulong idx ulong mode ulong to void
+  tk = get hs_cand idx
+  op = hs_op tk
+  if eq mode 2
+    put hs_cand idx hs_pack op hs_dst tk hs_s1 tk rem add hs_arg tk tr_rand 64
+    ret
+  end
+  if eq mode 3
+    if ne spec HS_SPEC_WARP_REDUCE
+      put hs_cand idx hs_pack op rem tr_rand 4 rem tr_rand 4 hs_arg tk
+    else
+      if eq op HS_OP_SHFL_BFLY
+        put hs_cand idx hs_pack op hs_dst tk hs_s1 tk tr_pick_shfl_off tr_rand
+      end
+    end
+    ret
+  end
+  if eq spec HS_SPEC_WARP_REDUCE
+    put hs_cand idx hs_pack HS_OP_NOP 0 0 0
+    ret
+  end
+  if eq rem tr_rand 4 0
+    put hs_cand idx hs_pack HS_OP_NOP 0 0 0
+  else
+    put hs_cand idx hs_pack add HS_OP_ANDI rem tr_rand 8 hs_dst tk hs_s1 tk hs_arg tk
+  end
+end
+
+fn tr_mutate_cand spec ulong n ulong to ulong
+  mode = rem tr_rand 5
+  if and eq mode 0 gt n 2
+    rm = rem tr_rand n
+    for i ulong sub sub n 1 rm bound 24
+      put hs_cand add rm i get hs_cand add add rm i 1
+    end
+    ret sub n 1
+  end
+  if and eq mode 1 gt n 1
+    p = rem tr_rand sub n 1
+    t0 = get hs_cand p
+    put hs_cand p get hs_cand add p 1
+    put hs_cand add p 1 t0
+    ret n
+  end
+  tr_mut_tok spec rem tr_rand n mode
+  ret n
+end
+
+fn tr_sort_round i ulong dt ulong to void
+  place = i
+  while gt place 0 bound 9
+    prev = get chRounds sub place 1
+    if le prev dt
+      break
+    end
+    put chRounds place prev
+    place = sub place 1
+  end
+  put chRounds place dt
+end
+
+fn tr_verify_live spec ulong nb ulong to int
+  if not chPrepare spec
+    ret 44
+  end
+  for j ulong nb bound 4096
+    put tm_code j get hs_sm_bytes j
+  end
+  put tm_nbytes 0 nb
+  put tm_ninst 0 get hs_sm_ninst 0
+  if not rg_gpu_init nb
+    z0 = nvstop
+    ret 46
+  end
+  if not gbbopen
+    z1 = nvstop
+    ret 47
+  end
+  if eq chBatch spec 1 0
+    z2 = nvstop
+    ret 48
+  end
+  for i ulong 9 bound 9
+    dt = chBatch spec 64
+    if eq dt 0
+      z3 = nvstop
+      ret 49
+    end
+    tr_sort_round i dt
+  end
+  ns = get chRounds 4
+  ctWriteAll 1 tr_s_lv1
+  ctWriteU64 1 ns
+  ctWriteAll 1 tr_s_lv2
+  ctWriteU64 1 div mul mul CH_COUNT 64 1000000000 ns
+  ctWriteAll 1 tr_s_lv3
+  chDigest false
+  if not nvstop
+    ret 50
+  end
+  ret 0
+end
+
+fn tr_find_shfl_idx to ulong
+  wn = get wr_s_n 0
+  for i ulong wn bound 256
+    if eq get wr_s_op i WR_SM_SHFL_BFLY
+      ret i
+    end
+  end
+  ret 999
+end
+
+fn tr_neg_checks to int
+  put hs_mut_stall 0 1
+  s_rc = hsSynthesizeHole HS_SPEC_FP8_NORM HS_TGT_SM121 8 32 8
+  put hs_mut_stall 0 0
+  if ne s_rc HS_ERR_STALL
+    ret 21
+  end
+  if ne hsSynthesizeHole HS_SPEC_FP8_NORM HS_TGT_SM121 8 32 8 HS_OK
+    ret 22
+  end
+  nf = get hs_best_len 0
+  for i ulong nf bound 24
+    put hs_cand i get hs_best i
+  end
+  put hs_cand 2 xor get hs_cand 2 ushort 1
+  if eq hs_score_spec HS_SPEC_FP8_NORM nf hs_spec_total HS_SPEC_FP8_NORM
+    ret 23
+  end
+  if ne hsSynthesizeHole HS_SPEC_WARP_REDUCE HS_TGT_SM121 32 32 10 HS_OK
+    ret 24
+  end
+  s3b = get hs_sm_nbytes 0
+  if ne wrReplaySm121 HS_SPEC_WARP_REDUCE s3b 0 WR_OK
+    ret 25
+  end
+  shIdx = tr_find_shfl_idx
+  if eq shIdx 999
+    ret 26
+  end
+  wbOff = add mul shIdx 16 13
+  sav0 = get hs_sm_bytes wbOff
+  sav1 = get hs_sm_bytes add wbOff 1
+  put hs_sm_bytes wbOff or sav0 uchar 0xc0
+  put hs_sm_bytes add wbOff 1 or sav1 uchar 0x01
+  b_rc = wrReplaySm121 HS_SPEC_WARP_REDUCE s3b 0
+  put hs_sm_bytes wbOff sav0
+  put hs_sm_bytes add wbOff 1 sav1
+  if ne b_rc WR_ERR_STALL
+    ret 27
+  end
+  ret 0
+end
+
+fn tr_cmd_selftest to int
+  for sp_i ulong 3 bound 3
+    sp = add sp_i 1
+    if ne hsSynthesizeHole sp HS_TGT_SM121 tr_spec_inbits sp 32 tr_spec_maxins sp HS_OK
+      ret 11
+    end
+    if ne wrReplaySm121 sp get hs_sm_nbytes 0 0 WR_OK
+      ret 12
+    end
+    if not chPrepare sp
+      ret 13
+    end
+  end
+  nrc = tr_neg_checks
+  if ne nrc 0
+    ret nrc
+  end
+  ctWriteAll 1 tr_s_st_ok
+  ret 0
+end
+
+fn tr_print_summary to void
+  ctWriteAll 1 tr_s_r1
+  ctWriteU64 1 get tr_cfg 0
+  ctWriteAll 1 tr_s_r2
+  ctWriteU64 1 get tr_cfg 1
+  ctWriteAll 1 tr_s_r3
+  ctWriteU64 1 get tr_cfg 2
+  ctWriteAll 1 tr_s_r4
+  ctWriteU64 1 get tr_st 1
+  ctWriteAll 1 tr_s_r5
+  ctWriteU64 1 get tr_st 0
+  ctWriteAll 1 tr_s_r6
+  ctWriteU64 1 get tr_st 2
+  ctWriteAll 1 tr_s_r7
+  ctWriteU64 1 get tr_st 3
+  ctWriteAll 1 tr_s_r8
+  ctWriteU64 1 get tr_st 4
+  ctWriteAll 1 tr_s_r9
+  ctWriteU64 1 get tr_st 5
+  ctWriteAll 1 tr_s_r10
+  chSassSha get tr_st 4
+end
+
+fn tr_run_iters spec ulong iters ulong tot ulong to ulong
+  hits = ulong 0
+  for it ulong iters bound 10000
+    cn = tr_mutate_cand spec tr_load_elite
+    sc = tr_eval_cand spec cn tot
+    if lt sc 999999
+      hits = add hits 1
+      if le sc get tr_el_score 0
+        tr_save_elite cn sc
+      end
+    end
+  end
+  ret hits
+end
+
+fn tr_cmd_search to int
+  spec = get tr_cfg 0
+  if or lt spec 1 gt spec 3
+    ret 2
+  end
+  put tr_rng 0 get tr_cfg 1
+  tot = hs_spec_total spec
+  if ne hsSynthesizeHole spec HS_TGT_SM121 tr_spec_inbits spec 32 tr_spec_maxins spec HS_OK
+    ret 41
+  end
+  bn = get hs_best_len 0
+  for i ulong bn bound 24
+    put hs_cand i get hs_best i
+  end
+  bsc = tr_eval_cand spec bn tot
+  if ge bsc 999999
+    ret 43
+  end
+  tr_save_elite bn bsc
+  put tr_st 0 bsc
+  put tr_st 1 tr_run_iters spec get tr_cfg 2 tot
+  wsc = tr_eval_cand spec tr_load_elite tot
+  if ge wsc 999999
+    ret 43
+  end
+  put tr_st 2 wsc
+  put tr_st 3 get hs_sm_ninst 0
+  put tr_st 4 get hs_sm_nbytes 0
+  prev = get tr_cfg 3
+  imp = ulong 0
+  if and gt prev 0 lt wsc prev
+    imp = 1
+  end
+  if and eq prev 0 lt wsc bsc
+    imp = 1
+  end
+  put tr_st 5 imp
+  tr_print_summary
+  if eq get tr_cfg 4 1
+    lrc = tr_verify_live spec get tr_st 4
+    if ne lrc 0
+      ctWriteAll 1 tr_s_nl
+      ret lrc
+    end
+  end
+  ctWriteAll 1 tr_s_nl
+  ret 0
+end
+
+fn main to int
+  tdInitAll
+  rg_init_defaults
+  if and eq argcnt 2 tr_arg_eq 1 tr_s_self
+    ret tr_cmd_selftest
+  end
+  if and eq argcnt 7 tr_arg_eq 1 tr_s_srch
+    put tr_cfg 0 tr_parse_u64 tr_arg ulong argread 2 tr_arg 0 63
+    put tr_cfg 1 tr_parse_u64 tr_arg ulong argread 3 tr_arg 0 63
+    put tr_cfg 2 tr_parse_u64 tr_arg ulong argread 4 tr_arg 0 63
+    put tr_cfg 3 tr_parse_u64 tr_arg ulong argread 5 tr_arg 0 63
+    put tr_cfg 4 tr_parse_u64 tr_arg ulong argread 6 tr_arg 0 63
+    ret tr_cmd_search
+  end
+  ret 2
+end
