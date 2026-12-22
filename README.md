@@ -62,7 +62,7 @@ On a live DGX Spark GB10 run (`Qwen3.6-35B-A3B-FP8`, 9.5K-token prompts, 12 vali
 - **Omega v2 vs Omega v1:** **35.2% less** steady wall energy per answer (`2,550.7 -> 1,653.5 J`), **33.2% less** GPU board energy (`548.0 -> 366.2 J`), and **48.8% less** cold-start energy (`11,636.2 -> 5,956.7 J`).
 - **Honest steady-state tradeoff:** On the 9.5K-token prefill-heavy steady batch, SGLang (`337.1 J/ans`, `16.9 s`) and vLLM (`424.8 J/ans`, `20.7 s`) used 3.9x to 4.9x less energy per answer than Omega v2 (`1,653.5 J/ans`, `68.8 s`), because prefill currently unpacks FP8 weights in software instead of using native FP8 Tensor Cores.
 
-*Note:* The `energy-v2` suite and `B=4096` prefill update (`df467df1f`) are now merged into `main` with the `energy_compare.om` sorted-median bug fixed (wall estimates remain uncalibrated, `calibration=UNKNOWN`). Earlier Dec 17 M2 energy attempts were invalidated (`reduce.rc=1`) and are excluded. Raw logs: `~/yardsticks/energy-v2-20261222/` on Spark.
+*Note:* The `energy-v2` suite and `B=4096` prefill update (`df467df1f`) are now merged into `main` with the `energy_compare.om` sorted-median bug fixed (wall estimates remain uncalibrated, `calibration=UNKNOWN`). Earlier Dec 17 M2 energy attempts were invalidated (`reduce.rc=1`) and are excluded. Full 12-trial receipt, fixed comparator outputs, Evidentia `OMEV02` replay, and checksums: [docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md](docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md).
 
 ---
 
