@@ -5,6 +5,7 @@ Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table be
 
 | Model | What it did |
 | Codex (under Drake Stapleton’s direction) | Prepared SRCL-1.3, its community adoption materials and the first-party license header migration. |
+| Codex (under Drake Stapleton’s direction) | Added a prospective comparison of five frozen discovery policies and independent cost and population audits for the OMK-L experiments. |
 | Codex (under Drake Stapleton’s direction) | Built the OMK-L discovery-policy synthesizer and registered two separate tests against exhaustive search and learned stopping controls. |
 | Codex (under Drake Stapleton’s direction) | Built and tested the OMK-L interpreter, OMK-M discovery and Turing checker. Registered the frozen six-generation search, prediction and storage comparison with Drake’s Wake, Refactor and Sleep protocol. |
 |---|---|
