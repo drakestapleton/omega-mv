@@ -6,7 +6,7 @@ variables:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH =~ /^feat\//'
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH =~ /^feat\// || $CI_COMMIT_BRANCH =~ /^ci\/submit-/'
 
 linux-arm64-phase1a:
   tags:
@@ -89,6 +89,153 @@ linux-arm64-phase1a:
     paths:
       - omc-macos
     expire_in: 1 day
+
+linux-x86_64-seed-verify:
+  image: ubuntu:24.04
+  <<: *phase1a_rules
+  script:
+    - |
+      set -eu
+      uname -srm
+      test "$(uname -m)" = "x86_64"
+      apt-get update -qq
+      apt-get install -y -qq --no-install-recommends git ca-certificates perl >/dev/null
+      if command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1 || command -v make >/dev/null 2>&1; then
+        echo "FAIL unexpected C toolchain present in runner image"
+        exit 1
+      fi
+      echo "PASS zero_c_toolchain_check"
+
+      printf '%s  LICENSE\n' c4cdd93ac70fe25b664c71dff5380032ad3d6b0b4474c43ad4d0edf7c7881fb2 | sha256sum -c -
+      (cd seed/out && sha256sum -c omc-x86_64.sha256)
+
+      PIN="fdec00b34d770c99a54a8385e59d6b0561130b03"
+      if ! git cat-file -e "${PIN}^{commit}" 2>/dev/null; then
+        git fetch --unshallow
+      fi
+      git cat-file -e "${PIN}^{commit}"
+
+      sh seed/challenge/run.sh --expect seed/challenge/expected-x86_64.txt
+      grep -q '^CHALLENGE PASS ' build/seed/challenge/challenge.log
+      echo "PASS positive_seed_chain_x86_64"
+
+      sh seed/challenge/run.sh --tree . --out build/seed/challenge-tree
+      grep -q '^CHALLENGE PASS ' build/seed/challenge-tree/challenge.log
+      cmp -s build/seed/challenge-tree/b/uni_stage2 seed/out/omc-x86_64
+      echo "PASS tree_bootstrap_exact_match"
+
+      xarch_rc=0
+      sh seed/challenge/run.sh --expect seed/challenge/expected.txt --out build/seed/challenge-xarch > /tmp/xarch.log 2>&1 || xarch_rc=$?
+      if [ "$xarch_rc" -ne 3 ]; then
+        echo "FAIL cross_arch_refusal got rc=$xarch_rc want=3"
+        cat /tmp/xarch.log
+        exit 1
+      fi
+      grep -q 'CHALLENGE NOT_RUN' /tmp/xarch.log
+      echo "PASS neg_ctrl_cross_arch_refusal rc=$xarch_rc"
+
+      TMPD="$(mktemp -d)"
+      trap 'rm -rf "$TMPD"' EXIT INT TERM
+
+      awk '
+        $1=="rung" && $2=="omc" {
+          ch=substr($3,1,1); repl=(ch=="0" ? "1" : "0");
+          $3=repl substr($3,2);
+        }
+        { print }
+      ' seed/challenge/expected-x86_64.txt > "$TMPD/bad-expected-x86_64.txt"
+      ! cmp -s seed/challenge/expected-x86_64.txt "$TMPD/bad-expected-x86_64.txt"
+      neg_rc=0
+      sh seed/challenge/run.sh --expect "$TMPD/bad-expected-x86_64.txt" --out "$TMPD/challenge-neg" > "$TMPD/neg.log" 2>&1 || neg_rc=$?
+      if [ "$neg_rc" -ne 1 ]; then
+        echo "FAIL neg_ctrl_tampered_expected got rc=$neg_rc want=1"
+        tail -n 20 "$TMPD/neg.log"
+        exit 1
+      fi
+      grep -q '^CHALLENGE FAIL ' "$TMPD/challenge-neg/challenge.log"
+      echo "PASS neg_ctrl_tampered_expected rc=$neg_rc"
+
+      { printf 'target x86linux\n'; cat si/seed-challenge/challenge.om; } | seed/out/omc-x86_64 > "$TMPD/challenge_bin"
+      chmod 755 "$TMPD/challenge_bin"
+      "$TMPD/challenge_bin" seed/challenge/expected-x86_64.txt build/seed/challenge/challenge.log
+      echo "PASS seed_challenge_verifier_accepts_log"
+
+      { printf 'target x86linux\n'; cat si/seed-challenge/test.om; } | seed/out/omc-x86_64 > "$TMPD/challenge_test_bin"
+      chmod 755 "$TMPD/challenge_test_bin"
+      "$TMPD/challenge_test_bin" > "$TMPD/challenge_test.out"
+      cat "$TMPD/challenge_test.out"
+      grep -q 'SEED-CHALLENGE TEST SUITE PASS' "$TMPD/challenge_test.out"
+
+      OMC_BIN="$(pwd)/build/seed/challenge/b/stage3"
+      test -x "$OMC_BIN"
+      compile_om() {
+        { printf 'target x86linux\n'; cat "$1"; } | "$OMC_BIN" > "$2"
+        chmod 755 "$2"
+      }
+
+      compile_om bench/aien_crucible/omega/crucible.om "$TMPD/crucible"
+      for n in 4096 65536 262144; do
+        got="$("$TMPD/crucible" "$n")"
+        want="$(cat "bench/aien_crucible/expect/${n}.txt")"
+        if [ "$got" != "$want" ]; then
+          echo "FAIL crucible golden n=$n got=[$got] want=[$want]"
+          exit 1
+        fi
+        echo "PASS crucible golden n=$n"
+      done
+
+      want4="$(cat bench/aien_crucible/expect/4096.txt)"
+      run_mutant() {
+        mname="$1"
+        mfrom="$2"
+        mto="$3"
+        perl -0777 -pe "s/\Q$mfrom\E/$mto/ or die 'mutant pattern not found'" \
+          bench/aien_crucible/omega/crucible.om > "$TMPD/$mname.om"
+        compile_om "$TMPD/$mname.om" "$TMPD/$mname.bin"
+        mgot="$("$TMPD/$mname.bin" 4096 2>&1 || true)"
+        if [ "$mgot" = "$want4" ]; then
+          echo "FAIL crucible mutant $mname survived"
+          exit 1
+        fi
+        echo "PASS crucible mutant $mname caught"
+      }
+
+      run_mutant "neg_s1_bitflip"  "mul flg 90 255"                    "mul flg 91 255"
+      run_mutant "neg_s2_ovf_wrap" "if gt hdr_off sub max_u64 hdr_len" "if eq hdr_off 0"
+      run_mutant "neg_s3_myers"    "ph = or shl ph 1 1"                "ph = or shl ph 1 0"
+      run_mutant "neg_s4_mxfp4"    "put e2m1 7 24"                     "put e2m1 7 23"
+      run_mutant "neg_s5_graph"    "clen = add clen 1"                 "clen = add clen 2"
+      run_mutant "neg_s6_vm16"     "r0 = add add r0 r1 im"             "r0 = add add r0 r1 add im 1"
+      run_mutant "neg_s6_sha256"   "put sh_k 0 0x428a2f98"             "put sh_k 0 0x428a2f99"
+      echo "PASS crucible_x86_64 golden=3/3 mutants=7/7"
+
+      seed/out/omgc-x86_64 gpu/tile/nvfp4-gemm.omg.hex > "$TMPD/kernel.sass"
+      kbytes=$(wc -c < "$TMPD/kernel.sass" | tr -d ' ')
+      test "$kbytes" = "5120"
+      printf '%s  %s\n' aba576c8146501ec3948ddb1d1be3986a023ff7ddc947158f5cf1d41738ab71b "$TMPD/kernel.sass" | sha256sum -c -
+      echo "PASS omgc_nvfp4_x86_64 bytes=$kbytes sha256=aba576c8146501ec3948ddb1d1be3986a023ff7ddc947158f5cf1d41738ab71b"
+
+      for f in hello arrays contracts_ok contract_requires; do
+        { printf 'target x86linux\n'; cat "si/harness/examples/${f}.om"; } | seed/out/omc-x86_64 > "$TMPD/$f" 2> "$TMPD/${f}.err"
+        chmod 755 "$TMPD/$f"
+        lrc=0
+        lout="$("$TMPD/$f" 2>&1)" || lrc=$?
+        echo "LESSON $f rc=$lrc out=$(printf '%s' "$lout" | tr '\n' ' ')"
+      done
+      lrc=0
+      { printf 'target x86linux\n'; cat si/harness/examples/err03_unknown_name.om; } | seed/out/omc-x86_64 > "$TMPD/err03" 2> "$TMPD/err03.err" || lrc=$?
+      echo "LESSON err03_unknown_name rc=$lrc err=$(cat "$TMPD/err03.err" | tr '\n' ' ')"
+      test "$lrc" = "3"
+
+      printf "commit_sha=%s\narch=x86_64\nstatus=PASS\n" "$(git rev-parse HEAD)" > build/seed/challenge/x86_64-verdict.tsv
+      echo "ALL_X86_64_SEED_VERIFY_PASS"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - build/seed/challenge/challenge.log
+      - build/seed/challenge-tree/challenge.log
+      - build/seed/challenge/x86_64-verdict.tsv
 
 # GitLab SaaS macOS runners (saas-macos-medium-m1) require Premium/Ultimate (no_matching_runner on Free tier);
 # keep manual + allow_failure so a self-hosted or paid macOS runner can still execute gate-macos on the artifact.
