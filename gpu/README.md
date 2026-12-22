@@ -35,7 +35,7 @@ The AMD (`gpu/amd/`), NVIDIA (`gpu/nvidia/`), Intel Xe (`gpu/intel/`), SPIR-V (`
 | `gpu/h2h/` | Head-to-head GPU benchmark harness units. |
 | `gpu/m9/`, `gpu/m10/`, `gpu/m11/`, `gpu/moe/` | Milestone M9/M10/M11 serving, transfer-meter, and MoE packaging/qualification directories (`gpu/m11/serve/`). |
 | `gpu/targets.om` | The shared target table and code-object loader checks. |
-| `gpu/driver/` | Pure-Omega GB10 VFIO/GSP GPU driver (initially 88 `.om` files imported from `omega-gpu-driver` `81b579e4c371`, now 113 `.om` files including `gpu/driver/om3/`; import record `gpu/import/omega-gpu-driver/`). |
+| `gpu/driver/` | Pure-Omega GB10/GB20B GPU driver units (initially 88 `.om` files imported from `omega-gpu-driver` `81b579e4c371`, plus `gpu/driver/om3/` and `gpu/driver/aien-gpu/` consolidated from `aienux/gpu/` with `aien-gpu` `e2dce03ad` history in `gpu/import/aien-gpu/`). |
 | `gpu/cuda-crack/` | Pure-Omega sm_121 ISA table generator and reencoder moved from `cuda-crack` (`8efa1bb3f4cf`, 3 `.om` files; import record `gpu/import/cuda-crack/`). |
 | `gpu/adapters/` | Pure-Omega hardware accelerator adapter and provider router (converted from `spark-adapters`, `da269adf5ff1`, 3 `.om` files). |
 | `gpu/head-to-head/` | Pure-Omega paired A/B GPU benchmark comparator and parity verifier (converted from `gpu-head-to-head`, `48e331f2cf5e`, 3 `.om` files). |

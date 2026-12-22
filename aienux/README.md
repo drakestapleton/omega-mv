@@ -9,7 +9,7 @@ The OS layer is moving here from Aienux (`https://interplane.io/drakestapleton/a
 | Path | Contents |
 | --- | --- |
 | [`aienux/gsp/l554/`](gsp/l554/README.md) | RV64 memory and channel manager, console, queues and Stage C RPC service with an Aienux host peer. |
-| `aienux/gpu/` | Aienux GPU policy, 16 AArch64 function units, instruction checker, host test and separate M16 hardware program. |
+| `gpu/driver/aien-gpu/` | Consolidated GB20B GPU policy, 16 AArch64 function units, instruction checker, host tests and separate M16 hardware program (still composed by `helix_efi` and `l554_*` via `aienux/units.tsv`). |
 | `aienux/helix/` | Linux and AArch64 EFI Helix programs. |
 | `aienux/si2/` | OMRC01 receipts, signed page authorization and AArch64 Linux runtime checks. |
 | `aienux/net/tcp/` | Native TCP/IPv4/ARP/Ethernet stack (`tcp.om`, `tcpd.om`, `link.om`, `peer.om`, `corpus.om`). |

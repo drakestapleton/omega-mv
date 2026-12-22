@@ -48,9 +48,12 @@ Pure-Omega kernel modules now live under `aienux/kernel/{core,hal,mm,arch,arm64,
 
 ## Step 2
 
-The [second import](import/step2-om/README.md) adds 22 rows. The gate compiles
-16 GPU function units, kcheck, M16 and two Helix programs without executing
-them. Only the GPU policy self-test and the standalone SI2 receipt test use
+The [second import](import/step2-om/README.md) adds 22 rows. The 16 GPU function
+units, kcheck, M16, and self-test were later consolidated under
+[`gpu/driver/aien-gpu/`](../gpu/driver/aien-gpu/README.md) (with `aien-gpu` `e2dce03ad`
+history preserved in `gpu/import/aien-gpu/`), while `helix_efi` and `l554_*`
+continue to compose them via `aienux/units.tsv`. The gate compiles those units,
+kcheck, M16 and two Helix programs without executing them. Only the GPU policy self-test and the standalone SI2 receipt test use
 `@run`. The later `si2_check` row builds the non-executing packet
 verifier. The Linux executable-memory test uses [omgc](si2/README.md)
 separately from this pinned-compiler ledger.
