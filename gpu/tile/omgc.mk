@@ -226,8 +226,13 @@ QGPU := gpu/nvidia/native
 QCORE := core/sovereign-core/om
 QTOKEN := $(QCORE)/vendor/json.om $(QCORE)/vendor/sha256.om $(addprefix $(QCORE)/qwen-native/tokenizer/,tokio.om model.om unicode.om unicode-data.om tokenizer.om) $(QROOT)/serve/checkpoint_tokenizer.om
 QIMAGE := $(D)/q36-image
-.PHONY: model-q36 model-ollm
+.PHONY: model-q36 model-ollm model-glimmer
 model-ollm: omgc $(D)/ollm-runtime.om
+$(D)/glimmer-runtime.om: si/directives/om2.om $(T)/sha256_dyn.om $(T)/model/inventory.om $(T)/model/glimmer.om $(RULES)
+	@mkdir -p $(@D)
+	@{ set -e; cat si/directives/om2.om; printf 'note OMMODEL1 glimmer\n'; cat $(T)/sha256_dyn.om $(T)/model/inventory.om $(T)/model/glimmer.om; } > $@.tmp
+	@mv $@.tmp $@
+model-glimmer: omgc $(D)/glimmer-runtime.om
 model-q36: omgc
 	$(MAKE) -s -C bench/q36_conformance OUT=$(abspath $(D))/q36-pre OMC=$(abspath $(OMC)) preflight
 	@{ $(HOST_HEADER); sed '/^fn main to int$$/,$$d' $(D)/q36-pre/preflight.om; \
@@ -265,7 +270,8 @@ model-q36: omgc
 	@test "$$(grep -c '^moff = get mqOff L$$' $(D)/q36-runtime.om)" = 1
 
 # Host-only regressions. Execution of the cross-compiled files requires AArch64 Linux.
-.PHONY: check-model check-model-q36
+GLIMMER_DIR ?= /home/drakestapleton/models/muse-glimmer-1.5-30b-nvfp4
+.PHONY: check-model check-model-q36 check-model-glimmer
 check-model: model-ollm
 	@test "$$(uname -sm)" = "Linux aarch64"
 	@cat si/directives/om2.om $(OLLMSRC) > $(D)/ollm-reference.om
@@ -308,6 +314,44 @@ check-model-q36: model-q36 model-ollm
 	done
 	@rc=0; $(D)/omgc --model build q36 "$(Q36_DIR)" $(D)/ollm-runtime.om > $(D)/mismatch.raw || rc=$$?; test $$rc = 68 && test ! -s $(D)/mismatch.raw
 	@echo 'PASS Q36 host checks only. GB10 execution NOT_RUN by this target.'
+
+check-model-glimmer: model-glimmer model-ollm
+	@test "$$(uname -sm)" = "Linux aarch64" && test -d "$(GLIMMER_DIR)"
+	@set -e; f=$(D)/model-glimmer; \
+	  $(D)/omgc --model inspect glimmer "$(GLIMMER_DIR)" | tee $$f.inspect | grep -q 'layers=52.*vision_layers=50'; \
+	  $(D)/omgc --model graph glimmer "$(GLIMMER_DIR)" > $$f.graph; \
+	  test "$$(grep -c sliding_2048_rope $$f.graph)" = 39; \
+	  test "$$(grep -c full_nope $$f.graph)" = 13; \
+	  test "$$(grep -c '^vision layers=50 ' $$f.graph)" = 1; \
+	  $(D)/omgc --model plan glimmer "$(GLIMMER_DIR)" > $$f.plan; \
+	  grep -q 'slabs=4 slab_bytes=3146211328' $$f.plan; \
+	  grep -q 'kv_local_39x2048_bytes=81788928 kv_global_13x131072_bytes=1744830464' $$f.plan; \
+	  test "$$(wc -l < $$f.plan)" = 54; \
+	  $(D)/omgc --model source glimmer "$(GLIMMER_DIR)" $(D)/glimmer-runtime.om > $$f.source.om; \
+	  $(D)/omgc --model strand glimmer "$(GLIMMER_DIR)" $(D)/glimmer-runtime.om > $$f.omg; \
+	  $(D)/omgc --model build glimmer "$(GLIMMER_DIR)" $(D)/glimmer-runtime.om > $$f.tmp; \
+	  $(D)/omgc --native $$f.omg > $$f.again; cmp $$f.tmp $$f.again; \
+	  chmod 755 $$f.tmp; mv $$f.tmp $$f; \
+	  $(ISOLATED) $$f "$(GLIMMER_DIR)" --check; \
+	  $(ISOLATED) $$f --info; \
+	  rm -rf $(D)/glimmer-tamper-cfg $(D)/glimmer-tamper-hdr; \
+	  mkdir -p $(D)/glimmer-tamper-cfg $(D)/glimmer-tamper-hdr; \
+	  for s in 1 2 3 4 5; do \
+	    ln -s "$(GLIMMER_DIR)/model-0000$$s-of-00005.safetensors" "$(D)/glimmer-tamper-cfg/model-0000$$s-of-00005.safetensors"; \
+	    if test $$s != 1; then ln -s "$(GLIMMER_DIR)/model-0000$$s-of-00005.safetensors" "$(D)/glimmer-tamper-hdr/model-0000$$s-of-00005.safetensors"; fi; \
+	  done; \
+	  cp "$(GLIMMER_DIR)/config.json" "$(D)/glimmer-tamper-cfg/config.json"; \
+	  printf X | dd of="$(D)/glimmer-tamper-cfg/config.json" bs=1 seek=16 conv=notrunc 2>/dev/null; \
+	  ln -s "$(GLIMMER_DIR)/config.json" "$(D)/glimmer-tamper-hdr/config.json"; \
+	  dd if="$(GLIMMER_DIR)/model-00001-of-00005.safetensors" of="$(D)/glimmer-tamper-hdr/model-00001-of-00005.safetensors" bs=105736 count=1 2>/dev/null; \
+	  printf X | dd of="$(D)/glimmer-tamper-hdr/model-00001-of-00005.safetensors" bs=1 seek=64 conv=notrunc 2>/dev/null; \
+	  truncate -s 4453729620 "$(D)/glimmer-tamper-hdr/model-00001-of-00005.safetensors"; \
+	  rc=0; $(D)/omgc --model inspect glimmer "$(D)/glimmer-tamper-cfg" > $(D)/glimmer-bad.out || rc=$$?; test $$rc = 65 && test ! -s $(D)/glimmer-bad.out; \
+	  rc=0; $(D)/omgc --model build glimmer "$(D)/glimmer-tamper-hdr" $(D)/glimmer-runtime.om > $(D)/glimmer-bad.out || rc=$$?; test $$rc = 65 && test ! -s $(D)/glimmer-bad.out; \
+	  rc=0; $(ISOLATED) $$f "$(D)/glimmer-tamper-hdr" --check > $(D)/glimmer-bad.out || rc=$$?; test $$rc = 65 && test ! -s $(D)/glimmer-bad.out; \
+	  rc=0; $(D)/omgc --model build glimmer "$(GLIMMER_DIR)" $(D)/ollm-runtime.om > $(D)/glimmer-mismatch.raw || rc=$$?; test $$rc = 68 && test ! -s $(D)/glimmer-mismatch.raw; \
+	  rm -rf $(D)/glimmer-tamper-cfg $(D)/glimmer-tamper-hdr
+	@echo 'PASS Glimmer 1.5 OMMODEL1 host checks, strand replay, tamper rc=65 and ABI mismatch rc=68. GB10 execution NOT_RUN by this target.'
 
 # L554. The same ledger sources feed host, RV64 Linux, QEMU virt and
 # Omega Immortal RTL. Only host build tools and local simulators run.
