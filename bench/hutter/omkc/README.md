@@ -1,7 +1,6 @@
 # OMAC on the first 10,000,000 bytes of enwik9
 
 The AArch64 Linux codec produced 1,896,304 bytes and restored all 10,000,000 bytes.
-Open [the report](index.html) for the breakdown. Its data links work after replay or in
 the extracted bundle. This is a separate Pure Seeded OM-2 experiment. The live runner
 has a 60 second limit. The final shared-host encode took 93.43 s, decode took 84.23 s,
 and peak encoder RSS was 2,893,120 KiB. The input limit is 20,000,000 bytes.
