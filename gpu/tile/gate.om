@@ -16,6 +16,8 @@ global tg_sm_lo ulong 1
 global tg_sm90_lo ulong 1
 global tg_pos ulong 1
 global tg_brk ulong 1
+global tg_cand_spills ulong 1
+global tg_rms_regs uint 64
 
 text tg_def_chips "seed/ng/target/chips.tsv"
 text tg_def_omev "docs/evidence/intel-xe-investigation-202612/xe_swsb_rules.omev2"
@@ -192,8 +194,67 @@ fn tg_word p ulong to uint
   ret v
 end
 
+fn tg_rms_exec to ulong
+  phase = ulong 0
+  for i ulong div get tm_nbytes 0 16 bound 65536
+    p = mul i 16
+    w = ulong tg_word p
+    op = and w 4095
+    dst = and shr w 16 255
+    a = shr w 24
+    if and eq op 0x981 eq dst 33
+      phase = ulong 1
+    else
+      if eq phase 1
+        imm = tg_word add p 4
+        b = and ulong imm 255
+        c = ulong get tm_code add p 8
+        if and eq op 0x981 eq a 10
+          phase = ulong 2
+        else
+          if ge dst 64
+            ret 99
+          end
+          if eq op 0x802
+            put tg_rms_regs dst imm
+          else
+            if eq op 0x819
+              put tg_rms_regs dst shr get tg_rms_regs c imm
+            else
+              if eq op 0x824
+                put tg_rms_regs dst add mul get tg_rms_regs a imm get tg_rms_regs c
+              else
+                if or eq op 0x220 eq op 0x221
+                  lhs = bitcast f32 get tg_rms_regs a
+                  rhs = bitcast f32 get tg_rms_regs b
+                  if eq op 0x221
+                    if ne and imm 0x80000000 0
+                      put tg_rms_regs dst bitcast uint sub lhs rhs
+                    else
+                      put tg_rms_regs dst bitcast uint add lhs rhs
+                    end
+                  else
+                    put tg_rms_regs dst bitcast uint mul lhs rhs
+                  end
+                else
+                  if ne op 0x918
+                    ret 99
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  ret phase
+end
+
 fn tg_rms_case kind ulong to bool
-  regs = new uint 64 0
+  for zi ulong 64
+    put tg_rms_regs zi 0
+  end
   xs = new f32 16 0.0f32
   sum = 0.0f64
   for i ulong 16
@@ -214,7 +275,7 @@ fn tg_rms_case kind ulong to bool
       x = 0.0f32
     end
     put xs i x
-    put regs add i 16 bitcast uint x
+    put tg_rms_regs add i 16 bitcast uint x
     sum = add sum mul f64 x f64 x
   end
   ms = add div sum 16.0f64 0.000001f64
@@ -222,70 +283,19 @@ fn tg_rms_case kind ulong to bool
   for j ulong 24
     root = mul 0.5f64 add root div ms root
   end
-  phase = ulong 0
-  for i ulong div get tm_nbytes 0 16 bound 65536
-    p = mul i 16
-    w = ulong tg_word p
-    op = and w 4095
-    dst = and shr w 16 255
-    a = shr w 24
-    if and eq op 0x981 eq dst 33
-      phase = ulong 1
-    else
-      if eq phase 1
-        imm = tg_word add p 4
-        b = and ulong imm 255
-        c = ulong get tm_code add p 8
-        if and eq op 0x981 eq a 10
-          phase = ulong 2
-        else
-          if ge dst 64
-            ret false
-          end
-          if eq op 0x802
-            put regs dst imm
-          else
-            if eq op 0x819
-              put regs dst shr get regs c imm
-            else
-              if eq op 0x824
-                put regs dst add mul get regs a imm get regs c
-              else
-                if or eq op 0x220 eq op 0x221
-                  lhs = bitcast f32 get regs a
-                  rhs = bitcast f32 get regs b
-                  y = mul lhs rhs
-                  if eq op 0x221
-                    y = add lhs rhs
-                    if ne and imm 0x80000000 0
-                      y = sub lhs rhs
-                    end
-                  end
-                  put regs dst bitcast uint y
-                else
-                  if ne op 0x918
-                    ret false
-                  end
-                end
-              end
-            end
-          end
-        end
-      end
-    end
+  phase = tg_rms_exec
+  if ne phase 2
+    ret false
   end
   for k ulong 16
-    got = bitcast f32 get regs add k 16
+    got = bitcast f32 get tg_rms_regs add k 16
     delta = sub f64 got div f64 get xs k root
     if not le mul delta delta 0.0000000001f64
       ret false
     end
   end
-  ret eq phase 2
+  ret true
 end
-
-note Keep the generated program intact. Exercise the address transfer on
-note five-instruction synthetic paths, never submit these words to a GPU.
 fn tg_sm90_paths to bool
   note Hopper checks use their own decoder.
   saved = new ulong 10 0
@@ -720,8 +730,8 @@ end
 
 note Lock 3b: Immortal Omega OMGN01 v2 Strict Pareto (Ops + Chips + Latency + Memory + Zero-Spill) Ratchet
 note + Exhaustive 4,368-state Superoptimizer + Independent EGP3 Checker Proof
-fn tg_ratchet_pareto prevOps ulong prevChips ulong candUs ulong prevUs ulong candBytes ulong prevBytes ulong candSpills ulong to ulong
-  if gt candSpills 0
+fn tg_ratchet_pareto prevOps ulong prevChips ulong candUs ulong prevUs ulong candBytes ulong prevBytes ulong to ulong
+  if gt get tg_cand_spills 0 0
     ret TG_ERR_REGRESSION
   end
   if or lt prevOps 15 lt prevChips 28
@@ -778,23 +788,28 @@ fn tg_omgn01_ratchet to ulong
     ret 0
   end
   note Positive Pareto check: 15 ops, 28 chips, faster latency & <= memory, 0 spills
-  if ne tg_ratchet_pareto 15 28 2500 12960 385024 704512 0 TB_OK
+  put tg_cand_spills 0 0
+  if ne tg_ratchet_pareto 15 28 2500 12960 385024 704512 TB_OK
     ret 0
   end
   note Negative control 1: spills=1 MUST be rejected (rc=74)
-  if ne tg_ratchet_pareto 15 28 2500 12960 385024 704512 1 TG_ERR_REGRESSION
+  put tg_cand_spills 0 1
+  if ne tg_ratchet_pareto 15 28 2500 12960 385024 704512 TG_ERR_REGRESSION
     ret 0
   end
   note Negative control 2: op_count drop 15 -> 14 MUST be rejected (rc=74)
-  if ne tg_ratchet_pareto 14 28 2500 12960 385024 704512 0 TG_ERR_REGRESSION
+  put tg_cand_spills 0 0
+  if ne tg_ratchet_pareto 14 28 2500 12960 385024 704512 TG_ERR_REGRESSION
     ret 0
   end
   note Negative control 3: latency regression (12961 > 12960) MUST be rejected (rc=74)
-  if ne tg_ratchet_pareto 15 28 12961 12960 385024 704512 0 TG_ERR_REGRESSION
+  put tg_cand_spills 0 0
+  if ne tg_ratchet_pareto 15 28 12961 12960 385024 704512 TG_ERR_REGRESSION
     ret 0
   end
   note Negative control 4: memory byte regression (704513 > 704512) MUST be rejected (rc=74)
-  if ne tg_ratchet_pareto 15 28 2500 12960 704513 704512 0 TG_ERR_REGRESSION
+  put tg_cand_spills 0 0
+  if ne tg_ratchet_pareto 15 28 2500 12960 704513 704512 TG_ERR_REGRESSION
     ret 0
   end
   ret chk
@@ -827,6 +842,80 @@ fn tg_omg_check_op cidSm ulong opId ulong to ulong
   end
   if ne get tb_last_rsn 0 TB_RSN_ALU_STALL
     ret 6
+  end
+  ret 0
+end
+
+fn tg_omg_hex_checks to ulong
+  if not tiBuildRecipe TI_OP_OMG_NVFP4_GEMM_FWD 0
+    ret 157
+  end
+  omgsReset OMGS_KIND_TILE_KERNEL
+  z4 = omgsPackTileIr
+  htot = omgsFinalize
+  omgsEncodeHex
+  hlen = get omgs_hex_len 0
+  omgs_ensure_hex_in hlen
+  for hi ulong hlen
+    put omgs_hex_in hi get omgs_hex_buf hi
+  end
+  put omgs_hex_in_len 0 hlen
+  if ne omgsCloseLoopCheckIn 0
+    ret 158
+  end
+  origH = get omgs_hex_in 20
+  if eq origH 48
+    put omgs_hex_in 20 uchar 49
+  else
+    put omgs_hex_in 20 uchar 48
+  end
+  if ne omgsCloseLoopCheckIn OMGS_TAMPER_RC
+    ret 159
+  end
+  put omgs_hex_in 20 origH
+  origH2 = get omgs_hex_in 22
+  put omgs_hex_in 22 uchar 122
+  if ne omgsDecodeHexIn OMGS_TAMPER_RC
+    ret 160
+  end
+  put omgs_hex_in 22 origH2
+  put omgs_hex_in_len 0 sub hlen 2
+  if ne omgsDecodeHexIn OMGS_TAMPER_RC
+    ret 161
+  end
+  put omgs_hex_in_len 0 hlen
+  upIdx = ulong 0
+  for ui ulong hlen
+    uch = ulong get omgs_hex_in ui
+    if and ge uch 97 le uch 102
+      upIdx = ui
+      break
+    end
+  end
+  origLo = get omgs_hex_in upIdx
+  put omgs_hex_in upIdx uchar sub ulong origLo 32
+  if ne omgsCloseLoopCheckIn OMGS_TAMPER_RC
+    ret 162
+  end
+  put omgs_hex_in upIdx origLo
+  omgsReset OMGS_KIND_WEIGHT_TENSOR
+  rawFp8 = new uchar 16 0
+  put rawFp8 0 uchar 0x3c
+  put rawFp8 1 uchar 0x42
+  zw0 = omgsAddSectionPrefix OMGS_SEC_TENSOR_BLOB OMGS_CODEC_FP8_E4M3 rawFp8 16
+  wtot = omgsFinalize
+  omgsEncodeHex
+  whlen = get omgs_hex_len 0
+  omgs_ensure_hex_in whlen
+  for whi ulong whlen
+    put omgs_hex_in whi get omgs_hex_buf whi
+  end
+  put omgs_hex_in_len 0 whlen
+  if ne omgsCloseLoopCheckIn 0
+    ret 163
+  end
+  if not tg_omg_check_tamper 0
+    ret 164
   end
   ret 0
 end
@@ -901,86 +990,13 @@ fn tg_omg_suite cidSm ulong to ulong
   if eq tg_sha_le64 tm_sha fwdSha
     ret 156
   end
-  note Closed-loop hex verification (start.hex == end.hex + negative controls)
-  if not tiBuildRecipe TI_OP_OMG_NVFP4_GEMM_FWD 0
-    ret 157
-  end
-  omgsReset OMGS_KIND_TILE_KERNEL
-  z4 = omgsPackTileIr
-  htot = omgsFinalize
-  omgsEncodeHex
-  hlen = get omgs_hex_len 0
-  omgs_ensure_hex_in hlen
-  for hi ulong hlen
-    put omgs_hex_in hi get omgs_hex_buf hi
-  end
-  put omgs_hex_in_len 0 hlen
-  if ne omgsCloseLoopCheckIn 0
-    ret 158
-  end
-  note Negative control: 1-nibble flip in hex MUST fail close-loop with rc=61
-  origH = get omgs_hex_in 20
-  if eq origH 48
-    put omgs_hex_in 20 uchar 49
-  else
-    put omgs_hex_in 20 uchar 48
-  end
-  if ne omgsCloseLoopCheckIn OMGS_TAMPER_RC
-    ret 159
-  end
-  put omgs_hex_in 20 origH
-  note Negative control: invalid hex char 'z' MUST fail with rc=61
-  origH2 = get omgs_hex_in 22
-  put omgs_hex_in 22 uchar 122
-  if ne omgsDecodeHexIn OMGS_TAMPER_RC
-    ret 160
-  end
-  put omgs_hex_in 22 origH2
-  note Negative control: odd nibble count MUST fail with rc=61
-  put omgs_hex_in_len 0 sub hlen 2
-  if ne omgsDecodeHexIn OMGS_TAMPER_RC
-    ret 161
-  end
-  put omgs_hex_in_len 0 hlen
-  note Negative control: non-canonical case (passes omgsVerify, MUST fail exact start.hex==end.hex check!)
-  upIdx = ulong 0
-  for ui ulong hlen
-    uch = ulong get omgs_hex_in ui
-    if and ge uch 97 le uch 102
-      upIdx = ui
-      break
-    end
-  end
-  origLo = get omgs_hex_in upIdx
-  put omgs_hex_in upIdx uchar sub ulong origLo 32
-  if ne omgsCloseLoopCheckIn OMGS_TAMPER_RC
-    ret 162
-  end
-  put omgs_hex_in upIdx origLo
-  note Weight-tensor OMGS01 close-loop check (preserves SEC_TENSOR_BLOB + OMGS_CODEC_FP8_E4M3)
-  omgsReset OMGS_KIND_WEIGHT_TENSOR
-  rawFp8 = new uchar 16 0
-  put rawFp8 0 uchar 0x3c
-  put rawFp8 1 uchar 0x42
-  zw0 = omgsAddSectionPrefix OMGS_SEC_TENSOR_BLOB OMGS_CODEC_FP8_E4M3 rawFp8 16
-  wtot = omgsFinalize
-  omgsEncodeHex
-  whlen = get omgs_hex_len 0
-  omgs_ensure_hex_in whlen
-  for whi ulong whlen
-    put omgs_hex_in whi get omgs_hex_buf whi
-  end
-  put omgs_hex_in_len 0 whlen
-  if ne omgsCloseLoopCheckIn 0
-    ret 163
-  end
-  if not tg_omg_check_tamper 0
-    ret 164
+  hrc = tg_omg_hex_checks
+  if ne hrc 0
+    ret hrc
   end
   put tg_pos 0 add get tg_pos 0 1
   ret 0
 end
-
 fn tg_train_check_sm121 cidSm ulong opId ulong to ulong
   if ne tmEmitToBuf cidSm opId 0 TB_OK
     ret 1
