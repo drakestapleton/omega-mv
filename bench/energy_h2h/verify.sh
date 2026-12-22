@@ -146,7 +146,21 @@ echo "=== [5/6] Multi-arm comparator E2E (positive win, overlap, mismatches) ===
   if ./energy_compare base.man few.man > /dev/null; then exit 1; else test "$?" = 1; fi
   if ./energy_compare base.man trunc.man > /dev/null; then exit 1; else test "$?" = 1; fi
   if ./energy_compare base.man invband.man > /dev/null; then exit 1; else test "$?" = 1; fi
-  echo "  PASS comparator E2E (fullbin win, overlap inconclusive, mismatch/few/truncated/inverted-band rejected)"
+  sed -e 's/HEADLINE_GROSS_UPS_EST_J_PER_ANSWER=[0-9.]*/HEADLINE_GROSS_UPS_EST_J_PER_ANSWER=2635.559/' \
+      -e 's/CENTERED_5W=\[[0-9.]*,[0-9.]*\]/CENTERED_5W=[2600.000,2670.000]/' \
+      -e 's/FULLBIN_10W=\[[0-9.]*,[0-9.]*\]/FULLBIN_10W=[2550.000,2720.000]/' cand.red > u_hi.red
+  sed -e 's/HEADLINE_GROSS_UPS_EST_J_PER_ANSWER=[0-9.]*/HEADLINE_GROSS_UPS_EST_J_PER_ANSWER=2550.652/' \
+      -e 's/CENTERED_5W=\[[0-9.]*,[0-9.]*\]/CENTERED_5W=[2510.000,2590.000]/' \
+      -e 's/FULLBIN_10W=\[[0-9.]*,[0-9.]*\]/FULLBIN_10W=[2470.000,2630.000]/' cand.red > u_mid.red
+  sed -e 's/HEADLINE_GROSS_UPS_EST_J_PER_ANSWER=[0-9.]*/HEADLINE_GROSS_UPS_EST_J_PER_ANSWER=2550.392/' \
+      -e 's/CENTERED_5W=\[[0-9.]*,[0-9.]*\]/CENTERED_5W=[2510.000,2590.000]/' \
+      -e 's/FULLBIN_10W=\[[0-9.]*,[0-9.]*\]/FULLBIN_10W=[2470.000,2630.000]/' cand.red > u_lo.red
+  printf 'arm\tvllm\nmodel_sha256\t570ef7ea\ncorpus_hash\t65062913812c579e\nmode\tlong\nmax_tokens\t256\ncontext_len\t131072\ntrial\tu_hi.red\ntrial\tu_mid.red\ntrial\tu_lo.red\n' > u_base.man
+  printf 'arm\tomega\nmodel_sha256\t570ef7ea\ncorpus_hash\t65062913812c579e\nmode\tlong\nmax_tokens\t256\ncontext_len\t131072\ntrial\tu_lo.red\ntrial\tu_hi.red\ntrial\tu_mid.red\n' > u_cand.man
+  ./energy_compare u_base.man u_cand.man > u_out.txt
+  grep -q '^BASE arm=vllm trials=3 med_gross_J_per_ans=2550.652 ' u_out.txt
+  grep -q '^CAND arm=omega trials=3 med_gross_J_per_ans=2550.652 ' u_out.txt
+  echo "  PASS comparator E2E (fullbin win, overlap inconclusive, unsorted medians, mismatch/few/truncated/inverted-band rejected)"
 )
 
 echo "=== [6/6] Evidentia OMEV02 replay (quantization + savings_compare + tamper control) ==="
