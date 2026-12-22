@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-# ![New in Omega 1.2: One Compiler. 39 Chips. Zero CUDA. WebGPU WGSL + Vulkan 1.3 SPIR-V. Blackwell, 7-Arch AMD & Intel Xe2. 408 B AArch64 & 328 B x86-64 Seeds. Check every single byte yourself.](docs/img/launch/omega.png "Check every single byte yourself.")
+# ![New in Omega 1.3: Faster Native Code. Verified Compiler. SRCL-1.3. #1 Crucible v2.0 (842 ms, 13.5 MiB) & 1.71x Maze. 256-bit AVX2/FMA3 + Paired NEON & 45 Tile Ops. Verified omc_v0..v4 + Evidentia Slabs 08..18. Check every single byte yourself.](docs/img/launch/omega.png "Check every single byte yourself.")
 
 <p align="center">
   <a href="#why-omega"><b>Why Omega</b></a> ·
@@ -20,9 +20,17 @@
 
 On Linux, the first program is [408 bytes on AArch64](seed/rung0/seed0.hex) or [328 bytes on x86-64](seed/substrate/m2_multi_isa/seed0_x86_64.hex). Each program builds the next stage until the compiler can rebuild itself.
 
-[Download Omega 1.2.0](https://github.com/drakestapleton/omega-mv/releases/tag/v1.2.0) · [Rebuild on x86-64 Linux or WSL 2](seed/x86_64/README.md) · [Verified compiler proofs](seed/verified/README.md) · [Stack ledger](si/STACK.tsv) · [Test two GTX 1080 Ti cards](tools/pascal/CHECKLIST.md)
+[Download Omega 1.3.0](https://github.com/drakestapleton/omega-mv/releases/tag/v1.3.0) · [Release notes](docs/releases/v1.3.0.md) · [Rebuild on x86-64 Linux or WSL 2](seed/x86_64/README.md) · [Verified compiler proofs](seed/verified/README.md) · [Stack ledger](si/STACK.tsv) · [Test two GTX 1080 Ti cards](tools/pascal/CHECKLIST.md)
 
-Omega 1.2.0 adds multi-architecture GPU targets across a 39-row chip table ([`seed/ng/target/chips.tsv`](seed/ng/target/chips.tsv)): WebGPU WGSL core ops 1..8 ([`gpu/tile/emit_wgsl.om`](gpu/tile/emit_wgsl.om)), Vulkan 1.3 GLCompute SPIR-V with 8x16x16 BF16 MMA ([`gpu/tile/emit_spv.om`](gpu/tile/emit_spv.om)), 7-architecture AMD HSACO/KFD support ([`gpu/amd/gate_multiarch.om`](gpu/amd/gate_multiarch.om)), and Blackwell `sm_120`/`sm_121` plus Intel Lunar Lake Xe2 admission ([`gpu/qual/gate_tier1_unlock.om`](gpu/qual/gate_tier1_unlock.om)), alongside dual-arch GitLab CI (`linux-arm64-phase1a` + zero-C `linux-x86_64-seed-verify`).
+**Omega 1.3.0** delivers a major speed boost with 100% bounds checking intact (`#1` on AIEN Crucible v2.0 at **`842 ms` / `13.5 MiB`**, `-28%` wall time and `-64%` peak RSS vs 1.2.0; Spark Maze **`61.1 ms`**, `1.71x` faster than Forge; Google Colab x86-64 **`217.6 ms`** in a `17 KB` static ELF; Forge-14 **`-32%`**), powered by 256-bit x86-64 AVX2/FMA3, paired NEON, `vdot16`, and `canail`/`ail_full`/`rg_wbnd` compiler fixes. It also lands the verified self-hosting compiler chain (`omc_v0..v4`, Evidentia `OMEV02` slabs `08..18`), a 45-op GPU Tile IR (Glimmer 1.5 + NemoChonk-Nano M0-M4), Physis Exogenous, Math Discovery, Hutter/OMK-C/OMK-L, Semantic Memory Core, Turing RSI, Forge T3/R7, and first-party **SRCL-1.3** licensing. [Read the Omega 1.3.0 announcement and full notes](docs/releases/v1.3.0.md).
+
+<p align="center">
+  <a href="docs/releases/v1.3.0.md"><img width="92%" src="docs/img/launch/19-Speed-Announcement.jpg" alt="Omega 1.3.0 release announcement: Big Speed Boost with 100% bounds checks."></a>
+</p>
+<p align="center">
+  <a href="seed/verified/README.md"><img width="49%" src="docs/img/launch/17-Verified-Compiler.jpg" alt="Verified Omega compiler omc_v1 through omc_v4 feeding Evidentia OMEV02 slabs 08..18 with 1,213 zero-axiom proved theorems."></a>
+  <a href="gpu/tile/README.md"><img width="49%" src="docs/img/launch/18-Omega-1-3-Stack.jpg" alt="Omega 1.3 pure-Omega AI and systems stack: 45 Tile GPU ops, compression and semantic memory, Turing RSI and Physis, and Forge T3 + R7."></a>
+</p>
 
 Run [Omega semantic memory](intelligence/semantic-memory/README.md) with `make semantic-memory-check` to follow synthetic records through OMK01 compression, CPU training, verified retrieval, the meaning graph and a Turing comparison.
 
@@ -47,10 +55,10 @@ This repository is the foundation for **AienOS** (an operating system written in
 
 You do not need to memorize Omega syntax or compiler flags. Copy any prompt below straight into Codex, Claude Code, Gemini, Cursor, or any terminal coding agent.
 
-**1. Install Omega 1.2 and run the 5 starter lessons**
+**1. Install Omega 1.3 and run the 5 starter lessons**
 
 ```text
-Use the Omega 1.2.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.2.0 into ./omega-mv.
+Use the Omega 1.3.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.3.0 into ./omega-mv.
 Pick my host compiler: seed/out/omc-macos (Apple Silicon, check seed/out/omc-macos.sha256, prepend `target a64macos`, codesign compiled outputs), seed/out/omc (AArch64 Linux, check seed/out/omc.sha256), or seed/out/omc-x86_64 (x86-64 Linux/WSL 2, check seed/out/omc-x86_64.sha256, prepend `target x86linux`).
 Verify the SHA-256 first. Compile and run hello.om, arrays.om, contracts_ok.om, contract_requires.om (expect exit 109), and err03_unknown_name.om (expect compile error 3) from si/harness/examples/ in a temp folder, then clean up and show a table of outputs and exit codes.
 ```
@@ -66,7 +74,7 @@ Explain what `omgc --hxp` adds, report physical GPU execution as NOT_RUN unless 
 **3. Rebuild from the 328-byte seed (x86-64 Linux or WSL 2)**
 
 ```text
-In a fresh Omega 1.2.0 source folder, run `sh seed/challenge/run.sh --tree .`. Check for CHALLENGE PASS, then compare build/seed/challenge/b/uni_stage2 with seed/out/omc-x86_64 using cmp. Report the digest and both exit codes.
+In a fresh Omega 1.3.0 source folder, run `sh seed/challenge/run.sh --tree .`. Check for CHALLENGE PASS, then compare build/seed/challenge/b/uni_stage2 with seed/out/omc-x86_64 using cmp. Report the digest and both exit codes.
 ```
 
 **4. Verify every byte from the 408-byte seed (AArch64 Linux)**
@@ -230,6 +238,42 @@ All three records report `PASS` for the full 64-layer transformer workload (`wor
 
 </details>
 
+### Crucible v2.0 and compiler benchmarks
+
+On December 22, 2026, Omega 1.3.0 shipped auto-inlining (`canail`), return-slot accounting (`ail_full`), variable-step loop-bound checks (`rg_wbnd`), 256-bit AVX2/FMA3 and paired-NEON lowering, dynamic pool reuse, and per-workload implementations across AIEN Crucible v2.0/v1.0, Maze Race, and the 22-workload `omc_perf` suite. All bounds checks and mutant gates stayed active. Full receipt: [docs/evidence/rcca-competitor-sweep-20261222/RECEIPT.md](docs/evidence/rcca-competitor-sweep-20261222/RECEIPT.md).
+
+<p align="center">
+  <a href="bench/aien_crucible/README.md"><img width="49%" src="docs/img/launch/14-Crucible.jpg" alt="Omega 1.3 ranked #1 in speed and lowest peak memory on AIEN Crucible v2.0 (842 ms, 13.5 MiB, 100 ms cold build) across 14 real-world workloads on Apple M2."></a>
+  <a href="bench/maze_race/README.md"><img width="49%" src="docs/img/launch/15-CrossArch-Race.jpg" alt="Track A maze search chart across DGX Spark ARM64 (61.1 ms vs Forge 104.8 ms and Rust 105.0 ms), Apple M2 ARM64 (83.6 ms vs Rust 132.6 ms), and Google Colab x86-64 (217.6 ms vs Rattle 219.1 ms proofs off, Forge 360.4 ms, and Rust 533.6 ms)."></a>
+</p>
+<p align="center">
+  <a href="docs/evidence/rcca-competitor-sweep-20261222/RECEIPT.md"><img width="88%" src="docs/img/launch/16-Version-Progression.jpg" alt="Omega compiler version progression from v0.9 (G3) through v1.0.0, v1.1.0, v1.3.0, and v1.3.0 on DGX Spark and Apple M2 across Crucible v1.0, Crucible v2.0, and Maze Search Track A."></a>
+</p>
+
+**Omega version progression (same-session 2026-12-22 runs, `physical_gb10_gpu=NOT_RUN`):** `v1.1.0` shipped the same `seed/out/omc` (`7a1069718f5c`) and `seed/out/omc-macos` (`23bb81013c1f`) compiler core as `v1.0.0`.
+
+| Release | Crucible v1 Spark (ms) | Crucible v1 M2 (ms) | Crucible v2 M2 (ms / RSS) | Maze A Spark (ms) | Maze A M2 (ms) | Forge-14 Spark (ms) | Forge-14 M2 (ms) | Fire-7 Spark / M2 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `v0.9 (G3)` (`0b6a25873`) | 221.63 | 257.39 | pre-v2 | pre-maze | pre-maze | 2,857.82 | 3,845.52 | 193.01 / 175.76 |
+| `v1.0.0` (`cb94cc16f`) | 162.36 | 195.42 | 1,145.56 / 37.4 MiB | 81.17 | 88.34 | 2,878.10 | 3,651.24 | 274.97 / 287.53 |
+| `v1.1.0` (`15ee8accb`)* | 155.66 | 195.07 | 1,148.91 / 37.4 MiB | 81.09 | 87.36 | same core | same core | same core |
+| `v1.3.0` (`030097f08`) | 163.51 | 195.51 | 1,195.05 / 37.4 MiB | 81.16 | 87.48 | 2,794.92 | 3,561.34 | 274.63 / 294.85 |
+| **`v1.3.0`** | **149.00** | **176.26** | **863.45 / 13.5 MiB** | **61.14** | **83.61** | **1,896.88** | **2,400.83** | **134.23 / 180.63** |
+
+*Forge-14 sums the 14 Forge `omc_perf` programs including `matmul_neon` (excluding scalar `matmul`). On Crucible v1, Omega 1.3.0 builds in `3.81 ms` (`15.4 KB` static ELF) on Spark and `13.02 ms` (`48.5 KB` warm build) on Apple M2.
+
+**AIEN Crucible v2.0 (`standard`, 14/14 workloads, Apple M2, 3 rounds, `--ct-check`, `CT_PASS`):** Pure mode except Go stdlib reference ([full tables and 42/42 mutant gate](bench/aien_crucible/README.md)).
+
+| Entry | Mode | p50 wall (ms) | Peak RSS (KiB) | Cold build (ms) |
+| --- | --- | ---: | ---: | ---: |
+| **Omega 1.3 (2026-12-22)** | pure | **842.30** | **13,456** | **100.10** |
+| Omega (2026-12-19 baseline) | pure | 1,251.30 | 37,424 | 96.84 |
+| Swift 6.2 (`-O`) | pure | 1,077.33 | 23,104 | 10,036.43 |
+| Go 1.24 (`gc`) | stdlib | 1,081.00 | 21,072 | 582.12 |
+| C++20 Clang 17 (`-O3`) | pure | 1,083.68 | 15,376 | 1,734.14 |
+| C++20 GCC 15 (`-O3`) | pure | 1,151.06 | 16,752 | 4,164.79 |
+| Rust 1.97 (LLVM `-O3`) | pure | 1,566.28 | 14,608 | 3,117.96 |
+
 ### Sorting and search
 
 **Sorting 100 MB (25 million lines):** Single-threaded wall times including output verification on the same random text file ([inputs, timings, and hashes](bench/slow_sort/README.md)). Omega's radix sorter [skips shared prefixes](bench/slow_sort/omega_sort.om#L251) and switches to merge sort at 32 items or fewer.
@@ -239,13 +283,13 @@ All three records report `PASS` for the full 64-layer transformer workload (`wor
 | DGX Spark | **1.74 s** | 6.54 s | 5.78 s |
 | Apple M2 | **2.23 s** | 10.03 s | 7.05 s |
 
-**Maze search (250,000 repeats, bounds checks on):** Median of 12 interleaved runs after 2 warm-ups ([Track B](bench/maze_race/README.md)).
+**Maze search (250,000 repeats, bounds checks on):** Median of 12 interleaved runs after 2 warm-ups ([Track A + Track B](bench/maze_race/README.md)). All Spark rows were measured live on `2026-12-22` pinned to CPU 5 (`Cortex-X925`, `6/6` unit tests, `4/4` mutants caught, Forge `v0.2.3` live). On Google Colab `x86-64` (Intel Xeon `2.20 GHz`), Omega (`17 KB` static ELF) ran **217.58 ms** (#1 on Track A median ahead of Rattle `219.13 ms` with proofs off, Forge `360.38 ms`, and Rust `533.63 ms`).
 
-| CPU | Omega | Rust 1.100.1 | Forge 0.2.3 |
-| --- | ---: | ---: | ---: |
-| DGX Spark, Cortex-X925 | 80.97 ms | 114.59 ms | **76.57 ms** |
-| Apple M2 | 89.98 ms | 85.94 ms | **85.78 ms** |
-| AMD EPYC 7B12, Google Colab | 245.81 ms | 216.25 ms | **195.56 ms** |
+| CPU | Omega (`v1.3.0`) | Omega (`v1.3.0`) | Rust (`race` / `flat`) | Forge `0.2.3` (`race` / `flat`) |
+| --- | ---: | ---: | ---: | ---: |
+| DGX Spark, Cortex-X925 | 81.16 ms | **61.14 ms** | 105.04 / 115.01 ms | 104.77 / 114.20 ms |
+| Apple M2 | 87.48 ms | **83.61 ms** | 132.58 / 84.90 ms | `NOT_RUN` / 85.78 ms (2026-12-20 ref) |
+| Google Colab, Xeon x86-64 AVX2 | `1.368x` vs Rattle | **217.58 ms** | 533.63 / 202.51 ms | 360.38 / 190.60 ms |
 
 <p align="center">
   <a href="bench/maze_race/README.md"><img width="49%" src="docs/img/launch/13-Maze.png" alt="A 30-move shortest path through a 99-cell maze, traced from Omega’s output on Apple Silicon."></a>
@@ -279,7 +323,7 @@ Open `http://127.0.0.1:PORT/health` for `{"ok":true}` and `/events` for three st
 
 ## Try Omega manually
 
-Start in the extracted [Omega 1.2.0 source archive](https://github.com/drakestapleton/omega-mv/releases/download/v1.2.0/omega-1.2.0.tar.gz). You can also clone the [canonical repository](https://interplane.io/drakestapleton/omega-mv) to follow development.
+Start in the extracted [Omega 1.3.0 source archive](https://github.com/drakestapleton/omega-mv/releases/download/v1.3.0/omega-1.3.0.tar.gz). You can also clone the [canonical repository](https://interplane.io/drakestapleton/omega-mv) to follow development.
 
 ```sh
 git clone https://interplane.io/projects/omega-mv/repo.git omega-mv
@@ -372,7 +416,7 @@ The 1.0.0 release reproduced its own binary from the seed, passed 50 contract te
 
 ## What is not done yet
 
-The following limits apply to Omega 1.2.0.
+The following limits apply to Omega 1.3.0.
 
 - **Pascal GPU execution** remains `NOT_RUN`. The [standalone validation kit](tools/pascal/README.md) uses the NVIDIA driver to check kernels and transfers on two `sm_61` cards. It requires the CUDA assembler to rebuild. Full Omega model inference on Pascal remains unverified.
 - **Physical Intel Xe GPU execution:** `NOT_RUN` (host instruction emission and offline UXL kit checks pass; real silicon run is pending).
