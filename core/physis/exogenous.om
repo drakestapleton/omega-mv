@@ -1,0 +1,703 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.1
+note core/physis/exogenous.om -- Omega Physis Exogenous One-Way Channel, Static Cache,
+note Hard Zero-Flux Barrier Projection & Rank-1 Collinearity Diagnostic.
+note Pure Seeded OM-2 library unit (no om2 header, no fn main).
+note Compose after si/directives/om2.om and core/physis/{types,witness,barrier,pareto,specialize}.om.
+note Strictly domain-independent: zero building, HVAC, GB10, or dataset-specific constants.
+
+const PHX_FNV_DOMAIN_TOPO      ulong 0x50485831544f504f
+const PHX_FNV_DOMAIN_CACHE     ulong 0x5048583143414348
+const PHX_PPM_ONE              ulong 1000000
+
+const PHX_ST_CELLS             ulong 0
+const PHX_ST_CACHE_HITS        ulong 1
+const PHX_ST_CACHE_MISSES      ulong 2
+const PHX_ST_TAMPER_ALARMS     ulong 3
+const PHX_ST_MUT_REJECTED      ulong 4
+const PHX_ST_MASKED_PROJ       ulong 5
+const PHX_ST_CLAMPED_OPEN      ulong 6
+const PHX_ST_FALLBACK_GENERIC  ulong 7
+const PHX_ST_GROW_ALARMS       ulong 8
+const PHX_ST_PROOFS_REFUSED    ulong 9
+const PHX_ST_RANK_COLLAPSED    ulong 10
+const PHX_ST_LAST_ALARM        ulong 11
+
+const PHX_RANK_FULL_2          ulong 2
+const PHX_RANK_COLLAPSED_1     ulong 1
+const PHX_RANK_ZERO_AXIS       ulong 0
+
+const PHX_DIAG_OK              ulong 0
+const PHX_DIAG_COLLAPSED       ulong 1
+const PHX_DIAG_ZERO_AXIS       ulong 2
+const PHX_DIAG_NOT_PSD         ulong 3
+
+note Growable one-way exogenous pools (no silent fixed array caps)
+global phx_mask                uchar *
+global phx_field               long *
+global phx_cache               long *
+
+note Scalar descriptor metadata
+note [0]=sealed, [1]=n_cells, [2]=obs_mask, [3]=epi_tag, [4]=topo_hash,
+note [5]=cache_valid, [6]=cache_fnv64, [7]=cache_scale, [8]=cache_shift,
+note [9]=max_leak_abs, [10]=rtrunc_charged, [11]=ralg_charged,
+note [12]=zero_leak_ok, [13]=last_schur_ppm, [14]=last_rank, [15]=last_diag
+global phx_meta                ulong 16
+global phx_stats               ulong 12
+global phx_bounds              long 2
+note 192-bit restoring division registers: [0..2]=n2..n0, [3..5]=r2..r0, [6]=phi, [7]=plo, [8]=q
+global phx_div                 ulong 9
+
+fn phx_reset to void
+  for i ulong 16 bound 16
+    put phx_meta i 0
+  end
+  for j ulong 12 bound 12
+    put phx_stats j 0
+  end
+  for d ulong 9 bound 9
+    put phx_div d 0
+  end
+  put phx_bounds 0 PHT_I64_MIN
+  put phx_bounds 1 PHT_I64_MAX
+end
+
+fn phx_get_stat idx ulong to ulong
+  if ge idx 12
+    ret 0
+  end
+  ret get phx_stats idx
+end
+
+fn phx_get_meta idx ulong to ulong
+  if ge idx 16
+    ret 0
+  end
+  ret get phx_meta idx
+end
+
+fn phx_set_open_bounds x_floor long x_ceil long to ulong
+  if gt x_floor x_ceil
+    ret PHT_ERR_DOMAIN
+  end
+  put phx_bounds 0 x_floor
+  put phx_bounds 1 x_ceil
+  ret PHT_OK
+end
+
+fn phx_bump_grow_alarm to ulong
+  put phx_stats PHX_ST_GROW_ALARMS add get phx_stats PHX_ST_GROW_ALARMS 1
+  ret PHT_ERR_OVF
+end
+
+fn phx_record_alarm code ulong is_tamper ulong to void
+  put phx_stats PHX_ST_LAST_ALARM code
+  if ne is_tamper 0
+    put phx_stats PHX_ST_TAMPER_ALARMS add get phx_stats PHX_ST_TAMPER_ALARMS 1
+    put phx_stats PHX_ST_FALLBACK_GENERIC add get phx_stats PHX_ST_FALLBACK_GENERIC 1
+    put phx_meta 5 0
+  end
+end
+
+fn phx_ensure_cells need ulong to ulong
+  cur = len phx_mask
+  if le need cur
+    ret PHT_OK
+  end
+  cap = cur
+  if eq cap 0
+    cap = ulong 16
+  end
+  while lt cap need bound 32
+    cap = shl cap 1
+  end
+  r = enlarge phx_mask cap
+  if lt r 0
+    ret phx_bump_grow_alarm
+  end
+  r = enlarge phx_field cap
+  if lt r 0
+    ret phx_bump_grow_alarm
+  end
+  r = enlarge phx_cache cap
+  if lt r 0
+    ret phx_bump_grow_alarm
+  end
+  ret PHT_OK
+end
+
+note Compute canonical FNV-64 topo_hash over metadata + immutable mask + static field values
+fn phx_compute_topo_hash n_cells ulong obs_mask ulong epi_tag ulong to ulong
+  if gt n_cells len phx_mask
+    ret 0
+  end
+  if gt n_cells len phx_field
+    ret 0
+  end
+  h = PHT_FNV64_BASIS
+  h = pht_fnv64_u64 h PHX_FNV_DOMAIN_TOPO
+  h = pht_fnv64_u64 h n_cells
+  h = pht_fnv64_u64 h obs_mask
+  h = pht_fnv64_u64 h epi_tag
+  for i ulong n_cells bound 1048576
+    h = pht_fnv64_step h ulong get phx_mask i
+    h = pht_fnv64_u64 h pht_i64_to_twos_u64 get phx_field i
+  end
+  ret h
+end
+
+note Compute canonical FNV-64 over static cache bytes bound to topo_hash and affine params
+fn phx_compute_cache_hash topo_h ulong n_cells ulong scale_m ulong shift_m ulong to ulong
+  if gt n_cells len phx_cache
+    ret 0
+  end
+  h = PHT_FNV64_BASIS
+  h = pht_fnv64_u64 h PHX_FNV_DOMAIN_CACHE
+  h = pht_fnv64_u64 h topo_h
+  h = pht_fnv64_u64 h n_cells
+  h = pht_fnv64_u64 h scale_m
+  h = pht_fnv64_u64 h shift_m
+  for i ulong n_cells bound 1048576
+    h = pht_fnv64_u64 h pht_i64_to_twos_u64 get phx_cache i
+  end
+  ret h
+end
+
+note Initialize and seal an immutable one-way exogenous field descriptor
+fn phx_init_static mask_in view uchar * field_in view long * obs_mask ulong epi_tag ulong to ulong
+  n_cells = len mask_in
+  if eq n_cells 0
+    ret PHT_ERR_DOMAIN
+  end
+  if gt n_cells 1048576
+    ret PHT_ERR_DOMAIN
+  end
+  if ne n_cells len field_in
+    ret PHT_ERR_DOMAIN
+  end
+  if not pht_epi_valid epi_tag
+    ret PHT_ERR_DOMAIN
+  end
+  if eq obs_mask 0
+    ret PHT_ERR_DOMAIN
+  end
+  rc = phx_ensure_cells n_cells
+  if ne rc PHT_OK
+    ret rc
+  end
+  for i ulong n_cells bound 1048576
+    mv = get mask_in i
+    if gt mv 1
+      ret PHT_ERR_DOMAIN
+    end
+    put phx_mask i mv
+    put phx_field i get field_in i
+    put phx_cache i 0
+  end
+  th = phx_compute_topo_hash n_cells obs_mask epi_tag
+  put phx_meta 0 1
+  put phx_meta 1 n_cells
+  put phx_meta 2 obs_mask
+  put phx_meta 3 epi_tag
+  put phx_meta 4 th
+  put phx_meta 5 0
+  put phx_meta 6 0
+  put phx_meta 7 0
+  put phx_meta 8 0
+  put phx_stats PHX_ST_CELLS n_cells
+  ret PHT_OK
+end
+
+note Verify descriptor immutability seal (detects any silent memory/field flip)
+fn phx_verify_topo_seal to ulong
+  if eq get phx_meta 0 0
+    ret PHT_ERR_DOMAIN
+  end
+  re_h = phx_compute_topo_hash get phx_meta 1 get phx_meta 2 get phx_meta 3
+  if ne re_h get phx_meta 4
+    phx_record_alarm PHSP_ALARM_TAPE_TAMPER 1
+    ret PHT_ERR_TAMPER
+  end
+  ret PHT_OK
+end
+
+note One-way coupling write barrier: active control or state evolution may NEVER mutate exogenous fields
+fn phx_attempt_active_write cell_idx ulong new_val long to ulong
+  put phx_stats PHX_ST_MUT_REJECTED add get phx_stats PHX_ST_MUT_REJECTED 1
+  put phx_stats PHX_ST_LAST_ALARM PHSP_ALARM_TOPO_MUTATED
+  note Intentionally ignore cell_idx and new_val to guarantee zero mutation
+  if eq cell_idx 0
+    if eq new_val 0
+      ret PHT_ERR_OBS
+    end
+  end
+  ret PHT_ERR_OBS
+end
+
+note Route exogenous passive drift strictly into W4_passive (leaving W4_active and tension_active pure)
+fn phx_apply_passive_flux nw edit ulong 16 cell_idx ulong flux long uncert ulong to ulong
+  rc = phx_verify_topo_seal
+  if ne rc PHT_OK
+    ret rc
+  end
+  if ge cell_idx get phx_meta 1
+    ret PHT_ERR_DOMAIN
+  end
+  ret phw_node_add_passive nw flux uncert
+end
+
+note Build amortized OMPH01-compatible static-field cache once per episode/topology
+fn phx_cache_build scale_milli long shift_milli long to ulong
+  t_mul = new long 1 0
+  t_add = new long 1 0
+  rc = phx_verify_topo_seal
+  if ne rc PHT_OK
+    ret rc
+  end
+  n_cells = get phx_meta 1
+  put phx_stats PHX_ST_CACHE_MISSES add get phx_stats PHX_ST_CACHE_MISSES 1
+  for i ulong n_cells bound 1048576
+    if eq get phx_mask i 1
+      put phx_cache i 0
+    else
+      prc = pht_i64_mul_checked get phx_field i scale_milli t_mul
+      if ne prc PHT_OK
+        put phx_meta 5 0
+        ret PHT_ERR_OVF
+      end
+      src = pht_i64_add_checked get t_mul 0 shift_milli t_add
+      if ne src PHT_OK
+        put phx_meta 5 0
+        ret PHT_ERR_OVF
+      end
+      put phx_cache i get t_add 0
+    end
+  end
+  sm = pht_i64_to_twos_u64 scale_milli
+  shm = pht_i64_to_twos_u64 shift_milli
+  ch = phx_compute_cache_hash get phx_meta 4 n_cells sm shm
+  put phx_meta 5 1
+  put phx_meta 6 ch
+  put phx_meta 7 sm
+  put phx_meta 8 shm
+  ret PHT_OK
+end
+
+fn phx_cache_write_u64 buf edit uchar * off ulong v ulong to void
+  for k ulong 8 bound 8
+    put buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn phx_cache_read_u64 buf view uchar * off ulong to ulong
+  v = ulong 0
+  for k ulong 8 bound 8
+    b = ulong get buf add off k
+    v = or v shl b mul k 8
+  end
+  ret v
+end
+
+fn phx_cache_export out_buf edit uchar * to ulong
+  rc = phx_verify_topo_seal
+  if ne rc PHT_OK
+    ret rc
+  end
+  if eq get phx_meta 5 0
+    ret PHT_ERR_DOMAIN
+  end
+  n_cells = get phx_meta 1
+  need = add 16 mul n_cells 8
+  if lt len out_buf need
+    ret PHT_ERR_DOMAIN
+  end
+  phx_cache_write_u64 out_buf 0 get phx_meta 4
+  phx_cache_write_u64 out_buf 8 get phx_meta 6
+  for i ulong n_cells bound 1048576
+    phx_cache_write_u64 out_buf add 16 mul i 8 pht_i64_to_twos_u64 get phx_cache i
+  end
+  ret PHT_OK
+end
+
+fn phx_cache_header_ok wt ulong wf ulong expected_topo ulong to bool
+  if ne wt expected_topo
+    ret false
+  end
+  if ne wt get phx_meta 4
+    ret false
+  end
+  if ne wf get phx_meta 6
+    ret false
+  end
+  ret true
+end
+
+note Verify serialized static cache bundle (detects any 1-bit flip in topo_hash, digest, or payload)
+fn phx_cache_lookup_wire wire view uchar * expected_topo ulong out_vals edit long * to ulong
+  rc = phx_verify_topo_seal
+  if ne rc PHT_OK
+    ret rc
+  end
+  if eq get phx_meta 5 0
+    phx_record_alarm PHSP_ALARM_TAPE_TAMPER 1
+    ret PHT_ERR_TAMPER
+  end
+  n_cells = get phx_meta 1
+  if ne len wire add 16 mul n_cells 8
+    phx_record_alarm PHSP_ALARM_TAPE_TAMPER 1
+    ret PHT_ERR_TAMPER
+  end
+  if lt len out_vals n_cells
+    ret PHT_ERR_DOMAIN
+  end
+  if not phx_cache_header_ok phx_cache_read_u64 wire 0 phx_cache_read_u64 wire 8 expected_topo
+    phx_record_alarm PHSP_ALARM_TAPE_TAMPER 1
+    ret PHT_ERR_TAMPER
+  end
+  h = PHT_FNV64_BASIS
+  h = pht_fnv64_u64 h PHX_FNV_DOMAIN_CACHE
+  h = pht_fnv64_u64 h expected_topo
+  h = pht_fnv64_u64 h n_cells
+  h = pht_fnv64_u64 h get phx_meta 7
+  h = pht_fnv64_u64 h get phx_meta 8
+  for i ulong n_cells bound 1048576
+    w = phx_cache_read_u64 wire add 16 mul i 8
+    h = pht_fnv64_u64 h w
+    put out_vals i bitcast long w
+  end
+  if ne h get phx_meta 6
+    phx_record_alarm PHSP_ALARM_TAPE_TAMPER 1
+    ret PHT_ERR_TAMPER
+  end
+  put phx_stats PHX_ST_CACHE_HITS add get phx_stats PHX_ST_CACHE_HITS 1
+  ret PHT_OK
+end
+
+note Direct in-memory cached lookup (checks topo_hash + full cache FNV-64 before serving)
+fn phx_cache_lookup expected_topo ulong out_vals edit long * to ulong
+  rc = phx_verify_topo_seal
+  if ne rc PHT_OK
+    ret rc
+  end
+  if eq get phx_meta 5 0
+    phx_record_alarm PHSP_ALARM_TAPE_TAMPER 1
+    ret PHT_ERR_TAMPER
+  end
+  n_cells = get phx_meta 1
+  if ne expected_topo get phx_meta 4
+    phx_record_alarm PHSP_ALARM_TAPE_TAMPER 1
+    ret PHT_ERR_TAMPER
+  end
+  if lt len out_vals n_cells
+    ret PHT_ERR_DOMAIN
+  end
+  re_c = phx_compute_cache_hash get phx_meta 4 n_cells get phx_meta 7 get phx_meta 8
+  if ne re_c get phx_meta 6
+    phx_record_alarm PHSP_ALARM_TAPE_TAMPER 1
+    ret PHT_ERR_TAMPER
+  end
+  for i ulong n_cells bound 1048576
+    put out_vals i get phx_cache i
+  end
+  put phx_stats PHX_ST_CACHE_HITS add get phx_stats PHX_ST_CACHE_HITS 1
+  ret PHT_OK
+end
+
+fn phx_proof_root_nonzero root32 view uchar * to bool
+  if ne len root32 32
+    ret false
+  end
+  acc = uchar 0
+  for i ulong 32 bound 32
+    acc = or acc get root32 i
+  end
+  ret ne acc 0
+end
+
+note Admission gate mirroring barrier.om: refuses VERIFIED_INVARIANT without valid proof + 32B root
+fn phx_admit_barrier_rule rule_class ulong has_proof ulong root32 view uchar * to ulong
+  if eq rule_class 0
+    ret PHT_ERR_DOMAIN
+  end
+  if gt rule_class PHB_HYPOTHESIS
+    ret PHT_ERR_DOMAIN
+  end
+  if eq rule_class PHB_VERIFIED_INVARIANT
+    if eq has_proof 0
+      put phx_stats PHX_ST_PROOFS_REFUSED add get phx_stats PHX_ST_PROOFS_REFUSED 1
+      ret PHT_ERR_TAMPER
+    end
+    if not phx_proof_root_nonzero root32
+      put phx_stats PHX_ST_PROOFS_REFUSED add get phx_stats PHX_ST_PROOFS_REFUSED 1
+      ret PHT_ERR_TAMPER
+    end
+  end
+  ret PHT_OK
+end
+
+note Charge residual magnitude directly into R_trunc without disturbing P_act, N_act, or tension_active
+fn phx_charge_rtrunc nw edit ulong 16 mag ulong to ulong
+  t_sum = new ulong 1 0
+  rc = pht_u64_add_checked get nw PHW_NW_ACT_RTRUNC mag t_sum
+  if ne rc PHT_OK
+    ret PHT_ERR_OVF
+  end
+  put nw PHW_NW_ACT_RTRUNC get t_sum 0
+  ret PHT_OK
+end
+
+note Charge hard-bound clamping magnitude directly into R_alg
+fn phx_charge_ralg nw edit ulong 16 mag ulong to ulong
+  t_sum = new ulong 1 0
+  rc = pht_u64_add_checked get nw PHW_NW_ACT_RALG mag t_sum
+  if ne rc PHT_OK
+    ret PHT_ERR_OVF
+  end
+  put nw PHW_NW_ACT_RALG get t_sum 0
+  ret PHT_OK
+end
+
+note Post-condition check: every masked forbidden cell must be identically 0
+fn phx_verify_zero_leak state view long * to ulong
+  rc = phx_verify_topo_seal
+  if ne rc PHT_OK
+    ret rc
+  end
+  n_cells = get phx_meta 1
+  if ne len state n_cells
+    ret PHT_ERR_DOMAIN
+  end
+  for i ulong n_cells bound 1048576
+    if eq get phx_mask i 1
+      if ne get state i 0
+        put phx_meta 12 0
+        ret PHT_ERR_TAMPER
+      end
+    end
+  end
+  put phx_meta 12 1
+  ret PHT_OK
+end
+
+fn phx_project_one_cell i ulong pv long out_state edit long * nw edit ulong 16 to ulong
+  t_sum = new ulong 1 0
+  if eq get phx_mask i 1
+    put out_state i 0
+    leak = pht_abs_u64 pv
+    if eq leak 0
+      ret PHT_OK
+    end
+    put phx_stats PHX_ST_MASKED_PROJ add get phx_stats PHX_ST_MASKED_PROJ 1
+    if gt leak get phx_meta 9
+      put phx_meta 9 leak
+    end
+    trc = pht_u64_add_checked get phx_meta 10 leak t_sum
+    if ne trc PHT_OK
+      ret PHT_ERR_OVF
+    end
+    put phx_meta 10 get t_sum 0
+    ret phx_charge_rtrunc nw leak
+  end
+  cv = pht_clamp_i64 pv get phx_bounds 0 get phx_bounds 1
+  put out_state i cv
+  if eq cv pv
+    ret PHT_OK
+  end
+  put phx_stats PHX_ST_CLAMPED_OPEN add get phx_stats PHX_ST_CLAMPED_OPEN 1
+  diff_u = pht_abs_diff_u64 pv cv
+  arc = pht_u64_add_checked get phx_meta 11 diff_u t_sum
+  if ne arc PHT_OK
+    ret PHT_ERR_OVF
+  end
+  put phx_meta 11 get t_sum 0
+  ret phx_charge_ralg nw diff_u
+end
+
+note Slot-safe zero-flux projection (call phx_admit_barrier_rule + phx_set_open_bounds first)
+fn phx_project_with_bounds prop view long * out_state edit long * nw edit ulong 16 to ulong
+  rc = phx_verify_topo_seal
+  if ne rc PHT_OK
+    ret rc
+  end
+  n_cells = get phx_meta 1
+  if ne len prop n_cells
+    ret PHT_ERR_DOMAIN
+  end
+  if ne len out_state n_cells
+    ret PHT_ERR_DOMAIN
+  end
+  put phx_meta 9 0
+  put phx_meta 10 0
+  put phx_meta 11 0
+  for i ulong n_cells bound 1048576
+    crc = phx_project_one_cell i get prop i out_state nw
+    if ne crc PHT_OK
+      ret crc
+    end
+  end
+  ret phx_verify_zero_leak out_state
+end
+
+fn phx_u128_ge ahi ulong alo ulong bhi ulong blo ulong to bool
+  if gt ahi bhi
+    ret true
+  end
+  if lt ahi bhi
+    ret false
+  end
+  ret ge alo blo
+end
+
+fn phx_u128_sub ahi ulong alo ulong bhi ulong blo ulong dst edit ulong 2 to void
+  borrow = ulong 0
+  if lt alo blo
+    borrow = ulong 1
+  end
+  put dst 1 sub alo blo
+  put dst 0 sub sub ahi bhi borrow
+end
+
+fn phx_div_step bidx ulong to void
+  inbit = ulong 0
+  if ge bidx 128
+    inbit = and shr get phx_div 0 sub bidx 128 1
+  else
+    if ge bidx 64
+      inbit = and shr get phx_div 1 sub bidx 64 1
+    else
+      inbit = and shr get phx_div 2 bidx 1
+    end
+  end
+  r2 = get phx_div 3
+  r1 = get phx_div 4
+  r0 = get phx_div 5
+  ov2 = shr r2 63
+  r2 = or shl r2 1 shr r1 63
+  r1 = or shl r1 1 shr r0 63
+  r0 = or shl r0 1 inbit
+  put phx_div 8 shl get phx_div 8 1
+  ge_p = false
+  if ne ov2 0
+    ge_p = true
+  else
+    if gt r2 0
+      ge_p = true
+    else
+      ge_p = phx_u128_ge r1 r0 get phx_div 6 get phx_div 7
+    end
+  end
+  if ge_p
+    phi = get phx_div 6
+    plo = get phx_div 7
+    br0 = ulong 0
+    if lt r0 plo
+      br0 = ulong 1
+    end
+    br1 = ulong 0
+    if lt r1 phi
+      br1 = ulong 1
+    end
+    if eq r1 phi
+      if ne br0 0
+        br1 = ulong 1
+      end
+    end
+    put phx_div 5 sub r0 plo
+    put phx_div 4 sub sub r1 phi br0
+    put phx_div 3 sub r2 br1
+    put phx_div 8 or get phx_div 8 1
+  else
+    put phx_div 5 r0
+    put phx_div 4 r1
+    put phx_div 3 r2
+  end
+end
+
+note Exact floor((d * 1,000,000) / p) for 128-bit 0 <= d < p (zero overflow for all u64 inputs)
+fn phx_ratio_ppm_u128 dhi ulong dlo ulong phi ulong plo ulong to ulong
+  t_lo = new ulong 2 0
+  t_hi = new ulong 2 0
+  pht_u128_mul dlo PHX_PPM_ONE t_lo
+  put phx_div 2 get t_lo 1
+  c1 = get t_lo 0
+  pht_u128_mul dhi PHX_PPM_ONE t_hi
+  n1 = add get t_hi 1 c1
+  c2 = ulong 0
+  if lt n1 c1
+    c2 = ulong 1
+  end
+  put phx_div 1 n1
+  put phx_div 0 add get t_hi 0 c2
+  put phx_div 3 0
+  put phx_div 4 0
+  put phx_div 5 0
+  put phx_div 6 phi
+  put phx_div 7 plo
+  put phx_div 8 0
+  for step ulong 192 bound 192
+    phx_div_step sub 191 step
+  end
+  ret get phx_div 8
+end
+
+note Exact 2x2 PSD Gram / QGT rank-1 collinearity diagnostic (complements identification.om).
+note Checks det(G) = g00*g11 - g01^2 in full 128-bit arithmetic and computes exact Schur ratio
+note schur_ppm = floor((1 - rho^2) * 1,000,000) in [0, 1,000,000].
+note Returns PHT_OK (rank 2), PHT_ERR_INFEAS (73, rank-1 collapse or zero axis), or PHT_ERR_DOMAIN (72, not PSD).
+fn phx_diag_collinear_2x2 g00 ulong g11 ulong g01 long tol_ppm ulong to ulong
+  if gt tol_ppm PHX_PPM_ONE
+    ret PHT_ERR_DOMAIN
+  end
+  if eq g00 0
+    put phx_meta 13 0
+    put phx_meta 14 PHX_RANK_ZERO_AXIS
+    put phx_meta 15 PHX_DIAG_ZERO_AXIS
+    put phx_stats PHX_ST_RANK_COLLAPSED add get phx_stats PHX_ST_RANK_COLLAPSED 1
+    ret PHT_ERR_INFEAS
+  end
+  if eq g11 0
+    put phx_meta 13 0
+    put phx_meta 14 PHX_RANK_ZERO_AXIS
+    put phx_meta 15 PHX_DIAG_ZERO_AXIS
+    put phx_stats PHX_ST_RANK_COLLAPSED add get phx_stats PHX_ST_RANK_COLLAPSED 1
+    ret PHT_ERR_INFEAS
+  end
+  p_pair = new ulong 2 0
+  q_pair = new ulong 2 0
+  d_pair = new ulong 2 0
+  pht_u128_mul g00 g11 p_pair
+  a01 = pht_abs_u64 g01
+  pht_u128_mul a01 a01 q_pair
+  phi = get p_pair 0
+  plo = get p_pair 1
+  if not phx_u128_ge phi plo get q_pair 0 get q_pair 1
+    put phx_meta 13 0
+    put phx_meta 14 PHX_RANK_ZERO_AXIS
+    put phx_meta 15 PHX_DIAG_NOT_PSD
+    ret PHT_ERR_DOMAIN
+  end
+  phx_u128_sub phi plo get q_pair 0 get q_pair 1 d_pair
+  dhi = get d_pair 0
+  dlo = get d_pair 1
+  schur_ppm = ulong 0
+  is_full = false
+  if eq dhi phi
+    if eq dlo plo
+      is_full = true
+    end
+  end
+  if is_full
+    schur_ppm = PHX_PPM_ONE
+  else
+    schur_ppm = phx_ratio_ppm_u128 dhi dlo phi plo
+  end
+  put phx_meta 13 schur_ppm
+  if le schur_ppm tol_ppm
+    put phx_meta 14 PHX_RANK_COLLAPSED_1
+    put phx_meta 15 PHX_DIAG_COLLAPSED
+    put phx_stats PHX_ST_RANK_COLLAPSED add get phx_stats PHX_ST_RANK_COLLAPSED 1
+    ret PHT_ERR_INFEAS
+  end
+  put phx_meta 14 PHX_RANK_FULL_2
+  put phx_meta 15 PHX_DIAG_OK
+  ret PHT_OK
+end

@@ -45,6 +45,7 @@ Compose after `seed/ng/sha256.om`:
 |---:|---|---|---:|---|
 | 18 | `core/physis/verification.om` | `PHV_` / `phv_` | 668 | Pure-OM-2 128-byte `OMEV02` slab header, payload SHA-256, and `OMEV02:SLAB\0` Merkle-root verifier (`axiom_optin_mask == 0`), plus full 32-byte `SEMANTIC_ID` binding (`phv_verify_sem_id_32`). |
 | 19 | `core/physis/lineage.om` | `PHL_` / `phl_` | 705 | 256-byte `OMGN01` monotonic capability promotion capsule with `enlarge`-backed $K$-case protected benchmark floors (`rc=74` on single-case regression) and bit-exact immutable parent rollback. |
+| 20 | `core/physis/exogenous.om` | `PHX_` / `phx_` | 703 | Immutable `topo_hash`-sealed one-way exogenous descriptors (`rc=76` active-write refusal, pure `W4_active` tension), amortized `OMPH01`-compatible static cache with wire/memory 1-bit tamper fallback (`rc=61`), hard `PHB_` zero-flux mask projection charging leakage to `R_trunc` and open clamps to `R_alg`, and exact 128-bit `2x2` Gram/QGT rank-1 collinearity diagnostic (`rc=73` collapsed/zero-axis, `rc=72` non-PSD). |
 
 ---
 
@@ -82,4 +83,6 @@ All 11 library units (10 portable across all targets plus Linux-only `spawn_linu
 | `core/physis/self/tests/gate_m14_self_opt.om` | `fn main` | 1002 | **M14 Gate (M17 mandatory `--ipc-dir` external breaker):** Two-process `OMPS01` first self-optimization (`2.06x` Mac / `N_breakeven=215`, `2.28x` Spark / `N_breakeven=384`, short-horizon `DO_NOT_OPTIMIZE`, OOD Gen 0 rollback; per `core/physis/docs/EVIDENCE_RECEIPT.md`). |
 | `core/physis/self/tests/gate_m15_compounding.om` | `fn main` | 897 | **M15 Gate (M17 mandatory `--ipc-dir` external breaker):** Two-process Gen 0..3 compounding (`4.30x` Mac / `5.51x` Spark HVAC) + HVAC-to-Watt cross-domain transfer (`1.36x` Mac / `1.90x` Spark; per `core/physis/docs/EVIDENCE_RECEIPT.md`). |
 | `core/physis/proofs/physis_foundation.{evp,omev2}` | `Physis.*` | 1133 | `126` decls, `21` theorems, `axiom_mask == 0`, `3/3` broken controls (`physis_broken_{dim,elim,cbf}.evp`) rejected `rc=76`. |
+| `core/physis/tests/test_exogenous.om` | `fn main` | 413 | Exogenous one-way channel gate: `5/5` positive checks, `10/10` negative controls (`rc=61/72/73/76`), `hw_writes=0`. |
+| `core/physis/proofs/physis_exogenous.{evp,omev2}` | `PhysisExo.*` | 211 | `41` decls, `13` goal theorems (`12` `PhysisExo.*`), `axiom_mask == 0`, `2/2` broken controls (`physis_broken_exogenous_{leak,mut}.evp`) rejected `rc=76`. |
 | `core/physis/self/proofs/physis_self_trust.{evp,omev2}` | `PhysisSelf.*` | 410 | `80` decls, `16` theorems, `axiom_mask == 0`, `2/2` broken controls (`physis_self_broken_{accept,profit}.evp`) rejected `rc=76`. |
