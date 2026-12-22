@@ -324,9 +324,9 @@ Do not take our word for any build or benchmark. Check the exact digests below:
 
 | Platform | `omc` | `omgc` alias | SHA-256 |
 | --- | --- | --- | --- |
-| Linux AArch64 | `seed/out/omc` | `seed/out/omgc` | `9dc059e2009cfec4fe88b926a3f1443512b08984a4e24955c3b9d3b805c85b6d` |
-| macOS Apple Silicon | `seed/out/omc-macos` | `seed/out/omgc-macos` | `ba646d5d7eb7b7444ddafbe1b404d425e58eee26b09da7145680cc74d94dbcbf` |
-| Linux x86-64 | `seed/out/omc-x86_64` | `seed/out/omgc-x86_64` | `ee09868d52a06b17757c99d6910b11c004c34aab42de2009c581ba8fa6927d02` |
+| Linux AArch64 | `seed/out/omc` | `seed/out/omgc` | `42f2cfac1c4068ca2994a2de680b074b605759caf116880071bafe5aae3689d2` |
+| macOS Apple Silicon | `seed/out/omc-macos` | `seed/out/omgc-macos` | `1256169a72d43e07c54753124ddcc4c3dd0b0f5599b5e2062471e47190460ed5` |
+| Linux x86-64 | `seed/out/omc-x86_64` | `seed/out/omgc-x86_64` | `6d6611c7f20ab318cca6b1ba1af8dca44f1ebfb83e35282bb333fca42d8edec0` |
 
 On x86-64 Linux or WSL 2, rebuild from the 328-byte seed and compare the result with the shipped compiler. Use the full source archive. The `--tree .` option checks the files in that directory without requiring Git history.
 
