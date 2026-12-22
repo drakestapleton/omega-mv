@@ -1,6 +1,6 @@
-# Meta Muse Glimmer 1.5 (30B NVFP4) Pure Seeded Omega SM121 Kernels
+# Meta Muse Glimmer 1.5 (30B NVFP4) Pure Seeded Omega SM121 Multimodal Stack
 
-This package runs Meta Muse Glimmer 1.5 (30B dense NVFP4 text architecture) directly on NVIDIA Blackwell GB10 silicon using 100% pure seeded Omega (`.om` compiled by `seed/out/omc`) with zero C, zero CUDA toolkit, zero `libcuda.so.1`, and zero Python scaffolding. Two static AArch64 ELF binaries (`glimmer-native` and `glimmer-decode`) audit every emitted SM121 instruction stream statically, verify 14/14 live GB10 CPU-vs-GPU parity checks, stream all 1,463 real text tensors (15.67 GB across Shards 1-4) into UVM, and generate coherent English responses at ~10 tok/s in single-submit native GPFIFO execution.
+This package runs Meta Muse Glimmer 1.5 (30B NVFP4 multimodal architecture: 50-layer ViT-G/14 vision encoder + 52-layer dense text decoder) directly on NVIDIA Blackwell GB10 silicon using 100% pure seeded Omega (`.om` compiled by `seed/out/omc`) with zero C, zero CUDA toolkit, zero `libcuda.so.1`, and zero Python scaffolding. One build script (`om/gpu/glimmer/build.sh`) produces three static AArch64 ELF executables (`glimmer-native`, `glimmer-decode`, and `glimmer-vision`, all `ldd: not a dynamic executable`), audits all 30 emitted SM121 instruction streams statically (18 text + 12 vision), verifies 27/27 live GB10 CPU-vs-GPU parity checks (14 text + 13 vision), streams all 2,622 real tensors (`17,401,085,776 B` across Shards 1-5) into UVM, and executes end-to-end multimodal `--image <ppm/bmp>` inference with contrastive visual accuracy at `10.56-10.59 tok/s` decode and `XID_DELTA=0`.
 
 ## Architecture Implemented (Verified Against Pinned HF `10be8b0a`)
 
@@ -24,9 +24,10 @@ Note on NVFP4 Tensor Core `OMMA.SF.16864`: `gpu/tile/sm121_addresses.om` (`taWid
 - `native_run.om`: Static SM121 SASS auditor (`--audit`), SASS emitter CLI (`--emit-ref`, `--emit-fast`), live GB10 14/14 CPU-vs-GPU parity suite (`--parity-only`), and 52-layer single-submit GPFIFO benchmark.
 - `kernels.list`: Manifest of all 9 fast kernels (registers, SMEM bytes, parameter ABI) for `seed/kflow/kpack.om`.
 - `decoder/safetensors.om`: Pure OM-2 multi-shard safetensors parser & 4-arena UVM loader resolving all 1,463 text tensors (`15,670,315,656 B`) by exact header name across Shards 1-4 (handling L2, L29, L47 shard splits fail-closed) and widening all 209 BF16 RMSNorm weights to FP32.
-- `decoder/tokenizer.om`: Pure OM-2 ByteLevel BPE tokenizer reading `tokenizer.json` directly (`200,000` base + `2,048` added = `202,048` vocab) with exact `chat_template.jinja` framing (`BOS=200000`, `EOS=[200001, 200008]`, `EOM=200007`, `<|start|>=200022`, `<|message|>=200023`, `<|patch|>=200092`).
-- `decoder/decode.om` + `decoder/decode-cli.om`: Full 52-layer real-weight GB10 text decoder (`glimmer-decode`) with 39 local rolling `W=2048` KV rings (`L%4!=3`, RoPE `theta=500000`), 13 global `T_cap=4096` NoPE KV buffers (`L%4==3`), plus `--embed-in <f32file>` (splices `[N_vis, 6656]` vision embeddings at `<|patch|>` `200092`) and `--dump-hidden <f32file>` hooks for M5 multimodal integration.
-- `build.sh`: Pure-Omega build, `ldd` static-ELF check (`glimmer-native` and `glimmer-decode`), `--audit` gate, and `.cubin` packer.
+- `decoder/tokenizer.om`: Pure OM-2 ByteLevel BPE tokenizer reading `tokenizer.json` directly (`200,000` base + `2,048` added = `202,048` vocab) with exact `chat_template.jinja` and `MuseGlimmerProcessor` image framing (`BOS=200000`, `EOS=[200001, 200008]`, `EOM=200007`, `<|start|>=200022`, `<|message|>=200023`, `<|image_start|>=200080`, `<|image_end|>=200081`, `<|image|>=200090`, `<|patch|>=200092`).
+- `decoder/decode.om` + `decoder/decode-cli.om`: Full 52-layer real-weight GB10 text and multimodal decoder (`glimmer-decode`) with 39 local rolling `W=2048` KV rings (`L%4!=3`, RoPE `theta=500000`), 13 global `T_cap=4096` NoPE KV buffers (`L%4==3`), direct `--image <ppm/bmp>` end-to-end orchestration (pure OM-2 `fork` + `execprog` + `waitpid` invoking sibling `glimmer-vision`, expanding `<|image_start|> + N_vis*<|patch|> + <|image_end|>`, splicing all `[N_vis, 6656]` embeddings fail-closed, and `unlink`ing temporary embeddings), plus `--embed-in <f32file>` (strict row-vs-`<|patch|>` count check) and `--dump-hidden <f32file>`.
+- `vision/`: Pure seeded-Omega SM121 50-layer ViT-G/14 vision encoder (`glimmer-vision`, Shard 5, `1,159` tensors, `1,730,770,120 B`). See `om/gpu/glimmer/vision/README.md`.
+- `build.sh`: Unified pure-Omega build, `ldd` static-ELF checks (`glimmer-native`, `glimmer-decode`, `glimmer-vision`), static `--audit` gates (18/18 text + 12/12 vision), and `.cubin` packer.
 
 ## Build & Verify (DGX Spark AArch64)
 
@@ -34,20 +35,23 @@ Note on NVFP4 Tensor Core `OMMA.SF.16864`: `gpu/tile/sm121_addresses.om` (`taWid
 sh om/gpu/glimmer/build.sh /tmp/glimmer-out
 ldd /tmp/glimmer-out/glimmer-native        # not a dynamic executable
 ldd /tmp/glimmer-out/glimmer-decode        # not a dynamic executable
+ldd /tmp/glimmer-out/glimmer-vision        # not a dynamic executable
 /tmp/glimmer-out/glimmer-native --audit    # CPU-only static SASS audit (18/18 kernels)
+/tmp/glimmer-out/glimmer-vision --audit    # CPU-only static SASS audit (12/12 kernels)
 /tmp/glimmer-out/glimmer-decode --check-weights   # CPU-only 1,463-tensor header check
 /tmp/glimmer-out/glimmer-decode --selftest-tok    # CPU-only tokenizer roundtrip check
+make -f gpu/tile/omgc.mk check-unified check-model check-model-glimmer
 ```
 
-Live GB10 real-weight 52-layer text generation (inside an exclusive `spark-window` on Spark):
+Live GB10 real-weight multimodal (`--image`) or text generation (inside an exclusive `spark-window` on Spark):
 
 ```bash
-WID=$(spark-window open glimmer-m3-real --lease 15 --gb10 exclusive --quiet exclusive --wait | tail -n 1)
+WID=$(spark-window open glimmer-m5b-mm --lease 10 --gb10 exclusive --quiet exclusive --wait | tail -n 1)
 trap 'spark-window close "$WID" >/dev/null 2>&1 || true' EXIT
-spark-window run /tmp/glimmer-out/glimmer-decode --max-tokens 96 \
-  --prompt "What is the capital of France? Answer in one sentence." \
-  --prompt "Compute 17 * 23 and explain briefly." \
-  --prompt "Write a one-line Python function to reverse a string."
+spark-window run /tmp/glimmer-out/glimmer-decode \
+  --image /tmp/glimmer-red.ppm \
+  --max-tokens 96 \
+  --prompt "What is the main color of this image? Answer in one short sentence."
 ```
 
 ## Verified Results (Spark GB10, `XID_DELTA=0`)
@@ -126,3 +130,26 @@ Metadata: `workload_kind=transformer`, `model=muse-glimmer-1.5-30b-nvfp4`, `payl
 | `mut1_bad_tensor` | Corrupted `.mlp.down_proj.weight` lookup in `safetensors.om` | CPU `--check-weights` | Fail-closed `rc=16` (`loaded_tensors=32`) |
 | `mut2_uncen_norm` | Flipped `input_layernorm` centered `1+w` (`mode=1`) to `*w` (`mode=2`) in `decode.om` | Live GB10 Prompt 1 | Output collapsed to 16 repeated newlines `GEN_IDS=[368,368,...,368]` |
 | `mut3_rope_global` | Forced `applyRope=1` on all 13 global NoPE layers (`L%4==3`) in `decode.om` | Live GB10 Prompt 1 | Diverged at generated token #3 (`[328,19669,200023,2991,...]` vs clean `[328,19669,200023,3668,...]`, 13/16 tokens changed) |
+
+### Live Multimodal Contrastive E2E on GB10 (`FULL_WORKLOAD_GPU_PASS`, `XID_DELTA=0`)
+
+Metadata: `workload_kind=transformer` (`multimodal_transformer`), `model=muse-glimmer-1.5-30b-nvfp4`, `payload_bytes=17401085776` (`15,670,315,656` text across Shards 1-4 + `1,730,770,120` vision in Shard 5, `2,622` total tensors), `layers=102` (`50` vision + `52` text), `D=6656`, `I=19968`, `V=202048`, `H=32`, `Hkv=2`, `W=2048`, `XID_DELTA=0` (`spark-window` `20261222T142752Z-7d6621`, `omega-realizer` lease `6c4de8252a668e85b1143c87ee462b058677d2d191020dad0ae5610227928657`, fail-closed `sudo -n dmesg` `DMESG_BASE=1948`, `XID_BEFORE=0`, `XID_AFTER=0`, `XID_DELTA=0`).
+
+Prompt for all three arms (expanded via exact `MuseGlimmerProcessor` `<|image_start|>` `200080` + `64 x <|patch|>` `200092` + `<|image_end|>` `200081`, total `222` prompt tokens):
+`"What is the main color of this image? Answer in one short sentence."`
+
+| Arm | Input (`224x224` -> `8x8` = `64` vis tokens) | Vision Encode | Text Prefill / Decode | Verbatim Final Answer & Token IDs |
+|---|---|---|---|---|
+| Contrastive Red (`--image`) | Solid vivid red `(255,0,0)` P6 PPM (`fnv32=0x49900d1e`, `all_rms=0.999953`) | `encode_ms=695` (`vis_ms=4500` incl. cold Shard-5 load `3281 ms`) | `11.15 tok/s` (`19899 ms`) / **`10.56 tok/s`** (`53` tok, `4921 ms`, `EOS_EOT(200008)`) | `The main color of this image is red.` (`GEN_IDS` tail: `...,200023,954,3081,2911,323,544,3371,373,4242,26,200008`; `LEFTOVER_TMP=0`) |
+| Contrastive Blue (`--image`) | Solid vivid blue `(0,0,255)` P6 PPM (`fnv32=0x7e8c8a1b`, `all_rms=0.999917`) | `encode_ms=721` (`vis_ms=2647` incl. warm Shard-5 load `1387 ms`) | `11.18 tok/s` (`19851 ms`) / **`10.59 tok/s`** (`66` tok, `6134 ms`, `EOS_EOT(200008)`) | `The main color of this image is blue.` (`GEN_IDS` tail: `...,200023,954,3081,2911,323,544,3371,373,10950,26,200008`; `LEFTOVER_TMP=0`) |
+| Negative Control (`--embed-in`) | Zeroed `64 x 6656` f32 embeddings (`1,703,936`-byte zero file) | N/A (precomputed zeros) | `11.15 tok/s` (`19902 ms`) / `10.55 tok/s` (`71` tok, `6633 ms`, `EOS_EOT(200008)`) | `The main color of this image is black.` (`GEN_IDS` tail: `...,200023,954,3081,2911,323,544,3371,373,7958,26,200008`; visual color signal lost as expected) |
+
+### M5B Multimodal Negative Controls & Mutation Self-Checks (5/5 Caught)
+
+| Control / Mutant | Injected Condition | Caught By | Observed Outcome |
+|---|---|---|---|
+| `neg1_patch_under` | `--embed-in` 3 rows vs 2 explicit `<|patch|>` tokens | Pre-GPU `gcValidateVisPrompts` | Fail-closed `rc=18` (`patch_tokens=2 embed_rows=3`) |
+| `neg2_patch_over` | `--embed-in` 3 rows vs 4 explicit `<|patch|>` tokens | Pre-GPU `gcValidateVisPrompts` | Fail-closed `rc=18` (`patch_tokens=4 embed_rows=3`) |
+| `neg3_bad_embed_sz` | `--embed-in` file not aligned to `26624` bytes | `gdLoadVisEmbedFile` | Fail-closed `rc=17` (`failed to load vision embeddings file`) |
+| `neg4_mutex_flags` | Both `--image` and `--embed-in` passed together | `gcParseArgs` | Fail-closed `rc=2` (`--image and --embed-in are mutually exclusive`) |
+| `mut5_offbyone_nvis` | Mutated `gtTokApplyImageSpan` to emit `nVis - 1` `<|patch|>` tokens | Pre-GPU `gcValidateVisPrompts` | Fail-closed `rc=18` (`patch_tokens=2 embed_rows=3`); restored clean |

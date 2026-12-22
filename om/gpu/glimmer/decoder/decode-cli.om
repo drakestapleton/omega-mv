@@ -15,6 +15,15 @@ global gcSelftestTok ulong 1
 global gcCheckWeights ulong 1
 global gcEmbedPath uchar 512
 global gcEmbedLen ulong 1
+global gcImgPath uchar 512
+global gcImgLen ulong 1
+global gcVisBinPath uchar 512
+global gcVisBinLen ulong 1
+global gcTmpVisPath uchar 128
+global gcTmpVisLen ulong 1
+global gcExecPkt uchar 4096
+global gcFromImage ulong 1
+global gcVisMs ulong 1
 global gcDumpPath uchar 512
 global gcDumpLen ulong 1
 
@@ -26,15 +35,35 @@ text gcFMaxTok "--max-tokens"
 text gcFRaw "--raw"
 text gcFDirect "--direct"
 text gcFEmbedIn "--embed-in"
+text gcFImage "--image"
+text gcFVisBin "--vision-bin"
 text gcFDumpHid "--dump-hidden"
 text gcFStTok "--selftest-tok"
 text gcFChkW "--check-weights"
+text gcVisSibName "glimmer-vision"
+text gcVisRelName "./glimmer-vision"
+text gcTmpPre "/tmp/glimmer-vis-"
+text gcTmpSuf ".f32"
+text gcHexDig "0123456789abcdef"
+text gcVArgEnc "--encode"
+text gcVArgImg "--image"
+text gcVArgMdir "--model-dir"
+text gcVArgOut "--out"
 
 text gcBanner "=== META MUSE GLIMMER 1.5 (30B NVFP4) REAL-WEIGHT 52-LAYER GB10 DECODER ===\n"
 text gcLoaded "CHECKPOINT_LOADED: tensors="
 text gcPayB " payload_bytes="
 text gcLoadMs " load_ms="
 text gcVisOk "VISION_EMBED_LOADED: rows="
+text gcVisEncOk "VISION_ENCODED: rows="
+text gcVisMsTag " vis_ms="
+text gcVisBytesTag " bytes="
+text gcVisForkFail "FAIL: fork/exec glimmer-vision failed rc="
+text gcVisEmbFail "FAIL: failed to load vision embeddings file\n"
+text gcVisMismatch "FAIL: vision patch token count mismatch: patch_tokens="
+text gcVisWant " embed_rows="
+text gcVisCurErr "FAIL: vision embedding cursor mismatch after prefill: used="
+text gcBothVisErr "FAIL: --image and --embed-in are mutually exclusive\n"
 text gcPStart "\n--- PROMPT "
 text gcPIds "PROMPT_TOKENS: count="
 text gcIdsTag " ids=["
@@ -55,6 +84,8 @@ text gcChkWOk "WEIGHT_CHECK_PASS: tensors="
 text gcTokStOk "TOKENIZER_SELFTEST_PASS: prompt_tokens="
 text gcScope "WORKLOAD_SCOPE=FULL_WORKLOAD_GPU_PASS workload_kind=transformer model=muse-glimmer-1.5-30b-nvfp4 payload_bytes="
 text gcLayers " layers=52 D=6656 I=19968 V=202048 H=32 Hkv=2 W=2048\n"
+text gcScopeMm "WORKLOAD_SCOPE=FULL_WORKLOAD_GPU_PASS workload_kind=multimodal_transformer model=muse-glimmer-1.5-30b-nvfp4 payload_bytes="
+text gcLayersMm " layers=102 vision_layers=50 text_layers=52 D=6656 I=19968 V=202048 H=32 Hkv=2 W=2048\n"
 
 fn gcEq a view uchar * alen ulong b view uchar * to bool
   if ne alen len b
@@ -93,6 +124,10 @@ fn gcParseArgs to bool
   put gcSelftestTok 0 0
   put gcCheckWeights 0 0
   put gcEmbedLen 0 0
+  put gcImgLen 0 0
+  put gcVisBinLen 0 0
+  put gcFromImage 0 0
+  put gcVisMs 0 0
   put gcDumpLen 0 0
   pcur = ulong 0
   ac = ulong argcnt
@@ -173,6 +208,24 @@ fn gcParseArgs to bool
       i = add i 1
       continue
     end
+    if and gcEq arg ul gcFImage lt add i 1 ac
+      i = add i 1
+      m = argread i gcImgPath 0 512
+      if gt m 0
+        put gcImgLen 0 ulong m
+      end
+      i = add i 1
+      continue
+    end
+    if and gcEq arg ul gcFVisBin lt add i 1 ac
+      i = add i 1
+      m = argread i gcVisBinPath 0 512
+      if gt m 0
+        put gcVisBinLen 0 ulong m
+      end
+      i = add i 1
+      continue
+    end
     if and gcEq arg ul gcFDumpHid lt add i 1 ac
       i = add i 1
       m = argread i gcDumpPath 0 512
@@ -183,6 +236,10 @@ fn gcParseArgs to bool
       continue
     end
     i = add i 1
+  end
+  if and gt get gcImgLen 0 0 gt get gcEmbedLen 0 0
+    gdPrint gcBothVisErr
+    ret false
   end
   if eq get gcPromptCnt 0 0
     dl = len gcDefPrompt
@@ -196,24 +253,224 @@ fn gcParseArgs to bool
   ret true
 end
 
-fn gcRunOnePrompt pidx ulong to int
+fn gcPktU16 off ulong v ulong to void
+  put gcExecPkt off uchar and v 255
+  put gcExecPkt add off 1 uchar and shr v 8 255
+end
+
+fn gcPktAddSlice pos ulong s view uchar * slen ulong to ulong
+  gcPktU16 pos slen
+  pos = add pos 2
+  for i ulong slen bound 512
+    put gcExecPkt add pos i get s i
+  end
+  ret add pos slen
+end
+
+fn gcPktAddLit pos ulong s view uchar * to ulong
+  ret gcPktAddSlice pos s len s
+end
+
+fn gcResolveVisBin to bool
+  if gt get gcVisBinLen 0 0
+    ret true
+  end
+  selfBuf = new uchar 512 0
+  n = argread 0 selfBuf 0 512
+  if le n 0
+    ret false
+  end
+  nl = ulong n
+  found = false
+  lastSlash = ulong 0
+  for i ulong nl bound 512
+    if eq get selfBuf i 47
+      lastSlash = i
+      found = true
+    end
+  end
+  if found
+    pre = add lastSlash 1
+    sn = len gcVisSibName
+    if gt add pre sn 512
+      ret false
+    end
+    for i ulong pre bound 512
+      put gcVisBinPath i get selfBuf i
+    end
+    for i ulong sn bound 64
+      put gcVisBinPath add pre i get gcVisSibName i
+    end
+    put gcVisBinLen 0 add pre sn
+    ret true
+  end
+  rn = len gcVisRelName
+  for i ulong rn bound 64
+    put gcVisBinPath i get gcVisRelName i
+  end
+  put gcVisBinLen 0 rn
+  ret true
+end
+
+fn gcBuildTmpPath to ulong
+  pos = ulong 0
+  pn = len gcTmpPre
+  for i ulong pn bound 64
+    put gcTmpVisPath pos get gcTmpPre i
+    pos = add pos 1
+  end
+  ts = ulong monons
+  for d ulong 16
+    nib = and shr ts mul sub 15 d 4 15
+    put gcTmpVisPath pos get gcHexDig nib
+    pos = add pos 1
+  end
+  sn = len gcTmpSuf
+  for i ulong sn bound 16
+    put gcTmpVisPath pos get gcTmpSuf i
+    pos = add pos 1
+  end
+  put gcTmpVisLen 0 pos
+  ret pos
+end
+
+fn gcRunVisionEncode to bool
+  if not gcResolveVisBin
+    ret false
+  end
+  tlen = gcBuildTmpPath
+  gcPktU16 0 8
+  pos = ulong 2
+  pos = gcPktAddSlice pos gcVisBinPath get gcVisBinLen 0
+  pos = gcPktAddLit pos gcVArgEnc
+  pos = gcPktAddLit pos gcVArgImg
+  pos = gcPktAddSlice pos gcImgPath get gcImgLen 0
+  pos = gcPktAddLit pos gcVArgMdir
+  pos = gcPktAddSlice pos gcModelDir get gcModelLen 0
+  pos = gcPktAddLit pos gcVArgOut
+  pos = gcPktAddSlice pos gcTmpVisPath tlen
+
+  t0 = monons
+  pid = fork
+  if lt pid 0
+    gdPrint gcVisForkFail
+    gdPrintU 1
+    gdPrint gdMsgNl
+    ret false
+  end
+  if eq pid 0
+    ex = execprog gcExecPkt 0 pos
+    exit 127
+  end
+  st = new uchar 4 0
+  w = waitpid int pid st 0 4 0
+  t1 = monons
+  status = ulong get st 0
+  status = or status shl ulong get st 1 8
+  status = or status shl ulong get st 2 16
+  status = or status shl ulong get st 3 24
+  if or ne w pid ne status 0
+    u0 = unlink gcTmpVisPath 0 tlen
+    gdPrint gcVisForkFail
+    gdPrintU status
+    gdPrint gdMsgNl
+    ret false
+  end
+  visMs = div ulong sub t1 t0 1000000
+  put gcVisMs 0 visMs
+  ok = gdLoadVisEmbedFile gcTmpVisPath tlen
+  u1 = unlink gcTmpVisPath 0 tlen
+  if not ok
+    gdPrint gcVisEmbFail
+    ret false
+  end
+  put gcFromImage 0 1
+  note Let NVRM/UVM complete vision child teardown cleanly before opening decoder context
+  sl = sleepns 200000000
+  gdPrint gcVisEncOk
+  gdPrintU get gdVisCount 0
+  gdPrint gcVisBytesTag
+  gdPrintU mul get gdVisCount 0 26624
+  gdPrint gcVisMsTag
+  gdPrintU visMs
+  gdPrint gdMsgNl
+  ret true
+end
+
+fn gcEncodePrompt pidx ulong to ulong
   pbuf = new uchar 4096 0
   poff = get gcPromptOff pidx
   plen = get gcPromptLen pidx
   for j ulong plen bound 4096
     put pbuf j get gcPrompts add poff j
   end
+  visCnt = get gdVisCount 0
+  fromImg = ne get gcFromImage 0 0
   ntok = ulong 0
   if ne get gcRawMode 0 0
     ntok = gtTokEncodeSlice pbuf plen 0
+    if gt visCnt 0
+      ntok = gtTokApplyImageSpan 0 ntok visCnt fromImg
+    end
   else
-    ntok = gtTokEncodeChat pbuf plen ne get gcDirectMode 0 0
+    ntok = gtTokEncodeChatImage pbuf plen visCnt fromImg ne get gcDirectMode 0 0
   end
   for k ulong ntok bound 4096
     put gdPromptIds k get gtTokOut k
   end
+  ret ntok
+end
+
+fn gcCountPatchIds ntok ulong to ulong
+  cnt = ulong 0
+  for k ulong ntok bound 4096
+    if eq get gdPromptIds k GD_IMG_TOK
+      cnt = add cnt 1
+    end
+  end
+  ret cnt
+end
+
+fn gcValidateVisPrompts to bool
+  visCnt = get gdVisCount 0
+  if eq visCnt 0
+    ret true
+  end
+  np = get gcPromptCnt 0
+  for p ulong np bound 8
+    ntok = gcEncodePrompt p
+    if eq ntok 0
+      ret false
+    end
+    pc = gcCountPatchIds ntok
+    if ne pc visCnt
+      gdPrint gcVisMismatch
+      gdPrintU pc
+      gdPrint gcVisWant
+      gdPrintU visCnt
+      gdPrint gdMsgNl
+      ret false
+    end
+  end
+  ret true
+end
+
+fn gcRunOnePrompt pidx ulong to int
+  ntok = gcEncodePrompt pidx
   if eq ntok 0
     ret 20
+  end
+  visCnt = get gdVisCount 0
+  if gt visCnt 0
+    pc = gcCountPatchIds ntok
+    if ne pc visCnt
+      gdPrint gcVisMismatch
+      gdPrintU pc
+      gdPrint gcVisWant
+      gdPrintU visCnt
+      gdPrint gdMsgNl
+      ret 18
+    end
   end
   put gdVisCursor 0 0
   gdPrint gcPStart
@@ -248,6 +505,14 @@ fn gcRunOnePrompt pidx ulong to int
     if needLog
       nextTok = res
     end
+  end
+  if and gt visCnt 0 ne get gdVisCursor 0 visCnt
+    gdPrint gcVisCurErr
+    gdPrintU get gdVisCursor 0
+    gdPrint gcVisWant
+    gdPrintU visCnt
+    gdPrint gdMsgNl
+    ret 19
   end
   tPre1 = monons
   preMs = div ulong sub tPre1 tPre0 1000000
@@ -389,13 +654,29 @@ fn main to int
   end
 
   gdPrint gcBanner
-  if gt get gcEmbedLen 0 0
-    if not gdLoadVisEmbedFile gcEmbedPath get gcEmbedLen 0
+  if gt get gcImgLen 0 0
+    if not gcRunVisionEncode
       ret 17
     end
-    gdPrint gcVisOk
-    gdPrintU get gdVisCount 0
-    gdPrint gdMsgNl
+  else
+    if gt get gcEmbedLen 0 0
+      if not gdLoadVisEmbedFile gcEmbedPath get gcEmbedLen 0
+        gdPrint gcVisEmbFail
+        ret 17
+      end
+      gdPrint gcVisOk
+      gdPrintU get gdVisCount 0
+      gdPrint gdMsgNl
+    end
+  end
+  if gt get gdVisCount 0 0
+    if not gtTokLoadDir gcModelDir get gcModelLen 0
+      gdPrint gdMsgTokFail
+      ret 2
+    end
+    if not gcValidateVisPrompts
+      ret 18
+    end
   end
   t0 = monons
   rc0 = gdInitAll gcModelDir get gcModelLen 0
@@ -419,9 +700,15 @@ fn main to int
       ret rcp
     end
   end
-  gdPrint gcScope
-  gdPrintU get gsTotalBytes 0
-  gdPrint gcLayers
+  if ne get gcFromImage 0 0
+    gdPrint gcScopeMm
+    gdPrintU add get gsTotalBytes 0 1730770120
+    gdPrint gcLayersMm
+  else
+    gdPrint gcScope
+    gdPrintU get gsTotalBytes 0
+    gdPrint gcLayers
+  end
   rc = nvmclose
   ret 0
 end

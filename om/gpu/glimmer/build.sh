@@ -82,4 +82,36 @@ if command -v ldd >/dev/null 2>&1; then
   fi
 fi
 
-echo "PASS glimmer build -> $out (glimmer-native, glimmer-decode, decode.f32le, 9 SM121 .cubins)"
+# 7. Build static zero-CUDA AArch64 ELF glimmer-vision (50-layer ViT-G/14 vision encoder)
+"$OMC" < om/gpu/glimmer/vision/lookup_vis.om > "$out/lookup_vis"
+chmod 755 "$out/lookup_vis"
+{
+  printf 'om2\n'
+  cat gpu/tile/sha256_dyn.om
+  cat gpu/tile/sm121_addresses.om
+  cat gpu/nvidia/native/nvrm/context.om
+  cat gpu/nvidia/native/blackwell/vector.om
+  cat gpu/nvidia/native/blackwell/launch.om
+  cat gpu/nvidia/native/blackwell/batch.om
+  cat om/encoder/bw_enc_sm121.om
+  cat om/gpu/glimmer/vision/emit_vis.om
+  cat om/gpu/glimmer/vision/safetensors_vis.om
+  cat om/gpu/glimmer/vision/image_io.om
+  cat om/gpu/glimmer/vision/encode.om
+  cat om/gpu/glimmer/vision/vision_run.om
+} > "$TMP/glimmer-vision.om"
+"$OMC" < "$TMP/glimmer-vision.om" > "$out/glimmer-vision"
+chmod 755 "$out/glimmer-vision"
+
+if command -v ldd >/dev/null 2>&1; then
+  if ldd "$out/glimmer-vision" 2>&1 | grep -qv "not a dynamic executable\|statically linked"; then
+    echo "FAIL: glimmer-vision is not a static executable" >&2
+    ldd "$out/glimmer-vision" >&2
+    exit 1
+  fi
+fi
+
+# 8. Run CPU-only static SM121 SASS audit on glimmer-vision (12/12 kernels, <= R59, 6-cycle ALU floor)
+"$out/glimmer-vision" --audit
+
+echo "PASS glimmer build -> $out (glimmer-native, glimmer-decode, glimmer-vision, decode.f32le, lookup_vis, 9 SM121 .cubins)"
