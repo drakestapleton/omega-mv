@@ -1,0 +1,500 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.1
+note gpu/tile/nano_m2_m3_ref.om: Pure seeded OM-2 independent CPU reference oracles for
+note NemoChonk-Nano M2 (GDP H=3 + causal conv1d + mamba2 gate + 3-stream wide residual)
+note and M3 (Sparse MQA nope + 528B FP8 ds_mla KV + DSA indexer + 132B FP8 K cache).
+note Library unit (no om2 header, no fn main; prefix nm_ / NM_).
+note Composes after: gpu/tile/mxfp4_b32_ref.om.
+
+const NM_GDP_H ulong 24
+const NM_GDP_DK ulong 128
+const NM_GDP_DV ulong 64
+const NM_GDP_HH ulong 3
+const NM_CONV_K ulong 4
+const NM_WR_STREAMS ulong 3
+const NM_WR_DIM ulong 3072
+const NM_MQA_QH ulong 16
+const NM_MQA_HD ulong 256
+const NM_MQA_FP8_ROW ulong 528
+const NM_IDX_H ulong 4
+const NM_IDX_HD ulong 128
+const NM_IDX_FP8_ROW ulong 132
+const NM_IDX_TOPK ulong 2048
+
+global nm_seq_len ulong 1
+global nm_topk_lim ulong 1
+global nm_dlen ulong 1
+
+note M2 GDP staging buffers (keeps every function <= 6 parameter slots, zero global-array args)
+global nm_gdn_st f32 8192
+global nm_gdn_st_ref f32 8192
+global nm_gdn_k f32 384
+global nm_gdn_v f32 192
+global nm_gdn_b f32 3
+global nm_gdn_q f32 128
+global nm_gdn_o f32 64
+global nm_gdn_o_ref f32 64
+
+note M2 output gate + wide residual + LayerNorm staging buffers
+global nm_gate_o f32 1536
+global nm_gate_w f32 1536
+global nm_gate_g f32 1536
+global nm_gate_y f32 1536
+global nm_wr_w f32 3
+global nm_wr_ret f32 3
+global nm_wr_rd f32 3
+global nm_wr_streams f32 9216
+global nm_wr_upd f32 3072
+global nm_wr_nw f32 3072
+global nm_wr_dst f32 3072
+global nm_ln_x f32 3072
+global nm_ln_w f32 3072
+global nm_ln_b f32 3072
+global nm_ln_dst f32 3072
+
+note M3 FP8 cache & indexer staging buffers (up to seq=256)
+global nm_idx_scores f32 256
+global nm_idx_ids long 2048
+global nm_idx_sbuf f32 2048
+global nm_tmp_k f32 256
+global nm_tmp_v f32 256
+global nm_tmp_ik f32 128
+global nm_mqa_out f32 256
+global nm_kv_scratch uchar 135168
+global nm_ik_scratch uchar 33792
+
+fn nm_set_dlen d ulong to void
+  put nm_dlen 0 d
+end
+
+fn nm_set_seq s ulong k ulong to void
+  put nm_seq_len 0 s
+  put nm_topk_lim 0 k
+end
+
+note Natural log of positive f64 via range reduction x = m * 2^e (m in [1, 2)) and atanh series.
+fn nm_ln_f64 x f64 to f64
+  if le x 0.0f64
+    ret -700.0f64
+  end
+  bits = bitcast ulong x
+  expRaw = and shr bits 52 2047
+  e = sub long expRaw 1023
+  mant = or and bits 0x000fffffffffffff 0x3ff0000000000000
+  m = bitcast f64 mant
+  u = div sub m 1.0f64 add m 1.0f64
+  u2 = mul u u
+  p = 0.0f64
+  pw = u
+  for k ulong 12
+    p = add p div pw f64 add mul k 2 1
+    pw = mul pw u2
+  end
+  ret add mul 2.0f64 p mul f64 e 0.6931471805599453f64
+end
+
+note GDP softplus log-decay matching gdp_log_decay.py:29-33 & gdp.py:678.
+note g = -exp(a_log) * softplus(decay + dt_bias), softplus(x) = x<=20 ? ln(1+exp(x)) : x.
+fn nm_gdp_log_decay aLog f32 decay f32 dtBias f32 to f32
+  x = add f64 decay f64 dtBias
+  sp = x
+  if le x 20.0f64
+    sp = nm_ln_f64 add 1.0f64 mb_exp_f64 x
+  end
+  ret f32 neg mul mb_exp_f64 f64 aLog sp
+end
+
+note Causal 4-tap conv1d dot for one channel: hist[0..3] (3 is newest), w[0..3].
+fn nm_conv1d_k4 hist view f32 * w view f32 * to f32
+  acc = mul get hist 0 get w 0
+  for t ulong 3
+    k = add t 1
+    acc = add acc mul get hist k get w k
+  end
+  ret acc
+end
+
+note Naive single-step gated delta rule (independent oracle) on nm_gdn_st_ref.
+note Uses k[pIdx*128..], v[pIdx*64..], g, beta; if readQ!=0 writes nm_gdn_o_ref[64].
+fn nm_gdn_row_dot pIdx ulong row ulong alpha f32 to f32
+  mem = 0.0f32
+  for col ulong NM_GDP_DK
+    sv = mul get nm_gdn_st_ref add mul row NM_GDP_DK col alpha
+    put nm_gdn_st_ref add mul row NM_GDP_DK col sv
+    mem = add mem mul sv get nm_gdn_k add mul pIdx NM_GDP_DK col
+  end
+  ret mem
+end
+
+fn nm_gdn_step_single pIdx ulong g f32 beta f32 readQ ulong to void
+  alpha = f32 mb_exp_f64 f64 g
+  for row ulong NM_GDP_DV
+    delta = mul sub get nm_gdn_v add mul pIdx NM_GDP_DV row nm_gdn_row_dot pIdx row alpha beta
+    ov = 0.0f32
+    for col ulong NM_GDP_DK
+      sv = add get nm_gdn_st_ref add mul row NM_GDP_DK col mul delta get nm_gdn_k add mul pIdx NM_GDP_DK col
+      put nm_gdn_st_ref add mul row NM_GDP_DK col sv
+      if ne readQ 0
+        ov = add ov mul sv get nm_gdn_q col
+      end
+    end
+    if ne readQ 0
+      put nm_gdn_o_ref row ov
+    end
+  end
+end
+
+note One row of Householder step p on nm_gdn_st (dk=128, dv=64, FP32 state).
+note Decay applied on step 0 ONLY; Q read on step 2 (num_householder - 1).
+fn nm_gdp_h3_dot p ulong row ulong alpha0 f32 to f32
+  mem = 0.0f32
+  for col ulong NM_GDP_DK
+    sv = get nm_gdn_st add mul row NM_GDP_DK col
+    if eq p 0
+      sv = mul sv alpha0
+      put nm_gdn_st add mul row NM_GDP_DK col sv
+    end
+    mem = add mem mul sv get nm_gdn_k add mul p NM_GDP_DK col
+  end
+  ret mem
+end
+
+fn nm_gdp_h3_row p ulong row ulong alpha0 f32 to void
+  delta = mul sub get nm_gdn_v add mul p NM_GDP_DV row nm_gdp_h3_dot p row alpha0 get nm_gdn_b p
+  ov = 0.0f32
+  for col ulong NM_GDP_DK
+    sv = add get nm_gdn_st add mul row NM_GDP_DK col mul delta get nm_gdn_k add mul p NM_GDP_DK col
+    put nm_gdn_st add mul row NM_GDP_DK col sv
+    if eq p 2
+      ov = add ov mul sv get nm_gdn_q col
+    end
+  end
+  if eq p 2
+    put nm_gdn_o row ov
+  end
+end
+
+note Fused 3-step Householder GDP for one head (matching gdp.py:122-143).
+fn nm_gdp_step_h3 g f32 to void
+  alpha0 = f32 mb_exp_f64 f64 g
+  for p ulong NM_GDP_HH
+    for row ulong NM_GDP_DV
+      nm_gdp_h3_row p row alpha0
+    end
+  end
+end
+
+note GDP mamba2 output gate + per-head o_norm (eps=1e-5, dv=64) over staged nm_gate_*.
+note y[h*64 + d] = rmsnorm(o[h*64..], w[h*64..]) * silu(gate[h*64 + d]).
+fn nm_gdp_out_gate_head h ulong to void
+  base = mul h NM_GDP_DV
+  ss = 0.0f64
+  for d ulong NM_GDP_DV
+    ov = f64 get nm_gate_o add base d
+    ss = add ss mul ov ov
+  end
+  inv = div 1.0f64 fsqrt add div ss 64.0f64 0.00001f64
+  for d ulong NM_GDP_DV
+    idx = add base d
+    gv = get nm_gate_g idx
+    silu = mul gv mb_sigmoid_f32 gv
+    nv = f32 mul mul f64 get nm_gate_o idx inv f64 get nm_gate_w idx
+    put nm_gate_y idx mul nv silu
+  end
+end
+
+note 3-stream wide residual update + mix + RMSNorm (matching wide_residual.py:165-190).
+note params[9]: [write_logit 0..2, retention_logit 3..5, read_logit 6..8]; max_forget = 0.1.
+fn nm_wr_load_params params view f32 * to void
+  for s ulong NM_WR_STREAMS
+    put nm_wr_w s mul 2.0f32 mb_sigmoid_f32 get params s
+    put nm_wr_ret s sub 1.0f32 mul 0.1f32 mb_sigmoid_f32 neg get params add 3 s
+    put nm_wr_rd s mb_sigmoid_f32 get params add 6 s
+  end
+end
+
+fn nm_wide_residual_rms to void
+  dlen = get nm_dlen 0
+  if eq dlen 0
+    trap 8
+  end
+  ss = 0.0f64
+  for d ulong dlen bound 8192
+    u = get nm_wr_upd d
+    mix = 0.0f32
+    for s ulong NM_WR_STREAMS
+      off = add mul s dlen d
+      nx = add mul u get nm_wr_w s mul get nm_wr_streams off get nm_wr_ret s
+      put nm_wr_streams off nx
+      mix = add mul nx get nm_wr_rd s mix
+    end
+    put nm_wr_dst d mix
+    mv = f64 mix
+    ss = add ss mul mv mv
+  end
+  inv = div 1.0f64 fsqrt add div ss f64 dlen 0.00001f64
+  for d ulong dlen bound 8192
+    put nm_wr_dst d f32 mul mul f64 get nm_wr_dst d inv f64 get nm_wr_nw d
+  end
+end
+
+note Exact IEEE-style FP8 E4M3FN (bias=7, max=448.0, 0x7f/0xff=NaN, no infinities).
+fn nm_fp8_e4m3_to_f32 b uchar to f32
+  v = uint b
+  sgn = shl and shr v 7 1 31
+  exp = and shr v 3 15
+  mnt = and v 7
+  if eq exp 0
+    if eq mnt 0
+      ret bitcast f32 sgn
+    end
+    mag = mul f32 mnt 0.001953125f32
+    if ne sgn 0
+      ret neg mag
+    end
+    ret mag
+  end
+  if and eq exp 15 eq mnt 7
+    ret bitcast f32 uint 0x7fc00000
+  end
+  ret bitcast f32 or sgn or shl add exp 120 23 shl mnt 20
+end
+
+fn nm_f32_to_fp8_e4m3 x f32 to uchar
+  xb = bitcast uint x
+  sgn = shl and shr xb 31 1 7
+  magBits = and xb 0x7fffffff
+  if ge magBits 0x7f800001
+    ret uchar or sgn 0x7f
+  end
+  ax = bitcast f32 magBits
+  if ge ax 448.0f32
+    ret uchar or sgn 0x7e
+  end
+  best = uint 0
+  bestErr = 1.0e30f32
+  for code ulong 127
+    cand = nm_fp8_e4m3_to_f32 uchar code
+    err = fabs sub ax cand
+    if or lt err bestErr and eq err bestErr eq and best 1 1
+      bestErr = err
+      best = uint code
+    end
+  end
+  ret uchar or sgn best
+end
+
+note Round-up power-of-two scale matching sparse_mqa_fp8_cache.py:54-56.
+fn nm_pow2_scale amax f32 to f32
+  if le amax 0.0f32
+    ret 0.0f32
+  end
+  sc = div amax 448.0f32
+  bits = and add bitcast uint sc 0x007fffff 0x7f800000
+  ret bitcast f32 bits
+end
+
+fn nm_put_sc_byte useIk ulong off ulong b uchar to void
+  if eq useIk 0
+    put nm_kv_scratch off b
+  else
+    put nm_ik_scratch off b
+  end
+end
+
+fn nm_get_sc_byte useIk ulong off ulong to uchar
+  if eq useIk 0
+    ret get nm_kv_scratch off
+  end
+  ret get nm_ik_scratch off
+end
+
+fn nm_put_f32_le useIk ulong off ulong v f32 to void
+  bits = bitcast uint v
+  for i ulong 4
+    nm_put_sc_byte useIk add off i uchar and shr bits mul uint i 8 255
+  end
+end
+
+fn nm_get_f32_le useIk ulong off ulong to f32
+  bits = uint 0
+  for i ulong 4
+    bits = or bits shl uint nm_get_sc_byte useIk add off i mul uint i 8
+  end
+  ret bitcast f32 bits
+end
+
+note Quantize 128 f32 values into scratch (useIk=0 -> nm_kv_scratch, 1 -> nm_ik_scratch).
+fn nm_pack_group128 src view f32 * qOff ulong sOff ulong useIk ulong to void
+  amax = 0.0f32
+  for i ulong 128
+    v = fabs get src i
+    if gt v amax
+      amax = v
+    end
+  end
+  sc = nm_pow2_scale amax
+  inv = 0.0f32
+  if gt sc 0.0f32
+    inv = div 1.0f32 sc
+  end
+  for i ulong 128
+    nm_put_sc_byte useIk add qOff i nm_f32_to_fp8_e4m3 mul get src i inv
+  end
+  nm_put_f32_le useIk sOff sc
+end
+
+note Pack one token K[256]+V[256] into exact 528-byte FP8 ds_mla row:
+note   [0..255] K e4m3, [256..511] V e4m3, [512..527] 4 LE f32 scales (per 128 values).
+fn nm_mqa_fp8_pack_row kVec view f32 * vVec view f32 * rowOff ulong to void
+  nm_pack_group128 part kVec 0 128 rowOff add rowOff 512 0
+  nm_pack_group128 part kVec 128 128 add rowOff 128 add rowOff 516 0
+  nm_pack_group128 part vVec 0 128 add rowOff 256 add rowOff 520 0
+  nm_pack_group128 part vVec 128 128 add rowOff 384 add rowOff 524 0
+end
+
+fn nm_mqa_fp8_unpack_row rowOff ulong to void
+  for g ulong 2
+    sk = nm_get_f32_le 0 add rowOff add 512 mul g 4
+    sv = nm_get_f32_le 0 add rowOff add 520 mul g 4
+    for i ulong 128
+      d = add mul g 128 i
+      put nm_tmp_k d mul nm_fp8_e4m3_to_f32 get nm_kv_scratch add rowOff d sk
+      put nm_tmp_v d mul nm_fp8_e4m3_to_f32 get nm_kv_scratch add rowOff add 256 d sv
+    end
+  end
+end
+
+note Sparse MQA nope attention (16Q/1KV, hd=256, scale=1/sqrt(256)=0.0625) for one query head.
+note Reads 528-byte FP8 rows from nm_kv_scratch using nm_idx_ids[0..selLen) (-1 padded); writes nm_mqa_out.
+fn nm_mqa_score_pass qVec view f32 * selLen ulong to f32
+  maxS = -1.0e30f32
+  for j ulong selLen bound 2048
+    if lt get nm_idx_ids j 0
+      put nm_idx_sbuf j -1.0e30f32
+      continue
+    end
+    nm_mqa_fp8_unpack_row mul ulong get nm_idx_ids j NM_MQA_FP8_ROW
+    dot = 0.0f32
+    for d ulong NM_MQA_HD
+      dot = add dot mul get qVec d get nm_tmp_k d
+    end
+    put nm_idx_sbuf j mul dot 0.0625f32
+    if gt get nm_idx_sbuf j maxS
+      maxS = get nm_idx_sbuf j
+    end
+  end
+  ret maxS
+end
+
+fn nm_sparse_mqa_head qVec view f32 * selLen ulong to void
+  maxS = nm_mqa_score_pass qVec selLen
+  for d ulong NM_MQA_HD
+    put nm_mqa_out d 0.0f32
+  end
+  denom = 0.0f64
+  for j ulong selLen bound 2048
+    if lt get nm_idx_ids j 0
+      continue
+    end
+    w = mb_exp_f64 sub f64 get nm_idx_sbuf j f64 maxS
+    denom = add denom w
+    nm_mqa_fp8_unpack_row mul ulong get nm_idx_ids j NM_MQA_FP8_ROW
+    for d ulong NM_MQA_HD
+      put nm_mqa_out d add get nm_mqa_out d mul f32 w get nm_tmp_v d
+    end
+  end
+  if gt denom 0.0f64
+    for d ulong NM_MQA_HD
+      put nm_mqa_out d mul get nm_mqa_out d f32 div 1.0f64 denom
+    end
+  end
+end
+
+note Exact LayerNorm with weight AND bias (eps=1e-6), distinct from RMSNorm.
+fn nm_layernorm_f32 to void
+  dlen = get nm_dlen 0
+  if eq dlen 0
+    trap 8
+  end
+  sum = 0.0f64
+  for d ulong dlen bound 4096
+    sum = add sum f64 get nm_ln_x d
+  end
+  mean = div sum f64 dlen
+  var = 0.0f64
+  for d ulong dlen bound 4096
+    diff = sub f64 get nm_ln_x d mean
+    var = add var mul diff diff
+  end
+  inv = div 1.0f64 fsqrt add div var f64 dlen 0.000001f64
+  for d ulong dlen bound 4096
+    norm = mul sub f64 get nm_ln_x d mean inv
+    put nm_ln_dst d f32 add mul norm f64 get nm_ln_w d f64 get nm_ln_b d
+  end
+end
+
+note Pack/unpack exact 132-byte DSA indexer FP8 K cache row (128B E4M3FN + 4B LE f32 scale).
+fn nm_idx_fp8_pack_row kVec view f32 * rowOff ulong to void
+  nm_pack_group128 kVec rowOff add rowOff 128 1
+end
+
+fn nm_idx_fp8_unpack_row rowOff ulong to void
+  sc = nm_get_f32_le 1 add rowOff 128
+  for d ulong NM_IDX_HD
+    put nm_tmp_ik d mul nm_fp8_e4m3_to_f32 get nm_ik_scratch add rowOff d sc
+  end
+end
+
+note DSA lightning indexer top-k selection (n_heads=4, hd=128, nope, causal s <= qPos).
+note score(s) = sum_h w[h] * relu(dot(q[h], k[s])). Tie-break: lower position index s wins.
+fn nm_idx_insert_topk pos long sc f32 klim ulong to void
+  slot = klim
+  for r ulong klim bound 2048
+    if or lt get nm_idx_ids r 0 gt sc get nm_idx_sbuf r
+      slot = r
+      break
+    end
+  end
+  if lt slot klim
+    j = sub klim 1
+    while gt j slot bound 2048
+      jm = sub j 1
+      put nm_idx_ids j get nm_idx_ids jm
+      put nm_idx_sbuf j get nm_idx_sbuf jm
+      j = jm
+    end
+    put nm_idx_ids slot pos
+    put nm_idx_sbuf slot sc
+  end
+end
+
+fn nm_idx_score_tok q4 view f32 * hW view f32 * s ulong to f32
+  nm_idx_fp8_unpack_row mul s NM_IDX_FP8_ROW
+  sc = 0.0f32
+  for h ulong NM_IDX_H
+    dot = 0.0f32
+    for d ulong NM_IDX_HD
+      dot = add dot mul get q4 add mul h NM_IDX_HD d get nm_tmp_ik d
+    end
+    if gt dot 0.0f32
+      sc = add sc mul get hW h dot
+    end
+  end
+  ret sc
+end
+
+fn nm_dsa_indexer_topk q4 view f32 * hW view f32 * qPos ulong to void
+  for r ulong get nm_topk_lim 0 bound 2048
+    put nm_idx_ids r neg long 1
+    put nm_idx_sbuf r -1.0e38f32
+  end
+  limit = add qPos 1
+  if gt limit get nm_seq_len 0
+    limit = get nm_seq_len 0
+  end
+  for s ulong limit bound 256
+    sc = nm_idx_score_tok q4 hW s
+    put nm_idx_scores s sc
+    nm_idx_insert_topk long s sc get nm_topk_lim 0
+  end
+end
