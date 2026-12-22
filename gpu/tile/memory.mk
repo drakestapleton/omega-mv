@@ -123,7 +123,7 @@ check-memory-ans: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/ordered.host $(D)
 	  cat ids reverse permuted > requests; \
 	  ./fixture.host --ids 1023 1 > before; ./fixture.host --ids 1280 1 > after; \
 	  head -c 7 ids > short; : > empty; \
-	  for mode in emit-ans-x86-elf emit-ans-x86 emit-ans-om emit-ans-unit scan-ans; do \
+	  for mode in emit-ans-x86-elf emit-ans-x86 emit-ans-a64-elf emit-ans-a64 emit-ans-om emit-ans-unit scan-ans; do \
 	    set -- --$$mode 1024 256 128; case $$mode in scan*) set -- "$$@" 128;; esac; \
 	    $(ISOLATED) ./omemc.host "$$@" < table > $$mode; test -s $$mode; \
 	    $(ISOLATED) ./ordered.host "$$@" < table > test.out; cmp $$mode test.out; \
@@ -132,11 +132,34 @@ check-memory-ans: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/ordered.host $(D)
 	    done; \
 	  done; \
 	  $(MINSPECT) scan --strict --json emit-ans-om > generated-ans.scan; \
+	  head -c 16384 table > afront; tail -c 16384 table > aback; \
+	  $(ISOLATED) ./omemc.host --ans-object 0 128 128 256 < afront > aobj0; \
+	  $(ISOLATED) ./omemc.host --ans-object 128 128 128 256 < aback > aobj1; \
+	  $(ISOLATED) ./omemc.host --ans-object 0 256 128 256 < table > aobj2; \
+	  for name in ordered.host; do \
+	    $(ISOLATED) ./$$name --ans-object 0 128 128 256 < afront > test.out; cmp aobj0 test.out; \
+	  done; \
+	  for name in omc omgc; do \
+	    $(ISOLATED) "$$c/$$name" --memory --ans-object 0 128 128 256 < afront > test.out; cmp aobj0 test.out; \
+	  done; \
+	  cat aobj0 aobj1 > aobjs; \
+	  cat aobj0 aobj0 > adup; cat aobj1 aobj0 > aooo; cat aobjs short > aextra; \
+	  cp aobj1 abad; b=$$(dd if=abad bs=1 skip=70 count=1 2>/dev/null | od -An -tu1 | tr -d ' '); \
+	  printf "\\$$(printf '%03o' $$((b ^ 1)))" | dd of=abad bs=1 seek=70 count=1 conv=notrunc 2>/dev/null; \
+	  cat aobj0 abad > acksum; \
+	  for lmode in link-ans-x86 link-ans-a64; do \
+	    $(ISOLATED) ./omemc.host --$$lmode 1024 256 128 < aobjs > $$lmode; test -s $$lmode; \
+	    $(ISOLATED) ./ordered.host --$$lmode 1024 256 128 < aobjs > test.out; cmp $$lmode test.out; \
+	    for name in omc omgc; do \
+	      $(ISOLATED) "$$c/$$name" --memory --$$lmode 1024 256 128 < aobjs > test.out; cmp $$lmode test.out; \
+	    done; \
+	    for bf in aobj0 adup aooo acksum aextra; do \
+	      rc=0; $(ISOLATED) "$$c/omgc" --memory --$$lmode 1024 256 128 < $$bf > refused || rc=$$?; test $$rc = 61; \
+	    done; \
+	  done; \
 	  for f in '1024 256 128' '1 1 8' '17 31 264' '4294967265 31 128' '100 4096 8'; do \
 	    set -- $$f; ./fixture.host --structured "$$@" > problem; \
 	    ./fixture.host --ids "$$1" "$$2" > queries; \
-	    ./fixture.host --reverse "$$1" "$$2" > qrev; \
-	    ./fixture.host --permuted "$$1" "$$2" > qperm; \
 	    $(ISOLATED) "$$c/omgc" --memory --emit-ans-om "$$@" < problem > gen-ans.om; \
 	    { $(HOST_HEADER); cat gen-ans.om; } > prog-ans.om; \
 	    $(ISOLATED) "$$c/omc" < prog-ans.om > run-ans.tmp; \
@@ -167,9 +190,27 @@ check-memory-ans: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/ordered.host $(D)
 	        rc=0; $(ISOLATED) ./tampered.x86 < queries > refused || rc=$$?; test $$rc = 61; test ! -s refused; \
 	      fi; \
 	    fi; \
+	    if command -v qemu-aarch64-static >/dev/null 2>&1; then \
+	      $(ISOLATED) "$$c/omgc" --memory --emit-ans-a64-elf "$$@" < problem > run-ans.a64; \
+	      chmod 700 run-ans.a64; \
+	      qemu-aarch64-static ./run-ans.a64 < queries > reply; cmp problem reply; \
+	      if test "$$1" = 1024; then \
+	        qemu-aarch64-static ./run-ans.a64 < requests > r3; test "$$(wc -c < r3)" -eq 98304; \
+	        head -c 32768 r3 | cmp - problem; \
+	        for q in before after short; do \
+	          rc=0; qemu-aarch64-static ./run-ans.a64 < $$q > refused || rc=$$?; test $$rc = 2; test ! -s refused; \
+	        done; \
+	        cp run-ans.a64 tampered.a64; \
+	        off=$$(($$(wc -c < tampered.a64) - 10)); \
+	        b=$$(dd if=tampered.a64 bs=1 skip=$$off count=1 2>/dev/null | od -An -tu1 | tr -d ' '); \
+	        printf "\\$$(printf '%03o' $$((b ^ 1)))" | dd of=tampered.a64 bs=1 seek=$$off count=1 conv=notrunc 2>/dev/null; \
+	        chmod 700 tampered.a64; \
+	        rc=0; qemu-aarch64-static ./tampered.a64 < queries > refused || rc=$$?; test $$rc = 61; test ! -s refused; \
+	      fi; \
+	    fi; \
 	  done; \
 	  if test "$$(uname -m)" = x86_64; then \
-	    for dist in structured fp8 sparse-fp8 hetero-fp8; do \
+	    for dist in structured fp8 sparse-fp8 hetero-fp8 ple-outlier; do \
 	      ./fixture.host --$$dist 1024 256 128 > $$dist.tbl; \
 	      raw=$$(wc -c < $$dist.tbl); \
 	      mix=$$($(ISOLATED) "$$c/omc" --memory --scan-mix 1024 256 128 256 < $$dist.tbl | awk '{print $$7}'); \
@@ -180,6 +221,29 @@ check-memory-ans: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/ordered.host $(D)
 	      chmod 700 $$dist.x86; \
 	      $(ISOLATED) ./$$dist.x86 < ids > $$dist.out; cmp $$dist.tbl $$dist.out; \
 	    done; \
+	    cp link-ans-x86 link-ans.x86.run; chmod 700 link-ans.x86.run; \
+	    $(ISOLATED) ./link-ans.x86.run < ids > reply; cmp table reply; \
+	    cp link-ans-x86 link-dtamp.x86; off=$$(($$(wc -c < link-dtamp.x86) - 36)); \
+	    b=$$(dd if=link-dtamp.x86 bs=1 skip=$$off count=1 2>/dev/null | od -An -tu1 | tr -d ' '); \
+	    printf "\\$$(printf '%03o' $$((b ^ 1)))" | dd of=link-dtamp.x86 bs=1 seek=$$off count=1 conv=notrunc 2>/dev/null; \
+	    chmod 700 link-dtamp.x86; \
+	    rc=0; $(ISOLATED) ./link-dtamp.x86 < ids > refused || rc=$$?; test $$rc = 61; test ! -s refused; \
+	    ./fixture.host --ple-outlier 5000 8192 128 > big.tbl; \
+	    ./fixture.host --ids 5000 8192 > big.ids; \
+	    : > big.objs; s=0; while test $$s -lt 32; do \
+	      dd if=big.tbl bs=32768 skip=$$s count=1 2>/dev/null | $(ISOLATED) "$$c/omc" --memory --ans-object $$((s * 256)) 256 128 8192 >> big.objs; \
+	      s=$$((s + 1)); \
+	    done; \
+	    $(ISOLATED) "$$c/omgc" --memory --link-ans-x86 5000 8192 128 < big.objs > big.x86; \
+	    test "$$(wc -c < big.x86)" -lt "$$(wc -c < big.tbl)"; \
+	    chmod 700 big.x86; \
+	    $(ISOLATED) ./big.x86 < big.ids > big.out; cmp big.tbl big.out; \
+	    if command -v qemu-aarch64-static >/dev/null 2>&1; then \
+	      $(ISOLATED) "$$c/omgc" --memory --link-ans-a64 5000 8192 128 < big.objs > big.a64; \
+	      test "$$(wc -c < big.a64)" -lt "$$(wc -c < big.tbl)"; \
+	      chmod 700 big.a64; \
+	      qemu-aarch64-static ./big.a64 < big.ids > big.a64.out; cmp big.tbl big.a64.out; \
+	    fi; \
 	  fi; \
 	  for f in '0 0 8' '0 4097 8' '4 1 19' '4294967295 2 8'; do \
 	    rc=0; $(ISOLATED) "$$c/omc" --memory --emit-ans-x86-elf $$f < empty > refused 2> err || rc=$$?; \
@@ -189,7 +253,7 @@ check-memory-ans: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/ordered.host $(D)
 	    rc=0; $(ISOLATED) "$$c/omgc" --memory --emit-ans-x86-elf 1 1 8 < $$f > refused || rc=$$?; \
 	    test $$rc = 61; test ! -s refused; \
 	  done
-	@echo 'PASS memory rANS backend, 5 modes, strict OM-2 scan, 5 shapes, 4 distributions winning vs raw and mix, tamper rc=61 and refusal controls'
+	@echo 'PASS memory rANS v2 backend, 10 modes, strict OM-2 scan, 5 shapes, 5 distributions winning vs raw and mix, 8192-row multi-shard link (x86-64 + QEMU AArch64), tamper rc=61 and refusal controls'
 
 MEM_PROOF_ROOT := deab310b22d4541cd9ba959cb6280bee6ebe7f3528c5cc9800a5e471091ab4fb
 check-memory-proof:
