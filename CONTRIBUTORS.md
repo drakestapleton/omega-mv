@@ -15,6 +15,11 @@ Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table be
 | Codex and OpenAI image generation (under Drake Stapleton's direction) | Prepared the Omega 1.1 release, updated the README banner and prompts for the 408-byte AArch64 and 328-byte x86-64 Linux seeds, and recorded the native x86-64 bootstrap and emulated AArch64 conformance checks in an immutable host receipt. |
 | Codex (under Drake Stapleton's direction) | Built the Omega Pascal diagnostic kit for Hans Kaufmann's dual GTX 1080 Ti setup, including signed DP4A, Q4_K and Q6_K kernels, a reproducible x86-64 build, CPU checks and an optional llama.cpp and Second Wind comparison. Physical Pascal tests remain outstanding. |
 | Codex (under Drake Stapleton’s direction) | Updated the seed challenge verifier to check the Linux machine field and require the stage 3 program to exit with status 7. Added six regression tests. |
+|---|---|
+| Codex (under Drake Stapleton’s direction) | Registered a frozen deployment comparison, including a cross-study check for repeated problems, full shipment sizes, timing and a separate depth transfer test. |
+| Codex (under Drake Stapleton’s direction) | Added a prospective comparison of five frozen discovery policies and independent cost and population audits for the OMK-L experiments. |
+| Codex (under Drake Stapleton’s direction) | Built the OMK-L discovery-policy synthesizer and registered two separate tests against exhaustive search and learned stopping controls. |
+| Codex (under Drake Stapleton’s direction) | Built and tested the OMK-L interpreter, OMK-M discovery and Turing checker. Registered the frozen six-generation search, prediction and storage comparison with Drake’s Wake, Refactor and Sleep protocol. |
 | Codex (under Drake Stapleton’s direction) | Froze the OMK-M Turing pilot selections and recorded the discovered strategy, model costs, comparison traces and pretest checks. |
 | Codex (under Drake Stapleton’s direction) | Registered the OMK-M held-out compression trial, including the search strategies, matched Turing selection and rejection criteria. |
 | Codex (under Drake Stapleton’s direction) | Built the OMAC article-aware Re-Pair experiment and audited all 1,896,304 encoded bytes of the enwik9 prefix with a seeded Omega bit ledger. |
