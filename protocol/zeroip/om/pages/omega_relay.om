@@ -1,0 +1,555 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/pages/omega_relay.om: Pure seeded OM-2 Blind Rendezvous Switch for Interplane Pages.
+note Composed ONLY after om/crypto/sha256_only.om and om/core/wire_cell.om (ZERO decryption crypto linked!).
+note Switches constant-size 1400B OMZ1 cells (OMW1-framed, 1410B) keyed by 32-byte rendezvous tokens
+note with per-circuit cell rate caps and ZERO plaintext visibility (never terminates app TLS or OMNET1).
+note
+note Usage:
+note   omega-relay <port> [--capture <file>] [--rate-cap <N>] [--max-circuits <N>]
+
+const PR_TYPE_REG ulong 10
+const PR_TYPE_REG_ACK ulong 11
+const PR_TYPE_ATTACH ulong 12
+const PR_TYPE_ATTACH_ACK ulong 13
+
+const PR_MAX_PUBS ulong 8
+const PR_MAX_CIRCS ulong 8
+note Linux AArch64: O_WRONLY(1) | O_CREAT(64) | O_TRUNC(512) | O_NOFOLLOW(32768) = 33345
+const PR_O_CAP int 33345
+const PR_MSG_NOSIGNAL int 16384
+
+text pr_use "usage: omega-relay <port> [--capture <file>] [--rate-cap <N>] [--max-circuits <N>]\n"
+text pr_f_cap "--capture"
+text pr_f_rcap "--rate-cap"
+text pr_f_mcirc "--max-circuits"
+text pr_m_ready "RELAY_READY port="
+text pr_m_rcap " rate_cap="
+text pr_m_reg "RELAY_REG_OK\n"
+text pr_m_att "RELAY_ATTACH_OK\n"
+text pr_m_off "RELAY_ATTACH_OFFLINE\n"
+text pr_m_drop "RELAY_RATE_CAP_ENFORCED cells="
+text pr_m_done "RELAY_DONE circuits="
+text pr_nl "\n"
+
+global pr_arg uchar 256
+global pr_cap_path uchar 256
+global pr_cap_plen ulong 1
+global pr_cap_fd long 1
+global pr_sa uchar 16
+global pr_sopt uchar 4
+global pr_wire uchar 1410
+global pr_cell uchar 1400
+global pr_pfd uchar 256
+
+note Publisher waiting table (8 slots)
+global pr_pub_act ulong 8
+global pr_pub_fd long 8
+global pr_pub_tok uchar 256
+
+note Active paired circuits (8 slots)
+global pr_c_act ulong 8
+global pr_c_vis long 8
+global pr_c_pub long 8
+global pr_c_cnt ulong 8
+global pr_c_map ulong 24
+global pr_d_map ulong 24
+
+note Config and counters: 0=rate_cap, 1=max_circuits, 2=completed_circuits, 3=total_cells, 4=rate_drops
+global pr_cfg ulong 8
+
+fn pr_arg_eq idx ulong want view uchar * to bool
+if le argcnt long idx
+ret false
+end
+rn = argread idx pr_arg 0 250
+if ne rn long len want
+ret false
+end
+for i ulong len want bound 64
+if ne get pr_arg i get want i
+ret false
+end
+end
+ret true
+end
+
+fn pr_parse_arg_u64 n ulong to ulong
+if eq n 0
+ret 0
+end
+v = ulong 0
+for i ulong n bound 20
+c = ulong get pr_arg i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 sub c 48
+end
+ret v
+end
+
+fn pr_send_all fd int n ulong to long
+off = ulong 0
+while lt off n bound 4096
+w = waitio fd 4 3000000000
+if le w 0
+ret -1
+end
+k = send fd pr_wire off sub n off PR_MSG_NOSIGNAL
+if le k 0
+ret -1
+end
+off = add off ulong k
+end
+ret 0
+end
+
+fn pr_recv_exact fd int need ulong to long
+got = ulong 0
+while lt got need bound 4096
+w = waitio fd 1 3000000000
+if le w 0
+ret -1
+end
+k = recv fd pr_wire got sub need got 0
+if le k 0
+ret -1
+end
+got = add got ulong k
+end
+ret 0
+end
+
+fn pr_send_cell_loc fd int cell view uchar 1400 to long
+wire = new uchar 1410 0
+if ne zw_wire_encode cell wire 0
+ret -1
+end
+for i ulong ZW_WIRE_SZ
+put pr_wire i get wire i
+end
+ret pr_send_all fd ZW_WIRE_SZ
+end
+
+fn pr_send_pr_cell fd int to long
+c = new uchar 1400 0
+for i ulong ZW_CELL_SZ
+put c i get pr_cell i
+end
+ret pr_send_cell_loc fd c
+end
+
+fn pr_recv_cell fd int to long
+wire = new uchar 1410 0
+c = new uchar 1400 0
+if ne pr_recv_exact fd ZW_WIRE_SZ 0
+ret -1
+end
+for i ulong ZW_WIRE_SZ
+put wire i get pr_wire i
+end
+if ne zw_wire_decode wire ZW_WIRE_SZ c 0
+ret -2
+end
+if eq zw_cell_valid c 0
+ret -3
+end
+for i ulong ZW_CELL_SZ
+put pr_cell i get c i
+end
+ret 0
+end
+
+fn pr_log_capture to void
+cfd = get pr_cap_fd 0
+if lt cfd 0
+ret
+end
+off = ulong 0
+while lt off ZW_CELL_SZ bound 16
+k = write int cfd pr_cell off sub ZW_CELL_SZ off
+if le k 0
+break
+end
+off = add off ulong k
+end
+end
+
+fn pr_put_pfd slot ulong fd int ev ulong to void
+o = mul slot 8
+u = ulong fd
+put pr_pfd o uchar and u 255
+put pr_pfd add o 1 uchar and shr u 8 255
+put pr_pfd add o 2 uchar and shr u 16 255
+put pr_pfd add o 3 uchar and shr u 24 255
+put pr_pfd add o 4 uchar and ev 255
+put pr_pfd add o 5 uchar and shr ev 8 255
+put pr_pfd add o 6 0
+put pr_pfd add o 7 0
+end
+
+fn pr_get_revents slot ulong to ulong
+o = add mul slot 8 6
+ret or ulong get pr_pfd o shl ulong get pr_pfd add o 1 8
+end
+
+fn pr_tok_eq_slot s ulong to ulong
+d = uchar 0
+base = mul s 32
+for i ulong 32
+d = or d xor get pr_pub_tok add base i get pr_cell add 8 i
+end
+if eq d 0
+ret 1
+end
+ret 0
+end
+
+fn pr_pub_store fd long to ulong
+for s ulong PR_MAX_PUBS
+if eq get pr_pub_act s 1
+if eq pr_tok_eq_slot s 1
+old_fd = get pr_pub_fd s
+cf = fclose int old_fd
+put pr_pub_fd s fd
+ret 0
+end
+end
+end
+for s ulong PR_MAX_PUBS
+if eq get pr_pub_act s 0
+put pr_pub_act s 1
+put pr_pub_fd s fd
+for i ulong 32
+put pr_pub_tok add mul s 32 i get pr_cell add 8 i
+end
+ret 0
+end
+end
+ret 1
+end
+
+fn pr_pub_take to long
+for s ulong PR_MAX_PUBS
+if eq get pr_pub_act s 1
+if eq pr_tok_eq_slot s 1
+pfd = get pr_pub_fd s
+put pr_pub_act s 0
+put pr_pub_fd s -1
+note If waiting publisher already closed (EOF/HUP), evict and report OFFLINE
+w = waitio int pfd 1 0
+if ne w 0
+cf = fclose int pfd
+ret -1
+end
+ret pfd
+end
+end
+end
+ret -1
+end
+
+fn pr_circ_alloc vfd long pfd long to ulong
+for c ulong PR_MAX_CIRCS
+if eq get pr_c_act c 0
+put pr_c_act c 1
+put pr_c_vis c vfd
+put pr_c_pub c pfd
+put pr_c_cnt c 0
+ret 0
+end
+end
+ret 1
+end
+
+fn pr_circ_close c ulong to void
+if eq get pr_c_act c 0
+ret
+end
+vfd = get pr_c_vis c
+pfd = get pr_c_pub c
+if ge vfd 0
+s1 = shutdown int vfd 2
+c1 = fclose int vfd
+end
+if ge pfd 0
+s2 = shutdown int pfd 2
+c2 = fclose int pfd
+end
+put pr_c_act c 0
+put pr_c_vis c -1
+put pr_c_pub c -1
+put pr_c_cnt c 0
+put pr_cfg 2 add get pr_cfg 2 1
+end
+
+fn pr_send_ack fd int ack_type ulong status ulong to void
+tok = new uchar 32 0
+z = new uchar 32 0
+ack = new uchar 1400 0
+for i ulong 32
+put tok i get pr_cell add 8 i
+end
+zw_cell_init ack ack_type tok z
+put ack ZW_HDR_SZ uchar and status 255
+rc = pr_send_cell_loc fd ack
+end
+
+fn pr_handle_new_conn cfd int to void
+if ne pr_recv_cell cfd 0
+cf = fclose cfd
+ret
+end
+ctype = ulong get pr_cell 5
+if eq ctype PR_TYPE_REG
+pr_log_capture
+if eq pr_pub_store long cfd 0
+pr_send_ack cfd PR_TYPE_REG_ACK 0
+zw_wstr pr_m_reg
+else
+pr_send_ack cfd PR_TYPE_REG_ACK 2
+cf = fclose cfd
+end
+ret
+end
+if eq ctype PR_TYPE_ATTACH
+pr_log_capture
+pfd = pr_pub_take
+if lt pfd 0
+pr_send_ack cfd PR_TYPE_ATTACH_ACK 1
+zw_wstr pr_m_off
+cf = fclose cfd
+put pr_cfg 2 add get pr_cfg 2 1
+ret
+end
+if ne pr_circ_alloc long cfd pfd 0
+pr_send_ack cfd PR_TYPE_ATTACH_ACK 2
+cf1 = fclose cfd
+cf2 = fclose int pfd
+ret
+end
+pr_send_ack cfd PR_TYPE_ATTACH_ACK 0
+zw_wstr pr_m_att
+ret
+end
+cf = fclose cfd
+end
+
+fn pr_forward_one c ulong from_vis ulong to void
+src_fd = get pr_c_pub c
+dst_fd = get pr_c_vis c
+if eq from_vis 1
+src_fd = get pr_c_vis c
+dst_fd = get pr_c_pub c
+end
+if ne pr_recv_cell int src_fd 0
+pr_circ_close c
+ret
+end
+cnt = get pr_c_cnt c
+rcap = get pr_cfg 0
+if ge cnt rcap
+put pr_cfg 4 add get pr_cfg 4 1
+zw_wstr pr_m_drop
+zw_wu64 cnt
+zw_wstr pr_nl
+pr_circ_close c
+ret
+end
+note Blind opaque switch: log raw 1400B cell and forward untouched (zero decryption!)
+pr_log_capture
+if ne pr_send_pr_cell int dst_fd 0
+pr_circ_close c
+ret
+end
+put pr_c_cnt c add cnt 1
+put pr_cfg 3 add get pr_cfg 3 1
+end
+
+fn pr_listen_loopback port ulong to long
+fd = socknew 2 1 0
+if lt fd 0
+ret -1
+end
+put pr_sopt 0 1
+put pr_sopt 1 0
+put pr_sopt 2 0
+put pr_sopt 3 0
+sr = sockopt int fd 1 2 pr_sopt 0 4
+for i ulong 16
+put pr_sa i 0
+end
+put pr_sa 0 2
+put pr_sa 1 0
+put pr_sa 2 uchar and shr port 8 255
+put pr_sa 3 uchar and port 255
+put pr_sa 4 127
+put pr_sa 5 0
+put pr_sa 6 0
+put pr_sa 7 1
+if ne bind int fd pr_sa 0 16 0
+cf = fclose int fd
+ret -2
+end
+if ne listen int fd 16 0
+cf = fclose int fd
+ret -3
+end
+ret fd
+end
+
+fn pr_poll_step lfd int to void
+pr_put_pfd 0 lfd 1
+ns = ulong 1
+for c ulong PR_MAX_CIRCS
+if eq get pr_c_act c 1
+pr_put_pfd ns int get pr_c_vis c 1
+put pr_c_map ns c
+put pr_d_map ns 1
+ns = add ns 1
+pr_put_pfd ns int get pr_c_pub c 1
+put pr_c_map ns c
+put pr_d_map ns 0
+ns = add ns 1
+end
+end
+pr = pollfds pr_pfd 0 mul ns 8 100000000
+if le pr 0
+ret
+end
+if ne and pr_get_revents 0 1 0
+cfd = accept lfd 0
+if ge cfd 0
+pr_handle_new_conn int cfd
+end
+end
+for s ulong sub ns 1 bound 16
+idx = add s 1
+rev = pr_get_revents idx
+if ne rev 0
+ci = get pr_c_map idx
+if eq get pr_c_act ci 1
+if ne and rev 1 0
+pr_forward_one ci get pr_d_map idx
+else
+pr_circ_close ci
+end
+end
+end
+end
+end
+
+fn main to int
+if lt argcnt 2
+zw_wstr pr_use
+ret 2
+end
+an = argread 1 pr_arg 0 32
+if le an 0
+zw_wstr pr_use
+ret 2
+end
+port = pr_parse_arg_u64 ulong an
+if or lt port 1024 gt port 65535
+zw_wstr pr_use
+ret 2
+end
+put pr_cfg 0 256
+put pr_cfg 1 0
+put pr_cfg 2 0
+put pr_cfg 3 0
+put pr_cfg 4 0
+put pr_cap_fd 0 -1
+put pr_cap_plen 0 0
+for s ulong PR_MAX_PUBS
+put pr_pub_act s 0
+put pr_pub_fd s -1
+end
+for c ulong PR_MAX_CIRCS
+put pr_c_act c 0
+put pr_c_vis c -1
+put pr_c_pub c -1
+put pr_c_cnt c 0
+end
+ai = ulong 2
+while lt ai ulong argcnt bound 32
+if pr_arg_eq ai pr_f_cap
+ai = add ai 1
+if lt ai ulong argcnt
+cn = argread ai pr_cap_path 0 250
+if gt cn 0
+put pr_cap_plen 0 ulong cn
+end
+end
+ai = add ai 1
+continue
+end
+if pr_arg_eq ai pr_f_rcap
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pr_arg 0 32
+if gt rn 0
+v = pr_parse_arg_u64 ulong rn
+if gt v 0
+put pr_cfg 0 v
+end
+end
+end
+ai = add ai 1
+continue
+end
+if pr_arg_eq ai pr_f_mcirc
+ai = add ai 1
+if lt ai ulong argcnt
+mn = argread ai pr_arg 0 32
+if gt mn 0
+put pr_cfg 1 pr_parse_arg_u64 ulong mn
+end
+end
+ai = add ai 1
+continue
+end
+ai = add ai 1
+end
+if gt get pr_cap_plen 0 0
+cfd = fopen pr_cap_path 0 get pr_cap_plen 0 PR_O_CAP 384
+if lt cfd 0
+ret 3
+end
+put pr_cap_fd 0 cfd
+end
+lfd = pr_listen_loopback port
+if lt lfd 0
+ret 4
+end
+zw_wstr pr_m_ready
+zw_wu64 port
+zw_wstr pr_m_rcap
+zw_wu64 get pr_cfg 0
+zw_wstr pr_nl
+for tick ulong 1000000 bound 1000000
+mc = get pr_cfg 1
+if and gt mc 0 ge get pr_cfg 2 mc
+break
+end
+pr_poll_step int lfd
+end
+for c ulong PR_MAX_CIRCS
+pr_circ_close c
+end
+for s ulong PR_MAX_PUBS
+if eq get pr_pub_act s 1
+cfp = fclose int get pr_pub_fd s
+put pr_pub_act s 0
+end
+end
+cfl = fclose int lfd
+if ge get pr_cap_fd 0 0
+fs = fsync int get pr_cap_fd 0
+cfc = fclose int get pr_cap_fd 0
+end
+zw_wstr pr_m_done
+zw_wu64 get pr_cfg 2
+zw_wstr pr_nl
+ret 0
+end

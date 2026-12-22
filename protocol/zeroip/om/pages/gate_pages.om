@@ -1,0 +1,1144 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/pages/gate_pages.om: Pure seeded OM-2 live loopback E2E + negative/mutant test harness.
+note Composed after sha2.om, hkdf.om, chacha.om, x25519.om, ed25519.om, ed_sign.om, wire_cell.om, common.om.
+note Subcommands:
+note   gate-pages gen-fixtures <workdir>
+note   gate-pages test-omnet1 <port> <url> <expect_status> <expect_sub> <forbid_sub> <min_scripts> <min_trackers>
+note   gate-pages test-socks5 <port> <domain> <path> <expect_http> <expect_src> <expect_body_or_wasm>
+note   gate-pages scan-capture <capture_file> <sentinel>
+note   gate-pages test-ratecap <relay_port> <app_pk_hex> <cap>
+note   gate-pages test-symlink <base_dir> <rel_path>
+
+const GP_O_WCT int 33345
+note Linux AArch64: O_WRONLY(1) | O_CREAT(64) | O_TRUNC(512) | O_NOFOLLOW(32768) = 33345
+
+text gp_use "usage: gate-pages gen-fixtures|test-omnet1|test-socks5|scan-capture|test-ratecap|test-symlink ...\n"
+text gp_c_gen "gen-fixtures"
+text gp_c_omn "test-omnet1"
+text gp_c_s5 "test-socks5"
+text gp_c_scan "scan-capture"
+text gp_c_rcap "test-ratecap"
+text gp_c_sym "test-symlink"
+
+text gp_s_pubroot "/pub_root"
+text gp_s_fbdir "/fallback_git"
+text gp_s_charter "/org.manifest"
+text gp_s_chtamp "/org.manifest.tampered"
+text gp_s_chdup "/org.manifest.dupfounder"
+text gp_s_index "/index.html"
+text gp_s_native "/native.omn1"
+text gp_s_hostile "/hostile.html"
+text gp_s_wasm "/app.wasm"
+text gp_s_css "/style.css"
+text gp_s_mir "/PAGES-MIRROR.manifest"
+
+text gp_idx_html "<!doctype html><html><head><title>Interplane Sovereign Page</title></head><body><h1>Interplane Sovereign Page</h1><p>OMEGA_ZEROIP_SECRET_SENTINEL_9F3A7C2E</p></body></html>\n"
+text gp_hos_html "<!doctype html><html><head><title>Hostile Page</title></head><body><h1>Safety Check</h1><script>evil_xss_payload()</script><img src=\"https://google-analytics.com/pixel\" width=\"1\" height=\"1\"><a href=\"javascript:steal_cookie()\" onclick=\"pwn_box()\">Clean Prose Remains</a></body></html>\n"
+text gp_css_txt "body { background: #0a1020; color: #e6eef8; }\n"
+text gp_nat_title "Native OMNET1 App"
+text gp_nat_body "# Sovereign OMNET1\nOMEGA_ZEROIP_SECRET_SENTINEL_9F3A7C2E\n"
+
+text gp_ch_l1 "ORG-CHARTER v1\norg_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nthreshold=2/3\n"
+text gp_ch_f "founder="
+text gp_ch_p1 "page=demo "
+text gp_ch_p2 " dual demo-pages:pages\n"
+text gp_ch_s0 "sig=0 "
+text gp_ch_s1 "sig=1 "
+text gp_mir_l1 "PAGES-MIRROR v1\napp=demo\n"
+text gp_mir_f1 "file=index.html "
+text gp_mir_f2 "file=native.omn1 "
+text gp_mir_f3 "file=hostile.html "
+text gp_mir_f4 "file=app.wasm "
+text gp_mir_f5 "file=style.css "
+text gp_mir_sig "sig="
+text gp_nl "\n"
+
+text gp_out_as "APP_SEED="
+text gp_out_ks "ATTACKER_SEED="
+text gp_out_pk "APP_PK="
+text gp_wasm_tag "wasm"
+text gp_dash "-"
+text gp_ok_omn "PASS test-omnet1 status="
+text gp_ok_sc " scripts="
+text gp_ok_tr " trackers="
+text gp_ok_s5 "PASS test-socks5 http="
+text gp_ok_scan "PASS scan-capture cells="
+text gp_ok_hits " sentinel_hits=0 mutant_hits="
+text gp_ok_rcap "PASS test-ratecap sent_before_close="
+text gp_ok_sym "PASS test-symlink refused_errno="
+text gp_fail_msg "FAIL "
+
+global gp_arg uchar 512
+global gp_work uchar 512
+global gp_pbuf uchar 600
+global gp_outbuf uchar 65536
+global gp_capbuf uchar 65536
+global gp_rxbuf uchar 65536
+
+fn gp_arg_eq idx ulong want view uchar * to bool
+if le argcnt long idx
+ret false
+end
+rn = argread idx gp_arg 0 500
+if ne rn long len want
+ret false
+end
+for i ulong len want bound 64
+if ne get gp_arg i get want i
+ret false
+end
+end
+ret true
+end
+
+fn gp_parse_arg_u64 n ulong to ulong
+if eq n 0
+ret 0
+end
+v = ulong 0
+for i ulong n bound 20
+c = ulong get gp_arg i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 sub c 48
+end
+ret v
+end
+
+fn gp_build_path wlen ulong s1 view uchar * s2 view uchar * to ulong
+p = ulong 0
+for i ulong wlen bound 400
+put gp_pbuf p get gp_work i
+p = add p 1
+end
+for i ulong len s1 bound 64
+put gp_pbuf p get s1 i
+p = add p 1
+end
+for i ulong len s2 bound 64
+put gp_pbuf p get s2 i
+p = add p 1
+end
+ret p
+end
+
+fn gp_write_outbuf plen ulong n ulong to ulong
+fd = fopen gp_pbuf 0 plen GP_O_WCT 420
+if lt fd 0
+ret 1
+end
+off = ulong 0
+while lt off n bound 1024
+k = write int fd gp_outbuf off sub n off
+if le k 0
+cf = fclose int fd
+ret 2
+end
+off = add off ulong k
+end
+fs = fsync int fd
+cf = fclose int fd
+ret 0
+end
+
+fn gp_put_outbuf pos ulong s view uchar * to ulong
+p = pos
+for i ulong len s bound 1024
+put gp_outbuf p get s i
+p = add p 1
+end
+ret p
+end
+
+fn gp_put_hex pos ulong src view uchar * n ulong to ulong
+hex = new uchar 128 0
+pg_hex_enc src n hex
+p = pos
+for i ulong mul n 2 bound 128
+put gp_outbuf p get hex i
+p = add p 1
+end
+ret p
+end
+
+fn gp_fill_wasm dst edit uchar 24 to void
+note Valid minimal 24-byte WebAssembly module (magic + version 1 + empty function)
+put dst 0 0x00
+put dst 1 0x61
+put dst 2 0x73
+put dst 3 0x6d
+put dst 4 0x01
+put dst 5 0x00
+put dst 6 0x00
+put dst 7 0x00
+put dst 8 0x01
+put dst 9 0x04
+put dst 10 0x01
+put dst 11 0x60
+put dst 12 0x00
+put dst 13 0x00
+put dst 14 0x03
+put dst 15 0x02
+put dst 16 0x01
+put dst 17 0x00
+put dst 18 0x0a
+put dst 19 0x04
+put dst 20 0x01
+put dst 21 0x02
+put dst 22 0x00
+put dst 23 0x0b
+end
+
+fn gp_sign_outbuf seed view uchar 32 n ulong sig edit uchar 64 to void
+mb = new uchar 65536 0
+for i ulong n bound 32000
+put mb i get gp_outbuf i
+end
+ues_sign seed mb n sig
+end
+
+fn gp_write_site_files wlen ulong sub_dir view uchar * nat_len ulong to ulong
+wasm = new uchar 24 0
+gp_fill_wasm wasm
+note index.html
+pl = gp_build_path wlen sub_dir gp_s_index
+for i ulong len gp_idx_html bound 512
+put gp_outbuf i get gp_idx_html i
+end
+if ne gp_write_outbuf pl len gp_idx_html 0
+ret 1
+end
+note hostile.html
+pl = gp_build_path wlen sub_dir gp_s_hostile
+for i ulong len gp_hos_html bound 512
+put gp_outbuf i get gp_hos_html i
+end
+if ne gp_write_outbuf pl len gp_hos_html 0
+ret 2
+end
+note style.css
+pl = gp_build_path wlen sub_dir gp_s_css
+for i ulong len gp_css_txt bound 512
+put gp_outbuf i get gp_css_txt i
+end
+if ne gp_write_outbuf pl len gp_css_txt 0
+ret 3
+end
+note app.wasm
+pl = gp_build_path wlen sub_dir gp_s_wasm
+for i ulong 24
+put gp_outbuf i get wasm i
+end
+if ne gp_write_outbuf pl 24 0
+ret 4
+end
+note native.omn1 (already built in pg_omn_resp[0..nat_len))
+pl = gp_build_path wlen sub_dir gp_s_native
+for i ulong nat_len bound 4096
+put gp_outbuf i get pg_omn_resp i
+end
+if ne gp_write_outbuf pl nat_len 0
+ret 5
+end
+ret 0
+end
+
+global gp_f0_s uchar 32
+global gp_f1_s uchar 32
+global gp_f2_s uchar 32
+global gp_ap_s uchar 32
+global gp_at_s uchar 32
+global gp_f0_pk uchar 32
+global gp_f1_pk uchar 32
+global gp_f2_pk uchar 32
+global gp_ap_pk uchar 32
+global gp_nat_copy uchar 256
+global gp_nat_len ulong 1
+
+fn gp_init_keys to void
+s = new uchar 32 0
+pk = new uchar 32 0
+for i ulong 32
+put s i uchar add 17 i
+put gp_f0_s i get s i
+end
+ues_pubkey s pk
+for i ulong 32
+put gp_f0_pk i get pk i
+put s i uchar add 34 i
+put gp_f1_s i get s i
+end
+ues_pubkey s pk
+for i ulong 32
+put gp_f1_pk i get pk i
+put s i uchar add 51 i
+put gp_f2_s i get s i
+end
+ues_pubkey s pk
+for i ulong 32
+put gp_f2_pk i get pk i
+put s i uchar add 68 i
+put gp_ap_s i get s i
+end
+ues_pubkey s pk
+for i ulong 32
+put gp_ap_pk i get pk i
+put gp_at_s i uchar add 153 i
+end
+end
+
+fn gp_append_ch_sig pos ulong pre_len ulong which ulong to ulong
+sd = new uchar 32 0
+sig = new uchar 64 0
+for i ulong 32
+if eq which 0
+put sd i get gp_f0_s i
+else
+put sd i get gp_f1_s i
+end
+end
+gp_sign_outbuf sd pre_len sig
+p = pos
+if eq which 0
+p = gp_put_outbuf p gp_ch_s0
+else
+p = gp_put_outbuf p gp_ch_s1
+end
+p = gp_put_hex p sig 64
+ret gp_put_outbuf p gp_nl
+end
+
+fn gp_gen_charter wlen ulong to ulong
+pk = new uchar 32 0
+empty_s = new uchar 1 0
+p = ulong 0
+p = gp_put_outbuf p gp_ch_l1
+for i ulong 32
+put pk i get gp_f0_pk i
+end
+p = gp_put_outbuf p gp_ch_f
+p = gp_put_hex p pk 32
+p = gp_put_outbuf p gp_nl
+for i ulong 32
+put pk i get gp_f1_pk i
+end
+p = gp_put_outbuf p gp_ch_f
+p = gp_put_hex p pk 32
+p = gp_put_outbuf p gp_nl
+for i ulong 32
+put pk i get gp_f2_pk i
+end
+p = gp_put_outbuf p gp_ch_f
+p = gp_put_hex p pk 32
+p = gp_put_outbuf p gp_nl
+for i ulong 32
+put pk i get gp_ap_pk i
+end
+p = gp_put_outbuf p gp_ch_p1
+p = gp_put_hex p pk 32
+p = gp_put_outbuf p gp_ch_p2
+pre_len = p
+p = gp_append_ch_sig p pre_len 0
+p = gp_append_ch_sig p pre_len 1
+pl = gp_build_path wlen gp_s_charter part empty_s 0 0
+if ne gp_write_outbuf pl p 0
+ret 5
+end
+note Flip 1 byte in fallback-repo:branch ('s' -> 'r') so syntax stays valid and Ed25519 sig check (rc=14) catches it
+tpos = sub pre_len 2
+tv = xor get gp_outbuf tpos 1
+put gp_outbuf tpos tv
+pl = gp_build_path wlen gp_s_chtamp part empty_s 0 0
+if ne gp_write_outbuf pl p 0
+ret 6
+end
+note Build duplicate-founder-pubkey charter (f0 repeated twice, both sig=0 and sig=1 valid under f0)
+p = ulong 0
+p = gp_put_outbuf p gp_ch_l1
+for i ulong 32
+put pk i get gp_f0_pk i
+end
+p = gp_put_outbuf p gp_ch_f
+p = gp_put_hex p pk 32
+p = gp_put_outbuf p gp_nl
+p = gp_put_outbuf p gp_ch_f
+p = gp_put_hex p pk 32
+p = gp_put_outbuf p gp_nl
+for i ulong 32
+put pk i get gp_f2_pk i
+end
+p = gp_put_outbuf p gp_ch_f
+p = gp_put_hex p pk 32
+p = gp_put_outbuf p gp_nl
+for i ulong 32
+put pk i get gp_ap_pk i
+end
+p = gp_put_outbuf p gp_ch_p1
+p = gp_put_hex p pk 32
+p = gp_put_outbuf p gp_ch_p2
+pre_len = p
+p = gp_append_ch_sig p pre_len 0
+p = gp_append_ch_sig p pre_len 0
+pl = gp_build_path wlen gp_s_chdup part empty_s 0 0
+if ne gp_write_outbuf pl p 0
+ret 6
+end
+ret 0
+end
+
+fn gp_gen_mirror wlen ulong to ulong
+ap_s = new uchar 32 0
+sig0 = new uchar 64 0
+dig = new uchar 32 0
+wasm = new uchar 24 0
+nat_loc = new uchar 256 0
+for i ulong 32
+put ap_s i get gp_ap_s i
+end
+nat_len = get gp_nat_len 0
+for i ulong nat_len bound 256
+put nat_loc i get gp_nat_copy i
+end
+gp_fill_wasm wasm
+p = ulong 0
+p = gp_put_outbuf p gp_mir_l1
+sha256_oneshot gp_idx_html dig
+p = gp_put_outbuf p gp_mir_f1
+p = gp_put_hex p dig 32
+p = gp_put_outbuf p gp_nl
+sha256_oneshot part nat_loc 0 nat_len dig
+p = gp_put_outbuf p gp_mir_f2
+p = gp_put_hex p dig 32
+p = gp_put_outbuf p gp_nl
+sha256_oneshot gp_hos_html dig
+p = gp_put_outbuf p gp_mir_f3
+p = gp_put_hex p dig 32
+p = gp_put_outbuf p gp_nl
+sha256_oneshot wasm dig
+p = gp_put_outbuf p gp_mir_f4
+p = gp_put_hex p dig 32
+p = gp_put_outbuf p gp_nl
+sha256_oneshot gp_css_txt dig
+p = gp_put_outbuf p gp_mir_f5
+p = gp_put_hex p dig 32
+p = gp_put_outbuf p gp_nl
+gp_sign_outbuf ap_s p sig0
+p = gp_put_outbuf p gp_mir_sig
+p = gp_put_hex p sig0 64
+p = gp_put_outbuf p gp_nl
+pl = gp_build_path wlen gp_s_fbdir gp_s_mir
+if ne gp_write_outbuf pl p 0
+ret 7
+end
+ret 0
+end
+
+fn gp_print_keys to void
+ap_s = new uchar 32 0
+at_s = new uchar 32 0
+ap_pk = new uchar 32 0
+for i ulong 32
+put ap_s i get gp_ap_s i
+put at_s i get gp_at_s i
+put ap_pk i get gp_ap_pk i
+end
+zw_wstr gp_out_as
+zw_whex ap_s 32
+zw_wstr gp_nl
+zw_wstr gp_out_ks
+zw_whex at_s 32
+zw_wstr gp_nl
+zw_wstr gp_out_pk
+zw_whex ap_pk 32
+zw_wstr gp_nl
+end
+
+fn gp_build_native_copy to ulong
+pg_omn_reset
+pg_omn_tputs gp_nat_title
+pg_omn_bputs gp_nat_body
+nat_len = pg_omn_build PG_OMN_OK PG_RSP_NATIVE_OM
+put gp_nat_len 0 nat_len
+for i ulong nat_len bound 256
+put gp_nat_copy i get pg_omn_resp i
+end
+ret nat_len
+end
+
+fn gp_cmd_gen_fixtures to int
+empty_s = new uchar 1 0
+if lt argcnt 3
+zw_wstr gp_use
+ret 2
+end
+wn = argread 2 gp_work 0 380
+if le wn 0
+ret 2
+end
+wlen = ulong wn
+gp_init_keys
+md0 = makedir gp_work 0 wlen 493
+pl = gp_build_path wlen gp_s_pubroot part empty_s 0 0
+md1 = makedir gp_pbuf 0 pl 493
+pl = gp_build_path wlen gp_s_fbdir part empty_s 0 0
+md2 = makedir gp_pbuf 0 pl 493
+nat_len = gp_build_native_copy
+if ne gp_write_site_files wlen gp_s_pubroot nat_len 0
+ret 3
+end
+if ne gp_write_site_files wlen gp_s_fbdir nat_len 0
+ret 4
+end
+rc = gp_gen_charter wlen
+if ne rc 0
+ret int rc
+end
+rc = gp_gen_mirror wlen
+if ne rc 0
+ret int rc
+end
+gp_print_keys
+ret 0
+end
+
+fn gp_rx_match_at base ulong ned view uchar * nlen ulong to bool
+for j ulong nlen bound 256
+a = get gp_rxbuf add base j
+b = get ned j
+if ne a b
+ret false
+end
+end
+ret true
+end
+
+note Substring search inside gp_rxbuf[off..off+hay_len)
+fn gp_rx_contains off ulong hay_len ulong ned view uchar * nlen ulong to ulong
+if or eq nlen 0 lt hay_len nlen
+ret 0
+end
+lim = add sub hay_len nlen 1
+for i ulong lim bound 65536
+if gp_rx_match_at add off i ned nlen
+ret 1
+end
+end
+ret 0
+end
+
+global gp_omn_hdr uchar 56
+global gp_rx_tot ulong 1
+
+fn gp_store_omn_chunk chunk view uchar * got ulong need ulong to void
+base = add 56 got
+for i ulong need bound 4096
+b = get chunk i
+put pg_omn_resp add base i b
+put gp_rxbuf add got i b
+end
+end
+
+fn gp_omnet_exchange port ulong url view uchar * ulen ulong to ulong
+req = new uchar 520 0
+hdr = new uchar 56 0
+chunk = new uchar 4096 0
+fd = pg_connect_loopback port
+if lt fd 0
+ret 10
+end
+put req 0 79
+put req 1 77
+put req 2 78
+put req 3 49
+pg_put_u16le req 4 0
+pg_put_u16le req 6 ulen
+for i ulong ulen bound 500
+put req add 8 i get url i
+end
+if ne pg_tcp_send_all int fd part req 0 add 8 ulen add 8 ulen 0
+cf = fclose int fd
+ret 11
+end
+if ne pg_tcp_recv_exact int fd hdr 56 8000 0
+cf = fclose int fd
+ret 12
+end
+for i ulong 56
+put pg_omn_resp i get hdr i
+put gp_omn_hdr i get hdr i
+end
+tot = add pg_get_u32le hdr 48 pg_get_u32le hdr 52
+if gt tot 65000
+cf = fclose int fd
+ret 13
+end
+got = ulong 0
+while lt got tot bound 64
+need = sub tot got
+if gt need 4096
+need = 4096
+end
+if ne pg_tcp_recv_exact int fd chunk need 8000 0
+cf = fclose int fd
+ret 14
+end
+gp_store_omn_chunk chunk got need
+got = add got need
+end
+cf = fclose int fd
+if ne pg_omn_verify_resp add 56 tot 0
+ret 15
+end
+put gp_rx_tot 0 tot
+ret 0
+end
+
+fn gp_check_arg_sub idx ulong tot ulong must_have ulong to ulong
+subb = new uchar 256 0
+n = argread idx subb 0 250
+if le n 0
+ret 0
+end
+if eq n 1
+if eq get subb 0 45
+ret 0
+end
+end
+has = gp_rx_contains 0 tot subb ulong n
+if eq must_have 1
+if eq has 0
+ret 1
+end
+else
+if ne has 0
+ret 1
+end
+end
+ret 0
+end
+
+fn gp_check_arg_body idx ulong tot ulong to ulong
+subb = new uchar 256 0
+wasm = new uchar 24 0
+n = argread idx subb 0 250
+if le n 0
+ret 0
+end
+if eq n 1
+if eq get subb 0 45
+ret 0
+end
+end
+is_wasm = false
+if eq n 4
+if eq get subb 0 119
+if eq get subb 1 97
+if eq get subb 2 115
+if eq get subb 3 109
+is_wasm = true
+end
+end
+end
+end
+end
+if is_wasm
+gp_fill_wasm wasm
+if eq gp_rx_contains 0 tot part wasm 0 8 8 0
+ret 21
+end
+ret 0
+end
+if eq gp_rx_contains 0 tot subb ulong n 0
+ret 22
+end
+ret 0
+end
+
+fn gp_cmd_test_omnet1 to int
+url = new uchar 512 0
+hdr = new uchar 56 0
+if lt argcnt 9
+zw_wstr gp_use
+ret 2
+end
+an = argread 2 gp_arg 0 32
+port = gp_parse_arg_u64 ulong an
+un = argread 3 url 0 500
+if le un 0
+ret 2
+end
+erc = gp_omnet_exchange port url ulong un
+if ne erc 0
+ret int erc
+end
+for i ulong 56
+put hdr i get gp_omn_hdr i
+end
+an = argread 4 gp_arg 0 32
+exp_st = gp_parse_arg_u64 ulong an
+st = pg_get_u16le hdr 4
+tr = pg_get_u32le hdr 40
+sc = pg_get_u32le hdr 44
+if ne st exp_st
+ret 16
+end
+an = argread 7 gp_arg 0 32
+if lt sc gp_parse_arg_u64 ulong an
+ret 17
+end
+an = argread 8 gp_arg 0 32
+if lt tr gp_parse_arg_u64 ulong an
+ret 18
+end
+tot = get gp_rx_tot 0
+if ne gp_check_arg_sub 5 tot 1 0
+ret 19
+end
+if ne gp_check_arg_sub 6 tot 0 0
+ret 20
+end
+zw_wstr gp_ok_omn
+zw_wu64 st
+zw_wstr gp_ok_sc
+zw_wu64 sc
+zw_wstr gp_ok_tr
+zw_wu64 tr
+zw_wstr gp_nl
+ret 0
+end
+
+fn gp_s5_read_resp fd int to ulong
+chunk = new uchar 4096 0
+got = ulong 0
+for step ulong 64
+if ge got 65000
+break
+end
+w = waitio fd 1 5000000000
+if le w 0
+break
+end
+k = recv fd chunk 0 4096 0
+if le k 0
+break
+end
+for i ulong ulong k bound 4096
+if lt add got i 65500
+put gp_rxbuf add got i get chunk i
+end
+end
+got = add got ulong k
+end
+if lt got 16
+ret 18
+end
+put gp_rx_tot 0 got
+ret 0
+end
+
+fn gp_s5_handshake fd int dom view uchar * to ulong
+sbuf = new uchar 300 0
+dlen = len dom
+put sbuf 0 5
+put sbuf 1 1
+put sbuf 2 0
+if ne pg_tcp_send_all fd part sbuf 0 3 3 0
+ret 11
+end
+if ne pg_tcp_recv_exact fd sbuf 2 5000 0
+ret 12
+end
+if or ne get sbuf 0 5 ne get sbuf 1 0
+ret 13
+end
+put sbuf 0 5
+put sbuf 1 1
+put sbuf 2 0
+put sbuf 3 3
+put sbuf 4 uchar and dlen 255
+for i ulong dlen bound 240
+put sbuf add 5 i get dom i
+end
+put sbuf add 5 dlen 0
+put sbuf add 6 dlen 80
+if ne pg_tcp_send_all fd part sbuf 0 add 7 dlen add 7 dlen 0
+ret 14
+end
+if ne pg_tcp_recv_exact fd sbuf 10 5000 0
+ret 15
+end
+if or ne get sbuf 0 5 ne get sbuf 1 0
+ret 16
+end
+ret 0
+end
+
+fn gp_s5_dial_and_get port ulong dom view uchar * hpath view uchar * to ulong
+hreq = new uchar 600 0
+dlen = len dom
+plen = len hpath
+fd = pg_connect_loopback port
+if lt fd 0
+ret 10
+end
+hrc = gp_s5_handshake int fd dom
+if ne hrc 0
+cf = fclose int fd
+ret hrc
+end
+put hreq 0 71
+put hreq 1 69
+put hreq 2 84
+put hreq 3 32
+hp = ulong 4
+for i ulong plen bound 240
+put hreq hp get hpath i
+hp = add hp 1
+end
+put hreq hp 32
+put hreq add hp 1 72
+put hreq add hp 2 84
+put hreq add hp 3 84
+put hreq add hp 4 80
+put hreq add hp 5 47
+put hreq add hp 6 49
+put hreq add hp 7 46
+put hreq add hp 8 49
+put hreq add hp 9 13
+put hreq add hp 10 10
+put hreq add hp 11 72
+put hreq add hp 12 111
+put hreq add hp 13 115
+put hreq add hp 14 116
+put hreq add hp 15 58
+put hreq add hp 16 32
+hp = add hp 17
+for i ulong dlen bound 240
+put hreq hp get dom i
+hp = add hp 1
+end
+put hreq hp 13
+put hreq add hp 1 10
+put hreq add hp 2 13
+put hreq add hp 3 10
+hp = add hp 4
+if ne pg_tcp_send_all int fd part hreq 0 hp hp 0
+cf = fclose int fd
+ret 17
+end
+rrc = gp_s5_read_resp int fd
+cf = fclose int fd
+ret rrc
+end
+
+fn gp_cmd_test_socks5 to int
+dom = new uchar 256 0
+hpath = new uchar 256 0
+exp_http = new uchar 32 0
+if lt argcnt 8
+zw_wstr gp_use
+ret 2
+end
+an = argread 2 gp_arg 0 32
+port = gp_parse_arg_u64 ulong an
+dn = argread 3 dom 0 240
+pn = argread 4 hpath 0 240
+if or le dn 0 le pn 0
+ret 2
+end
+drc = gp_s5_dial_and_get port part dom 0 ulong dn part hpath 0 ulong pn
+if ne drc 0
+ret int drc
+end
+got = get gp_rx_tot 0
+if ne gp_check_arg_sub 5 got 1 0
+ret 19
+end
+if ne gp_check_arg_sub 6 got 1 0
+ret 20
+end
+brc = gp_check_arg_body 7 got
+if ne brc 0
+ret int brc
+end
+ehn = argread 5 exp_http 0 30
+if gt ehn 0
+zw_wstr gp_ok_s5
+zw_wbytes exp_http ulong ehn
+zw_wstr gp_nl
+end
+ret 0
+end
+
+fn gp_cap_match_at base ulong ned view uchar * nlen ulong to bool
+for j ulong nlen bound 256
+a = get gp_capbuf add base j
+b = get ned j
+if ne a b
+ret false
+end
+end
+ret true
+end
+
+fn gp_scan_cap_for_ned tot ulong ned view uchar * nlen ulong to ulong
+if or eq nlen 0 lt tot nlen
+ret 0
+end
+hits = ulong 0
+lim = add sub tot nlen 1
+for i ulong lim bound 65536
+if gp_cap_match_at i ned nlen
+hits = add hits 1
+end
+end
+ret hits
+end
+
+fn gp_cap_check_magic cells ulong to ulong
+for ci ulong cells bound 64
+off = mul ci ZW_CELL_SZ
+if ne get gp_capbuf off 79
+ret 13
+end
+if ne get gp_capbuf add off 1 77
+ret 13
+end
+if ne get gp_capbuf add off 2 90
+ret 13
+end
+if ne get gp_capbuf add off 3 49
+ret 13
+end
+end
+ret 0
+end
+
+fn gp_cap_inject_mutant sent view uchar * slen ulong to void
+for i ulong slen bound 256
+put gp_capbuf add 100 i get sent i
+end
+end
+
+fn gp_cmd_scan_capture to int
+path = new uchar 400 0
+sent = new uchar 256 0
+if lt argcnt 4
+zw_wstr gp_use
+ret 2
+end
+pn = argread 2 path 0 390
+sn = argread 3 sent 0 250
+if or le pn 0 le sn 0
+ret 2
+end
+slen = ulong sn
+fd = fopen path 0 ulong pn PG_O_NOFOLLOW 0
+if lt fd 0
+ret 10
+end
+tot = ulong 0
+while lt tot 65000 bound 128
+k = read int fd gp_capbuf tot sub 65000 tot
+if le k 0
+break
+end
+tot = add tot ulong k
+end
+cf = fclose int fd
+if or eq tot 0 ne rem tot ZW_CELL_SZ 0
+ret 11
+end
+cells = div tot ZW_CELL_SZ
+if lt cells 4
+ret 12
+end
+if ne gp_cap_check_magic cells 0
+ret 13
+end
+hits = gp_scan_cap_for_ned tot sent slen
+if ne hits 0
+ret 14
+end
+gp_cap_inject_mutant sent slen
+mhits = gp_scan_cap_for_ned tot sent slen
+if eq mhits 0
+ret 15
+end
+zw_wstr gp_ok_scan
+zw_wu64 cells
+zw_wstr gp_ok_hits
+zw_wu64 mhits
+zw_wstr gp_nl
+ret 0
+end
+
+fn gp_rcap_child port ulong tok view uchar 32 to void
+stag = new uchar 32 0
+cell = new uchar 1400 0
+pfd = pg_connect_loopback port
+if lt pfd 0
+exit 1
+end
+zw_cell_init cell PG_TYPE_REG tok stag
+if ne pg_tcp_send_cell int pfd cell 0
+exit 2
+end
+if ne pg_tcp_recv_cell int pfd cell 3000 0
+exit 3
+end
+for k ulong 64
+if ne pg_tcp_recv_cell int pfd cell 3000 0
+break
+end
+end
+cf = fclose int pfd
+exit 0
+end
+
+fn gp_rcap_blast vfd int tok view uchar 32 cap ulong sent_out edit ulong 1 to ulong
+stag = new uchar 32 0
+cell = new uchar 1400 0
+zw_cell_init cell PG_TYPE_ATTACH tok stag
+if ne pg_tcp_send_cell vfd cell 0
+ret 12
+end
+if ne pg_tcp_recv_cell vfd cell 3000 0
+ret 13
+end
+if or ne get cell 5 uchar PG_TYPE_ATTACH_ACK ne get cell ZW_HDR_SZ 0
+ret 14
+end
+zw_cell_init cell ZW_TYPE_DATA tok stag
+closed_early = ulong 0
+sent = ulong 0
+lim = add cap 6
+for k ulong lim bound 64
+if ne pg_tcp_send_cell vfd cell 0
+closed_early = 1
+break
+end
+sent = add sent 1
+sl2 = sleepns 20000000
+end
+if eq closed_early 0
+if ne pg_tcp_recv_cell vfd cell 500 0
+closed_early = 1
+end
+end
+put sent_out 0 sent
+if eq closed_early 0
+ret 15
+end
+ret 0
+end
+
+fn gp_parse_arg_tok idx ulong tok edit uchar 32 to ulong
+pk_hex = new uchar 64 0
+pk = new uchar 32 0
+pkn = argread idx pk_hex 0 64
+if ne pkn 64
+ret 1
+end
+if ne pg_hex_dec pk_hex pk 32 0
+ret 1
+end
+pg_rzv_token pk tok
+ret 0
+end
+
+fn gp_cmd_test_ratecap to int
+tok = new uchar 32 0
+st = new uchar 4 0
+sent_out = new ulong 1 0
+if lt argcnt 5
+zw_wstr gp_use
+ret 2
+end
+an = argread 2 gp_arg 0 32
+port = gp_parse_arg_u64 ulong an
+if ne gp_parse_arg_tok 3 tok 0
+ret 2
+end
+an = argread 4 gp_arg 0 32
+cap = gp_parse_arg_u64 ulong an
+pid = fork
+if lt pid 0
+ret 10
+end
+if eq pid 0
+gp_rcap_child port tok
+exit 0
+end
+sl = sleepns 150000000
+vfd = pg_connect_loopback port
+if lt vfd 0
+wp = waitpid int pid st 0 4 0
+ret 11
+end
+brc = gp_rcap_blast int vfd tok cap sent_out
+cf = fclose int vfd
+wp = waitpid int pid st 0 4 0
+if ne brc 0
+ret int brc
+end
+zw_wstr gp_ok_rcap
+zw_wu64 get sent_out 0
+zw_wstr gp_nl
+ret 0
+end
+
+fn gp_cmd_test_symlink to int
+base = new uchar 400 0
+rel = new uchar 256 0
+if lt argcnt 4
+zw_wstr gp_use
+ret 2
+end
+bn = argread 2 base 0 390
+rn = argread 3 rel 0 250
+if or le bn 0 le rn 0
+ret 2
+end
+fd = pg_safe_open_ro base ulong bn rel ulong rn
+if ge fd 0
+cf = fclose int fd
+ret 10
+end
+note Expect -ELOOP (-40) on Linux AArch64
+if ne fd -40
+ret 11
+end
+zw_wstr gp_ok_sym
+zw_wu64 40
+zw_wstr gp_nl
+ret 0
+end
+
+fn main to int
+if lt argcnt 2
+zw_wstr gp_use
+ret 2
+end
+if gp_arg_eq 1 gp_c_gen
+ret gp_cmd_gen_fixtures
+end
+if gp_arg_eq 1 gp_c_omn
+ret gp_cmd_test_omnet1
+end
+if gp_arg_eq 1 gp_c_s5
+ret gp_cmd_test_socks5
+end
+if gp_arg_eq 1 gp_c_scan
+ret gp_cmd_scan_capture
+end
+if gp_arg_eq 1 gp_c_rcap
+ret gp_cmd_test_ratecap
+end
+if gp_arg_eq 1 gp_c_sym
+ret gp_cmd_test_symlink
+end
+zw_wstr gp_use
+ret 2
+end

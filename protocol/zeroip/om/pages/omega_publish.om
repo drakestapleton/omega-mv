@@ -1,0 +1,633 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/pages/omega_publish.om: Developer loopback-only Interplane Pages publisher.
+note Composed after sha2.om, hkdf.om, chacha.om, x25519.om, ed25519.om, ed_sign.om, wire_cell.om, l2_raw.om, common.om.
+note Strictly refuses wildcard 0.0.0.0 bind (fail-closed rc=12, loopback 127.0.0.1 only).
+note Serves dual-mode payloads (native OMNET1 SHA-256-signed frames AND static HTML/CSS/WASM files)
+note authenticated by the app Ed25519 key over outbound encrypted circuit to omega-relay (or L2 0x88B5).
+note
+note Usage:
+note   omega-publish check-bind <ip>
+note   omega-publish serve --relay-port <p> --seed <64-hex> --root <dir> [--bind <ip>] [--token-pk <64-hex>] [--max-reqs <N>] [--l2 <iface>]
+
+text pp_use "usage: omega-publish check-bind <ip> | serve --relay-port <p> --seed <64-hex> --root <dir> [--bind <ip>] [--token-pk <64-hex>] [--max-reqs <N>] [--l2 <iface>]\n"
+text pp_c_chk "check-bind"
+text pp_c_srv "serve"
+text pp_f_rport "--relay-port"
+text pp_f_seed "--seed"
+text pp_f_root "--root"
+text pp_f_bind "--bind"
+text pp_f_tpk "--token-pk"
+text pp_f_mreq "--max-reqs"
+text pp_f_l2 "--l2"
+text pp_ip_lo "127.0.0.1"
+text pp_ref0 "REFUSED wildcard bind 0.0.0.0 (loopback 127.0.0.1 only)\n"
+text pp_ref_nonlo "REFUSED non-loopback bind (loopback 127.0.0.1 only)\n"
+text pp_okb "ALLOWED loopback bind 127.0.0.1\n"
+text pp_m_ready "PUBLISH_READY relay_port="
+text pp_m_l2 "PUBLISH_L2_READY iface="
+text pp_m_served "PUBLISH_SERVED kind="
+text pp_m_bytes " bytes="
+text pp_m_done "PUBLISH_DONE reqs="
+text pp_nl "\n"
+text pp_def_idx "index.html"
+text pp_e_omn ".omn1"
+text pp_e_html ".html"
+text pp_e_css ".css"
+text pp_e_wasm ".wasm"
+text pp_not_found "NOT_FOUND"
+
+global pp_arg uchar 256
+global pp_root uchar 400
+global pp_root_len ulong 1
+global pp_l2_iface uchar 64
+global pp_l2_len ulong 1
+global pp_seed uchar 32
+global pp_app_pk uchar 32
+global pp_rzv_tok uchar 32
+global pp_has_tpk ulong 1
+global pp_cfg ulong 4
+note pp_cfg: 0=relay_port, 1=max_reqs, 2=served_reqs, 3=has_seed
+
+fn pp_arg_eq idx ulong want view uchar * to bool
+if le argcnt long idx
+ret false
+end
+rn = argread idx pp_arg 0 250
+if ne rn long len want
+ret false
+end
+for i ulong len want bound 64
+if ne get pp_arg i get want i
+ret false
+end
+end
+ret true
+end
+
+fn pp_parse_arg_u64 n ulong to ulong
+if eq n 0
+ret 0
+end
+v = ulong 0
+for i ulong n bound 20
+c = ulong get pp_arg i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 sub c 48
+end
+ret v
+end
+
+fn pp_check_bind_arg idx ulong to int
+if le argcnt long idx
+ret 12
+end
+rn = argread idx pp_arg 0 250
+if le rn 0
+ret 12
+end
+if eq rn long len pp_ip_lo
+ok = true
+for i ulong len pp_ip_lo bound 16
+if ne get pp_arg i get pp_ip_lo i
+ok = false
+break
+end
+end
+if ok
+ret 0
+end
+end
+if eq rn 7
+if eq get pp_arg 0 48
+if eq get pp_arg 1 46
+if eq get pp_arg 6 48
+zw_wstr pp_ref0
+ret 12
+end
+end
+end
+end
+zw_wstr pp_ref_nonlo
+ret 12
+end
+
+fn pp_ends_with buf view uchar * blen ulong suf view uchar * to bool
+sl = len suf
+if lt blen sl
+ret false
+end
+off = sub blen sl
+for i ulong sl bound 16
+if ne get buf add off i get suf i
+ret false
+end
+end
+ret true
+end
+
+fn pp_detect_ct path view uchar * plen ulong to ulong
+if pp_ends_with path plen pp_e_omn
+ret PG_CT_OMNET1
+end
+if pp_ends_with path plen pp_e_html
+ret PG_CT_HTML
+end
+if pp_ends_with path plen pp_e_css
+ret PG_CT_CSS
+end
+if pp_ends_with path plen pp_e_wasm
+ret PG_CT_WASM
+end
+ret PG_CT_TEXT
+end
+
+fn pp_send_one_chunk fd int tok view uchar 32 off ulong tot ulong fl ulong to ulong
+cell = new uchar 1400 0
+chunk = new uchar 1280 0
+meta = new ulong 4 0
+clen = sub tot off
+if gt clen 1280
+clen = 1280
+end
+for i ulong clen bound 1280
+put chunk i get pg_file_buf add off i
+end
+put meta 0 PG_MSG_RESP_CHUNK
+put meta 1 fl
+put meta 2 tot
+put meta 3 off
+if ne pg_seal_chunk tok meta part chunk 0 clen cell 0
+ret 1
+end
+if ne pg_tcp_send_cell fd cell 0
+ret 2
+end
+ret 0
+end
+
+note Send payload in pg_file_buf[0..tot) (or error) as encrypted 1400B DATA cells over fd
+fn pp_send_payload_cells fd int tok view uchar 32 tot ulong ct ulong is_err ulong to ulong
+cell = new uchar 1400 0
+chunk = new uchar 1280 0
+meta = new ulong 4 0
+if ne is_err 0
+put meta 0 PG_MSG_RESP_ERR
+put meta 1 1
+put meta 2 0
+put meta 3 0
+for i ulong 9
+put chunk i get pp_not_found i
+end
+if ne pg_seal_chunk tok meta part chunk 0 9 cell 0
+ret 1
+end
+if ne pg_tcp_send_cell fd cell 0
+ret 2
+end
+ret 0
+end
+if eq tot 0
+put meta 0 PG_MSG_RESP_CHUNK
+put meta 1 or 1 shl ct 4
+put meta 2 0
+put meta 3 0
+if ne pg_seal_chunk tok meta part chunk 0 0 cell 0
+ret 1
+end
+if ne pg_tcp_send_cell fd cell 0
+ret 2
+end
+ret 0
+end
+off = ulong 0
+while lt off tot bound 64
+clen = sub tot off
+if gt clen 1280
+clen = 1280
+end
+fl = shl ct 4
+if ge add off clen tot
+fl = or fl 1
+end
+rc = pp_send_one_chunk fd tok off tot fl
+if ne rc 0
+ret rc
+end
+off = add off clen
+end
+ret 0
+end
+
+fn pp_register_relay fd int to ulong
+tok = new uchar 32 0
+stag = new uchar 32 0
+cell = new uchar 1400 0
+for i ulong 32
+put tok i get pp_rzv_tok i
+end
+if ne zw_rand stag 0 32 0
+ret 2
+end
+zw_cell_init cell PG_TYPE_REG tok stag
+if ne zw_rand cell ZW_HDR_SZ ZW_BODY_SZ 0
+ret 2
+end
+if ne pg_tcp_send_cell fd cell 0
+ret 3
+end
+if ne pg_tcp_recv_cell fd cell 5000 0
+ret 4
+end
+if or ne get cell 5 uchar PG_TYPE_REG_ACK ne get cell ZW_HDR_SZ 0
+ret 5
+end
+ret 0
+end
+
+global pp_hs_vxpk uchar 32
+global pp_hs_vnon uchar 32
+global pp_hs_pxpk uchar 32
+global pp_hs_pnon uchar 32
+global pp_hs_th uchar 32
+global pp_hs_sig uchar 64
+
+fn pp_hs_recv_init fd int to ulong
+cell = new uchar 1400 0
+if ne pg_tcp_recv_cell fd cell 15000 0
+ret 6
+end
+if ne get cell 5 uchar ZW_TYPE_HS_CH
+ret 7
+end
+for i ulong 32
+put pp_hs_vxpk i get cell add 72 i
+put pp_hs_vnon i get cell add 104 i
+end
+ret 0
+end
+
+fn pp_hs_compute_keys to ulong
+v_xpk = new uchar 32 0
+v_non = new uchar 32 0
+p_xsk = new uchar 32 0
+p_xpk = new uchar 32 0
+p_non = new uchar 32 0
+ss = new uchar 32 0
+th = new uchar 32 0
+tok = new uchar 32 0
+for i ulong 32
+put tok i get pp_rzv_tok i
+put v_xpk i get pp_hs_vxpk i
+put v_non i get pp_hs_vnon i
+end
+if or ne zw_rand p_xsk 0 32 0 ne zw_rand p_non 0 32 0
+ret 8
+end
+if or ne x25519_base p_xpk p_xsk 0 ne x25519_scalarmult ss p_xsk v_xpk 0
+ret 8
+end
+for i ulong 32
+put p_xsk i 0
+end
+pg_hs_transcript tok v_xpk v_non p_xpk p_non th
+pg_derive_session_keys th ss 1
+for i ulong 32
+put ss i 0
+put pp_hs_pxpk i get p_xpk i
+put pp_hs_pnon i get p_non i
+put pp_hs_th i get th i
+end
+ret 0
+end
+
+fn pp_hs_sign_and_send fd int to ulong
+seed = new uchar 32 0
+th = new uchar 32 0
+sig = new uchar 64 0
+tok = new uchar 32 0
+stag = new uchar 32 0
+cell = new uchar 1400 0
+for i ulong 32
+put seed i get pp_seed i
+put th i get pp_hs_th i
+put tok i get pp_rzv_tok i
+end
+if ne pg_ed25519_sign seed th 32 sig 0
+for i ulong 32
+put seed i 0
+end
+ret 9
+end
+for i ulong 32
+put seed i 0
+end
+if ne zw_rand stag 0 32 0
+ret 10
+end
+zw_cell_init cell ZW_TYPE_HS_SH tok stag
+if ne zw_rand cell ZW_HDR_SZ ZW_BODY_SZ 0
+ret 10
+end
+for i ulong 32
+put cell add 72 i get pp_hs_pxpk i
+put cell add 104 i get pp_hs_pnon i
+put cell add 136 i get pp_app_pk i
+end
+for i ulong 64
+put cell add 168 i get sig i
+end
+if ne pg_tcp_send_cell fd cell 0
+ret 11
+end
+ret 0
+end
+
+fn pp_do_handshake fd int to ulong
+rc = pp_hs_recv_init fd
+if ne rc 0
+ret rc
+end
+rc = pp_hs_compute_keys
+if ne rc 0
+ret rc
+end
+ret pp_hs_sign_and_send fd
+end
+
+fn pp_read_and_send fd int rel view uchar * rellen ulong rkind ulong to ulong
+tok = new uchar 32 0
+root_loc = new uchar 400 0
+for i ulong 32
+put tok i get pp_rzv_tok i
+end
+rblen = get pp_root_len 0
+for i ulong rblen bound 400
+put root_loc i get pp_root i
+end
+fr = pg_safe_read_file root_loc rblen rel rellen
+if lt fr 0
+sr = pp_send_payload_cells fd tok 0 PG_CT_TEXT 1
+ret 0
+end
+flen = ulong fr
+ct = pp_detect_ct rel rellen
+sr = pp_send_payload_cells fd tok flen ct 0
+if ne sr 0
+ret 14
+end
+zw_wstr pp_m_served
+zw_wu64 rkind
+zw_wstr pp_m_bytes
+zw_wu64 flen
+zw_wstr pp_nl
+ret 0
+end
+
+fn pp_handle_req fd int to ulong
+cell = new uchar 1400 0
+meta = new ulong 4 0
+req_pay = new uchar 1280 0
+rlen = new ulong 1 0
+rel = new uchar 256 0
+if ne pg_tcp_recv_cell fd cell 5000 0
+ret 12
+end
+if ne pg_open_chunk cell meta req_pay rlen 0
+ret 13
+end
+rkind = get meta 0
+plen = get rlen 0
+rstart = ulong 0
+if gt plen 0
+if eq get req_pay 0 47
+rstart = 1
+end
+end
+rellen = sub plen rstart
+if or eq rellen 0 gt rellen 240
+for i ulong len pp_def_idx bound 16
+put rel i get pp_def_idx i
+end
+rellen = len pp_def_idx
+else
+for i ulong rellen bound 240
+put rel i get req_pay add rstart i
+end
+end
+ret pp_read_and_send fd rel rellen rkind
+end
+
+fn pp_serve_one_circuit to ulong
+fd = pg_connect_loopback get pp_cfg 0
+if lt fd 0
+ret 1
+end
+rc = pp_register_relay int fd
+if ne rc 0
+cf = fclose int fd
+ret rc
+end
+rc = pp_do_handshake int fd
+if ne rc 0
+pg_wipe_session
+cf = fclose int fd
+ret rc
+end
+rc = pp_handle_req int fd
+pg_wipe_session
+cf = fclose int fd
+ret rc
+end
+
+note Optional Layer-2 EtherType 0x88B5 LAN mode (zero IP headers)
+fn pp_serve_l2 to int
+my_mac = new uchar 6 0
+iface = new uchar 64 0
+cell = new uchar 1400 0
+ilen = get pp_l2_len 0
+for i ulong ilen bound 64
+put iface i get pp_l2_iface i
+end
+fd = zl_open iface ilen my_mac
+if lt fd 0
+ret 20
+end
+zw_wstr pp_m_l2
+zw_wbytes iface ilen
+zw_wstr pp_nl
+rc = zl_recv_cell int fd my_mac 5000 cell
+cf = fclose int fd
+if lt rc 0
+ret 21
+end
+ret 0
+end
+
+fn pp_cmd_serve to int
+seed_hex = new uchar 64 0
+tpk_hex = new uchar 64 0
+seed_loc = new uchar 32 0
+pk_loc = new uchar 32 0
+tpk_loc = new uchar 32 0
+tok_loc = new uchar 32 0
+put pp_cfg 0 0
+put pp_cfg 1 100
+put pp_cfg 2 0
+put pp_cfg 3 0
+put pp_root_len 0 0
+put pp_l2_len 0 0
+put pp_has_tpk 0 0
+ai = ulong 2
+while lt ai ulong argcnt bound 32
+if pp_arg_eq ai pp_f_bind
+ai = add ai 1
+brc = pp_check_bind_arg ai
+if ne brc 0
+ret brc
+end
+ai = add ai 1
+continue
+end
+if pp_arg_eq ai pp_f_rport
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pp_arg 0 32
+if gt rn 0
+put pp_cfg 0 pp_parse_arg_u64 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+if pp_arg_eq ai pp_f_mreq
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pp_arg 0 32
+if gt rn 0
+put pp_cfg 1 pp_parse_arg_u64 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+if pp_arg_eq ai pp_f_root
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pp_root 0 390
+if gt rn 0
+put pp_root_len 0 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+if pp_arg_eq ai pp_f_l2
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pp_l2_iface 0 60
+if gt rn 0
+put pp_l2_len 0 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+if pp_arg_eq ai pp_f_seed
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai seed_hex 0 64
+if eq rn 64
+if eq pg_hex_dec seed_hex seed_loc 32 0
+for i ulong 32
+put pp_seed i get seed_loc i
+end
+put pp_cfg 3 1
+end
+end
+end
+ai = add ai 1
+continue
+end
+if pp_arg_eq ai pp_f_tpk
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai tpk_hex 0 64
+if eq rn 64
+if eq pg_hex_dec tpk_hex tpk_loc 32 0
+put pp_has_tpk 0 1
+end
+end
+end
+ai = add ai 1
+continue
+end
+ai = add ai 1
+end
+if gt get pp_l2_len 0 0
+ret pp_serve_l2
+end
+if eq get pp_cfg 0 0
+zw_wstr pp_use
+ret 2
+end
+if eq get pp_cfg 3 0
+zw_wstr pp_use
+ret 2
+end
+if eq get pp_root_len 0 0
+zw_wstr pp_use
+ret 2
+end
+ues_pubkey seed_loc pk_loc
+for i ulong 32
+put pp_app_pk i get pk_loc i
+put seed_loc i 0
+end
+if eq get pp_has_tpk 0 1
+pg_rzv_token tpk_loc tok_loc
+else
+pg_rzv_token pk_loc tok_loc
+end
+for i ulong 32
+put pp_rzv_tok i get tok_loc i
+end
+zw_wstr pp_m_ready
+zw_wu64 get pp_cfg 0
+zw_wstr pp_nl
+mreq = get pp_cfg 1
+for r ulong mreq bound 10000
+rc = pp_serve_one_circuit
+if eq rc 0
+put pp_cfg 2 add get pp_cfg 2 1
+else
+if eq rc 1
+break
+end
+end
+end
+zw_wstr pp_m_done
+zw_wu64 get pp_cfg 2
+zw_wstr pp_nl
+ret 0
+end
+
+fn main to int
+if lt argcnt 2
+zw_wstr pp_use
+ret 2
+end
+if pp_arg_eq 1 pp_c_chk
+rc = pp_check_bind_arg 2
+if eq rc 0
+zw_wstr pp_okb
+end
+ret rc
+end
+if pp_arg_eq 1 pp_c_srv
+ret pp_cmd_serve
+end
+zw_wstr pp_use
+ret 2
+end

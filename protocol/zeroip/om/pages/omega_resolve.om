@@ -1,0 +1,1264 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/pages/omega_resolve.om: Visitor local entry daemon for Interplane Pages.
+note Composed after sha2.om, hkdf.om, chacha.om, x25519.om, ed25519.om, ed_sign.om, wire_cell.om, l2_raw.om, common.om.
+note Resolves om://<org>/<app> against a verified ORG-CHARTER v1 page= binding (checking app Ed25519 pubkey).
+note Opens end-to-end encrypted circuit through omega-relay (verifying Ed25519 key & sig; fail-closed on forgery).
+note Dual entry:
+note   1. Loopback OMNET1 (OMN1) binary server for omega-browser (distilling HTML zero-JS & verifying SHA-256)
+note   2. Loopback RFC 1928 SOCKS5 + HTTP/1.1 proxy for Chrome/Safari/Firefox
+note Automatic signed-Git offline fallback when dev box is asleep/unreachable (never masks key forgery!).
+note
+note Usage:
+note   omega-resolve verify-charter <charter_path>
+note   omega-resolve serve --charter <path> --relay-port <p> --fallback-dir <dir> --omnet-port <p1> --proxy-port <p2> [--max-reqs <N>]
+
+text pv_use "usage: omega-resolve verify-charter <path> | serve --charter <path> --relay-port <p> --fallback-dir <dir> --omnet-port <p1> --proxy-port <p2> [--max-reqs <N>]\n"
+text pv_c_vch "verify-charter"
+text pv_c_srv "serve"
+text pv_f_ch "--charter"
+text pv_f_rp "--relay-port"
+text pv_f_fb "--fallback-dir"
+text pv_f_op "--omnet-port"
+text pv_f_pp "--proxy-port"
+text pv_f_mr "--max-reqs"
+text pv_m_ch_ok "CHARTER_OK\n"
+text pv_m_ch_err "CHARTER_ERR code="
+text pv_m_ready "RESOLVE_READY omnet_port="
+text pv_m_pport " proxy_port="
+text pv_m_done "RESOLVE_DONE reqs="
+text pv_m_forged "ERR_FORGED_KEY"
+text pv_m_err_t "Interplane Pages Error"
+text pv_m_bad_b "Invalid request or unverified charter binding."
+text pv_m_forg_b "FAIL_CLOSED: ERR_FORGED_KEY (publisher Ed25519 key/signature mismatch)"
+text pv_m_off_b "Offline and signed-Git fallback verification failed."
+text pv_om_pfx "om://"
+text pv_def_idx "index.html"
+text pv_e_omn ".omn1"
+text pv_e_html ".html"
+text pv_e_css ".css"
+text pv_e_wasm ".wasm"
+text pv_h_200 "HTTP/1.1 200 OK"
+text pv_h_403 "HTTP/1.1 403 Forbidden"
+text pv_h_502 "HTTP/1.1 502 Bad Gateway"
+text pv_h_ct_html "Content-Type: text/html; charset=utf-8"
+text pv_h_ct_css "Content-Type: text/css; charset=utf-8"
+text pv_h_ct_wasm "Content-Type: application/wasm"
+text pv_h_ct_txt "Content-Type: text/plain; charset=utf-8"
+text pv_h_cl "Content-Length: "
+text pv_h_src_live "X-Omega-Source: live-zeroip"
+text pv_h_src_fb "X-Omega-Source: signed-git-fallback"
+text pv_h_conn "Connection: close"
+text pv_nl "\n"
+
+global pv_arg uchar 256
+global pv_ch_path uchar 400
+global pv_ch_plen ulong 1
+global pv_fb_dir uchar 400
+global pv_fb_dlen ulong 1
+global pv_ch_len ulong 1
+global pv_cfg ulong 8
+note pv_cfg: 0=relay_port, 1=omnet_port, 2=proxy_port, 3=max_reqs, 4=served_reqs
+
+global pv_req uchar 2048
+global pv_app uchar 64
+global pv_app_len ulong 1
+global pv_rel uchar 256
+global pv_rel_len ulong 1
+global pv_http_hdr uchar 512
+global pv_pfd uchar 32
+global pv_sa uchar 16
+global pv_sopt uchar 4
+
+note Fetch result metadata: 0=rc (0=ok_live, 1=ok_fallback, 2=forged_key, 3=err), 1=payload_len, 2=content_type
+global pv_fres ulong 4
+
+fn pv_arg_eq idx ulong want view uchar * to bool
+if le argcnt long idx
+ret false
+end
+rn = argread idx pv_arg 0 250
+if ne rn long len want
+ret false
+end
+for i ulong len want bound 64
+if ne get pv_arg i get want i
+ret false
+end
+end
+ret true
+end
+
+fn pv_parse_arg_u64 n ulong to ulong
+if eq n 0
+ret 0
+end
+v = ulong 0
+for i ulong n bound 20
+c = ulong get pv_arg i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 sub c 48
+end
+ret v
+end
+
+fn pv_listen_loopback port ulong to long
+fd = socknew 2 1 0
+if lt fd 0
+ret -1
+end
+put pv_sopt 0 1
+put pv_sopt 1 0
+put pv_sopt 2 0
+put pv_sopt 3 0
+sr = sockopt int fd 1 2 pv_sopt 0 4
+for i ulong 16
+put pv_sa i 0
+end
+put pv_sa 0 2
+put pv_sa 1 0
+put pv_sa 2 uchar and shr port 8 255
+put pv_sa 3 uchar and port 255
+put pv_sa 4 127
+put pv_sa 5 0
+put pv_sa 6 0
+put pv_sa 7 1
+if ne bind int fd pv_sa 0 16 0
+cf = fclose int fd
+ret -2
+end
+if ne listen int fd 16 0
+cf = fclose int fd
+ret -3
+end
+ret fd
+end
+
+fn pv_put_pfd slot ulong fd int to void
+o = mul slot 8
+u = ulong fd
+put pv_pfd o uchar and u 255
+put pv_pfd add o 1 uchar and shr u 8 255
+put pv_pfd add o 2 uchar and shr u 16 255
+put pv_pfd add o 3 uchar and shr u 24 255
+put pv_pfd add o 4 1
+put pv_pfd add o 5 0
+put pv_pfd add o 6 0
+put pv_pfd add o 7 0
+end
+
+fn pv_get_revents slot ulong to ulong
+o = add mul slot 8 6
+ret or ulong get pv_pfd o shl ulong get pv_pfd add o 1 8
+end
+
+fn pv_ends_with buf view uchar * blen ulong suf view uchar * to bool
+sl = len suf
+if lt blen sl
+ret false
+end
+off = sub blen sl
+for i ulong sl bound 16
+if ne get buf add off i get suf i
+ret false
+end
+end
+ret true
+end
+
+fn pv_detect_ct rel view uchar * rlen ulong to ulong
+if pv_ends_with rel rlen pv_e_omn
+ret PG_CT_OMNET1
+end
+if pv_ends_with rel rlen pv_e_html
+ret PG_CT_HTML
+end
+if pv_ends_with rel rlen pv_e_css
+ret PG_CT_CSS
+end
+if pv_ends_with rel rlen pv_e_wasm
+ret PG_CT_WASM
+end
+ret PG_CT_TEXT
+end
+
+global pv_tok uchar 32
+
+note Attach to blind relay; returns fd >= 0 if live publisher attached, -1 if offline/unreachable, -2 on error
+fn pv_attach_relay to long
+tok = new uchar 32 0
+stag = new uchar 32 0
+cell = new uchar 1400 0
+for i ulong 32
+put tok i get pv_tok i
+end
+fd = pg_connect_loopback get pv_cfg 0
+if lt fd 0
+ret -1
+end
+if ne zw_rand stag 0 32 0
+cf = fclose int fd
+ret -2
+end
+zw_cell_init cell PG_TYPE_ATTACH tok stag
+if ne zw_rand cell ZW_HDR_SZ ZW_BODY_SZ 0
+cf = fclose int fd
+ret -2
+end
+if ne pg_tcp_send_cell int fd cell 0
+cf = fclose int fd
+ret -1
+end
+if ne pg_tcp_recv_cell int fd cell 5000 0
+cf = fclose int fd
+ret -1
+end
+if ne get cell 5 uchar PG_TYPE_ATTACH_ACK
+cf = fclose int fd
+ret -1
+end
+if eq get cell ZW_HDR_SZ 1
+cf = fclose int fd
+ret -1
+end
+if ne get cell ZW_HDR_SZ 0
+cf = fclose int fd
+ret -2
+end
+ret fd
+end
+
+global pv_hs_vxsk uchar 32
+global pv_hs_vxpk uchar 32
+global pv_hs_vnon uchar 32
+global pv_hs_pxpk uchar 32
+global pv_hs_pnon uchar 32
+global pv_hs_ped uchar 32
+global pv_hs_sig uchar 64
+
+fn pv_hs_send_init fd int to ulong
+tok = new uchar 32 0
+stag = new uchar 32 0
+cell = new uchar 1400 0
+v_xsk = new uchar 32 0
+v_xpk = new uchar 32 0
+v_non = new uchar 32 0
+for i ulong 32
+put tok i get pv_tok i
+end
+if or ne zw_rand v_xsk 0 32 0 ne zw_rand v_non 0 32 0
+ret 3
+end
+if ne x25519_base v_xpk v_xsk 0
+for i ulong 32
+put v_xsk i 0
+end
+ret 3
+end
+for i ulong 32
+put pv_hs_vxsk i get v_xsk i
+put pv_hs_vxpk i get v_xpk i
+put pv_hs_vnon i get v_non i
+put v_xsk i 0
+end
+if ne zw_rand stag 0 32 0
+ret 3
+end
+zw_cell_init cell ZW_TYPE_HS_CH tok stag
+if ne zw_rand cell ZW_HDR_SZ ZW_BODY_SZ 0
+ret 3
+end
+for i ulong 32
+put cell add 72 i get v_xpk i
+put cell add 104 i get v_non i
+end
+if ne pg_tcp_send_cell fd cell 0
+ret 3
+end
+ret 0
+end
+
+fn pv_hs_recv_resp fd int to ulong
+cell = new uchar 1400 0
+if ne pg_tcp_recv_cell fd cell 5000 0
+ret 3
+end
+if ne get cell 5 uchar ZW_TYPE_HS_SH
+ret 3
+end
+for i ulong 32
+put pv_hs_pxpk i get cell add 72 i
+put pv_hs_pnon i get cell add 104 i
+put pv_hs_ped i get cell add 136 i
+end
+for i ulong 64
+put pv_hs_sig i get cell add 168 i
+end
+ret 0
+end
+
+fn pv_hs_verify_and_derive to ulong
+tok = new uchar 32 0
+v_xpk = new uchar 32 0
+v_non = new uchar 32 0
+p_xpk = new uchar 32 0
+p_non = new uchar 32 0
+th = new uchar 32 0
+app_pk = new uchar 32 0
+sig = new uchar 64 0
+note CRITICAL FAIL-CLOSED CHECK 1: presented pubkey MUST equal charter-pinned pubkey
+diff = uchar 0
+for i ulong 32
+diff = or diff xor get pv_hs_ped i get pg_ch_app_pk i
+put tok i get pv_tok i
+put v_xpk i get pv_hs_vxpk i
+put v_non i get pv_hs_vnon i
+put p_xpk i get pv_hs_pxpk i
+put p_non i get pv_hs_pnon i
+put app_pk i get pg_ch_app_pk i
+end
+if ne diff 0
+ret 2
+end
+for i ulong 64
+put sig i get pv_hs_sig i
+end
+note CRITICAL FAIL-CLOSED CHECK 2: Ed25519 signature over transcript MUST verify
+pg_hs_transcript tok v_xpk v_non p_xpk p_non th
+if ne pg_ed25519_verify app_pk th 32 sig 1
+ret 2
+end
+for i ulong 32
+put pg_ses_th i get th i
+end
+ret 0
+end
+
+fn pv_hs_finish_dh to ulong
+v_xsk = new uchar 32 0
+p_xpk = new uchar 32 0
+ss = new uchar 32 0
+th = new uchar 32 0
+for i ulong 32
+put v_xsk i get pv_hs_vxsk i
+put pv_hs_vxsk i 0
+put p_xpk i get pv_hs_pxpk i
+put th i get pg_ses_th i
+end
+if ne x25519_scalarmult ss v_xsk p_xpk 0
+for i ulong 32
+put v_xsk i 0
+end
+ret 3
+end
+for i ulong 32
+put v_xsk i 0
+end
+pg_derive_session_keys th ss 0
+for i ulong 32
+put ss i 0
+end
+ret 0
+end
+
+fn pv_do_handshake fd int to ulong
+rc = pv_hs_send_init fd
+if ne rc 0
+for i ulong 32
+put pv_hs_vxsk i 0
+end
+ret rc
+end
+rc = pv_hs_recv_resp fd
+if ne rc 0
+for i ulong 32
+put pv_hs_vxsk i 0
+end
+ret rc
+end
+rc = pv_hs_verify_and_derive
+if ne rc 0
+for i ulong 32
+put pv_hs_vxsk i 0
+end
+ret rc
+end
+ret pv_hs_finish_dh
+end
+
+global pv_rx_st ulong 4
+
+fn pv_copy_chunk_to_file chunk view uchar * coff ulong cl ulong to void
+for i ulong cl bound 1280
+put pg_file_buf add coff i get chunk i
+end
+end
+
+fn pv_recv_one_chunk fd int ci ulong to ulong
+cell = new uchar 1400 0
+meta = new ulong 4 0
+chunk = new uchar 1280 0
+clen_out = new ulong 1 0
+if ne pg_tcp_recv_cell fd cell 5000 0
+ret 2
+end
+if ne pg_open_chunk cell meta chunk clen_out 0
+ret 2
+end
+if ne get meta 0 PG_MSG_RESP_CHUNK
+ret 2
+end
+if eq ci 0
+put pv_rx_st 1 get meta 2
+put pv_rx_st 2 shr get meta 1 4
+end
+if gt get pv_rx_st 1 65000
+ret 2
+end
+coff = get meta 3
+cl = get clen_out 0
+if gt add coff cl 65000
+ret 2
+end
+pv_copy_chunk_to_file chunk coff cl
+put pv_rx_st 0 add get pv_rx_st 0 cl
+if ne and get meta 1 1 0
+put pv_rx_st 3 1
+ret 1
+end
+ret 0
+end
+
+fn pv_exchange_req fd int req_kind ulong rel_loc view uchar * rlen ulong to ulong
+tok = new uchar 32 0
+cell = new uchar 1400 0
+meta = new ulong 4 0
+for i ulong 32
+put tok i get pv_tok i
+end
+put meta 0 req_kind
+put meta 1 1
+put meta 2 rlen
+put meta 3 0
+if ne pg_seal_chunk tok meta part rel_loc 0 rlen cell 0
+ret 3
+end
+if ne pg_tcp_send_cell fd cell 0
+ret 3
+end
+put pv_rx_st 0 0
+put pv_rx_st 1 0
+put pv_rx_st 2 PG_CT_TEXT
+put pv_rx_st 3 0
+for ci ulong 64
+rc = pv_recv_one_chunk fd ci
+if ne rc 0
+break
+end
+end
+if eq get pv_rx_st 3 1
+if eq get pv_rx_st 0 get pv_rx_st 1
+put pv_fres 0 0
+put pv_fres 1 get pv_rx_st 0
+put pv_fres 2 get pv_rx_st 2
+ret 0
+end
+end
+ret 3
+end
+
+fn pv_try_fallback rel_loc view uchar * rlen ulong to void
+fb_loc = new uchar 400 0
+clen_out = new ulong 1 0
+fbl = get pv_fb_dlen 0
+if eq fbl 0
+ret
+end
+for i ulong fbl bound 400
+put fb_loc i get pv_fb_dir i
+end
+if ne pg_mir_verify_and_read part fb_loc 0 fbl part rel_loc 0 rlen clen_out 0
+ret
+end
+put pv_fres 0 1
+put pv_fres 1 get clen_out 0
+put pv_fres 2 pv_detect_ct rel_loc rlen
+end
+
+fn pv_fetch_app req_kind ulong to void
+app_loc = new uchar 64 0
+rel_loc = new uchar 256 0
+app_pk = new uchar 32 0
+tok = new uchar 32 0
+put pv_fres 0 3
+put pv_fres 1 0
+put pv_fres 2 PG_CT_TEXT
+alen = get pv_app_len 0
+rlen = get pv_rel_len 0
+if or eq alen 0 gt alen 48
+ret
+end
+for i ulong alen bound 48
+put app_loc i get pv_app i
+end
+if or eq rlen 0 gt rlen 240
+for i ulong len pv_def_idx bound 16
+put rel_loc i get pv_def_idx i
+end
+rlen = len pv_def_idx
+else
+for i ulong rlen bound 240
+put rel_loc i get pv_rel i
+end
+end
+if ne pg_verify_charter get pv_ch_len 0 part app_loc 0 alen 0
+ret
+end
+for i ulong 32
+put app_pk i get pg_ch_app_pk i
+end
+pg_rzv_token app_pk tok
+for i ulong 32
+put pv_tok i get tok i
+end
+fd = pv_attach_relay
+if eq fd -1
+pv_try_fallback rel_loc rlen
+ret
+end
+if lt fd 0
+ret
+end
+hrc = pv_do_handshake int fd
+if ne hrc 0
+pg_wipe_session
+cf = fclose int fd
+put pv_fres 0 hrc
+ret
+end
+erc = pv_exchange_req int fd req_kind rel_loc rlen
+pg_wipe_session
+cf = fclose int fd
+end
+
+note Parse om://<org>/<app>[/<path>] into pv_app and pv_rel
+fn pv_parse_om_url ulen ulong to ulong
+if lt ulen 8
+ret 1
+end
+for i ulong 5
+if ne get pv_req add 8 i get pv_om_pfx i
+ret 1
+end
+end
+p = ulong 13
+endp = add 8 ulen
+note Skip <org> up to '/' (bounded below loop bound to prevent trap-4)
+while lt p endp bound 128
+if ge sub p 13 64
+ret 1
+end
+if eq get pv_req p 47
+break
+end
+p = add p 1
+end
+if ge p endp
+ret 1
+end
+p = add p 1
+note Extract <app> up to '/' or end
+as = p
+while lt p endp bound 64
+if ge sub p as 50
+ret 1
+end
+if eq get pv_req p 47
+break
+end
+p = add p 1
+end
+alen = sub p as
+if or eq alen 0 gt alen 48
+ret 1
+end
+for i ulong alen bound 48
+put pv_app i get pv_req add as i
+end
+put pv_app_len 0 alen
+if lt p endp
+p = add p 1
+rlen = sub endp p
+if gt rlen 240
+ret 1
+end
+for i ulong rlen bound 240
+put pv_rel i get pv_req add p i
+end
+put pv_rel_len 0 rlen
+else
+put pv_rel_len 0 0
+end
+ret 0
+end
+
+fn pv_send_omnet_resp cfd int to void
+tot = get pg_omn_meta 2
+if or eq tot 0 gt tot 66500
+ret
+end
+off = ulong 0
+while lt off tot bound 4096
+w = waitio cfd 4 5000000000
+if le w 0
+ret
+end
+k = send cfd pg_omn_resp off sub tot off PG_MSG_NOSIGNAL
+if le k 0
+ret
+end
+off = add off ulong k
+end
+end
+
+fn pv_handle_omnet_conn cfd int to void
+hdr = new uchar 8 0
+ubuf = new uchar 1032 0
+if ne pg_tcp_recv_exact cfd hdr 8 5000 0
+ret
+end
+for i ulong 8
+put pv_req i get hdr i
+end
+if ne get pv_req 0 79
+pg_omn_reset
+pg_omn_tputs pv_m_err_t
+pg_omn_bputs pv_m_bad_b
+r = pg_omn_build PG_OMN_BAD_REQ 0
+pv_send_omnet_resp cfd
+ret
+end
+if ne get pv_req 1 77
+pg_omn_reset
+pg_omn_tputs pv_m_err_t
+pg_omn_bputs pv_m_bad_b
+r = pg_omn_build PG_OMN_BAD_REQ 0
+pv_send_omnet_resp cfd
+ret
+end
+if ne get pv_req 2 78
+pg_omn_reset
+pg_omn_tputs pv_m_err_t
+pg_omn_bputs pv_m_bad_b
+r = pg_omn_build PG_OMN_BAD_REQ 0
+pv_send_omnet_resp cfd
+ret
+end
+if ne get pv_req 3 49
+pg_omn_reset
+pg_omn_tputs pv_m_err_t
+pg_omn_bputs pv_m_bad_b
+r = pg_omn_build PG_OMN_BAD_REQ 0
+pv_send_omnet_resp cfd
+ret
+end
+ul = pg_get_u16le hdr 6
+if or eq ul 0 gt ul 1024
+pg_omn_reset
+pg_omn_tputs pv_m_err_t
+pg_omn_bputs pv_m_bad_b
+r = pg_omn_build PG_OMN_BAD_REQ 0
+pv_send_omnet_resp cfd
+ret
+end
+if ne pg_tcp_recv_exact cfd ubuf ul 5000 0
+ret
+end
+for i ulong ul bound 1024
+put pv_req add 8 i get ubuf i
+end
+if ne pv_parse_om_url ul 0
+pg_omn_reset
+pg_omn_tputs pv_m_err_t
+pg_omn_bputs pv_m_bad_b
+r = pg_omn_build PG_OMN_BAD_REQ 0
+pv_send_omnet_resp cfd
+ret
+end
+pv_fetch_app PG_MSG_REQ_OMNET1
+rc = get pv_fres 0
+plen = get pv_fres 1
+ct = get pv_fres 2
+if eq rc 2
+note Forged app Ed25519 key -> fail closed with OMN_ERR
+pg_omn_reset
+pg_omn_tputs pv_m_forged
+pg_omn_bputs pv_m_forg_b
+r = pg_omn_build PG_OMN_ERR 0
+pv_send_omnet_resp cfd
+ret
+end
+if and ne rc 0 ne rc 1
+pg_omn_reset
+pg_omn_tputs pv_m_err_t
+pg_omn_bputs pv_m_off_b
+r = pg_omn_build PG_OMN_ERR 0
+pv_send_omnet_resp cfd
+ret
+end
+if eq ct PG_CT_OMNET1
+note Native pre-signed OMN1 frame: verify its FIPS 180-4 SHA-256 before forwarding!
+for i ulong plen bound 65536
+put pg_omn_resp i get pg_file_buf i
+end
+if ne pg_omn_verify_resp plen 0
+pg_omn_reset
+pg_omn_tputs pv_m_err_t
+pg_omn_bputs pv_m_bad_b
+r = pg_omn_build PG_OMN_ERR 0
+pv_send_omnet_resp cfd
+ret
+end
+put pg_omn_meta 2 plen
+pv_send_omnet_resp cfd
+ret
+end
+note HTML or text payload -> distill through zero-JS HTML distiller into verified OMN1 frame!
+r = pg_distill_file_buf_to_omnet1 plen PG_RSP_NATIVE_OM
+pv_send_omnet_resp cfd
+end
+
+note HTTP response helpers for SOCKS5 / loopback browser proxy
+fn pv_hp_puts pos ulong s view uchar * to ulong
+p = pos
+for i ulong len s bound 128
+put pv_http_hdr p get s i
+p = add p 1
+end
+ret p
+end
+
+fn pv_hp_crlf pos ulong to ulong
+put pv_http_hdr pos 13
+put pv_http_hdr add pos 1 10
+ret add pos 2
+end
+
+fn pv_hp_u64 pos ulong v ulong to ulong
+d = new uchar 24 0
+if eq v 0
+put pv_http_hdr pos 48
+ret add pos 1
+end
+n = ulong 0
+x = v
+while gt x 0 bound 24
+put d n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+p = pos
+for i ulong n bound 24
+put pv_http_hdr p get d sub sub n 1 i
+p = add p 1
+end
+ret p
+end
+
+fn pv_send_http_resp cfd int status ulong ct ulong src_fb ulong body_len ulong to void
+p = ulong 0
+if eq status 200
+p = pv_hp_puts p pv_h_200
+else
+if eq status 403
+p = pv_hp_puts p pv_h_403
+else
+p = pv_hp_puts p pv_h_502
+end
+end
+p = pv_hp_crlf p
+if eq ct PG_CT_HTML
+p = pv_hp_puts p pv_h_ct_html
+else
+if eq ct PG_CT_CSS
+p = pv_hp_puts p pv_h_ct_css
+else
+if eq ct PG_CT_WASM
+p = pv_hp_puts p pv_h_ct_wasm
+else
+p = pv_hp_puts p pv_h_ct_txt
+end
+end
+end
+p = pv_hp_crlf p
+p = pv_hp_puts p pv_h_cl
+p = pv_hp_u64 p body_len
+p = pv_hp_crlf p
+if eq src_fb 1
+p = pv_hp_puts p pv_h_src_fb
+else
+p = pv_hp_puts p pv_h_src_live
+end
+p = pv_hp_crlf p
+p = pv_hp_puts p pv_h_conn
+p = pv_hp_crlf p
+p = pv_hp_crlf p
+off = ulong 0
+while lt off p bound 256
+k = send cfd pv_http_hdr off sub p off PG_MSG_NOSIGNAL
+if le k 0
+ret
+end
+off = add off ulong k
+end
+if gt body_len 0
+boff = ulong 0
+while lt boff body_len bound 4096
+k = send cfd pg_file_buf boff sub body_len boff PG_MSG_NOSIGNAL
+if le k 0
+ret
+end
+boff = add boff ulong k
+end
+end
+end
+
+note Parse HTTP request line "GET /path HTTP/1.1" already in pv_req[0..rlen)
+fn pv_parse_http_path rlen ulong has_app_from_host ulong to ulong
+note Expect "GET "
+if lt rlen 6
+ret 1
+end
+if ne get pv_req 0 71
+ret 1
+end
+if ne get pv_req 1 69
+ret 1
+end
+if ne get pv_req 2 84
+ret 1
+end
+if ne get pv_req 3 32
+ret 1
+end
+p = ulong 4
+if eq get pv_req p 47
+p = add p 1
+end
+ps = p
+while lt p rlen bound 512
+if ge sub p ps 250
+ret 1
+end
+c = get pv_req p
+if or eq c 32 or eq c 13 eq c 10
+break
+end
+p = add p 1
+end
+plen = sub p ps
+if eq has_app_from_host 1
+if gt plen 240
+ret 1
+end
+for i ulong plen bound 240
+put pv_rel i get pv_req add ps i
+end
+put pv_rel_len 0 plen
+ret 0
+end
+note Direct HTTP mode: path is <app>/<relpath>
+q = ps
+while lt q p bound 64
+if ge sub q ps 50
+ret 1
+end
+if eq get pv_req q 47
+break
+end
+q = add q 1
+end
+alen = sub q ps
+if or eq alen 0 gt alen 48
+ret 1
+end
+for i ulong alen bound 48
+put pv_app i get pv_req add ps i
+end
+put pv_app_len 0 alen
+if lt q p
+q = add q 1
+rl = sub p q
+if gt rl 240
+ret 1
+end
+for i ulong rl bound 240
+put pv_rel i get pv_req add q i
+end
+put pv_rel_len 0 rl
+else
+put pv_rel_len 0 0
+end
+ret 0
+end
+
+note Handle local browser connection: RFC 1928 SOCKS5 (first byte 0x05) OR direct HTTP GET
+fn pv_handle_proxy_conn cfd int to void
+b1 = new uchar 1 0
+sbuf = new uchar 300 0
+hbuf = new uchar 1024 0
+if ne pg_tcp_recv_exact cfd b1 1 5000 0
+ret
+end
+has_app = ulong 0
+got = ulong 0
+if eq get b1 0 5
+note RFC 1928 SOCKS5 handshake
+if ne pg_tcp_recv_exact cfd sbuf 1 5000 0
+ret
+end
+nm = ulong get sbuf 0
+if or eq nm 0 gt nm 16
+ret
+end
+if ne pg_tcp_recv_exact cfd sbuf nm 5000 0
+ret
+end
+put sbuf 0 5
+put sbuf 1 0
+if ne pg_tcp_send_all cfd part sbuf 0 2 2 0
+ret
+end
+note Read CONNECT request header: VER(5) CMD(1) RSV(0) ATYP
+if ne pg_tcp_recv_exact cfd sbuf 4 5000 0
+ret
+end
+if or ne get sbuf 0 5 or ne get sbuf 1 1 ne get sbuf 2 0
+ret
+end
+atyp = ulong get sbuf 3
+if eq atyp 3
+if ne pg_tcp_recv_exact cfd sbuf 1 5000 0
+ret
+end
+hlen = ulong get sbuf 0
+if or eq hlen 0 gt hlen 250
+ret
+end
+if ne pg_tcp_recv_exact cfd sbuf add hlen 2 5000 0
+ret
+end
+note Extract first DNS label (<app> from <app>.<org>.interplane.om or <app>.om); fail closed if >= 48 bytes
+alen = ulong 0
+while lt alen hlen bound 64
+if eq get sbuf alen 46
+break
+end
+if ge alen 48
+ret
+end
+put pv_app alen get sbuf alen
+alen = add alen 1
+end
+if eq alen 0
+ret
+end
+put pv_app_len 0 alen
+has_app = 1
+else
+if eq atyp 1
+if ne pg_tcp_recv_exact cfd sbuf 6 5000 0
+ret
+end
+else
+ret
+end
+end
+note Send SOCKS5 REP=0x00 SUCCEEDED (127.0.0.1:18771)
+for i ulong 10
+put sbuf i 0
+end
+put sbuf 0 5
+put sbuf 3 1
+put sbuf 4 127
+put sbuf 7 1
+put sbuf 8 73
+put sbuf 9 83
+if ne pg_tcp_send_all cfd part sbuf 0 10 10 0
+ret
+end
+else
+put pv_req 0 get b1 0
+got = 1
+end
+note Read HTTP request header up to \r\n\r\n (bounded)
+for step ulong 16
+if ge got 1000
+break
+end
+w = waitio cfd 1 3000000000
+if le w 0
+break
+end
+k = recv cfd hbuf 0 sub 1000 got 0
+if le k 0
+break
+end
+for i ulong ulong k bound 1000
+put pv_req add got i get hbuf i
+end
+got = add got ulong k
+if ge got 4
+done_h = false
+for j ulong sub got 3 bound 1000
+if eq get pv_req j 13
+if eq get pv_req add j 1 10
+if eq get pv_req add j 2 13
+if eq get pv_req add j 3 10
+done_h = true
+break
+end
+end
+end
+end
+end
+if done_h
+break
+end
+end
+end
+if ne pv_parse_http_path got has_app 0
+pv_send_http_resp cfd 502 PG_CT_TEXT 0 0
+ret
+end
+pv_fetch_app PG_MSG_REQ_STATIC
+rc = get pv_fres 0
+plen = get pv_fres 1
+ct = get pv_fres 2
+if eq rc 2
+for i ulong len pv_m_forged bound 32
+put pg_file_buf i get pv_m_forged i
+end
+pv_send_http_resp cfd 403 PG_CT_TEXT 0 len pv_m_forged
+ret
+end
+if eq rc 0
+pv_send_http_resp cfd 200 ct 0 plen
+ret
+end
+if eq rc 1
+pv_send_http_resp cfd 200 ct 1 plen
+ret
+end
+pv_send_http_resp cfd 502 PG_CT_TEXT 0 0
+end
+
+fn pv_cmd_verify_charter to int
+path = new uchar 400 0
+empty_app = new uchar 1 0
+if lt argcnt 3
+zw_wstr pv_use
+ret 2
+end
+rn = argread 2 path 0 390
+if le rn 0
+zw_wstr pv_use
+ret 2
+end
+fr = pg_read_file_nofollow path ulong rn 1
+if lt fr 0
+zw_wstr pv_m_ch_err
+zw_wu64 99
+zw_wstr pv_nl
+ret 3
+end
+rc = pg_verify_charter ulong fr part empty_app 0 0
+if ne rc 0
+zw_wstr pv_m_ch_err
+zw_wu64 rc
+zw_wstr pv_nl
+ret int rc
+end
+zw_wstr pv_m_ch_ok
+ret 0
+end
+
+fn pv_serve_loop ofd int pfd int to void
+mreq = get pv_cfg 3
+for tick ulong 1000000 bound 1000000
+if ge get pv_cfg 4 mreq
+break
+end
+pv_put_pfd 0 ofd
+pv_put_pfd 1 pfd
+pr = pollfds pv_pfd 0 16 100000000
+if le pr 0
+continue
+end
+if ne and pv_get_revents 0 1 0
+cfd = accept ofd 0
+if ge cfd 0
+pv_handle_omnet_conn int cfd
+s1 = shutdown int cfd 2
+c1 = fclose int cfd
+put pv_cfg 4 add get pv_cfg 4 1
+end
+end
+if ne and pv_get_revents 1 1 0
+cfd = accept pfd 0
+if ge cfd 0
+pv_handle_proxy_conn int cfd
+s2 = shutdown int cfd 2
+c2 = fclose int cfd
+put pv_cfg 4 add get pv_cfg 4 1
+end
+end
+end
+end
+
+fn pv_cmd_serve to int
+ch_loc = new uchar 400 0
+empty_app = new uchar 1 0
+put pv_cfg 0 0
+put pv_cfg 1 0
+put pv_cfg 2 0
+put pv_cfg 3 100
+put pv_cfg 4 0
+put pv_ch_plen 0 0
+put pv_fb_dlen 0 0
+ai = ulong 2
+while lt ai ulong argcnt bound 32
+if pv_arg_eq ai pv_f_ch
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pv_ch_path 0 390
+if gt rn 0
+put pv_ch_plen 0 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+if pv_arg_eq ai pv_f_fb
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pv_fb_dir 0 390
+if gt rn 0
+put pv_fb_dlen 0 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+if pv_arg_eq ai pv_f_rp
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pv_arg 0 32
+if gt rn 0
+put pv_cfg 0 pv_parse_arg_u64 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+if pv_arg_eq ai pv_f_op
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pv_arg 0 32
+if gt rn 0
+put pv_cfg 1 pv_parse_arg_u64 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+if pv_arg_eq ai pv_f_pp
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pv_arg 0 32
+if gt rn 0
+put pv_cfg 2 pv_parse_arg_u64 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+if pv_arg_eq ai pv_f_mr
+ai = add ai 1
+if lt ai ulong argcnt
+rn = argread ai pv_arg 0 32
+if gt rn 0
+put pv_cfg 3 pv_parse_arg_u64 ulong rn
+end
+end
+ai = add ai 1
+continue
+end
+ai = add ai 1
+end
+if eq get pv_ch_plen 0 0
+zw_wstr pv_use
+ret 2
+end
+if eq get pv_cfg 0 0
+zw_wstr pv_use
+ret 2
+end
+if eq get pv_cfg 1 0
+zw_wstr pv_use
+ret 2
+end
+if eq get pv_cfg 2 0
+zw_wstr pv_use
+ret 2
+end
+cpl = get pv_ch_plen 0
+for i ulong cpl bound 400
+put ch_loc i get pv_ch_path i
+end
+fr = pg_read_file_nofollow ch_loc cpl 1
+if lt fr 0
+ret 3
+end
+put pv_ch_len 0 ulong fr
+if ne pg_verify_charter ulong fr part empty_app 0 0 0
+ret 4
+end
+ofd = pv_listen_loopback get pv_cfg 1
+if lt ofd 0
+ret 5
+end
+pfd = pv_listen_loopback get pv_cfg 2
+if lt pfd 0
+c1 = fclose int ofd
+ret 6
+end
+zw_wstr pv_m_ready
+zw_wu64 get pv_cfg 1
+zw_wstr pv_m_pport
+zw_wu64 get pv_cfg 2
+zw_wstr pv_nl
+pv_serve_loop int ofd int pfd
+co = fclose int ofd
+cp = fclose int pfd
+zw_wstr pv_m_done
+zw_wu64 get pv_cfg 4
+zw_wstr pv_nl
+ret 0
+end
+
+fn main to int
+if lt argcnt 2
+zw_wstr pv_use
+ret 2
+end
+if pv_arg_eq 1 pv_c_vch
+ret pv_cmd_verify_charter
+end
+if pv_arg_eq 1 pv_c_srv
+ret pv_cmd_serve
+end
+zw_wstr pv_use
+ret 2
+end
