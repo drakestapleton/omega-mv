@@ -42,7 +42,7 @@ $(MEM)/%.host: $(MEM)/%.om $(MLOCK)
 	$(SIGN) $@.tmp
 	mv $@.tmp $@
 
-.PHONY: check-memory check-memory-guest
+.PHONY: check-memory check-memory-ans check-memory-proof check-memory-guest
 check-unified: check-memory
 
 check-memory: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/enumerate.host $(MEM)/ordered.host $(MEM)/q4-ple.om
@@ -112,6 +112,101 @@ check-memory: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/enumerate.host $(MEM)
 	    test $$rc = 61; test ! -s refused; \
 	  done
 	@echo 'PASS memory compiler, 11 modes, five exact portable runs, fragment joins and refusal controls'
+	@$(MAKE) --no-print-directory -f $(T)/omgc.mk OUT_DIR=$(D) check-memory-ans
+
+check-memory-ans: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/ordered.host $(D)/omc $(D)/omgc
+	@set -eu; c="$(abspath $(D))"; cd $(MEM); \
+	  ./fixture.host --structured 1024 256 128 > table; \
+	  ./fixture.host --ids 1024 256 > ids; \
+	  ./fixture.host --reverse 1024 256 > reverse; \
+	  ./fixture.host --permuted 1024 256 > permuted; \
+	  cat ids reverse permuted > requests; \
+	  ./fixture.host --ids 1023 1 > before; ./fixture.host --ids 1280 1 > after; \
+	  head -c 7 ids > short; : > empty; \
+	  for mode in emit-ans-x86-elf emit-ans-x86 emit-ans-om emit-ans-unit scan-ans; do \
+	    set -- --$$mode 1024 256 128; case $$mode in scan*) set -- "$$@" 128;; esac; \
+	    $(ISOLATED) ./omemc.host "$$@" < table > $$mode; test -s $$mode; \
+	    $(ISOLATED) ./ordered.host "$$@" < table > test.out; cmp $$mode test.out; \
+	    for name in omc omgc; do \
+	      $(ISOLATED) "$$c/$$name" --memory "$$@" < table > test.out; cmp $$mode test.out; \
+	    done; \
+	  done; \
+	  $(MINSPECT) scan --strict --json emit-ans-om > generated-ans.scan; \
+	  for f in '1024 256 128' '1 1 8' '17 31 264' '4294967265 31 128' '100 4096 8'; do \
+	    set -- $$f; ./fixture.host --structured "$$@" > problem; \
+	    ./fixture.host --ids "$$1" "$$2" > queries; \
+	    ./fixture.host --reverse "$$1" "$$2" > qrev; \
+	    ./fixture.host --permuted "$$1" "$$2" > qperm; \
+	    $(ISOLATED) "$$c/omgc" --memory --emit-ans-om "$$@" < problem > gen-ans.om; \
+	    { $(HOST_HEADER); cat gen-ans.om; } > prog-ans.om; \
+	    $(ISOLATED) "$$c/omc" < prog-ans.om > run-ans.tmp; \
+	    chmod 700 run-ans.tmp; $(SIGN) run-ans.tmp; mv run-ans.tmp run-ans.host; \
+	    $(ISOLATED) ./run-ans.host < queries > reply; cmp problem reply; \
+	    $(ISOLATED) ./run-ans.host < empty > reply; test ! -s reply; \
+	    if test "$$1" = 1024; then \
+	      for q in before after short; do \
+	        rc=0; $(ISOLATED) ./run-ans.host < $$q > refused || rc=$$?; test $$rc = 2; test ! -s refused; \
+	      done; \
+	    fi; \
+	    if test "$$(uname -m)" = x86_64; then \
+	      $(ISOLATED) "$$c/omgc" --memory --emit-ans-x86-elf "$$@" < problem > run-ans.x86; \
+	      chmod 700 run-ans.x86; \
+	      $(ISOLATED) ./run-ans.x86 < queries > reply; cmp problem reply; \
+	      $(ISOLATED) ./run-ans.x86 < empty > reply; test ! -s reply; \
+	      if test "$$1" = 1024; then \
+	        $(ISOLATED) ./run-ans.x86 < requests > r3; test "$$(wc -c < r3)" -eq 98304; \
+	        head -c 32768 r3 | cmp - problem; \
+	        for q in before after short; do \
+	          rc=0; $(ISOLATED) ./run-ans.x86 < $$q > refused || rc=$$?; test $$rc = 2; test ! -s refused; \
+	        done; \
+	        cp run-ans.x86 tampered.x86; \
+	        off=$$(($$(wc -c < tampered.x86) - 10)); \
+	        b=$$(dd if=tampered.x86 bs=1 skip=$$off count=1 2>/dev/null | od -An -tu1 | tr -d ' '); \
+	        printf "\\$$(printf '%03o' $$((b ^ 1)))" | dd of=tampered.x86 bs=1 seek=$$off count=1 conv=notrunc 2>/dev/null; \
+	        chmod 700 tampered.x86; \
+	        rc=0; $(ISOLATED) ./tampered.x86 < queries > refused || rc=$$?; test $$rc = 61; test ! -s refused; \
+	      fi; \
+	    fi; \
+	  done; \
+	  if test "$$(uname -m)" = x86_64; then \
+	    for dist in structured fp8 sparse-fp8 hetero-fp8; do \
+	      ./fixture.host --$$dist 1024 256 128 > $$dist.tbl; \
+	      raw=$$(wc -c < $$dist.tbl); \
+	      mix=$$($(ISOLATED) "$$c/omc" --memory --scan-mix 1024 256 128 256 < $$dist.tbl | awk '{print $$7}'); \
+	      ans=$$($(ISOLATED) "$$c/omc" --memory --scan-ans 1024 256 128 256 < $$dist.tbl | awk '{print $$7}'); \
+	      test "$$ans" -lt "$$raw"; test "$$ans" -lt "$$mix"; \
+	      $(ISOLATED) "$$c/omgc" --memory --emit-ans-x86-elf 1024 256 128 < $$dist.tbl > $$dist.x86; \
+	      test "$$(wc -c < $$dist.x86)" -eq "$$ans"; \
+	      chmod 700 $$dist.x86; \
+	      $(ISOLATED) ./$$dist.x86 < ids > $$dist.out; cmp $$dist.tbl $$dist.out; \
+	    done; \
+	  fi; \
+	  for f in '0 0 8' '0 4097 8' '4 1 19' '4294967295 2 8'; do \
+	    rc=0; $(ISOLATED) "$$c/omc" --memory --emit-ans-x86-elf $$f < empty > refused 2> err || rc=$$?; \
+	    test $$rc = 2; test ! -s refused; \
+	  done; \
+	  for f in short ids; do \
+	    rc=0; $(ISOLATED) "$$c/omgc" --memory --emit-ans-x86-elf 1 1 8 < $$f > refused || rc=$$?; \
+	    test $$rc = 61; test ! -s refused; \
+	  done
+	@echo 'PASS memory rANS backend, 5 modes, strict OM-2 scan, 5 shapes, 4 distributions winning vs raw and mix, tamper rc=61 and refusal controls'
+
+MEM_PROOF_ROOT := deab310b22d4541cd9ba959cb6280bee6ebe7f3528c5cc9800a5e471091ab4fb
+check-memory-proof:
+	@set -eu; p=$$(mktemp -d /tmp/memc-proof.XXXXXX); trap 'rm -rf "$$p"' EXIT; \
+	  $(L5_STORE) author proofs/memc/telescoping.evp "$$p/telescoping.omev2"; \
+	  cmp proofs/memc/telescoping.omev2 "$$p/telescoping.omev2"; \
+	  $(L5_KERNEL) --verify-v2 proofs/memc/telescoping.omev2 --no-axioms --require-root $(MEM_PROOF_ROOT); \
+	  $(L5_STORE) author proofs/memc/telescoping_bad.evp "$$p/bad.omev2"; \
+	  rc=0; $(L5_KERNEL) --verify-v2 "$$p/bad.omev2" --no-axioms > "$$p/bad.log" 2>&1 || rc=$$?; \
+	  test "$$rc" = 76 && grep -qx 'OMEV02_KERNEL_V2_REJECT rc=76' "$$p/bad.log"; \
+	  cp proofs/memc/telescoping.omev2 "$$p/tamper.omev2"; \
+	  dd if="$$p/tamper.omev2" of="$$p/b" bs=1 skip=100 count=1 2>/dev/null; \
+	  b=$$(od -An -tu1 "$$p/b" | tr -d ' '); \
+	  printf "\\$$(printf '%03o' $$((b ^ 1)))" | dd of="$$p/tamper.omev2" bs=1 seek=100 count=1 conv=notrunc 2>/dev/null; \
+	  rc=0; $(L5_KERNEL) --verify-v2 "$$p/tamper.omev2" --no-axioms > "$$p/tamper.log" 2>&1 || rc=$$?; \
+	  test "$$rc" = 74 && grep -qx 'OMEV02_KERNEL_V2_REJECT rc=74' "$$p/tamper.log"
+	@echo 'PASS memory telescoping OMEV02 proof (61 decls, zero axioms), bad theorem rejected rc=76, tamper rejected rc=74'
 
 $(MEM)/suite: tests/memory/guest.om $(MLOCK)
 	@mkdir -p $(@D)

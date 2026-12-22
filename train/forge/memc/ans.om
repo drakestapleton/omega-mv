@@ -1,0 +1,515 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Causal-anchored telescoping + 12-bit byte-renormalized rANS backend.
+note Reuses omemcTape to keep static BSS small:
+note   [0 .. 2162687]       N*width residual symbols as 2-byte LE ushort
+note   [2162688 .. 4499999] reversed rANS encoder scratch
+note   [4500000 .. 7208959] final forward payload (flags + table + state + bytes)
+note Every coefficient participates in every row query; only the sign depends
+note on the requested row ID. Zero row tables and zero per-column metadata.
+const OMEMC_ANS_M ulong 4096
+const OMEMC_ANS_L ulong 65536
+const OMEMC_ANS_SYMS ulong 512
+const OMEMC_ANS_SYM_OFF ulong 0
+const OMEMC_ANS_REV_OFF ulong 2162688
+const OMEMC_ANS_REV_CAP ulong 2337312
+const OMEMC_ANS_OUT_OFF ulong 4500000
+const OMEMC_ANS_OUT_CAP ulong 2708960
+global omemcAnsCnt ulong 512
+global omemcAnsFreq ulong 512
+global omemcAnsCum ulong 512
+global omemcAnsOrder ulong 512
+global omemcAnsLut ushort 4096
+global omemcAnsS long 264
+global omemcAnsSumS long 264
+global omemcAnsMaxS long 264
+global omemcAnsTot long 264
+global omemcAnsPref long 264
+global omemcAnsMeta ulong 8
+
+fn omemcAnsTx tx ulong b ulong to long
+  if eq tx 0
+    ret long or shl and b 127 1 shr b 7
+  end
+  if eq tx 1
+    sgn = sub ulong 0 shr b 7
+    ret long and xor shl b 1 sgn 255
+  end
+  ret long and b 255
+end
+
+fn omemcAnsInvTx tx ulong z ulong to uchar
+  if eq tx 0
+    ret uchar or shl and z 1 7 shr z 1
+  end
+  if eq tx 1
+    sgn = sub ulong 0 and z 1
+    ret uchar and xor shr z 1 sgn 255
+  end
+  ret uchar and z 255
+end
+
+fn omemcAnsPutSym idx ulong sym ulong to void
+  p = add OMEMC_ANS_SYM_OFF mul idx 2
+  put omemcTape p uchar and sym 255
+  put omemcTape add p 1 uchar and shr sym 8 255
+end
+
+fn omemcAnsGetSym idx ulong to ulong
+  p = add OMEMC_ANS_SYM_OFF mul idx 2
+  lo = ulong get omemcTape p
+  hi = ulong get omemcTape add p 1
+  ret or lo shl hi 8
+end
+
+fn omemcAnsPutOut pos ulong v ulong to void
+  omemcRequire lt pos OMEMC_ANS_OUT_CAP
+  put omemcTape add OMEMC_ANS_OUT_OFF pos uchar and v 255
+end
+
+fn omemcAnsGetOut pos ulong to ulong
+  omemcRequire lt pos OMEMC_ANS_OUT_CAP
+  ret ulong get omemcTape add OMEMC_ANS_OUT_OFF pos
+end
+
+fn omemcAnsBuildResiduals n ulong width ulong tx ulong am ulong to void
+  for s ulong OMEMC_ANS_SYMS
+    put omemcAnsCnt s 0
+  end
+  for j ulong width bound 264
+    put omemcAnsS j long 0
+    put omemcAnsSumS j long 0
+    put omemcAnsMaxS j long 0
+  end
+  lastRow = sub n 1
+  idx = ulong 0
+  for i ulong n bound 4096
+    isLast = eq i lastRow
+    rowBase = mul i width
+    nxtBase = mul add i 1 width
+    if isLast
+      nxtBase = 0
+    end
+    for j ulong width bound 264
+      z0 = omemcAnsTx tx ulong get omemcInput add rowBase j
+      z1 = omemcAnsTx tx ulong get omemcInput add nxtBase j
+      sCur = get omemcAnsS j
+      sumCur = get omemcAnsSumS j
+      maxCur = get omemcAnsMaxS j
+      r = long 0
+      if not isLast
+        c = sub z0 z1
+        pred = long 0
+        if eq am 1
+          avg = div sumCur long add i 1
+          pred = sub sCur avg
+        end
+        if eq am 2
+          pred = sub sCur maxCur
+        end
+        r = add c pred
+        sCur = add sCur c
+        sumCur = add sumCur sCur
+        if gt sCur maxCur
+          maxCur = sCur
+        end
+        put omemcAnsS j sCur
+        put omemcAnsSumS j sumCur
+        put omemcAnsMaxS j maxCur
+      else
+        c = add z0 z1
+        pred = long 255
+        if eq am 1
+          avg = div sumCur long n
+          pred = sub mul 2 add avg 128 sCur
+        end
+        if eq am 2
+          pred = add sub mul 2 maxCur sCur 256
+        end
+        r = sub c pred
+      end
+      omemcRequire and ge r long -256 le r long 255
+      sym = ulong add r long 256
+      omemcAnsPutSym idx sym
+      put omemcAnsCnt sym add get omemcAnsCnt sym 1
+      idx = add idx 1
+    end
+  end
+end
+
+fn omemcAnsNormalize total ulong to ulong
+  active = ulong 0
+  for s ulong OMEMC_ANS_SYMS
+    put omemcAnsFreq s 0
+    if gt get omemcAnsCnt s 0
+      put omemcAnsOrder active s
+      active = add active 1
+    end
+  end
+  omemcRequire gt active 0
+  if eq active 1
+    onlySym = get omemcAnsOrder 0
+    put omemcAnsFreq onlySym OMEMC_ANS_M
+    ret active
+  end
+  half = div total 2
+  sumF = ulong 0
+  for a ulong active bound 512
+    s = get omemcAnsOrder a
+    cnt = get omemcAnsCnt s
+    f = div add mul cnt OMEMC_ANS_M half total
+    if eq f 0
+      f = 1
+    end
+    put omemcAnsFreq s f
+    sumF = add sumF f
+  end
+  note Insertion sort active symbols by descending count for deterministic adjustment.
+  for i ulong active bound 512
+    cur = get omemcAnsOrder i
+    curC = get omemcAnsCnt cur
+    k = i
+    while gt k 0 bound 512
+      prev = get omemcAnsOrder sub k 1
+      prevC = get omemcAnsCnt prev
+      if or gt prevC curC and eq prevC curC lt prev cur
+        break
+      end
+      put omemcAnsOrder k prev
+      k = sub k 1
+    end
+    put omemcAnsOrder k cur
+  end
+  idx = ulong 0
+  while lt sumF OMEMC_ANS_M bound 65536
+    s = get omemcAnsOrder rem idx active
+    put omemcAnsFreq s add get omemcAnsFreq s 1
+    sumF = add sumF 1
+    idx = add idx 1
+  end
+  idx = ulong 0
+  while gt sumF OMEMC_ANS_M bound 65536
+    s = get omemcAnsOrder rem idx active
+    f = get omemcAnsFreq s
+    if gt f 1
+      put omemcAnsFreq s sub f 1
+      sumF = sub sumF 1
+    end
+    idx = add idx 1
+  end
+  ret active
+end
+
+fn omemcAnsPutVar pos ulong f ulong to ulong
+  if lt f 128
+    omemcAnsPutOut pos f
+    ret add pos 1
+  end
+  hi = or 128 shr f 8
+  omemcAnsPutOut pos hi
+  omemcAnsPutOut add pos 1 and f 255
+  ret add pos 2
+end
+
+fn omemcAnsWriteTable tx ulong am ulong active ulong to ulong
+  lo = ulong 512
+  hi = ulong 0
+  varBytes = ulong 0
+  for s ulong OMEMC_ANS_SYMS
+    f = get omemcAnsFreq s
+    if gt f 0
+      if lt s lo
+        lo = s
+      end
+      if gt s hi
+        hi = s
+      end
+      if lt f 128
+        varBytes = add varBytes 1
+      else
+        varBytes = add varBytes 2
+      end
+    end
+  end
+  span = add sub hi lo 1
+  denseSize = add 5 varBytes
+  for s ulong span bound 512
+    if eq get omemcAnsFreq add lo s 0
+      denseSize = add denseSize 1
+    end
+  end
+  sparseSize = add 3 add mul active 2 varBytes
+  pos = ulong 0
+  if lt sparseSize denseSize
+    flags = or 128 or shl tx 2 am
+    omemcAnsPutOut pos flags
+    pos = add pos 1
+    actM1 = sub active 1
+    omemcAnsPutOut pos and actM1 255
+    omemcAnsPutOut add pos 1 shr actM1 8
+    pos = add pos 2
+    for s ulong OMEMC_ANS_SYMS
+      f = get omemcAnsFreq s
+      if gt f 0
+        omemcAnsPutOut pos and s 255
+        omemcAnsPutOut add pos 1 shr s 8
+        pos = add pos 2
+        pos = omemcAnsPutVar pos f
+      end
+    end
+  else
+    flags = or shl tx 2 am
+    omemcAnsPutOut pos flags
+    pos = add pos 1
+    omemcAnsPutOut pos and lo 255
+    omemcAnsPutOut add pos 1 shr lo 8
+    pos = add pos 2
+    spanM1 = sub span 1
+    omemcAnsPutOut pos and spanM1 255
+    omemcAnsPutOut add pos 1 shr spanM1 8
+    pos = add pos 2
+    for i ulong span bound 512
+      f = get omemcAnsFreq add lo i
+      pos = omemcAnsPutVar pos f
+    end
+  end
+  ret pos
+end
+
+fn omemcAnsEncodeCore n ulong width ulong tx ulong am ulong to ulong
+  total = mul n width
+  omemcAnsBuildResiduals n width tx am
+  active = omemcAnsNormalize total
+  c = ulong 0
+  for s ulong OMEMC_ANS_SYMS
+    put omemcAnsCum s c
+    c = add c get omemcAnsFreq s
+  end
+  omemcRequire eq c OMEMC_ANS_M
+  hdrLen = omemcAnsWriteTable tx am active
+  state = OMEMC_ANS_L
+  rpos = ulong 0
+  i = total
+  while gt i 0 bound 1081344
+    i = sub i 1
+    sym = omemcAnsGetSym i
+    f = get omemcAnsFreq sym
+    cum = get omemcAnsCum sym
+    omemcRequire gt f 0
+    xmax = mul 4096 f
+    while ge state xmax bound 4
+      omemcRequire lt rpos OMEMC_ANS_REV_CAP
+      put omemcTape add OMEMC_ANS_REV_OFF rpos uchar and state 255
+      rpos = add rpos 1
+      state = shr state 8
+    end
+    q = div state f
+    remv = rem state f
+    state = add add shl q 12 remv cum
+  end
+  omemcRequire le add rpos 4 OMEMC_ANS_REV_CAP
+  put omemcTape add OMEMC_ANS_REV_OFF rpos uchar and state 255
+  put omemcTape add OMEMC_ANS_REV_OFF add rpos 1 uchar and shr state 8 255
+  put omemcTape add OMEMC_ANS_REV_OFF add rpos 2 uchar and shr state 16 255
+  put omemcTape add OMEMC_ANS_REV_OFF add rpos 3 uchar and shr state 24 255
+  rpos = add rpos 4
+  omemcRequire le add hdrLen rpos OMEMC_ANS_OUT_CAP
+  for k ulong rpos bound 2337312
+    src = sub sub rpos 1 k
+    v = ulong get omemcTape add OMEMC_ANS_REV_OFF src
+    omemcAnsPutOut add hdrLen k v
+  end
+  payloadLen = add hdrLen rpos
+  put omemcAnsMeta 0 payloadLen
+  put omemcAnsMeta 1 tx
+  put omemcAnsMeta 2 am
+  put omemcAnsMeta 3 hdrLen
+  ret payloadLen
+end
+
+fn omemcAnsFit n ulong width ulong to void
+  bestLen = ulong 18446744073709551615
+  bestTx = ulong 0
+  bestAm = ulong 0
+  for tx ulong 3
+    for am ulong 3
+      sz = omemcAnsEncodeCore n width tx am
+      if lt sz bestLen
+        bestLen = sz
+        bestTx = tx
+        bestAm = am
+      end
+    end
+  end
+  finalLen = omemcAnsEncodeCore n width bestTx bestAm
+  omemcRequire eq finalLen bestLen
+  put omemcAnsMeta 0 finalLen
+  put omemcAnsMeta 1 bestTx
+  put omemcAnsMeta 2 bestAm
+end
+
+fn omemcAnsVerify n ulong width ulong to void
+  payloadLen = get omemcAnsMeta 0
+  wantTx = get omemcAnsMeta 1
+  wantAm = get omemcAnsMeta 2
+  omemcRequire ge payloadLen 8
+  pos = ulong 0
+  flags = omemcAnsGetOut pos
+  pos = add pos 1
+  sparse = shr flags 7
+  tx = and shr flags 2 3
+  am = and flags 3
+  omemcRequire and eq tx wantTx eq am wantAm
+  for s ulong OMEMC_ANS_SYMS
+    put omemcAnsFreq s 0
+  end
+  if ne sparse 0
+    omemcRequire le add pos 2 payloadLen
+    a0 = omemcAnsGetOut pos
+    a1 = omemcAnsGetOut add pos 1
+    pos = add pos 2
+    active = add or a0 shl a1 8 1
+    omemcRequire and gt active 0 le active OMEMC_ANS_SYMS
+    for i ulong active bound 512
+      omemcRequire le add pos 3 payloadLen
+      s0 = omemcAnsGetOut pos
+      s1 = omemcAnsGetOut add pos 1
+      pos = add pos 2
+      sym = or s0 shl s1 8
+      omemcRequire lt sym OMEMC_ANS_SYMS
+      b0 = omemcAnsGetOut pos
+      pos = add pos 1
+      f = b0
+      if ne and b0 128 0
+        omemcRequire lt pos payloadLen
+        b1 = omemcAnsGetOut pos
+        pos = add pos 1
+        f = or shl and b0 127 8 b1
+      end
+      omemcRequire gt f 0
+      put omemcAnsFreq sym f
+    end
+  else
+    omemcRequire le add pos 4 payloadLen
+    l0 = omemcAnsGetOut pos
+    l1 = omemcAnsGetOut add pos 1
+    p0 = omemcAnsGetOut add pos 2
+    p1 = omemcAnsGetOut add pos 3
+    pos = add pos 4
+    lo = or l0 shl l1 8
+    span = add or p0 shl p1 8 1
+    omemcRequire le add lo span OMEMC_ANS_SYMS
+    for i ulong span bound 512
+      omemcRequire lt pos payloadLen
+      b0 = omemcAnsGetOut pos
+      pos = add pos 1
+      f = b0
+      if ne and b0 128 0
+        omemcRequire lt pos payloadLen
+        b1 = omemcAnsGetOut pos
+        pos = add pos 1
+        f = or shl and b0 127 8 b1
+      end
+      put omemcAnsFreq add lo i f
+    end
+  end
+  cum = ulong 0
+  for s ulong OMEMC_ANS_SYMS
+    put omemcAnsCum s cum
+    f = get omemcAnsFreq s
+    omemcRequire le add cum f OMEMC_ANS_M
+    for k ulong f bound 4096
+      put omemcAnsLut add cum k ushort s
+    end
+    cum = add cum f
+  end
+  omemcRequire eq cum OMEMC_ANS_M
+  omemcRequire le add pos 4 payloadLen
+  st0 = omemcAnsGetOut pos
+  st1 = omemcAnsGetOut add pos 1
+  st2 = omemcAnsGetOut add pos 2
+  st3 = omemcAnsGetOut add pos 3
+  pos = add pos 4
+  state = or or shl st0 24 shl st1 16 or shl st2 8 st3
+  omemcRequire ge state OMEMC_ANS_L
+  for j ulong width bound 264
+    put omemcAnsS j long 0
+    put omemcAnsSumS j long 0
+    put omemcAnsMaxS j long 0
+    put omemcAnsTot j long 0
+    put omemcAnsPref j long 0
+  end
+  lastRow = sub n 1
+  idx = ulong 0
+  for i ulong n bound 4096
+    isLast = eq i lastRow
+    for j ulong width bound 264
+      slot = and state 4095
+      sym = ulong get omemcAnsLut slot
+      f = get omemcAnsFreq sym
+      cs = get omemcAnsCum sym
+      state = sub add mul f shr state 12 slot cs
+      while lt state OMEMC_ANS_L bound 4
+        omemcRequire lt pos payloadLen
+        nb = omemcAnsGetOut pos
+        pos = add pos 1
+        state = or shl state 8 nb
+      end
+      r = sub long sym long 256
+      sCur = get omemcAnsS j
+      sumCur = get omemcAnsSumS j
+      maxCur = get omemcAnsMaxS j
+      c = long 0
+      if not isLast
+        pred = long 0
+        if eq am 1
+          avg = div sumCur long add i 1
+          pred = sub sCur avg
+        end
+        if eq am 2
+          pred = sub sCur maxCur
+        end
+        c = sub r pred
+        sCur = add sCur c
+        sumCur = add sumCur sCur
+        if gt sCur maxCur
+          maxCur = sCur
+        end
+        put omemcAnsS j sCur
+        put omemcAnsSumS j sumCur
+        put omemcAnsMaxS j maxCur
+      else
+        pred = long 255
+        if eq am 1
+          avg = div sumCur long n
+          pred = sub mul 2 add avg 128 sCur
+        end
+        if eq am 2
+          pred = add sub mul 2 maxCur sCur 256
+        end
+        c = add r pred
+      end
+      omemcAnsPutSym idx ulong add c long 1024
+      put omemcAnsTot j add get omemcAnsTot j c
+      idx = add idx 1
+    end
+  end
+  omemcRequire eq pos payloadLen
+  omemcRequire eq state OMEMC_ANS_L
+  idx = ulong 0
+  for i ulong n bound 4096
+    rowBase = mul i width
+    for j ulong width bound 264
+      c = sub long omemcAnsGetSym idx long 1024
+      tot = get omemcAnsTot j
+      pref = get omemcAnsPref j
+      val2 = sub tot mul 2 pref
+      omemcRequire eq and val2 1 0
+      z = shr val2 1
+      omemcRequire and ge z 0 le z 255
+      outB = omemcAnsInvTx tx ulong z
+      omemcRequire eq outB get omemcInput add rowBase j
+      put omemcAnsPref j add pref c
+      idx = add idx 1
+    end
+  end
+end
