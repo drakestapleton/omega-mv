@@ -15,10 +15,13 @@ CAP="${FORGE_CAP:-/home/drakestapleton/work/forge-gb10-overnight/bin/forge_gb10_
 OLLM="${OLLM_BIN:-/home/drakestapleton/.local/bin/ollm}"
 ENWIK9="${ENWIK9_PATH:-/tmp/hutter-semantic.4QA1opOG/enwik9}"
 BOARD="${BOARD_MD:-$HOME/handoffs/BOARD.md}"
-CPU_SET="${CPU_SET:-6-7}"
-STEP_CHUNK="${STEP_CHUNK:-1500}"
-WALL_CAP="${WALL_CAP:-210}"
-BURST_COOLDOWN="${BURST_COOLDOWN:-180}"
+CPU_SET="${CPU_SET:-12-13}"
+STEP_CHUNK="${STEP_CHUNK:-3000}"
+WALL_CAP="${WALL_CAP:-280}"
+FORGE_TIMEOUT="${FORGE_TIMEOUT:-360}"
+LEASE_MIN="${LEASE_MIN:-7}"
+LEASE_TTL="${LEASE_TTL:-420}"
+BURST_COOLDOWN="${BURST_COOLDOWN:-30}"
 MAX_ROUNDS="${MAX_ROUNDS:-0}"
 
 mkdir -p "$WORK/data" "$WORK/run/out" "$WORK/tmp"
@@ -190,21 +193,21 @@ while :; do
   # Wait politely until GB10 board is free
   while ! board_is_free; do
     [ -f "$WORK/STOP" ] && exit 0
-    sleep 15
+    sleep 5
   done
 
   round=$((round + 1))
   target_steps=$((total_steps + STEP_CHUNK))
   wid=""
   if command -v spark-window >/dev/null 2>&1; then
-    wid="$(spark-window open hutter-m3-lm --lease 5 --gb10 exclusive --quiet none 2>/dev/null | tail -n 1 || true)"
+    wid="$(spark-window open hutter-m3-lm --lease "$LEASE_MIN" --gb10 exclusive --quiet none 2>/dev/null | tail -n 1 || true)"
     if [ -z "$wid" ]; then
       echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round WAIT window_busy" >> "$WORK/decisions.log"
       sleep 30
       continue
     fi
   fi
-  if ! realizer_lease claim 300 0 >/dev/null 2>&1; then
+  if ! realizer_lease claim "$LEASE_TTL" 0 >/dev/null 2>&1; then
     [ -z "$wid" ] || spark-window close "$wid" >/dev/null 2>&1 || true
     echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ") r=$round WAIT lease_denied" >> "$WORK/decisions.log"
     sleep 30
@@ -213,7 +216,7 @@ while :; do
 
   rm -f "$WORK/tmp/forge.log"
   frc=0
-  timeout --kill-after=10s 270s "$FORGE" forge-run \
+  timeout --kill-after=10s ${FORGE_TIMEOUT}s "$FORGE" forge-run \
     "$WORK/run/m3_lm.toml" \
     "$WORK/run/latest.ck" \
     "$WORK/run/best.ck" \
