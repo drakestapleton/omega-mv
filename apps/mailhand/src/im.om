@@ -1,0 +1,892 @@
+note ======== src/im.om: IMAP4rev1 client over the transport (Imap, prefix im_) ========
+note RFC 3501 commands CAPABILITY, LOGIN, AUTHENTICATE PLAIN (RFC 4616; SASL-IR RFC 4959 or a
+note continuation), LIST, SELECT, UID FETCH, UID STORE, UID MOVE (RFC 6851), UID COPY and UID EXPUNGE
+note (RFC 4315 UIDPLUS), EXPUNGE, LOGOUT. One response is read whole into store S_IRS: each literal
+note {n} is kept inline as "{n}" LF and its n bytes, except the BODY[] literal of a fetch, which is
+note streamed straight into a Maildir tmp/ file and replaced by NIL (no size limit: the arrays below
+note are windows). Tagged NO and BAD are returned as defined refusals; nothing traps on input.
+global im_v ulong 48
+note im_v: 0 tag number, 1 capabilities (1 IMAP4rev1, 2 AUTH=PLAIN, 4 SASL-IR, 8 LOGINDISABLED,
+note 16 MOVE, 32 UIDPLUS), 2 untagged BYE seen, 3 UIDVALIDITY of the selected mailbox, 4 parse cursor,
+note 5/6 token offset/length, 7 fetch UID, 8 fetch flags (D 1, F 2, R 4, S 8, T 16), 9 INTERNALDATE
+note (epoch), 10 streamed body bytes + 1, 11 tmp file fd + 1, 12 COPYUID destination UID,
+note 13 fetched, 14 flag changes pushed, 15 moves pushed, 16 adopted, 17 refused by the server,
+note 18 hierarchy delimiter (0 none), 19 response mode (0 plain, 1 LIST collect, 2 FETCH flags,
+note 3 FETCH body), 20 COPYUID destination UIDVALIDITY, 21 EXISTS, 22 literal brace position,
+note 23 tmp path length, 24 resync, 25 missing locally, 26 EXPUNGE without UIDPLUS used,
+note 27 folder name length, 28 last UID, 29 skipped mailboxes, 30 unique length, 31 state UIDVALIDITY,
+note 32 LIST: delimiter only, 33 records written, 34 tmp sequence
+global im_un uchar 128
+global im_tp uchar 4096
+global im_fn uchar 256
+text im_kbody "BODY[] "
+text im_knil "NIL"
+text im_kok "OK"
+text im_kno "NO"
+text im_kbad "BAD"
+text im_kbye "BYE"
+text im_kpreauth "PREAUTH"
+text im_kcap "CAPABILITY"
+text im_klist "LIST"
+text im_kfetch "FETCH"
+text im_kexists "EXISTS"
+text im_kuid "UID"
+text im_kflags "FLAGS"
+text im_kidate "INTERNALDATE"
+text im_kbodyk "BODY[]"
+text im_kuidv "UIDVALIDITY"
+text im_kcopyuid "COPYUID"
+text im_c1 "IMAP4rev1"
+text im_c2 "AUTH=PLAIN"
+text im_c3 "SASL-IR"
+text im_c4 "LOGINDISABLED"
+text im_c5 "MOVE"
+text im_c6 "UIDPLUS"
+text im_fd "\\Draft"
+text im_ff "\\Flagged"
+text im_fa "\\Answered"
+text im_fs "\\Seen"
+text im_ft "\\Deleted"
+text im_noselect "\\Noselect"
+text im_nonexist "\\NonExistent"
+text im_letters "DFRST"
+text im_ktmp "/tmp/"
+text im_ktmpx ".mailhand-tmp"
+
+note ---- sending ----
+note im_tag: start a command in S_W: "A<n> "
+fn im_tag to void
+put im_v 0 add get im_v 0 1
+w_reset
+w_b 65
+w_u get im_v 0
+w_b 32
+end
+
+note im_run: finish the command in S_W (CRLF), send it and read to its tagged reply:
+note 1 OK, 2 NO, 3 BAD, 4 continuation request, 0 I/O failure or protocol error
+fn im_run to ulong
+sm_crlf
+if not tx_wstore S_W 0 s_len S_W
+ret 0
+end
+ret im_wait
+end
+
+fn im_wait to ulong
+while true bound 9223372036854775807
+st = im_resp
+if ne st 6
+if eq st 2
+put im_v 17 add get im_v 17 1
+end
+if eq st 3
+put im_v 17 add get im_v 17 1
+end
+ret st
+end
+end
+ret 0
+end
+
+note ---- reading one response ----
+fn im_resp to ulong
+s_reset S_IRS
+while true bound 9223372036854775807
+if not im_rline
+im_tmpdrop
+ret 0
+end
+n = im_litlen
+if eq n 0
+break
+end
+n = sub n 1
+if and eq get im_v 19 3 im_isbody
+if not im_stream n
+ret 0
+end
+s_trunc S_IRS get im_v 22
+s_addt S_IRS im_knil
+else
+z = s_add S_IRS 10
+if not im_inline n
+ret 0
+end
+end
+end
+ret im_classify
+end
+
+note im_rline: append one line to S_IRS without its LF (a CR before the LF is dropped)
+fn im_rline to bool
+while true bound 9223372036854775807
+c = tx_getc
+if lt c 0
+ret false
+end
+if eq c 10
+n = s_len S_IRS
+if gt n 0
+if eq s_get S_IRS sub n 1 13
+s_trunc S_IRS sub n 1
+end
+end
+ret true
+end
+if not s_add S_IRS uchar c
+ret false
+end
+end
+ret false
+end
+
+note im_litlen: the line ends with "{n}": n + 1 (im_v 22 = position of "{"), else 0
+fn im_litlen to ulong
+e = s_len S_IRS
+if lt e 3
+ret 0
+end
+if ne s_get S_IRS sub e 1 125
+ret 0
+end
+q = sub e 1
+while gt q 0 bound 20
+c = s_get S_IRS sub q 1
+if or lt c 48 gt c 57
+break
+end
+q = sub q 1
+end
+if or eq q 0 eq q sub e 1
+ret 0
+end
+if gt sub sub e 1 q 18
+ret 0
+end
+if ne s_get S_IRS sub q 1 123
+ret 0
+end
+v = ulong 0
+for i ulong sub sub e 1 q bound 18
+v = add mul v 10 ulong sub s_get S_IRS add q i 48
+end
+put im_v 22 sub q 1
+ret add v 1
+end
+
+fn im_isbody to bool
+b = get im_v 22
+if lt b 7
+ret false
+end
+ret s_eqci S_IRS sub b 7 7 im_kbody
+end
+
+note im_inline: n literal bytes into S_IRS
+fn im_inline n ulong to bool
+b = new uchar 65536 0
+p = ulong 0
+while lt p n bound 9223372036854775807
+m = sub n p
+if gt m 65536
+m = 65536
+end
+k = tx_take part b 0 m
+if eq k 0
+ret false
+end
+for i ulong k bound 65536
+if not s_add S_IRS get b i
+ret false
+end
+end
+p = add p k
+end
+ret true
+end
+
+note im_stream: n literal bytes (a message) into a new file in the folder's tmp/
+fn im_stream n ulong to bool
+b = new uchar 65536 0
+im_tmpdrop
+if not im_tmpopen
+ret false
+end
+fd = int sub get im_v 11 1
+p = ulong 0
+while lt p n bound 9223372036854775807
+m = sub n p
+if gt m 65536
+m = 65536
+end
+k = tx_take part b 0 m
+if eq k 0
+im_tmpdrop
+ret false
+end
+if not im_wall fd part b 0 k
+im_tmpdrop
+ret false
+end
+p = add p k
+end
+put im_v 10 add n 1
+ret true
+end
+
+fn im_wall fd int b view uchar * to bool
+p = ulong 0
+while lt p len b bound 9223372036854775807
+r = write fd b p sub len b p
+if eq r -4
+continue
+end
+if le r 0
+ret false
+end
+p = add p ulong r
+end
+ret true
+end
+
+note im_tmpopen: create FOLDER/tmp/<now>.M<pid>Q<seq>.mailhand-tmp (exclusive, 0600)
+fn im_tmpopen to bool
+im_pfolder
+p_t im_ktmp
+p_u now_s
+p_c 46
+p_c 77
+p_u ulong getpid
+p_c 81
+put im_v 34 add get im_v 34 1
+p_u get im_v 34
+p_t im_ktmpx
+if not p_ok
+ret false
+end
+fd = fopen gp 0 get gv VPL OEXCL 384
+if lt fd 0
+ret false
+end
+n = get gv VPL
+for i ulong n bound 4096
+put im_tp i get gp i
+end
+put im_v 23 n
+put im_v 11 add ulong fd 1
+ret true
+end
+
+note im_ptmp: gp = the tmp file path
+fn im_ptmp to void
+p_reset
+for i ulong get im_v 23 bound 4096
+p_c get im_tp i
+end
+end
+
+note im_tmpclose: fsync and close the tmp file; false on an error
+fn im_tmpclose to bool
+f = get im_v 11
+if eq f 0
+ret false
+end
+put im_v 11 0
+r = fsync int sub f 1
+z = fclose int sub f 1
+ret and eq r 0 eq z 0
+end
+
+note im_tmpdrop: close and remove a tmp file that was not delivered
+fn im_tmpdrop to void
+f = get im_v 11
+if gt f 0
+z = fclose int sub f 1
+put im_v 11 0
+end
+if gt get im_v 23 0
+im_ptmp
+zl = p_unlink
+put im_v 23 0
+end
+put im_v 10 0
+end
+
+note ---- classifying ----
+fn im_classify to ulong
+c = s_get S_IRS 0
+if eq c 43
+ret 4
+end
+put im_v 4 0
+if eq c 42
+put im_v 4 1
+im_untagged
+ret 6
+end
+if not im_ourtag
+ret 0
+end
+im_word
+st = ulong 0
+if im_tok im_kok
+st = 1
+end
+if im_tok im_kno
+st = 2
+end
+if im_tok im_kbad
+st = 3
+end
+if eq st 0
+ret 0
+end
+im_rcode
+ret st
+end
+
+note im_ourtag: S_IRS starts with "A<tag> "; the cursor is left after it
+fn im_ourtag to bool
+if ne s_get S_IRS 0 65
+ret false
+end
+v = ulong 0
+p = ulong 1
+n = s_len S_IRS
+while lt p n bound 21
+c = s_get S_IRS p
+if or lt c 48 gt c 57
+break
+end
+v = add mul v 10 ulong sub c 48
+p = add p 1
+end
+if or eq p 1 ne v get im_v 0
+ret false
+end
+if ne s_get S_IRS p 32
+ret false
+end
+put im_v 4 p
+ret true
+end
+
+fn im_untagged to void
+im_word
+if eq get im_v 6 0
+ret
+end
+if or im_tok im_kok or im_tok im_kno im_tok im_kpreauth
+im_rcode
+ret
+end
+if im_tok im_kbye
+put im_v 2 1
+ret
+end
+if im_tok im_kcap
+im_caps
+ret
+end
+if im_tok im_klist
+im_listrec
+ret
+end
+n = im_tnum
+im_word
+if im_tok im_kexists
+put im_v 21 n
+ret
+end
+if im_tok im_kfetch
+im_fetchrec
+end
+end
+
+note im_rcode: an optional "[CODE ...]" after OK/NO/BAD: CAPABILITY, UIDVALIDITY, COPYUID
+fn im_rcode to void
+im_sp
+if ne im_peek 91
+ret
+end
+put im_v 4 add get im_v 4 1
+im_word
+if im_tok im_kcap
+im_caps
+ret
+end
+if im_tok im_kuidv
+im_word
+put im_v 3 im_tnum
+ret
+end
+if im_tok im_kcopyuid
+im_word
+put im_v 20 im_tnum
+im_word
+im_word
+put im_v 12 im_tnum
+end
+end
+
+fn im_caps to void
+put im_v 1 0
+while true bound 9223372036854775807
+im_word
+if eq get im_v 6 0
+ret
+end
+f = ulong 0
+if im_tok im_c1
+f = 1
+end
+if im_tok im_c2
+f = 2
+end
+if im_tok im_c3
+f = 4
+end
+if im_tok im_c4
+f = 8
+end
+if im_tok im_c5
+f = 16
+end
+if im_tok im_c6
+f = 32
+end
+put im_v 1 or get im_v 1 f
+end
+end
+
+note ---- tokens over S_IRS at cursor im_v 4 ----
+fn im_peek to uchar
+ret s_get S_IRS get im_v 4
+end
+
+fn im_sp to void
+p = get im_v 4
+n = s_len S_IRS
+while lt p n bound 9223372036854775807
+if ne s_get S_IRS p 32
+break
+end
+p = add p 1
+end
+put im_v 4 p
+end
+
+note im_word: the next atom (stops at space, "(", ")", end; "]" ends it unless it holds "[")
+fn im_word to void
+im_sp
+p = get im_v 4
+q = p
+n = s_len S_IRS
+br = false
+while lt q n bound 9223372036854775807
+c = s_get S_IRS q
+if or or eq c 32 eq c 40 eq c 41
+break
+end
+if eq c 91
+br = true
+end
+if and eq c 93 not br
+break
+end
+q = add q 1
+end
+put im_v 5 p
+put im_v 6 sub q p
+put im_v 4 q
+end
+
+fn im_tok t view uchar * to bool
+ret s_eqci S_IRS get im_v 5 get im_v 6 t
+end
+
+fn im_tnum to ulong
+o = get im_v 5
+n = get im_v 6
+if or eq n 0 gt n 19
+ret 0
+end
+v = ulong 0
+for i ulong n bound 19
+c = s_get S_IRS add o i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 ulong sub c 48
+end
+ret v
+end
+
+note im_str: a string (quoted, literal, NIL or atom) appended to store d: 1 string, 2 NIL, 0 error
+fn im_str d ulong to ulong
+im_sp
+c = im_peek
+if eq c 34
+ret im_quoted d
+end
+if eq c 123
+ret im_litcopy d
+end
+im_word
+if eq get im_v 6 0
+ret 0
+end
+if im_tok im_knil
+ret 2
+end
+if lt d 1000
+s_adds d S_IRS get im_v 5 get im_v 6
+end
+ret 1
+end
+
+fn im_quoted d ulong to ulong
+p = add get im_v 4 1
+n = s_len S_IRS
+while lt p n bound 9223372036854775807
+c = s_get S_IRS p
+if eq c 34
+put im_v 4 add p 1
+ret 1
+end
+if eq c 92
+p = add p 1
+c = s_get S_IRS p
+end
+if lt d 1000
+z = s_add d c
+end
+p = add p 1
+end
+put im_v 4 n
+ret 0
+end
+
+note im_litcopy: "{n}" LF and n bytes (kept inline by im_resp) appended to d
+fn im_litcopy d ulong to ulong
+p = add get im_v 4 1
+n = s_len S_IRS
+v = ulong 0
+k = ulong 0
+while lt p n bound 20
+c = s_get S_IRS p
+if or lt c 48 gt c 57
+break
+end
+v = add mul v 10 ulong sub c 48
+k = add k 1
+p = add p 1
+end
+if or eq k 0 or ne s_get S_IRS p 125 ne s_get S_IRS add p 1 10
+put im_v 4 n
+ret 0
+end
+p = add p 2
+if gt v sub n p
+put im_v 4 n
+ret 0
+end
+if lt d 1000
+s_adds d S_IRS p v
+end
+put im_v 4 add p v
+ret 1
+end
+
+note im_skipval: skip one value (atom, string, literal or a parenthesized list)
+fn im_skipval to void
+im_sp
+c = im_peek
+if eq c 40
+im_skiplist
+ret
+end
+if or eq c 34 eq c 123
+z = im_str 1000
+ret
+end
+im_word
+end
+
+fn im_skiplist to void
+n = s_len S_IRS
+depth = ulong 0
+while lt get im_v 4 n bound 9223372036854775807
+im_sp
+c = im_peek
+if eq c 40
+depth = add depth 1
+put im_v 4 add get im_v 4 1
+continue
+end
+if eq c 41
+depth = sub depth 1
+put im_v 4 add get im_v 4 1
+if eq depth 0
+ret
+end
+continue
+end
+if or eq c 34 eq c 123
+z = im_str 1000
+continue
+end
+im_word
+if eq get im_v 6 0
+put im_v 4 add get im_v 4 1
+end
+end
+end
+
+note ---- FETCH and LIST records ----
+fn im_fetchrec to void
+im_sp
+if ne im_peek 40
+ret
+end
+put im_v 4 add get im_v 4 1
+put im_v 7 0
+put im_v 8 0
+put im_v 9 0
+n = s_len S_IRS
+while lt get im_v 4 n bound 9223372036854775807
+im_sp
+if eq im_peek 41
+break
+end
+im_word
+if eq get im_v 6 0
+break
+end
+im_fetchitem
+end
+m = get im_v 19
+if eq m 2
+if gt get im_v 7 0
+s_addu S_ILS get im_v 7
+z = s_add S_ILS 10
+end
+end
+if eq m 3
+im_fetched
+end
+end
+
+fn im_fetchitem to void
+if im_tok im_kuid
+im_word
+put im_v 7 im_tnum
+ret
+end
+if im_tok im_kflags
+im_flags
+ret
+end
+if im_tok im_kidate
+s_reset S_TMP
+if eq im_str S_TMP 1
+put im_v 9 im_date
+end
+ret
+end
+im_skipval
+end
+
+note im_flags: "(\Seen \Answered ...)" into im_v 8; keywords and \Recent are ignored
+fn im_flags to void
+im_sp
+if ne im_peek 40
+im_skipval
+ret
+end
+put im_v 4 add get im_v 4 1
+f = ulong 0
+while true bound 9223372036854775807
+im_word
+if eq get im_v 6 0
+break
+end
+if im_tok im_fd
+f = or f 1
+end
+if im_tok im_ff
+f = or f 2
+end
+if im_tok im_fa
+f = or f 4
+end
+if im_tok im_fs
+f = or f 8
+end
+if im_tok im_ft
+f = or f 16
+end
+end
+if eq im_peek 41
+put im_v 4 add get im_v 4 1
+end
+put im_v 8 f
+end
+
+note im_date: INTERNALDATE "dd-Mon-yyyy hh:mm:ss +zzzz" in S_TMP as epoch seconds (0 if malformed)
+fn im_date to ulong
+if ne s_len S_TMP 26
+ret 0
+end
+d = im_dnum 0 2
+mo = im_mon
+y = im_dnum 7 4
+if or or eq mo 0 lt y 1970 or gt d 31 eq d 0
+ret 0
+end
+tod = im_tod
+if gt tod 86400
+ret 0
+end
+t = add mul ulong days_civil long y long mo long d 86400 tod
+z = add mul im_dnum 22 2 3600 mul im_dnum 24 2 60
+if eq s_get S_TMP 21 45
+ret add t z
+end
+if lt t z
+ret 0
+end
+ret sub t z
+end
+
+note im_tod: seconds since midnight of "hh:mm:ss" at offset 12 (more than 86400 when malformed)
+fn im_tod to ulong
+h = im_dnum 12 2
+mi = im_dnum 15 2
+s = im_dnum 18 2
+if or or gt h 23 gt mi 59 gt s 60
+ret 100000
+end
+ret add add mul h 3600 mul mi 60 s
+end
+
+fn im_mon to ulong
+for i ulong 12
+ok = true
+for j ulong 3
+if ne lc s_get S_TMP add 3 j lc get sd_months add mul i 3 j
+ok = false
+end
+end
+if ok
+ret add i 1
+end
+end
+ret 0
+end
+
+fn im_dnum o ulong n ulong to ulong
+v = ulong 0
+for i ulong n bound 4
+c = s_get S_TMP add o i
+if eq c 32
+c = 48
+end
+if or lt c 48 gt c 57
+ret 100000
+end
+v = add mul v 10 ulong sub c 48
+end
+ret v
+end
+
+note im_listrec: "* LIST (flags) delim name": the delimiter, and with mode 1 the local folder name
+note of a selectable mailbox appended to S_IFL (unsafe or unmappable names are counted, not kept)
+fn im_listrec to void
+im_sp
+noselect = false
+if eq im_peek 40
+put im_v 4 add get im_v 4 1
+while true bound 9223372036854775807
+im_word
+if eq get im_v 6 0
+break
+end
+if or im_tok im_noselect im_tok im_nonexist
+noselect = true
+end
+end
+if eq im_peek 41
+put im_v 4 add get im_v 4 1
+end
+end
+s_reset S_TMP
+k = im_str S_TMP
+put im_v 18 0
+if and eq k 1 eq s_len S_TMP 1
+put im_v 18 ulong s_get S_TMP 0
+end
+if eq get im_v 32 1
+ret
+end
+s_reset S_TMP
+if ne im_str S_TMP 1
+ret
+end
+if or noselect ne get im_v 19 1
+ret
+end
+if not im_tolocal
+put im_v 29 add get im_v 29 1
+ret
+end
+s_adds S_IFL S_TMP 0 s_len S_TMP
+z = s_add S_IFL 10
+end
+
+note im_tolocal: the remote mailbox name in S_TMP becomes the local folder name (INBOX, or the
+note name with the delimiter turned into "."); false when it is not a safe Maildir++ name
+fn im_tolocal to bool
+n = s_len S_TMP
+if s_eqci S_TMP 0 n kinbox
+s_reset S_TMP
+s_addt S_TMP kinbox
+ret true
+end
+dl = uchar get im_v 18
+b = new uchar 256 0
+if or eq n 0 gt n 255
+ret false
+end
+for i ulong n bound 256
+c = s_get S_TMP i
+if and ne dl 46 eq c 46
+ret false
+end
+if and ne dl 0 eq c dl
+c = 46
+end
+put b i c
+end
+s_reset S_TMP
+s_addt S_TMP part b 0 n
+ret s_safe S_TMP 0 n
+end
+
+note im_wremote: append the remote name of local folder name s[o, +n) to S_W as a quoted string
+fn im_wremote s ulong o ulong n ulong to void
+w_b 34
+dl = uchar get im_v 18
+for i ulong n bound 9223372036854775807
+c = s_get s add o i
+if and ne dl 0 eq c 46
+c = dl
+end
+if or eq c 34 eq c 92
+w_b 92
+end
+w_b c
+end
+w_b 34
+end

@@ -1,0 +1,297 @@
+note ======== src/audit.om: append-only hash-chained log of every op, and its verifier ========
+note HOME/audit.log: one record per line, "BODY HASH", BODY = "SEQ EPOCH OP ARGSHA EXIT OUTSHA"
+note (ARGSHA = SHA-256 of the request store bytes, OUTSHA = SHA-256 of the op's output), HASH =
+note hex(SHA-256(PREV ++ BODY)) with PREV the previous record's HASH, 64 "0" before the first.
+note HOME/audit.head: "SEQ HASH" of the last record, rewritten after each append; verify compares the
+note chain's head with it (and with --head HEX when given), because dropping the last records leaves
+note a valid shorter chain (proofs/Mailhand.lean: truncation_verifies). Appends hold an exclusive
+note flock on audit.log, so concurrent agents serialise.
+text kaudf "/audit.log"
+text kaudh "/audit.head"
+const AU_SEQ ulong 81
+text kverify "verify"
+text krecordsk "records"
+text kheadk "head"
+text kbadk "first_bad"
+text kreasonk "reason"
+text kwhash "hash mismatch"
+text kwseq "sequence gap"
+text kwform "malformed record"
+text kwheadf "head differs from audit.head"
+text kwheada "head differs from --head"
+text kheadarg "head"
+const AU_BAD ulong 82
+const AU_WHY ulong 83
+const AU_N ulong 84
+text knl1 " "
+text kaudit "audit"
+text klimitarg "limit"
+text kseqk "seq"
+text krecop "record"
+
+note au_prev: PREV (64 hex) and the last SEQ from audit.head into S_Y; false when absent
+fn au_prev to void
+s_reset S_Y
+put gv AU_SEQ 0
+p_reset
+p_h
+p_t kaudh
+r = s_file S_AUX
+if lt r 0
+for i ulong 64
+z = s_add S_Y 48
+end
+ret
+end
+n = s_len S_AUX
+v = ulong 0
+p = ulong 0
+while lt p n bound 20
+c = s_get S_AUX p
+if or lt c 48 gt c 57
+break
+end
+v = add mul v 10 ulong sub c 48
+p = add p 1
+end
+put gv AU_SEQ v
+if lt n add add p 1 64
+for i ulong 64
+z = s_add S_Y 48
+end
+ret
+end
+s_adds S_Y S_AUX add p 1 64
+end
+
+note au_append: one record for op name gop[0, n) with exit code ex
+fn au_append on view uchar * ex int to long
+a = new uchar 32 0
+b = new uchar 32 0
+h = new uchar 32 0
+sha_s S_REQ 0 s_len S_REQ a
+sha_s S_OUT 0 s_len S_OUT b
+p_reset
+p_h
+p_t kaudf
+fd = fopen gp 0 get gv VPL OAPP 384
+if lt fd 0
+ret fd
+end
+r = flock int fd 2
+au_prev
+seq = add get gv AU_SEQ 1
+w_reset
+w_u seq
+w_b 32
+w_u now_s
+w_b 32
+w_t on
+w_b 32
+w_hex a
+w_b 32
+w_u ulong ex
+w_b 32
+w_hex b
+s_adds S_Y S_W 0 s_len S_W
+sha_s S_Y 0 s_len S_Y h
+w_b 32
+w_hex h
+w_b 10
+r = s_wfd S_W int fd
+if eq r 0
+r = fsync int fd
+end
+if eq r 0
+r = au_writehead seq h
+end
+zl = fclose int fd
+ret r
+end
+
+fn au_writehead seq ulong h view uchar * to long
+w_reset
+w_u seq
+w_b 32
+w_hex h
+w_b 10
+p_reset
+p_h
+p_t kaudh
+ret f_put
+end
+
+note ---- verify ----
+
+note au_check1: record [p, e) of S_AUX against PREV in S_Y[0, 64); on success S_Y becomes its HASH
+fn au_check1 p ulong e ulong seq ulong to ulong
+if lt sub e p 66
+ret 3
+end
+hs = sub e 64
+if ne s_get S_AUX sub hs 1 32
+ret 3
+end
+v = ulong 0
+q = p
+while lt q hs bound 21
+c = s_get S_AUX q
+if or lt c 48 gt c 57
+break
+end
+v = add mul v 10 ulong sub c 48
+q = add q 1
+end
+if ne v seq
+ret 2
+end
+s_trunc S_Y 64
+s_adds S_Y S_AUX p sub sub hs p 1
+d = new uchar 32 0
+sha_s S_Y 0 s_len S_Y d
+for i ulong 32
+if ne s_get S_AUX add hs mul i 2 get khex ulong shr get d i 4
+ret 1
+end
+if ne s_get S_AUX add add hs mul i 2 1 get khex ulong and get d i 15
+ret 1
+end
+end
+s_reset S_Y
+s_adds S_Y S_AUX hs 64
+ret 0
+end
+
+fn op_verify to int
+p_reset
+p_h
+p_t kaudf
+r = s_file S_AUX
+s_reset S_Y
+for i ulong 64
+z = s_add S_Y 48
+end
+put gv AU_BAD 0
+put gv AU_WHY 0
+seq = ulong 0
+if eq r 0
+n = s_len S_AUX
+p = ulong 0
+while lt p n bound 9223372036854775807
+e = st_eol S_AUX p
+seq = add seq 1
+k = au_check1 p e seq
+if ne k 0
+put gv AU_BAD seq
+put gv AU_WHY k
+break
+end
+p = add e 1
+end
+end
+put gv AU_N seq
+if eq get gv AU_BAD 0
+au_cmphead
+end
+ret au_report
+end
+
+note au_cmphead: the chain head (S_Y) and count against audit.head, then --head
+fn au_cmphead to void
+s_close S_AUX
+p_reset
+p_h
+p_t kaudh
+r = s_file S_AUX
+if lt r 0
+if gt get gv AU_N 0
+put gv AU_WHY 4
+put gv AU_BAD get gv AU_N
+end
+ret
+end
+q = st_findt S_AUX 0 s_len S_AUX knl1
+if or lt sub s_len S_AUX q 65 not s_eqss S_AUX add q 1 64 S_Y 0 64
+put gv AU_WHY 4
+put gv AU_BAD get gv AU_N
+ret
+end
+if q_get kheadarg
+if not s_eqss S_REQ get gv VQO get gv VQN S_Y 0 64
+put gv AU_WHY 5
+put gv AU_BAD get gv AU_N
+end
+end
+end
+
+
+fn au_report to int
+ok = eq get gv AU_BAD 0
+o_ob
+o_ks kopk kverify
+o_kb kokk ok
+o_ku krecordsk get gv AU_N
+if ok
+o_kr kheadk S_Y 0 64
+o_oe
+o_nl
+ret EOK
+end
+o_ku kbadk get gv AU_BAD
+w = get gv AU_WHY
+o_k kreasonk
+if eq w 1
+o_vs kwhash
+end
+if eq w 2
+o_vs kwseq
+end
+if eq w 3
+o_vs kwform
+end
+if eq w 4
+o_vs kwheadf
+end
+if eq w 5
+o_vs kwheada
+end
+o_oe
+o_nl
+ret EAUDIT
+end
+
+note ---- audit listing: --limit N (default 20) last records as JSON ----
+fn op_audit to int
+lim = q_num klimitarg
+if lt lim 0
+lim = 20
+end
+p_reset
+p_h
+p_t kaudf
+r = s_file S_AUX
+if lt r 0
+ret EOK
+end
+t = st_lines S_AUX
+skip = ulong 0
+if gt t ulong lim
+skip = sub t ulong lim
+end
+n = s_len S_AUX
+p = ulong 0
+i = ulong 0
+while lt p n bound 9223372036854775807
+e = st_eol S_AUX p
+if ge i skip
+o_ob
+o_ks kopk kaudit
+o_kr krecop S_AUX p sub e p
+o_oe
+o_nl
+end
+i = add i 1
+p = add e 1
+end
+ret EOK
+end

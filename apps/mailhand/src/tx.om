@@ -1,0 +1,357 @@
+note ======== src/tx.om: one network connection at a time (Transport, prefix tx_) ========
+note Plain (a unix socket or 127.0.0.1 port: the loopback sink and tests only, or the TCP leg before
+note STARTTLS) or TLS through the omtls client API (ot_tl_*, built from DEPS).
+note Received bytes go through the window tx_rb (a streaming window, not an input limit). Every
+note operation has a monotonic deadline (tx_timeout; config io_timeout, default 30 s); EINTR and
+note EAGAIN are retried; partial sends and short reads are looped.
+global tx_v ulong 8
+note tx_v: 0 mode (0 none, 1 plain, 2 TLS), 1 owned fd + 1, 2 window read position, 3 window bytes,
+note 4 deadline ns (0 = 30 s), 5 why: 1 timeout, 2 closed, 3 socket error, 4 TLS error, 5 bytes
+note arrived before the TLS handshake (refused), 6 not connected, 7 cannot resolve or connect
+global tx_rb uchar 65536
+text tx_kto "io_timeout"
+text tx_wto "timeout"
+text tx_wclosed "connection closed by the server"
+text tx_wsock "socket error"
+text tx_wtls "TLS: "
+text tx_winj "bytes arrived before the TLS handshake (refused)"
+text tx_wnone "not connected"
+text tx_wconn "cannot resolve or connect"
+
+fn tx_ns to long
+v = get tx_v 4
+if eq v 0
+ret 30000000000
+end
+ret long v
+end
+
+note tx_timeout: config "io_timeout SECONDS" (1..86400) sets the per-operation deadline
+fn tx_timeout to void
+put tx_v 4 0
+if not cf_get tx_kto
+ret
+end
+o = get gv VCFO
+n = get gv VCFN
+if or eq n 0 gt n 5
+ret
+end
+v = ulong 0
+for i ulong n bound 5
+c = s_get S_CFG add o i
+if or lt c 48 gt c 57
+ret
+end
+v = add mul v 10 ulong sub c 48
+end
+if or eq v 0 gt v 86400
+ret
+end
+put tx_v 4 mul v 1000000000
+end
+
+fn tx_reset to void
+put tx_v 0 0
+put tx_v 1 0
+put tx_v 2 0
+put tx_v 3 0
+put tx_v 5 0
+end
+
+fn tx_fd to int
+ret int sub get tx_v 1 1
+end
+
+fn tx_why to ulong
+ret get tx_v 5
+end
+
+note tx_plain: adopt a connected nonblocking socket (the loopback sink: sm_endpoint)
+fn tx_plain fd long to void
+tx_reset
+put tx_v 0 1
+put tx_v 1 add ulong fd 1
+end
+
+note tx_tls: implicit TLS to host:port (via: test-only IPv4 connect override, empty for none);
+note 0 or a nonzero code (tx_why 4 or 7)
+fn tx_tls host view uchar * port ulong via view uchar * to int
+tx_reset
+ot_tl_deadline tx_ns
+if not ot_tl_via via
+put tx_v 5 7
+ret 1
+end
+alpn = new uchar 1 0
+r = ot_tl_connect host port part alpn 0 0
+if ne r 0
+put tx_v 5 4
+ret r
+end
+put tx_v 0 2
+ret 0
+end
+
+note tx_tcp: plain TCP to host:port for a later STARTTLS; 0 or 1 (tx_why 7)
+fn tx_tcp host view uchar * port ulong via view uchar * to int
+tx_reset
+ot_tl_deadline tx_ns
+if not ot_tl_via via
+put tx_v 5 7
+ret 1
+end
+fd = ot_tl_tcp host port
+if lt fd 0
+put tx_v 5 7
+ret 1
+end
+tx_plain fd
+ret 0
+end
+
+note tx_starttls: upgrade the plain connection; from here the TLS layer owns the socket (ot_tl_start closes
+note it on failure, ot_tl_close after success). A byte already received after the server's
+note go-ahead is refused: it would be read as if it had come over TLS (response injection).
+fn tx_starttls host view uchar * to int
+if ne get tx_v 0 1
+put tx_v 5 6
+ret 1
+end
+if ne get tx_v 2 get tx_v 3
+put tx_v 5 5
+ret 1
+end
+fd = tx_fd
+r = waitio fd 1 0
+if gt r 0
+put tx_v 5 5
+ret 1
+end
+ot_tl_deadline tx_ns
+alpn = new uchar 1 0
+k = ot_tl_start fd host part alpn 0 0
+put tx_v 1 0
+if ne k 0
+put tx_v 5 4
+ret k
+end
+put tx_v 0 2
+ret 0
+end
+
+note tx_wait: poll fd for ev until the deadline; true when ready (or interrupted: the caller retries)
+fn tx_wait fd int ev int until long to bool
+r = sub until monons
+if le r 0
+put tx_v 5 1
+ret false
+end
+z = waitio fd ev r
+if eq z -4
+ret true
+end
+if eq z 0
+put tx_v 5 1
+end
+if lt z 0
+put tx_v 5 3
+end
+ret gt z 0
+end
+
+fn tx_write b view uchar * to bool
+m = get tx_v 0
+if eq m 2
+if ot_tl_write b
+ret true
+end
+put tx_v 5 4
+ret false
+end
+if ne m 1
+put tx_v 5 6
+ret false
+end
+fd = tx_fd
+p = ulong 0
+t = add monons tx_ns
+while lt p len b bound 9223372036854775807
+if not tx_wait fd 4 t
+ret false
+end
+r = send fd b p sub len b p 0
+if or eq r -4 eq r -11
+continue
+end
+if le r 0
+put tx_v 5 3
+ret false
+end
+p = add p ulong r
+end
+ret true
+end
+
+note tx_wstore: write the range [off, off+n) of store s
+fn tx_wstore s ulong off ulong n ulong to bool
+b = new uchar 65536 0
+p = ulong 0
+while lt p n bound 9223372036854775807
+m = sub n p
+if gt m 65536
+m = 65536
+end
+k = s_read s add off p part b 0 m
+if eq k 0
+ret false
+end
+if not tx_write part b 0 k
+ret false
+end
+p = add p k
+end
+ret true
+end
+
+note tx_fill: refill the empty window; bytes read (> 0), 0 at end of stream, < 0 on error
+fn tx_fill to long
+put tx_v 2 0
+put tx_v 3 0
+b = new uchar 65536 0
+r = long 0
+m = get tx_v 0
+if eq m 2
+r = ot_tl_read b
+if eq r 0
+put tx_v 5 2
+end
+if lt r 0
+put tx_v 5 4
+end
+else
+if ne m 1
+put tx_v 5 6
+ret -1
+end
+r = tx_recv b
+end
+if le r 0
+ret r
+end
+for i ulong ulong r bound 65536
+put tx_rb i get b i
+put b i 0
+end
+put tx_v 3 ulong r
+ret r
+end
+
+fn tx_recv b edit uchar * to long
+fd = tx_fd
+t = add monons tx_ns
+while true bound 9223372036854775807
+if not tx_wait fd 1 t
+ret -110
+end
+r = recv fd b 0 len b 0
+if or eq r -4 eq r -11
+continue
+end
+if eq r 0
+put tx_v 5 2
+end
+if lt r 0
+put tx_v 5 3
+end
+ret r
+end
+ret -1
+end
+
+note tx_getc: the next received byte, or -1 (end of stream, timeout or error: see tx_why)
+fn tx_getc to long
+p = get tx_v 2
+if ge p get tx_v 3
+r = tx_fill
+if le r 0
+ret -1
+end
+p = 0
+end
+put tx_v 2 add p 1
+ret long get tx_rb p
+end
+
+note tx_take: copy received bytes into dst: at least one, at most len dst; 0 = end or error
+fn tx_take dst edit uchar * to ulong
+p = get tx_v 2
+if ge p get tx_v 3
+r = tx_fill
+if le r 0
+ret 0
+end
+p = 0
+end
+n = sub get tx_v 3 p
+if gt n len dst
+n = len dst
+end
+for i ulong n bound 9223372036854775807
+put dst i get tx_rb add p i
+end
+put tx_v 2 add p n
+ret n
+end
+
+note tx_close: end TLS, close the owned socket, zero the receive window
+fn tx_close to void
+if eq get tx_v 0 2
+ot_tl_close
+end
+if gt get tx_v 1 0
+z = fclose tx_fd
+end
+for i ulong 65536
+put tx_rb i 0
+end
+w = get tx_v 5
+tx_reset
+put tx_v 5 w
+end
+
+note tx_diag: one stderr line naming why the transport failed (never a payload byte)
+fn tx_diag what view uchar * to void
+w = get tx_v 5
+b = new uchar 128 0
+if eq w 4
+n = ot_tl_why b
+r = write 2 kpref 0 len kpref
+r = write 2 what 0 len what
+r = write 2 tx_wtls 0 len tx_wtls
+r = write 2 b 0 n
+r = write 2 knl 0 1
+ret
+end
+if eq w 1
+diag2 what tx_wto
+ret
+end
+if eq w 2
+diag2 what tx_wclosed
+ret
+end
+if eq w 5
+diag2 what tx_winj
+ret
+end
+if eq w 6
+diag2 what tx_wnone
+ret
+end
+if eq w 7
+diag2 what tx_wconn
+ret
+end
+diag2 what tx_wsock
+end

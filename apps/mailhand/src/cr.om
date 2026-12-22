@@ -1,0 +1,553 @@
+note ======== src/cr.om: remote account credentials (Credentials, prefix cr_) ========
+note The file HOME/accounts (or the config line "accounts PATH") is the human's: it must be a regular file (never followed through a
+note symlink), owned by the effective user, with no group or other permission bits (mode & 077 == 0);
+note anything else is a defined refusal naming the file and its mode, never its content. Format (one
+note "key value" per line; # comment lines and blank lines are skipped; README "Remote accounts"):
+note   account NAME              starts the block of one account
+note   imap imaps://HOST[:PORT]  implicit TLS (default port 993)
+note   smtp smtps://HOST[:PORT] | submission://HOST[:PORT]   (465 implicit TLS / 587 STARTTLS)
+note   user NAME                 login name
+note   password SECRET           the rest of the line, exactly (a trailing CR is dropped)
+note   roots PATH                trust store (default /etc/ssl/certs/ca-certificates.crt)
+note   connect 127.0.0.1         test-only: TCP goes to this IPv4 address; the certificate is still
+note                             checked against HOST
+note The whole file is read into ONE buffer that the caller owns (a local array of the op: there is
+note no heap), parsed in place and zeroed by cr_wipe before the op returns: the password is never
+note copied into a store, the output, the audit log or a file. AUTH PLAIN and LOGIN bytes are built
+note in small local windows that are zeroed after each write.
+const CR_BUF ulong 262144
+note CR_BUF: size of the credentials buffer (a local array: no heap in Omega). A larger file is the
+note defined refusal credentials_too_large; the gate's 25-cred-refusals scenario checks it.
+global cr_v ulong 24
+note cr_v: 0 account found, 1/2 imap host off/len, 3 imap port, 4 imap mode (1 imaps), 5/6 smtp host,
+note 7 smtp port, 8 smtp mode (1 smtps, 2 submission), 9/10 user, 11/12 password, 13/14 connect,
+note 15/16 roots, 17 file length, 18 why, 19 file mode
+text cr_kfile "/accounts"
+text cr_kaccts "accounts"
+text cr_kacct "account"
+text cr_kimap "imap"
+text cr_ksmtp "smtp"
+text cr_kuser "user"
+text cr_kpass "password"
+text cr_kroots "roots"
+text cr_kconn "connect"
+text cr_uimaps "imaps://"
+text cr_usmtps "smtps://"
+text cr_usub "submission://"
+text cr_droots "/etc/ssl/certs/ca-certificates.crt"
+text cr_b64a "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+text cr_d1 "credentials file "
+text cr_d2 " refused: "
+text cr_w1 "no_credentials"
+text cr_w2 "credentials_symlink"
+text cr_w3 "credentials_not_regular"
+text cr_w4 "credentials_owner"
+text cr_w5 "credentials_mode"
+text cr_w6 "credentials_too_large"
+text cr_w7 "credentials_io"
+text cr_w8 "account_not_found"
+text cr_w9 "account_incomplete"
+text cr_dmode " (group or others have access; chmod 600 it)"
+text cr_down " (not owned by the user running mailhand)"
+text cr_kmode "mode"
+
+fn cr_reset to void
+for i ulong 24
+put cr_v i 0
+end
+end
+
+note cr_wipe: zero the whole credentials buffer
+fn cr_wipe sec edit uchar * to void
+for i ulong len sec bound 9223372036854775807
+put sec i 0
+end
+end
+
+note cr_o_why: the refusal as JSON fields (never the path: MCP output must not name it)
+fn cr_o_why to void
+w = get cr_v 18
+b = new uchar 4 0
+if eq w 1
+o_ks krefk cr_w1
+end
+if eq w 2
+o_ks krefk cr_w2
+end
+if eq w 3
+o_ks krefk cr_w3
+end
+if eq w 4
+o_ks krefk cr_w4
+end
+if eq w 5
+o_ks krefk cr_w5
+cr_oct b get cr_v 19
+o_ks cr_kmode b
+end
+if eq w 6
+o_ks krefk cr_w6
+end
+if eq w 7
+o_ks krefk cr_w7
+end
+if eq w 8
+o_ks krefk cr_w8
+end
+if eq w 9
+o_ks krefk cr_w9
+end
+end
+
+fn cr_oct b edit uchar 4 m ulong to void
+put b 0 uchar add 48 and shr m 9 7
+put b 1 uchar add 48 and shr m 6 7
+put b 2 uchar add 48 and shr m 3 7
+put b 3 uchar add 48 and m 7
+end
+
+note cr_diag: stderr "credentials file PATH refused: why[ mode NNNN ...]" with gp = the file path
+fn cr_diag why view uchar * extra view uchar * to void
+b = new uchar 10 0
+r = write 2 kpref 0 len kpref
+r = write 2 cr_d1 0 len cr_d1
+r = write 2 gp 0 get gv VPL
+r = write 2 cr_d2 0 len cr_d2
+r = write 2 why 0 len why
+if gt len extra 0
+put b 0 32
+for i ulong 4
+put b add 1 i get cr_kmode i
+end
+put b 5 32
+for i ulong 4
+put b add 6 i 48
+end
+m = get cr_v 19
+put b 6 uchar add 48 and shr m 9 7
+put b 7 uchar add 48 and shr m 6 7
+put b 8 uchar add 48 and shr m 3 7
+put b 9 uchar add 48 and m 7
+r = write 2 b 0 10
+r = write 2 extra 0 len extra
+end
+r = write 2 knl 0 1
+end
+
+fn cr_refuse w ulong code int to int
+put cr_v 18 w
+ret code
+end
+
+note cr_open: check and read HOME/accounts into sec; 0 or an exit code (cr_v 18 says why)
+fn cr_open sec edit uchar * to int
+cr_reset
+none = new uchar 1 0
+p_reset
+if not cf_get cr_kaccts
+p_h
+end
+if cf_get cr_kaccts
+p_s S_CFG get gv VCFO get gv VCFN
+else
+p_t cr_kfile
+end
+if not p_ok
+ret cr_refuse 7 EIO
+end
+fd = fopen gp 0 get gv VPL ORD 0
+if eq fd -2
+cr_diag cr_w1 part none 0 0
+ret cr_refuse 1 ENOSETUP
+end
+if eq fd -40
+cr_diag cr_w2 part none 0 0
+ret cr_refuse 2 EPATH
+end
+if lt fd 0
+cr_diag cr_w7 part none 0 0
+ret cr_refuse 7 EIO
+end
+k = cr_check int fd
+if ne k 0
+z = fclose int fd
+ret k
+end
+n = get cr_v 17
+p = ulong 0
+while lt p n bound 9223372036854775807
+r = read int fd sec p sub n p
+if or eq r -4 eq r -11
+continue
+end
+if le r 0
+z = fclose int fd
+cr_diag cr_w7 part none 0 0
+ret cr_refuse 7 EIO
+end
+p = add p ulong r
+end
+z = fclose int fd
+ret 0
+end
+
+note cr_check: fstat the open file: regular, owned by geteuid, mode & 077 == 0, fits CR_BUF
+fn cr_check fd int to int
+s = new uchar 128 0
+none = new uchar 1 0
+r = fstat fd s 0 128
+if lt r 0
+cr_diag cr_w7 part none 0 0
+ret cr_refuse 7 EIO
+end
+mode = le32b s 16
+put cr_v 19 and mode 4095
+if ne and mode 61440 32768
+cr_diag cr_w3 part none 0 0
+ret cr_refuse 3 EPATH
+end
+uid = le32b s 24
+eu = geteuid
+if ne long uid eu
+cr_diag cr_w4 cr_down
+ret cr_refuse 4 EPATH
+end
+if ne and mode 63 0
+cr_diag cr_w5 cr_dmode
+ret cr_refuse 5 EPATH
+end
+size = le64b s 48
+if gt size CR_BUF
+cr_diag cr_w6 part none 0 0
+ret cr_refuse 6 EPATH
+end
+put cr_v 17 size
+ret 0
+end
+
+note cr_find: select the block "account NAME" (NAME = store s range [o, +n)); 0 or an exit code
+fn cr_find sec edit uchar * s ulong o ulong n ulong to int
+put cr_v 20 s
+put cr_v 21 o
+put cr_v 22 n
+fl = get cr_v 17
+p = ulong 0
+cur = false
+while lt p fl bound 9223372036854775807
+e = cr_eol sec p fl
+cur = cr_line sec p e cur
+p = add e 1
+end
+if eq get cr_v 0 0
+diag cr_w8
+ret cr_refuse 8 ENOTFOUND
+end
+if or eq get cr_v 10 0 eq get cr_v 12 0
+ret cr_refuse 9 ENOSETUP
+end
+ret 0
+end
+
+fn cr_eol sec edit uchar * p ulong fl ulong to ulong
+q = p
+while lt q fl bound 9223372036854775807
+if eq get sec q 10
+ret q
+end
+q = add q 1
+end
+ret fl
+end
+
+note cr_line: one line [p, e); returns whether the selected block is still current
+fn cr_line sec edit uchar * p ulong e0 ulong cur bool to bool
+e = e0
+if and gt e p eq get sec sub e 1 13
+e = sub e 1
+end
+if or eq e p eq get sec p 35
+ret cur
+end
+k = p
+while lt k e bound 9223372036854775807
+if eq get sec k 32
+break
+end
+k = add k 1
+end
+v = k
+if lt v e
+v = add v 1
+end
+if cr_key sec p k cr_kacct
+if eq get cr_v 0 1
+ret false
+end
+if cr_sameas sec v e
+put cr_v 0 1
+ret true
+end
+ret false
+end
+if not cur
+ret false
+end
+cr_field sec p k v e
+ret true
+end
+
+fn cr_key sec edit uchar * p ulong k ulong t view uchar * to bool
+if ne sub k p len t
+ret false
+end
+for i ulong len t bound 64
+if ne get sec add p i get t i
+ret false
+end
+end
+ret true
+end
+
+fn cr_sameas sec edit uchar * v ulong e ulong to bool
+s = get cr_v 20
+o = get cr_v 21
+n = get cr_v 22
+if ne sub e v n
+ret false
+end
+for i ulong n bound 9223372036854775807
+if ne get sec add v i s_get s add o i
+ret false
+end
+end
+ret true
+end
+
+fn cr_field sec edit uchar * p ulong k ulong v ulong e ulong to void
+if cr_key sec p k cr_kpass
+put cr_v 11 v
+put cr_v 12 sub e v
+ret
+end
+t = cr_rtrim sec v e
+if cr_key sec p k cr_kuser
+put cr_v 9 v
+put cr_v 10 sub t v
+ret
+end
+if cr_key sec p k cr_kroots
+put cr_v 15 v
+put cr_v 16 sub t v
+ret
+end
+if cr_key sec p k cr_kconn
+put cr_v 13 v
+put cr_v 14 sub t v
+ret
+end
+if cr_key sec p k cr_kimap
+z = cr_url sec v t 1
+ret
+end
+if cr_key sec p k cr_ksmtp
+z = cr_url sec v t 5
+end
+end
+
+fn cr_rtrim sec edit uchar * v ulong e ulong to ulong
+t = e
+while gt t v bound 9223372036854775807
+c = get sec sub t 1
+if and ne c 32 ne c 9
+ret t
+end
+t = sub t 1
+end
+ret t
+end
+
+fn cr_pfx sec edit uchar * v ulong t ulong u view uchar * to bool
+if lt sub t v len u
+ret false
+end
+for i ulong len u bound 64
+if ne get sec add v i get u i
+ret false
+end
+end
+ret true
+end
+
+note cr_url: SCHEME://HOST[:PORT] into slots at base (1 imap, 5 smtp); false when malformed
+fn cr_url sec edit uchar * v ulong t ulong base ulong to bool
+mode = ulong 0
+h = v
+port = ulong 0
+if and eq base 1 cr_pfx sec v t cr_uimaps
+mode = 1
+h = add v len cr_uimaps
+port = 993
+end
+if eq base 5
+if cr_pfx sec v t cr_usmtps
+mode = 1
+h = add v len cr_usmtps
+port = 465
+end
+if cr_pfx sec v t cr_usub
+mode = 2
+h = add v len cr_usub
+port = 587
+end
+end
+if eq mode 0
+ret false
+end
+q = h
+while lt q t bound 9223372036854775807
+c = get sec q
+if eq c 58
+break
+end
+if not cr_hostc c
+ret false
+end
+q = add q 1
+end
+if or eq q h gt sub q h 253
+ret false
+end
+if lt q t
+port = cr_port sec add q 1 t
+if eq port 0
+ret false
+end
+end
+put cr_v base h
+put cr_v add base 1 sub q h
+put cr_v add base 2 port
+put cr_v add base 3 mode
+ret true
+end
+
+fn cr_hostc c uchar to bool
+if or and ge c 97 le c 122 and ge c 65 le c 90
+ret true
+end
+if and ge c 48 le c 57
+ret true
+end
+ret or eq c 46 eq c 45
+end
+
+fn cr_port sec edit uchar * p ulong t ulong to ulong
+if or eq p t gt sub t p 5
+ret 0
+end
+v = ulong 0
+for i ulong sub t p bound 5
+c = get sec add p i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 ulong sub c 48
+end
+if gt v 65535
+ret 0
+end
+ret v
+end
+
+note cr_copy: bytes [o, +n) of sec into dst (non-secret fields: host, connect, roots); the length
+fn cr_copy sec edit uchar * o ulong n ulong dst edit uchar * to ulong
+m = n
+if gt m len dst
+m = len dst
+end
+for i ulong m bound 9223372036854775807
+put dst i get sec add o i
+end
+ret m
+end
+
+note cr_roots: load the trust store (roots line, else the system default); count or < 0
+fn cr_roots sec edit uchar * to long
+b = new uchar 4096 0
+if eq get cr_v 16 0
+ret ot_tl_roots cr_droots
+end
+n = cr_copy sec get cr_v 15 get cr_v 16 b
+ret ot_tl_roots part b 0 n
+end
+
+note cr_pb: byte i of "\0" user "\0" password (the SASL PLAIN message, RFC 4616)
+fn cr_pb sec edit uchar * i ulong to uchar
+un = get cr_v 10
+if eq i 0
+ret 0
+end
+if le i un
+ret get sec add get cr_v 9 sub i 1
+end
+if eq i add un 1
+ret 0
+end
+ret get sec add get cr_v 11 sub sub i un 2
+end
+
+note cr_wplain: send pre, then base64 of the PLAIN message, then CRLF, through the transport;
+note the 4096-byte window is zeroed after every write
+fn cr_wplain sec edit uchar * pre view uchar * to bool
+b = new uchar 4096 0
+if not tx_write pre
+ret false
+end
+n = add add get cr_v 10 get cr_v 12 2
+k = ulong 0
+i = ulong 0
+ok = true
+while lt i n bound 9223372036854775807
+x = shl ulong cr_pb sec i 16
+m = ulong 1
+if lt add i 1 n
+x = or x shl ulong cr_pb sec add i 1 8
+m = 2
+end
+if lt add i 2 n
+x = or x ulong cr_pb sec add i 2
+m = 3
+end
+cr_b64q b k x m
+k = add k 4
+i = add i 3
+if ge k 4092
+ok = and ok tx_write part b 0 k
+cr_zero b
+k = 0
+end
+end
+put b k 13
+put b add k 1 10
+ok = and ok tx_write part b 0 add k 2
+cr_zero b
+ret ok
+end
+
+fn cr_b64q b edit uchar * k ulong x ulong m ulong to void
+put b k get cr_b64a and shr x 18 63
+put b add k 1 get cr_b64a and shr x 12 63
+put b add k 2 61
+put b add k 3 61
+if ge m 2
+put b add k 2 get cr_b64a and shr x 6 63
+end
+if eq m 3
+put b add k 3 get cr_b64a and x 63
+end
+end
+
+fn cr_zero b edit uchar * to void
+for i ulong len b bound 9223372036854775807
+put b i 0
+end
+end
