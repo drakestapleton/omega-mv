@@ -35,7 +35,7 @@ This repository is the foundation for **AienOS** (an operating system written in
 | **Trust built into the runtime** | Silent UB, uncheckable crashes, trust-me claims | Executable contracts (`requires`/`ensures`), [Time Portal checkpoint rewind](seed/ng/replay/README.md), and native Evidentia proofs (`proofs/flow/`) |
 | **Real AI and OS systems** | Python-only demos that stop at toys | [35B and 122B model serving](docs/evidence/do-m11-moe-35b-122b/SUMMARY.md), [Forge training](train/forge/README.md), [Omega HTTP/SSE](seed/net/README.md), and [Aienux](aienux/README.md) |
 
-**Nothing for sale.** No login, no email wall, no waitlist, no telemetry, and no tracking. Open source under `Apache-2.0 WITH LLVM-exception`.
+**Nothing for sale.** No login, no email wall, no waitlist, no telemetry, and no tracking. First-party code is licensed under the Sovereign Resource Commons License 1.1 (`LicenseRef-SRCL-1.1`).
 
 ---
 
@@ -415,4 +415,4 @@ Check the destination, commits, and files in the preview. Type `yes` to sign and
 
 ## License
 
-Apache License 2.0 with LLVM Exception (`Apache-2.0 WITH LLVM-exception`). See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Sovereign Resource Commons License 1.1 (`LicenseRef-SRCL-1.1`). Compile, run, modify, and commercially ship independent apps without disclosing your app source. Train any AI model on even one line of covered code, papers, proofs, or specs and you must release either your **entire training dataset** or **all model weights** under `SRCL-1.1` within 30 days. Prior revisions remain under the licenses under which they were originally published. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
