@@ -1,0 +1,1329 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note src/omfb_broker.om -- Pure Seeded OM-2 OMFB01 Signed Capability Lease & Event-Driven Telemetry Broker.
+note Zero Rust, zero cron, zero systemd. Dual-mirrors ~/handoffs/BOARD.md during transition so live GB10 daemons never race.
+
+const FB_FRAME_LEN  ulong 256
+const FB_LEDGER_CAP ulong 2097152
+const FB_MAX_FRAMES ulong 8192
+const FB_OMIN_LEN   ulong 256
+const FB_OUT_CAP    ulong 65536
+const FB_BRD_CAP    ulong 1048576
+
+const FB_OP_ACQ     ulong 1
+const FB_OP_REN     ulong 2
+const FB_OP_REL     ulong 3
+const FB_OP_REC     ulong 4
+const FB_OP_TEL     ulong 5
+const FB_OP_BRCH    ulong 6
+
+const FB_RC_OK      ulong 0
+const FB_RC_CONF    ulong 2
+const FB_RC_TAMPER  ulong 3
+const FB_RC_NOTHOLD ulong 4
+const FB_RC_BREACH  ulong 10
+const FB_RC_USAGE   ulong 64
+const FB_RC_IO      ulong 70
+
+text fbt_magic      "OMFB01"
+text fbt_sig_dom    "OMFB01_SIG_V1"
+text fbt_omin_magic "OMIN01"
+text fbt_omin_seal  "OMIN01_SEAL_V1"
+text fbt_lfile      "/omfb.bin"
+text fbt_proc1      "/proc/"
+text fbt_proc2      "/stat"
+
+text fbt_cmd_acq    "acquire"
+text fbt_cmd_ren    "renew"
+text fbt_cmd_rel    "release"
+text fbt_cmd_rec    "reclaim"
+text fbt_cmd_tel    "telemetry"
+text fbt_cmd_ver    "verify"
+
+text fbt_fl_seed    "--seed"
+text fbt_fl_pub     "--pubkey"
+text fbt_fl_res     "--resource"
+text fbt_fl_pid     "--pid"
+text fbt_fl_ttl     "--ttl-ns"
+text fbt_fl_tag     "--holder-tag"
+text fbt_fl_board   "--board"
+text fbt_fl_intent  "--intent"
+text fbt_fl_rep     "--repair-out"
+text fbt_fl_bps     "--bps"
+text fbt_fl_p99     "--p99-us"
+text fbt_fl_rss     "--rss-kib"
+text fbt_fl_temp    "--temp-mc"
+text fbt_fl_xid     "--xid-delta"
+text fbt_fl_fd      "--fd-delta"
+text fbt_omfb_res   "omfb-res"
+text fbt_arch_pfx   "/omfb."
+text fbt_arch_ext   ".bin"
+
+text fbt_bclaim     "| CLAIM |"
+text fbt_brel       "| RELEASE |"
+text fbt_m_c1       "OMFB01 | CLAIM | omfb-res"
+text fbt_m_r1       "OMFB01 | RELEASE | omfb-res"
+text fbt_m_m2       " | sha256="
+text fbt_ok_acq     "OMFB01_ACQUIRED seq="
+text fbt_ok_ren     "OMFB01_RENEWED seq="
+text fbt_ok_rel     "OMFB01_RELEASED seq="
+text fbt_ok_rec     "OMFB01_RECLAIMED seq="
+text fbt_ok_tel     "OMFB01_TELEMETRY_OK seq="
+text fbt_ok_brch    "OMFB01_BUDGET_BREACH seq="
+text fbt_ok_ver     "OMFB01_VERIFY_PASS events="
+text fbt_sha_sp     " sha256="
+text fbt_err_conf   "OMFB01_CONFLICT\n"
+text fbt_err_tamp   "OMFB01_TAMPER\n"
+text fbt_err_usage  "usage: omfb-broker <acquire|renew|release|reclaim|telemetry|verify> <state_dir> ...\n"
+
+global fb_arg       uchar 1024
+global fb_arg_len   ulong 1
+global fb_dir       uchar 1024
+global fb_dir_len   ulong 1
+global fb_path      uchar 1024
+global fb_path_len  ulong 1
+global fb_seedp     uchar 1024
+global fb_seedp_len ulong 1
+global fb_pubp      uchar 1024
+global fb_pubp_len  ulong 1
+global fb_brdp      uchar 1024
+global fb_brdp_len  ulong 1
+global fb_intp      uchar 1024
+global fb_intp_len  ulong 1
+global fb_repp      uchar 1024
+global fb_repp_len  ulong 1
+global fb_ppath     uchar 64
+global fb_ppath_len ulong 1
+
+global fb_led       uchar 2097152
+global fb_led_len   ulong 1
+global fb_brd       uchar 1048576
+global fb_brd_len   ulong 1
+global fb_out       uchar 65536
+global fb_out_len   ulong 1
+global fb_nbuf      uchar 32
+global fb_ovf       uchar 8
+global fb_archp     uchar 1024
+global fb_archp_len ulong 1
+
+global fb_fr        uchar 256
+global fb_omin      uchar 256
+global fb_seed      uchar 32
+global fb_pub       uchar 32
+global fb_epub      uchar 32
+global fb_sig       uchar 64
+global fb_prev      uchar 32
+global fb_ref       uchar 32
+global fb_msg       uchar 65536
+
+note Resource active state (index 0..4): active, pid, tag, expires_ns
+global fb_ract      ulong 8
+global fb_rpid      ulong 8
+global fb_rtag      ulong 8
+global fb_rexp      ulong 8
+global fb_st        ulong 16
+
+note CLI parsed options
+note fb_opt: 0=res 1=pid 2=ttl 3=tag 4=bps 5=p99 6=rss 7=temp 8=xid 9=has_seed 10=has_pub 11=has_brd 12=has_int 13=has_rep 14=fd_delta 15=parse_err
+global fb_opt       ulong 20
+
+fn fbo_reset to void
+  put fb_out_len 0 ulong 0
+end
+
+fn fbo_c b ulong to void
+  n = get fb_out_len 0
+  if lt n FB_OUT_CAP
+    put fb_out n uchar b
+    put fb_out_len 0 add n ulong 1
+  end
+end
+
+fn fbo_str s view uchar * to void
+  for i ulong len s bound 1024
+    fbo_c ulong get s i
+  end
+end
+
+fn fbo_num v ulong to void
+  x = v
+  k = ulong 0
+  for i ulong 24
+    put fb_nbuf i uchar add 48 rem x ulong 10
+    x = div x ulong 10
+    k = add k ulong 1
+    if eq x ulong 0
+      break
+    end
+  end
+  for j ulong k bound 24
+    fbo_c ulong get fb_nbuf sub sub k j ulong 1
+  end
+end
+
+fn fbo_hex32_sh to void
+  for i ulong 32
+    b = ulong get sh_dig i
+    hi = and shr b ulong 4 ulong 15
+    lo = and b ulong 15
+    if lt hi ulong 10
+      fbo_c add hi ulong 48
+    else
+      fbo_c add hi ulong 87
+    end
+    if lt lo ulong 10
+      fbo_c add lo ulong 48
+    else
+      fbo_c add lo ulong 87
+    end
+  end
+end
+
+fn fbo_flush fd int to void
+  n = get fb_out_len 0
+  sent = ulong 0
+  while lt sent n bound 65537
+    w = write fd fb_out sent sub n sent
+    if le w long 0
+      break
+    end
+    sent = add sent ulong w
+  end
+  put fb_out_len 0 ulong 0
+end
+
+fn fb_put32 off ulong v ulong to void
+  put fb_fr off uchar and v ulong 255
+  put fb_fr add off ulong 1 uchar and shr v ulong 8 ulong 255
+  put fb_fr add off ulong 2 uchar and shr v ulong 16 ulong 255
+  put fb_fr add off ulong 3 uchar and shr v ulong 24 ulong 255
+end
+
+fn fb_put64 off ulong v ulong to void
+  for i ulong 8
+    put fb_fr add off i uchar and shr v mul i ulong 8 ulong 255
+  end
+end
+
+fn fb_get32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get fb_fr add off i mul i ulong 8
+  end
+  ret v
+end
+
+fn fb_get64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get fb_fr add off i mul i ulong 8
+  end
+  ret v
+end
+
+fn fb_omin_get64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get fb_omin add off i mul i ulong 8
+  end
+  ret v
+end
+
+fn fb_omin_put64 off ulong v ulong to void
+  for i ulong 8
+    put fb_omin add off i uchar and shr v mul i ulong 8 ulong 255
+  end
+end
+
+fn fb_sha_fr n ulong to void
+  for i ulong n bound 256
+    put sh_dat i get fb_fr i
+  end
+  sh_all n
+end
+
+fn fb_sha_omin_dom to void
+  dl = len fbt_omin_seal
+  for i ulong dl bound 32
+    put sh_dat i get fbt_omin_seal i
+  end
+  put sh_dat dl uchar 0
+  base = add dl ulong 1
+  for i ulong 224
+    put sh_dat add base i get fb_omin i
+  end
+  sh_all add base ulong 224
+end
+
+fn fb_ed_pub to void
+  sd = new uchar 32 0
+  pk = new uchar 32 0
+  for i ulong 32
+    put sd i get fb_seed i
+  end
+  ues_pubkey sd pk
+  for i ulong 32
+    put fb_pub i get pk i
+  end
+end
+
+fn fb_build_sig_msg to ulong
+  dl = len fbt_sig_dom
+  for i ulong dl bound 32
+    put fb_msg i get fbt_sig_dom i
+  end
+  put fb_msg dl uchar 0
+  base = add dl ulong 1
+  for i ulong 32
+    put fb_msg add base i get sh_dig i
+  end
+  ret add base ulong 32
+end
+
+fn fb_sign_frame to void
+  sd = new uchar 32 0
+  mm = new uchar 65536 0
+  sg = new uchar 64 0
+  fb_ed_pub
+  for i ulong 32
+    put fb_fr add ulong 160 i get fb_pub i
+  end
+  fb_sha_fr ulong 192
+  ml = fb_build_sig_msg
+  for i ulong 32
+    put sd i get fb_seed i
+  end
+  for i ulong ml bound 64
+    put mm i get fb_msg i
+  end
+  ues_sign sd mm ml sg
+  for i ulong 64
+    put fb_fr add ulong 192 i get sg i
+  end
+end
+
+fn fb_verify_frame chk_pub ulong to bool
+  pk = new uchar 32 0
+  mm = new uchar 65536 0
+  sg = new uchar 64 0
+  for i ulong 6
+    if ne get fb_fr i get fbt_magic i
+      ret false
+    end
+  end
+  if or ne get fb_fr 6 uchar 0 ne get fb_fr 7 uchar 0
+    ret false
+  end
+  if ne fb_get32 ulong 8 ulong 1
+    ret false
+  end
+  op = fb_get32 ulong 12
+  res = fb_get32 ulong 16
+  if or eq op ulong 0 or gt op ulong 6 or eq res ulong 0 gt res ulong 4
+    ret false
+  end
+  for i ulong 32
+    put pk i get fb_fr add ulong 160 i
+    if ne chk_pub ulong 0
+      if ne get pk i get fb_epub i
+        ret false
+      end
+    end
+  end
+  for i ulong 64
+    put sg i get fb_fr add ulong 192 i
+  end
+  fb_sha_fr ulong 192
+  ml = fb_build_sig_msg
+  for i ulong ml bound 64
+    put mm i get fb_msg i
+  end
+  ret eq edverify pk mm ml sg ulong 0 ulong 1
+end
+
+fn fb_verify_omin to bool
+  for i ulong 6
+    if ne get fb_omin i get fbt_omin_magic i
+      ret false
+    end
+  end
+  if or ne get fb_omin 6 uchar 0 ne get fb_omin 7 uchar 0
+    ret false
+  end
+  fb_sha_omin_dom
+  for i ulong 32
+    if ne get fb_omin add ulong 224 i get sh_dig i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fb_pid_alive pid ulong to bool
+  if eq pid ulong 0
+    ret false
+  end
+  p = ulong 0
+  for i ulong len fbt_proc1
+    put fb_ppath p get fbt_proc1 i
+    p = add p ulong 1
+  end
+  x = pid
+  k = ulong 0
+  for i ulong 16
+    put fb_nbuf i uchar add 48 rem x ulong 10
+    x = div x ulong 10
+    k = add k ulong 1
+    if eq x ulong 0
+      break
+    end
+  end
+  for j ulong k bound 16
+    put fb_ppath p get fb_nbuf sub sub k j ulong 1
+    p = add p ulong 1
+  end
+  for i ulong len fbt_proc2
+    put fb_ppath p get fbt_proc2 i
+    p = add p ulong 1
+  end
+  fd = fopen fb_ppath 0 p 0 0
+  if lt fd long 0
+    ret false
+  end
+  cl = fclose int fd
+  ret true
+end
+
+fn fb_build_ledger_path to void
+  dl = get fb_dir_len 0
+  p = ulong 0
+  for i ulong dl bound 900
+    put fb_path p get fb_dir i
+    p = add p ulong 1
+  end
+  for i ulong len fbt_lfile
+    put fb_path p get fbt_lfile i
+    p = add p ulong 1
+  end
+  put fb_path_len 0 p
+end
+
+fn fb_mkdir_dir to void
+  n = get fb_dir_len 0
+  for i ulong n bound 1024
+    if and gt i ulong 0 eq get fb_dir i uchar 47
+      mk1 = makedir fb_dir 0 i int 493
+    end
+  end
+  mk2 = makedir fb_dir 0 n int 493
+end
+
+fn fb_verify_one_frame idx ulong chk_pub ulong to bool
+  off = mul idx FB_FRAME_LEN
+  for j ulong FB_FRAME_LEN
+    put fb_fr j get fb_led add off j
+  end
+  if not fb_verify_frame chk_pub
+    ret false
+  end
+  if ne fb_get64 ulong 24 idx
+    ret false
+  end
+  for j ulong 32
+    if ne get fb_fr add ulong 48 j get fb_prev j
+      ret false
+    end
+  end
+  op = fb_get32 ulong 12
+  res = fb_get32 ulong 16
+  if or eq op FB_OP_ACQ eq op FB_OP_REN
+    put fb_ract res ulong 1
+    put fb_rpid res fb_get32 ulong 20
+    put fb_rtag res fb_get64 ulong 152
+    put fb_rexp res fb_get64 ulong 40
+  end
+  if or eq op FB_OP_REL eq op FB_OP_REC
+    put fb_ract res ulong 0
+  end
+  fb_sha_fr FB_FRAME_LEN
+  for j ulong 32
+    put fb_prev j get sh_dig j
+  end
+  ret true
+end
+
+fn fb_load_and_verify chk_pub ulong to ulong
+  for i ulong 8
+    put fb_ract i ulong 0
+    put fb_rpid i ulong 0
+    put fb_rtag i ulong 0
+    put fb_rexp i ulong 0
+  end
+  for i ulong 32
+    put fb_prev i uchar 0
+  end
+  put fb_st 0 ulong 0
+  fb_build_ledger_path
+  fd = fopen fb_path 0 get fb_path_len 0 0 0
+  if lt fd long 0
+    put fb_led_len 0 ulong 0
+    ret FB_RC_OK
+  end
+  tot = ulong 0
+  while lt tot FB_LEDGER_CAP bound 2097153
+    k = read int fd fb_led tot sub FB_LEDGER_CAP tot
+    if le k long 0
+      if lt k long 0
+        cl = fclose int fd
+        ret FB_RC_IO
+      end
+      break
+    end
+    tot = add tot ulong k
+  end
+  if eq tot FB_LEDGER_CAP
+    rd_ov = read int fd fb_ovf 0 1
+    if gt rd_ov long 0
+      cl = fclose int fd
+      ret FB_RC_TAMPER
+    end
+  end
+  cl = fclose int fd
+  put fb_led_len 0 tot
+  if ne rem tot FB_FRAME_LEN ulong 0
+    ret FB_RC_TAMPER
+  end
+  cnt = div tot FB_FRAME_LEN
+  for idx ulong cnt bound 8192
+    if not fb_verify_one_frame idx chk_pub
+      ret FB_RC_TAMPER
+    end
+  end
+  put fb_st 0 cnt
+  ret FB_RC_OK
+end
+
+fn fb_load_and_verify_pinned to ulong
+  fb_ed_pub
+  if ne get fb_opt 10 ulong 0
+    if not fb_load_pub_file
+      ret FB_RC_IO
+    end
+    for i ulong 32
+      if ne get fb_pub i get fb_epub i
+        ret FB_RC_TAMPER
+      end
+    end
+  else
+    for i ulong 32
+      put fb_epub i get fb_pub i
+    end
+  end
+  ret fb_load_and_verify ulong 1
+end
+
+fn fb_build_arch_path tip_buf view uchar * to void
+  dl = get fb_dir_len 0
+  p = ulong 0
+  for i ulong dl bound 900
+    put fb_archp p get fb_dir i
+    p = add p ulong 1
+  end
+  for i ulong len fbt_arch_pfx
+    put fb_archp p get fbt_arch_pfx i
+    p = add p ulong 1
+  end
+  for i ulong 8
+    b = ulong get tip_buf i
+    hi = and shr b ulong 4 ulong 15
+    lo = and b ulong 15
+    if lt hi ulong 10
+      put fb_archp p uchar add hi ulong 48
+    else
+      put fb_archp p uchar add hi ulong 87
+    end
+    p = add p ulong 1
+    if lt lo ulong 10
+      put fb_archp p uchar add lo ulong 48
+    else
+      put fb_archp p uchar add lo ulong 87
+    end
+    p = add p ulong 1
+  end
+  for i ulong len fbt_arch_ext
+    put fb_archp p get fbt_arch_ext i
+    p = add p ulong 1
+  end
+  put fb_archp_len 0 p
+end
+
+fn fb_rename_ledger to bool
+  la = get fb_path_len 0
+  lb = get fb_archp_len 0
+  tot = add add la lb ulong 6
+  if gt tot ulong 4096
+    ret false
+  end
+  pr = new uchar 4096 0
+  put pr 0 uchar 2
+  put pr 1 uchar 0
+  put pr 2 uchar and la ulong 255
+  put pr 3 uchar and shr la ulong 8 ulong 255
+  p = ulong 4
+  for i ulong la bound 1024
+    put pr p get fb_path i
+    p = add p ulong 1
+  end
+  put pr p uchar and lb ulong 255
+  put pr add p ulong 1 uchar and shr lb ulong 8 ulong 255
+  p = add p ulong 2
+  for i ulong lb bound 1024
+    put pr p get fb_archp i
+    p = add p ulong 1
+  end
+  rs = renames pr 0 p 0
+  ret eq rs long 0
+end
+
+fn fb_save_active_locks_to mem edit ulong * to void
+  for r ulong 4
+    idx = add r ulong 1
+    put mem r get fb_ract idx
+    put mem add r ulong 4 get fb_rpid idx
+    put mem add r ulong 8 get fb_rtag idx
+    put mem add r ulong 12 get fb_rexp idx
+  end
+end
+
+fn fb_append_frame to bool
+  fb_mkdir_dir
+  fb_build_ledger_path
+  fd = fopen fb_path 0 get fb_path_len 0 int 1089 int 420
+  if lt fd long 0
+    ret false
+  end
+  sent = ulong 0
+  while lt sent FB_FRAME_LEN bound 257
+    w = write int fd fb_fr sent sub FB_FRAME_LEN sent
+    if le w long 0
+      cl = fclose int fd
+      ret false
+    end
+    sent = add sent ulong w
+  end
+  fs = fsync int fd
+  cl = fclose int fd
+  ret ge fs long 0
+end
+
+fn fb_board_has_in_range s ulong e ulong pat view uchar * to bool
+  pl = len pat
+  if gt pl sub e s
+    ret false
+  end
+  lim = sub e pl
+  pos = s
+  while le pos lim bound 65536
+    ok = true
+    for i ulong pl bound 32
+      if ne get fb_brd add pos i get pat i
+        ok = false
+        break
+      end
+    end
+    if ok
+      ret true
+    end
+    pos = add pos ulong 1
+  end
+  ret false
+end
+
+fn fb_board_line_res s ulong e ulong to ulong
+  pl = len fbt_omfb_res
+  if le sub e s pl
+    ret ulong 0
+  end
+  lim = sub e add pl ulong 1
+  pos = s
+  while le pos lim bound 65536
+    ok = true
+    for i ulong pl bound 16
+      if ne get fb_brd add pos i get fbt_omfb_res i
+        ok = false
+        break
+      end
+    end
+    if ok
+      c = ulong get fb_brd add pos pl
+      if and ge c ulong 49 le c ulong 57
+        nxt = add add pos pl ulong 1
+        if or eq nxt e or lt ulong get fb_brd nxt ulong 48 gt ulong get fb_brd nxt ulong 57
+          ret sub c ulong 48
+        end
+      end
+    end
+    pos = add pos ulong 1
+  end
+  ret ulong 0
+end
+
+fn fb_board_is_busy res ulong to bool
+  if eq get fb_opt 11 ulong 0
+    ret false
+  end
+  fd = fopen fb_brdp 0 get fb_brdp_len 0 0 0
+  if lt fd long 0
+    ret false
+  end
+  tot = ulong 0
+  while lt tot FB_BRD_CAP bound 1048577
+    k = read int fd fb_brd tot sub FB_BRD_CAP tot
+    if le k long 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  put fb_brd_len 0 tot
+  depth = ulong 0
+  ls = ulong 0
+  for i ulong add tot ulong 1 bound 1048578
+    eol = eq i tot
+    if not eol
+      eol = eq get fb_brd i uchar 10
+    end
+    if eol
+      if gt i ls
+        lres = fb_board_line_res ls i
+        if or eq lres res and eq lres ulong 0 eq res ulong 1
+          if fb_board_has_in_range ls i fbt_bclaim
+            depth = add depth ulong 1
+          else
+            if and fb_board_has_in_range ls i fbt_brel gt depth ulong 0
+              depth = sub depth ulong 1
+            end
+          end
+        end
+      end
+      ls = add i ulong 1
+    end
+  end
+  ret gt depth ulong 0
+end
+
+fn fb_board_mirror is_claim ulong res ulong to void
+  if eq get fb_opt 11 ulong 0
+    ret
+  end
+  fd = fopen fb_brdp 0 get fb_brdp_len 0 int 1089 int 420
+  if lt fd long 0
+    ret
+  end
+  fbo_reset
+  if ne is_claim ulong 0
+    fbo_str fbt_m_c1
+  else
+    fbo_str fbt_m_r1
+  end
+  fbo_num res
+  fbo_str fbt_m_m2
+  fb_sha_fr FB_FRAME_LEN
+  fbo_hex32_sh
+  fbo_c ulong 10
+  fbo_flush int fd
+  fs = fsync int fd
+  cl = fclose int fd
+end
+
+fn fb_arg_read idx ulong to ulong
+  n = argread idx fb_arg 0 1023
+  if gt n long 0
+    put fb_arg_len 0 ulong n
+    ret ulong n
+  end
+  put fb_arg_len 0 ulong 0
+  ret ulong 0
+end
+
+fn fb_arg_eq s view uchar * to bool
+  n = get fb_arg_len 0
+  if ne n len s
+    ret false
+  end
+  for i ulong n bound 1024
+    if ne get fb_arg i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fb_parse_u64 to ulong
+  n = get fb_arg_len 0
+  put fb_opt 15 ulong 0
+  if eq n ulong 0
+    put fb_opt 15 ulong 1
+    ret ulong 0
+  end
+  v = ulong 0
+  for i ulong n bound 32
+    c = ulong get fb_arg i
+    if or lt c ulong 48 gt c ulong 57
+      put fb_opt 15 ulong 1
+      ret ulong 0
+    end
+    v = add mul v ulong 10 sub c ulong 48
+  end
+  ret v
+end
+
+fn fb_load_seed_file to bool
+  fd = fopen fb_seedp 0 get fb_seedp_len 0 0 0
+  if lt fd long 0
+    ret false
+  end
+  got = ulong 0
+  while lt got ulong 32 bound 64
+    k = read int fd fb_seed got sub ulong 32 got
+    if le k long 0
+      cl = fclose int fd
+      ret false
+    end
+    got = add got ulong k
+  end
+  cl = fclose int fd
+  ret eq got ulong 32
+end
+
+fn fb_load_pub_file to bool
+  fd = fopen fb_pubp 0 get fb_pubp_len 0 0 0
+  if lt fd long 0
+    ret false
+  end
+  got = ulong 0
+  while lt got ulong 32 bound 64
+    k = read int fd fb_epub got sub ulong 32 got
+    if le k long 0
+      cl = fclose int fd
+      ret false
+    end
+    got = add got ulong k
+  end
+  cl = fclose int fd
+  ret eq got ulong 32
+end
+
+fn fb_load_omin_file to bool
+  fd = fopen fb_intp 0 get fb_intp_len 0 0 0
+  if lt fd long 0
+    ret false
+  end
+  got = ulong 0
+  while lt got FB_OMIN_LEN bound 512
+    k = read int fd fb_omin got sub FB_OMIN_LEN got
+    if le k long 0
+      cl = fclose int fd
+      ret false
+    end
+    got = add got ulong k
+  end
+  cl = fclose int fd
+  if ne got FB_OMIN_LEN
+    ret false
+  end
+  ret fb_verify_omin
+end
+
+fn fb_parse_opt_path val_idx ulong to ulong
+  if fb_arg_eq fbt_fl_seed
+    n = fb_arg_read val_idx
+    for i ulong n bound 1024
+      put fb_seedp i get fb_arg i
+    end
+    put fb_seedp_len 0 n
+    put fb_opt 9 ulong 1
+    ret FB_RC_OK
+  end
+  if fb_arg_eq fbt_fl_pub
+    n = fb_arg_read val_idx
+    for i ulong n bound 1024
+      put fb_pubp i get fb_arg i
+    end
+    put fb_pubp_len 0 n
+    put fb_opt 10 ulong 1
+    ret FB_RC_OK
+  end
+  if fb_arg_eq fbt_fl_board
+    n = fb_arg_read val_idx
+    for i ulong n bound 1024
+      put fb_brdp i get fb_arg i
+    end
+    put fb_brdp_len 0 n
+    put fb_opt 11 ulong 1
+    ret FB_RC_OK
+  end
+  if fb_arg_eq fbt_fl_intent
+    n = fb_arg_read val_idx
+    for i ulong n bound 1024
+      put fb_intp i get fb_arg i
+    end
+    put fb_intp_len 0 n
+    put fb_opt 12 ulong 1
+    ret FB_RC_OK
+  end
+  if fb_arg_eq fbt_fl_rep
+    n = fb_arg_read val_idx
+    for i ulong n bound 1024
+      put fb_repp i get fb_arg i
+    end
+    put fb_repp_len 0 n
+    put fb_opt 13 ulong 1
+    ret FB_RC_OK
+  end
+  ret ulong 99
+end
+
+fn fb_parse_opt_num val_idx ulong to ulong
+  slot = ulong 99
+  if fb_arg_eq fbt_fl_res
+    slot = ulong 0
+  end
+  if fb_arg_eq fbt_fl_pid
+    slot = ulong 1
+  end
+  if fb_arg_eq fbt_fl_ttl
+    slot = ulong 2
+  end
+  if fb_arg_eq fbt_fl_tag
+    slot = ulong 3
+  end
+  if fb_arg_eq fbt_fl_bps
+    slot = ulong 4
+  end
+  if fb_arg_eq fbt_fl_p99
+    slot = ulong 5
+  end
+  if fb_arg_eq fbt_fl_rss
+    slot = ulong 6
+  end
+  if fb_arg_eq fbt_fl_temp
+    slot = ulong 7
+  end
+  if fb_arg_eq fbt_fl_xid
+    slot = ulong 8
+  end
+  if fb_arg_eq fbt_fl_fd
+    slot = ulong 14
+  end
+  if eq slot ulong 99
+    ret FB_RC_USAGE
+  end
+  ign = fb_arg_read val_idx
+  v = fb_parse_u64
+  if ne get fb_opt 15 ulong 0
+    ret FB_RC_USAGE
+  end
+  put fb_opt slot v
+  ret FB_RC_OK
+end
+
+fn fb_parse_opts to ulong
+  ac = ulong argcnt
+  for i ulong 20
+    put fb_opt i ulong 0
+  end
+  put fb_opt 0 ulong 1
+  put fb_opt 2 ulong 120000000000
+  n = fb_arg_read ulong 2
+  for i ulong n bound 1024
+    put fb_dir i get fb_arg i
+  end
+  put fb_dir_len 0 n
+  idx = ulong 3
+  while lt idx ac bound 64
+    ign = fb_arg_read idx
+    if ge add idx ulong 1 ac
+      ret FB_RC_USAGE
+    end
+    rc = fb_parse_opt_path add idx ulong 1
+    if eq rc ulong 99
+      rc = fb_parse_opt_num add idx ulong 1
+    end
+    if ne rc FB_RC_OK
+      ret rc
+    end
+    idx = add idx ulong 2
+  end
+  ret FB_RC_OK
+end
+
+fn fb_prep_frame op ulong res ulong pid ulong ttl ulong to void
+  for i ulong FB_FRAME_LEN
+    put fb_fr i uchar 0
+  end
+  for i ulong 6
+    put fb_fr i get fbt_magic i
+  end
+  now = ulong realns
+  fb_put32 ulong 8 ulong 1
+  fb_put32 ulong 12 op
+  fb_put32 ulong 16 res
+  fb_put32 ulong 20 pid
+  fb_put64 ulong 24 get fb_st 0
+  fb_put64 ulong 32 now
+  fb_put64 ulong 40 add now ttl
+  for i ulong 32
+    put fb_fr add ulong 48 i get fb_prev i
+    put fb_fr add ulong 80 i get fb_ref i
+  end
+  fb_put64 ulong 112 get fb_opt 4
+  fb_put64 ulong 120 get fb_opt 5
+  fb_put64 ulong 128 get fb_opt 6
+  fb_put64 ulong 136 get fb_opt 7
+  fb_put64 ulong 144 get fb_opt 8
+  fb_put64 ulong 152 get fb_opt 3
+end
+
+fn fb_emit_result pfx view uchar * to void
+  fb_sha_fr FB_FRAME_LEN
+  fbo_reset
+  fbo_str pfx
+  fbo_num get fb_st 0
+  fbo_str fbt_sha_sp
+  fbo_hex32_sh
+  fbo_c ulong 10
+  fbo_flush int 1
+end
+
+fn fb_emit_repair_omin to bool
+  if eq get fb_opt 13 ulong 0
+    ret true
+  end
+  fb_sha_fr FB_FRAME_LEN
+  for i ulong 32
+    put fb_omin add ulong 16 i get sh_dig i
+  end
+  fb_omin_put64 ulong 168 ulong realns
+  for i ulong 48
+    put fb_omin add ulong 176 i uchar 0
+  end
+  fb_sha_omin_dom
+  for i ulong 32
+    put fb_omin add ulong 224 i get sh_dig i
+  end
+  fd = fopen fb_repp 0 get fb_repp_len 0 int 577 int 420
+  if lt fd long 0
+    ret false
+  end
+  w = write int fd fb_omin 0 FB_OMIN_LEN
+  fs = fsync int fd
+  cl = fclose int fd
+  ret and eq w long FB_OMIN_LEN ge fs long 0
+end
+
+fn fb_rot_emit_frame op ulong res ulong pid ulong ttl ulong tag ulong to bool
+  fb_prep_frame op res pid ttl
+  fb_put64 ulong 152 tag
+  fb_sign_frame
+  if not fb_append_frame
+    ret false
+  end
+  fb_sha_fr FB_FRAME_LEN
+  for i ulong 32
+    put fb_prev i get sh_dig i
+  end
+  put fb_st 0 add get fb_st 0 ulong 1
+  ret true
+end
+
+fn fb_maybe_rotate_ledger to bool
+  if lt get fb_st 0 FB_MAX_FRAMES
+    ret true
+  end
+  tip = new uchar 32 0
+  sav = new ulong 16 0
+  for i ulong 32
+    put tip i get fb_prev i
+  end
+  fb_save_active_locks_to sav
+  fb_build_ledger_path
+  fb_build_arch_path tip
+  if not fb_rename_ledger
+    ret false
+  end
+  for i ulong 32
+    put fb_prev i uchar 0
+    put fb_ref i get tip i
+  end
+  put fb_st 0 ulong 0
+  if not fb_rot_emit_frame FB_OP_TEL ulong 1 get fb_opt 1 ulong 0 ulong 0
+    ret false
+  end
+  now = ulong realns
+  for r ulong 4
+    if ne get sav r ulong 0
+      exp_ns = get sav add r ulong 12
+      if gt exp_ns now
+        rem_ttl = sub exp_ns now
+        for j ulong 32
+          put fb_ref j get tip j
+        end
+        if not fb_rot_emit_frame FB_OP_ACQ add r ulong 1 get sav add r ulong 4 rem_ttl get sav add r ulong 8
+          ret false
+        end
+      end
+    end
+  end
+  ret true
+end
+
+fn fb_cmd_acquire to ulong
+  if eq get fb_opt 9 ulong 0
+    ret FB_RC_USAGE
+  end
+  if not fb_load_seed_file
+    ret FB_RC_IO
+  end
+  lrc = fb_load_and_verify_pinned
+  if ne lrc FB_RC_OK
+    ret lrc
+  end
+  res = get fb_opt 0
+  if or eq res ulong 0 gt res ulong 4
+    ret FB_RC_USAGE
+  end
+  now = ulong realns
+  if ne get fb_ract res ulong 0
+    if and lt now get fb_rexp res fb_pid_alive get fb_rpid res
+      if ne get fb_rpid res get fb_opt 1
+        fbo_reset
+        fbo_str fbt_err_conf
+        fbo_flush int 2
+        ret FB_RC_CONF
+      end
+    end
+  end
+  if fb_board_is_busy res
+    fbo_reset
+    fbo_str fbt_err_conf
+    fbo_flush int 2
+    ret FB_RC_CONF
+  end
+  if not fb_maybe_rotate_ledger
+    ret FB_RC_IO
+  end
+  for i ulong 32
+    put fb_ref i uchar 0
+  end
+  fb_prep_frame FB_OP_ACQ res get fb_opt 1 get fb_opt 2
+  fb_sign_frame
+  if not fb_append_frame
+    ret FB_RC_IO
+  end
+  if ne get fb_opt 11 ulong 0
+    fb_board_mirror ulong 1 res
+  end
+  fb_emit_result fbt_ok_acq
+  ret FB_RC_OK
+end
+
+fn fb_cmd_renew_or_rel op ulong to ulong
+  if eq get fb_opt 9 ulong 0
+    ret FB_RC_USAGE
+  end
+  if not fb_load_seed_file
+    ret FB_RC_IO
+  end
+  lrc = fb_load_and_verify_pinned
+  if ne lrc FB_RC_OK
+    ret lrc
+  end
+  res = get fb_opt 0
+  if or eq res ulong 0 gt res ulong 4
+    ret FB_RC_USAGE
+  end
+  if or eq get fb_ract res ulong 0 ne get fb_rpid res get fb_opt 1
+    ret FB_RC_NOTHOLD
+  end
+  if not fb_maybe_rotate_ledger
+    ret FB_RC_IO
+  end
+  for i ulong 32
+    put fb_ref i uchar 0
+  end
+  ttl = get fb_opt 2
+  if eq op FB_OP_REL
+    ttl = ulong 0
+  end
+  fb_prep_frame op res get fb_opt 1 ttl
+  fb_sign_frame
+  if not fb_append_frame
+    ret FB_RC_IO
+  end
+  if and eq op FB_OP_REL ne get fb_opt 11 ulong 0
+    fb_board_mirror ulong 0 res
+  end
+  if eq op FB_OP_REN
+    fb_emit_result fbt_ok_ren
+  else
+    fb_emit_result fbt_ok_rel
+  end
+  ret FB_RC_OK
+end
+
+fn fb_cmd_reclaim to ulong
+  if eq get fb_opt 9 ulong 0
+    ret FB_RC_USAGE
+  end
+  if not fb_load_seed_file
+    ret FB_RC_IO
+  end
+  lrc = fb_load_and_verify_pinned
+  if ne lrc FB_RC_OK
+    ret lrc
+  end
+  res = get fb_opt 0
+  if or eq res ulong 0 gt res ulong 4
+    ret FB_RC_USAGE
+  end
+  if eq get fb_ract res ulong 0
+    ret FB_RC_NOTHOLD
+  end
+  now = ulong realns
+  if and lt now get fb_rexp res fb_pid_alive get fb_rpid res
+    ret FB_RC_CONF
+  end
+  if not fb_maybe_rotate_ledger
+    ret FB_RC_IO
+  end
+  for i ulong 32
+    put fb_ref i uchar 0
+  end
+  fb_prep_frame FB_OP_REC res get fb_rpid res ulong 0
+  fb_sign_frame
+  if not fb_append_frame
+    ret FB_RC_IO
+  end
+  fb_emit_result fbt_ok_rec
+  ret FB_RC_OK
+end
+
+fn fb_cmd_telemetry to ulong
+  if or eq get fb_opt 9 ulong 0 eq get fb_opt 12 ulong 0
+    ret FB_RC_USAGE
+  end
+  if or not fb_load_seed_file not fb_load_omin_file
+    ret FB_RC_IO
+  end
+  lrc = fb_load_and_verify_pinned
+  if ne lrc FB_RC_OK
+    ret lrc
+  end
+  if not fb_maybe_rotate_ledger
+    ret FB_RC_IO
+  end
+  res = get fb_opt 0
+  for i ulong FB_OMIN_LEN
+    put sh_dat i get fb_omin i
+  end
+  sh_all FB_OMIN_LEN
+  for i ulong 32
+    put fb_ref i get sh_dig i
+  end
+  breach = false
+  if lt get fb_opt 4 fb_omin_get64 ulong 120
+    breach = true
+  end
+  if gt get fb_opt 5 fb_omin_get64 ulong 128
+    breach = true
+  end
+  if gt get fb_opt 6 fb_omin_get64 ulong 136
+    breach = true
+  end
+  if gt get fb_opt 14 fb_omin_get64 ulong 144
+    breach = true
+  end
+  if gt get fb_opt 8 fb_omin_get64 ulong 152
+    breach = true
+  end
+  op = FB_OP_TEL
+  if breach
+    op = FB_OP_BRCH
+  end
+  fb_prep_frame op res get fb_opt 1 ulong 0
+  fb_sign_frame
+  if not fb_append_frame
+    ret FB_RC_IO
+  end
+  if breach
+    if not fb_emit_repair_omin
+      ret FB_RC_IO
+    end
+    fb_emit_result fbt_ok_brch
+    ret FB_RC_BREACH
+  end
+  fb_emit_result fbt_ok_tel
+  ret FB_RC_OK
+end
+
+fn fb_cmd_verify to ulong
+  chk = ulong 0
+  if ne get fb_opt 10 ulong 0
+    if not fb_load_pub_file
+      ret FB_RC_IO
+    end
+    chk = ulong 1
+  end
+  lrc = fb_load_and_verify chk
+  if ne lrc FB_RC_OK
+    fbo_reset
+    fbo_str fbt_err_tamp
+    fbo_flush int 2
+    ret lrc
+  end
+  fbo_reset
+  fbo_str fbt_ok_ver
+  fbo_num get fb_st 0
+  fbo_c ulong 10
+  fbo_flush int 1
+  ret FB_RC_OK
+end
+
+fn main to int
+  if lt argcnt long 3
+    fbo_reset
+    fbo_str fbt_err_usage
+    fbo_flush int 2
+    ret int FB_RC_USAGE
+  end
+  prc = fb_parse_opts
+  if ne prc FB_RC_OK
+    fbo_reset
+    fbo_str fbt_err_usage
+    fbo_flush int 2
+    ret int prc
+  end
+  ign = fb_arg_read ulong 1
+  if fb_arg_eq fbt_cmd_acq
+    ret int fb_cmd_acquire
+  end
+  if fb_arg_eq fbt_cmd_ren
+    ret int fb_cmd_renew_or_rel FB_OP_REN
+  end
+  if fb_arg_eq fbt_cmd_rel
+    ret int fb_cmd_renew_or_rel FB_OP_REL
+  end
+  if fb_arg_eq fbt_cmd_rec
+    ret int fb_cmd_reclaim
+  end
+  if fb_arg_eq fbt_cmd_tel
+    ret int fb_cmd_telemetry
+  end
+  if fb_arg_eq fbt_cmd_ver
+    ret int fb_cmd_verify
+  end
+  fbo_reset
+  fbo_str fbt_err_usage
+  fbo_flush int 2
+  ret int FB_RC_USAGE
+end
