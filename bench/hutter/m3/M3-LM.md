@@ -54,3 +54,42 @@ Pure context-mixing (`m2_codec.om` at `1.93 MB` on `m10`) runs out of semantic h
   4. `bad_dequant_bias`: shifted nibble bias `u - 8` -> `u - 7` -> caught by `selftest` (`rc=17`).
   5. `corrupt_ck_fnv`: flipped 1 byte in `OLLMCK03` payload -> rejected by `m3_lm_eval score` (`rc=61`).
   6. `bad_evp_mdl`: mutated `8 -> 9` in `M3.mul8` -> rejected by `evidentia_kernel_v2` (`rc=76`).
+
+## M4 Tier 2b: Strictly Causal Q4_0 Neural Fusion (2026-12-21)
+
+- **Pure Seeded OM-2 files added (`omac.om` and `omac_rsi.om` untouched):**
+  - `bench/hutter/m3/m3_lm_probs.om`: strictly causal BPE-to-byte neural predictor (`OMNP01` wire format, DFS-ordered prefix-sum marginalization over the BPE trie, `p_stop` weighted by strictly-causal `mp_start_cnt`/`mp_start_tot` token-start prior, exact `omac_neural` `squash`/`stretch` binary-search table, `mx - 16.0` `fexp` cutoff, bulk per-window `mapread`, `H`/`D`/`verify-causal`/`oracle` modes; `omega-inspector scan`: `CLEAN`, `rc=0`, `functions=33`, `spill_regs=0`, `err16_syntax=0`, `err11_ambig=0`).
+  - `bench/hutter/omkc/omac_neural.om`: derived from `omac_rsi.om` with `XFORM_XML=0`, `XFORM_CASE=0`, `XFORM_DICT=0`, `MAGIC_OMAC=1313754447` (`OMNN`), online-adaptive `nn_w[2048]` (init `1024`) + `nn_wb[256]` (init `0`), and `e`/`d`/`dl` lockstep CLI modes (`omega-inspector scan`: `CLEAN`, `rc=0`, `functions=117`, `reg_over=0`, `err16_syntax=0`).
+- **Weights & vocab source:** dequantized `champion.omq4` (`8,906,368 B`, `15,833,472` params, `q4_fnv=2af2c94a303e8320`, `out_fnv=1f94b04d052c8e1c`) + `merges_wiki4096.bin` (`15,384 B`).
+- **GPU scope:** `FULL_WORKLOAD_GPU_PASS` (`m3_lm_probs D` on physical GB10, `XID_DELTA=0`).
+
+### Verification & Negative Controls
+
+- **Strict causality (post-patch CPU `H`, `held1k.bin`, `flip_pos=256`):** `CAUSALITY_STRICT_PASS flip_pos=256 diffs_before=0 diffs_after=2002` (`56 s`).
+- **Bit-exact `H == D` parity (`held1k.bin`, `439` tokens, `3` windows):**
+  - CPU `H`: `M3_LM_PROBS_PASS mode=H bytes=1024 tokens=439 windows=3 neural_bpb_micro=3529201` (`50.349 s`).
+  - GB10 `D`: `M3_LM_PROBS_PASS mode=D bytes=1024 tokens=439 windows=3 neural_bpb_micro=3529200` (`2.283 s`, `XID_DELTA=0`).
+  - `cmp /tmp/m4/h1k_h_post.omnp /tmp/m4/h1k_d_post.omnp`: `H1K_PARITY=EXACT`.
+- **Standalone lockstep FIFO decode (`omac_neural dl` + `m3_lm_probs oracle`, zero access to `held1k.bin` or `.omnp`):** `STANDALONE_DEC_PASS` (`1,024 B`, `885 B` archive, bit-exact `cmp`).
+- **Rule 24 mutation self-check (`3/3 KILLED`):**
+  1. `MUT1_FUTURE_LEAK`: introduced 1-byte lookahead -> caught by `verify-causal` (`rc=71`, `diffs_before=1`).
+  2. `MUT2_CRC_CORRUPT`: flipped 1 bit in `h4k_nn.omnn` -> rejected (`rc=18`).
+  3. `MUT3_NN_ZERO`: zeroed neural channel weight -> collapsed to exact `nn=OFF` size (`2,091 B == 2,091 B`).
+
+### Compression & Honest Combined MDL
+
+| Corpus | Method | Stream Bytes | bpb | Delta vs `nn=OFF` | Projected 1 GB Total MDL | Status |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| `held4k.bin` (`4,096 B`) | `omac_neural nn=OFF` | `2,091` | `4.0840` | baseline | - | verified |
+| `held4k.bin` (`4,096 B`) | `omac_neural nn=Q4_0` | `1,688` | `3.2969` | `-403 B` (`-19.3%`) | - | `H4K_CMP=EXACT`, `WALL_D_4K_S=2.374s` |
+| `sep` (`2,097,689 B`) | `omac_rsi` (XML/CASE/DICT) | `425,284` | `1.621914` | - | `202,739,300 B` | baseline |
+| `sep` (`2,097,689 B`) | `omac_neural nn=OFF` (no xform) | `429,019` | `1.636159` | baseline | `204,519,831 B` | baseline |
+| `sep` (`2,097,689 B`) | `champion.omq4` standalone | - | `2.758102` | - | - | `neural_bpb_micro=2758102` |
+| `sep` (`2,097,689 B`) | `omac_neural nn=Q4_0` (no xform) | **`392,493`** | **`1.496859`** | **`-36,526 B` (`-8.51%`)** | **`196,029,088 B`** | `SEP_CMP=EXACT`, `XID_DELTA=0` |
+| `m10` (`10,000,000 B`) | `omac_rsi` (XML/CASE/DICT) | `1,895,766` | `1.516613` | - | - | baseline |
+| `m10` (`10,000,000 B`) | `omac_neural nn=OFF` (no xform) | `1,924,622` | `1.539698` | baseline | - | baseline |
+| `m10` (`10,000,000 B`) | `omac_neural nn=Q4_0` | - | - | - | - | `NOT_RUN` (proj. `~264 s` GB10 > `120 s` cap) |
+
+- Exact `sep` timings (`910,643` tokens, `7,114` windows): `WALL_D_SEP_S=55.319s`, `WALL_SEP_ENC_S=67.647s`, `WALL_SEP_DEC_S=51.940s`. Both `sep_off.omnn` and `sep_nn.omnn` used the identical extracted policy (`sep_off.pol`, `sha256=f943b5b4a787ab621b2fdd2d43bbe023c001de4f3d46d0df5eae7b8e5ed970af`).
+- Honest 1 GB `enwik9` combined MDL includes full sidecar weights: `round(392,493 * 1e9 / 2,097,689) + 8,906,368 (Q4_0) + 15,384 (merges) = 196,029,088 B`, saving **`-8,490,743 B`** net vs `nn=OFF` (break-even `~512 MB`) and **`-6,710,212 B`** net vs `omac_rsi` (break-even `~571 MB`).
+- Note on `sep` vs `omac_rsi`: `omac_neural nn=Q4_0` beats `omac_rsi` by **`-32,791 B` (`-7.71%`)** on unseen `held_wiki.txt` even without MediaWiki XML/case/dictionary transforms. Combining `nn=Q4_0` with `omac_rsi` transforms is a natural follow-on.

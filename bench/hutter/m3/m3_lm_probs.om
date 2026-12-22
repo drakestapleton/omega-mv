@@ -1,0 +1,1166 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note bench/hutter/m3/m3_lm_probs.om: Pure Seeded OM-2 Strictly Causal BPE-to-Byte
+note Neural Predictor (Milestone 4 / Tier 2b).
+note Linked after train/omega-llm/native/{math..cli,lio(main->ollm_main),noserve,gpu/*}.om
+note (no om2 header here; linker adds om2).
+note
+note CLI:
+note   m3_lm_probs <H|D> <q4.ck> <merges.bin> <input.bin> <out.omnp>
+note   m3_lm_probs verify-causal <H|D> <q4.ck> <merges.bin> <input.bin> <flip_pos>
+note   m3_lm_probs oracle <q4.ck> <merges.bin> <nbytes>
+note
+note Format OMNP01:
+note   [0..7]   magic "OMNP01\0\0" (0x00003130504e4d4f = 54083440610639)
+note   [8..15]  N (u64 LE input byte length)
+note   [16..]   8 * N signed i16 LE stretch(p_bit) in [-2047..+2047]
+note
+note Strict causality guarantee:
+note   At byte index t, (byte_tok[t], byte_node[t], byte_depth[t]) are recorded
+note   BEFORE reading input[t], so predictions for byte t depend strictly on
+note   input[0..t-1] (zero lookahead).
+
+const MP_MAGIC_OMNP ulong 54083440610639
+const MP_VOCAB ulong 4096
+const MP_MAX_NODES ulong 32768
+const MP_TOK_STR_CAP ulong 262144
+const MP_NONE uint 65535
+const MP_STRIDE ulong 128
+const MP_MAX_TOK_LEN ulong 512
+const MP_PENDING_CAP ulong 1024
+
+global mp_tok_off ulong 4097
+global mp_tok_len ulong 4096
+global mp_tok_str uchar 262144
+global mp_exp_stk ushort 2048
+global mp_exp_buf uchar 2048
+
+global mp_trie_next uint *
+global mp_trie_tok ushort 32768
+global mp_trie_has uchar 32768
+global mp_dfs_lo uint 32768
+global mp_dfs_hi uint 32768
+global mp_dfs_tok ushort 4096
+global mp_dfs_stk_node uint 65536
+global mp_dfs_stk_state uchar 65536
+global mp_n_nodes ulong 1
+global mp_dfs_n ulong 1
+
+global mp_in_buf uchar *
+global mp_in_len ulong 1
+global mp_toks uint *
+global mp_tok_n ulong 1
+global mp_byte_tok uint *
+global mp_byte_node ushort *
+global mp_byte_depth ushort *
+
+global mp_pend uchar 1024
+global mp_pend_tmp uchar 1024
+global mp_pend_len ulong 1
+global mp_cur_node ulong 1
+global mp_cur_len ulong 1
+global mp_best_tok ulong 1
+global mp_best_len ulong 1
+
+global mp_logits_raw uchar 16384
+global mp_win_raw uchar 4194304
+global mp_probs f64 4096
+global mp_pref f64 4097
+global mp_bp f64 256
+global mp_w uint 256
+global mp_wsum f64 256
+global mp_squash ulong 4097
+global mp_stretch long 65536
+global mp_out_buf uchar *
+global mp_w_bytes uchar 1024
+global mp_one_byte uchar 1
+
+global mp_start_cnt ulong 256
+global mp_start_tot ulong 1
+global mp_obs_m ulong 1
+global mp_nll_sum f64 1
+global mp_tok_rows ulong 1
+global mp_n_win ulong 1
+global mp_b_cur ulong 1
+global mp_gpu_open ulong 1
+global mp_hdr uchar 16
+global mp_path uchar 4100
+global mp_arg uchar 128
+
+text mp_t_pass "M3_LM_PROBS_PASS mode="
+text mp_t_bytes " bytes="
+text mp_t_toks " tokens="
+text mp_t_win " windows="
+text mp_t_bpb " neural_bpb_micro="
+text mp_t_cpass "CAUSALITY_STRICT_PASS flip_pos="
+text mp_t_cbef " diffs_before="
+text mp_t_caft " diffs_after="
+text mp_t_cfail "CAUSALITY_STRICT_FAIL flip_pos="
+text mp_t_fail "M3_LM_PROBS_FAIL code="
+text mp_t_nl "\n"
+text mp_t_oracle "oracle"
+text mp_t_vc "verify-causal"
+global mp_p1 uchar *
+
+fn mp_puts s view uchar * slen ulong to void
+  ig = write 2 s 0 slen
+end
+
+fn mp_put_u64 fd int v ulong to void
+  buf = new uchar 24 0
+  if eq v 0
+    put buf 0 48
+    ig = write fd buf 0 1
+    ret
+  end
+  d = ulong 0
+  t = v
+  while gt t 0 bound 24
+    put buf d uchar add 48 rem t 10
+    t = div t 10
+    d = add d 1
+  end
+  rev = new uchar 24 0
+  for i ulong d bound 24
+    put rev i get buf sub sub d 1 i
+  end
+  ig = write fd rev 0 d
+end
+
+fn mp_die code int to void
+  mp_puts mp_t_fail len mp_t_fail
+  mp_put_u64 2 ulong code
+  mp_puts mp_t_nl len mp_t_nl
+  exit code
+end
+
+fn mp_arg_is idx ulong pat view uchar * plen ulong to bool
+  r = oargr idx
+  if ne r long plen
+    ret false
+  end
+  for i ulong plen bound 64
+    if ne get oarg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn mp_parse_u64 idx ulong to ulong
+  r = oargr idx
+  if le r 0
+    mp_die 2
+  end
+  v = ulong 0
+  for i ulong ulong r bound 24
+    c = ulong get oarg i
+    if or lt c 48 gt c 57
+      mp_die 2
+    end
+    v = add mul v 10 sub c 48
+  end
+  ret v
+end
+
+fn mp_st64_hdr off ulong v ulong to void
+  for k ulong 8 bound 8
+    put mp_hdr add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn mp_st16_out off ulong v long to void
+  u = bitcast ulong v
+  put mp_out_buf off uchar and u 255
+  put mp_out_buf add off 1 uchar and shr u 8 255
+end
+
+fn mp_st32_wb off ulong v ulong to void
+  put mp_w_bytes off uchar and v 255
+  put mp_w_bytes add off 1 uchar and shr v 8 255
+  put mp_w_bytes add off 2 uchar and shr v 16 255
+  put mp_w_bytes add off 3 uchar and shr v 24 255
+end
+
+fn mp_round v f64 to long
+  q = long v
+  fr = sub v f64 q
+  if ge fr 0.5f64
+    q = add q 1
+  end
+  if le fr -0.5f64
+    q = sub q 1
+  end
+  ret q
+end
+
+fn mp_init_stretch to void
+  for i ulong 4097 bound 4097
+    d = sub long i 2047
+    x = div f64 d 256.0f64
+    negx = false
+    ax = x
+    if lt x 0.0f64
+      negx = true
+      ax = sub 0.0f64 x
+    end
+    u = div sub 0.0f64 ax 16.0f64
+    e = add 1.0f64 add u div mul u u 2.0f64
+    e = add e div mul mul u u u 6.0f64
+    e = mul e e
+    e = mul e e
+    e = mul e e
+    e = mul e e
+    p = div 1.0f64 add 1.0f64 e
+    if negx
+      p = sub 1.0f64 p
+    end
+    q = ulong add mul p 65535.0f64 0.5f64
+    if lt q 1
+      q = 1
+    end
+    if gt q 65535
+      q = 65535
+    end
+    put mp_squash i q
+  end
+  for p ulong 65536 bound 65536
+    lo = ulong 0
+    hi = ulong 4096
+    while lt lo hi bound 14
+      mid = shr add lo hi 1
+      if lt get mp_squash mid p
+        lo = add mid 1
+      else
+        hi = mid
+      end
+    end
+    s = sub long lo 2047
+    if lt s -2047
+      s = -2047
+    end
+    if gt s 2047
+      s = 2047
+    end
+    put mp_stretch p s
+  end
+end
+fn mp_expand_toks to void
+  pos = ulong 0
+  for t ulong MP_VOCAB bound 4096
+    put mp_tok_off t pos
+    sp = ulong 0
+    put mp_exp_stk 0 ushort t
+    sp = 1
+    outn = ulong 0
+    while gt sp 0 bound 2048
+      sp = sub sp 1
+      cur = ulong get mp_exp_stk sp
+      if lt cur 256
+        if ge outn MP_MAX_TOK_LEN
+          mp_die 30
+        end
+        put mp_exp_buf outn uchar cur
+        outn = add outn 1
+      else
+        if ge add sp 2 2048
+          mp_die 30
+        end
+        a = get bqma cur
+        b = get bqmb cur
+        put mp_exp_stk sp b
+        put mp_exp_stk add sp 1 a
+        sp = add sp 2
+      end
+    end
+    if ge add pos outn MP_TOK_STR_CAP
+      mp_die 31
+    end
+    for k ulong outn bound 512
+      put mp_tok_str add pos k get mp_exp_buf k
+    end
+    put mp_tok_len t outn
+    pos = add pos outn
+  end
+  put mp_tok_off MP_VOCAB pos
+end
+
+fn mp_build_trie to void
+  er = enlarge mp_trie_next mul MP_MAX_NODES 256
+  if lt er 0
+    mp_die 32
+  end
+  for i ulong MP_MAX_NODES bound 32768
+    put mp_trie_tok i ushort MP_NONE
+    put mp_trie_has i 0
+  end
+  put mp_n_nodes 0 1
+  for t ulong MP_VOCAB bound 4096
+    off = get mp_tok_off t
+    ln = get mp_tok_len t
+    nd = ulong 0
+    for k ulong ln bound 512
+      b = ulong get mp_tok_str add off k
+      edge = add mul nd 256 b
+      nxt = ulong get mp_trie_next edge
+      if eq nxt 0
+        nn = get mp_n_nodes 0
+        if ge nn MP_MAX_NODES
+          mp_die 33
+        end
+        put mp_trie_next edge uint nn
+        put mp_trie_has nd 1
+        put mp_n_nodes 0 add nn 1
+        nd = nn
+      else
+        nd = nxt
+      end
+    end
+    put mp_trie_tok nd ushort t
+  end
+  note Verify all 256 single-byte tokens exist directly off root 0
+  for b ulong 256 bound 256
+    ch = ulong get mp_trie_next b
+    if eq ch 0
+      mp_die 34
+    end
+    if eq ulong get mp_trie_tok ch ulong MP_NONE
+      mp_die 34
+    end
+  end
+  note Iterative DFS assigning contiguous [dfs_lo[node]..dfs_hi[node]) token ranges
+  put mp_dfs_n 0 0
+  put mp_dfs_stk_node 0 0
+  put mp_dfs_stk_state 0 0
+  sp = ulong 1
+  while gt sp 0 bound 65536
+    sp = sub sp 1
+    nd = ulong get mp_dfs_stk_node sp
+    st = ulong get mp_dfs_stk_state sp
+    if eq st 0
+      put mp_dfs_lo nd uint get mp_dfs_n 0
+      tk = ulong get mp_trie_tok nd
+      if ne tk ulong MP_NONE
+        dn = get mp_dfs_n 0
+        put mp_dfs_tok dn ushort tk
+        put mp_dfs_n 0 add dn 1
+      end
+      if ge sp 65535
+        mp_die 35
+      end
+      put mp_dfs_stk_node sp uint nd
+      put mp_dfs_stk_state sp 1
+      sp = add sp 1
+      if ne get mp_trie_has nd 0
+        base = mul nd 256
+        for b ulong 256 bound 256
+          bi = sub 255 b
+          ch = ulong get mp_trie_next add base bi
+          if ne ch 0
+            if ge sp 65535
+              mp_die 35
+            end
+            put mp_dfs_stk_node sp uint ch
+            put mp_dfs_stk_state sp 0
+            sp = add sp 1
+          end
+        end
+      end
+    else
+      put mp_dfs_hi nd uint get mp_dfs_n 0
+    end
+  end
+  if ne get mp_dfs_n 0 MP_VOCAB
+    mp_die 36
+  end
+end
+
+fn mp_trie_reset to void
+  put mp_pend_len 0 0
+  put mp_cur_node 0 0
+  put mp_cur_len 0 0
+  put mp_best_tok 0 ulong MP_NONE
+  put mp_best_len 0 0
+end
+
+fn mp_commit_tok tk ulong to void
+  tn = get mp_tok_n 0
+  if ge add tn 1 len mp_toks
+    er = enlarge mp_toks add mul len mp_toks 2 65536
+    if lt er 0
+      mp_die 37
+    end
+  end
+  put mp_toks tn uint tk
+  put mp_tok_n 0 add tn 1
+end
+
+fn mp_advance_byte b ulong to void
+  pl = get mp_pend_len 0
+  if ge pl MP_PENDING_CAP
+    mp_die 38
+  end
+  put mp_pend pl uchar b
+  pl = add pl 1
+  put mp_pend_len 0 pl
+  nd = get mp_cur_node 0
+  ch = ulong get mp_trie_next add mul nd 256 b
+  if ne ch 0
+    nd = ch
+    cl = add get mp_cur_len 0 1
+    put mp_cur_node 0 nd
+    put mp_cur_len 0 cl
+    tk = ulong get mp_trie_tok nd
+    if ne tk ulong MP_NONE
+      put mp_best_tok 0 tk
+      put mp_best_len 0 cl
+    end
+    if eq get mp_trie_has nd 0
+      mp_commit_tok tk
+      put mp_pend_len 0 0
+      put mp_cur_node 0 0
+      put mp_cur_len 0 0
+      put mp_best_tok 0 ulong MP_NONE
+      put mp_best_len 0 0
+    end
+    ret
+  end
+  note Mismatch: commit longest valid prefix (>=1 byte) and re-walk suffix greedily
+  rem_n = pl
+  for i ulong pl bound 1024
+    put mp_pend_tmp i get mp_pend i
+  end
+  pos = ulong 0
+  need_commit = true
+  while lt pos rem_n bound 1024
+    if need_commit
+      bt = get mp_best_tok 0
+      bl = get mp_best_len 0
+      if or eq bt ulong MP_NONE eq bl 0
+        mp_die 39
+      end
+      mp_commit_tok bt
+      pos = add pos bl
+      put mp_cur_node 0 0
+      put mp_cur_len 0 0
+      put mp_best_tok 0 ulong MP_NONE
+      put mp_best_len 0 0
+      put mp_pend_len 0 0
+    end
+    need_commit = true
+    sub_pos = pos
+    done_rewalk = true
+    while lt sub_pos rem_n bound 1024
+      sb = ulong get mp_pend_tmp sub_pos
+      snd = get mp_cur_node 0
+      sch = ulong get mp_trie_next add mul snd 256 sb
+      if ne sch 0
+        put mp_pend get mp_pend_len 0 uchar sb
+        put mp_pend_len 0 add get mp_pend_len 0 1
+        put mp_cur_node 0 sch
+        scl = add get mp_cur_len 0 1
+        put mp_cur_len 0 scl
+        stk = ulong get mp_trie_tok sch
+        if ne stk ulong MP_NONE
+          put mp_best_tok 0 stk
+          put mp_best_len 0 scl
+        end
+        if eq get mp_trie_has sch 0
+          mp_commit_tok stk
+          pos = add sub_pos 1
+          put mp_cur_node 0 0
+          put mp_cur_len 0 0
+          put mp_best_tok 0 ulong MP_NONE
+          put mp_best_len 0 0
+          put mp_pend_len 0 0
+          need_commit = false
+          done_rewalk = false
+          break
+        end
+        sub_pos = add sub_pos 1
+      else
+        done_rewalk = false
+        break
+      end
+    end
+    if done_rewalk
+      break
+    end
+  end
+end
+
+fn mp_walk_all n ulong to void
+  er = enlarge mp_byte_tok n
+  if lt er 0
+    mp_die 40
+  end
+  er = enlarge mp_byte_node n
+  if lt er 0
+    mp_die 40
+  end
+  er = enlarge mp_byte_depth n
+  if lt er 0
+    mp_die 40
+  end
+  er = enlarge mp_toks add n 256
+  if lt er 0
+    mp_die 40
+  end
+  put mp_tok_n 0 0
+  mp_trie_reset
+  for t ulong n bound 25000000
+    note STRICT CAUSALITY: record state BEFORE reading mp_in_buf[t]
+    put mp_byte_tok t uint get mp_tok_n 0
+    put mp_byte_node t ushort get mp_cur_node 0
+    put mp_byte_depth t ushort get mp_cur_len 0
+    mp_advance_byte ulong get mp_in_buf t
+  end
+end
+
+fn mp_read_input ai ulong to ulong
+  r = oargr ai
+  if le r 0
+    mp_die 2
+  end
+  fd = int fopen oarg 0 ulong r 0 0
+  if lt fd 0
+    mp_die 41
+  end
+  cap = ulong 65536
+  er = enlarge mp_in_buf cap
+  if lt er 0
+    mp_die 41
+  end
+  tot = ulong 0
+  while true bound 4096
+    if ge add tot 65536 cap
+      nc = mul cap 2
+      er = enlarge mp_in_buf nc
+      if lt er 0
+        mp_die 41
+      end
+      cap = nc
+    end
+    k = read fd mp_in_buf tot 65536
+    if lt k 0
+      ig = fclose fd
+      mp_die 41
+    end
+    if eq k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  ig = fclose fd
+  put mp_in_len 0 tot
+  ret tot
+end
+
+fn mp_softmax_pref to void
+  mx = get mp_probs 0
+  for i ulong MP_VOCAB bound 4096
+    x = get mp_probs i
+    if gt x mx
+      mx = x
+    end
+  end
+  thr = sub mx 16.0f64
+  s = 0.0f64
+  for i ulong MP_VOCAB bound 4096
+    x = get mp_probs i
+    if lt x thr
+      put mp_probs i 0.0f64
+    else
+      e = fexp sub x mx
+      put mp_probs i e
+      s = add s e
+    end
+  end
+  inv = div 1.0f64 s
+  for c ulong MP_VOCAB bound 4096
+    put mp_probs c mul get mp_probs c inv
+  end
+  acc = 0.0f64
+  put mp_pref 0 0.0f64
+  for i ulong MP_VOCAB bound 4096
+    tk = ulong get mp_dfs_tok i
+    acc = add acc get mp_probs tk
+    put mp_pref add i 1 acc
+  end
+end
+
+fn mp_start_reset to void
+  for b ulong 256 bound 256
+    put mp_start_cnt b 1
+  end
+  put mp_start_tot 0 256
+  put mp_obs_m 0 0
+end
+
+fn mp_start_obs tk ulong to void
+  fb = ulong get mp_tok_str get mp_tok_off tk
+  put mp_start_cnt fb add get mp_start_cnt fb 1
+  put mp_start_tot 0 add get mp_start_tot 0 1
+end
+
+fn mp_marg_weights node ulong to void
+  note Exact DFS-ordered prefix-sum marginalization over child bytes of node
+  base = mul node 256
+  s_tot = 0.0f64
+  for b ulong 256 bound 256
+    ch = ulong get mp_trie_next add base b
+    if ne ch 0
+      lo = ulong get mp_dfs_lo ch
+      hi = ulong get mp_dfs_hi ch
+      p = sub get mp_pref hi get mp_pref lo
+      if lt p 0.0f64
+        p = 0.0f64
+      end
+      put mp_bp b p
+      s_tot = add s_tot p
+    else
+      put mp_bp b 0.0f64
+    end
+  end
+  p_stop = 0.0f64
+  if ne node 0
+    tk_s = ulong get mp_trie_tok node
+    if ne tk_s ulong MP_NONE
+      p_stop = get mp_probs tk_s
+    end
+  end
+  p_tot = add s_tot p_stop
+  if le p_tot 0.0f64
+    for b ulong 256 bound 256
+      put mp_w b uint 1
+    end
+    ret
+  end
+  inv_st = div 1.0f64 f64 get mp_start_tot 0
+  eps_b = div mul 0.001f64 p_tot 256.0f64
+  norm = div 1000000.0f64 mul p_tot 1.001f64
+  for b ulong 256 bound 256
+    bg = add mul p_stop mul f64 get mp_start_cnt b inv_st eps_b
+    wt = mp_round mul add get mp_bp b bg norm
+    if lt wt 1
+      wt = 1
+    end
+    put mp_w b uint wt
+  end
+end
+
+fn mp_emit_neutral_byte t ulong to void
+  put mp_nll_sum 0 add get mp_nll_sum 0 8.0f64
+  ob = mul t 16
+  for j ulong 8 bound 8
+    mp_st16_out add ob mul j 2 0
+  end
+end
+
+fn mp_emit_byte_from_w t ulong sym ulong to void
+  tot = ulong 0
+  for b ulong 256 bound 256
+    tot = add tot ulong get mp_w b
+  end
+  if eq tot 0
+    mp_emit_neutral_byte t
+    ret
+  end
+  pb = div f64 ulong get mp_w sym f64 tot
+  put mp_nll_sum 0 add get mp_nll_sum 0 div neg flog pb 0.6931471805599453
+  ob = mul t 16
+  lo = ulong 0
+  span = ulong 256
+  for j ulong 8 bound 8
+    half = shr span 1
+    mid = add lo half
+    sl = ulong 0
+    sr = ulong 0
+    for b ulong half bound 256
+      sl = add sl ulong get mp_w add lo b
+      sr = add sr ulong get mp_w add mid b
+    end
+    den = add sl sr
+    p_bit = ulong 32768
+    if gt den 0
+      p_bit = div mul sr 65536 den
+    end
+    if lt p_bit 1
+      p_bit = 1
+    end
+    if gt p_bit 65535
+      p_bit = 65535
+    end
+    mp_st16_out add ob mul j 2 get mp_stretch p_bit
+    y = and shr sym sub 7 j 1
+    if ne y 0
+      lo = mid
+    end
+    span = half
+  end
+end
+
+fn mp_process_token m ulong n ulong to void
+  while lt get mp_obs_m 0 m bound 2000000
+    mp_start_obs ulong get mp_toks get mp_obs_m 0
+    put mp_obs_m 0 add get mp_obs_m 0 1
+  end
+  note Process all bytes t whose byte_tok[t] == m using already-computed mp_pref
+  bc = get mp_b_cur 0
+  while lt bc n bound 512
+    if ne ulong get mp_byte_tok bc m
+      break
+    end
+    nd = ulong get mp_byte_node bc
+    mp_marg_weights nd
+    mp_emit_byte_from_w bc ulong get mp_in_buf bc
+    bc = add bc 1
+  end
+  put mp_b_cur 0 bc
+end
+
+fn mp_load_row_gpu b ulong row ulong to void
+  tt = get og 1
+  v = get og 0
+  r = add mul b tt row
+  off = add get gga 11 mul mul r v 4
+  if ne mapread get gbmem 5 off mp_logits_raw 0 mul v 4 long mul v 4
+    mp_die 50
+  end
+  for c ulong MP_VOCAB bound 4096
+    bo = mul c 4
+    u = or ulong get mp_logits_raw bo or shl ulong get mp_logits_raw add bo 1 8 or shl ulong get mp_logits_raw add bo 2 16 shl ulong get mp_logits_raw add bo 3 24
+    put mp_probs c f64 bitcast f32 uint u
+  end
+  mp_softmax_pref
+end
+
+fn mp_load_row_gpu_buf rel ulong to void
+  base_b = mul rel mul MP_VOCAB 4
+  for c ulong MP_VOCAB bound 4096
+    bo = add base_b mul c 4
+    u = or ulong get mp_win_raw bo or shl ulong get mp_win_raw add bo 1 8 or shl ulong get mp_win_raw add bo 2 16 shl ulong get mp_win_raw add bo 3 24
+    put mp_probs c f64 bitcast f32 uint u
+  end
+  mp_softmax_pref
+end
+
+fn mp_load_row_cpu row ulong to void
+  d = get og 2
+  v = get og 0
+  z = add get og 17 mul row d
+  po = get og 27
+  klogit z po v d
+  for c ulong MP_VOCAB bound 4096
+    put mp_probs c get oa add po c
+  end
+  mp_softmax_pref
+end
+
+fn mp_run_probs gpu bool n ulong to void
+  er = enlarge mp_out_buf mul n 16
+  if lt er 0
+    mp_die 42
+  end
+  put mp_nll_sum 0 0.0f64
+  put mp_b_cur 0 0
+  mp_start_reset
+  put mp_n_win 0 0
+  tn = get mp_tok_n 0
+  if eq tn 0
+    for t ulong n bound 25000000
+      mp_emit_neutral_byte t
+    end
+    ret
+  end
+  note Neutral predictions for all bytes before the first committed token (byte_tok[t] == 0)
+  bc = ulong 0
+  while lt bc n bound 256
+    if ne ulong get mp_byte_tok bc 0
+      break
+    end
+    mp_emit_neutral_byte bc
+    bc = add bc 1
+  end
+  put mp_b_cur 0 bc
+  if ge bc n
+    ret
+  end
+  max_m = ulong get mp_byte_tok sub n 1
+  tt = get og 1
+  if eq tt 0
+    mp_die 43
+  end
+  if gt tt 256
+    mp_die 43
+  end
+  stride = MP_STRIDE
+  if lt tt stride
+    stride = tt
+  end
+  note Window 0: w0=0, active m in [1 .. min(max_m, tt)]
+  note Window w>=1: w0 = w*stride, active m in [w0+tt-stride+1 .. min(max_m, w0+tt)]
+  nw = ulong 1
+  if gt max_m tt
+    nw = add 1 div add sub max_m tt sub stride 1 stride
+  end
+  put mp_n_win 0 nw
+  if gpu
+    if eq get mp_gpu_open 0 0
+      ggopen
+      ggupw
+      put mp_gpu_open 0 1
+    end
+    bb = get og 6
+    nb = div add nw sub bb 1 bb
+    for bi ulong nb bound 100000
+      wstart = mul bi bb
+      cnt = sub nw wstart
+      if gt cnt bb
+        cnt = bb
+      end
+      for b ulong bb bound 64
+        w = add wstart b
+        if ge w nw
+          w = 0
+        end
+        w0 = mul w stride
+        boff = mul b tt
+        for t ulong tt bound 512
+          ti = add w0 t
+          if lt ti tn
+            put obx add boff t ulong get mp_toks ti
+          else
+            put obx add boff t 0
+          end
+          put oby add boff t 0
+        end
+      end
+      put og 9 tt
+      ggupb
+      put ggnoce 0 1
+      ggfwd
+      for b ulong cnt bound 64
+        w = add wstart b
+        w0 = mul w stride
+        m_lo = ulong 1
+        if gt w 0
+          m_lo = add add w0 sub tt stride 1
+        end
+        m_hi = add w0 tt
+        if gt m_hi max_m
+          m_hi = max_m
+        end
+        if le m_lo m_hi
+          r0 = sub sub m_lo 1 w0
+          nrows = add sub m_hi m_lo 1
+          row_bytes = mul get og 0 4
+          win_bytes = mul nrows row_bytes
+          if gt win_bytes 4194304
+            mp_die 50
+          end
+          off = add get gga 11 mul add mul b tt r0 row_bytes
+          if ne mapread get gbmem 5 off mp_win_raw 0 win_bytes long win_bytes
+            mp_die 50
+          end
+          m = m_lo
+          while le m m_hi bound 512
+            if lt get mp_b_cur 0 n
+              if eq ulong get mp_byte_tok get mp_b_cur 0 m
+                mp_load_row_gpu_buf sub m m_lo
+                mp_process_token m n
+              end
+            end
+            m = add m 1
+          end
+        end
+      end
+    end
+  else
+    put og 6 1
+    for w ulong nw bound 1000000
+      w0 = mul w stride
+      for t ulong tt bound 512
+        ti = add w0 t
+        if lt ti tn
+          put obx t ulong get mp_toks ti
+        else
+          put obx t 0
+        end
+        put oby t 0
+      end
+      put og 9 tt
+      ig_ls = ofwd 0
+      m_lo = ulong 1
+      if gt w 0
+        m_lo = add add w0 sub tt stride 1
+      end
+      m_hi = add w0 tt
+      if gt m_hi max_m
+        m_hi = max_m
+      end
+      if le m_lo m_hi
+        m = m_lo
+        while le m m_hi bound 512
+          if lt get mp_b_cur 0 n
+            if eq ulong get mp_byte_tok get mp_b_cur 0 m
+              mp_load_row_cpu sub sub m 1 w0
+              mp_process_token m n
+            end
+          end
+          m = add m 1
+        end
+      end
+    end
+  end
+  if ne get mp_b_cur 0 n
+    mp_die 44
+  end
+end
+
+fn mp_write_omnp ai ulong n ulong to void
+  r = oargr ai
+  if le r 0
+    mp_die 2
+  end
+  fd = int fopen oarg 0 ulong r 577 420
+  if lt fd 0
+    mp_die 45
+  end
+  mp_st64_hdr 0 MP_MAGIC_OMNP
+  mp_st64_hdr 8 n
+  if ne write fd mp_hdr 0 16 long 16
+    ig = fclose fd
+    mp_die 46
+  end
+  tot = mul n 16
+  pos = ulong 0
+  while lt pos tot bound 65536
+    chunk = sub tot pos
+    if gt chunk 65536
+      chunk = 65536
+    end
+    wr = write fd mp_out_buf pos chunk
+    if ne wr long chunk
+      ig = fclose fd
+      mp_die 46
+    end
+    pos = add pos chunk
+  end
+  ig = fclose fd
+end
+
+fn mp_emit_w_stdout to void
+  for b ulong 256 bound 256
+    mp_st32_wb mul b 4 ulong get mp_w b
+  end
+  pos = ulong 0
+  while lt pos 1024 bound 64
+    k = write 1 mp_w_bytes pos sub 1024 pos
+    if le k 0
+      mp_die 60
+    end
+    pos = add pos ulong k
+  end
+end
+
+fn mp_cmd_oracle to int
+  if ne oargc 5
+    mp_die 2
+  end
+  ockloop 2
+  obload 3 MP_VOCAB
+  nbytes = mp_parse_u64 4
+  mp_expand_toks
+  mp_build_trie
+  er = enlarge mp_toks add nbytes 256
+  if lt er 0
+    mp_die 40
+  end
+  put mp_tok_n 0 0
+  mp_trie_reset
+  mp_start_reset
+  put og 6 1
+  tt = get og 1
+  d = get og 2
+  v = get og 0
+  po = get og 27
+  cached_tn = ulong 0
+  for t ulong nbytes bound 25000000
+    tn = get mp_tok_n 0
+    if eq tn 0
+      for b ulong 256 bound 256
+        put mp_w b uint 1
+      end
+    else
+      if ne tn cached_tn
+        w0 = ulong 0
+        ct = tn
+        if gt tn tt
+          w_idx = div add sub tn tt sub MP_STRIDE 1 MP_STRIDE
+          w0 = mul w_idx MP_STRIDE
+          ct = sub tn w0
+        end
+        put og 9 ct
+        for k ulong ct bound 512
+          put obx k ulong get mp_toks add w0 k
+        end
+        t0_kv = ofwdi
+        z = add get og 17 mul sub ct 1 d
+        frms add get og 15 mul sub ct 1 d get og 33 z add get og 16 sub ct 1
+        klogit z po v d
+        for c ulong MP_VOCAB bound 4096
+          put mp_probs c get oa add po c
+        end
+        mp_softmax_pref
+        cached_tn = tn
+      end
+      mp_marg_weights get mp_cur_node 0
+    end
+    mp_emit_w_stdout
+    note Read 1 decoded byte from fd 0 AFTER writing predictions for byte t
+    rd = read 0 mp_one_byte 0 1
+    if ne rd 1
+      mp_die 61
+    end
+    mp_advance_byte ulong get mp_one_byte 0
+    tn_a = get mp_tok_n 0
+    while lt get mp_obs_m 0 tn_a bound 64
+      mp_start_obs ulong get mp_toks get mp_obs_m 0
+      put mp_obs_m 0 add get mp_obs_m 0 1
+    end
+  end
+  ret 0
+end
+
+fn mp_cmd_verify_causal to int
+  if ne oargc 7
+    mp_die 2
+  end
+  r = oargr 2
+  if ne r 1
+    mp_die 2
+  end
+  gpu = eq get oarg 0 68
+  if and not gpu ne get oarg 0 72
+    mp_die 2
+  end
+  ockloop 3
+  obload 4 MP_VOCAB
+  n = mp_read_input 5
+  flip_pos = mp_parse_u64 6
+  if ge flip_pos n
+    mp_die 2
+  end
+  mp_init_stretch
+  mp_expand_toks
+  mp_build_trie
+  mp_walk_all n
+  mp_run_probs gpu n
+  er = enlarge mp_p1 mul n 16
+  if lt er 0
+    mp_die 42
+  end
+  for i ulong mul n 16 bound 200000000
+    put mp_p1 i get mp_out_buf i
+  end
+  put mp_in_buf flip_pos xor get mp_in_buf flip_pos 85
+  mp_walk_all n
+  mp_run_probs gpu n
+  if ne get mp_gpu_open 0 0
+    ig_s = nvstop
+    put mp_gpu_open 0 0
+  end
+  diffs_bef = ulong 0
+  lim_bef = add mul flip_pos 16 2
+  for i ulong lim_bef bound 200000000
+    if ne get mp_p1 i get mp_out_buf i
+      diffs_bef = add diffs_bef 1
+    end
+  end
+  diffs_aft = ulong 0
+  st_aft = add mul flip_pos 16 2
+  tot = mul n 16
+  i = st_aft
+  while lt i tot bound 200000000
+    if ne get mp_p1 i get mp_out_buf i
+      diffs_aft = add diffs_aft 1
+    end
+    i = add i 1
+  end
+  if and eq diffs_bef 0 gt diffs_aft 0
+    ig = write 1 mp_t_cpass 0 len mp_t_cpass
+    mp_put_u64 1 flip_pos
+    ig = write 1 mp_t_cbef 0 len mp_t_cbef
+    mp_put_u64 1 diffs_bef
+    ig = write 1 mp_t_caft 0 len mp_t_caft
+    mp_put_u64 1 diffs_aft
+    ig = write 1 mp_t_nl 0 len mp_t_nl
+    ret 0
+  end
+  ig = write 2 mp_t_cfail 0 len mp_t_cfail
+  mp_put_u64 2 flip_pos
+  ig = write 2 mp_t_cbef 0 len mp_t_cbef
+  mp_put_u64 2 diffs_bef
+  ig = write 2 mp_t_caft 0 len mp_t_caft
+  mp_put_u64 2 diffs_aft
+  ig = write 2 mp_t_nl 0 len mp_t_nl
+  ret 71
+end
+
+fn main to int
+  if lt oargc 5
+    mp_die 2
+  end
+  if mp_arg_is 1 mp_t_oracle len mp_t_oracle
+    ret mp_cmd_oracle
+  end
+  if mp_arg_is 1 mp_t_vc len mp_t_vc
+    ret mp_cmd_verify_causal
+  end
+  if ne oargc 6
+    mp_die 2
+  end
+  r = oargr 1
+  if ne r 1
+    mp_die 2
+  end
+  m0 = get oarg 0
+  if and ne m0 72 ne m0 68
+    mp_die 2
+  end
+  gpu = eq m0 68
+  ockloop 2
+  obload 3 MP_VOCAB
+  n = mp_read_input 4
+  mp_init_stretch
+  mp_expand_toks
+  mp_build_trie
+  mp_walk_all n
+  mp_run_probs gpu n
+  if ne get mp_gpu_open 0 0
+    ig_s = nvstop
+    put mp_gpu_open 0 0
+  end
+  mp_write_omnp 5 n
+  bpb_u = ulong 0
+  if gt n 0
+    bpb_u = ulong rmic div get mp_nll_sum 0 f64 n
+  end
+  ig = write 1 mp_t_pass 0 len mp_t_pass
+  if gpu
+    put mp_one_byte 0 68
+  else
+    put mp_one_byte 0 72
+  end
+  ig = write 1 mp_one_byte 0 1
+  ig = write 1 mp_t_bytes 0 len mp_t_bytes
+  mp_put_u64 1 n
+  ig = write 1 mp_t_toks 0 len mp_t_toks
+  mp_put_u64 1 get mp_tok_n 0
+  ig = write 1 mp_t_win 0 len mp_t_win
+  mp_put_u64 1 get mp_n_win 0
+  ig = write 1 mp_t_bpb 0 len mp_t_bpb
+  mp_put_u64 1 bpb_u
+  ig = write 1 mp_t_nl 0 len mp_t_nl
+  ret 0
+end
