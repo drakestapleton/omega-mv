@@ -423,6 +423,10 @@ Seeded Omega OSC IR scalar unit to StableHLO MLIR, verified on IREE and XLA CPU 
 
 Tenstorrent Tensix RV32IM vecadd: seeded Omega emitter irrv32.om (OSC IR v1 -> RV32) and asm2 table, interop-oracle gate (ttsim WH/BH, qemu, two disassemblers)
 
+## `seed/verified/`
+
+Formally verified, proof-carrying vertical slice of the Omega compiler (`omc_v0`: `CoreTok -> CoreOM-0 -> ΩIR-0 -> RV64IM-0 -> Word32 -> 120 B W^X ELF64`) in 100% pure seeded OM-2 (`omc_v0.om`, `test_v0.om`) and zero-axiom Evidentia `OMEV02` (`proofs/01_core_semantics` .. `07_parser_roundtrip`, 7 chained pure-text `.evp` proofs + 7 broken negative controls + `proofs/SLABS.tsv` pinning generated `build/verified/proofs/*.omev2` SHA-256s and Merkle roots + `proofs/verify_proofs.sh`), with fail-closed proof-carrying sealing (`seal_v0.sh`, `run_v0.sh`), dual-ISA lockstep prover documentation (`PROVER.md`), x86-64 host gate audit (`HOST-GATES-REPORT.md`), and the one-command cold-seeded master gate (`verify_all.sh`). Normative spec: `docs/VERIFIED-COMPILER-SPEC.md`. See `seed/verified/README.md`.
+
 ## `seed/wasm/`
 
 Seeded Omega OSC IR v1 scalar to WebAssembly MVP backend with host differential verification
