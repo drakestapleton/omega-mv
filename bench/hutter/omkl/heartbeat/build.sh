@@ -9,9 +9,9 @@ omc=$(realpath "${OMC:-$HOME/.local/bin/omc}")
 out=${OUT_DIR:-.}
 mkdir -p "$out"
 score=${TURING_SCORE:-"$HOME/.agents/skills/omega-turing-swarm/turing_score.om"}
-test "$(sha256sum "$omc" | cut -d' ' -f1)" = 7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7
+test "$(sha256sum "$omc" | cut -d' ' -f1)" = 0ca853b6af366b294d3835640bac81b4251b15e42c6f174e9576cf262585a1d8
 test "$(sha256sum "$score" | cut -d' ' -f1)" = 3045ec6842895b6d2831b6988bbbb313d87152f3e4b31682bfc9f9a6add5fce4
-test "$(sha256sum "$repo/src/turing/turing_core.om" | cut -d' ' -f1)" = 41f74d3f2d8e8bc759394db6e5584e6e86ba8e7588bb2fbce7832e81ee8303ae
+test "$(sha256sum "$repo/src/turing/turing_core.om" | cut -d' ' -f1)" = 332a4ae420587db0d0e931cb821ac826769978b8c68a702987ef89cb50ceac9d
 if [ "$#" = 0 ]; then set -- world solve refactor referee render proof judge; fi
 for unit in "$@"; do
   {

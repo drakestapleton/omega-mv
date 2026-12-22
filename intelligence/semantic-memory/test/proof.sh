@@ -5,10 +5,10 @@
   mkdir proof
   cd proof
   {
-    sed -n '1p;5,23p;33,40p;58,71p' "$root/proofs/word_replay/m3_word_replay.evp"
+    sed -n '1,2p;6,24p;34,41p;59,72p' "$root/proofs/word_replay/m3_word_replay.evp"
     cat "$root/intelligence/lab/crystal/compose/arithmetic.evp"
   } >law.evp
-  echo '868dec0dbada841847eaa589f52d7e5f1e23002c8acb837bd93cb1a6fb58896b  law.evp' | sha256sum --quiet -c -
+  echo 'ac2a68f87de7344bc0edcb81c198c0c15d76c38a0b5bc94d1de534736ea0f68f  law.evp' | sha256sum --quiet -c -
   cat law.evp "$testdir/../observe.evp" >observed.evp
   sed 's/(f (WordReplay.add x x))/(f (WordReplay.add x Message.one))/' observed.evp >wrong.evp
   for case_name in observed wrong; do

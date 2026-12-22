@@ -10,7 +10,7 @@ score=${TURING_SCORE:-"$HOME/.agents/skills/omega-turing-swarm/turing_score.om"}
 omc=$(realpath "${OMC:-$HOME/.local/bin/omc}")
 pin=$(sha256sum "$omc" | cut -d' ' -f1)
 case "$pin" in
-  7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7|\
+  0ca853b6af366b294d3835640bac81b4251b15e42c6f174e9576cf262585a1d8|\
   1ab34108e7a96436cabbf530e3201349681534dafbeb2e8c68937d44e1221782) ;;
   *) echo "Untested compiler pin" >&2; exit 2 ;;
 esac
@@ -20,7 +20,7 @@ check_source() {
   test "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" || { echo "Wrong source pin for $1" >&2; exit 2; }
 }
 math_declarations() {
-  check_source "$lib/ty_core_lib.om" fc17796dae16c4a89e8a777d55434cbd3d5a4393b2cbadd19c5523039b9bb481
+  check_source "$lib/ty_core_lib.om" 4f4f125f4f6167c33457c799b159dab4458523b049fce1e2e11d31fe85d5c12e
   sed -n '2,4p; /^const TY_/p; /^global g_ty_/p; /^global g_qkt_/p' "$lib/ty_core_lib.om"
 }
 math_functions() {
@@ -51,7 +51,7 @@ emit_source() {
       check_source "$score" 3045ec6842895b6d2831b6988bbbb313d87152f3e4b31682bfc9f9a6add5fce4
       if [ "$1" = turing_score ]; then cat "$score"
       else
-        check_source "$lib/turing_core.om" 41f74d3f2d8e8bc759394db6e5584e6e86ba8e7588bb2fbce7832e81ee8303ae
+        check_source "$lib/turing_core.om" 332a4ae420587db0d0e931cb821ac826769978b8c68a702987ef89cb50ceac9d
         sed '/^fn /,$d' "$score"
         sed '1d;/^fn /,$d' "$src/$1.om"
         sed -n '/^fn ob_flush /,/^fn main /{ /^fn main /!p; }' "$score"

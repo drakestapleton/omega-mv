@@ -8,9 +8,9 @@ export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 omc=$(realpath "${OMC:-$HOME/.local/bin/omc}")
 parser="$here/omcheck.om"
-test "$(sha256sum "$parser"|cut -d' ' -f1)" = 48afdb3a0125ececd01233f5a238c0211f4a0d5b88065faae15be6d3bbc7202f
+test "$(sha256sum "$parser"|cut -d' ' -f1)" = db10449942265171eca2c7454089221a1a410977fa9faee8b6dd0ba324739fa1
 case "$(sha256sum "$omc"|cut -d' ' -f1)" in
-  7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7|\
+  0ca853b6af366b294d3835640bac81b4251b15e42c6f174e9576cf262585a1d8|\
   1ab34108e7a96436cabbf530e3201349681534dafbeb2e8c68937d44e1221782) ;;
   *) exit 1 ;;
 esac
