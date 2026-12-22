@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1 lane 1 (semantic query API) test target.
 # Pure seeded OM-2: tests/visor/test_visor_semantic.om over the OM core and semantic lane.
 VISOR_SEMANTIC_OM_SRCS = src/visor/visor.om src/visor/visor_semantic.om

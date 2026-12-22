@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 > Appendix to OMEGA_SYSTEMS_CORE_CODE_AUDIT.md. Worker report (Opus, read-only), omega 193a7e7. Reviewed: spot-checked omega_program.c:276 raw-struct hash, aarch64_encoder.c:114,122 silent immediate truncation, absence of ADDS/BL/STP (confirmed). Correction: a SUBS-immediate emitter exists (aarch64_encoder.c:158); the report says there is no ADD/SUB immediate. Not authoritative on its own; Part II of the main document rules.
 
 # Omega language / IR / encoder / identity audit (OSC-0 / OSC-0B input)

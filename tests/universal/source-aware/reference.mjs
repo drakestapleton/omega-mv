@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Independent test oracle from the published layout; links no producer code.
 import {hash,parent} from './fixtures.mjs';
 const reject=(code,why)=>{throw Object.assign(Error(why),{code});};

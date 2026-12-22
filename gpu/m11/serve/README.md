@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # M11 text chat on a dedicated GPU worker
 
 Build a bounded OpenAI-compatible chat worker for the [Qwen3.5 122B A10B FP8 checkpoint](https://huggingface.co/Qwen/Qwen3.5-122B-A10B-FP8/tree/a099dee70ccfcd8d5dda56aaa0b60cb8ecadabc9). The service listens on 127.0.0.1. The worker has one execution lane and loads weights for each request. It is suitable for qualification. No public service, throughput advantage, or resident model is claimed here.

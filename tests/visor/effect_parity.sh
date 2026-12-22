@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # effect_parity.sh -- differential qualification of the pure OM-2 effect-request lane
 # (src/visor/visor_effect_request.om: verq_build, verq_classify, verq_format_text,
 # verq_format_json) and the unattached World view (src/visor/visor_world.om: vwld_unattached,

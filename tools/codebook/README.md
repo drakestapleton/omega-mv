@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # tools/codebook: signed layered digit codebook (T-002 items 7-10)
 
 Native OM-2 (`codebook.om`), built on the seeded SHA-256 core by `build.sh`, with historical

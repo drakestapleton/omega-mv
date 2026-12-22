@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Native realization exec cache test (tests/exec/test_exec_native_cache.om). Pure seeded OM-2, host-only.
 EXEC_CACHE_OMC ?= seed/out/omc
 EXEC_CACHE_OM_SRCS := seed/ng/sha256.om om/aarch64/aarch64_om2.om src/omega_exec.om tests/exec/test_exec_native_cache.om

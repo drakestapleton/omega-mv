@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // barrier_persist_agent_nt.s: gfx942 persistent sense-reversing grid barrier (agent scope, sc0 nt — MALL no-allocate).
 .text
 s_load_dwordx4 s[4:7], s[0:1], 0x0

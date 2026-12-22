@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/tensix: vecadd for the Tenstorrent Tensix RISC-V cores
 
 Each Tensix tile on Tenstorrent Wormhole (n150, n300) and Blackhole (p100, p150) cards contains five

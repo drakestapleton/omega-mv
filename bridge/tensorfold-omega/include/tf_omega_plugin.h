@@ -1,9 +1,8 @@
-/* SPDX-License-Identifier: Apache-2.0
- * bridge/tensorfold-omega/include/tf_omega_plugin.h
- *
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+/* bridge/tensorfold-omega/include/tf_omega_plugin.h
  * C ABI v2 declarations for the optional zero-touch TensorFold Omega plugin
  * (`--backend omega`). Signatures match `bridge/omega-bridge/src/native.om h`.
- *
  * Status codes:
  *   0       : OMEGA_OK (result and `out` buffers committed)
  *   1..14   : Omega runtime/contract trap (`9` = REQUIRES, e.g. raw_floor < 6)

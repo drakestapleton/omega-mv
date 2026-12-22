@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // bridge/tensorfold-omega/src/omega_plugin.zig
 //
 // Zero-touch Zig ABI v2 drop-in plugin for TensorFold (`--backend omega`).

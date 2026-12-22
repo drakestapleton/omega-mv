@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Program realization V0: realization is driven by the actual Omega program
 
 Status: implemented (`OMEGA_PROGRAM_REALIZE_*`). Supersedes the fixed-schedule behaviour of

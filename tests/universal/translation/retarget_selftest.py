@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Retarget lane self-test (TESTED evidence for translation-compose-v2 section 2, not qualification).
 
 For every F1 positive and accepted c_import_controls boundary (C imports) and every member M of the

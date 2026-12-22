@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AArch64 UEFI backend (`target a64efi`)
 
 Status (2026-11-12): **IMPLEMENTED; EXERCISED on one physical machine** (NVIDIA DGX Spark, American

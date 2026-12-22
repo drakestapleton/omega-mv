@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Independent host controls
 
 The normal regression suite is `sh gpu/spirv/llm-gate.sh`. The following additional control models only the fixed 15-instruction vadd sequence. Run it with the corresponding compiler after checking the emitted vadd bytes against Intel IGA. From an AArch64 Linux source checkout run

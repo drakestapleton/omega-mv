@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OM-2 Mathematical Independence: 9-Axis Migration Inventory (M2)
 
 Status: `M2_HONEST_MIGRATION_INVENTORY` (dated 2026-12-13 snapshot; see `docs/evidence/om3-m3..m8/`, `docs/evidence/om4-m5..m9/`, and `docs/evidence/omc-uni-m1..m6-20261218/` for subsequent milestones and live Rung-6 `omc` pin `7b9a7240...`)

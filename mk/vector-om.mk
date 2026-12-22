@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Vector spec digest, u32 oracle, and deterministic generator (src/omega_vector.om,
 # twin of src/omega_vector.c). Pure seeded OM-2, physics-free, host-only.
 VECTOR_OM_OMC ?= seed/out/omc

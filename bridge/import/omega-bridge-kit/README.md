@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `bridge/kit/` came from `omega-bridge-kit` (2026-11-18)
 
 Source: `omega-bridge-kit` (`rad:z3wKmtAMKXrdg4Lom9W5JeoPBp2iW`) main `3191f50d70ddb5bcff95ca865bce97a88bbcbf70`, from a fresh clone of `https://interplane.io/projects/omega-bridge-kit/repo.git`.

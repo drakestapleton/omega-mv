@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* sort.c -- REFERENCE TWIN ONLY (gcc oracle) of seed/rung4/tests/sort.om: same generator, same sort. */
 #include <stdio.h>
 #include <stdint.h>

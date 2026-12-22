@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Weight-space programming: method note (DRA-187)
 
 Status: method note. Every published figure below is labelled "published, not reproduced here".

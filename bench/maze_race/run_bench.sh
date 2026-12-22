@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure POSIX sh benchmark harness for bench/maze_race/ (zero Python, zero C).
 # Compares:
 #   Track A (exact upstream race.rt): rust_race (LLVM), forge_race (Forge v0.2.3), rattle_race (x86_64 AVX2 only), omega_maze (OM-2)

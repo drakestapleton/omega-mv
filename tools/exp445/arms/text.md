@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 REPRESENTATION: text
 
 Write the program as OSC text, the language below (from docs/osc/OSC-1-DESIGN.md).

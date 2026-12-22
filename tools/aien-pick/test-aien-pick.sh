@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Tests for aien-pick and the Mac wrapper. Every model call is a fake: PATH holds only the fakes and
 # /usr/bin:/bin, and HOME is a scratch folder, so the real claude and omp cannot be reached.
 # Usage: test-aien-pick.sh PATH-TO-aien-pick [PATH-TO-mac-wrapper]   (Linux: GNU date, stat, touch, flock)

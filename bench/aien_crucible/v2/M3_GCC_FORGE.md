@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible v2.0 Milestone 3: `cpp_gcc15` and `rust_forge` Verification
 
 Both Tier-1 verification lanes pass **14/14 bit-exact parity** across `quick`, `standard`, and alternate seed `0x123456789abcdef0` in both `pure` and `stdlib` modes, with **0 FMA instructions** (`otool -tv`), **0 compiler ICEs/bugs**, and **0 edits** to `v2/cpp/` or `v2/rust/`.

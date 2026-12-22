@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Render 60fps MP4 BFS replay video from verified PSV results using Pure Seeded OM-2 render_video.om.
 # Zero C, zero Python. Requires rsvg-convert and ffmpeg on PATH.
 # Usage:

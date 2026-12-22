@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 — Pure Mode (Node v22 / Deno 2.9, V8)
 // Zero algorithmic stdlib helpers: no Map, Set, Array.prototype.sort, JSON.parse,
 // TextDecoder/TextEncoder, RegExp, BigInt, node:zlib, or node:crypto.

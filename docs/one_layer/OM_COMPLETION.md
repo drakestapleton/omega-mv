@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega `.om`: what is done, what completion still needs
 
 Status: 2026-10-23, compiler numbers rechecked 2026-11-10 at main `a59a425b` and 2026-11-19 at main `100a9a914`. This file is the audit trail for the objective "complete and evolve the `.om`

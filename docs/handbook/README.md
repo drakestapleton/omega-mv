@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # The Omega Formal Handbook
 
 **A complete, human-readable formal reference to how Omega is structured, how it works, and how every claim is verified.**

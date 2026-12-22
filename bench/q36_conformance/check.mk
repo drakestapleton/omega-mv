@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only controls. No service, checkpoint, cache, network call or device is needed.
 include Makefile
 .DEFAULT_GOAL := check

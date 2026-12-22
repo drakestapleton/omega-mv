@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Native host operations
 
 Drake authorized extending Omega before rewriting benchmarks-mv on 2026-10-23,

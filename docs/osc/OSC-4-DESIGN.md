@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OSC-4: floats, large buffers, extern C, syscalls, long loops (design)
 
 Status: design, not yet implemented. Target: the host program of a language-model

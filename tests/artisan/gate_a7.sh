@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # A7 Qualification Gate: Independent 4-Way Manufacturing (CAST opcode=8)
 # Realization 1: Pure Seeded OM-2 Linux AArch64 ELF (seed/ng/om4/artisan_cast_om2.om)
 # Realization 2: Zero-Gradient 2-Layer ReLU Neural Circuit (seed/ng/om4/artisan_cast_neural.om)

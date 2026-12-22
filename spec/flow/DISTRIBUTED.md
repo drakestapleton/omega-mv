@@ -1,6 +1,6 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Flow Distributed Failure Semantics and Human-First Yield (`OMFE01-ENVELOPE-V1`, `F10`, `F13`)
-
-SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 Magic Registry Entry: `OMFE01` / `OMFE01-ENVELOPE-V1` (`RESERVED` in M0; production distributed engine lands in M4).
 

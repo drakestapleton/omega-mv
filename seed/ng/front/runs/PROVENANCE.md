@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # ng-front reduced run copies: provenance
 
 Each file is a copy of a kernel in `seed/ng/front/kernels/` (verbatim ng-bench copies, `kernels/PROVENANCE.md`)

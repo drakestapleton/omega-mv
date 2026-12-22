@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/qual: Pure-Omega Physical Hardware Qualification Kit (x86-64 Linux & Non-NVIDIA GPUs)
 
 This directory holds standalone pure-Omega (`seed/out/omc`) qualification binaries designed to prove

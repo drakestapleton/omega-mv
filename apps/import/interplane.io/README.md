@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `apps/interplane-site/` came from `interplane.io` (2026-11-18)
 
 Source: `interplane.io` (`rad:z399yKvnXcBQNkKoq86iBDgTvQ5QV`) main `4573e1d996e0c8673dba07bad861c4b25da392aa`, from a fresh clone of `https://interplane.io/projects/interplane.io/repo.git`.

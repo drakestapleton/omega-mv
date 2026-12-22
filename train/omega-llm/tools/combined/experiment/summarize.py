@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Audit the sealed per-task decisions and decide whether the registered method advances."""
 from collections import Counter
 import json

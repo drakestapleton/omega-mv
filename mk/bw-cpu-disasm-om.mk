@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # CPU-only SM121 disassembler and freestanding GPU formatter in pure seeded OM-2
 # (twins of src/omega_sm121_disasm.c and src/omega_gpu_fmt.c).
 # Physics-free, host-only, zero GPU access.

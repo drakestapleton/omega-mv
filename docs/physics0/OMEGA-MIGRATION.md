@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PD-0 substrate: what is in the Omega language today, what moves later
 
 Status at this commit (OSC-3 slice of the Omega Systems Core compiler; `docs/osc/OSC-1-SELF-HOST-STATEMENT.md` and `docs/osc/OSC-3-DESIGN.md` for what the language can express: integer scalars `u8..u64`, `i8..i64`, `bool`, fixed arrays of at most 64 cells, structs (OSC-2), bounded loops, no recursion, no bytes or strings, no I/O, no 128-bit integers).

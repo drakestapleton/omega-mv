@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/m9/run-m9.sh: Live cloud M9 qualification harness:
 #   M9-1: Hopper 47/47 ktest, chunk-invariance (c24 1x24==3x8, lh 1x30==2x15==3x10), corrupted OMPLAN03 neg control.
 #   M9-2: True filled long-context sweep (1K, 8K, 32K, 64K, 128K actual prompt tokens via @FILE, omega-e4-c512).

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test.sh -- tools/codebook checks: Lean differential, exhaustive 2-layer round trip, HMAC oracle,
 # codebook validation, verify negatives, usage. Run from anywhere:  sh tools/codebook/test.sh
 # BIN defaults to <repo>/build/codebook/codebook, else codebook.bin beside this script.

@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build and run the native tape test and its four compiled mutants.
 #   OMC=<pinned seed/out/omc> OUT=<scratch dir> sh tests/autodiff664/run-tape.sh
 # Host build glue only: concatenation and process exits. All logic is in .om.

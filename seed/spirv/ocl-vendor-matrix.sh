@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Verification only: replays gate-irspirv artifacts (modules plus native dumps produced on
 # AArch64 by seed/spirv/gate-irspirv.sh) through one opencl-host build that pins another CPU
 # OpenCL runtime. Unlike parity.py it does not stop at the first API failure: every row gets

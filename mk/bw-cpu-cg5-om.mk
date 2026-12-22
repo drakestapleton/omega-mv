@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # CPU-only Blackwell SM121 IR codegen wrappers in pure seeded OM-2 (wave 5:
 # twins of src/omega_blackwell_codegen_{qmma,router,tc,tc2,tern,tgemm}.c).
 # Physics-free, host-only, zero GPU access.

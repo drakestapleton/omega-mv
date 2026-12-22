@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Realizer Rung 4: Open Language-Strand Fusion (`realizer/dsl/`)
 
 Pure seeded OM-2 compiler fusing two typed domain-specific languages (**DSL 1: physical-units formulas** and **DSL 2: bounded state machines**) into **one zero-FFI native binary** with zero Python, zero C, and zero `gcc`.

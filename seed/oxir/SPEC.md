@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega X Specification (`OXIR v1` & `OMWT0002`)
 
 Pure seeded-Omega (`OM-2`) binary hypergraph representation, physics type contract, contract-weakness auditor, and progressive multi-tier compressed tensor container.

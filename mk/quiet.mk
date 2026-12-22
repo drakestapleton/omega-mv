@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # HD-13: cooperative quiet-flag guard (pure shell check, zero C/gcc dependency).
 # Note: active DGX Spark GPU arbitration uses ~/handoffs/BOARD.md CLAIM/RELEASE.
 QUIETLOCK_BOOT_GOALS := quietlock quietlock-check

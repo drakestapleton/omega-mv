@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/one_layer/generalization/dev/pack_dev.sh <outdir> -- pack and seal the PUBLIC GEN dev fixtures
 # devgen01..devgen10 (aien-spark/omega#476) into <outdir>/tasks.tar + <outdir>/TASKS.sha256, exactly the
 # held-out layout of tests/one_layer/acceptance/HARNESS_INTERFACE_V2.md section 3. Same steps as

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # E1 row 7: correctly rounded FP32 DIV and SQRT on the GB10
 
 Status: see "Result" at the end. This page covers gap-table row 7 in

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 #![forbid(unsafe_code)]
 //! Integration tests proving:
 //!   (a) Bit-exact Rust <-> Omega parity across all exported ABI v2 symbols

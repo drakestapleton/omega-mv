@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 - Pure Swift 6.2 competitor (zero algorithmic stdlib helpers).
 // Uses only Swift core language types/builtins, Darwin OS APIs (pthreads, sockets, pipes,
 // file I/O, clock_gettime, getpid), and Synchronization.Atomic hardware atomics.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Experimental Intel Xe backend
 
 **Physical Intel execution is NOT_RUN.** Keep direct submission disabled. The only live operation exposed by the candidate is an explicitly requested device query. No host check requires a physical GPU.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # core/: Pure-Omega units (64 verified units)
 
 This layer holds **255 pure-Omega (`.om`) files** on disk across **12 canonical Interplane repositories** (full Git history preserved under `core/import/<repo>/`, plus converted pure-Omega files from `hive-not-swarm`, `spark-dream`, `spark-hive`, `mobhub`, `openclaw-rs`, and `aegis-runtime-mv`), pure-Omega `sovereign-core` and `rsi` subsystem units, native `core/physis/` (39 `.om` files), and native `core/flow/` (16 `.om` files).

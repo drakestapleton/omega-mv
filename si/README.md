@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # si: Sovereign Intelligence front door, architecture, verification, MCP, harness and master ledger
 
 Mirrors [gpu/README.md](../gpu/README.md) for the Sovereign Intelligence front-door tools, architecture/benchmark/receipt checkers, MCP server, harness examples, Rosetta corpus, editor fixtures and master integration ledger (`si/STACK.tsv`).

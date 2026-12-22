@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # GEN record schema v1 (raw and abstraction records)
 
 Status: v1, frozen 2026-10-15 (GEN-3, aien-spark/omega#478, part of #475). If this file must change it gets a

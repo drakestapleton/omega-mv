@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Independent G3 composition validation (#623) against spec/universal/translation-compose-v2.md.
 
 Six members of the extended S1 family: C, Rust, Python (OMSA version 1, v1-core tools) and C++, Zig, Go

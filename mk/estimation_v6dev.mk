@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ESTIMATION v6 pre-freeze development tools (docs/estimation/protocols/est-v6.md section 9,
 # appendix docs/estimation/protocols/est-v6-appendix-prefreeze.md). Pure seeded OM-2.
 # Development tools only: not the v6 tool, no protocol identity, no binding mode.

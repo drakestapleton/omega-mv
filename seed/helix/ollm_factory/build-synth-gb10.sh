@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/ollm_factory/build-synth-gb10.sh
 # Build zero-CUDA pure seeded OM-2 SM121 Observational-Equivalence Synthesizer (`om_synth_gb10`)
 # by composing train/omega-llm/native/gpu/{context,vector,launch}.om + om_synth_gb10.om.

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/gen/protocol/test_gen_protocol.sh <builddir> -- tests of the GEN protocol tools (aien-spark/omega#476).
 # CPU only; reads only public files of this repository; writes only under <builddir> and a mktemp dir.
 #   1. genstats: selftest (Newcombe 1998 Table III, McNemar, Wilson), byte-identical regeneration of

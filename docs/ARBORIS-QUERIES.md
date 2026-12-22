@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Arboris sparse queries and experimental gated inference
 
 For a locked StateGraph, allocate three uint32 words per node for the cold locality plan. Pass a permutation of logical node IDs in community or observed coactivation order, or an empty view for logical order. `arboris_plan_locality` groups by incident arc count and preserves the supplied order within each power-of-two band. `arboris_pack_locality` rewrites node records and both endpoints into a separate buffer. Pass the result to the ordinary ontology/CSR loader. Use plan[i] to place a logical seed and plan[N+j] to restore a result or expert mapping from physical row j. Keep these permutations with the immutable graph.

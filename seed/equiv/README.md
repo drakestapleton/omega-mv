@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # irequiv: exhaustive equivalence of OSC IR scalar functions (issue 826)
 
 `irequiv.om` is seeded Omega. It reads one OSC IR v1 unit (`spec/one-layer-format.md`) on stdin,

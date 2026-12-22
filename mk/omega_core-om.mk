@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Core graph, builders, effect v2, pure eval in pure seeded OM-2 (src/omega_core.om, twin of src/omega_core.c).
 # Pure seeded OM-2, physics-free, host-only.
 OMEGA_CORE_OM_OMC ?= seed/out/omc

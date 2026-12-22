@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `si/architecture/` came from `aien-architecture-mv` (2026-11-18)
 
 Source: `aien-architecture-mv` (`rad:z37zcFYooiuCCZsf5L74eeFJYiwWM`) main `a692b38a28d45dea15edd4efe5d8121a01b8206d`, from a fresh clone of `https://interplane.io/projects/aien-architecture-mv/repo.git`.

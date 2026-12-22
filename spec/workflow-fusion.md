@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega verified workflow fusion (OMEGA_WORKFLOW_FUSION)
 
 Code: `src/runtime/rx_fusion.{c,h}`, plus the `AG_META` node kind in

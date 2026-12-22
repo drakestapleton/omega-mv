@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # MatVec quad4 AArch64 synthesizer (src/omega_matvec_quad.om, twin of src/omega_matvec_quad.c).
 # Pure seeded OM-2, physics-free, host-only.
 MATVEC_QUAD_OM_OMC ?= seed/out/omc

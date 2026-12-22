@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Upper S1 lowering v1 (#624 G1, compiler/core lane)
 
 Implements `translation-v1.md` section 5 (contract sha256 `063f1d63…de86e`, branch

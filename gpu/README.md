@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu: the GPU layer of Sovereign Intelligence (SI)
 
 Drake named the combined stack Sovereign Intelligence (SI); Omega is its language and compiler. This

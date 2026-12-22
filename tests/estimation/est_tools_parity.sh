@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # est_tools_parity.sh -- differential qualification of the pure OM-2 est_fit and est_eval
 # (tools/estimation/est_fit.om, tools/estimation/est_eval.om) against the C tools they replaced
 # (tools/estimation/est_fit.c, tools/estimation/est_eval.c, retired at main commit 3f2c70dc5).

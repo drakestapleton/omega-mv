@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R8: AEGIS resident authority
 
 ADR 0016 §41 and its 2026-09-28 scope note. Gate `R8_CONSTITUTIONAL_AEGIS_PASS`.

@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # check_world_unattached.sh -- proves from the source that the omega binary can only render the
 # UNATTACHED World view, the one view tests/visor/effect_parity.sh pins against the C
 # (visor_world_unattached + visor_world_format_text/_json, command G).

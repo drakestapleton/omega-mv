@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Go lane (#741) author self-test: TESTED evidence only (translation-v1 section 10), never QUALIFIED.
 
 For every F2-go fixture: Go import, independent decode, #621 v2 codec `sa identity|decode|replay`

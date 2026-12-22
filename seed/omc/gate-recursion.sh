@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-recursion.sh -- bounded recursion in seeded Omegese (issue #645). The compiler under test is
 # seed/out/omc (OMC overrides it). seed/omc/tests/recursion/nest.om is a mutually recursive descent
 # evaluator (primary -> expr -> term -> primary) with an explicit depth bound (DMAX 16) and a work

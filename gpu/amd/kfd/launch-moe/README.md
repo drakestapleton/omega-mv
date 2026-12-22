@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/amd/kfd/launch-moe: `OMPLAN04` MoE Direct-KFD Launcher
 
 Pure seeded Omega (`OM-2`) direct-KFD launcher variant used by the M11 MoE package (`gpu/m11/gate.sh`, `gpu/m11/pack-m11.sh`). It builds by concatenating `common.om`, `elf.om`, `device.om`, `dispatch.om`, `plan.om`, `main.om`, and `gpu/amd/kfd/cli.om` under `om2`.

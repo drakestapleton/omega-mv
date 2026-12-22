@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/semhash: meaning hash and semantic diff for Omega units (M1)
 
 `semhash.om` is a seeded-Omega tool. It gives every function of a `.om` unit a hash of what the function

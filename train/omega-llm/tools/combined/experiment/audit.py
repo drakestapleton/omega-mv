@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Audit the published per-task comparison and replay final grades without model weights."""
 import argparse
 from collections import Counter

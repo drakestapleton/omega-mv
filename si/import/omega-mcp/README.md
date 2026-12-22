@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `si/mcp/` came from `omega-mcp` (2026-11-18)
 
 Source: `omega-mcp` (`rad:z3e8UBQVfwEcESJrcTWEbyMAHWFBZ`) main `bb2ba1e28668d5cccee3fb3a7cba631fc2b2746d`, from a fresh clone of `https://interplane.io/projects/omega-mcp/repo.git`.

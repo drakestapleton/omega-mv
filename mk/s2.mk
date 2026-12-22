@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #624 S2 (spec/universal/translation-s2-v1.md): signed i64, comparisons and select. Host AArch64 only.
 # Builds build/S2 (v3 codec sa, c-i64-import, rust-i64-export with the adapter pin 191b776e; lower-s2 with the
 # native pin 734f0a39) and runs the section 6 self-test: positive, boundary, overflow (gcc UBSan oracle; rustc

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # GB10 CPU PMU attribution probe (R15 clarification C1, item 8)
 
 > Historical note: `pmu_probe.c` was retired and is no longer present in this directory; this file preserves the recorded 2026-09-28 Spark measurement.

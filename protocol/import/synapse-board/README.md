@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `protocol/synapse/board/` came from `synapse-board` (2026-11-18)
 
 Source: `synapse-board` (`rad:z4GbvxiCiGHVJdjHjodUSBkjSYKxw`) main `7564cafa9ec1fbde1ed7af4e8eb5bac1a3270f6e`, from a fresh clone of `https://interplane.io/projects/synapse-board/repo.git`.

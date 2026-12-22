@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # effect_mutants.sh -- negative controls for tests/visor/effect_parity.sh.
 #
 # Each mutant is one deliberate fault in the shipped OM-2 effect-request lane

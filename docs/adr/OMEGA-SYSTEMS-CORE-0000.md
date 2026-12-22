@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMEGA-SYSTEMS-CORE-0000: Contract and machine semantics freeze (OSC-0 / OSC-0B)
 
 - Status: **Accepted 2026-09-29 (Drake). Frozen.** The four items that needed Drake are decided below ("Decisions 2026-09-29").

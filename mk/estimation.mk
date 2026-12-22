@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Belief / estimation layer, EST-0 and EST-1 (ARCH-0020). Pure seeded OM-2.
 # Picked up by `-include mk/*.mk`; not part of `all` or `test`.
 #

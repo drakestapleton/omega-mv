@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega 1.0 RM3 Paired Efficiency Benchmark Results
 
 > Historical snapshot (`seed/out/omc` `28fca13d...`); current Rung-6 M6 `seed/out/omc` is `7b9a7240...`.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Check 121-tk by-value parameter widths with the seeded packer, on the host."""
 import struct
 import subprocess

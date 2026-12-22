@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/h2h/gate.sh: Offline gate for Pure-OM-2 vs vLLM & SGLang H2H bundles (AMD + NVIDIA).
 set -eu
 

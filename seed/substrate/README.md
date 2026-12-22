@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/substrate/`: Six-Shield Zero-Trust Physical Substrate & Cross-ISA Verification Suite
 
 ## What This Unlocks

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/ng/physics`: Sovereign Intelligence 2.0 Stage 3 - Physics-Typed Computing
 
 > **Policy & Pin Note:** Historical Lean 4 proof replay (`PhysicsDispatch.lean`) and historical `omc` pin (`85b84c6d...`; current Rung-6 M6 `seed/out/omc` is `7b9a7240...`). New formal proofs use **Evidentia `OMEV02`** (`.evp` / `.omev2`).

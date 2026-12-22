@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # pd1-convert: retrospective GB10 campaign evidence -> label-free PD1REC1 stream
 
 Part of Physics-0 Direction 7 (PD-1). Spec: aien-spark/physics `docs/PD1_MACHINE_LAW_BENCHMARK.md`.

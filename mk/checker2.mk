@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # One-layer stage 3 (omega#446): independent checker2 and signed realization receipts (pure seeded OM-2).
 # Files: src/checker2/*.om, tests/checker2/*, spec/one-layer-receipts.md. Picked up by
 # `-include mk/*.mk`; not part of `all` or `test`. checker2 is pure seeded OM-2 compiled by

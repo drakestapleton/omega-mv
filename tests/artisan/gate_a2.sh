@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # A2 Qualification Gate: Crossing Calculus (M7 64-State Braid Commutator, DEC Loop, Witness, OMAR01, Zero-Lean OMEV01)
 # Pure POSIX sh (zero Python, zero C, zero Node, zero Lean). Fail-closed across all A2 invariants.
 set -eu

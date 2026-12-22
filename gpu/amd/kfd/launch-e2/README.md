@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/amd/kfd/launch-e2: Pin-to-Node & E2 Staged Direct-KFD Launcher (Candidate)
 
 Pure seeded Omega (`OM-2`) candidate upgrade to `gpu/amd/kfd/launch/` combining:

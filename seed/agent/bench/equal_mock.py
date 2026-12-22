@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """TEST-ONLY scripted model server for the equal-work benchmark (omagent vs nanobot).
 
 Usage: equal_mock.py PORTFILE DELAY_MS

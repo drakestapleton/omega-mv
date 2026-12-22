@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # realizer/race/build.sh
 # Builds pure seeded OM-2 Rung 2 split-class racing harness (zero Python/C/gcc).
 set -eu

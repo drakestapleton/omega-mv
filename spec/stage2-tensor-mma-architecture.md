@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMEGA Blackwell Stage 2 Architecture: Tensor Core MMA
 
 Milestone 18 Stage 2 transitions OMEGA from scalar integer arithmetic to physical Blackwell Tensor Core matrix multiply-accumulate execution.

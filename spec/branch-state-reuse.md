@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Branch-native shared cognitive state
 
 Status: see the receipt the gate writes (`BRANCH_REUSE/rx_branch_reuse_receipt.json`

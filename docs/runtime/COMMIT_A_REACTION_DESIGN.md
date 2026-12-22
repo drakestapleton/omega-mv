@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Commit a reaction: design note
 
 Status: DESIGN NOTE, docs only. No runtime code changes. Nothing here is implemented, qualified or measured.

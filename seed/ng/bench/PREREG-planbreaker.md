@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PREREG addendum: D8 plan-breaker, hand-built NG fib vs omc vs gcc -O2 (lane ng-bench)
 
 Written 2026-11-07 ~08:10Z, committed and its sha256 posted on the BOARD before the first timed row. Everything

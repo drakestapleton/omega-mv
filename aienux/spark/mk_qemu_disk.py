@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # aienux/spark/mk_qemu_disk.py OUT_IMG WORKDIR:
 # Builds the synthetic NVMe disk for the QEMU spark_main e2e gate step (gate-only test data):
 #   protective MBR + GPT (UEFI 2.10 §5.3, header + entry-array CRC32, backup header at last LBA)

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ANS, Inertial Alignment v1 (docs/ans/INERTIAL_ALIGNMENT_SPEC_V1.md, ARCH-0032).
 # Pure seeded OM-2 standalone module under src/ans/ and tests/ans/.
 # Picked up by `-include mk/*.mk`; not part of `all` or `test`. Nothing in

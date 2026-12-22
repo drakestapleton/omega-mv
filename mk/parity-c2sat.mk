@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Differential qualification of the pure OM-2 SAT solver src/checker2/untrusted/c2sat.om (built as
 # $(C2_DIR)/c2sat by mk/checker2.mk) against the retired C solver src/checker2/untrusted/c2sat.c
 # (main commit 3f2c70dc5). Host only, CPU only, needs no C compiler.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/verified/`: Formally Verified Proof-Carrying Omega Compiler (`omc_v0`)
 
 This directory contains the Phase 0 + Phase 1 seam-closed vertical slice of Omega's CompCert/CakeML-style formally verified, proof-carrying compiler (`CoreTok -> CoreOM-0 -> ΩIR-0 -> RV64IM-0 -> Word32 -> 120-Byte W^X ELF64`), implemented 100% in pure seeded OM-2 (zero C, zero Python, zero Rust) and formally verified in zero-axiom **Evidentia `OMEV02`** (zero axioms, zero `sorry`, zero `opaque`, zero new Lean kernels) across **dual-ISA lockstep** (`evidentia_kernel_v2_dual`: unmodified `a64linux` + native zero-QEMU `x86linux`).

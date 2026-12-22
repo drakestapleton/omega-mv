@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-global-view.sh [OMC] -- OM-2 read-only global view/part arguments, view+view aliasing,
 # diagnostics-v2 context, and a64macos host-word parity gate.
 set -eu

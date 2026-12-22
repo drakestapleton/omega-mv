@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Parity of the Omega SHA-256 (om/sha256/sha256-om2.om, generated into src/omega_om_units.c and called
 # through src/sha256.h -> src/omega_api_decl.h) against the C it replaced: src/sha256.c at a647b6a9 (sha256
 # a8fb88611e68ea5a876ee1658e1665994a03bfbed215983618d769f0e7205473), retrieved from git history with

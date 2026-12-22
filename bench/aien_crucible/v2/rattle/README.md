@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible v2.0 - Rattle Competitor (`anthropics/rattle`)
 
 Status on ARM64 hosts: **`NOT_SUPPORTED_ON_ARCH`** on both Apple M2 (`Darwin_arm64`) and DGX Spark (`Linux_aarch64`).

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `protocol/aien-protocols/` came from `aien-protocols-mv` (2026-11-18)
 
 Source: `aien-protocols-mv` (`rad:zzxgxYRc5tw6VwYXkQNLC2hqKkfb`) main `6d71e81b5c840ac477baa94550af5890f0b4e25b`, from a fresh clone of `https://interplane.io/projects/aien-protocols-mv/repo.git`.

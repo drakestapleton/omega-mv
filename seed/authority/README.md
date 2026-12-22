@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Authority and reuse transitions in seeded `.om`
 
 These are the pure seeded `.om` implementations of the authority and reuse transition logic (historically replacing the retired legacy C modules `src/runtime/rx_capq`, `rx_caproot`, and `rx_semantic`, which have been removed from the working tree). They are pure transition

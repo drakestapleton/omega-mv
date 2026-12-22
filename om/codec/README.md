@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # om/codec: the graph codec, canonical form and validator in Omega
 
 `codec.om` ports `src/omega_codec.c`, `src/omega_canonical.c` and `src/omega_validate.c` (with

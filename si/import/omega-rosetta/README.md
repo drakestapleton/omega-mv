@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `si/rosetta/` came from `omega-rosetta` (2026-11-18)
 
 Source: `omega-rosetta` (`rad:z3ZYVx6LRT6gkwLc13zR94wtENPn3`) main `54e42583435b63644a99ffe715aa03dd74575505`, from a fresh clone of `https://interplane.io/projects/omega-rosetta/repo.git`.

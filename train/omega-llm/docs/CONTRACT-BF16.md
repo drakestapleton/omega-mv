@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega LLM BF16 tensor-core contract
 
 This contract adds a BF16 tensor-core GEMM path to the GB10 build (`TARGET=gb10`). It extends

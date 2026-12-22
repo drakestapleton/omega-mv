@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `train/kernel-template/` came from `omega-kernel-template` (2026-11-18)
 
 Source: `omega-kernel-template` (`rad:z22odFP9kDcxcbzmc2vapZy72ztjT`) main `02050226cf240c9b6fbcd77c7fc4bf12319f1402`, from a fresh clone of `https://interplane.io/projects/omega-kernel-template/repo.git`.

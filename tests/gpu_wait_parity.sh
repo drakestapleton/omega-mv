@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu_wait_parity.sh -- differential qualification of the pure OM-2 GPU completion wait
 # (src/omega_gpu_wait.om: omega_gpu_wait_fixed, omega_gpu_wait_sequence and the poll loop under
 # them) against the live C primitive it ports (src/omega_gpu_wait.c, which the C GPU paths link),

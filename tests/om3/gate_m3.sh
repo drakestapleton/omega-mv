@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M3 Qualification Gate: OM-3 Observation-Directed Compiler, 12-Stage Mobius/Zeta Bounds & OM3C01
 # Pure POSIX sh (zero C, zero Python). Fail-closed across all M3 invariants.
 set -eu

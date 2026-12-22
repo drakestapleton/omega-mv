@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # C17 uint64 exporter v1 (#622 C export lane)
 
 Status: author-tested (TESTED), not QUALIFIED. Implements `spec/universal/translation-v1.md` section 6

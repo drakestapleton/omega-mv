@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible v2.0 Specification
 
 The **AIEN Crucible v2.0** is the unified systems, compiler, runtime, and GPU/serving benchmark replacing v1.0. One specification, one CLI contract, one scoreboard: 14 mandatory bit-exact CPU modules (`M01..M14`) plus 2 optional DGX Spark GB10 GPU/serving modules (`M15..M16`, enabled via `--with-gpu`), scored separately in `pure` and `stdlib` modes across 3 deterministic scale profiles (`quick`, `standard`, `stress`).

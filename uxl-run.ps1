@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # One command for the UXL checks. Thin Windows entry.
 # If a WSL distro is installed, hand off to ./uxl-run.sh there (same script, same flags).
 # Otherwise run the Python checks here. omc stages are NOT_RUN, with the WSL2 hint.

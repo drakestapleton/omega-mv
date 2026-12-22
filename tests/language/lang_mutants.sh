@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # lang_mutants.sh -- negative controls for tests/language/lang_parity.sh.
 #
 # Each mutant is one deliberate fault in src/language/*.om (a limit off by one, a dropped check,

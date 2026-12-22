@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # sitecov.sh -- which omc error sites does some refused input in the repository actually reach?
 # (ROADMAP-1.0 RM8: "a coverage check lists any emitting site without a fixture".)
 # Method (mutation, no instrumentation): every whole line "fail N", "nfail N" or "unkfail N" in

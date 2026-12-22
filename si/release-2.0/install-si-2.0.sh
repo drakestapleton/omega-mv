@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Sovereign Intelligence 2.0 Installer and Fail-Closed Bundle Verifier (v2.0.0)
 # Pure POSIX sh. Zero telemetry. Zero piped remote execution. Zero firmware writes.
 set -eu

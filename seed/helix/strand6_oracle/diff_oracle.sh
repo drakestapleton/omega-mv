@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/strand6_oracle/diff_oracle.sh
 # Strand F ("The Differential Oracle") runner:
 #   1. Builds ngrand, ngcheck, ngrun, ngas, ng, irequiv, and diff_oracle via OMC

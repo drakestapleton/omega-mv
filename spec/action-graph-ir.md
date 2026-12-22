@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega action graph IR (OMEGA_ACTION_GRAPH_IR)
 
 Code: `src/runtime/rx_graph.{c,h}`. Test: `tests/runtime/rx_action_graph.c`,

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Explore Omega LLM on an Apple Silicon Mac
 
 The existing rung-10 model runs locally on an M2 MacBook Air in an ARM64 Linux

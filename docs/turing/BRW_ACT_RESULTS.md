@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Choosing the next noisy measurement: BRW-ACT development results
 
 Status 2026-10-09. DEVELOPMENT EVIDENCE ONLY. Nothing here qualifies EXP-003, discovery, or any TURING level.

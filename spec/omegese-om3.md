@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omegese profile OM-3: additions after the OM-2 freeze
 
 Status: PROPOSED (draft omega-mv#1008, 2026-10-31). Not frozen, not reviewed by the #599

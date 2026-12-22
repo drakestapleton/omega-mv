@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # CPU-only host verification for the FINAL 2 src/ root GB10 graph builders (wave-gb10-graphs).
 # Pure seeded OM-2 twins of:
 #   src/omega_gpu_q36_graph.c

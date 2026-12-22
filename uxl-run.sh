@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # One command for the UXL checks across AArch64 Linux, x86-64 Linux, and Apple Silicon macOS.
 # On AArch64 Linux with runnable seed/out/omc and default (zero-argument) invocation,
 # runs pure seeded-Omega seed/build/release.om uxl directly (zero Python on the delivery path).

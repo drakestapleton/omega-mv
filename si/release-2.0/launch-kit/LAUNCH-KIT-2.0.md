@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Sovereign Intelligence 2.0 Launch Playbook and Media Kit (v2.0.0)
 
 > **Historical snapshot note:** Records the 2026-12-10 `v2.0.0` launch kit and historical compiler pin (`6ac2b1e7...`), not the current `HEAD` `seed/out/omc` pin. New proofs use native Evidentia `OMEV02`; the 4 Lean 4 proofs cited below are preserved for historical `v2.0.0` replay.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # CPU-only GPU hostmath, FP8 pack/oracle, and scan reference modules in pure seeded OM-2
 # (twins of src/omega_gpu_hostmath.c, src/omega_gpu_fp8_pack.c, src/omega_gpu_scan_ref.c).
 # Physics-free, host-only, zero GPU access.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 runtime test wave 1 (7 CPU-only host suites).
 # Host-only, no GPU, no physics checkout. Picked up automatically by `-include mk/*.mk`.
 TRT1_OM_OMC ?= seed/out/omc

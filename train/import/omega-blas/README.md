@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `train/blas/` came from `omega-blas` (2026-11-18)
 
 Source: `omega-blas` (`rad:z47VdC9EFsF4dFyH1QJ1C2JNJK4JS`) main `20180faae23c7284e071e93ed96ef0a6490da8f5`, from a fresh clone of `https://interplane.io/projects/omega-blas/repo.git`.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Op-list schema v1 (omega_emit input)
 
 Build the seeded encoder with `make OUT_DIR=build omega-emit` and run

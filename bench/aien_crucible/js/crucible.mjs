@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v1.0 - JavaScript competitor for Node.js v22 & Deno v2 (zero external modules).
 // Run: node crucible.mjs [N_FRAMES] | deno run crucible.mjs [N_FRAMES]
 const SH_K = new Uint32Array([

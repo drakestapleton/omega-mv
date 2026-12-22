@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega GPU Engine: design (phase A2, reconciled to Drake's first-cut plan)
 
 Status: DRAFT, chip-unproven. The engine core (section 13) and, since cut A3b1,

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Specification: Omega Synthesis V0 (`OMEGA_SYNTHESIS_V0`)
 
 ```text

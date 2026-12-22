@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Engineering notes
 
 These sections were in `README.md` until 2026-11-14. They are moved here unchanged so the front page can stay

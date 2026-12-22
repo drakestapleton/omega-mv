@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Top-level tests/*.c + tests/physics0/verify/ CPU-only pure seeded OM-2 migration wave 4 (tests-root-4).
 # Pure seeded OM-2 twins of:
 #   tests/test_omega_gpu_code_alloc.c (existing tests/test_omega_gpu_code_alloc.om)

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible v2.0 - Firelang (`--system` AOT)
 
 Pure Firelang (`--system`) ahead-of-time implementation of all 14 mandatory CPU modules (**M01..M14**) of AIEN Crucible v2.0 (`SPEC_V2.md` @ `1028bbfa7`).

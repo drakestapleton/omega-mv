@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # VC-GENESIS-1: the Genesis Set
 
 Authority: ADR 0029 Decision 8 (BOOTSTRAP admission) and Decision 11 (no direct library insert).

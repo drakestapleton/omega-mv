@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # bridge/nvml: the NVML library files of CUDApp `compat/`, as derived files
 
 One historical slice of the **retired CUDApp archive**'s `compat/` (commit `84b524cadaaa8bc9b556adfaea9d6dd2e0d67a66`): its

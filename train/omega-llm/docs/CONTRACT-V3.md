@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega LLM v3 contract (deep-thin, L ≤ 16)
 
 v3 extends the v2 contract (`CONTRACT-V2.md`, normative for everything this file does not change,

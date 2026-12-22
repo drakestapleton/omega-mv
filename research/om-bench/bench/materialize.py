@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Materialize om-bench tasks to disk and hash them.
 
 usage: materialize.py PUBLIC_OUT SEALED_OUT [MANIFEST_OUT]

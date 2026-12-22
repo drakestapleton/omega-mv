@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # E1 scalar contract (WP-A)
 
 What each E1 scalar op must return, and where it runs today. Closes rows 1, 3

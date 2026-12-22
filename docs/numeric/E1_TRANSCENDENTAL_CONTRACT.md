@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # E1 WP-B: FP32 transcendental contract (CPU tier, bounded)
 
 Status: CPU tier implemented and checked against all 2^32 inputs per op.

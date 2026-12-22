@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # C6 of docs/OMEGA.md: Omega's own sm_121 disassembler (gpu/nvidia/om/disasm/sm121_dis.om, tools/sm121dis/sm121dis.om).
 #   make test-sm121dis   collect every kernel the library builds (no GPU), compare our text with nvdisasm's, word by word;
 #                        then the red check: a decoder built with one deliberate fault must FAIL the same comparison.

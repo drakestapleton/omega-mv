@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/gen/abstract (GEN-3): pure seeded OM-2 validator, extractor, and corpus oracle.
 ifndef GEN_ABSTRACT_MK
 GEN_ABSTRACT_MK := 1

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `aienux/connector/` came from `spark-connector` (2026-11-18)
 
 Source: `spark-connector` (`rad:z2LKDxnAK3EFfqgr7HTZh6djts65P`) main `f9b6d0b500d7ec2d1f53db03ba88666e8b6b297f`, from a fresh clone of `https://interplane.io/projects/spark-connector/repo.git`.

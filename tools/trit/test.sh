@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test.sh -- fixture tests for tools/trit.
 # Usage: ./test.sh from tools/trit, or sh tools/trit/test.sh from the repo root.
 # BIN defaults to <repo>/build/trit/trit if present, else trit.bin beside this script.

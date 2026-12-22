@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EXP-001 data and bundle format (docs-only reference)
 
 This document is enough to read every EXP-001 input and output without the omega or crumbs source. It closes

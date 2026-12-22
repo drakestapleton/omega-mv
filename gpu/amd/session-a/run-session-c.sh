@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run-session-c.sh: Unattended MI300X (gfx942) Session C runner.
 #   C0: Bundle SHA256SUMS verification
 #   C1: Machine facts & single KFD node pin

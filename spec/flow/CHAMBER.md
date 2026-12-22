@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # ATEMPORAL_LOOP v1
 
 **Host CPU, shadow only.** The chamber computes a proposed schedule for a frozen, single-execution task graph. It cannot dispatch it or authorize an effect. A success is a statement about the declared model. Search time can grow exponentially.

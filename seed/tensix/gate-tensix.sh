@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only check of the Tenstorrent Tensix RISC-V vecadd (seed/tensix). Two producers of the
 # same RV32IM kernel: (1) the unchanged rung-2 assembler seed/rung2/asm2.bin with the plain-text
 # table rv32im.tbl and hand-written listings; (2) seeded Omega: seed/out/omc builds irrv32.om,

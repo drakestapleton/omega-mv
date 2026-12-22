@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure Evidentia OMEV02 replay & negative-control harness for the omc_v0 verified compiler chain.
 # Authors all 7 .evp modules deterministically into build/verified/proofs/ (or PROOFS_SLABS_DIR),
 # machine-checks every slab with evidentia_kernel_v2_dual (or evidentia_kernel_v2 fallback)

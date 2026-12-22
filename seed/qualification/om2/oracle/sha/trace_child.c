@@ -1,5 +1,6 @@
-/* SPDX-License-Identifier: Apache-2.0
- * ORACLE (outside the delivered closure), L836 phaseB/sha-f5d14cb2, contract section 8 evidence (b).
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+/* ORACLE (outside the delivered closure), L836 phaseB/sha-f5d14cb2, contract section 8 evidence (b).
  * Child of trace.py: makes pairs of calls into the bound OM-2 SHA unit that differ only in message
  * (and pending-buffer) bytes, never in lengths, call sequence or buffer addresses. It stops itself
  * with SIGSTOP immediately before and immediately after each traced call sequence, so the tracer

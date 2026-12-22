@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Helix Strand Exchange & Clip Studio (`om-strand-hub`)
 
 Pure seeded-Omega (`om2`) zero-JS HTTP server implementing the **Interplane Open-Source Helix Strand Exchange** and **Strand Clip Editor (`spclip`)**. Compiles with `seed/out/omc` into a single static AArch64 Linux ELF (~202 KiB, zero libc, zero C, zero Python, zero CUDA, zero telemetry).

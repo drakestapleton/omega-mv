@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/amd/session-a/pack.sh: Build a self-contained, zero-build-on-target x86-64 MI300X
 # Session A qualification bundle from pinned seed/out/omc on an AArch64 Linux host.
 # Usage: sh gpu/amd/session-a/pack.sh OUT_DIR

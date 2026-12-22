@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 Drake Stapleton (AIEN / aien-dev)
-#
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Materialize or verify an exact, read-only checkout from a full commit id.
 # Replace refs and grafts are disabled, object identities are re-hashed, and the
 # worktree is compared as raw bytes and modes without checkout filters.

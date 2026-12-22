@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure Seeded-Omega Build, Release, and Automation Coordinators (`seed/build/`)
 
 Every build, release, and delivery coordinator in this directory is pure seeded OM-2 compiled by `seed/out/omc` into a static AArch64 Linux ELF (`ldd: not a dynamic executable`), using dynamic run-time pools (`global ... *` + `enlarge`) and streaming 64 KiB FIPS 180-4 SHA-256 with zero shell, zero Python, and zero libc on the delivery path.

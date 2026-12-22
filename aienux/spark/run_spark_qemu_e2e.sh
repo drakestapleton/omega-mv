@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # aienux/spark/run_spark_qemu_e2e.sh [EFI_OMC]: build the REAL spark_main.om with the QEMU platform profile
 # (PLAT=qemu -> SPARK-QEMU.EFI, gate-only) and run it under QEMU virt,iommu=smmuv3 with a read-only NVMe
 # disk (GPT + ext4 + synthetic OMFWBND1 bundle) and an edu device standing in for the GPU endpoint.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # The AIEN Crucible (v2.0 + v1.0 History)
 
 The **AIEN Crucible** lets you judge languages, compilers, runtimes, and GPU engines on one honest test instead of toy loops. Every competitor has to pass the exact same 14 real-world workloads (from parsing untrusted JSON and checking TLS-class authenticated encryption to parallel atomics, TCP/pipe I/O, SQL queries, bytecode compilation, and IEEE-754 matrix/FFT math), produce the exact same 256-bit SHA-256 fingerprint, catch deliberate bugs injected across every module, and prove it is not hardcoding answers by surviving a random nonce seed on every run.

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 #pragma once
 // Column-order FP8 reference used by the device check in time_fp8gemv.cpp.
 // The decode and the bound are the ones check.om checks: fnuz / allow / order.

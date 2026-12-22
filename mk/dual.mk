@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # DUAL, constraint pricing for soft resource budgets (ADR 0031 / ARCH-0031).
 # Standalone pure seeded OM-2 module: src/dual/rx_dual.om + tests/dual/test_dual_*.om.
 # Picked up by `-include mk/*.mk`; not part of `all` or `test`. Nothing in

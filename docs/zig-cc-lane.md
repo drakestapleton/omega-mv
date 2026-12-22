@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Zig cc cross-check lane
 
 > **Historical CI Lane Note:** Records the advisory `.github/workflows/zig-cc.yml` cross-check lane from the pre-C-retirement era. First-party `omega-mv` is now pure seeded `.om` (`seed/out/omc`).

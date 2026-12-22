@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 #![forbid(unsafe_code)]
 //! Fail-closed build script for `omega-trace`.
 //! Invokes the pure seeded-Omega `om_lock_gen verify` binary and materializes the

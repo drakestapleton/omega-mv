@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMC-EFF-4: Omega drivers and two corrected checks (additive)
 
 Status: frozen in the commit that adds this file. `PROTOCOL.md`, `PROTOCOL-2.md`, `PROTOCOL-3.md` and their

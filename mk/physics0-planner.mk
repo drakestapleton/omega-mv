@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PD-0 experiment planner (Direction 5): contract tests, purity check, passive baseline
 # and the information-efficiency comparison (development evidence, not EXP-003).
 # Pure OM-2 (wave 36b): the planner, its contract tests, the test-only world bridge and both

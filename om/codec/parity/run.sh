@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # om/codec parity: compiles codec.om with the pinned seeded omc, regenerates the corpus with corpus.py,
 # runs every stream through the .om and compares each stream's sha256 with the C oracle's recorded
 # hashes in expected.txt. This script does not build or run any C: the C oracle (the product's

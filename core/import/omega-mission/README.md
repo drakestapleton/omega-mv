@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `core/mission/` came from `omega-mission` (2026-11-18)
 
 Source: `omega-mission` (`rad:z6HYc7ot5JZD8FSfvU77pWdMUdru`) main `87705b4bc7d564af0d83e38500d92111882b4e6a`, from a fresh clone of `https://interplane.io/projects/omega-mission/repo.git`.

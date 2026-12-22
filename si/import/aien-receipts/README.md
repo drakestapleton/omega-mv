@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `si/receipts/` came from `aien-receipts` (2026-11-18)
 
 Source: `aien-receipts` (`rad:z4HXNamwwXyfN11ZBJXAQpdMKvojz`) main `53eefaaa3860676d0d844825ca5e097f2da2e4d5`, from a fresh clone of `https://interplane.io/projects/aien-receipts/repo.git`.

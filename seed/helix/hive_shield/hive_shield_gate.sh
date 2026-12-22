@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/hive_shield/hive_shield_gate.sh
 # Unified Multi-Strand Pure-Omega Hive Shield Verification Gate (Strands 5, 6, 7, 8, 9 + Lean 4):
 #   - Strand 5 (The Aegis):    OM-3 Zero-Pointer Linear Silicon Capabilities + OIR v2 + OMEGA-MEMO + om2 DDC

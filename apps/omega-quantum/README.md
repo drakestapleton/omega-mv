@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # omega-quantum
 
 `qsim.om` is a qubit state-vector simulator written in Omega. It reimplements the core of

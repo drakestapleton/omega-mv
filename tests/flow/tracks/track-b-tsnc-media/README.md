@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # TRACK_B: Non-AI TSNC Media Compression and Refinement
 
 Frozen M0 qualification contract and deterministic reference fixture.

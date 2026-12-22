@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Only assembly, compilation and independent tests. The runtime is seeded Omega.
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c

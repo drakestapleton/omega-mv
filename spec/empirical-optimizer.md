@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega empirical cost model (OMEGA_EMPIRICAL_OPTIMIZER)
 
 Code: `src/runtime/rx_costmodel.{c,h}`. Tests: `tests/runtime/rx_costmodel_unit.c`

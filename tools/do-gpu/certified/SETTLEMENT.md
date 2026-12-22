@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Check a completed job against its reservation
 
 `settled` adds result binding and settlement to the [certified broker](README.md). Its

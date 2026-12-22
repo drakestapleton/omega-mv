@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only CPU verification of seed/spirv/vkspirv.om (OSC IR v1 -> SPIR-V 1.3
 # Shader/GLCompute) on Mesa lavapipe. spirv-val, the Vulkan loader, lavapipe and
 # the interim vk-host.c are read-only oracles, never generators of IR or SPIR-V.

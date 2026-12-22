@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # RM10 Compiler Trust Evidence: Diverse Double Compilation (#650) & Branch Displacement Extremes (#669)
 
 Evidence status: **`HOST_VERIFIED` (historical snapshot)** (DGX Spark Linux AArch64, Grace CPU, historical `seed/out/omc` sha256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`; current Rung-6 M6 `seed/out/omc` is `7b9a7240...`, `2,463,124 B` at `HEAD 97891cb36`). Pure seeded Omega (`seed/ddc/gate_ddc.om` and `seed/ddc/gate_bdisp.om`) with zero C, Python, or shell on the verification path.

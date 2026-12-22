@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Sovereign Intelligence 1.0 — Launch Playbook, SEO/AIO Blueprint & Media Kit
 
 > **Strict Big-Bang 1.0 Hold:** Every asset, diagram, post, and automation in this kit is **staged for launch** and held privately until 100% of the Sovereign Intelligence 1.0 verification bar is green and the release signal is given.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible v2.0 - Ruby 2.6 pure mode (zero algorithmic stdlib, zero gems).
 # Allowed primitives: Ruby built-ins + minimal OS primitives (clock, Thread/Mutex,
 # TCPServer/TCPSocket/IO.pipe/IO.select, File/rename/stat/delete/fsync, ARGV/ENV/printf).

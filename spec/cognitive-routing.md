@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega cognitive compute routing (OMEGA_COGNITIVE_ROUTING)
 
 Code: `src/runtime/rx_route.{c,h}`. Test: `tests/runtime/rx_cognitive_routing.c`

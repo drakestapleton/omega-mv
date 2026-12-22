@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Public families: split train (8 families) and dev (4 families). 4 variants each.
 
 Every oracle below is an independent reference implementation written by OmegaEval.

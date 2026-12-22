@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/ng/rm3_bench/run_rm3.sh: Reproducible Omega 1.0 RM3 Paired Efficiency Benchmark Runner.
 #
 # Runs on Linux AArch64 (DGX Spark Grace Cortex-X925 cores 5-9) with:

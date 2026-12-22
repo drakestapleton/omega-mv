@@ -1,7 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 Drake Stapleton (AIEN / aien-dev)
-#
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # bench/inference_cost/driver.sh -- tokens per verified program, Omega vs C vs Python vs Rust.
 #
 #   driver.sh --check-tasks    every reference verifies and every mutant is rejected, per language

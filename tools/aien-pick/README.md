@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # aien-pick
 
 Pick the model for a task in one step, from a live board of seats (Drake, 2026-11-16: "it is taking a

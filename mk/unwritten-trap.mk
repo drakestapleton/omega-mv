@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # C3 unwritten-output detector (src/omega_unwritten_trap.om, twin of src/omega_unwritten_trap.c).
 # Pure seeded OM-2, physics-free, host-only.
 UNWRITTEN_TRAP_OMC ?= seed/out/omc

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #622 first bounded handwritten C importer; no exporter/lowering/proof claim.
 .PHONY: c-u64-import test-c-u64-import
 c-u64-import:

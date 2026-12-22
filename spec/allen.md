@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # ALLEN v0: the durable subject inside the organism (omega side)
 
 Status: SPECIFIED + IMPLEMENTED + TESTED (host). Architecture: ARCH-0035

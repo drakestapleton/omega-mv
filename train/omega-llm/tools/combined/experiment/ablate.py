@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Measure each new rewrite separately with the same eight examples and seeded sketcher."""
 import argparse
 import json

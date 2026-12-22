@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/substrate/m4_mtd_lockstep/`: Keyed Moving-Target Diversification & Multi-ISA `OLS1` Lockstep
 
 ## What This Unlocks

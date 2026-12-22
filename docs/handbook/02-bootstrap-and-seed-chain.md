@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Chapter 2: The Seed Chain & Diverse Double Compilation
 
 ## 2.1 The Trusting Trust Problem and Omega's Answer

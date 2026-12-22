@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3v3 MI300X (gfx942) Double-Buffered CDNA3 MFMA 64x64 Matrix-Core Batched FP8 b128f GEMM.
 // For B > 32 prompts: cuts W HBM/MALL loads & FP8->BF16 conversions in HALF vs 64x32!
 // Grid: (ceil(M/64), ceil(B/64)), workgroup: 256 threads (4 waves), 96 VGPRs, 34816 B LDS.

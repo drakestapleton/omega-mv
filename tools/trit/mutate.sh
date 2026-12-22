@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # mutate.sh -- each mutant breaks one round-4 rule in trit.om or the shared codebook.om; the fixture
 # suite (test.sh) must kill every mutant, and the Lean differential test (difftest.sh, N=200 seed 3)
 # must kill every mutant whose behaviour it models (read mode; see "ack" below).

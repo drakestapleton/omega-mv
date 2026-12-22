@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Translation handoff contract v1 (#624 G0)
 
 Status: FROZEN for the first executable slice (G1, C17 pure u64) on 2026-10-25 by the #624 integration

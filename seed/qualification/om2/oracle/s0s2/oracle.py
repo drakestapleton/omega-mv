@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Independent oracle for seed/qualification/om2/sec/s0s2 (L836 Phase B, lane FixLex).
 # It never runs a compiler. It computes expected stdout, stderr and formatter text from the
 # contract (spec/omegese-om2.md sha256 245bb74e..0881, errata E1/E2/E4) and from the fixture bytes.

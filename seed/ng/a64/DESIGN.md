@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # ng a64: ΩIR to AArch64 Linux ELF (design, ng-a64 lane)
 
 Status: IMPLEMENTED and HOST_TESTED for the integer slice below and for scalar f32/f64 (section 9) (gates in

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Canonical encoding & SemanticId (src/omega_canonical.om, twin of src/omega_canonical.c).
 # Pure seeded OM-2, physics-free, host-only.
 CANONICAL_OM_OMC ?= seed/out/omc

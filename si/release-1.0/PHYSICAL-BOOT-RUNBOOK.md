@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # DGX Spark Physical Bare-Metal Boot Runbook (`DRA-938` — Operator Console Only)
 
 > **HARD SAFETY BANNER — OPERATOR PHYSICAL CONSOLE ONLY**

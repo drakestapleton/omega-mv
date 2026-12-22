@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PD0 deterministic streams in Omega
 
 This is a handwritten, additive `.om` successor for the **stream primitive

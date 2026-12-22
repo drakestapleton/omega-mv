@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Uncertainty protocol (Turing-profile-v1.0, EXP-001)
 
 Everything here is integer arithmetic with a specified random number generator, so a second implementation

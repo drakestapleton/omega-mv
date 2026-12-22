@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Live GB10 GPU E1 numerics + scan/prefill/pfhost pure seeded OM-2 wave (gb10-gpu-3).
 # Pure seeded OM-2 twins of:
 #   src/omega_numeric_gb10.c

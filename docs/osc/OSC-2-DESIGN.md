@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OSC-2: the second compiler slice (design, normative)
 
 OSC-2 slice; not a general Omega compiler; no self-hosting.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Frozen CPU-only development and held-out tasks. Only the experiment judge imports ref()."""
 import argparse
 from collections import Counter

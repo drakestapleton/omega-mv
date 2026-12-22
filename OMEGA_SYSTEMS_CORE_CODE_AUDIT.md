@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Systems Core: code audit (OSC-0) and machine semantics freeze (OSC-0B)
 
 > **Historical audit (2026-09-29; language wording superseded 2026-12-17).** References below to a "No-Rust rule", to Rust as scaffolding (`ADR 0024`), or to C migration phases describe the 2026-09-29/2026-10-01 state. First-party C and archived Rust prototypes in `omega-mv` were retired to 100% pure seeded `.om` on 2026-12-17 (`docs/migration/C-TO-OM-INVENTORY.md`, `MIGRATION.md`). Canonical forge: [Interplane](https://interplane.io/drakestapleton/aien-architecture-mv). The original audit text is preserved below as history.

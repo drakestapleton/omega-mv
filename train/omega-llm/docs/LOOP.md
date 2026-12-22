@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Looped core
 
 A looped model runs some of its layers more than once with the same weights. Depth then costs time and activation memory, not parameters.

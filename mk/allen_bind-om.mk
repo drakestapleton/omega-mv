@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ALLEN bindings (src/allen/allen_bind.om, twin of src/allen/allen_bind.c).
 # Pure seeded OM-2, physics-free, host-only.
 ALLEN_BIND_OM_OMC ?= seed/out/omc

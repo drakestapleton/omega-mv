@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* bench oracle: plain FIPS 180-4 SHA-256 in portable C, same 64 MiB input as sha.om */
 #include <stdint.h>
 #include <string.h>

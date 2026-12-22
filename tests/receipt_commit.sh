@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/receipt_commit.sh -- commit identity for generated qualification receipts.
 # Sourced by the gate runners. Sets QUALIFIED_COMMIT to the commit the tree is actually at and
 # fails closed when a caller passes a different sha or the tree is dirty, so a receipt can never

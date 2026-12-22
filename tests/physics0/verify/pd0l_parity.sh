@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # pd0l_parity.sh -- differential qualification of the OM-2 ports of the PD-0 ladder checker and scorer
 # (src/physics0/ladder/pd0_ladder.om, src/physics0/score/pd0_score.om with its memoriser mode 1) against
 # the live C they port (src/physics0/ladder/pd0_ladder.c, src/physics0/score/pd0_score.c and the

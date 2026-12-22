@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # omega-mcp-http: the Omega MCP server as a claude.ai connector (DRA-945)
 
 `si/mcp/` is a stdio MCP server: a program (Claude Code over ssh, for example) starts it and

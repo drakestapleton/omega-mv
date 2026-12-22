@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Chapter 7: The Proof-Carrying Evolutionary Helix, Hive Shield & Formal Verification
 
 **Primary sources:** [`seed/helix/README.md`](../../seed/helix/README.md) · [`seed/helix/proofs/`](../../seed/helix/proofs/).

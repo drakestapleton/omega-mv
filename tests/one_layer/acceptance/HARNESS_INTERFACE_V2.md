@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # One-layer stage 2: harness interface (v2, frozen 2026-10-14)
 
 Contract between the sealed author (writes 60 held-out experiment tasks and at least 10 planted OSC

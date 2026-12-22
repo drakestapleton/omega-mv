@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `omega-chrono`: Time-Travelling Speculative Counterfactual Compiler (`alien-chrono`)
 
 > **Plain-English Summary:** Before committing a faster optimization on your hardware, `omega-chrono` takes a cryptographically hashed snapshot (`SLAB` + `OTKJ`) of your exact starting state, forks three candidate timelines in parallel OS child processes (exact baseline, `EGP3` algebraic optimization, and low-power `WattCBF` safe schedule), rejects anything unsafe or unproven, saves verified sub-results into `OMEGA-MEMO`, atomically swaps only the proven winner via strict `W^X` (`0500 RX`) memory protection, and: if out-of-domain drift ever occurs: refuses to poison the memo cache and rewinds state back to the exact `T0` checkpoint bit-for-bit.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible v1.0 — Rattle Competitor (`anthropics/rattle`)
 
 Requires an **x86-64 Linux (AVX2 / x86-64-v3)** host with a bootstrapped Rattle compiler (`anthropics/rattle` `3237c1496bb7`).

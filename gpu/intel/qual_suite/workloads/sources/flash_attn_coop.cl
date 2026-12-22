@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // R5 Qualification Workload: flash_attn_coop (TI_OP_FLASH_ATTN_COOP / TI_OP_SDPA_TILE)
 // OpenCL C online-softmax causal attention kernel for Intel IGC (ocloc).
 

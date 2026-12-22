@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/test_gate_physics_pin.sh -- host self-test (omega#523, omega#508).
 #
 # Every tests/gates/run.sh step that builds against physics must take the physics commit

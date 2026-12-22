@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # These targets only build and test offline. No provider calls.
 MSHA := $(CORE)/vendor/sha256.om
 MOUT := $(OUT)/meter-tests

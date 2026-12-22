@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_gpu_q38_graph_chip.sh EVIDENCE_DIR [PHYSICS_DIR]
 # sc #642 chip gate for omega_gpu_q38_graph (one Qwen3.8-27B decode token as one command list).
 # Caller holds the GB10 lock: flock /tmp/aien-gb10.lock tools/run_gpu_q38_graph_chip.sh EVID

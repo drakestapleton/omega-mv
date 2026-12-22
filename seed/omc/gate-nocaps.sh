@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-nocaps.sh -- omc has no table capacities of its own (OMEGESE 9.6, decision 23 as amended
 # 2026-11-11). The compiler under test is seed/out/omc (OMC overrides it). The control is omc
 # f4fa7951, the last compiler with fixed tables, read from this repository's history (commit b2ad967e).

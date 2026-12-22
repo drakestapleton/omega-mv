@@ -1,4 +1,6 @@
 #!/bin/bash -eu
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # DRAFT (never submitted). OSS-Fuzz / ClusterFuzzLite build: compile each om/tls fuzz target with the pinned
 # omc (aarch64, run through qemu-aarch64-static), then one labelled host-tooling libFuzzer driver per target.
 # Guide: https://google.github.io/oss-fuzz/getting-started/new-project-guide/

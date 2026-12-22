@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `si/front-door/` came from `sovereign-intelligence` (2026-11-18)
 
 Source: `sovereign-intelligence` (`rad:z2JJz4RDfZZxKGBLn6UhmW5p9VJQj`) main `6e44b5cfc22cf2b9ba2c3a185d4f51c0db1d69cd`, from a fresh clone of `https://interplane.io/projects/sovereign-intelligence/repo.git`.

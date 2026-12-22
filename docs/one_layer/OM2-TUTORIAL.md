@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OM-2: from compact source to a check to machine code
 
 This is the working tutorial and the guarantee matrix for the OM-2 profile of Omegese. It is not a

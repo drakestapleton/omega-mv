@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OM-2 qualification L836 (#748), phaseB/sha-f5d14cb2: independent qualification of the OM-2 SHA unit
 # (aien-dev/om2/sha-compact @ f5d14cb2, om/sha256/sha256-om2.om) compiled by the S4 omc and bound by
 # omega-bridge feat/slice-abi @ 3bb8b8a9. Tasks 1, 2, 4, 5 of candidates/sha/RESULTS.txt; task 3 is

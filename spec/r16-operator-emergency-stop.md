@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R16 G6: operator emergency stop (contract)
 
 Status: runtime control IMPLEMENTED and host-tested; WIRED into the production R13

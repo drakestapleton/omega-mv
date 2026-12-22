@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/lean-opt`: Pure Seeded OM-2 Lean 4.36 Static Collision Analyzer & Conflict-Aware Bundler
 
 Static, zero-hard-cap pure seeded OM-2 CLI (`lean-opt`) for analyzing large Lean 4.36 module DAGs (built for `leanprover-community/riemann-hypothesis` and PR #120 bundle diagnostics). Uses dynamic `global ... *` pools (`enlarge`), FNV-1a string interning, Kahn topological sort, `O(V + E)` culprit-instance propagation, per-bundle transitive import closure scanning, and conflict-aware DAG coarsening (`antichain` and single-importer `tree` contraction).

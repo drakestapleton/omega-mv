@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # EST-2/EST-3 replay, fit and evaluation tools (protocol v1, v2). Pure seeded OM-2.
 # Not part of `all` or `test`. Tools may open files and print; core estimators stay
 # pure (est-purity).

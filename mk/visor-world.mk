@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1, lane 6 (World view). Pure seeded OM-2, host-only, physics-free.
 VISOR_WORLD_OMC ?= seed/out/omc
 VISOR_WORLD_OM_SRCS := src/visor/visor.om src/visor/visor_world.om tests/visor/test_visor_world.om

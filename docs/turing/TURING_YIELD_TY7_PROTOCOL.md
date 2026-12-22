@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Turing Yield TY-7 protocol: bits of T per wall joule for the 27B on our engine (pre-registered)
 
 Status: PRE-REGISTERED 2026-10-19. Committed and pushed on branch `research/turing-energy-rerun` (base omega

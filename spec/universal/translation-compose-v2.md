@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Translation composition contract v2 (#624 G3)
 
 Status: FROZEN for G3 (C++, Zig, Go) on 2026-10-25 by the #624 integration coordinator. Additive:

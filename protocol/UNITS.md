@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # protocol/: Pure-Omega units (34 verified units)
 
 This layer holds **129 pure-Omega (`.om`) files** on disk across **11 canonical Interplane repositories** (82 files imported with full Git history preserved under `protocol/import/<repo>/`, plus converted files from `rad-id-sync`, `open-humanity`, and `synapse`), core/extension units under `protocol/aien-protocols/` and `protocol/interplane/` (including `protocol/interplane/v03/`), `protocol/crumb-spec/` (legacy/archived BLAKE3 crumb ledger schema verifier; active workflow `.crumb` files remain retired per DRA-97), and `protocol/uor-gpu/` (9 `.om` files).

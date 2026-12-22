@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Interop oracle, not Omega-native; never generates kernels.
 # Compiles an existing StableHLO MLIR text file (written by irstablehlo.om) with
 # the XLA CPU PJRT client shipped in jaxlib, executes @main on the host CPU and

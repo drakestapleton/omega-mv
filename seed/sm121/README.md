@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/sm121/: rung 6, GPU words from the same chain
 
 The ladder in `seed/` (see `seed/README.md`) grows a toolchain from a few hundred hand-written bytes. Rung 2 is

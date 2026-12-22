@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `train/dnn/` came from `omega-dnn` (2026-11-18)
 
 Source: `omega-dnn` (`rad:z3EEujVZkpBNXbCVdnrENJuoMKBdg`) main `4114cbff81f5f5042dd57f38f3ae3dadf7fd5812`, from a fresh clone of `https://interplane.io/projects/omega-dnn/repo.git`.

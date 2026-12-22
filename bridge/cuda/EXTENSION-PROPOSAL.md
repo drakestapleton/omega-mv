@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Extension proposal: omc emits a C-ABI shared library
 
 > **Historical note:** Written 2026-11-14 against retired CUDApp `compat/nvml/` (`omc` sha256 `26540e6d...`). Pure-Omega ELF64 `ET_DYN` shared-library emission now lives in `bridge/shlib/shlib.om`; CUDApp is a retired archive.

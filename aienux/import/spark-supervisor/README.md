@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `aienux/supervisor/` came from `spark-supervisor` (2026-11-18)
 
 Source: `spark-supervisor` (`rad:z3HQENMJfT9o14N3oDQtY4YPFak73`) main `60c0c046b629f76b0bb736480a4fb44babf82230`, from a fresh clone of `https://interplane.io/projects/spark-supervisor/repo.git`.

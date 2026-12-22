@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # WSP B4: controller scoping (sched and pearl)
 
 Lane wsp, Linear DRA-187, component B4. Written 2026-11-07 by agent CtlTraces on branch

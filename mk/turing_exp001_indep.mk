@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Turing calibration EXP-001, lane D: the independent scorer (tools/turing_verify_indep, copied unchanged from
 # the lane D workspace; its own Makefile is kept as delivered but not used here). Picked up by -include mk/*.mk.
 # All variables TVI_-prefixed.

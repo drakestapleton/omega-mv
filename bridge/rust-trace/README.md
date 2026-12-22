@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # bridge/rust-trace: Universal Byte-Traceable Rust FFI Hook
 
 Connects `#![forbid(unsafe_code)]` Rust callers directly to compiled pure seeded-Omega (`OM-2`) function-mode units over `omega-bridge` ABI v2 (`omega2_*`), pinning 100% byte-level cryptographic traceability end-to-end:

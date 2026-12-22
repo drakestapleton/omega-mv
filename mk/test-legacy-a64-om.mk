@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 twin of tests/compiler/test_legacy_a64.c (legacy AArch64 encoder/decoder
 # differential + all 90 out-of-range refusal checks).
 # test_legacy_a64.c stays live in mk/compiler.mk while C callers remain.

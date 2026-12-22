@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Prefetch control classification
 
 This is the result classifier used by `tools/run_gpu_l2d_prefetch_chip.sh` for

@@ -1,6 +1,6 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Flow Canonical IR and 7-Digest Identity (`OMFL01-IR-V1`)
-
-SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 Magic Registry Entry: `OMFL01` / `OMFL01-IR-V1` (`aien-architecture-mv/registry/MAGIC_REGISTRY.tsv`, status `ACTIVE`).
 

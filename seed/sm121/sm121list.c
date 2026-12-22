@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /*
  * sm121list.c -- REFERENCE CHECK ONLY for rung 6 (seed/sm121/README.md). It never makes a byte of seed/.
  * It runs the repo's own GPU code generators and C encoder (src/omega_blackwell_codegen*.c, the referee)

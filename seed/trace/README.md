@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/trace: local trace segment (omega-mv #608)
 
 `segment.om` is a library unit in seeded Omega. It has no `main`, so concatenate it in front of a program

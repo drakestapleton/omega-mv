@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # One-layer stage 1: harness interface (v1, frozen 2026-10-14)
 
 Contract between the corpus author (writes 30 planted defects + 10 valid controls, sealed) and the

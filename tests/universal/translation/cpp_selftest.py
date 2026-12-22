@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """C++ lane (#739) author self-test: TESTED evidence only (translation-v1 section 10), never QUALIFIED.
 
 For every F2-cpp fixture: C++ import, independent decode (v2 header, fields, sidecar binding, spans), #621 v2

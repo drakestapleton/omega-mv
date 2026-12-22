@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 //! Minimal, isolated raw FFI boundary for `omega-bridge` ABI v2 (`omega2_*`).
 //!
 //! All public API code lives in the `#![forbid(unsafe_code)]` `omega-trace` crate.

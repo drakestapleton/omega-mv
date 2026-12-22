@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Native Omega modules, version 1
 
 `seed/modules/driver.om` is the seeded, offline AArch64 Linux module driver.

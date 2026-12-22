@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # bridge/shlib: shared libraries from Omega alone
 
 `shlib.om` writes an AArch64 Linux shared object (ELF64 `ET_DYN`) from two inputs: the native

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `si/packages/` came from `omega-packages` (2026-11-18)
 
 Source: `omega-packages` (`rad:z2BMvbfiNQ7fxq2A3E1vAUsXDDE8r`) main `b7feeb499770e42c37792f490060f706bc2a1ed5`, from a fresh clone of `https://interplane.io/projects/omega-packages/repo.git`.

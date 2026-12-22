@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `apps/hop/` came from `hop` (2026-11-18)
 
 Source: `hop` (`interplane:hop`) main `59208f4d3b4a2af63706526f390002df2fd1890c`, from a fresh clone of `https://interplane.io/projects/hop/repo.git`.

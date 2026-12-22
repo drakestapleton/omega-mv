@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/test_receipt_commit_guard.sh -- receipt_commit_resolve stamps HEAD and fails closed otherwise.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)

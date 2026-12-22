@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # cpufence.sh -- host CPU ordering words (#939): cpufence (keyword 199) and cpurelax (keyword 200).
 # 1. seed/host/tests/cpufence.om runs (exit 42) natively on AArch64 and, with the x86 selector, under
 #    qemu-x86_64.

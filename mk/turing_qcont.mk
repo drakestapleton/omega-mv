@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # TURING quantized continuous scorer (qint.v1) and PRD1 reader.
 # Pure seeded OM-2: src/turing/ty_qcont_lib.om, tests/turing/test_ty_qcont.om,
 # tests/turing/qcont_kat_gen.om (the C src/turing/ty_qcont.*, ty_prd.* are retired).

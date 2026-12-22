@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EST-2/EST-3 protocol v1: tool readings
 
 Companion to `EST23_PROTOCOL_V1.md` (frozen at commit f96dc97, not edited). It

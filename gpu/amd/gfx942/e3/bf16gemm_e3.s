@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched BF16 Prefill GEMM (up to 32 tokens per weight pass).
 // Grid: (M, ceil(B/32)), workgroup: 64 lanes, 128 VGPRs, v_pk_fma_f32.
 // ABI (36 bytes): W(0:8), X(8:8), Y(16:8), M(24:4), K(28:4), B(32:4).

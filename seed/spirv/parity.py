@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Verification oracle only: reads artifacts and runs the OpenCL CPU host.
 
 It never generates IR, SPIR-V, or native code. Exit codes are fail-closed:

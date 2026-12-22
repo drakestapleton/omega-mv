@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # om-bench measurement contract v1 (omega-mv #653)
 
 Status: FROZEN at the commit that adds this file. `manifests/contract.sha256` holds the sha256 of this file;

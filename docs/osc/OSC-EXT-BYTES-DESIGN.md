@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OSC external byte slice: design spec (not implemented)
 
 **Status**: implemented on branch osh/osc-ext-bytes (arch#158).

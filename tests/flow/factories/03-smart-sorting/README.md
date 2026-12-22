@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # F03: Smart Sorting Factory
 
 Frozen M0 qualification contract and deterministic reference fixture.

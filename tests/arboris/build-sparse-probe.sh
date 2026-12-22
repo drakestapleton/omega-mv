@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 set -eu
 bin=${1:?supply output executable}
 : "${OMC:?set OMC to the seeded compiler}"

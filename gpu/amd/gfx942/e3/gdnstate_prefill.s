@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Register-Stationary Chunked GDN State Prefill (pos 0..B-1).
 // Grid: (48, 2) = 96 waves (48 V-heads x 2 halves of 64 cols = 128 cols).
 // Each lane holds ALL 128 FP32 state rows S[0..127, j] in v[32:159] (160 VGPRs, 72 SGPRs).

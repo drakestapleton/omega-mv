@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/ng/front: the ng-front lane (Hive NG)
 
 `seed/ng/src/front.om` is the ng front end: the lexer, parser and language checks of

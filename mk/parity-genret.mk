@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Differential qualification of the pure OM-2 genret (tools/gen/retrieval/genret.om) against the C it replaced
 # (tools/gen/retrieval/genret.c, retired by wave 31). Host only, CPU only, no cc, no git history.
 #

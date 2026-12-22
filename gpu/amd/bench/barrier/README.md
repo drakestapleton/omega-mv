@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Persistent-kernel barrier, gfx942
 
 Host-side micro-benchmark for one question: what does a grid-wide barrier inside a persistent kernel cost on an MI300X, compared with the AQL dispatch barrier it would replace.

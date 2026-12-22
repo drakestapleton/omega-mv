@@ -1,6 +1,6 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Flow Credit Scheduling, Backpressure, and Deadlock Protection (`F03`, `F05`, `F09`)
-
-SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 ## 1. Five Foundational Scheduling Laws
 

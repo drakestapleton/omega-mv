@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* matmul.c -- REFERENCE TWIN ONLY (gcc oracle) of kernels/matmul.om: same matrices, same output. */
 #include <stdio.h>
 #include <stdint.h>

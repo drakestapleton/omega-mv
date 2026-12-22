@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `train/openaccel-lab/` came from `openaccel-lab` (2026-11-18)
 
 Source: `openaccel-lab` (`rad:zv2LrXa7mmHpfSKbS6ZAYMNrm9QS`) main `6623508d7280d241ddce7538f3d5927285aa75ce`, from a fresh clone of `https://interplane.io/projects/openaccel-lab/repo.git`.

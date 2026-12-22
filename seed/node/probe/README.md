@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Disposable local control probe
 
 Run from an AArch64 Linux checkout. The probe forks exactly two synthetic Omega workers. It has no journal, provider credentials, network listener or connection to the running hive.

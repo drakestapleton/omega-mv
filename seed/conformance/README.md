@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # RM11 `OM-1.0` Conformance Suite (`seed/conformance/`)
 
 Pure seeded OM-2 conformance suite verifying the **`OM-1.0` 1.x compatibility promise** required by [`docs/ROADMAP-1.0.md`](../../docs/ROADMAP-1.0.md) §RM11 (*"a conformance suite that every 1.x compiler must pass"*).

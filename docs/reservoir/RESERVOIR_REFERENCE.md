@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Ionic-droplet reservoir: pinned reference and Gate 2 contract (omega#440)
 
 Status: Gate 0 (reference pinned), Gate 1 (CPU simulator, tests) and Gate 2

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Compiler verification suite. Pure seeded OM-2 (zero C).
 # The frozen C OSC-1 compiler (src/compiler/) was removed in commit bb7f2dd68 in favor of
 # the pure seeded-Omega compiler (seed/out/omc, rebuilt from seed/rung0/seed0.hex).

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Chapter 5: Memory Model, Effects, Capabilities, and Runtime Semantics
 
 ## 5.1 Memory Safety Without a Garbage Collector or Borrow Checker

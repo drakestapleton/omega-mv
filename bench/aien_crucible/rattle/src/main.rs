@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v1.0 - Rattle competitor (zero external crates, Rust dialect).
 // Built in three Rattle modes on x86-64 Linux (AVX2):
 //   1. crucible_proved   (full AnTT proof + verified MIR->x86-64 O3 backend)

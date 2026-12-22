@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega mixed algebra: CPU reference (parity oracle)
 
 Status: reference implementation, correctness first. Code: `src/algebra/`

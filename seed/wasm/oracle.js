@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Verification oracle only: reads artifacts; never generates IR, wasm, or native code.
 'use strict';
 const fs = require('node:fs');

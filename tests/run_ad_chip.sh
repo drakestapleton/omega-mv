@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/run_ad_chip.sh -- native .om tape fixture replayed on the GB10 table.
 #
 #   GB10_CHIP_RUN=1 tests/run_ad_chip.sh --physics-dir DIR --fixture FILE [--evidence-dir DIR]

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/amd/rest: checks of the AMD leftovers, in Omega
 
 This directory is one slice of the AMD gfx942 back end: the checks that CUDApp (main

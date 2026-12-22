@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pull requests, Spark qualification and Alpha verification
 
 > **Note (2026-11-19):** Interplane (`https://interplane.io/drakestapleton/omega-mv`) is the canonical

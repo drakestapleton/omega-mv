@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # om/gpu/dsv41/build.sh -- thin compatibility shim over pure seeded-Omega seed/build/gpucoord.om.
 set -eu
 out=${1:?usage: sh om/gpu/dsv41/build.sh OUTPUT_DIR}

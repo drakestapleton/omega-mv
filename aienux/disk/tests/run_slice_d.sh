@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host verification suite for Slice D (Piece 4: RO NVMe + GPT + ext4 + SHA-256 + RTL8127/TCP + a64efi).
 # Strictly host-only (NOT_RUN on Spark silicon). Zero real firmware bytes.
 set -eu

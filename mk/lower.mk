@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #624 G1 lowering lane: S1 upper envelope -> restricted Omegese unit (translation-v1 section 5).
 # The importer (build/L589) is built by its own unchanged target. Required, no $HOME defaults:
 # OMEGA_NATIVE_OMC (the pinned omc 734f0a39) and SA_SEED_REPO (a clone holding the pinned bridge seed

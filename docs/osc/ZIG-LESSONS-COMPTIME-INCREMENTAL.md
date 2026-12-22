@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Zig lessons: bounded compile-time evaluation and incremental compilation
 
 - Status: Proposed. This is a decision record. It changes no code.

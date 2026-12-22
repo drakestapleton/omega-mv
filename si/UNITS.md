@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # si/: Pure-Omega units (503 verified units)
 
 This layer contains **738 pure-Omega (`.om`) files** on disk across **16 canonical Interplane repositories** (706 files imported with full Git history preserved under `si/import/<repo>/`, plus 14 pure-Omega files converted from `omega-seed-challenge`, `homebrew-omega`, `harvester`, `aien-harness`, `agent-archive`, and `spark-inquisitor`), plus native pure-Omega verification, directive, MCP HTTP, and release toolkit files under `si/architecture/verify/`, `si/benchmarks/verify/`, `si/mcp/http/`, `si/directives/`, `si/release-1.0/`, and `si/release-2.0/`.

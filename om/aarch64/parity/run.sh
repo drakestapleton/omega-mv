@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Parity of om/aarch64/aarch64.om against the C it ports (src/aarch64_encoder.c, src/aarch64_decoder.c),
 # by RECORDED C output: corpus.py regenerates the corpus, the .om harness runs every stream, and each
 # stream's output must hash to parity/expected.txt, the sha256 of the C oracle's output for the same

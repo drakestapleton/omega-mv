@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `.om` Specialist Chains, DNA-Style Chain Clipping & Local `omc` Feedback Loop
 
 Architecture, measured corpus inventory, chain-organized dataset/refusal-pair builder, and local compile-retry loop for turning Omega LLM (`ollm`) + `OLLMSP01` swappable specialist packs ([SPECIALISTS.md](SPECIALISTS.md)) into composable **DNA-style Specialist Chains** for native `.om` coding.

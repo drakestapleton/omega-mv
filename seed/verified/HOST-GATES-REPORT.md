@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Linux x86-64 Host Verification & Seed-Chain Gates Report
 
 - **Date (UTC):** `2026-12-21`

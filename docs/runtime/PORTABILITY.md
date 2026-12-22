@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega portability: what is tied to the chip, what is not
 
 Slice R3 of the runtime roadmap (omega-mv#596, tracking #593). Written for a developer who has never seen this

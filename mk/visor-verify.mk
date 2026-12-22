@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1 - lane 4 (verification + evidence explorer) test targets.
 # test_visor_verify: pure seeded OM-2 (tests/visor/test_visor_verify.om), built by
 # $(VISOR_OMC) from the verify module, the machine module, the OM-2 verify/validate/aarch64

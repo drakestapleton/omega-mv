@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # train/forge/gate_all.sh: Single-command M1-M6 regression runner for Omega Forge.
 # Fails closed if any milestone gate script is missing or returns non-zero.
 set -eu

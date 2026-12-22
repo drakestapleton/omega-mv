@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Online Compiler (`om-playground`)
 
 Pure seeded-Omega (`om2`) 4-worker HTTP server, Live Head-to-Head Arena, and IDE Workbench that compiles user-submitted `.om` programs with pinned `omc` (`aarch64` or `target x86linux`), disassembles and maps the resulting static ELF64 binary, and runs AArch64 binaries inside Omega's `execpure` kernel sandbox.

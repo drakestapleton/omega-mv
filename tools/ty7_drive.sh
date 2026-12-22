@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # TY-7 session driver (docs/turing/TURING_YIELD_TY7_PROTOCOL.md section 7).
 # usage: tools/ty7_drive.sh OUTDIR PROMPTS
 # Order: IDLE0 WORK1 IDLE1 WORK2 IDLE2 WORK3 IDLE3. IDLE = 60 s, no requests.

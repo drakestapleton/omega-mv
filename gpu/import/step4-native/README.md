@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How step 4 came from CUDApp (2026-11-14)
 
 Source: CUDApp (rad:z4RxD8vXigmWg61nM8miQ8DVPAXEP) main `84b524cadaaa8bc9b556adfaea9d6dd2e0d67a66`, from a fresh clone

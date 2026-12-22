@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host assembly only. The evaluator, measurement, arithmetic and tests are seeded Omega.
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c

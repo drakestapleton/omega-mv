@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """si/mcp/http/tests/check.py -- host check of omega-mcp-http (si/mcp/http/server.om, DRA-945).
 
 Python is only the referee: it builds the server and a stand-in stdio MCP child from .om with

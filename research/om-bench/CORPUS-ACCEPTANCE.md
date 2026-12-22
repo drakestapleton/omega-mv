@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Training-example acceptance rules v1 (for OmegaCorpus; omega-mv #653, #654)
 
 A record enters the Omega training corpus only if every field below is present and checks out. A record that

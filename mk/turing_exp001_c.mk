@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Turing calibration EXP-001 lane C: sealed-data tooling.
 # calibration/docs/BLINDING_PROTOCOL.md. Picked up by `-include mk/*.mk`.
 # New files only: tools/turing_cal_overlap.om, calibration/scripts/*.sh.

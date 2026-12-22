@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # What Omega cannot say yet, and the closest program that still checks
 
 The bench needs four things the language and the gfx942 executor do not have. This file is the proposal. `gate.om` is the closest program that can be run today. It does not pretend the missing operations happened.

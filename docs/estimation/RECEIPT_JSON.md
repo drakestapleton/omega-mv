@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Estimation receipt JSON rules (est-json-1)
 
 Status: applies to receipts written by `est5`, `est4`, `est3c_eval` and `est_eval` from this

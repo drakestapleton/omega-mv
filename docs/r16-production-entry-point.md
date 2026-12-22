@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R16: production entry point and legacy surface
 
 Spec: `spec/r16-orchestrator-retirement.md` (R16-G5). Map:

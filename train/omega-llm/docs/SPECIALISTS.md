@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega LLM Frozen-Core Specialists & Swappable Packs (`spec.om`)
 
 Pure seeded Omega extensions in [native/spec.om](../native/spec.om) (with hooks in `model.om`, `adam.om`, and `cli.om`) that let `ollm` learn new specialist capabilities (such as tool calling) **without overwriting or degrading the base model**.

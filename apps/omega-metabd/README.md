@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/omega-metabd`: Sovereign Intelligence 2.0 Stage 4: Living Proof-Carrying Self-Specialization Daemon
 
 Pure seeded OM-2 (`.om`) implementation of **Pillar 1 (`omega-metabd`, DRA-1072)**: continuous background self-specialization of hot multi-block ΩIR functions with shared-memory hot-path profiling, equality-saturation `EGP3` structural proofs verified by zero-shared-code `egp3_checker.om`, strict `W^X` (`RW -> SHA-256 -> RX`, never `RWX`) native AArch64 code sealing, cooperative `fabWtbl` atomic slot hot-swap on efficiency cores (`TID_A725`), and instant `SLAB_MUTABLE_ALARMED` / `ORACLE` out-of-domain rollback.

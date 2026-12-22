@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #621 host/nativeCPU only; external C/Node are independent test oracles.
 .PHONY: source-aware source-aware-reset test-source-aware
 source-aware-reset:

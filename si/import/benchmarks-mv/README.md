@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `si/benchmarks/` came from `benchmarks-mv` (2026-11-18)
 
 Source: `benchmarks-mv` (`rad:z2nYCN9XZAPjNohqT8bz46rcs9zvZ`) main `033d0149cbfee847636d825e193ed210f7867f11`, from a fresh clone of `https://interplane.io/projects/benchmarks-mv/repo.git`.

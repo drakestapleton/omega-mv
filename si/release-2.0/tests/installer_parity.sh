@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Tests for the SI 2.0 installer: the shell bootstrap (install-si-2.0.sh) and its OM-2
 # replacement (si_install_2_0.om).
 #

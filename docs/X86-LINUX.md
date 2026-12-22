@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # x86-64 Linux backend (FR-9)
 
 > **Current status (updated 2026-12-19):** **Qualified / Native `seed/out/omc-x86_64`** (`5,118,359 B`, SHA-256 `8c1be04509e56faf54863b5a6c2f2663c5ad8dfce3b0b91f9682349a877a30f8`, Rung-6 M6 3x2 cross-host bit-exact parity). Native x86-64 hardware qualification is recorded on DigitalOcean H100/H200/MI325X droplets (`docs/evidence/do-m12-final-qualification/SUMMARY.md`, `docs/evidence/forge-do-h100/RECEIPT.md`) and bare-metal Intel iMac (`omega-imac-qual@cbaf9de`). Canonical forge: `https://interplane.io/drakestapleton/omega-mv`. The 2026-10-30 / 2026-11-23 sections below are retained as historical context.

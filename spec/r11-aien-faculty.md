@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R11: AIEN as a resident cognitive faculty
 
 ADR 0016 §44. Gate `R11_CONTINUOUS_COGNITION_PASS`.

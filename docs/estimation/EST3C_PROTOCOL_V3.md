@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EST-3c protocol v3: quantization-aware calibration under a declared load schedule (pre-registered)
 
 Workstream: ARCH-0020 (belief / estimation layer), ESTIMATION-2. This protocol

@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # fake_recheck.sh -- the stand-in validator of tests/gen_retrieval/genret_parity.sh. genret runs it as
 # `<it> --receipts <corpus dir>/receipts <record>...` (an empty environment under the OM genret), so its
 # behaviour is chosen by the file <corpus dir>/fake_mode, not by the environment. Without that file it accepts

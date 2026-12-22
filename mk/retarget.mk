@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #624 G3 retarget lane: extended S1 family unit -> R(U, M) (translation-compose-v2 section 2).
 # The importer (build/L589), the lowering (build/L831), the frozen v1 codec sa (build/L574, sha256 pinned
 # by the self-test) and the v2 codec sa (build/L832, source-aware-v2.md section 7) are built in-tree by

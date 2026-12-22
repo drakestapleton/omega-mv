@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Energy per completed answer
 
 M1.1 is a CPU-tested measurement harness. Physical GPU benchmark status is `NOT_RUN`. See [the amended protocol](PROTOCOL.md) before collecting data. M3 remains held on L1340. Treat each reported joule value derived from UPS load as an estimate. The displayed intervals cover quantization only.

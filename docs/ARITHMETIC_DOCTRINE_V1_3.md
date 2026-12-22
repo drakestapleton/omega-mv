@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Four-Generation Program: Arithmetic Doctrine v1.3
 
 Status: `FOUNDATIONAL_DESIGN_V1_3` (M0 Mathematical Falsification & Qualification)

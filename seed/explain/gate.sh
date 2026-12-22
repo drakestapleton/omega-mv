@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate.sh -- the explain tool (seed/explain/explain.om): plain-language refusals without changing omc.
 #   sh seed/explain/gate.sh         build explain with seed/out/omc and run every check below
 #   sh seed/explain/gate.sh table   print the MEANS line generated from seed/omc/error-codes.reg

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Oracle run
 
 Kernel: Wolfram 15.0.1 for Linux x86 (64-bit) (July 2, 2026), reached through the Wolfram Language

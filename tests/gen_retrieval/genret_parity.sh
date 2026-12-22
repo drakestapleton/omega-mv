@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # genret_parity.sh -- differential qualification of the pure OM-2 genret (tools/gen/retrieval/genret.om,
 # the GEN-4 retrieval provider) against the C it replaced (tools/gen/retrieval/genret.c, retired by wave 31).
 #

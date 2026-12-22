@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega LLM v0 contract (aien-train#52)
 
 The proof of concept is a byte-level decoder-only transformer, trained from random initialization in

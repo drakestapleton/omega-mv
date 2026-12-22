@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #623 independent G1 translation validation (spec/universal/translation-v1.md). Host AArch64 only.
 # Needs: the pinned omc (OMEGA_NATIVE_OMC, sha256 734f0a39...6b61), an omega-bridge clone holding
 # 012860dbf26ee62a9838594b9dfd1e3e94a540a9 (OMEGA_BRIDGE_REPO), the C importer build (build/L589, from

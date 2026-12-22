@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched gdnqknorm_batch: exact match with gdnqknorm across B tokens.
 // Grid: (32, B), workgroup: 64 lanes.
 // input (co) stride = 40960 B/tok (10240 f32); output (qkn) stride = 16384 B/tok (4096 f32).

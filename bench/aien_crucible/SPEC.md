@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible v1.0 Specification
 
 The **AIEN Crucible** is a zero-dependency, 0-ULP, bit-for-bit systems and general-purpose language benchmark designed to stress-test compilers and runtimes across six tightly coupled bit-level stages in RAM, sealed by a single 256-bit FIPS 180-4 SHA-256 Merkle root.

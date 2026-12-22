@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Independent CPU-only test instrument, not an Omega runtime dependency.
 Run under the assigned CPU pool lock. Never opens an existing /dev/kfd.
 C provides installed-UAPI constants; Omega provides every tested operation.

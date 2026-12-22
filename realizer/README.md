@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Realizer (`omega-mv/realizer/`)
 
 **What this unlocks:** Instead of gluing a model, a compiler, an inspector, a proof checker, a physics solver, a memory server, and a separate read-only Astra store together with Markdown skills and JSON-RPC MCP pipes, **Omega Realizer** fuses them into **one pure seeded OM-2 binary, one content-addressed strand medium (`OMRZ01`), one unified Cortex store, and one 5-beat loop (`RECALL -> PROPOSE -> RACE -> ADMIT -> SEAL`).**

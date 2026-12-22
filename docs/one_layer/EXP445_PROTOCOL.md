@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EXP445: machine-first representation experiment, pre-registered protocol
 
 Issue: aien-spark/omega#445 (stage 2 of the one-layer plan,

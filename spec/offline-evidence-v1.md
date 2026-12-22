@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Offline evidence schema v1 (OEV1) for the resource-DAG cost simulator
 
 Status: FROZEN 2026-10-19 (omega-mv#583, implement item 1). Consumers: omega-mv#583

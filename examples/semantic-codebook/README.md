@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Seeded Omega local semantic short-code smoke
 
 **Status: PROPOSED / compiler and native execution NOT_RUN.** Source: dispatch-v0.om; exact synthetic dictionary: codebook-v0.txt; proposed contract: [semantic-codebook-v0.md](../../spec/semantic-codebook-v0.md). Work: [Omega #721](https://github.com/aien-dev/omega-mv/issues/721), [Architecture #315](https://github.com/aien-dev/aien-architecture-mv/issues/315).

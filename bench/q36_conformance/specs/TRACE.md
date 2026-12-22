@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Q36-C1 trace and adapter contract
 
 Each comparison starts with a fixed, ordered prefix. Token counts alone cannot establish input equality. Save the original HTTP body, rendered template, detokenization settings, tokenizer and config hashes, full numeric ID list, selected prefix, stop IDs, mask and position conventions, checkpoint manifest, build, hardware and cache policy. Record which values were observed, provided by an operator or unknown. Fix the system version before a run. Use fresh processes for cold comparisons and repeat the designated prefixes. Keep instrumented runs separate even if the winners agree.

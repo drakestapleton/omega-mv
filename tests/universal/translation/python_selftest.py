@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Python lane self-test (#627; spec/universal/python-u64-v1.md, translation-compose-v1.md). Author-run TESTED
 evidence, not QUALIFIED.
 

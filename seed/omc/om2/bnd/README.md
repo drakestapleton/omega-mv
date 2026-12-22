@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OM-2 expression boundary gate (#745 checkbox 2)
 
 `spec/omegese-om2.md` section 2 (lines 59-62) keeps the OM-1 expression boundaries in both profiles. The cases come from the frozen L836 suite at `seed/qualification/om2/sec/s0s2/candidate.cases`: lines 173-257 and its C2 rows for `s2bnd`. They are copied verbatim, and the fixtures and expected outputs stay there. `seed/host/check.sh` requires both summaries exactly:

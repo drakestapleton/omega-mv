@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # BRW-ACT-DEV0: choosing the next noisy measurement (development profile)
 
 Status: DEVELOPMENT DEMONSTRATION PROFILE. This is NOT EXP-003 and cannot close it. EXP-003 needs the Wave 2

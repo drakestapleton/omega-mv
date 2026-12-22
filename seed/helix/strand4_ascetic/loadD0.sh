@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # loadD0.sh -- turn seedD0.d0 (comma-separated hex bytes with '!' comments) into the 404-byte W^X binary.
 set -eu
 [ "$#" -eq 2 ] || { printf 'usage: loadD0.sh INPUT OUTPUT\n' >&2; exit 2; }

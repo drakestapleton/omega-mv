@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # M22 optimizer substrate and E5 training provenance (Lane 21)
 
 Status: **M22 NOT QUALIFIED.** This is the transactional parameter-state

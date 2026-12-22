@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega runtime R3 (omega-mv#596): the portability table must match the source tree.
 #   usage: runtime_portability_check.sh <root> <table.tsv> <engine.mk>
 # Host only, no compiler, no device. POSIX sh + awk.

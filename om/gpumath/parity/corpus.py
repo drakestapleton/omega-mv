@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Deterministic parity corpus for om/gpumath/gpumath.om (aien-dev/omega-mv#726).
 
 usage: corpus.py OUTDIR [--c-cases FILE]

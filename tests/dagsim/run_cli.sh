@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # run_cli.sh DAGSIM_BIN [OUT_DIR]
 # Reproducible CLI example for omega-mv#583: pinned fixtures in, JSON and a
 # Pareto table out, byte-identical on a second run, no GPU touched.

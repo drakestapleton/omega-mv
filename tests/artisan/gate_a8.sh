@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # A8 Qualification Gate: True Independent Breaker (Zero Hardcoded Modes, Zero Self-Certification)
 # Verifies:
 #   1. Zero forbidden .c/.h/.py/.js files & pinned seed/out/omc + LICENSE SHA-256 intact

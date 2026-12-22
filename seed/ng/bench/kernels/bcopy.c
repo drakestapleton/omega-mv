@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 #include <stdint.h>
 #include <unistd.h>
 static uint8_t src[65536], dst[65536];

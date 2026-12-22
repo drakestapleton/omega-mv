@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # TileLab: independent Wolfram references
 
 Every number in `expected.txt` was reproduced by Wolfram Language. The program never reads these numbers.

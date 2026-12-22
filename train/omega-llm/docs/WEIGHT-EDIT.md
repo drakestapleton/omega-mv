@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Bounded direct weight experiment
 
 The experimental `tests/omegallm/weight-edit.om` edits a copy of an OLLM checkpoint.

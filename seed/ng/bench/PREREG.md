@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # NG bench pre-registration: baseline omc vs gcc on GB10 (lane ng-bench)
 
 Written 2026-11-07 ~08:05Z, committed and its sha256 posted on `~/handoffs/BOARD.md` before the first timed row.

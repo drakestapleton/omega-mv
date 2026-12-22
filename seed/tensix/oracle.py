@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # oracle.py -- interop oracle, not Omega-native; never generates kernels.
 #
 # Host dependency (oracle only): Python 3 standard library (ctypes, struct). It moves bytes that asm2 made

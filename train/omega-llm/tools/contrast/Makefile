@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build on AArch64 Linux with the repository's seeded compiler.
 ROOT := $(abspath ../../../..)
 OUT ?= $(ROOT)/build/omega-contrast

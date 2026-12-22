@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # om/gpumath: host math, FP8 packing and message formatting in seeded Omega
 
 The original parity tables, mutant counts, timings, binary size and binding checks below

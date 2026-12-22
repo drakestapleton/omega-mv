@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure Seeded Omega vs. Rust, Forge 0.2.3 & Rattle (11x9 Maze BFS Race)
 
 `bench/maze_race/` recreates the exact 11x9 (99-cell, 30-move) BFS maze benchmark from https://github.com/bebuu-998/rust-vs-rattle-bfs (`race.sh`), featured in `@zeroxtlt`'s Forge comparison thread, adding **Pure Seeded OM-2** (`omega_maze.om`) and a **zero-heap stack-array Rust/Forge control** (`flat_control.rs`) with full 100% bounds checking active on every language except Rattle (which runs with proofs off).

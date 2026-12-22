@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E4 MI325X/MI300X (gfx942) pos-aware chunked attn256_prep_chunk: QK RMSNorm + partial RoPE + BF16 KV cache write.
 // Grid: (24, B), workgroup: 64 lanes.
 // ABI (88 bytes): Q_gate(0:8), K_raw(8:8), V_raw(16:8), Q_w(24:8), K_w(32:8),

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Bounded C-to-Omega importer, first #622 slice
 
 Status: experimental, author-tested, not merge-approved. This implements import,

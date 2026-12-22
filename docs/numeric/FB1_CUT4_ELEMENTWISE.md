@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # FB-1 cut 4: native rmsnorm, rope, swiglu (own codegen, no CUDA)
 
 Written 2026-10-04. Program: `~/handoffs/2026-10-04-fb1-cuts-2-6-plan.md` section 4.

@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # real_parity.sh -- differential qualification of the pure OM-2 realization lab
 # (src/visor/visor_realization.om: vrl_realize_apply, vrl_realize_program, vrl_view, vrl_cost,
 # vrl_run_pure, vrl_alternatives_ex, vrl_compare, vrl_why, vrl_format_text, vrl_format_json,

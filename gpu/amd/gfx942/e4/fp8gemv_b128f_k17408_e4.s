@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E4 MI300X/MI325X (gfx942) 4-row/WG x 8-wave (512-thread) Split-K streaming FP8 b128f GEMV for K=17408.
 // Grid: (ceil(M/4), 1), workgroup: 512 threads (8 waves), 64 VGPRs, 128 B LDS.
 // Doubles wave concurrency on down_proj (M=5120, K=17408) with 8192-K double-buffered stride.

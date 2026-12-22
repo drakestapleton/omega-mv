@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/amd/plan-gen: Pure-Omega MI300X `OMPLAN01` Plan Generator (DRA-601)
 
 Eliminates Python, PyTorch, and the `safetensors` Python library from MI300X (`gfx942`) `Qwen3.8-27B-FP8` Level 3 plan preparation.

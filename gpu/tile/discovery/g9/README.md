@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Compile and check a Discovery G9 batch
 
 One invocation of [the unified compiler](../../OMGC.md) specializes two

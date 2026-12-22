@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Sovereign Intelligence 2.0 Master Receipt Index (v2.0.0, 2026-12-10)
 
 > **Historical snapshot note:** This file records the 2026-12-10 `v2.0.0` release pin (`omc` `1,012,856 B`, SHA-256 `6ac2b1e7...`), not the current `HEAD` `seed/out/omc` pin. New proofs in `omega-mv` use native Evidentia `OMEV02`; the Lean 4 proofs below are preserved for historical replay.

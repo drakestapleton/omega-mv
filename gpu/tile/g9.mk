@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Included from omgc.mk. The default tests use synthetic, public inputs.
 G9T := tests/discovery/g9
 G9SRC := $(T)/discovery/g9

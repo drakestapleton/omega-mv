@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Deterministic corpus and expected outputs for seed/json (omega-mv #788).
 
 Read-only reference oracle and test harness, never part of the build:

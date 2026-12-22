@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # audit.sh <file.hex> <file.bin> <a64check> -- REFERENCE CHECK ONLY (never makes a byte of seed/).
 # For every word of a hand-written hex file: the word as written, the instruction named in its comment,
 # what our own decoder (seed/check/a64check.om) reads from it, what GNU objdump

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Host build orchestration only; all Zig importer/exporter computation is seeded Omega (#740)."""
 from pathlib import Path
 import hashlib,json,os,struct,subprocess,tempfile

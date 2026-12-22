@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/profile: critical source profile (DRA-419)
 
 `profile.om` is a seeded-Omega checker that applies an adaptation of Holzmann's Power of Ten to a

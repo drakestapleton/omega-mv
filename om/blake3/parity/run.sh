@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Parity of the Omega BLAKE3 (src/omega_blake3.c adapter + om/blake3/b3unit.om, generated into src/omega_om_units.c)
 # against the C it replaced: src/omega_blake3.c at 633a1735 (sha256 c89ef819...0f21). The 35 official
 # vectors (tests/resolve/blake3_vectors.txt) and 1000 inputs (boundaries, random to 3 MiB) must agree.

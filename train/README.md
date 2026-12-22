@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # train: training, neural network primitives and kernel labs of Sovereign Intelligence (SI)
 
 Mirrors [gpu/README.md](../gpu/README.md) for the training and compute-primitive layer (`aien-train`, with Omega LLM (`ollm`) in [`train/omega-llm/`](omega-llm/README.md) across `aarch64`/`x86linux`/`x86efi`/`a64efi`/`darwin`, `omega-dnn`, `omega-blas`, `openaccel-lab`, `omega-kernel-template`).

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PREREG: idle-machine rounds R2 (payoff rerun) and S1 (first slice speed) (lane ng-bench)
 
 Committed and posted on the BOARD before any timing row of either round. Task: omp-queen-ng 2026-11-07, after the

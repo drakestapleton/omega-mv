@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Shadow advice v0: default-off scoring of admissible matvec arms (omega #731, ORIG-4)
 
 Integration leaf of aien-train #19 (ORIG-1 aien-train #24, ORIG-2 aien-train #25,

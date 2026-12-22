@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # om/tls: a TLS 1.3 client in Omega
 
 A TLS 1.3 client (RFC 8446) written in seeded Omega, with every primitive it needs, for HTTPS and

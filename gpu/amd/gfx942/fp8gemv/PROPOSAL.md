@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # What Omega cannot say yet
 
 The GEMV is a gfx942 instruction table (`fp8gemv_stream.isa`) packed by

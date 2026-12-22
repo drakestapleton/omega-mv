@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # TURING companion records for continuous-value evidence (v0)
 
 Four record domains and the sidecar manifest formats they bind. Code:

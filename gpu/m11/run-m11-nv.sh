@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/m11/run-m11-nv.sh: Remote H200 141GB M11 qualification (20/20 ktest + Qwen3.6-35B-A3B-FP8).
 set -eu
 

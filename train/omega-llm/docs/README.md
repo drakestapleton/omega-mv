@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega LLM v0 (aien-train#52)
 
 Omega LLM v0 is a proof of concept. It is a byte-level, decoder-only transformer with 119,104

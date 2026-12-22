@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """om-bench (#653) driver: generation arms, candidate execution, comparator, denominator guard.
 
 Disclosed host tool (Python 3.12, outside the Omega build closure). The Omega arms are additionally

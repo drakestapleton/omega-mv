@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EXP-001R preregistration
 
 > Historical note: Preregistered text preserved verbatim below. Cited C source path `tools/turing_cal_candidates.c` predates the pure seeded OM-2 migration (`tools/turing_cal_candidates.om`); `calibration/scripts/power_simulation.c` remains alongside `power_simulation.om`.

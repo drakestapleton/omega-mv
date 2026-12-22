@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // R5 Qualification Workload: quant_int4_gemm (TI_OP_QUANT_INT4_GEMM)
 // OpenCL C INT4 nibble-dequantized GEMM for Intel IGC (ocloc).
 

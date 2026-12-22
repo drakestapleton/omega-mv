@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PD-1 evidence conversion tool (D7). Pure seeded OM-2, host only, no Python, no GPU.
 OMC ?= ../../../seed/out/omc
 OUT ?= $(CURDIR)/out

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega mixed algebra: phase-domain Z3 digital twin (MA-8 step 0)
 
 Status: ADR 0019 **MA-8 step 0**, a simulated precursor of MA-8 ("physical

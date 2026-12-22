@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EST-3b protocol v2: heavy-tailed predictive (M2) on fresh data (pre-registered)
 
 Workstream: ARCH-0020 (belief / estimation layer), M20 estimation repair.

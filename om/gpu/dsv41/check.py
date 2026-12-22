@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """GB10 component parity check. Run with spark-window run python3 check.py CUBIN_DIR."""
 import ctypes as ct
 import os

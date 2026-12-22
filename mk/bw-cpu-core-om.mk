@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # CPU-only Blackwell encoder, QMD, and realize modules in pure seeded OM-2
 # (twins of src/omega_blackwell_encoder.c, src/omega_blackwell_qmd.c,
 # src/omega_blackwell_realize.c). Physics-free, host-only, zero GPU access.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure Seeded OM-2 Speculative Decoding Scheduler (`om/gpu/spec/`)
 
 Zero-heap, zero-C, zero-CUDA Omega implementation of DeepInfer's confidence-scheduled variable-length speculative verification engine (`MTPVarlen` from `deepseek-ai/DeepInfer/csrc/engine/mtp_varlen.hpp`) plus a zero-training N-gram prompt-lookup drafter calibrated with per-depth EMA acceptance probabilities.

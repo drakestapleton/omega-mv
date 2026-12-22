@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Turing Yield measurement profile V0 (pre-registered)
 
 Status: PRE-REGISTERED 2026-09-29. This file, the TY-0 audit (TURING_YIELD_CURRENT_STATE.md) and the trace manifest

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `LANG-STRAND`: Open Language-Strand Fusion on `seed/ng/` `ΩIR` and `om/compiler/osc_*`
 
 - **Status:** Active specification (`omega-mv/realizer/`, Rung 4)

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # om/tls and seed/net: threat model
 
 Written for the outside security audit (historical branch `audit/tls-outside-review`, base omega-mv main

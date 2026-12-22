@@ -1,5 +1,6 @@
-/* SPDX-License-Identifier: Apache-2.0
- * OM-2 qualification, lane s5s7: v1 link refusal ORACLE (contract 6 lines 182-184, erratum E1).
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+/* OM-2 qualification, lane s5s7: v1 link refusal ORACLE (contract 6 lines 182-184, erratum E1).
  * abiv is an OM-2 unit, so the binding emits omega2_vsum and NO omega_vsum: linking this file
  * against the library MUST fail with an undefined reference to omega_vsum. A successful link is
  * a FAIL (the v1 symbol leaked). */

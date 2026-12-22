@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Accelerator World persistent substrate (src/omega_accelerator_world.om, twin of src/omega_accelerator_world.c).
 # Pure seeded OM-2, physics-free, CPU-only host test (zero /dev/nvidia* access).
 OMEGA_ACCEL_WORLD_OM_OMC ?= seed/out/omc

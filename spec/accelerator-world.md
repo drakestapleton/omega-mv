@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMEGA Milestone 19 Architecture: Persistent Accelerator World
 
 Milestone 19 transitions OMEGA from per-operation channel initialization to a persistent accelerator world runtime (OmegaAcceleratorWorld) on NVIDIA DGX Spark (Grace Blackwell GB10, sm_121).

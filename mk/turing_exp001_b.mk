@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Turing calibration EXP-001, lane B: probability stream (TPS1/TSY1) + two
 # reference coders (range, rANS) in pure seeded OM-2. Spec: calibration/docs/CODER_SPEC.md.
 # Picked up by `-include mk/*.mk`. All variables are TC_-prefixed.

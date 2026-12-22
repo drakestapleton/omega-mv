@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # fp8gemv_stream
 
 One wave computes one row of `y = scale * (W x)` for an MI300X decode GEMV.

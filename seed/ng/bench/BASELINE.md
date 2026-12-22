@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # NG bench baseline: seeded omc against gcc -O2 on GB10 (lane ng-bench)
 
 Status: CHIP_TESTED on one DGX Spark (GB10), one X925 core and one A725 core, 2026-11-07. Not QUALIFIED: the

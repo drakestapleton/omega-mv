@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Independent read-only oracle for OSC IR wire versions 1 and 7.
 //
 // Written from spec/one-layer-format.md sections 3..7 and 10 and

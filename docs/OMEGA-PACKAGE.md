@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # The omega package: one command, the native build for the machine
 
 Status (2026-11-23): IMPLEMENTED. Every program in the package was built from seed and run by

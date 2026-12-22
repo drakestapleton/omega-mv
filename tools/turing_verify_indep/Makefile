@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Lane D independent scorer (EXP-001). Pure seeded OM-2, no dependency outside seed/out/omc.
 OMC ?= ../../seed/out/omc
 BUILD := build

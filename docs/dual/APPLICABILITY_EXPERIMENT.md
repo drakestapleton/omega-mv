@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # DUAL applicability experiment: when is aggregate load control predictive?
 
 **Status:** EXPERIMENTAL. Offline evidence lane of ADR 0031 (ARCH-0031, DUAL constraint pricing). Not a production gate, not a production classifier. Nothing in this experiment is linked by `src/runtime/` or read by any production path. It recommends a future regime classifier; it does not insert one.

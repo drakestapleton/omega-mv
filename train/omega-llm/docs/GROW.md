@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Grow a trained Omega LLM
 
 `ollm grow` adds trainable residual layers to an existing checkpoint. It keeps the

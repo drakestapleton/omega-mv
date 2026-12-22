@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /*
  * recheck.c -- strict validator of GEN records, schema v1 (tools/gen/abstract/RECORD_SCHEMA.md; GEN-3,
  * aien-spark/omega#478). Format and internal consistency only; it runs no program. `verify` re-runs the

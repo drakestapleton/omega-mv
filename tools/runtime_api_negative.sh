@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # runtime_api_negative.sh -- negative controls for tools/runtime_api_check.sh (R1, omega-mv#594).
 #
 #   tools/runtime_api_negative.sh MANIFEST ROOT WORK_DIR API_MD

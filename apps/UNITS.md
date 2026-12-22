@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # apps/: Pure-Omega units (140 verified units)
 
 This layer holds **485 pure-Omega (`.om`) files** on disk, integrating **407 `.om` files** from **9 canonical Interplane repositories** (395 files imported with full Git history preserved under `apps/import/<repo>/`, plus 12 pure-Omega files converted from `omega-projects`, `aien-edge`, `readings-window`, and `aien-translate`), alongside pure-Omega site/forge test units under `apps/core/` and `apps/site_builder/`, the pure-Omega Lean 4 static analyzer (`apps/lean-opt/`), the agent-first OM-2 compiler diagnostic & check engine (`apps/om-agent-check/`), and the standalone pure-Omega app directories listed in `apps/README.md`.

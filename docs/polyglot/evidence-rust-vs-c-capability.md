@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Evidence: capability authority, Rust crate vs C port (historical, black box)
 
 Repo: aien-dev/aienos, clone at ~/.claude/jobs/cd904311/tmp/aienos-h, main = 603c91d8ec2e6b1d7e2db25591275662eb5c92f0 (`git rev-parse HEAD`).

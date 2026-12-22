@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega plan IR and verified plan cache (OMEGA_PLAN_REUSE)
 
 Code: `src/runtime/rx_plan.{c,h}` (plan IR, identity, cache, applicability,

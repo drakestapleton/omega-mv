@@ -1,6 +1,6 @@
-/* SPDX-License-Identifier: Apache-2.0
- * bridge/tensorfold-omega/tests/test_c_abi.c
- *
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+/* bridge/tensorfold-omega/tests/test_c_abi.c
  * Independent C ABI v2 caller verifying:
  *   1. omega2_ident_tf_omega_unit() + omega2_tf_omega_ident()
  *   2. Zero-drift Live Arboris MoE observe/predict + read-only table preservation

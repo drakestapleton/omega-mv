@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 — Stdlib Mode (Node v22 / Deno 2.9, V8)
 // Uses built-in JS/Node standard library primitives:
 //   - node:crypto (SHA-256, ChaCha20-Poly1305 AEAD)

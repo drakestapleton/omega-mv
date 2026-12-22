@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # GPU structured warp reconvergence (omega #308)
 
 > **Historical Design Note:** Preserved record of PR #308 (`feat/gpu-reconvergence-308`, `evidence/gpu-reconv-308/`). First-party code in `omega-mv` has since migrated to pure seeded `.om`.

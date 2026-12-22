@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # aienux/spark/run_phase3_gate.sh: Complete host + 20-core QEMU virt verification gate
 # for Phase 3 Unified SPARK.EFI Wiring (spark-glue).
 # Strictly host/QEMU-only; ZERO Spark GPU/ESP/SSD/live-service disruption.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/amd: the AMD gfx942 back end
 
 Seeded Omega that targets the AMD Instinct MI300X (gfx942) through the Linux KFD interface, without

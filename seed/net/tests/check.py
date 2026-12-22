@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """seed/net/tests/check.py -- host check of seed/net/http.om (omega-mv #788).
 
 Python is only the referee here: it builds the corpus, computes expected results with an

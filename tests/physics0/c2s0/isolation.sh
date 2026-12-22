@@ -1,7 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 Drake Stapleton (AIEN / aien-dev)
-#
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # C2S-0 isolation + L16 vocabulary canary + dual-scorer independence check.
 # Prints C2S0_ISOLATION_L16: PASS|FAIL.
 

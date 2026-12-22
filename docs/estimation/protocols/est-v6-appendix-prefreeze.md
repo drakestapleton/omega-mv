@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # ESTIMATION v6 pre-freeze development appendix (D1 only, NOT FROZEN)
 
 Companion to `est-v6.md` (a PROPOSAL, sha256 in section 7). This appendix is

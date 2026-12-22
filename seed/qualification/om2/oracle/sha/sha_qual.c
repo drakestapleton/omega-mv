@@ -1,12 +1,12 @@
-/* SPDX-License-Identifier: Apache-2.0
- * ORACLE (outside the delivered closure). OM-2 qualification, L836 (#748), task phaseB/sha-f5d14cb2.
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+/* ORACLE (outside the delivered closure). OM-2 qualification, L836 (#748), task phaseB/sha-f5d14cb2.
  * Independent C driver for the OM-2 SHA unit om/sha256/sha256-om2.om bound through the omega-bridge
  * ABI v2 generator. It never computes SHA-256 itself: every expected digest comes from
  * /usr/bin/sha256sum (child process fed through a pipe), from the Phase A fixture file (external
  * oracles), or is a self-consistency relation (copy == original, hash == stream).
  * Calls go through the raw omega2_* symbols so a nonzero status is observed (TRAP line), never an
  * abort; the bridge-generated omega_api.h supplies sha256_ctx only.
- *
  * Build (see PROVENANCE.txt):
  *   gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I<bind> sha_qual.c -L<bind> -lomega_native \
  *       -Wl,-rpath,<bind> -o sha_qual

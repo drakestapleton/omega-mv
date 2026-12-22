@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Spark GB10 Energy Head-to-Head Protocol ("Joules per Answer")
 
 Status: **M1.1 amendment to M1 at `e68f8c89a`** (CPU-only preparation; M2 and M4 conditional; **M3 HELD on L1340**).

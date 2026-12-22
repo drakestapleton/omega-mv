@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Evidentia OMEV02 Prover Setup and Reference (`seed/verified`)
 
 This document pins the Evidentia `OMEV02` native proof toolchain used to author and machine-check zero-axiom formal compiler proofs under `seed/verified/proofs/`.

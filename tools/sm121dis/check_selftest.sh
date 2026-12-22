@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only fixture: identical output cannot excuse a failed decoder process.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

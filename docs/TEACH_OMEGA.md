@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # One small Omega program: source, executable, and the identity boundary
 
 > **Historical Lesson Snapshot (pre-2026-12-17 C-to-OM closure):** This lesson compares the seeded `.om` fixture against the legacy C `OmegaProgram` files that have since been retired to pure seeded `.om` (see [C-TO-OM-INVENTORY.md](migration/C-TO-OM-INVENTORY.md)). Canonical forge: `https://interplane.io/drakestapleton/omega-mv` (`aien-dev` GitHub links below are historical).

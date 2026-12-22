@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # CPU-only Blackwell matmul oracle/spec/conversions, MoE planner, and IR codegen wrappers in pure seeded OM-2
 # (twins of src/omega_blackwell_matmul.c, src/omega_gpu_moe_plan.c,
 # src/omega_blackwell_codegen_attn.c, src/omega_blackwell_codegen_pf.c).

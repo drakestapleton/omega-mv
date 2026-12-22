@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Stable Diagnostics Specification (v1)
 
 Defined under milestone A of issue #655 and essay priorities 1/2.

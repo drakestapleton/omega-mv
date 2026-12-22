@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/om-agent-check/`: Agent-First Pure Seeded OM-2 Compiler Diagnostics & Check Interface
 
 Pure seeded OM-2 diagnostic engine, wrapper generator, byte-span mapper, runtime trap decoder, public-example verifier, and deterministic patcher designed with **coding agents as the primary users of the compiler and runtime**.

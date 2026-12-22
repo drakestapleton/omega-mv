@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1 lane 7 (effect requests) and lane 6 (World view): differential qualification of
 # the OM-2 modules the omega binary runs (src/visor/visor_effect_request.om, visor_world.om)
 # against the C they replace (src/visor/visor_effect_request.c, visor_world.c), and the probe test

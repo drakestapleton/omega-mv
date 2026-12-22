@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Python explicit-mask u64 adapter, profile `python-explicit-u64-pure-v1` (#627)
 
 Status: experimental, author-tested (TESTED), not QUALIFIED and not merge-approved. Lane Python of

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Convert a native 80-byte binary router trace archive to CSV for lookahead A/B."""
 import csv
 import hashlib

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # ng-front kernel copies: provenance
 
 These thirteen `.om` files are verbatim copies of the ng-bench lane's frozen kernels, taken by

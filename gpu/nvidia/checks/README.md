@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/nvidia/checks: Omega checks for part of CUDApp tests and tools
 
 CUDApp keeps its tests and tools in C, Python and shell (`tests/`, `tools/`). This directory is one slice of porting them to Omega, not the whole port: the checks listed in `checks.tsv` with the tables of expected values they read, their gate, and an inventory that lists every file of `tests/` and `tools/` with its status, so what is still open is counted in `INVENTORY.tsv` rather than claimed done.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Chapter 6: Zero-CUDA GPU Architecture & Native LLM Inference
 
 ## 6.1 How Omega Drives GPUs Without CUDA, HIP, Vulkan, or `libc`

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # SPEC_GAPS: independent scorer (lane D) for EXP-001
 
 Status (CAL-0 fix round): every gap below is resolved or accepted with a reason in

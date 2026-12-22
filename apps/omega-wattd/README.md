@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/omega-wattd`: Pure Seeded OM-2 Whole-Unit Power, Thermal CBF & Fan Planner (DGX Spark GB10)
 
 Pure seeded OM-2 whole-unit power, thermal Control Barrier Function (CBF), and anticipatory pre-cooling controller for DGX Spark GB10 (Blackwell SM121 / GB20B + 20-core Grace ARMv9). Zero C, zero Python on the production path, zero `nvidia.ko` dependency for live silicon sensing, and zero telemetry.

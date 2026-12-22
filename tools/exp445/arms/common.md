@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 You write a small program for the Omega machine. The task says which function to write: its name,
 its parameter types and its return type. You may add helper functions before it.
 

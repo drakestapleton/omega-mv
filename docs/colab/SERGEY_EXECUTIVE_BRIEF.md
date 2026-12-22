@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega as a Proof-Carrying StableHLO & Zero-CUDA PJRT Prototype for Google's 2027 AI Stack
 
 **For Sergey Brin and Google AI Infrastructure Leadership** | **Author:** Drake Stapleton | **Date:** 2026-12-18

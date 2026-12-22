@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `si/editors/vscode/` came from `vscode-omega` (2026-11-18)
 
 Source: `vscode-omega` (`rad:z2cJRW4NtoaUva2wZCPiqxXpMBktn`) main `74ac113b48bba427d6b2cba5452a1f6a02d9eac8`, from a fresh clone of `https://interplane.io/projects/vscode-omega/repo.git`.

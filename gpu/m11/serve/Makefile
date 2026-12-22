@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build, download pinned inputs and exercise the offline gates. Never creates a Droplet.
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c

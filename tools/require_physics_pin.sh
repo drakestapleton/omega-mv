@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # require_physics_pin.sh PHYSICS_DIR
 # omega#456: the chip runners build against a Physics checkout given on their command line (default
 # ~/workspace/physics-own30b-k). They build single targets, so the Makefile's check-physics-lock (run by `all`)

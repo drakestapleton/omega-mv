@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate6.sh -- the checks of rung 6, "GPU words from the same chain" (seed/sm121/README.md). Run from the repo root:
 #   sh seed/sm121/gate6.sh
 # 1. the reference tool (sm121list, built from the repo's own GPU code generators, never part of seed/) writes every

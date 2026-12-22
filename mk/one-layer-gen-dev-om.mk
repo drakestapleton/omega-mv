@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 twin of tests/one_layer/generalization/dev/gen_expected.c (devgen01..devgen10).
 # gen_expected.c stays live because it is SHA-256 pinned in protocol.json and gencheck.
 # Pure seeded OM-2, physics-free, host-only.

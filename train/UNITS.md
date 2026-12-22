@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # train/: Pure-Omega units (87 verified units)
 
 This layer holds **272 pure-Omega (`.om`) files** on disk across **5 canonical Interplane repositories** (full Git history preserved under `train/import/<repo>/`), plus native Omega Forge (`train/forge/`, 52 `.om` files, M1-M6 + 6 zero-axiom Evidentia `OMEV02` proofs).

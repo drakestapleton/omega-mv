@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure-Omega Physics-Driven, Proof-Carrying Tile Compiler (`gpu/tile/`)
 
 **What this unlocks:** Instead of artificial node/register caps or multi-second black-box GPU JITs, `gpu/tile/` synthesizes schedules against information-theoretic Shannon bit-entropy (`385,024 B` packed for `4,096` 2-expert `K=16` MXFP4 MoE tiles) and live-calibrated hardware Roofline cycle floors, proves zero spills statically in `O(nodes)` with tamper-evident 96-byte `OM3C01` certificates, emits 4,368-state `0-ULP` exhaustively proved kernels across five native backends (SPIR-V 1.2, Intel Xe2/Xe3/Xe3P 128-bit EU ISA, NVIDIA Blackwell SM121 SASS, NVIDIA Hopper SM90 SASS with an in-process H200 SXM measurement of `105.458 tok/s`, and 128-bit AArch64 NEON SIMD at `28.4x` speedup on DGX Spark Grace / `10.69x` on Apple Silicon), and fails closed (`exit 74`) on any speed, byte, or spill regression.

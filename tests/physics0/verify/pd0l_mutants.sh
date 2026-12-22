@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # pd0l_mutants.sh -- negative controls for tests/physics0/verify/pd0l_parity.sh.
 #
 # Each mutant is one deliberate fault in the OM-2 ports the differential qualifies: the ladder checker

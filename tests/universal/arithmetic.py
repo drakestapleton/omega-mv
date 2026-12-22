@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """CPython bigint reference and explicitly different masked-u64 reference."""
 import sys
 mode = sys.argv[1]

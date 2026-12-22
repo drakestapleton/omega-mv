@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `OMRZ01`: Omega Realizer Unified Strand Capsule (`V1`)
 
 - **Magic:** `OMRZ01\0\0` (8 bytes, ASCII `4f 4d 52 5a 30 31 00 00`)

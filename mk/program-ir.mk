@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Canonical binary Program IR codec (src/omega_program_ir.om, twin of src/omega_program_ir.c).
 # Pure seeded OM-2, physics-free, host-only.
 PROGRAM_IR_OMC ?= seed/out/omc

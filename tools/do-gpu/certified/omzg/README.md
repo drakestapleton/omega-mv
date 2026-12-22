@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Verify a GPU settlement using OMZG01
 
 The `checked` build adds a Goldilocks STARK packet to the [existing settlement](../SETTLEMENT.md). It preserves the admission and settlement proofs and records the worker's actual exit status. The two archived runs cost an estimated 11 and 32 US cents. The second one timed out while downloading weights. Both packets verify.

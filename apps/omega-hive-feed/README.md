@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Hive Feed (`apps/omega-hive-feed`)
 
 Pure seeded-OM-2 (`om2`) **Interplane Live Hive Feed & Historical Model-Usage SVG Graph Engine** designed for `https://interplane.io/hive/` (linked from `/how-it-works/` and `/mission/`).

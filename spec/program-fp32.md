@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # FP32 in the program IR (amendment, E1 gap row 12)
 
 Status: implemented on branch e1-gap-close-2. Amends the ratified type table

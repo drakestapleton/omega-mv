@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gen.sh DIR -- write the gate-nocaps units into DIR, one NAME.om each, with NAME.want holding the
 # exit status the compiled program must give. Each unit is far past a capacity of omc f4fa7951.
 set -eu

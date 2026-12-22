@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/stablehlo: OSC IR scalar unit to StableHLO (Google TPU path, first rung)
 
 `irstablehlo.om` is a handwritten Omega program. It reads one OSC IR unit on stdin and writes a

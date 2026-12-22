@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # cfuncs.awk -- prints the name of every function a C file DEFINES with external linkage (not
 # `static`), one per line, in source order. Used by tools/migration/parity_check.sh.
 # Comments and string/character literals are removed and preprocessor lines dropped; then, at

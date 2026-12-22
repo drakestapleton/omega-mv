@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate5.sh -- the checks of rung 5, "Atlas reborn" (seed/README.md). Run from the repo root:
 #   sh seed/atlas/gate5.sh [<atlas folder>]      (default ~/workspace/atlas, only read)
 # 1. asm2 builds the Atlas image from seed/atlas/atlas.s2; a second build gives the same bytes;

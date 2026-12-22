@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-pools.sh [OMC] -- run-time pools (docs/RUNTIME-POOLS.md sections 3, 4, 5, 7 and 11). The compiler
 # under test is the argument, else $OMC, else seed/out/omc. The control CTRL (environment) defaults to the
 # base omc 1e628c80..., read from history (f615b139), with the pinned bool-field correction and the rules

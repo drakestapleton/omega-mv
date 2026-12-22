@@ -1,4 +1,5 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # origsel_indep: independent recomputer of the ORIGSEL v1.1 report
 
 The external referee for Turing-profile-ORIGSEL-v1.1 (omega-mv #700). Originally

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Inkling-2-Mini Seeded Omega SM121 Kernels & Native GB10 Decoder
 
 This directory is **100% pure seeded Omega (`.om`)**: zero Python, zero C, zero `libc`, and zero CUDA (`libcuda.so.1` / `nvcc` / `ptxas`) anywhere. It contains:

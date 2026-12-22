@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Source-aware upper layer v2
 
 Issue #621, source-aware v2 (ledger L832). Additive to `source-aware-v1.md`, which is not edited and

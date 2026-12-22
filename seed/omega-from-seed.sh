@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # omega-from-seed.sh -- compatibility entry point for the pure seeded-Omega birth coordinator.
 # All birth logic (Rung-0..5: seed0 -> hex1 -> asm2 -> om4 -> omc_boot 3-stage fixpoint ->
 # diaggen -> 8-case size-record -> 4 names-pass probes; Rung-6: omc_compose -> omc-uni.units ->

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Runtime API v0: independent review record (omega-mv#594, PR #955)
 
 This file is the review record that `docs/runtime/API.md` cites. It summarises two read-only review lanes; their full

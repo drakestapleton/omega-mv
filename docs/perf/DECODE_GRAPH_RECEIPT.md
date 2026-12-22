@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Decode-graph performance receipt (`omega-decode-graph-receipt/1`)
 
 Lane P1 of aien-architecture#233. `tools/dgraph_receipt.c` turns one existing run of the decode-graph

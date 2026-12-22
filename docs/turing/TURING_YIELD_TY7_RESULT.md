@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Turing Yield TY-7 result: V0 FAIL (as predicted), conditional gain PASS
 
 **Under measurement profile V0, the 27B (qwen3.8-27b-fp8 on our omega-qwen38 engine) did NOT reduce total

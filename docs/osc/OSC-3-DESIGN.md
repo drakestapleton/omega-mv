@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OSC-3 design: the third Omega Systems Core compiler slice
 
 OSC-3 slice; not a general Omega compiler; no self-hosting.

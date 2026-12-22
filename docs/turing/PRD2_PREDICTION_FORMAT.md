@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PRD2: mixture-capable prediction format (EXP-002D Stage A)
 
 Status: PROTOCOL FREEZE for EXP-002D row 28. Written and hashed before any test vector or

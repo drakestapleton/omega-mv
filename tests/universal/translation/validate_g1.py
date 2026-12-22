@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Independent G1 translation validation (#623) against spec/universal/translation-v1.md.
 
 Five representations of every F1 positive and every accepted c_import_controls.py boundary are compared on

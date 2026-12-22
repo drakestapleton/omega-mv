@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega capability query IR (OMEGA_CAPABILITY_QUERY)
 
 Code: `src/runtime/rx_capq.{c,h}`. Test: `tests/runtime/rx_capability_query.c`,

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Independent Omega interpreter for compiler qualification
 
 `omega_ref.om` is the pure seeded OM-2 independent test oracle (ported from the

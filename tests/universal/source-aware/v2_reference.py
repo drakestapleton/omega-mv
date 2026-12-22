@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Independent source-aware v2 reference decoder (#623), written from spec/universal/source-aware-v2.md
 (section 5 decode order, normative for v1 and v2) and the v1 typed registry it keeps; no codec source is
 read. `--sa` runs a differential against a native codec (build/L832/sa): every request goes to the native

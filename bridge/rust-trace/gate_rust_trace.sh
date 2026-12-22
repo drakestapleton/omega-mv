@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # bridge/rust-trace/gate_rust_trace.sh
 # End-to-end verification runner for the Universal Byte-Traceable Rust FFI Hook.
 # Designed to run strictly on DGX Spark (Linux AArch64) with seeded omc, gcc/ar, cargo, and Lean 4.

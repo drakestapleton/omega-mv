@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMEGA Blackwell Tensor MatMul Specification (Milestone 18)
 
 Canonical Reference: `SPEC-ACCEL-M18` (`docs/milestone-18-spec.md` in `aien-architecture`)

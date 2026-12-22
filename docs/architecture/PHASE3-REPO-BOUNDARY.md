@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Phase 3: `omega-mv` Monorepo Boundary & Spin-Out Plan
 
 Grounded in `omega-mv` (2026-11-23). Keeps `omega-mv` focused on the core seeded compiler (`seed/`) and pure OM-2 GPU/runtime stack (`om/gpu/`, `gpu/`) while charting non-destructive spin-outs for standalone apps and retired C legacy.

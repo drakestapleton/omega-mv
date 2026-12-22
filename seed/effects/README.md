@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # effects: capability manifest derived from Omega source
 
 A seeded-Omega program reaches the kernel only through the closed keyword set in

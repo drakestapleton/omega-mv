@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Visor World RxWorld snapshot (src/visor/rx/visor_world_rx.om, twin of src/visor/rx/visor_world_rx.c).
 # Pure seeded OM-2, physics-free, host-only.
 VISOR_WORLD_RX_OM_OMC ?= seed/out/omc

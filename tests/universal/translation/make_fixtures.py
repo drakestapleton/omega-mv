@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Fixture set F1 (spec/universal/translation-v1.md section 8): the exact sources of the reviewed C import
 gate, identified by SHA256. `--check` fails if fixtures-f1.json no longer matches c_import_gate.py."""
 import hashlib, importlib.util, json, sys

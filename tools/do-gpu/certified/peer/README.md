@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Public workloads on a rented GPU
 
 This optional build of the [settlement runner](../SETTLEMENT.md) checks the

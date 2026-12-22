@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Universal Optimizer Ecosystem
 
 > Hub-and-spoke fleet of 11 public standalone repositories (historical snapshot pinned to `omega-mv` `5132074dcc8a4a55e7acaa06be9d9b8698ead402`, historical `seed/out/omc` SHA-256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`, `OMEGA_ABI_2.0`). Current `omega-mv` HEAD `97891cb36` ships Rung-6 M6 `seed/out/omc` (`7b9a72400e1e701bb2b5226b144a5683564aa9bf43d580caf181b13bcbe9eae7`).

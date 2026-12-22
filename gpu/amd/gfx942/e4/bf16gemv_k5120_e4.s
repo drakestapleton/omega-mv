@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E4 MI300X/MI325X (gfx942) 4-row/WG x 5-wave (320-thread) dual-buffered Split-K BF16 GEMV for K=5120 (lm_head).
 // Grid: (ceil(M/4), 1), workgroup: 320 threads (5 waves), 64 VGPRs, 48 SGPRs, 80 B LDS.
 // Each wave executes two overlapping 512-col blocks (5*1024 = 5120 exact) with zero K-loop overhead.

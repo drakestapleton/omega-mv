@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/stablehlo/gate-google-wedge.sh
 # End-to-end Pure Seeded OM-2 verification gate for the Google 2027 StableHLO + PJRT wedge:
 #   1. Deterministic irstablehlo (7 canonical cases, double-run byte-identical SHA-256)

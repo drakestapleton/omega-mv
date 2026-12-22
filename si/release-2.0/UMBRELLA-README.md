@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 ![Sovereign Intelligence 2.0](../release-1.0/launch-kit/assets/si_1_0_hero_banner.jpg)
 
 # Sovereign Intelligence 2.0

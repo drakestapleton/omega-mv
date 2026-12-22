@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/substrate/m3_translation_val/`: Per-Binary Translation Validation, `HUSKBD1` Ed25519 Sealing & Live `execpure`
 
 ## What This Unlocks

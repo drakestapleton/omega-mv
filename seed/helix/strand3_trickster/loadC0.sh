@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # loadC0.sh -- turn seedC0.c0 (colon-separated hex bytes with '%' comments) into the 404-byte W^X binary.
 set -eu
 [ "$#" -eq 2 ] || { printf 'usage: loadC0.sh INPUT OUTPUT\n' >&2; exit 2; }

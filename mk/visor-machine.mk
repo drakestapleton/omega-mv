@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1 lane 5 (machine + realization lab) test targets, pure seeded OM-2.
 # The retired C lane linked the Blackwell realize objects into its test (visor_machine.c held a
 # weak omega_blackwell_get_machine_id); src/visor/visor_machine.om carries the declared Blackwell

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Drop the inverted-lifetime check and require the named assertion to fail.
 # A mutant that still prints a passing inverted_lifetime_masks_overflow is a miss.
 set -eu

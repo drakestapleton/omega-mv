@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/h2h/run-h2h.sh: Fair same-box cloud H2H benchmark harness:
 #   Pure Seeded OM-2 (omega-e4) vs vLLM vs SGLang on AMD MI325X & NVIDIA H200/H100.
 # Usage: bash run-h2h.sh --arch amd|nv --engines vllm|sglang|both [--dry]

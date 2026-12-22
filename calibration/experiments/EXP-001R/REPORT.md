@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EXP-001 compression bridge: report
 
 EXP_001_COMPRESSION_BRIDGE = PASS

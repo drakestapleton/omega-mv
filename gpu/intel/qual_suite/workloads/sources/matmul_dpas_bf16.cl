@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // R5 Qualification Workload: matmul_dpas_bf16 (TI_OP_XMX_DPAS_BF16)
 // OpenCL C reference kernel for Intel IGC (ocloc) across xe2 / xe2-b60 / xe3-ptl / xe3p-cri.
 

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PD0 protocol v2, revision 2
 
 Status: implemented in the omega world binary (`src/physics0/pd0_world.c`, `pd0_wire.h`).

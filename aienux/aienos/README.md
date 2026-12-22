@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # aienux/aienos
 
 Pure-Omega ARMv8-A EL2 hypervisor, MacBoard VM, and voice/control desktop runtime imported from Interplane `aienos` (`bc9d8112477d`).

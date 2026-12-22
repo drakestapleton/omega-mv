@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // flush576.s: gfx942 streaming L2+MALL cache-line eviction kernel (1 load per 64 B cache line).
 // Kernargs (24 bytes): 0:buf_ptr(u64), 8:out_ptr(u64), 16:n_bytes(u32), 20:n_groups(u32).
 .text

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AArch64 legacy instruction encoder (src/aarch64_encoder.om, twin of src/aarch64_encoder.c).
 # Pure seeded OM-2, physics-free, host-only.
 A64_ENC_OM_OMC ?= seed/out/omc

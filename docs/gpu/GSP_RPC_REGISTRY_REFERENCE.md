@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # GSP-RM RPC, Control & Registry Reference for GB20B Compute Bring-Up
 
 > **Scope:** This document specifies wire formats, RPC function/event IDs, RM object class IDs, RM control command IDs, and registry table layouts needed for pure-Omega compute bring-up on NVIDIA GB10 (DGX Spark, verified silicon identity `GB20B`). Every constant and struct layout is cross-referenced to verified pure-Omega units in this repository (`gpu/driver/`, `gpu/nvidia/native/`) or explicitly labeled by verification state.

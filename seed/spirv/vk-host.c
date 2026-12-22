@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // INTERIM verification host: runs one vkspirv GLCompute entry point on one
 // build-pinned Vulkan driver. It never generates IR or SPIR-V and is not
 // part of the translator. Successor: seed/spirv/vkhost.om, Omega's own Vulkan

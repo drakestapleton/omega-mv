@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # GEN-1: pure seeded OM-2 generalization protocol tools (legacy C retired).
 ifndef GEN_PROTOCOL_MK
 GEN_PROTOCOL_MK := 1

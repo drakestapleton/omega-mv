@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # sat_mutants.sh -- negative controls for tests/checker2/sat_parity.sh.
 #
 # Each mutant is one deliberate fault in the shipped OM-2 solver src/checker2/untrusted/c2sat.om.

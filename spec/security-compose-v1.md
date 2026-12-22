@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Security composition profile SC1, revision 2
 
 Status: reviewed implementation contract; qualification remains per obligation, never a blanket PASS. Revision 2 supersedes the draft hash `8bc52be7a480e279fb77673648a2f7775ba6d4841a8b1e6c427531b25d4d1860` after independent review exposed mismatched consumer assumptions. Earlier receipts retain that draft identity; they do not automatically qualify this revision.

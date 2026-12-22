@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # BRN-10 Brownian discovery results (Wave 1)
 
 **BRN-10 verdict: PASS** (profile v1.5, attempt 2): the sealed protocol completed with no applicable stop condition, and all 12 primary cells received an outcome. A PASS says the protocol ran cleanly and every cell was classified; it is not a discovery claim.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # TURING Yield: a decodable bitstream in Omega (L111)
 
 Drake, 2026-10-19 (ledger L111): "decodable bitstream for TURING Yield: a real lossless coder ...

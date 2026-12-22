@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # MIXED_ALGEBRA_DIGITAL_V1: closure gate (pre-registration)
 
 Status: PRE-REGISTERED. This file is committed before any timed run of the

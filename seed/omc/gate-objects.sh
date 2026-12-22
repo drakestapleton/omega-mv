@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Python is an independent object test oracle, not a native linker dependency.
 set -eu
 R=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)

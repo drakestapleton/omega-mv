@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build all pure seeded OM-2 binaries for omega-immune with pinned omc SHA-256 verification.
 set -eu
 

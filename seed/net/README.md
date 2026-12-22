@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/net: HTTP/1.1 in seeded Omega
 
 `http.om` is a bounded HTTP/1.1 server and client written in seeded Omega (OM-2 profile),

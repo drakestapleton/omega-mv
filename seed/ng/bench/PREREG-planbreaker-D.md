@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PREREG addendum 2: D8 plan-breaker variant D (fib A aligned to 64 B) (lane ng-bench)
 
 Written 2026-11-07 ~08:14Z, after the first plan-breaker round (`PREREG-planbreaker.md`) had started timing, so D

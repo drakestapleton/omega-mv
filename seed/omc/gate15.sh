@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate15.sh -- refusal-code conformance and the error-code registry (issue #797).
 # Every emitted or io code in seed/omc/error-codes.reg has at least one minimal case here: codes 1..25
 # and 27..30 (26 has no emitting site), including the IR-mode contract refusal (#791). Each case must

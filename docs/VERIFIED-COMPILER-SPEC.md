@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Verified Compiler Specification (`omc_v0`: Phase 0 Vertical Slice + Phase 1 Seam Closure)
 
 ```text

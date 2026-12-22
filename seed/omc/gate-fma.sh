@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Candidate-only AArch64 FMADD and exact-literal negative controls. No production pin is changed.
 # Requires the settled source's seed fixpoint in seed/out/omc. All transforms and compilers are seeded .om.
 set -eu

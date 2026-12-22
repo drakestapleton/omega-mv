@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # aienux: the OS layer of Sovereign Intelligence (SI)
 
 Aienux is the operating system layer of Sovereign Intelligence (SI). The [unit ledger](units.tsv) gives the ordered Omega sources for each build. [Import notes](import/step2-om/README.md) document provenance. The [SI2 runtime](si2/README.md) uses the local omgc build.

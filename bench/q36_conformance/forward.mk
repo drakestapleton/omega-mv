@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # GNU make >= 4.3. Build in a fresh private directory. A failed run stays available.
 # The native plan defines the graph. Cells preserve reduction order across time.
 SHELL := /bin/bash

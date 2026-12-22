@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # bridge/abi-v2-spec/gate_abi_v2.sh:
 # RM7 Formal ABI v2 & Multi-Language Trap/Contract + FR-7 Shared-Object Qualification Gate.
 # Runs on Linux AArch64 (DGX Spark) using pinned seed/out/omc (zero network, zero telemetry).

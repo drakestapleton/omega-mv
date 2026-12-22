@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 kit=$(CDPATH= cd -- "$1" && pwd)

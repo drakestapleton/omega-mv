@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # pd0v_mutants.sh -- negative controls for tests/physics0/verify/pd0v_parity.sh.
 #
 # Each mutant is one deliberate fault in an OM-2 port of the PD-0 verifier library (pd0_fmt.om,

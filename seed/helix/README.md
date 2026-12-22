@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/helix/`: The Proof-Carrying Evolutionary Helix (Phases 1-4)
 
 > **Policy & Pin Note:** Historical receipts below reference older `seed/out/omc` pins (`708fdc0f...`, `85b84c6d...`) and historical Lean 4.36.0 replay proofs under `seed/helix/proofs/`. Current Rung-6 M6 `seed/out/omc` is `7b9a7240...` (`2,463,124 B`) at `HEAD 97891cb36` (see [`seed/README.md`](../README.md)). New formal proofs use **Evidentia `OMEV02`** (`.evp` / `.omev2`); existing Lean 4 files are preserved for historical replay only.

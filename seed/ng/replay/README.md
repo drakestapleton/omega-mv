@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/ng/replay/` - Stage 2 (Pillar 4): Reversible & Counterfactual Time-Travel Execution
 
 Pure seeded OM-2 (`.om`) implementation of Sovereign Intelligence 2.0 Stage 2:

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/omega-morph`: Poly-Silicon Chameleon Executables (`OMMP01`)
 
 > **One signed, hardware-independent executable that morphs on arrival to run across CPUs, GPUs, WebAssembly, and SPIR-V: verified before a single byte of machine code is emitted.**

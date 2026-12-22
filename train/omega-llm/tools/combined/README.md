@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Combined OmegaLLM coding solver
 
 On AArch64 Linux, run `build.sh NEW_KIT` from this directory. The build uses the repository seed compiler and builds the formalizer, sketcher, synthesizer and native router. Install the CPU Helix sampler as `NEW_KIT/ollm`, its merge table as `merges.bin`, and its round 6 checkpoint as `r6.ck`. Keep private weights in your own kit. Run `test.sh NEW_KIT` to exercise the routing with synthetic neural outputs and the real compiler and symbolic engines.

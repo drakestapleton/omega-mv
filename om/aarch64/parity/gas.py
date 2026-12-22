@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """gas.py CORPDIR OUTDIR WORKDIR: cross-check words that aarch64.om wrote against GNU as.
 
 For each encoder stream eNN_*, up to 200 records whose .om output is a word (evenly spaced over the

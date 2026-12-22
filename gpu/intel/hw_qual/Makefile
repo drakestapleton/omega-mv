@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/intel/hw_qual/Makefile: Build & run pure seeded OM-2 Intel Hardware Qualification Package.
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../../..)

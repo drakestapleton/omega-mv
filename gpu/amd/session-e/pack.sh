@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/amd/session-e/pack.sh: Build self-contained zero-build-on-target x86-64 MI300X/MI325X
 # Session E bundle (E4 5/6/8-wave kernels + omega-serve-amd + vLLM H2H harness).
 # Usage: sh gpu/amd/session-e/pack.sh OUT_DIR

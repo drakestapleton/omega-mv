@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v1.0 - Rust competitor (zero external crates).
 // Compile: rustc -O -o crucible_rust_llvm crucible.rs | rustc -O -Zcodegen-backend=...forge... -o crucible_rust_forge crucible.rs
 use std::env;

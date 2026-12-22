@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1 lane 1 (semantic inspection) and lane 5 (machine view): differential
 # qualification of the OM-2 modules the omega binary runs (src/visor/visor_semantic.om,
 # src/visor/visor_machine.om) against the retired C they replaced (src/visor/visor_semantic.c,

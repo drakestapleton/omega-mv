@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # OM-2 qualification L836 (#748), phaseB/sha-f5d14cb2: source mutants of om/sha256/sha256-om2.om.
 # For each NAME.from/NAME.to pair in this folder (and the unmutated CONTROL): the .from bytes must
 # occur exactly once in the unit (else INVALID); a scratch copy gets them replaced by the .to bytes,

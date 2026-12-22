@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Crumbline adapter (Omega as a Crumb v1 learner)
 
 Crumbline is the AIEN training curriculum of unlabeled input/output

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Independent Rust development oracle; explicit wrapping regardless of build mode.
 use std::io::{self, Read};
 fn main() {

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate16.sh -- named integer constants and loop bounds. `const NAME TYPE INTEGER` is a top-level typed
 # value, visible to later functions only (define before use). The first table runs programs and compares
 # exit status; the second requires a compile refusal with the exact code (including function mode, where

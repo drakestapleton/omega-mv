@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """om-bench (#653) task framework: family records, oracles and seeded input generators.
 
 Independent oracle code written by OmegaEval. Candidate lanes (OmegaIntent, OmegaMind, OmegaCorpus)

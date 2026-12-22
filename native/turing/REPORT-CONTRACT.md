@@ -1,4 +1,5 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # ORIGSEL evaluator contract (part of commit E, Turing-profile-ORIGSEL-v1.1)
 
 Two implementations compute the same report from the same raw inputs. The first is the seeded

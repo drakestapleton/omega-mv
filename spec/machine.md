@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Specification: Milestone 13 — Omega Machine Graph (`OMEGA_MACHINE_GRAPH`)
 
 ```text

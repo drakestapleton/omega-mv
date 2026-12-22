@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Q36 inference conformance
 
 Two implementations can both select their highest logit at temperature zero and still choose different tokens. This suite holds the input tokens fixed, evaluates the checkpoint independently and records where the calculations disagree. It also tests whether a given rounding policy can change the decision.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Protocol conformance: CAL-0 and EXP-001
 
 > Historical note: Cited C source paths (`tools/turing_cal_eval.c`, `src/turing/tc_range.c`, `src/turing/tc_rans.c`) predate the pure seeded OM-2 migration and are no longer in tree (`calibration/scripts/power_simulation.c` remains alongside `power_simulation.om`).

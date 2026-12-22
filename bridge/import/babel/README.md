@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `bridge/babel/` came from `babel` (2026-11-18)
 
 Source: `babel` (`rad:z3NKsT1A9VzBVsa5ycpHG2hKZTriE`) main `fa3206995222ef4bf328949bfe5d334cbe0b967a`, from a fresh clone of `https://interplane.io/projects/babel/repo.git`.

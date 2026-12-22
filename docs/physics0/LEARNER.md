@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PD-0 learner (Physics-0 Discovery Engine, Direction 4)
 
 The first genuine Physics-0 learner. It never sees the generators, the world

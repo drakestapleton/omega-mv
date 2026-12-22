@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # 4-Strand Architect–Builder RLVR Pipeline (`seed/helix/ollm_factory/`)
 
 Pure seeded-Omega implementation of the **4-Strand Architect–Builder RLVR Plan** for a single DGX Spark (NVIDIA GB10), unifying:

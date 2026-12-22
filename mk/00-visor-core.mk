@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1 (lead-owned). The `omega` binary and every Visor lane and test
 # are 100% pure seeded OM-2 and PHYSICS-FREE: compiled directly from $(OMEGA_OM_SRCS)
 # by seed/out/omc (zero Visor C remains).

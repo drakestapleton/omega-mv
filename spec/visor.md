@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Visor V1 — terminal-first semantic interface
 
 Status: V1 (terminal viewport). Start commit `ceb68d69b6d0b6b11066d4a64f9fadc3f7bf21b5`.

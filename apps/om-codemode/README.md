@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `om-codemode`: Sub-Millisecond Pure-Omega Pure-Compute Sandbox
 
 `om-codemode` compiles untrusted Omega (`.om`) compute snippets with a SHA-256-pinned seeded `omc` compiler and runs them inside Omega's kernel-enforced `execpure` sandbox — with zero libc, zero Docker/container daemon, zero Python/Node runtime, and sub-millisecond sandbox execution.

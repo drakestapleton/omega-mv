@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # nextfuzz.sh N REF [OTHER] -- the next-word fuzz over the om4 words (decision 22, OMEGESE.md section 9).
 # N random programs from nextgen.awk (seeds 1..N): REF must accept each. Then each program cut after every
 # word, and each program with one word replaced by a word from the vocabulary (one per word place): REF

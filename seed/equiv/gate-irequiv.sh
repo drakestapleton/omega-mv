@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Gate for seed/equiv/irequiv.om (issue 826): exhaustive u8/u16 equivalence of
 # OSC IR v1 scalar functions. Host CPU only; no C participates in checking.
 set -eu

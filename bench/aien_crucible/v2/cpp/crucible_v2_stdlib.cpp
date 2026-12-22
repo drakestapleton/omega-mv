@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 - Idiomatic C++20 stdlib reference implementation (M01..M14).
 // Uses std::vector, std::string, std::unordered_map, std::map, std::list,
 // std::sort, std::priority_queue, std::deque, std::thread, std::atomic,

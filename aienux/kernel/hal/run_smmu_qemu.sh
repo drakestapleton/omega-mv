@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # aienux/kernel/hal/run_smmu_qemu.sh [EFI_OMC]: build smmu_qemu_test.om as a target a64efi PE32+ and run it
 # under qemu-system-aarch64 -M virt,iommu=smmuv3 with an edu DMA device. QEMU-only; touches no hardware.
 set -eu

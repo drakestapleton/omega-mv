@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
-
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Milestone A7 Formal Miter for Yosys SAT Verification of artisan_weave_ab (CAST opcode=8)
 // Proves unconditionally across all 64 domain states x0, x1 in {-2, 0, 2, 4, 6, 8, 10, 12}:
 //   1. Exact equivalence between artisan_weave_ab (Step A then Step B) and independent

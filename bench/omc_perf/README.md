@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Unified `omc` Performance & Regression Harness (`bench/omc_perf/`)
 
 One-command regression and performance tracking suite covering **all 22 pure-Omega benchmark workloads** across both the Fire comparison suite (`fire/`, 7 workloads) and the Forge comparison suite (`forge/`, 15 workloads including `matmul_neon`).

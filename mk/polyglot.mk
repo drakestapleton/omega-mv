@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # POLYGLOT-0 build and test targets (pure seeded OM-2). spec/polyglot-0.md
 #
 # Targets:

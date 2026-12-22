@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EST-2 / EST-3 protocol v1: real-signal replay and calibration (pre-registered)
 
 Workstream: ARCH-0020 (belief / estimation layer). This protocol is frozen by the

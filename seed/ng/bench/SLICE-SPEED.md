@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # SLICE SPEED S1: the first Omega NG slice against omc and gcc -O2 (lane ng-bench)
 
 Question (omp-queen-ng, 2026-11-07): how fast is code from the NG slice, front-m3 `3353ad67` to a64-m2 `e70c1234`,

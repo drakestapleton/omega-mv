@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 set -eu
 test -z "$(git status --porcelain)" || { echo 'Dirty tree' >&2; exit 1; }
 tmp=$(mktemp -d)

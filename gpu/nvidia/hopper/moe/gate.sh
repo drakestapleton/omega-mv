@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/nvidia/hopper/moe/gate.sh: Offline build + SASS disassembly + negative-control gate for Hopper SM90 MoE stack.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)

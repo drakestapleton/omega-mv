@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # blake3.om: BLAKE3 in seeded Omega
 
 `blake3.om` is a program-mode Omega port of `src/omega_blake3.c` (BLAKE3 default mode:

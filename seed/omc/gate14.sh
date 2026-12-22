@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate14.sh -- numeric conformance. Expected values were computed exactly in Wolfram Language through
 # the Wolfram MCP server (agenttools.wolfram.com, Wolfram 2026.09.15); the table and the exact
 # expressions are in evidence/SEED-0/num-conformance/wolfram.txt. The gate is independent of the

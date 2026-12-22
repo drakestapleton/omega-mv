@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Select programs with eight charged answers, seal them, then score them independently."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor

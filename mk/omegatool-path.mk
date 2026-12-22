@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # omegatool must not embed the omega checkout or physics path (CAND-2 prep). The physics
 # location is resolved at run time by src/omega_physics_dir.om; the resolution rule,
 # pin checks, and zero-embedded-path check run in pure seeded OM-2.

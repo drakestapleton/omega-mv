@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # CPU-only Blackwell SM121 SASS codegen in pure seeded OM-2 (wave 4:
 # twins of src/omega_blackwell_codegen{,_attn256,_pattn,_pattn256,_pfhost,_qg}.c).
 # Physics-free, host-only, zero GPU access.

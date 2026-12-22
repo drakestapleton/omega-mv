@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/nvidia/driver: what the device side needs
 
 `client.om` decides every driver command of the client's setup and teardown; it sends none. Each command is

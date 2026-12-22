@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched gdnparams_batch: exact match with gdnparams over B tokens.
 // Grid: (1, B), workgroup: 64 lanes (first 48 active).
 // ABI (52 bytes): a(0:8), b(8:8), A_log(16:8), dt_bias(24:8), decay(32:8), beta(40:8), B(48:4).

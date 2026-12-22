@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Oracle run, 2026-11-16
 
 Where it ran: the Wolfram kernel behind the Wolfram MCP (`WolframLanguageEvaluator`).

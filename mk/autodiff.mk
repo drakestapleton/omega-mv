@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M21 OMEGA_AUTODIFF (docs/autodiff/M21_OMEGA_AUTODIFF.md): reverse-mode tape
 # over the M20 tensor CPU tier. Pure seeded OM-2 under src/autodiff/.
 # Picked up by `-include mk/*.mk`. Not part of `all` or `test`. CPU only:

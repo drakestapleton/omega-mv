@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # verify_parity.sh -- differential qualification of the pure OM-2 verify lane
 # (src/visor/visor_verify.om: vver_verify_object, vver_verify_program, vver_format_text,
 # vver_format_json, and the V0/V1 execution it carries) against the C it replaced in the omega

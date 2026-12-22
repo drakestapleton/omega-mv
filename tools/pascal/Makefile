@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Offline build. The CUDA stub resolves symbols only and is never packaged.
 .DELETE_ON_ERROR:
 .DEFAULT_GOAL := all

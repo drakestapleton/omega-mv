@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3v2 MI300X (gfx942) 4-row/wave double-buffered streaming BF16 GEMV with v_pk_fma_f32.
 // Grid: (ceil(M/4), 1), workgroup: 64 lanes, 64 VGPRs (100% occupancy), 48 SGPRs.
 // Cuts lm_head wave launches from 124,160 -> 62,080 and halves x reads vs 2-row/wave.

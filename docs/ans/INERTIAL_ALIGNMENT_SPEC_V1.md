@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Inertial Alignment v1 (ANS, the Alignment Navigation System)
 
 Status: implemented in `src/ans/`, tested by `make test-inertial-alignment`.

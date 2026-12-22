@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Rust 2021 u64 wrapping profile v1 (#626, G2)
 
 Status: experimental, author-tested (TESTED), not QUALIFIED. Profile `rust-u64-wrapping-pure-v1`

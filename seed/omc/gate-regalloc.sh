@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-regalloc.sh [OMC] -- OM-2 dead-local register recycling, expression temp
 # reclamation/auto-spilling, and stack-slot spilling regression gate.
 set -eu

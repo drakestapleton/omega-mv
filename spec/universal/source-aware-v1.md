@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Source-aware upper layer v1
 
 Issue #621. Parent contract: omega.universal.semantics.v1 at stacked base

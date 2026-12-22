@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/nvidia/driver
 
 One slice of the CUDApp merge, not the move of a directory: new Omega for part of the decision logic still

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # POLYGLOT-0 lane B1: pure seeded OM-2 correctness gate (spec/polyglot-0.md).
 # test-polyglot-asm: builds and runs tests/polyglot/test_asm.om via seed/out/omc
 # (error contract, MA-3 shape grid, random unaligned+canary cases, large magnitudes

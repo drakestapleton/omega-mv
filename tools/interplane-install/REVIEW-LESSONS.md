@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Review lessons (read before a review; the reviewer's brief quotes this file, and the verdict answers it)
 
 Three reviews of this installer found the same kind of defect each time: **what the installer or its

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `bridge/omega-bridge/` came from `omega-bridge` (2026-11-18)
 
 Source: `omega-bridge` (`rad:z3Hr9ZaiKHwwuNzPK5M8c7uw6pj7y`) main `1e24af598fb2c9847e53df8d264d1061c792ac16`, from a fresh clone of `https://interplane.io/projects/omega-bridge/repo.git`.

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/ollm_factory/closed-loop-gate.sh
 # 5-Stage Closed-Loop Verified Self-Play & Training Factory Gate for Omega LLM.
 #

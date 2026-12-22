@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Operator guide: checked weight edits for the Omega LLM
 
 Status: tools IMPLEMENTED and EXERCISED on CPU. No edited checkpoint is deployed anywhere. `wpatch` is a

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `train/omega-llm/docs/` came from `aien-train` (2026-11-19)
 
 Source: `aien-train` main `f1bebdf3c5b08ec624005e5bc39d0427a87f9537`, fresh clone of the Spark mirror `~/git/aien-train.git`.

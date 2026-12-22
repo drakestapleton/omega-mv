@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Turing Yield TY-2 result: PASS
 
 **Under measurement profile V0, candidate C (op + previous 4 outcomes) reduced held-out total description length by

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/x86efi/run.sh [OMC]: compile the x86efi tests with OMC (default seed/out/omc) and run each
 # image as \EFI\BOOT\BOOTX64.EFI on a fresh FAT disk under QEMU q35 + OVMF, serial console to a file.
 # Every check prints PASS, FAIL or NOT_RUN. Exit 1 on any FAIL; exit 77 when nothing could run

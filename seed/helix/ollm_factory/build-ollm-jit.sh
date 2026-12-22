@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/ollm_factory/build-ollm-jit.sh
 # Build dual-strand zero-CUDA Omega LLM CPU (`ollm`) and Proof-Carrying SM121 Evolutionary
 # Training JIT (`ollm-helix-gb10`) binaries WITHOUT modifying any file under `train/omega-llm/native/`.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Blinding protocol: Turing-profile-v1.0, EXP-001 (and Turing-profile-v1.1, EXP-001R, see the end of section 4)
 
 > Historical note: This protocol preserves the EXP-001/EXP-001R record. Cited C source paths (e.g., `tools/turing_cal_overlap.c`) and the old `github.com/aien-dev/omega` remote URL predate the pure seeded OM-2 migration and Interplane forge move (`interplane.io/drakestapleton/omega-mv`).

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // R5 Qualification Workload: tsnc_mlp_decode (TI_OP_TSNC_MLP_DECODE)
 // OpenCL C 3-layer MLP kernel (12 -> 32 -> 32 -> 9) for Intel IGC (ocloc).
 

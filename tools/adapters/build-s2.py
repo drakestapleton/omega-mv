@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Host build orchestration only; all S2 codec, import, export and lowering computation is seeded Omega
 (spec/universal/translation-s2-v1.md). Writes build/S2; no S1 build directory is touched."""
 from pathlib import Path

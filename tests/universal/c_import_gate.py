@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Independent development gates for the bounded native C expression importer."""
 from pathlib import Path
 import argparse,hashlib,json,os,random,struct,subprocess,tempfile

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Verified Crumb Store (VC1 stage 3) canonical decoder, immutable store, closure,
 # digests, name index, and binary persistence (src/omega_vcstore.om, twin of src/omega_vcstore.c).
 # Pure seeded OM-2, physics-free, host-only.

@@ -1,7 +1,7 @@
-/* SPDX-License-Identifier: Apache-2.0
- * OM-2 qualification, lane s5s7 (#748, ledger L836): ABI v2 ORACLE driver for contract section 6
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+/* OM-2 qualification, lane s5s7 (#748, ledger L836): ABI v2 ORACLE driver for contract section 6
  * (spec/omegese-om2.md lines 180-210) and errata E1/E3. Outside the delivered closure.
- *
  * Written from the contract only, against the API it describes (ASSUMPTIONS, README A10-A13):
  *   uint32_t omega2_<export>(uint64_t *result, ...)      v1 shape (omega-bridge docs/NATIVE-ABI.md)
  *   unsized view/edit -> (const void *ptr, uint64_t len) / (void *ptr, uint64_t len), len in elements

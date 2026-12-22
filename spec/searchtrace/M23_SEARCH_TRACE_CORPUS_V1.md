@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # M23 search-trace corpus v1 (G1)
 
 Status: corpus half of M23 SEARCH_GUIDE_TRAINING. The training half waits on M22.

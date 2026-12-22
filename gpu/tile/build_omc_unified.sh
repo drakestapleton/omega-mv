@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OMC="${OMC:-$ROOT/seed/out/omc}"

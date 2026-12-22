@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Numerical tests and limits
 
 Protocol Q36-C1. The pinned inputs, historical winners and short controls were visible during development. The 511-token and full-prompt direct reference outputs were still unobserved when this analysis plan was written. The hardware captures, including the interventions, are diagnostic data. This is a local protocol with a single operator.

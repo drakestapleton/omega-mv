@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Source-bound compiler diagnostics
 
 Set `OMC_DIAGNOSTICS=2` to keep the existing numeric error prefix and add a human

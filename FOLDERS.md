@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Folders: what each one is for
 
 These notes were kept from the retired crumb files (Drake, 2026-11-08: "get rid of crumbs",

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # guard-gate.sh: the sm_121 guard predicate, on the encoder the C build links.
 # Oracle: NVIDIA nvdisasm -b SM121 -hex (not shipped, not first-party).
 # A guard-7 mutant of enc1 must fail both the row check and the oracle.

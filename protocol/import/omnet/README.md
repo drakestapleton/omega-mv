@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `protocol/omnet/` came from `omnet` (2026-11-18)
 
 Source: `omnet` (`rad:z2Q1eD3rqPUGnsxnhd4dDzFDMQqu`) main `b8128f2dfff6b128f6d5d4c65dbc466073490eaa`, from a fresh clone of `https://interplane.io/projects/omnet/repo.git`.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # NG bench kernels: provenance (frozen 2026-11-07 before any timing run)
 
 Every case is a self-contained Omega unit `CASE.om` (one `omc < CASE.om > bin` builds it) and, except

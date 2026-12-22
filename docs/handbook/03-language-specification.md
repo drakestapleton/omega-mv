@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Chapter 3: The Omega Language (Omegese, OM-1, OM-2, and OM-3)
 
 **Normative references:** [`docs/one_layer/OMEGESE.md`](../one_layer/OMEGESE.md) (OM-1 & core language), [`spec/omegese-om2.md`](../../spec/omegese-om2.md) & [`spec/omegese-om2-errata.md`](../../spec/omegese-om2-errata.md) (frozen OM-2 profile), [`spec/omegese-om3.md`](../../spec/omegese-om3.md) (OM-3 draft & Strand 5 Aegis linear silicon profile).

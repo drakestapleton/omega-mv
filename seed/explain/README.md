@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/explain: refusals in words
 
 `explain` is a small Omega program (`explain.om`, OM-2 profile) that runs the seeded compiler on one

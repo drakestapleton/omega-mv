@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EST-3c forensics: why EST-3 v1 and v2 failed (2026-09-30)
 
 Purpose: explain the two recorded FAILs before protocol v3. Both stay FAIL;

@@ -1,6 +1,6 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Flow Blueprints, Bazinga Replication, Omega Studio, and Live Replacement (`OMBP01-BLUEPRINT-V1`, `F11`)
-
-SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 Magic Registry Entry: `OMBP01` / `OMBP01-BLUEPRINT-V1` (`RESERVED` in M0; production blueprint & replacement engine lands in M5).
 

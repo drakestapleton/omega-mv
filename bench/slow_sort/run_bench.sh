@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Test, mutation-check, and benchmark Pure Seeded OM-2 omega_sort against
 # https://github.com/tczajka/slow-sort (all four 100,000,000-byte datasets).
 # Cross-platform: macOS (a64macos) and Linux (a64linux / x86linux).

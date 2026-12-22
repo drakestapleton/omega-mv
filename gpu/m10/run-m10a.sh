@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/m10/run-m10a.sh: Burst 10A live Blackwell Ultra B300 (sm_103) bring-up + 47/47 ktest.
 set -euo pipefail
 

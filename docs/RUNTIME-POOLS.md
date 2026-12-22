@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Run-time pools: a global whose length is set while the program runs
 
 Status: landing 1 (the omc-only words of section 6, gates 1-11 of section 7 and the server case of

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMGS01: Canonical Unified `.omg` Strand Format (`v1`)
 
 `OMGS01` is the single content-addressed binary strand container unifying Omega programs (`OMGC` V=256 AST), Tile IR kernels (`gpu/tile/`), model weight tensors (`NVFP4`, `PTQ1_0`, `W4`, `FP32`, `BF16`, `.sp2`), and RSI schedules.

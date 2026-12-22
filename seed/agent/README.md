@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/agent: omagent, a small coding agent in seeded Omega
 
 omagent is an agent harness in the style of HKUDS/nanobot (MIT), written in seeded Omega.

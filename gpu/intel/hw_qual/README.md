@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Intel Hardware Qualification Package (`gpu/intel/hw_qual`)
 
 **What this unlocks for you:** You get a single self-contained, pure-Omega qualification kit ready to run on physical **Intel Arc B580 / B60 (Battlemage Xe2)**, **Lunar Lake (Xe2 integrated)**, and **Panther Lake (Xe3 integrated)** hardware. Offline hosts (zero Intel silicon) verify the entire corpus, SPIR-V modules, `.tsnc` v2 bundle, Omega numerical references, and tamper kill-switches cleanly while keeping physical execution explicitly marked `BLOCKED_HARDWARE`.

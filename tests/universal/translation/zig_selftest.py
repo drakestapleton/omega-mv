@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Zig lane (#740) author self-test: TESTED evidence only (translation-v1 section 10), never QUALIFIED.
 
 For every F2-zig fixture: Zig import, independent decode of the v2 unit, v2 codec acceptance (`sa` from a

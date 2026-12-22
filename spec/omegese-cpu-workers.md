@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # CPU worker facilities
 
 Status: DRAFT, ham/om-threads. Additive to OM-2 and the OM-3 draft. Not MERGED or DEPLOYED.

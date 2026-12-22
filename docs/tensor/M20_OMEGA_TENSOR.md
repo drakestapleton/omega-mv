@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # M20 OMEGA_TENSOR: semantic layer and CPU realization
 
 Status 2026-10-01: **M20 NOT QUALIFIED.** The semantic layer and the CPU

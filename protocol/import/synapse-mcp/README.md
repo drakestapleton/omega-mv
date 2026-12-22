@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `protocol/synapse/mcp/` came from `synapse-mcp` (2026-11-18)
 
 Source: `synapse-mcp` (`rad:z3WKv88a3DbKEkvxsu2uDSR7a22ap`) main `bcd37a1ceb8af4651c83baad60f707a3402fedba`, from a fresh clone of `https://interplane.io/projects/synapse-mcp/repo.git`.

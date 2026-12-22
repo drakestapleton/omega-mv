@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/x86_64/`: Native x86-64 Seed-Chain Bootstrap Ladder
 
 Rebuilds Omega natively on x86-64 Linux from [`seed0_x86_64.hex`](../substrate/m2_multi_isa/seed0_x86_64.hex) through Rungs 0–5 and Rung-6 [`seed/out/omc-x86_64`](../out/omc-x86_64). Only `seed/rung0/load0.sh` (POSIX `printf`) sits outside the chain:

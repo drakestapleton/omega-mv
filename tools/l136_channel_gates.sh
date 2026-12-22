@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # L136 correctness gates on the chip (GB10 lock only). $1 = evidence dir (absolute).
 E=$1; N=$HOME/workspace/omega-gpu-channels/build; B=$HOME/workspace/omega-gpu-channels-base/build
 cd $HOME/workspace/omega-gpu-channels || exit 1

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host-only FP8 Expert Ribbon slot state machine (src/omega_fp8_slot_table.om,
 # twin of src/omega_fp8_slot_table.c). Pure seeded OM-2, physics-free, host-only.
 FP8_SLOT_TABLE_OMC ?= seed/out/omc

@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/omc/verify-compiler.sh -- Fail-closed compiler qualification & stamp writer.
 # Runs:
 #   1. gate-corpus.sh (auto-discovers real first-party build targets)

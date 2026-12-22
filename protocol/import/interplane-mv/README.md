@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `protocol/interplane/` came from `interplane-mv` (2026-11-18)
 
 Source: `interplane-mv` (`rad:zNhNbqYvgSBEHBq9vvE8xpbcBzGa`) main `0a468827d3e41523ce728812c8006badc640ad33`, from a fresh clone of `https://interplane.io/projects/interplane-mv/repo.git`.

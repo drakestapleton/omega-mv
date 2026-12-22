@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/ng/formal_emit/` - Historical Per-Binary Lean 4 Auto-Formalizer (`alien-formal`)
 
 > **Policy & Pin Note:** Historical Lean 4.36.0 auto-formalizer receipt (`omc` pin `85b84c6d...`; current Rung-6 M6 `seed/out/omc` is `7b9a7240...`). New formal proofs in this repository use **Evidentia `OMEV02`** (`.evp` / `.omev2`); Lean 4 checking here is preserved for historical replay only.

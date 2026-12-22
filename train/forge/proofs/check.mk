@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Run from the root with a private, empty PROOF_OUT for each invocation.
 EVIDENTIA_KERNEL_V2 ?= $(HOME)/.local/bin/evidentia_kernel_v2
 EVIDENTIA_STORE ?= $(HOME)/.local/bin/evidentia_store

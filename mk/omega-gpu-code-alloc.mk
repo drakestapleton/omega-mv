@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # GPU code buffer sizing (src/omega_gpu_code_alloc.om): the 2 KB instruction
 # prefetch tail after every kernel (omega#323). Pure seeded OM-2, host only:
 # no device, no physics headers. Runs the pure OM-2 size rule test, the NO_TAIL

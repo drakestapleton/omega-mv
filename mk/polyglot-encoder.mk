@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # POLYGLOT-0 lane B2: B1's kernels emitted by Omega's pure seeded OM-2 AArch64
 # encoder (src/polyglot/omx_encoder.om; spec/polyglot-0.md section 4).
 # test-polyglot-encoder:

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Visor V1: authority and effect safety (lane 7)
 
 **Invariant: the Visor can ask. The Visor cannot grant.**

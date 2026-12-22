@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `core/hive-view/` came from `hive-view` (2026-11-18)
 
 Source: `hive-view` (`rad:zimVqDToqH8NL2YvgM8fQBQrvgHa`) main `c9d2d6849f7bf37e864cea63bd8d69ed2faf9ae1`, from a fresh clone of `https://interplane.io/projects/hive-view/repo.git`.

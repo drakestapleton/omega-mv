@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-longnames.sh -- names of up to 63 bytes (docs/one_layer/OMEGESE.md 9.2, error 13; 9.6, the arena).
 # The compiler under test is seed/out/omc (OMC overrides it).
 #  1. Every seed/omc/tests/longnames/NAME.om gives NAME.expect: "compile C", then "exit X" (the program's

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3v2 MI300X (gfx942) 384-wave Single-Pass GDN State Step + Fused gdnparams.
 // Grid: (48, 8) = 384 waves (>304 CUs = 100% chip utilization vs 48 waves in E2!).
 // Workgroup: 64 lanes = 4 k-quarters (32 k-rows/lane) x 16 v-cols (64-B coalesced sector).

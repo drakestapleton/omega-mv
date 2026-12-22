@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ORACLE-side harness transform (outside the delivered closure), L836 phaseB/sha-f5d14cb2.
 # leakscan seeds its analysis only at word 0 (or the direct B there). The S4 multi-export artifact
 # starts with E entry words `b <export k>` (NATIVE-ABI.md "Multi-entry code"; the binding enters

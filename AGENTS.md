@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMEGA (a pure seeded `.om` systems language and compute platform)
 
 > Omega provides one inspectable path from a 408-byte hand-written seed through compiler, runtime, GPU kernels, and applications to native machine execution (`seed0 -> hex1 -> asm2 -> om4 -> omc`). The first-party codebase is 100% pure seeded `.om` across AArch64 Linux (`seed/out/omc`), Apple Silicon macOS (`seed/out/omc-macos`), and x86-64 Linux (`seed/out/omc-x86_64`). Legacy handwritten C and archived Rust prototypes have been retired to pure seeded `.om`.

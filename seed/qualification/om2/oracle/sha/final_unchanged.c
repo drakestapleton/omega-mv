@@ -1,5 +1,6 @@
-/* SPDX-License-Identifier: Apache-2.0
- * ORACLE (outside the delivered closure), L836 phaseB/sha-f5d14cb2. Informational check of the unit's own
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+/* ORACLE (outside the delivered closure), L836 phaseB/sha-f5d14cb2. Informational check of the unit's own
  * comment (not a contract requirement, section 7 promises less): final leaves the context unchanged.
  * Build: gcc -std=gnu11 -O2 -I<bind> final_unchanged.c -L<bind> -lomega_native -Wl,-rpath,<bind> */
 #include <stdio.h>

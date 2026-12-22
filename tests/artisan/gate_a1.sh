@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # A1 Qualification Gate: Literal Functional Weaving (M7 64-State Grid, OMAR01, Zero-Lean OMEV01)
 # Pure POSIX sh (zero Python, zero C, zero Node, zero Lean). Fail-closed across all A1 invariants.
 set -eu

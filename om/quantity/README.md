@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # SC1-Q checked quantities
 
 Implementation plan: (1) freeze API and fixtures, (2) implement checked operations and independent fixtures, (3) compile pinned seed and execute native tests plus named mutants, (4) record immutable evidence. Scope is only `om/quantity/`.

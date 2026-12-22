@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Learned tool controller for seeded Omega coding
 
 One small learned policy chooses the initial generation route and whether to retry. A second learned policy chooses whether to run another trusted caller example after a candidate passes the first one. A separate Omega LLM supplies all generated function bodies. The controller can return a verified-on-examples body or abstain.

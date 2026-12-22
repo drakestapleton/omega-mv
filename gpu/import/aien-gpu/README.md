@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `gpu/driver/aien-gpu/` came from `aien-gpu` (2026-12-21)
 
 Source: `aien-gpu` (`https://github.com/drakestapleton/aien-gpu`) main `e2dce03ad44c91ee0640bc562d1bb0fdccb830ec`, from a fresh clone.

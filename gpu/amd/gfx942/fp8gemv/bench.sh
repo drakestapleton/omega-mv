@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Correctness first. Then, only when /dev/kfd exists, one process times two
 # arms at the same shapes, each in a hot mode and a cold mode:
 #   hipblasLtMatmul, FP8 x FP8 into f32 (the library has no FP8 x FP32 GEMM)

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega (.om) reference card for om-bench v1
 
 Checked against historical snapshot omega-mv 0b77e6ea, compiler seed/out/omc sha256 2c824805...029f (name-length limit below updated to match `docs/one_layer/OMEGESE.md`). Both examples at the end

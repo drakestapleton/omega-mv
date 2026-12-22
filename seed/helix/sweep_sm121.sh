@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/sweep_sm121.sh -- Offline 46-Kernel Production SM121 Verification Sweep (ZERO GPU).
 #
 # Sweeps ALL production SM121 SASS kernels across three independent kernel families:

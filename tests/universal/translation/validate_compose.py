@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Independent G2 composition validation (#623) against spec/universal/translation-compose-v1.md.
 
 For the S1 family members C, Rust and Python, every directed composition A -> B (A != B, 6 in G2) and

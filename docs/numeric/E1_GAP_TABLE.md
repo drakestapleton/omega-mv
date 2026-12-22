@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # E1 Numerical Closure: Gap Table
 
 Status 2026-10-02: E1 CLOSED on the fb36109 chip campaign, receipt `evidence/E1-CLOSURE/e7851c69d34ac777a9436af16d0bdd5d69264c8528c62d562b600f5d89153061.json`; see the closure section at the end. Everything between here and there is dated history and is kept as written.

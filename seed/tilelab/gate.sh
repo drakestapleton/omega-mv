@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/tilelab/gate.sh -- host gate for the native .om tile planner and streaming-softmax algebra.
 # Run from the repo root after seed/omega-from-seed.sh:  sh seed/tilelab/gate.sh
 # Compiles seed/tilelab/tilelab.om with seed/out/omc (sha checked against seed/out/omc.sha256), runs every

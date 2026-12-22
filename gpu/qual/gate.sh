@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/qual/gate.sh: compile and run pure-Omega x86 Linux & non-NVIDIA GPU qualification units.
 # Strictly separates HOST_TESTED / EMULATED from PHYSICAL hardware qualification:
 #   - On non-x86_64 hosts (e.g. AArch64 Spark), x86linux_qual MUST refuse default execution (exit 3,

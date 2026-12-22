@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # om/aarch64: the legacy AArch64 writer, decoder and validator in seeded Omega
 
 `aarch64.om` ports two C files of the product to seeded Omega (historical `omega-mv#726`,

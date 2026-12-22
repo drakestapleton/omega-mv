@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omegese Profile OM-4 (`omega.profile.4`): Capability Language & `OM4C01` Specification
 
 Status: `ACTIVE` (Registered in `aien-architecture-mv/registry/MAGIC_REGISTRY.tsv` under `OM4C01`)

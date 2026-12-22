@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 runtime waves 1 & 2:
 #   wave 1: rx_costmodel, rx_cortex, rx_projection, rx_regulate
 #   wave 2: rx_caproot, rx_graph, rx_capq, rx_skillroute, rx_jspace

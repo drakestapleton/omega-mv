@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/json gate (omega-mv #788). Host-only. CPython is a read-only oracle (tests/gen.py), never a
 # generator of compiled code. Prints JSONGATE PASS/FAIL/NOT_RUN; exit 0 PASS, 1 FAIL, 3 NOT_RUN.
 set -eu

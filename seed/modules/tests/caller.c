@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* Independent test oracle, not a production dependency. */
 #include <stdint.h>
 #include <stdio.h>

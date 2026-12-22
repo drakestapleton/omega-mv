@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* fib.c -- REFERENCE TWIN ONLY (gcc oracle) of kernels/fib.om: same recursion, same output. */
 #include <stdio.h>
 #include <stdint.h>

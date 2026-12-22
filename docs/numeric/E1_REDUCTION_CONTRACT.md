@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # E1 reduction contract (WP-D)
 
 Closes gap table row 5 (`docs/numeric/E1_GAP_TABLE.md`) on the CPU tiers and

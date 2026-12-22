@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # groups.sh DIR -- write one unit per arena group of omc into DIR, each driving its group past the first
 # room the group is given (OMEGESE 9.6: a_isize gives names, long names, functions, calls and trap sites an
 # input-sized first room of at most 8192 entries; every other group starts at 64 entries; the output starts

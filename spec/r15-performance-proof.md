@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R15 performance proof (pre-registration)
 
 Status: METHODOLOGY. This file is committed before any R15 qualification data

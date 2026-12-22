@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/json: strict JSON reader and writer in seeded Omega
 
 These units are part of omega-mv #788 (bounded HTTP/JSON for the private owner assistant). They are a

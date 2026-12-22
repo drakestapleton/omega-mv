@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Artisan A0: Operation Inventory, Contracts, and `OMAR01` Binary Specification
 
 Status: `ACTIVE` (Milestone A0, zero collision verified against `aien-architecture-mv/registry/MAGIC_REGISTRY.tsv`)

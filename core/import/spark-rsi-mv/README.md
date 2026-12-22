@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `core/rsi/` came from `spark-rsi-mv` (2026-11-18)
 
 Source: `spark-rsi-mv` (`rad:z4AauBRPXzPNMiAoHZpRpyCee61A2`) main `2edaf6704304e089f6f50fcd3daedd71b2446840`, from a fresh clone of `https://interplane.io/projects/spark-rsi-mv/repo.git`.

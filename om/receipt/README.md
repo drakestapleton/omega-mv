@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # receipt.om: the EvidenceReceiptV1 reader in seeded Omega
 
 `receipt.om` ports historical `src/omega_receipt.c` and `src/omega_receipt.h` to seeded Omega. These files were the

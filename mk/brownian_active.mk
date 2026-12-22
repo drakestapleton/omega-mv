@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # BRW-ACT-DEV0: active measurement choice, development demonstration (not EXP-003).
 # Pure seeded OM-2 implementation: tools/brownian/brw_active.om,
 # tests/brownian/{brw_act_report,test_brw_act_report,brw_act_reanalyse,test_brw_active,brw_active_dev0}.om.

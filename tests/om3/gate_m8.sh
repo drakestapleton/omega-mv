@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/om3/gate_m8.sh -- Deterministic offline-safe gate for Milestone 8
 # (Three-Way Reproduction: Native OM-2 Proof + Physical Spark/Mac/RTL/GB10 + Canonical Wire Bytes)
 set -eu

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How gpu/amd came from CUDApp (2026-11-14)
 
 Source: CUDApp (rad:z4RxD8vXigmWg61nM8miQ8DVPAXEP) main `dc536882c06a692991be97dc65cd2d037d82b129`, fetched as a

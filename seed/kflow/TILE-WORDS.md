@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Tile words for OMEGESE: proposal (PROPOSED, not implemented)
 
 Status: PROPOSED. No compiler, encoder or table changed for this proposal. The two hand-written listings

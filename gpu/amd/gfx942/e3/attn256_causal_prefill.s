@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Causal Flash-Attention Prefill (single dispatch for all 24 heads x B tokens).
 // Grid: (24, B), workgroup: 64 lanes (head_dim = 256, 4 floats/lane).
 // For each (q_h=s2, t=s3), attends causally over p=0..t using exact online softmax,

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `protocol/synapse/map/` came from `synapse-map` (2026-11-18)
 
 Source: `synapse-map` (`rad:z3p7NNQByiXZGsJC4cCifdTybaajY`) main `945934bb3277769236dd0623bad8ec929e20e942`, from a fresh clone of `https://interplane.io/projects/synapse-map/repo.git`.

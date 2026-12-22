@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # sm121dis: Omega's own GB10 disassembler
 
 A disassembler turns the GPU's machine code back into readable instructions. Omega used to borrow NVIDIA's

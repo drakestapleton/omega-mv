@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # feel: Omega tunes its own kernels while a model runs
 
 Status: the decision core is specified here and checked against Wolfram (section 5). Wiring into an

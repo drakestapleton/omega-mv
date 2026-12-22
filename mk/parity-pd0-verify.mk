@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PD-0 verifier library: differential qualification of the OM-2 ports (src/physics0/ladder/pd0_fmt.om,
 # pd0_codes.om, src/physics0/controls/pd0_controls.om, pd0_receipt.om) against the live C library the
 # learners and planner link (pd0_fmt.c, pd0_codes.c, pd0_controls.c, pd0_receipt.c). Host only, CPU

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Bare-Metal Aienux & `target a64efi` Readiness Audit (Sovereign Intelligence 1.0)
 
 - **Audit date:** 2026-11-26

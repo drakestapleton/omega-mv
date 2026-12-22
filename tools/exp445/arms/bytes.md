@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 REPRESENTATION: bytes
 
 Write the program as OSC binary IR (spec/one-layer-format.md), spelled as hexadecimal: two hex

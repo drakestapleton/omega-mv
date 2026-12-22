@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EXP-001 primary evaluator: turing-cal-eval
 
 > Historical note: `tools/turing_cal_eval.c` predates the pure seeded OM-2 migration and is no longer in tree (superseded by `tools/turing_cal_eval.om`).

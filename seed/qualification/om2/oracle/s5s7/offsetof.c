@@ -1,5 +1,6 @@
-/* SPDX-License-Identifier: Apache-2.0
- * OM-2 qualification, lane s5s7 (#748, ledger L836): offsetof ORACLE for contract section 5
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+/* OM-2 qualification, lane s5s7 (#748, ledger L836): offsetof ORACLE for contract section 5
  * (spec/omegese-om2.md lines 163-165). Outside the delivered closure.
  * Build and run from the worktree root (see PROVENANCE.txt for the recorded run):
  *   gcc -std=c11 -Wall -Wextra -Werror -I/tmp/zl/main/src \

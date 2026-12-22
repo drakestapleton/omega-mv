@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Native reverse-mode tape (bounded): `native/autodiff664/tape.om`
 
 Status: IMPLEMENTED and EXERCISED on the host (aarch64 Linux, DGX Spark). Not

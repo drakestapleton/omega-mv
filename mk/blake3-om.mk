@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # BLAKE3 chunking wrapper in pure seeded OM-2 (src/omega_blake3.om over om/blake3/b3unit.om,
 # twin of src/omega_blake3.c). Physics-free, host-only.
 BLAKE3_OM_OMC ?= seed/out/omc

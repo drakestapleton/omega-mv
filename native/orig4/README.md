@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # native/orig4: ORIG-4 shadow advice (omega-mv#731)
 
 Default-off shadow advisor for the matvec arm chooser; specification in

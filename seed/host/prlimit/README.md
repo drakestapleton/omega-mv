@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # prlimit (keyword 235)
 
 `prlimit pid res A off n` returns `long`: 0 or a negative errno from Linux

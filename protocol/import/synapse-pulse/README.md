@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `protocol/synapse/pulse/` came from `synapse-pulse` (2026-11-18)
 
 Source: `synapse-pulse` (`rad:z3aHmQm9aSg8rD5jEcxJFCSQRh21i`) main `f4d088e970485f2664f1de881599df22e634f34e`, from a fresh clone of `https://interplane.io/projects/synapse-pulse/repo.git`.

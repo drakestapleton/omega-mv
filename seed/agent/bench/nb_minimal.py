@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """TEST-ONLY launcher: nanobot's own CLI, reduced to omagent's four tools for the equal-work benchmark.
 
 nanobot 0.3.5 has no config switch for every extra tool (message, spawn, cron, session and goal

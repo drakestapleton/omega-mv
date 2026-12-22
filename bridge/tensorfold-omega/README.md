@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # bridge/tensorfold-omega: Zero-Touch Zig ABI v2 Plugin for TensorFold (`--backend omega`)
 
 Optional, zero-touch drop-in plugin allowing Ash Hart's **`TensorFold`** (Zig local LLM engine) to consume compiled pure seeded-Omega (`OM-2`) subsystems over `omega-bridge` ABI v2 (`omega2_*`) without altering TensorFold's core inference loop, tokenizer, or output tokens.

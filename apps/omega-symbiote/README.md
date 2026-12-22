@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # 20-Core Grace NEON Symbiote (`apps/omega-symbiote/`)
 
 **Status:** Pure seeded OM-2 + Omega NG (`@ng opt` + `@ng a64`) 20-core Grace CPU engine (`HOST-VERIFIED` on DGX Spark; **Full-APU Grace + GB10 `/dev/nvidia*` co-execution `NOT_RUN` in this lane: serialized separately by coordinator**).

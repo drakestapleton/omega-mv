@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # bridge/cuda: the CUDA compatibility profile slice, in Omega
 
 This directory is a historical slice of the **retired CUDApp archive**'s `compat/` (`84b524ca`): the CUDA compatibility

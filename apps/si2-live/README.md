@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/si2-live` — Live End-to-End Sovereign Intelligence 2.0 Integration
 
 Pure seeded OM-2 cross-machine integration uniting all six Sovereign Intelligence 2.0 layers across Apple Silicon macOS (`a64macos` Mach-O) and DGX Spark / Raspberry Pi 5 Linux (`aarch64` ELF) with `hw_writes=0` strictly enforced:

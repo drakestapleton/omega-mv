@@ -1,5 +1,6 @@
 `timescale 1ns/1ps
-
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Milestone 8 Testbench for Single-Cycle 4-Channel Witness Core ALU (witness_core.v)
 // Verifies:
 //   1. Exact 4-channel ADD and MUL (+1, -1, 0) on W4(7,3,2,5) and W4(4,9,1,3)

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/gen/abstract/test_gen_abstract.sh <build dir> -- tests of GEN-3 (aien-spark/omega#478):
 #   1 recheck: the schema v1 fixtures pass; every format mutant is refused with its reason
 #   2 corpus: files and prompt bytes, the C oracle reproduces every expected file, FAMSIG rule, the harness

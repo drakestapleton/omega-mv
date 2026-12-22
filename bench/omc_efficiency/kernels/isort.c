@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* isort.c -- REFERENCE TWIN ONLY (gcc oracle) of kernels/isort.om: same generator, same sort. */
 #include <stdio.h>
 #include <stdint.h>

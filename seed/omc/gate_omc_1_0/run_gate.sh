@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate_omc_1_0/run_gate.sh -- Spark verification harness for the omc 1.0 Pin-Bump Wave.
 # Runs:
 #   1. Pure-OM gate_omc_1_0 (2x bit-identical build, live AArch64 sendfd/recvfd + traps + compile controls + RM8 diag + C2 byte-identity)

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `train/forge/` Units and Dependencies
 
 Omega Forge is written in 100% pure seeded OM-2 (`.om` library units using the `fg_` / `FG_` symbol prefix, no `om2` header and no `fn main`, plus standalone test/oracle program units). All units compile directly with `seed/out/omc` (Spark AArch64), `~/.local/bin/omc` (`target a64macos`), and `seed/out/omc-x86_64` (`target x86linux`).

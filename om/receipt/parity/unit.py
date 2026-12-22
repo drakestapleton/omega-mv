@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """unit.py RECEIPT.om NAME: print the function-mode unit that exports NAME.
 
 Copied from om/gpumath/parity/unit.py (aien-dev/omega-mv#751); only the file names differ.

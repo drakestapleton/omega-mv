@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Verify the chosen GPU reservation under the ledger lock
 
 `certified` adds an arithmetic check to the [DigitalOcean

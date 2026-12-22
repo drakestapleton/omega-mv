@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Host gate for native AArch64 macOS target (target a64macos) in seed/omc/omc.om.
 # Usage: sh seed/macos/gate-macos.sh [OMC_MACOS_BIN]
 set -eu

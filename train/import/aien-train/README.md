@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `train/aien-train/` came from `aien-train` (2026-11-18)
 
 Source: `aien-train` (`rad:zKrfazKqYNFuXDDkYdptxJicGLEq`) main `b9bafc3c5a450b44fc5dd544805e0a94479501ca`, from a fresh clone of `https://interplane.io/projects/aien-train/repo.git`.

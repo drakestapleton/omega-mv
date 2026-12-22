@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # The seed-chain bootstrap challenge
 
 Rebuild the Omega compiler `omc` from 408 hand-written bytes on your own AArch64 Linux machine, and check

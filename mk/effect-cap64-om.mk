@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Effect 64-bit capability generation hostile tests (tests/effect/test_effect_cap64.om).
 # Pure seeded OM-2, physics-free, host-only.
 EFFECT_CAP64_OMC ?= seed/out/omc

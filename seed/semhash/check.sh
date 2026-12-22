@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/semhash/check.sh: build seed/semhash/semhash.om with the pinned omc and check it.
 #   1 keyword parity   tool's table == genkw.awk word:code lists + omc.om fn kw2 (decoded here)
 #   2 oracle           omc(canon(x)) == omc(x) byte for byte, for every unit omc accepts

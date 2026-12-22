@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/helix/ollm_factory/neuro-symbolic-gate.sh
 # Pure Seeded OM-2 AArch64 Host Verification Gate for the Neuro-Symbolic Stack:
 #   - om_synth.om        (Obs-Equiv BFS + Branch + Fold + Wave-2 Wake-Sleep Mining)

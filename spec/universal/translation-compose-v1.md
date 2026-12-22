@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Translation composition contract v1 (#624 G2)
 
 Status: FROZEN for G2 (C, Rust, Python) on 2026-10-25 by the #624 integration coordinator. Additive to

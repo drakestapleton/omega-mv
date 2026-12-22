@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # DUAL-3a: read-only observation tap at decision site "jspace.residency"
 # (ADR 0031 section 7.3; src/runtime/rx_jspace.om js_forge_enforce).
 # Pure seeded OM-2 (seed/out/omc). Not part of `all` or `test`. Host only; no GPU.

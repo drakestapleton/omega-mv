@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # PD-0 independent verifier (Direction 3): ladder checker, scorer, negative
 # controls, append-only receipts. Standalone under src/physics0/{ladder,score,
 # controls} and tests/physics0/verify. Not part of `all` or `test`.

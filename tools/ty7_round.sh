@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # One TY-7 WORK window: every prompt of round R, one request at a time.
 # usage: tools/ty7_round.sh OUTDIR PROMPTS R URL
 # Request body per protocol section 5. The interval logged for a reply is

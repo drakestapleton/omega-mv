@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Chapter 8: The Sovereign Intelligence Stack
 
 Beyond the compiler (`seed/`) and GPU layer (`gpu/`), `omega-mv` integrates the complete **Sovereign Intelligence (SI)** ecosystem as pure-`.om` layers. Every public SI repository is classified in [`si/STACK.tsv`](../../si/STACK.tsv): **46 repositories integrated** with full pure-`.om` Git history and **25 active non-Omega repositories converted** to pure `.om`, all built exclusively by `seed/out/omc`.

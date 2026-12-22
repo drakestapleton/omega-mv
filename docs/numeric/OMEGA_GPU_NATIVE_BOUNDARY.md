@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega GPU native boundary: dependency map and freestanding link target
 
 Native v1 P07 cut A, A.2 and the session part of cut C (omega#419 for A.2,

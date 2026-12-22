@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # MatVec living kernel (src/omega_matvec.om, twin of src/omega_matvec.c).
 # Pure seeded OM-2, physics-free, host-only.
 OMEGA_MATVEC_OM_OMC ?= seed/out/omc

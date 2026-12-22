@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure-Omega Aienux units
 
 Aienux is the operating system layer of Sovereign Intelligence (SI). Step 1 brought all 132 non-evidence pure-Omega (`.om`) files from canonical Aienux (`rad:z2Q6ob2gL6Qo5oUMpyehukayVF7mN`) main `1f12818d06ab0eb89cd592f83e13197477b36c07` into `omega-mv` with their Git history (22 commits). Command and maps: `aienux/import/step1-om/`.

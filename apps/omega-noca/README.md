@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega-NOCA + Meta Muse Glimmer 1.5 (100% Pure Seeded OM-2)
 
 Omega-NOCA replaces the legacy macOS NOCA computer-use stack (Colima Linux VM, Docker, OpenShell gateway, Go router, and three PyInstaller Python controllers) and serves Meta Muse Glimmer 1.5 (`muse-glimmer-1.5-30b-nvfp4`, 52 text layers + 50 vision layers + ATEM tool calling) natively on DGX Spark Blackwell GB10 using 100% Pure Seeded OM-2 (`.om`) binaries built by `seed/out/omc`.

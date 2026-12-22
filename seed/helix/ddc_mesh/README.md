@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `seed/helix/ddc_mesh/`: Live Cross-Host Physical Byzantine Diverse Double-Compiling (`DDC-3HOST`)
 
 > **Verify the compiler on three completely different machines, on three operating systems, before trusting any binary.**

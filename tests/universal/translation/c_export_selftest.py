@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """C export lane self-test (translation-v1 section 6, translation-compose-v1, #622). Author TESTED, not QUALIFIED.
 
 For every F1 positive and the four accepted boundary controls of c_import_controls.py:

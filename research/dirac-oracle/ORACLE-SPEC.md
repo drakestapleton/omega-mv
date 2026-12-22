@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # DIRAC-0 independent oracle specification (PR D-02, evaluator side only)
 
 Status: NOT_RUN. Nothing in this directory is built, compiled or executed. The machine quiet flag was up when this was written.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 - Rust stdlib (LLVM -C opt-level=3) reference implementation.
 // Zero external crates; uses idiomatic std::collections::{HashMap, BTreeMap, BinaryHeap, VecDeque},
 // slice::sort_unstable*, and std::str::from_utf8 where provided by Rust std (note: Rust std

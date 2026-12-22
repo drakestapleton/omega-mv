@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 - Pure C++20 reference implementation (M01..M14).
 // Zero algorithmic stdlib helpers: OS/runtime primitives only for heap, threads,
 // atomics, sockets/pipes, file I/O, monotonic clock, and FP environment checks.

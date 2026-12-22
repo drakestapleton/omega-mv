@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/spark-boot/stage_bootnext.sh
 #
 # Stage \EFI\AIENOS\SPARK.EFI on DGX Spark ESP and configure ONE-SHOT BootNext ONLY.

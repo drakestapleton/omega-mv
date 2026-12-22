@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega typed result constraints (OMEGA_TYPED_RESULT_CONSTRAINTS)
 
 Code: `src/runtime/rx_contract.{c,h}`. Test: `tests/runtime/rx_typed_results.c`,

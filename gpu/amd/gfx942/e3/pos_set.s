@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) pos_set: sets *position = value (B) at end of batched prefill.
 // Grid: (1, 1), workgroup: 64 lanes.
 // ABI (12 bytes): position(0:8), value(8:4).

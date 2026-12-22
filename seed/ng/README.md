@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/ng: Omega NG
 
 Omega NG is the next Omega compiler (Hive NG). Source goes through a front end (`src/front.om`) into

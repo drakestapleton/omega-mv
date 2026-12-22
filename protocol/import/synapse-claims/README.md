@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `protocol/synapse/claims/` came from `synapse-claims` (2026-11-18)
 
 Source: `synapse-claims` (`rad:z49HbHSymTiZKMLfpMKRHJcuq2NQv`) main `27b8023f1fe5fb11871926c07edc3fcc5b573151`, from a fresh clone of `https://interplane.io/projects/synapse-claims/repo.git`.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # BRW-ACT-DEV1: successor to BRW-ACT-DEV0 (development profile)
 
 Status: DEVELOPMENT DEMONSTRATION PROFILE, successor of `BRW_ACT_DEV0_PROFILE.md` (sha256

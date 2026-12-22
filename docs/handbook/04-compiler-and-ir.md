@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Chapter 4: Compiler Internals (`omc`), Omega NG (`ng`), and Intermediate Representations
 
 ## 4.1 Two Compilers in One Ecosystem

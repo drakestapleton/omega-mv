@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # quietlock: the Spark quiet flag as a real lock (HD-13)
 
 The quiet flag (`~/workspace/.spark-quiet`) says "one heavy run owns the machine, everyone else waits".

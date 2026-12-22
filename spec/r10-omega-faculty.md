@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R10: Omega as a resident realization faculty
 
 ADR 0016 §43. Gate `R10_CONTINUOUS_OMEGA_PASS`.

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """seed/agent/tests/check.py -- host check of seed/agent/agent.om (omagent).
 
 TEST-ONLY. Python is only the referee: it plays a scripted OpenAI-compatible model server

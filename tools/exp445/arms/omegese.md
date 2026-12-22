@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 REPRESENTATION: omegese
 
 Write the program in Omegese: one statement per line, words separated by single spaces. No commas,

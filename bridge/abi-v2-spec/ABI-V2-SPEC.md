@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Native Call ABI v2: Normative Contract (RM7)
 
 > Status: `HOST_VERIFIED` specification and multi-language qualification contract for `omega-bridge` native call ABI v2 (`omega2_*`), closing `docs/ROADMAP-1.0.md` §RM7.

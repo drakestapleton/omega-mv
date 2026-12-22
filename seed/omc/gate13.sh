@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate13.sh -- compiler robustness. Two deterministic generators (embedded LCG, no rand()):
 #   soup  : 300 token streams from the language vocabulary plus garbage; every run must refuse with
 #           a documented error code (0..23), never crash, trap or time out.

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible Milestone C1 self-verification gate:
 # Verifies golden bit-exact vectors (4096, 65536, 262144) + 7/7 single-bit / overflow-bypass negative controls.
 set -eu

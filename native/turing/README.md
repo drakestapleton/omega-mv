@@ -1,4 +1,5 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # native/turing: seeded .om Turing evaluation for the ORIG selector (omega-mv #700)
 
 Profile: `calibration/profiles/Turing-profile-ORIGSEL-v1.2.toml`. Its digest is in the `.sha256`

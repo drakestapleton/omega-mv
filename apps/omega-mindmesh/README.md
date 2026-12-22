@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Mindmesh (`apps/omega-mindmesh/`)
 
 > **Plain-English overview:** Imagine a six-stage relay assembly line spanning three completely different computers (an Apple Silicon laptop, an ARMv9 server, and a Raspberry Pi 5). Each station must stamp a tamper-proof cryptographic wax seal, checking that no station ran hot (`< 80 W`), no code cheated its math proof (historical `Lean 4.36.0` replay with zero `sorry`; new proofs use Evidentia `OMEV02`), no worker slipped in an unapproved rounding drift (`0 ULP` vs scalar), and no secret Trojan compiler lied about what it built (`Ken Thompson` quorum kill). If someone tampers with even **one byte** at any seam, the next station immediately locks the line shut before any later station ever starts.

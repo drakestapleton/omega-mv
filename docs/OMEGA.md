@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # What Omega is
 
 > **Historical Snapshot (2026-10-21..27, pre-pure-Omega cutover):** This document captures the October 2026 era when the GPU stack was termed "CUDA++" and ran on legacy C/Rust (`aien-dev/CUDApp`, now retired archive). As of `HEAD 97891cb36` (2026-12-19), first-party `omega-mv` is 100% pure seeded `.om` (zero handwritten C/Rust, Rung-6 unified `omc` M1-M6 including single-file mixed host+GPU compilation `docs/evidence/omc-uni-m6-20261218/RECEIPT.md`). Canonical forge: `https://interplane.io/drakestapleton/omega-mv`. For current architecture see [docs/handbook/README.md](handbook/README.md).

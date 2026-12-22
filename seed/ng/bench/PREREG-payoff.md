@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PREREG: the M3 payoff map, hand-edited pass arms (lane ng-bench)
 
 Committed and posted on the BOARD before any timing row of this round. Task: omp-queen-ng 2026-11-07T11:31:44Z

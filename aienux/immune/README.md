@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `omega-immune` — The Omega Living Immune Labyrinth
 
 > **Plain-English Summary (CEO / Security-Lead Overview):**

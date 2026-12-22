@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/spark-boot/tests/test_stage_bootnext.sh: offline safety tests for stage_bootnext.sh.
 # Every external effect is stubbed on PATH (ssh, scp, sudo, efibootmgr, findmnt, df); the stub ssh only
 # accepts the fake host "stub-spark-not-real" and runs the "remote" script locally against a temp fake

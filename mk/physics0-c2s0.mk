@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Physics Zero C2S-0 Representational Adequacy Lab (Pure seeded OM-2).
 #   c2s0-isolation        G5 symbol isolation, L16 hint canary, dual-scorer independence
 #   test-physics0-c2s0    isolation + pure OM-2 unit tests + isolated pipe-RPC evaluation (BV1..BV5, F1, F6, F13)

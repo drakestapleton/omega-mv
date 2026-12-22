@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `si/harness/` came from `omega-harness` (2026-11-18)
 
 Source: `omega-harness` (`rad:z39gvwWsnkRZsAConQLjaKiNVLHfW`) main `041ba4d59f7471d0adcc082091dda6825b9c1402`, from a fresh clone of `https://interplane.io/projects/omega-harness/repo.git`.

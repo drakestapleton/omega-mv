@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # om/tls/build.sh -- compatibility entry point over pure seeded-Omega seed/build/tlsbuild.om.
 # Usage: sh om/tls/build.sh OMC PROGRAM.om OUT
 #        sh om/tls/build.sh -p OMC BIN

@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # test_qualify_asan_probe.sh -- the sanitizer dry run of tools/qualify_visor.sh (step 4) records
 # what its probe actually showed:
 #  1. the real `make -n` of the OM-2 omega build succeeds without -fsanitize=: NOT_APPLICABLE;

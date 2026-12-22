@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure-Omega Intel TSNC v2 Codec, BC1 Decoder, and 3-Layer MLP (`gpu/tsnc/`)
 
 **What this unlocks:** Any Omega program or `omega-game-kit` renderer can load, validate, serialize, and decode standard Intel Texture Set Neural Compression (`.tsnc` v1/v2) PBR material bundles in 100% pure seeded OM-2 (zero C, zero DirectX 12, zero ISPC, zero Python) with bit-exact (`0-ULP`) parity against Intel's reference C++ SDK.

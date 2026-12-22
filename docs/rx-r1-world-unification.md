@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # One resident object
 
 > **Historical Design Note:** Describes the R1 host CPU resident-object layout; first-party runtime modules under `src/runtime/` have since been migrated to pure seeded `.om`.

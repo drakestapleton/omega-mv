@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # execenv (keyword 233)
 
 `r = execenv A off n B off m` is `execprog A off n` with a private environment.

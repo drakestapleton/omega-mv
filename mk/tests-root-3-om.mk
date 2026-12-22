@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Top-level tests/*.c CPU-only pure seeded OM-2 migration wave 3 (tests-root-3).
 # Pure seeded OM-2 twins of:
 #   tests/gpu_gpr_boundary_test.c

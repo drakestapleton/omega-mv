@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Verification/demo host only: runs one irspirv kernel on a PoCL CPU device.
 // It never generates IR or SPIR-V and is not part of the translator build.
 //

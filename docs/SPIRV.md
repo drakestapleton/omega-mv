@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega to SPIR-V compute kernels
 
 `seed/spirv/irspirv.om` translates the seeded compiler's OSC IR v1 scalar units

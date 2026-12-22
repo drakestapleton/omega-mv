@@ -1,5 +1,6 @@
 `timescale 1ns/1ps
-
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Exhaustive 1-bit + unseen 8-bit + nested 3-input + distinguishing negative testbench
 // for Milestone 6 Realization 4 (bool_dist_cap.v).
 

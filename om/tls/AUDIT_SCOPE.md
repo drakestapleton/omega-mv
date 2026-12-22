@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Audit scope: om/tls and seed/net
 
 For an outside, independent security audit of the Omega TLS 1.3 client and the HTTP/1.1 unit it

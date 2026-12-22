@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Independent CPU reference verifier for DeepSeek-V4.1-Flash Layer 0 (pos=0)."""
 import json
 import struct

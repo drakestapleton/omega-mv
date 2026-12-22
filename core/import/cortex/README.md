@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `core/cortex/` came from `cortex` (2026-11-18)
 
 Source: `cortex` (`rad:zDrGjCcXxPwjWNYQj52Y9RYzBq1t`) main `2f5f763d79b2502cb97b9241014c7d3d46f9b16c`, from a fresh clone of `https://interplane.io/projects/cortex/repo.git`.

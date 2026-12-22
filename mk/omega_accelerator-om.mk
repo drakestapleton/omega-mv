@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Accelerator port capability, EffectIntent, EffectReceipt seal chain, and machine graph binding
 # (src/omega_accelerator.om, twin of src/omega_accelerator.c). Pure seeded OM-2, physics-free, host-only.
 OMEGA_ACCELERATOR_OM_OMC ?= seed/out/omc

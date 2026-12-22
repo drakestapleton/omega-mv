@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Live GB10 GPU runtime/platform/engine/submission pure seeded OM-2 wave (gb10-gpu-1).
 # Pure seeded OM-2 twins of:
 #   src/omega_gpu_platform.c

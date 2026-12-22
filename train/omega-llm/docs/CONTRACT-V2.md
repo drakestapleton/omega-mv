@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega LLM v2 contract (rung 7)
 
 v2 extends the v1 contract (`CONTRACT-V1.md`, which stays normative for everything this file does

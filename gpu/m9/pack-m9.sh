@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gpu/m9/pack-m9.sh: Pack Pure-OM-2 M9 (resident + B=1..8 + 128K chunked prefill) bundle for AMD or NVIDIA Hopper.
 # Usage: sh gpu/m9/pack-m9.sh amd|nv OUT_DIR
 set -eu

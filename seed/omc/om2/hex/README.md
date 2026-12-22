@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OM-2 hex literal fixtures (#745)
 
 Coverage for `spec/omegese-om2.md` section 2 (hex literal, lines 53-58), implemented in

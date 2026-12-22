@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Full Milestone 1 verification gate for tools/do-gpu/:
 #   1. Reproducible double-build & static ELF check (build.sh)
 #   2. Strict omega-inspector hazard scan across all tools/do-gpu/*.om

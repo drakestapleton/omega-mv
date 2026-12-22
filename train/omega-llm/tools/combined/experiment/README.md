@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Reproduce the selection experiment on AArch64 Linux
 
 Use the repository seed compiler, Python 3.11+ for the outside judge, and the CPU

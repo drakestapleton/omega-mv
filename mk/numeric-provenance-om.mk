@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # SM121 numeric opcode provenance table & cross-check verifier
 # (src/omega_numeric_provenance.om, twin of src/omega_numeric_provenance.c).
 # Pure seeded OM-2, physics-free, host-only.

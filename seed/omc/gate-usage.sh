@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-usage.sh -- the alarm in place of omc's old capacities (Drake 2026-11-11: "Instead of caps to
 # prevent something, just put a TEST that will alarm if it passes the threshold"; OMEGESE 9.6).
 # The compiler under test is seed/out/omc (OMC overrides it). A unit whose first line is `usage` is

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # osh Linux host adapter (aien-architecture#158): pure seeded OM-2 execution service, capabilities, and journal.
 # Picked up by `-include mk/*.mk`; not part of `all` or `test`.
 #   make test-osh-host     pure OM-2 execution service tests

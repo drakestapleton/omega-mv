@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMC-EFF-3: OM-2 source profile for the candidate A/B (additive, before any candidate measurement)
 
 Status: frozen in the commit that adds this file. This file is additive. `PROTOCOL.md` (sha256 `ae1d1b2a…033a`) and `PROTOCOL-2.md`

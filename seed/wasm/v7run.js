@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Read-only host executor for an irwasm v7 module. It never generates code:
 // it instantiates the module irwasm emitted, runs a script and prints the
 // same lines as `seed/wasm/v7/oracle.js run`, so the two outputs diff empty.

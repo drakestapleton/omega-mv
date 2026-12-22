@@ -1,6 +1,6 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Flow Self-Optimization, Protected Promotion, Trusted Evaluation Boundary, and Baseline Protocol (`OMFP01-PROMOTE-V1`, `F12`)
-
-SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 Magic Registry Entry: `OMFP01` / `OMFP01-PROMOTE-V1` (`RESERVED` in M0; production M7 autonomy & Immortal integration lands in M7).
 

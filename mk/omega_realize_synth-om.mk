@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Machine-aware realization synthesis (G_S x G_M -> G_R) in pure seeded OM-2 (src/omega_realize_synth.om, twin of src/omega_realize_synth.c).
 # Pure seeded OM-2, physics-free, host-only.
 OMEGA_REALIZE_SYNTH_OM_OMC ?= seed/out/omc

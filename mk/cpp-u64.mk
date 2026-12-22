@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #739 C++ lane (translation-compose-v2): cpp17-uint64-pure-v1 importer and extended-family C++ exporter.
 # Author self-test only (TESTED). No default under $HOME or another checkout; required (NOT_RUN, exit 3 if unset):
 #   SA_SEED_REPO       clone holding bridge commit 0fc7d866 (tools/source-aware/build, build-v2)

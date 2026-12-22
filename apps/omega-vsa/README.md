@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `omega-vsa`: 10,240-Bit Hyperdimensional Vector-Symbolic Associative Program Memory (`OMVSA1`)
 
 > **Status: `HOST-VERIFIED`** (DGX Spark AArch64 Grace CPU 5 + `@ng opt` + `@ng a64` NEON SIMD + Lean 4.36.0 `-DwarningAsError=true`; `NOT_RUN` on GB10 GPU or bare-metal UEFI).

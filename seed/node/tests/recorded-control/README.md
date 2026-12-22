@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Four recorded operator-control cases
 
 This fixture reproduces the four synthetic Omega repair objectives used by the native operator-view and release scenarios. The records cover a wrong loop count, a missing file, a wrong calculation and a passing program.

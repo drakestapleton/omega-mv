@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EST-2/3 tools hostile review (worktree omega-est, commit 4b3d720, protocol f96dc97)
 Read-only. Run A and synthetic data only. Scratch builds and harnesses in
 <scratch> (b/, indep.c, mut/, edge/, trunc/).

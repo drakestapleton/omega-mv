@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // tb_synth_rv64i.v: Pure port-level black-box simulation testbench for the
 // Yosys-synthesized netlist of unmodified omega-immortal/rtl/rv64_om_core.v.
 // Uses zero hierarchical peeks into u_core internals; places a 2-instruction

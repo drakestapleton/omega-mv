@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/semhash/dups.sh: duplicate-function report (#827 M1) over the .om units of om/ and seed/.
 # Usage: seed/semhash/dups.sh SEMHASH [-i INDEX] [DIR...]   DIR defaults to "om seed", relative to
 # the repo root. Each unit is hashed with `SEMHASH hash`, every FN line gets the unit's path in

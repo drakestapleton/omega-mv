@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # E16 fuel model (oracle, outside the delivered closure; Python 3.12.3). Fuel 65536 per function. An
 # unrolled loop is charged K when it starts, at its own line, before any copy expands; an inline expansion
 # is charged 1 when it starts, at the call line. Error 14 names the construct whose charge exceeds the fuel

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega runtime R3 (omega-mv#596): the portability table (docs/runtime/portability_table.tsv) must match src/.
 # Picked up by `-include mk/*.mk`. Host only: no compiler, no device, no physics headers.
 #   test-runtime-portability-check     every src/omega_gpu_*, omega_blackwell_*, omega_bw_* file has a row, every row names a

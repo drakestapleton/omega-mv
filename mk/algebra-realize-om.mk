@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded OM-2 MA-2 algebra realizations (src/algebra/realize_common.om +
 # om/algebra/realize_{binary,bitplane,sparse,rns,dense}.om) and E1 tensor
 # reduction seam (src/tensor/omega_tensor_reduce_seam.om +

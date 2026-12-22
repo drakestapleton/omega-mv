@@ -1,6 +1,6 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Flow Ownership, Capabilities, and Memory Budgets (`F02`, `F04`, `F08`)
-
-SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 Principle: **Move ownership whenever possible. Share immutable data when useful. Copy only when necessary. Account for every byte and every item.**
 

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # DIRAC-0 known-answer corpus format (v1, written, not built)
 
 Status: NOT_RUN. Public conformance corpus only. Sealed experiment keys are never stored here (ORACLE-SPEC.md section 8).

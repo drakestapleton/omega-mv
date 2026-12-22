@@ -1,6 +1,6 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Flow Specification (`FLOW v1`, M0-M7)
-
-SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 Status: M0 Executable Specification (`omega-mv`, pure seeded OM-2).
 

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Zig 0.17 u64 wrapping profile v1 (#740, G3)
 
 Status: experimental, author-tested (TESTED), not QUALIFIED. Profile `zig-u64-wrapping-pure-v1`

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E4 MI325X/MI300X (gfx942) pos-aware chunked GDN conv1d prefill across B tokens (pos p0..p0+B-1).
 // Grid: (160, 1), workgroup: 64 lanes (160*64 = 10240 channels).
 // If *pos == 0: zero-initialized 3-tap history; else loads 3-tap history from s0/s1.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `core/sovereign-core/` came from `aien-sovereign-core-mv` (2026-11-18)
 
 Source: `aien-sovereign-core-mv` (`rad:z44GqrPVAPjZkhoD2MWVjqy18ighN`) main `c030d36461338830bc9276cf97d2b065b9285edc`, from a fresh clone of `https://interplane.io/projects/aien-sovereign-core-mv/repo.git`.

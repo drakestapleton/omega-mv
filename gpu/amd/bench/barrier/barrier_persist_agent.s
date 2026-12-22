@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // barrier_persist_agent.s: gfx942 persistent sense-reversing grid barrier (agent scope, sc0).
 // 100 MHz s_memrealtime watchdog aborts cleanly after deadline_ticks (zero GPU hang risk).
 .text

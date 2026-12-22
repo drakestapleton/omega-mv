@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AArch64 instruction decoder & code validator (src/aarch64_decoder.om, twin of src/aarch64_decoder.c).
 # Pure seeded OM-2, physics-free, host-only.
 A64_DEC_OM_OMC ?= seed/out/omc

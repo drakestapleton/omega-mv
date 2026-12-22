@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # gpu/amd/session-a: Self-Contained MI300X Session A Qualification Bundle
 
 Builds a zero-build-on-target x86-64 tarball (`amd-session-a-bundle.tar.gz`) using pinned `seed/out/omc` so an x86-64 MI300X host needs no Omega compiler and no QEMU to execute a single-pass, unattended qualification run.

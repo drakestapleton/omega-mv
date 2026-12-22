@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/nki: Omega to AWS Trainium / Inferentia (NKI)
 
 `irnki.om` is a handwritten, seeded-Omega emitter. It reads an OSC IR v1 unit

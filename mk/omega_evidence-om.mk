@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Run-evidence plumbing in pure seeded OM-2 (src/omega_evidence.om, twin of src/omega_evidence.c).
 # Pure seeded OM-2, physics-free, host-only.
 OMEGA_EVIDENCE_OM_OMC ?= seed/out/omc

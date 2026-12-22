@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Test instrument only. Invoke raw function-mode Omega using its documented pointer/length slots.
 # Sparse anonymous mappings supply real 4 GiB source views, touching only first/last pages. This is
 # host-ABI evidence, not a claim that a seeded-Omega caller can construct/pass that source today.

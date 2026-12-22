@@ -1,5 +1,6 @@
 `timescale 1ns/1ps
-
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Milestone 8: Single-Cycle 4-Channel Witness Core ALU (Open Verilog-2001 RTL)
 //
 // Implements W4 = (P, N, R_alg, R_trunc) with 12-bit unsigned channels,

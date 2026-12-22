@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega Node shared-memory transport, epoch pool, worker supervision, scheduling, authority, journal, coding workflow, operator view and release
 
 This is the first implementation component of Omega Node (historical issue tracker ref: `omega-harness#205`; canonical forge: `https://interplane.io/drakestapleton/omega-mv`).

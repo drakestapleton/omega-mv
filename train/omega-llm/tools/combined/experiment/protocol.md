@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Eight-query selection experiment
 
 The unit is one task. Freeze the development and evaluation manifests, input pools,

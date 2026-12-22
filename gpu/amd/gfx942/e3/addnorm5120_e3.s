@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3v2 MI300X (gfx942) Single-Pass Register-Resident Fused BF16 Residual + RMSNorm5120.
 // Keeps all 80 h_new floats/lane in VGPRs v[32:111] — eliminates Pass-2 h_new re-read and
 // removes the store-to-load stall across all 128 calls/token!

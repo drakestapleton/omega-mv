@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # qrecord_parity.sh -- differential qualification of the pure OM-2 TURING companion records
 # (src/turing/ty_qrecord.om, composed after src/turing/ty_core_lib.om as mk/turing_qrecord.mk
 # joins them) against the C they replace (src/turing/ty_qrecord.c, retired at main 3f2c70dc5).

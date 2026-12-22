@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PREREG addendum 3: contamination rows and the clean-block rule (lane ng-bench)
 
 Written 2026-11-07 ~08:30Z, before any timed row of the rounds it governs. Committed locally (GitHub pushes

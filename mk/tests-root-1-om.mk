@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Top-level tests/*.c CPU-only pure seeded OM-2 migration wave 1 (tests-root-1).
 # Pure seeded OM-2 twins of:
 #   tests/bw_encode_control_test.c

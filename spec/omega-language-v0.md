@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega surface language V0
 
 Status: V0, Omega Visor V1 lane 3. Code: `src/language/omega_lex.[ch]`, `omega_parse.[ch]`,

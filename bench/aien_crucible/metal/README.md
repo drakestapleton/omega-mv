@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible v1.0 — Metal-lang Competitor (`ParkerrDev/metal-lang`)
 
 Pure Metal `task` (`crucible.metl`) implementing all 6 stages of the AIEN Crucible v1.0 with static `u64` / byte buffers, explicit wrapping arithmetic (`wrap_add`, `wrap_sub`, `wrap_mul`), unsigned bitwise ops (`bit`, `bor`, `bxor`, `bnot`, `ushr`, `shl`), and zero external libraries.

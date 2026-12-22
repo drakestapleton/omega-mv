@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # OMC-EFF-1: fixed efficiency protocol for the seeded Omega compiler
 
 Status: frozen before any suite timing was taken. The commit that adds this file is the freeze; the

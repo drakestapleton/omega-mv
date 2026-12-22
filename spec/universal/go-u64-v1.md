@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Go 1.27 uint64 profile v1 (#741, G3)
 
 Status: experimental, author-tested (TESTED), not QUALIFIED. Profile `go-u64-pure-v1` (source-aware v2:

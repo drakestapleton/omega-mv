@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # E14 fuel model (oracle, outside the delivered closure; Python 3.12.3). Fuel 65536 per function; each copy
 # of an unrolled body and each inline expansion costs 1, charged when that copy/expansion starts
 # (pre-order). The unit that would take the total above 65536 exhausts the fuel; its loop or call line is

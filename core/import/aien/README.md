@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `core/aien/` came from `aien` (2026-11-18)
 
 Source: `aien` (`rad:zDTnULpiVMniD2etkbUozUP5mn6U`) main `db0cf3d29135b9ca618e74e820295f6541a11358`, from a fresh clone of `https://interplane.io/projects/aien/repo.git`.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R16 operator brief (Part II, verbatim)
 
 > **Historical Operator Brief (2026-09-28):** Preserved verbatim for audit provenance; not active instructions.

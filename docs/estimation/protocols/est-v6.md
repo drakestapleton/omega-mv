@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # ESTIMATION v6 protocol PROPOSAL (not frozen)
 
 Workstream: ARCH-0020 (belief / estimation layer), ESTIMATION v6.

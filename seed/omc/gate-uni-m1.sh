@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/omc/gate-uni-m1.sh -- Fail-closed verification gate for Unified Rung-6 omc (Milestone 1).
 # Works on both Darwin (arm64) and Linux (aarch64) with zero Python/Perl scaffolding.
 #

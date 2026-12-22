@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Realizer Rung 1: Grounded Neural `PROPOSE -> ADMIT -> SEAL` Harness
 
 **What this unlocks:** A neural strand only enters Sovereign Intelligence training or promotion after passing four mechanical gates in pure seeded Omega: exact base-checkpoint pinning, zero held-out data leakage, strict `ADMIT` filtering of candidate fixes into positive targets, and cryptographic 1-bit tamper plus monotonic promotion checks.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # #624 integration: the G1 C17 <-> Omega slice end to end (spec/universal/translation-v1.md).
 # Host aarch64 NATIVE only; foreign compilers (cc) are output compilers and oracles, never a fallback.
 .PHONY: translation-omc test-translation-g1 test-translation-g2 test-translation-g3

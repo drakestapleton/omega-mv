@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Intel and UXL Verification Kit
 
 **Host-verified release candidate. Physical Intel GPU execution is NOT_RUN.** This kit verifies six fixed-shape OpenCL SPIR-V 1.2 kernels (plus a pure seeded OM-2 OpenCL 2.2 ICD runner and 64-scenario runtime test double) in software on Linux AArch64 and x86-64. The earlier four-kernel hardware result applies only to its original release (`uxl-opencl-2732192d9`). Keep earlier Intel kits and dated receipts as historical records. Do not use direct Xe submission until physical hardware bring-up is completed.

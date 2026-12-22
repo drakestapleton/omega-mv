@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # EXP-001 coder specification (lane B)
 
 > Historical note: Cited C source paths (e.g., `src/turing/tc_tool.c`, `src/sha256.c`, `tools/turing_cal_eval.c`) predate the pure seeded OM-2 migration and are no longer in tree.

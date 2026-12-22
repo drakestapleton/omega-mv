@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Turing Validation Protocols v1.0
 
 Two companion documents that specify how the Turing unit gets calibrated from a

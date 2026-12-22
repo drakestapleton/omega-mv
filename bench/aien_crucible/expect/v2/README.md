@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # AIEN Crucible v2.0 Golden Reference Vectors
 
 Every `<profile>/<M>.txt` file contains the canonical stdout line (excluding variable timing/CT `metrics=`) verified bit-for-bit at `SEED = 0x4149454E43525543` across three independent implementations:

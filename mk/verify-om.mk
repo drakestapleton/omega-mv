@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Structural, differential, and algebraic property verification (src/omega_verify.om,
 # twin of src/omega_verify.c). Pure seeded OM-2, physics-free, host-only.
 VERIFY_OM_OMC ?= seed/out/omc

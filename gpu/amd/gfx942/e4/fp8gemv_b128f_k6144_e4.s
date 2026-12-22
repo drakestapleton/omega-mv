@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E4 MI300X/MI325X (gfx942) 4-row/WG x 6-wave (384-thread) single-shot Split-K FP8 b128f GEMV for K=6144.
 // Grid: (ceil(M/4), 1), workgroup: 384 threads (6 waves), 64 VGPRs, 96 B LDS.
 // Eliminates the 4-wave K=6144 tail straggler (6*1024 = 6144 exact, zero loop).

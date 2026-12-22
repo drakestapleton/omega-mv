@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Inference-Cost Benchmark: Tokens per Verified Program
 
 This benchmark measures the metric from Drake Stapleton's Omega/encoder essay,

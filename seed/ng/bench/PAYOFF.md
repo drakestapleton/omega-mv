@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # PAYOFF: which compiler passes buy the most speed (M3 payoff map, lane ng-bench)
 
 Question (omp-queen-ng, 2026-11-07T11:31:44Z): for the 13 baseline kernels, why is omc slower than gcc -O2, and

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Fabric interface F5-0 (src/fabric/fabric.om): membership, capability
 # advertisement, leases and loss detection keyed by AienMachineId, over the
 # in-process loopback transport. Pure seeded OM-2 (seed/out/omc).

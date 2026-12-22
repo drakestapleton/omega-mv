@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure Seeded Omega vs. `tczajka/slow-sort`
 
 `bench/slow_sort/omega_sort.om` is a 100% Pure Seeded OM-2 streaming line sorter (zero C, zero `gcc`, zero Python) built to test Omega directly against the four 100,000,000-byte adversarial datasets from https://github.com/tczajka/slow-sort across both Apple Silicon macOS (`a64macos`) and DGX Spark Grace ARMv9 Linux (`a64linux`).

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/a64efi/boot_el1_smp.sh [SPARK_EFI] [NEGATIVE_EFI]:
 # Boots pure-Omega bare-metal Aienux SPARK.EFI on 20-core QEMU virt (GICv3, EL2 virtualization=on, EDK2)
 # and verifies EL2->EL1h, MAIR_EL1=0x440004ff, pre-carved 512 MiB Normal-NC pool, GICv3 rev=3,

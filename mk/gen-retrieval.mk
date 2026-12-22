@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tools/gen/retrieval (GEN-4, aien-spark/omega#479): genret, the file-backed retrieval provider of the GEN
 # experiment (contract tools/gen/retrieval/CONTRACT.md, genret-cli-v3). Picked up by `-include mk/*.mk`; not
 # part of `all` or `test`. CPU only, no model, no GPU, no network.

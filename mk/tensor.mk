@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # M20 OMEGA_TENSOR (docs/tensor/M20_OMEGA_TENSOR.md): semantic tensor layer +
 # CPU realization + crash-safe storage lifetime. Pure seeded OM-2 under src/tensor/.
 # Picked up by `-include mk/*.mk`. Not part of `all` or `test`. CPU only:

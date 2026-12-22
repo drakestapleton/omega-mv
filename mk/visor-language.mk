@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega language V0 (lane 3) test target (pure seeded OM-2: tests/language/test_language_v0.om,
 # built against the shipped src/language/*.om).
 # Build+run from the repo root so the golden file path tests/language/golden/v0.txt resolves.

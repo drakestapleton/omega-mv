@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # TURING YIELD (TY-0): current state audit
 
 Copy of the TY-0 read-only audit (worker report, 2026-09-29, omega main 87938dc) committed with only this note added, as the pre-registration record for TURING_YIELD_PROFILE_V0.md. Since the audit, omega main moved to a927bd6: OSC-0/OSC-0B (#76) is now Accepted, so section 1 and section 9 item 6 read "accepted" where they say "proposed" or "draft".

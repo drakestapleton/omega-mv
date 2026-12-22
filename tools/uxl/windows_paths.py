@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Fail if a tracked path cannot be checked out on Windows.
 
 Python 3.8+ stdlib. Reserved device names (CON, PRN, AUX, NUL, COM1-9,

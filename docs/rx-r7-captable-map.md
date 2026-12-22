@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R7 design: host capability checks onto the Aienux table
 
 > **Historical Design Note:** Companion to `spec/r7-aienos-authority-mapping.md`; first-party runtime modules have since been migrated to pure seeded `.om`.

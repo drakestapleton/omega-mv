@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Omega Visor V1 lane 5 (realization lab): differential qualification of the OM-2 module the omega
 # binary runs (src/visor/visor_realization.om, with the program realizer of visor_program.om)
 # against the C it replaced (src/visor/visor_realization.c, retired by wave 33). Host only, CPU

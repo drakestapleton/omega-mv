@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # mutate.sh -- mutation check: each mutant of codebook.om must make test.sh fail.
 # Run from the repo root:  sh tools/codebook/mutate.sh   (OMC defaults to seed/out/omc)
 set -u

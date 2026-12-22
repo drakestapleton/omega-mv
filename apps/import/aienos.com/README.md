@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `apps/aienos-site/` came from `aienos.com` (2026-11-18)
 
 Source: `aienos.com` (`rad:z3iwnx2pktbGhnfBpJSsaFcTmKgHU`) main `fd9dd20cde24e72edd75d020609706cef9240726`, from a fresh clone of `https://interplane.io/projects/aienos.com/repo.git`.

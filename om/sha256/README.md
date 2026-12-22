@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # om/sha256: SHA-256 in Omega (OM-2), linked into the product
 
 The SHA-256 API of `src/sha256.h` (`sha256_ctx`, `sha256_init/update/final/hash`) is the OM-2 unit

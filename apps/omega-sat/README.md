@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure Seeded-OM-2 CDCL SAT Solver & Independent RUP/DRAT/LRAT Proof Checker (`omega-sat`)
 
 Think of boolean satisfiability like checking a huge wiring puzzle or Sudoku: **finding** a solution (`SAT`) or a proof that no solution exists (`UNSAT`) takes smart search with backtracking, while **checking** the finished answer uses a completely separate, simpler rulebook.

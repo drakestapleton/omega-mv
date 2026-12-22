@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega mixed algebra MA-2: one exact operation, ten realizations, measured selection
 
 Status: ADR 0019 gate MA-2 (several CPU realizations of one operation with

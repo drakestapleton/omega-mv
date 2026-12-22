@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // AIEN Crucible v2.0 - Go 1.24 pure-source competitor (M01..M14).
 // Zero external packages. Zero algorithmic stdlib helpers.
 // Build: go build -o crucible_v2_go_pure .

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3v3 MI300X (gfx942) Fused gdnconv4_step + gdnqknorm kernel (decode).
 // Grid: (80, 1), workgroup: 64 lanes (128 channels/wave = 1 head/wave across 10,240 ch).
 // Eliminates 48 dispatches + 48 full-GPU barriers + 48 x 40 KB co L2/HBM roundtrips!

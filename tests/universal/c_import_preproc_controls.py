@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 """Exact-code controls for extra C preprocessing (c-u64-import-v1: refusal 72).
 
 Added after the #623 re-validation at c6316d4b found `#define`/`#include`/`#if` refused with 66

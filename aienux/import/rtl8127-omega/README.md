@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `aienux/net/rtl8127/` came from `rtl8127-omega` (2026-11-18)
 
 Source: `rtl8127-omega` (`rad:z2tHGNRke38e8fYtvW1onat1QV8w8`) main `f53059a181a282361809446029da26d9ea3745e7`, from a fresh clone of `https://interplane.io/projects/rtl8127-omega/repo.git`.

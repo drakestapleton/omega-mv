@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # protocol: security networking, wire protocols and Synapse coordination of Sovereign Intelligence (SI)
 
 Mirrors [gpu/README.md](../gpu/README.md) for the protocol, networking and coordination layer (`omnet`, `aien-protocols-mv`, `interplane-mv`, `synapse-map`, `synapse-board`, `synapse-claims`, `synapse-pulse`, `synapse-mcp`, plus pure-Omega conversions of `rad-id-sync`, `open-humanity`, and `synapse`).

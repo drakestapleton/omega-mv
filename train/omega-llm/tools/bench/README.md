@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega coding benchmark
 
 This benchmark measures whether Omega LLM can write an Omega function it has not seen. It has 165 tasks, one behaviour each, and gives the model no help: one sample at temperature 0, no filtering by examples, and the model has to end its own function.

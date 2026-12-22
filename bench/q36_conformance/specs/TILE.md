@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Q36 state and rounding checks
 
 GPU verdict=NOT_RUN for this protocol. Record each run against an exact commit and its own inputs.

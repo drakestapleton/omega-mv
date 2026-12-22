@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # EXP-001 lane A (calibration profile, candidate set, power simulation).
 # Pure seeded OM-2: tools/turing_cal_dev.om, tools/turing_cal_candidates.om,
 # calibration/scripts/power_simulation.om (built by TXA_OMC, default seed/out/omc).

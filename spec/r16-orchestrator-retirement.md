@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R16 orchestrator retirement (pre-registration)
 
 Status: METHODOLOGY. This file is committed before any R16 retirement code,

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Translation profile S2 v1: signed i64, comparisons, select (#624, PROPOSED)
 
 Status: PROPOSED 2026-10-26 by the #624 integration coordinator. Not frozen; no tool implements it.

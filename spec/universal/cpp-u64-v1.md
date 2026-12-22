@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # C++17 std::uint64_t pure profile v1 (#739, G3)
 
 Status: experimental, author-tested (TESTED), not QUALIFIED. Profile `cpp17-uint64-pure-v1` (source-aware v2

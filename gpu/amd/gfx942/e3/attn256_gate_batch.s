@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E3 MI300X (gfx942) Batched attn256_gate_batch: exact match with attn256_gate across B tokens.
 // Grid: (96, B), workgroup: 64 lanes (96*64 = 6144 = 24 heads * 256 dims).
 // Q_gate stride = 49152 B/tok; attention/out stride = 24576 B/tok.

@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # ORACLE (outside the delivered closure), OM-2 qualification L836 (#748), phaseB/sha-f5d14cb2.
 # Static code-size, rotate-instruction and stack-bound report for one omc function-mode artifact,
 # from GNU objdump 2.42 text (-D -b binary -m aarch64) plus the raw words.

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate12.sh -- documented capacities (OMEGESE 9.6, decision 23 as amended 2026-11-11). omc's tables live in
 # one arena, which itself grows at run time (a run-time pool, landing 2 of docs/RUNTIME-POOLS.md); what is
 # left are the host's refusal of that growth, the depth omc's own stack can hold, and the program's own pool limits (OMEGESE 9.4, error 23). Each case is generated, compiled by seed/out/omc, and

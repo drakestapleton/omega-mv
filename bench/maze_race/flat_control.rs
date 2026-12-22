@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Zero-heap, 100% bounds-checked Rust control for bench/maze_race/.
 // Uses flat CSR adjacency built once from stdin and fresh stack arrays per BFS call.
 // Zero `unsafe`. Produces byte-for-byte identical output to race.rt.

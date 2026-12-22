@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // tb_seed_rv64i.v: Open-Verilog simulation harness instantiating unmodified
 // omega-immortal/rtl/rv64_om_core.v to execute the native RV64I ELF64 cold-birth
 // seed (seed0_rv64i.bin) with stdin/stdout/exit ECALL bridging (63/64/93).

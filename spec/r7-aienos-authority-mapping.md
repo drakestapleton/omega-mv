@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # R7 design: host authority onto the Aienux capability table
 
 Status: host parity is proven. The native authority lives in Aienux

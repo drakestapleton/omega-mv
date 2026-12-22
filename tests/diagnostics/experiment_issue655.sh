@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # tests/diagnostics/experiment_issue655.sh
 # Empirical experiment for issue #655: incremental compiler feedback for .om generation.
 # Tests 10 held-out .om programs with known-good versions and deliberately broken drafts.

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // Hand-written OSC IR v1/v7 byte writer and fixture set for the v7 oracle.
 //
 // Independent of seed/wasm/v7/oracle.js (no shared code: this file encodes,

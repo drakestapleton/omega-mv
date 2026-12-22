@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 /* Short-input timing, C vs Omega SHA-256, interleaved in one process: for each length, 11 rounds of
  * (C batch, Omega batch), each batch 200,000 calls; prints median and min..max ns per call. */
 #include "sha256.h"

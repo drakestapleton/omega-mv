@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Semantic atoms and compact local codebook v0
 
 **Status: PROPOSED / NOT QUALIFIED.** Finite component contract only, not a master plan. [SEM-1 Omega #721](https://github.com/aien-dev/omega-mv/issues/721), [cross-project #315](https://github.com/aien-dev/aien-architecture-mv/issues/315). The formal ABI is not frozen until source-aware IR #621, semantics #625, lowering/verification #623 and reuse #651 owners review it.

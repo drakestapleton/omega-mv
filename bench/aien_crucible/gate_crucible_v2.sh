@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # AIEN Crucible v2.0 Self-Verification & Negative-Control Gate
 # Verifies:
 #   1. Golden vectors expect/v2/{quick,standard}/M01.txt..M14.txt across Omega, C++20 Clang, and Rust LLVM

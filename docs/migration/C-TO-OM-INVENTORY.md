@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Legacy C and Rust migration completed 2026-12-17
 
 The first-party compiler, runtime and GPU implementation moved to seeded Omega. The October inventory counted files across the entire repository, including evidence and generated headers. Its totals describe the old tree.

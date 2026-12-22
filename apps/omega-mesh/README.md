@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `apps/omega-mesh/`: Stage 5: Zero-Trust Personal Silicon Mesh (`omega-mesh`, DRA-1073)
 
 > **Pillar 5 of Sovereign Intelligence 2.0.** Pure seeded OM-2 (`.om`) transparent Compile-on-Arrive remote execution mesh across personal heterogeneous silicon (MacBook `a64macos`, Steam Deck `x86linux`, PC `x86linux`, DGX Spark `a64linux` + `SM121`), gated by `TargetDesc` physical contracts, `WattCBF` thermal/power headroom, two explicit verification tiers (Tier A Owner Sovereign Mesh & Tier B Zero-Trust Mode), and fail-closed `OMEGA-MEMO` admission. Zero C, zero Python, zero Rust, zero external crypto libraries, and zero telemetry.

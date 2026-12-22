@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Parity of om/receipt/receipt.om against the C it ports (src/omega_receipt.c + omega_receipt.h), by
 # RECORDED oracle output: this script does not build or run any C. corpus.py regenerates the corpus,
 # the .om harness runs every stream, and each stream's output must have the line count and sha256 in

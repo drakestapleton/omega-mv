@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Byte-exact lock for the gfx942 encodings, then the CPU numeric reference.
 # llvm-mc-18 -triple=amdgcn -mcpu=gfx942 -show-encoding, the assembled .text,
 # hsaco.om's packing of the .isa, and the committed .golden file must be identical.

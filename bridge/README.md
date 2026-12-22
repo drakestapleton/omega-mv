@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # bridge: compatibility, conversion and ecosystem bindings of Sovereign Intelligence (SI)
 
 Mirrors [gpu/README.md](../gpu/README.md) for the compatibility layer (`omega-bridge`, `omega-bridge-kit`, `ggml-omega`, `babel`), alongside the existing CUDApp compatibility slices (`bridge/cuda/`, `bridge/nvml/`, `bridge/shlib/`).

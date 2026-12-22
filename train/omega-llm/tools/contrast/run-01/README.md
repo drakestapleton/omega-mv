@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Spark GB10 contrast experiment
 
 The two training arms started from the same previously mixed checkpoint and ran 800 steps at a learning rate of 0.000350. The control reused the old corpus. The treatment shuffled the old corpus with 1,440 contrast records. The average gave the two sets of trained weights equal weight. The coefficient and test panels were fixed before inspection of the treatment scores.

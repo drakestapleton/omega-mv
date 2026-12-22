@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Semantic communication pruning (OMEGA_SEMANTIC_COMMUNICATION)
 
 Code: `src/runtime/rx_semcomm.{c,h}`. Test: `tests/runtime/rx_semantic_comm.c`,

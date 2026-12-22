@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # build.sh -- compile tools/trit/trit.om with the seeded omc, after the seeded SHA-256 core.
 # Run from the repo root:  sh tools/trit/build.sh   (OMC defaults to seed/out/omc)
 # The composition mirrors seed/omega-from-seed.sh step 5 (diaggen): om2 line, the sha256.om core

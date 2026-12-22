@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # omega#440 ionic-droplet reservoir, Gate 1 & Gate 2 (docs/reservoir/RESERVOIR_REFERENCE.md):
 # Pure seeded OM-2 CPU simulator of the droplet-network model of Armendarez et al.
 # (Sci. Adv. 2026) plus binary64 ridge readout, tests, and Gate 2 CLI tool.

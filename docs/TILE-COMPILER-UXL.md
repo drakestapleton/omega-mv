@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure-Omega Physics-Synthesizing, Proof-Carrying Tile Compiler (`gpu/tile/`)
 
 **What this unlocks:** Describe an LLM inference kernel once using composable tile primitives, load any GPU or CPU row from `seed/ng/target/chips.tsv` (or 1-read `OMCH01` binary cache) without recompiling, remove arbitrary fixed compiler caps, prove zero register spills and physical contracts statically before emitting code, synthesize optimal branchless schedules against Shannon bit-entropy and live-calibrated Roofline physics floors, and emit verified machine binaries across five native backends: Intel SPIR-V 1.2, native Intel Xe2/Xe3/Xe3P 128-bit EU ISA, native NVIDIA SM121 SASS, native NVIDIA Hopper SM90 SASS (live-verified on NVIDIA H200 SXM at `105.458 tok/s`, beating same-box `vLLM` and `SGLang`), and native 128-bit AArch64 NEON SIMD (`a64linux` & `a64macos`).

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate8.sh -- f32 and f64 (OMEGESE 9.9). seed/out/omc is the compiler under test; it is built and
 # proved self-identical by seed/omega-from-seed.sh. Expected bit patterns were computed outside this
 # compiler (IEEE-754), never copied from it. om4 refuses every float word, which is checked here too.

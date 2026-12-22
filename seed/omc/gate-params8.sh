@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # gate-params8.sh [OMC] -- OM-2 8-parameter-slot ABI gate across a64macos, a64linux, and x86linux.
 set -eu
 R=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)

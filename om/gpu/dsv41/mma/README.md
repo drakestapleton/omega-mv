@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # GB10 mixed-format expert projections
 
 These fixed seeded OM-2 emitters reproduce SM121a instruction streams calibrated with PTXAS 13.0.88. The projection uses one warp per eight output channels. The mixed QMMA takes E4M3 activations, E2M1 weights with the nibble placed in bits 2 through 5 of its byte, and E8M0 scales per group of 32. Output accumulators are FP32. The FP8 control expands each weight nibble exactly into E4M3 and uses the same scales. The build uses omc and kpack.

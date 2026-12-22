@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # seed/sm80/: a second GPU table for asm2 (Ampere sm_80/86/87, Ada sm_89)
 
 `seed/sm121/` taught `asm2` (rung 2, unchanged) the GB10's instructions with a plain-text table. This directory

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `gpu/driver/` came from `omega-gpu-driver` (2026-11-18)
 
 Source: `omega-gpu-driver` (`rad:z2xjD5kxUTTBNCryJ6rg9QXpemzei`) main `81b579e4c371cc6e5c1eba3c57bc93ef20040800`, from a fresh clone of `https://interplane.io/projects/omega-gpu-driver/repo.git`.

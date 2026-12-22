@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: LicenseRef-SRCL-1.3
+// Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 // E4 MI325X/MI300X (gfx942) Register-Stationary pos-aware Chunked GDN State Prefill (pos p0..p0+B-1).
 // Grid: (48, 2) = 96 waves (48 V-heads x 2 halves of 64 cols = 128 cols).
 // If *pos == 0: zeros S[0..127]; else loads S[0..127] from s2 (p0 even) or s3 (p0 odd).

@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Build from the ordered fragments in <output>.parts. Preserve the relative
 # order of declarations, functions and NG annotations within each section.
 # Inspect the exact unit the compiler will see, including any external units.

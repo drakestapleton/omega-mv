@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure `OM-3` Verified GB20B Driver & Read-Only VFIO/IORT Audit
 
 ## What This Is (Plain English)

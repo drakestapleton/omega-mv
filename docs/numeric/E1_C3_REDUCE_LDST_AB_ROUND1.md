@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # E1 C3 REDUCE LDST A/B, round 1 record
 
 Verdict, in the operator's words: **bug not reproduced / comparison inconclusive (round 1 complete, rounds 2-5 not started)**.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # How `apps/omtex/` came from `omtex` (2026-11-18)
 
 Source: `omtex` (`rad:zcBSb6QfXYD2tVRHF6GmXBALFx66`) main `6f01dcf896a3f6433332acfd4d40a630a958241a`, from a fresh clone of `https://interplane.io/projects/omtex/repo.git`.

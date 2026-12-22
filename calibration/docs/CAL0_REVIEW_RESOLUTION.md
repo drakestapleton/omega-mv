@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # CAL-0 review resolution (EXP-001, Turing-profile-v1.0)
 
 > Historical note: Cited C source paths (e.g., `tools/turing_cal_eval.c`) predate the pure seeded OM-2 migration and are no longer in tree.

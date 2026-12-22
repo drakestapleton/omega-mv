@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Omega semantic variables and incremental recomputation
 
 Gate: `OMEGA_INCREMENTAL_SEMANTICS_PASS`
