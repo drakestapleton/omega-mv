@@ -190,7 +190,25 @@ check-memory-ans: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/ordered.host $(D)
 	        rc=0; $(ISOLATED) ./tampered.x86 < queries > refused || rc=$$?; test $$rc = 61; test ! -s refused; \
 	      fi; \
 	    fi; \
-	    if command -v qemu-aarch64-static >/dev/null 2>&1; then \
+	    if test "$$(uname -m)" = aarch64; then \
+	      $(ISOLATED) "$$c/omgc" --memory --emit-ans-a64-elf "$$@" < problem > run-ans.a64; \
+	      chmod 700 run-ans.a64; \
+	      $(ISOLATED) ./run-ans.a64 < queries > reply; cmp problem reply; \
+	      $(ISOLATED) ./run-ans.a64 < empty > reply; test ! -s reply; \
+	      if test "$$1" = 1024; then \
+	        $(ISOLATED) ./run-ans.a64 < requests > r3; test "$$(wc -c < r3)" -eq 98304; \
+	        head -c 32768 r3 | cmp - problem; \
+	        for q in before after short; do \
+	          rc=0; $(ISOLATED) ./run-ans.a64 < $$q > refused || rc=$$?; test $$rc = 2; test ! -s refused; \
+	        done; \
+	        cp run-ans.a64 tampered.a64; \
+	        off=$$(($$(wc -c < tampered.a64) - 10)); \
+	        b=$$(dd if=tampered.a64 bs=1 skip=$$off count=1 2>/dev/null | od -An -tu1 | tr -d ' '); \
+	        printf "\\$$(printf '%03o' $$((b ^ 1)))" | dd of=tampered.a64 bs=1 seek=$$off count=1 conv=notrunc 2>/dev/null; \
+	        chmod 700 tampered.a64; \
+	        rc=0; $(ISOLATED) ./tampered.a64 < queries > refused || rc=$$?; test $$rc = 61; test ! -s refused; \
+	      fi; \
+	    elif command -v qemu-aarch64-static >/dev/null 2>&1; then \
 	      $(ISOLATED) "$$c/omgc" --memory --emit-ans-a64-elf "$$@" < problem > run-ans.a64; \
 	      chmod 700 run-ans.a64; \
 	      qemu-aarch64-static ./run-ans.a64 < queries > reply; cmp problem reply; \
@@ -244,6 +262,38 @@ check-memory-ans: $(MEM)/omemc.host $(MEM)/fixture.host $(MEM)/ordered.host $(D)
 	      chmod 700 big.a64; \
 	      qemu-aarch64-static ./big.a64 < big.ids > big.a64.out; cmp big.tbl big.a64.out; \
 	    fi; \
+	  fi; \
+	  if test "$$(uname -m)" = aarch64; then \
+	    for dist in structured fp8 sparse-fp8 hetero-fp8 ple-outlier; do \
+	      ./fixture.host --$$dist 1024 256 128 > $$dist.tbl; \
+	      raw=$$(wc -c < $$dist.tbl); \
+	      mix=$$($(ISOLATED) "$$c/omc" --memory --scan-mix 1024 256 128 256 < $$dist.tbl | awk '{print $$7}'); \
+	      ans=$$($(ISOLATED) "$$c/omc" --memory --scan-ans 1024 256 128 256 < $$dist.tbl | awk '{print $$7}'); \
+	      test "$$ans" -lt "$$raw"; test "$$ans" -lt "$$mix"; \
+	      $(ISOLATED) "$$c/omgc" --memory --emit-ans-x86-elf 1024 256 128 < $$dist.tbl > $$dist.x86; \
+	      test "$$(wc -c < $$dist.x86)" -eq "$$ans"; \
+	      $(ISOLATED) "$$c/omgc" --memory --emit-ans-a64-elf 1024 256 128 < $$dist.tbl > $$dist.a64; \
+	      test "$$(wc -c < $$dist.a64)" -lt "$$raw"; test "$$(wc -c < $$dist.a64)" -lt "$$mix"; \
+	      chmod 700 $$dist.a64; \
+	      $(ISOLATED) ./$$dist.a64 < ids > $$dist.out; cmp $$dist.tbl $$dist.out; \
+	    done; \
+	    cp link-ans-a64 link-ans.a64.run; chmod 700 link-ans.a64.run; \
+	    $(ISOLATED) ./link-ans.a64.run < ids > reply; cmp table reply; \
+	    cp link-ans-a64 link-dtamp.a64; off=$$(($$(wc -c < link-dtamp.a64) - 36)); \
+	    b=$$(dd if=link-dtamp.a64 bs=1 skip=$$off count=1 2>/dev/null | od -An -tu1 | tr -d ' '); \
+	    printf "\\$$(printf '%03o' $$((b ^ 1)))" | dd of=link-dtamp.a64 bs=1 seek=$$off count=1 conv=notrunc 2>/dev/null; \
+	    chmod 700 link-dtamp.a64; \
+	    rc=0; $(ISOLATED) ./link-dtamp.a64 < ids > refused || rc=$$?; test $$rc = 61; test ! -s refused; \
+	    ./fixture.host --ple-outlier 5000 8192 128 > big.tbl; \
+	    ./fixture.host --ids 5000 8192 > big.ids; \
+	    : > big.objs; s=0; while test $$s -lt 32; do \
+	      dd if=big.tbl bs=32768 skip=$$s count=1 2>/dev/null | $(ISOLATED) "$$c/omc" --memory --ans-object $$((s * 256)) 256 128 8192 >> big.objs; \
+	      s=$$((s + 1)); \
+	    done; \
+	    $(ISOLATED) "$$c/omgc" --memory --link-ans-a64 5000 8192 128 < big.objs > big.a64; \
+	    test "$$(wc -c < big.a64)" -lt "$$(wc -c < big.tbl)"; \
+	    chmod 700 big.a64; \
+	    $(ISOLATED) ./big.a64 < big.ids > big.a64.out; cmp big.tbl big.a64.out; \
 	  fi; \
 	  for f in '0 0 8' '0 4097 8' '4 1 19' '4294967295 2 8'; do \
 	    rc=0; $(ISOLATED) "$$c/omc" --memory --emit-ans-x86-elf $$f < empty > refused 2> err || rc=$$?; \
