@@ -1,0 +1,208 @@
+note SPDX-License-Identifier: Apache-2.0
+note GGML b13448, ggml-common.h and ggml-quants.c. A scalar reference
+note walks logical columns, independently of the warp/packed PTX path.
+note Buffer order: W4, W6, X, A, B, reference4, reference6, referenceDot.
+const ROWS ulong 257
+const BLOCKS ulong 3
+const W4SIZE ulong 144
+const W6SIZE ulong 210
+const XSIZE ulong 292
+
+fn vector_bytes to ulong
+ret mul 4 ROWS
+end
+
+fn w6base to ulong
+ret mul mul ROWS BLOCKS W4SIZE
+end
+
+fn xbase to ulong
+ret add w6base mul mul ROWS BLOCKS W6SIZE
+end
+
+fn vbase slot ulong to ulong
+ret add add xbase mul BLOCKS XSIZE mul slot vector_bytes
+end
+
+fn signed_byte pos ulong to int
+v = int get cb_rb pos
+if ge v 128
+ret sub v 256
+end
+ret v
+end
+
+fn octet v int to uchar
+ret uchar and bitcast uint v 255
+end
+
+fn pack16 off ulong v uint to void
+put cb_rb off uchar and v 255
+put cb_rb add off 1 uchar and shr v 8 255
+end
+
+fn pack32 off ulong v uint to void
+pack16 off v
+pack16 add off 2 shr v 16
+end
+
+fn unpack16 off ulong to uint
+ret or uint get cb_rb off shl uint get cb_rb add off 1 8
+end
+
+fn unpack32 off ulong to uint
+ret or unpack16 off shl unpack16 add off 2 16
+end
+
+note Only normal powers of two and +0 occur as binary16 in this corpus.
+fn half_value off ulong to f32
+h = unpack16 off
+if eq h 0
+ret 0.0f32
+end
+if ne and h 1023 0
+exit 70
+end
+expn = add and shr h 10 31 112
+ret bitcast f32 or shl and h 32768 16 shl expn 23
+end
+
+fn weight4 w ulong k ulong to f32
+g = div k 32
+i = add w and g 3
+a = int get cb_rb add i 4
+b = int get cb_rb add i 8
+c = int get cb_rb add i 12
+sc = and a 63
+mn = and b 63
+if ge g 4
+sc = or and c 15 shl shr a 6 4
+mn = or shr c 4 shl shr b 6 4
+end
+j = add mul div k 64 32 rem k 32
+v = int get cb_rb add add w 16 j
+q = and shr v mul and g 1 4 15
+ret sub mul half_value w f32 mul sc q mul half_value add w 2 f32 mn
+end
+
+fn weight6 w ulong k ulong to f32
+seg = div k 128
+col = rem k 128
+lo = add mul seg 64 rem col 64
+hi = add mul seg 32 rem col 32
+a = int get cb_rb add w lo
+b = int get cb_rb add add w 128 hi
+l = and shr a mul div col 64 4 15
+h = and shr b mul div col 32 2 3
+q = sub or l shl h 4 32
+sc = signed_byte add add w 192 div k 16
+ret mul half_value add w 208 f32 mul sc q
+end
+
+fn reference row ulong six bool to f32
+sum = 0.0f32
+for j ulong BLOCKS
+idx = add mul row BLOCKS j
+x = add xbase mul j XSIZE
+dx = bitcast f32 unpack32 x
+for k ulong 256
+v = mul dx f32 signed_byte add add x 4 k
+w = 0.0f32
+if six
+w = weight6 add w6base mul idx W6SIZE k
+else
+w = weight4 mul idx W4SIZE k
+end
+sum = add sum mul w v
+end
+end
+ret sum
+end
+
+fn dot4 row ulong to int
+sum = int 0
+for i ulong 4
+k = add mul row 4 i
+sum = add sum mul signed_byte add vbase 0 k signed_byte add vbase 1 k
+end
+ret sum
+end
+
+fn activations j ulong to void
+x = add xbase mul j XSIZE
+dx = 1.0f32
+if eq j 1
+dx = -0.5f32
+end
+if eq j 2
+dx = 0.25f32
+end
+pack32 x bitcast uint dx
+for g ulong 16
+s = int 0
+for l ulong 16
+k = add mul g 16 l
+p = add add x 4 k
+v = sub int rem get cb_rb p 5 2
+if eq k j
+v = -128
+end
+if eq k sub 255 j
+v = 127
+end
+put cb_rb p octet v
+s = add s v
+end
+pack16 add add x 260 mul g 2 bitcast uint s
+end
+end
+
+fn scales row ulong j ulong to void
+i = add mul row BLOCKS j
+d = uint add 14336 mul j 1024
+p = mul i W4SIZE
+m = d
+if eq rem row 2 1
+m = sub m 1024
+end
+if eq row 0
+d = 0
+m = 0
+end
+pack16 p d
+pack16 add p 2 m
+if eq rem row 3 1
+d = or d 32768
+end
+pack16 add add w6base mul i W6SIZE 208 d
+end
+
+fn make_fixture to void
+n = vbase 5
+if not cb_rb_need n
+exit 70
+end
+put cb_n 0 n
+note Deterministic, nonuniform packed bytes including scale high bits.
+s = uint 61
+for i ulong vbase 2
+s = xor s shl s 13
+s = xor s shr s 17
+s = xor s shl s 5
+put cb_rb i uchar and s 255
+end
+for j ulong BLOCKS
+activations j
+end
+pack32 vbase 0 2155905152
+pack32 vbase 1 2155905152
+for r ulong ROWS
+for j ulong BLOCKS
+scales r j
+end
+off = mul 4 r
+pack32 add vbase 2 off bitcast uint reference r false
+pack32 add vbase 3 off bitcast uint reference r true
+pack32 add vbase 4 off bitcast uint dot4 r
+end
+end

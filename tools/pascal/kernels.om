@@ -1,0 +1,142 @@
+note SPDX-License-Identifier: Apache-2.0
+note Emit PTX for the CUDA 12 assembler. All entries take (A,B,C,n,blocks).
+note One thread per word for dot/copy, one whole warp per row for the two
+note matvecs. No reduction across warps. The uniform row guard precedes shuffles.
+
+text hdr ".version 6.4\n.target sm_61\n.address_size 64\n\n"
+text start ".visible .entry "
+text params "(\n    .param .u64 a, .param .u64 b, .param .u64 c,\n    .param .u32 n, .param .u32 blocks\n)\n.reqntid 128, 1, 1\n{\n"
+text registers "    .reg .pred %p<3>;\n    .reg .b32 %r<40>;\n    .reg .b64 %d<10>;\n    .reg .b16 %h<2>;\n    .reg .f32 %f<10>;\n"
+text setup "    ld.param.u64 %d0,[a];\n    ld.param.u64 %d1,[b];\n    ld.param.u64 %d2,[c];\n    ld.param.u32 %r0,[n];\n    mov.u32 %r1,%ctaid.x;\n    mov.u32 %r2,%tid.x;\n    mad.lo.u32 %r3,%r1,128,%r2;\n"
+text word_index "    mov.u32 %r4,%r3;\n"
+text row_index "    shr.u32 %r4,%r3,5;\n"
+text check "    setp.ge.u32 %p0,%r4,%r0;\n    @%p0 ret;\n    mul.wide.u32 %d3,%r4,4;\n    add.u64 %d2,%d2,%d3;\n"
+text close "    ret;\n}\n\n"
+
+fn entry name view uchar * warp bool to void
+cb_out start
+cb_out name
+cb_out params
+cb_out registers
+cb_out setup
+if warp
+cb_out row_index
+else
+cb_out word_index
+end
+cb_out check
+end
+
+text dot_name "omega_dp4a_i8"
+text copy_name "omega_copy"
+text q4_name "omega_q4_k_q8_k"
+text q6_name "omega_q6_k_q8_k"
+text word_load "    add.u64 %d0,%d0,%d3;\n    ld.global.u32 %r5,[%d0];\n"
+text word_dot "    add.u64 %d1,%d1,%d3;\n    ld.global.u32 %r6,[%d1];\n    dp4a.s32.s32 %r5,%r5,%r6,0;\n"
+text word_store "    st.global.u32 [%d2],%r5;\n"
+
+fn words dot bool to void
+if dot
+entry dot_name false
+else
+entry copy_name false
+end
+cb_out word_load
+if dot
+cb_out word_dot
+end
+cb_out word_store
+cb_out close
+end
+
+note r5 = lane, r6 = byte offset within the packed low bits. Each lane
+note consumes two four-byte groups. d0 advances one weight block each turn.
+text init "    ld.param.u32 %r7,[blocks];\n    and.b32 %r5,%r2,31;\n    shl.b32 %r6,%r5,2;\n    mov.f32 %f0,0f00000000;\n    mul.lo.u32 %r8,%r4,%r7;\n    mul.wide.u32 %d4,%r8,"
+text loop_begin ";\n    add.u64 %d0,%d0,%d4;\n    setp.eq.u32 %p1,%r7,0;\n    @%p1 bra reduce;\nagain:\n    ld.global.f32 %f1,[%d1];\n"
+text advance "    add.u64 %d1,%d1,292;\n    add.u64 %d0,%d0,"
+text loop_end ";\n    sub.u32 %r7,%r7,1;\n    setp.ne.u32 %p1,%r7,0;\n    @%p1 bra again;\nreduce:\n"
+text shuf "    shfl.sync.down.b32 %f9,%f0,"
+text sum ",31,0xffffffff;\n    add.rn.f32 %f0,%f0,%f9;\n"
+text save "    setp.eq.u32 %p2,%r5,0;\n    @%p2 st.global.f32 [%d2],%f0;\n"
+
+note Q4_K: eight groups of 32. The fourth byte pair shares high bits
+note with the first four scale/min pairs. The min multiplies sum(x).
+text q4_load "    ld.global.b16 %h0,[%d0];\n    ld.global.b16 %h1,[%d0+2];\n    cvt.f32.f16 %f2,%h0;\n    cvt.f32.f16 %f3,%h1;\n    cvt.u64.u32 %d5,%r6;\n    add.u64 %d5,%d5,%d0;\n    ld.global.u32 %r9,[%d5+16];\n"
+text q4_group "    shr.u32 %r10,%r5,3;\n    shl.b32 %r11,%r10,6;\n    and.b32 %r12,%r6,31;\n    add.u32 %r11,%r11,%r12;\n    cvt.u64.u32 %d6,%r11;\n    add.u64 %d6,%d6,%d1;\n    shl.b32 %r10,%r10,1;\n"
+text q4_low "    and.b32 %r13,%r9,0x0f0f0f0f;\n    ld.global.u32 %r14,[%d6+4];\n"
+text q4_high "    shr.u32 %r13,%r9,4;\n    and.b32 %r13,%r13,0x0f0f0f0f;\n    ld.global.u32 %r14,[%d6+36];\n    add.u32 %r10,%r10,1;\n"
+text q4_meta "    and.b32 %r15,%r10,3;\n    cvt.u64.u32 %d7,%r15;\n    add.u64 %d7,%d7,%d0;\n    ld.global.u8 %r16,[%d7+4];\n    ld.global.u8 %r17,[%d7+8];\n    ld.global.u8 %r18,[%d7+12];\n"
+text q4_sc "    setp.lt.u32 %p1,%r10,4;\n    and.b32 %r19,%r16,63;\n    and.b32 %r20,%r17,63;\n    shr.u32 %r16,%r16,6;\n    shr.u32 %r17,%r17,6;\n    and.b32 %r21,%r18,15;\n    shr.u32 %r22,%r18,4;\n    mad.lo.u32 %r21,%r16,16,%r21;\n    mad.lo.u32 %r22,%r17,16,%r22;\n    selp.u32 %r19,%r19,%r21,%p1;\n    selp.u32 %r20,%r20,%r22,%p1;\n"
+text q4_dot "    dp4a.s32.s32 %r23,%r13,%r14,0;\n    dp4a.s32.s32 %r24,0x01010101,%r14,0;\n    mul.lo.s32 %r23,%r23,%r19;\n    mul.lo.s32 %r24,%r24,%r20;\n    cvt.rn.f32.s32 %f4,%r23;\n    cvt.rn.f32.s32 %f5,%r24;\n    mul.rn.f32 %f4,%f4,%f2;\n    mul.rn.f32 %f5,%f5,%f3;\n    sub.rn.f32 %f4,%f4,%f5;\n"
+
+note Q6_K: the 210-byte stride makes alternate blocks only 2-byte
+note aligned. Never use an unaligned ld.u32 on ql or qh.
+text q6_load "    ld.global.b16 %h0,[%d0+208];\n    cvt.f32.f16 %f2,%h0;\n    cvt.u64.u32 %d5,%r6;\n    add.u64 %d5,%d5,%d0;\n    ld.global.u16 %r9,[%d5];\n    ld.global.u16 %r10,[%d5+2];\n    shl.b32 %r10,%r10,16;\n    or.b32 %r9,%r9,%r10;\n"
+text q6_group "    and.b32 %r11,%r6,64;\n    and.b32 %r12,%r6,31;\n    shr.u32 %r13,%r11,1;\n    add.u32 %r13,%r13,%r12;\n    cvt.u64.u32 %d6,%r13;\n    add.u64 %d6,%d6,%d0;\n    ld.global.u16 %r14,[%d6+128];\n    ld.global.u16 %r15,[%d6+130];\n    shl.b32 %r15,%r15,16;\n    or.b32 %r14,%r14,%r15;\n"
+text q6_vector "    add.u32 %r16,%r6,%r11;\n    cvt.u64.u32 %d7,%r16;\n    add.u64 %d7,%d7,%d1;\n    shr.u32 %r17,%r16,4;\n    cvt.u64.u32 %d8,%r17;\n    add.u64 %d8,%d8,%d0;\n    and.b32 %r18,%r6,32;\n    shr.u32 %r18,%r18,4;\n"
+text q6_low "    mov.u32 %r19,%r9;\n    ld.global.u32 %r20,[%d7+4];\n    ld.global.s8 %r21,[%d8+192];\n"
+text q6_high "    shr.u32 %r19,%r9,4;\n    ld.global.u32 %r20,[%d7+68];\n    ld.global.s8 %r21,[%d8+196];\n    add.u32 %r18,%r18,4;\n"
+text q6_unpack "    and.b32 %r19,%r19,0x0f0f0f0f;\n    shr.u32 %r22,%r14,%r18;\n    and.b32 %r22,%r22,0x03030303;\n    shl.b32 %r22,%r22,4;\n    or.b32 %r19,%r19,%r22;\n"
+text q6_dot "    dp4a.s32.s32 %r23,%r19,%r20,0;\n    dp4a.s32.s32 %r24,0x20202020,%r20,0;\n    sub.s32 %r23,%r23,%r24;\n    mul.lo.s32 %r23,%r23,%r21;\n    cvt.rn.f32.s32 %f4,%r23;\n    mul.rn.f32 %f4,%f4,%f2;\n"
+text accum "    mul.rn.f32 %f4,%f4,%f1;\n    add.rn.f32 %f0,%f0,%f4;\n"
+
+fn matvec six bool to void
+stride = ulong 144
+if six
+stride = 210
+entry q6_name true
+else
+entry q4_name true
+end
+cb_out init
+cb_wnum 1 stride
+cb_out loop_begin
+if six
+cb_out q6_load
+cb_out q6_group
+cb_out q6_vector
+else
+cb_out q4_load
+cb_out q4_group
+end
+for half ulong 2
+if six
+if eq half 0
+cb_out q6_low
+else
+cb_out q6_high
+end
+cb_out q6_unpack
+cb_out q6_dot
+else
+if eq half 0
+cb_out q4_low
+else
+cb_out q4_high
+end
+cb_out q4_meta
+cb_out q4_sc
+cb_out q4_dot
+end
+cb_out accum
+end
+cb_out advance
+cb_wnum 1 stride
+cb_out loop_end
+for step ulong 5
+cb_out shuf
+cb_wnum 1 shr 16 step
+cb_out sum
+end
+cb_out save
+cb_out close
+end
+
+fn main to int
+cb_out hdr
+words true
+words false
+matvec false
+matvec true
+ret 0
+end

@@ -1,4 +1,4 @@
-# Omega 1.0 Agent Prompt Kit
+# Omega 1.1 Agent Prompt Kit
 
 Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal coding agent. No plugins or custom setup are required. Each prompt tells the agent what to run, what to verify, and what proof to hand back so you never have to guess whether a result is real.
 
@@ -13,7 +13,7 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 
 | # | Prompt | Platforms | What it unlocks |
 | ---: | --- | --- | --- |
-| 1 | [Install and run the 5 starter lessons](#1-install-and-run-the-5-starter-lessons) | Mac, ARM Linux, x86-64 Linux | Clone or unpack Omega 1.0, check the compiler hash, and run all 5 starter programs |
+| 1 | [Install and run the 5 starter lessons](#1-install-and-run-the-5-starter-lessons) | Mac, ARM Linux, x86-64 Linux | Clone or unpack Omega 1.1, check the compiler hash, and run all 5 starter programs |
 | 2 | [Verify every byte from the seed](#2-verify-every-byte-from-the-seed) | ARM Linux, x86-64 Linux | Rebuild `omc` from `seed0.hex` (ARM, 408 B) or `seed0_x86_64.hex` (x86-64, 328 B) and run the challenge and gate checks |
 | 3 | [Compile a GPU kernel with omgc and mixed host+GPU](#3-compile-a-gpu-kernel-with-omgc-and-mixed-hostgpu) | Mac, ARM Linux, x86-64 Linux | Emit raw NVFP4 SM121 GPU instructions on CPU and inspect single-file mixed host+GPU syntax |
 | 4 | [Run the tilec proof-carrying tile compiler across backends](#4-run-the-tilec-proof-carrying-tile-compiler-across-backends) | Mac, ARM Linux | Build `tilec`, run `selftest`, verify `mxfp4_gemv` emission and `rc=72` unsupported-op refusal |
@@ -31,12 +31,12 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 
 ## 1. Install and run the 5 starter lessons
 
-**What this unlocks:** Get a working Omega 1.0 compiler on your machine and confirm every starter lesson behaves exactly as documented.
+**What this unlocks:** Get a working Omega 1.1 compiler on your machine and confirm every starter lesson behaves exactly as documented.
 
 **Platforms:** Apple Silicon macOS, AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Set up Omega 1.0 in this folder (or clone https://interplane.io/projects/omega-mv/repo.git into ./omega-mv if not already here).
+Use the Omega 1.1.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.1.0 into ./omega-mv.
 
 1. Detect my OS and CPU architecture and pick the right compiler:
    - Apple Silicon macOS: seed/out/omc-macos (check seed/out/omc-macos.sha256, prepend `target a64macos`)
@@ -64,12 +64,12 @@ Set up Omega 1.0 in this folder (or clone https://interplane.io/projects/omega-m
 **Platforms:** AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Work in a full clone of https://interplane.io/projects/omega-mv/repo.git (not `--depth 1`, so the pinned challenge commit is present). Do not leave modified files in my main checkout.
+Work in a disposable full clone of Omega. On x86-64 Linux you can also use the extracted 1.1.0 source archive with `sh seed/challenge/run.sh --tree .`. The AArch64 historical challenge needs its pinned commit from a full clone. Do not leave modified files in my main checkout.
 
 On x86-64 Linux / WSL 2:
-1. Run `sh seed/challenge/run.sh` (auto-selects `seed/challenge/expected-x86_64.txt`) and confirm `CHALLENGE PASS` (exit 0) for `seed0_x86_64 -> hex1 -> asm2 -> om4 -> omc_s1 -> omc (stage2 == stage3) -> omc_uni`, plus `r5b_fwd.om` exiting `7`.
+1. Run `sh seed/challenge/run.sh --tree .` (auto-selects `seed/challenge/expected-x86_64.txt`) and confirm `CHALLENGE PASS` (exit 0) for `seed0_x86_64 -> hex1 -> asm2 -> om4 -> omc_s1 -> omc (stage2 == stage3) -> omc_uni`, plus `r5b_fwd.om` exiting `7`.
 2. Confirm cross-arch refusal: `sh seed/challenge/run.sh --expect seed/challenge/expected.txt` prints `CHALLENGE NOT_RUN` and exits `3`.
-3. Compile `si/seed-challenge/challenge.om` and `si/seed-challenge/test.om` with `target x86linux` + `seed/out/omc-x86_64` into a temp directory. Verify `challenge.om` accepts `build/seed/challenge/challenge.log` (exit 0), refuses a forged log and an `aarch64` host line (exit 1), and `test.om` prints `SEED-CHALLENGE TEST SUITE PASS (16/16)`.
+3. Compile `si/seed-challenge/challenge.om` and `si/seed-challenge/test.om` with `target x86linux` + `seed/out/omc-x86_64` into a temp directory. Verify `challenge.om` accepts `build/seed/challenge/challenge.log` (exit 0), rejects a forged digest, an `aarch64` machine field even when the kernel release contains `x86_64`, and a missing `r5b_fwd.om` result (exit 1), and `test.om` prints `SEED-CHALLENGE TEST SUITE PASS (22/22)`.
 4. Delete the temp directory and report exact commands, exit codes, and SHA-256 digests.
 
 On AArch64 Linux:
@@ -82,7 +82,7 @@ On AArch64 Linux:
 7. Remove `/tmp/omc.before` and any scratch files, and report exact commands, exit codes, and SHA-256 digests. Call out any skipped or NOT_RUN step honestly.
 ```
 
-**What your agent should show back:** Matching rung and compiler SHA-256 digests, `CHALLENGE PASS` (exit `0`), cross-arch refusal (`CHALLENGE NOT_RUN`, exit `3`), verifier acceptance and negative-control refusals (`16/16` in `test.om` on x86-64; `cmp` exit `0`, `braid4-verify.sh`, and `verify-compiler.sh` on AArch64), and honest status for anything skipped.
+**What your agent should show back:** Matching rung and compiler SHA-256 digests, `CHALLENGE PASS` (exit `0`), cross-arch refusal (`CHALLENGE NOT_RUN`, exit `3`), verifier acceptance and negative-control refusals (`22/22` in `test.om` on x86-64; `cmp` exit `0`, `braid4-verify.sh`, and `verify-compiler.sh` on AArch64), and honest status for anything skipped.
 
 ---
 
@@ -93,7 +93,7 @@ On AArch64 Linux:
 **Platforms:** Apple Silicon macOS, AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Using this Omega 1.0 checkout, compile the NVFP4 Tile example with `omgc` on the CPU (no GPU required) and inspect single-file mixed host+GPU compilation:
+Using this Omega 1.1 checkout, compile the NVFP4 Tile example with `omgc` on the CPU (no GPU required) and inspect single-file mixed host+GPU compilation:
 
 1. Read `gpu/tile/OMGC.md` and `gpu/tile/README.md` (section "Unified `omc` Integration (Rung-6 M5/M6)").
 2. Pick the host alias: `seed/out/omgc-macos` (Apple Silicon), `seed/out/omgc` (AArch64 Linux), or `seed/out/omgc-x86_64` (x86-64 Linux).
