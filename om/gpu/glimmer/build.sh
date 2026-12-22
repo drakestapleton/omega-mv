@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Pure seeded-Omega build & static SM121 audit for Meta Muse Glimmer 1.5 (30B NVFP4).
 # Zero C, zero CUDA, zero Python. Compiles directly via seed/out/omc.
 set -eu

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Meta Muse Glimmer 1.5 (30B NVFP4) Pure Seeded Omega SM121 Multimodal Stack
 
 This package runs Meta Muse Glimmer 1.5 (30B NVFP4 multimodal architecture: 50-layer ViT-G/14 vision encoder + 52-layer dense text decoder) directly on NVIDIA Blackwell GB10 silicon using 100% pure seeded Omega (`.om` compiled by `seed/out/omc`) with zero C, zero CUDA toolkit, zero `libcuda.so.1`, and zero Python scaffolding. One build script (`om/gpu/glimmer/build.sh`) produces three static AArch64 ELF executables (`glimmer-native`, `glimmer-decode`, and `glimmer-vision`, all `ldd: not a dynamic executable`), audits all 30 emitted SM121 instruction streams statically (18 text + 12 vision), verifies 27/27 live GB10 CPU-vs-GPU parity checks (14 text + 13 vision), streams all 2,622 real tensors (`17,401,085,776 B` across Shards 1-5) into UVM, and executes end-to-end multimodal `--image <ppm/bmp>` inference with contrastive visual accuracy at `10.56-10.59 tok/s` decode and `XID_DELTA=0`.

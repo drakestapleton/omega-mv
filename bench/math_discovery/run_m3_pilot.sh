@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: LicenseRef-SRCL-1.1
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Copyright 2026 Drake Stapleton (AIEN / aien-dev)
 #
 # bench/math_discovery/run_m3_pilot.sh

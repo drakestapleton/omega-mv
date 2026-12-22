@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Pure-OM-2 Math & Physics Discovery Evaluation Harness
 
 **What this unlocks for you:** Before spending a GPU window on research-grade math or physics claims, you get a self-contained Pure Seeded OM-2 benchmark harness (`intake.om`, `eval_client.om`, `score_deterministic.om`, `mock_server.om`, `refute_check.om`) with frozen Hugging Face fixtures, deterministic anti-leakage checks, non-circular paired refusal controls, and zero-axiom Evidentia `OMEV02` counterexample proofs. There is zero Python, zero C, and zero external HTTP client in first-party code.
