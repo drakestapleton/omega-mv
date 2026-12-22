@@ -5,17 +5,23 @@
 #
 # Executes the complete end-to-end verification chain from the hand-written seed
 # (328-byte seed0_x86_64.hex on Linux x86_64; 408-byte seed0.hex on Linux aarch64)
-# through dual-ISA zero-axiom Evidentia OMEV02 proofs, cold-bootstrapped omc_v0
-# differential/parser/RV64IM tests, proof-carrying binary sealing, and repo hygiene:
+# through dual-ISA zero-axiom Evidentia OMEV02 proofs (Modules 01..11), cold-bootstrapped
+# independent om_seal + omc_v0 raw-.core-to-ELF proof-carrying sealing, repository-wide
+# 52-.evp proof audit, and repo hygiene:
 #
 #   Stage 1: Cold seed bootstrap -> omc_uni (verified byte-identical to seed/out/omc*)
 #   Stage 2: Dual-ISA Evidentia OMEV02 prover rebuild (using cold omc_uni) & selftests
-#   Stage 3: 7-slab zero-axiom Evidentia proof suite + 7 broken controls + tamper (both ISAs)
-#   Stage 4: Cold-bootstrapped omc_v0 2x build, 1,236 3-way + parse(print(ast))==ast,
-#            626,501+ dec(enc), 100 rv64_sim cross-execs, 5 sealed ELFs + 3 tampered-cert rejects
-#   Stage 5: Repo policy & hygiene (zero-disk-secrets, evidence-immutable, pure-.om audit)
+#   Stage 3: 11-slab zero-axiom Evidentia proof suite (01..11, pinned roots & SLABS.tsv
+#            SHA-256s, 118/118 headline / 923 total theorems, 11/11 rc=76 controls, 1/1 rc=74)
+#   Stage 4: Cold-bootstrapped independent om_seal (2x build + 19/19 selftest) & omc_v0
+#            (2x build + 14/14 selftest), 1,236 3-way + parse(print(ast))==ast, 626,501+
+#            dec(enc), 100 rv64_sim cross-execs, 5 raw-.core-to-ELF sealed binaries,
+#            and 9/9 certification negative controls (8/8 mandatory + axiom injection)
+#   Stage 5: Repo-wide 52-.evp Evidentia proof audit (audit_repo_proofs.sh) + repo policy
+#            & hygiene (zero-disk-secrets, evidence-immutable, zero forbidden files, zero
+#            committed .omev2 under seed/verified/, zero axioms)
 #
-# Pure POSIX sh (zero Python/C/Rust invoked directly; tests/gates/run.sh is invoked in Stage 5).
+# Pure POSIX sh (zero Python/C/Rust/Lean invoked directly; tests/gates/run.sh is invoked in Stage 5).
 # Fails closed (set -eu) on any mismatch or unexpected exit code.
 
 set -eu
@@ -204,27 +210,36 @@ printf '[PASS] Stage 2: prover rebuilt 2x from cold omc_uni (%s); a64=%s x86=%s 
   "$PROVER_MODE" "$A64_KERNEL_SHA" "$X86_KERNEL_SHA" "$STORE_SHA" "$PATCH_SHA"
 
 # ------------------------------------------------------------------------------
-# Stage 3: 7-Slab Zero-Axiom Evidentia Proof Suite (Both ISAs)
+# Stage 3: 11-Slab Zero-Axiom Evidentia Proof Suite (01..11, Both ISAs)
 # ------------------------------------------------------------------------------
-printf '\n--- Stage 3: 7-Slab Zero-Axiom Evidentia Proof Suite ---\n'
+printf '\n--- Stage 3: 11-Slab Zero-Axiom Evidentia Proof Suite (01..11) ---\n'
+
+SLABS_TSV="$ROOT/seed/verified/proofs/SLABS.tsv"
+PIN_SLABS_TSV_SHA="454aa306fed2f54f1c571038cac39f5c85124d0aac0647b44363940e94343f1c"
+[ -f "$SLABS_TSV" ] || die "Stage 3 missing SLABS.tsv: $SLABS_TSV"
+SLABS_TSV_SHA=$(sha_of "$SLABS_TSV")
+[ "$SLABS_TSV_SHA" = "$PIN_SLABS_TSV_SHA" ] \
+  || die "Stage 3 SLABS.tsv SHA-256 mismatch: got $SLABS_TSV_SHA want $PIN_SLABS_TSV_SHA"
 
 # Stage 2 already ran full dual-ISA kernel --selftest (36/36) on the exact same
 # rebuilt binary; pass SKIP_SELFTEST=1 to avoid repeating the 77s selftest twice.
 run_logged "$OUT/stage3_proofs.log" \
   env SKIP_SELFTEST=1 EVIDENTIA_STORE="$STORE_BIN" EVIDENTIA_KERNEL="$KERNEL_BIN" \
   sh "$ROOT/seed/verified/proofs/verify_proofs.sh" \
-  || die "Stage 3 7-slab Evidentia proof suite failed"
+  || die "Stage 3 11-slab Evidentia proof suite failed"
 
 grep -q "VERIFY_PROOFS_PASS" "$OUT/stage3_proofs.log" \
   || die "Stage 3 did not emit VERIFY_PROOFS_PASS"
 
-extract_slab_root() {
-  _esr_mod="$1"
-  awk -v m="$_esr_mod" '
+extract_slab_field() {
+  _esf_mod="$1"
+  _esf_key="$2"
+  _esf_klen=$(printf '%s' "$_esf_key" | wc -c | tr -d ' \n')
+  awk -v m="$_esf_mod" -v k="$_esf_key" -v kl="$_esf_klen" '
     $0 ~ ("PASS \\[pos\\] " m ":") {
       for (i = 1; i <= NF; i++) {
-        if (substr($i, 1, 17) == "slab_merkle_root=") {
-          print substr($i, 18)
+        if (substr($i, 1, kl) == k) {
+          print substr($i, kl + 1)
           exit
         }
       }
@@ -234,10 +249,19 @@ extract_slab_root() {
 
 check_slab() {
   _cs_mod="$1"
-  _cs_pin="$2"
-  _cs_got=$(extract_slab_root "$_cs_mod")
-  [ "$_cs_got" = "$_cs_pin" ] \
-    || die "Stage 3 slab $_cs_mod root mismatch: got '$_cs_got' want '$_cs_pin'"
+  _cs_sha="$2"
+  _cs_root="$3"
+  _cs_got_root=$(extract_slab_field "$_cs_mod" "slab_merkle_root=")
+  [ "$_cs_got_root" = "$_cs_root" ] \
+    || die "Stage 3 slab $_cs_mod root mismatch: got '$_cs_got_root' want '$_cs_root'"
+  _cs_got_sha=$(extract_slab_field "$_cs_mod" "sha256=")
+  [ "$_cs_got_sha" = "$_cs_sha" ] \
+    || die "Stage 3 slab $_cs_mod log sha256 mismatch: got '$_cs_got_sha' want '$_cs_sha'"
+  _cs_file="$ROOT/build/verified/proofs/${_cs_mod}.omev2"
+  [ -f "$_cs_file" ] || die "Stage 3 missing generated slab file: $_cs_file"
+  _cs_disk_sha=$(sha_of "$_cs_file")
+  [ "$_cs_disk_sha" = "$_cs_sha" ] \
+    || die "Stage 3 slab $_cs_mod on-disk sha256 mismatch: got '$_cs_disk_sha' want '$_cs_sha'"
   grep -F "PASS [pos] ${_cs_mod}:" "$OUT/stage3_proofs.log" | grep -q "axiom_mask=0" \
     || die "Stage 3 slab $_cs_mod missing axiom_mask=0"
   grep -F "PASS [pos] ${_cs_mod}:" "$OUT/stage3_proofs.log" | grep -q "declared_axioms=NONE" \
@@ -246,6 +270,18 @@ check_slab() {
     || die "Stage 3 broken control ${_cs_mod}-broken did not fail with rc=76"
 }
 
+PIN_SHA_01="79a72d6e8cdd2729e11dcd36221d8596ff2adb792be3076135440a642882c020"
+PIN_SHA_02="0792ff1a882f36fe3d0c7699d920338820862bb7f4db045eb8c0c36b9c4fb0e3"
+PIN_SHA_03="fa09f4f725bbe5f3a610fca813fb5adb02a81c6b60bee98f91ce2e8d64996d0a"
+PIN_SHA_04="91d8b513f64aa163f09df6326b91c33d4ee04c274c0d3b3994d0c4f07b6f0c2e"
+PIN_SHA_05="fc470f2d6bcf9eb75213cd44a290bd33098614eea593020bbfdde7ea3871df53"
+PIN_SHA_06="f6f14440274f62ee675ce7d38cef0b31d496f2ef14d319575c0e4094faf15d11"
+PIN_SHA_07="42248978c9a6b2816aac94763cc5f5878d368b8658d8289dae49a7613f88c5a6"
+PIN_SHA_08="8b81ae7b5975916e875273b34db60bbd32134ec11a1ae7bad48ff5002e18ca6b"
+PIN_SHA_09="a928a6a6280b78bb35a33c490d96bc76882f436d9086e5ef8a73a228ab97382c"
+PIN_SHA_10="de3ce2d276b8f25799ff8254fcf71df2347b63b9a1a2399e0e719673b68fd647"
+PIN_SHA_11="2f94d1c0134e25654f3888c30b6abdb67fb063041bb2cdffdbfca62366c47f89"
+
 PIN_ROOT_01="97ee1a827de3c6a130a03e1aed4ee13deaddfd7da958d8a93b503c8d26e048aa"
 PIN_ROOT_02="17087f1661e757b90b63530c59209e067a78dabdac30c60aaabaa673595ebe44"
 PIN_ROOT_03="d42545a8e6e7b8ad61e3c321d20eeb4adb27cdf7b848a788ddd8e79878bfb3ec"
@@ -253,58 +289,65 @@ PIN_ROOT_04="236a1f4cf48abb0acdc736fa3fc83541bbeb07bcead9f31664ce3de7499bb29b"
 PIN_ROOT_05="9837e087b0549feee98d6499cc880e6fc72e49cfc78c46c1c8743f530e5dd80b"
 PIN_ROOT_06="fc98d189a161c654c7289b30ab1c11208c70f87563590cf68d543266d67c8689"
 PIN_ROOT_07="c201dc545c1d87d708bef3c4a73d13f7903e7ad80895c486f1cfa9f0566328ed"
+PIN_ROOT_08="d6bbeb331b45043faaea2e1d9c342b06ce0efa22c278e95bfe6b2e1f7f4c607a"
+PIN_ROOT_09="85c09e3b67df5d42cb755efed7c15885062810c609760ccb04d7a6abd592cc70"
+PIN_ROOT_10="5cb3679ff752e29e85fdb35cc45c3ef78eee7f3962cba11ece2fa62ded1af9fd"
+PIN_ROOT_11="88eb08f88a6ef41c6527114a9828e5459563f50c6d68b5722e4fef7b71d569f5"
 
-check_slab "01_core_semantics"    "$PIN_ROOT_01"
-check_slab "02_lower_sound"       "$PIN_ROOT_02"
-check_slab "03_codegen_sound"     "$PIN_ROOT_03"
-check_slab "04_enc_roundtrip"     "$PIN_ROOT_04"
-check_slab "05_end_to_end_cakeml" "$PIN_ROOT_05"
-check_slab "06_isa_bytes_elf"     "$PIN_ROOT_06"
-check_slab "07_parser_roundtrip"  "$PIN_ROOT_07"
+check_slab "01_core_semantics"     "$PIN_SHA_01" "$PIN_ROOT_01"
+check_slab "02_lower_sound"        "$PIN_SHA_02" "$PIN_ROOT_02"
+check_slab "03_codegen_sound"      "$PIN_SHA_03" "$PIN_ROOT_03"
+check_slab "04_enc_roundtrip"      "$PIN_SHA_04" "$PIN_ROOT_04"
+check_slab "05_end_to_end_cakeml"  "$PIN_SHA_05" "$PIN_ROOT_05"
+check_slab "06_isa_bytes_elf"      "$PIN_SHA_06" "$PIN_ROOT_06"
+check_slab "07_parser_roundtrip"   "$PIN_SHA_07" "$PIN_ROOT_07"
+check_slab "08_ascii_lexer_parser" "$PIN_SHA_08" "$PIN_ROOT_08"
+check_slab "09_word64_ring_euclid" "$PIN_SHA_09" "$PIN_ROOT_09"
+check_slab "10_cakeml_sealer_bft"  "$PIN_SHA_10" "$PIN_ROOT_10"
+check_slab "11_kernel_metatheory"  "$PIN_SHA_11" "$PIN_ROOT_11"
 
-ROOT_01="$PIN_ROOT_01"
-ROOT_02="$PIN_ROOT_02"
-ROOT_03="$PIN_ROOT_03"
-ROOT_04="$PIN_ROOT_04"
-ROOT_05="$PIN_ROOT_05"
-ROOT_06="$PIN_ROOT_06"
-ROOT_07="$PIN_ROOT_07"
+grep -q "PASS \[theorems\] 118/118.*total proved theorems in chain: 923" "$OUT/stage3_proofs.log" \
+  || die "Stage 3 did not verify 118/118 required headline theorems (923 total)"
+grep -q "PASS \[tamper\] 1-byte flip on 11_kernel_metatheory\.omev2:.*rc=74" "$OUT/stage3_proofs.log" \
+  || die "Stage 3 did not verify 1-byte tamper rejection (rc=74) on 11_kernel_metatheory.omev2"
 
-grep -q "PASS \[theorems\] 42/42" "$OUT/stage3_proofs.log" \
-  || die "Stage 3 did not verify 42/42 required headline theorems"
-grep -q "PASS \[tamper\].*rc=74" "$OUT/stage3_proofs.log" \
-  || die "Stage 3 did not verify 1-byte tamper rejection (rc=74)"
-
-SLAB_07_SHA=$(sha_of "$ROOT/build/verified/proofs/07_parser_roundtrip.omev2")
-printf '[PASS] Stage 3: 7/7 zero-axiom slabs (all roots pinned) + 42/42 headline theorems + 7/7 rc=76 controls + 1/1 rc=74 tamper (root_07=%s)\n' "$ROOT_07"
+SLAB_11_SHA="$PIN_SHA_11"
+printf '[PASS] Stage 3: 11/11 zero-axiom slabs (all roots + SLABS.tsv SHA-256s pinned) + 118/118 headline (923 total) theorems + 11/11 rc=76 controls + 1/1 rc=74 tamper (root_11=%s)\n' "$PIN_ROOT_11"
 
 # ------------------------------------------------------------------------------
-# Stage 4: Cold-Bootstrapped omc_v0 Build, Differential, Parser Round-Trip & Sealing
+# Stage 4: Cold-Bootstrapped Independent om_seal + omc_v0, Differential & Raw-.core-to-ELF Sealing
 # ------------------------------------------------------------------------------
-printf '\n--- Stage 4: Cold-Bootstrapped omc_v0, Differential, Parser & Proof-Carrying Sealing ---\n'
+printf '\n--- Stage 4: Cold-Bootstrapped om_seal + omc_v0, Differential & Raw-.core-to-ELF Sealing ---\n'
 
 run_logged "$OUT/stage4_v0.log" \
   env OMC="$OMC_BIN" EVIDENTIA_STORE="$STORE_BIN" EVIDENTIA_KERNEL="$KERNEL_BIN" \
+  CERT_BASE_SLAB="$ROOT/build/verified/proofs/11_kernel_metatheory.omev2" \
   sh "$ROOT/seed/verified/run_v0.sh" \
-  || die "Stage 4 omc_v0 + seal_v0 suite failed"
+  || die "Stage 4 om_seal + omc_v0 + seal_v0 suite failed"
 
 grep -F "compiler: $OMC_BIN " "$OUT/stage4_v0.log" >/dev/null 2>&1 \
   || die "Stage 4 run_v0.sh did not build with cold-bootstrapped OMC_BIN ($OMC_BIN)"
 grep -F "kernel:   $KERNEL_BIN" "$OUT/stage4_v0.log" >/dev/null 2>&1 \
   || die "Stage 4 run_v0.sh did not run with expected kernel ($KERNEL_BIN)"
+grep -F "[PASS] 2x reproducible build om_seal:" "$OUT/stage4_v0.log" >/dev/null 2>&1 \
+  || die "Stage 4 missing 2x reproducible build of independent om_seal"
+grep -F "om_seal selftest: PASS (19/19" "$OUT/stage4_v0.log" >/dev/null 2>&1 \
+  || die "Stage 4 missing independent om_seal selftest (19/19)"
+grep -F "omc_v0 selftest: PASS (14/14" "$OUT/stage4_v0.log" >/dev/null 2>&1 \
+  || die "Stage 4 missing omc_v0 selftest (14/14)"
 grep -q "unmodified rv64_sim.om ELF64 cross-execution: 100/100 exact exit-code parity" "$OUT/stage4_v0.log" \
   || die "Stage 4 missing 100/100 rv64_sim cross-execution pass"
 grep -q "W\^X p_flags=7 rejected (rc=91)" "$OUT/stage4_v0.log" \
   || die "Stage 4 missing rv64_sim W^X negative control"
-grep -q "cert negative controls: 1B-Cert.elfBytes=rc76, 1W-Cert.words=rc76, bad-Cert.prog=rc76, staging-ELF=rc16, forged-types=rc18, bad-base=rc20" "$OUT/stage4_v0.log" \
-  || die "Stage 4 missing 6/6 tampered-cert rejection pass"
+grep -F "cert negative controls: 1B-Cert.elfBytes=rc76, 1W-Cert.words=rc76, bad-Cert.prog=rc76, staging-ELF=rc16, forged-types=rc18, bad-base=rc20, src-mismatch=rc15, src+cert-flip=rc76, axiom-inject=rc73 (0 binaries sealed)" "$OUT/stage4_v0.log" >/dev/null 2>&1 \
+  || die "Stage 4 missing 9/9 cert attack-refusal pass (8/8 mandatory + axiom-inject)"
 grep -q "omc_v0 VERDICT: PASS" "$OUT/stage4_v0.log" \
   || die "Stage 4 run_v0.sh did not report omc_v0 VERDICT: PASS"
 
 extract_seal_root() {
   _esl_name="$1"
   awk -v n="$_esl_name" '
-    $0 ~ ("\\[PASS\\] sealed " n "[ \t]") && $0 ~ /SEAL_V0_PASS/ && $0 ~ /axiom_mask=0/ {
+    $0 ~ ("\\[PASS\\] sealed " n "[ \t]") && $0 ~ /SEAL_V0_PASS/ && $0 ~ /axiom_mask=0/ && $0 ~ /src_sha256=[0-9a-f]{64}/ && $0 ~ /elf_sha256=[0-9a-f]{64}/ {
       for (i = 1; i <= NF; i++) {
         if (substr($i, 1, 10) == "cert_root=") {
           print substr($i, 11)
@@ -322,20 +365,38 @@ SEAL_ROOT_DIVZ=$(extract_seal_root "divz")
 SEAL_ROOT_LOOP=$(extract_seal_root "loop_overrun")
 
 for _sr in "$SEAL_ROOT_GCD" "$SEAL_ROOT_ARITH" "$SEAL_ROOT_WRAP" "$SEAL_ROOT_DIVZ" "$SEAL_ROOT_LOOP"; do
-  [ -n "$_sr" ] || die "Stage 4 missing one or more SEAL_V0_PASS cert_roots in stage4_v0.log"
+  [ -n "$_sr" ] || die "Stage 4 missing one or more raw-.core-to-ELF SEAL_V0_PASS cert_roots in stage4_v0.log"
 done
 
+for _sf in gcd arith_branch wrap64 divz loop_overrun; do
+  [ -x "$ROOT/build/verified/v0/sealed/${_sf}.sealed.elf" ] \
+    || die "Stage 4 missing sealed executable ELF: build/verified/v0/sealed/${_sf}.sealed.elf"
+done
+
+[ -x "$ROOT/build/verified/v0/om_seal" ] || die "Stage 4 missing independent om_seal binary"
+OM_SEAL_SHA=$(sha_of "$ROOT/build/verified/v0/om_seal")
 OMC_V0_SHA=$(sha_of "$ROOT/build/verified/v0/omc_v0")
 TEST_V0_SHA=$(sha_of "$ROOT/build/verified/v0/test_v0")
 RV64_SIM_SHA=$(sha_of "$ROOT/build/verified/v0/rv64_sim")
 
-printf '[PASS] Stage 4: omc_v0=%s test_v0=%s rv64_sim=%s (5/5 sealed ELFs, 6/6 cert negative controls)\n' \
-  "$OMC_V0_SHA" "$TEST_V0_SHA" "$RV64_SIM_SHA"
+printf '[PASS] Stage 4: om_seal=%s omc_v0=%s test_v0=%s rv64_sim=%s (5/5 raw-.core-to-ELF sealed, 9/9 cert attack refusals)\n' \
+  "$OM_SEAL_SHA" "$OMC_V0_SHA" "$TEST_V0_SHA" "$RV64_SIM_SHA"
 
 # ------------------------------------------------------------------------------
-# Stage 5: Repo Policy & Hygiene Invariants
+# Stage 5: Repo-Wide 52-.evp Proof Audit & Repo Policy / Hygiene Invariants
 # ------------------------------------------------------------------------------
-printf '\n--- Stage 5: Repo Policy & Hygiene Invariants ---\n'
+printf '\n--- Stage 5: Repo-Wide 52-.evp Proof Audit & Policy Hygiene ---\n'
+
+run_logged "$OUT/stage5_repo_audit.log" \
+  env EVIDENTIA_STORE="$STORE_BIN" EVIDENTIA_KERNEL="$KERNEL_BIN" \
+  AUDIT_WORK_DIR="$OUT/repo_audit" \
+  sh "$ROOT/seed/verified/audit_repo_proofs.sh" \
+  || die "Stage 5 repo-wide 52-.evp proof audit (audit_repo_proofs.sh) failed"
+
+grep -F "AUDIT_REPO_PROOFS_PASS (52/52 repo .evp audited: 33/33 positive PASS axiom_mask=0, 19/19 negative rc=76, 27/27 committed .omev2 EXACT_BYTES, 0 axioms/sorries/admits/opaques/quots" "$OUT/stage5_repo_audit.log" >/dev/null 2>&1 \
+  || die "Stage 5 audit_repo_proofs.sh did not emit expected AUDIT_REPO_PROOFS_PASS summary"
+grep -F "PASS [pins+tamper] 8/8 proofs/flow/*.goals EXACT_BYTES, addresses.goals 7/7 Q36.* EXACT_BYTES, state.omev2.sha256 EXACT, 1B tamper rc=74" "$OUT/stage5_repo_audit.log" >/dev/null 2>&1 \
+  || die "Stage 5 audit_repo_proofs.sh missing secondary pin/tamper confirmation"
 
 run_logged "$OUT/stage5_zero_disk_secrets.log" \
   "$ROOT/tests/gates/run.sh" zero-disk-secrets \
@@ -350,19 +411,27 @@ BAD_FILES=$(find "$ROOT/seed/verified" -type f \
   2>/dev/null || true)
 if [ -n "$BAD_FILES" ]; then
   printf 'FAIL: forbidden non-.om/.evp/.sh/.md/.tsv files under seed/verified/:\n%s\n' "$BAD_FILES" >&2
-  die "Stage 5 pure-Omega policy check failed"
+  die "Stage 5 pure-Omega / zero-.omev2 policy check failed"
 fi
 
-for _evp in "$ROOT"/seed/verified/proofs/0[1-7]_*.evp; do
-  case "$_evp" in
-    *-broken.evp) continue ;;
-  esac
+TRACKED_VERIFIED_OMEV2=$(git -C "$ROOT" ls-files -- 'seed/verified/*.omev2' 'seed/verified/**/*.omev2' 2>/dev/null || true)
+if [ -n "$TRACKED_VERIFIED_OMEV2" ]; then
+  printf 'FAIL: committed binary .omev2 under seed/verified/:\n%s\n' "$TRACKED_VERIFIED_OMEV2" >&2
+  die "Stage 5 committed .omev2 check failed"
+fi
+
+EVP_COUNT=0
+for _evp in "$ROOT"/seed/verified/proofs/*.evp; do
+  [ -f "$_evp" ] || die "Stage 5 missing .evp files under seed/verified/proofs/"
+  EVP_COUNT=$((EVP_COUNT + 1))
   if grep -E '^[[:space:]]*(axiom|quot|opaque|sorry|admit)[[:space:]]' "$_evp" >/dev/null 2>&1; then
     die "Stage 5 forbidden axiom/quot/opaque/sorry/admit declaration in $_evp"
   fi
 done
+[ "$EVP_COUNT" -eq 22 ] \
+  || die "Stage 5 expected 22 .evp files under seed/verified/proofs/ (11 positive + 11 broken), found $EVP_COUNT"
 
-printf '[PASS] Stage 5: zero-disk-secrets=PASS, evidence-immutable=PASS, forbidden_files=0, positive_axioms=0\n'
+printf '[PASS] Stage 5: repo_audit=52/52 (33 pos axiom_mask=0, 19 neg rc=76, 27 .omev2 exact), zero-disk-secrets=PASS, evidence-immutable=PASS, forbidden_files=0, committed_verified_omev2=0, verified_evp_checked=%s (axioms=0)\n' "$EVP_COUNT"
 
 # ------------------------------------------------------------------------------
 # Final Machine-Readable Summary Banner
@@ -378,14 +447,20 @@ printf '  stage2_prover_mode=%s stage2_patch_sha256=%s\n' "$PROVER_MODE" "$PATCH
 printf '  stage2_evidentia_store_sha256=%s\n' "$STORE_SHA"
 printf '  stage2_evidentia_kernel_a64_sha256=%s\n' "$A64_KERNEL_SHA"
 printf '  stage2_evidentia_kernel_x86_sha256=%s\n' "$X86_KERNEL_SHA"
-printf '  stage3_slab_01_root=%s\n' "$ROOT_01"
-printf '  stage3_slab_02_root=%s\n' "$ROOT_02"
-printf '  stage3_slab_03_root=%s\n' "$ROOT_03"
-printf '  stage3_slab_04_root=%s\n' "$ROOT_04"
-printf '  stage3_slab_05_root=%s\n' "$ROOT_05"
-printf '  stage3_slab_06_root=%s\n' "$ROOT_06"
-printf '  stage3_slab_07_root=%s\n' "$ROOT_07"
-printf '  stage3_slab_07_sha256=%s axiom_mask=0\n' "$SLAB_07_SHA"
+printf '  stage3_slabs_tsv_sha256=%s\n' "$SLABS_TSV_SHA"
+printf '  stage3_slab_01_root=%s\n' "$PIN_ROOT_01"
+printf '  stage3_slab_02_root=%s\n' "$PIN_ROOT_02"
+printf '  stage3_slab_03_root=%s\n' "$PIN_ROOT_03"
+printf '  stage3_slab_04_root=%s\n' "$PIN_ROOT_04"
+printf '  stage3_slab_05_root=%s\n' "$PIN_ROOT_05"
+printf '  stage3_slab_06_root=%s\n' "$PIN_ROOT_06"
+printf '  stage3_slab_07_root=%s\n' "$PIN_ROOT_07"
+printf '  stage3_slab_08_root=%s\n' "$PIN_ROOT_08"
+printf '  stage3_slab_09_root=%s\n' "$PIN_ROOT_09"
+printf '  stage3_slab_10_root=%s\n' "$PIN_ROOT_10"
+printf '  stage3_slab_11_root=%s\n' "$PIN_ROOT_11"
+printf '  stage3_slab_11_sha256=%s decls=2182 theorems=923 headline=118/118 axiom_mask=0\n' "$SLAB_11_SHA"
+printf '  stage4_om_seal_sha256=%s\n' "$OM_SEAL_SHA"
 printf '  stage4_omc_v0_sha256=%s\n' "$OMC_V0_SHA"
 printf '  stage4_test_v0_sha256=%s\n' "$TEST_V0_SHA"
 printf '  stage4_rv64_sim_sha256=%s\n' "$RV64_SIM_SHA"
@@ -394,6 +469,8 @@ printf '  stage4_seal_arith_branch_root=%s\n' "$SEAL_ROOT_ARITH"
 printf '  stage4_seal_wrap64_root=%s\n' "$SEAL_ROOT_WRAP"
 printf '  stage4_seal_divz_root=%s\n' "$SEAL_ROOT_DIVZ"
 printf '  stage4_seal_loop_overrun_root=%s\n' "$SEAL_ROOT_LOOP"
-printf '  stage5_zero_disk_secrets=PASS stage5_evidence_immutable=PASS stage5_forbidden_files=0\n'
+printf '  stage4_cert_controls=9/9 (8/8 mandatory + axiom-inject, 0 sealed)\n'
+printf '  stage5_repo_audit=PASS (52/52 .evp, 33/33 pos axiom_mask=0, 19/19 neg rc=76, 27/27 .omev2 exact, 0 axioms/sorries)\n'
+printf '  stage5_zero_disk_secrets=PASS stage5_evidence_immutable=PASS stage5_forbidden_files=0 stage5_committed_verified_omev2=0\n'
 printf 'VERIFY_ALL_PASS\n'
 printf '========================================================================\n'

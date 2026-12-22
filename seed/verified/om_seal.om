@@ -1,0 +1,1822 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note seed/verified/om_seal.om: Independent Pure Seeded OM-2 Proof-Carrying Admission Sealer.
+note Zero shared source code with seed/verified/omc_v0.om. Zero C/Python/Rust/Lean.
+note
+note Subcommands:
+note   om_seal verify-src   <cert.evp> <in.core>            (rc=0 on exact match, rc=15 on mismatch/reject)
+note   om_seal verify-elf   <cert.evp> <staging.elf>        (rc=0 on exact match, rc=16 on mismatch/reject)
+note   om_seal check-policy <cert.evp>                      (rc=0 on clean, rc=73 on axiom/quot/opaque/sorry/admit)
+note   om_seal check-base   <base.omev2> <expected_64hex>   (rc=0 on exact SHA-256 match, rc=20 on mismatch)
+note   om_seal check-goals  <cert.goals> <pinned_goals>     (rc=0 on exact match, rc=18 on mismatch)
+note   om_seal sha256       <file>                          (prints lowercase 64-hex SHA-256, rc=0)
+note   om_seal selftest                                     (runs built-in FIPS 180-4 + pos/neg admission tests)
+note
+note Build on x86_64:  { printf 'target x86linux\n'; cat seed/verified/om_seal.om; } | seed/out/omc-x86_64 > om_seal
+note Build on aarch64: seed/out/omc < seed/verified/om_seal.om > om_seal
+om2
+
+note ==== 1. Capacity Constants & Global Buffers ====
+
+const S_MAX_EVP ulong 33554432
+const S_MAX_RAW ulong 4194304
+const S_MAX_SYMS ulong 32768
+const S_HT_CAP ulong 65536
+const S_HT_MASK ulong 65535
+const S_NO_SYM ulong 0xffffffff
+
+note Dynamic buffers for .evp text, target raw file / pinned goals, and decoded byte pool
+global s_evp uchar *
+global s_evp_len ulong 1
+global s_raw uchar *
+global s_raw_len ulong 1
+global s_pool uchar *
+global s_pool_len ulong 1
+
+note Symbol table (define-before-use acyclic graph of byte-list defs + all decl names)
+global s_sym_noff ulong 32768
+global s_sym_nlen ulong 32768
+global s_sym_kind uchar 32768
+global s_sym_poff ulong 32768
+global s_sym_plen ulong 32768
+global s_sym_tail ulong 32768
+global s_ht ulong 65536
+global s_nsym ulong 1
+global s_pb_res ulong 3
+
+note .evp lexer state: [0]=pos, [1]=tok_off, [2]=tok_len, [3]=tok_kind(0=eof,1=lp,2=rp,3=atom), [4]=err(0=ok,1=syn,2=pol), [5]=has_peek
+global s_lex ulong 8
+
+note Independent FIPS 180-4 SHA-256 streaming state
+global s_sha_k uint 64
+global s_sha_h uint 8
+global s_sha_w uint 64
+global s_sha_blk uchar 64
+global s_sha_meta ulong 2
+global s_sha_dig uchar 32
+global s_sha_hex uchar 64
+
+note I/O, CLI argument, and scratch buffers
+global s_io uchar 65536
+global s_arg1 uchar 4096
+global s_arg2 uchar 4096
+global s_arg3 uchar 4096
+global s_num uchar 32
+
+note CLI / diagnostic texts
+text s_t_usage "usage: om_seal <verify-src cert.evp in.core | verify-elf cert.evp bin.elf | check-policy cert.evp | check-base base.omev2 hex64 | check-goals cert.goals pinned | sha256 file | selftest>\n"
+text s_t_cmd_vsrc "verify-src"
+text s_t_cmd_velf "verify-elf"
+text s_t_cmd_pol "check-policy"
+text s_t_cmd_base "check-base"
+text s_t_cmd_goals "check-goals"
+text s_t_cmd_sha "sha256"
+text s_t_cmd_self "selftest"
+
+text s_t_ok_vsrc "OM_SEAL_VERIFY_SRC_OK bytes="
+text s_t_ok_velf "OM_SEAL_VERIFY_ELF_OK bytes="
+text s_t_ok_pol "OM_SEAL_POLICY_OK\n"
+text s_t_ok_base "OM_SEAL_BASE_OK sha256="
+text s_t_ok_goals "OM_SEAL_GOALS_OK count="
+text s_t_ok_self "om_seal selftest: PASS (19/19 SHA-256 + byte/policy/goal positive + negative controls)\n"
+text s_t_fail_self "om_seal selftest: FAIL at case "
+
+text s_t_err_io "om_seal: io error\n"
+text s_t_err_vsrc "om_seal: FAIL Cert.srcBytes mismatch vs raw source file\n"
+text s_t_err_velf "om_seal: FAIL Cert.elfBytes mismatch vs raw ELF file\n"
+text s_t_err_pol "om_seal: FAIL forbidden axiom/quot/opaque/sorry/admit in certificate\n"
+text s_t_err_base "om_seal: FAIL base slab SHA-256 mismatch\n"
+text s_t_err_goals "om_seal: FAIL required pinned goal missing, duplicated, or forged\n"
+text s_t_nl "\n"
+
+note Evidentia surface tokens
+text s_k_def "def"
+text s_k_thm "theorem"
+text s_k_by "by"
+text s_k_axiom "axiom"
+text s_k_quot "quot"
+text s_k_opaque "opaque"
+text s_k_sorry "sorry"
+text s_k_admit "admit"
+text s_k_ind "inductive"
+text s_k_rec "recursive"
+text s_k_goal "goal"
+text s_k_reprove "reprove"
+text s_k_list_ty "Core.List@1"
+text s_k_list_cons "Core.List.cons@1"
+text s_k_list_nil "Core.List.nil@1"
+text s_k_byte "Byte"
+text s_k_byte_mk "Byte.mk"
+text s_k_nib_mk "Nibble.mk"
+text s_k_b0 "Bit.b0"
+text s_k_b1 "Bit.b1"
+text s_k_nib_pfx "Nibble.x"
+text s_k_cert_src "Cert.srcBytes"
+text s_k_cert_elf "Cert.elfBytes"
+text s_k_goal_sp "goal "
+
+text s_tv_empty ""
+text s_tv_empty_h "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+text s_tv_abc "abc"
+text s_tv_abc_h "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+text s_tv_abc_bad "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ae"
+text s_tv_56 "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+text s_tv_56_h "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+text s_tv_112 "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+text s_tv_112_h "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
+text s_tv_1m_h "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+
+text s_st_cert_ok "; comment with axiom sorry admit\ndef Cert.sb1 (Core.List@1 Byte)\n  (Core.List.cons@1 Byte (Byte.mk (Nibble.mk Bit.b0 Bit.b1 Bit.b1 Bit.b0) Nibble.x3) (Core.List.nil@1 Byte))\ndef Cert.srcBytes (Core.List@1 Byte)\n  (Core.List.cons@1 Byte (Byte.mk Nibble.x6 Nibble.x1) (Core.List.cons@1 Byte (Byte.mk Nibble.x6 Nibble.x2) Cert.sb1))\ndef Cert.elfBytes (Core.List@1 Byte)\n  (Core.List.nil@1 Byte)\ntheorem Cert.ok (Sealer.admit Bool.true) by rfl\n"
+text s_st_cert_dup "def Cert.srcBytes (Core.List@1 Byte) (Core.List.cons@1 Byte (Byte.mk Nibble.x6 Nibble.x1) (Core.List.nil@1 Byte))\ndef Cert.srcBytes (Core.List@1 Byte) (Core.List.cons@1 Byte (Byte.mk Nibble.x6 Nibble.x2) (Core.List.nil@1 Byte))\n"
+text s_st_cert_miss "def Cert.other (Core.List@1 Byte) (Core.List.nil@1 Byte)\n"
+text s_st_cert_ax "def Cert.x Bool Bool.true\naxiom Bad Prop\n"
+text s_st_cert_opq "opaque Bad Bool Bool.true\n"
+text s_st_cert_quot "quot Bad\n"
+text s_st_cert_sorry "theorem T Prop by sorry\n"
+text s_st_cert_admit "theorem T Prop by admit\n"
+
+text s_st_goals_ok "goal Other.thm 0000000000000000000000000000000000000000000000000000000000000000\ngoal Cert.wf 1111111111111111111111111111111111111111111111111111111111111111\ngoal Cert.soundness 2222222222222222222222222222222222222222222222222222222222222222\n"
+text s_st_goals_dup "goal Cert.wf 1111111111111111111111111111111111111111111111111111111111111111\ngoal Cert.wf ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\ngoal Cert.soundness 2222222222222222222222222222222222222222222222222222222222222222\n"
+text s_st_pin_ok "goal Cert.soundness 2222222222222222222222222222222222222222222222222222222222222222\ngoal Cert.wf 1111111111111111111111111111111111111111111111111111111111111111\n"
+text s_st_pin_bad "goal Cert.wf 1111111111111111111111111111111111111111111111111111111111111112\n"
+text s_st_pin_miss "goal Cert.missing 3333333333333333333333333333333333333333333333333333333333333333\n"
+text s_st_raw_abx "abd"
+text s_st_raw_ab "ab"
+
+note ==== 2. Low-Level Output, Buffer Growth & File I/O ====
+
+fn s_write_txt u_fd int u_t view uchar * to void
+  u_p = ulong 0
+  u_e = len u_t
+  while lt u_p u_e bound 1048576
+    u_k = write u_fd u_t u_p sub u_e u_p
+    if le u_k 0
+      ret
+    end
+    u_p = add u_p ulong u_k
+  end
+end
+
+fn s_out_txt u_t view uchar * to void
+  s_write_txt 1 u_t
+end
+
+fn s_err_txt u_t view uchar * to void
+  s_write_txt 2 u_t
+end
+
+fn s_write_num u_fd int u_v ulong to void
+  u_i = ulong 31
+  put s_num u_i 10
+  u_n = u_v
+  while true bound 24
+    u_i = sub u_i 1
+    put s_num u_i uchar add rem u_n 10 48
+    u_n = div u_n 10
+    if eq u_n 0
+      break
+    end
+  end
+  u_p = u_i
+  while lt u_p 32 bound 64
+    u_k = write u_fd s_num u_p sub 32 u_p
+    if le u_k 0
+      ret
+    end
+    u_p = add u_p ulong u_k
+  end
+end
+
+fn s_out_u64_nl u_v ulong to void
+  s_write_num 1 u_v
+end
+
+fn s_err_u64_nl u_v ulong to void
+  s_write_num 2 u_v
+end
+
+fn s_out_sha_hex to void
+  u_p = ulong 0
+  while lt u_p 64 bound 64
+    u_k = write 1 s_sha_hex u_p sub 64 u_p
+    if le u_k 0
+      ret
+    end
+    u_p = add u_p ulong u_k
+  end
+end
+
+fn s_grow_evp u_need ulong to void
+  u_cur = len s_evp
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge s_evp u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn s_grow_raw u_need ulong to void
+  u_cur = len s_raw
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 16384
+    u_nc = ulong 16384
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge s_raw u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn s_grow_pool u_need ulong to void
+  u_cur = len s_pool
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 16384
+    u_nc = ulong 16384
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge s_pool u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn s_read_arg2_to_evp u_plen ulong u_limit ulong to bool
+  u_fd = fopen s_arg2 0 u_plen 0 0
+  if lt u_fd 0
+    ret false
+  end
+  u_tot = ulong 0
+  while le u_tot u_limit bound 65536
+    u_n = read int u_fd s_io 0 65536
+    if lt u_n 0
+      u_z = fclose int u_fd
+      ret false
+    end
+    if eq u_n 0
+      break
+    end
+    if gt add u_tot ulong u_n u_limit
+      u_z = fclose int u_fd
+      ret false
+    end
+    s_grow_evp add u_tot ulong u_n
+    for u_i ulong ulong u_n bound 65536
+      put s_evp add u_tot u_i get s_io u_i
+    end
+    u_tot = add u_tot ulong u_n
+  end
+  u_z = fclose int u_fd
+  put s_evp_len 0 u_tot
+  ret true
+end
+
+fn s_read_arg3_to_raw u_plen ulong u_limit ulong to bool
+  u_fd = fopen s_arg3 0 u_plen 0 0
+  if lt u_fd 0
+    ret false
+  end
+  u_tot = ulong 0
+  while le u_tot u_limit bound 65536
+    u_n = read int u_fd s_io 0 65536
+    if lt u_n 0
+      u_z = fclose int u_fd
+      ret false
+    end
+    if eq u_n 0
+      break
+    end
+    if gt add u_tot ulong u_n u_limit
+      u_z = fclose int u_fd
+      ret false
+    end
+    s_grow_raw add u_tot ulong u_n
+    for u_i ulong ulong u_n bound 65536
+      put s_raw add u_tot u_i get s_io u_i
+    end
+    u_tot = add u_tot ulong u_n
+  end
+  u_z = fclose int u_fd
+  put s_raw_len 0 u_tot
+  ret true
+end
+
+fn s_arg1_eq u_slen ulong u_t view uchar * to bool
+  if ne u_slen len u_t
+    ret false
+  end
+  for u_i ulong u_slen bound 64
+    if ne get s_arg1 u_i get u_t u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn s_evp_eq_txt u_off ulong u_slen ulong u_t view uchar * to bool
+  if ne u_slen len u_t
+    ret false
+  end
+  for u_i ulong u_slen bound 256
+    if ne get s_evp add u_off u_i get u_t u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn s_raw_eq_txt u_off ulong u_slen ulong u_t view uchar * to bool
+  if ne u_slen len u_t
+    ret false
+  end
+  for u_i ulong u_slen bound 256
+    if ne get s_raw add u_off u_i get u_t u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn s_evp_eq_slice u_o1 ulong u_l1 ulong u_o2 ulong u_l2 ulong to bool
+  if ne u_l1 u_l2
+    ret false
+  end
+  for u_i ulong u_l1 bound 1024
+    if ne get s_evp add u_o1 u_i get s_evp add u_o2 u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+note ==== 3. Independent Pure-OM-2 FIPS 180-4 SHA-256 Streaming Engine ====
+
+fn s_sha_init_k to void
+  put s_sha_k 0 0x428a2f98
+  put s_sha_k 1 0x71374491
+  put s_sha_k 2 0xb5c0fbcf
+  put s_sha_k 3 0xe9b5dba5
+  put s_sha_k 4 0x3956c25b
+  put s_sha_k 5 0x59f111f1
+  put s_sha_k 6 0x923f82a4
+  put s_sha_k 7 0xab1c5ed5
+  put s_sha_k 8 0xd807aa98
+  put s_sha_k 9 0x12835b01
+  put s_sha_k 10 0x243185be
+  put s_sha_k 11 0x550c7dc3
+  put s_sha_k 12 0x72be5d74
+  put s_sha_k 13 0x80deb1fe
+  put s_sha_k 14 0x9bdc06a7
+  put s_sha_k 15 0xc19bf174
+  put s_sha_k 16 0xe49b69c1
+  put s_sha_k 17 0xefbe4786
+  put s_sha_k 18 0x0fc19dc6
+  put s_sha_k 19 0x240ca1cc
+  put s_sha_k 20 0x2de92c6f
+  put s_sha_k 21 0x4a7484aa
+  put s_sha_k 22 0x5cb0a9dc
+  put s_sha_k 23 0x76f988da
+  put s_sha_k 24 0x983e5152
+  put s_sha_k 25 0xa831c66d
+  put s_sha_k 26 0xb00327c8
+  put s_sha_k 27 0xbf597fc7
+  put s_sha_k 28 0xc6e00bf3
+  put s_sha_k 29 0xd5a79147
+  put s_sha_k 30 0x06ca6351
+  put s_sha_k 31 0x14292967
+  put s_sha_k 32 0x27b70a85
+  put s_sha_k 33 0x2e1b2138
+  put s_sha_k 34 0x4d2c6dfc
+  put s_sha_k 35 0x53380d13
+  put s_sha_k 36 0x650a7354
+  put s_sha_k 37 0x766a0abb
+  put s_sha_k 38 0x81c2c92e
+  put s_sha_k 39 0x92722c85
+  put s_sha_k 40 0xa2bfe8a1
+  put s_sha_k 41 0xa81a664b
+  put s_sha_k 42 0xc24b8b70
+  put s_sha_k 43 0xc76c51a3
+  put s_sha_k 44 0xd192e819
+  put s_sha_k 45 0xd6990624
+  put s_sha_k 46 0xf40e3585
+  put s_sha_k 47 0x106aa070
+  put s_sha_k 48 0x19a4c116
+  put s_sha_k 49 0x1e376c08
+  put s_sha_k 50 0x2748774c
+  put s_sha_k 51 0x34b0bcb5
+  put s_sha_k 52 0x391c0cb3
+  put s_sha_k 53 0x4ed8aa4a
+  put s_sha_k 54 0x5b9cca4f
+  put s_sha_k 55 0x682e6ff3
+  put s_sha_k 56 0x748f82ee
+  put s_sha_k 57 0x78a5636f
+  put s_sha_k 58 0x84c87814
+  put s_sha_k 59 0x8cc70208
+  put s_sha_k 60 0x90befffa
+  put s_sha_k 61 0xa4506ceb
+  put s_sha_k 62 0xbef9a3f7
+  put s_sha_k 63 0xc67178f2
+end
+
+fn s_sha_reset to void
+  put s_sha_h 0 0x6a09e667
+  put s_sha_h 1 0xbb67ae85
+  put s_sha_h 2 0x3c6ef372
+  put s_sha_h 3 0xa54ff53a
+  put s_sha_h 4 0x510e527f
+  put s_sha_h 5 0x9b05688c
+  put s_sha_h 6 0x1f83d9ab
+  put s_sha_h 7 0x5be0cd19
+  put s_sha_meta 0 0
+  put s_sha_meta 1 0
+end
+
+fn s_sha_expand_w to void
+  for u_j ulong 48 bound 48
+    u_a = get s_sha_w add u_j 1
+    u_b = get s_sha_w add u_j 14
+    u_s0 = xor xor rotr u_a 7 rotr u_a 18 shr u_a 3
+    u_s1 = xor xor rotr u_b 17 rotr u_b 19 shr u_b 10
+    u_sum = add add get s_sha_w u_j u_s0 add get s_sha_w add u_j 9 u_s1
+    put s_sha_w add u_j 16 u_sum
+  end
+end
+
+fn s_sha_rounds to void
+  u_a = get s_sha_h 0
+  u_b = get s_sha_h 1
+  u_c = get s_sha_h 2
+  u_d = get s_sha_h 3
+  u_e = get s_sha_h 4
+  u_f = get s_sha_h 5
+  u_g = get s_sha_h 6
+  u_h = get s_sha_h 7
+  u_t = uint 0
+  for u_i ulong 64 bound 64
+    u_h = add u_h get s_sha_k u_i
+    u_h = add u_h get s_sha_w u_i
+    u_t = xor rotr u_e 6 rotr u_e 11
+    u_t = xor u_t rotr u_e 25
+    u_h = add u_h u_t
+    u_h = add u_h xor u_g and u_e xor u_f u_g
+    u_d = add u_d u_h
+    u_t = xor rotr u_a 2 rotr u_a 13
+    u_t = xor u_t rotr u_a 22
+    u_h = add u_h u_t
+    u_t = and u_c or u_a u_b
+    u_h = add u_h or and u_a u_b u_t
+    u_t = u_h
+    u_h = u_g
+    u_g = u_f
+    u_f = u_e
+    u_e = u_d
+    u_d = u_c
+    u_c = u_b
+    u_b = u_a
+    u_a = u_t
+  end
+  put s_sha_h 0 add get s_sha_h 0 u_a
+  put s_sha_h 1 add get s_sha_h 1 u_b
+  put s_sha_h 2 add get s_sha_h 2 u_c
+  put s_sha_h 3 add get s_sha_h 3 u_d
+  put s_sha_h 4 add get s_sha_h 4 u_e
+  put s_sha_h 5 add get s_sha_h 5 u_f
+  put s_sha_h 6 add get s_sha_h 6 u_g
+  put s_sha_h 7 add get s_sha_h 7 u_h
+end
+
+fn s_sha_compress_blk to void
+  for u_i ulong 16 bound 16
+    u_q = mul u_i 4
+    u_x = uint get s_sha_blk u_q
+    u_x = or shl u_x 8 uint get s_sha_blk add u_q 1
+    u_x = or shl u_x 8 uint get s_sha_blk add u_q 2
+    u_x = or shl u_x 8 uint get s_sha_blk add u_q 3
+    put s_sha_w u_i u_x
+  end
+  s_sha_expand_w
+  s_sha_rounds
+end
+
+fn s_sha_compress_io u_off ulong to void
+  for u_i ulong 16 bound 16
+    u_q = add u_off mul u_i 4
+    u_x = uint get s_io u_q
+    u_x = or shl u_x 8 uint get s_io add u_q 1
+    u_x = or shl u_x 8 uint get s_io add u_q 2
+    u_x = or shl u_x 8 uint get s_io add u_q 3
+    put s_sha_w u_i u_x
+  end
+  s_sha_expand_w
+  s_sha_rounds
+end
+
+fn s_sha_update_io u_n ulong to void
+  put s_sha_meta 0 add get s_sha_meta 0 u_n
+  u_p = ulong 0
+  u_rem = u_n
+  u_used = get s_sha_meta 1
+  if gt u_used 0
+    u_need = sub 64 u_used
+    if lt u_rem u_need
+      for u_i ulong u_rem bound 64
+        put s_sha_blk add u_used u_i get s_io add u_p u_i
+      end
+      put s_sha_meta 1 add u_used u_rem
+      ret
+    end
+    for u_i ulong u_need bound 64
+      put s_sha_blk add u_used u_i get s_io add u_p u_i
+    end
+    s_sha_compress_blk
+    u_p = add u_p u_need
+    u_rem = sub u_rem u_need
+    put s_sha_meta 1 0
+  end
+  while ge u_rem 64 bound 2048
+    s_sha_compress_io u_p
+    u_p = add u_p 64
+    u_rem = sub u_rem 64
+  end
+  if gt u_rem 0
+    for u_i ulong u_rem bound 64
+      put s_sha_blk u_i get s_io add u_p u_i
+    end
+    put s_sha_meta 1 u_rem
+  end
+end
+
+fn s_sha_update_txt u_t view uchar * to void
+  u_n = len u_t
+  for u_i ulong u_n bound 4096
+    put s_io u_i get u_t u_i
+  end
+  s_sha_update_io u_n
+end
+
+fn s_hex_char u_nib ulong to uchar
+  u_x = and u_nib 15
+  if lt u_x 10
+    ret uchar add 48 u_x
+  end
+  ret uchar add 87 u_x
+end
+
+fn s_sha_final to void
+  u_tot = get s_sha_meta 0
+  u_used = get s_sha_meta 1
+  put s_sha_blk u_used 0x80
+  u_used = add u_used 1
+  if gt u_used 56
+    while lt u_used 64 bound 64
+      put s_sha_blk u_used 0
+      u_used = add u_used 1
+    end
+    s_sha_compress_blk
+    u_used = ulong 0
+  end
+  while lt u_used 56 bound 64
+    put s_sha_blk u_used 0
+    u_used = add u_used 1
+  end
+  u_bits = shl u_tot 3
+  for u_i ulong 8 bound 8
+    u_sh = mul sub 7 u_i 8
+    put s_sha_blk add 56 u_i uchar and shr u_bits u_sh 255
+  end
+  s_sha_compress_blk
+  for u_i ulong 8 bound 8
+    u_w = ulong get s_sha_h u_i
+    u_o = mul u_i 4
+    put s_sha_dig u_o uchar and shr u_w 24 255
+    put s_sha_dig add u_o 1 uchar and shr u_w 16 255
+    put s_sha_dig add u_o 2 uchar and shr u_w 8 255
+    put s_sha_dig add u_o 3 uchar and u_w 255
+  end
+  for u_i ulong 32 bound 32
+    u_b = ulong get s_sha_dig u_i
+    put s_sha_hex mul u_i 2 s_hex_char shr u_b 4
+    put s_sha_hex add mul u_i 2 1 s_hex_char u_b
+  end
+end
+
+fn s_sha_arg2 u_plen ulong to bool
+  u_fd = fopen s_arg2 0 u_plen 0 0
+  if lt u_fd 0
+    ret false
+  end
+  s_sha_reset
+  while true bound 1048576
+    u_n = read int u_fd s_io 0 65536
+    if lt u_n 0
+      u_z = fclose int u_fd
+      ret false
+    end
+    if eq u_n 0
+      break
+    end
+    s_sha_update_io ulong u_n
+  end
+  u_z = fclose int u_fd
+  s_sha_final
+  ret true
+end
+
+fn s_is_lhex u_c ulong to bool
+  if and ge u_c 48 le u_c 57
+    ret true
+  end
+  if and ge u_c 97 le u_c 102
+    ret true
+  end
+  ret false
+end
+
+fn s_arg3_is_hex64 u_slen ulong to bool
+  if ne u_slen 64
+    ret false
+  end
+  for u_i ulong 64 bound 64
+    if not s_is_lhex ulong get s_arg3 u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn s_arg3_hex_match to bool
+  u_diff = ulong 0
+  for u_i ulong 64 bound 64
+    u_diff = or u_diff xor ulong get s_arg3 u_i ulong get s_sha_hex u_i
+  end
+  ret eq u_diff 0
+end
+
+fn s_txt_hex_match u_exp view uchar * to bool
+  if ne len u_exp 64
+    ret false
+  end
+  u_diff = ulong 0
+  for u_i ulong 64 bound 64
+    u_diff = or u_diff xor ulong get u_exp u_i ulong get s_sha_hex u_i
+  end
+  ret eq u_diff 0
+end
+
+note ==== 4. Independent Policy Checker (axiom/quot/opaque/sorry/admit -> rc=73) ====
+
+fn s_is_forbidden_evp u_off ulong u_slen ulong to bool
+  if s_evp_eq_txt u_off u_slen s_k_axiom
+    ret true
+  end
+  if s_evp_eq_txt u_off u_slen s_k_quot
+    ret true
+  end
+  if s_evp_eq_txt u_off u_slen s_k_opaque
+    ret true
+  end
+  if s_evp_eq_txt u_off u_slen s_k_sorry
+    ret true
+  end
+  if s_evp_eq_txt u_off u_slen s_k_admit
+    ret true
+  end
+  ret false
+end
+
+fn s_check_policy_evp to bool
+  u_n = get s_evp_len 0
+  if eq u_n 0
+    ret false
+  end
+  u_p = ulong 0
+  while lt u_p u_n bound 33554432
+    u_c = ulong get s_evp u_p
+    if eq u_c 0
+      ret false
+    end
+    if le u_c 32
+      u_p = add u_p 1
+      continue
+    end
+    if eq u_c 59
+      while lt u_p u_n bound 33554432
+        u_cc = ulong get s_evp u_p
+        if eq u_cc 0
+          ret false
+        end
+        u_p = add u_p 1
+        if eq u_cc 10
+          break
+        end
+      end
+      continue
+    end
+    if or eq u_c 40 eq u_c 41
+      u_p = add u_p 1
+      continue
+    end
+    u_st = u_p
+    while lt u_p u_n bound 33554432
+      u_cc = ulong get s_evp u_p
+      if eq u_cc 0
+        ret false
+      end
+      if or le u_cc 32 or eq u_cc 40 or eq u_cc 41 eq u_cc 59
+        break
+      end
+      u_p = add u_p 1
+    end
+    if s_is_forbidden_evp u_st sub u_p u_st
+      ret false
+    end
+  end
+  ret true
+end
+
+note ==== 5. Independent .evp Byte-List Parser & Exact Verifier ====
+
+fn s_sym_reset to void
+  for u_i ulong S_HT_CAP bound 65536
+    put s_ht u_i 0
+  end
+  put s_nsym 0 0
+  put s_pool_len 0 0
+end
+
+fn s_hash_evp u_off ulong u_slen ulong to ulong
+  u_h = ulong 0xcbf29ce484222325
+  for u_i ulong u_slen bound 1024
+    u_h = xor u_h ulong get s_evp add u_off u_i
+    u_h = mul u_h 0x100000001b3
+  end
+  ret u_h
+end
+
+fn s_hash_txt u_t view uchar * to ulong
+  u_h = ulong 0xcbf29ce484222325
+  for u_i ulong len u_t bound 1024
+    u_h = xor u_h ulong get u_t u_i
+    u_h = mul u_h 0x100000001b3
+  end
+  ret u_h
+end
+
+fn s_sym_find_evp u_off ulong u_slen ulong to ulong
+  if or eq u_slen 0 gt u_slen 1024
+    ret S_NO_SYM
+  end
+  u_slot = and s_hash_evp u_off u_slen S_HT_MASK
+  for u_p ulong S_HT_CAP bound 65536
+    u_ent = get s_ht u_slot
+    if eq u_ent 0
+      ret S_NO_SYM
+    end
+    u_idx = sub u_ent 1
+    if s_evp_eq_slice get s_sym_noff u_idx get s_sym_nlen u_idx u_off u_slen
+      ret u_idx
+    end
+    u_slot = and add u_slot 1 S_HT_MASK
+  end
+  ret S_NO_SYM
+end
+
+fn s_sym_find_txt u_t view uchar * to ulong
+  u_slot = and s_hash_txt u_t S_HT_MASK
+  for u_p ulong S_HT_CAP bound 65536
+    u_ent = get s_ht u_slot
+    if eq u_ent 0
+      ret S_NO_SYM
+    end
+    u_idx = sub u_ent 1
+    if s_evp_eq_txt get s_sym_noff u_idx get s_sym_nlen u_idx u_t
+      ret u_idx
+    end
+    u_slot = and add u_slot 1 S_HT_MASK
+  end
+  ret S_NO_SYM
+end
+
+fn s_sym_insert u_off ulong u_slen ulong u_kind ulong u_poff ulong u_plen ulong u_tail ulong to bool
+  u_ns = get s_nsym 0
+  if ge u_ns S_MAX_SYMS
+    ret false
+  end
+  if or eq u_slen 0 gt u_slen 1024
+    ret false
+  end
+  u_slot = and s_hash_evp u_off u_slen S_HT_MASK
+  for u_p ulong S_HT_CAP bound 65536
+    u_ent = get s_ht u_slot
+    if eq u_ent 0
+      put s_sym_noff u_ns u_off
+      put s_sym_nlen u_ns u_slen
+      put s_sym_kind u_ns uchar u_kind
+      put s_sym_poff u_ns u_poff
+      put s_sym_plen u_ns u_plen
+      put s_sym_tail u_ns u_tail
+      put s_ht u_slot add u_ns 1
+      put s_nsym 0 add u_ns 1
+      ret true
+    end
+    u_idx = sub u_ent 1
+    if s_evp_eq_slice get s_sym_noff u_idx get s_sym_nlen u_idx u_off u_slen
+      note Reject duplicate declaration name (no shadowing allowed)
+      ret false
+    end
+    u_slot = and add u_slot 1 S_HT_MASK
+  end
+  ret false
+end
+
+fn s_lex_reset to void
+  put s_lex 0 0
+  put s_lex 1 0
+  put s_lex 2 0
+  put s_lex 3 0
+  put s_lex 4 0
+  put s_lex 5 0
+end
+
+fn s_lex_peek to ulong
+  if ne get s_lex 4 0
+    ret 0
+  end
+  if ne get s_lex 5 0
+    ret get s_lex 3
+  end
+  u_p = get s_lex 0
+  u_n = get s_evp_len 0
+  while lt u_p u_n bound 33554432
+    u_c = ulong get s_evp u_p
+    if eq u_c 0
+      put s_lex 4 1
+      ret 0
+    end
+    if le u_c 32
+      u_p = add u_p 1
+      continue
+    end
+    if eq u_c 59
+      while lt u_p u_n bound 33554432
+        u_cc = ulong get s_evp u_p
+        if eq u_cc 0
+          put s_lex 4 1
+          ret 0
+        end
+        u_p = add u_p 1
+        if eq u_cc 10
+          break
+        end
+      end
+      continue
+    end
+    break
+  end
+  if ge u_p u_n
+    put s_lex 0 u_p
+    put s_lex 1 u_p
+    put s_lex 2 0
+    put s_lex 3 0
+    put s_lex 5 1
+    ret 0
+  end
+  u_c = ulong get s_evp u_p
+  if eq u_c 40
+    put s_lex 0 add u_p 1
+    put s_lex 1 u_p
+    put s_lex 2 1
+    put s_lex 3 1
+    put s_lex 5 1
+    ret 1
+  end
+  if eq u_c 41
+    put s_lex 0 add u_p 1
+    put s_lex 1 u_p
+    put s_lex 2 1
+    put s_lex 3 2
+    put s_lex 5 1
+    ret 2
+  end
+  u_st = u_p
+  while lt u_p u_n bound 33554432
+    u_cc = ulong get s_evp u_p
+    if eq u_cc 0
+      put s_lex 4 1
+      ret 0
+    end
+    if or le u_cc 32 or eq u_cc 40 or eq u_cc 41 eq u_cc 59
+      break
+    end
+    u_p = add u_p 1
+  end
+  u_tl = sub u_p u_st
+  if s_is_forbidden_evp u_st u_tl
+    put s_lex 4 2
+    ret 0
+  end
+  put s_lex 0 u_p
+  put s_lex 1 u_st
+  put s_lex 2 u_tl
+  put s_lex 3 3
+  put s_lex 5 1
+  ret 3
+end
+
+fn s_lex_take to void
+  put s_lex 5 0
+end
+
+fn s_skip_rest_sexpr u_start_depth ulong to bool
+  u_d = u_start_depth
+  while gt u_d 0 bound 33554432
+    u_k = s_lex_peek
+    if ne get s_lex 4 0
+      ret false
+    end
+    if eq u_k 0
+      ret false
+    end
+    s_lex_take
+    if eq u_k 1
+      u_d = add u_d 1
+    else
+      if eq u_k 2
+        u_d = sub u_d 1
+      end
+    end
+  end
+  ret true
+end
+
+fn s_skip_sexpr to bool
+  u_k = s_lex_peek
+  if ne get s_lex 4 0
+    ret false
+  end
+  if eq u_k 3
+    s_lex_take
+    ret true
+  end
+  if eq u_k 1
+    s_lex_take
+    ret s_skip_rest_sexpr 1
+  end
+  ret false
+end
+
+fn s_parse_bit to ulong
+  if ne s_lex_peek 3
+    ret 99
+  end
+  u_o = get s_lex 1
+  u_l = get s_lex 2
+  s_lex_take
+  if s_evp_eq_txt u_o u_l s_k_b0
+    ret 0
+  end
+  if s_evp_eq_txt u_o u_l s_k_b1
+    ret 1
+  end
+  ret 99
+end
+
+fn s_parse_nibble to ulong
+  u_k = s_lex_peek
+  if eq u_k 3
+    u_o = get s_lex 1
+    u_l = get s_lex 2
+    s_lex_take
+    if ne u_l 9
+      ret 99
+    end
+    if not s_evp_eq_txt u_o 8 s_k_nib_pfx
+      ret 99
+    end
+    u_c = ulong get s_evp add u_o 8
+    if and ge u_c 48 le u_c 57
+      ret sub u_c 48
+    end
+    if and ge u_c 97 le u_c 102
+      ret sub u_c 87
+    end
+    ret 99
+  end
+  if eq u_k 1
+    s_lex_take
+    if ne s_lex_peek 3
+      ret 99
+    end
+    u_o = get s_lex 1
+    u_l = get s_lex 2
+    s_lex_take
+    if not s_evp_eq_txt u_o u_l s_k_nib_mk
+      ret 99
+    end
+    u_b3 = s_parse_bit
+    u_b2 = s_parse_bit
+    u_b1 = s_parse_bit
+    u_b0 = s_parse_bit
+    if or gt u_b3 1 or gt u_b2 1 or gt u_b1 1 gt u_b0 1
+      ret 99
+    end
+    if ne s_lex_peek 2
+      ret 99
+    end
+    s_lex_take
+    ret or shl u_b3 3 or shl u_b2 2 or shl u_b1 1 u_b0
+  end
+  ret 99
+end
+
+fn s_parse_byte_term to ulong
+  if ne s_lex_peek 1
+    ret 999
+  end
+  s_lex_take
+  if ne s_lex_peek 3
+    ret 999
+  end
+  u_o = get s_lex 1
+  u_l = get s_lex 2
+  s_lex_take
+  if not s_evp_eq_txt u_o u_l s_k_byte_mk
+    ret 999
+  end
+  u_hi = s_parse_nibble
+  u_lo = s_parse_nibble
+  if or ge u_hi 16 ge u_lo 16
+    ret 999
+  end
+  if ne s_lex_peek 2
+    ret 999
+  end
+  s_lex_take
+  ret or shl u_hi 4 u_lo
+end
+
+fn s_parse_blist_body to bool
+  u_poff = get s_pool_len 0
+  u_plen = ulong 0
+  u_tail = S_NO_SYM
+  u_depth = ulong 0
+  u_done = false
+  while not u_done bound 4194304
+    u_k = s_lex_peek
+    if ne get s_lex 4 0
+      ret false
+    end
+    if eq u_k 1
+      s_lex_take
+      if ne s_lex_peek 3
+        ret false
+      end
+      u_ho = get s_lex 1
+      u_hl = get s_lex 2
+      s_lex_take
+      if s_evp_eq_txt u_ho u_hl s_k_list_cons
+        if ne s_lex_peek 3
+          ret false
+        end
+        u_to = get s_lex 1
+        u_tl = get s_lex 2
+        s_lex_take
+        if not s_evp_eq_txt u_to u_tl s_k_byte
+          ret false
+        end
+        u_bv = s_parse_byte_term
+        if ge u_bv 256
+          ret false
+        end
+        u_np = add u_poff u_plen
+        if ge u_np S_MAX_RAW
+          ret false
+        end
+        s_grow_pool add u_np 1
+        put s_pool u_np uchar u_bv
+        u_plen = add u_plen 1
+        u_depth = add u_depth 1
+      else
+        if s_evp_eq_txt u_ho u_hl s_k_list_nil
+          if ne s_lex_peek 3
+            ret false
+          end
+          u_to = get s_lex 1
+          u_tl = get s_lex 2
+          s_lex_take
+          if not s_evp_eq_txt u_to u_tl s_k_byte
+            ret false
+          end
+          if ne s_lex_peek 2
+            ret false
+          end
+          s_lex_take
+          u_tail = S_NO_SYM
+          u_done = true
+        else
+          ret false
+        end
+      end
+    else
+      if eq u_k 3
+        u_ro = get s_lex 1
+        u_rl = get s_lex 2
+        s_lex_take
+        u_ref = s_sym_find_evp u_ro u_rl
+        if eq u_ref S_NO_SYM
+          ret false
+        end
+        if ne ulong get s_sym_kind u_ref 1
+          ret false
+        end
+        u_tail = u_ref
+        u_done = true
+      else
+        ret false
+      end
+    end
+  end
+  if not u_done
+    ret false
+  end
+  while gt u_depth 0 bound 4194304
+    if ne s_lex_peek 2
+      ret false
+    end
+    s_lex_take
+    u_depth = sub u_depth 1
+  end
+  put s_pool_len 0 add u_poff u_plen
+  put s_pb_res 0 u_poff
+  put s_pb_res 1 u_plen
+  put s_pb_res 2 u_tail
+  ret true
+end
+
+fn s_is_top_kw u_o ulong u_l ulong to bool
+  if s_evp_eq_txt u_o u_l s_k_def
+    ret true
+  end
+  if s_evp_eq_txt u_o u_l s_k_thm
+    ret true
+  end
+  if s_evp_eq_txt u_o u_l s_k_ind
+    ret true
+  end
+  if s_evp_eq_txt u_o u_l s_k_rec
+    ret true
+  end
+  if s_evp_eq_txt u_o u_l s_k_goal
+    ret true
+  end
+  if s_evp_eq_txt u_o u_l s_k_reprove
+    ret true
+  end
+  ret false
+end
+
+fn s_parse_type_is_blist to ulong
+  note Returns: 1=type is (Core.List@1 Byte), 0=other valid type, 2=syntax/policy error
+  u_k = s_lex_peek
+  if ne get s_lex 4 0
+    ret 2
+  end
+  if eq u_k 3
+    s_lex_take
+    ret 0
+  end
+  if ne u_k 1
+    ret 2
+  end
+  s_lex_take
+  u_k1 = s_lex_peek
+  if eq u_k1 3
+    u_o1 = get s_lex 1
+    u_l1 = get s_lex 2
+    s_lex_take
+    if s_evp_eq_txt u_o1 u_l1 s_k_list_ty
+      u_k2 = s_lex_peek
+      if eq u_k2 3
+        u_o2 = get s_lex 1
+        u_l2 = get s_lex 2
+        s_lex_take
+        if s_evp_eq_txt u_o2 u_l2 s_k_byte
+          if eq s_lex_peek 2
+            s_lex_take
+            ret 1
+          end
+        end
+      end
+    end
+  end
+  if not s_skip_rest_sexpr 1
+    ret 2
+  end
+  ret 0
+end
+
+fn s_verify_evp_target u_target view uchar * to bool
+  if eq get s_evp_len 0 0
+    ret false
+  end
+  s_sym_reset
+  s_lex_reset
+  while true bound 65536
+    u_k = s_lex_peek
+    if ne get s_lex 4 0
+      ret false
+    end
+    if eq u_k 0
+      break
+    end
+    if ne u_k 3
+      ret false
+    end
+    u_kwo = get s_lex 1
+    u_kwl = get s_lex 2
+    s_lex_take
+    if s_evp_eq_txt u_kwo u_kwl s_k_def
+      if ne s_lex_peek 3
+        ret false
+      end
+      u_no = get s_lex 1
+      u_nl = get s_lex 2
+      s_lex_take
+      u_tk = s_parse_type_is_blist
+      if eq u_tk 2
+        ret false
+      end
+      if eq u_tk 1
+        if not s_parse_blist_body
+          ret false
+        end
+        if not s_sym_insert u_no u_nl 1 get s_pb_res 0 get s_pb_res 1 get s_pb_res 2
+          ret false
+        end
+      else
+        if s_evp_eq_txt u_no u_nl u_target
+          ret false
+        end
+        if not s_skip_sexpr
+          ret false
+        end
+        if not s_sym_insert u_no u_nl 0 0 0 S_NO_SYM
+          ret false
+        end
+      end
+    else
+      if s_evp_eq_txt u_kwo u_kwl s_k_thm
+        if ne s_lex_peek 3
+          ret false
+        end
+        u_no = get s_lex 1
+        u_nl = get s_lex 2
+        s_lex_take
+        if not s_sym_insert u_no u_nl 0 0 0 S_NO_SYM
+          ret false
+        end
+        if not s_skip_sexpr
+          ret false
+        end
+        u_pk = s_lex_peek
+        if eq u_pk 3
+          if s_evp_eq_txt get s_lex 1 get s_lex 2 s_k_by
+            s_lex_take
+            while true bound 1048576
+              u_tk2 = s_lex_peek
+              if ne get s_lex 4 0
+                ret false
+              end
+              if eq u_tk2 0
+                break
+              end
+              if eq u_tk2 2
+                ret false
+              end
+              if eq u_tk2 1
+                if not s_skip_sexpr
+                  ret false
+                end
+              else
+                if s_is_top_kw get s_lex 1 get s_lex 2
+                  break
+                end
+                s_lex_take
+              end
+            end
+          else
+            s_lex_take
+          end
+        else
+          if not s_skip_sexpr
+            ret false
+          end
+        end
+      else
+        ret false
+      end
+    end
+  end
+  if ne get s_lex 4 0
+    ret false
+  end
+  u_tidx = s_sym_find_txt u_target
+  if eq u_tidx S_NO_SYM
+    ret false
+  end
+  if ne ulong get s_sym_kind u_tidx 1
+    ret false
+  end
+  note Walk strictly-decreasing byte-list chain and compare byte-for-byte against s_raw
+  u_rlen = get s_raw_len 0
+  u_cur = u_tidx
+  u_pos = ulong 0
+  u_ok = false
+  for u_step ulong add get s_nsym 0 1 bound 65536
+    u_po = get s_sym_poff u_cur
+    u_pl = get s_sym_plen u_cur
+    if gt add u_pos u_pl u_rlen
+      ret false
+    end
+    for u_i ulong u_pl bound 4194304
+      if ne get s_pool add u_po u_i get s_raw add u_pos u_i
+        ret false
+      end
+    end
+    u_pos = add u_pos u_pl
+    u_nx = get s_sym_tail u_cur
+    if eq u_nx S_NO_SYM
+      u_ok = true
+      break
+    end
+    if ge u_nx u_cur
+      ret false
+    end
+    u_cur = u_nx
+  end
+  if or not u_ok ne u_pos u_rlen
+    ret false
+  end
+  ret true
+end
+
+note ==== 6. Independent Canonical Goal Verifier (check-goals -> rc=18) ====
+
+fn s_raw_line_is_valid_goal u_off ulong u_slen ulong to ulong
+  note Validates "goal <name> <64hex>" in s_raw. Returns <name> length (>0) or 0 if malformed.
+  note Minimum length: 5 ("goal ") + 1 (name) + 1 (" ") + 64 (hex) = 71
+  if lt u_slen 71
+    ret 0
+  end
+  if not s_raw_eq_txt u_off 5 s_k_goal_sp
+    ret 0
+  end
+  u_sp = sub u_slen 65
+  if ne ulong get s_raw add u_off u_sp 32
+    ret 0
+  end
+  u_nlen = sub u_sp 5
+  if or eq u_nlen 0 gt u_nlen 1024
+    ret 0
+  end
+  for u_i ulong u_nlen bound 1024
+    u_c = ulong get s_raw add u_off add 5 u_i
+    if or le u_c 32 gt u_c 126
+      ret 0
+    end
+  end
+  for u_i ulong 64 bound 64
+    if not s_is_lhex ulong get s_raw add u_off add add u_sp 1 u_i
+      ret 0
+    end
+  end
+  ret u_nlen
+end
+
+fn s_evp_raw_eq u_eo ulong u_ro ulong u_len ulong to bool
+  for u_i ulong u_len bound 2048
+    if ne get s_evp add u_eo u_i get s_raw add u_ro u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn s_check_goals_bufs to ulong
+  note s_evp = cert.goals, s_raw = pinned_goals_file. Returns count (>0) on exact pass, 0 on fail.
+  u_pn = get s_raw_len 0
+  u_gn = get s_evp_len 0
+  if or eq u_pn 0 eq u_gn 0
+    ret 0
+  end
+  u_cnt = ulong 0
+  u_p = ulong 0
+  while lt u_p u_pn bound 65536
+    u_ls = u_p
+    while lt u_p u_pn bound 4194304
+      if eq ulong get s_raw u_p 10
+        break
+      end
+      u_p = add u_p 1
+    end
+    u_ll = sub u_p u_ls
+    if lt u_p u_pn
+      u_p = add u_p 1
+    end
+    if eq u_ll 0
+      continue
+    end
+    if eq ulong get s_raw u_ls 35
+      continue
+    end
+    u_nlen = s_raw_line_is_valid_goal u_ls u_ll
+    if eq u_nlen 0
+      ret 0
+    end
+    u_pfx_len = add 6 u_nlen
+    u_name_hits = ulong 0
+    u_exact_hits = ulong 0
+    u_q = ulong 0
+    while lt u_q u_gn bound 262144
+      u_gs = u_q
+      while lt u_q u_gn bound 4194304
+        if eq ulong get s_evp u_q 10
+          break
+        end
+        u_q = add u_q 1
+      end
+      u_gl = sub u_q u_gs
+      if lt u_q u_gn
+        u_q = add u_q 1
+      end
+      if ge u_gl u_pfx_len
+        if s_evp_raw_eq u_gs u_ls u_pfx_len
+          u_name_hits = add u_name_hits 1
+          if eq u_gl u_ll
+            if s_evp_raw_eq u_gs u_ls u_ll
+              u_exact_hits = add u_exact_hits 1
+            end
+          end
+        end
+      end
+    end
+    if or ne u_name_hits 1 ne u_exact_hits 1
+      ret 0
+    end
+    u_cnt = add u_cnt 1
+  end
+  ret u_cnt
+end
+
+note ==== 7. Built-In Selftest (19 Positive + Negative Controls) ====
+
+fn s_load_evp_txt u_t view uchar * to void
+  u_n = len u_t
+  s_grow_evp add u_n 1
+  for u_i ulong u_n bound 65536
+    put s_evp u_i get u_t u_i
+  end
+  put s_evp_len 0 u_n
+end
+
+fn s_load_raw_txt u_t view uchar * to void
+  u_n = len u_t
+  s_grow_raw add u_n 1
+  for u_i ulong u_n bound 65536
+    put s_raw u_i get u_t u_i
+  end
+  put s_raw_len 0 u_n
+end
+
+fn s_chk_sha_vec u_msg view uchar * u_exp view uchar * to bool
+  s_sha_reset
+  s_sha_update_txt u_msg
+  s_sha_final
+  ret s_txt_hex_match u_exp
+end
+
+fn s_run_selftest to ulong
+  note 1-5: NIST FIPS 180-4 SHA-256 vectors + negative flip
+  if not s_chk_sha_vec s_tv_empty s_tv_empty_h
+    ret 1
+  end
+  if not s_chk_sha_vec s_tv_abc s_tv_abc_h
+    ret 2
+  end
+  if s_chk_sha_vec s_tv_abc s_tv_abc_bad
+    ret 3
+  end
+  if not s_chk_sha_vec s_tv_56 s_tv_56_h
+    ret 4
+  end
+  if not s_chk_sha_vec s_tv_112 s_tv_112_h
+    ret 5
+  end
+  note 6: 1,000,000 x 'a' streaming SHA-256 vector
+  for u_i ulong 1000 bound 1024
+    put s_io u_i 97
+  end
+  s_sha_reset
+  for u_k ulong 1000 bound 1024
+    s_sha_update_io 1000
+  end
+  s_sha_final
+  if not s_txt_hex_match s_tv_1m_h
+    ret 6
+  end
+
+  note 7-12: verify-src / verify-elf positive & negative controls
+  s_load_evp_txt s_st_cert_ok
+  s_load_raw_txt s_tv_abc
+  if not s_verify_evp_target s_k_cert_src
+    ret 7
+  end
+  note 8: empty byte list (Cert.elfBytes = nil) matches 0 bytes
+  s_load_raw_txt s_tv_empty
+  if not s_verify_evp_target s_k_cert_elf
+    ret 8
+  end
+  note 9: 1-byte flip ("abd" vs "abc") rejected
+  s_load_raw_txt s_st_raw_abx
+  if s_verify_evp_target s_k_cert_src
+    ret 9
+  end
+  note 10: length mismatch ("ab" vs "abc") rejected
+  s_load_raw_txt s_st_raw_ab
+  if s_verify_evp_target s_k_cert_src
+    ret 10
+  end
+  note 11: duplicate def Cert.srcBytes rejected
+  s_load_evp_txt s_st_cert_dup
+  s_load_raw_txt s_st_raw_ab
+  if s_verify_evp_target s_k_cert_src
+    ret 11
+  end
+  note 12: missing Cert.srcBytes rejected
+  s_load_evp_txt s_st_cert_miss
+  s_load_raw_txt s_tv_empty
+  if s_verify_evp_target s_k_cert_src
+    ret 12
+  end
+
+  note 13-15: check-policy positive (comments + Sealer.admit) & negative (axiom/opaque/quot/sorry/admit)
+  s_load_evp_txt s_st_cert_ok
+  if not s_check_policy_evp
+    ret 13
+  end
+  s_load_evp_txt s_st_cert_ax
+  if s_check_policy_evp
+    ret 14
+  end
+  s_load_evp_txt s_st_cert_opq
+  if s_check_policy_evp
+    ret 15
+  end
+  s_load_evp_txt s_st_cert_quot
+  if s_check_policy_evp
+    ret 15
+  end
+  s_load_evp_txt s_st_cert_sorry
+  if s_check_policy_evp
+    ret 15
+  end
+  s_load_evp_txt s_st_cert_admit
+  if s_check_policy_evp
+    ret 15
+  end
+
+  note 16-19: check-goals positive & negative (digest flip, missing, duplicate name)
+  s_load_evp_txt s_st_goals_ok
+  s_load_raw_txt s_st_pin_ok
+  if ne s_check_goals_bufs 2
+    ret 16
+  end
+  s_load_raw_txt s_st_pin_bad
+  if ne s_check_goals_bufs 0
+    ret 17
+  end
+  s_load_raw_txt s_st_pin_miss
+  if ne s_check_goals_bufs 0
+    ret 18
+  end
+  s_load_evp_txt s_st_goals_dup
+  s_load_raw_txt s_st_pin_ok
+  if ne s_check_goals_bufs 0
+    ret 19
+  end
+  ret 0
+end
+
+note ==== 8. CLI Entry Point ====
+
+fn main to int
+  s_sha_init_k
+  if lt argcnt 2
+    s_err_txt s_t_usage
+    ret 2
+  end
+  u_l1 = argread 1 s_arg1 0 4095
+  if le u_l1 0
+    s_err_txt s_t_usage
+    ret 2
+  end
+
+  if s_arg1_eq ulong u_l1 s_t_cmd_self
+    if ne argcnt 2
+      s_err_txt s_t_usage
+      ret 2
+    end
+    u_rc = s_run_selftest
+    if eq u_rc 0
+      s_out_txt s_t_ok_self
+      ret 0
+    end
+    s_err_txt s_t_fail_self
+    s_err_u64_nl u_rc
+    ret 1
+  end
+
+  if s_arg1_eq ulong u_l1 s_t_cmd_vsrc
+    if ne argcnt 4
+      s_err_txt s_t_usage
+      ret 2
+    end
+    u_l2 = argread 2 s_arg2 0 4095
+    u_l3 = argread 3 s_arg3 0 4095
+    if or le u_l2 0 le u_l3 0
+      s_err_txt s_t_usage
+      ret 2
+    end
+    if not s_read_arg2_to_evp ulong u_l2 S_MAX_EVP
+      s_err_txt s_t_err_io
+      ret 10
+    end
+    if not s_read_arg3_to_raw ulong u_l3 S_MAX_RAW
+      s_err_txt s_t_err_io
+      ret 10
+    end
+    if not s_verify_evp_target s_k_cert_src
+      if eq get s_lex 4 2
+        s_err_txt s_t_err_pol
+        ret 73
+      end
+      s_err_txt s_t_err_vsrc
+      ret 15
+    end
+    s_out_txt s_t_ok_vsrc
+    s_out_u64_nl get s_raw_len 0
+    ret 0
+  end
+
+  if s_arg1_eq ulong u_l1 s_t_cmd_velf
+    if ne argcnt 4
+      s_err_txt s_t_usage
+      ret 2
+    end
+    u_l2 = argread 2 s_arg2 0 4095
+    u_l3 = argread 3 s_arg3 0 4095
+    if or le u_l2 0 le u_l3 0
+      s_err_txt s_t_usage
+      ret 2
+    end
+    if not s_read_arg2_to_evp ulong u_l2 S_MAX_EVP
+      s_err_txt s_t_err_io
+      ret 10
+    end
+    if not s_read_arg3_to_raw ulong u_l3 S_MAX_RAW
+      s_err_txt s_t_err_io
+      ret 10
+    end
+    if not s_verify_evp_target s_k_cert_elf
+      if eq get s_lex 4 2
+        s_err_txt s_t_err_pol
+        ret 73
+      end
+      s_err_txt s_t_err_velf
+      ret 16
+    end
+    s_out_txt s_t_ok_velf
+    s_out_u64_nl get s_raw_len 0
+    ret 0
+  end
+
+  if s_arg1_eq ulong u_l1 s_t_cmd_pol
+    if ne argcnt 3
+      s_err_txt s_t_usage
+      ret 2
+    end
+    u_l2 = argread 2 s_arg2 0 4095
+    if le u_l2 0
+      s_err_txt s_t_usage
+      ret 2
+    end
+    if not s_read_arg2_to_evp ulong u_l2 S_MAX_EVP
+      s_err_txt s_t_err_io
+      ret 10
+    end
+    if not s_check_policy_evp
+      s_err_txt s_t_err_pol
+      ret 73
+    end
+    s_out_txt s_t_ok_pol
+    ret 0
+  end
+
+  if s_arg1_eq ulong u_l1 s_t_cmd_base
+    if ne argcnt 4
+      s_err_txt s_t_usage
+      ret 2
+    end
+    u_l2 = argread 2 s_arg2 0 4095
+    u_l3 = argread 3 s_arg3 0 4095
+    if or le u_l2 0 le u_l3 0
+      s_err_txt s_t_usage
+      ret 2
+    end
+    if not s_arg3_is_hex64 ulong u_l3
+      s_err_txt s_t_err_base
+      ret 20
+    end
+    if not s_sha_arg2 ulong u_l2
+      s_err_txt s_t_err_io
+      ret 10
+    end
+    if not s_arg3_hex_match
+      s_err_txt s_t_err_base
+      ret 20
+    end
+    s_out_txt s_t_ok_base
+    s_out_sha_hex
+    s_out_txt s_t_nl
+    ret 0
+  end
+
+  if s_arg1_eq ulong u_l1 s_t_cmd_goals
+    if ne argcnt 4
+      s_err_txt s_t_usage
+      ret 2
+    end
+    u_l2 = argread 2 s_arg2 0 4095
+    u_l3 = argread 3 s_arg3 0 4095
+    if or le u_l2 0 le u_l3 0
+      s_err_txt s_t_usage
+      ret 2
+    end
+    if not s_read_arg2_to_evp ulong u_l2 S_MAX_RAW
+      s_err_txt s_t_err_io
+      ret 10
+    end
+    if not s_read_arg3_to_raw ulong u_l3 S_MAX_RAW
+      s_err_txt s_t_err_io
+      ret 10
+    end
+    u_cnt = s_check_goals_bufs
+    if eq u_cnt 0
+      s_err_txt s_t_err_goals
+      ret 18
+    end
+    s_out_txt s_t_ok_goals
+    s_out_u64_nl u_cnt
+    ret 0
+  end
+
+  if s_arg1_eq ulong u_l1 s_t_cmd_sha
+    if ne argcnt 3
+      s_err_txt s_t_usage
+      ret 2
+    end
+    u_l2 = argread 2 s_arg2 0 4095
+    if le u_l2 0
+      s_err_txt s_t_usage
+      ret 2
+    end
+    if not s_sha_arg2 ulong u_l2
+      s_err_txt s_t_err_io
+      ret 10
+    end
+    s_out_sha_hex
+    s_out_txt s_t_nl
+    ret 0
+  end
+
+  s_err_txt s_t_usage
+  ret 2
+end

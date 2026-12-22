@@ -1,42 +1,46 @@
 <!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
-# Omega Verified Compiler Specification (`omc_v0`: Phase 0 Vertical Slice + Phase 1 Seam Closure)
+# Omega Verified Compiler Specification (`omc_v0`: Phase 0 Vertical Slice + Phase 1 Seam Closure + Phase 2 Premise Elimination)
 
 ```text
 Document:   docs/VERIFIED-COMPILER-SPEC.md
-Status:     FROZEN Phase 0 + Phase 1 Seam-Closed Specification (CoreTok -> CoreOM-0 -> ΩIR-0 -> RV64IM-0 -> Word32 -> W^X ELF64)
+Status:     FROZEN Phase 0 + Phase 1 Seam-Closed + Phase 2 Premise-Eliminated Specification
+            (Raw ASCII .core Bytes -> CoreOM-0 -> ΩIR-0 -> RV64IM-0 -> Word32 -> 120-Byte W^X ELF64)
 Language:   Pure Seeded OM-2 (zero C, zero Python, zero Rust)
 Prover:     Dual-ISA Evidentia OMEV02 (evidentia_kernel_v2_dual: unmodified a64linux + native zero-QEMU x86linux in lockstep; --no-axioms, zero axioms, zero Lean)
+Sealer:     Independent pure seeded OM-2 om_seal.om (ZERO shared code with omc_v0.om) + seal_v0.sh
 Target:     RV64IM-0 (strict W^X Linux ELF64 EM_RISCV=243, p_flags=5, 120-byte header aligned byte-for-byte with seed/rv64/rv64_{lib,sim}.om)
-MasterGate: sh seed/verified/verify_all.sh (cold 328-byte seed0_x86_64.hex -> omc_uni -> dual-ISA prover -> 7 slabs -> sealed ELFs)
+MasterGate: sh seed/verified/verify_all.sh (cold 328-byte seed0_x86_64.hex -> omc_uni -> dual-ISA prover -> 11 slabs -> independent om_seal + 5 sealed ELFs + 9/9 cert controls -> 52-repo-.evp audit -> hygiene)
 ```
 
 ---
 
 ## 1. Purpose, Design Principles, and Honest TCB Disclosure
 
-This specification freezes the **Phase 0 vertical slice + Phase 1 seam closure (`omc_v0`)** of a CompCert/CakeML-style formally verified, proof-carrying Omega compiler:
+This specification freezes the **Phase 0 vertical slice + Phase 1 seam closure + Phase 2 premise elimination (`omc_v0` + `om_seal`)** of a CompCert/CakeML-style formally verified, proof-carrying Omega compiler:
 
 ```text
-Canonical CoreTok Stream (unambiguous prefix tokens)
-   │  Front.parseProg       [proved: Front.parseProg_printStmt, Front.printStmt_injective]
+Raw ASCII .core Source Bytes on Disk (Core.List@1 Byte)
+   │  ByteFront.parseSrcBytes  [proved: 08 — ByteFront.parseSrc_printSrc_roundtrip, printSrc_injective, bytes_to_elf_end_to_end]
+   │  (independent om_seal verify-src asserts Cert.srcBytes == raw <in.core> bytes, rc=15)
    ▼
-CoreOM-0 (deterministic u64 integer language + WfStmtFull)
-   │  Lower.lowerStmt       [proved: Lower.lower_sound]
+CoreOM-0 (deterministic u64 integer language + WfStmtFull; full Z/2^64Z ring & Euclidean divu)
+   │  Lower.lowerStmt          [proved: 01, 02, 09 — Lower.lower_sound, Arith64.{add,sub,mul,cmp,divu_euclid_*}]
    ▼
 ΩIR-0 (total-ALU stack IR + explicit CHK_DIVZ / CHK_FUEL traps)
-   │  Codegen.codegenProg   [proved: Codegen.codegen_sound]
+   │  Codegen.codegenProg      [proved: 03 — Codegen.codegen_sound]
    ▼
 RV64IM-0 (16-insn RISC-V 64IM subset, exact 32-bit codec)
-   │  Bytes.compileToWords  [proved: RvCodec.enc_dec_roundtrip, Bytes.compile_words_end_to_end]
+   │  Bytes.compileToWords     [proved: 04, 06 — RvCodec.enc_dec_roundtrip, Bytes.compile_words_end_to_end]
    ▼
 Raw 32-Bit Machine Words (fetched + decoded via RvCodec.decode on every step)
-   │  Elf64.emit            [proved: Elf64.emit_is_wx, Elf64.compile_elf_end_to_end]
+   │  Elf64.emit               [proved: 06 — Elf64.emit_is_wx, Elf64.rwx_rejected, Elf64.compile_elf_end_to_end]
    ▼
 Static 120-Byte W^X Linux ELF64 (EM_RISCV=243, p_flags=5, RWX p_flags=7 rejected)
-   │  omc_v0 cert + seal_v0.sh [per-binary OMEV02 cert checked by evidentia_kernel_v2_dual --no-axioms -> chmod 0500]
+   │  omc_v0 cert (untrusted producer) -> independent om_seal.om + seal_v0.sh + evidentia_kernel_v2_dual --no-axioms
+   │  [proved: 10, 11 — Sealer.dual_isa_single_fault_eliminated, Sealer.admit_src_to_elf_sound, KernelMeta.corett_consistent]
    ▼
-Sealed Proof-Carrying RV64IM ELF64 Binary executed on unmodified seed/rv64/rv64_sim.om
+Sealed 0500 Proof-Carrying RV64IM ELF64 Binary executed on unmodified seed/rv64/rv64_sim.om
 ```
 
 Every architectural choice aligns directly with Omega's normative contracts:
@@ -45,19 +49,24 @@ Every architectural choice aligns directly with Omega's normative contracts:
 - **RV64IM ISA & simulator:** `seed/rv64/rv64_lib.om` and `seed/rv64/rv64_sim.om`: identical 32-bit bitfields, register conventions, strict W^X ELF64 header (`p_flags = 5`), stack window `[0x7ff00000, 0x7ff10000)`, and `ecall a7=93` halt protocol.
 - **Proof discipline (`AGENTS.md`):** 100% pure **Evidentia `OMEV02`** (`.evp` -> `.omev2` checked by `evidentia_kernel_v2_dual --verify-v2 --no-axioms`, empty initial environment, **zero axioms**, **zero `sorry`**, **zero `opaque`**, **zero new Lean kernels**), with mandatory broken negative controls (`*-broken.evp`, rejected `rc=76`) for every proof module plus 1-byte certificate tamper detection (`rc=74`).
 
-### 1.1 Honest Scope & Trusted Computing Base (TCB) Boundary
+### 1.1 Honest Scope, Phase 2 Premise Elimination (A–E), & Irreducible TCB Boundary
 
-Per Omega's verification discipline, we state explicitly what is **mechanically proved** versus what **remains honestly in the TCB**:
+Per Omega's verification discipline, we state explicitly every theorem **mechanically proved** (including all five Phase 2 premises eliminated across Modules `08..11`, independent `om_seal.om`, and the 52-`.evp` repository audit) alongside the **irreducible mathematical and physical TCB boundary** that honestly remains:
 
 | Layer | Verification Status | Mechanism & Honest Boundary |
 |---|---|---|
 | Core semantics, `lower`, `codegen`, `encode`/`decode`, and `compile` (`01`..`05.evp`) | **PROVED (zero-axiom `OMEV02`)** | Universal structural induction over all `CoreOM-0` ASTs, `ΩIR-0` IRs, environments, loop bounds, and all 16 RV64IM-0 instructions/bitfields (`axiom_mask=0`, concrete `Word64` witness). |
-| Concrete `RvInsn -> Word32 -> W^X ELF64` byte semantics & ELF-level DDC (`06_isa_bytes_elf.evp`) | **PROVED (zero-axiom `OMEV02`)** | Closes Seam 1: `Bytes.stepWord` genuinely fetches raw `Word32` and calls `RvCodec.decode`; general 6-bit `shamt6` `SLLI` + exact `ECALL` `a0 = 100 + code` trap check; byte-for-byte 120-byte strict W^X ELF64 header (`p_flags=5`, `EM_RISCV=243`, `entry=0x400078`, RWX `p_flags=7` rejected); universal `Bytes.compile_words_end_to_end`, `Elf64.compile_elf_end_to_end`, and `CakeML.cakeml_elf_ddc_closure`. |
-| Canonical token parser/printer round-trip & full pipeline (`07_parser_roundtrip.evp`) | **PROVED (zero-axiom `OMEV02`)** | Closes Seam 2: universal `Front.parseExpr_printExpr`, `Front.parseStmt_printStmt`, `Front.parseProg_printStmt`, `Front.printStmt_injective`, `Front.full_pipeline_end_to_end`, and per-binary certificate wrappers `Cert.certify_elf*`. |
-| Per-binary executable-to-formal bridge (`omc_v0 cert` + `seal_v0.sh`) | **PROVED PER-BINARY (zero-axiom `OMEV02`)** | Closes Seam 3 via proof-carrying translation validation: for every sealed binary, `omc_v0 cert` emits a standalone zero-axiom `.evp` proving `Cert.wf`, `Bytes.compileToWords Cert.prog = Some Cert.words`, `Elf64.emit Cert.words = Cert.elfBytes`, `Elf64.isWX Cert.elfBytes = true`, and `forall env, Elf64.execElf ... Cert.elfBytes env = Some (Core.evalProg ... Cert.prog env)`. `seal_v0.sh` checks exact byte equality between `Cert.elfBytes` and the staged ELF (`verify-elf-bytes`) and requires `evidentia_kernel_v2_dual --no-axioms` PASS before `chmod 0500` sealing. **Removes `omc_v0`'s lowering/codegen/encoder/ELF emitter from the TCB of every sealed binary.** Full compiler-source extraction discharging `H_src_correct` once-and-for-all for *all* future inputs without per-binary checking remains Phase 3 (`omc_v3`). Auditing that `Cert.prog` matches the human-authored `.core` text file remains inspectable in `cert.evp` (backed by `parse(print(ast)) == ast` across `1,236/1,236` differential programs + `Front.*`). |
-| Proof checker (`evidentia_kernel_v2_dual`) | **IN TCB (Dual-ISA Redundant)** | Closes Seam 4: `evidentia_kernel_v2_dual` executes **both** unmodified upstream `a64linux` Oracle A (`b3f97317...`) and native zero-QEMU `x86linux` Oracle B (`c084dad8...`, strictly minimal 8-site mechanical ANF/guard split, zero logic change) in lockstep, eliminating silent QEMU bugs AND silent x86 backend bugs as single points of failure (documented in `seed/verified/PROVER.md`). The CIC/DTT kernel logic itself remains in the TCB. |
-| Bootstrap compiler (`omc_uni`) | **IN TCB (Cold-Seeded, Zero Prebuilt Trust)** | Closes Seam 5: `seed/verified/verify_all.sh` rebuilds `omc_uni` cold from the 328-byte hand-written `seed0_x86_64.hex` (or 408-byte `seed0.hex` on AArch64), verifies byte-identity to `seed/out/omc*`, and uses that freshly cold-bootstrapped compiler to rebuild the dual-ISA prover, `omc_v0`, `test_v0`, and `rv64_sim`. |
-| Formal specification faithfulness, `seed/rv64/rv64_sim.om`, host OS & silicon | **IN TCB (Unavoidable Physical/Spec Boundary)** | Mathematical proofs establish equivalence to the formalized `Core.evalProg` and `Elf64.execElf` models, not physical RISC-V silicon. Host x86-64 / `qemu-aarch64-static` / `rv64_sim.om` runs are reported strictly as host/emulated `PASS`, never physical AArch64, RISC-V, or GB10 hardware qualification. |
+| Concrete `RvInsn -> Word32 -> W^X ELF64` byte semantics & ELF-level DDC (`06_isa_bytes_elf.evp`) | **PROVED (zero-axiom `OMEV02`)** | Seam 1 closure: `Bytes.stepWord` fetches raw `Word32` + calls `RvCodec.decode`; general 6-bit `shamt6` `SLLI` + exact `ECALL` `a0 = 100 + code` trap check; byte-for-byte 120-byte strict W^X ELF64 header (`p_flags=5`, `EM_RISCV=243`, `entry=0x400078`, RWX `p_flags=7` rejected); universal `Bytes.compile_words_end_to_end`, `Elf64.compile_elf_end_to_end`, and `CakeML.cakeml_elf_ddc_closure`. |
+| Canonical token parser/printer round-trip & full pipeline (`07_parser_roundtrip.evp`) | **PROVED (zero-axiom `OMEV02`)** | Seam 2 closure: universal `Front.parseExpr_printExpr`, `Front.parseStmt_printStmt`, `Front.parseProg_printStmt`, `Front.printStmt_injective`, `Front.full_pipeline_end_to_end`, and per-binary `Cert.certify_elf*`. |
+| **Premise A eliminated:** Raw ASCII `.core` Byte Lexer/Parser (`08_ascii_lexer_parser.evp`) | **PROVED (zero-axiom `OMEV02`)** | Universal byte-level lexer/parser (`ByteFront.lexBytes`, `ByteFront.parseSrcBytes`, `ByteFront.printSrcBytes`, `ByteFront.compileSrcBytes`) operating directly on `Core.List@1 Byte` ASCII bytes (`0x0a`/`0x20`/`0x09`/`0x0d`, `note` comments, decimal `u64` with `0x1999999999999999` overflow guard, `0x<16hex>`, right-nested `SSeq`, `begin..end`). Proves unconditional `ByteFront.parseSrc_printSrc_roundtrip` (`forall s : CoreStmt Word64`), `ByteFront.printSrc_injective`, `ByteFront.bytes_to_elf_end_to_end`, `Cert.certify_src_to_elf`, `5/5` live `rfl` raw-ASCII witnesses matching the real `.core` files (`gcd`, `arith_branch`, `wrap64`, `divz`, `loop_overrun`), and `7/7` fail-closed malformed-ASCII refusals. |
+| **Premise B eliminated:** Complete 64-Bit Ring & Euclidean Division (`09_word64_ring_euclid.evp`) | **PROVED (zero-axiom `OMEV02`)** | `+189` universal theorems in `Arith64.*` over `01`'s exact `Word64.{add,sub,mul,divu,cmp,ltu,divByte}`: complete Abelian group & commutative ring $\mathbb{Z}/2^{64}\mathbb{Z}$ (`add_comm/assoc`, `sub_self`, `sub_add_cancel`, `add_sub_cancel`, `mul_zero/one/comm/assoc/add_dist_l/r`), strict total order (`cmp`/`ltu`), AND exact 64-bit restoring Euclidean division (`Arith64.divStep_euclid_inv`, `Arith64.divu_euclid_rem_lt`, `Arith64.divu_euclid_eq`, `divu_euclid_unique_q/r`) for ALL `a, b : Word64` (`b != 0`, including `b >= 2^63`). |
+| **Premise C eliminated:** Unconditional CakeML/DDC Model, `N=4, f=1` BFT Quorum, & Formal Sealer Admission (`10_cakeml_sealer_bft.evp`) | **PROVED (zero-axiom `OMEV02`)** | Proves `CakeML.concrete_H_{src_correct,T_accurate,ddc_eq}` on an explicit concrete compiler model and instantiates `CakeML.cakeml_elf_ddc_closure` with zero open hypotheses (`CakeML.concrete_unconditional_elf_soundness`); proves `N=4, f=1` 3-of-4 BFT quorum ELF soundness (`CakeML.bft4_quorum_elf_soundness`); proves dual-ISA single-fault elimination (`Sealer.dual_isa_single_fault_eliminated`), end-to-end admission soundness (`Sealer.admit_src_to_elf_sound` invoking `Cert.certify_src_to_elf` on `diskSrc`/`diskElf`), universal attack-refusal theorems (`Sealer.reject_*`), and necessity refutations (`Sealer.no_goal_pin_insufficient`, `Sealer.single_oracle_insufficient`). |
+| **Premise D formalized internally:** `OMEV02` Kernel Meta-Theory (`11_kernel_metatheory.evp`) | **PROVED INTERNALLY (MetaCoq/Candle-style, zero-axiom `OMEV02`)** | Proves universe stratification (`KernelMeta.univ_irrefl`, `univ_trans`), `CoreTT` type safety (`corett_renaming`, `corett_weakening`, `corett_subst_pres`, `corett_subject_reduction`, `corett_progress`), denotational soundness & empty-context consistency (`corett_soundness_model`, `corett_consistent : forall t, HasType Nil t TBot -> Core.Void`), `axiom_mask = 0` iff no axioms (`axiom_mask_zero_iff`, `unchecked_axiom_inconsistent`), and Merkle-DAG binding (`merkle_binds_chain` under explicit `CollisionResistant h`). **Honest Gödel boundary below.** |
+| **Premise E eliminated:** Independent Sealer & Raw-`.core`-to-ELF Bridge (`om_seal.om` + `omc_v0 cert` + `seal_v0.sh`) | **PROVED PER-BINARY (zero-axiom `OMEV02`, `omc_v0` fully outside TCB)** | `omc_v0.om` is strictly an untrusted producer emitting raw `Cert.srcBytes`, `Cert.src_parse_exact`, `Cert.wf`, `Cert.words_exact`, `Cert.elf_exact`, `Cert.is_wx`, and `Cert.soundness` (derived from `Cert.certify_src_to_elf`) extending `11_kernel_metatheory.omev2`. A completely independent `1,822`-line pure seeded OM-2 admission binary **`seed/verified/om_seal.om`** (ZERO shared source code with `omc_v0.om`) checks base slab SHA-256 (`rc=20`), zero-axiom policy (`rc=73`), exact byte equality `Cert.srcBytes == <in.core>` (`rc=15`), exact byte equality `Cert.elfBytes == <staging.elf>` (`rc=16`), and all 7 canonical goal type SHA-256s (`rc=18`), followed by dual-ISA `evidentia_kernel_v2_dual --no-axioms` (`axiom_mask=0`) before `chmod 0500` atomic sealing. **Removes ALL of `omc_v0.om` (lexer, parser, lowering, codegen, encoder, ELF framing, and cert generator) from the TCB of every sealed output.** `om_seal.om` itself remains a small, independently audited admission binary in the TCB. |
+| Repository-wide Evidentia `OMEV02` & zero-axiom audit (`audit_repo_proofs.sh`, `REPO-PROOFS-AUDIT.md`) | **VERIFIED LIVE (`52/52` `.evp`) + STATIC SCAN (`74` `.evp` + `49` `.lean`)** | Dual-ISA live verification of all `52/52` tracked repo `.evp` files outside `evidence/` and `seed/verified/`: `33/33` positive proofs `PASS` (`axiom_mask=0`, `572` own theorems), `19/19` negative controls `rc=76`, `27/27` committed `.omev2` `EXACT_BYTES`, `6/6` non-committed documented pins exact, `8/8` `proofs/flow/*.goals` + `7/7` `addresses.goals` + `state.omev2.sha256` exact, `1/1` tamper `rc=74`. Static zero-axiom/zero-`sorry`/zero-`admit`-tactic scan passes (`0` violations) across all `74` `.evp` (+ `2` native bases) and `49` historical `.lean` files (`6/6` scanner self-tests caught; Lean 4 compiler replay is **`NOT_RUN`** on this pure-Omega host). |
+| Proof checker (`evidentia_kernel_v2_dual`) & independent sealer (`om_seal`) | **IN TCB (Minimal, Redundant, Cold-Seeded)** | `evidentia_kernel_v2_dual` executes unmodified upstream `a64linux` Oracle A (`b3f97317...`) and native zero-QEMU `x86linux` Oracle B (`c084dad8...`, minimal 8-site mechanical split `55c253ec...`) in lockstep, eliminating single-oracle QEMU or x86 backend faults (`Sealer.dual_isa_single_fault_eliminated`). Both prover binaries and `om_seal` are rebuilt cold from `seed0` in `verify_all.sh`. |
+| Bootstrap compiler (`omc_uni`) & hand-written seed (`seed0`) | **IN TCB (Cold-Seeded, Zero Prebuilt Trust)** | `seed/verified/verify_all.sh` rebuilds `omc_uni` cold from the 328-byte hand-written `seed0_x86_64.hex` (or 408-byte `seed0.hex` on AArch64), verifies byte-identity to `seed/out/omc*`, and uses that freshly cold-bootstrapped compiler to rebuild the dual-ISA prover, `om_seal`, `omc_v0`, `test_v0`, and `rv64_sim`. |
+| **Irreducible Mathematical & Physical Boundary** | **IN TCB (Irreducible by Gödel & Physics)** | **1. Gödel's Second Incompleteness Theorem:** No consistent formal system strong enough to encode arithmetic (including CIC / Evidentia `OMEV02`) can prove its own consistency without a strictly stronger meta-theory. Module 11 proves the meta-theory of `CoreTT` and `OMEV02`'s universe/axiom/Merkle policies *inside* `OMEV02` (as in MetaCoq and Candle); it does not claim to defeat Gödel, nor does it formally verify the OM-2 implementation of `evidentia_kernel_v2.om` itself.<br>**2. Cryptographic assumption:** `KernelMeta.merkle_binds_chain` explicitly exposes `CollisionResistant h` as a hypothesis; SHA-256 collision resistance is an unproved computational assumption.<br>**3. Whole-compiler extraction vs. per-binary certification:** Module 10 discharges `CakeML.cakeml_elf_ddc_closure` on an explicit concrete model (`CakeML.ConcreteBin`); per-binary `om_seal` + `evidentia_kernel_v2_dual` certifies every actual sealed ELF without trusting `omc_v0.om`, while extracting a self-hosting `omc_v3.om` to discharge `H_src_correct` once-and-for-all across all future inputs remains Phase 3 (`omc_v3`).<br>**4. Physical silicon, host OS, simulator, & spec faithfulness:** Proofs establish equivalence to the formalized `ByteFront.parseSrcBytes`, `Core.evalProg`, and `Elf64.execElf` models, not physical RISC-V/x86-64/AArch64/GB10 transistors, host Linux kernel execution, or `seed/rv64/rv64_sim.om`. All runs on this Linux x86-64 host are reported strictly as **host/emulated `PASS`**, never physical AArch64, RISC-V, or GB10 hardware qualification. |
 
 ---
 
@@ -454,9 +463,9 @@ Wrapped in the exact 120-byte static Linux ELF64 header (`e_machine = 243`, `PT_
 
 ## 5. Formal Verification Contract (Pure Evidentia `OMEV02`, Zero Axioms)
 
-All proof sources live under `seed/verified/proofs/` (pure text only; zero binary `.omev2` files are tracked in git) and form a 7-module linear Merkle-DAG slab chain (`1,368` declarations, `515` proved theorems, `42/42` headline theorems) pinned by `seed/verified/proofs/SLABS.tsv`, built deterministically into `build/verified/proofs/` by `evidentia_store author <src.evp> <out.omev2> [base.omev2]`, and machine-checked in dual-ISA lockstep by `evidentia_kernel_v2_dual --verify-v2 <out.omev2> --no-axioms --require-root <root>` (see `seed/verified/PROVER.md`).
+All proof sources live under `seed/verified/proofs/` (pure text only; zero binary `.omev2` files are tracked in git) and form an **11-module linear Merkle-DAG slab chain** (`2,182` declarations, `923` proved theorems, `118/118` required headline theorems, `~118 MiB` generated deterministically into gitignored `build/verified/proofs/`) pinned by `seed/verified/proofs/SLABS.tsv` (`sha256=454aa306...`), authored via `evidentia_store author <src.evp> <out.omev2> [base.omev2]`, and machine-checked in dual-ISA lockstep by `evidentia_kernel_v2_dual --verify-v2 <out.omev2> --no-axioms --require-root <root>` (see `seed/verified/PROVER.md`).
 
-### 5.1 Frozen 7-Module Proof Chain & Required Theorems
+### 5.1 Frozen 11-Module Proof Chain & Required Theorems
 
 | # | Module (`seed/verified/proofs/`) | Base Slab | Decls / Pinned `slab_merkle_root` | Frozen Theorem Contract | Mandatory Negative Control (`rc=76`) |
 |---:|---|---|---|---|---|
@@ -466,82 +475,113 @@ All proof sources live under `seed/verified/proofs/` (pure text only; zero binar
 | 4 | `04_enc_roundtrip.evp` | `03_codegen_sound.omev2` | `835` / `236a1f4c...` | Exact 32-bit bit-level `Word32` (`32` bits), `Reg5`, `Imm12`, `Shamt6`, `BOff12`, `JOff20`, `RvEncInsn` (all 16 RV64IM-0 instructions); **`RvCodec.enc_dec_roundtrip`** (`forall ins : RvEncInsn, RvCodec.decode (RvCodec.encode ins) = Option.some ins`); `RvCodec.illegal_zero_none`; `RvCodec.bad_slli_hi6_none` | `04_enc_roundtrip-broken.evp`: broken B-type encoder corrupting immediate bitfields attempting to prove `enc_dec_roundtrip` |
 | 5 | `05_end_to_end_cakeml.evp` | `04_enc_roundtrip.omev2` | `856` / `9837e087...` | **`Compiler.compile_end_to_end`** (`forall p wf env, Rv.execProg (Compiler.compile p) env = Core.evalProg p env`); **`CakeML.cakeml_ddc_closure`** (Wheeler 2-strand DDC + CakeML binary correspondence); **`CakeML.thompson_fixpoint_insufficient`** (formal counterexample proving single-strand fixpoint alone admits a Ken Thompson trojan) | `05_end_to_end_cakeml-broken.evp`: falsely claims single-strand self-reproducing trojan satisfies compiler soundness without DDC |
 | 6 | `06_isa_bytes_elf.evp` | `05_end_to_end_cakeml.omev2` | `1287` / `fc98d189...` | **Seam 1 closure:** `Nibble.xc`/`xe`; `Bytes.FitsCodeLen` (`n <= 262143` = `2^18 - 1`), `Bytes.WfStmtFull`, decidable `Bytes.wfStmtFullB` + `Bytes.wfStmtFullB_sound`; `Bytes.lowerReg`/`lowerInsn`/`encodeInsns`/`compileToWords`/`compileToWords_ok`; general 6-bit `shamt6` `SLLI` (`Bytes.shl64`) & exact `a7==93 /\ a1==trapTag(c) /\ a0==100+c` `ECALL` in `RvEnc.stepEncInsn`; `Bytes.stepWord` genuinely fetching `Word32` + calling `RvCodec.decode`; `Bytes.stepWord_refines_stepInsn`, **`Bytes.compile_words_end_to_end`**; little-endian `Elf64.word32_bytes_roundtrip`, exact 120-byte strict W^X ELF64 header (`EM_RISCV=243`, `e_entry=0x400078`, `p_flags=5`), `Elf64.emit_parse_roundtrip`, `Elf64.emit_is_wx`, `Elf64.rwx_rejected` (`p_flags=7` refused), **`Elf64.compileToElf_fromWords`**, **`Elf64.compile_elf_end_to_end`**, **`CakeML.cakeml_elf_ddc_closure`** | `06_isa_bytes_elf-broken.evp` (`Elf64Broken.rwxPassesWX`): falsely claims an RWX (`p_flags=7`) ELF64 binary passes `Elf64.isWX = Bool.true` |
-| 7 | `07_parser_roundtrip.evp` | `06_isa_bytes_elf.omev2` | `1368` / `c201dc54...` | **Seam 2 closure:** canonical 18-constructor `CoreTok` stream (`TK_CONST`, `TK_VAR`, `TK_ADD`..`TK_EQ`, `TK_SKIP`, `TK_SET`, `TK_SEQ`, `TK_IF`, `TK_ELSE`, `TK_WHILE`, `TK_BOUND`, `TK_END`, `TK_RET`, `TK_TRAP`); `Front.{printExpr,printStmt,parseExpr,parseStmt,parseProg,compileFromToks}`; universal `Front.parseExpr_printExpr`, `Front.printExpr_injective`, `Front.parseStmt_printStmt`, `Front.parseProg_printStmt`, **`Front.printStmt_injective`**, `Front.printStmt_prefix_free`, `Front.parseProg_rejects_trailing`; **`Front.full_pipeline_parse_sound`**, **`Front.full_pipeline_end_to_end`**; per-binary certification helpers `Cert.{certify_elf_wx,certify_elf,certify_elf_sound,certify_elf_from_bool,certify_elf_sound_from_bool,certify_front_elf}` | `07_parser_roundtrip-broken.evp` (`FrontBroken.roundtrip_without_else`): broken printer omitting `TK_ELSE` delimiter attempting to prove round-trip/injectivity |
+| 7 | `07_parser_roundtrip.evp` | `06_isa_bytes_elf.omev2` | `1368` / `c201dc54...` | **Seam 2 closure:** canonical 18-constructor `CoreTok` stream (`TK_CONST`, `TK_VAR`, `TK_ADD`..`TK_EQ`, `TK_SKIP`, `TK_SET`, `TK_SEQ`, `TK_IF`, `TK_ELSE`, `TK_WHILE`, `TK_BOUND`, `TK_END`, `TK_RET`, `TK_TRAP`); `Front.{printExpr,printStmt,parseExpr,parseStmt,parseProg,compileFromToks}`; universal `Front.parseExpr_printExpr`, `Front.printExpr_injective`, `Front.parseStmt_printStmt`, `Front.parseProg_printStmt`, **`Front.printStmt_injective`**, `Front.printStmt_prefix_free`, `Front.parseProg_rejects_trailing`; **`Front.full_pipeline_parse_sound`**, **`Front.full_pipeline_end_to_end`**; per-binary `Cert.certify_elf*` | `07_parser_roundtrip-broken.evp` (`FrontBroken.roundtrip_without_else`): broken printer omitting `TK_ELSE` delimiter attempting to prove round-trip/injectivity |
+| 8 | `08_ascii_lexer_parser.evp` | `07_parser_roundtrip.omev2` | `1679` / `d6bbeb33...` | **Premise A closure (`+94` theorems):** raw-ASCII `ByteFront.{lexBytes,parseSrcBytes,printSrcBytes,compileSrcBytes}` over `Core.List@1 Byte` (`0x0a`/`0x20`/`0x09`/`0x0d`, `note` comments, `u64` decimal parser with `0x1999999999999999` overflow check, `0x<16hex>`, right-nested `SSeq`, `begin..end`); universal `ByteFront.decToNat_natToDigits`, `ByteFront.parseHex16_printWord64HexDigits`, `ByteFront.lex_printToks_roundtrip`, unconditional **`ByteFront.parseSrc_printSrc_roundtrip`** (`forall s : CoreStmt Word64`), **`ByteFront.printSrc_injective`**, `ByteFront.bytes_to_elf_parse_sound`, **`ByteFront.bytes_to_elf_end_to_end`**, **`Cert.certify_src_to_elf`**, `Cert.certify_src_to_elf_wf`, `Cert.certify_src_sound`; `5/5` live `rfl` witnesses on all real `.core` files (`gcd`, `arith_branch`, `wrap64`, `divz`, `loop_overrun`) + `7/7` malformed-ASCII refusal witnesses | `08_ascii_lexer_parser-broken.evp` (`ByteFrontBroken.roundtrip_without_space`): broken printer omitting mandatory `0x20` ASCII space separator attempting to prove round-trip |
+| 9 | `09_word64_ring_euclid.evp` | `08_ascii_lexer_parser.omev2` | `1895` / `85c09e3b...` | **Premise B closure (`+189` theorems in `Arith64.*` over `01`'s exact `Word64` ops):** complete Abelian group & commutative ring $\mathbb{Z}/2^{64}\mathbb{Z}$ (`Arith64.add_comm`, `add_assoc`, `add_zero_l/r`, `sub_self`, `sub_add_cancel`, `add_sub_cancel`, `sub_zero_r`, `sub_not_comm`, `mul_step_spec`, `mul_toNat_mod`, `mul_zero_l/r`, `mul_one_l/r`, `mul_comm`, `mul_assoc`, `mul_add_dist_r/l`); strict total order (`cmp_refl`, `cmp_eq_iff`, `cmp_antisym`, `cmp_trans`, `ltu_irrefl`, `ltu_asymm`, `ltu_trans`, `toNat_inj`); exact 64-bit restoring Euclidean division (`Arith64.remu` sharing `01`'s exact `divByte` loop, `Arith64.divStep_euclid_inv`, `Arith64.divu_euclid_nat`, **`Arith64.divu_euclid_rem_lt`**, **`Arith64.divu_euclid_eq`**, `divu_one`, `divu_self`, `divu_euclid_unique_q/r`, `remu_ne_divisor`) | `09_word64_ring_euclid-broken.evp` (`Arith64.brokenSubComm`, `Arith64.brokenRemEqDiv`): falsely claims `Word64.sub` is commutative (`0 - 1 = 1 - 0`) and `remu 1 1` equals divisor `1` |
+| 10 | `10_cakeml_sealer_bft.evp` | `09_word64_ring_euclid.omev2` | `2059` / `5cb3679f...` | **Premise C closure (`+79` theorems):** concrete compiler model (`CakeML.{ConcreteSrc,ConcreteBin,concrete_s_C,concrete_T,concrete_c_cand,concrete_run_src,concrete_run_prog,concrete_Accurate}`) proving `CakeML.concrete_H_{src_correct,T_accurate,ddc_eq}` and instantiating `CakeML.cakeml_elf_ddc_closure` with zero open hypotheses (**`CakeML.concrete_unconditional_elf_soundness`**); `N=4, f=1` 3-of-4 BFT bootstrap quorum (**`CakeML.bft4_quorum_elf_soundness`**, `bft4_quorum_hits_honest`, `bft4_quorum_equivocation_safety`, `bft4_quorum_liveness`); formal sealer admission & dual-ISA BFT lockstep (`Sealer.*`): **`Sealer.dual_isa_single_fault_eliminated`**, **`Sealer.admit_src_to_elf_sound`**, `Sealer.admitRc_zero_sound`, universal attack refusals (`Sealer.reject_{bad_base,forged_goal,nonzero_axiom_mask,policy_violation,src_mismatch,elf_mismatch,oracle_divergence}`), necessity refutations (`Sealer.no_goal_pin_insufficient`, `Sealer.single_oracle_insufficient`), and completeness (`Sealer.admit_complete_for_wellformed`) | `10_cakeml_sealer_bft-broken.evp`: proves `admitNoGoalPin` and `admitSingleOracleA` admit RWX `Elf64.rwxSample` while real `Sealer.admit` rejects both, then falsely claims `Elf64.isWX` holds |
+| 11 | `11_kernel_metatheory.evp` | `10_cakeml_sealer_bft.omev2` | `2182` / `88eb08f8...` | **Premise D internal meta-theory (`+46` theorems; MetaCoq/Candle-style, honest Gödel boundary):** universe stratification (`KernelMeta.Univ.{lt,ltb}`, `univ_ltb_iff`, **`univ_irrefl`**, **`univ_trans`**, `univ_asymm`); `CoreTT` type safety (`CoreTT.{Ty,Tm,Ctx,HasType,Step,Steps}`, `corett_renaming`, **`corett_weakening`**, **`corett_subst_pres`**, **`corett_subject_reduction`**, `corett_multi_step_pres`, **`corett_progress`**), explicit realizability model `CoreTT.semTy` -> **`corett_soundness_model`** -> **`corett_consistent`** (`forall t, HasType Nil t TBot -> Core.Void`) + live witnesses; `axiom_mask = 0` policy (**`axiom_mask_zero_iff`**, `zero_axiom_env_consistent`, **`unchecked_axiom_inconsistent`**, `unchecked_axiom_breaks_consistency`); Merkle-DAG commitment integrity (**`merkle_binds_chain`**, `merkle_binds_chain_eq`, `merkle_tamper_changes_root` under explicit `CollisionResistant h`) | `11_kernel_metatheory-broken.evp` (`KernelMetaBroken.unchecked_axiom_still_consistent`): falsely claims `CoreTT` extended with an unchecked `DAxiom TBot` remains consistent |
 
-Full pinned canonical `slab_merkle_root` digests (also pinned alongside exact `.omev2` SHA-256s in `seed/verified/proofs/SLABS.tsv`; all verified `axiom_mask=0 declared_axioms=NONE` in dual-ISA lockstep):
-- `01_core_semantics`: `97ee1a827de3c6a130a03e1aed4ee13deaddfd7da958d8a93b503c8d26e048aa`
-- `02_lower_sound`: `17087f1661e757b90b63530c59209e067a78dabdac30c60aaabaa673595ebe44`
-- `03_codegen_sound`: `d42545a8e6e7b8ad61e3c321d20eeb4adb27cdf7b848a788ddd8e79878bfb3ec`
-- `04_enc_roundtrip`: `236a1f4cf48abb0acdc736fa3fc83541bbeb07bcead9f31664ce3de7499bb29b`
-- `05_end_to_end_cakeml`: `9837e087b0549feee98d6499cc880e6fc72e49cfc78c46c1c8743f530e5dd80b`
-- `06_isa_bytes_elf`: `fc98d189a161c654c7289b30ab1c11208c70f87563590cf68d543266d67c8689`
-- `07_parser_roundtrip`: `c201dc545c1d87d708bef3c4a73d13f7903e7ad80895c486f1cfa9f0566328ed`
+Full pinned canonical `slab_merkle_root` and `.omev2` SHA-256 digests (`seed/verified/proofs/SLABS.tsv`, `sha256=454aa306fed2f54f1c571038cac39f5c85124d0aac0647b44363940e94343f1c`; all verified `axiom_mask=0 declared_axioms=NONE` in dual-ISA lockstep):
+- `01_core_semantics`: `sha256=79a72d6e8cdd2729e11dcd36221d8596ff2adb792be3076135440a642882c020` | `root=97ee1a827de3c6a130a03e1aed4ee13deaddfd7da958d8a93b503c8d26e048aa`
+- `02_lower_sound`: `sha256=0792ff1a882f36fe3d0c7699d920338820862bb7f4db045eb8c0c36b9c4fb0e3` | `root=17087f1661e757b90b63530c59209e067a78dabdac30c60aaabaa673595ebe44`
+- `03_codegen_sound`: `sha256=fa09f4f725bbe5f3a610fca813fb5adb02a81c6b60bee98f91ce2e8d64996d0a` | `root=d42545a8e6e7b8ad61e3c321d20eeb4adb27cdf7b848a788ddd8e79878bfb3ec`
+- `04_enc_roundtrip`: `sha256=91d8b513f64aa163f09df6326b91c33d4ee04c274c0d3b3994d0c4f07b6f0c2e` | `root=236a1f4cf48abb0acdc736fa3fc83541bbeb07bcead9f31664ce3de7499bb29b`
+- `05_end_to_end_cakeml`: `sha256=fc470f2d6bcf9eb75213cd44a290bd33098614eea593020bbfdde7ea3871df53` | `root=9837e087b0549feee98d6499cc880e6fc72e49cfc78c46c1c8743f530e5dd80b`
+- `06_isa_bytes_elf`: `sha256=f6f14440274f62ee675ce7d38cef0b31d496f2ef14d319575c0e4094faf15d11` | `root=fc98d189a161c654c7289b30ab1c11208c70f87563590cf68d543266d67c8689`
+- `07_parser_roundtrip`: `sha256=42248978c9a6b2816aac94763cc5f5878d368b8658d8289dae49a7613f88c5a6` | `root=c201dc545c1d87d708bef3c4a73d13f7903e7ad80895c486f1cfa9f0566328ed`
+- `08_ascii_lexer_parser`: `sha256=8b81ae7b5975916e875273b34db60bbd32134ec11a1ae7bad48ff5002e18ca6b` | `root=d6bbeb331b45043faaea2e1d9c342b06ce0efa22c278e95bfe6b2e1f7f4c607a`
+- `09_word64_ring_euclid`: `sha256=a928a6a6280b78bb35a33c490d96bc76882f436d9086e5ef8a73a228ab97382c` | `root=85c09e3b67df5d42cb755efed7c15885062810c609760ccb04d7a6abd592cc70`
+- `10_cakeml_sealer_bft`: `sha256=de3ce2d276b8f25799ff8254fcf71df2347b63b9a1a2399e0e719673b68fd647` | `root=5cb3679ff752e29e85fdb35cc45c3ef78eee7f3962cba11ece2fa62ded1af9fd`
+- `11_kernel_metatheory`: `sha256=2f94d1c0134e25654f3888c30b6abdb67fb063041bb2cdffdbfca62366c47f89` | `root=88eb08f88a6ef41c6527114a9828e5459563f50c6d68b5722e4fef7b71d569f5`
 
-### 5.2 Exact Statements of `CakeML.cakeml_elf_ddc_closure` & `Front.full_pipeline_end_to_end`
+### 5.2 Headline Theorems Across Modules `06..11`
 
-Let `Prog = CoreStmt Word64`, `Bin` be the type of compiler/target binaries, `Src` be compiler source text, `s_C : Src` be the audited compiler source, and `run_on_src : Bin -> Src -> Bin`, `run_on_prog : Bin -> Prog -> Core.Option@1 (Core.List@1 Byte)` model executing a compiler binary on compiler source or user programs. Define a predicate `Accurate : Bin -> Prop` ("binary `X` accurately compiles `s_C`").
+1. **ELF-Level DDC & Concrete Unconditional Discharge (Modules `06` & `10`):**
+   Let `Prog = CoreStmt Word64`, `Bin` be compiler/target binaries, `Src` be compiler source text, `s_C : Src` be the audited compiler source, and `run_on_src : Bin -> Src -> Bin`, `run_on_prog : Bin -> Prog -> Core.Option@1 (Core.List@1 Byte)` model compiler execution. Given `H_src_correct`, `H_T_accurate`, and `H_ddc_eq` (`c_cand = run_on_src (run_on_src T s_C) s_C`), Module `06` proves `CakeML.cakeml_elf_ddc_closure`:
+   ```text
+   theorem CakeML.cakeml_elf_ddc_closure:
+     forall (p : CoreStmt Word64),
+       Bytes.WfStmtFull p Nat.zero ->
+       exists (bytes : Core.List@1 Byte),
+         run_on_prog c_cand p = Some bytes /\
+         Elf64.isWX bytes = Bool.true /\
+         forall (env : Env Word64),
+           Elf64.execElf (Compiler.maxSteps Word64 p) bytes env
+             = Some (Core.evalProg Word64 Word64Ops p env)
+   ```
+   Module `10` constructs an explicit concrete self-hosting compiler model (`CakeML.ConcreteBin`), **proves** `CakeML.concrete_H_src_correct`, `CakeML.concrete_H_T_accurate`, and `CakeML.concrete_H_ddc_eq`, instantiates `CakeML.cakeml_elf_ddc_closure` to yield zero-hypothesis **`CakeML.concrete_unconditional_elf_soundness`**, and proves `N=4, f=1` 3-of-4 BFT quorum ELF soundness (**`CakeML.bft4_quorum_elf_soundness`**). Companion negative theorem **`CakeML.thompson_fixpoint_insufficient`** (Module `05`) proves single-strand self-reproduction alone admits a Ken Thompson trojan.
 
-Given:
-1. **`H_src_correct` (source refinement):** For any binary `X` with `Accurate X`, the compiled binary `Y := run_on_src X s_C` satisfies both `Accurate Y` and `forall p : Prog, run_on_prog Y p = Elf64.compileToElf p`.
-2. **`H_T_accurate` (diverse trusted compiler):** `Accurate T` for an independent compiler `T` (e.g., Strand A vs Strand B / `ng` in `seed/ddc/INDEPENDENCE.md`).
-3. **`H_ddc_eq` (Wheeler 2-stage DDC witness):** Letting `c1 := run_on_src T s_C` and `c2 := run_on_src c1 s_C`, the candidate binary `c_cand` equals `c2` (`Eq Bin c_cand c2`).
+2. **Raw ASCII Bytes -> W^X ELF64 Bytes -> Execution Equivalence (Module `08`):**
+   Extending Module `07`'s token-stream `Front.full_pipeline_end_to_end`, Module `08` proves unconditional byte-level parser round-trip (**`ByteFront.parseSrc_printSrc_roundtrip`**) and the raw-ASCII end-to-end theorem:
+   ```text
+   theorem ByteFront.bytes_to_elf_end_to_end:
+     forall (s : CoreStmt Word64),
+       Bytes.WfStmtFull s Nat.zero ->
+       exists (bytes : Core.List@1 Byte),
+         ByteFront.compileSrcBytes (ByteFront.printSrcBytes s) = Some bytes /\
+         Elf64.isWX bytes = Bool.true /\
+         forall (env : Env Word64),
+           Elf64.execElf (Compiler.maxSteps Word64 s) bytes env
+             = Some (Core.evalProg Word64 Word64Ops s env)
+   ```
+   Plus **`Cert.certify_src_to_elf`**, binding arbitrary raw `.core` bytes `srcBytes`, parsed AST `p`, `words`, and `elfBytes` to `ByteFront.compileSrcBytes srcBytes = Some elfBytes`, `Elf64.isWX elfBytes = Bool.true`, and universal `Elf64.execElf = Some (Core.evalProg ...)`.
 
-Then Module 06 upgrades `CakeML.cakeml_ddc_closure` (instruction-level in Module 05) all the way to **raw W^X ELF64 bytes** via `Elf64.compile_elf_end_to_end`:
+3. **Full 64-Bit Commutative Ring & Restoring Euclidean Division (Module `09`):**
+   Over `01`'s exact `Word64` operations, Module `09` proves $\mathbb{Z}/2^{64}\mathbb{Z}$ ring laws (`Arith64.add_comm/assoc`, `sub_add_cancel`, `add_sub_cancel`, `mul_comm/assoc/add_dist_r/l`), strict total order (`Arith64.cmp_*`, `ltu_*`), and exact Euclidean division for all `a, b : Word64` (`Word64.isZero b = Bool.false`):
+   ```text
+   theorem Arith64.divu_euclid_rem_lt:
+     forall a b, Word64.isZero b = Bool.false ->
+       Word64.cmp (Arith64.remu a b) b = Cmp.LT
+   theorem Arith64.divu_euclid_eq:
+     forall a b, Word64.isZero b = Bool.false ->
+       Word64.add (Word64.mul (Word64.divu a b) b) (Arith64.remu a b) = a
+   ```
 
-```text
-theorem CakeML.cakeml_elf_ddc_closure:
-  forall (p : CoreStmt Word64),
-    Bytes.WfStmtFull p Nat.zero ->
-    exists (bytes : Core.List@1 Byte),
-      run_on_prog c_cand p = Some bytes /\
-      Elf64.isWX bytes = Bool.true /\
-      forall (env : Env Word64),
-        Elf64.execElf (Compiler.maxSteps Word64 p) bytes env
-          = Some (Core.evalProg Word64 Word64Ops p env)
-```
+4. **Formal Sealer Admission & Dual-ISA Single-Fault Elimination (Module `10`):**
+   `Sealer.dual_isa_single_fault_eliminated` proves that if either Oracle A (`a64linux`) OR Oracle B (`x86linux`) is sound (even if the other is arbitrarily Byzantine), `Sealer.dualVerify` never admits an invalid certificate; **`Sealer.admit_src_to_elf_sound`** composes exact base-slab pinning, `diskSrc == Cert.srcBytes`, `diskElf == Cert.elfBytes`, 7 pinned goal digests, `axiomMask = 0`, and `Sealer.dualVerify` via `Cert.certify_src_to_elf` to guarantee strict W^X and semantic equivalence from raw `.core` disk bytes to sealed ELF bytes.
 
-And Module 07 composes `Front.parseProg_printStmt` with `Elf64.compile_elf_end_to_end` to prove the complete **Canonical Token Stream -> W^X ELF64 Bytes -> Execution Equivalence** theorem:
-
-```text
-theorem Front.full_pipeline_end_to_end:
-  forall (s : CoreStmt Word64),
-    Bytes.WfStmtFull s Nat.zero ->
-    exists (bytes : Core.List@1 Byte),
-      Front.compileFromToks (Front.printStmt s) = Some bytes /\
-      Elf64.isWX bytes = Bool.true /\
-      forall (env : Env Word64),
-        Elf64.execElf (Compiler.maxSteps Word64 s) bytes env
-          = Some (Core.evalProg Word64 Word64Ops s env)
-```
-
-Companion negative meta-theorem **`CakeML.thompson_fixpoint_insufficient`** (Module 05): constructs an explicit concrete model with a trojan binary `c_trojan` satisfying `run_on_src c_trojan s_C = c_trojan` (passing single-strand self-rebuild!) yet violating `Rv.execProg (run_on_prog c_trojan p_victim) env = Core.evalProg p_victim env`, proving `Void` from the claim that self-reproduction alone entails compiler soundness.
+5. **Internal Evidentia Kernel Meta-Theory (Module `11`, Honest Gödel Boundary):**
+   Proves `KernelMeta.univ_irrefl` / `univ_trans` (ruling out `Type : Type` cycles), `KernelMeta.corett_subject_reduction` / `corett_progress` / `corett_soundness_model` / **`KernelMeta.corett_consistent`** (`forall t, HasType Nil t TBot -> Core.Void`), **`KernelMeta.axiom_mask_zero_iff`** (`axiomMask env = 0 <-> hasNoAxiom env`), `KernelMeta.unchecked_axiom_inconsistent`, and **`KernelMeta.merkle_binds_chain`** (under explicit `CollisionResistant h`). By Gödel's Second Incompleteness Theorem, this internal meta-theory (analogous to MetaCoq/Candle) strengthens confidence in the kernel's rules without claiming to prove `OMEV02`'s own global consistency from within `OMEV02`.
 
 ### 5.3 Reserved Primitive Guard (`seed/verified/PROVER.md` §4.5)
 
-No `.evp` module may redefine reserved kernel-pinned names (`Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.pow`, `Nat.div`, `Nat.mod`, `Nat.beq`, `Nat.ble`, `Nat.gcd`). Only canonical `Nat`, `Bool`, and `Eq` declarations may use those exact names; all compiler and arithmetic definitions reside in dedicated namespaces (`Count.*`, `Core.*`, `IR.*`, `Lower.*`, `Rv.*`, `Codegen.*`, `RvCodec.*`, `Compiler.*`, `CakeML.*`, `Bytes.*`, `RvEnc.*`, `Elf64.*`, `Front.*`, `Cert.*`).
+No `.evp` module may redefine reserved kernel-pinned names (`Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.pow`, `Nat.div`, `Nat.mod`, `Nat.beq`, `Nat.ble`, `Nat.gcd`). Only canonical `Nat`, `Bool`, and `Eq` declarations may use those exact names; all compiler, arithmetic, sealer, and kernel-metatheory definitions reside in dedicated namespaces (`Count.*`, `Core.*`, `IR.*`, `Lower.*`, `Rv.*`, `Codegen.*`, `RvCodec.*`, `Compiler.*`, `CakeML.*`, `Bytes.*`, `RvEnc.*`, `Elf64.*`, `Front.*`, `ByteFront.*`, `Arith64.*`, `Sealer.*`, `CoreTT.*`, `KernelMeta.*`, `Cert.*`).
 
-### 5.4 Per-Binary Proof-Carrying Sealing (`omc_v0 cert` + `seed/verified/seal_v0.sh`)
+### 5.4 Independent Proof-Carrying Sealing (`om_seal.om` + `omc_v0 cert` + `seed/verified/seal_v0.sh`)
 
-To close Seam 3 without waiting for Phase 3 full-compiler extraction, `omc_v0` operates as a **self-certifying Proof-Carrying Compiler** (translation validation per compilation):
+To eliminate Unproved Premise E (removing ALL of `omc_v0.om` — including its lexer, parser, lowering, codegen, encoder, ELF emitter, and certificate emitter — from the TCB of every sealed output), compilation and admission are strictly separated across two disjoint pure seeded OM-2 binaries:
 
-1. **`omc_v0 cert <in.core> <out.elf> <out.evp>`** parses `<in.core>`, verifies canonical pretty-print round-trip (`parse(print(ast)) == ast`) and `WfStmtFull` (`code_words <= 262,143`, `stack_need <= 4096`, `bound <= 1,000,000`), compiles `<out.elf>`, and writes a standalone zero-axiom Evidentia `.evp` certificate extending `build/verified/proofs/07_parser_roundtrip.omev2` containing:
-   - `Cert.prog : CoreStmt Word64` (exact parsed AST),
-   - `Cert.words : Core.List@1 Word32` (exact emitted 32-bit machine words),
-   - `Cert.elfBytes : Core.List@1 Byte` (exact emitted W^X ELF64 bytes matching `<out.elf>` byte-for-byte),
-   - Five machine-checked zero-axiom theorems:
-     1. `Cert.wf`: `Bytes.WfStmtFull Cert.prog Nat.zero` (via `Bytes.wfStmtFullB_sound` + `rfl`),
-     2. `Cert.words_exact`: `Bytes.compileToWords Cert.prog = Some Cert.words`,
-     3. `Cert.elf_exact`: `Elf64.emit Cert.words = Cert.elfBytes`,
-     4. `Cert.is_wx`: `Elf64.isWX Cert.elfBytes = Bool.true`,
-     5. `Cert.soundness`: `forall env, Elf64.execElf (Compiler.maxSteps Word64 Cert.prog) Cert.elfBytes env = Some (Core.evalProg Word64 Word64Ops Cert.prog env)` (instantiating `Cert.certify_elf_sound`).
-2. **`seed/verified/seal_v0.sh <in.core> <out.elf> [work_dir]`** (and `--seal-staged <in.elf> <in.evp> <out.elf> [work_dir]`) enforces fail-closed admission:
-   - Pins `BASE_SLAB` SHA-256 to `build/verified/proofs/07_parser_roundtrip.omev2` (`42248978c9a6b2816aac94763cc5f5878d368b8658d8289dae49a7613f88c5a6`; refuses spoofed base slabs with `rc=20`).
-   - Stages unexecutable (`chmod 0600`) `<out.elf>.staging.$$` and `cert.evp`.
-   - Runs pure-OM `omc_v0 verify-elf-bytes cert.evp <staging>` asserting `Cert.elfBytes` equals the exact staged ELF64 bytes on disk (`rc=16` on any 1-byte mismatch).
-   - Forbids `axiom`/`quot`/`sorry`/`admit` declarations in `cert.evp`.
-   - Encodes `cert.omev2` via untrusted `evidentia_store author` extending `build/verified/proofs/07_parser_roundtrip.omev2` (`goals=0`), and verifies via `evidentia_store goals` that all **6** canonical `goal <name> <64-hex-type-digest>` lines (`Cert.certify_front_elf`, `Cert.wf`, `Cert.words_exact`, `Cert.elf_exact`, `Cert.is_wx`, `Cert.soundness`) match their exact pinned type SHA-256s (`rc=18` on any forged or weakened theorem statement).
-   - Machine-checks `cert.omev2` via **`evidentia_kernel_v2_dual --verify-v2 --no-axioms`** (`axiom_mask=0 declared_axioms=NONE`).
-   - **ONLY** on dual-ISA zero-axiom PASS does it `chmod 0500` and atomically `mv` staging -> `<out.elf>`. On ANY rejection (1-byte flip in `Cert.elfBytes` `rc=76`, 1-word flip in `Cert.words` `rc=76`, mismatched `Cert.prog` `rc=76`, staging-only byte flip `rc=16`, forged trivial theorem types `rc=18`, or spoofed base slab `rc=20`), staging is removed and `<out.elf>` is never created.
+1. **Untrusted Producer — `omc_v0 cert <in.core> <out.elf> <out.evp>`:**
+   Preserves the exact unmodified raw bytes of `<in.core>`, compiles `<out.elf>`, and writes a standalone zero-axiom Evidentia `.evp` certificate extending `build/verified/proofs/11_kernel_metatheory.omev2` containing:
+   - `Cert.srcBytes : Core.List@1 Byte` (exact raw bytes of `<in.core>` on disk, 64-byte chunks),
+   - `Cert.prog : CoreStmt Word64` (parsed AST),
+   - `Cert.words : Core.List@1 Word32` (emitted 32-bit machine words),
+   - `Cert.elfBytes : Core.List@1 Byte` (emitted W^X ELF64 bytes matching `<out.elf>` byte-for-byte),
+   - Six machine-checked zero-axiom theorems derived via Module `08`'s `Cert.certify_src_to_elf`:
+     1. `Cert.src_parse_exact`: `ByteFront.parseSrcBytes Cert.srcBytes = Some Cert.prog`,
+     2. `Cert.wf`: `Bytes.WfStmtFull Cert.prog Nat.zero`,
+     3. `Cert.words_exact`: `Bytes.compileToWords Cert.prog = Some Cert.words`,
+     4. `Cert.elf_exact`: `Elf64.emit Cert.words = Cert.elfBytes`,
+     5. `Cert.is_wx`: `Elf64.isWX Cert.elfBytes = Bool.true`,
+     6. `Cert.soundness`: `forall env, Elf64.execElf (Compiler.maxSteps Word64 Cert.prog) Cert.elfBytes env = Some (Core.evalProg Word64 Word64Ops Cert.prog env)`.
+2. **Independent Admission Gate — `seed/verified/om_seal.om` (`1,822` lines, ZERO shared source code with `omc_v0.om`) + `seed/verified/seal_v0.sh`:**
+   `seal_v0.sh <in.core> <out.elf> [work_dir]` (and `--seal-staged <in.core> <in.elf> <in.evp> <out.elf> [work_dir]`, which does not even require `omc_v0` to exist) NEVER invokes `omc_v0` to check its own outputs. Instead, independent `om_seal` + `evidentia_kernel_v2_dual` enforce all 7 admission gates fail-closed:
+   - `om_seal check-base`: pure-OM FIPS 180-4 SHA-256 verification of `build/verified/proofs/11_kernel_metatheory.omev2` (`2f94d1c0134e25654f3888c30b6abdb67fb063041bb2cdffdbfca62366c47f89`; refuses spoofed base slabs with **`rc=20`**).
+   - Stage unexecutable (`chmod 0600`) `<out.elf>.staging.$$` and `cert.evp`.
+   - `om_seal check-policy`: independently rejects any `axiom`/`quot`/`opaque`/`sorry`/`admit` declaration line (**`rc=73`**).
+   - `om_seal verify-src`: independently parses `Cert.srcBytes` (define-before-use FNV-1a `.evp` byte-list parser rejecting duplicates/cycles/NULs) and verifies byte-for-byte equality against raw `<in.core>` on disk (**`rc=15`** on any 1-byte mismatch).
+   - `om_seal verify-elf`: independently parses `Cert.elfBytes` and verifies byte-for-byte equality against raw `<staging.elf>` on disk (**`rc=16`** on any 1-byte mismatch).
+   - `evidentia_store author`: encodes `cert.evp` extending `11_kernel_metatheory.omev2` (`goals=0`, **`rc=17`** on author failure).
+   - `om_seal check-goals`: independently pins all **7** canonical `goal <name> <64-hex-type-digest>` entries (**`rc=18`** on any forged or weakened theorem type):
+     - `Cert.certify_src_to_elf`: `d4fe024a7dc6bd214c9f064c8ee001731a50af4c54a04af9e43732787f2ae0ac`
+     - `Cert.src_parse_exact`: `c513ac51fdf4d88848f640152ccdcf7b20cfc0c9c9bced7b5b7ac7b17cd7edac`
+     - `Cert.wf`: `7aae8a77a80dfa604b86b9ee891dbe9d7df67a5919432c9e11700aeecc9ef002`
+     - `Cert.words_exact`: `5aa53d811bda0e893ce5bbfe3923c7d3f081637c498b0b7bb87fbff87dd06e0a`
+     - `Cert.elf_exact`: `4f850070e77f68b5692269ab9f236b81fe12d3ba91eabb2d05bf3bc586d64971`
+     - `Cert.is_wx`: `3d90db8715b564fb3b21476687cdce42ee8347a6d8727c28affa4638d5a5ccab`
+     - `Cert.soundness`: `a9eb85a54f59c961dd9a4325f5abb7dc9267896b92b39c33e68dff4d3742d8d9`
+   - **`evidentia_kernel_v2_dual --verify-v2 cert.omev2 --no-axioms`**: dual-ISA zero-axiom CIC check (`axiom_mask=0 declared_axioms=NONE`, **`rc=76`** on proof rejection).
+   - **ONLY** on PASS of all checks does `seal_v0.sh` `chmod 0500` and atomically `mv` staging -> `<out.elf>`. On ANY of the **9** tested attacks (1B flip in `Cert.elfBytes` `rc=76`, 1W flip in `Cert.words` `rc=76`, bad `Cert.prog` `rc=76`, staging-only ELF flip `rc=16`, forged trivial theorem types `rc=18`, spoofed base slab `rc=20`, `<in.core>` vs `Cert.srcBytes` flip `rc=15`, simultaneous `<in.core>` + `Cert.srcBytes` flip `rc=76`, or `axiom` injection `rc=73`), staging is removed and `<out.elf>` is never created.
 
 ### 5.5 Dual-ISA Prover Lockstep & TCB Reduction (`seed/verified/PROVER.md`)
 
@@ -550,26 +590,36 @@ On x86-64 hosts, running only unmodified `a64linux` `evidentia_kernel_v2` under 
 - **Oracle B (`bin/evidentia_kernel_v2_x86`, `c084dad8...`):** Native zero-QEMU `x86linux` binary built via the strictly minimal, ablation-verified 8-site ANF/guard split `minimal_x86_split.patch` (`55c253ec...`, zero logic/control-flow changes).
 - Both binaries (plus `evidentia_store`) are deterministically rebuilt 2x bit-exact from the cold-bootstrapped `omc_uni` via `sh build/verified/prover/rebuild_prover.sh "$OMC_BIN"`.
 
+### 5.6 Repository-Wide Zero-Axiom Evidentia Proof Audit (`seed/verified/audit_repo_proofs.sh`, `seed/verified/REPO-PROOFS-AUDIT.md`)
+
+Beyond the 11-module compiler proof chain, `seed/verified/audit_repo_proofs.sh` audits **every** tracked `.evp` proof file across the entire `omega-mv` repository outside `evidence/` and `seed/verified/` (`52/52` files, fail-closed against `git ls-files` drift) in dual-ISA lockstep:
+- **33 / 33 positive repo `.evp` proofs `PASS`** (`17` standalone, `4` chained `proofs/flow/`, `12` extending pinned `omega-evidentia@69181258` `specs/native/{induction,arithmetic}.evp`, both bases verified `axiom_mask=0` first): every one returns `OMEV02_KERNEL_V2_PASS`, `axiom_mask=0`, `declared_axioms=NONE` (`572` own theorems / `852` cumulative slab goals).
+- **19 / 19 negative control repo `.evp` files `PASS`** (`15` standalone + `4` chained `proofs/flow/*-broken.evp`): all encode `goals=0` and reject semantically with **`rc=76`**.
+- **27 / 27 committed `.omev2` slabs `EXACT_BYTES`**, **6 / 6** non-committed documented pins exact (incl. `state.omev2.sha256`), **8 / 8** `proofs/flow/*.goals` + **7 / 7** `addresses.goals` `Q36.*` exact, and **1 / 1** 1-byte tamper rejected **`rc=74`**.
+- **Repo-wide static scan:** `0` `axiom`/`sorry`/`admit`-tactic/`opaque`/`quot`/`native_decide` violations across all `74` `.evp` files (+ `2` pinned native bases) and all `49` tracked historical `.lean` files (`6/6` scanner negative self-tests caught; benign non-tactic identifiers and historical Lean 4 `NOT_RUN` replay boundary transparently disclosed in `seed/verified/REPO-PROOFS-AUDIT.md` §4).
+
 ---
 
 ## 6. Executable Prototype & Master Verification Gate (`seed/verified/`)
 
 Implemented in **100% pure seeded OM-2** (zero C, zero Python, zero Rust, zero Lean) compiled via the freshly cold-bootstrapped `omc_uni` (`seed/out/omc-x86_64` on `x86_64`, `seed/out/omc` on `aarch64`):
 
-1. **`seed/verified/omc_v0.om`** (4,512 lines):
-   - `CoreOM-0` parser, canonical pretty-printer (`print` / `v0_print_stmt` + structural `v0_stmt_eq` verifying `parse(print(ast)) == ast`), and `eval_core` reference evaluator.
-   - `WfStmtFull` static capacity & jump-offset verifier (`code_words <= 262,143`, `stack_need <= 4096`, `bound <= 1,000,000`), `lower` + `eval_ir`, `codegen` emitting the exact §4.3 word sequences, bit-exact 32-bit `enc_rv64`/`dec_rv64` asserting `dec(enc(w)) == w`, and 120-byte strict W^X ELF64 emitter.
-   - Standalone zero-axiom Evidentia `OMEV02` certificate emitter (`cert <in.core> <out.elf> <out.evp>`), pure-OM `verify-elf-bytes` checker, in-process RV64IM-0 verifier, and `14/14` fail-closed `selftest` controls.
-2. **`seed/verified/test_v0.om`**:
-   - Hand-crafted edge cases (`36` programs: wrapping `u64`, `div` + trap `2`, `lt`/`eq`, nested `if`/`else`, nested `while`, exact `bound` boundaries, early `ret`, explicit `trap 1..7`, `v0..v15`, 64-bit constants) + **`1,200` deterministic pseudo-random `CoreOM-0` programs** (`1,236/1,236` total) asserting 3-way exact agreement (`eval_core == eval_ir == exec_rv64`), `parse(print(ast)) == ast` structural equality on all `1,236/1,236` programs, `2,953` codec checks, `626,501/626,501` `dec(enc(w)) == w` round-trips, `36/36` edge cert-byte checks, and `100` ELF64 binaries for `rv64_sim.om` cross-execution.
-3. **`seed/verified/seal_v0.sh`** & **`seed/verified/run_v0.sh`**:
-   - `run_v0.sh` honors `OMC`, `EVIDENTIA_STORE`, `EVIDENTIA_KERNEL`, and `CERT_BASE_SLAB`, verifies 2x bit-exact builds of `omc_v0`, `test_v0`, and unmodified `seed/rv64/rv64_sim.om`, runs `selftest` (`14/14`), `test_v0` (`1,236/1,236`), `100/100` `rv64_sim` cross-execs + W^X `p_flags=7` refusal (`rc=91`), seals `5` real `CoreOM-0` programs (`gcd=21`, `arith_branch=42`, `wrap64=99`, `divz=102`, `loop_overrun=104`) via `seal_v0.sh` + executes them on `rv64_sim`, and verifies `6/6` tampered/forged-cert rejections (`rc=76`×3, `rc=16`, `rc=18`, `rc=20`; `0` binaries sealed).
-4. **`seed/verified/verify_all.sh`** (One-Command Cold-Seeded Master Gate, pure POSIX `sh`, fail-closed `set -eu`):
+1. **`seed/verified/om_seal.om`** (`1,822` lines):
+   - Completely independent pure seeded OM-2 admission binary sharing **zero source code** with `omc_v0.om`: streaming FIPS 180-4 SHA-256 (`sha256`, `check-base` `rc=20`), define-before-use FNV-1a `.evp` byte-list parser rejecting duplicates/cycles/NULs (`verify-src` `rc=15`, `verify-elf` `rc=16`), zero-axiom policy guard (`check-policy` `rc=73`), canonical 7-goal digest verifier (`check-goals` `rc=18`), and built-in `19/19` `selftest`.
+2. **`seed/verified/omc_v0.om`** (`4,582` lines):
+   - Untrusted self-certifying compiler: `CoreOM-0` parser preserving exact unmodified raw `<in.core>` bytes, canonical pretty-printer (`print` / `v0_print_stmt` + structural `v0_stmt_eq` verifying `parse(print(ast)) == ast`), `eval_core`, `WfStmtFull`, `lower` + `eval_ir`, `codegen` (§4.3), bit-exact 32-bit `enc_rv64`/`dec_rv64`, 120-byte strict W^X ELF64 emitter, standalone zero-axiom Evidentia `.evp` certificate emitter (`cert <in.core> <out.elf> <out.evp>` emitting `Cert.srcBytes` + `Cert.src_parse_exact` + `Cert.certify_src_to_elf`-backed `Cert.soundness`), and `14/14` fail-closed `selftest`.
+3. **`seed/verified/test_v0.om`** (`689` lines):
+   - `36` edge cases + `1,200` deterministic pseudo-random `CoreOM-0` programs (`1,236/1,236` total) asserting 3-way exact agreement (`eval_core == eval_ir == exec_rv64`), `parse(print(ast)) == ast` structural equality on all `1,236/1,236` programs, `2,953` codec checks, `626,501/626,501` `dec(enc(w)) == w` round-trips, `36/36` edge raw-source + cert-byte checks, and `100` ELF64 binaries for `rv64_sim.om` cross-execution.
+4. **`seed/verified/seal_v0.sh`** & **`seed/verified/run_v0.sh`**:
+   - `run_v0.sh` honors `OMC`, `EVIDENTIA_STORE`, `EVIDENTIA_KERNEL`, and `CERT_BASE_SLAB`, verifies 2x bit-exact builds of independent `om_seal`, `omc_v0`, `test_v0`, and unmodified `seed/rv64/rv64_sim.om`, runs `om_seal selftest` (`19/19`), `omc_v0 selftest` (`14/14`), `test_v0` (`1,236/1,236`), `100/100` `rv64_sim` cross-execs + W^X `p_flags=7` refusal (`rc=91`), seals `5` real `.core` programs from raw source bytes (`gcd=21`, `arith_branch=42`, `wrap64=99`, `divz=102`, `loop_overrun=104`) via independent `om_seal` + `seal_v0.sh` + executes them on `rv64_sim`, and verifies **`9/9`** cert attack refusals (`8/8` mandatory + `axiom` injection: `rc=76`×4, `rc=15`, `rc=16`, `rc=18`, `rc=20`, `rc=73`; `0` binaries sealed).
+5. **`seed/verified/audit_repo_proofs.sh`** & **`seed/verified/REPO-PROOFS-AUDIT.md`**:
+   - Dual-ISA zero-axiom replay & static zero-axiom/zero-`sorry` gate across all `52/52` tracked repo `.evp` files (`33` positive + `19` negative), `27/27` committed `.omev2` slabs, `74` total `.evp` + `2` native bases + `49` historical `.lean` files (`AUDIT_REPO_PROOFS_PASS`).
+6. **`seed/verified/verify_all.sh`** (One-Command Cold-Seeded Master Gate, pure POSIX `sh`, fail-closed `set -eu`):
    - **Stage 1 (Cold Seed Bootstrap):** Runs `seed/challenge/run.sh --tree "$PWD" --out build/verified/all/challenge` on `x86_64` (328 B `seed0_x86_64.hex` -> 5,535,533 B `omc_uni`, `cmp` byte-identical to `seed/out/omc-x86_64`), or `seed/omega-from-seed.sh --verify` on `aarch64` (408 B `seed0.hex` -> `uni_stage3` == `seed/out/omc`). Uses the freshly cold-bootstrapped `OMC_BIN` for every subsequent stage.
    - **Stage 2 (Dual-ISA Prover Rebuild & Selftest):** Runs `sh build/verified/prover/rebuild_prover.sh "$OMC_BIN"` (2x bit-exact builds of Oracle A `a64`, Oracle B native `x86`, and `evidentia_store`, checks all pinned SHA-256s + `minimal_x86_split.patch`, runs `evidentia_store selftest` `11/11` + `evidentia_kernel_v2_dual --selftest` `36/36`).
-   - **Stage 3 (7-Slab Zero-Axiom Evidentia Proof Suite):** Runs `verify_proofs.sh` in dual-ISA lockstep, pinning all 7 `slab_merkle_root`s (`01`..`07`), `axiom_mask=0`, `42/42` headline theorems, `7/7` `*-broken.evp` rejections (`rc=76`), and `1/1` 1-byte tamper (`rc=74`).
-   - **Stage 4 (Cold-Bootstrapped `omc_v0`, Differential, Parser & Proof-Carrying Sealing):** Runs `OMC="$OMC_BIN" sh seed/verified/run_v0.sh` verifying cold-built 2x reproducibility, `1,236/1,236` 3-way + `parse(print(ast))==ast`, `626,501/626,501` codec checks, `100/100` `rv64_sim` cross-execs, `5/5` proof-carrying sealed ELFs, and `6/6` tampered/forged-cert rejections.
-   - **Stage 5 (Repo Policy & Hygiene):** Runs `tests/gates/run.sh zero-disk-secrets` and `tests/gates/run.sh evidence-immutable`, asserts zero `.lean`/`.c`/`.h`/`.py`/`.rs` files under `seed/verified/` and zero `axiom`/`quot`/`opaque`/`sorry`/`admit` in `01..07*.evp`, and emits the machine-readable `VERIFY_ALL_PASS` banner with every SHA-256 and Merkle root.
+   - **Stage 3 (11-Slab Zero-Axiom Evidentia Proof Suite `01..11`):** Pins `SLABS.tsv` SHA-256 (`454aa306...`), runs `verify_proofs.sh` in dual-ISA lockstep, asserts all 11 pinned `slab_merkle_root`s AND on-disk `.omev2` SHA-256s (`01..11`), `axiom_mask=0`, `118/118` required headline theorems (`923` total), `11/11` `*-broken.evp` rejections (`rc=76`), and `1/1` 1-byte tamper on `11_kernel_metatheory.omev2` (`rc=74`).
+   - **Stage 4 (Cold-Bootstrapped Independent `om_seal` + `omc_v0`, Differential & Raw-`.core`-to-ELF Sealing):** Runs `OMC="$OMC_BIN" sh seed/verified/run_v0.sh` verifying cold-built 2x reproducibility of `om_seal`, `omc_v0`, `test_v0`, `om_seal selftest` (`19/19`), `omc_v0 selftest` (`14/14`), `1,236/1,236` 3-way + `parse(print(ast))==ast`, `626,501/626,501` codec checks, `100/100` `rv64_sim` cross-execs, `5/5` raw-`.core`-to-ELF proof-carrying sealed binaries, and `9/9` cert attack refusals (`0` binaries sealed).
+   - **Stage 5 (Repo-Wide 52-`.evp` Proof Audit & Policy Hygiene):** Runs `audit_repo_proofs.sh` (`AUDIT_REPO_PROOFS_PASS`), `tests/gates/run.sh zero-disk-secrets`, and `tests/gates/run.sh evidence-immutable`, asserts zero `.lean`/`.c`/`.h`/`.py`/`.rs`/`.omev2` files under `seed/verified/`, zero committed `.omev2` under `seed/verified/`, exact `22` `.evp` files (`11` pos + `11` broken) with zero `axiom`/`quot`/`opaque`/`sorry`/`admit`, and emits the machine-readable `VERIFY_ALL_PASS` banner with every SHA-256 and Merkle root.
 
 ---
 
@@ -577,8 +627,8 @@ Implemented in **100% pure seeded OM-2** (zero C, zero Python, zero Rust, zero L
 
 | Phase | Milestone | Language & IR Additions | Target & Proof Milestones (Pure Evidentia `OMEV02`) |
 |---|---|---|---|
-| **Phase 0 + Seam Closure** *(complete, this spec)* | `omc_v0` Proof-Carrying Vertical Slice | `CoreTok` -> `CoreOM-0` (`u64`, 16 vars, `if`, bounded `while` -> trap `4`, `div` -> trap `2`, `ret`, `trap 1..7`) -> `ΩIR-0` -> `RV64IM-0` -> `Word32` -> 120 B W^X `ELF64` | 7 chained zero-axiom `OMEV02` slabs (`01..07.evp`, `1,368` decls / `515` theorems / `7/7` `rc=76` controls / `1/1` `rc=74` tamper), per-binary `omc_v0 cert` + `seal_v0.sh` (5 sealed ELFs + `6/6` tampered/forged-cert kills), dual-ISA `evidentia_kernel_v2_dual` (native zero-QEMU `x86linux` + unmodified `a64linux`), and one-command cold 328 B seed gate `verify_all.sh` |
+| **Phase 0 + Phase 1 Seam Closure + Phase 2 Premise Elimination** *(complete, this spec)* | `omc_v0` + Independent `om_seal` Proof-Carrying Vertical Slice | Raw ASCII `.core` bytes -> `CoreOM-0` (`u64` full $\mathbb{Z}/2^{64}\mathbb{Z}$ ring & Euclidean `divu`, 16 vars, `if`, bounded `while` -> trap `4`, `div` -> trap `2`, `ret`, `trap 1..7`) -> `ΩIR-0` -> `RV64IM-0` -> `Word32` -> 120 B W^X `ELF64` | **11 chained zero-axiom `OMEV02` slabs** (`01..11.evp`, `2,182` decls / `923` proved theorems / `118/118` headline theorems / `11/11` `rc=76` broken controls / `1/1` `rc=74` tamper), completely independent `om_seal.om` + `seal_v0.sh` (removing all of `omc_v0.om` from the TCB of every sealed output; `5/5` raw-`.core`-to-ELF sealed binaries + `9/9` cert attack refusals), dual-ISA `evidentia_kernel_v2_dual` (native zero-QEMU `x86linux` + unmodified `a64linux`), repo-wide `52/52` `.evp` zero-axiom audit (`audit_repo_proofs.sh`), and one-command cold 328 B seed gate `verify_all.sh` (`VERIFY_ALL_PASS`) |
 | **Phase 1 (Lang)** | `omc_v1` Full Scalar OM-1 + Calls | All 9 scalar types (`bool`, `u8..u64`, `i8..i64`), signed overflow (trap `1`), shift check (trap `7`), checked casts (trap `5`), multi-function units & calls (`JAL`/`JALR`, stack limit trap `6`) | Signed/narrow bit-vector arithmetic theorems in `OMEV02`; calling-convention frame preservation proof; OSC1IR v1 binary parity with `seed/rv64/rv64_lib.om` |
-| **Phase 2** | `omc_v2` Memory Safety + SSA `ΩIR` | Local `new` arrays, `global`/`text`, `view`/`edit` non-aliasing, bounds checks (trap `3`), `layout` structs, full SSA `ΩIR` with ordering token (`tok`, `seed/ng/IR.md` §6.4) & checked facts (`chk.bounds` -> `fact.inbounds`) | CompCert-style block/offset memory-safety & bounds-check preservation proofs in `OMEV02`; port `NgcheckCoreTheorems` obligations to pure `OMEV02` |
+| **Phase 2 (Lang)** | `omc_v2` Memory Safety + SSA `ΩIR` | Local `new` arrays, `global`/`text`, `view`/`edit` non-aliasing, bounds checks (trap `3`), `layout` structs, full SSA `ΩIR` with ordering token (`tok`, `seed/ng/IR.md` §6.4) & checked facts (`chk.bounds` -> `fact.inbounds`) | CompCert-style block/offset memory-safety & bounds-check preservation proofs in `OMEV02`; port `NgcheckCoreTheorems` obligations to pure `OMEV02` |
 | **Phase 3** | `omc_v3` Verified Optimizations + Multi-ISA + Proof-Producing Extraction | Verified `ΩIR` passes (const-fold, DCE, CSE, fact-guarded check erasure, register allocation with spilling); certified `a64linux`/`a64macos`/`x86linux` backends alongside RV64IM | Translation-validation / simulation proofs per pass in `OMEV02`; bit-exact AArch64/x86-64 encoder proofs; **CakeML-style proof-producing translator** extracting `omc_v3.om` directly from the verified specification, mechanically discharging `H_src_correct` once-and-for-all across all inputs |
 | **Phase 4** | `omc_v4` Self-Hosting Bootstrap + 4-Strand Helix DDC Closure | Compiler written strictly inside the verified OM-2 subset (`omc_v4.om`) compiles itself and `evidentia_kernel_v2.om` | Full CakeML/Wheeler DDC bootstrap across independent seed strands (`seed0.hex`, `seedB0.b0`, `seed0_x86_64.hex`, `ng`), closing `CakeML.cakeml_elf_ddc_closure` end-to-end with content-addressed `OMEV02` + Ed25519 receipts under `evidence/` |

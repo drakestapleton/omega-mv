@@ -1,25 +1,31 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# seed/verified/seal_v0.sh: Fail-closed Proof-Carrying Compiler sealer for omc_v0.
+# seed/verified/seal_v0.sh: Fail-closed Proof-Carrying Compiler sealer using independent om_seal.
 #
 # Usage:
 #   sh seed/verified/seal_v0.sh <in.core> <out.elf> [work_dir]
-#   sh seed/verified/seal_v0.sh --seal-staged <in.elf> <in.evp> <out.elf> [work_dir]
+#   sh seed/verified/seal_v0.sh --seal-staged <in.core> <in.elf> <in.evp> <out.elf> [work_dir]
 #
-# Stages an unexecutable (0600) RV64IM ELF64 binary and standalone zero-axiom Evidentia
-# OMEV02 certificate (.evp extending build/verified/proofs/07_parser_roundtrip.omev2),
-# verifies Cert.elfBytes matches the staged ELF byte-for-byte via pure OM-2, encodes the
-# certificate into .omev2, confirms all 5 certificate theorems exist, and machine-checks
-# the slab with evidentia_kernel_v2 --verify-v2 --no-axioms (axiom_mask=0).
-# ONLY upon zero-axiom kernel PASS does it chmod 0500 and atomically mv staging -> <out.elf>.
-# Pure POSIX sh (zero Python/C/Rust/Lean).
+# Admission checks are performed EXCLUSIVELY by the independent pure seeded OM-2 binary
+# build/verified/v0/om_seal (ZERO shared source code with omc_v0.om) plus the dual-ISA
+# zero-axiom Evidentia kernel (evidentia_kernel_v2_dual --verify-v2 --no-axioms):
+#   1. om_seal check-base   -> pins build/verified/proofs/11_kernel_metatheory.omev2 SHA-256 (rc=20)
+#   2. om_seal check-policy -> rejects any axiom/quot/opaque/sorry/admit in cert.evp (rc=73)
+#   3. om_seal verify-src   -> byte-for-byte Cert.srcBytes == raw <in.core> on disk (rc=15)
+#   4. om_seal verify-elf   -> byte-for-byte Cert.elfBytes == raw staged ELF on disk (rc=16)
+#   5. evidentia_store      -> encodes cert.evp -> cert.omev2 extending pinned base slab (rc=17)
+#   6. om_seal check-goals  -> pins all 7 canonical Cert.* theorem type SHA-256 digests (rc=18)
+#   7. evidentia_kernel_v2  -> dual-ISA zero-axiom CIC check (axiom_mask=0, rc=76 on reject)
+# ONLY upon PASS of all 7 checks does it chmod 0500 and atomically mv staging -> <out.elf>.
+# Pure POSIX sh (zero Python/C/Rust/Lean). NEVER invokes omc_v0 to verify its own outputs.
 set -eu
 umask 077
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 
 OMC_V0="${OMC_V0:-$ROOT/build/verified/v0/omc_v0}"
+OM_SEAL="${OM_SEAL:-$ROOT/build/verified/v0/om_seal}"
 STORE="${EVIDENTIA_STORE:-$ROOT/build/verified/prover/bin/evidentia_store}"
 if [ -n "${EVIDENTIA_KERNEL:-}" ]; then
   KERNEL="$EVIDENTIA_KERNEL"
@@ -28,21 +34,22 @@ elif [ -x "$ROOT/build/verified/prover/bin/evidentia_kernel_v2_dual" ]; then
 else
   KERNEL="$ROOT/build/verified/prover/bin/evidentia_kernel_v2"
 fi
-BASE_SLAB="${CERT_BASE_SLAB:-$ROOT/build/verified/proofs/07_parser_roundtrip.omev2}"
-BASE_SHA256="${CERT_BASE_SHA256:-42248978c9a6b2816aac94763cc5f5878d368b8658d8289dae49a7613f88c5a6}"
+BASE_SLAB="${CERT_BASE_SLAB:-$ROOT/build/verified/proofs/11_kernel_metatheory.omev2}"
+BASE_SHA256="${CERT_BASE_SHA256:-2f94d1c0134e25654f3888c30b6abdb67fb063041bb2cdffdbfca62366c47f89}"
 
 MODE="compile"
 if [ "${1:-}" = "--seal-staged" ]; then
   MODE="staged"
   shift
-  if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
-    printf 'usage: seal_v0.sh --seal-staged <in.elf> <in.evp> <out.elf> [work_dir]\n' >&2
+  if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+    printf 'usage: seal_v0.sh --seal-staged <in.core> <in.elf> <in.evp> <out.elf> [work_dir]\n' >&2
     exit 2
   fi
-  IN_ELF="$1"
-  IN_EVP="$2"
-  OUT_ELF="$3"
-  WORK_ARG="${4:-}"
+  IN_CORE="$1"
+  IN_ELF="$2"
+  IN_EVP="$3"
+  OUT_ELF="$4"
+  WORK_ARG="${5:-}"
 else
   if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
     printf 'usage: seal_v0.sh <in.core> <out.elf> [work_dir]\n' >&2
@@ -53,8 +60,12 @@ else
   WORK_ARG="${3:-}"
 fi
 
-if [ ! -x "$OMC_V0" ]; then
+if [ "$MODE" = "compile" ] && [ ! -x "$OMC_V0" ]; then
   printf 'seal_v0.sh: omc_v0 not found or not executable: %s\n' "$OMC_V0" >&2
+  exit 3
+fi
+if [ ! -x "$OM_SEAL" ]; then
+  printf 'seal_v0.sh: independent om_seal not found or not executable: %s\n' "$OM_SEAL" >&2
   exit 3
 fi
 if [ ! -x "$STORE" ]; then
@@ -69,11 +80,23 @@ if [ ! -f "$BASE_SLAB" ]; then
   printf 'seal_v0.sh: base proof slab not found: %s (run: sh seed/verified/proofs/verify_proofs.sh)\n' "$BASE_SLAB" >&2
   exit 3
 fi
-GOT_BASE_SHA="$(sha256sum "$BASE_SLAB" | awk '{print $1}')"
-if [ "$GOT_BASE_SHA" != "$BASE_SHA256" ]; then
-  printf 'seal_v0.sh: FAIL base slab sha256 mismatch (got %s expected %s)\n' "$GOT_BASE_SHA" "$BASE_SHA256" >&2
-  exit 20
+
+# 1. Independent pure-OM SHA-256 verification of pinned base proof slab (rc=20 on mismatch)
+set +e
+BASE_OUT="$("$OM_SEAL" check-base "$BASE_SLAB" "$BASE_SHA256" 2>&1)"
+BASE_RC=$?
+set -e
+if [ "$BASE_RC" -ne 0 ]; then
+  printf 'seal_v0.sh: FAIL om_seal check-base rc=%s (%s)\n' "$BASE_RC" "$BASE_OUT" >&2
+  exit "$BASE_RC"
 fi
+case "$BASE_OUT" in
+  "OM_SEAL_BASE_OK sha256=${BASE_SHA256}"*) ;;
+  *)
+    printf 'seal_v0.sh: FAIL unexpected om_seal check-base output (%s)\n' "$BASE_OUT" >&2
+    exit 20
+    ;;
+esac
 
 OUT_DIR="$(dirname -- "$OUT_ELF")"
 mkdir -p "$OUT_DIR"
@@ -92,6 +115,7 @@ STAGING="${OUT_ELF}.staging.$$"
 CERT_EVP="${WORK_DIR}/cert.evp"
 CERT_OMEV2="${WORK_DIR}/cert.omev2"
 CERT_GOALS="${WORK_DIR}/cert.goals"
+PINNED_GOALS="${WORK_DIR}/pinned.goals"
 
 cleanup() {
   rm -f "$STAGING"
@@ -103,12 +127,12 @@ trap cleanup EXIT
 
 rm -f "$STAGING"
 
-# 1. Stage unexecutable (0600) ELF64 binary + .evp certificate
+# 2. Stage unexecutable (0600) ELF64 binary + .evp certificate
+if [ ! -f "$IN_CORE" ]; then
+  printf 'seal_v0.sh: input CoreOM-0 file not found: %s\n' "$IN_CORE" >&2
+  exit 10
+fi
 if [ "$MODE" = "compile" ]; then
-  if [ ! -f "$IN_CORE" ]; then
-    printf 'seal_v0.sh: input CoreOM-0 file not found: %s\n' "$IN_CORE" >&2
-    exit 10
-  fi
   "$OMC_V0" cert "$IN_CORE" "$STAGING" "$CERT_EVP"
 else
   if [ ! -f "$IN_ELF" ] || [ ! -f "$IN_EVP" ]; then
@@ -120,24 +144,66 @@ else
 fi
 chmod 0600 "$STAGING"
 
-# 2. Strict pure-OM verification that Cert.elfBytes in cert.evp equals staged ELF byte-for-byte
-VER_BYTES_OUT="$("$OMC_V0" verify-elf-bytes "$CERT_EVP" "$STAGING")"
-case "$VER_BYTES_OUT" in
-  "VERIFY_ELF_BYTES_OK"*) ;;
+# 3. Independent policy guard: forbid axiom/quot/opaque/sorry/admit in cert.evp (rc=73)
+set +e
+POL_OUT="$("$OM_SEAL" check-policy "$CERT_EVP" 2>&1)"
+POL_RC=$?
+set -e
+if [ "$POL_RC" -ne 0 ]; then
+  printf 'seal_v0.sh: FAIL om_seal check-policy rc=%s (%s)\n' "$POL_RC" "$POL_OUT" >&2
+  exit "$POL_RC"
+fi
+case "$POL_OUT" in
+  "OM_SEAL_POLICY_OK"*) ;;
   *)
-    printf 'seal_v0.sh: FAIL verify-elf-bytes rejected %s vs %s (%s)\n' "$CERT_EVP" "$STAGING" "$VER_BYTES_OUT" >&2
+    printf 'seal_v0.sh: FAIL unexpected om_seal check-policy output (%s)\n' "$POL_OUT" >&2
+    exit 73
+    ;;
+esac
+
+# 4. Independent raw-source verification: Cert.srcBytes == exact <in.core> bytes on disk (rc=15)
+set +e
+VSRC_OUT="$("$OM_SEAL" verify-src "$CERT_EVP" "$IN_CORE" 2>&1)"
+VSRC_RC=$?
+set -e
+if [ "$VSRC_RC" -ne 0 ]; then
+  printf 'seal_v0.sh: FAIL om_seal verify-src rc=%s (%s)\n' "$VSRC_RC" "$VSRC_OUT" >&2
+  exit "$VSRC_RC"
+fi
+case "$VSRC_OUT" in
+  "OM_SEAL_VERIFY_SRC_OK"*) ;;
+  *)
+    printf 'seal_v0.sh: FAIL unexpected om_seal verify-src output (%s)\n' "$VSRC_OUT" >&2
+    exit 15
+    ;;
+esac
+
+# 5. Independent staged-ELF verification: Cert.elfBytes == exact staged ELF bytes on disk (rc=16)
+set +e
+VELF_OUT="$("$OM_SEAL" verify-elf "$CERT_EVP" "$STAGING" 2>&1)"
+VELF_RC=$?
+set -e
+if [ "$VELF_RC" -ne 0 ]; then
+  printf 'seal_v0.sh: FAIL om_seal verify-elf rc=%s (%s)\n' "$VELF_RC" "$VELF_OUT" >&2
+  exit "$VELF_RC"
+fi
+case "$VELF_OUT" in
+  "OM_SEAL_VERIFY_ELF_OK"*) ;;
+  *)
+    printf 'seal_v0.sh: FAIL unexpected om_seal verify-elf output (%s)\n' "$VELF_OUT" >&2
     exit 16
     ;;
 esac
 
-# 3. Policy guard: forbid axiom/quot/sorry/admit declarations in cert.evp
-if grep -E '^[[:space:]]*(axiom|quot|sorry|admit)[[:space:]]' "$CERT_EVP" >/dev/null 2>&1; then
-  printf 'seal_v0.sh: FAIL forbidden axiom/quot/sorry/admit in %s\n' "$CERT_EVP" >&2
-  exit 73
+# 6. Untrusted Evidentia authoring: encode cert.evp extending pinned base slab (rc=17)
+set +e
+ENC_OUT="$("$STORE" author "$CERT_EVP" "$CERT_OMEV2" "$BASE_SLAB" 2>&1)"
+ENC_RC=$?
+set -e
+if [ "$ENC_RC" -ne 0 ]; then
+  printf 'seal_v0.sh: FAIL evidentia_store author rc=%s (%s)\n' "$ENC_RC" "$ENC_OUT" >&2
+  exit 17
 fi
-
-# 4. Untrusted Evidentia authoring: encode cert.evp extending pinned 07_parser_roundtrip.omev2
-ENC_OUT="$("$STORE" author "$CERT_EVP" "$CERT_OMEV2" "$BASE_SLAB")"
 case "$ENC_OUT" in
   *"goals=0"*) ;;
   *)
@@ -146,23 +212,34 @@ case "$ENC_OUT" in
     ;;
 esac
 
-# 5. Pin exact canonical Evidentia type SHA-256 digests for all mandatory certificate theorems
+# 7. Independent pinning of all 7 canonical Cert.* theorem type SHA-256 digests (rc=18)
 "$STORE" goals "$CERT_OMEV2" > "$CERT_GOALS"
-for goal_line in \
-  "goal Cert.certify_front_elf 12ca61a60dc8f2f0c438bf051d995187f7c27a868bbe0b4c4f89780347e25e04" \
-  "goal Cert.wf 7aae8a77a80dfa604b86b9ee891dbe9d7df67a5919432c9e11700aeecc9ef002" \
-  "goal Cert.words_exact 5aa53d811bda0e893ce5bbfe3923c7d3f081637c498b0b7bb87fbff87dd06e0a" \
-  "goal Cert.elf_exact 4f850070e77f68b5692269ab9f236b81fe12d3ba91eabb2d05bf3bc586d64971" \
-  "goal Cert.is_wx 3d90db8715b564fb3b21476687cdce42ee8347a6d8727c28affa4638d5a5ccab" \
-  "goal Cert.soundness 6bf4c38461c62b7a741fb5a5edf3c09a0c09511082a8f3df71483a728feb569e"
-do
-  if ! grep -Fxq "$goal_line" "$CERT_GOALS"; then
-    printf 'seal_v0.sh: FAIL required pinned certificate goal type missing or forged: %s\n' "$goal_line" >&2
+cat <<'EOF' > "$PINNED_GOALS"
+goal Cert.certify_src_to_elf d4fe024a7dc6bd214c9f064c8ee001731a50af4c54a04af9e43732787f2ae0ac
+goal Cert.src_parse_exact c513ac51fdf4d88848f640152ccdcf7b20cfc0c9c9bced7b5b7ac7b17cd7edac
+goal Cert.wf 7aae8a77a80dfa604b86b9ee891dbe9d7df67a5919432c9e11700aeecc9ef002
+goal Cert.words_exact 5aa53d811bda0e893ce5bbfe3923c7d3f081637c498b0b7bb87fbff87dd06e0a
+goal Cert.elf_exact 4f850070e77f68b5692269ab9f236b81fe12d3ba91eabb2d05bf3bc586d64971
+goal Cert.is_wx 3d90db8715b564fb3b21476687cdce42ee8347a6d8727c28affa4638d5a5ccab
+goal Cert.soundness a9eb85a54f59c961dd9a4325f5abb7dc9267896b92b39c33e68dff4d3742d8d9
+EOF
+set +e
+GOALS_OUT="$("$OM_SEAL" check-goals "$CERT_GOALS" "$PINNED_GOALS" 2>&1)"
+GOALS_RC=$?
+set -e
+if [ "$GOALS_RC" -ne 0 ]; then
+  printf 'seal_v0.sh: FAIL om_seal check-goals rc=%s (%s)\n' "$GOALS_RC" "$GOALS_OUT" >&2
+  exit "$GOALS_RC"
+fi
+case "$GOALS_OUT" in
+  "OM_SEAL_GOALS_OK count=7"*) ;;
+  *)
+    printf 'seal_v0.sh: FAIL unexpected om_seal check-goals output (%s)\n' "$GOALS_OUT" >&2
     exit 18
-  fi
-done
+    ;;
+esac
 
-# 6. Trusted zero-axiom kernel verification (dual-ISA lockstep when available)
+# 8. Trusted zero-axiom kernel verification (dual-ISA lockstep when available)
 set +e
 KER_OUT="$("$KERNEL" --verify-v2 "$CERT_OMEV2" --no-axioms 2>&1)"
 KER_RC=$?
@@ -179,13 +256,14 @@ case "$KER_OUT" in
     ;;
 esac
 
-# 7. Seal ONLY after zero-axiom kernel PASS: chmod 0500 and atomic mv staging -> OUT_ELF
-ELF_SHA="$(sha256sum "$STAGING" | awk '{print $1}')"
+# 9. Seal ONLY after ALL independent + dual-ISA checks PASS: chmod 0500 and atomic mv staging -> OUT_ELF
+ELF_SHA="$("$OM_SEAL" sha256 "$STAGING")"
+SRC_SHA="$("$OM_SEAL" sha256 "$IN_CORE")"
 ELF_BYTES="$(wc -c < "$STAGING" | tr -d ' ')"
 CERT_ROOT="$(printf '%s\n' "$KER_OUT" | sed -n 's/.*slab_merkle_root=\([0-9a-f]\{64\}\).*/\1/p' | head -n 1)"
 
 chmod 0500 "$STAGING"
 mv -f "$STAGING" "$OUT_ELF"
 
-printf 'SEAL_V0_PASS elf=%s elf_sha256=%s bytes=%s cert_root=%s axiom_mask=0\n' \
-  "$OUT_ELF" "$ELF_SHA" "$ELF_BYTES" "$CERT_ROOT"
+printf 'SEAL_V0_PASS elf=%s elf_sha256=%s src_sha256=%s bytes=%s cert_root=%s axiom_mask=0\n' \
+  "$OUT_ELF" "$ELF_SHA" "$SRC_SHA" "$ELF_BYTES" "$CERT_ROOT"
