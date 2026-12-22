@@ -1,0 +1,634 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/core/handshake.om: Zero-IP Signed L2 Beacon + Hybrid ML-KEM-768 + X25519 + Ed25519 Handshake
+note and ChaCha20-Poly1305 Constant-Size (1400B) Authenticated Data Channel with 0x00 Secret Wipe.
+
+text zh_dom_bcn "OMZ1-BEACON"
+text zh_dom_ch  "OMZ1-HS-CH"
+text zh_dom_sh  "OMZ1-HS-SH"
+text zh_dom_th  "OMZ1-HS-TH"
+text zh_lbl_c2s "c2s-key"
+text zh_lbl_s2c "s2c-key"
+text zh_lbl_mac "sh-mac"
+
+note Node identity & active session keys (zeroed by zh_wipe_session)
+global zh_ed_seed uchar 32
+global zh_ed_pk uchar 32
+global zh_nid uchar 32
+global zh_x_sk uchar 32
+global zh_x_pk uchar 32
+
+global zh_peer_nid uchar 32
+global zh_peer_ed_pk uchar 32
+global zh_peer_x_pk uchar 32
+global zh_peer_mac uchar 6
+
+global zh_kem_ek uchar 1184
+global zh_kem_dk uchar 2400
+global zh_kem_ct uchar 1088
+global zh_ss_pq uchar 32
+global zh_ss_cl uchar 32
+global zh_th uchar 32
+global zh_key_c2s uchar 32
+global zh_key_s2c uchar 32
+global zh_tx_seq ulong 1
+global zh_rx_seq ulong 1
+global zh_is_srv ulong 1
+global zh_ch_copy uchar 1400
+global zh_sign_buf uchar 1400
+
+fn zh_wipe_session to void
+for i ulong 32
+put zh_x_sk i 0
+put zh_ss_pq i 0
+put zh_ss_cl i 0
+put zh_th i 0
+put zh_key_c2s i 0
+put zh_key_s2c i 0
+end
+for i ulong 2400
+put zh_kem_dk i 0
+end
+put zh_tx_seq 0 0
+put zh_rx_seq 0 0
+end
+
+fn zh_init_identity seed32 view uchar * to ulong
+for i ulong 32
+put zh_ed_seed i get seed32 i
+end
+pk = new uchar 32 0
+nid = new uchar 32 0
+if ne zw_ed_pubkey seed32 pk nid 0
+ret 1
+end
+note Derive static X25519 onion/node key deterministically from SHA-256("X" || seed32)
+x_in = new uchar 33 0
+put x_in 0 88
+for i ulong 32
+put x_in add 1 i get seed32 i
+end
+xsk = new uchar 32 0
+xpk = new uchar 32 0
+sha256_oneshot x_in xsk
+if ne x25519_base xpk xsk 0
+ret 2
+end
+for i ulong 32
+put zh_ed_pk i get pk i
+put zh_nid i get nid i
+put zh_x_sk i get xsk i
+put zh_x_pk i get xpk i
+put x_in add 1 i 0
+put xsk i 0
+end
+ret 0
+end
+
+note Build signed 1400B L2 discovery beacon (zero IP, CSPRNG padded to 1400B)
+fn zh_build_beacon cell edit uchar * to ulong
+bcast = new uchar 32 0
+nid = new uchar 32 0
+for i ulong 32
+put nid i get zh_nid i
+end
+zw_cell_init cell ZW_TYPE_BEACON bcast nid
+if ne zw_rand cell ZW_HDR_SZ ZW_BODY_SZ 0
+ret 1
+end
+ts = ulong monons
+for i ulong 32
+put cell add 72 i get zh_ed_pk i
+put cell add 104 i get zh_x_pk i
+end
+zw_put_u64be cell 136 ts
+note Sign "OMZ1-BEACON" || nid(32) || ed_pk(32) || x_pk(32) || ts(8) = 115 bytes
+msg = new uchar 115 0
+for i ulong 11
+put msg i get zh_dom_bcn i
+end
+for i ulong 32
+put msg add 11 i get zh_nid i
+put msg add 43 i get zh_ed_pk i
+put msg add 75 i get zh_x_pk i
+end
+zw_put_u64be msg 107 ts
+seed = new uchar 32 0
+pk = new uchar 32 0
+sig = new uchar 64 0
+for i ulong 32
+put seed i get zh_ed_seed i
+end
+rc = zw_ed_sign seed msg 115 pk sig
+for i ulong 32
+put seed i 0
+end
+if ne rc 0
+ret 2
+end
+for i ulong 64
+put cell add 144 i get sig i
+end
+ret 0
+end
+
+note Verify signed L2 beacon; checks SHA-256(ed_pk) == src_node_id AND Ed25519 signature!
+fn zh_verify_beacon cell view uchar * mac view uchar * to ulong
+if ne get cell 5 uchar ZW_TYPE_BEACON
+ret 1
+end
+ed_pk = new uchar 32 0
+x_pk = new uchar 32 0
+sig = new uchar 64 0
+nid = new uchar 32 0
+chk_nid = new uchar 32 0
+for i ulong 32
+put nid i get cell add 40 i
+put ed_pk i get cell add 72 i
+put x_pk i get cell add 104 i
+end
+sha256_oneshot ed_pk chk_nid
+if eq zw_eq32 nid 0 chk_nid 0 0
+ret 2
+end
+msg = new uchar 115 0
+for i ulong 11
+put msg i get zh_dom_bcn i
+end
+for i ulong 32
+put msg add 11 i get nid i
+put msg add 43 i get ed_pk i
+put msg add 75 i get x_pk i
+end
+for i ulong 8
+put msg add 107 i get cell add 136 i
+end
+for i ulong 64
+put sig i get cell add 144 i
+end
+if ne zw_ed_verify ed_pk sig msg 115 0
+ret 3
+end
+zl_neigh_put nid mac x_pk
+for i ulong 32
+put zh_peer_nid i get nid i
+put zh_peer_ed_pk i get ed_pk i
+put zh_peer_x_pk i get x_pk i
+end
+for i ulong 6
+put zh_peer_mac i get mac i
+end
+ret 0
+end
+
+fn zh_derive_session_keys is_srv ulong sh_cell view uchar * mac_out edit uchar * to void
+note th = SHA-256("OMZ1-HS-TH" || ch_cell[0..1400) || sh_cell[0..1240))
+c = new ulong 40 0
+sha256_init c
+sha256_update c zh_dom_th
+ch_loc = new uchar 1400 0
+for i ulong 1400
+put ch_loc i get zh_ch_copy i
+end
+sha256_update c ch_loc
+sha256_update c part sh_cell 0 1240
+th = new uchar 32 0
+sha256_final c th
+for i ulong 32
+put zh_th i get th i
+end
+note prk = HKDF-Extract(salt=th, ikm = ss_pq[32] || ss_cl[32])
+ikm = new uchar 64 0
+for i ulong 32
+put ikm i get zh_ss_pq i
+put ikm add 32 i get zh_ss_cl i
+end
+prk = new uchar 32 0
+hkdf256_extract th ikm prk
+for i ulong 64
+put ikm i 0
+end
+k1 = new uchar 32 0
+k2 = new uchar 32 0
+km = new uchar 32 0
+hkdf256_expand prk zh_lbl_c2s k1
+hkdf256_expand prk zh_lbl_s2c k2
+hkdf256_expand prk zh_lbl_mac km
+for i ulong 32
+put zh_key_c2s i get k1 i
+put zh_key_s2c i get k2 i
+put prk i 0
+put k1 i 0
+put k2 i 0
+end
+note mac_out = HMAC-SHA256(km, th)
+hc = new ulong 80 0
+hmac256_init hc km
+hmac256_update hc th
+hmac256_final hc mac_out
+for i ulong 32
+put km i 0
+end
+put zh_tx_seq 0 0
+put zh_rx_seq 0 0
+put zh_is_srv 0 is_srv
+end
+
+note Client: build 1400B Hybrid ML-KEM-768 + X25519 + Ed25519 ClientHello (HS_CH)
+note Body[1328]: ek[1184] || x_epk[32] || ed_pk[32] || rand[16] || ed_sig[64] = 1328B EXACT!
+fn zh_client_build_ch dst_nid view uchar * ch_cell edit uchar * to ulong
+seed64 = new uchar 64 0
+ek = new uchar 1184 0
+dk = new uchar 2400 0
+if ne zw_rand seed64 0 64 0
+ret 1
+end
+if ne zw_kem_keygen seed64 ek dk 0
+ret 2
+end
+for i ulong 64
+put seed64 i 0
+end
+for i ulong 1184
+put zh_kem_ek i get ek i
+end
+for i ulong 2400
+put zh_kem_dk i get dk i
+put dk i 0
+end
+xsk = new uchar 32 0
+xpk = new uchar 32 0
+if ne zw_rand xsk 0 32 0
+ret 1
+end
+if ne x25519_base xpk xsk 0
+ret 3
+end
+for i ulong 32
+put zh_x_sk i get xsk i
+put zh_x_pk i get xpk i
+put xsk i 0
+end
+nid = new uchar 32 0
+for i ulong 32
+put nid i get zh_nid i
+end
+zw_cell_init ch_cell ZW_TYPE_HS_CH dst_nid nid
+for i ulong 1184
+put ch_cell add 72 i get ek i
+end
+for i ulong 32
+put ch_cell add 1256 i get xpk i
+put ch_cell add 1288 i get zh_ed_pk i
+end
+if ne zw_rand ch_cell 1320 16 0
+ret 1
+end
+note Sign SHA-256("OMZ1-HS-CH" || ch_cell[0..1336)) with Ed25519
+dig = new uchar 32 0
+c = new ulong 40 0
+sha256_init c
+sha256_update c zh_dom_ch
+sha256_update c part ch_cell 0 1336
+sha256_final c dig
+seed = new uchar 32 0
+pk = new uchar 32 0
+sig = new uchar 64 0
+for i ulong 32
+put seed i get zh_ed_seed i
+end
+rc = zw_ed_sign seed dig 32 pk sig
+for i ulong 32
+put seed i 0
+end
+if ne rc 0
+ret 4
+end
+for i ulong 64
+put ch_cell add 1336 i get sig i
+end
+for i ulong 1400
+put zh_ch_copy i get ch_cell i
+end
+ret 0
+end
+
+note Server: verify ClientHello, encapsulate ML-KEM-768 + X25519, build signed 1400B ServerHello (HS_SH)
+note Body[1328]: ct[1088] || x_epk[32] || ed_pk[32] || rand[16] || sig[64] || mac[32] || pad[64] = 1328B!
+fn zh_server_handle_ch ch_cell view uchar * sh_cell edit uchar * to ulong
+if ne get ch_cell 5 uchar ZW_TYPE_HS_CH
+ret 1
+end
+cli_nid = new uchar 32 0
+cli_ed = new uchar 32 0
+chk_nid = new uchar 32 0
+for i ulong 32
+put cli_nid i get ch_cell add 40 i
+put cli_ed i get ch_cell add 1288 i
+end
+sha256_oneshot cli_ed chk_nid
+if eq zw_eq32 cli_nid 0 chk_nid 0 0
+ret 2
+end
+dig = new uchar 32 0
+c = new ulong 40 0
+sha256_init c
+sha256_update c zh_dom_ch
+sha256_update c part ch_cell 0 1336
+sha256_final c dig
+sig = new uchar 64 0
+for i ulong 64
+put sig i get ch_cell add 1336 i
+end
+if ne zw_ed_verify cli_ed sig dig 32 0
+ret 3
+end
+for i ulong 1400
+put zh_ch_copy i get ch_cell i
+end
+note ML-KEM-768 encapsulate to client's ek
+ek = new uchar 1184 0
+m32 = new uchar 32 0
+ct = new uchar 1088 0
+ss_pq = new uchar 32 0
+for i ulong 1184
+put ek i get ch_cell add 72 i
+end
+if ne zw_rand m32 0 32 0
+ret 4
+end
+if ne zw_kem_encaps ek m32 ct ss_pq 0
+ret 5
+end
+for i ulong 32
+put m32 i 0
+put zh_ss_pq i get ss_pq i
+put ss_pq i 0
+end
+note Ephemeral X25519 keygen + shared secret
+xsk = new uchar 32 0
+xpk = new uchar 32 0
+cli_x = new uchar 32 0
+ss_cl = new uchar 32 0
+if ne zw_rand xsk 0 32 0
+ret 4
+end
+if ne x25519_base xpk xsk 0
+ret 6
+end
+for i ulong 32
+put cli_x i get ch_cell add 1256 i
+end
+if ne x25519_scalarmult ss_cl xsk cli_x 0
+ret 6
+end
+for i ulong 32
+put xsk i 0
+put zh_ss_cl i get ss_cl i
+put ss_cl i 0
+end
+nid = new uchar 32 0
+for i ulong 32
+put nid i get zh_nid i
+put zh_peer_nid i get cli_nid i
+put zh_peer_ed_pk i get cli_ed i
+end
+zw_cell_init sh_cell ZW_TYPE_HS_SH cli_nid nid
+if ne zw_rand sh_cell 1336 64 0
+ret 4
+end
+for i ulong 1088
+put sh_cell add 72 i get ct i
+end
+for i ulong 32
+put sh_cell add 1160 i get xpk i
+put sh_cell add 1192 i get zh_ed_pk i
+end
+if ne zw_rand sh_cell 1224 16 0
+ret 4
+end
+mac = new uchar 32 0
+zh_derive_session_keys 1 sh_cell mac
+note Sign "OMZ1-HS-SH" || th(32)
+smsg = new uchar 42 0
+for i ulong 10
+put smsg i get zh_dom_sh i
+end
+for i ulong 32
+put smsg add 10 i get zh_th i
+end
+seed = new uchar 32 0
+pk = new uchar 32 0
+for i ulong 32
+put seed i get zh_ed_seed i
+end
+rc = zw_ed_sign seed smsg 42 pk sig
+for i ulong 32
+put seed i 0
+end
+if ne rc 0
+ret 7
+end
+for i ulong 64
+put sh_cell add 1240 i get sig i
+end
+for i ulong 32
+put sh_cell add 1304 i get mac i
+end
+ret 0
+end
+
+note Client: verify ServerHello (Ed25519 sig + NodeID pin + ML-KEM-768 decaps + X25519 + HMAC-SHA256)
+fn zh_client_handle_sh sh_cell view uchar * exp_nid view uchar * to ulong
+if ne get sh_cell 5 uchar ZW_TYPE_HS_SH
+ret 1
+end
+srv_nid = new uchar 32 0
+srv_ed = new uchar 32 0
+chk_nid = new uchar 32 0
+for i ulong 32
+put srv_nid i get sh_cell add 40 i
+put srv_ed i get sh_cell add 1192 i
+end
+if eq zw_eq32 srv_nid 0 exp_nid 0 0
+ret 2
+end
+sha256_oneshot srv_ed chk_nid
+if eq zw_eq32 srv_nid 0 chk_nid 0 0
+ret 2
+end
+note ML-KEM-768 decapsulate
+dk = new uchar 2400 0
+ct = new uchar 1088 0
+ss_pq = new uchar 32 0
+for i ulong 2400
+put dk i get zh_kem_dk i
+put zh_kem_dk i 0
+end
+for i ulong 1088
+put ct i get sh_cell add 72 i
+end
+if ne zw_kem_decaps dk ct ss_pq 0
+for i ulong 2400
+put dk i 0
+end
+ret 3
+end
+for i ulong 2400
+put dk i 0
+end
+for i ulong 32
+put zh_ss_pq i get ss_pq i
+put ss_pq i 0
+end
+note X25519 shared secret
+xsk = new uchar 32 0
+srv_x = new uchar 32 0
+ss_cl = new uchar 32 0
+for i ulong 32
+put xsk i get zh_x_sk i
+put zh_x_sk i 0
+put srv_x i get sh_cell add 1160 i
+end
+if ne x25519_scalarmult ss_cl xsk srv_x 0
+for i ulong 32
+put xsk i 0
+end
+ret 4
+end
+for i ulong 32
+put xsk i 0
+put zh_ss_cl i get ss_cl i
+put ss_cl i 0
+end
+mac = new uchar 32 0
+zh_derive_session_keys 0 sh_cell mac
+note Verify HMAC-SHA256
+if eq zw_eq32 mac 0 sh_cell 1304 0
+ret 5
+end
+note Verify Ed25519 signature over "OMZ1-HS-SH" || th(32)
+smsg = new uchar 42 0
+for i ulong 10
+put smsg i get zh_dom_sh i
+end
+for i ulong 32
+put smsg add 10 i get zh_th i
+end
+sig = new uchar 64 0
+for i ulong 64
+put sig i get sh_cell add 1240 i
+end
+if ne zw_ed_verify srv_ed sig smsg 42 0
+ret 6
+end
+ret 0
+end
+
+note Seal one constant-size 1400B encrypted DATA cell (ChaCha20-Poly1305, random pad to 1292B pt)
+fn zh_seal_data op ulong pay view uchar * plen ulong out_cell edit uchar * to ulong
+if gt plen 1288
+ret 1
+end
+dst = new uchar 32 0
+src = new uchar 32 0
+for i ulong 32
+put dst i get zh_peer_nid i
+put src i get zh_nid i
+end
+zw_cell_init out_cell ZW_TYPE_DATA dst src
+seq = get zh_tx_seq 0
+put zh_tx_seq 0 add seq 1
+zw_put_u64be out_cell 72 seq
+kn = new uchar 44 0
+if eq get zh_is_srv 0 0
+for i ulong 32
+put kn i get zh_key_c2s i
+end
+else
+for i ulong 32
+put kn i get zh_key_s2c i
+end
+end
+if ne zw_rand kn 32 12 0
+ret 2
+end
+for i ulong 12
+put out_cell add 80 i get kn add 32 i
+end
+pt = new uchar 1308 0
+if ne zw_rand pt 0 1292 0
+ret 2
+end
+zw_put_u16be pt 0 plen
+put pt 2 uchar and op 255
+put pt 3 0
+for i ulong plen bound 1288
+put pt add 4 i get pay i
+end
+aad = new uchar 80 0
+for i ulong 80
+put aad i get out_cell i
+end
+rc = aead_chacha_seal kn aad pt
+for i ulong 44
+put kn i 0
+end
+if ne rc 0
+ret 3
+end
+for i ulong 1308
+put out_cell add 92 i get pt i
+end
+ret 0
+end
+
+note Open one 1400B DATA cell with strict monotonic sequence & Poly1305 verification
+fn zh_open_data cell view uchar * out_op edit ulong 1 out_pay edit uchar * out_len edit ulong 1 to ulong
+if ne get cell 5 uchar ZW_TYPE_DATA
+ret 1
+end
+seq = zw_get_u64be cell 72
+want = get zh_rx_seq 0
+if ne seq want
+ret 2
+end
+kn = new uchar 44 0
+if eq get zh_is_srv 0 0
+for i ulong 32
+put kn i get zh_key_s2c i
+end
+else
+for i ulong 32
+put kn i get zh_key_c2s i
+end
+end
+for i ulong 12
+put kn add 32 i get cell add 80 i
+end
+aad = new uchar 80 0
+for i ulong 80
+put aad i get cell i
+end
+ct = new uchar 1308 0
+for i ulong 1308
+put ct i get cell add 92 i
+end
+rc = aead_chacha_open kn aad ct
+for i ulong 44
+put kn i 0
+end
+if ne rc 0
+ret 3
+end
+plen = zw_get_u16be ct 0
+if gt plen 1288
+ret 4
+end
+put zh_rx_seq 0 add want 1
+put out_op 0 ulong get ct 2
+put out_len 0 plen
+for i ulong plen bound 1288
+put out_pay i get ct add 4 i
+end
+ret 0
+end

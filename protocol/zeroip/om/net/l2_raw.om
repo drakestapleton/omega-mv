@@ -1,0 +1,251 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/net/l2_raw.om: Pure seeded OM-2 Linux AF_PACKET (SOCK_RAW, EtherType 0x88B5) Layer-2 transport.
+note ZERO IPv4/IPv6 headers, ZERO ioctl, ZERO libc. Reads ifindex/MAC/operstate from /sys/class/net/<iface>/.
+
+const ZL_AF_PACKET int 17
+const ZL_SOCK_RAW int 3
+note htons(0x88B5) = 0xB588 = 46472 (little-endian host passing network-byte-order u16)
+const ZL_PROTO_88B5 int 46472
+const ZL_NEIGH_CAP ulong 16
+
+text zl_sys_pre "/sys/class/net/"
+text zl_sys_idx "/ifindex"
+text zl_sys_adr "/address"
+text zl_sys_op  "/operstate"
+
+global zl_path uchar 128
+global zl_tmp uchar 64
+global zl_sa uchar 20
+global zl_frame_tx uchar 1414
+global zl_frame_rx uchar 1600
+global zl_last_src_mac uchar 6
+
+note Learned NodeID -> MAC neighbor table (16 entries: 32B NodeID, 6B MAC, 32B X25519 pk)
+global zl_nb_nid uchar 512
+global zl_nb_mac uchar 96
+global zl_nb_xpk uchar 512
+global zl_nb_cnt ulong 1
+
+fn zl_build_syspath iface view uchar * ilen ulong suf view uchar * to ulong
+o = ulong 0
+for i ulong len zl_sys_pre
+put zl_path o get zl_sys_pre i
+o = add o 1
+end
+for i ulong ilen bound 32
+put zl_path o get iface i
+o = add o 1
+end
+for i ulong len suf
+put zl_path o get suf i
+o = add o 1
+end
+ret o
+end
+
+fn zl_read_ifindex iface view uchar * ilen ulong to ulong
+plen = zl_build_syspath iface ilen zl_sys_idx
+fd = fopen zl_path 0 plen 0 0
+if lt fd 0
+ret 0
+end
+r = read int fd zl_tmp 0 32
+cf = fclose int fd
+if le r 0
+ret 0
+end
+v = ulong 0
+for i ulong ulong r bound 32
+c = ulong get zl_tmp i
+if and ge c 48 le c 57
+v = add mul v 10 sub c 48
+else
+break
+end
+end
+ret v
+end
+
+fn zl_read_mac iface view uchar * ilen ulong mac_out edit uchar * to ulong
+plen = zl_build_syspath iface ilen zl_sys_adr
+fd = fopen zl_path 0 plen 0 0
+if lt fd 0
+ret 1
+end
+r = read int fd zl_tmp 0 32
+cf = fclose int fd
+if lt r 17
+ret 2
+end
+for i ulong 6
+hi = zw_hex_nib get zl_tmp mul i 3
+lo = zw_hex_nib get zl_tmp add mul i 3 1
+if or eq hi 255 eq lo 255
+ret 3
+end
+put mac_out i uchar or shl hi 4 lo
+end
+ret 0
+end
+
+note Returns 1 if /sys/class/net/<iface>/operstate starts with "up", 0 otherwise
+fn zl_link_is_up iface view uchar * ilen ulong to ulong
+plen = zl_build_syspath iface ilen zl_sys_op
+fd = fopen zl_path 0 plen 0 0
+if lt fd 0
+ret 0
+end
+r = read int fd zl_tmp 0 16
+cf = fclose int fd
+if lt r 2
+ret 0
+end
+if and eq get zl_tmp 0 117 eq get zl_tmp 1 112
+ret 1
+end
+ret 0
+end
+
+note Open and bind raw AF_PACKET socket on iface for EtherType 0x88B5 (non-disruptive, zero IP)
+fn zl_open iface view uchar * ilen ulong my_mac edit uchar * to long
+ifidx = zl_read_ifindex iface ilen
+if eq ifidx 0
+ret -1
+end
+if ne zl_read_mac iface ilen my_mac 0
+ret -2
+end
+fd = socknew ZL_AF_PACKET ZL_SOCK_RAW ZL_PROTO_88B5
+if lt fd 0
+ret fd
+end
+for i ulong 20
+put zl_sa i 0
+end
+put zl_sa 0 17
+put zl_sa 1 0
+put zl_sa 2 0x88
+put zl_sa 3 0xb5
+put zl_sa 4 uchar and ifidx 255
+put zl_sa 5 uchar and shr ifidx 8 255
+put zl_sa 6 uchar and shr ifidx 16 255
+put zl_sa 7 uchar and shr ifidx 24 255
+br = bind int fd zl_sa 0 20
+if lt br 0
+cf = fclose int fd
+ret br
+end
+ret fd
+end
+
+fn zl_mac_eq a view uchar * ao ulong b view uchar * bo ulong to ulong
+d = uchar 0
+for i ulong 6
+d = or d xor get a add ao i get b add bo i
+end
+if eq d 0
+ret 1
+end
+ret 0
+end
+
+fn zl_neigh_put nid view uchar * mac view uchar * xpk view uchar * to void
+cnt = get zl_nb_cnt 0
+for i ulong cnt bound 16
+if eq zw_eq32 zl_nb_nid mul i 32 nid 0 1
+for j ulong 6
+put zl_nb_mac add mul i 6 j get mac j
+end
+for j ulong 32
+put zl_nb_xpk add mul i 32 j get xpk j
+end
+ret
+end
+end
+if lt cnt ZL_NEIGH_CAP
+for j ulong 32
+put zl_nb_nid add mul cnt 32 j get nid j
+put zl_nb_xpk add mul cnt 32 j get xpk j
+end
+for j ulong 6
+put zl_nb_mac add mul cnt 6 j get mac j
+end
+put zl_nb_cnt 0 add cnt 1
+end
+end
+
+fn zl_neigh_lookup nid view uchar * mac_out edit uchar * to ulong
+cnt = get zl_nb_cnt 0
+for i ulong cnt bound 16
+if eq zw_eq32 zl_nb_nid mul i 32 nid 0 1
+for j ulong 6
+put mac_out j get zl_nb_mac add mul i 6 j
+end
+ret 1
+end
+end
+note Fallback to L2 broadcast ff:ff:ff:ff:ff:ff when neighbor MAC not yet cached
+for j ulong 6
+put mac_out j 255
+end
+ret 0
+end
+
+note Send one constant-size 1414B raw Ethernet frame (EtherType 0x88B5) with 1400B OMZ1 cell
+fn zl_send_cell fd int dst_mac view uchar * src_mac view uchar * cell view uchar * to long
+for i ulong 6
+put zl_frame_tx i get dst_mac i
+put zl_frame_tx add 6 i get src_mac i
+end
+put zl_frame_tx 12 0x88
+put zl_frame_tx 13 0xb5
+for i ulong ZW_CELL_SZ
+put zl_frame_tx add 14 i get cell i
+end
+ret send fd zl_frame_tx 0 ZW_ETH_SZ 0
+end
+
+note Receive next incoming 1400B OMZ1 cell on EtherType 0x88B5 (ignores own echoed src_mac frames).
+note Returns 1 if valid cell received, 0 on timeout, -1 on error.
+fn zl_recv_cell fd int my_mac view uchar * timeout_ms ulong out_cell edit uchar * to long
+deadline = add ulong monons mul timeout_ms 1000000
+while lt ulong monons deadline bound 2048
+rem_ns = sub deadline ulong monons
+if gt rem_ns 250000000
+rem_ns = 250000000
+end
+w = waitio fd 1 long rem_ns
+if lt w 0
+if eq w -4
+continue
+end
+ret -1
+end
+if eq w 0
+continue
+end
+k = recv fd zl_frame_rx 0 1600 0
+if lt k long ZW_ETH_SZ
+continue
+end
+note Verify exact EtherType 0x88B5 (zero IPv4/IPv6!)
+if or ne get zl_frame_rx 12 0x88 ne get zl_frame_rx 13 0xb5
+continue
+end
+note Ignore own echoed outgoing frames
+if eq zl_mac_eq zl_frame_rx 6 my_mac 0 1
+continue
+end
+for i ulong 6
+put zl_last_src_mac i get zl_frame_rx add 6 i
+end
+for i ulong ZW_CELL_SZ
+put out_cell i get zl_frame_rx add 14 i
+end
+if eq zw_cell_valid out_cell 0
+continue
+end
+ret 1
+end
+ret 0
+end

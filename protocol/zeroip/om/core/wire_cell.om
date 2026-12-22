@@ -1,0 +1,628 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/core/wire_cell.om: Constant-size 1400B OMZ1 cells, OMW1 CRC-32 serial/LoRa stream framing,
+note execpure coprocessor IPC (zeroip-pqkem & zeroip-ed25519), Omega compute task, and formatting.
+
+const ZW_CELL_SZ ulong 1400
+const ZW_HDR_SZ ulong 72
+const ZW_BODY_SZ ulong 1328
+const ZW_ETH_SZ ulong 1414
+const ZW_WIRE_SZ ulong 1410
+
+const ZW_TYPE_BEACON ulong 1
+const ZW_TYPE_HS_CH ulong 2
+const ZW_TYPE_HS_SH ulong 3
+const ZW_TYPE_DATA ulong 4
+const ZW_TYPE_ONION ulong 5
+const ZW_TYPE_CHAFF ulong 6
+
+const ZW_OP_TASK_REQ ulong 1
+const ZW_OP_TASK_RESP ulong 2
+const ZW_OP_ECHO_REQ ulong 3
+const ZW_OP_ECHO_RESP ulong 4
+const ZW_OP_CHAFF_ENC ulong 5
+
+text zw_hex_tbl "0123456789abcdef"
+text zw_nl "\n"
+
+global zw_ipc_in uchar 3600
+global zw_ipc_out uchar 3600
+global zw_exec_pkt uchar 256
+global zw_pqkem_path uchar 192
+global zw_pqkem_plen ulong 1
+global zw_ed25519_path uchar 192
+global zw_ed25519_plen ulong 1
+
+fn zw_wstr s view uchar * to void
+k = write 1 s 0 len s
+end
+
+fn zw_wbytes b view uchar * n ulong to void
+if gt n 0
+k = write 1 b 0 n
+end
+end
+
+fn zw_wu64 v ulong to void
+b = new uchar 24 0
+if eq v 0
+put b 0 48
+k = write 1 b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 24
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+r = new uchar 24 0
+for i ulong n bound 24
+put r i get b sub sub n 1 i
+end
+k = write 1 r 0 n
+end
+
+fn zw_whex b view uchar * n ulong to void
+out = new uchar 128 0
+off = ulong 0
+while lt off n bound 64
+k = sub n off
+if gt k 64
+k = 64
+end
+for i ulong k bound 64
+v = ulong get b add off i
+put out mul i 2 get zw_hex_tbl shr v 4
+put out add mul i 2 1 get zw_hex_tbl and v 15
+end
+w = write 1 out 0 mul k 2
+off = add off k
+end
+end
+
+fn zw_hex_nib c uchar to ulong
+v = ulong c
+if and ge v 48 le v 57
+ret sub v 48
+end
+if and ge v 97 le v 102
+ret add 10 sub v 97
+end
+if and ge v 65 le v 70
+ret add 10 sub v 65
+end
+ret 255
+end
+
+fn zw_parse_hex src view uchar * slen ulong dst edit uchar * want ulong to ulong
+if ne slen mul want 2
+ret 1
+end
+for i ulong want bound 64
+hi = zw_hex_nib get src mul i 2
+lo = zw_hex_nib get src add mul i 2 1
+if or eq hi 255 eq lo 255
+ret 1
+end
+put dst i uchar or shl hi 4 lo
+end
+ret 0
+end
+
+fn zw_parse_u64 a view uchar * n ulong to ulong
+if eq n 0
+ret 0
+end
+v = ulong 0
+for i ulong n bound 20
+c = ulong get a i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 sub c 48
+end
+ret v
+end
+
+fn zw_streq a view uchar * alen ulong b view uchar * to ulong
+if ne alen len b
+ret 0
+end
+for i ulong alen bound 64
+if ne get a i get b i
+ret 0
+end
+end
+ret 1
+end
+
+fn zw_eq32 a view uchar * ao ulong b view uchar * bo ulong to ulong
+d = uchar 0
+for i ulong 32
+d = or d xor get a add ao i get b add bo i
+end
+if eq d 0
+ret 1
+end
+ret 0
+end
+
+fn zw_rand dst edit uchar * off ulong n ulong to ulong
+got = ulong 0
+while lt got n bound 64
+k = random dst add off got sub n got 0
+if le k 0
+ret 1
+end
+got = add got ulong k
+end
+ret 0
+end
+
+fn zw_put_u16be b edit uchar * o ulong v ulong to void
+put b o uchar and shr v 8 255
+put b add o 1 uchar and v 255
+end
+
+fn zw_get_u16be b view uchar * o ulong to ulong
+ret or shl ulong get b o 8 ulong get b add o 1
+end
+
+fn zw_put_u32be b edit uchar * o ulong v ulong to void
+put b o uchar and shr v 24 255
+put b add o 1 uchar and shr v 16 255
+put b add o 2 uchar and shr v 8 255
+put b add o 3 uchar and v 255
+end
+
+fn zw_get_u32be b view uchar * o ulong to ulong
+x = shl ulong get b o 24
+x = or x shl ulong get b add o 1 16
+x = or x shl ulong get b add o 2 8
+ret or x ulong get b add o 3
+end
+
+fn zw_put_u64be b edit uchar * o ulong v ulong to void
+for i ulong 8
+sh = mul sub 7 i 8
+put b add o i uchar and shr v sh 255
+end
+end
+
+fn zw_get_u64be b view uchar * o ulong to ulong
+x = ulong 0
+for i ulong 8
+x = or shl x 8 ulong get b add o i
+end
+ret x
+end
+
+note IEEE 802.3 CRC-32 (polynomial 0xEDB88320, bit-by-bit, compact zero-table)
+fn zw_crc32 b view uchar * off ulong n ulong to ulong
+crc = uint 0xffffffff
+for i ulong n bound 2048
+crc = xor crc uint get b add off i
+for j ulong 8
+if ne and crc 1 0
+crc = xor shr crc 1 0xedb88320
+else
+crc = shr crc 1
+end
+end
+end
+ret ulong xor crc 0xffffffff
+end
+
+note Initialize OMZ1 72-byte constant-size cell header
+fn zw_cell_init cell edit uchar * ctype ulong dst_id view uchar * src_id view uchar * to void
+put cell 0 79
+put cell 1 77
+put cell 2 90
+put cell 3 49
+put cell 4 1
+put cell 5 uchar and ctype 255
+put cell 6 0
+put cell 7 0
+for i ulong 32
+put cell add 8 i get dst_id i
+put cell add 40 i get src_id i
+end
+end
+
+fn zw_cell_valid cell view uchar * to ulong
+if lt len cell ZW_CELL_SZ
+ret 0
+end
+if or ne get cell 0 79 or ne get cell 1 77 or ne get cell 2 90 ne get cell 3 49
+ret 0
+end
+if ne get cell 4 1
+ret 0
+end
+ret 1
+end
+
+note Build 1400B indistinguishable CSPRNG Cover Chaff cell (type=6)
+fn zw_make_chaff cell edit uchar * to ulong
+z = new uchar 32 0
+r = new uchar 32 0
+if ne zw_rand r 0 32 0
+ret 1
+end
+zw_cell_init cell ZW_TYPE_CHAFF z r
+if ne zw_rand cell ZW_HDR_SZ ZW_BODY_SZ 0
+ret 1
+end
+ret 0
+end
+
+note OMEGA-WIRE (OMW1) Serial/2-Wire/LoRa/TCP byte-stream frame encode (1400B cell -> 1410B frame)
+fn zw_wire_encode cell view uchar * frame edit uchar * to ulong
+if or lt len cell ZW_CELL_SZ lt len frame ZW_WIRE_SZ
+ret 1
+end
+put frame 0 79
+put frame 1 77
+put frame 2 87
+put frame 3 49
+zw_put_u16be frame 4 ZW_CELL_SZ
+for i ulong ZW_CELL_SZ
+put frame add 10 i get cell i
+end
+note Compute CRC-32 over len(2B) || cell(1400B)
+crc_in = new uchar 1402 0
+put crc_in 0 get frame 4
+put crc_in 1 get frame 5
+for i ulong ZW_CELL_SZ
+put crc_in add 2 i get cell i
+end
+crc = zw_crc32 crc_in 0 1402
+zw_put_u32be frame 6 crc
+ret 0
+end
+
+note OMEGA-WIRE (OMW1) stream decode (scans for sync "OMW1", checks len==1400 & CRC-32)
+fn zw_wire_decode stream view uchar * slen ulong cell edit uchar * to ulong
+if lt slen ZW_WIRE_SZ
+ret 1
+end
+pos = ulong 0
+found = ulong 0
+lim = sub slen ZW_WIRE_SZ
+while le pos lim bound 4096
+if and eq get stream pos 79 and eq get stream add pos 1 77 and eq get stream add pos 2 87 eq get stream add pos 3 49
+found = 1
+break
+end
+pos = add pos 1
+end
+if eq found 0
+ret 2
+end
+clen = zw_get_u16be stream add pos 4
+if ne clen ZW_CELL_SZ
+ret 3
+end
+want_crc = zw_get_u32be stream add pos 6
+crc_in = new uchar 1402 0
+put crc_in 0 get stream add pos 4
+put crc_in 1 get stream add pos 5
+for i ulong ZW_CELL_SZ
+put crc_in add 2 i get stream add add pos 10 i
+end
+got_crc = zw_crc32 crc_in 0 1402
+if ne got_crc want_crc
+ret 4
+end
+for i ulong ZW_CELL_SZ
+put cell i get stream add add pos 10 i
+end
+ret 0
+end
+
+note Spawn isolated execpure coprocessor (Landlock ABI-3 + seccomp-BPF stdio-only)
+fn zw_set_helper_paths base_dir view uchar * blen ulong to void
+note Build "<base_dir>/zeroip-pqkem" and "<base_dir>/zeroip-ed25519"
+pq_suf = new uchar 13 0
+note "/zeroip-pqkem"
+put pq_suf 0 47
+put pq_suf 1 122
+put pq_suf 2 101
+put pq_suf 3 114
+put pq_suf 4 111
+put pq_suf 5 105
+put pq_suf 6 112
+put pq_suf 7 45
+put pq_suf 8 112
+put pq_suf 9 113
+put pq_suf 10 107
+put pq_suf 11 101
+put pq_suf 12 109
+ed_suf = new uchar 15 0
+note "/zeroip-ed25519"
+put ed_suf 0 47
+put ed_suf 1 122
+put ed_suf 2 101
+put ed_suf 3 114
+put ed_suf 4 111
+put ed_suf 5 105
+put ed_suf 6 112
+put ed_suf 7 45
+put ed_suf 8 101
+put ed_suf 9 100
+put ed_suf 10 50
+put ed_suf 11 53
+put ed_suf 12 53
+put ed_suf 13 49
+put ed_suf 14 57
+for i ulong blen bound 160
+put zw_pqkem_path i get base_dir i
+put zw_ed25519_path i get base_dir i
+end
+for i ulong 13
+put zw_pqkem_path add blen i get pq_suf i
+end
+put zw_pqkem_plen 0 add blen 13
+for i ulong 15
+put zw_ed25519_path add blen i get ed_suf i
+end
+put zw_ed25519_plen 0 add blen 15
+end
+
+fn zw_fd_le32 b view uchar * o ulong to int
+v = ulong get b o
+v = or v shl ulong get b add o 1 8
+v = or v shl ulong get b add o 2 16
+v = or v shl ulong get b add o 3 24
+ret int v
+end
+
+fn zw_exec_coproc which ulong in_len ulong out_len ulong to ulong
+note which: 1 = zeroip-pqkem, 2 = zeroip-ed25519; uses zw_ipc_in[0..in_len) -> zw_ipc_out[0..out_len)
+p_in = new uchar 8 0
+p_out = new uchar 8 0
+if ne pipefds p_in 0 8 0 0
+ret 1
+end
+if ne pipefds p_out 0 8 0 0
+c1 = fclose zw_fd_le32 p_in 0
+c2 = fclose zw_fd_le32 p_in 4
+ret 1
+end
+in_r = zw_fd_le32 p_in 0
+in_w = zw_fd_le32 p_in 4
+out_r = zw_fd_le32 p_out 0
+out_w = zw_fd_le32 p_out 4
+pid = fork
+if lt pid 0
+c1 = fclose in_r
+c2 = fclose in_w
+c3 = fclose out_r
+c4 = fclose out_w
+ret 2
+end
+if eq pid 0
+note Child: bind stdin=in_r, stdout=out_w, execpure coprocessor
+d1 = dupfd in_r 0 0
+d2 = dupfd out_w 1 0
+c1 = fclose in_r
+c2 = fclose in_w
+c3 = fclose out_r
+c4 = fclose out_w
+plen = get zw_pqkem_plen 0
+if eq which 2
+plen = get zw_ed25519_plen 0
+end
+put zw_exec_pkt 0 1
+put zw_exec_pkt 1 0
+put zw_exec_pkt 2 uchar and plen 255
+put zw_exec_pkt 3 uchar shr plen 8
+for i ulong plen bound 192
+if eq which 1
+put zw_exec_pkt add 4 i get zw_pqkem_path i
+else
+put zw_exec_pkt add 4 i get zw_ed25519_path i
+end
+end
+er = execpure zw_exec_pkt 0 add 4 plen
+exit 127
+end
+note Parent: close child ends, write request, close stdin, read response, waitpid
+c1 = fclose in_r
+c2 = fclose out_w
+off = ulong 0
+werr = ulong 0
+while lt off in_len bound 4096
+k = write in_w zw_ipc_in off sub in_len off
+if le k 0
+werr = 1
+break
+end
+off = add off ulong k
+end
+c3 = fclose in_w
+got = ulong 0
+rerr = ulong 0
+while lt got out_len bound 4096
+k = read out_r zw_ipc_out got sub out_len got
+if le k 0
+rerr = 1
+break
+end
+got = add got ulong k
+end
+c4 = fclose out_r
+st = new uchar 4 0
+wp = waitpid int pid st 0 4 0
+if or ne werr 0 ne rerr 0
+ret 3
+end
+if ne get zw_ipc_out 0 0
+ret 4
+end
+ret 0
+end
+
+note Coprocessor wrappers
+fn zw_ed_pubkey seed view uchar * pk edit uchar * nid edit uchar * to ulong
+put zw_ipc_in 0 1
+for i ulong 32
+put zw_ipc_in add 1 i get seed i
+end
+rc = zw_exec_coproc 2 33 65
+for i ulong 33
+put zw_ipc_in i 0
+end
+if ne rc 0
+ret rc
+end
+for i ulong 32
+put pk i get zw_ipc_out add 1 i
+put nid i get zw_ipc_out add 33 i
+end
+ret 0
+end
+
+fn zw_ed_sign seed view uchar * msg view uchar * mlen ulong pk edit uchar * sig edit uchar * to ulong
+if gt mlen 2048
+ret 5
+end
+put zw_ipc_in 0 2
+for i ulong 32
+put zw_ipc_in add 1 i get seed i
+end
+zw_put_u16be zw_ipc_in 33 mlen
+for i ulong mlen bound 2048
+put zw_ipc_in add 35 i get msg i
+end
+rc = zw_exec_coproc 2 add 35 mlen 97
+for i ulong 35
+put zw_ipc_in i 0
+end
+if ne rc 0
+ret rc
+end
+for i ulong 32
+put pk i get zw_ipc_out add 1 i
+end
+for i ulong 64
+put sig i get zw_ipc_out add 33 i
+end
+ret 0
+end
+
+fn zw_ed_verify pk view uchar * sig view uchar * msg view uchar * mlen ulong to ulong
+if gt mlen 2048
+ret 5
+end
+put zw_ipc_in 0 3
+for i ulong 32
+put zw_ipc_in add 1 i get pk i
+end
+for i ulong 64
+put zw_ipc_in add 33 i get sig i
+end
+zw_put_u16be zw_ipc_in 97 mlen
+for i ulong mlen bound 2048
+put zw_ipc_in add 99 i get msg i
+end
+ret zw_exec_coproc 2 add 99 mlen 1
+end
+
+fn zw_kem_keygen seed64 view uchar * ek edit uchar * dk edit uchar * to ulong
+put zw_ipc_in 0 1
+for i ulong 64
+put zw_ipc_in add 1 i get seed64 i
+end
+rc = zw_exec_coproc 1 65 3585
+for i ulong 65
+put zw_ipc_in i 0
+end
+if ne rc 0
+ret rc
+end
+for i ulong 1184
+put ek i get zw_ipc_out add 1 i
+end
+for i ulong 2400
+put dk i get zw_ipc_out add 1185 i
+put zw_ipc_out add 1185 i 0
+end
+ret 0
+end
+
+fn zw_kem_encaps ek view uchar * m32 view uchar * ct edit uchar * ss edit uchar * to ulong
+put zw_ipc_in 0 2
+for i ulong 1184
+put zw_ipc_in add 1 i get ek i
+end
+for i ulong 32
+put zw_ipc_in add 1185 i get m32 i
+end
+rc = zw_exec_coproc 1 1217 1121
+for i ulong 32
+put zw_ipc_in add 1185 i 0
+end
+if ne rc 0
+ret rc
+end
+for i ulong 1088
+put ct i get zw_ipc_out add 1 i
+end
+for i ulong 32
+put ss i get zw_ipc_out add 1089 i
+put zw_ipc_out add 1089 i 0
+end
+ret 0
+end
+
+fn zw_kem_decaps dk view uchar * ct view uchar * ss edit uchar * to ulong
+put zw_ipc_in 0 3
+for i ulong 2400
+put zw_ipc_in add 1 i get dk i
+end
+for i ulong 1088
+put zw_ipc_in add 2401 i get ct i
+end
+rc = zw_exec_coproc 1 3489 33
+for i ulong 2400
+put zw_ipc_in add 1 i 0
+end
+if ne rc 0
+ret rc
+end
+for i ulong 32
+put ss i get zw_ipc_out add 1 i
+put zw_ipc_out add 1 i 0
+end
+ret 0
+end
+
+note Verified deterministic Omega compute task (SHA-256 hash chain + i64 dot witness)
+fn zw_run_task rounds ulong seed32 view uchar * out_dig edit uchar * out_dot edit ulong 1 to ulong
+t0 = ulong monons
+cur = new uchar 32 0
+nxt = new uchar 32 0
+for i ulong 32
+put cur i get seed32 i
+end
+acc = ulong 0
+r = rounds
+if gt r 1024
+r = 1024
+end
+for i ulong r bound 1024
+sha256_oneshot cur nxt
+for j ulong 32
+put cur j get nxt j
+end
+acc = add acc mul add i 1 ulong get cur 0
+end
+for i ulong 32
+put out_dig i get cur i
+end
+put out_dot 0 acc
+t1 = ulong monons
+ret sub t1 t0
+end

@@ -1,0 +1,549 @@
+note SPDX-License-Identifier: Apache-2.0
+note om/core/onion.om: 3-Hop Constant-Size (1400B) Sphinx-style Layered ChaCha20-Poly1305 Onion Router.
+note Every hop sees an identical 1400B OMZ1 cell (72B hdr + 1328B body):
+note   body[0..32)    = ephem_x25519_pk (fresh per hop)
+note   body[32..44)   = nonce (fresh 12B per hop, checked in 64-slot anti-replay ring)
+note   body[44..140)  = hop_hdr_aead (80B pt + 16B Poly1305 tag, AAD = "OMZ1-ONION" || hop_nid || payload[1188])
+note   body[140..1328)= onion_payload (1188B; XOR'd per hop, shifted left by 96B, tail padded deterministically)
+note hop_hdr plaintext (80B):
+note   [0]     = hop_kind (1 = FORWARD_NEXT_HOP, 2 = FINAL_DELIVER)
+note   [1..33) = next_node_id (32B)
+note   [33..65)= next_ephem_pk (32B)
+note   [65..77)= next_nonce (12B)
+note   [77..79)= msg_len (u16_be, for FINAL_DELIVER <= 996)
+note   [79]    = 0
+
+const ZO_KIND_FWD ulong 1
+const ZO_KIND_EXIT ulong 2
+const ZO_PAY_SZ ulong 1188
+const ZO_HDR_AEAD_SZ ulong 96
+const ZO_MAX_MSG ulong 996
+const ZO_REPLAY_CAP ulong 64
+
+text zo_info_lbl "OMZ1-ONION-V1-KEYS"
+text zo_aad_dom "OMZ1-ONION"
+
+note Anti-replay cache (64 slots x 20B = ephem_pk[0..8] || nonce[0..12])
+global zo_rep_ring uchar 1280
+global zo_rep_cnt ulong 1
+global zo_rep_pos ulong 1
+
+note Build buffers (3 hops: 0=Relay1, 1=Relay2, 2=Exit)
+global zo_hop_nid uchar 96
+global zo_hop_xpk uchar 96
+global zo_esk uchar 96
+global zo_epk uchar 96
+global zo_non uchar 36
+global zo_hkey uchar 96
+global zo_pkey uchar 96
+global zo_padk uchar 96
+global zo_pad1 uchar 96
+global zo_pad2 uchar 96
+global zo_ks2 uchar 1188
+global zo_c3 uchar 1188
+global zo_c2 uchar 1188
+global zo_c1 uchar 1188
+global zo_h3 uchar 96
+global zo_h2 uchar 96
+global zo_h1 uchar 96
+global zo_aad uchar 1230
+
+note Peel working buffers
+global zo_peel_cell uchar 1400
+global zo_peel_next_nid uchar 32
+global zo_peel_msg uchar 1024
+global zo_peel_mlen ulong 1
+global zo_peel_kind ulong 1
+global zo_peel_seen uchar 1188
+
+fn zo_replay_reset to void
+for i ulong 1280
+put zo_rep_ring i 0
+end
+put zo_rep_cnt 0 0
+put zo_rep_pos 0 0
+end
+
+fn zo_replay_check_add epk view uchar * non view uchar * to ulong
+cnt = get zo_rep_cnt 0
+if gt cnt ZO_REPLAY_CAP
+cnt = ZO_REPLAY_CAP
+end
+for s ulong cnt bound 64
+base = mul s 20
+diff = uchar 0
+for i ulong 8
+diff = or diff xor get zo_rep_ring add base i get epk i
+end
+for i ulong 12
+diff = or diff xor get zo_rep_ring add add base 8 i get non i
+end
+if eq diff 0
+ret 1
+end
+end
+pos = get zo_rep_pos 0
+base = mul pos 20
+for i ulong 8
+put zo_rep_ring add base i get epk i
+end
+for i ulong 12
+put zo_rep_ring add add base 8 i get non i
+end
+put zo_rep_pos 0 rem add pos 1 ZO_REPLAY_CAP
+if lt get zo_rep_cnt 0 ZO_REPLAY_CAP
+put zo_rep_cnt 0 add get zo_rep_cnt 0 1
+end
+ret 0
+end
+
+note Derive 96B key material: hdr_key[32] || pay_key[32] || pad_key[32]
+fn zo_derive_hop_keys ss view uchar * non view uchar * hk edit uchar * pk edit uchar * dk edit uchar * to void
+prk = new uchar 32 0
+okm = new uchar 96 0
+hkdf256_extract non ss prk
+hkdf256_expand prk zo_info_lbl okm
+for i ulong 32
+put hk i get okm i
+put pk i get okm add 32 i
+put dk i get okm add 64 i
+put prk i 0
+end
+for i ulong 96
+put okm i 0
+end
+end
+
+fn zo_fill_aad nid view uchar * pay view uchar * to void
+for i ulong 10
+put zo_aad i get zo_aad_dom i
+end
+for i ulong 32
+put zo_aad add 10 i get nid i
+end
+for i ulong ZO_PAY_SZ
+put zo_aad add 42 i get pay i
+end
+end
+
+fn zo_wipe_build to void
+for i ulong 96
+put zo_esk i 0
+put zo_hkey i 0
+put zo_pkey i 0
+put zo_padk i 0
+put zo_pad1 i 0
+put zo_pad2 i 0
+end
+for i ulong 1188
+put zo_ks2 i 0
+end
+end
+
+fn zo_build_hop_keys h ulong to ulong
+sk = new uchar 32 0
+ep = new uchar 32 0
+nn = new uchar 12 0
+rx = new uchar 32 0
+ss = new uchar 32 0
+hk = new uchar 32 0
+pk = new uchar 32 0
+dk = new uchar 32 0
+if ne zw_rand sk 0 32 0
+ret 1
+end
+if ne zw_rand nn 0 12 0
+ret 1
+end
+if ne x25519_base ep sk 0
+ret 2
+end
+bo = mul h 32
+no = mul h 12
+for i ulong 32
+put rx i get zo_hop_xpk add bo i
+end
+if ne x25519_scalarmult ss sk rx 0
+ret 3
+end
+zo_derive_hop_keys ss nn hk pk dk
+for i ulong 32
+put zo_esk add bo i get sk i
+put zo_epk add bo i get ep i
+put zo_hkey add bo i get hk i
+put zo_pkey add bo i get pk i
+put zo_padk add bo i get dk i
+put sk i 0
+put ss i 0
+put hk i 0
+put pk i 0
+put dk i 0
+end
+for i ulong 12
+put zo_non add no i get nn i
+end
+ret 0
+end
+
+fn zo_seal_hdr h ulong kind ulong next_h ulong mlen ulong hdr_out edit uchar * to ulong
+kn = new uchar 44 0
+nid = new uchar 32 0
+bo = mul h 32
+no = mul h 12
+for i ulong 32
+put kn i get zo_hkey add bo i
+put nid i get zo_hop_nid add bo i
+end
+for i ulong 12
+put kn add 32 i get zo_non add no i
+end
+for i ulong 96
+put hdr_out i 0
+end
+put hdr_out 0 uchar and kind 255
+if eq kind ZO_KIND_FWD
+nbo = mul next_h 32
+nno = mul next_h 12
+for i ulong 32
+put hdr_out add 1 i get zo_hop_nid add nbo i
+put hdr_out add 33 i get zo_epk add nbo i
+end
+for i ulong 12
+put hdr_out add 65 i get zo_non add nno i
+end
+else
+zw_put_u16be hdr_out 77 mlen
+end
+aad = new uchar 1230 0
+for i ulong 10
+put aad i get zo_aad_dom i
+end
+for i ulong 32
+put aad add 10 i get nid i
+end
+for i ulong ZO_PAY_SZ
+if eq h 2
+put aad add 42 i get zo_c3 i
+else
+if eq h 1
+put aad add 42 i get zo_c2 i
+else
+put aad add 42 i get zo_c1 i
+end
+end
+end
+rc = aead_chacha_seal kn aad hdr_out
+for i ulong 44
+put kn i 0
+end
+ret rc
+end
+
+note Build 3-hop constant-size 1400B onion cell into out_cell[0..1400)
+note Caller populates zo_hop_nid[0..96) and zo_hop_xpk[0..96) for hops 0(R1), 1(R2), 2(Exit).
+fn zo_build_3hop msg view uchar * mlen ulong out_cell edit uchar * to ulong
+if gt mlen ZO_MAX_MSG
+ret 1
+end
+for h ulong 3
+if ne zo_build_hop_keys h 0
+zo_wipe_build
+ret 2
+end
+end
+note Compute deterministic hop pads PAD1 (96B) and PAD2 (96B) using ChaCha20(pad_key, nonce, ctr=0)
+kn = new uchar 44 0
+p1 = new uchar 96 0
+p2 = new uchar 96 0
+for i ulong 32
+put kn i get zo_padk i
+end
+for i ulong 12
+put kn add 32 i get zo_non i
+end
+rc = chacha20_xor kn 0 p1
+for i ulong 32
+put kn i get zo_padk add 32 i
+end
+for i ulong 12
+put kn add 32 i get zo_non add 12 i
+end
+rc = or rc chacha20_xor kn 0 p2
+for i ulong 96
+put zo_pad1 i get p1 i
+put zo_pad2 i get p2 i
+end
+note Compute KS2[0..1188) = ChaCha20(pay_key[1], non[1], ctr=1)
+ks = new uchar 1188 0
+for i ulong 32
+put kn i get zo_pkey add 32 i
+end
+for i ulong 12
+put kn add 32 i get zo_non add 12 i
+end
+rc = or rc chacha20_xor kn 1 ks
+for i ulong 1188
+put zo_ks2 i get ks i
+end
+note Step 3 (Exit): M3[0..996) = msg || rand_pad, C3[0..996) = M3 ^ KS3, C3[996..1092) = PAD1 ^ KS2[1092..1188), C3[1092..1188) = PAD2
+c3 = new uchar 1188 0
+if ne zw_rand c3 0 996 0
+zo_wipe_build
+ret 3
+end
+for i ulong mlen bound 996
+put c3 i get msg i
+end
+for i ulong 32
+put kn i get zo_pkey add 64 i
+end
+for i ulong 12
+put kn add 32 i get zo_non add 24 i
+end
+rc = or rc chacha20_xor kn 1 part c3 0 996
+for i ulong 96
+put c3 add 996 i xor get zo_pad1 i get zo_ks2 add 1092 i
+put c3 add 1092 i get zo_pad2 i
+end
+for i ulong 1188
+put zo_c3 i get c3 i
+end
+h3 = new uchar 96 0
+if ne zo_seal_hdr 2 ZO_KIND_EXIT 0 mlen h3 0
+zo_wipe_build
+ret 4
+end
+for i ulong 96
+put zo_h3 i get h3 i
+end
+note Step 2 (Relay 2): D2 = H3[0..96) || C3[0..1092); C2 = D2 ^ KS2
+c2 = new uchar 1188 0
+for i ulong 96
+put c2 i get zo_h3 i
+end
+for i ulong 1092
+put c2 add 96 i get zo_c3 i
+end
+for i ulong 1188
+put c2 i xor get c2 i get zo_ks2 i
+put zo_c2 i get c2 i
+end
+h2 = new uchar 96 0
+if ne zo_seal_hdr 1 ZO_KIND_FWD 2 0 h2 0
+zo_wipe_build
+ret 5
+end
+for i ulong 96
+put zo_h2 i get h2 i
+end
+note Step 1 (Relay 1): D1 = H2[0..96) || C2[0..1092); C1 = D1 ^ KS1
+c1 = new uchar 1188 0
+for i ulong 96
+put c1 i get zo_h2 i
+end
+for i ulong 1092
+put c1 add 96 i get zo_c2 i
+end
+for i ulong 32
+put kn i get zo_pkey i
+end
+for i ulong 12
+put kn add 32 i get zo_non i
+end
+rc = or rc chacha20_xor kn 1 c1
+for i ulong 1188
+put zo_c1 i get c1 i
+end
+h1 = new uchar 96 0
+if ne zo_seal_hdr 0 ZO_KIND_FWD 1 0 h1 0
+zo_wipe_build
+ret 6
+end
+note Assemble outer 1400B OMZ1 ONION cell (random 32B blinded src tag!)
+dst0 = new uchar 32 0
+src_tag = new uchar 32 0
+for i ulong 32
+put dst0 i get zo_hop_nid i
+end
+if ne zw_rand src_tag 0 32 0
+zo_wipe_build
+ret 3
+end
+zw_cell_init out_cell ZW_TYPE_ONION dst0 src_tag
+for i ulong 32
+put out_cell add 72 i get zo_epk i
+end
+for i ulong 12
+put out_cell add 104 i get zo_non i
+end
+for i ulong 96
+put out_cell add 116 i get h1 i
+end
+for i ulong 1188
+put out_cell add 212 i get c1 i
+end
+for i ulong 44
+put kn i 0
+end
+zo_wipe_build
+ret rc
+end
+
+note Peel one onion layer using hop's static X25519 secret key & NodeID.
+note On success (ret 0):
+note   zo_peel_kind[0] == 1 (FWD): next 1400B cell ready in zo_peel_cell, next hop in zo_peel_next_nid
+note   zo_peel_kind[0] == 2 (EXIT): decrypted msg in zo_peel_msg[0..zo_peel_mlen[0])
+note Fail-closed: ret 1=bad_cell, 2=bad_x25519, 3=bad_tag_tamper, 4=replay, 5=bad_kind
+fn zo_peel_hop in_cell view uchar * hop_x_sk view uchar * hop_nid view uchar * to ulong
+if eq zw_cell_valid in_cell 0
+ret 1
+end
+if ne get in_cell 5 uchar ZW_TYPE_ONION
+ret 1
+end
+epk = new uchar 32 0
+non = new uchar 12 0
+hdr = new uchar 96 0
+pay = new uchar 1188 0
+for i ulong 32
+put epk i get in_cell add 72 i
+end
+for i ulong 12
+put non i get in_cell add 104 i
+end
+for i ulong 96
+put hdr i get in_cell add 116 i
+end
+for i ulong 1188
+put pay i get in_cell add 212 i
+end
+ss = new uchar 32 0
+if ne x25519_scalarmult ss hop_x_sk epk 0
+ret 2
+end
+hk = new uchar 32 0
+pk = new uchar 32 0
+dk = new uchar 32 0
+zo_derive_hop_keys ss non hk pk dk
+for i ulong 32
+put ss i 0
+end
+kn = new uchar 44 0
+for i ulong 32
+put kn i get hk i
+put hk i 0
+end
+for i ulong 12
+put kn add 32 i get non i
+end
+aad = new uchar 1230 0
+for i ulong 10
+put aad i get zo_aad_dom i
+end
+for i ulong 32
+put aad add 10 i get hop_nid i
+end
+for i ulong 1188
+put aad add 42 i get pay i
+end
+if ne aead_chacha_open kn aad hdr 0
+for i ulong 44
+put kn i 0
+end
+for i ulong 32
+put pk i 0
+put dk i 0
+end
+ret 3
+end
+note Authenticated! Now check anti-replay ring (epk[0..8] || non[0..12])
+if ne zo_replay_check_add epk non 0
+for i ulong 44
+put kn i 0
+end
+for i ulong 32
+put pk i 0
+put dk i 0
+end
+ret 4
+end
+note Decrypt 1188B onion payload with pay_key
+for i ulong 32
+put kn i get pk i
+put pk i 0
+end
+rc = chacha20_xor kn 1 pay
+for i ulong 1188
+put zo_peel_seen i get pay i
+end
+kind = ulong get hdr 0
+put zo_peel_kind 0 kind
+if eq kind ZO_KIND_EXIT
+mlen = zw_get_u16be hdr 77
+if gt mlen ZO_MAX_MSG
+for i ulong 44
+put kn i 0
+end
+for i ulong 32
+put dk i 0
+end
+ret 5
+end
+for i ulong mlen bound 996
+put zo_peel_msg i get pay i
+end
+put zo_peel_mlen 0 mlen
+for i ulong 44
+put kn i 0
+end
+for i ulong 32
+put dk i 0
+end
+ret 0
+end
+if ne kind ZO_KIND_FWD
+for i ulong 44
+put kn i 0
+end
+for i ulong 32
+put dk i 0
+end
+ret 5
+end
+note FORWARD_NEXT_HOP: extract next_nid, next_epk, next_non, shift payload left by 96B, append deterministic PAD
+next_nid = new uchar 32 0
+src_tag = new uchar 32 0
+for i ulong 32
+put next_nid i get hdr add 1 i
+put zo_peel_next_nid i get hdr add 1 i
+end
+if ne zw_rand src_tag 0 32 0
+ret 5
+end
+pad = new uchar 96 0
+for i ulong 32
+put kn i get dk i
+put dk i 0
+end
+rc = chacha20_xor kn 0 pad
+for i ulong 44
+put kn i 0
+end
+zw_cell_init zo_peel_cell ZW_TYPE_ONION next_nid src_tag
+for i ulong 32
+put zo_peel_cell add 72 i get hdr add 33 i
+end
+for i ulong 12
+put zo_peel_cell add 104 i get hdr add 65 i
+end
+for i ulong 96
+put zo_peel_cell add 116 i get pay i
+end
+for i ulong 1092
+put zo_peel_cell add 212 i get pay add 96 i
+end
+for i ulong 96
+put zo_peel_cell add 1304 i get pad i
+end
+ret 0
+end
