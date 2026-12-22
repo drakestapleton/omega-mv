@@ -1,0 +1,771 @@
+note ======== src/unzip.om: zip reader (PKWARE APPNOTE.TXT 6.3.10, sections 4.3 and 4.4) ========
+note Reads the end of central directory record (4.3.16), walks the central directory (4.3.12),
+note checks each local header (4.3.7) and data descriptor (4.3.9) against it, and extracts methods
+note 0 (stored) and 8 (deflated) with the CRC-32 checked. ZIP64 (4.3.14, 4.3.15), encryption
+note (4.4.4 bits 0 and 6), split or spanned archives (4.3.16 disk numbers) are refused.
+note Listing modes print exactly what Info-ZIP UnZip 6.0 prints for `unzip -l` and `unzip -v`.
+
+text tnozip "no end of central directory record (not a zip file)"
+text tzip64 "ZIP64 archive: not yet supported"
+text tdisk "split or spanned archive: not supported"
+text tcrypt "encrypted entry: not supported"
+text tmeth "compression method not supported (only 0 stored and 8 deflated)"
+text tname "unsafe entry name (absolute, '..', '.', empty part, backslash or NUL)"
+text tlong "name or output path longer than 4095 bytes"
+text tlocal "local header disagrees with the central directory"
+text tcrc "CRC-32 mismatch"
+text tbound "entry larger than the size bound (1 GiB)"
+text tnone "no entry with that name"
+text tcdir "central directory is malformed"
+text tssize "stored entry has different compressed and uncompressed sizes"
+text tcreate "cannot create the output file (it may exist already)"
+text tmkdir "cannot create a directory"
+text tover "entries overlap (a possible zip bomb)"
+
+note hb: the header being read (central 46, local 30, end record 22, descriptor 16 bytes).
+global hb uchar 64
+note nm: the current central directory name; want: the name asked for on the command line.
+global nm uchar 4096
+global want uchar 4096
+global wantn ulong 1
+global wantf ulong 1
+global zfd ulong 1
+global zsize ulong 1
+global zeocd ulong 1
+global zclen ulong 1
+global cdoff ulong 1
+global cdsize ulong 1
+global cdn ulong 1
+global cdpos ulong 1
+global dirn ulong 1
+note the current central directory entry
+global eflag ulong 1
+global emeth ulong 1
+global etime ulong 1
+global edate ulong 1
+global ecrc ulong 1
+global ecs ulong 1
+global eus ulong 1
+global enl ulong 1
+global eoff ulong 1
+note zspan: the bytes the entries need at least (local header, name, data), summed over the archive.
+global zspan ulong 1
+
+fn le16 o ulong to ulong
+ret or ulong get hb o shl ulong get hb add o 1 8
+end
+
+fn le32 o ulong to ulong
+ret or le16 o shl le16 add o 2 16
+end
+
+note zread: hb[0 .. n) from file offset off; false when the file ends first.
+fn zread off ulong n ulong to bool
+if gt add off n get zsize 0
+ret false
+end
+r = pread int get zfd 0 hb 0 n long off
+if lt r 0
+fail 3 tread
+ret false
+end
+ret eq ulong r n
+end
+
+note ---- end of central directory ----
+note eocdat: true when a valid end record starts at p: signature, and the comment ends the file.
+fn eocdat p ulong to bool
+if not zread p 22
+ret false
+end
+if ne le32 0 101010256
+ret false
+end
+ret eq add add p 22 le16 20 get zsize 0
+end
+
+note findeocd: the last valid end record within the last 65557 bytes (22 + the longest comment).
+note The tail is scanned backwards in 16 KiB reads that overlap by 3 bytes.
+fn findeocd to ulong
+size = get zsize 0
+if lt size 22
+fail 40 tnozip
+ret 0
+end
+lo = ulong 0
+if gt size 65557
+lo = sub size 65557
+end
+ce = sub size 18
+while true bound 8
+cs = lo
+if gt sub ce lo ISIZE
+cs = sub ce ISIZE
+end
+r = pread int get zfd 0 ibuf 0 sub ce cs long cs
+if ne r long sub ce cs
+fail 3 tread
+ret 0
+end
+p = sub ce 4
+while ge p cs bound 16384
+q = sub p cs
+if eq get ibuf q 80
+if eq get ibuf add q 1 75
+if eq get ibuf add q 2 5
+if eq get ibuf add q 3 6
+if eocdat p
+ret p
+end
+end
+end
+end
+end
+if eq p 0
+break
+end
+p = sub p 1
+end
+if eq cs lo
+fail 40 tnozip
+ret 0
+end
+ce = add cs 3
+end
+fail 40 tnozip
+ret 0
+end
+
+fn zopen to void
+s = fseek int get zfd 0 0 2
+if lt s 0
+fail 3 tread
+end
+put zsize 0 ulong s
+p = findeocd
+if ge p 20
+if zread sub p 20 4
+if eq le32 0 117853008
+fail 41 tzip64
+end
+end
+end
+b = eocdat p
+put zeocd 0 p
+put zclen 0 le16 20
+if eq le16 10 65535
+fail 41 tzip64
+end
+if eq le16 8 65535
+fail 41 tzip64
+end
+if eq le32 12 4294967295
+fail 41 tzip64
+end
+if eq le32 16 4294967295
+fail 41 tzip64
+end
+if ne le16 4 0
+fail 42 tdisk
+end
+if ne le16 6 0
+fail 42 tdisk
+end
+if ne le16 8 le16 10
+fail 42 tdisk
+end
+put cdn 0 le16 10
+put cdsize 0 le32 12
+put cdoff 0 le32 16
+if gt add get cdoff 0 get cdsize 0 p
+fail 50 tcdir
+end
+end
+
+note ---- central directory ----
+note cdnext: the entry at cdpos into eflag .. eoff and nm; cdpos moves past it.
+fn cdnext to void
+pos = get cdpos 0
+e = add get cdoff 0 get cdsize 0
+if gt add pos 46 e
+fail 50 tcdir
+end
+if not zread pos 46
+fail 50 tcdir
+end
+if ne le32 0 33639248
+fail 50 tcdir
+end
+put eflag 0 le16 8
+put emeth 0 le16 10
+put etime 0 le16 12
+put edate 0 le16 14
+put ecrc 0 le32 16
+put ecs 0 le32 20
+put eus 0 le32 24
+n = le16 28
+put enl 0 n
+put eoff 0 le32 42
+t = add add add pos 46 n add le16 30 le16 32
+if gt t e
+fail 50 tcdir
+end
+if eq get ecs 0 4294967295
+fail 41 tzip64
+end
+if eq get eus 0 4294967295
+fail 41 tzip64
+end
+if eq get eoff 0 4294967295
+fail 41 tzip64
+end
+if eq le16 34 65535
+fail 41 tzip64
+end
+if ne le16 34 0
+fail 42 tdisk
+end
+if gt n NAMEMAX
+fail 45 tlong
+end
+r = pread int get zfd 0 nm 0 n long add pos 46
+if ne r long n
+fail 50 tcdir
+end
+put cdpos 0 t
+end
+
+note cdcheck: walk the whole directory once: every record well formed, the count and size agree.
+fn cdcheck to void
+put cdpos 0 get cdoff 0
+for i ulong get cdn 0 bound 65535
+cdnext
+end
+if ne get cdpos 0 add get cdoff 0 get cdsize 0
+fail 50 tcdir
+end
+put cdpos 0 get cdoff 0
+end
+
+fn wanted to bool
+if eq get wantf 0 0
+ret true
+end
+n = get enl 0
+if ne n get wantn 0
+ret false
+end
+for i ulong n bound 4096
+if ne get nm i get want i
+ret false
+end
+end
+ret true
+end
+
+note nameok: a relative name of nonempty parts, none "." or "..", no backslash and no NUL byte;
+note one trailing "/" marks a directory.
+fn partok s ulong e ulong to bool
+k = sub e s
+if eq k 0
+ret false
+end
+if eq k 1
+if eq get nm s 46
+ret false
+end
+end
+if eq k 2
+if eq get nm s 46
+if eq get nm add s 1 46
+ret false
+end
+end
+end
+ret true
+end
+
+fn nameok to bool
+n = get enl 0
+if eq n 0
+ret false
+end
+s = ulong 0
+for i ulong n bound 4096
+c = get nm i
+if eq c 0
+ret false
+end
+if eq c 92
+ret false
+end
+if eq c 47
+if not partok s i
+ret false
+end
+s = add i 1
+end
+end
+if lt s n
+ret partok s n
+end
+ret true
+end
+
+fn isdir to bool
+n = get enl 0
+if eq n 0
+ret false
+end
+ret eq get nm sub n 1 47
+end
+
+note ---- listing (unzip -l and unzip -v) ----
+text tarch "Archive:  "
+text tlh1 "  Length      Date    Time    Name\n---------  ---------- -----   ----\n"
+text tlf1 "---------                     -------\n"
+text tvh1 " Length   Method    Size  Cmpr    Date    Time   CRC-32   Name\n"
+text tvh2 "--------  ------  ------- ---- ---------- ----- --------  ----\n"
+text tvf1 "--------          -------  ---                            -------\n"
+text tsp1 " "
+text tsp2 "  "
+text tsp3 "   "
+text t10 "          "
+text t21 "                     "
+text t28 "                            "
+text tdash "-"
+text tcolon ":"
+text tfile " file\n"
+text tfiles " files\n"
+text tstored "Stored "
+text tdefl "Defl:"
+text tunk "Unk:"
+text tmode "NXFS"
+text tpct "%"
+text t100 "100%"
+
+fn sayz v ulong k ulong to void
+b = new uchar 24 0
+e = tx_fput v 10 k b 0
+r = write 1 b 0 ulong e
+end
+
+fn saydate to void
+d = get edate 0
+t = get etime 0
+sayz add 1980 shr d 9 4
+say tdash
+sayz and shr d 5 15 2
+say tdash
+sayz and d 31 2
+say tsp1
+sayz shr t 11 2
+say tcolon
+sayz and shr t 5 63 2
+end
+
+note sayname: control bytes are shown as ^ and the byte plus 64, as UnZip does.
+fn sayname to void
+b = new uchar 8192 0
+o = ulong 0
+for i ulong get enl 0 bound 4096
+c = get nm i
+if lt c 32
+put b o 94
+put b add o 1 add c 64
+o = add o 2
+else
+put b o c
+o = add o 1
+end
+end
+r = write 1 b 0 o
+end
+
+note ratio: UnZip's compression factor in tenths of a percent, rounded half up.
+fn ratio uc ulong c ulong to long
+if eq uc 0
+ret 0
+end
+dn = uc
+mu = ulong 1000
+if gt uc 2000000
+dn = div uc 1000
+mu = 1
+end
+h = shr dn 1
+if ge uc c
+ret long div add mul mu sub uc c h dn
+end
+ret neg long div add mul mu sub c uc h dn
+end
+
+note saypct: the 4-column percentage: "100%", else a sign or space, the percent and "%".
+fn saypct uc ulong c ulong to void
+r = ratio uc c
+sg = false
+if lt r 0
+sg = true
+r = sub 0 r
+end
+f = ulong div add r 5 10
+if eq f 100
+say t100
+ret
+end
+k = add tx_ndig f 10 2
+while lt k 4 bound 4
+say tsp1
+k = add k 1
+end
+if sg
+say tdash
+else
+say tsp1
+end
+saydec f 1
+say tpct
+end
+
+fn saymeth to void
+m = get emeth 0
+if eq m 0
+say tstored
+ret
+end
+if eq m 8
+say tdefl
+r = write 1 tmode and shr get eflag 0 1 3 1
+say tsp1
+ret
+end
+say tunk
+sayz m 3
+end
+
+note saycomm: the archive comment and a newline, as UnZip prints it: a CR before a LF is dropped.
+fn saycomm to void
+n = get zclen 0
+if eq n 0
+ret
+end
+insrc get zfd 0 1 add get zeocd 0 22 n
+cr = false
+for i ulong n bound 65535
+c = inbyte
+if cr
+if ne c 10
+put win 0 13
+r = write 1 win 0 1
+end
+end
+cr = eq c 13
+if not cr
+put win 0 uchar c
+r = write 1 win 0 1
+end
+end
+if cr
+put win 0 13
+r = write 1 win 0 1
+end
+say tnl
+end
+
+fn listing v bool ap view uchar * to int
+cdcheck
+say tarch
+say ap
+say tnl
+saycomm
+if v
+say tvh1
+say tvh2
+else
+say tlh1
+end
+tu = ulong 0
+tc = ulong 0
+for i ulong get cdn 0 bound 65535
+cdnext
+u = get eus 0
+c = get ecs 0
+if eq and get eflag 0 1 1
+if ge c 12
+c = sub c 12
+end
+end
+tu = add tu u
+tc = add tc c
+if v
+saydec u 8
+say tsp2
+saymeth
+saydec c 8
+say tsp1
+saypct u c
+say tsp1
+saydate
+say tsp1
+sayhex get ecrc 0 8
+say tsp2
+else
+saydec u 9
+say tsp2
+saydate
+say tsp3
+end
+sayname
+say tnl
+end
+if v
+say tvf1
+saydec tu 8
+say t10
+saydec tc 7
+say tsp1
+saypct tu tc
+say t28
+saydec get cdn 0 1
+else
+say tlf1
+saydec tu 9
+say t21
+saydec get cdn 0 1
+end
+if eq get cdn 0 1
+say tfile
+else
+say tfiles
+end
+ret 0
+end
+
+note ---- extraction ----
+note precheck: the central directory checks, for every selected entry, before any output.
+fn precheck mode ulong to void
+f = get eflag 0
+if ne and f 65 0
+fail 43 tcrypt
+end
+m = get emeth 0
+if ne m 0
+if ne m 8
+fail 44 tmeth
+end
+end
+if gt get eus 0 ENTMAX
+fail 48 tbound
+end
+if eq m 0
+if ne get ecs 0 get eus 0
+fail 52 tssize
+end
+end
+if eq mode 1
+if not nameok
+fail 45 tname
+end
+if gt add add get dirn 0 1 get enl 0 NAMEMAX
+fail 45 tlong
+end
+end
+end
+
+note localchk: the local header at eoff agrees with the central entry; the data offset.
+fn localchk to ulong
+o = get eoff 0
+if not zread o 30
+fail 46 tlocal
+end
+if ne le32 0 67324752
+fail 46 tlocal
+end
+if ne le16 8 get emeth 0
+fail 46 tlocal
+end
+if ne and le16 6 9 and get eflag 0 9
+fail 46 tlocal
+end
+n = le16 26
+if ne n get enl 0
+fail 46 tlocal
+end
+if eq and get eflag 0 8 0
+if ne le32 14 get ecrc 0
+fail 46 tlocal
+end
+if ne le32 18 get ecs 0
+fail 46 tlocal
+end
+if ne le32 22 get eus 0
+fail 46 tlocal
+end
+end
+d = add add o 30 add n le16 28
+if gt add d get ecs 0 get cdoff 0
+fail 50 tcdir
+end
+r = pread int get zfd 0 ibuf 0 n long add o 30
+if ne r long n
+fail 46 tlocal
+end
+for i ulong n bound 4096
+if ne get ibuf i get nm i
+fail 46 tlocal
+end
+end
+ret d
+end
+
+note desc: with flag bit 3 the sizes and CRC follow the data (4.3.9), with or without the
+note optional signature 0x08074b50; they must equal the central directory's.
+fn desc d ulong to void
+if eq and get eflag 0 8 0
+ret
+end
+p = add d get ecs 0
+k = ulong 0
+if zread p 4
+if eq le32 0 134695760
+k = 4
+end
+end
+if not zread add p k 12
+fail 46 tlocal
+end
+if ne le32 0 get ecrc 0
+fail 46 tlocal
+end
+if ne le32 4 get ecs 0
+fail 46 tlocal
+end
+if ne le32 8 get eus 0
+fail 46 tlocal
+end
+end
+
+note entout: one entry's data into the sink set by the caller; size and CRC checked.
+fn entout to void
+d = localchk
+insrc get zfd 0 1 d get ecs 0
+if eq get emeth 0 0
+for i ulong get eus 0 bound ENTMAX
+outb inbyte
+end
+wflush get wpos 0
+else
+inflate
+end
+if ne get otot 0 get eus 0
+fail 53 tesize
+end
+if ne xor get crcv 0 4294967295 uint get ecrc 0
+fail 47 tcrc
+end
+desc d
+end
+
+note outpath: opath = DIR "/" name (the DIR part is already in opath[0 .. dirn)).
+fn outpath to void
+b = get dirn 0
+put opath b 47
+for i ulong get enl 0 bound 4096
+put opath add add b 1 i get nm i
+end
+put opl 0 add add b 1 get enl 0
+end
+
+note mkparents: every directory on the way to the entry (each part ending in /), existing ones
+note accepted. A directory entry (trailing /) creates the entry itself the same way.
+fn mkparents to void
+b = add get dirn 0 1
+n = get enl 0
+for i ulong n bound 4096
+if eq get nm i 47
+r = makedir opath 0 add b i 493
+if lt r 0
+if ne r -17
+fail 5 tmkdir
+end
+end
+end
+end
+end
+
+fn extone mode ulong to void
+if eq mode 0
+if isdir
+ret
+end
+osink 1 get eus 0 1 1
+entout
+ret
+end
+if eq mode 2
+osink -1 get eus 0 1 1
+entout
+ret
+end
+outpath
+if isdir
+mkparents
+osink -1 get eus 0 1 1
+entout
+ret
+end
+mkparents
+fd = fopen opath 0 get opl 0 32961 420
+if lt fd 0
+fail 5 tcreate
+end
+put ocl 0 1
+osink fd get eus 0 1 1
+entout
+r = fclose int fd
+put ocl 0 0
+if lt r 0
+fail 4 twrite
+end
+end
+
+note spanadd: the current entry's local header, name and data added to zspan.
+fn spanadd to void
+s = add get zspan 0 add 30 get enl 0
+put zspan 0 add s get ecs 0
+end
+
+note extract: mode 0 = to stdout (unzip -p), 1 = into the directory opath[0 .. dirn), 2 = test.
+note Entries that do not overlap need at least zspan bytes before the central directory; more means
+note two entries share data (D. Fifield's overlapping zip bomb), which UnZip also refuses: code 51.
+fn extract mode ulong to int
+cdcheck
+k = ulong 0
+put zspan 0 0
+for i ulong get cdn 0 bound 65535
+cdnext
+spanadd
+if wanted
+precheck mode
+k = add k 1
+end
+end
+if eq k 0
+if eq get wantf 0 1
+fail 49 tnone
+end
+end
+if gt get zspan 0 get cdoff 0
+fail 51 tover
+end
+put cdpos 0 get cdoff 0
+for i ulong get cdn 0 bound 65535
+cdnext
+if wanted
+p = get cdpos 0
+extone mode
+put cdpos 0 p
+end
+end
+ret 0
+end
