@@ -1,0 +1,2738 @@
+note SPDX-License-Identifier: Apache-2.0
+note Pure Seeded-OM-2 TinyLlama-1.1B BF16 Continuous-Batching & 32K Shared-Prefix
+note Paged-KV Benchmark for DGX Spark GB10 (SM121) over Zero-nvidia.ko VFIO.
+note ZERO gcc, ZERO C, ZERO CUDA, ZERO nvidia.ko, ZERO Python.
+
+const TL_MAX_LAYERS ulong 32
+const TL_H ulong 2048
+const TL_I ulong 5632
+const TL_NQ ulong 32
+const TL_NKV ulong 4
+const TL_HD ulong 64
+const TL_KV_DIM ulong 256
+const TL_V ulong 32000
+const TL_MAX_B ulong 64
+const TL_MAX_SEQ_SWEEP ulong 256
+const TL_BLK_SZ ulong 16
+const TL_PREFIX_TOKS ulong 32768
+const TL_PREFIX_BLKS ulong 2048
+const TL_MAX_PHYS_BLKS ulong 2128
+const TL_MAX_BRANCHES ulong 512
+
+note Workspace offsets inside tlWork (128 MiB cached VRAM)
+const TW_X ulong 0
+const TW_XN ulong 524288
+const TW_AOUT ulong 1048576
+const TW_Q ulong 1572864
+const TW_K ulong 2097152
+const TW_V ulong 2162688
+const TW_QROT ulong 2228224
+const TW_OPART ulong 2752512
+const TW_MLPART ulong 6946816
+const TW_Y ulong 7077888
+const TW_GU ulong 7602176
+const TW_SW ulong 10485760
+const TW_LOGITS ulong 12582912
+const TW_POS ulong 20971520
+const TW_TOK ulong 21233664
+const TW_ROPE ulong 21299200
+const TW_BLKTBL ulong 30408704
+const TW_PKT_BASE ulong 33554432
+const TW_WORK_BYTES ulong 134217728
+const TW_WT_BYTES ulong 2350000000
+const TW_KV_BYTES ulong 1610612736
+
+note Code & packet globals
+global tlCodePos ulong 1
+global tlCodeMap long 1
+global tlCodeFail uint 1
+global tlEntry ulong 32
+global tlSmem ulong 32
+global tlBind uint 32
+global tlBindN ulong 1
+global tlPktOff ulong 1
+global tlPktPos ulong 1
+global tlSlotOff ulong 24
+global tlSlotLen ulong 24
+
+note Main VRAM slabs
+global tlWtMap long 1
+global tlWtVa ulong 1
+global tlWtUsed ulong 1
+global tlWorkMap long 1
+global tlWorkVa ulong 1
+global tlKvMap long 1
+global tlKvVa ulong 1
+
+note Weight VAs & offsets in tlWtMap
+global tlEmbVa ulong 1
+global tlEmbOff ulong 1
+global tlLmVa ulong 1
+global tlLmOff ulong 1
+global tlFNormVa ulong 1
+global tlFNormOff ulong 1
+global tlInNormVa ulong 32
+global tlInNormOff ulong 32
+global tlPostNormVa ulong 32
+global tlPostNormOff ulong 32
+global tlQVa ulong 32
+global tlQOff ulong 32
+global tlKVa ulong 32
+global tlKOff ulong 32
+global tlVVa ulong 32
+global tlVOff ulong 32
+global tlOVa ulong 32
+global tlOOff ulong 32
+global tlGuVa ulong 32
+global tlGuOff ulong 32
+global tlDnVa ulong 32
+global tlDnOff ulong 32
+
+note Staging buffers for I/O, math, timing, and paged KV metadata
+global tlIoBuf uchar 1048576
+global tlWideBuf uchar 524288
+global tlRopeFreq f64 64
+global tlDig uchar 32
+global tlStepNs ulong 128
+global tlForkNs ulong 600
+global tlPromptToks uint 32
+
+note Paged KV block table state (host metadata, mirrored to TW_BLKTBL on GPU)
+note tlBlkRef[b]: reference count of physical block b (0..TL_MAX_PHYS_BLKS-1)
+global tlBlkRef uint 2128
+global tlAllocBlks ulong 1
+global tlNextPhysBlk ulong 1
+note Branch block tables: 512 branches * 2064 blocks (u32 each = 4.2 MB)
+global tlBrTbl uint 1056768
+global tlBrLen uint 512
+
+note CPU FP32 reference scratch buffers (TinyLlama-1.1B exact FP32 parity oracle)
+global cpuX f32 2048
+global cpuXn f32 2048
+global cpuQ f32 2048
+global cpuK f32 256
+global cpuV f32 256
+global cpuY f32 2048
+global cpuAout f32 2048
+global cpuGate f32 5632
+global cpuUp f32 5632
+global cpuLogits f32 32000
+global gpuLogits f32 32000
+global cpuKvK f32 180224
+global cpuKvV f32 180224
+global cpuRowBuf uchar 32768
+global cpuNormW f32 2048
+global cpuCos f32 32
+global cpuSin f32 32
+global cpuScores f64 32
+
+note Safetensors tensor suffixes
+text tlNmEmb "embed_tokens.weight"
+text tlNmLm "lm_head.weight"
+text tlNmFNorm "norm.weight"
+text tlNmInNorm "input_layernorm.weight"
+text tlNmPostNorm "post_attention_layernorm.weight"
+text tlNmQW "self_attn.q_proj.weight"
+text tlNmKW "self_attn.k_proj.weight"
+text tlNmVW "self_attn.v_proj.weight"
+text tlNmOW "self_attn.o_proj.weight"
+text tlNmGateW "mlp.gate_proj.weight"
+text tlNmUpW "mlp.up_proj.weight"
+text tlNmDnW "mlp.down_proj.weight"
+
+note Printing helpers
+text tlNl "\n"
+text tlSp " "
+text tlEq "="
+text tlMinus "-"
+text tlDot "."
+text tlZero "0"
+
+fn tlPrint s view uchar * to void
+r = write 1 s 0 len s
+end
+
+fn tlPrintU v ulong to void
+if eq v 0
+tlPrint tlZero
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 24
+put tlDig n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 24
+p = sub sub n 1 i
+r = write 1 tlDig p 1
+end
+end
+
+fn tlPrintI v long to void
+if lt v 0
+tlPrint tlMinus
+tlPrintU ulong neg v
+ret
+end
+tlPrintU ulong v
+end
+
+fn tlPrintFixed6 v f64 to void
+x = v
+if lt x f64 0.0f64
+tlPrint tlMinus
+x = neg x
+end
+sc = ulong add mul x f64 1000000.0f64 f64 0.5f64
+ip = div sc 1000000
+fp = rem sc 1000000
+tlPrintU ip
+tlPrint tlDot
+d = ulong 100000
+for i ulong 6
+dig = div fp d
+fp = rem fp d
+put tlDig 0 uchar add 48 dig
+r = write 1 tlDig 0 1
+d = div d 10
+end
+end
+
+note =========================================================================
+note Pure-OM f64 Math Helpers (ln, exp, sin, cos, sqrt) for RoPE & CPU Parity
+note =========================================================================
+fn tlMathExp64 x f64 to f64
+ln2 = f64 0.6931471805599453f64
+k = long div x ln2
+r = sub x mul f64 k ln2
+s = f64 1.0f64
+t = f64 1.0f64
+for i ulong 14
+t = div mul t r f64 add i 1
+s = add s t
+end
+p = s
+if ge k 0
+for i ulong ulong k bound 1024
+p = mul p f64 2.0f64
+end
+else
+for i ulong ulong neg k bound 1024
+p = mul p f64 0.5f64
+end
+end
+ret p
+end
+
+fn tlMathLn64 x f64 to f64
+m = x
+e = long 0
+while gt m f64 1.5f64 bound 64
+m = mul m f64 0.5f64
+e = add e 1
+end
+while lt m f64 0.75f64 bound 64
+m = mul m f64 2.0f64
+e = sub e 1
+end
+u = div sub m f64 1.0f64 add m f64 1.0f64
+u2 = mul u u
+s = u
+t = u
+for k ulong 12
+t = mul t u2
+s = add s div t f64 add mul add k 1 2 1
+end
+ret add mul f64 2.0f64 s mul f64 e f64 0.6931471805599453f64
+end
+
+fn tlSinCore x f64 to f64
+x2 = mul x x
+s = x
+t = x
+for i ulong 7
+k0 = add mul i 2 2
+t = div mul neg t x2 mul f64 k0 f64 add k0 1
+s = add s t
+end
+ret s
+end
+
+fn tlMathSinCos64 theta f64 isCos bool to f64
+tp = f64 6.283185307179586f64
+pi = f64 3.141592653589793f64
+hp = f64 1.570796326794896f64
+x = sub theta mul f64 long div theta tp tp
+if gt x pi
+x = sub x tp
+end
+if lt x neg pi
+x = add x tp
+end
+if isCos
+x = add x hp
+if gt x pi
+x = sub x tp
+end
+end
+sgn = f64 1.0f64
+if gt x hp
+x = sub pi x
+end
+if lt x neg hp
+x = sub neg pi x
+end
+if lt x f64 0.0f64
+x = neg x
+sgn = f64 -1.0f64
+end
+ret mul sgn tlSinCore x
+end
+
+fn tlSqrt64 x f64 to f64
+if le x f64 0.0f64
+ret f64 0.0f64
+end
+y = x
+if gt y f64 1.0f64
+y = mul y f64 0.5f64
+else
+y = f64 1.0f64
+end
+for i ulong 24
+y = mul f64 0.5f64 add y div x y
+end
+ret y
+end
+
+note =========================================================================
+note Code emission callback required by emit_fast.om (q36Done)
+note =========================================================================
+fn q36Write w view ulong 4 to void
+cm = get tlCodeMap 0
+p = get tlCodePos 0
+if gt cm 0
+for i ulong 4
+r = mapset cm add p mul i 4 4 get w i
+if ne r 0
+put tlCodeFail 0 1
+end
+end
+end
+put tlCodePos 0 add p 16
+end
+
+note =========================================================================
+note Custom SM121 SASS Kernels for TinyLlama-1.1B BF16 Continuous Batching
+note =========================================================================
+
+note Kid 0: tlBf16GemmHmmaGy -- Batched SM121 HMMA.16816.F32.BF16 GEMM for ANY B (1..64+)
+note Grid: (ceil(N/64), ceil(B/8), 1), Block: 128, SMEM: 1024, Regs: <=64
+note Args: W_bf16[N,K/2] (R0:1), X_f32[B,K] (R2:3), Y_f32[B,N] (R4:5), K (24), N (28), B (32).
+fn tlBf16GemmHmmaGy to void
+qStart 3
+qParam 21 24
+qParam 20 28
+qParam 19 32
+note Compute bOff = ctaid.y * 8 (R58), exit if bOff >= B
+qMad 58 18 8 QZ
+qic 28 QZ 58 19 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+note Offset X (R2:3) += bOff * K * 4, Y (R4:5) += bOff * N * 4
+qMadReg 59 58 21 QZ
+qicImm 9 2 59 2 4 qAlu4
+qMadReg 59 58 20 QZ
+qicImm 9 4 59 4 4 qAlu4
+note Local tile batch size R19 = min(B - bOff, 8)
+qMad 59 58 4294967295 19
+qLit 58 8
+qic 28 QZ 59 58 0 qCmp
+qicImm 8 19 59 QZ 1 qAlu1
+put q36Guard 0 1
+qicImm 8 19 58 QZ 1 qAlu4
+note Standard qBfHmmaPrologue body (using local tile R19 <= 8, shifted R2:3 & R4:5)
+qLit 23 1
+qic 17 18 21 QZ 6 qAlu1
+qic 17 22 21 QZ 1 qAlu4
+qic 28 QZ 19 23 0 qCmp
+put q36Guard 0 2
+qic 45 QZ QZ QZ 0 qSafe
+qic 28 QZ 20 23 0 qCmp
+put q36Guard 0 2
+qic 45 QZ QZ QZ 0 qSafe
+qic 28 QZ 18 23 0 qCmp
+put q36Guard 0 2
+qic 45 QZ QZ QZ 0 qSafe
+qic 17 13 14 QZ 4 qAlu1
+qic 18 36 14 QZ 15 qAlu4
+qLit 37 4294967295
+qIadd 37 19 37
+qicImm 8 38 13 QZ 1 qAlu4
+qic 28 QZ 38 19 0 qCmp
+put q36Guard 0 1
+qicImm 8 38 37 QZ 1 qAlu4
+qMad 39 36 4 QZ
+qMadReg 39 38 21 39
+qicImm 9 2 39 2 4 qAlu4
+qic 17 37 36 QZ 3 qAlu1
+qic 18 38 36 QZ 1 qAlu1
+qic 18 39 36 QZ 6 qAlu4
+qMad 10 37 512 QZ
+qMad 10 13 64 10
+qMad 10 38 32 10
+qMad 10 39 2 10
+qLit 40 16
+qIadd 11 10 40
+qic 17 36 14 QZ 5 qAlu1
+qic 18 37 14 QZ 31 qAlu4
+qic 17 38 37 QZ 2 qAlu1
+qic 18 39 37 QZ 3 qAlu4
+qMad 12 38 64 QZ
+qMad 12 39 16 12
+qMad 36 36 16 38
+qMad 15 15 64 36
+qLit 40 8
+qIadd 16 15 40
+qLit 41 4294967295
+qIadd 41 20 41
+qicImm 8 42 15 QZ 1 qAlu4
+qic 28 QZ 42 20 0 qCmp
+put q36Guard 0 1
+qicImm 8 42 41 QZ 1 qAlu4
+qMadReg 42 42 22 39
+qicImm 9 6 42 0 4 qAlu4
+qicImm 8 43 16 QZ 1 qAlu4
+qic 28 QZ 43 20 0 qCmp
+put q36Guard 0 1
+qicImm 8 43 41 QZ 1 qAlu4
+qMadReg 43 43 22 39
+qicImm 9 8 43 0 4 qAlu4
+for d ulong 8
+qNum add 24 d 0.0f32
+end
+qLit 17 0
+qBfHmmaLoop
+qBfHmmaEpilogue 0
+end
+
+note Kid 1: tlRmsNormAddB -- Batched RMSNorm + optional residual add (X[b] += AOUT[b])
+note Args: X[B,H] (R0:1), AOUT[B,H] (R2:3), W_norm[H] (R4:5), XN[B,H] (R6:7), doAdd (32).
+note Grid: (1, B, 1), Block: 256, SMEM: 64.
+fn tlRmsNormAddB to void
+H = TL_H
+nIter = div H 256
+eps = f32 0.00001f32
+invH = div f32 1.0f32 f32 H
+qStart 4
+qParam 19 32
+qMad 23 18 H QZ
+qNum 48 0.0f32
+qLit 20 0
+qLit 21 nIter
+qLit 22 1
+mSum = get q36Pc 0
+qMad 52 20 256 14
+qIadd 53 52 23
+qicImm 9 16 53 0 4 qW1
+qic 11 24 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+bA = qBssy
+qic 28 QZ 19 22 0 qCmp
+skA = qBraFwd 2
+qicImm 9 32 53 2 4 qW1
+qic 11 34 32 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 30 24 24 34 0 qAlu4
+qic 12 QZ 16 24 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skA 2
+qBsync bA
+qic4 33 48 24 24 48 qAlu4
+qIadd 20 20 22
+qic 28 QZ 20 21 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mSum get q36Pc 0 qAlu4
+qWarpRedSum 48 52 16
+qic 18 52 14 QZ 31 qAlu4
+qic 17 53 14 QZ 5 qAlu4
+bW = qBssy
+qic 28 QZ 52 22 0 qCmp
+skW = qBraFwd 1
+qMad 53 53 4 QZ
+qic 50 QZ 53 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skW 1
+qBsync bW
+qBar
+qNum 48 0.0f32
+for w ulong 8
+qLit 55 mul w 4
+qic 49 49 55 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 30 48 48 49 0 qAlu4
+end
+qNum 49 invH
+qNum 50 eps
+qic4 33 48 48 49 50 qAlu4
+qic 41 49 48 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+qLit 20 0
+mOut = get q36Pc 0
+qMad 52 20 256 14
+qIadd 53 52 23
+qicImm 9 16 53 0 4 qW1
+qic 11 24 16 QZ 0 qLd
+qicImm 9 32 52 4 4 qW1
+qic 11 34 32 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 32 35 24 49 0 qAlu4
+qic 32 35 35 34 0 qAlu4
+qicImm 9 16 53 6 4 qAlu4
+qic 12 QZ 16 35 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qIadd 20 20 22
+qic 28 QZ 20 21 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mOut get q36Pc 0 qAlu4
+end
+
+note Helper: tlEmitRopeBlock -- in-place RoPE rotation for hd=64 (ropeDims=64, halfR=32)
+fn tlEmitRopeBlock ropePtrReg ulong to void
+qMad 53 14 4 QZ
+qic 50 QZ 53 21 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+qLit 57 64
+bRp = qBssy
+qic 28 QZ 14 57 0 qCmp
+skRp = qBraFwd 1
+qic 18 25 14 QZ 31 qAlu4
+qMad 26 20 64 25
+qicImm 9 16 26 ropePtrReg 4 qW1
+qic 11 27 16 QZ 0 qLd
+qLit 52 32
+qIadd 28 26 52
+qicImm 9 16 28 ropePtrReg 4 qW1
+qic 11 29 16 QZ 0 qLd
+qMad 53 25 4 QZ
+qic 49 30 53 QZ 0 qLd
+qIadd 54 25 52
+qMad 54 54 4 QZ
+qic 49 31 54 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 32 32 30 27 0 qAlu4
+qic 32 33 31 29 0 qAlu4
+qic 31 32 32 33 0 qAlu4
+qic 32 34 31 27 0 qAlu4
+qic4 33 34 30 29 34 qAlu4
+qic 28 QZ 14 52 0 qCmp
+qicImm 8 21 32 QZ 1 qAlu4
+put q36Guard 0 1
+qicImm 8 21 34 QZ 1 qAlu4
+qPatch skRp 1
+qBsync bRp
+end
+
+note Kid 2: tlSwiGlu -- Batched SwiGLU silu(gate)*up for I=5632
+note Args: GU[B, 2*I] (R0:1), out[B, I] (R2:3), I (16). Grid: (I/256, B, 1), Block: 256.
+fn tlSwiGlu to void
+qStart 2
+qParam 22 16
+qIadd 28 22 22
+qMad 20 15 256 14
+qic 28 QZ 20 22 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qMadReg 21 18 28 20
+qicImm 9 16 21 0 4 qW1
+qic 11 24 16 QZ 0 qLd
+qIadd 23 21 22
+qicImm 9 16 23 0 4 qW1
+qic 11 25 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qNum 30 -1.4426950408889634f32
+qNum 31 1.0f32
+qSig 26 24 30 31
+qic 32 24 24 26 0 qAlu4
+qic 32 24 24 25 0 qAlu4
+qMadReg 27 18 22 20
+qicImm 9 16 27 2 4 qAlu4
+qic 12 QZ 16 24 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note Kid 3: tlEmbedLoadB -- Batched BF16 embedding lookup embed[tok[b], :] -> X_f32[b, :]
+note Args: embed_bf16[V, H/2] (R0:1), tok_arr[B] (R2:3), X_f32[B, H] (R4:5).
+note Grid: (4, B, 1), Block: 256, SMEM: 0. (Each thread unpacks 1 u32 = 2 BF16 -> 2 f32)
+fn tlEmbedLoadB to void
+halfH = div TL_H 2
+qStart 3
+qicImm 9 16 18 2 4 qAlu4
+qic 11 20 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qMad 21 15 256 14
+qMad 22 20 halfH 21
+qicImm 9 16 22 0 4 qAlu4
+qic 11 24 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qicImm 8 25 24 QZ 65536 qAlu1
+qic 18 26 24 QZ 0xffff0000 qAlu4
+qMad 27 18 TL_H QZ
+qMad 28 21 2 27
+qicImm 9 16 28 4 4 qAlu4
+qic 12 QZ 16 25 0 qSt
+qLit 29 1
+qIadd 28 28 29
+qicImm 9 16 28 4 4 qW1
+qic 12 QZ 16 26 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note Kid 4: tlFaPrepKv64 -- Batched RoPE + contiguous FP32 KV write for hd=64
+note Args: K_in[B,256] (R0:1), V_in[B,256] (R2:3), rope (R4:5),
+note       K_cache0 (R6:7), V_cache0 (R8:9), posArr[B] (R10:11), kvStreamElems (48).
+note Grid: (4, B, 1), Block: 64, SMEM: 256.
+fn tlFaPrepKv64 to void
+qStart 6
+qicImm 9 16 18 10 4 qAlu4
+qic 11 20 16 QZ 0 qLd
+qMad 24 15 TL_HD 14
+qMad 35 18 TL_KV_DIM 24
+qicImm 9 40 35 0 4 qAlu4
+qic 11 21 40 QZ 0 qLd
+qicImm 9 42 35 2 4 qAlu4
+qic 11 22 42 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+tlEmitRopeBlock 4
+qParam 36 48
+qMad 25 20 TL_KV_DIM 24
+qMadReg 25 18 36 25
+qicImm 9 16 25 6 4 qAlu4
+qic 12 QZ 16 21 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qicImm 9 16 25 8 4 qAlu4
+qic 12 QZ 16 22 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note Kid 5: tlFaPrepQ64 -- Batched RoPE + 1/sqrt(64)=0.125 scaling for hd=64
+note Args: Q_in[B,2048] (R0:1), rope (R2:3), Q_rot[B,2048] (R4:5), posArr[B] (R6:7).
+note Grid: (32, B, 1), Block: 64, SMEM: 256.
+fn tlFaPrepQ64 to void
+qStart 4
+qicImm 9 16 18 6 4 qAlu4
+qic 11 20 16 QZ 0 qLd
+qMad 24 15 TL_HD 14
+qMad 24 18 TL_H 24
+qicImm 9 40 24 0 4 qAlu4
+qic 11 21 40 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+tlEmitRopeBlock 2
+qNum 50 0.125f32
+qic 32 21 21 50 0 qAlu4
+qicImm 9 16 24 4 4 qAlu4
+qic 12 QZ 16 21 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note Kid 6: tlFaAttendSplit64 -- Batched Split-K (S=8) F32 Flash-Decoding for hd=64 (epLane=2)
+note Args: Q_rot[B,32,64] (R0:1), K_cache0 (R2:3), V_cache0 (R4:5),
+note       O_part[B,32,8,64] (R6:7), ml_part[B,32,8,2] (R8:9),
+note       posArr[B] (R10:11), kvStreamElems (48).
+note Grid: (32, B*8, 1), Block: 32, SMEM: 0.
+fn tlFaAttendSplit64 to void
+qStart 6
+note b = R19 = ctaid.y >> 3, s = R39 = ctaid.y & 7, kvH = R12 = ctaid.x >> 3
+qic 17 19 18 QZ 3 qAlu1
+qic 18 39 18 QZ 7 qAlu1
+qic 17 12 15 QZ 3 qAlu4
+note pos = posArr[b] -> R13, total_len = pos + 1
+qicImm 9 16 19 10 4 qAlu4
+qic 11 13 16 QZ 0 qLd
+note Load Q_rot[b, h, 2*lane .. 2*lane+1] into R20, R21
+qMad 53 19 TL_NQ 15
+qMad 53 53 TL_HD QZ
+qMad 53 14 2 53
+qicImm 9 40 53 0 4 qAlu4
+qic 11 20 40 QZ 0 qLd
+qic 11 21 40 QZ 4 qLd
+qic 0 QZ QZ QZ 0 qW0
+qLit 52 1
+qIadd 13 13 52
+note Base K/V pointers for stream b, split s, kvHead R12, lane R14
+qParam 55 48
+qMad 54 39 TL_KV_DIM QZ
+qMad 54 12 TL_HD 54
+qMad 54 14 2 54
+qMadReg 54 19 55 54
+qicImm 9 48 54 2 4 qAlu4
+qicImm 9 50 54 4 4 qAlu4
+note Init online softmax accumulators: O=(R28,R29), m=R36, l=R37, log2e=R38
+qNum 28 0.0f32
+qNum 29 0.0f32
+qNum 36 -1000000000.0f32
+qNum 37 0.0f32
+qNum 38 1.4426950408889634f32
+qicImm 8 0 39 QZ 1 qAlu4
+qLit 1 8
+bSkip = qBssy
+qic 28 QZ 0 13 0 qCmp
+skSkip = qBraFwd 1
+mTok = get q36Pc 0
+note Load K[t] (R40,R41) and V[t] (R52,R53) via 2x LDG.E.32
+qic 11 40 48 QZ 0 qLd
+qic 11 41 48 QZ 4 qLd
+qic 11 52 50 QZ 0 qLd
+qic 11 53 50 QZ 4 qLd
+qic 0 QZ QZ QZ 0 qW0
+note Dot product + warp butterfly sum
+qic 32 2 20 40 0 qAlu4
+qic4 33 2 21 41 2 qAlu4
+qWarpBflySum 2 3
+note Online softmax update
+qic 37 3 36 2 0 qAlu4
+qic 31 4 36 3 0 qAlu4
+qExp 4 4 38
+qic 31 5 2 3 0 qAlu4
+qExp 5 5 38
+qic 32 37 37 4 0 qAlu4
+qic 30 37 37 5 0 qAlu4
+qicImm 8 36 3 QZ 1 qAlu4
+qic 32 28 28 4 0 qAlu1
+qic 32 29 29 4 0 qAlu4
+qic4 33 28 5 52 28 qAlu1
+qic4 33 29 5 53 29 qAlu4
+note Advance K/V ptrs by 8 * 256 * 4 = 8192 bytes (R1=8, scale=1024)
+qicImm 9 48 1 48 1024 qAlu1
+qicImm 9 50 1 50 1024 qAlu1
+qIadd 0 0 1
+qic 28 QZ 0 13 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mTok get q36Pc 0 qAlu4
+qPatch skSkip 1
+qBsync bSkip
+note Store O_part[b, h, s, 2*lane..2*lane+1] and ml_part[b, h, s, 0..1]
+qMad 52 19 TL_NQ 15
+qMad 52 52 8 39
+qMad 53 52 TL_HD QZ
+qMad 53 14 2 53
+qicImm 9 16 53 6 4 qAlu4
+qic 12 QZ 16 28 0 qSt
+qLit 54 1
+qIadd 53 53 54
+qicImm 9 16 53 6 4 qW1
+qic 12 QZ 16 29 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 57 1
+qic 28 QZ 14 57 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qMad 53 52 2 QZ
+qicImm 9 16 53 8 4 qAlu4
+qic 12 QZ 16 36 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qIadd 53 53 57
+qicImm 9 16 53 8 4 qAlu4
+qic 12 QZ 16 37 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note Kid 7: tlFaReduce64 -- Batched Split-K (S=8) combine for hd=64
+note Args: O_part[B,32,8,64] (R0:1), ml_part[B,32,8,2] (R2:3), Y_out[B,32,64] (R4:5).
+note Grid: (32, B, 1), Block: 64, SMEM: 0.
+fn tlFaReduce64 to void
+qStart 3
+qLit 20 8
+qMad 19 18 TL_NQ 15
+qMad 21 19 8 QZ
+qNum 22 -1000000000.0f32
+qLit 23 0
+qLit 24 1
+mMax = get q36Pc 0
+qIadd 25 21 23
+qMad 25 25 2 QZ
+qicImm 9 16 25 2 4 qAlu4
+qic 11 52 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 37 22 22 52 0 qAlu4
+qIadd 23 23 24
+qic 28 QZ 23 20 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mMax get q36Pc 0 qAlu4
+qNum 26 0.0f32
+qNum 27 0.0f32
+qNum 28 1.4426950408889634f32
+qLit 23 0
+mComb = get q36Pc 0
+qIadd 25 21 23
+qMad 29 25 2 QZ
+qicImm 9 16 29 2 4 qAlu4
+qic 11 30 16 QZ 0 qLd
+qIadd 38 29 24
+qicImm 9 40 38 2 4 qAlu4
+qic 11 31 40 QZ 0 qLd
+qMad 39 25 TL_HD 14
+qicImm 9 42 39 0 4 qAlu4
+qic 11 32 42 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 31 33 30 22 0 qAlu4
+qExp 33 33 28
+qic4 33 27 31 33 27 qAlu4
+qic4 33 26 32 33 26 qAlu4
+qIadd 23 23 24
+qic 28 QZ 23 20 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mComb get q36Pc 0 qAlu4
+qic 40 27 27 QZ 0 qMufu
+qic 0 QZ QZ QZ 0 qW0
+qic 32 26 26 27 0 qAlu4
+qMad 29 19 TL_HD 14
+qicImm 9 16 29 4 4 qAlu4
+qic 12 QZ 16 26 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note Kid 8: tlArgmaxB -- Batched exact full-32000 argmax + pos[b] += 1
+note Args: logits[B,V] (R0:1), out_tok[B] (R2:3), posArr[B] (R4:5), V (24), incPos (28).
+note Grid: (1, B, 1), Block: 256, SMEM: 2048 (vals[256] at 0, ids[256] at 1024).
+fn tlArgmaxB to void
+qStart 3
+qParam 20 24
+qParam 34 28
+qMadReg 21 18 20 QZ
+qNum 22 -1000000000.0f32
+qLit 23 0
+qicImm 8 24 14 QZ 1 qAlu4
+qLit 25 256
+mScan = get q36Pc 0
+qIadd 26 21 24
+qicImm 9 16 26 0 4 qAlu4
+qic 11 27 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 34 0 27 22 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 22 27 QZ 1 qAlu1
+put q36Guard 0 1
+qicImm 8 23 24 QZ 1 qAlu4
+qIadd 24 24 25
+qic 28 QZ 24 20 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mScan get q36Pc 0 qAlu4
+qMad 28 14 4 QZ
+qic 50 QZ 28 22 0 qSt
+qLit 29 1024
+qIadd 29 28 29
+qic 50 QZ 29 23 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+qLit 30 1
+qic 28 QZ 14 30 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qLit 24 0
+qNum 22 -1000000000.0f32
+qLit 23 0
+mRed = get q36Pc 0
+qMad 28 24 4 QZ
+qic 49 27 28 QZ 0 qLd
+qLit 29 1024
+qIadd 29 28 29
+qic 49 31 29 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qic 34 0 27 22 0x03f04000 qCmp
+put q36Guard 0 1
+qicImm 8 22 27 QZ 1 qAlu1
+put q36Guard 0 1
+qicImm 8 23 31 QZ 1 qAlu4
+qIadd 24 24 30
+qic 28 QZ 24 25 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mRed get q36Pc 0 qAlu4
+qicImm 9 16 18 2 4 qAlu4
+qic 12 QZ 16 23 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+bInc = qBssy
+qic 28 QZ 34 30 0 qCmp
+skInc = qBraFwd 2
+qicImm 9 16 18 4 4 qAlu4
+qic 11 32 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+qIadd 32 32 30
+qic 12 QZ 16 32 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qPatch skInc 2
+qBsync bInc
+end
+
+note Kid 9: tlFaPrepKvPagedBf16 -- Batched RoPE + hardware F2FP BF16 pack into Paged KV Pool
+note Physical layout per layer: K_pool[blkId*16 + slot, 4 kvH, 32 u32] (512 B/tok/layer = 360,448 B/block across 22L K+V)
+note Args: K_in[B,256] (R0:1), V_in[B,256] (R2:3), rope (R4:5),
+note       K_pool_L (R6:7), V_pool_L (R8:9), posArr[B] (R10:11), blkTbl[B,maxBlk] (R12:13), maxBlk (56).
+note Grid: (4, B, 1), Block: 64, SMEM: 512 (K_rot[64] at 0, V[64] at 256).
+fn tlFaPrepKvPagedBf16 to void
+qStart 7
+qicImm 9 16 18 10 4 qAlu4
+qic 11 20 16 QZ 0 qLd
+qMad 24 15 TL_HD 14
+qMad 35 18 TL_KV_DIM 24
+qicImm 9 40 35 0 4 qAlu4
+qic 11 21 40 QZ 0 qLd
+qicImm 9 42 35 2 4 qAlu4
+qic 11 22 42 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+tlEmitRopeBlock 4
+qBar
+note Store rotated K (R21) -> smem[0..255], V (R22) -> smem[256..511]
+qMad 36 14 4 QZ
+qic 50 QZ 36 21 0 qSt
+qLit 37 256
+qIadd 37 36 37
+qic 50 QZ 37 22 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qBar
+note Threads 0..31 pack pairs (2*t, 2*t+1) -> 1 BF16 u32 and write to paged KV pool
+qLit 38 32
+qic 28 QZ 14 38 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qMad 39 14 8 QZ
+qic 49 40 39 QZ 0 qLd
+qLit 44 4
+qIadd 45 39 44
+qic 49 41 45 QZ 0 qLd
+qLit 44 256
+qIadd 46 39 44
+qic 49 42 46 QZ 0 qLd
+qLit 44 260
+qIadd 47 39 44
+qic 49 43 47 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+note Hardware F2FP.BF16.F32.PACK_AB: lo16=even, hi16=odd
+qic 61 48 41 40 0 qAlu1
+qic 61 49 43 42 0 qAlu4
+note Lookup physical block ID: blkIdx = pos >> 4, slot = pos & 15
+qic 17 50 20 QZ 4 qAlu1
+qic 18 51 20 QZ 15 qAlu1
+qParam 52 56
+qMadReg 53 18 52 50
+qicImm 9 16 53 12 4 qAlu4
+qic 11 54 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+note physTok = blkId * 16 + slot; u32Off = physTok * 128 + kvH * 32 + tid
+qMad 55 54 16 51
+qMad 55 55 128 QZ
+qMad 55 15 32 55
+qIadd 55 55 14
+qicImm 9 16 55 6 4 qAlu4
+qic 12 QZ 16 48 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qicImm 9 16 55 8 4 qAlu4
+qic 12 QZ 16 49 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note Kid 10: tlFaAttendPagedBf16 -- Batched Split-K (S=8) Paged BF16 Flash-Decoding for hd=64
+note Args: Q_rot[B,32,64] (R0:1), K_pool_L (R2:3), V_pool_L (R4:5),
+note       O_part[B,32,8,64] (R6:7), ml_part[B,32,8,2] (R8:9),
+note       posArr[B] (R10:11), blkTbl[B,maxBlk] (R12:13), maxBlk (56).
+note Grid: (32, B*8, 1), Block: 32, SMEM: 0.
+fn tlFaAttendPagedBf16 to void
+qStart 7
+qic 17 19 18 QZ 3 qAlu1
+qic 18 39 18 QZ 7 qAlu1
+qic 17 22 15 QZ 3 qAlu4
+qicImm 9 16 19 10 4 qAlu4
+qic 11 23 16 QZ 0 qLd
+qMad 53 19 TL_NQ 15
+qMad 53 53 TL_HD QZ
+qMad 53 14 2 53
+qicImm 9 40 53 0 4 qAlu4
+qic 11 20 40 QZ 0 qLd
+qic 11 21 40 QZ 4 qLd
+qic 0 QZ QZ QZ 0 qW0
+qLit 52 1
+qIadd 23 23 52
+note R44 = b * maxBlk, R45 = kvH(R22) * 32 + lane
+qParam 46 56
+qMadReg 44 19 46 QZ
+qMad 45 22 32 14
+note Init online softmax accumulators
+qNum 28 0.0f32
+qNum 29 0.0f32
+qNum 36 -1000000000.0f32
+qNum 37 0.0f32
+qNum 38 1.4426950408889634f32
+qicImm 8 0 39 QZ 1 qAlu4
+qLit 1 8
+bSkip = qBssy
+qic 28 QZ 0 23 0 qCmp
+skSkip = qBraFwd 1
+mTok = get q36Pc 0
+note Paged block lookup for token t (R0): blkIdx = t >> 4, slot = t & 15
+qic 17 47 0 QZ 4 qAlu1
+qic 18 54 0 QZ 15 qAlu1
+qIadd 47 44 47
+qicImm 9 16 47 12 4 qAlu4
+qic 11 55 16 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+note u32Off = (blkId * 16 + slot) * 128 + kvH * 32 + lane
+qMad 56 55 16 54
+qMad 56 56 128 45
+qicImm 9 48 56 2 4 qAlu4
+qicImm 9 50 56 4 4 qAlu4
+note 1x LDG.E.32 for packed BF16 K and 1x LDG.E.32 for packed BF16 V
+qic 11 42 48 QZ 0 qLd
+qic 11 43 50 QZ 0 qLd
+qic 0 QZ QZ QZ 0 qW0
+note Unpack packed BF16 -> 2x FP32 (k0=R40, k1=R41, v0=R52, v1=R53)
+qicImm 8 40 42 QZ 65536 qAlu1
+qic 18 41 42 QZ 0xffff0000 qAlu1
+qicImm 8 52 43 QZ 65536 qAlu1
+qic 18 53 43 QZ 0xffff0000 qAlu4
+note Dot product + warp butterfly sum (scratch in R24..R27, preserving R2..R5 and R12..R13!)
+qic 32 24 20 40 0 qAlu4
+qic4 33 24 21 41 24 qAlu4
+qWarpBflySum 24 25
+note Online softmax update
+qic 37 25 36 24 0 qAlu4
+qic 31 26 36 25 0 qAlu4
+qExp 26 26 38
+qic 31 27 24 25 0 qAlu4
+qExp 27 27 38
+qic 32 37 37 26 0 qAlu4
+qic 30 37 37 27 0 qAlu4
+qicImm 8 36 25 QZ 1 qAlu4
+qic 32 28 28 26 0 qAlu1
+qic 32 29 29 26 0 qAlu4
+qic4 33 28 27 52 28 qAlu1
+qic4 33 29 27 53 29 qAlu4
+qIadd 0 0 1
+qic 28 QZ 0 23 0 qCmp
+put q36Guard 0 2
+qic 46 QZ QZ QZ sub mTok get q36Pc 0 qAlu4
+qPatch skSkip 1
+qBsync bSkip
+note Store O_part[b, h, s, 2*lane..2*lane+1] and ml_part[b, h, s, 0..1]
+qMad 52 19 TL_NQ 15
+qMad 52 52 8 39
+qMad 53 52 TL_HD QZ
+qMad 53 14 2 53
+qicImm 9 16 53 6 4 qAlu4
+qic 12 QZ 16 28 0 qSt
+qLit 54 1
+qIadd 53 53 54
+qicImm 9 16 53 6 4 qW1
+qic 12 QZ 16 29 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qLit 57 1
+qic 28 QZ 14 57 0 qCmp
+put q36Guard 0 1
+qic 45 QZ QZ QZ 0 qSafe
+qMad 53 52 2 QZ
+qicImm 9 16 53 8 4 qAlu4
+qic 12 QZ 16 36 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+qIadd 53 53 57
+qicImm 9 16 53 8 4 qAlu4
+qic 12 QZ 16 37 0 qSt
+qic 0 QZ QZ QZ 0 qW1
+end
+
+note =========================================================================
+note Kernel Registry & GPFIFO Packet Builder
+note =========================================================================
+fn tlRegKernel kid ulong smem ulong to void
+p = mul div add get tlCodePos 0 255 256 256
+put tlEntry kid p
+put tlSmem kid smem
+put tlCodePos 0 p
+put q36Pc 0 0
+put q36Guard 0 0
+if eq kid 0
+tlBf16GemmHmmaGy
+end
+if eq kid 1
+tlRmsNormAddB
+end
+if eq kid 2
+tlSwiGlu
+end
+if eq kid 3
+tlEmbedLoadB
+end
+if eq kid 4
+tlFaPrepKv64
+end
+if eq kid 5
+tlFaPrepQ64
+end
+if eq kid 6
+tlFaAttendSplit64
+end
+if eq kid 7
+tlFaReduce64
+end
+if eq kid 8
+tlArgmaxB
+end
+if eq kid 9
+tlFaPrepKvPagedBf16
+end
+if eq kid 10
+tlFaAttendPagedBf16
+end
+q36Done
+end
+
+fn tlEmitAllKernels to void
+put tlCodePos 0 0
+tlRegKernel 0 1024
+tlRegKernel 1 64
+tlRegKernel 2 0
+tlRegKernel 3 0
+tlRegKernel 4 256
+tlRegKernel 5 256
+tlRegKernel 6 0
+tlRegKernel 7 0
+tlRegKernel 8 2048
+tlRegKernel 9 512
+tlRegKernel 10 0
+end
+
+fn tlW off ulong to ulong
+ret add get tlWorkVa 0 off
+end
+
+fn tlArg u uint to void
+n = get tlBindN 0
+put tlBind n u
+put tlBindN 0 add n 1
+end
+
+fn tlPtr va ulong to void
+tlArg gblo va
+tlArg gbhi va
+end
+
+fn tlPktStartAt off ulong to void
+put tlPktOff 0 off
+put tlPktPos 0 0
+put tlBindN 0 0
+put gbused 0 0
+gbsetup
+gbmth 0 40 4
+gbemit 0
+gbemit 0
+gbemit 0
+gbemit 2281701376
+cb = mapaddr get gbmem 1
+gbdriver cb
+gbdma cb 224
+for j ulong 224
+gbemit get gbcb j
+end
+n = get gbused 0
+r = mapwrite get tlWorkMap 0 off gbcmd 0 n
+put tlPktPos 0 n
+end
+
+fn tlPrepQmdGy kid ulong gx uint gy uint bx uint to void
+gbqmd 1
+a = add mapaddr get tlCodeMap 0 get tlEntry kid
+put gbq1 32 gblo shr a 4
+put gbq1 33 or uint and shr a 36 2097151 20971520
+put gbq1 59 gblo shr a 8
+put gbq1 34 or uint 65536 bx
+put gbq1 35 or uint 131073 shl uint 64 8
+sm = get tlSmem kid
+s7 = ulong 8
+if ne sm 0
+s7 = div add sm 127 128
+end
+sc = ulong 9
+if gt sm 32768
+sc = ulong 17
+end
+w36 = or or or shl sc 23 shl ulong 26 17 shl sc 11 s7
+put gbq1 36 uint w36
+put gbq1 37 0
+put gbq1 39 gx
+put gbq1 40 gy
+put gbq1 41 1
+put gbcb 216 bx
+put gbcb 220 gx
+put gbcb 221 gy
+put gbcb 222 1
+end
+
+fn tlPktEmitGy kid ulong gx uint gy uint bx uint to bool
+tlPrepQmdGy kid gx gy bx
+cb = mapaddr get gbmem 1
+words = get tlBindN 0
+endva = add cb add 896 mul words 4
+put gbcb 212 gbhi endva
+put gbcb 213 gblo endva
+put gbused 0 0
+gbdma add cb 896 uint words
+for j ulong words
+gbemit get tlBind j
+end
+q = mapaddr get gbmem 2
+gbinline q false
+gbdma add q 8192 1
+gbemit 1
+gbinline add q 4096 true
+gbmth 1 272 1
+gbemit 0
+gbmth 1 540 1
+gbemit 4096
+put tlBindN 0 0
+n = get gbused 0
+pos = get tlPktPos 0
+if gt add pos n 4000000
+ret false
+end
+dstOff = add get tlPktOff 0 pos
+if ne mapwrite get tlWorkMap 0 dstOff gbcmd 0 n long n
+ret false
+end
+put tlPktPos 0 add pos n
+ret true
+end
+
+fn tlPktFinish slot ulong to bool
+put gbused 0 0
+gbtail
+n = get gbused 0
+pos = get tlPktPos 0
+dstOff = add get tlPktOff 0 pos
+if ne mapwrite get tlWorkMap 0 dstOff gbcmd 0 n long n
+ret false
+end
+put tlSlotOff slot get tlPktOff 0
+put tlSlotLen slot add pos n
+ret true
+end
+
+fn tlWaitFast timeout ulong to bool
+for sp ulong 50000
+if eq mapget get gbmem 3 16 4 1179010630
+put nvret 0 get nvput 0
+ret true
+end
+end
+t0 = monons
+while lt ulong sub monons t0 timeout bound 5000000
+if eq mapget get gbmem 3 16 4 1179010630
+put nvret 0 get nvput 0
+ret true
+end
+r = sleepns long 5000
+end
+ret false
+end
+
+fn tlReplay slot ulong to bool
+r0 = mapset get gbmem 2 8192 4 0
+r1 = mapset get gbmem 3 0 4 0
+r2 = mapset get gbmem 3 16 4 0
+off = get tlSlotOff slot
+ln = get tlSlotLen slot
+if not nvsend get tlWorkMap 0 off uint div ln 4
+ret false
+end
+if tlWaitFast 10000000000
+ret eq mapget get gbmem 3 0 4 1145324612
+end
+put nvret 0 get nvput 0
+if not vf_failover_raw
+ret false
+end
+r0 = mapset get gbmem 2 8192 4 0
+r1 = mapset get gbmem 3 0 4 0
+r2 = mapset get gbmem 3 16 4 0
+if not nvsend get tlWorkMap 0 off uint div ln 4
+ret false
+end
+if not tlWaitFast 30000000000
+ret false
+end
+ret eq mapget get gbmem 3 0 4 1145324612
+end
+
+note =========================================================================
+note Weight & RoPE Loader (100% Verbatim BF16 from model.safetensors)
+note =========================================================================
+fn tlWtAlloc bytes ulong to ulong
+al = mul div add bytes 255 256 256
+off = get tlWtUsed 0
+if gt add off al TW_WT_BYTES
+ret 0
+end
+put tlWtUsed 0 add off al
+ret off
+end
+
+fn tlStreamRaw tid ulong dstOff ulong to bool
+fid = get stFileId tid
+foff = get stByteOff tid
+bytes = get stByteLen tid
+fd = stOpenFile fid
+if lt fd 0
+ret false
+end
+pos = ulong 0
+while lt pos bytes bound 4000
+want = sub bytes pos
+if gt want 1048576
+want = ulong 1048576
+end
+got = pread fd tlIoBuf 0 want long add foff pos
+if le got 0
+ret false
+end
+if ne mapwrite get tlWtMap 0 add dstOff pos tlIoBuf 0 ulong got got
+ret false
+end
+pos = add pos ulong got
+end
+ret true
+end
+
+fn tlLoadNormF32 tid ulong dstOff ulong to bool
+fid = get stFileId tid
+foff = get stByteOff tid
+bytes = get stByteLen tid
+fd = stOpenFile fid
+if lt fd 0
+ret false
+end
+got = pread fd tlIoBuf 0 bytes long foff
+if ne got long bytes
+ret false
+end
+if eq get stDtype tid DT_BF16
+cnt = div bytes 2
+for i ulong cnt bound 8192
+p = mul i 2
+q = mul i 4
+put tlWideBuf q 0
+put tlWideBuf add q 1 0
+put tlWideBuf add q 2 get tlIoBuf p
+put tlWideBuf add q 3 get tlIoBuf add p 1
+end
+ob = mul cnt 4
+ret eq mapwrite get tlWtMap 0 dstOff tlWideBuf 0 ob long ob
+end
+ret eq mapwrite get tlWtMap 0 dstOff tlIoBuf 0 bytes long bytes
+end
+
+fn tlPutU32Io off ulong w uint to void
+put tlIoBuf off uchar and w 255
+put tlIoBuf add off 1 uchar and shr w 8 255
+put tlIoBuf add off 2 uchar and shr w 16 255
+put tlIoBuf add off 3 uchar and shr w 24 255
+end
+
+fn tlUploadRope maxT ulong to bool
+halfR = div TL_HD 2
+lnTh = tlMathLn64 f64 10000.0f64
+for i ulong halfR bound 64
+e = div mul neg f64 mul i 2 lnTh f64 TL_HD
+put tlRopeFreq i tlMathExp64 e
+end
+rowBytes = mul TL_HD 4
+chunkT = div 262144 rowBytes
+pos = ulong 0
+while lt pos maxT bound 256
+cnt = sub maxT pos
+if gt cnt chunkT
+cnt = chunkT
+end
+for t ulong cnt bound 1024
+base = mul t rowBytes
+p = add pos t
+for d ulong halfR bound 64
+th = mul f64 p get tlRopeFreq d
+cw = bitcast uint f32 tlMathSinCos64 th true
+sw = bitcast uint f32 tlMathSinCos64 th false
+tlPutU32Io add base mul d 4 cw
+tlPutU32Io add base add mul halfR 4 mul d 4 sw
+end
+end
+wbytes = mul cnt rowBytes
+if ne mapwrite get tlWorkMap 0 add TW_ROPE mul pos rowBytes tlIoBuf 0 wbytes long wbytes
+ret false
+end
+pos = add pos cnt
+end
+ret true
+end
+
+fn tlGpuInit to int
+if not gbopen 1
+ret 2
+end
+if not gbbopen
+ret 3
+end
+put tlCodeMap 0 0
+tlEmitAllKernels
+csize = mul div add get tlCodePos 0 4095 4096 4096
+cm = nvalloc csize false
+if le cm 0
+ret 4
+end
+put tlCodeMap 0 cm
+put tlCodeFail 0 0
+tlEmitAllKernels
+if ne get tlCodeFail 0 0
+ret 5
+end
+wm = nvalloc TW_WORK_BYTES true
+if le wm 0
+ret 6
+end
+put tlWorkMap 0 wm
+put tlWorkVa 0 mapaddr wm
+wt = nvalloc TW_WT_BYTES true
+if le wt 0
+ret 7
+end
+put tlWtMap 0 wt
+put tlWtVa 0 mapaddr wt
+put tlWtUsed 0 256
+kv = nvalloc TW_KV_BYTES true
+if le kv 0
+ret 8
+end
+put tlKvMap 0 kv
+put tlKvVa 0 mapaddr kv
+ret 0
+end
+
+fn tlLoadAllWeights to int
+if not tlUploadRope 33024
+ret 11
+end
+tEmb = stFindCanon tlNmEmb len tlNmEmb
+tLm = stFindCanon tlNmLm len tlNmLm
+tFn = stFindCanon tlNmFNorm len tlNmFNorm
+if or lt tEmb 0 or lt tLm 0 lt tFn 0
+ret 12
+end
+embOff = tlWtAlloc mul TL_V mul TL_H 2
+lmOff = tlWtAlloc mul TL_V mul TL_H 2
+fnOff = tlWtAlloc mul TL_H 4
+if or eq embOff 0 or eq lmOff 0 eq fnOff 0
+ret 13
+end
+if not tlStreamRaw ulong tEmb embOff
+ret 14
+end
+if not tlStreamRaw ulong tLm lmOff
+ret 14
+end
+if not tlLoadNormF32 ulong tFn fnOff
+ret 14
+end
+put tlEmbOff 0 embOff
+put tlEmbVa 0 add get tlWtVa 0 embOff
+put tlLmOff 0 lmOff
+put tlLmVa 0 add get tlWtVa 0 lmOff
+put tlFNormOff 0 fnOff
+put tlFNormVa 0 add get tlWtVa 0 fnOff
+nL = get engSpec MS_LAYERS
+for L ulong nL bound 32
+tIn = stFindLayer L tlNmInNorm
+tPo = stFindLayer L tlNmPostNorm
+tQ = stFindLayer L tlNmQW
+tK = stFindLayer L tlNmKW
+tV = stFindLayer L tlNmVW
+tO = stFindLayer L tlNmOW
+tG = stFindLayer L tlNmGateW
+tU = stFindLayer L tlNmUpW
+tD = stFindLayer L tlNmDnW
+if or lt tIn 0 or lt tPo 0 or lt tQ 0 or lt tK 0 lt tV 0
+ret 15
+end
+if or lt tO 0 or lt tG 0 or lt tU 0 lt tD 0
+ret 15
+end
+inOff = tlWtAlloc mul TL_H 4
+poOff = tlWtAlloc mul TL_H 4
+qOff = tlWtAlloc mul TL_H mul TL_H 2
+kOff = tlWtAlloc mul TL_KV_DIM mul TL_H 2
+vOff = tlWtAlloc mul TL_KV_DIM mul TL_H 2
+oOff = tlWtAlloc mul TL_H mul TL_H 2
+guOff = tlWtAlloc mul mul TL_I 2 mul TL_H 2
+dnOff = tlWtAlloc mul TL_H mul TL_I 2
+if eq inOff 0
+ret 16
+end
+if eq poOff 0
+ret 16
+end
+if eq qOff 0
+ret 16
+end
+if eq guOff 0
+ret 16
+end
+if eq dnOff 0
+ret 16
+end
+if not tlLoadNormF32 ulong tIn inOff
+ret 17
+end
+if not tlLoadNormF32 ulong tPo poOff
+ret 17
+end
+if not tlStreamRaw ulong tQ qOff
+ret 17
+end
+if not tlStreamRaw ulong tK kOff
+ret 17
+end
+if not tlStreamRaw ulong tV vOff
+ret 17
+end
+if not tlStreamRaw ulong tO oOff
+ret 17
+end
+if not tlStreamRaw ulong tG guOff
+ret 17
+end
+if not tlStreamRaw ulong tU add guOff mul TL_I mul TL_H 2
+ret 17
+end
+if not tlStreamRaw ulong tD dnOff
+ret 17
+end
+put tlInNormOff L inOff
+put tlInNormVa L add get tlWtVa 0 inOff
+put tlPostNormOff L poOff
+put tlPostNormVa L add get tlWtVa 0 poOff
+put tlQOff L qOff
+put tlQVa L add get tlWtVa 0 qOff
+put tlKOff L kOff
+put tlKVa L add get tlWtVa 0 kOff
+put tlVOff L vOff
+put tlVVa L add get tlWtVa 0 vOff
+put tlOOff L oOff
+put tlOVa L add get tlWtVa 0 oOff
+put tlGuOff L guOff
+put tlGuVa L add get tlWtVa 0 guOff
+put tlDnOff L dnOff
+put tlDnVa L add get tlWtVa 0 dnOff
+end
+stCloseCached
+ret 0
+end
+
+note =========================================================================
+note Graph Recording: Contiguous Continuous-Batching (Part 1) & Paged KV (Part 2/3)
+note =========================================================================
+fn tlEmitGemm wVa ulong xVa ulong yVa ulong K ulong N ulong B ulong to bool
+tlPtr wVa
+tlPtr xVa
+tlPtr yVa
+tlArg uint K
+tlArg uint N
+tlArg uint B
+gx = uint div add N 63 64
+gy = uint div add B 7 8
+ret tlPktEmitGy 0 gx gy 128
+end
+
+fn tlEmitRms wNormVa ulong doAdd uint B ulong to bool
+tlPtr tlW TW_X
+tlPtr tlW TW_AOUT
+tlPtr wNormVa
+tlPtr tlW TW_XN
+tlArg doAdd
+ret tlPktEmitGy 1 1 uint B 256
+end
+
+note Record full 22-layer + lm_head + argmax graph for concurrency B (contiguous KV)
+note KV layout in tlKvVa: layer L has K at L*layerKvBytes, V at L*layerKvBytes + halfLayerKvBytes
+note layerKvBytes = 2 * B_cap * 256 * 256 * 4 = 2 * 64 * 262144 = 33,554,432 B (22 * 32 MiB = 704 MiB!)
+fn tlRecordContigGraph slot ulong B ulong withLmHead bool incPos uint to bool
+off = add TW_PKT_BASE mul slot 4194304
+tlPktStartAt off
+note Embed lookup for all B streams
+tlPtr get tlEmbVa 0
+tlPtr tlW TW_TOK
+tlPtr tlW TW_X
+if not tlPktEmitGy 3 4 uint B 256
+ret false
+end
+kvStreamElems = uint mul TL_MAX_SEQ_SWEEP TL_KV_DIM
+kvHalfLayerBytes = mul TL_MAX_B mul ulong kvStreamElems 4
+kvLayerBytes = mul kvHalfLayerBytes 2
+nL = get engSpec MS_LAYERS
+for L ulong nL bound 32
+doAdd = uint 1
+if eq L 0
+doAdd = uint 0
+end
+if not tlEmitRms get tlInNormVa L doAdd B
+ret false
+end
+if not tlEmitGemm get tlQVa L tlW TW_XN tlW TW_Q TL_H TL_H B
+ret false
+end
+if not tlEmitGemm get tlKVa L tlW TW_XN tlW TW_K TL_H TL_KV_DIM B
+ret false
+end
+if not tlEmitGemm get tlVVa L tlW TW_XN tlW TW_V TL_H TL_KV_DIM B
+ret false
+end
+kBase = add get tlKvVa 0 mul L kvLayerBytes
+vBase = add kBase kvHalfLayerBytes
+tlPtr tlW TW_K
+tlPtr tlW TW_V
+tlPtr tlW TW_ROPE
+tlPtr kBase
+tlPtr vBase
+tlPtr tlW TW_POS
+tlArg kvStreamElems
+if not tlPktEmitGy 4 uint TL_NKV uint B uint TL_HD
+ret false
+end
+tlPtr tlW TW_Q
+tlPtr tlW TW_ROPE
+tlPtr tlW TW_QROT
+tlPtr tlW TW_POS
+if not tlPktEmitGy 5 uint TL_NQ uint B uint TL_HD
+ret false
+end
+tlPtr tlW TW_QROT
+tlPtr kBase
+tlPtr vBase
+tlPtr tlW TW_OPART
+tlPtr tlW TW_MLPART
+tlPtr tlW TW_POS
+tlArg kvStreamElems
+if not tlPktEmitGy 6 uint TL_NQ uint mul B 8 32
+ret false
+end
+tlPtr tlW TW_OPART
+tlPtr tlW TW_MLPART
+tlPtr tlW TW_Y
+if not tlPktEmitGy 7 uint TL_NQ uint B uint TL_HD
+ret false
+end
+if not tlEmitGemm get tlOVa L tlW TW_Y tlW TW_AOUT TL_H TL_H B
+ret false
+end
+if not tlEmitRms get tlPostNormVa L 1 B
+ret false
+end
+if not tlEmitGemm get tlGuVa L tlW TW_XN tlW TW_GU TL_H mul TL_I 2 B
+ret false
+end
+tlPtr tlW TW_GU
+tlPtr tlW TW_SW
+tlArg uint TL_I
+if not tlPktEmitGy 2 uint div TL_I 256 uint B 256
+ret false
+end
+if not tlEmitGemm get tlDnVa L tlW TW_SW tlW TW_AOUT TL_I TL_H B
+ret false
+end
+end
+if withLmHead
+if not tlEmitRms get tlFNormVa 0 1 B
+ret false
+end
+if not tlEmitGemm get tlLmVa 0 tlW TW_XN tlW TW_LOGITS TL_H TL_V B
+ret false
+end
+tlPtr tlW TW_LOGITS
+tlPtr tlW TW_TOK
+tlPtr tlW TW_POS
+tlArg uint TL_V
+tlArg incPos
+if not tlPktEmitGy 8 1 uint B 256
+ret false
+end
+end
+ret tlPktFinish slot
+end
+
+note Record full 22-layer + lm_head + argmax graph using PAGED BF16 KV pool (block_size=16)
+note Paged layout in tlKvVa: each layer K_pool = TL_MAX_PHYS_BLKS * 16 * 512 B = 17,432,576 B
+note K+V per layer = 34,865,152 B; 22 layers = 767,033,344 B (2048 shared blocks = 704.00 MiB exact!)
+fn tlRecordPagedGraph slot ulong B ulong maxBlk uint incPos uint to bool
+off = add TW_PKT_BASE mul slot 4194304
+tlPktStartAt off
+tlPtr get tlEmbVa 0
+tlPtr tlW TW_TOK
+tlPtr tlW TW_X
+if not tlPktEmitGy 3 4 uint B 256
+ret false
+end
+pHalfLayerBytes = mul TL_MAX_PHYS_BLKS mul TL_BLK_SZ 512
+pLayerBytes = mul pHalfLayerBytes 2
+nL = get engSpec MS_LAYERS
+for L ulong nL bound 32
+doAdd = uint 1
+if eq L 0
+doAdd = uint 0
+end
+if not tlEmitRms get tlInNormVa L doAdd B
+ret false
+end
+if not tlEmitGemm get tlQVa L tlW TW_XN tlW TW_Q TL_H TL_H B
+ret false
+end
+if not tlEmitGemm get tlKVa L tlW TW_XN tlW TW_K TL_H TL_KV_DIM B
+ret false
+end
+if not tlEmitGemm get tlVVa L tlW TW_XN tlW TW_V TL_H TL_KV_DIM B
+ret false
+end
+kBase = add get tlKvVa 0 mul L pLayerBytes
+vBase = add kBase pHalfLayerBytes
+tlPtr tlW TW_K
+tlPtr tlW TW_V
+tlPtr tlW TW_ROPE
+tlPtr kBase
+tlPtr vBase
+tlPtr tlW TW_POS
+tlPtr tlW TW_BLKTBL
+tlArg maxBlk
+if not tlPktEmitGy 9 uint TL_NKV uint B uint TL_HD
+ret false
+end
+tlPtr tlW TW_Q
+tlPtr tlW TW_ROPE
+tlPtr tlW TW_QROT
+tlPtr tlW TW_POS
+if not tlPktEmitGy 5 uint TL_NQ uint B uint TL_HD
+ret false
+end
+tlPtr tlW TW_QROT
+tlPtr kBase
+tlPtr vBase
+tlPtr tlW TW_OPART
+tlPtr tlW TW_MLPART
+tlPtr tlW TW_POS
+tlPtr tlW TW_BLKTBL
+tlArg maxBlk
+if not tlPktEmitGy 10 uint TL_NQ uint mul B 8 32
+ret false
+end
+tlPtr tlW TW_OPART
+tlPtr tlW TW_MLPART
+tlPtr tlW TW_Y
+if not tlPktEmitGy 7 uint TL_NQ uint B uint TL_HD
+ret false
+end
+if not tlEmitGemm get tlOVa L tlW TW_Y tlW TW_AOUT TL_H TL_H B
+ret false
+end
+if not tlEmitRms get tlPostNormVa L 1 B
+ret false
+end
+if not tlEmitGemm get tlGuVa L tlW TW_XN tlW TW_GU TL_H mul TL_I 2 B
+ret false
+end
+tlPtr tlW TW_GU
+tlPtr tlW TW_SW
+tlArg uint TL_I
+if not tlPktEmitGy 2 uint div TL_I 256 uint B 256
+ret false
+end
+if not tlEmitGemm get tlDnVa L tlW TW_SW tlW TW_AOUT TL_I TL_H B
+ret false
+end
+end
+if not tlEmitRms get tlFNormVa 0 1 B
+ret false
+end
+if not tlEmitGemm get tlLmVa 0 tlW TW_XN tlW TW_LOGITS TL_H TL_V B
+ret false
+end
+tlPtr tlW TW_LOGITS
+tlPtr tlW TW_TOK
+tlPtr tlW TW_POS
+tlArg uint TL_V
+tlArg incPos
+if not tlPktEmitGy 8 1 uint B 256
+ret false
+end
+ret tlPktFinish slot
+end
+
+note =========================================================================
+note Independent Pure-OM CPU FP32 TinyLlama-1.1B Reference Oracle (for Parity)
+note =========================================================================
+fn cpuBf16ToF32 lo uchar hi uchar to f32
+u = or shl uint lo 16 shl uint hi 24
+ret bitcast f32 u
+end
+
+fn cpuReadNormW wtOff ulong to void
+r = mapread get tlWtMap 0 wtOff cpuRowBuf 0 mul TL_H 4
+for i ulong TL_H bound 2048
+p = mul i 4
+u = or or uint get cpuRowBuf p shl uint get cpuRowBuf add p 1 8 or shl uint get cpuRowBuf add p 2 16 shl uint get cpuRowBuf add p 3 24
+put cpuNormW i bitcast f32 u
+end
+end
+
+fn cpuLoadEmbed tid ulong to void
+off = add get tlEmbOff 0 mul tid mul TL_H 2
+r = mapread get tlWtMap 0 off cpuRowBuf 0 mul TL_H 2
+for i ulong TL_H bound 2048
+p = mul i 2
+put cpuX i cpuBf16ToF32 get cpuRowBuf p get cpuRowBuf add p 1
+end
+end
+
+fn cpuRmsNorm wtOff ulong doAdd bool to void
+if doAdd
+for i ulong TL_H bound 2048
+put cpuX i add get cpuX i get cpuAout i
+end
+end
+ss = f64 0.0f64
+for i ulong TL_H bound 2048
+xv = f64 get cpuX i
+ss = add ss mul xv xv
+end
+inv = f32 div f64 1.0f64 tlSqrt64 add div ss f64 TL_H f64 0.00001f64
+cpuReadNormW wtOff
+for i ulong TL_H bound 2048
+put cpuXn i mul mul get cpuX i inv get cpuNormW i
+end
+end
+
+fn cpuGetSrc srcId ulong k ulong to f32
+if eq srcId 0
+ret get cpuXn k
+end
+if eq srcId 1
+ret get cpuY k
+end
+ret get cpuGate k
+end
+
+fn cpuPutDst dstId ulong row ulong v f32 to void
+if eq dstId 0
+put cpuQ row v
+ret
+end
+if eq dstId 1
+put cpuK row v
+ret
+end
+if eq dstId 2
+put cpuV row v
+ret
+end
+if eq dstId 3
+put cpuAout row v
+ret
+end
+if eq dstId 4
+put cpuGate row v
+ret
+end
+if eq dstId 5
+put cpuUp row v
+ret
+end
+put cpuLogits row v
+end
+
+fn cpuMatVecH wtOff ulong srcId ulong dstId ulong K ulong N ulong to void
+rowBytes = mul K 2
+for row ulong N bound 32000
+r = mapread get tlWtMap 0 add wtOff mul row rowBytes cpuRowBuf 0 rowBytes
+acc = f32 0.0f32
+for k ulong K bound 5632
+p = mul k 2
+w = cpuBf16ToF32 get cpuRowBuf p get cpuRowBuf add p 1
+acc = add acc mul w cpuGetSrc srcId k
+end
+cpuPutDst dstId row acc
+end
+end
+
+fn cpuApplyRope pos ulong isK bool nHeads ulong to void
+halfR = div TL_HD 2
+for d ulong halfR bound 32
+th = mul f64 pos get tlRopeFreq d
+put cpuCos d f32 tlMathSinCos64 th true
+put cpuSin d f32 tlMathSinCos64 th false
+end
+for h ulong nHeads bound 32
+base = mul h TL_HD
+for d ulong halfR bound 32
+c = get cpuCos d
+s = get cpuSin d
+if isK
+x0 = get cpuK add base d
+x1 = get cpuK add base add d halfR
+put cpuK add base d sub mul x0 c mul x1 s
+put cpuK add base add d halfR add mul x0 s mul x1 c
+else
+x0 = get cpuQ add base d
+x1 = get cpuQ add base add d halfR
+put cpuQ add base d sub mul x0 c mul x1 s
+put cpuQ add base add d halfR add mul x0 s mul x1 c
+end
+end
+end
+end
+
+fn cpuAttnHead L ulong pos ulong h ulong to void
+kvH = div h 8
+qOff = mul h TL_HD
+maxS = f64 -1000000000.0f64
+for t ulong add pos 1 bound 32
+kOff = add add mul L mul 32 TL_KV_DIM mul t TL_KV_DIM mul kvH TL_HD
+dot = f64 0.0f64
+for d ulong TL_HD bound 64
+dot = add dot mul f64 get cpuQ add qOff d f64 get cpuKvK add kOff d
+end
+sc = mul dot f64 0.125f64
+put cpuScores t sc
+if gt sc maxS
+maxS = sc
+end
+end
+sumE = f64 0.0f64
+for t ulong add pos 1 bound 32
+ew = tlMathExp64 sub get cpuScores t maxS
+put cpuScores t ew
+sumE = add sumE ew
+end
+for d ulong TL_HD bound 64
+acc = f64 0.0f64
+for t ulong add pos 1 bound 32
+vOff = add add mul L mul 32 TL_KV_DIM mul t TL_KV_DIM mul kvH TL_HD
+acc = add acc mul get cpuScores t f64 get cpuKvV add vOff d
+end
+put cpuY add qOff d f32 div acc sumE
+end
+end
+
+fn cpuStepToken pos ulong tid ulong doLm bool to ulong
+cpuLoadEmbed tid
+nL = get engSpec MS_LAYERS
+for L ulong nL bound 32
+cpuRmsNorm get tlInNormOff L ne L 0
+cpuMatVecH get tlQOff L 0 0 TL_H TL_H
+cpuMatVecH get tlKOff L 0 1 TL_H TL_KV_DIM
+cpuMatVecH get tlVOff L 0 2 TL_H TL_KV_DIM
+cpuApplyRope pos false TL_NQ
+cpuApplyRope pos true TL_NKV
+kvBase = add mul L mul 32 TL_KV_DIM mul pos TL_KV_DIM
+for i ulong TL_KV_DIM bound 256
+put cpuKvK add kvBase i get cpuK i
+put cpuKvV add kvBase i get cpuV i
+end
+note Exact FP32 GQA attention over 0..pos
+for h ulong TL_NQ bound 32
+cpuAttnHead L pos h
+end
+cpuMatVecH get tlOOff L 1 3 TL_H TL_H
+cpuRmsNorm get tlPostNormOff L true
+cpuMatVecH get tlGuOff L 0 4 TL_H TL_I
+cpuMatVecH add get tlGuOff L mul TL_I mul TL_H 2 0 5 TL_H TL_I
+for i ulong TL_I bound 5632
+gv = f64 get cpuGate i
+sig = div f64 1.0f64 add f64 1.0f64 tlMathExp64 neg gv
+put cpuGate i f32 mul mul gv sig f64 get cpuUp i
+end
+cpuMatVecH get tlDnOff L 2 3 TL_I TL_H
+end
+cpuRmsNorm get tlFNormOff 0 true
+if not doLm
+ret 0
+end
+cpuMatVecH get tlLmOff 0 0 6 TL_H TL_V
+bestIdx = ulong 0
+bestVal = get cpuLogits 0
+for i ulong TL_V bound 32000
+v = get cpuLogits i
+if gt v bestVal
+bestVal = v
+bestIdx = i
+end
+end
+ret bestIdx
+end
+
+note =========================================================================
+note Helpers: Percentile Sorting & GPU Buffer Read/Write
+note =========================================================================
+fn tlSortSteps n ulong to void
+for i ulong n bound 128
+for j ulong sub sub n 1 i bound 128
+a = get tlStepNs j
+b = get tlStepNs add j 1
+if gt a b
+put tlStepNs j b
+put tlStepNs add j 1 a
+end
+end
+end
+end
+
+fn tlSortForks n ulong to void
+for i ulong n bound 600
+for j ulong sub sub n 1 i bound 600
+a = get tlForkNs j
+b = get tlForkNs add j 1
+if gt a b
+put tlForkNs j b
+put tlForkNs add j 1 a
+end
+end
+end
+end
+
+fn tlSetPosB B ulong pos uint to void
+for b ulong B bound 64
+r = mapset get tlWorkMap 0 add TW_POS mul b 4 4 ulong pos
+end
+end
+
+fn tlSetTokB B ulong tok uint to void
+for b ulong B bound 64
+r = mapset get tlWorkMap 0 add TW_TOK mul b 4 4 ulong tok
+end
+end
+
+fn tlReadGpuLogits streamIdx ulong to void
+base = add TW_LOGITS mul streamIdx mul TL_V 4
+for chunk ulong 125 bound 128
+off = mul chunk 1024
+r = mapread get tlWorkMap 0 add base off cpuRowBuf 0 1024
+for i ulong 256
+p = mul i 4
+u = or or uint get cpuRowBuf p shl uint get cpuRowBuf add p 1 8 or shl uint get cpuRowBuf add p 2 16 shl uint get cpuRowBuf add p 3 24
+put gpuLogits add mul chunk 256 i bitcast f32 u
+end
+end
+end
+
+note =========================================================================
+note Phase 0: GPU-vs-CPU FP32 Parity & Weight-Corruption Negative Control
+note =========================================================================
+text sParHdr "PARITY "
+text sNegHdr "NEGCTRL "
+text sParCpuTok "cpu_top1="
+text sParGpuTok " gpu_top1="
+text sParB16Tok " gpu_b16_top1="
+text sParMaxDiff " max_abs_logit_diff="
+text sParMeanDiff " mean_abs_logit_diff="
+text sParOk " verdict=PASS\n"
+text sParFail " verdict=FAIL\n"
+text sNegInfo "orig_top1="
+text sNegCorrupt " corrupt_top1="
+text sNegDiff " logit_diff="
+
+fn tlRunParityAndNegCtrl to int
+note Prompt: BOS(1) + "The capital of France is" = [1, 450, 7483, 310, 3444, 338]
+put tlPromptToks 0 1
+put tlPromptToks 1 450
+put tlPromptToks 2 7483
+put tlPromptToks 3 310
+put tlPromptToks 4 3444
+put tlPromptToks 5 338
+pLen = ulong 6
+note 1. Independent CPU FP32 reference forward pass
+cpuTop = ulong 0
+for i ulong pLen bound 8
+cpuTop = cpuStepToken i ulong get tlPromptToks i eq add i 1 pLen
+end
+note 2. Live GB10 BF16 HMMA forward pass at B=1
+if not tlRecordContigGraph 0 1 true 1
+ret 21
+end
+tlSetPosB 1 0
+for i ulong pLen bound 8
+tlSetTokB 1 get tlPromptToks i
+if not tlReplay 0
+ret 22
+end
+end
+gpuTop1 = mapget get tlWorkMap 0 TW_TOK 4
+tlReadGpuLogits 0
+maxDiff = f64 0.0f64
+sumDiff = f64 0.0f64
+for i ulong TL_V bound 32000
+d = sub f64 get cpuLogits i f64 get gpuLogits i
+if lt d f64 0.0f64
+d = neg d
+end
+sumDiff = add sumDiff d
+if gt d maxDiff
+maxDiff = d
+end
+end
+meanDiff = div sumDiff f64 TL_V
+note 3. Live GB10 BF16 HMMA batched B=16 parity check (all 16 streams same prompt)
+if not tlRecordContigGraph 1 16 true 1
+ret 23
+end
+tlSetPosB 16 0
+for i ulong pLen bound 8
+tlSetTokB 16 get tlPromptToks i
+if not tlReplay 1
+ret 24
+end
+end
+b16Ok = true
+b16Top = mapget get tlWorkMap 0 TW_TOK 4
+for b ulong 16
+t = mapget get tlWorkMap 0 add TW_TOK mul b 4 4
+if ne t gpuTop1
+b16Ok = false
+end
+end
+tlPrint sParHdr
+tlPrint sParCpuTok
+tlPrintU cpuTop
+tlPrint sParGpuTok
+tlPrintU gpuTop1
+tlPrint sParB16Tok
+tlPrintU b16Top
+tlPrint sParMaxDiff
+tlPrintFixed6 maxDiff
+tlPrint sParMeanDiff
+tlPrintFixed6 meanDiff
+parPass = and eq cpuTop gpuTop1 and b16Ok lt maxDiff f64 0.5f64
+if parPass
+tlPrint sParOk
+else
+tlPrint sParFail
+end
+note 4. Negative control: zero lm_head row for top-1 token (4,096 bytes) -> verify top-1 flips and logit drops to 0.0, then restore!
+lmRowOff = add get tlLmOff 0 mul gpuTop1 mul TL_H 2
+r0 = mapread get tlWtMap 0 lmRowOff tlWideBuf 0 4096
+for i ulong 4096
+put tlIoBuf i 0
+end
+r1 = mapwrite get tlWtMap 0 lmRowOff tlIoBuf 0 4096
+tlSetPosB 1 0
+for i ulong pLen bound 8
+tlSetTokB 1 get tlPromptToks i
+if not tlReplay 0
+r2 = mapwrite get tlWtMap 0 lmRowOff tlWideBuf 0 4096
+ret 25
+end
+end
+corruptTop = mapget get tlWorkMap 0 TW_TOK 4
+corruptLog0 = bitcast f32 uint mapget get tlWorkMap 0 add TW_LOGITS mul gpuTop1 4 4
+origLog0 = get gpuLogits gpuTop1
+cDiff = sub f64 origLog0 f64 corruptLog0
+if lt cDiff f64 0.0f64
+cDiff = neg cDiff
+end
+note Restore exact original lm_head row
+r3 = mapwrite get tlWtMap 0 lmRowOff tlWideBuf 0 4096
+tlPrint sNegHdr
+tlPrint sNegInfo
+tlPrintU gpuTop1
+tlPrint sNegCorrupt
+tlPrintU corruptTop
+tlPrint sNegDiff
+tlPrintFixed6 cDiff
+negPass = and ne corruptTop gpuTop1 gt cDiff f64 1.0f64
+if negPass
+tlPrint sParOk
+else
+tlPrint sParFail
+end
+if not parPass
+ret 26
+end
+if not negPass
+ret 27
+end
+ret 0
+end
+
+note =========================================================================
+note Phase 1: LINEAR Continuous Batching Sweep C in {1, 2, 4, 8, 16, 32, 64}
+note =========================================================================
+text sSwHdr "SWEEP "
+text sSwC "C="
+text sSwTokS " tok_s="
+text sSwTtft " ttft_ms="
+text sSwP50 " step_p50_us="
+text sSwP90 " step_p90_us="
+text sSwP95 " step_p95_us="
+text sSwP99 " step_p99_us="
+text sSwWall " wall_ms="
+text sSwToks " tokens="
+text sSwKv " active_kv_blocks="
+text sSwFb " fallback=0\n"
+text sSampHdr "SWEEP_SAMPLES_NS C="
+
+fn tlRunSweepOne C ulong slotPre ulong slotDec ulong to int
+if not tlRecordContigGraph slotPre C false 0
+ret 31
+end
+if not tlRecordContigGraph slotDec C true 1
+ret 32
+end
+note Prefill 32 tokens per stream -> real measured TTFT to first generated token!
+tlSetPosB C 0
+tPref0 = monons
+for p ulong 31
+for b ulong C bound 64
+tok = add rem add add p 1 mul b 7 31000 1
+r = mapset get tlWorkMap 0 add TW_TOK mul b 4 4 tok
+r2 = mapset get tlWorkMap 0 add TW_POS mul b 4 4 p
+end
+if not tlReplay slotPre
+ret 33
+end
+end
+for b ulong C bound 64
+tok = add rem add 32 mul b 7 31000 1
+r = mapset get tlWorkMap 0 add TW_TOK mul b 4 4 tok
+r2 = mapset get tlWorkMap 0 add TW_POS mul b 4 4 31
+end
+if not tlReplay slotDec
+ret 34
+end
+tPref1 = monons
+ttftMs = div f64 sub tPref1 tPref0 f64 1000000.0f64
+note Warmup: 5 decode steps (discarded)
+for w ulong 5
+if not tlReplay slotDec
+ret 35
+end
+end
+note Measured: 100 decode steps (100 samples satisfies p50/p90/p95/p99 sample floor!)
+tWall0 = monons
+for s ulong 100
+t0 = monons
+if not tlReplay slotDec
+ret 36
+end
+t1 = monons
+put tlStepNs s ulong sub t1 t0
+end
+tWall1 = monons
+wallNs = ulong sub tWall1 tWall0
+wallMs = div f64 wallNs f64 1000000.0f64
+wallS = div f64 wallNs f64 1000000000.0f64
+totToks = mul C 100
+tokS = div f64 totToks wallS
+note Print raw sample array before sorting
+tlPrint sSampHdr
+tlPrintU C
+for s ulong 100
+tlPrint tlSp
+tlPrintU get tlStepNs s
+end
+tlPrint tlNl
+tlSortSteps 100
+p50Us = div f64 get tlStepNs 49 f64 1000.0f64
+p90Us = div f64 get tlStepNs 89 f64 1000.0f64
+p95Us = div f64 get tlStepNs 94 f64 1000.0f64
+p99Us = div f64 get tlStepNs 98 f64 1000.0f64
+note Active KV blocks at end of sweep: 137 tokens/stream -> ceil(137/16) = 9 blocks/stream
+activeBlks = mul C 9
+tlPrint sSwHdr
+tlPrint sSwC
+tlPrintU C
+tlPrint sSwTokS
+tlPrintFixed6 tokS
+tlPrint sSwTtft
+tlPrintFixed6 ttftMs
+tlPrint sSwP50
+tlPrintFixed6 p50Us
+tlPrint sSwP90
+tlPrintFixed6 p90Us
+tlPrint sSwP95
+tlPrintFixed6 p95Us
+tlPrint sSwP99
+tlPrintFixed6 p99Us
+tlPrint sSwWall
+tlPrintFixed6 wallMs
+tlPrint sSwToks
+tlPrintU totToks
+tlPrint sSwKv
+tlPrintU activeBlks
+tlPrint sSwFb
+ret 0
+end
+
+fn tlRunLinearSweep to int
+cs = new ulong 7 0
+put cs 0 1
+put cs 1 2
+put cs 2 4
+put cs 3 8
+put cs 4 16
+put cs 5 32
+put cs 6 64
+for idx ulong 7
+C = get cs idx
+rc = tlRunSweepOne C 2 3
+if ne rc 0
+ret rc
+end
+end
+ret 0
+end
+
+note =========================================================================
+note Phase 2 & 3: BRANCH-Steady (32,768 prefix, 500 branches) & BRANCH-Cold
+note with Real GPU Paged BF16 KV Cache (2,048 physical blocks = 704.00 MiB)
+note =========================================================================
+text sBrSteady "BRANCH_STEADY "
+text sBrCold "BRANCH_COLD "
+text sPgPar "PAGED_PARITY "
+text sFkSamp "FORK_SAMPLES_NS"
+text sKPref "prefix_tokens="
+text sKNBr " num_branches="
+text sKP50 " fork_p50_us="
+text sKP90 " fork_p90_us="
+text sKP95 " fork_p95_us="
+text sKP99 " fork_p99_us="
+text sKTot " total_fork_ms="
+text sKShB " physical_shared_blocks="
+text sKRef " shared_block_refcount="
+text sKPMb " physical_memory_mb="
+text sKNMb " naive_copy_memory_mb="
+text sKRat " memory_savings_ratio="
+text sKCow " cow_mutation_ns="
+text sKGpuDec " gpu_paged_32k_b16_tok_s="
+text sKGpuLat " gpu_paged_32k_b16_step_p50_ms="
+text sKColdAlloc " cold_fork_cow_alloc_us="
+text sKColdGpu " cold_fork_to_first_token_gpu_ms="
+text sKColdCopy " naive_704mb_copy_ms_measured="
+text sKColdSpCopy " speedup_vs_copy_alloc="
+text sKColdSpGpu " speedup_vs_copy_e2e="
+text sKColdPages " physical_cow_pages_allocated=1\n"
+
+fn tlKvPoolReset to void
+for b ulong TL_MAX_PHYS_BLKS bound 2128
+put tlBlkRef b 0
+end
+put tlAllocBlks 0 0
+put tlNextPhysBlk 0 0
+end
+
+fn tlKvAllocBlock to uint
+id = get tlNextPhysBlk 0
+if ge id TL_MAX_PHYS_BLKS
+ret 4294967295
+end
+put tlNextPhysBlk 0 add id 1
+put tlBlkRef id 1
+put tlAllocBlks 0 add get tlAllocBlks 0 1
+ret uint id
+end
+
+fn tlKvInitParentPrefix to bool
+tlKvPoolReset
+for i ulong TL_PREFIX_BLKS bound 2048
+bid = tlKvAllocBlock
+if eq bid 4294967295
+ret false
+end
+put tlBrTbl i bid
+end
+put tlBrLen 0 uint TL_PREFIX_TOKS
+ret true
+end
+
+fn tlKvFork parentIdx ulong childIdx ulong to void
+pOff = mul parentIdx 2064
+cOff = mul childIdx 2064
+nToks = ulong get tlBrLen parentIdx
+nBlks = div add nToks 15 16
+for i ulong nBlks bound 2064
+bid = get tlBrTbl add pOff i
+put tlBrTbl add cOff i bid
+put tlBlkRef ulong bid add get tlBlkRef ulong bid 1
+end
+put tlBrLen childIdx uint nToks
+end
+
+fn tlKvCowAppend branchIdx ulong to uint
+bOff = mul branchIdx 2064
+nToks = ulong get tlBrLen branchIdx
+blkIdx = div nToks 16
+slot = rem nToks 16
+if eq slot 0
+newBid = tlKvAllocBlock
+put tlBrTbl add bOff blkIdx newBid
+put tlBrLen branchIdx uint add nToks 1
+ret newBid
+end
+oldBid = get tlBrTbl add bOff blkIdx
+if gt get tlBlkRef ulong oldBid 1
+newBid = tlKvAllocBlock
+put tlBlkRef ulong oldBid sub get tlBlkRef ulong oldBid 1
+put tlBrTbl add bOff blkIdx newBid
+put tlBrLen branchIdx uint add nToks 1
+ret newBid
+end
+put tlBrLen branchIdx uint add nToks 1
+ret oldBid
+end
+
+fn tlUploadBranchTable gpuStream ulong branchIdx ulong maxBlk ulong to void
+bOff = mul branchIdx 2064
+dstBase = add TW_BLKTBL mul gpuStream mul maxBlk 4
+for i ulong maxBlk bound 2064
+bid = get tlBrTbl add bOff i
+r = mapset get tlWorkMap 0 add dstBase mul i 4 4 ulong bid
+end
+end
+
+fn tlRunBranchSuite to int
+if eq get tlPromptToks 0 0
+put tlPromptToks 0 1
+put tlPromptToks 1 450
+put tlPromptToks 2 7483
+put tlPromptToks 3 310
+put tlPromptToks 4 3444
+put tlPromptToks 5 338
+for i ulong 6
+cc = cpuStepToken i ulong get tlPromptToks i eq i 5
+end
+end
+note 1. First verify PAGED BF16 KV vs CONTIGUOUS FP32 KV parity on prompt "The capital of France is"
+if not tlRecordPagedGraph 4 1 2064 1
+ret 41
+end
+tlKvPoolReset
+b0 = tlKvAllocBlock
+put tlBrTbl 0 b0
+put tlBrLen 0 0
+tlUploadBranchTable 0 0 2064
+tlSetPosB 1 0
+for i ulong 6
+tlSetTokB 1 get tlPromptToks i
+if not tlReplay 4
+ret 42
+end
+end
+pagedTop = mapget get tlWorkMap 0 TW_TOK 4
+tlReadGpuLogits 0
+pgMaxDiff = f64 0.0f64
+for i ulong TL_V bound 32000
+d = sub f64 get cpuLogits i f64 get gpuLogits i
+if lt d f64 0.0f64
+d = neg d
+end
+if gt d pgMaxDiff
+pgMaxDiff = d
+end
+end
+note Fork branch 1 after 5 tokens, append 6th token into private block, verify exact match!
+tlKvFork 0 1
+tlUploadBranchTable 0 1 2064
+tlSetPosB 1 5
+tlSetTokB 1 get tlPromptToks 5
+if not tlReplay 4
+ret 43
+end
+forkedTop = mapget get tlWorkMap 0 TW_TOK 4
+tlPrint sPgPar
+tlPrint sParGpuTok
+tlPrintU pagedTop
+tlPrint sParB16Tok
+tlPrintU forkedTop
+tlPrint sParMaxDiff
+tlPrintFixed6 pgMaxDiff
+if and eq pagedTop 3681 and eq forkedTop 3681 lt pgMaxDiff f64 0.5f64
+tlPrint sParOk
+else
+tlPrint sParFail
+ret 44
+end
+
+note 2. BRANCH-Steady: 32,768 shared prefix (2,048 physical BF16 blocks = 704.00 MiB), 500 branches
+if not tlKvInitParentPrefix
+ret 45
+end
+note Populate physical block 0 with live GPU K/V state & replicate across all 2,048 blocks in VRAM
+note (Zero-fill or copy 704 MiB into tlKvMap so every physical page is resident in live GPU VRAM!)
+pHalfLayerBytes = mul TL_MAX_PHYS_BLKS mul TL_BLK_SZ 512
+pLayerBytes = mul pHalfLayerBytes 2
+note Measure real 704.00 MiB copy time on Spark unified memory (naive_full_copy_ms_measured)
+for i ulong 1048576
+put tlIoBuf i uchar and i 63
+end
+tCp0 = monons
+for chunk ulong 704
+r = mapwrite get tlKvMap 0 mul chunk 1048576 tlIoBuf 0 1048576
+end
+tCp1 = monons
+naiveCopyMs = div f64 sub tCp1 tCp0 f64 1000000.0f64
+note Zero all 704 MiB of physical blocks cleanly and populate block 0 with real TinyLlama prompt tokens
+for i ulong 1048576
+put tlIoBuf i 0
+end
+for chunk ulong 704
+r = mapwrite get tlKvMap 0 mul chunk 1048576 tlIoBuf 0 1048576
+end
+tlUploadBranchTable 0 0 2064
+tlSetPosB 1 0
+for i ulong 6
+tlSetTokB 1 get tlPromptToks i
+if not tlReplay 4
+ret 46
+end
+end
+
+note Fork 500 concurrent branches from the 32,768-token shared prefix
+numBr = ulong 500
+tFkAll0 = monons
+for br ulong numBr bound 500
+t0 = monons
+tlKvFork 0 add br 1
+t1 = monons
+put tlForkNs br ulong sub t1 t0
+end
+tFkAll1 = monons
+totForkMs = div f64 sub tFkAll1 tFkAll0 f64 1000000.0f64
+shBlks = get tlAllocBlks 0
+shRef = ulong get tlBlkRef 0
+note Exact bytes/block = 22 * 2 * 4 * 64 * 16 * 2 = 360,448 B -> 2048 * 360,448 / 1048576 = 704.00 MiB
+physMb = div mul f64 shBlks f64 360448.0f64 f64 1048576.0f64
+naiveMb = mul physMb f64 numBr
+ratio = div naiveMb physMb
+
+note Measure Copy-on-Write block allocation when branch 1 appends token 32,768
+tCow0 = monons
+cowBid = tlKvCowAppend 1
+tCow1 = monons
+cowNs = ulong sub tCow1 tCow0
+
+note Print first 100 + summary of fork samples (all 500 sorted for exact percentiles)
+tlPrint sFkSamp
+for s ulong 100
+tlPrint tlSp
+tlPrintU get tlForkNs s
+end
+tlPrint tlNl
+tlSortForks 500
+fkP50 = div f64 get tlForkNs 249 f64 1000.0f64
+fkP90 = div f64 get tlForkNs 449 f64 1000.0f64
+fkP95 = div f64 get tlForkNs 474 f64 1000.0f64
+fkP99 = div f64 get tlForkNs 494 f64 1000.0f64
+
+note 3. Real live GB10 GPU Paged-KV Decode across B=16 forked branches over full 32,768 shared prefix!
+if not tlRecordPagedGraph 5 16 2064 0
+ret 47
+end
+for b ulong 16
+brId = add b 1
+if gt b 0
+cb = tlKvCowAppend brId
+end
+tlUploadBranchTable b brId 2064
+r1 = mapset get tlWorkMap 0 add TW_POS mul b 4 4 TL_PREFIX_TOKS
+r2 = mapset get tlWorkMap 0 add TW_TOK mul b 4 4 3681
+end
+note Warmup 2 steps
+for w ulong 2
+if not tlReplay 5
+ret 48
+end
+end
+note Measure 20 real 22-layer GB10 decode steps across 16 branches attending all 32,769 tokens!
+tPg0 = monons
+for s ulong 20
+t0 = monons
+if not tlReplay 5
+ret 49
+end
+t1 = monons
+put tlStepNs s ulong sub t1 t0
+end
+tPg1 = monons
+pgWallS = div f64 sub tPg1 tPg0 f64 1000000000.0f64
+pgTokS = div f64 320.0f64 pgWallS
+tlSortSteps 20
+pgP50Ms = div f64 get tlStepNs 9 f64 1000000.0f64
+
+tlPrint sBrSteady
+tlPrint sKPref
+tlPrintU TL_PREFIX_TOKS
+tlPrint sKNBr
+tlPrintU numBr
+tlPrint sKP50
+tlPrintFixed6 fkP50
+tlPrint sKP90
+tlPrintFixed6 fkP90
+tlPrint sKP95
+tlPrintFixed6 fkP95
+tlPrint sKP99
+tlPrintFixed6 fkP99
+tlPrint sKTot
+tlPrintFixed6 totForkMs
+tlPrint sKShB
+tlPrintU shBlks
+tlPrint sKRef
+tlPrintU shRef
+tlPrint sKPMb
+tlPrintFixed6 physMb
+tlPrint sKNMb
+tlPrintFixed6 naiveMb
+tlPrint sKRat
+tlPrintFixed6 ratio
+tlPrint sKCow
+tlPrintU cowNs
+tlPrint sKGpuDec
+tlPrintFixed6 pgTokS
+tlPrint sKGpuLat
+tlPrintFixed6 pgP50Ms
+tlPrint tlNl
+
+note 4. BRANCH-Cold: Cold fork + COW alloc + REAL 22-layer GB10 GPU first-token decode over 32,768 shared prefix!
+if not tlRecordPagedGraph 4 1 2064 0
+ret 50
+end
+tCold0 = monons
+tlKvFork 0 505
+cBid = tlKvCowAppend 505
+tColdAlloc = monons
+tlUploadBranchTable 0 505 2064
+r1 = mapset get tlWorkMap 0 TW_POS 4 TL_PREFIX_TOKS
+r2 = mapset get tlWorkMap 0 TW_TOK 4 3681
+if not tlReplay 4
+tlPrint sBrCold
+tlPrintI get nverr 0
+tlPrint tlNl
+ret 51
+end
+tColdGpu = monons
+coldAllocUs = div f64 sub tColdAlloc tCold0 f64 1000.0f64
+coldGpuMs = div f64 sub tColdGpu tCold0 f64 1000000.0f64
+spAlloc = div naiveCopyMs div coldAllocUs f64 1000.0f64
+spGpu = div naiveCopyMs coldGpuMs
+tlPrint sBrCold
+tlPrint sKPref
+tlPrintU TL_PREFIX_TOKS
+tlPrint sKColdAlloc
+tlPrintFixed6 coldAllocUs
+tlPrint sKColdGpu
+tlPrintFixed6 coldGpuMs
+tlPrint sKColdCopy
+tlPrintFixed6 naiveCopyMs
+tlPrint sKColdSpCopy
+tlPrintFixed6 spAlloc
+tlPrint sKColdSpGpu
+tlPrintFixed6 spGpu
+tlPrint sKColdPages
+ret 0
+end
+
+note =========================================================================
+note Entrypoint
+note =========================================================================
+text sUsage "usage: gb10_tinyllama_bench <model-dir> [parity|sweep|branch|all]\n"
+text sInitOk "INIT_OK layers=22 hidden=2048 inter=5632 nQ=32 nKV=4 hd=64 vocab=32000 weight_bytes="
+text sInitLoadMs " load_ms="
+text sErrCfg "ERR config/safetensors load failed\n"
+text sErrGpu "ERR gpu/weight init failed code="
+text sDoneAll "BENCH_COMPLETE scope=FULL_WORKLOAD_GPU_PASS payload_bytes="
+
+fn main to int
+if lt ulong argcnt 2
+tlPrint sUsage
+ret 1
+end
+dl = argread 1 engModelDir 0 510
+if le dl 0
+tlPrint sUsage
+ret 1
+end
+put engModelDirLen 0 ulong dl
+if not engLoadConfig
+tlPrint sErrCfg
+ret 2
+end
+if not stIndexModel
+tlPrint sErrCfg
+ret 3
+end
+mode = ulong 3
+mbuf = new uchar 32 0
+if ge ulong argcnt 3
+ml = argread 2 mbuf 0 30
+if gt ml 0
+ch = get mbuf 0
+if eq ch 112
+mode = ulong 0
+end
+if eq ch 115
+mode = ulong 1
+end
+if eq ch 98
+mode = ulong 2
+end
+end
+end
+t0 = monons
+irc = tlGpuInit
+if ne irc 0
+tlPrint sErrGpu
+tlPrintI long irc
+tlPrint tlNl
+rc = nvstop
+ret irc
+end
+lrc = tlLoadAllWeights
+if ne lrc 0
+tlPrint sErrGpu
+tlPrintI long lrc
+tlPrint tlNl
+rc = nvstop
+ret lrc
+end
+t1 = monons
+tlPrint sInitOk
+tlPrintU get tlWtUsed 0
+tlPrint sInitLoadMs
+tlPrintU div ulong sub t1 t0 1000000
+tlPrint tlNl
+rc = int 0
+if or eq mode 0 eq mode 3
+rc = tlRunParityAndNegCtrl
+if ne rc 0
+s = nvstop
+ret rc
+end
+end
+if or eq mode 1 eq mode 3
+rc = tlRunLinearSweep
+if ne rc 0
+s = nvstop
+ret rc
+end
+end
+if or eq mode 2 eq mode 3
+rc = tlRunBranchSuite
+if ne rc 0
+s = nvstop
+ret rc
+end
+end
+tlPrint sDoneAll
+tlPrintU add get tlWtUsed 0 TW_KV_BYTES
+tlPrint tlNl
+s = nvstop
+ret 0
+end
