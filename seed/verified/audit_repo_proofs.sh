@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/verified/audit_repo_proofs.sh
 #
 # Fail-closed repository-wide Evidentia OMEV02 proof audit & zero-axiom gate.

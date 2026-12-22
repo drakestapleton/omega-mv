@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Repository-Wide Evidentia `OMEV02` Proof & Zero-Axiom Audit
 
 This document records the complete, fail-closed audit of **every tracked `.evp` proof file across the entire `omega-mv` repository outside `evidence/` and `seed/verified/`** (`54 / 54` files), together with a repository-wide zero-axiom / zero-`sorry` / zero-`admit` / zero-`opaque` / zero-`quot` static audit across **all `90` `.evp` files** (`54` repo + `36` under `seed/verified/proofs/`, plus `2` pinned upstream native bases) and **all 49 tracked historical `.lean` files**.

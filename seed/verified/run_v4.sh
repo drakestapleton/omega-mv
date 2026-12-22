@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/verified/run_v4.sh -- Fail-closed verification gate for omc_v4 (self-hosting OM-2 compiler).
 #
 #   Stage A: 3-strand independent bootstrap of omc_v4_s0 (Strand 1 seed0.hex, Strand 2 seedB0.b0,

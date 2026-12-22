@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # seed/verified/run_v3.sh: Fail-closed pure-Omega build & verification runner for omc_v3.
 # Compiles omc_v3 (2x bit-exact), test_v3 (2x bit-exact), and unmodified seed/rv64/rv64_sim.om.
 # Runs omega-inspector strict scan, selftest (16/16), test_v3 (24 codecs, 28 opt0/opt31 matrix
