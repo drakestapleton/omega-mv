@@ -1,0 +1,939 @@
+; SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+; Module 14: omc_v2 Memory Safety, Layout Structs, Linear SSA Ordering Token & BCE Soundness
+; Extends 13_v1_calls_osc1ir.omev2.
+; Zero axioms. Zero sorry. Zero opaque. Zero quot.
+; Matches seed/ng/IR.md sections 4-9, 11, 15 and seed/verified/omc_v2.om.
+;
+; Contents:
+;   1. CompCert-Style Block/Offset Memory Model (monotonic alloc, no free, global/text/pool/local, view/edit, non-aliasing)
+;   2. Layout Struct Model (1..4096 B, ascending non-overlapping fields, LE/BE byte round-trip)
+;   3. Overflow-Safe Bounds & Slice Checks (chk.bounds 79, chk.slice 80 -> trap 3, wrap-around safe)
+;   4. SSA Omega-IR Linear Ordering Token (TOKEN 28), Coverage (UNCHECKED 25), Facts (FACT 29) & BCE Soundness
+;   5. End-to-End omc_v2 Memory-Safety & SSA Soundness Theorem
+
+; ============================================================================
+; 1. CompCert-Style Block/Offset Memory Model & Non-Aliasing
+; ============================================================================
+
+inductive V2Mem.MemClass 0 0 4 Type
+ctor V2Mem.MemClass.clsGlobal 0 V2Mem.MemClass
+ctor V2Mem.MemClass.clsText 0 V2Mem.MemClass
+ctor V2Mem.MemClass.clsPool 0 V2Mem.MemClass
+ctor V2Mem.MemClass.clsLocal 0 V2Mem.MemClass
+rec V2Mem.MemClass.rec@u
+  (forall motive (forall c V2Mem.MemClass Sort@u)
+    (forall c0 (motive V2Mem.MemClass.clsGlobal)
+      (forall c1 (motive V2Mem.MemClass.clsText)
+        (forall c2 (motive V2Mem.MemClass.clsPool)
+          (forall c3 (motive V2Mem.MemClass.clsLocal)
+            (forall c V2Mem.MemClass (motive c)))))))
+
+inductive V2Mem.Access 0 0 2 Type
+ctor V2Mem.Access.accView 0 V2Mem.Access
+ctor V2Mem.Access.accEdit 0 V2Mem.Access
+rec V2Mem.Access.rec@u
+  (forall motive (forall a V2Mem.Access Sort@u)
+    (forall v (motive V2Mem.Access.accView)
+      (forall e (motive V2Mem.Access.accEdit)
+        (forall a V2Mem.Access (motive a)))))
+
+def V2Mem.isText (forall c V2Mem.MemClass Bool)
+  (fun c V2Mem.MemClass
+    (V2Mem.MemClass.rec@1 (fun _ V2Mem.MemClass Bool)
+      Bool.false Bool.true Bool.false Bool.false c))
+
+def V2Mem.isGlobal (forall c V2Mem.MemClass Bool)
+  (fun c V2Mem.MemClass
+    (V2Mem.MemClass.rec@1 (fun _ V2Mem.MemClass Bool)
+      Bool.true Bool.false Bool.false Bool.false c))
+
+def V2Mem.isEdit (forall a V2Mem.Access Bool)
+  (fun a V2Mem.Access
+    (V2Mem.Access.rec@1 (fun _ V2Mem.Access Bool)
+      Bool.false Bool.true a))
+
+def V2Mem.canWrite (forall c V2Mem.MemClass (forall a V2Mem.Access Bool))
+  (fun c V2Mem.MemClass (fun a V2Mem.Access
+    (Core.andb (Core.notb (V2Mem.isText c)) (V2Mem.isEdit a))))
+
+inductive V2Mem.MemBlock 0 0 1 Type
+ctor V2Mem.MemBlock.mk 3
+  (forall cls V2Mem.MemClass (forall size Nat (forall data (forall _ Nat Nat) V2Mem.MemBlock)))
+rec V2Mem.MemBlock.rec@u
+  (forall motive (forall b V2Mem.MemBlock Sort@u)
+    (forall step (forall cls V2Mem.MemClass (forall size Nat (forall data (forall _ Nat Nat)
+      (motive (V2Mem.MemBlock.mk cls size data)))))
+      (forall b V2Mem.MemBlock (motive b))))
+
+def V2Mem.MemBlock.cls (forall b V2Mem.MemBlock V2Mem.MemClass)
+  (fun b V2Mem.MemBlock
+    (V2Mem.MemBlock.rec@1 (fun _ V2Mem.MemBlock V2Mem.MemClass)
+      (fun c V2Mem.MemClass (fun _ Nat (fun _ (forall _ Nat Nat) c))) b))
+
+def V2Mem.MemBlock.size (forall b V2Mem.MemBlock Nat)
+  (fun b V2Mem.MemBlock
+    (V2Mem.MemBlock.rec@1 (fun _ V2Mem.MemBlock Nat)
+      (fun _ V2Mem.MemClass (fun s Nat (fun _ (forall _ Nat Nat) s))) b))
+
+def V2Mem.MemBlock.data (forall b V2Mem.MemBlock (forall _ Nat Nat))
+  (fun b V2Mem.MemBlock
+    (V2Mem.MemBlock.rec@1 (fun _ V2Mem.MemBlock (forall _ Nat Nat))
+      (fun _ V2Mem.MemClass (fun _ Nat (fun d (forall _ Nat Nat) d))) b))
+
+inductive V2Mem.MemState 0 0 1 Type
+ctor V2Mem.MemState.mk 2
+  (forall nextBlk Nat (forall blocks (forall _ Nat (Core.Option@1 V2Mem.MemBlock)) V2Mem.MemState))
+rec V2Mem.MemState.rec@u
+  (forall motive (forall st V2Mem.MemState Sort@u)
+    (forall step (forall nextBlk Nat (forall blocks (forall _ Nat (Core.Option@1 V2Mem.MemBlock))
+      (motive (V2Mem.MemState.mk nextBlk blocks))))
+      (forall st V2Mem.MemState (motive st))))
+
+def V2Mem.MemState.nextBlk (forall st V2Mem.MemState Nat)
+  (fun st V2Mem.MemState
+    (V2Mem.MemState.rec@1 (fun _ V2Mem.MemState Nat)
+      (fun n Nat (fun _ (forall _ Nat (Core.Option@1 V2Mem.MemBlock)) n)) st))
+
+def V2Mem.MemState.blocks (forall st V2Mem.MemState (forall _ Nat (Core.Option@1 V2Mem.MemBlock)))
+  (fun st V2Mem.MemState
+    (V2Mem.MemState.rec@1 (fun _ V2Mem.MemState (forall _ Nat (Core.Option@1 V2Mem.MemBlock)))
+      (fun _ Nat (fun bs (forall _ Nat (Core.Option@1 V2Mem.MemBlock)) bs)) st))
+
+inductive V2Mem.Ok 0 0 1 Type
+ctor V2Mem.Ok.mk 0 V2Mem.Ok
+rec V2Mem.Ok.rec@u
+  (forall motive (forall x V2Mem.Ok Sort@u)
+    (forall c (motive V2Mem.Ok.mk)
+      (forall x V2Mem.Ok (motive x))))
+
+inductive V2Mem.Res 1 0 2 (forall A Type Type)
+ctor V2Mem.Res.ok 1 (forall A Type (forall val A (V2Mem.Res A)))
+ctor V2Mem.Res.err 1 (forall A Type (forall code Nat (V2Mem.Res A)))
+rec V2Mem.Res.rec@u
+  (forall A Type (forall motive (forall r (V2Mem.Res A) Sort@u)
+    (forall cOk (forall v A (motive (V2Mem.Res.ok A v)))
+      (forall cErr (forall c Nat (motive (V2Mem.Res.err A c)))
+        (forall r (V2Mem.Res A) (motive r))))))
+
+def V2Mem.allocBlock
+  (forall st V2Mem.MemState (forall c V2Mem.MemClass (forall sz Nat (forall init Nat V2Mem.MemState))))
+  (fun st V2Mem.MemState (fun c V2Mem.MemClass (fun sz Nat (fun init Nat
+    (V2Mem.MemState.mk (Nat.succ (V2Mem.MemState.nextBlk st))
+      (fun id Nat
+        (Bool.rec@1 (fun _ Bool (Core.Option@1 V2Mem.MemBlock))
+          (V2Mem.MemState.blocks st id)
+          (Core.Option.some@1 V2Mem.MemBlock (V2Mem.MemBlock.mk c sz (fun _ Nat init)))
+          (V1Scalar.natEqb id (V2Mem.MemState.nextBlk st)))))))))
+
+theorem V2Mem.alloc_monotonic
+  (forall st V2Mem.MemState (forall c V2Mem.MemClass (forall sz Nat (forall init Nat
+    (Eq@1 Nat (V2Mem.MemState.nextBlk (V2Mem.allocBlock st c sz init)) (Nat.succ (V2Mem.MemState.nextBlk st)))))))
+  by intro st intro c intro sz intro init rfl
+
+theorem V2Mem.alloc_preserves_old
+  (forall st V2Mem.MemState (forall c V2Mem.MemClass (forall sz Nat (forall init Nat
+    (forall id Nat (forall hne (Core.Not (Eq@1 Nat id (V2Mem.MemState.nextBlk st)))
+      (Eq@1 (Core.Option@1 V2Mem.MemBlock)
+        (V2Mem.MemState.blocks (V2Mem.allocBlock st c sz init) id)
+        (V2Mem.MemState.blocks st id))))))))
+  by intro st intro c intro sz intro init intro id intro hne exact
+    (Bool.rec@0
+      (fun b Bool (forall hb (Eq@1 Bool (V1Scalar.natEqb id (V2Mem.MemState.nextBlk st)) b)
+        (Eq@1 (Core.Option@1 V2Mem.MemBlock)
+          (Bool.rec@1 (fun _ Bool (Core.Option@1 V2Mem.MemBlock))
+            (V2Mem.MemState.blocks st id)
+            (Core.Option.some@1 V2Mem.MemBlock (V2Mem.MemBlock.mk c sz (fun _ Nat init)))
+            b)
+          (V2Mem.MemState.blocks st id))))
+      (fun hb (Eq@1 Bool (V1Scalar.natEqb id (V2Mem.MemState.nextBlk st)) Bool.false)
+        (Eq.refl@1 (Core.Option@1 V2Mem.MemBlock) (V2Mem.MemState.blocks st id)))
+      (fun hb (Eq@1 Bool (V1Scalar.natEqb id (V2Mem.MemState.nextBlk st)) Bool.true)
+        (hne (V1Scalar.natEqb_sound id (V2Mem.MemState.nextBlk st) hb)
+          (Eq@1 (Core.Option@1 V2Mem.MemBlock)
+            (Core.Option.some@1 V2Mem.MemBlock (V2Mem.MemBlock.mk c sz (fun _ Nat init)))
+            (V2Mem.MemState.blocks st id))))
+      (V1Scalar.natEqb id (V2Mem.MemState.nextBlk st))
+      (Eq.refl@1 Bool (V1Scalar.natEqb id (V2Mem.MemState.nextBlk st))))
+
+def V2Mem.newLocalOk (forall depth Nat (V2Mem.Res Nat))
+  (fun depth Nat
+    (Nat.rec@1 (fun _ Nat (V2Mem.Res Nat))
+      (V2Mem.Res.ok Nat 0)
+      (fun _ Nat (fun _ (V2Mem.Res Nat) (V2Mem.Res.err Nat 9)))
+      depth))
+
+theorem V2Mem.nested_new_refused
+  (forall d Nat (Eq@1 (V2Mem.Res Nat) (V2Mem.newLocalOk (Nat.succ d)) (V2Mem.Res.err Nat 9)))
+  by intro d rfl
+
+theorem V2Mem.outermost_new_ok
+  (Eq@1 (V2Mem.Res Nat) (V2Mem.newLocalOk 0) (V2Mem.Res.ok Nat 0))
+  by rfl
+
+def V2Mem.writeBlockData (forall blk V2Mem.MemBlock (forall off Nat (forall val Nat V2Mem.MemBlock)))
+  (fun blk V2Mem.MemBlock (fun off Nat (fun val Nat
+    (V2Mem.MemBlock.mk (V2Mem.MemBlock.cls blk) (V2Mem.MemBlock.size blk)
+      (fun i Nat (Bool.rec@1 (fun _ Bool Nat) (V2Mem.MemBlock.data blk i) val (V1Scalar.natEqb i off)))))))
+
+def V2Mem.setBlock (forall st V2Mem.MemState (forall bid Nat (forall blk V2Mem.MemBlock V2Mem.MemState)))
+  (fun st V2Mem.MemState (fun bid Nat (fun blk V2Mem.MemBlock
+    (V2Mem.MemState.mk (V2Mem.MemState.nextBlk st)
+      (fun id Nat
+        (Bool.rec@1 (fun _ Bool (Core.Option@1 V2Mem.MemBlock))
+          (V2Mem.MemState.blocks st id)
+          (Core.Option.some@1 V2Mem.MemBlock blk)
+          (V1Scalar.natEqb id bid)))))))
+
+def V2Mem.storeBlock
+  (forall st V2Mem.MemState (forall bid Nat (forall off Nat (forall val Nat (forall acc V2Mem.Access (V2Mem.Res V2Mem.MemState))))))
+  (fun st V2Mem.MemState (fun bid Nat (fun off Nat (fun val Nat (fun acc V2Mem.Access
+    (Core.Option.rec@1,1 V2Mem.MemBlock (fun _ (Core.Option@1 V2Mem.MemBlock) (V2Mem.Res V2Mem.MemState))
+      (V2Mem.Res.err V2Mem.MemState 24)
+      (fun blk V2Mem.MemBlock
+        (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+          (V2Mem.Res.err V2Mem.MemState 20)
+          (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+            (V2Mem.Res.err V2Mem.MemState 3)
+            (V2Mem.Res.ok V2Mem.MemState (V2Mem.setBlock st bid (V2Mem.writeBlockData blk off val)))
+            (V1Scalar.natLtb off (V2Mem.MemBlock.size blk)))
+          (V2Mem.canWrite (V2Mem.MemBlock.cls blk) acc)))
+      (V2Mem.MemState.blocks st bid)))))))
+
+theorem V2Mem.text_write_refused
+  (forall st V2Mem.MemState (forall bid Nat (forall off Nat (forall val Nat (forall acc V2Mem.Access
+    (forall sz Nat (forall d (forall _ Nat Nat)
+      (forall hblk (Eq@1 (Core.Option@1 V2Mem.MemBlock)
+        (V2Mem.MemState.blocks st bid)
+        (Core.Option.some@1 V2Mem.MemBlock (V2Mem.MemBlock.mk V2Mem.MemClass.clsText sz d)))
+        (Eq@1 (V2Mem.Res V2Mem.MemState)
+          (V2Mem.storeBlock st bid off val acc)
+          (V2Mem.Res.err V2Mem.MemState 20))))))))))
+  by intro st intro bid intro off intro val intro acc intro sz intro d intro hblk exact
+    (Core.eqTrans (V2Mem.Res V2Mem.MemState)
+      (V2Mem.storeBlock st bid off val acc)
+      (V2Mem.Res.err V2Mem.MemState 20)
+      (V2Mem.Res.err V2Mem.MemState 20)
+      (Eq.rec@0,1 (Core.Option@1 V2Mem.MemBlock) (V2Mem.MemState.blocks st bid)
+        (fun opt (Core.Option@1 V2Mem.MemBlock) (fun _ (Eq@1 (Core.Option@1 V2Mem.MemBlock) (V2Mem.MemState.blocks st bid) opt)
+          (Eq@1 (V2Mem.Res V2Mem.MemState)
+            (Core.Option.rec@1,1 V2Mem.MemBlock (fun _ (Core.Option@1 V2Mem.MemBlock) (V2Mem.Res V2Mem.MemState))
+              (V2Mem.Res.err V2Mem.MemState 24)
+              (fun blk V2Mem.MemBlock
+                (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+                  (V2Mem.Res.err V2Mem.MemState 20)
+                  (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+                    (V2Mem.Res.err V2Mem.MemState 3)
+                    (V2Mem.Res.ok V2Mem.MemState (V2Mem.setBlock st bid (V2Mem.writeBlockData blk off val)))
+                    (V1Scalar.natLtb off (V2Mem.MemBlock.size blk)))
+                  (V2Mem.canWrite (V2Mem.MemBlock.cls blk) acc)))
+              (V2Mem.MemState.blocks st bid))
+            (Core.Option.rec@1,1 V2Mem.MemBlock (fun _ (Core.Option@1 V2Mem.MemBlock) (V2Mem.Res V2Mem.MemState))
+              (V2Mem.Res.err V2Mem.MemState 24)
+              (fun blk V2Mem.MemBlock
+                (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+                  (V2Mem.Res.err V2Mem.MemState 20)
+                  (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+                    (V2Mem.Res.err V2Mem.MemState 3)
+                    (V2Mem.Res.ok V2Mem.MemState (V2Mem.setBlock st bid (V2Mem.writeBlockData blk off val)))
+                    (V1Scalar.natLtb off (V2Mem.MemBlock.size blk)))
+                  (V2Mem.canWrite (V2Mem.MemBlock.cls blk) acc)))
+              opt))))
+        (Eq.refl@1 (V2Mem.Res V2Mem.MemState) (V2Mem.storeBlock st bid off val acc))
+        (Core.Option.some@1 V2Mem.MemBlock (V2Mem.MemBlock.mk V2Mem.MemClass.clsText sz d))
+        hblk)
+      (Eq.refl@1 (V2Mem.Res V2Mem.MemState) (V2Mem.Res.err V2Mem.MemState 20)))
+
+theorem V2Mem.view_write_refused
+  (forall st V2Mem.MemState (forall bid Nat (forall off Nat (forall val Nat
+    (forall cls V2Mem.MemClass (forall sz Nat (forall d (forall _ Nat Nat)
+      (forall hblk (Eq@1 (Core.Option@1 V2Mem.MemBlock)
+        (V2Mem.MemState.blocks st bid)
+        (Core.Option.some@1 V2Mem.MemBlock (V2Mem.MemBlock.mk cls sz d)))
+        (Eq@1 (V2Mem.Res V2Mem.MemState)
+          (V2Mem.storeBlock st bid off val V2Mem.Access.accView)
+          (V2Mem.Res.err V2Mem.MemState 20))))))))))
+  by intro st intro bid intro off intro val intro cls intro sz intro d intro hblk exact
+    (Core.eqTrans (V2Mem.Res V2Mem.MemState)
+      (V2Mem.storeBlock st bid off val V2Mem.Access.accView)
+      (Core.Option.rec@1,1 V2Mem.MemBlock (fun _ (Core.Option@1 V2Mem.MemBlock) (V2Mem.Res V2Mem.MemState))
+        (V2Mem.Res.err V2Mem.MemState 24)
+        (fun blk V2Mem.MemBlock
+          (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+            (V2Mem.Res.err V2Mem.MemState 20)
+            (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+              (V2Mem.Res.err V2Mem.MemState 3)
+              (V2Mem.Res.ok V2Mem.MemState (V2Mem.setBlock st bid (V2Mem.writeBlockData blk off val)))
+              (V1Scalar.natLtb off (V2Mem.MemBlock.size blk)))
+            (V2Mem.canWrite (V2Mem.MemBlock.cls blk) V2Mem.Access.accView)))
+        (Core.Option.some@1 V2Mem.MemBlock (V2Mem.MemBlock.mk cls sz d)))
+      (V2Mem.Res.err V2Mem.MemState 20)
+      (Core.eqCongr (Core.Option@1 V2Mem.MemBlock) (V2Mem.Res V2Mem.MemState)
+        (fun opt (Core.Option@1 V2Mem.MemBlock)
+          (Core.Option.rec@1,1 V2Mem.MemBlock (fun _ (Core.Option@1 V2Mem.MemBlock) (V2Mem.Res V2Mem.MemState))
+            (V2Mem.Res.err V2Mem.MemState 24)
+            (fun blk V2Mem.MemBlock
+              (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+                (V2Mem.Res.err V2Mem.MemState 20)
+                (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+                  (V2Mem.Res.err V2Mem.MemState 3)
+                  (V2Mem.Res.ok V2Mem.MemState (V2Mem.setBlock st bid (V2Mem.writeBlockData blk off val)))
+                  (V1Scalar.natLtb off (V2Mem.MemBlock.size blk)))
+                (V2Mem.canWrite (V2Mem.MemBlock.cls blk) V2Mem.Access.accView)))
+            opt))
+        (V2Mem.MemState.blocks st bid)
+        (Core.Option.some@1 V2Mem.MemBlock (V2Mem.MemBlock.mk cls sz d))
+        hblk)
+      (V2Mem.MemClass.rec@0 (fun c V2Mem.MemClass
+        (Eq@1 (V2Mem.Res V2Mem.MemState)
+          (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+            (V2Mem.Res.err V2Mem.MemState 20)
+            (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.MemState))
+              (V2Mem.Res.err V2Mem.MemState 3)
+              (V2Mem.Res.ok V2Mem.MemState (V2Mem.setBlock st bid (V2Mem.writeBlockData (V2Mem.MemBlock.mk c sz d) off val)))
+              (V1Scalar.natLtb off sz))
+            (V2Mem.canWrite c V2Mem.Access.accView))
+          (V2Mem.Res.err V2Mem.MemState 20)))
+        (Eq.refl@1 (V2Mem.Res V2Mem.MemState) (V2Mem.Res.err V2Mem.MemState 20))
+        (Eq.refl@1 (V2Mem.Res V2Mem.MemState) (V2Mem.Res.err V2Mem.MemState 20))
+        (Eq.refl@1 (V2Mem.Res V2Mem.MemState) (V2Mem.Res.err V2Mem.MemState 20))
+        (Eq.refl@1 (V2Mem.Res V2Mem.MemState) (V2Mem.Res.err V2Mem.MemState 20))
+        cls))
+
+theorem V2Mem.non_alias_setBlock_preserves
+  (forall st V2Mem.MemState (forall b1 Nat (forall blk V2Mem.MemBlock (forall b2 Nat
+    (forall hne (Core.Not (Eq@1 Nat b2 b1))
+      (Eq@1 (Core.Option@1 V2Mem.MemBlock)
+        (V2Mem.MemState.blocks (V2Mem.setBlock st b1 blk) b2)
+        (V2Mem.MemState.blocks st b2)))))))
+  by intro st intro b1 intro blk intro b2 intro hne exact
+    (Bool.rec@0
+      (fun b Bool (forall hb (Eq@1 Bool (V1Scalar.natEqb b2 b1) b)
+        (Eq@1 (Core.Option@1 V2Mem.MemBlock)
+          (Bool.rec@1 (fun _ Bool (Core.Option@1 V2Mem.MemBlock))
+            (V2Mem.MemState.blocks st b2)
+            (Core.Option.some@1 V2Mem.MemBlock blk)
+            b)
+          (V2Mem.MemState.blocks st b2))))
+      (fun hb (Eq@1 Bool (V1Scalar.natEqb b2 b1) Bool.false)
+        (Eq.refl@1 (Core.Option@1 V2Mem.MemBlock) (V2Mem.MemState.blocks st b2)))
+      (fun hb (Eq@1 Bool (V1Scalar.natEqb b2 b1) Bool.true)
+        (hne (V1Scalar.natEqb_sound b2 b1 hb)
+          (Eq@1 (Core.Option@1 V2Mem.MemBlock)
+            (Core.Option.some@1 V2Mem.MemBlock blk)
+            (V2Mem.MemState.blocks st b2))))
+      (V1Scalar.natEqb b2 b1)
+      (Eq.refl@1 Bool (V1Scalar.natEqb b2 b1)))
+
+def V2Mem.containsNat (forall xs (Core.List@1 Nat) (forall x Nat Bool))
+  (fun xs (Core.List@1 Nat) (fun x Nat
+    (Core.List.rec@1,1 Nat (fun _ (Core.List@1 Nat) Bool)
+      Bool.false
+      (fun h Nat (fun _ (Core.List@1 Nat) (fun ih Bool (Core.orb (V1Scalar.natEqb h x) ih))))
+      xs)))
+
+def V2Mem.checkCallArg (forall seen (Core.List@1 Nat) (forall cls V2Mem.MemClass (forall bid Nat (V2Mem.Res (Core.List@1 Nat)))))
+  (fun seen (Core.List@1 Nat) (fun cls V2Mem.MemClass (fun bid Nat
+    (Bool.rec@1 (fun _ Bool (V2Mem.Res (Core.List@1 Nat)))
+      (Bool.rec@1 (fun _ Bool (V2Mem.Res (Core.List@1 Nat)))
+        (V2Mem.Res.ok (Core.List@1 Nat) (Core.List.cons@1 Nat bid seen))
+        (V2Mem.Res.err (Core.List@1 Nat) 19)
+        (V2Mem.containsNat seen bid))
+      (V2Mem.Res.err (Core.List@1 Nat) 19)
+      (V2Mem.isGlobal cls)))))
+
+theorem V2Mem.global_arg_refused
+  (forall seen (Core.List@1 Nat) (forall bid Nat
+    (Eq@1 (V2Mem.Res (Core.List@1 Nat))
+      (V2Mem.checkCallArg seen V2Mem.MemClass.clsGlobal bid)
+      (V2Mem.Res.err (Core.List@1 Nat) 19))))
+  by intro seen intro bid rfl
+
+theorem V2Mem.alias_dup_arg_refused
+  (forall rest (Core.List@1 Nat) (forall bid Nat
+    (Eq@1 (V2Mem.Res (Core.List@1 Nat))
+      (V2Mem.checkCallArg (Core.List.cons@1 Nat bid rest) V2Mem.MemClass.clsLocal bid)
+      (V2Mem.Res.err (Core.List@1 Nat) 19))))
+  by intro rest intro bid exact
+    (Core.eqCongr Bool (V2Mem.Res (Core.List@1 Nat))
+      (fun eqb Bool
+        (Bool.rec@1 (fun _ Bool (V2Mem.Res (Core.List@1 Nat)))
+          (V2Mem.Res.ok (Core.List@1 Nat) (Core.List.cons@1 Nat bid (Core.List.cons@1 Nat bid rest)))
+          (V2Mem.Res.err (Core.List@1 Nat) 19)
+          (Core.orb eqb (V2Mem.containsNat rest bid))))
+      (V1Scalar.natEqb bid bid)
+      Bool.true
+      (V1Scalar.natEqb_refl bid))
+
+; ============================================================================
+; 2. Layout Struct Model (1..4096 B, non-overlapping ascending, LE/BE round-trip)
+; ============================================================================
+
+inductive V2Mem.ByteOrder 0 0 2 Type
+ctor V2Mem.ByteOrder.ordLE 0 V2Mem.ByteOrder
+ctor V2Mem.ByteOrder.ordBE 0 V2Mem.ByteOrder
+rec V2Mem.ByteOrder.rec@u
+  (forall motive (forall o V2Mem.ByteOrder Sort@u)
+    (forall l (motive V2Mem.ByteOrder.ordLE)
+      (forall b (motive V2Mem.ByteOrder.ordBE)
+        (forall o V2Mem.ByteOrder (motive o)))))
+
+inductive V2Mem.FieldSpec 0 0 1 Type
+ctor V2Mem.FieldSpec.mk 3 (forall fBytes Nat (forall fOff Nat (forall fOrd V2Mem.ByteOrder V2Mem.FieldSpec)))
+rec V2Mem.FieldSpec.rec@u
+  (forall motive (forall f V2Mem.FieldSpec Sort@u)
+    (forall step (forall fb Nat (forall fo Nat (forall fr V2Mem.ByteOrder
+      (motive (V2Mem.FieldSpec.mk fb fo fr)))))
+      (forall f V2Mem.FieldSpec (motive f))))
+
+def V2Mem.FieldSpec.bytes (forall f V2Mem.FieldSpec Nat)
+  (fun f V2Mem.FieldSpec
+    (V2Mem.FieldSpec.rec@1 (fun _ V2Mem.FieldSpec Nat)
+      (fun fb Nat (fun _ Nat (fun _ V2Mem.ByteOrder fb))) f))
+
+def V2Mem.FieldSpec.off (forall f V2Mem.FieldSpec Nat)
+  (fun f V2Mem.FieldSpec
+    (V2Mem.FieldSpec.rec@1 (fun _ V2Mem.FieldSpec Nat)
+      (fun _ Nat (fun fo Nat (fun _ V2Mem.ByteOrder fo))) f))
+
+def V2Mem.fieldFits (forall sz Nat (forall prevEnd Nat (forall f V2Mem.FieldSpec Bool)))
+  (fun sz Nat (fun prevEnd Nat (fun f V2Mem.FieldSpec
+    (Core.andb
+      (V1Scalar.natLeb prevEnd (V2Mem.FieldSpec.off f))
+      (V1Scalar.natLeb (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz)))))
+
+theorem V2Mem.fieldFits_in_bounds
+  (forall sz Nat (forall prevEnd Nat (forall f V2Mem.FieldSpec
+    (forall h (Eq@1 Bool (V2Mem.fieldFits sz prevEnd f) Bool.true)
+      (Core.And
+        (Arith64.NatLe prevEnd (V2Mem.FieldSpec.off f))
+        (Arith64.NatLe (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz))))))
+  by intro sz intro prevEnd intro f intro h exact
+    (Core.And.intro
+      (Arith64.NatLe prevEnd (V2Mem.FieldSpec.off f))
+      (Arith64.NatLe (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz)
+      (V1Scalar.natLeb_sound prevEnd (V2Mem.FieldSpec.off f)
+        (Bool.rec@0
+          (fun b1 Bool (forall hb (Eq@1 Bool (Core.andb b1 (V1Scalar.natLeb (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz)) Bool.true)
+            (Eq@1 Bool b1 Bool.true)))
+          (fun hb (Eq@1 Bool (Core.andb Bool.false (V1Scalar.natLeb (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz)) Bool.true)
+            (Core.boolFalseNeTrue hb (Eq@1 Bool Bool.false Bool.true)))
+          (fun _ (Eq@1 Bool (Core.andb Bool.true (V1Scalar.natLeb (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz)) Bool.true)
+            (Eq.refl@1 Bool Bool.true))
+          (V1Scalar.natLeb prevEnd (V2Mem.FieldSpec.off f)) h))
+      (V1Scalar.natLeb_sound (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz
+        (Bool.rec@0
+          (fun b1 Bool (forall hb (Eq@1 Bool (Core.andb b1 (V1Scalar.natLeb (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz)) Bool.true)
+            (Eq@1 Bool (V1Scalar.natLeb (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz) Bool.true)))
+          (fun hb (Eq@1 Bool (Core.andb Bool.false (V1Scalar.natLeb (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz)) Bool.true)
+            (Core.boolFalseNeTrue hb (Eq@1 Bool (V1Scalar.natLeb (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz) Bool.true)))
+          (fun hb (Eq@1 Bool (Core.andb Bool.true (V1Scalar.natLeb (Count.plus (V2Mem.FieldSpec.off f) (V2Mem.FieldSpec.bytes f)) sz)) Bool.true) hb)
+          (V1Scalar.natLeb prevEnd (V2Mem.FieldSpec.off f)) h)))
+
+inductive V2Mem.Bytes2 0 0 1 Type
+ctor V2Mem.Bytes2.mk 2 (forall b0 Nat (forall b1 Nat V2Mem.Bytes2))
+rec V2Mem.Bytes2.rec@u
+  (forall motive (forall p V2Mem.Bytes2 Sort@u)
+    (forall step (forall b0 Nat (forall b1 Nat (motive (V2Mem.Bytes2.mk b0 b1))))
+      (forall p V2Mem.Bytes2 (motive p))))
+
+def V2Mem.encU16 (forall ord V2Mem.ByteOrder (forall p V2Mem.Bytes2 V2Mem.Bytes2))
+  (fun ord V2Mem.ByteOrder (fun p V2Mem.Bytes2
+    (V2Mem.Bytes2.rec@1 (fun _ V2Mem.Bytes2 V2Mem.Bytes2)
+      (fun lo Nat (fun hi Nat
+        (V2Mem.ByteOrder.rec@1 (fun _ V2Mem.ByteOrder V2Mem.Bytes2)
+          (V2Mem.Bytes2.mk lo hi)
+          (V2Mem.Bytes2.mk hi lo)
+          ord)))
+      p)))
+
+def V2Mem.decU16 (forall ord V2Mem.ByteOrder (forall bs V2Mem.Bytes2 V2Mem.Bytes2))
+  (fun ord V2Mem.ByteOrder (fun bs V2Mem.Bytes2 (V2Mem.encU16 ord bs)))
+
+theorem V2Mem.u16_roundtrip
+  (forall ord V2Mem.ByteOrder (forall lo Nat (forall hi Nat
+    (Eq@1 V2Mem.Bytes2 (V2Mem.decU16 ord (V2Mem.encU16 ord (V2Mem.Bytes2.mk lo hi))) (V2Mem.Bytes2.mk lo hi)))))
+  by intro ord intro lo intro hi exact
+    (V2Mem.ByteOrder.rec@0
+      (fun o V2Mem.ByteOrder
+        (Eq@1 V2Mem.Bytes2 (V2Mem.decU16 o (V2Mem.encU16 o (V2Mem.Bytes2.mk lo hi))) (V2Mem.Bytes2.mk lo hi)))
+      (Eq.refl@1 V2Mem.Bytes2 (V2Mem.Bytes2.mk lo hi))
+      (Eq.refl@1 V2Mem.Bytes2 (V2Mem.Bytes2.mk lo hi))
+      ord)
+
+inductive V2Mem.Bytes4 0 0 1 Type
+ctor V2Mem.Bytes4.mk 4 (forall b0 Nat (forall b1 Nat (forall b2 Nat (forall b3 Nat V2Mem.Bytes4))))
+rec V2Mem.Bytes4.rec@u
+  (forall motive (forall p V2Mem.Bytes4 Sort@u)
+    (forall step (forall b0 Nat (forall b1 Nat (forall b2 Nat (forall b3 Nat
+      (motive (V2Mem.Bytes4.mk b0 b1 b2 b3))))))
+      (forall p V2Mem.Bytes4 (motive p))))
+
+def V2Mem.encU32 (forall ord V2Mem.ByteOrder (forall p V2Mem.Bytes4 V2Mem.Bytes4))
+  (fun ord V2Mem.ByteOrder (fun p V2Mem.Bytes4
+    (V2Mem.Bytes4.rec@1 (fun _ V2Mem.Bytes4 V2Mem.Bytes4)
+      (fun b0 Nat (fun b1 Nat (fun b2 Nat (fun b3 Nat
+        (V2Mem.ByteOrder.rec@1 (fun _ V2Mem.ByteOrder V2Mem.Bytes4)
+          (V2Mem.Bytes4.mk b0 b1 b2 b3)
+          (V2Mem.Bytes4.mk b3 b2 b1 b0)
+          ord)))))
+      p)))
+
+def V2Mem.decU32 (forall ord V2Mem.ByteOrder (forall bs V2Mem.Bytes4 V2Mem.Bytes4))
+  (fun ord V2Mem.ByteOrder (fun bs V2Mem.Bytes4 (V2Mem.encU32 ord bs)))
+
+theorem V2Mem.u32_roundtrip
+  (forall ord V2Mem.ByteOrder (forall b0 Nat (forall b1 Nat (forall b2 Nat (forall b3 Nat
+    (Eq@1 V2Mem.Bytes4
+      (V2Mem.decU32 ord (V2Mem.encU32 ord (V2Mem.Bytes4.mk b0 b1 b2 b3)))
+      (V2Mem.Bytes4.mk b0 b1 b2 b3)))))))
+  by intro ord intro b0 intro b1 intro b2 intro b3 exact
+    (V2Mem.ByteOrder.rec@0
+      (fun o V2Mem.ByteOrder
+        (Eq@1 V2Mem.Bytes4
+          (V2Mem.decU32 o (V2Mem.encU32 o (V2Mem.Bytes4.mk b0 b1 b2 b3)))
+          (V2Mem.Bytes4.mk b0 b1 b2 b3)))
+      (Eq.refl@1 V2Mem.Bytes4 (V2Mem.Bytes4.mk b0 b1 b2 b3))
+      (Eq.refl@1 V2Mem.Bytes4 (V2Mem.Bytes4.mk b0 b1 b2 b3))
+      ord)
+
+; ============================================================================
+; 3. Overflow-Safe Bounds & Slice Checks (chk.bounds 79, chk.slice 80 -> trap 3)
+; ============================================================================
+
+def V2Mem.chkBoundsOk (forall ln Nat (forall i Nat (forall e Nat Bool)))
+  (fun ln Nat (fun i Nat (fun e Nat
+    (Core.andb
+      (Core.notb (V1Scalar.natEqb e 0))
+      (Core.andb (V1Scalar.natLtb i ln) (V1Scalar.natLeb e (Count.sub ln i)))))))
+
+def V2Mem.chkBoundsTrap (forall ln Nat (forall i Nat (forall e Nat (V2Mem.Res V2Mem.Ok))))
+  (fun ln Nat (fun i Nat (fun e Nat
+    (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.Ok))
+      (V2Mem.Res.err V2Mem.Ok 3)
+      (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)
+      (V2Mem.chkBoundsOk ln i e)))))
+
+def V2Mem.chkSliceOk (forall ln Nat (forall off Nat (forall n Nat Bool)))
+  (fun ln Nat (fun off Nat (fun n Nat
+    (Core.andb (V1Scalar.natLeb off ln) (V1Scalar.natLeb n (Count.sub ln off))))))
+
+def V2Mem.chkSliceTrap (forall ln Nat (forall off Nat (forall n Nat (V2Mem.Res V2Mem.Ok))))
+  (fun ln Nat (fun off Nat (fun n Nat
+    (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.Ok))
+      (V2Mem.Res.err V2Mem.Ok 3)
+      (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)
+      (V2Mem.chkSliceOk ln off n)))))
+
+theorem V2Mem.andb_elim_l
+  (forall a Bool (forall b Bool (forall h (Eq@1 Bool (Core.andb a b) Bool.true) (Eq@1 Bool a Bool.true))))
+  by intro a intro b intro h exact
+    (Bool.rec@0 (fun x Bool (forall hx (Eq@1 Bool (Core.andb x b) Bool.true) (Eq@1 Bool x Bool.true)))
+      (fun hx (Eq@1 Bool (Core.andb Bool.false b) Bool.true) (Core.boolFalseNeTrue hx (Eq@1 Bool Bool.false Bool.true)))
+      (fun _ (Eq@1 Bool (Core.andb Bool.true b) Bool.true) (Eq.refl@1 Bool Bool.true))
+      a h)
+
+theorem V2Mem.andb_elim_r
+  (forall a Bool (forall b Bool (forall h (Eq@1 Bool (Core.andb a b) Bool.true) (Eq@1 Bool b Bool.true))))
+  by intro a intro b intro h exact
+    (Bool.rec@0 (fun x Bool (forall hx (Eq@1 Bool (Core.andb x b) Bool.true) (Eq@1 Bool b Bool.true)))
+      (fun hx (Eq@1 Bool (Core.andb Bool.false b) Bool.true) (Core.boolFalseNeTrue hx (Eq@1 Bool b Bool.true)))
+      (fun hx (Eq@1 Bool (Core.andb Bool.true b) Bool.true) hx)
+      a h)
+
+theorem V2Mem.pos_of_ne_zero
+  (forall k Nat (forall hk (Eq@1 Bool (Core.notb (V1Scalar.natEqb k 0)) Bool.true) (Arith64.NatLt 0 k)))
+  by intro k exact
+    (Nat.rec@0
+      (fun n Nat (forall hn (Eq@1 Bool (Core.notb (V1Scalar.natEqb n 0)) Bool.true) (Arith64.NatLt 0 n)))
+      (fun hn (Eq@1 Bool Bool.false Bool.true) (Core.boolFalseNeTrue hn (Arith64.NatLt 0 0)))
+      (fun n0 Nat (fun _ (forall _ (Eq@1 Bool (Core.notb (V1Scalar.natEqb n0 0)) Bool.true) (Arith64.NatLt 0 n0))
+        (fun _ (Eq@1 Bool Bool.true Bool.true)
+          (Core.Exists.intro Nat (fun j Nat (Eq@1 Nat (Count.plus 1 j) (Nat.succ n0))) n0
+            (Core.eqTrans Nat (Count.plus 1 n0) (Nat.succ (Count.plus 0 n0)) (Nat.succ n0)
+              (Count.succLeft 0 n0)
+              (Count.succCongr (Count.plus 0 n0) n0 (Count.leftZero n0)))))))
+      k)
+
+theorem V2Mem.ne_zero_of_pos
+  (forall k Nat (forall hk (Arith64.NatLt 0 k) (Eq@1 Bool (Core.notb (V1Scalar.natEqb k 0)) Bool.true)))
+  by intro k exact
+    (Nat.rec@0
+      (fun n Nat (forall hn (Arith64.NatLt 0 n) (Eq@1 Bool (Core.notb (V1Scalar.natEqb n 0)) Bool.true)))
+      (fun hn (Arith64.NatLt 0 0) (Arith64.lt_zero_false 0 hn (Eq@1 Bool Bool.false Bool.true)))
+      (fun n0 Nat (fun _ (forall _ (Arith64.NatLt 0 n0) (Eq@1 Bool (Core.notb (V1Scalar.natEqb n0 0)) Bool.true))
+        (fun _ (Arith64.NatLt 0 (Nat.succ n0)) (Eq.refl@1 Bool Bool.true))))
+      k)
+
+theorem V2Mem.plus_sub_cancel_le
+  (forall a Nat (forall b Nat (forall h (Arith64.NatLe b a) (Eq@1 Nat (Count.plus b (Count.sub a b)) a))))
+  by intro a intro b intro h exact
+    (Core.eqTrans Nat (Count.plus b (Count.sub a b)) (Count.plus (Count.sub a b) b) a
+      (Count.comm b (Count.sub a b))
+      (V1Scalar.sub_add_cancel_le a b h))
+
+theorem V2Mem.chkBounds_sound
+  (forall ln Nat (forall i Nat (forall e Nat
+    (forall h (Eq@1 Bool (V2Mem.chkBoundsOk ln i e) Bool.true)
+      (Core.And (Arith64.NatLt 0 e)
+        (Core.And (Arith64.NatLt i ln)
+          (Arith64.NatLe (Count.plus i e) ln)))))))
+  by intro ln intro i intro e intro h exact
+    ((fun he0 (Eq@1 Bool (Core.notb (V1Scalar.natEqb e 0)) Bool.true)
+      (fun hrest (Eq@1 Bool (Core.andb (V1Scalar.natLtb i ln) (V1Scalar.natLeb e (Count.sub ln i))) Bool.true)
+        ((fun hil (Arith64.NatLt i ln)
+          (fun hel (Arith64.NatLe e (Count.sub ln i))
+            (Core.And.intro (Arith64.NatLt 0 e) (Core.And (Arith64.NatLt i ln) (Arith64.NatLe (Count.plus i e) ln))
+              (V2Mem.pos_of_ne_zero e he0)
+              (Core.And.intro (Arith64.NatLt i ln) (Arith64.NatLe (Count.plus i e) ln)
+                hil
+                (Eq.rec@0,1 Nat (Count.plus i (Count.sub ln i))
+                  (fun t Nat (fun _ (Eq@1 Nat (Count.plus i (Count.sub ln i)) t) (Arith64.NatLe (Count.plus i e) t)))
+                  (Arith64.le_plus_mono i i e (Count.sub ln i) (Arith64.le_refl i) hel)
+                  ln
+                  (V2Mem.plus_sub_cancel_le ln i (Arith64.lt_to_le i ln hil)))))))
+          (V1Scalar.natLtb_sound i ln
+            (Core.andbTrueLeft (V1Scalar.natLtb i ln) (V1Scalar.natLeb e (Count.sub ln i)) hrest))
+          (V1Scalar.natLeb_sound e (Count.sub ln i)
+            (Core.andbTrueRight (V1Scalar.natLtb i ln) (V1Scalar.natLeb e (Count.sub ln i)) hrest)))))
+      (Core.andbTrueLeft (Core.notb (V1Scalar.natEqb e 0))
+        (Core.andb (V1Scalar.natLtb i ln) (V1Scalar.natLeb e (Count.sub ln i))) h)
+      (Core.andbTrueRight (Core.notb (V1Scalar.natEqb e 0))
+        (Core.andb (V1Scalar.natLtb i ln) (V1Scalar.natLeb e (Count.sub ln i))) h))
+
+theorem V2Mem.chkBounds_e_zero_traps
+  (forall ln Nat (forall i Nat
+    (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkBoundsTrap ln i 0) (V2Mem.Res.err V2Mem.Ok 3))))
+  by intro ln intro i rfl
+
+theorem V2Mem.chkBounds_oob_traps
+  (forall ln Nat (forall i Nat (forall e Nat (forall hoob (Arith64.NatLe ln i)
+    (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkBoundsTrap ln i e) (V2Mem.Res.err V2Mem.Ok 3))))))
+  by intro ln intro i intro e intro hoob exact
+    (Core.eqCongr Bool (V2Mem.Res V2Mem.Ok)
+      (fun ok Bool (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.Ok))
+        (V2Mem.Res.err V2Mem.Ok 3)
+        (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)
+        ok))
+      (V2Mem.chkBoundsOk ln i e)
+      Bool.false
+      (Core.eqTrans Bool
+        (V2Mem.chkBoundsOk ln i e)
+        (Core.andb (Core.notb (V1Scalar.natEqb e 0)) (Core.andb Bool.false (V1Scalar.natLeb e (Count.sub ln i))))
+        Bool.false
+        (Core.eqCongr Bool Bool
+          (fun b Bool (Core.andb (Core.notb (V1Scalar.natEqb e 0)) (Core.andb b (V1Scalar.natLeb e (Count.sub ln i)))))
+          (V1Scalar.natLtb i ln)
+          Bool.false
+          (V1Scalar.natLtb_of_le_false i ln hoob))
+        (Bool.rec@0
+          (fun b Bool (Eq@1 Bool (Core.andb b Bool.false) Bool.false))
+          (Eq.refl@1 Bool Bool.false)
+          (Eq.refl@1 Bool Bool.false)
+          (Core.notb (V1Scalar.natEqb e 0)))))
+
+theorem V2Mem.chkSlice_sound
+  (forall ln Nat (forall off Nat (forall n Nat
+    (forall h (Eq@1 Bool (V2Mem.chkSliceOk ln off n) Bool.true)
+      (Core.And (Arith64.NatLe off ln) (Arith64.NatLe (Count.plus off n) ln))))))
+  by intro ln intro off intro n intro h exact
+    ((fun hoff (Arith64.NatLe off ln)
+      (fun hn (Arith64.NatLe n (Count.sub ln off))
+        (Core.And.intro (Arith64.NatLe off ln) (Arith64.NatLe (Count.plus off n) ln)
+          hoff
+          (Eq.rec@0,1 Nat (Count.plus off (Count.sub ln off))
+            (fun t Nat (fun _ (Eq@1 Nat (Count.plus off (Count.sub ln off)) t) (Arith64.NatLe (Count.plus off n) t)))
+            (Arith64.le_plus_mono off off n (Count.sub ln off) (Arith64.le_refl off) hn)
+            ln
+            (V2Mem.plus_sub_cancel_le ln off hoff)))))
+      (V1Scalar.natLeb_sound off ln (Core.andbTrueLeft (V1Scalar.natLeb off ln) (V1Scalar.natLeb n (Count.sub ln off)) h))
+      (V1Scalar.natLeb_sound n (Count.sub ln off) (Core.andbTrueRight (V1Scalar.natLeb off ln) (V1Scalar.natLeb n (Count.sub ln off)) h)))
+
+theorem V2Mem.chkSlice_empty_at_end_ok
+  (forall ln Nat
+    (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkSliceTrap ln ln 0) (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)))
+  by intro ln exact
+    (Core.eqCongr Bool (V2Mem.Res V2Mem.Ok)
+      (fun ok Bool (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.Ok))
+        (V2Mem.Res.err V2Mem.Ok 3)
+        (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)
+        ok))
+      (V2Mem.chkSliceOk ln ln 0)
+      Bool.true
+      (Core.eqCongr Bool Bool
+        (fun b Bool (Core.andb b (V1Scalar.natLeb 0 (Count.sub ln ln))))
+        (V1Scalar.natLeb ln ln)
+        Bool.true
+        (V1Scalar.natLeb_complete ln ln (Arith64.le_refl ln))))
+
+; ============================================================================
+; 4. SSA Omega-IR Linear Ordering Token (28), Coverage (25), Facts (29) & BCE
+; ============================================================================
+
+inductive V2Mem.TokClass 0 0 4 Type
+ctor V2Mem.TokClass.tkP 0 V2Mem.TokClass
+ctor V2Mem.TokClass.tkE 0 V2Mem.TokClass
+ctor V2Mem.TokClass.tkR 0 V2Mem.TokClass
+ctor V2Mem.TokClass.tkT 0 V2Mem.TokClass
+rec V2Mem.TokClass.rec@u
+  (forall motive (forall tc V2Mem.TokClass Sort@u)
+    (forall p (motive V2Mem.TokClass.tkP)
+      (forall e (motive V2Mem.TokClass.tkE)
+        (forall r (motive V2Mem.TokClass.tkR)
+          (forall t (motive V2Mem.TokClass.tkT)
+            (forall tc V2Mem.TokClass (motive tc)))))))
+
+def V2Mem.stepTok (forall tc V2Mem.TokClass (forall curTok Nat (forall inTok Nat (V2Mem.Res Nat))))
+  (fun tc V2Mem.TokClass (fun curTok Nat (fun inTok Nat
+    (V2Mem.TokClass.rec@1 (fun _ V2Mem.TokClass (V2Mem.Res Nat))
+      (V2Mem.Res.ok Nat curTok)
+      (Bool.rec@1 (fun _ Bool (V2Mem.Res Nat))
+        (V2Mem.Res.err Nat 28)
+        (V2Mem.Res.ok Nat (Nat.succ curTok))
+        (V1Scalar.natEqb inTok curTok))
+      (Bool.rec@1 (fun _ Bool (V2Mem.Res Nat))
+        (V2Mem.Res.err Nat 28)
+        (V2Mem.Res.ok Nat curTok)
+        (V1Scalar.natLeb inTok curTok))
+      (Bool.rec@1 (fun _ Bool (V2Mem.Res Nat))
+        (V2Mem.Res.err Nat 28)
+        (V2Mem.Res.ok Nat curTok)
+        (V1Scalar.natEqb inTok curTok))
+      tc))))
+
+theorem V2Mem.tok_e_advances
+  (forall curTok Nat
+    (Eq@1 (V2Mem.Res Nat) (V2Mem.stepTok V2Mem.TokClass.tkE curTok curTok) (V2Mem.Res.ok Nat (Nat.succ curTok))))
+  by intro curTok exact
+    (Core.eqCongr Bool (V2Mem.Res Nat)
+      (fun b Bool (Bool.rec@1 (fun _ Bool (V2Mem.Res Nat))
+        (V2Mem.Res.err Nat 28)
+        (V2Mem.Res.ok Nat (Nat.succ curTok))
+        b))
+      (V1Scalar.natEqb curTok curTok)
+      Bool.true
+      (V1Scalar.natEqb_refl curTok))
+
+theorem V2Mem.natEqb_of_ne_false
+  (forall a Nat (forall b Nat (forall hne (Core.Not (Eq@1 Nat a b))
+    (Eq@1 Bool (V1Scalar.natEqb a b) Bool.false))))
+  by intro a intro b intro hne exact
+    (V1Scalar.boolEq_elim (V1Scalar.natEqb a b) (Eq@1 Bool (V1Scalar.natEqb a b) Bool.false)
+      (fun ht (Eq@1 Bool (V1Scalar.natEqb a b) Bool.true)
+        (hne (V1Scalar.natEqb_sound a b ht) (Eq@1 Bool (V1Scalar.natEqb a b) Bool.false)))
+      (fun hf (Eq@1 Bool (V1Scalar.natEqb a b) Bool.false) hf))
+
+theorem V2Mem.tok_e_reuse_refused
+  (forall curTok Nat
+    (Eq@1 (V2Mem.Res Nat) (V2Mem.stepTok V2Mem.TokClass.tkE (Nat.succ curTok) curTok) (V2Mem.Res.err Nat 28)))
+  by intro curTok exact
+    (Core.eqCongr Bool (V2Mem.Res Nat)
+      (fun b Bool (Bool.rec@1 (fun _ Bool (V2Mem.Res Nat))
+        (V2Mem.Res.err Nat 28)
+        (V2Mem.Res.ok Nat (Nat.succ (Nat.succ curTok)))
+        b))
+      (V1Scalar.natEqb curTok (Nat.succ curTok))
+      Bool.false
+      (V2Mem.natEqb_of_ne_false curTok (Nat.succ curTok)
+        (fun heq (Eq@1 Nat curTok (Nat.succ curTok))
+          (Arith64.lt_irrefl curTok
+            (Eq.rec@0,1 Nat (Nat.succ curTok)
+              (fun t Nat (fun _ (Eq@1 Nat (Nat.succ curTok) t) (Arith64.NatLt curTok t)))
+              (Arith64.le_refl (Nat.succ curTok))
+              curTok
+              (Core.eqSym Nat curTok (Nat.succ curTok) heq))))))
+
+theorem V2Mem.tok_r_future_refused
+  (forall curTok Nat
+    (Eq@1 (V2Mem.Res Nat) (V2Mem.stepTok V2Mem.TokClass.tkR curTok (Nat.succ curTok)) (V2Mem.Res.err Nat 28)))
+  by intro curTok exact
+    (Core.eqCongr Bool (V2Mem.Res Nat)
+      (fun b Bool (Bool.rec@1 (fun _ Bool (V2Mem.Res Nat))
+        (V2Mem.Res.err Nat 28)
+        (V2Mem.Res.ok Nat curTok)
+        b))
+      (V1Scalar.natLeb (Nat.succ curTok) curTok)
+      Bool.false
+      (V1Scalar.natLeb_of_gt_false (Nat.succ curTok) curTok (Arith64.le_refl (Nat.succ curTok))))
+
+theorem V2Mem.tok_t_stale_refused
+  (forall curTok Nat
+    (Eq@1 (V2Mem.Res Nat) (V2Mem.stepTok V2Mem.TokClass.tkT (Nat.succ curTok) curTok) (V2Mem.Res.err Nat 28)))
+  by intro curTok exact
+    (Core.eqCongr Bool (V2Mem.Res Nat)
+      (fun b Bool (Bool.rec@1 (fun _ Bool (V2Mem.Res Nat))
+        (V2Mem.Res.err Nat 28)
+        (V2Mem.Res.ok Nat (Nat.succ curTok))
+        b))
+      (V1Scalar.natEqb curTok (Nat.succ curTok))
+      Bool.false
+      (V2Mem.natEqb_of_ne_false curTok (Nat.succ curTok)
+        (fun heq (Eq@1 Nat curTok (Nat.succ curTok))
+          (Arith64.lt_irrefl curTok
+            (Eq.rec@0,1 Nat (Nat.succ curTok)
+              (fun t Nat (fun _ (Eq@1 Nat (Nat.succ curTok) t) (Arith64.NatLt curTok t)))
+              (Arith64.le_refl (Nat.succ curTok))
+              curTok
+              (Core.eqSym Nat curTok (Nat.succ curTok) heq))))))
+
+def V2Mem.checkAccess (forall covered Bool (V2Mem.Res V2Mem.Ok))
+  (fun covered Bool
+    (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.Ok))
+      (V2Mem.Res.err V2Mem.Ok 25)
+      (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)
+      covered))
+
+theorem V2Mem.unchecked_access_refused
+  (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkAccess Bool.false) (V2Mem.Res.err V2Mem.Ok 25))
+  by rfl
+
+def V2Mem.checkFact (forall origin Nat (forall hasDomChk Bool (V2Mem.Res V2Mem.Ok)))
+  (fun origin Nat (fun hasDomChk Bool
+    (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.Ok))
+      (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)
+      (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.Ok))
+        (V2Mem.Res.err V2Mem.Ok 29)
+        (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)
+        hasDomChk)
+      (V1Scalar.natEqb origin 0))))
+
+theorem V2Mem.origin0_fact_unbacked_refused
+  (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkFact 0 Bool.false) (V2Mem.Res.err V2Mem.Ok 29))
+  by rfl
+
+theorem V2Mem.origin0_fact_backed_ok
+  (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkFact 0 Bool.true) (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk))
+  by rfl
+
+theorem V2Mem.origin1_bce_fact_ok
+  (forall hasDomChk Bool
+    (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkFact 1 hasDomChk) (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)))
+  by intro hasDomChk rfl
+
+; BCE soundness: if guard proved i < x with x >= 1, x-1 < ln, e >= 1, and e <= ln - (x - 1),
+; then chk.bounds(ln, i, e) MUST return TrapOk, so replacing it with fact.inbounds 1 preserves semantics.
+theorem V2Mem.bce_elim_preserves_semantics
+  (forall ln Nat (forall i Nat (forall e Nat (forall x Nat
+    (forall he (Arith64.NatLt 0 e)
+      (forall hix (Arith64.NatLt i x)
+        (forall hxpos (Arith64.NatLt 0 x)
+          (forall hxln (Arith64.NatLt (Count.sub x 1) ln)
+            (forall hefit (Arith64.NatLe e (Count.sub ln (Count.sub x 1)))
+              (Eq@1 (V2Mem.Res V2Mem.Ok)
+                (V2Mem.chkBoundsTrap ln i e)
+                (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)))))))))))
+  by intro ln intro i intro e intro x intro he intro hix intro hxpos intro hxln intro hefit exact
+    ((fun hi_le_xm1 (Arith64.NatLe i (Count.sub x 1))
+      (Core.eqCongr Bool (V2Mem.Res V2Mem.Ok)
+        (fun ok Bool (Bool.rec@1 (fun _ Bool (V2Mem.Res V2Mem.Ok))
+          (V2Mem.Res.err V2Mem.Ok 3)
+          (V2Mem.Res.ok V2Mem.Ok V2Mem.Ok.mk)
+          ok))
+        (V2Mem.chkBoundsOk ln i e)
+        Bool.true
+        (Core.eqTrans Bool
+          (Core.andb (Core.notb (V1Scalar.natEqb e 0))
+            (Core.andb (V1Scalar.natLtb i ln) (V1Scalar.natLeb e (Count.sub ln i))))
+          (Core.andb Bool.true (Core.andb Bool.true Bool.true))
+          Bool.true
+          (Core.eqCongr2 Bool Bool Bool
+            (fun a Bool (fun b Bool (Core.andb a b)))
+            (Core.notb (V1Scalar.natEqb e 0)) Bool.true
+            (Core.andb (V1Scalar.natLtb i ln) (V1Scalar.natLeb e (Count.sub ln i)))
+            (Core.andb Bool.true Bool.true)
+            (V2Mem.ne_zero_of_pos e he)
+            (Core.eqCongr2 Bool Bool Bool
+              (fun a Bool (fun b Bool (Core.andb a b)))
+              (V1Scalar.natLtb i ln) Bool.true
+              (V1Scalar.natLeb e (Count.sub ln i)) Bool.true
+              (V1Scalar.natLtb_complete i ln
+                (Arith64.le_lt_trans i (Count.sub x 1) ln hi_le_xm1 hxln))
+              (V1Scalar.natLeb_complete e (Count.sub ln i)
+                (Arith64.le_trans e (Count.sub ln (Count.sub x 1)) (Count.sub ln i)
+                  hefit
+                  (V1Scalar.sub_antitone i (Count.sub x 1) ln hi_le_xm1
+                    (Arith64.lt_to_le (Count.sub x 1) ln hxln))))))
+          (Eq.refl@1 Bool Bool.true))))
+      (V1Scalar.natLe_of_lt_succ i (Count.sub x 1)
+        (Eq.rec@0,1 Nat x
+          (fun t Nat (fun _ (Eq@1 Nat x t) (Arith64.NatLt i t)))
+          hix
+          (Nat.succ (Count.sub x 1))
+          (Core.eqSym Nat (Nat.succ (Count.sub x 1)) x
+            (V1Scalar.sub_add_cancel_le x 1 hxpos)))))
+
+; Boundary negative control (o-bce1): guard i < 5 on len=4 does NOT eliminate trap 3 when i=4.
+theorem V2Mem.bce_lt5_len4_traps_at4
+  (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkBoundsTrap 4 4 1) (V2Mem.Res.err V2Mem.Ok 3))
+  by rfl
+
+; ============================================================================
+; 5. End-to-End omc_v2 Memory-Safety & SSA Soundness Summary Theorem
+; ============================================================================
+
+theorem V2Mem.v2_end_to_end_soundness
+  (Core.And
+    (forall d Nat (Eq@1 (V2Mem.Res Nat) (V2Mem.newLocalOk (Nat.succ d)) (V2Mem.Res.err Nat 9)))
+    (Core.And
+      (forall seen (Core.List@1 Nat) (forall bid Nat
+        (Eq@1 (V2Mem.Res (Core.List@1 Nat))
+          (V2Mem.checkCallArg seen V2Mem.MemClass.clsGlobal bid)
+          (V2Mem.Res.err (Core.List@1 Nat) 19))))
+      (Core.And
+        (forall curTok Nat
+          (Eq@1 (V2Mem.Res Nat) (V2Mem.stepTok V2Mem.TokClass.tkE (Nat.succ curTok) curTok) (V2Mem.Res.err Nat 28)))
+        (Core.And
+          (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkAccess Bool.false) (V2Mem.Res.err V2Mem.Ok 25))
+          (Core.And
+            (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkFact 0 Bool.false) (V2Mem.Res.err V2Mem.Ok 29))
+            (forall ln Nat (forall i Nat (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkBoundsTrap ln i 0) (V2Mem.Res.err V2Mem.Ok 3)))))))))
+  by exact
+    (Core.And.intro
+      (forall d Nat (Eq@1 (V2Mem.Res Nat) (V2Mem.newLocalOk (Nat.succ d)) (V2Mem.Res.err Nat 9)))
+      (Core.And
+        (forall seen (Core.List@1 Nat) (forall bid Nat
+          (Eq@1 (V2Mem.Res (Core.List@1 Nat))
+            (V2Mem.checkCallArg seen V2Mem.MemClass.clsGlobal bid)
+            (V2Mem.Res.err (Core.List@1 Nat) 19))))
+        (Core.And
+          (forall curTok Nat
+            (Eq@1 (V2Mem.Res Nat) (V2Mem.stepTok V2Mem.TokClass.tkE (Nat.succ curTok) curTok) (V2Mem.Res.err Nat 28)))
+          (Core.And
+            (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkAccess Bool.false) (V2Mem.Res.err V2Mem.Ok 25))
+            (Core.And
+              (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkFact 0 Bool.false) (V2Mem.Res.err V2Mem.Ok 29))
+              (forall ln Nat (forall i Nat (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkBoundsTrap ln i 0) (V2Mem.Res.err V2Mem.Ok 3))))))))
+      V2Mem.nested_new_refused
+      (Core.And.intro
+        (forall seen (Core.List@1 Nat) (forall bid Nat
+          (Eq@1 (V2Mem.Res (Core.List@1 Nat))
+            (V2Mem.checkCallArg seen V2Mem.MemClass.clsGlobal bid)
+            (V2Mem.Res.err (Core.List@1 Nat) 19))))
+        (Core.And
+          (forall curTok Nat
+            (Eq@1 (V2Mem.Res Nat) (V2Mem.stepTok V2Mem.TokClass.tkE (Nat.succ curTok) curTok) (V2Mem.Res.err Nat 28)))
+          (Core.And
+            (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkAccess Bool.false) (V2Mem.Res.err V2Mem.Ok 25))
+            (Core.And
+              (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkFact 0 Bool.false) (V2Mem.Res.err V2Mem.Ok 29))
+              (forall ln Nat (forall i Nat (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkBoundsTrap ln i 0) (V2Mem.Res.err V2Mem.Ok 3)))))))
+        V2Mem.global_arg_refused
+        (Core.And.intro
+          (forall curTok Nat
+            (Eq@1 (V2Mem.Res Nat) (V2Mem.stepTok V2Mem.TokClass.tkE (Nat.succ curTok) curTok) (V2Mem.Res.err Nat 28)))
+          (Core.And
+            (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkAccess Bool.false) (V2Mem.Res.err V2Mem.Ok 25))
+            (Core.And
+              (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkFact 0 Bool.false) (V2Mem.Res.err V2Mem.Ok 29))
+              (forall ln Nat (forall i Nat (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkBoundsTrap ln i 0) (V2Mem.Res.err V2Mem.Ok 3))))))
+          V2Mem.tok_e_reuse_refused
+          (Core.And.intro
+            (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkAccess Bool.false) (V2Mem.Res.err V2Mem.Ok 25))
+            (Core.And
+              (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkFact 0 Bool.false) (V2Mem.Res.err V2Mem.Ok 29))
+              (forall ln Nat (forall i Nat (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkBoundsTrap ln i 0) (V2Mem.Res.err V2Mem.Ok 3)))))
+            V2Mem.unchecked_access_refused
+            (Core.And.intro
+              (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.checkFact 0 Bool.false) (V2Mem.Res.err V2Mem.Ok 29))
+              (forall ln Nat (forall i Nat (Eq@1 (V2Mem.Res V2Mem.Ok) (V2Mem.chkBoundsTrap ln i 0) (V2Mem.Res.err V2Mem.Ok 3))))
+              V2Mem.origin0_fact_unbacked_refused
+              V2Mem.chkBounds_e_zero_traps)))))

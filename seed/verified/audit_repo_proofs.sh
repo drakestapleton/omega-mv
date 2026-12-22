@@ -5,7 +5,7 @@
 # Fail-closed repository-wide Evidentia OMEV02 proof audit & zero-axiom gate.
 #
 # Audits EVERY tracked .evp proof file in omega-mv outside evidence/ and
-# seed/verified/ (52/52 files: 33 positive proofs + 19 negative controls) in
+# seed/verified/ (54/54 files: 35 positive proofs + 19 negative controls) in
 # dual-ISA lockstep (native x86-64 + unmodified upstream AArch64 via
 # evidentia_kernel_v2_dual --verify-v2 --no-axioms --require-root), verifies
 # exact byte-for-byte parity against all 27 committed .omev2 slabs, verifies
@@ -79,15 +79,17 @@ fi
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/base" "$WORK_DIR/slabs" "$WORK_DIR/selftest"
 
-printf '=== Repository-Wide Evidentia OMEV02 Proof Audit (52 Repo .evp + All .evp/.lean Zero-Axiom Scan) ===\n'
+printf '=== Repository-Wide Evidentia OMEV02 Proof Audit (54 Repo .evp + All .evp/.lean Zero-Axiom Scan) ===\n'
 printf 'store : %s\n' "$STORE"
 printf 'kernel: %s\n' "$KERNEL"
 printf 'native: %s/specs/native\n' "$EV_DIR"
 
 # ------------------------------------------------------------------------------
-# 1. Exact Inventory Accounting (52 repo .evp files + 27 committed .omev2 slabs)
+# 1. Exact Inventory Accounting (54 repo .evp files + 27 committed .omev2 slabs)
 # ------------------------------------------------------------------------------
 cat <<'EOF' | LC_ALL=C sort > "$WORK_DIR/expected_evp.list"
+aienux/aienos/proofs/admission.evp
+aienux/aienos/proofs/voice.evp
 bench/energy_h2h/quantization.evp
 bench/q36_conformance/specs/Margins.evp
 core/physis/proofs/physis_broken_cbf.evp
@@ -145,7 +147,7 @@ EOF
 git -C "$ROOT" ls-files -- '*.evp' ':!evidence' ':!seed/verified' | LC_ALL=C sort > "$WORK_DIR/actual_evp.list"
 if ! cmp -s "$WORK_DIR/expected_evp.list" "$WORK_DIR/actual_evp.list"; then
   diff -u "$WORK_DIR/expected_evp.list" "$WORK_DIR/actual_evp.list" >&2 || true
-  die "tracked .evp inventory outside evidence/ and seed/verified/ drifted from 52 audited entries"
+  die "tracked .evp inventory outside evidence/ and seed/verified/ drifted from 54 audited entries"
 fi
 
 cat <<'EOF' | LC_ALL=C sort > "$WORK_DIR/expected_omev2.list"
@@ -188,7 +190,7 @@ if git -C "$ROOT" ls-files -- 'seed/verified/*.omev2' 'seed/verified/**/*.omev2'
   die "forbidden binary .omev2 committed under seed/verified/"
 fi
 
-printf 'PASS [inventory] 52/52 repo .evp files and 27/27 committed .omev2 slabs accounted for (0 .omev2 under seed/verified/)\n'
+printf 'PASS [inventory] 54/54 repo .evp files and 27/27 committed .omev2 slabs accounted for (0 .omev2 under seed/verified/)\n'
 
 # ------------------------------------------------------------------------------
 # 2. Repo-Wide Zero-Axiom / Zero-Sorry / Zero-Admit / Zero-Opaque / Zero-Quot Scan
@@ -362,7 +364,7 @@ printf 'PASS [base] induction.evp (decls=18, root=%s) + arithmetic.evp (decls=38
   "$PIN_INDUCTION_ROOT" "$PIN_ARITHMETIC_ROOT"
 
 # ------------------------------------------------------------------------------
-# 4. Replay & Dual-ISA Verify All 52 Tracked Repo .evp Files
+# 4. Replay & Dual-ISA Verify All 54 Tracked Repo .evp Files
 # ------------------------------------------------------------------------------
 POS_COUNT=0
 NEG_COUNT=0
@@ -421,7 +423,7 @@ run_pos() {
   POS_COUNT=$((POS_COUNT + 1))
   printf 'POS\t%s\t%s\tPASS\t%s\t0\t%s\t%s\t%s\n' \
     "$_rp_src" "$_rp_base_label" "$_rp_decls" "$_rp_root" "$_rp_got_sha" "$_rp_parity" >> "$REPORT"
-  printf 'PASS [pos %02d/33] %s (decls=%s, axiom_mask=0, root=%s, parity=%s)\n' \
+  printf 'PASS [pos %02d/35] %s (decls=%s, axiom_mask=0, root=%s, parity=%s)\n' \
     "$POS_COUNT" "$_rp_src" "$_rp_decls" "$_rp_root" "$_rp_parity"
 }
 
@@ -457,7 +459,12 @@ run_neg() {
     "$NEG_COUNT" "$_rn_src" "$_rn_decls"
 }
 
-# 4A. Standalone Positive Proofs (17)
+# 4A. Standalone Positive Proofs (18)
+run_pos "aienux/aienos/proofs/admission.evp" "" "standalone" "5" \
+  "586e65713510d9e5920aea7c5a08d4ae7bdf850608c7328f7075b9c8c73da02e" \
+  "c5aa94e6ef53a067047e61dae548d5f4f10cc8b59dd4a65beb3f72727eb8f3e4" \
+  ""
+
 run_pos "core/physis/proofs/physis_foundation.evp" "" "standalone" "126" \
   "24fa5e6d95637118f9337d8a959724832b55acc9e9ffa435986bbc185669aa2b" \
   "01fd05ceb81c2b5b224413f58f1a162a88ee0391f3dbb93b941cae547a3ed420" \
@@ -653,6 +660,13 @@ run_pos "tools/do-gpu/certified/omzg/observed/Packet.evp" "$BASE_ARITH" "native/
   "71163d22952568e7e8e98dc0b6f609d6309778ace72d4bd1c7ce3c2d1d89561d" \
   "tools/do-gpu/certified/omzg/observed/Packet.omev2"
 
+# 4E. In-Repo Chained aienux/aienos/proofs/ Positive Proof (1)
+SLAB_AIENOS_ADM="$(slab_path_for "aienux/aienos/proofs/admission.evp")"
+run_pos "aienux/aienos/proofs/voice.evp" "$SLAB_AIENOS_ADM" "aienux/aienos/proofs/admission.evp" "11" \
+  "f67d9924ffb782c82fd0c4499d2a1537333b83f9975a942d19ee08ffe82bd380" \
+  "c7ded6dafb8a22562e2d3586de7674a4cc4faae97d09b879d95dc21602a4e242" \
+  ""
+
 # ------------------------------------------------------------------------------
 # 5. Secondary Pin Parity (.goals files & state.omev2.sha256) + 1B Tamper Control
 # ------------------------------------------------------------------------------
@@ -695,9 +709,9 @@ fi
 printf 'PASS [pins+tamper] 8/8 proofs/flow/*.goals EXACT_BYTES, addresses.goals 7/7 Q36.* EXACT_BYTES, state.omev2.sha256 EXACT, 1B tamper rc=74\n'
 
 # Assert exact totals
-if [ "$POS_COUNT" -ne 33 ] || [ "$NEG_COUNT" -ne 19 ] || [ "$PARITY_COUNT" -ne 27 ]; then
-  die "count mismatch: pos=$POS_COUNT (want 33) neg=$NEG_COUNT (want 19) parity=$PARITY_COUNT (want 27)"
+if [ "$POS_COUNT" -ne 35 ] || [ "$NEG_COUNT" -ne 19 ] || [ "$PARITY_COUNT" -ne 27 ]; then
+  die "count mismatch: pos=$POS_COUNT (want 35) neg=$NEG_COUNT (want 19) parity=$PARITY_COUNT (want 27)"
 fi
 
-printf '=== AUDIT_REPO_PROOFS_PASS (52/52 repo .evp audited: 33/33 positive PASS axiom_mask=0, 19/19 negative rc=76, 27/27 committed .omev2 EXACT_BYTES, 0 axioms/sorries/admits/opaques/quots across %d .evp + %d .lean files, 1/1 tamper rc=74) ===\n' \
+printf '=== AUDIT_REPO_PROOFS_PASS (54/54 repo .evp audited: 35/35 positive PASS axiom_mask=0, 19/19 negative rc=76, 27/27 committed .omev2 EXACT_BYTES, 0 axioms/sorries/admits/opaques/quots across %d .evp + %d .lean files, 1/1 tamper rc=74) ===\n' \
   "$EVP_SCAN_COUNT" "$LEAN_SCAN_COUNT"

@@ -1,13 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-SRCL-1.3
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-# Pure Evidentia OMEV02 replay & negative-control harness for the omc_v0 verified compiler chain.
-# Authors all 11 .evp modules (01..11) deterministically into build/verified/proofs/ (or PROOFS_SLABS_DIR),
+# Pure Evidentia OMEV02 replay & negative-control harness for the verified compiler chain (omc_v0..v4).
+# Authors all 18 .evp modules (01..18) deterministically into build/verified/proofs/ (or PROOFS_SLABS_DIR),
 # machine-checks every slab with evidentia_kernel_v2_dual (or evidentia_kernel_v2 fallback)
 # --no-axioms --require-root against the pure-text pins in SLABS.tsv, asserts exact SLABS.tsv and
-# .omev2 SHA-256 parity, verifies all 118 required headline theorems across 01..11, verifies all
-# 11 *-broken.evp semantic negative controls fail with rc=76, and verifies 1-byte certificate tamper
-# detection on 11_kernel_metatheory.omev2 (rc=74). Zero binary .omev2 files are committed to git.
+# .omev2 SHA-256 parity, verifies all 227 required headline theorems across 01..18, verifies all
+# 18 *-broken.evp semantic negative controls fail with rc=76, and verifies 1-byte certificate tamper
+# detection on 18_v4_ddc_closure.omev2 (rc=74). Zero binary .omev2 files are committed to git.
 # Zero C/Python/Rust/Lean invoked.
 
 set -eu
@@ -27,9 +27,10 @@ else
   KERNEL="$ROOT/build/verified/prover/bin/evidentia_kernel_v2"
 fi
 
-# Pinned canonical OMEV02 Merkle root of the full 11-module chain (01..11) and SLABS.tsv SHA-256
+# Pinned canonical OMEV02 Merkle roots of Phase 2 (01..11) and full 18-module chain (01..18) + SLABS.tsv SHA-256
 PINNED_ROOT_11="88eb08f88a6ef41c6527114a9828e5459563f50c6d68b5722e4fef7b71d569f5"
-PINNED_SLABS_TSV_SHA256="454aa306fed2f54f1c571038cac39f5c85124d0aac0647b44363940e94343f1c"
+PINNED_ROOT_18="3e63d3b3cd7d100f694f1962694e20ba92ffda7430080b495034d361f18f1c77"
+PINNED_SLABS_TSV_SHA256="2c905f5c31379fb1a3bcf2372d69ec1115810a671110c7be1440a2831bb6ebe5"
 
 UPDATE=0
 if [ "${1:-}" = "--update" ]; then
@@ -74,7 +75,7 @@ rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-echo "=== Evidentia OMEV02 Verified Compiler Proof Suite (11-Module Chain) ==="
+echo "=== Evidentia OMEV02 Verified Compiler Proof Suite (18-Module Chain) ==="
 echo "store : $STORE"
 echo "kernel: $KERNEL"
 echo "slabs : $SLABS_DIR"
@@ -90,13 +91,13 @@ else
   echo "kernel --selftest: $SELFTEST_OUT"
 fi
 
-# 2. Positive chain: 01 -> 02 -> ... -> 11 (zero axioms, zero open goals)
+# 2. Positive chain: 01 -> 02 -> ... -> 18 (zero axioms, zero open goals)
 if [ "$UPDATE" -eq 1 ]; then
   UPDATE_TSV="$WORK_DIR/SLABS.tsv.new"
   cat > "$UPDATE_TSV" <<'EOF'
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Pure-text pin manifest for the 11 chained zero-axiom Evidentia OMEV02 proof slabs.
-# Binary .omev2 slabs (~118 MiB total) are NOT committed to git (Interplane patch intake
+# Pure-text pin manifest for the 18 chained zero-axiom Evidentia OMEV02 proof slabs.
+# Binary .omev2 slabs (~250 MiB total) are NOT committed to git (Interplane patch intake
 # rejects binary patches); sh seed/verified/proofs/verify_proofs.sh builds them
 # deterministically into build/verified/proofs/ and verifies exact SHA-256 + Merkle root.
 # Columns: module	base_module	omev2_sha256	slab_merkle_root
@@ -161,6 +162,10 @@ run_pos() {
       echo "FAIL: root mismatch for 11_kernel_metatheory (got $got_root want $PINNED_ROOT_11)" >&2
       exit 7
     fi
+    if [ "$mod" = "18_v4_ddc_closure" ] && [ "$got_root" != "$PINNED_ROOT_18" ]; then
+      echo "FAIL: root mismatch for 18_v4_ddc_closure (got $got_root want $PINNED_ROOT_18)" >&2
+      exit 7
+    fi
   fi
 
   mv -f "$tmp_out" "$out"
@@ -177,16 +182,23 @@ run_pos "07_parser_roundtrip"   "06_isa_bytes_elf"
 run_pos "08_ascii_lexer_parser" "07_parser_roundtrip"
 run_pos "09_word64_ring_euclid" "08_ascii_lexer_parser"
 run_pos "10_cakeml_sealer_bft"  "09_word64_ring_euclid"
-run_pos "11_kernel_metatheory"  "10_cakeml_sealer_bft"
+run_pos "11_kernel_metatheory"     "10_cakeml_sealer_bft"
+run_pos "12_v1_scalars_arith"      "11_kernel_metatheory"
+run_pos "13_v1_calls_osc1ir"       "12_v1_scalars_arith"
+run_pos "14_v2_mem_ssa"            "13_v1_calls_osc1ir"
+run_pos "15_v2_ngcheck_core"       "14_v2_mem_ssa"
+run_pos "16_v3_opts_multiisa"      "15_v2_ngcheck_core"
+run_pos "17_v3_translator_extract" "16_v3_opts_multiisa"
+run_pos "18_v4_ddc_closure"        "17_v3_translator_extract"
 
 if [ "$UPDATE" -eq 1 ]; then
   mv "$UPDATE_TSV" "$SLABS_TSV"
   echo "Updated $SLABS_TSV"
 fi
 
-# 3. Verify all 118 required headline theorems across Modules 01..11 exist in final slab goals catalog
+# 3. Verify all 227 required headline theorems across Modules 01..18 exist in final slab goals catalog
 GOALS_FILE="$WORK_DIR/final.goals"
-"$STORE" goals "$SLABS_DIR/11_kernel_metatheory.omev2" > "$GOALS_FILE"
+"$STORE" goals "$SLABS_DIR/18_v4_ddc_closure.omev2" > "$GOALS_FILE"
 THM_COUNT="$(wc -l < "$GOALS_FILE" | tr -d ' ')"
 REQ_COUNT=0
 for thm in \
@@ -307,7 +319,116 @@ for thm in \
   KernelMeta.merkle_binds_chain_eq \
   KernelMeta.merkle_binds_chain \
   KernelMeta.merkle_binds_prefix_root \
-  KernelMeta.merkle_tamper_changes_root
+  KernelMeta.merkle_tamper_changes_root \
+  V1Scalar.tyTag_roundtrip \
+  V1Scalar.signed_div_min_neg1_traps \
+  V1Scalar.signed_rem_min_neg1_zero \
+  V1Scalar.signed_neg_min_traps \
+  V1Scalar.div_by_zero_traps \
+  V1Scalar.rem_by_zero_traps \
+  V1Scalar.signed_add_ovf_exact \
+  V1Scalar.signed_sub_ovf_exact \
+  V1Scalar.signed_mul_ovf_exact \
+  V1Scalar.shift_check_neg_traps \
+  V1Scalar.shift_check_ge_bits_traps \
+  V1Scalar.signed_shl_ovf_exact \
+  V1Scalar.evalAShr_in_range \
+  V1Scalar.cast_out_of_range_traps \
+  V1Scalar.scalar_tc_dec_enc \
+  V1Scalar.scalar_tc_enc_dec \
+  V1Scalar.lowerSExpr_sound \
+  V1Scalar.lowerSExpr_sound_nil \
+  V1Call.call_dag_acyclic \
+  V1Call.no_self_call \
+  V1Call.no_mutual_2cycle \
+  V1Call.call_chain_depth_le_head \
+  V1Call.frameBytes_aligned16 \
+  V1Call.stack_guard_traps_before_write \
+  V1Call.call_preserves_sp_s0_ra_locals \
+  V1Call.callee_temps_noninterfere \
+  V1Call.jal_enc_dec_roundtrip \
+  V1Call.jalr_enc_dec_roundtrip \
+  V1Call.oscHeader_roundtrip \
+  V1Call.oscInsn_roundtrip \
+  V1Call.oscProg_trailing_refused \
+  V1Call.v1_end_to_end_soundness \
+  V2Mem.alloc_monotonic \
+  V2Mem.alloc_preserves_old \
+  V2Mem.nested_new_refused \
+  V2Mem.text_write_refused \
+  V2Mem.view_write_refused \
+  V2Mem.non_alias_setBlock_preserves \
+  V2Mem.alias_dup_arg_refused \
+  V2Mem.chkBounds_sound \
+  V2Mem.chkBounds_e_zero_traps \
+  V2Mem.chkBounds_oob_traps \
+  V2Mem.chkSlice_sound \
+  V2Mem.tok_e_reuse_refused \
+  V2Mem.tok_r_future_refused \
+  V2Mem.tok_t_stale_refused \
+  V2Mem.origin0_fact_unbacked_refused \
+  V2Mem.bce_elim_preserves_semantics \
+  V2Mem.v2_end_to_end_soundness \
+  V2Ngc.omir_identity_bound \
+  V2Ngc.ngc_pow2_nz_exact \
+  V2Ngc.ngc_vec_size_ok_exact \
+  V2Ngc.ngc_ref_ac_sp_exact \
+  V2Ngc.ngc_frg_dims_exact \
+  V2Ngc.ngc_dom_ok_exact \
+  V2Ngc.ngc_ccode_exact \
+  V2Ngc.ngc_fuel_bounds_exact \
+  V2Ngc.neg_ctrl_const_space_mut_refused \
+  V2Ngc.neg_ctrl_vec_65b_refused \
+  V2Ngc.neg_ctrl_zero_fuel_halts \
+  Opt.cfold_divu_zero_not_folded \
+  Opt.cfold_rem_zero_not_folded \
+  Opt.cfold_shift_oob_not_folded \
+  Opt.cfold_adds_ovf_not_folded \
+  Opt.cfold_seq_sound \
+  Opt.dce_keeps_chkBounds \
+  Opt.dce_dropped_pure_preserves_obs \
+  Opt.cse_load_never_cached \
+  Opt.cse_store_invalidates \
+  Opt.cse_call_invalidates \
+  Opt.cse_hit_sound \
+  Opt.bce_keeps_unguarded \
+  Opt.bce_sound_guarded \
+  Opt.bce_guard_no_trap3 \
+  Opt.regalloc_callee_saved_preserved \
+  Opt.regalloc_spill_preserves_eval \
+  Opt.multi_isa_soundness \
+  A64.enc_dec_roundtrip \
+  A64.elf_wx_refuses_7 \
+  A64.elf_machine_183 \
+  MachO.prot_wx_refuses_7 \
+  MachO.header_valid_exact \
+  MachO.superblob_magic_exact \
+  MachO.codedir_magic_exact \
+  X86.enc_dec_roundtrip \
+  X86.elf_wx_refuses_7 \
+  X86.elf_machine_62 \
+  Extract.translate_expr_sound \
+  Extract.translate_sound \
+  Extract.parseBin_roundtrip \
+  Extract.parse_emit_roundtrip_fuel \
+  Extract.H_src_correct_discharged \
+  Extract.end_to_end_v3_theorem \
+  Extract.badTranslate_fails_soundness \
+  V4DDC.all_four_strands_build_omc_v4 \
+  V4DDC.strand4_direct_kernel_lacks_op110 \
+  V4DDC.strands_123_direct_kernel_op110 \
+  V4DDC.strand2_direct_omb2_gap_recorded \
+  V4DDC.strand3_emulated_not_native \
+  V4DDC.all_four_strands_distinct \
+  V4DDC.four_strand_ddc_transfer \
+  V4DDC.cakeml_v4_ddc_closure \
+  V4DDC.cakeml_v4_ddc_closure_with_extract \
+  V4DDC.four_strand_concrete_witness \
+  V4DDC.single_strand_thompson_insufficient \
+  V4DDC.trojan_caught_by_independent_strand \
+  V4DDC.without_cr_hash_spoof_exists \
+  V4DDC.three_trojans_agree_still_inaccurate \
+  V4DDC.strand4_ng_direct_kernel_gap_strict
 do
   REQ_COUNT=$((REQ_COUNT + 1))
   if ! grep -q "^goal ${thm} " "$GOALS_FILE"; then
@@ -315,7 +436,7 @@ do
     exit 8
   fi
 done
-echo "PASS [theorems] ${REQ_COUNT}/${REQ_COUNT} required headline theorems verified present across 01..11 (total proved theorems in chain: ${THM_COUNT})"
+echo "PASS [theorems] ${REQ_COUNT}/${REQ_COUNT} required headline theorems verified present across 01..18 (total proved theorems in chain: ${THM_COUNT})"
 
 # 4. Mandatory negative controls: each *-broken.evp MUST encode cleanly (rc=0, goals=0)
 #    and MUST be semantically rejected by evidentia_kernel_v2 --verify-v2 --no-axioms with rc=76.
@@ -355,10 +476,17 @@ run_neg "08_ascii_lexer_parser"
 run_neg "09_word64_ring_euclid"
 run_neg "10_cakeml_sealer_bft"
 run_neg "11_kernel_metatheory"
+run_neg "12_v1_scalars_arith"
+run_neg "13_v1_calls_osc1ir"
+run_neg "14_v2_mem_ssa"
+run_neg "15_v2_ngcheck_core"
+run_neg "16_v3_opts_multiisa"
+run_neg "17_v3_translator_extract"
+run_neg "18_v4_ddc_closure"
 
-# 5. Tamper negative control: flip 1 byte in 11_kernel_metatheory.omev2 -> must reject (rc=74)
-TAMPER="$WORK_DIR/11_tampered.omev2"
-cp "$SLABS_DIR/11_kernel_metatheory.omev2" "$TAMPER"
+# 5. Tamper negative control: flip 1 byte in 18_v4_ddc_closure.omev2 -> must reject (rc=74)
+TAMPER="$WORK_DIR/18_tampered.omev2"
+cp "$SLABS_DIR/18_v4_ddc_closure.omev2" "$TAMPER"
 # Flip byte at offset 16 (inside OMEV02 header/digest area) using POSIX dd + printf
 orig_oct="$(od -An -j16 -N1 -to1 "$TAMPER" | tr -d ' \n')"
 if [ "$orig_oct" = "000" ]; then
@@ -376,6 +504,6 @@ if [ "$tamper_rc" -ne 74 ]; then
   echo "FAIL: 1-byte tampered certificate expected rc=74 (K_ERR_CORRUPT), got rc=${tamper_rc} (${tamper_out})" >&2
   exit 11
 fi
-echo "PASS [tamper] 1-byte flip on 11_kernel_metatheory.omev2: kernel rejected rc=${tamper_rc} (${tamper_out})"
+echo "PASS [tamper] 1-byte flip on 18_v4_ddc_closure.omev2: kernel rejected rc=${tamper_rc} (${tamper_out})"
 
-echo "=== VERIFY_PROOFS_PASS (11/11 positive zero-axiom slabs, pinned_root_11=${PINNED_ROOT_11}, 11/11 rc=76 negative controls, 1/1 rc=74 tamper control) ==="
+echo "=== VERIFY_PROOFS_PASS (18/18 positive zero-axiom slabs, pinned_root_18=${PINNED_ROOT_18}, 18/18 rc=76 negative controls, 1/1 rc=74 tamper control) ==="

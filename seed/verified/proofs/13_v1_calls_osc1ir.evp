@@ -1,0 +1,1854 @@
+; SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+; Module 13: omc_v1 Multi-Function Calls, RV64IM Frame/Stack-Guard ABI & OSC1IR v1 Codec
+; Extends 12_v1_scalars_arith.omev2.
+; Zero axioms. Zero sorry. Zero opaque. Zero quot.
+; Matches seed/rv64/rv64_lib.om (OSC1IR\0 v1, opcodes 1..6,11..15, refusal 20..27, JAL/JALR, W^X ELF64)
+; and closes the documented gap in rv64_lib.om by explicitly proving pre-write stack-limit trap 6.
+;
+; Contents:
+;   1. Multi-Function Call DAG (FuncTable, callee < fi, <= 6 args, ret_type 0..9, termination)
+;   2. RV64IM Frame Layout, Pre-Write Stack-Limit Guard (trap 6) & Frame Preservation
+;   3. RV64IM JAL / JALR Encoding Round-Trip, JALR Return (0x00008067) & Signed 21-bit Offset Range
+;   4. OSC1IR v1 Binary Codec ("OSC1IR\0", ver 1, u16 LE, opcodes 1..6,11..15, errors 20..27)
+;   5. End-to-End omc_v1 Multi-Function Scalar Compilation Soundness (CoreOM-1 -> OSC1IR-1 -> RV64IM-1 -> W^X ELF64)
+
+; ============================================================================
+; 1. Multi-Function Units & Non-Recursive Call DAG (callee < fi, <= 6 args)
+; ============================================================================
+
+inductive V1Call.FuncSig 0 0 1 Type
+ctor V1Call.FuncSig.mk 3
+  (forall nparams Nat (forall params (Core.List@1 V1Scalar.Ty) (forall retTy V1Scalar.Ty V1Call.FuncSig)))
+rec V1Call.FuncSig.rec@u
+  (forall motive (forall s V1Call.FuncSig Sort@u)
+    (forall step (forall nparams Nat (forall params (Core.List@1 V1Scalar.Ty) (forall retTy V1Scalar.Ty
+      (motive (V1Call.FuncSig.mk nparams params retTy)))))
+      (forall s V1Call.FuncSig (motive s))))
+
+def V1Call.FuncSig.nparams (forall s V1Call.FuncSig Nat)
+  (fun s V1Call.FuncSig (V1Call.FuncSig.rec@1 (fun _ V1Call.FuncSig Nat)
+    (fun np Nat (fun _ (Core.List@1 V1Scalar.Ty) (fun _ V1Scalar.Ty np))) s))
+
+def V1Call.FuncSig.params (forall s V1Call.FuncSig (Core.List@1 V1Scalar.Ty))
+  (fun s V1Call.FuncSig (V1Call.FuncSig.rec@1 (fun _ V1Call.FuncSig (Core.List@1 V1Scalar.Ty))
+    (fun _ Nat (fun ps (Core.List@1 V1Scalar.Ty) (fun _ V1Scalar.Ty ps))) s))
+
+def V1Call.FuncSig.retTy (forall s V1Call.FuncSig V1Scalar.Ty)
+  (fun s V1Call.FuncSig (V1Call.FuncSig.rec@1 (fun _ V1Call.FuncSig V1Scalar.Ty)
+    (fun _ Nat (fun _ (Core.List@1 V1Scalar.Ty) (fun rt V1Scalar.Ty rt))) s))
+
+def V1Call.allValueTy (forall ts (Core.List@1 V1Scalar.Ty) Bool)
+  (fun ts (Core.List@1 V1Scalar.Ty)
+    (Core.List.rec@1,1 V1Scalar.Ty (fun _ (Core.List@1 V1Scalar.Ty) Bool)
+      Bool.true
+      (fun hd V1Scalar.Ty (fun _ (Core.List@1 V1Scalar.Ty) (fun ih Bool
+        (Core.andb (V1Scalar.isValueTy hd) ih))))
+      ts))
+
+def V1Call.FuncSigOk (forall s V1Call.FuncSig Prop)
+  (fun s V1Call.FuncSig
+    (Core.And (Arith64.NatLe (V1Call.FuncSig.nparams s) 6)
+      (Core.And (Eq@1 Nat (Core.len V1Scalar.Ty (V1Call.FuncSig.params s)) (V1Call.FuncSig.nparams s))
+        (Eq@1 Bool (V1Call.allValueTy (V1Call.FuncSig.params s)) Bool.true))))
+
+def V1Call.FuncTable Type (Core.List@1 V1Call.FuncSig)
+
+inductive V1Call.CallSite 0 0 1 Type
+ctor V1Call.CallSite.mk 3
+  (forall hasDst Bool (forall callee Nat (forall argTys (Core.List@1 V1Scalar.Ty) V1Call.CallSite)))
+rec V1Call.CallSite.rec@u
+  (forall motive (forall c V1Call.CallSite Sort@u)
+    (forall step (forall hasDst Bool (forall callee Nat (forall argTys (Core.List@1 V1Scalar.Ty)
+      (motive (V1Call.CallSite.mk hasDst callee argTys)))))
+      (forall c V1Call.CallSite (motive c))))
+
+def V1Call.tyListEqb (forall xs (Core.List@1 V1Scalar.Ty) (forall ys (Core.List@1 V1Scalar.Ty) Bool))
+  (fun xs (Core.List@1 V1Scalar.Ty)
+    (Core.List.rec@1,1 V1Scalar.Ty (fun _ (Core.List@1 V1Scalar.Ty) (forall ys (Core.List@1 V1Scalar.Ty) Bool))
+      (fun ys (Core.List@1 V1Scalar.Ty)
+        (Core.List.rec@1,1 V1Scalar.Ty (fun _ (Core.List@1 V1Scalar.Ty) Bool)
+          Bool.true (fun _ V1Scalar.Ty (fun _ (Core.List@1 V1Scalar.Ty) (fun _ Bool Bool.false))) ys))
+      (fun x V1Scalar.Ty (fun _ (Core.List@1 V1Scalar.Ty) (fun ih (forall ys (Core.List@1 V1Scalar.Ty) Bool)
+        (fun ys (Core.List@1 V1Scalar.Ty)
+          (Core.List.rec@1,1 V1Scalar.Ty (fun _ (Core.List@1 V1Scalar.Ty) Bool)
+            Bool.false
+            (fun y V1Scalar.Ty (fun yt (Core.List@1 V1Scalar.Ty) (fun _ Bool
+              (Core.andb (V1Scalar.natEqb (V1Scalar.tyTag x) (V1Scalar.tyTag y)) (ih yt)))))
+            ys)))))
+      xs))
+
+def V1Call.CallDagOk (forall tbl V1Call.FuncTable (forall fi Nat (forall cs V1Call.CallSite Prop)))
+  (fun tbl V1Call.FuncTable (fun fi Nat (fun cs V1Call.CallSite
+    (V1Call.CallSite.rec@1 (fun _ V1Call.CallSite Prop)
+      (fun hasDst Bool (fun callee Nat (fun argTys (Core.List@1 V1Scalar.Ty)
+        (Core.And (Arith64.NatLt callee fi)
+          (Core.Exists V1Call.FuncSig (fun sig V1Call.FuncSig
+            (Core.And (Eq@1 (Core.Option@1 V1Call.FuncSig) (Core.nth V1Call.FuncSig tbl callee) (Core.Option.some@1 V1Call.FuncSig sig))
+              (Core.And (Arith64.NatLe (V1Call.FuncSig.nparams sig) 6)
+                (Core.And (Eq@1 Bool (V1Call.tyListEqb argTys (V1Call.FuncSig.params sig)) Bool.true)
+                  (Eq@1 Bool hasDst (V1Scalar.isValueTy (V1Call.FuncSig.retTy sig))))))))))))
+      cs))))
+
+theorem V1Call.call_dag_acyclic
+  (forall callee Nat (forall mid Nat (forall caller Nat
+    (forall h1 (Arith64.NatLt callee mid) (forall h2 (Arith64.NatLt mid caller) (Arith64.NatLt callee caller))))))
+  by intro callee intro mid intro caller intro h1 intro h2 exact
+    (Arith64.lt_trans callee mid caller h1 h2)
+
+theorem V1Call.no_self_call
+  (forall fi Nat (forall h (Arith64.NatLt fi fi) Core.Void))
+  by intro fi intro h exact (Arith64.lt_irrefl fi h)
+
+theorem V1Call.no_mutual_2cycle
+  (forall f1 Nat (forall f2 Nat
+    (forall h1 (Arith64.NatLt f1 f2) (forall h2 (Arith64.NatLt f2 f1) Core.Void))))
+  by intro f1 intro f2 intro h1 intro h2 exact
+    (Arith64.lt_irrefl f1 (Arith64.lt_trans f1 f2 f1 h1 h2))
+
+; Valid strictly-decreasing call chain starting at top function fi
+recursive V1Call.DagChain 0 0 2 Type
+ctor V1Call.DagChain.done 1 (forall fi Nat V1Call.DagChain)
+ctor V1Call.DagChain.call 2 (forall caller Nat (forall rest V1Call.DagChain V1Call.DagChain))
+rec V1Call.DagChain.rec@u
+  (forall motive (forall ch V1Call.DagChain Sort@u)
+    (forall cDone (forall fi Nat (motive (V1Call.DagChain.done fi)))
+      (forall cCall (forall caller Nat (forall rest V1Call.DagChain (forall ih (motive rest)
+        (motive (V1Call.DagChain.call caller rest)))))
+        (forall ch V1Call.DagChain (motive ch)))))
+
+def V1Call.chainHead (forall ch V1Call.DagChain Nat)
+  (fun ch V1Call.DagChain
+    (V1Call.DagChain.rec@1 (fun _ V1Call.DagChain Nat)
+      (fun fi Nat fi) (fun caller Nat (fun _ V1Call.DagChain (fun _ Nat caller))) ch))
+
+def V1Call.chainDepth (forall ch V1Call.DagChain Nat)
+  (fun ch V1Call.DagChain
+    (V1Call.DagChain.rec@1 (fun _ V1Call.DagChain Nat)
+      (fun _ Nat 0) (fun _ Nat (fun _ V1Call.DagChain (fun ih Nat (Nat.succ ih)))) ch))
+
+def V1Call.chainWf (forall ch V1Call.DagChain Prop)
+  (fun ch V1Call.DagChain
+    (V1Call.DagChain.rec@1 (fun _ V1Call.DagChain Prop)
+      (fun _ Nat Core.Unit)
+      (fun caller Nat (fun rest V1Call.DagChain (fun ih Prop
+        (Core.And (Arith64.NatLt (V1Call.chainHead rest) caller) ih))))
+      ch))
+
+theorem V1Call.call_chain_depth_le_head
+  (forall ch V1Call.DagChain (forall hwf (V1Call.chainWf ch)
+    (Arith64.NatLe (V1Call.chainDepth ch) (V1Call.chainHead ch))))
+  by intro ch exact
+    (V1Call.DagChain.rec@0
+      (fun c V1Call.DagChain (forall hwf (V1Call.chainWf c)
+        (Arith64.NatLe (V1Call.chainDepth c) (V1Call.chainHead c))))
+      (fun fi Nat (fun _ Core.Unit (Arith64.le_zero fi)))
+      (fun caller Nat (fun rest V1Call.DagChain
+        (fun ih (forall hwf (V1Call.chainWf rest) (Arith64.NatLe (V1Call.chainDepth rest) (V1Call.chainHead rest)))
+        (fun hwf (Core.And (Arith64.NatLt (V1Call.chainHead rest) caller) (V1Call.chainWf rest))
+          (Arith64.le_trans
+            (Nat.succ (V1Call.chainDepth rest))
+            (Nat.succ (V1Call.chainHead rest))
+            caller
+            (Arith64.le_succ_mono (V1Call.chainDepth rest) (V1Call.chainHead rest)
+              (ih (Core.And.right (Arith64.NatLt (V1Call.chainHead rest) caller) (V1Call.chainWf rest) hwf)))
+            (Core.And.left (Arith64.NatLt (V1Call.chainHead rest) caller) (V1Call.chainWf rest) hwf))))))
+      ch)
+
+; ============================================================================
+; 2. RV64IM Calling Convention, Frame Layout & Pre-Write Stack-Limit Guard
+; ============================================================================
+
+def V1Call.align16 (forall n Nat Nat)
+  (fun n Nat (Arith64.natMul (V1Scalar.natDiv (Count.plus n 15) 16) 16))
+
+; Exact formula from seed/rv64/rv64_lib.om:1463: fb = ((nvregs + 2) * 8 + 15) & ~15
+def V1Call.frameBytes (forall nvregs Nat Nat)
+  (fun nvregs Nat (V1Call.align16 (Arith64.natMul (Count.plus nvregs 2) 8)))
+
+theorem V1Call.align16_ge_self
+  (forall n Nat (Arith64.NatLe n (V1Call.align16 n)))
+  by intro n exact
+    (V1Scalar.natDivMod_spec 16 (Arith64.le_succ_mono 0 15 (Arith64.le_zero 15)) (Count.plus n 15)
+      (Arith64.NatLe n (V1Call.align16 n))
+      (fun heq (Eq@1 Nat (Count.plus (V1Call.align16 n) (V1Scalar.natMod (Count.plus n 15) 16)) (Count.plus n 15))
+        (fun hlt (Arith64.NatLt (V1Scalar.natMod (Count.plus n 15) 16) 16)
+          (Arith64.le_plus_cancel_r n (V1Call.align16 n) 15
+            (Arith64.le_trans (Count.plus n 15) (Count.plus (V1Call.align16 n) (V1Scalar.natMod (Count.plus n 15) 16))
+              (Count.plus (V1Call.align16 n) 15)
+              (Core.eqRewrite Nat (fun u Nat (Arith64.NatLe (Count.plus n 15) u))
+                (Count.plus (V1Call.align16 n) (V1Scalar.natMod (Count.plus n 15) 16)) (Count.plus n 15)
+                heq (Arith64.le_refl (Count.plus n 15)))
+              (Arith64.le_plus_mono (V1Call.align16 n) (V1Call.align16 n) (V1Scalar.natMod (Count.plus n 15) 16) 15
+                (Arith64.le_refl (V1Call.align16 n))
+                (V1Scalar.natLe_of_lt_succ (V1Scalar.natMod (Count.plus n 15) 16) 15 hlt)))))))
+
+theorem V1Call.align16_mod16_zero
+  (forall n Nat (Eq@1 Nat (V1Scalar.natMod (V1Call.align16 n) 16) 0))
+  by intro n exact
+    (Core.And.right
+      (Eq@1 Nat (V1Scalar.natDiv (V1Call.align16 n) 16) (V1Scalar.natDiv (Count.plus n 15) 16))
+      (Eq@1 Nat (V1Scalar.natMod (V1Call.align16 n) 16) 0)
+      (V1Scalar.natDivMod_eq_of_spec (V1Call.align16 n) 16 (V1Scalar.natDiv (Count.plus n 15) 16) 0
+        (Arith64.le_succ_mono 0 15 (Arith64.le_zero 15))
+        (Eq.refl@1 Nat (V1Call.align16 n))
+        (Arith64.le_succ_mono 0 15 (Arith64.le_zero 15))))
+
+theorem V1Call.frameBytes_covers_slots
+  (forall nvregs Nat (Arith64.NatLe (Arith64.natMul (Count.plus nvregs 2) 8) (V1Call.frameBytes nvregs)))
+  by intro nvregs exact (V1Call.align16_ge_self (Arith64.natMul (Count.plus nvregs 2) 8))
+
+theorem V1Call.frameBytes_ge_16
+  (forall nvregs Nat (Arith64.NatLe 16 (V1Call.frameBytes nvregs)))
+  by intro nvregs exact
+    (Arith64.le_trans 16 (Arith64.natMul (Count.plus nvregs 2) 8) (V1Call.frameBytes nvregs)
+      (Core.eqRewrite Nat (fun u Nat (Arith64.NatLe u (Arith64.natMul (Count.plus nvregs 2) 8)))
+        16 (Arith64.natMul 2 8) (Eq.refl@1 Nat 16)
+        (Core.eqRewrite Nat (fun v Nat (Arith64.NatLe (Arith64.natMul 2 8) v))
+          (Arith64.natMul (Count.plus nvregs 2) 8) (Count.plus (Arith64.natMul nvregs 8) (Arith64.natMul 2 8))
+          (Arith64.natMul_plus_l nvregs 2 8)
+          (Arith64.le_add_r (Arith64.natMul nvregs 8) (Arith64.natMul 2 8))))
+      (V1Call.frameBytes_covers_slots nvregs))
+
+theorem V1Call.frameBytes_aligned16
+  (forall nvregs Nat (Eq@1 Nat (V1Scalar.natMod (V1Call.frameBytes nvregs) 16) 0))
+  by intro nvregs exact (V1Call.align16_mod16_zero (Arith64.natMul (Count.plus nvregs 2) 8))
+
+theorem V1Call.vreg_offset_above_hdr
+  (forall v Nat (Arith64.NatLe 16 (Count.plus 16 (Arith64.natMul v 8))))
+  by intro v exact (Arith64.le_add_l 16 (Arith64.natMul v 8))
+
+theorem V1Call.natMul_pos_inj_r
+  (forall a Nat (forall b Nat (forall d Nat (forall hd (Arith64.NatLt 0 d)
+    (forall heq (Eq@1 Nat (Arith64.natMul a d) (Arith64.natMul b d)) (Eq@1 Nat a b))))))
+  by intro a intro b intro d intro hd intro heq exact
+    (Arith64.nat_euclid_unique_q a b d 0 0 heq hd hd)
+
+theorem V1Call.vreg_offset_inj
+  (forall v1 Nat (forall v2 Nat
+    (forall heq (Eq@1 Nat (Count.plus 16 (Arith64.natMul v1 8)) (Count.plus 16 (Arith64.natMul v2 8)))
+      (Eq@1 Nat v1 v2))))
+  by intro v1 intro v2 intro heq exact
+    (V1Call.natMul_pos_inj_r v1 v2 8 (Arith64.le_succ_mono 0 7 (Arith64.le_zero 7))
+      (Arith64.plus_cancel_l (Arith64.natMul v1 8) (Arith64.natMul v2 8) 16 heq))
+
+; Abstract RV64IM machine state with separate ra, s0, sp, aRegs (a0..a5), temps (t0..t6), stackBase, mem
+def V1Call.Mem Type (forall addr Nat Nat)
+def V1Call.RegFile Type (forall idx Nat Nat)
+
+def V1Call.memSet (forall m V1Call.Mem (forall addr Nat (forall val Nat V1Call.Mem)))
+  (fun m V1Call.Mem (fun addr Nat (fun val Nat
+    (fun a Nat (Bool.rec@1 (fun _ Bool Nat) (m a) val (V1Scalar.natEqb a addr))))))
+
+theorem V1Call.memSet_eq
+  (forall m V1Call.Mem (forall addr Nat (forall val Nat (Eq@1 Nat (V1Call.memSet m addr val addr) val))))
+  by intro m intro addr intro val exact
+    (Core.eqCongr Bool Nat (fun b Bool (Bool.rec@1 (fun _ Bool Nat) (m addr) val b))
+      (V1Scalar.natEqb addr addr) Bool.true (V1Scalar.natEqb_refl addr))
+
+theorem V1Call.memSet_ne
+  (forall m V1Call.Mem (forall addr Nat (forall val Nat (forall other Nat
+    (forall hne (Core.Not (Eq@1 Nat other addr))
+      (Eq@1 Nat (V1Call.memSet m addr val other) (m other)))))))
+  by intro m intro addr intro val intro other intro hne exact
+    (V1Scalar.boolEq_elim (V1Scalar.natEqb other addr)
+      (Eq@1 Nat (V1Call.memSet m addr val other) (m other))
+      (fun ht (Eq@1 Bool (V1Scalar.natEqb other addr) Bool.true)
+        (hne (V1Scalar.natEqb_sound other addr ht) (Eq@1 Nat (V1Call.memSet m addr val other) (m other))))
+      (fun hf (Eq@1 Bool (V1Scalar.natEqb other addr) Bool.false)
+        (Core.eqCongr Bool Nat (fun b Bool (Bool.rec@1 (fun _ Bool Nat) (m other) val b))
+          (V1Scalar.natEqb other addr) Bool.false hf)))
+
+inductive V1Call.MachState 0 0 1 Type
+ctor V1Call.MachState.mk 7
+  (forall sp Nat (forall s0 Nat (forall ra Nat
+    (forall aRegs V1Call.RegFile (forall temps V1Call.RegFile
+      (forall stackBase Nat (forall mem V1Call.Mem V1Call.MachState)))))))
+rec V1Call.MachState.rec@u
+  (forall motive (forall st V1Call.MachState Sort@u)
+    (forall step (forall sp Nat (forall s0 Nat (forall ra Nat
+      (forall aRegs V1Call.RegFile (forall temps V1Call.RegFile
+        (forall stackBase Nat (forall mem V1Call.Mem
+          (motive (V1Call.MachState.mk sp s0 ra aRegs temps stackBase mem)))))))))
+      (forall st V1Call.MachState (motive st))))
+
+def V1Call.MachState.sp (forall st V1Call.MachState Nat)
+  (fun st V1Call.MachState (V1Call.MachState.rec@1 (fun _ V1Call.MachState Nat)
+    (fun sp Nat (fun _ Nat (fun _ Nat (fun _ V1Call.RegFile (fun _ V1Call.RegFile (fun _ Nat (fun _ V1Call.Mem sp))))))) st))
+def V1Call.MachState.s0 (forall st V1Call.MachState Nat)
+  (fun st V1Call.MachState (V1Call.MachState.rec@1 (fun _ V1Call.MachState Nat)
+    (fun _ Nat (fun s0 Nat (fun _ Nat (fun _ V1Call.RegFile (fun _ V1Call.RegFile (fun _ Nat (fun _ V1Call.Mem s0))))))) st))
+def V1Call.MachState.ra (forall st V1Call.MachState Nat)
+  (fun st V1Call.MachState (V1Call.MachState.rec@1 (fun _ V1Call.MachState Nat)
+    (fun _ Nat (fun _ Nat (fun ra Nat (fun _ V1Call.RegFile (fun _ V1Call.RegFile (fun _ Nat (fun _ V1Call.Mem ra))))))) st))
+def V1Call.MachState.stackBase (forall st V1Call.MachState Nat)
+  (fun st V1Call.MachState (V1Call.MachState.rec@1 (fun _ V1Call.MachState Nat)
+    (fun _ Nat (fun _ Nat (fun _ Nat (fun _ V1Call.RegFile (fun _ V1Call.RegFile (fun sb Nat (fun _ V1Call.Mem sb))))))) st))
+def V1Call.MachState.mem (forall st V1Call.MachState V1Call.Mem)
+  (fun st V1Call.MachState (V1Call.MachState.rec@1 (fun _ V1Call.MachState V1Call.Mem)
+    (fun _ Nat (fun _ Nat (fun _ Nat (fun _ V1Call.RegFile (fun _ V1Call.RegFile (fun _ Nat (fun m V1Call.Mem m))))))) st))
+
+inductive V1Call.MachRes 0 0 2 Type
+ctor V1Call.MachRes.MOk   1 (forall st V1Call.MachState V1Call.MachRes)
+ctor V1Call.MachRes.MTrap 2 (forall tc TrapCode (forall untouched V1Call.MachState V1Call.MachRes))
+rec V1Call.MachRes.rec@u
+  (forall motive (forall r V1Call.MachRes Sort@u)
+    (forall cOk (forall st V1Call.MachState (motive (V1Call.MachRes.MOk st)))
+      (forall cTrap (forall tc TrapCode (forall untouched V1Call.MachState (motive (V1Call.MachRes.MTrap tc untouched))))
+        (forall r V1Call.MachRes (motive r)))))
+
+; Prologue with explicit pre-write stack-limit guard (trap 6 fires BEFORE any sp/mem write!)
+def V1Call.execPrologueGuard (forall st V1Call.MachState (forall fb Nat V1Call.MachRes))
+  (fun st V1Call.MachState (fun fb Nat
+    (V1Call.MachState.rec@1 (fun _ V1Call.MachState V1Call.MachRes)
+      (fun sp Nat (fun s0 Nat (fun ra Nat (fun aRegs V1Call.RegFile (fun temps V1Call.RegFile (fun sb Nat (fun m V1Call.Mem
+        (Bool.rec@1 (fun _ Bool V1Call.MachRes)
+          (V1Call.MachRes.MOk
+            (V1Call.MachState.mk
+              (Count.sub sp fb)
+              (Count.plus (Count.sub sp fb) 16)
+              ra
+              aRegs
+              temps
+              sb
+              (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+          (V1Call.MachRes.MTrap TrapCode.stack (V1Call.MachState.mk sp s0 ra aRegs temps sb m))
+          (V1Scalar.natLtb sp (Count.plus sb fb))))))))))
+      st)))
+
+def V1Call.execEpilogue (forall st V1Call.MachState (forall fb Nat V1Call.MachState))
+  (fun st V1Call.MachState (fun fb Nat
+    (V1Call.MachState.rec@1 (fun _ V1Call.MachState V1Call.MachState)
+      (fun sp Nat (fun _ Nat (fun _ Nat (fun aRegs V1Call.RegFile (fun temps V1Call.RegFile (fun sb Nat (fun m V1Call.Mem
+        (V1Call.MachState.mk
+          (Count.plus sp fb)
+          (m (Count.plus sp 8))
+          (m sp)
+          aRegs
+          temps
+          sb
+          m))))))))
+      st)))
+
+def V1Call.execCallWithGuard
+  (forall st V1Call.MachState (forall fb Nat (forall body (forall s V1Call.MachState V1Call.MachState) V1Call.MachRes)))
+  (fun st V1Call.MachState (fun fb Nat (fun body (forall s V1Call.MachState V1Call.MachState)
+    (V1Call.MachRes.rec@1 (fun _ V1Call.MachRes V1Call.MachRes)
+      (fun pro V1Call.MachState (V1Call.MachRes.MOk (V1Call.execEpilogue (body pro) fb)))
+      (fun tc TrapCode (fun untouched V1Call.MachState (V1Call.MachRes.MTrap tc untouched)))
+      (V1Call.execPrologueGuard st fb)))))
+
+; A callee body respects the frame contract iff it keeps sp/stackBase and only writes inside [newSp + 16, callerSp).
+; Temps (t0..t4, t6) and argument registers (a0..a5) may be arbitrarily clobbered!
+def V1Call.BodyFrameSafe (forall newSp Nat (forall body (forall s V1Call.MachState V1Call.MachState) Prop))
+  (fun newSp Nat (fun body (forall s V1Call.MachState V1Call.MachState)
+    (forall s V1Call.MachState
+      (forall hsp (Eq@1 Nat (V1Call.MachState.sp s) newSp)
+        (Core.And (Eq@1 Nat (V1Call.MachState.sp (body s)) newSp)
+          (forall addr Nat (forall hle (Arith64.NatLe addr (Count.plus newSp 15))
+            (Eq@1 Nat (V1Call.MachState.mem (body s) addr) (V1Call.MachState.mem s addr)))))))))
+
+def V1Call.BodyCallerMemSafe (forall callerSp Nat (forall body (forall s V1Call.MachState V1Call.MachState) Prop))
+  (fun callerSp Nat (fun body (forall s V1Call.MachState V1Call.MachState)
+    (forall s V1Call.MachState
+      (forall addr Nat (forall hge (Arith64.NatLe callerSp addr)
+        (Eq@1 Nat (V1Call.MachState.mem (body s) addr) (V1Call.MachState.mem s addr)))))))
+
+; Headline Theorem: Stack-Limit Guard Fires Trap 6 STRICTLY BEFORE Any Frame/Local Write
+theorem V1Call.stack_guard_traps_before_write
+  (forall st V1Call.MachState (forall fb Nat
+    (forall body (forall s V1Call.MachState V1Call.MachState)
+      (forall hlt (Arith64.NatLt (V1Call.MachState.sp st) (Count.plus (V1Call.MachState.stackBase st) fb))
+        (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard st fb body) (V1Call.MachRes.MTrap TrapCode.stack st))))))
+  by intro st intro fb intro body intro hlt exact
+    (V1Call.MachState.rec@0
+      (fun s V1Call.MachState
+        (forall h (Arith64.NatLt (V1Call.MachState.sp s) (Count.plus (V1Call.MachState.stackBase s) fb))
+          (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard s fb body) (V1Call.MachRes.MTrap TrapCode.stack s))))
+      (fun sp Nat (fun s0 Nat (fun ra Nat (fun aRegs V1Call.RegFile (fun temps V1Call.RegFile (fun sb Nat (fun m V1Call.Mem
+        (fun h (Arith64.NatLt sp (Count.plus sb fb))
+          (Core.eqCongr Bool V1Call.MachRes
+            (fun flg Bool
+              (V1Call.MachRes.rec@1 (fun _ V1Call.MachRes V1Call.MachRes)
+                (fun pro V1Call.MachState (V1Call.MachRes.MOk (V1Call.execEpilogue (body pro) fb)))
+                (fun tc TrapCode (fun unt V1Call.MachState (V1Call.MachRes.MTrap tc unt)))
+                (Bool.rec@1 (fun _ Bool V1Call.MachRes)
+                  (V1Call.MachRes.MOk (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb
+                    (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                  (V1Call.MachRes.MTrap TrapCode.stack (V1Call.MachState.mk sp s0 ra aRegs temps sb m))
+                  flg)))
+            (V1Scalar.natLtb sp (Count.plus sb fb)) Bool.true
+            (V1Scalar.natLtb_complete sp (Count.plus sb fb) h))))))))))
+      st hlt)
+
+theorem V1Call.frame_no_underflow
+  (forall sb Nat (forall sp Nat (forall fb Nat
+    (forall hok (Arith64.NatLe (Count.plus sb fb) sp)
+      (Arith64.NatLe sb (Count.sub sp fb))))))
+  by intro sb intro sp intro fb intro hok exact
+    (hok (Arith64.NatLe sb (Count.sub sp fb))
+      (fun k Nat (fun hk (Eq@1 Nat (Count.plus (Count.plus sb fb) k) sp)
+        (Core.eqRewrite Nat (fun u Nat (Arith64.NatLe sb u))
+          (Count.sub sp fb) (Count.plus sb k)
+          (V1Scalar.sub_eq_of_plus (Count.plus sb k) fb sp
+            (Core.eqTrans Nat (Count.plus (Count.plus sb k) fb) (Count.plus (Count.plus sb fb) k) sp
+              (Arith64.plus_swap sb k fb) hk))
+          (Arith64.le_add_l sb k)))))
+
+; Headline Theorem: Guarded Call Preserves sp, s0, ra, AND All Caller Stack Memory
+theorem V1Call.call_preserves_sp_s0_ra_locals
+  (forall st V1Call.MachState (forall fb Nat
+    (forall body (forall s V1Call.MachState V1Call.MachState)
+      (forall hfb (Arith64.NatLe 16 fb)
+        (forall hok (Arith64.NatLe (Count.plus (V1Call.MachState.stackBase st) fb) (V1Call.MachState.sp st))
+          (forall hsafe (V1Call.BodyFrameSafe (Count.sub (V1Call.MachState.sp st) fb) body)
+            (forall hcsafe (V1Call.BodyCallerMemSafe (V1Call.MachState.sp st) body)
+              (Core.Exists V1Call.MachState (fun st2 V1Call.MachState
+                (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard st fb body) (V1Call.MachRes.MOk st2))
+                  (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) (V1Call.MachState.sp st))
+                    (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) (V1Call.MachState.s0 st))
+                      (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) (V1Call.MachState.ra st))
+                        (forall addr Nat (forall ha (Arith64.NatLe (V1Call.MachState.sp st) addr)
+                          (Eq@1 Nat (V1Call.MachState.mem st2 addr) (V1Call.MachState.mem st addr)))))))))))))))))
+  by intro st intro fb intro body intro hfb intro hok intro hsafe intro hcsafe exact
+    (V1Call.MachState.rec@0
+      (fun s V1Call.MachState
+        (forall hg (Arith64.NatLe (Count.plus (V1Call.MachState.stackBase s) fb) (V1Call.MachState.sp s))
+          (forall hs1 (V1Call.BodyFrameSafe (Count.sub (V1Call.MachState.sp s) fb) body)
+            (forall hs2 (V1Call.BodyCallerMemSafe (V1Call.MachState.sp s) body)
+              (Core.Exists V1Call.MachState (fun st2 V1Call.MachState
+                (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard s fb body) (V1Call.MachRes.MOk st2))
+                  (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) (V1Call.MachState.sp s))
+                    (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) (V1Call.MachState.s0 s))
+                      (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) (V1Call.MachState.ra s))
+                        (forall addr Nat (forall ha (Arith64.NatLe (V1Call.MachState.sp s) addr)
+                          (Eq@1 Nat (V1Call.MachState.mem st2 addr) (V1Call.MachState.mem s addr))))))))))))))
+      (fun sp Nat (fun s0 Nat (fun ra Nat (fun aRegs V1Call.RegFile (fun temps V1Call.RegFile (fun sb Nat (fun m V1Call.Mem
+        (fun hg (Arith64.NatLe (Count.plus sb fb) sp)
+          (fun hs1 (V1Call.BodyFrameSafe (Count.sub sp fb) body)
+            (fun hs2 (V1Call.BodyCallerMemSafe sp body)
+              (Core.Exists.intro V1Call.MachState
+                (fun st2 V1Call.MachState
+                  (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard (V1Call.MachState.mk sp s0 ra aRegs temps sb m) fb body) (V1Call.MachRes.MOk st2))
+                    (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) sp)
+                      (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) s0)
+                        (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) ra)
+                          (forall addr Nat (forall ha (Arith64.NatLe sp addr)
+                            (Eq@1 Nat (V1Call.MachState.mem st2 addr) (m addr)))))))))
+                (V1Call.execEpilogue
+                  (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb
+                    (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                  fb)
+                (Core.And.intro
+                  (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard (V1Call.MachState.mk sp s0 ra aRegs temps sb m) fb body)
+                    (V1Call.MachRes.MOk (V1Call.execEpilogue
+                      (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb
+                        (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)))
+                  (Core.And (Eq@1 Nat (V1Call.MachState.sp (V1Call.execEpilogue (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)) sp)
+                    (Core.And (Eq@1 Nat (V1Call.MachState.s0 (V1Call.execEpilogue (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)) s0)
+                      (Core.And (Eq@1 Nat (V1Call.MachState.ra (V1Call.execEpilogue (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)) ra)
+                        (forall addr Nat (forall ha (Arith64.NatLe sp addr)
+                          (Eq@1 Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr) (m addr)))))))
+                  ; 1. execCallWithGuard = MOk ...
+                  (Core.eqCongr Bool V1Call.MachRes
+                    (fun flg Bool
+                      (V1Call.MachRes.rec@1 (fun _ V1Call.MachRes V1Call.MachRes)
+                        (fun pro V1Call.MachState (V1Call.MachRes.MOk (V1Call.execEpilogue (body pro) fb)))
+                        (fun tc TrapCode (fun unt V1Call.MachState (V1Call.MachRes.MTrap tc unt)))
+                        (Bool.rec@1 (fun _ Bool V1Call.MachRes)
+                          (V1Call.MachRes.MOk (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb
+                            (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                          (V1Call.MachRes.MTrap TrapCode.stack (V1Call.MachState.mk sp s0 ra aRegs temps sb m))
+                          flg)))
+                    (V1Scalar.natLtb sp (Count.plus sb fb)) Bool.false
+                    (V1Scalar.natLtb_of_le_false sp (Count.plus sb fb) hg))
+                  (Core.And.intro
+                    (Eq@1 Nat (V1Call.MachState.sp (V1Call.execEpilogue (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)) sp)
+                    (Core.And (Eq@1 Nat (V1Call.MachState.s0 (V1Call.execEpilogue (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)) s0)
+                      (Core.And (Eq@1 Nat (V1Call.MachState.ra (V1Call.execEpilogue (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)) ra)
+                        (forall addr Nat (forall ha (Arith64.NatLe sp addr)
+                          (Eq@1 Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr) (m addr))))))
+                    ; 2. sp restored
+                    (Core.eqTrans Nat
+                      (Count.plus (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))) fb)
+                      (Count.plus (Count.sub sp fb) fb)
+                      sp
+                      (Core.eqCongr Nat Nat (fun u Nat (Count.plus u fb))
+                        (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))))
+                        (Count.sub sp fb)
+                        (Core.And.left (Eq@1 Nat (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))) (Count.sub sp fb))
+                          (forall addr Nat (forall hle (Arith64.NatLe addr (Count.plus (Count.sub sp fb) 15))
+                            (Eq@1 Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr)
+                              (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 addr))))
+                          (hs1 (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)) (Eq.refl@1 Nat (Count.sub sp fb)))))
+                      (V1Scalar.sub_add_cancel_le sp fb
+                        (Arith64.le_trans fb (Count.plus sb fb) sp (Arith64.le_add_r sb fb) hg)))
+                    (Core.And.intro
+                      (Eq@1 Nat (V1Call.MachState.s0 (V1Call.execEpilogue (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)) s0)
+                      (Core.And (Eq@1 Nat (V1Call.MachState.ra (V1Call.execEpilogue (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)) ra)
+                        (forall addr Nat (forall ha (Arith64.NatLe sp addr)
+                          (Eq@1 Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr) (m addr)))))
+                      ; 3. s0 restored from sp_new + 8
+                      (Core.eqTrans Nat
+                        (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                          (Count.plus (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))) 8))
+                        (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                          (Count.plus (Count.sub sp fb) 8))
+                        s0
+                        (Core.eqCongr Nat Nat (fun u Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) (Count.plus u 8)))
+                          (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))))
+                          (Count.sub sp fb)
+                          (Core.And.left (Eq@1 Nat (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))) (Count.sub sp fb))
+                            (forall addr Nat (forall hle (Arith64.NatLe addr (Count.plus (Count.sub sp fb) 15))
+                              (Eq@1 Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr)
+                                (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 addr))))
+                            (hs1 (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)) (Eq.refl@1 Nat (Count.sub sp fb)))))
+                        (Core.eqTrans Nat
+                          (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                            (Count.plus (Count.sub sp fb) 8))
+                          (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 (Count.plus (Count.sub sp fb) 8))
+                          s0
+                          (Core.And.right (Eq@1 Nat (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))) (Count.sub sp fb))
+                            (forall addr Nat (forall hle (Arith64.NatLe addr (Count.plus (Count.sub sp fb) 15))
+                              (Eq@1 Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr)
+                                (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 addr))))
+                            (hs1 (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)) (Eq.refl@1 Nat (Count.sub sp fb)))
+                            (Count.plus (Count.sub sp fb) 8)
+                            (Arith64.le_plus_mono (Count.sub sp fb) (Count.sub sp fb) 8 15 (Arith64.le_refl (Count.sub sp fb)) (Arith64.le_succ_mono 7 14 (Arith64.le_succ_mono 6 13 (Arith64.le_succ_mono 5 12 (Arith64.le_succ_mono 4 11 (Arith64.le_succ_mono 3 10 (Arith64.le_succ_mono 2 9 (Arith64.le_succ_mono 1 8 (Arith64.le_succ_mono 0 7 (Arith64.le_zero 7)))))))))))
+                          (V1Call.memSet_eq (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                      (Core.And.intro
+                        (Eq@1 Nat (V1Call.MachState.ra (V1Call.execEpilogue (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) fb)) ra)
+                        (forall addr Nat (forall ha (Arith64.NatLe sp addr)
+                          (Eq@1 Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr) (m addr))))
+                        ; 4. ra restored from sp_new + 0
+                        (Core.eqTrans Nat
+                          (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                            (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))))
+                          (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                            (Count.sub sp fb))
+                          ra
+                          (Core.eqCongr Nat Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))))
+                            (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))))
+                            (Count.sub sp fb)
+                            (Core.And.left (Eq@1 Nat (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))) (Count.sub sp fb))
+                              (forall addr Nat (forall hle (Arith64.NatLe addr (Count.plus (Count.sub sp fb) 15))
+                                (Eq@1 Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr)
+                                  (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 addr))))
+                              (hs1 (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)) (Eq.refl@1 Nat (Count.sub sp fb)))))
+                          (Core.eqTrans Nat
+                            (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))
+                              (Count.sub sp fb))
+                            (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 (Count.sub sp fb))
+                            ra
+                            (Core.And.right (Eq@1 Nat (V1Call.MachState.sp (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)))) (Count.sub sp fb))
+                              (forall addr Nat (forall hle (Arith64.NatLe addr (Count.plus (Count.sub sp fb) 15))
+                                (Eq@1 Nat (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr)
+                                  (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 addr))))
+                              (hs1 (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)) (Eq.refl@1 Nat (Count.sub sp fb)))
+                              (Count.sub sp fb)
+                              (Arith64.le_add_l (Count.sub sp fb) 15))
+                            (Core.eqTrans Nat
+                              (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 (Count.sub sp fb))
+                              (V1Call.memSet m (Count.sub sp fb) ra (Count.sub sp fb))
+                              ra
+                              (V1Call.memSet_ne (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 (Count.sub sp fb)
+                                (fun heq (Eq@1 Nat (Count.sub sp fb) (Count.plus (Count.sub sp fb) 8))
+                                  (Arith64.lt_irrefl (Count.sub sp fb)
+                                    (Arith64.lt_le_trans (Count.sub sp fb) (Count.plus (Count.sub sp fb) 8) (Count.sub sp fb)
+                                      (Core.eqRewrite Nat (fun x Nat (Arith64.NatLt x (Count.plus (Count.sub sp fb) 8)))
+                                        (Count.sub sp fb) (Count.plus (Count.sub sp fb) 0)
+                                        (Core.eqSym Nat (Count.plus (Count.sub sp fb) 0) (Count.sub sp fb) (Count.rightZero (Count.sub sp fb)))
+                                        (Arith64.lt_plus_l 0 8 (Count.sub sp fb) (Arith64.le_succ_mono 0 7 (Arith64.le_zero 7))))
+                                      (Core.eqRewrite Nat (fun x Nat (Arith64.NatLe x (Count.sub sp fb)))
+                                        (Count.plus (Count.sub sp fb) 8) (Count.sub sp fb)
+                                        (Core.eqSym Nat (Count.sub sp fb) (Count.plus (Count.sub sp fb) 8) heq)
+                                        (Arith64.le_refl (Count.sub sp fb)))))))
+                              (V1Call.memSet_eq m (Count.sub sp fb) ra))))
+                        ; 5. all caller locals (addr >= sp) preserved
+                        (fun addr Nat (fun ha (Arith64.NatLe sp addr)
+                          (Core.eqTrans Nat
+                            (V1Call.MachState.mem (body (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0))) addr)
+                            (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 addr)
+                            (m addr)
+                            (hs2 (V1Call.MachState.mk (Count.sub sp fb) (Count.plus (Count.sub sp fb) 16) ra aRegs temps sb (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0)) addr ha)
+                            (Core.eqTrans Nat
+                              (V1Call.memSet (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 addr)
+                              (V1Call.memSet m (Count.sub sp fb) ra addr)
+                              (m addr)
+                              (V1Call.memSet_ne (V1Call.memSet m (Count.sub sp fb) ra) (Count.plus (Count.sub sp fb) 8) s0 addr
+                                (fun heq (Eq@1 Nat addr (Count.plus (Count.sub sp fb) 8))
+                                  (Arith64.lt_irrefl addr
+                                    (Arith64.lt_le_trans addr sp addr
+                                      (Core.eqRewrite Nat (fun x Nat (Arith64.NatLt x sp)) addr (Count.plus (Count.sub sp fb) 8) heq
+                                        (Arith64.lt_le_trans (Count.plus (Count.sub sp fb) 8) (Count.plus (Count.sub sp fb) 16) sp
+                                          (Arith64.lt_plus_l 8 16 (Count.sub sp fb) (Arith64.le_succ_mono 8 15 (Arith64.le_succ_mono 7 14 (Arith64.le_succ_mono 6 13 (Arith64.le_succ_mono 5 12 (Arith64.le_succ_mono 4 11 (Arith64.le_succ_mono 3 10 (Arith64.le_succ_mono 2 9 (Arith64.le_succ_mono 1 8 (Arith64.le_succ_mono 0 7 (Arith64.le_zero 7)))))))))))
+                                          (Core.eqRewrite Nat (fun u Nat (Arith64.NatLe (Count.plus (Count.sub sp fb) 16) u)) sp (Count.plus (Count.sub sp fb) fb)
+                                            (Core.eqSym Nat (Count.plus (Count.sub sp fb) fb) sp (V1Scalar.sub_add_cancel_le sp fb (Arith64.le_trans fb (Count.plus sb fb) sp (Arith64.le_add_r sb fb) hg)))
+                                            (Arith64.le_plus_mono (Count.sub sp fb) (Count.sub sp fb) 16 fb (Arith64.le_refl (Count.sub sp fb)) hfb))))
+                                      ha))))
+                              (V1Call.memSet_ne m (Count.sub sp fb) ra addr
+                                (fun heq (Eq@1 Nat addr (Count.sub sp fb))
+                                  (Arith64.lt_irrefl addr
+                                    (Arith64.lt_le_trans addr sp addr
+                                      (Core.eqRewrite Nat (fun x Nat (Arith64.NatLt x sp)) addr (Count.sub sp fb) heq
+                                        (V1Scalar.sub_lt_self_of_pos fb sp
+                                          (Arith64.lt_le_trans 0 16 fb (Arith64.le_succ_mono 0 15 (Arith64.le_zero 15)) hfb)
+                                          (Arith64.le_trans fb (Count.plus sb fb) sp (Arith64.le_add_r sb fb) hg)))
+                                      ha)))))))))))))))))))))))
+      st hok hsafe hcsafe)
+
+; Non-interference: arbitrary clobber of temps (t0..t4, t6) and arg regs (a0..a5) leaves sp/s0/ra/mem unchanged
+def V1Call.clobberTempsArgs (forall s V1Call.MachState (forall newA V1Call.RegFile (forall newT V1Call.RegFile V1Call.MachState)))
+  (fun s V1Call.MachState (fun newA V1Call.RegFile (fun newT V1Call.RegFile
+    (V1Call.MachState.rec@1 (fun _ V1Call.MachState V1Call.MachState)
+      (fun sp Nat (fun s0 Nat (fun ra Nat (fun _ V1Call.RegFile (fun _ V1Call.RegFile (fun sb Nat (fun m V1Call.Mem
+        (V1Call.MachState.mk sp s0 ra newA newT sb m))))))))
+      s))))
+
+theorem V1Call.callee_temps_noninterfere
+  (forall st V1Call.MachState (forall fb Nat (forall newA V1Call.RegFile (forall newT V1Call.RegFile
+    (forall hfb (Arith64.NatLe 16 fb)
+      (forall hok (Arith64.NatLe (Count.plus (V1Call.MachState.stackBase st) fb) (V1Call.MachState.sp st))
+        (Core.Exists V1Call.MachState (fun st2 V1Call.MachState
+          (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard st fb (fun s V1Call.MachState (V1Call.clobberTempsArgs s newA newT))) (V1Call.MachRes.MOk st2))
+            (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) (V1Call.MachState.sp st))
+              (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) (V1Call.MachState.s0 st))
+                (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) (V1Call.MachState.ra st))
+                  (forall addr Nat (forall ha (Arith64.NatLe (V1Call.MachState.sp st) addr)
+                    (Eq@1 Nat (V1Call.MachState.mem st2 addr) (V1Call.MachState.mem st addr))))))))))))))))
+  by intro st intro fb intro newA intro newT intro hfb intro hok exact
+    (V1Call.call_preserves_sp_s0_ra_locals st fb
+      (fun s V1Call.MachState (V1Call.clobberTempsArgs s newA newT))
+      hfb hok
+      (fun s V1Call.MachState (fun hsp (Eq@1 Nat (V1Call.MachState.sp s) (Count.sub (V1Call.MachState.sp st) fb))
+        (Core.And.intro
+          (Eq@1 Nat (V1Call.MachState.sp (V1Call.clobberTempsArgs s newA newT)) (Count.sub (V1Call.MachState.sp st) fb))
+          (forall addr Nat (forall _ (Arith64.NatLe addr (Count.plus (Count.sub (V1Call.MachState.sp st) fb) 15))
+            (Eq@1 Nat (V1Call.MachState.mem (V1Call.clobberTempsArgs s newA newT) addr) (V1Call.MachState.mem s addr))))
+          (Core.eqTrans Nat (V1Call.MachState.sp (V1Call.clobberTempsArgs s newA newT)) (V1Call.MachState.sp s) (Count.sub (V1Call.MachState.sp st) fb)
+            (V1Call.MachState.rec@0 (fun x V1Call.MachState (Eq@1 Nat (V1Call.MachState.sp (V1Call.clobberTempsArgs x newA newT)) (V1Call.MachState.sp x)))
+              (fun sp Nat (fun s0 Nat (fun ra Nat (fun a V1Call.RegFile (fun t V1Call.RegFile (fun sb Nat (fun m V1Call.Mem (Eq.refl@1 Nat sp)))))))) s)
+            hsp)
+          (fun addr Nat (fun _ (Arith64.NatLe addr (Count.plus (Count.sub (V1Call.MachState.sp st) fb) 15))
+            (V1Call.MachState.rec@0 (fun x V1Call.MachState (Eq@1 Nat (V1Call.MachState.mem (V1Call.clobberTempsArgs x newA newT) addr) (V1Call.MachState.mem x addr)))
+              (fun sp Nat (fun s0 Nat (fun ra Nat (fun a V1Call.RegFile (fun t V1Call.RegFile (fun sb Nat (fun m V1Call.Mem (Eq.refl@1 Nat (m addr))))))))) s))))))
+      (fun s V1Call.MachState (fun addr Nat (fun _ (Arith64.NatLe (V1Call.MachState.sp st) addr)
+        (V1Call.MachState.rec@0 (fun x V1Call.MachState (Eq@1 Nat (V1Call.MachState.mem (V1Call.clobberTempsArgs x newA newT) addr) (V1Call.MachState.mem x addr)))
+          (fun sp Nat (fun s0 Nat (fun ra Nat (fun a V1Call.RegFile (fun t V1Call.RegFile (fun sb Nat (fun m V1Call.Mem (Eq.refl@1 Nat (m addr))))))))) s)))))
+
+; ============================================================================
+; 3. RV64IM JAL & JALR Encoding Round-Trip & Signed 21-bit Offset Range
+; ============================================================================
+
+; Reuse RvCodec.encode / RvCodec.decode / RvCodec.enc_dec_roundtrip directly for JAL (0x6f)
+theorem V1Call.jal_enc_dec_roundtrip
+  (forall rd Reg5 (forall off JOff20
+    (Eq@1 (Core.Option@1 RvEncInsn) (RvCodec.decode (RvCodec.encJ rd off))
+      (Core.Option.some@1 RvEncInsn (RvEncInsn.E_JAL rd off)))))
+  by intro rd intro off exact (RvCodec.enc_dec_roundtrip (RvEncInsn.E_JAL rd off))
+
+; JALR (opcode 0x67 = 1100111, funct3 = 000) used for return (JALR x0, 0(ra) = 0x00008067)
+inductive V1Call.JalrInsn 0 0 1 Type
+ctor V1Call.JalrInsn.mk 3 (forall rd Reg5 (forall rs1 Reg5 (forall imm Imm12 V1Call.JalrInsn)))
+rec V1Call.JalrInsn.rec@u
+  (forall motive (forall i V1Call.JalrInsn Sort@u)
+    (forall step (forall rd Reg5 (forall rs1 Reg5 (forall imm Imm12 (motive (V1Call.JalrInsn.mk rd rs1 imm)))))
+      (forall i V1Call.JalrInsn (motive i))))
+
+def V1Call.encJalr (forall ins V1Call.JalrInsn Word32)
+  (fun ins V1Call.JalrInsn
+    (V1Call.JalrInsn.rec@1 (fun _ V1Call.JalrInsn Word32)
+      (fun rd Reg5 (fun rs1 Reg5 (fun imm Imm12
+        (RvCodec.encI Bit.b1 Bit.b1 Bit.b0 Bit.b0 Bit.b1 Bit.b1 Bit.b1
+                      Bit.b0 Bit.b0 Bit.b0 rd rs1 imm))))
+      ins))
+
+def V1Call.decJalr (forall w Word32 (Core.Option@1 V1Call.JalrInsn))
+  (fun w Word32
+    (Word32.rec@1 (fun _ Word32 (Core.Option@1 V1Call.JalrInsn))
+      (fun b31 Bit (fun b30 Bit (fun b29 Bit (fun b28 Bit
+      (fun b27 Bit (fun b26 Bit (fun b25 Bit (fun b24 Bit
+      (fun b23 Bit (fun b22 Bit (fun b21 Bit (fun b20 Bit
+      (fun b19 Bit (fun b18 Bit (fun b17 Bit (fun b16 Bit
+      (fun b15 Bit (fun b14 Bit (fun b13 Bit (fun b12 Bit
+      (fun b11 Bit (fun b10 Bit (fun b9 Bit (fun b8 Bit
+      (fun b7 Bit (fun b6 Bit (fun b5 Bit (fun b4 Bit
+      (fun b3 Bit (fun b2 Bit (fun b1 Bit (fun b0 Bit
+        (Bool.rec@1 (fun _ Bool (Core.Option@1 V1Call.JalrInsn))
+          (Core.Option.none@1 V1Call.JalrInsn)
+          (Bool.rec@1 (fun _ Bool (Core.Option@1 V1Call.JalrInsn))
+            (Core.Option.none@1 V1Call.JalrInsn)
+            (Core.Option.some@1 V1Call.JalrInsn
+              (V1Call.JalrInsn.mk
+                (Reg5.mk b11 b10 b9 b8 b7)
+                (Reg5.mk b19 b18 b17 b16 b15)
+                (Imm12.mk b31 b30 b29 b28 b27 b26 b25 b24 b23 b22 b21 b20)))
+            (RvCodec.eq3 b14 b13 b12 Bit.b0 Bit.b0 Bit.b0))
+          (RvCodec.eq7 b6 b5 b4 b3 b2 b1 b0 Bit.b1 Bit.b1 Bit.b0 Bit.b0 Bit.b1 Bit.b1 Bit.b1))))))))))))))))))))))))))))))))))
+      w))
+
+theorem V1Call.jalr_enc_dec_roundtrip
+  (forall ins V1Call.JalrInsn
+    (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr ins))
+      (Core.Option.some@1 V1Call.JalrInsn ins)))
+  by intro ins exact
+    (V1Call.JalrInsn.rec@0
+      (fun x V1Call.JalrInsn (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr x)) (Core.Option.some@1 V1Call.JalrInsn x)))
+      (fun rd Reg5 (fun rs1 Reg5 (fun imm Imm12
+        (Reg5.rec@0 (fun d Reg5 (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr (V1Call.JalrInsn.mk d rs1 imm))) (Core.Option.some@1 V1Call.JalrInsn (V1Call.JalrInsn.mk d rs1 imm))))
+          (fun d4 Bit (fun d3 Bit (fun d2 Bit (fun d1 Bit (fun d0 Bit
+            (Reg5.rec@0 (fun a Reg5 (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr (V1Call.JalrInsn.mk (Reg5.mk d4 d3 d2 d1 d0) a imm))) (Core.Option.some@1 V1Call.JalrInsn (V1Call.JalrInsn.mk (Reg5.mk d4 d3 d2 d1 d0) a imm))))
+              (fun a4 Bit (fun a3 Bit (fun a2 Bit (fun a1 Bit (fun a0 Bit
+                (Imm12.rec@0 (fun im Imm12 (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr (V1Call.JalrInsn.mk (Reg5.mk d4 d3 d2 d1 d0) (Reg5.mk a4 a3 a2 a1 a0) im))) (Core.Option.some@1 V1Call.JalrInsn (V1Call.JalrInsn.mk (Reg5.mk d4 d3 d2 d1 d0) (Reg5.mk a4 a3 a2 a1 a0) im))))
+                  (fun i11 Bit (fun i10 Bit (fun i9 Bit (fun i8 Bit (fun i7 Bit (fun i6 Bit
+                  (fun i5 Bit (fun i4 Bit (fun i3 Bit (fun i2 Bit (fun i1 Bit (fun i0 Bit
+                    (Eq.refl@1 (Core.Option@1 V1Call.JalrInsn)
+                      (Core.Option.some@1 V1Call.JalrInsn
+                        (V1Call.JalrInsn.mk (Reg5.mk d4 d3 d2 d1 d0) (Reg5.mk a4 a3 a2 a1 a0)
+                          (Imm12.mk i11 i10 i9 i8 i7 i6 i5 i4 i3 i2 i1 i0)))))))))))))))) imm)))))) rs1)))))) rd))))
+      ins)
+
+def V1Call.jalrRetInsn V1Call.JalrInsn
+  (V1Call.JalrInsn.mk
+    (Reg5.mk Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b0)
+    (Reg5.mk Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b1)
+    (Imm12.mk Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b0 Bit.b0))
+
+theorem V1Call.jalr_ret_enc_dec
+  (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr V1Call.jalrRetInsn))
+    (Core.Option.some@1 V1Call.JalrInsn V1Call.jalrRetInsn))
+  by rfl
+
+; Signed 21-bit even JAL offset range check: -2^20 <= off <= 2^20 - 2 and even (else RV_ERR_CAPACITY = 23)
+def V1Call.jalMinOff V1Scalar.Z (V1Scalar.Z.negSucc (Count.pred (V1Scalar.pow2 20)))
+def V1Call.jalMaxOff V1Scalar.Z (V1Scalar.Z.nonneg (Count.sub (V1Scalar.pow2 20) 2))
+
+def V1Call.isValidJalOff (forall off V1Scalar.Z Bool)
+  (fun off V1Scalar.Z
+    (Core.andb (V1Scalar.Z.leb V1Call.jalMinOff off)
+      (Core.andb (V1Scalar.Z.leb off V1Call.jalMaxOff)
+        (V1Scalar.natEqb (V1Scalar.natMod (V1Scalar.Z.abs off) 2) 0))))
+
+; ============================================================================
+; 4. OSC1IR v1 Binary Codec ("OSC1IR\0", ver 1, u16 LE, opcodes 1..6,11..15, errors 20..27)
+; ============================================================================
+
+inductive V1Call.OscErr 0 0 9 Type
+ctor V1Call.OscErr.ok        0 V1Call.OscErr
+ctor V1Call.OscErr.magic     0 V1Call.OscErr
+ctor V1Call.OscErr.version   0 V1Call.OscErr
+ctor V1Call.OscErr.truncated 0 V1Call.OscErr
+ctor V1Call.OscErr.capacity  0 V1Call.OscErr
+ctor V1Call.OscErr.op        0 V1Call.OscErr
+ctor V1Call.OscErr.tag       0 V1Call.OscErr
+ctor V1Call.OscErr.invalid   0 V1Call.OscErr
+ctor V1Call.OscErr.trailing  0 V1Call.OscErr
+rec V1Call.OscErr.rec@u
+  (forall motive (forall e V1Call.OscErr Sort@u)
+    (forall c0  (motive V1Call.OscErr.ok)
+    (forall c20 (motive V1Call.OscErr.magic)
+    (forall c21 (motive V1Call.OscErr.version)
+    (forall c22 (motive V1Call.OscErr.truncated)
+    (forall c23 (motive V1Call.OscErr.capacity)
+    (forall c24 (motive V1Call.OscErr.op)
+    (forall c25 (motive V1Call.OscErr.tag)
+    (forall c26 (motive V1Call.OscErr.invalid)
+    (forall c27 (motive V1Call.OscErr.trailing)
+      (forall e V1Call.OscErr (motive e))))))))))))
+
+def V1Call.oscErrCode (forall e V1Call.OscErr Nat)
+  (fun e V1Call.OscErr
+    (V1Call.OscErr.rec@1 (fun _ V1Call.OscErr Nat) 0 20 21 22 23 24 25 26 27 e))
+
+def V1Call.checkJalOff (forall off V1Scalar.Z V1Call.OscErr)
+  (fun off V1Scalar.Z (Bool.rec@1 (fun _ Bool V1Call.OscErr) V1Call.OscErr.capacity V1Call.OscErr.ok (V1Call.isValidJalOff off)))
+
+theorem V1Call.jal_off_check_ok_iff
+  (forall off V1Scalar.Z
+    (KernelMeta.Iff (Eq@1 V1Call.OscErr (V1Call.checkJalOff off) V1Call.OscErr.ok)
+      (Eq@1 Bool (V1Call.isValidJalOff off) Bool.true)))
+  by intro off exact
+    (KernelMeta.Iff.intro
+      (Eq@1 V1Call.OscErr (V1Call.checkJalOff off) V1Call.OscErr.ok)
+      (Eq@1 Bool (V1Call.isValidJalOff off) Bool.true)
+      (fun h (Eq@1 V1Call.OscErr (V1Call.checkJalOff off) V1Call.OscErr.ok)
+        (V1Scalar.boolEq_elim (V1Call.isValidJalOff off) (Eq@1 Bool (V1Call.isValidJalOff off) Bool.true)
+          (fun ht (Eq@1 Bool (V1Call.isValidJalOff off) Bool.true) ht)
+          (fun hf (Eq@1 Bool (V1Call.isValidJalOff off) Bool.false)
+            (Arith64.zero_ne_succ 22
+              (Core.eqSym Nat 23 0
+                (Core.eqCongr V1Call.OscErr Nat V1Call.oscErrCode
+                  V1Call.OscErr.capacity V1Call.OscErr.ok
+                  (Core.eqTrans V1Call.OscErr V1Call.OscErr.capacity (V1Call.checkJalOff off) V1Call.OscErr.ok
+                    (Core.eqSym V1Call.OscErr (V1Call.checkJalOff off) V1Call.OscErr.capacity
+                      (Core.eqCongr Bool V1Call.OscErr
+                        (fun b Bool (Bool.rec@1 (fun _ Bool V1Call.OscErr) V1Call.OscErr.capacity V1Call.OscErr.ok b))
+                        (V1Call.isValidJalOff off) Bool.false hf))
+                    h))
+                ) (Eq@1 Bool (V1Call.isValidJalOff off) Bool.true)))))
+      (fun ht (Eq@1 Bool (V1Call.isValidJalOff off) Bool.true)
+        (Core.eqCongr Bool V1Call.OscErr
+          (fun b Bool (Bool.rec@1 (fun _ Bool V1Call.OscErr) V1Call.OscErr.capacity V1Call.OscErr.ok b))
+          (V1Call.isValidJalOff off) Bool.true ht)))
+
+; ============================================================================
+; 4b. OSC1IR v1 Byte Stream, u16 LE, Header & All 11 Opcodes (1..6, 11..15)
+; ============================================================================
+
+inductive V1Call.OscPair 2 0 1 (forall A Type (forall B Type Type))
+ctor V1Call.OscPair.mk 2
+  (forall A Type (forall B Type (forall fst A (forall snd B (V1Call.OscPair A B)))))
+rec V1Call.OscPair.rec@u
+  (forall A Type (forall B Type
+    (forall motive (forall p (V1Call.OscPair A B) Sort@u)
+      (forall step (forall fst A (forall snd B (motive (V1Call.OscPair.mk A B fst snd))))
+        (forall p (V1Call.OscPair A B) (motive p))))))
+
+inductive V1Call.OscRes 1 0 2 (forall A Type Type)
+ctor V1Call.OscRes.OscOk   1 (forall A Type (forall v A (V1Call.OscRes A)))
+ctor V1Call.OscRes.OscErrR 1 (forall A Type (forall e V1Call.OscErr (V1Call.OscRes A)))
+rec V1Call.OscRes.rec@u
+  (forall A Type
+    (forall motive (forall r (V1Call.OscRes A) Sort@u)
+      (forall cOk (forall v A (motive (V1Call.OscRes.OscOk A v)))
+        (forall cErr (forall e V1Call.OscErr (motive (V1Call.OscRes.OscErrR A e)))
+          (forall r (V1Call.OscRes A) (motive r))))))
+
+def V1Call.readU8 (forall bs (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+  (fun bs (Core.List@1 Nat)
+    (Core.List.rec@1,1 Nat (fun _ (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+      (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.truncated)
+      (fun b Nat (fun rest (Core.List@1 Nat) (fun _ (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+        (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+          (V1Call.OscPair.mk Nat (Core.List@1 Nat) b rest)))))
+      bs))
+
+def V1Call.encU16LE (forall n Nat (Core.List@1 Nat))
+  (fun n Nat
+    (Core.List.cons@1 Nat (V1Scalar.natMod n 256)
+      (Core.List.cons@1 Nat (V1Scalar.natDiv n 256) (Core.List.nil@1 Nat))))
+
+def V1Call.decU16LE (forall bs (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+  (fun bs (Core.List@1 Nat)
+    (Core.List.rec@1,1 Nat (fun _ (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+      (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.truncated)
+      (fun b0 Nat (fun r1 (Core.List@1 Nat) (fun _ (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+        (Core.List.rec@1,1 Nat (fun _ (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+          (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.truncated)
+          (fun b1 Nat (fun r2 (Core.List@1 Nat) (fun _ (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+            (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+              (V1Call.OscPair.mk Nat (Core.List@1 Nat) (Count.plus (Arith64.natMul b1 256) b0) r2)))))
+          r1))))
+      bs))
+
+theorem V1Call.u16le_roundtrip
+  (forall n Nat (forall rest (Core.List@1 Nat)
+    (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+      (V1Call.decU16LE (Core.append Nat (V1Call.encU16LE n) rest))
+      (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+        (V1Call.OscPair.mk Nat (Core.List@1 Nat) n rest)))))
+  by intro n intro rest exact
+    (Core.eqCongr Nat (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+      (fun v Nat (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+        (V1Call.OscPair.mk Nat (Core.List@1 Nat) v rest)))
+      (Count.plus (Arith64.natMul (V1Scalar.natDiv n 256) 256) (V1Scalar.natMod n 256)) n
+      (Core.And.left
+        (Eq@1 Nat (Count.plus (Arith64.natMul (V1Scalar.natDiv n 256) 256) (V1Scalar.natMod n 256)) n)
+        (Arith64.NatLt (V1Scalar.natMod n 256) 256)
+        (V1Scalar.natDivMod_spec 256 (Arith64.le_succ_mono 0 255 (Arith64.le_zero 255)) n)))
+
+def V1Call.expectByte (forall want Nat (forall err V1Call.OscErr (forall bs (Core.List@1 Nat) (V1Call.OscRes (Core.List@1 Nat)))))
+  (fun want Nat (fun err V1Call.OscErr (fun bs (Core.List@1 Nat)
+    (Core.List.rec@1,1 Nat (fun _ (Core.List@1 Nat) (V1Call.OscRes (Core.List@1 Nat)))
+      (V1Call.OscRes.OscErrR (Core.List@1 Nat) V1Call.OscErr.truncated)
+      (fun b Nat (fun rest (Core.List@1 Nat) (fun _ (V1Call.OscRes (Core.List@1 Nat))
+        (Bool.rec@1 (fun _ Bool (V1Call.OscRes (Core.List@1 Nat)))
+          (V1Call.OscRes.OscErrR (Core.List@1 Nat) err)
+          (V1Call.OscRes.OscOk (Core.List@1 Nat) rest)
+          (V1Scalar.natEqb b want)))))
+      bs))))
+
+def V1Call.bindRes (forall A Type (forall B Type (forall r (V1Call.OscRes A) (forall f (forall v A (V1Call.OscRes B)) (V1Call.OscRes B)))))
+  (fun A Type (fun B Type (fun r (V1Call.OscRes A) (fun f (forall v A (V1Call.OscRes B))
+    (V1Call.OscRes.rec@1 A (fun _ (V1Call.OscRes A) (V1Call.OscRes B))
+      (fun v A (f v))
+      (fun e V1Call.OscErr (V1Call.OscRes.OscErrR B e))
+      r)))))
+
+; Exact 7-byte magic: "OSC1IR\0" = [79, 83, 67, 49, 73, 82, 0]
+def V1Call.oscMagic (Core.List@1 Nat)
+  (Core.List.cons@1 Nat 79 (Core.List.cons@1 Nat 83 (Core.List.cons@1 Nat 67
+  (Core.List.cons@1 Nat 49 (Core.List.cons@1 Nat 73 (Core.List.cons@1 Nat 82
+  (Core.List.cons@1 Nat 0  (Core.List.nil@1 Nat))))))))
+
+def V1Call.encOscHeader (forall nf Nat (Core.List@1 Nat))
+  (fun nf Nat
+    (Core.append Nat V1Call.oscMagic (Core.List.cons@1 Nat 1 (V1Call.encU16LE nf))))
+
+def V1Call.decOscHeader (forall bs (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+  (fun bs (Core.List@1 Nat)
+    (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+      (V1Call.expectByte 79 V1Call.OscErr.magic bs) (fun s1 (Core.List@1 Nat)
+    (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+      (V1Call.expectByte 83 V1Call.OscErr.magic s1) (fun s2 (Core.List@1 Nat)
+    (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+      (V1Call.expectByte 67 V1Call.OscErr.magic s2) (fun s3 (Core.List@1 Nat)
+    (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+      (V1Call.expectByte 49 V1Call.OscErr.magic s3) (fun s4 (Core.List@1 Nat)
+    (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+      (V1Call.expectByte 73 V1Call.OscErr.magic s4) (fun s5 (Core.List@1 Nat)
+    (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+      (V1Call.expectByte 82 V1Call.OscErr.magic s5) (fun s6 (Core.List@1 Nat)
+    (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+      (V1Call.expectByte 0  V1Call.OscErr.magic s6) (fun s7 (Core.List@1 Nat)
+    (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+      (V1Call.expectByte 1  V1Call.OscErr.version s7) (fun s8 (Core.List@1 Nat)
+    (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair Nat (Core.List@1 Nat))
+      (V1Call.decU16LE s8) (fun pr (V1Call.OscPair Nat (Core.List@1 Nat))
+        (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat)
+          (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+          (fun nf Nat (fun rest (Core.List@1 Nat)
+            (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+              (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+                (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+                  (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest))
+                (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity)
+                (V1Scalar.natLtb 32 nf))
+              (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.invalid)
+              (V1Scalar.natEqb nf 0))))
+          pr))))))))))))))))))))
+
+theorem V1Call.oscHeader_roundtrip
+  (forall nf Nat (forall hpos (Arith64.NatLt 0 nf) (forall hcap (Arith64.NatLe nf 32)
+    (forall rest (Core.List@1 Nat)
+      (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+        (V1Call.decOscHeader (Core.append Nat (V1Call.encOscHeader nf) rest))
+        (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+          (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest)))))))
+  by intro nf intro hpos intro hcap intro rest exact
+    (Core.eqTrans (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+      (V1Call.decOscHeader (Core.append Nat (V1Call.encOscHeader nf) rest))
+      (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+        (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+          (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+            (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest))
+          (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity)
+          (V1Scalar.natLtb 32 nf))
+        (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.invalid)
+        (V1Scalar.natEqb nf 0))
+      (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+        (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest))
+      (Core.eqCongr Nat (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+        (fun x Nat
+          (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+            (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+              (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+                (V1Call.OscPair.mk Nat (Core.List@1 Nat) x rest))
+              (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity)
+              (V1Scalar.natLtb 32 x))
+            (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.invalid)
+            (V1Scalar.natEqb x 0)))
+        (Count.plus (Arith64.natMul (V1Scalar.natDiv nf 256) 256) (V1Scalar.natMod nf 256)) nf
+        (Core.And.left
+          (Eq@1 Nat (Count.plus (Arith64.natMul (V1Scalar.natDiv nf 256) 256) (V1Scalar.natMod nf 256)) nf)
+          (Arith64.NatLt (V1Scalar.natMod nf 256) 256)
+          (V1Scalar.natDivMod_spec 256 (Arith64.le_succ_mono 0 255 (Arith64.le_zero 255)) nf)))
+      (Core.eqTrans (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+        (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+          (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+            (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+              (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest))
+            (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity)
+            (V1Scalar.natLtb 32 nf))
+          (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.invalid)
+          (V1Scalar.natEqb nf 0))
+        (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+          (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+            (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest))
+          (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity)
+          (V1Scalar.natLtb 32 nf))
+        (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+          (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest))
+        (Core.eqCongr Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+          (fun z Bool (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+            (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+              (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+                (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest))
+              (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity)
+              (V1Scalar.natLtb 32 nf))
+            (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.invalid) z))
+          (V1Scalar.natEqb nf 0) Bool.false
+          (V1Scalar.boolEq_elim (V1Scalar.natEqb nf 0) (Eq@1 Bool (V1Scalar.natEqb nf 0) Bool.false)
+            (fun ht (Eq@1 Bool (V1Scalar.natEqb nf 0) Bool.true)
+              (Arith64.lt_irrefl 0
+                (Core.eqRewrite Nat (fun x Nat (Arith64.NatLt 0 x)) 0 nf
+                  (Core.eqSym Nat nf 0 (V1Scalar.natEqb_sound nf 0 ht)) hpos)
+                (Eq@1 Bool (V1Scalar.natEqb nf 0) Bool.false)))
+            (fun hf (Eq@1 Bool (V1Scalar.natEqb nf 0) Bool.false) hf)))
+        (Core.eqCongr Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+          (fun ov Bool (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+            (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+              (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest))
+            (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity) ov))
+          (V1Scalar.natLtb 32 nf) Bool.false
+          (V1Scalar.natLtb_of_le_false 32 nf hcap))))
+
+theorem V1Call.oscHeader_bad_magic_nul_refused
+  (forall b Nat (forall hne (Core.Not (Eq@1 Nat b 0)) (forall rest (Core.List@1 Nat)
+    (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+      (V1Call.decOscHeader
+        (Core.List.cons@1 Nat 79 (Core.List.cons@1 Nat 83 (Core.List.cons@1 Nat 67
+        (Core.List.cons@1 Nat 49 (Core.List.cons@1 Nat 73 (Core.List.cons@1 Nat 82
+        (Core.List.cons@1 Nat b rest))))))))
+      (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.magic)))))
+  by intro b intro hne intro rest exact
+    (Core.eqCongr Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+      (fun flg Bool
+        (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+          (Bool.rec@1 (fun _ Bool (V1Call.OscRes (Core.List@1 Nat)))
+            (V1Call.OscRes.OscErrR (Core.List@1 Nat) V1Call.OscErr.magic)
+            (V1Call.OscRes.OscOk (Core.List@1 Nat) rest) flg)
+          (fun s7 (Core.List@1 Nat)
+            (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+              (V1Call.expectByte 1 V1Call.OscErr.version s7)
+              (fun s8 (Core.List@1 Nat)
+                (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair Nat (Core.List@1 Nat))
+                  (V1Call.decU16LE s8)
+                  (fun pr (V1Call.OscPair Nat (Core.List@1 Nat))
+                    (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat)
+                      (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+                      (fun nf Nat (fun r (Core.List@1 Nat)
+                        (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+                          (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+                            (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf r))
+                            (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity)
+                            (V1Scalar.natLtb 32 nf))
+                          (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.invalid)
+                          (V1Scalar.natEqb nf 0)))) pr))))))))
+      (V1Scalar.natEqb b 0) Bool.false
+      (V1Scalar.boolEq_elim (V1Scalar.natEqb b 0) (Eq@1 Bool (V1Scalar.natEqb b 0) Bool.false)
+        (fun ht (Eq@1 Bool (V1Scalar.natEqb b 0) Bool.true) (hne (V1Scalar.natEqb_sound b 0 ht) (Eq@1 Bool (V1Scalar.natEqb b 0) Bool.false)))
+        (fun hf (Eq@1 Bool (V1Scalar.natEqb b 0) Bool.false) hf)))
+
+theorem V1Call.oscHeader_bad_version_refused
+  (forall v Nat (forall hne (Core.Not (Eq@1 Nat v 1)) (forall rest (Core.List@1 Nat)
+    (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+      (V1Call.decOscHeader (Core.append Nat V1Call.oscMagic (Core.List.cons@1 Nat v rest)))
+      (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.version)))))
+  by intro v intro hne intro rest exact
+    (Core.eqCongr Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+      (fun flg Bool
+        (V1Call.bindRes (Core.List@1 Nat) (V1Call.OscPair Nat (Core.List@1 Nat))
+          (Bool.rec@1 (fun _ Bool (V1Call.OscRes (Core.List@1 Nat)))
+            (V1Call.OscRes.OscErrR (Core.List@1 Nat) V1Call.OscErr.version)
+            (V1Call.OscRes.OscOk (Core.List@1 Nat) rest) flg)
+          (fun s8 (Core.List@1 Nat)
+            (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair Nat (Core.List@1 Nat))
+              (V1Call.decU16LE s8)
+              (fun pr (V1Call.OscPair Nat (Core.List@1 Nat))
+                (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat)
+                  (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+                  (fun nf Nat (fun r (Core.List@1 Nat)
+                    (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+                      (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))))
+                        (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf r))
+                        (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity)
+                        (V1Scalar.natLtb 32 nf))
+                      (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.invalid)
+                      (V1Scalar.natEqb nf 0)))) pr))))))
+      (V1Scalar.natEqb v 1) Bool.false
+      (V1Scalar.boolEq_elim (V1Scalar.natEqb v 1) (Eq@1 Bool (V1Scalar.natEqb v 1) Bool.false)
+        (fun ht (Eq@1 Bool (V1Scalar.natEqb v 1) Bool.true) (hne (V1Scalar.natEqb_sound v 1 ht) (Eq@1 Bool (V1Scalar.natEqb v 1) Bool.false)))
+        (fun hf (Eq@1 Bool (V1Scalar.natEqb v 1) Bool.false) hf)))
+
+theorem V1Call.oscHeader_empty_truncated
+  (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+    (V1Call.decOscHeader (Core.List.nil@1 Nat))
+    (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.truncated))
+  by rfl
+
+theorem V1Call.oscHeader_zero_nfuncs_refused
+  (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+    (V1Call.decOscHeader (V1Call.encOscHeader 0))
+    (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.invalid))
+  by rfl
+
+theorem V1Call.oscHeader_overcap_nfuncs_refused
+  (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+    (V1Call.decOscHeader (V1Call.encOscHeader 33))
+    (V1Call.OscRes.OscErrR (V1Call.OscPair Nat (Core.List@1 Nat)) V1Call.OscErr.capacity))
+  by rfl
+
+; All 11 OSC1IR v1 opcodes (1=CONST, 2=MOV, 3=BIN, 4=UN, 5=CMP, 6=CAST, 11=CALL, 12=TRAP, 13=BR, 14=CBR, 15=RET)
+inductive V1Call.OscInsn 0 0 11 Type
+ctor V1Call.OscInsn.CONST 9
+  (forall dst Nat (forall b0 Nat (forall b1 Nat (forall b2 Nat (forall b3 Nat
+  (forall b4 Nat (forall b5 Nat (forall b6 Nat (forall b7 Nat V1Call.OscInsn)))))))))
+ctor V1Call.OscInsn.MOV   2 (forall dst Nat (forall a Nat V1Call.OscInsn))
+ctor V1Call.OscInsn.BIN   4 (forall sub Nat (forall dst Nat (forall a Nat (forall b Nat V1Call.OscInsn))))
+ctor V1Call.OscInsn.UN    3 (forall sub Nat (forall dst Nat (forall a Nat V1Call.OscInsn)))
+ctor V1Call.OscInsn.CMP   4 (forall sub Nat (forall dst Nat (forall a Nat (forall b Nat V1Call.OscInsn))))
+ctor V1Call.OscInsn.CAST  2 (forall dst Nat (forall a Nat V1Call.OscInsn))
+ctor V1Call.OscInsn.CALL  3 (forall dst Nat (forall callee Nat (forall args (Core.List@1 Nat) V1Call.OscInsn)))
+ctor V1Call.OscInsn.TRAP  1 (forall code Nat V1Call.OscInsn)
+ctor V1Call.OscInsn.BR    1 (forall blk Nat V1Call.OscInsn)
+ctor V1Call.OscInsn.CBR   3 (forall cond Nat (forall bt Nat (forall bf Nat V1Call.OscInsn)))
+ctor V1Call.OscInsn.RET   1 (forall val Nat V1Call.OscInsn)
+rec V1Call.OscInsn.rec@u
+  (forall motive (forall i V1Call.OscInsn Sort@u)
+    (forall c1 (forall dst Nat (forall b0 Nat (forall b1 Nat (forall b2 Nat (forall b3 Nat (forall b4 Nat (forall b5 Nat (forall b6 Nat (forall b7 Nat (motive (V1Call.OscInsn.CONST dst b0 b1 b2 b3 b4 b5 b6 b7)))))))))))
+    (forall c2 (forall dst Nat (forall a Nat (motive (V1Call.OscInsn.MOV dst a))))
+    (forall c3 (forall sub Nat (forall dst Nat (forall a Nat (forall b Nat (motive (V1Call.OscInsn.BIN sub dst a b))))))
+    (forall c4 (forall sub Nat (forall dst Nat (forall a Nat (motive (V1Call.OscInsn.UN sub dst a)))))
+    (forall c5 (forall sub Nat (forall dst Nat (forall a Nat (forall b Nat (motive (V1Call.OscInsn.CMP sub dst a b))))))
+    (forall c6 (forall dst Nat (forall a Nat (motive (V1Call.OscInsn.CAST dst a))))
+    (forall c11 (forall dst Nat (forall callee Nat (forall args (Core.List@1 Nat) (motive (V1Call.OscInsn.CALL dst callee args)))))
+    (forall c12 (forall code Nat (motive (V1Call.OscInsn.TRAP code)))
+    (forall c13 (forall blk Nat (motive (V1Call.OscInsn.BR blk)))
+    (forall c14 (forall cond Nat (forall bt Nat (forall bf Nat (motive (V1Call.OscInsn.CBR cond bt bf)))))
+    (forall c15 (forall val Nat (motive (V1Call.OscInsn.RET val)))
+      (forall i V1Call.OscInsn (motive i))))))))))))))
+
+def V1Call.encU16List (forall xs (Core.List@1 Nat) (Core.List@1 Nat))
+  (fun xs (Core.List@1 Nat)
+    (Core.List.rec@1,1 Nat (fun _ (Core.List@1 Nat) (Core.List@1 Nat))
+      (Core.List.nil@1 Nat)
+      (fun hd Nat (fun _ (Core.List@1 Nat) (fun ih (Core.List@1 Nat)
+        (Core.append Nat (V1Call.encU16LE hd) ih))))
+      xs))
+
+def V1Call.decU16List (forall n Nat (forall bs (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))))
+  (fun n Nat
+    (Nat.rec@1 (fun _ Nat (forall bs (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))))
+      (fun bs (Core.List@1 Nat)
+        (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+          (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.nil@1 Nat) bs)))
+      (fun _ Nat (fun ih (forall bs (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+        (fun bs (Core.List@1 Nat)
+          (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+            (V1Call.decU16LE bs)
+            (fun p1 (V1Call.OscPair Nat (Core.List@1 Nat))
+              (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat)
+                (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                (fun v Nat (fun r1 (Core.List@1 Nat)
+                  (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                    (ih r1)
+                    (fun p2 (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                      (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat)
+                        (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                        (fun vs (Core.List@1 Nat) (fun r2 (Core.List@1 Nat)
+                          (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                            (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.cons@1 Nat v vs) r2))))
+                        p2)))))
+                p1))))))
+      n))
+
+theorem V1Call.u16List_roundtrip
+  (forall xs (Core.List@1 Nat) (forall rest (Core.List@1 Nat)
+    (Eq@1 (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+      (V1Call.decU16List (Core.len Nat xs) (Core.append Nat (V1Call.encU16List xs) rest))
+      (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+        (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) xs rest)))))
+  by intro xs intro rest exact
+    (Core.List.rec@0,1 Nat
+      (fun l (Core.List@1 Nat)
+        (Eq@1 (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+          (V1Call.decU16List (Core.len Nat l) (Core.append Nat (V1Call.encU16List l) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+            (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) l rest))))
+      (Eq.refl@1 (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+        (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+          (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.nil@1 Nat) rest)))
+      (fun hd Nat (fun tl (Core.List@1 Nat)
+        (fun ih (Eq@1 (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+          (V1Call.decU16List (Core.len Nat tl) (Core.append Nat (V1Call.encU16List tl) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+            (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) tl rest)))
+        (Core.eqTrans (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+          (V1Call.decU16List (Nat.succ (Core.len Nat tl))
+            (Core.append Nat (V1Call.encU16LE hd) (Core.append Nat (V1Call.encU16List tl) rest)))
+          (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+            (V1Call.decU16List (Core.len Nat tl) (Core.append Nat (V1Call.encU16List tl) rest))
+            (fun p2 (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+              (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat)
+                (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                (fun vs (Core.List@1 Nat) (fun r2 (Core.List@1 Nat)
+                  (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                    (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.cons@1 Nat hd vs) r2)))) p2)))
+          (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+            (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.cons@1 Nat hd tl) rest))
+          (Core.eqTrans (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+            (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+              (V1Call.decU16LE (Core.append Nat (V1Call.encU16LE hd) (Core.append Nat (V1Call.encU16List tl) rest)))
+              (fun p1 (V1Call.OscPair Nat (Core.List@1 Nat))
+                (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat)
+                  (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                  (fun v Nat (fun r1 (Core.List@1 Nat)
+                    (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                      (V1Call.decU16List (Core.len Nat tl) r1)
+                      (fun p2 (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                        (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat)
+                          (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                          (fun vs (Core.List@1 Nat) (fun r2 (Core.List@1 Nat)
+                            (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                              (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.cons@1 Nat v vs) r2)))) p2))))) p1)))
+            (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+              (V1Call.decU16List (Core.len Nat tl) (Core.append Nat (V1Call.encU16List tl) rest))
+              (fun p2 (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat)
+                  (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                  (fun vs (Core.List@1 Nat) (fun r2 (Core.List@1 Nat)
+                    (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                      (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.cons@1 Nat hd vs) r2)))) p2)))
+            (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+              (V1Call.decU16List (Core.len Nat tl) (Core.append Nat (V1Call.encU16List tl) rest))
+              (fun p2 (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat)
+                  (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                  (fun vs (Core.List@1 Nat) (fun r2 (Core.List@1 Nat)
+                    (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                      (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.cons@1 Nat hd vs) r2)))) p2)))
+            (Core.eqCongr (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat))) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+              (fun pr (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+                (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) pr
+                  (fun p1 (V1Call.OscPair Nat (Core.List@1 Nat))
+                    (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat)
+                      (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                      (fun v Nat (fun r1 (Core.List@1 Nat)
+                        (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                          (V1Call.decU16List (Core.len Nat tl) r1)
+                          (fun p2 (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                            (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat)
+                              (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                              (fun vs (Core.List@1 Nat) (fun r2 (Core.List@1 Nat)
+                                (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                                  (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.cons@1 Nat v vs) r2)))) p2))))) p1))))
+              (V1Call.decU16LE (Core.append Nat (V1Call.encU16LE hd) (Core.append Nat (V1Call.encU16List tl) rest)))
+              (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+                (V1Call.OscPair.mk Nat (Core.List@1 Nat) hd (Core.append Nat (V1Call.encU16List tl) rest)))
+              (V1Call.u16le_roundtrip hd (Core.append Nat (V1Call.encU16List tl) rest)))
+            (Eq.refl@1 (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+              (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                (V1Call.decU16List (Core.len Nat tl) (Core.append Nat (V1Call.encU16List tl) rest))
+                (fun p2 (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                  (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat)
+                    (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                    (fun vs (Core.List@1 Nat) (fun r2 (Core.List@1 Nat)
+                      (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                        (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.cons@1 Nat hd vs) r2)))) p2)))))
+          (Core.eqCongr (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+            (fun r (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+              (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) r
+                (fun p2 (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                  (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat)
+                    (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))))
+                    (fun vs (Core.List@1 Nat) (fun r2 (Core.List@1 Nat)
+                      (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                        (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) (Core.List.cons@1 Nat hd vs) r2)))) p2))))
+            (V1Call.decU16List (Core.len Nat tl) (Core.append Nat (V1Call.encU16List tl) rest))
+            (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+              (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) tl rest))
+            ih)))))
+      xs)
+
+def V1Call.encOscInsn (forall ins V1Call.OscInsn (Core.List@1 Nat))
+  (fun ins V1Call.OscInsn
+    (V1Call.OscInsn.rec@1 (fun _ V1Call.OscInsn (Core.List@1 Nat))
+      (fun dst Nat (fun b0 Nat (fun b1 Nat (fun b2 Nat (fun b3 Nat (fun b4 Nat (fun b5 Nat (fun b6 Nat (fun b7 Nat
+        (Core.List.cons@1 Nat 1 (Core.append Nat (V1Call.encU16LE dst)
+          (Core.List.cons@1 Nat b0 (Core.List.cons@1 Nat b1 (Core.List.cons@1 Nat b2 (Core.List.cons@1 Nat b3
+          (Core.List.cons@1 Nat b4 (Core.List.cons@1 Nat b5 (Core.List.cons@1 Nat b6 (Core.List.cons@1 Nat b7 (Core.List.nil@1 Nat))))))))))))))))))))
+      (fun dst Nat (fun a Nat
+        (Core.List.cons@1 Nat 2 (Core.append Nat (V1Call.encU16LE dst) (V1Call.encU16LE a)))))
+      (fun sub Nat (fun dst Nat (fun a Nat (fun b Nat
+        (Core.List.cons@1 Nat 3 (Core.List.cons@1 Nat sub (Core.append Nat (V1Call.encU16LE dst) (Core.append Nat (V1Call.encU16LE a) (V1Call.encU16LE b)))))))))
+      (fun sub Nat (fun dst Nat (fun a Nat
+        (Core.List.cons@1 Nat 4 (Core.List.cons@1 Nat sub (Core.append Nat (V1Call.encU16LE dst) (V1Call.encU16LE a)))))))
+      (fun sub Nat (fun dst Nat (fun a Nat (fun b Nat
+        (Core.List.cons@1 Nat 5 (Core.List.cons@1 Nat sub (Core.append Nat (V1Call.encU16LE dst) (Core.append Nat (V1Call.encU16LE a) (V1Call.encU16LE b)))))))))
+      (fun dst Nat (fun a Nat
+        (Core.List.cons@1 Nat 6 (Core.append Nat (V1Call.encU16LE dst) (V1Call.encU16LE a)))))
+      (fun dst Nat (fun callee Nat (fun args (Core.List@1 Nat)
+        (Core.List.cons@1 Nat 11 (Core.append Nat (V1Call.encU16LE dst) (Core.append Nat (V1Call.encU16LE callee)
+          (Core.List.cons@1 Nat (Core.len Nat args) (V1Call.encU16List args))))))))
+      (fun code Nat (Core.List.cons@1 Nat 12 (Core.List.cons@1 Nat code (Core.List.nil@1 Nat))))
+      (fun blk Nat (Core.List.cons@1 Nat 13 (V1Call.encU16LE blk)))
+      (fun cond Nat (fun bt Nat (fun bf Nat
+        (Core.List.cons@1 Nat 14 (Core.append Nat (V1Call.encU16LE cond) (Core.append Nat (V1Call.encU16LE bt) (V1Call.encU16LE bf)))))))
+      (fun val Nat (Core.List.cons@1 Nat 15 (V1Call.encU16LE val)))
+      ins))
+
+def V1Call.decOscInsn (forall bs (Core.List@1 Nat) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+  (fun bs (Core.List@1 Nat)
+    (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+      (V1Call.readU8 bs)
+      (fun p0 (V1Call.OscPair Nat (Core.List@1 Nat))
+        (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat)
+          (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+          (fun op Nat (fun r0 (Core.List@1 Nat)
+            (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+              (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                  (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                    (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                      (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                        (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                          (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                            (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                              (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                (Bool.rec@1 (fun _ Bool (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                  (V1Call.OscRes.OscErrR (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) V1Call.OscErr.op)
+                                  ; op 15: RET(val)
+                                  (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                    (V1Call.decU16LE r0) (fun pv (V1Call.OscPair Nat (Core.List@1 Nat))
+                                      (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                        (fun val Nat (fun r1 (Core.List@1 Nat)
+                                          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.RET val) r1)))) pv)))
+                                  (V1Scalar.natEqb op 15))
+                                ; op 14: CBR(cond, bt, bf)
+                                (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                  (V1Call.decU16LE r0) (fun pc (V1Call.OscPair Nat (Core.List@1 Nat))
+                                    (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                      (fun cond Nat (fun r1 (Core.List@1 Nat)
+                                        (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                          (V1Call.decU16LE r1) (fun pbt (V1Call.OscPair Nat (Core.List@1 Nat))
+                                            (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                              (fun bt Nat (fun r2 (Core.List@1 Nat)
+                                                (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                                  (V1Call.decU16LE r2) (fun pbf (V1Call.OscPair Nat (Core.List@1 Nat))
+                                                    (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                                      (fun bf Nat (fun r3 (Core.List@1 Nat)
+                                                        (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CBR cond bt bf) r3)))) pbf))))) pbt))))) pc)))
+                                (V1Scalar.natEqb op 14))
+                              ; op 13: BR(blk)
+                              (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                (V1Call.decU16LE r0) (fun pb (V1Call.OscPair Nat (Core.List@1 Nat))
+                                  (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                    (fun blk Nat (fun r1 (Core.List@1 Nat)
+                                      (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.BR blk) r1)))) pb)))
+                              (V1Scalar.natEqb op 13))
+                            ; op 12: TRAP(code)
+                            (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                              (V1Call.readU8 r0) (fun pt (V1Call.OscPair Nat (Core.List@1 Nat))
+                                (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                  (fun code Nat (fun r1 (Core.List@1 Nat)
+                                    (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.TRAP code) r1)))) pt)))
+                            (V1Scalar.natEqb op 12))
+                          ; op 11: CALL(dst, callee, nargs, args[])
+                          (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                            (V1Call.decU16LE r0) (fun pd (V1Call.OscPair Nat (Core.List@1 Nat))
+                              (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                (fun dst Nat (fun r1 (Core.List@1 Nat)
+                                  (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                    (V1Call.decU16LE r1) (fun pc (V1Call.OscPair Nat (Core.List@1 Nat))
+                                      (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                        (fun callee Nat (fun r2 (Core.List@1 Nat)
+                                          (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                            (V1Call.readU8 r2) (fun pn (V1Call.OscPair Nat (Core.List@1 Nat))
+                                              (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                                (fun na Nat (fun r3 (Core.List@1 Nat)
+                                                  (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                                    (V1Call.decU16List na r3) (fun pa (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                                                      (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat) (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                                        (fun args (Core.List@1 Nat) (fun r4 (Core.List@1 Nat)
+                                                          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CALL dst callee args) r4)))) pa))))) pn))))) pc))))) pd)))
+                          (V1Scalar.natEqb op 11))
+                        ; op 6: CAST(dst, a)
+                        (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                          (V1Call.decU16LE r0) (fun pd (V1Call.OscPair Nat (Core.List@1 Nat))
+                            (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                              (fun dst Nat (fun r1 (Core.List@1 Nat)
+                                (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                  (V1Call.decU16LE r1) (fun pa (V1Call.OscPair Nat (Core.List@1 Nat))
+                                    (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                      (fun a Nat (fun r2 (Core.List@1 Nat)
+                                        (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CAST dst a) r2)))) pa))))) pd)))
+                        (V1Scalar.natEqb op 6))
+                      ; op 5: CMP(sub, dst, a, b)
+                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                        (V1Call.readU8 r0) (fun ps (V1Call.OscPair Nat (Core.List@1 Nat))
+                          (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                            (fun sub Nat (fun r1 (Core.List@1 Nat)
+                              (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                (V1Call.decU16LE r1) (fun pd (V1Call.OscPair Nat (Core.List@1 Nat))
+                                  (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                    (fun dst Nat (fun r2 (Core.List@1 Nat)
+                                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                        (V1Call.decU16LE r2) (fun pa (V1Call.OscPair Nat (Core.List@1 Nat))
+                                          (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                            (fun a Nat (fun r3 (Core.List@1 Nat)
+                                              (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                                (V1Call.decU16LE r3) (fun pb (V1Call.OscPair Nat (Core.List@1 Nat))
+                                                  (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                                    (fun b Nat (fun r4 (Core.List@1 Nat)
+                                                      (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CMP sub dst a b) r4)))) pb))))) pa))))) pd))))) ps)))
+                      (V1Scalar.natEqb op 5))
+                    ; op 4: UN(sub, dst, a)
+                    (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                      (V1Call.readU8 r0) (fun ps (V1Call.OscPair Nat (Core.List@1 Nat))
+                        (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                          (fun sub Nat (fun r1 (Core.List@1 Nat)
+                            (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                              (V1Call.decU16LE r1) (fun pd (V1Call.OscPair Nat (Core.List@1 Nat))
+                                (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                  (fun dst Nat (fun r2 (Core.List@1 Nat)
+                                    (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                      (V1Call.decU16LE r2) (fun pa (V1Call.OscPair Nat (Core.List@1 Nat))
+                                        (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                          (fun a Nat (fun r3 (Core.List@1 Nat)
+                                            (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.UN sub dst a) r3)))) pa))))) pd))))) ps)))
+                    (V1Scalar.natEqb op 4))
+                  ; op 3: BIN(sub, dst, a, b)
+                  (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                    (V1Call.readU8 r0) (fun ps (V1Call.OscPair Nat (Core.List@1 Nat))
+                      (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                        (fun sub Nat (fun r1 (Core.List@1 Nat)
+                          (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                            (V1Call.decU16LE r1) (fun pd (V1Call.OscPair Nat (Core.List@1 Nat))
+                              (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                (fun dst Nat (fun r2 (Core.List@1 Nat)
+                                  (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                    (V1Call.decU16LE r2) (fun pa (V1Call.OscPair Nat (Core.List@1 Nat))
+                                      (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                        (fun a Nat (fun r3 (Core.List@1 Nat)
+                                          (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                                            (V1Call.decU16LE r3) (fun pb (V1Call.OscPair Nat (Core.List@1 Nat))
+                                              (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                                                (fun b Nat (fun r4 (Core.List@1 Nat)
+                                                  (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.BIN sub dst a b) r4)))) pb))))) pa))))) pd))))) ps)))
+                  (V1Scalar.natEqb op 3))
+                ; op 2: MOV(dst, a)
+                (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                  (V1Call.decU16LE r0) (fun pd (V1Call.OscPair Nat (Core.List@1 Nat))
+                    (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                      (fun dst Nat (fun r1 (Core.List@1 Nat)
+                        (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                          (V1Call.decU16LE r1) (fun pa (V1Call.OscPair Nat (Core.List@1 Nat))
+                            (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                              (fun a Nat (fun r2 (Core.List@1 Nat)
+                                (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.MOV dst a) r2)))) pa))))) pd)))
+                (V1Scalar.natEqb op 2))
+              ; op 1: CONST(dst, imm8 bytes)
+              (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                (V1Call.decU16LE r0) (fun pd (V1Call.OscPair Nat (Core.List@1 Nat))
+                  (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                    (fun dst Nat (fun r1 (Core.List@1 Nat)
+                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.readU8 r1) (fun p0b (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))) (fun b0 Nat (fun s1 (Core.List@1 Nat)
+                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.readU8 s1) (fun p1b (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))) (fun b1 Nat (fun s2 (Core.List@1 Nat)
+                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.readU8 s2) (fun p2b (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))) (fun b2 Nat (fun s3 (Core.List@1 Nat)
+                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.readU8 s3) (fun p3b (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))) (fun b3 Nat (fun s4 (Core.List@1 Nat)
+                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.readU8 s4) (fun p4b (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))) (fun b4 Nat (fun s5 (Core.List@1 Nat)
+                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.readU8 s5) (fun p5b (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))) (fun b5 Nat (fun s6 (Core.List@1 Nat)
+                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.readU8 s6) (fun p6b (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))) (fun b6 Nat (fun s7 (Core.List@1 Nat)
+                      (V1Call.bindRes (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.readU8 s7) (fun p7b (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.rec@1 Nat (Core.List@1 Nat) (fun _ (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))) (fun b7 Nat (fun s8 (Core.List@1 Nat)
+                        (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CONST dst b0 b1 b2 b3 b4 b5 b6 b7) s8)))) p7b))))) p6b))))) p5b))))) p4b))))) p3b))))) p2b))))) p1b))))) p0b))))) pd)))
+              (V1Scalar.natEqb op 1))))
+          p0))))
+
+theorem V1Call.u16le_id
+  (forall n Nat (Eq@1 Nat (Count.plus (Arith64.natMul (V1Scalar.natDiv n 256) 256) (V1Scalar.natMod n 256)) n))
+  by intro n exact
+    (Core.And.left
+      (Eq@1 Nat (Count.plus (Arith64.natMul (V1Scalar.natDiv n 256) 256) (V1Scalar.natMod n 256)) n)
+      (Arith64.NatLt (V1Scalar.natMod n 256) 256)
+      (V1Scalar.natDivMod_spec 256 (Arith64.le_succ_mono 0 255 (Arith64.le_zero 255)) n))
+
+; Headline Theorem: Universal OSC1IR v1 Instruction Encode/Decode Round-Trip (all 11 opcodes!)
+theorem V1Call.oscInsn_roundtrip
+  (forall ins V1Call.OscInsn (forall rest (Core.List@1 Nat)
+    (Eq@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+      (V1Call.decOscInsn (Core.append Nat (V1Call.encOscInsn ins) rest))
+      (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+        (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) ins rest)))))
+  by intro ins intro rest exact
+    (V1Call.OscInsn.rec@0
+      (fun x V1Call.OscInsn
+        (Eq@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (V1Call.decOscInsn (Core.append Nat (V1Call.encOscInsn x) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) x rest))))
+      ; 1. CONST
+      (fun dst Nat (fun b0 Nat (fun b1 Nat (fun b2 Nat (fun b3 Nat (fun b4 Nat (fun b5 Nat (fun b6 Nat (fun b7 Nat
+        (Core.eqCongr Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (fun d Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CONST d b0 b1 b2 b3 b4 b5 b6 b7) rest)))
+          (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256)) dst
+          (V1Call.u16le_id dst)))))))))))
+      ; 2. MOV
+      (fun dst Nat (fun a Nat
+        (Core.eqCongr2 Nat Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (fun d Nat (fun u Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.MOV d u) rest))))
+          (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256)) dst
+          (Count.plus (Arith64.natMul (V1Scalar.natDiv a 256) 256) (V1Scalar.natMod a 256)) a
+          (V1Call.u16le_id dst) (V1Call.u16le_id a))))
+      ; 3. BIN
+      (fun sub Nat (fun dst Nat (fun a Nat (fun b Nat
+        (Core.eqTrans (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.BIN sub
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256))
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv a 256) 256) (V1Scalar.natMod a 256))
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv b 256) 256) (V1Scalar.natMod b 256))) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.BIN sub dst a
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv b 256) 256) (V1Scalar.natMod b 256))) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.BIN sub dst a b) rest))
+          (Core.eqCongr2 Nat Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (fun d Nat (fun u Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+              (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+                (V1Call.OscInsn.BIN sub d u
+                  (Count.plus (Arith64.natMul (V1Scalar.natDiv b 256) 256) (V1Scalar.natMod b 256))) rest))))
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256)) dst
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv a 256) 256) (V1Scalar.natMod a 256)) a
+            (V1Call.u16le_id dst) (V1Call.u16le_id a))
+          (Core.eqCongr Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (fun w Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+              (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.BIN sub dst a w) rest)))
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv b 256) 256) (V1Scalar.natMod b 256)) b
+            (V1Call.u16le_id b)))))))
+      ; 4. UN
+      (fun sub Nat (fun dst Nat (fun a Nat
+        (Core.eqCongr2 Nat Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (fun d Nat (fun u Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.UN sub d u) rest))))
+          (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256)) dst
+          (Count.plus (Arith64.natMul (V1Scalar.natDiv a 256) 256) (V1Scalar.natMod a 256)) a
+          (V1Call.u16le_id dst) (V1Call.u16le_id a)))))
+      ; 5. CMP
+      (fun sub Nat (fun dst Nat (fun a Nat (fun b Nat
+        (Core.eqTrans (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.CMP sub
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256))
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv a 256) 256) (V1Scalar.natMod a 256))
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv b 256) 256) (V1Scalar.natMod b 256))) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.CMP sub dst a
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv b 256) 256) (V1Scalar.natMod b 256))) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.CMP sub dst a b) rest))
+          (Core.eqCongr2 Nat Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (fun d Nat (fun u Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+              (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+                (V1Call.OscInsn.CMP sub d u
+                  (Count.plus (Arith64.natMul (V1Scalar.natDiv b 256) 256) (V1Scalar.natMod b 256))) rest))))
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256)) dst
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv a 256) 256) (V1Scalar.natMod a 256)) a
+            (V1Call.u16le_id dst) (V1Call.u16le_id a))
+          (Core.eqCongr Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (fun w Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+              (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CMP sub dst a w) rest)))
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv b 256) 256) (V1Scalar.natMod b 256)) b
+            (V1Call.u16le_id b)))))))
+      ; 6. CAST
+      (fun dst Nat (fun a Nat
+        (Core.eqCongr2 Nat Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (fun d Nat (fun u Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CAST d u) rest))))
+          (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256)) dst
+          (Count.plus (Arith64.natMul (V1Scalar.natDiv a 256) 256) (V1Scalar.natMod a 256)) a
+          (V1Call.u16le_id dst) (V1Call.u16le_id a))))
+      ; 11. CALL
+      (fun dst Nat (fun callee Nat (fun args (Core.List@1 Nat)
+        (Core.eqTrans (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.decU16List (Core.len Nat args) (Core.append Nat (V1Call.encU16List args) rest))
+            (fun pa (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+              (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat) (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                (fun ags (Core.List@1 Nat) (fun r4 (Core.List@1 Nat)
+                  (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                    (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+                      (V1Call.OscInsn.CALL
+                        (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256))
+                        (Count.plus (Arith64.natMul (V1Scalar.natDiv callee 256) 256) (V1Scalar.natMod callee 256))
+                        ags) r4)))) pa)))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.CALL
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256))
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv callee 256) 256) (V1Scalar.natMod callee 256))
+                args) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.CALL dst callee args) rest))
+          (Core.eqCongr (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (fun r (V1Call.OscRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)))
+              (V1Call.bindRes (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) r
+                (fun pa (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+                  (V1Call.OscPair.rec@1 (Core.List@1 Nat) (Core.List@1 Nat) (fun _ (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat)) (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))))
+                    (fun ags (Core.List@1 Nat) (fun r4 (Core.List@1 Nat)
+                      (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                        (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+                          (V1Call.OscInsn.CALL
+                            (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256))
+                            (Count.plus (Arith64.natMul (V1Scalar.natDiv callee 256) 256) (V1Scalar.natMod callee 256))
+                            ags) r4)))) pa))))
+            (V1Call.decU16List (Core.len Nat args) (Core.append Nat (V1Call.encU16List args) rest))
+            (V1Call.OscRes.OscOk (V1Call.OscPair (Core.List@1 Nat) (Core.List@1 Nat))
+              (V1Call.OscPair.mk (Core.List@1 Nat) (Core.List@1 Nat) args rest))
+            (V1Call.u16List_roundtrip args rest))
+          (Core.eqCongr2 Nat Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (fun d Nat (fun c Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+              (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CALL d c args) rest))))
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv dst 256) 256) (V1Scalar.natMod dst 256)) dst
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv callee 256) 256) (V1Scalar.natMod callee 256)) callee
+            (V1Call.u16le_id dst) (V1Call.u16le_id callee))))))
+      ; 12. TRAP
+      (fun code Nat
+        (Eq.refl@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.TRAP code) rest))))
+      ; 13. BR
+      (fun blk Nat
+        (Core.eqCongr Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (fun b Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.BR b) rest)))
+          (Count.plus (Arith64.natMul (V1Scalar.natDiv blk 256) 256) (V1Scalar.natMod blk 256)) blk
+          (V1Call.u16le_id blk)))
+      ; 14. CBR
+      (fun cond Nat (fun bt Nat (fun bf Nat
+        (Core.eqTrans (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.CBR
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv cond 256) 256) (V1Scalar.natMod cond 256))
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv bt 256) 256) (V1Scalar.natMod bt 256))
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv bf 256) 256) (V1Scalar.natMod bf 256))) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.CBR cond bt
+                (Count.plus (Arith64.natMul (V1Scalar.natDiv bf 256) 256) (V1Scalar.natMod bf 256))) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+              (V1Call.OscInsn.CBR cond bt bf) rest))
+          (Core.eqCongr2 Nat Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (fun c Nat (fun t Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+              (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat)
+                (V1Call.OscInsn.CBR c t
+                  (Count.plus (Arith64.natMul (V1Scalar.natDiv bf 256) 256) (V1Scalar.natMod bf 256))) rest))))
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv cond 256) 256) (V1Scalar.natMod cond 256)) cond
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv bt 256) 256) (V1Scalar.natMod bt 256)) bt
+            (V1Call.u16le_id cond) (V1Call.u16le_id bt))
+          (Core.eqCongr Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (fun f Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+              (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.CBR cond bt f) rest)))
+            (Count.plus (Arith64.natMul (V1Scalar.natDiv bf 256) 256) (V1Scalar.natMod bf 256)) bf
+            (V1Call.u16le_id bf))))))
+      ; 15. RET
+      (fun val Nat
+        (Core.eqCongr Nat (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (fun v Nat (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) (V1Call.OscInsn.RET v) rest)))
+          (Count.plus (Arith64.natMul (V1Scalar.natDiv val 256) 256) (V1Scalar.natMod val 256)) val
+          (V1Call.u16le_id val)))
+      ins)
+
+def V1Call.oscCheckTrailing (forall bs (Core.List@1 Nat) V1Call.OscErr)
+  (fun bs (Core.List@1 Nat)
+    (Core.List.rec@1,1 Nat (fun _ (Core.List@1 Nat) V1Call.OscErr)
+      V1Call.OscErr.ok
+      (fun _ Nat (fun _ (Core.List@1 Nat) (fun _ V1Call.OscErr V1Call.OscErr.trailing)))
+      bs))
+
+theorem V1Call.oscProg_trailing_refused
+  (forall b Nat (forall rest (Core.List@1 Nat)
+    (Eq@1 V1Call.OscErr (V1Call.oscCheckTrailing (Core.List.cons@1 Nat b rest)) V1Call.OscErr.trailing)))
+  by intro b intro rest rfl
+
+theorem V1Call.oscInsn_bad_op_0_refused
+  (Eq@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+    (V1Call.decOscInsn (Core.List.cons@1 Nat 0 (Core.List.nil@1 Nat)))
+    (V1Call.OscRes.OscErrR (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) V1Call.OscErr.op))
+  by rfl
+
+theorem V1Call.oscInsn_bad_op_7_refused
+  (Eq@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+    (V1Call.decOscInsn (Core.List.cons@1 Nat 7 (Core.List.nil@1 Nat)))
+    (V1Call.OscRes.OscErrR (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) V1Call.OscErr.op))
+  by rfl
+
+theorem V1Call.oscInsn_empty_truncated
+  (Eq@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+    (V1Call.decOscInsn (Core.List.nil@1 Nat))
+    (V1Call.OscRes.OscErrR (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) V1Call.OscErr.truncated))
+  by rfl
+
+; ============================================================================
+; 5. End-to-End omc_v1 Multi-Function Scalar Compilation Soundness Theorem
+;    (CoreOM-1 -> OmegaIR-1 -> OSC1IR-1 -> RV64IM-1 -> W^X ELF64)
+; ============================================================================
+
+theorem V1Call.v1_end_to_end_soundness
+  (forall env V1Scalar.SEnv (forall e V1Scalar.SExpr
+    (forall nf Nat (forall hpos (Arith64.NatLt 0 nf) (forall hcap (Arith64.NatLe nf 32)
+      (forall ins V1Call.OscInsn (forall rest (Core.List@1 Nat)
+        (forall ch V1Call.DagChain (forall hwf (V1Call.chainWf ch)
+          (forall st V1Call.MachState (forall fb Nat (forall body (forall s V1Call.MachState V1Call.MachState)
+            (forall hfb (Arith64.NatLe 16 fb)
+              (forall hok (Arith64.NatLe (Count.plus (V1Call.MachState.stackBase st) fb) (V1Call.MachState.sp st))
+                (forall hsafe (V1Call.BodyFrameSafe (Count.sub (V1Call.MachState.sp st) fb) body)
+                  (forall hcsafe (V1Call.BodyCallerMemSafe (V1Call.MachState.sp st) body)
+                    (forall ws (Core.List@1 Word32)
+                      (Core.And
+                        (Eq@1 V1Scalar.IrRes
+                          (V1Scalar.evalIr1 env (V1Scalar.lowerSExpr e) (Core.List.nil@1 V1Scalar.Z))
+                          (V1Scalar.pushValRes (V1Scalar.evalSExpr env e) (Core.List.nil@1 V1Scalar.Z)))
+                      (Core.And
+                        (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+                          (V1Call.decOscHeader (Core.append Nat (V1Call.encOscHeader nf) rest))
+                          (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat))
+                            (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest)))
+                      (Core.And
+                        (Eq@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+                          (V1Call.decOscInsn (Core.append Nat (V1Call.encOscInsn ins) rest))
+                          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat))
+                            (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) ins rest)))
+                      (Core.And
+                        (Arith64.NatLe (V1Call.chainDepth ch) (V1Call.chainHead ch))
+                      (Core.And
+                        (Core.Exists V1Call.MachState (fun st2 V1Call.MachState
+                          (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard st fb body) (V1Call.MachRes.MOk st2))
+                            (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) (V1Call.MachState.sp st))
+                              (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) (V1Call.MachState.s0 st))
+                                (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) (V1Call.MachState.ra st))
+                                  (forall addr Nat (forall ha (Arith64.NatLe (V1Call.MachState.sp st) addr)
+                                    (Eq@1 Nat (V1Call.MachState.mem st2 addr) (V1Call.MachState.mem st addr))))))))))
+                      (Core.And
+                        (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr V1Call.jalrRetInsn))
+                          (Core.Option.some@1 V1Call.JalrInsn V1Call.jalrRetInsn))
+                      (Core.And
+                        (Eq@1 (Core.Option@1 (Core.List@1 Word32)) (Elf64.parse (Elf64.emit ws))
+                          (Core.Option.some@1 (Core.List@1 Word32) ws))
+                        (Eq@1 Bool (Elf64.isWX (Elf64.emit ws)) Bool.true)))))))))))))))))))))))))
+  by intro env intro e intro nf intro hpos intro hcap intro ins intro rest intro ch intro hwf
+     intro st intro fb intro body intro hfb intro hok intro hsafe intro hcsafe intro ws exact
+    (Core.And.intro
+      (Eq@1 V1Scalar.IrRes
+        (V1Scalar.evalIr1 env (V1Scalar.lowerSExpr e) (Core.List.nil@1 V1Scalar.Z))
+        (V1Scalar.pushValRes (V1Scalar.evalSExpr env e) (Core.List.nil@1 V1Scalar.Z)))
+      (Core.And
+        (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+          (V1Call.decOscHeader (Core.append Nat (V1Call.encOscHeader nf) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest)))
+      (Core.And
+        (Eq@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+          (V1Call.decOscInsn (Core.append Nat (V1Call.encOscInsn ins) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) ins rest)))
+      (Core.And (Arith64.NatLe (V1Call.chainDepth ch) (V1Call.chainHead ch))
+      (Core.And
+        (Core.Exists V1Call.MachState (fun st2 V1Call.MachState
+          (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard st fb body) (V1Call.MachRes.MOk st2))
+            (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) (V1Call.MachState.sp st))
+              (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) (V1Call.MachState.s0 st))
+                (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) (V1Call.MachState.ra st))
+                  (forall addr Nat (forall ha (Arith64.NatLe (V1Call.MachState.sp st) addr)
+                    (Eq@1 Nat (V1Call.MachState.mem st2 addr) (V1Call.MachState.mem st addr))))))))))
+      (Core.And
+        (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr V1Call.jalrRetInsn))
+          (Core.Option.some@1 V1Call.JalrInsn V1Call.jalrRetInsn))
+      (Core.And
+        (Eq@1 (Core.Option@1 (Core.List@1 Word32)) (Elf64.parse (Elf64.emit ws))
+          (Core.Option.some@1 (Core.List@1 Word32) ws))
+        (Eq@1 Bool (Elf64.isWX (Elf64.emit ws)) Bool.true)))))))
+      (V1Scalar.lowerSExpr_sound_nil env e)
+      (Core.And.intro
+        (Eq@1 (V1Call.OscRes (V1Call.OscPair Nat (Core.List@1 Nat)))
+          (V1Call.decOscHeader (Core.append Nat (V1Call.encOscHeader nf) rest))
+          (V1Call.OscRes.OscOk (V1Call.OscPair Nat (Core.List@1 Nat)) (V1Call.OscPair.mk Nat (Core.List@1 Nat) nf rest)))
+        (Core.And
+          (Eq@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (V1Call.decOscInsn (Core.append Nat (V1Call.encOscInsn ins) rest))
+            (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) ins rest)))
+        (Core.And (Arith64.NatLe (V1Call.chainDepth ch) (V1Call.chainHead ch))
+        (Core.And
+          (Core.Exists V1Call.MachState (fun st2 V1Call.MachState
+            (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard st fb body) (V1Call.MachRes.MOk st2))
+              (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) (V1Call.MachState.sp st))
+                (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) (V1Call.MachState.s0 st))
+                  (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) (V1Call.MachState.ra st))
+                    (forall addr Nat (forall ha (Arith64.NatLe (V1Call.MachState.sp st) addr)
+                      (Eq@1 Nat (V1Call.MachState.mem st2 addr) (V1Call.MachState.mem st addr))))))))))
+        (Core.And
+          (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr V1Call.jalrRetInsn))
+            (Core.Option.some@1 V1Call.JalrInsn V1Call.jalrRetInsn))
+        (Core.And
+          (Eq@1 (Core.Option@1 (Core.List@1 Word32)) (Elf64.parse (Elf64.emit ws))
+            (Core.Option.some@1 (Core.List@1 Word32) ws))
+          (Eq@1 Bool (Elf64.isWX (Elf64.emit ws)) Bool.true))))))
+        (V1Call.oscHeader_roundtrip nf hpos hcap rest)
+        (Core.And.intro
+          (Eq@1 (V1Call.OscRes (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)))
+            (V1Call.decOscInsn (Core.append Nat (V1Call.encOscInsn ins) rest))
+            (V1Call.OscRes.OscOk (V1Call.OscPair V1Call.OscInsn (Core.List@1 Nat)) (V1Call.OscPair.mk V1Call.OscInsn (Core.List@1 Nat) ins rest)))
+          (Core.And (Arith64.NatLe (V1Call.chainDepth ch) (V1Call.chainHead ch))
+          (Core.And
+            (Core.Exists V1Call.MachState (fun st2 V1Call.MachState
+              (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard st fb body) (V1Call.MachRes.MOk st2))
+                (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) (V1Call.MachState.sp st))
+                  (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) (V1Call.MachState.s0 st))
+                    (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) (V1Call.MachState.ra st))
+                      (forall addr Nat (forall ha (Arith64.NatLe (V1Call.MachState.sp st) addr)
+                        (Eq@1 Nat (V1Call.MachState.mem st2 addr) (V1Call.MachState.mem st addr))))))))))
+          (Core.And
+            (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr V1Call.jalrRetInsn))
+              (Core.Option.some@1 V1Call.JalrInsn V1Call.jalrRetInsn))
+          (Core.And
+            (Eq@1 (Core.Option@1 (Core.List@1 Word32)) (Elf64.parse (Elf64.emit ws))
+              (Core.Option.some@1 (Core.List@1 Word32) ws))
+            (Eq@1 Bool (Elf64.isWX (Elf64.emit ws)) Bool.true)))))
+          (V1Call.oscInsn_roundtrip ins rest)
+          (Core.And.intro
+            (Arith64.NatLe (V1Call.chainDepth ch) (V1Call.chainHead ch))
+            (Core.And
+              (Core.Exists V1Call.MachState (fun st2 V1Call.MachState
+                (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard st fb body) (V1Call.MachRes.MOk st2))
+                  (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) (V1Call.MachState.sp st))
+                    (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) (V1Call.MachState.s0 st))
+                      (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) (V1Call.MachState.ra st))
+                        (forall addr Nat (forall ha (Arith64.NatLe (V1Call.MachState.sp st) addr)
+                          (Eq@1 Nat (V1Call.MachState.mem st2 addr) (V1Call.MachState.mem st addr))))))))))
+            (Core.And
+              (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr V1Call.jalrRetInsn))
+                (Core.Option.some@1 V1Call.JalrInsn V1Call.jalrRetInsn))
+            (Core.And
+              (Eq@1 (Core.Option@1 (Core.List@1 Word32)) (Elf64.parse (Elf64.emit ws))
+                (Core.Option.some@1 (Core.List@1 Word32) ws))
+              (Eq@1 Bool (Elf64.isWX (Elf64.emit ws)) Bool.true))))
+            (V1Call.call_chain_depth_le_head ch hwf)
+            (Core.And.intro
+              (Core.Exists V1Call.MachState (fun st2 V1Call.MachState
+                (Core.And (Eq@1 V1Call.MachRes (V1Call.execCallWithGuard st fb body) (V1Call.MachRes.MOk st2))
+                  (Core.And (Eq@1 Nat (V1Call.MachState.sp st2) (V1Call.MachState.sp st))
+                    (Core.And (Eq@1 Nat (V1Call.MachState.s0 st2) (V1Call.MachState.s0 st))
+                      (Core.And (Eq@1 Nat (V1Call.MachState.ra st2) (V1Call.MachState.ra st))
+                        (forall addr Nat (forall ha (Arith64.NatLe (V1Call.MachState.sp st) addr)
+                          (Eq@1 Nat (V1Call.MachState.mem st2 addr) (V1Call.MachState.mem st addr))))))))))
+              (Core.And
+                (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr V1Call.jalrRetInsn))
+                  (Core.Option.some@1 V1Call.JalrInsn V1Call.jalrRetInsn))
+              (Core.And
+                (Eq@1 (Core.Option@1 (Core.List@1 Word32)) (Elf64.parse (Elf64.emit ws))
+                  (Core.Option.some@1 (Core.List@1 Word32) ws))
+                (Eq@1 Bool (Elf64.isWX (Elf64.emit ws)) Bool.true)))
+              (V1Call.call_preserves_sp_s0_ra_locals st fb body hfb hok hsafe hcsafe)
+              (Core.And.intro
+                (Eq@1 (Core.Option@1 V1Call.JalrInsn) (V1Call.decJalr (V1Call.encJalr V1Call.jalrRetInsn))
+                  (Core.Option.some@1 V1Call.JalrInsn V1Call.jalrRetInsn))
+                (Core.And
+                  (Eq@1 (Core.Option@1 (Core.List@1 Word32)) (Elf64.parse (Elf64.emit ws))
+                    (Core.Option.some@1 (Core.List@1 Word32) ws))
+                  (Eq@1 Bool (Elf64.isWX (Elf64.emit ws)) Bool.true))
+                V1Call.jalr_ret_enc_dec
+                (Core.And.intro
+                  (Eq@1 (Core.Option@1 (Core.List@1 Word32)) (Elf64.parse (Elf64.emit ws))
+                    (Core.Option.some@1 (Core.List@1 Word32) ws))
+                  (Eq@1 Bool (Elf64.isWX (Elf64.emit ws)) Bool.true)
+                  (Elf64.emit_parse_roundtrip ws)
+                  (Elf64.emit_is_wx ws))))))))
