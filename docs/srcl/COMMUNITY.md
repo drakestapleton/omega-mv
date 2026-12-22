@@ -1,4 +1,5 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.2 -->
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Community stewardship of SRCL
 
 **Proposed charter for the license itself | 22 December 2026**

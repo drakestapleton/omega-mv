@@ -1,10 +1,10 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.2 -->
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
 # Contributors
 
 Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table below credits the AI contributions to the project.
 
 | Model | What it did |
-| Codex (under Drake Stapleton’s direction) | Prepared SRCL-1.2, its community adoption materials and the first-party license header migration. |
+| Codex (under Drake Stapleton’s direction) | Prepared SRCL-1.3, its community adoption materials and the first-party license header migration. |
 |---|---|
 | Codex and OpenAI image generation (under Drake Stapleton's direction) | Prepared the Omega 1.1 release, updated the README banner and prompts for the 408-byte AArch64 and 328-byte x86-64 Linux seeds, and recorded the native x86-64 bootstrap and emulated AArch64 conformance checks in an immutable host receipt. |
 | Codex (under Drake Stapleton's direction) | Built the Omega Pascal diagnostic kit for Hans Kaufmann's dual GTX 1080 Ti setup, including signed DP4A, Q4_K and Q6_K kernels, a reproducible x86-64 build, CPU checks and an optional llama.cpp and Second Wind comparison. Physical Pascal tests remain outstanding. |

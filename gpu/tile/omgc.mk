@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# SPDX-License-Identifier: LicenseRef-SRCL-1.3
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Run make -f gpu/tile/omgc.mk from the project root.
 OUT_DIR ?= build
 T := gpu/tile
@@ -203,7 +204,7 @@ check: omgc $(OUT_DIR)/omgc_gate
 	@rc=0; $(OUT_DIR)/omgc < /dev/null > $(OUT_DIR)/empty.sass || rc=$$?; test $$rc = 61
 	test ! -s $(OUT_DIR)/empty.sass
 
-# The AGPL Omega LLM runtime remains a separate compiler input.
+# The Omega LLM runtime (LicenseRef-SRCL-1.3) remains a separate compiler input.
 OLLMDIR := train/omega-llm/native
 OLLMSRC := $(addprefix $(OLLMDIR)/,$(addsuffix .om,math data lpool model adam ckpt bpe spec cli lio noserve nogpu))
 $(D)/ollm-runtime.om: si/directives/om2.om $(OLLMSRC) $(T)/model/ollm.om $(RULES)

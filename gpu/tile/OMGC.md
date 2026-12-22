@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # One Omega compiler for native hosts, SM121 and RV64
 
 `omc` and `omgc` are two names for the same executable. The
@@ -300,6 +302,6 @@ bytes against the original Omega LLM sampler. These fixtures exercise the
 inference path and have no trained language ability. The second checks both
 Qwen profiles, graph counts, native strand replay and backend rejection.
 
-The compiler is Apache-2.0 WITH LLVM-exception. Both model backends include
-AGPL-3.0-only code. Retain the source, license information and NOTICE when
+The compiler is LicenseRef-SRCL-1.3. Both model backends include
+LicenseRef-SRCL-1.3 code. Retain the source, license information and NOTICE when
 packaging the resulting model programs. Checkpoint terms are separate.

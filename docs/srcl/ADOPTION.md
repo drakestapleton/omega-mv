@@ -1,5 +1,6 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.2 -->
-# How to use SRCL-1.2 in your own project
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
+# How to use SRCL-1.3 in your own project
 
 **Adoption kit | For review only | 22 December 2026**
 
@@ -24,8 +25,8 @@ Copyright (c) [year or years] [actual owner]
 
 [Rights holder or authorized representative] makes [covered material]
 in this release available under the Sovereign Resource Commons License
-1.2 (SRCL-1.2). The full terms accompany this release in LICENSE.
-License identifier: LicenseRef-SRCL-1.2
+1.3 (SRCL-1.3). The full terms accompany this release in LICENSE.
+License identifier: LicenseRef-SRCL-1.3
 Project contact for notices: [public address or durable contact channel]
 Release and verification notices: [stable public location]
 Core Runtime schedule: [path and revision, if any]
@@ -38,7 +39,7 @@ For a file with one licensing regime, an optional header is shown below. A custo
 
 ```text
 Copyright (c) [year] [rights holder]
-SPDX-License-Identifier: LicenseRef-SRCL-1.2
+SPDX-License-Identifier: LicenseRef-SRCL-1.3
 ```
 
 For material owned by Drake Stapleton, the owner line could read `Copyright (c) 2026 Drake Stapleton` if the date and ownership are accurate. Each other project uses its own details. Keep acknowledgments about tools or collaborators in a separate file. Preserve accurate human authorship records and any required disclosures.
@@ -66,7 +67,7 @@ The Orchard maintainers can publish a fork called Grove, supply a new contact an
 
 For a separately negotiated service, hosted training arrangement or direct delivery where additional contract promises matter, counsel can adapt the following acceptance text. Present the full terms and actual exchange before an unchecked affirmative control or signature. Give the person a copy and a way to decline. Record the parties, authority, release, agreed exchange, exact terms, affirmative action and time with appropriate privacy limits.
 
-> I act for [myself or named entity] and have authority to enter this agreement with [identified Licensor]. In exchange for [specified consideration] covering [identified release], I agree to the contractual obligations in Section 10(c) of the attached SRCL-1.2 [version and digest], including applicable release, verification and preservation duties. I have had the opportunity to read and save these terms.
+> I act for [myself or named entity] and have authority to enter this agreement with [identified Licensor]. In exchange for [specified consideration] covering [identified release], I agree to the contractual obligations in Section 10(c) of the attached SRCL-1.3 [version and digest], including applicable release, verification and preservation duties. I have had the opportunity to read and save these terms.
 
 Do not require assent, authentication or a new agreement to download a mandatory Public Release. Keep an ungated copy available. Do not assume a mirror visitor, automated crawler or downstream recipient agreed.
 

@@ -1,4 +1,5 @@
-<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.2 -->
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # ![New in Omega 1.2: One Compiler. 39 Chips. Zero CUDA. WebGPU WGSL + Vulkan 1.3 SPIR-V. Blackwell, 7-Arch AMD & Intel Xe2. 408 B AArch64 & 328 B x86-64 Seeds. Check every single byte yourself.](docs/img/launch/omega.png "Check every single byte yourself.")
 
 <p align="center">
@@ -36,7 +37,7 @@ This repository is the foundation for **AienOS** (an operating system written in
 | **Trust built into the runtime** | Silent UB, uncheckable crashes, trust-me claims | Executable contracts (`requires`/`ensures`), [Time Portal checkpoint rewind](seed/ng/replay/README.md), and native Evidentia proofs (`proofs/flow/`) |
 | **Real AI and OS systems** | Python-only demos that stop at toys | [35B and 122B model serving](docs/evidence/do-m11-moe-35b-122b/SUMMARY.md), [Forge training](train/forge/README.md), [Omega HTTP/SSE](seed/net/README.md), and [Aienux](aienux/README.md) |
 
-**Nothing for sale.** No login, no email wall, no waitlist, no telemetry, and no tracking. First-party code is licensed under the Sovereign Resource Commons License 1.2 (`LicenseRef-SRCL-1.2`).
+**Nothing for sale.** No login, no email wall, no waitlist, no telemetry, and no tracking. First-party code is licensed under the Sovereign Resource Commons License 1.3 (`LicenseRef-SRCL-1.3`).
 
 ---
 
@@ -414,8 +415,13 @@ Check the destination, commits, and files in the preview. Type `yes` to sign and
 
 [Review proposed changes](https://interplane.io/drakestapleton/omega-mv/patches) · [Browse issues](https://interplane.io/drakestapleton/omega-mv/issues) · [Drake@aienos.com](mailto:Drake@aienos.com)
 
-## License
+## Licensing
 
-Sovereign Resource Commons License 1.2 (`LicenseRef-SRCL-1.2`). Compile, run, modify, and commercially ship independent apps without disclosing your app source. For covered AI training, even one line can trigger a 30-day release duty. Section 12 requires the entire training dataset or complete model materials and allows qualifying public inputs by exact reference. Prior revisions remain under the licenses under which they were originally published. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+First-party code is licensed under the Sovereign Resource Commons License 1.3 (`LicenseRef-SRCL-1.3`). Prior revisions retain the licenses under which they were originally published.
 
-See the [adoption guide](docs/srcl/ADOPTION.md) and [proposed community charter](docs/srcl/COMMUNITY.md).
+- **Commercial use and linking:** You may build, sell, license, support, host products and services, and manufacture hardware without revenue caps, royalties, or profit sharing. Under the Compiled Runtime Linking Exception, you may keep proprietary Independent Modules (such as business logic, firmware, or service code) private, including inside a single shipped binary.
+- **Core Runtime SaaS boundary (Section 11):** If you modify code listed in [CORE-RUNTIME](CORE-RUNTIME) and deploy it to serve the public or paying external customers over a network (including paid private APIs or services bundled with a paid product), you must publicly release those Core Runtime changes within 30 days. Internal operations for your own personnel and contractors, private testing, hosting an unchanged runtime, and standalone hardware or binary-only sales do not trigger this duty.
+- **AI training reciprocity (Section 12):** Covered AI training on this Work (even one line, proof step, figure, or excerpt) triggers a 30-day public release of either **Option A** (the entire training dataset) or **Option B** (complete model materials, including initial checkpoints, final checkpoints, and any intermediate checkpoints retained after the run, used for external evaluation or deployment, or used to branch downstream runs, in full available training precision). Routine automated rotation or pruning of transient crash-recovery checkpoints during active training is not treated as evasion under Section 12(d). Under the Public Input Exception, you may reference unmodified, pre-existing public weights by exact hash and instructions only when anyone could lawfully download the exact files without payment, registration, approval, or private access; gated, proprietary, or API-only inputs require full release or Option A. Good-faith accidental intake has a 30-day isolate, discard, and restart cure under Section 12(e) if no affected result entered production or left the coordinated run.
+- **Text and data mining reservation (Section 13(d)):** Rights holders reserve text and data mining rights with `TDM-Reservation: 1` and machine-readable metadata in [.well-known/tdmrep.json](.well-known/tdmrep.json).
+
+See [LICENSE](LICENSE), [NOTICE](NOTICE), [CORE-RUNTIME](CORE-RUNTIME), [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md), the [adoption guide](docs/srcl/ADOPTION.md), and the [community charter](docs/srcl/COMMUNITY.md).

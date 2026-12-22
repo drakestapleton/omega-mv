@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: LicenseRef-SRCL-1.3 -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # Second Aienux source import
 
 The two source tips in [ref-map](ref-map) are Aienux main and
@@ -28,5 +30,5 @@ The separate `si2_receipt` test still verifies only the historical receipt.
 The [current SI2 build](../../si2/README.md) uses omgc for the runtime
 and a second signed record for executable-page authorization.
 
-M16 retains AGPL-3.0-only and stays a separate compile-only program.
+M16 is licensed under LicenseRef-SRCL-1.3 and stays a separate compile-only program.
 No hardware action is part of the import.
