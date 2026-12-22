@@ -1,0 +1,541 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Pure Seeded-Omega Shard-5 Safetensors Parser & Single-Arena UVM Loader for Muse Glimmer 1.5 Vision.
+note Loads all 1,159 vision tensors from model-00005-of-00005.safetensors (1,730,770,120 B payload)
+note into one 256-byte-aligned 2 GiB GB10 UVM arena with fail-closed byte-size verification.
+
+const VIS_ARENA_SZ ulong 2147483648
+global visStHdr uchar 262144
+global visStHdrLen ulong 1
+global visStDataBase ulong 1
+global visStIoBuf uchar 1048576
+global visStF32Buf uchar 2097152
+global visStArena long 1
+global visStArenaVa ulong 1
+global visStArenaPos ulong 1
+global visStNameBuf uchar 256
+global visStPayload ulong 1
+global visStCount ulong 1
+
+note 9 non-layer vision tensor VAs:
+note 0:patch_embed(bf16) 1:pos_table(f32) 2:ln_pre.w(f32) 3:ln_pre.b(f32)
+note 4:ln_post.w(f32) 5:ln_post.b(f32) 6:ad_fc1(bf16) 7:ad_fc2(bf16) 8:vis_proj(bf16)
+global visGW ulong 16
+
+note 50 layers x 23 tensor VAs = 1150 slots:
+note  0:norm1.w(f32)  1:norm1.b(f32)
+note  2:q.w(fp8)      3:q.s(u8)      4:q.b(f32)
+note  5:k.w(fp8)      6:k.s(u8)      7:k.b(f32)
+note  8:v.w(fp8)      9:v.s(u8)     10:v.b(f32)
+note 11:proj.w(fp8)  12:proj.s(u8)  13:proj.b(f32)
+note 14:norm2.w(f32) 15:norm2.b(f32)
+note 16:fc1.w(nv4)   17:fc1.s(fp8)  18:fc1.s2(f32) 19:fc1.b(f32)
+note 20:fc2.w(fp8)   21:fc2.s(u8)   22:fc2.b(f32)
+global visLW ulong 1200
+
+text visNmPatchW "model.vision_tower.patch_embedder.patch_embedding.weight"
+text visNmPosTab "model.vision_tower.patch_embedder.position_embedding_table.weight"
+text visNmLnPreW "model.vision_tower.ln_pre.weight"
+text visNmLnPreB "model.vision_tower.ln_pre.bias"
+text visNmLnPostW "model.vision_tower.ln_post.weight"
+text visNmLnPostB "model.vision_tower.ln_post.bias"
+text visNmAdFc1 "model.vision_adapter.fc1.weight"
+text visNmAdFc2 "model.vision_adapter.fc2.weight"
+text visNmVisProj "model.vision_projection.weight"
+text visNmLPre "model.vision_tower.layers."
+
+text visSuf0 ".norm1.weight"
+text visSuf1 ".norm1.bias"
+text visSuf2 ".attn.q_proj.weight"
+text visSuf3 ".attn.q_proj.weight_scale_inv"
+text visSuf4 ".attn.q_proj.bias"
+text visSuf5 ".attn.k_proj.weight"
+text visSuf6 ".attn.k_proj.weight_scale_inv"
+text visSuf7 ".attn.k_proj.bias"
+text visSuf8 ".attn.v_proj.weight"
+text visSuf9 ".attn.v_proj.weight_scale_inv"
+text visSuf10 ".attn.v_proj.bias"
+text visSuf11 ".attn.proj.weight"
+text visSuf12 ".attn.proj.weight_scale_inv"
+text visSuf13 ".attn.proj.bias"
+text visSuf14 ".norm2.weight"
+text visSuf15 ".norm2.bias"
+text visSuf16 ".mlp.fc1.weight"
+text visSuf17 ".mlp.fc1.weight_scale"
+text visSuf18 ".mlp.fc1.weight_scale_2"
+text visSuf19 ".mlp.fc1.bias"
+text visSuf20 ".mlp.fc2.weight"
+text visSuf21 ".mlp.fc2.weight_scale_inv"
+text visSuf22 ".mlp.fc2.bias"
+
+fn visStAlign256 v ulong to ulong
+ret and add v 255 0xffffffffffffff00
+end
+
+fn visStPreadHdr fd int off ulong n ulong to bool
+done = ulong 0
+while lt done n bound 65536
+r = pread fd visStHdr done sub n done long add off done
+if eq r -4
+continue
+end
+if le r 0
+ret false
+end
+done = add done ulong r
+end
+ret true
+end
+
+fn visStPreadIo fd int off ulong n ulong to bool
+done = ulong 0
+while lt done n bound 65536
+r = pread fd visStIoBuf done sub n done long add off done
+if eq r -4
+continue
+end
+if le r 0
+ret false
+end
+done = add done ulong r
+end
+ret true
+end
+
+fn visStOpen path view uchar * plen ulong to int
+fd = fopen path 0 plen 0 0
+if lt fd 0
+ret -1
+end
+if not visStPreadIo int fd 0 8
+rc = fclose int fd
+ret -1
+end
+hlen = ulong 0
+for i ulong 8
+hlen = or hlen shl ulong get visStIoBuf i mul i 8
+end
+if or eq hlen 0 gt hlen 262144
+rc = fclose int fd
+ret -1
+end
+if not visStPreadHdr int fd 8 hlen
+rc = fclose int fd
+ret -1
+end
+put visStHdrLen 0 hlen
+put visStDataBase 0 add hlen 8
+ret int fd
+end
+
+fn visStParseU64 pos ulong lim ulong dst edit ulong 2 to ulong
+v = ulong 0
+p = pos
+while lt p lim bound 32
+c = get visStHdr p
+if or lt c 48 gt c 57
+break
+end
+v = add mul v 10 ulong sub c 48
+p = add p 1
+end
+put dst 0 v
+put dst 1 p
+ret p
+end
+
+fn visStSkipToBr s ulong qlim ulong to ulong
+p = s
+while lt p qlim bound 32
+if eq get visStHdr p 91
+ret p
+end
+p = add p 1
+end
+ret qlim
+end
+
+fn visStSkipSep s ulong qlim ulong to ulong
+p = s
+while lt p qlim bound 16
+c = get visStHdr p
+if and ne c 44 ne c 32
+ret p
+end
+p = add p 1
+end
+ret qlim
+end
+
+fn visStParseOffsets qStart ulong dst edit ulong 2 to bool
+tmp = new ulong 2 0
+qlim = add qStart 200
+if gt qlim get visStHdrLen 0
+qlim = get visStHdrLen 0
+end
+q = qStart
+while lt q qlim bound 256
+if eq get visStHdr q 100
+if eq get visStHdr add q 1 97
+if eq get visStHdr add q 2 116
+if eq get visStHdr add q 3 97
+if eq get visStHdr add q 12 34
+s = visStSkipToBr add q 13 qlim
+if lt s qlim
+s = visStParseU64 add s 1 qlim tmp
+lo = get tmp 0
+s = visStSkipSep s qlim
+s = visStParseU64 s qlim tmp
+hi = get tmp 0
+put dst 0 lo
+put dst 1 hi
+ret gt hi lo
+end
+end
+end
+end
+end
+end
+q = add q 1
+end
+ret false
+end
+
+fn visStFindBuf nlen ulong dst edit ulong 2 to bool
+hlen = get visStHdrLen 0
+if lt hlen add nlen 16
+ret false
+end
+p = ulong 0
+lim = sub hlen add nlen 4
+while lt p lim bound 300000
+if eq get visStHdr p 34
+if eq get visStHdr add add p 1 nlen 34
+if eq get visStHdr add add p 2 nlen 58
+ok = true
+for j ulong nlen bound 256
+if ne get visStHdr add add p 1 j get visStNameBuf j
+ok = false
+break
+end
+end
+if ok
+ret visStParseOffsets add add p 3 nlen dst
+end
+end
+end
+end
+p = add p 1
+end
+ret false
+end
+
+fn visStSetName s view uchar * to ulong
+n = len s
+for i ulong n bound 256
+put visStNameBuf i get s i
+end
+ret n
+end
+
+fn visStSetLayerName layer ulong suf view uchar * to ulong
+pos = ulong 0
+pn = len visNmLPre
+for i ulong pn bound 64
+put visStNameBuf pos get visNmLPre i
+pos = add pos 1
+end
+if ge layer 10
+put visStNameBuf pos uchar add 48 div layer 10
+pos = add pos 1
+end
+put visStNameBuf pos uchar add 48 rem layer 10
+pos = add pos 1
+sn = len suf
+for i ulong sn bound 64
+put visStNameBuf pos get suf i
+pos = add pos 1
+end
+ret pos
+end
+
+fn visStAlloc nbytes ulong to ulong
+off = visStAlign256 get visStArenaPos 0
+if gt add off nbytes VIS_ARENA_SZ
+ret 18446744073709551615
+end
+put visStArenaPos 0 add off nbytes
+ret off
+end
+
+fn visStLoadRaw fd int nlen ulong expectBytes ulong to ulong
+ext = new ulong 2 0
+if not visStFindBuf nlen ext
+ret 0
+end
+nb = sub get ext 1 get ext 0
+if ne nb expectBytes
+ret 0
+end
+off = visStAlloc nb
+if eq off 18446744073709551615
+ret 0
+end
+base = add get visStDataBase 0 get ext 0
+ar = get visStArena 0
+done = ulong 0
+while lt done nb bound 4096
+chunk = sub nb done
+if gt chunk 1048576
+chunk = ulong 1048576
+end
+if not visStPreadIo fd add base done chunk
+ret 0
+end
+if ne mapwrite ar add off done visStIoBuf 0 chunk long chunk
+ret 0
+end
+done = add done chunk
+end
+put visStPayload 0 add get visStPayload 0 nb
+put visStCount 0 add get visStCount 0 1
+ret add get visStArenaVa 0 off
+end
+
+fn visStLoadBf16ToF32 fd int nlen ulong expectElems ulong to ulong
+ext = new ulong 2 0
+if not visStFindBuf nlen ext
+ret 0
+end
+nb = sub get ext 1 get ext 0
+if ne nb mul expectElems 2
+ret 0
+end
+outBytes = mul expectElems 4
+off = visStAlloc outBytes
+if eq off 18446744073709551615
+ret 0
+end
+base = add get visStDataBase 0 get ext 0
+ar = get visStArena 0
+done = ulong 0
+while lt done expectElems bound 4096
+chunk = sub expectElems done
+if gt chunk 524288
+chunk = ulong 524288
+end
+if not visStPreadIo fd add base mul done 2 mul chunk 2
+ret 0
+end
+for i ulong chunk bound 524288
+b0 = get visStIoBuf mul i 2
+b1 = get visStIoBuf add mul i 2 1
+p4 = mul i 4
+put visStF32Buf p4 0
+put visStF32Buf add p4 1 0
+put visStF32Buf add p4 2 b0
+put visStF32Buf add p4 3 b1
+end
+if ne mapwrite ar add off mul done 4 visStF32Buf 0 mul chunk 4 long mul chunk 4
+ret 0
+end
+done = add done chunk
+end
+put visStPayload 0 add get visStPayload 0 nb
+put visStCount 0 add get visStCount 0 1
+ret add get visStArenaVa 0 off
+end
+
+fn visStLoadLayerSlot fd int layer ulong slot ulong suf view uchar * to bool
+nl = visStSetLayerName layer suf
+va = ulong 0
+if or eq slot 0 or eq slot 1 or eq slot 4 or eq slot 7 or eq slot 10 or eq slot 13 or eq slot 14 or eq slot 15 eq slot 22
+va = visStLoadBf16ToF32 fd nl 1536
+end
+if eq slot 19
+va = visStLoadBf16ToF32 fd nl 8960
+end
+if or eq slot 2 or eq slot 5 or eq slot 8 eq slot 11
+va = visStLoadRaw fd nl 2359296
+end
+if or eq slot 3 or eq slot 6 or eq slot 9 eq slot 12
+va = visStLoadRaw fd nl 73728
+end
+if eq slot 16
+va = visStLoadRaw fd nl 6881280
+end
+if eq slot 17
+va = visStLoadRaw fd nl 860160
+end
+if eq slot 18
+va = visStLoadRaw fd nl 4
+end
+if eq slot 20
+va = visStLoadRaw fd nl 13762560
+end
+if eq slot 21
+va = visStLoadRaw fd nl 430080
+end
+if eq va 0
+ret false
+end
+put visLW add mul layer 23 slot va
+ret true
+end
+
+fn visStLoadLayer fd int layer ulong to bool
+if not visStLoadLayerSlot fd layer 0 visSuf0
+ret false
+end
+if not visStLoadLayerSlot fd layer 1 visSuf1
+ret false
+end
+if not visStLoadLayerSlot fd layer 2 visSuf2
+ret false
+end
+if not visStLoadLayerSlot fd layer 3 visSuf3
+ret false
+end
+if not visStLoadLayerSlot fd layer 4 visSuf4
+ret false
+end
+if not visStLoadLayerSlot fd layer 5 visSuf5
+ret false
+end
+if not visStLoadLayerSlot fd layer 6 visSuf6
+ret false
+end
+if not visStLoadLayerSlot fd layer 7 visSuf7
+ret false
+end
+if not visStLoadLayerSlot fd layer 8 visSuf8
+ret false
+end
+if not visStLoadLayerSlot fd layer 9 visSuf9
+ret false
+end
+if not visStLoadLayerSlot fd layer 10 visSuf10
+ret false
+end
+if not visStLoadLayerSlot fd layer 11 visSuf11
+ret false
+end
+if not visStLoadLayerSlot fd layer 12 visSuf12
+ret false
+end
+if not visStLoadLayerSlot fd layer 13 visSuf13
+ret false
+end
+if not visStLoadLayerSlot fd layer 14 visSuf14
+ret false
+end
+if not visStLoadLayerSlot fd layer 15 visSuf15
+ret false
+end
+if not visStLoadLayerSlot fd layer 16 visSuf16
+ret false
+end
+if not visStLoadLayerSlot fd layer 17 visSuf17
+ret false
+end
+if not visStLoadLayerSlot fd layer 18 visSuf18
+ret false
+end
+if not visStLoadLayerSlot fd layer 19 visSuf19
+ret false
+end
+if not visStLoadLayerSlot fd layer 20 visSuf20
+ret false
+end
+if not visStLoadLayerSlot fd layer 21 visSuf21
+ret false
+end
+if not visStLoadLayerSlot fd layer 22 visSuf22
+ret false
+end
+ret true
+end
+
+fn visStLoadShard5 path view uchar * plen ulong to int
+fd = visStOpen path plen
+if lt fd 0
+ret 10
+end
+m = nvalloc VIS_ARENA_SZ true
+if le m 0
+rc = fclose fd
+ret 11
+end
+put visStArena 0 m
+put visStArenaVa 0 mapaddr m
+put visStArenaPos 0 0
+put visStPayload 0 0
+put visStCount 0 0
+va0 = visStLoadRaw fd visStSetName visNmPatchW 3612672
+if eq va0 0
+rc = fclose fd
+ret 12
+end
+put visGW 0 va0
+va1 = visStLoadBf16ToF32 fd visStSetName visNmPosTab 1572864
+if eq va1 0
+rc = fclose fd
+ret 13
+end
+put visGW 1 va1
+va2 = visStLoadBf16ToF32 fd visStSetName visNmLnPreW 1536
+if eq va2 0
+rc = fclose fd
+ret 14
+end
+put visGW 2 va2
+va3 = visStLoadBf16ToF32 fd visStSetName visNmLnPreB 1536
+if eq va3 0
+rc = fclose fd
+ret 15
+end
+put visGW 3 va3
+va4 = visStLoadBf16ToF32 fd visStSetName visNmLnPostW 1536
+if eq va4 0
+rc = fclose fd
+ret 16
+end
+put visGW 4 va4
+va5 = visStLoadBf16ToF32 fd visStSetName visNmLnPostB 1536
+if eq va5 0
+rc = fclose fd
+ret 17
+end
+put visGW 5 va5
+va6 = visStLoadRaw fd visStSetName visNmAdFc1 50331648
+if eq va6 0
+rc = fclose fd
+ret 18
+end
+put visGW 6 va6
+va7 = visStLoadRaw fd visStSetName visNmAdFc2 33554432
+if eq va7 0
+rc = fclose fd
+ret 19
+end
+put visGW 7 va7
+va8 = visStLoadRaw fd visStSetName visNmVisProj 54525952
+if eq va8 0
+rc = fclose fd
+ret 20
+end
+put visGW 8 va8
+for l ulong 50
+if not visStLoadLayer fd l
+rc = fclose fd
+ret int add 100 l
+end
+end
+rc = fclose fd
+if ne get visStCount 0 1159
+ret 21
+end
+if ne get visStPayload 0 1730770120
+ret 22
+end
+ret 0
+end
