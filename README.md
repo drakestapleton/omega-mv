@@ -1,4 +1,4 @@
-# ![Omega 1.1. The Language of Open Intelligence. AArch64 starts with 408 bytes. x86-64 starts with 328 bytes. Engineered by one human for AI. Built for independent verification. Don’t trust me. You can check it yourself. Every. Single. Byte.](docs/img/launch/omega.png "Don’t trust me. You can check it yourself. Every. Single. Byte.")
+# ![Omega 1.2. The Language of Open Intelligence. AArch64 starts with 408 bytes. x86-64 starts with 328 bytes. Engineered by one human for AI. Built for independent verification. Don’t trust me. You can check it yourself. Every. Single. Byte.](docs/img/launch/omega.png "Don’t trust me. You can check it yourself. Every. Single. Byte.")
 
 <p align="center">
   <a href="#why-omega"><b>Why Omega</b></a> ·
@@ -18,7 +18,9 @@
 
 On Linux, the first program is [408 bytes on AArch64](seed/rung0/seed0.hex) or [328 bytes on x86-64](seed/substrate/m2_multi_isa/seed0_x86_64.hex). Each program builds the next stage until the compiler can rebuild itself.
 
-[Download Omega 1.1.0](https://github.com/drakestapleton/omega-mv/releases/tag/v1.1.0) · [Rebuild on x86-64 Linux or WSL 2](seed/x86_64/README.md) · [Test two GTX 1080 Ti cards](tools/pascal/CHECKLIST.md)
+[Download Omega 1.2.0](https://github.com/drakestapleton/omega-mv/releases/tag/v1.2.0) · [Rebuild on x86-64 Linux or WSL 2](seed/x86_64/README.md) · [Verified compiler proofs](seed/verified/README.md) · [Stack ledger](si/STACK.tsv) · [Test two GTX 1080 Ti cards](tools/pascal/CHECKLIST.md)
+
+Omega 1.2.0 adds multi-architecture GPU targets across a 39-row chip table ([`seed/ng/target/chips.tsv`](seed/ng/target/chips.tsv)): WebGPU WGSL core ops 1..8 ([`gpu/tile/emit_wgsl.om`](gpu/tile/emit_wgsl.om)), Vulkan 1.3 GLCompute SPIR-V with 8x16x16 BF16 MMA ([`gpu/tile/emit_spv.om`](gpu/tile/emit_spv.om)), 7-architecture AMD HSACO/KFD support ([`gpu/amd/gate_multiarch.om`](gpu/amd/gate_multiarch.om)), and Blackwell `sm_120`/`sm_121` plus Intel Lunar Lake Xe2 admission ([`gpu/qual/gate_tier1_unlock.om`](gpu/qual/gate_tier1_unlock.om)), alongside dual-arch GitLab CI (`linux-arm64-phase1a` + zero-C `linux-x86_64-seed-verify`).
 
 Today, AI runs on a fragile pile of Python glue, C++ wrappers, proprietary CUDA and ROCm binaries, and massive C toolchains that almost nobody can audit end to end. Every time you switch chip vendors, you rebuild the stack from scratch.
 
@@ -41,10 +43,10 @@ This repository is the foundation for **AienOS** (an operating system written in
 
 You do not need to memorize Omega syntax or compiler flags. Copy any prompt below straight into Codex, Claude Code, Gemini, Cursor, or any terminal coding agent.
 
-**1. Install Omega 1.1 and run the 5 starter lessons**
+**1. Install Omega 1.2 and run the 5 starter lessons**
 
 ```text
-Use the Omega 1.1.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.1.0 into ./omega-mv.
+Use the Omega 1.2.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.2.0 into ./omega-mv.
 Pick my host compiler: seed/out/omc-macos (Apple Silicon, check seed/out/omc-macos.sha256, prepend `target a64macos`, codesign compiled outputs), seed/out/omc (AArch64 Linux, check seed/out/omc.sha256), or seed/out/omc-x86_64 (x86-64 Linux/WSL 2, check seed/out/omc-x86_64.sha256, prepend `target x86linux`).
 Verify the SHA-256 first. Compile and run hello.om, arrays.om, contracts_ok.om, contract_requires.om (expect exit 109), and err03_unknown_name.om (expect compile error 3) from si/harness/examples/ in a temp folder, then clean up and show a table of outputs and exit codes.
 ```
@@ -60,7 +62,7 @@ Explain what `omgc --hxp` adds, report physical GPU execution as NOT_RUN unless 
 **3. Rebuild from the 328-byte seed (x86-64 Linux or WSL 2)**
 
 ```text
-In a fresh Omega 1.1.0 source folder, run `sh seed/challenge/run.sh --tree .`. Check for CHALLENGE PASS, then compare build/seed/challenge/b/uni_stage2 with seed/out/omc-x86_64 using cmp. Report the digest and both exit codes.
+In a fresh Omega 1.2.0 source folder, run `sh seed/challenge/run.sh --tree .`. Check for CHALLENGE PASS, then compare build/seed/challenge/b/uni_stage2 with seed/out/omc-x86_64 using cmp. Report the digest and both exit codes.
 ```
 
 **4. Verify every byte from the 408-byte seed (AArch64 Linux)**
@@ -273,7 +275,7 @@ Open `http://127.0.0.1:PORT/health` for `{"ok":true}` and `/events` for three st
 
 ## Try Omega manually
 
-Start in the extracted [Omega 1.1.0 source archive](https://github.com/drakestapleton/omega-mv/releases/download/v1.1.0/omega-1.1.0.tar.gz). You can also clone the [canonical repository](https://interplane.io/drakestapleton/omega-mv) to follow development.
+Start in the extracted [Omega 1.2.0 source archive](https://github.com/drakestapleton/omega-mv/releases/download/v1.2.0/omega-1.2.0.tar.gz). You can also clone the [canonical repository](https://interplane.io/drakestapleton/omega-mv) to follow development.
 
 ```sh
 git clone https://interplane.io/projects/omega-mv/repo.git omega-mv
@@ -320,9 +322,9 @@ Do not take our word for any build or benchmark. Check the exact digests below:
 
 | Platform | `omc` | `omgc` alias | SHA-256 |
 | --- | --- | --- | --- |
-| Linux AArch64 | `seed/out/omc` | `seed/out/omgc` | `7a1069718f5cefff5affae888a74d5b0514619864b59a9bec27673bedf931b19` |
-| macOS Apple Silicon | `seed/out/omc-macos` | `seed/out/omgc-macos` | `23bb81013c1fa05381725ca55f76a94d8054e66049c0da97571cd2f8d93cc144` |
-| Linux x86-64 | `seed/out/omc-x86_64` | `seed/out/omgc-x86_64` | `bba1237726646b8fc24dc585f96c01578eec8f638a109077b0a3bcd197a481b7` |
+| Linux AArch64 | `seed/out/omc` | `seed/out/omgc` | `9dc059e2009cfec4fe88b926a3f1443512b08984a4e24955c3b9d3b805c85b6d` |
+| macOS Apple Silicon | `seed/out/omc-macos` | `seed/out/omgc-macos` | `ba646d5d7eb7b7444ddafbe1b404d425e58eee26b09da7145680cc74d94dbcbf` |
+| Linux x86-64 | `seed/out/omc-x86_64` | `seed/out/omgc-x86_64` | `ee09868d52a06b17757c99d6910b11c004c34aab42de2009c581ba8fa6927d02` |
 
 On x86-64 Linux or WSL 2, rebuild from the 328-byte seed and compare the result with the shipped compiler. Use the full source archive. The `--tree .` option checks the files in that directory without requiring Git history.
 
@@ -347,6 +349,7 @@ cmp omc.before seed/out/omc
 | `sh seed/challenge/run.sh` | Rebuilds a [pinned historical compiler](seed/challenge/CHALLENGE.md) and checks published stage fingerprints. |
 | `sh seed/helix/braid4-verify.sh` | Compares all four bootstrap strands and verifies fault injection detection. |
 | [Omega 1.0.0 manifest](seed/conformance/README.md#full-c2-manifest) | All 5,876 conformance cases in [manifest-c2-1.0.0.txt](seed/qualification/om2/manifest-c2-1.0.0.txt). |
+| `sh seed/verified/verify_all.sh` | Cold-seeded verified compiler core (`omc_v0`), 7 zero-axiom Evidentia `OMEV02` proof slabs + broken controls, and proof-carrying ELF sealing. |
 
 Omega 1.0.0 also fixed the loop-invariant bug where the compiler assumed an index stayed inside the loop even at exit. [forcarry.om](seed/omc/contracts/forcarry.om) now exits `110` on failure; [forbodyrange.om](seed/omc/contracts/forbodyrange.om) exits `0`.
 
@@ -365,13 +368,14 @@ The 1.0.0 release reproduced its own binary from the seed, passed 50 contract te
 
 ## What is not done yet
 
-The following limits apply to Omega 1.1.0.
+The following limits apply to Omega 1.2.0.
 
 - **Pascal GPU execution** remains `NOT_RUN`. The [standalone validation kit](tools/pascal/README.md) uses the NVIDIA driver to check kernels and transfers on two `sm_61` cards. It requires the CUDA assembler to rebuild. Full Omega model inference on Pascal remains unverified.
 - **Physical Intel Xe GPU execution:** `NOT_RUN` (host instruction emission and offline UXL kit checks pass; real silicon run is pending).
 - **Native Windows `.exe` compiler:** not built. Windows users run `seed/out/omc-x86_64` inside WSL 2.
 - **Pre-existing Turing stream bug:** `src/turing/tc_pstream.om` line 637 hits `error 21` on both `6984253cb` and `cb94cc16f` (unchanged by 1.0.0).
 - **General-purpose OS and ecosystem:** [Aienux](aienux/README.md) runs offline/simulated and targeted hardware bring-up; full multi-node training and a broad consumer app ecosystem remain active roadmap work.
+- **Consolidated stack boundaries:** 27 pure-Omega repositories were consolidated into this tree (tracked in [si/STACK.tsv](si/STACK.tsv)); 24 standalone spoke repositories remain separate and are not bundled in the release compiler archives.
 - **Historical C2 manifest expectations:** 74 differences remain in [manifest-c2.txt](seed/qualification/om2/manifest-c2.txt) relative to `manifest-c2-1.0.0.txt` and still await compatibility review.
 
 ---

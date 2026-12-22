@@ -1,4 +1,4 @@
-# Omega 1.1 Agent Prompt Kit
+# Omega 1.2 Agent Prompt Kit
 
 Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal coding agent. No plugins or custom setup are required. Each prompt tells the agent what to run, what to verify, and what proof to hand back so you never have to guess whether a result is real.
 
@@ -7,13 +7,13 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 - **Ask for receipts, not claims.** Every prompt below asks for exact commands, exit codes, and SHA-256 digests.
 - **Keep hardware scope separate.** Host CPU tests prove CPU behavior only (`HOST_VERIFIED`). GPU hardware tests require a real GPU and report `NOT_RUN` when no GPU is present.
 - **Stay in Pure Omega.** First-party Omega programs use `.om` and `seed/out/omc` (`omc-macos` on Apple Silicon, `omc-x86_64` on x86-64 Linux). No C compiler, CUDA, ROCm, or Python scaffolding is needed to build Omega code.
-- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`7a1069718f5cefff5affae888a74d5b0514619864b59a9bec27673bedf931b19`), `seed/out/omc-macos.sha256` (`23bb81013c1fa05381725ca55f76a94d8054e66049c0da97571cd2f8d93cc144`), or `seed/out/omc-x86_64.sha256` (`bba1237726646b8fc24dc585f96c01578eec8f638a109077b0a3bcd197a481b7`).
+- **Check your compiler digest first.** Compare against `seed/out/omc.sha256` (`9dc059e2009cfec4fe88b926a3f1443512b08984a4e24955c3b9d3b805c85b6d`), `seed/out/omc-macos.sha256` (`ba646d5d7eb7b7444ddafbe1b404d425e58eee26b09da7145680cc74d94dbcbf`), or `seed/out/omc-x86_64.sha256` (`ee09868d52a06b17757c99d6910b11c004c34aab42de2009c581ba8fa6927d02`).
 
 ## Prompt index
 
 | # | Prompt | Platforms | What it unlocks |
 | ---: | --- | --- | --- |
-| 1 | [Install and run the 5 starter lessons](#1-install-and-run-the-5-starter-lessons) | Mac, ARM Linux, x86-64 Linux | Clone or unpack Omega 1.1, check the compiler hash, and run all 5 starter programs |
+| 1 | [Install and run the 5 starter lessons](#1-install-and-run-the-5-starter-lessons) | Mac, ARM Linux, x86-64 Linux | Clone or unpack Omega 1.2, check the compiler hash, and run all 5 starter programs |
 | 2 | [Verify every byte from the seed](#2-verify-every-byte-from-the-seed) | ARM Linux, x86-64 Linux | Rebuild `omc` from `seed0.hex` (ARM, 408 B) or `seed0_x86_64.hex` (x86-64, 328 B) and run the challenge and gate checks |
 | 3 | [Compile a GPU kernel with omgc and mixed host+GPU](#3-compile-a-gpu-kernel-with-omgc-and-mixed-hostgpu) | Mac, ARM Linux, x86-64 Linux | Emit raw NVFP4 SM121 GPU instructions on CPU and inspect single-file mixed host+GPU syntax |
 | 4 | [Run the tilec proof-carrying tile compiler across backends](#4-run-the-tilec-proof-carrying-tile-compiler-across-backends) | Mac, ARM Linux | Build `tilec`, run `selftest`, verify `mxfp4_gemv` emission and `rc=72` unsupported-op refusal |
@@ -31,12 +31,12 @@ Copy any prompt below into Codex, Claude Code, Gemini, Cursor, or any terminal c
 
 ## 1. Install and run the 5 starter lessons
 
-**What this unlocks:** Get a working Omega 1.1 compiler on your machine and confirm every starter lesson behaves exactly as documented.
+**What this unlocks:** Get a working Omega 1.2 compiler on your machine and confirm every starter lesson behaves exactly as documented.
 
 **Platforms:** Apple Silicon macOS, AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Use the Omega 1.1.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.1.0 into ./omega-mv.
+Use the Omega 1.2.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.2.0 into ./omega-mv.
 
 1. Detect my OS and CPU architecture and pick the right compiler:
    - Apple Silicon macOS: seed/out/omc-macos (check seed/out/omc-macos.sha256, prepend `target a64macos`)
@@ -64,7 +64,7 @@ Use the Omega 1.1.0 source folder, or clone https://github.com/drakestapleton/om
 **Platforms:** AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Work in a disposable full clone of Omega. On x86-64 Linux you can also use the extracted 1.1.0 source archive with `sh seed/challenge/run.sh --tree .`. The AArch64 historical challenge needs its pinned commit from a full clone. Do not leave modified files in my main checkout.
+Work in a disposable full clone of Omega. On x86-64 Linux you can also use the extracted 1.2.0 source archive with `sh seed/challenge/run.sh --tree .`. The AArch64 historical challenge needs its pinned commit from a full clone. Do not leave modified files in my main checkout.
 
 On x86-64 Linux / WSL 2:
 1. Run `sh seed/challenge/run.sh --tree .` (auto-selects `seed/challenge/expected-x86_64.txt`) and confirm `CHALLENGE PASS` (exit 0) for `seed0_x86_64 -> hex1 -> asm2 -> om4 -> omc_s1 -> omc (stage2 == stage3) -> omc_uni`, plus `r5b_fwd.om` exiting `7`.
@@ -93,7 +93,7 @@ On AArch64 Linux:
 **Platforms:** Apple Silicon macOS, AArch64 Linux, x86-64 Linux / WSL 2.
 
 ```text
-Using this Omega 1.1 checkout, compile the NVFP4 Tile example with `omgc` on the CPU (no GPU required) and inspect single-file mixed host+GPU compilation:
+Using this Omega 1.2 checkout, compile the NVFP4 Tile example with `omgc` on the CPU (no GPU required) and inspect single-file mixed host+GPU compilation:
 
 1. Read `gpu/tile/OMGC.md` and `gpu/tile/README.md` (section "Unified `omc` Integration (Rung-6 M5/M6)").
 2. Pick the host alias: `seed/out/omgc-macos` (Apple Silicon), `seed/out/omgc` (AArch64 Linux), or `seed/out/omgc-x86_64` (x86-64 Linux).
