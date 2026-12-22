@@ -1,0 +1,254 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note gpu/tile/model/think_parser.om: Pure seeded OM-2 streaming [THINK]...[/THINK] parser.
+note Library unit (no om2 header, no fn main; prefix tp_ / TP_).
+note Handles arbitrary chunk splits, empty blocks, repeated blocks, backslash-escaped
+note literals (\[THINK], \[/THINK]), triple-backtick code fences, and fail-closed errors
+note for unclosed [THINK], stray [/THINK], nested [THINK], and buffer overflow.
+
+const TP_ST_ANSWER ulong 0
+const TP_ST_THINK ulong 1
+const TP_ST_ERROR ulong 2
+
+const TP_OK ulong 0
+const TP_ERR_UNCLOSED ulong 1
+const TP_ERR_UNEXPECTED_CLOSE ulong 2
+const TP_ERR_NESTED_OPEN ulong 3
+const TP_ERR_OVERFLOW ulong 4
+const TP_ERR_BAD_STATE ulong 5
+
+const TP_ANS_CAP ulong 16384
+const TP_THK_CAP ulong 16384
+const TP_PEND_CAP ulong 16
+
+global tp_state ulong 1
+global tp_err ulong 1
+global tp_complete ulong 1
+global tp_in_escape ulong 1
+global tp_in_fence ulong 1
+global tp_bt_run ulong 1
+global tp_blocks ulong 1
+
+global tp_ans_buf uchar 16384
+global tp_ans_len ulong 1
+global tp_thk_buf uchar 16384
+global tp_thk_len ulong 1
+global tp_pend uchar 16
+global tp_pend_len ulong 1
+
+text tp_tag_open "[THINK]"
+text tp_tag_close "[/THINK]"
+
+fn tp_reset to void
+  put tp_state 0 TP_ST_ANSWER
+  put tp_err 0 TP_OK
+  put tp_complete 0 0
+  put tp_in_escape 0 0
+  put tp_in_fence 0 0
+  put tp_bt_run 0 0
+  put tp_blocks 0 0
+  put tp_ans_len 0 0
+  put tp_thk_len 0 0
+  put tp_pend_len 0 0
+end
+
+fn tp_latch_err code ulong to void
+  put tp_state 0 TP_ST_ERROR
+  put tp_err 0 code
+  put tp_complete 0 0
+  put tp_pend_len 0 0
+end
+
+fn tp_emit_byte b uchar to void
+  st = get tp_state 0
+  if eq st TP_ST_ANSWER
+    n = get tp_ans_len 0
+    if ge n TP_ANS_CAP
+      tp_latch_err TP_ERR_OVERFLOW
+      ret
+    end
+    put tp_ans_buf n b
+    put tp_ans_len 0 add n 1
+    ret
+  end
+  if eq st TP_ST_THINK
+    n = get tp_thk_len 0
+    if ge n TP_THK_CAP
+      tp_latch_err TP_ERR_OVERFLOW
+      ret
+    end
+    put tp_thk_buf n b
+    put tp_thk_len 0 add n 1
+    ret
+  end
+  tp_latch_err TP_ERR_BAD_STATE
+end
+
+fn tp_is_prefix tag view uchar * to bool
+  pl = get tp_pend_len 0
+  if gt pl len tag
+    ret false
+  end
+  for i ulong pl bound 16
+    if ne get tp_pend i get tag i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tp_is_exact tag view uchar * to bool
+  if ne get tp_pend_len 0 len tag
+    ret false
+  end
+  ret tp_is_prefix tag
+end
+
+fn tp_shift_pend1 to void
+  tp_emit_byte get tp_pend 0
+  pl = get tp_pend_len 0
+  for i ulong sub pl 1 bound 16
+    put tp_pend i get tp_pend add i 1
+  end
+  put tp_pend_len 0 sub pl 1
+end
+
+fn tp_flush_pend to void
+  while and gt get tp_pend_len 0 0 ne get tp_state 0 TP_ST_ERROR bound 16
+    tp_shift_pend1
+  end
+end
+
+fn tp_step_pend to void
+  if tp_is_exact tp_tag_open
+    if eq get tp_state 0 TP_ST_ANSWER
+      put tp_state 0 TP_ST_THINK
+      put tp_pend_len 0 0
+      ret
+    end
+    tp_latch_err TP_ERR_NESTED_OPEN
+    ret
+  end
+  if tp_is_exact tp_tag_close
+    if eq get tp_state 0 TP_ST_THINK
+      put tp_state 0 TP_ST_ANSWER
+      put tp_blocks 0 add get tp_blocks 0 1
+      put tp_pend_len 0 0
+      ret
+    end
+    tp_latch_err TP_ERR_UNEXPECTED_CLOSE
+    ret
+  end
+  while and gt get tp_pend_len 0 0 ne get tp_state 0 TP_ST_ERROR bound 16
+    if or tp_is_prefix tp_tag_open tp_is_prefix tp_tag_close
+      ret
+    end
+    tp_shift_pend1
+    if eq get tp_pend_len 0 0
+      ret
+    end
+    if ne get tp_pend 0 uchar 91
+      tp_shift_pend1
+    end
+  end
+end
+
+fn tp_handle_fence b uchar to bool
+  if eq b uchar 96
+    tp_flush_pend
+    put tp_bt_run 0 add get tp_bt_run 0 1
+    tp_emit_byte b
+    if eq get tp_bt_run 0 3
+      put tp_bt_run 0 0
+      if eq get tp_in_fence 0 0
+        put tp_in_fence 0 1
+      else
+        put tp_in_fence 0 0
+      end
+    end
+    ret true
+  end
+  put tp_bt_run 0 0
+  if ne get tp_in_fence 0 0
+    tp_emit_byte b
+    ret true
+  end
+  ret false
+end
+
+fn tp_feed_byte b uchar to void
+  if eq get tp_state 0 TP_ST_ERROR
+    ret
+  end
+  if ne get tp_in_escape 0 0
+    put tp_in_escape 0 0
+    if or eq b uchar 91 eq b uchar 92
+      tp_emit_byte b
+      ret
+    end
+    tp_emit_byte uchar 92
+    if eq get tp_state 0 TP_ST_ERROR
+      ret
+    end
+  end
+  if and eq b uchar 92 eq get tp_in_fence 0 0
+    tp_flush_pend
+    if eq get tp_state 0 TP_ST_ERROR
+      ret
+    end
+    put tp_bt_run 0 0
+    put tp_in_escape 0 1
+    ret
+  end
+  if tp_handle_fence b
+    ret
+  end
+  if or gt get tp_pend_len 0 0 eq b uchar 91
+    pl = get tp_pend_len 0
+    if ge pl TP_PEND_CAP
+      tp_latch_err TP_ERR_OVERFLOW
+      ret
+    end
+    put tp_pend pl b
+    put tp_pend_len 0 add pl 1
+    tp_step_pend
+    ret
+  end
+  tp_emit_byte b
+end
+
+fn tp_feed buf view uchar * n ulong to ulong
+  for i ulong n bound 65536
+    tp_feed_byte get buf i
+    if eq get tp_state 0 TP_ST_ERROR
+      ret get tp_err 0
+    end
+  end
+  ret TP_OK
+end
+
+fn tp_finish to ulong
+  st = get tp_state 0
+  if eq st TP_ST_ERROR
+    put tp_complete 0 0
+    ret get tp_err 0
+  end
+  if ne get tp_in_escape 0 0
+    put tp_in_escape 0 0
+    tp_emit_byte uchar 92
+  end
+  if eq st TP_ST_THINK
+    tp_flush_pend
+    put tp_complete 0 0
+    ret TP_ERR_UNCLOSED
+  end
+  if ne st TP_ST_ANSWER
+    tp_latch_err TP_ERR_BAD_STATE
+    ret TP_ERR_BAD_STATE
+  end
+  tp_flush_pend
+  if eq get tp_state 0 TP_ST_ERROR
+    ret get tp_err 0
+  end
+  put tp_complete 0 1
+  ret TP_OK
+end

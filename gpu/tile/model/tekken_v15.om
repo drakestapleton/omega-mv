@@ -1,0 +1,753 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note gpu/tile/model/tekken_v15.om: Pure seeded OM-2 tekken.json v15 (n4-v6) tokenizer.
+note Library unit (no om2 header, no fn main; prefix tk_ / TK_).
+note Composes after: seed/json/json.om.
+note Supports config metadata (version, pattern, default_vocab_size, default_num_special_tokens),
+note RFC 4648 base64 token_bytes decoding, strict rank/schema validation, BPE min-rank encoding
+note with special-token boundary splitting, and decode with skip_control policy.
+
+const TK_OK ulong 0
+const TK_ERR_JSON ulong 1
+const TK_ERR_SCHEMA ulong 2
+const TK_ERR_BASE64 ulong 3
+const TK_ERR_RANK ulong 4
+const TK_ERR_OVERFLOW ulong 5
+const TK_ERR_MISSING_BYTE ulong 6
+const TK_ERR_BAD_ID ulong 7
+
+const TK_MAX_SPEC ulong 64
+const TK_SPEC_BYTES ulong 2048
+const TK_MAX_VOCAB ulong 512
+const TK_VOCAB_BYTES ulong 8192
+const TK_MAX_SEQ ulong 512
+const TK_TMP_CAP ulong 512
+
+global tk_version ulong 1
+global tk_default_vocab_size ulong 1
+global tk_num_special ulong 1
+global tk_has_cfg ulong 1
+global tk_has_voc ulong 1
+global tk_has_spc ulong 1
+global tk_has_ver ulong 1
+global tk_has_dvs ulong 1
+global tk_has_nsp ulong 1
+global tk_has_pat ulong 1
+
+global tk_pat_buf uchar 128
+global tk_pat_len ulong 1
+
+global tk_n_spec ulong 1
+global tk_spec_off ulong 64
+global tk_spec_len ulong 64
+global tk_spec_ctrl uchar 64
+global tk_spec_seen uchar 64
+global tk_spec_bytes uchar 2048
+global tk_spec_bused ulong 1
+
+global tk_n_vocab ulong 1
+global tk_voc_off ulong 512
+global tk_voc_len ulong 512
+global tk_voc_seen uchar 512
+global tk_voc_bytes uchar 8192
+global tk_voc_bused ulong 1
+
+global tk_byte_ok uchar 256
+global tk_byte_rank ulong 256
+
+global tk_tmp_str uchar 512
+global tk_tmp_dec uchar 512
+global tk_tmp_len ulong 1
+global tk_seg_buf uchar 512
+global tk_seg_len ulong 1
+global tk_seq ulong 512
+global tk_seq_len ulong 1
+global tk_pair_buf uchar 512
+global tk_pair_len ulong 1
+global tk_out_ids ulong 512
+global tk_out_buf uchar 512
+global tk_out_cap ulong 1
+global tk_out_len ulong 1
+global tk_skip_ctrl ulong 1
+
+global tk_cur_rank ulong 1
+global tk_cur_ctrl ulong 1
+global tk_cur_has_r ulong 1
+global tk_cur_has_b ulong 1
+global tk_cur_has_s ulong 1
+global tk_cur_has_c ulong 1
+
+text tk_k_config "config"
+text tk_k_vocab "vocab"
+text tk_k_special "special_tokens"
+text tk_k_version "version"
+text tk_k_pattern "pattern"
+text tk_k_dvs "default_vocab_size"
+text tk_k_nsp "default_num_special_tokens"
+text tk_k_rank "rank"
+text tk_k_tbytes "token_bytes"
+text tk_k_tstr "token_str"
+text tk_k_ictrl "is_control"
+
+fn tk_reset to void
+  put tk_version 0 0
+  put tk_default_vocab_size 0 0
+  put tk_num_special 0 0
+  put tk_has_cfg 0 0
+  put tk_has_voc 0 0
+  put tk_has_spc 0 0
+  put tk_has_ver 0 0
+  put tk_has_dvs 0 0
+  put tk_has_nsp 0 0
+  put tk_has_pat 0 0
+  put tk_pat_len 0 0
+  put tk_n_spec 0 0
+  put tk_spec_bused 0 0
+  put tk_n_vocab 0 0
+  put tk_voc_bused 0 0
+  put tk_seg_len 0 0
+  put tk_seq_len 0 0
+  put tk_out_len 0 0
+  put tk_out_cap 0 512
+  put tk_skip_ctrl 0 0
+  for i ulong TK_MAX_SPEC
+    put tk_spec_seen i uchar 0
+    put tk_spec_ctrl i uchar 0
+    put tk_spec_off i 0
+    put tk_spec_len i 0
+  end
+  for i ulong TK_MAX_VOCAB
+    put tk_voc_seen i uchar 0
+    put tk_voc_off i 0
+    put tk_voc_len i 0
+  end
+  for i ulong 256
+    put tk_byte_ok i uchar 0
+    put tk_byte_rank i 0
+  end
+end
+
+fn tk_set_skip_ctrl flag ulong to void
+  put tk_skip_ctrl 0 flag
+end
+
+fn tk_set_out_cap cap ulong to void
+  if gt cap 512
+    put tk_out_cap 0 512
+  else
+    put tk_out_cap 0 cap
+  end
+end
+
+note Strict RFC 4648 base64 character value (0..63), or 255 on invalid byte.
+fn tk_b64_val c uchar to ulong
+  v = ulong c
+  if and ge v 65 le v 90
+    ret sub v 65
+  end
+  if and ge v 97 le v 122
+    ret add sub v 97 26
+  end
+  if and ge v 48 le v 57
+    ret add sub v 48 52
+  end
+  if eq v 43
+    ret 62
+  end
+  if eq v 47
+    ret 63
+  end
+  ret 255
+end
+
+fn tk_b64_emit b ulong to ulong
+  w = get tk_tmp_len 0
+  if ge w TK_TMP_CAP
+    ret TK_ERR_OVERFLOW
+  end
+  put tk_tmp_dec w uchar b
+  put tk_tmp_len 0 add w 1
+  ret TK_OK
+end
+
+note Decode tk_tmp_str[0..inLen) into tk_tmp_dec[0..tk_tmp_len). Rejects bad chars,
+note bad length, premature padding, and non-zero unused padding bits.
+fn tk_b64_quad q ulong inLen ulong to ulong
+  v0 = tk_b64_val get tk_tmp_str q
+  v1 = tk_b64_val get tk_tmp_str add q 1
+  if or eq v0 255 eq v1 255
+    ret TK_ERR_BASE64
+  end
+  c2 = get tk_tmp_str add q 2
+  c3 = get tk_tmp_str add q 3
+  if eq c2 uchar 61
+    if or ne c3 uchar 61 ne add q 4 inLen
+      ret TK_ERR_BASE64
+    end
+    if ne and v1 15 0
+      ret TK_ERR_BASE64
+    end
+    ret tk_b64_emit and or shl v0 2 shr v1 4 255
+  end
+  v2 = tk_b64_val c2
+  if eq v2 255
+    ret TK_ERR_BASE64
+  end
+  rc = tk_b64_emit and or shl v0 2 shr v1 4 255
+  if ne rc TK_OK
+    ret rc
+  end
+  if eq c3 uchar 61
+    if ne add q 4 inLen
+      ret TK_ERR_BASE64
+    end
+    if ne and v2 3 0
+      ret TK_ERR_BASE64
+    end
+    ret tk_b64_emit and or shl v1 4 shr v2 2 255
+  end
+  v3 = tk_b64_val c3
+  if eq v3 255
+    ret TK_ERR_BASE64
+  end
+  rc = tk_b64_emit and or shl v1 4 shr v2 2 255
+  if ne rc TK_OK
+    ret rc
+  end
+  ret tk_b64_emit and or shl v2 6 v3 255
+end
+
+fn tk_b64_decode inLen ulong to ulong
+  put tk_tmp_len 0 0
+  if eq inLen 0
+    ret TK_OK
+  end
+  if ne rem inLen 4 0
+    ret TK_ERR_BASE64
+  end
+  q = ulong 0
+  while lt q inLen bound 512
+    rc = tk_b64_quad q inLen
+    if ne rc TK_OK
+      ret rc
+    end
+    q = add q 4
+  end
+  ret TK_OK
+end
+
+fn tk_skip_val tape view uint * t ulong to ulong
+  ty = js_type tape t
+  if or eq ty jsobj eq ty jsarr
+    ret add js_match tape t 1
+  end
+  ret add t 1
+end
+
+fn tk_read_str src view uchar * tape view uint * t ulong to long
+  if ne js_type tape t jsstr
+    ret -1
+  end
+  if gt js_slen tape t TK_TMP_CAP
+    ret -2
+  end
+  ob = new uchar 512 0
+  n = js_sget src js_off tape t ob
+  if lt n 0
+    ret n
+  end
+  for i ulong ulong n bound 512
+    put tk_tmp_str i get ob i
+  end
+  ret n
+end
+
+fn tk_parse_config src view uchar * tape view uint * t ulong to ulong
+  if ne js_type tape t jsobj
+    ret TK_ERR_SCHEMA
+  end
+  endT = js_match tape t
+  k = add t 1
+  while lt k endT bound 4096
+    v = add k 1
+    if js_streq src js_off tape k tk_k_version
+      if not js_isu src js_off tape v
+        ret TK_ERR_SCHEMA
+      end
+      put tk_version 0 js_tou src js_off tape v
+      put tk_has_ver 0 1
+    end
+    if js_streq src js_off tape k tk_k_dvs
+      if not js_isu src js_off tape v
+        ret TK_ERR_SCHEMA
+      end
+      put tk_default_vocab_size 0 js_tou src js_off tape v
+      put tk_has_dvs 0 1
+    end
+    if js_streq src js_off tape k tk_k_nsp
+      if not js_isu src js_off tape v
+        ret TK_ERR_SCHEMA
+      end
+      put tk_num_special 0 js_tou src js_off tape v
+      put tk_has_nsp 0 1
+    end
+    if js_streq src js_off tape k tk_k_pattern
+      n = tk_read_str src tape v
+      if or lt n 0 gt ulong n 128
+        ret TK_ERR_SCHEMA
+      end
+      for i ulong ulong n bound 128
+        put tk_pat_buf i get tk_tmp_str i
+      end
+      put tk_pat_len 0 ulong n
+      put tk_has_pat 0 1
+    end
+    k = tk_skip_val tape v
+  end
+  put tk_has_cfg 0 1
+  ret TK_OK
+end
+
+fn tk_commit_vocab_entry to ulong
+  if or eq get tk_cur_has_r 0 0 eq get tk_cur_has_b 0 0
+    ret TK_ERR_SCHEMA
+  end
+  r = get tk_cur_rank 0
+  if ge r TK_MAX_VOCAB
+    ret TK_ERR_OVERFLOW
+  end
+  if ne get tk_voc_seen r uchar 0
+    ret TK_ERR_RANK
+  end
+  n = get tk_tmp_len 0
+  off = get tk_voc_bused 0
+  if gt add off n TK_VOCAB_BYTES
+    ret TK_ERR_OVERFLOW
+  end
+  for i ulong n bound 512
+    put tk_voc_bytes add off i get tk_tmp_dec i
+  end
+  put tk_voc_off r off
+  put tk_voc_len r n
+  put tk_voc_seen r uchar 1
+  put tk_voc_bused 0 add off n
+  if eq n 1
+    b = ulong get tk_tmp_dec 0
+    put tk_byte_ok b uchar 1
+    put tk_byte_rank b r
+  end
+  put tk_n_vocab 0 add get tk_n_vocab 0 1
+  ret TK_OK
+end
+
+fn tk_parse_vocab_obj src view uchar * tape view uint * t ulong to ulong
+  if ne js_type tape t jsobj
+    ret TK_ERR_SCHEMA
+  end
+  put tk_cur_has_r 0 0
+  put tk_cur_has_b 0 0
+  endT = js_match tape t
+  k = add t 1
+  while lt k endT bound 1024
+    v = add k 1
+    if js_streq src js_off tape k tk_k_rank
+      if not js_isu src js_off tape v
+        ret TK_ERR_SCHEMA
+      end
+      put tk_cur_rank 0 js_tou src js_off tape v
+      put tk_cur_has_r 0 1
+    end
+    if js_streq src js_off tape k tk_k_tbytes
+      n = tk_read_str src tape v
+      if lt n 0
+        if eq n -2
+          ret TK_ERR_OVERFLOW
+        end
+        ret TK_ERR_SCHEMA
+      end
+      rc = tk_b64_decode ulong n
+      if ne rc TK_OK
+        ret rc
+      end
+      put tk_cur_has_b 0 1
+    end
+    k = tk_skip_val tape v
+  end
+  ret tk_commit_vocab_entry
+end
+
+fn tk_parse_vocab src view uchar * tape view uint * t ulong to ulong
+  if ne js_type tape t jsarr
+    ret TK_ERR_SCHEMA
+  end
+  endT = js_match tape t
+  cur = add t 1
+  while lt cur endT bound 1024
+    rc = tk_parse_vocab_obj src tape cur
+    if ne rc TK_OK
+      ret rc
+    end
+    cur = tk_skip_val tape cur
+  end
+  put tk_has_voc 0 1
+  ret TK_OK
+end
+
+fn tk_commit_spec_entry to ulong
+  if or eq get tk_cur_has_r 0 0 eq get tk_cur_has_s 0 0
+    ret TK_ERR_SCHEMA
+  end
+  r = get tk_cur_rank 0
+  if ge r TK_MAX_SPEC
+    ret TK_ERR_OVERFLOW
+  end
+  if ne get tk_spec_seen r uchar 0
+    ret TK_ERR_RANK
+  end
+  n = get tk_tmp_len 0
+  off = get tk_spec_bused 0
+  if gt add off n TK_SPEC_BYTES
+    ret TK_ERR_OVERFLOW
+  end
+  for i ulong n bound 512
+    put tk_spec_bytes add off i get tk_tmp_str i
+  end
+  put tk_spec_off r off
+  put tk_spec_len r n
+  put tk_spec_ctrl r uchar get tk_cur_ctrl 0
+  put tk_spec_seen r uchar 1
+  put tk_spec_bused 0 add off n
+  put tk_n_spec 0 add get tk_n_spec 0 1
+  ret TK_OK
+end
+
+fn tk_parse_spec_obj src view uchar * tape view uint * t ulong to ulong
+  if ne js_type tape t jsobj
+    ret TK_ERR_SCHEMA
+  end
+  put tk_cur_has_r 0 0
+  put tk_cur_has_s 0 0
+  put tk_cur_has_c 0 0
+  put tk_cur_ctrl 0 0
+  endT = js_match tape t
+  k = add t 1
+  while lt k endT bound 1024
+    v = add k 1
+    if js_streq src js_off tape k tk_k_rank
+      if not js_isu src js_off tape v
+        ret TK_ERR_SCHEMA
+      end
+      put tk_cur_rank 0 js_tou src js_off tape v
+      put tk_cur_has_r 0 1
+    end
+    if js_streq src js_off tape k tk_k_tstr
+      n = tk_read_str src tape v
+      if lt n 0
+        if eq n -2
+          ret TK_ERR_OVERFLOW
+        end
+        ret TK_ERR_SCHEMA
+      end
+      put tk_tmp_len 0 ulong n
+      put tk_cur_has_s 0 1
+    end
+    if js_streq src js_off tape k tk_k_ictrl
+      if eq js_type tape v jstrue
+        put tk_cur_ctrl 0 1
+        put tk_cur_has_c 0 1
+      else
+        if eq js_type tape v jsfalse
+          put tk_cur_ctrl 0 0
+          put tk_cur_has_c 0 1
+        else
+          ret TK_ERR_SCHEMA
+        end
+      end
+    end
+    k = tk_skip_val tape v
+  end
+  ret tk_commit_spec_entry
+end
+
+fn tk_parse_specs src view uchar * tape view uint * t ulong to ulong
+  if ne js_type tape t jsarr
+    ret TK_ERR_SCHEMA
+  end
+  endT = js_match tape t
+  cur = add t 1
+  while lt cur endT bound 256
+    rc = tk_parse_spec_obj src tape cur
+    if ne rc TK_OK
+      ret rc
+    end
+    cur = tk_skip_val tape cur
+  end
+  put tk_has_spc 0 1
+  ret TK_OK
+end
+
+fn tk_validate_loaded to ulong
+  if or eq get tk_has_cfg 0 0 or eq get tk_has_voc 0 0 eq get tk_has_spc 0 0
+    ret TK_ERR_SCHEMA
+  end
+  if or eq get tk_has_ver 0 0 or eq get tk_has_dvs 0 0 eq get tk_has_nsp 0 0
+    ret TK_ERR_SCHEMA
+  end
+  if or eq get tk_num_special 0 0 gt get tk_num_special 0 get tk_default_vocab_size 0
+    ret TK_ERR_RANK
+  end
+  if gt get tk_n_spec 0 get tk_num_special 0
+    ret TK_ERR_RANK
+  end
+  if gt add get tk_num_special 0 get tk_n_vocab 0 get tk_default_vocab_size 0
+    ret TK_ERR_RANK
+  end
+  for r ulong get tk_n_spec 0 bound 64
+    if eq get tk_spec_seen r uchar 0
+      ret TK_ERR_RANK
+    end
+  end
+  for r ulong get tk_n_vocab 0 bound 512
+    if eq get tk_voc_seen r uchar 0
+      ret TK_ERR_RANK
+    end
+  end
+  ret TK_OK
+end
+
+fn tk_load_json src view uchar * srcLen ulong tape edit uint * to ulong
+  tk_reset
+  if lt js_init tape 1024 32 0
+    ret TK_ERR_JSON
+  end
+  if lt js_parse src tape srcLen 0
+    ret TK_ERR_JSON
+  end
+  if ne js_type tape 0 jsobj
+    ret TK_ERR_SCHEMA
+  end
+  endT = js_match tape 0
+  k = ulong 1
+  while lt k endT bound 65536
+    v = add k 1
+    rc = TK_OK
+    if js_streq src js_off tape k tk_k_config
+      rc = tk_parse_config src tape v
+    end
+    if js_streq src js_off tape k tk_k_vocab
+      rc = tk_parse_vocab src tape v
+    end
+    if js_streq src js_off tape k tk_k_special
+      rc = tk_parse_specs src tape v
+    end
+    if ne rc TK_OK
+      ret rc
+    end
+    k = tk_skip_val tape v
+  end
+  ret tk_validate_loaded
+end
+
+fn tk_find_special s view uchar * slen ulong to long
+  for r ulong get tk_n_spec 0 bound 64
+    if eq get tk_spec_len r slen
+      ok = true
+      off = get tk_spec_off r
+      for i ulong slen bound 512
+        if ne get tk_spec_bytes add off i get s i
+          ok = false
+          break
+        end
+      end
+      if ok
+        ret long r
+      end
+    end
+  end
+  ret neg long 1
+end
+
+fn tk_match_spec_at src view uchar * srcLen ulong pos ulong to long
+  bestId = neg long 1
+  bestLen = ulong 0
+  for r ulong get tk_n_spec 0 bound 64
+    slen = get tk_spec_len r
+    if and gt slen bestLen le add pos slen srcLen
+      ok = true
+      off = get tk_spec_off r
+      for i ulong slen bound 512
+        if ne get tk_spec_bytes add off i get src add pos i
+          ok = false
+          break
+        end
+      end
+      if ok
+        bestId = long r
+        bestLen = slen
+      end
+    end
+  end
+  ret bestId
+end
+
+fn tk_find_pair_rank rA ulong rB ulong to ulong
+  lenA = get tk_voc_len rA
+  lenB = get tk_voc_len rB
+  tot = add lenA lenB
+  if gt tot TK_TMP_CAP
+    ret 18446744073709551615
+  end
+  for i ulong lenA bound 512
+    put tk_pair_buf i get tk_voc_bytes add get tk_voc_off rA i
+  end
+  for i ulong lenB bound 512
+    put tk_pair_buf add lenA i get tk_voc_bytes add get tk_voc_off rB i
+  end
+  for r ulong get tk_n_vocab 0 bound 512
+    if eq get tk_voc_len r tot
+      ok = true
+      off = get tk_voc_off r
+      for i ulong tot bound 512
+        if ne get tk_voc_bytes add off i get tk_pair_buf i
+          ok = false
+          break
+        end
+      end
+      if ok
+        ret r
+      end
+    end
+  end
+  ret 18446744073709551615
+end
+
+fn tk_bpe_step to bool
+  sn = get tk_seq_len 0
+  if lt sn 2
+    ret false
+  end
+  bestRank = ulong 18446744073709551615
+  bestIdx = ulong 0
+  for i ulong sub sn 1 bound 512
+    cand = tk_find_pair_rank get tk_seq i get tk_seq add i 1
+    if lt cand bestRank
+      bestRank = cand
+      bestIdx = i
+    end
+  end
+  if eq bestRank 18446744073709551615
+    ret false
+  end
+  put tk_seq bestIdx bestRank
+  j = add bestIdx 1
+  while lt j sub sn 1 bound 512
+    put tk_seq j get tk_seq add j 1
+    j = add j 1
+  end
+  put tk_seq_len 0 sub sn 1
+  ret true
+end
+
+fn tk_flush_seg to ulong
+  sn = get tk_seg_len 0
+  if eq sn 0
+    ret TK_OK
+  end
+  for i ulong sn bound 512
+    b = ulong get tk_seg_buf i
+    if eq get tk_byte_ok b uchar 0
+      ret TK_ERR_MISSING_BYTE
+    end
+    put tk_seq i get tk_byte_rank b
+  end
+  put tk_seq_len 0 sn
+  put tk_seg_len 0 0
+  while tk_bpe_step bound 512
+  end
+  ol = get tk_out_len 0
+  qn = get tk_seq_len 0
+  if gt add ol qn get tk_out_cap 0
+    ret TK_ERR_OVERFLOW
+  end
+  for i ulong qn bound 512
+    put tk_out_ids add ol i add get tk_num_special 0 get tk_seq i
+  end
+  put tk_out_len 0 add ol qn
+  ret TK_OK
+end
+
+fn tk_encode src view uchar * srcLen ulong to ulong
+  put tk_out_len 0 0
+  put tk_seg_len 0 0
+  pos = ulong 0
+  while lt pos srcLen bound 4096
+    sid = tk_match_spec_at src srcLen pos
+    if ge sid 0
+      rc = tk_flush_seg
+      if ne rc TK_OK
+        ret rc
+      end
+      ol = get tk_out_len 0
+      if ge ol get tk_out_cap 0
+        ret TK_ERR_OVERFLOW
+      end
+      put tk_out_ids ol ulong sid
+      put tk_out_len 0 add ol 1
+      pos = add pos get tk_spec_len ulong sid
+      continue
+    end
+    sl = get tk_seg_len 0
+    if ge sl TK_MAX_SEQ
+      ret TK_ERR_OVERFLOW
+    end
+    put tk_seg_buf sl get src pos
+    put tk_seg_len 0 add sl 1
+    pos = add pos 1
+  end
+  ret tk_flush_seg
+end
+
+fn tk_decode_append srcOff ulong srcLen ulong isSpec ulong to ulong
+  if gt add get tk_out_len 0 srcLen get tk_out_cap 0
+    ret TK_ERR_OVERFLOW
+  end
+  for i ulong srcLen bound 512
+    if ne isSpec 0
+      put tk_out_buf add get tk_out_len 0 i get tk_spec_bytes add srcOff i
+    else
+      put tk_out_buf add get tk_out_len 0 i get tk_voc_bytes add srcOff i
+    end
+  end
+  put tk_out_len 0 add get tk_out_len 0 srcLen
+  ret TK_OK
+end
+
+fn tk_decode nIds ulong to ulong
+  put tk_out_len 0 0
+  for i ulong nIds bound 4096
+    id = get tk_out_ids i
+    if lt id get tk_num_special 0
+      if ge id TK_MAX_SPEC
+        ret TK_ERR_BAD_ID
+      end
+      if eq get tk_spec_seen id uchar 0
+        ret TK_ERR_BAD_ID
+      end
+      if or eq get tk_skip_ctrl 0 0 eq get tk_spec_ctrl id uchar 0
+        rc = tk_decode_append get tk_spec_off id get tk_spec_len id 1
+        if ne rc TK_OK
+          ret rc
+        end
+      end
+      continue
+    end
+    rank = sub id get tk_num_special 0
+    if ge rank get tk_n_vocab 0
+      ret TK_ERR_BAD_ID
+    end
+    rc = tk_decode_append get tk_voc_off rank get tk_voc_len rank 0
+    if ne rc TK_OK
+      ret rc
+    end
+  end
+  ret TK_OK
+end

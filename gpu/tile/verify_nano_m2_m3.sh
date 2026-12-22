@@ -25,7 +25,7 @@ timeout --kill-after=10s 120s sh -c "
 
 timeout --kill-after=10s 120s "$D/test_m2_m3"
 
-# CLI contract checks: ops 36..41 refused by spv/xe/a64 (rc=72); sm121 emits 36,39 and refuses 37,38,40,41 (rc=72)
+# CLI contract checks: ops 36..41 refused by spv/xe/a64 (rc=72); sm121 emits 36..40 and refuses 41 (rc=72)
 for op in gdp_conv1d gdp_step_h3 gdp_out_gate wide_residual_rms sparse_mqa_fp8 dsa_indexer_fp8; do
   for pair in "spv:spirv-vulkan" "xe:intel-xe2" "a64:arm-linux-a64"; do
     bk="${pair%%:*}"
@@ -41,19 +41,19 @@ for op in gdp_conv1d gdp_step_h3 gdp_out_gate wide_residual_rms sparse_mqa_fp8 d
     --op "$op" --out "$D/sm121-$op.sass" --hxp "$D/sm121-$op.hxp" \
     --cert "$D/sm121-$op.cert" >/dev/null 2>&1 || rc=$?
   case "$op" in
-    gdp_conv1d|wide_residual_rms)
+    dsa_indexer_fp8)
+      test "$rc" -eq 72
+      test ! -e "$D/sm121-$op.sass"
+      ;;
+    *)
       test "$rc" -eq 0
       test -s "$D/sm121-$op.sass"
       test -s "$D/sm121-$op.hxp"
       test -s "$D/sm121-$op.cert"
       ;;
-    *)
-      test "$rc" -eq 72
-      test ! -e "$D/sm121-$op.sass"
-      ;;
   esac
 done
-echo "TILEC_NANO_M2_M3_CLI PASS sm121_emit=2/2 sm121_gated=4/4 portable_refuse=18/18"
+echo "TILEC_NANO_M2_M3_CLI PASS sm121_emit=5/5 sm121_gated=1/1 portable_refuse=18/18"
 
 # Run omgc_gate in temp dir against this worktree's gpu/tile (matching omgc.mk assembly)
 OG_LIB="gpu/tile/sha256_dyn.om seed/ng/target/target_desc.om seed/ng/target/chips_tsv.om \
