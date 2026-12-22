@@ -149,7 +149,7 @@ Immutable receipts of learner development runs (seeds 1..5 per level, HOLDOUT/TR
 
 ## `gpu/`
 
-Omega GPU, the GPU layer of Sovereign Intelligence (SI) (aien-architecture-mv ADR 0047): one directory per back end (`gpu/amd/`, `gpu/nvidia/`, `gpu/intel/`, `gpu/spirv/`, `gpu/hw/`), moved here from the now-archived `CUDApp` one piece per landing with the history of its Omega files (`gpu/units.tsv`, 405 units, `OMEGA-GPU-UNITS`), plus `gpu/driver/` (including `gpu/driver/aien-gpu/` with provenance in `gpu/import/aien-gpu/`), `gpu/cuda-crack/`, and pure-Omega conversions `gpu/adapters/`, `gpu/head-to-head/`, `gpu/forge/`, `gpu/algebra/`, `gpu/checker2/`, `gpu/rx/`, `gpu/physics0/`, and `gpu/turing/` (gated separately by `gpu/extra-units.tsv` / `gpu/extra-units-gate.om`, 54 units, `OMEGA-GPU-EXTRA-UNITS`). `gpu/README.md` gives the layout.
+Omega GPU, the GPU layer of Sovereign Intelligence (SI) (aien-architecture-mv ADR 0047): one directory per back end (`gpu/amd/`, `gpu/nvidia/`, `gpu/intel/`, `gpu/spirv/`, `gpu/hw/`), moved here from the now-archived `CUDApp` one piece per landing with the history of its Omega files (`gpu/units.tsv`, 405 units, `OMEGA-GPU-UNITS`), plus `gpu/driver/` (including `gpu/driver/aien-gpu/` with provenance in `gpu/import/aien-gpu/`), `gpu/cuda-crack/`, and pure-Omega conversions `gpu/adapters/`, `gpu/head-to-head/`, `gpu/forge/`, `gpu/algebra/`, `gpu/checker2/`, `gpu/rx/`, `gpu/physics0/`, and `gpu/turing/` (gated separately by `gpu/extra-units.tsv` / `gpu/extra-units-gate.om`, 79 units, `OMEGA-GPU-EXTRA-UNITS`). `gpu/README.md` gives the layout.
 
 Rules:
 

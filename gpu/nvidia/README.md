@@ -59,5 +59,5 @@ behaviour of `launch.om`, only its identity. The rows of `seed/ng/cudapp.lock` s
   post-`84b524ca` CUDApp `a4ffab1d` units (`coder/erc.om`, `moe-wide/*`), standalone `.om` tools and
   compat (`tools/{c5,omtrace,prof,tilelab}/`, `compat/cuda/c0_check.om`, `lib/{xorwow_mix,graph_aux}.om`),
   pure-Omega CLI replacements (`tools/{sm121dis,doctor,dagsim}/main.om`), and the pure-Omega Linux RM/UVM
-  driver device backend (`driver/device.om`), all compile-gated by `gpu/extra-units.tsv` (54 units total across `gpu/` and `om/gpu/`).
+  driver device backend (`driver/device.om`), all compile-gated by `gpu/extra-units.tsv` (79 units total across `gpu/` and `om/gpu/`).
   CUDApp is now a retired archive; its historical C compatibility library `src/` serves only as an archived reference oracle.
