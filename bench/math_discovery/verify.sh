@@ -206,6 +206,44 @@ run_mock_case 19406 5 4 5000
 run_mock_case 19407 6 4 5000
 run_mock_case 19408 7 4 5000
 run_mock_case 19409 9 4 250
+run_mock_case 19413 12 0 5000
+grep -q 'VERDICT: REFUTE' "$B/resp_12_19413.tsv" || { echo "FAIL: mode=12 missing VERDICT: REFUTE" >&2; exit 1; }
+if grep -q 'Wait, checking' "$B/resp_12_19413.tsv"; then
+  echo "FAIL: mode=12 leaked reasoning_content into answer TSV" >&2
+  exit 1
+fi
+echo "  tier_a reasoning_separated OK"
+run_mock_case 19414 13 4 5000
+grep -q 'REASONING_ONLY_TRUNCATED' "$B/ec_13.err" || { echo "FAIL: mode=13 expected REASONING_ONLY_TRUNCATED" >&2; exit 1; }
+echo "  tier_a reasoning_only_length OK"
+run_mock_case 19415 14 4 5000
+grep -q 'REASONING_ONLY_TRUNCATED' "$B/ec_14.err" || { echo "FAIL: mode=14 expected REASONING_ONLY_TRUNCATED" >&2; exit 1; }
+echo "  tier_a reasoning_only_incomplete OK"
+run_mock_case 19416 15 4 5000
+grep -q 'TRANSPORT_FAIL' "$B/ec_15.err" || { echo "FAIL: mode=15 expected TRANSPORT_FAIL on bare-LF headers" >&2; exit 1; }
+echo "  tier_a bare_lf_rejected OK"
+run_mock_case 19417 16 4 5000
+grep -q 'REASONING_ONLY_EMPTY' "$B/ec_16.err" || { echo "FAIL: mode=16 expected REASONING_ONLY_EMPTY" >&2; exit 1; }
+echo "  tier_a reasoning_only_empty OK"
+
+# Optional reasoning_effort arg (argcnt=11) serializes on wire and keeps sentinel un-leaked
+"$B/mock_server" 19418 12 "$B/dump_re.http" 0 &
+mpid=$!; PIDS="$PIDS $mpid"; sleep 0.1
+timeout --kill-after=5s 15s "$B/eval_client" 19418 mock-model "$B/p1.tsv" 2048 "$P1_SHA" FALSE_CLAIM 5000 "$B/resp_re.tsv" "$B/sentinel.txt" low
+wait "$mpid" || true
+grep -q '"reasoning_effort":"low"' "$B/dump_re.http" || { echo "FAIL: reasoning_effort missing on wire" >&2; exit 1; }
+grep -q '"max_tokens":2048' "$B/dump_re.http" || { echo "FAIL: max_tokens=2048 missing on wire" >&2; exit 1; }
+if grep -q 'CANARY_ORIG_SECRET_999' "$B/dump_re.http"; then
+  echo "FAIL: sentinel leaked with reasoning_effort" >&2
+  exit 1
+fi
+echo "  tier_a reasoning_effort_wire OK"
+
+# Invalid reasoning_effort rejected (rc=2)
+rc=0
+timeout --kill-after=5s 10s "$B/eval_client" 19419 mock-model "$B/p1.tsv" 64 "$P1_SHA" FALSE_CLAIM 2000 "$B/resp_badre.tsv" - bogus >/dev/null 2>&1 || rc=$?
+test "$rc" = 2 || { echo "FAIL: bad reasoning_effort expected rc=2 got $rc" >&2; exit 1; }
+echo "  tier_a bad_reasoning_effort rc=2 OK"
 
 # Bad SHA rejected before dialing (rc=6)
 rc=0

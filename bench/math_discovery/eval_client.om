@@ -8,13 +8,13 @@ note BrokenArXiv and CritPt pilots (zero Python/C scaffolding).
 note
 note Usage:
 note   eval_client --self-test
-note   eval_client PORT MODEL PROMPT_TSV MAX_TOK EXPECT_SHA LABEL TIMEOUT_MS OUT_RESP_TSV [SENTINEL_FILE]
+note   eval_client PORT MODEL PROMPT_TSV MAX_TOK EXPECT_SHA LABEL TIMEOUT_MS OUT_RESP_TSV [SENTINEL_FILE|-] [REASONING_EFFORT]
 note
 note Exit codes:
 note   0 = all prompts completed with status=OK, finish_reason=stop, [DONE] seen
 note   2 = usage error
 note   3 = TCP connect / send failure (TRANSPORT_FAIL)
-note   4 = HTTP non-200, timeout, missing [DONE], malformed SSE JSON, finish_reason!=stop, or empty content
+note   4 = HTTP non-200, timeout, missing [DONE], malformed SSE JSON, finish_reason!=stop, or empty content (incl. reasoning-only)
 note   5 = local file I/O failure
 note   6 = manifest SHA-256 mismatch or invalid 5-column PROMPT_TSV
 note   9 = sentinel leakage detected in outbound request body (LEAK_FAIL)
@@ -25,7 +25,7 @@ om2
 
 const EC_MAX_FILE ulong 524288
 const EC_MAX_BODY ulong 163840
-const EC_MAX_SSE ulong 262144
+const EC_MAX_SSE ulong 4194304
 const EC_MAX_ANS ulong 131072
 const EC_MAX_REQ ulong 196608
 const EC_MAX_SENT ulong 4096
@@ -45,26 +45,37 @@ global g_ec_rlen ulong 1
 global g_ec_finish ulong 1
 global g_ec_done ulong 1
 global g_ec_err ulong 1
+global g_ec_rbytes ulong 1
+global g_ec_rchunks ulong 1
 global g_ec_port ulong 1
 global g_ec_maxtok ulong 1
 global g_ec_tmo_ms ulong 1
 global g_ec_model uchar 256
 global g_ec_mlen ulong 1
+global g_ec_re uchar 32
+global g_ec_relen ulong 1
 global g_ec_label uchar 64
 global g_ec_llen ulong 1
 global g_ec_ofd int 1
 
-text ec_usage "usage: eval_client --self-test | eval_client PORT MODEL PROMPT_TSV MAX_TOK EXPECT_SHA LABEL TIMEOUT_MS OUT_RESP_TSV [SENTINEL_FILE]\n"
+text ec_usage "usage: eval_client --self-test | eval_client PORT MODEL PROMPT_TSV MAX_TOK EXPECT_SHA LABEL TIMEOUT_MS OUT_RESP_TSV [SENTINEL_FILE|-] [low|medium|high|xhigh|-]\n"
 text ec_st "--self-test"
+text ec_dash "-"
 text ec_hex "0123456789abcdef"
 text ec_k_model "model"
 text ec_k_temp "temperature"
 text ec_k_mtok "max_tokens"
 text ec_k_stream "stream"
+text ec_k_re "reasoning_effort"
+text ec_re_low "low"
+text ec_re_med "medium"
+text ec_re_high "high"
+text ec_re_xhigh "xhigh"
 text ec_k_msgs "messages"
 text ec_k_role "role"
 text ec_k_user "user"
 text ec_k_content "content"
+text ec_k_reas "reasoning_content"
 text ec_k_data "data:"
 text ec_k_done "[DONE]"
 text ec_k_ct "Content-Type"
@@ -93,11 +104,16 @@ text ec_e_http "TRANSPORT_FAIL: non-200 HTTP or timeout\n"
 text ec_e_parse "PARSE_FAIL: malformed SSE or missing [DONE]\n"
 text ec_e_len "LENGTH_FAIL: finish_reason != stop\n"
 text ec_e_empty "EMPTY_FAIL: empty assistant content\n"
+text ec_e_reas_trunc "REASONING_ONLY_TRUNCATED: reasoning_content emitted with empty content and incomplete stream or finish_reason != stop\n"
+text ec_e_reas_empty "REASONING_ONLY_EMPTY: reasoning_content emitted with empty assistant content\n"
 text ec_e_io "IO_FAIL: file open/read/write failed\n"
 text ec_st_ok "EVAL_CLIENT_SELFTEST PASS checks="
 text ec_st_fail "EVAL_CLIENT_SELFTEST FAIL #"
 text ec_st_msg "Prove: 2+2=5 \"quoted\" \\path"
 text ec_st_snt "CANARY_SECRET_XYZ"
+text ec_st_sse_r "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think123\"}}]}"
+text ec_st_sse_c "data: {\"choices\":[{\"delta\":{\"content\":\"FINAL\"},\"finish_reason\":\"stop\"}]}"
+text ec_st_ans_exp "FINAL"
 
 fn ec_wstr fd int s view uchar * to void
 if eq len s 0
@@ -272,6 +288,7 @@ end
 fn ec_build_json prompt view uchar * plen ulong to long
 ob = new uchar 163840 0
 mb = new uchar 256 0
+reb = new uchar 32 0
 mlen = get g_ec_mlen 0
 for i ulong mlen bound 256
 put mb i get g_ec_model i
@@ -288,6 +305,14 @@ js_wsbuf ob ec_k_mtok 0 len ec_k_mtok
 js_wulong ob get g_ec_maxtok 0
 js_wsbuf ob ec_k_stream 0 len ec_k_stream
 js_wbool ob true
+relen = get g_ec_relen 0
+if gt relen 0
+for i ulong relen bound 32
+put reb i get g_ec_re i
+end
+js_wsbuf ob ec_k_re 0 len ec_k_re
+js_wsbuf ob reb 0 relen
+end
 js_wsbuf ob ec_k_msgs 0 len ec_k_msgs
 js_warr ob
 js_wobj ob
@@ -432,6 +457,18 @@ end
 if ne js_type t dv jsobj
 ret false
 end
+rv = ec_member s t dv ec_k_reas
+if and ne rv jsnone ne js_type t rv jsnull
+if ne js_type t rv jsstr
+ret false
+end
+rn = js_sget s js_off t rv buf
+if lt rn 0
+ret false
+end
+put g_ec_rchunks 0 add get g_ec_rchunks 0 1
+put g_ec_rbytes 0 add get g_ec_rbytes 0 ulong rn
+end
 cv = ec_member s t dv ec_k_content
 if or eq cv jsnone eq js_type t cv jsnull
 ret true
@@ -527,7 +564,7 @@ buf = new uchar 8192 0
 lb = new uchar 8192 0
 used = ulong 0
 total = ulong 0
-for it ulong 262145
+for it ulong 4194305
 k = hbodyrd cs io buf
 if lt k 0
 ec_err ec_e_parse
@@ -539,15 +576,27 @@ ec_err ec_e_parse
 ret 4
 end
 if ne get g_ec_done 0 1
+if and eq get g_ec_alen 0 0 gt get g_ec_rbytes 0 0
+ec_err ec_e_reas_trunc
+else
 ec_err ec_e_parse
+end
 ret 4
 end
 if ne get g_ec_finish 0 1
+if and eq get g_ec_alen 0 0 gt get g_ec_rbytes 0 0
+ec_err ec_e_reas_trunc
+else
 ec_err ec_e_len
+end
 ret 4
 end
 if eq get g_ec_alen 0 0
+if gt get g_ec_rbytes 0 0
+ec_err ec_e_reas_empty
+else
 ec_err ec_e_empty
+end
 ret 4
 end
 ret 0
@@ -589,6 +638,8 @@ put g_ec_alen 0 0
 put g_ec_finish 0 0
 put g_ec_done 0 0
 put g_ec_err 0 0
+put g_ec_rbytes 0 0
+put g_ec_rchunks 0 0
 if lt ec_build_json prompt plen 0
 ec_err ec_e_sha
 ret 6
@@ -872,6 +923,83 @@ ret 1
 end
 ok = add ok 1
 
+note 5) reasoning_effort serializes cleanly and parses back
+put g_ec_relen 0 len ec_re_low
+for i ulong len ec_re_low bound 32
+put g_ec_re i get ec_re_low i
+end
+ln3 = ec_build_json ec_st_msg len ec_st_msg
+put g_ec_relen 0 0
+if le ln3 0
+ec_wstr 2 ec_st_fail
+ec_wu64 2 7
+ec_wstr 2 ec_t_nl
+ret 1
+end
+jb3 = new uchar 163840 0
+for i ulong ulong ln3 bound 163840
+put jb3 i get g_ec_body i
+end
+if not ec_contains part jb3 0 ulong ln3 ec_k_re
+ec_wstr 2 ec_st_fail
+ec_wu64 2 7
+ec_wstr 2 ec_t_nl
+ret 1
+end
+if lt js_parse part jb3 0 ulong ln3 tape ulong ln3 0
+ec_wstr 2 ec_st_fail
+ec_wu64 2 7
+ec_wstr 2 ec_t_nl
+ret 1
+end
+ok = add ok 1
+
+note 6) reasoning_content never mixes into g_ec_ans
+put g_ec_alen 0 0
+put g_ec_finish 0 0
+put g_ec_done 0 0
+put g_ec_err 0 0
+put g_ec_rbytes 0 0
+put g_ec_rchunks 0 0
+if not ec_event_line ec_st_sse_r tape
+ec_wstr 2 ec_st_fail
+ec_wu64 2 8
+ec_wstr 2 ec_t_nl
+ret 1
+end
+if or ne get g_ec_alen 0 0 eq get g_ec_rchunks 0 0
+ec_wstr 2 ec_st_fail
+ec_wu64 2 8
+ec_wstr 2 ec_t_nl
+ret 1
+end
+if eq get g_ec_rbytes 0 0
+ec_wstr 2 ec_st_fail
+ec_wu64 2 8
+ec_wstr 2 ec_t_nl
+ret 1
+end
+ok = add ok 1
+
+if not ec_event_line ec_st_sse_c tape
+ec_wstr 2 ec_st_fail
+ec_wu64 2 9
+ec_wstr 2 ec_t_nl
+ret 1
+end
+ab = new uchar 64 0
+al = get g_ec_alen 0
+for i ulong al bound 64
+put ab i get g_ec_ans i
+end
+if or ne get g_ec_finish 0 1 not ec_streq part ab 0 al ec_st_ans_exp
+ec_wstr 2 ec_st_fail
+ec_wu64 2 9
+ec_wstr 2 ec_t_nl
+ret 1
+end
+ok = add ok 1
+
 ec_wstr 1 ec_st_ok
 ec_wu64 1 ok
 ec_wstr 1 ec_t_nl
@@ -1001,7 +1129,7 @@ n1 = argread 1 a1 0 32
 if and gt n1 0 ec_streq part a1 0 ulong n1 ec_st
 ret ec_selftest
 end
-if and ne argcnt 9 ne argcnt 10
+if and ne argcnt 9 and ne argcnt 10 ne argcnt 11
 ec_err ec_usage
 ret 2
 end
@@ -1015,6 +1143,7 @@ end
 fbuf = new uchar 524288 0
 sp = new uchar 1024 0
 sb = new uchar 4096 0
+reb = new uchar 32 0
 fbuf_len = ec_load_into part pp 0 ulong pln fbuf EC_MAX_FILE
 if le fbuf_len 0
 ec_err ec_e_io
@@ -1025,11 +1154,13 @@ ec_err ec_e_sha
 ret 6
 end
 put g_ec_slen 0 0
-if eq argcnt 10
+put g_ec_relen 0 0
+if ge argcnt 10
 spn = argread 9 sp 0 1023
 if le spn 0
 ret 2
 end
+if not ec_streq part sp 0 ulong spn ec_dash
 sl = ec_load_into part sp 0 ulong spn sb EC_MAX_SENT
 if le sl 0
 ec_err ec_e_io
@@ -1052,6 +1183,24 @@ for i ulong su bound 4096
 put g_ec_sent i get sb i
 end
 put g_ec_slen 0 su
+end
+end
+if eq argcnt 11
+ren = argread 10 reb 0 31
+if le ren 0
+ret 2
+end
+if not ec_streq part reb 0 ulong ren ec_dash
+ok_re = or or ec_streq part reb 0 ulong ren ec_re_low ec_streq part reb 0 ulong ren ec_re_med or ec_streq part reb 0 ulong ren ec_re_high ec_streq part reb 0 ulong ren ec_re_xhigh
+if not ok_re
+ec_err ec_usage
+ret 2
+end
+for i ulong ulong ren bound 32
+put g_ec_re i get reb i
+end
+put g_ec_relen 0 ulong ren
+end
 end
 ae = ec_load_args
 if ne ae 0
