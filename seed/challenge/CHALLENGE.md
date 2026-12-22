@@ -86,12 +86,11 @@ PASS stage3 compiles r5b_fwd.om; it runs and exits 7
 - Live public GitLab CI (`ubuntu:24.04` x86-64 runner) rebuilds the full seed chain with three negative
   controls (a tampered rung, a wrong published value and a forged log must all fail) plus `result-check`:
   <https://gitlab.com/drakestapleton/omega-seed-challenge/-/pipelines>.
-- Mirrored GitHub Actions workflows (`ubuntu-24.04-arm` and `ubuntu-24.04`, same three negative controls
-  on each architecture): <https://github.com/drakestapleton/omega-seed-challenge/actions>.
-- Post your own run with the "I reproduced it" issue form, or a pull request adding
-  `results/<your-run>.log`, at <https://github.com/drakestapleton/omega-seed-challenge> (mirrored at
-  <https://gitlab.com/drakestapleton/omega-seed-challenge>). A check compares the hashes in a submitted
-  log against the matching published table (`expected.txt`, `expected-x86_64.txt`, or `expected-v1.txt`).
+- Post your own run by opening a GitLab merge request adding `results/<your-run>.log` (checked
+  automatically by GitLab CI `result-check` against the matching published table: `expected.txt`,
+  `expected-x86_64.txt`, or `expected-v1.txt`) or with the "I reproduced it" issue template at
+  <https://gitlab.com/drakestapleton/omega-seed-challenge> (mirrored at
+  <https://github.com/drakestapleton/omega-seed-challenge>).
 
 ## What a pass shows, and what it does not
 
