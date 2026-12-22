@@ -34,6 +34,22 @@ sh bench/aien_crucible/run_v2.sh --profile standard --mode both \
 sh bench/aien_crucible/v2/gpu_serving_v2.sh --profile standard
 ```
 
+## 2026-12-22 RCCA Progression (Pure-OM-2 Speed, `-64%` Peak RSS, and `a64linux` M08)
+
+After consolidating 52 module dynamic pools into 8 shared scratch pools (`sc_u64_0..3`, `sc_u32_0..1`, `sc_u8_0..1`), adding SOS Montgomery `M10`, inlining `sm64_mix`, switching `M06` to 16 B direct Poly1305 and scalar ChaCha20 (`CT_PASS`), switching `M04` to a register-clean LUT helper, `M05` to 32K direct-mapped hashing, `M08` to block SHA-256, `M14` to unit-stride ascending-`k` matmul and `jj`-outer FFT, replacing v1 `sort_128` with American Flag Sort, and adding `v2/omega/lib_linux.om` (`a64linux` `13/14 EXACT` on Spark; `M07` reports `MISSING_PRIMITIVE(atomics)`), combined reruns on Apple M2 (`Darwin_arm64`, 3 rounds, `--warmup 1 --ct-check`, all `14/14 EXACT` & `CT_PASS`) measured:
+
+| Contender | Mode | `standard` p50 (ms) | `standard` RSS (KiB) | `quick` p50 (ms) | `quick` RSS (KiB) | Build (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **`omega` (2026-12-22)** | pure | **842.30** | **13,456** | **54.01** | **2,688** | **100.10** |
+| `omega` (2026-12-19 baseline) | pure | 1,251.30 | 37,424 | 85.05 | 4,544 | 96.84 |
+| `swift` (`-O`) | pure | 1,077.33 | 23,104 | 87.56 | 3,920 | 10,036.43 |
+| `go` (`gc stdlib`) | stdlib | 1,081.00 | 21,072 | 68.79 | 12,112 | 582.12 |
+| `cpp_clang` (`-O3`) | pure | 1,083.68 | 15,376 | 90.88 | 2,768 | 1,734.14 |
+| `cpp_gcc15` (`-O3`) | pure | 1,151.06 | 16,752 | 104.06 | 8,672 | 4,164.79 |
+| `rust_llvm` (`-O3`) | pure | 1,566.28 | 14,608 | 148.28 | 3,488 | 3,117.96 |
+
+AIEN Crucible v1.0 64 MiB (`n=262144`, 3 rounds, Apple M2): **`Omega (omc)` `170.46 ms` (`375.5 MiB/s`, build `14.79 ms`)** ahead of `Rust 1.100.1 (LLVM -O3)` `172.85 ms`, `C++20 (Clang -O3)` `180.00 ms`, and `GFortran 15 (-O3)` `184.76 ms`. Full receipt: [docs/evidence/rcca-competitor-sweep-20261222/RECEIPT.md](../../docs/evidence/rcca-competitor-sweep-20261222/RECEIPT.md) (companion branch `codex/submit-rcca-omc-maze-perf-20261222`).
+
 ## AIEN Crucible v2.0 Apple M2 (`Darwin_arm64`) Scoreboard
 
 Host: `Darwin_arm64` (`HOST_VERIFIED`), commit `83b1deb94`, seed `4149454e43525543`, 3 interleaved rounds (`--warmup 1 --leak-cycles 3 --ct-check --seed-check`). Energy counters are honestly `NOT_RUN` on Darwin.
