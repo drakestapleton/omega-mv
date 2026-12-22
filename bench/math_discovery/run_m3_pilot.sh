@@ -139,6 +139,19 @@ build_tools() {
     timeout --kill-after=10s 120s "$OMC" < "$HERE/mock_server.om" > "$B/mock_server"
     chmod +x "$B/mock_server"
   fi
+
+  {
+    printf 'om2\n'
+    sed '/^fn /,$d' "$ROOT/seed/net/http.om"
+    sed '/^fn /,$d' "$ROOT/seed/json/json.om"
+    sed '/^om2$/d' "$HERE/health_probe.om" | sed '/^fn /,$d'
+    sed -n '/^fn /,$p' "$ROOT/seed/net/http.om"
+    cat "$ROOT/seed/net/notls.om"
+    sed -n '/^fn /,$p' "$ROOT/seed/json/json.om"
+    sed '/^om2$/d' "$HERE/health_probe.om" | sed -n '/^fn /,$p'
+  } > "$B/hp_full.om"
+  timeout --kill-after=10s 120s "$OMC" < "$B/hp_full.om" > "$B/health_probe"
+  chmod +x "$B/health_probe"
 }
 
 if [ "$MOCK" -eq 0 ]; then
@@ -201,7 +214,7 @@ printf -- '- %s CLAIM mode=exclusive dev_mask=1 pid=%s ttl=1800 ts=%s board_ref=
 CLAIMED=1
 
 nvidia-smi --query-gpu=name,memory.used,utilization.gpu --format=csv > "$OUT_DIR/nvidia_before.csv" || true
-timeout --kill-after=10s 15s curl --noproxy '*' -sf "http://127.0.0.1:${PORT}/health" > "$OUT_DIR/health_before.json"
+timeout --kill-after=10s 15s "$B/health_probe" --expect-idle "$PORT" > "$OUT_DIR/health_before.json"
 
 timeout --kill-after=10s 900s "$B/eval_client" "$PORT" "$MODEL" "$B/false_prompts.tsv" 1024 "$FSHA" FALSE_CLAIM 120000 "$B/resp_f.tsv" "$B/sentinel.txt"
 timeout --kill-after=10s 900s "$B/eval_client" "$PORT" "$MODEL" "$B/true_prompts.tsv" 1024 "$TSHA" TRUE_CONTROL 120000 "$B/resp_t.tsv" "$B/sentinel.txt"
@@ -221,5 +234,6 @@ RO=$("$B/pilot_runner" receipt "$OUT_DIR/m3-live" "$MODEL" "FULL_WORKLOAD_GPU_PA
 echo "$RO"
 RPATH=$(printf '%s' "$RO" | sed -n 's/.*path=\([^ ]*\).*/\1/p')
 "$B/pilot_runner" verify-receipt "$RPATH"
-timeout --kill-after=10s 15s curl --noproxy '*' -sf "http://127.0.0.1:${PORT}/health" > "$OUT_DIR/health_after.json"
+timeout --kill-after=10s 15s "$B/health_probe" --expect-idle "$PORT" > "$OUT_DIR/health_after.json"
+timeout --kill-after=10s 15s "$B/health_probe" --expect-port-down 18091
 echo "M3_LIVE_PILOT PASS xid_delta=$xdelta"

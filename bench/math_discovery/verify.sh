@@ -38,7 +38,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "=== 1. omega-inspector scan --strict ==="
-for src in intake.om eval_client.om score_deterministic.om mock_server.om refute_check.om pilot_runner.om; do
+for src in intake.om eval_client.om score_deterministic.om mock_server.om refute_check.om pilot_runner.om health_probe.om; do
   timeout --kill-after=10s 60s "$INSPECTOR" scan --strict "$HERE/$src"
 done
 
@@ -99,6 +99,19 @@ chmod +x "$B/refute_check"
 } > "$B/pr_full.om"
 timeout --kill-after=10s 120s "$OMC" < "$B/pr_full.om" > "$B/pilot_runner"
 chmod +x "$B/pilot_runner"
+
+{
+  printf 'om2\n'
+  sed '/^fn /,$d' "$ROOT/seed/net/http.om"
+  sed '/^fn /,$d' "$ROOT/seed/json/json.om"
+  sed '/^om2$/d' "$HERE/health_probe.om" | sed '/^fn /,$d'
+  sed -n '/^fn /,$p' "$ROOT/seed/net/http.om"
+  cat "$ROOT/seed/net/notls.om"
+  sed -n '/^fn /,$p' "$ROOT/seed/json/json.om"
+  sed '/^om2$/d' "$HERE/health_probe.om" | sed -n '/^fn /,$p'
+} > "$B/hp_full.om"
+timeout --kill-after=10s 120s "$OMC" < "$B/hp_full.om" > "$B/health_probe"
+chmod +x "$B/health_probe"
 
 echo "=== 3. M0 fixture manifest, hashes, and anti-leakage checks ==="
 while IFS="$(printf '\t')" read -r ds sha lic pol rel rows bytes hsh method; do
@@ -314,5 +327,50 @@ PATH="$B/shim:$PATH" M3_BOARD_FILE="$B/busy_board.md" M3_SKIP_PS_GUARD=1 \
   timeout --kill-after=10s 30s sh "$HERE/run_m3_pilot.sh" --port 19426 --out-dir "$B/m3_guard_out" >"$B/g.out" 2>"$B/g.err" || rc=$?
 test "$rc" = 75 && grep -q 'BLOCKED_HARDWARE' "$B/g.err" || { echo "FAIL: busy BOARD guard expected rc=75 got $rc" >&2; exit 1; }
 echo "  neg_busy_board_guard rc=75 OK"
+
+echo "=== 9. Pure-OM-2 health_probe self-test and loopback controls ==="
+timeout --kill-after=10s 30s "$B/health_probe" --self-test
+
+# healthy + idle (mode 10) -> rc=0
+"$B/mock_server" 19431 10 - 0 & hp1=$!; PIDS="$PIDS $hp1"; sleep 0.1
+timeout --kill-after=5s 10s "$B/health_probe" --expect-idle 19431 > "$B/hp_idle.json"
+wait "$hp1" || true
+grep -q '"gpu_phase":"idle"' "$B/hp_idle.json"
+echo "  health_probe idle_200 rc=0 OK"
+
+# gpu_phase=busy (mode 11) -> rc=1
+"$B/mock_server" 19432 11 - 0 & hp2=$!; PIDS="$PIDS $hp2"; sleep 0.1
+rc=0
+timeout --kill-after=5s 10s "$B/health_probe" --expect-idle 19432 >/dev/null 2>&1 || rc=$?
+wait "$hp2" || true
+test "$rc" = 1 || { echo "FAIL: health_probe busy expected rc=1 got $rc" >&2; exit 1; }
+echo "  health_probe busy_200 rc=1 OK"
+
+# unhealthy HTTP 503 (mode 2) -> rc=1
+"$B/mock_server" 19433 2 - 0 & hp3=$!; PIDS="$PIDS $hp3"; sleep 0.1
+rc=0
+timeout --kill-after=5s 10s "$B/health_probe" --expect-idle 19433 >/dev/null 2>&1 || rc=$?
+wait "$hp3" || true
+test "$rc" = 1 || { echo "FAIL: health_probe 503 expected rc=1 got $rc" >&2; exit 1; }
+echo "  health_probe http_503 rc=1 OK"
+
+# open port fails --expect-port-down -> rc=1
+"$B/mock_server" 19434 10 - 0 & hp4=$!; PIDS="$PIDS $hp4"; sleep 0.1
+rc=0
+timeout --kill-after=5s 10s "$B/health_probe" --expect-port-down 19434 >/dev/null 2>&1 || rc=$?
+wait "$hp4" || true
+test "$rc" = 1 || { echo "FAIL: health_probe open port expected rc=1 got $rc" >&2; exit 1; }
+echo "  health_probe port_open rc=1 OK"
+
+# closed port passes --expect-port-down -> rc=0
+timeout --kill-after=5s 10s "$B/health_probe" --expect-port-down 19435 >/dev/null
+echo "  health_probe port_down rc=0 OK"
+
+# Zero curl command invocations in bench/math_discovery runtime scripts
+if grep -rnE '(^|[^A-Za-z0-9_])curl([^A-Za-z0-9_]|$)' "$HERE"/*.sh "$HERE"/*.om | grep -vE ':[0-9]+:(#|note )' | grep -v 'verify\.sh:' >/dev/null 2>&1; then
+  echo "FAIL: unexpected curl command found in bench/math_discovery/" >&2
+  exit 1
+fi
+echo "  zero_curl_check OK"
 
 echo "MATH_DISCOVERY_VERIFY PASS"

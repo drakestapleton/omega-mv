@@ -1,0 +1,393 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.1
+note Copyright 2026 Drake Stapleton (AIEN / aien-dev)
+note
+note bench/math_discovery/health_probe.om
+note Pure seeded OM-2 loopback health and idle-port guard (zero curl/Python/C).
+note
+note Usage:
+note   health_probe --self-test
+note   health_probe --expect-idle PORT
+note   health_probe --expect-port-down PORT
+note
+note Exit codes:
+note   0 = assertion satisfied (prints JSON body on --expect-idle)
+note   1 = assertion failed (busy, unhealthy, bad JSON, or port listening)
+note   2 = usage error
+note   3 = TCP connect failure on --expect-idle
+note
+note Composed in verify.sh / run_m3_pilot.sh after seed/net/http.om,
+note seed/net/notls.om, and seed/json/json.om.
+om2
+
+const HP_BODY_CAP ulong 16384
+const HP_TMO_NS long 3000000000
+const HP_DOWN_NS long 500000000
+
+text hp_usage "usage: health_probe --self-test | --expect-idle PORT | --expect-port-down PORT\n"
+text hp_m_st "--self-test"
+text hp_m_idle "--expect-idle"
+text hp_m_down "--expect-port-down"
+text hp_get1 "GET /health HTTP/1.1"
+text hp_get2 "Host: 127.0.0.1:"
+text hp_get3 "Connection: close"
+text hp_k_status "status"
+text hp_v_ok "ok"
+text hp_k_phase "gpu_phase"
+text hp_v_idle "idle"
+text hp_k_model "active_gpu_model"
+text hp_v_none "none"
+text hp_k_streams "active_gpu_streams"
+text hp_e_http "HEALTH_FAIL: non-200 HTTP status\n"
+text hp_e_json "HEALTH_FAIL: invalid JSON or missing/busy idle fields\n"
+text hp_e_conn "HEALTH_FAIL: connect failed\n"
+text hp_e_open "PORT_DOWN_FAIL: unexpected listener accepted TCP connection\n"
+text hp_ok_down "PORT_DOWN_OK\n"
+text hp_st_ok "HEALTH_PROBE_SELFTEST PASS checks="
+text hp_st_fail "HEALTH_PROBE_SELFTEST FAIL #"
+text hp_nl "\n"
+text hp_sf_ok "{\"status\":\"ok\",\"gpu_phase\":\"idle\",\"active_gpu_model\":\"none\",\"active_gpu_streams\":0}"
+text hp_sf_busy "{\"status\":\"ok\",\"gpu_phase\":\"busy\",\"active_gpu_model\":\"none\",\"active_gpu_streams\":0}"
+text hp_sf_mdl "{\"status\":\"ok\",\"gpu_phase\":\"idle\",\"active_gpu_model\":\"q36\",\"active_gpu_streams\":0}"
+text hp_sf_str "{\"status\":\"ok\",\"gpu_phase\":\"idle\",\"active_gpu_model\":\"none\",\"active_gpu_streams\":1}"
+text hp_sf_bad "{\"status\":\"error\",\"gpu_phase\":\"idle\",\"active_gpu_model\":\"none\",\"active_gpu_streams\":0}"
+
+fn hp_wstr fd int s view uchar * to void
+if eq len s 0
+ret
+end
+off = ulong 0
+while lt off len s bound 4096
+w = write fd s off sub len s off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn hp_wu64 fd int v ulong to void
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+off = i
+while lt off 24 bound 24
+w = write fd d off sub 24 off
+if le w 0
+ret
+end
+off = add off ulong w
+end
+end
+
+fn hp_streq a view uchar * b view uchar * to bool
+if ne len a len b
+ret false
+end
+for i ulong len a bound 64
+if ne get a i get b i
+ret false
+end
+end
+ret true
+end
+
+fn hp_parse_u64 s view uchar * to long
+if eq len s 0
+ret -1
+end
+v = ulong 0
+for i ulong len s bound 16
+c = ulong get s i
+if or lt c 48 gt c 57
+ret -1
+end
+v = add mul v 10 sub c 48
+if gt v 65535
+ret -1
+end
+end
+ret long v
+end
+
+fn hp_arg_eq idx ulong s view uchar * to bool
+b = new uchar 64 0
+n = argread idx b 0 64
+if le n 0
+ret false
+end
+ret hp_streq part b 0 ulong n s
+end
+
+fn hp_member s view uchar * t view uint * obj ulong key view uchar * to ulong
+if ne js_type t obj jsobj
+ret jsnone
+end
+m = js_first t obj
+found = jsnone
+while ne m jsnone bound 256
+if js_streq s js_off t m key
+if ne found jsnone
+ret jsnone
+end
+found = add m 1
+end
+m = js_mnext t m
+end
+ret found
+end
+
+fn hp_chk_str s view uchar * t view uint * key view uchar * want view uchar * to bool
+v = hp_member s t 0 key
+if eq v jsnone
+ret false
+end
+if ne js_type t v jsstr
+ret false
+end
+ret js_streq s js_off t v want
+end
+
+fn hp_chk_zero s view uchar * t view uint * key view uchar * to bool
+v = hp_member s t 0 key
+if eq v jsnone
+ret false
+end
+if ne js_type t v jsnum
+ret false
+end
+p = js_off t v
+if not js_isu s p
+ret false
+end
+ret eq js_tou s p 0
+end
+
+fn hp_check_idle_json body view uchar * to bool
+tape = new uint 4096 0
+if lt js_init tape HP_BODY_CAP 16 0
+ret false
+end
+if lt js_parse body tape len body 0
+ret false
+end
+if not hp_chk_str body tape hp_k_status hp_v_ok
+ret false
+end
+if not hp_chk_str body tape hp_k_phase hp_v_idle
+ret false
+end
+if not hp_chk_str body tape hp_k_model hp_v_none
+ret false
+end
+if not hp_chk_zero body tape hp_k_streams
+ret false
+end
+ret true
+end
+
+fn hp_push dst edit uchar * pos ulong src view uchar * to ulong
+n = len src
+for i ulong n bound 256
+put dst add pos i get src i
+end
+ret add pos n
+end
+
+fn hp_push_u64 dst edit uchar * pos ulong v ulong to ulong
+d = new uchar 24 0
+i = ulong 24
+x = v
+for it ulong 21
+i = sub i 1
+put d i uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+p = pos
+while lt i 24 bound 24
+put dst p get d i
+p = add p 1
+i = add i 1
+end
+ret p
+end
+
+fn hp_make_sa sa edit uchar 16 port ulong to void
+put sa 0 2
+put sa 1 0
+put sa 2 uchar and shr port 8 255
+put sa 3 uchar and port 255
+put sa 4 127
+put sa 5 0
+put sa 6 0
+put sa 7 1
+end
+
+fn hp_cmd_down port ulong to int
+sa = new uchar 16 0
+hp_make_sa sa port
+fd = hdial sa HP_DOWN_NS
+if ge fd 0
+c0 = fclose int fd
+hp_wstr 2 hp_e_open
+ret 1
+end
+hp_wstr 1 hp_ok_down
+ret 0
+end
+
+fn hp_crlf dst edit uchar * pos ulong to ulong
+put dst pos 13
+put dst add pos 1 10
+ret add pos 2
+end
+
+fn hp_send_get fd int port ulong to bool
+req = new uchar 256 0
+p = ulong 0
+p = hp_push req p hp_get1
+p = hp_crlf req p
+p = hp_push req p hp_get2
+p = hp_push_u64 req p port
+p = hp_crlf req p
+p = hp_push req p hp_get3
+p = hp_crlf req p
+p = hp_crlf req p
+sent = ulong 0
+while lt sent p bound 64
+w = send fd req sent sub p sent 0
+if le w 0
+ret false
+end
+sent = add sent ulong w
+end
+ret true
+end
+
+fn hp_cmd_idle port ulong to int
+sa = new uchar 16 0
+hp_make_sa sa port
+fd = hdial sa HP_TMO_NS
+if lt fd 0
+hp_wstr 2 hp_e_conn
+ret 3
+end
+if not hp_send_get int fd port
+c0 = fclose int fd
+hp_wstr 2 hp_e_conn
+ret 3
+end
+cs = new ulong 320 0
+io = new uchar 32768 0
+if lt hinit cs io int fd 0 0
+c1 = fclose int fd
+hp_wstr 2 hp_e_conn
+ret 3
+end
+hsettmo cs HP_TMO_NS HP_TMO_NS
+hsetbdl cs HP_TMO_NS
+st = hrsprd cs io
+if ne st 200
+c2 = hclose cs
+hp_wstr 2 hp_e_http
+ret 1
+end
+body = new uchar 16384 0
+bn = hbodyall cs io body
+c3 = hclose cs
+if le bn 0
+hp_wstr 2 hp_e_json
+ret 1
+end
+if not hp_check_idle_json part body 0 ulong bn
+hp_wstr 2 hp_e_json
+ret 1
+end
+w = write 1 body 0 ulong bn
+hp_wstr 1 hp_nl
+ret 0
+end
+
+fn hp_selftest to int
+ok = ulong 0
+if not hp_check_idle_json hp_sf_ok
+hp_wstr 2 hp_st_fail
+hp_wu64 2 1
+hp_wstr 2 hp_nl
+ret 1
+end
+ok = add ok 1
+if hp_check_idle_json hp_sf_busy
+hp_wstr 2 hp_st_fail
+hp_wu64 2 2
+hp_wstr 2 hp_nl
+ret 1
+end
+ok = add ok 1
+if hp_check_idle_json hp_sf_mdl
+hp_wstr 2 hp_st_fail
+hp_wu64 2 3
+hp_wstr 2 hp_nl
+ret 1
+end
+ok = add ok 1
+if hp_check_idle_json hp_sf_str
+hp_wstr 2 hp_st_fail
+hp_wu64 2 4
+hp_wstr 2 hp_nl
+ret 1
+end
+ok = add ok 1
+if hp_check_idle_json hp_sf_bad
+hp_wstr 2 hp_st_fail
+hp_wu64 2 5
+hp_wstr 2 hp_nl
+ret 1
+end
+ok = add ok 1
+hp_wstr 1 hp_st_ok
+hp_wu64 1 ok
+hp_wstr 1 hp_nl
+ret 0
+end
+
+fn main to int
+if lt argcnt 2
+hp_wstr 2 hp_usage
+ret 2
+end
+if hp_arg_eq 1 hp_m_st
+ret hp_selftest
+end
+if ne argcnt 3
+hp_wstr 2 hp_usage
+ret 2
+end
+pb = new uchar 16 0
+pn = argread 2 pb 0 15
+if le pn 0
+ret 2
+end
+pv = hp_parse_u64 part pb 0 ulong pn
+if or le pv 0 gt pv 65535
+ret 2
+end
+if hp_arg_eq 1 hp_m_idle
+ret hp_cmd_idle ulong pv
+end
+if hp_arg_eq 1 hp_m_down
+ret hp_cmd_down ulong pv
+end
+hp_wstr 2 hp_usage
+ret 2
+end
