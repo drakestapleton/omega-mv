@@ -1,0 +1,568 @@
+note ========================================================================
+note Module 2/6: json_b64.om - Pure-OM-2 Base64 Encoder, JSON Builders &
+note OpenAI Chat Completions Response / Tool-Calls Parser
+note ========================================================================
+
+global pngBuf uchar 4194304
+global pngLen ulong 1
+global b64Buf uchar 5600000
+global b64Len ulong 1
+
+global histBuf uchar 4194304
+global histLen ulong 1
+global reqBuf uchar 8388608
+global reqLen ulong 1
+global respBuf uchar 2097152
+global respLen ulong 1
+
+note Parsed assistant reply & tool call fields
+global asstContent uchar 65536
+global asstContentLen ulong 1
+global asstReason uchar 65536
+global asstReasonLen ulong 1
+global tcCount ulong 1
+global tcIdBuf uchar 256
+global tcIdLen ulong 1
+global tcNameBuf uchar 256
+global tcNameLen ulong 1
+global tcArgBuf uchar 32768
+global tcArgLen ulong 1
+global argValBuf uchar 16384
+global argValLen ulong 1
+global argValBuf2 uchar 16384
+global argValLen2 ulong 1
+
+text sB64Tbl "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+text sHexLo "0123456789abcdef"
+
+text sJChoices "\"choices\""
+text sJMsg "\"message\""
+text sJContent "\"content\""
+text sJReason "\"reasoning_content\""
+text sJToolCalls "\"tool_calls\""
+text sJId "\"id\""
+text sJFunc "\"function\""
+text sJName "\"name\""
+text sJArgs "\"arguments\""
+
+fn b64EncodePng to ulong
+  n = get pngLen 0
+  outP = ulong 0
+  i = ulong 0
+  while lt i n bound 2000000
+    b0 = ulong get pngBuf i
+    has1 = lt add i 1 n
+    has2 = lt add i 2 n
+    b1 = ulong 0
+    b2 = ulong 0
+    if has1
+      b1 = ulong get pngBuf add i 1
+    end
+    if has2
+      b2 = ulong get pngBuf add i 2
+    end
+    tri = or shl b0 16 or shl b1 8 b2
+    put b64Buf outP get sB64Tbl and shr tri 18 63
+    put b64Buf add outP 1 get sB64Tbl and shr tri 12 63
+    if has1
+      put b64Buf add outP 2 get sB64Tbl and shr tri 6 63
+    else
+      put b64Buf add outP 2 61
+    end
+    if has2
+      put b64Buf add outP 3 get sB64Tbl and tri 63
+    else
+      put b64Buf add outP 3 61
+    end
+    outP = add outP 4
+    i = add i 3
+  end
+  put b64Len 0 outP
+  ret outP
+end
+
+fn histPut c uchar to void
+  p = get histLen 0
+  if lt p sub MSG_CAP 8
+    put histBuf p c
+    put histLen 0 add p 1
+  end
+end
+
+fn histStr s view uchar * to void
+  n = len s
+  for i ulong n bound 8192
+    histPut get s i
+  end
+end
+
+fn histRawBytes src view uchar * off ulong n ulong to void
+  for i ulong n bound 65536
+    histPut get src add off i
+  end
+end
+
+fn histEscChar c uchar to void
+  if eq c 34
+    histPut 92
+    histPut 34
+    ret
+  end
+  if eq c 92
+    histPut 92
+    histPut 92
+    ret
+  end
+  if eq c 10
+    histPut 92
+    histPut 110
+    ret
+  end
+  if eq c 13
+    histPut 92
+    histPut 114
+    ret
+  end
+  if eq c 9
+    histPut 92
+    histPut 116
+    ret
+  end
+  if lt c 32
+    histPut 92
+    histPut 117
+    histPut 48
+    histPut 48
+    histPut get sHexLo and shr ulong c 4 15
+    histPut get sHexLo and ulong c 15
+    ret
+  end
+  histPut c
+end
+
+fn histEscSlice src view uchar * off ulong n ulong to void
+  for i ulong n bound 65536
+    histEscChar get src add off i
+  end
+end
+
+fn histUlong v ulong to void
+  tmp = new uchar 32 0
+  if eq v 0
+    histPut 48
+    ret
+  end
+  n = ulong 0
+  cur = v
+  while gt cur 0 bound 24
+    put tmp n uchar add 48 rem cur 10
+    cur = div cur 10
+    n = add n 1
+  end
+  for i ulong n bound 24
+    histPut get tmp sub sub n 1 i
+  end
+end
+
+fn reqPut c uchar to void
+  p = get reqLen 0
+  if lt p sub REQ_CAP 8
+    put reqBuf p c
+    put reqLen 0 add p 1
+  end
+end
+
+fn reqStr s view uchar * to void
+  n = len s
+  for i ulong n bound 16384
+    reqPut get s i
+  end
+end
+
+fn reqUlong v ulong to void
+  tmp = new uchar 32 0
+  if eq v 0
+    reqPut 48
+    ret
+  end
+  n = ulong 0
+  cur = v
+  while gt cur 0 bound 24
+    put tmp n uchar add 48 rem cur 10
+    cur = div cur 10
+    n = add n 1
+  end
+  for i ulong n bound 24
+    reqPut get tmp sub sub n 1 i
+  end
+end
+
+note ========================================================================
+note Generic JSON scanner over an arbitrary view uchar * buffer
+note ========================================================================
+
+fn jSkipWs buf view uchar * p0 ulong lim ulong to ulong
+  p = p0
+  while lt p lim bound 131072
+    c = get buf p
+    if or eq c 32 or eq c 9 or eq c 10 eq c 13
+      p = add p 1
+    else
+      break
+    end
+  end
+  ret p
+end
+
+fn jSkipStr buf view uchar * p0 ulong lim ulong to ulong
+  if or ge p0 lim ne get buf p0 34
+    ret p0
+  end
+  p = add p0 1
+  while lt p lim bound 2097152
+    c = get buf p
+    if eq c 92
+      p = add p 2
+    else
+      if eq c 34
+        ret add p 1
+      end
+      p = add p 1
+    end
+  end
+  ret lim
+end
+
+fn jSkipVal buf view uchar * p0 ulong lim ulong to ulong
+  p = jSkipWs buf p0 lim
+  if ge p lim
+    ret lim
+  end
+  c = get buf p
+  if eq c 34
+    ret jSkipStr buf p lim
+  end
+  if or eq c 123 eq c 91
+    depth = ulong 0
+    while lt p lim bound 2097152
+      ch = get buf p
+      if eq ch 34
+        p = jSkipStr buf p lim
+      else
+        if or eq ch 123 eq ch 91
+          depth = add depth 1
+          p = add p 1
+        else
+          if or eq ch 125 eq ch 93
+            depth = sub depth 1
+            p = add p 1
+            if eq depth 0
+              ret p
+            end
+          else
+            p = add p 1
+          end
+        end
+      end
+    end
+    ret lim
+  end
+  while lt p lim bound 256
+    ch = get buf p
+    if or eq ch 44 or eq ch 125 or eq ch 93 or eq ch 32 or eq ch 10 or eq ch 13 eq ch 9
+      break
+    end
+    p = add p 1
+  end
+  ret p
+end
+
+fn jMatchPat buf view uchar * pos ulong lim ulong pat view uchar * to bool
+  pl = len pat
+  if gt add pos pl lim
+    ret false
+  end
+  for i ulong pl bound 64
+    if ne get buf add pos i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn jFindObjKey buf view uchar * objS ulong objE ulong keyPat view uchar * to ulong
+  p = jSkipWs buf objS objE
+  if or ge p objE ne get buf p 123
+    ret 0
+  end
+  p = add p 1
+  for iter ulong 1024
+    p = jSkipWs buf p objE
+    if ge p objE
+      ret 0
+    end
+    if eq get buf p 125
+      ret 0
+    end
+    if eq get buf p 44
+      p = jSkipWs buf add p 1 objE
+    end
+    if ge p objE
+      ret 0
+    end
+    if ne get buf p 34
+      ret 0
+    end
+    ks = p
+    ke = jSkipStr buf ks objE
+    isHit = and eq sub ke ks len keyPat jMatchPat buf ks ke keyPat
+    p = jSkipWs buf ke objE
+    if or ge p objE ne get buf p 58
+      ret 0
+    end
+    vs = jSkipWs buf add p 1 objE
+    if isHit
+      ret vs
+    end
+    p = jSkipVal buf vs objE
+  end
+  ret 0
+end
+
+fn hexNib c uchar to ulong
+  if and ge c 48 le c 57
+    ret ulong sub c 48
+  end
+  if and ge c 65 le c 70
+    ret add 10 ulong sub c 65
+  end
+  if and ge c 97 le c 102
+    ret add 10 ulong sub c 97
+  end
+  ret 0
+end
+
+fn jPutDst dstKind ulong idx ulong c uchar to void
+  if eq dstKind 0
+    put asstContent idx c
+  else
+    if eq dstKind 1
+      put asstReason idx c
+    else
+      if eq dstKind 2
+        put tcIdBuf idx c
+      else
+        if eq dstKind 3
+          put tcNameBuf idx c
+        else
+          if eq dstKind 4
+            put tcArgBuf idx c
+          else
+            if eq dstKind 5
+              put argValBuf idx c
+            else
+              put argValBuf2 idx c
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn jUnescStrTo buf view uchar * qPos ulong lim ulong dstKind ulong cap ulong to ulong
+  if or ge qPos lim ne get buf qPos 34
+    ret 0
+  end
+  p = add qPos 1
+  outN = ulong 0
+  while lt p lim bound 131072
+    c = get buf p
+    if eq c 34
+      break
+    end
+    if eq c 92
+      p = add p 1
+      if ge p lim
+        break
+      end
+      e = get buf p
+      outC = e
+      if eq e 110
+        outC = uchar 10
+      else
+        if eq e 114
+          outC = uchar 13
+        else
+          if eq e 116
+            outC = uchar 9
+          else
+            if eq e 117
+              if le add p 4 lim
+                uval = or shl hexNib get buf add p 1 12 or shl hexNib get buf add p 2 8 or shl hexNib get buf add p 3 4 hexNib get buf add p 4
+                p = add p 4
+                if lt uval 128
+                  outC = uchar uval
+                else
+                  outC = uchar 63
+                end
+              end
+            end
+          end
+        end
+      end
+      if lt outN sub cap 2
+        jPutDst dstKind outN outC
+        outN = add outN 1
+      end
+      p = add p 1
+    else
+      if lt outN sub cap 2
+        jPutDst dstKind outN c
+        outN = add outN 1
+      end
+      p = add p 1
+    end
+  end
+  if lt outN cap
+    jPutDst dstKind outN 0
+  end
+  ret outN
+end
+
+fn jParseLongAt buf view uchar * p0 ulong lim ulong defV long to long
+  p = jSkipWs buf p0 lim
+  if ge p lim
+    ret defV
+  end
+  negF = false
+  if eq get buf p 45
+    negF = true
+    p = add p 1
+  end
+  got = false
+  v = long 0
+  while lt p lim bound 32
+    c = get buf p
+    if and ge c 48 le c 57
+      v = add mul v 10 long sub c 48
+      got = true
+      p = add p 1
+    else
+      break
+    end
+  end
+  if not got
+    ret defV
+  end
+  if negF
+    ret neg v
+  end
+  ret v
+end
+
+fn parseFirstToolCall tc0 ulong msgE ulong to void
+  tc0E = jSkipVal view respBuf tc0 msgE
+  idV = jFindObjKey view respBuf tc0 tc0E sJId
+  if and gt idV 0 eq get respBuf idV 34
+    put tcIdLen 0 jUnescStrTo view respBuf idV tc0E 2 256
+  end
+  fnV = jFindObjKey view respBuf tc0 tc0E sJFunc
+  if and gt fnV 0 eq get respBuf fnV 123
+    fnE = jSkipVal view respBuf fnV tc0E
+    nmV = jFindObjKey view respBuf fnV fnE sJName
+    if and gt nmV 0 eq get respBuf nmV 34
+      put tcNameLen 0 jUnescStrTo view respBuf nmV fnE 3 256
+    end
+    arV = jFindObjKey view respBuf fnV fnE sJArgs
+    if and gt arV 0 eq get respBuf arV 34
+      put tcArgLen 0 jUnescStrTo view respBuf arV fnE 4 32768
+    end
+    if gt get tcNameLen 0 0
+      put tcCount 0 1
+    end
+  end
+end
+
+fn parseOpenAiResponse bodyS ulong bodyE ulong to bool
+  put asstContentLen 0 0
+  put asstReasonLen 0 0
+  put tcCount 0 0
+  put tcIdLen 0 0
+  put tcNameLen 0 0
+  put tcArgLen 0 0
+  chVal = jFindObjKey view respBuf bodyS bodyE sJChoices
+  if or eq chVal 0 ge chVal bodyE
+    ret false
+  end
+  if ne get respBuf chVal 91
+    ret false
+  end
+  c0 = jSkipWs view respBuf add chVal 1 bodyE
+  if or ge c0 bodyE ne get respBuf c0 123
+    ret false
+  end
+  c0E = jSkipVal view respBuf c0 bodyE
+  msgVal = jFindObjKey view respBuf c0 c0E sJMsg
+  if or eq msgVal 0 ge msgVal c0E
+    ret false
+  end
+  msgE = jSkipVal view respBuf msgVal c0E
+
+  cVal = jFindObjKey view respBuf msgVal msgE sJContent
+  if and gt cVal 0 eq get respBuf cVal 34
+    put asstContentLen 0 jUnescStrTo view respBuf cVal msgE 0 65536
+  end
+  rVal = jFindObjKey view respBuf msgVal msgE sJReason
+  if and gt rVal 0 eq get respBuf rVal 34
+    put asstReasonLen 0 jUnescStrTo view respBuf rVal msgE 1 65536
+  end
+  tcsVal = jFindObjKey view respBuf msgVal msgE sJToolCalls
+  if and gt tcsVal 0 eq get respBuf tcsVal 91
+    tc0 = jSkipWs view respBuf add tcsVal 1 msgE
+    if and lt tc0 msgE eq get respBuf tc0 123
+      parseFirstToolCall tc0 msgE
+    end
+  end
+  ret true
+end
+
+fn tcNameEq pat view uchar * to bool
+  nl = get tcNameLen 0
+  if ne nl len pat
+    ret false
+  end
+  for i ulong nl bound 128
+    if ne get tcNameBuf i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tcGetStrArg keyPat view uchar * dstKind ulong cap ulong to ulong
+  al = get tcArgLen 0
+  if eq al 0
+    ret 0
+  end
+  vPos = jFindObjKey view tcArgBuf 0 al keyPat
+  if or eq vPos 0 ge vPos al
+    ret 0
+  end
+  if eq get tcArgBuf vPos 34
+    ret jUnescStrTo view tcArgBuf vPos al dstKind cap
+  end
+  ret 0
+end
+
+fn tcGetLongArg keyPat view uchar * defV long to long
+  al = get tcArgLen 0
+  if eq al 0
+    ret defV
+  end
+  vPos = jFindObjKey view tcArgBuf 0 al keyPat
+  if or eq vPos 0 ge vPos al
+    ret defV
+  end
+  ret jParseLongAt view tcArgBuf vPos al defV
+end

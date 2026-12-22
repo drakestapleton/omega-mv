@@ -1,0 +1,464 @@
+note ========================================================================
+note Module 5/6: http_spark.om - Pure-OM-2 Direct TCP HTTP/1.1 Client to Spark
+note Connects directly over 1 TCP hop to Spark 127.0.0.1:18090 (omega-router).
+note Zero Go router, zero Colima VM, zero OpenShell, zero Python requests!
+note ========================================================================
+
+global sparkIp uchar 4
+global sparkPort ulong 1
+global httpStatus ulong 1
+global httpBodyStart ulong 1
+global httpBodyEnd ulong 1
+global httpHdrBuf uchar 1024
+global httpHdrLen ulong 1
+
+text sHPost "POST /v1/chat/completions HTTP/1.1\nHost: 127.0.0.1\nContent-Type: application/json\nConnection: close\nContent-Length: "
+text sHGetHealth "GET /health HTTP/1.1\nHost: 127.0.0.1\nConnection: close\n\n"
+text sPatChunked "chunked"
+text sPatRespCl "content-length:"
+text sMsgWait503 "[omega-noca] Spark GPU busy (HTTP 503), retrying in 3s...\n"
+
+fn setSockOptI32 fd ulong lvl ulong opt ulong val ulong to void
+  put optVal 0 uchar and val 255
+  put optVal 1 uchar and shr val 8 255
+  put optVal 2 uchar and shr val 16 255
+  put optVal 3 uchar and shr val 24 255
+  p64 0 fd
+  p64 8 lvl
+  p64 16 opt
+  p64 24 ulong libptr optVal 0 4
+  p64 32 4
+  z = libcall get fnT 11 rg 0 128
+end
+
+fn setSockTimeout fd ulong opt ulong sec ulong to void
+  for i ulong 16
+    put tvBuf i 0
+  end
+  for i ulong 8
+    put tvBuf i uchar and shr sec mul i 8 255
+  end
+  p64 0 fd
+  p64 8 65535
+  p64 16 opt
+  p64 24 ulong libptr tvBuf 0 16
+  p64 32 16
+  z = libcall get fnT 11 rg 0 128
+end
+
+fn closeSock fd long to void
+  if ge fd 0
+    p64 0 ulong fd
+    z = libcall get fnT 3 rg 0 128
+  end
+end
+
+fn tcpConnectSpark to long
+  p64 0 2
+  p64 8 1
+  p64 16 0
+  sfd = libcall get fnT 10 rg 0 128
+  if lt sfd 0
+    ret neg long 1
+  end
+  setSockOptI32 ulong sfd 65535 4130 1
+  setSockTimeout ulong sfd 4102 300
+  setSockTimeout ulong sfd 4101 60
+  for i ulong 16
+    put saBuf i 0
+  end
+  put saBuf 0 16
+  put saBuf 1 2
+  port = get sparkPort 0
+  put saBuf 2 uchar and shr port 8 255
+  put saBuf 3 uchar and port 255
+  put saBuf 4 get sparkIp 0
+  put saBuf 5 get sparkIp 1
+  put saBuf 6 get sparkIp 2
+  put saBuf 7 get sparkIp 3
+  p64 0 ulong sfd
+  p64 8 ulong libptr saBuf 0 16
+  p64 16 16
+  cr = libcall get fnT 12 rg 0 128
+  if lt cr 0
+    closeSock sfd
+    ret neg long 1
+  end
+  ret sfd
+end
+
+fn tcpSendAll fd ulong ptr ulong n ulong to bool
+  sent = ulong 0
+  while lt sent n bound 8388608
+    p64 0 fd
+    p64 8 add ptr sent
+    p64 16 sub n sent
+    p64 24 0
+    r = libcall get fnT 13 rg 0 128
+    if le r 0
+      ret false
+    end
+    sent = add sent ulong r
+  end
+  ret true
+end
+
+fn httpFindRespHdrEnd tot ulong to ulong
+  lim = tot
+  if gt lim 16384
+    lim = ulong 16384
+  end
+  for i ulong lim bound 16384
+    c0 = get respBuf i
+    if and eq c0 13 le add i 4 tot
+      if and eq get respBuf add i 1 10 and eq get respBuf add i 2 13 eq get respBuf add i 3 10
+        ret add i 4
+      end
+    end
+    if and eq c0 10 le add i 2 tot
+      if eq get respBuf add i 1 10
+        ret add i 2
+      end
+    end
+  end
+  ret 0
+end
+
+fn httpMatchRespCl pos ulong hdrEnd ulong to bool
+  n = len sPatRespCl
+  if gt add pos n hdrEnd
+    ret false
+  end
+  for i ulong n bound 32
+    c = get respBuf add pos i
+    if and ge c 65 le c 90
+      c = add c 32
+    end
+    if ne c get sPatRespCl i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn httpParseRespCl hdrEnd ulong to long
+  p = ulong 0
+  while lt p hdrEnd bound 16384
+    ls = p
+    while lt p hdrEnd bound 16384
+      if eq get respBuf p 10
+        break
+      end
+      p = add p 1
+    end
+    lePos = p
+    if lt p hdrEnd
+      p = add p 1
+    end
+    if httpMatchRespCl ls hdrEnd
+      q = add ls len sPatRespCl
+      while lt q lePos bound 64
+        c = get respBuf q
+        if and ne c 32 ne c 9
+          break
+        end
+        q = add q 1
+      end
+      v = ulong 0
+      got = false
+      while lt q lePos bound 32
+        c = get respBuf q
+        if and ge c 48 le c 57
+          v = add mul v 10 ulong sub c 48
+          got = true
+        else
+          break
+        end
+        q = add q 1
+      end
+      if got
+        ret long v
+      end
+    end
+  end
+  ret neg long 1
+end
+
+fn tcpRecvAllResp fd ulong to ulong
+  tot = ulong 0
+  hdrEnd = ulong 0
+  wantTot = ulong 0
+  hasCl = false
+  for iter ulong 65536
+    if ge tot sub RESP_CAP 64
+      break
+    end
+    want = sub sub RESP_CAP 64 tot
+    if gt want 65536
+      want = ulong 65536
+    end
+    p64 0 fd
+    p64 8 add ulong libptr respBuf 0 RESP_CAP tot
+    p64 16 want
+    p64 24 0
+    r = libcall get fnT 14 rg 0 128
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+    if eq hdrEnd 0
+      hdrEnd = httpFindRespHdrEnd tot
+      if gt hdrEnd 0
+        cl = httpParseRespCl hdrEnd
+        if ge cl 0
+          hasCl = true
+          wantTot = add hdrEnd ulong cl
+        end
+      end
+    end
+    if and hasCl ge tot wantTot
+      break
+    end
+    if and not hasCl gt hdrEnd 0
+      if ge tot add hdrEnd 5
+        if and eq get respBuf sub tot 5 48 and eq get respBuf sub tot 4 13 and eq get respBuf sub tot 3 10 and eq get respBuf sub tot 2 13 eq get respBuf sub tot 1 10
+          break
+        end
+      end
+    end
+  end
+  put respLen 0 tot
+  ret tot
+end
+
+fn httpParseStatus hdrEnd ulong to ulong
+  p = ulong 0
+  while lt p hdrEnd bound 64
+    if eq get respBuf p 32
+      p = add p 1
+      break
+    end
+    p = add p 1
+  end
+  code = ulong 0
+  for i ulong 3
+    if lt add p i hdrEnd
+      c = get respBuf add p i
+      if and ge c 48 le c 57
+        code = add mul code 10 ulong sub c 48
+      end
+    end
+  end
+  ret code
+end
+
+fn httpIsChunked hdrEnd ulong to bool
+  pl = len sPatChunked
+  if gt pl hdrEnd
+    ret false
+  end
+  lim = add sub hdrEnd pl 1
+  for i ulong lim bound 16384
+    ok = true
+    for j ulong pl bound 16
+      c = get respBuf add i j
+      if and ge c 65 le c 90
+        c = add c 32
+      end
+      if ne c get sPatChunked j
+        ok = false
+        break
+      end
+    end
+    if ok
+      ret true
+    end
+  end
+  ret false
+end
+
+fn httpDechunkInPlace bodyS ulong tot ulong to ulong
+  src = bodyS
+  dst = bodyS
+  for iter ulong 65536
+    if ge src tot
+      break
+    end
+    sz = ulong 0
+    gotHex = false
+    while lt src tot bound 32
+      c = get respBuf src
+      if or eq c 13 or eq c 10 eq c 59
+        break
+      end
+      if and ge c 48 le c 57
+        sz = add mul sz 16 ulong sub c 48
+        gotHex = true
+      else
+        if and ge c 65 le c 70
+          sz = add mul sz 16 add 10 ulong sub c 65
+          gotHex = true
+        else
+          if and ge c 97 le c 102
+            sz = add mul sz 16 add 10 ulong sub c 97
+            gotHex = true
+          end
+        end
+      end
+      src = add src 1
+    end
+    while lt src tot bound 256
+      c = get respBuf src
+      src = add src 1
+      if eq c 10
+        break
+      end
+    end
+    if or not gotHex eq sz 0
+      break
+    end
+    for k ulong sz bound 2097152
+      if ge src tot
+        break
+      end
+      put respBuf dst get respBuf src
+      dst = add dst 1
+      src = add src 1
+    end
+    if and lt src tot eq get respBuf src 13
+      src = add src 1
+    end
+    if and lt src tot eq get respBuf src 10
+      src = add src 1
+    end
+  end
+  ret dst
+end
+
+fn buildPostHdr bodyLen ulong to ulong
+  p = ulong 0
+  for i ulong len sHPost bound 256
+    c = get sHPost i
+    if eq c 10
+      put httpHdrBuf p 13
+      p = add p 1
+    end
+    put httpHdrBuf p c
+    p = add p 1
+  end
+  tmp = new uchar 32 0
+  if eq bodyLen 0
+    put httpHdrBuf p 48
+    p = add p 1
+  else
+    n = ulong 0
+    cur = bodyLen
+    while gt cur 0 bound 24
+      put tmp n uchar add 48 rem cur 10
+      cur = div cur 10
+      n = add n 1
+    end
+    for i ulong n bound 24
+      put httpHdrBuf p get tmp sub sub n 1 i
+      p = add p 1
+    end
+  end
+  put httpHdrBuf p 13
+  put httpHdrBuf add p 1 10
+  put httpHdrBuf add p 2 13
+  put httpHdrBuf add p 3 10
+  p = add p 4
+  put httpHdrLen 0 p
+  ret p
+end
+
+fn sparkGetHealth to bool
+  sfd = tcpConnectSpark
+  if lt sfd 0
+    ret false
+  end
+  p = ulong 0
+  for i ulong len sHGetHealth bound 128
+    c = get sHGetHealth i
+    if eq c 10
+      put httpHdrBuf p 13
+      p = add p 1
+    end
+    put httpHdrBuf p c
+    p = add p 1
+  end
+  ok = tcpSendAll ulong sfd ulong libptr httpHdrBuf 0 1024 p
+  if not ok
+    closeSock sfd
+    ret false
+  end
+  tot = tcpRecvAllResp ulong sfd
+  closeSock sfd
+  if eq tot 0
+    ret false
+  end
+  hEnd = httpFindRespHdrEnd tot
+  if eq hEnd 0
+    ret false
+  end
+  st = httpParseStatus hEnd
+  put httpStatus 0 st
+  put httpBodyStart 0 hEnd
+  put httpBodyEnd 0 tot
+  ret eq st 200
+end
+
+fn sparkPostChatOnce to bool
+  bodyLen = get reqLen 0
+  hLen = buildPostHdr bodyLen
+  sfd = tcpConnectSpark
+  if lt sfd 0
+    put httpStatus 0 0
+    ret false
+  end
+  ok1 = tcpSendAll ulong sfd ulong libptr httpHdrBuf 0 1024 hLen
+  ok2 = false
+  if ok1
+    ok2 = tcpSendAll ulong sfd ulong libptr reqBuf 0 REQ_CAP bodyLen
+  end
+  if not ok2
+    closeSock sfd
+    put httpStatus 0 0
+    ret false
+  end
+  tot = tcpRecvAllResp ulong sfd
+  closeSock sfd
+  if eq tot 0
+    put httpStatus 0 0
+    ret false
+  end
+  hEnd = httpFindRespHdrEnd tot
+  if eq hEnd 0
+    put httpStatus 0 0
+    ret false
+  end
+  st = httpParseStatus hEnd
+  put httpStatus 0 st
+  bEnd = tot
+  if httpIsChunked hEnd
+    bEnd = httpDechunkInPlace hEnd tot
+  end
+  put httpBodyStart 0 hEnd
+  put httpBodyEnd 0 bEnd
+  ret eq st 200
+end
+
+fn sparkPostChatWithRetry to bool
+  for attempt ulong 30
+    if sparkPostChatOnce
+      ret true
+    end
+    st = get httpStatus 0
+    if ne st 503
+      ret false
+    end
+    outStr sMsgWait503
+    sleepUs 3000000
+  end
+  ret false
+end
