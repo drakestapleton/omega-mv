@@ -1,0 +1,253 @@
+note ======== src/io.om: storage, exit codes, messages, input source, output sink ========
+note Every buffer is a fixed global; no array is longer than 32768 elements and all globals together
+note stay below 65536 bytes (profile rule B3 sizes). Nothing ever holds a whole file.
+note Exit codes (README "Exit codes" is the same table): 0 done, 1 usage, 2 cannot open input,
+note 3 read error, 4 write error, 5 cannot create output, 10..22 DEFLATE, 30..32 zlib, 40..53 zip.
+
+const WSIZE ulong 32768
+const WMASK ulong 32767
+const ISIZE ulong 16384
+const NAMEMAX ulong 4095
+const OUTMAX ulong 4294967295
+const ENTMAX ulong 1073741824
+
+note win: the 32 KiB sliding window, which is also the output staging buffer (flushed when full).
+global win uchar 32768
+note ibuf: compressed or stored input, refilled 16 KiB at a time (read on stdin, pread on a file range).
+global ibuf uchar 16384
+global crctab uint 256
+note Huffman tables: hcnt[16*t + l] codes of length l, hsym[288*t + k] symbols in canonical order;
+note t = 0 literal/length (or the code-length code), t = 1 distance. hlen holds code lengths:
+note 0..287 literal/length, then distance lengths, 320..338 the code-length code.
+global hcnt ushort 32
+global hsym ushort 320
+global hoff ushort 16
+global hlen uchar 340
+global ord uchar 19
+global lbase ushort 29
+global lext uchar 29
+global dbase ushort 30
+global dext uchar 30
+note htyp: 1 when the fixed tables are built in hcnt/hsym, else 0.
+global htyp ulong 1
+
+note input source: imode 0 = read(ifd) until end of file, 1 = pread(ifd) of irem bytes from ioff.
+global ifd ulong 1
+global imode ulong 1
+global ioff ulong 1
+global irem ulong 1
+global ipos ulong 1
+global iend ulong 1
+global bitb ulong 1
+global bitn ulong 1
+
+note output sink: ofd < 0 discards; wpos = bytes waiting in win; otot = bytes out in this stream;
+note olim = most bytes allowed; omode 1 = a zip entry (limit = stated size, code 53) else code 22;
+note ock bit 0 = CRC-32, bit 1 = Adler-32.
+global ofd long 1
+global wpos ulong 1
+global otot ulong 1
+global olim ulong 1
+global omode ulong 1
+global ock ulong 1
+global crcv uint 1
+global ada ulong 1
+global adb ulong 1
+
+note cleanup: when ocl is 1, fail unlinks the partly written file opath[0 .. opl) before it exits.
+global ocl ulong 1
+global opath uchar 4096
+global opl ulong 1
+
+text tpref "ozip: "
+text tnl "\n"
+
+fn say t view uchar * to void
+r = write 1 t 0 len t
+end
+
+fn warn t view uchar * to void
+r = write 2 t 0 len t
+end
+
+note fail: one stderr line "ozip: MESSAGE", remove a partly written output file, exit with code c.
+fn fail c int m view uchar * to void
+if eq get ocl 0 1
+put ocl 0 0
+r = unlink opath 0 get opl 0
+end
+warn tpref
+warn m
+warn tnl
+exit c
+end
+
+text tread "read error"
+text twrite "write error"
+text tshort "input ends early"
+text tbig "output above the bound"
+text tesize "entry is longer than its stated size"
+
+note ---- input ----
+fn infill to ulong
+if eq get imode 0 0
+r = read int get ifd 0 ibuf 0 ISIZE
+if lt r 0
+fail 3 tread
+ret 0
+end
+put ipos 0 0
+put iend 0 ulong r
+ret ulong r
+end
+n = get irem 0
+if gt n ISIZE
+n = ISIZE
+end
+if eq n 0
+ret 0
+end
+r = pread int get ifd 0 ibuf 0 n long get ioff 0
+if lt r 0
+fail 3 tread
+ret 0
+end
+put ioff 0 add get ioff 0 ulong r
+put irem 0 sub get irem 0 ulong r
+put ipos 0 0
+put iend 0 ulong r
+ret ulong r
+end
+
+fn inbyte to ulong
+p = get ipos 0
+if ge p get iend 0
+n = infill
+if eq n 0
+fail 10 tshort
+ret 0
+end
+p = 0
+end
+put ipos 0 add p 1
+ret ulong get ibuf p
+end
+
+fn insrc fd ulong mode ulong off ulong n ulong to void
+put ifd 0 fd
+put imode 0 mode
+put ioff 0 off
+put irem 0 n
+put ipos 0 0
+put iend 0 0
+put bitb 0 0
+put bitn 0 0
+end
+
+note ---- output ----
+fn woutfd n ulong to void
+if lt get ofd 0 0
+ret
+end
+o = ulong 0
+while lt o n bound 1000000
+r = write int get ofd 0 win o sub n o
+if le r 0
+fail 4 twrite
+ret
+end
+o = add o ulong r
+end
+end
+
+fn crcwin n ulong to void
+c = get crcv 0
+i = ulong 0
+while lt i n bound 32768
+c = xor get crctab and xor c uint get win i 255 shr c 8
+i = add i 1
+end
+put crcv 0 c
+end
+
+fn adwin n ulong to void
+a = get ada 0
+b = get adb 0
+i = ulong 0
+while lt i n bound 32768
+a = add a ulong get win i
+b = add b a
+i = add i 1
+end
+put ada 0 rem a 65521
+put adb 0 rem b 65521
+end
+
+note wflush: checksum and write win[0 .. n), then the window is empty again.
+fn wflush n ulong to void
+k = get ock 0
+if eq and k 1 1
+crcwin n
+end
+if eq and k 2 2
+adwin n
+end
+wout n
+put wpos 0 0
+end
+
+fn ofail to void
+if eq get omode 0 1
+fail 53 tesize
+ret
+end
+fail 22 tbig
+end
+
+fn outb v ulong to void
+t = add get otot 0 1
+if gt t get olim 0
+ofail
+ret
+end
+put otot 0 t
+p = get wpos 0
+put win p uchar v
+p = add p 1
+if eq p WSIZE
+wflush WSIZE
+ret
+end
+put wpos 0 p
+end
+
+fn osink fd long lim ulong mode ulong ck ulong to void
+put ofd 0 fd
+put olim 0 lim
+put omode 0 mode
+put ock 0 ck
+put wpos 0 0
+put otot 0 0
+put crcv 0 4294967295
+put ada 0 1
+put adb 0 0
+end
+
+note ---- number text ----
+fn sayhex v ulong w ulong to void
+b = new uchar 24 0
+e = tx_fhex v w b 0
+r = write 1 b 0 ulong e
+end
+
+fn saydec v ulong w ulong to void
+b = new uchar 24 0
+k = tx_ndig v 10
+o = ulong 0
+while lt add o k w bound 24
+put b o 32
+o = add o 1
+end
+e = tx_fput v 10 k b o
+r = write 1 b 0 ulong e
+end

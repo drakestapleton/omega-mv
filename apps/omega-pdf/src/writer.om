@@ -1,0 +1,995 @@
+note src/writer.om: S3 page copying, independently implemented from public ISO 32000-1:2008.
+note 7.3.3 integers are decimal; reals retain core's original lexical token, including compressed objects.
+note 7.3.4.3 strings are hexadecimal with identical decoded bytes; 7.3.5 names escape delimiters/# as #hh.
+note 7.3.8.1/7.3.8.2 streams retain every encoded byte, even unsupported image filters; Length is direct.
+note External stream F is refused 67, never silently copied as an empty internal stream.
+note 7.3.10 references are resolved by core (including generation checks/compressed objects); new object
+note numbers are assigned by resolved node identity, all generation zero. Cyclic indirect graphs terminate
+note through the already-assigned map. Dangling/free/wrong-generation references become null per 7.3.10.
+note References to selected pages map to their new numbers. References to other source pages become null;
+note source Pages/Catalog references bind to new objects 1/2 instead of traversing old page trees. Reached
+note ObjStm/XRef structural containers are refused 67 rather than copying obsolete embedded references.
+note 7.7.3.2/7.7.3.3/7.7.3.4: walk downward through Kids, never Parent; materialize inherited MediaBox,
+note CropBox, Resources, Rotate on each page, replacing its Parent. Preserve other reached object values.
+note 7.5.2 binary header, 7.5.4 classic xref (20-byte CRLF entries), 7.5.5 fresh Size/Root trailer.
+note Pass 0 resolves and measures before creating output; pass 1 repeats and writes. O_EXCL never overwrites.
+note pquit calls wrcleanup: only unlink if pathname still identifies the file created here. This is a
+note best-effort identity check, not protection against an adversarial concurrent rename after lstat.
+note Vendor ocl stays zero: a changed input causing a vendor zlib failure during pass 1 can leave partial
+note OUT with a nonzero exit (10..32). Inputs must remain unchanged across passes. No decoding of copied
+note stream bodies is requested; core alone may decode object streams for resolving compressed objects.
+note Bounds: core's 262144 node pool, 4096 pages/input, 65535 output object numbers (including two roots),
+note 4095 input files, 64 nested value levels, 64 page-tree levels, 4194304 work steps/input/pass,
+note 10-digit total output length/offset, stream length at most 2^40 bytes. Each bound refuses 63.
+note Source names/strings/numeric lexemes must fit the 16MiB core byte pool. No f64 reserialization.
+note Core representation is src/core.om; the compiler and vendor pins are in PIN. This unit owns only writer.om.
+
+const WRNODES ulong 262144
+const WRNUL ulong 4294967295
+const WRMAXO ulong 65535
+const WRWORK ulong 4194304
+const WROFFX ulong 9999999999
+const WRSLEN ulong 1099511627776
+
+global wrnew ulong 262144
+global wrpg uchar 262144
+global wrvis uchar 262144
+global wrimb ulong 262144
+global wricb ulong 262144
+global wrires ulong 262144
+global wrirot ulong 262144
+note Inherited MediaBox/CropBox/Resources/Rotate node IDs, four per tree level.
+global wrstk ulong 256
+note Queue node and (page index + 1; zero means ordinary copied object).
+global wrq ulong 65536
+global wrqp ulong 65536
+global wrqh ulong 1
+global wrqt ulong 1
+global wroff ulong 65536
+global wrkids ulong 65536
+global wrnkid ulong 1
+global wrnobj ulong 1
+global wrob uchar 65536
+global wrobn ulong 1
+global wrcb uchar 65536
+global wrpos ulong 1
+global wrcol ulong 1
+global wrfd int 1
+global wrpass ulong 1
+global wrfsz ulong 1
+global wrwk ulong 1
+global wractive ulong 1
+global wrident uchar 16
+
+text wkpar "Parent"
+text wkmb "MediaBox"
+text wkcb "CropBox"
+text wkres "Resources"
+text wkrot "Rotate"
+text wkkids "Kids"
+text wkpages "Pages"
+text wkpage "Page"
+text wkcat "Catalog"
+text wkobjs "ObjStm"
+text wkxref "XRef"
+text wktype "Type"
+text wklen "Length"
+text wkf "F"
+text wthead "%PDF-1.7\n%"
+text wtobj " 0 obj\n"
+text wtend "\nendobj\n"
+text wtref " 0 R"
+text wtnull "null"
+text wttrue "true"
+text wtfalse "false"
+text wtdopen "<<"
+text wtdclose "\n>>"
+text wtlen "\n/Length "
+text wtstrm "\n>>\nstream\n"
+text wtends "\nendstream"
+text wtmb "\n/MediaBox "
+text wtcb "\n/CropBox "
+text wtres "\n/Resources "
+text wtrot "\n/Rotate "
+text wtempty "<< >>"
+text wtpar "\n/Parent 1 0 R\n>>"
+text wtpages "1 0 obj\n<< /Type /Pages /Count "
+text wtkids "\n/Kids ["
+text wtkend "]\n>>\nendobj\n"
+text wtcat "2 0 obj\n<< /Type /Catalog /Pages 1 0 R >>\nendobj\n"
+text wtxref "xref\n0 "
+text wtfree "0000000000 65535 f"
+text wtinuse " 00000 n"
+text wttrail "trailer\n<< /Size "
+text wtroot " /Root 2 0 R >>\nstartxref\n"
+text wteof "\n%%EOF\n"
+text wmusage "split or merge: page range or input list is not valid"
+text wmpath "output path is empty or longer than 4095 bytes"
+text wmexist "cannot create the output file (it must not exist already)"
+text wmnode "node id outside the core pool"
+text wmwork "copy graph cycle or work above 4194304 steps for one input"
+text wmobjs "more than 65535 output object numbers"
+text wmpgs "more than 65535 output pages"
+text wminput "more than 4095 input files"
+text wmdeep "object nesting deeper than 64"
+text wmtree "page tree cycle or depth above 64 levels"
+text wmoff "output length above the 10-digit cross-reference limit"
+text wmpgtw "a page object appears twice in the page tree"
+text wmnopg "no pages to write"
+text wmmiss "page dictionary or effective MediaBox missing"
+text wmkey "dictionary key is not a name"
+text wmodd "dictionary key without a value"
+text wmtype "unknown object type"
+text wmdstr "stream as a direct object"
+text wmext "stream data in an external file (F) is not copied"
+text wmnumb "real numeric token missing from core byte pool"
+text wmcont "reference to source ObjStm or XRef container is not copyable"
+text wmslen "stream longer than 2^40 bytes"
+text wmpast "stream data past the end of the input file"
+text wmread "read error while copying stream data"
+text wmwrite "write error on the output file"
+text wmstat "cannot stat the input file"
+text wmpgcnt "input page count above 4096"
+text wmbytes "object byte span outside the core byte pool"
+
+note Output buffered writes; each successful iteration advances at least one byte.
+fn wrflush to void
+n = get wrobn 0
+s = ulong 0
+while lt s n bound 65537
+r = write get wrfd 0 wrob s sub n s
+if le r 0
+pquit 68 wmwrite
+ret
+end
+s = add s ulong r
+end
+put wrobn 0 0
+end
+
+fn wrcbout n ulong to void
+s = ulong 0
+while lt s n bound 65537
+r = write get wrfd 0 wrcb s sub n s
+if le r 0
+pquit 68 wmwrite
+ret
+end
+s = add s ulong r
+end
+end
+
+fn wrbyte b ulong to void
+if ge get wrpos 0 WROFFX
+pquit 63 wmoff
+ret
+end
+put wrpos 0 add get wrpos 0 1
+if eq b 10
+put wrcol 0 0
+else
+put wrcol 0 add get wrcol 0 1
+end
+if eq get wrpass 0 1
+n = get wrobn 0
+put wrob n uchar b
+put wrobn 0 add n 1
+if eq add n 1 65536
+wrflush
+end
+end
+end
+
+fn wrstr s view uchar * to void
+for i ulong len s bound 65536
+wrbyte ulong get s i
+end
+end
+
+fn wrsep to void
+if gt get wrcol 0 200
+wrbyte 10
+else
+wrbyte 32
+end
+end
+
+fn wrdec v ulong to void
+b = new uchar 24 0
+x = v
+k = ulong 0
+while true bound 21
+put b k uchar add rem x 10 48
+k = add k 1
+x = div x 10
+if eq x 0
+break
+end
+end
+while gt k 0 bound 21
+k = sub k 1
+wrbyte ulong get b k
+end
+end
+
+fn wrint v long to void
+if lt v 0
+wrbyte 45
+w = add v 1
+u = ulong neg w
+wrdec add u 1
+else
+wrdec ulong v
+end
+end
+
+fn wrpad10 v ulong to void
+b = new uchar 10 0
+x = v
+for i ulong 10
+put b sub 9 i uchar add rem x 10 48
+x = div x 10
+end
+for j ulong 10
+wrbyte ulong get b j
+end
+end
+
+fn wrhex2 c ulong to void
+h = shr c 4
+if lt h 10
+wrbyte add h 48
+else
+wrbyte add h 55
+end
+l = and c 15
+if lt l 10
+wrbyte add l 48
+else
+wrbyte add l 55
+end
+end
+
+fn wrreg c ulong to bool
+if or lt c 33 gt c 126
+ret false
+end
+if or or eq c 35 eq c 37 or eq c 40 eq c 41
+ret false
+end
+if or or eq c 47 eq c 60 or eq c 62 eq c 91
+ret false
+end
+if or or eq c 93 eq c 123 eq c 125
+ret false
+end
+ret true
+end
+
+note Guard every pbytes span before reading it, using subtraction to avoid wraparound.
+fn wrspan n ulong to void
+s = get pstart n
+k = get plen n
+if gt s 16777216
+pquit 63 wmbytes
+ret
+end
+if gt k sub ulong 16777216 s
+pquit 63 wmbytes
+end
+end
+
+fn wrname n ulong to void
+wrspan n
+s = get pstart n
+k = get plen n
+wrbyte 47
+for i ulong k bound 16777217
+c = ulong get pbytes add s i
+if wrreg c
+wrbyte c
+else
+wrbyte 35
+wrhex2 c
+end
+end
+end
+
+fn wrhexs n ulong to void
+wrspan n
+s = get pstart n
+k = get plen n
+wrbyte 60
+for i ulong k bound 16777217
+if gt get wrcol 0 200
+wrbyte 10
+end
+wrhex2 ulong get pbytes add s i
+end
+wrbyte 62
+end
+
+note Type4 lexical bytes retained by core rather than round-tripping through preal/f64.
+fn wrnumeric n ulong to void
+wrspan n
+s = get pstart n
+k = get plen n
+if eq k 0
+pquit 67 wmnumb
+ret
+end
+for i ulong k bound 16777217
+wrbyte ulong get pbytes add s i
+end
+end
+
+fn wrtick to void
+w = add get wrwk 0 1
+put wrwk 0 w
+if gt w WRWORK
+pquit 63 wmwork
+end
+end
+
+fn wrnode n ulong to void
+if ge n WRNODES
+pquit 63 wmnode
+end
+end
+
+fn wralloc to ulong
+n = get wrnobj 0
+if gt n WRMAXO
+pquit 63 wmobjs
+ret 0
+end
+put wrnobj 0 add n 1
+ret n
+end
+
+fn wrpush d ulong ix ulong to void
+h = get wrqt 0
+if ge h 65536
+pquit 63 wmobjs
+ret
+end
+put wrq h d
+put wrqp h ix
+put wrqt 0 add h 1
+end
+
+fn wrkid num ulong to void
+k = get wrnkid 0
+if ge k WRMAXO
+pquit 63 wmpgs
+ret
+end
+put wrkids k num
+put wrnkid 0 add k 1
+end
+
+fn wrmark num ulong to void
+put wroff num get wrpos 0
+end
+
+note Return structural replacement number, WRNUL if source page absent, or zero for ordinary objects.
+note A source ObjStm/XRef container is never copied: its embedded references cannot be renumbered raw.
+fn wrstruct u ulong to ulong
+if eq get wrpg u 1
+ret WRNUL
+end
+k = get ptype u
+if or eq k 8 eq k 10
+y = pget u wktype
+if pne y wkpage
+ret WRNUL
+end
+if pne y wkpages
+ret 1
+end
+if pne y wkcat
+ret 2
+end
+a = pne y wkobjs
+b = pne y wkxref
+if or a b
+pquit 67 wmcont
+ret 0
+end
+end
+ret 0
+end
+
+fn wrmap u ulong to ulong
+if eq u 0
+ret 0
+end
+wrnode u
+x = get wrnew u
+if eq x WRNUL
+ret 0
+end
+if ne x 0
+ret x
+end
+x = wrstruct u
+if ne x 0
+put wrnew u x
+if eq x WRNUL
+ret 0
+end
+ret x
+end
+x = wralloc
+put wrnew u x
+wrpush u 0
+ret x
+end
+
+fn wrref v ulong to void
+u = pderef v
+x = wrmap u
+if eq x 0
+wrstr wtnull
+ret
+end
+wrdec x
+wrstr wtref
+end
+
+note One direct value; indirect refs queue objects instead of recursively following them.
+fn wrval v ulong dep ulong to void
+wrtick
+if gt dep 64
+pquit 63 wmdeep
+ret
+end
+if eq v 0
+wrstr wtnull
+ret
+end
+wrnode v
+k = get ptype v
+if eq k 1
+wrstr wtnull
+ret
+end
+if eq k 2
+if ne get pnum v 0
+wrstr wttrue
+else
+wrstr wtfalse
+end
+ret
+end
+if eq k 3
+wrint get pnum v
+ret
+end
+if eq k 4
+wrnumeric v
+ret
+end
+if eq k 5
+wrname v
+ret
+end
+if eq k 6
+wrhexs v
+ret
+end
+if eq k 7
+wrbyte 91
+c = get pfirst v
+j = ulong 0
+while ne c 0 bound 4194305
+if gt j 0
+wrsep
+end
+wrval c add dep 1
+j = add j 1
+c = get pnext c
+end
+wrbyte 93
+ret
+end
+if eq k 8
+x = wrstruct v
+if ne x 0
+if eq x WRNUL
+wrstr wtnull
+else
+wrdec x
+wrstr wtref
+end
+ret
+end
+wrstr wtdopen
+wrpairs v add dep 1 0
+wrstr wtdclose
+ret
+end
+if eq k 9
+wrref v
+ret
+end
+if eq k 10
+pquit 67 wmdstr
+ret
+end
+pquit 60 wmtype
+end
+
+note Dictionary skip mode 1: stream Length. Mode 2: page Parent and four inheritable attributes.
+fn wrskip c ulong mode ulong to bool
+if eq mode 1
+ret pne c wklen
+end
+if eq mode 2
+a = pne c wkpar
+b = pne c wkmb
+if or a b
+ret true
+end
+a = pne c wkcb
+b = pne c wkres
+if or a b
+ret true
+end
+ret pne c wkrot
+end
+ret false
+end
+
+fn wrpairs d ulong dep ulong mode ulong to void
+c = get pfirst d
+while ne c 0 bound 4194305
+wrtick
+wrnode c
+v = get pnext c
+if eq v 0
+pquit 60 wmodd
+ret
+end
+wrnode v
+if ne get ptype c 5
+pquit 60 wmkey
+ret
+end
+s = wrskip c mode
+if not s
+wrbyte 10
+wrname c
+wrbyte 32
+wrval v dep
+end
+c = get pnext v
+end
+end
+
+fn wrobj n ulong to void
+num = get wrnew n
+wrmark num
+wrdec num
+wrstr wtobj
+if eq get ptype n 10
+wrstrm n
+else
+wrval n 1
+end
+wrstr wtend
+end
+
+fn wrstrm n ulong to void
+f = pget n wkf
+if ne f 0
+pquit 67 wmext
+ret
+end
+wrstr wtdopen
+wrpairs n 2 1
+wrstr wtlen
+wrdec get pslen n
+wrstr wtstrm
+wrraw n
+wrstr wtends
+end
+
+note All copied streams remain raw. Pass 0 checks extent only; pass 1 copies with pread/short writes.
+fn wrraw n ulong to void
+o = get psoff n
+l = get pslen n
+if gt l WRSLEN
+pquit 63 wmslen
+ret
+end
+if gt o get wrfsz 0
+pquit 60 wmpast
+ret
+end
+if gt l sub get wrfsz 0 o
+pquit 60 wmpast
+ret
+end
+if gt l sub WROFFX get wrpos 0
+pquit 63 wmoff
+ret
+end
+if eq get wrpass 0 1
+wrflush
+s = ulong 0
+while lt s l bound 10000000000
+k = sub l s
+if gt k 65536
+k = ulong 65536
+end
+r = pread get pfd 0 wrcb 0 k long add o s
+if le r 0
+pquit 64 wmread
+ret
+end
+wrcbout ulong r
+s = add s ulong r
+end
+end
+put wrpos 0 add get wrpos 0 l
+put wrcol 0 1
+end
+
+note Emit the effective inherited attribute node, so indirect resource/box refs also get renumbered.
+fn wrpage n ulong to void
+num = get wrnew n
+wrmark num
+wrdec num
+wrstr wtobj
+wrstr wtdopen
+wrpairs n 2 2
+v = get wrimb n
+if eq v 0
+pquit 60 wmmiss
+ret
+end
+wrstr wtmb
+wrval v 2
+v = get wricb n
+if ne v 0
+wrstr wtcb
+wrval v 2
+end
+v = get wrires n
+wrstr wtres
+if ne v 0
+wrval v 2
+else
+wrstr wtempty
+end
+v = get wrirot n
+if ne v 0
+wrstr wtrot
+wrval v 2
+end
+wrstr wtpar
+wrstr wtend
+end
+
+note Downward inheritance walk; no Parent read at all. wrvis refuses a duplicate or cycle explicitly.
+fn wrwalk n ulong dep ulong to void
+wrtick
+if gt dep 63
+pquit 63 wmtree
+ret
+end
+d = pderef n
+if eq d 0
+ret
+end
+wrnode d
+if eq get wrvis d 1
+if eq get wrpg d 1
+pquit 67 wmpgtw
+else
+pquit 63 wmtree
+end
+ret
+end
+put wrvis d 1
+if ne get ptype d 8
+ret
+end
+b = mul dep 4
+v = ulong 0
+for k ulong 4
+v = ulong 0
+if gt dep 0
+v = get wrstk sub add b k 4
+end
+put wrstk add b k v
+end
+v = pget d wkmb
+if ne v 0
+put wrstk b v
+end
+v = pget d wkcb
+if ne v 0
+put wrstk add b 1 v
+end
+v = pget d wkres
+if ne v 0
+put wrstk add b 2 v
+end
+v = pget d wkrot
+if ne v 0
+put wrstk add b 3 v
+end
+if eq get wrpg d 1
+put wrimb d get wrstk b
+put wricb d get wrstk add b 1
+put wrires d get wrstk add b 2
+put wrirot d get wrstk add b 3
+ret
+end
+v = pget d wkkids
+c = pderef v
+if eq c 0
+ret
+end
+if ne get ptype c 7
+ret
+end
+e = get pfirst c
+while ne e 0 bound 4194305
+wrwalk e add dep 1
+e = get pnext e
+end
+end
+
+fn wrreset to void
+for i ulong WRNODES bound 262144
+put wrnew i 0
+put wrpg i 0
+put wrvis i 0
+put wrimb i 0
+put wricb i 0
+put wrires i 0
+put wrirot i 0
+end
+put wrqh 0 0
+put wrqt 0 0
+put wrwk 0 0
+end
+
+fn wrfile first ulong last ulong to void
+wrreset
+n = get pcount 0
+if gt n 4096
+pquit 63 wmpgcnt
+ret
+end
+if eq n 0
+ret
+end
+if or or eq first 0 gt first last gt last n
+pquit 1 wmusage
+ret
+end
+for i ulong n bound 4096
+d = get ppages i
+wrnode d
+if eq d 0
+pquit 60 wmmiss
+ret
+end
+put wrpg d 1
+end
+r = get proot 0
+k = pget r wkpages
+wrwalk k 0
+for j ulong add sub last first 1 bound 4096
+i = add sub first 1 j
+d = get ppages i
+if ne get wrnew d 0
+pquit 67 wmpgtw
+ret
+end
+x = wralloc
+put wrnew d x
+wrpush d add i 1
+wrkid x
+end
+while lt get wrqh 0 get wrqt 0 bound 65537
+h = get wrqh 0
+d = get wrq h
+ix = get wrqp h
+put wrqh 0 add h 1
+if gt ix 0
+wrpage d
+else
+wrobj d
+end
+end
+end
+
+fn wrstart to void
+put wrpos 0 0
+put wrobn 0 0
+put wrcol 0 0
+put wrnobj 0 3
+put wrnkid 0 0
+wrstr wthead
+wrbyte 226
+wrbyte 227
+wrbyte 207
+wrbyte 211
+wrbyte 10
+end
+
+note Linux AArch64 stat st_size at byte 48, little endian. Reject impossible signed-file offsets.
+fn wrfsize to void
+sb = new uchar 128 0
+r = fstat get pfd 0 sb 0 128
+if lt r 0
+pquit 64 wmstat
+ret
+end
+v = ulong 0
+for k ulong 8
+v = or shl v 8 ulong get sb sub 55 k
+end
+if gt v 9223372036854775807
+pquit 63 wmoff
+ret
+end
+put wrfsz 0 v
+end
+
+fn wrfinish to void
+k = get wrnkid 0
+if eq k 0
+pquit 67 wmnopg
+ret
+end
+wrmark 1
+wrstr wtpages
+wrdec k
+wrstr wtkids
+for i ulong k bound 65536
+if gt i 0
+wrsep
+end
+wrdec get wrkids i
+wrstr wtref
+end
+wrstr wtkend
+wrmark 2
+wrstr wtcat
+x = get wrpos 0
+n = get wrnobj 0
+wrstr wtxref
+wrdec n
+wrbyte 10
+wrstr wtfree
+wrbyte 13
+wrbyte 10
+for j ulong sub n 1 bound 65536
+wrpad10 get wroff add j 1
+wrstr wtinuse
+wrbyte 13
+wrbyte 10
+end
+wrstr wttrail
+wrdec n
+wrstr wtroot
+wrdec x
+wrstr wteof
+end
+
+fn wrbegin outarg ulong to void
+put ocl 0 0
+put wractive 0 0
+r = argread outarg opath 0 4096
+if or le r 0 ge r 4096
+pquit 5 wmpath
+ret
+end
+put opl 0 ulong r
+end
+
+note Cleanup hook called by core pquit. Do not remove a path that no longer has the created dev/inode.
+note A failed lstat leaves the partial file rather than risking deletion of an unrelated replacement.
+fn wrcleanup to void
+sb = new uchar 128 0
+if eq get wractive 0 0
+ret
+end
+put wractive 0 0
+r = lstat opath 0 get opl 0 sb 0 128
+same = eq r 0
+if same
+for i ulong 16
+if ne get sb i get wrident i
+same = false
+end
+end
+end
+if same
+r = unlink opath 0 get opl 0
+end
+r = fclose get wrfd 0
+end
+
+note O_WRONLY|O_CREAT|O_EXCL = 193, mode 0644. Never reopen/truncate an existing output.
+fn wrcreate to void
+sb = new uchar 128 0
+fd = fopen opath 0 get opl 0 193 420
+if lt fd 0
+pquit 5 wmexist
+ret
+end
+put wrfd 0 int fd
+r = fstat int fd sb 0 128
+if lt r 0
+r = fclose int fd
+pquit 68 wmwrite
+ret
+end
+for i ulong 16
+put wrident i get sb i
+end
+put wractive 0 1
+end
+
+fn wrclose to void
+wrflush
+r = fclose get wrfd 0
+if lt r 0
+pquit 68 wmwrite
+ret
+end
+put wractive 0 0
+end
+
+fn wsplit first ulong last ulong outarg ulong to void
+if or or eq first 0 gt first last gt last get pcount 0
+pquit 1 wmusage
+ret
+end
+wrbegin outarg
+for k ulong 2
+put wrpass 0 k
+if eq k 1
+wrcreate
+end
+wrstart
+wrfsize
+wrfile first last
+wrfinish
+end
+wrclose
+end
+
+fn wmerge outarg ulong firstarg ulong argc ulong to void
+if ge firstarg argc
+pquit 1 wmusage
+ret
+end
+if gt sub argc firstarg 4095
+pquit 63 wminput
+ret
+end
+wrbegin outarg
+for k ulong 2
+put wrpass 0 k
+if eq k 1
+wrcreate
+end
+wrstart
+for j ulong sub argc firstarg bound 4095
+popen add firstarg j
+wrfsize
+wrfile 1 get pcount 0
+pclose
+end
+wrfinish
+end
+wrclose
+end
