@@ -1,4 +1,4 @@
-# ![Omega 1.0. The language of Open Intelligence. Grown from 408 bytes. Engineered by one human for AI. Built for independent verification. Don’t trust me. You can check it yourself. Every. Single. Byte.](docs/img/launch/omega.png "Don’t trust me. You can check it yourself. Every. Single. Byte.")
+# ![Omega 1.1. The Language of Open Intelligence. AArch64 starts with 408 bytes. x86-64 starts with 328 bytes. Engineered by one human for AI. Built for independent verification. Don’t trust me. You can check it yourself. Every. Single. Byte.](docs/img/launch/omega.png "Don’t trust me. You can check it yourself. Every. Single. Byte.")
 
 <p align="center">
   <a href="#why-omega"><b>Why Omega</b></a> ·
@@ -14,7 +14,11 @@
 
 ## Why Omega
 
-**Omega is the language of intelligence: one inspectable toolchain from 408 bytes of hand-written machine code to bare CPU and GPU silicon.**
+**Omega is the language of intelligence. You can trace its compiler from hand-written machine code to the instructions that run on your CPU or GPU.**
+
+On Linux, the first program is [408 bytes on AArch64](seed/rung0/seed0.hex) or [328 bytes on x86-64](seed/substrate/m2_multi_isa/seed0_x86_64.hex). Each program builds the next stage until the compiler can rebuild itself.
+
+[Download Omega 1.1.0](https://github.com/drakestapleton/omega-mv/releases/tag/v1.1.0) · [Rebuild on x86-64 Linux or WSL 2](seed/x86_64/README.md) · [Test two GTX 1080 Ti cards](tools/pascal/CHECKLIST.md)
 
 Today, AI runs on a fragile pile of Python glue, C++ wrappers, proprietary CUDA and ROCm binaries, and massive C toolchains that almost nobody can audit end to end. Every time you switch chip vendors, you rebuild the stack from scratch.
 
@@ -24,7 +28,7 @@ This repository is the foundation for **AienOS** (an operating system written in
 
 | Pillar | What it replaces | What lives here |
 | --- | --- | --- |
-| **Auditable compiler** | Opaque multi-million-line C/C++ toolchains | [408-byte seed](seed/rung0/seed0.hex) growing through [four independent bootstrap strands](seed/helix/README.md) to one self-hosted compiler (`seed/omc/`) |
+| **Auditable compiler** | Opaque multi-million-line C/C++ toolchains | [Four AArch64 bootstrap paths](seed/helix/README.md) and a [native x86-64 bootstrap](seed/x86_64/README.md) for the self-hosted compiler (`seed/omc/`) |
 | **One compiler, many chips** | Separate CUDA, ROCm, and vendor SDK stacks | Unified `omc`/`omgc` and the [proof-carrying Tile compiler](gpu/tile/README.md) targeting `sm121`, `sm90`, `gfx942`, `intel-xe`, `spirv`, `wgsl`, and `tile-a64` |
 | **Trust built into the runtime** | Silent UB, uncheckable crashes, trust-me claims | Executable contracts (`requires`/`ensures`), [Time Portal checkpoint rewind](seed/ng/replay/README.md), and native Evidentia proofs (`proofs/flow/`) |
 | **Real AI and OS systems** | Python-only demos that stop at toys | [35B and 122B model serving](docs/evidence/do-m11-moe-35b-122b/SUMMARY.md), [Forge training](train/forge/README.md), [Omega HTTP/SSE](seed/net/README.md), and [Aienux](aienux/README.md) |
@@ -37,10 +41,10 @@ This repository is the foundation for **AienOS** (an operating system written in
 
 You do not need to memorize Omega syntax or compiler flags. Copy any prompt below straight into Codex, Claude Code, Gemini, Cursor, or any terminal coding agent.
 
-**1. Install Omega 1.0 and run the 5 starter lessons**
+**1. Install Omega 1.1 and run the 5 starter lessons**
 
 ```text
-Set up Omega 1.0 in this folder (or clone https://interplane.io/projects/omega-mv/repo.git into ./omega-mv).
+Use the Omega 1.1.0 source folder, or clone https://github.com/drakestapleton/omega-mv.git at tag v1.1.0 into ./omega-mv.
 Pick my host compiler: seed/out/omc-macos (Apple Silicon, check seed/out/omc-macos.sha256, prepend `target a64macos`, codesign compiled outputs), seed/out/omc (AArch64 Linux, check seed/out/omc.sha256), or seed/out/omc-x86_64 (x86-64 Linux/WSL 2, check seed/out/omc-x86_64.sha256, prepend `target x86linux`).
 Verify the SHA-256 first. Compile and run hello.om, arrays.om, contracts_ok.om, contract_requires.om (expect exit 109), and err03_unknown_name.om (expect compile error 3) from si/harness/examples/ in a temp folder, then clean up and show a table of outputs and exit codes.
 ```
@@ -53,7 +57,13 @@ Confirm it is 5,120 bytes with SHA-256 aba576c8146501ec3948ddb1d1be3986a023ff7dd
 Explain what `omgc --hxp` adds, report physical GPU execution as NOT_RUN unless a GB10 is authorized here, and delete /tmp/kernel.sass.
 ```
 
-**3. Verify every byte from the 408-byte seed (AArch64 Linux)**
+**3. Rebuild from the 328-byte seed (x86-64 Linux or WSL 2)**
+
+```text
+In a fresh Omega 1.1.0 source folder, run `sh seed/challenge/run.sh --tree .`. Check for CHALLENGE PASS, then compare build/seed/challenge/b/uni_stage2 with seed/out/omc-x86_64 using cmp. Report the digest and both exit codes.
+```
+
+**4. Verify every byte from the 408-byte seed (AArch64 Linux)**
 
 ```text
 In a disposable clone of https://interplane.io/projects/omega-mv/repo.git, copy seed/out/omc to /tmp/omc.before, verify sha256sum -c seed/out/omc.sha256, rebuild via `sh seed/omega-from-seed.sh`, and check byte equality with `cmp`.
@@ -174,12 +184,12 @@ chmod +x "$work/example" && { "$work/example"; echo "Exit status $?"; }
 
 [Compiler guide](docs/handbook/04-compiler-and-ir.md) · [Memory and safety](docs/handbook/05-memory-effects-and-safety.md) · [Language spec](docs/one_layer/OMEGESE.md) · [UXL checks](docs/UXL.md)
 
-### Four strands from 408 bytes
+### Four independent AArch64 bootstrap paths
 
 What happens if you build the same compiler four completely different ways? Each strand starts from its own ~400-byte seed and builds independent tools to compile the same [compiler source](seed/omc/omc.om).
 
 <p align="center">
-  <a href="seed/rung0/seed0.hex"><img width="49%" src="docs/img/launch/01-Monk.png" alt="Monk. The reference path starts with 408 bytes and uses 16 registers."></a>
+  <a href="seed/rung0/seed0.hex"><img width="49%" src="docs/img/launch/01-Monk.png" alt="Monk. The AArch64 reference path starts with 408 bytes and uses 16 registers."></a>
   <a href="seed/helix/rung2/omB2.b1"><img width="49%" src="docs/img/launch/02-Predator.png" alt="Predator. A 396-byte seed leads to a stack machine. Its optimizer searches for faster GPU code."></a>
 </p>
 <p align="center">
@@ -263,7 +273,7 @@ Open `http://127.0.0.1:PORT/health` for `{"ok":true}` and `/events` for three st
 
 ## Try Omega manually
 
-Start in your extracted `v1.0.0` release folder, or clone the signed repository:
+Start in the extracted [Omega 1.1.0 source archive](https://github.com/drakestapleton/omega-mv/releases/download/v1.1.0/omega-1.1.0.tar.gz). You can also clone the [canonical repository](https://interplane.io/drakestapleton/omega-mv) to follow development.
 
 ```sh
 git clone https://interplane.io/projects/omega-mv/repo.git omega-mv
@@ -314,7 +324,15 @@ Do not take our word for any build or benchmark. Check the exact digests below:
 | macOS Apple Silicon | `seed/out/omc-macos` | `seed/out/omgc-macos` | `23bb81013c1fa05381725ca55f76a94d8054e66049c0da97571cd2f8d93cc144` |
 | Linux x86-64 | `seed/out/omc-x86_64` | `seed/out/omgc-x86_64` | `bba1237726646b8fc24dc585f96c01578eec8f638a109077b0a3bcd197a481b7` |
 
-On AArch64 Linux, verify the shipped compiler reproduces byte for byte from the 408-byte seed:
+On x86-64 Linux or WSL 2, rebuild from the 328-byte seed and compare the result with the shipped compiler. Use the full source archive. The `--tree .` option checks the files in that directory without requiring Git history.
+
+```sh
+(cd seed/out && sha256sum -c omc-x86_64.sha256) &&
+sh seed/challenge/run.sh --tree . &&
+cmp build/seed/challenge/b/uni_stage2 seed/out/omc-x86_64
+```
+
+On AArch64 Linux, rebuild from the 408-byte seed and compare the result with the shipped compiler.
 
 ```sh
 sha256sum -c seed/out/omc.sha256 &&
@@ -347,8 +365,9 @@ The 1.0.0 release reproduced its own binary from the seed, passed 50 contract te
 
 ## What is not done yet
 
-Honesty matters more than hype. Here is what Omega 1.0.0 does not claim today:
+The following limits apply to Omega 1.1.0.
 
+- **Pascal GPU execution** remains `NOT_RUN`. The [standalone validation kit](tools/pascal/README.md) uses the NVIDIA driver to check kernels and transfers on two `sm_61` cards. It requires the CUDA assembler to rebuild. Full Omega model inference on Pascal remains unverified.
 - **Physical Intel Xe GPU execution:** `NOT_RUN` (host instruction emission and offline UXL kit checks pass; real silicon run is pending).
 - **Native Windows `.exe` compiler:** not built. Windows users run `seed/out/omc-x86_64` inside WSL 2.
 - **Pre-existing Turing stream bug:** `src/turing/tc_pstream.om` line 637 hits `error 21` on both `6984253cb` and `cb94cc16f` (unchanged by 1.0.0).

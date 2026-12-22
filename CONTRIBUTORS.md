@@ -4,6 +4,8 @@ Drake Stapleton designed Omega and wrote the 408-byte seed by hand. The table be
 
 | Model | What it did |
 |---|---|
+| Codex and OpenAI image generation (under Drake Stapleton's direction) | Prepared the Omega 1.1 release, updated the README banner and prompts for the 408-byte AArch64 and 328-byte x86-64 Linux seeds, and checked the native x86-64 bootstrap and emulated AArch64 conformance. |
+| Codex (under Drake Stapleton's direction) | Built the Omega Pascal diagnostic kit for Hans Kaufmann's dual GTX 1080 Ti setup, including signed DP4A, Q4_K and Q6_K kernels, a reproducible x86-64 build, CPU checks and an optional llama.cpp and Second Wind comparison. Physical Pascal tests remain outstanding. |
 | Codex (under Drake Stapleton’s direction) | Updated the seed challenge verifier to check the Linux machine field and require the stage 3 program to exit with status 7. Added six regression tests. |
 | Gemini (via Antigravity) and gpt-6.3-astra (under Drake Stapleton's direction) | Reworked `README.md` around Omega's purpose and agent-first onboarding, added the 13-prompt `docs/PROMPT-KIT.md` (including `gpu/tile/`, `omgc`, and `tilec` checks), and generated the reworked `docs/img/launch/12-ManyChips.png` graphic. |
 | Gemini (via Antigravity, under Drake Stapleton's direction) | Renamed the reserved `sendfd` parameter to `record_fd` in `tests/arboris/probe-common.om`, verified the Arboris mutation control (`sendfd` -> `rc=16`, `record_fd` -> `rc=0`), and completed exact-head Omega 1.0.0 qualification and native Interplane release landing. |

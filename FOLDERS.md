@@ -239,6 +239,10 @@ The model-kernel registry of the `omega` package (docs/OMEGA-PACKAGE.md "Kernels
 - a GPU row's check is a host check; device execution stays NOT_RUN until that device has a receipt
 - an op a device cannot get has no row for that target: `select` names the skip, it never borrows another target's row
 
+## `tools/pascal/`
+
+The [Pascal kit](tools/pascal/README.md) builds standalone x86-64 Linux diagnostics for two sm_61 cards. Its Omega sources generate PTX and a fixed CUDA Driver API call sequence, check the packed fixture and collect a local report. The build uses NVIDIA's assembler. Hardware execution requires the installed NVIDIA driver. Local volunteer reports stay out of the evidence tree.
+
 ## `tools/omega/` and `bin/`
 
 The `omega` package: `bin/omega` (the one shell file, choosing lib/<cpu> by `uname -m`), the seeded-Omega command (`driver.om`, `kernels.om`, `main.om`, `arch-<cpu>.om`), its builder (`build.om` with `package.tsv`) and its gate (`gate.sh`).
