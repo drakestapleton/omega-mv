@@ -10,9 +10,9 @@ The sample kernel compiled to the same 5,120 bytes on Apple Silicon, AArch64 Lin
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `seed/out/omc` (AArch64 Linux) | 3,166,584 | `26bc367bbabfd492dcc690c28feb95a35bee08111036cbb4c8c02a1bf02fd807` |
-| `seed/out/omc-macos` (Apple Silicon) | 3,319,072 | `2b67fa45ad4b0cbdaea0b017a14caab5fbdae49f5a6594e5d2d0862418285d7d` |
-| `seed/out/omc-x86_64` (x86-64 Linux) | 4,579,454 | `1ed9682a33fdeef1fa0291bf8aa6d8a6bd910c744e6d7a6797d46b8a66cf08e3` |
+| `seed/out/omc` (AArch64 Linux) | 3,167,456 | `ac60c4e675e0d3c6f37493275fffb571dcaee81ad777e604049ac097e50ec17d` |
+| `seed/out/omc-macos` (Apple Silicon) | 3,319,072 | `c7174c45c7bc3a87b7cb7745dc857523e3a9a66f5b5b2a123b8d615f56410ae4` |
+| `seed/out/omc-x86_64` (x86-64 Linux) | 4,580,842 | `70f0aa30d4632eaf8a122d2dc977532581c44a7439626d5deda97825a4642bc9` |
 | `seed/omc/omc.om` (Rung-5 source) | 816,010 | `d2b8b98403f255ed94d6341773478432dba1f317ba6fbe3a6e97df492b98a396` |
 | `seed/rung4/om4.bin` | 16,200 | `69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77` |
 
