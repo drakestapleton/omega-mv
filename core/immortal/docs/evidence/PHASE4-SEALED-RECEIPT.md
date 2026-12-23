@@ -1,8 +1,8 @@
 # Phase 4 Independent Blind Sealed Evaluation Receipt (`OMGN01` Lineage, `PAT-014` & `PAT-018` Cures, and `Omega 5` Composition Catch)
 
-**Date:** 2026-12-12  
-**Auditor:** Independent `verifier` (exclusive read-only custody of `/home/drakestapleton/work/omega-immortal-sealed/`, manifest SHA-256 `8bc27225c8ab628d219cbccd632810c47f84ce42590a4cffa159ec64a4fee7c7`)  
-**Scope:** `CPU_ISOLATED` on DGX Spark Grace ARMv9 cores `0-5,9-12` (`taskset`, zero Astra cores `6-8,13,16-19`), GPU `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`), `omega-router` `:18090/health` HTTP `200 OK`  
+**Date:** 2026-12-12
+**Auditor:** Independent `verifier` (exclusive read-only custody of `/home/drakestapleton/work/omega-immortal-sealed/`, manifest SHA-256 `8bc27225c8ab628d219cbccd632810c47f84ce42590a4cffa159ec64a4fee7c7`)
+**Scope:** `CPU_ISOLATED` on DGX Spark Grace ARMv9 cores `0-5,9-12` (`taskset`, zero Astra cores `6-8,13,16-19`), GPU `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`), `omega-router` `:18090/health` HTTP `200 OK`
 **Toolchain & Immutability:** Pure Seeded `OM-2` compiled with pinned `omc` (`6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173`), `om/p4_lineage.om` (`b8475f0d57e002907d73f7bde2b0aa304369781786ee220c5ffe2285d767736f`) `omega-inspector scan --strict CLEAN` (`rc=0`, `0` hazards, bit-exact vs `build/p4_lineage` `07eeb8a5410818074abbbf2898b1c6aac2674b7b251d2edaea22e0693c72ecb3`, zero sealed refs), `C5 frozen/A` (`063aa2377d560295fb59226ab4373ede85e0ab01c269b3e893edd1c8705d6ed1`) and `43/43` Qwen3.6 shards 100% untouched. Zero persistent `.omc1` or `.safetensors` files (`runs/phase4/` = `6.8 MiB`). Zero sealed prompts, masks, primes, or generated `.om` code disclosed.
 
 ---

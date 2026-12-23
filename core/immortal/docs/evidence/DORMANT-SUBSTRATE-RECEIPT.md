@@ -1,11 +1,11 @@
 # Computational Necessity and Dormant-Substrate Experiment Receipt (`merged_rh_ns_orth.sp`, Steps A-D)
 
-**Date:** 2026-12-12  
-**Repository:** `omega-immortal` (`om/p_dormant_probe.om`, `tests/test_dormant.sh`)  
-**Target Artifact (100% Read-Only):** `/home/drakestapleton/work/omega_principia_1/strands/merged_rh_ns_orth.sp` (`14,165,040` bytes, SHA-256 `7c2834bb5e83d47bc20ca416b6120fc70e329094cceaad8bd54dbfd4bd6d5341`)  
-**Parent Foundation (100% Read-Only):** `/home/drakestapleton/work/arxiv-model/run/gb10/ck.bin` (`OLLMCK02`, `V=4096, T=256, D=384, H=12, F=1536, L=8`, SHA-256 `f9d54a025c6c8bbf80d95060726c781c0d273d049bb533269bd1b3a8f1dada3a`)  
-**Execution Scope:** `CPU_ISOLATED` on DGX Spark Grace ARMv9 cores `0-5,9-12` (`taskset -c 0-5,9-12`)  
-**GPU Scope:** `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`; zero GPU launches, zero modification of live `:18090` / `:18091` serving)  
+**Date:** 2026-12-12
+**Repository:** `omega-immortal` (`om/p_dormant_probe.om`, `tests/test_dormant.sh`)
+**Target Artifact (100% Read-Only):** `/home/drakestapleton/work/omega_principia_1/strands/merged_rh_ns_orth.sp` (`14,165,040` bytes, SHA-256 `7c2834bb5e83d47bc20ca416b6120fc70e329094cceaad8bd54dbfd4bd6d5341`)
+**Parent Foundation (100% Read-Only):** `/home/drakestapleton/work/arxiv-model/run/gb10/ck.bin` (`OLLMCK02`, `V=4096, T=256, D=384, H=12, F=1536, L=8`, SHA-256 `f9d54a025c6c8bbf80d95060726c781c0d273d049bb533269bd1b3a8f1dada3a`)
+**Execution Scope:** `CPU_ISOLATED` on DGX Spark Grace ARMv9 cores `0-5,9-12` (`taskset -c 0-5,9-12`)
+**GPU Scope:** `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`; zero GPU launches, zero modification of live `:18090` / `:18091` serving)
 **Compiler & Static Audit:** Pure Seeded `OM-2` compiled with pinned `omc` (`6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173`), `omega-inspector scan --strict CLEAN` (`rc=0`, `0` hazards)
 
 ---

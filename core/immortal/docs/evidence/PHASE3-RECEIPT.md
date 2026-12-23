@@ -1,10 +1,10 @@
 # Milestone 3 (Phase 3) Evidence Receipt: Zero-Pretraining Reverse Design and Two-Layer Tensor Geometry Cost Planner
 
-**Date:** 2026-12-12  
-**Repository:** `omega-immortal` (`spec/PHASE3_SYNTH.md`, `PIN`)  
-**Execution Scope:** `CPU_ISOLATED` on DGX Spark Grace ARMv9 cores `0-5,9-12` (`taskset -c 0-5,9-12`)  
-**GPU Scope:** `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`; zero GPU launches, zero modification of live `:18090` / `:18091` serving)  
-**Independent Sealed Audit (`@verifier`):** `NOT_RUN` by builder (strict Amendment #2 custody separation; builder never opened `/home/drakestapleton/work/omega-immortal-sealed/`; ready for `@verifier` sealed differential checks via commands in Section 6)  
+**Date:** 2026-12-12
+**Repository:** `omega-immortal` (`spec/PHASE3_SYNTH.md`, `PIN`)
+**Execution Scope:** `CPU_ISOLATED` on DGX Spark Grace ARMv9 cores `0-5,9-12` (`taskset -c 0-5,9-12`)
+**GPU Scope:** `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`; zero GPU launches, zero modification of live `:18090` / `:18091` serving)
+**Independent Sealed Audit (`@verifier`):** `NOT_RUN` by builder (strict Amendment #2 custody separation; builder never opened `/home/drakestapleton/work/omega-immortal-sealed/`; ready for `@verifier` sealed differential checks via commands in Section 6)
 **Provenance Invariant:** `pretraining_tokens=0`, `gradient_steps=0`, `copied_weight_bytes=0` (zero reads of `C5`, `C3..C6`, or `Qwen3.6` weight files)
 
 ---
@@ -36,7 +36,7 @@ Concretely, Milestone 3 delivers two tightly integrated Pure Seeded Omega (`OM-2
 
 ## Stage 1: Standalone Lean 4.36.0 Formal Proof (`proofs/TensorGeomLaw.lean`)
 
-Compiler: `/home/drakestapleton/.elan/bin/lean` (`Lean version 4.36.0`, commit `611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9`, standalone zero-Mathlib).  
+Compiler: `/home/drakestapleton/.elan/bin/lean` (`Lean version 4.36.0`, commit `611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9`, standalone zero-Mathlib).
 Command: `taskset -c 0-5,9-12 timeout 120s ~/.elan/bin/lean -DwarningAsError=true proofs/TensorGeomLaw.lean` -> `exit 0`, `0` errors, `0` warnings.
 
 ### Lean 4 Audit Metadata

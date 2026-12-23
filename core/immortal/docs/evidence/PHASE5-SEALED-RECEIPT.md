@@ -1,8 +1,8 @@
 # Phase 5 Independent Blind Sealed Evaluation and Open RISC-V RTL Audit Receipt (`Omega 6`)
 
-**Date:** 2026-12-12  
-**Auditor:** Independent `verifier` (exclusive read-only custody of `/home/drakestapleton/work/omega-immortal-sealed/`, manifest SHA-256 `8bc27225c8ab628d219cbccd632810c47f84ce42590a4cffa159ec64a4fee7c7`)  
-**Scope:** `CPU_ISOLATED` + open Verilog RTL simulation (`Verilator` + `Yosys` + `Icarus Verilog`) on DGX Spark Grace ARMv9 cores `0-5,9-12`; GPU `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`); `omega-router` `:18090/health` HTTP `200 OK`  
+**Date:** 2026-12-12
+**Auditor:** Independent `verifier` (exclusive read-only custody of `/home/drakestapleton/work/omega-immortal-sealed/`, manifest SHA-256 `8bc27225c8ab628d219cbccd632810c47f84ce42590a4cffa159ec64a4fee7c7`)
+**Scope:** `CPU_ISOLATED` + open Verilog RTL simulation (`Verilator` + `Yosys` + `Icarus Verilog`) on DGX Spark Grace ARMv9 cores `0-5,9-12`; GPU `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`); `omega-router` `:18090/health` HTTP `200 OK`
 **Toolchain & Immutability (Amendment #6):** Pure Seeded `OM-2` compiled with pinned `omc` (`6ac2b1e7bd9b37f8800a0199960f9cb8170707d9fc58f51f3f00125a2d070173`), `om/p5_rv64_emit.om` (`d30e77b0...`), `om/p5_immortal_recon.om` (`92a1d084...`), and frozen `om/om_kernel.om` (`8f9583d7...`) all `omega-inspector scan --strict CLEAN` (`rc=0`, `0` hazards, `0` spills, bit-exact `omc` binaries). Archival checkpoints `C5 frozen/A` (`063aa237...`), `C3` (`43ab0a79...`), `C4` (`20646070...`), `C6` (`52a41558...`), and `43/43` Qwen3.6 shards (`69e59015...`) verified 100% unchanged pre-run and post-run. Compact `runs/phase5/` = `360 KiB` (`0` weight copies). Zero sealed prompts, masks, primes, or test vectors disclosed.
 
 ---

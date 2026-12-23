@@ -1,10 +1,10 @@
 # Milestone 5 (Phase 5) Evidence Receipt: Immortal Omega (`Omega 6`) Zero-Checkpoint Isolated Reconstruction and Bit-Exact Open RISC-V RTL Replay
 
-**Date:** 2026-12-13  
-**Repository:** `omega-immortal` (`spec/PHASE5_IMMORTAL.md`, `spec/OMGN01.md`, `PIN`)  
-**Execution Scope:** `CPU_ISOLATED` on DGX Spark Grace ARMv9 cores `0-5,9-12` (`taskset -c 0-5,9-12`) + open-source Verilog RTL simulation (`Verilator 5.020`, `Icarus Verilog 12.0`, `Yosys 0.33`)  
-**GPU Scope:** `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`; zero GPU launches, live `omega-router` `:18090` untouched and HTTP `200`)  
-**Independent Sealed Audit (`@verifier`):** `NOT_RUN` by builder (strict Amendment #2 custody separation; builder never opened `/home/drakestapleton/work/omega-immortal-sealed/`; ready for `@verifier` independent audit and sealed evaluation via Section 6 commands)  
+**Date:** 2026-12-13
+**Repository:** `omega-immortal` (`spec/PHASE5_IMMORTAL.md`, `spec/OMGN01.md`, `PIN`)
+**Execution Scope:** `CPU_ISOLATED` on DGX Spark Grace ARMv9 cores `0-5,9-12` (`taskset -c 0-5,9-12`) + open-source Verilog RTL simulation (`Verilator 5.020`, `Icarus Verilog 12.0`, `Yosys 0.33`)
+**GPU Scope:** `verdict=NOT_RUN` (`XID_DELTA=NOT_RUN`; zero GPU launches, live `omega-router` `:18090` untouched and HTTP `200`)
+**Independent Sealed Audit (`@verifier`):** `NOT_RUN` by builder (strict Amendment #2 custody separation; builder never opened `/home/drakestapleton/work/omega-immortal-sealed/`; ready for `@verifier` independent audit and sealed evaluation via Section 6 commands)
 **Amendment #6 Non-Destructive Lock:** `delete_checkpoints=0`, `checkpoint_archive_intact=1`, `sandbox_checkpoint_access=0`, `sandbox_network_disabled=1` (`C5 frozen/A`, `C3`, `C4`, `C6`, `43/43` Qwen3.6 shards, and `Omega 1..5` verified untouched pre and post)
 
 ---
