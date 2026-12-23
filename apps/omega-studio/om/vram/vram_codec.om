@@ -1,0 +1,674 @@
+om2
+note Pure seeded OM-2 vRAM Lossless 4 KiB Tensor-Page Codec (magic VOMV).
+note Modes:
+note   0 = Uniform Fill        (2 B: tag=0, byte)
+note   1 = Repeated Power-of-2 (2+P B: tag=1, log2(P) in 4..11, pattern[P])
+note   2 = Sparse Exceptions   (4+3*K B: tag=2, base, K_lo, K_hi, (off_lo, off_hi, val)*K)
+note   3 = Tiled Affine Ramp   (1+512 B: tag=3, 256 tiles of (base, step) over 16B lanes)
+note   4 = Literal Fallback    (1+4096 B: tag=4, raw[4096])
+note Every candidate must pass exact 4096-byte round-trip verification before admission.
+note Running with empty stdin (/dev/null) executes the full self-test + tamper refusal suite.
+
+const MAGIC uint 1448037718
+const PAGE_BYTES ulong 4096
+const OP_PING uint 0
+const OP_ENCODE uint 1
+const OP_DECODE uint 2
+const OP_SELF_TEST uint 3
+
+const MODE_FILL uchar 0
+const MODE_REPEAT uchar 1
+const MODE_SPARSE uchar 2
+const MODE_TILED uchar 3
+const MODE_LITERAL uchar 4
+
+const STATUS_OK uint 0
+const STATUS_BAD_MAGIC uint 1
+const STATUS_UNKNOWN_OP uint 2
+const STATUS_BAD_LEN uint 3
+const STATUS_DECODE_FAIL uint 5
+
+const FNV_OFFSET ulong 14695981039346656037
+const FNV_PRIME ulong 1099511628211
+
+global hdr_in uchar 12
+global hdr_out uchar 12
+global raw_page uchar 4096
+global dec_page uchar 4096
+global enc_buf uchar 4112
+global tmp_buf uchar 4112
+global hist uint 256
+global out_txt uchar 512
+
+text msg_pass "OMEGA_VRAM_SELF_TEST PASS"
+text hex_chars "0123456789abcdef"
+
+fn rd_exact_hdr to long
+  g = ulong 0
+  while lt g ulong 12 bound 1000000
+    k = read int 0 hdr_in g (sub ulong 12 g)
+    if lt k long 0
+      ret long -1
+    end
+    if eq k long 0
+      if eq g ulong 0
+        ret long 0
+      end
+      ret long -2
+    end
+    g = add g (ulong k)
+  end
+  ret long 1
+end
+
+fn rd_exact_raw n ulong to long
+  g = ulong 0
+  while lt g n bound 1000000
+    k = read int 0 raw_page g (sub n g)
+    if lt k long 0
+      ret long -1
+    end
+    if eq k long 0
+      ret long -2
+    end
+    g = add g (ulong k)
+  end
+  ret long 1
+end
+
+fn rd_exact_enc n ulong to long
+  g = ulong 0
+  while lt g n bound 1000000
+    k = read int 0 enc_buf g (sub n g)
+    if lt k long 0
+      ret long -1
+    end
+    if eq k long 0
+      ret long -2
+    end
+    g = add g (ulong k)
+  end
+  ret long 1
+end
+
+fn wr_all_hdr to long
+  s = ulong 0
+  while lt s ulong 12 bound 1000000
+    k = write int 1 hdr_out s (sub ulong 12 s)
+    if le k long 0
+      ret long -1
+    end
+    s = add s (ulong k)
+  end
+  ret long 0
+end
+
+fn wr_all_enc n ulong to long
+  s = ulong 0
+  while lt s n bound 1000000
+    k = write int 1 enc_buf s (sub n s)
+    if le k long 0
+      ret long -1
+    end
+    s = add s (ulong k)
+  end
+  ret long 0
+end
+
+fn wr_all_dec n ulong to long
+  s = ulong 0
+  while lt s n bound 1000000
+    k = write int 1 dec_page s (sub n s)
+    if le k long 0
+      ret long -1
+    end
+    s = add s (ulong k)
+  end
+  ret long 0
+end
+
+fn wr_out_txt n ulong to void
+  s = ulong 0
+  while lt s n bound 1000000
+    k = write int 1 out_txt s (sub n s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+end
+
+fn u32_le_hdr off ulong to uint
+  v = uint get hdr_in off
+  v = or v (shl (uint get hdr_in (add off ulong 1)) uint 8)
+  v = or v (shl (uint get hdr_in (add off ulong 2)) uint 16)
+  v = or v (shl (uint get hdr_in (add off ulong 3)) uint 24)
+  ret v
+end
+
+fn put_u32_hdr off ulong v uint to void
+  put hdr_out off (uchar and v uint 255)
+  put hdr_out (add off ulong 1) (uchar and (shr v uint 8) uint 255)
+  put hdr_out (add off ulong 2) (uchar and (shr v uint 16) uint 255)
+  put hdr_out (add off ulong 3) (uchar and (shr v uint 24) uint 255)
+end
+
+fn send_hdr st uint n uint to void
+  put_u32_hdr ulong 0 MAGIC
+  put_u32_hdr ulong 4 st
+  put_u32_hdr ulong 8 n
+  w = wr_all_hdr
+end
+
+fn fnv64_dec to ulong
+  h = FNV_OFFSET
+  for i ulong 4096 bound 4097
+    h = mul (xor h (ulong get dec_page i)) FNV_PRIME
+  end
+  ret h
+end
+
+fn pages_equal to bool
+  for i ulong 4096 bound 4097
+    if ne (get raw_page i) (get dec_page i)
+      ret false
+    end
+  end
+  ret true
+end
+
+fn try_fill to ulong
+  first = get raw_page ulong 0
+  for i ulong 4096 bound 4097
+    if ne (get raw_page i) first
+      ret ulong 0
+    end
+  end
+  put tmp_buf ulong 0 MODE_FILL
+  put tmp_buf ulong 1 first
+  ret ulong 2
+end
+
+fn check_period p ulong to bool
+  for i ulong 4096 bound 4097
+    if ge i p
+      if ne (get raw_page i) (get raw_page (sub i p))
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn try_repeat to ulong
+  p = ulong 16
+  lg = uchar 4
+  while le p ulong 2048 bound 16
+    if check_period p
+      put tmp_buf ulong 0 MODE_REPEAT
+      put tmp_buf ulong 1 lg
+      for j ulong p bound 2049
+        put tmp_buf (add ulong 2 j) (get raw_page j)
+      end
+      ret add ulong 2 p
+    end
+    p = mul p ulong 2
+    lg = add lg uchar 1
+  end
+  ret ulong 0
+end
+
+fn find_dominant_byte to uchar
+  for i ulong 256 bound 257
+    put hist i uint 0
+  end
+  for i ulong 4096 bound 4097
+    b = ulong get raw_page i
+    put hist b (add (get hist b) uint 1)
+  end
+  best_b = ulong 0
+  best_c = uint 0
+  for i ulong 256 bound 257
+    c = get hist i
+    if gt c best_c
+      best_c = c
+      best_b = i
+    end
+  end
+  ret uchar best_b
+end
+
+fn try_sparse to ulong
+  base = find_dominant_byte
+  cnt = ulong 0
+  for i ulong 4096 bound 4097
+    v = get raw_page i
+    if ne v base
+      if ge cnt ulong 512
+        ret ulong 0
+      end
+      pos = add ulong 4 (mul cnt ulong 3)
+      put tmp_buf pos (uchar and i ulong 255)
+      put tmp_buf (add pos ulong 1) (uchar and (shr i ulong 8) ulong 255)
+      put tmp_buf (add pos ulong 2) v
+      cnt = add cnt ulong 1
+    end
+  end
+  put tmp_buf ulong 0 MODE_SPARSE
+  put tmp_buf ulong 1 base
+  put tmp_buf ulong 2 (uchar and cnt ulong 255)
+  put tmp_buf ulong 3 (uchar and (shr cnt ulong 8) ulong 255)
+  ret add ulong 4 (mul cnt ulong 3)
+end
+
+fn check_tile t ulong to bool
+  off = mul t ulong 16
+  b0 = ulong get raw_page off
+  b1 = ulong get raw_page (add off ulong 1)
+  step = and (sub (add b1 ulong 256) b0) ulong 255
+  for k ulong 16 bound 17
+    want = and (add b0 (mul k step)) ulong 255
+    if ne want (ulong get raw_page (add off k))
+      ret false
+    end
+  end
+  p = add ulong 1 (mul t ulong 2)
+  put tmp_buf p (uchar b0)
+  put tmp_buf (add p ulong 1) (uchar step)
+  ret true
+end
+
+fn try_tiled_affine to ulong
+  put tmp_buf ulong 0 MODE_TILED
+  for t ulong 256 bound 257
+    if not (check_tile t)
+      ret ulong 0
+    end
+  end
+  ret ulong 513
+end
+
+fn decode_fill enc_len ulong to uint
+  if ne enc_len ulong 2
+    ret STATUS_DECODE_FAIL
+  end
+  fv = get enc_buf ulong 1
+  for i ulong 4096 bound 4097
+    put dec_page i fv
+  end
+  ret STATUS_OK
+end
+
+fn decode_repeat enc_len ulong to uint
+  lg = ulong get enc_buf ulong 1
+  if lt lg ulong 4
+    ret STATUS_DECODE_FAIL
+  end
+  if gt lg ulong 11
+    ret STATUS_DECODE_FAIL
+  end
+  p = shl ulong 1 lg
+  if ne enc_len (add ulong 2 p)
+    ret STATUS_DECODE_FAIL
+  end
+  mask = sub p ulong 1
+  for i ulong 4096 bound 4097
+    put dec_page i (get enc_buf (add ulong 2 (and i mask)))
+  end
+  ret STATUS_OK
+end
+
+fn decode_sparse enc_len ulong to uint
+  if lt enc_len ulong 4
+    ret STATUS_DECODE_FAIL
+  end
+  base = get enc_buf ulong 1
+  cnt = or (ulong get enc_buf ulong 2) (shl (ulong get enc_buf ulong 3) ulong 8)
+  if gt cnt ulong 512
+    ret STATUS_DECODE_FAIL
+  end
+  if ne enc_len (add ulong 4 (mul cnt ulong 3))
+    ret STATUS_DECODE_FAIL
+  end
+  for i ulong 4096 bound 4097
+    put dec_page i base
+  end
+  for e ulong cnt bound 513
+    pos = add ulong 4 (mul e ulong 3)
+    off = or (ulong get enc_buf pos) (shl (ulong get enc_buf (add pos ulong 1)) ulong 8)
+    if ge off PAGE_BYTES
+      ret STATUS_DECODE_FAIL
+    end
+    put dec_page off (get enc_buf (add pos ulong 2))
+  end
+  ret STATUS_OK
+end
+
+fn decode_one_tile t ulong to void
+  p = add ulong 1 (mul t ulong 2)
+  b0 = ulong get enc_buf p
+  step = ulong get enc_buf (add p ulong 1)
+  off = mul t ulong 16
+  for k ulong 16 bound 17
+    v = and (add b0 (mul k step)) ulong 255
+    put dec_page (add off k) (uchar v)
+  end
+end
+
+fn decode_tiled enc_len ulong to uint
+  if ne enc_len ulong 513
+    ret STATUS_DECODE_FAIL
+  end
+  for t ulong 256 bound 257
+    decode_one_tile t
+  end
+  ret STATUS_OK
+end
+
+fn decode_literal enc_len ulong to uint
+  if ne enc_len ulong 4097
+    ret STATUS_DECODE_FAIL
+  end
+  for i ulong 4096 bound 4097
+    put dec_page i (get enc_buf (add ulong 1 i))
+  end
+  ret STATUS_OK
+end
+
+fn decode_from_enc enc_len ulong to uint
+  if lt enc_len ulong 2
+    ret STATUS_DECODE_FAIL
+  end
+  tag = get enc_buf ulong 0
+  if eq tag MODE_FILL
+    ret decode_fill enc_len
+  end
+  if eq tag MODE_REPEAT
+    ret decode_repeat enc_len
+  end
+  if eq tag MODE_SPARSE
+    ret decode_sparse enc_len
+  end
+  if eq tag MODE_TILED
+    ret decode_tiled enc_len
+  end
+  if eq tag MODE_LITERAL
+    ret decode_literal enc_len
+  end
+  ret STATUS_DECODE_FAIL
+end
+
+fn copy_tmp_to_enc n ulong to void
+  for i ulong n bound 4113
+    put enc_buf i (get tmp_buf i)
+  end
+end
+
+fn copy_literal_to_enc to ulong
+  put enc_buf ulong 0 MODE_LITERAL
+  for i ulong 4096 bound 4097
+    put enc_buf (add ulong 1 i) (get raw_page i)
+  end
+  ret ulong 4097
+end
+
+fn admit_candidate cand ulong best ulong to ulong
+  if eq cand ulong 0
+    ret best
+  end
+  if ge cand best
+    ret best
+  end
+  copy_tmp_to_enc cand
+  if eq (decode_from_enc cand) STATUS_OK
+    if pages_equal
+      ret cand
+    end
+  end
+  ret best
+end
+
+fn encode_best to ulong
+  best = copy_literal_to_enc
+  best = admit_candidate try_fill best
+  best = admit_candidate try_repeat best
+  best = admit_candidate try_sparse best
+  best = admit_candidate try_tiled_affine best
+  if ne (decode_from_enc best) STATUS_OK
+    ret copy_literal_to_enc
+  end
+  if not pages_equal
+    ret copy_literal_to_enc
+  end
+  ret best
+end
+
+fn append_hex64 pos ulong val ulong to ulong
+  cur = pos
+  for i ulong 16 bound 17
+    sh = mul (sub ulong 15 i) ulong 4
+    put out_txt cur (get hex_chars (and (shr val sh) ulong 15))
+    cur = add cur ulong 1
+  end
+  ret cur
+end
+
+fn test_fill_page to ulong
+  for i ulong 4096 bound 4097
+    put raw_page i uchar 90
+  end
+  el = encode_best
+  if ne el ulong 2
+    ret ulong 0
+  end
+  if ne (get enc_buf ulong 0) MODE_FILL
+    ret ulong 0
+  end
+  ret fnv64_dec
+end
+
+fn test_repeat_page to ulong
+  for i ulong 4096 bound 4097
+    put raw_page i (uchar and (mul (and i ulong 63) ulong 7) ulong 255)
+  end
+  el = encode_best
+  if ne el ulong 66
+    ret ulong 0
+  end
+  if ne (get enc_buf ulong 0) MODE_REPEAT
+    ret ulong 0
+  end
+  ret fnv64_dec
+end
+
+fn test_sparse_page to ulong
+  for i ulong 4096 bound 4097
+    put raw_page i uchar 0
+  end
+  for e ulong 12 bound 13
+    put raw_page (mul e ulong 331) (uchar add e ulong 17)
+  end
+  el = encode_best
+  if ne el ulong 40
+    ret ulong 0
+  end
+  if ne (get enc_buf ulong 0) MODE_SPARSE
+    ret ulong 0
+  end
+  ret fnv64_dec
+end
+
+fn fill_test_tile t ulong to void
+  off = mul t ulong 16
+  st = add (and t ulong 7) ulong 3
+  for k ulong 16 bound 17
+    v = and (add t (mul k st)) ulong 255
+    put raw_page (add off k) (uchar v)
+  end
+end
+
+fn test_tiled_page to ulong
+  for t ulong 256 bound 257
+    fill_test_tile t
+  end
+  el = encode_best
+  if ne el ulong 513
+    ret ulong 0
+  end
+  if ne (get enc_buf ulong 0) MODE_TILED
+    ret ulong 0
+  end
+  ret fnv64_dec
+end
+
+fn test_literal_page to ulong
+  rng = ulong 2463534242
+  for i ulong 4096 bound 4097
+    rng = xor rng (shl rng ulong 13)
+    rng = xor rng (shr rng ulong 7)
+    rng = xor rng (shl rng ulong 17)
+    put raw_page i (uchar and rng ulong 255)
+  end
+  el = encode_best
+  if ne el ulong 4097
+    ret ulong 0
+  end
+  if ne (get enc_buf ulong 0) MODE_LITERAL
+    ret ulong 0
+  end
+  ret fnv64_dec
+end
+
+fn test_tamper_refusal to bool
+  put enc_buf ulong 0 MODE_SPARSE
+  put enc_buf ulong 1 uchar 0
+  put enc_buf ulong 2 uchar 5
+  put enc_buf ulong 3 uchar 0
+  if eq (decode_from_enc ulong 8) STATUS_OK
+    ret false
+  end
+  put enc_buf ulong 0 uchar 99
+  if eq (decode_from_enc ulong 10) STATUS_OK
+    ret false
+  end
+  ret true
+end
+
+fn run_self_test to int
+  acc = FNV_OFFSET
+  h = test_fill_page
+  if eq h ulong 0
+    ret 1
+  end
+  acc = mul (xor acc h) FNV_PRIME
+  h = test_repeat_page
+  if eq h ulong 0
+    ret 2
+  end
+  acc = mul (xor acc h) FNV_PRIME
+  h = test_sparse_page
+  if eq h ulong 0
+    ret 3
+  end
+  acc = mul (xor acc h) FNV_PRIME
+  h = test_tiled_page
+  if eq h ulong 0
+    ret 4
+  end
+  acc = mul (xor acc h) FNV_PRIME
+  h = test_literal_page
+  if eq h ulong 0
+    ret 5
+  end
+  acc = mul (xor acc h) FNV_PRIME
+  if not test_tamper_refusal
+    ret 6
+  end
+  pos = ulong 0
+  for i ulong (len msg_pass) bound 64
+    put out_txt pos (get msg_pass i)
+    pos = add pos ulong 1
+  end
+  put out_txt pos uchar 32
+  pos = add pos ulong 1
+  pos = append_hex64 pos acc
+  put out_txt pos uchar 10
+  pos = add pos ulong 1
+  wr_out_txt pos
+  ret 0
+end
+
+fn handle_frame to int
+  magic = u32_le_hdr ulong 0
+  op = u32_le_hdr ulong 4
+  plen = ulong u32_le_hdr ulong 8
+  if ne magic MAGIC
+    send_hdr STATUS_BAD_MAGIC uint 0
+    ret 1
+  end
+  if eq op OP_PING
+    send_hdr STATUS_OK uint 0
+    ret 0
+  end
+  if eq op OP_ENCODE
+    if ne plen PAGE_BYTES
+      send_hdr STATUS_BAD_LEN uint 0
+      ret 0
+    end
+    if lt (rd_exact_raw PAGE_BYTES) long 1
+      ret 3
+    end
+    elen = encode_best
+    send_hdr STATUS_OK (uint elen)
+    w = wr_all_enc elen
+    ret 0
+  end
+  if eq op OP_DECODE
+    if gt plen ulong 4097
+      send_hdr STATUS_BAD_LEN uint 0
+      ret 0
+    end
+    if lt (rd_exact_enc plen) long 1
+      ret 4
+    end
+    ds = decode_from_enc plen
+    if eq ds STATUS_OK
+      send_hdr STATUS_OK (uint PAGE_BYTES)
+      w = wr_all_dec PAGE_BYTES
+    else
+      send_hdr ds uint 0
+    end
+    ret 0
+  end
+  if eq op OP_SELF_TEST
+    ret run_self_test
+  end
+  send_hdr STATUS_UNKNOWN_OP uint 0
+  ret 0
+end
+
+fn main to int
+  r = rd_exact_hdr
+  if eq r long 0
+    ret run_self_test
+  end
+  if lt r long 0
+    ret 2
+  end
+  running = true
+  while running bound 1000000
+    rc = handle_frame
+    if ne rc int 0
+      ret rc
+    end
+    r = rd_exact_hdr
+    if eq r long 0
+      running = false
+    else
+      if lt r long 0
+        ret 5
+      end
+    end
+  end
+  ret 0
+end

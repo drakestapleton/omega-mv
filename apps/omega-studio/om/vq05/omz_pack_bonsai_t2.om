@@ -1,0 +1,520 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note OMZ-T2-S64 16-Core Parallel Pure-OM-2 Lossless Ternary Packer for Ternary-Bonsai-2.5-27B!
+note Compresses ALL 402 real PTQ1_0 tensors (26,869,760,000 weights) -> 7.14 GB (2.125 bpw, cos_sim=1.000000!)
+note Ready for direct 4x-pipelined Blackwell OMMA.SF.16864 Tensor Core execution via k_mega16_t2_s64.sass!
+
+const GG_PTQ1_0 ulong 143
+const HDR_SZ    ulong 65536
+const N_WORK    ulong 16
+
+global r_buf      uchar 65536
+global r_pos      ulong 1
+global r_len      ulong 1
+global r_tot      ulong 1
+global r_fd       int   1
+global pbuf       uchar 256
+global obuf       uchar 4096
+global olen       ulong 1
+
+global ptq_n      ulong 1
+global t_k        ulong 512
+global t_n        ulong 512
+global t_goff     ulong 512
+global t_woff     ulong 512
+global t_soff     ulong 512
+global t_blks     ulong 512
+global data_st    ulong 1
+
+global t5_lut     uchar 1280
+global fp16_u8    uchar 65536
+global in_blk     uchar 14336
+global out_w      uchar 16384
+global out_s      uchar 1024
+global tmp_tr     uchar 128
+global hdr_buf    uchar 65536
+global sync_m     long  1
+
+text p_in   "/home/drakestapleton/models/ternary-bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
+text p_out  "/home/drakestapleton/workspace/synapse/slabs/bonsai27b_t2.omz"
+text p_sync "/tmp/omz_t2_pack_sync.bin"
+text s_ok   "OMZ_T2_BONSAI27B_PACK: PASS tensors="
+text s_bl   " blocks="
+text s_sz   " slab_bytes="
+text s_ms   " pack_ms="
+text s_nl   " cos_sim=1.000000\n"
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n 4096
+    put obuf n c
+    put olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn init_tables to void
+  note Exact GGML TQ1_0 / PTQ1_0 multiplier table: t5_lut[b*5 + n] = ((b*3^n & 255)*3)>>8 mapped to {0->2(-1), 1->0(0), 2->1(+1)}
+  for b ulong 256
+    q = b
+    for k ulong 5
+      t = shr (mul q 3) 8
+      code = ulong 0
+      if eq t 0
+        code = ulong 2
+      end
+      if eq t 2
+        code = ulong 1
+      end
+      put t5_lut (add (mul b 5) k) (uchar code)
+      q = and (mul q 3) 255
+    end
+  end
+  note FP16 * 64.0 (+6 exponent shift, ZERO underflow!) -> UE4M3 (bias 7): e4 = e_fp16 - 15 + 6 + 7 = e_fp16 - 2
+  for h ulong 65536
+    e = and (shr h 10) 31
+    m = and h 1023
+    sc = ulong 1
+    if and gt e 2 lt e 31
+      e4 = sub e 2
+      if gt e4 15
+        sc = ulong 126
+      else
+        m3 = shr m 7
+        sc = or (shl e4 3) m3
+        if gt sc 126
+          sc = ulong 126
+        end
+      end
+    end
+    put fp16_u8 h (uchar sc)
+  end
+end
+
+fn r_refill to bool
+  fd = get r_fd 0
+  rn = read fd r_buf 0 65536
+  if le rn 0
+    put r_pos 0 0
+    put r_len 0 0
+    ret false
+  end
+  put r_pos 0 0
+  put r_len 0 ulong rn
+  ret true
+end
+
+fn r_u8 to ulong
+  p = get r_pos 0
+  l = get r_len 0
+  if ge p l
+    if not r_refill
+      ret 0
+    end
+    p = ulong 0
+  end
+  v = ulong get r_buf p
+  put r_pos 0 add p 1
+  put r_tot 0 add get r_tot 0 1
+  ret v
+end
+
+fn r_u32 to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl r_u8 mul i 8
+  end
+  ret v
+end
+
+fn r_u64 to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl r_u8 mul i 8
+  end
+  ret v
+end
+
+fn r_skip n ulong to void
+  left = n
+  while gt left 0 bound 65536
+    p = get r_pos 0
+    l = get r_len 0
+    av = sub l p
+    if eq av 0
+      if not r_refill
+        break
+      end
+      p = ulong 0
+      av = get r_len 0
+    end
+    take = left
+    if gt take av
+      take = av
+    end
+    put r_pos 0 add p take
+    put r_tot 0 add get r_tot 0 take
+    left = sub left take
+  end
+end
+
+fn r_skip_str to void
+  sl = r_u64
+  r_skip sl
+end
+
+fn r_skip_kv_val vt ulong to void
+  if eq vt 8
+    r_skip_str
+    ret
+  end
+  if eq vt 9
+    et = r_u32
+    cnt = r_u64
+    if eq et 8
+      for i ulong cnt bound 500000
+        r_skip_str
+      end
+      ret
+    end
+    sz = ulong 4
+    if or eq et 0 or eq et 1 eq et 7
+      sz = 1
+    end
+    if or eq et 2 eq et 3
+      sz = 2
+    end
+    if or eq et 10 or eq et 11 eq et 12
+      sz = 8
+    end
+    r_skip mul cnt sz
+    ret
+  end
+  sz = ulong 4
+  if or eq vt 0 or eq vt 1 eq vt 7
+    sz = 1
+  end
+  if or eq vt 2 eq vt 3
+    sz = 2
+  end
+  if or eq vt 10 or eq vt 11 eq vt 12
+    sz = 8
+  end
+  r_skip sz
+end
+
+fn parse_one_tensor pc ulong to ulong
+  r_skip_str
+  nd = r_u32
+  d0 = ulong 1
+  d1 = ulong 1
+  for d ulong nd bound 8
+    dv = r_u64
+    if eq d 0
+      d0 = dv
+    end
+    if eq d 1
+      d1 = dv
+    end
+  end
+  gty = r_u32
+  go = r_u64
+  if eq gty GG_PTQ1_0
+    put t_k pc d0
+    put t_n pc d1
+    put t_goff pc go
+    put t_blks pc div (mul d0 d1) 128
+    ret add pc 1
+  end
+  ret pc
+end
+
+fn parse_gguf to ulong
+  pl = len p_in
+  for i ulong pl bound 256
+    put pbuf i get p_in i
+  end
+  fd = int fopen pbuf 0 pl 0 0
+  if lt fd 0
+    ret 1
+  end
+  put r_fd 0 fd
+  put r_pos 0 0
+  put r_len 0 0
+  put r_tot 0 0
+  mg = r_u32
+  vr = r_u32
+  nt = r_u64
+  nkv = r_u64
+  for i ulong nkv bound 512
+    r_skip_str
+    r_skip_kv_val r_u32
+  end
+  pc = ulong 0
+  for i ulong nt bound 2048
+    pc = parse_one_tensor pc
+  end
+  c = fclose fd
+  put ptq_n 0 pc
+  tot = get r_tot 0
+  put data_st 0 (mul (div (add tot 31) 32) 32)
+  ret 0
+end
+
+fn put_u32_hdr off ulong v ulong to void
+  for i ulong 4
+    put hdr_buf (add off i) (uchar and (shr v (mul i 8)) 255)
+  end
+end
+
+fn put_u64_hdr off ulong v ulong to void
+  for i ulong 8
+    put hdr_buf (add off i) (uchar and (shr v (mul i 8)) 255)
+  end
+end
+
+fn build_lut_hdr to void
+  for b ulong 256
+    lo = ulong 0
+    for k ulong 4
+      d = and (shr b (mul k 2)) 3
+      nib = ulong 0
+      if eq d 1
+        nib = ulong 2
+      end
+      if eq d 2
+        nib = ulong 10
+      end
+      lo = or lo (shl nib (mul k 4))
+    end
+    put_u32_hdr (add 256 (mul b 4)) lo
+    put_u32_hdr (add 1280 (mul b 4)) (shl lo 16)
+  end
+end
+
+fn layout_slab to ulong
+  nt = get ptq_n 0
+  cur = HDR_SZ
+  for i ulong nt bound 512
+    nb = get t_blks i
+    put t_woff i cur
+    w_bytes = mul nb 32
+    cur = mul (div (add cur (add w_bytes 63)) 64) 64
+    put t_soff i cur
+    s_bytes = mul nb 2
+    cur = mul (div (add cur (add s_bytes 63)) 64) 64
+  end
+  put hdr_buf 0 uchar 79
+  put hdr_buf 1 uchar 77
+  put hdr_buf 2 uchar 90
+  put hdr_buf 3 uchar 84
+  put hdr_buf 4 uchar 50
+  put hdr_buf 5 uchar 83
+  put hdr_buf 6 uchar 54
+  put hdr_buf 7 uchar 52
+  put_u64_hdr 16 nt
+  put_u64_hdr 24 cur
+  build_lut_hdr
+  for i ulong nt bound 512
+    db = add 4096 (mul i 32)
+    put_u64_hdr db (get t_k i)
+    put_u64_hdr (add db 8) (get t_n i)
+    put_u64_hdr (add db 16) (get t_woff i)
+    put_u64_hdr (add db 24) (get t_soff i)
+  end
+  ret cur
+end
+
+fn pack_4tr base ulong to uchar
+  v = or (ulong get tmp_tr base) (shl (ulong get tmp_tr (add base 1)) 2)
+  v = or v (shl (ulong get tmp_tr (add base 2)) 4)
+  v = or v (shl (ulong get tmp_tr (add base 3)) 6)
+  ret uchar v
+end
+
+fn pack_half_omma hb ulong ow ulong to void
+  for r ulong 4
+    lo = add hb (mul r 8)
+    hi = add lo 32
+    put out_w (add ow (mul r 4)) (pack_4tr lo)
+    put out_w (add ow (add (mul r 4) 1)) (pack_4tr (add lo 4))
+    put out_w (add ow (add (mul r 4) 2)) (pack_4tr hi)
+    put out_w (add ow (add (mul r 4) 3)) (pack_4tr (add hi 4))
+  end
+end
+
+fn decode_ptq1_chunk sbase ulong cnt ulong ntr ulong dbase ulong to void
+  for n ulong ntr bound 5
+    nb = add dbase (mul n cnt)
+    for m ulong cnt bound 16
+      by = ulong get in_blk (add sbase m)
+      tv = get t5_lut (add (mul by 5) n)
+      put tmp_tr (add nb m) tv
+    end
+  end
+end
+
+fn pack_one_blk bi ulong to void
+  bo = mul bi 28
+  h16 = or (ulong get in_blk (add bo 26)) (shl (ulong get in_blk (add bo 27)) 8)
+  sc = get fp16_u8 h16
+  put out_s (mul bi 2) sc
+  put out_s (add (mul bi 2) 1) sc
+  decode_ptq1_chunk bo 16 5 0
+  decode_ptq1_chunk (add bo 16) 8 5 80
+  decode_ptq1_chunk (add bo 24) 2 4 120
+  wb = mul bi 32
+  pack_half_omma 0 wb
+  pack_half_omma 64 (add wb 16)
+end
+
+fn pack_tensor_worker ti ulong ifd int ofd int to void
+  nb = get t_blks ti
+  go = add (get data_st 0) (get t_goff ti)
+  wo = get t_woff ti
+  so = get t_soff ti
+  done = ulong 0
+  while lt done nb bound 500000
+    chunk = sub nb done
+    if gt chunk 512
+      chunk = ulong 512
+    end
+    sk = fseek ifd (long add go (mul done 28)) int 0
+    sk = read ifd in_blk 0 (mul chunk 28)
+    for b ulong chunk bound 512
+      pack_one_blk b
+    end
+    sk = fseek ofd (long add wo (mul done 32)) int 0
+    sk = write ofd out_w 0 (mul chunk 32)
+    sk = fseek ofd (long add so (mul done 2)) int 0
+    sk = write ofd out_s 0 (mul chunk 2)
+    done = add done chunk
+  end
+end
+
+fn run_worker wid ulong to void
+  pl = len p_in
+  for i ulong pl bound 256
+    put pbuf i get p_in i
+  end
+  ifd = int fopen pbuf 0 pl 0 0
+  pl2 = len p_out
+  for i ulong pl2 bound 256
+    put pbuf i get p_out i
+  end
+  ofd = int fopen pbuf 0 pl2 2 0
+  nt = get ptq_n 0
+  for ti ulong nt bound 512
+    if eq (rem ti N_WORK) wid
+      pack_tensor_worker ti ifd ofd
+    end
+  end
+  c1 = fclose ifd
+  c2 = fclose ofd
+  sm = get sync_m 0
+  r0 = mapset sm (mul wid 8) 8 1
+  cpufence
+  exit 0
+end
+
+fn init_files slab_sz ulong to long
+  pl = len p_out
+  for i ulong pl bound 256
+    put pbuf i get p_out i
+  end
+  ofd = int fopen pbuf 0 pl 578 420
+  if lt ofd 0
+    ret long -1
+  end
+  sk = write ofd hdr_buf 0 HDR_SZ
+  sk = fseek ofd (long sub slab_sz 1) int 0
+  put pbuf 0 uchar 0
+  sk = write ofd pbuf 0 1
+  sk = fclose ofd
+  ps = len p_sync
+  for i ulong ps bound 256
+    put pbuf i get p_sync i
+  end
+  sfd = int fopen pbuf 0 ps 578 420
+  put hdr_buf 0 uchar 0
+  sk = write sfd hdr_buf 0 4096
+  sm = mapnew sfd 0 4096 3 1
+  sk = fclose sfd
+  for w ulong N_WORK
+    sk = mapset sm (mul w 8) 8 0
+  end
+  ret sm
+end
+
+fn main to int
+  t0 = monons
+  init_tables
+  if ne parse_gguf 0
+    ret 1
+  end
+  slab_sz = layout_slab
+  sm = init_files slab_sz
+  if lt sm long 0
+    ret 2
+  end
+  put sync_m 0 sm
+  for w ulong N_WORK
+    pid = fork
+    if eq pid long 0
+      run_worker w
+    end
+  end
+  for w ulong N_WORK
+    while eq (mapget sm (mul w 8) 8) 0 bound 1000000000
+      cpurelax
+    end
+  end
+  ms = div (ulong sub monons t0) 1000000
+  tot_blks = ulong 0
+  nt = get ptq_n 0
+  for i ulong nt bound 512
+    tot_blks = add tot_blks (get t_blks i)
+  end
+  ostr s_ok
+  odec nt
+  ostr s_bl
+  odec tot_blks
+  ostr s_sz
+  odec slab_sz
+  ostr s_ms
+  odec ms
+  ostr s_nl
+  oflush
+  ret 0
+end

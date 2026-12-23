@@ -1,0 +1,935 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note ingest_mindmap.om -- Pure Seeded OM-2 Principia HTML-to-OM4D01 extractor & OM4D01 TSV shard validator.
+
+const MAX_IN        ulong 2097152
+const MAX_OUT       ulong 65536
+const MAX_NODES     ulong 4096
+const MAX_EDGES     ulong 16384
+const SLUG_STRIDE   ulong 128
+const C_CONE        long 8192
+
+global inbuf        uchar 2097152
+global outbuf       uchar 65536
+global pathbuf      uchar 4096
+global argbuf       uchar 4096
+global tmpbuf       uchar 512
+global decbuf       uchar 32
+global st           ulong 16
+
+note Node table for validator: slug bytes + length + 4D coords + supersedes outdeg
+global nslugs       uchar 524288
+global nslen        ulong 4096
+global nx           long 4096
+global ny           long 4096
+global nz           long 4096
+global nt           long 4096
+global nsup         ulong 4096
+
+text t_usage        "usage: ingest-mindmap parse-principia <index.html> | validate <nodes.tsv> <edges.tsv> ...\n"
+text t_cmd_parse    "parse-principia"
+text t_cmd_val      "validate"
+text t_err_io       "ingest-mindmap: io failure\n"
+text t_err_fmt      "ingest-mindmap: format or invariant violation\n"
+text t_err_cap      "ingest-mindmap: capacity exceeded\n"
+
+text t_nhdr         "slug\tkind\ttitle\tx_topic\ty_mech\tz_evid\tt_causal\tsource"
+text t_ehdr         "src_slug\tdst_slug\trel_type\tweight_milli\tgauge\tprovenance"
+text t_card_pat     "<article class=\"owl-card\" id=\"paper-"
+text t_topic_pat    "data-topic=\"topic-"
+text t_h3_open      "<h3"
+text t_h3_close     "</h3>"
+text t_doi_pat      "zenodo.org/records/"
+text t_meta_pat     "class=\"owl-meta\">"
+text t_omh_pat      "0x"
+text t_src_file     "|file:/home/drakestapleton/workspace/omega-principia/docs/library.json"
+text t_src_omh      "|omh08:0x"
+
+text t_tp_ym        "yang-mills"
+text t_tp_phys      "physics"
+text t_tp_nt        "number-theory"
+text t_tp_comp      "complexity"
+text t_tp_des       "designs"
+text t_tp_fmm       "fmm"
+text t_tp_cod       "codes"
+text t_tp_sys       "systems"
+
+text t_k_idea       "idea"
+text t_k_note       "note"
+text t_k_paper      "paper"
+text t_k_repo       "repo"
+text t_k_cc         "cortex-circuit"
+text t_k_rcpt       "receipt"
+text t_k_disc       "discovery"
+
+text t_r_sup        "supports"
+text t_r_con        "contradicts"
+text t_r_dep        "depends-on"
+text t_r_upd        "supersedes"
+text t_r_prv        "proves"
+text t_r_int        "interferes-with"
+
+text t_pfx_paper    "paper:paper"
+text t_col_paper    "\tpaper\t"
+text t_doi_pfx      "doi:10.5281/zenodo."
+text t_val_ok       "VALIDATE_OK"
+text t_kv_n         " nodes="
+text t_kv_e         " edges="
+text t_kv_i         " internal="
+text t_kv_x         " external="
+text t_kv_c         " contradicts="
+text t_kv_f         " interferes="
+text t_kv_s         " supersedes="
+text t_e_amp        "&amp;"
+text t_e_lt         "&lt;"
+text t_e_gt         "&gt;"
+text t_e_quot       "&quot;"
+text t_e_apos       "&#39;"
+
+fn failmsg msg view uchar * code int to void
+  w = write 2 msg 0 len msg
+  exit code
+end
+
+fn oflush to void
+  n = get st 0
+  p = ulong 0
+  while lt p n bound 65536
+    r = write 1 outbuf p sub n p
+    if le r 0
+      failmsg t_err_io 70
+    end
+    p = add p ulong r
+  end
+  put st 0 0
+end
+
+fn oput c uchar to void
+  p = get st 0
+  if ge p MAX_OUT
+    oflush
+    p = 0
+  end
+  put outbuf p c
+  put st 0 add p 1
+end
+
+fn otext s view uchar * to void
+  for i ulong len s bound 4096
+    oput get s i
+  end
+end
+
+fn oslice off ulong n ulong to void
+  for i ulong n bound 512
+    oput get inbuf add off i
+  end
+end
+
+fn ounum v ulong to void
+  p = ulong 0
+  for k ulong 20
+    put decbuf k uchar add 48 rem v 10
+    p = add p 1
+    v = div v 10
+    if eq v 0
+      break
+    end
+  end
+  for k ulong p bound 20
+    oput get decbuf sub sub p 1 k
+  end
+end
+
+fn oinum v long to void
+  if lt v 0
+    oput 45
+    ounum ulong neg v
+  else
+    ounum ulong v
+  end
+end
+
+fn readarg idx ulong to ulong
+  r = argread idx argbuf 0 4096
+  if or le r 0 gt r 4095
+    failmsg t_usage 64
+  end
+  ret ulong r
+end
+
+fn argeq n ulong s view uchar * to bool
+  if ne n len s
+    ret false
+  end
+  for i ulong n bound 4096
+    if ne get argbuf i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn readfile argidx ulong to ulong
+  r = argread argidx pathbuf 0 4096
+  if or le r 0 gt r 4095
+    failmsg t_err_io 70
+  end
+  fd = fopen pathbuf 0 ulong r 0 0
+  if lt fd 0
+    failmsg t_err_io 70
+  end
+  tot = ulong 0
+  while lt tot MAX_IN bound 4096
+    got = read int fd inbuf tot sub MAX_IN tot
+    if lt got 0
+      c = fclose int fd
+      failmsg t_err_io 70
+    end
+    if eq got 0
+      break
+    end
+    tot = add tot ulong got
+  end
+  if ge tot MAX_IN
+    c = fclose int fd
+    failmsg t_err_cap 71
+  end
+  c = fclose int fd
+  if ne c 0
+    failmsg t_err_io 70
+  end
+  ret tot
+end
+
+fn matchat pos ulong endp ulong pat view uchar * to bool
+  pl = len pat
+  if gt pl sub endp pos
+    ret false
+  end
+  for i ulong pl bound 256
+    if ne get inbuf add pos i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn findpat pos ulong endp ulong pat view uchar * to ulong
+  pl = len pat
+  if gt pl sub endp pos
+    ret endp
+  end
+  lim = sub endp pl
+  p = pos
+  while le p lim bound 65536
+    if matchat p endp pat
+      ret p
+    end
+    p = add p 1
+  end
+  ret endp
+end
+
+fn findbyte pos ulong endp ulong ch uchar to ulong
+  p = pos
+  while lt p endp bound 65536
+    if eq get inbuf p ch
+      ret p
+    end
+    p = add p 1
+  end
+  ret endp
+end
+
+fn sliceeq off ulong n ulong s view uchar * to bool
+  if ne n len s
+    ret false
+  end
+  for i ulong n bound 256
+    if ne get inbuf add off i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parseu64 off ulong n ulong to ulong
+  if or eq n 0 gt n 18
+    failmsg t_err_fmt 65
+  end
+  acc = ulong 0
+  for i ulong n bound 18
+    c = ulong get inbuf add off i
+    if or lt c 48 gt c 57
+      failmsg t_err_fmt 65
+    end
+    acc = add mul acc 10 sub c 48
+  end
+  ret acc
+end
+
+fn parsei64 off ulong n ulong to long
+  if eq n 0
+    failmsg t_err_fmt 65
+  end
+  c0 = get inbuf off
+  if eq c0 45
+    if eq n 1
+      failmsg t_err_fmt 65
+    end
+    v = parseu64 add off 1 sub n 1
+    if gt v 2000000000
+      failmsg t_err_fmt 65
+    end
+    ret neg long v
+  end
+  v = parseu64 off n
+  if gt v 2000000000
+    failmsg t_err_fmt 65
+  end
+  ret long v
+end
+
+fn topic_x toff ulong tlen ulong pnum ulong to long
+  if or eq pnum 584 or eq pnum 586 eq pnum 588
+    ret 160
+  end
+  if or eq pnum 20 or and ge pnum 57 le pnum 66 or eq pnum 69 or eq pnum 80 or eq pnum 140 eq pnum 520
+    ret add -840 long rem mul pnum 7 80
+  end
+  if eq pnum 300
+    ret -520
+  end
+  if sliceeq toff tlen t_tp_ym
+    ret add -950 long rem mul pnum 13 95
+  end
+  if sliceeq toff tlen t_tp_phys
+    ret add -840 long rem mul pnum 11 85
+  end
+  if sliceeq toff tlen t_tp_nt
+    ret add -740 long rem mul pnum 17 85
+  end
+  if sliceeq toff tlen t_tp_comp
+    ret add -640 long rem mul pnum 19 45
+  end
+  if sliceeq toff tlen t_tp_des
+    ret add -595 long rem mul pnum 23 45
+  end
+  if sliceeq toff tlen t_tp_fmm
+    ret add -635 long rem mul pnum 29 45
+  end
+  if sliceeq toff tlen t_tp_cod
+    ret add -545 long rem mul pnum 31 40
+  end
+  if sliceeq toff tlen t_tp_sys
+    ret add -460 long rem mul pnum 37 420
+  end
+  ret -510
+end
+
+fn topic_y toff ulong tlen ulong pnum ulong to long
+  if or eq pnum 584 or eq pnum 586 eq pnum 588
+    ret -40
+  end
+  if or eq pnum 8 or eq pnum 9 or eq pnum 10 or eq pnum 67 or eq pnum 580 or eq pnum 581 or eq pnum 583 or eq pnum 585 eq pnum 587
+    ret -620
+  end
+  if eq pnum 300
+    ret -320
+  end
+  if or eq pnum 20 or and ge pnum 57 le pnum 66 or eq pnum 69 or eq pnum 80 or eq pnum 140 eq pnum 520
+    ret 760
+  end
+  if sliceeq toff tlen t_tp_ym
+    ret add 420 long rem mul pnum 17 340
+  end
+  if sliceeq toff tlen t_tp_sys
+    ret add -560 long rem mul pnum 19 360
+  end
+  if sliceeq toff tlen t_tp_cod
+    ret add -280 long rem mul pnum 13 240
+  end
+  ret add 540 long rem mul pnum 23 320
+end
+
+fn match_ent off ulong n ulong p ulong pat view uchar * to bool
+  pl = len pat
+  if gt add p pl n
+    ret false
+  end
+  for i ulong pl bound 16
+    if ne get inbuf add off add p i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn emit_clean_title off ulong n ulong to void
+  p = ulong 0
+  w = ulong 0
+  while and lt p n lt w 235 bound 1024
+    c = get inbuf add off p
+    if eq c 38
+      if match_ent off n p t_e_amp
+        oput 38
+        p = add p 5
+        w = add w 1
+        continue
+      end
+      if match_ent off n p t_e_lt
+        oput 60
+        p = add p 4
+        w = add w 1
+        continue
+      end
+      if match_ent off n p t_e_gt
+        oput 62
+        p = add p 4
+        w = add w 1
+        continue
+      end
+      if match_ent off n p t_e_quot
+        oput 34
+        p = add p 6
+        w = add w 1
+        continue
+      end
+      if match_ent off n p t_e_apos
+        oput 39
+        p = add p 5
+        w = add w 1
+        continue
+      end
+    end
+    if or eq c 9 or eq c 10 eq c 13
+      oput 32
+    else
+      oput c
+    end
+    p = add p 1
+    w = add w 1
+  end
+  if eq w 0
+    oput 63
+  end
+end
+
+fn parse_card_line ls ulong le_pos ulong to void
+  if not matchat ls le_pos t_card_pat
+    ret
+  end
+  id0 = add ls len t_card_pat
+  id1 = findbyte id0 le_pos 34
+  if or ge id1 le_pos eq id1 id0
+    failmsg t_err_fmt 65
+  end
+  note strip leading zeros for canonical slug while extracting leading numeric id
+  s0 = id0
+  while lt add s0 1 id1 bound 8
+    if ne get inbuf s0 48
+      break
+    end
+    s0 = add s0 1
+  end
+  pnum = ulong 0
+  q = id0
+  while lt q id1 bound 16
+    c = ulong get inbuf q
+    if or lt c 48 gt c 57
+      break
+    end
+    pnum = add mul pnum 10 sub c 48
+    q = add q 1
+  end
+  if eq pnum 0
+    failmsg t_err_fmt 65
+  end
+  tp = findpat id1 le_pos t_topic_pat
+  if ge tp le_pos
+    failmsg t_err_fmt 65
+  end
+  tp0 = add tp len t_topic_pat
+  tp1 = findbyte tp0 le_pos 34
+  if ge tp1 le_pos
+    failmsg t_err_fmt 65
+  end
+  h0 = findpat tp1 le_pos t_h3_open
+  if ge h0 le_pos
+    failmsg t_err_fmt 65
+  end
+  hgt = findbyte h0 le_pos 62
+  if ge hgt le_pos
+    failmsg t_err_fmt 65
+  end
+  t0 = add hgt 1
+  t1 = findpat t0 le_pos t_h3_close
+  if ge t1 le_pos
+    failmsg t_err_fmt 65
+  end
+  m0 = le_pos
+  m1 = le_pos
+  mt = findpat t1 le_pos t_meta_pat
+  if lt mt le_pos
+    mp = findpat mt le_pos t_omh_pat
+    if lt mp le_pos
+      m0 = add mp len t_omh_pat
+      m1 = m0
+      while lt m1 le_pos bound 32
+        c = get inbuf m1
+        if or and ge c 48 le c 57 and ge c 97 le c 102
+          m1 = add m1 1
+        else
+          break
+        end
+      end
+    end
+  end
+  dp = findpat t1 le_pos t_doi_pat
+  if ge dp le_pos
+    failmsg t_err_fmt 65
+  end
+  d0 = add dp len t_doi_pat
+  d1 = d0
+  while lt d1 le_pos bound 32
+    c = get inbuf d1
+    if or lt c 48 gt c 57
+      break
+    end
+    d1 = add d1 1
+  end
+  otext t_pfx_paper
+  oslice s0 sub id1 s0
+  otext t_col_paper
+  emit_clean_title t0 sub t1 t0
+  oput 9
+  oinum topic_x tp0 sub tp1 tp0 pnum
+  oput 9
+  oinum topic_y tp0 sub tp1 tp0 pnum
+  oput 9
+  oput 51
+  oput 9
+  ounum add 600 pnum
+  oput 9
+  otext t_doi_pfx
+  oslice d0 sub d1 d0
+  otext t_src_file
+  if gt m1 m0
+    otext t_src_omh
+    oslice m0 sub m1 m0
+  end
+  oput 10
+end
+
+fn cmd_parse_principia to int
+  if lt argcnt 3
+    failmsg t_usage 64
+  end
+  sz = readfile 2
+  otext t_nhdr
+  oput 10
+  pos = ulong 0
+  while lt pos sz bound 65536
+    nl = findbyte pos sz 10
+    parse_card_line pos nl
+    if ge nl sz
+      break
+    end
+    pos = add nl 1
+  end
+  oflush
+  ret 0
+end
+
+fn check_slug_bytes off ulong n ulong to void
+  if or eq n 0 gt n 128
+    failmsg t_err_fmt 65
+  end
+  for i ulong n bound 128
+    c = get inbuf add off i
+    if or lt c 33 gt c 126
+      failmsg t_err_fmt 65
+    end
+  end
+end
+
+fn check_text_bytes off ulong n ulong to void
+  if or eq n 0 gt n 256
+    failmsg t_err_fmt 65
+  end
+  for i ulong n bound 256
+    c = get inbuf add off i
+    if or eq c 9 or eq c 10 eq c 13
+      failmsg t_err_fmt 65
+    end
+  end
+end
+
+fn kind_code off ulong n ulong to ulong
+  if sliceeq off n t_k_idea
+    ret 0
+  end
+  if sliceeq off n t_k_note
+    ret 1
+  end
+  if sliceeq off n t_k_paper
+    ret 2
+  end
+  if sliceeq off n t_k_repo
+    ret 3
+  end
+  if sliceeq off n t_k_cc
+    ret 4
+  end
+  if sliceeq off n t_k_rcpt
+    ret 5
+  end
+  if sliceeq off n t_k_disc
+    ret 6
+  end
+  failmsg t_err_fmt 65
+  ret 0
+end
+
+fn rel_code off ulong n ulong to ulong
+  if sliceeq off n t_r_sup
+    ret 0
+  end
+  if sliceeq off n t_r_con
+    ret 1
+  end
+  if sliceeq off n t_r_dep
+    ret 2
+  end
+  if sliceeq off n t_r_upd
+    ret 3
+  end
+  if sliceeq off n t_r_prv
+    ret 4
+  end
+  if sliceeq off n t_r_int
+    ret 5
+  end
+  failmsg t_err_fmt 65
+  ret 0
+end
+
+fn find_node off ulong n ulong to ulong
+  cnt = get st 1
+  for i ulong cnt bound 4096
+    if eq get nslen i n
+      base = mul i SLUG_STRIDE
+      ok = true
+      for j ulong n bound 128
+        if ne get nslugs add base j get inbuf add off j
+          ok = false
+          break
+        end
+      end
+      if ok
+        ret add i 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn add_node_rec s0 ulong slen ulong x long y long z long t long to void
+  if ne find_node s0 slen 0
+    ret
+  end
+  cnt = get st 1
+  if ge cnt MAX_NODES
+    failmsg t_err_cap 71
+  end
+  base = mul cnt SLUG_STRIDE
+  for j ulong slen bound 128
+    put nslugs add base j get inbuf add s0 j
+  end
+  put nslen cnt slen
+  put nx cnt x
+  put ny cnt y
+  put nz cnt z
+  put nt cnt t
+  put nsup cnt 0
+  put st 1 add cnt 1
+end
+
+fn abs_diff a long b long to long
+  if ge a b
+    ret sub a b
+  end
+  ret sub b a
+end
+
+fn validate_node_line ls ulong le_pos ulong to void
+  t1 = findbyte ls le_pos 9
+  if ge t1 le_pos
+    failmsg t_err_fmt 65
+  end
+  t2 = findbyte add t1 1 le_pos 9
+  if ge t2 le_pos
+    failmsg t_err_fmt 65
+  end
+  t3 = findbyte add t2 1 le_pos 9
+  if ge t3 le_pos
+    failmsg t_err_fmt 65
+  end
+  t4 = findbyte add t3 1 le_pos 9
+  if ge t4 le_pos
+    failmsg t_err_fmt 65
+  end
+  t5 = findbyte add t4 1 le_pos 9
+  if ge t5 le_pos
+    failmsg t_err_fmt 65
+  end
+  t6 = findbyte add t5 1 le_pos 9
+  if ge t6 le_pos
+    failmsg t_err_fmt 65
+  end
+  t7 = findbyte add t6 1 le_pos 9
+  if ge t7 le_pos
+    failmsg t_err_fmt 65
+  end
+  t8 = findbyte add t7 1 le_pos 9
+  if lt t8 le_pos
+    failmsg t_err_fmt 65
+  end
+  check_slug_bytes ls sub t1 ls
+  kc = kind_code add t1 1 sub t2 add t1 1
+  check_text_bytes add t2 1 sub t3 add t2 1
+  xv = parsei64 add t3 1 sub t4 add t3 1
+  yv = parsei64 add t4 1 sub t5 add t4 1
+  zv = parsei64 add t5 1 sub t6 add t5 1
+  tv = parsei64 add t6 1 sub t7 add t6 1
+  check_text_bytes add t7 1 sub le_pos add t7 1
+  if or lt zv 0 gt zv 3
+    failmsg t_err_fmt 65
+  end
+  if lt tv 0
+    failmsg t_err_fmt 65
+  end
+  add_node_rec ls sub t1 ls xv yv zv tv
+end
+
+fn validate_nodes_file argidx ulong to void
+  sz = readfile argidx
+  seen_hdr = false
+  pos = ulong 0
+  while lt pos sz bound 65536
+    nl = findbyte pos sz 10
+    le_pos = nl
+    if gt le_pos pos
+      if eq get inbuf sub le_pos 1 13
+        le_pos = sub le_pos 1
+      end
+    end
+    if gt le_pos pos
+      if ne get inbuf pos 35
+        if not seen_hdr
+          if not sliceeq pos sub le_pos pos t_nhdr
+            failmsg t_err_fmt 65
+          end
+          seen_hdr = true
+        else
+          validate_node_line pos le_pos
+        end
+      end
+    end
+    if ge nl sz
+      break
+    end
+    pos = add nl 1
+  end
+  if not seen_hdr
+    failmsg t_err_fmt 65
+  end
+end
+
+fn check_causal_edge si ulong di ulong rel ulong to void
+  ts = get nt si
+  td = get nt di
+  d3 = add add abs_diff get nx si get nx di abs_diff get ny si get ny di abs_diff get nz si get nz di
+  if or eq rel 2 eq rel 3
+    if ge ts td
+      failmsg t_err_fmt 65
+    end
+    dt = sub td ts
+    if gt d3 mul C_CONE dt
+      failmsg t_err_fmt 65
+    end
+    if eq rel 3
+      sc = get nsup si
+      if ge sc 1
+        failmsg t_err_fmt 65
+      end
+      put nsup si add sc 1
+    end
+  end
+  if or eq rel 4 eq rel 5
+    if gt ts td
+      failmsg t_err_fmt 65
+    end
+    if gt td ts
+      dt = sub td ts
+      if gt d3 mul C_CONE dt
+        failmsg t_err_fmt 65
+      end
+    end
+  end
+end
+
+fn validate_edge_line ls ulong le_pos ulong to void
+  t1 = findbyte ls le_pos 9
+  if ge t1 le_pos
+    failmsg t_err_fmt 65
+  end
+  t2 = findbyte add t1 1 le_pos 9
+  if ge t2 le_pos
+    failmsg t_err_fmt 65
+  end
+  t3 = findbyte add t2 1 le_pos 9
+  if ge t3 le_pos
+    failmsg t_err_fmt 65
+  end
+  t4 = findbyte add t3 1 le_pos 9
+  if ge t4 le_pos
+    failmsg t_err_fmt 65
+  end
+  t5 = findbyte add t4 1 le_pos 9
+  if ge t5 le_pos
+    failmsg t_err_fmt 65
+  end
+  t6 = findbyte add t5 1 le_pos 9
+  if lt t6 le_pos
+    failmsg t_err_fmt 65
+  end
+  s0 = ls
+  sl = sub t1 ls
+  d0 = add t1 1
+  dl = sub t2 d0
+  check_slug_bytes s0 sl
+  check_slug_bytes d0 dl
+  if eq sl dl
+    same = true
+    for j ulong sl bound 128
+      if ne get inbuf add s0 j get inbuf add d0 j
+        same = false
+        break
+      end
+    end
+    if same
+      failmsg t_err_fmt 65
+    end
+  end
+  rel = rel_code add t2 1 sub t3 add t2 1
+  wt = parseu64 add t3 1 sub t4 add t3 1
+  gg = parseu64 add t4 1 sub t5 add t4 1
+  check_text_bytes add t5 1 sub le_pos add t5 1
+  if or eq wt 0 gt wt 1000
+    failmsg t_err_fmt 65
+  end
+  if gt gg 3
+    failmsg t_err_fmt 65
+  end
+  put st 2 add get st 2 1
+  if eq rel 1
+    put st 5 add get st 5 1
+  end
+  if eq rel 5
+    put st 6 add get st 6 1
+  end
+  if eq rel 3
+    put st 7 add get st 7 1
+  end
+  si1 = find_node s0 sl
+  di1 = find_node d0 dl
+  if and ne si1 0 ne di1 0
+    put st 3 add get st 3 1
+    check_causal_edge sub si1 1 sub di1 1 rel
+  else
+    put st 4 add get st 4 1
+  end
+end
+
+fn validate_edges_file argidx ulong to void
+  sz = readfile argidx
+  seen_hdr = false
+  pos = ulong 0
+  while lt pos sz bound 65536
+    nl = findbyte pos sz 10
+    le_pos = nl
+    if gt le_pos pos
+      if eq get inbuf sub le_pos 1 13
+        le_pos = sub le_pos 1
+      end
+    end
+    if gt le_pos pos
+      if ne get inbuf pos 35
+        if not seen_hdr
+          if not sliceeq pos sub le_pos pos t_ehdr
+            failmsg t_err_fmt 65
+          end
+          seen_hdr = true
+        else
+          validate_edge_line pos le_pos
+        end
+      end
+    end
+    if ge nl sz
+      break
+    end
+    pos = add nl 1
+  end
+  if not seen_hdr
+    failmsg t_err_fmt 65
+  end
+end
+
+fn cmd_validate to int
+  ac = ulong argcnt
+  if or lt ac 4 ne rem sub ac 2 2 0
+    failmsg t_usage 64
+  end
+  pairs = div sub ac 2 2
+  for k ulong pairs bound 32
+    validate_nodes_file add 2 mul k 2
+  end
+  for k ulong pairs bound 32
+    validate_edges_file add 3 mul k 2
+  end
+  otext t_val_ok
+  otext t_kv_n
+  ounum get st 1
+  otext t_kv_e
+  ounum get st 2
+  otext t_kv_i
+  ounum get st 3
+  otext t_kv_x
+  ounum get st 4
+  otext t_kv_c
+  ounum get st 5
+  otext t_kv_f
+  ounum get st 6
+  otext t_kv_s
+  ounum get st 7
+  oput 10
+  oflush
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    failmsg t_usage 64
+  end
+  n = readarg 1
+  if argeq n t_cmd_parse
+    ret cmd_parse_principia
+  end
+  if argeq n t_cmd_val
+    ret cmd_validate
+  end
+  failmsg t_usage 64
+  ret 1
+end

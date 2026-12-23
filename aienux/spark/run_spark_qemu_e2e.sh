@@ -13,7 +13,15 @@ OMC="${1:-${OMC:-$ROOT/seed/out/omc}}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/spark-qemu-e2e.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 PLAT=qemu OMC="$OMC" sh "$ROOT/aienux/spark/build_spark_efi.sh" "$TMP/SPARK-QEMU.EFI"
-python3 "$ROOT/aienux/spark/mk_qemu_disk.py" "$TMP/disk.img" "$TMP"
+"$OMC" < "$ROOT/aienux/spark/mk_qemu_disk.om" > "$TMP/mk_qemu_disk"
+chmod 755 "$TMP/mk_qemu_disk"
+mkdir -p "$TMP/root/aienos"
+"$TMP/mk_qemu_disk" bundle "$TMP/root/aienos/spark-bundle.img"
+MKE2FS="$(command -v mke2fs || echo /sbin/mke2fs)"
+[ -x "$MKE2FS" ] || MKE2FS=/usr/sbin/mke2fs
+E2FSPROGS_FAKE_TIME=1700000000 "$MKE2FS" -q -F -t ext4 -b 4096 -O 64bit,extent -L aienos -U 5ba4c000-0000-4000-8000-000000000001 -E root_owner=0:0 -d "$TMP/root" "$TMP/part.img" 32768k
+"$TMP/mk_qemu_disk" gpt "$TMP/part.img" "$TMP/disk.img"
+echo "PASS mk_qemu_disk.om: $TMP/disk.img (pure-OM GPT + ext4 + OMFWBND1 $(wc -c < "$TMP/root/aienos/spark-bundle.img") B)"
 code=${A64EFI_CODE:-}
 for f in /opt/homebrew/share/qemu/edk2-aarch64-code.fd \
          /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \

@@ -1,0 +1,446 @@
+om2
+note Pure seeded OM-2 VTK / vTensor Quantized Math & Activation Engine (magic VOMQ).
+note Implements GGML / vTensor exact block layouts and numerical kernels:
+note   - Exact IEEE-754 binary16 (f16) -> f32 bit decoder (normals, subnormals, +-0, inf, NaN)
+note   - Q8_0 (34B / 32 lanes) x Q8_0 exact dot product with f64 block accumulation
+note   - Q4_0 (18B / 32 lanes, split low/high nibble -8 bias) x Q8_0 dot product
+note   - Q4_K (144B / 256 lanes, 6-bit packed scales & mins) x Q8_K (292B / 256 lanes) dot product
+note   - Q6_K (210B / 256 lanes, 4-bit ql + 2-bit qh -32 bias, i8 scales) x Q8_K dot product
+note   - RMSNorm with f64 sum-of-squares (vTensor VT-46)
+note Running directly executes the full deterministic oracle & refusal self-test suite.
+
+const FNV_OFFSET ulong 14695981039346656037
+const FNV_PRIME ulong 1099511628211
+
+global q8a uchar 68
+global q8b uchar 68
+global q4a uchar 36
+global q4k_blk uchar 144
+global q6k_blk uchar 210
+global q8k_blk uchar 292
+global rms_in f32 64
+global rms_w f32 64
+global rms_out f32 64
+global out_txt uchar 256
+
+text msg_pass "OMEGA_VTK_SELF_TEST PASS"
+text hex_chars "0123456789abcdef"
+
+fn wr_out n ulong to void
+  s = ulong 0
+  while lt s n bound 1000000
+    k = write int 1 out_txt s (sub n s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+end
+
+fn append_hex64 pos ulong val ulong to ulong
+  cur = pos
+  for i ulong 16 bound 17
+    sh = mul (sub ulong 15 i) ulong 4
+    put out_txt cur (get hex_chars (and (shr val sh) ulong 15))
+    cur = add cur ulong 1
+  end
+  ret cur
+end
+
+fn s8_from_u8 b uchar to long
+  v = long b
+  if ge v long 128
+    ret sub v long 256
+  end
+  ret v
+end
+
+fn s16_le_q8k off ulong to long
+  u = or (ulong get q8k_blk off) (shl (ulong get q8k_blk (add off ulong 1)) ulong 8)
+  v = long u
+  if ge v long 32768
+    ret sub v long 65536
+  end
+  ret v
+end
+
+fn f32_le_q8k off ulong to f32
+  u = uint get q8k_blk off
+  u = or u (shl (uint get q8k_blk (add off ulong 1)) uint 8)
+  u = or u (shl (uint get q8k_blk (add off ulong 2)) uint 16)
+  u = or u (shl (uint get q8k_blk (add off ulong 3)) uint 24)
+  ret bitcast f32 u
+end
+
+fn f16_subnorm sign uint mant uint to f32
+  e = uint 113
+  m = mant
+  while eq (and m uint 1024) uint 0 bound 16
+    m = shl m uint 1
+    e = sub e uint 1
+  end
+  m = and m uint 1023
+  ret bitcast f32 (or sign (or (shl e uint 23) (shl m uint 13)))
+end
+
+fn f16_bits_to_f32 h uint to f32
+  sign = shl (and (shr h uint 15) uint 1) uint 31
+  exp = and (shr h uint 10) uint 31
+  mant = and h uint 1023
+  if eq exp uint 0
+    if eq mant uint 0
+      ret bitcast f32 sign
+    end
+    ret f16_subnorm sign mant
+  end
+  if eq exp uint 31
+    if eq mant uint 0
+      ret bitcast f32 (or sign (shl uint 255 uint 23))
+    end
+    ret bitcast f32 (or sign (or (shl uint 255 uint 23) (or (shl mant uint 13) uint 4194304)))
+  end
+  ret bitcast f32 (or sign (or (shl (add exp uint 112) uint 23) (shl mant uint 13)))
+end
+
+fn u16_from_q8a off ulong to uint
+  ret or (uint get q8a off) (shl (uint get q8a (add off ulong 1)) uint 8)
+end
+
+fn u16_from_q8b off ulong to uint
+  ret or (uint get q8b off) (shl (uint get q8b (add off ulong 1)) uint 8)
+end
+
+fn u16_from_q4a off ulong to uint
+  ret or (uint get q4a off) (shl (uint get q4a (add off ulong 1)) uint 8)
+end
+
+fn u16_from_q4k off ulong to uint
+  ret or (uint get q4k_blk off) (shl (uint get q4k_blk (add off ulong 1)) uint 8)
+end
+
+fn u16_from_q6k off ulong to uint
+  ret or (uint get q6k_blk off) (shl (uint get q6k_blk (add off ulong 1)) uint 8)
+end
+
+fn q8_blk_isum base ulong to long
+  s = long 0
+  for j ulong 32 bound 33
+    qa = s8_from_u8 (get q8a (add (add base ulong 2) j))
+    qb = s8_from_u8 (get q8b (add (add base ulong 2) j))
+    s = add s (mul qa qb)
+  end
+  ret s
+end
+
+fn dot_q8_0_q8_0 nblocks ulong to f64
+  acc = 0.0f64
+  for blk ulong nblocks bound 3
+    base = mul blk ulong 34
+    da = f64 f16_bits_to_f32 (u16_from_q8a base)
+    db = f64 f16_bits_to_f32 (u16_from_q8b base)
+    acc = add acc (mul (mul da db) (f64 q8_blk_isum base))
+  end
+  ret acc
+end
+
+fn q4_blk_isum b4 ulong b8 ulong to long
+  s = long 0
+  for j ulong 16 bound 17
+    pk = ulong get q4a (add (add b4 ulong 2) j)
+    lo = sub (long and pk ulong 15) long 8
+    hi = sub (long shr pk ulong 4) long 8
+    q_lo = s8_from_u8 (get q8b (add (add b8 ulong 2) j))
+    q_hi = s8_from_u8 (get q8b (add (add b8 ulong 18) j))
+    s = add s (add (mul lo q_lo) (mul hi q_hi))
+  end
+  ret s
+end
+
+fn dot_q4_0_q8_0 nblocks ulong to f64
+  acc = 0.0f64
+  for blk ulong nblocks bound 3
+    b4 = mul blk ulong 18
+    b8 = mul blk ulong 34
+    da = f64 f16_bits_to_f32 (u16_from_q4a b4)
+    db = f64 f16_bits_to_f32 (u16_from_q8b b8)
+    acc = add acc (mul (mul da db) (f64 q4_blk_isum b4 b8))
+  end
+  ret acc
+end
+
+fn q4k_scale j ulong to long
+  if lt j ulong 4
+    ret long and (get q4k_blk (add ulong 4 j)) uchar 63
+  end
+  lo = and (get q4k_blk (add ulong 12 (sub j ulong 4))) uchar 15
+  hi = shl (shr (get q4k_blk (add ulong 4 (sub j ulong 4))) uchar 6) uchar 4
+  ret long or lo hi
+end
+
+fn q4k_min j ulong to long
+  if lt j ulong 4
+    ret long and (get q4k_blk (add ulong 8 j)) uchar 63
+  end
+  lo = shr (get q4k_blk (add ulong 12 (sub j ulong 4))) uchar 4
+  hi = shl (shr (get q4k_blk (add ulong 8 (sub j ulong 4))) uchar 6) uchar 4
+  ret long or lo hi
+end
+
+fn q4k_half_dot q_base ulong x_base ulong high ulong to long
+  d = long 0
+  for l ulong 32 bound 33
+    pb = ulong get q4k_blk (add q_base l)
+    qv = long and pb ulong 15
+    if ne high ulong 0
+      qv = long shr pb ulong 4
+    end
+    d = add d (mul qv (s8_from_u8 (get q8k_blk (add x_base l))))
+  end
+  ret d
+end
+
+fn q4k_group_sc g ulong to long
+  qb = add ulong 16 (mul g ulong 32)
+  xb = add ulong 4 (mul g ulong 64)
+  s0 = mul (q4k_scale (mul g ulong 2)) (q4k_half_dot qb xb ulong 0)
+  s1 = mul (q4k_scale (add (mul g ulong 2) ulong 1)) (q4k_half_dot qb (add xb ulong 32) ulong 1)
+  ret add s0 s1
+end
+
+fn q4k_group_min g ulong to long
+  bb = add ulong 260 (mul g ulong 8)
+  bs0 = add (s16_le_q8k bb) (s16_le_q8k (add bb ulong 2))
+  bs1 = add (s16_le_q8k (add bb ulong 4)) (s16_le_q8k (add bb ulong 6))
+  m0 = mul (q4k_min (mul g ulong 2)) bs0
+  m1 = mul (q4k_min (add (mul g ulong 2) ulong 1)) bs1
+  ret add m0 m1
+end
+
+fn dot_q4_k_q8_k to f64
+  d_w = f64 f16_bits_to_f32 (u16_from_q4k ulong 0)
+  dmin_w = f64 f16_bits_to_f32 (u16_from_q4k ulong 2)
+  d_x = f64 f32_le_q8k ulong 0
+  sum_sc = long 0
+  sum_min = long 0
+  for g ulong 4 bound 5
+    sum_sc = add sum_sc (q4k_group_sc g)
+    sum_min = add sum_min (q4k_group_min g)
+  end
+  ret sub (mul (mul d_w d_x) (f64 sum_sc)) (mul (mul dmin_w d_x) (f64 sum_min))
+end
+
+fn q6k_term ql_v ulong qh_sh ulong sc_idx ulong x_idx ulong to long
+  q = sub (long or ql_v (shl (and qh_sh ulong 3) ulong 4)) long 32
+  sc = s8_from_u8 (get q6k_blk sc_idx)
+  xv = s8_from_u8 (get q8k_blk x_idx)
+  ret mul sc (mul q xv)
+end
+
+fn q6k_lane half ulong l ulong to long
+  ql_b = mul half ulong 64
+  qh_b = add ulong 128 (mul half ulong 32)
+  sc_b = add (add ulong 192 (mul half ulong 8)) (div l ulong 16)
+  x_b = add (add ulong 4 (mul half ulong 128)) l
+  ql0 = ulong get q6k_blk (add ql_b l)
+  ql1 = ulong get q6k_blk (add (add ql_b ulong 32) l)
+  qhv = ulong get q6k_blk (add qh_b l)
+  s = q6k_term (and ql0 ulong 15) qhv sc_b x_b
+  s = add s (q6k_term (and ql1 ulong 15) (shr qhv ulong 2) (add sc_b ulong 2) (add x_b ulong 32))
+  s = add s (q6k_term (shr ql0 ulong 4) (shr qhv ulong 4) (add sc_b ulong 4) (add x_b ulong 64))
+  s = add s (q6k_term (shr ql1 ulong 4) (shr qhv ulong 6) (add sc_b ulong 6) (add x_b ulong 96))
+  ret s
+end
+
+fn dot_q6_k_q8_k to f64
+  d_w = f64 f16_bits_to_f32 (u16_from_q6k ulong 208)
+  d_x = f64 f32_le_q8k ulong 0
+  isum = long 0
+  for half ulong 2 bound 3
+    for l ulong 32 bound 33
+      isum = add isum (q6k_lane half l)
+    end
+  end
+  ret mul (mul d_w d_x) (f64 isum)
+end
+
+fn vtk_rms_norm n ulong eps f64 to int
+  if eq n ulong 0
+    ret 1
+  end
+  if gt n ulong 64
+    ret 1
+  end
+  ss = 0.0f64
+  for i ulong n bound 65
+    v = f64 get rms_in i
+    ss = add ss (mul v v)
+  end
+  inv_rms = div 1.0f64 (fsqrt (add (div ss (f64 n)) eps))
+  for i ulong n bound 65
+    v = f64 get rms_in i
+    w = f64 get rms_w i
+    put rms_out i (f32 mul (mul v inv_rms) w)
+  end
+  ret 0
+end
+
+fn test_f16 to bool
+  if ne (bitcast uint f16_bits_to_f32 uint 15360) (bitcast uint 1.0f32)
+    ret false
+  end
+  if ne (bitcast uint f16_bits_to_f32 uint 48128) (bitcast uint -1.0f32)
+    ret false
+  end
+  if ne (bitcast uint f16_bits_to_f32 uint 16384) (bitcast uint 2.0f32)
+    ret false
+  end
+  if ne (bitcast uint f16_bits_to_f32 uint 1) uint 864026624
+    ret false
+  end
+  ret true
+end
+
+fn test_q8_and_q4 to ulong
+  put q8a ulong 0 uchar 0
+  put q8a ulong 1 uchar 56
+  put q8b ulong 0 uchar 0
+  put q8b ulong 1 uchar 64
+  put q8a ulong 34 uchar 0
+  put q8a ulong 35 uchar 56
+  put q8b ulong 34 uchar 0
+  put q8b ulong 35 uchar 64
+  for j ulong 32 bound 33
+    put q8a (add ulong 2 j) uchar 3
+    put q8b (add ulong 2 j) uchar 2
+    put q8a (add ulong 36 j) uchar 252
+    put q8b (add ulong 36 j) uchar 5
+  end
+  r8 = dot_q8_0_q8_0 ulong 2
+  if ne r8 -448.0f64
+    ret ulong 0
+  end
+  put q4a ulong 0 uchar 0
+  put q4a ulong 1 uchar 60
+  put q8b ulong 0 uchar 0
+  put q8b ulong 1 uchar 60
+  for j ulong 16 bound 17
+    put q4a (add ulong 2 j) uchar 165
+  end
+  for j ulong 32 bound 33
+    put q8b (add ulong 2 j) uchar 2
+  end
+  r4 = dot_q4_0_q8_0 ulong 1
+  if ne r4 -32.0f64
+    ret ulong 0
+  end
+  ret mul (xor (bitcast ulong r8) (bitcast ulong r4)) FNV_PRIME
+end
+
+fn setup_q8k_ones to void
+  u = bitcast uint 1.0f32
+  put q8k_blk ulong 0 (uchar and u uint 255)
+  put q8k_blk ulong 1 (uchar and (shr u uint 8) uint 255)
+  put q8k_blk ulong 2 (uchar and (shr u uint 16) uint 255)
+  put q8k_blk ulong 3 (uchar and (shr u uint 24) uint 255)
+  for i ulong 256 bound 257
+    put q8k_blk (add ulong 4 i) uchar 2
+  end
+  for b ulong 16 bound 17
+    put q8k_blk (add ulong 260 (mul b ulong 2)) uchar 32
+    put q8k_blk (add ulong 261 (mul b ulong 2)) uchar 0
+  end
+end
+
+fn test_k_quants to ulong
+  setup_q8k_ones
+  for i ulong 144 bound 145
+    put q4k_blk i uchar 0
+  end
+  put q4k_blk ulong 0 uchar 0
+  put q4k_blk ulong 1 uchar 60
+  put q4k_blk ulong 2 uchar 0
+  put q4k_blk ulong 3 uchar 56
+  for i ulong 4 bound 5
+    put q4k_blk (add ulong 4 i) uchar 2
+    put q4k_blk (add ulong 8 i) uchar 1
+    put q4k_blk (add ulong 12 i) uchar 18
+  end
+  for i ulong 128 bound 129
+    put q4k_blk (add ulong 16 i) uchar 51
+  end
+  r4k = dot_q4_k_q8_k
+  if ne r4k 2816.0f64
+    ret ulong 0
+  end
+  for i ulong 128 bound 129
+    put q6k_blk i uchar 34
+  end
+  for i ulong 64 bound 65
+    put q6k_blk (add ulong 128 i) uchar 170
+  end
+  for i ulong 16 bound 17
+    put q6k_blk (add ulong 192 i) uchar 3
+  end
+  put q6k_blk ulong 208 uchar 0
+  put q6k_blk ulong 209 uchar 60
+  r6k = dot_q6_k_q8_k
+  if ne r6k 3072.0f64
+    ret ulong 0
+  end
+  ret mul (xor (bitcast ulong r4k) (bitcast ulong r6k)) FNV_PRIME
+end
+
+fn test_rms to ulong
+  put rms_in ulong 0 3.0f32
+  put rms_in ulong 1 -3.0f32
+  put rms_in ulong 2 3.0f32
+  put rms_in ulong 3 -3.0f32
+  for i ulong 4 bound 5
+    put rms_w i 2.0f32
+  end
+  if ne (vtk_rms_norm ulong 4 0.0f64) int 0
+    ret ulong 0
+  end
+  if ne (get rms_out ulong 0) 2.0f32
+    ret ulong 0
+  end
+  if ne (get rms_out ulong 1) -2.0f32
+    ret ulong 0
+  end
+  if eq (vtk_rms_norm ulong 0 0.0f64) int 0
+    ret ulong 0
+  end
+  ret ulong bitcast uint get rms_out ulong 0
+end
+
+fn main to int
+  if not test_f16
+    ret 1
+  end
+  h1 = test_q8_and_q4
+  if eq h1 ulong 0
+    ret 2
+  end
+  h2 = test_k_quants
+  if eq h2 ulong 0
+    ret 3
+  end
+  h3 = test_rms
+  if eq h3 ulong 0
+    ret 4
+  end
+  acc = mul (xor (mul (xor FNV_OFFSET h1) FNV_PRIME) h2) FNV_PRIME
+  acc = mul (xor acc h3) FNV_PRIME
+  pos = ulong 0
+  for i ulong (len msg_pass) bound 64
+    put out_txt pos (get msg_pass i)
+    pos = add pos ulong 1
+  end
+  put out_txt pos uchar 32
+  pos = add pos ulong 1
+  pos = append_hex64 pos acc
+  put out_txt pos uchar 10
+  pos = add pos ulong 1
+  wr_out pos
+  ret 0
+end

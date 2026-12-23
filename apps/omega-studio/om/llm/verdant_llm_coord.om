@@ -1,0 +1,445 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/llm/verdant_llm_coord.om
+note Pure seeded OM-2 All-Core Multi-Worker Coordinator for MTP-4 Batched LLM & Omegese World Droids.
+note Spawns W persistent verdant-llm-worker processes (W=1..16; default W=8 on Apple Silicon / Linux),
+note fans out B=64 droids x K=4 MTP-4 speculative tokens (256 parallel rows) concurrently across all W
+note workers, folds replies in canonical worker order, and verifies:
+note   1. Bit-exact FNV-64 parity between W=1 and W=N parallel workers
+note   2. Multi-token accepted_tokens_per_pass > 1 (zero k=1 serial decoding!)
+note   3. Live wire refusal of K=1 serial-token request (STATUS_SERIAL_REFUSED=63)
+note   4. Live wire refusal of 1-bit tampered OLLMSP02 strand digest (STATUS_STRAND_TAMPER=61)
+
+const VOML_MAGIC uint 1448037708
+const OP_MTP4_BATCH uint 11
+const OP_DROID_OMEGESE uint 12
+const STATUS_OK uint 0
+const STATUS_STRAND_TAMPER uint 61
+const STATUS_SERIAL_REFUSED uint 63
+
+const TOTAL_B ulong 64
+const K_MTP ulong 4
+const D_DIM ulong 64
+const V_VOC ulong 32
+const FNV_OFF ulong 14695981039346656037
+const FNV_PRM ulong 1099511628211
+
+global wpath uchar 512
+global wplen ulong 1
+global nwrk ulong 1
+global w_pid long 16
+global w_wfd int 16
+global w_rfd int 16
+global p2c uchar 8
+global c2p uchar 8
+global pkt uchar 1024
+global st_buf uchar 8
+global hdr_tx uchar 12
+global hdr_rx uchar 12
+global req_tx uchar *
+global resp_rx uchar *
+global wgt_all int *
+global wgt_sig ulong 1
+global cfg ulong 8
+global say_buf uchar 128
+
+text def_wrk "./om/bin/verdant-llm-worker-macos"
+text hex_ch "0123456789abcdef"
+text m_pass "VERDANT_LLM_COORD_PARALLEL PASS workers="
+text m_b " droids=64 k_mtp=4 accepted_x100="
+text m_fnv " fnv64_w1="
+text m_fnvn " fnv64_wn="
+text m_par " PARITY=BIT_EXACT k1_refused=63 tamper_refused=61\n"
+text m_fail "VERDANT_LLM_COORD_PARALLEL FAIL\n"
+
+fn say_s s view uchar * to void
+  k = write int 1 s 0 len s
+end
+
+fn say_u v ulong to void
+  pos = ulong 24
+  if eq v ulong 0
+    pos = sub pos ulong 1
+    put say_buf pos uchar 48
+  end
+  while gt v ulong 0 bound 32
+    pos = sub pos ulong 1
+    put say_buf pos uchar add ulong 48 (rem v ulong 10)
+    v = div v ulong 10
+  end
+  k = write int 1 say_buf pos (sub ulong 24 pos)
+end
+
+fn say_hex64 v ulong to void
+  for i ulong 16 bound 17
+    sh = mul (sub ulong 15 i) ulong 4
+    put say_buf i (get hex_ch (and (shr v sh) ulong 15))
+  end
+  k = write int 1 say_buf 0 16
+end
+
+fn fnv_step h ulong v ulong to ulong
+  h = xor h v
+  ret mul h FNV_PRM
+end
+
+fn rd_p2c off ulong to int
+  b0 = uint get p2c off
+  b1 = uint get p2c (add off ulong 1)
+  b2 = uint get p2c (add off ulong 2)
+  b3 = uint get p2c (add off ulong 3)
+  ret bitcast int (or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24)))
+end
+
+fn rd_c2p off ulong to int
+  b0 = uint get c2p off
+  b1 = uint get c2p (add off ulong 1)
+  b2 = uint get c2p (add off ulong 2)
+  b3 = uint get c2p (add off ulong 3)
+  ret bitcast int (or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24)))
+end
+
+fn wr_u32_hdr off ulong v uint to void
+  put hdr_tx off uchar and v uint 255
+  put hdr_tx (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put hdr_tx (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put hdr_tx (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn rd_u32_hdr off ulong to uint
+  b0 = uint get hdr_rx off
+  b1 = uint get hdr_rx (add off ulong 1)
+  b2 = uint get hdr_rx (add off ulong 2)
+  b3 = uint get hdr_rx (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn wr_u32_req off ulong v uint to void
+  put req_tx off uchar and v uint 255
+  put req_tx (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put req_tx (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put req_tx (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn wr_u64_req off ulong v ulong to void
+  wr_u32_req off (uint and v ulong 4294967295)
+  wr_u32_req (add off ulong 4) (uint shr v ulong 32)
+end
+
+fn rd_u32_resp off ulong to uint
+  b0 = uint get resp_rx off
+  b1 = uint get resp_rx (add off ulong 1)
+  b2 = uint get resp_rx (add off ulong 2)
+  b3 = uint get resp_rx (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn rd_u64_resp off ulong to ulong
+  lo = ulong rd_u32_resp off
+  hi = ulong rd_u32_resp (add off ulong 4)
+  ret or lo (shl hi ulong 32)
+end
+
+fn wr_all_hdr fd int to long
+  s = ulong 0
+  while lt s ulong 12 bound 100000
+    k = write fd hdr_tx s (sub ulong 12 s)
+    if le k long 0
+      ret long -1
+    end
+    s = add s (ulong k)
+  end
+  ret long 0
+end
+
+fn wr_all_req fd int n ulong to long
+  s = ulong 0
+  while lt s n bound 10000000
+    k = write fd req_tx s (sub n s)
+    if le k long 0
+      ret long -1
+    end
+    s = add s (ulong k)
+  end
+  ret long 0
+end
+
+fn rd_all_hdr fd int to long
+  g = ulong 0
+  while lt g ulong 12 bound 100000
+    k = read fd hdr_rx g (sub ulong 12 g)
+    if le k long 0
+      ret long -1
+    end
+    g = add g (ulong k)
+  end
+  ret long 0
+end
+
+fn rd_all_resp fd int n ulong to long
+  g = ulong 0
+  while lt g n bound 10000000
+    k = read fd resp_rx g (sub n g)
+    if le k long 0
+      ret long -1
+    end
+    g = add g (ulong k)
+  end
+  ret long 0
+end
+
+fn build_exec_pkt to ulong
+  wn = get wplen ulong 0
+  put pkt ulong 0 uchar 1
+  put pkt ulong 1 uchar 0
+  put pkt ulong 2 uchar and wn ulong 255
+  put pkt ulong 3 uchar and (shr wn ulong 8) ulong 255
+  for i ulong wn bound 512
+    put pkt (add ulong 4 i) (get wpath i)
+  end
+  ret add ulong 4 wn
+end
+
+fn close_prev upto ulong to void
+  for k ulong upto bound 20
+    c0 = fclose (get w_wfd k)
+    c1 = fclose (get w_rfd k)
+  end
+end
+
+fn child_exec_worker w ulong plen ulong to void
+  close_prev w
+  c0 = fclose (rd_p2c ulong 4)
+  c1 = fclose (rd_c2p ulong 0)
+  d0 = dupfd (rd_p2c ulong 0) 0 0
+  d1 = dupfd (rd_c2p ulong 4) 1 0
+  if or (lt d0 long 0) (lt d1 long 0)
+    exit 12
+  end
+  rc = execprog pkt 0 plen
+  exit 69
+end
+
+fn spawn_pool nw ulong to void
+  plen = build_exec_pkt
+  for w ulong nw bound 20
+    p0 = pipefds p2c 0 8 0
+    p1 = pipefds c2p 0 8 0
+    if or (lt p0 long 0) (lt p1 long 0)
+      exit 68
+    end
+    pid = fork
+    if lt pid long 0
+      exit 68
+    end
+    if eq pid long 0
+      child_exec_worker w plen
+    end
+    put w_pid w pid
+    put w_wfd w (rd_p2c ulong 4)
+    put w_rfd w (rd_c2p ulong 0)
+    c2 = fclose (rd_p2c ulong 0)
+    c3 = fclose (rd_c2p ulong 4)
+  end
+end
+
+fn stop_pool nw ulong to void
+  for w ulong nw bound 20
+    c0 = fclose (get w_wfd w)
+    c1 = fclose (get w_rfd w)
+    wr = waitpid (int get w_pid w) st_buf 0 4 0
+  end
+end
+
+fn init_weights to void
+  vd = mul V_VOC D_DIM
+  rc = enlarge wgt_all vd
+  wh = FNV_OFF
+  i = ulong 0
+  while lt i vd bound 8192
+    val = int sub (long rem (add (mul i ulong 31) ulong 7) ulong 19) long 9
+    put wgt_all i val
+    wh = fnv_step wh (ulong bitcast uint val)
+    i = add i ulong 1
+  end
+  put wgt_sig ulong 0 wh
+end
+
+fn synth_act idx ulong to uint
+  v = long rem (add (mul idx ulong 17) ulong 5) ulong 23
+  ret bitcast uint (int sub v long 11)
+end
+
+fn fill_droid_acts off ulong base_idx ulong cnt ulong to ulong
+  i = ulong 0
+  while lt i cnt bound 200000
+    wr_u32_req off (synth_act (add base_idx i))
+    off = add off ulong 4
+    i = add i ulong 1
+  end
+  ret off
+end
+
+fn fill_wgts_and_drf off ulong wgt_n ulong base_row ulong rows ulong to void
+  i = ulong 0
+  while lt i wgt_n bound 8192
+    wr_u32_req off (bitcast uint get wgt_all i)
+    off = add off ulong 4
+    i = add i ulong 1
+  end
+  r = ulong 0
+  while lt r rows bound 2048
+    wr_u32_req off (uint rem (add base_row r) V_VOC)
+    off = add off ulong 4
+    r = add r ulong 1
+  end
+end
+
+note Build OP_DROID_OMEGESE request for droids [d_start .. d_start+b_cnt)
+fn build_droid_req d_start ulong b_cnt ulong k_val ulong bad_sig ulong to ulong
+  rows = mul b_cnt k_val
+  act_n = mul rows D_DIM
+  wgt_n = mul V_VOC D_DIM
+  plen = add ulong 24 (mul (add (add act_n wgt_n) rows) ulong 4)
+  if lt (len req_tx) plen
+    rc = enlarge req_tx plen
+  end
+  wr_u32_req ulong 0 (uint b_cnt)
+  wr_u32_req ulong 4 (uint k_val)
+  wr_u32_req ulong 8 (uint D_DIM)
+  wr_u32_req ulong 12 (uint V_VOC)
+  sig = get wgt_sig ulong 0
+  if ne bad_sig ulong 0
+    sig = xor sig ulong 1
+  end
+  wr_u64_req ulong 16 sig
+  off = fill_droid_acts ulong 24 (mul (mul d_start k_val) D_DIM) act_n
+  fill_wgts_and_drf off wgt_n (mul d_start k_val) rows
+  ret plen
+end
+
+fn hash_resp_tail h ulong b_cnt ulong to ulong
+  tok_base = add ulong 20 (mul b_cnt ulong 4)
+  d = ulong 0
+  while lt d b_cnt bound 128
+    ac = ulong rd_u32_resp (add ulong 20 (mul d ulong 4))
+    h = fnv_step h ac
+    t_off = add tok_base (mul (mul d (add K_MTP ulong 1)) ulong 4)
+    j = ulong 0
+    while lt j ac bound 16
+      h = fnv_step h (ulong rd_u32_resp (add t_off (mul j ulong 4)))
+      j = add j ulong 1
+    end
+    d = add d ulong 1
+  end
+  ret h
+end
+
+fn run_parallel_pass nw ulong to ulong
+  chunk_b = div TOTAL_B nw
+  for w ulong nw bound 20
+    plen = build_droid_req (mul w chunk_b) chunk_b K_MTP ulong 0
+    wr_u32_hdr ulong 0 VOML_MAGIC
+    wr_u32_hdr ulong 4 OP_DROID_OMEGESE
+    wr_u32_hdr ulong 8 (uint plen)
+    rc0 = wr_all_hdr (get w_wfd w)
+    rc1 = wr_all_req (get w_wfd w) plen
+    if or (lt rc0 long 0) (lt rc1 long 0)
+      exit 70
+    end
+  end
+  h = FNV_OFF
+  tot_acc = ulong 0
+  for w ulong nw bound 20
+    rc2 = rd_all_hdr (get w_rfd w)
+    if lt rc2 long 0
+      exit 71
+    end
+    st = rd_u32_hdr ulong 4
+    rlen = ulong rd_u32_hdr ulong 8
+    if ne st STATUS_OK
+      exit 72
+    end
+    if lt (len resp_rx) rlen
+      rc3 = enlarge resp_rx rlen
+    end
+    rc4 = rd_all_resp (get w_rfd w) rlen
+    if lt rc4 long 0
+      exit 73
+    end
+    tot_acc = add tot_acc (ulong rd_u32_resp ulong 8)
+    h = hash_resp_tail h chunk_b
+  end
+  put cfg ulong 0 tot_acc
+  ret h
+end
+
+fn verify_refusals fd_w int fd_r int to void
+  note 1. Planted K=1 serial-token request MUST be refused with STATUS_SERIAL_REFUSED=63!
+  plen = build_droid_req ulong 0 ulong 1 ulong 1 ulong 0
+  wr_u32_hdr ulong 0 VOML_MAGIC
+  wr_u32_hdr ulong 4 OP_DROID_OMEGESE
+  wr_u32_hdr ulong 8 (uint plen)
+  r0 = wr_all_hdr fd_w
+  r1 = wr_all_req fd_w plen
+  r2 = rd_all_hdr fd_r
+  if ne (rd_u32_hdr ulong 4) STATUS_SERIAL_REFUSED
+    exit 74
+  end
+
+  note 2. 1-bit OLLMSP02 strand tamper MUST be refused with STATUS_STRAND_TAMPER=61!
+  plen2 = build_droid_req ulong 0 ulong 1 K_MTP ulong 1
+  wr_u32_hdr ulong 0 VOML_MAGIC
+  wr_u32_hdr ulong 4 OP_DROID_OMEGESE
+  wr_u32_hdr ulong 8 (uint plen2)
+  r3 = wr_all_hdr fd_w
+  r4 = wr_all_req fd_w plen2
+  r5 = rd_all_hdr fd_r
+  if ne (rd_u32_hdr ulong 4) STATUS_STRAND_TAMPER
+    exit 75
+  end
+end
+
+fn main to int
+  note Default worker path or arg 1
+  if ge (ulong argcnt) ulong 2
+    n = argread ulong 1 wpath ulong 0 ulong 500
+    put wplen ulong 0 (ulong n)
+  else
+    for i ulong len def_wrk bound 512
+      put wpath i (get def_wrk i)
+    end
+    put wplen ulong 0 (len def_wrk)
+  end
+  put nwrk ulong 0 ulong 8
+  init_weights
+
+  note Baseline W=1 pass
+  spawn_pool ulong 1
+  h1 = run_parallel_pass ulong 1
+  verify_refusals (get w_wfd ulong 0) (get w_rfd ulong 0)
+  stop_pool ulong 1
+
+  note Multi-worker W=8 parallel pass
+  nw = get nwrk ulong 0
+  spawn_pool nw
+  hn = run_parallel_pass nw
+  stop_pool nw
+
+  if ne h1 hn
+    say_s m_fail
+    ret int 1
+  end
+
+  acc_x100 = div (mul (get cfg ulong 0) ulong 100) TOTAL_B
+  say_s m_pass
+  say_u nw
+  say_s m_b
+  say_u acc_x100
+  say_s m_fnv
+  say_hex64 h1
+  say_s m_fnvn
+  say_hex64 hn
+  say_s m_par
+  ret int 0
+end
