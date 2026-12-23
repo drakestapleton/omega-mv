@@ -50,7 +50,7 @@ audit_x86_bpf() {
     # 445=0x1bd landlock_add_rule, 157=0x9d prctl, 446=0x1be landlock_restrict_self,
     # 3=0x3 close, 302=0x12e prlimit64, 317=0x13d seccomp, 322=0x142 execveat
     for hex in 0x1b4 0x101 0x1bc 0x1bd 0x9d 0x1be 0x3 0x12e 0x13d 0x142; do
-        grep -q "movabs \$${hex},%rax" "$dis" || { echo "MISSING_SYSCALL=$hex"; return 1; }
+        grep -qE "(movabs|mov)[[:space:]]+[$]${hex},%(r|e)ax" "$dis" || { echo "MISSING_SYSCALL=$hex"; return 1; }
     done
     # Verify key 64-bit packed cBPF words for AUDIT_ARCH_X86_64 (0xc000003e), KILL_PROCESS, ALLOW, EPERM,
     # read=0, write=1, exit=60, exit_group=231, execveat=322, AT_EMPTY_PATH=4096

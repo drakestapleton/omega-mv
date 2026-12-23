@@ -10,10 +10,10 @@ The sample kernel compiled to the same 5,120 bytes on Apple Silicon, AArch64 Lin
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `seed/out/omc` (AArch64 Linux) | 3,123,232 | `833217938386527830865ed3e97bab0ea5e50f03fdc136901b89a4dfab0d249f` |
-| `seed/out/omc-macos` (Apple Silicon) | 3,269,536 | `ba60a85e55c4abd6d852f3968a53f620d579491d4d1febfe78d27c3b658a8dfd` |
-| `seed/out/omc-x86_64` (x86-64 Linux) | 4,515,143 | `22e3ef6d965bb0ce1b6d5d4f9a8ebc4248e03259fc37f2fafa2008575b3aee26` |
-| `seed/omc/omc.om` (Rung-5 source) | 816,010 | `d69fb93462129bd3223bf9a7bd730caa90c77a155ee6bc70eeb32220a8ae6a6f` |
+| `seed/out/omc` (AArch64 Linux) | 3,123,232 | `f711749e7251b249fbbaee7a2ed51bd49b1a02840e7f07bc9baf105f25a2f6cf` |
+| `seed/out/omc-macos` (Apple Silicon) | 3,269,536 | `5aa25d64f7ce2127edbc49770a23ab736fd01c0bcbc1915e7ee4f570373e54b9` |
+| `seed/out/omc-x86_64` (x86-64 Linux) | 4,515,143 | `272fdfda2f955295767dd492db8634b520cab199fe4ca9732701ee1a660886ca` |
+| `seed/omc/omc.om` (Rung-5 source) | 816,010 | `cf10edbb95a93da28482caa48ebf1ff84813379382ed47a1228a8b1f03c22726` |
 | `seed/rung4/om4.bin` | 16,200 | `69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77` |
 
 Compiler verification runs all **11 stages** of `seed/omc/verify-compiler.sh` (`[1/11]` corpus, `[2/11]` differential, `[3/11]` encoding, `[4/11]` compiler suites, `[5/11]` AIEN Crucible, `[6/11]..[11/11]` `gate-uni-m1.sh`..`gate-uni-m6.sh`).
