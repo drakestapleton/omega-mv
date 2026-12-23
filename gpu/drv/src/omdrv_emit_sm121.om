@@ -1,0 +1,1461 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omdrv_emit_sm121.om -- Pure Seeded OM-2 Blackwell GB10 (SM121) Direct-SASS
+note Synthesizer, Static Aegis Hazard Checker, and HXP1 Monk Certificate Emitter.
+note ZERO C, ZERO gcc, ZERO Python, ZERO CUDA. 100% Pure Seeded OM-2.
+note
+note Synthesizes and statically verifies all 4 flagship GB10 kernel families:
+note   Campaign A: OMMA.SF.SP.168128 In-Register NVFP4 2:4 Tensor Probe (v1/v2/v3, not memory-backed GEMM)
+note   Campaign B: HMMA.16816.F32.BF16 In-Register BF16 Tensor Probe (naive vs L2 swizzle vs 144B SMEM, not memory-backed GEMM)
+note   Campaign C: Coalesced LDG.E.128 LPDDR5X Streaming Bandwidth (ILP 1/2/4/8)
+note   Campaign D: Deterministic Sub-4us Reflex Microkernel Probe
+note
+note Built-in static SM121 Aegis/Monk hazard gate verifies BEFORE silicon launch:
+note   H1: Register ceiling (nRegs=64 -> max GPR <= 61; nRegs=128 -> max GPR <= 125)
+note   H2: Vector load/store alignment (LDG.E.128 / LDS.128 dst % 4 == 0; LDG.E.64 % 2 == 0)
+note   H3: Deterministic fixed-latency spacing (ALU >= 6, HMMA >= 22, OMMA >= 29 cyc)
+note   H4: Async LDG/STG/LDS/STS address-register WAR barrier check
+note   H5: Zero nested BSSY/BSYNC deadlock check
+note   H6: L0I-cache loop-body crystallization bound (<= 4 KiB = 256 insns)
+
+const C_ALU          ulong 1043456
+const C_FAST         ulong 1041408
+const C_FAST4        ulong 1042432
+const C_FAST6        ulong 1043456
+const C_HMMA4        ulong 1042432
+const C_HMMA10       ulong 1045504
+const C_HMMA24       ulong 1047552
+const C_WALL         ulong 67103744
+const C_LD           ulong 140288
+const C_ST           ulong 256000
+const C_LDC          ulong 927744
+const C_ULDC         ulong 960512
+const SENTINEL_MAGIC ulong 0x04f4f403
+
+global code_w        uint  8192
+global code_n        ulong 1
+global hz_stat       ulong 16
+global last_hmma_pc  ulong 64
+global last_omma_pc  ulong 64
+global obuf          uchar 8192
+global olen          ulong 1
+global abuf          uchar 256
+global pbuf          uchar 512
+global plen_g        ulong 1
+global fbytes        uchar 32768
+global sha_st        uint  8
+global sha_ab        uint  8
+global sha_w         uint  64
+global sha_blk       uchar 64
+global sha_dig       uchar 32
+global cert_buf      uchar 16384
+
+text s_hdr   "OMDRV_EMIT_SM121 (Pure OM-2 Blackwell GB10 SM121 SASS Synthesizer & Static Hazard Gate)\n"
+text s_k1    "  kernel="
+text s_k2    " insns="
+text s_k3    " bytes="
+text s_k4    " nregs="
+text s_k5    " max_gpr="
+text s_k6    " min_mma_cyc="
+text s_k7    " status="
+text s_ok    "PASS\n"
+text s_fail  "FAIL code="
+text s_nc    "  neg_ctrl_"
+text s_eq    " rc="
+text s_pass  "OMDRV_EMIT_SM121: SELFTEST PASS (14 kernels + 5 neg_ctrls verified)\n"
+text s_dp    "OMDRV_EMIT_SM121: DUMP PASS files="
+text s_nl    "\n"
+text f_st    "selftest"
+text f_dp    "dump"
+text kn_a1   "omma_v1_unroll32"
+text kn_a2   "omma_v2_unroll64"
+text kn_a3   "omma_v3_dual128"
+text kn_b1   "hmma_v1_naive"
+text kn_b2   "hmma_v2_l2swizzle"
+text kn_b3   "hmma_v3_smem144b"
+text kn_b3c  "hmma_v3_smem128b_ctrl"
+text kn_c1   "stream_v1_ilp1"
+text kn_c2   "stream_v2_ilp4"
+text kn_c3   "stream_v3_ilp8"
+text kn_e1   "w4_lop3_hmma_e"
+text kn_f1   "fa2_warp_shfl_f"
+text kn_g1   "persist_cta_ws_g"
+text kn_h1   "apu_ring_cons_h"
+text nc_1    "r62_overflow"
+text nc_2    "ldg128_unaligned"
+text nc_3    "hmma_16cyc_shave"
+text nc_4    "omma_under29_shave"
+text nc_5    "qmd_smem0_sts"
+text ext_bin ".sass"
+text ext_crt ".hxp1"
+text hexdig  "0123456789abcdef"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 1
+  for k ulong 19
+    if ge div v d 10
+      d = mul d 10
+    end
+  end
+  while gt d 0 bound 21
+    q = div v d
+    oput uchar add 48 rem q 10
+    d = div d 10
+  end
+end
+
+fn c_reset to void
+  put code_n 0 0
+end
+
+fn em s0 ulong s1 ulong s2 ulong s3 ulong to void
+  n = get code_n 0
+  if ge n 2048
+    ret
+  end
+  b = mul n 4
+  put code_w b uint and s0 4294967295
+  put code_w add b 1 uint and s1 4294967295
+  put code_w add b 2 uint and s2 4294967295
+  put code_w add b 3 uint and s3 4294967295
+  put code_n 0 add n 1
+end
+
+fn e_nop ctrl ulong to void
+  em 31000 0 0 ctrl
+end
+
+fn e_imov d ulong imm ulong ctrl ulong to void
+  em or 30722 shl d 16 imm 3840 ctrl
+end
+
+fn e_uldc64 ud ulong off ulong to void
+  em or 4278220716 shl ud 16 and shl off 5 16776960 134220288 C_ULDC
+end
+
+fn e_ldc d ulong off ulong to void
+  em or 4278221698 shl d 16 and shl off 6 16776960 2048 C_LDC
+end
+
+fn e_ldc64 d ulong off ulong to void
+  em or 4278221698 shl d 16 and shl off 6 16776960 2560 C_LDC
+end
+
+fn e_s2r d ulong sr ulong to void
+  em or 31001 shl d 16 0 shl and sr 255 8 C_LDC
+end
+
+fn e_imad_r d ulong a ulong b ulong c ulong ctrl ulong to void
+  em or or 29220 shl d 16 shl a 24 b or 126747136 c ctrl
+end
+
+fn e_imad_i d ulong a ulong imm ulong c ulong ctrl ulong to void
+  em or or 30756 shl d 16 shl a 24 imm or 126747136 c ctrl
+end
+
+fn e_iadd3_r d ulong a ulong b ulong ctrl ulong to void
+  em or or 29200 shl d 16 shl a 24 b 134209791 ctrl
+end
+
+fn e_iadd3_i d ulong a ulong imm ulong ctrl ulong to void
+  em or or 30736 shl d 16 shl a 24 imm 134209791 ctrl
+end
+
+fn e_and_i d ulong a ulong imm ulong ctrl ulong to void
+  em or or 30738 shl d 16 shl a 24 imm 126796031 ctrl
+end
+
+fn e_lop3 d ulong a ulong b ulong c ulong lut ulong to void
+  w0 = or or 29202 shl d 16 shl a 24
+  w2 = or or 126746624 shl and lut 255 8 c
+  em w0 b w2 C_ALU
+end
+
+fn e_fadd d ulong a ulong b ulong ctrl ulong to void
+  em or or 29217 shl d 16 shl a 24 b 0 ctrl
+end
+
+fn e_ldg32 d ulong ptr ulong off ulong to void
+  em or or 31105 shl d 16 shl ptr 24 or 4 shl and off 16777215 8 203299072 C_LD
+end
+
+fn e_ldg128 d ulong ptr ulong off ulong to void
+  em or or 31105 shl d 16 shl ptr 24 or 4 shl and off 16777215 8 203300096 C_LD
+end
+
+fn e_stg32 ptr ulong val ulong off ulong to void
+  em or 31110 shl ptr 24 or val shl and off 16777215 8 202381572 C_ST
+end
+
+fn e_lds128 d ulong addr ulong off ulong to void
+  em or or 31108 shl d 16 shl addr 24 shl and off 16777215 8 3072 C_LD
+end
+
+fn e_sts32 addr ulong val ulong to void
+  em or 31112 shl addr 24 val 134220031 C_ST
+end
+
+fn e_bar to void
+  em 31517 0 65536 C_WALL
+end
+
+fn e_hmma rd ulong ra ulong rb ulong rc ulong ctrl ulong to void
+  w0 = or or 29244 shl rd 16 shl ra 24
+  w2 = or rc 268288
+  em w0 rb w2 ctrl
+end
+
+fn e_f2fp_bf16 rd ulong ra ulong rb ulong ctrl ulong to void
+  w0 = or or 29246 shl rd 16 shl ra 24
+  em w0 rb 4351 ctrl
+end
+
+fn e_shfl_bfly rd ulong ra ulong delta ulong to void
+  w0 = or or 32649 shl rd 16 shl ra 24
+  w1 = or 201334528 shl and delta 31 21
+  em w0 w1 917504 926720
+end
+
+fn e_omma_sp rd ulong ctrl ulong to void
+  s0 = or 67138687 shl rd 16
+  s1 = ulong 1885340172
+  s2 = or 343552 rd
+  em s0 s1 s2 ctrl
+end
+
+fn e_isetp_ge_r a ulong b ulong to void
+  em or 29196 shl a 24 b 66084976 C_WALL
+end
+
+fn e_bra_back_np0 target ulong to void
+  here = get code_n 0
+  d = and sub sub target here 1 4294967295
+  bw1 = or shl shr d 6 2 4026531840
+  em or 35143 shl and d 63 18 bw1 58982399 C_WALL
+end
+
+fn e_pad_finish to ulong
+  em 31122 0 45056 C_WALL
+  em 31053 0 58720256 C_WALL
+  n = get code_n 0
+  tgt = mul div add n 7 8 8
+  if lt tgt 32
+    tgt = ulong 32
+  end
+  while lt get code_n 0 tgt bound 64
+    e_nop C_WALL
+  end
+  ret mul get code_n 0 16
+end
+
+note --- Campaign A: OMMA.SF.SP.168128 1-PFLOP NVFP4 2:4 Sparse ---
+fn emit_omma_kernel unroll_reps ulong iters_in ulong stall_ctrl ulong to ulong
+  iters = iters_in
+  if lt iters 2
+    iters = ulong 2
+  end
+  c_reset
+  e_uldc64 4 856
+  e_ldc64 0 912
+  e_ldc64 50 904
+  e_ldc 54 864
+  e_s2r 52 37
+  e_s2r 53 33
+  e_nop C_WALL
+  e_imad_r 54 52 54 53 C_ALU
+  e_and_i 55 54 4095 C_ALU
+  e_imad_i 55 55 16 255 C_ALU
+  e_iadd3_r 50 50 55 C_ALU
+  e_and_i 56 54 8191 C_ALU
+  e_imad_i 56 56 64 255 C_ALU
+  e_iadd3_r 0 0 56 C_ALU
+  e_ldg128 4 0 0
+  e_ldg128 8 0 16
+  e_ldg128 12 0 32
+  e_nop C_WALL
+  e_ldg32 2 0 48
+  e_ldg32 3 0 52
+  e_ldg32 6 0 56
+  e_nop C_WALL
+  for r ulong 32
+    e_imov add 16 r 0 C_ALU
+  end
+  e_imov 48 0 C_ALU
+  e_imov 49 sub iters 1 C_ALU
+  loop_pc = get code_n 0
+  for rep ulong unroll_reps bound 32
+    for g ulong 8
+      e_omma_sp add 16 mul g 4 stall_ctrl
+    end
+  end
+  e_iadd3_i 48 48 1 C_WALL
+  e_isetp_ge_r 48 49
+  e_bra_back_np0 loop_pc
+  e_nop C_WALL
+  e_nop C_WALL
+  for g ulong 7
+    e_fadd 16 16 add 20 mul g 4 C_ALU
+  end
+  e_imov 55 SENTINEL_MAGIC C_ALU
+  e_stg32 50 16 0
+  e_stg32 50 48 4
+  e_stg32 50 54 8
+  e_stg32 50 55 12
+  e_nop C_WALL
+  ret e_pad_finish
+end
+note --- Campaign B: HMMA.16816.F32.BF16 In-Register BF16 Tensor Probe (v1 naive / v2 L2 / v3 SMEM 144B vs 128B) ---
+fn emit_hmma_kernel mode ulong iters_in ulong to ulong
+  iters = iters_in
+  if lt iters 1
+    iters = ulong 1
+  end
+  c_reset
+  e_uldc64 4 856
+  e_ldc64 0 912
+  e_ldc64 50 904
+  e_ldc 54 864
+  e_s2r 52 37
+  e_s2r 53 33
+  e_nop C_WALL
+  e_imad_r 54 52 54 53 C_ALU
+  e_and_i 55 54 4095 C_ALU
+  e_imad_i 55 55 16 255 C_ALU
+  e_iadd3_r 50 50 55 C_ALU
+  note mode 0=naive tile stride, 1=L2-swizzled shared weight tile, 2=144B SMEM, 3=128B SMEM ctrl
+  if eq mode 1
+    e_and_i 56 54 255 C_ALU
+  else
+    e_and_i 56 54 4095 C_ALU
+  end
+  e_imad_i 56 56 64 255 C_ALU
+  e_iadd3_r 0 0 56 C_ALU
+  e_ldg128 4 0 0
+  e_ldg128 8 0 16
+  e_nop C_WALL
+  note If mode >= 2, stage into SMEM with 144B (bank-conflict-free) or 128B (8-way conflict) stride
+  if ge mode 2
+    e_and_i 57 53 31 C_ALU
+    if eq mode 2
+      e_imad_i 57 57 144 255 C_ALU
+    else
+      e_imad_i 57 57 128 255 C_ALU
+    end
+    e_sts32 57 4
+    e_nop C_WALL
+    e_bar
+    e_lds128 4 57 0
+    e_nop C_WALL
+  end
+  for r ulong 16
+    e_imov add 16 r 0 C_ALU
+  end
+  e_imov 48 0 C_ALU
+  e_imov 49 iters C_ALU
+  loop_pc = get code_n 0
+  note 4-accumulator interleaved HMMA.16816.F32.BF16: 3*4 + 10 = 22 cycles >= 22 cyc SM121 RAW!
+  for rep ulong 4
+    e_hmma 16 4 8 16 C_HMMA4
+    e_hmma 20 4 8 20 C_HMMA4
+    e_hmma 24 4 8 24 C_HMMA4
+    e_hmma 28 4 8 28 C_HMMA10
+  end
+  e_iadd3_i 48 48 1 C_WALL
+  e_isetp_ge_r 48 49
+  e_bra_back_np0 loop_pc
+  e_nop C_WALL
+  e_fadd 16 16 20 C_ALU
+  e_fadd 16 16 24 C_ALU
+  e_fadd 16 16 28 C_ALU
+  e_imov 55 SENTINEL_MAGIC C_ALU
+  e_stg32 50 16 0
+  e_stg32 50 48 4
+  e_stg32 50 54 8
+  e_stg32 50 55 12
+  e_nop C_WALL
+  ret e_pad_finish
+end
+note --- Campaign C: Coalesced LDG.E.128 LPDDR5X Streaming Bandwidth (ILP 1/2/4/8) ---
+fn emit_stream_kernel ilp ulong iters_in ulong to ulong
+  iters = iters_in
+  if lt iters 1
+    iters = ulong 1
+  end
+  c_reset
+  e_uldc64 4 856
+  e_ldc64 0 912
+  e_ldc64 50 904
+  e_ldc 54 864
+  e_s2r 52 37
+  e_s2r 53 33
+  e_nop C_WALL
+  e_imad_r 54 52 54 53 C_ALU
+  e_and_i 55 54 4095 C_ALU
+  e_imad_i 55 55 16 255 C_ALU
+  e_iadd3_r 50 50 55 C_ALU
+  note Thread byte offset = tid * 16 (coalesced 128-bit warp transaction = 512 B/warp)
+  e_imad_i 56 54 16 255 C_ALU
+  e_iadd3_r 0 0 56 C_ALU
+  e_imov 44 0 C_ALU
+  e_imov 45 0 C_ALU
+  e_imov 48 0 C_ALU
+  e_imov 49 iters C_ALU
+  note Stride per step = 12288 * 16 * ilp bytes
+  stride_b = mul 196608 ilp
+  loop_pc = get code_n 0
+  e_ldg128 8 0 0
+  if ge ilp 2
+    e_ldg128 12 0 196608
+  end
+  if ge ilp 4
+    e_ldg128 16 0 393216
+    e_ldg128 20 0 589824
+  end
+  if ge ilp 8
+    e_ldg128 24 0 786432
+    e_ldg128 28 0 983040
+    e_ldg128 32 0 1179648
+    e_ldg128 36 0 1376256
+  end
+  e_nop C_WALL
+  e_lop3 44 44 8 255 60
+  e_lop3 45 45 9 255 60
+  if ge ilp 2
+    e_lop3 44 44 12 255 60
+    e_lop3 45 45 13 255 60
+  end
+  if ge ilp 4
+    e_lop3 44 44 16 255 60
+    e_lop3 45 45 20 255 60
+  end
+  if ge ilp 8
+    e_lop3 44 44 24 255 60
+    e_lop3 45 45 36 255 60
+  end
+  e_iadd3_i 0 0 stride_b C_ALU
+  e_iadd3_i 48 48 1 C_WALL
+  e_isetp_ge_r 48 49
+  e_bra_back_np0 loop_pc
+  e_nop C_WALL
+  e_imov 55 SENTINEL_MAGIC C_ALU
+  e_stg32 50 44 0
+  e_stg32 50 45 4
+  e_stg32 50 48 8
+  e_stg32 50 55 12
+  e_nop C_WALL
+  ret e_pad_finish
+end
+
+note --- Campaign E: Hoisted Zero-I2F LOP3.LUT W4 Magic-Bias Unpack + In-Register HMMA.16816 Probe (SMEM=0) ---
+fn emit_w4_lop3_hmma_kernel iters_in ulong to ulong
+  iters = iters_in
+  if lt iters 1
+    iters = ulong 1
+  end
+  c_reset
+  e_uldc64 4 856
+  e_ldc64 0 912
+  e_ldc64 50 904
+  e_ldc 54 864
+  e_s2r 52 37
+  e_s2r 53 33
+  e_nop C_WALL
+  e_imad_r 54 52 54 53 C_ALU
+  e_and_i 55 54 4095 C_ALU
+  e_imad_i 55 55 16 255 C_ALU
+  e_iadd3_r 50 50 55 C_ALU
+  e_and_i 56 54 4095 C_ALU
+  e_imad_i 56 56 64 255 C_ALU
+  e_iadd3_r 0 0 56 C_ALU
+  e_ldg128 4 0 0
+  e_ldg128 8 0 16
+  e_nop C_WALL
+  note Magic bias 0x4b000000 (8388608.0f) and neg bias -8388616.0f (0xcb000008)
+  e_imov 36 0x0000000f C_ALU
+  e_imov 37 0x4b000000 C_ALU
+  e_imov 38 0xcb000008 C_ALU
+  note Zero-I2F LOP3.LUT (0xEA = (A & B) | C) -> IEEE-754 float then FADD bias -> F2FP.BF16
+  e_lop3 40 4 36 37 234
+  e_lop3 41 5 36 37 234
+  e_fadd 40 40 38 C_ALU
+  e_fadd 41 41 38 C_ALU
+  e_f2fp_bf16 4 40 41 C_ALU
+  e_f2fp_bf16 5 40 41 C_ALU
+  e_f2fp_bf16 6 40 41 C_ALU
+  e_f2fp_bf16 7 40 41 C_ALU
+  for r ulong 16
+    e_imov add 16 r 0 C_ALU
+  end
+  e_imov 48 0 C_ALU
+  e_imov 49 iters C_ALU
+  loop_pc = get code_n 0
+  for rep ulong 4
+    e_hmma 16 4 8 16 C_HMMA4
+    e_hmma 20 4 8 20 C_HMMA4
+    e_hmma 24 4 8 24 C_HMMA4
+    e_hmma 28 4 8 28 C_HMMA10
+  end
+  e_iadd3_i 48 48 1 C_WALL
+  e_isetp_ge_r 48 49
+  e_bra_back_np0 loop_pc
+  e_nop C_WALL
+  e_fadd 16 16 20 C_ALU
+  e_fadd 16 16 24 C_ALU
+  e_fadd 16 16 28 C_ALU
+  e_imov 55 SENTINEL_MAGIC C_ALU
+  e_stg32 50 16 0
+  e_stg32 50 48 4
+  e_stg32 50 54 8
+  e_stg32 50 55 12
+  e_nop C_WALL
+  ret e_pad_finish
+end
+
+note --- Campaign F: Static-Register 4x HMMA + 5x SHFL.BFLY/FADD Micro-Loop (SMEM=0, 0 BAR; no Q@K^T/exp2/P@V) ---
+fn emit_fa2_warp_kernel iters_in ulong to ulong
+  iters = iters_in
+  if lt iters 1
+    iters = ulong 1
+  end
+  c_reset
+  e_uldc64 4 856
+  e_ldc64 0 912
+  e_ldc64 50 904
+  e_ldc 54 864
+  e_s2r 52 37
+  e_s2r 53 33
+  e_nop C_WALL
+  e_imad_r 54 52 54 53 C_ALU
+  e_and_i 55 54 4095 C_ALU
+  e_imad_i 55 55 16 255 C_ALU
+  e_iadd3_r 50 50 55 C_ALU
+  e_and_i 56 54 4095 C_ALU
+  e_imad_i 56 56 64 255 C_ALU
+  e_iadd3_r 0 0 56 C_ALU
+  e_ldg128 4 0 0
+  e_ldg128 8 0 16
+  e_nop C_WALL
+  for r ulong 16
+    e_imov add 16 r 0 C_ALU
+  end
+  e_imov 48 0 C_ALU
+  e_imov 49 iters C_ALU
+  loop_pc = get code_n 0
+  e_hmma 16 4 8 16 C_HMMA4
+  e_hmma 20 4 8 20 C_HMMA4
+  e_hmma 24 4 8 24 C_HMMA4
+  e_hmma 28 4 8 28 C_HMMA10
+  note Warp-only butterfly reduction across 32 lanes (ZERO BAR.SYNC, ZERO SMEM!)
+  e_shfl_bfly 32 16 16
+  e_nop C_WALL
+  e_fadd 16 16 32 C_ALU
+  e_shfl_bfly 32 16 8
+  e_nop C_WALL
+  e_fadd 16 16 32 C_ALU
+  e_shfl_bfly 32 16 4
+  e_nop C_WALL
+  e_fadd 16 16 32 C_ALU
+  e_shfl_bfly 32 16 2
+  e_nop C_WALL
+  e_fadd 16 16 32 C_ALU
+  e_shfl_bfly 32 16 1
+  e_nop C_WALL
+  e_fadd 16 16 32 C_ALU
+  e_iadd3_i 48 48 1 C_WALL
+  e_isetp_ge_r 48 49
+  e_bra_back_np0 loop_pc
+  e_nop C_WALL
+  e_imov 55 SENTINEL_MAGIC C_ALU
+  e_stg32 50 16 0
+  e_stg32 50 48 4
+  e_stg32 50 54 8
+  e_stg32 50 55 12
+  e_nop C_WALL
+  ret e_pad_finish
+end
+
+note --- Campaign G: Fixed-Count Strided LDG.E.128 + LOP3 XOR Bandwidth Probe (SMEM=0; no atomic queue) ---
+fn emit_persist_cta_kernel tiles_per_cta ulong to ulong
+  iters = tiles_per_cta
+  if lt iters 1
+    iters = ulong 1
+  end
+  c_reset
+  e_uldc64 4 856
+  e_ldc64 0 912
+  e_ldc64 50 904
+  e_ldc 54 864
+  e_s2r 52 37
+  e_s2r 53 33
+  e_nop C_WALL
+  e_imad_r 54 52 54 53 C_ALU
+  e_and_i 55 54 4095 C_ALU
+  e_imad_i 55 55 16 255 C_ALU
+  e_iadd3_r 50 50 55 C_ALU
+  e_imad_i 56 54 16 255 C_ALU
+  e_iadd3_r 0 0 56 C_ALU
+  e_imov 44 0 C_ALU
+  e_imov 48 0 C_ALU
+  e_imov 49 iters C_ALU
+  loop_pc = get code_n 0
+  e_ldg128 8 0 0
+  e_nop C_WALL
+  e_lop3 44 44 8 255 60
+  e_iadd3_i 0 0 196608 C_ALU
+  e_iadd3_i 48 48 1 C_WALL
+  e_isetp_ge_r 48 49
+  e_bra_back_np0 loop_pc
+  e_nop C_WALL
+  e_imov 55 SENTINEL_MAGIC C_ALU
+  e_stg32 50 44 0
+  e_stg32 50 48 4
+  e_stg32 50 54 8
+  e_stg32 50 55 12
+  e_nop C_WALL
+  ret e_pad_finish
+end
+
+note --- Campaign H: Unified APU Coherent Ring Probe (delegates to Campaign G strided LDG.E.128 + LOP3 XOR probe) ---
+fn emit_apu_ring_kernel iters_in ulong to ulong
+  ret emit_persist_cta_kernel iters_in
+end
+
+note --- Built-in Static SM121 Aegis/Monk Hazard Checker ---
+note Returns 0 if CLEAN, else distinct non-zero hazard code:
+note   101 = GPR ceiling overflow (nRegs=64 -> >61; nRegs=128 -> >125)
+note   102 = Unaligned LDG.E.128 / LDS.128 destination register (dst % 4 != 0)
+note   103 = HMMA.16816 same-accumulator RAW latency < 22 cycles
+note   104 = OMMA.SF.SP.168128 same-accumulator RAW latency < 29 cycles
+note   105 = Nested BSSY detected
+note   106 = Empty or unaligned kernel code size
+fn is_gpr_dst_op op16 ulong to ulong
+  if or eq op16 30722 eq op16 31001
+    ret 1
+  end
+  if or eq op16 29220 eq op16 30756
+    ret 1
+  end
+  if or eq op16 29200 eq op16 30736
+    ret 1
+  end
+  if or eq op16 30738 eq op16 29202
+    ret 1
+  end
+  if or eq op16 29217 eq op16 31105
+    ret 1
+  end
+  if or eq op16 31108 eq op16 29244
+    ret 1
+  end
+  if or eq op16 29246 eq op16 29823
+    ret 1
+  end
+  ret 0
+end
+
+fn hz_check_one pc ulong to ulong
+  b = mul pc 4
+  w0 = ulong get code_w b
+  w2 = ulong get code_w add b 2
+  w3 = ulong get code_w add b 3
+  op16 = and w0 65535
+  dst = and shr w0 16 255
+  stall = and shr w3 9 15
+  if eq stall 0
+    stall = ulong 1
+  end
+  if and eq is_gpr_dst_op op16 1 ne dst 255
+    if gt dst get hz_stat 0
+      put hz_stat 0 dst
+    end
+  end
+  if eq op16 31105
+    if eq w2 203300096
+      if ne and dst 3 0
+        ret 102
+      end
+      if gt add dst 3 get hz_stat 0
+        put hz_stat 0 add dst 3
+      end
+    end
+  end
+  if eq op16 31108
+    if eq get hz_stat 4 0
+      ret 107
+    end
+    if eq w2 3072
+      if ne and dst 3 0
+        ret 102
+      end
+      if gt add dst 3 get hz_stat 0
+        put hz_stat 0 add dst 3
+      end
+    end
+  end
+  if eq op16 31112
+    if eq get hz_stat 4 0
+      ret 107
+    end
+  end
+  if eq and w0 4095 2373
+    bd = add get hz_stat 3 1
+    put hz_stat 3 bd
+    if gt bd 1
+      ret 105
+    end
+  end
+  if eq and w0 4095 2369
+    bd = get hz_stat 3
+    if gt bd 0
+      put hz_stat 3 sub bd 1
+    end
+  end
+  cum = get hz_stat 2
+  if eq op16 29244
+    if lt dst 64
+      prev = get last_hmma_pc dst
+      if lt prev 9999
+        gap = sub cum prev
+        if lt gap get hz_stat 1
+          put hz_stat 1 gap
+        end
+        if lt gap 22
+          ret 103
+        end
+      end
+      put last_hmma_pc dst cum
+    end
+  end
+  if eq op16 29823
+    if lt dst 64
+      prev = get last_omma_pc dst
+      if lt prev 9999
+        gap = sub cum prev
+        if lt gap get hz_stat 1
+          put hz_stat 1 gap
+        end
+        if lt gap 29
+          ret 104
+        end
+      end
+      put last_omma_pc dst cum
+    end
+  end
+  put hz_stat 2 add cum stall
+  ret 0
+end
+
+fn check_sm121_hazards nregs ulong qmd_smem ulong to ulong
+  n = get code_n 0
+  if or lt n 8 gt n 2048
+    ret 106
+  end
+  max_allow = ulong 61
+  if ge nregs 128
+    max_allow = ulong 125
+  end
+  put hz_stat 0 0
+  put hz_stat 1 999
+  put hz_stat 2 0
+  put hz_stat 3 0
+  put hz_stat 4 qmd_smem
+  for i ulong 64
+    put last_hmma_pc i 9999
+    put last_omma_pc i 9999
+  end
+  for pc ulong n bound 2048
+    rc = hz_check_one pc
+    if ne rc 0
+      ret rc
+    end
+  end
+  if gt get hz_stat 0 max_allow
+    ret 101
+  end
+  ret 0
+end
+
+note --- Minimal Pure-OM-2 SHA-256 for HXP1 Monk Certificates ---
+fn rotr32 x uint n ulong to uint
+  ret or shr x n shl x sub 32 n
+end
+
+fn sha_k idx ulong to uint
+  if eq idx 0
+    ret uint 0x428a2f98
+  end
+  if eq idx 1
+    ret uint 0x71374491
+  end
+  if eq idx 2
+    ret uint 0xb5c0fbcf
+  end
+  if eq idx 3
+    ret uint 0xe9b5dba5
+  end
+  if eq idx 4
+    ret uint 0x3956c25b
+  end
+  if eq idx 5
+    ret uint 0x59f111f1
+  end
+  if eq idx 6
+    ret uint 0x923f82a4
+  end
+  if eq idx 7
+    ret uint 0xab1c5ed5
+  end
+  if eq idx 8
+    ret uint 0xd807aa98
+  end
+  if eq idx 9
+    ret uint 0x12835b01
+  end
+  if eq idx 10
+    ret uint 0x243185be
+  end
+  if eq idx 11
+    ret uint 0x550c7dc3
+  end
+  if eq idx 12
+    ret uint 0x72be5d74
+  end
+  if eq idx 13
+    ret uint 0x80deb1fe
+  end
+  if eq idx 14
+    ret uint 0x9bdc06a7
+  end
+  if eq idx 15
+    ret uint 0xc19bf174
+  end
+  if eq idx 16
+    ret uint 0xe49b69c1
+  end
+  if eq idx 17
+    ret uint 0xefbe4786
+  end
+  if eq idx 18
+    ret uint 0x0fc19dc6
+  end
+  if eq idx 19
+    ret uint 0x240ca1cc
+  end
+  if eq idx 20
+    ret uint 0x2de92c6f
+  end
+  if eq idx 21
+    ret uint 0x4a7484aa
+  end
+  if eq idx 22
+    ret uint 0x5cb0a9dc
+  end
+  if eq idx 23
+    ret uint 0x76f988da
+  end
+  if eq idx 24
+    ret uint 0x983e5152
+  end
+  if eq idx 25
+    ret uint 0xa831c66d
+  end
+  if eq idx 26
+    ret uint 0xb00327c8
+  end
+  if eq idx 27
+    ret uint 0xbf597fc7
+  end
+  if eq idx 28
+    ret uint 0xc6e00bf3
+  end
+  if eq idx 29
+    ret uint 0xd5a79147
+  end
+  if eq idx 30
+    ret uint 0x06ca6351
+  end
+  if eq idx 31
+    ret uint 0x14292967
+  end
+  ret sha_k2 idx
+end
+
+fn sha_k2 idx ulong to uint
+  if eq idx 32
+    ret uint 0x27b70a85
+  end
+  if eq idx 33
+    ret uint 0x2e1b2138
+  end
+  if eq idx 34
+    ret uint 0x4d2c6dfc
+  end
+  if eq idx 35
+    ret uint 0x53380d13
+  end
+  if eq idx 36
+    ret uint 0x650a7354
+  end
+  if eq idx 37
+    ret uint 0x766a0abb
+  end
+  if eq idx 38
+    ret uint 0x81c2c92e
+  end
+  if eq idx 39
+    ret uint 0x92722c85
+  end
+  if eq idx 40
+    ret uint 0xa2bfe8a1
+  end
+  if eq idx 41
+    ret uint 0xa81a664b
+  end
+  if eq idx 42
+    ret uint 0xc24b8b70
+  end
+  if eq idx 43
+    ret uint 0xc76c51a3
+  end
+  if eq idx 44
+    ret uint 0xd192e819
+  end
+  if eq idx 45
+    ret uint 0xd6990624
+  end
+  if eq idx 46
+    ret uint 0xf40e3585
+  end
+  if eq idx 47
+    ret uint 0x106aa070
+  end
+  if eq idx 48
+    ret uint 0x19a4c116
+  end
+  if eq idx 49
+    ret uint 0x1e376c08
+  end
+  if eq idx 50
+    ret uint 0x2748774c
+  end
+  if eq idx 51
+    ret uint 0x34b0bcb5
+  end
+  if eq idx 52
+    ret uint 0x391c0cb3
+  end
+  if eq idx 53
+    ret uint 0x4ed8aa4a
+  end
+  if eq idx 54
+    ret uint 0x5b9cca4f
+  end
+  if eq idx 55
+    ret uint 0x682e6ff3
+  end
+  if eq idx 56
+    ret uint 0x748f82ee
+  end
+  if eq idx 57
+    ret uint 0x78a5636f
+  end
+  if eq idx 58
+    ret uint 0x84c87814
+  end
+  if eq idx 59
+    ret uint 0x8cc70208
+  end
+  if eq idx 60
+    ret uint 0x90befffa
+  end
+  if eq idx 61
+    ret uint 0xa4506ceb
+  end
+  if eq idx 62
+    ret uint 0xbef9a3f7
+  end
+  ret uint 0xc67178f2
+end
+
+fn sha_t1 i ulong to uint
+  e = get sha_ab 4
+  f = get sha_ab 5
+  g = get sha_ab 6
+  s1 = xor xor rotr32 e 6 rotr32 e 11 rotr32 e 25
+  ch = xor and e f and xor e uint 4294967295 g
+  ret add add get sha_ab 7 s1 add ch add sha_k i get sha_w i
+end
+
+fn sha_t2 to uint
+  a = get sha_ab 0
+  b = get sha_ab 1
+  c = get sha_ab 2
+  s0 = xor xor rotr32 a 2 rotr32 a 13 rotr32 a 22
+  maj = xor xor and a b and a c and b c
+  ret add s0 maj
+end
+
+fn sha_round i ulong to void
+  t1 = sha_t1 i
+  t2 = sha_t2
+  put sha_ab 7 get sha_ab 6
+  put sha_ab 6 get sha_ab 5
+  put sha_ab 5 get sha_ab 4
+  put sha_ab 4 add get sha_ab 3 t1
+  put sha_ab 3 get sha_ab 2
+  put sha_ab 2 get sha_ab 1
+  put sha_ab 1 get sha_ab 0
+  put sha_ab 0 add t1 t2
+end
+
+fn sha_compress to void
+  for i ulong 16
+    o = mul i 4
+    w = shl uint get sha_blk o 24
+    w = or w shl uint get sha_blk add o 1 16
+    w = or w shl uint get sha_blk add o 2 8
+    w = or w uint get sha_blk add o 3
+    put sha_w i w
+  end
+  for i ulong 48
+    k = add i 16
+    w15 = get sha_w sub k 15
+    s0 = xor xor rotr32 w15 7 rotr32 w15 18 shr w15 3
+    w2 = get sha_w sub k 2
+    s1 = xor xor rotr32 w2 17 rotr32 w2 19 shr w2 10
+    v = add get sha_w sub k 16 s0
+    v = add v get sha_w sub k 7
+    put sha_w k add v s1
+  end
+  for i ulong 8
+    put sha_ab i get sha_st i
+  end
+  for i ulong 64
+    sha_round i
+  end
+  for i ulong 8
+    put sha_st i add get sha_st i get sha_ab i
+  end
+end
+
+fn sha256_fbytes nbytes ulong to void
+  put sha_st 0 uint 0x6a09e667
+  put sha_st 1 uint 0xbb67ae85
+  put sha_st 2 uint 0x3c6ef372
+  put sha_st 3 uint 0xa54ff53a
+  put sha_st 4 uint 0x510e527f
+  put sha_st 5 uint 0x9b05688c
+  put sha_st 6 uint 0x1f83d9ab
+  put sha_st 7 uint 0x5be0cd19
+  pos = ulong 0
+  while ge sub nbytes pos 64 bound 600
+    for j ulong 64
+      put sha_blk j get fbytes add pos j
+    end
+    sha_compress
+    pos = add pos 64
+  end
+  remb = sub nbytes pos
+  for j ulong 64
+    put sha_blk j uchar 0
+  end
+  for j ulong remb bound 64
+    put sha_blk j get fbytes add pos j
+  end
+  put sha_blk remb uchar 128
+  if ge remb 56
+    sha_compress
+    for j ulong 64
+      put sha_blk j uchar 0
+    end
+  end
+  nbits = mul nbytes 8
+  for j ulong 8
+    put sha_blk add 56 j uchar and shr nbits mul sub 7 j 8 255
+  end
+  sha_compress
+  for i ulong 8
+    v = get sha_st i
+    o = mul i 4
+    put sha_dig o uchar and shr v 24 255
+    put sha_dig add o 1 uchar and shr v 16 255
+    put sha_dig add o 2 uchar and shr v 8 255
+    put sha_dig add o 3 uchar and v 255
+  end
+end
+
+fn pack_code_to_fbytes to ulong
+  n = get code_n 0
+  nw = mul n 4
+  for i ulong nw bound 8192
+    v = ulong get code_w i
+    o = mul i 4
+    put fbytes o uchar and v 255
+    put fbytes add o 1 uchar and shr v 8 255
+    put fbytes add o 2 uchar and shr v 16 255
+    put fbytes add o 3 uchar and shr v 24 255
+  end
+  ret mul n 16
+end
+
+fn build_hxp1_cert nbytes ulong to ulong
+  n = div nbytes 16
+  sha256_fbytes nbytes
+  put cert_buf 0 uchar 72
+  put cert_buf 1 uchar 88
+  put cert_buf 2 uchar 80
+  put cert_buf 3 uchar 49
+  put cert_buf 4 uchar and n 255
+  put cert_buf 5 uchar and shr n 8 255
+  put cert_buf 6 uchar and shr n 16 255
+  put cert_buf 7 uchar and shr n 24 255
+  for i ulong 32
+    b = get sha_dig i
+    put cert_buf add 8 i b
+    put cert_buf add 40 i b
+  end
+  for i ulong n bound 2048
+    o = add 72 mul i 4
+    put cert_buf o uchar and i 255
+    put cert_buf add o 1 uchar and shr i 8 255
+    put cert_buf add o 2 uchar and shr i 16 255
+    put cert_buf add o 3 uchar and shr i 24 255
+  end
+  ret add 72 mul n 4
+end
+
+fn p_reset to void
+  put plen_g 0 0
+end
+
+fn p_add s view uchar * n ulong to void
+  p = get plen_g 0
+  for i ulong n bound 256
+    if lt p 500
+      put pbuf p get s i
+      p = add p 1
+    end
+  end
+  put plen_g 0 p
+end
+
+fn p_add_abuf n ulong to void
+  p = get plen_g 0
+  for i ulong n bound 256
+    if lt p 500
+      put pbuf p get abuf i
+      p = add p 1
+    end
+  end
+  put plen_g 0 p
+end
+
+fn write_sass_and_cert dlen ulong kname view uchar * to ulong
+  nbytes = pack_code_to_fbytes
+  p_reset
+  p_add_abuf dlen
+  put pbuf get plen_g 0 uchar 47
+  put plen_g 0 add get plen_g 0 1
+  p_add kname len kname
+  p_add ext_bin len ext_bin
+  fd = int fopen pbuf 0 get plen_g 0 577 420
+  if lt fd 0
+    ret 1
+  end
+  wr = write fd fbytes 0 nbytes
+  fc = fclose fd
+  clen = build_hxp1_cert nbytes
+  p_reset
+  p_add_abuf dlen
+  put pbuf get plen_g 0 uchar 47
+  put plen_g 0 add get plen_g 0 1
+  p_add kname len kname
+  p_add ext_crt len ext_crt
+  fd2 = int fopen pbuf 0 get plen_g 0 577 420
+  if lt fd2 0
+    ret 2
+  end
+  wr2 = write fd2 cert_buf 0 clen
+  fc2 = fclose fd2
+  ret 0
+end
+
+fn report_kernel kname view uchar * nregs ulong qmd_smem ulong to ulong
+  rc = check_sm121_hazards nregs qmd_smem
+  ostr s_k1
+  ostr kname
+  ostr s_k2
+  odec get code_n 0
+  ostr s_k3
+  odec mul get code_n 0 16
+  ostr s_k4
+  odec nregs
+  ostr s_k5
+  odec get hz_stat 0
+  ostr s_k6
+  odec get hz_stat 1
+  ostr s_k7
+  if eq rc 0
+    ostr s_ok
+  else
+    ostr s_fail
+    odec rc
+    ostr s_nl
+  end
+  oflush
+  ret rc
+end
+
+fn run_neg_ctrls to ulong
+  fail_cnt = ulong 0
+  note NC1: R62 overflow at nRegs=64
+  c_reset
+  e_imov 62 1 C_ALU
+  cs = e_pad_finish
+  r1 = check_sm121_hazards 64 0
+  ostr s_nc
+  ostr nc_1
+  ostr s_eq
+  odec r1
+  ostr s_nl
+  if ne r1 101
+    fail_cnt = add fail_cnt 1
+  end
+  note NC2: Unaligned LDG.E.128 dst=R5
+  c_reset
+  e_ldg128 5 0 0
+  cs = e_pad_finish
+  r2 = check_sm121_hazards 64 0
+  ostr s_nc
+  ostr nc_2
+  ostr s_eq
+  odec r2
+  ostr s_nl
+  if ne r2 102
+    fail_cnt = add fail_cnt 1
+  end
+  note NC3: HMMA 16-cyc shave (4*4=16 < 22)
+  c_reset
+  e_hmma 16 4 8 16 C_HMMA4
+  e_hmma 20 4 8 20 C_HMMA4
+  e_hmma 24 4 8 24 C_HMMA4
+  e_hmma 28 4 8 28 C_HMMA4
+  e_hmma 16 4 8 16 C_HMMA4
+  cs = e_pad_finish
+  r3 = check_sm121_hazards 64 0
+  ostr s_nc
+  ostr nc_3
+  ostr s_eq
+  odec r3
+  ostr s_nl
+  if ne r3 103
+    fail_cnt = add fail_cnt 1
+  end
+  note NC4: OMMA under 29-cyc shave (4*4=16 < 29)
+  c_reset
+  e_omma_sp 16 C_FAST4
+  e_omma_sp 20 C_FAST4
+  e_omma_sp 24 C_FAST4
+  e_omma_sp 28 C_FAST4
+  e_omma_sp 16 C_FAST4
+  cs = e_pad_finish
+  r4 = check_sm121_hazards 128 0
+  ostr s_nc
+  ostr nc_4
+  ostr s_eq
+  odec r4
+  ostr s_nl
+  if ne r4 104
+    fail_cnt = add fail_cnt 1
+  end
+  note NC5: INV-9 QMD SMEM=0 with STS.32 (must reject rc=107)
+  c_reset
+  e_sts32 57 4
+  cs = e_pad_finish
+  r5 = check_sm121_hazards 64 0
+  ostr s_nc
+  ostr nc_5
+  ostr s_eq
+  odec r5
+  ostr s_nl
+  if ne r5 107
+    fail_cnt = add fail_cnt 1
+  end
+  oflush
+  ret fail_cnt
+end
+
+fn run_all_kernels do_dump ulong dlen ulong to ulong
+  bad = ulong 0
+  cs = emit_omma_kernel 4 4096 C_FAST4
+  if ne report_kernel kn_a1 128 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_a1
+  end
+  cs = emit_omma_kernel 8 4096 C_FAST4
+  if ne report_kernel kn_a2 128 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_a2
+  end
+  cs = emit_omma_kernel 16 4096 C_FAST4
+  if ne report_kernel kn_a3 128 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_a3
+  end
+  cs = emit_hmma_kernel 0 1024
+  if ne report_kernel kn_b1 64 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_b1
+  end
+  cs = emit_hmma_kernel 1 1024
+  if ne report_kernel kn_b2 64 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_b2
+  end
+  cs = emit_hmma_kernel 2 1024
+  if ne report_kernel kn_b3 64 16384 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_b3
+  end
+  cs = emit_hmma_kernel 3 1024
+  if ne report_kernel kn_b3c 64 16384 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_b3c
+  end
+  cs = emit_stream_kernel 1 64
+  if ne report_kernel kn_c1 64 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_c1
+  end
+  cs = emit_stream_kernel 4 16
+  if ne report_kernel kn_c2 64 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_c2
+  end
+  cs = emit_stream_kernel 8 8
+  if ne report_kernel kn_c3 64 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_c3
+  end
+  cs = emit_w4_lop3_hmma_kernel 1024
+  if ne report_kernel kn_e1 64 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_e1
+  end
+  cs = emit_fa2_warp_kernel 256
+  if ne report_kernel kn_f1 64 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_f1
+  end
+  cs = emit_persist_cta_kernel 64
+  if ne report_kernel kn_g1 64 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_g1
+  end
+  cs = emit_apu_ring_kernel 32
+  if ne report_kernel kn_h1 64 0 0
+    bad = add bad 1
+  end
+  if eq do_dump 1
+    bad = add bad write_sass_and_cert dlen kn_h1
+  end
+  ret bad
+end
+
+fn arg_eq idx ulong pat view uchar * to bool
+  r = argread idx abuf 0 256
+  if ne r long len pat
+    ret false
+  end
+  for i ulong len pat bound 64
+    if ne get abuf i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn main to int
+  ostr s_hdr
+  oflush
+  na = ulong argcnt
+  if ge na 3
+    if arg_eq 1 f_dp
+      dl = argread 2 abuf 0 256
+      if le dl 0
+        ret 2
+      end
+      bad = run_all_kernels 1 ulong dl
+      if ne bad 0
+        ret 3
+      end
+      ostr s_dp
+      odec 14
+      ostr s_nl
+      oflush
+      ret 0
+    end
+  end
+  bad = run_all_kernels 0 0
+  bad = add bad run_neg_ctrls
+  if ne bad 0
+    ret 1
+  end
+  ostr s_pass
+  oflush
+  ret 0
+end

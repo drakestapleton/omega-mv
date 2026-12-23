@@ -1,0 +1,849 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/synapse_cubin.om -- Pure Seeded OM-2 NVIDIA EM_CUDA (190) ELF64 & Fatbin Loader
+note Parses SM120 / SM121 ELF64 CUBINs (.text.<fn>, .nv.info, .nv.info.<fn>, .nv.constant0.<fn>,
+note .nv.constant2/3/4, .nv.shared.<fn>, .nv.global/.init, .symtab, SHT_RELA R_CUDA_64/32)
+note directly from zs_out, and unpacks 0xBA55ED50 fatbins (raw or RFC 8878 Zstd) from zs_in.
+
+const CB_MAX_FUNCS     ulong 4096
+const CB_MAX_GLOBS     ulong 512
+const CB_MAX_PARAMS    ulong 60
+const CB_NAME_POOL_CAP ulong 2097152
+const EM_CUDA_ID       ulong 190
+const SHT_CUDA_INFO    ulong 0x70000000
+const FATBIN_MAGIC     ulong 0xba55ed50
+
+global cb_nfuncs     ulong 1
+global cb_nglobs     ulong 1
+global cb_nmods      ulong 1
+global cb_name_used  ulong 1
+global cb_name_pool  uchar 2097152
+
+global cb_f_mod      uint  4096
+global cb_f_tsec     uint  4096
+global cb_f_code_va  ulong 4096
+global cb_f_code_sz  ulong 4096
+global cb_f_cb2_va   ulong 4096
+global cb_f_cb2_sz   ulong 4096
+global cb_f_cb3_va   ulong 4096
+global cb_f_cb3_sz   ulong 4096
+global cb_f_cb4_va   ulong 4096
+global cb_f_cb4_sz   ulong 4096
+global cb_f_regs     uint  4096
+global cb_f_ssmem    uint  4096
+global cb_f_dsmem    uint  4096
+global cb_f_frame    uint  4096
+global cb_f_pbase    uint  4096
+global cb_f_psz      uint  4096
+global cb_f_cb0sz    uint  4096
+global cb_f_npar     uint  4096
+global cb_f_noff     uint  4096
+global cb_f_nlen     uint  4096
+global cb_f_nhash    ulong 4096
+
+note Per-function KPARAM_INFO packed u32: (cb_rel_off & 0xFFFF) | ((byte_sz & 0xFFFF) << 16)
+note 4096 * 60 = 245,760 u32s
+global cb_f_kparam   uint  245760
+
+note Device global symbols (.nv.global / .nv.global.init) for cuModuleGetGlobal_v2
+global cb_g_mod      uint  512
+global cb_g_va       ulong 512
+global cb_g_sz       ulong 512
+global cb_g_noff     uint  512
+global cb_g_nlen     uint  512
+global cb_g_nhash    ulong 512
+
+note Per-section GPU VA table during cb_load_elf (up to 4096 sections per CUBIN)
+global cb_sec_va     ulong 4096
+global cb_zero_blk   uchar 4096
+global cb_qname      uchar 4096
+
+note cb_cur_sym:
+note   0=sym_off, 1=sym_cnt, 2=mod_id, 3=cb2_va, 4=cb2_sz, 5=shstr_off, 6=shstr_lim,
+note   7=cur_fid, 8=vram_va_base, 9=vram_h, 10=cb3_va, 11=cb3_sz, 12=cb4_va, 13=cb4_sz,
+note   14=sym_link, 15=shnum
+global cb_cur_sym    ulong 16
+
+text s_pfx_text    ".text."
+text s_pfx_shared  ".nv.shared."
+text s_pfx_cb0     ".nv.constant0."
+text s_pfx_cb2     ".nv.constant2"
+text s_pfx_cb3     ".nv.constant3"
+text s_pfx_cb4     ".nv.constant4"
+text s_pfx_global  ".nv.global"
+
+note Unaligned little-endian readers on zs_out
+fn cb_u16 off ulong to ulong
+  b0 = ulong get zs_out off
+  b1 = ulong get zs_out add off 1
+  ret or b0 shl b1 8
+end
+
+fn cb_u32 off ulong to ulong
+  lo = cb_u16 off
+  hi = cb_u16 add off 2
+  ret or lo shl hi 16
+end
+
+fn cb_u64 off ulong to ulong
+  lo = cb_u32 off
+  hi = cb_u32 add off 4
+  ret or lo shl hi 32
+end
+
+fn cb_fnv_slice s view uchar * to ulong
+  h = ulong 0xcbf29ce484222325
+  n = len s
+  for i ulong n bound 4096
+    h = xor h ulong get s i
+    h = mul h 0x100000001b3
+  end
+  ret h
+end
+
+fn cb_match_lit off ulong lit view uchar * exact_end bool to bool
+  lim = get cb_cur_sym 6
+  n = len lit
+  if gt add off n lim
+    ret false
+  end
+  for i ulong n bound 32
+    if ne get zs_out add off i get lit i
+      ret false
+    end
+  end
+  if exact_end
+    if lt add off n lim
+      c = get zs_out add off n
+      if and ne c 0 ne c 46
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn cb_has_prefix off ulong kind ulong to bool
+  if eq kind 0
+    ret cb_match_lit off s_pfx_text false
+  end
+  if eq kind 1
+    ret cb_match_lit off s_pfx_shared false
+  end
+  if eq kind 2
+    ret cb_match_lit off s_pfx_cb0 false
+  end
+  if eq kind 3
+    ret cb_match_lit off s_pfx_cb2 true
+  end
+  if eq kind 4
+    ret cb_match_lit off s_pfx_cb3 true
+  end
+  if eq kind 5
+    ret cb_match_lit off s_pfx_cb4 true
+  end
+  ret cb_match_lit off s_pfx_global true
+end
+
+fn cb_find_func_by_tsec mod_id uint tsec uint to ulong
+  nf = get cb_nfuncs 0
+  i = ulong 1
+  while le i nf bound 4096
+    if and eq get cb_f_mod i mod_id eq get cb_f_tsec i tsec
+      ret i
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn cb_intern_zstr pos ulong lim ulong to ulong
+  used = get cb_name_used 0
+  k = ulong 0
+  h = ulong 0xcbf29ce484222325
+  while lt k 4095 bound 4096
+    if ge add pos k lim
+      break
+    end
+    c = get zs_out add pos k
+    if eq c 0
+      break
+    end
+    if ge add add used k 1 CB_NAME_POOL_CAP
+      break
+    end
+    put cb_name_pool add used k c
+    h = xor h ulong c
+    h = mul h 0x100000001b3
+    k = add k 1
+  end
+  if lt add used k CB_NAME_POOL_CAP
+    put cb_name_pool add used k uchar 0
+  end
+  put cb_name_used 0 add add used k 1
+  put cb_cur_sym 7 h
+  ret or and used 0xffffffff shl k 32
+end
+
+fn cb_parse_kparam cur ulong fid ulong to void
+  ord = cb_u16 add cur 8
+  if ge ord CB_MAX_PARAMS
+    ret
+  end
+  poff = cb_u16 add cur 10
+  u = cb_u32 add cur 12
+  psz = and shr u 18 16383
+  packed = or and poff 65535 shl and psz 65535 16
+  put cb_f_kparam add mul fid CB_MAX_PARAMS ord uint packed
+  nxt_n = add ord 1
+  if gt nxt_n ulong get cb_f_npar fid
+    put cb_f_npar fid uint nxt_n
+  end
+end
+
+fn cb_parse_func_nvinfo fid ulong off ulong sz ulong to void
+  end_off = add off sz
+  cur = off
+  while lt add cur 4 end_off bound 4096
+    fmt = ulong get zs_out cur
+    attr = ulong get zs_out add cur 1
+    hval = cb_u16 add cur 2
+    step = ulong 4
+    if eq fmt 4
+      step = add 4 hval
+    end
+    if gt add cur step end_off
+      break
+    end
+    if and eq fmt 3 eq attr 0x19
+      put cb_f_psz fid uint hval
+    end
+    if and eq fmt 4 eq attr 0x0a
+      if ge hval 8
+        pb = cb_u16 add cur 8
+        ps = cb_u16 add cur 10
+        put cb_f_pbase fid uint pb
+        put cb_f_psz fid uint ps
+      end
+    end
+    if and eq fmt 4 eq attr 0x17
+      if ge hval 12
+        cb_parse_kparam cur fid
+      end
+    end
+    cur = add cur step
+  end
+end
+
+fn cb_apply_global_tlv cur ulong attr ulong to void
+  sidx = cb_u32 add cur 4
+  if ge sidx get cb_cur_sym 1
+    ret
+  end
+  val = cb_u32 add cur 8
+  st_shndx = cb_u16 add add get cb_cur_sym 0 mul sidx 24 6
+  fid = cb_find_func_by_tsec uint get cb_cur_sym 2 uint st_shndx
+  if gt fid 0
+    if eq attr 0x2f
+      put cb_f_regs fid uint val
+    end
+    if eq attr 0x11
+      put cb_f_frame fid uint val
+    end
+  end
+end
+
+fn cb_parse_global_nvinfo off ulong sz ulong to void
+  end_off = add off sz
+  cur = off
+  while lt add cur 4 end_off bound 16384
+    fmt = ulong get zs_out cur
+    attr = ulong get zs_out add cur 1
+    hval = cb_u16 add cur 2
+    step = ulong 4
+    if eq fmt 4
+      step = add 4 hval
+    end
+    if gt add cur step end_off
+      break
+    end
+    if and eq fmt 4 eq hval 8
+      if or eq attr 0x2f eq attr 0x11
+        cb_apply_global_tlv cur attr
+      end
+    end
+    cur = add cur step
+  end
+end
+
+fn cb_valid_elf blen ulong to bool
+  if or lt blen 64 gt blen ZS_OUT_CAP
+    ret false
+  end
+  if or ne get zs_out 0 127 ne get zs_out 1 69
+    ret false
+  end
+  if or ne get zs_out 2 76 ne get zs_out 3 70
+    ret false
+  end
+  if or ne get zs_out 4 2 ne get zs_out 5 1
+    ret false
+  end
+  m = cb_u16 18
+  if ne m EM_CUDA_ID
+    ret false
+  end
+  shoff = cb_u64 40
+  shent = cb_u16 58
+  shnum = cb_u16 60
+  shstr = cb_u16 62
+  if eq shnum 0
+    if gt add shoff 64 blen
+      ret false
+    end
+    shnum = cb_u64 add shoff 32
+  end
+  if eq shstr 65535
+    shstr = cb_u32 add shoff 40
+  end
+  if or ne shent 64 or eq shnum 0 gt shnum 4096
+    ret false
+  end
+  if ge shstr shnum
+    ret false
+  end
+  if gt shoff blen
+    ret false
+  end
+  if gt mul shnum 64 sub blen shoff
+    ret false
+  end
+  put cb_cur_sym 15 shnum
+  ret true
+end
+
+fn cb_zero_vram vram_h long voff ulong ssz ulong to void
+  done = ulong 0
+  while lt done ssz bound 4096
+    chunk = sub ssz done
+    if gt chunk 4096
+      chunk = ulong 4096
+    end
+    r = mapwrite vram_h add voff done cb_zero_blk 0 chunk
+    done = add done chunk
+  end
+end
+
+fn cb_alloc_upload_sec s ulong stype ulong soff ulong ssz ulong to ulong
+  vram_h = long get cb_cur_sym 9
+  if or le vram_h 0 eq ssz 0
+    ret 0
+  end
+  va = va_alloc ssz
+  if eq va 0
+    ret 0
+  end
+  if lt s 4096
+    put cb_sec_va s va
+  end
+  voff = sub va get cb_cur_sym 8
+  if eq stype 8
+    cb_zero_vram vram_h voff ssz
+  else
+    r = mapwrite vram_h voff zs_out soff ssz
+  end
+  ret va
+end
+
+fn cb_init_func_defaults fid ulong sinfo ulong sh ulong to void
+  reg_fb = and shr sinfo 24 255
+  if eq reg_fb 0
+    reg_fb = ulong 64
+  end
+  put cb_f_regs fid uint reg_fb
+  put cb_f_ssmem fid 0
+  put cb_f_dsmem fid 49152
+  put cb_f_frame fid 0
+  put cb_f_pbase fid 896
+  put cb_f_psz fid 0
+  put cb_f_cb0sz fid 896
+  put cb_f_npar fid 0
+  nm_u = cb_u32 sh
+  nm_off = add get cb_cur_sym 5 nm_u
+  pk = cb_intern_zstr add nm_off 6 get cb_cur_sym 6
+  put cb_f_noff fid uint and pk 0xffffffff
+  put cb_f_nlen fid uint shr pk 32
+  put cb_f_nhash fid get cb_cur_sym 7
+end
+
+fn cb_add_text_func sh ulong s ulong to void
+  nf = get cb_nfuncs 0
+  if ge add nf 1 CB_MAX_FUNCS
+    ret
+  end
+  fid = add nf 1
+  put cb_nfuncs 0 fid
+  put cb_f_mod fid uint get cb_cur_sym 2
+  put cb_f_tsec fid uint s
+  soff = cb_u64 add sh 24
+  ssz = cb_u64 add sh 32
+  put cb_f_code_sz fid ssz
+  put cb_f_code_va fid 0
+  vh = long get cb_cur_sym 9
+  if gt vh 0
+    kva = va_alloc add ssz 256
+    if gt kva 0
+      put cb_f_code_va fid kva
+      if lt s 4096
+        put cb_sec_va s kva
+      end
+      r = mapwrite vh sub kva get cb_cur_sym 8 zs_out soff ssz
+    end
+  end
+  sinfo = cb_u32 add sh 44
+  cb_init_func_defaults fid sinfo sh
+end
+
+fn cb_pass1_sec sh ulong s ulong blen ulong to void
+  nm_u = cb_u32 sh
+  nm_off = add get cb_cur_sym 5 nm_u
+  stype = cb_u32 add sh 4
+  soff = cb_u64 add sh 24
+  ssz = cb_u64 add sh 32
+  slink = cb_u32 add sh 40
+  if eq stype 2
+    if le add soff ssz blen
+      put cb_cur_sym 0 soff
+      put cb_cur_sym 1 div ssz 24
+      put cb_cur_sym 14 slink
+    end
+    ret
+  end
+  if and eq stype 1 cb_has_prefix nm_off 3
+    if and gt ssz 0 le add soff ssz blen
+      put cb_cur_sym 4 ssz
+      va2 = cb_alloc_upload_sec s 1 soff ssz
+      put cb_cur_sym 3 va2
+    end
+    ret
+  end
+  if and eq stype 1 cb_has_prefix nm_off 4
+    if and gt ssz 0 le add soff ssz blen
+      put cb_cur_sym 11 ssz
+      va3 = cb_alloc_upload_sec s 1 soff ssz
+      put cb_cur_sym 10 va3
+    end
+    ret
+  end
+  if and eq stype 1 cb_has_prefix nm_off 5
+    if and gt ssz 0 le add soff ssz blen
+      put cb_cur_sym 13 ssz
+      va4 = cb_alloc_upload_sec s 1 soff ssz
+      put cb_cur_sym 12 va4
+    end
+    ret
+  end
+  if cb_has_prefix nm_off 6
+    if gt ssz 0
+      if or eq stype 8 le add soff ssz blen
+        vag = cb_alloc_upload_sec s stype soff ssz
+      end
+    end
+    ret
+  end
+  if and eq stype 1 cb_has_prefix nm_off 0
+    if and gt ssz 0 le add soff ssz blen
+      cb_add_text_func sh s
+    end
+  end
+end
+
+fn cb_resolve_rela_sym rsym ulong to ulong
+  if ge rsym get cb_cur_sym 1
+    ret 0
+  end
+  sym_p = add get cb_cur_sym 0 mul rsym 24
+  st_sh = cb_u16 add sym_p 6
+  if or eq st_sh 0 ge st_sh get cb_cur_sym 15
+    ret 0
+  end
+  sva = get cb_sec_va st_sh
+  if eq sva 0
+    ret 0
+  end
+  st_val = cb_u64 add sym_p 8
+  ret add sva st_val
+end
+
+fn cb_apply_one_rela rcur ulong tbase ulong to void
+  rinfo = cb_u64 add rcur 8
+  base_va = cb_resolve_rela_sym shr rinfo 32
+  if eq base_va 0
+    ret
+  end
+  ra_u = cb_u64 add rcur 16
+  uval = bitcast ulong add long base_va bitcast long ra_u
+  roff = cb_u64 rcur
+  woff = add tbase roff
+  rtype = and rinfo 0xffffffff
+  if eq rtype 2
+    m = mapset long get cb_cur_sym 9 woff 8 uval
+  end
+  if eq rtype 1
+    m = mapset long get cb_cur_sym 9 woff 4 and uval 0xffffffff
+  end
+end
+
+fn cb_apply_rela soff ulong ssz ulong target_sec ulong to void
+  if or le long get cb_cur_sym 9 0 ge target_sec get cb_cur_sym 15
+    ret
+  end
+  tva = get cb_sec_va target_sec
+  if eq tva 0
+    ret
+  end
+  tbase = sub tva get cb_cur_sym 8
+  nrel = div ssz 24
+  for r ulong nrel bound 4096
+    cb_apply_one_rela add soff mul r 24 tbase
+  end
+end
+
+fn cb_pass2_nvinfo soff ulong ssz ulong sinfo ulong to void
+  if eq sinfo 0
+    if gt get cb_cur_sym 1 0
+      cb_parse_global_nvinfo soff ssz
+    end
+    ret
+  end
+  fid = cb_find_func_by_tsec uint get cb_cur_sym 2 uint sinfo
+  if gt fid 0
+    cb_parse_func_nvinfo fid soff ssz
+    tot_cb0 = add ulong get cb_f_pbase fid ulong get cb_f_psz fid
+    if gt tot_cb0 ulong get cb_f_cb0sz fid
+      put cb_f_cb0sz fid uint tot_cb0
+    end
+  end
+end
+
+fn cb_pass2_sec sh ulong blen ulong to void
+  nm_u = cb_u32 sh
+  nm_off = add get cb_cur_sym 5 nm_u
+  ssz = cb_u64 add sh 32
+  sinfo = and cb_u32 add sh 44 65535
+  if cb_has_prefix nm_off 1
+    fid = cb_find_func_by_tsec uint get cb_cur_sym 2 uint sinfo
+    if gt fid 0
+      put cb_f_ssmem fid uint ssz
+    end
+    ret
+  end
+  if cb_has_prefix nm_off 2
+    fid = cb_find_func_by_tsec uint get cb_cur_sym 2 uint sinfo
+    if gt fid 0
+      put cb_f_cb0sz fid uint ssz
+    end
+    ret
+  end
+  stype = cb_u32 add sh 4
+  soff = cb_u64 add sh 24
+  if and eq stype 4 le add soff ssz blen
+    cb_apply_rela soff ssz sinfo
+    ret
+  end
+  if and eq stype SHT_CUDA_INFO le add soff ssz blen
+    cb_pass2_nvinfo soff ssz sinfo
+  end
+end
+
+fn cb_intern_glob_name gid ulong sc ulong str_off ulong str_lim ulong to void
+  nm_i = cb_u32 sc
+  pk = cb_intern_zstr add str_off nm_i str_lim
+  put cb_g_noff gid uint and pk 0xffffffff
+  put cb_g_nlen gid uint shr pk 32
+  put cb_g_nhash gid get cb_cur_sym 7
+end
+
+fn cb_record_one_glob sc ulong str_off ulong str_lim ulong to void
+  st_info = ulong get zs_out add sc 4
+  if ne and st_info 15 1
+    ret
+  end
+  st_sh = cb_u16 add sc 6
+  if or eq st_sh 0 ge st_sh get cb_cur_sym 15
+    ret
+  end
+  sva = get cb_sec_va st_sh
+  if eq sva 0
+    ret
+  end
+  ng = get cb_nglobs 0
+  if ge add ng 1 CB_MAX_GLOBS
+    ret
+  end
+  gid = add ng 1
+  put cb_nglobs 0 gid
+  put cb_g_mod gid uint get cb_cur_sym 2
+  st_val = cb_u64 add sc 8
+  put cb_g_va gid add sva st_val
+  st_sz = cb_u64 add sc 16
+  put cb_g_sz gid st_sz
+  cb_intern_glob_name gid sc str_off str_lim
+end
+
+fn cb_record_globals shoff ulong blen ulong to void
+  sym_cnt = get cb_cur_sym 1
+  slink = get cb_cur_sym 14
+  if or eq sym_cnt 0 or eq slink 0 ge slink get cb_cur_sym 15
+    ret
+  end
+  str_sh = add shoff mul slink 64
+  str_off = cb_u64 add str_sh 24
+  str_sz = cb_u64 add str_sh 32
+  if gt add str_off str_sz blen
+    ret
+  end
+  sym_off = get cb_cur_sym 0
+  str_lim = add str_off str_sz
+  for i ulong sym_cnt bound 8192
+    cb_record_one_glob add sym_off mul i 24 str_off str_lim
+  end
+end
+
+fn cb_attach_cbanks mod_id ulong to void
+  nf_now = get cb_nfuncs 0
+  f = ulong 1
+  while le f nf_now bound 4096
+    if eq ulong get cb_f_mod f mod_id
+      put cb_f_cb2_va f get cb_cur_sym 3
+      put cb_f_cb2_sz f get cb_cur_sym 4
+      put cb_f_cb3_va f get cb_cur_sym 10
+      put cb_f_cb3_sz f get cb_cur_sym 11
+      put cb_f_cb4_va f get cb_cur_sym 12
+      put cb_f_cb4_sz f get cb_cur_sym 13
+    end
+    f = add f 1
+  end
+end
+
+note Parse EM_CUDA ELF64 image already in zs_out[0 .. blen)
+fn cb_load_elf blen ulong vram_h long to ulong
+  if not cb_valid_elf blen
+    ret 0
+  end
+  shoff = cb_u64 40
+  shnum = get cb_cur_sym 15
+  shstr = cb_u16 62
+  if eq shstr 65535
+    shstr = cb_u32 add shoff 40
+  end
+  str_sh = add shoff mul shstr 64
+  str_off = cb_u64 add str_sh 24
+  str_sz = cb_u64 add str_sh 32
+  if gt add str_off str_sz blen
+    ret 0
+  end
+  for z ulong shnum bound 4096
+    put cb_sec_va z 0
+  end
+  mod_id = add get cb_nmods 0 1
+  put cb_nmods 0 mod_id
+  for c ulong 15
+    put cb_cur_sym c 0
+  end
+  put cb_cur_sym 2 mod_id
+  put cb_cur_sym 5 str_off
+  put cb_cur_sym 6 add str_off str_sz
+  put cb_cur_sym 8 get va_meta 0
+  put cb_cur_sym 9 bitcast ulong vram_h
+
+  for s1 ulong shnum bound 4096
+    cb_pass1_sec add shoff mul s1 64 s1 blen
+  end
+  cb_attach_cbanks mod_id
+  for s2 ulong shnum bound 4096
+    cb_pass2_sec add shoff mul s2 64 blen
+  end
+  cb_record_globals shoff blen
+  ret mod_id
+end
+
+fn cb_scan_fatbin fhdr ulong end_fb ulong to ulong
+  best_arch = ulong 0
+  cur = fhdr
+  while le add cur 64 end_fb bound 1024
+    kind = zs_u16 cur
+    hsz = zs_u32 add cur 4
+    psz_lo = zs_u32 add cur 8
+    psz_hi = zs_u32 add cur 12
+    psize = or psz_lo shl psz_hi 32
+    if or eq hsz 0 gt add add cur hsz psize end_fb
+      break
+    end
+    arch = zs_u32 add cur 28
+    if and eq kind 2 or eq arch 121 eq arch 120
+      if gt arch best_arch
+        put cb_cur_sym 0 add cur hsz
+        csz = zs_u32 add cur 16
+        put cb_cur_sym 1 csz
+        put cb_cur_sym 2 psize
+        flg = zs_u32 add cur 20
+        put cb_cur_sym 3 flg
+        best_arch = arch
+      end
+    end
+    cur = add cur add hsz psize
+  end
+  ret best_arch
+end
+
+fn cb_copy_in_to_out src_off ulong cnt ulong to void
+  for k ulong cnt bound 16777216
+    b = get zs_in add src_off k
+    put zs_out k b
+  end
+end
+
+note Load either raw ELF64 CUBIN or 0xBA55ED50 fatbin (uncompressed or Zstd) from zs_in[0 .. in_len)
+fn cb_load_any in_len ulong vram_h long to ulong
+  if or lt in_len 64 gt in_len ZS_IN_CAP
+    ret 0
+  end
+  m = zs_u32 0
+  if eq m 0x464c457f
+    if gt in_len ZS_OUT_CAP
+      ret 0
+    end
+    cb_copy_in_to_out 0 in_len
+    ret cb_load_elf in_len vram_h
+  end
+  if ne m FATBIN_MAGIC
+    ret 0
+  end
+  fhdr = zs_u16 6
+  fsz_lo = zs_u32 8
+  fsz_hi = zs_u32 12
+  end_fb = add fhdr or fsz_lo shl fsz_hi 32
+  if or lt fhdr 16 gt end_fb in_len
+    ret 0
+  end
+  if eq cb_scan_fatbin fhdr end_fb 0
+    ret 0
+  end
+  if ne and get cb_cur_sym 3 64 0
+    out_n = zs_decompress get cb_cur_sym 0 get cb_cur_sym 1
+    if eq out_n 0
+      ret 0
+    end
+    ret cb_load_elf out_n vram_h
+  end
+  best_psz = get cb_cur_sym 2
+  if or eq best_psz 0 gt best_psz ZS_OUT_CAP
+    ret 0
+  end
+  cb_copy_in_to_out get cb_cur_sym 0 best_psz
+  ret cb_load_elf best_psz vram_h
+end
+
+fn cb_pool_eq noff ulong name view uchar * to bool
+  for i ulong len name bound 4096
+    if ne get cb_name_pool add noff i get name i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cb_lookup_func mod_id ulong name view uchar * to ulong
+  nh = cb_fnv_slice name
+  put cb_cur_sym 7 nh
+  f = ulong 1
+  while le f get cb_nfuncs 0 bound 4096
+    if or eq mod_id 0 eq ulong get cb_f_mod f mod_id
+      if eq get cb_f_nhash f get cb_cur_sym 7
+        if eq ulong get cb_f_nlen f len name
+          if cb_pool_eq ulong get cb_f_noff f name
+            ret f
+          end
+        end
+      end
+    end
+    f = add f 1
+  end
+  ret 0
+end
+
+fn cb_lookup_global mod_id ulong name view uchar * to ulong
+  nh = cb_fnv_slice name
+  put cb_cur_sym 7 nh
+  g = ulong 1
+  while le g get cb_nglobs 0 bound 512
+    if or eq mod_id 0 eq ulong get cb_g_mod g mod_id
+      if eq get cb_g_nhash g get cb_cur_sym 7
+        if eq ulong get cb_g_nlen g len name
+          if cb_pool_eq ulong get cb_g_noff g name
+            ret g
+          end
+        end
+      end
+    end
+    g = add g 1
+  end
+  ret 0
+end
+
+fn cb_fnv_q nlen ulong to ulong
+  h = ulong 0xcbf29ce484222325
+  for i ulong nlen bound 4096
+    h = xor h ulong get cb_qname i
+    h = mul h 0x100000001b3
+  end
+  ret h
+end
+
+fn cb_pool_eq_q noff ulong nlen ulong to bool
+  for i ulong nlen bound 4096
+    if ne get cb_name_pool add noff i get cb_qname i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cb_lookup_func_q mod_id ulong nlen ulong to ulong
+  nh = cb_fnv_q nlen
+  put cb_cur_sym 7 nh
+  f = ulong 1
+  while le f get cb_nfuncs 0 bound 4096
+    if or eq mod_id 0 eq ulong get cb_f_mod f mod_id
+      if eq get cb_f_nhash f get cb_cur_sym 7
+        if eq ulong get cb_f_nlen f nlen
+          if cb_pool_eq_q ulong get cb_f_noff f nlen
+            ret f
+          end
+        end
+      end
+    end
+    f = add f 1
+  end
+  ret 0
+end
+
+fn cb_lookup_global_q mod_id ulong nlen ulong to ulong
+  nh = cb_fnv_q nlen
+  put cb_cur_sym 7 nh
+  g = ulong 1
+  while le g get cb_nglobs 0 bound 512
+    if or eq mod_id 0 eq ulong get cb_g_mod g mod_id
+      if eq get cb_g_nhash g get cb_cur_sym 7
+        if eq ulong get cb_g_nlen g nlen
+          if cb_pool_eq_q ulong get cb_g_noff g nlen
+            ret g
+          end
+        end
+      end
+    end
+    g = add g 1
+  end
+  ret 0
+end

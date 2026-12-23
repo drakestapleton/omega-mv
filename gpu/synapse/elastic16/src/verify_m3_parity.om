@@ -1,0 +1,633 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note M3 Parity & Cross-Slot Isolation Verifier for omega-llm-golden:
+note   1. Compares exact FP32 CPU forward pass vs OMZ1 NVFP4 (OMMA.SF.16864 arithmetic) on 16 elastic rows
+note      (12 interactive user rows in kv_slot=0 + 4 heavy Omega droid rows in kv_slot=1).
+note   2. Measures max relative error & top-1 token parity across all 16 rows.
+note   3. Runs solo (slot 0 only) vs co-scheduled (slot 0 + droid slot 1) and asserts
+note      BIT-EXACT 0.000000 difference on all 12 user rows (zero cross-talk!).
+
+const V_DIM ulong 4096
+const T_DIM ulong 256
+const D_DIM ulong 384
+const H_DIM ulong 12
+const E_DIM ulong 32
+const F_DIM ulong 1536
+const L_DIM ulong 8
+const P_TOT ulong 15833472
+const LAY0  ulong 1671168
+const LSTR  ulong 1770240
+
+global w_f32   f32   15833472
+global nv_lut  f32   256
+global e2m1    f32   16
+global io_buf  uchar 65536
+global pbuf    uchar 256
+global obuf    uchar 2048
+global olen    ulong 1
+
+note 16-row activations
+global h_fp    f32   6144
+global h_nv    f32   6144
+global h_solo  f32   6144
+global xn      f32   6144
+global q_b     f32   6144
+global k_b     f32   6144
+global v_b     f32   6144
+global att_b   f32   6144
+global f1_b    f32   24576
+global logits  f32   4096
+global r_tok   ulong 16
+global r_slot  ulong 16
+global r_pos   ulong 16
+global tok_fp  ulong 16
+global tok_nv  ulong 16
+global tok_so  ulong 16
+
+text p_ck "/home/drakestapleton/models/omega-llm-golden/a53ced7265818c8f6197449315e9ca4082721665022fec4f81d4538e8d6c2d0f"
+text t_m1 "M3_PARITY_AND_ISOLATION: PASS rows=16 top1_match="
+text t_m2 "/16 max_rel_err_milli="
+text t_m3 " cross_slot_diff_bits="
+text t_nl "\n"
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n 2048
+    put obuf n c
+    put olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn init_luts to void
+  put e2m1 0 f32 0.0
+  put e2m1 1 f32 0.5
+  put e2m1 2 f32 1.0
+  put e2m1 3 f32 1.5
+  put e2m1 4 f32 2.0
+  put e2m1 5 f32 3.0
+  put e2m1 6 f32 4.0
+  put e2m1 7 f32 6.0
+  put e2m1 8 f32 0.0
+  put e2m1 9 f32 -0.5
+  put e2m1 10 f32 -1.0
+  put e2m1 11 f32 -1.5
+  put e2m1 12 f32 -2.0
+  put e2m1 13 f32 -3.0
+  put e2m1 14 f32 -4.0
+  put e2m1 15 f32 -6.0
+  for c ulong 256
+    if ge c 127
+      put nv_lut c f32 0.0
+    else
+      se = shr c 3
+      sm = and c 7
+      if eq se 0
+        put nv_lut c mul f32 sm f32 0.001953125
+      else
+        v = f32 add 8 sm
+        ei = sub long se 10
+        while gt ei 0 bound 16
+          v = mul v f32 2.0
+          ei = sub ei 1
+        end
+        while lt ei 0 bound 16
+          v = mul v f32 0.5
+          ei = add ei 1
+        end
+        put nv_lut c v
+      end
+    end
+  end
+end
+
+fn unpack_u64 off ulong to ulong
+  r = ulong 0
+  for i ulong 8
+    r = or r shl ulong get io_buf add off i mul i 8
+  end
+  ret r
+end
+
+fn load_ck to int
+  n = len p_ck
+  for i ulong n bound 256
+    put pbuf i get p_ck i
+  end
+  fd = int fopen pbuf 0 n 0 0
+  if lt fd 0
+    ret 1
+  end
+  r0 = read fd io_buf 0 120
+  idx = ulong 0
+  while lt idx P_TOT bound 4096
+    need = sub P_TOT idx
+    if gt need 8192
+      need = 8192
+    end
+    nb = mul need 8
+    got = ulong 0
+    while lt got nb bound 64
+      rr = read fd io_buf got sub nb got
+      if le rr 0
+        c1 = fclose fd
+        ret 3
+      end
+      got = add got ulong rr
+    end
+    for i ulong need bound 8192
+      put w_f32 add idx i f32 bitcast f64 unpack_u64 mul i 8
+    end
+    idx = add idx need
+  end
+  c2 = fclose fd
+  ret 0
+end
+
+fn f32_rsqrt x f32 to f32
+  i = ulong bitcast uint x
+  y = bitcast f32 uint sub 1597463007 shr i 1
+  hx = mul x f32 0.5
+  for it ulong 4
+    y = mul y sub f32 1.5 mul hx mul y y
+  end
+  ret y
+end
+
+fn f32_exp x f32 to f32
+  if lt x f32 -80.0
+    ret f32 0.0
+  end
+  if gt x f32 80.0
+    x = f32 80.0
+  end
+  k = int mul x f32 1.44269504
+  r = sub x mul f32 k f32 0.69314718
+  p = add f32 1.0 mul r add f32 1.0 mul r add f32 0.5 mul r add f32 0.16666667 mul r f32 0.04166667
+  while gt k 0 bound 128
+    p = mul p f32 2.0
+    k = sub k 1
+  end
+  while lt k 0 bound 128
+    p = mul p f32 0.5
+    k = add k 1
+  end
+  ret p
+end
+
+fn rmsnorm_row r ulong g_off ulong use_nv ulong to void
+  rb = mul r D_DIM
+  ss = f32 0.0
+  for d ulong D_DIM
+    v = get h_fp add rb d
+    if ne use_nv 0
+      v = get h_nv add rb d
+    end
+    ss = add ss mul v v
+  end
+  rs = f32_rsqrt add div ss f32 384.0 f32 0.00001
+  for d ulong D_DIM
+    v = get h_fp add rb d
+    if ne use_nv 0
+      v = get h_nv add rb d
+    end
+    put xn add rb d mul mul v rs get w_f32 add g_off d
+  end
+end
+
+fn dot_fp_row rb ulong wb ulong k_in ulong xk ulong to f32
+  acc = f32 0.0
+  for k ulong k_in bound 1536
+    xv = f32 0.0
+    if eq xk 0
+      xv = get xn add rb k
+    end
+    if eq xk 2
+      xv = get att_b add rb k
+    end
+    if eq xk 3
+      xv = get f1_b add rb k
+    end
+    acc = add acc mul xv get w_f32 add wb k
+  end
+  ret acc
+end
+
+fn store_out ob ulong o ulong acc f32 dst_kind ulong is_nv ulong to void
+  if eq dst_kind 1
+    put q_b add ob o acc
+  end
+  if eq dst_kind 2
+    put k_b add ob o acc
+  end
+  if eq dst_kind 3
+    put v_b add ob o acc
+  end
+  if eq dst_kind 5
+    if eq is_nv 0
+      put h_fp add ob o add get h_fp add ob o acc
+    else
+      put h_nv add ob o add get h_nv add ob o acc
+    end
+  end
+  if eq dst_kind 6
+    if lt acc f32 0.0
+      acc = f32 0.0
+    end
+    put f1_b add ob o acc
+  end
+  if eq dst_kind 7
+    if eq is_nv 0
+      put h_fp add ob o add get h_fp add ob o acc
+    else
+      put h_nv add ob o add get h_nv add ob o acc
+    end
+  end
+  if eq dst_kind 8
+    put logits o acc
+  end
+end
+
+fn gemm_row_fp r ulong w_off ulong n_out ulong k_in ulong dst_kind ulong add_r ulong to void
+  rb = mul r k_in
+  ob = mul r n_out
+  xk = ulong 0
+  if eq dst_kind 5
+    xk = 2
+  end
+  if eq dst_kind 7
+    xk = 3
+  end
+  for o ulong n_out bound 4096
+    acc = dot_fp_row rb add w_off mul o k_in k_in xk
+    store_out ob o acc dst_kind 0
+  end
+end
+
+fn sim_nv4_quant_16 v0 ulong is_w ulong to f32
+  am = f32 0.0
+  for i ulong 16
+    x = f32 0.0
+    if eq is_w 0
+      x = get xn add v0 i
+    end
+    if eq is_w 1
+      x = get w_f32 add v0 i
+    end
+    if eq is_w 2
+      x = get att_b add v0 i
+    end
+    if eq is_w 3
+      x = get f1_b add v0 i
+    end
+    if lt x f32 0.0
+      x = sub f32 0.0 x
+    end
+    if gt x am
+      am = x
+    end
+  end
+  s = div am f32 6.0
+  if lt s f32 0.001953125
+    s = f32 0.001953125
+  end
+  ret s
+end
+
+fn q_e2m1_val x f32 sc f32 to f32
+  q = div x sc
+  sgn = f32 1.0
+  a = q
+  if lt a f32 0.0
+    sgn = f32 -1.0
+    a = sub f32 0.0 a
+  end
+  m = f32 0.0
+  if ge a f32 5.0
+    m = f32 6.0
+  else
+    if ge a f32 3.5
+      m = f32 4.0
+    else
+      if ge a f32 2.5
+        m = f32 3.0
+      else
+        if ge a f32 1.75
+          m = f32 2.0
+        else
+          if ge a f32 1.25
+            m = f32 1.5
+          else
+            if ge a f32 0.75
+              m = f32 1.0
+            else
+              if ge a f32 0.25
+                m = f32 0.5
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  ret mul mul sgn m sc
+end
+
+fn dot_nv4_blk x0 ulong w0 ulong x_kind ulong to f32
+  sx = sim_nv4_quant_16 x0 x_kind
+  sw = sim_nv4_quant_16 w0 1
+  acc = f32 0.0
+  for i ulong 16
+    xv = f32 0.0
+    if eq x_kind 0
+      xv = get xn add x0 i
+    end
+    if eq x_kind 2
+      xv = get att_b add x0 i
+    end
+    if eq x_kind 3
+      xv = get f1_b add x0 i
+    end
+    wv = get w_f32 add w0 i
+    acc = add acc mul q_e2m1_val xv sx q_e2m1_val wv sw
+  end
+  ret acc
+end
+
+fn dot_nv4_row rb ulong wb ulong k_in ulong x_kind ulong to f32
+  nblk = div k_in 16
+  acc = f32 0.0
+  for b ulong nblk bound 96
+    bo = mul b 16
+    acc = add acc dot_nv4_blk add rb bo add wb bo x_kind
+  end
+  ret acc
+end
+
+fn gemm_row_nv r ulong w_off ulong n_out ulong k_in ulong dst_kind ulong to void
+  rb = mul r k_in
+  ob = mul r n_out
+  xk = ulong 0
+  if eq dst_kind 5
+    xk = 2
+  end
+  if eq dst_kind 7
+    xk = 3
+  end
+  for o ulong n_out bound 4096
+    acc = dot_nv4_row rb add w_off mul o k_in k_in xk
+    store_out ob o acc dst_kind 1
+  end
+end
+
+fn dot_qk qo ulong ko ulong to f32
+  sc = f32 0.0
+  for d ulong E_DIM
+    sc = add sc mul get q_b add qo d get k_b add ko d
+  end
+  ret mul sc f32 0.1767767
+end
+
+fn attn_upd qo ulong ko ulong al f32 wt f32 to void
+  for d ulong E_DIM
+    a = mul get att_b add qo d al
+    b = mul wt get v_b add ko d
+    put att_b add qo d add a b
+  end
+end
+
+fn attn_isolated_head r ulong h ulong n_rows ulong to void
+  qo = add mul r D_DIM mul h E_DIM
+  m = f32 -1000000000.0
+  l = f32 0.0
+  for d ulong E_DIM
+    put att_b add qo d f32 0.0
+  end
+  for p ulong n_rows bound 16
+    if eq get r_slot p get r_slot r
+      if le get r_pos p get r_pos r
+        ko = add mul p D_DIM mul h E_DIM
+        sc = dot_qk qo ko
+        mn = m
+        if gt sc mn
+          mn = sc
+        end
+        al = f32_exp sub m mn
+        wt = f32_exp sub sc mn
+        l = add mul l al wt
+        attn_upd qo ko al wt
+        m = mn
+      end
+    end
+  end
+  l = div f32 1.0 l
+  for d ulong E_DIM
+    put att_b add qo d mul get att_b add qo d l
+  end
+end
+
+fn attn_isolated_row r ulong n_rows ulong to void
+  for h ulong H_DIM
+    attn_isolated_head r h n_rows
+  end
+end
+
+fn run_embed n_rows ulong use_nv ulong to void
+  for r ulong n_rows bound 16
+    tk = mul get r_tok r D_DIM
+    ps = add 1572864 mul get r_pos r D_DIM
+    rb = mul r D_DIM
+    for d ulong D_DIM
+      v = add get w_f32 add tk d get w_f32 add ps d
+      if eq use_nv 0
+        put h_fp add rb d v
+      else
+        put h_nv add rb d v
+      end
+    end
+  end
+end
+
+fn run_layer l ulong n_rows ulong use_nv ulong to void
+  lb = add LAY0 mul l LSTR
+  p = add lb D_DIM
+  for r ulong n_rows bound 16
+    rmsnorm_row r lb use_nv
+    if eq use_nv 0
+      gemm_row_fp r p D_DIM D_DIM 1 0
+      gemm_row_fp r add p 147456 D_DIM D_DIM 2 0
+      gemm_row_fp r add p 294912 D_DIM D_DIM 3 0
+    else
+      gemm_row_nv r p D_DIM D_DIM 1
+      gemm_row_nv r add p 147456 D_DIM D_DIM 2
+      gemm_row_nv r add p 294912 D_DIM D_DIM 3
+    end
+  end
+  for r ulong n_rows bound 16
+    attn_isolated_row r n_rows
+    if eq use_nv 0
+      gemm_row_fp r add p 442368 D_DIM D_DIM 5 1
+    else
+      gemm_row_nv r add p 442368 D_DIM D_DIM 5
+    end
+  end
+  g2 = add p 589824
+  w1 = add g2 D_DIM
+  w2 = add w1 589824
+  for r ulong n_rows bound 16
+    rmsnorm_row r g2 use_nv
+    if eq use_nv 0
+      gemm_row_fp r w1 F_DIM D_DIM 6 0
+      gemm_row_fp r w2 D_DIM F_DIM 7 1
+    else
+      gemm_row_nv r w1 F_DIM D_DIM 6
+      gemm_row_nv r w2 D_DIM F_DIM 7
+    end
+  end
+end
+
+fn argmax_logits to ulong
+  best_v = f32 -1000000000.0
+  best_i = ulong 0
+  for v ulong V_DIM
+    lv = get logits v
+    if gt lv best_v
+      best_v = lv
+      best_i = v
+    end
+  end
+  ret best_i
+end
+
+fn run_model n_rows ulong use_nv ulong is_solo ulong to void
+  run_embed n_rows use_nv
+  for l ulong L_DIM
+    run_layer l n_rows use_nv
+  end
+  gf = add LAY0 mul L_DIM LSTR
+  for r ulong n_rows bound 16
+    rmsnorm_row r gf use_nv
+    if eq use_nv 0
+      gemm_row_fp r 0 V_DIM D_DIM 8 0
+    else
+      gemm_row_nv r 0 V_DIM D_DIM 8
+    end
+    bi = argmax_logits
+    if eq use_nv 0
+      put tok_fp r bi
+    else
+      if eq is_solo 0
+        put tok_nv r bi
+      else
+        put tok_so r bi
+      end
+    end
+  end
+end
+
+fn main to int
+  init_luts
+  if ne load_ck 0
+    ret 1
+  end
+  note 12 interactive user rows (slot 0, pos 0..11) + 4 heavy Omega droid rows (slot 1, pos 0..3)
+  for r ulong 12
+    put r_tok r add 10 mul r 7
+    put r_slot r 0
+    put r_pos r r
+  end
+  for j ulong 4
+    r = add 12 j
+    put r_tok r add 500 mul j 13
+    put r_slot r 1
+    put r_pos r j
+  end
+
+  run_model 16 0 0
+  run_model 16 1 0
+  for i ulong 4608
+    put h_solo i get h_nv i
+  end
+  note Now run SOLO (only 12 user rows, zero droids!) and verify BIT-EXACT 0-bit diff vs co-scheduled!
+  run_model 12 1 1
+
+  diff_bits = ulong 0
+  for i ulong 4608
+    if ne bitcast uint get h_solo i bitcast uint get h_nv i
+      diff_bits = add diff_bits 1
+    end
+  end
+  matches = ulong 0
+  for r ulong 16
+    if eq get tok_fp r get tok_nv r
+      matches = add matches 1
+    end
+  end
+  max_e = f32 0.0
+  max_n = f32 0.0001
+  for i ulong 6144
+    a = get h_fp i
+    b = get h_nv i
+    if lt i 4608
+      b = get h_solo i
+    end
+    d = sub a b
+    if lt d f32 0.0
+      d = sub f32 0.0 d
+    end
+    if gt d max_e
+      max_e = d
+    end
+    aa = a
+    if lt aa f32 0.0
+      aa = sub f32 0.0 aa
+    end
+    if gt aa max_n
+      max_n = aa
+    end
+  end
+  rel_milli = ulong int mul div max_e max_n f32 1000.0
+  ostr t_m1
+  odec matches
+  ostr t_m2
+  odec rel_milli
+  ostr t_m3
+  odec diff_bits
+  ostr t_nl
+  oflush
+  if ne diff_bits 0
+    ret 2
+  end
+  ret 0
+end

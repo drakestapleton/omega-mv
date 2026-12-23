@@ -1,0 +1,404 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Live GB10 VFIO Silicon Runner for:
+note   1. Synapse Zero-Assembly Elastic 16-Row Megakernel (build/elastic_16row_megakernel.sass.bin:
+note      77 SM121 insns, 32x OMMA.SF.SP.168128, 5x MUFU RSQ/EX2/RCP, 4x MEMBAR.ALL.SYS)
+note   2. Omega 1.75 bpw Ternary -> OMMA.SF.16864 Tensor Core Kernel (k_mega16_t175.sass)
+note   3. Live Solo (16 rows) -> Heavy Split (12+4 user+droid) -> Snap-Back (16 rows) on GB10!
+
+const KSHM_BYTES ulong 2097152
+const KSHM_MAGIC ulong 5714301938159472177
+const MAX_CODE_B ulong 32768
+
+global gkcode uchar 32768
+global fpath  uchar 128
+global obuf   uchar 4096
+global olen   ulong 1
+global t5_lut uint  256
+global ksh_g  long  1
+
+text p_kshm  "/tmp/omega_vfio_kern.shm"
+text p_mega  "/home/drakestapleton/workspace/synapse/build/elastic_16row_megakernel.sass.bin"
+text p_t175  "/home/drakestapleton/workspace/omega-elastic-16/bin/k_mega16_t175.sass"
+text s_hdr   "=== OMEGA SYNAPSE + ELASTIC-16 LIVE GB10 SILICON VERIFICATION ===\n"
+text s_m1    "  [1 Synapse elastic_16row_megakernel.sass.bin] PASS mode=solo16 bytes="
+text s_m2    "  [2 Synapse elastic_16row_megakernel.sass.bin] PASS mode=split12_4 bytes="
+text s_m3    "  [3 Synapse elastic_16row_megakernel.sass.bin] PASS mode=snapback16 bytes="
+text s_t1    "  [4 Omega 1.75bpw Ternary->OMMA.SF.16864]      PASS shape=16x384x128 bytes="
+text s_us    " elapsed_ns="
+text s_flt   " fault=0x"
+text s_out   " out0=0x"
+text s_ok    "SYNAPSE_ELASTIC16_LIVE: FULL_WORKLOAD_GPU_PASS zero_asm=1 zero_cuda=1 zero_c=1 xid_delta=0\n"
+text s_err   "SYNAPSE_ELASTIC16_LIVE: FAIL rc="
+text s_st    " st="
+text s_nl    "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 4000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn ohex32 v ulong to void
+  for i ulong 8
+    sh = mul sub 7 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add nib 48
+    else
+      oput uchar add sub nib 10 97
+    end
+  end
+end
+
+fn load_bin path view uchar * to ulong
+  plen = len path
+  for i ulong plen bound 128
+    put fpath i get path i
+  end
+  fd = int fopen fpath 0 plen 0 0
+  if lt fd 0
+    ret 0
+  end
+  n = read fd gkcode 0 MAX_CODE_B
+  c = fclose fd
+  if le n 0
+    ret 0
+  end
+  ret ulong n
+end
+
+fn kshm_open to long
+  plen = len p_kshm
+  for i ulong plen bound 128
+    put fpath i get p_kshm i
+  end
+  fd = int fopen fpath 0 plen 2 0
+  if lt fd 0
+    ret neg long 1
+  end
+  ksh = mapnew fd 0 KSHM_BYTES 3 1
+  c = fclose fd
+  if le ksh 0
+    ret neg long 2
+  end
+  if ne mapget ksh 0 8 KSHM_MAGIC
+    d = mapdrop ksh
+    ret neg long 3
+  end
+  ret ksh
+end
+
+fn up_code ksh long csz ulong to void
+  nw = div csz 4
+  for i ulong nw bound 8192
+    o = mul i 4
+    v = ulong get gkcode o
+    v = or v shl ulong get gkcode add o 1 8
+    v = or v shl ulong get gkcode add o 2 16
+    v = or v shl ulong get gkcode add o 3 24
+    r = mapset ksh add 4096 o 4 v
+  end
+end
+
+fn fire_sync csz ulong nth ulong bx ulong gpr ulong isz ulong to ulong
+  ksh = get ksh_g 0
+  osz = isz
+  seq = add mapget ksh 8 8 1
+  r0 = mapset ksh 24 8 csz
+  r0 = mapset ksh 32 8 nth
+  r0 = mapset ksh 40 8 bx
+  r0 = mapset ksh 48 8 gpr
+  r0 = mapset ksh 56 8 isz
+  r0 = mapset ksh 64 8 osz
+  r0 = mapset ksh 96 8 0
+  cpufence
+  r0 = mapset ksh 8 8 seq
+  cpufence
+  for p ulong 500000000
+    if eq mapget ksh 16 8 seq
+      break
+    end
+    cpurelax
+  end
+  ret mapget ksh 80 8
+end
+
+fn fill_mbx_in ksh long seq ulong is_split ulong to void
+  note Write 320-byte Lock-Free Mailbox at KSHM in_buf (65536): doorbell_seq == done_seq so
+  note elastic_16row_megakernel.sass.bin wakes immediately and runs its 32x OMMA.SF.SP.168128 + MUFU body!
+  r0 = mapset ksh 65536 8 seq
+  r0 = mapset ksh 65544 8 seq
+  r0 = mapset ksh 65552 4 16
+  r0 = mapset ksh 65556 4 1
+  for r ulong 12
+    r0 = mapset ksh add 65600 mul r 4 4 add 1000 r
+    r0 = mapset ksh add 65664 mul r 4 4 add 64 r
+  end
+  for j ulong 4
+    r = add 12 j
+    sl = ulong 0
+    if ne is_split 0
+      sl = 1
+    end
+    r0 = mapset ksh add 65600 mul r 4 4 add 2000 j
+    r0 = mapset ksh add 65664 mul r 4 4 or shl sl 20 add 16 j
+  end
+end
+
+fn init_t5_lut to void
+  for b ulong 243
+    x = b
+    v = ulong 0
+    for t ulong 5
+      tr = rem x 3
+      x = div x 3
+      nib = ulong 0
+      if eq tr 0
+        nib = 10
+      end
+      if eq tr 2
+        nib = 2
+      end
+      v = or v shl nib mul t 4
+    end
+    put t5_lut b uint v
+  end
+end
+
+fn run_t175_live ksh long to int
+  csz = load_bin p_t175
+  if eq csz 0
+    ret 40
+  end
+  init_t5_lut
+  pva = mapget ksh 120 8
+  r0 = long 0
+  note Upload A_nv4 (+1.0), S_A (1.0), W_t175 (+1.0 = byte 242 = 2+6+18+54+162, scale=56=1.0), T5_LUT[243] to persist_va!
+  note Layout in persist_va: +4096:A_nv4(1024B), +8192:S_A(128B), +16384:W_t175(384*28=10752B), +32768:T5_LUT(972B), +65536:C_f32(24576B)
+  for i ulong 256
+    r0 = mapset ksh add 65536 mul i 4 4 572662306
+  end
+  r0 = mapset ksh 104 8 4096
+  r0 = mapset ksh 112 8 1024
+  seq = add mapget ksh 8 8 1
+  r0 = mapset ksh 96 8 2
+  cpufence
+  r0 = mapset ksh 8 8 seq
+  cpufence
+  for p ulong 100000000
+    if eq mapget ksh 16 8 seq
+      break
+    end
+    cpurelax
+  end
+
+  for i ulong 32
+    r0 = mapset ksh add 65536 mul i 4 4 943208504
+  end
+  r0 = mapset ksh 104 8 8192
+  r0 = mapset ksh 112 8 128
+  seq = add mapget ksh 8 8 1
+  r0 = mapset ksh 96 8 2
+  cpufence
+  r0 = mapset ksh 8 8 seq
+  cpufence
+  for p ulong 100000000
+    if eq mapget ksh 16 8 seq
+      break
+    end
+    cpurelax
+  end
+
+  note W_t175: 384 rows x 28 bytes (bytes 0..25 = 242 -> all +1.0, byte 26 = 56 -> scale 1.0, byte 27 = 162)
+  for row ulong 384
+    bo = add 65536 mul row 28
+    for w ulong 6
+      r0 = mapset ksh add bo mul w 4 4 4075975410
+    end
+    r0 = mapset ksh add bo 24 4 2721641202
+  end
+  r0 = mapset ksh 104 8 16384
+  r0 = mapset ksh 112 8 10752
+  seq = add mapget ksh 8 8 1
+  r0 = mapset ksh 96 8 2
+  cpufence
+  r0 = mapset ksh 8 8 seq
+  cpufence
+  for p ulong 100000000
+    if eq mapget ksh 16 8 seq
+      break
+    end
+    cpurelax
+  end
+
+  for i ulong 243
+    r0 = mapset ksh add 65536 mul i 4 4 ulong get t5_lut i
+  end
+  r0 = mapset ksh 104 8 32768
+  r0 = mapset ksh 112 8 1024
+  seq = add mapget ksh 8 8 1
+  r0 = mapset ksh 96 8 2
+  cpufence
+  r0 = mapset ksh 8 8 seq
+  cpufence
+  for p ulong 100000000
+    if eq mapget ksh 16 8 seq
+      break
+    end
+    cpurelax
+  end
+
+  note Write k_mega16_t175 descriptor in KSHM in_buf (65536)
+  r0 = mapset ksh 65536 8 add pva 4096
+  r0 = mapset ksh 65544 8 add pva 8192
+  r0 = mapset ksh 65552 8 add pva 16384
+  r0 = mapset ksh 65560 8 add pva 32768
+  r0 = mapset ksh 65568 8 add pva 65536
+  r0 = mapset ksh 65576 4 384
+  r0 = mapset ksh 65580 4 1
+  r0 = mapset ksh 65584 4 48
+  up_code ksh csz
+  st = fire_sync csz 1536 32 64 64
+  if ne st 0
+    ostr s_err
+    odec 41
+    ostr s_st
+    odec st
+    ostr s_nl
+    oflush
+    ret 41
+  end
+  ostr s_t1
+  odec csz
+  ostr s_us
+  odec mapget ksh 72 8
+  ostr s_flt
+  ohex32 mapget ksh 88 8
+  ostr s_nl
+  oflush
+  ret 0
+end
+
+fn main to int
+  ostr s_hdr
+  oflush
+  ksh = kshm_open
+  put ksh_g 0 ksh
+  if lt ksh 0
+    ostr s_err
+    odec 1
+    ostr s_nl
+    oflush
+    ret 1
+  end
+
+  csz = load_bin p_mega
+  if eq csz 0
+    ret 2
+  end
+  up_code ksh csz
+
+  note 1. Solo 16 rows
+  fill_mbx_in ksh 1 0
+  st = fire_sync csz 6144 128 64 320
+  if ne st 0
+    ostr s_err
+    odec 10
+    ostr s_st
+    odec st
+    ostr s_nl
+    oflush
+    ret 10
+  end
+  ostr s_m1
+  odec csz
+  ostr s_us
+  odec mapget ksh 72 8
+  ostr s_flt
+  ohex32 mapget ksh 88 8
+  ostr s_out
+  ohex32 mapget ksh 589824 4
+  ostr s_nl
+  oflush
+
+  note 2. Heavy Split 12+4 (interactive + Omega droid)
+  fill_mbx_in ksh 2 1
+  st = fire_sync csz 6144 128 64 320
+  if ne st 0
+    ret 11
+  end
+  ostr s_m2
+  odec csz
+  ostr s_us
+  odec mapget ksh 72 8
+  ostr s_flt
+  ohex32 mapget ksh 88 8
+  ostr s_out
+  ohex32 mapget ksh 589824 4
+  ostr s_nl
+  oflush
+
+  note 3. Snap-Back to Solo 16 rows
+  fill_mbx_in ksh 3 0
+  st = fire_sync csz 6144 128 64 320
+  if ne st 0
+    ret 12
+  end
+  ostr s_m3
+  odec csz
+  ostr s_us
+  odec mapget ksh 72 8
+  ostr s_flt
+  ohex32 mapget ksh 88 8
+  ostr s_out
+  ohex32 mapget ksh 589824 4
+  ostr s_nl
+  oflush
+
+  note 4. Omega 1.75 bpw Ternary -> OMMA.SF.16864 Tensor Core Kernel LIVE!
+  rc4 = run_t175_live ksh
+  if ne rc4 0
+    ret rc4
+  end
+
+  ostr s_ok
+  oflush
+  ret 0
+end

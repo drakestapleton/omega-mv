@@ -1,0 +1,1298 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omdrv_lease_broker.om -- Pure Seeded OM-2 Hard VFIO Lease Broker & Thermal/VRAM Governor (OMLB01)
+note Rung 5 Workstream 1: Deterministic 3-tier VFIO lease arbiter (P0/P1/P2), exact omega-helix
+note vfalloc_ex arena watermarks (84 MiB uncached ceiling, 96 GiB cached HWM), thermal step-down
+note (78 C warn / 85 C crit + optional --live-sysfs), Safe-Mode Freeze, and 256-byte keyed SHA-256
+note + FNV-1a-64 MAC sealed binary state persistence.
+note Zero C, zero gcc, zero libc, zero Python.
+
+const STATE_SZ         ulong 256
+const MAGIC_OMLB01     ulong 0x00003130424c4d4f
+const STATE_VER        ulong 1
+const TIER_IDLE        ulong 255
+const TIER_P0          ulong 0
+const TIER_P1          ulong 1
+const TIER_P2          ulong 2
+
+const UNCACHED_LIMIT_B ulong 88080384
+const CACHED_SOFT_MIB  ulong 90112
+const CACHED_HWM_MIB   ulong 98304
+const TEMP_WARN_MC     ulong 78000
+const TEMP_CRIT_MC     ulong 85000
+const P1_MAX_TTL_MS    ulong 30000
+
+const OMLB_KEY_HI      ulong 0x4f4d4c4230314b59
+const OMLB_KEY_LO      ulong 0x5646494f4c454153
+const FNV_OFFSET       ulong 0xcbf29ce484222325
+const FNV_PRIME        ulong 0x00000100000001b3
+
+const RC_OK            ulong 0
+const RC_USAGE         ulong 2
+const RC_IO            ulong 3
+const RC_TAMPER_TOKEN  ulong 61
+const RC_EXPIRED       ulong 64
+const RC_SAME_TIER     ulong 65
+const RC_HIGHER_TIER   ulong 66
+const RC_BAD_TIER      ulong 70
+const RC_BAD_HOLDER    ulong 71
+const RC_UNCACHED_LIM  ulong 75
+const RC_CACHED_LIM    ulong 76
+const RC_THERMAL_LIM   ulong 77
+const RC_BAD_TTL       ulong 78
+const RC_SAFEMODE      ulong 80
+
+note State u64 slot offsets (byte_off = slot * 8)
+const OFF_MAGIC        ulong 0
+const OFF_VER          ulong 8
+const OFF_ACTIVE       ulong 16
+const OFF_TIER         ulong 24
+const OFF_HOLDER       ulong 32
+const OFF_TOKEN        ulong 40
+const OFF_START        ulong 48
+const OFF_EXPIRY       ulong 56
+const OFF_UNCACHED     ulong 64
+const OFF_CACHED       ulong 72
+const OFF_TEMP         ulong 80
+const OFF_SAFEMODE     ulong 88
+const OFF_PREEMPTS     ulong 96
+const OFF_SEQ          ulong 104
+const OFF_UNSAFE_DB    ulong 112
+const OFF_P2_YIELD     ulong 120
+const OFF_SHA_MAC      ulong 192
+const OFF_MAC64        ulong 224
+
+global sh_k      uint 64
+global sh_w      uint 64
+global sh_v      uint 8
+global sh_h      uint 8
+global sh_blk    uchar 64
+global sh_dig    uchar 32
+global st_buf    uchar 256
+global req_u     ulong 16
+global res_u     ulong 8
+global pbuf      uchar 512
+global abuf      uchar 256
+global obuf      uchar 128
+global tbuf      uchar 64
+
+text s_k64 "1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221 3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580 3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986 2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895 666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037 2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344 430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779 1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298"
+text s_iv  "1779033703 3144134277 1013904242 2773480762 1359893119 2600822924 528734635 1541459225"
+
+text c_init      "init"
+text c_acquire   "acquire"
+text c_renew     "renew"
+text c_release   "release"
+text c_chkyld    "check-yield"
+text c_setsafe   "set-safemode"
+text c_selftest  "selftest"
+text fl_sysfs    "--live-sysfs"
+text p_sysfs     "/sys/class/thermal/thermal_zone0/temp"
+
+text t_initok    "OMLB_INIT ok=1 size=256\n"
+text t_grant1    "OMLB_GRANT tier="
+text t_grant2    " holder="
+text t_grant3    " token="
+text t_grant4    " preempted="
+text t_grant5    " expiry_ms="
+text t_grant6    " unsafe_gpu_doorbells=0\n"
+text t_renew1    "OMLB_RENEW holder="
+text t_renew2    " token="
+text t_renew3    " expiry_ms="
+text t_rel1      "OMLB_RELEASE holder="
+text t_safe1     "OMLB_SAFEMODE mask="
+text t_safe2     " p0=PRESERVED p1=THROTTLED p2=PAUSED\n"
+text t_yreq      "YIELD_REQUIRED\n"
+text t_ykeep     "KEEP_RUNNING\n"
+text t_deny      "OMLB_DENY reason="
+text t_rc        " rc="
+text t_nl        "\n"
+
+text r_tamper    "state_mac_tamper"
+text r_forged    "forged_token"
+text r_expired   "lease_expired"
+text r_sametier  "same_tier_overlap"
+text r_hitier    "higher_tier_active"
+text r_badtier   "invalid_tier"
+text r_badhold   "invalid_holder"
+text r_uncached  "uncached_watermark_exceeded"
+text r_cached    "cached_hwm_exceeded"
+text r_csoft     "cached_soft_watermark_p2_yield"
+text r_twarn     "thermal_warn_p2_yield"
+text r_tcrit     "thermal_crit_stepdown"
+text r_badttl    "ttl_exceeded"
+text r_safep2    "safemode_p2_paused"
+text r_safep1    "safemode_p1_throttled"
+text r_io        "io_error"
+text r_usage     "usage_error"
+
+text t_st_pass1  "OMLB01_SELFTEST PASS checks="
+text t_st_pass2  " unsafe_gpu_doorbells=0 uncached_limit_b=88080384 cached_hwm_mib=98304 temp_crit_mc=85000 preempts="
+text t_st_fail   "OMLB01_SELFTEST FAIL step="
+
+fn w_str s view uchar * to void
+  w = write 1 s 0 len s
+  if lt w 0
+    exit 2
+  end
+  ret
+end
+
+fn w_u64 v ulong to void
+  if eq v 0
+    put obuf 0 uchar 48
+    w = write 1 obuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put obuf n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  i = ulong 0
+  half = div n 2
+  while lt i half bound 12
+    j = sub sub n 1 i
+    a = get obuf i
+    b = get obuf j
+    put obuf i b
+    put obuf j a
+    i = add i 1
+  end
+  w = write 1 obuf 0 n
+  ret
+end
+
+fn put_le64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    sh = mul i 8
+    put st_buf add off i uchar and shr v sh 255
+  end
+  ret
+end
+
+fn get_le64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    sh = mul i 8
+    b = ulong get st_buf add off i
+    acc = or acc shl b sh
+  end
+  ret acc
+end
+
+fn put_blk_le64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    sh = mul i 8
+    put sh_blk add off i uchar and shr v sh 255
+  end
+  ret
+end
+
+fn sha_rr x uint n uint to uint
+  ret or shr x n shl x sub 32 n
+end
+
+fn sha_init_k to void
+  p = ulong 0
+  for i ulong 64 bound 64
+    v = ulong 0
+    while lt p len s_k64 bound 1024
+      c = get s_k64 p
+      if ge c 48
+        break
+      end
+      p = add p 1
+    end
+    while lt p len s_k64 bound 1024
+      c = get s_k64 p
+      if lt c 48
+        break
+      end
+      v = add mul v 10 ulong sub c 48
+      p = add p 1
+    end
+    put sh_k i uint v
+  end
+  ret
+end
+
+fn sha_reset_iv to void
+  p = ulong 0
+  for i ulong 8 bound 8
+    v = ulong 0
+    while lt p len s_iv bound 256
+      c = get s_iv p
+      if ge c 48
+        break
+      end
+      p = add p 1
+    end
+    while lt p len s_iv bound 256
+      c = get s_iv p
+      if lt c 48
+        break
+      end
+      v = add mul v 10 ulong sub c 48
+      p = add p 1
+    end
+    put sh_h i uint v
+  end
+  ret
+end
+
+fn sha_expand to void
+  for i ulong 16 bound 16
+    o = mul i 4
+    w0 = shl uint get sh_blk o 24
+    w1 = shl uint get sh_blk add o 1 16
+    w2 = shl uint get sh_blk add o 2 8
+    w3 = uint get sh_blk add o 3
+    put sh_w i or or w0 w1 or w2 w3
+  end
+  for j ulong 48 bound 48
+    k = add j 16
+    x = get sh_w sub k 15
+    s0 = xor xor sha_rr x 7 sha_rr x 18 shr x 3
+    y = get sh_w sub k 2
+    s1 = xor xor sha_rr y 17 sha_rr y 19 shr y 10
+    w_a = add get sh_w sub k 16 s0
+    w_b = add get sh_w sub k 7 s1
+    put sh_w k add w_a w_b
+  end
+  ret
+end
+
+fn sha_round t ulong to void
+  e = get sh_v 4
+  f = get sh_v 5
+  g = get sh_v 6
+  s1 = xor xor sha_rr e 6 sha_rr e 11 sha_rr e 25
+  ch = xor and e f and xor e uint 0xffffffff g
+  t1 = add get sh_v 7 s1
+  t1 = add t1 ch
+  t1 = add t1 get sh_k t
+  t1 = add t1 get sh_w t
+  a = get sh_v 0
+  b = get sh_v 1
+  c = get sh_v 2
+  s0 = xor xor sha_rr a 2 sha_rr a 13 sha_rr a 22
+  maj = xor xor and a b and a c and b c
+  t2 = add s0 maj
+  put sh_v 7 g
+  put sh_v 6 f
+  put sh_v 5 e
+  put sh_v 4 add get sh_v 3 t1
+  put sh_v 3 c
+  put sh_v 2 b
+  put sh_v 1 a
+  put sh_v 0 add t1 t2
+  ret
+end
+
+fn sha_compress to void
+  sha_expand
+  for r ulong 8 bound 8
+    put sh_v r get sh_h r
+  end
+  for t ulong 64 bound 64
+    sha_round t
+  end
+  for m ulong 8 bound 8
+    put sh_h m add get sh_h m get sh_v m
+  end
+  ret
+end
+
+fn sha_store_dig to void
+  for i ulong 8 bound 8
+    w = get sh_h i
+    o = mul i 4
+    put sh_dig o uchar and shr w 24 255
+    put sh_dig add o 1 uchar and shr w 16 255
+    put sh_dig add o 2 uchar and shr w 8 255
+    put sh_dig add o 3 uchar and w 255
+  end
+  ret
+end
+
+fn sha_load_key_blk to void
+  for i ulong 4 bound 4
+    o = mul i 16
+    put_blk_le64 o OMLB_KEY_HI
+    put_blk_le64 add o 8 OMLB_KEY_LO
+  end
+  ret
+end
+
+fn compute_state_sha to void
+  sha_reset_iv
+  sha_load_key_blk
+  sha_compress
+  for b ulong 3 bound 3
+    base = mul b 64
+    for i ulong 64 bound 64
+      put sh_blk i get st_buf add base i
+    end
+    sha_compress
+  end
+  put sh_blk 0 uchar 0x80
+  for z ulong 61 bound 61
+    put sh_blk add z 1 uchar 0
+  end
+  note 256 bytes = 2048 bits = 0x0800 big-endian
+  put sh_blk 62 uchar 8
+  put sh_blk 63 uchar 0
+  sha_compress
+  sha_store_dig
+  ret
+end
+
+fn fnv1a_st_224 to ulong
+  h = FNV_OFFSET
+  for i ulong 224 bound 224
+    b = ulong get st_buf i
+    h = xor h b
+    h = mul h FNV_PRIME
+  end
+  ret h
+end
+
+fn dig_first_u64 to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    sh = mul i 8
+    b = ulong get sh_dig i
+    acc = or acc shl b sh
+  end
+  ret acc
+end
+
+fn seal_state to void
+  for z ulong 64 bound 64
+    put st_buf add 128 z uchar 0
+  end
+  for z2 ulong 24 bound 24
+    put st_buf add 232 z2 uchar 0
+  end
+  compute_state_sha
+  for i ulong 32 bound 32
+    put st_buf add OFF_SHA_MAC i get sh_dig i
+  end
+  m64 = xor dig_first_u64 fnv1a_st_224
+  put_le64 OFF_MAC64 m64
+  ret
+end
+
+fn verify_state to ulong
+  if ne get_le64 OFF_MAGIC MAGIC_OMLB01
+    ret RC_TAMPER_TOKEN
+  end
+  if ne get_le64 OFF_VER STATE_VER
+    ret RC_TAMPER_TOKEN
+  end
+  compute_state_sha
+  for i ulong 32 bound 32
+    if ne get st_buf add OFF_SHA_MAC i get sh_dig i
+      ret RC_TAMPER_TOKEN
+    end
+  end
+  m64 = xor dig_first_u64 fnv1a_st_224
+  if ne get_le64 OFF_MAC64 m64
+    ret RC_TAMPER_TOKEN
+  end
+  ret RC_OK
+end
+
+fn derive_token seq ulong tier ulong holder ulong start_ms ulong exp_ms ulong to ulong
+  sha_reset_iv
+  put_blk_le64 0 OMLB_KEY_HI
+  put_blk_le64 8 OMLB_KEY_LO
+  put_blk_le64 16 seq
+  put_blk_le64 24 tier
+  put_blk_le64 32 holder
+  put_blk_le64 40 start_ms
+  put_blk_le64 48 exp_ms
+  put_blk_le64 56 MAGIC_OMLB01
+  sha_compress
+  put sh_blk 0 uchar 0x80
+  for z ulong 61 bound 61
+    put sh_blk add z 1 uchar 0
+  end
+  note 64 bytes = 512 bits = 0x0200 big-endian
+  put sh_blk 62 uchar 2
+  put sh_blk 63 uchar 0
+  sha_compress
+  sha_store_dig
+  tok = dig_first_u64
+  if eq tok 0
+    tok = ulong 1
+  end
+  ret tok
+end
+
+fn state_init_mem to void
+  for i ulong 256 bound 256
+    put st_buf i uchar 0
+  end
+  put_le64 OFF_MAGIC MAGIC_OMLB01
+  put_le64 OFF_VER STATE_VER
+  put_le64 OFF_ACTIVE 0
+  put_le64 OFF_TIER TIER_IDLE
+  put_le64 OFF_HOLDER 0
+  put_le64 OFF_TOKEN 0
+  put_le64 OFF_START 0
+  put_le64 OFF_EXPIRY 0
+  put_le64 OFF_UNCACHED 0
+  put_le64 OFF_CACHED 0
+  put_le64 OFF_TEMP 0
+  put_le64 OFF_SAFEMODE 0
+  put_le64 OFF_PREEMPTS 0
+  put_le64 OFF_SEQ 1
+  put_le64 OFF_UNSAFE_DB 0
+  put_le64 OFF_P2_YIELD 0
+  seal_state
+  ret
+end
+
+fn load_state_file plen ulong to ulong
+  fd = fopen pbuf 0 plen 0 0
+  if lt fd 0
+    ret RC_IO
+  end
+  tot = ulong 0
+  while lt tot STATE_SZ bound 16
+    k = read int fd st_buf tot sub STATE_SZ tot
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if ne tot STATE_SZ
+    ret RC_TAMPER_TOKEN
+  end
+  ret verify_state
+end
+
+fn save_state_file plen ulong to ulong
+  seal_state
+  fd = fopen pbuf 0 plen 577 420
+  if lt fd 0
+    ret RC_IO
+  end
+  tot = ulong 0
+  while lt tot STATE_SZ bound 16
+    w = write int fd st_buf tot sub STATE_SZ tot
+    if le w 0
+      cl0 = fclose int fd
+      ret RC_IO
+    end
+    tot = add tot ulong w
+  end
+  cl = fclose int fd
+  ret RC_OK
+end
+
+fn arg_eq idx ulong pat view uchar * to ulong
+  n = argread idx abuf 0 255
+  if ne n long len pat
+    ret 0
+  end
+  for i ulong len pat bound 32
+    if ne get abuf i get pat i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn parse_u64_buf n ulong to ulong
+  if eq n 0
+    ret 0
+  end
+  v = ulong 0
+  for i ulong n bound 32
+    c = get abuf i
+    if or lt c 48 gt c 57
+      ret 0
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ret v
+end
+
+fn arg_u64 idx ulong to ulong
+  n = argread idx abuf 0 63
+  if le n 0
+    ret 0
+  end
+  ret parse_u64_buf ulong n
+end
+
+fn read_sysfs_temp to long
+  fd = fopen p_sysfs 0 len p_sysfs 0 0
+  if lt fd 0
+    ret neg long 1
+  end
+  k = read int fd tbuf 0 60
+  cl = fclose int fd
+  if le k 0
+    ret neg long 1
+  end
+  v = ulong 0
+  got = ulong 0
+  for i ulong ulong k bound 64
+    c = get tbuf i
+    if and ge c 48 le c 57
+      v = add mul v 10 ulong sub c 48
+      got = 1
+    else
+      if eq got 1
+        break
+      end
+    end
+  end
+  if eq got 0
+    ret neg long 1
+  end
+  ret long v
+end
+
+fn print_deny_reason code ulong subcode ulong to void
+  w_str t_deny
+  if eq code RC_TAMPER_TOKEN
+    if eq subcode 1
+      w_str r_forged
+    else
+      w_str r_tamper
+    end
+  else
+    if eq code RC_EXPIRED
+      w_str r_expired
+    else
+      if eq code RC_SAME_TIER
+        w_str r_sametier
+      else
+        if eq code RC_HIGHER_TIER
+          w_str r_hitier
+        else
+          if eq code RC_BAD_TIER
+            w_str r_badtier
+          else
+            if eq code RC_BAD_HOLDER
+              w_str r_badhold
+            else
+              if eq code RC_UNCACHED_LIM
+                w_str r_uncached
+              else
+                if eq code RC_CACHED_LIM
+                  if eq subcode 1
+                    w_str r_csoft
+                  else
+                    w_str r_cached
+                  end
+                else
+                  if eq code RC_THERMAL_LIM
+                    if eq subcode 1
+                      w_str r_twarn
+                    else
+                      w_str r_tcrit
+                    end
+                  else
+                    if eq code RC_BAD_TTL
+                      w_str r_badttl
+                    else
+                      if eq code RC_SAFEMODE
+                        if eq subcode 1
+                          w_str r_safep1
+                        else
+                          w_str r_safep2
+                        end
+                      else
+                        if eq code RC_IO
+                          w_str r_io
+                        else
+                          w_str r_usage
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  w_str t_rc
+  w_u64 code
+  w_str t_nl
+  ret
+end
+
+note req_u layout for core_acquire:
+note   0=tier, 1=holder, 2=now_ms, 3=ttl_ms, 4=uncached_b, 5=cached_mib, 6=temp_mc
+note res_u layout:
+note   0=rc, 1=subcode, 2=token, 3=preempted, 4=expiry_ms
+
+fn check_acquire_limits to ulong
+  tier = get req_u 0
+  holder = get req_u 1
+  ttl = get req_u 3
+  unc = get req_u 4
+  cac = get req_u 5
+  tmp = get req_u 6
+  sm = get_le64 OFF_SAFEMODE
+  put res_u 1 0
+  rc1 = arb_check_tier_ttl tier holder ttl P1_MAX_TTL_MS
+  if ne rc1 RC_OK
+    ret rc1
+  end
+  rc2 = arb_check_mem_therm tier unc cac tmp sm
+  if ne rc2 RC_OK
+    if and eq rc2 RC_CACHED_LIM and eq tier TIER_P2 lt cac CACHED_HWM_MIB
+      put res_u 1 1
+    end
+    if and eq rc2 RC_SAFEMODE eq tier TIER_P1
+      put res_u 1 1
+    end
+    if and eq rc2 RC_THERMAL_LIM and eq tier TIER_P2 lt tmp TEMP_CRIT_MC
+      put res_u 1 1
+    end
+    ret rc2
+  end
+  ret RC_OK
+end
+
+fn core_acquire to ulong
+  chk = check_acquire_limits
+  if ne chk RC_OK
+    put res_u 0 chk
+    ret chk
+  end
+  tier = get req_u 0
+  holder = get req_u 1
+  now_ms = get req_u 2
+  ttl = get req_u 3
+  act = get_le64 OFF_ACTIVE
+  cur_t = get_le64 OFF_TIER
+  cur_exp = get_le64 OFF_EXPIRY
+  dec = arb_preempt_decision act now_ms cur_exp tier cur_t
+  if gt dec ulong 1
+    put res_u 0 dec
+    put res_u 1 0
+    ret dec
+  end
+  preempted = dec
+  seq = add get_le64 OFF_SEQ 1
+  exp_ms = add now_ms ttl
+  tok = derive_token seq tier holder now_ms exp_ms
+  put_le64 OFF_ACTIVE 1
+  put_le64 OFF_TIER tier
+  put_le64 OFF_HOLDER holder
+  put_le64 OFF_TOKEN tok
+  put_le64 OFF_START now_ms
+  put_le64 OFF_EXPIRY exp_ms
+  put_le64 OFF_UNCACHED get req_u 4
+  put_le64 OFF_CACHED get req_u 5
+  put_le64 OFF_TEMP get req_u 6
+  put_le64 OFF_SEQ seq
+  put_le64 OFF_UNSAFE_DB 0
+  if eq preempted 1
+    put_le64 OFF_PREEMPTS add get_le64 OFF_PREEMPTS 1
+    if eq cur_t TIER_P2
+      put_le64 OFF_P2_YIELD 1
+    end
+  end
+  seal_state
+  put res_u 0 RC_OK
+  put res_u 2 tok
+  put res_u 3 preempted
+  put res_u 4 exp_ms
+  ret RC_OK
+end
+
+fn core_renew holder ulong tok ulong now_ms ulong ttl ulong to ulong
+  if ne get_le64 OFF_ACTIVE 1
+    put res_u 1 1
+    ret RC_TAMPER_TOKEN
+  end
+  if or ne get_le64 OFF_HOLDER holder ne get_le64 OFF_TOKEN tok
+    put res_u 1 1
+    ret RC_TAMPER_TOKEN
+  end
+  if ge now_ms get_le64 OFF_EXPIRY
+    put res_u 1 0
+    ret RC_EXPIRED
+  end
+  if eq ttl 0
+    put res_u 1 0
+    ret RC_BAD_TTL
+  end
+  tier = get_le64 OFF_TIER
+  if and eq tier TIER_P1 gt ttl P1_MAX_TTL_MS
+    put res_u 1 0
+    ret RC_BAD_TTL
+  end
+  sm = get_le64 OFF_SAFEMODE
+  if ne sm 0
+    if eq tier TIER_P2
+      put res_u 1 0
+      ret RC_SAFEMODE
+    end
+    if eq tier TIER_P1
+      put res_u 1 1
+      ret RC_SAFEMODE
+    end
+  end
+  exp_ms = add now_ms ttl
+  put_le64 OFF_EXPIRY exp_ms
+  put_le64 OFF_SEQ add get_le64 OFF_SEQ 1
+  seal_state
+  put res_u 4 exp_ms
+  ret RC_OK
+end
+
+fn core_release holder ulong tok ulong to ulong
+  if ne get_le64 OFF_ACTIVE 1
+    put res_u 1 1
+    ret RC_TAMPER_TOKEN
+  end
+  if or ne get_le64 OFF_HOLDER holder ne get_le64 OFF_TOKEN tok
+    put res_u 1 1
+    ret RC_TAMPER_TOKEN
+  end
+  put_le64 OFF_ACTIVE 0
+  put_le64 OFF_TIER TIER_IDLE
+  put_le64 OFF_HOLDER 0
+  put_le64 OFF_TOKEN 0
+  put_le64 OFF_UNCACHED 0
+  put_le64 OFF_SEQ add get_le64 OFF_SEQ 1
+  seal_state
+  ret RC_OK
+end
+
+fn core_check_yield holder ulong to ulong
+  if ne get_le64 OFF_SAFEMODE 0
+    ret 1
+  end
+  if ge get_le64 OFF_TEMP TEMP_WARN_MC
+    ret 1
+  end
+  if ge get_le64 OFF_CACHED CACHED_SOFT_MIB
+    ret 1
+  end
+  if ne get_le64 OFF_ACTIVE 1
+    ret 1
+  end
+  if ne get_le64 OFF_TIER TIER_P2
+    ret 1
+  end
+  if ne get_le64 OFF_HOLDER holder
+    ret 1
+  end
+  ret 0
+end
+
+fn core_set_safemode mask ulong to void
+  sm = or get_le64 OFF_SAFEMODE mask
+  put_le64 OFF_SAFEMODE sm
+  if ne mask 0
+    if and eq get_le64 OFF_ACTIVE 1 eq get_le64 OFF_TIER TIER_P2
+      put_le64 OFF_P2_YIELD 1
+    end
+  end
+  put_le64 OFF_SEQ add get_le64 OFF_SEQ 1
+  seal_state
+  ret
+end
+
+fn set_req t ulong h ulong now_ms ulong ttl ulong unc ulong to void
+  put req_u 0 t
+  put req_u 1 h
+  put req_u 2 now_ms
+  put req_u 3 ttl
+  put req_u 4 unc
+  ret
+end
+
+fn set_env cac ulong tmp ulong to void
+  put req_u 5 cac
+  put req_u 6 tmp
+  ret
+end
+
+fn st_fail step ulong to int
+  w_str t_st_fail
+  w_u64 step
+  w_str t_nl
+  ret 1
+end
+
+fn selftest_part1 to ulong
+  note 1: init + verify MAC
+  state_init_mem
+  if ne verify_state RC_OK
+    ret 1
+  end
+  note 2: P2 acquires cleanly
+  set_req TIER_P2 200 1000 5000 4096
+  set_env 32768 55000
+  if ne core_acquire RC_OK
+    ret 2
+  end
+  if ne core_check_yield 200 0
+    ret 2
+  end
+  note 3: overlapping same-tier P2 rejected rc=65
+  set_req TIER_P2 201 1100 5000 4096
+  set_env 32768 55000
+  if ne core_acquire RC_SAME_TIER
+    ret 3
+  end
+  note 4: P1 preempts P2 in 1 step; old P2 sees YIELD_REQUIRED
+  set_req TIER_P1 100 1200 10000 8192
+  set_env 40960 60000
+  if ne core_acquire RC_OK
+    ret 4
+  end
+  if ne get res_u 3 1
+    ret 4
+  end
+  if ne core_check_yield 200 1
+    ret 4
+  end
+  note 5: overlapping same-tier P1 rejected rc=65
+  set_req TIER_P1 101 1300 5000 8192
+  set_env 40960 60000
+  if ne core_acquire RC_SAME_TIER
+    ret 5
+  end
+  note 6: P1 ttl > 30000 rejected rc=78
+  set_req TIER_P1 102 1400 30001 8192
+  set_env 40960 60000
+  if ne core_acquire RC_BAD_TTL
+    ret 6
+  end
+  note 7: P0 preempts P1 in 1 step
+  set_req TIER_P0 10 1500 2000 4096
+  set_env 40960 60000
+  if ne core_acquire RC_OK
+    ret 7
+  end
+  if ne get res_u 3 1
+    ret 7
+  end
+  note 8: renew valid token ok, forged token rc=61, expired rc=64
+  tok0 = get res_u 2
+  if ne core_renew 10 tok0 2000 2000 RC_OK
+    ret 8
+  end
+  if ne core_renew 10 xor tok0 1 2100 2000 RC_TAMPER_TOKEN
+    ret 8
+  end
+  if ne core_renew 10 tok0 4000 2000 RC_EXPIRED
+    ret 8
+  end
+  note 9: release forged token rc=61, valid token ok
+  if ne core_release 10 xor tok0 2 RC_TAMPER_TOKEN
+    ret 9
+  end
+  if ne core_release 10 tok0 RC_OK
+    ret 9
+  end
+  ret 0
+end
+
+fn selftest_part2 to ulong
+  note 10: stale/expired P1 auto-preempted by P2 in 1 step
+  set_req TIER_P1 105 5000 1000 4096
+  set_env 32768 55000
+  if ne core_acquire RC_OK
+    ret 10
+  end
+  set_req TIER_P2 205 6000 5000 4096
+  set_env 32768 55000
+  if ne core_acquire RC_OK
+    ret 10
+  end
+  if ne get res_u 3 1
+    ret 10
+  end
+  note 11: P0 preempts P2 in 1 step
+  set_req TIER_P0 11 6100 500 4096
+  set_env 32768 55000
+  if ne core_acquire RC_OK
+    ret 11
+  end
+  if ne get res_u 3 1
+    ret 11
+  end
+  r_rel = core_release 11 get res_u 2
+  if ne r_rel RC_OK
+    ret 11
+  end
+  note 12: uncached >= 88080384 rejected rc=75, 88080383 allowed
+  set_req TIER_P1 106 7000 5000 UNCACHED_LIMIT_B
+  set_env 32768 55000
+  if ne core_acquire RC_UNCACHED_LIM
+    ret 12
+  end
+  set_req TIER_P1 106 7000 5000 sub UNCACHED_LIMIT_B 1
+  set_env 32768 55000
+  if ne core_acquire RC_OK
+    ret 12
+  end
+  r_rel2 = core_release 106 get res_u 2
+  if ne r_rel2 RC_OK
+    ret 12
+  end
+  note 13: cached >= 98304 rejected rc=76; P2 >= 90112 rejected rc=76; P1 at 90112 allowed
+  set_req TIER_P0 12 7100 1000 4096
+  set_env CACHED_HWM_MIB 55000
+  if ne core_acquire RC_CACHED_LIM
+    ret 13
+  end
+  set_req TIER_P2 206 7100 5000 4096
+  set_env CACHED_SOFT_MIB 55000
+  if ne core_acquire RC_CACHED_LIM
+    ret 13
+  end
+  set_req TIER_P1 107 7100 5000 4096
+  set_env CACHED_SOFT_MIB 55000
+  if ne core_acquire RC_OK
+    ret 13
+  end
+  r_rel3 = core_release 107 get res_u 2
+  if ne r_rel3 RC_OK
+    ret 13
+  end
+  ret 0
+end
+
+fn selftest_part3 to ulong
+  note 14: thermal 78000 blocks P2, allows P1; thermal 85000 blocks P2 & P1, preserves P0
+  set_req TIER_P2 208 8000 5000 4096
+  set_env 32768 TEMP_WARN_MC
+  if ne core_acquire RC_THERMAL_LIM
+    ret 14
+  end
+  set_req TIER_P1 108 8000 5000 4096
+  set_env 32768 TEMP_WARN_MC
+  if ne core_acquire RC_OK
+    ret 14
+  end
+  r_rel = core_release 108 get res_u 2
+  if ne r_rel RC_OK
+    ret 14
+  end
+  set_req TIER_P1 109 8100 5000 4096
+  set_env 32768 TEMP_CRIT_MC
+  if ne core_acquire RC_THERMAL_LIM
+    ret 14
+  end
+  set_req TIER_P0 14 8100 1000 4096
+  set_env 32768 TEMP_CRIT_MC
+  if ne core_acquire RC_OK
+    ret 14
+  end
+  r_rel2 = core_release 14 get res_u 2
+  if ne r_rel2 RC_OK
+    ret 14
+  end
+  note 15: Safe-Mode Freeze blocks P2 and throttles P1 while preserving P0
+  set_req TIER_P2 210 8200 5000 4096
+  set_env 32768 55000
+  if ne core_acquire RC_OK
+    ret 15
+  end
+  core_set_safemode 1
+  if ne core_check_yield 210 1
+    ret 15
+  end
+  set_req TIER_P2 211 8300 5000 4096
+  set_env 32768 55000
+  if ne core_acquire RC_SAFEMODE
+    ret 15
+  end
+  set_req TIER_P1 110 8300 5000 4096
+  set_env 32768 55000
+  if ne core_acquire RC_SAFEMODE
+    ret 15
+  end
+  set_req TIER_P0 15 8300 1000 4096
+  set_env 32768 55000
+  if ne core_acquire RC_OK
+    ret 15
+  end
+  if ne get res_u 3 1
+    ret 15
+  end
+  note 16: 1-bit state tamper detection rc=61
+  old_b = get st_buf 32
+  put st_buf 32 xor old_b uchar 1
+  if ne verify_state RC_TAMPER_TOKEN
+    ret 16
+  end
+  put st_buf 32 old_b
+  if ne verify_state RC_OK
+    ret 16
+  end
+  ret 0
+end
+
+fn cmd_selftest to int
+  r1 = selftest_part1
+  if ne r1 0
+    ret st_fail r1
+  end
+  r2 = selftest_part2
+  if ne r2 0
+    ret st_fail r2
+  end
+  r3 = selftest_part3
+  if ne r3 0
+    ret st_fail r3
+  end
+  w_str t_st_pass1
+  w_u64 16
+  w_str t_st_pass2
+  w_u64 get_le64 OFF_PREEMPTS
+  w_str t_nl
+  ret 0
+end
+
+fn cmd_init to int
+  if lt argcnt 3
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  plen = argread 2 pbuf 0 511
+  if le plen 0
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  state_init_mem
+  rc = save_state_file ulong plen
+  if ne rc RC_OK
+    print_deny_reason rc 0
+    ret int rc
+  end
+  w_str t_initok
+  ret 0
+end
+
+fn cmd_acquire to int
+  if lt argcnt 10
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  plen = argread 2 pbuf 0 511
+  if le plen 0
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  rc = load_state_file ulong plen
+  if ne rc RC_OK
+    print_deny_reason rc 0
+    ret int rc
+  end
+  put req_u 0 arg_u64 3
+  put req_u 1 arg_u64 4
+  put req_u 2 arg_u64 5
+  put req_u 3 arg_u64 6
+  put req_u 4 arg_u64 7
+  put req_u 5 arg_u64 8
+  if eq arg_eq 9 fl_sysfs 1
+    stmp = read_sysfs_temp
+    if lt stmp 0
+      print_deny_reason RC_IO 0
+      ret int RC_IO
+    end
+    put req_u 6 ulong stmp
+  else
+    put req_u 6 arg_u64 9
+  end
+  arc = core_acquire
+  if ne arc RC_OK
+    print_deny_reason arc get res_u 1
+    ret int arc
+  end
+  src = save_state_file ulong plen
+  if ne src RC_OK
+    print_deny_reason src 0
+    ret int src
+  end
+  w_str t_grant1
+  w_u64 get req_u 0
+  w_str t_grant2
+  w_u64 get req_u 1
+  w_str t_grant3
+  w_u64 get res_u 2
+  w_str t_grant4
+  w_u64 get res_u 3
+  w_str t_grant5
+  w_u64 get res_u 4
+  w_str t_grant6
+  ret 0
+end
+
+fn cmd_renew to int
+  if lt argcnt 7
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  plen = argread 2 pbuf 0 511
+  if le plen 0
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  rc = load_state_file ulong plen
+  if ne rc RC_OK
+    print_deny_reason rc 0
+    ret int rc
+  end
+  h = arg_u64 3
+  tok = arg_u64 4
+  now_ms = arg_u64 5
+  ttl = arg_u64 6
+  rrc = core_renew h tok now_ms ttl
+  if ne rrc RC_OK
+    print_deny_reason rrc get res_u 1
+    ret int rrc
+  end
+  src = save_state_file ulong plen
+  if ne src RC_OK
+    print_deny_reason src 0
+    ret int src
+  end
+  w_str t_renew1
+  w_u64 h
+  w_str t_renew2
+  w_u64 tok
+  w_str t_renew3
+  w_u64 get res_u 4
+  w_str t_nl
+  ret 0
+end
+
+fn cmd_release to int
+  if lt argcnt 5
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  plen = argread 2 pbuf 0 511
+  if le plen 0
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  rc = load_state_file ulong plen
+  if ne rc RC_OK
+    print_deny_reason rc 0
+    ret int rc
+  end
+  h = arg_u64 3
+  tok = arg_u64 4
+  rrc = core_release h tok
+  if ne rrc RC_OK
+    print_deny_reason rrc get res_u 1
+    ret int rrc
+  end
+  src = save_state_file ulong plen
+  if ne src RC_OK
+    print_deny_reason src 0
+    ret int src
+  end
+  w_str t_rel1
+  w_u64 h
+  w_str t_nl
+  ret 0
+end
+
+fn cmd_check_yield to int
+  if lt argcnt 4
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  plen = argread 2 pbuf 0 511
+  if le plen 0
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  rc = load_state_file ulong plen
+  if ne rc RC_OK
+    print_deny_reason rc 0
+    ret int rc
+  end
+  h = arg_u64 3
+  y = core_check_yield h
+  if eq y 1
+    w_str t_yreq
+  else
+    w_str t_ykeep
+  end
+  ret 0
+end
+
+fn cmd_set_safemode to int
+  if lt argcnt 4
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  plen = argread 2 pbuf 0 511
+  if le plen 0
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  rc = load_state_file ulong plen
+  if ne rc RC_OK
+    print_deny_reason rc 0
+    ret int rc
+  end
+  mask = arg_u64 3
+  core_set_safemode mask
+  src = save_state_file ulong plen
+  if ne src RC_OK
+    print_deny_reason src 0
+    ret int src
+  end
+  w_str t_safe1
+  w_u64 get_le64 OFF_SAFEMODE
+  w_str t_safe2
+  ret 0
+end
+
+fn main to int
+  sha_init_k
+  if lt argcnt 2
+    print_deny_reason RC_USAGE 0
+    ret int RC_USAGE
+  end
+  if eq arg_eq 1 c_selftest 1
+    ret cmd_selftest
+  end
+  if eq arg_eq 1 c_init 1
+    ret cmd_init
+  end
+  if eq arg_eq 1 c_acquire 1
+    ret cmd_acquire
+  end
+  if eq arg_eq 1 c_renew 1
+    ret cmd_renew
+  end
+  if eq arg_eq 1 c_release 1
+    ret cmd_release
+  end
+  if eq arg_eq 1 c_chkyld 1
+    ret cmd_check_yield
+  end
+  if eq arg_eq 1 c_setsafe 1
+    ret cmd_set_safemode
+  end
+  print_deny_reason RC_USAGE 0
+  ret int RC_USAGE
+end

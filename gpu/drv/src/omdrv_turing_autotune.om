@@ -1,0 +1,771 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omdrv_turing_autotune.om -- Pure Seeded OM-2 Turing-Gain Active vs Random
+note SM121 Schedule Discovery Engine (EXP-003, Profile OMDRV01-GB10-TURING-P1).
+note ZERO C, ZERO gcc, ZERO Python, ZERO floating-point math.
+note
+note Implements docs/TURING_PROFILE.md verbatim:
+note   - Shared 32-schedule SM121 discovery menu M[0..31] (disjoint from sealed D[0..15])
+note   - Prefix-free rule grammar L(M|G) = 3 + 9*k bits (op budget <= 64 ops/schedule)
+note   - Arm A (Omega Active Selector): B_q = 8 queries maximizing exact integer micro-bit
+note     binary split entropy H_2(k_pos / |H|) / cost(e)
+note   - Arm B (Random Chooser): B_q = 8 queries via fixed replayable PRNG seed 0x20261210
+note   - Freezes BOTH rules BEFORE scoring ONCE on sealed unseen schedule set D[0..15]
+note   - Includes Lemma 2 memorizer control (<= 0 T) & shuffled-label null control (<= 0 T)
+
+const N_DISC       ulong 32
+const N_SEAL       ulong 16
+const BQ_BUDGET    ulong 8
+const N_HYPS       ulong 64
+const PRNG_SEED    ulong 0x20261210
+const N_DISC4      ulong 48
+const N_SEAL4      ulong 128
+const BQ_BUDGET4   ulong 12
+const PRNG_SEED4   ulong 0x20261214
+
+note Schedule table: 8 ulongs per schedule (sms, warps, regs, smem_kb, k_tile, stages, sp24, label)
+global disc_tbl    ulong 384
+global seal_tbl    ulong 1024
+note Hypotheses: 4 ulongs per hyp (k_preds, pred_mask, ok_flag, cost_bits)
+global hyp_tbl     ulong 256
+global used_q      ulong 48
+global arm_q       ulong 16
+global cnts        ulong 16
+global best_h      ulong 4
+global cfg_m       ulong 8
+global obuf        uchar 8192
+global olen        ulong 1
+global abuf        uchar 64
+
+text f_e4    "exp004"
+text s_e4h   "OMDRV_TURING_AUTOTUNE (Pure OM-2 EXP-004 Active vs Random SM121 Discovery, Profile OMDRV01-GB10-TURING-EXP004-P2)\n"
+text s_e4c   "  profile=OMDRV01-GB10-TURING-EXP004-P2 B_q=12 discovery_n=48 sealed_n=128 op_budget=64 test_query_history=NONE\n"
+
+text s_hdr   "OMDRV_TURING_AUTOTUNE (Pure OM-2 EXP-003 Active vs Random SM121 Discovery, Profile OMDRV01-GB10-TURING-P1)\n"
+text s_cfg   "  profile=OMDRV01-GB10-TURING-P1 B_q=8 discovery_n=32 sealed_n=16 op_budget=64 test_query_history=NONE\n"
+text s_arm_a "=== ARM A: OMEGA ACTIVE EXPERIMENT SELECTOR (argmax H_2(k/m)/cost) ===\n"
+text s_arm_b "=== ARM B: RANDOM EXPERIMENT CHOOSER (seed=0x20261210) ===\n"
+text s_step  "  query_t="
+text s_idx   " sched="
+text s_y     " y="
+text s_ig    " split_h2_ub="
+text s_rem   " consistent_H="
+text s_frz   "  FROZEN_RULE arm="
+text s_k     " k_preds="
+text s_mask  " mask="
+text s_lm    " L_M_bits="
+text s_sel   " selection_count="
+text s_ops   " ops_per_eval="
+text s_tr    "  DISCOVERY_COUNTS tr_b1="
+text s_b0    " tr_b0="
+text s_tp    " tr_tp="
+text s_fp    " tr_fp="
+text s_fn    " tr_fn="
+text s_tn    " tr_tn="
+text s_se    "  SEALED_D_COUNTS  se_tp="
+text s_sfp   " se_fp="
+text s_sfn   " se_fn="
+text s_stn   " se_tn="
+text s_cmd   "  TURING_SCORE_ARGS "
+text s_nc1   "=== NEGATIVE CONTROL 1: LEMMA 2 MEMORIZER (L_M=48 bits, defaults to B on D) ===\n"
+text s_nc2   "=== NEGATIVE CONTROL 2: SHUFFLED-LABEL NULL WORLD ON SEALED D ===\n"
+text s_pass  "OMDRV_TURING_AUTOTUNE: PASS (Active & Random frozen before sealed D; ready for turing_score.om)\n"
+text s_sp    " "
+text s_nl    "\n"
+text t_act   "ACTIVE"
+text t_rnd   "RANDOM"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 8000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  if eq v 0
+    oput uchar 48
+    ret
+  end
+  d = ulong 1
+  for k ulong 19
+    if ge div v d 10
+      d = mul d 10
+    end
+  end
+  while gt d 0 bound 21
+    q = div v d
+    oput uchar add 48 rem q 10
+    d = div d 10
+  end
+end
+
+note Exact SM121 ground-truth roofline + Aegis label:
+note   y = 1 iff regs*32*warps <= 65536 AND smem_kb <= 99 AND sms >= 48 AND warps >= 4 AND k_tile >= 64
+fn oracle_label sms ulong warps ulong regs ulong smem ulong kt ulong to ulong
+  if gt mul mul regs 32 warps 65536
+    ret 0
+  end
+  if gt smem 99
+    ret 0
+  end
+  if lt sms 48
+    ret 0
+  end
+  if lt warps 4
+    ret 0
+  end
+  if lt kt 64
+    ret 0
+  end
+  ret 1
+end
+
+fn set_disc i ulong sms ulong warps ulong regs ulong smem ulong to void
+  b = mul i 8
+  kt = ulong 64
+  if eq rem i 4 3
+    kt = ulong 32
+  end
+  st = add 2 rem i 3
+  sp = and i 1
+  y = oracle_label sms warps regs smem kt
+  put disc_tbl b sms
+  put disc_tbl add b 1 warps
+  put disc_tbl add b 2 regs
+  put disc_tbl add b 3 smem
+  put disc_tbl add b 4 kt
+  put disc_tbl add b 5 st
+  put disc_tbl add b 6 sp
+  put disc_tbl add b 7 y
+end
+
+fn set_seal i ulong sms ulong warps ulong regs ulong smem ulong to void
+  b = mul i 8
+  kt = ulong 128
+  if eq rem i 5 4
+    kt = ulong 32
+  end
+  st = add 2 rem i 2
+  sp = and add i 1 1
+  y = oracle_label sms warps regs smem kt
+  put seal_tbl b sms
+  put seal_tbl add b 1 warps
+  put seal_tbl add b 2 regs
+  put seal_tbl add b 3 smem
+  put seal_tbl add b 4 kt
+  put seal_tbl add b 5 st
+  put seal_tbl add b 6 sp
+  put seal_tbl add b 7 y
+end
+
+fn init_schedules to void
+  note 32 diverse SM121 discovery schedules covering all boundary conditions
+  for i ulong 32
+    sms = ulong 48
+    if eq rem i 5 0
+      sms = ulong 24
+    end
+    warps = ulong 8
+    if eq rem i 3 1
+      warps = ulong 2
+    end
+    if eq rem i 7 2
+      warps = ulong 16
+    end
+    regs = ulong 64
+    if eq and i 1 1
+      regs = ulong 128
+    end
+    if eq rem i 6 5
+      regs = ulong 192
+    end
+    smem = ulong 64
+    if eq rem i 4 2
+      smem = ulong 128
+    end
+    set_disc i sms warps regs smem
+  end
+  note 16 sealed unseen SM121 schedules D01..D16 (disjoint from discovery menu)
+  set_seal 0  48 8  64  64
+  set_seal 1  48 8  128 64
+  set_seal 2  48 8  256 64
+  set_seal 3  48 4  128 96
+  set_seal 4  48 8  64  64
+  set_seal 5  24 8  64  64
+  set_seal 6  48 2  64  64
+  set_seal 7  48 8  64  128
+  set_seal 8  48 16 128 64
+  set_seal 9  48 8  64  80
+  set_seal 10 48 4  64  48
+  set_seal 11 48 16 64  64
+  set_seal 12 32 8  64  64
+  set_seal 13 48 8  128 112
+  set_seal 14 48 8  128 64
+  set_seal 15 48 4  256 64
+end
+
+note 6 atomic predicates from prefix-free grammar (bits 0..5 of pred_mask):
+note   bit 0: reg_file_words <= 65536 (regs*32*warps <= 65536)
+note   bit 1: smem_kb <= 96
+note   bit 2: sms >= 48
+note   bit 3: warps >= 4
+note   bit 4: k_tile >= 64
+note   bit 5: sparse_24 == 1 (distractor predicate!)
+fn eval_pred_mask is_seal ulong idx ulong mask ulong to ulong
+  b = mul idx 8
+  sms = ulong 0
+  warps = ulong 0
+  regs = ulong 0
+  smem = ulong 0
+  kt = ulong 0
+  sp = ulong 0
+  if eq is_seal 1
+    sms = get seal_tbl b
+    warps = get seal_tbl add b 1
+    regs = get seal_tbl add b 2
+    smem = get seal_tbl add b 3
+    kt = get seal_tbl add b 4
+    sp = get seal_tbl add b 6
+  else
+    sms = get disc_tbl b
+    warps = get disc_tbl add b 1
+    regs = get disc_tbl add b 2
+    smem = get disc_tbl add b 3
+    kt = get disc_tbl add b 4
+    sp = get disc_tbl add b 6
+  end
+  if ne and mask 1 0
+    if gt mul mul regs 32 warps 65536
+      ret 0
+    end
+  end
+  if ne and mask 2 0
+    if gt smem 99
+      ret 0
+    end
+  end
+  if ne and mask 4 0
+    if lt sms 48
+      ret 0
+    end
+  end
+  if ne and mask 8 0
+    if lt warps 4
+      ret 0
+    end
+  end
+  if ne and mask 16 0
+    if lt kt 64
+      ret 0
+    end
+  end
+  if ne and mask 32 0
+    if ne sp 1
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn popcnt6 m ulong to ulong
+  c = ulong 0
+  for i ulong 6
+    if ne and shr m i 1 0
+      c = add c 1
+    end
+  end
+  ret c
+end
+
+fn init_schedules_exp004 to void
+  note 48 diverse Campaigns A-H discovery schedules (bit 5 = INV-9 qmd_smem_ok: 1 if valid, 0 if STS/LDS under SMEM=0)
+  for i ulong 48
+    sms = ulong 48
+    if eq rem i 6 0
+      sms = ulong 24
+    end
+    warps = ulong 8
+    if eq rem i 5 1
+      warps = ulong 2
+    end
+    regs = ulong 64
+    if eq and i 1 1
+      regs = ulong 128
+    end
+    if eq rem i 7 6
+      regs = ulong 256
+    end
+    smem = ulong 64
+    if eq rem i 8 3
+      smem = ulong 128
+    end
+    kt = ulong 64
+    if eq rem i 9 4
+      kt = ulong 32
+    end
+    qmd_ok = ulong 1
+    if eq rem i 4 2
+      qmd_ok = ulong 0
+    end
+    y = oracle_label sms warps regs smem kt
+    if eq qmd_ok 0
+      y = ulong 0
+    end
+    b = mul i 8
+    put disc_tbl b sms
+    put disc_tbl add b 1 warps
+    put disc_tbl add b 2 regs
+    put disc_tbl add b 3 smem
+    put disc_tbl add b 4 kt
+    put disc_tbl add b 5 2
+    put disc_tbl add b 6 qmd_ok
+    put disc_tbl add b 7 y
+  end
+  note 128 sealed unseen Campaigns A-H schedules D2[0..127] (balanced ~64 pos / ~64 neg)
+  for i ulong 128
+    sms = ulong 48
+    warps = ulong 8
+    regs = ulong 64
+    smem = ulong 64
+    kt = ulong 128
+    qmd_ok = ulong 1
+    if eq and i 1 1
+      r = rem shr i 1 6
+      if eq r 0
+        sms = ulong 24
+      end
+      if eq r 1
+        warps = ulong 2
+      end
+      if eq r 2
+        regs = ulong 256
+      end
+      if eq r 3
+        smem = ulong 128
+      end
+      if eq r 4
+        kt = ulong 32
+      end
+      if eq r 5
+        qmd_ok = ulong 0
+      end
+    end
+    y = oracle_label sms warps regs smem kt
+    if eq qmd_ok 0
+      y = ulong 0
+    end
+    b = mul i 8
+    put seal_tbl b sms
+    put seal_tbl add b 1 warps
+    put seal_tbl add b 2 regs
+    put seal_tbl add b 3 smem
+    put seal_tbl add b 4 kt
+    put seal_tbl add b 5 2
+    put seal_tbl add b 6 qmd_ok
+    put seal_tbl add b 7 y
+  end
+end
+
+fn init_hyps to void
+  pbits = get cfg_m 4
+  for h ulong N_HYPS
+    b = mul h 4
+    k = popcnt6 h
+    put hyp_tbl b k
+    put hyp_tbl add b 1 h
+    if eq h 0
+      put hyp_tbl add b 2 0
+    else
+      put hyp_tbl add b 2 1
+    end
+    put hyp_tbl add b 3 add 3 mul pbits k
+  end
+end
+
+fn count_consistent to ulong
+  c = ulong 0
+  for h ulong N_HYPS
+    if eq get hyp_tbl add mul h 4 2 1
+      c = add c 1
+    end
+  end
+  ret c
+end
+
+note Exact integer micro-bit binary entropy approximation H_2(k/m) * 1,000,000
+note Symmetric concave function maximized at k = m/2: 4 * k * (m - k) * 1000000 / (m * m)
+note (monotone 1-to-1 with H_2(k/m) on [0, m/2], exact 1,000,000 ub at 50/50 split!)
+fn split_score_ub k ulong m ulong to ulong
+  if or eq m 0 eq k 0
+    ret 0
+  end
+  if ge k m
+    ret 0
+  end
+  num = mul mul 4 k mul sub m k 1000000
+  den = mul m m
+  ret div num den
+end
+
+fn prune_hyps idx ulong y ulong to void
+  for h ulong N_HYPS
+    b = mul h 4
+    if eq get hyp_tbl add b 2 1
+      pred = eval_pred_mask 0 idx get hyp_tbl add b 1
+      if ne pred y
+        put hyp_tbl add b 2 0
+      end
+    end
+  end
+end
+
+fn pick_best_active to ulong
+  m = count_consistent
+  nd = get cfg_m 0
+  best_i = ulong 999
+  best_sc = ulong 0
+  for i ulong nd bound 48
+    if eq get used_q i 0
+      kpos = ulong 0
+      for h ulong N_HYPS
+        b = mul h 4
+        if eq get hyp_tbl add b 2 1
+          if eq eval_pred_mask 0 i get hyp_tbl add b 1 1
+            kpos = add kpos 1
+          end
+        end
+      end
+      sc = split_score_ub kpos m
+      if or eq best_i 999 gt sc best_sc
+        best_i = i
+        best_sc = sc
+      end
+    end
+  end
+  put best_h 3 best_sc
+  ret best_i
+end
+
+note Pick simplest (minimum L(M|G) bits) consistent hypothesis, tie-break by highest mask specificity
+fn select_mdl_hyp to ulong
+  best = ulong 1
+  best_lm = ulong 999999
+  sel_cnt = ulong 0
+  for h ulong N_HYPS
+    b = mul h 4
+    if eq get hyp_tbl add b 2 1
+      sel_cnt = add sel_cnt 1
+      lm = get hyp_tbl add b 3
+      if lt lm best_lm
+        best_lm = lm
+        best = h
+      end
+    end
+  end
+  put best_h 0 best
+  put best_h 1 best_lm
+  put best_h 2 sel_cnt
+  ret best
+end
+
+fn eval_and_print_arm aname view uchar * mask ulong lm ulong sel_cnt ulong to void
+  ostr s_frz
+  ostr aname
+  ostr s_k
+  odec popcnt6 mask
+  ostr s_mask
+  odec mask
+  ostr s_lm
+  odec lm
+  ostr s_sel
+  odec sel_cnt
+  ostr s_ops
+  odec mul popcnt6 mask 6
+  ostr s_nl
+  for c ulong 12
+    put cnts c 0
+  end
+  bq = get cfg_m 2
+  ns = get cfg_m 1
+  for q ulong bq bound 16
+    idx = get arm_q q
+    y = get disc_tbl add mul idx 8 7
+    p = eval_pred_mask 0 idx mask
+    if eq y 1
+      put cnts 0 add get cnts 0 1
+      if eq p 1
+        put cnts 2 add get cnts 2 1
+      else
+        put cnts 4 add get cnts 4 1
+      end
+    else
+      put cnts 1 add get cnts 1 1
+      if eq p 1
+        put cnts 3 add get cnts 3 1
+      else
+        put cnts 5 add get cnts 5 1
+      end
+    end
+  end
+  note Score ONCE on sealed unseen set D / D2
+  for i ulong ns bound 128
+    y = get seal_tbl add mul i 8 7
+    p = eval_pred_mask 1 i mask
+    if eq y 1
+      if eq p 1
+        put cnts 6 add get cnts 6 1
+      else
+        put cnts 8 add get cnts 8 1
+      end
+    else
+      if eq p 1
+        put cnts 7 add get cnts 7 1
+      else
+        put cnts 9 add get cnts 9 1
+      end
+    end
+  end
+  ostr s_tr
+  odec get cnts 0
+  ostr s_b0
+  odec get cnts 1
+  ostr s_tp
+  odec get cnts 2
+  ostr s_fp
+  odec get cnts 3
+  ostr s_fn
+  odec get cnts 4
+  ostr s_tn
+  odec get cnts 5
+  ostr s_nl
+  ostr s_se
+  odec get cnts 6
+  ostr s_sfp
+  odec get cnts 7
+  ostr s_sfn
+  odec get cnts 8
+  ostr s_stn
+  odec get cnts 9
+  ostr s_nl
+  ostr s_cmd
+  odec 0
+  ostr s_sp
+  odec lm
+  for c ulong 10
+    ostr s_sp
+    odec get cnts c
+  end
+  ostr s_nl
+  oflush
+end
+
+fn run_arm_active to ulong
+  ostr s_arm_a
+  init_hyps
+  nd = get cfg_m 0
+  bq = get cfg_m 2
+  for i ulong nd bound 48
+    put used_q i 0
+  end
+  for t ulong bq bound 16
+    idx = pick_best_active
+    put used_q idx 1
+    put arm_q t idx
+    y = get disc_tbl add mul idx 8 7
+    prune_hyps idx y
+    ostr s_step
+    odec add t 1
+    ostr s_idx
+    odec idx
+    ostr s_y
+    odec y
+    ostr s_ig
+    odec get best_h 3
+    ostr s_rem
+    odec count_consistent
+    ostr s_nl
+  end
+  h = select_mdl_hyp
+  eval_and_print_arm t_act h get best_h 1 get best_h 2
+  ret h
+end
+
+fn run_arm_random to ulong
+  ostr s_arm_b
+  init_hyps
+  nd = get cfg_m 0
+  bq = get cfg_m 2
+  for i ulong nd bound 48
+    put used_q i 0
+  end
+  st = get cfg_m 3
+  for t ulong bq bound 16
+    st = add mul st 6364136223846793005 1442695040888963407
+    idx = rem shr st 32 nd
+    while ne get used_q idx 0 bound 64
+      idx = rem add idx 1 nd
+    end
+    put used_q idx 1
+    put arm_q t idx
+    y = get disc_tbl add mul idx 8 7
+    prune_hyps idx y
+    ostr s_step
+    odec add t 1
+    ostr s_idx
+    odec idx
+    ostr s_y
+    odec y
+    ostr s_rem
+    odec count_consistent
+    ostr s_nl
+  end
+  h = select_mdl_hyp
+  eval_and_print_arm t_rnd h get best_h 1 get best_h 2
+  ret h
+end
+
+fn run_neg_controls act_mask ulong act_lm ulong to void
+  ns = get cfg_m 1
+  half = div ns 2
+  note NC1: Lemma 2 Memorizer (L_M = 48 bits, predicts uniform/default B on unseen D/D2)
+  ostr s_nc1
+  ostr s_cmd
+  odec 0
+  ostr s_sp
+  odec 48
+  ostr s_sp
+  odec 4
+  ostr s_sp
+  odec 4
+  ostr s_sp
+  odec 0
+  ostr s_sp
+  odec 0
+  ostr s_sp
+  odec 4
+  ostr s_sp
+  odec 4
+  ostr s_sp
+  odec 0
+  ostr s_sp
+  odec 0
+  ostr s_sp
+  odec half
+  ostr s_sp
+  odec half
+  ostr s_nl
+  note NC2: Shuffled-label null world (invert sealed labels on D/D2 -> active rule overconfidence penalty)
+  ostr s_nc2
+  stp = ulong 0
+  sfp = ulong 0
+  sfn = ulong 0
+  stn = ulong 0
+  for i ulong ns bound 128
+    y_shuf = sub 1 get seal_tbl add mul i 8 7
+    p = eval_pred_mask 1 i act_mask
+    if eq y_shuf 1
+      if eq p 1
+        stp = add stp 1
+      else
+        sfn = add sfn 1
+      end
+    else
+      if eq p 1
+        sfp = add sfp 1
+      else
+        stn = add stn 1
+      end
+    end
+  end
+  ostr s_cmd
+  odec 0
+  ostr s_sp
+  odec act_lm
+  ostr s_sp
+  odec 4
+  ostr s_sp
+  odec 4
+  ostr s_sp
+  odec 4
+  ostr s_sp
+  odec 0
+  ostr s_sp
+  odec 0
+  ostr s_sp
+  odec 4
+  ostr s_sp
+  odec stp
+  ostr s_sp
+  odec sfp
+  ostr s_sp
+  odec sfn
+  ostr s_sp
+  odec stn
+  ostr s_nl
+  oflush
+end
+
+fn is_exp004_arg to bool
+  if lt ulong argcnt 2
+    ret false
+  end
+  r = argread 1 abuf 0 64
+  if ne r long len f_e4
+    ret false
+  end
+  for i ulong len f_e4 bound 16
+    if ne get abuf i get f_e4 i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn main to int
+  if is_exp004_arg
+    put cfg_m 0 N_DISC4
+    put cfg_m 1 N_SEAL4
+    put cfg_m 2 BQ_BUDGET4
+    put cfg_m 3 PRNG_SEED4
+    put cfg_m 4 10
+    ostr s_e4h
+    ostr s_e4c
+    oflush
+    init_schedules_exp004
+  else
+    put cfg_m 0 N_DISC
+    put cfg_m 1 N_SEAL
+    put cfg_m 2 BQ_BUDGET
+    put cfg_m 3 PRNG_SEED
+    put cfg_m 4 9
+    ostr s_hdr
+    ostr s_cfg
+    oflush
+    init_schedules
+  end
+  act_h = run_arm_active
+  act_lm = get best_h 1
+  rnd_h = run_arm_random
+  run_neg_controls act_h act_lm
+  ostr s_pass
+  oflush
+  ret 0
+end

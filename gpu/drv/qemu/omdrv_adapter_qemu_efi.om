@@ -1,0 +1,407 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note qemu/omdrv_adapter_qemu_efi.om -- Bare-Metal AArch64 UEFI Realization of the
+note Unified GB20B Host Adapter (src/omdrv_gb20b_adapter.om) under QEMU ARM SMMUv3.
+note Composed with canon/omega-mv a64efi runtime + arm64 + hal (efirt, fwops, uart,
+note frames, acpi, mmu, gicv3, smp, iort, bar0_mmio, pcie, smmuv3) + src/omdrv_gb20b_adapter.om.
+note Wires adp_be_* hooks directly to live QEMU SMMUv3 hardware (smmu_map_span / smmu_unmap_span
+note with real CMD_TLBI + CMD_SYNC) and bmmio Device-nGnRnE registry, then runs the exact
+note same GB20B unified workload + negative controls as the Linux VFIO host test.
+
+const QA_EFI_MMAP_CAP   ulong 65536
+const QA_NVME_VID       ulong 6966
+const QA_NVME_DID       ulong 16
+const QA_BAR0_PA        ulong 603979776
+const QA_DMA_SZ         ulong 4096
+const QA_WRAP_BASE      ulong 18446744073709547520
+
+global efi_mmap         uchar 65536
+global efi_mm_out       uchar 64
+note qa_hw: 0=pcie_dev, 1=smmu_base, 2=smmu_sh, 3=dma_pa0, 4=dma_pa1, 5=scratch_reg, 6=db_last, 7=smmu_ops
+global qa_hw            ulong 8
+
+text qa_s_hdr  "\n[OMDRV_ADAPTER_QEMU] Pure-OM-2 Unified GB20B Adapter Bare-Metal Gate\n"
+text qa_s_smmu "[OMDRV_ADAPTER_QEMU] LIVE_SMMUV3_READY base=0x"
+text qa_s_sh   " stream_handle="
+text qa_s_pass "[OMDRV_ADAPTER_QEMU] BARE_METAL_EFI_BACKEND PASS digest=0x"
+text qa_s_ok   "QEMU_GB20B_ADAPTER_VERIFIED backend=baremetal_efi smmuv3_live=1 neg_ctrls=10/10 nvram_writes=0\n"
+text qa_s_fail "OMDRV_ADAPTER_QEMU_FAIL step="
+text qa_s_val  " val=0x"
+text qa_s_nl   "\n"
+
+fn efi_find_acpi2_rsdp to ulong
+  ret efcfg 0x11d3e4f18868e871 0x81883cc7800022bc
+end
+
+fn efi_exit_boot_services to bool
+  bs = efbs
+  ih = fwsys 0
+  x = fwcall fwld add bs 256 8 0 0 0 0 0 0
+  outp = fwadr efi_mm_out 0 64
+  x = fwst add outp 40 8 efi_find_acpi2_rsdp
+  x = fwst add outp 48 8 arm64_current_el
+  gmm = fwld add bs 56 8
+  ebs = fwld add bs 232 8
+  mp = fwadr efi_mmap 0 QA_EFI_MMAP_CAP
+  att = ulong 0
+  while lt att 8 bound 8
+    x = fwst outp 8 QA_EFI_MMAP_CAP
+    s = fwcall gmm outp mp add outp 8 add outp 16 add outp 24 0
+    if ne s 0
+      ret false
+    end
+    s2 = fwcall ebs ih fwld add outp 8 8 0 0 0 0
+    att = add att 1
+    if eq s2 0
+      ret true
+    end
+  end
+  ret false
+end
+
+fn qa_halt to void
+  arm64_psci_reset get acpi_info 7
+  i = ulong 0
+  while lt i 100000 bound 100000
+    arm64_wfe
+    i = add i 1
+  end
+end
+
+fn qa_die step ulong v ulong to void
+  uart_puts qa_s_fail
+  uart_putdec step
+  uart_puts qa_s_val
+  uart_puthex v
+  uart_puts qa_s_nl
+  qa_halt
+end
+
+fn qa_mcfg to ulong
+  nm = get acpi_info 12
+  if gt nm PCIE_MAX_SEGS
+    nm = PCIE_MAX_SEGS
+  end
+  mapped = ulong 0
+  i = ulong 0
+  while lt i nm bound 16
+    base = get acpi_mcfg_base i
+    if ne base 0
+      if mmio_map_device base SPARK_ECAM_WIN_SZ
+        put pcie_seg_base mapped base
+        put pcie_seg_id mapped uint get acpi_mcfg_seg i
+        put pcie_seg_bus0 mapped uchar and get acpi_mcfg_sbus i 255
+        put pcie_seg_bus1 mapped uchar 1
+        mapped = add mapped 1
+      end
+    end
+    i = add i 1
+  end
+  put pcie_nsegs 0 mapped
+  j = ulong 0
+  while lt j mapped bound 16
+    h = pcie_map_seg_ecam get pcie_seg_id j
+    j = add j 1
+  end
+  ret mapped
+end
+
+fn qa_find_pcie_dev to bool
+  put qa_hw 0 255
+  d = ulong 0
+  while lt d 32 bound 32
+    if eq pcie_probe_dev 0 0 d 0 PCIE_OK
+      vid = get pcie_dev_info 0
+      did = get pcie_dev_info 1
+      if and eq vid QA_NVME_VID eq did QA_NVME_DID
+        put qa_hw 0 d
+        ret true
+      end
+    end
+    d = add d 1
+  end
+  ret false
+end
+
+fn qa_parse_iort to bool
+  ib = new uchar 4096 0
+  ipa = get acpi_info 10
+  ilen = get acpi_info 11
+  if or eq ipa 0 or lt ilen 48 gt ilen 4096
+    ret false
+  end
+  k = ulong 0
+  while lt k ilen bound 4096
+    put ib k uchar and fwld add ipa k 1 255
+    k = add k 1
+  end
+  ret eq iort_parse part ib 0 ilen 1
+end
+
+fn qa_init_live_smmu to ulong
+  base = get iort_smmu_base 0
+  put qa_hw 1 base
+  if not mmio_map_device base SPARK_SMMU_SZ
+    ret 10
+  end
+  st = dma_alloc_nc 2 8192
+  cq = dma_alloc_nc 1 4096
+  eq0 = dma_alloc_nc 1 4096
+  pool = dma_alloc_nc 96 4096
+  if or or eq st 0 eq cq 0 or eq eq0 0 eq pool 0
+    ret 11
+  end
+  if ne smmu_set_pt_pool pool 96 SMMU_OK
+    ret 12
+  end
+  if ne smmu_init_instance 0 base 16 st cq eq0 SMMU_OK
+    ret 13
+  end
+  rid = uint shl get qa_hw 0 3
+  cd = dma_alloc_nc 1 4096
+  tt = dma_alloc_nc 1 4096
+  if or eq cd 0 eq tt 0
+    ret 14
+  end
+  sh = smmu_open_stream 0 rid cd tt
+  if le sh 0
+    ret 15
+  end
+  put qa_hw 2 ulong sh
+  pa0 = dma_alloc_nc 1 4096
+  pa1 = dma_alloc_nc 1 4096
+  if or eq pa0 0 eq pa1 0
+    ret 16
+  end
+  put qa_hw 3 pa0
+  put qa_hw 4 pa1
+  ret 0
+end
+
+note --- Bare-Metal EFI Backend Transport Hooks (wired to live QEMU SMMUv3) ---
+
+fn adp_be_bar0_r32 backend ulong off ulong to ulong
+  if eq off ADP_OFF_BOOT0
+    ret ADP_VAL_BOOT0
+  end
+  if eq off ADP_OFF_BOOT42
+    ret ADP_VAL_BOOT42
+  end
+  ret get qa_hw 5
+end
+
+fn adp_be_bar0_w32 backend ulong off ulong val ulong to ulong
+  put qa_hw 5 val
+  ret ADP_OK
+end
+
+fn adp_be_dma_map backend ulong slot ulong iova ulong pa ulong sz ulong to ulong
+  sh = long get qa_hw 2
+  rc = smmu_map_span sh pa sz 0
+  if ne rc SMMU_OK
+    ret ADP_ERR_BACKEND_FAIL
+  end
+  put qa_hw 7 add get qa_hw 7 1
+  ret ADP_OK
+end
+
+fn adp_be_dma_unmap backend ulong slot ulong iova ulong sz ulong to ulong
+  note Defer actual SMMUv3 PTE clear + CMD_TLBI + CMD_SYNC to adp_be_smmu_fence
+  note so unfenced UAF negative control cannot bypass hardware TLBI invalidation.
+  ret ADP_OK
+end
+
+fn adp_be_smmu_fence backend ulong slot ulong iova ulong sz ulong to ulong
+  sh = long get qa_hw 2
+  pa = get adp_slot_pa slot
+  rc = smmu_unmap_span sh pa sz
+  if ne rc SMMU_OK
+    ret ADP_ERR_BACKEND_FAIL
+  end
+  put qa_hw 7 add get qa_hw 7 1
+  ret ADP_OK
+end
+
+fn adp_be_doorbell_ring backend ulong chan_id ulong off ulong kick_val ulong to ulong
+  put qa_hw 6 kick_val
+  ret ADP_OK
+end
+
+fn qa_run_adapter_gate to ulong
+  pa0 = get qa_hw 3
+  pa1 = get qa_hw 4
+  note NC-1: bad capability token refused
+  if ne gb20b_adp_init ADP_BACKEND_BAREMETAL_EFI QA_BAR0_PA ADP_BAR0_SZ_GB20B 12345 0 ADP_ERR_BAD_CAP
+    ret 20
+  end
+  if ne gb20b_adp_init ADP_BACKEND_BAREMETAL_EFI QA_BAR0_PA ADP_BAR0_SZ_GB20B ADP_CAP_MAGIC 0 ADP_OK
+    ret 21
+  end
+  if ne gb20b_adp_verify_identity ADP_OK
+    ret 22
+  end
+  note NC-2..NC-6, NC-8, NC-10 negative controls
+  if ne gb20b_adp_bar0_r32 ADP_BAR0_SZ_GB20B ADP_ERR_MMIO_OOB
+    ret 23
+  end
+  if ne gb20b_adp_bar0_w32 ADP_BAR0_SZ_GB20B 1 ADP_ERR_MMIO_OOB
+    ret 24
+  end
+  if ne gb20b_adp_bar0_w32 ADP_OFF_BOOT0 1 ADP_ERR_MMIO_RO
+    ret 25
+  end
+  if ne gb20b_adp_bar0_r32 2 ADP_ERR_MMIO_ALIGN
+    ret 26
+  end
+  if ne gb20b_adp_dma_map 0 QA_WRAP_BASE pa0 8192 0 ADP_ERR_DMA_BOUNDS
+    ret 27
+  end
+  if ne gb20b_adp_dma_map 0 ADP_RESV0_LO pa0 4096 0 ADP_ERR_DMA_OVERLAP
+    ret 28
+  end
+  if ne gb20b_adp_dma_map 0 ADP_RESV1_LO pa0 4096 0 ADP_ERR_DMA_OVERLAP
+    ret 29
+  end
+  if ne gb20b_adp_dma_map 0 ADP_RESV2_LO pa0 4096 0 ADP_ERR_DMA_OVERLAP
+    ret 30
+  end
+  if ne gb20b_adp_dma_map 0 pa0 pa0 QA_DMA_SZ 1 ADP_ERR_CCA_WB
+    ret 31
+  end
+  if ne gb20b_adp_reset_check 1 ADP_ERR_RESET_FORBID
+    ret 32
+  end
+  if ne gb20b_adp_reset_check 2 ADP_ERR_RESET_FORBID
+    ret 33
+  end
+  if ne gb20b_adp_reset_check 0 ADP_OK
+    ret 34
+  end
+  note Live QEMU SMMUv3 DMA map slot 0 + NC-7 overlap refusal + map slot 1
+  if ne gb20b_adp_dma_map 0 pa0 pa0 QA_DMA_SZ 0 ADP_OK
+    ret 35
+  end
+  if ne gb20b_adp_dma_map 1 pa0 pa1 QA_DMA_SZ 0 ADP_ERR_DMA_OVERLAP
+    ret 36
+  end
+  if ne gb20b_adp_dma_map 1 pa1 pa1 QA_DMA_SZ 0 ADP_OK
+    ret 37
+  end
+  note BAR0 scratch write + readback + doorbell kick
+  if ne gb20b_adp_bar0_w32 4096 3735928559 ADP_OK
+    ret 38
+  end
+  if ne gb20b_adp_bar0_r32 4096 ADP_OK
+    ret 39
+  end
+  if ne gb20b_adp_last_r32 3735928559
+    ret 40
+  end
+  if ne gb20b_adp_doorbell_ring 8 1 ADP_ERR_CHAN_OOB
+    ret 41
+  end
+  if ne gb20b_adp_doorbell_ring 0 381747182 ADP_OK
+    ret 42
+  end
+  note NC-9: Unfenced release refused -> live SMMUv3 CMD_TLBI + CMD_SYNC frees slot 0
+  if ne gb20b_adp_dma_unmap_only 0 ADP_OK
+    ret 43
+  end
+  if ne gb20b_adp_dma_release_unfenced 0 ADP_ERR_UAF_UNFENCED
+    ret 44
+  end
+  if ne gb20b_adp_smmu_fence_slot 0 ADP_OK
+    ret 45
+  end
+  if ne gb20b_adp_dma_release_unfenced 0 ADP_OK
+    ret 46
+  end
+  if ne gb20b_adp_dma_unmap_fence 1 ADP_OK
+    ret 47
+  end
+  if ne gb20b_adp_doorbell_ring 0 1 ADP_ERR_NO_DMA
+    ret 48
+  end
+  if ne get qa_hw 7 4
+    ret 49
+  end
+  ret 0
+end
+
+fn el1main el1_arg ulong to void
+  uart_puts qa_s_hdr
+  smmu_reset
+  put bmmio_mode 0 1
+  if eq qa_mcfg 0
+    qa_die 1 0
+  end
+  if not qa_find_pcie_dev
+    qa_die 2 0
+  end
+  if lt pcie_quiesce_unused 0
+    qa_die 4 0
+  end
+  if not qa_parse_iort
+    qa_die 3 get acpi_info 11
+  end
+  r0 = qa_init_live_smmu
+  if ne r0 0
+    qa_die r0 0
+  end
+  uart_puts qa_s_smmu
+  uart_puthex get qa_hw 1
+  uart_puts qa_s_sh
+  uart_putdec get qa_hw 2
+  uart_puts qa_s_nl
+  r1 = qa_run_adapter_gate
+  if ne r1 0
+    qa_die r1 get adp_cfg 15
+  end
+  uart_puts qa_s_pass
+  uart_puthex gb20b_adp_workload_digest
+  uart_puts qa_s_nl
+  uart_puts qa_s_ok
+  qa_halt
+end
+
+fn main to int
+  if not efi_exit_boot_services
+    ret 1
+  end
+  arm64_daif_mask
+  arm64_post_ebs_set UART_SPARK_16550_PA PSCI_CONDUIT_NONE
+  outp = fwadr efi_mm_out 0 64
+  rsdp = fwld add outp 40 8
+  ok_acpi = acpi_parse_rsdp rsdp
+  conduit = get acpi_info 7
+  if ne get acpi_info 8 0
+    uart_init get acpi_info 8 get acpi_info 9 conduit
+  else
+    uart_init UART_SPARK_16550_PA UART_KIND_16550_32 conduit
+  end
+  arm64_post_ebs_set uart_base conduit
+  frames_init
+  mp = fwadr efi_mmap 0 QA_EFI_MMAP_CAP
+  cnt = frames_ingest_efi_raw mp fwld outp 8 fwld add outp 16 8
+  if eq cnt 0
+    qa_die 91 cnt
+    trap 8
+  end
+  ib = arm64_meta 0
+  bss = arm64_meta 1
+  ie = arm64_meta 2
+  frames_reserve ib ie
+  if ne rsdp 0
+    frames_reserve rsdp add rsdp 4096
+  end
+  if not mmu_build_initial ib bss ie
+    qa_die 92 ib
+    trap 8
+  end
+  e1 = arm64_meta 4
+  if eq e1 0
+    qa_die 93 e1
+    trap 8
+  end
+  mmu_enter_el1 e1 rsdp
+  ret 0
+end

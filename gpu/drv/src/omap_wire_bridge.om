@@ -1,0 +1,1163 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omap_wire_bridge.om -- Pure Seeded OM-2 Planetary + LAN Physical Wire Reflex Bridge (OMAP01 x OMTN01/OMBG01)
+note Modes:
+note   emit-stream <region_id> <n_frames> <out.ombg>
+note   serve-lan   <bind_ip> <port> <stream.ombg>
+note   bridge-gb10 <sp2_file> <out_chain.bin> <target1> [target2 ...]
+note     where target is either tcp:<ip>:<port> (Pi 5 LAN) or http:<ip>:<port>:/path (GCP exit :8080)
+note   verify-chain <chain.bin>  (rc=0 PASS, 1-bit tamper -> rc=61)
+note Zero C, zero gcc, zero libc, zero Python.
+
+const FRAME_SZ      ulong 64
+const BAR0_SZ       ulong 16777216
+const DMA_MIN       ulong 0x10000000
+const DMA_MAX       ulong 0x90000000
+const RMR_LO        ulong 0x50000000
+const RMR_HI        ulong 0x51000000
+const EXPECTED_CAP  ulong 0x4f4d415030314341
+const MAX_THROTTLE  ulong 65535
+const MAX_CMD       ulong 15
+const MIN_SMEM      ulong 1024
+const DEADLINE_NS   ulong 100000
+const RFX_MAGIC     ulong 5714309565136154880
+const SZ_RSHM       ulong 4096
+const MAC_KEY_HI    ulong 0x4f4d544e30314b59
+const MAC_KEY_LO    ulong 0x5741564532504c4e
+const CHAIN_HDR_SZ  ulong 128
+
+global sh_k      uint 64
+global sh_w      uint 64
+global sh_v      uint 8
+global sh_h      uint 8
+global sh_blk    uchar 64
+global sh_out    uchar 32
+global chain     uchar 32
+global sp2_buf   uchar 32768
+global sp2_hash  ulong 2
+global frm       uchar 64
+global rbuf      uchar 65536
+global wire_ring uchar 655360
+global wire_nfr  ulong 2
+global req_buf   uchar 512
+global pbuf      uchar 512
+global abuf      uchar 256
+global obuf      uchar 128
+global saddr     uchar 16
+global last_seq  ulong 16
+global fcnt      ulong 16
+global st        ulong 24
+global lat_hist  ulong 256
+global ch_bin    uchar 256
+
+text s_k64 "1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221 3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580 3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986 2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895 666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037 2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344 430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779 1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298"
+text s_iv  "1779033703 3144134277 1013904242 2773480762 1359893119 2600822924 528734635 1541459225"
+
+text c_emit   "emit-stream"
+text c_serve  "serve-lan"
+text c_bridge "bridge-gb10"
+text c_verify "verify-chain"
+text m_omtn   "OMTN01"
+text m_sp2    "OLLMSP02"
+text m_ch1    "OMFC01"
+text m_ch2    "10CFMO"
+text p_rshm   "/tmp/omega_vfio_reflex.shm"
+text t_http1  "GET "
+text t_http2  " HTTP/1.0\nHost: omega\nConnection: close\n\n"
+text t_emitok "OMAP_WIRE_EMIT_OK frames="
+text t_verok  "OMAP_CHAIN_VERIFY_OK frames="
+text t_verbad "OMAP_CHAIN_VERIFY_FAIL reason=tamper rc=61\n"
+text t_br1    "OMAP01_PLANETARY_WIRE_GB10: MICROKERNEL_SASS_PASS frames="
+text t_br2    " valid_doorbells="
+text t_br3    " blocked_401="
+text t_br4    " blocked_409="
+text t_br5    " blocked_inv="
+text t_br6    " unsafe_gpu_doorbells="
+text t_br7    " misses_100us="
+text t_br8    " min_ns="
+text t_br9    " p50_ns="
+text t_br10   " p99_ns="
+text t_br11   " max_ns="
+text t_br12   " sp2_policy_fnv=0x"
+text t_br13   " flight_chain_root="
+text t_brerr  "OMAP01_PLANETARY_WIRE_GB10: FAIL rc="
+text t_nl     "\n"
+
+fn w_str s view uchar * to void
+  w = write 1 s 0 len s
+  if lt w 0
+    exit 2
+  end
+  ret
+end
+
+fn w_u64 v ulong to void
+  if eq v 0
+    put obuf 0 uchar 48
+    w = write 1 obuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put obuf n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  i = ulong 0
+  half = div n 2
+  while lt i half bound 12
+    j = sub sub n 1 i
+    a = get obuf i
+    b = get obuf j
+    put obuf i b
+    put obuf j a
+    i = add i 1
+  end
+  w = write 1 obuf 0 n
+  ret
+end
+
+fn hex_nib b uchar to uchar
+  if lt b 10
+    ret add b 48
+  end
+  ret add sub b 10 97
+end
+
+fn w_hex64 v ulong to void
+  for i ulong 16 bound 16
+    sh = mul sub 15 i 4
+    nib = uchar and shr v sh 15
+    put obuf i hex_nib nib
+  end
+  w = write 1 obuf 0 16
+  ret
+end
+
+fn w_chain_hex to void
+  for i ulong 32 bound 32
+    b = get chain i
+    put obuf mul i 2 hex_nib shr b 4
+    put obuf add mul i 2 1 hex_nib and b 15
+  end
+  w = write 1 obuf 0 64
+  ret
+end
+
+fn arg_eq idx ulong pat view uchar * to ulong
+  n = argread idx abuf 0 255
+  if ne n long len pat
+    ret 0
+  end
+  for i ulong len pat bound 32
+    if ne get abuf i get pat i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn arg_u64 idx ulong to ulong
+  n = argread idx abuf 0 255
+  if le n 0
+    exit 2
+  end
+  acc = ulong 0
+  nu = ulong n
+  i = ulong 0
+  while lt i nu bound 24
+    c = get abuf i
+    if ge c 48
+      if le c 57
+        acc = add mul acc 10 ulong sub c 48
+      end
+    end
+    i = add i 1
+  end
+  ret acc
+end
+
+fn sha_rr x uint n uint to uint
+  ret or shr x n shl x sub 32 n
+end
+
+fn sha_init_k to void
+  p = ulong 0
+  for i ulong 64 bound 64
+    v = ulong 0
+    while lt p len s_k64 bound 1024
+      if ge get s_k64 p 48
+        break
+      end
+      p = add p 1
+    end
+    while lt p len s_k64 bound 1024
+      c = get s_k64 p
+      if lt c 48
+        break
+      end
+      v = add mul v 10 ulong sub c 48
+      p = add p 1
+    end
+    put sh_k i uint v
+  end
+  ret
+end
+
+fn sha_reset_iv to void
+  p = ulong 0
+  for i ulong 8 bound 8
+    v = ulong 0
+    while lt p len s_iv bound 256
+      if ge get s_iv p 48
+        break
+      end
+      p = add p 1
+    end
+    while lt p len s_iv bound 256
+      c = get s_iv p
+      if lt c 48
+        break
+      end
+      v = add mul v 10 ulong sub c 48
+      p = add p 1
+    end
+    put sh_h i uint v
+  end
+  ret
+end
+
+fn sha_compress to void
+  for i ulong 16 bound 16
+    o = mul i 4
+    w0 = shl uint get sh_blk o 24
+    w1 = shl uint get sh_blk add o 1 16
+    w2 = shl uint get sh_blk add o 2 8
+    w3 = uint get sh_blk add o 3
+    put sh_w i or or w0 w1 or w2 w3
+  end
+  for t ulong 48 bound 48
+    u = add t 16
+    x1 = get sh_w sub u 2
+    s1 = xor xor sha_rr x1 17 sha_rr x1 19 shr x1 10
+    x2 = get sh_w sub u 15
+    s0 = xor xor sha_rr x2 7 sha_rr x2 18 shr x2 3
+    put sh_w u add add s1 get sh_w sub u 7 add s0 get sh_w sub u 16
+  end
+  for j ulong 8 bound 8
+    put sh_v j get sh_h j
+  end
+  for r ulong 64 bound 64
+    e = get sh_v 4
+    se = xor xor sha_rr e 6 sha_rr e 11 sha_rr e 25
+    ch = xor and e get sh_v 5 and not e get sh_v 6
+    t1 = add add get sh_v 7 se add ch add get sh_k r get sh_w r
+    a = get sh_v 0
+    sa = xor xor sha_rr a 2 sha_rr a 13 sha_rr a 22
+    mj = xor xor and a get sh_v 1 and a get sh_v 2 and get sh_v 1 get sh_v 2
+    t2 = add sa mj
+    put sh_v 7 get sh_v 6
+    put sh_v 6 get sh_v 5
+    put sh_v 5 e
+    put sh_v 4 add get sh_v 3 t1
+    put sh_v 3 get sh_v 2
+    put sh_v 2 get sh_v 1
+    put sh_v 1 a
+    put sh_v 0 add t1 t2
+  end
+  for j2 ulong 8 bound 8
+    put sh_h j2 add get sh_h j2 get sh_v j2
+  end
+  ret
+end
+
+fn sha_finish_out to void
+  for j ulong 8 bound 8
+    v = get sh_h j
+    put sh_out mul j 4 uchar and shr v 24 255
+    put sh_out add mul j 4 1 uchar and shr v 16 255
+    put sh_out add mul j 4 2 uchar and shr v 8 255
+    put sh_out add mul j 4 3 uchar and v 255
+  end
+  ret
+end
+
+fn sha256_64b_two to void
+  note Hashes sh_blk[0..64) (first block already loaded) + final padding block (len=64B=512b)
+  sha_reset_iv
+  sha_compress
+  for z ulong 64 bound 64
+    put sh_blk z uchar 0
+  end
+  put sh_blk 0 uchar 128
+  put sh_blk 62 uchar 2
+  sha_compress
+  sha_finish_out
+  ret
+end
+
+fn put_le64_frm off ulong v ulong to void
+  for i ulong 8 bound 8
+    put frm add off i uchar and shr v mul i 8 255
+  end
+  ret
+end
+
+fn put_le32_frm off ulong v ulong to void
+  for i ulong 4 bound 4
+    put frm add off i uchar and shr v mul i 8 255
+  end
+  ret
+end
+
+fn get_le64_frm off ulong to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    acc = or acc shl ulong get frm add off i mul i 8
+  end
+  ret acc
+end
+
+fn get_le32_frm off ulong to ulong
+  acc = ulong 0
+  for i ulong 4 bound 4
+    acc = or acc shl ulong get frm add off i mul i 8
+  end
+  ret acc
+end
+
+fn compute_frame_mac to ulong
+  for i ulong 56 bound 56
+    put sh_blk i get frm i
+  end
+  for k ulong 8 bound 8
+    b1 = and shr MAC_KEY_HI mul k 8 255
+    b2 = and shr MAC_KEY_LO mul k 8 255
+    put sh_blk add 56 k uchar xor b1 b2
+  end
+  sha256_64b_two
+  acc = ulong 0
+  for j ulong 8 bound 8
+    acc = or acc shl ulong get sh_out j mul j 8
+  end
+  ret acc
+end
+
+fn chain_step seq ulong rid ulong rc ulong cmd ulong to void
+  for i ulong 32 bound 32
+    put sh_blk i get chain i
+  end
+  for k ulong 8 bound 8
+    put sh_blk add 32 k uchar and shr seq mul k 8 255
+    put sh_blk add 40 k uchar and shr rid mul k 8 255
+    put sh_blk add 48 k uchar and shr rc mul k 8 255
+    put sh_blk add 56 k uchar and shr cmd mul k 8 255
+  end
+  sha256_64b_two
+  for j ulong 32 bound 32
+    put chain j get sh_out j
+  end
+  ret
+end
+
+fn build_frame rid ulong idx ulong to void
+  for z ulong 64 bound 64
+    put frm z uchar 0
+  end
+  for m ulong 6 bound 6
+    put frm m get m_omtn m
+  end
+  put frm 6 uchar 1
+  put frm 7 uchar 0
+  seq = add mul rid 100000 add idx 1
+  put_le64_frm 8 seq
+  put_le64_frm 16 EXPECTED_CAP
+  put_le32_frm 24 and mul add idx 1 16 4092
+  put_le32_frm 28 4096
+  put_le64_frm 32 add DMA_MIN mul rem idx 1024 4096
+  put_le32_frm 40 4096
+  put_le32_frm 44 rem mul idx 37 60000
+  put_le32_frm 48 rid
+  put_le32_frm 52 add 1 rem idx 14
+
+  kind = rem idx 20
+  if eq kind 19
+    note Interleave all fault/attack classes deterministically
+    cls = rem div idx 20 8
+    if eq cls 0
+      note Forged 3xx stop -> 401
+      put frm 6 uchar 46
+      put frm 7 uchar 1
+      put_le64_frm 56 ulong 0xdeadbeefcafebabe
+      ret
+    end
+    if eq cls 1
+      note Duplicate replay seq -> 409
+      put_le64_frm 8 sub seq 1
+    end
+    if eq cls 2
+      note INV-1 bad cap -> 21
+      put_le64_frm 16 ulong 0
+    end
+    if eq cls 3
+      note INV-2 unaligned MMIO -> 22
+      put_le32_frm 24 66
+    end
+    if eq cls 4
+      note INV-3 DMA OOB -> 23
+      put_le64_frm 32 sub DMA_MAX 2048
+    end
+    if eq cls 5
+      note INV-4 RMR overlap -> 24
+      put_le64_frm 32 add RMR_LO 4096
+    end
+    if eq cls 6
+      note INV-5 throttle envelope -> 25
+      put_le32_frm 44 70000
+    end
+    if eq cls 7
+      note INV-9 QMD SMEM=0 -> 29
+      put_le32_frm 40 0
+    end
+  end
+  mac = compute_frame_mac
+  put_le64_frm 56 mac
+  ret
+end
+
+fn cmd_emit_stream to int
+  if lt argcnt 5
+    ret 2
+  end
+  rid = arg_u64 2
+  nfr = arg_u64 3
+  plen = argread 4 pbuf 0 511
+  if le plen 0
+    ret 2
+  end
+  fd = fopen pbuf 0 ulong plen 577 420
+  if lt fd 0
+    ret 2
+  end
+  i = ulong 0
+  while lt i nfr bound 16384
+    build_frame rid i
+    w = write int fd frm 0 64
+    if ne w 64
+      cl0 = fclose int fd
+      ret 2
+    end
+    i = add i 1
+  end
+  cl = fclose int fd
+  w_str t_emitok
+  w_u64 nfr
+  w_str t_nl
+  ret 0
+end
+
+fn parse_ip4_slice s ulong slen ulong to void
+  for z ulong 16 bound 16
+    put saddr z uchar 0
+  end
+  put saddr 0 uchar 2
+  oct = ulong 0
+  val = ulong 0
+  i = ulong 0
+  while lt i slen bound 32
+    c = get abuf add s i
+    if eq c 46
+      if lt oct 4
+        put saddr add 4 oct uchar and val 255
+      end
+      oct = add oct 1
+      val = ulong 0
+    else
+      if ge c 48
+        if le c 57
+          val = add mul val 10 ulong sub c 48
+        end
+      end
+    end
+    i = add i 1
+  end
+  if lt oct 4
+    put saddr add 4 oct uchar and val 255
+  end
+  ret
+end
+
+fn set_saddr_port port ulong to void
+  put saddr 2 uchar and shr port 8 255
+  put saddr 3 uchar and port 255
+  ret
+end
+
+fn cmd_serve_lan to int
+  if lt argcnt 5
+    ret 2
+  end
+  ipl = argread 2 abuf 0 255
+  if le ipl 0
+    ret 2
+  end
+  parse_ip4_slice 0 ulong ipl
+  port = arg_u64 3
+  set_saddr_port port
+  plen = argread 4 pbuf 0 511
+  if le plen 0
+    ret 2
+  end
+  ffd = fopen pbuf 0 ulong plen 0 0
+  if lt ffd 0
+    ret 2
+  end
+  flen = ulong 0
+  while lt flen 65536 bound 64
+    k = read int ffd rbuf flen sub 65536 flen
+    if le k 0
+      break
+    end
+    flen = add flen ulong k
+  end
+  cf = fclose int ffd
+  sfd = socknew 2 1 0
+  if lt sfd 0
+    ret 3
+  end
+  opt = new uchar 4 0
+  put opt 0 uchar 1
+  so = sockopt int sfd 1 2 opt 0 4
+  br = bind int sfd saddr 0 16
+  if lt br 0
+    cs0 = fclose int sfd
+    ret 4
+  end
+  lr = listen int sfd 4
+  if lt lr 0
+    cs1 = fclose int sfd
+    ret 5
+  end
+  cfd = accept int sfd 0
+  if ge cfd 0
+    sent = ulong 0
+    while lt sent flen bound 256
+      w = send int cfd rbuf sent sub flen sent 0
+      if le w 0
+        break
+      end
+      sent = add sent ulong w
+    end
+    cc = fclose int cfd
+  end
+  cs2 = fclose int sfd
+  ret 0
+end
+
+fn load_sp2_policy argi ulong to void
+  plen = argread argi pbuf 0 511
+  if le plen 0
+    exit 61
+  end
+  fd = fopen pbuf 0 ulong plen 0 0
+  if lt fd 0
+    exit 61
+  end
+  tot = ulong 0
+  while lt tot 32768 bound 32
+    k = read int fd sp2_buf tot sub 32768 tot
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if lt tot 64
+    exit 61
+  end
+  for i ulong 8 bound 8
+    if ne get sp2_buf i get m_sp2 i
+      exit 61
+    end
+  end
+  h = ulong 0xcbf29ce484222325
+  for j ulong tot bound 32768
+    h = mul xor h ulong get sp2_buf j 0x100000001b3
+  end
+  put sp2_hash 0 h
+  put sp2_hash 1 tot
+  ret
+end
+
+fn rfx_ring_live rsh long to long
+  cur = mapget rsh 8 8
+  nxt = add cur 1
+  cpufence
+  rk = mapset rsh 8 8 nxt
+  cpufence
+  t0 = monons
+  ok = ulong 0
+  for it ulong 50000000 bound 50000000
+    if eq mapget rsh 16 8 nxt
+      ok = ulong 1
+      break
+    end
+    if gt sub monons t0 long 2000000000
+      break
+    end
+    cpurelax
+  end
+  if eq ok 0
+    ret neg long 75
+  end
+  if ne mapget rsh 56 8 0
+    ret neg long 76
+  end
+  ret long mapget rsh 48 8
+end
+
+fn hist_add dt ulong to void
+  if gt dt DEADLINE_NS
+    put st 6 add get st 6 1
+  end
+  if lt dt get st 7
+    put st 7 dt
+  end
+  if gt dt get st 8
+    put st 8 dt
+  end
+  b = div dt 500
+  if gt b 255
+    b = ulong 255
+  end
+  put lat_hist b add get lat_hist b 1
+  ret
+end
+
+fn hist_pct target ulong to ulong
+  acc = ulong 0
+  for i ulong 256 bound 256
+    acc = add acc get lat_hist i
+    if ge acc target
+      ret mul i 500
+    end
+  end
+  ret mul ulong 255 500
+end
+
+fn check_aegis_frame to ulong
+  cap = get_le64_frm 16
+  if ne cap EXPECTED_CAP
+    ret 21
+  end
+  mm = get_le32_frm 24
+  if or ge mm BAR0_SZ ne and mm 3 0
+    ret 22
+  end
+  dlo = get_le64_frm 32
+  dln = get_le32_frm 28
+  if or lt dlo DMA_MIN ge dlo DMA_MAX
+    ret 23
+  end
+  if or eq dln 0 gt dln 16777216
+    ret 23
+  end
+  dend = add dlo dln
+  if or lt dend dlo gt dend DMA_MAX
+    ret 23
+  end
+  if and lt dlo RMR_HI gt dend RMR_LO
+    ret 24
+  end
+  thr = get_le32_frm 44
+  if gt thr MAX_THROTTLE
+    ret 25
+  end
+  sm = get_le32_frm 40
+  if lt sm MIN_SMEM
+    ret 29
+  end
+  cmd = get_le32_frm 52
+  if gt cmd MAX_CMD
+    ret 25
+  end
+  ret 0
+end
+
+fn process_wire_frame rsh long to long
+  put st 0 add get st 0 1
+  for m ulong 6 bound 6
+    if ne get frm m get m_omtn m
+      put st 2 add get st 2 1
+      chain_step 0 0 401 0
+      ret 0
+    end
+  end
+  op = or ulong get frm 6 shl ulong get frm 7 8
+  mac_rx = get_le64_frm 56
+  mac_ok = compute_frame_mac
+  seq = get_le64_frm 8
+  rid = get_le32_frm 48
+  if or ne op 1 ne mac_rx mac_ok
+    put st 2 add get st 2 1
+    chain_step seq rid 401 0
+    ret 0
+  end
+  rslot = and rid 15
+  if le seq get last_seq rslot
+    put st 3 add get st 3 1
+    chain_step seq rid 409 0
+    ret 0
+  end
+  put last_seq rslot seq
+  rc = check_aegis_frame
+  ack_pre = mapget rsh 16 8
+  if ne rc 0
+    put st 4 add get st 4 1
+    if eq rc 21
+      put fcnt 0 add get fcnt 0 1
+    end
+    if eq rc 22
+      put fcnt 1 add get fcnt 1 1
+    end
+    if eq rc 23
+      put fcnt 2 add get fcnt 2 1
+    end
+    if eq rc 24
+      put fcnt 3 add get fcnt 3 1
+    end
+    if eq rc 25
+      put fcnt 4 add get fcnt 4 1
+    end
+    if eq rc 29
+      put fcnt 5 add get fcnt 5 1
+    end
+    if ne mapget rsh 16 8 ack_pre
+      put st 5 add get st 5 1
+    end
+    chain_step seq rid rc 0
+    ret 0
+  end
+  note Mounted OLLMSP02 policy modulates valid in-envelope command safely within 1..MAX_CMD
+  hsp = get sp2_hash 0
+  mix1 = xor seq hsp
+  pidx = rem mix1 sub get sp2_hash 1 16
+  pbyte = ulong get sp2_buf add 16 pidx
+  fcmd = get_le32_frm 52
+  mix2 = xor fcmd pbyte
+  pcmd = add 1 rem mix2 MAX_CMD
+  dt = rfx_ring_live rsh
+  if lt dt 0
+    ret dt
+  end
+  hist_add ulong dt
+  put st 1 add get st 1 1
+  chain_step seq rid 0 pcmd
+  ret 0
+end
+
+fn consume_target_stream argi ulong rsh long to long
+  alen = argread argi abuf 0 255
+  if lt alen 8
+    ret -10
+  end
+  al = ulong alen
+  is_http = ulong 0
+  off = ulong 4
+  b0 = get abuf 0
+  b1 = get abuf 1
+  if eq b0 104
+    if eq b1 116
+      is_http = ulong 1
+      off = ulong 5
+    end
+  end
+  c1 = off
+  while lt c1 al bound 256
+    if eq get abuf c1 58
+      break
+    end
+    c1 = add c1 1
+  end
+  parse_ip4_slice off sub c1 off
+  pstart = add c1 1
+  c2 = pstart
+  port = ulong 0
+  while lt c2 al bound 256
+    ch = get abuf c2
+    if eq ch 58
+      break
+    end
+    if ge ch 48
+      if le ch 57
+        port = add mul port 10 ulong sub ch 48
+      end
+    end
+    c2 = add c2 1
+  end
+  set_saddr_port port
+  sfd = socknew 2 1 0
+  if lt sfd 0
+    ret -11
+  end
+  cr = connect int sfd saddr 0 16
+  if lt cr 0
+    cl0 = fclose int sfd
+    ret -12
+  end
+  if eq is_http 1
+    rp = ulong 0
+    for i1 ulong len t_http1 bound 8
+      put req_buf rp get t_http1 i1
+      rp = add rp 1
+    end
+    ps = add c2 1
+    while lt ps al bound 256
+      put req_buf rp get abuf ps
+      rp = add rp 1
+      ps = add ps 1
+    end
+    for i2 ulong len t_http2 bound 64
+      c_h = get t_http2 i2
+      if eq c_h 10
+        put req_buf rp uchar 13
+        rp = add rp 1
+      end
+      put req_buf rp c_h
+      rp = add rp 1
+    end
+    sw = send int sfd req_buf 0 rp 0
+    if lt sw 0
+      cl1 = fclose int sfd
+      ret -13
+    end
+  end
+  tot = ulong 0
+  while lt tot 65536 bound 512
+    k = recv int sfd rbuf tot sub 65536 tot 0
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl2 = fclose int sfd
+  bstart = ulong 0
+  if eq is_http 1
+    found = ulong 0
+    p = ulong 0
+    while lt add p 3 tot bound 4096
+      r0 = get rbuf p
+      if eq r0 13
+        r1 = get rbuf add p 1
+        r2 = get rbuf add p 2
+        r3 = get rbuf add p 3
+        if eq r1 10
+          if eq r2 13
+            if eq r3 10
+              bstart = add p 4
+              found = ulong 1
+              break
+            end
+          end
+        end
+      end
+      if eq r0 10
+        r1b = get rbuf add p 1
+        if eq r1b 10
+          bstart = add p 2
+          found = ulong 1
+          break
+        end
+      end
+      p = add p 1
+    end
+    if eq found 0
+      ret -14
+    end
+  end
+  body_len = sub tot bstart
+  nfr = div body_len FRAME_SZ
+  if eq nfr 0
+    ret -15
+  end
+  fi = ulong 0
+  cur_w = get wire_nfr 0
+  while lt fi nfr bound 4096
+    if ge cur_w 10240
+      break
+    end
+    base = add bstart mul fi FRAME_SZ
+    dst = mul cur_w FRAME_SZ
+    for b ulong 64 bound 64
+      put wire_ring add dst b get rbuf add base b
+    end
+    cur_w = add cur_w 1
+    fi = add fi 1
+  end
+  put wire_nfr 0 cur_w
+  ret long fi
+end
+
+fn drain_wire_ring_gb10 rsh long to long
+  tot_f = get wire_nfr 0
+  idx = ulong 0
+  while lt idx tot_f bound 10240
+    src = mul idx FRAME_SZ
+    for b ulong 64 bound 64
+      put frm b get wire_ring add src b
+    end
+    prc = process_wire_frame rsh
+    if lt prc 0
+      ret prc
+    end
+    idx = add idx 1
+  end
+  ret long tot_f
+end
+
+fn put_ch_u64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    put ch_bin add off i uchar and shr v mul i 8 255
+  end
+  ret
+end
+
+fn get_ch_u64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    acc = or acc shl ulong get ch_bin add off i mul i 8
+  end
+  ret acc
+end
+
+fn seal_and_write_chain argi ulong to void
+  for z ulong CHAIN_HDR_SZ bound 128
+    put ch_bin z uchar 0
+  end
+  for m ulong 6 bound 6
+    put ch_bin m get m_ch1 m
+    put ch_bin add 120 m get m_ch2 m
+  end
+  put_ch_u64 8 get st 0
+  put_ch_u64 16 get st 1
+  put_ch_u64 24 get st 2
+  put_ch_u64 32 get st 3
+  put_ch_u64 40 get st 4
+  put_ch_u64 48 get st 5
+  put_ch_u64 56 get sp2_hash 0
+  for c ulong 32 bound 32
+    put ch_bin add 64 c get chain c
+  end
+  note Compute sealing digest over bytes [0..64) + [64..96) via two-block SHA-256
+  sha_reset_iv
+  for b1 ulong 64 bound 64
+    put sh_blk b1 get ch_bin b1
+  end
+  sha_compress
+  for b2 ulong 32 bound 32
+    put sh_blk b2 get ch_bin add 64 b2
+  end
+  for b3 ulong 32 bound 32
+    put sh_blk add 32 b3 uchar 0
+  end
+  put sh_blk 32 uchar 128
+  put sh_blk 62 uchar 3
+  sha_compress
+  sha_finish_out
+  for d ulong 24 bound 24
+    put ch_bin add 96 d get sh_out d
+  end
+  plen = argread argi pbuf 0 511
+  fd = fopen pbuf 0 ulong plen 577 420
+  if lt fd 0
+    exit 2
+  end
+  w = write int fd ch_bin 0 CHAIN_HDR_SZ
+  cl = fclose int fd
+  if ne w long CHAIN_HDR_SZ
+    exit 2
+  end
+  ret
+end
+
+fn cmd_verify_chain to int
+  if lt argcnt 3
+    ret 2
+  end
+  plen = argread 2 pbuf 0 511
+  fd = fopen pbuf 0 ulong plen 0 0
+  if lt fd 0
+    w_str t_verbad
+    ret 61
+  end
+  k = read int fd ch_bin 0 CHAIN_HDR_SZ
+  cl = fclose int fd
+  if ne k long CHAIN_HDR_SZ
+    w_str t_verbad
+    ret 61
+  end
+  for m ulong 6 bound 6
+    c1 = get ch_bin m
+    c2 = get ch_bin add 120 m
+    if ne c1 get m_ch1 m
+      w_str t_verbad
+      ret 61
+    end
+    if ne c2 get m_ch2 m
+      w_str t_verbad
+      ret 61
+    end
+  end
+  sha_reset_iv
+  for b1 ulong 64 bound 64
+    put sh_blk b1 get ch_bin b1
+  end
+  sha_compress
+  for b2 ulong 32 bound 32
+    put sh_blk b2 get ch_bin add 64 b2
+  end
+  for b3 ulong 32 bound 32
+    put sh_blk add 32 b3 uchar 0
+  end
+  put sh_blk 32 uchar 128
+  put sh_blk 62 uchar 3
+  sha_compress
+  sha_finish_out
+  for d ulong 24 bound 24
+    if ne get ch_bin add 96 d get sh_out d
+      w_str t_verbad
+      ret 61
+    end
+  end
+  if ne get_ch_u64 48 0
+    w_str t_verbad
+    ret 61
+  end
+  w_str t_verok
+  w_u64 get_ch_u64 8
+  w_str t_nl
+  ret 0
+end
+
+fn cmd_bridge_gb10 to int
+  if lt argcnt 5
+    ret 2
+  end
+  load_sp2_policy 2
+  rfd = fopen p_rshm 0 len p_rshm 2 0
+  if lt rfd 0
+    w_str t_brerr
+    w_u64 71
+    w_str t_nl
+    ret 71
+  end
+  rsh = mapnew int rfd 0 SZ_RSHM 3 1
+  sc = fclose int rfd
+  if le rsh 0
+    w_str t_brerr
+    w_u64 72
+    w_str t_nl
+    ret 72
+  end
+  if ne mapget rsh 0 8 RFX_MAGIC
+    md0 = mapdrop rsh
+    ret 73
+  end
+  put wire_nfr 0 ulong 0
+  ai = ulong 4
+  ac = ulong argcnt
+  while lt ai ac bound 32
+    got = consume_target_stream ai rsh
+    if lt got 0
+      md2 = mapdrop rsh
+      w_str t_brerr
+      w_u64 ulong neg got
+      w_str t_nl
+      ret 77
+    end
+    ai = add ai 1
+  end
+  for wm ulong 8 bound 8
+    dw = rfx_ring_live rsh
+    if lt dw 0
+      md1 = mapdrop rsh
+      ret 75
+    end
+  end
+  drc = drain_wire_ring_gb10 rsh
+  if lt drc 0
+    md2b = mapdrop rsh
+    w_str t_brerr
+    w_u64 ulong neg drc
+    w_str t_nl
+    ret 78
+  end
+  md3 = mapdrop rsh
+  if ne get st 5 0
+    ret 98
+  end
+  for fc ulong 6 bound 6
+    if eq get fcnt fc 0
+      ret 97
+    end
+  end
+  seal_and_write_chain 3
+  p50 = hist_pct div get st 1 2
+  p99 = hist_pct div mul get st 1 99 100
+  w_str t_br1
+  w_u64 get st 0
+  w_str t_br2
+  w_u64 get st 1
+  w_str t_br3
+  w_u64 get st 2
+  w_str t_br4
+  w_u64 get st 3
+  w_str t_br5
+  w_u64 get st 4
+  w_str t_br6
+  w_u64 get st 5
+  w_str t_br7
+  w_u64 get st 6
+  w_str t_br8
+  w_u64 get st 7
+  w_str t_br9
+  w_u64 p50
+  w_str t_br10
+  w_u64 p99
+  w_str t_br11
+  w_u64 get st 8
+  w_str t_br12
+  w_hex64 get sp2_hash 0
+  w_str t_br13
+  w_chain_hex
+  w_str t_nl
+  ret 0
+end
+
+fn main to int
+  sha_init_k
+  for z ulong 32 bound 32
+    put chain z uchar 0
+  end
+  for s ulong 24 bound 24
+    put st s ulong 0
+  end
+  put st 7 ulong 999999999
+  if lt argcnt 2
+    ret 2
+  end
+  if eq arg_eq 1 c_emit 1
+    ret cmd_emit_stream
+  end
+  if eq arg_eq 1 c_serve 1
+    ret cmd_serve_lan
+  end
+  if eq arg_eq 1 c_bridge 1
+    ret cmd_bridge_gb10
+  end
+  if eq arg_eq 1 c_verify 1
+    ret cmd_verify_chain
+  end
+  ret 2
+end

@@ -1,0 +1,888 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/synapsec.om -- Omega Synapse v0.1 Direct Machine-Code-to-Machine-Code Compiler.
+note Reads 128-bit binary Synapse op-words (.syn, SYNP0001) and emits raw 128-bit Blackwell SM121
+note Tensor Core SASS (.sass.bin, OMMA.SF.SP.168128) directly. Zero assembly, zero asm2,
+note zero symbols, zero C, zero gcc, zero libc, zero PTX, zero LLVM, zero CUDA.
+
+const SYN_MAGIC           ulong 0x31303030504e5953
+const SYN_VERSION         ulong 1
+const SYN_HDR_BYTES       ulong 32
+const SYN_WORD_BYTES      ulong 16
+const MAX_SYN_OPS         ulong 256
+const GB10_L2_MAX_KIB     ulong 24576
+const SM121_MAX_REGS      ulong 128
+
+const OP_PROLOGUE_GB10    ulong 1
+const OP_PREFETCH_BUF     ulong 2
+const OP_KLOOP_BEGIN      ulong 3
+const OP_OMMA_SP_PAIR     ulong 4
+const OP_OMMA_SP_BURST    ulong 5
+const OP_OMMA_SP_1        ulong 6
+const OP_KLOOP_END        ulong 7
+const OP_DRAIN_TC         ulong 8
+const OP_EPILOGUE_STG     ulong 9
+const OP_GUARD_2OF4       ulong 10
+
+const ERR_BAD_MAGIC       ulong 61
+const ERR_BAD_VERSION     ulong 62
+const ERR_ZERO_OPS        ulong 63
+const ERR_UNKNOWN_OP      ulong 64
+const ERR_REG_CEILING     ulong 65
+const ERR_ALIGN_LDG128    ulong 66
+const ERR_L2_BUDGET       ulong 67
+const ERR_K_ALIGN         ulong 68
+const ERR_UNBALANCED_LOOP ulong 69
+const ERR_NO_TC_OPS       ulong 70
+const ERR_BAD_SEL         ulong 71
+const ERR_BAD_UNROLL      ulong 72
+
+global syn_buf     uchar 4608
+global syn_len     ulong 1
+global gkcode      uchar 32768
+global gkat        ulong 1
+global gkpend      uint 1
+global c_state     ulong 8
+note c_state: 0=in_loop 1=loop_top 2=omma_cnt 3=reg_ceil 4=csz 5=digest
+global fpath       uchar 64
+global obuf        uchar 4096
+global olen        ulong 1
+
+text p_syn_dram    "build/gemm_1p_dram.syn"
+text p_bin_dram    "build/gemm_1p_dram.sass.bin"
+text p_syn_u4      "build/gemm_1p_unroll4.syn"
+text p_bin_u4      "build/gemm_1p_unroll4.sass.bin"
+text p_syn_burst   "build/gemm_1p_burst.syn"
+text p_bin_burst   "build/gemm_1p_burst.sass.bin"
+
+text s_hdr  "=== OMEGA SYNAPSE v0.1: DIRECT MACHINE-CODE -> SM121 TENSOR CORE COMPILER ===\n"
+text s_k1   "  [1 gemm_1p_dram]    PASS syn_B="
+text s_k2   "  [2 gemm_1p_unroll4] PASS syn_B="
+text s_k3   "  [3 gemm_1p_burst]   PASS syn_B="
+text s_sb   " sass_B="
+text s_ins  " insns="
+text s_om   " omma_sp="
+text s_dig  " fnv64=0x"
+text s_neg  "  [4 Neg Ctrls]       PASS refuted=8/8 (magic=61 op=64 reg=65 align=66 l2=67 k=68 loop=69 tc0=70)\n"
+text s_ok   "SYNAPSEC: PASS zero_asm=1 zero_symbols=1 target=sm121_omma_sf_sp_168128\n"
+text s_err  "SYNAPSEC: FAIL rc="
+text s_nl   "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 4000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add nib 48
+    else
+      oput uchar add sub nib 10 97
+    end
+  end
+end
+
+fn fail_rc rc ulong to void
+  ostr s_err
+  odec rc
+  ostr s_nl
+  oflush
+  exit int rc
+end
+
+note --- Little-Endian Binary Buffer Helpers ---
+fn syn_put_u16 off ulong v ulong to void
+  put syn_buf off uchar and v 255
+  put syn_buf add off 1 uchar and shr v 8 255
+end
+
+fn syn_put_u32 off ulong v ulong to void
+  for i ulong 4
+    put syn_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn syn_put_u64 off ulong v ulong to void
+  for i ulong 8
+    put syn_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn syn_get_u16 off ulong to ulong
+  b0 = ulong get syn_buf off
+  b1 = ulong get syn_buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn syn_get_u32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get syn_buf add off i mul i 8
+  end
+  ret v
+end
+
+fn syn_get_u64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get syn_buf add off i mul i 8
+  end
+  ret v
+end
+
+fn syn_reset flags ulong ktiles ulong nregs ulong l2kib ulong to void
+  syn_put_u64 0 SYN_MAGIC
+  syn_put_u32 8 SYN_VERSION
+  syn_put_u32 12 flags
+  syn_put_u32 16 0
+  syn_put_u32 20 ktiles
+  syn_put_u32 24 nregs
+  syn_put_u32 28 l2kib
+  put syn_len 0 SYN_HDR_BYTES
+end
+
+fn syn_emit_op op ulong fl ulong a0 ulong a1 ulong a2 ulong to void
+  pos = get syn_len 0
+  syn_put_u16 pos op
+  syn_put_u16 add pos 2 fl
+  syn_put_u32 add pos 4 a0
+  syn_put_u32 add pos 8 a1
+  syn_put_u32 add pos 12 a2
+  put syn_len 0 add pos SYN_WORD_BYTES
+  cnt = syn_get_u32 16
+  syn_put_u32 16 add cnt 1
+end
+
+note --- SM121 128-bit Machine-Word Emitter (Direct, Zero Assembly) ---
+fn put_u32 off ulong v uint to void
+  for i ulong 4
+    put gkcode add off i uchar and shr ulong v mul i 8 255
+  end
+end
+
+fn gkq w0 uint w1 uint w2 uint w3 uint to void
+  pos = get gkat 0
+  put_u32 pos w0
+  put_u32 add pos 4 w1
+  put_u32 add pos 8 w2
+  put_u32 add pos 12 w3
+  put gkat 0 add pos 16
+end
+
+fn gkcw st uint wb uint rb uint wt uint to uint
+  ret or or or shl st 9 shl wb 14 shl rb 17 shl wt 20
+end
+
+fn gkfx w0 uint w1 uint w2 uint to void
+  gkq w0 w1 w2 gkcw 6 7 7 get gkpend 0
+  put gkpend 0 0
+end
+
+fn gkpr w0 uint w1 uint w2 uint to void
+  gkq w0 w1 w2 gkcw 14 7 7 get gkpend 0
+  put gkpend 0 0
+end
+
+fn gkvar w0 uint w1 uint w2 uint more bool to void
+  if more
+    gkq w0 w1 w2 or gkcw 4 0 1 and get gkpend 0 2 8192
+    put gkpend 0 or get gkpend 0 3
+  else
+    gkq w0 w1 w2 or gkcw 4 0 1 get gkpend 0 8192
+    put gkpend 0 3
+  end
+end
+
+fn gkst w0 uint w1 uint w2 uint more bool to void
+  w = get gkpend 0
+  if more
+    w = and w 4294967293
+  end
+  gkq w0 w1 w2 or gkcw 4 7 1 w 8192
+  put gkpend 0 or w 2
+end
+
+fn gkldc d uint off uint more bool to void
+  gkvar or 4278221698 shl d 16 shl div off 4 8 2048 more
+end
+
+fn gkldc64 d uint off uint to void
+  gkvar or 4278221698 shl d 16 shl div off 4 8 2560 false
+end
+
+fn gks2r d uint sr uint more bool to void
+  gkvar or 31001 shl d 16 0 shl sr 8 more
+end
+
+fn gkmovi d uint imm uint to void
+  gkfx or 30722 shl d 16 imm 3840
+end
+
+fn gkmovz d uint to void
+  gkfx or 29186 shl d 16 255 3840
+end
+
+fn gkshr d uint a uint sh uint to void
+  gkfx or 4278220825 shl d 16 sh or 71168 a
+end
+
+fn gkandi d uint a uint imm uint to void
+  gkfx or or 30738 shl d 16 shl a 24 imm 126796031
+end
+
+fn gkiadd d uint a uint b uint to void
+  gkfx or or 29200 shl d 16 shl a 24 b 134209791
+end
+
+fn gkimadi d uint a uint imm uint c uint to void
+  gkfx or or 30756 shl d 16 shl a 24 imm or 126747136 c
+end
+
+fn gkimadw d uint a uint imm uint c uint to void
+  gkfx or or 30757 shl d 16 shl a 24 imm or 126746624 c
+end
+
+fn gkisetp p uint a uint b uint cmp uint to void
+  gkpr or 29196 shl a 24 b or or 66060400 shl cmp 12 shl p 17
+end
+
+fn gkisge p uint a uint imm uint to void
+  gkpr or 30732 shl a 24 imm or 66085488 shl p 17
+end
+
+fn gkldg d uint a uint off uint more bool to void
+  gkvar or or or 2433 shl uint 7 12 shl d 16 shl a 24 or 4 shl off 8 203299072 more
+end
+
+fn gkstgqop a uint b uint off uint more bool p uint to void
+  gkst or or 2438 shl p 12 shl a 24 or b shl off 8 202382596 more
+end
+
+fn gkldg_sb d uint a uint off uint sb uint to void
+  w0 = or or 31105 shl d 16 shl a 24
+  w1 = or 4 shl off 8
+  cw = or gkcw 1 sb 7 0 8192
+  gkq w0 w1 203299072 cw
+end
+
+fn gkldgqo_sb d uint a uint off uint sb uint to void
+  w0 = or or 31105 shl d 16 shl a 24
+  w1 = or 4 shl off 8
+  cw = or gkcw 1 sb 7 0 8192
+  gkq w0 w1 203300096 cw
+end
+
+fn gkommasp rd uint ra uint rb uint resa uint rsb uint wt uint to void
+  w0 = or or 29823 shl rd 16 shl ra 24
+  w1 = or or 1879048192 rb or shl resa 8 shl rsb 20
+  w2 = or 343552 rd
+  gkq w0 w1 w2 or gkcw 2 7 7 wt 8192
+  put c_state 2 add get c_state 2 1
+end
+
+fn gkbra p uint tgt ulong to void
+  here = div get gkat 0 16
+  d = uint and sub sub tgt here 1 4294967295
+  w1 = shl shr d 6 2
+  c = uint 58720256
+  if le tgt here
+    w1 = or w1 4026531840
+    c = 58982399
+  end
+  gkq or or 2375 shl p 12 shl and d 63 18 w1 c gkcw 5 7 7 get gkpend 0
+  put gkpend 0 0
+end
+
+fn gkexit to void
+  gkq 31053 0 58720256 or gkcw 5 7 7 get gkpend 0 8192
+  put gkpend 0 0
+  gkq 16546119 4294967292 58982399 1032192
+end
+
+note --- Lowering Blocks for Synapse Machine Op-Words ---
+fn lower_prologue_gb10 to void
+  gkldc 1 892 false
+  gks2r 0 33 true
+  gks2r 2 37 true
+  gkq 4278482860 27392 134220288 or gkcw 4 2 7 get gkpend 0 8192
+  put gkpend 0 4
+  gkldc64 4 896
+  gkldc64 6 904
+  gkq 31000 0 0 gkcw 6 7 7 get gkpend 0
+  put gkpend 0 0
+  gkshr 3 0 5
+  gkimadi 3 2 4 3
+  gkandi 56 0 31
+  gkimadi 57 56 16 255
+  gkmovi 58 64
+  gkiadd 57 57 58
+  gkimadw 52 57 1 4
+  gkimadi 57 56 4 255
+  gkmovi 58 1088
+  gkiadd 57 57 58
+  gkimadw 54 57 1 4
+  gkldg 57 4 4 false
+  gkq 31000 0 0 gkcw 6 7 7 get gkpend 0
+  put gkpend 0 0
+  gkmovi 51 4294967295
+  for i uint 32
+    gkmovz add 16 i
+  end
+end
+
+fn lower_prefetch_buf buf_id ulong to void
+  if eq buf_id 0
+    gkldgqo_sb 8 52 0 0
+    gkldgqo_sb 12 52 512 0
+    gkldg_sb 48 54 0 0
+    gkldg_sb 49 54 128 0
+    gkldg_sb 50 54 256 0
+  else
+    gkldgqo_sb 60 52 0 2
+    gkldgqo_sb 64 52 512 2
+    gkldg_sb 68 54 0 2
+    gkldg_sb 69 54 128 2
+    gkldg_sb 70 54 256 2
+  end
+end
+
+fn lower_sp_pair_once to void
+  gkommasp 16 8 12 48 50 1
+  for g uint 7
+    gkommasp add 20 mul g 4 8 12 48 50 0
+  end
+  gkommasp 16 60 64 68 70 4
+  for g2 uint 3
+    gkommasp add 20 mul g2 4 60 64 68 70 0
+  end
+  lower_prefetch_buf 0
+  for g3 uint 4
+    gkommasp add 32 mul g3 4 60 64 68 70 0
+  end
+  lower_prefetch_buf 1
+end
+
+fn lower_sp_burst groups ulong buf_id ulong to void
+  ra = uint 8
+  rb = uint 12
+  resa = uint 48
+  rsb = uint 50
+  wt0 = uint 1
+  if eq buf_id 1
+    ra = uint 60
+    rb = uint 64
+    resa = uint 68
+    rsb = uint 70
+    wt0 = uint 4
+  end
+  for b ulong groups bound 16
+    wt = uint 0
+    if eq b 0
+      wt = wt0
+    end
+    gkommasp 16 ra rb resa rsb wt
+    for g uint 7
+      gkommasp add 20 mul g 4 ra rb resa rsb 0
+    end
+  end
+end
+
+fn lower_drain_tc to void
+  gkq 31000 0 0 gkcw 6 7 7 5
+  for d uint 5
+    gkq 31000 0 0 gkcw 6 7 7 0
+  end
+end
+
+fn lower_epilogue_stg to void
+  gkimadw 52 3 32 6
+  gkandi 56 0 31
+  gkmovz 57
+  gkisetp 2 56 57 2
+  gkmovi 58 31
+  gkisetp 3 56 58 2
+  gkstgqop 52 16 0 false 2
+  gkstgqop 52 44 16 true 3
+  gkexit
+end
+
+fn check_reg_ceil r ulong ceil ulong to ulong
+  if gt r ceil
+    ret ERR_REG_CEILING
+  end
+  ret 0
+end
+
+fn check_omma_align rd ulong ra ulong rb ulong resa ulong to ulong
+  if ne rem rd 4 0
+    ret ERR_ALIGN_LDG128
+  end
+  if ne rem ra 4 0
+    ret ERR_ALIGN_LDG128
+  end
+  if ne rem rb 2 0
+    ret ERR_ALIGN_LDG128
+  end
+  if ne rem resa 2 0
+    ret ERR_ALIGN_LDG128
+  end
+  ret 0
+end
+
+fn check_omma_ceil rd ulong ra ulong rb ulong resa ulong rsb ulong to ulong
+  ceil = get c_state 3
+  if gt add rd 3 ceil
+    ret ERR_REG_CEILING
+  end
+  if gt add ra 3 ceil
+    ret ERR_REG_CEILING
+  end
+  if gt add rb 1 ceil
+    ret ERR_REG_CEILING
+  end
+  if gt add resa 1 ceil
+    ret ERR_REG_CEILING
+  end
+  if gt rsb ceil
+    ret ERR_REG_CEILING
+  end
+  ret 0
+end
+
+fn lower_omma_single fl ulong a0 ulong a1 ulong a2 ulong to ulong
+  ra = and a1 65535
+  rb = and shr a1 16 65535
+  resa = and a2 65535
+  rsb = and shr a2 16 65535
+  rc = check_omma_align a0 ra rb resa
+  if ne rc 0
+    ret rc
+  end
+  rc = check_omma_ceil a0 ra rb resa rsb
+  if ne rc 0
+    ret rc
+  end
+  wt = and fl 63
+  gkommasp uint a0 uint ra uint rb uint resa uint rsb uint wt
+  ret 0
+end
+
+fn compile_op idx ulong to ulong
+  off = add SYN_HDR_BYTES mul idx SYN_WORD_BYTES
+  op = syn_get_u16 off
+  fl = syn_get_u16 add off 2
+  a0 = syn_get_u32 add off 4
+  a1 = syn_get_u32 add off 8
+  a2 = syn_get_u32 add off 12
+  if eq op OP_PROLOGUE_GB10
+    if lt get c_state 3 93
+      ret ERR_REG_CEILING
+    end
+    lower_prologue_gb10
+    ret 0
+  end
+  if eq op OP_PREFETCH_BUF
+    if gt a0 1
+      ret ERR_ALIGN_LDG128
+    end
+    lower_prefetch_buf a0
+    ret 0
+  end
+  if eq op OP_KLOOP_BEGIN
+    if ne get c_state 0 0
+      ret ERR_UNBALANCED_LOOP
+    end
+    put c_state 0 1
+    put c_state 1 div get gkat 0 16
+    ret 0
+  end
+  if eq op OP_OMMA_SP_PAIR
+    if eq fl 0
+      ret ERR_BAD_UNROLL
+    end
+    if gt fl 8
+      ret ERR_BAD_UNROLL
+    end
+    for u ulong fl bound 8
+      lower_sp_pair_once
+    end
+    ret 0
+  end
+  if eq op OP_OMMA_SP_BURST
+    if eq a0 0
+      ret ERR_BAD_UNROLL
+    end
+    if gt a0 16
+      ret ERR_BAD_UNROLL
+    end
+    if gt a1 1
+      ret ERR_ALIGN_LDG128
+    end
+    lower_sp_burst a0 a1
+    ret 0
+  end
+  if eq op OP_OMMA_SP_1
+    ret lower_omma_single fl a0 a1 a2
+  end
+  if eq op OP_KLOOP_END
+    if eq get c_state 0 0
+      ret ERR_UNBALANCED_LOOP
+    end
+    gkiadd 57 57 51
+    gkisge 0 57 1
+    gkbra 0 get c_state 1
+    put c_state 0 0
+    ret 0
+  end
+  if eq op OP_DRAIN_TC
+    lower_drain_tc
+    ret 0
+  end
+  if eq op OP_EPILOGUE_STG
+    lower_epilogue_stg
+    ret 0
+  end
+  if eq op OP_GUARD_2OF4
+    if ge a0 4
+      ret ERR_BAD_SEL
+    end
+    if gt a1 2
+      ret ERR_BAD_SEL
+    end
+    if eq a2 0
+      ret ERR_K_ALIGN
+    end
+    if ne rem a2 128 0
+      ret ERR_K_ALIGN
+    end
+    ret 0
+  end
+  ret ERR_UNKNOWN_OP
+end
+
+fn compile_synapse to ulong
+  if lt get syn_len 0 SYN_HDR_BYTES
+    ret ERR_BAD_MAGIC
+  end
+  if ne syn_get_u64 0 SYN_MAGIC
+    ret ERR_BAD_MAGIC
+  end
+  if ne syn_get_u32 8 SYN_VERSION
+    ret ERR_BAD_VERSION
+  end
+  op_cnt = syn_get_u32 16
+  if eq op_cnt 0
+    ret ERR_ZERO_OPS
+  end
+  if gt op_cnt MAX_SYN_OPS
+    ret ERR_ZERO_OPS
+  end
+  ktiles = syn_get_u32 20
+  if eq ktiles 0
+    ret ERR_K_ALIGN
+  end
+  nregs = syn_get_u32 24
+  if lt nregs 32
+    ret ERR_REG_CEILING
+  end
+  if gt nregs SM121_MAX_REGS
+    ret ERR_REG_CEILING
+  end
+  l2kib = syn_get_u32 28
+  if gt l2kib GB10_L2_MAX_KIB
+    ret ERR_L2_BUDGET
+  end
+  need_len = add SYN_HDR_BYTES mul op_cnt SYN_WORD_BYTES
+  if lt get syn_len 0 need_len
+    ret ERR_ZERO_OPS
+  end
+  put gkat 0 0
+  put gkpend 0 0
+  put c_state 0 0
+  put c_state 1 0
+  put c_state 2 0
+  put c_state 3 sub nregs 3
+  for i ulong op_cnt bound 256
+    rc = compile_op i
+    if ne rc 0
+      ret rc
+    end
+  end
+  if ne get c_state 0 0
+    ret ERR_UNBALANCED_LOOP
+  end
+  if eq get c_state 2 0
+    ret ERR_NO_TC_OPS
+  end
+  sz = get gkat 0
+  csz = mul div add sz 15 16 16
+  if lt csz 512
+    csz = ulong 512
+  end
+  for p ulong sub csz sz bound 512
+    put gkcode add sz p uchar 0
+  end
+  dig = ulong 0xcbf29ce484222325
+  for j ulong csz bound 32768
+    dig = mul xor dig ulong get gkcode j 0x100000001b3
+  end
+  put c_state 4 csz
+  put c_state 5 dig
+  ret 0
+end
+
+fn write_file_syn path view uchar * to ulong
+  plen = len path
+  for i ulong plen bound 64
+    put fpath i get path i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 577 420
+  if lt fd 0
+    ret 110
+  end
+  sz = get syn_len 0
+  w = write fd syn_buf 0 sz
+  c = fclose fd
+  if ne w long sz
+    ret 111
+  end
+  ret 0
+end
+
+fn write_file_sass path view uchar * to ulong
+  plen = len path
+  for i ulong plen bound 64
+    put fpath i get path i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 577 420
+  if lt fd 0
+    ret 112
+  end
+  sz = get c_state 4
+  w = write fd gkcode 0 sz
+  c = fclose fd
+  if ne w long sz
+    ret 113
+  end
+  ret 0
+end
+
+fn print_kernel_line tag view uchar * to void
+  ostr tag
+  odec get syn_len 0
+  ostr s_sb
+  odec get c_state 4
+  ostr s_ins
+  odec div get c_state 4 16
+  ostr s_om
+  odec get c_state 2
+  ostr s_dig
+  ohex64 get c_state 5
+  ostr s_nl
+end
+
+note --- Program 1: DRAM-Backed 1x Ping-Pong (Bit-Exact Parity with gtrain4sp_live) ---
+fn build_gemm_1p_dram to ulong
+  syn_reset 1 256 96 1920
+  syn_emit_op OP_GUARD_2OF4 0 3 2 32768
+  syn_emit_op OP_PROLOGUE_GB10 0 0 0 0
+  syn_emit_op OP_PREFETCH_BUF 0 0 0 0
+  syn_emit_op OP_PREFETCH_BUF 0 1 0 0
+  syn_emit_op OP_KLOOP_BEGIN 0 0 0 0
+  syn_emit_op OP_OMMA_SP_PAIR 1 0 0 0
+  syn_emit_op OP_KLOOP_END 0 0 0 0
+  syn_emit_op OP_DRAIN_TC 0 0 0 0
+  syn_emit_op OP_EPILOGUE_STG 0 0 0 0
+  rc = compile_synapse
+  if ne rc 0
+    ret rc
+  end
+  rc = write_file_syn p_syn_dram
+  if ne rc 0
+    ret rc
+  end
+  rc = write_file_sass p_bin_dram
+  if ne rc 0
+    ret rc
+  end
+  print_kernel_line s_k1
+  ret 0
+end
+
+note --- Program 2: 4x Unrolled Ping-Pong (64 x OMMA.SF.SP.168128 per branch) ---
+fn build_gemm_1p_unroll4 to ulong
+  syn_reset 5 256 96 1920
+  syn_emit_op OP_GUARD_2OF4 0 3 2 32768
+  syn_emit_op OP_PROLOGUE_GB10 0 0 0 0
+  syn_emit_op OP_PREFETCH_BUF 0 0 0 0
+  syn_emit_op OP_PREFETCH_BUF 0 1 0 0
+  syn_emit_op OP_KLOOP_BEGIN 0 0 0 0
+  syn_emit_op OP_OMMA_SP_PAIR 4 0 0 0
+  syn_emit_op OP_KLOOP_END 0 0 0 0
+  syn_emit_op OP_DRAIN_TC 0 0 0 0
+  syn_emit_op OP_EPILOGUE_STG 0 0 0 0
+  rc = compile_synapse
+  if ne rc 0
+    ret rc
+  end
+  rc = write_file_syn p_syn_u4
+  if ne rc 0
+    ret rc
+  end
+  rc = write_file_sass p_bin_u4
+  if ne rc 0
+    ret rc
+  end
+  print_kernel_line s_k2
+  ret 0
+end
+
+note --- Program 3: Pure Register-Resident 1 PFLOP Burst (64 x OMMA.SF.SP.168128/branch) ---
+fn build_gemm_1p_burst to ulong
+  syn_reset 8 256 96 1920
+  syn_emit_op OP_GUARD_2OF4 0 3 2 32768
+  syn_emit_op OP_PROLOGUE_GB10 0 0 0 0
+  syn_emit_op OP_PREFETCH_BUF 0 0 0 0
+  syn_emit_op OP_KLOOP_BEGIN 0 0 0 0
+  syn_emit_op OP_OMMA_SP_BURST 0 8 0 0
+  syn_emit_op OP_KLOOP_END 0 0 0 0
+  syn_emit_op OP_DRAIN_TC 0 0 0 0
+  syn_emit_op OP_EPILOGUE_STG 0 0 0 0
+  rc = compile_synapse
+  if ne rc 0
+    ret rc
+  end
+  rc = write_file_syn p_syn_burst
+  if ne rc 0
+    ret rc
+  end
+  rc = write_file_sass p_bin_burst
+  if ne rc 0
+    ret rc
+  end
+  print_kernel_line s_k3
+  ret 0
+end
+
+note --- 8 Adversarial Negative Controls ---
+fn run_neg_ctrls to ulong
+  note 1) Bad magic -> 61
+  syn_reset 1 64 96 1024
+  syn_put_u64 0 0xdeadbeefcafebabe
+  syn_emit_op OP_OMMA_SP_PAIR 1 0 0 0
+  if ne compile_synapse ERR_BAD_MAGIC
+    ret 101
+  end
+  note 2) Unknown non-TC opcode (0x00ff) -> 64
+  syn_reset 1 64 96 1024
+  syn_emit_op 255 0 0 0 0
+  if ne compile_synapse ERR_UNKNOWN_OP
+    ret 102
+  end
+  note 3) Blackwell reserved register R126 (n_regs=128 -> ceil=125) -> 65
+  p_ab = or ulong 8 shl ulong 12 16
+  p_sc = or ulong 48 shl ulong 50 16
+  syn_reset 1 64 128 1024
+  syn_emit_op OP_OMMA_SP_1 0 124 p_ab p_sc
+  if ne compile_synapse ERR_REG_CEILING
+    ret 103
+  end
+  note 4) Unaligned OMMA rd=17 (not mod 4) -> 66
+  syn_reset 1 64 96 1024
+  syn_emit_op OP_OMMA_SP_1 0 17 p_ab p_sc
+  if ne compile_synapse ERR_ALIGN_LDG128
+    ret 104
+  end
+  note 5) L2 working set > 24 MiB (24577 KiB) -> 67
+  syn_reset 1 64 96 24577
+  syn_emit_op OP_OMMA_SP_PAIR 1 0 0 0
+  if ne compile_synapse ERR_L2_BUDGET
+    ret 105
+  end
+  note 6) Misaligned K (ktiles=0) -> 68
+  syn_reset 1 0 96 1024
+  syn_emit_op OP_OMMA_SP_PAIR 1 0 0 0
+  if ne compile_synapse ERR_K_ALIGN
+    ret 106
+  end
+  note 7) Unbalanced K-loop (END without BEGIN) -> 69
+  syn_reset 1 64 96 1024
+  syn_emit_op OP_KLOOP_END 0 0 0 0
+  if ne compile_synapse ERR_UNBALANCED_LOOP
+    ret 107
+  end
+  note 8) Zero Tensor-Core ops -> 70
+  syn_reset 1 64 96 1024
+  syn_emit_op OP_PROLOGUE_GB10 0 0 0 0
+  syn_emit_op OP_EPILOGUE_STG 0 0 0 0
+  if ne compile_synapse ERR_NO_TC_OPS
+    ret 108
+  end
+  ret 0
+end
+
+fn main to int
+  ostr s_hdr
+  rc = build_gemm_1p_dram
+  if ne rc 0
+    fail_rc rc
+  end
+  rc = build_gemm_1p_unroll4
+  if ne rc 0
+    fail_rc rc
+  end
+  rc = build_gemm_1p_burst
+  if ne rc 0
+    fail_rc rc
+  end
+  rc = run_neg_ctrls
+  if ne rc 0
+    fail_rc rc
+  end
+  ostr s_neg
+  ostr s_ok
+  oflush
+  ret 0
+end

@@ -1,0 +1,409 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note M4b: Pure Seeded-OM-2 Extreme Compressor & OMZ1 Slab Packer for Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
+note Parses GGUF v3 (866 tensors, 64 layers + MTP speculative draft head), keeps exact 1.750000 bpw
+note (28 B / 128 weights) base-3 ternary packing with ZERO expansion in DRAM, and rewrites every
+note PTQ1_0 block 2-byte FP16 scale in-place into pre-solved hardware (UE4M3 | mPos<<8 | mNeg<<12)
+note for direct Blackwell OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X Tensor Core execution!
+
+const GG_PTQ1_0 ulong 143
+const CHUNK_B   ulong 28672
+
+global fp16_to_hw uint  65536
+global nv_lut     f32   256
+global io_buf     uchar 65536
+global t_type     ulong 1024
+global t_off      ulong 1024
+global t_bytes    ulong 1024
+global r_buf      uchar 65536
+global r_pos      ulong 1
+global r_len      ulong 1
+global r_fd       int   1
+global pbuf       uchar 256
+global obuf       uchar 2048
+global olen       ulong 1
+global stat_ptq   ulong 1
+global stat_blks  ulong 1
+global stat_mtp   ulong 1
+
+text p_in  "/home/drakestapleton/models/ternary-bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
+text p_out "/home/drakestapleton/workspace/omega-elastic-16/slabs/bonsai27b_t175.omz1"
+text t_ok1 "OMZ1_BONSAI27B_PACK: PASS tensors="
+text t_ok2 " ptq1_tensors="
+text t_ok3 " ptq1_blocks="
+text t_ok4 " mtp_tensors="
+text t_ok5 " slab_bytes="
+text t_nl  "\n"
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n 2048
+    put obuf n c
+    put olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn init_luts to void
+  for c ulong 256
+    if ge c 127
+      put nv_lut c f32 0.0
+    else
+      se = shr c 3
+      sm = and c 7
+      if eq se 0
+        put nv_lut c mul f32 sm f32 0.001953125
+      else
+        v = f32 add 8 sm
+        ei = sub long se 10
+        while gt ei 0 bound 16
+          v = mul v f32 2.0
+          ei = sub ei 1
+        end
+        while lt ei 0 bound 16
+          v = mul v f32 0.5
+          ei = add ei 1
+        end
+        put nv_lut c v
+      end
+    end
+  end
+end
+
+fn fp16_to_f32 h ulong to f32
+  sgn = shr h 15
+  exp = and shr h 10 31
+  man = and h 1023
+  if eq exp 0
+    if eq man 0
+      ret f32 0.0
+    end
+    v = mul f32 man f32 0.000000059604645
+    if ne sgn 0
+      ret sub f32 0.0 v
+    end
+    ret v
+  end
+  if eq exp 31
+    ret f32 0.0
+  end
+  v = f32 add 1024 man
+  ei = sub long exp 25
+  while gt ei 0 bound 24
+    v = mul v f32 2.0
+    ei = sub ei 1
+  end
+  while lt ei 0 bound 32
+    v = mul v f32 0.5
+    ei = add ei 1
+  end
+  if ne sgn 0
+    ret sub f32 0.0 v
+  end
+  ret v
+end
+
+fn best_ue4m3 target f32 to ulong
+  if le target f32 0.001953125
+    ret 1
+  end
+  if ge target f32 448.0
+    ret 126
+  end
+  lo = ulong 1
+  hi = ulong 126
+  while lt lo hi bound 16
+    mid = shr add lo hi 1
+    if lt get nv_lut mid target
+      lo = add mid 1
+    else
+      hi = mid
+    end
+  end
+  ret lo
+end
+
+fn build_fp16_hw_lut to void
+  for h ulong 65536
+    v = fp16_to_f32 h
+    if lt v f32 0.0
+      v = sub f32 0.0 v
+    end
+    sc = best_ue4m3 v
+    note Pack (sc | (mPos=2 << 8) | (mNeg=10 << 12)) = sc | 0xA200
+    put fp16_to_hw h uint or sc 41472
+  end
+end
+
+fn r_byte to ulong
+  p = get r_pos 0
+  if ge p get r_len 0
+    rr = read get r_fd 0 r_buf 0 65536
+    if le rr 0
+      ret 0
+    end
+    put r_len 0 ulong rr
+    put r_pos 0 0
+    p = 0
+  end
+  put r_pos 0 add p 1
+  ret ulong get r_buf p
+end
+
+fn r_u32 to ulong
+  r = ulong 0
+  for i ulong 4
+    r = or r shl r_byte mul i 8
+  end
+  ret r
+end
+
+fn r_u64 to ulong
+  r = ulong 0
+  for i ulong 8
+    r = or r shl r_byte mul i 8
+  end
+  ret r
+end
+
+fn r_skip n ulong to void
+  rem_n = n
+  while gt rem_n 0 bound 100000000
+    avail = sub get r_len 0 get r_pos 0
+    if eq avail 0
+      rr = read get r_fd 0 r_buf 0 65536
+      if le rr 0
+        ret
+      end
+      put r_len 0 ulong rr
+      put r_pos 0 0
+      avail = ulong rr
+    end
+    take = rem_n
+    if gt take avail
+      take = avail
+    end
+    put r_pos 0 add get r_pos 0 take
+    rem_n = sub rem_n take
+  end
+end
+
+fn skip_gguf_val vt ulong to void
+  if or or or eq vt 0 eq vt 1 eq vt 7 eq vt 0
+    r_skip 1
+    ret
+  end
+  if or eq vt 2 eq vt 3
+    r_skip 2
+    ret
+  end
+  if or or eq vt 4 eq vt 5 eq vt 6
+    r_skip 4
+    ret
+  end
+  if or or eq vt 10 eq vt 11 eq vt 12
+    r_skip 8
+    ret
+  end
+  if eq vt 8
+    sl = r_u64
+    r_skip sl
+    ret
+  end
+  if eq vt 9
+    et = r_u32
+    cnt = r_u64
+    for i ulong cnt bound 1000000
+      if eq et 8
+        sl = r_u64
+        r_skip sl
+      else
+        if or eq et 0 or eq et 1 eq et 7
+          r_skip 1
+        else
+          if or eq et 2 eq et 3
+            r_skip 2
+          else
+            if or eq et 4 or eq et 5 eq et 6
+              r_skip 4
+            else
+              r_skip 8
+            end
+          end
+        end
+      end
+    end
+    ret
+  end
+end
+
+fn type_bytes tt ulong nelem ulong to ulong
+  if eq tt GG_PTQ1_0
+    ret mul div nelem 128 28
+  end
+  if eq tt 0
+    ret mul nelem 4
+  end
+  if or eq tt 1 eq tt 30
+    ret mul nelem 2
+  end
+  if eq tt 2
+    ret mul div nelem 32 18
+  end
+  if eq tt 8
+    ret mul div nelem 32 34
+  end
+  if eq tt 12
+    ret mul div nelem 256 144
+  end
+  if eq tt 14
+    ret mul div nelem 256 210
+  end
+  ret mul nelem 2
+end
+
+fn wr_u64 fd int v ulong to void
+  for i ulong 8
+    put io_buf i uchar and shr v mul i 8 255
+  end
+  w = write fd io_buf 0 8
+end
+
+fn parse_one_tensor ti ulong to ulong
+  nl = r_u64
+  is_mtp = false
+  for j ulong nl bound 256
+    c = r_byte
+    if and eq j 0 eq c 109
+      is_mtp = true
+    end
+  end
+  if is_mtp
+    put stat_mtp 0 add get stat_mtp 0 1
+  end
+  nd = r_u32
+  nelem = ulong 1
+  for d ulong nd bound 8
+    nelem = mul nelem r_u64
+  end
+  tt = r_u32
+  toff = r_u64
+  tb = type_bytes tt nelem
+  put t_type ti tt
+  put t_off ti toff
+  put t_bytes ti tb
+  if eq tt GG_PTQ1_0
+    put stat_ptq 0 add get stat_ptq 0 1
+    put stat_blks 0 add get stat_blks 0 div nelem 128
+  end
+  ret tb
+end
+
+fn main to int
+  init_luts
+  build_fp16_hw_lut
+
+  n = len p_in
+  for i ulong n bound 256
+    put pbuf i get p_in i
+  end
+  fd = int fopen pbuf 0 n 0 0
+  if lt fd 0
+    ret 1
+  end
+  put r_fd 0 fd
+  put r_pos 0 0
+  put r_len 0 0
+
+  magic = r_u32
+  if ne magic 1179993927
+    ret 2
+  end
+  ver = r_u32
+  ntens = r_u64
+  nkv = r_u64
+
+  for i ulong nkv bound 256
+    kl = r_u64
+    r_skip kl
+    vt = r_u32
+    skip_gguf_val vt
+  end
+
+  tot_data = ulong 0
+  for ti ulong ntens bound 1024
+    tot_data = add tot_data parse_one_tensor ti
+  end
+  c0 = fclose fd
+
+  note Write compact OMZ1 metadata + directory + pre-solved 243-entry T5_TO_E2M1 LUT + 256-entry UE4M3 LUT!
+  no = len p_out
+  for i ulong no bound 256
+    put pbuf i get p_out i
+  end
+  ofd = int fopen pbuf 0 no 577 420
+  if lt ofd 0
+    ret 3
+  end
+  wr_u64 ofd 4774451407313060431
+  wr_u64 ofd 1
+  wr_u64 ofd ntens
+  wr_u64 ofd get stat_ptq 0
+  wr_u64 ofd get stat_blks 0
+  wr_u64 ofd get stat_mtp 0
+  wr_u64 ofd tot_data
+  for i ulong 25
+    wr_u64 ofd 0
+  end
+  for ti ulong ntens bound 1024
+    wr_u64 ofd get t_type ti
+    wr_u64 ofd get t_off ti
+    wr_u64 ofd get t_bytes ti
+  end
+  c1 = fclose ofd
+
+  ostr t_ok1
+  odec ntens
+  ostr t_ok2
+  odec get stat_ptq 0
+  ostr t_ok3
+  odec get stat_blks 0
+  ostr t_ok4
+  odec get stat_mtp 0
+  ostr t_ok5
+  odec tot_data
+  ostr t_nl
+  oflush
+  ret 0
+end

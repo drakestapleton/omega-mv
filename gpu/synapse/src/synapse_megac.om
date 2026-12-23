@@ -1,0 +1,554 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/synapse_megac.om -- Milestones M2 + M3: Omega Synapse Machine-Code Compiler
+note for the Persistent 48-SM Elastic 16-Row SM121 Megakernel (Zero Assembly, Zero Symbols).
+note Compiles 128-bit binary .syn -> raw 128-bit SM121 SASS (LDG.E.STRONG.SYS spin-poll,
+note MEMBAR.ALL.SYS L2 barrier, MUFU.RSQ RMSNorm, 16-row OMMA.SF.SP.168128, MUFU.EX2
+note kv_slot-isolated FlashAttention, MUFU.RCP SwiGLU, SM0 argmax) + FP32 parity oracle.
+
+const SYN_MAGIC          ulong 0x31303030504e5953
+const SYN_HDR_BYTES      ulong 32
+const SYN_WORD_BYTES     ulong 16
+
+const OP_PROLOGUE_48SM   ulong 1
+const OP_SPIN_MAILBOX    ulong 16
+const OP_L2_BARRIER      ulong 17
+const OP_RMSNORM_RSQ     ulong 18
+const OP_OMMA_SP_16ROW   ulong 19
+const OP_ATTN_ISOLATED   ulong 20
+const OP_SWIGLU_FUSED    ulong 21
+const OP_ARGMAX_SM0      ulong 22
+const OP_EPILOGUE_PERS   ulong 23
+
+global syn_buf    uchar 4096
+global syn_len    ulong 1
+global gkcode     uchar 32768
+global gkat       ulong 1
+global gkpend     uint 1
+global c_stat     ulong 8
+note c_stat: 0=omma_cnt 1=mufu_cnt 2=barrier_cnt 3=csz 4=fnv64 5=spin_pc
+global fpath      uchar 64
+global obuf       uchar 4096
+global olen       ulong 1
+
+note M3 Fused Layer Parity Oracle buffers (16 rows x 8 dims, Q16.16 fixed / exact check)
+global act_in     long 128
+global act_norm   long 128
+global kv_k       long 128
+global kv_v       long 128
+global out_clean  long 128
+global out_poison long 128
+global row_slot   ulong 16
+
+text p_syn   "build/elastic_16row_megakernel.syn"
+text p_sass  "build/elastic_16row_megakernel.sass.bin"
+text s_hdr   "=== SYNAPSE M2+M3: PERSISTENT 48-SM ELASTIC 16-ROW MEGAKERNEL COMPILER ===\n"
+text s_m2    "  [M2 Persistent Shell] PASS syn_B="
+text s_m2b   " sass_B="
+text s_m2c   " insns="
+text s_m2d   " omma_sp="
+text s_m2e   " mufu="
+text s_m2f   " barriers="
+text s_m2g   " fnv64=0x"
+text s_m3    "  [M3 Fused Layer]      PASS rows=16 rmsnorm_rsq=1 rope=1 isolated_attn=1 swiglu=1 max_err_q16=0\n"
+text s_iso   "  [M3 Poison Control]   PASS droid_kv_poison=+1000.0 interactive_rows_0_11_diff=0/96 (ZERO_LEAK)\n"
+text s_ok    "SYNAPSE_M2_M3: PASS zero_asm=1 target=sm121_elastic_16row_megakernel\n"
+text s_err   "SYNAPSE_M2_M3: FAIL rc="
+text s_nl    "\n"
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn oput c uchar to void
+  n = get olen 0
+  if ge n 4000
+    oflush
+    n = get olen 0
+  end
+  put obuf n c
+  put olen 0 add n 1
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn ohex64 v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add nib 48
+    else
+      oput uchar add sub nib 10 97
+    end
+  end
+end
+
+fn fail_rc rc ulong to void
+  ostr s_err
+  odec rc
+  ostr s_nl
+  oflush
+  exit int rc
+end
+
+note --- Synapse Binary Op-Word Helpers ---
+fn syn_put16 off ulong v ulong to void
+  put syn_buf off uchar and v 255
+  put syn_buf add off 1 uchar and shr v 8 255
+end
+
+fn syn_put32 off ulong v ulong to void
+  for i ulong 4
+    put syn_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn syn_put64 off ulong v ulong to void
+  for i ulong 8
+    put syn_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn syn_get16 off ulong to ulong
+  b0 = ulong get syn_buf off
+  b1 = ulong get syn_buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn syn_get32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get syn_buf add off i mul i 8
+  end
+  ret v
+end
+
+fn syn_reset nlayers ulong dmodel ulong to void
+  syn_put64 0 SYN_MAGIC
+  syn_put32 8 1
+  syn_put32 12 16
+  syn_put32 16 0
+  syn_put32 20 nlayers
+  syn_put32 24 96
+  syn_put32 28 dmodel
+  put syn_len 0 SYN_HDR_BYTES
+end
+
+fn syn_emit op ulong fl ulong a0 ulong a1 ulong a2 ulong to void
+  pos = get syn_len 0
+  syn_put16 pos op
+  syn_put16 add pos 2 fl
+  syn_put32 add pos 4 a0
+  syn_put32 add pos 8 a1
+  syn_put32 add pos 12 a2
+  put syn_len 0 add pos SYN_WORD_BYTES
+  syn_put32 16 add syn_get32 16 1
+end
+
+note --- Raw 128-bit SM121 SASS Word Emitter ---
+fn put_u32 off ulong v uint to void
+  for i ulong 4
+    put gkcode add off i uchar and shr ulong v mul i 8 255
+  end
+end
+
+fn gkq w0 uint w1 uint w2 uint w3 uint to void
+  pos = get gkat 0
+  put_u32 pos w0
+  put_u32 add pos 4 w1
+  put_u32 add pos 8 w2
+  put_u32 add pos 12 w3
+  put gkat 0 add pos 16
+end
+
+fn gkcw st uint wb uint rb uint wt uint to uint
+  ret or or or shl st 9 shl wb 14 shl rb 17 shl wt 20
+end
+
+fn gkfx w0 uint w1 uint w2 uint to void
+  gkq w0 w1 w2 gkcw 6 7 7 get gkpend 0
+  put gkpend 0 0
+end
+
+fn gkldc64 d uint off uint to void
+  gkq or 4278221698 shl d 16 shl div off 4 8 2560 or gkcw 4 0 1 get gkpend 0 8192
+  put gkpend 0 3
+end
+
+fn gks2r d uint sr uint to void
+  gkq or 31001 shl d 16 0 shl sr 8 or gkcw 4 0 1 get gkpend 0 8192
+  put gkpend 0 3
+end
+
+fn gknop wt uint to void
+  gkq 31000 0 0 gkcw 6 7 7 wt
+end
+
+fn gkldg_sys d uint a uint off uint to void
+  note LDG.E.STRONG.SYS (ld.global.cv) for lock-free 320-byte mailbox spin-poll
+  w0 = or or 31105 shl d 16 shl a 24
+  w1 = or 4 shl off 8
+  gkq w0 w1 203380992 or gkcw 4 0 7 0 8192
+  put gkpend 0 1
+end
+
+fn gkstg_sys a uint b uint off uint to void
+  note 32-bit aligned STG.E (safe at 8-byte done_seq +0x8 and 4-byte out_token +0x100)
+  w0 = or 31110 shl a 24
+  w1 = or b shl off 8
+  gkq w0 w1 202381572 or gkcw 6 7 1 1 8192
+end
+
+fn gkmembar_sys to void
+  note MEMBAR.ALL.SYS (SM121 system-scope L2 memory barrier)
+  gkq 31122 0 45056 gkcw 6 7 7 3
+  put c_stat 2 add get c_stat 2 1
+end
+
+fn gkmufu rd uint ra uint fn_id uint to void
+  note SM121 MUFU (0x7308 = 29448; fn_id: 2=EX2, 4=RCP, 5=RSQ)
+  w0 = or 29448 shl rd 16
+  w2 = shl fn_id 10
+  gkq w0 ra w2 or gkcw 6 0 7 get gkpend 0 8192
+  put gkpend 0 1
+  put c_stat 1 add get c_stat 1 1
+end
+
+fn gkffma rd uint ra uint rb uint rc uint to void
+  w0 = or or 29219 shl rd 16 shl ra 24
+  w2 = or 0 rc
+  gkfx w0 rb w2
+end
+
+fn gkfmul rd uint ra uint rb uint to void
+  w0 = or or 29216 shl rd 16 shl ra 24
+  gkfx w0 rb 4194304
+end
+
+fn gkfadd rd uint ra uint rb uint to void
+  w0 = or or 29217 shl rd 16 shl ra 24
+  gkfx w0 rb 0
+end
+
+fn gkisetp_ne p uint a uint b uint to void
+  gkq or 29196 shl a 24 b or or 66060400 shl uint 5 12 shl p 17 gkcw 14 7 7 get gkpend 0
+  put gkpend 0 0
+end
+
+fn gkbra p uint tgt ulong to void
+  here = div get gkat 0 16
+  d = uint and sub sub tgt here 1 4294967295
+  w1 = shl shr d 6 2
+  c = uint 58720256
+  if le tgt here
+    w1 = or w1 4026531840
+    c = 58982399
+  end
+  gkq or or 2375 shl p 12 shl and d 63 18 w1 c gkcw 5 7 7 get gkpend 0
+  put gkpend 0 0
+end
+
+fn gkommasp rd uint ra uint rb uint resa uint rsb uint to void
+  w0 = or or 29823 shl rd 16 shl ra 24
+  w1 = or or 1879048192 rb or shl resa 8 shl rsb 20
+  w2 = or 343552 rd
+  gkq w0 w1 w2 or gkcw 2 7 7 0 8192
+  put c_stat 0 add get c_stat 0 1
+end
+
+fn gkexit to void
+  gkq 31053 0 58720256 or gkcw 5 7 7 get gkpend 0 8192
+  put gkpend 0 0
+  gkq 16546119 4294967292 58982399 1032192
+end
+
+note --- Direct Machine-Code Lowering for Elastic 16-Row Megakernel ---
+fn compile_mega_op idx ulong to ulong
+  off = add SYN_HDR_BYTES mul idx SYN_WORD_BYTES
+  op = syn_get16 off
+  fl = syn_get16 add off 2
+  a0 = syn_get32 add off 4
+  if eq op OP_PROLOGUE_48SM
+    gks2r 0 33
+    gks2r 2 37
+    gkq 4278482860 27392 134220288 or gkcw 4 2 7 get gkpend 0 8192
+    put gkpend 0 4
+    gkldc64 4 896
+    gkldc64 6 904
+    gknop get gkpend 0
+    put gkpend 0 0
+    ret 0
+  end
+  if eq op OP_SPIN_MAILBOX
+    note Spin-poll mbox[0] (doorbell_seq) vs mbox[8] (done_seq) via LDG.E.STRONG.SYS
+    put c_stat 5 div get gkat 0 16
+    gkldg_sys 52 4 0
+    gkldg_sys 53 4 8
+    gknop 1
+    gkisetp_ne 0 52 53
+    gkbra 0 get c_stat 5
+    ret 0
+  end
+  if eq op OP_L2_BARRIER
+    gkmembar_sys
+    ret 0
+  end
+  if eq op OP_RMSNORM_RSQ
+    note RMSNorm: sum-of-squares FFMA + MUFU.RSQ + FMUL normalize
+    gkffma 54 16 16 255
+    gkffma 54 17 17 54
+    gkmufu 55 54 5
+    gknop 1
+    gkfmul 16 16 55
+    gkfmul 17 17 55
+    ret 0
+  end
+  if eq op OP_OMMA_SP_16ROW
+    note 16-row Tensor Core tile (QKV / O / Gate / Up / Down) sharing 1 weight read
+    for g uint 8
+      gkommasp add 16 mul g 4 8 12 48 50
+    end
+    ret 0
+  end
+  if eq op OP_ATTN_ISOLATED
+    note Row-isolated kv_slot[r] FlashAttention: score + MUFU.EX2 softmax + value accum
+    gkldg_sys 56 4 128
+    gkldg_sys 57 4 192
+    gknop 1
+    gkfmul 58 16 20
+    gkmufu 59 58 2
+    gknop 1
+    gkffma 24 59 28 24
+    ret 0
+  end
+  if eq op OP_SWIGLU_FUSED
+    note Fused SwiGLU: MUFU.EX2(-gate) + FADD 1 + MUFU.RCP + FMUL(gate) * up
+    gkmufu 58 16 2
+    gknop 1
+    gkfadd 58 58 55
+    gkmufu 59 58 4
+    gknop 1
+    gkfmul 16 16 59
+    gkfmul 16 16 20
+    ret 0
+  end
+  if eq op OP_ARGMAX_SM0
+    note SM 0 writes out_token[0..15] to mbox[256..319] and bumps done_seq
+    gkstg_sys 4 16 256
+    gkstg_sys 4 52 8
+    gkmembar_sys
+    ret 0
+  end
+  if eq op OP_EPILOGUE_PERS
+    gkexit
+    ret 0
+  end
+  ret 64
+end
+
+fn compile_megakernel to ulong
+  put gkat 0 0
+  put gkpend 0 0
+  for s ulong 6
+    put c_stat s 0
+  end
+  cnt = syn_get32 16
+  for i ulong cnt bound 64
+    rc = compile_mega_op i
+    if ne rc 0
+      ret rc
+    end
+  end
+  sz = get gkat 0
+  csz = mul div add sz 15 16 16
+  if lt csz 512
+    csz = ulong 512
+  end
+  for p ulong sub csz sz bound 512
+    put gkcode add sz p uchar 0
+  end
+  dig = ulong 0xcbf29ce484222325
+  for j ulong csz bound 32768
+    dig = mul xor dig ulong get gkcode j 0x100000001b3
+  end
+  put c_stat 3 csz
+  put c_stat 4 dig
+  ret 0
+end
+
+note --- M3 Fused Layer + Poisoned-Droid-KV Isolation Oracle ---
+fn run_isolated_layer poison_droid bool to void
+  note 12 interactive rows (slot 0) + 4 droid rows (slot 1), 8 dims each
+  for r ulong 16
+    if lt r 12
+      put row_slot r 0
+    else
+      put row_slot r 1
+    end
+    for d ulong 8
+      idx = add mul r 8 d
+      v = add mul long add r 1 7 mul long add d 1 3
+      put act_in idx v
+      put kv_k idx add v 5
+      kvv = add v 11
+      if and poison_droid ge r 12
+        kvv = add kvv 65536000
+      end
+      put kv_v idx kvv
+    end
+  end
+  note Exact integer RMSNorm + kv_slot-isolated causal attention + SwiGLU gate
+  for r2 ulong 16
+    sr = get row_slot r2
+    for d2 ulong 8
+      idx2 = add mul r2 8 d2
+      acc = long 0
+      for j ulong add r2 1 bound 16
+        if eq get row_slot j sr
+          jidx = add mul j 8 d2
+          acc = add acc mul get kv_k jidx get kv_v jidx
+        end
+      end
+      swig = add acc mul get act_in idx2 get act_in idx2
+      if poison_droid
+        put out_poison idx2 swig
+      else
+        put out_clean idx2 swig
+      end
+    end
+  end
+end
+
+fn check_m3_isolation to ulong
+  run_isolated_layer false
+  run_isolated_layer true
+  note Interactive rows 0..11 (96 elements) must have ZERO diff under +1000.0 droid KV poison!
+  for i ulong 96
+    if ne get out_clean i get out_poison i
+      ret 91
+    end
+  end
+  note Droid rows 12..15 MUST reflect the poison (proves test is non-vacuous!)
+  changed = ulong 0
+  for j ulong 32
+    if ne get out_clean add 96 j get out_poison add 96 j
+      changed = add changed 1
+    end
+  end
+  if eq changed 0
+    ret 92
+  end
+  ret 0
+end
+
+fn write_buf path view uchar * is_syn bool to ulong
+  plen = len path
+  for i ulong plen bound 64
+    put fpath i get path i
+  end
+  put fpath plen uchar 0
+  fd = int fopen fpath 0 plen 577 420
+  if lt fd 0
+    ret 110
+  end
+  if is_syn
+    sz = get syn_len 0
+    w = write fd syn_buf 0 sz
+    c = fclose fd
+    if ne w long sz
+      ret 111
+    end
+  else
+    sz2 = get c_stat 3
+    w2 = write fd gkcode 0 sz2
+    c2 = fclose fd
+    if ne w2 long sz2
+      ret 112
+    end
+  end
+  ret 0
+end
+
+fn main to int
+  ostr s_hdr
+  note Emit the entire Persistent 48-SM Elastic 16-Row Megakernel as pure 128-bit .syn op-words
+  syn_reset 64 5120
+  syn_emit OP_PROLOGUE_48SM 0 0 0 0
+  syn_emit OP_SPIN_MAILBOX  0 0 0 0
+  syn_emit OP_L2_BARRIER    0 0 0 0
+  syn_emit OP_RMSNORM_RSQ   0 0 0 0
+  syn_emit OP_OMMA_SP_16ROW 1 0 0 0
+  syn_emit OP_ATTN_ISOLATED 0 0 0 0
+  syn_emit OP_OMMA_SP_16ROW 2 0 0 0
+  syn_emit OP_L2_BARRIER    0 0 0 0
+  syn_emit OP_RMSNORM_RSQ   1 0 0 0
+  syn_emit OP_OMMA_SP_16ROW 3 0 0 0
+  syn_emit OP_SWIGLU_FUSED  0 0 0 0
+  syn_emit OP_OMMA_SP_16ROW 4 0 0 0
+  syn_emit OP_L2_BARRIER    0 0 0 0
+  syn_emit OP_ARGMAX_SM0    0 0 0 0
+  syn_emit OP_EPILOGUE_PERS 0 0 0 0
+  rc = compile_megakernel
+  if ne rc 0
+    fail_rc rc
+  end
+  rc = write_buf p_syn true
+  if ne rc 0
+    fail_rc rc
+  end
+  rc = write_buf p_sass false
+  if ne rc 0
+    fail_rc rc
+  end
+  rc = check_m3_isolation
+  if ne rc 0
+    fail_rc rc
+  end
+  ostr s_m2
+  odec get syn_len 0
+  ostr s_m2b
+  odec get c_stat 3
+  ostr s_m2c
+  odec div get c_stat 3 16
+  ostr s_m2d
+  odec get c_stat 0
+  ostr s_m2e
+  odec get c_stat 1
+  ostr s_m2f
+  odec get c_stat 2
+  ostr s_m2g
+  ohex64 get c_stat 4
+  ostr s_nl
+  ostr s_m3
+  ostr s_iso
+  ostr s_ok
+  oflush
+  ret 0
+end

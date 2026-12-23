@@ -1,0 +1,843 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/synapse_cudahost.om -- Pure Seeded OM-2 CUDA 13.0 Host Engine over Omega VFIO
+note Composes synapse_vram_alloc.om + synapse_zstd.om + synapse_cubin.om + synapse_qmd.om.
+note Serves /dev/shm/omega_synapse_cuda.shm (32 MiB) for libcuda.so.1 & libcudart.so.13.
+
+const CSHM_MAGIC     ulong 0x53594e4355444131
+const CSHM_SZ        ulong 33554432
+const CSHM_NAME_OFF  ulong 4096
+const CSHM_PARAM_OFF ulong 8192
+const CSHM_TMA_OUT   ulong 8704
+const CSHM_FMETA_OFF ulong 65536
+const CSHM_PAY_OFF   ulong 4194304
+
+const OP_PING           ulong 1
+const OP_MEM_ALLOC      ulong 2
+const OP_MEM_FREE       ulong 3
+const OP_MOD_LOAD       ulong 4
+const OP_MOD_GET_FUNC   ulong 5
+const OP_MOD_GET_GLOBAL ulong 6
+const OP_FUNC_SET_ATTR  ulong 7
+const OP_LAUNCH         ulong 8
+const OP_SYNC           ulong 9
+const OP_EVENT_RECORD   ulong 10
+const OP_EVENT_ELAPSED  ulong 11
+const OP_GRAPH_BEGIN    ulong 12
+const OP_GRAPH_END      ulong 13
+const OP_GRAPH_LAUNCH   ulong 14
+const OP_TMA_ENCODE     ulong 15
+const OP_GEMM           ulong 16
+
+const KSHM_MAGIC_V2  ulong 5714301938159472177
+const SZ_HELIX_RESV  ulong 8589934592
+
+text p_cshm      "/dev/shm/omega_synapse_cuda.shm"
+text p_cstop     "/tmp/omega_synapse_cuda.stop"
+text p_crdy      "/tmp/omega_synapse_cuda.ready"
+text p_kshm      "/tmp/omega_vfio_kern.shm"
+text p_vram      "/dev/shm/omega_vfio_vram.bin"
+text p_mock_vram "/tmp/omega_synapse_mock_vram.bin"
+
+text m_ch_ok   "OMEGA_SYNAPSE_CUDAHOST_READY va_base=0x"
+text m_ch_cap  " cap_mib="
+text m_ch_mock " mock="
+text m_ch_nl   "\n"
+text m_ch_err  "OMEGA_SYNAPSE_CUDAHOST_FAIL step="
+text m_ch_stop "OMEGA_SYNAPSE_CUDAHOST_STOPPED\n"
+
+note ch_st:
+note   0: cshm_h, 1: ksh_h, 2: vram_h, 3: syn_va_base, 4: syn_cap, 5: syn_foff,
+note   6: mock_mode, 7: work_va, 8: scr_va, 9: graph_arena_va, 10: launch_seq,
+note   11: last_mark_off, 12: last_want
+global ch_st        ulong 16
+global ch_slot_moff ulong 16
+global ch_slot_want ulong 16
+global ch_ev_ns     ulong 4096
+global ch_zero64k   uchar 65536
+global ch_obuf      uchar 512
+global ch_olen      ulong 1
+global ch_arg       uchar 64
+global ch_nbuf      uchar 4096
+
+fn ch_put c uchar to void
+  n = get ch_olen 0
+  if lt n 508
+    put ch_obuf n c
+    put ch_olen 0 add n 1
+  end
+end
+
+fn ch_str s view uchar * to void
+  for i ulong len s bound 128
+    ch_put get s i
+  end
+end
+
+fn ch_dec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    ch_put get d n
+  end
+end
+
+fn ch_hex64 v ulong to void
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      ch_put uchar add nib 48
+    else
+      ch_put uchar add sub nib 10 97
+    end
+  end
+end
+
+fn ch_flush to void
+  n = get ch_olen 0
+  if gt n 0
+    w = write 1 ch_obuf 0 n
+    put ch_olen 0 0
+  end
+end
+
+fn ch_ksh_rpc op ulong a0 ulong a1 ulong a2 ulong to bool
+  ksh = long get ch_st 1
+  cur = mapget ksh 8 8
+  nxt = add cur 1
+  r = mapset ksh 96 8 op
+  r = mapset ksh 104 8 a0
+  r = mapset ksh 112 8 a1
+  r = mapset ksh 120 8 a2
+  r = mapset ksh 128 8 0
+  cpufence
+  r = mapset ksh 8 8 nxt
+  cpufence
+  t0 = monons
+  done = ulong 0
+  for p ulong 200000000
+    if eq mapget ksh 16 8 nxt
+      done = ulong 1
+      break
+    end
+    if gt sub monons t0 long 5000000000
+      break
+    end
+    cpurelax
+  end
+  if eq done 0
+    ret false
+  end
+  if ne mapget ksh 80 8 0
+    ret false
+  end
+  ret true
+end
+
+fn ch_wait_vram_word moff ulong want ulong to bool
+  if or eq want 0 ne get ch_st 6 0
+    ret true
+  end
+  vh = long get ch_st 2
+  t0 = monons
+  for p ulong 200000000
+    if eq mapget vh moff 4 want
+      ret true
+    end
+    if gt sub monons t0 long 10000000000
+      ret false
+    end
+    cpurelax
+  end
+  ret false
+end
+
+fn ch_sync_gpu to bool
+  cshm = long get ch_st 0
+  want = get ch_st 12
+  if eq want 0
+    r = mapset cshm 60 4 0
+    ret true
+  end
+  ok = ch_wait_vram_word get ch_st 11 want
+  put ch_st 12 0
+  for s ulong 16
+    put ch_slot_want s 0
+  end
+  r = mapset cshm 60 4 0
+  ret ok
+end
+
+fn ch_init_mock to int
+  fd = int fopen p_mock_vram 0 len p_mock_vram 578 420
+  if lt fd 0
+    ret 11
+  end
+  for i ulong 8192
+    w = write fd ch_zero64k 0 65536
+  end
+  vh = mapnew fd 0 536870912 3 1
+  c = fclose fd
+  if le vh 0
+    ret 12
+  end
+  put ch_st 2 bitcast ulong vh
+  put ch_st 3 0x1800000000
+  put ch_st 4 536870912
+  put ch_st 5 0
+  put ch_st 6 1
+  ret 0
+end
+
+fn ch_set_arena va_base ulong cap ulong foff ulong to void
+  coh_hi = ulong 0x1780000000
+  va_end = add va_base cap
+  if and lt va_base coh_hi gt va_end add coh_hi 67108864
+    put ch_st 3 coh_hi
+    put ch_st 4 sub va_end coh_hi
+    put ch_st 5 add foff sub coh_hi va_base
+  else
+    put ch_st 3 add va_base SZ_HELIX_RESV
+    put ch_st 4 sub cap SZ_HELIX_RESV
+    put ch_st 5 add foff SZ_HELIX_RESV
+  end
+end
+
+fn ch_init_vfio to int
+  kfd = int fopen p_kshm 0 len p_kshm 2 0
+  if lt kfd 0
+    ret 21
+  end
+  ksh = mapnew kfd 0 2097152 3 1
+  kc = fclose kfd
+  if le ksh 0
+    ret 22
+  end
+  if ne mapget ksh 0 8 KSHM_MAGIC_V2
+    d = mapdrop ksh
+    ret 23
+  end
+  put ch_st 1 bitcast ulong ksh
+  if not ch_ksh_rpc 6 0 0 0
+    ret 24
+  end
+  va_base = mapget ksh 120 8
+  cap = mapget ksh 128 8
+  foff = mapget ksh 136 8
+  shm_ok = mapget ksh 144 8
+  if or eq shm_ok 0 or eq va_base 0 le cap SZ_HELIX_RESV
+    ret 25
+  end
+  ch_set_arena va_base cap foff
+  vfd = int fopen p_vram 0 len p_vram 2 0
+  if lt vfd 0
+    ret 26
+  end
+  vh = mapnew vfd get ch_st 5 get ch_st 4 3 1
+  vc = fclose vfd
+  if le vh 0
+    ret 27
+  end
+  put ch_st 2 bitcast ulong vh
+  put ch_st 6 0
+  ret 0
+end
+
+fn ch_init_cshm to int
+  cfd = int fopen p_cshm 0 len p_cshm 578 438
+  if lt cfd 0
+    ret 31
+  end
+  for i ulong 512
+    w = write cfd ch_zero64k 0 65536
+  end
+  cshm = mapnew cfd 0 CSHM_SZ 3 1
+  cc = fclose cfd
+  if le cshm 0
+    ret 32
+  end
+  put ch_st 0 bitcast ulong cshm
+  fb0 = va_free_bytes
+  r = mapset cshm 8 8 get ch_st 3
+  r = mapset cshm 16 8 get ch_st 4
+  r = mapset cshm 24 8 get ch_st 5
+  r = mapset cshm 32 8 fb0
+  r = mapset cshm 40 8 0
+  r = mapset cshm 48 8 0
+  r = mapset cshm 56 8 0x100001
+  r = mapset cshm 64 8 0
+  r = mapset cshm 72 8 0
+  r = mapset cshm 224 8 get ch_st 6
+  cpufence
+  r = mapset cshm 0 8 CSHM_MAGIC
+  cpufence
+  ret 0
+end
+
+fn ch_publish_fmeta fid ulong to void
+  cshm = long get ch_st 0
+  fm = add CSHM_FMETA_OFF mul fid 256
+  npar = ulong get cb_f_npar fid
+  if gt npar 58
+    npar = ulong 58
+  end
+  r = mapset cshm fm 4 npar
+  r = mapset cshm add fm 4 4 ulong get cb_f_psz fid
+  r = mapset cshm add fm 8 4 ulong get cb_f_regs fid
+  r = mapset cshm add fm 12 4 ulong get cb_f_ssmem fid
+  r = mapset cshm add fm 16 4 ulong get cb_f_dsmem fid
+  r = mapset cshm add fm 20 4 ulong get cb_f_frame fid
+  kbase = mul fid CB_MAX_PARAMS
+  for i ulong npar bound 60
+    pk = ulong get cb_f_kparam add kbase i
+    r = mapset cshm add add fm 24 mul i 4 4 pk
+  end
+end
+
+fn ch_cshm_name_len to ulong
+  cshm = long get ch_st 0
+  nr = mapread cshm CSHM_NAME_OFF cb_qname 0 4096
+  k = ulong 0
+  while lt k 4095 bound 4096
+    if eq get cb_qname k 0
+      break
+    end
+    k = add k 1
+  end
+  ret k
+end
+
+fn ch_op_get_func mod_id ulong to void
+  cshm = long get ch_st 0
+  nlen = ch_cshm_name_len
+  if eq nlen 0
+    r = mapset cshm 88 8 500
+    ret
+  end
+  fid = cb_lookup_func_q mod_id nlen
+  if eq fid 0
+    r = mapset cshm 88 8 500
+    ret
+  end
+  ch_publish_fmeta fid
+  r = mapset cshm 160 8 fid
+  r = mapset cshm 88 8 0
+end
+
+fn ch_op_get_global mod_id ulong to void
+  cshm = long get ch_st 0
+  nlen = ch_cshm_name_len
+  if eq nlen 0
+    r = mapset cshm 88 8 500
+    ret
+  end
+  gid = cb_lookup_global_q mod_id nlen
+  if eq gid 0
+    r = mapset cshm 88 8 500
+    ret
+  end
+  r = mapset cshm 160 8 get cb_g_va gid
+  r = mapset cshm 168 8 get cb_g_sz gid
+  r = mapset cshm 88 8 0
+end
+
+fn ch_fill_launch_func fid ulong cshm long to void
+  dsmem = mapget cshm 128 8
+  pbytes = mapget cshm 136 8
+  fpsz = ulong get cb_f_psz fid
+  if lt pbytes fpsz
+    pbytes = fpsz
+  end
+  put sq_cfg 0 get cb_f_code_va fid
+  put sq_cfg 1 get cb_f_cb2_va fid
+  put sq_cfg 2 get cb_f_cb2_sz fid
+  put sq_cfg 3 ulong get cb_f_regs fid
+  put sq_cfg 4 ulong get cb_f_ssmem fid
+  put sq_cfg 5 dsmem
+  put sq_cfg 12 ulong get cb_f_pbase fid
+  put sq_cfg 13 pbytes
+  put sq_cfg 16 get ch_st 8
+  put sq_cfg 17 get cb_f_cb3_va fid
+  put sq_cfg 18 get cb_f_cb3_sz fid
+  put sq_cfg 19 get cb_f_cb4_va fid
+  put sq_cfg 20 get cb_f_cb4_sz fid
+end
+
+fn ch_norm1 v ulong to ulong
+  if eq v 0
+    ret 1
+  end
+  ret v
+end
+
+fn ch_fill_launch_cfg fid ulong cshm long to bool
+  if or eq fid 0 gt fid get cb_nfuncs 0
+    ret false
+  end
+  u = mapget cshm 104 8
+  gx = and u 0xffffffff
+  put sq_cfg 6 gx
+  u = ch_norm1 shr u 32
+  put sq_cfg 7 u
+  u = mapget cshm 112 8
+  gz = ch_norm1 and u 0xffffffff
+  put sq_cfg 8 gz
+  bx = shr u 32
+  put sq_cfg 9 bx
+  u = mapget cshm 120 8
+  by = ch_norm1 and u 0xffffffff
+  bz = ch_norm1 shr u 32
+  put sq_cfg 10 by
+  put sq_cfg 11 bz
+  if or eq gx 0 or eq bx 0 gt mul mul bx by bz 1024
+    ret false
+  end
+  ch_fill_launch_func fid cshm
+  ret true
+end
+
+fn ch_write_pb pb_va ulong to void
+  vh = long get ch_st 2
+  off = sub pb_va get ch_st 3
+  n = mul get sq_ncmd 0 4
+  r = mapwrite vh off sq_cmd 0 n
+end
+
+fn ch_append_graph_launch cshm long to int
+  gid = get sq_cap_gid 0
+  if or eq gid 0 ge gid SQ_MAX_GRAPHS
+    ret 400
+  end
+  node_mem = va_alloc 81920
+  if eq node_mem 0
+    ret 2
+  end
+  put sq_cfg 14 node_mem
+  put sq_cfg 15 add node_mem 16384
+  prev_nodes = get sq_g_nodes gid
+  put sq_ncmd 0 0
+  if gt prev_nodes 0
+    sq_emit_seam get sq_g_mark_va gid
+  end
+  sq_emit_body_cshm cshm CSHM_PARAM_OFF eq prev_nodes 0
+  cur_w = get sq_g_words gid
+  add_w = get sq_ncmd 0
+  if gt mul add cur_w add_w 4 245760
+    ret 2
+  end
+  ch_write_pb add get sq_g_pb_va gid mul cur_w 4
+  put sq_g_words gid add cur_w add_w
+  put sq_g_nodes gid add prev_nodes 1
+  fb = va_free_bytes
+  r2 = mapset cshm 32 8 fb
+  ret 0
+end
+
+fn ch_submit_slot s ulong slot_va ulong want uint to bool
+  sq_emit_tail add slot_va 98304 want
+  moff = add sub add slot_va 98304 get ch_st 3 16
+  vh = long get ch_st 2
+  r = mapset vh moff 4 0
+  pb_va = add slot_va 131072
+  ch_write_pb pb_va
+  cpufence
+  if eq get ch_st 6 0
+    if not ch_ksh_rpc 7 pb_va get sq_ncmd 0 0
+      ret false
+    end
+    put ch_slot_moff s moff
+    put ch_slot_want s ulong want
+    put ch_st 11 moff
+    put ch_st 12 ulong want
+    cshm = long get ch_st 0
+    r = mapset cshm 60 4 1
+  end
+  ret true
+end
+
+fn ch_op_launch cshm long to void
+  fid = mapget cshm 96 8
+  if not ch_fill_launch_cfg fid cshm
+    r = mapset cshm 88 8 1
+    ret
+  end
+  if ne get sq_cap_active 0 0
+    rc = ch_append_graph_launch cshm
+    r = mapset cshm 88 8 ulong rc
+    ret
+  end
+  seq = get ch_st 10
+  s = and seq 15
+  if gt get ch_slot_want s 0
+    if not ch_wait_vram_word get ch_slot_moff s get ch_slot_want s
+      r = mapset cshm 88 8 719
+      ret
+    end
+    put ch_slot_want s 0
+  end
+  slot_va = add get ch_st 7 mul s SQ_SLOT_STRIDE
+  put sq_cfg 14 slot_va
+  put sq_cfg 15 add slot_va 16384
+  put sq_ncmd 0 0
+  sq_emit_body_cshm cshm CSHM_PARAM_OFF true
+  nxt_seq = add seq 1
+  want = or uint 0x30000000 uint and nxt_seq 0x0fffffff
+  if not ch_submit_slot s slot_va want
+    r = mapset cshm 88 8 719
+    ret
+  end
+  put ch_st 10 nxt_seq
+  r = mapset cshm 88 8 0
+end
+
+fn ch_op_graph_begin cshm long to void
+  ng = get sq_ngraphs 0
+  if ge add ng 1 16
+    ng = ulong 0
+  end
+  gid = add ng 1
+  put sq_ngraphs 0 gid
+  g_va = add get ch_st 9 mul sub gid 1 262144
+  put sq_g_pb_va gid g_va
+  put sq_g_mark_va gid add g_va 253952
+  put sq_g_words gid 0
+  put sq_g_nodes gid 0
+  put sq_cap_gid 0 gid
+  put sq_cap_active 0 1
+  r = mapset cshm 52 4 1
+  r = mapset cshm 88 8 0
+end
+
+fn ch_op_graph_end cshm long to void
+  gid = get sq_cap_gid 0
+  put sq_cap_active 0 0
+  r = mapset cshm 52 4 0
+  if or eq gid 0 eq get sq_g_nodes gid 0
+    r = mapset cshm 160 8 1
+    r = mapset cshm 88 8 0
+    ret
+  end
+  put sq_ncmd 0 0
+  sq_emit_tail get sq_g_mark_va gid 0x55aa55aa
+  cur_w = get sq_g_words gid
+  add_w = get sq_ncmd 0
+  ch_write_pb add get sq_g_pb_va gid mul cur_w 4
+  put sq_g_words gid add cur_w add_w
+  r = mapset cshm 160 8 gid
+  r = mapset cshm 88 8 0
+end
+
+fn ch_op_graph_launch cshm long to void
+  gid = mapget cshm 96 8
+  if or eq gid 0 or ge gid 17 eq get sq_g_words gid 0
+    r = mapset cshm 88 8 0
+    ret
+  end
+  ok = ch_sync_gpu
+  mark_va = get sq_g_mark_va gid
+  moff = add sub mark_va get ch_st 3 16
+  r = mapset long get ch_st 2 moff 4 0
+  cpufence
+  if eq get ch_st 6 0
+    if not ch_ksh_rpc 7 get sq_g_pb_va gid get sq_g_words gid 0
+      r = mapset cshm 88 8 719
+      ret
+    end
+    put ch_st 11 moff
+    put ch_st 12 0x55aa55aa
+    r = mapset cshm 60 4 1
+  end
+  r = mapset cshm 88 8 0
+end
+
+fn ch_op_event_elapsed cshm long to void
+  e0 = and mapget cshm 96 8 4095
+  e1 = and mapget cshm 104 8 4095
+  t0 = get ch_ev_ns e0
+  t1 = get ch_ev_ns e1
+  dt = ulong 0
+  if gt t1 t0
+    dt = sub t1 t0
+  end
+  ms_d = div f64 dt 1000000.0
+  ms_f = f32 ms_d
+  bits = ulong bitcast uint ms_f
+  r = mapset cshm 160 8 bits
+  r = mapset cshm 88 8 0
+end
+
+fn ch_op_mod_load cshm long to void
+  ilen = mapget cshm 96 8
+  if or lt ilen 64 gt ilen 16777216
+    r = mapset cshm 88 8 209
+    ret
+  end
+  nr = mapread cshm CSHM_PAY_OFF zs_in 0 ilen
+  mid = cb_load_any ilen long get ch_st 2
+  fb = va_free_bytes
+  r = mapset cshm 32 8 fb
+  if eq mid 0
+    r = mapset cshm 88 8 209
+  else
+    r = mapset cshm 160 8 mid
+    r = mapset cshm 88 8 0
+  end
+end
+
+fn ch_op_func_attr cshm long to void
+  fid = mapget cshm 96 8
+  att = mapget cshm 104 8
+  val = mapget cshm 112 8
+  if and gt fid 0 le fid get cb_nfuncs 0
+    if eq att 8
+      put cb_f_dsmem fid uint val
+      ch_publish_fmeta fid
+    end
+  end
+  r = mapset cshm 88 8 0
+end
+
+fn ch_dispatch_hi op ulong cshm long to void
+  if eq op OP_LAUNCH
+    ch_op_launch cshm
+    ret
+  end
+  if eq op OP_SYNC
+    if ch_sync_gpu
+      r = mapset cshm 160 8 bitcast ulong monons
+      r = mapset cshm 88 8 0
+    else
+      r = mapset cshm 88 8 719
+    end
+    ret
+  end
+  if eq op OP_EVENT_RECORD
+    ev = and mapget cshm 96 8 4095
+    ok = ch_sync_gpu
+    now = bitcast ulong monons
+    put ch_ev_ns ev now
+    r = mapset cshm 160 8 now
+    r = mapset cshm 88 8 0
+    ret
+  end
+  if eq op OP_EVENT_ELAPSED
+    ch_op_event_elapsed cshm
+    ret
+  end
+  if eq op OP_GRAPH_BEGIN
+    ch_op_graph_begin cshm
+    ret
+  end
+  if eq op OP_GRAPH_END
+    ch_op_graph_end cshm
+    ret
+  end
+  if eq op OP_GRAPH_LAUNCH
+    ch_op_graph_launch cshm
+    ret
+  end
+  if eq op OP_TMA_ENCODE
+    rc = sq_encode_tma cshm CSHM_PARAM_OFF CSHM_TMA_OUT
+    r = mapset cshm 88 8 ulong rc
+    ret
+  end
+  if eq op OP_GEMM
+    bc = mapget cshm 96 8
+    m_v = mapget cshm add CSHM_PARAM_OFF 24 4
+    n_v = mapget cshm add CSHM_PARAM_OFF 28 4
+    gfid = get ch_st 13
+    if or eq bc 0 or eq m_v 0 eq n_v 0
+      r = mapset cshm 88 8 0
+      ret
+    end
+    if eq gfid 0
+      r = mapset cshm 88 8 1
+      ret
+    end
+    gx = div add m_v 63 64
+    gy = div add n_v 63 64
+    r = mapset cshm 96 8 gfid
+    r = mapset cshm 104 8 or gx shl gy 32
+    r = mapset cshm 112 8 or bc shl ulong 16 32
+    r = mapset cshm 120 8 or ulong 16 shl ulong 1 32
+    r = mapset cshm 128 8 0
+    r = mapset cshm 136 8 96
+    ch_op_launch cshm
+    ret
+  end
+  r = mapset cshm 88 8 1
+end
+
+fn ch_dispatch op ulong cshm long to void
+  if ge op OP_LAUNCH
+    ch_dispatch_hi op cshm
+    ret
+  end
+  if eq op OP_PING
+    r = mapset cshm 160 8 1
+    r = mapset cshm 88 8 0
+    ret
+  end
+  if eq op OP_MEM_ALLOC
+    p = va_alloc mapget cshm 96 8
+    fb = va_free_bytes
+    r = mapset cshm 32 8 fb
+    if eq p 0
+      r = mapset cshm 88 8 2
+    else
+      r = mapset cshm 160 8 p
+      r = mapset cshm 88 8 0
+    end
+    ret
+  end
+  if eq op OP_MEM_FREE
+    ok = va_free mapget cshm 96 8
+    fb = va_free_bytes
+    r = mapset cshm 32 8 fb
+    r = mapset cshm 88 8 0
+    ret
+  end
+  if eq op OP_MOD_LOAD
+    ch_op_mod_load cshm
+    ret
+  end
+  if eq op OP_MOD_GET_FUNC
+    ch_op_get_func mapget cshm 96 8
+    ret
+  end
+  if eq op OP_MOD_GET_GLOBAL
+    ch_op_get_global mapget cshm 96 8
+    ret
+  end
+  if eq op OP_FUNC_SET_ATTR
+    ch_op_func_attr cshm
+    ret
+  end
+  r = mapset cshm 88 8 1
+end
+
+fn ch_stop_requested to bool
+  fd = int fopen p_cstop 0 len p_cstop 0 0
+  if ge fd 0
+    c = fclose fd
+    ret true
+  end
+  ret false
+end
+
+fn ch_serve_loop to void
+  cshm = long get ch_st 0
+  last_ack = ulong 0
+  hot_spins = ulong 0
+  check_div = ulong 0
+  while true bound 9000000000000000000
+    req = mapget cshm 64 8
+    if ne req last_ack
+      op = mapget cshm 80 8
+      ch_dispatch op cshm
+      cpufence
+      r = mapset cshm 72 8 req
+      cpufence
+      last_ack = req
+      hot_spins = ulong 200000
+    else
+      if gt hot_spins 0
+        hot_spins = sub hot_spins 1
+        cpurelax
+      else
+        s = sleepns long 50000
+      end
+      check_div = add check_div 1
+      if ge check_div 4096
+        check_div = ulong 0
+        if ch_stop_requested
+          break
+        end
+      end
+    end
+  end
+end
+
+fn main to int
+  mock = false
+  if ge argcnt 2
+    n = argread 1 ch_arg 0 32
+    if and ge n 2 eq get ch_arg 2 109
+      mock = true
+    end
+  end
+  rc = int 0
+  if mock
+    rc = ch_init_mock
+  else
+    rc = ch_init_vfio
+  end
+  if ne rc 0
+    ch_str m_ch_err
+    ch_dec ulong rc
+    ch_str m_ch_nl
+    ch_flush
+    ret rc
+  end
+
+  uc_resv = ulong 16777216
+  if lt get ch_st 4 mul uc_resv 2
+    ret 30
+  end
+  alloc_cap = sub get ch_st 4 uc_resv
+  uc_base = add get ch_st 3 alloc_cap
+  ok = va_init get ch_st 3 alloc_cap
+  work_va = uc_base
+  scr_va = add uc_base 4194304
+  g_va = add uc_base 8388608
+  put ch_st 7 work_va
+  put ch_st 8 scr_va
+  put ch_st 9 g_va
+
+  gfid = load_embedded_gemm_cubin long get ch_st 2
+  if eq gfid 0
+    ret 33
+  end
+  put ch_st 13 gfid
+
+  rc2 = ch_init_cshm
+  if ne rc2 0
+    ch_str m_ch_err
+    ch_dec ulong rc2
+    ch_str m_ch_nl
+    ch_flush
+    ret rc2
+  end
+  ch_publish_fmeta gfid
+
+  rfd = int fopen p_crdy 0 len p_crdy 578 420
+  if ge rfd 0
+    rc3 = fclose rfd
+  end
+
+  ch_str m_ch_ok
+  ch_hex64 get ch_st 3
+  ch_str m_ch_cap
+  ch_dec shr get ch_st 4 20
+  ch_str m_ch_mock
+  ch_dec get ch_st 6
+  ch_str m_ch_nl
+  ch_flush
+
+  ch_serve_loop
+
+  ok2 = ch_sync_gpu
+  ch_str m_ch_stop
+  ch_flush
+  ret 0
+end

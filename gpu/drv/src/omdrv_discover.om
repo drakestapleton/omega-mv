@@ -1,0 +1,348 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omdrv_discover.om -- Pure Seeded OM-2 Read-Only Hardware & ACPI IORT Discoverer
+note Reads /sys/firmware/acpi/tables/IORT, /sys/bus/pci/devices/*/{vendor,device,class},
+note and /sys/kernel/iommu_groups/20/reserved_regions on DGX Spark (strictly read-only).
+
+text p_iort   "/sys/firmware/acpi/tables/IORT"
+text p_rsv20  "/sys/kernel/iommu_groups/20/reserved_regions"
+text p_nvme_v "/sys/bus/pci/devices/0004:01:00.0/vendor"
+text p_nvme_d "/sys/bus/pci/devices/0004:01:00.0/device"
+text p_nvme_c "/sys/bus/pci/devices/0004:01:00.0/class"
+text p_nic_v  "/sys/bus/pci/devices/0007:01:00.0/vendor"
+text p_nic_d  "/sys/bus/pci/devices/0007:01:00.0/device"
+text p_nic_c  "/sys/bus/pci/devices/0007:01:00.0/class"
+text p_wifi_v "/sys/bus/pci/devices/0009:01:00.0/vendor"
+text p_wifi_d "/sys/bus/pci/devices/0009:01:00.0/device"
+text p_wifi_c "/sys/bus/pci/devices/0009:01:00.0/class"
+text p_gpu_v  "/sys/bus/pci/devices/000f:01:00.0/vendor"
+text p_gpu_d  "/sys/bus/pci/devices/000f:01:00.0/device"
+text p_gpu_c  "/sys/bus/pci/devices/000f:01:00.0/class"
+
+text m_ban    "OMDRV01_DISCOVER v1.0 (pure-om2 read-only)\n"
+text m_iort   "IORT len="
+text m_rev    " rev="
+text m_nod    " nodes="
+text m_rmr    "IORT_RMR idx="
+text m_flg    " flags="
+text m_rem    " remap_permitted="
+text m_nmm    " mem_ranges="
+text m_rng    "  RMR_RANGE idx="
+text m_bas    " base="
+text m_siz    " size="
+text m_iort_s "IORT_STATUS="
+text m_unrd   "UNREADABLE_OR_NON_LINUX rc="
+text m_relax  "RELAXABLE_OK strict_rmr="
+text m_strict "STRICT_RMR_BLOCK strict_rmr="
+text m_pci    "PCI_EP bdf="
+text m_b_nvme "0004:01:00.0"
+text m_b_nic  "0007:01:00.0"
+text m_b_wifi "0009:01:00.0"
+text m_b_gpu  "000f:01:00.0"
+text m_v      " vendor="
+text m_d      " device="
+text m_c      " class="
+text m_na     "N/A"
+text m_rsv_h  "IOMMU_GROUP20_RESERVED:\n"
+text m_rsv_na "IOMMU_GROUP20_RESERVED=UNAVAILABLE\n"
+text m_done   "OMDRV01_DISCOVER_VERDICT=PASS\n"
+text m_nl     "\n"
+text hexdig   "0123456789abcdef"
+
+global ibuf uchar 65536
+global tbuf uchar 256
+global obuf uchar 4096
+global olen ulong 1
+global dbuf uchar 24
+
+fn oput ch uchar to void
+  n = get olen 0
+  if lt n 4096
+    put obuf n ch
+    put olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  n = len s
+  for i ulong n bound 4096
+    oput get s i
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    if lt w 0
+      put olen 0 0
+      ret
+    end
+    put olen 0 0
+  end
+end
+
+fn odec v ulong to void
+  n = ulong 0
+  x = v
+  put dbuf n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put dbuf n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get dbuf n
+  end
+end
+
+fn osdec v long to void
+  if lt v 0
+    oput 45
+    odec ulong sub 0 v
+  else
+    odec ulong v
+  end
+end
+
+fn ohex32 v ulong to void
+  oput 48
+  oput 120
+  for i ulong 8
+    sh = mul sub 7 i 4
+    oput get hexdig and shr v sh 15
+  end
+end
+
+fn ohex64 v ulong to void
+  oput 48
+  oput 120
+  for i ulong 16
+    sh = mul sub 15 i 4
+    oput get hexdig and shr v sh 15
+  end
+end
+
+fn rd16 off ulong to ulong
+  b0 = ulong get ibuf off
+  b1 = ulong get ibuf add off 1
+  ret or b0 shl b1 8
+end
+
+fn rd32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    sh = mul i 8
+    b = ulong get ibuf add off i
+    v = or v shl b sh
+  end
+  ret v
+end
+
+fn rd64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    sh = mul i 8
+    b = ulong get ibuf add off i
+    v = or v shl b sh
+  end
+  ret v
+end
+
+fn read_small_trimmed p view uchar * to ulong
+  fd = fopen p 0 len p 0 0
+  if lt fd 0
+    ret ulong 0
+  end
+  r = read int fd tbuf 0 255
+  c = fclose int fd
+  if le r 0
+    ret ulong 0
+  end
+  n = ulong r
+  while gt n 0 bound 256
+    ch = get tbuf sub n 1
+    if or eq ch 10 eq ch 13
+      n = sub n 1
+    else
+      break
+    end
+  end
+  ret n
+end
+
+fn emit_tbuf n ulong to void
+  if eq n 0
+    ostr m_na
+    ret
+  end
+  for i ulong n bound 256
+    oput get tbuf i
+  end
+end
+
+fn probe_pci bdf view uchar * pv view uchar * pd view uchar * to void
+  ostr m_pci
+  ostr bdf
+  ostr m_v
+  nv = read_small_trimmed pv
+  emit_tbuf nv
+  ostr m_d
+  nd = read_small_trimmed pd
+  emit_tbuf nd
+  oflush
+end
+
+fn probe_pci_cls pc view uchar * to void
+  ostr m_c
+  nc = read_small_trimmed pc
+  emit_tbuf nc
+  ostr m_nl
+  oflush
+end
+
+fn dump_rmr_ranges pos ulong moff ulong nmem ulong tot ulong to void
+  for m ulong nmem bound 64
+    mo = add add pos moff mul m 20
+    if gt add mo 20 tot
+      break
+    end
+    base = rd64 mo
+    mlen = rd64 add mo 8
+    ostr m_rng
+    odec m
+    ostr m_bas
+    ohex64 base
+    ostr m_siz
+    ohex64 mlen
+    ostr m_nl
+    oflush
+  end
+end
+
+fn audit_iort to void
+  fd = fopen p_iort 0 len p_iort 0 0
+  if lt fd 0
+    ostr m_iort_s
+    ostr m_unrd
+    osdec fd
+    ostr m_nl
+    oflush
+    ret
+  end
+  tot = ulong 0
+  while lt tot 65536 bound 256
+    r = read int fd ibuf tot sub 65536 tot
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  c = fclose int fd
+  if lt tot 48
+    ostr m_iort_s
+    ostr m_unrd
+    osdec neg long 22
+    ostr m_nl
+    oflush
+    ret
+  end
+  rev = ulong get ibuf 8
+  nnodes = rd32 36
+  pos = rd32 40
+  ostr m_iort
+  odec tot
+  ostr m_rev
+  odec rev
+  ostr m_nod
+  odec nnodes
+  ostr m_nl
+  oflush
+  strict = ulong 0
+  for i ulong nnodes bound 512
+    if gt add pos 16 tot
+      break
+    end
+    ntype = ulong get ibuf pos
+    nlen = rd16 add pos 1
+    if eq nlen 0
+      break
+    end
+    if eq ntype 6
+      if le add pos 28 tot
+        flags = rd32 add pos 16
+        nmem = rd32 add pos 20
+        moff = rd32 add pos 24
+        remap = and flags 1
+        if eq remap 0
+          strict = add strict 1
+        end
+        ostr m_rmr
+        odec i
+        ostr m_flg
+        ohex32 flags
+        ostr m_rem
+        odec remap
+        ostr m_nmm
+        odec nmem
+        ostr m_nl
+        oflush
+        dump_rmr_ranges pos moff nmem tot
+      end
+    end
+    pos = add pos nlen
+  end
+  ostr m_iort_s
+  if gt strict 0
+    ostr m_strict
+  else
+    ostr m_relax
+  end
+  odec strict
+  ostr m_nl
+  oflush
+end
+
+fn audit_resv20 to void
+  fd = fopen p_rsv20 0 len p_rsv20 0 0
+  if lt fd 0
+    ostr m_rsv_na
+    oflush
+    ret
+  end
+  r = read int fd ibuf 0 4096
+  c = fclose int fd
+  if le r 0
+    ostr m_rsv_na
+    oflush
+    ret
+  end
+  ostr m_rsv_h
+  oflush
+  n = ulong r
+  w = write 1 ibuf 0 n
+  if lt w 0
+    ret
+  end
+end
+
+fn main to int
+  ostr m_ban
+  oflush
+  audit_iort
+  probe_pci m_b_nvme p_nvme_v p_nvme_d
+  probe_pci_cls p_nvme_c
+  probe_pci m_b_nic p_nic_v p_nic_d
+  probe_pci_cls p_nic_c
+  probe_pci m_b_wifi p_wifi_v p_wifi_d
+  probe_pci_cls p_wifi_c
+  probe_pci m_b_gpu p_gpu_v p_gpu_d
+  probe_pci_cls p_gpu_c
+  audit_resv20
+  ostr m_done
+  oflush
+  ret 0
+end

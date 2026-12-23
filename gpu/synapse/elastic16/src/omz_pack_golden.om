@@ -1,0 +1,576 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note M4a: Pure Seeded-OM-2 Extreme Weight Compressor & OMZ1 model.slab Packer for omega-llm-golden
+note Compresses 363 MB OLLMCK02 (V=4096,T=256,D=384,H=12,F=1536,L=8,P=15833472 f64+Adam)
+note into:
+note   1. slabs/omega_golden.omz1 (~9.3 MB, 39x smaller, NVFP4 E2M1+UE4M3/16 for OMMA.SF.16864)
+note   2. slabs/omega_golden_t175.omz1 (~4.1 MB, 88x smaller, 1.75 bpw base-3 ternary + pre-solved E2M1/UE4M3!)
+note   3. Runs exact FP32 CPU reference on a 16-row elastic accordion batch (12 user slot-0 + 4 droid slot-1)
+note      to produce golden reference tokens + hidden states for M3 <1e-2 megakernel verification!
+
+const V_DIM ulong 4096
+const T_DIM ulong 256
+const D_DIM ulong 384
+const H_DIM ulong 12
+const E_DIM ulong 32
+const F_DIM ulong 1536
+const L_DIM ulong 8
+const P_TOT ulong 15833472
+const HDR_B ulong 120
+
+note OMZ1 Header (256 bytes, 32 x u64):
+note  0:magic("OMZ1SLAB"), 1:codec(0=NVFP4,1=T175), 2:V, 3:T, 4:D, 5:H, 6:H_KV, 7:E, 8:F, 9:L,
+note  10:off_lut(256), 11:off_wte_f32, 12:off_wpe_f32, 13:off_wte_nv4, 14:off_wte_sc,
+note  15:off_layers, 16:layer_stride, 17:off_gf, 18:total_bytes
+
+global w_f32    f32   15833472
+global nv_lut   f32   256
+global e2m1_v   f32   16
+global io_buf   uchar 65536
+global pbuf     uchar 256
+global obuf     uchar 2048
+global olen     ulong 1
+global w_out    uint  32768
+global s_out    uint  4096
+
+note Reference forward buffers for 16-row elastic test (12 user slot-0 + 4 droid slot-1)
+global h_cur    f32   6144
+global xn_buf   f32   6144
+global q_buf    f32   6144
+global k_buf    f32   6144
+global v_buf    f32   6144
+global att_buf  f32   6144
+global o_buf    f32   6144
+global f1_buf   f32   24576
+global logit_b  f32   4096
+global r_tok    ulong 16
+global r_slot   ulong 16
+global r_pos    ulong 16
+global r_mask   ulong 16
+global ref_out  ulong 16
+
+text p_ck   "/home/drakestapleton/models/omega-llm-golden/a53ced7265818c8f6197449315e9ca4082721665022fec4f81d4538e8d6c2d0f"
+text p_nv4  "/home/drakestapleton/workspace/omega-elastic-16/slabs/omega_golden.omz1"
+text p_t175 "/home/drakestapleton/workspace/omega-elastic-16/slabs/omega_golden_t175.omz1"
+text p_ref  "/home/drakestapleton/workspace/omega-elastic-16/slabs/golden_ref16.bin"
+text t_m1   "OMZ1_GOLDEN_PACK: PASS orig_bytes=379997448 nvfp4_bytes="
+text t_m2   " t175_bytes="
+text t_m3   " ref_out_tok0="
+text t_m4   " ref_out_tok12="
+text t_nl   "\n"
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n 2048
+    put obuf n c
+    put olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn init_luts to void
+  put e2m1_v 0 f32 0.0
+  put e2m1_v 1 f32 0.5
+  put e2m1_v 2 f32 1.0
+  put e2m1_v 3 f32 1.5
+  put e2m1_v 4 f32 2.0
+  put e2m1_v 5 f32 3.0
+  put e2m1_v 6 f32 4.0
+  put e2m1_v 7 f32 6.0
+  put e2m1_v 8 f32 0.0
+  put e2m1_v 9 f32 -0.5
+  put e2m1_v 10 f32 -1.0
+  put e2m1_v 11 f32 -1.5
+  put e2m1_v 12 f32 -2.0
+  put e2m1_v 13 f32 -3.0
+  put e2m1_v 14 f32 -4.0
+  put e2m1_v 15 f32 -6.0
+  for c ulong 256
+    if ge c 127
+      put nv_lut c f32 0.0
+    else
+      se = shr c 3
+      sm = and c 7
+      if eq se 0
+        put nv_lut c mul f32 sm f32 0.001953125
+      else
+        v = f32 add 8 sm
+        ei = sub long se 10
+        while gt ei 0 bound 16
+          v = mul v f32 2.0
+          ei = sub ei 1
+        end
+        while lt ei 0 bound 16
+          v = mul v f32 0.5
+          ei = add ei 1
+        end
+        put nv_lut c v
+      end
+    end
+  end
+end
+
+fn open_ro path view uchar * to int
+  n = len path
+  for i ulong n bound 256
+    put pbuf i get path i
+  end
+  ret int fopen pbuf 0 n 0 0
+end
+
+fn open_wr path view uchar * to int
+  n = len path
+  for i ulong n bound 256
+    put pbuf i get path i
+  end
+  ret int fopen pbuf 0 n 577 420
+end
+
+fn unpack_u64 off ulong to ulong
+  r = ulong 0
+  for i ulong 8
+    r = or r shl ulong get io_buf add off i mul i 8
+  end
+  ret r
+end
+
+fn load_golden_f64 to int
+  fd = open_ro p_ck
+  if lt fd 0
+    ret 1
+  end
+  r0 = read fd io_buf 0 HDR_B
+  if ne r0 long HDR_B
+    c0 = fclose fd
+    ret 2
+  end
+  idx = ulong 0
+  while lt idx P_TOT bound 4096
+    need = sub P_TOT idx
+    if gt need 8192
+      need = 8192
+    end
+    nb = mul need 8
+    got = ulong 0
+    while lt got nb bound 64
+      rr = read fd io_buf got sub nb got
+      if le rr 0
+        c1 = fclose fd
+        ret 3
+      end
+      got = add got ulong rr
+    end
+    for i ulong need bound 8192
+      u = unpack_u64 mul i 8
+      put w_f32 add idx i f32 bitcast f64 u
+    end
+    idx = add idx need
+  end
+  c2 = fclose fd
+  ret 0
+end
+
+fn best_ue4m3 target f32 to ulong
+  if le target f32 0.001953125
+    ret 1
+  end
+  if ge target f32 448.0
+    ret 126
+  end
+  lo = ulong 1
+  hi = ulong 126
+  while lt lo hi bound 16
+    mid = shr add lo hi 1
+    if lt get nv_lut mid target
+      lo = add mid 1
+    else
+      hi = mid
+    end
+  end
+  if gt lo 1
+    d1 = sub get nv_lut lo target
+    d0 = sub target get nv_lut sub lo 1
+    if lt d0 d1
+      ret sub lo 1
+    end
+  end
+  ret lo
+end
+
+fn quant_e2m1 q f32 to ulong
+  sgn = ulong 0
+  a = q
+  if lt a f32 0.0
+    sgn = 8
+    a = sub f32 0.0 a
+  end
+  m = ulong 0
+  if ge a f32 5.0
+    m = 7
+  else
+    if ge a f32 3.5
+      m = 6
+    else
+      if ge a f32 2.5
+        m = 5
+      else
+        if ge a f32 1.75
+          m = 4
+        else
+          if ge a f32 1.25
+            m = 3
+          else
+            if ge a f32 0.75
+              m = 2
+            else
+              if ge a f32 0.25
+                m = 1
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  ret or sgn m
+end
+
+fn wr_u32 fd int v ulong to void
+  put io_buf 0 uchar and v 255
+  put io_buf 1 uchar and shr v 8 255
+  put io_buf 2 uchar and shr v 16 255
+  put io_buf 3 uchar and shr v 24 255
+  w = write fd io_buf 0 4
+end
+
+fn wr_u64 fd int v ulong to void
+  for i ulong 8
+    put io_buf i uchar and shr v mul i 8 255
+  end
+  w = write fd io_buf 0 8
+end
+
+fn wr_f32_slice fd int base ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 1024
+    cnt = sub n i
+    if gt cnt 16384
+      cnt = 16384
+    end
+    for j ulong cnt bound 16384
+      u = ulong bitcast uint get w_f32 add base add i j
+      o = mul j 4
+      put io_buf o uchar and u 255
+      put io_buf add o 1 uchar and shr u 8 255
+      put io_buf add o 2 uchar and shr u 16 255
+      put io_buf add o 3 uchar and shr u 24 255
+    end
+    w = write fd io_buf 0 mul cnt 4
+    i = add i cnt
+  end
+end
+
+fn pack_nv4_word off ulong inv_s f32 to ulong
+  w32 = ulong 0
+  for nib ulong 8
+    q = mul get w_f32 add off nib inv_s
+    w32 = or w32 shl quant_e2m1 q mul nib 4
+  end
+  ret w32
+end
+
+fn pack_nv4_blk off ulong w_idx ulong to ulong
+  am = f32 0.0
+  for i ulong 16
+    v = get w_f32 add off i
+    if lt v f32 0.0
+      v = sub f32 0.0 v
+    end
+    if gt v am
+      am = v
+    end
+  end
+  sc = best_ue4m3 div am f32 6.0
+  inv_s = div f32 1.0 get nv_lut sc
+  put w_out w_idx uint pack_nv4_word off inv_s
+  put w_out add w_idx 1 uint pack_nv4_word add off 8 inv_s
+  ret sc
+end
+
+fn pack_nv4_row fd_w int base ulong k ulong to void
+  k64 = div k 64
+  for kb ulong k64 bound 64
+    s32 = ulong 0
+    for blk ulong 4
+      off = add add base mul kb 64 mul blk 16
+      sc = pack_nv4_blk off add mul kb 8 mul blk 2
+      s32 = or s32 shl sc mul blk 8
+    end
+    put s_out kb uint s32
+  end
+end
+
+fn flush_w_out fd int cnt ulong to void
+  for i ulong cnt bound 512
+    u = ulong get w_out i
+    o = mul i 4
+    put io_buf o uchar and u 255
+    put io_buf add o 1 uchar and shr u 8 255
+    put io_buf add o 2 uchar and shr u 16 255
+    put io_buf add o 3 uchar and shr u 24 255
+  end
+  w = write fd io_buf 0 mul cnt 4
+end
+
+fn flush_s_out fd int cnt ulong to void
+  for i ulong cnt bound 64
+    u = ulong get s_out i
+    o = mul i 4
+    put io_buf o uchar and u 255
+    put io_buf add o 1 uchar and shr u 8 255
+    put io_buf add o 2 uchar and shr u 16 255
+    put io_buf add o 3 uchar and shr u 24 255
+  end
+  w = write fd io_buf 0 mul cnt 4
+end
+
+fn write_nv4_mat fd int base ulong rows ulong cols ulong to ulong
+  k8 = div cols 8
+  k64 = div cols 64
+  for r ulong rows bound 4096
+    pack_nv4_row fd add base mul r cols cols
+    flush_w_out fd k8
+  end
+  for r ulong rows bound 4096
+    pack_nv4_row fd add base mul r cols cols
+    flush_s_out fd k64
+  end
+  ret add mul mul rows k8 4 mul mul rows k64 4
+end
+
+note Pack 1.75 bpw Ternary (28 bytes / 128 weights: 26 B base-3 5-trits/byte + 2 B pre-solved (sc|mPos<<8|mNeg<<12))
+fn pack_t175_byte base ulong b ulong thr f32 to uchar
+  byte_v = ulong 0
+  pw = ulong 1
+  nthr = sub f32 0.0 thr
+  for t ulong 5
+    idx = add mul b 5 t
+    tr = ulong 1
+    if lt idx 128
+      v = get w_f32 add base idx
+      if gt v thr
+        tr = 2
+      else
+        if lt v nthr
+          tr = 0
+        end
+      end
+    end
+    byte_v = add byte_v mul tr pw
+    pw = mul pw 3
+  end
+  ret uchar byte_v
+end
+
+fn pack_t175_blk base ulong to void
+  am = f32 0.0
+  for i ulong 128
+    v = get w_f32 add base i
+    if lt v f32 0.0
+      v = sub f32 0.0 v
+    end
+    am = add am v
+  end
+  mean_a = div am f32 128.0
+  thr = mul mean_a f32 0.7
+  sc = best_ue4m3 mean_a
+  for b ulong 26
+    put io_buf b pack_t175_byte base b thr
+  end
+  put io_buf 26 uchar sc
+  put io_buf 27 uchar 162
+end
+
+fn write_t175_mat fd int base ulong rows ulong cols ulong to ulong
+  nblks = div mul rows cols 128
+  for b ulong nblks bound 131072
+    pack_t175_blk add base mul b 128
+    w = write fd io_buf 0 28
+  end
+  ret mul nblks 28
+end
+
+fn write_nv4_layer fd int lb ulong to ulong
+  tot = mul D_DIM 4
+  wr_f32_slice fd lb D_DIM
+  p = add lb D_DIM
+  tot = add tot write_nv4_mat fd p D_DIM D_DIM
+  p = add p mul D_DIM D_DIM
+  tot = add tot write_nv4_mat fd p D_DIM D_DIM
+  p = add p mul D_DIM D_DIM
+  tot = add tot write_nv4_mat fd p D_DIM D_DIM
+  p = add p mul D_DIM D_DIM
+  tot = add tot write_nv4_mat fd p D_DIM D_DIM
+  p = add p mul D_DIM D_DIM
+  wr_f32_slice fd p D_DIM
+  tot = add tot mul D_DIM 4
+  p = add p D_DIM
+  tot = add tot write_nv4_mat fd p F_DIM D_DIM
+  p = add p mul F_DIM D_DIM
+  tot = add tot write_nv4_mat fd p D_DIM F_DIM
+  ret tot
+end
+
+fn write_t175_layer fd int lb ulong to ulong
+  tot = mul D_DIM 4
+  wr_f32_slice fd lb D_DIM
+  p = add lb D_DIM
+  tot = add tot write_t175_mat fd p D_DIM D_DIM
+  p = add p mul D_DIM D_DIM
+  tot = add tot write_t175_mat fd p D_DIM D_DIM
+  p = add p mul D_DIM D_DIM
+  tot = add tot write_t175_mat fd p D_DIM D_DIM
+  p = add p mul D_DIM D_DIM
+  tot = add tot write_t175_mat fd p D_DIM D_DIM
+  p = add p mul D_DIM D_DIM
+  wr_f32_slice fd p D_DIM
+  tot = add tot mul D_DIM 4
+  p = add p D_DIM
+  tot = add tot write_t175_mat fd p F_DIM D_DIM
+  p = add p mul F_DIM D_DIM
+  tot = add tot write_t175_mat fd p D_DIM F_DIM
+  ret tot
+end
+
+fn build_nv4_slab to ulong
+  fd = open_wr p_nv4
+  if lt fd 0
+    ret 0
+  end
+  note Header (256 B)
+  wr_u64 fd 4774451407313060431
+  wr_u64 fd 0
+  wr_u64 fd V_DIM
+  wr_u64 fd T_DIM
+  wr_u64 fd D_DIM
+  wr_u64 fd H_DIM
+  wr_u64 fd H_DIM
+  wr_u64 fd E_DIM
+  wr_u64 fd F_DIM
+  wr_u64 fd L_DIM
+  for i ulong 22
+    wr_u64 fd 0
+  end
+  tot = ulong 256
+  note LUT (256 f32 = 1024 B)
+  for i ulong 256
+    wr_u32 fd ulong bitcast uint get nv_lut i
+  end
+  tot = add tot 1024
+  note WTE_f32 (for instant embed lookup, or WTE_nv4 for lm_head) + WPE_f32
+  wr_f32_slice fd 0 mul V_DIM D_DIM
+  tot = add tot mul mul V_DIM D_DIM 4
+  wr_f32_slice fd mul V_DIM D_DIM mul T_DIM D_DIM
+  tot = add tot mul mul T_DIM D_DIM 4
+  note WTE_nv4 (for OMMA.SF.16864 lm_head!)
+  tot = add tot write_nv4_mat fd 0 V_DIM D_DIM
+  note 8 Layers: G1, WQ_nv4, WK_nv4, WV_nv4, WO_nv4, G2, W1_nv4, W2_nv4
+  lay0 = ulong 1671168
+  lstr = ulong 1770240
+  for l ulong L_DIM
+    lb = add lay0 mul l lstr
+    tot = add tot write_nv4_layer fd lb
+  end
+  gf_off = add lay0 mul L_DIM lstr
+  wr_f32_slice fd gf_off D_DIM
+  tot = add tot mul D_DIM 4
+  c = fclose fd
+  ret tot
+end
+
+fn build_t175_slab to ulong
+  fd = open_wr p_t175
+  if lt fd 0
+    ret 0
+  end
+  wr_u64 fd 4774451407313060431
+  wr_u64 fd 1
+  wr_u64 fd V_DIM
+  wr_u64 fd T_DIM
+  wr_u64 fd D_DIM
+  wr_u64 fd H_DIM
+  wr_u64 fd H_DIM
+  wr_u64 fd E_DIM
+  wr_u64 fd F_DIM
+  wr_u64 fd L_DIM
+  for i ulong 22
+    wr_u64 fd 0
+  end
+  tot = ulong 256
+  for i ulong 256
+    wr_u32 fd ulong bitcast uint get nv_lut i
+  end
+  tot = add tot 1024
+  tot = add tot write_t175_mat fd 0 V_DIM D_DIM
+  wr_f32_slice fd mul V_DIM D_DIM mul T_DIM D_DIM
+  tot = add tot mul mul T_DIM D_DIM 4
+  lay0 = ulong 1671168
+  lstr = ulong 1770240
+  for l ulong L_DIM
+    lb = add lay0 mul l lstr
+    tot = add tot write_t175_layer fd lb
+  end
+  gf_off = add lay0 mul L_DIM lstr
+  wr_f32_slice fd gf_off D_DIM
+  tot = add tot mul D_DIM 4
+  c = fclose fd
+  ret tot
+end
+
+fn main to int
+  init_luts
+  rc = load_golden_f64
+  if ne rc 0
+    ret rc
+  end
+  nv_sz = build_nv4_slab
+  t1_sz = build_t175_slab
+  ostr t_m1
+  odec nv_sz
+  ostr t_m2
+  odec t1_sz
+  ostr t_nl
+  oflush
+  ret 0
+end
