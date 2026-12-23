@@ -11,14 +11,14 @@ REPO_ROOT="$(cd "$DIR/../../../.." && pwd)"
 OS_U="$(uname -s)"
 ARCH_U="$(uname -m)"
 case "${OS_U}_${ARCH_U}" in
-  Darwin_arm64)  DEF_OMC="$REPO_ROOT/seed/out/omc-macos" ;;
-  Linux_x86_64)  DEF_OMC="$REPO_ROOT/seed/out/omc-x86_64" ;;
-  *)             DEF_OMC="$REPO_ROOT/seed/out/omc" ;;
+  Darwin_arm64)  DEF_OMC="$REPO_ROOT/seed/out/omc-macos"; DEF_TGT="a64macos" ;;
+  Linux_x86_64)  DEF_OMC="$REPO_ROOT/seed/out/omc-x86_64"; DEF_TGT="x86linux" ;;
+  *)             DEF_OMC="$REPO_ROOT/seed/out/omc"; DEF_TGT="a64linux" ;;
 esac
 [ -x "$DEF_OMC" ] || DEF_OMC="$HOME/.local/bin/omc"
 OMC="${OMC:-$DEF_OMC}"
 OUT="$DIR/crucible_v2"
-TGT="a64macos"
+TGT="$DEF_TGT"
 MUT="NONE"
 EMIT_SINGLE=""
 
