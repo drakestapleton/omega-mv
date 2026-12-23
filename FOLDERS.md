@@ -708,3 +708,22 @@ Active research subdirectories: `dirac-oracle/`, `m15/` (`pmu/`), `om-bench/` (m
 ## `tools/` and `tests/`
 
 `tools/` holds 31 tooling subdirectories (including `omega/`, `codebook/`, `dual_experiment/`, `migration/`, `reservoir/`, `trit/`, `uxl/`, `sm121dis/`, `do-gpu/`, `om-agent-check/`) and `tests/` holds 70 gate/test subdirectories (including `gates/`, `gpu_om/`, `flow/`, `arboris/`, `ans/`, `autodiff664/`, `dual_experiment/`, `numeric_native/`, `orig4/`, `osh/`, `physics0/`, `reservoir/`).
+
+## v1.5 Consolidated Monorepo Layers
+
+- `proofs/evidentia/` -- Pure Seeded OM-2 Evidentia `OMEV02` proof kernel & store (unified Linux AArch64 + macOS `a64macos` `pread` build) plus Cartesian cubical `OMRB01` Rumble kernel (`proofs/units.tsv`, provenance in `proofs/import/omega-evidentia/`).
+- `si/inspector/` -- Pure Seeded OM-2 `omega-inspector` (dynamic runtime pools, zero 256-fn cap) & `omega-proc` (`ir-lift-evp` native `OMEV02` emitter, `gen_fixtures.om`, provenance in `si/import/omega-inspector/`).
+- `si/harness/` -- M1-verified `SRCL-1.3` harness, dynamic `live_pulse.om` + `live_pulse_macos.om`, Pure-OM `receipt_lint.om`, and unified `execution_guard.om` (UEFI + Agy 4x + remote-process safety + Rule #11).
+- `si/architecture/` -- Canonical `registry/MAGIC_REGISTRY.tsv` (98 unique magics), `tools/magic_registry_check.om` scanner, and v1.5 Monorepo Master Plan (`AIEN_MASTER_ARCHITECTURAL_PLAN.md`).
+- `si/release-1.5/` -- Unified v1.5.0 release manifest (`MANIFEST-1.5.tsv`, zero `rad:` IDs) and multi-platform binary `SHA256SUMS.txt`.
+- `core/immortal/` -- Immortal Omega Wave 1-3 pure-OM modules, lifted MCP/IR caps, and 5 zero-axiom Evidentia `OMEV02` proofs (provenance in `core/import/omega-immortal/`).
+- `core/loom/` -- Single-source `loom_cert_common.om` fail-closed `cert_prio` + native zero-axiom `loom_bridges.omev2` (provenance in `core/import/omega-loom/`).
+- `core/droids/` -- Pure-OM Studio cockpit + train cascade/council wired to `tier2`, `.omk-1024`, live `OLLMSP02` strands, and Cortex `:18080` (provenance in `core/import/omega-droids/`).
+- `omega-helix/` -- Pure-OM LLM/RLVR/OLLMSP02 engine with `sp2_chord_apply` on GPU+strand paths and HTTP `.omk-1024` grammar masks (provenance in `omega-helix/import/omega-helix/`).
+- `om/gpu/engine/qwen38/` -- Qwen3.8-27B FP8 build/bench/serve wrappers delegating to pure-OM `om/gpu/q38/` (provenance in `gpu/import/omega-qwen38-27b/`).
+- `apps/omega-refinery/` -- 14-track pure-OM collider (15/15 pos+neg, bit-exact Linux+macOS 672B `OMSC01` capsule parity) + 37-theorem zero-axiom Evidentia `OMEV02` seal (provenance in `apps/import/omega-refinery/`).
+- `apps/mind4d/` -- Pure-OM `OM4D02` `:18140` explorer, dynamic `OMLS01` scope `artisan_slab.om`, and live 634-paper Owl Library (provenance in `apps/import/omega-mind4d/`).
+- `apps/omega-studio/` -- Unified Pure-OM Omega Studio server (`serve_core` + `forge/workspace`) wired to live `:18140` Mind4D/Artisan bridge (provenance in `apps/import/omega-verdant/`).
+- `apps/principia/` -- Pure-OM `OM4D02` collider, 634-paper `docs/library.json`, and pure-OM `om/sync_library.om` (provenance in `apps/import/omega-principia/`).
+- `apps/fleet-watch/fleetd/` -- Pure-OM `:18500` fleet control plane with live service probes and comms deduplication.
+- `protocol/{halo,bazinga,droid-net,telepathy,exit}/` -- 5 consolidated public protocol spokes (153 pure `.om` files + native `.evp`/`.omev2` proofs, provenance under `protocol/import/`).
