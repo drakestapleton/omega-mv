@@ -1,0 +1,346 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omsci_zenodo.om -- Pure-OM-2 Fail-Closed Zenodo DOI Publication Gatekeeper
+note Portable macOS ARM64 & Linux AArch64 (zero C, zero gcc, zero libc, zero Python).
+note
+note Stdin format (677 bytes):
+note   bytes 0..3   : mode ("SBOX" = sandbox draft, "DRFT" = prod draft, "LIVE" = prod live DOI)
+note   byte  4      : explicit_publish_flag (uchar 48 '0' or uchar 49 '1')
+note   bytes 5..676 : 672-byte OMSC01 .omp binary capsule
+note
+note Fail-closed exit codes:
+note   0  = AUTHORIZED
+note   61 = ERR_TAMPER
+note   62 = ERR_STAGE_ORDER
+note   63 = ERR_NO_NEG_CTRL
+note   64 = ERR_LEAN_HYGIENE
+note   65 = ERR_CHAIN_BREAK
+note   66 = ERR_UNSEALED_PUB
+note   67 = ERR_NO_EXPLICIT_PUB (LIVE requested without explicit_publish_flag='1')
+
+const GF_P          ulong 0xffffffff00000001
+const GF_EPS        ulong 0xffffffff
+const GENESIS_H     ulong 0x4f4d534330310000
+const CAPSULE_LEN   ulong 672
+const HDR_LEN       ulong 32
+const FRAME_LEN     ulong 64
+const NUM_STAGES    ulong 10
+
+const ERR_OK              ulong 0
+const ERR_TAMPER          ulong 61
+const ERR_STAGE_ORDER     ulong 62
+const ERR_NO_NEG_CTRL     ulong 63
+const ERR_LEAN_HYGIENE    ulong 64
+const ERR_CHAIN_BREAK     ulong 65
+const ERR_UNSEALED_PUB    ulong 66
+const ERR_NO_EXPLICIT_PUB ulong 67
+
+global cap_buf      uchar 672
+global in_buf       uchar 704
+global obuf         uchar 1024
+global olen         ulong 1
+
+text s_sbox "AUTHORIZED=1\nENDPOINT=https://sandbox.zenodo.org/api/deposit/depositions\nACTION=DRAFT_PRERESERVE_DOI\nOMH08_X0=0x"
+text s_drft "AUTHORIZED=1\nENDPOINT=https://zenodo.org/api/deposit/depositions\nACTION=DRAFT_PRERESERVE_DOI\nOMH08_X0=0x"
+text s_live "AUTHORIZED=1\nENDPOINT=https://zenodo.org/api/deposit/depositions\nACTION=MINT_LIVE_DOI\nOMH08_X0=0x"
+text s_rd   "\nROOT_DIGEST=0x"
+text s_nl   "\n"
+
+fn oflush to void
+n = get olen 0
+if gt n 0
+w = write 1 obuf 0 n
+put olen 0 0
+end
+end
+
+fn oput c uchar to void
+n = get olen 0
+if lt n 1024
+put obuf n c
+put olen 0 add n 1
+end
+end
+
+fn ostr s view uchar * to void
+for i ulong len s
+oput get s i
+end
+end
+
+fn ohex64 v ulong to void
+for i ulong 16
+sh = mul sub 15 i 4
+nib = and shr v sh 15
+if lt nib 10
+oput uchar add nib 48
+else
+oput uchar add sub nib 10 97
+end
+end
+end
+
+fn gf_norm x ulong to ulong
+if ge x GF_P
+ret sub x GF_P
+end
+ret x
+end
+
+fn gf_add a ulong b ulong to ulong
+aa = gf_norm a
+bb = gf_norm b
+s = add aa bb
+if lt s aa
+r = add s GF_EPS
+ret gf_norm r
+end
+ret gf_norm s
+end
+
+fn gf_reduce hi ulong lo ulong to ulong
+hi_lo = and hi 0xffffffff
+hi_hi = shr hi 32
+r1 = lo
+if lt r1 hi_hi
+r1 = add sub r1 hi_hi GF_P
+else
+r1 = sub r1 hi_hi
+end
+r1 = gf_norm r1
+t = mul hi_lo GF_EPS
+ret gf_add r1 t
+end
+
+fn gf_mul a ulong b ulong to ulong
+aa = gf_norm a
+bb = gf_norm b
+p0 = mul and aa 0xffffffff and bb 0xffffffff
+p1 = mul and aa 0xffffffff shr bb 32
+p2 = mul shr aa 32 and bb 0xffffffff
+m_lo = add and p1 0xffffffff and p2 0xffffffff
+m_hi = add shr p1 32 shr p2 32
+m_hi = add m_hi shr m_lo 32
+lo = add p0 shl and m_lo 0xffffffff 32
+hi = add mul shr aa 32 shr bb 32 m_hi
+if lt lo p0
+hi = add hi 1
+end
+ret gf_reduce hi lo
+end
+
+fn mix64 a ulong b ulong to ulong
+z = xor a add b 0x9e3779b97f4a7c15
+z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+z = mul xor z shr z 27 0x94d049bb133111eb
+z = xor z shr z 31
+ret z
+end
+
+fn cap_get64 off ulong to ulong
+acc = ulong 0
+for i ulong 8
+b = ulong get cap_buf add off i
+acc = or acc shl b mul i 8
+end
+ret acc
+end
+
+fn cap_get32 off ulong to ulong
+acc = ulong 0
+for i ulong 4
+b = ulong get cap_buf add off i
+acc = or acc shl b mul i 8
+end
+ret acc
+end
+
+fn frame_hash_at off ulong to ulong
+w0 = cap_get64 off
+w1 = cap_get64 add off 8
+w2 = cap_get64 add off 16
+w3 = cap_get64 add off 24
+w4 = cap_get64 add off 32
+w5 = cap_get64 add off 40
+w6 = cap_get64 add off 48
+h = mix64 w0 w1
+h = mix64 h w2
+h = mix64 h w3
+h = mix64 h w4
+h = mix64 h w5
+h = mix64 h w6
+ret h
+end
+
+fn verify_stage_frame s ulong prev ulong to ulong
+off = add HDR_LEN mul s FRAME_LEN
+if ne cap_get64 off s
+ret ERR_STAGE_ORDER
+end
+if ne cap_get64 add off 8 prev
+ret ERR_CHAIN_BREAK
+end
+if ne cap_get64 add off 16 add s 1
+ret ERR_STAGE_ORDER
+end
+if ne cap_get64 add off 56 frame_hash_at off
+ret ERR_TAMPER
+end
+met = cap_get64 add off 24
+if eq s 6
+claims = and shr met 48 0xffff
+nc = and shr met 16 0xffff
+if eq nc 0
+ret ERR_NO_NEG_CTRL
+end
+if lt nc claims
+ret ERR_NO_NEG_CTRL
+end
+end
+if eq s 8
+leanm = cap_get64 add off 48
+if eq shr leanm 32 0
+ret ERR_LEAN_HYGIENE
+end
+if ne and shr leanm 16 0xffff 0
+ret ERR_LEAN_HYGIENE
+end
+if ne and shr leanm 8 0xff 0
+ret ERR_LEAN_HYGIENE
+end
+if ne and leanm 0xff 1
+ret ERR_LEAN_HYGIENE
+end
+end
+ret ERR_OK
+end
+
+fn verify_capsule to ulong
+if ne get cap_buf 0 uchar 79
+ret ERR_TAMPER
+end
+if ne get cap_buf 1 uchar 77
+ret ERR_TAMPER
+end
+if ne get cap_buf 2 uchar 83
+ret ERR_TAMPER
+end
+if ne get cap_buf 3 uchar 67
+ret ERR_TAMPER
+end
+if ne get cap_buf 4 uchar 48
+ret ERR_TAMPER
+end
+if ne get cap_buf 5 uchar 49
+ret ERR_TAMPER
+end
+if ne get cap_buf 6 uchar 1
+ret ERR_TAMPER
+end
+if eq and cap_get32 8 16 0
+ret ERR_UNSEALED_PUB
+end
+if ne cap_get32 12 1023
+ret ERR_STAGE_ORDER
+end
+prev = GENESIS_H
+x0 = ulong 1
+p1 = ulong 0x243f6a8885a308d3
+for s ulong NUM_STAGES
+rc = verify_stage_frame s prev
+if ne rc ERR_OK
+ret rc
+end
+off = add HDR_LEN mul s FRAME_LEN
+x0 = gf_add gf_mul x0 p1 gf_add cap_get64 add off 32 cap_get64 add off 40
+prev = cap_get64 add off 56
+end
+if ne cap_get64 16 x0
+ret ERR_TAMPER
+end
+if ne cap_get64 24 prev
+ret ERR_TAMPER
+end
+ret ERR_OK
+end
+
+fn read_all_stdin to ulong
+tot = ulong 0
+go = true
+while go bound 704
+remn = sub 704 tot
+if eq remn 0
+go = false
+else
+k = read 0 in_buf tot remn
+if le k 0
+go = false
+else
+tot = add tot ulong k
+end
+end
+end
+ret tot
+end
+
+fn is_mode c0 uchar c1 uchar c2 uchar c3 uchar to bool
+if ne get in_buf 0 c0
+ret false
+end
+if ne get in_buf 1 c1
+ret false
+end
+if ne get in_buf 2 c2
+ret false
+end
+if ne get in_buf 3 c3
+ret false
+end
+ret true
+end
+
+fn main to int
+n = read_all_stdin
+if ne n add 5 CAPSULE_LEN
+ret int ERR_TAMPER
+end
+for i ulong CAPSULE_LEN
+put cap_buf i get in_buf add 5 i
+end
+rc = verify_capsule
+if ne rc ERR_OK
+ret int rc
+end
+expl = get in_buf 4
+if is_mode uchar 83 uchar 66 uchar 79 uchar 88
+ostr s_sbox
+ohex64 cap_get64 16
+ostr s_rd
+ohex64 cap_get64 24
+ostr s_nl
+oflush
+ret 0
+end
+if is_mode uchar 68 uchar 82 uchar 70 uchar 84
+ostr s_drft
+ohex64 cap_get64 16
+ostr s_rd
+ohex64 cap_get64 24
+ostr s_nl
+oflush
+ret 0
+end
+if is_mode uchar 76 uchar 73 uchar 86 uchar 69
+if ne expl uchar 49
+ret int ERR_NO_EXPLICIT_PUB
+end
+ostr s_live
+ohex64 cap_get64 16
+ostr s_rd
+ohex64 cap_get64 24
+ostr s_nl
+oflush
+ret 0
+end
+ret int ERR_TAMPER
+end

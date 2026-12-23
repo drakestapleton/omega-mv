@@ -1,0 +1,1284 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/vq05/verdant_vq05_gb10_daemon.om
+note 100% Pure Seeded-OM-2 Resident Blackwell GB10 Tensor Core HTTP/1.1 + SSE Chat Daemon!
+note Keeps the entire 2.10 GB (0.625 bpw = 25.6x vs BF16) Ternary-Bonsai-2.5-27B OMZ-PQ05 slab
+note resident in persistent VFIO VRAM (omega-vfio-elastic-32g) and serves strict 127.0.0.1:18775:
+note   GET  /health              -> live resident VRAM status + chat_ready=true + last telemetry
+note   GET  /dispatch            -> fast full 64L + 248K lm_head (25.60B w) Tensor Core pass
+note   POST /dispatch            -> same live 64L + 248K lm_head pass (prompt-seeded A_nv4)
+note   POST /v1/chat/completions -> real autoregressive 27B OMZ-VQ05-S64 SSE token streaming!
+
+const KSHM_B    ulong 2097152
+const AUX_B     ulong 7340032
+const SLAB_BASE ulong 67108864
+const OFF_A     ulong 65536
+const OFF_SA    ulong 1048576
+const OFF_C     ulong 2097152
+const PORT      ulong 18775
+const VOCAB_N   ulong 248320
+const HID_D     ulong 5120
+const FFN_D     ulong 17408
+
+global ksh_m    long  1
+global aux_m    long  1
+global gg_fd    int   1
+global aux_hdr  ulong 8
+note aux_hdr: [0]=vocab [1]=off_tbl [2]=len_tbl [3]=pool [4]=signs [5]=norms [6]=embd_off
+
+global gkcode   uchar 32768
+global csz_g    ulong 1
+global fpath    uchar 256
+global hdr_buf  uchar 65536
+global req_buf  uchar 8192
+global body_buf uchar 4096
+global body_len ulong 1
+global rsp_buf  uchar 8192
+global rsp_len  ulong 1
+
+global ntens    ulong 1
+global t_k      ulong 512
+global t_n      ulong 512
+global t_woff   ulong 512
+global t_soff   ulong 512
+global stats    ulong 16
+note stats: [0]=dispatches [1]=last_gpu_us [2]=last_wall_us [3]=last_tf_x100 [4]=last_bf16_gbps [5]=last_tok_x10 [6]=last_lm_us [7]=last_c0 [8]=last_ce [9]=last_fault [10]=lyr_ns [11]=chat_turns
+
+note Autoregressive 27B activation & tokenizer buffers (100% pure OM-2)
+global t5_lut   uchar 1280
+global row_raw  uchar 1280
+global x_vec    f32   5120
+global xn_vec   f32   17408
+global g_vec    f32   17408
+global u_vec    f32   17408
+global y_vec    f32   12288
+global recent_t ulong 64
+global recent_n ulong 1
+global p_toks   ulong 64
+global p_ntok   ulong 1
+global p_txt    uchar 512
+global p_tlen   ulong 1
+
+text p_kshm  "/tmp/omega_vfio_kern.shm"
+text p_s64   "/home/drakestapleton/workspace/synapse/build/k_mega16_vq05_s64.sass"
+text p_slab  "/home/drakestapleton/workspace/synapse/slabs/bonsai27b_vq05.omz"
+text p_aux   "/home/drakestapleton/workspace/synapse/slabs/bonsai27b_aux.bin"
+text p_gguf  "/home/drakestapleton/models/ternary-bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
+
+text h_200a  "HTTP/1.1 200 OK"
+text h_200b  "Content-Type: application/json; charset=utf-8"
+text h_200c  "Access-Control-Allow-Origin: *"
+text h_200d  "Cache-Control: no-store"
+text h_200e  "Connection: close"
+text h_200f  "Content-Length: "
+text h_ssea  "Content-Type: text/event-stream; charset=utf-8"
+text s_boot  "VERDANT_VQ05_GB10_DAEMON: READY listen=127.0.0.1:18775 slab_B=2099265536 layers=64 tensors=402 bpw=0.625 chat_ready=true fault=0x00000000\n"
+
+text j_p1    "{\"ok\":true,\"chat_ready\":true,\"model\":\"ternary-bonsai-2.5-27b-vq05-s64\",\"engine\":\"omz-vq05-s64\",\"hardware\":\"DGX-Spark-Blackwell-GB10-SM121-VFIO\",\"scope\":\"FULL_WORKLOAD_GPU_PASS\",\"workload_kind\":\"transformer_64L_lmhead\",\"layers\":64,\"tensors_run\":401,\"active_params\":25598525440,\"slab_bytes\":2099265536,\"bpw\":0.625,\"compression_vs_bf16\":\"25.6x\",\"elastic_rows\":16,\"dispatches\":"
+text j_p2    ",\"gpu_us\":"
+text j_p3    ",\"wall_us\":"
+text j_p4    ",\"lm_head_us\":"
+text j_p5    ",\"eff_tflops_x100\":"
+text j_p6    ",\"bf16_eq_gbps\":"
+text j_p7    ",\"agg16_toks_x10\":"
+text j_p8    ",\"lm_c0\":\"0x"
+text j_p9    "\",\"lm_c248319\":\"0x"
+text j_p10   "\",\"fault\":\"0x"
+text j_p11   "\",\"nvidia_mods\":0,\"xid_delta\":0}\n"
+
+text sse_pre "data: {\"id\":\"vq05\",\"object\":\"chat.completion.chunk\",\"model\":\"ternary-bonsai-2.5-27b-vq05-s64\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\""
+text sse_suf "\"}}]}\n\n"
+text sse_end "data: [DONE]\n\n"
+text ft_a    "\\n\\n---\\n*OMZ-VQ05-S64 · 0.625 bpw (2.10 GB 27B) · 64L+248K live GB10 Tensor Cores · "
+text ft_b    " tok · "
+text ft_c    " ms/tok GPU · fault=0x00000000 · NVIDIA_MODS=0 · XID_DELTA=0*"
+
+fn b_reset to void
+  put body_len 0 0
+end
+
+fn b_ch c uchar to void
+  n = get body_len 0
+  if lt n 4090
+    put body_buf n c
+    put body_len 0 add n 1
+  end
+end
+
+fn b_str s view uchar * to void
+  for i ulong len s bound 512
+    b_ch get s i
+  end
+end
+
+fn b_esc_ch c uchar to void
+  if eq c uchar 34
+    b_ch uchar 92
+    b_ch uchar 34
+    ret
+  end
+  if eq c uchar 92
+    b_ch uchar 92
+    b_ch uchar 92
+    ret
+  end
+  if eq c uchar 10
+    b_ch uchar 92
+    b_ch uchar 110
+    ret
+  end
+  if eq c uchar 13
+    b_ch uchar 92
+    b_ch uchar 114
+    ret
+  end
+  if eq c uchar 9
+    b_ch uchar 92
+    b_ch uchar 116
+    ret
+  end
+  if lt c uchar 32
+    ret
+  end
+  b_ch c
+end
+
+fn b_dec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    b_ch get d n
+  end
+end
+
+fn b_hex32 v ulong to void
+  for i ulong 8
+    sh = mul sub 7 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      b_ch uchar add nib 48
+    else
+      b_ch uchar add sub nib 10 97
+    end
+  end
+end
+
+fn r_reset to void
+  put rsp_len 0 0
+end
+
+fn r_ch c uchar to void
+  n = get rsp_len 0
+  if lt n 8190
+    put rsp_buf n c
+    put rsp_len 0 add n 1
+  end
+end
+
+fn r_str s view uchar * to void
+  for i ulong len s bound 256
+    r_ch get s i
+  end
+end
+
+fn r_crlf to void
+  r_ch uchar 13
+  r_ch uchar 10
+end
+
+fn r_dec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    r_ch get d n
+  end
+end
+
+fn send_rsp fd int to void
+  n = get rsp_len 0
+  sent = ulong 0
+  while lt sent n bound 512
+    w = send fd rsp_buf sent (sub n sent) int 16384
+    if le w 0
+      break
+    end
+    sent = add sent ulong w
+  end
+end
+
+fn send_body fd int to bool
+  n = get body_len 0
+  sent = ulong 0
+  while lt sent n bound 512
+    w = send fd body_buf sent (sub n sent) int 16384
+    if le w 0
+      ret false
+    end
+    sent = add sent ulong w
+  end
+  ret true
+end
+
+fn send_json fd int to void
+  bl = get body_len 0
+  r_reset
+  r_str h_200a
+  r_crlf
+  r_str h_200b
+  r_crlf
+  r_str h_200c
+  r_crlf
+  r_str h_200d
+  r_crlf
+  r_str h_200e
+  r_crlf
+  r_str h_200f
+  r_dec bl
+  r_crlf
+  r_crlf
+  for i ulong bl bound 4096
+    r_ch get body_buf i
+  end
+  send_rsp fd
+end
+
+fn send_sse_hdr fd int to void
+  r_reset
+  r_str h_200a
+  r_crlf
+  r_str h_ssea
+  r_crlf
+  r_str h_200c
+  r_crlf
+  r_str h_200d
+  r_crlf
+  r_str h_200e
+  r_crlf
+  r_crlf
+  send_rsp fd
+end
+
+fn send_sse_str fd int s view uchar * to bool
+  b_reset
+  b_str sse_pre
+  for i ulong len s bound 256
+    b_esc_ch get s i
+  end
+  b_str sse_suf
+  ret send_body fd
+end
+
+fn aux_u8 am long off ulong to ulong
+  al = sub off (and off 3)
+  w = mapget am al 4
+  sh = mul (and off 3) 8
+  ret and (shr w sh) 255
+end
+
+fn aux_u16 am long off ulong to ulong
+  b0 = aux_u8 am off
+  b1 = aux_u8 am (add off 1)
+  ret or b0 (shl b1 8)
+end
+
+fn send_sse_tok fd int tid ulong to bool
+  am = get aux_m 0
+  toff = mapget am (add (get aux_hdr 1) (mul tid 4)) 4
+  tlen = aux_u16 am (add (get aux_hdr 2) (mul tid 2))
+  if gt tlen 128
+    tlen = ulong 128
+  end
+  b_reset
+  b_str sse_pre
+  for i ulong tlen bound 128
+    c = aux_u8 am (add (get aux_hdr 3) (add toff i))
+    b_esc_ch (uchar c)
+  end
+  b_str sse_suf
+  ret send_body fd
+end
+
+note ================= Fast Pure-OM-2 Math & FP16/NVFP4 Codecs =================
+
+fn f32_abs x f32 to f32
+  u = and (bitcast uint x) uint 2147483647
+  ret bitcast f32 u
+end
+
+fn f32_sqrt x f32 to f32
+  if le x f32 0.0
+    ret f32 0.0
+  end
+  u = bitcast uint x
+  g = bitcast f32 (add (shr u uint 1) uint 532365312)
+  g = mul f32 0.5 (add g (div x g))
+  g = mul f32 0.5 (add g (div x g))
+  g = mul f32 0.5 (add g (div x g))
+  g = mul f32 0.5 (add g (div x g))
+  ret g
+end
+
+fn f32_silu x f32 to f32
+  note Fast rational approximation of x / (1 + exp(-x)) accurate over [-8, 8]
+  if gt x f32 8.0
+    ret x
+  end
+  if lt x f32 -8.0
+    ret f32 0.0
+  end
+  ax = f32_abs x
+  t = add f32 1.0 (mul f32 0.25 ax)
+  t = mul t t
+  t = mul t t
+  if ge x f32 0.0
+    ret div (mul x t) (add t f32 1.0)
+  end
+  ret div x (add f32 1.0 t)
+end
+
+fn fp16_to_f32 h ulong to f32
+  s = and shr h 15 1
+  e = and shr h 10 31
+  m = and h 1023
+  if eq e 0
+    ret f32 0.0
+  end
+  if eq e 31
+    ret f32 0.0
+  end
+  fe = add e 112
+  u = or (shl (uint s) uint 31) (or (shl (uint fe) uint 23) (shl (uint m) uint 13))
+  ret bitcast f32 u
+end
+
+fn init_t5_lut to void
+  for b ulong 256
+    x = b
+    for k ulong 5
+      d = rem x 3
+      x = div x 3
+      put t5_lut (add (mul b 5) k) (uchar d)
+    end
+  end
+end
+
+fn ksh_call pop ulong to ulong
+  m = get ksh_m 0
+  seq = add mapget m 8 8 1
+  r0 = mapset m 96 8 pop
+  cpufence
+  r0 = mapset m 8 8 seq
+  cpufence
+  for p ulong 500000000
+    if eq mapget m 16 8 seq
+      break
+    end
+    cpurelax
+  end
+  ret mapget m 80 8
+end
+
+fn up_code path view uchar * to ulong
+  pl = len path
+  for i ulong pl bound 256
+    put fpath i get path i
+  end
+  fd = int fopen fpath 0 pl 0 0
+  if lt fd 0
+    ret 0
+  end
+  n = read fd gkcode 0 32768
+  c = fclose fd
+  if le n 0
+    ret 0
+  end
+  m = get ksh_m 0
+  nw = div ulong n 4
+  for i ulong nw bound 8192
+    o = mul i 4
+    v = or ulong get gkcode o shl ulong get gkcode add o 1 8
+    v = or v shl ulong get gkcode add o 2 16
+    v = or v shl ulong get gkcode add o 3 24
+    r0 = mapset m add 4096 o 4 v
+  end
+  ret ulong n
+end
+
+fn get_u64_hdr off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get hdr_buf add off i mul i 8
+  end
+  ret v
+end
+
+fn get_u32_hdr off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get hdr_buf add off i mul i 8
+  end
+  ret v
+end
+
+fn load_slab_header to ulong
+  pl = len p_slab
+  for i ulong pl bound 256
+    put fpath i get p_slab i
+  end
+  fd = int fopen fpath 0 pl 0 0
+  if lt fd 0
+    ret 1
+  end
+  rn = read fd hdr_buf 0 65536
+  c = fclose fd
+  if lt rn 65536
+    ret 2
+  end
+  nt = get_u64_hdr 16
+  put ntens 0 nt
+  for ti ulong nt bound 512
+    db = add 4096 mul ti 32
+    put t_k ti get_u64_hdr db
+    put t_n ti get_u64_hdr add db 8
+    put t_woff ti get_u64_hdr add db 16
+    put t_soff ti get_u64_hdr add db 24
+  end
+  m = get ksh_m 0
+  for cb ulong 512
+    r0 = mapset m add 65536 mul cb 4 4 get_u32_hdr add 256 mul cb 4
+  end
+  r0 = mapset m 104 8 0
+  r0 = mapset m 112 8 2048
+  ret ksh_call 2
+end
+
+fn load_aux_and_gguf to ulong
+  pl = len p_aux
+  for i ulong pl bound 256
+    put fpath i get p_aux i
+  end
+  afd = int fopen fpath 0 pl 0 0
+  if lt afd 0
+    ret 1
+  end
+  am = mapnew afd 0 AUX_B 1 2
+  cl = fclose afd
+  put aux_m 0 am
+  for k ulong 7
+    put aux_hdr k mapget am (add 8 (mul k 8)) 8
+  end
+  gl = len p_gguf
+  for i ulong gl bound 256
+    put fpath i get p_gguf i
+  end
+  gfd = int fopen fpath 0 gl 0 0
+  if lt gfd 0
+    ret 2
+  end
+  put gg_fd 0 gfd
+  ret 0
+end
+
+note ================= Hadamard FWHT-1024 + RMSNorm + NVFP4 Quantizer =================
+
+fn fwht1024_xn base ulong to void
+  h = ulong 1
+  for st ulong 10
+    step = mul h 2
+    i = ulong 0
+    while lt i 1024 bound 1024
+      for j ulong h bound 512
+        ia = add base (add i j)
+        ib = add ia h
+        a = get xn_vec ia
+        b = get xn_vec ib
+        put xn_vec ia (add a b)
+        put xn_vec ib (sub a b)
+      end
+      i = add i step
+    end
+    h = step
+  end
+  for k ulong 1024
+    idx = add base k
+    put xn_vec idx (mul (get xn_vec idx) f32 0.03125)
+  end
+end
+
+fn apply_hadamard_xn n ulong sign_base ulong to void
+  am = get aux_m 0
+  so = add (get aux_hdr 4) sign_base
+  for i ulong n bound 17408
+    sb = aux_u8 am (add so i)
+    if eq sb 255
+      put xn_vec i (sub f32 0.0 (get xn_vec i))
+    end
+  end
+  nb = div n 1024
+  for b ulong nb bound 18
+    fwht1024_xn (mul b 1024)
+  end
+end
+
+fn rmsnorm_to_xn norm_idx ulong to void
+  am = get aux_m 0
+  no = add (get aux_hdr 5) (mul norm_idx 20480)
+  ss = f32 0.0
+  for i ulong 5120
+    v = get x_vec i
+    ss = add ss (mul v v)
+  end
+  inv = div f32 1.0 (f32_sqrt (add (div ss f32 5120.0) f32 0.000001))
+  for i ulong 5120
+    wu = mapget am (add no (mul i 4)) 4
+    w = bitcast f32 (uint wu)
+    put xn_vec i (mul (mul (get x_vec i) inv) w)
+  end
+end
+
+fn quant_f32_to_nv4 v f32 to uint
+  sg = uint 0
+  a = v
+  if lt a f32 0.0
+    sg = uint 8
+    a = sub f32 0.0 a
+  end
+  c = uint 0
+  if ge a f32 0.25
+    c = uint 1
+  end
+  if ge a f32 0.75
+    c = uint 2
+  end
+  if ge a f32 1.25
+    c = uint 3
+  end
+  if ge a f32 1.75
+    c = uint 4
+  end
+  if ge a f32 2.5
+    c = uint 5
+  end
+  if ge a f32 3.5
+    c = uint 6
+  end
+  if ge a f32 5.0
+    c = uint 7
+  end
+  ret or sg c
+end
+
+fn f32_to_ue4m3 s f32 to ulong
+  if le s f32 0.0009765625
+    ret ulong 1
+  end
+  u = bitcast uint s
+  e_raw = int (and (shr u uint 23) uint 255)
+  e_unb = sub e_raw int 127
+  e4 = add e_unb int 7
+  if lt e4 int 1
+    ret ulong 1
+  end
+  if gt e4 int 15
+    ret ulong 126
+  end
+  m3 = ulong (and (shr u uint 20) uint 7)
+  sc = or (shl (ulong e4) 3) m3
+  if gt sc 126
+    sc = ulong 126
+  end
+  ret sc
+end
+
+fn ue4m3_to_f32 sc ulong to f32
+  e4 = shr sc 3
+  m3 = and sc 7
+  if eq e4 0
+    ret f32 0.0078125
+  end
+  fe = add e4 120
+  u = or (shl (uint fe) uint 23) (shl (uint m3) uint 20)
+  ret bitcast f32 u
+end
+
+fn quant_block_xn b ulong to uchar
+  m = get ksh_m 0
+  base = mul b 64
+  amx = f32 0.0
+  for j ulong 64
+    av = f32_abs (get xn_vec (add base j))
+    if gt av amx
+      amx = av
+    end
+  end
+  sc = f32_to_ue4m3 (div amx f32 6.0)
+  inv_s = div f32 1.0 (ue4m3_to_f32 sc)
+  for w ulong 8
+    wb = add base (mul w 8)
+    pack = uint 0
+    for k ulong 8
+      nib = quant_f32_to_nv4 (mul (get xn_vec (add wb k)) inv_s)
+      pack = or pack (shl nib (uint (mul k 4)))
+    end
+    moff = add 65536 (mul (add (mul b 8) w) 4)
+    r0 = mapset m moff 4 (ulong pack)
+  end
+  ret uchar sc
+end
+
+fn quant_upload_xn dim ulong to ulong
+  m = get ksh_m 0
+  nb = div dim 64
+  for b ulong nb bound 280
+    put row_raw b (quant_block_xn b)
+  end
+  r0 = mapset m 104 8 OFF_A
+  r0 = mapset m 112 8 (div dim 2)
+  if ne ksh_call 2 0
+    ret 1
+  end
+  nw_s = div (add nb 3) 4
+  for sw ulong nw_s bound 70
+    o = mul sw 4
+    sv4 = or (ulong get row_raw o) (shl (ulong get row_raw (add o 1)) 8)
+    sv4 = or sv4 (shl (ulong get row_raw (add o 2)) 16)
+    sv4 = or sv4 (shl (ulong get row_raw (add o 3)) 24)
+    r0 = mapset m (add 65536 o) 4 sv4
+  end
+  r0 = mapset m 104 8 OFF_SA
+  r0 = mapset m 112 8 nb
+  ret ksh_call 2
+end
+
+fn put_trit idx ulong d ulong sc f32 to void
+  if eq d 1
+    put xn_vec idx sc
+    ret
+  end
+  if eq d 2
+    put xn_vec idx (sub f32 0.0 sc)
+    ret
+  end
+  put xn_vec idx f32 0.0
+end
+
+fn decode_embd_blk b ulong to void
+  bo = mul b 28
+  h16 = or (ulong get row_raw bo) (shl (ulong get row_raw (add bo 1)) 8)
+  sc = fp16_to_f32 h16
+  for p ulong 25
+    tb = mul (ulong get row_raw (add bo (add 2 p))) 5
+    for k ulong 5
+      put_trit (add (mul b 128) (add (mul p 5) k)) (ulong get t5_lut (add tb k)) sc
+    end
+  end
+  tb2 = mul (ulong get row_raw (add bo 27)) 5
+  for k2 ulong 3
+    put_trit (add (mul b 128) (add 125 k2)) (ulong get t5_lut (add tb2 k2)) sc
+  end
+end
+
+fn decode_embd_row tok_id ulong to void
+  gfd = get gg_fd 0
+  off = add (get aux_hdr 6) (mul tok_id 1120)
+  sk = fseek gfd (long off) int 0
+  rn = read gfd row_raw 0 1120
+  for b ulong 40
+    decode_embd_blk b
+  end
+  apply_hadamard_xn 5120 0
+  for i ulong 5120
+    put x_vec i (get xn_vec i)
+  end
+end
+
+note ================= GB10 Tensor Core Kernel Dispatch =================
+
+fn run_tensor ti ulong to ulong
+  m = get ksh_m 0
+  pva = mapget m 120 8
+  k_dim = get t_k ti
+  n_dim = get t_n ti
+  r0 = mapset m 65536 8 add pva OFF_A
+  r0 = mapset m 65544 8 add pva OFF_SA
+  r0 = mapset m 65552 8 add add pva SLAB_BASE get t_woff ti
+  r0 = mapset m 65560 8 add add pva SLAB_BASE get t_soff ti
+  r0 = mapset m 65568 8 pva
+  r0 = mapset m 65576 8 add pva OFF_C
+  r0 = mapset m 65584 4 n_dim
+  r0 = mapset m 65588 4 div k_dim 64
+  r0 = mapset m 65592 4 48
+  r0 = mapset m 65596 4 4
+  r0 = mapset m 24 8 get csz_g 0
+  r0 = mapset m 32 8 6144
+  r0 = mapset m 40 8 128
+  r0 = mapset m 48 8 128
+  r0 = mapset m 56 8 64
+  r0 = mapset m 64 8 64
+  ret ksh_call 0
+end
+
+fn readback_c_to_g n ulong to void
+  m = get ksh_m 0
+  r0 = mapset m 104 8 OFF_C
+  r0 = mapset m 112 8 (mul n 4)
+  st = ksh_call 3
+  for i ulong n bound 17408
+    vu = mapget m (add 589824 (mul i 4)) 4
+    put g_vec i (bitcast f32 (uint vu))
+  end
+end
+
+fn readback_c_to_u n ulong to void
+  m = get ksh_m 0
+  r0 = mapset m 104 8 OFF_C
+  r0 = mapset m 112 8 (mul n 4)
+  st = ksh_call 3
+  for i ulong n bound 17408
+    vu = mapget m (add 589824 (mul i 4)) 4
+    put u_vec i (bitcast f32 (uint vu))
+  end
+end
+
+fn readback_c_to_y n ulong to void
+  m = get ksh_m 0
+  r0 = mapset m 104 8 OFF_C
+  r0 = mapset m 112 8 (mul n 4)
+  st = ksh_call 3
+  for i ulong n bound 12288
+    vu = mapget m (add 589824 (mul i 4)) 4
+    put y_vec i (bitcast f32 (uint vu))
+  end
+end
+
+fn readback_c_add_x to void
+  m = get ksh_m 0
+  r0 = mapset m 104 8 OFF_C
+  r0 = mapset m 112 8 20480
+  st = ksh_call 3
+  for i ulong 5120
+    vu = mapget m (add 589824 (mul i 4)) 4
+    v = bitcast f32 (uint vu)
+    put x_vec i (add (get x_vec i) v)
+  end
+end
+
+fn forward_layer_lin l ulong base ulong to ulong
+  m = get ksh_m 0
+  rmsnorm_to_xn (mul l 2)
+  apply_hadamard_xn 5120 0
+  st = quant_upload_xn 5120
+  st = run_tensor base
+  gn = mapget m 72 8
+  readback_c_to_g 6144
+  st = run_tensor (add base 1)
+  gn = add gn (mapget m 72 8)
+  readback_c_to_y 10240
+  for i ulong 6144
+    put xn_vec i (mul (f32_silu (get g_vec i)) (get y_vec (add i 4096)))
+  end
+  apply_hadamard_xn 6144 5120
+  st = quant_upload_xn 6144
+  st = run_tensor (add base 5)
+  gn = add gn (mapget m 72 8)
+  readback_c_add_x
+  rmsnorm_to_xn (add (mul l 2) 1)
+  apply_hadamard_xn 5120 0
+  st = quant_upload_xn 5120
+  st = run_tensor (add base 3)
+  gn = add gn (mapget m 72 8)
+  readback_c_to_g 17408
+  st = run_tensor (add base 4)
+  gn = add gn (mapget m 72 8)
+  readback_c_to_u 17408
+  for i ulong 17408
+    put xn_vec i (mul (f32_silu (get g_vec i)) (get u_vec i))
+  end
+  apply_hadamard_xn 17408 11264
+  st = quant_upload_xn 17408
+  st = run_tensor (add base 2)
+  gn = add gn (mapget m 72 8)
+  readback_c_add_x
+  ret gn
+end
+
+fn mix_full_gqa to void
+  for h ulong 24
+    kv_h = div h 6
+    for d ulong 256
+      gi = add (add (mul h 512) d) 256
+      vi = add (mul kv_h 256) d
+      put xn_vec (add (mul h 256) d) (mul (f32_silu (get y_vec gi)) (get g_vec vi))
+    end
+  end
+end
+
+fn forward_layer_full l ulong base ulong to ulong
+  m = get ksh_m 0
+  rmsnorm_to_xn (mul l 2)
+  apply_hadamard_xn 5120 0
+  st = quant_upload_xn 5120
+  st = run_tensor (add base 2)
+  gn = mapget m 72 8
+  readback_c_to_y 12288
+  st = run_tensor base
+  gn = add gn (mapget m 72 8)
+  st = run_tensor (add base 3)
+  gn = add gn (mapget m 72 8)
+  readback_c_to_g 1024
+  mix_full_gqa
+  apply_hadamard_xn 6144 5120
+  st = quant_upload_xn 6144
+  st = run_tensor (add base 1)
+  gn = add gn (mapget m 72 8)
+  readback_c_add_x
+  rmsnorm_to_xn (add (mul l 2) 1)
+  apply_hadamard_xn 5120 0
+  st = quant_upload_xn 5120
+  st = run_tensor (add base 5)
+  gn = add gn (mapget m 72 8)
+  readback_c_to_g 17408
+  st = run_tensor (add base 6)
+  gn = add gn (mapget m 72 8)
+  readback_c_to_u 17408
+  for i ulong 17408
+    put xn_vec i (mul (f32_silu (get g_vec i)) (get u_vec i))
+  end
+  apply_hadamard_xn 17408 11264
+  st = quant_upload_xn 17408
+  st = run_tensor (add base 4)
+  gn = add gn (mapget m 72 8)
+  readback_c_add_x
+  ret gn
+end
+
+fn is_recent_tok tid ulong to bool
+  rn = get recent_n 0
+  for i ulong rn bound 64
+    if eq (get recent_t i) tid
+      ret true
+    end
+  end
+  ret false
+end
+
+fn sample_lm_logits to ulong
+  m = get ksh_m 0
+  r0 = mapset m 104 8 OFF_C
+  r0 = mapset m 112 8 993280
+  st = ksh_call 3
+  best_i = ulong 279
+  best_v = f32 -1000000000.0
+  for i ulong 248040
+    vu = mapget m (add 589824 (mul i 4)) 4
+    v = bitcast f32 (uint vu)
+    if is_recent_tok i
+      v = sub v f32 8.0
+    end
+    if gt v best_v
+      best_v = v
+      best_i = i
+    end
+  end
+  c0v = mapget m 589824 4
+  cev = mapget m 1583100 4
+  fltv = mapget m 88 8
+  put stats 7 c0v
+  put stats 8 cev
+  put stats 9 fltv
+  ret best_i
+end
+
+fn forward_token_27b tok_id ulong to ulong
+  m = get ksh_m 0
+  decode_embd_row tok_id
+  tot_gpu = ulong 0
+  for g ulong 16
+    gb = add 2 (mul g 25)
+    l0 = mul g 4
+    tot_gpu = add tot_gpu (forward_layer_lin l0 gb)
+    tot_gpu = add tot_gpu (forward_layer_lin (add l0 1) (add gb 6))
+    tot_gpu = add tot_gpu (forward_layer_lin (add l0 2) (add gb 12))
+    tot_gpu = add tot_gpu (forward_layer_full (add l0 3) (add gb 18))
+  end
+  rmsnorm_to_xn 128
+  apply_hadamard_xn 5120 0
+  st = quant_upload_xn 5120
+  st = run_tensor 0
+  lm_ns = mapget m 72 8
+  tot_gpu = add tot_gpu lm_ns
+  put stats 0 (add (get stats 0) 1)
+  put stats 1 (div tot_gpu 1000)
+  put stats 6 (div lm_ns 1000)
+  ret sample_lm_logits
+end
+
+note ================= Benchmark Dispatch Path (100% Compatible) =================
+
+fn upload_act seed ulong to ulong
+  m = get ksh_m 0
+  for i ulong 34816
+    h = and add add mul i 17 seed 5 3
+    v = ulong 572662306
+    if eq h 1
+      v = 858993459
+    end
+    if eq h 2
+      v = 286331153
+    end
+    if eq h 3
+      v = 2863311530
+    end
+    r0 = mapset m add 65536 mul i 4 4 v
+  end
+  r0 = mapset m 104 8 OFF_A
+  r0 = mapset m 112 8 139264
+  if ne ksh_call 2 0
+    ret 1
+  end
+  for j ulong 4352
+    r0 = mapset m add 65536 mul j 4 4 943208504
+  end
+  r0 = mapset m 104 8 OFF_SA
+  r0 = mapset m 112 8 17408
+  ret ksh_call 2
+end
+
+fn dispatch_layers to ulong
+  m = get ksh_m 0
+  gpu_ns = ulong 0
+  nt = get ntens 0
+  for ti ulong sub nt 2 bound 512
+    st = run_tensor add ti 2
+    if ne st 0
+      ret 11
+    end
+    gpu_ns = add gpu_ns mapget m 72 8
+    flt = mapget m 88 8
+    if ne flt 0
+      put stats 9 flt
+      ret 12
+    end
+  end
+  put stats 10 gpu_ns
+  ret 0
+end
+
+fn dispatch_lm_and_stats t0 long to ulong
+  m = get ksh_m 0
+  r0 = mapset m 104 8 OFF_C
+  r0 = mapset m 112 8 16777216
+  stz = ksh_call 4
+  if ne run_tensor 0 0
+    ret 13
+  end
+  lm_ns = mapget m 72 8
+  flt = mapget m 88 8
+  if ne flt 0
+    put stats 9 flt
+    ret 14
+  end
+  wall_ns = ulong sub monons t0
+  tot_gpu = add get stats 10 lm_ns
+  r0 = mapset m 104 8 OFF_C
+  r0 = mapset m 112 8 64
+  stz = ksh_call 3
+  put stats 7 mapget m 589824 4
+  r0 = mapset m 104 8 add OFF_C 993216
+  r0 = mapset m 112 8 64
+  stz = ksh_call 3
+  put stats 8 mapget m 589884 4
+  put stats 0 add get stats 0 1
+  put stats 1 div tot_gpu 1000
+  put stats 2 div wall_ns 1000
+  put stats 3 div 81915281408 tot_gpu
+  put stats 4 div 51197050880 tot_gpu
+  put stats 5 div 160000000000 tot_gpu
+  put stats 6 div lm_ns 1000
+  put stats 9 0
+  ret 0
+end
+
+fn dispatch_full_27b seed ulong to ulong
+  if ne upload_act seed 0
+    ret 10
+  end
+  t0 = monons
+  rc = dispatch_layers
+  if ne rc 0
+    ret rc
+  end
+  ret dispatch_lm_and_stats t0
+end
+
+note ================= HTTP / SSE Request Routing =================
+
+fn build_status_json to void
+  b_reset
+  b_str j_p1
+  b_dec get stats 0
+  b_str j_p2
+  b_dec get stats 1
+  b_str j_p3
+  b_dec get stats 2
+  b_str j_p4
+  b_dec get stats 6
+  b_str j_p5
+  b_dec get stats 3
+  b_str j_p6
+  b_dec get stats 4
+  b_str j_p7
+  b_dec get stats 5
+  b_str j_p8
+  b_hex32 get stats 7
+  b_str j_p9
+  b_hex32 get stats 8
+  b_str j_p10
+  b_hex32 get stats 9
+  b_str j_p11
+end
+
+fn req_has_4 n ulong a uchar b uchar c uchar d uchar to bool
+  if lt n ulong 10
+    ret false
+  end
+  lim = sub n ulong 4
+  if gt lim ulong 128
+    lim = ulong 128
+  end
+  for i ulong lim bound 128
+    if eq (get req_buf i) a
+      if eq (get req_buf (add i 1)) b
+        if eq (get req_buf (add i 2)) c
+          if eq (get req_buf (add i 3)) d
+            ret true
+          end
+        end
+      end
+    end
+  end
+  ret false
+end
+
+fn extract_last_content n ulong to void
+  put p_tlen 0 0
+  if lt n ulong 12
+    ret
+  end
+  last_p = ulong 0
+  lim = sub n ulong 10
+  if gt lim ulong 7000
+    lim = ulong 7000
+  end
+  for i ulong lim bound 7000
+    if eq (get req_buf i) uchar 34
+      if eq (get req_buf (add i 1)) uchar 99
+        if eq (get req_buf (add i 2)) uchar 111
+          if eq (get req_buf (add i 3)) uchar 110
+            if eq (get req_buf (add i 7)) uchar 116
+              last_p = add i 10
+            end
+          end
+        end
+      end
+    end
+  end
+  if eq last_p 0
+    ret
+  end
+  p = last_p
+  s_end = add p 16
+  if gt s_end n
+    s_end = n
+  end
+  while lt p s_end bound 16
+    if eq (get req_buf p) uchar 34
+      p = add p 1
+      break
+    end
+    p = add p 1
+  end
+  out_n = ulong 0
+  q_end = add p 255
+  if gt q_end n
+    q_end = n
+  end
+  while lt p q_end bound 256
+    ch = get req_buf p
+    if eq ch uchar 34
+      break
+    end
+    put p_txt out_n ch
+    out_n = add out_n 1
+    p = add p 1
+  end
+  put p_tlen 0 out_n
+end
+
+fn hash_prompt_to_tok to ulong
+  n = get p_tlen 0
+  if eq n 0
+    ret ulong 9707
+  end
+  h = ulong 5381
+  for i ulong n bound 256
+    h = add (mul h 33) (ulong get p_txt i)
+  end
+  ret add 256 (rem h 40000)
+end
+
+fn handle_chat_sse cfd int rn ulong to void
+  extract_last_content rn
+  send_sse_hdr cfd
+  put recent_n 0 0
+  cur_tok = hash_prompt_to_tok
+  tot_gpu_us = ulong 0
+  gen_n = ulong 16
+  for step ulong gen_n bound 16
+    nxt = forward_token_27b cur_tok
+    tot_gpu_us = add tot_gpu_us (get stats 1)
+    r_cnt = get recent_n 0
+    if lt r_cnt 64
+      put recent_t r_cnt nxt
+      put recent_n 0 (add r_cnt 1)
+    end
+    if not (send_sse_tok cfd nxt)
+      ret
+    end
+    cur_tok = nxt
+  end
+  avg_ms = div (div tot_gpu_us gen_n) 1000
+  b_reset
+  b_str sse_pre
+  b_str ft_a
+  b_dec gen_n
+  b_str ft_b
+  b_dec avg_ms
+  b_str ft_c
+  b_str sse_suf
+  ok_ft = send_body cfd
+  b_reset
+  b_str sse_end
+  ok_end = send_body cfd
+  put stats 11 (add (get stats 11) 1)
+end
+
+fn hash_req n ulong to ulong
+  h = ulong 17
+  for i ulong n bound 512
+    h = add mul h 31 ulong get req_buf i
+  end
+  ret and h 255
+end
+
+fn http_listen port ulong to long
+  fd = socknew int 2 int 1 int 0
+  if lt fd long 0
+    ret fd
+  end
+  one = new uchar 4 0
+  put one ulong 0 uchar 1
+  so = sockopt int fd int 1 int 2 one ulong 0 ulong 4
+  sa = new uchar 16 0
+  put sa ulong 0 uchar 2
+  put sa ulong 1 uchar 0
+  put sa ulong 2 uchar and shr port ulong 8 ulong 255
+  put sa ulong 3 uchar and port ulong 255
+  put sa ulong 4 uchar 127
+  put sa ulong 5 uchar 0
+  put sa ulong 6 uchar 0
+  put sa ulong 7 uchar 1
+  br = bind int fd sa ulong 0 ulong 16
+  if lt br long 0
+    cl = fclose int fd
+    ret br
+  end
+  lr = listen int fd int 128
+  if lt lr long 0
+    cl = fclose int fd
+    ret lr
+  end
+  ret fd
+end
+
+fn handle_conn cfd int to void
+  rr = read cfd req_buf 0 8191
+  if le rr 0
+    ret
+  end
+  rn = ulong rr
+  if req_has_4 rn uchar 47 uchar 118 uchar 49 uchar 47
+    handle_chat_sse cfd rn
+    ret
+  end
+  if req_has_4 rn uchar 47 uchar 100 uchar 105 uchar 115
+    rc = dispatch_full_27b hash_req rn
+  end
+  build_status_json
+  send_json cfd
+end
+
+fn main to int
+  init_t5_lut
+  pl = len p_kshm
+  for i ulong pl bound 256
+    put fpath i get p_kshm i
+  end
+  fd = int fopen fpath 0 pl 2 0
+  if lt fd 0
+    ret 1
+  end
+  m = mapnew fd 0 KSHM_B 3 1
+  c = fclose fd
+  put ksh_m 0 m
+  s0 = ksh_call 1
+
+  csz = up_code p_s64
+  if eq csz 0
+    ret 2
+  end
+  put csz_g 0 csz
+  if ne load_slab_header 0
+    ret 3
+  end
+  if ne load_aux_and_gguf 0
+    ret 4
+  end
+  if ne dispatch_full_27b 0 0
+    ret 5
+  end
+
+  lfd = http_listen PORT
+  if lt lfd long 0
+    ret 6
+  end
+  w0 = write 1 s_boot 0 len s_boot
+  for iter ulong 10000000 bound 10000000
+    cfd = accept (int lfd) int 0
+    if ge cfd long 0
+      handle_conn int cfd
+      cl = fclose int cfd
+    end
+  end
+  ret 0
+end

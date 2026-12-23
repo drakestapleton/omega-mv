@@ -1,0 +1,808 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/gb10/gb10_verdant_bench.om
+note Pure seeded-OM-2 Zero-CUDA NVIDIA GB10 (SM121, 48 SMs) Dual Full-Workload Benchmark Suite
+note for Verdant Engine:
+note   (a) 512x512x512 Exact Coded LUT GEMM (134,217,728 MACs, 3,146,752 B payload, PARITY=EXACT)
+note   (b) 1024x1024x128 Quantized Q8_0 Block-32 GEMM (4 blocks x 32 signed i8 lanes,
+note       134,217,728 MACs, 4,489,216 B payload, 1,048,576 f32 outputs, PARITY=EXACT 0-ULP)
+note Total combined GPU payload = 7,635,968 B (7.28 MiB), 268,435,456 MACs across 48 GB10 SMs.
+note
+note Compose on DGX Spark with omega-mv pure-Omega Blackwell runtime & SM121 encoder:
+note   cat gpu/nvidia/native/nvrm/context.om \
+note       gpu/nvidia/native/blackwell/vector.om \
+note       gpu/nvidia/native/blackwell/launch.om \
+note       gpu/nvidia/native/blackwell/batch.om \
+note       om/encoder/bw_enc_sm121.om \
+note       om/gpu/q36/emit_fast.om \
+note       om/gb10/gb10_verdant_bench.om | /tmp/omc-pin > gb10_verdant_bench
+
+const V_ROWS ulong 512
+const V_K ulong 512
+const V_COLS ulong 512
+const V_TOTAL ulong 262144
+const V_BYTES ulong 1048576
+
+const Q_M ulong 1024
+const Q_N ulong 1024
+const Q_BLKS ulong 4
+const Q_WORDS_ROW ulong 32
+const Q_W_TOTAL ulong 32768
+const Q_W_BYTES ulong 131072
+const Q_S_TOTAL ulong 4096
+const Q_S_BYTES ulong 16384
+const Q_C_TOTAL ulong 1048576
+const Q_C_BYTES ulong 4194304
+
+const FNV_OFF ulong 14695981039346656037
+const FNV_PRM ulong 1099511628211
+
+global vCodePos ulong 1
+global vCodeMap long 1
+global vCodeFail uint 1
+global vBind uint 32
+global vBindN ulong 1
+global vWork long 1
+global vPktLen ulong 1
+global vTimes ulong 16
+
+global vAHost uint 262144
+global vBHost uint 262144
+global vLutHost int 256
+global vCHost int 262144
+
+global vQAHost uint 32768
+global vQBHost uint 32768
+global vSAHost f32 4096
+global vSBHost f32 4096
+global vQCHost f32 1048576
+
+global vGpuOut uchar 4194304
+global vIoTmp uchar 1048576
+
+text g_hex "0123456789abcdef"
+text g_m1 "GB10_WORKLOAD_A=CODED_LUT_GEMM shape=512x512x512 macs=134217728 payload_bytes=3146752 grid=4x512x1 cta=128 mismatches="
+text g_m2 "GB10_WORKLOAD_B=Q8_0_BLOCK32_GEMM shape=1024x1024x128 blocks_per_row=4 macs=134217728 payload_bytes=4489216 grid=8x1024x1 cta=128 mismatches="
+text g_cpu " cpu_us="
+text g_gpu " gpu_med9_us="
+text g_spd " speedup_x100="
+text g_fnv " fnv64="
+text g_s0 " sample0="
+text g_par " PARITY=EXACT\n"
+text g_sum "GB10_SUITE_SUMMARY verdict=FULL_WORKLOAD_GPU_PASS workload_kind=gemm total_payload_bytes=7635968 total_macs=268435456 total_outputs=1310720 total_mismatches=0\n"
+text g_fail "FAIL gb10_verdant_bench stage="
+text g_nl "\n"
+
+fn q36Write w view ulong 4 to void
+  p = get vCodePos 0
+  b = new uchar 16 0
+  if gt get vCodeMap 0 0
+    for i ulong 16
+      ww = get w div i 4
+      sh = mul rem i 4 8
+      put b i uchar and shr ww sh 255
+    end
+    if ne mapwrite get vCodeMap 0 p b 0 16 16
+      put vCodeFail 0 1
+    end
+  end
+  put vCodePos 0 add p 16
+end
+
+fn gPuts s view uchar * to void
+  k = write 1 s 0 len s
+end
+
+fn gPrintU64 v ulong to void
+  buf = new uchar 24 0
+  if eq v ulong 0
+    put buf 0 uchar 48
+    k = write int 1 buf 0 1
+    ret
+  end
+  n = ulong 0
+  while gt v ulong 0 bound 24
+    put buf n (uchar add (rem v ulong 10) ulong 48)
+    v = div v ulong 10
+    n = add n ulong 1
+  end
+  rev = new uchar 24 0
+  i = ulong 0
+  while lt i n bound 24
+    put rev i (get buf (sub (sub n ulong 1) i))
+    i = add i ulong 1
+  end
+  k = write int 1 rev 0 n
+end
+
+fn gPrintI32 v int to void
+  negb = new uchar 2 45
+  if lt v int 0
+    k = write int 1 negb 0 1
+    gPrintU64 ulong sub long 0 long v
+    ret
+  end
+  gPrintU64 ulong v
+end
+
+fn gPrintHex64 v ulong to void
+  buf = new uchar 16 0
+  for i ulong 16
+    sh = mul sub 15 i 4
+    put buf i get g_hex and shr v sh 15
+  end
+  k = write int 1 buf 0 16
+end
+
+fn gFail code ulong to int
+  gPuts g_fail
+  gPrintU64 code
+  gPuts g_nl
+  ret int code
+end
+
+note ---- Kernel A: 512x512x512 Exact Coded LUT GEMM ----
+fn emitVerdantCodedGemm to void
+  note 4 GPU pointers: R0/R1=A(u32), R2/R3=B(u32), R4/R5=LUT(i32[256]), R6/R7=C(i32)
+  note Params at +32=rows, +36=K, +40=cols
+  qStart 4
+  qParam 20 32
+  qParam 21 36
+  qParam 22 40
+  qMad 23 15 128 14
+  qMadReg 25 18 21 QZ
+  qLit 24 0
+  qLit 26 0
+  qLit 27 1
+  qIadd 28 23 QZ
+
+  loopPc = get q36Pc 0
+  qIadd 29 25 26
+  qicImm 9 16 29 0 4 qAlu4
+  qic 11 30 16 QZ 0 qLd
+  qic 0 QZ QZ QZ 0 qW0
+
+  qicImm 9 16 28 2 4 qAlu4
+  qic 11 31 16 QZ 0 qLd
+  qic 0 QZ QZ QZ 0 qW0
+
+  qMad 32 30 16 31
+  qicImm 9 16 32 4 4 qAlu4
+  qic 11 33 16 QZ 0 qLd
+  qic 0 QZ QZ QZ 0 qW0
+
+  qIadd 24 24 33
+  qIadd 26 26 27
+  qIadd 28 28 22
+  qic 28 QZ 26 21 0 qCmp
+  put q36Guard 0 2
+  qic 46 QZ QZ QZ sub loopPc get q36Pc 0 qAlu4
+  put q36Guard 0 0
+
+  qMadReg 34 18 22 23
+  qicImm 9 16 34 6 4 qAlu4
+  qic 12 QZ 16 24 0 qSt
+  qic 0 QZ QZ QZ 0 qW1
+  q36Done
+end
+
+note ---- Kernel B: 1024x1024x128 Quantized Q8_0 Block-32 GEMM ----
+fn emitQ8Lane b ulong to void
+  if eq b 0
+    qic 18 38 36 QZ 255 qAlu4
+    qic 18 39 37 QZ 255 qAlu4
+  else
+    sh = mul b 8
+    qic 17 38 36 QZ sh qAlu4
+    qic 17 39 37 QZ sh qAlu4
+    if lt b 3
+      qic 18 38 38 QZ 255 qAlu4
+      qic 18 39 39 QZ 255 qAlu4
+    end
+  end
+  qIadd 38 38 25
+  qIadd 39 39 25
+  qMadReg 29 38 39 29
+end
+
+fn emitVerdantQ8Gemm to void
+  note 5 GPU pointers:
+  note   R0/R1=QA(u32[1024*32]), R2/R3=QB(u32[1024*32]),
+  note   R4/R5=SA(f32[1024*4]), R6/R7=SB(f32[1024*4]), R8/R9=C(f32[1024*1024])
+  note Params at +40=N(1024), +44=K_BLKS(4)
+  qStart 5
+  qParam 21 40
+  qParam 22 44
+  note c = ctaid.x * 128 + tid.x (R20), r = ctaid.y (R18)
+  qMad 20 15 128 14
+  qLit 23 8
+  qLit 25 4294967168
+  qLit 26 1
+  qLit 27 0
+  qLit 28 0
+
+  blkPc = get q36Pc 0
+  qLit 29 0
+  qMadReg 30 18 22 28
+  qMad 31 30 8 QZ
+  qMadReg 32 20 22 28
+  qMad 33 32 8 QZ
+  qLit 34 0
+
+  wPc = get q36Pc 0
+  qIadd 35 31 34
+  qicImm 9 16 35 0 4 qAlu4
+  qic 11 36 16 QZ 0 qLd
+  qic 0 QZ QZ QZ 0 qW0
+
+  qIadd 35 33 34
+  qicImm 9 16 35 2 4 qAlu4
+  qic 11 37 16 QZ 0 qLd
+  qic 0 QZ QZ QZ 0 qW0
+
+  emitQ8Lane 0
+  emitQ8Lane 1
+  emitQ8Lane 2
+  emitQ8Lane 3
+
+  qIadd 34 34 26
+  qic 28 QZ 34 23 0 qCmp
+  put q36Guard 0 2
+  qic 46 QZ QZ QZ sub wPc get q36Pc 0 qAlu4
+  put q36Guard 0 0
+
+  note I2FP.F32.S32 R40, R29
+  qic 38 40 29 QZ 0 qAlu4
+  qicImm 9 16 30 4 4 qAlu4
+  qic 11 41 16 QZ 0 qLd
+  qic 0 QZ QZ QZ 0 qW0
+  qicImm 9 16 32 6 4 qAlu4
+  qic 11 42 16 QZ 0 qLd
+  qic 0 QZ QZ QZ 0 qW0
+  qic 32 41 41 42 0 qAlu4
+  qic4 33 27 41 40 27 qAlu4
+
+  qIadd 28 28 26
+  qic 28 QZ 28 22 0 qCmp
+  put q36Guard 0 2
+  qic 46 QZ QZ QZ sub blkPc get q36Pc 0 qAlu4
+  put q36Guard 0 0
+
+  qMadReg 35 18 21 20
+  qicImm 9 16 35 8 4 qAlu4
+  qic 12 QZ 16 27 0 qSt
+  qic 0 QZ QZ QZ 0 qW1
+  q36Done
+end
+
+fn vEmitOne which ulong to void
+  put vCodePos 0 0
+  put q36Pc 0 0
+  put q36Guard 0 0
+  if eq which 0
+    emitVerdantCodedGemm
+  else
+    emitVerdantQ8Gemm
+  end
+end
+
+fn vAllocKernel which ulong to long
+  put vCodeMap 0 0
+  vEmitOne which
+  csize = mul div add get vCodePos 0 4095 4096 4096
+  cm = nvalloc csize false
+  if le cm 0
+    ret -1
+  end
+  put vCodeMap 0 cm
+  put vCodeFail 0 0
+  vEmitOne which
+  if ne get vCodeFail 0 0
+    ret -2
+  end
+  ret cm
+end
+
+fn vArg u uint to void
+  n = get vBindN 0
+  put vBind n u
+  put vBindN 0 add n 1
+end
+
+fn vPtr va ulong to void
+  vArg gblo va
+  vArg gbhi va
+end
+
+fn vBuildPacket codeMap long gx ulong gy ulong to bool
+  cb = mapaddr get gbmem 1
+  gbdriver cb
+
+  gbqmd 1
+  a = mapaddr codeMap
+  put gbq1 32 gblo shr a 4
+  put gbq1 33 or uint and shr a 36 2097151 20971520
+  put gbq1 59 gblo shr a 8
+  put gbq1 34 or uint 65536 uint 128
+  put gbq1 35 or uint 131073 shl uint 64 8
+  put gbq1 36 uint 78923784
+  put gbq1 37 0
+  put gbq1 39 uint gx
+  put gbq1 40 uint gy
+  put gbq1 41 1
+  put gbcb 216 uint 128
+  put gbcb 220 uint gx
+  put gbcb 221 uint gy
+  put gbcb 222 1
+
+  words = get vBindN 0
+  endva = add cb add 896 mul words 4
+  put gbcb 212 gbhi endva
+  put gbcb 213 gblo endva
+
+  put gbused 0 0
+  gbsetup
+  gbmth 0 40 4
+  gbemit 0
+  gbemit 0
+  gbemit 0
+  gbemit 2281701376
+  gbdma cb 224
+  for j ulong 224
+    gbemit get gbcb j
+  end
+  gbdma add cb 896 uint words
+  for j ulong words
+    gbemit get vBind j
+  end
+  q = mapaddr get gbmem 2
+  gbinline q false
+  gbdma add q 8192 1
+  gbemit 1
+  gbinline add q 4096 true
+  gbtail
+
+  n = get gbused 0
+  if ne mapwrite get vWork 0 0 gbcmd 0 n long n
+    ret false
+  end
+  put vPktLen 0 n
+  ret true
+end
+
+fn vLaunchAndWait to bool
+  r0 = mapset get gbmem 2 8192 4 0
+  r1 = mapset get gbmem 3 0 4 0
+  r2 = mapset get gbmem 3 16 4 0
+  if not nvsend get vWork 0 0 uint div get vPktLen 0 4
+    ret false
+  end
+  for sp ulong 50000
+    if eq mapget get gbmem 3 16 4 1179010630
+      put nvret 0 get nvput 0
+      ret true
+    end
+  end
+  t0 = monons
+  while lt ulong sub monons t0 ulong 5000000000 bound 5000000
+    if eq mapget get gbmem 3 16 4 1179010630
+      put nvret 0 get nvput 0
+      ret true
+    end
+    r = sleepns long 5000
+  end
+  ret false
+end
+
+fn vBenchMed9 to ulong
+  if not vLaunchAndWait
+    ret 0
+  end
+  for it ulong 9
+    t0 = monons
+    if not vLaunchAndWait
+      ret 0
+    end
+    put vTimes it div ulong sub monons t0 ulong 1000
+  end
+  for i ulong 9
+    for j ulong sub 9 add i 1 bound 10
+      a = get vTimes j
+      b = get vTimes add j 1
+      if gt a b
+        put vTimes j b
+        put vTimes add j 1 a
+      end
+    end
+  end
+  ret get vTimes 4
+end
+
+fn packU32IntoIo which ulong cnt ulong to void
+  i = ulong 0
+  while lt i cnt bound 300000
+    v = uint 0
+    if eq which 0
+      v = get vAHost i
+    end
+    if eq which 1
+      v = get vBHost i
+    end
+    if eq which 2
+      v = bitcast uint get vLutHost i
+    end
+    if eq which 3
+      v = get vQAHost i
+    end
+    if eq which 4
+      v = get vQBHost i
+    end
+    if eq which 5
+      v = bitcast uint get vSAHost i
+    end
+    if eq which 6
+      v = bitcast uint get vSBHost i
+    end
+    o = mul i ulong 4
+    put vIoTmp o (uchar and v uint 255)
+    put vIoTmp (add o ulong 1) (uchar and (shr v uint 8) uint 255)
+    put vIoTmp (add o ulong 2) (uchar and (shr v uint 16) uint 255)
+    put vIoTmp (add o ulong 3) (uchar and (shr v uint 24) uint 255)
+    i = add i ulong 1
+  end
+end
+
+fn initCodedData to void
+  a = ulong 0
+  while lt a ulong 16 bound 32
+    la = mul (sub (int a) int 8) int 16
+    b = ulong 0
+    while lt b ulong 16 bound 32
+      rv = mul (sub (int b) int 7) int 12
+      put vLutHost (add (mul a ulong 16) b) (mul la rv)
+      b = add b ulong 1
+    end
+    a = add a ulong 1
+  end
+  i = ulong 0
+  while lt i V_TOTAL bound 300000
+    put vAHost i (uint and (add (mul i ulong 7) ulong 3) ulong 15)
+    put vBHost i (uint and (add (mul i ulong 13) ulong 5) ulong 15)
+    i = add i ulong 1
+  end
+end
+
+fn runCodedCpuOracle to ulong
+  tc0 = monons
+  r = ulong 0
+  while lt r V_ROWS bound 1024
+    c = ulong 0
+    while lt c V_COLS bound 1024
+      acc = int 0
+      p = ulong 0
+      while lt p V_K bound 1024
+        ca = ulong get vAHost (add (mul r V_K) p)
+        cb = ulong get vBHost (add (mul p V_COLS) c)
+        acc = add acc (get vLutHost (add (shl ca ulong 4) cb))
+        p = add p ulong 1
+      end
+      put vCHost (add (mul r V_COLS) c) acc
+      c = add c ulong 1
+    end
+    r = add r ulong 1
+  end
+  ret div (ulong sub monons tc0) ulong 1000
+end
+
+fn verifyCodedOut to ulong
+  mism = ulong 0
+  j = ulong 0
+  while lt j V_TOTAL bound 300000
+    o = mul j ulong 4
+    b0 = uint get vGpuOut o
+    b1 = uint get vGpuOut (add o ulong 1)
+    b2 = uint get vGpuOut (add o ulong 2)
+    b3 = uint get vGpuOut (add o ulong 3)
+    gv = bitcast int (or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24)))
+    if ne gv (get vCHost j)
+      mism = add mism ulong 1
+    end
+    j = add j ulong 1
+  end
+  ret mism
+end
+
+fn fnvGpuOut nbytes ulong to ulong
+  h = FNV_OFF
+  i = ulong 0
+  while lt i nbytes bound 5000000
+    h = mul xor h ulong get vGpuOut i FNV_PRM
+    i = add i ulong 1
+  end
+  ret h
+end
+
+fn pack4Biased b0 ulong b1 ulong b2 ulong b3 ulong to uint
+  ret or (or uint b0 shl uint b1 8) (or shl uint b2 16 shl uint b3 24)
+end
+
+fn initQ8A to void
+  for i ulong Q_W_TOTAL bound 40000
+    a0 = add 96 rem add mul i 17 3 65
+    a1 = add 96 rem add mul i 23 7 65
+    a2 = add 96 rem add mul i 31 11 65
+    a3 = add 96 rem add mul i 37 13 65
+    put vQAHost i pack4Biased a0 a1 a2 a3
+  end
+end
+
+fn initQ8B to void
+  for i ulong Q_W_TOTAL bound 40000
+    b0 = add 96 rem add mul i 19 5 65
+    b1 = add 96 rem add mul i 29 9 65
+    b2 = add 96 rem add mul i 41 1 65
+    b3 = add 96 rem add mul i 43 15 65
+    put vQBHost i pack4Biased b0 b1 b2 b3
+  end
+end
+
+fn initQ8Data to void
+  initQ8A
+  initQ8B
+  for i ulong Q_S_TOTAL bound 5000
+    sa = mul f32 add 1 rem i 8 0.0625f32
+    sb = mul f32 add 1 rem add mul i 3 1 8 0.0625f32
+    put vSAHost i sa
+    put vSBHost i sb
+  end
+end
+
+fn q8WordDot qa_w uint qb_w uint to int
+  s = mul sub int and qa_w 255 128 sub int and qb_w 255 128
+  s = add s mul sub int and shr qa_w 8 255 128 sub int and shr qb_w 8 255 128
+  s = add s mul sub int and shr qa_w 16 255 128 sub int and shr qb_w 16 255 128
+  s = add s mul sub int shr qa_w 24 128 sub int shr qb_w 24 128
+  ret s
+end
+
+fn q8BlkDot ia ulong ib ulong to int
+  ba = mul ia 8
+  bb = mul ib 8
+  isum = int 0
+  for w ulong 8
+    isum = add isum q8WordDot get vQAHost add ba w get vQBHost add bb w
+  end
+  ret isum
+end
+
+fn q8ElemDot r ulong c ulong to f32
+  acc = 0.0f32
+  for blk ulong Q_BLKS bound 5
+    ia = add mul r Q_BLKS blk
+    ib = add mul c Q_BLKS blk
+    isum = q8BlkDot ia ib
+    sc = mul get vSAHost ia get vSBHost ib
+    acc = fma sc f32 isum acc
+  end
+  ret acc
+end
+
+fn runQ8CpuOracle to ulong
+  tc0 = monons
+  for r ulong Q_M bound 1025
+    for c ulong Q_N bound 1025
+      put vQCHost add mul r Q_N c q8ElemDot r c
+    end
+  end
+  ret div (ulong sub monons tc0) ulong 1000
+end
+
+fn verifyQ8Out to ulong
+  mism = ulong 0
+  j = ulong 0
+  while lt j Q_C_TOTAL bound 1100000
+    o = mul j ulong 4
+    b0 = uint get vGpuOut o
+    b1 = uint get vGpuOut (add o ulong 1)
+    b2 = uint get vGpuOut (add o ulong 2)
+    b3 = uint get vGpuOut (add o ulong 3)
+    gu = or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+    cu = bitcast uint get vQCHost j
+    if ne gu cu
+      mism = add mism ulong 1
+    end
+    j = add j ulong 1
+  end
+  ret mism
+end
+
+fn speedupX100 cpu_us ulong gpu_us ulong to ulong
+  if eq gpu_us 0
+    ret 0
+  end
+  ret div mul cpu_us 100 gpu_us
+end
+
+fn runWorkloadA cmA long to int
+  initCodedData
+  cpu_us = runCodedCpuOracle
+  mA = nvalloc V_BYTES false
+  mB = nvalloc V_BYTES false
+  mLut = nvalloc ulong 4096 false
+  mC = nvalloc V_BYTES false
+  if le mA 0
+    ret gFail 10
+  end
+  if le mB 0
+    ret gFail 10
+  end
+  if le mLut 0
+    ret gFail 10
+  end
+  if le mC 0
+    ret gFail 10
+  end
+  packU32IntoIo 0 V_TOTAL
+  if ne mapwrite mA 0 vIoTmp 0 V_BYTES long V_BYTES
+    ret gFail 11
+  end
+  packU32IntoIo 1 V_TOTAL
+  if ne mapwrite mB 0 vIoTmp 0 V_BYTES long V_BYTES
+    ret gFail 11
+  end
+  packU32IntoIo 2 ulong 256
+  if ne mapwrite mLut 0 vIoTmp 0 ulong 1024 long 1024
+    ret gFail 11
+  end
+
+  put vBindN 0 0
+  vPtr mapaddr mA
+  vPtr mapaddr mB
+  vPtr mapaddr mLut
+  vPtr mapaddr mC
+  vArg uint V_ROWS
+  vArg uint V_K
+  vArg uint V_COLS
+  if not vBuildPacket cmA div V_COLS 128 V_ROWS
+    ret gFail 12
+  end
+  gpu_us = vBenchMed9
+  if eq gpu_us 0
+    ret gFail 13
+  end
+  if ne mapread mC 0 vGpuOut 0 V_BYTES long V_BYTES
+    ret gFail 14
+  end
+  mism = verifyCodedOut
+  gPuts g_m1
+  gPrintU64 mism
+  gPuts g_cpu
+  gPrintU64 cpu_us
+  gPuts g_gpu
+  gPrintU64 gpu_us
+  gPuts g_spd
+  gPrintU64 speedupX100 cpu_us gpu_us
+  gPuts g_fnv
+  gPrintHex64 fnvGpuOut V_BYTES
+  gPuts g_s0
+  gPrintI32 get vCHost 0
+  if ne mism 0
+    gPuts g_nl
+    ret gFail 15
+  end
+  gPuts g_par
+  ret 0
+end
+
+fn runWorkloadB cmB long to int
+  initQ8Data
+  cpu_us = runQ8CpuOracle
+  mQA = nvalloc Q_W_BYTES false
+  mQB = nvalloc Q_W_BYTES false
+  mSA = nvalloc Q_S_BYTES false
+  mSB = nvalloc Q_S_BYTES false
+  mQC = nvalloc Q_C_BYTES false
+  if le mQA 0
+    ret gFail 20
+  end
+  if le mQB 0
+    ret gFail 20
+  end
+  if le mSA 0
+    ret gFail 20
+  end
+  if le mSB 0
+    ret gFail 20
+  end
+  if le mQC 0
+    ret gFail 20
+  end
+  packU32IntoIo 3 Q_W_TOTAL
+  if ne mapwrite mQA 0 vIoTmp 0 Q_W_BYTES long Q_W_BYTES
+    ret gFail 21
+  end
+  packU32IntoIo 4 Q_W_TOTAL
+  if ne mapwrite mQB 0 vIoTmp 0 Q_W_BYTES long Q_W_BYTES
+    ret gFail 21
+  end
+  packU32IntoIo 5 Q_S_TOTAL
+  if ne mapwrite mSA 0 vIoTmp 0 Q_S_BYTES long Q_S_BYTES
+    ret gFail 21
+  end
+  packU32IntoIo 6 Q_S_TOTAL
+  if ne mapwrite mSB 0 vIoTmp 0 Q_S_BYTES long Q_S_BYTES
+    ret gFail 21
+  end
+
+  put vBindN 0 0
+  vPtr mapaddr mQA
+  vPtr mapaddr mQB
+  vPtr mapaddr mSA
+  vPtr mapaddr mSB
+  vPtr mapaddr mQC
+  vArg uint Q_N
+  vArg uint Q_BLKS
+  if not vBuildPacket cmB div Q_N 128 Q_M
+    ret gFail 22
+  end
+  gpu_us = vBenchMed9
+  if eq gpu_us 0
+    ret gFail 23
+  end
+  if ne mapread mQC 0 vGpuOut 0 Q_C_BYTES long Q_C_BYTES
+    ret gFail 24
+  end
+  mism = verifyQ8Out
+  gPuts g_m2
+  gPrintU64 mism
+  gPuts g_cpu
+  gPrintU64 cpu_us
+  gPuts g_gpu
+  gPrintU64 gpu_us
+  gPuts g_spd
+  gPrintU64 speedupX100 cpu_us gpu_us
+  gPuts g_fnv
+  gPrintHex64 fnvGpuOut Q_C_BYTES
+  gPuts g_s0
+  gPrintI32 int get vQCHost 0
+  if ne mism 0
+    gPuts g_nl
+    ret gFail 25
+  end
+  gPuts g_par
+  ret 0
+end
+
+fn main to int
+  if not gbopen 1
+    ret gFail 2
+  end
+  if not gbbopen
+    ret gFail 3
+  end
+  wk = nvalloc ulong 1048576 false
+  if le wk 0
+    ret gFail 4
+  end
+  put vWork 0 wk
+
+  cmA = vAllocKernel 0
+  if le cmA 0
+    ret gFail 5
+  end
+  cmB = vAllocKernel 1
+  if le cmB 0
+    ret gFail 6
+  end
+
+  rcA = runWorkloadA cmA
+  if ne rcA 0
+    ret rcA
+  end
+  rcB = runWorkloadB cmB
+  if ne rcB 0
+    ret rcB
+  end
+
+  gPuts g_sum
+  ret 0
+end

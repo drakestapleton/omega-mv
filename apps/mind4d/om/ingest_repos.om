@@ -1,0 +1,916 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Pure seeded OM-2 OM4D01 TSV shard validator and STACK.tsv auditor for repos and Spark Cortex.
+
+const MAX_FBUF ulong 1048576
+const MAX_NODES ulong 4096
+const MAX_SLUGS ulong 262144
+const MAX_CE ulong 8192
+const C_CONE ulong 8192
+
+text cmd_verify "verify"
+text cmd_stack "stack-audit"
+text hdr_nodes "slug\tkind\ttitle\tx_topic\ty_mech\tz_evid\tt_causal\tsource"
+text hdr_edges "src_slug\tdst_slug\trel_type\tweight_milli\tgauge\tprovenance"
+text hdr_stack "repo\trid\tcanonical_head\tlayer\tomega_mv_path\tom_files_imported\tnon_om_upstream\tstatus\tnotes"
+
+text k_idea "idea"
+text k_note "note"
+text k_paper "paper"
+text k_repo "repo"
+text k_ccirc "cortex-circuit"
+text k_rcpt "receipt"
+text k_disc "discovery"
+
+text r_supp "supports"
+text r_cont "contradicts"
+text r_dep "depends-on"
+text r_sup "supersedes"
+text r_prov "proves"
+text r_int "interferes-with"
+
+text st_int "INTEGRATED"
+text st_conv "CONVERTED"
+text st_spk "STANDALONE_SPOKE"
+text st_ret "SUPERSEDED_OR_RETIRED"
+
+text msg_usage "usage: ingest_repos verify <nodes.tsv> <edges.tsv> [...] | stack-audit <STACK.tsv>\n"
+text msg_io "ingest_repos: fail io\n"
+text msg_hdr "ingest_repos: fail bad header\n"
+text msg_cols "ingest_repos: fail column count\n"
+text msg_slug "ingest_repos: fail bad or duplicate slug\n"
+text msg_kind "ingest_repos: fail bad kind\n"
+text msg_num "ingest_repos: fail bad number or range\n"
+text msg_len "ingest_repos: fail bad field length\n"
+text msg_rel "ingest_repos: fail bad rel_type or self-loop\n"
+text msg_cone "ingest_repos: fail causal lightcone violation\n"
+text msg_sdeg "ingest_repos: fail duplicate supersedes outdegree\n"
+text msg_cyc "ingest_repos: fail causal cycle detected\n"
+text msg_xcs "ingest_repos: fail causal edge to unresolved external slug\n"
+text msg_cap "ingest_repos: fail capacity exceeded\n"
+
+text lbl_ok "INGEST_REPOS_OK nodes="
+text lbl_ed " edges="
+text lbl_loc " local_edges="
+text lbl_xsh " cross_shard="
+text lbl_con " contradicts="
+text lbl_sup " supersedes="
+text lbl_cau " causal_edges="
+text lbl_stk "STACK_AUDIT_OK rows="
+text lbl_si " integrated="
+text lbl_ss " spokes="
+text lbl_sr " retired="
+text lbl_nl "\n"
+
+global argbuf uchar 4096
+global fbuf uchar 1048576
+global flen ulong 1
+global outbuf uchar 8192
+global outpos ulong 1
+global decbuf uchar 32
+
+global foff ulong 16
+global fsz ulong 16
+global fcnt ulong 1
+
+global n_cnt ulong 1
+global sp_pos ulong 1
+global slug_pool uchar 262144
+global n_soff ulong 4096
+global n_slen ulong 4096
+global n_x long 4096
+global n_y long 4096
+global n_z long 4096
+global n_t long 4096
+global n_sdeg ulong 4096
+
+global ce_cnt ulong 1
+global ce_src ulong 8192
+global ce_dst ulong 8192
+global indeg ulong 4096
+global bfsq ulong 4096
+
+global st_tot ulong 8
+global parsed_val long 1
+global parsed_ok ulong 1
+
+fn die_msg m view uchar * code int to void
+w = write 2 m 0 len m
+exit code
+end
+
+fn out_flush to void
+n = get outpos 0
+if gt n 0
+p = ulong 0
+while lt p n bound 8192
+r = write 1 outbuf p sub n p
+if le r 0
+die_msg msg_io 2
+end
+p = add p ulong r
+end
+put outpos 0 0
+end
+end
+
+fn out_ch c uchar to void
+p = get outpos 0
+if ge p 8192
+out_flush
+p = 0
+end
+put outbuf p c
+put outpos 0 add p 1
+end
+
+fn out_str s view uchar * to void
+n = len s
+for i ulong n bound 4096
+out_ch get s i
+end
+end
+
+fn out_u64 v ulong to void
+k = ulong 0
+for j ulong 20
+d = rem v 10
+put decbuf j uchar add 48 d
+k = add k 1
+v = div v 10
+if eq v 0
+break
+end
+end
+for j ulong k bound 24
+out_ch get decbuf sub sub k 1 j
+end
+end
+
+fn read_arg idx ulong to ulong
+r = argread idx argbuf 0 4096
+if le r 0
+die_msg msg_usage 2
+end
+if gt r 4095
+die_msg msg_usage 2
+end
+ret ulong r
+end
+
+fn arg_eq s view uchar * alen ulong to bool
+if ne alen len s
+ret false
+end
+for i ulong alen bound 4096
+if ne get argbuf i get s i
+ret false
+end
+end
+ret true
+end
+
+fn load_file alen ulong to void
+fd = fopen argbuf 0 alen 0 0
+if lt fd 0
+die_msg msg_io 2
+end
+pos = ulong 0
+done = false
+while not done bound 1048576
+if ge pos MAX_FBUF
+c = fclose int fd
+die_msg msg_cap 3
+end
+remn = sub MAX_FBUF pos
+r = read int fd fbuf pos remn
+if lt r 0
+c = fclose int fd
+die_msg msg_io 2
+end
+if eq r 0
+done = true
+else
+pos = add pos ulong r
+end
+end
+c = fclose int fd
+if ne c 0
+die_msg msg_io 2
+end
+put flen 0 pos
+end
+
+fn fbuf_eq_str off ulong n ulong s view uchar * to bool
+if ne n len s
+ret false
+end
+for i ulong n bound 4096
+if ne get fbuf add off i get s i
+ret false
+end
+end
+ret true
+end
+
+fn fbuf_starts_str off ulong n ulong s view uchar * to bool
+sn = len s
+if lt n sn
+ret false
+end
+for i ulong sn bound 256
+if ne get fbuf add off i get s i
+ret false
+end
+end
+ret true
+end
+
+fn split_line start ulong endp ulong to ulong
+if gt endp start
+last = sub endp 1
+if eq get fbuf last uchar 13
+endp = last
+end
+end
+cnt = ulong 0
+fstart = start
+p = start
+while le p endp bound 65536
+istab = false
+if eq p endp
+istab = true
+else
+if eq get fbuf p uchar 9
+istab = true
+end
+end
+if istab
+if ge cnt 16
+die_msg msg_cols 4
+end
+put foff cnt fstart
+put fsz cnt sub p fstart
+cnt = add cnt 1
+fstart = add p 1
+end
+p = add p 1
+end
+put fcnt 0 cnt
+ret cnt
+end
+
+fn is_blank_or_comment start ulong endp ulong to bool
+if eq start endp
+ret true
+end
+last = sub endp 1
+if eq get fbuf last uchar 13
+endp = last
+end
+if eq start endp
+ret true
+end
+if eq get fbuf start uchar 35
+ret true
+end
+ret false
+end
+
+fn parse_i64 off ulong n ulong to void
+put parsed_ok 0 0
+if eq n 0
+ret
+end
+if gt n 20
+ret
+end
+negf = false
+i = ulong 0
+if eq get fbuf off uchar 45
+negf = true
+i = 1
+if eq n 1
+ret
+end
+end
+acc = ulong 0
+while lt i n bound 24
+c = ulong get fbuf add off i
+if lt c 48
+ret
+end
+if gt c 57
+ret
+end
+if gt acc 1000000000000
+ret
+end
+acc = add mul acc 10 sub c 48
+i = add i 1
+end
+if negf
+put parsed_val 0 neg long acc
+else
+put parsed_val 0 long acc
+end
+put parsed_ok 0 1
+end
+
+fn check_slug_bytes off ulong n ulong to bool
+if eq n 0
+ret false
+end
+if gt n 128
+ret false
+end
+for i ulong n bound 128
+c = ulong get fbuf add off i
+if lt c 33
+ret false
+end
+if gt c 126
+ret false
+end
+end
+ret true
+end
+
+fn find_slug off ulong n ulong to ulong
+nc = get n_cnt 0
+for idx ulong nc bound 4096
+if eq get n_slen idx n
+so = get n_soff idx
+same = true
+for j ulong n bound 128
+if ne get slug_pool add so j get fbuf add off j
+same = false
+break
+end
+end
+if same
+ret add idx 1
+end
+end
+end
+ret 0
+end
+
+fn add_node_rec so ulong sl ulong xv long yv long to void
+idx = get n_cnt 0
+if ge idx MAX_NODES
+die_msg msg_cap 3
+end
+sp = get sp_pos 0
+if gt add sp sl MAX_SLUGS
+die_msg msg_cap 3
+end
+for j ulong sl bound 128
+put slug_pool add sp j get fbuf add so j
+end
+put n_soff idx sp
+put n_slen idx sl
+put sp_pos 0 add sp sl
+put n_x idx xv
+put n_y idx yv
+put n_sdeg idx 0
+put n_cnt 0 add idx 1
+end
+
+fn valid_kind off ulong n ulong to bool
+if fbuf_eq_str off n k_idea
+ret true
+end
+if fbuf_eq_str off n k_note
+ret true
+end
+if fbuf_eq_str off n k_paper
+ret true
+end
+if fbuf_eq_str off n k_repo
+ret true
+end
+if fbuf_eq_str off n k_ccirc
+ret true
+end
+if fbuf_eq_str off n k_rcpt
+ret true
+end
+if fbuf_eq_str off n k_disc
+ret true
+end
+ret false
+end
+
+fn parse_rel off ulong n ulong to ulong
+if fbuf_eq_str off n r_supp
+ret 0
+end
+if fbuf_eq_str off n r_cont
+ret 1
+end
+if fbuf_eq_str off n r_dep
+ret 2
+end
+if fbuf_eq_str off n r_sup
+ret 3
+end
+if fbuf_eq_str off n r_prov
+ret 4
+end
+if fbuf_eq_str off n r_int
+ret 5
+end
+ret 99
+end
+
+fn check_node_row to void
+if ne get fcnt 0 8
+die_msg msg_cols 4
+end
+so = get foff 0
+sl = get fsz 0
+if not check_slug_bytes so sl
+die_msg msg_slug 5
+end
+if ne find_slug so sl 0
+die_msg msg_slug 5
+end
+if not valid_kind get foff 1 get fsz 1
+die_msg msg_kind 6
+end
+tl = get fsz 2
+if eq tl 0
+die_msg msg_len 7
+end
+if gt tl 256
+die_msg msg_len 7
+end
+srcl = get fsz 7
+if eq srcl 0
+die_msg msg_len 7
+end
+if gt srcl 256
+die_msg msg_len 7
+end
+parse_i64 get foff 3 get fsz 3
+if eq get parsed_ok 0 0
+die_msg msg_num 8
+end
+xv = get parsed_val 0
+if lt xv -1000
+die_msg msg_num 8
+end
+if gt xv 1000
+die_msg msg_num 8
+end
+parse_i64 get foff 4 get fsz 4
+if eq get parsed_ok 0 0
+die_msg msg_num 8
+end
+yv = get parsed_val 0
+if lt yv -1000
+die_msg msg_num 8
+end
+if gt yv 1000
+die_msg msg_num 8
+end
+add_node_rec so sl xv yv
+end
+
+fn finish_node_zt to void
+idx = sub get n_cnt 0 1
+parse_i64 get foff 5 get fsz 5
+if eq get parsed_ok 0 0
+die_msg msg_num 8
+end
+zv = get parsed_val 0
+if lt zv 0
+die_msg msg_num 8
+end
+if gt zv 3
+die_msg msg_num 8
+end
+parse_i64 get foff 6 get fsz 6
+if eq get parsed_ok 0 0
+die_msg msg_num 8
+end
+tv = get parsed_val 0
+if lt tv 0
+die_msg msg_num 8
+end
+put n_z idx zv
+put n_t idx tv
+end
+
+fn ingest_nodes_file alen ulong to void
+load_file alen
+total = get flen 0
+pos = ulong 0
+seen_hdr = false
+while lt pos total bound 1048576
+start = pos
+while lt pos total bound 1048576
+if eq get fbuf pos uchar 10
+break
+end
+pos = add pos 1
+end
+endp = pos
+if lt pos total
+pos = add pos 1
+end
+if not is_blank_or_comment start endp
+llen = sub endp start
+if gt llen 0
+if eq get fbuf sub endp 1 uchar 13
+llen = sub llen 1
+end
+end
+if not seen_hdr
+if not fbuf_eq_str start llen hdr_nodes
+die_msg msg_hdr 4
+end
+seen_hdr = true
+else
+c = split_line start endp
+check_node_row
+finish_node_zt
+end
+end
+end
+if not seen_hdr
+die_msg msg_hdr 4
+end
+end
+
+fn iabs v long to ulong
+if lt v 0
+ret ulong neg v
+end
+ret ulong v
+end
+
+fn dist3 u ulong v ulong to ulong
+dx = iabs sub get n_x v get n_x u
+dy = iabs sub get n_y v get n_y u
+dz = iabs sub get n_z v get n_z u
+ret add add dx dy dz
+end
+
+fn slug_same aoff ulong alen ulong boff ulong blen ulong to bool
+if ne alen blen
+ret false
+end
+for i ulong alen bound 128
+if ne get fbuf add aoff i get fbuf add boff i
+ret false
+end
+end
+ret true
+end
+
+fn add_causal_edge u ulong v ulong to void
+c = get ce_cnt 0
+if ge c MAX_CE
+die_msg msg_cap 3
+end
+put ce_src c u
+put ce_dst c v
+put ce_cnt 0 add c 1
+put indeg v add get indeg v 1
+put st_tot 4 add get st_tot 4 1
+end
+
+fn check_causal_pair u ulong v ulong rel ulong to void
+ts = get n_t u
+td = get n_t v
+if eq rel 2
+if ge ts td
+die_msg msg_cone 9
+end
+dt = ulong sub td ts
+if gt dist3 u v mul C_CONE dt
+die_msg msg_cone 9
+end
+add_causal_edge u v
+end
+if eq rel 3
+if ge ts td
+die_msg msg_cone 9
+end
+dt = ulong sub td ts
+if gt dist3 u v mul C_CONE dt
+die_msg msg_cone 9
+end
+if gt get n_sdeg u 0
+die_msg msg_sdeg 9
+end
+put n_sdeg u 1
+add_causal_edge u v
+end
+if eq rel 4
+if gt ts td
+die_msg msg_cone 9
+end
+if lt ts td
+dt = ulong sub td ts
+if gt dist3 u v mul C_CONE dt
+die_msg msg_cone 9
+end
+end
+add_causal_edge u v
+end
+if eq rel 5
+if gt ts td
+die_msg msg_cone 9
+end
+if lt ts td
+dt = ulong sub td ts
+if gt dist3 u v mul C_CONE dt
+die_msg msg_cone 9
+end
+end
+add_causal_edge u v
+end
+end
+
+fn check_edge_scalars rel ulong to void
+parse_i64 get foff 3 get fsz 3
+if eq get parsed_ok 0 0
+die_msg msg_num 8
+end
+wm = get parsed_val 0
+if lt wm 1
+die_msg msg_num 8
+end
+if gt wm 1000
+die_msg msg_num 8
+end
+parse_i64 get foff 4 get fsz 4
+if eq get parsed_ok 0 0
+die_msg msg_num 8
+end
+gv = get parsed_val 0
+if lt gv 0
+die_msg msg_num 8
+end
+if gt gv 3
+die_msg msg_num 8
+end
+pl = get fsz 5
+if eq pl 0
+die_msg msg_len 7
+end
+if gt pl 256
+die_msg msg_len 7
+end
+if eq rel 1
+put st_tot 2 add get st_tot 2 1
+end
+if eq rel 3
+put st_tot 3 add get st_tot 3 1
+end
+end
+
+fn check_edge_row to void
+if ne get fcnt 0 6
+die_msg msg_cols 4
+end
+if not check_slug_bytes get foff 0 get fsz 0
+die_msg msg_slug 5
+end
+if not check_slug_bytes get foff 1 get fsz 1
+die_msg msg_slug 5
+end
+if slug_same get foff 0 get fsz 0 get foff 1 get fsz 1
+die_msg msg_rel 6
+end
+rel = parse_rel get foff 2 get fsz 2
+if gt rel 5
+die_msg msg_rel 6
+end
+check_edge_scalars rel
+put st_tot 0 add get st_tot 0 1
+u1 = find_slug get foff 0 get fsz 0
+v1 = find_slug get foff 1 get fsz 1
+if eq u1 0
+if ge rel 2
+die_msg msg_xcs 9
+end
+put st_tot 1 add get st_tot 1 1
+ret
+end
+if eq v1 0
+if ge rel 2
+die_msg msg_xcs 9
+end
+put st_tot 1 add get st_tot 1 1
+ret
+end
+check_causal_pair sub u1 1 sub v1 1 rel
+end
+
+fn ingest_edges_file alen ulong to void
+load_file alen
+total = get flen 0
+pos = ulong 0
+seen_hdr = false
+while lt pos total bound 1048576
+start = pos
+while lt pos total bound 1048576
+if eq get fbuf pos uchar 10
+break
+end
+pos = add pos 1
+end
+endp = pos
+if lt pos total
+pos = add pos 1
+end
+if not is_blank_or_comment start endp
+llen = sub endp start
+if gt llen 0
+if eq get fbuf sub endp 1 uchar 13
+llen = sub llen 1
+end
+end
+if not seen_hdr
+if not fbuf_eq_str start llen hdr_edges
+die_msg msg_hdr 4
+end
+seen_hdr = true
+else
+c = split_line start endp
+check_edge_row
+end
+end
+end
+if not seen_hdr
+die_msg msg_hdr 4
+end
+end
+
+fn check_acyclic to void
+nc = get n_cnt 0
+ec = get ce_cnt 0
+qhead = ulong 0
+qtail = ulong 0
+for i ulong nc bound 4096
+if eq get indeg i 0
+put bfsq qtail i
+qtail = add qtail 1
+end
+end
+while lt qhead qtail bound 4096
+u = get bfsq qhead
+qhead = add qhead 1
+for e ulong ec bound 8192
+if eq get ce_src e u
+v = get ce_dst e
+d = sub get indeg v 1
+put indeg v d
+if eq d 0
+put bfsq qtail v
+qtail = add qtail 1
+end
+end
+end
+end
+if ne qhead nc
+die_msg msg_cyc 9
+end
+end
+
+fn run_verify ac ulong to void
+if lt ac 4
+die_msg msg_usage 2
+end
+if ne rem sub ac 2 2 0
+die_msg msg_usage 2
+end
+pairs = div sub ac 2 2
+for i ulong pairs bound 64
+idx = add 2 mul i 2
+alen = read_arg idx
+ingest_nodes_file alen
+end
+for i ulong pairs bound 64
+idx = add 3 mul i 2
+alen = read_arg idx
+ingest_edges_file alen
+end
+check_acyclic
+out_str lbl_ok
+out_u64 get n_cnt 0
+out_str lbl_ed
+out_u64 get st_tot 0
+out_str lbl_loc
+out_u64 sub get st_tot 0 get st_tot 1
+out_str lbl_xsh
+out_u64 get st_tot 1
+out_str lbl_con
+out_u64 get st_tot 2
+out_str lbl_sup
+out_u64 get st_tot 3
+out_str lbl_cau
+out_u64 get st_tot 4
+out_str lbl_nl
+out_flush
+end
+
+fn tally_stack_row to void
+if ne get fcnt 0 9
+die_msg msg_cols 4
+end
+put st_tot 0 add get st_tot 0 1
+so = get foff 7
+sl = get fsz 7
+if fbuf_starts_str so sl st_int
+put st_tot 1 add get st_tot 1 1
+ret
+end
+if fbuf_starts_str so sl st_conv
+put st_tot 1 add get st_tot 1 1
+ret
+end
+if fbuf_eq_str so sl st_spk
+put st_tot 2 add get st_tot 2 1
+ret
+end
+if fbuf_eq_str so sl st_ret
+put st_tot 3 add get st_tot 3 1
+end
+end
+
+fn run_stack_audit ac ulong to void
+if ne ac 3
+die_msg msg_usage 2
+end
+alen = read_arg 2
+load_file alen
+total = get flen 0
+pos = ulong 0
+seen_hdr = false
+while lt pos total bound 1048576
+start = pos
+while lt pos total bound 1048576
+if eq get fbuf pos uchar 10
+break
+end
+pos = add pos 1
+end
+endp = pos
+if lt pos total
+pos = add pos 1
+end
+if not is_blank_or_comment start endp
+llen = sub endp start
+if gt llen 0
+if eq get fbuf sub endp 1 uchar 13
+llen = sub llen 1
+end
+end
+if not seen_hdr
+if not fbuf_eq_str start llen hdr_stack
+die_msg msg_hdr 4
+end
+seen_hdr = true
+else
+c = split_line start endp
+tally_stack_row
+end
+end
+end
+if not seen_hdr
+die_msg msg_hdr 4
+end
+out_str lbl_stk
+out_u64 get st_tot 0
+out_str lbl_si
+out_u64 get st_tot 1
+out_str lbl_ss
+out_u64 get st_tot 2
+out_str lbl_sr
+out_u64 get st_tot 3
+out_str lbl_nl
+out_flush
+end
+
+fn main to int
+ac = argcnt
+if lt ac 3
+die_msg msg_usage 2
+end
+alen = read_arg 1
+if arg_eq cmd_verify alen
+run_verify ulong ac
+ret 0
+end
+if arg_eq cmd_stack alen
+run_stack_audit ulong ac
+ret 0
+end
+die_msg msg_usage 2
+ret 2
+end

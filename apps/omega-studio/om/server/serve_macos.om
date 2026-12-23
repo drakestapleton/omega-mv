@@ -1,0 +1,343 @@
+target macos
+om2
+note om/server/serve_macos.om: Pure seeded OM-2 Darwin ARM64 OS & loopback socket shim.
+note Compiled via Omega NG (@ng front-ir -> @ng opt -> @ng a64 macho) with zero C / zero GCC.
+note Shared buffers below are used directly by om/server/serve_core.om.
+
+global g_req uchar 131072
+global g_resp uchar 262144
+global g_hdr uchar 2048
+global g_io uchar 65536
+global g_path uchar 512
+global g_env uchar 256
+
+global dm_rg uchar 128
+global dm_nm uchar 256
+global dm_fn ulong 20
+
+text dm_s_socket "socket"
+text dm_s_setsockopt "setsockopt"
+text dm_s_bind "bind"
+text dm_s_listen "listen"
+text dm_s_accept "accept"
+text dm_s_connect "connect"
+text dm_s_send "send"
+text dm_s_recv "recv"
+text dm_s_close "close"
+text dm_s_open "open"
+text dm_s_read "read"
+text dm_s_getenv "getenv"
+text dm_s_atoi "atoi"
+text dm_s_clock "clock_gettime_nsec_np"
+text dm_s_signal "signal"
+
+text dm_env_test "OMEGA_SERVE_TEST"
+text dm_env_port "OMEGA_PORT"
+
+fn dm_p64 o ulong v ulong to void
+  for i ulong 8
+    put dm_rg (add o i) (uchar and (shr v (mul i ulong 8)) ulong 255)
+  end
+end
+
+fn dm_s32 r long to long
+  u = and (bitcast ulong r) ulong 4294967295
+  if ge u ulong 2147483648
+    ret sub (long u) long 4294967296
+  end
+  ret long u
+end
+
+fn dm_set_nm s view uchar * to void
+  n = len s
+  if gt n ulong 250
+    n = ulong 250
+  end
+  for i ulong n bound 256
+    put dm_nm i (get s i)
+  end
+  put dm_nm n uchar 0
+end
+
+fn dm_sym s view uchar * to ulong
+  dm_set_nm s
+  dm_p64 ulong 0 ulong 18446744073709551614
+  dm_p64 ulong 8 (bitcast ulong (libptr dm_nm ulong 0 ulong 256))
+  ret bitcast ulong (libcall (bitcast ulong (libfn int 1)) dm_rg ulong 0 ulong 128)
+end
+
+fn os_init to bool
+  put dm_fn ulong 0 (dm_sym dm_s_socket)
+  put dm_fn ulong 1 (dm_sym dm_s_setsockopt)
+  put dm_fn ulong 2 (dm_sym dm_s_bind)
+  put dm_fn ulong 3 (dm_sym dm_s_listen)
+  put dm_fn ulong 4 (dm_sym dm_s_accept)
+  put dm_fn ulong 5 (dm_sym dm_s_connect)
+  put dm_fn ulong 6 (dm_sym dm_s_send)
+  put dm_fn ulong 7 (dm_sym dm_s_recv)
+  put dm_fn ulong 8 (dm_sym dm_s_close)
+  put dm_fn ulong 9 (dm_sym dm_s_open)
+  put dm_fn ulong 10 (dm_sym dm_s_read)
+  put dm_fn ulong 11 (dm_sym dm_s_getenv)
+  put dm_fn ulong 12 (dm_sym dm_s_atoi)
+  put dm_fn ulong 13 (dm_sym dm_s_clock)
+  put dm_fn ulong 14 (dm_sym dm_s_signal)
+  for i ulong 15
+    if eq (get dm_fn i) ulong 0
+      ret false
+    end
+  end
+  note Ignore SIGPIPE (13) with SIG_IGN (1) so client disconnects never kill server
+  dm_p64 ulong 0 ulong 13
+  dm_p64 ulong 8 ulong 1
+  ig = libcall (get dm_fn ulong 14) dm_rg ulong 0 ulong 128
+  ret true
+end
+
+fn os_now_ns to ulong
+  note CLOCK_UPTIME_RAW = 8 on macOS
+  dm_p64 ulong 0 ulong 8
+  ret bitcast ulong (libcall (get dm_fn ulong 13) dm_rg ulong 0 ulong 128)
+end
+
+fn os_is_test_mode to bool
+  dm_set_nm dm_env_test
+  dm_p64 ulong 0 (bitcast ulong (libptr dm_nm ulong 0 ulong 256))
+  p = bitcast ulong (libcall (get dm_fn ulong 11) dm_rg ulong 0 ulong 128)
+  if eq p ulong 0
+    ret false
+  end
+  dm_p64 ulong 0 p
+  v = dm_s32 (libcall (get dm_fn ulong 12) dm_rg ulong 0 ulong 128)
+  ret ne v long 0
+end
+
+fn os_env_port to ulong
+  dm_set_nm dm_env_port
+  dm_p64 ulong 0 (bitcast ulong (libptr dm_nm ulong 0 ulong 256))
+  p = bitcast ulong (libcall (get dm_fn ulong 11) dm_rg ulong 0 ulong 128)
+  if eq p ulong 0
+    ret ulong 18770
+  end
+  dm_p64 ulong 0 p
+  v = dm_s32 (libcall (get dm_fn ulong 12) dm_rg ulong 0 ulong 128)
+  if and ge v long 1024 le v long 65535
+    ret ulong v
+  end
+  ret ulong 18770
+end
+
+fn os_close fd int to void
+  dm_p64 ulong 0 (ulong fd)
+  r = libcall (get dm_fn ulong 8) dm_rg ulong 0 ulong 128
+end
+
+fn dm_setsockopt_one fd int opt ulong to long
+  one = new uchar 4 0
+  put one ulong 0 uchar 1
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 ulong 65535
+  dm_p64 ulong 16 opt
+  dm_p64 ulong 24 (ulong libptr one ulong 0 ulong 4)
+  dm_p64 ulong 32 ulong 4
+  ret dm_s32 (libcall (get dm_fn ulong 1) dm_rg ulong 0 ulong 128)
+end
+
+fn os_listen_loopback port ulong to long
+  note Strictly binds 127.0.0.1 (NEVER 0.0.0.0). Darwin sockaddr_in: b0=16 (sin_len), b1=2 (AF_INET).
+  sa = new uchar 16 0
+  dm_p64 ulong 0 ulong 2
+  dm_p64 ulong 8 ulong 1
+  dm_p64 ulong 16 ulong 0
+  fd = dm_s32 (libcall (get dm_fn ulong 0) dm_rg ulong 0 ulong 128)
+  if lt fd long 0
+    ret fd
+  end
+  r1 = dm_setsockopt_one (int fd) ulong 4
+  put sa ulong 0 uchar 16
+  put sa ulong 1 uchar 2
+  put sa ulong 2 (uchar and (shr port ulong 8) ulong 255)
+  put sa ulong 3 (uchar and port ulong 255)
+  put sa ulong 4 uchar 127
+  put sa ulong 5 uchar 0
+  put sa ulong 6 uchar 0
+  put sa ulong 7 uchar 1
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 (ulong libptr sa ulong 0 ulong 16)
+  dm_p64 ulong 16 ulong 16
+  r2 = dm_s32 (libcall (get dm_fn ulong 2) dm_rg ulong 0 ulong 128)
+  if ne r2 long 0
+    os_close (int fd)
+    ret r2
+  end
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 ulong 32
+  r3 = dm_s32 (libcall (get dm_fn ulong 3) dm_rg ulong 0 ulong 128)
+  if ne r3 long 0
+    os_close (int fd)
+    ret r3
+  end
+  ret fd
+end
+
+fn os_accept lfd int to long
+  dm_p64 ulong 0 (ulong lfd)
+  dm_p64 ulong 8 ulong 0
+  dm_p64 ulong 16 ulong 0
+  cfd = dm_s32 (libcall (get dm_fn ulong 4) dm_rg ulong 0 ulong 128)
+  if ge cfd long 0
+    note SO_NOSIGPIPE = 0x1022 = 4130 on macOS
+    rs = dm_setsockopt_one (int cfd) ulong 4130
+  end
+  ret cfd
+end
+
+fn os_connect_loopback port ulong to long
+  sa = new uchar 16 0
+  dm_p64 ulong 0 ulong 2
+  dm_p64 ulong 8 ulong 1
+  dm_p64 ulong 16 ulong 0
+  fd = dm_s32 (libcall (get dm_fn ulong 0) dm_rg ulong 0 ulong 128)
+  if lt fd long 0
+    ret fd
+  end
+  rs = dm_setsockopt_one (int fd) ulong 4130
+  put sa ulong 0 uchar 16
+  put sa ulong 1 uchar 2
+  put sa ulong 2 (uchar and (shr port ulong 8) ulong 255)
+  put sa ulong 3 (uchar and port ulong 255)
+  put sa ulong 4 uchar 127
+  put sa ulong 5 uchar 0
+  put sa ulong 6 uchar 0
+  put sa ulong 7 uchar 1
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 (ulong libptr sa ulong 0 ulong 16)
+  dm_p64 ulong 16 ulong 16
+  cr = dm_s32 (libcall (get dm_fn ulong 5) dm_rg ulong 0 ulong 128)
+  if lt cr long 0
+    os_close (int fd)
+    ret cr
+  end
+  ret fd
+end
+
+fn os_net_read_req fd int off ulong n ulong to long
+  if eq n ulong 0
+    ret long 0
+  end
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 (ulong libptr g_req off n)
+  dm_p64 ulong 16 n
+  dm_p64 ulong 24 ulong 0
+  ret libcall (get dm_fn ulong 7) dm_rg ulong 0 ulong 128
+end
+
+fn os_net_read_io fd int off ulong n ulong to long
+  if eq n ulong 0
+    ret long 0
+  end
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 (ulong libptr g_io off n)
+  dm_p64 ulong 16 n
+  dm_p64 ulong 24 ulong 0
+  ret libcall (get dm_fn ulong 7) dm_rg ulong 0 ulong 128
+end
+
+fn os_net_write_hdr fd int off ulong n ulong to long
+  if eq n ulong 0
+    ret long 0
+  end
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 (ulong libptr g_hdr off n)
+  dm_p64 ulong 16 n
+  dm_p64 ulong 24 ulong 0
+  ret libcall (get dm_fn ulong 6) dm_rg ulong 0 ulong 128
+end
+
+fn os_net_write_resp fd int off ulong n ulong to long
+  if eq n ulong 0
+    ret long 0
+  end
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 (ulong libptr g_resp off n)
+  dm_p64 ulong 16 n
+  dm_p64 ulong 24 ulong 0
+  ret libcall (get dm_fn ulong 6) dm_rg ulong 0 ulong 128
+end
+
+fn os_net_write_req fd int off ulong n ulong to long
+  if eq n ulong 0
+    ret long 0
+  end
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 (ulong libptr g_req off n)
+  dm_p64 ulong 16 n
+  dm_p64 ulong 24 ulong 0
+  ret libcall (get dm_fn ulong 6) dm_rg ulong 0 ulong 128
+end
+
+fn os_net_write_io fd int off ulong n ulong to long
+  if eq n ulong 0
+    ret long 0
+  end
+  dm_p64 ulong 0 (ulong fd)
+  dm_p64 ulong 8 (ulong libptr g_io off n)
+  dm_p64 ulong 16 n
+  dm_p64 ulong 24 ulong 0
+  ret libcall (get dm_fn ulong 6) dm_rg ulong 0 ulong 128
+end
+
+fn os_read_file_to_resp plen ulong to long
+  if or eq plen ulong 0 ge plen ulong 510
+    ret long -1
+  end
+  put g_path plen uchar 0
+  dm_p64 ulong 0 (ulong libptr g_path ulong 0 (add plen ulong 1))
+  dm_p64 ulong 8 ulong 0
+  dm_p64 ulong 16 ulong 0
+  fd = dm_s32 (libcall (get dm_fn ulong 9) dm_rg ulong 0 ulong 128)
+  if lt fd long 0
+    ret long -1
+  end
+  tot = ulong 0
+  while lt tot ulong 262140 bound 4096
+    rem_b = sub ulong 262140 tot
+    dm_p64 ulong 0 (ulong fd)
+    dm_p64 ulong 8 (ulong libptr g_resp tot rem_b)
+    dm_p64 ulong 16 rem_b
+    r = libcall (get dm_fn ulong 10) dm_rg ulong 0 ulong 128
+    if le r long 0
+      break
+    end
+    tot = add tot (ulong r)
+  end
+  os_close (int fd)
+  ret long tot
+end
+
+fn os_file_size plen ulong to ulong
+  if or eq plen ulong 0 ge plen ulong 510
+    ret ulong 0
+  end
+  put g_path plen uchar 0
+  dm_p64 ulong 0 (ulong libptr g_path ulong 0 (add plen ulong 1))
+  dm_p64 ulong 8 ulong 0
+  dm_p64 ulong 16 ulong 0
+  fd = dm_s32 (libcall (get dm_fn ulong 9) dm_rg ulong 0 ulong 128)
+  if lt fd long 0
+    ret ulong 0
+  end
+  tot = ulong 0
+  while true bound 4096
+    dm_p64 ulong 0 (ulong fd)
+    dm_p64 ulong 8 (ulong libptr g_io ulong 0 ulong 65536)
+    dm_p64 ulong 16 ulong 65536
+    r = libcall (get dm_fn ulong 10) dm_rg ulong 0 ulong 128
+    if le r long 0
+      break
+    end
+    tot = add tot (ulong r)
+  end
+  os_close (int fd)
+  ret tot
+end

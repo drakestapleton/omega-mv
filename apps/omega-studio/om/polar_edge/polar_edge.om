@@ -1,0 +1,468 @@
+om2
+note om/polar_edge/polar_edge.om
+note 100% Pure Seeded OM-2 Antarctic Polar Edge Telemetry & Store-and-Forward Node.
+note Zero C, zero GCC, zero libc, zero Docker, zero cloud dependencies.
+note Implements:
+note   1. OMPL01 deterministic polar sensor telemetry capsule (temp, wind, pressure, battery, power)
+note   2. Polar WattCBF hard power guard (<= 10,000 mW ceiling -> refusal 81) + low-battery brownout defer (< 11,400 mV -> refusal 82)
+note   3. GF(2^8) Cauchy Reed-Solomon 4-of-8 (STCH2) recovering bit-exact telemetry from 50% shard loss (parity-only shards 4..7)
+note   4. Keyed OMTN01 integrity MAC (1-bit tamper refusal 75) + monotonic (epoch, seq) replay guard (stale refusal 77)
+
+const FNV_OFF ulong 14695981039346656037
+const FNV_PRM ulong 1099511628211
+const WATT_MAX_MW ulong 10000
+const BATT_MIN_MV ulong 11400
+const SHARD_LEN ulong 16
+const CAP_LEN ulong 64
+
+global g_cap uchar 64
+global g_rec uchar 64
+global g_shards uchar 128
+global g_gf_exp uchar 512
+global g_gf_log uchar 256
+global g_cauchy uchar 16
+global g_mat uchar 16
+global g_inv uchar 16
+global g_state ulong 8
+note g_state: [0]=last_epoch [1]=last_seq [2]=mac_key [3]=queue_depth
+global g_in ulong 8
+note g_in: [0]=epoch [1]=seq [2]=temp_mk [3]=wind_mms [4]=press_pa [5]=batt_mv [6]=power_mw
+global g_out uchar 512
+global g_olen ulong 1
+global g_tmp uchar 32
+
+text t_hex "0123456789abcdef"
+text t_pass "POLAR_EDGE_SELFTEST PASS fnv64="
+text t_f2 " cap_bytes=64 rs48_50pct_loss=BIT_EXACT watt_cbf_refuse=81 batt_defer=82 tamper_refuse=75 replay_refuse=77\n"
+text t_fail "POLAR_EDGE_SELFTEST FAIL\n"
+text t_pack_hdr "OMPL01_FRAME status="
+text t_pack_fnv " fnv64="
+text t_pack_q " queued="
+text t_nl "\n"
+
+fn ob_reset to void
+  put g_olen ulong 0 ulong 0
+end
+
+fn ob_ch c uchar to void
+  p = get g_olen ulong 0
+  if lt p ulong 508
+    put g_out p c
+    put g_olen ulong 0 (add p ulong 1)
+  end
+end
+
+fn ob_str s view uchar * to void
+  n = len s
+  for i ulong n bound 256
+    ob_ch (get s i)
+  end
+end
+
+fn ob_u64 v ulong to void
+  pos = ulong 24
+  x = v
+  while true bound 24
+    pos = sub pos ulong 1
+    put g_tmp pos (uchar add ulong 48 (rem x ulong 10))
+    x = div x ulong 10
+    if eq x ulong 0
+      break
+    end
+  end
+  while lt pos ulong 24 bound 24
+    ob_ch (get g_tmp pos)
+    pos = add pos ulong 1
+  end
+end
+
+fn ob_hex64 v ulong to void
+  for i ulong 16 bound 17
+    sh = mul (sub ulong 15 i) ulong 4
+    ob_ch (get t_hex (and (shr v sh) ulong 15))
+  end
+end
+
+fn ob_flush to void
+  k = write int 1 g_out ulong 0 (get g_olen ulong 0)
+end
+
+fn fnv_step h ulong b uchar to ulong
+  x = xor h (ulong b)
+  ret mul x FNV_PRM
+end
+
+fn cap_wr_u32 off ulong v ulong to void
+  put g_cap off (uchar and v ulong 255)
+  put g_cap (add off ulong 1) (uchar and (shr v ulong 8) ulong 255)
+  put g_cap (add off ulong 2) (uchar and (shr v ulong 16) ulong 255)
+  put g_cap (add off ulong 3) (uchar and (shr v ulong 24) ulong 255)
+end
+
+fn cap_wr_u64 off ulong v ulong to void
+  cap_wr_u32 off (and v ulong 4294967295)
+  cap_wr_u32 (add off ulong 4) (shr v ulong 32)
+end
+
+fn cap_rd_u32 off ulong to ulong
+  b0 = ulong get g_cap off
+  b1 = ulong get g_cap (add off ulong 1)
+  b2 = ulong get g_cap (add off ulong 2)
+  b3 = ulong get g_cap (add off ulong 3)
+  ret or (or b0 (shl b1 ulong 8)) (or (shl b2 ulong 16) (shl b3 ulong 24))
+end
+
+fn cap_rd_u64 off ulong to ulong
+  lo = cap_rd_u32 off
+  hi = cap_rd_u32 (add off ulong 4)
+  ret or lo (shl hi ulong 32)
+end
+
+fn rec_rd_u32 off ulong to ulong
+  b0 = ulong get g_rec off
+  b1 = ulong get g_rec (add off ulong 1)
+  b2 = ulong get g_rec (add off ulong 2)
+  b3 = ulong get g_rec (add off ulong 3)
+  ret or (or b0 (shl b1 ulong 8)) (or (shl b2 ulong 16) (shl b3 ulong 24))
+end
+
+fn rec_rd_u64 off ulong to ulong
+  lo = rec_rd_u32 off
+  hi = rec_rd_u32 (add off ulong 4)
+  ret or lo (shl hi ulong 32)
+end
+
+note ================= GF(2^8) Poly 0x11d Arithmetic =================
+
+fn gf_init to void
+  x = ulong 1
+  for i ulong 255 bound 256
+    put g_gf_exp i (uchar x)
+    put g_gf_exp (add i ulong 255) (uchar x)
+    put g_gf_log x (uchar i)
+    x = shl x ulong 1
+    if ne (and x ulong 256) ulong 0
+      x = xor x ulong 285
+    end
+  end
+  put g_gf_exp ulong 510 uchar 1
+  put g_gf_log ulong 0 uchar 0
+end
+
+fn gf_mul a uchar b uchar to uchar
+  if or eq a uchar 0 eq b uchar 0
+    ret uchar 0
+  end
+  la = ulong get g_gf_log (ulong a)
+  lb = ulong get g_gf_log (ulong b)
+  ret get g_gf_exp (add la lb)
+end
+
+fn gf_inv a uchar to uchar
+  if eq a uchar 0
+    ret uchar 0
+  end
+  la = ulong get g_gf_log (ulong a)
+  ret get g_gf_exp (sub ulong 255 la)
+end
+
+fn cauchy_init to void
+  note Cauchy matrix C[r, c] = 1 / ((r + 4) ^ c) over GF(2^8)
+  for r ulong 4 bound 5
+    for c ulong 4 bound 5
+      d = uchar xor (add r ulong 4) c
+      put g_cauchy (add (mul r ulong 4) c) (gf_inv d)
+    end
+  end
+end
+
+fn rs_encode_cap to void
+  note Shards 0..3 = raw data slices; Shards 4..7 = Cauchy parity slices
+  for s ulong 4 bound 5
+    base = mul s SHARD_LEN
+    for j ulong SHARD_LEN bound 17
+      put g_shards (add base j) (get g_cap (add base j))
+    end
+  end
+  for p ulong 4 bound 5
+    dst = mul (add p ulong 4) SHARD_LEN
+    for j ulong SHARD_LEN bound 17
+      acc = uchar 0
+      for c ulong 4 bound 5
+        coef = get g_cauchy (add (mul p ulong 4) c)
+        val = get g_shards (add (mul c SHARD_LEN) j)
+        acc = xor acc (gf_mul coef val)
+      end
+      put g_shards (add dst j) acc
+    end
+  end
+end
+
+fn mat_invert_4x4 to bool
+  for i ulong 4 bound 5
+    for j ulong 4 bound 5
+      if eq i j
+        put g_inv (add (mul i ulong 4) j) uchar 1
+      else
+        put g_inv (add (mul i ulong 4) j) uchar 0
+      end
+    end
+  end
+  for col ulong 4 bound 5
+    piv = get g_mat (add (mul col ulong 4) col)
+    if eq piv uchar 0
+      ret false
+    end
+    invp = gf_inv piv
+    for j ulong 4 bound 5
+      idx = add (mul col ulong 4) j
+      put g_mat idx (gf_mul (get g_mat idx) invp)
+      put g_inv idx (gf_mul (get g_inv idx) invp)
+    end
+    for r ulong 4 bound 5
+      if ne r col
+        fac = get g_mat (add (mul r ulong 4) col)
+        if ne fac uchar 0
+          for j ulong 4 bound 5
+            ir = add (mul r ulong 4) j
+            ic = add (mul col ulong 4) j
+            put g_mat ir (xor (get g_mat ir) (gf_mul fac (get g_mat ic)))
+            put g_inv ir (xor (get g_inv ir) (gf_mul fac (get g_inv ic)))
+          end
+        end
+      end
+    end
+  end
+  ret true
+end
+
+fn rs_recover_from_parity_only to bool
+  note Worst-case 50% satellite blackout: drop ALL 4 data shards (0..3), recover solely from parity shards (4..7)
+  for r ulong 4 bound 5
+    for c ulong 4 bound 5
+      idx = add (mul r ulong 4) c
+      put g_mat idx (get g_cauchy idx)
+    end
+  end
+  if not mat_invert_4x4
+    ret false
+  end
+  for d ulong 4 bound 5
+    dst = mul d SHARD_LEN
+    for j ulong SHARD_LEN bound 17
+      acc = uchar 0
+      for k ulong 4 bound 5
+        coef = get g_inv (add (mul d ulong 4) k)
+        sv = get g_shards (add (mul (add k ulong 4) SHARD_LEN) j)
+        acc = xor acc (gf_mul coef sv)
+      end
+      put g_rec (add dst j) acc
+    end
+  end
+  ret true
+end
+
+note ================= Keyed OMTN01 MAC & Polar Guards =================
+
+fn compute_cap_mac_in_cap to ulong
+  key = get g_state ulong 2
+  h = xor FNV_OFF key
+  for i ulong 56 bound 57
+    h = fnv_step h (get g_cap i)
+  end
+  h = xor h (shr key ulong 17)
+  ret mul h FNV_PRM
+end
+
+fn compute_cap_mac_in_rec to ulong
+  key = get g_state ulong 2
+  h = xor FNV_OFF key
+  for i ulong 56 bound 57
+    h = fnv_step h (get g_rec i)
+  end
+  h = xor h (shr key ulong 17)
+  ret mul h FNV_PRM
+end
+
+fn polar_guard_check power_mw ulong batt_mv ulong epoch ulong seq ulong to ulong
+  if gt power_mw WATT_MAX_MW
+    ret ulong 81
+  end
+  if lt batt_mv BATT_MIN_MV
+    q = get g_state ulong 3
+    put g_state ulong 3 (add q ulong 1)
+    ret ulong 82
+  end
+  last_ep = get g_state ulong 0
+  last_sq = get g_state ulong 1
+  if lt epoch last_ep
+    ret ulong 77
+  end
+  if and eq epoch last_ep le seq last_sq
+    ret ulong 77
+  end
+  ret ulong 0
+end
+
+fn set_in epoch ulong seq ulong batt_mv ulong power_mw ulong to void
+  put g_in ulong 0 epoch
+  put g_in ulong 1 seq
+  put g_in ulong 2 ulong 214750
+  put g_in ulong 3 ulong 24500
+  put g_in ulong 4 ulong 97800
+  put g_in ulong 5 batt_mv
+  put g_in ulong 6 power_mw
+end
+
+fn pack_polar_capsule to ulong
+  epoch = get g_in ulong 0
+  seq = get g_in ulong 1
+  batt_mv = get g_in ulong 5
+  power_mw = get g_in ulong 6
+  rc = polar_guard_check power_mw batt_mv epoch seq
+  if ne rc ulong 0
+    ret rc
+  end
+  note Header magic "OMPL01\0\0"
+  put g_cap ulong 0 uchar 79
+  put g_cap ulong 1 uchar 77
+  put g_cap ulong 2 uchar 80
+  put g_cap ulong 3 uchar 76
+  put g_cap ulong 4 uchar 48
+  put g_cap ulong 5 uchar 49
+  put g_cap ulong 6 uchar 0
+  put g_cap ulong 7 uchar 0
+  cap_wr_u64 ulong 8 epoch
+  cap_wr_u64 ulong 16 seq
+  cap_wr_u64 ulong 24 (get g_in ulong 2)
+  cap_wr_u64 ulong 32 (get g_in ulong 3)
+  cap_wr_u64 ulong 40 (get g_in ulong 4)
+  cap_wr_u32 ulong 48 batt_mv
+  cap_wr_u32 ulong 52 power_mw
+  mac = compute_cap_mac_in_cap
+  cap_wr_u64 ulong 56 mac
+  put g_state ulong 0 epoch
+  put g_state ulong 1 seq
+  ret ulong 0
+end
+
+fn verify_recovered_capsule to ulong
+  mac_exp = compute_cap_mac_in_rec
+  mac_got = rec_rd_u64 ulong 56
+  if ne mac_exp mac_got
+    ret ulong 75
+  end
+  ret ulong 0
+end
+
+fn caps_bit_exact to bool
+  for i ulong CAP_LEN bound 65
+    if ne (get g_cap i) (get g_rec i)
+      ret false
+    end
+  end
+  ret true
+end
+
+fn digest_rec to ulong
+  h = FNV_OFF
+  for i ulong CAP_LEN bound 65
+    h = fnv_step h (get g_rec i)
+  end
+  ret h
+end
+
+fn run_selftest to int
+  gf_init
+  cauchy_init
+  put g_state ulong 0 ulong 0
+  put g_state ulong 1 ulong 0
+  put g_state ulong 2 ulong 11400714819323198485
+  put g_state ulong 3 ulong 0
+
+  note 1. Valid Antarctic winter frame: -58.4 C (214,750 mK), 24.5 m/s wind, 97,800 Pa, 13,200 mV solar/LiFePO4, 6,400 mW draw
+  set_in ulong 1 ulong 1 ulong 13200 ulong 6400
+  r0 = pack_polar_capsule
+  if ne r0 ulong 0
+    ob_reset
+    ob_str t_fail
+    ob_flush
+    ret int 1
+  end
+
+  note 2. Encode 4-of-8 STCH2 shards, wipe ALL 4 data shards (50% blackout), recover bit-exact from parity shards 4..7
+  rs_encode_cap
+  for z ulong 64 bound 65
+    put g_shards z uchar 0
+  end
+  if not rs_recover_from_parity_only
+    ob_reset
+    ob_str t_fail
+    ob_flush
+    ret int 2
+  end
+  if not caps_bit_exact
+    ob_reset
+    ob_str t_fail
+    ob_flush
+    ret int 3
+  end
+  if ne verify_recovered_capsule ulong 0
+    ob_reset
+    ob_str t_fail
+    ob_flush
+    ret int 4
+  end
+  dg = digest_rec
+
+  note 3. Negative control: 1-bit tamper in parity shard 5 must trigger status 75
+  put g_shards ulong 83 (xor (get g_shards ulong 83) uchar 1)
+  ok_t = rs_recover_from_parity_only
+  if ne verify_recovered_capsule ulong 75
+    ob_reset
+    ob_str t_fail
+    ob_flush
+    ret int 5
+  end
+
+  note 4. Negative control: WattCBF > 10,000 mW draw must refuse with status 81
+  set_in ulong 1 ulong 2 ulong 13200 ulong 12500
+  r_watt = pack_polar_capsule
+  if ne r_watt ulong 81
+    ob_reset
+    ob_str t_fail
+    ob_flush
+    ret int 6
+  end
+
+  note 5. Negative control: Cold-battery brownout < 11,400 mV must defer to queue with status 82
+  set_in ulong 1 ulong 2 ulong 10900 ulong 4200
+  r_batt = pack_polar_capsule
+  if ne r_batt ulong 82
+    ob_reset
+    ob_str t_fail
+    ob_flush
+    ret int 7
+  end
+
+  note 6. Negative control: Stale sequence replay (epoch=1, seq=1) must refuse with status 77
+  set_in ulong 1 ulong 1 ulong 13200 ulong 4200
+  r_rep = pack_polar_capsule
+  if ne r_rep ulong 77
+    ob_reset
+    ob_str t_fail
+    ob_flush
+    ret int 8
+  end
+
+  ob_reset
+  ob_str t_pass
+  ob_hex64 dg
+  ob_str t_f2
+  ob_flush
+  ret int 0
+end
+
+fn main to int
+  ret run_selftest
+end
