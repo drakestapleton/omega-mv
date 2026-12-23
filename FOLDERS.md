@@ -727,3 +727,15 @@ Active research subdirectories: `dirac-oracle/`, `m15/` (`pmu/`), `om-bench/` (m
 - `apps/principia/` -- Pure-OM `OM4D02` collider, 634-paper `docs/library.json`, and pure-OM `om/sync_library.om` (provenance in `apps/import/omega-principia/`).
 - `apps/fleet-watch/fleetd/` -- Pure-OM `:18500` fleet control plane with live service probes and comms deduplication.
 - `protocol/{halo,bazinga,droid-net,telepathy,exit}/` -- 5 consolidated public protocol spokes (153 pure `.om` files + native `.evp`/`.omev2` proofs, provenance under `protocol/import/`).
+
+## Wave C Full-Ecosystem Consolidation (73 Additional Repositories)
+
+- `gpu/{drv,synapse,vfio,sm121-encoder,spirv,intel,amd,cpu-x86,cpu-arm}/` -- 9 hardware/accelerator pure-OM repositories (182 `.om` + 12 `.evp/.omev2`, provenance in `gpu/import/`).
+- `bridge/{pytorch,llamacpp,tensorfold}/` -- 3 zero-touch pure-OM bridge repositories (34 `.om`, provenance in `bridge/import/`).
+- `core/{commons,conductor,aether}/` -- 3 core pure-OM repositories (49 `.om` + 9 verified `OMEV02` slabs, provenance in `core/import/`).
+- `intelligence/{resir,proof-ai,competitions}/` -- 3 intelligence pure-OM repositories (186 `.om` + 5 verified `OMEV02` slabs, provenance in `intelligence/import/`).
+- `train/{kernel-forge,kernel-smoke}/` -- 2 kernel training/superopt pure-OM repositories (17 `.om`, provenance in `train/import/`).
+- `apps/{omega-bio,omega-post,drakestapleton-site,omega-auto,omega-play,omega-stream}/` -- 6 application/site/optimizer repositories (57 `.om`, `accelerated-cure` deduplicated into `omega-bio`, provenance in `apps/import/`).
+- `protocol/{edge,interplane-native}/` -- Live TLS 1.3/SNI edge and `ipl-v2`/`zinga` native landing protocol pure-OM sources (71 `.om`, provenance in `protocol/import/`).
+- `si/forge-ci/` -- Pure-OM Forge CI sandboxing & fixture suite (30 `.om`, 21/30 standalone 2x-det, provenance in `si/import/omega-forge-ci/`).
+- `research/` -- 44 research and frontier collider repositories (996 `.om` imported, 776/776 verified 2x-det in `research/units-gate.om`, provenance in `research/import/`).
