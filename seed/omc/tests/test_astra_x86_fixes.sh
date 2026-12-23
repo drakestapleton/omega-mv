@@ -478,5 +478,35 @@ q0 s x1=1 x2=1 x3=1 x4=1 x5=1 x6=1 x7=1 x8=1 x9=1 x10=1 x11=1 x12=1 x13=1 x14=1 
 }
 fn main() -> int { return 0; }"
 
+
+# Round-3 Astra regression tests (N4 bitwise &/| vs logical &&/||, H6 call arg short-circuit)
+run_bin inf_N4_bitwise_div 0 "target x86linux
+omi
+om2
+short {
+q0(a) if (a & (8 / a)) == 0 { ret 1 } ret 2
+q1(a) if ((8 / a) & a) == 0 { ret 1 } ret 2
+q2(a) if (a | (8 / a)) == 0 { ret 1 } ret 2
+}
+fn main() -> int {
+  if q0(2) != 1 { return 1; }
+  if q1(2) != 1 { return 2; }
+  if q2(2) != 2 { return 3; }
+  return 0;
+}"
+
+run_bin inf_H6_call_arg_sc 0 "target x86linux
+omi
+om2
+fn id(x: bool) -> bool { return x; }
+short {
+q0(a) if id(a != 0 && 1 / a == 1) { ret 1 } ret 2
+}
+fn main() -> int {
+  if q0(0) != 2 { return 1; }
+  if q0(1) != 1 { return 2; }
+  return 0;
+}"
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
