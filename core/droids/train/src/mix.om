@@ -1,0 +1,1687 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note train/src/mix.om:
+note Pure Seeded OM-2 Corpus Mixer, Fisher-Yates Shuffler, Zero-Leakage & Heldout-SHA
+note Gate, and BPE Tokenizer (ollm bpeenc MERGES 4096 IN OUT) for Omega Droids.
+note - Mixes engine NUL-delimited records + 20-32% Arboris repo-train.om rehearsal
+note   (or 0% for validation splits).
+note - Filters any repo-train.om document whose SHA-256 appears in heldout_shas.txt,
+note   and FAILS CLOSED (rc=21) if any engine record overlaps heldout_shas.txt.
+note - Runs `bench seen tasks.om <out.om>` in place and FAILS CLOSED (rc=22) unless
+note   SEENSUM reports `seen 0`.
+note - Includes --selftest-leak and --selftest-heldout negative controls.
+
+const MAX_ENG_BYTES ulong 16777216
+const MAX_REPO_BYTES ulong 16777216
+const MAX_DOCS ulong 65536
+const MAX_REPO_DOCS ulong 16384
+const MAX_HELD_SHAS ulong 2048
+
+global gState ulong 24
+note 0=seed, 1=repoPct, 2=engBytes, 3=repoBytes, 4=nEngDocs, 5=nRepoDocs
+note 6=nHeldShas, 7=nMixDocs, 8=outEngBytes, 9=outRepoBytes, 10=pkLen, 11=pkCnt
+note 12=repoSkippedHeld, 13=outLen, 14=engOverlap, 15=prunedSeen
+note 16=synthExclDropped, 17=nExclNotes, 18=nExclBodies, 19=dedupDropped, 20=hasExcl, 21=hasRlvr
+
+global gRng ulong 1
+global gEngBuf uchar 16777216
+global gRepoBuf uchar 16777216
+
+global gMixKind ulong 65536
+global gMixOff ulong 65536
+global gMixLen ulong 65536
+global gMixDrop uchar 65536
+global gRepoOff ulong 16384
+global gRepoLen ulong 16384
+
+global gHeldSha uchar 65536
+global gShaK uint 64
+global gShaW uint 64
+global gShaS uint 8
+global gShaBlk uchar 128
+global gShaDig uchar 32
+global gShaHex uchar 64
+global gHexTbl uchar 16
+
+global gPathEng uchar 2048
+global gPathRepo uchar 2048
+global gPathHSha uchar 2048
+global gPathBench uchar 2048
+global gPathTasks uchar 2048
+global gPathOllm uchar 2048
+global gPathMerges uchar 2048
+global gPathOutOm uchar 2048
+global gPathOutTok uchar 2048
+global gPathTmp uchar 2048
+global gPathExcl uchar 2048
+global gPathRlvr uchar 2048
+global gPathA uchar 4096
+global gPathB uchar 4096
+global gLens ulong 16
+note 0=eng, 1=repo, 2=hsha, 3=bench, 4=tasks, 5=ollm, 6=merges, 7=outOm, 8=outTok, 9=tmp, 10=pathA, 11=pathB, 12=excl, 13=rlvr
+
+global gExclBuf uchar 262144
+global gExclNoteHash ulong 1024
+global gExclBodyHash ulong 1024
+global gDocSeenHash ulong 32768
+global gDocSeenCnt ulong 1
+
+global gPkBuf uchar 16384
+global gWst uchar 8
+global gOutBuf uchar 65536
+global gTmpNum uchar 32
+global gZeroByte uchar 2
+
+text tUsage "usage: mix [--selftest-leak <bench> <tasks.om> <tmp_dir>] | [--selftest-heldout <heldout_shas.txt> <heldout_split.tsv>] | [--selftest-synth-overlap <synth_300.om>] | <seed> <repo_pct> <engine.om> <repo-train.om> <heldout_shas.txt> <bench> <tasks.om> <ollm> <merges.bin> <out.om> <out.tok> <tmp_dir> [exclude_synth.om] [rlvr_extra.om]\n"
+text tSelfLeak "--selftest-leak"
+text tSelfHeld "--selftest-heldout"
+text tSelfSyn "--selftest-synth-overlap"
+text tNoteSay "note say "
+text tNotePfx "note "
+text tFnPfx "fn "
+text tDash "-"
+text tSynPass "SELFTEST_SYNTH_OVERLAP_PASS detected=1 dropped=1\n"
+text tSynFail "SELFTEST_SYNTH_OVERLAP_FAIL overlap was NOT detected\n"
+text tMsgExcl " synth_excl_dropped="
+text tMsgDedup " dedup_dropped="
+text tHex "0123456789abcdef"
+text tNull "/dev/null"
+text tNl "\n"
+text tTmpOut "/_mix_seen.out"
+text tTmpLeak "/_mix_leak_test.om"
+text tTmpChunk "/_mix_chunk.om"
+text tMsgPruned " pruned_seen="
+text tSeenCmd "seen"
+text tBpeCmd "bpeenc"
+text tVocab "4096"
+text tSeenOk " seen 0 "
+text tSeenOk2 " seen 0\n"
+text tFnMark "fn t"
+text tEndLine "\nend\n"
+text tLeakPass "SELFTEST_LEAK_PASS detected_leak=1 fail_closed=1\n"
+text tLeakFail "SELFTEST_LEAK_FAIL leak was NOT detected\n"
+text tHeldPass "SELFTEST_HELDOUT_PASS detected_heldout=1 fail_closed=1\n"
+text tHeldFail "SELFTEST_HELDOUT_FAIL heldout overlap was NOT detected\n"
+text tMsgOk "MIX_OK docs="
+text tMsgEng " eng_bytes="
+text tMsgRepo " repo_bytes="
+text tMsgSkip " repo_held_skipped="
+text tMsgSeen " bench_seen=0 tok_ok=1\n"
+text tErrHeld "MIX_FAIL: heldout_sha_overlap detected\n"
+text tErrSeen "MIX_FAIL: bench seen != 0\n"
+text tErrTok "MIX_FAIL: ollm bpeenc failed\n"
+
+fn wout s view uchar * to void
+r = write 1 s 0 len s
+end
+
+fn werr s view uchar * to void
+r = write 2 s 0 len s
+end
+
+fn u64_to_tmp v ulong to ulong
+p = ulong 32
+x = v
+while true bound 32
+p = sub p 1
+put gTmpNum p uchar add 48 rem x 10
+x = div x 10
+if eq x 0
+break
+end
+end
+n = sub 32 p
+for i ulong n bound 32
+put gTmpNum i get gTmpNum add p i
+end
+ret n
+end
+
+fn wnum fd int v ulong to void
+n = u64_to_tmp v
+r = write fd gTmpNum 0 n
+end
+
+fn parse_u64_pathA n ulong to ulong
+v = ulong 0
+for i ulong n bound 32
+c = ulong get gPathA i
+if ge c 48
+if le c 57
+v = add mul v 10 sub c 48
+else
+break
+end
+else
+break
+end
+end
+ret v
+end
+
+fn pathA_eq_txt n ulong t view uchar * to bool
+if ne n len t
+ret false
+end
+for i ulong n bound 64
+if ne get gPathA i get t i
+ret false
+end
+end
+ret true
+end
+
+fn xrand to ulong
+x = get gRng 0
+if eq x 0
+x = ulong 88172645463325252
+end
+x = xor x shl x 13
+x = xor x shr x 7
+x = xor x shl x 17
+put gRng 0 x
+ret x
+end
+
+note --- FIPS 180-4 SHA-256 ---
+fn sha_init_k to void
+put gShaK 0 0x428a2f98
+put gShaK 1 0x71374491
+put gShaK 2 0xb5c0fbcf
+put gShaK 3 0xe9b5dba5
+put gShaK 4 0x3956c25b
+put gShaK 5 0x59f111f1
+put gShaK 6 0x923f82a4
+put gShaK 7 0xab1c5ed5
+put gShaK 8 0xd807aa98
+put gShaK 9 0x12835b01
+put gShaK 10 0x243185be
+put gShaK 11 0x550c7dc3
+put gShaK 12 0x72be5d74
+put gShaK 13 0x80deb1fe
+put gShaK 14 0x9bdc06a7
+put gShaK 15 0xc19bf174
+put gShaK 16 0xe49b69c1
+put gShaK 17 0xefbe4786
+put gShaK 18 0x0fc19dc6
+put gShaK 19 0x240ca1cc
+put gShaK 20 0x2de92c6f
+put gShaK 21 0x4a7484aa
+put gShaK 22 0x5cb0a9dc
+put gShaK 23 0x76f988da
+put gShaK 24 0x983e5152
+put gShaK 25 0xa831c66d
+put gShaK 26 0xb00327c8
+put gShaK 27 0xbf597fc7
+put gShaK 28 0xc6e00bf3
+put gShaK 29 0xd5a79147
+put gShaK 30 0x06ca6351
+put gShaK 31 0x14292967
+put gShaK 32 0x27b70a85
+put gShaK 33 0x2e1b2138
+put gShaK 34 0x4d2c6dfc
+put gShaK 35 0x53380d13
+put gShaK 36 0x650a7354
+put gShaK 37 0x766a0abb
+put gShaK 38 0x81c2c92e
+put gShaK 39 0x92722c85
+put gShaK 40 0xa2bfe8a1
+put gShaK 41 0xa81a664b
+put gShaK 42 0xc24b8b70
+put gShaK 43 0xc76c51a3
+put gShaK 44 0xd192e819
+put gShaK 45 0xd6990624
+put gShaK 46 0xf40e3585
+put gShaK 47 0x106aa070
+put gShaK 48 0x19a4c116
+put gShaK 49 0x1e376c08
+put gShaK 50 0x2748774c
+put gShaK 51 0x34b0bcb5
+put gShaK 52 0x391c0cb3
+put gShaK 53 0x4ed8aa4a
+put gShaK 54 0x5b9cca4f
+put gShaK 55 0x682e6ff3
+put gShaK 56 0x748f82ee
+put gShaK 57 0x78a5636f
+put gShaK 58 0x84c87814
+put gShaK 59 0x8cc70208
+put gShaK 60 0x90befffa
+put gShaK 61 0xa4506ceb
+put gShaK 62 0xbef9a3f7
+put gShaK 63 0xc67178f2
+for i ulong 16 bound 16
+put gHexTbl i get tHex i
+end
+end
+
+fn sha_iv to void
+put gShaS 0 0x6a09e667
+put gShaS 1 0xbb67ae85
+put gShaS 2 0x3c6ef372
+put gShaS 3 0xa54ff53a
+put gShaS 4 0x510e527f
+put gShaS 5 0x9b05688c
+put gShaS 6 0x1f83d9ab
+put gShaS 7 0x5be0cd19
+end
+
+fn sha_sched_blk off ulong to void
+for i ulong 16 bound 16
+q = add off mul i 4
+x = shl uint get gShaBlk q 24
+x = or x shl uint get gShaBlk add q 1 16
+x = or x shl uint get gShaBlk add q 2 8
+x = or x uint get gShaBlk add q 3
+put gShaW i x
+end
+for i ulong 48 bound 48
+x = get gShaW add i 1
+y = get gShaW add i 14
+s0 = xor xor rotr x 7 rotr x 18 shr x 3
+s1 = xor xor rotr y 17 rotr y 19 shr y 10
+v = add add get gShaW i s0 add get gShaW add i 9 s1
+put gShaW add i 16 v
+end
+end
+
+fn sha_compress_blk off ulong to void
+sha_sched_blk off
+a = get gShaS 0
+b = get gShaS 1
+c = get gShaS 2
+d = get gShaS 3
+e = get gShaS 4
+f = get gShaS 5
+g = get gShaS 6
+h = get gShaS 7
+for i ulong 64 bound 64
+t = xor xor rotr e 6 rotr e 11 rotr e 25
+h = add add h t xor g and e xor f g
+h = add add h get gShaK i get gShaW i
+d = add d h
+t = xor xor rotr a 2 rotr a 13 rotr a 22
+h = add add h t or and a b and c or a b
+t = h
+h = g
+g = f
+f = e
+e = d
+d = c
+c = b
+b = a
+a = t
+end
+put gShaS 0 add get gShaS 0 a
+put gShaS 1 add get gShaS 1 b
+put gShaS 2 add get gShaS 2 c
+put gShaS 3 add get gShaS 3 d
+put gShaS 4 add get gShaS 4 e
+put gShaS 5 add get gShaS 5 f
+put gShaS 6 add get gShaS 6 g
+put gShaS 7 add get gShaS 7 h
+end
+
+fn sha_finish_pad remn ulong tot ulong to void
+for j ulong sub 128 remn bound 128
+put gShaBlk add remn j uchar 0
+end
+put gShaBlk remn uchar 128
+eb = ulong 64
+if ge remn 56
+eb = ulong 128
+end
+bits = shl tot 3
+for i ulong 8 bound 8
+put gShaBlk sub eb add i 1 uchar and shr bits mul i 8 255
+end
+sha_compress_blk 0
+if eq eb 128
+sha_compress_blk 64
+end
+for i ulong 8 bound 8
+w = get gShaS i
+q = mul i 4
+put gShaDig q uchar and shr w 24 255
+put gShaDig add q 1 uchar and shr w 16 255
+put gShaDig add q 2 uchar and shr w 8 255
+put gShaDig add q 3 uchar and w 255
+end
+end
+
+fn sha256_eng_slice off ulong n ulong to void
+sha_iv
+nb = shr n 6
+for bi ulong nb bound 262144
+bo = add off shl bi 6
+for j ulong 64 bound 64
+put gShaBlk j get gEngBuf add bo j
+end
+sha_compress_blk 0
+end
+ro = add off shl nb 6
+remn = sub n shl nb 6
+for j ulong remn bound 64
+put gShaBlk j get gEngBuf add ro j
+end
+sha_finish_pad remn n
+end
+
+fn sha256_repo_slice off ulong n ulong to void
+sha_iv
+nb = shr n 6
+for bi ulong nb bound 262144
+bo = add off shl bi 6
+for j ulong 64 bound 64
+put gShaBlk j get gRepoBuf add bo j
+end
+sha_compress_blk 0
+end
+ro = add off shl nb 6
+remn = sub n shl nb 6
+for j ulong remn bound 64
+put gShaBlk j get gRepoBuf add ro j
+end
+sha_finish_pad remn n
+end
+
+fn hex_val c ulong to ulong
+if ge c 48
+if le c 57
+ret sub c 48
+end
+end
+if ge c 97
+if le c 102
+ret add 10 sub c 97
+end
+end
+if ge c 65
+if le c 70
+ret add 10 sub c 65
+end
+end
+ret ulong 0
+end
+
+fn load_heldout_shas to bool
+fd = fopen gPathHSha 0 get gLens 2 0 0
+if lt fd 0
+ret false
+end
+tot = ulong 0
+while lt tot 65500 bound 1024
+r = read int fd gOutBuf tot sub 65500 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+z = fclose int fd
+pos = ulong 0
+nh = ulong 0
+while lt pos tot bound 2048
+if ge nh MAX_HELD_SHAS
+break
+end
+ls = pos
+while lt pos tot bound 256
+if eq get gOutBuf pos 10
+break
+end
+pos = add pos 1
+end
+ll = sub pos ls
+if ge ll 64
+off = mul nh 32
+for j ulong 32 bound 32
+hi = hex_val ulong get gOutBuf add ls mul j 2
+lo = hex_val ulong get gOutBuf add ls add mul j 2 1
+put gHeldSha add off j uchar or shl hi 4 lo
+end
+nh = add nh 1
+end
+if lt pos tot
+pos = add pos 1
+end
+end
+put gState 6 nh
+ret true
+end
+
+fn dig_in_heldout to bool
+nh = get gState 6
+for i ulong nh bound 2048
+off = mul i 32
+same = true
+for j ulong 32 bound 32
+if ne get gHeldSha add off j get gShaDig j
+same = false
+break
+end
+end
+if same
+ret true
+end
+end
+ret false
+end
+
+note --- Subprocess helpers ---
+fn pb_tmpdir_suf suf view uchar * to void
+p = ulong 0
+n0 = get gLens 9
+for i ulong n0 bound 2048
+put gPathB p get gPathTmp i
+p = add p 1
+end
+ns = len suf
+for i ulong ns bound 256
+if lt p 4090
+put gPathB p get suf i
+p = add p 1
+end
+end
+put gLens 11 p
+end
+
+fn pa_tmpdir_suf suf view uchar * to void
+p = ulong 0
+n0 = get gLens 9
+for i ulong n0 bound 2048
+put gPathA p get gPathTmp i
+p = add p 1
+end
+ns = len suf
+for i ulong ns bound 256
+if lt p 4090
+put gPathA p get suf i
+p = add p 1
+end
+end
+put gLens 10 p
+end
+
+fn pk_clr to void
+put gState 10 ulong 2
+put gState 11 ulong 0
+end
+
+fn pk_byte b uchar to void
+p = get gState 10
+if lt p 16380
+put gPkBuf p b
+put gState 10 add p 1
+end
+end
+
+fn pk_hdr n ulong to void
+pk_byte uchar and n 255
+pk_byte uchar and shr n 8 255
+put gState 11 add get gState 11 1
+end
+
+fn pk_add_txt t view uchar * to void
+n = len t
+pk_hdr n
+for i ulong n bound 256
+pk_byte get t i
+end
+end
+
+fn pk_add_bench to void
+n = get gLens 3
+pk_hdr n
+for i ulong n bound 2048
+pk_byte get gPathBench i
+end
+end
+
+fn pk_add_tasks to void
+n = get gLens 4
+pk_hdr n
+for i ulong n bound 2048
+pk_byte get gPathTasks i
+end
+end
+
+fn pk_add_ollm to void
+n = get gLens 5
+pk_hdr n
+for i ulong n bound 2048
+pk_byte get gPathOllm i
+end
+end
+
+fn pk_add_merges to void
+n = get gLens 6
+pk_hdr n
+for i ulong n bound 2048
+pk_byte get gPathMerges i
+end
+end
+
+fn pk_add_outom to void
+n = get gLens 7
+pk_hdr n
+for i ulong n bound 2048
+pk_byte get gPathOutOm i
+end
+end
+
+fn pk_add_outtok to void
+n = get gLens 8
+pk_hdr n
+for i ulong n bound 2048
+pk_byte get gPathOutTok i
+end
+end
+
+fn pk_add_pathA to void
+n = get gLens 10
+pk_hdr n
+for i ulong n bound 4096
+pk_byte get gPathA i
+end
+end
+
+fn pk_fin to void
+cnt = get gState 11
+put gPkBuf 0 uchar and cnt 255
+put gPkBuf 1 uchar and shr cnt 8 255
+end
+
+fn run_child fi int fo int fe int to void
+r0 = dupfd fi 0 0
+r1 = dupfd fo 1 0
+r2 = dupfd fe 2 0
+rx = execprog gPkBuf 0 get gState 10
+exit 127
+end
+
+fn wait_proc pid long ms ulong to long
+dl = add ulong monons mul ms 1000000
+w = long 0
+while eq w 0 bound 6000000
+w = waitpid int pid gWst 0 4 1
+if eq w 0
+if ge ulong monons dl
+rk = killpid int pid 9
+w = waitpid int pid gWst 0 4 0
+ret long 1000
+end
+rs = sleepns 500000
+end
+end
+if lt w 0
+ret long 999
+end
+sig = and ulong get gWst 0 127
+if ne sig 0
+ret long add 256 sig
+end
+ret long get gWst 1
+end
+
+fn find_in_out pat view uchar * to long
+olen = get gState 13
+pl = len pat
+if lt olen pl
+ret long -1
+end
+last = add sub olen pl 1
+i = ulong 0
+while lt i last bound 65536
+ok = true
+for j ulong pl bound 64
+if ne get gOutBuf add i j get pat j
+ok = false
+break
+end
+end
+if ok
+ret long i
+end
+i = add i 1
+end
+ret long -1
+end
+
+fn run_bench_seen use_pathA bool to bool
+fi = fopen tNull 0 len tNull 0 0
+if lt fi 0
+ret false
+end
+pb_tmpdir_suf tTmpOut
+fo = fopen gPathB 0 get gLens 11 577 420
+if lt fo 0
+z0 = fclose int fi
+ret false
+end
+fe = fopen tNull 0 len tNull 1 0
+if lt fe 0
+z1 = fclose int fi
+z2 = fclose int fo
+ret false
+end
+pk_clr
+pk_add_bench
+pk_add_txt tSeenCmd
+pk_add_tasks
+if use_pathA
+pk_add_pathA
+else
+pk_add_outom
+end
+pk_fin
+pid = fork
+if lt pid 0
+z3 = fclose int fi
+z4 = fclose int fo
+z5 = fclose int fe
+ret false
+end
+if eq pid 0
+run_child int fi int fo int fe
+end
+z6 = fclose int fi
+z7 = fclose int fo
+z8 = fclose int fe
+rc = wait_proc pid 60000
+if ne rc 0
+ret false
+end
+pb_tmpdir_suf tTmpOut
+fd = fopen gPathB 0 get gLens 11 0 0
+if lt fd 0
+ret false
+end
+tot = ulong 0
+while lt tot 65500 bound 1024
+r = read int fd gOutBuf tot sub 65500 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+z9 = fclose int fd
+put gState 13 tot
+p1 = find_in_out tSeenOk
+if ge p1 0
+ret true
+end
+p2 = find_in_out tSeenOk2
+ret ge p2 0
+end
+
+fn run_ollm_bpeenc to bool
+fi = fopen tNull 0 len tNull 0 0
+if lt fi 0
+ret false
+end
+fo = fopen tNull 0 len tNull 1 0
+if lt fo 0
+z0 = fclose int fi
+ret false
+end
+fe = fopen tNull 0 len tNull 1 0
+if lt fe 0
+z1 = fclose int fi
+z2 = fclose int fo
+ret false
+end
+pk_clr
+pk_add_ollm
+pk_add_txt tBpeCmd
+pk_add_merges
+pk_add_txt tVocab
+pk_add_outom
+pk_add_outtok
+pk_fin
+pid = fork
+if lt pid 0
+z3 = fclose int fi
+z4 = fclose int fo
+z5 = fclose int fe
+ret false
+end
+if eq pid 0
+run_child int fi int fo int fe
+end
+z6 = fclose int fi
+z7 = fclose int fo
+z8 = fclose int fe
+rc = wait_proc pid 120000
+ret eq rc 0
+end
+
+note --- Read & index engine and repo-train corpora ---
+fn read_eng_file to bool
+fd = fopen gPathEng 0 get gLens 0 0 0
+if lt fd 0
+ret false
+end
+tot = ulong 0
+while lt tot MAX_ENG_BYTES bound 65536
+remc = sub MAX_ENG_BYTES tot
+if gt remc 65536
+remc = ulong 65536
+end
+r = read int fd gEngBuf tot remc
+if lt r 0
+z0 = fclose int fd
+ret false
+end
+if eq r 0
+break
+end
+tot = add tot ulong r
+end
+z1 = fclose int fd
+if eq get gState 21 1
+if gt tot 0
+if ne get gEngBuf sub tot 1 0
+if lt tot MAX_ENG_BYTES
+put gEngBuf tot uchar 0
+tot = add tot 1
+end
+end
+end
+fd2 = fopen gPathRlvr 0 get gLens 13 0 0
+if ge fd2 0
+while lt tot MAX_ENG_BYTES bound 65536
+remc2 = sub MAX_ENG_BYTES tot
+if gt remc2 65536
+remc2 = ulong 65536
+end
+r2 = read int fd2 gEngBuf tot remc2
+if le r2 0
+break
+end
+tot = add tot ulong r2
+end
+z2 = fclose int fd2
+end
+end
+put gState 2 tot
+ret gt tot 0
+end
+
+fn fnv1a_excl_slice off ulong n ulong to ulong
+h = ulong 14695981039346656037
+for i ulong n bound 8192
+h = xor h ulong get gExclBuf add off i
+h = mul h ulong 1099511628211
+end
+ret h
+end
+
+fn fnv1a_eng_slice off ulong n ulong to ulong
+h = ulong 14695981039346656037
+for i ulong n bound 8192
+h = xor h ulong get gEngBuf add off i
+h = mul h ulong 1099511628211
+end
+ret h
+end
+
+fn excl_match_pfx pos ulong lim ulong pat view uchar * to bool
+pl = len pat
+if gt add pos pl lim
+ret false
+end
+for i ulong pl bound 32
+if ne get gExclBuf add pos i get pat i
+ret false
+end
+end
+ret true
+end
+
+fn eng_match_pfx pos ulong lim ulong pat view uchar * to bool
+pl = len pat
+if gt add pos pl lim
+ret false
+end
+for i ulong pl bound 32
+if ne get gEngBuf add pos i get pat i
+ret false
+end
+end
+ret true
+end
+
+fn load_synth_exclusions to bool
+fd = fopen gPathExcl 0 get gLens 12 0 0
+if lt fd 0
+ret false
+end
+tot = ulong 0
+while lt tot 262000 bound 4096
+r = read int fd gExclBuf tot sub 262000 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+z = fclose int fd
+nn = ulong 0
+nb = ulong 0
+pos = ulong 0
+while lt pos tot bound 32768
+ep = pos
+while lt ep tot bound 1024
+if eq get gExclBuf ep 10
+break
+end
+ep = add ep 1
+end
+if excl_match_pfx pos ep tNoteSay
+ss = add pos len tNoteSay
+se = ep
+while gt se ss bound 8
+if eq get gExclBuf sub se 1 13
+se = sub se 1
+else
+break
+end
+end
+if gt se ss
+if lt nn 1024
+put gExclNoteHash nn fnv1a_excl_slice ss sub se ss
+nn = add nn 1
+end
+end
+end
+if excl_match_pfx pos ep tFnPfx
+bs = add ep 1
+be = bs
+while lt be tot bound 4096
+if eq get gExclBuf be 10
+if lt add be 1 tot
+if eq get gExclBuf add be 1 10
+break
+end
+end
+end
+be = add be 1
+end
+while gt be bs bound 8
+c = get gExclBuf sub be 1
+if eq c 10
+be = sub be 1
+else
+if eq c 13
+be = sub be 1
+else
+break
+end
+end
+end
+if gt be bs
+if lt nb 1024
+put gExclBodyHash nb fnv1a_excl_slice bs sub be bs
+nb = add nb 1
+end
+end
+pos = add be 1
+else
+pos = add ep 1
+end
+end
+put gState 17 nn
+put gState 18 nb
+ret gt nb 0
+end
+
+fn hash_in_excl_notes h ulong to bool
+n = get gState 17
+for i ulong n bound 1024
+if eq get gExclNoteHash i h
+ret true
+end
+end
+ret false
+end
+
+fn hash_in_excl_bodies h ulong to bool
+n = get gState 18
+for i ulong n bound 1024
+if eq get gExclBodyHash i h
+ret true
+end
+end
+ret false
+end
+
+fn doc_seen_add h ulong to bool
+n = get gDocSeenCnt 0
+for i ulong n bound 32768
+if eq get gDocSeenHash i h
+ret true
+end
+end
+if lt n 32768
+put gDocSeenHash n h
+put gDocSeenCnt 0 add n 1
+end
+ret false
+end
+
+fn eng_doc_in_synth_excl p ulong dlen ulong to bool
+if eq get gState 20 0
+ret false
+end
+lim = add p dlen
+pos = p
+while lt pos lim bound 64
+ep = pos
+while lt ep lim bound 1024
+if eq get gEngBuf ep 10
+break
+end
+ep = add ep 1
+end
+if eng_match_pfx pos ep tNotePfx
+ss = add pos len tNotePfx
+se = ep
+while gt se ss bound 8
+if eq get gEngBuf sub se 1 13
+se = sub se 1
+else
+break
+end
+end
+if gt se ss
+if hash_in_excl_notes fnv1a_eng_slice ss sub se ss
+ret true
+end
+end
+end
+if eng_match_pfx pos ep tFnPfx
+bs = add ep 1
+be = lim
+while gt be bs bound 8
+c = get gEngBuf sub be 1
+if eq c 10
+be = sub be 1
+else
+if eq c 13
+be = sub be 1
+else
+break
+end
+end
+end
+if gt be bs
+if hash_in_excl_bodies fnv1a_eng_slice bs sub be bs
+ret true
+end
+end
+break
+end
+pos = add ep 1
+end
+ret false
+end
+
+fn read_repo_file to bool
+fd = fopen gPathRepo 0 get gLens 1 0 0
+if lt fd 0
+ret false
+end
+tot = ulong 0
+while lt tot MAX_REPO_BYTES bound 65536
+remc = sub MAX_REPO_BYTES tot
+if gt remc 65536
+remc = ulong 65536
+end
+r = read int fd gRepoBuf tot remc
+if lt r 0
+z0 = fclose int fd
+ret false
+end
+if eq r 0
+break
+end
+tot = add tot ulong r
+end
+z1 = fclose int fd
+put gState 3 tot
+ret gt tot 0
+end
+
+fn index_eng_docs to bool
+elen = get gState 2
+p = ulong 0
+nd = ulong 0
+eb = ulong 0
+while lt p elen bound 131072
+q = p
+while lt q elen bound 16777216
+if eq get gEngBuf q 0
+break
+end
+q = add q 1
+end
+dlen = sub q p
+if ge dlen 12
+sha256_eng_slice p dlen
+if dig_in_heldout
+put gState 14 add get gState 14 1
+ret false
+end
+if eng_doc_in_synth_excl p dlen
+put gState 16 add get gState 16 1
+else
+dh = fnv1a_eng_slice p dlen
+if doc_seen_add dh
+put gState 19 add get gState 19 1
+else
+if lt nd MAX_DOCS
+put gMixKind nd ulong 0
+put gMixOff nd p
+put gMixLen nd dlen
+nd = add nd 1
+eb = add eb add dlen 1
+end
+end
+end
+end
+p = add q 1
+end
+put gState 4 nd
+put gState 7 nd
+put gState 8 eb
+ret gt nd 0
+end
+
+fn index_repo_docs to void
+rlen = get gState 3
+p = ulong 0
+nr = ulong 0
+while lt p rlen bound 65536
+q = p
+while lt q rlen bound 16777216
+if eq get gRepoBuf q 0
+break
+end
+q = add q 1
+end
+dlen = sub q p
+if ge dlen 16
+sha256_repo_slice p dlen
+if dig_in_heldout
+put gState 12 add get gState 12 1
+else
+if lt nr MAX_REPO_DOCS
+put gRepoOff nr p
+put gRepoLen nr dlen
+nr = add nr 1
+end
+end
+end
+p = add q 1
+end
+put gState 5 nr
+end
+
+fn mix_arboris_rehearsal to void
+rpct = get gState 1
+if eq rpct 0
+ret
+end
+nr = get gState 5
+if eq nr 0
+ret
+end
+eb = get gState 8
+target_rb = div mul eb rpct sub 100 rpct
+rb = ulong 0
+nd = get gState 7
+while lt rb target_rb bound 32768
+if ge nd MAX_DOCS
+break
+end
+ri = rem xrand nr
+ro = get gRepoOff ri
+rl = get gRepoLen ri
+put gMixKind nd ulong 1
+put gMixOff nd ro
+put gMixLen nd rl
+nd = add nd 1
+rb = add rb add rl 1
+end
+put gState 7 nd
+put gState 9 rb
+end
+
+fn shuffle_mix_docs to void
+nd = get gState 7
+if le nd 1
+ret
+end
+i = sub nd 1
+while gt i 0 bound 65536
+j = rem xrand add i 1
+tk = get gMixKind i
+to_v = get gMixOff i
+tl = get gMixLen i
+put gMixKind i get gMixKind j
+put gMixOff i get gMixOff j
+put gMixLen i get gMixLen j
+put gMixKind j tk
+put gMixOff j to_v
+put gMixLen j tl
+i = sub i 1
+end
+end
+
+fn write_buf_fd fd int is_repo ulong off ulong n ulong to bool
+pos = ulong 0
+while lt pos n bound 65536
+chk = sub n pos
+if gt chk 32768
+chk = ulong 32768
+end
+k = long -1
+if eq is_repo 0
+k = write fd gEngBuf add off pos chk
+else
+k = write fd gRepoBuf add off pos chk
+end
+if le k 0
+ret false
+end
+pos = add pos ulong k
+end
+w0 = write fd gZeroByte 0 1
+ret eq w0 1
+end
+
+fn write_range_to_pathA s ulong e ulong to bool
+pa_tmpdir_suf tTmpChunk
+fd = fopen gPathA 0 get gLens 10 577 420
+if lt fd 0
+ret false
+end
+i = s
+while lt i e bound 65536
+if eq get gMixDrop i 0
+ok = write_buf_fd int fd get gMixKind i get gMixOff i get gMixLen i
+if eq ok false
+z0 = fclose int fd
+ret false
+end
+end
+i = add i 1
+end
+z1 = fclose int fd
+ret true
+end
+
+fn prune_subrange s ulong e ulong to void
+if ge s e
+ret
+end
+if eq write_range_to_pathA s e false
+ret
+end
+if run_bench_seen true
+ret
+end
+if eq sub e s 1
+put gMixDrop s uchar 1
+put gState 15 add get gState 15 1
+ret
+end
+step = ulong 16
+if le sub e s 16
+step = ulong 1
+end
+p = s
+while lt p e bound 256
+q = add p step
+if gt q e
+q = e
+end
+if write_range_to_pathA p q
+if eq run_bench_seen true false
+if eq step 1
+put gMixDrop p uchar 1
+put gState 15 add get gState 15 1
+else
+j = p
+while lt j q bound 32
+if write_range_to_pathA j add j 1
+if eq run_bench_seen true false
+put gMixDrop j uchar 1
+put gState 15 add get gState 15 1
+end
+end
+j = add j 1
+end
+end
+end
+end
+p = q
+end
+end
+
+fn prune_seen_collisions to void
+nd = get gState 7
+put gState 15 ulong 0
+for i ulong nd bound 65536
+put gMixDrop i uchar 0
+end
+p = ulong 0
+while lt p nd bound 512
+q = add p 256
+if gt q nd
+q = nd
+end
+prune_subrange p q
+p = q
+end
+pa_tmpdir_suf tTmpChunk
+z = unlink gPathA 0 get gLens 10
+end
+
+fn write_mixed_corpus to bool
+fd = fopen gPathOutOm 0 get gLens 7 577 420
+if lt fd 0
+ret false
+end
+nd = get gState 7
+for i ulong nd bound 65536
+if eq get gMixDrop i 0
+ok = write_buf_fd int fd get gMixKind i get gMixOff i get gMixLen i
+if eq ok false
+z0 = fclose int fd
+ret false
+end
+end
+end
+z1 = fclose int fd
+ret true
+end
+
+note --- Negative controls ---
+fn run_selftest_leak to int
+note Copy a real function from tasks.om into tmp file and prove bench seen FAILS CLOSED
+fd = fopen gPathTasks 0 get gLens 4 0 0
+if lt fd 0
+werr tLeakFail
+ret 1
+end
+tot = ulong 0
+while lt tot 65500 bound 1024
+r = read int fd gOutBuf tot sub 65500 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+z0 = fclose int fd
+put gState 13 tot
+p = find_in_out tFnMark
+if lt p 0
+werr tLeakFail
+ret 1
+end
+note Copy 4096 bytes from first "fn t" into temp corpus so >=1 full task is present
+pa_tmpdir_suf tTmpLeak
+fw = fopen gPathA 0 get gLens 10 577 420
+if lt fw 0
+werr tLeakFail
+ret 1
+end
+clen = sub tot ulong p
+if gt clen 4096
+clen = ulong 4096
+end
+w0 = write int fw gOutBuf ulong p clen
+w1 = write int fw gZeroByte 0 1
+z1 = fclose int fw
+seen_zero = run_bench_seen true
+z2 = unlink gPathA 0 get gLens 10
+if eq seen_zero false
+wout tLeakPass
+ret 0
+end
+werr tLeakFail
+ret 1
+end
+
+fn run_selftest_heldout to int
+if eq load_heldout_shas false
+werr tHeldFail
+ret 1
+end
+note Read first heldout path from heldout_split.tsv (stored in gPathEng)
+fd = fopen gPathEng 0 get gLens 0 0 0
+if lt fd 0
+werr tHeldFail
+ret 1
+end
+r = read int fd gOutBuf 0 4096
+z0 = fclose int fd
+if le r 66
+werr tHeldFail
+ret 1
+end
+ur = ulong r
+ls = ulong 0
+while lt ls ur bound 128
+if eq get gOutBuf ls 9
+break
+end
+ls = add ls 1
+end
+ps = add ls 1
+pe = ps
+while lt pe ur bound 4096
+if eq get gOutBuf pe 10
+break
+end
+pe = add pe 1
+end
+pl = sub pe ps
+for j ulong pl bound 4096
+put gPathA j get gOutBuf add ps j
+end
+fh = fopen gPathA 0 pl 0 0
+if lt fh 0
+werr tHeldFail
+ret 1
+end
+fr = read int fh gEngBuf 0 32768
+z1 = fclose int fh
+if le fr 0
+werr tHeldFail
+ret 1
+end
+sha256_eng_slice 0 ulong fr
+if dig_in_heldout
+wout tHeldPass
+ret 0
+end
+werr tHeldFail
+ret 1
+end
+
+fn run_selftest_synth_overlap to int
+put gState 20 ulong 1
+if eq load_synth_exclusions false
+werr tSynFail
+ret 1
+end
+note Build a synthetic test doc in gEngBuf copying the first fn block from gExclBuf
+pos = ulong 0
+found = false
+while lt pos 65536 bound 4096
+ep = pos
+while lt ep 65536 bound 512
+if eq get gExclBuf ep 10
+break
+end
+ep = add ep 1
+end
+if excl_match_pfx pos ep tFnPfx
+found = true
+break
+end
+pos = add ep 1
+end
+if eq found false
+werr tSynFail
+ret 1
+end
+outp = ulong 0
+for i ulong len tNotePfx bound 16
+put gEngBuf outp get tNotePfx i
+outp = add outp 1
+end
+put gEngBuf outp uchar 120
+outp = add outp 1
+put gEngBuf outp uchar 10
+outp = add outp 1
+p2 = pos
+while lt p2 65536 bound 2048
+c = get gExclBuf p2
+if eq c 10
+if eq get gExclBuf add p2 1 10
+put gEngBuf outp uchar 10
+outp = add outp 1
+break
+end
+end
+put gEngBuf outp c
+outp = add outp 1
+p2 = add p2 1
+end
+if eng_doc_in_synth_excl 0 outp
+wout tSynPass
+ret 0
+end
+werr tSynFail
+ret 1
+end
+
+fn load_main_args ac long to bool
+r0 = argread 1 gPathA 0 64
+r1 = argread 2 gPathB 0 64
+r2 = argread 3 gPathEng 0 2040
+r3 = argread 4 gPathRepo 0 2040
+r4 = argread 5 gPathHSha 0 2040
+r5 = argread 6 gPathBench 0 2040
+r6 = argread 7 gPathTasks 0 2040
+r7 = argread 8 gPathOllm 0 2040
+r8 = argread 9 gPathMerges 0 2040
+r9 = argread 10 gPathOutOm 0 2040
+r10 = argread 11 gPathOutTok 0 2040
+r11 = argread 12 gPathTmp 0 2040
+if lt r0 1
+ret false
+end
+if lt r1 1
+ret false
+end
+if lt r2 1
+ret false
+end
+if lt r3 1
+ret false
+end
+if lt r4 1
+ret false
+end
+if lt r5 1
+ret false
+end
+if lt r6 1
+ret false
+end
+if lt r7 1
+ret false
+end
+if lt r8 1
+ret false
+end
+if lt r9 1
+ret false
+end
+if lt r10 1
+ret false
+end
+if lt r11 1
+ret false
+end
+put gState 0 parse_u64_pathA ulong r0
+for i ulong ulong r1 bound 32
+put gPathA i get gPathB i
+end
+put gState 1 parse_u64_pathA ulong r1
+put gLens 0 ulong r2
+put gLens 1 ulong r3
+put gLens 2 ulong r4
+put gLens 3 ulong r5
+put gLens 4 ulong r6
+put gLens 5 ulong r7
+put gLens 6 ulong r8
+put gLens 7 ulong r9
+put gLens 8 ulong r10
+put gLens 9 ulong r11
+put gState 20 ulong 0
+put gState 21 ulong 0
+if ge ac 14
+r12 = argread 13 gPathExcl 0 2040
+if gt r12 0
+if ne r12 1
+put gLens 12 ulong r12
+put gState 20 ulong 1
+else
+if ne get gPathExcl 0 45
+put gLens 12 ulong r12
+put gState 20 ulong 1
+end
+end
+end
+end
+if ge ac 15
+r13 = argread 14 gPathRlvr 0 2040
+if gt r13 0
+if ne r13 1
+put gLens 13 ulong r13
+put gState 21 ulong 1
+else
+if ne get gPathRlvr 0 45
+put gLens 13 ulong r13
+put gState 21 ulong 1
+end
+end
+end
+end
+ret true
+end
+
+fn main to int
+sha_init_k
+put gZeroByte 0 uchar 0
+ac = argcnt
+if ge ac 3
+r1 = argread 1 gPathA 0 4090
+if gt r1 0
+if pathA_eq_txt ulong r1 tSelfSyn
+rx = argread 2 gPathExcl 0 2040
+if lt rx 1
+ret 2
+end
+put gLens 12 ulong rx
+ret run_selftest_synth_overlap
+end
+if pathA_eq_txt ulong r1 tSelfLeak
+if lt ac 5
+ret 2
+end
+rb = argread 2 gPathBench 0 2040
+rt = argread 3 gPathTasks 0 2040
+rd = argread 4 gPathTmp 0 2040
+if lt rb 1
+ret 2
+end
+if lt rt 1
+ret 2
+end
+if lt rd 1
+ret 2
+end
+put gLens 3 ulong rb
+put gLens 4 ulong rt
+put gLens 9 ulong rd
+ret run_selftest_leak
+end
+if pathA_eq_txt ulong r1 tSelfHeld
+if lt ac 4
+ret 2
+end
+rh = argread 2 gPathHSha 0 2040
+rs = argread 3 gPathEng 0 2040
+if lt rh 1
+ret 2
+end
+if lt rs 1
+ret 2
+end
+put gLens 2 ulong rh
+put gLens 0 ulong rs
+ret run_selftest_heldout
+end
+end
+end
+if lt ac 13
+werr tUsage
+ret 2
+end
+if eq load_main_args ac false
+werr tUsage
+ret 2
+end
+put gRng 0 get gState 0
+if eq load_heldout_shas false
+ret 10
+end
+if eq get gState 20 1
+if eq load_synth_exclusions false
+ret 14
+end
+end
+if eq read_eng_file false
+ret 11
+end
+if eq index_eng_docs false
+werr tErrHeld
+ret 21
+end
+if gt get gState 1 0
+if eq read_repo_file false
+ret 12
+end
+index_repo_docs
+mix_arboris_rehearsal
+end
+shuffle_mix_docs
+if eq write_mixed_corpus false
+ret 13
+end
+if eq run_bench_seen false false
+prune_seen_collisions
+if eq write_mixed_corpus false
+ret 13
+end
+if eq run_bench_seen false false
+werr tErrSeen
+z = unlink gPathOutOm 0 get gLens 7
+ret 22
+end
+end
+if eq run_ollm_bpeenc false
+werr tErrTok
+ret 23
+end
+wout tMsgOk
+wnum 1 sub get gState 7 get gState 15
+wout tMsgEng
+wnum 1 get gState 8
+wout tMsgRepo
+wnum 1 get gState 9
+wout tMsgSkip
+wnum 1 get gState 12
+wout tMsgPruned
+wnum 1 get gState 15
+wout tMsgExcl
+wnum 1 get gState 16
+wout tMsgDedup
+wnum 1 get gState 19
+wout tMsgSeen
+ret 0
+end

@@ -1,0 +1,2603 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (Omega Loom)
+note
+note loom_geometry.om -- Pure Seeded OM-2 Strand Geometry Engine (Milestone M2 Part A).
+note Computes all three post-trunk strand interference Gram geometries across all 4 cached
+note CPU_15.8M probes and corpus-averaged over the 8 canonical Science Council + zero_id strands:
+note   1. Hidden-Space Gram:    G^hid_{ij}(z)  = <r_i(z), r_j(z)>
+note   2. Centered-Logit Gram:  G^cent_{ij}(z) = <P d_i(z), P d_j(z)> = r_i(z)^T M_centered r_j(z)
+note      Computed via TWO independent numerical paths with real Grace CPU wall-clock timings:
+note        Path A (Direct Logit):       center d_i in R^4096, form D_c^T D_c (cached d_i & full from r_i)
+note        Path B (Hidden Metric):      W_c = P W_TE, precompute M_centered = W_c^T W_c in R^{384x384} ONCE,
+note                                     then query r_i^T M_centered r_j
+note      Verifies max |G^cent_A - G^cent_B| <= 1e-9 and constant-shift invariance (+10.0*1).
+note   3. Local Fisher Gram:    G^F_{ij}(z)    = sum_v p_v d_{i,v} d_{j,v} - (sum_v p_v d_{i,v})(sum_v p_v d_{j,v})
+note      Verifies directly against exact finite-difference KL divergence D_KL(p_0 || p_{dw}) at dw = 1e-4:
+note        |D_KL - 0.5 * dw^T G^F dw| / D_KL < 1e-3.
+note
+note Per-geometry diagnostics: symmetry error, Cholesky/Sylvester leading principal minors & Jacobi
+note eigenvalues on the 7 non-zero strands, effective dimension (tr G)^2 / ||G||_F^2, strongest
+note positive alignment & strongest negative/opposition pairs, and exact zero_id row/col 0.0 check.
+note
+note CLI modes:
+note   (no args)                                 -> run default paths & write receipts/M2_GRAM_GEOMETRY.tsv
+note   run <probes.bin> <ck_path> <out.tsv>      -> run explicit paths & write <out.tsv>
+note   --selftest                                -> run math & verifier unit tests (rc=0, no file writes)
+note   --neg-nonpsd                              -> inject non-PSD Gram perturbation, verify reject (rc=64)
+note   --neg-shift-leak                          -> verify uncentered Gram fails +10 shift while centered passes (rc=65)
+
+const FNV_BASIS       ulong 14695981039346656037
+const FNV_PRIME       ulong 1099511628211
+
+const CK01_MAG        ulong 3544415659172318287
+const CK02_MAG        ulong 3616473253210246223
+const CK03_MAG        ulong 3688530847248174159
+const PRB01_MAG       ulong 3549489961169079631
+const CPU15M_BASE_H   ulong 0xa8c063795f3c9004
+
+const MAX_V           ulong 4096
+const MAX_D           ulong 384
+const MAX_WTE         ulong 1572864
+const MAX_M           ulong 147456
+const MAX_P           ulong 4
+const MAX_S           ulong 8
+const IO_BUF          ulong 524288
+
+const RC_OK           int 0
+const RC_BAD_FMT      int 60
+const RC_NONPSD       int 64
+const RC_SHIFT_LEAK   int 65
+const RC_BAD_INPUT    int 67
+const RC_IO           int 70
+const RC_FAIL_CHECK   int 75
+
+note Default canonical paths
+text def_probes       "fixtures/m1_cpu15m_probes.bin"
+text def_ck           "/home/drakestapleton/.local/opt/ollm/omega-llm-15.8m-om2.ck"
+text def_tsv          "receipts/M2_GRAM_GEOMETRY.tsv"
+
+note CLI flags
+text c_run            "run"
+text c_selftest       "--selftest"
+text c_neg_nonpsd     "--neg-nonpsd"
+text c_neg_shift      "--neg-shift-leak"
+
+note Canonical strand names
+text sn_phys          "sci_physics"
+text sn_math          "sci_math"
+text sn_math_alt      "sci_math_alt"
+text sn_verify        "sci_verify"
+text sn_bio           "sci_bio"
+text sn_evid          "sci_evidentia"
+text sn_adv           "sci_adversary"
+text sn_zero          "zero_id"
+text sn_unk           "strand_unk"
+
+note Geometry & scope names
+text gn_hid           "HIDDEN"
+text gn_cent          "CENTERED_LOGIT"
+text gn_fish          "FISHER"
+text sc_p0            "probe_0"
+text sc_p1            "probe_1"
+text sc_p2            "probe_2"
+text sc_p3            "probe_3"
+text sc_mean          "corpus_mean"
+text sc_all4          "all_4_probes"
+
+note Record types & TSV strings
+text tsv_hdr          "record_type\tgeometry\tscope\tstrand_i\tstrand_j\tgram_val\tcosine_val\tdiag_i\tdiag_j\tdetail\n"
+text rt_smeta         "STRAND_META"
+text rt_gram          "GRAM_ENTRY"
+text rt_diag          "GEOM_DIAG"
+text rt_bench         "BENCH_PATH_AB"
+text rt_shift         "SHIFT_INVARIANCE"
+text rt_fkl           "FISHER_KL_CHECK"
+text s_tab            "\t"
+text s_nl             "\n"
+text s_semi           ";"
+text s_comma          ","
+text s_dash           "-"
+text s_nan            "NaN"
+text s_inf            "Inf"
+text s_ninf           "-Inf"
+text s_zero_sci       "0.000000000e+00"
+text s_zero_fix       "0.000000000"
+text s_dash_col       "-"
+text s_all_lbl        "ALL"
+text s_path_a_lbl     "PATH_A"
+text s_path_b_lbl     "PATH_B"
+text s_dw_unif        "dw_unif_1e-4"
+text s_dw_alt         "dw_alt_1e-4"
+text s_dw_max         "dw_max_rel_err"
+text s_shift_lbl      "shift_plus_10"
+
+note Detail prefixes
+text k_sid            "sid="
+text k_fexp           ";f_exp="
+text k_sha            ";sha256="
+text k_pos            "pos="
+text k_yt             ";yt="
+text k_znorm          ";zero_norm="
+text k_pbd            ";pathB_diff="
+text k_tr             "trace="
+text k_frob           ";frob="
+text k_sym            ";sym_err="
+text k_psd            ";psd_ok="
+text k_cpd            ";chol_pd_ok="
+text k_cpiv           ";chol_min_piv="
+text k_sylv           ";sylvester_min_minor="
+text k_emin           ";min_eig7="
+text k_emax           ";max_eig7="
+text k_zmax           ";zero_id_max_abs="
+text k_pg             ";pos_gram="
+text k_ng             ";neg_gram="
+text k_pa_c           "pathA_cached_di_us="
+text k_pa_f           ";pathA_full_from_ri_us="
+text k_pb_p           ";pathB_precompute_us="
+text k_pb_q           ";pathB_query_us="
+text k_spd            ";speedup_full_over_q="
+text k_pdiff          ";max_abs_diff="
+text k_afdiff         ";pathA_cached_vs_full_diff="
+text k_pbsym          ";pathB_sym_err="
+text k_sh_c           "shift_c=10.0;cent_shift_max_diff="
+text k_sh_u           ";uncent_shift_max_diff="
+text k_sh_f64         ";cent_f64_diff="
+text k_sh_rel         ";cent_rel_diff="
+text k_sh_cp          ";cent_pass="
+text k_sh_ul          ";uncent_leak="
+text k_kl_ex          "kl_exact="
+text k_kl_qd          ";quad_half_dw_gf_dw="
+text k_kl_ae          ";abs_err="
+text k_kl_re          ";rel_err="
+text k_kl_re0         "rel_err="
+text k_kl_ok          ";pass="
+
+note Stdout summary tokens
+text s_self_ok        "LOOM_GEOMETRY_SELFTEST_PASS exp_err="
+text s_self_l         " log_err="
+text s_self_c         " chol_ok=1 eig_err="
+text s_self_k         " toy_kl_rel="
+text s_run_ok         "LOOM_GEOMETRY_PASS probes=4 strands=8 pathAB_max_diff="
+text s_r_pac          " pathA_cached_us="
+text s_r_paf          " pathA_full_us="
+text s_r_pbp          " pathB_pre_us="
+text s_r_pbq          " pathB_query_us="
+text s_r_sc           " shift_cent_diff="
+text s_r_su           " shift_uncent_diff="
+text s_r_fkl          " fisher_kl_max_rel="
+text s_r_deff         " deff_hid="
+text s_r_dc           " deff_cent="
+text s_r_df           " deff_fish="
+text s_r_zid          " zero_id_max="
+text s_r_psd          " all_psd_ok=1\n"
+text s_neg_64         "LOOM_GEOMETRY_NEG_NONPSD_REJECTED clean_psd_ok=1 offdiag_psd_ok=0 offdiag_min_piv="
+text s_neg_64_b       " offdiag_min_eig="
+text s_neg_64_c       " negdiag_psd_ok=0 negdiag_min_piv="
+text s_neg_64_d       " rc=64\n"
+text s_neg_65         "LOOM_GEOMETRY_NEG_SHIFT_LEAK_REJECTED shift_c=10.0 cent_diff="
+text s_neg_65_b       " uncent_diff="
+text s_neg_65_f       " cent_f64_diff="
+text s_neg_65_r       " cent_rel_diff="
+text s_neg_65_c       " cent_pass=1 uncent_fail=1 rc=65\n"
+text s_err_pre        "LOOM_GEOMETRY_FAIL rc="
+text s_err_use        "LOOM_GEOMETRY_ERR_USAGE\n"
+
+note =========================================================================
+note Globals
+note =========================================================================
+global g_out          uchar 65536
+global g_out_len      ulong 1
+global g_out_fd       int 1
+global g_out_err      ulong 1
+global g_numbuf       uchar 64
+global g_arg          uchar 512
+global g_path         uchar 512
+global g_path_n       ulong 1
+global g_io           uchar 524288
+
+note Checkpoint & probe metadata
+note g_meta: 0:V 1:D 2:L 3:hl 4:np 5:ns 6:base_h
+global g_meta         ulong 16
+global g_s_sid        ulong 8
+global g_s_fexp       ulong 8
+global g_s_sha        uchar 256
+global g_s_id         ulong 8
+global g_p_pos        ulong 4
+global g_p_yt         ulong 4
+
+note Frozen W_TE [V * D], column means [D], transposed centered W_c^T [D * V], and M_centered [D * D]
+global g_wte          f64 1572864
+global g_wmean        f64 384
+global g_wct          f64 1572864
+global g_mcent        f64 147456
+
+note All 4 probes loaded into memory: ell0 [4*4096], r [4*8*384], d [4*8*4096]
+global g_ell0         f64 16384
+global g_r            f64 12288
+global g_d            f64 131072
+
+note Scratch vectors for per-probe computations
+global g_dc           f64 32768
+global g_di_tmp       f64 32768
+global g_u            f64 3072
+global g_p0           f64 4096
+global g_pdw          f64 4096
+global g_dell         f64 4096
+global g_mu           f64 8
+global g_dw           f64 8
+
+note Computed Gram matrices: 5 scopes (0..3=probes, 4=corpus_mean) x 64 entries = 320 f64 each
+global g_ghid         f64 320
+global g_gcent_a      f64 320
+global g_gcent_ac     f64 320
+global g_gcent_f      f64 320
+global g_gcent_b      f64 320
+global g_gfish        f64 320
+global g_gunc         f64 64
+global g_gshift_c     f64 64
+global g_gshift_u     f64 64
+
+note 7x7 Cholesky & Jacobi eigensolver workspaces
+global g_mat7         f64 49
+global g_chol         f64 49
+global g_jac          f64 49
+
+note Per-geometry diagnostic scratch registers
+note g_dg_f: 0:trace 1:frob 2:deff 3:sym_err 4:chol_min_piv 5:sylv_min_minor 6:min_eig7 7:max_eig7
+note         8:zero_max 9:pos_cos 10:pos_gram 11:neg_cos 12:neg_gram
+global g_dg_f         f64 16
+note g_dg_u: 0:psd_ok 1:chol_pd_ok 2:pos_i 3:pos_j 4:neg_i 5:neg_j
+global g_dg_u         ulong 16
+
+note Benchmark, shift invariance, and Fisher-KL summary arrays
+note g_bench_us: 0:pathA_cached 1:pathA_full 2:pathB_pre 3:pathB_query
+global g_bench_us     ulong 8
+note g_ab_diff: 0..3 per-probe max |A - B|, 4:overall max |A - B|, 5:max |A_cached - A_full|
+global g_ab_diff      f64 8
+note g_sh_res: 0..3 cent_dd_diff, 4..7 uncent_diff, 8:max_cent_dd, 9:min_uncent, 10:max_uncent, 11:max_cent_f64, 12:max_cent_rel
+global g_sh_res       f64 16
+note g_kl_res: per probe x 2 modes (unif=0..3, alt=4..7): kl[8], quad[8], abs[8], rel[8]
+global g_kl_val       f64 8
+global g_kl_quad      f64 8
+global g_kl_abs       f64 8
+global g_kl_rel       f64 8
+note g_sum_f: 0:max_kl_rel 1:deff_hid 2:deff_cent 3:deff_fish 4:zero_id_max_all
+global g_sum_f        f64 8
+
+note =========================================================================
+note Buffered Output & Float Formatting (Zero Em/En Dashes)
+note =========================================================================
+
+fn out_init fd int to void
+  put g_out_fd 0 fd
+  put g_out_len 0 0
+  put g_out_err 0 0
+end
+
+fn out_flush to void
+  tot = get g_out_len 0
+  if eq tot 0
+    ret
+  end
+  fd = get g_out_fd 0
+  off = ulong 0
+  while lt off tot bound 1024
+    w = write fd g_out off sub tot off
+    if le w long 0
+      put g_out_err 0 1
+      break
+    end
+    off = add off ulong w
+  end
+  put g_out_len 0 0
+end
+
+fn out_c ch uchar to void
+  n = get g_out_len 0
+  if ge n 57344
+    out_flush
+    n = get g_out_len 0
+  end
+  put g_out n ch
+  put g_out_len 0 add n 1
+end
+
+fn out_s s view uchar * to void
+  ln = len s
+  i = ulong 0
+  while lt i ln bound 4096
+    out_c get s i
+    i = add i 1
+  end
+end
+
+fn hex_nib v ulong to uchar
+  if lt v 10
+    ret add uchar 48 uchar v
+  end
+  ret add uchar 87 uchar v
+end
+
+fn out_hex_byte b uchar to void
+  u = ulong b
+  out_c hex_nib shr u 4
+  out_c hex_nib and u 15
+end
+
+fn out_u64 v ulong to void
+  if eq v 0
+    out_c uchar 48
+    ret
+  end
+  p = ulong 0
+  u = v
+  while gt u 0 bound 24
+    d = rem u 10
+    put g_numbuf p add uchar 48 uchar d
+    u = div u 10
+    p = add p 1
+  end
+  i = ulong 0
+  while lt i p bound 24
+    out_c get g_numbuf sub p add i 1
+    i = add i 1
+  end
+end
+
+fn out_u64_pad v ulong width ulong to void
+  p = ulong 0
+  u = v
+  if eq u 0
+    put g_numbuf 0 uchar 48
+    p = 1
+  else
+    while gt u 0 bound 24
+      d = rem u 10
+      put g_numbuf p add uchar 48 uchar d
+      u = div u 10
+      p = add p 1
+    end
+  end
+  while lt p width bound 24
+    put g_numbuf p uchar 48
+    p = add p 1
+  end
+  i = ulong 0
+  while lt i p bound 24
+    out_c get g_numbuf sub p add i 1
+    i = add i 1
+  end
+end
+
+fn out_f64_sci x f64 to void
+  u = bitcast ulong x
+  eb = and shr u 52 2047
+  fb = and u ulong 0x000fffffffffffff
+  if eq eb 2047
+    if ne fb 0
+      out_s view s_nan
+      ret
+    end
+    if ne shr u 63 0
+      out_s view s_ninf
+    else
+      out_s view s_inf
+    end
+    ret
+  end
+  if eq x 0.0f64
+    out_s view s_zero_sci
+    ret
+  end
+  v = x
+  if lt v 0.0f64
+    out_c uchar 45
+    v = neg v
+  end
+  e10 = long 0
+  while ge v 1.0e16f64 bound 32
+    v = mul v 1.0e-16f64
+    e10 = add e10 16
+  end
+  while ge v 10.0f64 bound 20
+    v = mul v 0.1f64
+    e10 = add e10 1
+  end
+  while lt v 1.0e-16f64 bound 32
+    v = mul v 1.0e16f64
+    e10 = sub e10 16
+  end
+  while lt v 1.0f64 bound 20
+    v = mul v 10.0f64
+    e10 = sub e10 1
+  end
+  sc = ulong add mul v 1000000000.0f64 0.5f64
+  if ge sc 10000000000
+    sc = div sc 10
+    e10 = add e10 1
+  end
+  lead = div sc 1000000000
+  frac = rem sc 1000000000
+  out_c add uchar 48 uchar lead
+  out_c uchar 46
+  out_u64_pad frac 9
+  out_c uchar 101
+  if lt e10 long 0
+    out_c uchar 45
+    out_u64_pad ulong neg e10 2
+  else
+    out_c uchar 43
+    out_u64_pad ulong e10 2
+  end
+end
+
+fn out_f64_fix9 x f64 to void
+  u = bitcast ulong x
+  eb = and shr u 52 2047
+  if eq eb 2047
+    out_f64_sci x
+    ret
+  end
+  if eq x 0.0f64
+    out_s view s_zero_fix
+    ret
+  end
+  ax = fabs x
+  if ge ax 1.0e8f64
+    out_f64_sci x
+    ret
+  end
+  if lt x 0.0f64
+    out_c uchar 45
+  end
+  sc = ulong add mul ax 1000000000.0f64 0.5f64
+  ip = div sc 1000000000
+  fp = rem sc 1000000000
+  out_u64 ip
+  out_c uchar 46
+  out_u64_pad fp 9
+end
+
+fn out_strand_name idx ulong to void
+  id = get g_s_id idx
+  if eq id 1
+    out_s view sn_phys
+    ret
+  end
+  if eq id 2
+    out_s view sn_math
+    ret
+  end
+  if eq id 3
+    out_s view sn_math_alt
+    ret
+  end
+  if eq id 4
+    out_s view sn_verify
+    ret
+  end
+  if eq id 5
+    out_s view sn_bio
+    ret
+  end
+  if eq id 6
+    out_s view sn_evid
+    ret
+  end
+  if eq id 7
+    out_s view sn_adv
+    ret
+  end
+  if eq id 8
+    out_s view sn_zero
+    ret
+  end
+  out_s view sn_unk
+end
+
+fn out_geom_name gid ulong to void
+  if eq gid 0
+    out_s view gn_hid
+    ret
+  end
+  if eq gid 1
+    out_s view gn_cent
+    ret
+  end
+  out_s view gn_fish
+end
+
+fn out_scope_name sc ulong to void
+  if eq sc 0
+    out_s view sc_p0
+    ret
+  end
+  if eq sc 1
+    out_s view sc_p1
+    ret
+  end
+  if eq sc 2
+    out_s view sc_p2
+    ret
+  end
+  if eq sc 3
+    out_s view sc_p3
+    ret
+  end
+  out_s view sc_mean
+end
+
+fn fail_rc code int to int
+  out_init 1
+  out_s view s_err_pre
+  out_u64 ulong code
+  out_s view s_nl
+  out_flush
+  ret code
+end
+
+note =========================================================================
+note CLI Argument & Path Helpers
+note =========================================================================
+
+fn arg_load idx ulong to ulong
+  r = argread idx g_arg 0 512
+  if lt r long 0
+    ret 0
+  end
+  ret ulong r
+end
+
+fn arg_eq alen ulong lit view uchar * to bool
+  ln = len lit
+  if ne alen ln
+    ret false
+  end
+  i = ulong 0
+  while lt i ln bound 512
+    if ne get g_arg i get lit i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn set_path_arg alen ulong to void
+  i = ulong 0
+  while lt i alen bound 512
+    put g_path i get g_arg i
+    i = add i 1
+  end
+  put g_path_n 0 alen
+end
+
+fn set_path_text s view uchar * to void
+  ln = len s
+  i = ulong 0
+  while lt i ln bound 512
+    put g_path i get s i
+    i = add i 1
+  end
+  put g_path_n 0 ln
+end
+
+fn io_u64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get g_io add off k mul k 8
+  end
+  ret v
+end
+
+note =========================================================================
+note First-Principles IEEE-754 f64 exp() and log() (Apache-2.0 WITH LLVM-exception)
+note   m_exp: Cody-Waite reduction + exact-integer [6/6] diagonal Pade approximant
+note          (truncation error < 2e-19 on |r| <= ln(2)/2) + split 2^k scaling.
+note   m_log: IEEE-754 mantissa reduction to [sqrt(1/2), sqrt(2)] + atanh series to s^23
+note          (zero cancellation near x = 1.0, truncation error < 2e-20).
+note =========================================================================
+
+fn m_exp x f64 to f64
+  if ne x x
+    ret x
+  end
+  if gt x 709.782712893384f64
+    ret bitcast f64 ulong 0x7ff0000000000000
+  end
+  if lt x -745.1332191019412f64
+    ret 0.0f64
+  end
+  inv_ln2 = 1.4426950408889634f64
+  kf = mul x inv_ln2
+  if ge kf 0.0f64
+    kf = add kf 0.5f64
+  else
+    kf = sub kf 0.5f64
+  end
+  k = long kf
+  fk = f64 k
+  ln2_hi = bitcast f64 ulong 0x3fe62e42fee00000
+  ln2_lo = 1.9082149292705877e-10f64
+  r = sub sub x mul fk ln2_hi mul fk ln2_lo
+  u = mul r r
+  ev = add 665280.0f64 mul u add 75600.0f64 mul u add 840.0f64 u
+  od = mul r add 332640.0f64 mul u add 10080.0f64 mul 42.0f64 u
+  er = div add ev od sub ev od
+  k1 = div k 2
+  k2 = sub k k1
+  s1 = bitcast f64 shl ulong add k1 1023 52
+  s2 = bitcast f64 shl ulong add k2 1023 52
+  ret mul mul er s1 s2
+end
+
+fn m_log x f64 to f64
+  if ne x x
+    ret x
+  end
+  if lt x 0.0f64
+    ret bitcast f64 ulong 0x7ff8000000000000
+  end
+  if eq x 0.0f64
+    ret bitcast f64 ulong 0xfff0000000000000
+  end
+  bits = bitcast ulong x
+  if eq bits ulong 0x7ff0000000000000
+    ret x
+  end
+  e = long 0
+  if lt bits ulong 0x0010000000000000
+    bits = bitcast ulong mul x 18014398509481984.0f64
+    e = long -54
+  end
+  e = add e sub long shr bits 52 1023
+  m = bitcast f64 or and bits ulong 0x000fffffffffffff ulong 0x3ff0000000000000
+  if gt m 1.4142135623730951f64
+    m = mul m 0.5f64
+    e = add e 1
+  end
+  f = sub m 1.0f64
+  s = div f add m 1.0f64
+  z = mul s s
+  q = add div 1.0f64 21.0f64 mul z div 1.0f64 23.0f64
+  q = add div 1.0f64 19.0f64 mul z q
+  q = add div 1.0f64 17.0f64 mul z q
+  q = add div 1.0f64 15.0f64 mul z q
+  q = add div 1.0f64 13.0f64 mul z q
+  q = add div 1.0f64 11.0f64 mul z q
+  q = add div 1.0f64 9.0f64 mul z q
+  q = add div 1.0f64 7.0f64 mul z q
+  q = add div 1.0f64 5.0f64 mul z q
+  q = add div 1.0f64 3.0f64 mul z q
+  q = add 1.0f64 mul z q
+  lm = mul mul 2.0f64 s q
+  fe = f64 e
+  ln2_hi = bitcast f64 ulong 0x3fe62e42fee00000
+  ln2_lo = 1.9082149292705877e-10f64
+  ret add mul fe ln2_hi add lm mul fe ln2_lo
+end
+
+note =========================================================================
+note Binary Loaders: OLLMCK* W_TE and OMLMPRB1 Probes (Integrity-Verified)
+note =========================================================================
+
+fn load_ckpt_wte to int
+  fd = fopen g_path 0 get g_path_n 0 0 0
+  if lt fd long 0
+    ret RC_IO
+  end
+  r0 = pread int fd g_io 0 144 0
+  if lt r0 long 112
+    cl = fclose int fd
+    ret RC_BAD_FMT
+  end
+  mag = io_u64 0
+  hl = ulong 0
+  if eq mag CK01_MAG
+    hl = 112
+  else
+    if eq mag CK02_MAG
+      hl = 120
+    else
+      if eq mag CK03_MAG
+        hl = 144
+      else
+        cl = fclose int fd
+        ret RC_BAD_FMT
+      end
+    end
+  end
+  if lt ulong r0 hl
+    cl = fclose int fd
+    ret RC_BAD_FMT
+  end
+  v = io_u64 8
+  d = io_u64 24
+  l = io_u64 48
+  if or ne v MAX_V or ne d MAX_D eq l 0
+    cl = fclose int fd
+    ret RC_BAD_FMT
+  end
+  put g_meta 0 v
+  put g_meta 1 d
+  put g_meta 2 l
+  put g_meta 3 hl
+  nw = mul v d
+  done = ulong 0
+  pos = hl
+  while lt done nw bound 64
+    cnt = sub nw done
+    if gt cnt 65536
+      cnt = 65536
+    end
+    nb = mul cnt 8
+    rr = pread int fd g_io 0 nb long pos
+    if ne rr long nb
+      cl = fclose int fd
+      ret RC_IO
+    end
+    i = ulong 0
+    while lt i cnt bound 65536
+      u = io_u64 mul i 8
+      put g_wte add done i bitcast f64 u
+      i = add i 1
+    end
+    done = add done cnt
+    pos = add pos nb
+  end
+  cl = fclose int fd
+  ret RC_OK
+end
+
+fn identify_strand sid ulong b0 uchar b1 uchar to ulong
+  if eq sid 101
+    ret 1
+  end
+  if eq sid 102
+    if and eq b0 uchar 0x18 eq b1 uchar 0x01
+      ret 2
+    end
+    if and eq b0 uchar 0xe0 eq b1 uchar 0x66
+      ret 3
+    end
+    ret 0
+  end
+  if eq sid 103
+    ret 4
+  end
+  if eq sid 104
+    ret 5
+  end
+  if eq sid 105
+    ret 6
+  end
+  if eq sid 106
+    ret 7
+  end
+  if eq sid 107
+    ret 8
+  end
+  ret 0
+end
+
+fn fnv_io_chunk h ulong n ulong to ulong
+  x = h
+  i = ulong 0
+  while lt i n bound 524288
+    x = mul xor x ulong get g_io i FNV_PRIME
+    i = add i 1
+  end
+  ret x
+end
+
+fn load_probes_bin to int
+  fd = fopen g_path 0 get g_path_n 0 0 0
+  if lt fd long 0
+    ret RC_IO
+  end
+  r0 = pread int fd g_io 0 64 0
+  if ne r0 long 64
+    cl = fclose int fd
+    ret RC_BAD_FMT
+  end
+  if ne io_u64 0 PRB01_MAG
+    cl = fclose int fd
+    ret RC_BAD_FMT
+  end
+  hh = fnv_io_chunk FNV_BASIS 56
+  if ne hh io_u64 56
+    cl = fclose int fd
+    ret RC_BAD_FMT
+  end
+  bh = io_u64 8
+  v = io_u64 16
+  d = io_u64 24
+  np = io_u64 40
+  ns = io_u64 48
+  if or ne bh CPU15M_BASE_H or ne v MAX_V or ne d MAX_D or ne np MAX_P ne ns MAX_S
+    cl = fclose int fd
+    ret RC_BAD_FMT
+  end
+  put g_meta 0 v
+  put g_meta 1 d
+  put g_meta 4 np
+  put g_meta 5 ns
+  put g_meta 6 bh
+
+  note Verify trailing payload FNV-1a 64 over bytes [64 .. end-8)
+  pay_bytes = add mul ns 48 mul np add 16 mul add 1 ns mul add d v 8
+  ph = FNV_BASIS
+  done = ulong 0
+  pos = ulong 64
+  while lt done pay_bytes bound 64
+    chunk = sub pay_bytes done
+    if gt chunk IO_BUF
+      chunk = IO_BUF
+    end
+    rr = pread int fd g_io 0 chunk long pos
+    if ne rr long chunk
+      cl = fclose int fd
+      ret RC_IO
+    end
+    ph = fnv_io_chunk ph chunk
+    done = add done chunk
+    pos = add pos chunk
+  end
+  rt = pread int fd g_io 0 8 long pos
+  if ne rt long 8
+    cl = fclose int fd
+    ret RC_BAD_FMT
+  end
+  if ne ph io_u64 0
+    cl = fclose int fd
+    ret RC_BAD_FMT
+  end
+
+  note Read strand descriptors at offset 64
+  pos = ulong 64
+  s = ulong 0
+  while lt s ns bound 8
+    rr = pread int fd g_io 0 48 long pos
+    if ne rr long 48
+      cl = fclose int fd
+      ret RC_IO
+    end
+    sid = io_u64 0
+    fexp = io_u64 8
+    put g_s_sid s sid
+    put g_s_fexp s fexp
+    sb = mul s 32
+    for b ulong 32
+      put g_s_sha add sb b get g_io add 16 b
+    end
+    put g_s_id s identify_strand sid get g_io 16 get g_io 17
+    pos = add pos 48
+    s = add s 1
+  end
+
+  note Read all 4 probes: pos, yt, z (skipped into io), ell0, and per-strand r_k & d_k
+  nbd = mul d 8
+  nbv = mul v 8
+  p = ulong 0
+  while lt p np bound 4
+    r1 = pread int fd g_io 0 16 long pos
+    if ne r1 long 16
+      cl = fclose int fd
+      ret RC_IO
+    end
+    put g_p_pos p io_u64 0
+    put g_p_yt p io_u64 8
+    pos = add pos add 16 nbd
+    r2 = pread int fd g_io 0 nbv long pos
+    if ne r2 long nbv
+      cl = fclose int fd
+      ret RC_IO
+    end
+    e0_off = mul p v
+    vi = ulong 0
+    while lt vi v bound 4096
+      put g_ell0 add e0_off vi bitcast f64 io_u64 mul vi 8
+      vi = add vi 1
+    end
+    pos = add pos nbv
+    s = ulong 0
+    while lt s ns bound 8
+      r3 = pread int fd g_io 0 nbd long pos
+      if ne r3 long nbd
+        cl = fclose int fd
+        ret RC_IO
+      end
+      r_off = mul add mul p ns s d
+      j = ulong 0
+      while lt j d bound 384
+        put g_r add r_off j bitcast f64 io_u64 mul j 8
+        j = add j 1
+      end
+      pos = add pos nbd
+      r4 = pread int fd g_io 0 nbv long pos
+      if ne r4 long nbv
+        cl = fclose int fd
+        ret RC_IO
+      end
+      d_off = mul add mul p ns s v
+      vi = ulong 0
+      while lt vi v bound 4096
+        put g_d add d_off vi bitcast f64 io_u64 mul vi 8
+        vi = add vi 1
+      end
+      pos = add pos nbv
+      s = add s 1
+    end
+    p = add p 1
+  end
+  cl = fclose int fd
+  ret RC_OK
+end
+
+note =========================================================================
+note Geometry 1: Hidden-Space Gram G^hid_{ij}(z) = <r_i(z), r_j(z)>
+note =========================================================================
+
+fn compute_hidden_grams to void
+  d = get g_meta 1
+  p = ulong 0
+  while lt p MAX_P bound 4
+    gbase = mul p 64
+    i = ulong 0
+    while lt i MAX_S bound 8
+      ri_off = mul add mul p MAX_S i d
+      j = ulong 0
+      while lt j MAX_S bound 8
+        rj_off = mul add mul p MAX_S j d
+        acc = 0.0f64
+        a = ulong 0
+        while lt a d bound 384
+          acc = add acc mul get g_r add ri_off a get g_r add rj_off a
+          a = add a 1
+        end
+        put g_ghid add gbase add mul i MAX_S j acc
+        j = add j 1
+      end
+      i = add i 1
+    end
+    p = add p 1
+  end
+  note Corpus mean over 4 probes
+  k = ulong 0
+  while lt k 64 bound 64
+    s = add add get g_ghid k get g_ghid add 64 k add get g_ghid add 128 k get g_ghid add 192 k
+    put g_ghid add 256 k mul 0.25f64 s
+    k = add k 1
+  end
+end
+
+note =========================================================================
+note Geometry 2: Centered-Logit Gram (Path A Direct Logit vs Path B Hidden Metric)
+note =========================================================================
+
+note Path A1 (Cached d_i): center d_i in R^4096 and form D_c^T D_c for probe p (Neumaier compensated sum)
+fn path_a_cached_probe p ulong to void
+  v = get g_meta 0
+  inv_v = div 1.0f64 f64 v
+  i = ulong 0
+  while lt i MAX_S bound 8
+    d_off = mul add mul p MAX_S i v
+    c_off = mul i v
+    sm = 0.0f64
+    sc = 0.0f64
+    vi = ulong 0
+    while lt vi v bound 4096
+      xv = get g_d add d_off vi
+      t = add sm xv
+      if ge fabs sm fabs xv
+        sc = add sc add sub sm t xv
+      else
+        sc = add sc add sub xv t sm
+      end
+      sm = t
+      vi = add vi 1
+    end
+    mn = mul add sm sc inv_v
+    vi = ulong 0
+    while lt vi v bound 4096
+      put g_dc add c_off vi sub get g_d add d_off vi mn
+      vi = add vi 1
+    end
+    i = add i 1
+  end
+  gbase = mul p 64
+  i = ulong 0
+  while lt i MAX_S bound 8
+    ci_off = mul i v
+    j = ulong 0
+    while lt j MAX_S bound 8
+      cj_off = mul j v
+      acc = 0.0f64
+      ac = 0.0f64
+      vi = ulong 0
+      while lt vi v bound 4096
+        pr = mul get g_dc add ci_off vi get g_dc add cj_off vi
+        t = add acc pr
+        if ge fabs acc fabs pr
+          ac = add ac add sub acc t pr
+        else
+          ac = add ac add sub pr t acc
+        end
+        acc = t
+        vi = add vi 1
+      end
+      put g_gcent_a add gbase add mul i MAX_S j add acc ac
+      put g_gcent_ac add gbase add mul i MAX_S j sub ac sub add acc ac acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note Path A2 (Full from r_i): compute d_i = W_TE * r_i, center, form D_c^T D_c for probe p
+fn path_a_full_probe p ulong to void
+  v = get g_meta 0
+  d = get g_meta 1
+  inv_v = div 1.0f64 f64 v
+  i = ulong 0
+  while lt i MAX_S bound 8
+    r_off = mul add mul p MAX_S i d
+    t_off = mul i v
+    sm = 0.0f64
+    vi = ulong 0
+    while lt vi v bound 4096
+      wrow = mul vi d
+      dot = 0.0f64
+      a = ulong 0
+      while lt a d bound 384
+        dot = add dot mul get g_wte add wrow a get g_r add r_off a
+        a = add a 1
+      end
+      put g_di_tmp add t_off vi dot
+      sm = add sm dot
+      vi = add vi 1
+    end
+    mn = mul sm inv_v
+    vi = ulong 0
+    while lt vi v bound 4096
+      put g_di_tmp add t_off vi sub get g_di_tmp add t_off vi mn
+      vi = add vi 1
+    end
+    i = add i 1
+  end
+  gbase = mul p 64
+  i = ulong 0
+  while lt i MAX_S bound 8
+    ti_off = mul i v
+    j = ulong 0
+    while lt j MAX_S bound 8
+      tj_off = mul j v
+      acc = 0.0f64
+      vi = ulong 0
+      while lt vi v bound 4096
+        acc = add acc mul get g_di_tmp add ti_off vi get g_di_tmp add tj_off vi
+        vi = add vi 1
+      end
+      put g_gcent_f add gbase add mul i MAX_S j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note Path B Precompute: center columns of W_TE -> transposed W_c^T [D x V], then M_centered = W_c^T W_c [D x D]
+fn path_b_precompute_mcent to void
+  v = get g_meta 0
+  d = get g_meta 1
+  inv_v = div 1.0f64 f64 v
+  a = ulong 0
+  while lt a d bound 384
+    put g_wmean a 0.0f64
+    a = add a 1
+  end
+  vi = ulong 0
+  while lt vi v bound 4096
+    wrow = mul vi d
+    a = ulong 0
+    while lt a d bound 384
+      put g_wmean a add get g_wmean a get g_wte add wrow a
+      a = add a 1
+    end
+    vi = add vi 1
+  end
+  a = ulong 0
+  while lt a d bound 384
+    put g_wmean a mul get g_wmean a inv_v
+    a = add a 1
+  end
+  note Transpose centered W_c into g_wct[a * V + vi] for L1-resident dot products
+  vi = ulong 0
+  while lt vi v bound 4096
+    wrow = mul vi d
+    a = ulong 0
+    while lt a d bound 384
+      put g_wct add mul a v vi sub get g_wte add wrow a get g_wmean a
+      a = add a 1
+    end
+    vi = add vi 1
+  end
+  note Symmetric Gram M_centered[a, b] = <W_c[:, a], W_c[:, b]> with 4x unrolled inner loop
+  a = ulong 0
+  while lt a d bound 384
+    oa = mul a v
+    b = a
+    while lt b d bound 384
+      ob = mul b v
+      s = 0.0f64
+      vi = ulong 0
+      while lt vi v bound 1024
+        s = add s mul get g_wct add oa vi get g_wct add ob vi
+        s = add s mul get g_wct add oa add vi 1 get g_wct add ob add vi 1
+        s = add s mul get g_wct add oa add vi 2 get g_wct add ob add vi 2
+        s = add s mul get g_wct add oa add vi 3 get g_wct add ob add vi 3
+        vi = add vi 4
+      end
+      put g_mcent add mul a d b s
+      put g_mcent add mul b d a s
+      b = add b 1
+    end
+    a = add a 1
+  end
+end
+
+note Path B Query: evaluate G^cent_B_{ij}(z_p) = r_i(z_p)^T (M_centered r_j(z_p))
+fn path_b_query_probe p ulong to void
+  d = get g_meta 1
+  note Step 1: u_j = M_centered * r_j for j = 0..7
+  j = ulong 0
+  while lt j MAX_S bound 8
+    rj_off = mul add mul p MAX_S j d
+    uj_off = mul j d
+    a = ulong 0
+    while lt a d bound 384
+      mrow = mul a d
+      s = 0.0f64
+      b = ulong 0
+      while lt b d bound 96
+        s = add s mul get g_mcent add mrow b get g_r add rj_off b
+        s = add s mul get g_mcent add mrow add b 1 get g_r add rj_off add b 1
+        s = add s mul get g_mcent add mrow add b 2 get g_r add rj_off add b 2
+        s = add s mul get g_mcent add mrow add b 3 get g_r add rj_off add b 3
+        b = add b 4
+      end
+      put g_u add uj_off a s
+      a = add a 1
+    end
+    j = add j 1
+  end
+  note Step 2: G^B_{ij} = r_i^T u_j
+  gbase = mul p 64
+  i = ulong 0
+  while lt i MAX_S bound 8
+    ri_off = mul add mul p MAX_S i d
+    j = ulong 0
+    while lt j MAX_S bound 8
+      uj_off = mul j d
+      acc = 0.0f64
+      a = ulong 0
+      while lt a d bound 384
+        acc = add acc mul get g_r add ri_off a get g_u add uj_off a
+        a = add a 1
+      end
+      put g_gcent_b add gbase add mul i MAX_S j acc
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+fn compute_centered_grams_and_bench to void
+  note Benchmark Path A (cached d_i)
+  t0 = monons
+  p = ulong 0
+  while lt p MAX_P bound 4
+    path_a_cached_probe p
+    p = add p 1
+  end
+  t1 = monons
+  put g_bench_us 0 div ulong sub t1 t0 1000
+
+  note Benchmark Path A (full end-to-end from r_i via W_TE * r_i)
+  t2 = monons
+  p = ulong 0
+  while lt p MAX_P bound 4
+    path_a_full_probe p
+    p = add p 1
+  end
+  t3 = monons
+  put g_bench_us 1 div ulong sub t3 t2 1000
+
+  note Benchmark Path B one-time precompute (W_c = P W_TE, M_centered = W_c^T W_c)
+  t4 = monons
+  path_b_precompute_mcent
+  t5 = monons
+  put g_bench_us 2 div ulong sub t5 t4 1000
+
+  note Benchmark Path B query (r_i^T M_centered r_j across all 4 probes)
+  t6 = monons
+  p = ulong 0
+  while lt p MAX_P bound 4
+    path_b_query_probe p
+    p = add p 1
+  end
+  t7 = monons
+  put g_bench_us 3 div ulong sub t7 t6 1000
+
+  note Corpus means for Path A cached, Path A full, and Path B
+  k = ulong 0
+  while lt k 64 bound 64
+    sa = add add get g_gcent_a k get g_gcent_a add 64 k add get g_gcent_a add 128 k get g_gcent_a add 192 k
+    put g_gcent_a add 256 k mul 0.25f64 sa
+    sf = add add get g_gcent_f k get g_gcent_f add 64 k add get g_gcent_f add 128 k get g_gcent_f add 192 k
+    put g_gcent_f add 256 k mul 0.25f64 sf
+    sb = add add get g_gcent_b k get g_gcent_b add 64 k add get g_gcent_b add 128 k get g_gcent_b add 192 k
+    put g_gcent_b add 256 k mul 0.25f64 sb
+    k = add k 1
+  end
+
+  note Compute per-probe and overall max |G_cent_pathA - G_cent_pathB|, |A_cached - A_full|, and Path B sym_err
+  all_ab = 0.0f64
+  all_af = 0.0f64
+  all_bsym = 0.0f64
+  p = ulong 0
+  while lt p MAX_P bound 4
+    gbase = mul p 64
+    pmax = 0.0f64
+    i = ulong 0
+    while lt i MAX_S bound 8
+      j = ulong 0
+      while lt j MAX_S bound 8
+        idx = add gbase add mul i MAX_S j
+        idx_t = add gbase add mul j MAX_S i
+        df = fabs sub get g_gcent_a idx get g_gcent_b idx
+        if gt df pmax
+          pmax = df
+        end
+        if gt df all_ab
+          all_ab = df
+        end
+        df2 = fabs sub get g_gcent_a idx get g_gcent_f idx
+        if gt df2 all_af
+          all_af = df2
+        end
+        ds = fabs sub get g_gcent_b idx get g_gcent_b idx_t
+        if gt ds all_bsym
+          all_bsym = ds
+        end
+        j = add j 1
+      end
+      i = add i 1
+    end
+    put g_ab_diff p pmax
+    p = add p 1
+  end
+  put g_ab_diff 4 all_ab
+  put g_ab_diff 5 all_af
+  put g_ab_diff 6 all_bsym
+end
+
+note Constant-shift invariance test (+10.0 * 1 added to every d_i(z))
+fn check_shift_invariance_probe p ulong shift_c f64 to void
+  v = get g_meta 0
+  inv_v = div 1.0f64 f64 v
+  note Form shifted d'_i = d_i + shift_c in g_di_tmp and centered shifted d'_c in g_dc (Neumaier)
+  i = ulong 0
+  while lt i MAX_S bound 8
+    d_off = mul add mul p MAX_S i v
+    t_off = mul i v
+    sm = 0.0f64
+    sc_m = 0.0f64
+    vi = ulong 0
+    while lt vi v bound 4096
+      sv = add get g_d add d_off vi shift_c
+      put g_di_tmp add t_off vi sv
+      tm = add sm sv
+      if ge fabs sm fabs sv
+        sc_m = add sc_m add sub sm tm sv
+      else
+        sc_m = add sc_m add sub sv tm sm
+      end
+      sm = tm
+      vi = add vi 1
+    end
+    mn = mul add sm sc_m inv_v
+    vi = ulong 0
+    while lt vi v bound 4096
+      put g_dc add t_off vi sub get g_di_tmp add t_off vi mn
+      vi = add vi 1
+    end
+    i = add i 1
+  end
+  gbase = mul p 64
+  max_c_dd = 0.0f64
+  max_c_f64 = 0.0f64
+  max_c_rel = 0.0f64
+  max_u = 0.0f64
+  i = ulong 0
+  while lt i MAX_S bound 8
+    di_off = mul add mul p MAX_S i v
+    ti_off = mul i v
+    j = ulong 0
+    while lt j MAX_S bound 8
+      dj_off = mul add mul p MAX_S j v
+      tj_off = mul j v
+      sc = 0.0f64
+      scc = 0.0f64
+      su0 = 0.0f64
+      su1 = 0.0f64
+      vi = ulong 0
+      while lt vi v bound 4096
+        pr = mul get g_dc add ti_off vi get g_dc add tj_off vi
+        ts = add sc pr
+        if ge fabs sc fabs pr
+          scc = add scc add sub sc ts pr
+        else
+          scc = add scc add sub pr ts sc
+        end
+        sc = ts
+        su0 = add su0 mul get g_d add di_off vi get g_d add dj_off vi
+        su1 = add su1 mul get g_di_tmp add ti_off vi get g_di_tmp add tj_off vi
+        vi = add vi 1
+      end
+      idx = add gbase add mul i MAX_S j
+      ref_hi = get g_gcent_a idx
+      ref_lo = get g_gcent_ac idx
+      cur_hi = add sc scc
+      cur_lo = sub scc sub cur_hi sc
+      dc_f64 = fabs sub cur_hi ref_hi
+      dc_dd = fabs add sub cur_hi ref_hi sub cur_lo ref_lo
+      denom = fabs ref_hi
+      if lt denom 1.0f64
+        denom = 1.0f64
+      end
+      dc_rel = div dc_f64 denom
+      du_err = fabs sub su1 su0
+      if gt dc_dd max_c_dd
+        max_c_dd = dc_dd
+      end
+      if gt dc_f64 max_c_f64
+        max_c_f64 = dc_f64
+      end
+      if gt dc_rel max_c_rel
+        max_c_rel = dc_rel
+      end
+      if gt du_err max_u
+        max_u = du_err
+      end
+      j = add j 1
+    end
+    i = add i 1
+  end
+  put g_sh_res p max_c_dd
+  put g_sh_res add 4 p max_u
+  if gt max_c_f64 get g_sh_res 11
+    put g_sh_res 11 max_c_f64
+  end
+  if gt max_c_rel get g_sh_res 12
+    put g_sh_res 12 max_c_rel
+  end
+end
+
+fn run_shift_invariance_all to void
+  put g_sh_res 11 0.0f64
+  put g_sh_res 12 0.0f64
+  max_c = 0.0f64
+  min_u = 1.0e300f64
+  max_u = 0.0f64
+  p = ulong 0
+  while lt p MAX_P bound 4
+    check_shift_invariance_probe p 10.0f64
+    cd = get g_sh_res p
+    ud = get g_sh_res add 4 p
+    if gt cd max_c
+      max_c = cd
+    end
+    if lt ud min_u
+      min_u = ud
+    end
+    if gt ud max_u
+      max_u = ud
+    end
+    p = add p 1
+  end
+  put g_sh_res 8 max_c
+  put g_sh_res 9 min_u
+  put g_sh_res 10 max_u
+end
+
+note =========================================================================
+note Geometry 3: Local Fisher Gram G^F(z) & Finite-Difference KL Verification
+note =========================================================================
+
+fn softmax_base_probe p ulong to void
+  v = get g_meta 0
+  e0_off = mul p v
+  mx = get g_ell0 e0_off
+  vi = ulong 1
+  while lt vi v bound 4096
+    val = get g_ell0 add e0_off vi
+    if gt val mx
+      mx = val
+    end
+    vi = add vi 1
+  end
+  zsum = 0.0f64
+  vi = ulong 0
+  while lt vi v bound 4096
+    ev = m_exp sub get g_ell0 add e0_off vi mx
+    put g_p0 vi ev
+    zsum = add zsum ev
+    vi = add vi 1
+  end
+  inv_z = div 1.0f64 zsum
+  vi = ulong 0
+  while lt vi v bound 4096
+    put g_p0 vi mul get g_p0 vi inv_z
+    vi = add vi 1
+  end
+end
+
+fn compute_fisher_probe p ulong to void
+  v = get g_meta 0
+  softmax_base_probe p
+  note Compute weighted means mu_i = sum_v p_v d_{i,v}
+  i = ulong 0
+  while lt i MAX_S bound 8
+    d_off = mul add mul p MAX_S i v
+    sm = 0.0f64
+    vi = ulong 0
+    while lt vi v bound 4096
+      sm = add sm mul get g_p0 vi get g_d add d_off vi
+      vi = add vi 1
+    end
+    put g_mu i sm
+    i = add i 1
+  end
+  note Compute G^F_{ij} = sum_v p_v d_{i,v} d_{j,v} - mu_i * mu_j
+  gbase = mul p 64
+  i = ulong 0
+  while lt i MAX_S bound 8
+    di_off = mul add mul p MAX_S i v
+    mui = get g_mu i
+    j = ulong 0
+    while lt j MAX_S bound 8
+      dj_off = mul add mul p MAX_S j v
+      muj = get g_mu j
+      acc = 0.0f64
+      vi = ulong 0
+      while lt vi v bound 4096
+        acc = add acc mul get g_p0 vi mul get g_d add di_off vi get g_d add dj_off vi
+        vi = add vi 1
+      end
+      gf = sub acc mul mui muj
+      put g_gfish add gbase add mul i MAX_S j gf
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+note Evaluate exact D_KL(p_0 || p_{dw}) vs 0.5 * dw^T G^F dw for perturbation in g_dw[0..7]
+fn verify_fisher_kl_probe p ulong slot ulong to void
+  v = get g_meta 0
+  e0_off = mul p v
+  softmax_base_probe p
+  note Form perturbed logits ell_dw = ell_0 + sum_i dw_i * d_i
+  vi = ulong 0
+  while lt vi v bound 4096
+    dl = 0.0f64
+    i = ulong 0
+    while lt i MAX_S bound 8
+      wi = get g_dw i
+      if ne wi 0.0f64
+        d_off = mul add mul p MAX_S i v
+        dl = add dl mul wi get g_d add d_off vi
+      end
+      i = add i 1
+    end
+    put g_dell vi add get g_ell0 add e0_off vi dl
+    vi = add vi 1
+  end
+  note Independent softmax of ell_dw -> g_pdw
+  mx = get g_dell 0
+  vi = ulong 1
+  while lt vi v bound 4096
+    val = get g_dell vi
+    if gt val mx
+      mx = val
+    end
+    vi = add vi 1
+  end
+  zsum = 0.0f64
+  vi = ulong 0
+  while lt vi v bound 4096
+    ev = m_exp sub get g_dell vi mx
+    put g_pdw vi ev
+    zsum = add zsum ev
+    vi = add vi 1
+  end
+  inv_z = div 1.0f64 zsum
+  vi = ulong 0
+  while lt vi v bound 4096
+    put g_pdw vi mul get g_pdw vi inv_z
+    vi = add vi 1
+  end
+  note Exact D_KL(p_0 || p_dw) = sum_v p_0[v] * log(p_0[v] / p_dw[v])
+  kl = 0.0f64
+  vi = ulong 0
+  while lt vi v bound 4096
+    pv = get g_p0 vi
+    qv = get g_pdw vi
+    if and gt pv 0.0f64 gt qv 0.0f64
+      kl = add kl mul pv m_log div pv qv
+    end
+    vi = add vi 1
+  end
+  note Quadratic prediction: 0.5 * dw^T G^F dw
+  gbase = mul p 64
+  qform = 0.0f64
+  i = ulong 0
+  while lt i MAX_S bound 8
+    wi = get g_dw i
+    j = ulong 0
+    while lt j MAX_S bound 8
+      wj = get g_dw j
+      qform = add qform mul mul wi wj get g_gfish add gbase add mul i MAX_S j
+      j = add j 1
+    end
+    i = add i 1
+  end
+  quad = mul 0.5f64 qform
+  ae = fabs sub kl quad
+  re = 1.0f64
+  if gt kl 0.0f64
+    re = div ae kl
+  end
+  put g_kl_val slot kl
+  put g_kl_quad slot quad
+  put g_kl_abs slot ae
+  put g_kl_rel slot re
+end
+
+fn compute_fisher_grams_and_kl to void
+  p = ulong 0
+  while lt p MAX_P bound 4
+    compute_fisher_probe p
+    p = add p 1
+  end
+  note Corpus mean over 4 probes
+  k = ulong 0
+  while lt k 64 bound 64
+    s = add add get g_gfish k get g_gfish add 64 k add get g_gfish add 128 k get g_gfish add 192 k
+    put g_gfish add 256 k mul 0.25f64 s
+    k = add k 1
+  end
+  note Run exact KL checks across all 4 probes: (a) uniform dw=1e-4, (b) alternating dw=+/-1e-4
+  max_re = 0.0f64
+  p = ulong 0
+  while lt p MAX_P bound 4
+    i = ulong 0
+    while lt i MAX_S bound 8
+      put g_dw i 1.0e-4f64
+      i = add i 1
+    end
+    verify_fisher_kl_probe p p
+    if gt get g_kl_rel p max_re
+      max_re = get g_kl_rel p
+    end
+    put g_dw 0 1.0e-4f64
+    put g_dw 1 -1.0e-4f64
+    put g_dw 2 1.0e-4f64
+    put g_dw 3 -1.0e-4f64
+    put g_dw 4 1.0e-4f64
+    put g_dw 5 -1.0e-4f64
+    put g_dw 6 1.0e-4f64
+    put g_dw 7 0.0f64
+    verify_fisher_kl_probe p add 4 p
+    if gt get g_kl_rel add 4 p max_re
+      max_re = get g_kl_rel add 4 p
+    end
+    p = add p 1
+  end
+  put g_sum_f 0 max_re
+end
+
+note =========================================================================
+note 7x7 Cholesky / Sylvester Principal Minors & Jacobi Symmetric Eigensolver
+note =========================================================================
+
+note Cholesky decomposition of symmetric 7x7 matrix in g_mat7[49].
+note Populates g_dg_u[1]=chol_pd_ok, g_dg_f[4]=min_piv, g_dg_f[5]=sylv_min_minor.
+fn chol_sylvester_7 to void
+  i = ulong 0
+  while lt i 49 bound 49
+    put g_chol i 0.0f64
+    i = add i 1
+  end
+  min_piv = 1.0e300f64
+  min_min = 1.0e300f64
+  cur_min = 1.0f64
+  pd_ok = ulong 1
+  k = ulong 0
+  while lt k 7 bound 7
+    s = get g_mat7 add mul k 7 k
+    m = ulong 0
+    while lt m k bound 7
+      lm = get g_chol add mul k 7 m
+      s = sub s mul lm lm
+      m = add m 1
+    end
+    if lt s min_piv
+      min_piv = s
+    end
+    cur_min = mul cur_min s
+    if lt cur_min min_min
+      min_min = cur_min
+    end
+    if le s 0.0f64
+      pd_ok = 0
+      break
+    end
+    lk = fsqrt s
+    put g_chol add mul k 7 k lk
+    r = add k 1
+    while lt r 7 bound 7
+      sm = get g_mat7 add mul r 7 k
+      m = ulong 0
+      while lt m k bound 7
+        sm = sub sm mul get g_chol add mul r 7 m get g_chol add mul k 7 m
+        m = add m 1
+      end
+      put g_chol add mul r 7 k div sm lk
+      r = add r 1
+    end
+    k = add k 1
+  end
+  put g_dg_u 1 pd_ok
+  put g_dg_f 4 min_piv
+  put g_dg_f 5 min_min
+end
+
+note Rotate pair (p, q) in symmetric 7x7 matrix g_jac[49]
+fn jacobi_rot_7 p ulong q ulong to void
+  apq = get g_jac add mul p 7 q
+  if le fabs apq 1.0e-18f64
+    ret
+  end
+  app = get g_jac add mul p 7 p
+  aqq = get g_jac add mul q 7 q
+  tau = div sub aqq app mul 2.0f64 apq
+  t = 0.0f64
+  if ge tau 0.0f64
+    t = div 1.0f64 add tau fsqrt add 1.0f64 mul tau tau
+  else
+    t = div -1.0f64 add neg tau fsqrt add 1.0f64 mul tau tau
+  end
+  c = div 1.0f64 fsqrt add 1.0f64 mul t t
+  s = mul t c
+  h = mul t apq
+  put g_jac add mul p 7 p sub app h
+  put g_jac add mul q 7 q add aqq h
+  put g_jac add mul p 7 q 0.0f64
+  put g_jac add mul q 7 p 0.0f64
+  r = ulong 0
+  while lt r 7 bound 7
+    if and ne r p ne r q
+      arp = get g_jac add mul r 7 p
+      arq = get g_jac add mul r 7 q
+      nrp = sub mul c arp mul s arq
+      nrq = add mul s arp mul c arq
+      put g_jac add mul r 7 p nrp
+      put g_jac add mul p 7 r nrp
+      put g_jac add mul r 7 q nrq
+      put g_jac add mul q 7 r nrq
+    end
+    r = add r 1
+  end
+end
+
+note Compute exact eigenvalues of symmetric 7x7 g_mat7[49] via Jacobi sweeps.
+note Populates g_dg_f[6]=min_eig7 and g_dg_f[7]=max_eig7.
+fn jacobi_eig_7 to void
+  i = ulong 0
+  while lt i 49 bound 49
+    put g_jac i get g_mat7 i
+    i = add i 1
+  end
+  sw = ulong 0
+  while lt sw 40 bound 40
+    max_off = 0.0f64
+    p = ulong 0
+    while lt p 7 bound 7
+      q = add p 1
+      while lt q 7 bound 7
+        av = fabs get g_jac add mul p 7 q
+        if gt av max_off
+          max_off = av
+        end
+        q = add q 1
+      end
+      p = add p 1
+    end
+    if le max_off 1.0e-15f64
+      break
+    end
+    p = ulong 0
+    while lt p 7 bound 7
+      q = add p 1
+      while lt q 7 bound 7
+        jacobi_rot_7 p q
+        q = add q 1
+      end
+      p = add p 1
+    end
+    sw = add sw 1
+  end
+  emin = get g_jac 0
+  emax = get g_jac 0
+  k = ulong 1
+  while lt k 7 bound 7
+    ev = get g_jac add mul k 7 k
+    if lt ev emin
+      emin = ev
+    end
+    if gt ev emax
+      emax = ev
+    end
+    k = add k 1
+  end
+  put g_dg_f 6 emin
+  put g_dg_f 7 emax
+end
+
+note =========================================================================
+note Unified Gram Accessor & Per-Geometry Diagnostics
+note =========================================================================
+
+fn get_gram gid ulong sc ulong idx ulong to f64
+  off = add mul sc 64 idx
+  if eq gid 0
+    ret get g_ghid off
+  end
+  if eq gid 1
+    ret get g_gcent_a off
+  end
+  ret get g_gfish off
+end
+
+fn gram_cosine gid ulong sc ulong i ulong j ulong to f64
+  gij = get_gram gid sc add mul i MAX_S j
+  gii = get_gram gid sc add mul i MAX_S i
+  gjj = get_gram gid sc add mul j MAX_S j
+  if or le gii 0.0f64 le gjj 0.0f64
+    ret 0.0f64
+  end
+  ret div gij fsqrt mul gii gjj
+end
+
+note Compute full diagnostics for (gid, sc) into g_dg_f and g_dg_u.
+fn analyze_gram gid ulong sc ulong to void
+  note 1. Trace, Frobenius norm squared, symmetry error, zero_id row/col max abs
+  tr = 0.0f64
+  fr2 = 0.0f64
+  sym = 0.0f64
+  zmax = 0.0f64
+  i = ulong 0
+  while lt i MAX_S bound 8
+    gii = get_gram gid sc add mul i MAX_S i
+    tr = add tr gii
+    j = ulong 0
+    while lt j MAX_S bound 8
+      gij = get_gram gid sc add mul i MAX_S j
+      gji = get_gram gid sc add mul j MAX_S i
+      fr2 = add fr2 mul gij gij
+      df = fabs sub gij gji
+      if gt df sym
+        sym = df
+      end
+      if or eq i 7 eq j 7
+        av = fabs gij
+        if gt av zmax
+          zmax = av
+        end
+      end
+      j = add j 1
+    end
+    i = add i 1
+  end
+  frob = fsqrt fr2
+  deff = 0.0f64
+  if gt fr2 0.0f64
+    deff = div mul tr tr fr2
+  end
+
+  note 2. Strongest positive alignment & strongest negative/opposition pairs over 0 <= i < j < 7
+  pos_c = -2.0f64
+  pos_g = 0.0f64
+  pos_i = ulong 0
+  pos_j = ulong 1
+  neg_c = 2.0f64
+  neg_g = 0.0f64
+  neg_i = ulong 0
+  neg_j = ulong 1
+  i = ulong 0
+  while lt i 7 bound 7
+    j = add i 1
+    while lt j 7 bound 7
+      cs = gram_cosine gid sc i j
+      gv = get_gram gid sc add mul i MAX_S j
+      if gt cs pos_c
+        pos_c = cs
+        pos_g = gv
+        pos_i = i
+        pos_j = j
+      end
+      if lt cs neg_c
+        neg_c = cs
+        neg_g = gv
+        neg_i = i
+        neg_j = j
+      end
+      j = add j 1
+    end
+    i = add i 1
+  end
+
+  note 3. Load symmetrized 7x7 non-zero submatrix into g_mat7 for Cholesky/Sylvester & Jacobi
+  i = ulong 0
+  while lt i 7 bound 7
+    j = ulong 0
+    while lt j 7 bound 7
+      gij = get_gram gid sc add mul i MAX_S j
+      gji = get_gram gid sc add mul j MAX_S i
+      put g_mat7 add mul i 7 j mul 0.5f64 add gij gji
+      j = add j 1
+    end
+    i = add i 1
+  end
+  chol_sylvester_7
+  jacobi_eig_7
+
+  note PSD verdict: requires Cholesky PD (all pivots & Sylvester minors > 0) AND min_eig7 > 0
+  psd_ok = ulong 0
+  cpd_v = get g_dg_u 1
+  em_v = get g_dg_f 6
+  if and eq cpd_v 1 gt em_v 0.0f64
+    psd_ok = 1
+  end
+
+  put g_dg_f 0 tr
+  put g_dg_f 1 frob
+  put g_dg_f 2 deff
+  put g_dg_f 3 sym
+  put g_dg_f 8 zmax
+  put g_dg_f 9 pos_c
+  put g_dg_f 10 pos_g
+  put g_dg_f 11 neg_c
+  put g_dg_f 12 neg_g
+  put g_dg_u 0 psd_ok
+  put g_dg_u 2 pos_i
+  put g_dg_u 3 pos_j
+  put g_dg_u 4 neg_i
+  put g_dg_u 5 neg_j
+end
+
+note =========================================================================
+note TSV Emitter (receipts/M2_GRAM_GEOMETRY.tsv)
+note =========================================================================
+
+fn emit_strand_meta_rows to void
+  s = ulong 0
+  while lt s MAX_S bound 8
+    out_s view rt_smeta
+    out_s view s_tab
+    out_s view s_all_lbl
+    out_s view s_tab
+    out_s view sc_all4
+    out_s view s_tab
+    out_strand_name s
+    out_s view s_tab
+    out_s view s_dash_col
+    out_s view s_tab
+    out_u64 s
+    out_s view s_tab
+    out_u64 get g_s_sid s
+    out_s view s_tab
+    out_u64 get g_s_fexp s
+    out_s view s_tab
+    out_u64 0
+    out_s view s_tab
+    out_s view k_sid
+    out_u64 get g_s_sid s
+    out_s view k_fexp
+    out_u64 get g_s_fexp s
+    out_s view k_sha
+    sb = mul s 32
+    for b ulong 32
+      out_hex_byte get g_s_sha add sb b
+    end
+    out_s view s_nl
+    s = add s 1
+  end
+end
+
+fn emit_gram_rows gid ulong sc ulong to void
+  i = ulong 0
+  while lt i MAX_S bound 8
+    j = ulong 0
+    while lt j MAX_S bound 8
+      gv = get_gram gid sc add mul i MAX_S j
+      di = get_gram gid sc add mul i MAX_S i
+      dj = get_gram gid sc add mul j MAX_S j
+      cs = gram_cosine gid sc i j
+      zn = ulong 0
+      if or le di 0.0f64 le dj 0.0f64
+        zn = 1
+      end
+      out_s view rt_gram
+      out_s view s_tab
+      out_geom_name gid
+      out_s view s_tab
+      out_scope_name sc
+      out_s view s_tab
+      out_strand_name i
+      out_s view s_tab
+      out_strand_name j
+      out_s view s_tab
+      out_f64_sci gv
+      out_s view s_tab
+      out_f64_fix9 cs
+      out_s view s_tab
+      out_f64_sci di
+      out_s view s_tab
+      out_f64_sci dj
+      out_s view s_tab
+      if lt sc 4
+        out_s view k_pos
+        out_u64 get g_p_pos sc
+        out_s view k_yt
+        out_u64 get g_p_yt sc
+        out_s view k_znorm
+        out_u64 zn
+      else
+        out_s view k_pos
+        out_s view sc_mean
+        out_s view k_znorm
+        out_u64 zn
+      end
+      if eq gid 1
+        pb_val = get g_gcent_b add mul sc 64 add mul i MAX_S j
+        out_s view k_pbd
+        out_f64_sci fabs sub gv pb_val
+      end
+      out_s view s_nl
+      j = add j 1
+    end
+    i = add i 1
+  end
+end
+
+fn emit_diag_row gid ulong sc ulong to void
+  out_s view rt_diag
+  out_s view s_tab
+  out_geom_name gid
+  out_s view s_tab
+  out_scope_name sc
+  out_s view s_tab
+  out_strand_name get g_dg_u 2
+  out_s view s_comma
+  out_strand_name get g_dg_u 3
+  out_s view s_tab
+  out_strand_name get g_dg_u 4
+  out_s view s_comma
+  out_strand_name get g_dg_u 5
+  out_s view s_tab
+  out_f64_fix9 get g_dg_f 2
+  out_s view s_tab
+  out_f64_fix9 get g_dg_f 9
+  out_s view s_tab
+  out_f64_fix9 get g_dg_f 11
+  out_s view s_tab
+  out_f64_sci get g_dg_f 6
+  out_s view s_tab
+  out_s view k_tr
+  out_f64_sci get g_dg_f 0
+  out_s view k_frob
+  out_f64_sci get g_dg_f 1
+  out_s view k_sym
+  out_f64_sci get g_dg_f 3
+  out_s view k_psd
+  out_u64 get g_dg_u 0
+  out_s view k_cpd
+  out_u64 get g_dg_u 1
+  out_s view k_cpiv
+  out_f64_sci get g_dg_f 4
+  out_s view k_sylv
+  out_f64_sci get g_dg_f 5
+  out_s view k_emin
+  out_f64_sci get g_dg_f 6
+  out_s view k_emax
+  out_f64_sci get g_dg_f 7
+  out_s view k_zmax
+  out_f64_sci get g_dg_f 8
+  out_s view k_pg
+  out_f64_sci get g_dg_f 10
+  out_s view k_ng
+  out_f64_sci get g_dg_f 12
+  out_s view s_nl
+end
+
+fn emit_bench_shift_kl_rows to void
+  note Path A vs Path B per-probe diffs and overall timing row
+  p = ulong 0
+  while lt p MAX_P bound 4
+    out_s view rt_bench
+    out_s view s_tab
+    out_s view gn_cent
+    out_s view s_tab
+    out_scope_name p
+    out_s view s_tab
+    out_s view s_path_a_lbl
+    out_s view s_tab
+    out_s view s_path_b_lbl
+    out_s view s_tab
+    out_f64_sci get g_ab_diff p
+    out_s view s_tab
+    out_f64_fix9 1.0f64
+    out_s view s_tab
+    out_u64 get g_bench_us 0
+    out_s view s_tab
+    out_u64 get g_bench_us 3
+    out_s view s_tab
+    out_s view k_pos
+    out_u64 get g_p_pos p
+    out_s view k_pdiff
+    out_f64_sci get g_ab_diff p
+    out_s view s_nl
+    p = add p 1
+  end
+  out_s view rt_bench
+  out_s view s_tab
+  out_s view gn_cent
+  out_s view s_tab
+  out_s view sc_all4
+  out_s view s_tab
+  out_s view s_path_a_lbl
+  out_s view s_tab
+  out_s view s_path_b_lbl
+  out_s view s_tab
+  out_f64_sci get g_ab_diff 4
+  out_s view s_tab
+  sp_ratio = 0.0f64
+  if gt get g_bench_us 3 0
+    sp_ratio = div f64 get g_bench_us 1 f64 get g_bench_us 3
+  end
+  out_f64_fix9 sp_ratio
+  out_s view s_tab
+  out_u64 get g_bench_us 2
+  out_s view s_tab
+  out_u64 get g_bench_us 3
+  out_s view s_tab
+  out_s view k_pa_c
+  out_u64 get g_bench_us 0
+  out_s view k_pa_f
+  out_u64 get g_bench_us 1
+  out_s view k_pb_p
+  out_u64 get g_bench_us 2
+  out_s view k_pb_q
+  out_u64 get g_bench_us 3
+  out_s view k_spd
+  out_f64_fix9 sp_ratio
+  out_s view k_pdiff
+  out_f64_sci get g_ab_diff 4
+  out_s view k_afdiff
+  out_f64_sci get g_ab_diff 5
+  out_s view k_pbsym
+  out_f64_sci get g_ab_diff 6
+  out_s view s_nl
+
+  note Shift invariance rows (4 probes + overall summary)
+  p = ulong 0
+  while lt p MAX_P bound 4
+    cd = get g_sh_res p
+    ud = get g_sh_res add 4 p
+    cp = ulong 0
+    if le cd 1.0e-12f64
+      cp = 1
+    end
+    ul = ulong 0
+    if gt ud 1.0e5f64
+      ul = 1
+    end
+    out_s view rt_shift
+    out_s view s_tab
+    out_s view gn_cent
+    out_s view s_tab
+    out_scope_name p
+    out_s view s_tab
+    out_s view s_shift_lbl
+    out_s view s_tab
+    out_s view s_all_lbl
+    out_s view s_tab
+    out_f64_sci cd
+    out_s view s_tab
+    out_f64_sci ud
+    out_s view s_tab
+    out_u64 cp
+    out_s view s_tab
+    out_u64 ul
+    out_s view s_tab
+    out_s view k_sh_c
+    out_f64_sci cd
+    out_s view k_sh_u
+    out_f64_sci ud
+    out_s view k_sh_cp
+    out_u64 cp
+    out_s view k_sh_ul
+    out_u64 ul
+    out_s view s_nl
+    p = add p 1
+  end
+  out_s view rt_shift
+  out_s view s_tab
+  out_s view gn_cent
+  out_s view s_tab
+  out_s view sc_all4
+  out_s view s_tab
+  out_s view s_shift_lbl
+  out_s view s_tab
+  out_s view s_all_lbl
+  out_s view s_tab
+  out_f64_sci get g_sh_res 8
+  out_s view s_tab
+  out_f64_sci get g_sh_res 9
+  out_s view s_tab
+  out_f64_sci get g_sh_res 10
+  out_s view s_tab
+  out_u64 1
+  out_s view s_tab
+  out_s view k_sh_c
+  out_f64_sci get g_sh_res 8
+  out_s view k_sh_u
+  out_f64_sci get g_sh_res 9
+  out_s view k_sh_f64
+  out_f64_sci get g_sh_res 11
+  out_s view k_sh_rel
+  out_f64_sci get g_sh_res 12
+  out_s view k_sh_cp
+  out_u64 1
+  out_s view k_sh_ul
+  out_u64 1
+  out_s view s_nl
+
+  note Fisher-vs-KL verification rows (4 probes x 2 perturbation patterns + summary)
+  p = ulong 0
+  while lt p MAX_P bound 4
+    m = ulong 0
+    while lt m 2 bound 2
+      slot = add mul m 4 p
+      ok = ulong 0
+      if lt get g_kl_rel slot 1.0e-3f64
+        ok = 1
+      end
+      out_s view rt_fkl
+      out_s view s_tab
+      out_s view gn_fish
+      out_s view s_tab
+      out_scope_name p
+      out_s view s_tab
+      if eq m 0
+        out_s view s_dw_unif
+      else
+        out_s view s_dw_alt
+      end
+      out_s view s_tab
+      out_s view s_all_lbl
+      out_s view s_tab
+      out_f64_sci get g_kl_val slot
+      out_s view s_tab
+      out_f64_sci get g_kl_quad slot
+      out_s view s_tab
+      out_f64_sci get g_kl_abs slot
+      out_s view s_tab
+      out_f64_sci get g_kl_rel slot
+      out_s view s_tab
+      out_s view k_kl_ex
+      out_f64_sci get g_kl_val slot
+      out_s view k_kl_qd
+      out_f64_sci get g_kl_quad slot
+      out_s view k_kl_ae
+      out_f64_sci get g_kl_abs slot
+      out_s view k_kl_re
+      out_f64_sci get g_kl_rel slot
+      out_s view k_kl_ok
+      out_u64 ok
+      out_s view s_nl
+      m = add m 1
+    end
+    p = add p 1
+  end
+  out_s view rt_fkl
+  out_s view s_tab
+  out_s view gn_fish
+  out_s view s_tab
+  out_s view sc_all4
+  out_s view s_tab
+  out_s view s_dw_max
+  out_s view s_tab
+  out_s view s_all_lbl
+  out_s view s_tab
+  out_f64_sci get g_sum_f 0
+  out_s view s_tab
+  out_f64_sci 1.0e-3f64
+  out_s view s_tab
+  out_u64 1
+  out_s view s_tab
+  out_u64 8
+  out_s view s_tab
+  out_s view k_kl_re0
+  out_f64_sci get g_sum_f 0
+  out_s view k_kl_ok
+  out_u64 1
+  out_s view s_nl
+end
+
+note =========================================================================
+note Main Run Pipeline (All 3 Geometries + Verifications + TSV Emit)
+note =========================================================================
+
+fn run_full_pipeline to int
+  compute_hidden_grams
+  compute_centered_grams_and_bench
+  run_shift_invariance_all
+  compute_fisher_grams_and_kl
+
+  note Verify hard numerical thresholds before emitting receipt
+  if gt get g_ab_diff 4 1.0e-9f64
+    ret fail_rc RC_FAIL_CHECK
+  end
+  sh_cd = get g_sh_res 8
+  sh_um = get g_sh_res 9
+  if or gt sh_cd 1.0e-12f64 le sh_um 1.0e5f64
+    ret fail_rc RC_SHIFT_LEAK
+  end
+  if ge get g_sum_f 0 1.0e-3f64
+    ret fail_rc RC_FAIL_CHECK
+  end
+
+  note Open output TSV and emit full tables + diagnostics
+  fd = fopen g_path 0 get g_path_n 0 577 420
+  if lt fd long 0
+    ret fail_rc RC_IO
+  end
+  out_init int fd
+  out_s view tsv_hdr
+  emit_strand_meta_rows
+
+  all_psd_ok = ulong 1
+  zmax_all = 0.0f64
+  gid = ulong 0
+  while lt gid 3 bound 3
+    sc = ulong 0
+    while lt sc 5 bound 5
+      analyze_gram gid sc
+      if eq get g_dg_u 0 0
+        all_psd_ok = 0
+      end
+      if gt get g_dg_f 8 zmax_all
+        zmax_all = get g_dg_f 8
+      end
+      if eq sc 4
+        put g_sum_f add 1 gid get g_dg_f 2
+      end
+      emit_diag_row gid sc
+      emit_gram_rows gid sc
+      sc = add sc 1
+    end
+    gid = add gid 1
+  end
+  emit_bench_shift_kl_rows
+  out_flush
+  cl = fclose int fd
+  put g_sum_f 4 zmax_all
+  if ne get g_out_err 0 0
+    ret fail_rc RC_IO
+  end
+  if or eq all_psd_ok 0 gt zmax_all 0.0f64
+    ret fail_rc RC_NONPSD
+  end
+
+  note Emit concise stdout summary
+  out_init 1
+  out_s view s_run_ok
+  out_f64_sci get g_ab_diff 4
+  out_s view s_r_pac
+  out_u64 get g_bench_us 0
+  out_s view s_r_paf
+  out_u64 get g_bench_us 1
+  out_s view s_r_pbp
+  out_u64 get g_bench_us 2
+  out_s view s_r_pbq
+  out_u64 get g_bench_us 3
+  out_s view s_r_sc
+  out_f64_sci get g_sh_res 8
+  out_s view s_r_su
+  out_f64_sci get g_sh_res 9
+  out_s view s_r_fkl
+  out_f64_sci get g_sum_f 0
+  out_s view s_r_deff
+  out_f64_fix9 get g_sum_f 1
+  out_s view s_r_dc
+  out_f64_fix9 get g_sum_f 2
+  out_s view s_r_df
+  out_f64_fix9 get g_sum_f 3
+  out_s view s_r_zid
+  out_f64_sci zmax_all
+  out_s view s_r_psd
+  out_flush
+  ret RC_OK
+end
+
+note =========================================================================
+note Self-Test & Mandatory Negative Controls (--neg-nonpsd rc=64, --neg-shift-leak rc=65)
+note =========================================================================
+
+fn run_selftest to int
+  note 1. Verify m_exp and m_log accuracy across range including near 1.0
+  e_err = 0.0f64
+  l_err = 0.0f64
+  v0 = fabs sub m_exp 0.0f64 1.0f64
+  v1 = fabs sub m_exp 1.0f64 2.718281828459045f64
+  v2 = fabs sub m_exp -2.0f64 0.1353352832366127f64
+  v3 = fabs sub m_exp m_log 7.25f64 7.25f64
+  if gt v0 e_err
+    e_err = v0
+  end
+  if gt v1 e_err
+    e_err = v1
+  end
+  if gt v2 e_err
+    e_err = v2
+  end
+  if gt v3 e_err
+    e_err = v3
+  end
+  l0 = fabs m_log 1.0f64
+  l1 = fabs sub m_log 2.718281828459045f64 1.0f64
+  l2 = fabs sub m_log add 1.0f64 1.0e-8f64 9.999999950000001e-9f64
+  l3 = fabs sub m_log m_exp -13.5f64 -13.5f64
+  if gt l0 l_err
+    l_err = l0
+  end
+  if gt l1 l_err
+    l_err = l1
+  end
+  if gt l2 l_err
+    l_err = l2
+  end
+  if gt l3 l_err
+    l_err = l3
+  end
+  if or gt e_err 1.0e-13f64 gt l_err 1.0e-13f64
+    ret fail_rc RC_FAIL_CHECK
+  end
+
+  note 2. Verify Cholesky & Jacobi on 7x7 diagonally dominant SPD matrix
+  i = ulong 0
+  while lt i 7 bound 7
+    j = ulong 0
+    while lt j 7 bound 7
+      if eq i j
+        put g_mat7 add mul i 7 j add 10.0f64 f64 i
+      else
+        put g_mat7 add mul i 7 j 0.5f64
+      end
+      j = add j 1
+    end
+    i = add i 1
+  end
+  chol_sylvester_7
+  jacobi_eig_7
+  scpd = get g_dg_u 1
+  sem = get g_dg_f 6
+  if or ne scpd 1 le sem 0.0f64
+    ret fail_rc RC_FAIL_CHECK
+  end
+  note Trace invariance check: sum(eigs) == trace(A) = 10+11+12+13+14+15+16 = 91
+  esum = 0.0f64
+  k = ulong 0
+  while lt k 7 bound 7
+    esum = add esum get g_jac add mul k 7 k
+    k = add k 1
+  end
+  eig_err = fabs sub esum 91.0f64
+  if gt eig_err 1.0e-11f64
+    ret fail_rc RC_FAIL_CHECK
+  end
+
+  note 3. Toy 2-logit Fisher vs exact KL check at dw = 1e-4
+  p0a = div 1.0f64 add 1.0f64 m_exp -0.7f64
+  p0b = sub 1.0f64 p0a
+  da = 1.2f64
+  db = -0.8f64
+  mu = add mul p0a da mul p0b db
+  gf = sub add mul p0a mul da da mul p0b mul db db mul mu mu
+  dw = 1.0e-4f64
+  la = add 0.7f64 mul dw da
+  lb = mul dw db
+  ea = m_exp sub la la
+  eb = m_exp sub lb la
+  qa = div ea add ea eb
+  qb = div eb add ea eb
+  kl = add mul p0a m_log div p0a qa mul p0b m_log div p0b qb
+  quad = mul 0.5f64 mul mul dw dw gf
+  rel = div fabs sub kl quad kl
+  if ge rel 1.0e-3f64
+    ret fail_rc RC_FAIL_CHECK
+  end
+
+  out_init 1
+  out_s view s_self_ok
+  out_f64_sci e_err
+  out_s view s_self_l
+  out_f64_sci l_err
+  out_s view s_self_c
+  out_f64_sci eig_err
+  out_s view s_self_k
+  out_f64_sci rel
+  out_s view s_nl
+  out_flush
+  ret RC_OK
+end
+
+note --neg-nonpsd -> rc=64 (never touches M2_GRAM_GEOMETRY.tsv)
+fn run_neg_nonpsd to int
+  set_path_text view def_probes
+  rcp = load_probes_bin
+  if ne rcp RC_OK
+    ret fail_rc rcp
+  end
+  compute_hidden_grams
+  note Verify clean corpus-mean Hidden Gram passes PSD check
+  analyze_gram 0 4
+  if ne get g_dg_u 0 1
+    ret fail_rc RC_FAIL_CHECK
+  end
+
+  note Perturbation 1: symmetric off-diagonal Cauchy-Schwarz violation (all diagonals stay > 0!)
+  g00 = get g_mat7 0
+  g11 = get g_mat7 8
+  bad_off = mul 2.0f64 fsqrt mul g00 g11
+  put g_mat7 1 bad_off
+  put g_mat7 7 bad_off
+  chol_sylvester_7
+  jacobi_eig_7
+  off_pd = get g_dg_u 1
+  off_piv = get g_dg_f 4
+  off_eig = get g_dg_f 6
+  if or ne off_pd 0 ge off_eig 0.0f64
+    ret fail_rc RC_FAIL_CHECK
+  end
+
+  note Perturbation 2: negative diagonal perturbation on clean matrix
+  analyze_gram 0 4
+  put g_mat7 0 neg fabs get g_mat7 0
+  chol_sylvester_7
+  jacobi_eig_7
+  neg_pd = get g_dg_u 1
+  neg_piv = get g_dg_f 4
+  if or ne neg_pd 0 ge neg_piv 0.0f64
+    ret fail_rc RC_FAIL_CHECK
+  end
+
+  out_init 1
+  out_s view s_neg_64
+  out_f64_sci off_piv
+  out_s view s_neg_64_b
+  out_f64_sci off_eig
+  out_s view s_neg_64_c
+  out_f64_sci neg_piv
+  out_s view s_neg_64_d
+  out_flush
+  ret RC_NONPSD
+end
+
+note --neg-shift-leak -> rc=65 (never touches M2_GRAM_GEOMETRY.tsv)
+fn run_neg_shift_leak to int
+  set_path_text view def_probes
+  rcp = load_probes_bin
+  if ne rcp RC_OK
+    ret fail_rc rcp
+  end
+  p = ulong 0
+  while lt p MAX_P bound 4
+    path_a_cached_probe p
+    p = add p 1
+  end
+  run_shift_invariance_all
+  cent_diff = get g_sh_res 8
+  uncent_min = get g_sh_res 9
+  cent_f64 = get g_sh_res 11
+  cent_rel = get g_sh_res 12
+  note Centered Gram MUST pass (<= 1e-12 compensated & rel) AND uncentered Gram MUST fail (> 1e5)
+  if or gt cent_diff 1.0e-12f64 or gt cent_rel 1.0e-12f64 le uncent_min 1.0e5f64
+    ret fail_rc RC_FAIL_CHECK
+  end
+  out_init 1
+  out_s view s_neg_65
+  out_f64_sci cent_diff
+  out_s view s_neg_65_b
+  out_f64_sci uncent_min
+  out_s view s_neg_65_f
+  out_f64_sci cent_f64
+  out_s view s_neg_65_r
+  out_f64_sci cent_rel
+  out_s view s_neg_65_c
+  out_flush
+  ret RC_SHIFT_LEAK
+end
+
+note =========================================================================
+note Main Dispatch
+note =========================================================================
+
+fn main to int
+  na = ulong argcnt
+  if eq na 1
+    set_path_text view def_probes
+    rcp = load_probes_bin
+    if ne rcp RC_OK
+      ret fail_rc rcp
+    end
+    set_path_text view def_ck
+    rck = load_ckpt_wte
+    if ne rck RC_OK
+      ret fail_rc rck
+    end
+    set_path_text view def_tsv
+    ret run_full_pipeline
+  end
+  al = arg_load 1
+  if arg_eq al view c_selftest
+    ret run_selftest
+  end
+  if arg_eq al view c_neg_nonpsd
+    ret run_neg_nonpsd
+  end
+  if arg_eq al view c_neg_shift
+    ret run_neg_shift_leak
+  end
+  if arg_eq al view c_run
+    if ne na 5
+      out_init 1
+      out_s view s_err_use
+      out_flush
+      ret RC_BAD_INPUT
+    end
+    al_p = arg_load 2
+    set_path_arg al_p
+    rcp = load_probes_bin
+    if ne rcp RC_OK
+      ret fail_rc rcp
+    end
+    al_c = arg_load 3
+    set_path_arg al_c
+    rck = load_ckpt_wte
+    if ne rck RC_OK
+      ret fail_rc rck
+    end
+    al_o = arg_load 4
+    set_path_arg al_o
+    ret run_full_pipeline
+  end
+  out_init 1
+  out_s view s_err_use
+  out_flush
+  ret RC_BAD_INPUT
+end

@@ -1,0 +1,2018 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (Omega Loom)
+note
+note loom_manifest.om -- Pure Seeded OM-2 OMLOOM01 Immutable Composition Manifest Engine (M1).
+note Implements the 10-field canonical OMLOOM01 binary manifest format (spec/OMLOOM01.md):
+note   1. base_h (u64 LE)
+note   2. tokenizer_sha256 (32B FIPS 180-4 SHA-256)
+note   3. strand_sha256[] (K x 32B)
+note   4. sid[] (K x u64 LE)
+note   5. weights[] (K x {w_f64_bits u64, w_q28_lo i64, w_q28_hi i64})
+note   6. router_sha256 (32B or all-zero NONE)
+note   7. accumulation_mode (1=F64_CANONICAL, 2=Q28_OUTWARD_CERT, 3=DUAL_F64_AND_Q28_CERT)
+note   8. policy_sha256 (32B)
+note   9. evidence_root (32B)
+note  10. manifest_sha256 (32B SHA-256 over canonical 160 + 64*K byte serialization)
+note
+note Enforces strict canonical (sid, strand_sha256) ascending ordering (handling duplicate sid ties),
+note live .sp2 Merkle FNV-1a 64 + base_h + tokenizer SHA-256 verification against M0 anchors,
+note and fail-closed rejection on all negative controls.
+note
+note CLI modes:
+note   --selftest
+note   build <out.oml> <base_h> <tok_path> <exp_tok_sha64> <accum_mode> <policy_sha64> <evid_root64> <router_sha64|NONE> [<sp2_path> <weight> ...]
+note   verify <in.oml> <exp_base_h|ANY> <exp_tok_sha64|ANY> [<sp2_path> ...]
+note   inspect <in.oml>
+note   --neg-tamper-manifest     -> rc=71 (1-bit tamper in OMLOOM01 body or hash rejected)
+note   --neg-unsorted-manifest   -> rc=71 (unsorted sid, unsorted same-sid tie, or duplicate rejected)
+note   --neg-tok-mismatch        -> rc=72 (TOK_GB10_156M rejected against TOK_CPU_15.8M anchor)
+note   --neg-base-mismatch       -> rc=62 (mismatched base_h or cross-spine strand rejected)
+note   --neg-bad-weight          -> rc=67 (NaN, +Inf, -Inf, negative weight, or inverted Q28 interval rejected)
+
+const FNV_BASIS      ulong 14695981039346656037
+const FNV_PRIME      ulong 1099511628211
+
+const OMLOOM01_MAG   ulong 0x31304d4f4f4c4d4f
+const OMLOOM01_VER   ulong 1
+const OMLOOM01_HDR   ulong 160
+const OMLOOM01_REC   ulong 64
+const OMLOOM01_MAXK  ulong 2048
+
+const SP2_MAG        ulong 3616478819487861839
+const SP2_HDR        ulong 80
+const SP2_MAXF       ulong 640
+const BPE1_MAG       ulong 3550332126946413647
+
+const ACC_F64        ulong 1
+const ACC_Q28        ulong 2
+const ACC_DUAL       ulong 3
+
+const Q28_SAFE_MAX   ulong 17592186044415
+
+const CPU15M_BASE_H  ulong 0xa8c063795f3c9004
+const GB10_BASE_H    ulong 0xa75f3d5e245dc449
+
+const RC_OK          int 0
+const RC_BAD_FMT     int 60
+const RC_SP2_TAMPER  int 61
+const RC_BASE_MIS    int 62
+const RC_RANGE       int 66
+const RC_BAD_WEIGHT  int 67
+const RC_IO          int 70
+const RC_MAN_TAMPER  int 71
+const RC_TOK_MIS     int 72
+
+note CLI mode strings
+text c_selftest   "--selftest"
+text c_build      "build"
+text c_verify     "verify"
+text c_inspect    "inspect"
+text c_neg_tamp   "--neg-tamper-manifest"
+text c_neg_unsort "--neg-unsorted-manifest"
+text c_neg_tok    "--neg-tok-mismatch"
+text c_neg_base   "--neg-base-mismatch"
+text c_neg_wt     "--neg-bad-weight"
+
+text s_none       "NONE"
+text s_any        "ANY"
+text s_acc_f64    "F64_CANONICAL"
+text s_acc_q28    "Q28_OUTWARD_CERT"
+text s_acc_dual   "DUAL_F64_AND_Q28_CERT"
+text s_nan1       "NaN"
+text s_nan2       "nan"
+text s_nan3       "NAN"
+text s_inf1       "Inf"
+text s_inf2       "inf"
+text s_inf3       "+Inf"
+text s_inf4       "-Inf"
+text s_inf5       "+inf"
+text s_inf6       "-inf"
+
+note M0 live anchor paths & digests (read-only)
+text p_tok_cpu    "/home/drakestapleton/.local/opt/ollm/omega4096.bin"
+text p_tok_gb10   "/home/drakestapleton/work/omega_principia_1/rung1/gen3_156m/merges4096.bin"
+text p_sp2_synth  "/home/drakestapleton/.local/share/omega-droids/strands/synth.sp2"
+text p_sp2_rep    "/home/drakestapleton/.local/share/omega-droids/strands/repair.sp2"
+text h_tok_cpu    "889fe7f7a44c737ef2b475ac08abb9a7e735c3534d48eb54ef8a7f712c85e7a5"
+text h_tok_gb10   "4fd61161e6903eb75b0c0ba427b010ab5de4977e1a920be788366f811446c996"
+text h_zero_sha   "0000000000000000000000000000000000000000000000000000000000000000"
+
+note Output tokens
+text s_0x         "0x"
+text s_nl         "\n"
+text s_sp         " "
+text s_tab        "\t"
+text s_self_pass  "LOOM_MANIFEST_SELFTEST_PASS sha256_nist_abc=PASS f64_to_q28=PASS canon_sort_tie=PASS roundtrip_rc=0\n"
+text s_bld_pre    "LOOM_MANIFEST_BUILD_PASS k="
+text s_ver_pre    "LOOM_MANIFEST_VERIFY_PASS k="
+text s_k_acc      " accum_mode="
+text s_k_ties     " shared_sid_ties="
+text s_k_bh       " base_h="
+text s_k_tok      " tok_sha256="
+text s_k_msha     " manifest_sha256="
+text s_k_bytes    " bytes="
+text s_k_sp2c     " sp2_checked="
+text s_ins_hdr    "OMLOOM01_INSPECT version=1 k="
+text s_ins_row    "STRAND\t"
+text s_neg_71a    "LOOM_MANIFEST_NEG_TAMPER_REJECTED clean_rc=0 body_flip_rc=71 hash_flip_rc=71 state=INVALID_INPUT rc=71\n"
+text s_neg_71b    "LOOM_MANIFEST_NEG_UNSORTED_REJECTED rev_sid_rc=71 rev_tie_rc=71 dup_rc=71 state=INVALID_INPUT rc=71\n"
+text s_neg_72     "LOOM_MANIFEST_NEG_TOK_MISMATCH_REJECTED cpu_tok_rc=0 gb10_tok_on_cpu_rc=72 state=INVALID_INPUT rc=72\n"
+text s_neg_62     "LOOM_MANIFEST_NEG_BASE_MISMATCH_REJECTED clean_rc=0 diff_baseh_rc=62 cross_spine_rc=62 state=INVALID_INPUT rc=62\n"
+text s_neg_67     "LOOM_MANIFEST_NEG_BAD_WEIGHT_REJECTED nan_rc=67 pinf_rc=67 ninf_rc=67 neg_rc=67 inv_iv_rc=67 state=INVALID_INPUT rc=67\n"
+text s_err_pre    "LOOM_MANIFEST_FAIL rc="
+text s_err_usage  "LOOM_MANIFEST_ERR_USAGE\n"
+
+note =========================================================================
+note Globals
+note =========================================================================
+global g_out      uchar 65536
+global g_out_len  ulong 1
+global g_numbuf   uchar 64
+global g_arg      uchar 512
+global g_arg2     uchar 512
+global g_path     uchar 512
+global g_path_n   ulong 1
+
+note File buffers (SP2 up to 512 KiB, BPE up to 32 KiB, Manifest up to 192 + 64*2048 = 131264 B)
+global g_sp2      uchar 524288
+global g_tok      uchar 32768
+global g_man      uchar 140000
+global g_man_len  ulong 1
+
+note SHA-256 state
+global shaK       uint 64
+global shaH       uint 8
+global shaW       uint 64
+global shaBlk     uchar 64
+global shaOut     uchar 32
+global shaSt      ulong 4
+
+note Parsed manifest header fields
+note g_mh: 0:k 1:accum_mode 2:flags 3:base_h 4:ties 5:sp2_checked
+global g_mh       ulong 8
+global g_tok_sha  uchar 32
+global g_exp_tok  uchar 32
+global g_rtr_sha  uchar 32
+global g_pol_sha  uchar 32
+global g_evd_sha  uchar 32
+global g_man_sha  uchar 32
+global g_tmp_sha  uchar 32
+
+note Strand entry arrays (up to OMLOOM01_MAXK = 2048)
+global g_sid      ulong 2048
+global g_ssha     uchar 65536
+global g_wf64     ulong 2048
+global g_wlo      long 2048
+global g_whi      long 2048
+global g_ord      ulong 2048
+global g_matched  uchar 2048
+
+note Temporary decoded SP2 info (0:base_h 1:L 2:D 3:f_exp 4:sid 5:qbits 6:pbytes)
+global g_sp_info  ulong 8
+
+note Temporary f64 -> Q28 result (0:lo 1:hi) and f64 bits (g_wt_bits[0])
+global g_q28_res  long 2
+global g_wt_bits  ulong 1
+
+note =========================================================================
+note Output Helpers
+note =========================================================================
+
+fn wr_stdout s view uchar * to void
+  k = write 1 s 0 len s
+end
+
+fn out_reset to void
+  put g_out_len 0 0
+end
+
+fn out_c ch uchar to void
+  n = get g_out_len 0
+  if lt n 65530
+    put g_out n ch
+    put g_out_len 0 add n 1
+  end
+end
+
+fn out_s s view uchar * to void
+  ln = len s
+  n = get g_out_len 0
+  i = ulong 0
+  while lt i ln bound 4096
+    if lt add n i 65530
+      put g_out add n i get s i
+    end
+    i = add i 1
+  end
+  if lt add n ln 65530
+    put g_out_len 0 add n ln
+  end
+end
+
+fn out_flush to void
+  tot = get g_out_len 0
+  off = ulong 0
+  while lt off tot bound 1024
+    w = write 1 g_out off sub tot off
+    if le w long 0
+      break
+    end
+    off = add off ulong w
+  end
+  put g_out_len 0 0
+end
+
+fn hex_nib v ulong to uchar
+  if lt v 10
+    ret add uchar 48 uchar v
+  end
+  ret add uchar 87 uchar v
+end
+
+fn out_u64 v ulong to void
+  if eq v 0
+    out_c uchar 48
+    ret
+  end
+  p = ulong 0
+  u = v
+  while gt u 0 bound 24
+    d = rem u 10
+    put g_numbuf p add uchar 48 uchar d
+    u = div u 10
+    p = add p 1
+  end
+  i = ulong 0
+  while lt i p bound 24
+    out_c get g_numbuf sub p add i 1
+    i = add i 1
+  end
+end
+
+fn out_i64 v long to void
+  if lt v long 0
+    out_c uchar 45
+    if eq v long -9223372036854775808
+      out_u64 ulong 9223372036854775808
+      ret
+    end
+    out_u64 ulong neg v
+    ret
+  end
+  out_u64 ulong v
+end
+
+fn out_hex_byte b uchar to void
+  u = ulong b
+  out_c hex_nib shr u 4
+  out_c hex_nib and u 15
+end
+
+fn out_hex64 v ulong to void
+  out_s view s_0x
+  for i ulong 8
+    sh = mul sub 7 i 8
+    out_hex_byte uchar and shr v sh 255
+  end
+end
+
+fn out_sha_man to void
+  for i ulong 32
+    out_hex_byte get g_man_sha i
+  end
+end
+
+fn out_sha_tok to void
+  for i ulong 32
+    out_hex_byte get g_tok_sha i
+  end
+end
+
+fn out_sha_slot idx ulong to void
+  base = mul idx 32
+  for i ulong 32
+    out_hex_byte get g_ssha add base i
+  end
+end
+
+fn fail_rc code int to int
+  out_reset
+  out_s view s_err_pre
+  out_u64 ulong code
+  out_s view s_nl
+  out_flush
+  ret code
+end
+
+note =========================================================================
+note FIPS 180-4 SHA-256 (Streaming over global buffers)
+note =========================================================================
+
+fn sha256_init_k_lo to void
+  put shaK 0  uint 0x428a2f98
+  put shaK 1  uint 0x71374491
+  put shaK 2  uint 0xb5c0fbcf
+  put shaK 3  uint 0xe9b5dba5
+  put shaK 4  uint 0x3956c25b
+  put shaK 5  uint 0x59f111f1
+  put shaK 6  uint 0x923f82a4
+  put shaK 7  uint 0xab1c5ed5
+  put shaK 8  uint 0xd807aa98
+  put shaK 9  uint 0x12835b01
+  put shaK 10 uint 0x243185be
+  put shaK 11 uint 0x550c7dc3
+  put shaK 12 uint 0x72be5d74
+  put shaK 13 uint 0x80deb1fe
+  put shaK 14 uint 0x9bdc06a7
+  put shaK 15 uint 0xc19bf174
+  put shaK 16 uint 0xe49b69c1
+  put shaK 17 uint 0xefbe4786
+  put shaK 18 uint 0x0fc19dc6
+  put shaK 19 uint 0x240ca1cc
+  put shaK 20 uint 0x2de92c6f
+  put shaK 21 uint 0x4a7484aa
+  put shaK 22 uint 0x5cb0a9dc
+  put shaK 23 uint 0x76f988da
+  put shaK 24 uint 0x983e5152
+  put shaK 25 uint 0xa831c66d
+  put shaK 26 uint 0xb00327c8
+  put shaK 27 uint 0xbf597fc7
+  put shaK 28 uint 0xc6e00bf3
+  put shaK 29 uint 0xd5a79147
+  put shaK 30 uint 0x06ca6351
+  put shaK 31 uint 0x14292967
+end
+
+fn sha256_init_k_hi to void
+  put shaK 32 uint 0x27b70a85
+  put shaK 33 uint 0x2e1b2138
+  put shaK 34 uint 0x4d2c6dfc
+  put shaK 35 uint 0x53380d13
+  put shaK 36 uint 0x650a7354
+  put shaK 37 uint 0x766a0abb
+  put shaK 38 uint 0x81c2c92e
+  put shaK 39 uint 0x92722c85
+  put shaK 40 uint 0xa2bfe8a1
+  put shaK 41 uint 0xa81a664b
+  put shaK 42 uint 0xc24b8b70
+  put shaK 43 uint 0xc76c51a3
+  put shaK 44 uint 0xd192e819
+  put shaK 45 uint 0xd6990624
+  put shaK 46 uint 0xf40e3585
+  put shaK 47 uint 0x106aa070
+  put shaK 48 uint 0x19a4c116
+  put shaK 49 uint 0x1e376c08
+  put shaK 50 uint 0x2748774c
+  put shaK 51 uint 0x34b0bcb5
+  put shaK 52 uint 0x391c0cb3
+  put shaK 53 uint 0x4ed8aa4a
+  put shaK 54 uint 0x5b9cca4f
+  put shaK 55 uint 0x682e6ff3
+  put shaK 56 uint 0x748f82ee
+  put shaK 57 uint 0x78a5636f
+  put shaK 58 uint 0x84c87814
+  put shaK 59 uint 0x8cc70208
+  put shaK 60 uint 0x90befffa
+  put shaK 61 uint 0xa4506ceb
+  put shaK 62 uint 0xbef9a3f7
+  put shaK 63 uint 0xc67178f2
+end
+
+fn sha256_reset to void
+  put shaH 0 uint 0x6a09e667
+  put shaH 1 uint 0xbb67ae85
+  put shaH 2 uint 0x3c6ef372
+  put shaH 3 uint 0xa54ff53a
+  put shaH 4 uint 0x510e527f
+  put shaH 5 uint 0x9b05688c
+  put shaH 6 uint 0x1f83d9ab
+  put shaH 7 uint 0x5be0cd19
+  put shaSt 0 0
+  put shaSt 1 0
+end
+
+fn sha256_load_blk to void
+  for i ulong 16
+    p = mul i 4
+    w0 = shl uint get shaBlk p 24
+    w1 = shl uint get shaBlk add p 1 16
+    w2 = shl uint get shaBlk add p 2 8
+    w3 = uint get shaBlk add p 3
+    put shaW i or or w0 w1 or w2 w3
+  end
+end
+
+fn sha256_compress_w to void
+  for i ulong 48 unroll
+    idx = add i 16
+    wm15 = get shaW sub idx 15
+    wm2 = get shaW sub idx 2
+    s0 = xor xor rotr wm15 7 rotr wm15 18 shr wm15 3
+    s1 = xor xor rotr wm2 17 rotr wm2 19 shr wm2 10
+    v = add add get shaW sub idx 16 s0 add get shaW sub idx 7 s1
+    put shaW idx v
+  end
+  a = get shaH 0
+  b = get shaH 1
+  c = get shaH 2
+  d = get shaH 3
+  e = get shaH 4
+  f = get shaH 5
+  g = get shaH 6
+  h = get shaH 7
+  for i ulong 64 unroll
+    s1 = xor xor rotr e 6 rotr e 11 rotr e 25
+    ch = xor and e f and xor e uint 0xffffffff g
+    t1 = add add h s1 add add ch get shaK i get shaW i
+    s0 = xor xor rotr a 2 rotr a 13 rotr a 22
+    maj = xor xor and a b and a c and b c
+    t2 = add s0 maj
+    h = g
+    g = f
+    f = e
+    e = add d t1
+    d = c
+    c = b
+    b = a
+    a = add t1 t2
+  end
+  put shaH 0 add get shaH 0 a
+  put shaH 1 add get shaH 1 b
+  put shaH 2 add get shaH 2 c
+  put shaH 3 add get shaH 3 d
+  put shaH 4 add get shaH 4 e
+  put shaH 5 add get shaH 5 f
+  put shaH 6 add get shaH 6 g
+  put shaH 7 add get shaH 7 h
+end
+
+fn sha256_push_byte bt uchar to void
+  bpos = get shaSt 0
+  put shaBlk bpos bt
+  bpos = add bpos 1
+  put shaSt 1 add get shaSt 1 1
+  if eq bpos 64
+    sha256_load_blk
+    sha256_compress_w
+    bpos = 0
+  end
+  put shaSt 0 bpos
+end
+
+fn sha256_final to void
+  bpos = get shaSt 0
+  tot = get shaSt 1
+  put shaBlk bpos uchar 128
+  p = add bpos 1
+  if gt p 56
+    while lt p 64 bound 64
+      put shaBlk p uchar 0
+      p = add p 1
+    end
+    sha256_load_blk
+    sha256_compress_w
+    p = 0
+  end
+  while lt p 56 bound 64
+    put shaBlk p uchar 0
+    p = add p 1
+  end
+  bits = mul tot 8
+  for i ulong 8
+    sh = mul sub 7 i 8
+    put shaBlk add 56 i uchar and shr bits sh 255
+  end
+  sha256_load_blk
+  sha256_compress_w
+  for i ulong 8
+    v = get shaH i
+    o = mul i 4
+    put shaOut o uchar and shr v 24 255
+    put shaOut add o 1 uchar and shr v 16 255
+    put shaOut add o 2 uchar and shr v 8 255
+    put shaOut add o 3 uchar and v 255
+  end
+end
+
+fn sha256_hash_sp2 n ulong to void
+  sha256_reset
+  pos = ulong 0
+  while le add pos 64 n bound 8192
+    for i ulong 16
+      p = add pos mul i 4
+      w0 = shl uint get g_sp2 p 24
+      w1 = shl uint get g_sp2 add p 1 16
+      w2 = shl uint get g_sp2 add p 2 8
+      w3 = uint get g_sp2 add p 3
+      put shaW i or or w0 w1 or w2 w3
+    end
+    sha256_compress_w
+    pos = add pos 64
+  end
+  put shaSt 1 pos
+  put shaSt 0 0
+  while lt pos n bound 64
+    sha256_push_byte get g_sp2 pos
+    pos = add pos 1
+  end
+  sha256_final
+end
+
+fn sha256_hash_tok n ulong to void
+  sha256_reset
+  pos = ulong 0
+  while le add pos 64 n bound 512
+    for i ulong 16
+      p = add pos mul i 4
+      w0 = shl uint get g_tok p 24
+      w1 = shl uint get g_tok add p 1 16
+      w2 = shl uint get g_tok add p 2 8
+      w3 = uint get g_tok add p 3
+      put shaW i or or w0 w1 or w2 w3
+    end
+    sha256_compress_w
+    pos = add pos 64
+  end
+  put shaSt 1 pos
+  put shaSt 0 0
+  while lt pos n bound 64
+    sha256_push_byte get g_tok pos
+    pos = add pos 1
+  end
+  sha256_final
+end
+
+fn sha256_hash_man n ulong to void
+  sha256_reset
+  pos = ulong 0
+  while le add pos 64 n bound 4096
+    for i ulong 16
+      p = add pos mul i 4
+      w0 = shl uint get g_man p 24
+      w1 = shl uint get g_man add p 1 16
+      w2 = shl uint get g_man add p 2 8
+      w3 = uint get g_man add p 3
+      put shaW i or or w0 w1 or w2 w3
+    end
+    sha256_compress_w
+    pos = add pos 64
+  end
+  put shaSt 1 pos
+  put shaSt 0 0
+  while lt pos n bound 64
+    sha256_push_byte get g_man pos
+    pos = add pos 1
+  end
+  sha256_final
+end
+
+fn sha256_selftest to bool
+  sha256_reset
+  sha256_push_byte uchar 97
+  sha256_push_byte uchar 98
+  sha256_push_byte uchar 99
+  sha256_final
+  if or ne get shaOut 0 uchar 0xba ne get shaOut 1 uchar 0x78
+    ret false
+  end
+  if or ne get shaOut 2 uchar 0x16 ne get shaOut 3 uchar 0xbf
+    ret false
+  end
+  if or ne get shaOut 28 uchar 0xf2 ne get shaOut 29 uchar 0x00
+    ret false
+  end
+  if or ne get shaOut 30 uchar 0x15 ne get shaOut 31 uchar 0xad
+    ret false
+  end
+  ret true
+end
+
+note =========================================================================
+note String, Hex, Decimal, and CLI Parsing Helpers
+note =========================================================================
+
+fn arg_load idx ulong to ulong
+  r = argread idx g_arg 0 512
+  if le r long 0
+    ret 0
+  end
+  ret ulong r
+end
+
+fn arg_eq alen ulong t view uchar * to bool
+  if ne alen len t
+    ret false
+  end
+  i = ulong 0
+  while lt i alen bound 512
+    if ne get g_arg i get t i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn set_path_from_arg alen ulong to void
+  i = ulong 0
+  while lt i alen bound 512
+    put g_path i get g_arg i
+    i = add i 1
+  end
+  put g_path_n 0 alen
+end
+
+fn set_path_from_text t view uchar * to void
+  ln = len t
+  i = ulong 0
+  while lt i ln bound 512
+    put g_path i get t i
+    i = add i 1
+  end
+  put g_path_n 0 ln
+end
+
+fn hex_val ch uchar to long
+  if and ge ch uchar 48 le ch uchar 57
+    ret sub long ch 48
+  end
+  if and ge ch uchar 97 le ch uchar 102
+    ret add 10 sub long ch 97
+  end
+  if and ge ch uchar 65 le ch uchar 70
+    ret add 10 sub long ch 65
+  end
+  ret -1
+end
+
+fn parse_u64_arg alen ulong to bool
+  if eq alen 0
+    ret false
+  end
+  if and ge alen 3 and eq get g_arg 0 uchar 48 eq get g_arg 1 uchar 120
+    if gt alen 18
+      ret false
+    end
+    v = ulong 0
+    i = ulong 2
+    while lt i alen bound 20
+      hv = hex_val get g_arg i
+      if lt hv 0
+        ret false
+      end
+      v = or shl v 4 ulong hv
+      i = add i 1
+    end
+    put g_wt_bits 0 v
+    ret true
+  end
+  if gt alen 20
+    ret false
+  end
+  v = ulong 0
+  i = ulong 0
+  while lt i alen bound 24
+    ch = get g_arg i
+    if or lt ch uchar 48 gt ch uchar 57
+      ret false
+    end
+    d = ulong sub ch uchar 48
+    if gt v 1844674407370955161
+      ret false
+    end
+    if and eq v 1844674407370955161 gt d 5
+      ret false
+    end
+    v = add mul v 10 d
+    i = add i 1
+  end
+  put g_wt_bits 0 v
+  ret true
+end
+
+note Parse 64-hex ASCII SHA-256 from g_arg[0..alen) into g_tmp_sha[0..32)
+fn parse_sha64_arg alen ulong to bool
+  if ne alen 64
+    ret false
+  end
+  for i ulong 32
+    hi = hex_val get g_arg mul i 2
+    lo = hex_val get g_arg add mul i 2 1
+    if or lt hi 0 lt lo 0
+      ret false
+    end
+    put g_tmp_sha i uchar or shl ulong hi 4 ulong lo
+  end
+  ret true
+end
+
+fn parse_sha64_text t view uchar * to bool
+  if ne len t 64
+    ret false
+  end
+  for i ulong 32
+    hi = hex_val get t mul i 2
+    lo = hex_val get t add mul i 2 1
+    if or lt hi 0 lt lo 0
+      ret false
+    end
+    put g_tmp_sha i uchar or shl ulong hi 4 ulong lo
+  end
+  ret true
+end
+
+fn parse_accum_mode alen ulong to ulong
+  if arg_eq alen view s_acc_f64
+    ret ACC_F64
+  end
+  if arg_eq alen view s_acc_q28
+    ret ACC_Q28
+  end
+  if arg_eq alen view s_acc_dual
+    ret ACC_DUAL
+  end
+  if eq alen 1
+    ch = get g_arg 0
+    if eq ch uchar 49
+      ret ACC_F64
+    end
+    if eq ch uchar 50
+      ret ACC_Q28
+    end
+    if eq ch uchar 51
+      ret ACC_DUAL
+    end
+  end
+  ret 0
+end
+
+note =========================================================================
+note Exact Bit-Level IEEE-754 f64 -> Outward-Rounded Q28 [lo, hi] (Zero Float Ops)
+note =========================================================================
+
+note Converts raw IEEE-754 f64 bit pattern u into exact outward-rounded Q28 [lo, hi] in g_q28_res.
+note Returns: 0 OK, 67 INVALID_INPUT (NaN/Inf/negative), 66 INCONCLUSIVE_RANGE (> Q28_SAFE_MAX).
+note require_nonneg=true rejects negative non-zero values; reject_neg_zero=true rejects -0.0.
+fn f64_bits_to_q28 u ulong require_nonneg bool reject_neg_zero bool to int
+  sign = shr u 63
+  exp = and shr u 52 2047
+  frac = and u ulong 0x000fffffffffffff
+  if eq exp 2047
+    ret RC_BAD_WEIGHT
+  end
+  if and eq exp 0 eq frac 0
+    if and reject_neg_zero eq sign 1
+      ret RC_BAD_WEIGHT
+    end
+    put g_q28_res 0 long 0
+    put g_q28_res 1 long 0
+    ret RC_OK
+  end
+  if and require_nonneg eq sign 1
+    ret RC_BAD_WEIGHT
+  end
+  if eq exp 0
+    note Subnormal: 0 < |x| * 2^28 < 1
+    if eq sign 0
+      put g_q28_res 0 long 0
+      put g_q28_res 1 long 1
+    else
+      put g_q28_res 0 long -1
+      put g_q28_res 1 long 0
+    end
+    ret RC_OK
+  end
+  m = or frac ulong 0x0010000000000000
+  s = sub long exp 1047
+  if ge s long 0
+    if ge s long 11
+      ret RC_RANGE
+    end
+    q = shl m ulong s
+    if gt q Q28_SAFE_MAX
+      ret RC_RANGE
+    end
+    if eq sign 0
+      put g_q28_res 0 long q
+      put g_q28_res 1 long q
+    else
+      put g_q28_res 0 neg long q
+      put g_q28_res 1 neg long q
+    end
+    ret RC_OK
+  end
+  r = ulong neg s
+  if ge r 53
+    if eq sign 0
+      put g_q28_res 0 long 0
+      put g_q28_res 1 long 1
+    else
+      put g_q28_res 0 long -1
+      put g_q28_res 1 long 0
+    end
+    ret RC_OK
+  end
+  qlo = shr m r
+  mask = sub shl ulong 1 r 1
+  qhi = qlo
+  if ne and m mask 0
+    qhi = add qlo 1
+  end
+  if gt qhi Q28_SAFE_MAX
+    ret RC_RANGE
+  end
+  if eq sign 0
+    put g_q28_res 0 long qlo
+    put g_q28_res 1 long qhi
+  else
+    put g_q28_res 0 neg long qhi
+    put g_q28_res 1 neg long qlo
+  end
+  ret RC_OK
+end
+
+note Parse weight string in g_arg[0..alen) into g_wt_bits[0] (canonical f64 bits) and g_q28_res[0..1].
+note Rejects NaN, +/-Inf, negative weights, or malformed text with RC_BAD_WEIGHT (67).
+fn parse_weight_arg alen ulong to int
+  if eq alen 0
+    ret RC_BAD_WEIGHT
+  end
+  if or arg_eq alen view s_nan1 or arg_eq alen view s_nan2 arg_eq alen view s_nan3
+    ret RC_BAD_WEIGHT
+  end
+  if or arg_eq alen view s_inf1 or arg_eq alen view s_inf2 arg_eq alen view s_inf3
+    ret RC_BAD_WEIGHT
+  end
+  if or arg_eq alen view s_inf4 or arg_eq alen view s_inf5 arg_eq alen view s_inf6
+    ret RC_BAD_WEIGHT
+  end
+  if and eq alen 18 and eq get g_arg 0 uchar 48 eq get g_arg 1 uchar 120
+    if not parse_u64_arg alen
+      ret RC_BAD_WEIGHT
+    end
+    u = get g_wt_bits 0
+    if eq u ulong 0x8000000000000000
+      u = 0
+      put g_wt_bits 0 0
+    end
+    rc = f64_bits_to_q28 u true false
+    if ne rc RC_OK
+      ret RC_BAD_WEIGHT
+    end
+    ret RC_OK
+  end
+  pos = ulong 0
+  is_neg = false
+  c0 = get g_arg 0
+  if eq c0 uchar 45
+    is_neg = true
+    pos = 1
+  else
+    if eq c0 uchar 43
+      pos = 1
+    end
+  end
+  if ge pos alen
+    ret RC_BAD_WEIGHT
+  end
+  ip = ulong 0
+  fp = ulong 0
+  fpow = 1.0f64
+  seen_dot = false
+  seen_dig = false
+  fdigs = ulong 0
+  while lt pos alen bound 64
+    ch = get g_arg pos
+    if eq ch uchar 46
+      if seen_dot
+        ret RC_BAD_WEIGHT
+      end
+      seen_dot = true
+    else
+      if or lt ch uchar 48 gt ch uchar 57
+        ret RC_BAD_WEIGHT
+      end
+      seen_dig = true
+      d = ulong sub ch uchar 48
+      if not seen_dot
+        if gt ip 1000000000
+          ret RC_BAD_WEIGHT
+        end
+        ip = add mul ip 10 d
+      else
+        if lt fdigs 15
+          fp = add mul fp 10 d
+          fpow = mul fpow 10.0f64
+          fdigs = add fdigs 1
+        end
+      end
+    end
+    pos = add pos 1
+  end
+  if not seen_dig
+    ret RC_BAD_WEIGHT
+  end
+  if and is_neg or gt ip 0 gt fp 0
+    ret RC_BAD_WEIGHT
+  end
+  v = add f64 ip div f64 fp fpow
+  u = bitcast ulong v
+  if eq u ulong 0x8000000000000000
+    u = 0
+  end
+  put g_wt_bits 0 u
+  rc = f64_bits_to_q28 u true false
+  if ne rc RC_OK
+    ret RC_BAD_WEIGHT
+  end
+  ret RC_OK
+end
+
+note =========================================================================
+note Little-Endian Helpers & Live File Validators (.sp2 and OLLMBPE1)
+note =========================================================================
+
+fn sp2_u64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get g_sp2 add off k mul k 8
+  end
+  ret v
+end
+
+fn tok_u64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get g_tok add off k mul k 8
+  end
+  ret v
+end
+
+fn man_put_u32 off ulong v ulong to void
+  for k ulong 4
+    put g_man add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn man_put_u64 off ulong v ulong to void
+  for k ulong 8
+    put g_man add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn man_get_u32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get g_man add off k mul k 8
+  end
+  ret v
+end
+
+fn man_get_u64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get g_man add off k mul k 8
+  end
+  ret v
+end
+
+fn fnv_sp2 h ulong off ulong n ulong to ulong
+  x = h
+  i = ulong 0
+  while lt i n bound 524288
+    x = mul xor x ulong get g_sp2 add off i FNV_PRIME
+    i = add i 1
+  end
+  ret x
+end
+
+fn fnv_tok h ulong off ulong n ulong to ulong
+  x = h
+  i = ulong 0
+  while lt i n bound 32768
+    x = mul xor x ulong get g_tok add off i FNV_PRIME
+    i = add i 1
+  end
+  ret x
+end
+
+note Load & verify live OLLMBPE1 tokenizer at g_path; stores SHA-256 in shaOut.
+note Returns 0 on valid BPE1, 60 on format error, 70 on I/O.
+fn load_and_verify_tok to int
+  fd = fopen g_path 0 get g_path_n 0 0 0
+  if lt fd long 0
+    ret RC_IO
+  end
+  tot = ulong 0
+  while lt tot 32768 bound 128
+    r = read int fd g_tok tot sub 32768 tot
+    if lt r long 0
+      cl = fclose int fd
+      ret RC_IO
+    end
+    if eq r long 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  cl = fclose int fd
+  if or lt tot 24 gt tot 15384
+    ret RC_BAD_FMT
+  end
+  if ne tok_u64 0 BPE1_MAG
+    ret RC_BAD_FMT
+  end
+  vm = tok_u64 8
+  if or lt vm 257 gt vm 4096
+    ret RC_BAD_FMT
+  end
+  if ne tot add 24 mul 4 sub vm 256
+    ret RC_BAD_FMT
+  end
+  if ne fnv_tok FNV_BASIS 24 sub tot 24 tok_u64 16
+    ret RC_BAD_FMT
+  end
+  sha256_hash_tok tot
+  ret RC_OK
+end
+
+note Verify OLLMSP02 buffer g_sp2[0..tot) against exp_base_h (if chk_base=true).
+note Populates g_sp_info[0..6] and shaOut (SHA-256 over full file).
+note Returns 0 OK, 60 bad format, 61 Merkle FNV-64 tamper, 62 base_h mismatch.
+fn verify_sp2_buf tot ulong exp_base_h ulong chk_base bool to int
+  if lt tot SP2_HDR
+    ret RC_BAD_FMT
+  end
+  if ne sp2_u64 0 SP2_MAG
+    ret RC_BAD_FMT
+  end
+  if ne fnv_sp2 FNV_BASIS 0 72 sp2_u64 72
+    ret RC_SP2_TAMPER
+  end
+  bh = sp2_u64 8
+  l = sp2_u64 16
+  d = sp2_u64 24
+  fexp = sp2_u64 32
+  sid = sp2_u64 40
+  qbits = sp2_u64 48
+  pbytes = sp2_u64 56
+  pay_fnv = sp2_u64 64
+  if or eq l 0 or eq d 0 or eq fexp 0 gt fexp SP2_MAXF
+    ret RC_BAD_FMT
+  end
+  if and ne qbits 64 ne qbits 4
+    ret RC_BAD_FMT
+  end
+  nw = mul fexp d
+  exp_pb = mul d 8
+  if eq qbits 64
+    exp_pb = add exp_pb mul nw 8
+  else
+    exp_pb = add exp_pb mul div add nw 31 32 20
+  end
+  if or ne pbytes exp_pb ne tot add SP2_HDR pbytes
+    ret RC_BAD_FMT
+  end
+  if ne fnv_sp2 FNV_BASIS SP2_HDR pbytes pay_fnv
+    ret RC_SP2_TAMPER
+  end
+  if and chk_base ne bh exp_base_h
+    ret RC_BASE_MIS
+  end
+  sha256_hash_sp2 tot
+  put g_sp_info 0 bh
+  put g_sp_info 1 l
+  put g_sp_info 2 d
+  put g_sp_info 3 fexp
+  put g_sp_info 4 sid
+  put g_sp_info 5 qbits
+  put g_sp_info 6 pbytes
+  ret RC_OK
+end
+
+note Read file at g_path into g_sp2, return byte length in g_wt_bits[0], rc=0 or 70/60.
+fn read_sp2_file to int
+  fd = fopen g_path 0 get g_path_n 0 0 0
+  if lt fd long 0
+    ret RC_IO
+  end
+  tot = ulong 0
+  while lt tot 524288 bound 1024
+    r = read int fd g_sp2 tot sub 524288 tot
+    if lt r long 0
+      cl = fclose int fd
+      ret RC_IO
+    end
+    if eq r long 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  cl = fclose int fd
+  put g_wt_bits 0 tot
+  ret RC_OK
+end
+
+note =========================================================================
+note Canonical (sid, strand_sha256) Ordering & OMLOOM01 Serialization / Verification
+note =========================================================================
+
+note Compare strand entries a and b by (sid, strand_sha256):
+note Returns -1 if a < b, 0 if equal, +1 if a > b.
+fn cmp_entry a ulong b ulong to long
+  sa = get g_sid a
+  sb = get g_sid b
+  if lt sa sb
+    ret -1
+  end
+  if gt sa sb
+    ret 1
+  end
+  ba = mul a 32
+  bb = mul b 32
+  for i ulong 32
+    ca = get g_ssha add ba i
+    cb = get g_ssha add bb i
+    if lt ca cb
+      ret -1
+    end
+    if gt ca cb
+      ret 1
+    end
+  end
+  ret 0
+end
+
+note Sort g_ord[0..k) strictly ascending by (sid, strand_sha256).
+note Returns 0 OK (stores tie count in g_mh[4]), or 71 if duplicate (sid, strand_sha256) found.
+fn sort_entries_canonical k ulong to int
+  i = ulong 0
+  while lt i k bound 2048
+    put g_ord i i
+    i = add i 1
+  end
+  i = ulong 1
+  while lt i k bound 2048
+    key = get g_ord i
+    j = i
+    while gt j 0 bound 2048
+      prev = get g_ord sub j 1
+      c = cmp_entry prev key
+      if eq c 0
+        ret RC_MAN_TAMPER
+      end
+      if gt c 0
+        put g_ord j prev
+        j = sub j 1
+      else
+        break
+      end
+    end
+    put g_ord j key
+    i = add i 1
+  end
+  ties = ulong 0
+  i = ulong 1
+  while lt i k bound 2048
+    p0 = get g_ord sub i 1
+    p1 = get g_ord i
+    c = cmp_entry p0 p1
+    if ge c 0
+      ret RC_MAN_TAMPER
+    end
+    if eq get g_sid p0 get g_sid p1
+      ties = add ties 1
+    end
+    i = add i 1
+  end
+  put g_mh 4 ties
+  ret RC_OK
+end
+
+note Serialize g_mh + g_tok_sha/rtr/pol/evd + sorted g_ord[0..k) entries into g_man,
+note compute manifest_sha256 into g_man[160+64*k .. 192+64*k) and g_man_sha[0..32).
+fn serialize_manifest k ulong to void
+  man_put_u64 0 OMLOOM01_MAG
+  man_put_u32 8 OMLOOM01_VER
+  man_put_u32 12 k
+  man_put_u32 16 get g_mh 1
+  man_put_u32 20 get g_mh 2
+  man_put_u64 24 get g_mh 3
+  for i ulong 32
+    put g_man add 32 i get g_tok_sha i
+    put g_man add 64 i get g_rtr_sha i
+    put g_man add 96 i get g_pol_sha i
+    put g_man add 128 i get g_evd_sha i
+  end
+  s = ulong 0
+  while lt s k bound 2048
+    idx = get g_ord s
+    off = add OMLOOM01_HDR mul s OMLOOM01_REC
+    man_put_u64 off get g_sid idx
+    sb = mul idx 32
+    for b ulong 32
+      put g_man add off add 8 b get g_ssha add sb b
+    end
+    man_put_u64 add off 40 get g_wf64 idx
+    man_put_u64 add off 48 ulong get g_wlo idx
+    man_put_u64 add off 56 ulong get g_whi idx
+    s = add s 1
+  end
+  body_len = add OMLOOM01_HDR mul k OMLOOM01_REC
+  sha256_hash_man body_len
+  for i2 ulong 32
+    bt = get shaOut i2
+    put g_man add body_len i2 bt
+    put g_man_sha i2 bt
+  end
+  put g_man_len 0 add body_len 32
+end
+
+note Verify a single manifest strand record at slot s (g_man offset off):
+note Checks weights (no NaN/Inf, no -0.0, non-negative, lo <= hi, Q28 encloses f64 bits).
+note Returns 0 OK or 67 INVALID_INPUT.
+fn verify_record_weight s ulong off ulong to int
+  wf = man_get_u64 add off 40
+  wlo = long man_get_u64 add off 48
+  whi = long man_get_u64 add off 56
+  if or lt wlo long 0 gt wlo whi
+    ret RC_BAD_WEIGHT
+  end
+  if gt ulong whi Q28_SAFE_MAX
+    ret RC_BAD_WEIGHT
+  end
+  rc = f64_bits_to_q28 wf true true
+  if ne rc RC_OK
+    ret RC_BAD_WEIGHT
+  end
+  fylo = get g_q28_res 0
+  fyhi = get g_q28_res 1
+  if or gt wlo fylo lt whi fyhi
+    ret RC_BAD_WEIGHT
+  end
+  put g_wf64 s wf
+  put g_wlo s wlo
+  put g_whi s whi
+  ret RC_OK
+end
+
+note Verify canonical strict ascending order of g_sid[0..k), g_ssha[0..k) already loaded from g_man.
+note Returns 0 OK (sets g_mh[4] = shared_sid_ties) or 71 if unsorted or duplicate.
+fn verify_canonical_order k ulong to int
+  ties = ulong 0
+  i = ulong 1
+  while lt i k bound 2048
+    c = cmp_entry sub i 1 i
+    if ge c 0
+      ret RC_MAN_TAMPER
+    end
+    if eq get g_sid sub i 1 get g_sid i
+      ties = add ties 1
+    end
+    i = add i 1
+  end
+  put g_mh 4 ties
+  ret RC_OK
+end
+
+note Full OMLOOM01 binary verifier over g_man[0..tot).
+note Checks magic, version, flags, exact length, SHA-256, accum_mode, base_h, tok_sha,
+note strict canonical (sid, strand_sha256) order, and all weight invariants.
+fn verify_manifest_buf tot ulong chk_base bool exp_bh ulong chk_tok bool to int
+  if lt tot 192
+    ret RC_MAN_TAMPER
+  end
+  if ne man_get_u64 0 OMLOOM01_MAG
+    ret RC_MAN_TAMPER
+  end
+  if ne man_get_u32 8 OMLOOM01_VER
+    ret RC_MAN_TAMPER
+  end
+  k = man_get_u32 12
+  if gt k OMLOOM01_MAXK
+    ret RC_MAN_TAMPER
+  end
+  body_len = add OMLOOM01_HDR mul k OMLOOM01_REC
+  if ne tot add body_len 32
+    ret RC_MAN_TAMPER
+  end
+  if ne man_get_u32 20 0
+    ret RC_MAN_TAMPER
+  end
+  acc = man_get_u32 16
+  if or lt acc ACC_F64 gt acc ACC_DUAL
+    ret RC_BAD_WEIGHT
+  end
+  sha256_hash_man body_len
+  for i ulong 32
+    if ne get shaOut i get g_man add body_len i
+      ret RC_MAN_TAMPER
+    end
+    put g_man_sha i get shaOut i
+  end
+  bh = man_get_u64 24
+  if and chk_base ne bh exp_bh
+    ret RC_BASE_MIS
+  end
+  for i2 ulong 32
+    bt = get g_man add 32 i2
+    put g_tok_sha i2 bt
+    put g_rtr_sha i2 get g_man add 64 i2
+    put g_pol_sha i2 get g_man add 96 i2
+    put g_evd_sha i2 get g_man add 128 i2
+    if and chk_tok ne bt get g_exp_tok i2
+      ret RC_TOK_MIS
+    end
+  end
+  put g_mh 0 k
+  put g_mh 1 acc
+  put g_mh 2 0
+  put g_mh 3 bh
+  s = ulong 0
+  while lt s k bound 2048
+    off = add OMLOOM01_HDR mul s OMLOOM01_REC
+    put g_sid s man_get_u64 off
+    sb = mul s 32
+    for b ulong 32
+      put g_ssha add sb b get g_man add off add 8 b
+    end
+    rcw = verify_record_weight s off
+    if ne rcw RC_OK
+      ret rcw
+    end
+    s = add s 1
+  end
+  ret verify_canonical_order k
+end
+
+fn write_manifest_file to bool
+  fd = fopen g_path 0 get g_path_n 0 577 420
+  if lt fd long 0
+    ret false
+  end
+  tot = get g_man_len 0
+  off = ulong 0
+  while lt off tot bound 1024
+    w = write int fd g_man off sub tot off
+    if le w long 0
+      cl = fclose int fd
+      ret false
+    end
+    off = add off ulong w
+  end
+  cl = fclose int fd
+  ret true
+end
+
+fn read_manifest_file to int
+  fd = fopen g_path 0 get g_path_n 0 0 0
+  if lt fd long 0
+    ret RC_IO
+  end
+  tot = ulong 0
+  while lt tot 140000 bound 1024
+    r = read int fd g_man tot sub 140000 tot
+    if lt r long 0
+      cl = fclose int fd
+      ret RC_IO
+    end
+    if eq r long 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  cl = fclose int fd
+  put g_man_len 0 tot
+  ret RC_OK
+end
+
+note =========================================================================
+note CLI Command Handlers: build, verify, inspect
+note =========================================================================
+
+fn copy_tmp_to_tok to void
+  for i ulong 32
+    put g_exp_tok i get g_tmp_sha i
+  end
+end
+
+fn copy_tmp_to_pol to void
+  for i ulong 32
+    put g_pol_sha i get g_tmp_sha i
+  end
+end
+
+fn copy_tmp_to_evd to void
+  for i ulong 32
+    put g_evd_sha i get g_tmp_sha i
+  end
+end
+
+fn copy_tmp_to_rtr to void
+  for i ulong 32
+    put g_rtr_sha i get g_tmp_sha i
+  end
+end
+
+fn zero_rtr to void
+  for i ulong 32
+    put g_rtr_sha i uchar 0
+  end
+end
+
+fn cmd_build na ulong to int
+  if lt na 10
+    wr_stdout view s_err_usage
+    ret RC_BAD_WEIGHT
+  end
+  if ne rem sub na 10 2 0
+    wr_stdout view s_err_usage
+    ret RC_BAD_WEIGHT
+  end
+  k = div sub na 10 2
+  if gt k OMLOOM01_MAXK
+    ret fail_rc RC_BAD_WEIGHT
+  end
+  note argv[3] = base_h
+  al = arg_load 3
+  if not parse_u64_arg al
+    ret fail_rc RC_BAD_WEIGHT
+  end
+  bh = get g_wt_bits 0
+  note argv[5] = expected tok sha64
+  al = arg_load 5
+  if not parse_sha64_arg al
+    ret fail_rc RC_TOK_MIS
+  end
+  copy_tmp_to_tok
+  note argv[4] = tok_path: read, verify BPE1, compare SHA-256 against exp_tok
+  al = arg_load 4
+  set_path_from_arg al
+  rct = load_and_verify_tok
+  if ne rct RC_OK
+    ret fail_rc rct
+  end
+  for ti ulong 32
+    put g_tok_sha ti get shaOut ti
+    if ne get shaOut ti get g_exp_tok ti
+      ret fail_rc RC_TOK_MIS
+    end
+  end
+  note argv[6] = accumulation_mode
+  al = arg_load 6
+  acc = parse_accum_mode al
+  if eq acc 0
+    ret fail_rc RC_BAD_WEIGHT
+  end
+  note argv[7] = policy_sha64
+  al = arg_load 7
+  if not parse_sha64_arg al
+    ret fail_rc RC_BAD_WEIGHT
+  end
+  copy_tmp_to_pol
+  note argv[8] = evidence_root64
+  al = arg_load 8
+  if not parse_sha64_arg al
+    ret fail_rc RC_BAD_WEIGHT
+  end
+  copy_tmp_to_evd
+  note argv[9] = router_sha64 or NONE
+  al = arg_load 9
+  if arg_eq al view s_none
+    zero_rtr
+  else
+    if not parse_sha64_arg al
+      ret fail_rc RC_BAD_WEIGHT
+    end
+    copy_tmp_to_rtr
+  end
+  note Load and validate each (sp2_path, weight) pair
+  s = ulong 0
+  while lt s k bound 2048
+    ai_sp = add 10 mul s 2
+    ai_wt = add ai_sp 1
+    al = arg_load ai_sp
+    set_path_from_arg al
+    rcr = read_sp2_file
+    if ne rcr RC_OK
+      ret fail_rc rcr
+    end
+    rcv = verify_sp2_buf get g_wt_bits 0 bh true
+    if ne rcv RC_OK
+      ret fail_rc rcv
+    end
+    put g_sid s get g_sp_info 4
+    sb = mul s 32
+    for b ulong 32
+      put g_ssha add sb b get shaOut b
+    end
+    al = arg_load ai_wt
+    rcw = parse_weight_arg al
+    if ne rcw RC_OK
+      ret fail_rc rcw
+    end
+    put g_wf64 s get g_wt_bits 0
+    put g_wlo s get g_q28_res 0
+    put g_whi s get g_q28_res 1
+    s = add s 1
+  end
+  put g_mh 0 k
+  put g_mh 1 acc
+  put g_mh 2 0
+  put g_mh 3 bh
+  rcs = sort_entries_canonical k
+  if ne rcs RC_OK
+    ret fail_rc rcs
+  end
+  serialize_manifest k
+  note Self-verify in memory before writing
+  rcm = verify_manifest_buf get g_man_len 0 true bh true
+  if ne rcm RC_OK
+    ret fail_rc rcm
+  end
+  al = arg_load 2
+  set_path_from_arg al
+  if not write_manifest_file
+    ret fail_rc RC_IO
+  end
+  out_reset
+  out_s view s_bld_pre
+  out_u64 k
+  out_s view s_k_acc
+  out_u64 acc
+  out_s view s_k_ties
+  out_u64 get g_mh 4
+  out_s view s_k_bh
+  out_hex64 bh
+  out_s view s_k_tok
+  out_sha_tok
+  out_s view s_k_msha
+  out_sha_man
+  out_s view s_k_bytes
+  out_u64 get g_man_len 0
+  out_s view s_nl
+  out_flush
+  ret RC_OK
+end
+
+note Match verified SP2 (sid in g_sp_info[4], sha in shaOut) against manifest slots 0..k-1
+fn match_sp2_slot k ulong to bool
+  sid = get g_sp_info 4
+  s = ulong 0
+  while lt s k bound 2048
+    if eq get g_matched s uchar 0
+      if eq get g_sid s sid
+        ok = true
+        sb = mul s 32
+        for b ulong 32
+          if ne get g_ssha add sb b get shaOut b
+            ok = false
+          end
+        end
+        if ok
+          put g_matched s uchar 1
+          ret true
+        end
+      end
+    end
+    s = add s 1
+  end
+  ret false
+end
+
+fn cmd_verify na ulong to int
+  if lt na 5
+    wr_stdout view s_err_usage
+    ret RC_BAD_WEIGHT
+  end
+  al = arg_load 2
+  set_path_from_arg al
+  rcr = read_manifest_file
+  if ne rcr RC_OK
+    ret fail_rc rcr
+  end
+  chk_bh = false
+  exp_bh = ulong 0
+  al = arg_load 3
+  if not arg_eq al view s_any
+    if not parse_u64_arg al
+      ret fail_rc RC_BASE_MIS
+    end
+    chk_bh = true
+    exp_bh = get g_wt_bits 0
+  end
+  chk_tok = false
+  al = arg_load 4
+  if not arg_eq al view s_any
+    if not parse_sha64_arg al
+      ret fail_rc RC_TOK_MIS
+    end
+    copy_tmp_to_tok
+    chk_tok = true
+  end
+  rcv = verify_manifest_buf get g_man_len 0 chk_bh exp_bh chk_tok
+  if ne rcv RC_OK
+    ret fail_rc rcv
+  end
+  k = get g_mh 0
+  bh = get g_mh 3
+  nsp = sub na 5
+  sp_checked = ulong 0
+  if gt nsp 0
+    if ne nsp k
+      ret fail_rc RC_MAN_TAMPER
+    end
+    i = ulong 0
+    while lt i k bound 2048
+      put g_matched i uchar 0
+      i = add i 1
+    end
+    i = ulong 0
+    while lt i nsp bound 2048
+      al = arg_load add 5 i
+      set_path_from_arg al
+      rr = read_sp2_file
+      if ne rr RC_OK
+        ret fail_rc rr
+      end
+      rs = verify_sp2_buf get g_wt_bits 0 bh true
+      if ne rs RC_OK
+        ret fail_rc rs
+      end
+      if not match_sp2_slot k
+        ret fail_rc RC_MAN_TAMPER
+      end
+      sp_checked = add sp_checked 1
+      i = add i 1
+    end
+  end
+  out_reset
+  out_s view s_ver_pre
+  out_u64 k
+  out_s view s_k_acc
+  out_u64 get g_mh 1
+  out_s view s_k_ties
+  out_u64 get g_mh 4
+  out_s view s_k_bh
+  out_hex64 bh
+  out_s view s_k_tok
+  out_sha_tok
+  out_s view s_k_msha
+  out_sha_man
+  out_s view s_k_sp2c
+  out_u64 sp_checked
+  out_s view s_nl
+  out_flush
+  ret RC_OK
+end
+
+fn cmd_inspect na ulong to int
+  if lt na 3
+    wr_stdout view s_err_usage
+    ret RC_BAD_WEIGHT
+  end
+  al = arg_load 2
+  set_path_from_arg al
+  rcr = read_manifest_file
+  if ne rcr RC_OK
+    ret fail_rc rcr
+  end
+  rcv = verify_manifest_buf get g_man_len 0 false 0 false
+  if ne rcv RC_OK
+    ret fail_rc rcv
+  end
+  k = get g_mh 0
+  out_reset
+  out_s view s_ins_hdr
+  out_u64 k
+  out_s view s_k_acc
+  out_u64 get g_mh 1
+  out_s view s_k_ties
+  out_u64 get g_mh 4
+  out_s view s_k_bh
+  out_hex64 get g_mh 3
+  out_s view s_k_tok
+  out_sha_tok
+  out_s view s_k_msha
+  out_sha_man
+  out_s view s_nl
+  s = ulong 0
+  while lt s k bound 2048
+    out_s view s_ins_row
+    out_u64 s
+    out_s view s_tab
+    out_u64 get g_sid s
+    out_s view s_tab
+    out_sha_slot s
+    out_s view s_tab
+    out_hex64 get g_wf64 s
+    out_s view s_tab
+    out_i64 get g_wlo s
+    out_s view s_tab
+    out_i64 get g_whi s
+    out_s view s_nl
+    s = add s 1
+  end
+  out_flush
+  ret RC_OK
+end
+
+note =========================================================================
+note Self-Test and Mandatory Negative Controls (Zero Disk Writes)
+note =========================================================================
+
+note Populate a valid 1-strand in-memory OMLOOM01 manifest from live synth.sp2 + TOK_CPU_15.8M
+fn build_live_synth_mem to int
+  set_path_from_text view p_tok_cpu
+  rct = load_and_verify_tok
+  if ne rct RC_OK
+    ret rct
+  end
+  for i ulong 32
+    put g_tok_sha i get shaOut i
+    put g_exp_tok i get shaOut i
+    put g_rtr_sha i uchar 0
+    put g_pol_sha i uchar 0x11
+    put g_evd_sha i uchar 0x22
+  end
+  set_path_from_text view p_sp2_synth
+  rcr = read_sp2_file
+  if ne rcr RC_OK
+    ret rcr
+  end
+  rcs = verify_sp2_buf get g_wt_bits 0 CPU15M_BASE_H true
+  if ne rcs RC_OK
+    ret rcs
+  end
+  put g_sid 0 get g_sp_info 4
+  for b ulong 32
+    put g_ssha b get shaOut b
+  end
+  put g_wf64 0 bitcast ulong 1.0f64
+  put g_wlo 0 long 268435456
+  put g_whi 0 long 268435456
+  put g_mh 0 1
+  put g_mh 1 ACC_DUAL
+  put g_mh 2 0
+  put g_mh 3 CPU15M_BASE_H
+  rco = sort_entries_canonical 1
+  if ne rco RC_OK
+    ret rco
+  end
+  serialize_manifest 1
+  ret RC_OK
+end
+
+fn run_selftest to int
+  if not sha256_selftest
+    ret 90
+  end
+  note Exact f64 -> Q28 checks: 1.0, 0.1, -0.0 canonicalized, NaN rejected
+  if ne f64_bits_to_q28 bitcast ulong 1.0f64 true true RC_OK
+    ret 91
+  end
+  if or ne get g_q28_res 0 long 268435456 ne get g_q28_res 1 long 268435456
+    ret 91
+  end
+  if ne f64_bits_to_q28 bitcast ulong 0.1f64 true true RC_OK
+    ret 92
+  end
+  if or ne get g_q28_res 0 long 26843545 ne get g_q28_res 1 long 26843546
+    ret 92
+  end
+  if ne f64_bits_to_q28 ulong 0x7ff8000000000000 true true RC_BAD_WEIGHT
+    ret 93
+  end
+  if ne f64_bits_to_q28 ulong 0x8000000000000000 true true RC_BAD_WEIGHT
+    ret 93
+  end
+  note Canonical sort + duplicate sid tie-breaking: (102, 0xbb..), (101, 0xff..), (102, 0xaa..)
+  put g_sid 0 102
+  put g_sid 1 101
+  put g_sid 2 102
+  for b ulong 32
+    put g_ssha b uchar 0xbb
+    put g_ssha add 32 b uchar 0xff
+    put g_ssha add 64 b uchar 0xaa
+  end
+  if ne sort_entries_canonical 3 RC_OK
+    ret 94
+  end
+  if or ne get g_ord 0 1 or ne get g_ord 1 2 or ne get g_ord 2 0 ne get g_mh 4 1
+    ret 94
+  end
+  note Live synth.sp2 + TOK_CPU_15.8M in-memory build + verify roundtrip
+  if ne build_live_synth_mem RC_OK
+    ret 95
+  end
+  if ne verify_manifest_buf get g_man_len 0 true CPU15M_BASE_H true RC_OK
+    ret 96
+  end
+  wr_stdout view s_self_pass
+  ret RC_OK
+end
+
+note --neg-tamper-manifest -> rc=71 (1-bit tamper in OMLOOM01 body AND hash both rejected)
+fn run_neg_tamper to int
+  if ne build_live_synth_mem RC_OK
+    ret 90
+  end
+  tot = get g_man_len 0
+  if ne verify_manifest_buf tot true CPU15M_BASE_H true RC_OK
+    ret 91
+  end
+  note Flip 1 bit in manifest body (byte 168: inside strand_sha256)
+  orig = get g_man 168
+  put g_man 168 xor orig uchar 1
+  rc_body = verify_manifest_buf tot true CPU15M_BASE_H true
+  put g_man 168 orig
+  note Flip 1 bit in trailing manifest_sha256 (last byte)
+  last = sub tot 1
+  orig2 = get g_man last
+  put g_man last xor orig2 uchar 1
+  rc_hash = verify_manifest_buf tot true CPU15M_BASE_H true
+  put g_man last orig2
+  if or ne rc_body RC_MAN_TAMPER ne rc_hash RC_MAN_TAMPER
+    ret 92
+  end
+  wr_stdout view s_neg_71a
+  ret RC_MAN_TAMPER
+end
+
+note Helper: write 2 raw unsorted/duplicate entries directly to g_man with VALID manifest_sha256
+fn build_raw_2entry s0 ulong b0 uchar s1 ulong b1 uchar to ulong
+  man_put_u64 0 OMLOOM01_MAG
+  man_put_u32 8 OMLOOM01_VER
+  man_put_u32 12 2
+  man_put_u32 16 ACC_DUAL
+  man_put_u32 20 0
+  man_put_u64 24 CPU15M_BASE_H
+  for i ulong 32
+    put g_man add 32 i get g_exp_tok i
+    put g_man add 64 i uchar 0
+    put g_man add 96 i uchar 0x11
+    put g_man add 128 i uchar 0x22
+  end
+  man_put_u64 160 s0
+  man_put_u64 224 s1
+  for b ulong 32
+    put g_man add 168 b b0
+    put g_man add 232 b b1
+  end
+  wf = bitcast ulong 1.0f64
+  man_put_u64 200 wf
+  man_put_u64 208 ulong 268435456
+  man_put_u64 216 ulong 268435456
+  man_put_u64 264 wf
+  man_put_u64 272 ulong 268435456
+  man_put_u64 280 ulong 268435456
+  body_len = ulong 288
+  sha256_hash_man body_len
+  for h ulong 32
+    put g_man add body_len h get shaOut h
+  end
+  ret 320
+end
+
+note --neg-unsorted-manifest -> rc=71 (reversed sid, reversed tie sha, duplicate pair all rejected)
+fn run_neg_unsorted to int
+  if not parse_sha64_text view h_tok_cpu
+    ret 90
+  end
+  copy_tmp_to_tok
+  note 1. Reversed sid (102 before 101) with valid manifest_sha256
+  tot1 = build_raw_2entry 102 uchar 0xaa 101 uchar 0xbb
+  rc1 = verify_manifest_buf tot1 true CPU15M_BASE_H true
+  note 2. Same sid (102 == 102) with reversed strand_sha256 (0xbb before 0xaa)
+  tot2 = build_raw_2entry 102 uchar 0xbb 102 uchar 0xaa
+  rc2 = verify_manifest_buf tot2 true CPU15M_BASE_H true
+  note 3. Duplicate (sid, strand_sha256) pair (102, 0xaa) twice
+  tot3 = build_raw_2entry 102 uchar 0xaa 102 uchar 0xaa
+  rc3 = verify_manifest_buf tot3 true CPU15M_BASE_H true
+  if or ne rc1 RC_MAN_TAMPER or ne rc2 RC_MAN_TAMPER ne rc3 RC_MAN_TAMPER
+    ret 91
+  end
+  wr_stdout view s_neg_71b
+  ret RC_MAN_TAMPER
+end
+
+note --neg-tok-mismatch -> rc=72 (live TOK_CPU_15.8M passes; live TOK_GB10_156M rejected on CPU anchor)
+fn run_neg_tok_mismatch to int
+  if not parse_sha64_text view h_tok_cpu
+    ret 90
+  end
+  copy_tmp_to_tok
+  if ne build_live_synth_mem RC_OK
+    ret 91
+  end
+  rc_clean = verify_manifest_buf get g_man_len 0 true CPU15M_BASE_H true
+  if ne rc_clean RC_OK
+    ret 92
+  end
+  note Now read live TOK_GB10_156M and embed its real SHA-256 into a freshly hashed manifest
+  set_path_from_text view p_tok_gb10
+  if ne load_and_verify_tok RC_OK
+    ret 93
+  end
+  for i ulong 32
+    put g_tok_sha i get shaOut i
+  end
+  serialize_manifest 1
+  note Verify against CPU_15.8M expected tokenizer anchor -> MUST fail with rc=72
+  rc_mis = verify_manifest_buf get g_man_len 0 true CPU15M_BASE_H true
+  if ne rc_mis RC_TOK_MIS
+    ret 94
+  end
+  wr_stdout view s_neg_72
+  ret RC_TOK_MIS
+end
+
+note --neg-base-mismatch -> rc=62 (live repair.sp2 vs CPU_15.8M AND synth.sp2 vs GB10_156M)
+fn run_neg_base_mismatch to int
+  set_path_from_text view p_sp2_synth
+  if ne read_sp2_file RC_OK
+    ret 90
+  end
+  sz_syn = get g_wt_bits 0
+  rc_clean = verify_sp2_buf sz_syn CPU15M_BASE_H true
+  rc_cross = verify_sp2_buf sz_syn GB10_BASE_H true
+  set_path_from_text view p_sp2_rep
+  if ne read_sp2_file RC_OK
+    ret 91
+  end
+  rc_diff = verify_sp2_buf get g_wt_bits 0 CPU15M_BASE_H true
+  if or ne rc_clean RC_OK or ne rc_diff RC_BASE_MIS ne rc_cross RC_BASE_MIS
+    ret 92
+  end
+  wr_stdout view s_neg_62
+  ret RC_BASE_MIS
+end
+
+note --neg-bad-weight -> rc=67 (NaN, +Inf, -Inf, negative weight, inverted Q28 interval all rejected)
+fn run_neg_bad_weight to int
+  rc_nan  = f64_bits_to_q28 ulong 0x7ff8000000000000 true true
+  rc_pinf = f64_bits_to_q28 ulong 0x7ff0000000000000 true true
+  rc_ninf = f64_bits_to_q28 ulong 0xfff0000000000000 true true
+  rc_neg  = f64_bits_to_q28 bitcast ulong -0.25f64 true true
+  note Also build a freshly hashed manifest with inverted Q28 interval (lo=200 > hi=100)
+  if ne build_live_synth_mem RC_OK
+    ret 90
+  end
+  man_put_u64 208 ulong 200
+  man_put_u64 216 ulong 100
+  sha256_hash_man 224
+  for h ulong 32
+    put g_man add 224 h get shaOut h
+  end
+  rc_inv = verify_manifest_buf 256 true CPU15M_BASE_H true
+  if or ne rc_nan RC_BAD_WEIGHT or ne rc_pinf RC_BAD_WEIGHT or ne rc_ninf RC_BAD_WEIGHT or ne rc_neg RC_BAD_WEIGHT ne rc_inv RC_BAD_WEIGHT
+    ret 91
+  end
+  wr_stdout view s_neg_67
+  ret RC_BAD_WEIGHT
+end
+
+note =========================================================================
+note Main Dispatch
+note =========================================================================
+
+fn main to int
+  sha256_init_k_lo
+  sha256_init_k_hi
+  na = ulong argcnt
+  if lt na 2
+    wr_stdout view s_err_usage
+    ret RC_BAD_WEIGHT
+  end
+  al = arg_load 1
+  if arg_eq al view c_selftest
+    ret run_selftest
+  end
+  if arg_eq al view c_build
+    ret cmd_build na
+  end
+  if arg_eq al view c_verify
+    ret cmd_verify na
+  end
+  if arg_eq al view c_inspect
+    ret cmd_inspect na
+  end
+  if arg_eq al view c_neg_tamp
+    ret run_neg_tamper
+  end
+  if arg_eq al view c_neg_unsort
+    ret run_neg_unsorted
+  end
+  if arg_eq al view c_neg_tok
+    ret run_neg_tok_mismatch
+  end
+  if arg_eq al view c_neg_base
+    ret run_neg_base_mismatch
+  end
+  if arg_eq al view c_neg_wt
+    ret run_neg_bad_weight
+  end
+  wr_stdout view s_err_usage
+  ret RC_BAD_WEIGHT
+end

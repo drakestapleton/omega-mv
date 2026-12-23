@@ -1,0 +1,1183 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note omega_trace.om -- Pure Seeded-OM-2 Clock-Free Production Observability CLI (~20 KB, zero C/libc)
+note Wire: 24B OMTR01 header + N x 24B clock-free records + 24B OMTRED self-decoding cursor trailer
+note   Record (6 x u32 LE): [req_id, hop_seq, parent_seq, bucket_xy, cache_key_hash, state_sym]
+note Solves simultaneously:
+note   #3 Pipe integrity (0-byte / stub / truncated / digest mismatch -> exit 4) + encode2/decode2 cursor check
+note   #1 False-correlation filter (encode2 with V<91 raw fallback + k=16 local happens-before derangement shuffle)
+note      + Guardrail #2 (DROP-aware causal req_id join) + Guardrail #3 (parent_seq + op 14 bandit orientation)
+note   #2 Passive cache-bug capture (Minimal Distinguishing Continuation MDC 2-line repro)
+note   #4 Deadlock parent_seq cycle (exit 4) & minimal Hall capacity bottleneck (|J| > |N(J)|)
+
+const OT_MAX_REC   ulong 2048
+const OT_MAX_REQ   ulong 1024
+const OT_MAX_MDC   ulong 512
+const OT_MAX_JOBS  ulong 32
+const OT_CALIB_DEF ulong 5714315451691355185
+const OT_RC_FAIL   int 4
+
+global ot_in      uchar 65536
+global ot_in_len  ulong 1
+global ot_out     uchar 16384
+global ot_out_len ulong 1
+global ot_rec_n   ulong 1
+global ot_slots   ulong 1
+global ot_flags   ulong 1
+global ot_calib   ulong 1
+
+note Joined per-request tables (indexed by req_id 0..1023)
+global req_seen   uchar 1024
+global req_has_b  uchar 1024
+global req_bkt    ulong 1024
+global req_sym_a  uchar 1024
+global req_sym_b  uchar 1024
+global req_hop_a  ulong 1024
+global req_hop_b  ulong 1024
+global req_par_a  ulong 1024
+global req_par_b  ulong 1024
+global req_arm_a  uchar 1024
+global req_arm_b  uchar 1024
+
+note Flattened bucket-ordered joined arrays for encode2 & k=16 local shuffle
+global ord_a      uchar 1024
+global ord_b      uchar 1024
+global ord_shuf   uchar 1024
+global ord_bkt    ulong 1024
+global ord_n      ulong 1
+global ot_drops   ulong 1
+
+note Codec bit buffer (up to 4096 bytes = 32768 bits)
+global c_buf      uchar 4096
+global c_cur      ulong 1
+global c_vis      ulong 1
+global c_packed   ulong 1
+
+note Passive MDC cache-key collision table
+global mdc_key    ulong 512
+global mdc_st     ulong 512
+global mdc_cont   ulong 512
+global mdc_req    ulong 512
+global mdc_hop    ulong 512
+global mdc_n      ulong 1
+global mdc_found  ulong 1
+global mdc_a_idx  ulong 1
+global mdc_b_req  ulong 1
+global mdc_b_hop  ulong 1
+global mdc_b_st   ulong 1
+global mdc_b_cont ulong 1
+global mdc_b_key  ulong 1
+
+note Deadlock graph (hop_seq -> parent_seq up to 256 nodes)
+global dl_hop     ulong 256
+global dl_par     ulong 256
+global dl_n       ulong 1
+global dl_vis     uchar 256
+global dl_cyc_h   ulong 1
+
+note Hall capacity bottleneck table
+global hall_mask  ulong 32
+global hall_n     ulong 1
+global hall_jobs  ulong 1
+global hall_slts  ulong 1
+global hall_umsk  ulong 1
+
+note Demo generator staging buffer
+global gen_buf    uchar 65536
+global gen_len    ulong 1
+global gen_mac    ulong 1
+
+text t_hdr_m  "OMTR01"
+text t_trl_m  "OMTRED"
+text t_arg_st "--self-test"
+text t_arg_gd "--gen-demo"
+text t_d_coup "coupled"
+text t_d_ramp "ramp"
+text t_d_drop "drop"
+text t_d_rtry "retry"
+text t_d_mdc  "mdc"
+text t_d_cyc  "cycle"
+text t_d_hall "hall"
+
+text t_st_ok  "OMEGA-TRACE SELF-TEST PASS (8/8): pipe_rc4=OK coupled_blowup=OK ramp_k16_0pct=OK drop_join=OK retry_op14=OK mdc_cache=OK deadlock_rc4=OK hall_4v3=OK\n"
+text t_st_bad "OMEGA-TRACE SELF-TEST FAIL step="
+text t_p_ok   "PIPE=OK records="
+text t_p_j    " joined="
+text t_p_dr   " drops="
+text t_p_vis  "\nCODEC vis="
+text t_p_pk   " packed="
+text t_p_cb   " coupled_bytes="
+text t_p_sb   " local16_shuf_bytes="
+text t_p_bp   " blowup_permille="
+text t_p_vd   "\nVERDICT="
+text t_v_bug  "COUPLED_BUG"
+text t_v_load "SHARED_LOAD_SPIKE"
+text t_v_raw  "RAW_NOISE_V_LT_91"
+text t_p_cs   " CAUSE="
+text t_c_ab   "A->B"
+text t_c_ba   "B->A"
+text t_c_oab  "A->B(OP14)"
+text t_c_oba  "B->A(OP14)"
+text t_c_bid  "BIDIR_NEED_OP14"
+text t_c_none "NONE"
+text t_mdc_1  "\nMDC_CACHE_BUG key=0x"
+text t_mdc_2  " state_a="
+text t_mdc_3  "->cont="
+text t_mdc_4  " req="
+text t_mdc_5  " hop="
+text t_mdc_6  "\nMDC_REPRO     key=0x"
+text t_mdc_7  " state_b="
+text t_mdc_0  "\nMDC_COUNT=0"
+text t_dl_1   "DEADLOCK_CYCLE hop="
+text t_hall_1 "\nHALL_BOTTLENECK jobs="
+text t_hall_2 " > slots="
+text t_hall_3 " mask=0x"
+text t_hall_0 "\nHALL_BOTTLENECK=NONE"
+text t_nl     "\n"
+
+fn oflush to void
+  n = get ot_out_len 0
+  if gt n ulong 0
+    w = write int 1 ot_out ulong 0 n
+    put ot_out_len 0 ulong 0
+  end
+end
+
+fn oput c uchar to void
+  n = get ot_out_len 0
+  if ge n ulong 16000
+    oflush
+    n = ulong 0
+  end
+  put ot_out n c
+  put ot_out_len 0 add n ulong 1
+end
+
+fn ostr s view uchar * to void
+  n = len s
+  i = ulong 0
+  while lt i n bound 512
+    oput get s i
+    i = add i ulong 1
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x ulong 10 ulong 48
+  n = add n ulong 1
+  x = div x ulong 10
+  while gt x ulong 0 bound 24
+    put d n uchar add rem x ulong 10 ulong 48
+    n = add n ulong 1
+    x = div x ulong 10
+  end
+  while gt n ulong 0 bound 24
+    n = sub n ulong 1
+    oput get d n
+  end
+end
+
+fn ohex32 v ulong to void
+  i = ulong 0
+  while lt i ulong 8 bound 8
+    sh = mul sub ulong 7 i ulong 4
+    nib = and shr v sh ulong 15
+    if lt nib ulong 10
+      oput uchar add nib ulong 48
+    else
+      oput uchar add sub nib ulong 10 ulong 97
+    end
+    i = add i ulong 1
+  end
+end
+
+fn mix64 acc ulong b ulong to ulong
+  x = xor acc b
+  lo = and x ulong 2147483647
+  hi = shr x ulong 31
+  ret xor mul lo ulong 2654435761 xor hi ulong 11400714819323198485
+end
+
+fn rd_u16 off ulong to ulong
+  b0 = ulong get ot_in off
+  b1 = ulong get ot_in add off ulong 1
+  ret or b0 shl b1 ulong 8
+end
+
+fn rd_u32 off ulong to ulong
+  lo = rd_u16 off
+  hi = rd_u16 add off ulong 2
+  ret or lo shl hi ulong 16
+end
+
+fn rd_u64 off ulong to ulong
+  lo = rd_u32 off
+  hi = rd_u32 add off ulong 4
+  ret or lo shl hi ulong 32
+end
+
+fn ot_reset_state to void
+  put ord_n 0 ulong 0
+  put ot_drops 0 ulong 0
+  put mdc_n 0 ulong 0
+  put mdc_found 0 ulong 0
+  put dl_n 0 ulong 0
+  put dl_cyc_h 0 ulong 0
+  put hall_n 0 ulong 0
+  put hall_jobs 0 ulong 0
+  put hall_slts 0 ulong 0
+  put hall_umsk 0 ulong 0
+  i = ulong 0
+  while lt i OT_MAX_REQ bound 1024
+    put req_seen i uchar 0
+    put req_has_b i uchar 0
+    put req_sym_a i uchar 0
+    put req_sym_b i uchar 3
+    put req_hop_a i ulong 0
+    put req_hop_b i ulong 0
+    put req_par_a i ulong 0
+    put req_par_b i ulong 0
+    put req_arm_a i uchar 0
+    put req_arm_b i uchar 0
+    i = add i ulong 1
+  end
+end
+
+fn ot_read_stdin to ulong
+  tot = ulong 0
+  while lt tot ulong 65536 bound 65536
+    k = read int 0 ot_in tot sub ulong 65536 tot
+    if le k long 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  put ot_in_len 0 tot
+  ret tot
+end
+
+fn ot_check_magic off ulong pat view uchar * to bool
+  i = ulong 0
+  while lt i ulong 6 bound 6
+    if ne get ot_in add off i get pat i
+      ret false
+    end
+    i = add i ulong 1
+  end
+  ret true
+end
+
+fn ot_compute_mac nbytes ulong to ulong
+  acc = ulong 1469598103934665603
+  i = ulong 0
+  while lt i nbytes bound 65536
+    acc = mix64 acc ulong get ot_in i
+    i = add i ulong 1
+  end
+  ret acc
+end
+
+note Row #3: Strict pipe integrity & self-decoding cursor trailer check (rc != 0 -> exit 4)
+fn ot_validate_wire to ulong
+  n = get ot_in_len 0
+  if lt n ulong 72
+    ret ulong 4
+  end
+  if not ot_check_magic ulong 0 t_hdr_m
+    ret ulong 4
+  end
+  ver = rd_u16 ulong 6
+  if ne ver ulong 1
+    ret ulong 4
+  end
+  cal = rd_u64 ulong 8
+  if eq cal ulong 0
+    ret ulong 4
+  end
+  rcnt = rd_u32 ulong 16
+  if or eq rcnt ulong 0 gt rcnt OT_MAX_REC
+    ret ulong 4
+  end
+  need_body = add ulong 24 mul rcnt ulong 24
+  if ne n add need_body ulong 24
+    ret ulong 4
+  end
+  if not ot_check_magic need_body t_trl_m
+    ret ulong 4
+  end
+  cur = rd_u64 add need_body ulong 8
+  if ne cur need_body
+    ret ulong 4
+  end
+  mac_in = rd_u64 add need_body ulong 16
+  mac_ok = ot_compute_mac need_body
+  if ne mac_in mac_ok
+    ret ulong 4
+  end
+  put ot_rec_n 0 rcnt
+  put ot_calib 0 cal
+  put ot_slots 0 rd_u16 ulong 20
+  put ot_flags 0 rd_u16 ulong 22
+  ret ulong 0
+end
+
+note Row #2: Passive MDC cache-key collision tracker
+fn ot_mdc_ingest key ulong st ulong cont ulong rid ulong hop ulong to void
+  if eq key ulong 0
+    ret
+  end
+  if ne get mdc_found 0 ulong 0
+    ret
+  end
+  n = get mdc_n 0
+  i = ulong 0
+  while lt i n bound 512
+    if eq get mdc_key i key
+      if and ne get mdc_st i st ne get mdc_cont i cont
+        put mdc_found 0 ulong 1
+        put mdc_a_idx 0 i
+        put mdc_b_key 0 key
+        put mdc_b_st 0 st
+        put mdc_b_cont 0 cont
+        put mdc_b_req 0 rid
+        put mdc_b_hop 0 hop
+      end
+      ret
+    end
+    i = add i ulong 1
+  end
+  if lt n OT_MAX_MDC
+    put mdc_key n key
+    put mdc_st n st
+    put mdc_cont n cont
+    put mdc_req n rid
+    put mdc_hop n hop
+    put mdc_n 0 add n ulong 1
+  end
+end
+
+fn ot_dl_add hop ulong par ulong to void
+  if or eq hop ulong 0 eq par ulong 0
+    ret
+  end
+  n = get dl_n 0
+  if lt n ulong 256
+    put dl_hop n hop
+    put dl_par n par
+    put dl_n 0 add n ulong 1
+  end
+end
+
+fn ot_hall_add mask ulong to void
+  n = get hall_n 0
+  if lt n OT_MAX_JOBS
+    put hall_mask n mask
+    put hall_n 0 add n ulong 1
+  end
+end
+
+fn ot_ingest_req off ulong rid ulong role ulong to void
+  bxy = rd_u32 add off ulong 12
+  ssy = rd_u32 add off ulong 20
+  put req_seen rid uchar 1
+  put req_bkt rid and bxy ulong 65535
+  if eq role ulong 0
+    put req_sym_a rid uchar and shr ssy ulong 16 ulong 3
+    put req_hop_a rid rd_u32 add off ulong 4
+    put req_par_a rid rd_u32 add off ulong 8
+    put req_arm_a rid uchar and shr bxy ulong 24 ulong 255
+  else
+    put req_has_b rid uchar 1
+    put req_sym_b rid uchar and shr ssy ulong 16 ulong 3
+    put req_hop_b rid rd_u32 add off ulong 4
+    put req_par_b rid rd_u32 add off ulong 8
+    put req_arm_b rid uchar and shr bxy ulong 24 ulong 255
+  end
+end
+
+fn ot_ingest_one idx ulong to void
+  off = add ulong 24 mul idx ulong 24
+  rid = rd_u32 off
+  bxy = rd_u32 add off ulong 12
+  ssy = rd_u32 add off ulong 20
+  role = and shr bxy ulong 16 ulong 255
+  ot_mdc_ingest rd_u32 add off ulong 16 and ssy ulong 65535 and shr ssy ulong 24 ulong 255 rid rd_u32 add off ulong 4
+  if eq role ulong 2
+    ot_dl_add rd_u32 add off ulong 4 rd_u32 add off ulong 8
+    ret
+  end
+  if eq role ulong 3
+    ot_hall_add and ssy ulong 65535
+    ret
+  end
+  ot_dl_add rd_u32 add off ulong 4 rd_u32 add off ulong 8
+  if ge rid OT_MAX_REQ
+    ret
+  end
+  ot_ingest_req off rid role
+end
+
+fn ot_ingest_all to void
+  ot_reset_state
+  n = get ot_rec_n 0
+  i = ulong 0
+  while lt i n bound 2048
+    ot_ingest_one i
+    i = add i ulong 1
+  end
+end
+
+note Row #4a: Deadlock parent_seq cycle detector (returns 4 on cycle)
+fn ot_dl_find_idx hop ulong to ulong
+  n = get dl_n 0
+  i = ulong 0
+  while lt i n bound 256
+    if eq get dl_hop i hop
+      ret i
+    end
+    i = add i ulong 1
+  end
+  ret ulong 999
+end
+
+fn ot_detect_deadlock to ulong
+  n = get dl_n 0
+  i = ulong 0
+  while lt i n bound 256
+    start_h = get dl_hop i
+    cur = get dl_par i
+    steps = ulong 0
+    while and ne cur ulong 0 lt steps ulong 64 bound 64
+      if eq cur start_h
+        put dl_cyc_h 0 start_h
+        ret ulong 4
+      end
+      ni = ot_dl_find_idx cur
+      if ge ni n
+        break
+      end
+      cur = get dl_par ni
+      steps = add steps ulong 1
+    end
+    i = add i ulong 1
+  end
+  ret ulong 0
+end
+
+note Row #4b: Hall capacity bottleneck witness (checks subsets of competing worker slot masks)
+fn ot_popcnt m ulong to ulong
+  c = ulong 0
+  x = m
+  i = ulong 0
+  while lt i ulong 16 bound 16
+    c = add c and x ulong 1
+    x = shr x ulong 1
+    i = add i ulong 1
+  end
+  ret c
+end
+
+fn ot_detect_hall to void
+  n = get hall_n 0
+  if eq n ulong 0
+    ret
+  end
+  slots = get ot_slots 0
+  if or eq slots ulong 0 gt slots ulong 16
+    slots = ulong 16
+  end
+  slot_lim = sub shl ulong 1 slots ulong 1
+  m = ulong 1
+  while le m slot_lim bound 256
+    jcnt = ulong 0
+    i = ulong 0
+    while lt i n bound 32
+      jm = and get hall_mask i slot_lim
+      if and ne jm ulong 0 eq and jm m jm
+        jcnt = add jcnt ulong 1
+      end
+      i = add i ulong 1
+    end
+    scnt = ot_popcnt m
+    if gt jcnt scnt
+      put hall_jobs 0 jcnt
+      put hall_slts 0 scnt
+      put hall_umsk 0 m
+      ret
+    end
+    m = add m ulong 1
+  end
+end
+
+note Flatten causally joined req_ids grouped by bucket_xy (preserving DROP=3 for missing B)
+fn ot_flatten_joined to void
+  cnt = ulong 0
+  drp = ulong 0
+  b = ulong 0
+  while lt b ulong 16 bound 16
+    r = ulong 0
+    while lt r OT_MAX_REQ bound 1024
+      if and ne get req_seen r uchar 0 eq get req_bkt r b
+        put ord_a cnt get req_sym_a r
+        put ord_b cnt get req_sym_b r
+        put ord_bkt cnt b
+        if eq get req_has_b r uchar 0
+          drp = add drp ulong 1
+        end
+        cnt = add cnt ulong 1
+      end
+      r = add r ulong 1
+    end
+    b = add b ulong 1
+  end
+  put ord_n 0 cnt
+  put ot_drops 0 drp
+end
+
+note Guardrail #1: Local k=16 happens-before derangement shuffle pi(i) = (5*i + 3) mod 16
+fn ot_shuffle_local16 to void
+  n = get ord_n 0
+  w = ulong 0
+  while lt w n bound 1024
+    b0 = get ord_bkt w
+    e = w
+    while and lt e n and lt sub e w ulong 16 eq get ord_bkt e b0 bound 16
+      e = add e ulong 1
+    end
+    span = sub e w
+    if eq span ulong 16
+      i = ulong 0
+      while lt i ulong 16 bound 16
+        pi = and add mul i ulong 5 ulong 3 ulong 15
+        put ord_shuf add w i get ord_b add w pi
+        i = add i ulong 1
+      end
+    else
+      i = ulong 0
+      while lt i span bound 16
+        pi = rem add i ulong 1 span
+        put ord_shuf add w i get ord_b add w pi
+        i = add i ulong 1
+      end
+    end
+    w = e
+  end
+end
+
+note Bit-exact 4-symbol encode2 / decode2 compressor with V < 91 raw fallback
+fn c_addbit bit ulong to void
+  p = get c_cur 0
+  idx = div p ulong 8
+  off = rem p ulong 8
+  if eq off ulong 0
+    put c_buf idx uchar 0
+  end
+  put c_buf idx uchar or ulong get c_buf idx shl bit off
+  put c_cur 0 add p ulong 1
+end
+
+fn c_takebit to ulong
+  p = get c_cur 0
+  put c_cur 0 add p ulong 1
+  ret and shr ulong get c_buf div p ulong 8 rem p ulong 8 ulong 1
+end
+
+fn c_add2 v ulong to void
+  c_addbit and v ulong 1
+  c_addbit and shr v ulong 1 ulong 1
+end
+
+fn c_take2 to ulong
+  b0 = c_takebit
+  b1 = c_takebit
+  ret or b0 shl b1 ulong 1
+end
+
+note Expected partner symbol given A: OK(0)->OK(0), SLOW(1)->SLOW(1), ERR(2)->DROP(3) if drops present else ERR(2)
+fn ot_pred_b a ulong has_drops ulong to ulong
+  if and ne has_drops ulong 0 eq a ulong 2
+    ret ulong 3
+  end
+  ret a
+end
+
+fn ot_calc_vis use_shuf ulong to ulong
+  n = get ord_n 0
+  if eq n ulong 0
+    ret ulong 0
+  end
+  hd = get ot_drops 0
+  m = ulong 0
+  i = ulong 0
+  while lt i n bound 1024
+    a = ulong get ord_a i
+    b = ulong get ord_b i
+    if ne use_shuf ulong 0
+      b = ulong get ord_shuf i
+    end
+    if eq b ot_pred_b a hd
+      m = add m ulong 1
+    end
+    i = add i ulong 1
+  end
+  ret div mul m ulong 255 n
+end
+
+fn ot_get_b idx ulong use_shuf ulong to ulong
+  if ne use_shuf ulong 0
+    ret ulong get ord_shuf idx
+  end
+  ret ulong get ord_b idx
+end
+
+fn ot_enc_pair j ulong use_shuf ulong packed ulong to void
+  hd = get ot_drops 0
+  a0 = ulong get ord_a j
+  a1 = ulong get ord_a add j ulong 1
+  e0 = xor ot_get_b j use_shuf ot_pred_b a0 hd
+  e1 = xor ot_get_b add j ulong 1 use_shuf ot_pred_b a1 hd
+  c_add2 a0
+  c_add2 a1
+  if eq packed ulong 0
+    c_add2 e0
+    c_add2 e1
+    ret
+  end
+  if eq or e0 e1 ulong 0
+    c_addbit ulong 0
+  else
+    c_addbit ulong 1
+    c_add2 e0
+    c_add2 e1
+  end
+end
+
+fn ot_dec_pair_check j ulong use_shuf ulong packed ulong to void
+  hd = get ot_drops 0
+  da0 = c_take2
+  da1 = c_take2
+  de0 = ulong 0
+  de1 = ulong 0
+  if eq packed ulong 0
+    de0 = c_take2
+    de1 = c_take2
+  else
+    if ne c_takebit ulong 0
+      de0 = c_take2
+      de1 = c_take2
+    end
+  end
+  if or ne da0 ulong get ord_a j ne da1 ulong get ord_a add j ulong 1
+    exit OT_RC_FAIL
+  end
+  if ne xor de0 ot_pred_b da0 hd ot_get_b j use_shuf
+    exit OT_RC_FAIL
+  end
+  if ne xor de1 ot_pred_b da1 hd ot_get_b add j ulong 1 use_shuf
+    exit OT_RC_FAIL
+  end
+end
+
+fn ot_encode_run use_shuf ulong packed ulong to ulong
+  n = get ord_n 0
+  put c_cur 0 ulong 16
+  put c_buf 0 uchar 2
+  put c_buf 1 uchar packed
+  i = ulong 0
+  while lt add i ulong 1 n bound 512
+    ot_enc_pair i use_shuf packed
+    i = add i ulong 2
+  end
+  enc_bits = get c_cur 0
+  put c_cur 0 ulong 16
+  j = ulong 0
+  while lt add j ulong 1 n bound 512
+    ot_dec_pair_check j use_shuf packed
+    j = add j ulong 2
+  end
+  if ne get c_cur 0 enc_bits
+    exit OT_RC_FAIL
+  end
+  ret div add enc_bits ulong 7 ulong 8
+end
+
+note Guardrail #3: Causal orientation via parent_seq + op 14 bandit probe
+note Returns: 0=NONE, 1=A->B, 2=B->A, 3=A->B(OP14), 4=B->A(OP14), 5=BIDIR_NEED_OP14
+fn ot_orient_cause to ulong
+  ab = ulong 0
+  ba = ulong 0
+  h_a_bad = ulong 0
+  h_b_bad = ulong 0
+  r = ulong 0
+  while lt r OT_MAX_REQ bound 1024
+    if ne get req_seen r uchar 0
+      if and ne get req_hop_a r ulong 0 eq get req_par_b r get req_hop_a r
+        ab = add ab ulong 1
+      end
+      if and ne get req_hop_b r ulong 0 eq get req_par_a r get req_hop_b r
+        ba = add ba ulong 1
+      end
+      if and eq get req_arm_a r uchar 1 ne get req_sym_b r uchar 0
+        h_a_bad = add h_a_bad ulong 1
+      end
+      if and eq get req_arm_b r uchar 2 ne get req_sym_a r uchar 0
+        h_b_bad = add h_b_bad ulong 1
+      end
+    end
+    r = add r ulong 1
+  end
+  if and gt ab ulong 0 eq ba ulong 0
+    ret ulong 1
+  end
+  if and gt ba ulong 0 eq ab ulong 0
+    ret ulong 2
+  end
+  if and gt ab ulong 0 gt ba ulong 0
+    if gt h_a_bad h_b_bad
+      ret ulong 3
+    end
+    if gt h_b_bad h_a_bad
+      ret ulong 4
+    end
+    ret ulong 5
+  end
+  ret ulong 0
+end
+
+note --- Stream generator helpers (for --gen-demo & --self-test) ---
+fn g_put8 v ulong to void
+  p = get gen_len 0
+  put gen_buf p uchar and v ulong 255
+  put gen_mac 0 mix64 get gen_mac 0 and v ulong 255
+  put gen_len 0 add p ulong 1
+end
+
+fn g_put16 v ulong to void
+  g_put8 v
+  g_put8 shr v ulong 8
+end
+
+fn g_put32 v ulong to void
+  g_put16 v
+  g_put16 shr v ulong 16
+end
+
+fn g_put64 v ulong to void
+  g_put32 v
+  g_put32 shr v ulong 32
+end
+
+fn g_begin rcnt ulong slots ulong to void
+  put gen_len 0 ulong 0
+  put gen_mac 0 ulong 1469598103934665603
+  i = ulong 0
+  while lt i ulong 6 bound 6
+    g_put8 ulong get t_hdr_m i
+    i = add i ulong 1
+  end
+  g_put16 ulong 1
+  g_put64 OT_CALIB_DEF
+  g_put32 rcnt
+  g_put16 slots
+  g_put16 ulong 0
+end
+
+fn g_rec rid ulong hop ulong par ulong bxy ulong ckh ulong ssy ulong to void
+  g_put32 rid
+  g_put32 hop
+  g_put32 par
+  g_put32 bxy
+  g_put32 ckh
+  g_put32 ssy
+end
+
+fn g_end to void
+  cur = get gen_len 0
+  mac = get gen_mac 0
+  i = ulong 0
+  while lt i ulong 6 bound 6
+    g_put8 ulong get t_trl_m i
+    i = add i ulong 1
+  end
+  g_put16 ulong 256
+  g_put64 cur
+  g_put64 mac
+end
+
+fn g_pack_bxy bkt ulong role ulong arm ulong to ulong
+  ret or bkt or shl role ulong 16 shl arm ulong 24
+end
+
+fn g_pack_ssy st ulong sym ulong cont ulong to ulong
+  ret or st or shl sym ulong 16 shl cont ulong 24
+end
+
+fn gen_ab_stream mode ulong to void
+  rcnt = ulong 256
+  if eq mode ulong 2
+    rcnt = ulong 248
+  end
+  g_begin rcnt ulong 4
+  i = ulong 0
+  while lt i ulong 128 bound 128
+    ha = add mul i ulong 2 ulong 1
+    hb = add ha ulong 1
+    sym = and i ulong 1
+    if eq mode ulong 1
+      sym = ulong 0
+      if ge i ulong 64
+        sym = ulong 1
+      end
+    end
+    if and eq mode ulong 2 eq rem i ulong 16 ulong 0
+      g_rec i ha ulong 0 g_pack_bxy ulong 1 ulong 0 ulong 0 ulong 0 g_pack_ssy ulong 0 ulong 2 ulong 0
+    else
+      g_rec i ha ulong 0 g_pack_bxy ulong 1 ulong 0 ulong 0 ulong 0 g_pack_ssy ulong 0 sym ulong 0
+      g_rec i hb ha g_pack_bxy ulong 1 ulong 1 ulong 0 ulong 0 g_pack_ssy ulong 0 sym ulong 0
+    end
+    i = add i ulong 1
+  end
+  g_end
+end
+
+fn gen_coupled to void
+  gen_ab_stream ulong 0
+end
+
+fn gen_ramp to void
+  gen_ab_stream ulong 1
+end
+
+fn gen_drop to void
+  gen_ab_stream ulong 2
+end
+
+fn gen_retry to void
+  g_begin ulong 64 ulong 4
+  i = ulong 0
+  while lt i ulong 32 bound 32
+    ha = add mul i ulong 2 ulong 1
+    hb = add ha ulong 1
+    if eq and i ulong 1 ulong 0
+      g_rec i ha ulong 0 g_pack_bxy ulong 1 ulong 0 ulong 1 ulong 0 g_pack_ssy ulong 0 ulong 1 ulong 0
+      g_rec i hb ha g_pack_bxy ulong 1 ulong 1 ulong 0 ulong 0 g_pack_ssy ulong 0 ulong 1 ulong 0
+    else
+      g_rec i ha hb g_pack_bxy ulong 1 ulong 0 ulong 0 ulong 0 g_pack_ssy ulong 0 ulong 0 ulong 0
+      g_rec i hb ulong 0 g_pack_bxy ulong 1 ulong 1 ulong 2 ulong 0 g_pack_ssy ulong 0 ulong 0 ulong 0
+    end
+    i = add i ulong 1
+  end
+  g_end
+end
+
+fn gen_mdc to void
+  g_begin ulong 4 ulong 4
+  g_rec ulong 1 ulong 10 ulong 0 g_pack_bxy ulong 1 ulong 0 ulong 0 ulong 3735928559 g_pack_ssy ulong 11 ulong 0 ulong 1
+  g_rec ulong 1 ulong 11 ulong 10 g_pack_bxy ulong 1 ulong 1 ulong 0 ulong 0 g_pack_ssy ulong 11 ulong 0 ulong 1
+  g_rec ulong 2 ulong 20 ulong 0 g_pack_bxy ulong 1 ulong 0 ulong 0 ulong 3735928559 g_pack_ssy ulong 22 ulong 0 ulong 2
+  g_rec ulong 2 ulong 21 ulong 20 g_pack_bxy ulong 1 ulong 1 ulong 0 ulong 0 g_pack_ssy ulong 22 ulong 0 ulong 2
+  g_end
+end
+
+fn gen_cycle to void
+  g_begin ulong 3 ulong 4
+  g_rec ulong 1 ulong 101 ulong 103 g_pack_bxy ulong 1 ulong 2 ulong 0 ulong 0 g_pack_ssy ulong 0 ulong 2 ulong 0
+  g_rec ulong 2 ulong 102 ulong 101 g_pack_bxy ulong 1 ulong 2 ulong 0 ulong 0 g_pack_ssy ulong 0 ulong 2 ulong 0
+  g_rec ulong 3 ulong 103 ulong 102 g_pack_bxy ulong 1 ulong 2 ulong 0 ulong 0 g_pack_ssy ulong 0 ulong 2 ulong 0
+  g_end
+end
+
+fn gen_hall to void
+  g_begin ulong 6 ulong 3
+  g_rec ulong 1 ulong 1 ulong 0 g_pack_bxy ulong 1 ulong 0 ulong 0 ulong 0 g_pack_ssy ulong 0 ulong 0 ulong 0
+  g_rec ulong 1 ulong 2 ulong 1 g_pack_bxy ulong 1 ulong 1 ulong 0 ulong 0 g_pack_ssy ulong 0 ulong 0 ulong 0
+  g_rec ulong 2 ulong 3 ulong 0 g_pack_bxy ulong 1 ulong 3 ulong 0 ulong 0 g_pack_ssy ulong 7 ulong 0 ulong 0
+  g_rec ulong 3 ulong 4 ulong 0 g_pack_bxy ulong 1 ulong 3 ulong 0 ulong 0 g_pack_ssy ulong 7 ulong 0 ulong 0
+  g_rec ulong 4 ulong 5 ulong 0 g_pack_bxy ulong 1 ulong 3 ulong 0 ulong 0 g_pack_ssy ulong 7 ulong 0 ulong 0
+  g_rec ulong 5 ulong 6 ulong 0 g_pack_bxy ulong 1 ulong 3 ulong 0 ulong 0 g_pack_ssy ulong 7 ulong 0 ulong 0
+  g_end
+end
+
+fn copy_gen_to_in to void
+  n = get gen_len 0
+  i = ulong 0
+  while lt i n bound 65536
+    put ot_in i get gen_buf i
+    i = add i ulong 1
+  end
+  put ot_in_len 0 n
+end
+
+fn run_analyze_emit emit_text bool to ulong
+  vr = ot_validate_wire
+  if ne vr ulong 0
+    ret ulong 4
+  end
+  ot_ingest_all
+  if ne ot_detect_deadlock ulong 0
+    if emit_text
+      ostr t_dl_1
+      odec get dl_cyc_h 0
+      ostr t_nl
+      oflush
+    end
+    ret ulong 4
+  end
+  ot_detect_hall
+  ot_flatten_joined
+  ot_shuffle_local16
+  vis = ot_calc_vis ulong 0
+  put c_vis 0 vis
+  pk = ulong 0
+  if ge vis ulong 91
+    pk = ulong 1
+  end
+  put c_packed 0 pk
+  cb = ot_encode_run ulong 0 pk
+  sb = ot_encode_run ulong 1 pk
+  bp = ulong 0
+  if and gt sb cb gt cb ulong 0
+    bp = div mul sub sb cb ulong 1000 cb
+  end
+  cs = ot_orient_cause
+  if not emit_text
+    ret ulong 0
+  end
+  ostr t_p_ok
+  odec get ot_rec_n 0
+  ostr t_p_j
+  odec get ord_n 0
+  ostr t_p_dr
+  odec get ot_drops 0
+  ostr t_p_vis
+  odec vis
+  ostr t_p_pk
+  odec pk
+  ostr t_p_cb
+  odec cb
+  ostr t_p_sb
+  odec sb
+  ostr t_p_bp
+  odec bp
+  ostr t_p_vd
+  if eq pk ulong 0
+    ostr t_v_raw
+  else
+    if ge bp ulong 100
+      ostr t_v_bug
+    else
+      ostr t_v_load
+    end
+  end
+  ostr t_p_cs
+  if eq cs ulong 1
+    ostr t_c_ab
+  else
+    if eq cs ulong 2
+      ostr t_c_ba
+    else
+      if eq cs ulong 3
+        ostr t_c_oab
+      else
+        if eq cs ulong 4
+          ostr t_c_oba
+        else
+          if eq cs ulong 5
+            ostr t_c_bid
+          else
+            ostr t_c_none
+          end
+        end
+      end
+    end
+  end
+  if ne get mdc_found 0 ulong 0
+    ai = get mdc_a_idx 0
+    ostr t_mdc_1
+    ohex32 get mdc_key ai
+    ostr t_mdc_2
+    odec get mdc_st ai
+    ostr t_mdc_3
+    odec get mdc_cont ai
+    ostr t_mdc_4
+    odec get mdc_req ai
+    ostr t_mdc_5
+    odec get mdc_hop ai
+    ostr t_mdc_6
+    ohex32 get mdc_b_key 0
+    ostr t_mdc_7
+    odec get mdc_b_st 0
+    ostr t_mdc_3
+    odec get mdc_b_cont 0
+    ostr t_mdc_4
+    odec get mdc_b_req 0
+    ostr t_mdc_5
+    odec get mdc_b_hop 0
+  else
+    ostr t_mdc_0
+  end
+  if gt get hall_jobs 0 ulong 0
+    ostr t_hall_1
+    odec get hall_jobs 0
+    ostr t_hall_2
+    odec get hall_slts 0
+    ostr t_hall_3
+    ohex32 get hall_umsk 0
+  else
+    ostr t_hall_0
+  end
+  ostr t_nl
+  oflush
+  ret ulong 0
+end
+
+fn g_demo_by_id k ulong to void
+  if eq k ulong 0
+    gen_ab_stream ulong 0
+    ret
+  end
+  if eq k ulong 1
+    gen_ab_stream ulong 1
+    ret
+  end
+  if eq k ulong 2
+    gen_ab_stream ulong 2
+    ret
+  end
+  if eq k ulong 3
+    gen_retry
+    ret
+  end
+  if eq k ulong 4
+    gen_mdc
+    ret
+  end
+  if eq k ulong 5
+    gen_cycle
+    ret
+  end
+  gen_hall
+end
+
+fn run_self_test to int
+  put ot_in_len 0 ulong 0
+  if ne ot_validate_wire ulong 4
+    ret int 1
+  end
+  gen_ab_stream ulong 0
+  copy_gen_to_in
+  if or ne run_analyze_emit false ulong 0 le ot_encode_run ulong 1 ulong 1 ot_encode_run ulong 0 ulong 1
+    ret int 2
+  end
+  gen_ab_stream ulong 1
+  copy_gen_to_in
+  if or ne run_analyze_emit false ulong 0 ne ot_encode_run ulong 1 ulong 1 ot_encode_run ulong 0 ulong 1
+    ret int 3
+  end
+  gen_ab_stream ulong 2
+  copy_gen_to_in
+  if or ne run_analyze_emit false ulong 0 or ne get ot_drops 0 ulong 8 le ot_encode_run ulong 1 ulong 1 ot_encode_run ulong 0 ulong 1
+    ret int 4
+  end
+  gen_retry
+  copy_gen_to_in
+  if or ne run_analyze_emit false ulong 0 ne ot_orient_cause ulong 3
+    ret int 5
+  end
+  gen_mdc
+  copy_gen_to_in
+  if or ne run_analyze_emit false ulong 0 ne get mdc_found 0 ulong 1
+    ret int 6
+  end
+  gen_cycle
+  copy_gen_to_in
+  if ne run_analyze_emit false ulong 4
+    ret int 7
+  end
+  gen_hall
+  copy_gen_to_in
+  if or ne run_analyze_emit false ulong 0 or ne get hall_jobs 0 ulong 4 ne get hall_slts 0 ulong 3
+    ret int 8
+  end
+  ostr t_st_ok
+  oflush
+  ret int 0
+end
+
+fn arg_eq buf view uchar * blen ulong pat view uchar * to bool
+  if ne blen len pat
+    ret false
+  end
+  i = ulong 0
+  while lt i blen bound 64
+    if ne get buf i get pat i
+      ret false
+    end
+    i = add i ulong 1
+  end
+  ret true
+end
+
+fn write_gen_stdout to void
+  n = get gen_len 0
+  off = ulong 0
+  while lt off n bound 65536
+    w = write int 1 gen_buf off sub n off
+    if le w long 0
+      break
+    end
+    off = add off ulong w
+  end
+end
+
+fn main to int
+  ab = new uchar 64 0
+  a2 = new uchar 64 0
+  if ge argcnt long 2
+    al = argread ulong 1 ab ulong 0 ulong 64
+    if gt al long 0
+      if arg_eq ab ulong al t_arg_st
+        ret run_self_test
+      end
+      if and arg_eq ab ulong al t_arg_gd ge argcnt long 3
+        al2 = argread ulong 2 a2 ulong 0 ulong 64
+        if gt al2 long 0
+          k = ulong 99
+          if arg_eq a2 ulong al2 t_d_coup
+            k = ulong 0
+          end
+          if arg_eq a2 ulong al2 t_d_ramp
+            k = ulong 1
+          end
+          if arg_eq a2 ulong al2 t_d_drop
+            k = ulong 2
+          end
+          if arg_eq a2 ulong al2 t_d_rtry
+            k = ulong 3
+          end
+          if arg_eq a2 ulong al2 t_d_mdc
+            k = ulong 4
+          end
+          if arg_eq a2 ulong al2 t_d_cyc
+            k = ulong 5
+          end
+          if arg_eq a2 ulong al2 t_d_hall
+            k = ulong 6
+          end
+          if lt k ulong 7
+            g_demo_by_id k
+            write_gen_stdout
+            ret int 0
+          end
+        end
+        ret int 2
+      end
+    end
+  end
+  nr = ot_read_stdin
+  rc = run_analyze_emit true
+  ret int rc
+end

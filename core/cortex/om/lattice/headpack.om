@@ -1,0 +1,239 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Derived from Omega's Pure Seeded-OM-2 omsci_pack_cert_head.om
+note sha256 44bdaedd7664865b9724dfaafce070c1b54f6a94fca03a97413c93438b37e5ad.
+note Kept the row encoder. Split FP64 reads for register limits. Rejected nonfinite inverse scales. Removed output, multiprocessing and CLI.
+const MAGIC_CH6 ulong 0x3130573648434d4f
+const MAGIC_DH4 ulong 0x3130573448444d4f
+const FNV_BASIS ulong 14695981039346656037
+const FNV_PRIME ulong 1099511628211
+global g_cfg ulong 16
+global g_raw uchar 65536
+global g_w f32 5120
+global g_row6 uchar 4096
+global g_row4 uchar 4096
+global g_qtmp uchar 128
+global g_acc f64 4
+fn put_u16_r6 off ulong v ulong to void
+  put g_row6 off uchar and v 255
+  put g_row6 add off 1 uchar and shr v 8 255
+end
+
+fn put_u32_r6 off ulong v ulong to void
+  put g_row6 off uchar and v 255
+  put g_row6 add off 1 uchar and shr v 8 255
+  put g_row6 add off 2 uchar and shr v 16 255
+  put g_row6 add off 3 uchar and shr v 24 255
+end
+
+fn put_u16_r4 off ulong v ulong to void
+  put g_row4 off uchar and v 255
+  put g_row4 add off 1 uchar and shr v 8 255
+end
+
+fn pread_exact fd int pos ulong n ulong to void
+  got = ulong 0
+  while lt got n bound 1024
+    r = pread fd g_raw got sub n got long add pos got
+    if le r 0
+      exit 21
+    end
+    got = add got ulong r
+  end
+end
+
+fn h_f64 p ulong to f32
+  u = ulong 0
+  for k ulong 8
+    u = or u shl ulong get g_raw add p k mul k 8
+  end
+  ret f32 bitcast f64 u
+end
+fn load_row_w fd int r ulong to void
+  d = get g_cfg 1
+  off = get g_cfg 3
+  kind = get g_cfg 4
+  if eq kind 0
+    nbytes = mul d 2
+    pread_exact fd add off mul r nbytes nbytes
+    for j ulong d bound 5120
+      b0 = ulong get g_raw mul j 2
+      b1 = ulong get g_raw add mul j 2 1
+      u = shl or b0 shl b1 8 16
+      put g_w j bitcast f32 uint u
+    end
+  else
+    nbytes = mul d 8
+    pread_exact fd add off mul r nbytes nbytes
+    for j ulong d bound 5120
+      put g_w j h_f64 mul j 8
+    end
+  end
+end
+
+fn round_bf16_u16 x f32 to ulong
+  bits = ulong bitcast uint x
+  rb = add add bits 32767 and shr bits 16 1
+  ret and shr rb 16 65535
+end
+
+fn quant_i6_code w f32 inv_s f32 to uchar
+  v = mul w inv_s
+  qi = int 0
+  if ge v 0.0f32
+    qi = int add v 0.5f32
+  else
+    qi = int sub v 0.5f32
+  end
+  if gt qi 31
+    qi = int 31
+  end
+  if lt qi -31
+    qi = int -31
+  end
+  ret uchar add qi 32
+end
+
+fn quant_i4_code w f32 inv_s f32 to uchar
+  v = mul w inv_s
+  qi = int 0
+  if ge v 0.0f32
+    qi = int add v 0.5f32
+  else
+    qi = int sub v 0.5f32
+  end
+  if gt qi 7
+    qi = int 7
+  end
+  if lt qi -7
+    qi = int -7
+  end
+  ret uchar add qi 8
+end
+
+fn accum_err wv f32 qv f32 to void
+  wf = f64 wv
+  qf = f64 qv
+  df = sub wf qf
+  put g_acc 0 add get g_acc 0 mul df df
+  put g_acc 1 add get g_acc 1 mul wf wf
+  put g_acc 2 add get g_acc 2 mul qf qf
+end
+
+fn pack_4_into_3 pb ulong j0 ulong to void
+  u0 = ulong get g_qtmp j0
+  u1 = ulong get g_qtmp add j0 1
+  u2 = ulong get g_qtmp add j0 2
+  u3 = ulong get g_qtmp add j0 3
+  b0 = or u0 shl and u1 3 6
+  b1 = or shr u1 2 shl and u2 15 4
+  b2 = or shr u2 4 shl u3 2
+  put g_row6 pb uchar and b0 255
+  put g_row6 add pb 1 uchar and b1 255
+  put g_row6 add pb 2 uchar and b2 255
+end
+
+fn pack_6bit_bytes p0 ulong g ulong to void
+  nt = div g 4
+  for t ulong nt bound 32
+    pack_4_into_3 add p0 mul t 3 mul t 4
+  end
+end
+
+fn pack_grp_ch6 gi ulong g ulong qbytes ulong to void
+  base = mul gi g
+  amax = 0.0f32
+  for j ulong g bound 128
+    av = fabs get g_w add base j
+    if gt av amax
+      amax = av
+    end
+  end
+  u16s = round_bf16_u16 div amax 31.0f32
+  put_u16_r6 add qbytes mul gi 2 u16s
+  sb = bitcast f32 uint shl u16s 16
+  inv_s = 0.0f32
+  if gt sb 0.0f32
+    inv_s = div 1.0f32 sb
+    if ge bitcast uint inv_s 2139095040
+      lfail
+    end
+  end
+  for j ulong g bound 128
+    wv = get g_w add base j
+    u = uchar 32
+    if gt sb 0.0f32
+      u = quant_i6_code wv inv_s
+    end
+    put g_qtmp j u
+    accum_err wv mul f32 sub int u 32 sb
+  end
+  pack_6bit_bytes div mul base 6 8 g
+end
+
+fn pack_row_ch6 to void
+  d = get g_cfg 1
+  g = get g_cfg 2
+  ng = div d g
+  qbytes = div mul d 6 8
+  put g_acc 0 0.0f64
+  put g_acc 1 0.0f64
+  put g_acc 2 0.0f64
+  for gi ulong ng bound 128
+    pack_grp_ch6 gi g qbytes
+  end
+  err_f = mul f32 fsqrt get g_acc 0 1.000002f32
+  wn_f = mul f32 add fsqrt get g_acc 1 fsqrt get g_acc 2 1.000002f32
+  meta_off = add qbytes mul ng 2
+  put_u32_r6 meta_off ulong bitcast uint err_f
+  put_u32_r6 add meta_off 4 ulong bitcast uint wn_f
+end
+
+fn pack_4bit_bytes p0 ulong g ulong to void
+  np = div g 2
+  for t ulong np bound 64
+    u0 = ulong get g_qtmp mul t 2
+    u1 = ulong get g_qtmp add mul t 2 1
+    b = or u0 shl u1 4
+    put g_row4 add p0 t uchar and b 255
+  end
+end
+
+fn pack_grp_dh4 gi ulong g ulong qbytes ulong to void
+  base = mul gi g
+  amax = 0.0f32
+  for j ulong g bound 128
+    av = fabs get g_w add base j
+    if gt av amax
+      amax = av
+    end
+  end
+  u16s = round_bf16_u16 div amax 7.0f32
+  put_u16_r4 add qbytes mul gi 2 u16s
+  sb = bitcast f32 uint shl u16s 16
+  inv_s = 0.0f32
+  if gt sb 0.0f32
+    inv_s = div 1.0f32 sb
+    if ge bitcast uint inv_s 2139095040
+      lfail
+    end
+  end
+  for j ulong g bound 128
+    wv = get g_w add base j
+    u = uchar 8
+    if gt sb 0.0f32
+      u = quant_i4_code wv inv_s
+    end
+    put g_qtmp j u
+  end
+  pack_4bit_bytes div base 2 g
+end
+
+fn pack_row_dh4 to void
+  d = get g_cfg 1
+  g = get g_cfg 2
+  ng = div d g
+  qbytes = div d 2
+  for gi ulong ng bound 128
+    pack_grp_dh4 gi g qbytes
+  end
+end
