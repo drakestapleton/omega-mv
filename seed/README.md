@@ -8,13 +8,12 @@ One [Rung-6 manifest](omc/uni/omc-uni.units) builds [both commands](../gpu/tile/
 
 The sample kernel compiled to the same 5,120 bytes on Apple Silicon, AArch64 Linux and x86-64 Linux under QEMU. Execution of this sample on a physical GB10 was `NOT_RUN`.
 
-| Artifact | Bytes | SHA-256 |
-|---|---:|---|
-| `seed/out/omc` (AArch64 Linux) | 3,168,076 | `2c031d80124822333912f555ee2345082ef5f35c9242c6251f15f6b048953e77` |
-| `seed/out/omc-macos` (Apple Silicon) | 3,319,072 | `b9db408008b45550a267656b15b1302ace97cf3ad687cc8edc7a6d3bc63b26fa` |
-| `seed/out/omc-x86_64` (x86-64 Linux) | 4,581,862 | `b35b29b1269a8918ac404605d360151dafa24f5373e2de773f77811074293640` |
-| `seed/omc/omc.om` (Rung-5 source) | 816,010 | `d2b8b98403f255ed94d6341773478432dba1f317ba6fbe3a6e97df492b98a396` |
-| `seed/rung4/om4.bin` | 16,200 | `69c30a419c7d6dc6ed34266159bdc90d27ad98a76ac88b833ac002fa00f4bb77` |
+For current compiler digests, see [the release manifest](../si/release-1.6/SHA256SUMS.txt). To print the exact sizes and digests from a checkout, run these commands at the repository root.
+
+```sh
+wc -c seed/out/omc seed/out/omc-macos seed/out/omc-x86_64 seed/omc/omc.om seed/rung4/om4.bin
+sha256sum seed/out/omc seed/out/omc-macos seed/out/omc-x86_64 seed/omc/omc.om seed/rung4/om4.bin
+```
 
 Compiler verification runs all **11 stages** of `seed/omc/verify-compiler.sh` (`[1/11]` corpus, `[2/11]` differential, `[3/11]` encoding, `[4/11]` compiler suites, `[5/11]` AIEN Crucible, `[6/11]..[11/11]` `gate-uni-m1.sh`..`gate-uni-m6.sh`).
 

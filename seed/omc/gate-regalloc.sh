@@ -118,6 +118,87 @@ OMEGA
 compile_run leaf_arg "$TARGET_HDR" ""
 printf 'PASS leaf_arg (automatic leaf with nested argument)\n'
 
+# Inlining must preserve dynamic bounds checks even when the caller passes
+# a literal. Cover automatic leaf, explicit inline and loop with mutation.
+cat > "$TMP/guarded_index.body" <<'OMEGA'
+om2
+global table ulong 2
+fn update idx ulong to bool
+if ge idx 2
+ret false
+end
+put table idx 77
+ret true
+end
+fn probe idx ulong to ulong inline
+if ge idx 2
+ret 43
+end
+ret get table idx
+end
+fn bump idx ulong sum ulong to ulong
+k = ulong 0
+while lt k 2 bound 2
+sum = add sum k
+k = add k 1
+end
+if ge idx 2
+ret sum
+end
+ret add sum get table idx
+end
+fn main to int
+if update 2
+ret 1
+end
+if not update 1
+ret 2
+end
+if ne probe 2 43
+ret 3
+end
+if ne probe 1 77
+ret 4
+end
+if ne bump 2 10 11
+ret 5
+end
+if ne bump 1 10 88
+ret 6
+end
+ret 0
+end
+OMEGA
+compile_run guarded_index "$TARGET_HDR" ""
+
+cat > "$TMP/dynamic_index.body" <<'OMEGA'
+om2
+global table ulong 2
+fn probe idx ulong to ulong
+ret get table idx
+end
+fn main to int
+ret int probe 2
+end
+OMEGA
+rc=0
+compile_run dynamic_index "$TARGET_HDR" "" || rc=$?
+[ "$rc" = 103 ] || { printf 'FAIL dynamic index exit=%s want=103\n' "$rc" >&2; exit 1; }
+
+cat > "$TMP/literal_index.body" <<'OMEGA'
+om2
+global table ulong 2
+fn main to int
+put table 2 77
+ret 0
+end
+OMEGA
+{ [ -n "$TARGET_HDR" ] && printf '%s\n' "$TARGET_HDR"; cat "$TMP/literal_index.body"; } > "$TMP/literal_index.om"
+rc=0
+"$OMC" < "$TMP/literal_index.om" > "$TMP/literal_index.bin" 2> "$TMP/literal_index.err" || rc=$?
+[ "$rc" = 21 ] || { printf 'FAIL literal index compiler exit=%s want=21\n' "$rc" >&2; exit 1; }
+printf 'PASS guarded_index (literal argument, dynamic trap and static refusal)\n'
+
 # 1. 40 simultaneously live ulong locals + 50 sequential locals + 32 f64/f32 + 12-deep nested expr + spilled host write
 cat > "$TMP/regalloc.body" << 'EOF'
 om2
