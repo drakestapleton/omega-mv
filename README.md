@@ -137,8 +137,8 @@ With runtime bounds checks active on every run, Omega 1.5's overflow-safe range-
 Every binary digest, proof, and benchmark above is reproducible from this repository:
 
 ```sh
-# 1. Verify shipped compiler binaries, banner/infographics, and v1.5.0 release manifest
-sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-1.5/SHA256SUMS.txt
+# 1. Verify shipped compiler binaries and Omega 1.6 release manifest
+sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-1.6/SHA256SUMS.txt
 
 # 2. Cold-bootstrap the compiler from the 408-byte seed (Linux ARM64)
 sh seed/omega-from-seed.sh

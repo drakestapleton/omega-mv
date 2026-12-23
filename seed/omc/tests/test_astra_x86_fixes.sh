@@ -536,5 +536,168 @@ fn main() -> int {
   return 0;
 }"
 
+
+# --- Omega 1.6 Wave 2 regressions (argview, x_tco_sv, trap 105, dense short) ---
+run_bin_args() {
+  name="$1"; want="$2"; src="$3"; shift 3
+  printf "%s\n" "$src" > "$W/$name.om"
+  if ! $RUN_OMC < "$W/$name.om" > "$W/$name.bin" 2>"$W/$name.err"; then
+    echo "FAIL $name compile: $(cat "$W/$name.err")"
+    fail=$((fail + 1)); return
+  fi
+  chmod 755 "$W/$name.bin"
+  set +e
+  $QEMU "$W/$name.bin" "$@"
+  got=$?
+  set -e
+  if [ "$got" -eq "$want" ]; then
+    echo "PASS $name exit=$got"
+    pass=$((pass + 1))
+  else
+    echo "FAIL $name got=$got want=$want"
+    fail=$((fail + 1))
+  fi
+}
+
+w2_av_src="target x86linux
+om2
+fn sum_b s view uchar * to long
+v = long 0
+for i ulong len s
+v = add v long get s i
+end
+ret v
+end
+fn pick2 k long s view uchar * to long
+ret add k sum_b s
+end
+fn main to int
+a = long 10
+b = long 20
+c = long 30
+d = long 40
+e = long 50
+f = long 60
+g = long 70
+h = long 80
+if ne sum_b argview 1 long 294
+ret 1
+end
+if ne pick2 add a b argview 2 long 333
+ret 2
+end
+if ne add add add c d e add f add g h long 330
+ret 3
+end
+if ne pick2 pick2 c argview 1 argview 2 long 627
+ret 4
+end
+ret 0
+end"
+run_bin_args w2_argview_live_regs 0 "$w2_av_src" abc def
+run_bin_args w2_argview_oob_103 103 "$w2_av_src" abc
+
+run_bin w2_trap105_msb 105 "target x86linux
+om2
+fn f x ulong to long
+ret long x
+end
+fn main to int
+r = f shl ulong 1 63
+if eq r long 0
+ret 1
+end
+ret 0
+end"
+
+run_bin_args w2_tco_sv_2arg 0 "target x86linux
+om2
+fn k1 a long s view uchar * to long
+ret add a long len s
+end
+fn k2 a long s view uchar * to long
+ret add add a long 10 long len s
+end
+fn disp k long n long s view uchar * to long
+if eq k 0
+ret k1 n s
+end
+ret k2 long 0 s
+end
+fn main to int
+if ne disp long 0 long 5 argview 1 long 8
+ret 1
+end
+if ne disp long 1 long 5 argview 1 long 13
+ret 2
+end
+ret 0
+end" abc
+
+run_bin_args w2_dense_short_features 0 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 for c to a b+=c
+q1 b=d=0;b=d+3;b
+q2 for a s:b=a-48 if !t b:c++ t b=1
+q3 g=9 f=5 t 0=7 g min f+1 min t 0+1;g
+q4 #?all a b s:b==95 or b in 97 to 122 or a and b in 48 to 57:0
+q5 if a<0 ret-1 a
+}
+fn main() -> int {
+  if q0(4, argview(1)) != 10 { return 1; }
+  if q1(0, argview(1)) != 3 { return 2; }
+  if q2(0, argview(1)) != 3 { return 3; }
+  if q3(0, argview(1)) != 6 { return 4; }
+  if q4(0, argview(2)) != 1 { return 5; }
+  if q5(-5, argview(1)) != -1 { return 6; }
+  return 0;
+}" 012 a_1
+
+run_bin_args w2_dense_trap101_ovf 101 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 a+1
+}
+fn main() -> int {
+  let x = q0(9223372036854775807, argview(1));
+  return 0;
+}" a
+
+run_bin_args w2_dense_trap102_div0 102 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 10/a
+}
+fn main() -> int {
+  let x = q0(0, argview(1));
+  return 0;
+}" a
+
+run_bin_args w2_dense_trap103_oob 103 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 s a
+}
+fn main() -> int {
+  let x = q0(99, argview(1));
+  return 0;
+}" a
+
+run_bin_args w2_dense_trap104_fuel 104 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 while a>0:b++
+}
+fn main() -> int {
+  let x = q0(1, argview(1));
+  return 0;
+}" a
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
