@@ -138,7 +138,7 @@ Every binary digest, proof, and benchmark above is reproducible from this reposi
 
 ```sh
 # 1. Verify shipped compiler binaries and Omega 1.6 release manifest
-sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-1.6/SHA256SUMS.txt
+sha256sum -c seed/out/omc.sha256 si/release-1.6/SHA256SUMS.txt && (cd seed/out && sha256sum -c omc-macos.sha256 omc-x86_64.sha256)
 
 # 2. Cold-bootstrap the compiler from the 408-byte seed (Linux ARM64)
 sh seed/omega-from-seed.sh
