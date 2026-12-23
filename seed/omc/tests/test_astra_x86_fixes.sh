@@ -284,13 +284,13 @@ fn main() -> int {
 run_bin inf_M8_idx_once 0 "target x86linux
 omi
 om2
-fn side(t: edit long *) -> long { t[0] = t[0] + 1; return 0; }
+fn side(t: edit long *) -> long { t[1] = t[1] + 1; return 0; }
 short {
-q0 s table 2 table[side(table)] max= 7 table[0]
+q0 s table 2 table[side(table)] max= 7 table[1]
 }
 fn main() -> int {
   let b = new [uchar; 1](0);
-  if q0(b) != 7 { return 1; }
+  if q0(b) != 1 { return 1; }
   return 0;
 }"
 
@@ -369,6 +369,112 @@ omi
 om2
 short {
 q0 s _v1=5 _v1
+}
+fn main() -> int { return 0; }"
+
+
+# Round-2 Astra regression tests (omc H1 nested, infix N1/N2/N3/H6-cast/M7-call/L14)
+run_bin omc_H1_nested_if_match 0 "target x86linux
+om2
+fn f k long to long
+x = long 9
+if lt k 2
+match k
+case 0
+x = long -7
+case 1
+x = long 12
+else
+x = long 15
+end
+else
+ret 0
+end
+ret div x 3
+end
+fn main to int
+if ne f 0 -2
+ret 1
+end
+if ne f 1 4
+ret 2
+end
+if ne f 2 0
+ret 3
+end
+ret 0
+end"
+
+run_bin inf_N1_linear_bool 0 "target x86linux
+omi
+om2
+short {
+q0 s a=1 (a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1 and a==1) ? 1 : 0
+}
+fn main() -> int {
+  let b = new [uchar; 1](0);
+  if q0(b) != 1 { return 1; }
+  return 0;
+}"
+
+run_bin inf_N2_nested_red 0 "target x86linux
+omi
+om2
+short {
+q0 s sum i 3 (sum j 2 (i + j))
+}
+fn main() -> int {
+  let b = new [uchar; 1](0);
+  if q0(b) != 9 { return 1; }
+  return 0;
+}"
+
+run_bin inf_N3_inlist_call 0 "target x86linux
+omi
+om2
+fn inc(x: long) -> long { return x + 10; }
+short {
+q0 s x=13 (x in [inc(3), 7]) ? 1 : 0
+q1 s x=3 (x in [inc(3), 7]) ? 1 : 0
+q2 s x=7 (x in [inc(3), 7]) ? 1 : 0
+}
+fn main() -> int {
+  let b = new [uchar; 1](0);
+  if q0(b) != 1 { return 1; }
+  if q1(b) != 0 { return 2; }
+  if q2(b) != 1 { return 3; }
+  return 0;
+}"
+
+run_bin inf_H6_nested_sc 0 "target x86linux
+omi
+om2
+short {
+q0(a) if (a == 0) && !(a != 0 && 1 / a == 1) { ret 1 } ret 2
+}
+fn main() -> int {
+  if q0(0) != 1 { return 1; }
+  if q0(1) != 2 { return 2; }
+  return 0;
+}"
+
+run_bin inf_M7_call_order 103 "target x86linux
+omi
+om2
+fn pair(a: long, b: long) -> long { return a + b; }
+short {
+q0 s z=0 pair(s[9], abs(1/z))
+}
+fn main() -> int {
+  let b = new [uchar; 2](0);
+  return int(q0(b));
+}"
+
+run_err inf_L14_loc_cap 1 "target x86linux
+omi
+om2
+short {
+q0 s x1=1 x2=1 x3=1 x4=1 x5=1 x6=1 x7=1 x8=1 x9=1 x10=1 x11=1 x12=1 x13=1 x14=1 x15=1 x16=1 x17=1 x18=1 x19=1 x20=1 x21=1 x22=1 x23=1 x24=1 x25=1 x26=1 x27=1 x28=1 x29=1 x30=1 x31=1 x32=1 x33=1 x34=1 x35=1 x36=1 x37=1 x38=1 x39=1 x40=1 x41=1 x42=1 x43=1 x44=1 x45=1 x46=1 x47=1 x48=1 x49=1 x50=1 x51=1 x52=1 x53=1 x54=1 x55=1 x56=1 x57=1 x58=1 x59=1 x60=1 x61=1 x62=1 x63=1 x64=1 x65=1 0
 }
 fn main() -> int { return 0; }"
 
