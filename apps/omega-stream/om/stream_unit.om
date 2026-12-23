@@ -1,0 +1,660 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/stream_unit.om: Pure seeded OM-2 high-speed video rendering & bitrate unit (ABI v2).
+note Zero heap, zero UB, deterministic integer fixed-point pixel & rate-control kernels:
+note   1. stream_rgba_to_nv12_bt709  : Tiled 2x2 chroma-fused BT.709 RGBA8 -> NV12 (8-bit SDR)
+note   2. stream_rgba_to_p010_bt2020 : Tiled 2x2 chroma-fused BT.2020 RGBA8 -> P010 (10-bit HDR)
+note   3. stream_box_downscale_2x    : Exact 2x box downscaler (4K->1080p, 1440p->720p)
+note   4. stream_luma_sad_scene_cut  : Zero-alloc Luma SAD temporal motion & scene-cut detector
+note   5. stream_aq_spatial_variance : 16x16 block spatial-variance Adaptive Quantization (AQ)
+note   6. stream_arboris_bitrate     : Online Arboris lookahead + strict VBV/HRD rate controller
+note   7. stream_vram_admit          : Hard zero-OOM VRAM & encoder reserve admission controller
+note   8. stream_psnr_mse_receipt    : Deterministic integer MSE / PSNR-proxy quality receipt
+om2
+
+fn clamp_u64 v ulong lo ulong hi ulong to ulong
+if lt v lo
+ret lo
+end
+if gt v hi
+ret hi
+end
+ret v
+end
+
+fn avg2x2_ch buf view uchar * p0 ulong p1 ulong ch ulong to ulong
+s0 = add ulong get buf add p0 ch ulong get buf add add p0 4 ch
+s1 = add ulong get buf add p1 ch ulong get buf add add p1 4 ch
+ret shr add add s0 s1 2 2
+end
+
+note Hot-path fused 2x2 tile helper: zero div/rem, zero per-pixel calls, live-register pixel math.
+note Scratch layout st[0..11]:
+note  0:npix 1:hw 2:nblk 3:row_bytes 4:y_idx 5:p0 6:p1 7:uv_idx 8:r_sum 9:g_sum 10:b_sum 11:bx
+fn nv12_tile_pass rgba view uchar * nv12 edit uchar * w ulong h ulong to void
+st = new ulong 13 0
+put st 0 mul w h
+put st 1 shr w 1
+put st 2 shr get st 0 2
+put st 3 shl w 2
+put st 6 get st 3
+put st 7 get st 0
+for blk ulong get st 2 bound 8294400
+v = ulong get rgba get st 5
+put st 8 v
+y = mul v 47
+v = ulong get rgba add get st 5 1
+put st 9 v
+y = add y mul v 157
+v = ulong get rgba add get st 5 2
+put st 10 v
+y = add y mul v 16
+y = add shr add y 128 8 16
+put nv12 get st 4 uchar y
+v = ulong get rgba add get st 5 4
+put st 8 add get st 8 v
+y = mul v 47
+v = ulong get rgba add get st 5 5
+put st 9 add get st 9 v
+y = add y mul v 157
+v = ulong get rgba add get st 5 6
+put st 10 add get st 10 v
+y = add y mul v 16
+y = add shr add y 128 8 16
+put nv12 add get st 4 1 uchar y
+put st 12 add get st 4 w
+v = ulong get rgba get st 6
+put st 8 add get st 8 v
+y = mul v 47
+v = ulong get rgba add get st 6 1
+put st 9 add get st 9 v
+y = add y mul v 157
+v = ulong get rgba add get st 6 2
+put st 10 add get st 10 v
+y = add y mul v 16
+y = add shr add y 128 8 16
+put nv12 get st 12 uchar y
+v = ulong get rgba add get st 6 4
+put st 8 shr add add get st 8 v 2 2
+y = mul v 47
+v = ulong get rgba add get st 6 5
+put st 9 shr add add get st 9 v 2 2
+y = add y mul v 157
+v = ulong get rgba add get st 6 6
+put st 10 shr add add get st 10 v 2 2
+y = add y mul v 16
+y = add shr add y 128 8 16
+put nv12 add get st 12 1 uchar y
+y = add 32896 mul get st 10 112
+y = sub y mul get st 8 26
+y = sub y mul get st 9 86
+put nv12 get st 7 uchar shr y 8
+y = add 32896 mul get st 8 112
+y = sub y mul get st 9 102
+y = sub y mul get st 10 10
+put nv12 add get st 7 1 uchar shr y 8
+put st 4 add get st 4 2
+put st 5 add get st 5 8
+put st 6 add get st 6 8
+put st 7 add get st 7 2
+put st 11 add get st 11 1
+if eq get st 11 get st 1
+put st 11 0
+put st 4 add get st 4 w
+put st 5 add get st 5 get st 3
+put st 6 add get st 6 get st 3
+end
+end
+end
+
+note 1. Contract-verified BT.709 RGBA8 -> NV12 (contiguous Y + interleaved UV plane).
+note Requires even non-zero dimensions up to 8K (7680x4320) and exact RGBA/NV12 buffer sizes.
+export fn stream_rgba_to_nv12_bt709 rgba view uchar * nv12 edit uchar * w ulong h ulong to ulong
+requires gt w 0
+requires gt h 0
+requires le w 7680
+requires le h 4320
+requires eq rem w 2 0
+requires eq rem h 2 0
+requires eq len rgba mul mul w h 4
+requires eq len nv12 div mul mul w h 3 2
+ensures eq result div mul mul w h 3 2
+nv12_tile_pass view rgba edit nv12 w h
+ret div mul mul w h 3 2
+end
+
+note Hot-path fused 2x2 BT.2020 10-bit HDR RGBA8 -> P010 (MSB-aligned ushort, zero div/rem, zero calls).
+fn p010_tile_pass rgba view uchar * p010 edit ushort * w ulong h ulong to void
+st = new ulong 13 0
+put st 0 mul w h
+put st 1 shr w 1
+put st 2 shr get st 0 2
+put st 3 shl w 2
+put st 6 get st 3
+put st 7 get st 0
+for blk ulong get st 2 bound 8294400
+v = ulong get rgba get st 5
+put st 8 v
+y = mul v 231
+v = ulong get rgba add get st 5 1
+put st 9 v
+y = add y mul v 596
+v = ulong get rgba add get st 5 2
+put st 10 v
+y = add y mul v 52
+y = shl add shr add y 128 8 64 6
+put p010 get st 4 ushort y
+v = ulong get rgba add get st 5 4
+put st 8 add get st 8 v
+y = mul v 231
+v = ulong get rgba add get st 5 5
+put st 9 add get st 9 v
+y = add y mul v 596
+v = ulong get rgba add get st 5 6
+put st 10 add get st 10 v
+y = add y mul v 52
+y = shl add shr add y 128 8 64 6
+put p010 add get st 4 1 ushort y
+put st 12 add get st 4 w
+v = ulong get rgba get st 6
+put st 8 add get st 8 v
+y = mul v 231
+v = ulong get rgba add get st 6 1
+put st 9 add get st 9 v
+y = add y mul v 596
+v = ulong get rgba add get st 6 2
+put st 10 add get st 10 v
+y = add y mul v 52
+y = shl add shr add y 128 8 64 6
+put p010 get st 12 ushort y
+v = ulong get rgba add get st 6 4
+put st 8 shr add add get st 8 v 2 2
+y = mul v 231
+v = ulong get rgba add get st 6 5
+put st 9 shr add add get st 9 v 2 2
+y = add y mul v 596
+v = ulong get rgba add get st 6 6
+put st 10 shr add add get st 10 v 2 2
+y = add y mul v 52
+y = shl add shr add y 128 8 64 6
+put p010 add get st 12 1 ushort y
+y = add 131200 mul get st 10 450
+y = sub y mul get st 8 126
+y = sub y mul get st 9 324
+y = shl shr y 8 6
+put p010 get st 7 ushort y
+y = add 131200 mul get st 8 450
+y = sub y mul get st 9 414
+y = sub y mul get st 10 36
+y = shl shr y 8 6
+put p010 add get st 7 1 ushort y
+put st 4 add get st 4 2
+put st 5 add get st 5 8
+put st 6 add get st 6 8
+put st 7 add get st 7 2
+put st 11 add get st 11 1
+if eq get st 11 get st 1
+put st 11 0
+put st 4 add get st 4 w
+put st 5 add get st 5 get st 3
+put st 6 add get st 6 get st 3
+end
+end
+end
+
+note 2. Contract-verified 10-bit BT.2020 HDR RGBA8 -> P010 (Y + interleaved UV ushort plane).
+note Returns total ushort elements written (w * h * 3 / 2).
+export fn stream_rgba_to_p010_bt2020 rgba view uchar * p010 edit ushort * w ulong h ulong to ulong
+requires gt w 0
+requires gt h 0
+requires le w 7680
+requires le h 4320
+requires eq rem w 2 0
+requires eq rem h 2 0
+requires eq len rgba mul mul w h 4
+requires eq len p010 div mul mul w h 3 2
+ensures eq result div mul mul w h 3 2
+p010_tile_pass view rgba edit p010 w h
+ret div mul mul w h 3 2
+end
+
+note 3. Contract-verified 2x box downscaler (4K -> 1080p, 1440p -> 720p) over RGBA8.
+export fn stream_box_downscale_2x src view uchar * dst edit uchar * src_w ulong src_h ulong to ulong
+requires ge src_w 2
+requires ge src_h 2
+requires le src_w 7680
+requires le src_h 4320
+requires eq rem src_w 2 0
+requires eq rem src_h 2 0
+requires eq len src mul mul src_w src_h 4
+requires eq len dst mul mul shr src_w 1 shr src_h 1 4
+ensures eq result mul mul shr src_w 1 shr src_h 1 4
+cfg = new ulong 8 0
+put cfg 0 shr src_w 1
+put cfg 1 shr src_h 1
+put cfg 2 shl src_w 2
+put cfg 3 mul get cfg 0 get cfg 1
+for idx ulong get cfg 3 bound 8294400
+put cfg 4 mul shl div idx get cfg 0 1 src_w
+put cfg 5 rem idx get cfg 0
+put cfg 5 shl add get cfg 4 shl get cfg 5 1 2
+put cfg 6 add get cfg 5 get cfg 2
+put cfg 7 shl idx 2
+for c ulong 4
+put dst add get cfg 7 c uchar avg2x2_ch view src get cfg 5 get cfg 6 c
+end
+end
+ret shl get cfg 3 2
+end
+
+note 4. Zero-allocation Luma SAD scene-cut detector & temporal motion energy meter.
+note Returns (is_cut << 32) | mean_sad_permille (0..1000).
+export fn stream_luma_sad_scene_cut prev_y view uchar * curr_y view uchar * n_pixels ulong thresh_permille ulong to ulong
+requires gt n_pixels 0
+requires le n_pixels 33177600
+requires le thresh_permille 1000
+requires ge len prev_y n_pixels
+requires ge len curr_y n_pixels
+acc = ulong 0
+for i ulong n_pixels bound 33177600
+a = ulong get prev_y i
+b = ulong get curr_y i
+if gt a b
+acc = add acc sub a b
+else
+acc = add acc sub b a
+end
+end
+mean_pm = div mul acc 1000 mul n_pixels 255
+if gt mean_pm 1000
+mean_pm = 1000
+end
+is_cut = ulong 0
+if ge mean_pm thresh_permille
+is_cut = 1
+end
+ret or shl is_cut 32 mean_pm
+end
+
+fn aq_block_stat y_plane view uchar * w ulong bx ulong by ulong to ulong
+note Returns packed (variance << 16) | mean_luma for a 16x16 luma block.
+st = new ulong 6 0
+put st 0 shl by 4
+put st 1 shl bx 4
+put st 2 0
+put st 3 0
+for dy ulong 16
+put st 4 add mul add get st 0 dy w get st 1
+for dx ulong 16
+v = ulong get y_plane add get st 4 dx
+put st 2 add get st 2 v
+put st 3 add get st 3 mul v v
+end
+end
+mean = shr get st 2 8
+mean_sq = shr get st 3 8
+var = ulong 0
+if gt mean_sq mul mean mean
+var = sub mean_sq mul mean mean
+end
+ret or shl var 16 mean
+end
+
+note 5. Perceptual 16x16 block spatial-variance Adaptive Quantization (AQ).
+note Emits signed int8 QP delta (-6..+5) per 16x16 block:
+note   - dark / flat gradients: -6..-3 (prevents YouTube/Twitch dark-scene banding)
+note   - crisp text / HUD / faces: -2..0
+note   - high-frequency chaotic texture: +2..+5 (redirects bits to perceptual detail)
+note Returns mean spatial complexity permille (0..1000).
+export fn stream_aq_spatial_variance y_plane view uchar * out_qp_delta edit byte * w ulong h ulong to ulong
+requires ge w 16
+requires ge h 16
+requires le w 7680
+requires le h 4320
+requires eq rem w 16 0
+requires eq rem h 16 0
+requires eq len y_plane mul w h
+requires eq len out_qp_delta mul shr w 4 shr h 4
+ensures le result 1000
+st = new ulong 8 0
+put st 0 shr w 4
+put st 1 shr h 4
+put st 2 mul get st 0 get st 1
+put st 3 0
+for idx ulong get st 2 bound 129600
+put st 4 rem idx get st 0
+put st 5 div idx get st 0
+put st 6 aq_block_stat view y_plane w get st 4 get st 5
+put st 7 shr get st 6 16
+put st 6 and get st 6 65535
+dq = byte 0
+if lt get st 7 24
+if lt get st 6 72
+dq = byte -6
+else
+dq = byte -3
+end
+else
+if lt get st 7 180
+dq = byte -2
+else
+if lt get st 7 700
+dq = byte 0
+else
+if lt get st 7 2200
+dq = byte 2
+else
+dq = byte 5
+end
+end
+end
+end
+put out_qp_delta idx dq
+if gt get st 7 2500
+put st 7 2500
+end
+put st 7 div mul get st 7 1000 2500
+put st 3 add get st 3 get st 7
+end
+ret div get st 3 get st 2
+end
+
+note 6. Online Arboris scene-complexity & motion predictor + strict VBV/HRD guard.
+note state[0..7]: fc, ema_c_q8, ema_m_q8, prev_c, fskf, last_kbps, vbv_credit_kbps, scene_cuts
+note out_plan[0..7]: rec_kbps, qp_floor, qp_ceil, keyframe_hint, lookahead, regime, vbv_buf, frame_idx
+export fn stream_arboris_bitrate state edit uint * out_plan out uint 8 complexity ulong motion ulong target_kbps ulong to ulong
+requires ge len state 8
+requires le complexity 1000
+requires le motion 1000
+requires ge target_kbps 500
+requires le target_kbps 200000
+ensures ge result div mul target_kbps 70 100
+ensures le result div mul target_kbps 125 100
+w = new ulong 22 0
+put w 0 ulong get state 0
+put w 1 ulong get state 1
+put w 2 ulong get state 2
+put w 3 ulong get state 3
+put w 4 ulong get state 4
+put w 5 ulong get state 6
+put w 6 ulong get state 7
+if eq get w 0 0
+put w 1 shl complexity 8
+put w 2 shl motion 8
+put w 3 complexity
+put w 5 target_kbps
+else
+put w 1 shr add mul get w 1 3 shl complexity 8 2
+put w 2 shr add mul get w 2 3 shl motion 8 2
+end
+if gt complexity get w 3
+put w 7 sub complexity get w 3
+else
+put w 7 sub get w 3 complexity
+end
+put w 8 0
+if eq get w 0 0
+put w 8 1
+end
+if ge get w 4 120
+put w 8 1
+end
+if gt get w 7 320
+put w 8 1
+end
+if gt motion 750
+if ge get w 4 30
+put w 8 1
+end
+end
+if and eq get w 8 1 gt get w 0 0
+if or gt get w 7 320 gt motion 750
+put w 6 add get w 6 1
+end
+end
+put w 16 div add mul complexity 45 mul motion 55 100
+put w 17 mul shr get w 1 8 45
+put w 17 div add get w 17 mul shr get w 2 8 55 100
+put w 9 shr add get w 16 get w 17 1
+put w 10 1
+if lt get w 9 220
+if lt motion 150
+put w 10 0
+end
+end
+if ge get w 9 620
+put w 10 2
+end
+if ge motion 650
+put w 10 2
+end
+if eq get w 8 1
+if gt get w 0 0
+if gt get w 7 320
+put w 10 3
+end
+if gt motion 750
+put w 10 3
+end
+end
+end
+put w 11 div mul target_kbps 70 100
+put w 12 div mul target_kbps 125 100
+put w 18 add 75 div mul get w 9 50 1000
+if eq get w 10 3
+put w 18 add get w 18 12
+end
+put w 13 clamp_u64 div mul target_kbps get w 18 100 get w 11 get w 12
+if gt get w 13 target_kbps
+over = sub get w 13 target_kbps
+if gt over get w 5
+put w 13 add target_kbps get w 5
+put w 5 0
+else
+put w 5 sub get w 5 over
+end
+else
+put w 16 div sub target_kbps get w 13 2
+put w 5 clamp_u64 add get w 5 get w 16 0 shl target_kbps 1
+end
+put w 13 clamp_u64 get w 13 get w 11 get w 12
+put w 14 18
+put w 15 32
+put w 19 4
+if eq get w 10 0
+put w 14 14
+put w 15 26
+put w 19 0
+end
+if eq get w 10 2
+put w 14 20
+put w 15 38
+put w 19 8
+end
+if eq get w 10 3
+put w 14 22
+put w 15 42
+put w 19 12
+end
+put w 20 add get w 4 1
+if eq get w 8 1
+put w 20 0
+end
+put w 21 div mul get w 13 15 10
+if eq get w 10 0
+put w 21 target_kbps
+end
+put state 0 uint add get w 0 1
+put state 1 uint get w 1
+put state 2 uint get w 2
+put state 3 uint complexity
+put state 4 uint get w 20
+put state 5 uint get w 13
+put state 6 uint get w 5
+put state 7 uint get w 6
+put out_plan 0 uint get w 13
+put out_plan 1 uint get w 14
+put out_plan 2 uint get w 15
+put out_plan 3 uint get w 8
+put out_plan 4 uint get w 19
+put out_plan 5 uint get w 10
+put out_plan 6 uint get w 21
+put out_plan 7 uint get w 0
+ret get w 13
+end
+
+note 7. Hard zero-OOM VRAM & GPU-budget admission controller.
+note mode_flags bit 0 (STRICT_TRAP = 1): Trap 9 on VRAM oversubscription (out_report untouched).
+note mode_flags = 0: returns explicit verdict (0=OK, 1=OVERSUB, 2=ENC_STARVED, 3=OVERLAY_BLOAT).
+export fn stream_vram_admit total_vram_mb ulong game_mb ulong enc_reserve_mb ulong overlay_mb ulong mode_flags ulong out_report out uint 8 to ulong
+requires gt total_vram_mb 0
+requires le total_vram_mb 1048576
+requires le game_mb 1048576
+requires le enc_reserve_mb 1048576
+requires le overlay_mb 1048576
+ensures le result 3
+v = new ulong 8 0
+put v 0 add add game_mb enc_reserve_mb overlay_mb
+if ne and mode_flags 1 0
+if gt get v 0 total_vram_mb
+trap 9
+end
+end
+put v 1 div total_vram_mb 10
+if lt get v 1 256
+if ge total_vram_mb 1024
+put v 1 256
+else
+put v 1 div total_vram_mb 4
+end
+end
+put v 2 384
+if le total_vram_mb 4096
+put v 2 256
+end
+if lt total_vram_mb 1024
+put v 2 128
+end
+put v 3 div total_vram_mb 8
+if lt get v 3 64
+put v 3 64
+end
+if gt total_vram_mb get v 1
+put v 4 sub total_vram_mb get v 1
+end
+if gt get v 0 get v 4
+put v 5 1
+else
+if lt enc_reserve_mb get v 2
+put v 5 2
+else
+if gt overlay_mb get v 3
+put v 5 3
+end
+end
+end
+if le get v 0 get v 4
+put v 6 sub get v 4 get v 0
+end
+put v 7 div mul get v 0 1000 total_vram_mb
+if gt get v 7 10000
+put v 7 10000
+end
+put out_report 0 uint get v 5
+put out_report 1 uint total_vram_mb
+put out_report 2 uint get v 0
+put out_report 3 uint get v 1
+put out_report 4 uint get v 6
+put out_report 5 uint get v 3
+put out_report 6 uint get v 2
+put out_report 7 uint get v 7
+ret get v 5
+end
+
+note Exact integer log10-based PSNR-proxy in centi-dB (e.g. 4215 = 42.15 dB) from MSE_x100.
+note PSNR = 10 * log10(255^2 / MSE) = 10 * log10(6502500 / mse_x100).
+note Uses exact 2-step integer binary log approximation (10 * log10(2) = 3.0103 dB -> 301 centi-dB/bit).
+fn psnr_centidb_from_mse100 mse100 ulong to ulong
+if eq mse100 0
+ret 9999
+end
+ratio = div 6502500 mse100
+if le ratio 1
+ret 0
+end
+bits = ulong 0
+tmp = ratio
+while gt tmp 1 bound 64
+tmp = shr tmp 1
+bits = add bits 1
+end
+base = shl ulong 1 bits
+rem_frac = div mul sub ratio base 301 base
+psnr = add mul bits 301 rem_frac
+if gt psnr 9999
+psnr = 9999
+end
+ret psnr
+end
+
+note 8. Deterministic integer MSE / PSNR-proxy quality receipt generator.
+note out_metrics[0..7]:
+note   [0] mse_x100          [1] psnr_centidb (9999=lossless) [2] max_abs_err
+note   [3] sad_total_low32   [4] n_pixels                     [5] quality_tier (0=poor..4=master)
+note   [6] zero_err_pixels   [7] err_gt4_pixels
+note Returns psnr_centidb.
+export fn stream_psnr_mse_receipt ref_y view uchar * enc_y view uchar * n_pixels ulong out_metrics out uint 8 to ulong
+requires gt n_pixels 0
+requires le n_pixels 33177600
+requires ge len ref_y n_pixels
+requires ge len enc_y n_pixels
+ensures le result 9999
+m = new ulong 6 0
+for i ulong n_pixels bound 33177600
+a = ulong get ref_y i
+b = ulong get enc_y i
+d = ulong 0
+if gt a b
+d = sub a b
+else
+d = sub b a
+end
+put m 0 add get m 0 mul d d
+put m 1 add get m 1 d
+if gt d get m 2
+put m 2 d
+end
+if eq d 0
+put m 3 add get m 3 1
+end
+if gt d 4
+put m 4 add get m 4 1
+end
+end
+mse100 = div mul get m 0 100 n_pixels
+psnr = psnr_centidb_from_mse100 mse100
+tier = ulong 0
+if ge psnr 4400
+tier = 4
+else
+if ge psnr 3800
+tier = 3
+else
+if ge psnr 3300
+tier = 2
+else
+if ge psnr 2800
+tier = 1
+end
+end
+end
+end
+put out_metrics 0 uint clamp_u64 mse100 0 4294967295
+put out_metrics 1 uint psnr
+put out_metrics 2 uint get m 2
+put out_metrics 3 uint and get m 1 4294967295
+put out_metrics 4 uint n_pixels
+put out_metrics 5 uint tier
+put out_metrics 6 uint get m 3
+put out_metrics 7 uint get m 4
+ret psnr
+end

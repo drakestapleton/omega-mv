@@ -1,0 +1,160 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/render_fast.om: Pure seeded OM-2 Maximum Physical Video Rendering Speed module.
+note Compose after om/stream_unit.om (provides om2 directive).
+note Features:
+note   - Parallel Scene-Cut Closed-GOP Chunked Render Dispatcher:
+note     Splits long YouTube timelines at exact closed-GOP scene boundaries and dispatches
+note     chunks across ALL hardware encoder engines (Dual NVENC / RTX 40-50 Split-Frame,
+note     Intel QSV HyperEncode / Xe3 Media Engine, AMD VCN 4/5, Apple Media Engine)
+note     with greedy makespan balancing and zero-reencode bitstream concat verification.
+note   - Zero-Copy GPU Pipeline Verifier:
+note     Verifies NVDEC/VAAPI -> Vulkan GLCompute -> DMA-BUF -> NVENC/QSV/VCN paths and
+note     refuses PCIe CPU-readback bounce copies in strict zero-copy mode.
+
+const RF_MAX_CHUNKS ulong 64
+const RF_MAX_ENGINES ulong 8
+
+global rf_chunk_start ulong 64
+global rf_chunk_len ulong 64
+global rf_chunk_eng ulong 64
+global rf_stats ulong 8
+
+note Zero-copy pipeline flags (bitmask):
+note   bit 0 (1): HW decode / capture surface on GPU (NVDEC / VA-API / KMS-DRM)
+note   bit 1 (2): GPU shader FX/scale/CSC via Vulkan GLCompute (omega-spirv)
+note   bit 2 (4): DMA-BUF / opaque GPU handle import into hardware encoder
+note   bit 3 (8): CPU PCIe readback bounce detected (FORBIDDEN in strict zero-copy!)
+note Returns 0 = ZERO_COPY_VERIFIED, 1 = REFUSED_PCIE_BOUNCE, 2 = REFUSED_NO_DMABUF, 3 = REFUSED_CPU_STAGE.
+fn rf_verify_zero_copy pipe_flags ulong strict_mode ulong to ulong
+if ne and pipe_flags 8 0
+ret 1
+end
+if ne strict_mode 0
+if eq and pipe_flags 4 0
+ret 2
+end
+if ne and pipe_flags 3 3
+ret 3
+end
+end
+ret 0
+end
+
+note Split timeline into closed-GOP scene-aligned chunks and dispatch across num_engines.
+note Results stored in globals rf_chunk_start[0..n-1], rf_chunk_len[0..n-1], rf_chunk_eng[0..n-1],
+note and rf_stats[0..7]:
+note   [0] num_chunks          [1] total_frames         [2] num_engines
+note   [3] makespan_frames     [4] min_engine_frames    [5] speedup_x1000
+note   [6] concat_zero_reenc   [7] scene_aligned_cuts
+fn rf_split_and_dispatch scene_cuts view uchar * total_frames ulong target_gop ulong num_engines ulong to ulong
+requires gt total_frames 0
+requires ge target_gop 15
+requires ge num_engines 1
+requires le num_engines 8
+requires ge len scene_cuts total_frames
+st = new ulong 12 0
+eng_load = new ulong 8 0
+put st 0 0
+put st 1 0
+put st 2 mul target_gop 2
+put st 3 mul target_gop 6
+if gt get st 2 div total_frames num_engines
+put st 2 div total_frames num_engines
+if lt get st 2 target_gop
+put st 2 target_gop
+end
+end
+put st 4 0
+while lt get st 0 total_frames bound 64
+if ge get st 1 63
+put rf_chunk_start get st 1 get st 0
+put rf_chunk_len get st 1 sub total_frames get st 0
+put st 1 add get st 1 1
+put st 0 total_frames
+break
+end
+rem_f = sub total_frames get st 0
+if le rem_f get st 2
+put rf_chunk_start get st 1 get st 0
+put rf_chunk_len get st 1 rem_f
+put st 1 add get st 1 1
+put st 0 total_frames
+break
+end
+put st 5 add get st 0 get st 2
+put st 6 add get st 0 get st 3
+if gt get st 6 total_frames
+put st 6 total_frames
+end
+put st 7 0
+put st 8 get st 5
+while lt get st 8 get st 6 bound 65536
+if ne get scene_cuts get st 8 0
+put st 7 get st 8
+put st 4 add get st 4 1
+break
+end
+put st 8 add get st 8 1
+end
+if eq get st 7 0
+put st 9 mul div get st 2 target_gop target_gop
+if eq get st 9 0
+put st 9 target_gop
+end
+put st 7 add get st 0 get st 9
+if gt get st 7 total_frames
+put st 7 total_frames
+end
+end
+put rf_chunk_start get st 1 get st 0
+put rf_chunk_len get st 1 sub get st 7 get st 0
+put st 1 add get st 1 1
+put st 0 get st 7
+end
+for ci ulong get st 1 bound 64
+put st 10 0
+put st 11 get eng_load 0
+for ei ulong num_engines bound 8
+if lt get eng_load ei get st 11
+put st 10 ei
+put st 11 get eng_load ei
+end
+end
+put rf_chunk_eng ci get st 10
+put eng_load get st 10 add get eng_load get st 10 get rf_chunk_len ci
+end
+put st 5 0
+put st 7 1
+for ci ulong get st 1 bound 64
+if ne get rf_chunk_start ci get st 5
+put st 7 0
+end
+put st 5 add get st 5 get rf_chunk_len ci
+end
+if ne get st 5 total_frames
+put st 7 0
+end
+put st 8 0
+put st 9 total_frames
+for ei ulong num_engines bound 8
+if gt get eng_load ei get st 8
+put st 8 get eng_load ei
+end
+if lt get eng_load ei get st 9
+put st 9 get eng_load ei
+end
+end
+put st 10 1000
+if gt get st 8 0
+put st 10 div mul total_frames 1000 get st 8
+end
+put rf_stats 0 get st 1
+put rf_stats 1 total_frames
+put rf_stats 2 num_engines
+put rf_stats 3 get st 8
+put rf_stats 4 get st 9
+put rf_stats 5 get st 10
+put rf_stats 6 get st 7
+put rf_stats 7 get st 4
+ret get st 1
+end
