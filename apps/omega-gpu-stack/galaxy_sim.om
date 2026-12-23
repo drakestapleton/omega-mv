@@ -1,0 +1,1670 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note apps/omega-gpu-stack/galaxy_sim.om
+note Pure Seeded OM-2 Image Map / Galaxy Scene (inspired by tornadovm-cuda-stack Scene 2).
+note Zero C, zero gcc, zero Python, zero CUDA toolkit, zero JVM. 100% offline.
+note
+note Compose after:
+note   si/directives/om2.om
+note   om/encoder/bw_enc_sm121.om
+note   (and optionally apps/omega-gpu-stack/common.om)
+note Keep free of om2 directive and fn main so composition is clean.
+note
+note Exports (prefix gl_):
+note   gl_set_mutant(m ulong) -> void        (0=none, 1=broken ortho, 2=unnorm weights, 3=corrupt labels, 4=no force step)
+note   gl_set_use_gb10(u ulong) -> void      (0=HOST_ORACLE_ONLY, 1=GB10_SILICON label/hook)
+note   gl_init(n ulong, seed ulong) -> long  (deterministic 10-class 28x28 synthetic silhouettes; 10 <= n <= 70000)
+note   gl_init_default() -> long             (default interactive n=256, seed=42)
+note   gl_load_fmnist(img_path view uchar *, lbl_path view uchar *, max_n ulong) -> long
+note   gl_project() -> void                  (64-comp MGS2 orthonormal basis projection; updates gl_ortho_err)
+note   gl_build_knn() -> void                (exact k-NN + Gaussian normalized edge weights; updates gl_weight_err)
+note   gl_step(steps ulong) -> void          (exact all-pairs t-SNE repulsive + attractive force steps)
+note   gl_eval_attention() -> f64            (held-out 20% k-NN attention vote accuracy in [0,1])
+note   gl_export_json(buf edit uchar *, max_len ulong) -> ulong
+note   gl_export_neighbors_json(idx ulong, buf edit uchar *, max_len ulong) -> ulong
+note   gl_export_points_bin(buf edit uchar *, max_len ulong) -> ulong   (GLXY0001 binary format)
+note   gl_build_sm121_tsne_ir(ins edit ulong 8192, phys edit ulong 288) -> ulong
+note   gl_emit_sm121_sass(code edit uchar 16384) -> ulong
+note   gl_get_n() / gl_get_k() / gl_get_dim() / gl_get_step() / gl_get_sass_bytes() / gl_get_step_ns()
+note   gl_get_ortho_err() / gl_get_weight_err() / gl_get_attn_acc() / gl_get_sep_ratio() / gl_get_kl()
+note   gl_get_init_sep_ratio() / gl_get_label(idx) / gl_get_x(idx) / gl_get_y(idx)
+note   gl_get_nbr_idx(i, r) / gl_get_nbr_w(i, r)
+
+const GL_IMG_W ulong 28
+const GL_IMG_DIM ulong 784
+const GL_DIM ulong 64
+const GL_K ulong 12
+const GL_CLASSES ulong 10
+const GL_MAX_BENCH_N ulong 70000
+const GL_DEFAULT_N ulong 256
+const GL_O_RDONLY int 0
+
+const GL_MUT_NONE ulong 0
+const GL_MUT_ORTHO ulong 1
+const GL_MUT_WEIGHTS ulong 2
+const GL_MUT_LABELS ulong 3
+const GL_MUT_NO_STEP ulong 4
+
+note Runtime pools (sized dynamically on gl_init / gl_load_fmnist; zero static bloat)
+global gl_imgs uchar *
+global gl_labels uchar *
+global gl_mean f64 *
+global gl_basis f64 *
+global gl_proj f64 *
+global gl_nbr_idx uint *
+global gl_nbr_d2 f64 *
+global gl_nbr_w f64 *
+global gl_yx f64 *
+global gl_yy f64 *
+global gl_vx f64 *
+global gl_vy f64 *
+global gl_fx f64 *
+global gl_fy f64 *
+global gl_gx f64 *
+global gl_gy f64 *
+global gl_tmp_vec f64 *
+global gl_tmp_dot f64 *
+global gl_class_sum f64 *
+global gl_class_cnt ulong *
+
+note Scalar state (1-element globals)
+global gl_n ulong 1
+global gl_step_cnt ulong 1
+global gl_is_synth ulong 1
+global gl_use_gb10 ulong 1
+global gl_mutant ulong 1
+global gl_sass_bytes ulong 1
+global gl_step_ns ulong 1
+global gl_attn_ok ulong 1
+global gl_attn_tot ulong 1
+global gl_rng ulong 1
+
+global gl_ortho_err f64 1
+global gl_weight_err f64 1
+global gl_attn_acc f64 1
+global gl_sep_ratio f64 1
+global gl_init_sep_ratio f64 1
+global gl_kl_div f64 1
+
+note Fixed text tables
+text gl_hex_chars "0123456789abcdef"
+text gl_bin_magic "GLXY0001"
+text gl_mode_host "HOST_ORACLE_ONLY"
+text gl_mode_gb10 "GB10_SILICON"
+text gl_zero_s "0.0"
+text gl_j_hdr1 "{\"n\":"
+text gl_j_hdr2 ",\"k\":"
+text gl_j_hdr3 ",\"dim\":"
+text gl_j_hdr4 ",\"step\":"
+text gl_j_hdr5 ",\"synth\":"
+text gl_j_hdr6 ",\"ortho_err\":"
+text gl_j_hdr7 ",\"weight_err\":"
+text gl_j_hdr8 ",\"attn_acc\":"
+text gl_j_hdr9 ",\"sep_ratio\":"
+text gl_j_hdr10 ",\"init_sep\":"
+text gl_j_hdr11 ",\"kl\":"
+text gl_j_hdr12 ",\"step_us\":"
+text gl_j_hdr13 ",\"sass_bytes\":"
+text gl_j_hdr14 ",\"mode\":\""
+text gl_j_hdr15 "\",\"pts\":["
+text gl_j_end "]}"
+text gl_jn_1 "{\"idx\":"
+text gl_jn_2 ",\"label\":"
+text gl_jn_3 ",\"x\":"
+text gl_jn_4 ",\"y\":"
+text gl_jn_5 ",\"nbrs\":["
+text gl_jn_6 "],\"img_hex\":\""
+text gl_jn_7 "\"}"
+
+note =========================================================================
+note Deterministic math and PRNG helpers (pure OM-2, zero libm)
+note =========================================================================
+
+fn gl_rng_next to ulong
+z = add get gl_rng 0 ulong 11400714819323198485
+put gl_rng 0 z
+z = mul xor z shr z 30 ulong 13787848793156543929
+z = mul xor z shr z 27 ulong 10723151780598845931
+ret xor z shr z 31
+end
+
+fn gl_rng_u01 to f64
+r = shr gl_rng_next 11
+ret mul f64 r 1.1102230246251565e-16f64
+end
+
+fn gl_rng_sym to f64
+ret sub mul 2.0f64 gl_rng_u01 1.0f64
+end
+
+note Cody-Waite f64 exp (matching core/sovereign-core/om/qwen-native/blocks/math.om)
+fn gl_exp x f64 to f64
+if lt x -708.0f64
+ret 0.0f64
+end
+if gt x 709.0f64
+ret 1.7976931348623157e308f64
+end
+kf = mul x 1.442695040888963407f64
+if lt kf 0.0f64
+kf = sub kf 0.5f64
+else
+kf = add kf 0.5f64
+end
+k = long kf
+fk = f64 k
+r = sub sub x mul fk 0.6931471803691238165f64 mul fk 1.908214929270587816e-10f64
+p = 1.0f64
+for j ulong 13
+p = add 1.0f64 mul div r f64 sub 13 j p
+end
+s = bitcast f64 shl ulong add k 1023 52
+ret mul p s
+end
+
+note Fast accurate natural log(x) for x > 0 using exponent split + atanh series
+fn gl_ln x f64 to f64
+if le x 0.0f64
+ret -700.0f64
+end
+bits = bitcast ulong x
+ex = sub long and shr bits 52 2047 long 1023
+mant = bitcast f64 or and bits 4503599627370495 4607182418800017408
+if gt mant 1.4142135623730951f64
+mant = mul mant 0.5f64
+ex = add ex 1
+end
+u = div sub mant 1.0f64 add mant 1.0f64
+u2 = mul u u
+p = 0.0f64
+for j ulong 12
+d = f64 add mul 2 sub 11 j 1
+p = add div 1.0f64 d mul p u2
+end
+ret add mul f64 ex 0.693147180559945309f64 mul mul 2.0f64 u p
+end
+
+fn gl_clamp_f64 v f64 lo f64 hi f64 to f64
+if lt v lo
+ret lo
+end
+if gt v hi
+ret hi
+end
+ret v
+end
+
+fn gl_be32 b view uchar * off ulong to ulong
+b0 = ulong get b off
+b1 = ulong get b add off 1
+b2 = ulong get b add off 2
+b3 = ulong get b add off 3
+ret or or shl b0 24 shl b1 16 or shl b2 8 b3
+end
+
+note =========================================================================
+note State setters & getters
+note =========================================================================
+
+fn gl_set_mutant m ulong to void
+put gl_mutant 0 m
+end
+
+fn gl_set_use_gb10 u ulong to void
+put gl_use_gb10 0 u
+end
+
+fn gl_get_n to ulong
+ret get gl_n 0
+end
+
+fn gl_get_k to ulong
+ret GL_K
+end
+
+fn gl_get_dim to ulong
+ret GL_DIM
+end
+
+fn gl_get_step to ulong
+ret get gl_step_cnt 0
+end
+
+fn gl_get_sass_bytes to ulong
+ret get gl_sass_bytes 0
+end
+
+fn gl_get_step_ns to ulong
+ret get gl_step_ns 0
+end
+
+fn gl_get_ortho_err to f64
+ret get gl_ortho_err 0
+end
+
+fn gl_get_weight_err to f64
+ret get gl_weight_err 0
+end
+
+fn gl_get_attn_acc to f64
+ret get gl_attn_acc 0
+end
+
+fn gl_get_sep_ratio to f64
+ret get gl_sep_ratio 0
+end
+
+fn gl_get_init_sep_ratio to f64
+ret get gl_init_sep_ratio 0
+end
+
+fn gl_get_kl to f64
+ret get gl_kl_div 0
+end
+
+fn gl_get_label idx ulong to ulong
+ret ulong get gl_labels idx
+end
+
+fn gl_get_x idx ulong to f64
+ret get gl_yx idx
+end
+
+fn gl_get_y idx ulong to f64
+ret get gl_yy idx
+end
+
+fn gl_get_nbr_idx i ulong r ulong to ulong
+ret ulong get gl_nbr_idx add mul i GL_K r
+end
+
+fn gl_get_nbr_w i ulong r ulong to f64
+ret get gl_nbr_w add mul i GL_K r
+end
+
+note =========================================================================
+note Pool allocation helper
+note =========================================================================
+
+fn gl_alloc_pools n ulong to long
+r = long 0
+r = enlarge gl_imgs mul n GL_IMG_DIM
+if lt r 0
+ret r
+end
+r = enlarge gl_labels n
+if lt r 0
+ret r
+end
+r = enlarge gl_mean GL_IMG_DIM
+if lt r 0
+ret r
+end
+r = enlarge gl_basis mul GL_DIM GL_IMG_DIM
+if lt r 0
+ret r
+end
+r = enlarge gl_proj mul n GL_DIM
+if lt r 0
+ret r
+end
+r = enlarge gl_nbr_idx mul n GL_K
+if lt r 0
+ret r
+end
+r = enlarge gl_nbr_d2 mul n GL_K
+if lt r 0
+ret r
+end
+r = enlarge gl_nbr_w mul n GL_K
+if lt r 0
+ret r
+end
+r = enlarge gl_yx n
+if lt r 0
+ret r
+end
+r = enlarge gl_yy n
+if lt r 0
+ret r
+end
+r = enlarge gl_vx n
+if lt r 0
+ret r
+end
+r = enlarge gl_vy n
+if lt r 0
+ret r
+end
+r = enlarge gl_fx n
+if lt r 0
+ret r
+end
+r = enlarge gl_fy n
+if lt r 0
+ret r
+end
+r = enlarge gl_gx n
+if lt r 0
+ret r
+end
+r = enlarge gl_gy n
+if lt r 0
+ret r
+end
+r = enlarge gl_tmp_vec GL_IMG_DIM
+if lt r 0
+ret r
+end
+r = enlarge gl_tmp_dot GL_DIM
+if lt r 0
+ret r
+end
+r = enlarge gl_class_sum mul GL_CLASSES GL_IMG_DIM
+if lt r 0
+ret r
+end
+r = enlarge gl_class_cnt GL_CLASSES
+if lt r 0
+ret r
+end
+ret 0
+end
+
+note =========================================================================
+note Deterministic 10-class 28x28 Fashion-like silhouette generator
+note 0:T-shirt 1:Trouser 2:Pullover 3:Dress 4:Coat
+note 5:Sandal  6:Shirt   7:Sneaker  8:Bag   9:AnkleBoot
+note =========================================================================
+
+fn gl_in_box px long py long x0 long y0 long x1 long y1 long to bool
+if or lt px x0 gt px x1
+ret false
+end
+if or lt py y0 gt py y1
+ret false
+end
+ret true
+end
+
+fn gl_sil_hit cls ulong px long py long to bool
+if eq cls 0
+note T-shirt: wide short sleeves + torso
+if gl_in_box px py 8 5 19 23
+ret true
+end
+ret gl_in_box px py 3 5 24 11
+end
+if eq cls 1
+note Trouser: narrow waist + two separated legs
+if gl_in_box px py 8 3 19 7
+ret true
+end
+if gl_in_box px py 8 7 12 25
+ret true
+end
+ret gl_in_box px py 15 7 19 25
+end
+if eq cls 2
+note Pullover: torso + full-length sleeves
+if gl_in_box px py 8 4 19 23
+ret true
+end
+if gl_in_box px py 4 5 7 21
+ret true
+end
+ret gl_in_box px py 20 5 23 21
+end
+if eq cls 3
+note Dress: narrow top + flared skirt triangle
+if gl_in_box px py 10 3 17 11
+ret true
+end
+if or lt py 11 gt py 24
+ret false
+end
+hw = add 4 div mul sub py 11 5 13
+ret gl_in_box px py sub 13 hw py add 14 hw py
+end
+if eq cls 4
+note Coat: long torso + wide collar + open vertical slit
+if gl_in_box px py 5 3 22 9
+ret true
+end
+if gl_in_box px py 5 9 12 25
+ret true
+end
+ret gl_in_box px py 15 9 22 25
+end
+if eq cls 5
+note Sandal: flat sole + two thin straps
+if gl_in_box px py 4 19 24 22
+ret true
+end
+if gl_in_box px py 7 13 11 19
+ret true
+end
+ret gl_in_box px py 17 13 21 19
+end
+if eq cls 6
+note Shirt: collar + torso + vertical button stripe cut out
+if gl_in_box px py 6 5 12 24
+ret true
+end
+if gl_in_box px py 15 5 21 24
+ret true
+end
+ret gl_in_box px py 9 2 18 5
+end
+if eq cls 7
+note Sneaker: low curved upper + thick sole
+if gl_in_box px py 3 15 24 21
+ret true
+end
+ret gl_in_box px py 5 11 14 15
+end
+if eq cls 8
+note Bag: solid rectangle + top handle arch
+if gl_in_box px py 5 11 22 24
+ret true
+end
+if gl_in_box px py 9 4 18 6
+ret true
+end
+if gl_in_box px py 9 6 11 11
+ret true
+end
+ret gl_in_box px py 16 6 18 11
+end
+note 9: AnkleBoot: tall ankle shaft + foot toe box
+if gl_in_box px py 12 5 21 22
+ret true
+end
+ret gl_in_box px py 4 16 22 23
+end
+
+fn gl_gen_one_img i ulong cls ulong to void
+base = mul i GL_IMG_DIM
+r1 = gl_rng_next
+dx = sub long rem r1 3 1
+dy = sub long rem shr r1 8 3 1
+gain = add 185 long rem shr r1 16 55
+for row ulong GL_IMG_W
+for col ulong GL_IMG_W
+px = sub long col dx
+py = sub long row dy
+hit = gl_sil_hit cls px py
+nz = long and gl_rng_next 31
+val = long 0
+if hit
+val = sub gain div nz 2
+else
+val = div nz 2
+end
+if lt val 0
+val = 0
+end
+if gt val 255
+val = 255
+end
+put gl_imgs add base add mul row GL_IMG_W col uchar val
+end
+end
+end
+
+fn gl_init_coords n ulong to void
+note Initialize 2D coordinates on a scrambled tight disk so t-SNE visibly separates clusters
+for i ulong n bound 100000
+a = gl_rng_sym
+b = gl_rng_sym
+put gl_yx i mul a 0.6f64
+put gl_yy i mul b 0.6f64
+put gl_vx i 0.0f64
+put gl_vy i 0.0f64
+put gl_gx i 1.0f64
+put gl_gy i 1.0f64
+end
+put gl_step_cnt 0 0
+end
+
+fn gl_init n ulong seed ulong to long
+if or lt n 20 gt n GL_MAX_BENCH_N
+ret -10
+end
+rc = gl_alloc_pools n
+if lt rc 0
+ret rc
+end
+put gl_n 0 n
+put gl_is_synth 0 1
+put gl_step_cnt 0 0
+put gl_rng 0 xor seed ulong 11400714819323198485
+for i ulong n bound 100000
+cls = rem i GL_CLASSES
+put gl_labels i uchar cls
+gl_gen_one_img i cls
+end
+gl_init_coords n
+put gl_ortho_err 0 1.0f64
+put gl_weight_err 0 1.0f64
+put gl_attn_acc 0 0.0f64
+put gl_sep_ratio 0 1.0f64
+put gl_init_sep_ratio 0 1.0f64
+put gl_kl_div 0 0.0f64
+put gl_step_ns 0 0
+ret long n
+end
+
+fn gl_init_default to long
+ret gl_init GL_DEFAULT_N 42
+end
+
+note =========================================================================
+note Fashion-MNIST IDX3/IDX1 binary loader (*-ubyte files)
+note =========================================================================
+
+fn gl_load_fmnist_hdr img_fd int lbl_fd int max_n ulong to long
+ih = new uchar 16 0
+lh = new uchar 8 0
+ir = read img_fd ih 0 16
+if ne ir 16
+ret -3
+end
+lr = read lbl_fd lh 0 8
+if ne lr 8
+ret -3
+end
+imagic = gl_be32 view ih 0
+icnt = gl_be32 view ih 4
+rows = gl_be32 view ih 8
+cols = gl_be32 view ih 12
+lmagic = gl_be32 view lh 0
+lcnt = gl_be32 view lh 4
+if or ne imagic 2051 ne lmagic 2049
+ret -3
+end
+if or ne rows 28 ne cols 28
+ret -3
+end
+if ne icnt lcnt
+ret -3
+end
+n = icnt
+if and gt max_n 0 lt max_n n
+n = max_n
+end
+if gt n GL_MAX_BENCH_N
+n = GL_MAX_BENCH_N
+end
+if lt n 20
+ret -3
+end
+ret long n
+end
+
+fn gl_load_fmnist_data img_fd int lbl_fd int n ulong to long
+need_i = mul n GL_IMG_DIM
+off = ulong 0
+while lt off need_i bound 100000
+got = read img_fd gl_imgs off sub need_i off
+if le got 0
+ret -4
+end
+off = add off ulong got
+end
+off = ulong 0
+while lt off n bound 100000
+got = read lbl_fd gl_labels off sub n off
+if le got 0
+ret -4
+end
+off = add off ulong got
+end
+ret long n
+end
+
+fn gl_load_fmnist img_path view uchar * lbl_path view uchar * max_n ulong to long
+ifd = fopen img_path 0 len img_path GL_O_RDONLY 0
+if lt ifd 0
+ret -1
+end
+lfd = fopen lbl_path 0 len lbl_path GL_O_RDONLY 0
+if lt lfd 0
+c1 = fclose int ifd
+ret -2
+end
+nl = gl_load_fmnist_hdr int ifd int lfd max_n
+if lt nl 0
+c2 = fclose int ifd
+c3 = fclose int lfd
+ret nl
+end
+n = ulong nl
+rc = gl_alloc_pools n
+if lt rc 0
+c4 = fclose int ifd
+c5 = fclose int lfd
+ret -5
+end
+dr = gl_load_fmnist_data int ifd int lfd n
+c6 = fclose int ifd
+c7 = fclose int lfd
+if lt dr 0
+ret dr
+end
+put gl_n 0 n
+put gl_is_synth 0 0
+put gl_rng 0 ulong 98765432101234567
+gl_init_coords n
+ret long n
+end
+
+note =========================================================================
+note 64-component Orthonormal Basis Projection (MGS2)
+note =========================================================================
+
+fn gl_compute_mean n ulong to void
+for d ulong GL_IMG_DIM
+put gl_mean d 0.0f64
+end
+for c ulong GL_CLASSES
+put gl_class_cnt c 0
+for d ulong GL_IMG_DIM
+put gl_class_sum add mul c GL_IMG_DIM d 0.0f64
+end
+end
+for i ulong n bound 100000
+cls = ulong get gl_labels i
+put gl_class_cnt cls add get gl_class_cnt cls 1
+base = mul i GL_IMG_DIM
+cbase = mul cls GL_IMG_DIM
+for d ulong GL_IMG_DIM
+px = f64 get gl_imgs add base d
+put gl_mean d add get gl_mean d px
+put gl_class_sum add cbase d add get gl_class_sum add cbase d px
+end
+end
+invn = div 1.0f64 f64 n
+for d ulong GL_IMG_DIM
+put gl_mean d mul get gl_mean d invn
+end
+for c ulong GL_CLASSES
+cnt = get gl_class_cnt c
+if gt cnt 0
+invc = div 1.0f64 f64 cnt
+cbase = mul c GL_IMG_DIM
+for d ulong GL_IMG_DIM
+m = get gl_mean d
+put gl_class_sum add cbase d sub mul get gl_class_sum add cbase d invc m
+end
+end
+end
+end
+
+fn gl_seed_basis_dir k ulong to void
+bbase = mul k GL_IMG_DIM
+if lt k GL_CLASSES
+cbase = mul k GL_IMG_DIM
+for d ulong GL_IMG_DIM
+put gl_basis add bbase d get gl_class_sum add cbase d
+end
+ret
+end
+if lt k 59
+note Structured 7x7 spatial patch basis (49 patches cover entire 28x28 grid)
+pidx = sub k GL_CLASSES
+pr = div pidx 7
+pc = rem pidx 7
+for r ulong GL_IMG_W
+for c ulong GL_IMG_W
+in_r = and ge r mul pr 4 lt r mul add pr 1 4
+in_c = and ge c mul pc 4 lt c mul add pc 1 4
+val = 0.0f64
+if and in_r in_c
+val = 1.0f64
+end
+put gl_basis add bbase add mul r GL_IMG_W c val
+end
+end
+ret
+end
+note Remaining 5 directions: distinct pseudo-random directions (guaranteed linearly independent)
+for d ulong GL_IMG_DIM
+h = xor mul add d 1 ulong 2654435761 mul add k 17 ulong 11400714819323198485
+h = xor h shr h 17
+v = sub mul f64 and h 1023 0.001953125f64 1.0f64
+put gl_basis add bbase d v
+end
+end
+
+fn gl_mgs_sub_pass k ulong j ulong to void
+kb = mul k GL_IMG_DIM
+jb = mul j GL_IMG_DIM
+dot = 0.0f64
+for d ulong GL_IMG_DIM
+dot = add dot mul get gl_basis add kb d get gl_basis add jb d
+end
+for d ulong GL_IMG_DIM
+idx = add kb d
+put gl_basis idx sub get gl_basis idx mul dot get gl_basis add jb d
+end
+end
+
+fn gl_mgs_norm k ulong to f64
+kb = mul k GL_IMG_DIM
+nrm2 = 0.0f64
+for d ulong GL_IMG_DIM
+v = get gl_basis add kb d
+nrm2 = add nrm2 mul v v
+end
+nrm = fsqrt nrm2
+if lt nrm 1.0e-12f64
+ret 0.0f64
+end
+inv = div 1.0f64 nrm
+for d ulong GL_IMG_DIM
+idx = add kb d
+put gl_basis idx mul get gl_basis idx inv
+end
+ret nrm
+end
+
+fn gl_mgs_fill_fallback k ulong seed_i ulong to void
+kb = mul k GL_IMG_DIM
+for d ulong GL_IMG_DIM
+h = xor mul add d 1 ulong 2654435761 mul add seed_i 1 ulong 40503
+v = sub mul f64 and h 1023 0.001953125f64 1.0f64
+put gl_basis add kb d v
+end
+end
+
+fn gl_ortho_basis broken bool to f64
+for k ulong GL_DIM
+gl_seed_basis_dir k
+if not broken
+for pass ulong 2
+for j ulong k
+gl_mgs_sub_pass k j
+end
+end
+nrm = gl_mgs_norm k
+if lt nrm 1.0e-4f64
+gl_mgs_fill_fallback k add k 137
+for pass ulong 2
+for j ulong k
+gl_mgs_sub_pass k j
+end
+end
+nrm2 = gl_mgs_norm k
+if lt nrm2 1.0e-4f64
+put gl_basis add mul k GL_IMG_DIM k 1.0f64
+end
+end
+end
+end
+maxe = 0.0f64
+for i ulong GL_DIM
+ib = mul i GL_IMG_DIM
+for j ulong GL_DIM
+jb = mul j GL_IMG_DIM
+dot = 0.0f64
+for d ulong GL_IMG_DIM
+dot = add dot mul get gl_basis add ib d get gl_basis add jb d
+end
+tgt = 0.0f64
+if eq i j
+tgt = 1.0f64
+end
+err = fabs sub dot tgt
+if gt err maxe
+maxe = err
+end
+end
+end
+ret maxe
+end
+
+fn gl_project_points n ulong to void
+for i ulong n bound 100000
+ibase = mul i GL_IMG_DIM
+zbase = mul i GL_DIM
+for d ulong GL_IMG_DIM
+px = sub f64 get gl_imgs add ibase d get gl_mean d
+put gl_tmp_vec d px
+end
+for k ulong GL_DIM
+kbase = mul k GL_IMG_DIM
+acc = 0.0f64
+for d ulong GL_IMG_DIM
+acc = add acc mul get gl_tmp_vec d get gl_basis add kbase d
+end
+put gl_proj add zbase k acc
+end
+end
+end
+
+fn gl_project to void
+n = get gl_n 0
+if eq n 0
+ret
+end
+gl_compute_mean n
+broken = eq get gl_mutant 0 GL_MUT_ORTHO
+oe = gl_ortho_basis broken
+put gl_ortho_err 0 oe
+gl_project_points n
+end
+
+note =========================================================================
+note Exact k-NN Search & Normalized Gaussian Edge Weights
+note =========================================================================
+
+fn gl_dist2_64 i ulong j ulong to f64
+ib = mul i GL_DIM
+jb = mul j GL_DIM
+acc = 0.0f64
+for d ulong GL_DIM
+df = sub get gl_proj add ib d get gl_proj add jb d
+acc = add acc mul df df
+end
+ret acc
+end
+
+fn gl_knn_insert i ulong j ulong d2 f64 to void
+base = mul i GL_K
+last = add base sub GL_K 1
+if ge d2 get gl_nbr_d2 last
+ret
+end
+pos = sub GL_K 1
+while gt pos 0 bound 32
+prev = add base sub pos 1
+if le get gl_nbr_d2 prev d2
+break
+end
+put gl_nbr_d2 add base pos get gl_nbr_d2 prev
+put gl_nbr_idx add base pos get gl_nbr_idx prev
+pos = sub pos 1
+end
+put gl_nbr_d2 add base pos d2
+put gl_nbr_idx add base pos uint j
+end
+
+fn gl_knn_weights_row i ulong unnorm bool to f64
+base = mul i GL_K
+dmin = get gl_nbr_d2 base
+dsum = 0.0f64
+for r ulong GL_K
+dsum = add dsum get gl_nbr_d2 add base r
+end
+scale = div dsum f64 GL_K
+if lt scale 1.0e-6f64
+scale = 1.0f64
+end
+wsum = 0.0f64
+for r ulong GL_K
+dr = sub get gl_nbr_d2 add base r dmin
+ev = gl_exp neg div dr scale
+put gl_nbr_w add base r ev
+wsum = add wsum ev
+end
+if not unnorm
+if gt wsum 0.0f64
+inv = div 1.0f64 wsum
+for r ulong GL_K
+idx = add base r
+put gl_nbr_w idx mul get gl_nbr_w idx inv
+end
+end
+end
+check = 0.0f64
+for r ulong GL_K
+check = add check get gl_nbr_w add base r
+end
+ret fabs sub check 1.0f64
+end
+
+fn gl_build_knn to void
+n = get gl_n 0
+if lt n 2
+ret
+end
+huge_d = 1.0e300f64
+unnorm = eq get gl_mutant 0 GL_MUT_WEIGHTS
+maxe = 0.0f64
+for i ulong n bound 100000
+base = mul i GL_K
+for r ulong GL_K
+put gl_nbr_d2 add base r huge_d
+put gl_nbr_idx add base r uint 0
+put gl_nbr_w add base r 0.0f64
+end
+for j ulong n bound 100000
+if ne i j
+d2 = gl_dist2_64 i j
+gl_knn_insert i j d2
+end
+end
+re = gl_knn_weights_row i unnorm
+if gt re maxe
+maxe = re
+end
+end
+put gl_weight_err 0 maxe
+end
+
+note =========================================================================
+note Cluster Separation Ratio Metric (inter-class / intra-class mean dist)
+note =========================================================================
+
+fn gl_compute_sep_ratio n ulong to f64
+intra_s = 0.0f64
+intra_c = ulong 0
+inter_s = 0.0f64
+inter_c = ulong 0
+stride = ulong 1
+if gt n 512
+stride = div n 256
+end
+i = ulong 0
+while lt i n bound 100000
+xi = get gl_yx i
+yi = get gl_yy i
+li = get gl_labels i
+j = add i stride
+while lt j n bound 100000
+dx = sub xi get gl_yx j
+dy = sub yi get gl_yy j
+dist = fsqrt add mul dx dx mul dy dy
+if eq li get gl_labels j
+intra_s = add intra_s dist
+intra_c = add intra_c 1
+else
+inter_s = add inter_s dist
+inter_c = add inter_c 1
+end
+j = add j stride
+end
+i = add i stride
+end
+if or eq intra_c 0 eq inter_c 0
+ret 1.0f64
+end
+mi = div intra_s f64 intra_c
+me = div inter_s f64 inter_c
+if lt mi 1.0e-9f64
+ret 1.0f64
+end
+ret div me mi
+end
+
+note =========================================================================
+note Exact All-Pairs t-SNE Repulsive + Attractive Force Step
+note =========================================================================
+
+fn gl_zero_forces n ulong to void
+for i ulong n bound 100000
+put gl_fx i 0.0f64
+put gl_fy i 0.0f64
+end
+end
+
+fn gl_tsne_repulse_and_z n ulong to f64
+zsum = 0.0f64
+for i ulong n bound 100000
+xi = get gl_yx i
+yi = get gl_yy i
+for j ulong n bound 100000
+if ne i j
+dx = sub xi get gl_yx j
+dy = sub yi get gl_yy j
+q = div 1.0f64 add 1.0f64 add mul dx dx mul dy dy
+zsum = add zsum q
+end
+end
+end
+if lt zsum 1.0e-12f64
+ret 1.0f64
+end
+invz = div 1.0f64 zsum
+for i ulong n bound 100000
+xi = get gl_yx i
+yi = get gl_yy i
+rx = 0.0f64
+ry = 0.0f64
+for j ulong n bound 100000
+if ne i j
+dx = sub xi get gl_yx j
+dy = sub yi get gl_yy j
+q = div 1.0f64 add 1.0f64 add mul dx dx mul dy dy
+c = mul mul q q invz
+rx = add rx mul c dx
+ry = add ry mul c dy
+end
+end
+put gl_fx i neg rx
+put gl_fy i neg ry
+end
+ret zsum
+end
+
+fn gl_tsne_attract_and_kl n ulong exag f64 zsum f64 to f64
+invn = div 1.0f64 f64 n
+kl = 0.0f64
+for i ulong n bound 100000
+xi = get gl_yx i
+yi = get gl_yy i
+base = mul i GL_K
+for r ulong GL_K
+j = ulong get gl_nbr_idx add base r
+w = get gl_nbr_w add base r
+pij = mul mul w invn 0.5f64
+dx = sub xi get gl_yx j
+dy = sub yi get gl_yy j
+q = div 1.0f64 add 1.0f64 add mul dx dx mul dy dy
+c = mul mul mul exag pij q 2.0f64
+put gl_fx i add get gl_fx i mul c dx
+put gl_fy i add get gl_fy i mul c dy
+put gl_fx j sub get gl_fx j mul c dx
+put gl_fy j sub get gl_fy j mul c dy
+qnorm = div q zsum
+if and gt pij 1.0e-12f64 gt qnorm 1.0e-12f64
+kl = add kl mul pij gl_ln div pij qnorm
+end
+end
+end
+ret kl
+end
+
+fn gl_tsne_integrate n ulong eta f64 mom f64 to void
+mx = 0.0f64
+my = 0.0f64
+for i ulong n bound 100000
+gxi = get gl_fx i
+gyi = get gl_fy i
+vxi = get gl_vx i
+vyi = get gl_vy i
+vxi = sub mul mom vxi mul eta gxi
+vyi = sub mul mom vyi mul eta gyi
+vxi = gl_clamp_f64 vxi -3.0f64 3.0f64
+vyi = gl_clamp_f64 vyi -3.0f64 3.0f64
+put gl_vx i vxi
+put gl_vy i vyi
+nxi = add get gl_yx i vxi
+nyi = add get gl_yy i vyi
+put gl_yx i nxi
+put gl_yy i nyi
+mx = add mx nxi
+my = add my nyi
+end
+invn = div 1.0f64 f64 n
+mx = mul mx invn
+my = mul my invn
+for i ulong n bound 100000
+put gl_yx i sub get gl_yx i mx
+put gl_yy i sub get gl_yy i my
+end
+end
+
+fn gl_step steps ulong to void
+n = get gl_n 0
+if lt n 2
+ret
+end
+if eq get gl_step_cnt 0 0
+put gl_init_sep_ratio 0 gl_compute_sep_ratio n
+end
+if eq get gl_mutant 0 GL_MUT_NO_STEP
+put gl_sep_ratio 0 gl_compute_sep_ratio n
+ret
+end
+t0 = ulong monons
+for s ulong steps bound 2000
+st = get gl_step_cnt 0
+exag = 4.0f64
+mom = 0.5f64
+eta = 22.0f64
+if ge st 15
+exag = 1.5f64
+mom = 0.75f64
+eta = 18.0f64
+end
+gl_zero_forces n
+zsum = gl_tsne_repulse_and_z n
+kl = gl_tsne_attract_and_kl n exag zsum
+gl_tsne_integrate n eta mom
+put gl_kl_div 0 kl
+put gl_step_cnt 0 add st 1
+end
+t1 = ulong monons
+put gl_step_ns 0 sub t1 t0
+put gl_sep_ratio 0 gl_compute_sep_ratio n
+end
+
+note =========================================================================
+note Held-out Nearest-Neighbor Attention Vote Accuracy (20% held-out split)
+note =========================================================================
+
+fn gl_eval_one_query q ulong n ulong corrupt bool to bool
+votes = new f64 10 0.0f64
+top_d = new f64 12 1.0e300f64
+top_c = new ulong 12 0
+for j ulong n bound 100000
+note Strictly stratified reference set only (rem (j/10) 5 != 0 -> 80% per class)
+if ne rem div j GL_CLASSES 5 0
+d2 = gl_dist2_64 q j
+if lt d2 get top_d 11
+pos = ulong 11
+while gt pos 0 bound 32
+prev = sub pos 1
+if le get top_d prev d2
+break
+end
+put top_d pos get top_d prev
+put top_c pos get top_c prev
+pos = prev
+end
+put top_d pos d2
+jc = ulong get gl_labels j
+if corrupt
+jc = rem add jc add rem q 7 1 GL_CLASSES
+end
+put top_c pos jc
+end
+end
+end
+dmin = get top_d 0
+dsum = 0.0f64
+for r ulong 12
+dsum = add dsum get top_d r
+end
+scale = div dsum 12.0f64
+if lt scale 1.0e-6f64
+scale = 1.0f64
+end
+for r ulong 12
+w = gl_exp neg div sub get top_d r dmin scale
+c = get top_c r
+put votes c add get votes c w
+end
+best_c = ulong 0
+best_v = get votes 0
+for c ulong 10
+v = get votes c
+if gt v best_v
+best_v = v
+best_c = c
+end
+end
+truth = ulong get gl_labels q
+ret eq best_c truth
+end
+
+fn gl_eval_attention to f64
+n = get gl_n 0
+if lt n 10
+ret 0.0f64
+end
+corrupt = eq get gl_mutant 0 GL_MUT_LABELS
+ok = ulong 0
+tot = ulong 0
+for q ulong n bound 100000
+if eq rem div q GL_CLASSES 5 0
+tot = add tot 1
+if gl_eval_one_query q n corrupt
+ok = add ok 1
+end
+end
+end
+put gl_attn_ok 0 ok
+put gl_attn_tot 0 tot
+acc = 0.0f64
+if gt tot 0
+acc = div f64 ok f64 tot
+end
+put gl_attn_acc 0 acc
+ret acc
+end
+
+note =========================================================================
+note SM121 SASS Kernel Emission Hook (GB10 All-Pairs t-SNE Repulsive Force)
+note Uses exact opcodes verified in om/encoder/bw_enc_sm121.om & cg_gdn_common.om
+note =========================================================================
+
+fn gl_sm121_cw st ulong wb ulong rbar ulong wt ulong yld ulong to ulong
+a = or shl st 9 shl yld 13
+b = or shl wb 14 shl rbar 17
+ret or or a b shl wt 20
+end
+
+fn gl_sm121_emit ins edit ulong 8192 idx ulong op ulong d ulong s1 ulong s2 ulong to ulong
+b = mul idx 8
+put ins b op
+put ins add b 1 d
+put ins add b 2 s1
+put ins add b 3 s2
+put ins add b 4 255
+put ins add b 5 0
+put ins add b 6 0
+put ins add b 7 0
+ret add idx 1
+end
+
+fn gl_sm121_fin ins edit ulong 8192 idx ulong s3 ulong imm ulong cword ulong to void
+b = mul idx 8
+put ins add b 4 s3
+put ins add b 6 or and imm 4294967295 shl cword 32
+end
+
+fn gl_sm_r ins edit ulong 8192 p ulong op ulong d ulong s1 ulong s2 ulong to ulong
+ret gl_sm121_emit ins p op d s1 s2
+end
+
+fn gl_sm_imm ins edit ulong 8192 p ulong op ulong d ulong s1 ulong imm ulong to ulong
+q = gl_sm121_emit ins p op d s1 255
+gl_sm121_fin ins p 255 imm 0
+ret q
+end
+
+fn gl_build_sm121_tsne_ir ins edit ulong 8192 phys edit ulong 288 to ulong
+note Physical identity register map R0..R255 + UR0..UR31
+for r ulong 256
+put phys r r
+end
+for u ulong 32
+put phys add 256 u u
+end
+neg1 = sub ulong 0 1
+c_alu = gl_sm121_cw 2 7 7 0 0
+c_alu4 = gl_sm121_cw 6 7 7 0 0
+c_ld = gl_sm121_cw 2 0 1 0 1
+c_st = gl_sm121_cw 4 7 1 0 1
+c_w0 = gl_sm121_cw 6 7 7 1 0
+c_w1 = gl_sm121_cw 6 7 7 2 0
+c_cmp = gl_sm121_cw 14 7 7 0 0
+c_mufu = gl_sm121_cw 4 0 7 0 1
+c_exit = gl_sm121_cw 6 7 7 7 0
+
+p = ulong 0
+note 1. Load kernel params from Blackwell constant bank 0x380 (896):
+note    R0:1=Y_x, R2:3=Y_y, R4:5=F_x, R6:7=F_y, R8=N, R9=invZ
+p = gl_sm_imm ins p 5 0 neg1 896
+gl_sm121_fin ins sub p 1 255 896 c_ld
+p = gl_sm_imm ins p 5 2 neg1 904
+gl_sm121_fin ins sub p 1 255 904 c_ld
+p = gl_sm_imm ins p 5 4 neg1 912
+gl_sm121_fin ins sub p 1 255 912 c_ld
+p = gl_sm_imm ins p 5 6 neg1 920
+gl_sm121_fin ins sub p 1 255 920 c_ld
+p = gl_sm_imm ins p 4 8 neg1 928
+gl_sm121_fin ins sub p 1 255 928 c_ld
+p = gl_sm_imm ins p 4 9 neg1 932
+gl_sm121_fin ins sub p 1 255 932 c_ld
+note 2. Compute thread index i = CTAID.X * 128 + TID.X (R10=tid, R11=ctaid, R12=i)
+p = gl_sm_imm ins p 3 10 neg1 33
+gl_sm121_fin ins sub p 1 255 33 c_ld
+p = gl_sm_imm ins p 3 11 neg1 37
+gl_sm121_fin ins sub p 1 255 37 c_ld
+p = gl_sm_imm ins p 0 neg1 neg1 0
+gl_sm121_fin ins sub p 1 255 0 c_w0
+p = gl_sm_r ins p 8 12 11 10
+gl_sm121_fin ins sub p 1 255 128 c_alu4
+note 3. Load y_ix (R14), y_iy (R15) from global memory (4-byte f32 stride)
+p = gl_sm_r ins p 9 16 12 0
+gl_sm121_fin ins sub p 1 255 4 c_alu4
+p = gl_sm_imm ins p 11 14 16 0
+gl_sm121_fin ins sub p 1 255 0 c_ld
+p = gl_sm_imm ins p 11 15 16 0
+gl_sm121_fin ins sub p 1 255 0 c_ld
+p = gl_sm_imm ins p 0 neg1 neg1 0
+gl_sm121_fin ins sub p 1 255 0 c_w0
+note 4. Init accumulators R18=fx=0, R19=fy=0, R20=j=0, R21=1.0f32 (0x3f800000)
+p = gl_sm_imm ins p 2 18 neg1 0
+gl_sm121_fin ins sub p 1 255 0 c_alu
+p = gl_sm_imm ins p 2 19 neg1 0
+gl_sm121_fin ins sub p 1 255 0 c_alu
+p = gl_sm_imm ins p 2 20 neg1 0
+gl_sm121_fin ins sub p 1 255 0 c_alu
+p = gl_sm_imm ins p 2 21 neg1 1065353216
+gl_sm121_fin ins sub p 1 255 1065353216 c_alu4
+note 5. All-pairs loop body: Student-t q = 1 / (1 + dx^2 + dy^2)
+loop_pc = p
+p = gl_sm_r ins p 9 22 20 0
+gl_sm121_fin ins sub p 1 255 4 c_alu4
+p = gl_sm_imm ins p 11 24 22 0
+gl_sm121_fin ins sub p 1 255 0 c_ld
+p = gl_sm_imm ins p 11 25 22 0
+gl_sm121_fin ins sub p 1 255 0 c_ld
+p = gl_sm_imm ins p 0 neg1 neg1 0
+gl_sm121_fin ins sub p 1 255 0 c_w0
+note dx = y_ix - y_jx (R26), dy = y_iy - y_jy (R27)
+p = gl_sm_r ins p 31 26 14 24
+gl_sm121_fin ins sub p 1 255 0 c_alu
+p = gl_sm_r ins p 31 27 15 25
+gl_sm121_fin ins sub p 1 255 0 c_alu4
+note d2 = dx*dx + 1.0 (R28), d2 = fma(dy, dy, d2)
+p = gl_sm_r ins p 33 28 26 26
+gl_sm121_fin ins sub p 1 21 0 c_alu4
+p = gl_sm_r ins p 33 28 27 27
+gl_sm121_fin ins sub p 1 28 0 c_alu4
+note q = MUFU.RCP(d2) (R29)
+p = gl_sm_r ins p 40 29 28 neg1
+gl_sm121_fin ins sub p 1 255 0 c_mufu
+p = gl_sm_imm ins p 0 neg1 neg1 0
+gl_sm121_fin ins sub p 1 255 0 c_w0
+note q2 = q * q (R30), coeff = q2 * invZ (R30)
+p = gl_sm_r ins p 32 30 29 29
+gl_sm121_fin ins sub p 1 255 0 c_alu4
+p = gl_sm_r ins p 32 30 30 9
+gl_sm121_fin ins sub p 1 255 0 c_alu4
+note fx = fma(coeff, dx, fx), fy = fma(coeff, dy, fy)
+p = gl_sm_r ins p 33 18 30 26
+gl_sm121_fin ins sub p 1 18 0 c_alu
+p = gl_sm_r ins p 33 19 30 27
+gl_sm121_fin ins sub p 1 19 0 c_alu4
+note j = j + 1; ISETP j < N; BRA back to loop_pc (exact relative offset)
+p = gl_sm_r ins p 8 20 20 20
+gl_sm121_fin ins sub p 1 255 1 c_alu4
+p = gl_sm_r ins p 28 255 20 8
+gl_sm121_fin ins sub p 1 255 0 c_cmp
+rel = and sub loop_pc p 4294967295
+p = gl_sm_imm ins p 46 neg1 neg1 rel
+gl_sm121_fin ins sub p 1 255 rel c_alu4
+note 6. Store (fx, fy) and EXIT
+p = gl_sm_r ins p 12 neg1 16 18
+gl_sm121_fin ins sub p 1 255 0 c_st
+p = gl_sm_r ins p 12 neg1 16 19
+gl_sm121_fin ins sub p 1 255 0 c_st
+p = gl_sm_imm ins p 0 neg1 neg1 0
+gl_sm121_fin ins sub p 1 255 0 c_w1
+p = gl_sm_imm ins p 45 neg1 neg1 0
+gl_sm121_fin ins sub p 1 255 0 c_exit
+ret p
+end
+
+fn gl_emit_sm121_sass code edit uchar 16384 to ulong
+ins = new ulong 8192 0
+phys = new ulong 288 0
+n = gl_build_sm121_tsne_ir ins phys
+nb = bw_enc_sm121 view ins view phys n 1 code
+put gl_sass_bytes 0 nb
+ret nb
+end
+
+note =========================================================================
+note Compact Buffer Formatting Helpers (JSON & GLXY0001 Binary)
+note =========================================================================
+
+fn gl_buf_byte buf edit uchar * pos ulong c uchar to ulong
+if lt pos len buf
+put buf pos c
+ret add pos 1
+end
+ret pos
+end
+
+fn gl_buf_text buf edit uchar * pos ulong s view uchar * to ulong
+n = len s
+for i ulong n bound 2048
+if ge pos len buf
+ret pos
+end
+put buf pos get s i
+pos = add pos 1
+end
+ret pos
+end
+
+fn gl_buf_ulong buf edit uchar * pos ulong v ulong to ulong
+tmp = new uchar 24 0
+if eq v 0
+ret gl_buf_byte buf pos 48
+end
+k = ulong 0
+while gt v 0 bound 24
+put tmp k uchar add 48 rem v 10
+v = div v 10
+k = add k 1
+end
+while gt k 0 bound 24
+k = sub k 1
+pos = gl_buf_byte buf pos get tmp k
+end
+ret pos
+end
+
+fn gl_buf_f64 buf edit uchar * pos ulong x f64 digs ulong to ulong
+if ne x x
+ret gl_buf_byte buf pos 48
+end
+if lt x 0.0f64
+pos = gl_buf_byte buf pos 45
+x = neg x
+end
+if gt x 1.0e12f64
+x = 1.0e12f64
+end
+scale = 1.0f64
+for d ulong digs
+scale = mul scale 10.0f64
+end
+iv = ulong x
+pos = gl_buf_ulong buf pos iv
+if eq digs 0
+ret pos
+end
+frac = mul sub x f64 iv scale
+fv = ulong add frac 0.5f64
+s_u = ulong scale
+if ge fv s_u
+fv = sub s_u 1
+end
+pos = gl_buf_byte buf pos 46
+tmp = new uchar 16 0
+for j ulong digs
+put tmp j uchar add 48 rem fv 10
+fv = div fv 10
+end
+j = digs
+while gt j 0 bound 16
+j = sub j 1
+pos = gl_buf_byte buf pos get tmp j
+end
+ret pos
+end
+
+fn gl_buf_f64_sci buf edit uchar * pos ulong x f64 to ulong
+ax = fabs x
+if eq ax 0.0f64
+ret gl_buf_text buf pos gl_zero_s
+end
+if ge ax 0.001f64
+ret gl_buf_f64 buf pos x 6
+end
+if lt x 0.0f64
+pos = gl_buf_byte buf pos 45
+x = ax
+end
+ex = long 0
+while and lt x 1.0f64 gt ex -308 bound 320
+x = mul x 10.0f64
+ex = sub ex 1
+end
+pos = gl_buf_f64 buf pos x 2
+pos = gl_buf_byte buf pos 101
+pos = gl_buf_byte buf pos 45
+ret gl_buf_ulong buf pos ulong neg ex
+end
+
+fn gl_buf_f32_le buf edit uchar * pos ulong x f64 to ulong
+f = f32 x
+bits = bitcast uint f
+for j ulong 4
+pos = gl_buf_byte buf pos uchar and shr bits mul j 8 255
+end
+ret pos
+end
+
+fn gl_buf_u32_le buf edit uchar * pos ulong v ulong to ulong
+for j ulong 4
+pos = gl_buf_byte buf pos uchar and shr v mul j 8 255
+end
+ret pos
+end
+
+fn gl_export_json_hdr buf edit uchar * pos ulong n ulong to ulong
+pos = gl_buf_text buf pos gl_j_hdr1
+pos = gl_buf_ulong buf pos n
+pos = gl_buf_text buf pos gl_j_hdr2
+pos = gl_buf_ulong buf pos GL_K
+pos = gl_buf_text buf pos gl_j_hdr3
+pos = gl_buf_ulong buf pos GL_DIM
+pos = gl_buf_text buf pos gl_j_hdr4
+pos = gl_buf_ulong buf pos get gl_step_cnt 0
+pos = gl_buf_text buf pos gl_j_hdr5
+pos = gl_buf_ulong buf pos get gl_is_synth 0
+pos = gl_buf_text buf pos gl_j_hdr6
+pos = gl_buf_f64_sci buf pos get gl_ortho_err 0
+pos = gl_buf_text buf pos gl_j_hdr7
+pos = gl_buf_f64_sci buf pos get gl_weight_err 0
+pos = gl_buf_text buf pos gl_j_hdr8
+pos = gl_buf_f64 buf pos get gl_attn_acc 0 4
+pos = gl_buf_text buf pos gl_j_hdr9
+pos = gl_buf_f64 buf pos get gl_sep_ratio 0 3
+pos = gl_buf_text buf pos gl_j_hdr10
+pos = gl_buf_f64 buf pos get gl_init_sep_ratio 0 3
+pos = gl_buf_text buf pos gl_j_hdr11
+pos = gl_buf_f64 buf pos get gl_kl_div 0 4
+pos = gl_buf_text buf pos gl_j_hdr12
+pos = gl_buf_ulong buf pos div get gl_step_ns 0 1000
+pos = gl_buf_text buf pos gl_j_hdr13
+pos = gl_buf_ulong buf pos get gl_sass_bytes 0
+pos = gl_buf_text buf pos gl_j_hdr14
+if ne get gl_use_gb10 0 0
+pos = gl_buf_text buf pos gl_mode_gb10
+else
+pos = gl_buf_text buf pos gl_mode_host
+end
+pos = gl_buf_text buf pos gl_j_hdr15
+ret pos
+end
+
+fn gl_export_json buf edit uchar * max_len ulong to ulong
+n = get gl_n 0
+lim = max_len
+if gt lim len buf
+lim = len buf
+end
+pos = gl_export_json_hdr buf 0 n
+for i ulong n bound 100000
+if gt add pos 36 lim
+break
+end
+if gt i 0
+pos = gl_buf_byte buf pos 44
+end
+pos = gl_buf_byte buf pos 91
+pos = gl_buf_f64 buf pos get gl_yx i 3
+pos = gl_buf_byte buf pos 44
+pos = gl_buf_f64 buf pos get gl_yy i 3
+pos = gl_buf_byte buf pos 44
+pos = gl_buf_ulong buf pos ulong get gl_labels i
+pos = gl_buf_byte buf pos 93
+end
+pos = gl_buf_text buf pos gl_j_end
+ret pos
+end
+
+fn gl_export_neighbors_json idx ulong buf edit uchar * max_len ulong to ulong
+n = get gl_n 0
+if ge idx n
+ret 0
+end
+pos = ulong 0
+pos = gl_buf_text buf pos gl_jn_1
+pos = gl_buf_ulong buf pos idx
+pos = gl_buf_text buf pos gl_jn_2
+pos = gl_buf_ulong buf pos ulong get gl_labels idx
+pos = gl_buf_text buf pos gl_jn_3
+pos = gl_buf_f64 buf pos get gl_yx idx 3
+pos = gl_buf_text buf pos gl_jn_4
+pos = gl_buf_f64 buf pos get gl_yy idx 3
+pos = gl_buf_text buf pos gl_jn_5
+base = mul idx GL_K
+for r ulong GL_K
+if gt r 0
+pos = gl_buf_byte buf pos 44
+end
+j = ulong get gl_nbr_idx add base r
+w = get gl_nbr_w add base r
+pos = gl_buf_byte buf pos 91
+pos = gl_buf_ulong buf pos j
+pos = gl_buf_byte buf pos 44
+pos = gl_buf_f64 buf pos w 4
+pos = gl_buf_byte buf pos 44
+pos = gl_buf_ulong buf pos ulong get gl_labels j
+pos = gl_buf_byte buf pos 93
+end
+pos = gl_buf_text buf pos gl_jn_6
+ibase = mul idx GL_IMG_DIM
+for p ulong GL_IMG_DIM
+if ge add pos 4 max_len
+break
+end
+b = ulong get gl_imgs add ibase p
+pos = gl_buf_byte buf pos get gl_hex_chars shr b 4
+pos = gl_buf_byte buf pos get gl_hex_chars and b 15
+end
+pos = gl_buf_text buf pos gl_jn_7
+ret pos
+end
+
+note Binary format GLXY0001:
+note   [0..8]   "GLXY0001"
+note   [8..12]  u32 N
+note   [12..16] u32 K
+note   [16..20] u32 step
+note   [20..24] u32 flags (bit0=synth, bit1=gb10)
+note   [24..28] f32 ortho_err
+note   [28..32] f32 attn_acc
+note   points:  N * 12 bytes (f32 x, f32 y, u8 label, u8 pad, u16 rsv)
+note   nbr_idx: N * K * 4 bytes (u32)
+note   nbr_w:   N * K * 4 bytes (f32)
+fn gl_export_points_bin buf edit uchar * max_len ulong to ulong
+n = get gl_n 0
+lim = max_len
+if gt lim len buf
+lim = len buf
+end
+need = add 32 add mul n 12 mul mul n GL_K 8
+if lt lim need
+ret 0
+end
+pos = gl_buf_text buf 0 gl_bin_magic
+pos = gl_buf_u32_le buf pos n
+pos = gl_buf_u32_le buf pos GL_K
+pos = gl_buf_u32_le buf pos get gl_step_cnt 0
+flags = get gl_is_synth 0
+if ne get gl_use_gb10 0 0
+flags = or flags 2
+end
+pos = gl_buf_u32_le buf pos flags
+pos = gl_buf_f32_le buf pos get gl_ortho_err 0
+pos = gl_buf_f32_le buf pos get gl_attn_acc 0
+for i ulong n bound 100000
+pos = gl_buf_f32_le buf pos get gl_yx i
+pos = gl_buf_f32_le buf pos get gl_yy i
+pos = gl_buf_byte buf pos get gl_labels i
+pos = gl_buf_byte buf pos 0
+pos = gl_buf_byte buf pos 0
+pos = gl_buf_byte buf pos 0
+end
+total_e = mul n GL_K
+for e ulong total_e bound 1000000
+pos = gl_buf_u32_le buf pos ulong get gl_nbr_idx e
+end
+for e ulong total_e bound 1000000
+pos = gl_buf_f32_le buf pos get gl_nbr_w e
+end
+ret pos
+end

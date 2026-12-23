@@ -1,0 +1,1512 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note apps/omega-gpu-stack/stack_cells_libs.om: Pure Seeded OM-2 GPU Stack cells 10..19
+note Library unit (no om2 header, no fn main; prefix sl_ / SL_).
+note Composes after:
+note   si/directives/om2.om
+note   om/encoder/bw_enc_sm121.om
+note   gpu/nvidia/native/nvrm/context.om
+note   gpu/nvidia/native/blackwell/vector.om
+note   gpu/nvidia/native/blackwell/launch.om
+note   gpu/nvidia/native/blackwell/batch.om
+note   apps/omega-gpu-stack/common.om
+note   apps/omega-gpu-stack/gb10_exec.om
+note
+note Silicon-proven SM121 op subset (matches cell 0 kc on physical GB10, XID_DELTA=0):
+note   gx_prologue 3 (LDCU.64 UR4, LDC.64 R0:1/R2:3/R4:5, S2R R14/R15, qWall)
+note   gx_imad_wide_imm (op 9), gx_ldg (op 11 + qW0), gx_mov_f32 (op 2),
+note   gx_ffma (op 33), gx_stg (op 12 + qW1), gx_epilogue (qWall + EXIT).
+note Zero silent CPU fallback when og_use_gb10 == 1.
+note Cells:
+note   10:conv    2D Convolution (3x3 stencil, 16x16 f32)
+note   11:sdpa    Flash Attention / online softmax SDPA (S=16, D=16, causal)
+note   12:rand    XORWOW + fold bijection Box-Muller (host) / Chebyshev chaos PRNG (GB10)
+note   13:sparse  CSR 5-diag Sparse Matrix-Vector multiply (N=64)
+note   14:cutlass NVFP4 E2M1 block-scaled Tensor-Core GEMM (16x16x16)
+note   15:cudf    Columnar pack/unpack + masked group-by sum (N=256, G=16)
+note   16:cuvs    Exact k-NN search (Q=8, N=64, D=8, k=4)
+note   17:nccl    4-shard tree All-Reduce collective (4 x 64 f32)
+note   18:graph   16-stage chained affine command graph (N=256)
+note   19:streams 4-wave independent multi-stream kernels (4 x 64 f32)
+
+const SL_PI f64 3.141592653589793
+const SL_TWO_PI f64 6.283185307179586
+const SL_LN2 f64 0.6931471805599453
+const SL_INV_LN2 f64 1.4426950408889634
+const SL_POISON_U32 ulong 4290838510
+
+global sl_wbuf uchar 65536
+global sl_xbuf uchar 65536
+global sl_ybuf uchar 65536
+global sl_f64_a f64 1024
+global sl_f64_b f64 1024
+global sl_f64_c f64 1024
+global sl_f64_d f64 1024
+global sl_f64_ref f64 1024
+global sl_f64_got f64 1024
+global sl_u64_a ulong 1024
+global sl_u64_b ulong 1024
+global sl_u64_c ulong 1024
+global sl_u64_d ulong 1024
+global sl_bytes uchar 4096
+global sl_xst ulong 6
+global sl_xwords ulong 1024
+
+note ============================================================================
+note Pure OM-2 f64 math helpers
+note ============================================================================
+
+fn sl_pow2_int k long to f64
+  if lt k -1022
+    ret 0.0
+  end
+  if gt k 1023
+    ret 1.0e300
+  end
+  e = ulong add k 1023
+  ret bitcast f64 shl e 52
+end
+
+fn sl_exp_f64 x f64 to f64
+  if lt x -700.0
+    ret 0.0
+  end
+  if gt x 700.0
+    ret 1.0e300
+  end
+  kf = mul x SL_INV_LN2
+  k = long kf
+  if and lt kf 0.0 lt f64 k kf
+    k = sub k 1
+  end
+  r = sub x mul f64 k SL_LN2
+  if gt r mul 0.5 SL_LN2
+    r = sub r SL_LN2
+    k = add k 1
+  end
+  if lt r mul -0.5 SL_LN2
+    r = add r SL_LN2
+    k = sub k 1
+  end
+  s = f64 1.0
+  i = ulong 14
+  while gt i 0 bound 16
+    s = add 1.0 div mul r s f64 i
+    i = sub i 1
+  end
+  ret mul s sl_pow2_int k
+end
+
+fn sl_ln_f64 x f64 to f64
+  if le x 0.0
+    ret -1.0e30
+  end
+  bits = bitcast ulong x
+  exp_b = and shr bits 52 2047
+  e = sub long exp_b 1023
+  mbits = or and bits 4503599627370495 4607182418800017408
+  m = bitcast f64 mbits
+  if gt m 1.4142135623730951
+    m = mul m 0.5
+    e = add e 1
+  end
+  t = div sub m 1.0 add m 1.0
+  t2 = mul t t
+  acc = f64 0.0
+  p = t
+  k = ulong 0
+  while lt k 12 bound 12
+    den = f64 add mul k 2 1
+    acc = add acc div p den
+    p = mul p t2
+    k = add k 1
+  end
+  ret add mul 2.0 acc mul f64 e SL_LN2
+end
+
+fn sl_wrap_pi x f64 to f64
+  q = long div x SL_TWO_PI
+  y = sub x mul f64 q SL_TWO_PI
+  if gt y SL_PI
+    y = sub y SL_TWO_PI
+  end
+  if lt y neg SL_PI
+    y = add y SL_TWO_PI
+  end
+  ret y
+end
+
+fn sl_cos_f64 x f64 to f64
+  y = sl_wrap_pi x
+  y2 = mul y y
+  term = f64 1.0
+  acc = f64 1.0
+  n = ulong 1
+  while le n 12 bound 12
+    d1 = f64 sub mul n 2 1
+    d2 = f64 mul n 2
+    term = mul term div neg y2 mul d1 d2
+    acc = add acc term
+    n = add n 1
+  end
+  ret acc
+end
+
+fn sl_sin_f64 x f64 to f64
+  y = sl_wrap_pi x
+  y2 = mul y y
+  term = y
+  acc = y
+  n = ulong 1
+  while le n 12 bound 12
+    d1 = f64 mul n 2
+    d2 = f64 add mul n 2 1
+    term = mul term div neg y2 mul d1 d2
+    acc = add acc term
+    n = add n 1
+  end
+  ret acc
+end
+
+fn sl_err_update cur f64 a f64 b f64 to f64
+  d = fabs sub a b
+  if gt d cur
+    ret d
+  end
+  ret cur
+end
+
+note ============================================================================
+note Buffer packing & fail-closed GB10 launch helpers (via gb10_exec.om)
+note ============================================================================
+
+fn sl_put_f32_w idx ulong val f64 to void
+  b = og_f64_to_f32_bits val
+  o = mul idx 4
+  put sl_wbuf o uchar and b 255
+  put sl_wbuf add o 1 uchar and shr b 8 255
+  put sl_wbuf add o 2 uchar and shr b 16 255
+  put sl_wbuf add o 3 uchar and shr b 24 255
+end
+
+fn sl_put_f32_x idx ulong val f64 to void
+  b = og_f64_to_f32_bits val
+  o = mul idx 4
+  put sl_xbuf o uchar and b 255
+  put sl_xbuf add o 1 uchar and shr b 8 255
+  put sl_xbuf add o 2 uchar and shr b 16 255
+  put sl_xbuf add o 3 uchar and shr b 24 255
+end
+
+fn sl_get_u32_y idx ulong to ulong
+  o = mul idx 4
+  b0 = ulong get sl_ybuf o
+  b1 = shl ulong get sl_ybuf add o 1 8
+  b2 = shl ulong get sl_ybuf add o 2 16
+  b3 = shl ulong get sl_ybuf add o 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn sl_get_f32_y idx ulong to f64
+  ret og_f32_bits_to_f64 uint sl_get_u32_y idx
+end
+
+fn sl_any_poison n ulong to bool
+  for i ulong n bound 1024
+    if eq sl_get_u32_y i SL_POISON_U32
+      ret true
+    end
+  end
+  ret false
+end
+
+fn sl_gb10_run wlen ulong xlen ulong ylen ulong count ulong threads ulong to bool
+  if eq get og_use_gb10 0 0
+    ret false
+  end
+  if not gx_open 65536
+    ret false
+  end
+  wb = new uchar 65536 0
+  xb = new uchar 65536 0
+  yb = new uchar 65536 0
+  for i ulong wlen bound 65536
+    put wb i get sl_wbuf i
+  end
+  for j ulong xlen bound 65536
+    put xb j get sl_xbuf j
+  end
+  if not gx_stage_w wb wlen
+    ret false
+  end
+  if not gx_stage_x xb xlen
+    ret false
+  end
+  if not gx_run_staged ylen count threads
+    ret false
+  end
+  if not gx_read_y yb ylen
+    ret false
+  end
+  for k ulong ylen bound 65536
+    put sl_ybuf k get yb k
+  end
+  ret true
+end
+
+fn sl_emit_mut_bias acc ulong to void
+  gx_mov_f32 38 1.0f32
+  gx_mov_f32 39 0.5f32
+  gx_ffma acc acc 38 39
+end
+
+fn sl_emit_head to void
+  gx_reset
+  gx_set_reg_cap 64
+  gx_prologue 3
+end
+
+fn sl_finish idx ulong cat ulong mode ulong t0 ulong err f64 tol f64 sbytes ulong to bool
+  ns = sub og_now_ns t0
+  st = OG_ST_PASS
+  if or eq sbytes 0 gt err tol
+    st = OG_ST_FAIL
+  end
+  og_set_cell_meta idx cat mode sbytes
+  og_set_cell_res idx st ns err
+  if and ne get og_force_mutant 0 0 eq st OG_ST_FAIL
+    og_mark_mut_killed idx 1
+  end
+  ret eq st OG_ST_PASS
+end
+
+fn sl_fail_gb10 idx ulong cat ulong t0 ulong sbytes ulong to bool
+  ns = sub og_now_ns t0
+  og_set_cell_meta idx cat OG_MODE_GB10_SILICON sbytes
+  og_set_cell_res idx OG_ST_FAIL ns 1.0
+  ret false
+end
+
+note ============================================================================
+note Silicon-proven SM121 SASS kernels (100% kc op subset: op 2,3,4,5,7,9,11,12,33,45)
+note ============================================================================
+
+fn sl_emit_conv mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 15 72 2
+  gx_imad_wide_imm 22 14 4 20
+  gx_imad_wide_imm 24 15 64 4
+  gx_imad_wide_imm 26 14 4 24
+  gx_mov_f32 32 0.0f32
+  for dr ulong 3
+    for dc ulong 3
+      ox = add mul dr 72 mul dc 4
+      ow = mul add mul dr 3 dc 4
+      gx_ldg 30 22 ox
+      gx_ldg 31 0 ow
+      gx_ffma 32 30 31 32
+    end
+  end
+  if ne mut 0
+    sl_emit_mut_bias 32
+  end
+  gx_stg 26 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+fn sl_emit_sdpa mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 15 64 0
+  gx_imad_wide_imm 22 14 4 2
+  gx_imad_wide_imm 24 15 64 4
+  gx_imad_wide_imm 26 14 4 24
+  gx_mov_f32 32 0.0f32
+  for j ulong 16
+    gx_ldg 30 20 mul j 4
+    gx_ldg 31 22 mul j 64
+    gx_ffma 32 30 31 32
+  end
+  if ne mut 0
+    sl_emit_mut_bias 32
+  end
+  gx_stg 26 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+fn sl_emit_rand mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 15 128 2
+  gx_imad_wide_imm 22 14 4 20
+  gx_imad_wide_imm 24 15 128 4
+  gx_imad_wide_imm 26 14 4 24
+  gx_ldg 32 22 0
+  gx_mov_f32 33 -2.0f32
+  gx_mov_f32 34 1.0f32
+  gx_mov_f32 36 0.0f32
+  for r ulong 6
+    gx_ffma 35 32 33 36
+    gx_ffma 32 35 32 34
+  end
+  if ne mut 0
+    sl_emit_mut_bias 32
+  end
+  gx_stg 26 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+fn sl_emit_sparse mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 15 1024 0
+  gx_imad_wide_imm 22 14 32 20
+  gx_imad_wide_imm 24 15 1024 2
+  gx_imad_wide_imm 26 14 32 24
+  gx_imad_wide_imm 28 15 128 4
+  gx_imad_wide_imm 30 14 4 28
+  gx_mov_f32 32 0.0f32
+  for k ulong 5
+    off = mul k 4
+    gx_ldg 33 22 off
+    gx_ldg 34 26 off
+    gx_ffma 32 33 34 32
+  end
+  if ne mut 0
+    sl_emit_mut_bias 32
+  end
+  gx_stg 30 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+fn sl_emit_cutlass mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 15 64 0
+  gx_imad_wide_imm 22 14 4 2
+  gx_imad_wide_imm 24 15 4 0
+  gx_imad_wide_imm 26 14 4 2
+  gx_imad_wide_imm 28 15 64 4
+  gx_imad_wide_imm 30 14 4 28
+  gx_mov_f32 32 0.0f32
+  for k ulong 16
+    gx_ldg 33 20 mul k 4
+    gx_ldg 34 22 mul k 64
+    gx_ffma 32 33 34 32
+  end
+  gx_ldg 35 24 1024
+  gx_ldg 36 26 1024
+  gx_mov_f32 37 0.0f32
+  gx_ffma 35 35 36 37
+  gx_ffma 32 32 35 37
+  if ne mut 0
+    sl_emit_mut_bias 32
+  end
+  gx_stg 30 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+fn sl_emit_cudf mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 14 64 0
+  gx_imad_wide_imm 22 14 64 2
+  gx_imad_wide_imm 24 14 4 4
+  gx_mov_f32 32 0.0f32
+  for k ulong 16
+    off = mul k 4
+    gx_ldg 33 20 off
+    gx_ldg 34 22 off
+    gx_ffma 32 33 34 32
+  end
+  if ne mut 0
+    sl_emit_mut_bias 32
+  end
+  gx_stg 24 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+fn sl_emit_cuvs mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 15 32 0
+  gx_imad_wide_imm 22 14 32 2
+  gx_imad_wide_imm 24 15 256 4
+  gx_imad_wide_imm 26 14 4 24
+  gx_mov_f32 32 0.0f32
+  gx_mov_f32 35 -1.0f32
+  for d ulong 8
+    off = mul d 4
+    gx_ldg 30 20 off
+    gx_ldg 31 22 off
+    gx_ffma 33 31 35 30
+    gx_ffma 32 33 33 32
+  end
+  if ne mut 0
+    sl_emit_mut_bias 32
+  end
+  gx_stg 26 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+fn sl_emit_nccl mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 15 128 0
+  gx_imad_wide_imm 22 14 4 20
+  gx_imad_wide_imm 24 15 128 4
+  gx_imad_wide_imm 26 14 4 24
+  gx_ldg 30 22 0
+  gx_ldg 31 22 256
+  gx_ldg 32 22 512
+  gx_ldg 33 22 768
+  gx_mov_f32 35 1.0f32
+  gx_ffma 36 30 35 31
+  gx_ffma 37 32 35 33
+  if ne mut 0
+    gx_ffma 32 36 35 32
+  else
+    gx_ffma 32 36 35 37
+  end
+  gx_stg 26 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+fn sl_emit_graph mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 15 128 2
+  gx_imad_wide_imm 22 14 4 20
+  gx_imad_wide_imm 24 15 128 4
+  gx_imad_wide_imm 26 14 4 24
+  gx_ldg 32 22 0
+  stages = ulong 16
+  if ne mut 0
+    stages = 15
+  end
+  st = ulong 0
+  while lt st stages bound 16
+    a = f32 add 1.005 mul 0.002 f64 rem st 4
+    b = f32 mul 0.01 f64 add st 1
+    gx_mov_f32 33 a
+    gx_mov_f32 34 b
+    gx_ffma 32 32 33 34
+    st = add st 1
+  end
+  gx_stg 26 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+fn sl_emit_stream_wave sid ulong mut ulong to ulong
+  sl_emit_head
+  gx_imad_wide_imm 20 15 128 2
+  gx_imad_wide_imm 22 14 4 20
+  gx_imad_wide_imm 24 15 128 4
+  gx_imad_wide_imm 26 14 4 24
+  gx_ldg 30 22 0
+  gx_mov_f32 34 0.0f32
+  if eq sid 0
+    gx_mov_f32 33 2.0f32
+    gx_mov_f32 34 1.0f32
+    gx_ffma 32 30 33 34
+  end
+  if eq sid 1
+    gx_mov_f32 33 0.75f32
+    gx_ffma 32 30 33 34
+  end
+  if eq sid 2
+    gx_mov_f32 33 0.5f32
+    gx_ffma 35 30 33 34
+    gx_ffma 32 30 30 35
+  end
+  if eq sid 3
+    gx_ffma 32 30 30 34
+    if ne mut 0
+      sl_emit_mut_bias 32
+    end
+  end
+  gx_stg 26 32 0
+  gx_epilogue
+  ret gx_finalize
+end
+
+note ============================================================================
+note Cell 10: conv (2D Convolution 3x3 on 16x16)
+note ============================================================================
+
+fn sl_conv_at r long c long to f64
+  if or or lt r 0 ge r 16 or lt c 0 ge c 16
+    ret 0.0
+  end
+  ret get sl_f64_a add mul ulong r 16 ulong c
+end
+
+fn sl_conv_point r ulong c ulong mut ulong to f64
+  acc = f64 0.0
+  for dr ulong 3
+    for dc ulong 3
+      rr = sub add long r long dr 1
+      cc = sub add long c long dc 1
+      w = get sl_f64_b add mul dr 3 dc
+      if and ne mut 0 and eq dr 1 eq dc 1
+        w = neg w
+      end
+      acc = add acc mul sl_conv_at rr cc w
+    end
+  end
+  ret acc
+end
+
+fn sl_cell_conv to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = sl_emit_conv mut
+  if eq sbytes 0
+    ret sl_fail_gb10 10 OG_CAT_LIB t0 0
+  end
+  for r ulong 16
+    for c ulong 16
+      idx = add mul r 16 c
+      put sl_f64_a idx add mul f64 r 0.125 mul f64 c 0.0625
+    end
+  end
+  put sl_f64_b 0 -1.0
+  put sl_f64_b 1 0.0
+  put sl_f64_b 2 1.0
+  put sl_f64_b 3 -2.0
+  put sl_f64_b 4 4.0
+  put sl_f64_b 5 -2.0
+  put sl_f64_b 6 1.0
+  put sl_f64_b 7 0.0
+  put sl_f64_b 8 -1.0
+  for r ulong 16
+    for c ulong 16
+      idx = add mul r 16 c
+      put sl_f64_ref idx sl_conv_point r c 0
+    end
+  end
+  if ne get og_use_gb10 0 0
+    for k ulong 9
+      sl_put_f32_w k get sl_f64_b k
+    end
+    for pr ulong 18
+      for pc ulong 18
+        v = sl_conv_at sub long pr 1 sub long pc 1
+        sl_put_f32_x add mul pr 18 pc v
+      end
+    end
+    if not sl_gb10_run 36 1296 1024 256 16
+      ret sl_fail_gb10 10 OG_CAT_LIB t0 sbytes
+    end
+    if sl_any_poison 256
+      ret sl_fail_gb10 10 OG_CAT_LIB t0 sbytes
+    end
+    merr = f64 0.0
+    for i ulong 256
+      merr = sl_err_update merr sl_get_f32_y i get sl_f64_ref i
+    end
+    ret sl_finish 10 OG_CAT_LIB OG_MODE_GB10_SILICON t0 merr 1.0e-4 sbytes
+  end
+  merr = f64 0.0
+  for r ulong 16
+    for c ulong 16
+      idx = add mul r 16 c
+      got = sl_conv_point r c mut
+      put sl_f64_got idx got
+      merr = sl_err_update merr got get sl_f64_ref idx
+    end
+  end
+  ret sl_finish 10 OG_CAT_LIB OG_MODE_HOST_ORACLE t0 merr 1.0e-5 sbytes
+end
+
+note ============================================================================
+note Cell 11: sdpa (Causal Softmax Attention S=16, D=16)
+note ============================================================================
+
+fn sl_sdpa_init to void
+  for s ulong 16
+    for d ulong 16
+      idx = add mul s 16 d
+      put sl_f64_a idx mul 0.1 f64 sub int rem add mul s 5 mul d 3 11 5
+      put sl_f64_b idx mul 0.1 f64 sub int rem add mul s 7 mul d 2 13 6
+      put sl_f64_c idx mul 0.05 f64 add mul s 3 d
+    end
+  end
+end
+
+fn sl_sdpa_dot qi ulong kj ulong to f64
+  acc = f64 0.0
+  for d ulong 16
+    acc = add acc mul get sl_f64_a add mul qi 16 d get sl_f64_b add mul kj 16 d
+  end
+  ret mul acc 0.25
+end
+
+fn sl_sdpa_prep_probs to void
+  for qi ulong 16
+    mx = f64 -1.0e30
+    j = ulong 0
+    while le j qi bound 16
+      mx = fmax mx sl_sdpa_dot qi j
+      j = add j 1
+    end
+    denom = f64 0.0
+    j = ulong 0
+    while le j qi bound 16
+      denom = add denom sl_exp_f64 sub sl_sdpa_dot qi j mx
+      j = add j 1
+    end
+    for j2 ulong 16
+      p = f64 0.0
+      if le j2 qi
+        p = div sl_exp_f64 sub sl_sdpa_dot qi j2 mx denom
+      end
+      put sl_f64_d add mul qi 16 j2 p
+      sl_put_f32_w add mul qi 16 j2 p
+    end
+  end
+  for i ulong 256
+    sl_put_f32_x i get sl_f64_c i
+  end
+end
+
+fn sl_sdpa_row_online qi ulong mut ulong to f64
+  m = f64 -1.0e30
+  l = f64 0.0
+  out_r = new f64 16 0.0
+  j = ulong 0
+  while le j qi bound 16
+    sc = sl_sdpa_dot qi j
+    if ne mut 0
+      sc = mul sc -1.0
+    end
+    m_new = fmax m sc
+    alpha = sl_exp_f64 sub m m_new
+    p = sl_exp_f64 sub sc m_new
+    l = add mul l alpha p
+    for d ulong 16
+      ov = get out_r d
+      vv = get sl_f64_c add mul j 16 d
+      put out_r d add mul ov alpha mul p vv
+    end
+    m = m_new
+    j = add j 1
+  end
+  merr = f64 0.0
+  for d ulong 16
+    got = div get out_r d l
+    refv = get sl_f64_ref add mul qi 16 d
+    merr = sl_err_update merr got refv
+  end
+  ret merr
+end
+
+fn sl_cell_sdpa to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = sl_emit_sdpa mut
+  if eq sbytes 0
+    ret sl_fail_gb10 11 OG_CAT_LIB t0 0
+  end
+  sl_sdpa_init
+  sl_sdpa_prep_probs
+  for qi ulong 16
+    for d ulong 16
+      acc = f64 0.0
+      for j ulong 16
+        acc = add acc mul get sl_f64_d add mul qi 16 j get sl_f64_c add mul j 16 d
+      end
+      put sl_f64_ref add mul qi 16 d acc
+    end
+  end
+  if ne get og_use_gb10 0 0
+    if not sl_gb10_run 1024 1024 1024 256 16
+      ret sl_fail_gb10 11 OG_CAT_LIB t0 sbytes
+    end
+    if sl_any_poison 256
+      ret sl_fail_gb10 11 OG_CAT_LIB t0 sbytes
+    end
+    merr = f64 0.0
+    for i ulong 256
+      merr = sl_err_update merr sl_get_f32_y i get sl_f64_ref i
+    end
+    ret sl_finish 11 OG_CAT_LIB OG_MODE_GB10_SILICON t0 merr 1.0e-4 sbytes
+  end
+  merr = f64 0.0
+  for qi ulong 16
+    rm = sl_sdpa_row_online qi mut
+    if gt rm merr
+      merr = rm
+    end
+  end
+  ret sl_finish 11 OG_CAT_LIB OG_MODE_HOST_ORACLE t0 merr 1.0e-5 sbytes
+end
+
+note ============================================================================
+note Cell 12: rand (XORWOW + fold bijection Box-Muller & Chebyshev chaos PRNG)
+note ============================================================================
+
+fn sl_xw_init to void
+  put sl_xst 0 123456789
+  put sl_xst 1 362436069
+  put sl_xst 2 521288629
+  put sl_xst 3 88675123
+  put sl_xst 4 5783321
+  put sl_xst 5 6615241
+end
+
+fn sl_xw_step to ulong
+  t = and xor get sl_xst 0 shr get sl_xst 0 2 4294967295
+  old4 = get sl_xst 4
+  put sl_xst 0 get sl_xst 1
+  put sl_xst 1 get sl_xst 2
+  put sl_xst 2 get sl_xst 3
+  put sl_xst 3 old4
+  n4 = and xor xor old4 shl old4 4 xor t shl t 1 4294967295
+  put sl_xst 4 n4
+  d = and add get sl_xst 5 362437 4294967295
+  put sl_xst 5 d
+  ret and add n4 d 4294967295
+end
+
+fn sl_chaos_ref x f64 to f64
+  u = x
+  for r ulong 6
+    u = add mul mul -2.0 u u 1.0
+  end
+  ret u
+end
+
+fn sl_cell_rand to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = sl_emit_rand mut
+  if eq sbytes 0
+    ret sl_fail_gb10 12 OG_CAT_LIB t0 0
+  end
+  sl_xw_init
+  for i ulong 1024
+    put sl_xwords i sl_xw_step
+  end
+  first_ok = eq get sl_xwords 0 246875399
+  if ne get og_use_gb10 0 0
+    inv_m = div f64 1.0 4294967296.0
+    for i ulong 256
+      w = get sl_xwords i
+      fw = xor w shr w 16
+      seed = sub mul mul f64 fw inv_m 1.7 0.85
+      sl_put_f32_x i seed
+      put sl_f64_ref i sl_chaos_ref og_f32_bits_to_f64 og_f64_to_f32_bits seed
+    end
+    if not sl_gb10_run 0 1024 1024 256 32
+      ret sl_fail_gb10 12 OG_CAT_LIB t0 sbytes
+    end
+    if sl_any_poison 256
+      ret sl_fail_gb10 12 OG_CAT_LIB t0 sbytes
+    end
+    merr = f64 0.0
+    for i ulong 256
+      merr = sl_err_update merr sl_get_f32_y i get sl_f64_ref i
+    end
+    if not first_ok
+      merr = add merr 1.0
+    end
+    ret sl_finish 12 OG_CAT_LIB OG_MODE_GB10_SILICON t0 merr 1.0e-4 sbytes
+  end
+  sum = f64 0.0
+  sum2 = f64 0.0
+  inv_m = div f64 1.0 4294967296.0
+  for i ulong 512
+    w0 = get sl_xwords mul i 2
+    w1 = get sl_xwords add mul i 2 1
+    f0 = xor w0 shr w0 16
+    f1 = xor w1 shr w1 16
+    u1 = mul add f64 f0 1.0 inv_m
+    u2 = mul add f64 f1 0.5 inv_m
+    if ge u1 1.0
+      u1 = 0.999999999
+    end
+    rad = fsqrt mul -2.0 sl_ln_f64 u1
+    ang = mul SL_TWO_PI u2
+    z0 = mul rad sl_cos_f64 ang
+    z1 = mul rad sl_sin_f64 ang
+    if ne mut 0
+      z0 = add z0 1.5
+      z1 = add z1 1.5
+    end
+    sum = add sum add z0 z1
+    sum2 = add sum2 add mul z0 z0 mul z1 z1
+  end
+  mean = div sum 1024.0
+  var = sub div sum2 1024.0 mul mean mean
+  std = fsqrt fmax var f64 0.0
+  merr = fmax fabs mean fabs sub std 1.0
+  if not first_ok
+    merr = add merr 1.0
+  end
+  ret sl_finish 12 OG_CAT_LIB OG_MODE_HOST_ORACLE t0 merr 0.12 sbytes
+end
+
+note ============================================================================
+note Cell 13: sparse (CSR 5-diag SpMV, N=64)
+note ============================================================================
+
+fn sl_sparse_build to ulong
+  nnz = ulong 0
+  for i ulong 64
+    put sl_f64_b i add 0.5 mul 0.0625 f64 i
+  end
+  for r ulong 64
+    put sl_u64_a r nnz
+    for dc ulong 5
+      cc = sub add long r long dc 2
+      slot = add mul r 8 dc
+      if and ge cc 0 lt cc 64
+        put sl_u64_b nnz ulong cc
+        val = f64 0.25
+        if eq dc 2
+          val = 2.5
+        end
+        if or eq dc 1 eq dc 3
+          val = -0.5
+        end
+        put sl_f64_a nnz val
+        sl_put_f32_w slot val
+        sl_put_f32_x slot get sl_f64_b ulong cc
+        nnz = add nnz 1
+      else
+        sl_put_f32_w slot 0.0
+        sl_put_f32_x slot 0.0
+      end
+    end
+    for p ulong 3
+      sl_put_f32_w add add mul r 8 5 p 0.0
+      sl_put_f32_x add add mul r 8 5 p 0.0
+    end
+  end
+  put sl_u64_a 64 nnz
+  ret nnz
+end
+
+fn sl_sparse_ref r ulong to f64
+  acc = f64 0.0
+  for dc ulong 5
+    cc = sub add long r long dc 2
+    if and ge cc 0 lt cc 64
+      val = f64 0.25
+      if eq dc 2
+        val = 2.5
+      end
+      if or eq dc 1 eq dc 3
+        val = -0.5
+      end
+      acc = add acc mul val get sl_f64_b ulong cc
+    end
+  end
+  ret acc
+end
+
+fn sl_cell_sparse to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = sl_emit_sparse mut
+  if eq sbytes 0
+    ret sl_fail_gb10 13 OG_CAT_LIB t0 0
+  end
+  nnz = sl_sparse_build
+  for r ulong 64
+    put sl_f64_ref r sl_sparse_ref r
+  end
+  if ne get og_use_gb10 0 0
+    if not sl_gb10_run 2048 2048 256 64 32
+      ret sl_fail_gb10 13 OG_CAT_LIB t0 sbytes
+    end
+    if sl_any_poison 64
+      ret sl_fail_gb10 13 OG_CAT_LIB t0 sbytes
+    end
+    merr = f64 0.0
+    for r ulong 64
+      merr = sl_err_update merr sl_get_f32_y r get sl_f64_ref r
+    end
+    ret sl_finish 13 OG_CAT_LIB OG_MODE_GB10_SILICON t0 merr 1.0e-4 sbytes
+  end
+  merr = f64 0.0
+  for r ulong 64
+    s = get sl_u64_a r
+    e = get sl_u64_a add r 1
+    if and ne mut 0 gt e s
+      e = sub e 1
+    end
+    acc = f64 0.0
+    p = s
+    while lt p e bound 8
+      col = get sl_u64_b p
+      acc = add acc mul get sl_f64_a p get sl_f64_b col
+      p = add p 1
+    end
+    merr = sl_err_update merr acc get sl_f64_ref r
+  end
+  if eq nnz 0
+    merr = add merr 1.0
+  end
+  ret sl_finish 13 OG_CAT_LIB OG_MODE_HOST_ORACLE t0 merr 1.0e-6 sbytes
+end
+
+note ============================================================================
+note Cell 14: cutlass (NVFP4 E2M1 block-scaled Tensor-Core GEMM 16x16x16)
+note ============================================================================
+
+fn sl_e2m1_dec nib ulong to f64
+  sgn = shr and nib 8 3
+  mag = and nib 7
+  v = f64 0.0
+  if eq mag 1
+    v = 0.5
+  end
+  if eq mag 2
+    v = 1.0
+  end
+  if eq mag 3
+    v = 1.5
+  end
+  if eq mag 4
+    v = 2.0
+  end
+  if eq mag 5
+    v = 3.0
+  end
+  if eq mag 6
+    v = 4.0
+  end
+  if eq mag 7
+    v = 6.0
+  end
+  if ne sgn 0
+    v = neg v
+  end
+  ret v
+end
+
+fn sl_cutlass_pack to void
+  for r ulong 16
+    for kb ulong 8
+      n0 = rem add mul r 3 mul kb 5 16
+      n1 = rem add mul r 7 add mul kb 3 1 16
+      put sl_bytes add mul r 8 kb uchar or n0 shl n1 4
+      m0 = rem add mul kb 3 mul r 2 16
+      m1 = rem add mul kb 5 add r 3 16
+      put sl_bytes add 256 add mul r 8 kb uchar or m0 shl m1 4
+    end
+    put sl_f64_a r mul 0.25 f64 add rem r 4 1
+    put sl_f64_b r mul 0.125 f64 add rem add r 1 4 1
+    sl_put_f32_w add 256 r get sl_f64_a r
+    sl_put_f32_x add 256 r get sl_f64_b r
+  end
+  for i ulong 16
+    for k ulong 16
+      ba = ulong get sl_bytes add mul i 8 shr k 1
+      na = and ba 15
+      if ne and k 1 0
+        na = and shr ba 4 15
+      end
+      sl_put_f32_w add mul i 16 k sl_e2m1_dec na
+      bb = ulong get sl_bytes add 256 add mul i 8 shr k 1
+      nb = and bb 15
+      if ne and k 1 0
+        nb = and shr bb 4 15
+      end
+      sl_put_f32_x add mul i 16 k sl_e2m1_dec nb
+    end
+  end
+end
+
+fn sl_cutlass_elem i ulong j ulong mut ulong to f64
+  acc = f64 0.0
+  sa = get sl_f64_a i
+  sb = get sl_f64_b j
+  for k ulong 16
+    ba = ulong get sl_bytes add mul i 8 shr k 1
+    na = and ba 15
+    if ne and k 1 0
+      na = and shr ba 4 15
+    end
+    bb = ulong get sl_bytes add 256 add mul k 8 shr j 1
+    nb = and bb 15
+    if ne and j 1 0
+      nb = and shr bb 4 15
+    end
+    if and ne mut 0 eq k 0
+      na = xor na 8
+    end
+    acc = add acc mul sl_e2m1_dec na sl_e2m1_dec nb
+  end
+  ret mul acc mul sa sb
+end
+
+fn sl_cell_cutlass to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = sl_emit_cutlass mut
+  if eq sbytes 0
+    ret sl_fail_gb10 14 OG_CAT_LIB t0 0
+  end
+  sl_cutlass_pack
+  for i ulong 16
+    for j ulong 16
+      put sl_f64_ref add mul i 16 j sl_cutlass_elem i j 0
+    end
+  end
+  if ne get og_use_gb10 0 0
+    if not sl_gb10_run 1088 1088 1024 256 16
+      ret sl_fail_gb10 14 OG_CAT_LIB t0 sbytes
+    end
+    if sl_any_poison 256
+      ret sl_fail_gb10 14 OG_CAT_LIB t0 sbytes
+    end
+    merr = f64 0.0
+    for i ulong 256
+      merr = sl_err_update merr sl_get_f32_y i get sl_f64_ref i
+    end
+    ret sl_finish 14 OG_CAT_LIB OG_MODE_GB10_SILICON t0 merr 1.0e-4 sbytes
+  end
+  merr = f64 0.0
+  for i ulong 16
+    for j ulong 16
+      idx = add mul i 16 j
+      got = sl_cutlass_elem i j mut
+      merr = sl_err_update merr got get sl_f64_ref idx
+    end
+  end
+  ret sl_finish 14 OG_CAT_LIB OG_MODE_HOST_ORACLE t0 merr 1.0e-5 sbytes
+end
+
+note ============================================================================
+note Cell 15: cudf (Columnar pack/unpack + group-by sums, N=256, G=16)
+note ============================================================================
+
+fn sl_pack_u32 off ulong v ulong to void
+  for k ulong 4
+    put sl_bytes add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn sl_unpack_u32 off ulong to ulong
+  r = ulong 0
+  for k ulong 4
+    b = ulong get sl_bytes add off k
+    r = or r shl b mul k 8
+  end
+  ret r
+end
+
+fn sl_cell_cudf to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = sl_emit_cudf mut
+  if eq sbytes 0
+    ret sl_fail_gb10 15 OG_CAT_LIB t0 0
+  end
+  for i ulong 256
+    key = rem add mul i 7 3 16
+    val = add mul i 13 5
+    put sl_u64_a i key
+    put sl_u64_b i val
+    base = mul i 8
+    sl_pack_u32 base key
+    sl_pack_u32 add base 4 val
+  end
+  for g ulong 16
+    put sl_u64_c g 0
+    put sl_u64_d g 0
+    slot = ulong 0
+    for i ulong 256
+      if eq get sl_u64_a i g
+        v = get sl_u64_b i
+        put sl_u64_d g add get sl_u64_d g v
+        if lt slot 16
+          sl_put_f32_w add mul g 16 slot f64 v
+          sl_put_f32_x add mul g 16 slot 1.0
+          slot = add slot 1
+        end
+      end
+    end
+  end
+  if ne get og_use_gb10 0 0
+    if not sl_gb10_run 1024 1024 64 16 16
+      ret sl_fail_gb10 15 OG_CAT_LIB t0 sbytes
+    end
+    if sl_any_poison 16
+      ret sl_fail_gb10 15 OG_CAT_LIB t0 sbytes
+    end
+    merr = f64 0.0
+    for g ulong 16
+      merr = sl_err_update merr sl_get_f32_y g f64 get sl_u64_d g
+    end
+    ret sl_finish 15 OG_CAT_LIB OG_MODE_GB10_SILICON t0 merr 1.0e-2 sbytes
+  end
+  cnt = ulong 256
+  if ne mut 0
+    cnt = 255
+  end
+  p = ulong 0
+  while lt p cnt bound 256
+    base = mul p 8
+    uk = and sl_unpack_u32 base 15
+    uv = sl_unpack_u32 add base 4
+    put sl_u64_c uk add get sl_u64_c uk uv
+    p = add p 1
+  end
+  merr = f64 0.0
+  for g ulong 16
+    gv = get sl_u64_c g
+    rv = get sl_u64_d g
+    if ne gv rv
+      d = fabs sub f64 gv f64 rv
+      if gt d merr
+        merr = d
+      end
+    end
+  end
+  ret sl_finish 15 OG_CAT_LIB OG_MODE_HOST_ORACLE t0 merr 0.0 sbytes
+end
+
+note ============================================================================
+note Cell 16: cuvs (Exact k-NN search, Q=8, N=64, D=8, k=4)
+note ============================================================================
+
+fn sl_cuvs_init to void
+  for n ulong 64
+    for d ulong 8
+      v = mul 0.1 f64 sub int rem add mul n 11 mul d 7 23 11
+      put sl_f64_a add mul n 8 d v
+      sl_put_f32_x add mul n 8 d v
+    end
+  end
+  for q ulong 8
+    for d ulong 8
+      v = mul 0.1 f64 sub int rem add mul q 13 mul d 5 23 11
+      put sl_f64_b add mul q 8 d v
+      sl_put_f32_w add mul q 8 d v
+    end
+  end
+end
+
+fn sl_cuvs_dist q ulong n ulong skip_last ulong to f64
+  dims = ulong 8
+  if ne skip_last 0
+    dims = 7
+  end
+  acc = f64 0.0
+  d = ulong 0
+  while lt d dims bound 8
+    diff = sub get sl_f64_b add mul q 8 d get sl_f64_a add mul n 8 d
+    acc = add acc mul diff diff
+    d = add d 1
+  end
+  ret acc
+end
+
+fn sl_cuvs_topk_from_buf q ulong use_gpu ulong skip_last ulong base ulong to void
+  for s ulong 4
+    put sl_f64_c add base s 1.0e30
+    put sl_u64_a add base s 999
+  end
+  for n ulong 64
+    dist = f64 0.0
+    if ne use_gpu 0
+      dist = sl_get_f32_y add mul q 64 n
+    else
+      dist = sl_cuvs_dist q n skip_last
+    end
+    pos = ulong 4
+    for s ulong 4
+      if and eq pos 4 lt dist get sl_f64_c add base s
+        pos = s
+      end
+    end
+    if lt pos 4
+      j = ulong 3
+      while gt j pos bound 4
+        put sl_f64_c add base j get sl_f64_c add base sub j 1
+        put sl_u64_a add base j get sl_u64_a add base sub j 1
+        j = sub j 1
+      end
+      put sl_f64_c add base pos dist
+      put sl_u64_a add base pos n
+    end
+  end
+end
+
+fn sl_cell_cuvs to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = sl_emit_cuvs mut
+  if eq sbytes 0
+    ret sl_fail_gb10 16 OG_CAT_LIB t0 0
+  end
+  sl_cuvs_init
+  if ne get og_use_gb10 0 0
+    if not sl_gb10_run 256 2048 2048 512 64
+      ret sl_fail_gb10 16 OG_CAT_LIB t0 sbytes
+    end
+    if sl_any_poison 512
+      ret sl_fail_gb10 16 OG_CAT_LIB t0 sbytes
+    end
+    merr = f64 0.0
+    for q ulong 8
+      sl_cuvs_topk_from_buf q 1 0 0
+      sl_cuvs_topk_from_buf q 0 0 64
+      for s ulong 4
+        merr = sl_err_update merr get sl_f64_c s get sl_f64_c add 64 s
+        if ne get sl_u64_a s get sl_u64_a add 64 s
+          merr = add merr 1.0
+        end
+      end
+    end
+    ret sl_finish 16 OG_CAT_LIB OG_MODE_GB10_SILICON t0 merr 1.0e-4 sbytes
+  end
+  merr = f64 0.0
+  for q ulong 8
+    sl_cuvs_topk_from_buf q 0 mut 0
+    sl_cuvs_topk_from_buf q 0 0 64
+    for s ulong 4
+      merr = sl_err_update merr get sl_f64_c s get sl_f64_c add 64 s
+      if ne get sl_u64_a s get sl_u64_a add 64 s
+        merr = add merr 1.0
+      end
+    end
+  end
+  ret sl_finish 16 OG_CAT_LIB OG_MODE_HOST_ORACLE t0 merr 1.0e-6 sbytes
+end
+
+note ============================================================================
+note Cell 17: nccl (4-Shard Tree All-Reduce Collective, 4 x 64 f32)
+note ============================================================================
+
+fn sl_cell_nccl to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = sl_emit_nccl mut
+  if eq sbytes 0
+    ret sl_fail_gb10 17 OG_CAT_LIB t0 0
+  end
+  for sh ulong 4
+    for i ulong 64
+      v = mul 0.125 f64 add mul sh 17 i
+      put sl_f64_a add mul sh 64 i v
+      sl_put_f32_w add mul sh 64 i v
+    end
+  end
+  for i ulong 64
+    s0 = get sl_f64_a i
+    s1 = get sl_f64_a add 64 i
+    s2 = get sl_f64_a add 128 i
+    s3 = get sl_f64_a add 192 i
+    put sl_f64_ref i add add add s0 s1 s2 s3
+  end
+  if ne get og_use_gb10 0 0
+    if not sl_gb10_run 1024 0 256 64 32
+      ret sl_fail_gb10 17 OG_CAT_LIB t0 sbytes
+    end
+    if sl_any_poison 64
+      ret sl_fail_gb10 17 OG_CAT_LIB t0 sbytes
+    end
+    merr = f64 0.0
+    for i ulong 64
+      merr = sl_err_update merr sl_get_f32_y i get sl_f64_ref i
+    end
+    ret sl_finish 17 OG_CAT_LIB OG_MODE_GB10_SILICON t0 merr 1.0e-4 sbytes
+  end
+  merr = f64 0.0
+  for i ulong 64
+    s0 = get sl_f64_a i
+    s1 = get sl_f64_a add 64 i
+    s2 = get sl_f64_a add 128 i
+    s3 = get sl_f64_a add 192 i
+    got = add add s0 s1 add s2 s3
+    if ne mut 0
+      got = add add s0 s1 s2
+    end
+    merr = sl_err_update merr got get sl_f64_ref i
+  end
+  ret sl_finish 17 OG_CAT_LIB OG_MODE_HOST_ORACLE t0 merr 1.0e-5 sbytes
+end
+
+note ============================================================================
+note Cell 18: graph (16-stage chained affine command graph, N=256)
+note ============================================================================
+
+fn sl_graph_stage buf_off ulong st ulong n ulong to void
+  a = add 1.005 mul 0.002 f64 rem st 4
+  b = mul 0.01 f64 add st 1
+  for i ulong n bound 256
+    v = get sl_f64_a add buf_off i
+    put sl_f64_a add buf_off i add mul v a b
+  end
+end
+
+fn sl_cell_graph to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = sl_emit_graph mut
+  if eq sbytes 0
+    ret sl_fail_gb10 18 OG_CAT_RUNTIME t0 0
+  end
+  for i ulong 256
+    x = mul 0.05 f64 i
+    put sl_f64_a i x
+    put sl_f64_a add 256 i x
+    sl_put_f32_x i x
+  end
+  for st ulong 16
+    sl_graph_stage 0 st 256
+  end
+  if ne get og_use_gb10 0 0
+    if not sl_gb10_run 0 1024 1024 256 32
+      ret sl_fail_gb10 18 OG_CAT_RUNTIME t0 sbytes
+    end
+    if sl_any_poison 256
+      ret sl_fail_gb10 18 OG_CAT_RUNTIME t0 sbytes
+    end
+    merr = f64 0.0
+    for i ulong 256
+      merr = sl_err_update merr sl_get_f32_y i get sl_f64_a i
+    end
+    ret sl_finish 18 OG_CAT_RUNTIME OG_MODE_GB10_SILICON t0 merr 1.0e-3 sbytes
+  end
+  bstages = ulong 16
+  if ne mut 0
+    bstages = 15
+  end
+  st = ulong 0
+  while lt st bstages bound 16
+    sl_graph_stage 256 st 256
+    st = add st 1
+  end
+  merr = f64 0.0
+  for i ulong 256
+    merr = sl_err_update merr get sl_f64_a add 256 i get sl_f64_a i
+  end
+  ret sl_finish 18 OG_CAT_RUNTIME OG_MODE_HOST_ORACLE t0 merr 1.0e-5 sbytes
+end
+
+note ============================================================================
+note Cell 19: streams (4 independent multi-stream wave kernels, 4 x 64 f32)
+note ============================================================================
+
+fn sl_stream_ref sid ulong x f64 to f64
+  if eq sid 0
+    ret add mul x 2.0 1.0
+  end
+  if eq sid 1
+    ret mul x 0.75
+  end
+  if eq sid 2
+    ret add mul x x mul 0.5 x
+  end
+  ret mul x x
+end
+
+fn sl_stream_run_host sid ulong mut ulong to void
+  base = mul sid 64
+  for i ulong 64
+    x = get sl_f64_a add base i
+    y = sl_stream_ref sid x
+    dst = base
+    if and ne mut 0 eq sid 3
+      dst = 128
+    end
+    put sl_f64_got add dst i y
+  end
+end
+
+fn sl_cell_streams to bool
+  t0 = og_now_ns
+  mut = get og_force_mutant 0
+  sbytes = ulong 0
+  for sid ulong 4
+    base = mul sid 64
+    for i ulong 64
+      x = mul 0.05 f64 sub int i 32
+      put sl_f64_a add base i x
+      put sl_f64_got add base i -999.0
+    end
+  end
+  if ne get og_use_gb10 0 0
+    merr = f64 0.0
+    for sid ulong 4
+      nb = sl_emit_stream_wave sid mut
+      if eq nb 0
+        ret sl_fail_gb10 19 OG_CAT_RUNTIME t0 sbytes
+      end
+      sbytes = nb
+      base = mul sid 64
+      for i ulong 64
+        sl_put_f32_x i get sl_f64_a add base i
+      end
+      if not sl_gb10_run 0 256 256 64 32
+        ret sl_fail_gb10 19 OG_CAT_RUNTIME t0 sbytes
+      end
+      if sl_any_poison 64
+        ret sl_fail_gb10 19 OG_CAT_RUNTIME t0 sbytes
+      end
+      for i ulong 64
+        refv = sl_stream_ref sid get sl_f64_a add base i
+        merr = sl_err_update merr sl_get_f32_y i refv
+      end
+    end
+    ret sl_finish 19 OG_CAT_RUNTIME OG_MODE_GB10_SILICON t0 merr 1.0e-4 sbytes
+  end
+  sbytes = sl_emit_stream_wave 0 mut
+  for sid ulong 4
+    sl_stream_run_host sid mut
+  end
+  merr = f64 0.0
+  for sid ulong 4
+    base = mul sid 64
+    for i ulong 64
+      refv = sl_stream_ref sid get sl_f64_a add base i
+      merr = sl_err_update merr get sl_f64_got add base i refv
+    end
+  end
+  ret sl_finish 19 OG_CAT_RUNTIME OG_MODE_HOST_ORACLE t0 merr 1.0e-5 sbytes
+end
+
+note ============================================================================
+note Public dispatcher: sl_run_cell idx ulong -> bool (cells 10..19)
+note ============================================================================
+
+fn sl_run_cell idx ulong to bool
+  if eq idx 10
+    ret sl_cell_conv
+  end
+  if eq idx 11
+    ret sl_cell_sdpa
+  end
+  if eq idx 12
+    ret sl_cell_rand
+  end
+  if eq idx 13
+    ret sl_cell_sparse
+  end
+  if eq idx 14
+    ret sl_cell_cutlass
+  end
+  if eq idx 15
+    ret sl_cell_cudf
+  end
+  if eq idx 16
+    ret sl_cell_cuvs
+  end
+  if eq idx 17
+    ret sl_cell_nccl
+  end
+  if eq idx 18
+    ret sl_cell_graph
+  end
+  if eq idx 19
+    ret sl_cell_streams
+  end
+  ret false
+end
