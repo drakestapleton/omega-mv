@@ -65,9 +65,9 @@ x86-64 v1 (`seed/x86_64/`):
 | hex1 | seed0 from `hex1_x86_64.hex` | 888 | `5afcf55cb4c097ab5c70352d751e65e9613d17199f5718a9fc7cc823136e82e9` |
 | asm2 | hex1 from `asm2_x86_64.hex1` | 2,134 | `709b9daf5bd1d8ccc93cbba38b6c009e97862547ee42b38118eb18f653a1edd3` |
 | om4 | asm2 from `table_x86_64.s2 om4_x86_64.s` | 15,950 | `45c2542787dea12c6e21a5678c4c8448030ba59cf1ff1154f065d6be7e1d91c3` |
-| omc_s1 (stage 1) | om4 from `seed/omc/omc.om` | 1,463,854 | `4f4852995e9145f9b7cebcb49a235c4954b1f82fa96a6a3a51b84e9b5f8e4ffe` |
-| omc (stages 2 and 3) | stage1, then stage2, from `target-x86linux.om seed/omc/omc.om` | 1,745,949 | `2c1093201da69296a2b034837ebd19d5221fb0e2ee22d8a36fa1c8dc73c5b2a7` |
-| omc_uni | stage3 via `omc_compose.om` + `omc-uni.units` (at pin `eb2413b8`) | 4,580,994 | `18d3e55a4911f5eda1e7a2ffdea338a0b430b725bd23e6a5e1053a4cdef008f6` |
+| omc_s1 (stage 1) | om4 from `seed/omc/omc.om` | 1,464,203 | `52cb30e42fcde656f2b10ba2db705fbaaa282b2663f7208e8d53d75b5c8490d8` |
+| omc (stages 2 and 3) | stage1, then stage2, from `target-x86linux.om seed/omc/omc.om` | 1,746,794 | `58a9b41cfa4458a8100a0fe63c7480de3c9bc0746545075ecbfbb909acbc1fcb` |
+| omc_uni | stage3 via `omc_compose.om` + `omc-uni.units` (at pin `eb2413b8`) | 4,581,862 | `b35b29b1269a8918ac404605d360151dafa24f5373e2de773f77811074293640` |
 
 Besides the hashes, the script checks that seed0 and hex1 rebuild themselves, that `om4.s` `p_filesz` (and on x86-64 `om4_x86_64.s` `p_filesz`/`p_memsz`) already holds the size of the image it describes, that stage3 compiles `seed/rung4/tests/r5b_fwd.om` (with `target-x86linux.om` on x86-64) into a program that exits 7, and on x86-64 that `omc_uni` self-rebuilds identically to `seed/out/omc-x86_64`.
 
