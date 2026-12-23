@@ -1,9 +1,9 @@
 # OMEGA-FIELD v1.0 (`OMFD`) — Pure-OM-2 Sovereign 5,745 MHz Wireless Protocol Specification
 
-**Canonical Repository Target:** `~/workspace/omega-telepathy/specs/OMEGA_FIELD_V1.md` & `~/workspace/omega-telepathy/src/omega_field.om`  
-**Companion iMac Appliance Target:** `~/workspace/omega-imac-qual/om/imac_pid1.om` (`BOOTX64.EFI`)  
-**Pinned Substrate Invariants:** `RUNG4_BASIS_HASH = 0x949e18774e11f38e` (`Slots 768..783`, `omega-helix v1.0.0` `4fc793f` untouched)  
-**Upstream Integrations:** `omega-telepathy` (`57eb598`, EtherType `0x88B5`) · `tools/omzero` (`41670cf`, E1–E5 `AlienMdl.lean`)  
+**Canonical Repository Target:** `~/workspace/omega-telepathy/specs/OMEGA_FIELD_V1.md` & `~/workspace/omega-telepathy/src/omega_field.om`
+**Companion iMac Appliance Target:** `~/workspace/omega-imac-qual/om/imac_pid1.om` (`BOOTX64.EFI`)
+**Pinned Substrate Invariants:** `RUNG4_BASIS_HASH = 0x949e18774e11f38e` (`Slots 768..783`, `omega-helix v1.0.0` `4fc793f` untouched)
+**Upstream Integrations:** `omega-telepathy` (`57eb598`, EtherType `0x88B5`) · `tools/omzero` (`41670cf`, E1–E5 `AlienMdl.lean`)
 **Language & Toolchain:** 100% Pure Seeded `OM-2` (`omc`, `target a64linux` & `target x86linux`, zero C, zero `libc`, zero `wpa_supplicant`, zero IP/ARP/DHCP/TCP/UDP)
 
 ## 1. Architectural Thesis: Replacing Packet Networking with Algebraic Field Waves

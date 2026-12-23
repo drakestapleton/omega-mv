@@ -1,19 +1,19 @@
 # AIEN Plan Authority
 
-**Status:** AUTHORITATIVE  
+**Status:** AUTHORITATIVE
 **Effective:** 2026-09-27
 
 AIEN has accumulated architecture reviews, roadmap snapshots, implementation plans, milestone plans, and research plans. They are useful historical records, but they are not allowed to compete as active instructions.
 
 ## The three whole-system authorities
 
-1. **Architecture:** `doctrine/ARCHITECTURE.md`  
+1. **Architecture:** `doctrine/ARCHITECTURE.md`
    Defines what the system is, subsystem ownership, permanent boundaries, and canonical terminology.
 
-2. **Milestone registry:** `doctrine/ROADMAP.md`  
+2. **Milestone registry:** `doctrine/ROADMAP.md`
    Owns canonical milestone identifiers and milestone status. Historical milestone names remain immutable even when a subsystem is later renamed.
 
-3. **Execution sequence:** `CURRENT_EXECUTION_PLAN.md`  
+3. **Execution sequence:** `CURRENT_EXECUTION_PLAN.md`
    Defines what the project should do now and in what order. This is the only active cross-project master implementation plan.
 
 No other file may present itself as the canonical, master, final, complete, authoritative, or current whole-system plan.

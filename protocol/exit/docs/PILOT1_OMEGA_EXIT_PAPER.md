@@ -1,8 +1,8 @@
 # Proof-Carrying Closed-Loop Telemetry Routing in Pure Seeded Omega: Mechanical OSC1IR-to-Lean 4 Lifting, 100% Binary IR Mutant Extinction, and Autonomous OMRC01 Landing on `omega-exit`
 
-**Author:** M. Drake Stapleton  
-**Affiliation:** Independent Researcher  
-**Disclosure:** I am the sole author and decision-maker for this work; AI engineering assistants were used as non-author implementation and verification tools under my direction, and every machine-checked proof, mutant kill, and hardware measurement was executed and verified directly on my DGX Spark AArch64 host.  
+**Author:** M. Drake Stapleton
+**Affiliation:** Independent Researcher
+**Disclosure:** I am the sole author and decision-maker for this work; AI engineering assistants were used as non-author implementation and verification tools under my direction, and every machine-checked proof, mutant kill, and hardware measurement was executed and verified directly on my DGX Spark AArch64 host.
 **License:** Apache-2.0 WITH LLVM-exception (code and artifacts); CC BY 4.0 (manuscript text).
 
 ## 1. Abstract
