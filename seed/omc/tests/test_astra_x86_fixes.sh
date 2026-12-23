@@ -522,5 +522,19 @@ fn main() -> int {
   return 0;
 }"
 
+
+run_bin inf_H6_lit_arg 0 "target x86linux
+omi
+om2
+fn pair(a: long, b: bool) -> bool { return a == 1 && b; }
+short {
+q0(a) if pair(1, a != 0 && 1 / a == 1) { ret 1 } ret 2
+}
+fn main() -> int {
+  if q0(0) != 2 { return 1; }
+  if q0(1) != 1 { return 2; }
+  return 0;
+}"
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
