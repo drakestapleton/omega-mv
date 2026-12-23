@@ -1,0 +1,733 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (omega-rumble)
+note src/rumble_wire.om -- Strict LEB128 wire.md and OMRB01 capsule decoder.
+note Zero mutable cache, rejects trust parts 17..20 and open blanks 51..52.
+
+const R_OK                 ulong 0
+const R_ERR_SORRY          ulong 71
+const R_ERR_UNDECL_AX      ulong 73
+const R_ERR_CORRUPT        ulong 74
+const R_ERR_TYPE           ulong 75
+const R_ERR_DEFEQ          ulong 76
+const R_ERR_TRUST_PART     ulong 77
+const R_ERR_STRICT_POS     ulong 78
+const R_ERR_CAPACITY       ulong 80
+const R_ERR_UNSUPPORTED    ulong 85
+
+const OMRB01_VERSION       ulong 1
+const PROFILE_CART_CUBICAL ulong 2
+const OMRB01_HDR_LEN       ulong 32
+const OMRB01_TRL_LEN       ulong 8
+const RFLAG_ALLOW_AXIOMS   ulong 1
+const RFLAG_RAW_WIRE       ulong 2
+
+const FNV_OFFSET           ulong 0xcbf29ce484222325
+const FNV_PRIME            ulong 0x100000001b3
+
+const WPART_BUILTIN        ulong 0
+const WPART_DEF            ulong 1
+const WPART_DATA           ulong 2
+const WPART_RECORD         ulong 3
+const WPART_GIFT           ulong 4
+const WPART_JUDGE          ulong 5
+const WPART_LIT_BIND       ulong 6
+const WPART_OP_BIND        ulong 7
+const WPART_AXIOM          ulong 8
+const WPART_SEAL_BODY      ulong 9
+const WPART_TRUST_DEF      ulong 17
+const WPART_TRUST_DATA     ulong 18
+const WPART_TRUST_REC      ulong 19
+const WPART_TRUST_GIFT     ulong 20
+
+const WT_VAR               ulong 0
+const WT_DEF               ulong 1
+const WT_LET               ulong 2
+const WT_THE               ulong 3
+const WT_TYPE              ulong 4
+const WT_PI                ulong 5
+const WT_LAM               ulong 6
+const WT_APP               ulong 7
+const WT_REC_TY            ulong 8
+const WT_REC               ulong 9
+const WT_PROJ              ulong 10
+const WT_DATA_TY           ulong 11
+const WT_CON               ulong 12
+const WT_ELIM              ulong 13
+const WT_PATH_CON          ulong 14
+const WT_RECORD_TY         ulong 15
+const WT_I                 ulong 16
+const WT_I0                ulong 17
+const WT_I1                ulong 18
+const WT_F                 ulong 19
+const WT_COF_EQ            ulong 20
+const WT_COF_AND           ulong 21
+const WT_COF_OR            ulong 22
+const WT_TOP               ulong 23
+const WT_BOT               ulong 24
+const WT_PRF_TYPE          ulong 25
+const WT_STAR              ulong 26
+const WT_BIND              ulong 27
+const WT_ILAM              ulong 28
+const WT_CLAM              ulong 29
+const WT_LAM_P             ulong 30
+const WT_EXT               ulong 31
+const WT_EXT_BODY          ulong 32
+const WT_EXT_LAM           ulong 33
+const WT_EXT_APP           ulong 34
+const WT_SUB_TY            ulong 35
+const WT_IN_S              ulong 36
+const WT_OUT_S             ulong 37
+const WT_SYS               ulong 38
+const WT_COE               ulong 39
+const WT_FCOE              ulong 40
+const WT_TCOE              ulong 41
+const WT_HCOM              ulong 42
+const WT_V                 ulong 43
+const WT_VIN               ulong 44
+const WT_VPROJ             ulong 45
+const WT_BOX               ulong 46
+const WT_CAP               ulong 47
+const WT_LIT               ulong 48
+const WT_COF_SYM           ulong 49
+const WT_SPEC              ulong 50
+const WT_BLANK             ulong 51
+const WT_OMITTED           ulong 52
+const WT_STATED            ulong 53
+
+const RW_MAX_NODES         ulong 65536
+const RW_MAX_ITEMS         ulong 65536
+
+fn rw_fnv64 buf view uchar * start ulong count ulong to ulong
+  h = FNV_OFFSET
+  n = len buf
+  if gt start n
+    trap 3
+  end
+  if gt count sub n start
+    trap 3
+  end
+  for i ulong count bound 16777216
+    b = ulong get buf add start i
+    h = xor h b
+    h = mul h FNV_PRIME
+  end
+  ret h
+end
+
+fn rw_rd_u16_le buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn rw_rd_u32_le buf view uchar * off ulong to ulong
+  v = rw_rd_u16_le buf off
+  hi = rw_rd_u16_le buf add off 2
+  ret or v shl hi 16
+end
+
+fn rw_rd_u64_le buf view uchar * off ulong to ulong
+  lo = rw_rd_u32_le buf off
+  hi = rw_rd_u32_le buf add off 4
+  ret or lo shl hi 32
+end
+
+fn rw_wr_u16_le buf edit uchar * off ulong val ulong to void
+  put buf off uchar and val 0xff
+  put buf add off 1 uchar and shr val 8 0xff
+end
+
+fn rw_wr_u32_le buf edit uchar * off ulong val ulong to void
+  rw_wr_u16_le buf off val
+  rw_wr_u16_le buf add off 2 shr val 16
+end
+
+fn rw_wr_u64_le buf edit uchar * off ulong val ulong to void
+  rw_wr_u32_le buf off val
+  rw_wr_u32_le buf add off 4 shr val 32
+end
+
+note Strict unsigned LEB128 decoder.
+note res[0] = decoded u64 value, res[1] = updated byte cursor.
+note Rejects truncated input and any encoding overflowing 64 bits.
+fn rw_rd_leb64 buf view uchar * pos ulong limit ulong res edit ulong 2 to ulong
+  val = ulong 0
+  shift = ulong 0
+  cur = pos
+  for step ulong 10
+    if ge cur limit
+      ret R_ERR_CORRUPT
+    end
+    b = ulong get buf cur
+    cur = add cur 1
+    low = and b 0x7f
+    if eq step 9
+      if gt b 1
+        ret R_ERR_CORRUPT
+      end
+      val = or val shl low 63
+      put res 0 val
+      put res 1 cur
+      ret R_OK
+    end
+    val = or val shl low shift
+    if eq and b 0x80 0
+      put res 0 val
+      put res 1 cur
+      ret R_OK
+    end
+    shift = add shift 7
+  end
+  ret R_ERR_CORRUPT
+end
+
+fn rw_wr_leb64 buf edit uchar * pos ulong val ulong to ulong
+  v = val
+  cur = pos
+  n = len buf
+  for step ulong 10
+    if ge cur n
+      trap 3
+    end
+    low = and v 0x7f
+    v = shr v 7
+    if eq v 0
+      put buf cur uchar low
+      ret add cur 1
+    end
+    put buf cur uchar or low 0x80
+    cur = add cur 1
+  end
+  ret cur
+end
+
+note Helper: read and verify a back-edge child distance (1 <= c <= node_idx).
+fn rw_rd_child buf view uchar * limit ulong node_idx ulong res edit ulong 2 to ulong
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  dist = get res 0
+  if eq dist 0
+    ret R_ERR_CORRUPT
+  end
+  if gt dist node_idx
+    ret R_ERR_CORRUPT
+  end
+  ret R_OK
+end
+
+note Helper: skip a LEB128 count of child back-edges.
+fn rw_skip_children buf view uchar * limit ulong node_idx ulong res edit ulong 2 to ulong
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  cnt = get res 0
+  if gt cnt RW_MAX_ITEMS
+    ret R_ERR_CAPACITY
+  end
+  for i ulong cnt bound 65536
+    rc2 = rw_rd_child buf limit node_idx res
+    if ne rc2 R_OK
+      ret rc2
+    end
+  end
+  ret R_OK
+end
+
+note Helper: skip k plain LEB128 scalars (ids, S, L indices).
+fn rw_skip_u64s buf view uchar * limit ulong k ulong res edit ulong 2 to ulong
+  for i ulong k bound 16
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+  end
+  ret R_OK
+end
+
+note Helper: skip a LEB128-length byte string (text).
+fn rw_skip_text buf view uchar * limit ulong res edit ulong 2 to ulong
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  slen = get res 0
+  cur = get res 1
+  if gt slen sub limit cur
+    ret R_ERR_CORRUPT
+  end
+  put res 1 add cur slen
+  ret R_OK
+end
+
+note Helper: skip k fixed child back-edges.
+fn rw_skip_k_children buf view uchar * limit ulong node_idx ulong k ulong res edit ulong 2 to ulong
+  for i ulong k bound 8
+    rc = rw_rd_child buf limit node_idx res
+    if ne rc R_OK
+      ret rc
+    end
+  end
+  ret R_OK
+end
+
+note Helper: skip [L] list of LEB128 level indices.
+fn rw_skip_levels buf view uchar * limit ulong res edit ulong 2 to ulong
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  cnt = get res 0
+  if gt cnt RW_MAX_ITEMS
+    ret R_ERR_CAPACITY
+  end
+  for i ulong cnt bound 65536
+    rc2 = rw_rd_leb64 buf get res 1 limit res
+    if ne rc2 R_OK
+      ret rc2
+    end
+  end
+  ret R_OK
+end
+
+note Validate one wire.md node at res[1], enforcing DAG acyclicity and refusing 51/52.
+fn rw_validate_node buf view uchar * limit ulong node_idx ulong res edit ulong 2 to ulong
+  cur = get res 1
+  if ge cur limit
+    ret R_ERR_CORRUPT
+  end
+  tag = ulong get buf cur
+  put res 1 add cur 1
+  if eq tag WT_BLANK
+    ret R_ERR_SORRY
+  end
+  if eq tag WT_OMITTED
+    ret R_ERR_SORRY
+  end
+  if gt tag WT_STATED
+    ret R_ERR_CORRUPT
+  end
+  if or eq tag WT_I eq tag WT_I0
+    ret R_OK
+  end
+  if or eq tag WT_I1 eq tag WT_F
+    ret R_OK
+  end
+  if or eq tag WT_TOP eq tag WT_BOT
+    ret R_OK
+  end
+  if eq tag WT_STAR
+    ret R_OK
+  end
+  if or eq tag WT_VAR eq tag WT_TYPE
+    ret rw_skip_u64s buf limit 1 res
+  end
+  if eq tag WT_COF_SYM
+    ret rw_skip_u64s buf limit 1 res
+  end
+  if or eq tag WT_DEF eq tag WT_RECORD_TY
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_levels buf limit res
+  end
+  if or eq tag WT_DATA_TY eq tag WT_ELIM
+    rc = rw_skip_u64s buf limit 2 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_levels buf limit res
+  end
+  if eq tag WT_PATH_CON
+    rc = rw_skip_u64s buf limit 2 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_levels buf limit res
+  end
+  if eq tag WT_CON
+    rc = rw_skip_u64s buf limit 2 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_children buf limit node_idx res
+  end
+  if eq tag WT_STATED
+    ret rw_skip_u64s buf limit 2 res
+  end
+  if eq tag WT_LIT
+    rc = rw_skip_text buf limit res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_text buf limit res
+  end
+  if eq tag WT_LET
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit node_idx 3 res
+  end
+  if eq tag WT_PI
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit node_idx 2 res
+  end
+  if or eq tag WT_LAM eq tag WT_BIND
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit node_idx 1 res
+  end
+  if or eq tag WT_ILAM eq tag WT_CLAM
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit node_idx 1 res
+  end
+  if or eq tag WT_EXT eq tag WT_EXT_LAM
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit node_idx 1 res
+  end
+  if eq tag WT_LAM_P
+    ret rw_skip_k_children buf limit node_idx 2 res
+  end
+  if or eq tag WT_THE eq tag WT_APP
+    ret rw_skip_k_children buf limit node_idx 2 res
+  end
+  if or eq tag WT_COF_EQ eq tag WT_COF_AND
+    ret rw_skip_k_children buf limit node_idx 2 res
+  end
+  if or eq tag WT_COF_OR eq tag WT_EXT_BODY
+    ret rw_skip_k_children buf limit node_idx 2 res
+  end
+  if or eq tag WT_PRF_TYPE eq tag WT_IN_S
+    ret rw_skip_k_children buf limit node_idx 1 res
+  end
+  if eq tag WT_OUT_S
+    ret rw_skip_k_children buf limit node_idx 1 res
+  end
+  if eq tag WT_SUB_TY
+    ret rw_skip_k_children buf limit node_idx 3 res
+  end
+  if or eq tag WT_COE eq tag WT_FCOE
+    ret rw_skip_k_children buf limit node_idx 4 res
+  end
+  if eq tag WT_V
+    ret rw_skip_k_children buf limit node_idx 4 res
+  end
+  if eq tag WT_PROJ
+    rc = rw_skip_k_children buf limit node_idx 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_u64s buf limit 1 res
+  end
+  if eq tag WT_REC_TY
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    fc = get res 0
+    if gt fc RW_MAX_ITEMS
+      ret R_ERR_CAPACITY
+    end
+    for fi ulong fc bound 65536
+      rc2 = rw_skip_u64s buf limit 1 res
+      if ne rc2 R_OK
+        ret rc2
+      end
+      rc3 = rw_rd_child buf limit node_idx res
+      if ne rc3 R_OK
+        ret rc3
+      end
+    end
+    ret R_OK
+  end
+  if eq tag WT_REC
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    fc = get res 0
+    if gt fc RW_MAX_ITEMS
+      ret R_ERR_CAPACITY
+    end
+    for fi ulong fc bound 65536
+      rc2 = rw_skip_u64s buf limit 1 res
+      if ne rc2 R_OK
+        ret rc2
+      end
+      rc3 = rw_rd_child buf limit node_idx res
+      if ne rc3 R_OK
+        ret rc3
+      end
+    end
+    ret R_OK
+  end
+  ret rw_skip_children buf limit node_idx res
+end
+
+note Validate a nodes = [node] array; writes node count into cnt_out[0].
+fn rw_validate_nodes buf view uchar * limit ulong res edit ulong 2 cnt_out edit ulong 1 to ulong
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  ncnt = get res 0
+  if gt ncnt RW_MAX_NODES
+    ret R_ERR_CAPACITY
+  end
+  for ni ulong ncnt bound 65536
+    rc2 = rw_validate_node buf limit ni res
+    if ne rc2 R_OK
+      ret rc2
+    end
+  end
+  put cnt_out 0 ncnt
+  ret R_OK
+end
+
+note Validate a node index reference t < node_count.
+fn rw_rd_node_ref buf view uchar * limit ulong ncnt ulong res edit ulong 2 to ulong
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  if ge get res 0 ncnt
+    ret R_ERR_CORRUPT
+  end
+  ret R_OK
+end
+
+note Validate a list of level names [text].
+fn rw_skip_texts buf view uchar * limit ulong res edit ulong 2 to ulong
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  cnt = get res 0
+  if gt cnt RW_MAX_ITEMS
+    ret R_ERR_CAPACITY
+  end
+  for i ulong cnt bound 65536
+    rc2 = rw_skip_text buf limit res
+    if ne rc2 R_OK
+      ret rc2
+    end
+  end
+  ret R_OK
+end
+
+note Validate a wire.md def payload after id.
+fn rw_validate_def buf view uchar * limit ulong allow_ax ulong res edit ulong 2 to ulong
+  cnt_out = new ulong 1 0
+  rc = rw_validate_nodes buf limit res cnt_out
+  if ne rc R_OK
+    ret rc
+  end
+  ncnt = get cnt_out 0
+  rc = rw_skip_texts buf limit res
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rw_skip_u64s buf limit 1 res
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  dkind = get res 0
+  if gt dkind 5
+    ret R_ERR_CORRUPT
+  end
+  if eq dkind 1
+    if eq allow_ax 0
+      ret R_ERR_TRUST_PART
+    end
+  end
+  rc = rw_rd_node_ref buf limit ncnt res
+  if ne rc R_OK
+    ret rc
+  end
+  if or eq dkind 0 eq dkind 2
+    ret rw_rd_node_ref buf limit ncnt res
+  end
+  ret R_OK
+end
+
+note Validate a wire.md frame (steps bytes part...).
+note Rejects trust parts 17..20 unconditionally and part 8 unless allow_ax != 0.
+fn rw_validate_frame buf view uchar * start ulong length ulong allow_ax ulong stats edit ulong 2 to ulong
+  res = new ulong 2 0
+  cnt_out = new ulong 1 0
+  limit = add start length
+  put res 1 start
+  rc = rw_rd_leb64 buf start limit res
+  if ne rc R_OK
+    ret rc
+  end
+  steps = get res 0
+  if eq steps 0
+    ret R_ERR_CAPACITY
+  end
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  part_count = ulong 0
+  total_nodes = ulong 0
+  while lt get res 1 limit bound 65536
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    pk = get res 0
+    if or eq pk WPART_TRUST_DEF eq pk WPART_TRUST_DATA
+      ret R_ERR_TRUST_PART
+    end
+    if or eq pk WPART_TRUST_REC eq pk WPART_TRUST_GIFT
+      ret R_ERR_TRUST_PART
+    end
+    if eq pk WPART_AXIOM
+      if eq allow_ax 0
+        ret R_ERR_TRUST_PART
+      end
+      rc = rw_skip_u64s buf limit 1 res
+      if ne rc R_OK
+        ret rc
+      end
+    else
+      if eq pk WPART_BUILTIN
+        rc = rw_skip_u64s buf limit 1 res
+        if ne rc R_OK
+          ret rc
+        end
+        rc = rw_skip_text buf limit res
+        if ne rc R_OK
+          ret rc
+        end
+      else
+        if eq pk WPART_DEF
+          rc = rw_skip_u64s buf limit 1 res
+          if ne rc R_OK
+            ret rc
+          end
+          rc = rw_validate_def buf limit allow_ax res
+          if ne rc R_OK
+            ret rc
+          end
+        else
+          if eq pk WPART_JUDGE
+            rc = rw_validate_nodes buf limit res cnt_out
+            if ne rc R_OK
+              ret rc
+            end
+            ncnt = get cnt_out 0
+            total_nodes = add total_nodes ncnt
+            rc = rw_skip_levels buf limit res
+            if ne rc R_OK
+              ret rc
+            end
+            rc = rw_skip_texts buf limit res
+            if ne rc R_OK
+              ret rc
+            end
+            rc = rw_rd_leb64 buf get res 1 limit res
+            if ne rc R_OK
+              ret rc
+            end
+            jkind = get res 0
+            if gt jkind 3
+              ret R_ERR_CORRUPT
+            end
+            rc = rw_rd_node_ref buf limit ncnt res
+            if ne rc R_OK
+              ret rc
+            end
+            rc = rw_rd_node_ref buf limit ncnt res
+            if ne rc R_OK
+              ret rc
+            end
+            if eq jkind 2
+              rc = rw_rd_node_ref buf limit ncnt res
+              if ne rc R_OK
+                ret rc
+              end
+            end
+          else
+            ret R_ERR_CORRUPT
+          end
+        end
+      end
+    end
+    part_count = add part_count 1
+  end
+  put stats 0 part_count
+  put stats 1 total_nodes
+  ret R_OK
+end
+
+note Verify full OMRB01 capsule: magic, version, profile, length, FNV-64 tag, and frame.
+fn rw_check_capsule buf view uchar * total ulong stats edit ulong 2 to ulong
+  min_len = add OMRB01_HDR_LEN OMRB01_TRL_LEN
+  if lt total min_len
+    ret R_ERR_CORRUPT
+  end
+  if ne ulong get buf 0 0x4f
+    ret R_ERR_CORRUPT
+  end
+  if ne ulong get buf 1 0x4d
+    ret R_ERR_CORRUPT
+  end
+  if ne ulong get buf 2 0x52
+    ret R_ERR_CORRUPT
+  end
+  if ne ulong get buf 3 0x42
+    ret R_ERR_CORRUPT
+  end
+  if ne ulong get buf 4 0x30
+    ret R_ERR_CORRUPT
+  end
+  if ne ulong get buf 5 0x31
+    ret R_ERR_CORRUPT
+  end
+  ver = rw_rd_u16_le buf 6
+  if ne ver OMRB01_VERSION
+    ret R_ERR_CORRUPT
+  end
+  prof = rw_rd_u32_le buf 8
+  if ne prof PROFILE_CART_CUBICAL
+    ret R_ERR_CORRUPT
+  end
+  flags = rw_rd_u32_le buf 12
+  slim = rw_rd_u64_le buf 16
+  if eq slim 0
+    ret R_ERR_CAPACITY
+  end
+  plen = rw_rd_u64_le buf 24
+  if ne add plen min_len total
+    ret R_ERR_CORRUPT
+  end
+  body_end = add OMRB01_HDR_LEN plen
+  expected = rw_rd_u64_le buf body_end
+  actual = rw_fnv64 buf 0 body_end
+  if ne expected actual
+    ret R_ERR_CORRUPT
+  end
+  allow_ax = and flags RFLAG_ALLOW_AXIOMS
+  ret rw_validate_frame buf OMRB01_HDR_LEN plen allow_ax stats
+end

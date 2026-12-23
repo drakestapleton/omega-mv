@@ -1,0 +1,1272 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note p0c_extract.om -- Milestone 0C Steps 1 & 2:
+note   extract <model.omc1> <merges> <probes.tsv> <out_neurons.tsv> <out_locked.txt> <top_k>
+note   ablate <in_model.omc1> <locked.txt> <out_damaged.omc1> <out_patch.wp> [wtok rtok]
+note   ablate-random <in_model.omc1> <count_k> <seed> <exclude_locked.txt> <out_rand.omc1> [wtok rtok]
+note   tokid <merges> <text>
+
+const PARMS ulong 155476992
+const CLEN ulong 1243815976
+const KITMAGIC ulong 3544409066430483791
+const CPATCH ulong 3550051848825919823
+const TOKFNV ulong 16603937219792882854
+const FNVO ulong 14695981039346656037
+const FNVP ulong 1099511628211
+const BQLCAP ulong 1099511627776
+const L11DOWN ulong 151281664
+const FGAIN ulong 155475968
+
+global st ulong 32
+global pth uchar 4096
+global ob uchar 65536
+global dg uchar 24
+global mem uchar *
+global prog uchar *
+global packBuf uchar *
+global wt f64 *
+global act f64 10502144
+global att f64 256
+global actrow ulong 4096
+global fmtval f64 4
+global lgts f64 4096
+global obtk ulong 4096
+global bqma ushort 4096
+global bqmb ushort 4096
+global bqln ulong 4096
+global bqrk uint 8192
+global bqrt ushort 8192
+global bqv ulong 2
+global bqcl uchar 256
+global bqtm ushort 128
+global prevtok ulong 256
+global vpfx ulong 1
+global tpush f64 4096
+global cpush f64 4096
+global cact f64 4096
+global tact f64 4096
+global nscore f64 4096
+global used_n uchar 4096
+global lock_flag uchar 4096
+global u_vec f64 1024
+global s_pos f64 4096
+global p_xmat f64 65536
+global p_rem f64 16
+global p_div f64 16
+global c_rms f64 4096
+global w_orig f64 4194304
+global stats_f f64 8
+global stats_u ulong 8
+
+text t_usage "usage: p0c_extract extract|ablate|ablate-random|tokid ...\n"
+text t_eio "p0c_extract: I/O error\n"
+text t_ebad "p0c_extract: invalid model, merges, or args\n"
+text c_ext "extract"
+text c_abl "ablate"
+text c_rnd "ablate-random"
+text c_tid "tokid"
+text t_ex_h "EXTRACT_SUMMARY\tn_pos="
+text t_ex_c "\tn_ctrl="
+text t_ex_k "\tselected_k="
+text t_ex_m0 "\tmean_pos_m0="
+text t_ex_mc "\tmean_ctrl_m0="
+text t_ex_sh "\tshared_milli="
+text t_ex_rd "\tredundant_milli="
+text t_ab_h "ABLATE_OK\tlocked_neurons="
+text t_ab_w "\tzeroed_weights="
+text t_ab_fnv "\tdst_fnv="
+text t_rn_h "ABLATE_RANDOM_OK\trandom_neurons="
+
+fn oflush to void
+  n = get st 5
+  if gt n 0
+    w = write 1 ob 0 n
+    put st 5 0
+  end
+end
+
+fn oc c ulong to void
+  n = get st 5
+  if ge n 65536
+    oflush
+    n = 0
+  end
+  put ob n uchar and c 255
+  put st 5 add n 1
+end
+
+fn ot s view uchar * to void
+  for i ulong len s bound 65536
+    oc ulong get s i
+  end
+end
+
+fn udec v ulong to ulong
+  i = ulong 24
+  x = v
+  k = true
+  while k bound 24
+    i = sub i 1
+    put dg i uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      k = false
+    end
+  end
+  ret i
+end
+
+fn ou v ulong to void
+  i = udec v
+  while lt i 24 bound 24
+    oc ulong get dg i
+    i = add i 1
+  end
+end
+
+fn oi v long to void
+  if lt v 0
+    oc 45
+    ou ulong sub long 0 v
+  else
+    ou ulong v
+  end
+end
+
+fn omilli x f64 to void
+  if lt x 0.0
+    oc 45
+    x = neg x
+  end
+  v = ulong add 0.5 mul x 1000.0
+  ou div v 1000
+  oc 46
+  r = rem v 1000
+  oc add 48 div r 100
+  oc add 48 rem div r 10 10
+  oc add 48 rem r 10
+end
+
+fn die t view uchar * code int to void
+  oflush
+  w = write 2 t 0 len t
+  exit code
+end
+
+fn arg_eq idx ulong t view uchar * to bool
+  n = argread idx pth 0 4096
+  if lt n 0
+    ret false
+  end
+  if ne ulong n len t
+    ret false
+  end
+  for i ulong len t bound 4096
+    if ne get pth i get t i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn parse_u64_arg idx ulong to ulong
+  n = argread idx pth 0 4096
+  if or le n 0 gt n 20
+    die t_ebad 2
+  end
+  v = ulong 0
+  for i ulong ulong n bound 20
+    c = ulong get pth i
+    if or lt c 48 gt c 57
+      die t_ebad 2
+    end
+    v = add mul v 10 sub c 48
+  end
+  ret v
+end
+
+fn memword p ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get mem add p i mul i 8
+  end
+  ret v
+end
+
+fn fnvstep h ulong b ulong to ulong
+  ret mul xor h b FNVP
+end
+
+fn memfnv o ulong n ulong h ulong to ulong
+  for i ulong n bound 9223372036854775807
+    h = fnvstep h ulong get mem add o i
+  end
+  ret h
+end
+
+fn loadBuf fd int n ulong to void
+  i = ulong 0
+  while lt i n bound 1048576
+    g = read fd mem i sub n i
+    if le g 0
+      die t_ebad 65
+    end
+    i = add i ulong g
+  end
+end
+
+fn consumeChunk fd int start ulong n ulong h ulong to ulong
+  loadBuf fd mul n 8
+  h = memfnv 0 mul n 8 h
+  for j ulong n bound 131072
+    v = memword mul j 8
+    if eq and shr v 52 2047 2047
+      die t_ebad 65
+    end
+    put wt add start j bitcast f64 v
+  end
+  ret h
+end
+
+fn loadModel idx ulong to ulong
+  n = argread idx pth 0 4096
+  if le n 0
+    die t_eio 70
+  end
+  fd = int fopen pth 0 ulong n 0 0
+  if lt fd 0
+    die t_eio 70
+  end
+  if ne fseek fd 0 2 long CLEN
+    die t_ebad 65
+  end
+  z = fseek fd 0 0
+  rc = enlarge mem 1048576
+  if lt rc 0
+    die t_eio 70
+  end
+  loadBuf fd 40
+  if or ne memword 0 KITMAGIC or ne memword 8 PARMS ne memword 16 TOKFNV
+    die t_ebad 65
+  end
+  put st 15 memword 24
+  expected = memword 32
+  h = memfnv 0 32 FNVO
+  rc = enlarge wt PARMS
+  if lt rc 0
+    die t_eio 70
+  end
+  start = ulong 0
+  while lt start PARMS bound 4096
+    cnt = sub PARMS start
+    if gt cnt 131072
+      cnt = ulong 131072
+    end
+    h = consumeChunk fd start cnt h
+    start = add start cnt
+  end
+  z = fclose fd
+  if ne h expected
+    die t_ebad 65
+  end
+  ret expected
+end
+
+fn readFileToMem idx ulong to ulong
+  n = argread idx pth 0 4096
+  if le n 0
+    die t_eio 70
+  end
+  fd = int fopen pth 0 ulong n 0 0
+  if lt fd 0
+    die t_eio 70
+  end
+  sz = fseek fd 0 2
+  if lt sz 0
+    die t_eio 70
+  end
+  z = fseek fd 0 0
+  rc = enlarge mem add ulong sz 16
+  if lt rc 0
+    die t_eio 70
+  end
+  if gt sz 0
+    p = ulong 0
+    while lt p ulong sz bound 67108864
+      r = read fd mem p sub ulong sz p
+      if le r 0
+        die t_eio 70
+      end
+      p = add p ulong r
+    end
+  end
+  z = fclose fd
+  ret ulong sz
+end
+
+fn bpcls to void
+  for c ulong 256
+    v = uchar 0
+    if or or and ge c 48 le c 57 and ge c 65 le c 90 or and ge c 97 le c 122 ge c 128
+      v = uchar 1
+    end
+    put bqcl c v
+  end
+end
+
+fn bpclena i ulong n ulong to ulong
+  c = ulong get prog i
+  j = add i 1
+  if eq get bqcl c 0
+    if ne c 32
+      ret 1
+    end
+    if ge j n
+      ret 1
+    end
+    if eq get bqcl ulong get prog j 0
+      ret 1
+    end
+    j = add j 1
+  end
+  e = add i 64
+  if lt n e
+    e = n
+  end
+  while lt j e bound 64
+    if eq get bqcl ulong get prog j 0
+      break
+    end
+    j = add j 1
+  end
+  ret sub j i
+end
+
+fn bprank a ulong b ulong to ulong
+  key = add mul a 4096 b
+  s = shr mul add key 1 ulong 11400714819323198485 51
+  for tries ulong 8192
+    k = ulong get bqrk s
+    if eq k 0
+      ret 65535
+    end
+    if eq k add key 1
+      ret ulong get bqrt s
+    end
+    s = and add s 1 8191
+  end
+  ret 65535
+end
+
+fn bprepl m ulong t ulong to ulong
+  a = get bqma t
+  b = get bqmb t
+  w = ulong 0
+  j = ulong 0
+  while lt j m bound 128
+    x = get bqtm j
+    z = ushort 65535
+    if lt add j 1 m
+      z = get bqtm add j 1
+    end
+    if and eq x a eq z b
+      put bqtm w ushort t
+      j = add j 2
+    else
+      put bqtm w x
+      j = add j 1
+    end
+    w = add w 1
+  end
+  ret w
+end
+
+fn bpenct n ulong to ulong
+  m = n
+  dn = false
+  while and not dn gt m 1 bound 64
+    best = ulong 65535
+    for j ulong sub m 1 bound 128
+      r = bprank ulong get bqtm j ulong get bqtm add j 1
+      if lt r best
+        best = r
+      end
+    end
+    if eq best 65535
+      dn = true
+    else
+      m = bprepl m best
+    end
+  end
+  ret m
+end
+
+fn bpsetv v ulong to void
+  for t ulong 256
+    put bqln t 1
+  end
+  for k ulong sub v 256 bound 4096
+    t = add 256 k
+    s = add get bqln ulong get bqma t get bqln ulong get bqmb t
+    if gt s BQLCAP
+      s = BQLCAP
+    end
+    put bqln t s
+  end
+  for s ulong 8192
+    put bqrk s 0
+  end
+  for k ulong sub v 256 bound 4096
+    t = add 256 k
+    key = add mul ulong get bqma t 4096 ulong get bqmb t
+    s = shr mul add key 1 ulong 11400714819323198485 51
+    dn = false
+    while not dn bound 8192
+      if eq get bqrk s 0
+        put bqrk s uint add key 1
+        put bqrt s ushort t
+        dn = true
+      else
+        s = and add s 1 8191
+      end
+    end
+  end
+  put bqv 0 v
+end
+
+fn obpenc n ulong to ulong
+  i = ulong 0
+  m = ulong 0
+  while lt i n bound 4097
+    l = bpclena i n
+    for k ulong l bound 128
+      put bqtm k ushort get prog add i k
+    end
+    c = bpenct l
+    for k ulong c bound 128
+      put obtk add m k ulong get bqtm k
+    end
+    m = add m c
+    i = add i l
+  end
+  ret m
+end
+
+fn readMerges idx ulong to void
+  sz = readFileToMem idx
+  if ne sz 15384
+    die t_ebad 65
+  end
+  if or ne memword 0 3550332126946413647 or ne memword 8 4096 ne memword 16 TOKFNV
+    die t_ebad 65
+  end
+  if ne memfnv 24 15360 FNVO TOKFNV
+    die t_ebad 65
+  end
+  for i ulong 3840
+    p = add 24 mul i 4
+    a = or ulong get mem p shl ulong get mem add p 1 8
+    c = or ulong get mem add p 2 shl ulong get mem add p 3 8
+    t = add i 256
+    if or ge a t ge c t
+      die t_ebad 65
+    end
+    put bqma t ushort a
+    put bqmb t ushort c
+  end
+  bpcls
+  bpsetv 4096
+end
+
+fn fexp x f64 to f64
+  if ne x x
+    ret x
+  end
+  if gt x 709.782712893384
+    ret bitcast f64 ulong 9218868437227405312
+  end
+  if lt x -745.1332191019412
+    ret 0.0f64
+  end
+  kf = mul x 1.4426950408889634
+  if ge kf 0.0
+    kf = add kf 0.5
+  else
+    kf = sub kf 0.5
+  end
+  k = long kf
+  fk = f64 k
+  r = sub sub x mul fk 0.6931471803691238 mul fk 1.9082149292705877e-10
+  p = add mul r 1.6059043836821613e-10 2.08767569878681e-9
+  p = add mul p r 2.505210838544172e-8
+  p = add mul p r 2.755731922398589e-7
+  p = add mul p r 2.7557319223985893e-6
+  p = add mul p r 0.0000248015873015873
+  p = add mul p r 0.0001984126984126984
+  p = add mul p r 0.001388888888888889
+  p = add mul p r 0.008333333333333333
+  p = add mul p r 0.041666666666666664
+  p = add mul p r 0.16666666666666666
+  p = add mul p r 0.5
+  p = add mul p r 1.0
+  p = add mul p r 1.0
+  k1 = div k 2
+  k2 = sub k k1
+  s1 = bitcast f64 shl ulong add k1 1023 52
+  s2 = bitcast f64 shl ulong add k2 1023 52
+  ret mul mul p s1 s2
+end
+
+fn norm layerGain ulong to void
+  ss = 0.0f64
+  for i ulong 1024
+    v = get act i
+    ss = add ss mul v v
+  end
+  d = fsqrt add div ss 1024.0 0.00001
+  put fmtval 0 d
+  for i ulong 1024
+    v = div get act i d
+    put act add i 1024 mul v get wt add layerGain i
+  end
+end
+
+fn dense4 x ulong w ulong y ulong to void
+  s0 = 0.0f64
+  s1 = 0.0f64
+  s2 = 0.0f64
+  s3 = 0.0f64
+  for i ulong 1024
+    v = get act add x i
+    s0 = add s0 mul v get wt w
+    s1 = add s1 mul v get wt add w 1
+    s2 = add s2 mul v get wt add w 2
+    s3 = add s3 mul v get wt add w 3
+    w = add w 8
+  end
+  put act y s0
+  put act add y 1 s1
+  put act add y 2 s2
+  put act add y 3 s3
+end
+
+fn dense x ulong w ulong y ulong cols ulong to void
+  for j ulong div cols 8 bound 512
+    dense4 x add w mul j 8192 add y mul j 8
+    dense4 x add add w mul j 8192 4 add add y mul j 8 4
+  end
+end
+
+fn down4 base ulong y ulong n ulong to void
+  s0 = 0.0f64
+  s1 = 0.0f64
+  s2 = 0.0f64
+  s3 = 0.0f64
+  for i ulong n bound 4096
+    w = get actrow i
+    v = get act add 5120 w
+    w = add base mul w 8
+    s0 = add s0 mul v get wt w
+    s1 = add s1 mul v get wt add w 1
+    s2 = add s2 mul v get wt add w 2
+    s3 = add s3 mul v get wt add w 3
+  end
+  put act y s0
+  put act add y 1 s1
+  put act add y 2 s2
+  put act add y 3 s3
+end
+
+fn residual to void
+  for i ulong 1024
+    put act i add get act i get act add 4096 i
+  end
+end
+
+fn ff w ulong to void
+  norm w
+  dense 1024 add w 1024 5120 4096
+  n = ulong 0
+  for j ulong 4096
+    x = get act add 5120 j
+    if gt x 0.0
+      put actrow n j
+      n = add n 1
+    end
+  end
+  base = add w 4195328
+  for j ulong 128
+    down4 add base mul j 32768 add 4096 mul j 8 n
+    down4 add add base 4 mul j 32768 add 4100 mul j 8 n
+  end
+  residual
+end
+
+fn query64 q ulong k ulong to f64
+  x = 0.0f64
+  for j ulong 64
+    x = add x mul get act add q j get act add k j
+  end
+  ret div x 8.0
+end
+
+fn attSum head ulong kv ulong count ulong to f64
+  m = bitcast f64 ulong 18442240474082181120
+  for i ulong count bound 256
+    k = add add kv head mul i 2048
+    x = query64 add 2048 head k
+    put att i x
+    m = fmax m x
+  end
+  z = 0.0f64
+  for i ulong count bound 256
+    v = fexp sub get att i m
+    put att i v
+    z = add z v
+  end
+  ret z
+end
+
+fn axpy64 o ulong u ulong s f64 to void
+  for j ulong 64
+    p = add o j
+    put act p add get act p mul s get act add u j
+  end
+end
+
+fn head64 head ulong kv ulong count ulong to void
+  z = attSum head kv count
+  o = add 3072 head
+  for j ulong 64
+    put act add o j 0.0
+  end
+  for i ulong count bound 256
+    s = div get att i z
+    u = add add add kv 1024 head mul i 2048
+    axpy64 o u s
+  end
+end
+
+fn advance token ulong t ulong to void
+  word = mul token 1024
+  pos = add 4194304 mul t 1024
+  for i ulong 1024
+    put act i add get wt add word i get wt add pos i
+  end
+  for depth ulong 20
+    l = depth
+    if ge depth 10
+      l = sub depth 8
+    end
+    w = add 4456448 mul l 12584960
+    kv = add 16384 mul depth 524288
+    k = add kv mul t 2048
+    norm w
+    dense 1024 add w 1024 2048 1024
+    dense 1024 add w 1049600 k 1024
+    dense 1024 add w 2098176 add k 1024 1024
+    for h ulong 16
+      head64 mul h 64 kv add t 1
+    end
+    dense 3072 add w 3146752 4096 1024
+    residual
+    ff add w 4195328
+  end
+end
+
+fn loc k ulong i ulong to ulong
+  ret add mul div k 8 32768 add mul i 8 rem k 8
+end
+
+fn mem_next_sep pos ulong lim ulong sep uchar to ulong
+  p = pos
+  while lt p lim bound 1048576
+    c = get mem p
+    if or eq c sep eq c uchar 10
+      ret p
+    end
+    p = add p 1
+  end
+  ret lim
+end
+
+fn mem_u64 pos ulong lim ulong to ulong
+  v = ulong 0
+  p = pos
+  while lt p lim bound 32
+    c = ulong get mem p
+    if or lt c 48 gt c 57
+      break
+    end
+    v = add mul v 10 sub c 48
+    p = add p 1
+  end
+  ret v
+end
+
+fn wtDigest to ulong
+  h = FNVO
+  for k ulong 8
+    h = fnvstep h and shr KITMAGIC mul k 8 255
+  end
+  for k ulong 8
+    h = fnvstep h and shr PARMS mul k 8 255
+  end
+  for k ulong 8
+    h = fnvstep h and shr TOKFNV mul k 8 255
+  end
+  m24 = get st 15
+  for k ulong 8
+    h = fnvstep h and shr m24 mul k 8 255
+  end
+  for i ulong PARMS bound 155476992
+    u = bitcast ulong get wt i
+    for k ulong 8
+      h = fnvstep h and shr u mul k 8 255
+    end
+  end
+  ret h
+end
+
+fn packSet p ulong v ulong to void
+  for k ulong 8
+    put packBuf add p k uchar and shr v mul k 8 255
+  end
+end
+
+fn writePackFd fd int n ulong to void
+  p = ulong 0
+  while lt p n bound 1243815976
+    take = sub n p
+    if gt take 4194304
+      take = ulong 4194304
+    end
+    w = write fd packBuf p take
+    if le w 0
+      die t_eio 70
+    end
+    p = add p ulong w
+  end
+end
+
+fn emitModel idx ulong hNew ulong to void
+  rc = enlarge packBuf CLEN
+  if lt rc 0
+    die t_eio 70
+  end
+  packSet 0 KITMAGIC
+  packSet 8 PARMS
+  packSet 16 TOKFNV
+  packSet 24 get st 15
+  packSet 32 hNew
+  for i ulong PARMS bound 155476992
+    packSet add 40 mul i 8 bitcast ulong get wt i
+  end
+  n = argread idx pth 0 4096
+  fd = int fopen pth 0 ulong n 577 420
+  if lt fd 0
+    die t_eio 70
+  end
+  writePackFd fd CLEN
+  z = fclose fd
+end
+
+fn emitWp idx ulong srcH ulong dstH ulong to void
+  need = add ulong 48 mul ulong 4194304 16
+  rc = enlarge packBuf need
+  if lt rc 0
+    die t_eio 70
+  end
+  for j ulong 4194304 bound 4194304
+    p = add 48 mul j 16
+    packSet p bitcast ulong get w_orig j
+    packSet add p 8 bitcast ulong get wt add L11DOWN j
+  end
+  bLen = mul ulong 4194304 16
+  hb = FNVO
+  for i ulong bLen bound 67108864
+    hb = fnvstep hb ulong get packBuf add 48 i
+  end
+  packSet 0 CPATCH
+  packSet 8 srcH
+  packSet 16 dstH
+  packSet 24 L11DOWN
+  packSet 32 4194304
+  packSet 40 hb
+  n = argread idx pth 0 4096
+  fd = int fopen pth 0 ulong n 577 420
+  if lt fd 0
+    die t_eio 70
+  end
+  writePackFd fd add 48 bLen
+  z = fclose fd
+end
+
+fn run_cue role ulong wtok ulong rtok ulong p0 ulong p1 ulong x0 ulong x1 ulong to void
+  rc = enlarge prog 4096
+  if lt rc 0
+    die t_eio 70
+  end
+  cur = ulong 0
+  for i ulong sub p1 p0 bound 2048
+    c = get mem add p0 i
+    if eq c uchar 124
+      c = uchar 10
+    end
+    put prog cur c
+    cur = add cur 1
+  end
+  for i ulong sub x1 x0 bound 512
+    c = get mem add x0 i
+    if eq c uchar 124
+      c = uchar 10
+    end
+    put prog cur c
+    cur = add cur 1
+  end
+  ntok = obpenc cur
+  same = ulong 0
+  vp = get vpfx 0
+  while and lt same vp lt same sub ntok 1 bound 256
+    if ne get prevtok same get obtk same
+      break
+    end
+    same = add same 1
+  end
+  for t ulong sub ntok same bound 256
+    ti = add same t
+    advance get obtk ti ti
+    put prevtok ti get obtk ti
+  end
+  put vpfx 0 ntok
+  norm FGAIN
+  d = get fmtval 0
+  sW = 0.0f64
+  sR = 0.0f64
+  for k ulong 1024
+    g = get wt add FGAIN k
+    uw = mul get wt add mul wtok 1024 k g
+    ur = mul get wt add mul rtok 1024 k g
+    put u_vec k sub uw ur
+    sW = add sW mul get act add 1024 k get wt add mul wtok 1024 k
+    sR = add sR mul get act add 1024 k get wt add mul rtok 1024 k
+  end
+  m0 = sub sW sR
+  if eq role 1
+    pi = get stats_u 0
+    if lt pi 16
+      put p_rem pi m0
+      put p_div pi d
+      pb = mul pi 4096
+      for j ulong 4096
+        put p_xmat add pb j fmax 0.0f64 get act add 5120 j
+      end
+    end
+    put stats_u 0 add pi 1
+    put stats_f 0 add get stats_f 0 m0
+  else
+    put stats_u 1 add get stats_u 1 1
+    put stats_f 1 add get stats_f 1 m0
+  end
+  if eq get stats_u 3 0
+    for j ulong 4096
+      sp = 0.0f64
+      for k ulong 1024
+        prod = mul get wt add L11DOWN loc k j get u_vec k
+        if gt prod 0.0
+          sp = add sp prod
+        end
+      end
+      put s_pos j sp
+    end
+    put stats_u 3 1
+  end
+  for j ulong 4096
+    xv = get act add 5120 j
+    if gt xv 0.0
+      push = div mul xv get s_pos j d
+      if eq role 1
+        put tpush j add get tpush j push
+        put tact j add get tact j xv
+      else
+        put cpush j add get cpush j mul push push
+        put cact j add get cact j xv
+      end
+    end
+  end
+end
+
+fn write_text_file idx ulong buf_len ulong to void
+  n = argread idx pth 0 4096
+  fd = int fopen pth 0 ulong n 577 420
+  if lt fd 0
+    die t_eio 70
+  end
+  p = ulong 0
+  while lt p buf_len bound 1048576
+    w = write fd packBuf p sub buf_len p
+    if le w 0
+      die t_eio 70
+    end
+    p = add p ulong w
+  end
+  z = fclose fd
+end
+
+fn pb_ch c ulong to void
+  p = get st 8
+  put packBuf p uchar and c 255
+  put st 8 add p 1
+end
+
+fn pb_u v ulong to void
+  i = udec v
+  while lt i 24 bound 24
+    pb_ch ulong get dg i
+    i = add i 1
+  end
+end
+
+fn pb_i v long to void
+  if lt v 0
+    pb_ch 45
+    pb_u ulong sub long 0 v
+  else
+    pb_u ulong v
+  end
+end
+
+fn select_minimal_neurons topK ulong npos ulong to ulong
+  put st 8 0
+  sel_k = ulong 0
+  for r ulong topK bound 256
+    still_pos = false
+    for pi ulong npos bound 16
+      if gt get p_rem pi -3.5
+        still_pos = true
+      end
+    end
+    if and gt sel_k 8 not still_pos
+      break
+    end
+    best_j = ulong 4096
+    best_s = 0.001f64
+    for j ulong 4096
+      if eq get used_n j uchar 0
+        if gt get nscore j best_s
+          best_s = get nscore j
+          best_j = j
+        end
+      end
+    end
+    if ge best_j 4096
+      break
+    end
+    put used_n best_j uchar 1
+    sel_k = add sel_k 1
+    spj = get s_pos best_j
+    for pi ulong npos bound 16
+      xv = get p_xmat add mul pi 4096 best_j
+      drop = div mul xv spj get p_div pi
+      put p_rem pi sub get p_rem pi drop
+    end
+    pb_u 11
+    pb_ch 9
+    pb_u best_j
+    pb_ch 9
+    pb_i long mul get tpush best_j 1000000.0
+    pb_ch 9
+    pb_i long mul get cpush best_j 1000000.0
+    pb_ch 10
+  end
+  ret sel_k
+end
+
+fn cmd_extract to int
+  if ne argcnt 8
+    die t_usage 2
+  end
+  hM = loadModel 2
+  readMerges 3
+  topK = parse_u64_arg 7
+  if or eq topK 0 gt topK 256
+    die t_ebad 2
+  end
+  sz = readFileToMem 4
+  put vpfx 0 0
+  p = ulong 0
+  while lt p sz bound 16384
+    eol = mem_next_sep p sz uchar 10
+    if gt eol p
+      t1 = mem_next_sep p eol uchar 9
+      t2 = mem_next_sep add t1 1 eol uchar 9
+      t3 = mem_next_sep add t2 1 eol uchar 9
+      t4 = mem_next_sep add t3 1 eol uchar 9
+      t5 = mem_next_sep add t4 1 eol uchar 9
+      role = mem_u64 p t1
+      wtok = mem_u64 add t2 1 t3
+      rtok = mem_u64 add t3 1 t4
+      run_cue role wtok rtok add t4 1 t5 add t5 1 eol
+    end
+    p = add eol 1
+  end
+  npos = get stats_u 0
+  nctl = get stats_u 1
+  if eq npos 0
+    die t_ebad 65
+  end
+  fn_p = f64 npos
+  fn_c = 1.0f64
+  if gt nctl 0
+    fn_c = f64 nctl
+  end
+  tot_pos = 0.0f64
+  max_one = 0.0f64
+  act_t_cnt = ulong 0
+  act_both = ulong 0
+  for j ulong 4096
+    tp = div get tpush j fn_p
+    cp = fsqrt div get cpush j fn_c
+    put tpush j tp
+    put cpush j cp
+    if gt tp 0.0
+      tot_pos = add tot_pos tp
+      if gt tp max_one
+        max_one = tp
+      end
+    end
+    if gt get tact j 0.0
+      act_t_cnt = add act_t_cnt 1
+      if gt get cact j 0.0
+        act_both = add act_both 1
+      end
+    end
+    put nscore j div tp add 1.0 mul 4.0 cp
+    put used_n j uchar 0
+  end
+  rc = enlarge packBuf 131072
+  if lt rc 0
+    die t_eio 70
+  end
+  sel_k = select_minimal_neurons topK npos
+  write_text_file 5 get st 8
+  put st 8 0
+  for j ulong 4096
+    if eq get used_n j uchar 1
+      pb_u j
+      pb_ch 10
+    end
+  end
+  write_text_file 6 get st 8
+  sh_m = ulong 0
+  if gt act_t_cnt 0
+    sh_m = div mul act_both 1000 act_t_cnt
+  end
+  rd_m = ulong 0
+  if gt tot_pos 0.0
+    rd_m = ulong mul 1000.0 div sub tot_pos max_one tot_pos
+  end
+  rem_sum = 0.0f64
+  for pi ulong npos bound 16
+    rem_sum = add rem_sum get p_rem pi
+  end
+  ot t_ex_h
+  ou npos
+  ot t_ex_c
+  ou nctl
+  ot t_ex_k
+  ou sel_k
+  ot t_ex_m0
+  omilli div get stats_f 0 fn_p
+  ot t_ex_mc
+  omilli div rem_sum fn_p
+  ot t_ex_sh
+  ou sh_m
+  ot t_ex_rd
+  ou rd_m
+  oc 10
+  oflush
+  ret 0
+end
+
+fn load_locked idx ulong to ulong
+  for j ulong 4096
+    put lock_flag j uchar 0
+  end
+  sz = readFileToMem idx
+  cnt = ulong 0
+  p = ulong 0
+  while lt p sz bound 8192
+    eol = mem_next_sep p sz uchar 10
+    if gt eol p
+      ni = mem_u64 p eol
+      if lt ni 4096
+        if eq get lock_flag ni uchar 0
+          put lock_flag ni uchar 1
+          cnt = add cnt 1
+        end
+      end
+    end
+    p = add eol 1
+  end
+  ret cnt
+end
+
+fn cmd_ablate to int
+  if and ne argcnt 6 ne argcnt 8
+    die t_usage 2
+  end
+  srcH = loadModel 2
+  for j ulong 4194304 bound 4194304
+    put w_orig j get wt add L11DOWN j
+  end
+  lcnt = load_locked 3
+  if eq lcnt 0
+    die t_ebad 65
+  end
+  sign_mode = eq argcnt 8
+  if sign_mode
+    wtok = parse_u64_arg 6
+    rtok = parse_u64_arg 7
+    for k ulong 1024
+      g = get wt add FGAIN k
+      uw = mul get wt add mul wtok 1024 k g
+      ur = mul get wt add mul rtok 1024 k g
+      put u_vec k sub uw ur
+    end
+  end
+  zcnt = ulong 0
+  for j ulong 4096
+    if eq get lock_flag j uchar 1
+      for k ulong 1024
+        idx = add L11DOWN loc k j
+        wv = get wt idx
+        do_z = true
+        if sign_mode
+          do_z = gt mul wv get u_vec k 0.0
+        end
+        if do_z
+          put wt idx 0.0f64
+          zcnt = add zcnt 1
+        end
+      end
+    end
+  end
+  dstH = wtDigest
+  emitModel 4 dstH
+  emitWp 5 srcH dstH
+  ot t_ab_h
+  ou lcnt
+  ot t_ab_w
+  ou zcnt
+  ot t_ab_fnv
+  ou dstH
+  oc 10
+  oflush
+  ret 0
+end
+
+fn cmd_ablate_random to int
+  if and ne argcnt 7 ne argcnt 9
+    die t_usage 2
+  end
+  srcH = loadModel 2
+  cntK = parse_u64_arg 3
+  rng = parse_u64_arg 4
+  if eq rng 0
+    rng = ulong 17329
+  end
+  ex_c = load_locked 5
+  sign_mode = eq argcnt 9
+  if sign_mode
+    wtok = parse_u64_arg 7
+    rtok = parse_u64_arg 8
+    for k ulong 1024
+      g = get wt add FGAIN k
+      uw = mul get wt add mul wtok 1024 k g
+      ur = mul get wt add mul rtok 1024 k g
+      put u_vec k sub uw ur
+    end
+  end
+  picked = ulong 0
+  for j ulong 4096
+    put used_n j uchar 0
+  end
+  while lt picked cntK bound 65536
+    rng = xor rng shl rng 13
+    rng = xor rng shr rng 7
+    rng = xor rng shl rng 17
+    cand = rem rng 4096
+    if and eq get lock_flag cand uchar 0 eq get used_n cand uchar 0
+      put used_n cand uchar 1
+      for k ulong 1024
+        idx = add L11DOWN loc k cand
+        wv = get wt idx
+        do_z = true
+        if sign_mode
+          do_z = gt mul wv get u_vec k 0.0
+        end
+        if do_z
+          put wt idx 0.0f64
+        end
+      end
+      picked = add picked 1
+    end
+  end
+  dstH = wtDigest
+  emitModel 6 dstH
+  ot t_rn_h
+  ou picked
+  ot t_ab_fnv
+  ou dstH
+  oc 10
+  oflush
+  ret 0
+end
+
+fn cmd_tokid to int
+  if ne argcnt 4
+    die t_usage 2
+  end
+  readMerges 2
+  rc = enlarge prog 4096
+  if lt rc 0
+    die t_eio 70
+  end
+  n = argread 3 pth 0 4096
+  if le n 0
+    die t_ebad 2
+  end
+  for i ulong ulong n bound 4096
+    put prog i get pth i
+  end
+  m = obpenc ulong n
+  ou m
+  for i ulong m bound 64
+    oc 9
+    ou get obtk i
+  end
+  oc 10
+  oflush
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    die t_usage 2
+  end
+  if arg_eq 1 c_ext
+    ret cmd_extract
+  end
+  if arg_eq 1 c_abl
+    ret cmd_ablate
+  end
+  if arg_eq 1 c_rnd
+    ret cmd_ablate_random
+  end
+  if arg_eq 1 c_tid
+    ret cmd_tokid
+  end
+  die t_usage 2
+  ret 2
+end

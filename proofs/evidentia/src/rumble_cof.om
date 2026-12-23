@@ -1,0 +1,367 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (omega-evidentia)
+note src/rumble_cof.om -- Cartesian interval I (0, 1, vars) and cofibration solver F.
+note Iterative union-find + DNF branch splitting (zero recursion, zero mutable cross-run cache).
+
+const IV_ZERO     ulong 0
+const IV_ONE      ulong 1
+const IV_VAR      ulong 2
+const IV_MAX_VARS ulong 64
+
+const COF_TOP     ulong 1
+const COF_BOT     ulong 2
+const COF_EQ      ulong 3
+const COF_AND     ulong 4
+const COF_OR      ulong 5
+
+const RC_MAX_NODES ulong 4096
+const RC_UF_SIZE   ulong 66
+
+global rc_kind ulong 4096
+global rc_lhs  ulong 4096
+global rc_rhs  ulong 4096
+global rc_cnt  ulong 1
+
+note Reset cofibration arena cleanly for cold verification.
+fn rc_reset to void
+  put rc_cnt 0 3
+  put rc_kind COF_TOP COF_TOP
+  put rc_kind COF_BOT COF_BOT
+end
+
+fn rc_iv_zero to ulong
+  ret IV_ZERO
+end
+
+fn rc_iv_one to ulong
+  ret shl IV_ONE 32
+end
+
+fn rc_iv_var vid ulong to ulong
+  if ge vid IV_MAX_VARS
+    trap 3
+  end
+  ret or shl IV_VAR 32 vid
+end
+
+fn rc_iv_kind iv ulong to ulong
+  ret shr iv 32
+end
+
+fn rc_iv_id iv ulong to ulong
+  ret and iv 0xffffffff
+end
+
+fn rc_iv_subst iv ulong vid ulong repl ulong to ulong
+  if eq rc_iv_kind iv IV_VAR
+    if eq rc_iv_id iv vid
+      ret repl
+    end
+  end
+  ret iv
+end
+
+fn rc_alloc_node kind ulong a ulong b ulong to ulong
+  idx = get rc_cnt 0
+  if eq idx 0
+    rc_reset
+    idx = get rc_cnt 0
+  end
+  if ge idx RC_MAX_NODES
+    trap 11
+  end
+  put rc_kind idx kind
+  put rc_lhs idx a
+  put rc_rhs idx b
+  put rc_cnt 0 add idx 1
+  ret idx
+end
+
+fn rc_mk_eq a ulong b ulong to ulong
+  if eq a b
+    ret COF_TOP
+  end
+  ka = rc_iv_kind a
+  kb = rc_iv_kind b
+  if and ne ka IV_VAR ne kb IV_VAR
+    ret COF_BOT
+  end
+  if gt a b
+    ret rc_alloc_node COF_EQ b a
+  end
+  ret rc_alloc_node COF_EQ a b
+end
+
+fn rc_mk_and a ulong b ulong to ulong
+  if or eq a COF_BOT eq b COF_BOT
+    ret COF_BOT
+  end
+  if eq a COF_TOP
+    ret b
+  end
+  if eq b COF_TOP
+    ret a
+  end
+  if eq a b
+    ret a
+  end
+  ret rc_alloc_node COF_AND a b
+end
+
+fn rc_mk_or a ulong b ulong to ulong
+  if or eq a COF_TOP eq b COF_TOP
+    ret COF_TOP
+  end
+  if eq a COF_BOT
+    ret b
+  end
+  if eq b COF_BOT
+    ret a
+  end
+  if eq a b
+    ret a
+  end
+  ret rc_alloc_node COF_OR a b
+end
+
+note Iterative face substitution on a cofibration node id.
+fn rc_subst_cof cid ulong vid ulong repl ulong to ulong
+  n = get rc_cnt 0
+  if eq n 0
+    rc_reset
+    n = get rc_cnt 0
+  end
+  if gt cid n
+    ret COF_BOT
+  end
+  map = new ulong 4096 0
+  put map COF_TOP COF_TOP
+  put map COF_BOT COF_BOT
+  i = ulong 3
+  while le i cid bound 4096
+    k = get rc_kind i
+    a = get rc_lhs i
+    b = get rc_rhs i
+    if eq k COF_EQ
+      na = rc_iv_subst a vid repl
+      nb = rc_iv_subst b vid repl
+      put map i rc_mk_eq na nb
+    else
+      if eq k COF_AND
+        put map i rc_mk_and get map a get map b
+      else
+        if eq k COF_OR
+          put map i rc_mk_or get map a get map b
+        else
+          put map i i
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret get map cid
+end
+
+note Union-Find helpers over 0=I0, 1=I1, 2..65=iv(0..63).
+fn rc_iv_to_uf iv ulong to ulong
+  k = rc_iv_kind iv
+  if eq k IV_ZERO
+    ret 0
+  end
+  if eq k IV_ONE
+    ret 1
+  end
+  ret add 2 rc_iv_id iv
+end
+
+fn rc_uf_find uf edit ulong 66 x ulong to ulong
+  cur = x
+  for step ulong 66
+    p = get uf cur
+    if eq p cur
+      ret cur
+    end
+    cur = p
+  end
+  ret cur
+end
+
+note Union two endpoints; returns 1 if contradiction (0 == 1), else 0.
+fn rc_uf_union uf edit ulong 66 a ulong b ulong to ulong
+  ra = rc_uf_find uf a
+  rb = rc_uf_find uf b
+  if eq ra rb
+    ret 0
+  end
+  if and eq ra 0 eq rb 1
+    ret 1
+  end
+  if and eq ra 1 eq rb 0
+    ret 1
+  end
+  if lt ra rb
+    put uf rb ra
+  else
+    put uf ra rb
+  end
+  ret 0
+end
+
+note Evaluate a cofibration against a concrete UF state (0=false, 1=true, 2=unknown).
+fn rc_eval_under_uf uf edit ulong 66 cid ulong to ulong
+  if eq cid COF_TOP
+    ret 1
+  end
+  if eq cid COF_BOT
+    ret 0
+  end
+  val = new uchar 4096 0
+  put val COF_TOP uchar 1
+  put val COF_BOT uchar 0
+  i = ulong 3
+  while le i cid bound 4096
+    k = get rc_kind i
+    a = get rc_lhs i
+    b = get rc_rhs i
+    if eq k COF_EQ
+      ra = rc_uf_find uf rc_iv_to_uf a
+      rb = rc_uf_find uf rc_iv_to_uf b
+      if eq ra rb
+        put val i uchar 1
+      else
+        if and le ra 1 le rb 1
+          put val i uchar 0
+        else
+          put val i uchar 2
+        end
+      end
+    else
+      if eq k COF_AND
+        va = ulong get val a
+        vb = ulong get val b
+        if or eq va 0 eq vb 0
+          put val i uchar 0
+        else
+          if and eq va 1 eq vb 1
+            put val i uchar 1
+          else
+            put val i uchar 2
+          end
+        end
+      else
+        if eq k COF_OR
+          va = ulong get val a
+          vb = ulong get val b
+          if or eq va 1 eq vb 1
+            put val i uchar 1
+          else
+            if and eq va 0 eq vb 0
+              put val i uchar 0
+            else
+              put val i uchar 2
+            end
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret ulong get val cid
+end
+
+note Iterative DNF branch checker: returns 1 if phi entails psi, 0 otherwise.
+note Worklist holds up to 64 branches; each branch has 66 UF entries + 64 pending cof ids.
+fn rc_entails phi ulong psi ulong to ulong
+  if eq phi COF_BOT
+    ret 1
+  end
+  if eq psi COF_TOP
+    ret 1
+  end
+  uf_pool = new ulong 4224 0
+  q_pool = new ulong 4096 0
+  q_len = new ulong 64 0
+  cur_uf = new ulong 66 0
+  cur_q = new ulong 64 0
+  for j ulong 66
+    put uf_pool j j
+  end
+  put q_pool 0 phi
+  put q_len 0 1
+  sp = ulong 1
+  while gt sp 0 bound 4096
+    sp = sub sp 1
+    uf_base = mul sp 66
+    q_base = mul sp 64
+    for j ulong 66
+      put cur_uf j get uf_pool add uf_base j
+    end
+    ql = get q_len sp
+    for j ulong 64
+      if lt j ql
+        put cur_q j get q_pool add q_base j
+      end
+    end
+    contra = ulong 0
+    while and eq contra 0 gt ql 0 bound 1024
+      ql = sub ql 1
+      c = get cur_q ql
+      if eq c COF_BOT
+        contra = 1
+      else
+        if ne c COF_TOP
+          ck = get rc_kind c
+          ca = get rc_lhs c
+          cb = get rc_rhs c
+          if eq ck COF_EQ
+            contra = rc_uf_union cur_uf rc_iv_to_uf ca rc_iv_to_uf cb
+          else
+            if eq ck COF_AND
+              if ge add ql 2 64
+                ret 0
+              end
+              put cur_q ql ca
+              put cur_q add ql 1 cb
+              ql = add ql 2
+            else
+              if eq ck COF_OR
+                if ge sp 63
+                  ret 0
+                end
+                if ge add ql 1 64
+                  ret 0
+                end
+                nb_uf = mul sp 66
+                nb_q = mul sp 64
+                for j ulong 66
+                  put uf_pool add nb_uf j get cur_uf j
+                end
+                for j ulong 64
+                  if lt j ql
+                    put q_pool add nb_q j get cur_q j
+                  end
+                end
+                put q_pool add nb_q ql cb
+                put q_len sp add ql 1
+                sp = add sp 1
+                put cur_q ql ca
+                ql = add ql 1
+              end
+            end
+          end
+        end
+      end
+    end
+    if eq contra 0
+      ev = rc_eval_under_uf cur_uf psi
+      if ne ev 1
+        ret 0
+      end
+    end
+  end
+  ret 1
+end
+
+fn rc_is_bot phi ulong to ulong
+  ret rc_entails phi COF_BOT
+end
