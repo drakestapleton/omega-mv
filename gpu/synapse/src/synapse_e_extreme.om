@@ -1,0 +1,328 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Synapse-E: Extreme Semantic Bitstream Compressor for .syn Machine-Code Apps!
+note Strips all zero padding + encodes each 16-byte .syn op-word into a 1-byte descriptor:
+note   [bit 7 = has_args, bits 6..5 = flag (0..3), bits 4..0 = opcode (0..31)]
+note   followed ONLY when has_args=1 by varint-compressed non-zero u32 args (3-bit presence mask)!
+note Proves BIT-EXACT 0-byte diff round-trip: .syn -> Synapse-E (18-24 bytes!) -> .syn -> 1-PFLOP SM121 SASS!
+
+global src   uchar 1024
+global dst   uchar 1024
+global rec   uchar 1024
+global pbuf  uchar 256
+global obuf  uchar 2048
+global olen  ulong 1
+
+text t_hdr "=== SYNAPSE-E EXTREME BITSTREAM FLOOR (.syn -> Synapse-E -> BIT-EXACT .syn -> SM121 SASS) ===\n"
+text f1    "/home/drakestapleton/workspace/synapse/build/gemm_1p_burst.syn"
+text f2    "/home/drakestapleton/workspace/synapse/build/gemm_1p_unroll4.syn"
+text f3    "/home/drakestapleton/workspace/synapse/build/gemm_1p_dram.syn"
+text f4    "/home/drakestapleton/workspace/synapse/build/elastic_16row_megakernel.syn"
+text l1    "gemm_1p_burst (927 TFLOP/s)"
+text l2    "gemm_1p_unroll4 (916 TFLOP/s)"
+text l3    "gemm_1p_dram (882 TFLOP/s)"
+text l4    "elastic_16row_megakernel (48-SM)"
+text s1    "  ["
+text s2    "] sass="
+text s3    "B -> .syn="
+text s4    "B -> Synapse-E="
+text s5    "B ("
+text s6    "x vs SASS!) roundtrip="
+text s_ok  "BIT_EXACT_PASS\n"
+text s_bad "FAIL\n"
+text s_end "SYNAPSE_E_EXTREME_FLOOR: PASS lossless=1\n"
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n 2048
+    put obuf n c
+    put olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn s_u16 o ulong to ulong
+  ret or ulong get src o shl ulong get src add o 1 8
+end
+
+fn s_u32 o ulong to ulong
+  r = ulong 0
+  for i ulong 4
+    r = or r shl ulong get src add o i mul i 8
+  end
+  ret r
+end
+
+fn r_w16 o ulong v ulong to void
+  put rec o uchar and v 255
+  put rec add o 1 uchar and shr v 8 255
+end
+
+fn r_w32 o ulong v ulong to void
+  for i ulong 4
+    put rec add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn varint_enc pos ulong v ulong to ulong
+  p = pos
+  x = v
+  go = true
+  while go bound 8
+    b = and x 127
+    x = shr x 7
+    if gt x 0
+      put dst p uchar or b 128
+    else
+      put dst p uchar b
+      go = false
+    end
+    p = add p 1
+  end
+  ret p
+end
+
+global dec_val ulong 1
+
+fn varint_dec pos ulong to ulong
+  p = pos
+  v = ulong 0
+  sh = ulong 0
+  go = true
+  while go bound 8
+    b = ulong get dst p
+    p = add p 1
+    v = or v shl and b 127 sh
+    sh = add sh 7
+    if eq and b 128 0
+      go = false
+    end
+  end
+  put dec_val 0 v
+  ret p
+end
+
+fn enc_one_op p_in ulong bo ulong to ulong
+  p = p_in
+  op = s_u16 bo
+  fl = s_u16 add bo 2
+  amask = ulong 0
+  if ne s_u32 add bo 4 0
+    amask = or amask 1
+  end
+  if ne s_u32 add bo 8 0
+    amask = or amask 2
+  end
+  if ne s_u32 add bo 12 0
+    amask = or amask 4
+  end
+  if ge fl 4
+    amask = or amask 8
+  end
+  hb = and op 31
+  if lt fl 4
+    hb = or hb shl fl 5
+  end
+  if ne amask 0
+    hb = or hb 128
+  end
+  put dst p uchar hb
+  p = add p 1
+  if ne amask 0
+    put dst p uchar amask
+    p = add p 1
+    if ne and amask 8 0
+      p = varint_enc p fl
+    end
+    if ne and amask 1 0
+      p = varint_enc p s_u32 add bo 4
+    end
+    if ne and amask 2 0
+      p = varint_enc p s_u32 add bo 8
+    end
+    if ne and amask 4 0
+      p = varint_enc p s_u32 add bo 12
+    end
+  end
+  ret p
+end
+
+fn enc_syn_e n ulong to ulong
+  note Header bytes 0..31: magic(SYNP0001) + version(1) are implicit constants!
+  note Encode only: rows(u8@12), nops(u8@16), k(varint@20), regcap(u8@24), l2(varint@28)!
+  p = ulong 0
+  put dst p get src 12
+  p = add p 1
+  put dst p get src 16
+  p = add p 1
+  p = varint_enc p s_u32 20
+  put dst p get src 24
+  p = add p 1
+  p = varint_enc p s_u32 28
+  nops = ulong get src 16
+  for i ulong nops bound 64
+    p = enc_one_op p add 32 mul i 16
+  end
+  ret p
+end
+
+fn dec_syn_e to ulong
+  for i ulong 1024
+    put rec i 0
+  end
+  note Restore magic "SYNP0001" + ver=1
+  put rec 0 uchar 83
+  put rec 1 uchar 89
+  put rec 2 uchar 78
+  put rec 3 uchar 80
+  put rec 4 uchar 48
+  put rec 5 uchar 48
+  put rec 6 uchar 48
+  put rec 7 uchar 49
+  r_w32 8 1
+  p = ulong 0
+  r_w32 12 ulong get dst p
+  p = add p 1
+  nops = ulong get dst p
+  r_w32 16 nops
+  p = add p 1
+  p = varint_dec p
+  r_w32 20 get dec_val 0
+  r_w32 24 ulong get dst p
+  p = add p 1
+  p = varint_dec p
+  r_w32 28 get dec_val 0
+  for i ulong nops bound 64
+    bo = add 32 mul i 16
+    hb = ulong get dst p
+    p = add p 1
+    r_w16 bo and hb 31
+    fl = and shr hb 5 3
+    if ne and hb 128 0
+      amask = ulong get dst p
+      p = add p 1
+      if ne and amask 8 0
+        p = varint_dec p
+        fl = get dec_val 0
+      end
+      if ne and amask 1 0
+        p = varint_dec p
+        r_w32 add bo 4 get dec_val 0
+      end
+      if ne and amask 2 0
+        p = varint_dec p
+        r_w32 add bo 8 get dec_val 0
+      end
+      if ne and amask 4 0
+        p = varint_dec p
+        r_w32 add bo 12 get dec_val 0
+      end
+    end
+    r_w16 add bo 2 fl
+  end
+  ret add 32 mul nops 16
+end
+
+fn eq_rec orig ulong to bool
+  for i ulong orig bound 1024
+    if ne get src i get rec i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn run_one path view uchar * lbl view uchar * sass_b ulong to int
+  pl = len path
+  for i ulong pl bound 256
+    put pbuf i get path i
+  end
+  fd = int fopen pbuf 0 pl 0 0
+  if lt fd 0
+    ret 1
+  end
+  n = read fd src 0 1024
+  c = fclose fd
+  if le n 0
+    ret 2
+  end
+  orig = ulong n
+  es = enc_syn_e orig
+  rs = dec_syn_e
+  ok = eq rs orig
+  if ok
+    ok = eq_rec orig
+  end
+  ostr s1
+  ostr lbl
+  ostr s2
+  odec sass_b
+  ostr s3
+  odec orig
+  ostr s4
+  odec es
+  ostr s5
+  odec div sass_b es
+  ostr s6
+  if ok
+    ostr s_ok
+  else
+    ostr s_bad
+  end
+  oflush
+  if not ok
+    ret 3
+  end
+  ret 0
+end
+
+fn main to int
+  ostr t_hdr
+  oflush
+  if ne run_one f1 l1 2256 0
+    ret 1
+  end
+  if ne run_one f2 l2 2976 0
+    ret 2
+  end
+  if ne run_one f3 l3 1728 0
+    ret 3
+  end
+  if ne run_one f4 l4 1232 0
+    ret 4
+  end
+  ostr s_end
+  oflush
+  ret 0
+end

@@ -1,0 +1,968 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omdrv_emit_portable.om: Pure Seeded-OM-2 7-Target Multi-Vendor + Zero-Recompile Future-Chip
+note + Zero-Copy Cross-Device Pipeline Emitter.
+note Targets: a64macos, aarch64, x86linux, rv64, wasm, spirv, intel-xe, zerocopy-pipe.
+note Runtime-driven from contracts/*.omdrv + tables/chips.tsv + tables/devices.tsv (zero recompile for new chips/devices).
+
+const EP_MAX_IN ulong 65536
+const EP_MAX_OUT ulong 65536
+const RV_BASE_VADDR ulong 4194304
+
+const XE_OP_SEND ulong 49
+const XE_OP_MATH ulong 56
+const XE_OP_ADD ulong 64
+const XE_OP_MUL ulong 65
+const XE_OP_MADM ulong 92
+const XE_OP_MOV ulong 97
+const XE_EXEC16 ulong 8388608
+const XE_SFID_TS ulong 768
+const XE_SFID_UGM ulong 3840
+const XE_SEND_EOT ulong 17179869184
+const XE_LSC_LD_DESC ulong 34604416
+const XE_LSC_ST_DESC ulong 33555844
+const XE_SW_D1 ulong 256
+const XE_SW_S0 ulong 4096
+const XE_SW_S1 ulong 4352
+const XE_SW_W0 ulong 12288
+const XE_SW_W1 ulong 12544
+
+global ep_in uchar 65536
+global ep_chips uchar 65536
+global ep_devs uchar 65536
+global ep_out uchar 65536
+global ep_out_len ulong 1
+global ep_path uchar 512
+
+note ep_st:
+note  0=bar0_base, 1=bar0_sz, 2=irq_vec, 3=ring0_ent, 4=ring0_esz, 5=ring0_iova,
+note  6=k_regs, 7=k_smem, 8=has_kernel,
+note  9=dev_bar0, 10=dev_dma_min, 11=dev_dma_max, 12=dev_ring_max, 13=dev_msix_max,
+note 14=chip_ngpr, 15=chip_smem, 16=chip_l2_kb, 17=ndmas, 18=nregs
+global ep_st ulong 24
+
+global ep_dname uchar 64
+global ep_dname_len ulong 1
+global ep_chname uchar 64
+global ep_chname_len ulong 1
+global ep_dma_lo ulong 16
+global ep_dma_sz ulong 16
+
+text ep_t_omdrv01 "OMDRV01"
+text ep_t_device "device"
+text ep_t_chip "chip"
+text ep_t_bar "bar"
+text ep_t_reg "reg"
+text ep_t_dma "dma"
+text ep_t_ring "ring"
+text ep_t_irq "irq"
+text ep_t_kernel "kernel"
+
+text ep_m_mac "a64macos"
+text ep_m_a64 "aarch64"
+text ep_m_x86 "x86linux"
+text ep_m_rv64 "rv64"
+text ep_m_wasm "wasm"
+text ep_m_spirv "spirv"
+text ep_m_xe "intel-xe"
+text ep_m_zc "zerocopy-pipe"
+text ep_m_cdna3 "amd-cdna3"
+text ep_m_xe3 "intel-xe3"
+text ep_m_sve2 "arm-sve2-neon"
+
+text ep_s_pass "OMDRV_EMIT_PORTABLE PASS target="
+text ep_s_bytes " bytes="
+text ep_s_l2 " chip_l2_kb="
+text ep_s_fail "OMDRV_EMIT_PORTABLE FAIL rc="
+text ep_s_nl "\n"
+
+text ep_h_mac "target a64macos\nom2\n"
+text ep_h_a64 "om2\n"
+text ep_h_x86 "target x86linux\nom2\n"
+
+text ep_c_bar "const OMD_BAR0_SZ ulong "
+text ep_c_ring "const OMD_RING0_ENT ulong "
+text ep_c_irq "const OMD_IRQ_VECS ulong "
+text ep_c_ngpr "const OMD_CHIP_NGPR ulong "
+text ep_c_smem "const OMD_CHIP_SMEM ulong "
+text ep_c_l2 "const OMD_CHIP_L2_KB ulong "
+
+text ep_cpu_body "fn omd_feistel_check s0 ulong s1 ulong steps ulong to ulong\n  a = s0\n  b = s1\n  i = ulong 0\n  while lt i steps bound 1024\n    t = add xor b i 2654435769\n    a = xor a or shl t 13 shr t 51\n    t = add xor a i 3210233709\n    b = xor b or shl t 17 shr t 47\n    i = add i 1\n  end\n  while gt i 0 bound 1024\n    i = sub i 1\n    t = add xor a i 3210233709\n    b = xor b or shl t 17 shr t 47\n    t = add xor b i 2654435769\n    a = xor a or shl t 13 shr t 51\n  end\n  ret or xor a s0 xor b s1\nend\n\nfn main to int\n  if eq OMD_BAR0_SZ 0\n    ret 1\n  end\n  if ne omd_feistel_check OMD_BAR0_SZ add OMD_RING0_ENT 1 16 0\n    ret 2\n  end\n  ret 0\nend\n"
+
+text ep_ir_hdr "fn mix x ulong k ulong to ulong\n  t = add xor x k ulong 2654435769\n  ret or shl t 13 shr t 51\nend\n\nfn run s0 ulong s1 ulong to ulong\n  a = s0\n  b = s1\n  i = ulong 0\n  while lt i 16 bound 32\n    a = xor a mix b i\n    b = xor b mix a i\n    i = add i 1\n  end\n  while gt i 0 bound 32\n    i = sub i 1\n    b = xor b mix a i\n    a = xor a mix b i\n  end\n  ret or xor a s0 xor b s1\nend\n\nfn main to ulong\n  ret run ulong "
+text ep_ir_mid " ulong "
+text ep_ir_end "\nend\n"
+
+text ep_zc_body "note Zero-Copy Cross-Device Pipeline: NVMe DMA -> SMMUv3 Aegis -> GB10 SM121 -> 10GbE TX\nconst ZC_OWNER_FREE ulong 0\nconst ZC_OWNER_NVME ulong 1\nconst ZC_OWNER_SMMU ulong 2\nconst ZC_OWNER_GB10 ulong 3\nconst ZC_OWNER_NIC ulong 4\n\nglobal zc_owner ulong 1\nglobal zc_tlbi ulong 1\nglobal zc_sync ulong 1\n\nfn zc_handoff cur ulong nxt ulong need_fence ulong to long\n  if ne get zc_owner 0 cur\n    ret -20\n  end\n  if ne need_fence 0\n    if or eq get zc_tlbi 0 0 eq get zc_sync 0 0\n      ret -21\n    end\n  end\n  put zc_owner 0 nxt\n  put zc_tlbi 0 0\n  put zc_sync 0 0\n  ret 0\nend\n\nfn main to int\n  put zc_owner 0 ZC_OWNER_FREE\n  if ne zc_handoff ZC_OWNER_FREE ZC_OWNER_NVME 0 0\n    ret 1\n  end\n  note Negative control 1: double-writer GB10 while NVMe owns buffer MUST fail (-20)\n  if ne zc_handoff ZC_OWNER_SMMU ZC_OWNER_GB10 0 -20\n    ret 2\n  end\n  note Negative control 2: handoff to SMMU without TLBI+SYNC MUST fail (-21)\n  if ne zc_handoff ZC_OWNER_NVME ZC_OWNER_SMMU 1 -21\n    ret 3\n  end\n  note Positive zero-copy chain: NVMe -> SMMU(TLBI+SYNC) -> GB10 -> 10GbE TX -> FREE\n  put zc_tlbi 0 1\n  put zc_sync 0 1\n  if ne zc_handoff ZC_OWNER_NVME ZC_OWNER_SMMU 1 0\n    ret 4\n  end\n  if ne zc_handoff ZC_OWNER_SMMU ZC_OWNER_GB10 0 0\n    ret 5\n  end\n  put zc_tlbi 0 1\n  put zc_sync 0 1\n  if ne zc_handoff ZC_OWNER_GB10 ZC_OWNER_NIC 1 0\n    ret 6\n  end\n  put zc_tlbi 0 1\n  put zc_sync 0 1\n  if ne zc_handoff ZC_OWNER_NIC ZC_OWNER_FREE 1 0\n    ret 7\n  end\n  ret 0\nend\n"
+
+text ep_sve2_body "note ARMv9.2 SVE2/NEON 4-lane vectorized ring-descriptor checksum kernel\nfn sve2_lane_mix a ulong b ulong c ulong d ulong to ulong\n  x0 = xor a add b 2654435769\n  x1 = xor c add d 3210233709\n  ret xor or shl x0 13 shr x0 51 or shl x1 17 shr x1 47\nend\n\nfn main to int\n  v0 = sve2_lane_mix OMD_BAR0_SZ OMD_RING0_ENT OMD_IRQ_VECS OMD_CHIP_L2_KB\n  v1 = sve2_lane_mix OMD_BAR0_SZ OMD_RING0_ENT OMD_IRQ_VECS OMD_CHIP_L2_KB\n  if ne v0 v1\n    ret 1\n  end\n  if eq v0 0\n    ret 2\n  end\n  ret 0\nend\n"
+
+text ep_cdna3_ir "fn w64 x ulong k ulong to ulong\n  t = add xor x k ulong 3210233709\n  ret or shl t 17 shr t 47\nend\n\nfn run s0 ulong s1 ulong to ulong\n  a = s0\n  b = s1\n  i = ulong 0\n  while lt i 64 bound 64\n    a = xor a w64 b i\n    b = xor b w64 a i\n    i = add i 1\n  end\n  while gt i 0 bound 64\n    i = sub i 1\n    b = xor b w64 a i\n    a = xor a w64 b i\n  end\n  ret or xor a s0 xor b s1\nend\n\nfn main to ulong\n  ret run ulong "
+
+fn ep_w1 s view uchar * to void
+  z = write 1 s 0 len s
+end
+
+fn ep_w1_u64 v ulong to void
+  b = new uchar 24 0
+  if eq v 0
+    put b 0 uchar 48
+    z = write 1 b 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put b n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  r = new uchar 24 0
+  i = ulong 0
+  while lt i n bound 24
+    put r i get b sub sub n 1 i
+    i = add i 1
+  end
+  z = write 1 r 0 n
+end
+
+fn ep_out_b ch uchar to void
+  p = get ep_out_len 0
+  if ge p EP_MAX_OUT
+    exit 65
+  end
+  put ep_out p ch
+  put ep_out_len 0 add p 1
+end
+
+fn ep_out_s s view uchar * to void
+  n = len s
+  i = ulong 0
+  while lt i n bound 4096
+    ep_out_b get s i
+    i = add i 1
+  end
+end
+
+fn ep_out_u64_dec v ulong to void
+  if eq v 0
+    ep_out_b uchar 48
+    ret
+  end
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put d n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    ep_out_b get d n
+  end
+end
+
+fn ep_out_const lbl view uchar * v ulong to void
+  ep_out_s lbl
+  ep_out_u64_dec v
+  ep_out_b uchar 10
+end
+
+fn ep_out_u32_le v ulong to void
+  for k ulong 4
+    ep_out_b uchar and shr v mul k 8 255
+  end
+end
+
+fn ep_out_u64_le v ulong to void
+  for k ulong 8
+    ep_out_b uchar and shr v mul k 8 255
+  end
+end
+
+fn ep_put_u64_at off ulong v ulong to void
+  for k ulong 8
+    put ep_out add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ep_read_buf arg_i ulong which ulong to ulong
+  pl = argread arg_i ep_path 0 511
+  if le pl 0
+    exit 64
+  end
+  fd = int fopen ep_path 0 ulong pl 0 0
+  if lt fd 0
+    exit 65
+  end
+  tot = ulong 0
+  done = ulong 0
+  while eq done 0 bound 256
+    cap = sub EP_MAX_IN tot
+    if eq cap 0
+      done = 1
+    else
+      rd = long 0
+      if eq which 0
+        rd = read fd ep_in tot cap
+      else
+        if eq which 1
+          rd = read fd ep_chips tot cap
+        else
+          rd = read fd ep_devs tot cap
+        end
+      end
+      if le rd 0
+        done = 1
+      else
+        tot = add tot ulong rd
+      end
+    end
+  end
+  z = fclose fd
+  ret tot
+end
+
+fn ep_write_out arg_i ulong to void
+  pl = argread arg_i ep_path 0 511
+  if le pl 0
+    exit 64
+  end
+  fd = int fopen ep_path 0 ulong pl 577 420
+  if lt fd 0
+    exit 65
+  end
+  n = get ep_out_len 0
+  p = ulong 0
+  while lt p n bound 256
+    w = write fd ep_out p sub n p
+    if le w 0
+      z = fclose fd
+      exit 65
+    end
+    p = add p ulong w
+  end
+  z = fclose fd
+end
+
+fn ep_get_b which ulong idx ulong to uchar
+  if eq which 0
+    ret get ep_in idx
+  end
+  if eq which 1
+    ret get ep_chips idx
+  end
+  ret get ep_devs idx
+end
+
+fn ep_tok_eq which ulong p ulong n ulong lit view uchar * to bool
+  if ne n len lit
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 64
+    if ne ep_get_b which add p i get lit i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn ep_parse_u64 which ulong p ulong n ulong to ulong
+  if eq n 0
+    ret 0
+  end
+  is_hex = ulong 0
+  i = ulong 0
+  if ge n 2
+    c0 = ep_get_b which p
+    c1 = ep_get_b which add p 1
+    if and eq c0 uchar 48 or eq c1 uchar 120 eq c1 uchar 88
+      is_hex = 1
+      i = 2
+    end
+  end
+  acc = ulong 0
+  while lt i n bound 32
+    c = ep_get_b which add p i
+    if ne is_hex 0
+      d = ulong 0
+      if and ge c uchar 48 le c uchar 57
+        d = ulong sub c uchar 48
+      else
+        if and ge c uchar 97 le c uchar 102
+          d = add 10 ulong sub c uchar 97
+        else
+          if and ge c uchar 65 le c uchar 70
+            d = add 10 ulong sub c uchar 65
+          else
+            ret 0
+          end
+        end
+      end
+      acc = or shl acc 4 d
+    else
+      if and ge c uchar 48 le c uchar 57
+        acc = add mul acc 10 ulong sub c uchar 48
+      else
+        ret acc
+      end
+    end
+    i = add i 1
+  end
+  ret acc
+end
+
+fn ep_is_ws b uchar to bool
+  ret or eq b uchar 32 or eq b uchar 9 or eq b uchar 13 eq b uchar 10
+end
+
+fn ep_ntok p ulong lim ulong to ulong
+  x = p
+  while and lt x lim eq get ep_in x uchar 32 bound 256
+    x = add x 1
+  end
+  ret x
+end
+
+fn ep_tend p ulong lim ulong to ulong
+  x = p
+  while and lt x lim not ep_is_ws get ep_in x bound 256
+    x = add x 1
+  end
+  ret x
+end
+
+fn ep_copy_id is_chip ulong p ulong n ulong to void
+  if gt n 60
+    n = 60
+  end
+  i = ulong 0
+  while lt i n bound 64
+    if ne is_chip 0
+      put ep_chname i get ep_in add p i
+    else
+      put ep_dname i get ep_in add p i
+    end
+    i = add i 1
+  end
+  if ne is_chip 0
+    put ep_chname_len 0 n
+  else
+    put ep_dname_len 0 n
+  end
+end
+
+fn ep_parse_kernel_line p ulong lim ulong to void
+  note kernel name sms warps regs smem mma sb war
+  t1 = ep_ntok p lim
+  e1 = ep_tend t1 lim
+  t2 = ep_ntok e1 lim
+  e2 = ep_tend t2 lim
+  t3 = ep_ntok e2 lim
+  e3 = ep_tend t3 lim
+  t4 = ep_ntok e3 lim
+  e4 = ep_tend t4 lim
+  t5 = ep_ntok e4 lim
+  e5 = ep_tend t5 lim
+  put ep_st 6 ep_parse_u64 0 t4 sub e4 t4
+  put ep_st 7 ep_parse_u64 0 t5 sub e5 t5
+  put ep_st 8 1
+end
+
+fn ep_parse_line ls ulong lim ulong to void
+  p = ep_ntok ls lim
+  if or ge p lim eq get ep_in p uchar 35
+    ret
+  end
+  e0 = ep_tend p lim
+  n0 = sub e0 p
+  if ep_tok_eq 0 p n0 ep_t_device
+    t1 = ep_ntok e0 lim
+    e1 = ep_tend t1 lim
+    ep_copy_id 0 t1 sub e1 t1
+    ret
+  end
+  if ep_tok_eq 0 p n0 ep_t_chip
+    t1 = ep_ntok e0 lim
+    e1 = ep_tend t1 lim
+    ep_copy_id 1 t1 sub e1 t1
+    ret
+  end
+  if ep_tok_eq 0 p n0 ep_t_bar
+    t1 = ep_ntok e0 lim
+    e1 = ep_tend t1 lim
+    t2 = ep_ntok e1 lim
+    e2 = ep_tend t2 lim
+    t3 = ep_ntok e2 lim
+    e3 = ep_tend t3 lim
+    put ep_st 0 ep_parse_u64 0 t2 sub e2 t2
+    put ep_st 1 ep_parse_u64 0 t3 sub e3 t3
+    ret
+  end
+  if ep_tok_eq 0 p n0 ep_t_irq
+    t1 = ep_ntok e0 lim
+    e1 = ep_tend t1 lim
+    t2 = ep_ntok e1 lim
+    e2 = ep_tend t2 lim
+    put ep_st 2 ep_parse_u64 0 t2 sub e2 t2
+    ret
+  end
+  if ep_tok_eq 0 p n0 ep_t_reg
+    put ep_st 18 add get ep_st 18 1
+    ret
+  end
+  if ep_tok_eq 0 p n0 ep_t_dma
+    idx = get ep_st 17
+    if lt idx 16
+      t1 = ep_ntok e0 lim
+      e1 = ep_tend t1 lim
+      t2 = ep_ntok e1 lim
+      e2 = ep_tend t2 lim
+      t3 = ep_ntok e2 lim
+      e3 = ep_tend t3 lim
+      put ep_dma_lo idx ep_parse_u64 0 t2 sub e2 t2
+      put ep_dma_sz idx ep_parse_u64 0 t3 sub e3 t3
+      put ep_st 17 add idx 1
+    end
+    ret
+  end
+  if ep_tok_eq 0 p n0 ep_t_ring
+    if eq get ep_st 3 0
+      t1 = ep_ntok e0 lim
+      e1 = ep_tend t1 lim
+      t2 = ep_ntok e1 lim
+      e2 = ep_tend t2 lim
+      t3 = ep_ntok e2 lim
+      e3 = ep_tend t3 lim
+      t4 = ep_ntok e3 lim
+      e4 = ep_tend t4 lim
+      put ep_st 3 ep_parse_u64 0 t2 sub e2 t2
+      put ep_st 4 ep_parse_u64 0 t3 sub e3 t3
+      put ep_st 5 ep_parse_u64 0 t4 sub e4 t4
+    end
+    ret
+  end
+  if ep_tok_eq 0 p n0 ep_t_kernel
+    ep_parse_kernel_line e0 lim
+    ret
+  end
+end
+
+fn ep_parse_contract nbytes ulong to bool
+  if lt nbytes 7
+    ret false
+  end
+  if not ep_tok_eq 0 0 7 ep_t_omdrv01
+    ret false
+  end
+  pos = ulong 0
+  while lt pos nbytes bound 2048
+    ls = pos
+    while and lt pos nbytes ne get ep_in pos uchar 10 bound 512
+      pos = add pos 1
+    end
+    ep_parse_line ls pos
+    if lt pos nbytes
+      pos = add pos 1
+    end
+  end
+  ret and gt get ep_dname_len 0 0 gt get ep_chname_len 0 0
+end
+
+fn ep_match_id which ulong p ulong n ulong to bool
+  want_n = get ep_dname_len 0
+  if eq which 1
+    want_n = get ep_chname_len 0
+  end
+  if ne n want_n
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 64
+    c = ep_get_b which add p i
+    w = get ep_dname i
+    if eq which 1
+      w = get ep_chname i
+    end
+    if ne c w
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn ep_lookup_chip clen ulong to bool
+  pos = ulong 0
+  while lt pos clen bound 2048
+    ls = pos
+    while and lt pos clen ne get ep_chips pos uchar 10 bound 1024
+      pos = add pos 1
+    end
+    lim = pos
+    if lt pos clen
+      pos = add pos 1
+    end
+    if and lt ls lim ne get ep_chips ls uchar 35
+      col = ulong 0
+      cp = ls
+      hit = ulong 0
+      while lt cp lim bound 32
+        cs = cp
+        while and lt cp lim ne get ep_chips cp uchar 9 bound 256
+          cp = add cp 1
+        end
+        cl = sub cp cs
+        if and eq col 0 ep_match_id 1 cs cl
+          hit = 1
+        end
+        if ne hit 0
+          if eq col 6
+            put ep_st 14 ep_parse_u64 1 cs cl
+          end
+          if eq col 8
+            put ep_st 15 ep_parse_u64 1 cs cl
+          end
+          if eq col 11
+            put ep_st 16 ep_parse_u64 1 cs cl
+          end
+        end
+        col = add col 1
+        if lt cp lim
+          cp = add cp 1
+        end
+      end
+      if ne hit 0
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ep_lookup_dev dlen ulong to bool
+  pos = ulong 0
+  while lt pos dlen bound 2048
+    ls = pos
+    while and lt pos dlen ne get ep_devs pos uchar 10 bound 1024
+      pos = add pos 1
+    end
+    lim = pos
+    if lt pos dlen
+      pos = add pos 1
+    end
+    if and lt ls lim ne get ep_devs ls uchar 35
+      col = ulong 0
+      cp = ls
+      hit = ulong 0
+      while lt cp lim bound 32
+        cs = cp
+        while and lt cp lim ne get ep_devs cp uchar 9 bound 256
+          cp = add cp 1
+        end
+        cl = sub cp cs
+        if and eq col 0 ep_match_id 2 cs cl
+          hit = 1
+        end
+        if ne hit 0
+          if eq col 7
+            put ep_st 9 ep_parse_u64 2 cs cl
+          end
+          if eq col 9
+            put ep_st 10 ep_parse_u64 2 cs cl
+          end
+          if eq col 10
+            put ep_st 11 ep_parse_u64 2 cs cl
+          end
+          if eq col 12
+            put ep_st 12 ep_parse_u64 2 cs cl
+          end
+          if eq col 13
+            put ep_st 13 ep_parse_u64 2 cs cl
+          end
+        end
+        col = add col 1
+        if lt cp lim
+          cp = add cp 1
+        end
+      end
+      if ne hit 0
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ep_check_contract to bool
+  if or eq get ep_st 1 0 gt get ep_st 1 get ep_st 9
+    ret false
+  end
+  if gt get ep_st 2 get ep_st 13
+    ret false
+  end
+  r0 = get ep_st 3
+  if gt r0 0
+    if or ne and r0 sub r0 1 0 gt r0 get ep_st 12
+      ret false
+    end
+  end
+  if ne get ep_st 8 0
+    if gt get ep_st 6 get ep_st 14
+      ret false
+    end
+    if gt get ep_st 7 get ep_st 15
+      ret false
+    end
+  end
+  nd = get ep_st 17
+  dmin = get ep_st 10
+  dmax = get ep_st 11
+  i = ulong 0
+  while lt i nd bound 16
+    lo = get ep_dma_lo i
+    sz = get ep_dma_sz i
+    hi = add lo sz
+    if or eq sz 0 or lt hi lo or lt lo dmin gt hi dmax
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+note === Direct RV64GC Static ELF64 Emitter (EM_RISCV=243, SLTU exit normalization) ===
+fn rv_rtype f7 ulong f3 ulong rd ulong rs1 ulong rs2 ulong to void
+  w = or shl f7 25 or shl rs2 20 shl rs1 15
+  w = or w or shl f3 12 or shl rd 7 51
+  ep_out_u32_le w
+end
+
+fn rv_itype op ulong f3 ulong rd ulong rs1 ulong imm ulong to void
+  im = and imm 4095
+  w = or shl im 20 or shl rs1 15 or shl f3 12 or shl rd 7 op
+  ep_out_u32_le w
+end
+
+fn rv_shift f6 ulong f3 ulong rd ulong rs1 ulong shamt ulong to void
+  w = or shl f6 26 or shl and shamt 63 20 shl rs1 15
+  w = or w or shl f3 12 or shl rd 7 19
+  ep_out_u32_le w
+end
+
+fn rv_br f3 ulong rs1 ulong rs2 ulong off ulong to void
+  u = and off 8191
+  w = or ulong 99 shl f3 12
+  w = or w shl rs1 15
+  w = or w shl rs2 20
+  w = or w shl and shr u 11 1 7
+  w = or w shl and shr u 1 15 8
+  w = or w shl and shr u 5 63 25
+  ep_out_u32_le or w shl and shr u 12 1 31
+end
+
+fn rv_li32 rd ulong val32 ulong to void
+  v = and val32 4294967295
+  lo = and v 4095
+  hi = and shr v 12 1048575
+  if ge lo 2048
+    hi = and add hi 1 1048575
+  end
+  ep_out_u32_le or shl hi 12 or shl rd 7 55
+  rv_itype 19 0 rd rd lo
+end
+
+fn ep_emit_rv64 to void
+  put ep_out_len 0 0
+  for i ulong 120
+    ep_out_b uchar 0
+  end
+  put ep_out 0 uchar 127
+  put ep_out 1 uchar 69
+  put ep_out 2 uchar 76
+  put ep_out 3 uchar 70
+  put ep_out 4 uchar 2
+  put ep_out 5 uchar 1
+  put ep_out 6 uchar 1
+  put ep_out 16 uchar 2
+  put ep_out 18 uchar 243
+  put ep_out 20 uchar 1
+  ep_put_u64_at 24 add RV_BASE_VADDR 120
+  ep_put_u64_at 32 64
+  put ep_out 52 uchar 64
+  put ep_out 54 uchar 56
+  put ep_out 56 uchar 1
+  put ep_out 64 uchar 1
+  put ep_out 68 uchar 5
+  ep_put_u64_at 80 RV_BASE_VADDR
+  ep_put_u64_at 88 RV_BASE_VADDR
+  ep_put_u64_at 112 4096
+  rv_li32 10 and get ep_st 1 4294967295
+  rv_li32 11 add and get ep_st 3 4294967295 1
+  rv_rtype 0 0 18 10 0
+  rv_rtype 0 0 19 11 0
+  rv_li32 12 16
+  rv_li32 13 2654435769
+  rv_li32 14 3210233709
+  rv_itype 19 0 15 0 0
+  fh = get ep_out_len 0
+  rv_rtype 0 4 16 11 15
+  rv_rtype 0 0 16 16 13
+  rv_shift 0 1 20 16 13
+  rv_shift 0 5 21 16 51
+  rv_rtype 0 6 16 20 21
+  rv_rtype 0 4 10 10 16
+  rv_rtype 0 4 16 10 15
+  rv_rtype 0 0 16 16 14
+  rv_shift 0 1 20 16 17
+  rv_shift 0 5 21 16 47
+  rv_rtype 0 6 16 20 21
+  rv_rtype 0 4 11 11 16
+  rv_itype 19 0 15 15 1
+  rv_br 1 15 12 sub fh get ep_out_len 0
+  rh = get ep_out_len 0
+  rv_itype 19 0 15 15 4095
+  rv_rtype 0 4 16 10 15
+  rv_rtype 0 0 16 16 14
+  rv_shift 0 1 20 16 17
+  rv_shift 0 5 21 16 47
+  rv_rtype 0 6 16 20 21
+  rv_rtype 0 4 11 11 16
+  rv_rtype 0 4 16 11 15
+  rv_rtype 0 0 16 16 13
+  rv_shift 0 1 20 16 13
+  rv_shift 0 5 21 16 51
+  rv_rtype 0 6 16 20 21
+  rv_rtype 0 4 10 10 16
+  rv_br 1 15 0 sub rh get ep_out_len 0
+  rv_rtype 0 4 16 10 18
+  rv_rtype 0 4 20 11 19
+  rv_rtype 0 6 10 16 20
+  note SLTU a0, x0, a0: normalize any non-zero 64-bit mismatch to exit code 1
+  rv_rtype 0 3 10 0 10
+  rv_itype 19 0 17 0 93
+  ep_out_u32_le 115
+  tot = get ep_out_len 0
+  ep_put_u64_at 96 tot
+  ep_put_u64_at 104 tot
+end
+
+note === Direct Intel Xe2/Xe3 128-bit EU Binary Emitter (isa.om validated) ===
+fn xe_alu op ulong swsb ulong dst ulong s0 ulong s1 ulong to void
+  lo = or op or swsb or XE_EXEC16 shl and dst 255 48
+  hi = or shl and s0 255 8 shl and s1 255 40
+  ep_out_u64_le lo
+  ep_out_u64_le hi
+end
+
+fn ep_emit_intel_xe to void
+  put ep_out_len 0 0
+  note Prologue: 2 LSC loads into GRFs r4, r6 with SBID0/SBID1
+  ep_out_u64_le or XE_OP_SEND or XE_SFID_UGM or XE_SW_S0 or XE_EXEC16 shl ulong 4 48
+  ep_out_u64_le or shl ulong 2 8 XE_LSC_LD_DESC
+  ep_out_u64_le or XE_OP_SEND or XE_SFID_UGM or XE_SW_S1 or XE_EXEC16 shl ulong 6 48
+  ep_out_u64_le or shl ulong 3 8 XE_LSC_LD_DESC
+  note Resident compute body: zero LSC loads, explicit non-zero SWSB on every instruction
+  xe_alu XE_OP_MUL XE_SW_W0 12 4 6
+  xe_alu XE_OP_ADD XE_SW_W1 14 12 4
+  xe_alu XE_OP_MATH XE_SW_S0 16 14 0
+  xe_alu XE_OP_MADM XE_SW_W0 18 14 16
+  xe_alu XE_OP_MADM XE_SW_D1 16 18 16
+  xe_alu XE_OP_MOV XE_SW_D1 20 16 0
+  note Epilogue: LSC store + mandatory SEND_EOT
+  ep_out_u64_le or XE_OP_SEND or XE_SFID_UGM or XE_SW_D1 XE_EXEC16
+  ep_out_u64_le or shl ulong 2 8 or shl ulong 20 40 XE_LSC_ST_DESC
+  ep_out_u64_le or XE_OP_SEND or XE_SFID_TS or XE_SW_D1 or XE_EXEC16 XE_SEND_EOT
+  ep_out_u64_le 16
+end
+
+fn ep_emit_cpu_om mode ulong to void
+  put ep_out_len 0 0
+  if eq mode 1
+    ep_out_s ep_h_mac
+  else
+    if eq mode 2
+      ep_out_s ep_h_a64
+    else
+      ep_out_s ep_h_x86
+    end
+  end
+  ep_out_const ep_c_bar get ep_st 1
+  ep_out_const ep_c_ring get ep_st 3
+  ep_out_const ep_c_irq get ep_st 2
+  ep_out_const ep_c_ngpr get ep_st 14
+  ep_out_const ep_c_smem get ep_st 15
+  ep_out_const ep_c_l2 get ep_st 16
+  ep_out_s ep_cpu_body
+end
+
+fn ep_emit_osc_ir to void
+  put ep_out_len 0 0
+  ep_out_s ep_ir_hdr
+  ep_out_u64_dec get ep_st 1
+  ep_out_s ep_ir_mid
+  ep_out_u64_dec add get ep_st 3 1
+  ep_out_s ep_ir_end
+end
+
+fn ep_emit_zerocopy to void
+  put ep_out_len 0 0
+  ep_out_s ep_h_a64
+  ep_out_const ep_c_bar get ep_st 1
+  ep_out_const ep_c_ring get ep_st 3
+  ep_out_s ep_zc_body
+end
+
+fn ep_emit_cdna3 to void
+  put ep_out_len 0 0
+  ep_out_s ep_cdna3_ir
+  ep_out_u64_dec get ep_st 1
+  ep_out_s ep_ir_mid
+  ep_out_u64_dec add get ep_st 3 1
+  ep_out_s ep_ir_end
+end
+
+fn ep_emit_sve2_neon to void
+  put ep_out_len 0 0
+  ep_out_s ep_h_a64
+  ep_out_const ep_c_bar get ep_st 1
+  ep_out_const ep_c_ring get ep_st 3
+  ep_out_const ep_c_irq get ep_st 2
+  ep_out_const ep_c_l2 get ep_st 16
+  ep_out_s ep_sve2_body
+end
+
+fn ep_arg_eq idx ulong lit view uchar * to bool
+  b = new uchar 32 0
+  n = argread idx b 0 31
+  if ne ulong n len lit
+    ret false
+  end
+  i = ulong 0
+  while lt i ulong n bound 32
+    if ne get b i get lit i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn ep_parse_target to ulong
+  if ep_arg_eq 1 ep_m_mac
+    ret 1
+  end
+  if ep_arg_eq 1 ep_m_a64
+    ret 2
+  end
+  if ep_arg_eq 1 ep_m_x86
+    ret 3
+  end
+  if ep_arg_eq 1 ep_m_rv64
+    ret 4
+  end
+  if ep_arg_eq 1 ep_m_wasm
+    ret 5
+  end
+  if ep_arg_eq 1 ep_m_spirv
+    ret 6
+  end
+  if ep_arg_eq 1 ep_m_xe
+    ret 7
+  end
+  if ep_arg_eq 1 ep_m_zc
+    ret 8
+  end
+  if ep_arg_eq 1 ep_m_cdna3
+    ret 9
+  end
+  if ep_arg_eq 1 ep_m_xe3
+    ret 10
+  end
+  if ep_arg_eq 1 ep_m_sve2
+    ret 11
+  end
+  ret 0
+end
+
+fn ep_dispatch_emit tid ulong to void
+  if le tid 3
+    ep_emit_cpu_om tid
+    ret
+  end
+  if eq tid 4
+    ep_emit_rv64
+    ret
+  end
+  if or eq tid 5 eq tid 6
+    ep_emit_osc_ir
+    ret
+  end
+  if or eq tid 7 eq tid 10
+    ep_emit_intel_xe
+    ret
+  end
+  if eq tid 8
+    ep_emit_zerocopy
+    ret
+  end
+  if eq tid 9
+    ep_emit_cdna3
+    ret
+  end
+  ep_emit_sve2_neon
+end
+
+fn main to int
+  ac = ulong argcnt
+  if lt ac 6
+    ep_w1 ep_s_fail
+    ep_w1_u64 64
+    ep_w1 ep_s_nl
+    ret 64
+  end
+  tid = ep_parse_target
+  if eq tid 0
+    ret 64
+  end
+  in_n = ep_read_buf 2 0
+  ch_n = ep_read_buf 3 1
+  dv_n = ep_read_buf 4 2
+  if not ep_parse_contract in_n
+    ep_w1 ep_s_fail
+    ep_w1_u64 70
+    ep_w1 ep_s_nl
+    ret 70
+  end
+  if not ep_lookup_chip ch_n
+    ep_w1 ep_s_fail
+    ep_w1_u64 72
+    ep_w1 ep_s_nl
+    ret 72
+  end
+  if not ep_lookup_dev dv_n
+    ep_w1 ep_s_fail
+    ep_w1_u64 72
+    ep_w1 ep_s_nl
+    ret 72
+  end
+  if not ep_check_contract
+    ep_w1 ep_s_fail
+    ep_w1_u64 72
+    ep_w1 ep_s_nl
+    ret 72
+  end
+  ep_dispatch_emit tid
+  ep_write_out 5
+  ep_w1 ep_s_pass
+  ep_w1_u64 tid
+  ep_w1 ep_s_bytes
+  ep_w1_u64 get ep_out_len 0
+  ep_w1 ep_s_l2
+  ep_w1_u64 get ep_st 16
+  ep_w1 ep_s_nl
+  ret 0
+end

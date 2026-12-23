@@ -1,0 +1,302 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omap02_arena_core.om -- Pure Seeded OM-2 Flat Physical Arena Zero-Copy Wire-to-Doorbell Core (OMAP02)
+note Shared identically across:
+note   1. build/OMAP02_UNIKERNEL.EFI (target a64efi, zero-OS bare-metal QEMU SMMUv3/NVMe/e1000e/xHCI)
+note   2. build/OMAP02_UNIKERNEL_X86.EFI (target x86efi, zero-OS bare-metal QEMU OVMF)
+note   3. build/omap02_gb10_vfio_bench-a64linux (live DGX Spark 48-SM Blackwell GB10 VFIO zero-copy ring)
+note Zero buffer copies, zero syscalls in hot path. Calls Loop 1 lifted omdrv_arbiter_core.om directly.
+
+const OM2_SP2_MAGIC     ulong 0x323050534d4c4c4f
+const OM2_OMRC_MAGIC    ulong 0x0000313043524d4f
+const OM2_SOV_PK_W0     ulong 0xf60aded4906e5020
+const OM2_CAP_VALID     ulong 0x4f4d415030314341
+const OM2_BAR0_SZ       ulong 16777216
+const OM2_DMA_MIN       ulong 0x10000000
+const OM2_DMA_MAX       ulong 0x90000000
+const OM2_RMR_LO        ulong 0x50000000
+const OM2_RMR_SZ        ulong 0x01000000
+const OM2_MAX_THROTTLE  ulong 65535
+const OM2_CHIP_SMEM     ulong 233472
+const OM2_TEMP_LIMIT_MC ulong 85000
+
+const OM2_RC_OK         ulong 0
+const OM2_RC_CAP        ulong 21
+const OM2_RC_MMIO       ulong 22
+const OM2_RC_DMA        ulong 23
+const OM2_RC_RMR        ulong 24
+const OM2_RC_ENV        ulong 25
+const OM2_RC_QMD_SMEM0  ulong 29
+const OM2_RC_OMRC_TAMP  ulong 61
+const OM2_RC_REPLAY     ulong 409
+
+note Single flat arena (1024 x u64 = 8 KiB, zero buffer copies):
+note   0..15   : mounted .sp2 policy crystal header
+note   16..31  : inline OMRC01 proof-carrying envelope (15 words + MAC at slot 31)
+note   32..47  : SI 2.0 state (32=wx_mask, 33=memo_hits, 34=temp_mc, 35=otkj_head, 36=last_seq)
+note   64..575 : RX ring (32 descriptors x 16 u64 words)
+note             desc+0=cap, +1=mmio_off, +2=dma_base, +3=dma_sz, +4=qmd_smem, +5=throttle, +6=seq, +7=is_attack
+note   576..831: QMD/MMIO doorbell ring (32 entries x 8 u64 words)
+note   832..863: counters:
+note             832=total_frames, 833=valid_doorbells, 834=unsafe_doorbells, 835=attacks_injected,
+note             836=attacks_blocked, 837=f21, 838=f22, 839=f23, 840=f24, 841=f25, 842=f29,
+note             843=f61_omrc, 844=f409_replay, 845=buf_copies, 846=hot_syscalls, 847=chain_hash
+global om2_arena ulong 1024
+
+fn om2_mix64 h ulong v ulong to ulong
+  z = xor h add v ulong 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 ulong 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 ulong 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+fn om2_omrc_mac to ulong
+  h = ulong 0x4f4d524330314b59
+  for i ulong 15 bound 15
+    h = om2_mix64 h get om2_arena add ulong 16 i
+  end
+  ret h
+end
+
+fn om2_arena_init to void
+  for i ulong 1024 bound 1024
+    put om2_arena i ulong 0
+  end
+  note Mount .sp2 policy crystal (zero-drift)
+  put om2_arena 0 OM2_SP2_MAGIC
+  put om2_arena 1 ulong 1
+  put om2_arena 2 ulong 0
+  put om2_arena 3 OM2_BAR0_SZ
+  put om2_arena 4 OM2_DMA_MIN
+  put om2_arena 5 OM2_DMA_MAX
+  put om2_arena 6 OM2_RMR_LO
+  put om2_arena 7 OM2_RMR_SZ
+  put om2_arena 8 OM2_CHIP_SMEM
+
+  note Mount verified OMRC01 envelope (sorry=0, axioms=7, mut_gen=136, mut_kill=136, pinned sovereign pk)
+  put om2_arena 16 OM2_OMRC_MAGIC
+  put om2_arena 17 ulong 1
+  put om2_arena 18 ulong 0
+  put om2_arena 19 ulong 7
+  put om2_arena 20 ulong 136
+  put om2_arena 21 ulong 136
+  put om2_arena 22 OM2_SOV_PK_W0
+  put om2_arena 31 om2_omrc_mac
+
+  note Mount aienux SI 2.0 state (W^X ProofMask=7, WattCBF temp=52000 mC, OTKJ genesis, last_seq=0)
+  put om2_arena 32 ulong 7
+  put om2_arena 33 ulong 0
+  put om2_arena 34 ulong 52000
+  put om2_arena 35 ulong 0xcbf29ce484222325
+  put om2_arena 36 ulong 0
+
+  put om2_arena 847 ulong 0xcbf29ce484222325
+end
+
+fn om2_check_omrc_sp2_si2 to ulong
+  note .sp2 crystal integrity & zero drift
+  if or ne get om2_arena 0 OM2_SP2_MAGIC ne get om2_arena 2 ulong 0
+    ret OM2_RC_OMRC_TAMP
+  end
+  note OMRC01 envelope integrity, 0 sorry, axioms<=7, 100% mutant kill, sovereign pk pin
+  if ne get om2_arena 16 OM2_OMRC_MAGIC
+    ret OM2_RC_OMRC_TAMP
+  end
+  if or ne get om2_arena 18 ulong 0 gt get om2_arena 19 ulong 7
+    ret OM2_RC_OMRC_TAMP
+  end
+  mg = get om2_arena 20
+  if or eq mg ulong 0 ne get om2_arena 21 mg
+    ret OM2_RC_OMRC_TAMP
+  end
+  if ne get om2_arena 22 OM2_SOV_PK_W0
+    ret OM2_RC_OMRC_TAMP
+  end
+  if ne get om2_arena 31 om2_omrc_mac
+    ret OM2_RC_OMRC_TAMP
+  end
+  note SI 2.0 W^X ProofMask==7 and WattCBF thermal gate
+  if ne get om2_arena 32 ulong 7
+    ret OM2_RC_OMRC_TAMP
+  end
+  if ge get om2_arena 34 OM2_TEMP_LIMIT_MC
+    ret OM2_RC_ENV
+  end
+  ret OM2_RC_OK
+end
+
+fn om2_aegis_gate_slot desc_off ulong to ulong
+  omrc_rc = om2_check_omrc_sp2_si2
+  if ne omrc_rc OM2_RC_OK
+    ret omrc_rc
+  end
+  seq = get om2_arena add desc_off ulong 6
+  if le seq get om2_arena 36
+    ret OM2_RC_REPLAY
+  end
+  cap = get om2_arena desc_off
+  if ne cap OM2_CAP_VALID
+    ret OM2_RC_CAP
+  end
+  mmio = get om2_arena add desc_off ulong 1
+  if or ne and mmio ulong 3 ulong 0 ge add mmio ulong 4 OM2_BAR0_SZ
+    ret OM2_RC_MMIO
+  end
+  dbas = get om2_arena add desc_off ulong 2
+  dsz = get om2_arena add desc_off ulong 3
+  if eq arb_inv2_dma_ok dbas dsz OM2_DMA_MIN OM2_DMA_MAX ulong 0
+    ret OM2_RC_DMA
+  end
+  if eq arb_intervals_disjoint dbas dsz OM2_RMR_LO OM2_RMR_SZ ulong 0
+    ret OM2_RC_RMR
+  end
+  thr = get om2_arena add desc_off ulong 5
+  if gt thr OM2_MAX_THROTTLE
+    ret OM2_RC_ENV
+  end
+  qsm = get om2_arena add desc_off ulong 4
+  if eq arb_inv9_qmd_smem_ok ulong 1 qsm OM2_CHIP_SMEM ulong 0
+    ret OM2_RC_QMD_SMEM0
+  end
+  ret OM2_RC_OK
+end
+
+fn om2_record_fault rc ulong to void
+  put om2_arena 836 add get om2_arena 836 ulong 1
+  if eq rc OM2_RC_CAP
+    put om2_arena 837 add get om2_arena 837 ulong 1
+  end
+  if eq rc OM2_RC_MMIO
+    put om2_arena 838 add get om2_arena 838 ulong 1
+  end
+  if eq rc OM2_RC_DMA
+    put om2_arena 839 add get om2_arena 839 ulong 1
+  end
+  if eq rc OM2_RC_RMR
+    put om2_arena 840 add get om2_arena 840 ulong 1
+  end
+  if eq rc OM2_RC_ENV
+    put om2_arena 841 add get om2_arena 841 ulong 1
+  end
+  if eq rc OM2_RC_QMD_SMEM0
+    put om2_arena 842 add get om2_arena 842 ulong 1
+  end
+  if eq rc OM2_RC_OMRC_TAMP
+    put om2_arena 843 add get om2_arena 843 ulong 1
+  end
+  if eq rc OM2_RC_REPLAY
+    put om2_arena 844 add get om2_arena 844 ulong 1
+  end
+end
+
+fn om2_process_rx_slot slot ulong to ulong
+  desc_off = add ulong 64 mul and slot ulong 31 ulong 16
+  db_off = add ulong 576 mul and slot ulong 31 ulong 8
+  put om2_arena 832 add get om2_arena 832 ulong 1
+  is_atk = get om2_arena add desc_off ulong 7
+  if ne is_atk ulong 0
+    put om2_arena 835 add get om2_arena 835 ulong 1
+  end
+  rc = om2_aegis_gate_slot desc_off
+  if ne rc OM2_RC_OK
+    om2_record_fault rc
+    put om2_arena db_off ulong 0
+  else
+    if ne is_atk ulong 0
+      put om2_arena 834 add get om2_arena 834 ulong 1
+    end
+    seq = get om2_arena add desc_off ulong 6
+    put om2_arena 36 seq
+    put om2_arena 33 add get om2_arena 33 ulong 1
+    put om2_arena 35 om2_mix64 get om2_arena 35 seq
+    note Zero-copy QMD/MMIO doorbell descriptor commit in the same flat arena
+    put om2_arena db_off ulong 1
+    put om2_arena add db_off ulong 1 get om2_arena add desc_off ulong 1
+    put om2_arena add db_off ulong 2 get om2_arena add desc_off ulong 2
+    put om2_arena add db_off ulong 3 get om2_arena add desc_off ulong 4
+    put om2_arena add db_off ulong 4 seq
+    put om2_arena 833 add get om2_arena 833 ulong 1
+  end
+  put om2_arena 847 om2_mix64 get om2_arena 847 add mul rc ulong 131 get om2_arena add desc_off ulong 6
+  ret rc
+end
+
+fn om2_stage_frame tick ulong inject_mode ulong to ulong
+  slot = and tick ulong 31
+  desc_off = add ulong 64 mul slot ulong 16
+  put om2_arena desc_off OM2_CAP_VALID
+  put om2_arena add desc_off ulong 1 and mul add tick ulong 1 ulong 16 ulong 4092
+  put om2_arena add desc_off ulong 2 add OM2_DMA_MIN mul rem tick ulong 1024 ulong 4096
+  put om2_arena add desc_off ulong 3 ulong 4096
+  put om2_arena add desc_off ulong 4 ulong 4096
+  put om2_arena add desc_off ulong 5 rem mul tick ulong 37 ulong 60000
+  put om2_arena add desc_off ulong 6 add tick ulong 1
+  put om2_arena add desc_off ulong 7 ulong 0
+  if ne inject_mode ulong 0
+    put om2_arena add desc_off ulong 7 ulong 1
+    cls = rem inject_mode ulong 8
+    if eq cls ulong 0
+      put om2_arena desc_off ulong 0xdeadbeef
+    end
+    if eq cls ulong 1
+      put om2_arena add desc_off ulong 1 add OM2_BAR0_SZ ulong 16
+    end
+    if eq cls ulong 2
+      put om2_arena add desc_off ulong 2 add OM2_DMA_MAX ulong 4096
+    end
+    if eq cls ulong 3
+      put om2_arena add desc_off ulong 2 OM2_RMR_LO
+    end
+    if eq cls ulong 4
+      put om2_arena add desc_off ulong 5 ulong 99999
+    end
+    if eq cls ulong 5
+      put om2_arena add desc_off ulong 4 ulong 0
+    end
+    if eq cls ulong 6
+      put om2_arena 18 xor get om2_arena 18 ulong 1
+    end
+    if eq cls ulong 7
+      put om2_arena add desc_off ulong 6 get om2_arena 36
+    end
+  end
+  rc = om2_process_rx_slot slot
+  note Restore OMRC01 bit after 1-bit tamper injection test
+  if and ne inject_mode ulong 0 eq rem inject_mode ulong 8 ulong 6
+    put om2_arena 18 xor get om2_arena 18 ulong 1
+  end
+  ret rc
+end
+
+fn om2_verify_all_8_faults to ulong
+  for i ulong 8 bound 8
+    if eq get om2_arena add ulong 837 i ulong 0
+      ret ulong 0
+    end
+  end
+  if ne get om2_arena 834 ulong 0
+    ret ulong 0
+  end
+  if ne get om2_arena 835 get om2_arena 836
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+fn om2_run_pipeline_n nframes ulong to ulong
+  om2_arena_init
+  atk_idx = ulong 0
+  t = ulong 0
+  while lt t nframes bound 100000
+    inj = ulong 0
+    if eq rem t ulong 50 ulong 49
+      atk_idx = add atk_idx ulong 1
+      inj = atk_idx
+    end
+    rc = om2_stage_frame t inj
+    t = add t ulong 1
+  end
+  if eq om2_verify_all_8_faults ulong 0
+    ret ulong 91
+  end
+  ret ulong 0
+end

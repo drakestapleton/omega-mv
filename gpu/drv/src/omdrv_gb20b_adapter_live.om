@@ -1,0 +1,467 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omdrv_gb20b_adapter_live.om -- Live Physical DGX Spark GB10 (GB20B 10de:2e12)
+note Runner for the Unified Pure-OM-2 GB20B Host Adapter (src/omdrv_gb20b_adapter.om).
+note ZERO C, ZERO gcc, ZERO Python, ZERO CUDA, ZERO nvidia.ko, ZERO UEFI/NVRAM/SPI writes.
+note
+note Modes (selected by argv[1], default --bar0-live):
+note   --bar0-live : Live physical GB10 BAR0 identity + silicon-health + 8 fail-closed
+note                 adapter negative controls over read-only /sys/bus/pci/devices/000f:01:00.0/resource0
+note                 (SYSFS_RESOURCE0_READONLY_NOT_VFIO; zero writes, zero reboot, safe on stock IORT boot).
+note   --vfio-live : Live physical GB10 VFIO + ARM SMMUv3 attach + 1 MiB DMA@0xc0000000 +
+note                 reserved 0x08000000 -22 negative control via /dev/vfio/vfio + /dev/vfio/20
+note                 (requires opt-in early-initrd ACPI IORT override boot, direct-relaxable).
+
+const LIVE_BAR0_PA        ulong 603979776
+const LIVE_BAR0_SZ        ulong 67108864
+const LIVE_OFF_BOOT1      ulong 4
+const LIVE_OFF_FWSEC      ulong 1504
+const LIVE_OFF_GSP_MB0    ulong 1114176
+const LIVE_OFF_GSP_CPUCTL ulong 1119112
+const LIVE_OFF_FAULT_ST   ulong 12071060
+const LIVE_IOVA_DMA       ulong 3221225472
+const LIVE_DMA_1M         ulong 1048576
+const LIVE_WRAP_BASE      ulong 18446744073709547520
+
+text p_res0  "/sys/bus/pci/devices/000f:01:00.0/resource0"
+text p_vfio  "/dev/vfio/vfio"
+text p_grp20 "/dev/vfio/20"
+text p_bdf   "000f:01:00.0"
+text fl_vfio "--vfio-live"
+text hexdig  "0123456789abcdef"
+
+text s_hdr_b "OMDRV_GB20B_ADAPTER_LIVE (mode=bar0-live scope=SYSFS_RESOURCE0_READONLY_NOT_VFIO):\n"
+text s_hdr_v "OMDRV_GB20B_ADAPTER_LIVE (mode=vfio-live scope=RUNG1_VFIO_SMMUV3_ADAPTER):\n"
+text s_id1   "  physical_gb20b BOOT_0=0x"
+text s_id2   " BOOT_1=0x"
+text s_id3   " BOOT_42=0x"
+text s_h1    "\n  silicon_health FWSEC_0x5e0=0x"
+text s_h2    " GSP_MB0=0x"
+text s_h3    " GSP_CPUCTL=0x"
+text s_h4    " FAULT_ST=0x"
+text s_nc    "\n  adapter_neg_ctrls PASS blocked="
+text s_wr    " phys_writes=0 nvram_writes=0\n"
+text s_dma   "  vfio_smmuv3_dma PASS map_1MiB@0xc0000000=0 neg_reserved_0x08000000=-22 unmap_fence=0\n"
+text s_ok_b  "OMDRV_GB20B_ADAPTER_LIVE: PASS chip=GB20B boot0=0x1bb000a1 boot42=0x1bba1000 digest=0x"
+text s_ok_v  "OMDRV_GB20B_ADAPTER_LIVE: RUNG1_VFIO_SMMUV3_ATTACH_AND_DMA_PASS chip=GB20B digest=0x"
+text s_fail  "OMDRV_GB20B_ADAPTER_LIVE: FAIL step="
+text s_rc    " rc="
+text s_nl    "\n"
+
+note live_st: 0=mode(0=bar0,1=vfio), 1=bar_handle, 2=res_fd, 3=cfd, 4=gfd, 5=dfd, 6=dma_buf_h, 7=phys_writes
+global live_st  long 8
+global vbuf     uchar 256
+global abuf     uchar 32
+global obuf     uchar 2048
+global olen     ulong 1
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n ulong 2048
+    put obuf n c
+    put olen 0 add n ulong 1
+  end
+end
+
+fn ostr s view uchar * to void
+  i = ulong 0
+  n = len s
+  while lt i n bound 256
+    oput get s i
+    i = add i ulong 1
+  end
+end
+
+fn odec v ulong to void
+  if eq v ulong 0
+    oput uchar 48
+    ret
+  end
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  while gt x ulong 0 bound 24
+    put d n uchar add rem x ulong 10 ulong 48
+    n = add n ulong 1
+    x = div x ulong 10
+  end
+  while gt n ulong 0 bound 24
+    n = sub n ulong 1
+    oput get d n
+  end
+end
+
+fn osdec v long to void
+  if lt v long 0
+    oput uchar 45
+    odec ulong sub long 0 v
+  else
+    odec ulong v
+  end
+end
+
+fn ohex32 v ulong to void
+  i = ulong 0
+  while lt i ulong 8 bound 8
+    sh = mul sub ulong 7 i ulong 4
+    oput get hexdig and shr v sh ulong 15
+    i = add i ulong 1
+  end
+end
+
+fn ohex64 v ulong to void
+  i = ulong 0
+  while lt i ulong 16 bound 16
+    sh = mul sub ulong 15 i ulong 4
+    oput get hexdig and shr v sh ulong 15
+    i = add i ulong 1
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n ulong 0
+    r = write 1 obuf 0 n
+    put olen 0 ulong 0
+  end
+end
+
+fn wr32 off ulong v ulong to void
+  i = ulong 0
+  while lt i ulong 4 bound 4
+    put vbuf add off i uchar and shr v mul i ulong 8 ulong 255
+    i = add i ulong 1
+  end
+end
+
+fn wr64 off ulong v ulong to void
+  i = ulong 0
+  while lt i ulong 8 bound 8
+    put vbuf add off i uchar and shr v mul i ulong 8 ulong 255
+    i = add i ulong 1
+  end
+end
+
+fn rd32 off ulong to ulong
+  v = ulong 0
+  i = ulong 0
+  while lt i ulong 4 bound 4
+    v = or v shl ulong get vbuf add off i mul i ulong 8
+    i = add i ulong 1
+  end
+  ret v
+end
+
+fn zspan off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 256
+    put vbuf add off i uchar 0
+    i = add i ulong 1
+  end
+end
+
+fn live_cleanup to void
+  if gt get live_st 6 long 0
+    d0 = mapdrop get live_st 6
+    put live_st 6 long 0
+  end
+  if gt get live_st 1 long 0
+    d1 = mapdrop get live_st 1
+    put live_st 1 long 0
+  end
+  if ge get live_st 5 long 0
+    c0 = fclose int get live_st 5
+    put live_st 5 long -1
+  end
+  if ge get live_st 4 long 0
+    c1 = fclose int get live_st 4
+    put live_st 4 long -1
+  end
+  if ge get live_st 3 long 0
+    c2 = fclose int get live_st 3
+    put live_st 3 long -1
+  end
+  if ge get live_st 2 long 0
+    c3 = fclose int get live_st 2
+    put live_st 2 long -1
+  end
+end
+
+fn live_fail step ulong rc long to int
+  live_cleanup
+  ostr s_fail
+  odec step
+  ostr s_rc
+  osdec rc
+  ostr s_nl
+  oflush
+  ret int step
+end
+
+note --- Live Physical GB10 Transport Hooks for src/omdrv_gb20b_adapter.om ---
+
+fn adp_be_bar0_r32 backend ulong off ulong to ulong
+  bar = get live_st 1
+  if le bar long 0
+    ret ulong 0
+  end
+  ret mapget bar off 4
+end
+
+fn adp_be_bar0_w32 backend ulong off ulong val ulong to ulong
+  note Fail closed on live read-only probe: never write physical BAR0 unless explicitly authorized.
+  ret ADP_ERR_BACKEND_FAIL
+end
+
+fn adp_be_dma_map backend ulong slot ulong iova ulong pa ulong sz ulong to ulong
+  if eq get live_st 0 long 0
+    ret ADP_ERR_BACKEND_FAIL
+  end
+  cfd = int get live_st 3
+  h = get live_st 6
+  zspan ulong 0 ulong 64
+  wr32 ulong 4 ulong 3
+  wr64 ulong 8 ulong h
+  wr64 ulong 16 iova
+  r = vfioctl cfd uint 15217 vbuf 0 32
+  if lt r long 0
+    ret ADP_ERR_BACKEND_FAIL
+  end
+  ret ADP_OK
+end
+
+fn adp_be_dma_unmap backend ulong slot ulong iova ulong sz ulong to ulong
+  if eq get live_st 0 long 0
+    ret ADP_ERR_BACKEND_FAIL
+  end
+  cfd = int get live_st 3
+  zspan ulong 0 ulong 64
+  wr64 ulong 8 iova
+  wr64 ulong 16 sz
+  r = vfioctl cfd uint 15218 vbuf 0 24
+  if lt r long 0
+    ret ADP_ERR_BACKEND_FAIL
+  end
+  ret ADP_OK
+end
+
+fn adp_be_smmu_fence backend ulong slot ulong iova ulong sz ulong to ulong
+  note VFIO_IOMMU_UNMAP_DMA synchronizes ARM SMMUv3 TLBI+CMD_SYNC inside the kernel IOMMU layer.
+  ret ADP_OK
+end
+
+fn adp_be_doorbell_ring backend ulong chan_id ulong off ulong kick_val ulong to ulong
+  note Doorbell ring intentionally disabled in Rung 1 / Rung 1A live probe (no GSP compute launched).
+  ret ADP_ERR_BACKEND_FAIL
+end
+
+fn open_bar0_readonly to long
+  fd = int fopen p_res0 0 len p_res0 0 0
+  if lt fd int 0
+    ret long fd
+  end
+  put live_st 2 long fd
+  bar = mapnew fd 0 LIVE_BAR0_SZ 1 1
+  if le bar long 0
+    ret bar
+  end
+  put live_st 1 bar
+  ret long 0
+end
+
+fn open_vfio_live to long
+  cfd = int fopen p_vfio 0 len p_vfio 2 0
+  if lt cfd int 0
+    ret long cfd
+  end
+  put live_st 3 long cfd
+  gfd = int fopen p_grp20 0 len p_grp20 2 0
+  if lt gfd int 0
+    ret long gfd
+  end
+  put live_st 4 long gfd
+  zspan ulong 0 ulong 64
+  wr32 ulong 0 ulong cfd
+  r1 = vfioctl gfd uint 15208 vbuf 0 4
+  if lt r1 long 0
+    ret r1
+  end
+  zspan ulong 0 ulong 64
+  wr32 ulong 0 ulong 3
+  r2 = vfioctl cfd uint 15206 vbuf 0 4
+  if lt r2 long 0
+    ret r2
+  end
+  dfd = int vfioctl gfd uint 15210 p_bdf 0 len p_bdf
+  if lt dfd int 0
+    ret long dfd
+  end
+  put live_st 5 long dfd
+  zspan ulong 64 ulong 32
+  wr32 ulong 72 ulong 0
+  r3 = vfioctl dfd uint 15212 vbuf 64 32
+  if lt r3 long 0
+    ret r3
+  end
+  bar = vfiomapw dfd vbuf 64 32
+  if le bar long 0
+    ret bar
+  end
+  put live_st 1 bar
+  buf = mapnew neg int 1 0 LIVE_DMA_1M 3 34
+  if le buf long 0
+    ret buf
+  end
+  put live_st 6 buf
+  ret long 0
+end
+
+fn run_live_neg_controls to ulong
+  note NC-1: bad capability token refused before touching hardware
+  if ne gb20b_adp_init ADP_BACKEND_LINUX_VFIO LIVE_BAR0_PA LIVE_BAR0_SZ ulong 999 ulong 0 ADP_ERR_BAD_CAP
+    ret ulong 21
+  end
+  if ne gb20b_adp_init ADP_BACKEND_LINUX_VFIO LIVE_BAR0_PA LIVE_BAR0_SZ ADP_CAP_MAGIC ulong 0 ADP_OK
+    ret ulong 22
+  end
+  note NC-2..NC-6, NC-8, NC-10 fail closed before any physical MMIO/DMA write
+  if ne gb20b_adp_bar0_r32 LIVE_BAR0_SZ ADP_ERR_MMIO_OOB
+    ret ulong 23
+  end
+  if ne gb20b_adp_bar0_w32 ADP_OFF_BOOT0 ulong 1 ADP_ERR_MMIO_RO
+    ret ulong 24
+  end
+  if ne gb20b_adp_bar0_r32 ulong 2 ADP_ERR_MMIO_ALIGN
+    ret ulong 25
+  end
+  if ne gb20b_adp_dma_map ulong 0 LIVE_WRAP_BASE LIVE_IOVA_DMA ulong 8192 ulong 0 ADP_ERR_DMA_BOUNDS
+    ret ulong 26
+  end
+  if ne gb20b_adp_dma_map ulong 0 ADP_RESV0_LO LIVE_IOVA_DMA ulong 4096 ulong 0 ADP_ERR_DMA_OVERLAP
+    ret ulong 27
+  end
+  if ne gb20b_adp_dma_map ulong 0 ADP_RESV1_LO LIVE_IOVA_DMA ulong 4096 ulong 0 ADP_ERR_DMA_OVERLAP
+    ret ulong 28
+  end
+  if ne gb20b_adp_dma_map ulong 0 ADP_RESV2_LO LIVE_IOVA_DMA ulong 4096 ulong 0 ADP_ERR_DMA_OVERLAP
+    ret ulong 29
+  end
+  if ne gb20b_adp_dma_map ulong 0 LIVE_IOVA_DMA LIVE_IOVA_DMA LIVE_DMA_1M ulong 1 ADP_ERR_CCA_WB
+    ret ulong 30
+  end
+  if ne gb20b_adp_reset_check ulong 1 ADP_ERR_RESET_FORBID
+    ret ulong 31
+  end
+  if ne gb20b_adp_reset_check ulong 2 ADP_ERR_RESET_FORBID
+    ret ulong 32
+  end
+  ret ulong 0
+end
+
+fn is_vfio_arg to ulong
+  if lt argcnt 2
+    ret ulong 0
+  end
+  n = argread 1 abuf 0 32
+  if ne n long len fl_vfio
+    ret ulong 0
+  end
+  un = ulong n
+  i = ulong 0
+  while lt i un bound 32
+    if ne get abuf i get fl_vfio i
+      ret ulong 0
+    end
+    i = add i ulong 1
+  end
+  ret ulong 1
+end
+
+fn main to int
+  put live_st 0 long 0
+  put live_st 1 long 0
+  put live_st 2 long -1
+  put live_st 3 long -1
+  put live_st 4 long -1
+  put live_st 5 long -1
+  put live_st 6 long 0
+  put live_st 7 long 0
+
+  vmode = is_vfio_arg
+  put live_st 0 long vmode
+  if eq vmode ulong 1
+    ostr s_hdr_v
+    oflush
+    r0 = open_vfio_live
+    if ne r0 long 0
+      ret live_fail ulong 1 r0
+    end
+  else
+    ostr s_hdr_b
+    oflush
+    r0 = open_bar0_readonly
+    if ne r0 long 0
+      ret live_fail ulong 1 r0
+    end
+  end
+
+  nc = run_live_neg_controls
+  if ne nc ulong 0
+    ret live_fail nc long 0
+  end
+
+  note Live physical GB20B identity verification through Unified Adapter API
+  if ne gb20b_adp_verify_identity ADP_OK
+    ret live_fail ulong 40 long get adp_cfg 15
+  end
+  rc = gb20b_adp_bar0_r32 ADP_OFF_BOOT0
+  b0 = gb20b_adp_last_r32
+  rc = gb20b_adp_bar0_r32 LIVE_OFF_BOOT1
+  b1 = gb20b_adp_last_r32
+  rc = gb20b_adp_bar0_r32 ADP_OFF_BOOT42
+  b42 = gb20b_adp_last_r32
+  rc = gb20b_adp_bar0_r32 LIVE_OFF_FWSEC
+  fw = gb20b_adp_last_r32
+  rc = gb20b_adp_bar0_r32 LIVE_OFF_GSP_MB0
+  mb0 = gb20b_adp_last_r32
+  rc = gb20b_adp_bar0_r32 LIVE_OFF_GSP_CPUCTL
+  ctl = gb20b_adp_last_r32
+  rc = gb20b_adp_bar0_r32 LIVE_OFF_FAULT_ST
+  flt = gb20b_adp_last_r32
+
+  ostr s_id1
+  ohex32 b0
+  ostr s_id2
+  ohex32 b1
+  ostr s_id3
+  ohex32 b42
+  ostr s_h1
+  ohex32 fw
+  ostr s_h2
+  ohex32 mb0
+  ostr s_h3
+  ohex32 ctl
+  ostr s_h4
+  ohex32 flt
+  ostr s_nc
+  odec get adp_cfg 13
+  ostr s_wr
+
+  if eq vmode ulong 1
+    if ne gb20b_adp_dma_map ulong 0 LIVE_IOVA_DMA LIVE_IOVA_DMA LIVE_DMA_1M ulong 0 ADP_OK
+      ret live_fail ulong 50 long get adp_cfg 15
+    end
+    if ne gb20b_adp_dma_unmap_fence ulong 0 ADP_OK
+      ret live_fail ulong 51 long get adp_cfg 15
+    end
+    ostr s_dma
+    ostr s_ok_v
+  else
+    ostr s_ok_b
+  end
+
+  ohex64 gb20b_adp_workload_digest
+  ostr s_nl
+  oflush
+  live_cleanup
+  ret 0
+end

@@ -1,0 +1,378 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note tests/omdrv_gb20b_adapter_test.om -- Dual-Backend Parity & 10-Negative-Control Gate
+note for Unified Pure-OM-2 GB20B Host Adapter (src/omdrv_gb20b_adapter.om).
+note Runs the exact same GB20B caller workload + 10 hostile negative controls against BOTH:
+note   Backend 1: Linux userspace vfio-pci + ARM SMMUv3 (ADP_BACKEND_LINUX_VFIO)
+note   Backend 2: Bare-metal SPARK.EFI / QEMU EFI direct MMIO + SMMUv3 (ADP_BACKEND_BAREMETAL_EFI)
+note Verifies bit-exact cross-backend workload digest parity and zero leaked backend writes.
+
+const TEST_BAR0_PA      ulong 603979776
+const TEST_IOVA_A       ulong 3221225472
+const TEST_IOVA_B       ulong 3222274048
+const TEST_DMA_1M       ulong 1048576
+const TEST_WRAP_BASE    ulong 18446744073709547520
+
+note Per-backend telemetry:
+note  0=r32_cnt, 1=w32_cnt, 2=map_cnt, 3=unmap_cnt, 4=fence_cnt, 5=db_cnt, 6=last_w32, 7=last_db
+global be_vfio_st       ulong 8
+global be_efi_st        ulong 8
+global be_vfio_scratch  ulong 1
+global be_efi_scratch   ulong 1
+global obuf             uchar 512
+global olen             ulong 1
+
+text s_hdr   "OMDRV_GB20B_ADAPTER_TEST: start\n"
+text s_vfio  "  backend=linux_vfio PASS digest=0x"
+text s_efi   "  backend=baremetal_efi PASS digest=0x"
+text s_par   "  cross_backend_parity PASS digest_match=1 neg_ctrls=20/20 nvram_writes=0\n"
+text s_ok    "OMDRV_GB20B_ADAPTER_TEST: PASS\n"
+text s_fail  "OMDRV_GB20B_ADAPTER_TEST: FAIL code="
+text s_nl    "\n"
+text s_hex   "0123456789abcdef"
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n ulong 512
+    put obuf n c
+    put olen 0 add n ulong 1
+  end
+end
+
+fn ostr s view uchar * to void
+  i = ulong 0
+  n = len s
+  while lt i n bound 256
+    oput get s i
+    i = add i ulong 1
+  end
+end
+
+fn ohex64 v ulong to void
+  i = ulong 0
+  while lt i ulong 16 bound 16
+    sh = mul sub ulong 15 i ulong 4
+    nib = and shr v sh ulong 15
+    oput get s_hex nib
+    i = add i ulong 1
+  end
+end
+
+fn odec v ulong to void
+  if eq v ulong 0
+    oput uchar 48
+    ret
+  end
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  while gt x ulong 0 bound 24
+    put d n uchar add rem x ulong 10 ulong 48
+    n = add n ulong 1
+    x = div x ulong 10
+  end
+  while gt n ulong 0 bound 24
+    n = sub n ulong 1
+    oput get d n
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n ulong 0
+    w = write 1 obuf 0 n
+    put olen 0 ulong 0
+  end
+end
+
+fn be_reset to void
+  i = ulong 0
+  while lt i ulong 8 bound 8
+    put be_vfio_st i ulong 0
+    put be_efi_st i ulong 0
+    i = add i ulong 1
+  end
+  put be_vfio_scratch 0 ulong 0
+  put be_efi_scratch 0 ulong 0
+end
+
+note --- Unified Adapter Backend Transport Hooks (Swappable Linux VFIO vs Bare-Metal EFI) ---
+
+fn adp_be_bar0_r32 backend ulong off ulong to ulong
+  if eq backend ADP_BACKEND_LINUX_VFIO
+    put be_vfio_st 0 add get be_vfio_st 0 ulong 1
+    if eq off ADP_OFF_BOOT0
+      ret ADP_VAL_BOOT0
+    end
+    if eq off ADP_OFF_BOOT42
+      ret ADP_VAL_BOOT42
+    end
+    ret get be_vfio_scratch 0
+  end
+  put be_efi_st 0 add get be_efi_st 0 ulong 1
+  if eq off ADP_OFF_BOOT0
+    ret ADP_VAL_BOOT0
+  end
+  if eq off ADP_OFF_BOOT42
+    ret ADP_VAL_BOOT42
+  end
+  ret get be_efi_scratch 0
+end
+
+fn adp_be_bar0_w32 backend ulong off ulong val ulong to ulong
+  if eq backend ADP_BACKEND_LINUX_VFIO
+    put be_vfio_st 1 add get be_vfio_st 1 ulong 1
+    put be_vfio_st 6 val
+    put be_vfio_scratch 0 val
+    ret ADP_OK
+  end
+  put be_efi_st 1 add get be_efi_st 1 ulong 1
+  put be_efi_st 6 val
+  put be_efi_scratch 0 val
+  ret ADP_OK
+end
+
+fn adp_be_dma_map backend ulong slot ulong iova ulong pa ulong sz ulong to ulong
+  if eq backend ADP_BACKEND_LINUX_VFIO
+    put be_vfio_st 2 add get be_vfio_st 2 ulong 1
+    ret ADP_OK
+  end
+  put be_efi_st 2 add get be_efi_st 2 ulong 1
+  ret ADP_OK
+end
+
+fn adp_be_dma_unmap backend ulong slot ulong iova ulong sz ulong to ulong
+  if eq backend ADP_BACKEND_LINUX_VFIO
+    put be_vfio_st 3 add get be_vfio_st 3 ulong 1
+    ret ADP_OK
+  end
+  put be_efi_st 3 add get be_efi_st 3 ulong 1
+  ret ADP_OK
+end
+
+fn adp_be_smmu_fence backend ulong slot ulong iova ulong sz ulong to ulong
+  if eq backend ADP_BACKEND_LINUX_VFIO
+    put be_vfio_st 4 add get be_vfio_st 4 ulong 1
+    ret ADP_OK
+  end
+  put be_efi_st 4 add get be_efi_st 4 ulong 1
+  ret ADP_OK
+end
+
+fn adp_be_doorbell_ring backend ulong chan_id ulong off ulong kick_val ulong to ulong
+  if eq backend ADP_BACKEND_LINUX_VFIO
+    put be_vfio_st 5 add get be_vfio_st 5 ulong 1
+    put be_vfio_st 7 kick_val
+    ret ADP_OK
+  end
+  put be_efi_st 5 add get be_efi_st 5 ulong 1
+  put be_efi_st 7 kick_val
+  ret ADP_OK
+end
+
+note --- Identical Backend-Agnostic Caller Workload + 10 Negative Controls ---
+
+fn run_neg_controls backend ulong to ulong
+  note NC-1: bad capability token refused before init
+  if ne gb20b_adp_init backend TEST_BAR0_PA ADP_BAR0_SZ_GB20B ulong 12345 ulong 0 ADP_ERR_BAD_CAP
+    ret ulong 101
+  end
+  note Re-init cleanly with valid capability
+  if ne gb20b_adp_init backend TEST_BAR0_PA ADP_BAR0_SZ_GB20B ADP_CAP_MAGIC ulong 0 ADP_OK
+    ret ulong 102
+  end
+  if ne gb20b_adp_verify_identity ADP_OK
+    ret ulong 103
+  end
+  note NC-2: BAR0 OOB read & write refused
+  if ne gb20b_adp_bar0_r32 ADP_BAR0_SZ_GB20B ADP_ERR_MMIO_OOB
+    ret ulong 104
+  end
+  if ne gb20b_adp_bar0_w32 ADP_BAR0_SZ_GB20B ulong 1 ADP_ERR_MMIO_OOB
+    ret ulong 105
+  end
+  note NC-3: BAR0 RO write to BOOT_0 refused
+  if ne gb20b_adp_bar0_w32 ADP_OFF_BOOT0 ulong 1 ADP_ERR_MMIO_RO
+    ret ulong 106
+  end
+  note NC-4: BAR0 unaligned 32-bit offset refused
+  if ne gb20b_adp_bar0_r32 ulong 2 ADP_ERR_MMIO_ALIGN
+    ret ulong 107
+  end
+  note NC-5: DMA u64-wrap & unaligned bounds refused
+  if ne gb20b_adp_dma_map ulong 0 TEST_WRAP_BASE TEST_IOVA_A ulong 8192 ulong 0 ADP_ERR_DMA_BOUNDS
+    ret ulong 108
+  end
+  note NC-6: DMA overlapping Spark reserved MSI & RMR spans refused
+  if ne gb20b_adp_dma_map ulong 0 ADP_RESV0_LO TEST_IOVA_A ulong 4096 ulong 0 ADP_ERR_DMA_OVERLAP
+    ret ulong 109
+  end
+  if ne gb20b_adp_dma_map ulong 0 ADP_RESV1_LO TEST_IOVA_A ulong 4096 ulong 0 ADP_ERR_DMA_OVERLAP
+    ret ulong 110
+  end
+  if ne gb20b_adp_dma_map ulong 0 ADP_RESV2_LO TEST_IOVA_A ulong 4096 ulong 0 ADP_ERR_DMA_OVERLAP
+    ret ulong 111
+  end
+  note NC-8: CCA=0 write-back DMA refused
+  if ne gb20b_adp_dma_map ulong 0 TEST_IOVA_A TEST_IOVA_A TEST_DMA_1M ulong 1 ADP_ERR_CCA_WB
+    ret ulong 112
+  end
+  note NC-10: GB10 FLR (1) and SBR (2) forbidden; quiesce (0) permitted
+  if ne gb20b_adp_reset_check ulong 1 ADP_ERR_RESET_FORBID
+    ret ulong 113
+  end
+  if ne gb20b_adp_reset_check ulong 2 ADP_ERR_RESET_FORBID
+    ret ulong 114
+  end
+  if ne gb20b_adp_reset_check ulong 0 ADP_OK
+    ret ulong 115
+  end
+  ret ulong 0
+end
+
+fn run_positive_and_uaf_controls backend ulong to ulong
+  note Map two disjoint 1 MiB DMA buffers
+  if ne gb20b_adp_dma_map ulong 0 TEST_IOVA_A TEST_IOVA_A TEST_DMA_1M ulong 0 ADP_OK
+    ret ulong 201
+  end
+  note NC-7: overlapping second DMA slot refused
+  if ne gb20b_adp_dma_map ulong 1 add TEST_IOVA_A ulong 524288 TEST_IOVA_B TEST_DMA_1M ulong 0 ADP_ERR_DMA_OVERLAP
+    ret ulong 202
+  end
+  if ne gb20b_adp_dma_map ulong 1 TEST_IOVA_B TEST_IOVA_B TEST_DMA_1M ulong 0 ADP_OK
+    ret ulong 203
+  end
+  note Write + readback scratch MMIO register through unified BAR0 path
+  if ne gb20b_adp_bar0_w32 ulong 4096 ulong 3735928559 ADP_OK
+    ret ulong 204
+  end
+  if ne gb20b_adp_bar0_r32 ulong 4096 ADP_OK
+    ret ulong 205
+  end
+  if ne gb20b_adp_last_r32 ulong 3735928559
+    ret ulong 206
+  end
+  note Ring doorbell on channel 0 (and verify OOB channel 8 refused)
+  if ne gb20b_adp_doorbell_ring ulong 8 ulong 1 ADP_ERR_CHAN_OOB
+    ret ulong 207
+  end
+  if ne gb20b_adp_doorbell_ring ulong 0 ulong 381747182 ADP_OK
+    ret ulong 208
+  end
+  note NC-9: Unmap slot 0 without TLBI fence -> premature release MUST fail with UAF error 48
+  if ne gb20b_adp_dma_unmap_only ulong 0 ADP_OK
+    ret ulong 209
+  end
+  if ne gb20b_adp_dma_release_unfenced ulong 0 ADP_ERR_UAF_UNFENCED
+    ret ulong 210
+  end
+  note Execute mandatory SMMUv3 TLBI+SYNC fence -> slot 0 now frees cleanly
+  if ne gb20b_adp_smmu_fence_slot ulong 0 ADP_OK
+    ret ulong 211
+  end
+  if ne gb20b_adp_dma_release_unfenced ulong 0 ADP_OK
+    ret ulong 212
+  end
+  note Atomic 4-step unmap+fence on slot 1
+  if ne gb20b_adp_dma_unmap_fence ulong 1 ADP_OK
+    ret ulong 213
+  end
+  note After all DMA slots freed, doorbell ring must fail closed with ADP_ERR_NO_DMA
+  if ne gb20b_adp_doorbell_ring ulong 0 ulong 1 ADP_ERR_NO_DMA
+    ret ulong 214
+  end
+  ret ulong 0
+end
+
+fn be_get backend ulong idx ulong to ulong
+  if eq backend ADP_BACKEND_LINUX_VFIO
+    ret get be_vfio_st idx
+  end
+  ret get be_efi_st idx
+end
+
+fn verify_backend_counts backend ulong to ulong
+  note Expected backend calls: 3 r32 (BOOT0, BOOT42, scratch), 1 w32, 2 map, 2 unmap, 2 fence, 1 doorbell
+  if ne be_get backend ulong 0 ulong 3
+    ret ulong 301
+  end
+  if ne be_get backend ulong 1 ulong 1
+    ret ulong 302
+  end
+  if ne be_get backend ulong 2 ulong 2
+    ret ulong 303
+  end
+  if ne be_get backend ulong 3 ulong 2
+    ret ulong 304
+  end
+  if ne be_get backend ulong 4 ulong 2
+    ret ulong 305
+  end
+  if ne be_get backend ulong 5 ulong 1
+    ret ulong 306
+  end
+  ret ulong 0
+end
+
+fn fail_exit code ulong to int
+  ostr s_fail
+  odec code
+  ostr s_nl
+  oflush
+  ret int code
+end
+
+fn main to int
+  be_reset
+  ostr s_hdr
+
+  note Run identical suite on Backend 1 (Linux VFIO)
+  rc = run_neg_controls ADP_BACKEND_LINUX_VFIO
+  if ne rc ulong 0
+    ret fail_exit rc
+  end
+  rc = run_positive_and_uaf_controls ADP_BACKEND_LINUX_VFIO
+  if ne rc ulong 0
+    ret fail_exit rc
+  end
+  if ne get adp_cfg 5 ulong 0
+    ret fail_exit ulong 310
+  end
+  d_vfio = gb20b_adp_workload_digest
+  rc = verify_backend_counts ADP_BACKEND_LINUX_VFIO
+  if ne rc ulong 0
+    ret fail_exit rc
+  end
+  ostr s_vfio
+  ohex64 d_vfio
+  ostr s_nl
+
+  note Run identical suite on Backend 2 (Bare-Metal EFI)
+  rc = run_neg_controls ADP_BACKEND_BAREMETAL_EFI
+  if ne rc ulong 0
+    ret fail_exit add rc ulong 20
+  end
+  rc = run_positive_and_uaf_controls ADP_BACKEND_BAREMETAL_EFI
+  if ne rc ulong 0
+    ret fail_exit add rc ulong 20
+  end
+  if ne get adp_cfg 5 ulong 0
+    ret fail_exit ulong 311
+  end
+  d_efi = gb20b_adp_workload_digest
+  rc = verify_backend_counts ADP_BACKEND_BAREMETAL_EFI
+  if ne rc ulong 0
+    ret fail_exit add rc ulong 20
+  end
+  ostr s_efi
+  ohex64 d_efi
+  ostr s_nl
+
+  note Cross-backend bit-exact digest parity check
+  if ne d_vfio d_efi
+    ret fail_exit ulong 320
+  end
+  ostr s_par
+  ostr s_ok
+  oflush
+  ret 0
+end

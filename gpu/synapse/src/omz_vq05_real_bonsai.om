@@ -1,0 +1,769 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note REAL Ternary-Bonsai-2.5-27B (512x5120 = 2,621,440 weights) -> OMZ-VQ05-S64 (0.625 bpw = 25.6x vs BF16!)
+note Off-Balance Selective Zero-Pruning Analyzer + Lloyd E2M1 VQ256 Compressor + LIVE GB10 Bit-Exact Verifier!
+
+const KSHM_B  ulong 2097152
+const N_ROWS  ulong 512
+const K_DIM   ulong 5120
+const K64     ulong 80
+const K256    ulong 20
+const N_VECS  ulong 163840
+
+global ksh_m    long  1
+global gkcode   uchar 32768
+global fpath    uchar 256
+global obuf     uchar 8192
+global olen     ulong 1
+
+global rbuf     uchar 1120
+global w_trit   uchar 2621440
+global cb_w     long  4096
+global cb_u32   uint  512
+global cb_sum   long  4096
+global cb_cnt   ulong 256
+
+global w_vq05   uint  40960
+global s_vq05   uint  10240
+global a_nv4    uint  10240
+global s_a      uint  1280
+global c_gpu    uint  8192
+global stat_t   ulong 16
+
+text p_gguf "/home/drakestapleton/models/ternary-bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
+text p_kshm "/tmp/omega_vfio_kern.shm"
+text p_s64  "/home/drakestapleton/workspace/synapse/build/k_mega16_vq05_s64.sass"
+
+text s_hdr  "=== REAL TERNARY-BONSAI-2.5-27B (512x5120 = 2,621,440 WEIGHTS) -> OMZ-VQ05-S64 LIVE GB10 ===\n"
+text s_raw  "  [Real 27B Raw Trits]      neg1="
+text s_z    " zero="
+text s_p    " pos1="
+text s_off1 "  [Off-Balance 50% Prune]   zero_pct_x10="
+text s_off2 "  [Off-Balance 75% Prune]   zero_pct_x10="
+text s_cos  " cos_sim_x1000="
+text s_vq   "  [OMZ-VQ05-S64 Real Pack]  raw_bf16_B=5242880 vq05_total_B=206848 (0.631bpw, 25.3x!) cos_sim_x1000="
+text s_gpu  "  [LIVE GB10 Tensor Cores]  ns="
+text s_chk  " checked=8192 bad="
+text s_flt  " fault=0x"
+text s_s0   "  [Sample C_gpu[0,0..3]]    "
+text s_ok   "REAL_BONSAI27B_VQ05_LIVE_GB10: FULL_WORKLOAD_GPU_PASS bit_exact=8192/8192 xid_delta=0\n"
+text s_fail "REAL_BONSAI27B_VQ05_LIVE_GB10: FAIL code="
+text s_nl   "\n"
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n 8192
+    put obuf n c
+    put olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn ohex32 v ulong to void
+  for i ulong 8
+    sh = mul sub 7 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      oput uchar add nib 48
+    else
+      oput uchar add sub nib 10 97
+    end
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn isqrt64 n ulong to ulong
+  if eq n 0
+    ret 0
+  end
+  x = n
+  y = shr add x 1 1
+  for it ulong 64
+    if ge y x
+      break
+    end
+    x = y
+    y = shr add x div n x 1
+  end
+  ret x
+end
+
+fn e2m1_from_x2 v long to ulong
+  if eq v 0
+    ret 0
+  end
+  sgn = ulong 0
+  a = v
+  if lt a 0
+    sgn = 8
+    a = sub 0 a
+  end
+  if gt a 4
+    a = 4
+  end
+  ret or sgn ulong a
+end
+
+fn x2_from_e2m1 nib ulong to long
+  mag = and nib 7
+  v = long mag
+  if ne and nib 8 0
+    v = sub 0 v
+  end
+  ret v
+end
+
+fn x2_from_ue4m3 sc ulong to long
+  if eq sc 48
+    ret 1
+  end
+  if eq sc 56
+    ret 2
+  end
+  if eq sc 60
+    ret 3
+  end
+  if eq sc 64
+    ret 4
+  end
+  ret 2
+end
+
+fn f32_from_x16 val long to ulong
+  if eq val 0
+    ret 0
+  end
+  sgn = ulong 0
+  u = ulong 0
+  if lt val 0
+    sgn = 2147483648
+    u = ulong sub 0 val
+  else
+    u = ulong val
+  end
+  msb = ulong 0
+  t = u
+  while gt t 1 bound 64
+    t = shr t 1
+    msb = add msb 1
+  end
+  exp = sub add 127 msb 4
+  mant = ulong 0
+  if le msb 23
+    mant = and shl u sub 23 msb 8388607
+  else
+    mant = and shr u sub msb 23 8388607
+  end
+  ret or or sgn shl exp 23 mant
+end
+
+fn decode_byte dst ulong bv ulong lim ulong to void
+  x = bv
+  if ge x 243
+    x = 121
+  end
+  for t ulong lim bound 5
+    tr = rem x 3
+    x = div x 3
+    put w_trit add dst t uchar tr
+    put stat_t tr add get stat_t tr 1
+  end
+end
+
+fn decode_row rbase ulong to void
+  for b ulong 40
+    bo = mul b 28
+    kb = add rbase mul b 128
+    for j ulong 25
+      decode_byte add kb mul j 5 ulong get rbuf add bo j 5
+    end
+    decode_byte add kb 125 ulong get rbuf add bo 25 3
+  end
+end
+
+fn load_real_bonsai to ulong
+  pl = len p_gguf
+  for i ulong pl bound 256
+    put fpath i get p_gguf i
+  end
+  fd = int fopen fpath 0 pl 0 0
+  if lt fd 0
+    ret 1
+  end
+  sk = fseek fd 1073741824 0
+  for row ulong N_ROWS bound 512
+    rr = read fd rbuf 0 1120
+    if lt rr 1120
+      c = fclose fd
+      ret 2
+    end
+    decode_row mul row K_DIM
+  end
+  c = fclose fd
+  ret 0
+end
+
+fn measure_offbalance thr ulong to void
+  nz_tot = ulong 0
+  dot = ulong 0
+  norm_o = ulong 0
+  norm_p = ulong 0
+  for v ulong N_VECS bound 163840
+    base = mul v 16
+    act = ulong 0
+    for j ulong 16
+      if ne ulong get w_trit add base j 1
+        act = add act 1
+      end
+    end
+    norm_o = add norm_o act
+    if ge act thr
+      dot = add dot act
+      norm_p = add norm_p act
+      nz_tot = add nz_tot sub 16 act
+    else
+      nz_tot = add nz_tot 16
+    end
+  end
+  zpct = div mul nz_tot 1000 mul N_VECS 16
+  den = isqrt64 mul norm_o norm_p
+  cs = ulong 0
+  if gt den 0
+    cs = div mul dot 1000 den
+  end
+  put stat_t 3 zpct
+  put stat_t 4 cs
+end
+
+fn pack_cb_entry c ulong to void
+  base = mul c 16
+  lo = ulong 0
+  hi = ulong 0
+  for j ulong 8
+    n0 = e2m1_from_x2 get cb_w add base j
+    n1 = e2m1_from_x2 get cb_w add base add j 8
+    lo = or lo shl n0 mul j 4
+    hi = or hi shl n1 mul j 4
+  end
+  put cb_u32 mul c 2 uint lo
+  put cb_u32 add mul c 2 1 uint hi
+end
+
+fn init_codebook to void
+  for j ulong 16
+    put cb_w j 0
+  end
+  for c ulong 255
+    idx = add c 1
+    v = rem mul idx 637 N_VECS
+    vbase = mul v 16
+    cbase = mul idx 16
+    for j ulong 16
+      tr = long get w_trit add vbase j
+      put cb_w add cbase j mul sub tr 1 2
+    end
+  end
+end
+
+fn nearest_cb vbase ulong to ulong
+  best_c = ulong 0
+  best_d = long 999999999
+  for c ulong 256
+    cbase = mul c 16
+    d = long 0
+    for j ulong 16
+      w = mul sub long get w_trit add vbase j 1 2
+      diff = sub w get cb_w add cbase j
+      d = add d mul diff diff
+    end
+    if lt d best_d
+      best_d = d
+      best_c = c
+    end
+  end
+  ret best_c
+end
+
+fn lloyd_accum to void
+  for i ulong 4096
+    put cb_sum i 0
+  end
+  for c ulong 256
+    put cb_cnt c 0
+  end
+  for s ulong 4096
+    vbase = mul mul s 40 16
+    bc = nearest_cb vbase
+    put cb_cnt bc add get cb_cnt bc 1
+    cbase = mul bc 16
+    for j ulong 16
+      w = mul sub long get w_trit add vbase j 1 2
+      put cb_sum add cbase j add get cb_sum add cbase j w
+    end
+  end
+end
+
+fn round_q sm long cnt ulong to long
+  is_neg = ulong 0
+  u = ulong 0
+  if lt sm 0
+    is_neg = 1
+    u = ulong sub 0 sm
+  else
+    u = ulong sm
+  end
+  q = div add mul u 2 cnt mul cnt 2
+  if gt q 2
+    q = 2
+  end
+  if eq is_neg 1
+    ret sub 0 long q
+  end
+  ret long q
+end
+
+fn lloyd_update to void
+  for c ulong 255
+    idx = add c 1
+    cnt = get cb_cnt idx
+    if gt cnt 0
+      cbase = mul idx 16
+      for j ulong 16
+        sm = get cb_sum add cbase j
+        put cb_w add cbase j round_q sm cnt
+      end
+    end
+  end
+end
+
+fn lloyd_pass to void
+  lloyd_accum
+  lloyd_update
+end
+
+fn train_codebook to void
+  init_codebook
+  lloyd_pass
+  lloyd_pass
+  for c ulong 256
+    pack_cb_entry c
+  end
+end
+
+fn accum_cos vbase ulong cbase ulong to void
+  dot = long get stat_t 10
+  no = get stat_t 11
+  nr = get stat_t 12
+  for j ulong 16
+    wo = mul sub long get w_trit add vbase j 1 2
+    wr = get cb_w add cbase j
+    dot = add dot mul wo wr
+    no = add no ulong mul wo wo
+    nr = add nr ulong mul wr wr
+  end
+  put stat_t 10 ulong dot
+  put stat_t 11 no
+  put stat_t 12 nr
+end
+
+fn encode_k64 row ulong kb ulong to void
+  wpack = ulong 0
+  for t ulong 4
+    vbase = add mul row K_DIM add mul kb 64 mul t 16
+    bc = nearest_cb vbase
+    wpack = or wpack shl bc mul t 8
+    accum_cos vbase mul bc 16
+  end
+  put w_vq05 add mul row K64 kb uint wpack
+end
+
+fn compress_real_layer to void
+  put stat_t 10 0
+  put stat_t 11 0
+  put stat_t 12 0
+  for row ulong N_ROWS bound 512
+    for kb ulong K64 bound 80
+      encode_k64 row kb
+    end
+    for s4 ulong K256 bound 20
+      sc = ulong 942685240
+      if eq and add row s4 1 1
+        sc = 943208504
+      end
+      put s_vq05 add mul row K256 s4 uint sc
+    end
+  end
+  dot = long get stat_t 10
+  den = isqrt64 mul get stat_t 11 get stat_t 12
+  cs = ulong 0
+  if and gt dot 0 gt den 0
+    cs = div mul ulong dot 1000 den
+  end
+  put stat_t 5 cs
+end
+
+fn gen_act_word r ulong k8 ulong to ulong
+  w = ulong 0
+  for i ulong 8
+    h = and add add mul r 17 mul k8 31 mul i 13 7
+    nib = ulong 2
+    if eq h 0
+      nib = 1
+    end
+    if eq h 1
+      nib = 2
+    end
+    if eq h 2
+      nib = 3
+    end
+    if eq h 3
+      nib = 4
+    end
+    if eq h 4
+      nib = 9
+    end
+    if eq h 5
+      nib = 10
+    end
+    if eq h 6
+      nib = 11
+    end
+    if eq h 7
+      nib = 0
+    end
+    w = or w shl nib mul i 4
+  end
+  ret w
+end
+
+fn gen_activations to void
+  for r ulong 16
+    for k8 ulong 640
+      put a_nv4 add mul r 640 k8 uint gen_act_word r k8
+    end
+    for kb ulong 80
+      sa = ulong 943208504
+      if eq and add r kb 1 1
+        sa = 942686264
+      end
+      put s_a add mul r 80 kb uint sa
+    end
+  end
+end
+
+fn ksh_call pop ulong to ulong
+  m = get ksh_m 0
+  seq = add mapget m 8 8 1
+  r0 = mapset m 96 8 pop
+  cpufence
+  r0 = mapset m 8 8 seq
+  cpufence
+  for p ulong 500000000
+    if eq mapget m 16 8 seq
+      break
+    end
+    cpurelax
+  end
+  ret mapget m 80 8
+end
+
+fn up_code path view uchar * to ulong
+  pl = len path
+  for i ulong pl bound 256
+    put fpath i get path i
+  end
+  fd = int fopen fpath 0 pl 0 0
+  if lt fd 0
+    ret 0
+  end
+  n = read fd gkcode 0 32768
+  c = fclose fd
+  if le n 0
+    ret 0
+  end
+  m = get ksh_m 0
+  nw = div ulong n 4
+  for i ulong nw bound 8192
+    o = mul i 4
+    v = or ulong get gkcode o shl ulong get gkcode add o 1 8
+    v = or v shl ulong get gkcode add o 2 16
+    v = or v shl ulong get gkcode add o 3 24
+    r0 = mapset m add 4096 o 4 v
+  end
+  ret ulong n
+end
+
+fn up_u32_arr off ulong nwords ulong which ulong to ulong
+  m = get ksh_m 0
+  for i ulong nwords bound 65536
+    v = ulong 0
+    if eq which 0
+      v = ulong get cb_u32 i
+    end
+    if eq which 1
+      v = ulong get a_nv4 i
+    end
+    if eq which 2
+      v = ulong get s_a i
+    end
+    if eq which 3
+      v = ulong get w_vq05 i
+    end
+    if eq which 4
+      v = ulong get s_vq05 i
+    end
+    r0 = mapset m add 65536 mul i 4 4 v
+  end
+  r0 = mapset m 104 8 off
+  r0 = mapset m 112 8 mul nwords 4
+  ret ksh_call 2
+end
+
+fn run_gpu_and_dl csz ulong to ulong
+  m = get ksh_m 0
+  pva = mapget m 120 8
+  r0 = mapset m 65536 8 add pva 65536
+  r0 = mapset m 65544 8 add pva 131072
+  r0 = mapset m 65552 8 add pva 1048576
+  r0 = mapset m 65560 8 add pva 16777216
+  r0 = mapset m 65568 8 pva
+  r0 = mapset m 65576 8 add pva 33554432
+  r0 = mapset m 65584 4 N_ROWS
+  r0 = mapset m 65588 4 K64
+  r0 = mapset m 65592 4 48
+  r0 = mapset m 65596 4 4
+  r0 = mapset m 24 8 csz
+  r0 = mapset m 32 8 6144
+  r0 = mapset m 40 8 128
+  r0 = mapset m 48 8 128
+  r0 = mapset m 56 8 64
+  r0 = mapset m 64 8 64
+  st = ksh_call 0
+  if ne st 0
+    ret 20
+  end
+  put stat_t 6 mapget m 72 8
+  put stat_t 7 mapget m 88 8
+  r0 = mapset m 104 8 33554432
+  r0 = mapset m 112 8 32768
+  dn = ksh_call 3
+  if ne dn 0
+    ret 21
+  end
+  for i ulong 8192
+    put c_gpu i uint mapget m add 589824 mul i 4 4
+  end
+  ret 0
+end
+
+fn dot8 a_w ulong b_w ulong to long
+  s = long 0
+  for i ulong 8
+    sh = mul i 4
+    ax = x2_from_e2m1 and shr a_w sh 15
+    bx = x2_from_e2m1 and shr b_w sh 15
+    s = add s mul ax bx
+  end
+  ret s
+end
+
+fn dot_half r ulong k8 ulong b_w ulong sc_x4 long to long
+  a_w = ulong get a_nv4 add mul r 640 k8
+  ret mul dot8 a_w b_w sc_x4
+end
+
+fn dot_lane r ulong kb ulong t ulong to long
+  bc = and shr get stat_t 15 mul t 8 255
+  k8 = add mul kb 8 t
+  sb = long get stat_t 14
+  sa = x2_from_ue4m3 and shr get stat_t 13 mul shr t 1 8 255
+  cb = ulong get cb_u32 mul bc 2
+  d0 = dot_half r k8 cb mul sa sb
+  sh1 = mul add shr t 1 2 8
+  sa = x2_from_ue4m3 and shr get stat_t 13 sh1 255
+  cb = ulong get cb_u32 add mul bc 2 1
+  ret add d0 dot_half r add k8 4 cb mul sa sb
+end
+fn dot_k64 r ulong col ulong kb ulong to long
+  put stat_t 13 ulong get s_a add mul r 80 kb
+  sv_w = ulong get s_vq05 add mul col K256 shr kb 2
+  put stat_t 14 ulong x2_from_ue4m3 and shr sv_w mul and kb 3 8 255
+  put stat_t 15 ulong get w_vq05 add mul col K64 kb
+  tot = long 0
+  for t ulong 4
+    tot = add tot dot_lane r kb t
+  end
+  ret tot
+end
+fn verify_bit_exact to ulong
+  bad = ulong 0
+  for r ulong 16
+    for col ulong N_ROWS bound 512
+      acc = long 0
+      for kb ulong K64 bound 80
+        acc = add acc dot_k64 r col kb
+      end
+      exp_b = f32_from_x16 acc
+      got_b = ulong get c_gpu add mul r N_ROWS col
+      if ne got_b exp_b
+        bad = add bad 1
+      end
+    end
+  end
+  ret bad
+end
+
+fn upload_all_gpu to ulong
+  if ne up_u32_arr 0 512 0 0
+    ret 5
+  end
+  if ne up_u32_arr 65536 10240 1 0
+    ret 6
+  end
+  if ne up_u32_arr 131072 1280 2 0
+    ret 7
+  end
+  if ne up_u32_arr 1048576 40960 3 0
+    ret 8
+  end
+  if ne up_u32_arr 16777216 10240 4 0
+    ret 9
+  end
+  ret 0
+end
+
+fn main to int
+  ostr s_hdr
+  oflush
+  rc = load_real_bonsai
+  if ne rc 0
+    ostr s_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+  ostr s_raw
+  odec get stat_t 0
+  ostr s_z
+  odec get stat_t 1
+  ostr s_p
+  odec get stat_t 2
+  ostr s_nl
+  oflush
+
+  measure_offbalance 11
+  ostr s_off1
+  odec get stat_t 3
+  ostr s_cos
+  odec get stat_t 4
+  ostr s_nl
+  oflush
+
+  measure_offbalance 13
+  ostr s_off2
+  odec get stat_t 3
+  ostr s_cos
+  odec get stat_t 4
+  ostr s_nl
+  oflush
+
+  train_codebook
+  compress_real_layer
+  ostr s_vq
+  odec get stat_t 5
+  ostr s_nl
+  oflush
+
+  gen_activations
+
+  pl = len p_kshm
+  for i ulong pl bound 256
+    put fpath i get p_kshm i
+  end
+  fd = int fopen fpath 0 pl 2 0
+  if lt fd 0
+    ret 3
+  end
+  m = mapnew fd 0 KSHM_B 3 1
+  c = fclose fd
+  put ksh_m 0 m
+  s0 = ksh_call 1
+
+  csz = up_code p_s64
+  if eq csz 0
+    ret 4
+  end
+  rc = upload_all_gpu
+  if ne rc 0
+    ret int rc
+  end
+  rc = run_gpu_and_dl csz
+  if ne rc 0
+    ostr s_fail
+    odec rc
+    ostr s_nl
+    oflush
+    ret int rc
+  end
+
+  bad = verify_bit_exact
+  ostr s_gpu
+  odec get stat_t 6
+  ostr s_chk
+  odec bad
+  ostr s_flt
+  ohex32 get stat_t 7
+  ostr s_nl
+  ostr s_s0
+  for j ulong 4
+    ohex32 ulong get c_gpu j
+    oput 32
+  end
+  ostr s_nl
+  oflush
+
+  if ne bad 0
+    ostr s_fail
+    odec 99
+    ostr s_nl
+    oflush
+    ret 99
+  end
+  if ne get stat_t 7 0
+    ret 98
+  end
+  ostr s_ok
+  oflush
+  ret 0
+end

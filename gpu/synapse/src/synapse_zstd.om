@@ -1,0 +1,1245 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/synapse_zstd.om -- Pure Seeded OM-2 RFC 8878 Zstandard Frame Decompressor
+note Zero C, zero libzstd, zero libc. Decodes CUDA 13.0 compressed fatbins (flags=0x40,
+note magic 0xFD2FB528): Raw/RLE/Compressed blocks, Huff0 1-stream & 4-stream literals
+note (direct 4-bit & FSE-compressed weights), FSE Predefined/RLE/Compressed/Repeat
+note sequence tables, repeat-offset state machine, and sliding-window LZ77 match copy.
+
+const ZSTD_MAGIC    ulong 0xfd2fb528
+const ZS_LIT_CAP    ulong 131072
+const ZS_IN_CAP     ulong 16777216
+const ZS_OUT_CAP    ulong 16777216
+
+note Global I/O & decoder workspace (.bss, single-threaded inside synapse_cudahost):
+global zs_in        uchar 16777216
+global zs_out       uchar 16777216
+global zs_lit       uchar 131072
+global zs_huf_sym   uchar 4096
+global zs_huf_nb    uchar 4096
+global zs_huf_log   ulong 1
+global zs_huf_valid ulong 1
+global zs_weights   uchar 260
+global zs_rcnt      ulong 16
+global zs_rstart    ulong 16
+
+note FSE tables: 0=LL (512 entries), 1=OF (512 entries), 2=ML (512 entries), 3=HuffFSE (128 entries)
+note Base offsets in zs_fse_*: 0->0, 1->512, 2->1024, 3->1536 (total 2048 entries)
+global zs_fse_sym   uchar 2048
+global zs_fse_nb    uchar 2048
+global zs_fse_base  uint  2048
+global zs_fse_log   ulong 4
+global zs_fse_ok    ulong 4
+global zs_norm      long  260
+global zs_next_st   ulong 260
+
+note Sequence baseline & extra-bits lookup tables (populated once by zs_init_tables)
+global zs_tabs_ok   ulong 1
+global zs_ll_base   uint  36
+global zs_ll_bits   uchar 36
+global zs_ml_base   uint  53
+global zs_ml_bits   uchar 53
+
+note Forward / Backward bitstream state & repeat offsets
+global zs_fbit      ulong 4
+note zs_fbit: 0=byte_start, 1=byte_lim, 2=bit_pos
+global zs_bbit      ulong 4
+note zs_bbit: 0=byte_start, 1=byte_lim, 2=bit_rem, 3=overflow
+global zs_rep       ulong 3
+global zs_st        ulong 8
+note zs_st: 0=in_pos, 1=in_lim, 2=out_pos, 3=out_cap, 4=lit_len, 5=lit_cur, 6=seq_cnt, 7=seq_mode
+
+fn zs_highbit v ulong to ulong
+  if eq v 0
+    ret 0
+  end
+  r = ulong 0
+  x = v
+  while gt x 1 bound 64
+    x = shr x 1
+    r = add r 1
+  end
+  ret r
+end
+
+fn zs_u16 off ulong to ulong
+  b0 = ulong get zs_in off
+  b1 = ulong get zs_in add off 1
+  ret or b0 shl b1 8
+end
+
+fn zs_u24 off ulong to ulong
+  b0 = zs_u16 off
+  b2 = ulong get zs_in add off 2
+  ret or b0 shl b2 16
+end
+
+fn zs_u32 off ulong to ulong
+  lo = zs_u16 off
+  hi = zs_u16 add off 2
+  ret or lo shl hi 16
+end
+
+fn zs_init_ll to void
+  for i ulong 16
+    put zs_ll_base i uint i
+    put zs_ll_bits i uchar 0
+  end
+  put zs_ll_bits 16 1
+  put zs_ll_bits 17 1
+  put zs_ll_bits 18 1
+  put zs_ll_bits 19 1
+  put zs_ll_bits 20 2
+  put zs_ll_bits 21 2
+  put zs_ll_bits 22 3
+  put zs_ll_bits 23 3
+  put zs_ll_bits 24 4
+  put zs_ll_bits 25 6
+  put zs_ll_bits 26 7
+  for k ulong 9
+    put zs_ll_bits add 27 k uchar add 8 k
+  end
+  acc = ulong 16
+  for j ulong 20
+    idx = add 16 j
+    put zs_ll_base idx uint acc
+    acc = add acc shl ulong 1 ulong get zs_ll_bits idx
+  end
+end
+
+fn zs_init_ml to void
+  for m ulong 32
+    put zs_ml_base m uint add m 3
+    put zs_ml_bits m uchar 0
+  end
+  put zs_ml_bits 32 1
+  put zs_ml_bits 33 1
+  put zs_ml_bits 34 1
+  put zs_ml_bits 35 1
+  put zs_ml_bits 36 2
+  put zs_ml_bits 37 2
+  put zs_ml_bits 38 3
+  put zs_ml_bits 39 3
+  put zs_ml_bits 40 4
+  put zs_ml_bits 41 4
+  put zs_ml_bits 42 5
+  put zs_ml_bits 43 7
+  for n ulong 9
+    put zs_ml_bits add 44 n uchar add 8 n
+  end
+  macc = ulong 35
+  for q ulong 21
+    midx = add 32 q
+    put zs_ml_base midx uint macc
+    macc = add macc shl ulong 1 ulong get zs_ml_bits midx
+  end
+end
+
+fn zs_init_tables to void
+  if ne get zs_tabs_ok 0 0
+    ret
+  end
+  zs_init_ll
+  zs_init_ml
+  put zs_tabs_ok 0 1
+end
+
+note === Forward Bitstream (for FSE NCount headers) ===
+fn zs_fb_peek nb ulong to ulong
+  if eq nb 0
+    ret 0
+  end
+  bp = get zs_fbit 2
+  by = add get zs_fbit 0 shr bp 3
+  lim = get zs_fbit 1
+  w = ulong 0
+  for i ulong 8
+    p = add by i
+    if lt p lim
+      b = ulong get zs_in p
+      w = or w shl b mul i 8
+    end
+  end
+  sh = and bp 7
+  msk = sub shl ulong 1 nb 1
+  ret and shr w sh msk
+end
+
+fn zs_fb_read nb ulong to ulong
+  v = zs_fb_peek nb
+  put zs_fbit 2 add get zs_fbit 2 nb
+  ret v
+end
+
+note === Backward Bitstream (for Huff0 & FSE sequences) ===
+fn zs_bb_init off ulong sz ulong to bool
+  if eq sz 0
+    ret false
+  end
+  if gt add off sz ZS_IN_CAP
+    ret false
+  end
+  last = ulong get zs_in sub add off sz 1
+  if eq last 0
+    ret false
+  end
+  hb = zs_highbit last
+  put zs_bbit 0 off
+  put zs_bbit 1 add off sz
+  put zs_bbit 2 add mul sub sz 1 8 hb
+  put zs_bbit 3 0
+  ret true
+end
+
+fn zs_bb_read nb ulong to ulong
+  if eq nb 0
+    ret 0
+  end
+  rem_b = get zs_bbit 2
+  if lt rem_b nb
+    v_pad = zs_bb_peek_top nb
+    put zs_bbit 2 0
+    put zs_bbit 3 1
+    ret v_pad
+  end
+  lo = sub rem_b nb
+  put zs_bbit 2 lo
+  by = add get zs_bbit 0 shr lo 3
+  lim = get zs_bbit 1
+  w = ulong 0
+  for i ulong 8
+    p = add by i
+    if lt p lim
+      b = ulong get zs_in p
+      w = or w shl b mul i 8
+    end
+  end
+  sh = and lo 7
+  msk = sub shl ulong 1 nb 1
+  ret and shr w sh msk
+end
+
+note Peek top `nb` bits of backward stream (zero-padded on the right if bit_rem < nb)
+fn zs_bb_peek_top nb ulong to ulong
+  rem_b = get zs_bbit 2
+  if eq rem_b 0
+    ret 0
+  end
+  if ge rem_b nb
+    lo = sub rem_b nb
+    by = add get zs_bbit 0 shr lo 3
+    lim = get zs_bbit 1
+    w = ulong 0
+    for i ulong 8
+      p = add by i
+      if lt p lim
+        b = ulong get zs_in p
+        w = or w shl b mul i 8
+      end
+    end
+    msk = sub shl ulong 1 nb 1
+    ret and shr w and lo 7 msk
+  end
+  by0 = get zs_bbit 0
+  lim0 = get zs_bbit 1
+  w0 = ulong 0
+  for j ulong 8
+    p0 = add by0 j
+    if lt p0 lim0
+      b0 = ulong get zs_in p0
+      w0 = or w0 shl b0 mul j 8
+    end
+  end
+  msk0 = sub shl ulong 1 rem_b 1
+  ret shl and w0 msk0 sub nb rem_b
+end
+
+note === FSE Table Builder & NCount Reader ===
+fn zs_fse_spread tbase ulong tsz ulong to void
+  msk = sub tsz 1
+  step = add add shr tsz 1 shr tsz 3 3
+  pos = ulong 0
+  ns = get zs_fbit 0
+  high = get zs_fbit 1
+  for s2 ulong ns bound 260
+    c2 = get zs_norm s2
+    if gt c2 0
+      for k ulong ulong c2 bound 512
+        put zs_fse_sym add tbase pos uchar s2
+        pos = and add pos step msk
+        while gt pos high bound 512
+          pos = and add pos step msk
+        end
+      end
+    end
+  end
+end
+
+fn zs_fse_finalize tbase ulong tsz ulong acc_log ulong to void
+  for u ulong tsz bound 512
+    sym = ulong get zs_fse_sym add tbase u
+    x = get zs_next_st sym
+    put zs_next_st sym add x 1
+    nb = sub acc_log zs_highbit x
+    put zs_fse_nb add tbase u uchar nb
+    bs = sub shl x nb tsz
+    put zs_fse_base add tbase u uint bs
+  end
+end
+
+fn zs_build_fse tid ulong acc_log ulong max_sym ulong to bool
+  if or lt acc_log 5 gt acc_log 9
+    ret false
+  end
+  tbase = mul tid 512
+  tsz = shl ulong 1 acc_log
+  high = sub tsz 1
+  ns = add max_sym 1
+
+  for s ulong ns bound 260
+    c = get zs_norm s
+    if eq c neg long 1
+      put zs_fse_sym add tbase high uchar s
+      if gt high 0
+        high = sub high 1
+      end
+      put zs_next_st s 1
+    else
+      if gt c 0
+        put zs_next_st s ulong c
+      else
+        put zs_next_st s 0
+      end
+    end
+  end
+
+  put zs_fbit 0 ns
+  put zs_fbit 1 high
+  zs_fse_spread tbase tsz
+  zs_fse_finalize tbase tsz acc_log
+
+  put zs_fse_log tid acc_log
+  put zs_fse_ok tid 1
+  ret true
+end
+
+fn zs_build_rle_fse tid ulong sym ulong to void
+  tbase = mul tid 512
+  put zs_fse_sym tbase uchar sym
+  put zs_fse_nb tbase uchar 0
+  put zs_fse_base tbase 0
+  put zs_fse_log tid 0
+  put zs_fse_ok tid 1
+end
+
+fn zs_ncount_val rem_u ulong to ulong
+  nb = add zs_highbit rem_u 1
+  low_max = sub sub shl ulong 1 nb 1 rem_u
+  v = zs_fb_peek nb
+  half = shl ulong 1 sub nb 1
+  vlow = and v sub half 1
+  if lt vlow low_max
+    put zs_fbit 2 add get zs_fbit 2 sub nb 1
+    ret vlow
+  end
+  put zs_fbit 2 add get zs_fbit 2 nb
+  if ge v half
+    ret sub v low_max
+  end
+  ret v
+end
+
+fn zs_read_ncount off ulong max_sym ulong to ulong
+  lim = get zs_st 1
+  if ge off lim
+    ret 0
+  end
+  for z ulong 260
+    put zs_norm z 0
+  end
+  put zs_fbit 0 off
+  put zs_fbit 1 lim
+  put zs_fbit 2 0
+  acc_log = add zs_fb_read 4 5
+  if gt acc_log 9
+    ret 0
+  end
+  rem_p = long add shl ulong 1 acc_log 1
+  sym = ulong 0
+  prev0 = false
+  while and gt rem_p 1 le sym max_sym bound 512
+    if prev0
+      run = zs_fb_read 2
+      sym = add sym run
+      while eq run 3 bound 128
+        run = zs_fb_read 2
+        sym = add sym run
+      end
+      if gt sym max_sym
+        break
+      end
+    end
+    cnt = sub long zs_ncount_val ulong rem_p 1
+    put zs_norm sym cnt
+    sym = add sym 1
+    prev0 = eq cnt 0
+    if eq cnt neg long 1
+      rem_p = sub rem_p 1
+    else
+      if gt cnt 0
+        rem_p = sub rem_p cnt
+      end
+    end
+  end
+  if ne rem_p 1
+    ret 0
+  end
+  bytes_read = shr add get zs_fbit 2 7 3
+  if gt add off bytes_read lim
+    ret 0
+  end
+  put zs_st 7 acc_log
+  ret bytes_read
+end
+
+fn zs_predef_ll to void
+  put zs_norm 0 4
+  put zs_norm 1 3
+  for i ulong 11
+    put zs_norm add 2 i 2
+  end
+  put zs_norm 13 1
+  put zs_norm 14 1
+  put zs_norm 15 1
+  for j ulong 9
+    put zs_norm add 16 j 2
+  end
+  put zs_norm 25 3
+  put zs_norm 26 2
+  for k ulong 5
+    put zs_norm add 27 k 1
+  end
+  for m ulong 4
+    put zs_norm add 32 m neg long 1
+  end
+  ok = zs_build_fse 0 6 35
+end
+
+fn zs_predef_of to void
+  for i ulong 6
+    put zs_norm i 1
+  end
+  put zs_norm 6 2
+  put zs_norm 7 2
+  put zs_norm 8 2
+  for j ulong 15
+    put zs_norm add 9 j 1
+  end
+  for k ulong 5
+    put zs_norm add 24 k neg long 1
+  end
+  ok = zs_build_fse 1 5 28
+end
+
+fn zs_predef_ml to void
+  put zs_norm 0 1
+  put zs_norm 1 4
+  put zs_norm 2 3
+  for i ulong 6
+    put zs_norm add 3 i 2
+  end
+  for j ulong 37
+    put zs_norm add 9 j 1
+  end
+  for k ulong 7
+    put zs_norm add 46 k neg long 1
+  end
+  ok = zs_build_fse 2 6 52
+end
+
+fn zs_build_predefined tid ulong to void
+  for z ulong 260
+    put zs_norm z 0
+  end
+  if eq tid 0
+    zs_predef_ll
+    ret
+  end
+  if eq tid 1
+    zs_predef_of
+    ret
+  end
+  zs_predef_ml
+end
+
+note === Huff0 Tree Decoder & Literal Stream Decoder ===
+fn zs_huff_fill tot_sym ulong tlog ulong to void
+  for s ulong tot_sym bound 260
+    ws = ulong get zs_weights s
+    if gt ws 0
+      len_e = shl ulong 1 sub ws 1
+      nb = sub add tlog 1 ws
+      st = get zs_rstart ws
+      for e ulong len_e bound 2048
+        idx = add st e
+        put zs_huf_sym idx uchar s
+        put zs_huf_nb idx uchar nb
+      end
+      put zs_rstart ws add st len_e
+    end
+  end
+end
+
+fn zs_build_huff nsym ulong to bool
+  for z ulong 16
+    put zs_rcnt z 0
+    put zs_rstart z 0
+  end
+  wsum = ulong 0
+  for i ulong nsym bound 260
+    w = ulong get zs_weights i
+    if gt w 11
+      ret false
+    end
+    if gt w 0
+      wsum = add wsum shl ulong 1 sub w 1
+      put zs_rcnt w add get zs_rcnt w 1
+    end
+  end
+  if eq wsum 0
+    ret false
+  end
+  tlog = add zs_highbit wsum 1
+  if gt tlog 11
+    ret false
+  end
+  tsz = shl ulong 1 tlog
+  rem_w = sub tsz wsum
+  if eq rem_w 0
+    ret false
+  end
+  if ne and rem_w sub rem_w 1 0
+    ret false
+  end
+  last_w = add zs_highbit rem_w 1
+  put zs_weights nsym uchar last_w
+  put zs_rcnt last_w add get zs_rcnt last_w 1
+
+  nxt = ulong 0
+  rw = ulong 1
+  while le rw tlog bound 16
+    put zs_rstart rw nxt
+    nxt = add nxt mul get zs_rcnt rw shl ulong 1 sub rw 1
+    rw = add rw 1
+  end
+  if ne nxt tsz
+    ret false
+  end
+
+  zs_huff_fill add nsym 1 tlog
+  put zs_huf_log 0 tlog
+  put zs_huf_valid 0 1
+  ret true
+end
+
+fn zs_huff_fse_loop alog ulong to ulong
+  st1 = zs_bb_read alog
+  st2 = zs_bb_read alog
+  nsym = ulong 0
+  while lt nsym 255 bound 256
+    put zs_weights nsym get zs_fse_sym add 1536 st1
+    nsym = add nsym 1
+    nb1 = ulong get zs_fse_nb add 1536 st1
+    eb1 = zs_bb_read nb1
+    st1 = add ulong get zs_fse_base add 1536 st1 eb1
+    if ne get zs_bbit 3 0
+      if lt nsym 255
+        put zs_weights nsym get zs_fse_sym add 1536 st2
+        nsym = add nsym 1
+      end
+      break
+    end
+
+    if ge nsym 255
+      break
+    end
+    put zs_weights nsym get zs_fse_sym add 1536 st2
+    nsym = add nsym 1
+    nb2 = ulong get zs_fse_nb add 1536 st2
+    eb2 = zs_bb_read nb2
+    st2 = add ulong get zs_fse_base add 1536 st2 eb2
+    if ne get zs_bbit 3 0
+      if lt nsym 255
+        put zs_weights nsym get zs_fse_sym add 1536 st1
+        nsym = add nsym 1
+      end
+      break
+    end
+  end
+  ret nsym
+end
+
+fn zs_read_huff_fse off ulong csz ulong to bool
+  old_lim = get zs_st 1
+  put zs_st 1 add off csz
+  nhdr = zs_read_ncount off 12
+  put zs_st 1 old_lim
+  if or eq nhdr 0 ge nhdr csz
+    ret false
+  end
+  alog = get zs_st 7
+  if gt alog 7
+    ret false
+  end
+  if not zs_build_fse 3 alog 12
+    ret false
+  end
+  if not zs_bb_init add off nhdr sub csz nhdr
+    ret false
+  end
+  if lt get zs_bbit 2 mul alog 2
+    ret false
+  end
+  ns = zs_huff_fse_loop alog
+  ret zs_build_huff ns
+end
+
+fn zs_read_huff_tree off ulong lim ulong to ulong
+  if ge off lim
+    ret 0
+  end
+  for z ulong 260
+    put zs_weights z uchar 0
+  end
+  hb = ulong get zs_in off
+  if ge hb 128
+    nsym = sub hb 127
+    nbytes = shr add nsym 1 1
+    if gt add add off 1 nbytes lim
+      ret 0
+    end
+    for i ulong nsym bound 256
+      b = ulong get zs_in add add off 1 shr i 1
+      if eq and i 1 0
+        put zs_weights i uchar shr b 4
+      else
+        put zs_weights i uchar and b 15
+      end
+    end
+    if not zs_build_huff nsym
+      ret 0
+    end
+    ret add 1 nbytes
+  end
+  if eq hb 0
+    ret 0
+  end
+  if gt add add off 1 hb lim
+    ret 0
+  end
+  if not zs_read_huff_fse add off 1 hb
+    ret 0
+  end
+  ret add 1 hb
+end
+
+fn zs_huff_dec_stream s_off ulong s_sz ulong to bool
+  out_end = get zs_st 6
+  out_pos = get zs_st 5
+  if not zs_bb_init s_off s_sz
+    ret false
+  end
+  tlog = get zs_huf_log 0
+  while lt out_pos out_end bound 131073
+    rem_b = get zs_bbit 2
+    if eq rem_b 0
+      break
+    end
+    code = zs_bb_peek_top tlog
+    nb = ulong get zs_huf_nb code
+    if or eq nb 0 gt nb rem_b
+      ret false
+    end
+    put zs_bbit 2 sub rem_b nb
+    put zs_lit out_pos get zs_huf_sym code
+    out_pos = add out_pos 1
+  end
+  if ne out_pos out_end
+    ret false
+  end
+  if ne get zs_bbit 2 0
+    ret false
+  end
+  put zs_st 5 out_pos
+  ret true
+end
+
+fn zs_decode_huff_streams pay_off ulong pay_sz ulong to bool
+  four_streams = ne get zs_st 7 0
+  regen = get zs_st 4
+  if or eq get zs_huf_valid 0 0 gt regen ZS_LIT_CAP
+    ret false
+  end
+  put zs_st 5 0
+  if not four_streams
+    put zs_st 6 regen
+    ret zs_huff_dec_stream pay_off pay_sz
+  end
+  if lt pay_sz 6
+    ret false
+  end
+  sz1 = zs_u16 pay_off
+  sz2 = zs_u16 add pay_off 2
+  sz3 = zs_u16 add pay_off 4
+  used = add add add 6 sz1 sz2 sz3
+  if gt used pay_sz
+    ret false
+  end
+  sz4 = sub pay_sz used
+  seg = shr add regen 3 2
+  e = seg
+  if gt e regen
+    e = regen
+  end
+  put zs_st 6 e
+  cur_o = add pay_off 6
+  if not zs_huff_dec_stream cur_o sz1
+    ret false
+  end
+  e = mul seg 2
+  if gt e regen
+    e = regen
+  end
+  put zs_st 6 e
+  cur_o = add cur_o sz1
+  if not zs_huff_dec_stream cur_o sz2
+    ret false
+  end
+  e = mul seg 3
+  if gt e regen
+    e = regen
+  end
+  put zs_st 6 e
+  cur_o = add cur_o sz2
+  if not zs_huff_dec_stream cur_o sz3
+    ret false
+  end
+  put zs_st 6 regen
+  cur_o = add cur_o sz3
+  ret zs_huff_dec_stream cur_o sz4
+end
+
+fn zs_decode_raw_rle_lit off ulong blk_end ulong to ulong
+  b0 = ulong get zs_in off
+  ltype = and b0 3
+  sfmt = and shr b0 2 3
+  hbytes = ulong 1
+  regen = shr b0 3
+  if eq sfmt 1
+    if gt add off 2 blk_end
+      ret 0
+    end
+    hbytes = ulong 2
+    u16v = zs_u16 off
+    regen = shr u16v 4
+  end
+  if eq sfmt 3
+    if gt add off 3 blk_end
+      ret 0
+    end
+    hbytes = ulong 3
+    u24v = zs_u24 off
+    regen = shr u24v 4
+  end
+  if gt regen ZS_LIT_CAP
+    ret 0
+  end
+  put zs_st 4 regen
+  if eq ltype 0
+    if gt add add off hbytes regen blk_end
+      ret 0
+    end
+    base = add off hbytes
+    for i ulong regen bound 131073
+      put zs_lit i get zs_in add base i
+    end
+    ret add hbytes regen
+  end
+  if gt add add off hbytes 1 blk_end
+    ret 0
+  end
+  rv = get zs_in add off hbytes
+  for j ulong regen bound 131073
+    put zs_lit j rv
+  end
+  ret add hbytes 1
+end
+
+fn zs_decode_literals off ulong blk_end ulong to ulong
+  if ge off blk_end
+    ret 0
+  end
+  b0 = ulong get zs_in off
+  ltype = and b0 3
+  if or eq ltype 0 eq ltype 1
+    ret zs_decode_raw_rle_lit off blk_end
+  end
+  sfmt = and shr b0 2 3
+  hbytes2 = ulong 3
+  regen2 = ulong 0
+  comp2 = ulong 0
+  u = ulong 0
+  put zs_st 7 1
+  if or eq sfmt 0 eq sfmt 1
+    if gt add off 3 blk_end
+      ret 0
+    end
+    u = zs_u24 off
+    regen2 = and shr u 4 1023
+    comp2 = and shr u 14 1023
+    if eq sfmt 0
+      put zs_st 7 0
+    end
+  end
+  if eq sfmt 2
+    if gt add off 4 blk_end
+      ret 0
+    end
+    hbytes2 = ulong 4
+    u = zs_u32 off
+    regen2 = and shr u 4 16383
+    comp2 = and shr u 18 16383
+  end
+  if eq sfmt 3
+    if gt add off 5 blk_end
+      ret 0
+    end
+    hbytes2 = ulong 5
+    u32v = zs_u32 off
+    b4 = ulong get zs_in add off 4
+    u = or u32v shl b4 32
+    regen2 = and shr u 4 262143
+    comp2 = and shr u 22 262143
+  end
+  tot = add hbytes2 comp2
+  if or gt add off tot blk_end gt regen2 ZS_LIT_CAP
+    ret 0
+  end
+  put zs_st 4 regen2
+  four_save = get zs_st 7
+  pay_off = add off hbytes2
+  if eq ltype 2
+    u = zs_read_huff_tree pay_off add pay_off comp2
+    if or eq u 0 ge u comp2
+      ret 0
+    end
+    pay_off = add pay_off u
+    comp2 = sub comp2 u
+  end
+  put zs_st 7 four_save
+  if not zs_decode_huff_streams pay_off comp2
+    ret 0
+  end
+  ret tot
+end
+
+note === Sequence Table Mode Setup & Execution ===
+fn zs_setup_seq_table off ulong tid ulong to ulong
+  mode = get zs_st 7
+  blk_end = get zs_st 1
+  max_sym = ulong 52
+  if eq tid 0
+    max_sym = ulong 35
+  end
+  if eq tid 1
+    max_sym = ulong 31
+  end
+  if eq mode 0
+    zs_build_predefined tid
+    ret off
+  end
+  if eq mode 1
+    if ge off blk_end
+      ret 0
+    end
+    zs_build_rle_fse tid ulong get zs_in off
+    ret add off 1
+  end
+  if eq mode 2
+    nb = zs_read_ncount off max_sym
+    if eq nb 0
+      ret 0
+    end
+    alog = get zs_st 7
+    if not zs_build_fse tid alog max_sym
+      ret 0
+    end
+    ret add off nb
+  end
+  if eq get zs_fse_ok tid 0
+    ret 0
+  end
+  ret off
+end
+
+fn zs_resolve_offset raw_off ulong ll ulong to ulong
+  if gt raw_off 3
+    real_o = sub raw_off 3
+    put zs_rep 2 get zs_rep 1
+    put zs_rep 1 get zs_rep 0
+    put zs_rep 0 real_o
+    ret real_o
+  end
+  idx = sub raw_off 1
+  if eq ll 0
+    idx = add idx 1
+  end
+  if eq idx 0
+    ret get zs_rep 0
+  end
+  real_o2 = ulong 0
+  if eq idx 3
+    if le get zs_rep 0 1
+      ret 0
+    end
+    real_o2 = sub get zs_rep 0 1
+  else
+    real_o2 = get zs_rep idx
+  end
+  if ge idx 2
+    put zs_rep 2 get zs_rep 1
+  end
+  if ge idx 1
+    put zs_rep 1 get zs_rep 0
+  end
+  put zs_rep 0 real_o2
+  ret real_o2
+end
+
+fn zs_copy_seq_lit ll ulong to void
+  op = get zs_st 2
+  lc = get zs_st 5
+  for i ulong ll bound 131073
+    b = get zs_lit add lc i
+    put zs_out add op i b
+  end
+  put zs_st 2 add op ll
+  put zs_st 5 add lc ll
+end
+
+fn zs_copy_seq_match ml ulong off_v ulong to void
+  op = get zs_st 2
+  ms = sub op off_v
+  for j ulong ml bound 131073
+    b = get zs_out add ms j
+    put zs_out add op j b
+  end
+  put zs_st 2 add op ml
+end
+
+fn zs_exec_one_seq ll ulong ml ulong to bool
+  off_v = get zs_st 7
+  out_pos = get zs_st 2
+  if gt add get zs_st 5 ll get zs_st 4
+    ret false
+  end
+  if gt add add out_pos ll ml get zs_st 3
+    ret false
+  end
+  zs_copy_seq_lit ll
+  out_pos = get zs_st 2
+  if or eq off_v 0 gt off_v out_pos
+    ret false
+  end
+  zs_copy_seq_match ml off_v
+  ret true
+end
+
+fn zs_step_seq to bool
+  ll_code = ulong get zs_fse_sym get zs_fbit 0
+  of_code = ulong get zs_fse_sym add 512 get zs_fbit 1
+  ml_code = ulong get zs_fse_sym add 1024 get zs_fbit 2
+
+  eb = zs_bb_read of_code
+  raw_off = add shl ulong 1 of_code eb
+  eb = zs_bb_read ulong get zs_ml_bits ml_code
+  ml = add ulong get zs_ml_base ml_code eb
+  eb = zs_bb_read ulong get zs_ll_bits ll_code
+  ll = add ulong get zs_ll_base ll_code eb
+
+  ro = zs_resolve_offset raw_off ll
+  put zs_st 7 ro
+  ret zs_exec_one_seq ll ml
+end
+
+fn zs_upd_seq_states to void
+  st_ll = get zs_fbit 0
+  st_of = get zs_fbit 1
+  st_ml = get zs_fbit 2
+  eb = zs_bb_read ulong get zs_fse_nb st_ll
+  put zs_fbit 0 add ulong get zs_fse_base st_ll eb
+  eb = zs_bb_read ulong get zs_fse_nb add 1024 st_ml
+  put zs_fbit 2 add ulong get zs_fse_base add 1024 st_ml eb
+  eb = zs_bb_read ulong get zs_fse_nb add 512 st_of
+  put zs_fbit 1 add ulong get zs_fse_base add 512 st_of eb
+end
+
+fn zs_run_seq_loop to bool
+  nseq = get zs_st 6
+  s0 = zs_bb_read get zs_fse_log 0
+  put zs_fbit 0 s0
+  s1 = zs_bb_read get zs_fse_log 1
+  put zs_fbit 1 s1
+  s2 = zs_bb_read get zs_fse_log 2
+  put zs_fbit 2 s2
+
+  for s ulong nseq bound 131073
+    if not zs_step_seq
+      ret false
+    end
+    if lt add s 1 nseq
+      zs_upd_seq_states
+    end
+  end
+  ret true
+end
+
+fn zs_copy_tail_lit to bool
+  rem_lit = sub get zs_st 4 get zs_st 5
+  out_pos = get zs_st 2
+  if gt add out_pos rem_lit get zs_st 3
+    ret false
+  end
+  lcur = get zs_st 5
+  for r ulong rem_lit bound 131073
+    put zs_out add out_pos r get zs_lit add lcur r
+  end
+  put zs_st 2 add out_pos rem_lit
+  ret true
+end
+
+fn zs_decode_compressed_block to bool
+  off = get zs_st 0
+  blk_end = get zs_st 1
+  lused = zs_decode_literals off blk_end
+  if eq lused 0
+    ret false
+  end
+  cur = add off lused
+  if ge cur blk_end
+    ret false
+  end
+  put zs_st 5 0
+
+  b0 = ulong get zs_in cur
+  cur = add cur 1
+  nseq = b0
+  if and ge b0 128 lt b0 255
+    if ge cur blk_end
+      ret false
+    end
+    nseq = add shl sub b0 128 8 ulong get zs_in cur
+    cur = add cur 1
+  end
+  if eq b0 255
+    if gt add cur 2 blk_end
+      ret false
+    end
+    u16v = zs_u16 cur
+    nseq = add u16v 0x7f00
+    cur = add cur 2
+  end
+
+  if gt nseq 0
+    if ge cur blk_end
+      ret false
+    end
+    modes = ulong get zs_in cur
+    cur = add cur 1
+    if ne and modes 3 0
+      ret false
+    end
+
+    put zs_st 7 and shr modes 6 3
+    cur = zs_setup_seq_table cur 0
+    if eq cur 0
+      ret false
+    end
+    put zs_st 7 and shr modes 4 3
+    cur = zs_setup_seq_table cur 1
+    if eq cur 0
+      ret false
+    end
+    put zs_st 7 and shr modes 2 3
+    cur = zs_setup_seq_table cur 2
+    if eq cur 0
+      ret false
+    end
+
+    if ge cur blk_end
+      ret false
+    end
+    if not zs_bb_init cur sub blk_end cur
+      ret false
+    end
+    put zs_st 6 nseq
+    if not zs_run_seq_loop
+      ret false
+    end
+  end
+  ret zs_copy_tail_lit
+end
+
+fn zs_copy_raw_block to bool
+  pos = get zs_st 0
+  bsz = get zs_st 1
+  op = get zs_st 2
+  if gt add op bsz get zs_st 3
+    ret false
+  end
+  for b ulong bsz bound 131073
+    put zs_out add op b get zs_in add pos b
+  end
+  put zs_st 2 add op bsz
+  ret true
+end
+
+fn zs_fill_rle_block rb uchar bsz ulong to bool
+  op2 = get zs_st 2
+  if gt add op2 bsz get zs_st 3
+    ret false
+  end
+  for b2 ulong bsz bound 131073
+    put zs_out add op2 b2 rb
+  end
+  put zs_st 2 add op2 bsz
+  ret true
+end
+
+fn zs_skip_frame_hdr src_off ulong lim ulong to ulong
+  fhd = ulong get zs_in add src_off 4
+  if ne and fhd 24 0
+    ret 0
+  end
+  fcs_flag = and shr fhd 6 3
+  single_seg = and shr fhd 5 1
+  did_flag = and fhd 3
+  pos = add src_off 5
+  if eq single_seg 0
+    pos = add pos 1
+  end
+  if eq did_flag 1
+    pos = add pos 1
+  end
+  if eq did_flag 2
+    pos = add pos 2
+  end
+  if eq did_flag 3
+    pos = add pos 4
+  end
+  if eq fcs_flag 0
+    if ne single_seg 0
+      pos = add pos 1
+    end
+  end
+  if eq fcs_flag 1
+    pos = add pos 2
+  end
+  if eq fcs_flag 2
+    pos = add pos 4
+  end
+  if eq fcs_flag 3
+    pos = add pos 8
+  end
+  if gt pos lim
+    ret 0
+  end
+  ret pos
+end
+
+note Decompress Zstd frame at zs_in[src_off .. src_off + src_len) into zs_out[0 .. out_n)
+fn zs_decompress src_off ulong src_len ulong to ulong
+  zs_init_tables
+  if lt src_len 9
+    ret 0
+  end
+  lim = add src_off src_len
+  if gt lim ZS_IN_CAP
+    ret 0
+  end
+  magic = zs_u32 src_off
+  if ne magic ZSTD_MAGIC
+    ret 0
+  end
+  cksum_flag = and shr ulong get zs_in add src_off 4 2 1
+  pos = zs_skip_frame_hdr src_off lim
+  if eq pos 0
+    ret 0
+  end
+
+  put zs_huf_valid 0 0
+  for fi ulong 4
+    put zs_fse_ok fi 0
+  end
+  put zs_rep 0 1
+  put zs_rep 1 4
+  put zs_rep 2 8
+  put zs_st 2 0
+  put zs_st 3 ZS_OUT_CAP
+
+  last = ulong 0
+  while eq last 0 bound 65536
+    if gt add pos 3 lim
+      ret 0
+    end
+    bh = zs_u24 pos
+    pos = add pos 3
+    last = and bh 1
+    btype = and shr bh 1 3
+    bsz = shr bh 3
+    if or eq btype 3 gt bsz ZS_LIT_CAP
+      ret 0
+    end
+    if eq btype 0
+      if gt add pos bsz lim
+        ret 0
+      end
+      put zs_st 0 pos
+      put zs_st 1 bsz
+      if not zs_copy_raw_block
+        ret 0
+      end
+      pos = add pos bsz
+    end
+    if eq btype 1
+      if gt add pos 1 lim
+        ret 0
+      end
+      if not zs_fill_rle_block get zs_in pos bsz
+        ret 0
+      end
+      pos = add pos 1
+    end
+    if eq btype 2
+      if gt add pos bsz lim
+        ret 0
+      end
+      put zs_st 0 pos
+      put zs_st 1 add pos bsz
+      if not zs_decode_compressed_block
+        ret 0
+      end
+      pos = add pos bsz
+    end
+  end
+
+  if ne cksum_flag 0
+    if gt add pos 4 lim
+      ret 0
+    end
+  end
+  if eq get zs_st 2 0
+    ret 0
+  end
+  ret get zs_st 2
+end

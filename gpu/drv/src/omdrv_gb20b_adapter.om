@@ -1,0 +1,408 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/omdrv_gb20b_adapter.om -- Unified Pure Seeded OM-2 GB20B Host Adapter (OMADP01).
+note Provides one fail-closed GB20B hardware interface (BAR0 MMIO, SMMUv3 DMA, Aegis 4-step
+note TLBI+SYNC fence, doorbell kick, and reset policy) with two swappable backends:
+note   1 = Linux userspace vfio-pci + ARM SMMUv3 (ADP_BACKEND_LINUX_VFIO)
+note   2 = Bare-metal SPARK.EFI / QEMU AArch64 EFI direct MMIO + SMMUv3 (ADP_BACKEND_BAREMETAL_EFI)
+note Dual OM-1/OM-2 compatible library unit (decimal literals only, zero C, zero NVRAM/SPI writes).
+note Linking host provides 6 transport hooks:
+note   adp_be_bar0_r32, adp_be_bar0_w32, adp_be_dma_map, adp_be_dma_unmap,
+note   adp_be_smmu_fence, adp_be_doorbell_ring.
+
+const ADP_BACKEND_LINUX_VFIO    ulong 1
+const ADP_BACKEND_BAREMETAL_EFI ulong 2
+const ADP_CAP_MAGIC             ulong 5714301938159472209
+const ADP_BAR0_SZ_GB20B         ulong 67108864
+const ADP_OFF_BOOT0             ulong 0
+const ADP_OFF_BOOT42            ulong 2560
+const ADP_VAL_BOOT0             ulong 464519329
+const ADP_VAL_BOOT42            ulong 465178624
+const ADP_OFF_DOORBELL_BASE     ulong 12255376
+const ADP_MAX_SLOTS             ulong 16
+const ADP_MAX_CHANS             ulong 8
+const ADP_PAGE_MASK             ulong 4095
+
+note Spark IOMMU Group 20 reserved MSI and ACPI IORT RMR carveouts (decimal; hex in notes):
+note   RESV0 MSI:  [0x08000000, 0x08100000)
+note   RESV1 RMR2: [0xa1600000, 0xb9800000)
+note   RESV2 RMR0: [0x280000000, 0x303000000)
+const ADP_RESV0_LO              ulong 134217728
+const ADP_RESV0_HI              ulong 135266304
+const ADP_RESV1_LO              ulong 2707423232
+const ADP_RESV1_HI              ulong 3112173568
+const ADP_RESV2_LO              ulong 10737418240
+const ADP_RESV2_HI              ulong 12935233536
+
+const ADP_SLOT_FREE             ulong 0
+const ADP_SLOT_MAPPED           ulong 1
+const ADP_SLOT_NEEDS_FENCE      ulong 2
+
+const ADP_OK                    ulong 0
+const ADP_ERR_BACKEND           ulong 39
+const ADP_ERR_BAD_CAP           ulong 40
+const ADP_ERR_MMIO_OOB          ulong 41
+const ADP_ERR_MMIO_RO           ulong 42
+const ADP_ERR_MMIO_ALIGN        ulong 43
+const ADP_ERR_DMA_BOUNDS        ulong 44
+const ADP_ERR_DMA_OVERLAP       ulong 45
+const ADP_ERR_CCA_WB            ulong 46
+const ADP_ERR_IDENT             ulong 47
+const ADP_ERR_UAF_UNFENCED      ulong 48
+const ADP_ERR_RESET_FORBID      ulong 49
+const ADP_ERR_NO_DMA            ulong 50
+const ADP_ERR_CHAN_OOB          ulong 51
+const ADP_ERR_BACKEND_FAIL      ulong 52
+const ADP_ERR_NOT_INIT          ulong 53
+
+note adp_cfg layout:
+note  0=init, 1=backend, 2=bar0_base, 3=bar0_size, 4=cca_mode, 5=nvram_writes,
+note  6=ident_ok, 7=tlbi_gen, 8=doorbell_seq, 9=dma_maps, 10=dma_unmaps,
+note  11=mmio_rds, 12=mmio_wrs, 13=rejected, 14=active_slots, 15=last_err
+global adp_cfg                  ulong 16
+global adp_slot_iova            ulong 16
+global adp_slot_pa              ulong 16
+global adp_slot_sz              ulong 16
+global adp_slot_state           ulong 16
+global adp_r32_val              ulong 1
+
+fn adp_fail code ulong to ulong
+  put adp_cfg 13 add get adp_cfg 13 ulong 1
+  put adp_cfg 15 code
+  ret code
+end
+
+fn adp_span_overlaps a ulong asz ulong b ulong bsz ulong to ulong
+  if or eq asz ulong 0 eq bsz ulong 0
+    ret ulong 0
+  end
+  aend = add a asz
+  bend = add b bsz
+  if or lt aend a lt bend b
+    ret ulong 1
+  end
+  if le aend b
+    ret ulong 0
+  end
+  if le bend a
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+fn adp_hits_reserved iova ulong sz ulong to ulong
+  r0 = sub ADP_RESV0_HI ADP_RESV0_LO
+  if ne adp_span_overlaps iova sz ADP_RESV0_LO r0 ulong 0
+    ret ulong 1
+  end
+  r1 = sub ADP_RESV1_HI ADP_RESV1_LO
+  if ne adp_span_overlaps iova sz ADP_RESV1_LO r1 ulong 0
+    ret ulong 1
+  end
+  r2 = sub ADP_RESV2_HI ADP_RESV2_LO
+  if ne adp_span_overlaps iova sz ADP_RESV2_LO r2 ulong 0
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+fn gb20b_adp_reset_state to void
+  i = ulong 0
+  while lt i ulong 16 bound 16
+    put adp_cfg i ulong 0
+    put adp_slot_iova i ulong 0
+    put adp_slot_pa i ulong 0
+    put adp_slot_sz i ulong 0
+    put adp_slot_state i ulong 0
+    i = add i ulong 1
+  end
+  put adp_r32_val 0 ulong 0
+end
+
+fn gb20b_adp_init backend ulong bar0_base ulong bar0_size ulong cap_token ulong cca_mode ulong to ulong
+  gb20b_adp_reset_state
+  if ne cap_token ADP_CAP_MAGIC
+    ret adp_fail ADP_ERR_BAD_CAP
+  end
+  if and ne backend ADP_BACKEND_LINUX_VFIO ne backend ADP_BACKEND_BAREMETAL_EFI
+    ret adp_fail ADP_ERR_BACKEND
+  end
+  if or eq bar0_base ulong 0 ne and bar0_base ADP_PAGE_MASK ulong 0
+    ret adp_fail ADP_ERR_MMIO_ALIGN
+  end
+  if or lt bar0_size ulong 4096 gt bar0_size ADP_BAR0_SZ_GB20B
+    ret adp_fail ADP_ERR_MMIO_OOB
+  end
+  if ne and bar0_size ADP_PAGE_MASK ulong 0
+    ret adp_fail ADP_ERR_MMIO_ALIGN
+  end
+  if ne cca_mode ulong 0
+    ret adp_fail ADP_ERR_CCA_WB
+  end
+  put adp_cfg 0 ulong 1
+  put adp_cfg 1 backend
+  put adp_cfg 2 bar0_base
+  put adp_cfg 3 bar0_size
+  put adp_cfg 4 cca_mode
+  put adp_cfg 5 ulong 0
+  ret ADP_OK
+end
+
+fn gb20b_adp_bar0_r32 off ulong to ulong
+  if eq get adp_cfg 0 ulong 0
+    ret adp_fail ADP_ERR_NOT_INIT
+  end
+  if ne and off ulong 3 ulong 0
+    ret adp_fail ADP_ERR_MMIO_ALIGN
+  end
+  end_off = add off ulong 4
+  if or lt end_off off gt end_off get adp_cfg 3
+    ret adp_fail ADP_ERR_MMIO_OOB
+  end
+  be = get adp_cfg 1
+  val = adp_be_bar0_r32 be off
+  put adp_r32_val 0 val
+  put adp_cfg 11 add get adp_cfg 11 ulong 1
+  ret ADP_OK
+end
+
+fn gb20b_adp_last_r32 to ulong
+  ret get adp_r32_val 0
+end
+
+fn gb20b_adp_bar0_w32 off ulong val ulong to ulong
+  if eq get adp_cfg 0 ulong 0
+    ret adp_fail ADP_ERR_NOT_INIT
+  end
+  if ne and off ulong 3 ulong 0
+    ret adp_fail ADP_ERR_MMIO_ALIGN
+  end
+  end_off = add off ulong 4
+  if or lt end_off off gt end_off get adp_cfg 3
+    ret adp_fail ADP_ERR_MMIO_OOB
+  end
+  if or eq off ADP_OFF_BOOT0 eq off ADP_OFF_BOOT42
+    ret adp_fail ADP_ERR_MMIO_RO
+  end
+  be = get adp_cfg 1
+  rc = adp_be_bar0_w32 be off val
+  if ne rc ADP_OK
+    ret adp_fail ADP_ERR_BACKEND_FAIL
+  end
+  put adp_cfg 12 add get adp_cfg 12 ulong 1
+  ret ADP_OK
+end
+
+fn gb20b_adp_verify_identity to ulong
+  rc0 = gb20b_adp_bar0_r32 ADP_OFF_BOOT0
+  if ne rc0 ADP_OK
+    ret rc0
+  end
+  b0 = gb20b_adp_last_r32
+  rc1 = gb20b_adp_bar0_r32 ADP_OFF_BOOT42
+  if ne rc1 ADP_OK
+    ret rc1
+  end
+  b42 = gb20b_adp_last_r32
+  if or ne b0 ADP_VAL_BOOT0 ne b42 ADP_VAL_BOOT42
+    ret adp_fail ADP_ERR_IDENT
+  end
+  put adp_cfg 6 ulong 1
+  ret ADP_OK
+end
+
+fn adp_check_dma_disjoint slot ulong iova ulong sz ulong to ulong
+  i = ulong 0
+  while lt i ADP_MAX_SLOTS bound 16
+    st = get adp_slot_state i
+    if ne st ADP_SLOT_FREE
+      if eq i slot
+        ret ADP_ERR_DMA_OVERLAP
+      end
+      if ne adp_span_overlaps iova sz get adp_slot_iova i get adp_slot_sz i ulong 0
+        ret ADP_ERR_DMA_OVERLAP
+      end
+    end
+    i = add i ulong 1
+  end
+  ret ADP_OK
+end
+
+fn adp_dma_bounds_ok iova ulong pa ulong sz ulong to ulong
+  if eq sz ulong 0
+    ret ulong 0
+  end
+  if ne and iova ADP_PAGE_MASK ulong 0
+    ret ulong 0
+  end
+  if ne and pa ADP_PAGE_MASK ulong 0
+    ret ulong 0
+  end
+  if ne and sz ADP_PAGE_MASK ulong 0
+    ret ulong 0
+  end
+  e_iova = add iova sz
+  if le e_iova iova
+    ret ulong 0
+  end
+  e_pa = add pa sz
+  if le e_pa pa
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+fn gb20b_adp_dma_map slot ulong iova ulong pa ulong sz ulong is_wb ulong to ulong
+  if eq get adp_cfg 0 ulong 0
+    ret adp_fail ADP_ERR_NOT_INIT
+  end
+  if ge slot ADP_MAX_SLOTS
+    ret adp_fail ADP_ERR_DMA_BOUNDS
+  end
+  if eq adp_dma_bounds_ok iova pa sz ulong 0
+    ret adp_fail ADP_ERR_DMA_BOUNDS
+  end
+  if ne is_wb ulong 0
+    ret adp_fail ADP_ERR_CCA_WB
+  end
+  if ne adp_hits_reserved iova sz ulong 0
+    ret adp_fail ADP_ERR_DMA_OVERLAP
+  end
+  dc = adp_check_dma_disjoint slot iova sz
+  if ne dc ADP_OK
+    ret adp_fail dc
+  end
+  rc = adp_be_dma_map get adp_cfg 1 slot iova pa sz
+  if ne rc ADP_OK
+    ret adp_fail ADP_ERR_BACKEND_FAIL
+  end
+  put adp_slot_iova slot iova
+  put adp_slot_pa slot pa
+  put adp_slot_sz slot sz
+  put adp_slot_state slot ADP_SLOT_MAPPED
+  put adp_cfg 9 add get adp_cfg 9 ulong 1
+  put adp_cfg 14 add get adp_cfg 14 ulong 1
+  ret ADP_OK
+end
+
+fn gb20b_adp_dma_unmap_only slot ulong to ulong
+  if eq get adp_cfg 0 ulong 0
+    ret adp_fail ADP_ERR_NOT_INIT
+  end
+  if ge slot ADP_MAX_SLOTS
+    ret adp_fail ADP_ERR_DMA_BOUNDS
+  end
+  if ne get adp_slot_state slot ADP_SLOT_MAPPED
+    ret adp_fail ADP_ERR_NO_DMA
+  end
+  be = get adp_cfg 1
+  rc = adp_be_dma_unmap be slot get adp_slot_iova slot get adp_slot_sz slot
+  if ne rc ADP_OK
+    ret adp_fail ADP_ERR_BACKEND_FAIL
+  end
+  put adp_slot_state slot ADP_SLOT_NEEDS_FENCE
+  put adp_cfg 10 add get adp_cfg 10 ulong 1
+  ret ADP_OK
+end
+
+fn gb20b_adp_smmu_fence_slot slot ulong to ulong
+  if eq get adp_cfg 0 ulong 0
+    ret adp_fail ADP_ERR_NOT_INIT
+  end
+  if ge slot ADP_MAX_SLOTS
+    ret adp_fail ADP_ERR_DMA_BOUNDS
+  end
+  if ne get adp_slot_state slot ADP_SLOT_NEEDS_FENCE
+    ret adp_fail ADP_ERR_NO_DMA
+  end
+  be = get adp_cfg 1
+  rc = adp_be_smmu_fence be slot get adp_slot_iova slot get adp_slot_sz slot
+  if ne rc ADP_OK
+    ret adp_fail ADP_ERR_BACKEND_FAIL
+  end
+  put adp_cfg 7 add get adp_cfg 7 ulong 1
+  put adp_slot_iova slot ulong 0
+  put adp_slot_pa slot ulong 0
+  put adp_slot_sz slot ulong 0
+  put adp_slot_state slot ADP_SLOT_FREE
+  if gt get adp_cfg 14 ulong 0
+    put adp_cfg 14 sub get adp_cfg 14 ulong 1
+  end
+  ret ADP_OK
+end
+
+fn gb20b_adp_dma_release_unfenced slot ulong to ulong
+  if eq get adp_cfg 0 ulong 0
+    ret adp_fail ADP_ERR_NOT_INIT
+  end
+  if ge slot ADP_MAX_SLOTS
+    ret adp_fail ADP_ERR_DMA_BOUNDS
+  end
+  st = get adp_slot_state slot
+  if eq st ADP_SLOT_NEEDS_FENCE
+    ret adp_fail ADP_ERR_UAF_UNFENCED
+  end
+  if eq st ADP_SLOT_MAPPED
+    ret adp_fail ADP_ERR_UAF_UNFENCED
+  end
+  ret ADP_OK
+end
+
+fn gb20b_adp_dma_unmap_fence slot ulong to ulong
+  r1 = gb20b_adp_dma_unmap_only slot
+  if ne r1 ADP_OK
+    ret r1
+  end
+  ret gb20b_adp_smmu_fence_slot slot
+end
+
+fn gb20b_adp_doorbell_ring chan_id ulong kick_val ulong to ulong
+  if eq get adp_cfg 0 ulong 0
+    ret adp_fail ADP_ERR_NOT_INIT
+  end
+  if eq get adp_cfg 6 ulong 0
+    ret adp_fail ADP_ERR_IDENT
+  end
+  if ge chan_id ADP_MAX_CHANS
+    ret adp_fail ADP_ERR_CHAN_OOB
+  end
+  if eq get adp_cfg 14 ulong 0
+    ret adp_fail ADP_ERR_NO_DMA
+  end
+  off = add ADP_OFF_DOORBELL_BASE mul chan_id ulong 4
+  be = get adp_cfg 1
+  rc = adp_be_doorbell_ring be chan_id off kick_val
+  if ne rc ADP_OK
+    ret adp_fail ADP_ERR_BACKEND_FAIL
+  end
+  put adp_cfg 8 add get adp_cfg 8 ulong 1
+  ret ADP_OK
+end
+
+fn gb20b_adp_reset_check reset_kind ulong to ulong
+  if eq reset_kind ulong 0
+    ret ADP_OK
+  end
+  ret adp_fail ADP_ERR_RESET_FORBID
+end
+
+fn adp_fnv_mix h ulong v ulong to ulong
+  x = xor h v
+  ret mul x ulong 1099511628211
+end
+
+fn gb20b_adp_workload_digest to ulong
+  h = ulong 14695981039346656037
+  h = adp_fnv_mix h get adp_cfg 3
+  h = adp_fnv_mix h get adp_cfg 4
+  h = adp_fnv_mix h get adp_cfg 5
+  h = adp_fnv_mix h get adp_cfg 6
+  h = adp_fnv_mix h get adp_cfg 7
+  h = adp_fnv_mix h get adp_cfg 8
+  h = adp_fnv_mix h get adp_cfg 9
+  h = adp_fnv_mix h get adp_cfg 10
+  h = adp_fnv_mix h get adp_cfg 11
+  h = adp_fnv_mix h get adp_cfg 12
+  h = adp_fnv_mix h get adp_cfg 13
+  h = adp_fnv_mix h get adp_cfg 14
+  ret h
+end

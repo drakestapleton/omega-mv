@@ -1,0 +1,264 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/ggml_omega_unit.om: Pure seeded OM-2 function-mode ABI v2 unit for
+note the zero-touch llama.cpp / GGML optimizer backend plugin (-DGGML_OMEGA=ON).
+note
+note Exports (bound via bridge/native.om as omega2_<name>):
+note   1. ggml_arboris_observe : Zero-drift Arboris KV-block / MoE expert co-activation
+note                             observer operating exclusively on caller-owned table.
+note   2. ggml_arboris_predict : Pure read-only Arboris next-step prefetch predictor
+note                             writing up to 16 IDs into isolated out uint 16 buffer.
+note   3. ggml_q8_dot_i32      : Contract-verified exact integer Q8 dot-product kernel
+note                             matching ggml_vec_dot_q8_0_q8_0 inner int8 accumulation.
+note   4. ggml_rmsnorm_f32_bits: Exact IEEE-754 binary32 RMSNorm kernel over f32 bit
+note                             patterns with requires non-zero length contract (Trap 9).
+note   5. ggml_tile_admit      : Static zero-OOM KV-cache + scratch admission verifier.
+om2
+
+const GGML_NONE uint 0xffffffff
+
+note ---- 1. Zero-Drift Arboris KV-Block & MoE Expert Co-Activation Prefetcher ----
+note cfg[0]=n_items (1..65535), cfg[1]=n_slots (1..64), cfg[2]=top_k_pred (1..16), cfg[3]=decay_at (>=2)
+note Table word packing: (count << 16) | target_id in uint.
+
+fn ggml_pack_edge cnt ulong tgt ulong to uint
+ret or shl uint cnt 16 uint tgt
+end
+
+fn ggml_halve_row table edit uint * base ulong n_slots ulong to void
+for h ulong n_slots bound 65
+idx = add base h
+e = get table idx
+c = ulong shr e 16
+if gt c 1
+put table idx ggml_pack_edge shr c 1 ulong and e 65535
+else
+put table idx 0
+end
+end
+end
+
+fn ggml_insert_edge table edit uint * base ulong n_slots ulong tgt ulong decay_at ulong to void
+empty_i = n_slots
+min_i = ulong 0
+min_c = ulong 0xffffffff
+for h ulong n_slots bound 65
+e = get table add base h
+c = ulong shr e 16
+if eq c 0
+if eq empty_i n_slots
+empty_i = h
+end
+else
+if eq ulong and e 65535 tgt
+nc = add c 1
+put table add base h ggml_pack_edge nc tgt
+if ge nc decay_at
+ggml_halve_row table base n_slots
+end
+ret
+end
+if lt c min_c
+min_c = c
+min_i = h
+end
+end
+end
+if lt empty_i n_slots
+put table add base empty_i ggml_pack_edge 1 tgt
+ret
+end
+nc = add min_c 1
+put table add base min_i ggml_pack_edge nc tgt
+if ge nc decay_at
+ggml_halve_row table base n_slots
+end
+end
+
+export fn ggml_arboris_observe table edit uint * cfg view ulong 4 prev_id ulong cur_ids view uint * to ulong
+requires gt get cfg 0 0
+requires le get cfg 0 65535
+requires gt get cfg 1 0
+requires le get cfg 1 64
+requires ge get cfg 3 2
+requires lt prev_id get cfg 0
+requires ge len table mul get cfg 0 get cfg 1
+n_items = get cfg 0
+n_slots = get cfg 1
+decay_at = get cfg 3
+base = mul prev_id n_slots
+updated = ulong 0
+for j ulong len cur_ids bound 256
+tgt = ulong get cur_ids j
+if lt tgt n_items
+ggml_insert_edge table base n_slots tgt decay_at
+updated = add updated 1
+end
+end
+ret updated
+end
+
+fn ggml_cand_add cand edit ulong 33 tgt ulong sc ulong to void
+n = get cand 32
+for k ulong n bound 17
+if eq get cand k tgt
+put cand add 16 k add get cand add 16 k sc
+ret
+end
+end
+if lt n 16
+put cand n tgt
+put cand add 16 n sc
+put cand 32 add n 1
+ret
+end
+min_k = ulong 0
+for k ulong 16
+if lt get cand add 16 k get cand add 16 min_k
+min_k = k
+end
+end
+if gt sc get cand add 16 min_k
+put cand min_k tgt
+put cand add 16 min_k sc
+end
+end
+
+fn ggml_scan_row table view uint * cfg view ulong 4 src ulong cand edit ulong 33 to void
+if ge src get cfg 0
+ret
+end
+base = mul src get cfg 1
+for h ulong get cfg 1 bound 65
+e = get table add base h
+c = ulong shr e 16
+if gt c 0
+tgt = ulong and e 65535
+if lt tgt get cfg 0
+ggml_cand_add cand tgt c
+end
+end
+end
+end
+
+fn ggml_cand_select cand edit ulong 33 want ulong pred edit uint 16 to ulong
+n = get cand 32
+out_n = n
+if gt out_n want
+out_n = want
+end
+for p ulong out_n bound 17
+best = ulong 0
+best_sc = ulong 0
+for k ulong n bound 17
+sc = get cand add 16 k
+if gt sc best_sc
+best_sc = sc
+best = k
+end
+end
+if eq best_sc 0
+ret p
+end
+put pred p uint get cand best
+put cand add 16 best 0
+end
+ret out_n
+end
+
+export fn ggml_arboris_predict table view uint * cfg view ulong 4 cur_ids view uint * pred out uint 16 to ulong
+requires gt get cfg 0 0
+requires le get cfg 0 65535
+requires gt get cfg 1 0
+requires le get cfg 1 64
+requires gt get cfg 2 0
+requires le get cfg 2 16
+requires ge len table mul get cfg 0 get cfg 1
+cand = new ulong 33 0
+for i ulong len cur_ids bound 256
+ggml_scan_row table cfg ulong get cur_ids i cand
+end
+for p ulong 16
+put pred p GGML_NONE
+end
+ret ggml_cand_select cand get cfg 2 pred
+end
+
+note ---- 2. Contract-Verified Exact Q8 Integer Dot Product ----
+note Exact signed i8 * i8 -> i64 accumulation bounded to <= 65536 elements
+note (max magnitude 65536 * 128 * 128 = 1073741824 <= INT32_MAX: zero overflow UB).
+
+export fn ggml_q8_dot_i32 a view byte * b view byte * to long
+requires gt len a 0
+requires eq len a len b
+requires le len a 65536
+n = len a
+acc = long 0
+for i ulong n bound 65537
+acc = add acc mul long get a i long get b i
+end
+ret acc
+end
+
+note ---- 3. Exact IEEE-754 binary32 RMSNorm over f32 Bit Patterns ----
+note Computes sum_sq in f64, mean = f32(sum_sq / f64(n)), scale = 1.0f / fsqrt(mean + eps),
+note writes bitcast_u32(src[i] * scale) into dst[i], and returns bitcast_u32(scale).
+
+export fn ggml_rmsnorm_f32_bits src view uint * dst edit uint * eps_bits ulong to ulong
+requires gt len src 0
+requires eq len src len dst
+requires le len src 65536
+requires le eps_bits 4294967295
+n = len src
+sum = f64 0.0
+for i ulong n bound 65537
+xd = f64 bitcast f32 get src i
+sum = add sum mul xd xd
+end
+mean = f32 div sum f64 n
+eps = bitcast f32 uint eps_bits
+scale = div f32 1.0 fsqrt add mean eps
+for i ulong n bound 65537
+y = mul bitcast f32 get src i scale
+put dst i bitcast uint y
+end
+ret ulong bitcast uint scale
+end
+
+note ---- 4. Static Zero-OOM Workspace & Tile Admission Verifier ----
+note Verifies kv_bytes = 2 * n_layers * n_tokens * n_embd * elem_bytes and
+note kv_bytes + scratch_bytes <= budget_bytes using overflow-free division guards.
+note Returns: 0=ADMIT, 1=KV_OVERFLOW_OR_EXCEEDS_BUDGET, 2=SCRATCH_EXCEEDS_BUDGET,
+note          3=TOTAL_EXCEEDS_BUDGET. Traps 9 (REQUIRES) on zero dims or invalid elem_bytes.
+
+export fn ggml_tile_admit n_tokens ulong n_embd ulong n_layers ulong elem_bytes ulong scratch_bytes ulong budget_bytes ulong to ulong
+requires gt n_tokens 0
+requires gt n_embd 0
+requires gt n_layers 0
+requires gt elem_bytes 0
+requires le elem_bytes 4
+requires eq and elem_bytes sub elem_bytes 1 0
+requires gt budget_bytes 0
+if gt n_tokens div budget_bytes elem_bytes
+ret 1
+end
+tok_bytes = mul n_tokens elem_bytes
+if gt n_embd div budget_bytes tok_bytes
+ret 1
+end
+row_bytes = mul tok_bytes n_embd
+if gt n_layers div budget_bytes row_bytes
+ret 1
+end
+half_kv = mul row_bytes n_layers
+if gt half_kv div budget_bytes 2
+ret 1
+end
+kv_bytes = mul half_kv 2
+if gt scratch_bytes budget_bytes
+ret 2
+end
+if gt kv_bytes sub budget_bytes scratch_bytes
+ret 3
+end
+ret 0
+end

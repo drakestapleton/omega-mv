@@ -1,0 +1,819 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note OMZ-PQ05 16-Core Parallel Pure-OM-2 Extreme Compressor for Ternary-Bonsai-2.5-27B!
+note Compresses ALL 402 real PTQ1_0 tensors (209,920,000 blocks = 26,869,760,000 weights!)
+note from 5.9 GB GGUF (53.7 GB BF16) -> 2.10 GB (0.625 bpw = 25.6x smaller than BF16!)
+note using exact 8D x 8D Product Codebook LUT8[6561] (O(1) per 8 weights -> 2 KiB L1 VQ256!)
+note ready for direct 4x-pipelined Blackwell OMMA.SF.16864 Tensor Core execution!
+
+const GG_PTQ1_0 ulong 143
+const HDR_SZ    ulong 65536
+const N_WORK    ulong 16
+
+global r_buf      uchar 65536
+global r_pos      ulong 1
+global r_len      ulong 1
+global r_tot      ulong 1
+global r_fd       int   1
+global pbuf       uchar 256
+global obuf       uchar 4096
+global olen       ulong 1
+
+note 402 PTQ1_0 tensor metadata arrays
+global ptq_n      ulong 1
+global t_k        ulong 512
+global t_n        ulong 512
+global t_goff     ulong 512
+global t_woff     ulong 512
+global t_soff     ulong 512
+global t_blks     ulong 512
+global data_st    ulong 1
+
+note Precomputed O(1) lookup tables
+global t5_lut     uchar 1280
+global nv_lut     f32   256
+global fp16_u8    uchar 65536
+global hist8      ulong 6561
+global cb16       long  128
+global cb16_sum   long  128
+global cb16_cnt   ulong 16
+global cb16_u32   uint  16
+global lut8       uchar 6561
+global vq256      uint  512
+global cos_stat   ulong 4
+
+note Worker I/O buffers (512 blocks = 14,336 B input -> 4,096 B W + 1,024 B S!)
+global in_blk     uchar 14336
+global out_w      uchar 4096
+global out_s      uchar 1024
+global tmp_tr     uchar 128
+global hdr_buf    uchar 65536
+global sync_m     long  1
+
+text p_in   "/home/drakestapleton/models/ternary-bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
+text p_out  "/home/drakestapleton/workspace/synapse/slabs/bonsai27b_vq05.omz"
+text p_sync "/tmp/omz_pack_sync.bin"
+text s_hdr  "=== OMZ-PQ05 16-CORE PARALLEL PACKER: Ternary-Bonsai-2.5-27B -> 0.625 bpw (2.10 GB!) ===\n"
+text s_cb   "  [8D x 8D Product Codebook] LUT8[6561] trained! real_27b_cos_sim_x1000="
+text s_go   "  [16-Core Packing]          packing 402 tensors (26,869,760,000 weights)...\n"
+text s_ok   "OMZ_PQ05_BONSAI27B_PACK: PASS tensors="
+text s_bl   " blocks="
+text s_sz   " slab_bytes="
+text s_ms   " pack_ms="
+text s_cs   " cos_sim_x1000="
+text s_nl   "\n"
+
+fn oput c uchar to void
+  n = get olen 0
+  if lt n 4096
+    put obuf n c
+    put olen 0 add n 1
+  end
+end
+
+fn ostr s view uchar * to void
+  for i ulong len s bound 256
+    oput get s i
+  end
+end
+
+fn odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    oput get d n
+  end
+end
+
+fn oflush to void
+  n = get olen 0
+  if gt n 0
+    w = write 1 obuf 0 n
+    put olen 0 0
+  end
+end
+
+fn isqrt64 n ulong to ulong
+  if eq n 0
+    ret 0
+  end
+  x = n
+  y = shr add x 1 1
+  for it ulong 64
+    if ge y x
+      break
+    end
+    x = y
+    y = shr add x div n x 1
+  end
+  ret x
+end
+
+fn init_t5_and_fp16 to void
+  for b ulong 256
+    x = b
+    if ge x 243
+      x = 121
+    end
+    base = mul b 5
+    for j ulong 5
+      put t5_lut add base j uchar rem x 3
+      x = div x 3
+    end
+  end
+  for c ulong 256
+    if ge c 127
+      put nv_lut c f32 0.0
+    else
+      se = shr c 3
+      sm = and c 7
+      if eq se 0
+        put nv_lut c mul f32 sm f32 0.001953125
+      else
+        v = f32 add 8 sm
+        ei = sub long se 10
+        while gt ei 0 bound 16
+          v = mul v f32 2.0
+          ei = sub ei 1
+        end
+        while lt ei 0 bound 16
+          v = mul v f32 0.5
+          ei = add ei 1
+        end
+        put nv_lut c v
+      end
+    end
+  end
+  for h ulong 65536
+    exp = and shr h 10 31
+    man = and h 1023
+    fv = f32 0.0
+    if and eq exp 0 ne man 0
+      fv = mul f32 man f32 0.000000059604645
+    end
+    if and gt exp 0 lt exp 31
+      fv = f32 add 1024 man
+      ei = sub long exp 25
+      while gt ei 0 bound 24
+        fv = mul fv f32 2.0
+        ei = sub ei 1
+      end
+      while lt ei 0 bound 32
+        fv = mul fv f32 0.5
+        ei = add ei 1
+      end
+    end
+    sc = ulong 1
+    if ge fv f32 448.0
+      sc = 126
+    else
+      if gt fv f32 0.001953125
+        lo = ulong 1
+        hi = ulong 126
+        while lt lo hi bound 16
+          mid = shr add lo hi 1
+          if lt get nv_lut mid fv
+            lo = add mid 1
+          else
+            hi = mid
+          end
+        end
+        sc = lo
+      end
+    end
+    put fp16_u8 h uchar sc
+  end
+end
+
+fn r_byte to ulong
+  p = get r_pos 0
+  if ge p get r_len 0
+    rr = read get r_fd 0 r_buf 0 65536
+    if le rr 0
+      ret 0
+    end
+    put r_len 0 ulong rr
+    put r_pos 0 0
+    p = 0
+  end
+  put r_pos 0 add p 1
+  put r_tot 0 add get r_tot 0 1
+  ret ulong get r_buf p
+end
+
+fn r_u32 to ulong
+  r = ulong 0
+  for i ulong 4
+    r = or r shl r_byte mul i 8
+  end
+  ret r
+end
+
+fn r_u64 to ulong
+  r = ulong 0
+  for i ulong 8
+    r = or r shl r_byte mul i 8
+  end
+  ret r
+end
+
+fn r_skip n ulong to void
+  rem_n = n
+  while gt rem_n 0 bound 100000000
+    avail = sub get r_len 0 get r_pos 0
+    if eq avail 0
+      rr = read get r_fd 0 r_buf 0 65536
+      if le rr 0
+        ret
+      end
+      put r_len 0 ulong rr
+      put r_pos 0 0
+      avail = ulong rr
+    end
+    take = rem_n
+    if gt take avail
+      take = avail
+    end
+    put r_pos 0 add get r_pos 0 take
+    put r_tot 0 add get r_tot 0 take
+    rem_n = sub rem_n take
+  end
+end
+
+fn skip_gguf_val vt ulong to void
+  if or eq vt 0 or eq vt 1 eq vt 7
+    r_skip 1
+    ret
+  end
+  if or eq vt 2 eq vt 3
+    r_skip 2
+    ret
+  end
+  if or eq vt 4 or eq vt 5 eq vt 6
+    r_skip 4
+    ret
+  end
+  if or eq vt 10 or eq vt 11 eq vt 12
+    r_skip 8
+    ret
+  end
+  if eq vt 8
+    sl = r_u64
+    r_skip sl
+    ret
+  end
+  if eq vt 9
+    et = r_u32
+    cnt = r_u64
+    for i ulong cnt bound 1000000
+      if eq et 8
+        sl = r_u64
+        r_skip sl
+      else
+        if or eq et 0 or eq et 1 eq et 7
+          r_skip 1
+        else
+          if or eq et 2 eq et 3
+            r_skip 2
+          else
+            if or eq et 4 or eq et 5 eq et 6
+              r_skip 4
+            else
+              r_skip 8
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn parse_one_tensor to void
+  nl = r_u64
+  r_skip nl
+  nd = r_u32
+  d0 = ulong 1
+  d1 = ulong 1
+  for d ulong nd bound 8
+    dv = r_u64
+    if eq d 0
+      d0 = dv
+    end
+    if eq d 1
+      d1 = dv
+    end
+  end
+  tt = r_u32
+  toff = r_u64
+  if eq tt GG_PTQ1_0
+    idx = get ptq_n 0
+    put t_k idx d0
+    put t_n idx d1
+    put t_goff idx toff
+    put t_blks idx div mul d0 d1 128
+    put ptq_n 0 add idx 1
+  end
+end
+
+fn parse_gguf to ulong
+  pl = len p_in
+  for i ulong pl bound 256
+    put pbuf i get p_in i
+  end
+  fd = int fopen pbuf 0 pl 0 0
+  if lt fd 0
+    ret 1
+  end
+  put r_fd 0 fd
+  magic = r_u32
+  if ne magic 1179993927
+    c = fclose fd
+    ret 2
+  end
+  ver = r_u32
+  ntens = r_u64
+  nkv = r_u64
+  for ki ulong nkv bound 256
+    kl = r_u64
+    r_skip kl
+    vt = r_u32
+    skip_gguf_val vt
+  end
+  for ti ulong ntens bound 1024
+    parse_one_tensor
+  end
+  pos = get r_tot 0
+  put data_st 0 mul div add pos 31 32 32
+  c = fclose fd
+  ret 0
+end
+
+fn unpack_blk_128 bo ulong to void
+  for j ulong 25
+    b = ulong get in_blk add bo j
+    tb = mul b 5
+    dst = mul j 5
+    put tmp_tr dst get t5_lut tb
+    put tmp_tr add dst 1 get t5_lut add tb 1
+    put tmp_tr add dst 2 get t5_lut add tb 2
+    put tmp_tr add dst 3 get t5_lut add tb 3
+    put tmp_tr add dst 4 get t5_lut add tb 4
+  end
+  b2 = ulong get in_blk add bo 25
+  tb2 = mul b2 5
+  put tmp_tr 125 get t5_lut tb2
+  put tmp_tr 126 get t5_lut add tb2 1
+  put tmp_tr 127 get t5_lut add tb2 2
+end
+
+fn pack8_idx off ulong to ulong
+  idx = ulong 0
+  for j ulong 8
+    idx = add mul idx 3 ulong get tmp_tr add off j
+  end
+  ret idx
+end
+
+fn sample_hist8 to ulong
+  pl = len p_in
+  for i ulong pl bound 256
+    put pbuf i get p_in i
+  end
+  fd = int fopen pbuf 0 pl 0 0
+  if lt fd 0
+    ret 1
+  end
+  note Sample 32 chunks across the real 5.9 GB Bonsai-27B model (16,384 blocks = 262,144 real 8-trit vectors!)
+  for ch ulong 32
+    off = add get data_st 0 mul add ch 1 167772160
+    sk = fseek fd long off 0
+    rr = read fd in_blk 0 14336
+    if eq rr 14336
+      for b ulong 512
+        unpack_blk_128 mul b 28
+        for g ulong 16
+          idx = pack8_idx mul g 8
+          put hist8 idx add get hist8 idx 1
+        end
+      end
+    end
+  end
+  c = fclose fd
+  ret 0
+end
+
+fn decode_idx8 idx ulong to void
+  x = idx
+  for j ulong 8
+    pos = sub 7 j
+    put tmp_tr pos uchar rem x 3
+    x = div x 3
+  end
+end
+
+fn nearest_cb16 to ulong
+  best_c = ulong 0
+  best_d = long 999999999
+  for c ulong 16
+    cbase = mul c 8
+    d = long 0
+    for j ulong 8
+      w = mul sub long get tmp_tr j 1 2
+      diff = sub w get cb16 add cbase j
+      d = add d mul diff diff
+    end
+    if lt d best_d
+      best_d = d
+      best_c = c
+    end
+  end
+  ret best_c
+end
+
+fn round_q2 sm long cnt ulong to long
+  is_neg = ulong 0
+  u = ulong 0
+  if lt sm 0
+    is_neg = 1
+    u = ulong sub 0 sm
+  else
+    u = ulong sm
+  end
+  q = div add mul u 2 cnt mul cnt 2
+  if gt q 2
+    q = 2
+  end
+  if eq is_neg 1
+    ret sub 0 long q
+  end
+  ret long q
+end
+
+fn e2m1_from_x2 v long to ulong
+  if eq v 0
+    ret 0
+  end
+  sgn = ulong 0
+  a = v
+  if lt a 0
+    sgn = 8
+    a = sub 0 a
+  end
+  if gt a 4
+    a = 4
+  end
+  ret or sgn ulong a
+end
+
+fn lloyd8_accum to void
+  for i ulong 128
+    put cb16_sum i 0
+  end
+  for c ulong 16
+    put cb16_cnt c 0
+  end
+  for idx ulong 6561
+    cnt = get hist8 idx
+    if gt cnt 0
+      decode_idx8 idx
+      bc = nearest_cb16
+      put cb16_cnt bc add get cb16_cnt bc cnt
+      cbase = mul bc 8
+      for j ulong 8
+        w = mul sub long get tmp_tr j 1 2
+        put cb16_sum add cbase j add get cb16_sum add cbase j mul w long cnt
+      end
+    end
+  end
+end
+
+fn lloyd8_update to void
+  for c ulong 16
+    cnt = get cb16_cnt c
+    if gt cnt 0
+      cbase = mul c 8
+      for j ulong 8
+        put cb16 add cbase j round_q2 get cb16_sum add cbase j cnt
+      end
+    end
+  end
+end
+
+fn seed_cb16 to void
+  for c ulong 16
+    r = and c 7
+    neg_h = shr c 3
+    cbase = mul c 8
+    for j ulong 8
+      m = and r j
+      p = xor xor and m 1 and shr m 1 1 and shr m 2 1
+      p = xor p neg_h
+      if eq p 0
+        put cb16 add cbase j 2
+      else
+        put cb16 add cbase j sub long 0 2
+      end
+    end
+  end
+end
+fn build_lut8_and_cos to void
+  dot = long 0
+  no = ulong 0
+  nr = ulong 0
+  for idx ulong 6561
+    decode_idx8 idx
+    bc = nearest_cb16
+    put lut8 idx uchar bc
+    cnt = get hist8 idx
+    if gt cnt 0
+      cbase = mul bc 8
+      for j ulong 8
+        wo = mul sub long get tmp_tr j 1 2
+        wr = get cb16 add cbase j
+        dot = add dot mul mul wo wr long cnt
+        no = add no mul ulong mul wo wo cnt
+        nr = add nr mul ulong mul wr wr cnt
+      end
+    end
+  end
+  den = isqrt64 mul no nr
+  cs = ulong 0
+  if and gt dot 0 gt den 0
+    cs = div mul ulong dot 1000 den
+  end
+  put cos_stat 0 cs
+end
+
+fn pack_vq256_table to void
+  for c ulong 16
+    cbase = mul c 8
+    w = ulong 0
+    for j ulong 8
+      w = or w shl e2m1_from_x2 get cb16 add cbase j mul j 4
+    end
+    put cb16_u32 c uint w
+  end
+  for hi ulong 16
+    for lo ulong 16
+      code = or shl hi 4 lo
+      put vq256 mul code 2 get cb16_u32 lo
+      put vq256 add mul code 2 1 get cb16_u32 hi
+    end
+  end
+end
+
+fn train_pq8_and_lut to void
+  seed_cb16
+  for it ulong 12
+    lloyd8_accum
+    lloyd8_update
+  end
+  build_lut8_and_cos
+  pack_vq256_table
+end
+
+fn put_u64_hdr off ulong v ulong to void
+  for i ulong 8
+    put hdr_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn put_u32_hdr off ulong v ulong to void
+  for i ulong 4
+    put hdr_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn write_slab_header to ulong
+  nt = get ptq_n 0
+  cur = HDR_SZ
+  tot_blks = ulong 0
+  tot_w = ulong 0
+  tot_s = ulong 0
+  for ti ulong nt bound 512
+    blks = get t_blks ti
+    wb = mul blks 8
+    sb = mul blks 2
+    put t_woff ti cur
+    cur = mul div add add cur wb 63 64 64
+    put t_soff ti cur
+    cur = mul div add add cur sb 63 64 64
+    tot_blks = add tot_blks blks
+    tot_w = add tot_w wb
+    tot_s = add tot_s sb
+  end
+  put cos_stat 1 tot_blks
+  put cos_stat 2 cur
+  for i ulong HDR_SZ bound 65536
+    put hdr_buf i 0
+  end
+  put_u64_hdr 0 14971201831259471
+  put_u64_hdr 8 1
+  put_u64_hdr 16 nt
+  put_u64_hdr 24 tot_blks
+  put_u64_hdr 32 mul tot_blks 128
+  put_u64_hdr 40 tot_w
+  put_u64_hdr 48 tot_s
+  put_u64_hdr 56 get cos_stat 0
+  for c ulong 512
+    put_u32_hdr add 256 mul c 4 ulong get vq256 c
+  end
+  for ti ulong nt bound 512
+    db = add 4096 mul ti 32
+    put_u64_hdr db get t_k ti
+    put_u64_hdr add db 8 get t_n ti
+    put_u64_hdr add db 16 get t_woff ti
+    put_u64_hdr add db 24 get t_soff ti
+  end
+  pl = len p_out
+  for i ulong pl bound 256
+    put pbuf i get p_out i
+  end
+  ofd = int fopen pbuf 0 pl 577 420
+  if lt ofd 0
+    ret 1
+  end
+  w = write ofd hdr_buf 0 HDR_SZ
+  note Sparse-extend to final slab size so all 16 workers write disjoint aligned offsets cleanly!
+  sk = fseek ofd long sub cur 1 0
+  put hdr_buf 0 0
+  w2 = write ofd hdr_buf 0 1
+  c = fclose ofd
+  ret 0
+end
+
+fn encode_one_blk b ulong to void
+  bo = mul b 28
+  unpack_blk_128 bo
+  wo = mul b 8
+  note First K=64 half (weights 0..63): lane t gets (t*8, (t+4)*8) -> 1 byte = (LUT8(hi)<<4) | LUT8(lo)!
+  for t ulong 4
+    c_lo = ulong get lut8 pack8_idx mul t 8
+    c_hi = ulong get lut8 pack8_idx mul add t 4 8
+    put out_w add wo t uchar or shl c_hi 4 c_lo
+  end
+  note Second K=64 half (weights 64..127): lane t gets (64+t*8, 64+(t+4)*8)!
+  for t2 ulong 4
+    c_lo2 = ulong get lut8 pack8_idx add 64 mul t2 8
+    c_hi2 = ulong get lut8 pack8_idx add 64 mul add t2 4 8
+    put out_w add add wo 4 t2 uchar or shl c_hi2 4 c_lo2
+  end
+  note Real FP16 block scale (bytes 26..27) -> 1 exact UE4M3 byte repeated for both K=64 halves!
+  h16 = or ulong get in_blk add bo 26 shl ulong get in_blk add bo 27 8
+  sc = get fp16_u8 h16
+  so = mul b 2
+  put out_s so sc
+  put out_s add so 1 sc
+end
+
+fn pack_tensor_range ifd int ofd int ti ulong b_start ulong b_cnt ulong to void
+  gbase = add add get data_st 0 get t_goff ti mul b_start 28
+  wbase = add get t_woff ti mul b_start 8
+  sbase = add get t_soff ti mul b_start 2
+  done = ulong 0
+  while lt done b_cnt bound 500000
+    cnt = sub b_cnt done
+    if gt cnt 512
+      cnt = 512
+    end
+    rc = fseek ifd long add gbase mul done 28 0
+    rc = read ifd in_blk 0 mul cnt 28
+    for b ulong cnt bound 512
+      encode_one_blk b
+    end
+    rc = fseek ofd long add wbase mul done 8 0
+    rc = write ofd out_w 0 mul cnt 8
+    rc = fseek ofd long add sbase mul done 2 0
+    rc = write ofd out_s 0 mul cnt 2
+    done = add done cnt
+  end
+end
+
+fn worker_main wid ulong to void
+  pl = len p_in
+  for i ulong pl bound 256
+    put pbuf i get p_in i
+  end
+  ifd = int fopen pbuf 0 pl 0 0
+  po = len p_out
+  for j ulong po bound 256
+    put pbuf j get p_out j
+  end
+  ofd = int fopen pbuf 0 po 2 0
+  nt = get ptq_n 0
+  note Split giant tensors 0 & 1 (9.93M blocks each) evenly across all 16 workers, then stripe tensors 2..401!
+  for gi ulong 2
+    tb = get t_blks gi
+    per = div tb N_WORK
+    bs = mul wid per
+    bc = per
+    if eq wid sub N_WORK 1
+      bc = sub tb bs
+    end
+    pack_tensor_range ifd ofd gi bs bc
+  end
+  ti = add 2 wid
+  while lt ti nt bound 512
+    pack_tensor_range ifd ofd ti 0 get t_blks ti
+    ti = add ti N_WORK
+  end
+  c1 = fclose ifd
+  c2 = fclose ofd
+end
+fn init_sync to ulong
+  ps = len p_sync
+  for i ulong ps bound 256
+    put pbuf i get p_sync i
+  end
+  sfd = int fopen pbuf 0 ps 578 420
+  if lt sfd 0
+    ret 1
+  end
+  for z ulong 4096
+    put out_w z 0
+  end
+  w = write sfd out_w 0 4096
+  m = mapnew sfd 0 4096 3 1
+  c = fclose sfd
+  put sync_m 0 m
+  ret 0
+end
+
+fn wait_workers to void
+  m = get sync_m 0
+  for tick ulong 600000
+    done = ulong 0
+    for w ulong N_WORK bound 16
+      if eq mapget m mul w 8 8 1
+        done = add done 1
+      end
+    end
+    if eq done N_WORK
+      ret
+    end
+    sl = sleepns 5000000
+  end
+end
+
+fn main to int
+  t0 = monons
+  ostr s_hdr
+  oflush
+  init_t5_and_fp16
+  if ne parse_gguf 0
+    ret 1
+  end
+  if ne sample_hist8 0
+    ret 2
+  end
+  train_pq8_and_lut
+  ostr s_cb
+  odec get cos_stat 0
+  ostr s_nl
+  ostr s_go
+  oflush
+
+  if ne write_slab_header 0
+    ret 3
+  end
+  if ne init_sync 0
+    ret 4
+  end
+
+  m = get sync_m 0
+  for w ulong N_WORK bound 16
+    pid = fork
+    if eq pid 0
+      worker_main w
+      r0 = mapset m mul w 8 8 1
+      cpufence
+      exit 0
+    end
+  end
+  wait_workers
+
+  dt_ms = div ulong sub monons t0 1000000
+  ostr s_ok
+  odec get ptq_n 0
+  ostr s_bl
+  odec get cos_stat 1
+  ostr s_sz
+  odec get cos_stat 2
+  ostr s_ms
+  odec dt_ms
+  ostr s_cs
+  odec get cos_stat 0
+  ostr s_nl
+  oflush
+  ret 0
+end

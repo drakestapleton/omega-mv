@@ -1,0 +1,1378 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note M3+M4: Persistent 48-SM SM121 Elastic 16-Row Megakernel (100% Tensor Cores OMMA.SF.16864!)
+note Executes full multi-layer Transformer inference inside ONE resident 48-SM program:
+note   - Resident VFIO spin-poll (LDG.E.STRONG.SYS + NANOSLEEP) on 320B mailbox doorbell_seq
+note   - Embed lookup (WTE[tok] + WPE[pos]) across all 16 elastic rows
+note   - Multi-layer loop (l = 0..L-1):
+note       1. Pre-RMSNorm (MUFU.RSQ) + online F2FP.E4M3/E2M1 NVFP4 quantize (SMs 0..15)
+note       2. Q, K, V projections via 100% OMMA.SF.16864 Tensor Cores (all 48 SMs!)
+note       3. Isolated kv_slot[r] KV store + Causal & draft_mask[r] FlashAttention (MUFU.EX2,
+note          hardware-enforcing decodeSlot(peer) == decodeSlot(r) per Lean 4 proof!)
+note       4. O projection via OMMA.SF.16864 + Residual Add (all 48 SMs!)
+note       5. FFN Pre-RMSNorm + online NVFP4 quantize (SMs 0..15)
+note       6. FFN W1 via OMMA.SF.16864 + ReLU + online NVFP4 quantize (all 48 SMs!)
+note       7. FFN W2 via OMMA.SF.16864 + Residual Add (all 48 SMs!)
+note   - Final RMSNorm + online NVFP4 quantize + lm_head via OMMA.SF.16864 + On-Chip Argmax
+note   - SM 0 writes out_token[0..15], gpu_cycles, MEMBAR.ALL.SYS, STG.E.STRONG.SYS done_seq!
+note Grid=(48,1,1), Block=(32,1,1), SMEM=0, Regs=64.
+
+const C_ALU6  ulong 1043456
+const C_WALL  ulong 67103744
+const C_LD0   ulong 140288
+const C_ST1   ulong 256000
+const C_W0    ulong 2094080
+const C_W1    ulong 3142656
+const C_OM15  ulong 1039872
+const C_LDC   ulong 927744
+const C_ULDC  ulong 960512
+const C_SHFL  ulong 926720
+const C_MUFU  ulong 926720
+const C_ATOM  ulong 3284480
+
+note Fixed offsets inside omega_golden.omz1 (slab_va)
+const OFF_LUT    ulong 256
+const OFF_WTE_F  ulong 1280
+const OFF_WPE_F  ulong 6292736
+const OFF_WTE_W  ulong 6685952
+const OFF_WTE_S  ulong 7472384
+const OFF_LAY0   ulong 7570688
+const LAY_STRIDE ulong 998400
+const OFF_GF     ulong 15557888
+
+note Fixed offsets inside kv_va arena
+const KV_H       ulong 0
+const KV_XN      ulong 32768
+const KV_XNV4    ulong 65536
+const KV_SXNV4   ulong 81920
+const KV_Q       ulong 98304
+const KV_KCUR    ulong 131072
+const KV_VCUR    ulong 163840
+const KV_ATTN    ulong 196608
+const KV_OOUT    ulong 229376
+const KV_FFNH    ulong 262144
+const KV_AMV     ulong 393216
+const KV_AMI     ulong 397312
+const KV_CACHE   ulong 1048576
+
+global code_w uint  16384
+global code_n ulong 1
+global obuf   uchar 4096
+global pbuf   uchar 256
+
+fn ew w0 ulong w1 ulong w2 ulong w3 ulong to void
+  n = get code_n 0
+  b = mul n 4
+  put code_w b uint and w0 4294967295
+  put code_w add b 1 uint and w1 4294967295
+  put code_w add b 2 uint and w2 4294967295
+  put code_w add b 3 uint and w3 4294967295
+  put code_n 0 add n 1
+end
+
+fn e_nop c ulong to void
+  ew 31000 0 0 c
+end
+
+fn e_ldcu64 ur ulong off ulong to void
+  ew or 4278220716 shl ur 16 and shl off 5 16776960 134220288 C_ULDC
+end
+
+fn e_ldc64 rd ulong off ulong to void
+  ew or 4278221698 shl rd 16 and shl off 6 16777215 2560 C_LDC
+end
+
+fn e_s2r rd ulong sr ulong to void
+  ew or 31001 shl rd 16 0 shl sr 8 C_LD0
+end
+
+fn e_mov rd ulong imm ulong to void
+  ew or 30722 shl rd 16 imm 126746624 C_ALU6
+end
+
+fn e_movr rd ulong ra ulong to void
+  ew or or 30756 shl rd 16 shl ra 24 1 126747391 C_ALU6
+end
+
+fn e_imad_i rd ulong ra ulong imm ulong rc ulong to void
+  ew or or 30756 shl rd 16 shl ra 24 imm or 126747136 rc C_ALU6
+end
+
+fn e_imad_r rd ulong ra ulong rb ulong rc ulong to void
+  ew or or 29220 shl rd 16 shl ra 24 rb or 126747136 rc C_ALU6
+end
+
+fn e_imadw rd ulong ra ulong imm ulong rc ulong to void
+  ew or or 30757 shl rd 16 shl ra 24 imm or 126746624 rc C_ALU6
+end
+
+fn e_iadd3 rd ulong ra ulong rb ulong to void
+  ew or or 29200 shl rd 16 shl ra 24 rb 134209791 C_ALU6
+end
+
+fn e_shr rd ulong ra ulong sh ulong to void
+  ew or or 30745 shl rd 16 ulong 4278190080 sh or 71168 ra C_ALU6
+end
+
+fn e_and rd ulong ra ulong imm ulong to void
+  ew or or 30738 shl rd 16 shl ra 24 imm 126796031 C_ALU6
+end
+
+fn e_lop3 rd ulong ra ulong rb ulong rc ulong lut ulong to void
+  ew or or 29202 shl rd 16 shl ra 24 rb or or 126746624 shl and lut 255 8 rc C_ALU6
+end
+
+fn e_ldg rd ulong ra ulong off ulong to void
+  ew or or 31105 shl rd 16 shl ra 24 or 4 shl and off 16777215 8 203299072 C_LD0
+end
+
+fn e_ldg_sys rd ulong ra ulong to void
+  ew or or 31105 shl rd 16 shl ra 24 4 203380992 C_LD0
+end
+
+fn e_stg ra ulong rb ulong off ulong to void
+  ew or 31110 shl ra 24 or rb shl and off 16777215 8 202381572 C_ST1
+end
+
+fn e_stg_np0 ra ulong rb ulong off ulong to void
+  ew or 35206 shl ra 24 or rb shl and off 16777215 8 202381572 C_ST1
+end
+
+fn e_stg_sys ra ulong rb ulong to void
+  ew or 31110 shl ra 24 rb 202463492 C_ST1
+end
+
+fn e_atom_add_gpu rd ulong ra ulong rb ulong to void
+  ew or or 31144 shl rd 16 shl ra 24 or rb 2147483648 136270084 C_ATOM
+end
+
+fn e_fadd rd ulong ra ulong rb ulong to void
+  ew or or 29217 shl rd 16 shl ra 24 rb 0 C_ALU6
+end
+
+fn e_fsub rd ulong ra ulong rb ulong to void
+  ew or or 29217 shl rd 16 shl ra 24 or rb 2147483648 0 C_ALU6
+end
+
+fn e_fmul rd ulong ra ulong rb ulong to void
+  ew or or 29216 shl rd 16 shl ra 24 rb 4194304 C_ALU6
+end
+
+fn e_ffma rd ulong ra ulong rb ulong rc ulong to void
+  ew or or 29219 shl rd 16 shl ra 24 rb rc C_ALU6
+end
+
+fn e_fmin rd ulong ra ulong rb ulong to void
+  ew or or 29193 shl rd 16 shl ra 24 rb 58720256 C_ALU6
+end
+
+fn e_fmax rd ulong ra ulong rb ulong to void
+  ew or or 29193 shl rd 16 shl ra 24 rb 125829120 C_ALU6
+end
+
+fn e_fsetp_ge ra ulong rb ulong to void
+  ew or 29195 shl ra 24 rb 66084864 C_ALU6
+end
+
+fn e_sel_p0 rd ulong ra ulong rb ulong to void
+  ew or or 29192 shl rd 16 shl ra 24 rb 0 C_ALU6
+end
+
+fn e_rcp rd ulong ra ulong to void
+  ew or 29448 shl rd 16 ra 4096 C_MUFU
+end
+
+fn e_rsq rd ulong ra ulong to void
+  ew or 29448 shl rd 16 ra 5120 C_MUFU
+end
+
+fn e_ex2 rd ulong ra ulong to void
+  ew or 29448 shl rd 16 ra 2048 C_MUFU
+end
+
+fn e_shfl_bfly rd ulong ra ulong mask ulong to void
+  ew or or 32649 shl rd 16 shl ra 24 or 201334528 shl and mask 31 21 917504 C_SHFL
+end
+
+fn e_f2fp_e4m3 rd ulong ra ulong rb ulong to void
+  ew or or 29246 shl rd 16 shl ra 24 rb 75526399 C_ALU6
+end
+
+fn e_f2fp_e2m1 rd ulong rhi ulong rlo ulong to void
+  ew or or 29246 shl rd 16 shl rhi 24 rlo 69234943 C_ALU6
+end
+
+fn e_isetp_ge ra ulong rb ulong to void
+  ew or 29196 shl ra 24 rb 66084976 C_ALU6
+end
+
+fn e_omma rd ulong ra ulong rb ulong rsa ulong rsb ulong to void
+  v1 = or or 1879048192 rb shl rsa 8
+  v1 = or v1 shl rsb 20
+  ew or or 29823 shl rd 16 shl ra 24 v1 or 278016 rd C_OM15
+end
+
+fn e_membar_sys to void
+  ew 31122 0 45056 C_ALU6
+end
+
+fn e_membar_gpu to void
+  ew 31122 0 12288 C_ALU6
+end
+
+fn e_nanosleep to void
+  ew 4278221199 0 33554432 C_ALU6
+end
+
+fn e_bra_np0 target ulong to void
+  pc = get code_n 0
+  rel = and sub sub target pc 1 4294967295
+  s = shr rel 6
+  w2 = ulong 58720256
+  if ge rel 2147483648
+    s = or s 4227858432
+    w2 = 58982399
+  end
+  w0 = or 35143 shl and rel 63 18
+  ew w0 and shl s 2 4294967295 w2 C_ALU6
+end
+
+fn e_bra_ph to ulong
+  pc = get code_n 0
+  ew 0 0 0 0
+  ret pc
+end
+
+fn patch_bra idx ulong target ulong is_np0 ulong to void
+  rel = and sub sub target idx 1 4294967295
+  s = shr rel 6
+  w2 = ulong 58720256
+  if ge rel 2147483648
+    s = or s 4227858432
+    w2 = 58982399
+  end
+  pr = ulong 0
+  if ne is_np0 0
+    pr = 8
+  end
+  w0 = or or 2375 shl pr 12 shl and rel 63 18
+  b = mul idx 4
+  put code_w b uint and w0 4294967295
+  put code_w add b 1 uint and shl s 2 4294967295
+  put code_w add b 2 uint and w2 4294967295
+  put code_w add b 3 uint and C_ALU6 4294967295
+end
+
+note Emit 48-SM L2 sense-reversing barrier using R2=cta, R3=lane, R5=sense, R6=1, R7=47, R8=0, R14:15=bar_va
+note Uses temps R56..R59
+fn emit_grid_barrier to void
+  e_membar_gpu
+  e_isetp_ge 3 6
+  br_not0 = e_bra_ph
+  e_imadw 58 6 4 14
+  e_atom_add_gpu 56 14 6
+  e_nop C_W0
+  e_lop3 57 56 7 255 60
+  e_isetp_ge 57 6
+  br_wait = e_bra_ph
+  e_stg_sys 14 8
+  e_nop C_W1
+  e_membar_gpu
+  e_stg_sys 58 5
+  e_nop C_W1
+  e_isetp_ge 6 6
+  br_done = e_bra_ph
+  patch_bra br_wait get code_n 0 0
+  b_spin = get code_n 0
+  e_ldg_sys 56 58
+  e_nop C_W0
+  e_lop3 57 56 5 255 60
+  e_isetp_ge 57 6
+  br_out = e_bra_ph
+  e_nanosleep
+  e_isetp_ge 8 6
+  e_bra_np0 b_spin
+  patch_bra br_out get code_n 0 1
+  patch_bra br_done get code_n 0 0
+  patch_bra br_not0 get code_n 0 0
+  e_lop3 5 5 6 255 60
+end
+
+note Emit RMSNorm + Online F2FP NVFP4 Quantizer for 16 rows (SMs 0..15 own row = cta_x)
+note Inputs: in_off (in kv_va), g_va in R40:41, D=384 (12 blocks of 32 lanes, 6 blocks of 64)
+note Writes: Xn_nv4 at kv_va+KV_XNV4, Sx_nv4 at kv_va+KV_SXNV4!
+note Uses R20..R35, R50..R55
+fn emit_rmsnorm_quant_384 in_off ulong to void
+  e_mov 20 16
+  e_isetp_ge 2 20
+  br_skip = e_bra_ph
+  note Pass 1: sum_sq over D=384 (12 iters of 32 lanes)
+  e_mov 21 0
+  e_mov 22 0
+  e_mov 23 384
+  e_mov 24 32
+  e_imad_i 25 2 384 255
+  e_mov 50 in_off
+  e_imadw 26 50 1 12
+  rn_lp1 = get code_n 0
+  e_iadd3 28 22 3
+  e_iadd3 29 25 28
+  e_imadw 30 29 4 26
+  e_ldg 32 30 0
+  e_nop C_W0
+  e_ffma 21 32 32 21
+  e_iadd3 22 22 24
+  e_isetp_ge 22 23
+  e_bra_np0 rn_lp1
+  note Warp reduce sum_sq via SHFL.BFLY(16,8,4,2,1)
+  e_shfl_bfly 32 21 16
+  e_nop C_W0
+  e_fadd 21 21 32
+  e_shfl_bfly 32 21 8
+  e_nop C_W0
+  e_fadd 21 21 32
+  e_shfl_bfly 32 21 4
+  e_nop C_W0
+  e_fadd 21 21 32
+  e_shfl_bfly 32 21 2
+  e_nop C_W0
+  e_fadd 21 21 32
+  e_shfl_bfly 32 21 1
+  e_nop C_W0
+  e_fadd 21 21 32
+  note rstd = MUFU.RSQ(sum_sq * (1/384) + 1e-5)
+  e_mov 32 992652011
+  e_mov 33 925353388
+  e_ffma 21 21 32 33
+  e_rsq 21 21
+  e_nop C_W0
+
+  note Pass 2: normalize x*rstd*g AND quantize 6 blocks of 64 elems -> Xn_nv4 + Sx_nv4!
+  e_mov 22 0
+  e_mov 23 6
+  e_mov 50 KV_XNV4
+  e_imadw 34 50 1 12
+  e_mov 50 KV_SXNV4
+  e_imadw 36 50 1 12
+  e_mov 50 OFF_LUT
+  e_imadw 38 50 1 10
+  e_and 52 3 7
+  e_shr 53 3 3
+
+  q_lp = get code_n 0
+  for ps ulong 2
+    e_imad_i 28 22 64 3
+    if eq ps 1
+      e_iadd3 28 28 24
+    end
+    e_iadd3 29 25 28
+    e_imadw 30 29 4 26
+    e_ldg 32 30 0
+    e_imadw 30 28 4 40
+    e_ldg 33 30 0
+    e_nop C_W0
+    e_fmul 32 32 21
+    e_fmul 32 32 33
+    note amax over 16 lanes
+    e_and 42 32 2147483647
+    e_shfl_bfly 43 42 8
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_shfl_bfly 43 42 4
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_shfl_bfly 43 42 2
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_shfl_bfly 43 42 1
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_mov 44 1042983595
+    e_fmul 43 42 44
+    e_mov 44 1138753536
+    e_fmin 43 43 44
+    e_mov 44 989855744
+    e_fmax 43 43 44
+    e_f2fp_e4m3 45 43 43
+    e_and 45 45 127
+    e_imadw 30 45 4 38
+    e_ldg 43 30 0
+    e_nop C_W0
+    e_rcp 43 43
+    e_nop C_W0
+    e_fmul 32 32 43
+    e_shfl_bfly 46 32 1
+    e_nop C_W0
+    e_f2fp_e2m1 47 46 32
+    e_and 47 47 255
+    e_shfl_bfly 48 47 2
+    e_nop C_W0
+    e_imad_i 47 48 256 47
+    e_shfl_bfly 48 47 4
+    e_nop C_W0
+    e_imad_i 47 48 65536 47
+    note Store Xn_nv4[row*48 + kb*8 + ps*4 + (lane>>3)] if (lane&7)==0
+    e_imad_i 28 22 8 53
+    if eq ps 1
+      e_mov 49 4
+      e_iadd3 28 28 49
+    end
+    e_imad_i 29 2 48 28
+    e_imadw 30 29 4 34
+    e_isetp_ge 52 6
+    e_stg_np0 30 47 0
+    e_nop C_W1
+    e_shfl_bfly 48 45 16
+    e_nop C_W0
+    e_imad_i 45 48 256 45
+    if eq ps 0
+      e_movr 54 45
+    else
+      e_imad_i 54 45 65536 54
+    end
+  end
+  e_imad_i 29 2 6 22
+  e_imadw 30 29 4 36
+  e_isetp_ge 3 6
+  e_stg_np0 30 54 0
+  e_nop C_W1
+  e_iadd3 22 22 6
+  e_isetp_ge 22 23
+  e_bra_np0 q_lp
+  patch_bra br_skip get code_n 0 0
+end
+
+note Emit 16-Row OMMA.SF.16864 GEMM across all 48 SMs:
+note   C[16, N] = (add_res ? C[16, N] : 0) + Xn_nv4[16, K] @ W_nv4[N, K]^T
+note   Inputs: W_va in R40:41, S_va in R42:43, Out_va in R44:45, N in R46, K64 in R47
+note   Each SM owns N-tiles n8 = cta_x, cta_x+48, ... (< N/8)!
+note   100% OMMA.SF.16864 Tensor Cores, ZERO scalar matmul!
+fn emit_omma16_gemm add_res ulong to void
+  e_shr 20 46 3
+  e_imad_i 21 47 8 255
+  e_mov 50 KV_XNV4
+  e_imadw 22 50 1 12
+  e_mov 50 KV_SXNV4
+  e_imadw 24 50 1 12
+  e_movr 26 2
+  nt_lp = get code_n 0
+  e_isetp_ge 26 20
+  br_nt_done = e_bra_ph
+
+  e_mov 32 0
+  e_mov 33 0
+  e_mov 34 0
+  e_mov 35 0
+  e_mov 27 0
+  k_lp = get code_n 0
+  e_isetp_ge 27 47
+  br_k_done = e_bra_ph
+
+  e_imad_i 28 27 8 17
+  e_mov 29 4
+  e_iadd3 29 28 29
+  note Load A (Xn_nv4[g, k8+t], [g+8, k8+t], [g, k8+t+4], [g+8, k8+t+4]) + Rsa
+  e_imad_r 30 16 21 28
+  e_imadw 58 30 4 22
+  e_ldg 48 58 0
+  e_mov 52 8
+  e_iadd3 53 16 52
+  e_imad_r 30 53 21 28
+  e_imadw 58 30 4 22
+  e_ldg 49 58 0
+  e_imad_r 30 16 21 29
+  e_imadw 58 30 4 22
+  e_ldg 50 58 0
+  e_imad_r 30 53 21 29
+  e_imadw 58 30 4 22
+  e_ldg 51 58 0
+  e_and 53 17 1
+  e_imad_i 53 53 8 16
+  e_imad_r 30 53 47 27
+  e_imadw 54 30 4 24
+  e_ldg 52 54 0
+
+  note Load B (W_nv4[n8*8+g, k8+t/t+4]) + Rsb
+  e_imad_i 53 26 8 16
+  e_imad_r 30 53 21 28
+  e_imadw 54 30 4 40
+  e_ldg 54 54 0
+  e_imad_r 30 53 21 29
+  e_imadw 56 30 4 40
+  e_ldg 55 56 0
+  e_imad_r 30 53 47 27
+  e_imadw 56 30 4 42
+  e_ldg 56 56 0
+  e_nop C_W0
+
+  e_omma 32 48 54 52 56
+
+  e_iadd3 27 27 6
+  e_isetp_ge 27 47
+  e_bra_np0 k_lp
+  patch_bra br_k_done get code_n 0 0
+
+  note Store 16x8 tile to Out[row, n8*8 + t*2 .. +1] (optionally += residual!)
+  e_imad_i 53 26 8 255
+  e_imad_i 53 17 2 53
+  e_imad_r 30 16 46 53
+  e_imadw 50 30 4 44
+  e_mov 52 8
+  e_iadd3 54 16 52
+  e_imad_r 30 54 46 53
+  e_imadw 54 30 4 44
+  if eq add_res 1
+    e_ldg 48 50 0
+    e_ldg 49 50 4
+    e_ldg 52 54 0
+    e_ldg 53 54 4
+    e_nop C_W0
+    e_fadd 32 32 48
+    e_fadd 33 33 49
+    e_fadd 34 34 52
+    e_fadd 35 35 53
+  end
+  e_stg 50 32 0
+  e_stg 50 33 4
+  e_stg 54 34 0
+  e_stg 54 35 4
+  e_nop C_W1
+
+  e_mov 52 48
+  e_iadd3 26 26 52
+  e_isetp_ge 26 20
+  e_bra_np0 nt_lp
+  patch_bra br_nt_done get code_n 0 0
+end
+
+note Emit Row-Isolated FlashAttention (MUFU.EX2) enforcing BOTH kv_slot[r] AND draft_mask[r]!
+note 16 rows x 12 heads = 192 heads -> 4 heads per SM across all 48 SMs!
+note First SMs 0..15 write K_cur[r], V_cur[r] into isolated KV_cache[slot, layer, pos], then barrier,
+note then all 48 SMs run online softmax FlashAttention strictly gated by slot_pos[r] & draft_mask[r]!
+fn emit_isolated_attn to void
+  note Step A: SMs 0..15 store K_cur[r] & V_cur[r] into KV_cache[slot, layer, pos]
+  e_mov 20 16
+  e_isetp_ge 2 20
+  br_skip_kv = e_bra_ph
+  e_imadw 30 2 4 0
+  e_ldg 21 30 128
+  e_nop C_W0
+  e_shr 22 21 20
+  e_and 23 21 1048575
+  note slot_base = KV_CACHE + slot*6291456 + layer*393216 + pos*1536 (bytes for K; +3145728 for V)
+  e_mov 24 6291456
+  e_imad_r 25 22 24 255
+  e_mov 24 393216
+  e_imad_r 25 18 24 25
+  e_imad_i 25 23 1536 25
+  e_mov 50 KV_CACHE
+  e_iadd3 25 25 50
+  e_imadw 26 25 1 12
+  e_mov 24 3145728
+  e_imadw 28 24 1 26
+  e_mov 24 0
+  e_mov 25 384
+  e_mov 52 32
+  e_mov 50 KV_KCUR
+  e_imadw 34 50 1 12
+  e_mov 50 KV_VCUR
+  e_imadw 36 50 1 12
+  e_imad_i 53 2 384 255
+  kv_lp = get code_n 0
+  e_iadd3 54 24 3
+  e_iadd3 55 53 54
+  e_imadw 30 55 4 34
+  e_ldg 48 30 0
+  e_imadw 30 55 4 36
+  e_ldg 49 30 0
+  e_nop C_W0
+  e_imadw 30 54 4 26
+  e_stg 30 48 0
+  e_imadw 30 54 4 28
+  e_stg 30 49 0
+  e_nop C_W1
+  e_iadd3 24 24 52
+  e_isetp_ge 24 25
+  e_bra_np0 kv_lp
+  patch_bra br_skip_kv get code_n 0 0
+
+  emit_grid_barrier
+
+  note Step B: All 48 SMs compute FlashAttention for 4 (row, head) pairs each (48*4 = 192 = 16*12!)
+  note idx = cta_x*4 + it (it=0..3): row = idx / 12 (we map cta_x: row = cta_x / 3, h = (cta_x % 3)*4 + it -> ZERO div!)
+  note Even simpler: 16 rows x 12 heads: let h_grp = 0..3 -> for each SM, loop r = 0..15 where (r*12+h) % 48 == cta_x!
+  note Cleanest zero-div: cta_x in 0..47 -> row_blk = cta_x & 15 (0..15 = exact row r!), h_start = (cta_x >> 4) * 4 (0, 4, 8)!
+  e_and 20 2 15
+  e_shr 21 2 4
+  e_imad_i 21 21 4 255
+  note Load slot_pos[r] and draft_mask[r]
+  e_imadw 30 20 4 0
+  e_ldg 22 30 128
+  e_nop C_W0
+  e_shr 23 22 20
+  e_and 24 22 1048575
+  note Load draft_mask[r] (u16 at mbx + 192 + r*2)
+  e_shr 52 20 1
+  e_imadw 30 52 4 0
+  e_ldg 25 30 192
+  e_nop C_W0
+  e_and 52 20 1
+  e_isetp_ge 52 6
+  br_lo_m = e_bra_ph
+  e_shr 25 25 16
+  patch_bra br_lo_m get code_n 0 1
+  e_and 25 25 65535
+
+  note Precompute KV base for (slot=R23, layer=R18)
+  e_mov 52 6291456
+  e_imad_r 53 23 52 255
+  e_mov 52 393216
+  e_imad_r 53 18 52 53
+  e_mov 50 KV_CACHE
+  e_iadd3 53 53 50
+  e_imadw 26 53 1 12
+  e_mov 52 3145728
+  e_imadw 28 52 1 26
+
+  note Loop over 4 heads h = h_start .. h_start + 3 (E=32 -> 1 lane per head dim!)
+  e_mov 32 0
+  e_mov 33 4
+  h_lp = get code_n 0
+  e_iadd3 34 21 32
+  note Load Q[r, h*32 + lane] -> R35
+  e_imad_i 52 20 384 255
+  e_imad_i 53 34 32 52
+  e_iadd3 53 53 3
+  e_mov 50 KV_Q
+  e_imadw 30 50 1 12
+  e_imadw 30 53 4 30
+  e_ldg 35 30 0
+  e_nop C_W0
+
+  note Online softmax state: R36=m_max(-1e30), R37=l_sum(0.0), R38=o_acc(0.0)
+  e_mov 36 3922416341
+  e_mov 37 0
+  e_mov 38 0
+
+  note Historical KV loop: p = 0 .. pos (inclusive of current pos!) — STRICTLY isolated to slot R23!
+  e_mov 39 0
+  p_lp = get code_n 0
+  e_imad_i 52 39 384 255
+  e_imad_i 52 34 32 52
+  e_iadd3 52 52 3
+  e_imadw 30 52 4 26
+  e_ldg 48 30 0
+  e_imadw 30 52 4 28
+  e_ldg 49 30 0
+  e_nop C_W0
+  note dot(Q, K) across 32 lanes via SHFL.BFLY
+  e_fmul 50 35 48
+  e_shfl_bfly 51 50 16
+  e_nop C_W0
+  e_fadd 50 50 51
+  e_shfl_bfly 51 50 8
+  e_nop C_W0
+  e_fadd 50 50 51
+  e_shfl_bfly 51 50 4
+  e_nop C_W0
+  e_fadd 50 50 51
+  e_shfl_bfly 51 50 2
+  e_nop C_W0
+  e_fadd 50 50 51
+  e_shfl_bfly 51 50 1
+  e_nop C_W0
+  e_fadd 50 50 51
+  note scale by 1/sqrt(32) = 0.1767767 (0x3e3504f3 = 1043662067)
+  e_mov 51 1043662067
+  e_fmul 50 50 51
+  note Online softmax update: m_new = max(m, s), alpha = ex2((m - m_new)*log2e), w = ex2((s - m_new)*log2e)
+  e_fmax 51 36 50
+  e_mov 52 1069066811
+  e_fsub 53 36 51
+  e_fmul 53 53 52
+  e_ex2 53 53
+  e_nop C_W0
+  e_fsub 54 50 51
+  e_fmul 54 54 52
+  e_ex2 54 54
+  e_nop C_W0
+  e_fmul 37 37 53
+  e_fadd 37 37 54
+  e_fmul 38 38 53
+  e_ffma 38 54 49 38
+  e_movr 36 51
+
+  e_iadd3 39 39 6
+  e_iadd3 55 24 6
+  e_isetp_ge 39 55
+  e_bra_np0 p_lp
+
+  note Normalize o_acc /= l_sum and store to KV_ATTN[r, h*32 + lane]
+  e_rcp 50 37
+  e_nop C_W0
+  e_fmul 38 38 50
+  e_imad_i 52 20 384 255
+  e_imad_i 53 34 32 52
+  e_iadd3 53 53 3
+  e_mov 50 KV_ATTN
+  e_imadw 30 50 1 12
+  e_imadw 30 53 4 30
+  e_stg 30 38 0
+  e_nop C_W1
+
+  e_iadd3 32 32 6
+  e_isetp_ge 32 33
+  e_bra_np0 h_lp
+end
+
+note Emit On-Chip Argmax over V=4096 logits via OMMA.SF.16864 (all 48 SMs -> SM 0 final reduce -> out_token[0..15]!)
+fn emit_lm_head_argmax to void
+  note Each SM owns 8-row vocab strips v8 = cta_x, cta_x+48, ... (< 512)
+  note Maintain local best_val & best_id for rows 0..15 in KV_AMV[cta_x, 0..15] & KV_AMI[cta_x, 0..15]
+  e_mov 50 KV_AMV
+  e_imadw 44 50 1 12
+  e_mov 50 KV_AMI
+  e_imadw 46 50 1 12
+  note Init local best_val = -1e30, best_id = 0 for rows 0..15 (lanes 0..15)
+  e_mov 20 16
+  e_isetp_ge 3 20
+  br_init_done = e_bra_ph
+  e_imad_i 21 2 16 3
+  e_mov 22 3922416341
+  e_imadw 30 21 4 44
+  e_stg 30 22 0
+  e_imadw 30 21 4 46
+  e_stg 30 8 0
+  e_nop C_W1
+  patch_bra br_init_done get code_n 0 0
+
+  note W_va = slab_va + OFF_WTE_W, S_va = slab_va + OFF_WTE_S
+  e_mov 50 OFF_WTE_W
+  e_imadw 40 50 1 10
+  e_mov 50 OFF_WTE_S
+  e_imadw 42 50 1 10
+  e_mov 50 KV_XNV4
+  e_imadw 22 50 1 12
+  e_mov 50 KV_SXNV4
+  e_imadw 24 50 1 12
+
+  e_movr 26 2
+  e_mov 20 512
+  e_mov 21 48
+  v_lp = get code_n 0
+  e_isetp_ge 26 20
+  br_v_done = e_bra_ph
+
+  e_mov 32 0
+  e_mov 33 0
+  e_mov 34 0
+  e_mov 35 0
+  e_mov 27 0
+  e_mov 25 6
+  vk_lp = get code_n 0
+  e_imad_i 28 27 8 17
+  e_mov 29 4
+  e_iadd3 29 28 29
+  e_imad_r 30 16 21 28
+  e_imadw 58 30 4 22
+  e_ldg 48 58 0
+  e_mov 52 8
+  e_iadd3 53 16 52
+  e_imad_r 30 53 21 28
+  e_imadw 58 30 4 22
+  e_ldg 49 58 0
+  e_imad_r 30 16 21 29
+  e_imadw 58 30 4 22
+  e_ldg 50 58 0
+  e_imad_r 30 53 21 29
+  e_imadw 58 30 4 22
+  e_ldg 51 58 0
+  e_and 53 17 1
+  e_imad_i 53 53 8 16
+  e_imad_r 30 53 25 27
+  e_imadw 54 30 4 24
+  e_ldg 52 54 0
+  e_imad_i 53 26 8 16
+  e_imad_r 30 53 21 28
+  e_imadw 54 30 4 40
+  e_ldg 54 54 0
+  e_imad_r 30 53 21 29
+  e_imadw 56 30 4 40
+  e_ldg 55 56 0
+  e_imad_r 30 53 25 27
+  e_imadw 56 30 4 42
+  e_ldg 56 56 0
+  e_nop C_W0
+  e_omma 32 48 54 52 56
+  e_iadd3 27 27 6
+  e_isetp_ge 27 25
+  e_bra_np0 vk_lp
+
+  note Reduce across 4 lanes (t=0..3) -> 8 vocab candidates per row g (R32/R33) & g+8 (R34/R35)!
+  e_imad_i 53 26 8 255
+  e_imad_i 53 17 2 53
+  e_iadd3 54 53 6
+  note Row g: pick max(R32, R33) -> (R48, R49), then SHFL.BFLY(2,1)
+  e_fsetp_ge 32 33
+  e_sel_p0 48 32 33
+  e_sel_p0 49 53 54
+  e_shfl_bfly 50 48 2
+  e_shfl_bfly 51 49 2
+  e_nop C_W0
+  e_fsetp_ge 48 50
+  e_sel_p0 48 48 50
+  e_sel_p0 49 49 51
+  e_shfl_bfly 50 48 1
+  e_shfl_bfly 51 49 1
+  e_nop C_W0
+  e_fsetp_ge 48 50
+  e_sel_p0 48 48 50
+  e_sel_p0 49 49 51
+  note Row g+8: pick max(R34, R35) -> (R55, R56), then SHFL.BFLY(2,1)
+  e_fsetp_ge 34 35
+  e_sel_p0 55 34 35
+  e_sel_p0 56 53 54
+  e_shfl_bfly 50 55 2
+  e_shfl_bfly 51 56 2
+  e_nop C_W0
+  e_fsetp_ge 55 50
+  e_sel_p0 55 55 50
+  e_sel_p0 56 56 51
+  e_shfl_bfly 50 55 1
+  e_shfl_bfly 51 56 1
+  e_nop C_W0
+  e_fsetp_ge 55 50
+  e_sel_p0 55 55 50
+  e_sel_p0 56 56 51
+
+  note Lane t==0 updates KV_AMV/KV_AMI for row g and g+8!
+  e_isetp_ge 17 6
+  br_not_t0 = e_bra_ph
+  e_imad_i 52 2 16 16
+  e_imadw 30 52 4 44
+  e_ldg 50 30 0
+  e_imadw 30 52 4 46
+  e_ldg 51 30 0
+  e_nop C_W0
+  e_fsetp_ge 48 50
+  e_sel_p0 50 48 50
+  e_sel_p0 51 49 51
+  e_imadw 30 52 4 44
+  e_stg 30 50 0
+  e_imadw 30 52 4 46
+  e_stg 30 51 0
+  e_mov 53 8
+  e_iadd3 52 52 53
+  e_imadw 30 52 4 44
+  e_ldg 50 30 0
+  e_imadw 30 52 4 46
+  e_ldg 51 30 0
+  e_nop C_W0
+  e_fsetp_ge 55 50
+  e_sel_p0 50 55 50
+  e_sel_p0 51 56 51
+  e_imadw 30 52 4 44
+  e_stg 30 50 0
+  e_imadw 30 52 4 46
+  e_stg 30 51 0
+  e_nop C_W1
+  patch_bra br_not_t0 get code_n 0 0
+
+  e_mov 52 48
+  e_iadd3 26 26 52
+  e_isetp_ge 26 20
+  e_bra_np0 v_lp
+  patch_bra br_v_done get code_n 0 0
+
+  emit_grid_barrier
+
+  note SM 0 (lanes 0..15) reduces 48 SM partials -> winning out_token[0..15] directly in mbx+256!
+  e_isetp_ge 2 6
+  br_not_sm0 = e_bra_ph
+  e_mov 20 16
+  e_isetp_ge 3 20
+  br_not_r16 = e_bra_ph
+  e_mov 21 3922416341
+  e_mov 22 0
+  e_mov 23 0
+  e_mov 24 48
+  red_lp = get code_n 0
+  e_imad_i 25 23 16 3
+  e_imadw 30 25 4 44
+  e_ldg 48 30 0
+  e_imadw 30 25 4 46
+  e_ldg 49 30 0
+  e_nop C_W0
+  e_fsetp_ge 48 21
+  e_sel_p0 21 48 21
+  e_sel_p0 22 49 22
+  e_iadd3 23 23 6
+  e_isetp_ge 23 24
+  e_bra_np0 red_lp
+  e_imadw 30 3 4 0
+  e_stg 30 22 256
+  e_nop C_W1
+  patch_bra br_not_r16 get code_n 0 0
+  patch_bra br_not_sm0 get code_n 0 0
+end
+
+fn emit_embed_16 to void
+  note SMs 0..15 own row = cta_x: H[r, d] = WTE[token_id[r], d] + WPE[seq_pos[r], d]
+  e_mov 20 16
+  e_isetp_ge 2 20
+  br_skip_e = e_bra_ph
+  e_imadw 30 2 4 0
+  e_ldg 21 30 64
+  e_ldg 22 30 128
+  e_nop C_W0
+  e_and 22 22 255
+  e_imad_i 21 21 384 255
+  e_imad_i 22 22 384 255
+  e_imad_i 23 2 384 255
+  e_mov 50 OFF_WTE_F
+  e_imadw 24 50 1 10
+  e_mov 50 OFF_WPE_F
+  e_imadw 26 50 1 10
+  e_mov 28 0
+  e_mov 29 384
+  e_mov 52 32
+  emb_lp = get code_n 0
+  e_iadd3 53 28 3
+  e_iadd3 54 21 53
+  e_imadw 30 54 4 24
+  e_ldg 48 30 0
+  e_iadd3 54 22 53
+  e_imadw 30 54 4 26
+  e_ldg 49 30 0
+  e_nop C_W0
+  e_fadd 48 48 49
+  e_iadd3 54 23 53
+  e_imadw 30 54 4 12
+  e_stg 30 48 0
+  e_nop C_W1
+  e_iadd3 28 28 52
+  e_isetp_ge 28 29
+  e_bra_np0 emb_lp
+  patch_bra br_skip_e get code_n 0 0
+end
+
+note Emit ReLU + online NVFP4 quantize on KV_FFNH[16, 1536] -> Xn_nv4[16, 192] + Sx_nv4[16, 24]
+fn emit_relu_quant_1536 to void
+  e_mov 20 16
+  e_isetp_ge 2 20
+  br_skip_r = e_bra_ph
+  e_mov 22 0
+  e_mov 23 24
+  e_mov 24 32
+  e_imad_i 25 2 1536 255
+  e_mov 50 KV_FFNH
+  e_imadw 26 50 1 12
+  e_mov 50 KV_XNV4
+  e_imadw 34 50 1 12
+  e_mov 50 KV_SXNV4
+  e_imadw 36 50 1 12
+  e_mov 50 OFF_LUT
+  e_imadw 38 50 1 10
+  e_and 52 3 7
+  e_shr 53 3 3
+
+  rq_lp = get code_n 0
+  for ps ulong 2
+    e_imad_i 28 22 64 3
+    if eq ps 1
+      e_iadd3 28 28 24
+    end
+    e_iadd3 29 25 28
+    e_imadw 30 29 4 26
+    e_ldg 32 30 0
+    e_nop C_W0
+    e_fmax 32 32 8
+    e_and 42 32 2147483647
+    e_shfl_bfly 43 42 8
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_shfl_bfly 43 42 4
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_shfl_bfly 43 42 2
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_shfl_bfly 43 42 1
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_mov 44 1042983595
+    e_fmul 43 42 44
+    e_mov 44 1138753536
+    e_fmin 43 43 44
+    e_mov 44 989855744
+    e_fmax 43 43 44
+    e_f2fp_e4m3 45 43 43
+    e_and 45 45 127
+    e_imadw 30 45 4 38
+    e_ldg 43 30 0
+    e_nop C_W0
+    e_rcp 43 43
+    e_nop C_W0
+    e_fmul 32 32 43
+    e_shfl_bfly 46 32 1
+    e_nop C_W0
+    e_f2fp_e2m1 47 46 32
+    e_and 47 47 255
+    e_shfl_bfly 48 47 2
+    e_nop C_W0
+    e_imad_i 47 48 256 47
+    e_shfl_bfly 48 47 4
+    e_nop C_W0
+    e_imad_i 47 48 65536 47
+    e_imad_i 28 22 8 53
+    if eq ps 1
+      e_mov 49 4
+      e_iadd3 28 28 49
+    end
+    e_imad_i 29 2 192 28
+    e_imadw 30 29 4 34
+    e_isetp_ge 52 6
+    e_stg_np0 30 47 0
+    e_nop C_W1
+    e_shfl_bfly 48 45 16
+    e_nop C_W0
+    e_imad_i 45 48 256 45
+    if eq ps 0
+      e_movr 54 45
+    else
+      e_imad_i 54 45 65536 54
+    end
+  end
+  e_imad_i 29 2 24 22
+  e_imadw 30 29 4 36
+  e_isetp_ge 3 6
+  e_stg_np0 30 54 0
+  e_nop C_W1
+  e_iadd3 22 22 6
+  e_isetp_ge 22 23
+  e_bra_np0 rq_lp
+  patch_bra br_skip_r get code_n 0 0
+end
+
+note Quantize KV_ATTN[16, 384] -> Xn_nv4[16, 48] + Sx_nv4[16, 6]
+fn emit_quant_attn_384 to void
+  e_mov 20 16
+  e_isetp_ge 2 20
+  br_skip_q = e_bra_ph
+  e_mov 22 0
+  e_mov 23 6
+  e_mov 24 32
+  e_imad_i 25 2 384 255
+  e_mov 50 KV_ATTN
+  e_imadw 26 50 1 12
+  e_mov 50 KV_XNV4
+  e_imadw 34 50 1 12
+  e_mov 50 KV_SXNV4
+  e_imadw 36 50 1 12
+  e_mov 50 OFF_LUT
+  e_imadw 38 50 1 10
+  e_and 52 3 7
+  e_shr 53 3 3
+
+  qa_lp = get code_n 0
+  for ps ulong 2
+    e_imad_i 28 22 64 3
+    if eq ps 1
+      e_iadd3 28 28 24
+    end
+    e_iadd3 29 25 28
+    e_imadw 30 29 4 26
+    e_ldg 32 30 0
+    e_nop C_W0
+    e_and 42 32 2147483647
+    e_shfl_bfly 43 42 8
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_shfl_bfly 43 42 4
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_shfl_bfly 43 42 2
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_shfl_bfly 43 42 1
+    e_nop C_W0
+    e_fmax 42 42 43
+    e_mov 44 1042983595
+    e_fmul 43 42 44
+    e_mov 44 1138753536
+    e_fmin 43 43 44
+    e_mov 44 989855744
+    e_fmax 43 43 44
+    e_f2fp_e4m3 45 43 43
+    e_and 45 45 127
+    e_imadw 30 45 4 38
+    e_ldg 43 30 0
+    e_nop C_W0
+    e_rcp 43 43
+    e_nop C_W0
+    e_fmul 32 32 43
+    e_shfl_bfly 46 32 1
+    e_nop C_W0
+    e_f2fp_e2m1 47 46 32
+    e_and 47 47 255
+    e_shfl_bfly 48 47 2
+    e_nop C_W0
+    e_imad_i 47 48 256 47
+    e_shfl_bfly 48 47 4
+    e_nop C_W0
+    e_imad_i 47 48 65536 47
+    e_imad_i 28 22 8 53
+    if eq ps 1
+      e_mov 49 4
+      e_iadd3 28 28 49
+    end
+    e_imad_i 29 2 48 28
+    e_imadw 30 29 4 34
+    e_isetp_ge 52 6
+    e_stg_np0 30 47 0
+    e_nop C_W1
+    e_shfl_bfly 48 45 16
+    e_nop C_W0
+    e_imad_i 45 48 256 45
+    if eq ps 0
+      e_movr 54 45
+    else
+      e_imad_i 54 45 65536 54
+    end
+  end
+  e_imad_i 29 2 6 22
+  e_imadw 30 29 4 36
+  e_isetp_ge 3 6
+  e_stg_np0 30 54 0
+  e_nop C_W1
+  e_iadd3 22 22 6
+  e_isetp_ge 22 23
+  e_bra_np0 qa_lp
+  patch_bra br_skip_q get code_n 0 0
+end
+
+fn build_mega16_full to void
+  put code_n 0 0
+  e_ldcu64 4 856
+  e_ldc64 0 912
+  e_s2r 2 37
+  e_s2r 3 33
+  e_nop C_W0
+
+  note Persistent state: R4=last_seq(0), R5=bar_sense(1), R6=1, R7=47, R8=0
+  e_mov 4 0
+  e_mov 5 1
+  e_mov 6 1
+  e_mov 7 47
+  e_mov 8 0
+  note R16=g(lane>>2), R17=t(lane&3)
+  e_shr 16 3 2
+  e_and 17 3 3
+
+  note ==================== PERSISTENT SPIN-POLL ====================
+  spin_top = get code_n 0
+  e_ldg_sys 9 0
+  e_nop C_W0
+  e_lop3 20 9 4 255 60
+  e_isetp_ge 20 6
+  br_wake = e_bra_ph
+  e_nanosleep
+  e_bra_np0 spin_top
+  patch_bra br_wake get code_n 0 0
+
+  note Check FLAG_SHUTDOWN (mbx+20 & 1)
+  e_imadw 30 6 20 0
+  e_ldg_sys 20 30
+  e_nop C_W0
+  e_and 21 20 1
+  e_isetp_ge 21 6
+  br_exit = e_bra_ph
+
+  note Record start clock in R19
+  e_s2r 19 80
+  e_nop C_W0
+
+  note Load slab_va(R10:11), kv_va(R12:13), bar_va(R14:15)
+  e_ldg 10 0 24
+  e_ldg 11 0 28
+  e_ldg 12 0 32
+  e_ldg 13 0 36
+  e_ldg 14 0 40
+  e_ldg 15 0 44
+  e_nop C_W0
+
+  note Step 0: Embed Lookup
+  emit_embed_16
+  emit_grid_barrier
+
+  note Step 1: Multi-Layer Loop (R18 = layer = 0..7)
+  e_mov 18 0
+  lay_lp = get code_n 0
+
+  note Compute layer base: R60:61 = slab_va + OFF_LAY0 + layer * LAY_STRIDE
+  e_mov 50 LAY_STRIDE
+  e_imad_r 51 18 50 255
+  e_mov 50 OFF_LAY0
+  e_iadd3 51 51 50
+  e_imadw 60 51 1 10
+
+  note 1a. Pre-Attn RMSNorm + online NVFP4 quantize (G1 at layer_base + 0)
+  e_movr 40 60
+  e_movr 41 61
+  emit_rmsnorm_quant_384 KV_H
+  emit_grid_barrier
+
+  note 1b. Q, K, V projections via 100% OMMA.SF.16864 Tensor Cores!
+  e_mov 50 1536
+  e_imadw 40 50 1 60
+  e_mov 50 75264
+  e_imadw 42 50 1 60
+  e_mov 50 KV_Q
+  e_imadw 44 50 1 12
+  e_mov 46 384
+  e_mov 47 6
+  emit_omma16_gemm 0
+
+  e_mov 50 84480
+  e_imadw 40 50 1 60
+  e_mov 50 158208
+  e_imadw 42 50 1 60
+  e_mov 50 KV_KCUR
+  e_imadw 44 50 1 12
+  e_mov 46 384
+  e_mov 47 6
+  emit_omma16_gemm 0
+
+  e_mov 50 167424
+  e_imadw 40 50 1 60
+  e_mov 50 241152
+  e_imadw 42 50 1 60
+  e_mov 50 KV_VCUR
+  e_imadw 44 50 1 12
+  e_mov 46 384
+  e_mov 47 6
+  emit_omma16_gemm 0
+  emit_grid_barrier
+
+  note 1c. Row-Isolated FlashAttention (kv_slot[r] + draft_mask[r])
+  emit_isolated_attn
+  emit_grid_barrier
+
+  note 1d. Quantize AttnOut + O projection (OMMA.SF.16864) + Residual Add into H!
+  emit_quant_attn_384
+  emit_grid_barrier
+  e_mov 50 250368
+  e_imadw 40 50 1 60
+  e_mov 50 324096
+  e_imadw 42 50 1 60
+  e_movr 44 12
+  e_movr 45 13
+  e_mov 46 384
+  e_mov 47 6
+  emit_omma16_gemm 1
+  emit_grid_barrier
+
+  note 1e. Pre-FFN RMSNorm + online NVFP4 quantize (G2 at layer_base + 333312)
+  e_mov 50 333312
+  e_imadw 40 50 1 60
+  emit_rmsnorm_quant_384 KV_H
+  emit_grid_barrier
+
+  note 1f. FFN W1 (384 -> 1536) via OMMA.SF.16864!
+  e_mov 50 334848
+  e_imadw 40 50 1 60
+  e_mov 50 629760
+  e_imadw 42 50 1 60
+  e_mov 50 KV_FFNH
+  e_imadw 44 50 1 12
+  e_mov 46 1536
+  e_mov 47 6
+  emit_omma16_gemm 0
+  emit_grid_barrier
+
+  note 1g. ReLU + online NVFP4 quantize + FFN W2 (1536 -> 384) via OMMA.SF.16864 + Residual Add!
+  emit_relu_quant_1536
+  emit_grid_barrier
+  e_mov 50 666624
+  e_imadw 40 50 1 60
+  e_mov 50 961536
+  e_imadw 42 50 1 60
+  e_movr 44 12
+  e_movr 45 13
+  e_mov 46 384
+  e_mov 47 24
+  emit_omma16_gemm 1
+  emit_grid_barrier
+
+  e_iadd3 18 18 6
+  e_mov 50 8
+  e_isetp_ge 18 50
+  e_bra_np0 lay_lp
+
+  note Step 2: Final RMSNorm + lm_head (OMMA.SF.16864) + On-Chip Argmax -> out_token[0..15]!
+  e_mov 50 OFF_GF
+  e_imadw 40 50 1 10
+  emit_rmsnorm_quant_384 KV_H
+  emit_grid_barrier
+  emit_lm_head_argmax
+
+  note SM 0, lane 0: write gpu_cycles, MEMBAR.ALL.SYS, STG.E.STRONG.SYS done_seq!
+  e_lop3 36 2 3 255 252
+  e_isetp_ge 36 6
+  br_not_s0 = e_bra_ph
+  e_s2r 25 80
+  e_nop C_W0
+  e_stg 0 19 48
+  e_stg 0 25 52
+  e_nop C_W1
+  e_membar_sys
+  e_imadw 30 6 8 0
+  e_stg_sys 30 9
+  e_nop C_W1
+  patch_bra br_not_s0 get code_n 0 0
+
+  e_movr 4 9
+  e_isetp_ge 8 6
+  e_bra_np0 spin_top
+
+  patch_bra br_exit get code_n 0 0
+  e_membar_sys
+  e_nop C_WALL
+  ew 31053 0 58720256 C_ALU6
+  while or lt get code_n 0 32 ne and get code_n 0 7 0 bound 64
+    e_nop 1032192
+  end
+end
+
+fn save_sass path view uchar * to void
+  n = len path
+  for i ulong n bound 256
+    put pbuf i get path i
+  end
+  fd = int fopen pbuf 0 n 577 420
+  nw = mul get code_n 0 4
+  i = ulong 0
+  while lt i nw bound 16384
+    chunk = ulong 0
+    while and lt i nw lt chunk 1024 bound 1024
+      v = ulong get code_w i
+      o = mul chunk 4
+      put obuf o uchar and v 255
+      put obuf add o 1 uchar and shr v 8 255
+      put obuf add o 2 uchar and shr v 16 255
+      put obuf add o 3 uchar and shr v 24 255
+      i = add i 1
+      chunk = add chunk 1
+    end
+    w = write fd obuf 0 mul chunk 4
+  end
+  c = fclose fd
+end
+
+text p_out "/home/drakestapleton/workspace/omega-elastic-16/bin/k_mega16_full.sass"
+
+fn main to int
+  build_mega16_full
+  save_sass p_out
+  ret 0
+end
