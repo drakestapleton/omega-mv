@@ -9,7 +9,7 @@ Two crumb files already under evidence/ stay, because existing evidence is never
 
 ## `intelligence/` and `omega-helix/`
 
-[Semantic memory](intelligence/semantic-memory/README.md) owns the host integration and synthetic checks. The catalog indexes the example. The Omega Helix compiler source stays with its original license and notice. Private histories stay outside Git.
+[Semantic memory](intelligence/semantic-memory/README.md) owns the host integration and synthetic checks. The catalog indexes the example. The consolidated Omega Helix source uses the repository LICENSE and NOTICE (prior revisions retain their original license). Private histories stay outside Git.
 
 ## `aienux/`
 
