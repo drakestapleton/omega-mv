@@ -11,8 +11,6 @@ ARCH="$(uname -m)"
 
 if [ -n "${OMC:-}" ]; then
   OMC_BIN="$OMC"
-elif [ -x "$HOME/canon/omega-mv/seed/out/omc" ]; then
-  OMC_BIN="$HOME/canon/omega-mv/seed/out/omc"
 elif [ -x "$SCRIPT_DIR/../../../seed/out/omc" ]; then
   OMC_BIN="$SCRIPT_DIR/../../../seed/out/omc"
 elif [ -x "$HOME/.local/bin/omc" ]; then
