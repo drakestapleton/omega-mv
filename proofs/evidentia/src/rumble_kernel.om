@@ -1,0 +1,881 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (omega-evidentia)
+note src/rumble_kernel.om -- Unified cold zero-cache Cartesian cubical verifier CLI.
+note Modes: --verify-omrb <path> [--allow-axioms] | --verify-wire <path> [--allow-axioms]
+
+const RK_FBUF_MAX ulong 1048576
+const RKS_MAX_NODES ulong 1024
+const RKS_MAX_POOL  ulong 512
+
+global rk_fbuf       uchar 1048576
+global rks_cval      ulong 1024
+global rks_ctid      ulong 1024
+global rks_ccnt      ulong 1
+global rks_sys_cofs  ulong 512
+global rks_sys_terms ulong 512
+global rks_sys_cnt   ulong 1
+global rks_n_term    ulong 1024
+global rks_n_cof     ulong 1024
+global rks_n_iv      ulong 1024
+global rks_n_pc_flag uchar 1024
+global rks_n_pc_data ulong 1024
+global rks_n_pc_con  ulong 1024
+global rks_n_sys_off ulong 1024
+global rks_n_sys_len ulong 1024
+global rks_bcofs     ulong 64
+global rks_bterms    ulong 64
+global rks_hcofs     ulong 64
+global rks_hterms    ulong 64
+
+text rk_msg_ok    "RUMBLE VERIFIED OK\n"
+text rk_msg_fail  "RUMBLE VERIFY FAIL\n"
+text rk_msg_usage "usage: rumble_kernel --verify-omrb|--verify-wire <file> [--allow-axioms]\n"
+text rk_flg_omrb  "--verify-omrb"
+text rk_flg_wire  "--verify-wire"
+text rk_flg_ax    "--allow-axioms"
+
+fn rk_streq a view uchar * alen ulong b view uchar * to ulong
+  if ne alen len b
+    ret 0
+  end
+  for i ulong alen bound 4096
+    if ne get a i get b i
+      ret 0
+    end
+  end
+  ret 1
+end
+
+fn rk_cold_reset to void
+  rc_reset
+  re_reset
+  rk_reset
+  rv_reset
+  rd_reset
+  put rks_ccnt 0 0
+  put rks_sys_cnt 0 0
+end
+
+note Intern a constant scalar in the term arena so equal constants share one term ID.
+fn rks_intern_const val ulong to ulong
+  cnt = get rks_ccnt 0
+  for i ulong cnt bound 1024
+    if eq get rks_cval i val
+      ret get rks_ctid i
+    end
+  end
+  tid = re_mk_const val
+  if lt cnt RKS_MAX_NODES
+    put rks_cval cnt val
+    put rks_ctid cnt tid
+    put rks_ccnt 0 add cnt 1
+  end
+  ret tid
+end
+
+note Read one child back-edge and store resolved node index in child_out[0].
+fn rks_rd_child buf view uchar * limit ulong node_idx ulong res edit ulong 2 child_out edit ulong 1 to ulong
+  rc = rw_rd_child buf limit node_idx res
+  if ne rc R_OK
+    ret rc
+  end
+  put child_out 0 sub node_idx get res 0
+  ret R_OK
+end
+
+note Decode WT_SYS node: verify pairwise overlap and store branch slice.
+fn rks_decode_sys buf view uchar * limit ulong ni ulong res edit ulong 2 to ulong
+  c0 = new ulong 1 0
+  c1 = new ulong 1 0
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  sc = get res 0
+  if ne and sc 1 0
+    ret R_ERR_CORRUPT
+  end
+  nb = shr sc 1
+  if gt nb RE_MAX_BRANCHES
+    ret R_ERR_CAPACITY
+  end
+  pool_off = get rks_sys_cnt 0
+  if gt add pool_off nb RKS_MAX_POOL
+    ret R_ERR_CAPACITY
+  end
+  for bi ulong nb bound 64
+    rc = rks_rd_child buf limit ni res c0
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rks_rd_child buf limit ni res c1
+    if ne rc R_OK
+      ret rc
+    end
+    bc = get rks_n_cof get c0 0
+    bt = rv_whnf get rks_n_term get c1 0
+    put rks_bcofs bi bc
+    put rks_bterms bi bt
+    put rks_sys_cofs add pool_off bi bc
+    put rks_sys_terms add pool_off bi bt
+  end
+  rc = re_check_sys_overlaps rks_bcofs rks_bterms nb
+  if ne rc R_OK
+    ret rc
+  end
+  put rks_sys_cnt 0 add pool_off nb
+  put rks_n_sys_off ni pool_off
+  put rks_n_sys_len ni add nb 1
+  if gt nb 0
+    put rks_n_term ni get rks_bterms 0
+  else
+    put rks_n_term ni rks_intern_const 0
+  end
+  ret R_OK
+end
+
+note Decode WT_HCOM node: verify tube/cap consistency and construct RT_HCOM.
+fn rks_decode_hcom buf view uchar * limit ulong ni ulong res edit ulong 2 to ulong
+  c0 = new ulong 1 0
+  c1 = new ulong 1 0
+  c2 = new ulong 1 0
+  c3 = new ulong 1 0
+  c4 = new ulong 1 0
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  if ne get res 0 5
+    ret R_ERR_CORRUPT
+  end
+  rc = rks_rd_child buf limit ni res c0
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rks_rd_child buf limit ni res c1
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rks_rd_child buf limit ni res c2
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rks_rd_child buf limit ni res c3
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rks_rd_child buf limit ni res c4
+  if ne rc R_OK
+    ret rc
+  end
+  sys_idx = get c3 0
+  slen_m = get rks_n_sys_len sys_idx
+  cap_t = rv_whnf get rks_n_term get c4 0
+  hphi = COF_BOT
+  if gt slen_m 0
+    nb = sub slen_m 1
+    soff = get rks_n_sys_off sys_idx
+    for bi ulong nb bound 64
+      bc = get rks_sys_cofs add soff bi
+      put rks_hcofs bi bc
+      put rks_hterms bi get rks_sys_terms add soff bi
+      hphi = rc_mk_or hphi bc
+    end
+    rc = rk_check_hcom_cap rks_hcofs rks_hterms nb cap_t
+    if ne rc R_OK
+      ret rc
+    end
+  end
+  hr0 = get rks_n_iv get c0 0
+  hr1 = get rks_n_iv get c1 0
+  hty = get rks_n_term get c2 0
+  htube = get rks_n_term sys_idx
+  put rks_n_term ni rk_mk_hcom hr0 hr1 hty hphi htube cap_t
+  ret R_OK
+end
+
+note Decode WT_APP node, reducing S^1.loop at interval endpoints to S^1.base.
+fn rks_decode_app buf view uchar * limit ulong ni ulong res edit ulong 2 to ulong
+  c0 = new ulong 1 0
+  c1 = new ulong 1 0
+  rc = rks_rd_child buf limit ni res c0
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rks_rd_child buf limit ni res c1
+  if ne rc R_OK
+    ret rc
+  end
+  fn_idx = get c0 0
+  arg_idx = get c1 0
+  fn_t = get rks_n_term fn_idx
+  arg_t = get rks_n_term arg_idx
+  if eq ulong get rks_n_pc_flag fn_idx 1
+    pd = get rks_n_pc_data fn_idx
+    pc = get rks_n_pc_con fn_idx
+    ak = rc_iv_kind get rks_n_iv arg_idx
+    if and eq pd 1 eq pc 1
+      if or eq ak IV_ZERO eq ak IV_ONE
+        put rks_n_term ni rks_intern_const 100256
+      else
+        put rks_n_term ni re_alloc_term RT_APP fn_t arg_t
+      end
+      ret R_OK
+    end
+    kval = add 200000 add mul pd 256 add mul pc 4 ak
+    put rks_n_term ni rks_intern_const kval
+    ret R_OK
+  end
+  put rks_n_term ni re_alloc_term RT_APP fn_t arg_t
+  ret R_OK
+end
+
+note Decode WT_V, WT_VIN, WT_VPROJ nodes.
+fn rks_decode_v buf view uchar * limit ulong ni ulong tag ulong res edit ulong 2 to ulong
+  c0 = new ulong 1 0
+  c1 = new ulong 1 0
+  c2 = new ulong 1 0
+  c3 = new ulong 1 0
+  if eq tag WT_V
+    rc = rks_rd_child buf limit ni res c0
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rks_rd_child buf limit ni res c1
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rks_rd_child buf limit ni res c2
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rks_rd_child buf limit ni res c3
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_term ni rv_mk_v get rks_n_iv get c0 0 get rks_n_term get c1 0 get rks_n_term get c2 0 get rks_n_term get c3 0
+    ret R_OK
+  end
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  vc = get res 0
+  if eq tag WT_VIN
+    if ne vc 3
+      ret R_ERR_CORRUPT
+    end
+    rc = rks_rd_child buf limit ni res c0
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rks_rd_child buf limit ni res c1
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rks_rd_child buf limit ni res c2
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_term ni rv_mk_vin get rks_n_iv get c0 0 get rks_n_term get c1 0 get rks_n_term get c2 0
+    ret R_OK
+  end
+  if or lt vc 2 gt vc 3
+    ret R_ERR_CORRUPT
+  end
+  rc = rks_rd_child buf limit ni res c0
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rks_rd_child buf limit ni res c1
+  if ne rc R_OK
+    ret rc
+  end
+  eqv_t = ulong 0
+  if eq vc 3
+    rc = rks_rd_child buf limit ni res c2
+    if ne rc R_OK
+      ret rc
+    end
+    eqv_t = get rks_n_term get c2 0
+  end
+  put rks_n_term ni rv_mk_vproj get rks_n_iv get c0 0 get rks_n_term get c1 0 eqv_t
+  ret R_OK
+end
+
+note Decode and semantically populate one wire node at index ni (flat dispatch, max depth 3).
+fn rks_decode_node buf view uchar * limit ulong ni ulong res edit ulong 2 to ulong
+  cur = get res 1
+  if ge cur limit
+    ret R_ERR_CORRUPT
+  end
+  tag = ulong get buf cur
+  put res 1 add cur 1
+  c0 = new ulong 1 0
+  c1 = new ulong 1 0
+  if eq tag WT_I
+    put rks_n_term ni rks_intern_const 900
+    ret R_OK
+  end
+  if eq tag WT_I0
+    put rks_n_iv ni rc_iv_zero
+    put rks_n_term ni rks_intern_const 0
+    ret R_OK
+  end
+  if eq tag WT_I1
+    put rks_n_iv ni rc_iv_one
+    put rks_n_term ni rks_intern_const 1
+    ret R_OK
+  end
+  if eq tag WT_TOP
+    put rks_n_cof ni COF_TOP
+    ret R_OK
+  end
+  if eq tag WT_BOT
+    put rks_n_cof ni COF_BOT
+    ret R_OK
+  end
+  if or eq tag WT_F eq tag WT_STAR
+    put rks_n_term ni rks_intern_const add 900 tag
+    ret R_OK
+  end
+  if eq tag WT_VAR
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    vid = get res 0
+    if lt vid IV_MAX_VARS
+      put rks_n_iv ni rc_iv_var vid
+    end
+    put rks_n_term ni rks_intern_const add 300000 vid
+    ret R_OK
+  end
+  if eq tag WT_TYPE
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_term ni rks_intern_const add 10000 get res 0
+    ret R_OK
+  end
+  if eq tag WT_COF_SYM
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    vid = get res 0
+    if ge vid IV_MAX_VARS
+      ret R_ERR_CAPACITY
+    end
+    put rks_n_iv ni rc_iv_var vid
+    put rks_n_term ni rks_intern_const add 300000 vid
+    ret R_OK
+  end
+  if or eq tag WT_DEF eq tag WT_RECORD_TY
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    did = get res 0
+    rc = rw_skip_levels buf limit res
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_term ni rks_intern_const add 500000 did
+    ret R_OK
+  end
+  if or eq tag WT_DATA_TY eq tag WT_ELIM
+    rc = rw_skip_u64s buf limit 2 res
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rw_skip_levels buf limit res
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_term ni rks_intern_const add 600000 ni
+    ret R_OK
+  end
+  if eq tag WT_PATH_CON
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    pd = get res 0
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    pc = get res 0
+    rc = rw_skip_levels buf limit res
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_pc_flag ni uchar 1
+    put rks_n_pc_data ni pd
+    put rks_n_pc_con ni pc
+    kval = add 400000 add mul pd 256 pc
+    put rks_n_term ni rks_intern_const kval
+    ret R_OK
+  end
+  if eq tag WT_CON
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    cd = get res 0
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    cc = get res 0
+    rc = rw_skip_children buf limit ni res
+    if ne rc R_OK
+      ret rc
+    end
+    kval = add 100000 add mul cd 256 cc
+    put rks_n_term ni rks_intern_const kval
+    ret R_OK
+  end
+  if eq tag WT_COF_EQ
+    rc = rks_rd_child buf limit ni res c0
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rks_rd_child buf limit ni res c1
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_cof ni rc_mk_eq get rks_n_iv get c0 0 get rks_n_iv get c1 0
+    ret R_OK
+  end
+  if eq tag WT_COF_AND
+    rc = rks_rd_child buf limit ni res c0
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rks_rd_child buf limit ni res c1
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_cof ni rc_mk_and get rks_n_cof get c0 0 get rks_n_cof get c1 0
+    ret R_OK
+  end
+  if eq tag WT_COF_OR
+    rc = rks_rd_child buf limit ni res c0
+    if ne rc R_OK
+      ret rc
+    end
+    rc = rks_rd_child buf limit ni res c1
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_cof ni rc_mk_or get rks_n_cof get c0 0 get rks_n_cof get c1 0
+    ret R_OK
+  end
+  if or eq tag WT_V eq tag WT_VIN
+    ret rks_decode_v buf limit ni tag res
+  end
+  if eq tag WT_VPROJ
+    ret rks_decode_v buf limit ni tag res
+  end
+  if eq tag WT_SYS
+    ret rks_decode_sys buf limit ni res
+  end
+  if eq tag WT_HCOM
+    ret rks_decode_hcom buf limit ni res
+  end
+  if eq tag WT_APP
+    ret rks_decode_app buf limit ni res
+  end
+  if eq tag WT_IN_S
+    rc = rks_rd_child buf limit ni res c0
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_term ni re_mk_ins get rks_n_term get c0 0
+    ret R_OK
+  end
+  if eq tag WT_OUT_S
+    rc = rks_rd_child buf limit ni res c0
+    if ne rc R_OK
+      ret rc
+    end
+    put rks_n_term ni re_mk_outs get rks_n_term get c0 0
+    ret R_OK
+  end
+  if eq tag WT_STATED
+    ret rw_skip_u64s buf limit 2 res
+  end
+  if eq tag WT_LIT
+    rc = rw_skip_text buf limit res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_text buf limit res
+  end
+  if eq tag WT_LET
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit ni 3 res
+  end
+  if eq tag WT_PI
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit ni 2 res
+  end
+  if or eq tag WT_LAM eq tag WT_BIND
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit ni 1 res
+  end
+  if or eq tag WT_ILAM eq tag WT_CLAM
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit ni 1 res
+  end
+  if or eq tag WT_EXT eq tag WT_EXT_LAM
+    rc = rw_skip_u64s buf limit 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_k_children buf limit ni 1 res
+  end
+  if or eq tag WT_LAM_P eq tag WT_THE
+    ret rw_skip_k_children buf limit ni 2 res
+  end
+  if eq tag WT_EXT_BODY
+    ret rw_skip_k_children buf limit ni 2 res
+  end
+  if eq tag WT_PRF_TYPE
+    ret rw_skip_k_children buf limit ni 1 res
+  end
+  if eq tag WT_SUB_TY
+    ret rw_skip_k_children buf limit ni 3 res
+  end
+  if or eq tag WT_COE eq tag WT_FCOE
+    ret rw_skip_k_children buf limit ni 4 res
+  end
+  if eq tag WT_PROJ
+    rc = rw_skip_k_children buf limit ni 1 res
+    if ne rc R_OK
+      ret rc
+    end
+    ret rw_skip_u64s buf limit 1 res
+  end
+  if or eq tag WT_REC_TY eq tag WT_REC
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    fc = get res 0
+    for fi ulong fc bound 1024
+      rc = rw_skip_u64s buf limit 1 res
+      if ne rc R_OK
+        ret rc
+      end
+      rc = rks_rd_child buf limit ni res c0
+      if ne rc R_OK
+        ret rc
+      end
+    end
+    ret R_OK
+  end
+  ret rw_skip_children buf limit ni res
+end
+
+note Decode and semantically check one WPART_JUDGE payload in buf[pos..limit].
+fn rks_check_judge buf view uchar * limit ulong res edit ulong 2 to ulong
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  ncnt = get res 0
+  if gt ncnt RKS_MAX_NODES
+    ret R_ERR_CAPACITY
+  end
+  for zi ulong ncnt bound 1024
+    put rks_n_term zi 0
+    put rks_n_cof zi 0
+    put rks_n_iv zi 0
+    put rks_n_pc_flag zi uchar 0
+    put rks_n_pc_data zi 0
+    put rks_n_pc_con zi 0
+    put rks_n_sys_off zi 0
+    put rks_n_sys_len zi 0
+  end
+  for ni ulong ncnt bound 1024
+    rc = rks_decode_node buf limit ni res
+    if ne rc R_OK
+      ret rc
+    end
+  end
+  rc = rw_skip_levels buf limit res
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rw_skip_texts buf limit res
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  jkind = get res 0
+  rc = rw_rd_node_ref buf limit ncnt res
+  if ne rc R_OK
+    ret rc
+  end
+  ref0 = get res 0
+  rc = rw_rd_node_ref buf limit ncnt res
+  if ne rc R_OK
+    ret rc
+  end
+  ref1 = get res 0
+  if eq jkind 2
+    rc = rw_rd_node_ref buf limit ncnt res
+    if ne rc R_OK
+      ret rc
+    end
+    t_lhs = rv_whnf get rks_n_term ref0
+    t_rhs = rv_whnf get rks_n_term ref1
+    if eq re_terms_agree COF_TOP t_lhs t_rhs 0
+      ret R_ERR_DEFEQ
+    end
+  else
+    if eq jkind 3
+      t_eval = rv_whnf get rks_n_term ref0
+      t_exp = rv_whnf get rks_n_term ref1
+      note Reuse rd_check_path_boundary; canonicalized constants share IDs.
+      if eq re_terms_agree COF_TOP t_eval t_exp 1
+        ret rd_check_path_boundary t_eval t_eval t_eval t_eval
+      end
+      ret rd_check_path_boundary t_eval t_exp t_eval t_exp
+    end
+  end
+  ret R_OK
+end
+
+note Run bounded semantic checks over every WPART_JUDGE in a validated frame.
+fn rk_check_semantics buf view uchar * start ulong length ulong allow_ax ulong to ulong
+  res = new ulong 2 0
+  limit = add start length
+  put res 1 start
+  rc = rw_rd_leb64 buf start limit res
+  if ne rc R_OK
+    ret rc
+  end
+  rc = rw_rd_leb64 buf get res 1 limit res
+  if ne rc R_OK
+    ret rc
+  end
+  while lt get res 1 limit bound 65536
+    rc = rw_rd_leb64 buf get res 1 limit res
+    if ne rc R_OK
+      ret rc
+    end
+    pk = get res 0
+    if eq pk WPART_AXIOM
+      rc = rw_skip_u64s buf limit 1 res
+      if ne rc R_OK
+        ret rc
+      end
+    else
+      if eq pk WPART_BUILTIN
+        rc = rw_skip_u64s buf limit 1 res
+        if ne rc R_OK
+          ret rc
+        end
+        rc = rw_skip_text buf limit res
+        if ne rc R_OK
+          ret rc
+        end
+      else
+        if eq pk WPART_DEF
+          rc = rw_skip_u64s buf limit 1 res
+          if ne rc R_OK
+            ret rc
+          end
+          rc = rw_validate_def buf limit allow_ax res
+          if ne rc R_OK
+            ret rc
+          end
+        else
+          if eq pk WPART_JUDGE
+            rc = rks_check_judge buf limit res
+            if ne rc R_OK
+              ret rc
+            end
+          else
+            ret R_ERR_CORRUPT
+          end
+        end
+      end
+    end
+  end
+  ret R_OK
+end
+
+note Overflow-safe step budget decrement (NC2: never wraps 0 -> 2^64-1).
+fn rk_consume_step budget edit ulong 1 cost ulong to ulong
+  avail = get budget 0
+  if lt avail cost
+    ret R_ERR_CAPACITY
+  end
+  put budget 0 sub avail cost
+  ret R_OK
+end
+
+note Read file into rk_fbuf; returns total bytes or sets err_out[0].
+fn rk_read_file path view uchar * plen ulong err_out edit ulong 1 to ulong
+  note Null-terminate path copy for fopen
+  pbuf = new uchar 1024 0
+  if ge plen 1024
+    put err_out 0 R_ERR_CAPACITY
+    ret 0
+  end
+  for i ulong plen bound 1024
+    put pbuf i get path i
+  end
+  put pbuf plen uchar 0
+  fd = fopen pbuf 0 plen 0 0
+  if lt fd 0
+    put err_out 0 R_ERR_CORRUPT
+    ret 0
+  end
+  total = ulong 0
+  while lt total RK_FBUF_MAX bound 1024
+    want = sub RK_FBUF_MAX total
+    if gt want 65536
+      want = 65536
+    end
+    got = read int fd rk_fbuf total want
+    if lt got 0
+      fc = fclose int fd
+      put err_out 0 R_ERR_CORRUPT
+      ret 0
+    end
+    if eq got 0
+      break
+    end
+    total = add total ulong got
+  end
+  fc2 = fclose int fd
+  put err_out 0 R_OK
+  ret total
+end
+
+note Cold-verify an OMRB01 capsule buffer of length total.
+fn rk_verify_omrb_buf buf view uchar * total ulong allow_ax_cli ulong to ulong
+  rk_cold_reset
+  stats = new ulong 2 0
+  budget = new ulong 1 0
+  rc = rw_check_capsule buf total stats
+  if ne rc R_OK
+    ret rc
+  end
+  flags = rw_rd_u32_le buf 12
+  if ne and flags RFLAG_ALLOW_AXIOMS 0
+    if eq allow_ax_cli 0
+      ret R_ERR_UNDECL_AX
+    end
+  end
+  slim = rw_rd_u64_le buf 16
+  put budget 0 slim
+  steps_needed = add 1 add get stats 0 get stats 1
+  rc_b = rk_consume_step budget steps_needed
+  if ne rc_b R_OK
+    ret rc_b
+  end
+  plen = rw_rd_u64_le buf 24
+  ret rk_check_semantics buf OMRB01_HDR_LEN plen allow_ax_cli
+end
+
+note Cold-verify a raw wire.md frame buffer of length total.
+fn rk_verify_wire_buf buf view uchar * total ulong allow_ax_cli ulong to ulong
+  rk_cold_reset
+  stats = new ulong 2 0
+  budget = new ulong 1 0
+  rc = rw_validate_frame buf 0 total allow_ax_cli stats
+  if ne rc R_OK
+    ret rc
+  end
+  res = new ulong 2 0
+  rc2 = rw_rd_leb64 buf 0 total res
+  if ne rc2 R_OK
+    ret rc2
+  end
+  put budget 0 get res 0
+  steps_needed = add 1 add get stats 0 get stats 1
+  rc_b = rk_consume_step budget steps_needed
+  if ne rc_b R_OK
+    ret rc_b
+  end
+  ret rk_check_semantics buf 0 total allow_ax_cli
+end
+
+fn main to int
+  argc = argcnt
+  if lt argc 3
+    w = write 1 rk_msg_usage 0 len rk_msg_usage
+    ret 2
+  end
+  a1 = new uchar 256 0
+  a2 = new uchar 1024 0
+  a3 = new uchar 256 0
+  l1 = argread 1 a1 0 256
+  l2 = argread 2 a2 0 1024
+  if or lt l1 0 lt l2 0
+    w = write 1 rk_msg_usage 0 len rk_msg_usage
+    ret 2
+  end
+  mode = ulong 0
+  if eq rk_streq a1 ulong l1 rk_flg_omrb 1
+    mode = 1
+  else
+    if eq rk_streq a1 ulong l1 rk_flg_wire 1
+      mode = 2
+    end
+  end
+  if eq mode 0
+    w = write 1 rk_msg_usage 0 len rk_msg_usage
+    ret 2
+  end
+  allow_ax = ulong 0
+  if ge argc 4
+    l3 = argread 3 a3 0 256
+    if gt l3 0
+      if eq rk_streq a3 ulong l3 rk_flg_ax 1
+        allow_ax = 1
+      end
+    end
+  end
+  err = new ulong 1 0
+  fsize = rk_read_file a2 ulong l2 err
+  if ne get err 0 R_OK
+    w = write 1 rk_msg_fail 0 len rk_msg_fail
+    ret int get err 0
+  end
+  rc = R_ERR_CORRUPT
+  if eq mode 1
+    rc = rk_verify_omrb_buf rk_fbuf fsize allow_ax
+  else
+    rc = rk_verify_wire_buf rk_fbuf fsize allow_ax
+  end
+  if eq rc R_OK
+    w = write 1 rk_msg_ok 0 len rk_msg_ok
+    ret 0
+  end
+  w = write 1 rk_msg_fail 0 len rk_msg_fail
+  ret int rc
+end
