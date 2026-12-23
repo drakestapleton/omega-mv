@@ -1,0 +1,2140 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/src/context.om -- Phase 3: KV-prefix hashing, rolling compaction, persistent sessions, step tracker, lazy skills.
+
+note === 1. Strict Name Sanitization & Hex Helpers ===
+
+fn ctx_is_name_char c uchar to bool
+  if ge c uchar 97
+    if le c uchar 122
+      ret true
+    end
+  end
+  if ge c uchar 65
+    if le c uchar 90
+      ret true
+    end
+  end
+  if ge c uchar 48
+    if le c uchar 57
+      ret true
+    end
+  end
+  if eq c uchar 95
+    ret true
+  end
+  ret eq c uchar 45
+end
+
+fn ctx_valid_name s view uchar * n ulong to bool
+  if or eq n ulong 0 gt n ulong 64
+    ret false
+  end
+  if gt n len s
+    ret false
+  end
+  for i ulong n bound 64
+    if not ctx_is_name_char get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ctx_print_hex64 fd int v ulong to void
+  buf = new uchar 16 0
+  for i ulong 16
+    sh = mul sub ulong 15 i ulong 4
+    nib = and shr v sh ulong 15
+    put buf i get t_json_hex nib
+  end
+  t_write_fd fd buf ulong 16
+end
+
+note === 2. Deterministic 64-bit FNV-1a KV-Prefix Hash ===
+
+fn ctx_fnv_step h ulong b uchar to ulong
+  x = xor h ulong b
+  ret mul x FNV64_PRIME
+end
+
+fn ctx_fnv_slice h ulong s view uchar * n ulong to ulong
+  cur = h
+  if gt n len s
+    n = len s
+  end
+  for i ulong n bound 16384
+    cur = ctx_fnv_step cur get s i
+  end
+  ret cur
+end
+
+fn ctx_fnv_sys_prefix h ulong base_txt view uchar * slen_out edit ulong 1 to ulong
+  cur = h
+  sl = ulong 0
+  rl = get g_cfg_role_len ulong 0
+  if gt rl ulong 0
+    if gt rl ulong 256
+      rl = ulong 256
+    end
+    cur = ctx_fnv_slice cur t_ui_role_pre len t_ui_role_pre
+    for r ulong rl bound 256
+      cur = ctx_fnv_step cur get g_cfg_role r
+    end
+    cur = ctx_fnv_slice cur t_ui_role_sep len t_ui_role_sep
+    sl = add add len t_ui_role_pre rl len t_ui_role_sep
+  end
+  cur = ctx_fnv_slice cur base_txt len base_txt
+  sl = add sl len base_txt
+  if ne get g_cfg_omega_verify ulong 0 ulong 0
+    cur = ctx_fnv_step cur uchar 10
+    cur = ctx_fnv_step cur uchar 10
+    cur = ctx_fnv_slice cur t_sys_om2_primer len t_sys_om2_primer
+    sl = add add sl ulong 2 len t_sys_om2_primer
+  end
+  put slen_out ulong 0 sl
+  ret cur
+end
+
+fn ctx_prefix_hash to ulong
+  slen_out = new ulong 1 0
+  h = FNV64_OFFSET
+  mn = get g_cfg_model_len ulong 0
+  if gt mn ulong 256
+    mn = ulong 256
+  end
+  for i ulong mn bound 256
+    h = ctx_fnv_step h get g_cfg_model i
+  end
+  h = ctx_fnv_step h uchar 31
+  has_role = gt get g_cfg_role_len ulong 0 ulong 0
+  has_primer = ne get g_cfg_omega_verify ulong 0 ulong 0
+  if ne get g_cfg_math ulong 0 ulong 0
+    h = ctx_fnv_sys_prefix h t_sys_math slen_out
+  else
+    if or gt get g_tools_json_len ulong 0 ulong 0 or has_role has_primer
+      h = ctx_fnv_sys_prefix h t_sys_code slen_out
+    end
+  end
+  h = ctx_fnv_step h uchar 31
+  tn = get g_tools_json_len ulong 0
+  if gt tn CLI_TOOLS_CAP
+    tn = CLI_TOOLS_CAP
+  end
+  for j ulong tn bound 16384
+    h = ctx_fnv_step h get g_tools_json j
+  end
+  put g_kv_prefix_len ulong 0 add add mn get slen_out ulong 0 tn
+  ret h
+end
+
+fn ctx_record_prefix_hash to ulong
+  h = ctx_prefix_hash
+  if eq get g_kv_prefix_valid ulong 0 ulong 0
+    put g_kv_prefix_hash ulong 0 h
+    put g_kv_prefix_valid ulong 0 ulong 1
+    ret h
+  end
+  if eq h get g_kv_prefix_hash ulong 0
+    put g_kv_prefix_hits ulong 0 add get g_kv_prefix_hits ulong 0 ulong 1
+  else
+    put g_kv_prefix_misses ulong 0 add get g_kv_prefix_misses ulong 0 ulong 1
+    put g_kv_prefix_hash ulong 0 h
+  end
+  ret h
+end
+
+fn ctx_print_status to void
+  tlen = cli_build_tools_json
+  h = ctx_prefix_hash
+  if ne get g_kv_prefix_valid ulong 0 ulong 0
+    h = get g_kv_prefix_hash ulong 0
+  end
+  t_print t_st_kv_pre
+  c_write_cfg_model_fd int 1
+  t_print t_st_kv_msgs
+  c_print_ulong get g_hist_cnt ulong 0
+  t_print t_st_kv_bytes
+  c_print_ulong get g_json_out_len ulong 0
+  t_print t_st_kv_tbytes
+  c_print_ulong tlen
+  t_print t_st_kv_pfx
+  ctx_print_hex64 int 1 h
+  t_print t_st_kv_hits
+  c_print_ulong get g_kv_prefix_hits ulong 0
+  t_print t_st_kv_miss
+  c_print_ulong get g_kv_prefix_misses ulong 0
+  t_print t_st_kv_ka
+  c_print_ulong get g_http_ka_reuses ulong 0
+  t_print t_st_kv_rec
+  c_print_ulong get g_http_ka_reconnects ulong 0
+  t_print t_st_kv_cmp
+  c_print_ulong get g_ctx_compactions ulong 0
+  t_print t_st_kv_prn
+  c_print_ulong get g_ctx_pruned_tools ulong 0
+  t_print t_st_kv_stp
+  c_print_ulong get g_steps_cnt ulong 0
+  t_print t_ui_nl
+end
+
+note === 3. Structured Step Tracker (update_steps + /steps) ===
+
+fn ctx_parse_step_status_val n ulong to long
+  buf = new uchar 32 0
+  if or eq n ulong 0 gt n ulong 24
+    ret long -1
+  end
+  for i ulong n bound 24
+    put buf i get g_json_val i
+  end
+  if t_eq_slice buf n t_st_pending len t_st_pending
+    ret long STEP_PENDING
+  end
+  if t_eq_slice buf n t_st_inprog len t_st_inprog
+    ret long STEP_IN_PROG
+  end
+  if t_eq_slice buf n t_st_done len t_st_done
+    ret long STEP_DONE
+  end
+  if t_eq_slice buf n t_st_skipped len t_st_skipped
+    ret long STEP_SKIPPED
+  end
+  if t_eq_slice buf n t_st_failed len t_st_failed
+    ret long STEP_FAILED
+  end
+  ret long -1
+end
+
+fn ctx_write_step_icon fd int st uchar to void
+  if eq st STEP_IN_PROG
+    t_write_fd fd t_ic_inprog len t_ic_inprog
+    ret
+  end
+  if eq st STEP_DONE
+    t_write_fd fd t_ic_done len t_ic_done
+    ret
+  end
+  if eq st STEP_SKIPPED
+    t_write_fd fd t_ic_skipped len t_ic_skipped
+    ret
+  end
+  if eq st STEP_FAILED
+    t_write_fd fd t_ic_failed len t_ic_failed
+    ret
+  end
+  t_write_fd fd t_ic_pending len t_ic_pending
+end
+
+fn ctx_render_steps fd int to void
+  cnt = get g_steps_cnt ulong 0
+  if eq cnt ulong 0
+    t_write_fd fd t_ui_no_steps len t_ui_no_steps
+    ret
+  end
+  t_write_fd fd t_ui_steps_hdr len t_ui_steps_hdr
+  for i ulong cnt bound 24
+    ctx_write_step_icon fd get g_steps_status i
+    base = mul i CLI_STEP_TITLE_STRIDE
+    tl = get g_steps_tlen i
+    if gt tl CLI_STEP_TITLE_STRIDE
+      tl = CLI_STEP_TITLE_STRIDE
+    end
+    w = write fd g_steps_title base tl
+    t_write_fd fd t_ui_nl len t_ui_nl
+  end
+end
+
+fn ctx_step_err msg view uchar * to bool
+  t_res_reset ulong 0
+  t_res_text t_j_ok_open
+  t_res_bool false
+  t_res_text t_j_err
+  t_res_text msg
+  t_res_text t_j_close
+  ret false
+end
+
+fn ctx_parse_one_step_item idx ulong ep ulong lim ulong to bool
+  tp = json_find_key ep lim t_ak_title
+  sp = json_find_key ep lim t_ak_status
+  if or lt tp long 0 lt sp long 0
+    ret false
+  end
+  tlen = json_extract_str bitcast ulong tp lim
+  if le tlen long 0
+    ret false
+  end
+  utl = bitcast ulong tlen
+  if gt utl CLI_STEP_TITLE_STRIDE
+    utl = CLI_STEP_TITLE_STRIDE
+  end
+  base = mul idx CLI_STEP_TITLE_STRIDE
+  for k ulong utl bound 160
+    put g_steps_tmp_title add base k get g_json_val k
+  end
+  put g_steps_tmp_tlen idx utl
+  slen = json_extract_str bitcast ulong sp lim
+  if le slen long 0
+    ret false
+  end
+  st = ctx_parse_step_status_val bitcast ulong slen
+  if lt st long 0
+    ret false
+  end
+  put g_steps_tmp_status idx uchar st
+  ret true
+end
+
+fn ctx_commit_tmp_steps cnt ulong to void
+  for i ulong cnt bound 24
+    put g_steps_status i get g_steps_tmp_status i
+    tl = get g_steps_tmp_tlen i
+    put g_steps_tlen i tl
+    base = mul i CLI_STEP_TITLE_STRIDE
+    for k ulong tl bound 160
+      put g_steps_title add base k get g_steps_tmp_title add base k
+    end
+  end
+  put g_steps_cnt ulong 0 cnt
+end
+
+fn ctx_emit_steps_ok cnt ulong to void
+  in_p = ulong 0
+  dn = ulong 0
+  for j ulong cnt bound 24
+    st = get g_steps_status j
+    if eq st STEP_IN_PROG
+      in_p = add in_p ulong 1
+    end
+    if eq st STEP_DONE
+      dn = add dn ulong 1
+    end
+  end
+  t_res_reset ulong 1
+  t_res_text t_j_ok_open
+  t_res_bool true
+  t_res_text t_j_cnt
+  t_res_ulong cnt
+  t_res_text t_j_inprog
+  t_res_ulong in_p
+  t_res_text t_j_done
+  t_res_ulong dn
+  t_res_text t_j_end_obj
+end
+
+fn tool_update_steps lim ulong to bool
+  sp = json_find_key ulong 0 lim t_ak_steps
+  if lt sp long 0
+    ret ctx_step_err t_er_bad_steps
+  end
+  cnt_l = json_array_len bitcast ulong sp lim
+  if or lt cnt_l long 0 gt cnt_l long CLI_STEPS_MAX
+    ret ctx_step_err t_er_bad_steps
+  end
+  cnt = bitcast ulong cnt_l
+  for i ulong cnt bound 24
+    ep = json_array_elem bitcast ulong sp lim i
+    if lt ep long 0
+      ret ctx_step_err t_er_bad_step_item
+    end
+    if not ctx_parse_one_step_item i bitcast ulong ep lim
+      ret ctx_step_err t_er_bad_step_item
+    end
+  end
+  ctx_commit_tmp_steps cnt
+  ctx_render_steps int 1
+  ctx_emit_steps_ok cnt
+  ret true
+end
+
+note === 4. Two-Stage Rolling Compaction & Stale Output Pruning ===
+
+fn ctx_tmp_put_byte pos ulong c uchar to ulong
+  if lt pos CLI_HIST_DATA_CAP
+    put g_ctx_tmp_data pos c
+    ret add pos ulong 1
+  end
+  ret pos
+end
+
+fn ctx_tmp_put_text pos ulong s view uchar * to ulong
+  cur = pos
+  for i ulong len s bound 256
+    cur = ctx_tmp_put_byte cur get s i
+  end
+  ret cur
+end
+
+fn ctx_tmp_put_ulong pos ulong v ulong to ulong
+  if eq v ulong 0
+    ret ctx_tmp_put_byte pos uchar 48
+  end
+  dlen = ulong 0
+  n = v
+  while gt n ulong 0 bound 24
+    put g_cfg_num_buf dlen uchar add rem n ulong 10 ulong 48
+    n = div n ulong 10
+    dlen = add dlen ulong 1
+  end
+  cur = pos
+  for i ulong dlen bound 24
+    cur = ctx_tmp_put_byte cur get g_cfg_num_buf sub sub dlen ulong 1 i
+  end
+  ret cur
+end
+
+fn ctx_hist_match_at off ulong pat view uchar * to bool
+  for j ulong len pat bound 64
+    if ne get g_hist_data add off j get pat j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ctx_find_spill_in_hist off ulong mlen ulong s_out edit ulong 1 e_out edit ulong 1 to bool
+  put s_out ulong 0 ulong 0
+  put e_out ulong 0 ulong 0
+  pn = len t_spill_needle
+  if lt mlen pn
+    ret false
+  end
+  lim = add sub mlen pn ulong 1
+  found = long -1
+  for i ulong lim bound 262144
+    if ctx_hist_match_at add off i t_spill_needle
+      found = long add add off i pn
+      break
+    end
+  end
+  if lt found long 0
+    ret false
+  end
+  ps = bitcast ulong found
+  end_lim = add off mlen
+  pe = ps
+  while lt pe end_lim bound 4096
+    c = get g_hist_data pe
+    if eq c uchar 34
+      break
+    end
+    pe = add pe ulong 1
+  end
+  if le pe ps
+    ret false
+  end
+  put s_out ulong 0 ps
+  put e_out ulong 0 pe
+  ret true
+end
+
+fn ctx_prune_write_stub dpos ulong off ulong mlen ulong to ulong
+  sp_s = new ulong 1 0
+  sp_e = new ulong 1 0
+  cur = ctx_tmp_put_text dpos t_pruned_pre
+  cur = ctx_tmp_put_ulong cur mlen
+  if ctx_find_spill_in_hist off mlen sp_s sp_e
+    cur = ctx_tmp_put_text cur t_pruned_mid
+    ps = get sp_s ulong 0
+    pe = get sp_e ulong 0
+    plen = sub pe ps
+    for k ulong plen bound 4096
+      cur = ctx_tmp_put_byte cur get g_hist_data add ps k
+    end
+    ret ctx_tmp_put_byte cur uchar 93
+  end
+  ret ctx_tmp_put_text cur t_pruned_end
+end
+
+fn ctx_prune_copy_raw dpos ulong off ulong mlen ulong to ulong
+  cur = dpos
+  for b ulong mlen bound 262144
+    cur = ctx_tmp_put_byte cur get g_hist_data add off b
+  end
+  ret cur
+end
+
+fn ctx_prune_commit_back hcnt ulong dpos ulong to void
+  for cp ulong dpos bound 1048576
+    put g_hist_data cp get g_ctx_tmp_data cp
+  end
+  for u ulong hcnt bound 128
+    put g_hist_off u get g_ctx_tmp_off u
+    put g_hist_len u get g_ctx_tmp_len u
+  end
+  put g_hist_data_len ulong 0 dpos
+end
+
+fn ctx_has_prunable_tool prune_lim ulong to bool
+  for chk ulong prune_lim bound 128
+    if eq get g_hist_role chk MSG_ROLE_TOOL
+      if gt get g_hist_len chk CLI_PRUNE_TOOL_MIN
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ctx_prune_stale_tools to bool
+  hcnt = get g_hist_cnt ulong 0
+  if le hcnt CLI_PRUNE_KEEP_TAIL
+    ret false
+  end
+  prune_lim = sub hcnt CLI_PRUNE_KEEP_TAIL
+  if not ctx_has_prunable_tool prune_lim
+    ret false
+  end
+  dpos = ulong 0
+  for idx ulong hcnt bound 128
+    off = get g_hist_off idx
+    mlen = get g_hist_len idx
+    ns = dpos
+    do_prune = false
+    if lt idx prune_lim
+      if eq get g_hist_role idx MSG_ROLE_TOOL
+        if gt mlen CLI_PRUNE_TOOL_MIN
+          do_prune = true
+        end
+      end
+    end
+    if do_prune
+      dpos = ctx_prune_write_stub dpos off mlen
+      put g_ctx_pruned_tools ulong 0 add get g_ctx_pruned_tools ulong 0 ulong 1
+    else
+      dpos = ctx_prune_copy_raw dpos off mlen
+    end
+    put g_ctx_tmp_off idx ns
+    put g_ctx_tmp_len idx sub dpos ns
+  end
+  ctx_prune_commit_back hcnt dpos
+  ret true
+end
+
+fn ctx_sum_byte c uchar to void
+  p = get g_ctx_sum_len ulong 0
+  if lt p ulong 32760
+    put g_ctx_sum_buf p c
+    put g_ctx_sum_len ulong 0 add p ulong 1
+  end
+end
+
+fn ctx_sum_text s view uchar * to void
+  for i ulong len s bound 256
+    ctx_sum_byte get s i
+  end
+end
+
+fn ctx_sum_ulong v ulong to void
+  if eq v ulong 0
+    ctx_sum_byte uchar 48
+    ret
+  end
+  dlen = ulong 0
+  n = v
+  while gt n ulong 0 bound 24
+    put g_cfg_num_buf dlen uchar add rem n ulong 10 ulong 48
+    n = div n ulong 10
+    dlen = add dlen ulong 1
+  end
+  for i ulong dlen bound 24
+    ctx_sum_byte get g_cfg_num_buf sub sub dlen ulong 1 i
+  end
+end
+
+fn ctx_sum_copy_prev_goal off ulong mlen ulong to bool
+  if lt mlen len t_sum_hdr
+    ret false
+  end
+  if not ctx_hist_match_at off t_sum_hdr
+    ret false
+  end
+  gstart = add off len t_sum_hdr
+  lim_e = add off mlen
+  if lt lim_e add gstart len t_sum_goal
+    ret false
+  end
+  if not ctx_hist_match_at gstart t_sum_goal
+    ret false
+  end
+  gs = add gstart len t_sum_goal
+  ge_p = gs
+  while lt ge_p lim_e bound 512
+    c = get g_hist_data ge_p
+    if eq c uchar 10
+      break
+    end
+    ctx_sum_byte c
+    ge_p = add ge_p ulong 1
+  end
+  ctx_sum_byte uchar 10
+  ret true
+end
+
+fn ctx_sum_append_goal cut ulong to void
+  ctx_sum_text t_sum_goal
+  for idx ulong cut bound 128
+    if eq get g_hist_role idx MSG_ROLE_USER
+      off = get g_hist_off idx
+      mlen = get g_hist_len idx
+      if ctx_sum_copy_prev_goal off mlen
+        ret
+      end
+      take = mlen
+      if gt take ulong 320
+        take = ulong 320
+      end
+      for k ulong take bound 512
+        c2 = get g_hist_data add off k
+        if or eq c2 uchar 10 eq c2 uchar 13
+          ctx_sum_byte uchar 32
+        else
+          ctx_sum_byte c2
+        end
+      end
+      ctx_sum_byte uchar 10
+      ret
+    end
+  end
+  ctx_sum_byte uchar 10
+end
+
+fn ctx_file_seen_line_eq ls ulong slen ulong s view uchar * to bool
+  for k ulong slen bound 256
+    if ne get g_ctx_file_seen add ls k get s k
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ctx_file_seen_has s view uchar * slen ulong to bool
+  fl = get g_ctx_file_seen_len ulong 0
+  if or eq slen ulong 0 eq fl ulong 0
+    ret false
+  end
+  ls = ulong 0
+  for i ulong fl bound 4096
+    if eq get g_ctx_file_seen i uchar 10
+      if eq sub i ls slen
+        if ctx_file_seen_line_eq ls slen s
+          ret true
+        end
+      end
+      ls = add i ulong 1
+    end
+  end
+  ret false
+end
+
+fn ctx_file_seen_add s view uchar * slen ulong to bool
+  if or eq slen ulong 0 gt slen ulong 256
+    ret false
+  end
+  if ctx_file_seen_has s slen
+    ret false
+  end
+  fl = get g_ctx_file_seen_len ulong 0
+  if gt add add fl slen ulong 1 ulong 4096
+    ret false
+  end
+  for i ulong slen bound 256
+    put g_ctx_file_seen add fl i get s i
+  end
+  put g_ctx_file_seen add fl slen uchar 10
+  put g_ctx_file_seen_len ulong 0 add add fl slen ulong 1
+  ret true
+end
+
+fn ctx_tc_slot_name_is_file slot ulong to bool
+  buf = new uchar 128 0
+  nb = mul slot CLI_TC_NAME_STRIDE
+  nl = get g_tc_name_len slot
+  if gt nl ulong 128
+    nl = ulong 128
+  end
+  for i ulong nl bound 128
+    put buf i get g_tc_name add nb i
+  end
+  if t_eq_slice buf nl t_tn_read len t_tn_read
+    ret true
+  end
+  if t_eq_slice buf nl t_tn_write len t_tn_write
+    ret true
+  end
+  ret t_eq_slice buf nl t_tn_edit len t_tn_edit
+end
+
+fn ctx_sum_try_file_slot slot ulong fcnt ulong to ulong
+  pbuf = new uchar 256 0
+  if not ctx_tc_slot_name_is_file slot
+    ret fcnt
+  end
+  ab = mul slot CLI_TC_ARGS_STRIDE
+  al = get g_tc_args_len slot
+  if gt al ulong 131072
+    al = ulong 131072
+  end
+  for a ulong al bound 131072
+    put g_json_scan a get g_tc_args add ab a
+  end
+  put g_json_scan_len ulong 0 al
+  pp = json_find_key ulong 0 al t_ak_path
+  if lt pp long 0
+    ret fcnt
+  end
+  pl = json_extract_str bitcast ulong pp al
+  if le pl long 0
+    ret fcnt
+  end
+  upl = bitcast ulong pl
+  if gt upl ulong 250
+    upl = ulong 250
+  end
+  for b ulong upl bound 256
+    put pbuf b get g_json_val b
+  end
+  if not ctx_file_seen_add pbuf upl
+    ret fcnt
+  end
+  if gt fcnt ulong 0
+    ctx_sum_byte uchar 44
+    ctx_sum_byte uchar 32
+  end
+  for c ulong upl bound 256
+    ctx_sum_byte get pbuf c
+  end
+  ret add fcnt ulong 1
+end
+
+fn ctx_sum_append_files cut ulong to void
+  put g_ctx_file_seen_len ulong 0 ulong 0
+  ctx_sum_text t_sum_files
+  fcnt = ulong 0
+  for idx ulong cut bound 128
+    if eq get g_hist_role idx MSG_ROLE_ASST_TC
+      head = get g_hist_tc_head idx
+      tcnt = get g_hist_tc_cnt idx
+      for k ulong tcnt bound 16
+        fcnt = ctx_sum_try_file_slot add head k fcnt
+      end
+    end
+  end
+  ctx_sum_byte uchar 10
+end
+
+fn ctx_tool_res_looks_err idx ulong to bool
+  if ne get g_hist_role idx MSG_ROLE_TOOL
+    ret false
+  end
+  off = get g_hist_off idx
+  mlen = get g_hist_len idx
+  if ge mlen ulong 6
+    if ctx_hist_match_at off t_s_err
+      ret true
+    end
+  end
+  if ge mlen ulong 11
+    if ctx_hist_match_at off t_j_ok_open
+      if eq get g_hist_data add off ulong 6 uchar 102
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ctx_sum_append_one_tool slot ulong res_idx ulong cut ulong emitted ulong to ulong
+  nb = mul slot CLI_TC_NAME_STRIDE
+  nl = get g_tc_name_len slot
+  if gt emitted ulong 0
+    ctx_sum_byte uchar 44
+    ctx_sum_byte uchar 32
+  end
+  for a ulong nl bound 128
+    ctx_sum_byte get g_tc_name add nb a
+  end
+  is_err = false
+  if lt res_idx cut
+    is_err = ctx_tool_res_looks_err res_idx
+  end
+  if is_err
+    ctx_sum_text t_err_tag
+  else
+    ctx_sum_text t_ok_tag
+  end
+  ret add emitted ulong 1
+end
+
+fn ctx_sum_append_tools cut ulong to void
+  ctx_sum_text t_sum_tools
+  emitted = ulong 0
+  for idx ulong cut bound 128
+    if eq get g_hist_role idx MSG_ROLE_ASST_TC
+      head = get g_hist_tc_head idx
+      tcnt = get g_hist_tc_cnt idx
+      for k ulong tcnt bound 16
+        if ge emitted ulong 32
+          break
+        end
+        emitted = ctx_sum_append_one_tool add head k add add idx ulong 1 k cut emitted
+      end
+    end
+  end
+  ctx_sum_byte uchar 10
+end
+
+fn ctx_sum_step_icon st uchar to void
+  if eq st STEP_IN_PROG
+    ctx_sum_text t_ic_inprog
+    ret
+  end
+  if eq st STEP_DONE
+    ctx_sum_text t_ic_done
+    ret
+  end
+  if eq st STEP_SKIPPED
+    ctx_sum_text t_ic_skipped
+    ret
+  end
+  if eq st STEP_FAILED
+    ctx_sum_text t_ic_failed
+    ret
+  end
+  ctx_sum_text t_ic_pending
+end
+
+fn ctx_sum_append_steps z ulong to void
+  cnt = get g_steps_cnt ulong 0
+  if eq cnt ulong 0
+    ret
+  end
+  ctx_sum_text t_sum_steps
+  for i ulong cnt bound 24
+    ctx_sum_step_icon get g_steps_status i
+    base = mul i CLI_STEP_TITLE_STRIDE
+    tl = get g_steps_tlen i
+    for k ulong tl bound 160
+      ctx_sum_byte get g_steps_title add base k
+    end
+    ctx_sum_byte uchar 10
+  end
+end
+
+fn ctx_build_summary cut ulong to void
+  put g_ctx_sum_len ulong 0 ulong 0
+  ctx_sum_text t_sum_hdr
+  ctx_sum_append_goal cut
+  ctx_sum_append_files cut
+  ctx_sum_append_tools cut
+  ctx_sum_append_steps ulong 0
+  ctx_sum_text t_sum_cnt
+  ctx_sum_ulong cut
+  ctx_sum_byte uchar 10
+end
+
+fn ctx_copy_tc_id_nm_to_tmp dst_s ulong src_s ulong to void
+  id_d = mul dst_s CLI_TC_ID_STRIDE
+  id_s = mul src_s CLI_TC_ID_STRIDE
+  il = get g_tc_id_len src_s
+  if gt il CLI_TC_ID_STRIDE
+    il = CLI_TC_ID_STRIDE
+  end
+  for a ulong il bound 128
+    put g_ctx_tmp_tc_id add id_d a get g_tc_id add id_s a
+  end
+  put g_ctx_tmp_tc_id_len dst_s il
+  nm_d = mul dst_s CLI_TC_NAME_STRIDE
+  nm_s = mul src_s CLI_TC_NAME_STRIDE
+  nl = get g_tc_name_len src_s
+  if gt nl CLI_TC_NAME_STRIDE
+    nl = CLI_TC_NAME_STRIDE
+  end
+  for b ulong nl bound 128
+    put g_ctx_tmp_tc_name add nm_d b get g_tc_name add nm_s b
+  end
+  put g_ctx_tmp_tc_name_len dst_s nl
+end
+
+fn ctx_copy_tc_slot_to_tmp dst_s ulong src_s ulong to void
+  ctx_copy_tc_id_nm_to_tmp dst_s src_s
+  ag_d = mul dst_s CLI_TC_ARGS_STRIDE
+  ag_s = mul src_s CLI_TC_ARGS_STRIDE
+  al = get g_tc_args_len src_s
+  if gt al CLI_TC_ARGS_STRIDE
+    al = CLI_TC_ARGS_STRIDE
+  end
+  for c ulong al bound 131072
+    put g_ctx_tmp_tc_args add ag_d c get g_tc_args add ag_s c
+  end
+  put g_ctx_tmp_tc_args_len dst_s al
+end
+
+fn ctx_copy_tmp_tc_one s ulong to void
+  id_b = mul s CLI_TC_ID_STRIDE
+  il = get g_ctx_tmp_tc_id_len s
+  for a ulong il bound 128
+    put g_tc_id add id_b a get g_ctx_tmp_tc_id add id_b a
+  end
+  put g_tc_id_len s il
+  nm_b = mul s CLI_TC_NAME_STRIDE
+  nl = get g_ctx_tmp_tc_name_len s
+  for b ulong nl bound 128
+    put g_tc_name add nm_b b get g_ctx_tmp_tc_name add nm_b b
+  end
+  put g_tc_name_len s nl
+  ag_b = mul s CLI_TC_ARGS_STRIDE
+  al = get g_ctx_tmp_tc_args_len s
+  for c ulong al bound 131072
+    put g_tc_args add ag_b c get g_ctx_tmp_tc_args add ag_b c
+  end
+  put g_tc_args_len s al
+end
+
+fn ctx_copy_tmp_tc_back ntc ulong to void
+  for s ulong ntc bound 128
+    ctx_copy_tmp_tc_one s
+  end
+  put g_tc_cnt ulong 0 ntc
+end
+
+fn ctx_choose_cut hcnt ulong force bool to ulong
+  keep = CLI_COMPACT_KEEP_TAIL
+  if le hcnt keep
+    if not force
+      ret ulong 0
+    end
+    if gt hcnt ulong 2
+      keep = ulong 2
+    else
+      keep = ulong 1
+    end
+  end
+  cut = sub hcnt keep
+  while gt cut ulong 1 bound 128
+    if eq get g_hist_role cut MSG_ROLE_TOOL
+      cut = sub cut ulong 1
+    else
+      break
+    end
+  end
+  if eq cut ulong 1
+    while lt cut sub hcnt ulong 1 bound 128
+      if eq get g_hist_role cut MSG_ROLE_TOOL
+        cut = add cut ulong 1
+      else
+        break
+      end
+    end
+  end
+  ret cut
+end
+
+fn ctx_compact_copy_tail_one old_i ulong new_cnt ulong dpos_out edit ulong 1 tc_out edit ulong 1 to void
+  role = get g_hist_role old_i
+  off = get g_hist_off old_i
+  mlen = get g_hist_len old_i
+  ns = get dpos_out ulong 0
+  dpos = ctx_prune_copy_raw ns off mlen
+  put dpos_out ulong 0 dpos
+  put g_ctx_tmp_role new_cnt role
+  put g_ctx_tmp_off new_cnt ns
+  put g_ctx_tmp_len new_cnt sub dpos ns
+  new_tc = get tc_out ulong 0
+  if eq role MSG_ROLE_ASST_TC
+    old_h = get g_hist_tc_head old_i
+    tcnt = get g_hist_tc_cnt old_i
+    put g_ctx_tmp_tc_head new_cnt new_tc
+    put g_ctx_tmp_tc_cnt new_cnt tcnt
+    for k ulong tcnt bound 16
+      if lt new_tc CLI_TC_SLOT_CAP
+        ctx_copy_tc_slot_to_tmp new_tc add old_h k
+        new_tc = add new_tc ulong 1
+      end
+    end
+    put tc_out ulong 0 new_tc
+    ret
+  end
+  if eq role MSG_ROLE_TOOL
+    put g_ctx_tmp_tc_head new_cnt new_tc
+    put g_ctx_tmp_tc_cnt new_cnt ulong 1
+    if lt new_tc CLI_TC_SLOT_CAP
+      ctx_copy_tc_slot_to_tmp new_tc get g_hist_tc_head old_i
+      put tc_out ulong 0 add new_tc ulong 1
+    end
+    ret
+  end
+  put g_ctx_tmp_tc_head new_cnt ulong 0
+  put g_ctx_tmp_tc_cnt new_cnt ulong 0
+end
+
+fn ctx_compact_commit_back new_cnt ulong dpos ulong new_tc ulong to void
+  for cp ulong dpos bound 1048576
+    put g_hist_data cp get g_ctx_tmp_data cp
+  end
+  put g_hist_data_len ulong 0 dpos
+  for u ulong new_cnt bound 128
+    put g_hist_role u get g_ctx_tmp_role u
+    put g_hist_off u get g_ctx_tmp_off u
+    put g_hist_len u get g_ctx_tmp_len u
+    put g_hist_tc_head u get g_ctx_tmp_tc_head u
+    put g_hist_tc_cnt u get g_ctx_tmp_tc_cnt u
+  end
+  put g_hist_cnt ulong 0 new_cnt
+  ctx_copy_tmp_tc_back new_tc
+end
+
+fn ctx_compact_history force bool to bool
+  dpos_box = new ulong 1 0
+  tc_box = new ulong 1 0
+  hcnt = get g_hist_cnt ulong 0
+  if le hcnt ulong 1
+    ret false
+  end
+  cut = ctx_choose_cut hcnt force
+  if or eq cut ulong 0 ge cut hcnt
+    ret false
+  end
+  ctx_build_summary cut
+  sum_n = get g_ctx_sum_len ulong 0
+  dpos = ulong 0
+  for i ulong sum_n bound 32768
+    dpos = ctx_tmp_put_byte dpos get g_ctx_sum_buf i
+  end
+  put g_ctx_tmp_role ulong 0 MSG_ROLE_USER
+  put g_ctx_tmp_off ulong 0 ulong 0
+  put g_ctx_tmp_len ulong 0 dpos
+  put g_ctx_tmp_tc_head ulong 0 ulong 0
+  put g_ctx_tmp_tc_cnt ulong 0 ulong 0
+  put dpos_box ulong 0 dpos
+  put tc_box ulong 0 ulong 0
+  tail_n = sub hcnt cut
+  for t ulong tail_n bound 128
+    ctx_compact_copy_tail_one add cut t add ulong 1 t dpos_box tc_box
+  end
+  ctx_compact_commit_back add ulong 1 tail_n get dpos_box ulong 0 get tc_box ulong 0
+  put g_ctx_compactions ulong 0 add get g_ctx_compactions ulong 0 ulong 1
+  ret true
+end
+
+fn ctx_room_is_tight extra_msgs ulong extra_tc ulong extra_bytes ulong to bool
+  if ge add get g_hist_cnt ulong 0 extra_msgs sub CLI_HIST_CAP ulong 4
+    ret true
+  end
+  if ge add get g_tc_cnt ulong 0 extra_tc sub CLI_TC_SLOT_CAP ulong 16
+    ret true
+  end
+  if gt add get g_hist_data_len ulong 0 extra_bytes sub CLI_HIST_DATA_CAP ulong 32768
+    ret true
+  end
+  ret false
+end
+
+fn ctx_ensure_hist_room extra_msgs ulong extra_tc ulong extra_bytes ulong to void
+  if not ctx_room_is_tight extra_msgs extra_tc extra_bytes
+    ret
+  end
+  p_ok = ctx_prune_stale_tools
+  if ctx_room_is_tight extra_msgs extra_tc extra_bytes
+    c_ok = ctx_compact_history true
+  end
+end
+
+fn ctx_needs_compact thresh ulong to bool
+  if ne get g_json_out_ovf ulong 0 ulong 0
+    ret true
+  end
+  if gt get g_json_out_len ulong 0 thresh
+    ret true
+  end
+  if ge get g_hist_cnt ulong 0 sub CLI_HIST_CAP ulong 8
+    ret true
+  end
+  if ge get g_tc_cnt ulong 0 sub CLI_TC_SLOT_CAP ulong 20
+    ret true
+  end
+  ret false
+end
+
+fn ctx_maybe_compact to long
+  thresh = get g_cfg_compact_thresh ulong 0
+  if eq thresh ulong 0
+    thresh = CLI_COMPACT_THRESH
+  end
+  rc = cli_serialize_request
+  if ctx_needs_compact thresh
+    if ctx_prune_stale_tools
+      rc = cli_serialize_request
+    end
+    if ctx_needs_compact thresh
+      if ctx_compact_history true
+        rc = cli_serialize_request
+      end
+    end
+  end
+  ret rc
+end
+
+note === 5. Persistent Resumable Sessions (/save, /resume, --resume, --session) ===
+
+fn ctx_fbuf_byte c uchar to void
+  p = get g_file_len ulong 0
+  if lt p OS_FILE_CAP
+    put g_file_buf p c
+    put g_file_len ulong 0 add p ulong 1
+  end
+end
+
+fn ctx_fbuf_text s view uchar * to void
+  for i ulong len s bound 256
+    ctx_fbuf_byte get s i
+  end
+end
+
+fn ctx_fbuf_ulong v ulong to void
+  if eq v ulong 0
+    ctx_fbuf_byte uchar 48
+    ret
+  end
+  dlen = ulong 0
+  n = v
+  while gt n ulong 0 bound 24
+    put g_cfg_num_buf dlen uchar add rem n ulong 10 ulong 48
+    n = div n ulong 10
+    dlen = add dlen ulong 1
+  end
+  for i ulong dlen bound 24
+    ctx_fbuf_byte get g_cfg_num_buf sub sub dlen ulong 1 i
+  end
+end
+
+fn ctx_fbuf_esc_byte c uchar to void
+  if eq c uchar 34
+    ctx_fbuf_byte uchar 92
+    ctx_fbuf_byte uchar 34
+    ret
+  end
+  if eq c uchar 92
+    ctx_fbuf_byte uchar 92
+    ctx_fbuf_byte uchar 92
+    ret
+  end
+  if eq c uchar 10
+    ctx_fbuf_byte uchar 92
+    ctx_fbuf_byte uchar 110
+    ret
+  end
+  if eq c uchar 13
+    ctx_fbuf_byte uchar 92
+    ctx_fbuf_byte uchar 114
+    ret
+  end
+  if eq c uchar 9
+    ctx_fbuf_byte uchar 92
+    ctx_fbuf_byte uchar 116
+    ret
+  end
+  if lt c uchar 32
+    ctx_fbuf_byte uchar 92
+    ctx_fbuf_byte uchar 117
+    ctx_fbuf_byte uchar 48
+    ctx_fbuf_byte uchar 48
+    hi = and shr ulong c ulong 4 ulong 15
+    lo = and ulong c ulong 15
+    ctx_fbuf_byte get t_json_hex hi
+    ctx_fbuf_byte get t_json_hex lo
+    ret
+  end
+  ctx_fbuf_byte c
+end
+
+fn ctx_fbuf_quoted_text s view uchar * to void
+  ctx_fbuf_byte uchar 34
+  for i ulong len s bound 256
+    ctx_fbuf_esc_byte get s i
+  end
+  ctx_fbuf_byte uchar 34
+end
+
+fn ctx_build_session_path name view uchar * nlen ulong create_dir bool to bool
+  if not ctx_valid_name name nlen
+    ret false
+  end
+  wn = get g_ws_root_len ulong 0
+  if eq wn ulong 0
+    ret false
+  end
+  put g_path_len ulong 0 ulong 0
+  for i ulong wn bound 4096
+    t_path_append_byte get g_ws_root i
+  end
+  t_path_append_text t_rel_sessions
+  if create_dir
+    if ne os_mkdir_p_g long 0
+      ret false
+    end
+  end
+  t_path_append_byte uchar 47
+  for j ulong nlen bound 64
+    t_path_append_byte get name j
+  end
+  t_path_append_text t_ext_json
+  ret true
+end
+
+fn ctx_fbuf_write_step_status st uchar to void
+  if eq st STEP_IN_PROG
+    ctx_fbuf_quoted_text t_st_inprog
+    ret
+  end
+  if eq st STEP_DONE
+    ctx_fbuf_quoted_text t_st_done
+    ret
+  end
+  if eq st STEP_SKIPPED
+    ctx_fbuf_quoted_text t_st_skipped
+    ret
+  end
+  if eq st STEP_FAILED
+    ctx_fbuf_quoted_text t_st_failed
+    ret
+  end
+  ctx_fbuf_quoted_text t_st_pending
+end
+
+fn ctx_fbuf_write_step i ulong need_comma bool to void
+  if need_comma
+    ctx_fbuf_byte uchar 44
+  end
+  ctx_fbuf_text t_sess_st_open
+  ctx_fbuf_byte uchar 34
+  base = mul i CLI_STEP_TITLE_STRIDE
+  tl = get g_steps_tlen i
+  for k ulong tl bound 160
+    ctx_fbuf_esc_byte get g_steps_title add base k
+  end
+  ctx_fbuf_byte uchar 34
+  ctx_fbuf_text t_sess_st_stat
+  ctx_fbuf_write_step_status get g_steps_status i
+  ctx_fbuf_byte uchar 125
+end
+
+fn ctx_fbuf_write_tc slot ulong need_comma bool to void
+  if need_comma
+    ctx_fbuf_byte uchar 44
+  end
+  ctx_fbuf_text t_sess_tc_open
+  ctx_fbuf_byte uchar 34
+  id_b = mul slot CLI_TC_ID_STRIDE
+  il = get g_tc_id_len slot
+  for a ulong il bound 128
+    ctx_fbuf_esc_byte get g_tc_id add id_b a
+  end
+  ctx_fbuf_byte uchar 34
+  ctx_fbuf_text t_sess_tc_nm
+  ctx_fbuf_byte uchar 34
+  nm_b = mul slot CLI_TC_NAME_STRIDE
+  nl = get g_tc_name_len slot
+  for b ulong nl bound 128
+    ctx_fbuf_esc_byte get g_tc_name add nm_b b
+  end
+  ctx_fbuf_byte uchar 34
+  ctx_fbuf_text t_sess_tc_ag
+  ctx_fbuf_byte uchar 34
+  ag_b = mul slot CLI_TC_ARGS_STRIDE
+  al = get g_tc_args_len slot
+  for c ulong al bound 131072
+    ctx_fbuf_esc_byte get g_tc_args add ag_b c
+  end
+  ctx_fbuf_byte uchar 34
+  ctx_fbuf_byte uchar 125
+end
+
+fn ctx_fbuf_write_msg idx ulong need_comma bool to void
+  if need_comma
+    ctx_fbuf_byte uchar 44
+  end
+  role = get g_hist_role idx
+  ctx_fbuf_text t_sess_m_role
+  ctx_fbuf_ulong ulong role
+  if eq role MSG_ROLE_ASST_TC
+    ctx_fbuf_text t_sess_m_tcs
+    head = get g_hist_tc_head idx
+    tcnt = get g_hist_tc_cnt idx
+    for k ulong tcnt bound 16
+      ctx_fbuf_write_tc add head k gt k ulong 0
+    end
+    ctx_fbuf_byte uchar 93
+    ctx_fbuf_byte uchar 125
+    ret
+  end
+  if eq role MSG_ROLE_TOOL
+    slot = get g_hist_tc_head idx
+    id_b = mul slot CLI_TC_ID_STRIDE
+    il = get g_tc_id_len slot
+    ctx_fbuf_text t_sess_m_tcid
+    ctx_fbuf_byte uchar 34
+    for a ulong il bound 128
+      ctx_fbuf_esc_byte get g_tc_id add id_b a
+    end
+    ctx_fbuf_byte uchar 34
+  end
+  ctx_fbuf_text t_sess_m_cont
+  ctx_fbuf_byte uchar 34
+  off = get g_hist_off idx
+  mlen = get g_hist_len idx
+  for b ulong mlen bound 262144
+    ctx_fbuf_esc_byte get g_hist_data add off b
+  end
+  ctx_fbuf_byte uchar 34
+  ctx_fbuf_byte uchar 125
+end
+
+fn ctx_save_session name view uchar * nlen ulong to bool
+  if not ctx_build_session_path name nlen true
+    ret false
+  end
+  put g_file_len ulong 0 ulong 0
+  ctx_fbuf_text t_sess_open
+  ctx_fbuf_byte uchar 34
+  mn = get g_cfg_model_len ulong 0
+  for m ulong mn bound 256
+    ctx_fbuf_esc_byte get g_cfg_model m
+  end
+  ctx_fbuf_byte uchar 34
+  ctx_fbuf_text t_sess_mode
+  ctx_fbuf_ulong get g_cfg_approval ulong 0
+  ctx_fbuf_text t_sess_think
+  ctx_fbuf_ulong get g_cfg_think ulong 0
+  ctx_fbuf_text t_sess_math
+  ctx_fbuf_ulong get g_cfg_math ulong 0
+  ctx_fbuf_text t_sess_tscope
+  ctx_fbuf_ulong get g_cfg_tools_scope ulong 0
+  ctx_fbuf_text t_sess_steps
+  scnt = get g_steps_cnt ulong 0
+  for s ulong scnt bound 24
+    ctx_fbuf_write_step s gt s ulong 0
+  end
+  ctx_fbuf_text t_sess_msgs
+  hcnt = get g_hist_cnt ulong 0
+  for h ulong hcnt bound 128
+    ctx_fbuf_write_msg h gt h ulong 0
+  end
+  ctx_fbuf_byte uchar 93
+  ctx_fbuf_byte uchar 125
+  ctx_fbuf_byte uchar 10
+  if ne os_write_file_0600_g get g_file_len ulong 0 long 0
+    ret false
+  end
+  ret true
+end
+
+fn ctx_hist_put_byte c uchar to void
+  cur = get g_hist_data_len ulong 0
+  if lt cur CLI_HIST_DATA_CAP
+    put g_hist_data cur c
+    put g_hist_data_len ulong 0 add cur ulong 1
+  end
+end
+
+fn ctx_unescape_one_esc p ulong lim ulong to ulong
+  if ge add p ulong 1 lim
+    ret lim
+  end
+  d = get g_json_scan add p ulong 1
+  if eq d uchar 110
+    ctx_hist_put_byte uchar 10
+    ret add p ulong 2
+  end
+  if eq d uchar 114
+    ctx_hist_put_byte uchar 13
+    ret add p ulong 2
+  end
+  if eq d uchar 116
+    ctx_hist_put_byte uchar 9
+    ret add p ulong 2
+  end
+  if eq d uchar 117
+    cp = json_scan_hex4 add p ulong 2 lim
+    if ge cp long 0
+      ctx_hist_put_byte uchar and bitcast ulong cp ulong 255
+      ret add p ulong 6
+    end
+  end
+  ctx_hist_put_byte d
+  ret add p ulong 2
+end
+
+fn ctx_unescape_scan_to_hist pos ulong lim ulong to long
+  p = json_skip_ws pos lim
+  if ge p lim
+    ret long -1
+  end
+  if ne get g_json_scan p uchar 34
+    ret long -1
+  end
+  p = add p ulong 1
+  start_off = get g_hist_data_len ulong 0
+  while lt p lim bound 524288
+    c = get g_json_scan p
+    if eq c uchar 34
+      ret long sub get g_hist_data_len ulong 0 start_off
+    end
+    if eq c uchar 92
+      p = ctx_unescape_one_esc p lim
+    else
+      ctx_hist_put_byte c
+      p = add p ulong 1
+    end
+  end
+  ret long -1
+end
+
+fn ctx_load_one_tc_id_nm tce ulong lim ulong slot ulong to bool
+  idp = json_find_key tce lim t_json_k_id
+  nmp = json_find_key tce lim t_json_k_name
+  if or lt idp long 0 lt nmp long 0
+    ret false
+  end
+  il = json_extract_str bitcast ulong idp lim
+  if lt il long 0
+    ret false
+  end
+  uil = bitcast ulong il
+  if gt uil CLI_TC_ID_STRIDE
+    uil = CLI_TC_ID_STRIDE
+  end
+  id_b = mul slot CLI_TC_ID_STRIDE
+  for a ulong uil bound 128
+    put g_tc_id add id_b a get g_json_val a
+  end
+  put g_tc_id_len slot uil
+  nl = json_extract_str bitcast ulong nmp lim
+  if lt nl long 0
+    ret false
+  end
+  unl = bitcast ulong nl
+  if gt unl CLI_TC_NAME_STRIDE
+    unl = CLI_TC_NAME_STRIDE
+  end
+  nm_b = mul slot CLI_TC_NAME_STRIDE
+  for b ulong unl bound 128
+    put g_tc_name add nm_b b get g_json_val b
+  end
+  put g_tc_name_len slot unl
+  ret true
+end
+
+fn ctx_load_one_tc tce ulong lim ulong slot ulong to bool
+  if not ctx_load_one_tc_id_nm tce lim slot
+    ret false
+  end
+  agp = json_find_key tce lim t_json_k_args
+  if lt agp long 0
+    ret false
+  end
+  al = json_extract_str bitcast ulong agp lim
+  if lt al long 0
+    ret false
+  end
+  ual = bitcast ulong al
+  if gt ual CLI_TC_ARGS_STRIDE
+    ual = CLI_TC_ARGS_STRIDE
+  end
+  ag_b = mul slot CLI_TC_ARGS_STRIDE
+  for c ulong ual bound 131072
+    put g_tc_args add ag_b c get g_json_val c
+  end
+  put g_tc_args_len slot ual
+  ret true
+end
+
+fn ctx_load_msg_asst_tc cnt ulong me ulong lim ulong to bool
+  tcp = json_find_key me lim t_sess_k_tcalls
+  if lt tcp long 0
+    ret false
+  end
+  tcn = json_array_len bitcast ulong tcp lim
+  if or lt tcn long 0 gt tcn long CLI_TURN_TC_MAX
+    ret false
+  end
+  utcn = bitcast ulong tcn
+  head = get g_tc_cnt ulong 0
+  if gt add head utcn CLI_TC_SLOT_CAP
+    ret false
+  end
+  for k ulong utcn bound 16
+    tce = json_array_elem bitcast ulong tcp lim k
+    if lt tce long 0
+      ret false
+    end
+    if not ctx_load_one_tc bitcast ulong tce lim add head k
+      ret false
+    end
+  end
+  put g_hist_role cnt MSG_ROLE_ASST_TC
+  put g_hist_off cnt ulong 0
+  put g_hist_len cnt ulong 0
+  put g_hist_tc_head cnt head
+  put g_hist_tc_cnt cnt utcn
+  put g_tc_cnt ulong 0 add head utcn
+  put g_hist_cnt ulong 0 add cnt ulong 1
+  ret true
+end
+
+fn ctx_load_msg_tool_id me ulong lim ulong to long
+  head2 = get g_tc_cnt ulong 0
+  if ge head2 CLI_TC_SLOT_CAP
+    ret long -1
+  end
+  idp = json_find_key me lim t_sess_k_tcid
+  if lt idp long 0
+    ret long -1
+  end
+  il = json_extract_str bitcast ulong idp lim
+  if lt il long 0
+    ret long -1
+  end
+  uil = bitcast ulong il
+  if gt uil CLI_TC_ID_STRIDE
+    uil = CLI_TC_ID_STRIDE
+  end
+  id_b = mul head2 CLI_TC_ID_STRIDE
+  for a ulong uil bound 128
+    put g_tc_id add id_b a get g_json_val a
+  end
+  put g_tc_id_len head2 uil
+  put g_tc_cnt ulong 0 add head2 ulong 1
+  ret long head2
+end
+
+fn ctx_load_one_msg me ulong lim ulong to bool
+  ok = new long 1 0
+  cnt = get g_hist_cnt ulong 0
+  if ge cnt CLI_HIST_CAP
+    ret false
+  end
+  rp = json_find_key me lim t_sess_k_role
+  if lt rp long 0
+    ret false
+  end
+  rv = json_extract_long bitcast ulong rp lim ok
+  okv = get ok ulong 0
+  if or ne okv long 1 or lt rv long 1 gt rv long 4
+    ret false
+  end
+  role = uchar rv
+  if eq role MSG_ROLE_ASST_TC
+    ret ctx_load_msg_asst_tc cnt me lim
+  end
+  tc_slot = ulong 0
+  tc_cnt_v = ulong 0
+  if eq role MSG_ROLE_TOOL
+    ts = ctx_load_msg_tool_id me lim
+    if lt ts long 0
+      ret false
+    end
+    tc_slot = bitcast ulong ts
+    tc_cnt_v = ulong 1
+  end
+  cp = json_find_key me lim t_json_k_content
+  if lt cp long 0
+    ret false
+  end
+  off = get g_hist_data_len ulong 0
+  clen = ctx_unescape_scan_to_hist bitcast ulong cp lim
+  if lt clen long 0
+    ret false
+  end
+  put g_hist_role cnt role
+  put g_hist_off cnt off
+  put g_hist_len cnt bitcast ulong clen
+  put g_hist_tc_head cnt tc_slot
+  put g_hist_tc_cnt cnt tc_cnt_v
+  put g_hist_cnt ulong 0 add cnt ulong 1
+  ret true
+end
+
+fn ctx_load_session_meta_flags lim ulong to void
+  ok = new long 1 0
+  if eq get g_cli_set_approval ulong 0 ulong 0
+    mdp = json_find_key ulong 0 lim t_sess_k_mode
+    if ge mdp long 0
+      mdv = json_extract_long bitcast ulong mdp lim ok
+      if eq get ok ulong 0 long 1
+        if and ge mdv long 0 le mdv long 3
+          put g_cfg_approval ulong 0 bitcast ulong mdv
+        end
+      end
+    end
+  end
+  if eq get g_cli_set_think ulong 0 ulong 0
+    thp = json_find_key ulong 0 lim t_sess_k_think
+    if ge thp long 0
+      thv = json_extract_long bitcast ulong thp lim ok
+      if eq get ok ulong 0 long 1
+        put g_cfg_think ulong 0 bitcast ulong thv
+      end
+    end
+  end
+  if eq get g_cli_set_math ulong 0 ulong 0
+    mtp = json_find_key ulong 0 lim t_sess_k_math
+    if ge mtp long 0
+      mtv = json_extract_long bitcast ulong mtp lim ok
+      if eq get ok ulong 0 long 1
+        put g_cfg_math ulong 0 bitcast ulong mtv
+      end
+    end
+  end
+  if eq get g_cli_set_tools ulong 0 ulong 0
+    tsp = json_find_key ulong 0 lim t_sess_k_tscope
+    if ge tsp long 0
+      tsv = json_extract_long bitcast ulong tsp lim ok
+      if eq get ok ulong 0 long 1
+        if and ge tsv long 0 le tsv long 3
+          put g_cfg_tools_scope ulong 0 bitcast ulong tsv
+        end
+      end
+    end
+  end
+end
+
+fn ctx_load_session_meta lim ulong to bool
+  ok = new long 1 0
+  vp = json_find_key ulong 0 lim t_sess_k_ver
+  if lt vp long 0
+    ret false
+  end
+  vv = json_extract_long bitcast ulong vp lim ok
+  okv = get ok ulong 0
+  if or ne okv long 1 ne vv long 1
+    ret false
+  end
+  if eq get g_cli_set_model ulong 0 ulong 0
+    mp = json_find_key ulong 0 lim t_sess_k_model
+    if ge mp long 0
+      ml = json_extract_str bitcast ulong mp lim
+      if gt ml long 0
+        uml = bitcast ulong ml
+        if gt uml ulong 255
+          uml = ulong 255
+        end
+        for i ulong uml bound 256
+          put g_cfg_model i get g_json_val i
+        end
+        put g_cfg_model uml uchar 0
+        put g_cfg_model_len ulong 0 uml
+      end
+    end
+  end
+  ctx_load_session_meta_flags lim
+  ret true
+end
+
+fn ctx_load_session_steps ufl ulong to void
+  put g_steps_cnt ulong 0 ulong 0
+  sp = json_find_key ulong 0 ufl t_sess_k_steps
+  if lt sp long 0
+    ret
+  end
+  sc_l = json_array_len bitcast ulong sp ufl
+  if or le sc_l long 0 gt sc_l long CLI_STEPS_MAX
+    ret
+  end
+  sc = bitcast ulong sc_l
+  all_ok = true
+  for s ulong sc bound 24
+    se = json_array_elem bitcast ulong sp ufl s
+    if lt se long 0
+      all_ok = false
+      break
+    end
+    if not ctx_parse_one_step_item s bitcast ulong se ufl
+      all_ok = false
+      break
+    end
+  end
+  if all_ok
+    ctx_commit_tmp_steps sc
+  end
+end
+
+fn ctx_load_session_msgs ufl ulong to bool
+  cli_hist_clear ulong 0
+  mp = json_find_key ulong 0 ufl t_sess_k_msgs
+  if lt mp long 0
+    ret true
+  end
+  mc_l = json_array_len bitcast ulong mp ufl
+  if or lt mc_l long 0 gt mc_l long CLI_HIST_CAP
+    ret false
+  end
+  mc = bitcast ulong mc_l
+  for m ulong mc bound 128
+    me = json_array_elem bitcast ulong mp ufl m
+    if lt me long 0
+      ret false
+    end
+    if not ctx_load_one_msg bitcast ulong me ufl
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ctx_load_session name view uchar * nlen ulong to bool
+  if not ctx_build_session_path name nlen false
+    ret false
+  end
+  fl = os_read_file_g
+  if le fl long 0
+    ret false
+  end
+  ufl = bitcast ulong fl
+  if gt ufl JSON_SCAN_CAP
+    ret false
+  end
+  for i ulong ufl bound 524288
+    put g_json_scan i get g_file_buf i
+  end
+  put g_json_scan_len ulong 0 ufl
+  if not ctx_load_session_meta ufl
+    ret false
+  end
+  ctx_load_session_steps ufl
+  if not ctx_load_session_msgs ufl
+    ret false
+  end
+  put g_kv_prefix_valid ulong 0 ulong 0
+  ret true
+end
+
+note === 6. Lazy Skills Auto-Discovery Tools (list_skills & load_skill) ===
+
+fn ctx_skill_set_root root_idx ulong to bool
+  put g_path_len ulong 0 ulong 0
+  if eq root_idx ulong 0
+    hn = get g_cfg_harness_dir_len ulong 0
+    if eq hn ulong 0
+      ret false
+    end
+    for i ulong hn bound 1024
+      t_path_append_byte get g_cfg_harness_dir i
+    end
+    t_path_append_text t_rel_skills
+    ret true
+  end
+  if eq root_idx ulong 1
+    wn = get g_ws_root_len ulong 0
+    if eq wn ulong 0
+      ret false
+    end
+    for j ulong wn bound 4096
+      t_path_append_byte get g_ws_root j
+    end
+    t_path_append_text t_rel_skills
+    ret true
+  end
+  hm = get g_cfg_home_dir_len ulong 0
+  if eq hm ulong 0
+    ret false
+  end
+  for k ulong hm bound 1024
+    t_path_append_byte get g_cfg_home_dir k
+  end
+  t_path_append_text t_rel_agents_skills
+  ret true
+end
+
+fn ctx_skill_seen_has s view uchar * n ulong to bool
+  cnt = get g_skill_seen_cnt ulong 0
+  for i ulong cnt bound 128
+    if eq get g_skill_seen_len i n
+      base = mul i CLI_SKILL_NAME_STRIDE
+      same = true
+      for k ulong n bound 128
+        if ne get g_skill_seen add base k get s k
+          same = false
+          break
+        end
+      end
+      if same
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ctx_skill_seen_add s view uchar * n ulong to bool
+  cnt = get g_skill_seen_cnt ulong 0
+  if or ge cnt CLI_SKILLS_MAX gt n CLI_SKILL_NAME_STRIDE
+    ret false
+  end
+  if ctx_skill_seen_has s n
+    ret false
+  end
+  base = mul cnt CLI_SKILL_NAME_STRIDE
+  for k ulong n bound 128
+    put g_skill_seen add base k get s k
+  end
+  put g_skill_seen_len cnt n
+  put g_skill_seen_cnt ulong 0 add cnt ulong 1
+  ret true
+end
+
+fn ctx_work_byte c uchar to void
+  p = get g_tool_work_len ulong 0
+  if lt p CLI_WORK_CAP
+    put g_tool_work p c
+    put g_tool_work_len ulong 0 add p ulong 1
+  end
+end
+
+fn ctx_work_text s view uchar * to void
+  for i ulong len s bound 256
+    ctx_work_byte get s i
+  end
+end
+
+fn ctx_work_json_byte c uchar to void
+  if eq c uchar 34
+    ctx_work_byte uchar 92
+    ctx_work_byte uchar 34
+    ret
+  end
+  if eq c uchar 92
+    ctx_work_byte uchar 92
+    ctx_work_byte uchar 92
+    ret
+  end
+  if eq c uchar 10
+    ctx_work_byte uchar 92
+    ctx_work_byte uchar 110
+    ret
+  end
+  if eq c uchar 13
+    ctx_work_byte uchar 92
+    ctx_work_byte uchar 114
+    ret
+  end
+  if eq c uchar 9
+    ctx_work_byte uchar 92
+    ctx_work_byte uchar 116
+    ret
+  end
+  if lt c uchar 32
+    ctx_work_byte uchar 32
+    ret
+  end
+  ctx_work_byte c
+end
+
+fn ctx_fbuf_line_starts ls ulong le_pos ulong pat view uchar * to bool
+  pn = len pat
+  if lt sub le_pos ls pn
+    ret false
+  end
+  for i ulong pn bound 32
+    if ne get g_file_buf add ls i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ctx_trim_fm_val vs ulong ve ulong out_s edit ulong 1 out_e edit ulong 1 to void
+  s = vs
+  e = ve
+  while lt s e bound 1024
+    c = get g_file_buf s
+    if or eq c uchar 32 eq c uchar 9
+      s = add s ulong 1
+    else
+      break
+    end
+  end
+  while gt e s bound 1024
+    c2 = get g_file_buf sub e ulong 1
+    if or eq c2 uchar 32 or eq c2 uchar 9 eq c2 uchar 13
+      e = sub e ulong 1
+    else
+      break
+    end
+  end
+  if ge sub e s ulong 2
+    fc = get g_file_buf s
+    lc = get g_file_buf sub e ulong 1
+    if or and eq fc uchar 34 eq lc uchar 34 and eq fc uchar 39 eq lc uchar 39
+      s = add s ulong 1
+      e = sub e ulong 1
+    end
+  end
+  put out_s ulong 0 s
+  put out_e ulong 0 e
+end
+
+fn ctx_parse_skill_fm flen ulong nm_s edit ulong 1 nm_e edit ulong 1 ds_s edit ulong 1 ds_e edit ulong 1 to void
+  put nm_s ulong 0 ulong 0
+  put nm_e ulong 0 ulong 0
+  put ds_s ulong 0 ulong 0
+  put ds_e ulong 0 ulong 0
+  in_fm = false
+  ls = ulong 0
+  scan_lim = flen
+  if gt scan_lim ulong 8192
+    scan_lim = ulong 8192
+  end
+  for i ulong scan_lim bound 8192
+    if eq get g_file_buf i uchar 10
+      le_p = i
+      if gt le_p ls
+        if eq get g_file_buf sub le_p ulong 1 uchar 13
+          le_p = sub le_p ulong 1
+        end
+      end
+      if ctx_fbuf_line_starts ls le_p t_sk_fm_delim
+        if not in_fm
+          in_fm = true
+        else
+          ret
+        end
+      else
+        if in_fm
+          if ctx_fbuf_line_starts ls le_p t_sk_fm_name
+            ctx_trim_fm_val add ls len t_sk_fm_name le_p nm_s nm_e
+          end
+          if ctx_fbuf_line_starts ls le_p t_sk_fm_desc
+            ctx_trim_fm_val add ls len t_sk_fm_desc le_p ds_s ds_e
+          end
+        end
+      end
+      ls = add i ulong 1
+    end
+  end
+end
+
+fn ctx_emit_skill_name nm_buf view uchar 128 elen ulong ns ulong ne_v ulong to void
+  ctx_work_text t_j_sk_name
+  if gt ne_v ns
+    nlen_f = sub ne_v ns
+    if gt nlen_f ulong 120
+      nlen_f = ulong 120
+    end
+    for a ulong nlen_f bound 128
+      ctx_work_json_byte get g_file_buf add ns a
+    end
+    ret
+  end
+  for a2 ulong elen bound 64
+    ctx_work_json_byte get nm_buf a2
+  end
+end
+
+fn ctx_emit_skill_desc ds ulong de_v ulong to void
+  ctx_work_text t_j_sk_desc
+  if gt de_v ds
+    dlen_f = sub de_v ds
+    if gt dlen_f ulong 200
+      dlen_f = ulong 200
+    end
+    for b ulong dlen_f bound 256
+      ctx_work_json_byte get g_file_buf add ds b
+    end
+  end
+  ctx_work_text t_j_sk_end
+end
+
+fn ctx_emit_skill_entry nm_buf view uchar 128 elen ulong flen ulong to void
+  nm_s = new ulong 1 0
+  nm_e = new ulong 1 0
+  ds_s = new ulong 1 0
+  ds_e = new ulong 1 0
+  ctx_parse_skill_fm flen nm_s nm_e ds_s ds_e
+  if gt get g_tool_work_len ulong 0 ulong 0
+    ctx_work_byte uchar 44
+  end
+  ctx_emit_skill_name nm_buf elen get nm_s ulong 0 get nm_e ulong 0
+  ctx_emit_skill_desc get ds_s ulong 0 get ds_e ulong 0
+end
+
+fn ctx_scan_try_skill_entry root_idx ulong ls ulong elen ulong to void
+  nm_buf = new uchar 128 0
+  if or eq elen ulong 0 gt elen ulong 64
+    ret
+  end
+  for k ulong elen bound 64
+    put nm_buf k get g_skill_dir_copy add ls k
+  end
+  if not ctx_valid_name nm_buf elen
+    ret
+  end
+  if ctx_skill_seen_has nm_buf elen
+    ret
+  end
+  if not ctx_skill_set_root root_idx
+    ret
+  end
+  t_path_append_byte uchar 47
+  for m ulong elen bound 64
+    t_path_append_byte get nm_buf m
+  end
+  t_path_append_text t_rel_skillmd
+  fl = os_read_file_g
+  if le fl long 0
+    ret
+  end
+  if ctx_skill_seen_add nm_buf elen
+    ctx_emit_skill_entry nm_buf elen bitcast ulong fl
+  end
+end
+
+fn ctx_scan_one_skill_root root_idx ulong to void
+  if not ctx_skill_set_root root_idx
+    ret
+  end
+  dl = os_list_dir_g
+  if le dl long 0
+    ret
+  end
+  dn = bitcast ulong dl
+  if gt dn OS_DIR_CAP
+    dn = OS_DIR_CAP
+  end
+  for cp ulong dn bound 131072
+    put g_skill_dir_copy cp get g_dir_buf cp
+  end
+  put g_skill_dir_len ulong 0 dn
+  ls = ulong 0
+  for i ulong dn bound 131072
+    if eq get g_skill_dir_copy i uchar 10
+      if gt i ls
+        if eq get g_skill_dir_copy sub i ulong 1 uchar 47
+          ctx_scan_try_skill_entry root_idx ls sub sub i ulong 1 ls
+        end
+      end
+      ls = add i ulong 1
+    end
+  end
+end
+
+fn tool_list_skills to bool
+  put g_skill_seen_cnt ulong 0 ulong 0
+  put g_tool_work_len ulong 0 ulong 0
+  ctx_scan_one_skill_root ulong 0
+  ctx_scan_one_skill_root ulong 1
+  ctx_scan_one_skill_root ulong 2
+  t_res_reset ulong 1
+  t_res_text t_j_ok_open
+  t_res_bool true
+  t_res_text t_j_cnt
+  t_res_ulong get g_skill_seen_cnt ulong 0
+  t_res_text t_j_skills
+  wn = get g_tool_work_len ulong 0
+  for i ulong wn bound 262144
+    t_res_byte get g_tool_work i
+  end
+  t_res_byte uchar 93
+  t_res_text t_j_end_obj
+  ret true
+end
+
+fn ctx_find_skill_file name view uchar * nlen ulong to long
+  for r ulong 3
+    if ctx_skill_set_root r
+      t_path_append_byte uchar 47
+      for j ulong nlen bound 64
+        t_path_append_byte get name j
+      end
+      t_path_append_text t_rel_skillmd
+      fl = os_read_file_g
+      if gt fl long 0
+        ret fl
+      end
+    end
+  end
+  ret long -1
+end
+
+fn ctx_count_fbuf_lines flen ulong to ulong
+  if eq flen ulong 0
+    ret ulong 0
+  end
+  lines = ulong 1
+  for i ulong flen bound 1048576
+    if eq get g_file_buf i uchar 10
+      if lt add i ulong 1 flen
+        lines = add lines ulong 1
+      end
+    end
+  end
+  ret lines
+end
+
+fn ctx_extract_skill_lines flen ulong sl ulong el ulong last_out edit ulong 1 to bool
+  put g_tool_work_len ulong 0 ulong 0
+  cur_line = ulong 1
+  last_em = sl
+  trunc = false
+  for i ulong flen bound 1048576
+    c = get g_file_buf i
+    if and ge cur_line sl le cur_line el
+      if ge get g_tool_work_len ulong 0 TOOL_READ_DEFAULT_MAX
+        trunc = true
+        break
+      end
+      ctx_work_byte c
+      last_em = cur_line
+    end
+    if eq c uchar 10
+      cur_line = add cur_line ulong 1
+      if gt cur_line el
+        break
+      end
+    end
+  end
+  put last_out ulong 0 last_em
+  ret trunc
+end
+
+fn tool_load_skill name view uchar * nlen ulong sline long eline long to bool
+  last_out = new ulong 1 1
+  if not ctx_valid_name name nlen
+    ret ctx_step_err t_er_bad_skill_nm
+  end
+  fl = ctx_find_skill_file name nlen
+  if le fl long 0
+    ret ctx_step_err t_er_skill_nf
+  end
+  flen = bitcast ulong fl
+  tot_lines = ctx_count_fbuf_lines flen
+  sl = ulong 1
+  if gt sline long 1
+    sl = bitcast ulong sline
+  end
+  el = tot_lines
+  if gt eline long 0
+    el = bitcast ulong eline
+  end
+  if lt el sl
+    el = sl
+  end
+  trunc = ctx_extract_skill_lines flen sl el last_out
+  t_res_reset ulong 1
+  t_res_text t_j_ok_open
+  t_res_bool true
+  t_res_text t_j_nm_fld
+  t_res_json_slice name nlen
+  t_res_byte uchar 34
+  t_res_text t_j_tlines
+  t_res_ulong tot_lines
+  t_res_text t_j_sline
+  t_res_ulong sl
+  t_res_text t_j_eline
+  t_res_ulong get last_out ulong 0
+  t_res_text t_j_trunc
+  t_res_bool trunc
+  t_res_text t_j_cont
+  t_res_json_work get g_tool_work_len ulong 0
+  t_res_text t_j_close
+  ret true
+end

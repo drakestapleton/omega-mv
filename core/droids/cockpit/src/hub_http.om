@@ -1,9 +1,8 @@
-note SPDX-License-Identifier: LicenseRef-SRCL-1.3
 note cockpit/src/hub_http.om
 note 100% Pure Seeded OM-2 Cockpit HTTP/1.1 Server, SSE /api/v1/stream, JSON Validator,
 note Static UI Server, Negative Controls (403 traversal, 400 malformed JSON, 403 OMCG01), & Main.
 
-text ht_st "HTTP/1.1 200 OK|HTTP/1.1 204 No Content|HTTP/1.1 400 Bad Request|HTTP/1.1 403 Forbidden|HTTP/1.1 404 Not Found|HTTP/1.1 405 Method Not Allowed|HTTP/1.1 500 Internal Server Error"
+text ht_st "HTTP/1.1 200 OK|HTTP/1.1 204 No Content|HTTP/1.1 400 Bad Request|HTTP/1.1 403 Forbidden|HTTP/1.1 404 Not Found|HTTP/1.1 405 Method Not Allowed|HTTP/1.1 500 Internal Server Error|HTTP/1.1 409 Conflict"
 text ht_mimes "application/octet-stream|text/html; charset=utf-8|text/javascript; charset=utf-8|text/css; charset=utf-8|application/json; charset=utf-8|image/svg+xml|image/png|text/plain; charset=utf-8"
 text ht_exts ".html|.mjs|.js|.css|.json|.svg|.png|.txt"
 text ht_tail "Access-Control-Allow-Origin: *|Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS|Access-Control-Allow-Headers: Content-Type|Cache-Control: no-store|X-Omega-Backend: pure-om-2|X-Omega-Guard: OMCG01|Connection: close"
@@ -25,6 +24,7 @@ text ht_k_dry "\"dry_run\":true"
 text ht_k_voice "\"voice\""
 
 text ht_routes "/api/v1/health|/api/v1/state|/api/v1/tasks|/api/v1/tasks/create|/api/v1/tasks/approve|/api/v1/tasks/undo|/api/v1/tasks/step|/api/v1/tasks/reply|/api/v1/metrics|/api/v1/nodes|/api/v1/inspect|/api/v1/write|/api/v1/voice/stt|/api/v1/voice/tts|/api/v1/voice/turn|/api/v1/stream|/api/v1/voice/voices|/api/v1/tasks/apply"
+text ht_routes_2 "/api/v1/models|/api/v1/config|/api/v1/agent/run|/api/v1/tasks/trace|/api/v1/tasks/cancel|/api/v1/fleet/graph|/api/v1/fleet/action|/api/v1/helix/inventory|/api/v1/helix/train|/api/v1/loom/health|/api/v1/loom/surface|/api/v1/loom/run|/api/v1/cortex/health|/api/v1/cortex/search"
 text ht_idx_file "/index.html"
 
 text ht_errs "{\"ok\":false,\"code\":400,\"error\":\"malformed_json\"}\n|{\"ok\":false,\"code\":403,\"error\":\"path_traversal_blocked\"}\n|{\"ok\":false,\"code\":404,\"error\":\"not_found\"}\n|{\"ok\":false,\"code\":405,\"error\":\"method_not_allowed\"}\n|{\"ok\":false,\"code\":500,\"error\":\"execution_failed\"}\n"
@@ -40,6 +40,7 @@ text ht_apply_bad1 "{\"ok\":false,\"code\":400,\"error\":\"patch_verification_fa
 text ht_undo_rest ",\"restored\":"
 text ht_act_ok "{\"ok\":true,\"id\":"
 text ht_act_ok2 ",\"undo\":\"OMBTJ01\",\"rev\":"
+text ht_act_res1 ",\"resumed\":true,\"pid\":"
 text ht_step_ok ",\"stage\":"
 text ht_insp_ok1 "{\"ok\":true,\"rc\":"
 text ht_insp_ok2 ",\"output\":\""
@@ -226,8 +227,13 @@ fn find_hdr_end n ulong to long
   i = ulong 0
   while lt i lim bound 8192
     if eq (get g_req i) uchar 13
-      if and (eq (get g_req (add i ulong 1)) uchar 10) (and (eq (get g_req (add i ulong 2)) uchar 13) (eq (get g_req (add i ulong 3)) uchar 10))
-        ret long (add i ulong 4)
+      b1 = get g_req (add i ulong 1)
+      b2 = get g_req (add i ulong 2)
+      b3 = get g_req (add i ulong 3)
+      if eq b1 uchar 10
+        if and (eq b2 uchar 13) (eq b3 uchar 10)
+          ret long (add i ulong 4)
+        end
       end
     end
     i = add i ulong 1
@@ -790,9 +796,14 @@ fn handle_tasks_reply fd int head_only bool to void
     ret
   end
   ok = ts_append_reply_req id (get g_st ulong 8) (get g_st ulong 9)
+  rpid = so_maybe_resume_reply id (get g_st ulong 8) (get g_st ulong 9)
   rb_reset
   rb_str ht_act_ok
   rb_u64 id
+  if gt rpid long 0
+    rb_str ht_act_res1
+    rb_u64 (ulong rpid)
+  end
   rb_str ht_act_ok2
   rb_u64 (get ts_rev ulong 0)
   rb_ch uchar 125
@@ -1122,12 +1133,18 @@ fn handle_sse_stream fd int to void
     ret
   end
   last_sz = ts_store_size_quick
+  last_tr = so_traces_fingerprint
   ticks = ulong 0
   while lt ticks ulong 1500 bound 1500
     os_sleep_ms ulong 200
     cur_sz = ts_store_size_quick
-    if ne cur_sz last_sz
+    cur_tr = so_traces_fingerprint
+    if or (ne cur_sz last_sz) (ne cur_tr last_tr)
+      if ne cur_tr last_tr
+        put ts_trace_rev ulong 0 (add (get ts_trace_rev ulong 0) ulong 1)
+      end
       last_sz = cur_sz
+      last_tr = cur_tr
       if not (sse_send_state fd false)
         break
       end
@@ -1309,10 +1326,90 @@ fn handle_api_post fd int head_only bool to bool
     handle_tasks_apply fd head_only
     ret true
   end
+  if url_eq_tok ht_routes_2 ulong 1
+    st = so_build_config_post_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 2
+    st = so_build_agent_run_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 4
+    st = so_build_cancel_post_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 6
+    st = so_build_fleet_action_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 8
+    st = so_build_helix_train_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 11
+    st = so_build_loom_run_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 13
+    st = so_build_cortex_search_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  ret false
+end
+
+fn handle_api_get_2 fd int head_only bool to bool
+  if url_eq_tok ht_routes_2 ulong 0
+    st = so_build_models_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 1
+    st = so_build_config_get_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 3
+    st = so_build_trace_get_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 5
+    st = so_build_fleet_graph_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 7
+    st = so_build_helix_inv_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 9
+    st = so_build_loom_health_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 10
+    st = so_build_loom_surface_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
+  if url_eq_tok ht_routes_2 ulong 12
+    st = so_build_cortex_health_resp
+    send_http fd st ulong 4 head_only
+    ret true
+  end
   ret false
 end
 
 fn handle_client fd int to void
+  put so_cur_cfd ulong 0 (ulong fd)
   if not (read_http_req fd)
     send_err fd ulong 2 ulong 0 false
     ret
@@ -1363,6 +1460,11 @@ fn handle_client fd int to void
   if url_eq_tok ht_routes ulong 16
     handle_voice_voices fd head_only
     ret
+  end
+  if le m ulong 1
+    if handle_api_get_2 fd head_only
+      ret
+    end
   end
   if handle_api_post fd head_only
     ret

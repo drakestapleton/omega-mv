@@ -1,0 +1,1640 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/src/gatekeepers.om -- Pure seeded OM-2 inline mechanical gatekeepers (.lean static scan + 4-domain audit receipt linter).
+
+fn gk_to_lower c uchar to uchar
+  if and ge c uchar 65 le c uchar 90
+    ret add c uchar 32
+  end
+  ret c
+end
+
+fn gk_is_word_ch c uchar to bool
+  if and ge c uchar 97 le c uchar 122
+    ret true
+  end
+  if and ge c uchar 65 le c uchar 90
+    ret true
+  end
+  if and ge c uchar 48 le c uchar 57
+    ret true
+  end
+  ret eq c uchar 95
+end
+
+fn gk_is_digit c uchar to bool
+  ret and ge c uchar 48 le c uchar 57
+end
+
+fn gk_is_ws c uchar to bool
+  if or eq c uchar 32 eq c uchar 9
+    ret true
+  end
+  ret or eq c uchar 10 eq c uchar 13
+end
+
+fn gk_is_inline_ws c uchar to bool
+  ret or eq c uchar 32 eq c uchar 9
+end
+
+note =======================================================================
+note Path detection: gk_is_receipt_path and gk_is_lean_path
+note =======================================================================
+
+fn gk_slice_ends_ci buf view uchar * s ulong e ulong suf view uchar * to bool
+  sn = len suf
+  if lt sub e s sn
+    ret false
+  end
+  base = sub e sn
+  for i ulong sn bound 16
+    ca = gk_to_lower get buf add base i
+    cb = gk_to_lower get suf i
+    if ne ca cb
+      ret false
+    end
+  end
+  ret true
+end
+
+fn gk_slice_contains_ci buf view uchar * s ulong e ulong pat view uchar * to bool
+  pn = len pat
+  if or eq pn ulong 0 lt sub e s pn
+    ret false
+  end
+  lim = add sub e pn ulong 1
+  p = s
+  while lt p lim bound 4096
+    ok = true
+    for j ulong pn bound 32
+      ca = gk_to_lower get buf add p j
+      cb = gk_to_lower get pat j
+      if ne ca cb
+        ok = false
+        break
+      end
+    end
+    if ok
+      ret true
+    end
+    p = add p ulong 1
+  end
+  ret false
+end
+
+fn gk_basename_start buf view uchar * blen ulong to ulong
+  bs = ulong 0
+  for i ulong blen bound 4096
+    c = get buf i
+    if or eq c uchar 47 eq c uchar 92
+      bs = add i ulong 1
+    end
+  end
+  ret bs
+end
+
+fn gk_is_receipt_path path view uchar * plen ulong to bool
+  n = plen
+  if gt n len path
+    n = len path
+  end
+  if lt n ulong 4
+    ret false
+  end
+  bs = gk_basename_start path n
+  blen = sub n bs
+  if lt blen ulong 4
+    ret false
+  end
+  is_md = gk_slice_ends_ci path bs n t_gk_ext_md
+  is_js = gk_slice_ends_ci path bs n t_gk_ext_json
+  if not or is_md is_js
+    ret false
+  end
+  ret gk_slice_contains_ci path bs n t_gk_receipt
+end
+
+fn gk_path_is_receipt_g to bool
+  p = new uchar 4096 0
+  pn = get g_path_len ulong 0
+  if gt pn ulong 4096
+    pn = ulong 4096
+  end
+  for i ulong pn bound 4096
+    put p i get g_path_buf i
+  end
+  ret gk_is_receipt_path p pn
+end
+
+fn gk_is_lean_path path view uchar * plen ulong to bool
+  n = plen
+  if gt n len path
+    n = len path
+  end
+  if lt n ulong 6
+    ret false
+  end
+  bs = gk_basename_start path n
+  if lt sub n bs ulong 6
+    ret false
+  end
+  base = sub n ulong 5
+  for i ulong 5
+    if ne get path add base i get t_gk_ext_lean i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn gk_path_is_lean_g to bool
+  p = new uchar 4096 0
+  pn = get g_path_len ulong 0
+  if gt pn ulong 4096
+    pn = ulong 4096
+  end
+  for i ulong pn bound 4096
+    put p i get g_path_buf i
+  end
+  ret gk_is_lean_path p pn
+end
+
+note =======================================================================
+note Comment-aware Lean 4 static scanner (skips --, nested /- -/, and "...")
+note =======================================================================
+
+fn gk_file_tok_eq ts ulong tlen ulong pat view uchar * to bool
+  if ne tlen len pat
+    ret false
+  end
+  for i ulong tlen bound 64
+    if ne get g_file_buf add ts i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn gk_lean_tok_is_blocked ts ulong tlen ulong to bool
+  if gk_file_tok_eq ts tlen t_gk_l_sorry
+    ret true
+  end
+  if gk_file_tok_eq ts tlen t_gk_l_admit
+    ret true
+  end
+  if gk_file_tok_eq ts tlen t_gk_l_nd
+    ret true
+  end
+  if gk_file_tok_eq ts tlen t_gk_l_axiom
+    ret true
+  end
+  if gk_file_tok_eq ts tlen t_gk_l_impl
+    ret true
+  end
+  ret gk_file_tok_eq ts tlen t_gk_l_unsafe
+end
+
+fn gk_lean_record_tok ts ulong tlen ulong to void
+  cl = tlen
+  if ge cl GK_TOK_CAP
+    cl = sub GK_TOK_CAP ulong 1
+  end
+  for i ulong cl bound 64
+    put g_gk_tok i get g_file_buf add ts i
+  end
+  put g_gk_tok cl uchar 0
+  put g_gk_tok_len ulong 0 cl
+end
+
+fn gk_lean_step_blk i ulong flen ulong bdepth edit ulong 1 to ulong
+  c = get g_file_buf i
+  if lt add i ulong 1 flen
+    nx = get g_file_buf add i ulong 1
+    if and eq c uchar 47 eq nx uchar 45
+      put bdepth ulong 0 add get bdepth ulong 0 ulong 1
+      ret add i ulong 2
+    end
+    if and eq c uchar 45 eq nx uchar 47
+      put bdepth ulong 0 sub get bdepth ulong 0 ulong 1
+      ret add i ulong 2
+    end
+  end
+  ret add i ulong 1
+end
+
+fn gk_lean_step_str i ulong flen ulong mode edit ulong 1 to ulong
+  c = get g_file_buf i
+  if eq c uchar 92
+    if lt add i ulong 1 flen
+      ret add i ulong 2
+    end
+  end
+  if eq c uchar 34
+    put mode ulong 0 ulong 0
+  end
+  ret add i ulong 1
+end
+
+fn gk_lean_step_code i ulong flen ulong mode edit ulong 1 bdepth edit ulong 1 hit edit ulong 1 to ulong
+  c = get g_file_buf i
+  if lt add i ulong 1 flen
+    nx = get g_file_buf add i ulong 1
+    if and eq c uchar 45 eq nx uchar 45
+      put mode ulong 0 ulong 1
+      ret add i ulong 2
+    end
+    if and eq c uchar 47 eq nx uchar 45
+      put mode ulong 0 ulong 2
+      put bdepth ulong 0 ulong 1
+      ret add i ulong 2
+    end
+  end
+  if eq c uchar 34
+    put mode ulong 0 ulong 3
+    ret add i ulong 1
+  end
+  if gk_is_word_ch c
+    ts = i
+    p = add i ulong 1
+    while lt p flen bound 256
+      if not gk_is_word_ch get g_file_buf p
+        break
+      end
+      p = add p ulong 1
+    end
+    tlen = sub p ts
+    if gk_lean_tok_is_blocked ts tlen
+      gk_lean_record_tok ts tlen
+      put hit ulong 0 ulong 1
+    end
+    ret p
+  end
+  ret add i ulong 1
+end
+
+fn gk_lean_static_scan_g flen ulong to ulong
+  mode = new ulong 1 0
+  bdepth = new ulong 1 0
+  hit = new ulong 1 0
+  put g_gk_tok_len ulong 0 ulong 0
+  put g_gk_tok ulong 0 uchar 0
+  n = flen
+  if gt n OS_FILE_CAP
+    n = OS_FILE_CAP
+  end
+  i = ulong 0
+  while lt i n bound 1048576
+    m = get mode ulong 0
+    if eq m ulong 1
+      if eq get g_file_buf i uchar 10
+        put mode ulong 0 ulong 0
+      end
+      i = add i ulong 1
+    else
+      if eq m ulong 2
+        i = gk_lean_step_blk i n bdepth
+        if eq get bdepth ulong 0 ulong 0
+          put mode ulong 0 ulong 0
+        end
+      else
+        if eq m ulong 3
+          i = gk_lean_step_str i n mode
+        else
+          i = gk_lean_step_code i n mode bdepth hit
+          if ne get hit ulong 0 ulong 0
+            ret ulong 1
+          end
+        end
+      end
+    end
+  end
+  ret ulong 0
+end
+
+fn gk_lean_static_scan_buf buf view uchar * blen ulong to ulong
+  n = blen
+  if gt n len buf
+    n = len buf
+  end
+  if gt n OS_FILE_CAP
+    n = OS_FILE_CAP
+  end
+  for i ulong n bound 1048576
+    put g_file_buf i get buf i
+  end
+  put g_file_len ulong 0 n
+  ret gk_lean_static_scan_g n
+end
+
+note =======================================================================
+note Receipt finding collector & output preview helpers
+note =======================================================================
+
+fn gk_find_reset to void
+  put g_gk_find_cnt ulong 0 ulong 0
+  put g_gk_find_len ulong 0 ulong 0
+  put g_gk_out_len ulong 0 ulong 0
+end
+
+fn gk_out_byte c uchar to void
+  p = get g_gk_out_len ulong 0
+  if lt p GK_OUT_CAP
+    put g_gk_out p c
+    put g_gk_out_len ulong 0 add p ulong 1
+  end
+end
+
+fn gk_out_text s view uchar * to void
+  for i ulong len s bound 512
+    gk_out_byte get s i
+  end
+end
+
+fn gk_find_has_slice code view uchar * clen ulong to bool
+  cnt = get g_gk_find_cnt ulong 0
+  for i ulong cnt bound 32
+    fl = get g_gk_find_slen i
+    if eq fl clen
+      off = get g_gk_find_off i
+      same = true
+      for j ulong fl bound 128
+        if ne get g_gk_find_buf add off j get code j
+          same = false
+          break
+        end
+      end
+      if same
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn gk_find_push_slice code view uchar * clen ulong to bool
+  if or eq clen ulong 0 gk_find_has_slice code clen
+    ret false
+  end
+  cnt = get g_gk_find_cnt ulong 0
+  if ge cnt GK_FIND_MAX
+    ret false
+  end
+  off = get g_gk_find_len ulong 0
+  if gt add off clen GK_FIND_BUF_CAP
+    ret false
+  end
+  for i ulong clen bound 128
+    put g_gk_find_buf add off i get code i
+  end
+  put g_gk_find_off cnt off
+  put g_gk_find_slen cnt clen
+  put g_gk_find_len ulong 0 add off clen
+  put g_gk_find_cnt ulong 0 add cnt ulong 1
+  ret true
+end
+
+fn gk_find_push code view uchar * msg view uchar * to void
+  if gk_find_push_slice code len code
+    gk_out_text code
+    gk_out_byte uchar 58
+    gk_out_byte uchar 32
+    gk_out_text msg
+    gk_out_byte uchar 10
+  end
+end
+
+note =======================================================================
+note Case-insensitive scanning primitives over g_file_buf[s..e)
+note =======================================================================
+
+fn gk_match_ci_at pos ulong e ulong pat view uchar * to bool
+  pn = len pat
+  if gt add pos pn e
+    ret false
+  end
+  for i ulong pn bound 64
+    ca = gk_to_lower get g_file_buf add pos i
+    cb = gk_to_lower get pat i
+    if ne ca cb
+      ret false
+    end
+  end
+  ret true
+end
+
+fn gk_match_exact_at pos ulong e ulong pat view uchar * to bool
+  pn = len pat
+  if gt add pos pn e
+    ret false
+  end
+  for i ulong pn bound 64
+    if ne get g_file_buf add pos i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn gk_find_ci s ulong e ulong pat view uchar * to long
+  pn = len pat
+  if or eq pn ulong 0 lt sub e s pn
+    ret long -1
+  end
+  lim = add sub e pn ulong 1
+  p = s
+  while lt p lim bound 1048576
+    if gk_match_ci_at p e pat
+      ret long p
+    end
+    p = add p ulong 1
+  end
+  ret long -1
+end
+
+fn gk_word_bounds_ok pos ulong pn ulong s ulong e ulong to bool
+  if gt pos s
+    if gk_is_word_ch get g_file_buf sub pos ulong 1
+      ret false
+    end
+  end
+  endp = add pos pn
+  if lt endp e
+    if gk_is_word_ch get g_file_buf endp
+      ret false
+    end
+  end
+  ret true
+end
+
+fn gk_find_word_ci s ulong e ulong pat view uchar * to long
+  pn = len pat
+  if or eq pn ulong 0 lt sub e s pn
+    ret long -1
+  end
+  lim = add sub e pn ulong 1
+  p = s
+  while lt p lim bound 1048576
+    if gk_match_ci_at p e pat
+      if gk_word_bounds_ok p pn s e
+        ret long p
+      end
+    end
+    p = add p ulong 1
+  end
+  ret long -1
+end
+
+fn gk_skip_kv_sep p ulong e ulong to long
+  while lt p e bound 16
+    c = get g_file_buf p
+    if or eq c uchar 34 or eq c uchar 39 or eq c uchar 96 or eq c uchar 42 gk_is_inline_ws c
+      p = add p ulong 1
+    else
+      break
+    end
+  end
+  if ge p e
+    ret long -1
+  end
+  sep = get g_file_buf p
+  if and ne sep uchar 61 ne sep uchar 58
+    ret long -1
+  end
+  p = add p ulong 1
+  while lt p e bound 16
+    c2 = get g_file_buf p
+    if or eq c2 uchar 34 or eq c2 uchar 39 or eq c2 uchar 96 or eq c2 uchar 42 gk_is_inline_ws c2
+      p = add p ulong 1
+    else
+      break
+    end
+  end
+  ret long p
+end
+
+fn gk_parse_int_at p ulong e ulong end_out edit ulong 1 ok_out edit ulong 1 to long
+  put ok_out ulong 0 ulong 0
+  put end_out ulong 0 p
+  if ge p e
+    ret long 0
+  end
+  neg_f = false
+  if eq get g_file_buf p uchar 45
+    neg_f = true
+    p = add p ulong 1
+  end
+  acc = ulong 0
+  digs = ulong 0
+  while lt p e bound 1048577
+    c = get g_file_buf p
+    if not gk_is_digit c
+      break
+    end
+    if lt digs ulong 15
+      acc = add mul acc ulong 10 ulong sub c uchar 48
+    end
+    digs = add digs ulong 1
+    p = add p ulong 1
+  end
+  if eq digs ulong 0
+    ret long 0
+  end
+  put end_out ulong 0 p
+  put ok_out ulong 0 ulong 1
+  if neg_f
+    ret bitcast long sub ulong 0 acc
+  end
+  ret bitcast long acc
+end
+
+fn gk_find_kv_num_from s ulong e ulong key view uchar * next_out edit ulong 1 found_out edit ulong 1 to long
+  end_o = new ulong 1 0
+  ok_o = new ulong 1 0
+  put found_out ulong 0 ulong 0
+  put next_out ulong 0 e
+  kn = len key
+  if or eq kn ulong 0 lt sub e s kn
+    ret long 0
+  end
+  p = s
+  while lt p e bound 1048576
+    kp = gk_find_word_ci p e key
+    if lt kp long 0
+      ret long 0
+    end
+    after_k = add bitcast ulong kp kn
+    vp = gk_skip_kv_sep after_k e
+    if ge vp long 0
+      v = gk_parse_int_at bitcast ulong vp e end_o ok_o
+      if ne get ok_o ulong 0 ulong 0
+        put found_out ulong 0 ulong 1
+        put next_out ulong 0 get end_o ulong 0
+        ret v
+      end
+    end
+    p = after_k
+  end
+  ret long 0
+end
+
+fn gk_key_has_nonzero_val s ulong e ulong key view uchar * to bool
+  nxt = new ulong 1 0
+  fnd = new ulong 1 0
+  p = s
+  while lt p e bound 256
+    v = gk_find_kv_num_from p e key nxt fnd
+    if eq get fnd ulong 0 ulong 0
+      ret false
+    end
+    if ne v long 0
+      ret true
+    end
+    p = get nxt ulong 0
+  end
+  ret false
+end
+
+fn gk_key_has_pos_val s ulong e ulong key view uchar * to bool
+  nxt = new ulong 1 0
+  fnd = new ulong 1 0
+  p = s
+  while lt p e bound 256
+    v = gk_find_kv_num_from p e key nxt fnd
+    if eq get fnd ulong 0 ulong 0
+      ret false
+    end
+    if gt v long 0
+      ret true
+    end
+    p = get nxt ulong 0
+  end
+  ret false
+end
+
+fn gk_key_has_zero_val s ulong e ulong key view uchar * to bool
+  nxt = new ulong 1 0
+  fnd = new ulong 1 0
+  p = s
+  while lt p e bound 256
+    v = gk_find_kv_num_from p e key nxt fnd
+    if eq get fnd ulong 0 ulong 0
+      ret false
+    end
+    if eq v long 0
+      ret true
+    end
+    p = get nxt ulong 0
+  end
+  ret false
+end
+
+fn gk_key_has_le_val s ulong e ulong key view uchar * maxv long to bool
+  nxt = new ulong 1 0
+  fnd = new ulong 1 0
+  p = s
+  while lt p e bound 256
+    v = gk_find_kv_num_from p e key nxt fnd
+    if eq get fnd ulong 0 ulong 0
+      ret false
+    end
+    if and ge v long 0 le v maxv
+      ret true
+    end
+    p = get nxt ulong 0
+  end
+  ret false
+end
+
+fn gk_key_has_lt_val s ulong e ulong key view uchar * limv long to bool
+  nxt = new ulong 1 0
+  fnd = new ulong 1 0
+  p = s
+  while lt p e bound 256
+    v = gk_find_kv_num_from p e key nxt fnd
+    if eq get fnd ulong 0 ulong 0
+      ret false
+    end
+    if and ge v long 0 lt v limv
+      ret true
+    end
+    p = get nxt ulong 0
+  end
+  ret false
+end
+
+fn gk_find_kv_word_ci s ulong e ulong key view uchar * val_word view uchar * to bool
+  kn = len key
+  vn = len val_word
+  if or eq kn ulong 0 lt sub e s kn
+    ret false
+  end
+  p = s
+  while lt p e bound 256
+    kp = gk_find_word_ci p e key
+    if lt kp long 0
+      ret false
+    end
+    after_k = add bitcast ulong kp kn
+    vp = gk_skip_kv_sep after_k e
+    if ge vp long 0
+      uvp = bitcast ulong vp
+      if gk_match_ci_at uvp e val_word
+        if gk_word_bounds_ok uvp vn s e
+          ret true
+        end
+      end
+    end
+    p = after_k
+  end
+  ret false
+end
+
+fn gk_num_before_pos s ulong pos ulong ok_out edit ulong 1 to long
+  end_o = new ulong 1 0
+  put ok_out ulong 0 ulong 0
+  p = pos
+  steps = ulong 0
+  while and gt p s lt steps ulong 4 bound 8
+    c = get g_file_buf sub p ulong 1
+    if or gk_is_inline_ws c eq c uchar 45
+      p = sub p ulong 1
+      steps = add steps ulong 1
+    else
+      break
+    end
+  end
+  if le p s
+    ret long 0
+  end
+  if not gk_is_digit get g_file_buf sub p ulong 1
+    ret long 0
+  end
+  ds = p
+  while gt ds s bound 20
+    if not gk_is_digit get g_file_buf sub ds ulong 1
+      break
+    end
+    ds = sub ds ulong 1
+  end
+  if gt ds s
+    if gk_is_word_ch get g_file_buf sub ds ulong 1
+      ret long 0
+    end
+  end
+  ret gk_parse_int_at ds p end_o ok_out
+end
+
+fn gk_has_pos_num_before_word s ulong e ulong word view uchar * to bool
+  ok_o = new ulong 1 0
+  wn = len word
+  p = s
+  while lt p e bound 256
+    wp = gk_find_word_ci p e word
+    if lt wp long 0
+      ret false
+    end
+    v = gk_num_before_pos s bitcast ulong wp ok_o
+    okv = get ok_o ulong 0
+    if and ne okv ulong 0 gt v long 0
+      ret true
+    end
+    p = add bitcast ulong wp wn
+  end
+  ret false
+end
+
+fn gk_is_negated_before s ulong pos ulong to bool
+  ws = s
+  if gt pos add s ulong 20
+    ws = sub pos ulong 20
+  end
+  ls = ws
+  p = pos
+  while gt p ws bound 24
+    if eq get g_file_buf sub p ulong 1 uchar 10
+      ls = p
+      break
+    end
+    p = sub p ulong 1
+  end
+  if ge gk_find_ci ls pos t_gk_k_neg_no long 0
+    ret true
+  end
+  if ge gk_find_ci ls pos t_gk_k_neg_not long 0
+    ret true
+  end
+  if ge gk_find_ci ls pos t_gk_k_neg_wo long 0
+    ret true
+  end
+  if ge gk_find_ci ls pos t_gk_k_neg_non long 0
+    ret true
+  end
+  if ge gk_find_ci ls pos t_gk_k_neg_zero long 0
+    ret true
+  end
+  if ge gk_find_ci ls pos t_gk_k_neg_bel long 0
+    ret true
+  end
+  if gt pos ls
+    if eq get g_file_buf sub pos ulong 1 uchar 60
+      ret true
+    end
+    if gt pos add ls ulong 1
+      c1 = get g_file_buf sub pos ulong 1
+      c2 = get g_file_buf sub pos ulong 2
+      if and eq c1 uchar 32 eq c2 uchar 60
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn gk_find_unnegated_ci s ulong e ulong pat view uchar * word_only bool to bool
+  pn = len pat
+  if or eq pn ulong 0 lt sub e s pn
+    ret false
+  end
+  p = s
+  while lt p e bound 256
+    mp = long -1
+    if word_only
+      mp = gk_find_word_ci p e pat
+    else
+      mp = gk_find_ci p e pat
+    end
+    if lt mp long 0
+      ret false
+    end
+    ump = bitcast ulong mp
+    if not gk_is_negated_before s ump
+      ret true
+    end
+    p = add ump pn
+  end
+  ret false
+end
+
+note =======================================================================
+note Markdown multi-entry section splitter (## / ### headings outside fences)
+note =======================================================================
+
+fn gk_line_is_fence ls ulong le_pos ulong to bool
+  p = ls
+  while lt p le_pos bound 32
+    if not gk_is_inline_ws get g_file_buf p
+      break
+    end
+    p = add p ulong 1
+  end
+  if lt sub le_pos p ulong 3
+    ret false
+  end
+  if ne get g_file_buf p uchar 96
+    ret false
+  end
+  if ne get g_file_buf add p ulong 1 uchar 96
+    ret false
+  end
+  ret eq get g_file_buf add p ulong 2 uchar 96
+end
+
+fn gk_line_is_sec_heading ls ulong le_pos ulong to bool
+  p = ls
+  while lt p le_pos bound 32
+    if not gk_is_inline_ws get g_file_buf p
+      break
+    end
+    p = add p ulong 1
+  end
+  hc = ulong 0
+  while lt p le_pos bound 8
+    if ne get g_file_buf p uchar 35
+      break
+    end
+    hc = add hc ulong 1
+    p = add p ulong 1
+  end
+  if or lt hc ulong 2 gt hc ulong 3
+    ret false
+  end
+  if ge p le_pos
+    ret false
+  end
+  ret gk_is_inline_ws get g_file_buf p
+end
+
+fn gk_push_section s ulong e ulong to void
+  if le e s
+    ret
+  end
+  cnt = get g_gk_sec_cnt ulong 0
+  if lt cnt GK_SEC_MAX
+    put g_gk_sec_start cnt s
+    put g_gk_sec_end cnt e
+    put g_gk_sec_cnt ulong 0 add cnt ulong 1
+  else
+    put g_gk_sec_end sub GK_SEC_MAX ulong 1 e
+  end
+end
+
+fn gk_split_sections flen ulong to ulong
+  put g_gk_sec_cnt ulong 0 ulong 0
+  if eq flen ulong 0
+    ret ulong 0
+  end
+  cur_s = ulong 0
+  in_fence = false
+  ls = ulong 0
+  for i ulong add flen ulong 1 bound 1048577
+    is_end = eq i flen
+    is_nl = false
+    if not is_end
+      if eq get g_file_buf i uchar 10
+        is_nl = true
+      end
+    end
+    if or is_end is_nl
+      if gk_line_is_fence ls i
+        in_fence = not in_fence
+      else
+        if not in_fence
+          if gk_line_is_sec_heading ls i
+            if gt ls cur_s
+              gk_push_section cur_s ls
+            end
+            cur_s = ls
+          end
+        end
+      end
+      ls = add i ulong 1
+    end
+  end
+  if lt cur_s flen
+    gk_push_section cur_s flen
+  end
+  ret get g_gk_sec_cnt ulong 0
+end
+
+note =======================================================================
+note Domain 1: Lean 4 audit receipt rules
+note =======================================================================
+
+fn gk_ax_tok_is_std ts ulong tlen ulong to bool
+  if gk_file_tok_eq ts tlen t_gk_ax_propext
+    ret true
+  end
+  if gk_file_tok_eq ts tlen t_gk_ax_choice
+    ret true
+  end
+  ret gk_file_tok_eq ts tlen t_gk_ax_quot
+end
+
+fn gk_is_ax_sep c uchar to bool
+  if or eq c uchar 44 or eq c uchar 32 eq c uchar 9
+    ret true
+  end
+  if or eq c uchar 34 or eq c uchar 39 eq c uchar 96
+    ret true
+  end
+  if or eq c uchar 93 or eq c uchar 10 eq c uchar 13
+    ret true
+  end
+  ret false
+end
+
+fn gk_check_ax_brackets lb ulong e ulong to bool
+  p = add lb ulong 1
+  while lt p e bound 4096
+    c = get g_file_buf p
+    if eq c uchar 93
+      ret false
+    end
+    if or eq c uchar 10 eq c uchar 13
+      ret false
+    end
+    if gk_is_ax_sep c
+      p = add p ulong 1
+      continue
+    end
+    ts = p
+    while lt p e bound 128
+      if gk_is_ax_sep get g_file_buf p
+        break
+      end
+      p = add p ulong 1
+    end
+    tlen = sub p ts
+    if gt tlen ulong 0
+      if not gk_ax_tok_is_std ts tlen
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn gk_sec_has_nonstd_axiom s ulong e ulong to bool
+  p = s
+  while lt p e bound 64
+    ap = gk_find_word_ci p e t_gk_k_axioms
+    if lt ap long 0
+      break
+    end
+    after_k = add bitcast ulong ap len t_gk_k_axioms
+    vp = gk_skip_kv_sep after_k e
+    if ge vp long 0
+      uvp = bitcast ulong vp
+      if lt uvp e
+        if eq get g_file_buf uvp uchar 91
+          if gk_check_ax_brackets uvp e
+            ret true
+          end
+        end
+      end
+    end
+    p = after_k
+  end
+  if gk_find_kv_word_ci s e t_gk_k_trust t_gk_k_custom
+    ret true
+  end
+  ret gk_find_kv_word_ci s e t_gk_k_trust t_gk_k_incomp
+end
+
+fn gk_sec_is_lean s ulong e ulong to bool
+  if ge gk_find_word_ci s e t_gk_k_sorry_cnt long 0
+    ret true
+  end
+  if ge gk_find_word_ci s e t_gk_k_nd_cnt long 0
+    ret true
+  end
+  if ge gk_find_word_ci s e t_gk_k_ref_ctrl long 0
+    ret true
+  end
+  if ge gk_find_word_ci s e t_gk_k_lean_ver long 0
+    ret true
+  end
+  if ge gk_find_ci s e t_gk_k_print_ax long 0
+    ret true
+  end
+  if ge gk_find_ci s e t_gk_k_lean4_sp long 0
+    ret true
+  end
+  if ge gk_find_word_ci s e t_gk_k_lean4 long 0
+    ret true
+  end
+  if ge gk_find_ci s e t_gk_k_sorry_ax long 0
+    ret true
+  end
+  if ge gk_find_word_ci s e t_gk_l_nd long 0
+    ret true
+  end
+  ret ge gk_find_ci s e t_gk_ext_lean long 0
+end
+
+fn gk_sec_has_neg_ctrl_refutation s ulong e ulong to bool
+  if gk_key_has_pos_val s e t_gk_k_ref_ctrl
+    ret true
+  end
+  if gk_key_has_pos_val s e t_gk_k_neg_cnt
+    ret true
+  end
+  if gk_find_kv_word_ci s e t_gk_k_refuted t_gk_k_true
+    ret true
+  end
+  has_nc = false
+  if or ge gk_find_ci s e t_gk_k_neg_c1 long 0 ge gk_find_ci s e t_gk_k_neg_c2 long 0
+    has_nc = true
+  end
+  if or ge gk_find_ci s e t_gk_k_brk_m1 long 0 ge gk_find_ci s e t_gk_k_brk_m2 long 0
+    has_nc = true
+  end
+  if ge gk_find_ci s e t_gk_k_neg_pfx long 0
+    has_nc = true
+  end
+  if not has_nc
+    ret false
+  end
+  if or ge gk_find_word_ci s e t_gk_k_refuted long 0 ge gk_find_word_ci s e t_gk_k_killed long 0
+    ret true
+  end
+  ret or ge gk_find_word_ci s e t_gk_k_rejected long 0 ge gk_find_word_ci s e t_gk_k_pass long 0
+end
+
+fn gk_lint_sec_lean s ulong e ulong allow_doc_neg bool to void
+  if not gk_sec_is_lean s e
+    ret
+  end
+  has_sorry = gk_key_has_pos_val s e t_gk_k_sorry_cnt
+  if not has_sorry
+    if or ge gk_find_ci s e t_gk_k_sorry_ax long 0 ge gk_find_ci s e t_gk_k_decl_sorry long 0
+      has_sorry = true
+    end
+  end
+  if not has_sorry
+    if or ge gk_find_ci s e t_gk_k_eq_sorry long 0 ge gk_find_ci s e t_gk_k_by_sorry long 0
+      has_sorry = true
+    end
+  end
+  if not has_sorry
+    if gk_has_pos_num_before_word s e t_gk_l_sorry
+      has_sorry = true
+    end
+  end
+  if has_sorry
+    gk_find_push t_gk_c_lean_sorry t_gk_m_lean_sorry
+  end
+
+  has_nd = gk_key_has_pos_val s e t_gk_k_nd_cnt
+  if not has_nd
+    if or ge gk_find_ci s e t_gk_k_rb long 0 ge gk_find_ci s e t_gk_k_tc long 0
+      has_nd = true
+    end
+  end
+  if not has_nd
+    if or ge gk_find_ci s e t_gk_k_ndax long 0 ge gk_find_ci s e t_gk_k_by_nd long 0
+      has_nd = true
+    end
+  end
+  if not has_nd
+    if gk_has_pos_num_before_word s e t_gk_l_nd
+      has_nd = true
+    end
+  end
+  if has_nd
+    gk_find_push t_gk_c_lean_nd t_gk_m_lean_nd
+  end
+
+  if gk_sec_has_nonstd_axiom s e
+    gk_find_push t_gk_c_lean_ax t_gk_m_lean_ax
+  end
+
+  ref_zero = false
+  if or gk_key_has_zero_val s e t_gk_k_ref_ctrl gk_key_has_zero_val s e t_gk_k_neg_cnt
+    ref_zero = true
+  end
+  if gk_find_kv_word_ci s e t_gk_k_refuted t_gk_k_false
+    ref_zero = true
+  end
+  if ref_zero
+    gk_find_push t_gk_c_lean_ref0 t_gk_m_lean_ref0
+  else
+    if not gk_sec_has_neg_ctrl_refutation s e
+      if not allow_doc_neg
+        gk_find_push t_gk_c_lean_noref t_gk_m_lean_noref
+      end
+    end
+  end
+end
+
+note =======================================================================
+note Domain 2: GPU Silicon audit receipt rules
+note =======================================================================
+
+fn gk_sec_is_gpu s ulong e ulong to bool
+  if or ge gk_find_word_ci s e t_gk_k_full_gpu long 0 ge gk_find_word_ci s e t_gk_k_micro_gpu long 0
+    ret true
+  end
+  if or ge gk_find_word_ci s e t_gk_k_xid long 0 ge gk_find_word_ci s e t_gk_k_nvrm_xid long 0
+    ret true
+  end
+  if or ge gk_find_word_ci s e t_gk_k_nvmods long 0 ge gk_find_word_ci s e t_gk_k_vfio long 0
+    ret true
+  end
+  if or ge gk_find_word_ci s e t_gk_k_gb10 long 0 ge gk_find_word_ci s e t_gk_k_sass long 0
+    ret true
+  end
+  ret or ge gk_find_word_ci s e t_gk_k_sm121a long 0 ge gk_find_word_ci s e t_gk_k_sm121b long 0
+end
+
+fn gk_bytes_unit_at p ulong e ulong to bool
+  if ge p e
+    ret false
+  end
+  c = gk_to_lower get g_file_buf p
+  if ne c uchar 98
+    ret false
+  end
+  if eq add p ulong 1 e
+    ret true
+  end
+  nx = gk_to_lower get g_file_buf add p ulong 1
+  if not gk_is_word_ch nx
+    ret true
+  end
+  if ge sub e p ulong 4
+    c2 = gk_to_lower get g_file_buf add p ulong 2
+    c3 = gk_to_lower get g_file_buf add p ulong 3
+    if and eq nx uchar 121 and eq c2 uchar 116 eq c3 uchar 101
+      if eq add p ulong 4 e
+        ret true
+      end
+      c4 = gk_to_lower get g_file_buf add p ulong 4
+      if or eq c4 uchar 115 not gk_is_word_ch c4
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn gk_sec_has_le512_byte_mention s ulong e ulong to bool
+  end_o = new ulong 1 0
+  ok_o = new ulong 1 0
+  p = s
+  while lt p e bound 1048576
+    c = get g_file_buf p
+    if gk_is_digit c
+      prev_ok = true
+      if gt p s
+        if gk_is_word_ch get g_file_buf sub p ulong 1
+          prev_ok = false
+        end
+      end
+      v = gk_parse_int_at p e end_o ok_o
+      q = get end_o ulong 0
+      okv = get ok_o ulong 0
+      if and prev_ok and ne okv ulong 0 and gt v long 0 le v long 512
+        u = q
+        if lt u e
+          cu = get g_file_buf u
+          if or eq cu uchar 32 eq cu uchar 45
+            u = add u ulong 1
+          end
+        end
+        if gk_bytes_unit_at u e
+          ret true
+        end
+      end
+      if gt q p
+        p = q
+      else
+        p = add p ulong 1
+      end
+    else
+      p = add p ulong 1
+    end
+  end
+  ret false
+end
+
+fn gk_sec_is_honest_gpu_nonpass s ulong e ulong to bool
+  if or ge gk_find_word_ci s e t_gk_k_full_gpu long 0 ge gk_find_word_ci s e t_gk_k_micro_gpu long 0
+    ret false
+  end
+  if gk_find_kv_word_ci s e t_gk_k_verdict t_gk_k_fail
+    ret true
+  end
+  if gk_find_kv_word_ci s e t_gk_k_verdict t_gk_k_blkhw
+    ret true
+  end
+  if gk_find_kv_word_ci s e t_gk_k_verdict t_gk_k_blkop
+    ret true
+  end
+  ret gk_find_kv_word_ci s e t_gk_k_verdict t_gk_k_notrun
+end
+
+fn gk_sec_claims_zero_drv_vfio s ulong e ulong to bool
+  if ge gk_find_word_ci s e t_gk_k_vfio long 0
+    ret true
+  end
+  if or ge gk_find_ci s e t_gk_k_zdrv1 long 0 ge gk_find_ci s e t_gk_k_zdrv2 long 0
+    ret true
+  end
+  ret or ge gk_find_ci s e t_gk_k_zdrv3 long 0 ge gk_find_word_ci s e t_gk_k_drvless long 0
+end
+
+fn gk_lint_sec_gpu s ulong e ulong to void
+  if not gk_sec_is_gpu s e
+    ret
+  end
+  if or gk_key_has_nonzero_val s e t_gk_k_xid gk_key_has_nonzero_val s e t_gk_k_nvrm_xid
+    if not gk_sec_is_honest_gpu_nonpass s e
+      gk_find_push t_gk_c_gpu_xid t_gk_m_gpu_xid
+    end
+  end
+
+  if ge gk_find_word_ci s e t_gk_k_full_gpu long 0
+    has_mk = false
+    if or ge gk_find_word_ci s e t_gk_k_mk_only long 0 ge gk_find_word_ci s e t_gk_k_mk1 long 0
+      has_mk = true
+    end
+    if not has_mk
+      if or ge gk_find_ci s e t_gk_k_mk2 long 0 ge gk_find_ci s e t_gk_k_sass_prb long 0
+        has_mk = true
+      end
+    end
+    if not has_mk
+      if or gk_key_has_le_val s e t_gk_k_pbytes long 512 gk_key_has_le_val s e t_gk_k_tbytes long 512
+        has_mk = true
+      end
+    end
+    if not has_mk
+      if or gk_key_has_le_val s e t_gk_k_bbytes long 512 gk_key_has_le_val s e t_gk_k_kbytes long 512
+        has_mk = true
+      end
+    end
+    if not has_mk
+      if gk_sec_has_le512_byte_mention s e
+        has_mk = true
+      end
+    end
+    if has_mk
+      gk_find_push t_gk_c_gpu_mk t_gk_m_gpu_mk
+    end
+  end
+
+  if gk_key_has_nonzero_val s e t_gk_k_nvmods
+    if gk_sec_claims_zero_drv_vfio s e
+      gk_find_push t_gk_c_gpu_mods t_gk_m_gpu_mods
+    end
+  end
+end
+
+note =======================================================================
+note Domain 3: RLWE / BFV / FHE audit receipt rules
+note =======================================================================
+
+fn gk_sec_is_fhe s ulong e ulong to bool
+  if or ge gk_find_word_ci s e t_gk_k_rlwe long 0 ge gk_find_word_ci s e t_gk_k_bfv long 0
+    ret true
+  end
+  if or ge gk_find_word_ci s e t_gk_k_bgv long 0 ge gk_find_word_ci s e t_gk_k_ckks long 0
+    ret true
+  end
+  if or ge gk_find_word_ci s e t_gk_k_fhe long 0 ge gk_find_word_ci s e t_gk_k_tfhe long 0
+    ret true
+  end
+  if or ge gk_find_word_ci s e t_gk_k_rdeg long 0 ge gk_find_word_ci s e t_gk_k_pdeg long 0
+    ret true
+  end
+  ret ge gk_find_word_ci s e t_gk_k_proto_alg long 0
+end
+
+fn gk_sec_claims_fhe_sec s ulong e ulong to bool
+  if gk_find_kv_word_ci s e t_gk_k_claims_sec t_gk_k_true
+    ret true
+  end
+  if gk_find_kv_word_ci s e t_gk_k_claims_sec t_gk_k_false
+    ret false
+  end
+  if or gk_find_unnegated_ci s e t_gk_k_128b1 false gk_find_unnegated_ci s e t_gk_k_128b2 false
+    ret true
+  end
+  if or gk_find_unnegated_ci s e t_gk_k_192b false gk_find_unnegated_ci s e t_gk_k_256b false
+    ret true
+  end
+  if gk_find_unnegated_ci s e t_gk_k_hes true
+    ret true
+  end
+  ret or gk_find_unnegated_ci s e t_gk_k_csec false gk_find_unnegated_ci s e t_gk_k_psec false
+end
+
+fn gk_lint_sec_fhe s ulong e ulong to void
+  if not gk_sec_is_fhe s e
+    ret
+  end
+  has_proto = ge gk_find_word_ci s e t_gk_k_proto_alg long 0
+  claims_sec = gk_sec_claims_fhe_sec s e
+  n_lt_1024 = false
+  if or gk_key_has_lt_val s e t_gk_k_rdeg long 1024 gk_key_has_lt_val s e t_gk_k_pdeg long 1024
+    n_lt_1024 = true
+  end
+  if not n_lt_1024
+    if gk_key_has_lt_val s e t_gk_k_nkey long 1024
+      n_lt_1024 = true
+    end
+  end
+  n_lt_2048 = n_lt_1024
+  if not n_lt_2048
+    if or gk_key_has_lt_val s e t_gk_k_rdeg long 2048 or gk_key_has_lt_val s e t_gk_k_pdeg long 2048 gk_key_has_lt_val s e t_gk_k_nkey long 2048
+      n_lt_2048 = true
+    end
+  end
+  if n_lt_1024
+    if not has_proto
+      gk_find_push t_gk_c_fhe_weak t_gk_m_fhe_weak
+    end
+    if claims_sec
+      gk_find_push t_gk_c_fhe_conf t_gk_m_fhe_conf
+    end
+  else
+    if and n_lt_2048 claims_sec
+      gk_find_push t_gk_c_fhe_conf t_gk_m_fhe_conf
+    end
+  end
+end
+
+note =======================================================================
+note Domain 4: ZK-STARK audit receipt rules
+note =======================================================================
+
+fn gk_sec_is_stark s ulong e ulong to bool
+  if or ge gk_find_ci s e t_gk_k_zkstark1 long 0 ge gk_find_word_ci s e t_gk_k_zkstark2 long 0
+    ret true
+  end
+  if or ge gk_find_word_ci s e t_gk_k_stark long 0 ge gk_find_word_ci s e t_gk_k_fri long 0
+    ret true
+  end
+  if or ge gk_find_word_ci s e t_gk_k_fq long 0 ge gk_find_word_ci s e t_gk_k_csnd long 0
+    ret true
+  end
+  ret or ge gk_find_word_ci s e t_gk_k_jsnd long 0 ge gk_find_word_ci s e t_gk_k_proto_only long 0
+end
+
+fn gk_sec_claims_stark_sec s ulong e ulong to bool
+  if gk_find_kv_word_ci s e t_gk_k_claims_sec t_gk_k_true
+    ret true
+  end
+  if gk_find_kv_word_ci s e t_gk_k_claims_sec t_gk_k_false
+    ret false
+  end
+  if or gk_find_unnegated_ci s e t_gk_k_100b1 false gk_find_unnegated_ci s e t_gk_k_100b2 false
+    ret true
+  end
+  if or gk_find_unnegated_ci s e t_gk_k_100p false gk_find_unnegated_ci s e t_gk_k_128b1 false
+    ret true
+  end
+  if or gk_find_unnegated_ci s e t_gk_k_psec false gk_find_unnegated_ci s e t_gk_k_csec false
+    ret true
+  end
+  ret gk_find_unnegated_ci s e t_gk_k_prod true
+end
+
+fn gk_sec_has_lt100_bit_soundness s ulong e ulong to bool
+  ok_o = new ulong 1 0
+  end_o = new ulong 1 0
+  p = s
+  while lt p e bound 64
+    sp = gk_find_word_ci p e t_gk_k_sound
+    if lt sp long 0
+      ret false
+    end
+    usp = bitcast ulong sp
+    scan_s = s
+    if gt usp add s ulong 12
+      scan_s = sub usp ulong 12
+    end
+    cur = scan_s
+    while lt cur usp bound 16
+      if gk_is_digit get g_file_buf cur
+        v = gk_parse_int_at cur usp end_o ok_o
+        okv = get ok_o ulong 0
+        if and ne okv ulong 0 and gt v long 0 lt v long 100
+          ret true
+        end
+        if gt get end_o ulong 0 cur
+          cur = get end_o ulong 0
+        else
+          cur = add cur ulong 1
+        end
+      else
+        cur = add cur ulong 1
+      end
+    end
+    p = add usp len t_gk_k_sound
+  end
+  ret false
+end
+
+fn gk_sec_has_le16_queries s ulong e ulong to bool
+  ok_o = new ulong 1 0
+  if or gk_key_has_le_val s e t_gk_k_fq long 16 gk_key_has_le_val s e t_gk_k_nq long 16
+    ret true
+  end
+  if gk_key_has_le_val s e t_gk_k_queries long 16
+    ret true
+  end
+  p = s
+  while lt p e bound 64
+    qp = gk_find_word_ci p e t_gk_k_queries
+    if lt qp long 0
+      break
+    end
+    v = gk_num_before_pos s bitcast ulong qp ok_o
+    okv = get ok_o ulong 0
+    if and ne okv ulong 0 and gt v long 0 le v long 16
+      ret true
+    end
+    p = add bitcast ulong qp len t_gk_k_queries
+  end
+  p2 = s
+  while lt p2 e bound 64
+    qp2 = gk_find_word_ci p2 e t_gk_k_query
+    if lt qp2 long 0
+      break
+    end
+    v2 = gk_num_before_pos s bitcast ulong qp2 ok_o
+    okv2 = get ok_o ulong 0
+    if and ne okv2 ulong 0 and gt v2 long 0 le v2 long 16
+      ret true
+    end
+    p2 = add bitcast ulong qp2 len t_gk_k_query
+  end
+  ret false
+end
+
+fn gk_lint_sec_stark s ulong e ulong to void
+  if not gk_sec_is_stark s e
+    ret
+  end
+  has_proto = ge gk_find_word_ci s e t_gk_k_proto_only long 0
+  claims_sec = gk_sec_claims_stark_sec s e
+  weak = false
+  if or gk_key_has_lt_val s e t_gk_k_csnd long 100 gk_key_has_lt_val s e t_gk_k_jsnd long 100
+    weak = true
+  end
+  if not weak
+    if gk_key_has_lt_val s e t_gk_k_sbits long 100
+      weak = true
+    end
+  end
+  if not weak
+    if gk_sec_has_lt100_bit_soundness s e
+      weak = true
+    end
+  end
+  if not weak
+    if gk_sec_has_le16_queries s e
+      weak = true
+    end
+  end
+  if weak
+    if not has_proto
+      gk_find_push t_gk_c_stark_weak t_gk_m_stark_weak
+    end
+    if claims_sec
+      gk_find_push t_gk_c_stark_conf t_gk_m_stark_conf
+    end
+  end
+end
+
+note =======================================================================
+note Top-level receipt linter entry points
+note =======================================================================
+
+fn gk_lint_receipt_g flen ulong to ulong
+  gk_find_reset
+  n = flen
+  if gt n OS_FILE_CAP
+    n = OS_FILE_CAP
+  end
+  scnt = gk_split_sections n
+  lean_secs = ulong 0
+  doc_pure_neg = false
+  for k ulong scnt bound 128
+    ss = get g_gk_sec_start k
+    se = get g_gk_sec_end k
+    if gk_sec_is_lean ss se
+      lean_secs = add lean_secs ulong 1
+    else
+      if gk_sec_has_neg_ctrl_refutation ss se
+        doc_pure_neg = true
+      end
+    end
+  end
+  allow_doc_neg = and eq lean_secs ulong 1 doc_pure_neg
+  for i ulong scnt bound 128
+    s = get g_gk_sec_start i
+    e = get g_gk_sec_end i
+    gk_lint_sec_lean s e allow_doc_neg
+    gk_lint_sec_gpu s e
+    gk_lint_sec_fhe s e
+    gk_lint_sec_stark s e
+  end
+  ret get g_gk_find_cnt ulong 0
+end
+
+fn gk_lint_receipt_buf buf view uchar * blen ulong to ulong
+  n = blen
+  if gt n len buf
+    n = len buf
+  end
+  if gt n OS_FILE_CAP
+    n = OS_FILE_CAP
+  end
+  for i ulong n bound 1048576
+    put g_file_buf i get buf i
+  end
+  put g_file_len ulong 0 n
+  ret gk_lint_receipt_g n
+end
+
+note === 4. Pure-OM Markdown Code Fence Extractor (for parallel repair candidates) ===
+
+fn om_find_triple_tick src view uchar * start ulong n ulong to long
+  if lt n ulong 3
+    ret long -1
+  end
+  lim = sub n ulong 2
+  if ge start lim
+    ret long -1
+  end
+  cnt = sub lim start
+  for off ulong cnt bound 65536
+    i = add start off
+    if eq get src i uchar 96
+      if eq get src add i ulong 1 uchar 96
+        if eq get src add i ulong 2 uchar 96
+          ret long i
+        end
+      end
+    end
+  end
+  ret long -1
+end
+
+fn om_find_nl_from src view uchar * start ulong n ulong to long
+  if ge start n
+    ret long -1
+  end
+  rem_h = sub n start
+  for k ulong rem_h bound 256
+    p = add start k
+    if eq get src p uchar 10
+      ret long p
+    end
+  end
+  ret long -1
+end
+
+fn om_find_fence_span src view uchar * n ulong s_out edit ulong 1 e_out edit ulong 1 to void
+  put s_out ulong 0 ulong 0
+  put e_out ulong 0 n
+  open_p = om_find_triple_tick src ulong 0 n
+  if lt open_p long 0
+    ret
+  end
+  nl_p = om_find_nl_from src add bitcast ulong open_p ulong 3 n
+  if lt nl_p long 0
+    ret
+  end
+  start_p = add bitcast ulong nl_p ulong 1
+  put s_out ulong 0 start_p
+  close_p = om_find_triple_tick src start_p n
+  if ge close_p long 0
+    put e_out ulong 0 bitcast ulong close_p
+  end
+end
+
+fn om_extract_code_fence src view uchar * slen ulong dst edit uchar * to ulong
+  s_out = new ulong 1 0
+  e_out = new ulong 1 0
+  n = slen
+  if gt n len src
+    n = len src
+  end
+  om_find_fence_span src n s_out e_out
+  start_p = get s_out ulong 0
+  end_p = get e_out ulong 0
+  out_n = ulong 0
+  if gt end_p start_p
+    out_n = sub end_p start_p
+  end
+  if gt out_n len dst
+    out_n = len dst
+  end
+  for j ulong out_n bound 65536
+    put dst j get src add start_p j
+  end
+  ret out_n
+end

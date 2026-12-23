@@ -24,8 +24,8 @@ fi
 
 INSP_BIN="${OMEGA_INSPECTOR:-$HOME/.local/bin/omega-inspector}"
 if [ -x "$INSP_BIN" ]; then
-  echo "[cockpit] scanning all 8 .om units with omega-inspector --strict..."
-  for f in mac_control hub_main task_store droid_bridge coordinator dispatcher hub_http studio_app_macos; do
+  echo "[cockpit] scanning all 9 .om units with omega-inspector --strict..."
+  for f in mac_control hub_main task_store droid_bridge coordinator dispatcher studio_ops hub_http studio_app_macos; do
     "$INSP_BIN" scan "$SRC_DIR/$f.om" --strict --json
   done
 fi
@@ -37,6 +37,7 @@ cat "$SRC_DIR/hub_main.om" \
     "$SRC_DIR/droid_bridge.om" \
     "$SRC_DIR/coordinator.om" \
     "$SRC_DIR/dispatcher.om" \
+    "$SRC_DIR/studio_ops.om" \
     "$SRC_DIR/hub_http.om" > "$TMP_LX"
 OUT_LX="$BIN_DIR/omega-studio-hub-linux-aarch64"
 "$OMC_BIN" < "$TMP_LX" > "$OUT_LX.tmp"
@@ -80,6 +81,7 @@ if [ "$OS/$ARCH" = "Darwin/arm64" ]; then
       "$SRC_DIR/droid_bridge.om" \
       "$SRC_DIR/coordinator.om" \
       "$SRC_DIR/dispatcher.om" \
+      "$SRC_DIR/studio_ops.om" \
       "$SRC_DIR/hub_http.om" > "$TMP_MAC"
   { printf '@ng front-ir\n'; cat "$TMP_MAC"; } | "$NG_BIN" > "$TMP_IR"
   { printf '@ng opt\n'; cat "$TMP_IR"; } | "$NG_BIN" > "$TMP_OPT"

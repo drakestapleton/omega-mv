@@ -1,0 +1,307 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/src/parallel.om -- OS-level parallel read-only tool fan-out via pipefds + fork + pollfds.
+
+fn par_name_is_ro nm view uchar 128 nl ulong to bool
+  if or t_eq_slice nm nl t_tn_read len t_tn_read t_eq_slice nm nl t_tn_ls len t_tn_ls
+    ret true
+  end
+  if or t_eq_slice nm nl t_tn_glob len t_tn_glob t_eq_slice nm nl t_tn_grep len t_tn_grep
+    ret true
+  end
+  if or t_eq_slice nm nl t_tn_gstat len t_tn_gstat t_eq_slice nm nl t_tn_gdiff len t_tn_gdiff
+    ret true
+  end
+  if or t_eq_slice nm nl t_tn_glog len t_tn_glog t_eq_slice nm nl t_tn_tlst len t_tn_tlst
+    ret true
+  end
+  if or t_eq_slice nm nl t_tn_tst len t_tn_tst t_eq_slice nm nl t_tn_scan len t_tn_scan
+    ret true
+  end
+  if or t_eq_slice nm nl t_tn_lskl len t_tn_lskl t_eq_slice nm nl t_tn_gskl len t_tn_gskl
+    ret true
+  end
+  if or t_eq_slice nm nl t_tn_rlint len t_tn_rlint t_eq_slice nm nl t_tn_vomrc len t_tn_vomrc
+    ret true
+  end
+  ret t_eq_slice nm nl t_tn_vcap len t_tn_vcap
+end
+
+fn par_prepare_slot idx ulong to void
+  nm = new uchar 128 0
+  id_base = mul idx CLI_TC_ID_STRIDE
+  if eq get g_turn_tc_id_len idx ulong 0
+    for z ulong len t_tc_fallback_id bound 32
+      put g_turn_tc_id add id_base z get t_tc_fallback_id z
+    end
+    put g_turn_tc_id_len idx len t_tc_fallback_id
+  end
+  nl = get g_turn_tc_name_len idx
+  nb = mul idx CLI_TC_NAME_STRIDE
+  if gt nl CLI_TC_NAME_STRIDE
+    nl = CLI_TC_NAME_STRIDE
+  end
+  for a ulong nl bound 128
+    put nm a get g_turn_tc_name add nb a
+  end
+  nl2 = tools_normalize_name nm nl
+  for b ulong nl2 bound 128
+    put g_turn_tc_name add nb b get nm b
+  end
+  put g_turn_tc_name_len idx nl2
+end
+
+fn par_slot_is_ro idx ulong to bool
+  nm = new uchar 128 0
+  nl = get g_turn_tc_name_len idx
+  nb = mul idx CLI_TC_NAME_STRIDE
+  if gt nl CLI_TC_NAME_STRIDE
+    nl = CLI_TC_NAME_STRIDE
+  end
+  for a ulong nl bound 128
+    put nm a get g_turn_tc_name add nb a
+  end
+  ret par_name_is_ro nm nl
+end
+
+fn par_close_prev_rfds cnt ulong to void
+  for p ulong cnt bound 16
+    rfd = get g_par_rfd p
+    if ge rfd long 0
+      os_close rfd
+    end
+  end
+end
+
+fn par_write_tool_res_to_fd wfd long to void
+  hdr = new uchar 1 0
+  if ne get g_tool_ok ulong 0 ulong 0
+    put hdr ulong 0 uchar 1
+  else
+    put hdr ulong 0 uchar 0
+  end
+  wh = os_write_fd_all wfd hdr ulong 1
+  n = get g_tool_res_len ulong 0
+  if gt n CLI_TOOL_RES_CAP
+    n = CLI_TOOL_RES_CAP
+  end
+  sent = ulong 0
+  while lt sent n bound 262144
+    rem_b = sub n sent
+    w = write int wfd g_tool_res sent rem_b
+    if eq w LINUX_EINTR
+      continue
+    end
+    if le w long 0
+      break
+    end
+    sent = add sent bitcast ulong w
+  end
+end
+
+fn par_child_run idx ulong wfd long prev_cnt ulong to void
+  par_close_prev_rfds prev_cnt
+  c_exec_one_tool_res idx
+  par_write_tool_res_to_fd wfd
+  os_close wfd
+  exit int 0
+end
+
+fn par_drain_one_slot b ulong to void
+  rbuf = new uchar 4096 0
+  rfd = get g_par_rfd b
+  if lt rfd long 0
+    put g_par_done b ulong 1
+    ret
+  end
+  k = read int rfd rbuf ulong 0 ulong 4096
+  if or eq k LINUX_EINTR eq k LINUX_EAGAIN
+    ret
+  end
+  if le k long 0
+    os_close rfd
+    put g_par_rfd b long -1
+    put g_par_done b ulong 1
+    ret
+  end
+  uk = bitcast ulong k
+  off = ulong 0
+  if eq get g_par_got_hdr b ulong 0
+    put g_par_ok b ulong get rbuf ulong 0
+    put g_par_got_hdr b ulong 1
+    off = ulong 1
+  end
+  cur = get g_par_len b
+  base = mul b CLI_TOOL_RES_CAP
+  while lt off uk bound 4096
+    if lt cur CLI_TOOL_RES_CAP
+      put g_par_res add base cur get rbuf off
+      cur = add cur ulong 1
+    end
+    off = add off ulong 1
+  end
+  put g_par_len b cur
+end
+
+fn par_build_poll_table count ulong pfds edit uchar 128 pmap edit ulong 16 to ulong
+  active = ulong 0
+  for b ulong count bound 16
+    if eq get g_par_done b ulong 0
+      rfd = get g_par_rfd b
+      if ge rfd long 0
+        off = mul active ulong 8
+        os_put_u32_le pfds off bitcast ulong rfd
+        os_put_u16_le pfds add off ulong 4 ulong LINUX_POLLIN
+        os_put_u16_le pfds add off ulong 6 ulong 0
+        put pmap active b
+        active = add active ulong 1
+      else
+        put g_par_done b ulong 1
+      end
+    end
+  end
+  ret active
+end
+
+fn par_kill_remaining count ulong to void
+  for b ulong count bound 16
+    if eq get g_par_done b ulong 0
+      pid = get g_par_pid b
+      if gt pid long 0
+        rk = os_kill_pid pid ulong LINUX_SIGKILL
+      end
+      rfd = get g_par_rfd b
+      if ge rfd long 0
+        os_close rfd
+        put g_par_rfd b long -1
+      end
+      put g_par_done b ulong 1
+    end
+  end
+end
+
+fn par_drain_all count ulong timeout_ms ulong to void
+  pfds = new uchar 128 0
+  pmap = new ulong 16 0
+  dl = add os_monons mul timeout_ms ulong 1000000
+  for step ulong 262144
+    active = par_build_poll_table count pfds pmap
+    if eq active ulong 0
+      break
+    end
+    now = os_monons
+    if ge now dl
+      par_kill_remaining count
+      break
+    end
+    rem_ms = div sub dl now ulong 1000000
+    if eq rem_ms ulong 0
+      rem_ms = ulong 1
+    end
+    if gt rem_ms ulong 100
+      rem_ms = ulong 100
+    end
+    pr = os_poll_fds pfds active long rem_ms
+    if gt pr long 0
+      for p ulong active bound 16
+        rev = os_u16_le pfds add mul p ulong 8 ulong 6
+        if ne rev ulong 0
+          par_drain_one_slot get pmap p
+        end
+      end
+    end
+  end
+end
+
+fn par_reap_all count ulong to void
+  ex_out = new long 1 -1
+  for b ulong count bound 16
+    pid = get g_par_pid b
+    if gt pid long 0
+      wr = os_wait_pid_blocking pid ex_out
+    end
+  end
+end
+
+fn par_commit_slot b ulong idx ulong to void
+  if le get g_par_pid b long 0
+    c_exec_one_tool idx
+    ret
+  end
+  rlen = get g_par_len b
+  if gt rlen CLI_TOOL_RES_CAP
+    rlen = CLI_TOOL_RES_CAP
+  end
+  base = mul b CLI_TOOL_RES_CAP
+  for i ulong rlen bound 262144
+    put g_tool_res i get g_par_res add base i
+  end
+  put g_tool_res_len ulong 0 rlen
+  put g_tool_ok ulong 0 get g_par_ok b
+  c_finish_one_tool_ui_hist idx
+end
+
+fn par_spawn_slot b ulong idx ulong to void
+  fds = new long 2 -1
+  put g_par_pid b long -1
+  put g_par_rfd b long -1
+  put g_par_done b ulong 1
+  put g_par_got_hdr b ulong 0
+  put g_par_ok b ulong 0
+  put g_par_len b ulong 0
+  if lt os_pipe_create fds long 0
+    ret
+  end
+  rfd = get fds ulong 0
+  wfd = get fds ulong 1
+  pid = os_fork
+  if lt pid long 0
+    os_close rfd
+    os_close wfd
+    ret
+  end
+  if eq pid long 0
+    os_close rfd
+    par_child_run idx wfd b
+  end
+  os_close wfd
+  put g_par_pid b pid
+  put g_par_rfd b rfd
+  put g_par_done b ulong 0
+end
+
+fn par_run_batch start ulong count ulong to void
+  for b ulong count bound 16
+    par_spawn_slot b add start b
+  end
+  par_drain_all count ulong 60000
+  par_reap_all count
+  for b2 ulong count bound 16
+    par_commit_slot b2 add start b2
+  end
+end
+
+fn par_exec_turn_tools tcnt ulong to void
+  for p ulong tcnt bound 16
+    par_prepare_slot p
+  end
+  i = ulong 0
+  while lt i tcnt bound 16
+    if par_slot_is_ro i
+      j = add i ulong 1
+      while lt j tcnt bound 16
+        if not par_slot_is_ro j
+          break
+        end
+        j = add j ulong 1
+      end
+      bcount = sub j i
+      if ge bcount ulong 2
+        par_run_batch i bcount
+        i = j
+        continue
+      end
+    end
+    c_exec_one_tool i
+    i = add i ulong 1
+  end
+end

@@ -1,0 +1,1470 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/src/http.om -- Pure OM-2 URL parser, HTTP/1.1 client, chunked/SSE framer, tag filter.
+
+fn http_to_lower c uchar to uchar
+  if ge c uchar 65
+    if le c uchar 90
+      ret add c uchar 32
+    end
+  end
+  ret c
+end
+
+fn http_starts_with_at buf view uchar * pos ulong lim ulong pat view uchar * to bool
+  pn = len pat
+  if gt add pos pn lim
+    ret false
+  end
+  for i ulong pn bound 64
+    if ne get buf add pos i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn http_parse_port_slice url view uchar * start ulong lim ulong to long
+  if ge start lim
+    ret long -1
+  end
+  val = ulong 0
+  p = start
+  while lt p lim bound 65536
+    c = get url p
+    if or lt c uchar 48 gt c uchar 57
+      ret long -1
+    end
+    val = add mul val ulong 10 ulong sub c uchar 48
+    if gt val ulong 65535
+      ret long -1
+    end
+    p = add p ulong 1
+  end
+  if eq val ulong 0
+    ret long -1
+  end
+  ret long val
+end
+
+fn http_set_host_localhost to void
+  n = len t_os_loopback
+  for i ulong n bound 16
+    put g_url_host i get t_os_loopback i
+  end
+  put g_url_host n uchar 0
+  put g_url_host_len ulong 0 n
+end
+
+fn http_set_host_slice url view uchar * start ulong hend ulong to bool
+  hlen = sub hend start
+  if or eq hlen ulong 0 ge hlen ulong 255
+    ret false
+  end
+  if eq hlen len t_os_localhost
+    is_lh = true
+    for i ulong hlen bound 16
+      if ne http_to_lower get url add start i get t_os_localhost i
+        is_lh = false
+        break
+      end
+    end
+    if is_lh
+      http_set_host_localhost
+      ret true
+    end
+  end
+  for i ulong hlen bound 256
+    put g_url_host i get url add start i
+  end
+  put g_url_host hlen uchar 0
+  put g_url_host_len ulong 0 hlen
+  ret true
+end
+
+fn http_set_path_slice url view uchar * start ulong ulen ulong to void
+  if ge start ulen
+    put g_url_path ulong 0 uchar 47
+    put g_url_path ulong 1 uchar 0
+    put g_url_path_len ulong 0 ulong 1
+    ret
+  end
+  plen = sub ulen start
+  if ge plen ulong 1023
+    plen = ulong 1023
+  end
+  for i ulong plen bound 1024
+    put g_url_path i get url add start i
+  end
+  put g_url_path plen uchar 0
+  put g_url_path_len ulong 0 plen
+end
+
+fn http_find_host_end url view uchar * start ulong ulen ulong to ulong
+  p = start
+  while lt p ulen bound 65536
+    c = get url p
+    if or eq c uchar 58 eq c uchar 47
+      ret p
+    end
+    p = add p ulong 1
+  end
+  ret ulen
+end
+
+fn http_find_port_end url view uchar * start ulong ulen ulong to ulong
+  p = start
+  while lt p ulen bound 65536
+    if eq get url p uchar 47
+      ret p
+    end
+    p = add p ulong 1
+  end
+  ret ulen
+end
+
+fn http_parse_url url view uchar * to long
+  ulen = len url
+  if http_starts_with_at url ulong 0 ulen t_http_schemes
+    ret long -2
+  end
+  if not http_starts_with_at url ulong 0 ulen t_http_scheme
+    ret long -1
+  end
+  hstart = len t_http_scheme
+  hend = http_find_host_end url hstart ulen
+  if not http_set_host_slice url hstart hend
+    ret long -1
+  end
+  put g_url_port ulong 0 ulong 80
+  pstart = hend
+  if lt hend ulen
+    if eq get url hend uchar 58
+      pend = http_find_port_end url add hend ulong 1 ulen
+      pv = http_parse_port_slice url add hend ulong 1 pend
+      if lt pv long 0
+        ret long -1
+      end
+      put g_url_port ulong 0 bitcast ulong pv
+      pstart = pend
+    end
+  end
+  http_set_path_slice url pstart ulen
+  ret long 0
+end
+
+fn http_check_req_ceiling body_len ulong to long
+  if ne get g_json_out_ovf ulong 0 ulong 0
+    put g_http_alarm ulong 0 ulong 1
+    ret long -1
+  end
+  if gt body_len HTTP_REQ_ALARM
+    put g_http_alarm ulong 0 ulong 1
+    ret long -1
+  end
+  put g_http_alarm ulong 0 ulong 0
+  ret long 0
+end
+
+fn http_req_begin_json model view uchar * stream bool max_tokens ulong enable_thinking bool to void
+  json_out_reset
+  json_out_text t_req_m_open
+  json_out_quoted_text model
+  json_out_text t_req_stream
+  json_out_bool stream
+  json_out_text t_req_max
+  json_out_ulong max_tokens
+  json_out_text t_req_think
+  json_out_bool enable_thinking
+  json_out_text t_req_msgs
+end
+
+fn http_req_add_msg_text role view uchar * content view uchar * need_comma bool to void
+  if need_comma
+    json_out_byte uchar 44
+  end
+  json_out_text t_req_msg_role
+  json_out_quoted_text role
+  json_out_text t_req_msg_cont
+  json_out_quoted_text content
+  json_out_byte uchar 125
+end
+
+fn http_req_add_msg_asst_tc_id id view uchar * id_len ulong need_comma bool to void
+  if need_comma
+    json_out_byte uchar 44
+  end
+  json_out_text t_req_msg_asst_tc
+  json_out_quoted id id_len
+end
+
+fn http_req_add_msg_asst_tc_fn name view uchar * name_len ulong to void
+  json_out_text t_req_tc_mid
+  json_out_quoted name name_len
+end
+
+fn http_req_add_msg_asst_tc_args args view uchar * args_len ulong to void
+  json_out_text t_req_tc_args
+  json_out_quoted args args_len
+  json_out_text t_req_tc_end
+end
+
+fn http_req_add_msg_tc_from_sse need_comma bool to void
+  if need_comma
+    json_out_byte uchar 44
+  end
+  json_out_text t_req_msg_asst_tc
+  json_out_byte uchar 34
+  idn = get g_sse_delta_tc_id_len ulong 0
+  for i ulong idn bound 256
+    json_out_escape_byte get g_sse_delta_tc_id i
+  end
+  json_out_byte uchar 34
+  json_out_text t_req_tc_mid
+  json_out_byte uchar 34
+  nn = get g_sse_delta_tc_name_len ulong 0
+  for j ulong nn bound 256
+    json_out_escape_byte get g_sse_delta_tc_name j
+  end
+  json_out_byte uchar 34
+  json_out_text t_req_tc_args
+  json_out_byte uchar 34
+  json_out_escape_sse_args
+  json_out_byte uchar 34
+  json_out_text t_req_tc_end
+end
+
+fn http_req_add_msg_tool_res id view uchar * content view uchar * need_comma bool to void
+  if need_comma
+    json_out_byte uchar 44
+  end
+  json_out_text t_req_msg_tool_id
+  json_out_quoted_text id
+  json_out_text t_req_msg_cont
+  json_out_quoted_text content
+  json_out_byte uchar 125
+end
+
+fn http_req_end_json tools_json view uchar * tools_len ulong to long
+  json_out_byte uchar 93
+  if gt tools_len ulong 0
+    json_out_text t_req_tools
+    json_out_slice tools_json tools_len
+  end
+  json_out_byte uchar 125
+  ret http_check_req_ceiling get g_json_out_len ulong 0
+end
+
+fn http_hdr_reset to void
+  put g_http_hdr_len ulong 0 ulong 0
+end
+
+fn http_hdr_byte c uchar to void
+  p = get g_http_hdr_len ulong 0
+  if lt p HTTP_HDR_CAP
+    put g_http_hdr p c
+    put g_http_hdr_len ulong 0 add p ulong 1
+  end
+end
+
+fn http_hdr_text s view uchar * to void
+  for i ulong len s bound 256
+    http_hdr_byte get s i
+  end
+end
+
+fn http_hdr_crlf to void
+  http_hdr_byte uchar 13
+  http_hdr_byte uchar 10
+end
+
+fn http_hdr_ulong v ulong to void
+  if eq v ulong 0
+    http_hdr_byte uchar 48
+    ret
+  end
+  dlen = ulong 0
+  n = v
+  while gt n ulong 0 bound 24
+    put g_json_num_buf dlen uchar add rem n ulong 10 ulong 48
+    n = div n ulong 10
+    dlen = add dlen ulong 1
+  end
+  for i ulong dlen bound 24
+    http_hdr_byte get g_json_num_buf sub sub dlen ulong 1 i
+  end
+end
+
+fn http_hdr_write_host to void
+  http_hdr_text t_http_host_h
+  hn = get g_url_host_len ulong 0
+  for i ulong hn bound 256
+    http_hdr_byte get g_url_host i
+  end
+  http_hdr_byte uchar 58
+  http_hdr_ulong get g_url_port ulong 0
+  http_hdr_crlf
+end
+
+fn http_hdr_write_path to void
+  pn = get g_url_path_len ulong 0
+  for i ulong pn bound 1024
+    http_hdr_byte get g_url_path i
+  end
+end
+
+fn http_build_req_hdr is_post bool body_len ulong to void
+  http_hdr_reset
+  if is_post
+    http_hdr_text t_http_post
+  else
+    http_hdr_text t_http_get
+  end
+  http_hdr_write_path
+  http_hdr_text t_http_v11
+  http_hdr_crlf
+  http_hdr_write_host
+  if is_post
+    http_hdr_text t_http_ctype_json
+    http_hdr_crlf
+    http_hdr_text t_http_accept_sse
+    http_hdr_crlf
+    http_hdr_text t_http_clen_h
+    http_hdr_ulong body_len
+    http_hdr_crlf
+  end
+  if eq get g_http_no_keepalive ulong 0 ulong 0
+    http_hdr_text t_http_conn_ka
+  else
+    http_hdr_text t_http_conn_close
+  end
+  http_hdr_crlf
+  http_hdr_crlf
+end
+
+fn http_find_hdr_end tot ulong to long
+  if lt tot ulong 2
+    ret long -1
+  end
+  lim = sub tot ulong 1
+  for i ulong lim bound 16384
+    if eq get g_sse_raw i uchar 10
+      if eq get g_sse_raw add i ulong 1 uchar 10
+        ret long add i ulong 2
+      end
+    end
+    if le add i ulong 4 tot
+      if eq get g_sse_raw i uchar 13
+        if eq get g_sse_raw add i ulong 1 uchar 10
+          if eq get g_sse_raw add i ulong 2 uchar 13
+            if eq get g_sse_raw add i ulong 3 uchar 10
+              ret long add i ulong 4
+            end
+          end
+        end
+      end
+    end
+  end
+  ret long -1
+end
+
+fn http_hdr_parse_status to long
+  hn = get g_http_hdr_len ulong 0
+  p = ulong 0
+  while lt p hn bound 16384
+    c = get g_http_hdr p
+    if eq c uchar 32
+      break
+    end
+    if eq c uchar 10
+      ret long -1
+    end
+    p = add p ulong 1
+  end
+  p = add p ulong 1
+  if gt add p ulong 3 hn
+    ret long -1
+  end
+  st = ulong 0
+  for i ulong 3
+    d = get g_http_hdr add p i
+    if or lt d uchar 48 gt d uchar 57
+      ret long -1
+    end
+    st = add mul st ulong 10 ulong sub d uchar 48
+  end
+  ret long st
+end
+
+fn http_hdr_ci_match pos ulong lim ulong pat view uchar * to bool
+  pn = len pat
+  if gt add pos pn lim
+    ret false
+  end
+  for i ulong pn bound 64
+    c1 = http_to_lower get g_http_hdr add pos i
+    c2 = http_to_lower get pat i
+    if ne c1 c2
+      ret false
+    end
+  end
+  ret true
+end
+
+fn http_hdr_ci_contains ls ulong le_pos ulong pat view uchar * to bool
+  pn = len pat
+  if lt sub le_pos ls pn
+    ret false
+  end
+  lim = add sub sub le_pos ls pn ulong 1
+  for i ulong lim bound 16384
+    if http_hdr_ci_match add ls i le_pos pat
+      ret true
+    end
+  end
+  ret false
+end
+
+fn http_hdr_parse_u64 ls ulong le_pos ulong to long
+  p = ls
+  while lt p le_pos bound 16384
+    c = get g_http_hdr p
+    if and ge c uchar 48 le c uchar 57
+      break
+    end
+    p = add p ulong 1
+  end
+  if ge p le_pos
+    ret long -1
+  end
+  acc = ulong 0
+  while lt p le_pos bound 16384
+    c = get g_http_hdr p
+    if or lt c uchar 48 gt c uchar 57
+      break
+    end
+    if gt acc ulong 461168601842738790
+      ret long -1
+    end
+    acc = add mul acc ulong 10 ulong sub c uchar 48
+    p = add p ulong 1
+  end
+  ret bitcast long acc
+end
+
+fn http_hdr_scan_line ls ulong le_pos ulong to void
+  colon = ls
+  while lt colon le_pos bound 16384
+    if eq get g_http_hdr colon uchar 58
+      break
+    end
+    colon = add colon ulong 1
+  end
+  if ge colon le_pos
+    ret
+  end
+  vs = add colon ulong 1
+  if http_hdr_ci_match ls colon t_http_hdr_te
+    if http_hdr_ci_contains vs le_pos t_http_hdr_chunked
+      put g_http_is_chunked ulong 0 ulong 1
+    end
+  end
+  if http_hdr_ci_match ls colon t_http_hdr_ct
+    if http_hdr_ci_contains vs le_pos t_http_hdr_sse
+      put g_http_is_sse ulong 0 ulong 1
+    end
+  end
+  if http_hdr_ci_match ls colon t_http_hdr_cl
+    cl = http_hdr_parse_u64 vs le_pos
+    if ge cl long 0
+      put g_http_content_len ulong 0 cl
+    end
+  end
+  if http_hdr_ci_match ls colon t_http_hdr_conn
+    if http_hdr_ci_contains vs le_pos t_http_hdr_close
+      put g_http_resp_close ulong 0 ulong 1
+    end
+  end
+end
+
+fn http_parse_headers to void
+  put g_http_status ulong 0 http_hdr_parse_status
+  put g_http_is_chunked ulong 0 ulong 0
+  put g_http_is_sse ulong 0 ulong 0
+  put g_http_content_len ulong 0 long -1
+  put g_http_resp_close ulong 0 ulong 0
+  hn = get g_http_hdr_len ulong 0
+  ls = ulong 0
+  for i ulong hn bound 16384
+    if eq get g_http_hdr i uchar 10
+      le_pos = i
+      if gt le_pos ls
+        if eq get g_http_hdr sub le_pos ulong 1 uchar 13
+          le_pos = sub le_pos ulong 1
+        end
+      end
+      if gt le_pos ls
+        http_hdr_scan_line ls le_pos
+      end
+      ls = add i ulong 1
+    end
+  end
+end
+
+fn http_reset_stream_state to void
+  put g_sse_done ulong 0 ulong 0
+  put g_sse_chunk_rem ulong 0 long -1
+  put g_sse_chunk_crlf ulong 0 ulong 0
+  put g_sse_eof ulong 0 ulong 0
+  put g_sse_sock_dead ulong 0 ulong 0
+  put g_sse_body_read ulong 0 ulong 0
+  put g_sse_nonstream_emitted ulong 0 ulong 0
+  put g_sse_first_tok ulong 0 ulong 0
+  put g_sse_ttft_ns ulong 0 ulong 0
+  put g_sse_line_len ulong 0 ulong 0
+  put g_http_resp_len ulong 0 ulong 0
+end
+
+fn http_read_headers fd long to long
+  put g_http_hdr_len ulong 0 ulong 0
+  put g_sse_raw_len ulong 0 ulong 0
+  put g_sse_raw_pos ulong 0 ulong 0
+  tot = ulong 0
+  hdr_end = long -1
+  for step ulong 4096
+    if ge tot HTTP_HDR_CAP
+      ret long -1
+    end
+    cap = sub HTTP_HDR_CAP tot
+    k = os_tcp_recv_raw fd tot cap
+    if eq k long -2
+      ret long -2
+    end
+    if le k long 0
+      ret long -1
+    end
+    tot = add tot bitcast ulong k
+    hdr_end = http_find_hdr_end tot
+    if ge hdr_end long 0
+      break
+    end
+  end
+  if lt hdr_end long 0
+    ret long -1
+  end
+  he = bitcast ulong hdr_end
+  for i ulong he bound 16384
+    put g_http_hdr i get g_sse_raw i
+  end
+  put g_http_hdr_len ulong 0 he
+  extra = sub tot he
+  for j ulong extra bound 65536
+    put g_sse_raw j get g_sse_raw add he j
+  end
+  put g_sse_raw_len ulong 0 extra
+  put g_sse_raw_pos ulong 0 ulong 0
+  http_parse_headers
+  http_reset_stream_state
+  ret long 0
+end
+
+fn http_raw_next_byte fd long to long
+  pos = get g_sse_raw_pos ulong 0
+  rlen = get g_sse_raw_len ulong 0
+  if lt pos rlen
+    b = ulong get g_sse_raw pos
+    put g_sse_raw_pos ulong 0 add pos ulong 1
+    ret long b
+  end
+  if ne get g_sse_eof ulong 0 ulong 0
+    ret long -1
+  end
+  k = os_tcp_recv_raw fd ulong 0 HTTP_SSE_CAP
+  if le k long 0
+    put g_sse_eof ulong 0 ulong 1
+    put g_sse_sock_dead ulong 0 ulong 1
+    ret long -1
+  end
+  put g_sse_raw_len ulong 0 bitcast ulong k
+  put g_sse_raw_pos ulong 0 ulong 1
+  ret long get g_sse_raw ulong 0
+end
+
+fn http_hex_digit c long to long
+  if ge c long 48
+    if le c long 57
+      ret sub c long 48
+    end
+  end
+  if ge c long 97
+    if le c long 102
+      ret add long 10 sub c long 97
+    end
+  end
+  if ge c long 65
+    if le c long 70
+      ret add long 10 sub c long 65
+    end
+  end
+  ret long -1
+end
+
+fn http_read_chunk_size fd long to long
+  sz = ulong 0
+  saw_hex = false
+  in_ext = false
+  for step ulong 256
+    c = http_raw_next_byte fd
+    if lt c long 0
+      ret long -1
+    end
+    if eq c long 10
+      if not saw_hex
+        ret long -1
+      end
+      ret bitcast long sz
+    end
+    if eq c long 59
+      in_ext = true
+    end
+    if not in_ext
+      d = http_hex_digit c
+      if ge d long 0
+        if gt sz ulong 288230376151711743
+          ret long -1
+        end
+        sz = add mul sz ulong 16 bitcast ulong d
+        saw_hex = true
+      end
+    end
+  end
+  ret long -1
+end
+
+fn http_consume_chunk_crlf fd long to bool
+  for step ulong 4
+    c = http_raw_next_byte fd
+    if lt c long 0
+      ret false
+    end
+    if eq c long 10
+      put g_sse_chunk_crlf ulong 0 ulong 0
+      ret true
+    end
+  end
+  put g_sse_chunk_crlf ulong 0 ulong 0
+  ret true
+end
+
+fn http_consume_chunk_trailers fd long to void
+  for line_n ulong 64
+    line_bytes = ulong 0
+    for ch_n ulong 1024
+      c = http_raw_next_byte fd
+      if lt c long 0
+        ret
+      end
+      if eq c long 10
+        if eq line_bytes ulong 0
+          ret
+        end
+        break
+      end
+      if ne c long 13
+        line_bytes = add line_bytes ulong 1
+      end
+    end
+  end
+end
+
+fn http_stream_next_byte fd long to long
+  if eq get g_http_is_chunked ulong 0 ulong 0
+    cl = get g_http_content_len ulong 0
+    if ge cl long 0
+      if ge get g_sse_body_read ulong 0 bitcast ulong cl
+        put g_sse_eof ulong 0 ulong 1
+        ret long -1
+      end
+    end
+    b = http_raw_next_byte fd
+    if ge b long 0
+      put g_sse_body_read ulong 0 add get g_sse_body_read ulong 0 ulong 1
+    end
+    ret b
+  end
+  for step ulong 64
+    if ne get g_sse_chunk_crlf ulong 0 ulong 0
+      if not http_consume_chunk_crlf fd
+        put g_sse_eof ulong 0 ulong 1
+        ret long -1
+      end
+    else
+      rem_c = get g_sse_chunk_rem ulong 0
+      if lt rem_c long 0
+        csz = http_read_chunk_size fd
+        if lt csz long 0
+          put g_sse_eof ulong 0 ulong 1
+          ret long -1
+        end
+        if eq csz long 0
+          http_consume_chunk_trailers fd
+          put g_sse_eof ulong 0 ulong 1
+          ret long -1
+        end
+        put g_sse_chunk_rem ulong 0 csz
+      else
+        b = http_raw_next_byte fd
+        if lt b long 0
+          put g_sse_eof ulong 0 ulong 1
+          ret long -1
+        end
+        nrem = sub rem_c long 1
+        if eq nrem long 0
+          put g_sse_chunk_rem ulong 0 long -1
+          put g_sse_chunk_crlf ulong 0 ulong 1
+        else
+          put g_sse_chunk_rem ulong 0 nrem
+        end
+        ret b
+      end
+    end
+  end
+  ret long -1
+end
+
+fn http_read_full_body fd long to long
+  tot = ulong 0
+  while lt tot HTTP_RESP_CAP bound 1048576
+    b = http_stream_next_byte fd
+    if lt b long 0
+      break
+    end
+    put g_http_resp tot uchar b
+    tot = add tot ulong 1
+  end
+  put g_http_resp_len ulong 0 tot
+  ret long tot
+end
+
+fn http_connect_url_host timeout_ms ulong to long
+  hlen = get g_url_host_len ulong 0
+  port = get g_url_port ulong 0
+  if eq hlen ulong 0
+    ret long -1
+  end
+  host = new uchar 256 0
+  for i ulong hlen bound 256
+    put host i get g_url_host i
+  end
+  ret os_tcp_connect host hlen port timeout_ms
+end
+
+fn http_ka_close to void
+  if ne get g_http_ka_open ulong 0 ulong 0
+    fd = get g_http_ka_fd ulong 0
+    if ge fd long 0
+      os_close fd
+    end
+    put g_http_ka_open ulong 0 ulong 0
+    put g_http_ka_fd ulong 0 long -1
+  end
+end
+
+fn http_set_keepalive enabled bool to void
+  if enabled
+    put g_http_no_keepalive ulong 0 ulong 0
+  else
+    put g_http_no_keepalive ulong 0 ulong 1
+    http_ka_close
+  end
+end
+
+fn http_ka_matches_url to bool
+  if eq get g_http_ka_open ulong 0 ulong 0
+    ret false
+  end
+  if lt get g_http_ka_fd ulong 0 long 0
+    ret false
+  end
+  if ne get g_http_ka_port ulong 0 get g_url_port ulong 0
+    ret false
+  end
+  hlen = get g_url_host_len ulong 0
+  if ne get g_http_ka_host_len ulong 0 hlen
+    ret false
+  end
+  for i ulong hlen bound 256
+    if ne get g_http_ka_host i get g_url_host i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn http_ka_store fd long to void
+  http_ka_close
+  hlen = get g_url_host_len ulong 0
+  if or eq hlen ulong 0 ge hlen ulong 256
+    os_close fd
+    ret
+  end
+  for i ulong hlen bound 256
+    put g_http_ka_host i get g_url_host i
+  end
+  put g_http_ka_host_len ulong 0 hlen
+  put g_http_ka_port ulong 0 get g_url_port ulong 0
+  put g_http_ka_fd ulong 0 fd
+  put g_http_ka_open ulong 0 ulong 1
+end
+
+fn http_ka_take timeout_ms ulong reused_out edit ulong 1 to long
+  put reused_out ulong 0 ulong 0
+  if eq get g_http_no_keepalive ulong 0 ulong 0
+    if http_ka_matches_url
+      fd = get g_http_ka_fd ulong 0
+      put g_http_ka_open ulong 0 ulong 0
+      put g_http_ka_fd ulong 0 long -1
+      os_tcp_set_timeout fd timeout_ms
+      put reused_out ulong 0 ulong 1
+      ret fd
+    end
+  end
+  http_ka_close
+  ret http_connect_url_host timeout_ms
+end
+
+fn http_finish_response fd long to void
+  if lt fd long 0
+    ret
+  end
+  if or ne get g_http_no_keepalive ulong 0 ulong 0 ne get g_http_resp_close ulong 0 ulong 0
+    os_close fd
+    ret
+  end
+  if ne get g_sse_sock_dead ulong 0 ulong 0
+    os_close fd
+    ret
+  end
+  is_ch = ne get g_http_is_chunked ulong 0 ulong 0
+  cl = get g_http_content_len ulong 0
+  if and not is_ch lt cl long 0
+    os_close fd
+    ret
+  end
+  if eq get g_sse_eof ulong 0 ulong 0
+    for drain ulong 4096
+      b = http_stream_next_byte fd
+      if lt b long 0
+        break
+      end
+    end
+  end
+  if eq get g_sse_eof ulong 0 ulong 0
+    os_close fd
+    ret
+  end
+  if ne get g_sse_sock_dead ulong 0 ulong 0
+    os_close fd
+    ret
+  end
+  if ne get g_sse_raw_pos ulong 0 get g_sse_raw_len ulong 0
+    os_close fd
+    ret
+  end
+  http_ka_store fd
+end
+
+fn http_get_parsed timeout_ms ulong to long
+  reused = new ulong 1 0
+  for attempt ulong 2
+    fd = http_ka_take timeout_ms reused
+    if lt fd long 0
+      ret long -1
+    end
+    http_build_req_hdr false ulong 0
+    sh = os_tcp_send_hdr fd ulong 0 get g_http_hdr_len ulong 0
+    if ge sh long 0
+      hr = http_read_headers fd
+      if eq hr long -2
+        os_close fd
+        ret long -2
+      end
+      if ge hr long 0
+        if ne get reused ulong 0 ulong 0
+          put g_http_ka_reuses ulong 0 add get g_http_ka_reuses ulong 0 ulong 1
+        end
+        br = http_read_full_body fd
+        http_finish_response fd
+        if lt br long 0
+          ret long -1
+        end
+        ret long 0
+      end
+    end
+    os_close fd
+    if and ne get reused ulong 0 ulong 0 eq attempt ulong 0
+      put g_http_ka_reconnects ulong 0 add get g_http_ka_reconnects ulong 0 ulong 1
+      continue
+    end
+    ret long -1
+  end
+  ret long -1
+end
+
+fn http_get_url url view uchar * timeout_ms ulong to long
+  if lt http_parse_url url long 0
+    ret long -1
+  end
+  ret http_get_parsed timeout_ms
+end
+
+fn http_get host view uchar * port ulong path view uchar * timeout_ms ulong to long
+  if not http_set_host_slice host ulong 0 len host
+    ret long -1
+  end
+  put g_url_port ulong 0 port
+  plen = len path
+  if eq plen ulong 0
+    put g_url_path ulong 0 uchar 47
+    put g_url_path_len ulong 0 ulong 1
+  else
+    if ge plen ulong 1023
+      plen = ulong 1023
+    end
+    for i ulong plen bound 1024
+      put g_url_path i get path i
+    end
+    put g_url_path_len ulong 0 plen
+  end
+  ret http_get_parsed timeout_ms
+end
+
+fn http_post_open_parsed timeout_ms ulong to long
+  reused = new ulong 1 0
+  blen = get g_json_out_len ulong 0
+  if lt http_check_req_ceiling blen long 0
+    ret long -3
+  end
+  put g_sse_start_ns ulong 0 os_monons
+  for attempt ulong 2
+    fd = http_ka_take timeout_ms reused
+    if lt fd long 0
+      ret long -1
+    end
+    http_build_req_hdr true blen
+    sh = os_tcp_send_hdr fd ulong 0 get g_http_hdr_len ulong 0
+    if ge sh long 0
+      sb = os_tcp_send_json fd ulong 0 blen
+      if ge sb long 0
+        hr = http_read_headers fd
+        if eq hr long -2
+          os_close fd
+          ret long -2
+        end
+        if ge hr long 0
+          if ne get reused ulong 0 ulong 0
+            put g_http_ka_reuses ulong 0 add get g_http_ka_reuses ulong 0 ulong 1
+          end
+          ret fd
+        end
+      end
+    end
+    os_close fd
+    if and ne get reused ulong 0 ulong 0 eq attempt ulong 0
+      put g_http_ka_reconnects ulong 0 add get g_http_ka_reconnects ulong 0 ulong 1
+      continue
+    end
+    ret long -1
+  end
+  ret long -1
+end
+
+fn http_post_open_url url view uchar * timeout_ms ulong to long
+  if lt http_parse_url url long 0
+    ret long -1
+  end
+  ret http_post_open_parsed timeout_ms
+end
+
+fn http_sse_line_is_data n ulong to bool
+  if lt n ulong 5
+    ret false
+  end
+  for i ulong 5
+    if ne get g_sse_line i get t_http_sse_data i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn http_sse_line_is_done n ulong to bool
+  dn = len t_http_sse_done
+  if ne n dn
+    ret false
+  end
+  for i ulong dn bound 16
+    if ne get g_sse_line i get t_http_sse_done i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn http_sse_strip_data_prefix n ulong to ulong
+  p = ulong 5
+  while lt p n bound 262144
+    if ne get g_sse_line p uchar 32
+      break
+    end
+    p = add p ulong 1
+  end
+  rem_n = sub n p
+  for i ulong rem_n bound 262144
+    put g_sse_line i get g_sse_line add p i
+  end
+  put g_sse_line_len ulong 0 rem_n
+  ret rem_n
+end
+
+fn http_sse_read_one_line fd long to long
+  put g_sse_line_ovf ulong 0 ulong 0
+  pos = ulong 0
+  for step ulong 1048576
+    b = http_stream_next_byte fd
+    if lt b long 0
+      if eq pos ulong 0
+        ret long -1
+      end
+      break
+    end
+    if eq b long 10
+      break
+    end
+    if lt pos HTTP_SSE_LINE_CAP
+      put g_sse_line pos uchar b
+      pos = add pos ulong 1
+    else
+      put g_sse_line_ovf ulong 0 ulong 1
+    end
+  end
+  if gt pos ulong 0
+    if eq get g_sse_line sub pos ulong 1 uchar 13
+      pos = sub pos ulong 1
+    end
+  end
+  put g_sse_line_len ulong 0 pos
+  ret long pos
+end
+
+fn http_sse_record_ttft to void
+  if eq get g_sse_first_tok ulong 0 ulong 0
+    put g_sse_first_tok ulong 0 ulong 1
+    now = os_monons
+    st = get g_sse_start_ns ulong 0
+    if ge now st
+      put g_sse_ttft_ns ulong 0 sub now st
+    end
+  end
+end
+
+fn http_sse_next_event fd long to long
+  if eq get g_http_is_sse ulong 0 ulong 0
+    if ne get g_sse_nonstream_emitted ulong 0 ulong 0
+      ret long 0
+    end
+    put g_sse_nonstream_emitted ulong 0 ulong 1
+    br = http_read_full_body fd
+    if le br long 0
+      ret long 0
+    end
+    cn = ulong br
+    put g_sse_line_ovf ulong 0 ulong 0
+    if gt cn HTTP_SSE_LINE_CAP
+      cn = HTTP_SSE_LINE_CAP
+      put g_sse_line_ovf ulong 0 ulong 1
+    end
+    for i ulong cn bound 262144
+      put g_sse_line i get g_http_resp i
+    end
+    put g_sse_line_len ulong 0 cn
+    http_sse_record_ttft
+    ret long 2
+  end
+  if ne get g_sse_done ulong 0 ulong 0
+    ret long 0
+  end
+  for step ulong 16384
+    ln = http_sse_read_one_line fd
+    if lt ln long 0
+      ret long 0
+    end
+    uln = bitcast ulong ln
+    if http_sse_line_is_data uln
+      plen = http_sse_strip_data_prefix uln
+      if http_sse_line_is_done plen
+        put g_sse_done ulong 0 ulong 1
+        ret long 0
+      end
+      if gt plen ulong 0
+        http_sse_record_ttft
+        ret long 1
+      end
+    end
+  end
+  ret long 0
+end
+
+fn http_decode_chunked_line src view uchar * pos ulong n ulong nextOut edit ulong 1 to long
+  sz = ulong 0
+  saw = false
+  in_ext = false
+  p = pos
+  while lt p n bound 1048577
+    c = get src p
+    p = add p ulong 1
+    if eq c uchar 10
+      if not saw
+        ret long -1
+      end
+      put nextOut ulong 0 p
+      ret bitcast long sz
+    end
+    if eq c uchar 59
+      in_ext = true
+    end
+    if not in_ext
+      d = http_hex_digit long c
+      if ge d long 0
+        if gt sz ulong 288230376151711743
+          ret long -1
+        end
+        sz = add mul sz ulong 16 bitcast ulong d
+        saw = true
+      end
+    end
+  end
+  ret long -1
+end
+
+fn http_decode_chunked src view uchar * n ulong dst edit uchar * to long
+  if gt n len src
+    n = len src
+  end
+  pos = ulong 0
+  out_n = ulong 0
+  next_p = new ulong 1 0
+  for step ulong 16384
+    if ge pos n
+      ret long -1
+    end
+    csz = http_decode_chunked_line src pos n next_p
+    if lt csz long 0
+      ret long -1
+    end
+    pos = get next_p ulong 0
+    if eq csz long 0
+      ret long out_n
+    end
+    usz = bitcast ulong csz
+    if gt add pos usz n
+      ret long -1
+    end
+    if gt add out_n usz len dst
+      ret long -1
+    end
+    for k ulong usz bound 1048576
+      put dst out_n get src add pos k
+      out_n = add out_n ulong 1
+    end
+    pos = add pos usz
+    if lt pos n
+      if eq get src pos uchar 13
+        pos = add pos ulong 1
+      end
+    end
+    if lt pos n
+      if eq get src pos uchar 10
+        pos = add pos ulong 1
+      end
+    end
+  end
+  ret long -1
+end
+
+fn tag_tc_reset_state to void
+  put g_tag_tc_kind ulong 0 ulong 0
+  put g_tag_tc_in_str ulong 0 ulong 0
+  put g_tag_tc_esc ulong 0 ulong 0
+  put g_tag_tc_saw_endfn ulong 0 ulong 0
+  put g_tag_tc_tlen ulong 0 ulong 0
+end
+
+fn tag_tc_tail_ends pat view uchar * to bool
+  pn = len pat
+  tl = get g_tag_tc_tlen ulong 0
+  if lt tl pn
+    ret false
+  end
+  off = sub tl pn
+  for i ulong pn bound 16
+    if ne get g_tag_tc_tail add off i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tag_tc_track_byte c uchar to void
+  tl = get g_tag_tc_tlen ulong 0
+  if lt tl ulong 16
+    put g_tag_tc_tail tl c
+    tl = add tl ulong 1
+    put g_tag_tc_tlen ulong 0 tl
+  else
+    for k ulong 15
+      put g_tag_tc_tail k get g_tag_tc_tail add k ulong 1
+    end
+    put g_tag_tc_tail ulong 15 c
+  end
+  kd = get g_tag_tc_kind ulong 0
+  if eq kd ulong 0
+    if or eq c uchar 32 or eq c uchar 9 or eq c uchar 10 eq c uchar 13
+      ret
+    end
+    if eq c uchar 123
+      put g_tag_tc_kind ulong 0 ulong 1
+      ret
+    end
+    if tag_tc_tail_ends t_tag_xml_fn_open
+      put g_tag_tc_kind ulong 0 ulong 2
+      put g_tag_tc_saw_endfn ulong 0 ulong 0
+    end
+    ret
+  end
+  if eq kd ulong 1
+    if ne get g_tag_tc_in_str ulong 0 ulong 0
+      if ne get g_tag_tc_esc ulong 0 ulong 0
+        put g_tag_tc_esc ulong 0 ulong 0
+      else
+        if eq c uchar 92
+          put g_tag_tc_esc ulong 0 ulong 1
+        else
+          if eq c uchar 34
+            put g_tag_tc_in_str ulong 0 ulong 0
+          end
+        end
+      end
+    else
+      if eq c uchar 34
+        put g_tag_tc_in_str ulong 0 ulong 1
+      end
+    end
+    ret
+  end
+  if tag_tc_tail_ends t_tag_xml_pm_open
+    put g_tag_tc_saw_endfn ulong 0 ulong 0
+    ret
+  end
+  if tag_tc_tail_ends t_tag_xml_fn_close
+    put g_tag_tc_saw_endfn ulong 0 ulong 1
+    ret
+  end
+  if tag_tc_tail_ends t_tag_xml_fn_bare
+    if or eq tl len t_tag_xml_fn_bare tag_tc_tail_ends t_tag_xml_fn_gt
+      put g_tag_tc_saw_endfn ulong 0 ulong 1
+    end
+  end
+end
+
+fn tag_tc_can_close to bool
+  kd = get g_tag_tc_kind ulong 0
+  if eq kd ulong 1
+    ret eq get g_tag_tc_in_str ulong 0 ulong 0
+  end
+  if eq kd ulong 2
+    ret ne get g_tag_tc_saw_endfn ulong 0 ulong 0
+  end
+  ret true
+end
+
+fn tag_emit_cur c uchar to void
+  m = get g_tag_mode ulong 0
+  if eq m ulong 0
+    p = get g_tag_out_ans_len ulong 0
+    if lt p HTTP_SSE_CAP
+      put g_tag_out_ans p c
+      put g_tag_out_ans_len ulong 0 add p ulong 1
+    end
+    ret
+  end
+  if eq m ulong 1
+    p = get g_tag_out_think_len ulong 0
+    if lt p HTTP_SSE_CAP
+      put g_tag_out_think p c
+      put g_tag_out_think_len ulong 0 add p ulong 1
+    end
+    ret
+  end
+  tag_tc_track_byte c
+  p = get g_tag_out_tc_len ulong 0
+  if lt p HTTP_SSE_CAP
+    put g_tag_out_tc p c
+    put g_tag_out_tc_len ulong 0 add p ulong 1
+  end
+end
+
+fn tag_pend_eq pat view uchar * to bool
+  pn = get g_tag_pend_len ulong 0
+  if ne pn len pat
+    ret false
+  end
+  for i ulong pn bound 32
+    if ne get g_tag_pend i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tag_pend_is_prefix pat view uchar * to bool
+  pn = get g_tag_pend_len ulong 0
+  if ge pn len pat
+    ret false
+  end
+  for i ulong pn bound 32
+    if ne get g_tag_pend i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tag_flush_pend_bytes cnt ulong to void
+  for i ulong cnt bound 32
+    tag_emit_cur get g_tag_pend i
+  end
+end
+
+fn tag_filter_reset to void
+  put g_tag_mode ulong 0 ulong 0
+  put g_tag_pend_len ulong 0 ulong 0
+  put g_tag_out_ans_len ulong 0 ulong 0
+  put g_tag_out_think_len ulong 0 ulong 0
+  put g_tag_out_tc_len ulong 0 ulong 0
+  tag_tc_reset_state
+end
+
+fn tag_try_match_mode0 to bool
+  if tag_pend_eq t_tag_think_open
+    put g_tag_mode ulong 0 ulong 1
+    put g_tag_pend_len ulong 0 ulong 0
+    ret true
+  end
+  if tag_pend_eq t_tag_tc_open
+    put g_tag_mode ulong 0 ulong 2
+    put g_tag_pend_len ulong 0 ulong 0
+    tag_tc_reset_state
+    ret true
+  end
+  ret false
+end
+
+fn tag_try_match_close m ulong to bool
+  if eq m ulong 1
+    if tag_pend_eq t_tag_think_close
+      put g_tag_mode ulong 0 ulong 0
+      put g_tag_pend_len ulong 0 ulong 0
+      ret true
+    end
+  end
+  if eq m ulong 2
+    if tag_pend_eq t_tag_tc_close
+      if tag_tc_can_close
+        put g_tag_mode ulong 0 ulong 0
+        put g_tag_pend_len ulong 0 ulong 0
+        tag_tc_reset_state
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn tag_is_valid_prefix m ulong to bool
+  if eq m ulong 0
+    if tag_pend_is_prefix t_tag_think_open
+      ret true
+    end
+    ret tag_pend_is_prefix t_tag_tc_open
+  end
+  if eq m ulong 1
+    ret tag_pend_is_prefix t_tag_think_close
+  end
+  ret tag_pend_is_prefix t_tag_tc_close
+end
+
+fn tag_filter_step c uchar to void
+  plen = get g_tag_pend_len ulong 0
+  if eq plen ulong 0
+    if eq c uchar 60
+      put g_tag_pend ulong 0 c
+      put g_tag_pend_len ulong 0 ulong 1
+      ret
+    end
+    tag_emit_cur c
+    ret
+  end
+  if ge plen ulong 31
+    tag_flush_pend_bytes plen
+    put g_tag_pend_len ulong 0 ulong 0
+    tag_emit_cur c
+    ret
+  end
+  put g_tag_pend plen c
+  nlen = add plen ulong 1
+  put g_tag_pend_len ulong 0 nlen
+  m = get g_tag_mode ulong 0
+  if eq m ulong 0
+    if tag_try_match_mode0
+      ret
+    end
+  else
+    if tag_try_match_close m
+      ret
+    end
+  end
+  if tag_is_valid_prefix m
+    ret
+  end
+  if eq c uchar 60
+    tag_flush_pend_bytes plen
+    put g_tag_pend ulong 0 c
+    put g_tag_pend_len ulong 0 ulong 1
+    ret
+  end
+  tag_flush_pend_bytes nlen
+  put g_tag_pend_len ulong 0 ulong 0
+end
+
+fn tag_filter_feed src view uchar * n ulong to void
+  put g_tag_out_ans_len ulong 0 ulong 0
+  put g_tag_out_think_len ulong 0 ulong 0
+  put g_tag_out_tc_len ulong 0 ulong 0
+  if gt n len src
+    n = len src
+  end
+  for i ulong n bound 65536
+    tag_filter_step get src i
+  end
+end
+
+fn tag_filter_flush to void
+  put g_tag_out_ans_len ulong 0 ulong 0
+  put g_tag_out_think_len ulong 0 ulong 0
+  put g_tag_out_tc_len ulong 0 ulong 0
+  plen = get g_tag_pend_len ulong 0
+  if gt plen ulong 0
+    tag_flush_pend_bytes plen
+    put g_tag_pend_len ulong 0 ulong 0
+  end
+end

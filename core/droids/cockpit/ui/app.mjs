@@ -5,6 +5,10 @@
 import { LiveStage } from "/stage.mjs";
 import { LocalVoiceController } from "/voice.mjs";
 import { TaskRail, esc, fallbackThumbSvg } from "/tasks.mjs";
+import {
+  AgentTracePanel, DroidsPanel, HelixPanel, LoomPanel, CortexPanel,
+  modelBadgeInfo, normalizeModelsList, formatCtx
+} from "/panels.mjs";
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -17,6 +21,10 @@ const els = {
   stageAttr: $("stage-attr"), stageWire: $("stage-wire"), stageAction: $("stage-action"),
   sse: $("sse-badge"), sseText: $("sse-text"),
   canvas: $("constellation-canvas"), figureHost: $("stage-figure-host"), tooltip: $("node-tooltip"),
+  viewTabs: $("stage-view-tabs"), panelHost: $("driver-panel-host"),
+  drvCwdSelect: $("drv-cwd-select"), drvCwdForm: $("drv-cwd-custom-form"), drvCwdCustom: $("drv-cwd-custom"),
+  drvModelSelect: $("drv-model-select"), drvModelBadge: $("drv-model-badge"),
+  drvWebToggle: $("drv-web-toggle"), drvWebLabel: $("drv-web-label"), drvModeSelect: $("drv-mode-select"),
   ribbon: $("caption-ribbon"), ribbonLines: document.querySelector(".ribbon-lines"), cap1: $("caption-line-1"), cap2: $("caption-line-2"),
   btnTranscript: $("btn-transcript"), transcript: $("transcript-drawer"), transcriptClose: $("transcript-close"), transcriptList: $("transcript-list"),
   attachInput: $("attach-input"), attachPill: $("attach-pill"), btnAttach: $("btn-attach"),
@@ -32,6 +40,23 @@ let state = null;
 let attached = [];
 let figs = null;
 const transcript = [];
+
+const CWD_PRESETS = new Set([
+  "~/workspace",
+  "~/workspace/omega-mv",
+  "~/workspace/omega-fleet",
+  "~/workspace/omega-droids",
+  "~/workspace/omega-harness",
+  "~/workspace/omega-loom",
+  "~/workspace/omega-helix"
+]);
+let driverCfg = { cwd: "~/workspace", model: "qwen4-35b-a3b-nvfp4", web_enabled: true, mode: "yolo" };
+let routerModels = [];
+let activeView = "agent";
+let activeTraceTaskId = null;
+let activeTrace = null;
+let tracePollTimer = 0;
+let traceInFlight = false;
 
 // ---------------- captions & transcript ----------------
 function setCaption(l1, l2 = "", who = "") {
@@ -129,6 +154,13 @@ function applyState(s) {
   const prevId = stage.activeTask?.id;
   rail.setTasks(s.tasks);
   stage.setState(s);
+  if (activeView === "agent" && activeTraceTaskId != null) {
+    const t = (s.tasks || []).find((x) => x.id === activeTraceTaskId);
+    if (t) {
+      agentPanel.setTask(t, activeTrace);
+      refreshTrace(activeTraceTaskId);
+    }
+  }
   if (prevId != null && stage.activeTask?.id === prevId && stage.activeTask?.stage !== prevStage) {
     const t = stage.activeTask;
     setCaption(t.title, `${t.attribution} · stage ${t.stage}/6 ${t.stage_label} · ${t.safety}`, t.attribution || "Stage");
@@ -192,10 +224,11 @@ const rail = new TaskRail({
     else slot.innerHTML = fallbackThumbSvg(task);
   },
   onSelectTask: (t) => {
-    stage.projectTask(t);
-    setCaption(t.title, `${t.attribution} · stage ${t.stage}/6 ${t.stage_label} · ${t.safety}`, "Stage");
+    openTaskOnBestView(t);
   },
-  onBackToList: () => stage.showOverview(),
+  onBackToList: () => {
+    if (activeView === "constellation") stage.showOverview();
+  },
   onApprove: async (id) => {
     const r = await postJson("/api/v1/tasks/approve", { id });
     if (r.ok) {
@@ -283,10 +316,292 @@ voice.listVoices().then(({ voices, selected }) => {
   els.voiceSelect.title = selected ? `Auto picks: ${selected}` : "Voice for spoken replies";
 });
 
+// ---------------- Everyday Driver panels & controls ----------------
+const agentPanel = new AgentTracePanel(els.panelHost, {
+  onCancel: async (id) => {
+    const r = await postJson("/api/v1/tasks/cancel", { id });
+    setCaption(r.ok ? `Cancelled task #${id}` : `Cancel failed for #${id}`, r.ok ? "SIGTERM sent to active process" : (r.error || ""), "Agent");
+    await refreshTrace(id);
+    await refreshState();
+  },
+  onReply: async (id, text) => {
+    const r = await postJson("/api/v1/tasks/reply", { id, text });
+    setCaption(text, r.ok ? `Follow-up sent to session #${id}` : (r.error || ""), "You");
+    addTranscript("You", `[#${id}] ${text}`);
+    await refreshState();
+    await refreshTrace(id);
+    ensureTracePolling();
+  },
+  onNewPrompt: (prompt) => runAgentPrompt(prompt)
+});
+
+const droidsPanel = new DroidsPanel(els.panelHost, {
+  postJson,
+  onNotice: (msg, who) => setCaption(msg, "", who || "Droids")
+});
+
+const helixPanel = new HelixPanel(els.panelHost, {
+  postJson,
+  onLaunchTrace: (id, label) => openLaunchedTrace(id, label, "train"),
+  onNotice: (msg, who) => setCaption(msg, "", who || "Helix")
+});
+
+const loomPanel = new LoomPanel(els.panelHost, {
+  postJson,
+  onLaunchTrace: (id, label) => openLaunchedTrace(id, label, "loom"),
+  onNotice: (msg, who) => setCaption(msg, "", who || "Loom")
+});
+
+const cortexPanel = new CortexPanel(els.panelHost, {
+  postJson,
+  getActiveModel: () => driverCfg.model,
+  onSelectModel: (modelId) => updateDriverConfig({ model: modelId }),
+  onNotice: (msg, who) => setCaption(msg, "", who || "Cortex")
+});
+
+function syncDriverControls() {
+  if (els.drvCwdSelect) {
+    const cwd = String(driverCfg.cwd || "~/workspace");
+    if (CWD_PRESETS.has(cwd)) {
+      els.drvCwdSelect.value = cwd;
+      els.drvCwdForm?.classList.add("hidden");
+    } else {
+      els.drvCwdSelect.value = "__custom__";
+      els.drvCwdForm?.classList.remove("hidden");
+      if (els.drvCwdCustom && document.activeElement !== els.drvCwdCustom) els.drvCwdCustom.value = cwd;
+    }
+  }
+  if (els.drvModelSelect) {
+    const list = routerModels.length ? routerModels : [{ id: driverCfg.model, target: "gpu", context_window: 131072 }];
+    const hasCur = list.some((m) => m.id === driverCfg.model);
+    const items = hasCur ? list : [{ id: driverCfg.model, target: "gpu", context_window: 131072 }, ...list];
+    els.drvModelSelect.innerHTML = items.map((m) => {
+      const b = modelBadgeInfo(m);
+      return `<option value="${esc(m.id)}">${esc(m.id)} (${esc(b.label)}, ${esc(formatCtx(m.context_window))})</option>`;
+    }).join("");
+    els.drvModelSelect.value = driverCfg.model;
+    const cur = items.find((m) => m.id === driverCfg.model);
+    const b = modelBadgeInfo(cur);
+    if (els.drvModelBadge) {
+      els.drvModelBadge.className = `chip ${b.cls}`;
+      els.drvModelBadge.textContent = b.label;
+    }
+  }
+  if (els.drvWebToggle && els.drvWebLabel) {
+    const on = driverCfg.web_enabled !== false;
+    els.drvWebToggle.classList.toggle("is-on", on);
+    els.drvWebToggle.setAttribute("aria-pressed", String(on));
+    els.drvWebLabel.textContent = on ? "Web ON" : "Web OFF";
+  }
+  if (els.drvModeSelect) {
+    els.drvModeSelect.value = driverCfg.mode || "yolo";
+  }
+}
+
+async function loadDriverConfig() {
+  try {
+    const r = await fetch("/api/v1/config");
+    if (r.ok) {
+      const data = await r.json();
+      if (data.cwd) driverCfg.cwd = data.cwd;
+      if (data.model) driverCfg.model = data.model;
+      if (typeof data.web_enabled === "boolean") driverCfg.web_enabled = data.web_enabled;
+      if (data.mode) driverCfg.mode = data.mode;
+    }
+  } catch (_) {}
+  syncDriverControls();
+}
+
+async function loadRouterModels() {
+  try {
+    const r = await fetch("/api/v1/models");
+    if (r.ok) {
+      const data = await r.json();
+      routerModels = normalizeModelsList(data);
+      if (data.active_model && !driverCfg.model) driverCfg.model = data.active_model;
+    }
+  } catch (_) {}
+  syncDriverControls();
+}
+
+async function updateDriverConfig(patch) {
+  const prev = { ...driverCfg };
+  const next = { ...driverCfg, ...patch };
+  const r = await postJson("/api/v1/config", patch);
+  if (r.ok) {
+    if (r.cwd) next.cwd = r.cwd;
+    if (r.model) next.model = r.model;
+    if (typeof r.web_enabled === "boolean") next.web_enabled = r.web_enabled;
+    if (r.mode) next.mode = r.mode;
+    driverCfg = next;
+    syncDriverControls();
+    if (activeView === "cortex") cortexPanel.render();
+    setCaption("Driver settings saved", `${driverCfg.model} · Web ${driverCfg.web_enabled ? "ON" : "OFF"} · ${driverCfg.mode}`, "Config");
+  } else {
+    driverCfg = prev;
+    syncDriverControls();
+    setCaption(`Setting refused (HTTP ${r._status})`, r.error || "Invalid config value", "Config");
+  }
+}
+
+function stopTracePolling() {
+  if (tracePollTimer) { clearInterval(tracePollTimer); tracePollTimer = 0; }
+}
+
+function ensureTracePolling() {
+  stopTracePolling();
+  if (activeView !== "agent" || activeTraceTaskId == null) return;
+  if (!activeTrace?.running) return;
+  tracePollTimer = setInterval(() => {
+    if (activeView !== "agent" || activeTraceTaskId == null || !activeTrace?.running) {
+      stopTracePolling();
+      return;
+    }
+    refreshTrace(activeTraceTaskId);
+  }, 1200);
+}
+
+async function refreshTrace(id) {
+  if (id == null || traceInFlight) return;
+  traceInFlight = true;
+  try {
+    const r = await fetch(`/api/v1/tasks/trace?id=${encodeURIComponent(id)}`);
+    if (!r.ok) return;
+    const data = await r.json();
+    if (activeTraceTaskId !== id) return;
+    activeTrace = data;
+    const task = (state?.tasks || []).find((x) => x.id === id) || { id, title: `Task #${id}`, kind: "agent" };
+    if (activeView === "agent") agentPanel.setTask(task, data);
+    if (data.running) ensureTracePolling();
+    else stopTracePolling();
+  } catch (_) {
+  } finally {
+    traceInFlight = false;
+  }
+}
+
+function switchStageView(view) {
+  const valid = new Set(["agent", "droids", "helix", "loom", "cortex", "constellation"]);
+  const next = valid.has(view) ? view : "agent";
+  activeView = next;
+  if (els.viewTabs) {
+    els.viewTabs.querySelectorAll(".sv-tab").forEach((b) => b.classList.toggle("is-active", b.dataset.view === next));
+  }
+  const isConst = next === "constellation";
+  stage.setPanelMode(!isConst);
+  if (next !== "agent") agentPanel.destroy();
+  if (isConst) {
+    stopTracePolling();
+    els.panelHost.innerHTML = "";
+    return;
+  }
+  if (next === "agent") {
+    const task = activeTraceTaskId != null ? ((state?.tasks || []).find((x) => x.id === activeTraceTaskId) || { id: activeTraceTaskId, title: `Task #${activeTraceTaskId}` }) : null;
+    agentPanel.setTask(task, activeTrace);
+    if (activeTraceTaskId != null) refreshTrace(activeTraceTaskId);
+  } else if (next === "droids") {
+    stopTracePolling();
+    droidsPanel.refresh();
+  } else if (next === "helix") {
+    stopTracePolling();
+    helixPanel.refresh();
+  } else if (next === "loom") {
+    stopTracePolling();
+    loomPanel.refresh();
+  } else if (next === "cortex") {
+    stopTracePolling();
+    cortexPanel.refresh();
+  }
+}
+
+async function openLaunchedTrace(id, label, kind) {
+  activeTraceTaskId = Number(id);
+  activeTrace = { ok: true, id: activeTraceTaskId, running: true, pid: 0, events: [] };
+  switchStageView("agent");
+  const placeholder = { id: activeTraceTaskId, title: label || `Task #${id}`, kind: kind || "agent", model: driverCfg.model, cwd: driverCfg.cwd, web_enabled: driverCfg.web_enabled, mode: driverCfg.mode };
+  agentPanel.setTask(placeholder, activeTrace);
+  setCaption(`Started #${id}`, `Streaming live ${kind || "agent"} trace...`, kind === "train" ? "Train" : kind === "loom" ? "Loom" : "Agent");
+  await refreshState();
+  await refreshTrace(activeTraceTaskId);
+  ensureTracePolling();
+}
+
+async function openTaskOnBestView(t) {
+  if (!t) return;
+  if (activeView === "agent" && activeTraceTaskId === t.id) return;
+  const isDiff = t.figure === "diff" && (t.has_patch || (t.before_lines && t.before_lines.length) || (t.after_lines && t.after_lines.length));
+  if (isDiff) {
+    switchStageView("constellation");
+    stage.projectTask(t);
+    setCaption(t.title, `${t.attribution} · stage ${t.stage}/6 ${t.stage_label} · ${t.safety}`, "Stage");
+    return;
+  }
+  const hasTraceHint = t.kind === "agent" || t.kind === "train" || t.kind === "loom" || t.running || t.trace_path;
+  if (hasTraceHint) {
+    activeTraceTaskId = t.id;
+    activeTrace = null;
+    switchStageView("agent");
+    agentPanel.setTask(t, { running: Boolean(t.running), events: [] });
+    await refreshTrace(t.id);
+    return;
+  }
+  // Probe trace endpoint once; fall back cleanly to Constellation/Figure view if no trace exists.
+  try {
+    const r = await fetch(`/api/v1/tasks/trace?id=${encodeURIComponent(t.id)}`);
+    if (r.ok) {
+      const data = await r.json();
+      if (data.running || (Array.isArray(data.events) && data.events.length > 0)) {
+        activeTraceTaskId = t.id;
+        activeTrace = data;
+        switchStageView("agent");
+        agentPanel.setTask(t, data);
+        if (data.running) ensureTracePolling();
+        return;
+      }
+    }
+  } catch (_) {}
+  switchStageView("constellation");
+  stage.projectTask(t);
+  setCaption(t.title, `${t.attribution} · stage ${t.stage}/6 ${t.stage_label} · ${t.safety}`, "Stage");
+}
+
+function isOmQuickRepairTitle(text) {
+  const s = String(text || "").trim();
+  return /\brepair\b.*\.om\b/i.test(s) || /\bomc\s+error\b.*\.om\b/i.test(s) || /\bfix\b.*\.om\b/i.test(s);
+}
+
 // ---------------- actions ----------------
+async function runAgentPrompt(promptText) {
+  const clean = String(promptText || "").trim();
+  if (!clean) return;
+  const suffix = attached.length ? ` [att: ${attached.join(", ")}]` : "";
+  clearAttach();
+  addTranscript("You", clean);
+  setCaption(clean, `Launching on ${driverCfg.model} (Web ${driverCfg.web_enabled ? "ON" : "OFF"}, ${driverCfg.mode})...`, "Agent");
+  const r = await postJson("/api/v1/agent/run", {
+    prompt: clean + suffix,
+    cwd: driverCfg.cwd,
+    model: driverCfg.model,
+    web_enabled: driverCfg.web_enabled !== false,
+    mode: driverCfg.mode || "yolo",
+    task_id: 0
+  });
+  if (!r.ok || !r.id) {
+    setCaption("Couldn't start agent run", r.error || `HTTP ${r._status}`, "System");
+    addTranscript("System", `Agent run failed: ${r.error || r._status}`);
+    return;
+  }
+  await openLaunchedTrace(r.id, clean, "agent");
+  rail.openTaskById(r.id);
+}
+
 async function createTask(title) {
   const clean = String(title || "").trim();
   if (!clean) return;
+  if (!isOmQuickRepairTitle(clean)) {
+    await runAgentPrompt(clean);
+    return;
+  }
   const suffix = attached.length ? ` [att: ${attached.join(", ")}]` : "";
   const r = await postJson("/api/v1/tasks/create", { title: clean + suffix, tab: 0 });
   clearAttach();
@@ -294,19 +609,37 @@ async function createTask(title) {
     setCaption("Couldn't add that task", r.error || "", "System");
     return;
   }
-  setCaption(clean, r.auto_dispatch ? `Task #${r.id} auto-dispatched — streaming live stages over SSE` : `Task #${r.id} queued in OMDS01 (rev ${r.rev})`, "You");
+  setCaption(clean, r.auto_dispatch ? `Task #${r.id} auto-dispatched: streaming live stages over SSE` : `Task #${r.id} queued in OMDS01 (rev ${r.rev})`, "You");
   addTranscript("Task", `Added #${r.id}: ${clean}${r.auto_dispatch ? " (live auto-dispatch)" : ""}`);
   stage.pulse("dispatch");
   await refreshState();
-  if (r.auto_dispatch) rail.openTaskById(r.id);
-  else rail.flash(r.id);
+  if (r.auto_dispatch) {
+    switchStageView("constellation");
+    rail.openTaskById(r.id);
+  } else {
+    rail.flash(r.id);
+  }
+}
+
+async function submitDockText(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return;
+  if (activeView === "constellation") {
+    await sendTurn(clean);
+    return;
+  }
+  await createTask(clean);
 }
 
 async function sendTurn(text) {
   const clean = String(text || "").trim();
   if (!clean) return;
+  if (activeView === "agent") {
+    await runAgentPrompt(clean);
+    return;
+  }
   addTranscript("You", clean);
-  setCaption(clean, "Routing to the coordinator…", "You");
+  setCaption(clean, "Routing to the coordinator...", "You");
   const r = await postJson("/api/v1/voice/turn", { text: clean });
   const who = r.source || "Coordinator";
   const reply = r.reply || r.error || "Dispatched.";
@@ -405,10 +738,10 @@ els.dockInput.addEventListener("keydown", (e) => {
     const v = els.dockInput.value;
     els.dockInput.value = "";
     syncSend();
-    sendTurn(v);
+    submitDockText(v);
   }
 });
-els.btnSend.onclick = () => { const v = els.dockInput.value; els.dockInput.value = ""; syncSend(); sendTurn(v); };
+els.btnSend.onclick = () => { const v = els.dockInput.value; els.dockInput.value = ""; syncSend(); submitDockText(v); };
 els.btnAttach.onclick = () => els.attachInput.click();
 els.attachInput.onchange = () => {
   attached = Array.from(els.attachInput.files || []).map((f) => f.name);
@@ -553,8 +886,45 @@ window.addEventListener("keyup", (e) => {
   if (e.key === " " && spaceHeld) { spaceHeld = false; voice.stopHoldToTalk(); }
 });
 
+// ---------------- top control bar wiring ----------------
+els.viewTabs?.addEventListener("click", (e) => {
+  const btn = e.target.closest(".sv-tab");
+  if (!btn) return;
+  switchStageView(btn.dataset.view);
+});
+els.drvCwdSelect?.addEventListener("change", () => {
+  const val = els.drvCwdSelect.value;
+  if (val === "__custom__") {
+    els.drvCwdForm?.classList.remove("hidden");
+    if (els.drvCwdCustom) {
+      els.drvCwdCustom.value = driverCfg.cwd || "";
+      els.drvCwdCustom.focus();
+    }
+  } else {
+    els.drvCwdForm?.classList.add("hidden");
+    updateDriverConfig({ cwd: val });
+  }
+});
+els.drvCwdForm?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const val = els.drvCwdCustom?.value.trim();
+  if (val) updateDriverConfig({ cwd: val });
+});
+els.drvModelSelect?.addEventListener("change", () => {
+  updateDriverConfig({ model: els.drvModelSelect.value });
+});
+els.drvWebToggle?.addEventListener("click", () => {
+  updateDriverConfig({ web_enabled: !(driverCfg.web_enabled !== false) });
+});
+els.drvModeSelect?.addEventListener("change", () => {
+  updateDriverConfig({ mode: els.drvModeSelect.value });
+});
+
 // ---------------- boot ----------------
 addTranscript("System", "Omega Studio loaded: local hub, zero trackers, zero external fonts or scripts.");
+syncDriverControls();
+switchStageView("agent");
+loadDriverConfig().then(() => loadRouterModels());
 refreshState();
 connectSse();
 try {

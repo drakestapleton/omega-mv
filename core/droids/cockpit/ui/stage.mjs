@@ -82,8 +82,22 @@ export class LiveStage {
     this.figureKind = "";
     this.inspectorOut = "";
     this.constellation = null;
+    this.panelMode = false;
     this.ready = ready.then(() => this._init());
     this.crumbHome.addEventListener("click", () => this.onHome?.());
+  }
+
+  setPanelMode(on) {
+    this.panelMode = Boolean(on);
+    this.stageEl.classList.toggle("is-panel-view", this.panelMode);
+    if (this.panelMode) {
+      this.tooltip.classList.add("hidden");
+      this.tooltip.classList.remove("is-visible");
+      this.constellation?.stop?.();
+    } else if (!this.activeTask) {
+      this.constellation?.start?.();
+      this.constellation?.resize?.();
+    }
   }
 
   _init() {
@@ -96,7 +110,7 @@ export class LiveStage {
           onSelectTask: (taskId) => this.onSelectTask?.(taskId)
         });
         if (this.state) this.constellation.setState(this.state);
-        if (!this.activeTask) this.constellation.start();
+        if (!this.activeTask && !this.panelMode) this.constellation.start();
       } catch (err) {
         this.onError?.("constellation", err);
         this._drawCanvasFallback(err);
@@ -167,8 +181,10 @@ export class LiveStage {
     this.attrEl.classList.add("hidden");
     this.wireEl.classList.add("hidden");
     this.actionBtn.classList.add("hidden");
-    this.constellation?.start?.();
-    this.constellation?.setSelectedNode?.(null);
+    if (!this.panelMode) {
+      this.constellation?.start?.();
+      this.constellation?.setSelectedNode?.(null);
+    }
     // tear the figure down after the crossfade so it doesn't vanish mid-fade
     const fig = this.figure;
     this.figure = null;

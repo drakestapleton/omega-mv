@@ -2,26 +2,101 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 ![Omega 1.5: One unified, fast, verifiable computing stack you can audit from scratch.](docs/img/launch/omega.png)
 
-**Omega 1.5** brings the entire Sovereign Intelligence ecosystem (178 repositories, 2,427 verified Pure-Omega units, and 67 zero-axiom Evidentia `OMEV02` proofs) into one self-hosted monorepo that compiles straight to native CPU and GPU code with zero CUDA, zero ROCm, and zero Python. Its unified 3-host Rung-6 compiler adds overflow-safe range-bounds and paren-liveness fixes (`139.80 ms` / `457.8 MiB/s` on Spark GB10 Crucible v1, `184.36 ms` / `347.1 MiB/s` on Apple Silicon, `14/14 EXACT` at `13,408 KiB` RSS on Crucible v2), ships a Pure-Omega RFC 8446 TLS 1.3 server with native Linux and Apple Silicon transport, and runs live DGX Spark GB10 inference down to `99.271 J/ans` GPU board energy (`XID_DELTA=0`) under the open Sovereign Resource Commons License 1.3 (`LicenseRef-SRCL-1.3`).
+**Omega 1.5** is an open, self-hosted computing stack where one small compiler builds everything from operating system kernels and TLS 1.3 servers to zero-CUDA AI inference directly from a 408-byte seed. Instead of stitching together gigabytes of opaque Python, CUDA, ROCm, and C++ runtimes, all 178 Sovereign Intelligence repositories, 2,427 verified Pure-Omega units, and 67 zero-axiom math proofs now live in one repository you can clone, compile, and verify on your own machine.
 
-[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v1.5.0)](docs/releases/v1.5.0.md) · [Verify it yourself](#how-we-prove-it) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md)
+[Releases](https://github.com/drakestapleton/omega-mv/releases) · [Release notes (v1.5.0)](docs/releases/v1.5.0.md) · [Start here](#start-here-how-omega-works-in-3-plain-english-ideas) · [Handbook](docs/handbook/README.md) · [Prompt Kit](docs/PROMPT-KIT.md)
 
 ---
 
-## At a glance
+## Start here: How Omega works in 3 plain-english ideas
 
-| Area | What you have in Omega 1.5 | Learn more |
+![How Omega bootstraps from a 408-byte seed to a complete verified computing stack.](docs/img/launch/21-Seed-To-Stack.jpg)
+
+1. **A 408-byte auditable seed solves "trusting trust":** Most software relies on giant binary compilers nobody can inspect by hand. Omega builds its entire unified 3-host compiler (`Linux ARM64`, `Apple Silicon macOS`, and `Linux x86-64`) cold from a human-readable 408-byte AArch64 seed (328 bytes on x86-64). Four independent paths rebuild the exact same compiler binary byte for byte.
+2. **Direct-to-silicon compilation with zero CUDA, zero ROCm, and zero Python:** Instead of translating models through Python frameworks and multi-gigabyte vendor SDKs, Omega compiles straight to native CPU machine code and direct GPU instructions (Blackwell SM121, Hopper SM90, AMD CDNA3/RDNA, Intel Xe, and SPIR-V). Cold-start binaries are measured in kilobytes and megabytes instead of tens of gigabytes.
+3. **Math-checked verification with bounds checks always on:** Runtime bounds checks never turn off in production. Compiler safety is checked by **67/67** zero-axiom Evidentia `OMEV02` proofs, **102/102** semantic ELF syscall/effect checks, **31/31** OM-2 qualification suites (`1,642` cases, `77` mutants), and Pure-Omega static analysis (`omega-inspector`).
+
+![Direct-to-silicon Zero-CUDA pipeline from Pure Omega source to native CPU and GPU execution.](docs/img/launch/22-Zero-CUDA-Pipeline.jpg)
+
+---
+
+## Inside the monorepo: What every folder does
+
+![The unified Omega 1.5 monorepo layout across 8 verified layers and 178 consolidated repositories.](docs/img/launch/23-Omega-1-5-Ecosystem.jpg)
+
+Every folder in `omega-mv` plays one clear role, with 2,427 registered Pure-Omega units verified 2x-deterministic across all 8 layers:
+
+| Folder | Plain-English Role | Verified Scale |
 | --- | --- | --- |
-| **Unified monorepo** | 178 integrated/converted repos across 8 layers (`proofs`, `si`, `protocol`, `research`, `core`, `apps`, `gpu`, `bridge`), 2,427/2,427 units verified 2x-deterministic with `omc-plus-one` negative controls (`0` public standalone spokes). | [Release notes (v1.5.0)](docs/releases/v1.5.0.md) |
-| **Compiler & language** | Cold-bootstrapped from a 408-byte Linux seed (328 bytes on x86-64) to a unified 3-host Rung-6 fixpoint (`d6b69f5b` Linux ARM64, `d266b267` macOS ARM64, `972f6b0b` Linux x86-64) with overflow-safe range-bounds (`gate-range.sh` 13/13 + 6/6 mutants) and paren-liveness fixes. | [Seed chain](seed/README.md) |
-| **AI inference & GPU stack** | Native zero-CUDA/zero-ROCm serving: consolidated `gpu/driver/{vfio,stream,synapse}/` and `gpu/tile/{sm121,spirv,targets}/` (`-8,947` redundant LOC removed), SM121 Tile Wave C (`TI_OP_FP8_GEMV`, `TI_OP_SDPA_TILE`, `TI_OP_GDN_STEP`), live GB10 `omega-helix` `sp2_chord_apply` + `.omk-1024`, and `q36-serve` (`99.271 J/ans` GPU board, `XID_DELTA=0`). | [GPU stack](gpu/tile/README.md) |
-| **Proof & safety** | Runtime bounds checks stay on at all times. Four independent bootstrap paths produce the exact same compiler, backed by 67/67 zero-axiom Evidentia `OMEV02` proofs, `102/102` semantic ELF effect checks, `31/31` OM-2 qualification suites (`1,642` cases, `77` mutants), and Pure-Omega `omega-inspector` + `execution_guard`. | [Verified compiler](seed/verified/README.md) |
-| **Networking, OS & studio** | Pure-Omega RFC 8446 TLS 1.3 client + server on Linux and Apple Silicon (`curl --cacert` interop verified), zero-dependency HTTP/SSE servers, Mind4D Owl Library (`:18140`), Omega Studio (`apps/omega-studio/`), `omega-play` (`5/5`), and Aienux (`aienux/`). | [Aienux](aienux/README.md) |
-| **License & privacy** | Nothing for sale, no accounts, no telemetry. First-party code uses Sovereign Resource Commons License 1.3 (`LicenseRef-SRCL-1.3`). | [LICENSE](LICENSE) |
+| `seed/` | The 408-byte seed chain, self-hosted compiler (`seed/omc/omc.om`), 3-host binaries (`seed/out/omc*`), effect checker (`seed/effects/`), and OM-2 qualification suites. | Cold Rung-0..6 fixpoint PASS; `102/102` effects; `31/31` OM-2 suites |
+| `gpu/` | Direct-to-metal GPU compiler (`gpu/tile/{sm121,spirv,targets}/`), userspace drivers (`gpu/driver/{vfio,stream,synapse}/`), AMD/Intel backends, and head-to-head runners (`gpu/head-to-head/`). | `498` + `79` GPU units PASS; `5/5` stream `OMEV02` proofs |
+| `proofs/` | Native Evidentia `OMEV02` proof verifier (`proofs/evidentia/`), cubical `OMRB01` kernel, and whole-stack formal invariants. | `8/8` units PASS; `67/67` repo zero-axiom `OMEV02` replays |
+| `core/` | Sovereign core runtime, Omega Droids & 6-view Studio cockpit (`core/droids/cockpit/`), Loom certification, Physis physics, Cortex semantic memory, and Omega Immortal. | `86/86` units PASS; `12/12` live cockpit gate |
+| `protocol/` | Sovereign networking and forge protocols: Interplane native landing, Bazinga consensus ledger, Halo, Droid-Net, Telepathy, UOR-GPU, and Pure-OM TLS 1.3 (`om/tls/`). | `56/56` units PASS; `UOR_GPU_GATE_PASS`; Linux + macOS TLS 1.3 |
+| `apps/` | Everyday Pure-Omega applications: Omega Studio (`apps/omega-studio/`), Fleet Watch + Manager Droid + Studio Tools (`apps/fleet-watch/`), Mind4D Owl Library (`apps/mind4d/`), Refinery, `omega-play` (`5/5`), Principia, and public web sites. | `199/199` units PASS; `omega-play` `15/15` gate |
+| `aienux/` | Bare-metal and userspace OS layer for AienOS: Spark UEFI boot image builder (`mk_qemu_disk.om`), supervisor, immune guard, and NIC drivers. | QEMU + `mk_qemu_disk.om` `HOST_AND_QEMU_VERIFIED` |
+| `si/` | Sovereign Intelligence tooling: 32-tool `omega` CLI (`si/harness/om/`), `omega-inspector`, `receipt_lint.om`, native macOS/Linux `execution_guard`, architecture registries (`98` magics), Homebrew & VS Code packages. | `542/542` units PASS; `V15_HARNESS_TOOLS_GATE PASS` |
+| `bridge/` | Interop bridges for existing formats and engines (GGML, PyTorch/StableHLO, TensorFold, Babel, llama.cpp). | `183/183` units PASS |
+| `research/` | 44 consolidated frontier science, formal math, physics, and algorithmic research packages in Pure Omega. | `776/776` units PASS |
 
 ---
 
-## Real-world AI speed (vs vLLM and SGLang)
+## Everyday tools: `omega` CLI & Omega Studio
+
+Omega 1.5 folds the everyday developer and operator tools directly into the monorepo in Pure Seeded Omega (zero Python/Node runtime required for core daemons):
+
+- **32-tool `omega` CLI (`si/harness/om/`):** Native Pure-Omega coding CLI with Pure-OM-2 RFC 8446 TLS 1.3 `web_fetch` and `web_search`, `--no-web` offline mode, `/web` interactive commands, router model aliases (`default`/`tier2`), and `--trace-file` JSONL audit logging.
+- **Unified 6-view Omega Studio Cockpit (`core/droids/cockpit/`):** Local HTTP/SSE studio hub (`studio_ops.om`, `hub_http.om`, `mac_control.om`) with live Loom tool dispatch, 1-click patch apply + byte-exact `OMBTJ01` undo, `OMCG01` safety guardrails, and native macOS AppKit support.
+- **Manager Droid & `:18765` Studio Tools Server (`apps/fleet-watch/fleetd/`):** Pure-OM-2 Manager/Status Droid (`manager_droid.om` + HTTP/cron hooks) and loopback `:18765` Studio Tools Server (`studio_tools_core.om`, `studio_tools_main.om`) alongside live `:18500` `fleetd` service health probes and comms deduplication.
+- **Pure-OM TLS 1.3 Server & macOS Transport (`om/tls/`):** Standalone RFC 8446 TLS 1.3 client and server compiling to both Linux ARM64 ELF and Apple Silicon ARM64 Mach-O (`OMEGA_TLS13_GATE PASS` and live macOS `curl --cacert` interop `OMEGA_MACOS_TLS13_OK`).
+
+---
+
+## Read your first Omega program & try it in 60 seconds
+
+Omega uses plain, unambiguous words (`fn` starts a function, `to` names the return type, `ret` returns a value, `end` closes a block) with no hidden macros or implicit coercions:
+
+```text
+target a64macos          # omit on Linux ARM64; use `target x86linux` on x86-64/WSL 2
+fn add_two a int to int  # define function taking int `a`, returning int
+  ret add a 2            # prefix arithmetic: a + 2
+end
+fn main to int           # program entry point; exit code is returned to OS
+  ret add_two 5          # returns exit status 7
+end
+```
+
+**1. Compile and run in one command (returns exit status `7`)**
+
+```sh
+# Apple Silicon macOS
+printf 'target a64macos\nfn main to int\nret 7\nend\n' > seven.om
+seed/out/omc-macos < seven.om > seven && codesign -s - -f seven && chmod +x seven && { ./seven; echo $?; }
+
+# Linux ARM64 (e.g. DGX Spark, Raspberry Pi 5, AWS Graviton)
+printf 'fn main to int\nret 7\nend\n' > seven.om
+seed/out/omc < seven.om > seven && chmod +x seven && { ./seven; echo $?; }
+
+# Linux x86-64 or Windows WSL 2
+printf 'target x86linux\nfn main to int\nret 7\nend\n' > seven.om
+seed/out/omc-x86_64 < seven.om > seven && chmod +x seven && { ./seven; echo $?; }
+```
+
+**2. Or paste this into your coding agent**
+
+```text
+Clone https://interplane.io/projects/omega-mv/repo.git (or use the latest release archive).
+Verify seed/out/omc-macos.sha256 (or omc.sha256 on ARM64 Linux, omc-x86_64.sha256 on x86-64/WSL 2).
+Compile and run hello.om, arrays.om, and contract_requires.om (expect exit 109) from si/harness/examples/ in a temp folder and print the outputs.
+```
+
+See the [13-prompt Agent Prompt Kit](docs/PROMPT-KIT.md) for GPU kernel builds, TLS servers, and proof verification recipes.
+
+---
+
+## Measured benchmarks (speed, energy & Crucible v1/v2)
+
+### Real-world AI inference (vs vLLM and SGLang)
 
 All numbers below come from full transformer runs on physical GPUs with exact FP8 weights. Deep kernel breakdowns and raw logs live inside each linked receipt.
 
@@ -31,17 +106,20 @@ All numbers below come from full transformer runs on physical GPUs with exact FP
 | [**DGX Spark GB10**](docs/evidence/spark-gb10-q36-fp8-h2h-20261216/RECEIPT.md) (`Qwen3.6-35B-A3B-FP8`) | Dec 16 | **52.2 tok/s** | vs 51.2 / 50.5 | **6.05 s** first token (3.0x faster); **11.0 s** warm (33.3x), **47.9 s** cold (7.7x); **1.04 MB** binary | Unified 128 GiB host |
 | [**AMD MI325X**](docs/evidence/do-h2h-mi325x-vllm-sglang/SUMMARY.md) (`Qwen3.8-27B-FP8`) | Dec 13 | **107.6 / 108.4 tok/s** | vs 39.5 / 93.2 (2.72x / 1.16x) | **7.2 s** cold start (33x-43x faster), **1.01 MB** vs 23.0 / 25.5 GB | **~30 GiB** vs 227.1 / 217.2 GiB |
 
-**Scope:** All three paired runs are `FULL_WORKLOAD_GPU_PASS` (`workload_kind=decode`; `payload_bytes=27520000000` `layers=64` `tokens=256` on H200 `XID_DELTA=0` and `payload_bytes=28991029248` on MI325X `AMD_RAS_DELTA=0`; `payload_bytes=34700000000` `layers=40` `tokens=5379` on Spark GB10 `XID_DELTA=0`). H200 and MI325X report `c24` decode; GB10 reports cold P1 5.4k-context decode. Live v1.5.0 GB10 Tile Wave C (`docs/evidence/v15-m2b-tile-wavec/RECEIPT.md`) and `omega-helix` `sp2_chord_apply` + `.omk-1024` (`docs/evidence/v15-gb10-helix-chord/RECEIPT.md`) are also verified `FULL_WORKLOAD_GPU_PASS` with `XID_DELTA=0`.
+**Scope:** All three paired runs are `FULL_WORKLOAD_GPU_PASS` (`workload_kind=decode`; `payload_bytes=27520000000` `layers=64` `tokens=256` on H200 `XID_DELTA=0` and `payload_bytes=28991029248` on MI325X `AMD_RAS_DELTA=0`; `payload_bytes=34700000000` `layers=40` `tokens=5379` on Spark GB10 `XID_DELTA=0`). Live v1.5.0 GB10 Tile Wave C ([receipt](docs/evidence/v15-m2b-tile-wavec/RECEIPT.md)) and `omega-helix` `sp2_chord_apply` + `.omk-1024` ([receipt](docs/evidence/v15-gb10-helix-chord/RECEIPT.md)) are also verified `FULL_WORKLOAD_GPU_PASS` with `XID_DELTA=0`.
 
----
+### Energy & efficiency on DGX Spark GB10
 
-## Speed & memory: AIEN Crucible v1 & v2
+![Omega 1.4.0 wall energy per answer on DGX Spark GB10 vs SGLang and vLLM across cold start and steady state.](docs/img/launch/20-Energy-Savings.jpg)
 
-With runtime bounds checks active on every run, Omega 1.5 speeds up Crucible v1 on both Linux ARM64 (`457.8 MiB/s`, up from `415.5 MiB/s`) and Apple Silicon (`347.1 MiB/s`, up from `327.5 MiB/s`), and passes Crucible v2 `14/14 EXACT` on Apple Silicon at `13,408 KiB` peak RSS (`13.1 MiB`) and `13/14 EXACT` on Linux ARM64 (with M07 honestly reported `MISSING_PRIMITIVE(atomics)` where `OS_HAS_SHM_ATOMICS=0`).
+- **Live v1.5.0 GB10 `energy-v2` verification (`q36-serve`, bit-identical `396cff6e` to `omega-1.4`):** Pre-run `bench/energy_h2h/verify.sh` PASS (8/8 binaries, 18/18 hostile reducers rejected). Trial 1 passed (`grounded_ok=10/10`, `cache_off_ok=10/10`, `18.517 s` steady batch, **`99.271 J/ans` GPU board energy**, `XID_DELTA=0`). Trial 2 completed 12 live requests (`XID_DELTA=0`) and honestly refused idle post-window under concurrent Wave E builds ([receipt](docs/evidence/v15-gb10-energy-v2/RECEIPT.md)).
+- **Quiet-machine 18-trial baseline (bit-identical binary):** Cold-start energy **5,481 J** (**13.4x less than vLLM** `73,248 J`, **9.6x less than SGLang** `52,823 J`); steady-state wall energy **305.2 J/ans** (**28.2% less than vLLM** `424.8 J/ans`, `1.39x`, `CANDIDATE_SAVES_ENERGY_FULLBIN`; **9.5% lower median than SGLang** `337.1 J/ans`, `INCONCLUSIVE_OVERLAP` on full-bin +/-10 W edges; **80.2% lower than Omega 1.3.0** `1,541.9 J/ans`).
 
-![Omega 1.3 ranked #1 in speed and memory on Crucible v2 across 14 real-world tests on Apple M2.](docs/img/launch/14-Crucible.jpg)
+*Scope:* `FULL_WORKLOAD_GPU_PASS` (`workload_kind=transformer`, `layers=40`, `payload_bytes=37463662160`, `XID_DELTA=0`; UPS wall estimates remain uncalibrated, `calibration=UNKNOWN`). Full 18-trial baseline receipt: [docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md](docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md).
 
-![Omega compiler progression on Crucible v2 from v1.0.0 through v1.3.0: 28% faster and 64% less memory than v1.2.0.](docs/img/launch/16-Version-Progression.jpg)
+### Compiler speed & memory: AIEN Crucible v1 & v2
+
+With runtime bounds checks active on every run, Omega 1.5's overflow-safe range-bounds pass speeds up Crucible v1 on both Linux ARM64 (`457.8 MiB/s`, up from `415.5 MiB/s`) and Apple Silicon (`347.1 MiB/s`, up from `327.5 MiB/s`), and passes Crucible v2 `14/14 EXACT` on Apple Silicon at `13,408 KiB` peak RSS (`13.1 MiB`):
 
 | Suite | Host | Status | Wall / p50 (ms) | Throughput / Peak RSS | Build / Bin |
 | --- | --- | --- | ---: | ---: | --- |
@@ -54,58 +132,27 @@ With runtime bounds checks active on every run, Omega 1.5 speeds up Crucible v1 
 
 ---
 
-## Energy & efficiency
+## How we prove every claim
 
-On live NVIDIA DGX Spark GB10 runs (`Qwen3.6-35B-A3B-FP8`, 9.5K-token prompts, `energy-v2` benchmark harness):
-
-![Omega 1.4.0 wall energy per answer on DGX Spark GB10 vs SGLang and vLLM across cold start and steady state.](docs/img/launch/20-Energy-Savings.jpg)
-
-- **Live v1.5.0 GB10 `energy-v2` verification (`q36-serve`, bit-identical `396cff6e` to `omega-1.4`):** Pre-run `bench/energy_h2h/verify.sh` PASS (8/8 binaries, 18/18 hostile reducers rejected). Trial 1 passed (`grounded_ok=10/10`, `cache_off_ok=10/10`, `18.517 s` steady batch, **`99.271 J/ans` GPU board energy**, `XID_DELTA=0`). Trial 2 completed 12 live requests (`XID_DELTA=0`) and honestly refused idle post-window under concurrent Wave E builds ([docs/evidence/v15-gb10-energy-v2/RECEIPT.md](docs/evidence/v15-gb10-energy-v2/RECEIPT.md)).
-- **Quiet-machine 18-trial baseline (bit-identical binary):** Cold-start energy **5,481 J** (**13.4x less than vLLM** `73,248 J`, **9.6x less than SGLang** `52,823 J`); steady-state wall energy **305.2 J/ans** (**28.2% less than vLLM** `424.8 J/ans`, `1.39x`, `CANDIDATE_SAVES_ENERGY_FULLBIN`; **9.5% lower median than SGLang** `337.1 J/ans`, `INCONCLUSIVE_OVERLAP` on full-bin +/-10 W edges; **80.2% lower than Omega 1.3.0** `1,541.9 J/ans`).
-
-*Note:* Scope is `FULL_WORKLOAD_GPU_PASS` (`workload_kind=transformer`, `layers=40`, `payload_bytes=37463662160`, `XID_DELTA=0`; UPS wall estimates remain uncalibrated, `calibration=UNKNOWN`). Full 18-trial baseline receipt: [docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md](docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md).
-
----
-
-## Try it in 60 seconds
-
-**1. Compile and run a program (returns exit status `7`)**
+Every binary digest, proof, and benchmark above is reproducible from this repository:
 
 ```sh
-# Apple Silicon macOS (for Linux ARM64 omit `target a64macos` and `codesign`; for x86-64/WSL 2 use `target x86linux` + `omc-x86_64`)
-printf 'target a64macos\nfn main to int\nret 7\nend\n' > seven.om
-seed/out/omc-macos < seven.om > seven && codesign -s - -f seven && chmod +x seven && { ./seven; echo $?; }
-```
-
-**2. Or paste this into your coding agent**
-
-```text
-Clone https://interplane.io/projects/omega-mv/repo.git (or use the latest release archive).
-Verify seed/out/omc-macos.sha256 (or omc.sha256 on ARM64 Linux, omc-x86_64.sha256 on x86-64/WSL 2).
-Compile and run hello.om, arrays.om, and contract_requires.om (expect exit 109) from si/harness/examples/ in a temp folder and print the outputs.
-```
-
-Want GPU kernel builds, HTTP/TLS servers, or proof checks? See the [13-prompt Agent Prompt Kit](docs/PROMPT-KIT.md).
-
----
-
-## How we prove it
-
-1. **Tiny seed:** Linux builds start cold from a readable **408-byte** AArch64 seed ([`seed/rung0/seed0.hex`](seed/rung0/seed0.hex)) or **328-byte** x86-64 seed ([`seed/substrate/m2_multi_isa/seed0_x86_64.hex`](seed/substrate/m2_multi_isa/seed0_x86_64.hex)).
-2. **Self-host & 3-host fixpoint:** `sh seed/omega-from-seed.sh` reproduces `seed/out/omc` (`d6b69f5b`), `seed/out/omc-macos` (`d266b267`), and `seed/out/omc-x86_64` (`972f6b0b`) bit for bit (`uni_stage2 == uni_stage3`), backed by `102/102` semantic ELF effect checks and `31/31` OM-2 qualification suites (`1,642` cases, `77` mutants).
-3. **Math-checked proofs & full layer gates:** **67/67** zero-axiom Evidentia `OMEV02` proofs replay independently (`evidentia_kernel_v2 --verify-v2 --no-axioms`) alongside **2,427/2,427** 2x-deterministic layer units across all 8 layers.
-
-```sh
+# 1. Verify shipped compiler binaries, banner/infographics, and v1.5.0 release manifest
 sha256sum -c seed/out/omc.sha256 seed/out/omc-macos.sha256 seed/out/omc-x86_64.sha256 si/release-1.5/SHA256SUMS.txt
-sh seed/omega-from-seed.sh          # AArch64 Linux: cold rebuild from the 408-byte seed
-sh seed/omc/verify-compiler.sh      # Full Rule 23 compiler gate suite
-sh seed/effects/check.sh            # 102/102 semantic ELF effect checks
-sh seed/qualification/om2/every.sh  # 31/31 OM-2 qualification suites (1,642 cases, 77 mutants)
+
+# 2. Cold-bootstrap the compiler from the 408-byte seed (Linux ARM64)
+sh seed/omega-from-seed.sh
+
+# 3. Run Rule 23 compiler verification, range-bounds soundness, semantic effects, and OM-2 suites
+sh seed/omc/verify-compiler.sh
+sh seed/omc/gate-range.sh ./seed/out/omc
+sh seed/effects/check.sh            # 102/102 semantic ELF effect checks + 16 mutants
+sh seed/qualification/om2/every.sh  # 31/31 OM-2 suites (1,642 cases, 77 mutants)
 ```
 
 ---
 
-## What is not done yet
+## Honest scope: What is not done yet
 
 - **Physical USB `SPARK.EFI` console boot:** `aienux/spark/` QEMU + pure-OM `mk_qemu_disk.om` gate is `HOST_AND_QEMU_VERIFIED`; physical Spark silicon USB boot remains `NOT_RUN` (zero UEFI NVRAM/SPI writes).
 - **Calibrated inline wattmeter & idle-host 18-trial energy sweep:** Spark GB10 wall energy uses 10 W-quantized host UPS telemetry (`calibration=UNKNOWN`); an idle-host multi-trial v1.5.0 sweep without parallel compiles remains `NOT_RUN`.

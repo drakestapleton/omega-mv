@@ -10,7 +10,7 @@ echo "[omega-fleet] compiling bin/fleetd (v2 Sovereign Droid Mesh) with $OMC"
   printf 'om2\n'
   cat "$SHA256_OM" \
       backend/state.om backend/mesh_state.om backend/buf.om backend/guardrails.om backend/exec.om \
-      backend/bazinga_bridge.om backend/gitlab_bridge.om \
+      backend/bazinga_bridge.om backend/gitlab_bridge.om backend/manager_droid.om \
       backend/worktree.om backend/llm_client.om backend/layout.om \
       backend/store.om backend/cron.om backend/droid.om backend/rsi_cycle.om backend/mrmoe_cascade.om backend/droid_ops.om backend/landing.om \
       backend/mesh_crypto.om backend/mesh_core.om backend/mesh_http.om \
@@ -24,7 +24,7 @@ echo "[omega-fleet] compiling bin/fleet-gate (v1+v2 mesh gate) with $OMC"
   printf 'om2\n'
   cat "$SHA256_OM" \
       backend/state.om backend/mesh_state.om backend/buf.om backend/guardrails.om backend/exec.om \
-      backend/bazinga_bridge.om backend/gitlab_bridge.om \
+      backend/bazinga_bridge.om backend/gitlab_bridge.om backend/manager_droid.om \
       backend/worktree.om backend/llm_client.om backend/layout.om \
       backend/store.om backend/cron.om backend/droid.om backend/rsi_cycle.om backend/mrmoe_cascade.om backend/droid_ops.om backend/landing.om \
       backend/mesh_crypto.om backend/mesh_core.om \
@@ -38,7 +38,7 @@ echo "[omega-fleet] compiling bin/landing-gate (read-only intake) with $OMC"
   printf 'om2\n'
   cat "$SHA256_OM" \
       backend/state.om backend/mesh_state.om backend/buf.om backend/guardrails.om backend/exec.om \
-      backend/bazinga_bridge.om backend/gitlab_bridge.om \
+      backend/bazinga_bridge.om backend/gitlab_bridge.om backend/manager_droid.om \
       backend/worktree.om backend/llm_client.om backend/layout.om \
       backend/store.om backend/cron.om backend/droid.om backend/rsi_cycle.om backend/mrmoe_cascade.om backend/droid_ops.om backend/landing.om \
       backend/mesh_crypto.om backend/mesh_core.om \
@@ -53,7 +53,7 @@ echo "[omega-fleet] compiling bin/gitlab-gate (AEGIS-4 <-> GitLab bridge gate) w
   printf 'om2\n'
   cat "$SHA256_OM" \
       backend/state.om backend/mesh_state.om backend/buf.om backend/guardrails.om backend/exec.om \
-      backend/bazinga_bridge.om backend/gitlab_bridge.om \
+      backend/bazinga_bridge.om backend/gitlab_bridge.om backend/manager_droid.om \
       backend/worktree.om backend/llm_client.om backend/layout.om \
       backend/store.om backend/cron.om backend/droid.om backend/rsi_cycle.om backend/mrmoe_cascade.om backend/droid_ops.om backend/landing.om \
       backend/mesh_crypto.om backend/mesh_core.om \
@@ -67,7 +67,7 @@ echo "[omega-fleet] compiling bin/mesh-bench with $OMC"
   printf 'om2\n'
   cat "$SHA256_OM" \
       backend/state.om backend/mesh_state.om backend/buf.om backend/guardrails.om backend/exec.om \
-      backend/bazinga_bridge.om backend/gitlab_bridge.om \
+      backend/bazinga_bridge.om backend/gitlab_bridge.om backend/manager_droid.om \
       backend/worktree.om backend/llm_client.om backend/layout.om \
       backend/store.om backend/cron.om backend/droid.om backend/rsi_cycle.om backend/mrmoe_cascade.om backend/droid_ops.om backend/landing.om \
       backend/mesh_crypto.om backend/mesh_core.om \
@@ -102,3 +102,33 @@ chmod +x bin/omega-trace.tmp
 mv -f bin/omega-trace.tmp bin/omega-trace
 
 ls -lh bin/fleetd bin/fleet-gate bin/mesh-bench bin/mock-llm bin/omegese-wire bin/signal-bridge bin/telegram-bridge bin/omega-trace
+
+echo "[omega-fleet] compiling bin/manager-gate (Manager/Status Droid gate) with $OMC"
+{
+  printf 'om2\n'
+  cat "$SHA256_OM" \
+      backend/state.om backend/mesh_state.om backend/buf.om backend/guardrails.om backend/exec.om \
+      backend/bazinga_bridge.om backend/gitlab_bridge.om backend/manager_droid.om \
+      backend/worktree.om backend/llm_client.om backend/layout.om \
+      backend/store.om backend/cron.om backend/droid.om backend/rsi_cycle.om backend/mrmoe_cascade.om backend/droid_ops.om backend/landing.om \
+      backend/mesh_crypto.om backend/mesh_core.om \
+      tests/manager-gate.om
+} | "$OMC" > bin/manager-gate.tmp
+chmod +x bin/manager-gate.tmp
+mv -f bin/manager-gate.tmp bin/manager-gate
+
+echo "[omega-fleet] compiling bin/studio-tools-server (Pure OM-2 Studio Tools Server) with $OMC"
+{
+  printf 'om2\n'
+  cat backend/studio_tools_core.om backend/studio_tools_main.om
+} | "$OMC" > bin/studio-tools-server.tmp
+chmod +x bin/studio-tools-server.tmp
+mv -f bin/studio-tools-server.tmp bin/studio-tools-server
+
+echo "[omega-fleet] compiling bin/studio-tools-gate (Studio Tools Server gate) with $OMC"
+{
+  printf 'om2\n'
+  cat backend/studio_tools_core.om tests/studio-tools-gate.om
+} | "$OMC" > bin/studio-tools-gate.tmp
+chmod +x bin/studio-tools-gate.tmp
+mv -f bin/studio-tools-gate.tmp bin/studio-tools-gate

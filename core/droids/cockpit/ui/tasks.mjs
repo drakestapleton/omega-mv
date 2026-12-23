@@ -88,6 +88,7 @@ function taskSig(t) {
     t.tab, t.stage, t.stage_label, t.attribution, t.title, t.step_text, t.undo_id,
     t.reply, t.safety, t.wire, t.auto_dispatch, t.file_path, t.omc_rc, t.inspector_rc,
     t.has_patch, t.applied, t.undo_sha, t.omc_error, t.inspector_output,
+    t.kind, t.model, t.running, t.pid,
     (t.before_lines || []).length, (t.after_lines || []).length
   ].join("\u0001");
 }
@@ -289,9 +290,12 @@ export class TaskRail {
   }
 
   _rowHtml(t) {
-    const st = taskStatus(t);
+    const st = t.running ? { key: "working", label: "Running" } : taskStatus(t);
     const step = cleanStep(t);
     const working = st.key === "working";
+    const kindChip = t.kind && (t.kind === "agent" || t.kind === "train" || t.kind === "loom")
+      ? `<span class="chip ${t.kind === "train" ? "chip-qwen4" : t.kind === "loom" ? "chip-tier0" : "chip-droid"}">${esc(t.kind)}</span>`
+      : "";
     return `
       <div class="task-row${this.selectedId === t.id ? " is-selected" : ""}" data-id="${t.id}" role="listitem" tabindex="0" aria-label="${esc(t.title)}, ${esc(st.label)}">
         ${ringHtml(st, t.id)}
@@ -302,6 +306,7 @@ export class TaskRail {
           </div>
           <div class="r-sub">
             <span class="r-status s-${st.key}">${esc(st.label)}</span>
+            ${kindChip}
             ${step ? `<span class="r-step">${esc(step)}</span>` : `<span class="r-step" style="visibility:hidden">.</span>`}
             <span class="r-attr chip chip-${attrKey(t.attribution)}">${esc(t.attribution)}</span>
           </div>

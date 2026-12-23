@@ -1,0 +1,979 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/src/subagent.om -- Phase 4: Sub-2ms isolated parallel subagents (pipefds + fork + execenv + pollfds + git worktrees).
+
+fn sub_mode_at_is_write pos ulong lim ulong to bool
+  mp = json_find_key pos lim t_ak_mode
+  if lt mp long 0
+    ret false
+  end
+  ml = json_extract_str bitcast ulong mp lim
+  if ne ml long len t_s_write_m
+    ret false
+  end
+  for i ulong len t_s_write_m bound 16
+    if ne get g_json_val i get t_s_write_m i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn sub_single_args_is_ro args view uchar * alen ulong to bool
+  json_scan_set_slice args alen
+  lim = get g_json_scan_len ulong 0
+  if sub_mode_at_is_write ulong 0 lim
+    ret false
+  end
+  ret true
+end
+
+fn sub_parallel_args_is_ro args view uchar * alen ulong to bool
+  json_scan_set_slice args alen
+  lim = get g_json_scan_len ulong 0
+  tp = json_find_key ulong 0 lim t_ak_tasks
+  if lt tp long 0
+    ret true
+  end
+  cnt_l = json_array_len bitcast ulong tp lim
+  if le cnt_l long 0
+    ret true
+  end
+  cnt = bitcast ulong cnt_l
+  if gt cnt SUB_MAX
+    cnt = SUB_MAX
+  end
+  for i ulong cnt bound 16
+    ep = json_array_elem bitcast ulong tp lim i
+    if ge ep long 0
+      if sub_mode_at_is_write bitcast ulong ep lim
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn sub_init_slot s ulong to void
+  put g_sub_role_len s ulong 0
+  put g_sub_prompt_len s ulong 0
+  put g_sub_model_len s ulong 0
+  put g_sub_write s ulong 0
+  put g_sub_wt s ulong 0
+  put g_sub_keep_wt s ulong 0
+  put g_sub_max_turns s ulong 8
+  put g_sub_wt_len s ulong 0
+  put g_sub_pid s long -1
+  put g_sub_rfd s long -1
+  put g_sub_done s ulong 1
+  put g_sub_t0 s ulong 0
+  put g_sub_t1 s ulong 0
+  put g_sub_exit s long -1
+  put g_sub_spawn_err s ulong 0
+  put g_sub_out_len s ulong 0
+  put g_sub_diff_len s ulong 0
+  put g_sub_diff_total s ulong 0
+  put g_sub_diff_spilled s ulong 0
+  put g_sub_diff_spill_err s ulong 0
+  put g_sub_diff_spill_len s ulong 0
+end
+
+fn sub_parse_role_prompt s ulong epos ulong lim ulong to bool
+  rp = json_find_key epos lim t_ak_role
+  pp = json_find_key epos lim t_ak_prompt
+  if or lt rp long 0 lt pp long 0
+    ret false
+  end
+  rl = json_extract_str bitcast ulong rp lim
+  if le rl long 0
+    ret false
+  end
+  url = bitcast ulong rl
+  if ge url SUB_ROLE_STRIDE
+    url = sub SUB_ROLE_STRIDE ulong 1
+  end
+  rb = mul s SUB_ROLE_STRIDE
+  for i ulong url bound 128
+    put g_sub_role add rb i get g_json_val i
+  end
+  put g_sub_role add rb url uchar 0
+  put g_sub_role_len s url
+  pl = json_extract_str bitcast ulong pp lim
+  if le pl long 0
+    ret false
+  end
+  upl = bitcast ulong pl
+  if ge upl SUB_PROMPT_STRIDE
+    upl = sub SUB_PROMPT_STRIDE ulong 1
+  end
+  pb = mul s SUB_PROMPT_STRIDE
+  for j ulong upl bound 16384
+    put g_sub_prompt add pb j get g_json_val j
+  end
+  put g_sub_prompt add pb upl uchar 0
+  put g_sub_prompt_len s upl
+  ret true
+end
+
+fn sub_parse_model_field s ulong epos ulong lim ulong to void
+  mb = mul s SUB_MODEL_STRIDE
+  mp = json_find_key epos lim t_ak_model
+  if ge mp long 0
+    ml = json_extract_str bitcast ulong mp lim
+    if gt ml long 0
+      uml = bitcast ulong ml
+      if ge uml SUB_MODEL_STRIDE
+        uml = sub SUB_MODEL_STRIDE ulong 1
+      end
+      for i ulong uml bound 256
+        put g_sub_model add mb i get g_json_val i
+      end
+      put g_sub_model add mb uml uchar 0
+      put g_sub_model_len s uml
+      ret
+    end
+  end
+  dml = get g_cfg_model_len ulong 0
+  if ge dml SUB_MODEL_STRIDE
+    dml = sub SUB_MODEL_STRIDE ulong 1
+  end
+  for j ulong dml bound 256
+    put g_sub_model add mb j get g_cfg_model j
+  end
+  put g_sub_model add mb dml uchar 0
+  put g_sub_model_len s dml
+end
+
+fn sub_parse_task_opts s ulong epos ulong lim ulong to void
+  ok = new long 1 0
+  if sub_mode_at_is_write epos lim
+    put g_sub_write s ulong 1
+  end
+  wp = json_find_key epos lim t_ak_ws
+  if ge wp long 0
+    wl = json_extract_str bitcast ulong wp lim
+    if eq wl long len t_s_wt_m
+      matched = true
+      for i ulong len t_s_wt_m bound 16
+        if ne get g_json_val i get t_s_wt_m i
+          matched = false
+        end
+      end
+      if matched
+        put g_sub_wt s ulong 1
+      end
+    end
+  end
+  kp = json_find_key epos lim t_ak_keepwt
+  if ge kp long 0
+    if eq json_extract_bool bitcast ulong kp lim long 1
+      put g_sub_keep_wt s ulong 1
+    end
+  end
+  tp = json_find_key epos lim t_ak_mturns
+  if ge tp long 0
+    tv = json_extract_long bitcast ulong tp lim ok
+    if eq get ok ulong 0 long 1
+      if and ge tv long 1 le tv long 64
+        put g_sub_max_turns s bitcast ulong tv
+      end
+    end
+  end
+end
+
+fn sub_parse_task s ulong epos ulong lim ulong to bool
+  sub_init_slot s
+  if not sub_parse_role_prompt s epos lim
+    ret false
+  end
+  sub_parse_model_field s epos lim
+  sub_parse_task_opts s epos lim
+  ret true
+end
+
+fn sub_copy_shell_to_slot_out s ulong to void
+  n = get g_shell_len ulong 0
+  if gt n SUB_OUT_STRIDE
+    n = SUB_OUT_STRIDE
+  end
+  ob = mul s SUB_OUT_STRIDE
+  for i ulong n bound 32768
+    put g_sub_out add ob i get g_shell_buf i
+  end
+  put g_sub_out_len s n
+end
+
+fn sub_wt_create s ulong to bool
+  wn = get g_ws_root_len ulong 0
+  if or eq wn ulong 0 ge add wn ulong 64 SUB_WT_STRIDE
+    put g_sub_spawn_err s ulong 1
+    ret false
+  end
+  for i ulong wn bound 512
+    put g_path_buf i get g_ws_root i
+  end
+  put g_path_len ulong 0 wn
+  t_path_append_text t_wt_rel
+  if lt os_mkdir_p_g long 0
+    put g_sub_spawn_err s ulong 1
+    ret false
+  end
+  t_path_append_text t_wt_sub_pfx
+  pid = os_getpid
+  if gt pid long 0
+    t_path_append_ulong bitcast ulong pid
+  else
+    t_path_append_byte uchar 48
+  end
+  t_path_append_byte uchar 45
+  seq = add get g_sub_seq ulong 0 ulong 1
+  put g_sub_seq ulong 0 seq
+  t_path_append_ulong seq
+  pn = get g_path_len ulong 0
+  if ge pn SUB_WT_STRIDE
+    put g_sub_spawn_err s ulong 1
+    ret false
+  end
+  if not t_git_probe_filters false
+    put g_sub_spawn_err s ulong 1
+    put g_sub_exit s long -1
+    ob0 = mul s SUB_OUT_STRIDE
+    for fi ulong len t_msg_git_filt_ref bound 64
+      put g_sub_out add ob0 fi get t_msg_git_filt_ref fi
+    end
+    put g_sub_out_len s len t_msg_git_filt_ref
+    ret false
+  end
+  t_cmd_reset ulong 0
+  t_git_append_safe_prefix ulong 0
+  t_cmd_text t_git_wt_add
+  t_cmd_sh_quote_path ulong 0
+  t_cmd_text t_git_wt_head
+  if t_cmd_overflowed
+    put g_sub_spawn_err s ulong 1
+    put g_sub_exit s long -1
+    ob = mul s SUB_OUT_STRIDE
+    for oi ulong len t_msg_cmd_ovf bound 64
+      put g_sub_out add ob oi get t_msg_cmd_ovf oi
+    end
+    put g_sub_out_len s len t_msg_cmd_ovf
+    ret false
+  end
+  sn = os_run_shell_g get g_cmd_len ulong 0 OS_SHELL_CAP ulong 15000
+  if or lt sn long 0 or ne get g_shell_timed_out ulong 0 ulong 0 ne get g_shell_exit ulong 0 long 0
+    sub_copy_shell_to_slot_out s
+    put g_sub_spawn_err s ulong 1
+    put g_sub_exit s get g_shell_exit ulong 0
+    ret false
+  end
+  wb = mul s SUB_WT_STRIDE
+  for j ulong pn bound 512
+    put g_sub_wt_dir add wb j get g_path_buf j
+  end
+  put g_sub_wt_dir add wb pn uchar 0
+  put g_sub_wt_len s pn
+  ret true
+end
+
+fn sub_load_wt_path s ulong to void
+  wl = get g_sub_wt_len s
+  wb = mul s SUB_WT_STRIDE
+  for i ulong wl bound 512
+    put g_path_buf i get g_sub_wt_dir add wb i
+  end
+  put g_path_buf wl uchar 0
+  put g_path_len ulong 0 wl
+end
+
+fn sub_spill_wt_diff s ulong dn ulong to bool
+  if not t_ensure_scratch_dir
+    ret false
+  end
+  seq = add get g_spill_seq ulong 0 ulong 1
+  put g_spill_seq ulong 0 seq
+  t_path_append_text t_scr_wtdiff_pfx
+  pid_l = os_getpid
+  pid_u = ulong 0
+  if gt pid_l long 0
+    pid_u = bitcast ulong pid_l
+  end
+  t_path_append_ulong pid_u
+  t_path_append_byte uchar 45
+  t_path_append_ulong seq
+  t_path_append_text t_scr_patch_ext
+  pn = get g_path_len ulong 0
+  if or eq pn ulong 0 ge pn SUB_SPILL_STRIDE
+    ret false
+  end
+  wlen = dn
+  if gt wlen OS_FILE_CAP
+    wlen = OS_FILE_CAP
+  end
+  for i ulong wlen bound 262144
+    put g_file_buf i get g_shell_buf i
+  end
+  put g_file_len ulong 0 wlen
+  if ne os_write_file_0600_g wlen long 0
+    ret false
+  end
+  sb = mul s SUB_SPILL_STRIDE
+  for j ulong pn bound 512
+    put g_sub_diff_spill_path add sb j get g_path_buf j
+  end
+  put g_sub_diff_spill_path add sb pn uchar 0
+  put g_sub_diff_spill_len s pn
+  put g_sub_diff_spilled s ulong 1
+  ret true
+end
+
+fn sub_wt_remove s ulong to void
+  if not t_git_probe_filters false
+    put g_sub_diff_spill_err s ulong 1
+    ret
+  end
+  sub_load_wt_path s
+  t_cmd_reset ulong 0
+  t_git_append_safe_prefix ulong 0
+  t_cmd_text t_git_wt_rm
+  t_cmd_sh_quote_path ulong 0
+  if t_cmd_overflowed
+    put g_sub_diff_spill_err s ulong 1
+    ret
+  end
+  sn2 = os_run_shell_g get g_cmd_len ulong 0 OS_SHELL_CAP ulong 15000
+end
+
+fn sub_wt_capture_and_clean s ulong to void
+  wl = get g_sub_wt_len s
+  if eq wl ulong 0
+    ret
+  end
+  sub_load_wt_path s
+  if not t_git_probe_filters true
+    put g_sub_diff_spill_err s ulong 1
+    db0 = mul s SUB_DIFF_STRIDE
+    for ei ulong len t_msg_git_filt_ref bound 64
+      put g_sub_diff add db0 ei get t_msg_git_filt_ref ei
+    end
+    put g_sub_diff_len s len t_msg_git_filt_ref
+    ret
+  end
+  t_cmd_reset ulong 0
+  t_git_append_safe_prefix ulong 0
+  t_cmd_text t_git_wt_c
+  t_cmd_sh_quote_path ulong 0
+  t_cmd_text t_git_wt_adda
+  t_git_append_safe_prefix ulong 0
+  t_cmd_text t_git_wt_c
+  t_cmd_sh_quote_path ulong 0
+  t_cmd_text t_git_wt_st
+  t_git_append_safe_prefix ulong 0
+  t_cmd_text t_git_wt_c
+  t_cmd_sh_quote_path ulong 0
+  t_cmd_text t_git_wt_df
+  if t_cmd_overflowed
+    put g_sub_diff_spill_err s ulong 1
+    ret
+  end
+  sn = os_run_shell_g get g_cmd_len ulong 0 OS_SHELL_CAP ulong 15000
+  dn = get g_shell_len ulong 0
+  put g_sub_diff_total s dn
+  keep_wt = ne get g_sub_keep_wt s ulong 0
+  if or lt sn long 0 or ne get g_shell_timed_out ulong 0 ulong 0 ne get g_shell_exit ulong 0 long 0
+    put g_sub_diff_spill_err s ulong 1
+    keep_wt = true
+  end
+  prev_n = dn
+  if gt dn SUB_DIFF_STRIDE
+    prev_n = SUB_DIFF_STRIDE
+    if t_utf8_cont get g_shell_buf prev_n
+      for bk ulong 3
+        if gt prev_n ulong 0
+          pv = get g_shell_buf sub prev_n ulong 1
+          prev_n = sub prev_n ulong 1
+          if not t_utf8_cont pv
+            break
+          end
+        end
+      end
+    end
+    if not sub_spill_wt_diff s dn
+      put g_sub_diff_spill_err s ulong 1
+      keep_wt = true
+    else
+      if ge dn OS_SHELL_CAP
+        put g_sub_diff_spill_err s ulong 1
+        keep_wt = true
+      end
+    end
+  end
+  db = mul s SUB_DIFF_STRIDE
+  for j ulong prev_n bound 16384
+    put g_sub_diff add db j get g_shell_buf j
+  end
+  put g_sub_diff_len s prev_n
+  if not keep_wt
+    sub_wt_remove s
+  end
+end
+
+fn sub_pkt_push_text pos ulong s view uchar * cnt_out edit ulong 1 to ulong
+  if eq pos ulong 0
+    ret ulong 0
+  end
+  np = os_pkt_push_slice pos s len s
+  if gt np ulong 0
+    put cnt_out ulong 0 add get cnt_out ulong 0 ulong 1
+  end
+  ret np
+end
+
+fn sub_pkt_push_ulong pos ulong v ulong cnt_out edit ulong 1 to ulong
+  nbuf = new uchar 32 0
+  if eq pos ulong 0
+    ret ulong 0
+  end
+  dlen = ulong 0
+  if eq v ulong 0
+    put nbuf ulong 0 uchar 48
+    dlen = ulong 1
+  else
+    n = v
+    while gt n ulong 0 bound 24
+      put g_cfg_num_buf dlen uchar add rem n ulong 10 ulong 48
+      n = div n ulong 10
+      dlen = add dlen ulong 1
+    end
+    for i ulong dlen bound 24
+      put nbuf i get g_cfg_num_buf sub sub dlen ulong 1 i
+    end
+  end
+  np = os_pkt_push_slice pos nbuf dlen
+  if gt np ulong 0
+    put cnt_out ulong 0 add get cnt_out ulong 0 ulong 1
+  end
+  ret np
+end
+
+fn sub_pkt_push_tmp_arg pos ulong n ulong cnt_out edit ulong 1 to ulong
+  if eq pos ulong 0
+    ret ulong 0
+  end
+  if gt add pos add ulong 2 n ulong 65536
+    ret ulong 0
+  end
+  for k ulong n bound 16384
+    if eq get g_sub_tmp_arg k uchar 0
+      ret ulong 0
+    end
+  end
+  put g_os_exec_pkt pos uchar and n ulong 255
+  put g_os_exec_pkt add pos ulong 1 uchar and shr n ulong 8 ulong 255
+  p = add pos ulong 2
+  for i ulong n bound 16384
+    put g_os_exec_pkt p get g_sub_tmp_arg i
+    p = add p ulong 1
+  end
+  put cnt_out ulong 0 add get cnt_out ulong 0 ulong 1
+  ret p
+end
+
+fn sub_pkt_add_hdr s ulong cnt_out edit ulong 1 to ulong
+  pos = ulong 2
+  el = get g_sub_exe_len ulong 0
+  for i ulong el bound 4096
+    put g_sub_tmp_arg i get g_sub_exe i
+  end
+  pos = sub_pkt_push_tmp_arg pos el cnt_out
+  pos = sub_pkt_push_text pos t_fl_sub cnt_out
+  pos = sub_pkt_push_text pos t_fl_notunnel cnt_out
+  pos = sub_pkt_push_text pos t_fl_noka cnt_out
+  pos = sub_pkt_push_text pos t_fl_url cnt_out
+  ul = get g_cfg_url_len ulong 0
+  for j ulong ul bound 1024
+    put g_sub_tmp_arg j get g_cfg_url j
+  end
+  pos = sub_pkt_push_tmp_arg pos ul cnt_out
+  pos = sub_pkt_push_text pos t_fl_model cnt_out
+  ml = get g_sub_model_len s
+  mb = mul s SUB_MODEL_STRIDE
+  for k ulong ml bound 256
+    put g_sub_tmp_arg k get g_sub_model add mb k
+  end
+  pos = sub_pkt_push_tmp_arg pos ml cnt_out
+  ret pos
+end
+
+fn sub_pkt_add_flags_and_prompt s ulong pos_in ulong cnt_out edit ulong 1 to ulong
+  pos = pos_in
+  pos = sub_pkt_push_text pos t_fl_maxtrn cnt_out
+  pos = sub_pkt_push_ulong pos get g_sub_max_turns s cnt_out
+  pos = sub_pkt_push_text pos t_fl_sdepth cnt_out
+  pos = sub_pkt_push_ulong pos add get g_cfg_subagent_depth ulong 0 ulong 1 cnt_out
+  pos = sub_pkt_push_text pos t_fl_role cnt_out
+  rl = get g_sub_role_len s
+  rb = mul s SUB_ROLE_STRIDE
+  for a ulong rl bound 128
+    put g_sub_tmp_arg a get g_sub_role add rb a
+  end
+  pos = sub_pkt_push_tmp_arg pos rl cnt_out
+  if ne get g_sub_write s ulong 0
+    if eq get g_cfg_approval ulong 0 APPROVE_AUTO_EDIT
+      pos = sub_pkt_push_text pos t_fl_autoedit cnt_out
+    else
+      if eq get g_cfg_approval ulong 0 APPROVE_YOLO
+        pos = sub_pkt_push_text pos t_fl_yolo cnt_out
+      else
+        pos = sub_pkt_push_text pos t_fl_contract cnt_out
+      end
+    end
+  else
+    pos = sub_pkt_push_text pos t_fl_ro cnt_out
+  end
+  if gt get g_sub_wt_len s ulong 0
+    pos = sub_pkt_push_text pos t_fl_cwd cnt_out
+    wl = get g_sub_wt_len s
+    wb = mul s SUB_WT_STRIDE
+    for b ulong wl bound 512
+      put g_sub_tmp_arg b get g_sub_wt_dir add wb b
+    end
+    pos = sub_pkt_push_tmp_arg pos wl cnt_out
+  end
+  if ne get g_cfg_sandbox ulong 0 ulong 0
+    pos = sub_pkt_push_text pos t_fl_sandbox cnt_out
+  end
+  if ne get g_cfg_omega_only ulong 0 ulong 0
+    pos = sub_pkt_push_text pos t_fl_omonly cnt_out
+  else
+    if ne get g_cfg_omega_verify ulong 0 ulong 0
+      pos = sub_pkt_push_text pos t_fl_omver cnt_out
+    end
+  end
+  pos = sub_pkt_push_text pos t_fl_p cnt_out
+  pl = get g_sub_prompt_len s
+  pb = mul s SUB_PROMPT_STRIDE
+  for c ulong pl bound 16384
+    put g_sub_tmp_arg c get g_sub_prompt add pb c
+  end
+  pos = sub_pkt_push_tmp_arg pos pl cnt_out
+  ret pos
+end
+
+fn sub_build_exec_pkt s ulong to ulong
+  cnt_out = new ulong 1 0
+  pos = sub_pkt_add_hdr s cnt_out
+  pos = sub_pkt_add_flags_and_prompt s pos cnt_out
+  if eq pos ulong 0
+    ret ulong 0
+  end
+  os_pkt_finish get cnt_out ulong 0
+  ret pos
+end
+
+fn sub_close_prev_rfds cnt ulong to void
+  for p ulong cnt bound 16
+    rfd = get g_sub_rfd p
+    if ge rfd long 0
+      os_close rfd
+    end
+  end
+end
+
+fn sub_spawn_child_proc rfd long wfd long pkt_len ulong env_len ulong prev_cnt ulong to void
+  os_setpgid_self
+  sub_close_prev_rfds prev_cnt
+  os_close rfd
+  dn = os_open_devnull false
+  if ge dn long 0
+    d0 = os_dup2 dn long 0
+    if gt dn long 2
+      os_close dn
+    end
+  end
+  d1 = os_dup2 wfd long 1
+  d2 = os_dup2 wfd long 2
+  if gt wfd long 2
+    os_close wfd
+  end
+  os_exec_pkt_with_env pkt_len env_len
+end
+
+fn sub_spawn_one s ulong env_len ulong to void
+  fds = new long 2 -1
+  if ne get g_sub_spawn_err s ulong 0
+    ret
+  end
+  pkt_len = sub_build_exec_pkt s
+  if eq pkt_len ulong 0
+    put g_sub_spawn_err s ulong 1
+    ret
+  end
+  if lt os_pipe_create fds long 0
+    put g_sub_spawn_err s ulong 1
+    ret
+  end
+  put g_sub_t0 s os_monons
+  pid = os_fork
+  if lt pid long 0
+    os_close get fds ulong 0
+    os_close get fds ulong 1
+    put g_sub_spawn_err s ulong 1
+    ret
+  end
+  if eq pid long 0
+    sub_spawn_child_proc get fds ulong 0 get fds ulong 1 pkt_len env_len s
+  end
+  os_close get fds ulong 1
+  put g_sub_pid s pid
+  put g_sub_rfd s get fds ulong 0
+  put g_sub_done s ulong 0
+end
+
+fn sub_drain_slot s ulong to void
+  rbuf = new uchar 4096 0
+  rfd = get g_sub_rfd s
+  if lt rfd long 0
+    put g_sub_done s ulong 1
+    ret
+  end
+  k = read int rfd rbuf ulong 0 ulong 4096
+  if or eq k LINUX_EINTR eq k LINUX_EAGAIN
+    ret
+  end
+  if le k long 0
+    os_close rfd
+    put g_sub_rfd s long -1
+    put g_sub_done s ulong 1
+    put g_sub_t1 s os_monons
+    ret
+  end
+  uk = bitcast ulong k
+  cur = get g_sub_out_len s
+  base = mul s SUB_OUT_STRIDE
+  for j ulong uk bound 4096
+    if lt cur SUB_OUT_STRIDE
+      put g_sub_out add base cur get rbuf j
+      cur = add cur ulong 1
+    end
+  end
+  put g_sub_out_len s cur
+end
+
+fn sub_build_poll_table count ulong pfds edit uchar 64 pmap edit ulong 8 to ulong
+  active = ulong 0
+  for s ulong count bound 8
+    if eq get g_sub_done s ulong 0
+      rfd = get g_sub_rfd s
+      if ge rfd long 0
+        off = mul active ulong 8
+        os_put_u32_le pfds off bitcast ulong rfd
+        os_put_u16_le pfds add off ulong 4 ulong LINUX_POLLIN
+        os_put_u16_le pfds add off ulong 6 ulong 0
+        put pmap active s
+        active = add active ulong 1
+      else
+        put g_sub_done s ulong 1
+      end
+    end
+  end
+  ret active
+end
+
+fn sub_kill_remaining count ulong now ulong to void
+  for s ulong count bound 8
+    if eq get g_sub_done s ulong 0
+      os_kill_pg get g_sub_pid s ulong LINUX_SIGKILL
+      os_close get g_sub_rfd s
+      put g_sub_rfd s long -1
+      put g_sub_done s ulong 1
+      put g_sub_t1 s now
+    end
+  end
+end
+
+fn sub_poll_all count ulong timeout_ms ulong to void
+  pfds = new uchar 64 0
+  pmap = new ulong 8 0
+  dl = add os_monons mul timeout_ms ulong 1000000
+  for step ulong 262144
+    active = sub_build_poll_table count pfds pmap
+    if eq active ulong 0
+      break
+    end
+    now = os_monons
+    if ge now dl
+      sub_kill_remaining count now
+      break
+    end
+    rem_ms = div sub dl now ulong 1000000
+    if eq rem_ms ulong 0
+      rem_ms = ulong 1
+    end
+    if gt rem_ms ulong 100
+      rem_ms = ulong 100
+    end
+    pr = os_poll_fds pfds active long rem_ms
+    if gt pr long 0
+      for p ulong active bound 8
+        rev = os_u16_le pfds add mul p ulong 8 ulong 6
+        if ne rev ulong 0
+          sub_drain_slot get pmap p
+        end
+      end
+    end
+  end
+end
+
+fn sub_resolve_self_exe to bool
+  exe_cp = new uchar 4096 0
+  el = os_self_exe exe_cp ulong 4095
+  if le el long 0
+    ret false
+  end
+  uel = bitcast ulong el
+  for i ulong uel bound 4096
+    put g_sub_exe i get exe_cp i
+  end
+  put g_sub_exe uel uchar 0
+  put g_sub_exe_len ulong 0 uel
+  ret true
+end
+
+fn sub_reap_and_clean count ulong to void
+  ex_out = new long 1 -1
+  for sr ulong count bound 8
+    pid = get g_sub_pid sr
+    if gt pid long 0
+      wr = os_wait_pid_blocking pid ex_out
+      put g_sub_exit sr get ex_out ulong 0
+    end
+    if gt get g_sub_wt_len sr ulong 0
+      sub_wt_capture_and_clean sr
+    end
+  end
+end
+
+fn sub_run_batch count ulong timeout_ms ulong to ulong
+  http_ka_close
+  t_start = os_monons
+  if not sub_resolve_self_exe
+    for s0 ulong count bound 8
+      put g_sub_spawn_err s0 ulong 1
+    end
+    ret ulong 0
+  end
+  for sw ulong count bound 8
+    if ne get g_sub_wt sw ulong 0
+      okw = sub_wt_create sw
+    end
+  end
+  env_len = os_build_env_pkt
+  for sp ulong count bound 8
+    sub_spawn_one sp env_len
+  end
+  sub_poll_all count timeout_ms
+  sub_reap_and_clean count
+  ret div sub os_monons t_start ulong 1000000
+end
+
+fn sub_slot_is_ok s ulong to bool
+  if ne get g_sub_spawn_err s ulong 0
+    ret false
+  end
+  ret eq get g_sub_exit s long 0
+end
+
+fn sub_emit_wt_diff_fields s ulong to void
+  t_res_text t_j_wtdiff
+  db = mul s SUB_DIFF_STRIDE
+  for b ulong get g_sub_diff_len s bound 16384
+    t_res_json_byte get g_sub_diff add db b
+  end
+  t_res_byte uchar 34
+  if ne get g_sub_diff_spilled s ulong 0
+    t_res_text t_j_wtd_sp
+    t_res_bool true
+    t_res_text t_j_wtd_sp_p
+    sb = mul s SUB_SPILL_STRIDE
+    for k ulong get g_sub_diff_spill_len s bound 512
+      t_res_json_byte get g_sub_diff_spill_path add sb k
+    end
+    t_res_byte uchar 34
+    t_res_text t_j_wtd_tot
+    t_res_ulong get g_sub_diff_total s
+  end
+  if ne get g_sub_diff_spill_err s ulong 0
+    t_res_text t_j_wtd_kept
+    t_res_bool true
+    if gt get g_sub_wt_len s ulong 0
+      t_res_text t_j_wt_path
+      wb = mul s SUB_WT_STRIDE
+      for w ulong get g_sub_wt_len s bound 512
+        t_res_json_byte get g_sub_wt_dir add wb w
+      end
+      t_res_byte uchar 34
+    end
+    if eq get g_sub_diff_spilled s ulong 0
+      t_res_text t_j_wtd_tot
+      t_res_ulong get g_sub_diff_total s
+    end
+  end
+end
+
+fn sub_emit_slot_fields s ulong to void
+  el_ms = ulong 0
+  t0 = get g_sub_t0 s
+  t1 = get g_sub_t1 s
+  if ge t1 t0
+    el_ms = div sub t1 t0 ulong 1000000
+  end
+  ok_s = sub_slot_is_ok s
+  t_res_text t_j_role_f
+  rb = mul s SUB_ROLE_STRIDE
+  for a ulong get g_sub_role_len s bound 128
+    t_res_json_byte get g_sub_role add rb a
+  end
+  t_res_byte uchar 34
+  t_res_text t_j_ok_f
+  t_res_bool ok_s
+  t_res_text t_j_exit
+  t_res_long get g_sub_exit s
+  t_res_text t_j_elms
+  t_res_ulong el_ms
+  sub_emit_wt_diff_fields s
+  t_res_text t_j_out
+  ob = mul s SUB_OUT_STRIDE
+  for c ulong get g_sub_out_len s bound 32768
+    t_res_json_byte get g_sub_out add ob c
+  end
+  t_res_byte uchar 34
+end
+
+fn sub_parse_timeout lim ulong to ulong
+  ok = new long 1 0
+  tms = ulong 120000
+  tp = json_find_key ulong 0 lim t_ak_toms
+  if ge tp long 0
+    tv = json_extract_long bitcast ulong tp lim ok
+    if eq get ok ulong 0 long 1
+      if and ge tv long 1000 le tv long 600000
+        tms = bitcast ulong tv
+      end
+    end
+  end
+  ret tms
+end
+
+fn sub_emit_err_json msg view uchar * to bool
+  t_res_reset ulong 0
+  t_res_text t_j_ok_open
+  t_res_bool false
+  t_res_text t_j_err
+  t_res_text msg
+  t_res_text t_j_close
+  ret false
+end
+
+fn tool_spawn_subagent lim ulong to bool
+  if ge get g_cfg_subagent_depth ulong 0 ulong 2
+    ret sub_emit_err_json t_er_sub_depth
+  end
+  if not sub_parse_task ulong 0 ulong 0 lim
+    ret sub_emit_err_json t_msg_missing_arg
+  end
+  tms = sub_parse_timeout lim
+  el_ms = sub_run_batch ulong 1 tms
+  ok_s = sub_slot_is_ok ulong 0
+  if ok_s
+    t_res_reset ulong 1
+  else
+    t_res_reset ulong 0
+  end
+  t_res_text t_j_ok_open
+  t_res_bool ok_s
+  t_res_text t_j_role_f
+  for a ulong get g_sub_role_len ulong 0 bound 128
+    t_res_json_byte get g_sub_role a
+  end
+  t_res_byte uchar 34
+  t_res_text t_j_mode_f
+  if ne get g_sub_write ulong 0 ulong 0
+    t_res_text t_s_write_m
+  else
+    t_res_text t_s_ro_m
+  end
+  t_res_byte uchar 34
+  t_res_text t_j_ws_f
+  if ne get g_sub_wt ulong 0 ulong 0
+    t_res_text t_s_wt_m
+  else
+    t_res_text t_s_inh_m
+  end
+  t_res_byte uchar 34
+  t_res_text t_j_exit
+  t_res_long get g_sub_exit ulong 0
+  t_res_text t_j_elms
+  t_res_ulong el_ms
+  sub_emit_wt_diff_fields ulong 0
+  t_res_text t_j_out
+  for c ulong get g_sub_out_len ulong 0 bound 32768
+    t_res_json_byte get g_sub_out c
+  end
+  t_res_text t_j_close
+  ret ok_s
+end
+
+fn tool_spawn_parallel_subagents lim ulong to bool
+  if ge get g_cfg_subagent_depth ulong 0 ulong 2
+    ret sub_emit_err_json t_er_sub_depth
+  end
+  tp = json_find_key ulong 0 lim t_ak_tasks
+  if lt tp long 0
+    ret sub_emit_err_json t_er_sub_tasks
+  end
+  cnt_l = json_array_len bitcast ulong tp lim
+  if or le cnt_l long 0 gt cnt_l long SUB_MAX
+    ret sub_emit_err_json t_er_sub_tasks
+  end
+  cnt = bitcast ulong cnt_l
+  for i ulong cnt bound 8
+    ep = json_array_elem bitcast ulong tp lim i
+    if lt ep long 0
+      ret sub_emit_err_json t_er_sub_tasks
+    end
+    if not sub_parse_task i bitcast ulong ep lim
+      ret sub_emit_err_json t_msg_missing_arg
+    end
+  end
+  tms = sub_parse_timeout lim
+  el_ms = sub_run_batch cnt tms
+  all_ok = true
+  for s ulong cnt bound 8
+    if not sub_slot_is_ok s
+      all_ok = false
+    end
+  end
+  if all_ok
+    t_res_reset ulong 1
+  else
+    t_res_reset ulong 0
+  end
+  t_res_text t_j_ok_open
+  t_res_bool all_ok
+  t_res_text t_j_cnt
+  t_res_ulong cnt
+  t_res_text t_j_elms
+  t_res_ulong el_ms
+  t_res_text t_j_res_arr
+  for r ulong cnt bound 8
+    if gt r ulong 0
+      t_res_byte uchar 44
+    end
+    t_res_text t_j_idx_open
+    t_res_ulong r
+    sub_emit_slot_fields r
+    t_res_byte uchar 125
+  end
+  t_res_byte uchar 93
+  t_res_text t_j_end_obj
+  ret all_ok
+end
