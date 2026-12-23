@@ -1,0 +1,132 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note tracks/m1_smart_buildings/physis/bldg_witness.om
+note Building Witness ledger (W4_env, W4_mech) separating passive environmental heat transfer
+note from controllable mechanical cooling/heating cancellation (+Q_reheat fighting -Q_cool_air),
+note saturation accounting (308.15 K VAV cap, T_mixed cooling floor, 200 Pa, 0.70 recirc, 0.10 damper),
+note and strict dimensional separation between Watts, Joules, Kelvin, USD, and kg CO2.
+
+fn wit_to_watts_u64 q_w f64 to ulong
+if not bldg_is_finite q_w
+ret ulong 0
+end
+aq = fabs q_w
+if lt aq 0.5f64
+ret ulong 0
+end
+if gt aq 1.0e12f64
+ret ulong 1000000000000
+end
+ret ulong add aq 0.5f64
+end
+
+fn wit_reset_building to void
+k = ulong 0
+while lt k ulong 8 bound 8
+put g_bldg_wit k ulong 0
+k = add k ulong 1
+end
+ret
+end
+
+fn wit_record_zone z ulong q_env_net_w f64 q_air_w f64 q_reheat_w f64 q_sat_dead_w f64 q_unc_w f64 to void
+wb = mul z Z_WIT_STRIDE
+p_env = ulong 0
+n_env = ulong 0
+if ge q_env_net_w 0.0f64
+p_env = wit_to_watts_u64 q_env_net_w
+else
+n_env = wit_to_watts_u64 neg q_env_net_w
+end
+put g_z_wit wb p_env
+put g_z_wit add wb ulong 1 n_env
+put g_z_wit add wb ulong 2 ulong 0
+put g_z_wit add wb ulong 3 wit_to_watts_u64 q_unc_w
+
+p_mech = wit_to_watts_u64 fmax 0.0f64 q_reheat_w
+n_mech = ulong 0
+if ge q_air_w 0.0f64
+p_mech = add p_mech wit_to_watts_u64 q_air_w
+else
+n_mech = wit_to_watts_u64 neg q_air_w
+end
+r_alg = wit_to_watts_u64 q_sat_dead_w
+r_tr = wit_to_watts_u64 q_unc_w
+put g_z_wit add wb ulong 4 p_mech
+put g_z_wit add wb ulong 5 n_mech
+put g_z_wit add wb ulong 6 r_alg
+put g_z_wit add wb ulong 7 r_tr
+
+put g_bldg_wit ulong 0 add get g_bldg_wit ulong 0 p_env
+put g_bldg_wit ulong 1 add get g_bldg_wit ulong 1 n_env
+put g_bldg_wit ulong 3 add get g_bldg_wit ulong 3 wit_to_watts_u64 q_unc_w
+put g_bldg_wit ulong 4 add get g_bldg_wit ulong 4 p_mech
+put g_bldg_wit ulong 5 add get g_bldg_wit ulong 5 n_mech
+put g_bldg_wit ulong 6 add get g_bldg_wit ulong 6 r_alg
+put g_bldg_wit ulong 7 add get g_bldg_wit ulong 7 r_tr
+ret
+end
+
+fn wit_zone_mech_tension z ulong to ulong
+wb = mul z Z_WIT_STRIDE
+ret bldg_phw_tension_pn get g_z_wit add wb ulong 4 get g_z_wit add wb ulong 5
+end
+
+fn wit_zone_total_tension z ulong to ulong
+wb = mul z Z_WIT_STRIDE
+pt = add get g_z_wit wb get g_z_wit add wb ulong 4
+nt = add get g_z_wit add wb ulong 1 get g_z_wit add wb ulong 5
+ret bldg_phw_tension_pn pt nt
+end
+
+fn wit_bldg_mech_tension to ulong
+ret bldg_phw_tension_pn get g_bldg_wit ulong 4 get g_bldg_wit ulong 5
+end
+
+fn wit_compute_ahu_dead_watts flow_m3s f64 t_mix_k f64 t_cmd_k f64 p_cmd_pa f64 rec_cmd f64 to f64
+dead = 0.0f64
+note 1. Cooling-only AHU dead command above mixed air temperature (T_cmd > T_mix)
+if gt t_cmd_k t_mix_k
+dead = add dead mul mul flow_m3s 1207.2f64 sub t_cmd_k t_mix_k
+end
+note 2. Static pressure command below 200 Pa floor while running
+if gt flow_m3s 0.0f64
+if lt p_cmd_pa 200.0f64
+dead = add dead div mul flow_m3s sub 200.0f64 p_cmd_pa 0.90f64
+end
+end
+note 3. Recirculation command above 0.70 ventilation cap
+if gt rec_cmd 0.70f64
+dead = add dead div mul mul flow_m3s sub rec_cmd 0.70f64 fmax p_cmd_pa 200.0f64 0.90f64
+end
+ret dead
+end
+
+fn wit_compute_vav_dead_watts flow_z_m3s f64 damp_cmd f64 t_sup_k f64 t_water_k f64 eff_raw f64 eff_cap f64 to f64
+dead = 0.0f64
+if lt damp_cmd 0.10f64
+dead = add dead mul mul flow_z_m3s 1207.2f64 mul sub 0.10f64 damp_cmd 2.0f64
+end
+if gt eff_raw eff_cap
+if gt t_water_k t_sup_k
+dead = add dead mul mul flow_z_m3s 1207.2f64 mul sub eff_raw eff_cap sub t_water_k t_sup_k
+end
+end
+ret dead
+end
+
+note Converts power [W] * dt [s] to energy [J] after verifying PHU_WATT * PHU_SECOND == PHU_JOULE via omega-mv/core/physis/units.om
+fn wit_watts_to_joules_checked power_w f64 dt_sec f64 out_j edit f64 1 to int
+u_out = new ulong 1 ulong 0
+if ne phu_init PHT_OK
+ret BLDG_ERR_DIM
+end
+rc = phu_mul_check PHU_WATT PHU_SECOND u_out
+if ne rc PHT_OK
+ret int rc
+end
+if ne get u_out ulong 0 PHU_JOULE
+ret BLDG_ERR_DIM
+end
+put out_j ulong 0 mul power_w dt_sec
+ret BLDG_OK
+end

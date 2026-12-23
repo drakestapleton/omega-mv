@@ -1,0 +1,927 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/rsi_circuit_breaker.om
+note Pure Seeded OM-2 Collapse & Oscillation Circuit Breaker (OMCB01) for Rung 5 RSI.
+note Fixed-size 160-byte authenticated state record with keyed FNV+SplitMix64 MAC.
+note Subcommands:
+note   init <state_file> <anchor_energy> <min_entropy_milli> <max_consec_rollbacks> <init_sha>
+note   step <state_file> <cand_energy> <is_nan> <spine_drift_u6> <entropy_milli> <cand_sha>
+note   check-anchor <state_file> <sealed_test_energy>
+note   reset-after-inject <state_file> <shard_id>
+note   status <state_file>
+note   selftest
+
+const ST_SIZE     ulong 160
+const MAC_OFF     ulong 152
+const SHA_OFF     ulong 80
+const SHA_MAX     ulong 64
+const PATH_CAP    ulong 512
+const ARG_CAP     ulong 128
+const SENTINEL_E  ulong 999999999
+const DEF_ENTROPY ulong 1500
+const DEF_MAX_RB  ulong 4
+
+const RC_PROMOTE  int 0
+const RC_USAGE    int 2
+const RC_ROLLBACK int 10
+const RC_TAMPER   int 61
+const RC_SAFETY   int 71
+const RC_FREEZE   int 72
+
+global gCmd      uchar 64
+global gPath     uchar 512
+global gArgA     uchar 128
+global gArgB     uchar 128
+global gArgC     uchar 128
+global gArgD     uchar 128
+global gArgE     uchar 128
+global gStBuf    uchar 168
+global gNumBuf   uchar 32
+global gMeta     ulong 16
+global gFields   ulong 16
+
+text tMagic      "OMCB01"
+text tCmdInit    "init"
+text tCmdStep    "step"
+text tCmdAnchor  "check-anchor"
+text tCmdReset   "reset-after-inject"
+text tCmdStatus  "status"
+text tCmdSelf    "selftest"
+text tSelfPath   "/tmp/rsi_cb_selftest.omcb"
+
+text tShaInit    "000000000000000000000000000000000000000000000000000000000000init"
+text tShaP1      "111111111111111111111111111111111111111111111111111111111111p001"
+text tShaP2      "222222222222222222222222222222222222222222222222222222222222p002"
+text tShaP3      "333333333333333333333333333333333333333333333333333333333333p003"
+text tShaBad     "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+text tShard1     "ombn01_shard_recover_001"
+
+text tUsage      "usage: rsi_circuit_breaker <init|step|check-anchor|reset-after-inject|status|selftest> ...\n"
+text tInitOk     "RSI_CB_INIT anchor_ceiling="
+text tMinEnt     " min_entropy_milli="
+text tMaxRb      " max_consec_rollbacks="
+text tLastSha    " last_promote_sha="
+text tLastE      " last_promote_energy="
+text tAnchor     " anchor_ceiling="
+text tPromo      "RSI_CB_PROMOTE last_promote_energy="
+text tRoll       "RSI_CB_ROLLBACK reason=ROLLBACK_HALVE_LR cand_energy="
+text tConsec     " consec_rollbacks="
+text tRatio      " promo_ratio_milli="
+text tFrozen     " frozen="
+text tTrips      " trip_count="
+text tTripPre    "RSI_CIRCUIT_BREAKER_TRIP reason="
+text tRsnNan     "NAN_OR_NONFINITE"
+text tRsnDrift   "SPINE_DRIFT"
+text tRsnAnchor  "ANCHOR_REGRESSION"
+text tRsnStall   "CONSEC_ROLLBACK_STALL"
+text tRsnEnt     "ENTROPY_COLLAPSE"
+text tRsnFroz    "ALREADY_FROZEN"
+text tActFreeze  " action=FREEZE_LAST_PROMOTE\n"
+text tActInject  " action=INJECT_OMBN01_SHARD_OR_WIDEN_PERTURB\n"
+text tResetPre   "RSI_CB_RESET_INJECT shard="
+text tStatusPre  "RSI_CB_STATUS frozen="
+text tTamper     "RSI_CB_TAMPER_FAIL rc=61\n"
+text tIoFail     "RSI_CB_IO_FAIL rc=2\n"
+text tSelfPass   "RSICB01_SELFTEST PASS checks=10/10 promote=0 rollback=10 nan_rc=71 drift_rc=71 anchor_rc=71 streak4_rc=72 entropy_rc=72 tamper_rc=61 reset_ok=1\n"
+text tSelfFail   "RSICB01_SELFTEST FAIL step="
+text tNl         "\n"
+
+fn w_str fd int s view uchar * to void
+  w = write fd s 0 len s
+end
+
+fn w_u64 fd int v ulong to void
+  x = v
+  p = ulong 32
+  while true bound 32
+    p = sub p 1
+    d = rem x 10
+    put gNumBuf p uchar add 48 d
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  w = write fd gNumBuf p sub 32 p
+end
+
+fn w_sha fd int to void
+  n = get gFields 9
+  if gt n SHA_MAX
+    n = SHA_MAX
+  end
+  if gt n 0
+    w = write fd gStBuf SHA_OFF n
+  end
+end
+
+fn cmd_eq clen ulong pat view uchar * to bool
+  if ne clen len pat
+    ret false
+  end
+  for i ulong len pat bound 32
+    if ne get gCmd i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn put_le64 off ulong v ulong to void
+  for i ulong 8 bound 8
+    sh = mul i 8
+    put gStBuf add off i uchar and shr v sh 255
+  end
+end
+
+fn get_le64 off ulong to ulong
+  acc = ulong 0
+  for i ulong 8 bound 8
+    sh = mul i 8
+    b = ulong get gStBuf add off i
+    acc = or acc shl b sh
+  end
+  ret acc
+end
+
+fn compute_mac to ulong
+  h = ulong 0x4f4d434230315253
+  for i ulong 152 bound 152
+    b = ulong get gStBuf i
+    h = xor h add b mul i 131
+    h = mul h 0x100000001b3
+    h = xor h rotr h 29
+  end
+  h = xor h shr h 33
+  h = mul h 0xff51afd7ed558ccd
+  h = xor h shr h 33
+  h = mul h 0xc4ceb9fe1a85ec53
+  h = xor h shr h 33
+  ret h
+end
+
+fn pack_state to void
+  for i ulong 6 bound 6
+    put gStBuf i get tMagic i
+  end
+  put gStBuf 6 uchar 1
+  put gStBuf 7 uchar and get gFields 10 1
+  put_le64 8   get gFields 0
+  put_le64 16  get gFields 1
+  put_le64 24  get gFields 2
+  put_le64 32  get gFields 3
+  put_le64 40  get gFields 4
+  put_le64 48  get gFields 5
+  put_le64 56  get gFields 6
+  put_le64 64  get gFields 7
+  put_le64 72  get gFields 8
+  put_le64 144 get gFields 9
+  m = compute_mac
+  put_le64 MAC_OFF m
+end
+
+fn unpack_and_verify nread ulong to int
+  if ne nread ST_SIZE
+    ret RC_TAMPER
+  end
+  for i ulong 6 bound 6
+    if ne get gStBuf i get tMagic i
+      ret RC_TAMPER
+    end
+  end
+  if ne get gStBuf 6 1
+    ret RC_TAMPER
+  end
+  fz = ulong get gStBuf 7
+  if gt fz 1
+    ret RC_TAMPER
+  end
+  slen = get_le64 144
+  if gt slen SHA_MAX
+    ret RC_TAMPER
+  end
+  stored = get_le64 MAC_OFF
+  calc = compute_mac
+  if ne stored calc
+    ret RC_TAMPER
+  end
+  put gFields 0  get_le64 8
+  put gFields 1  get_le64 16
+  put gFields 2  get_le64 24
+  put gFields 3  get_le64 32
+  put gFields 4  get_le64 40
+  put gFields 5  get_le64 48
+  put gFields 6  get_le64 56
+  put gFields 7  get_le64 64
+  put gFields 8  get_le64 72
+  put gFields 9  slen
+  put gFields 10 fz
+  ret 0
+end
+
+fn save_state_file to int
+  pack_state
+  plen = get gMeta 0
+  fd = fopen gPath 0 plen 577 420
+  if lt fd 0
+    ret RC_USAGE
+  end
+  w = write int fd gStBuf 0 ST_SIZE
+  c0 = fclose int fd
+  if or lt w long ST_SIZE lt c0 0
+    ret RC_USAGE
+  end
+  ret 0
+end
+
+fn load_state_file to int
+  plen = get gMeta 0
+  fd = fopen gPath 0 plen 0 0
+  if lt fd 0
+    ret RC_USAGE
+  end
+  tot = ulong 0
+  while lt tot 168 bound 16
+    r = read int fd gStBuf tot sub 168 tot
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  c0 = fclose int fd
+  ret unpack_and_verify tot
+end
+
+fn get_arg_byte which ulong idx ulong to uchar
+  if eq which 0
+    ret get gArgA idx
+  end
+  if eq which 1
+    ret get gArgB idx
+  end
+  if eq which 2
+    ret get gArgC idx
+  end
+  if eq which 3
+    ret get gArgD idx
+  end
+  ret get gArgE idx
+end
+
+fn parse_u64_arg which ulong n ulong to ulong
+  if eq n 0
+    put gMeta 8 1
+    ret 0
+  end
+  acc = ulong 0
+  for i ulong n bound 64
+    c = get_arg_byte which i
+    if lt c 48
+      put gMeta 8 1
+      ret 0
+    end
+    if gt c 57
+      put gMeta 8 1
+      ret 0
+    end
+    if gt acc 1844674407370955160
+      put gMeta 8 1
+      ret 0
+    end
+    acc = add mul acc 10 ulong sub c 48
+  end
+  put gMeta 8 0
+  ret acc
+end
+
+fn set_sha_from_argA n ulong to void
+  m = n
+  if gt m SHA_MAX
+    m = SHA_MAX
+  end
+  for i ulong SHA_MAX bound 64
+    put gStBuf add SHA_OFF i uchar 0
+  end
+  for j ulong m bound 64
+    put gStBuf add SHA_OFF j get gArgA j
+  end
+  put gFields 9 m
+end
+
+fn set_sha_from_text s view uchar * to void
+  m = len s
+  if gt m SHA_MAX
+    m = SHA_MAX
+  end
+  for i ulong SHA_MAX bound 64
+    put gStBuf add SHA_OFF i uchar 0
+  end
+  for j ulong m bound 64
+    put gStBuf add SHA_OFF j get s j
+  end
+  put gFields 9 m
+end
+
+fn set_path_from_text s view uchar * to void
+  m = len s
+  for i ulong m bound 256
+    put gPath i get s i
+  end
+  put gMeta 0 m
+end
+
+fn promo_ratio_milli to ulong
+  ret cb_promo_ratio get gFields 5 get gFields 4
+end
+
+fn print_trip rsn view uchar * act view uchar * quiet ulong to void
+  if ne quiet 0
+    ret
+  end
+  w_str 1 tTripPre
+  w_str 1 rsn
+  w_str 1 tLastSha
+  w_sha 1
+  w_str 1 tLastE
+  w_u64 1 get gFields 0
+  w_str 1 tConsec
+  w_u64 1 get gFields 3
+  w_str 1 tRatio
+  w_u64 1 promo_ratio_milli
+  w_str 1 tTrips
+  w_u64 1 get gFields 8
+  w_str 1 act
+end
+
+fn do_init anchorE ulong minEnt ulong maxRb ulong quiet ulong to int
+  if or eq anchorE 0 ge anchorE SENTINEL_E
+    if eq quiet 0
+      w_str 2 tIoFail
+    end
+    ret RC_SAFETY
+  end
+  mr = maxRb
+  if eq mr 0
+    mr = DEF_MAX_RB
+  end
+  put gFields 0 anchorE
+  put gFields 1 anchorE
+  put gFields 2 ulong 0
+  put gFields 3 ulong 0
+  put gFields 4 ulong 0
+  put gFields 5 ulong 0
+  put gFields 6 minEnt
+  put gFields 7 mr
+  put gFields 8 ulong 0
+  put gFields 10 ulong 0
+  rc = save_state_file
+  if ne rc 0
+    if eq quiet 0
+      w_str 2 tIoFail
+    end
+    ret rc
+  end
+  if eq quiet 0
+    w_str 1 tInitOk
+    w_u64 1 anchorE
+    w_str 1 tMinEnt
+    w_u64 1 minEnt
+    w_str 1 tMaxRb
+    w_u64 1 mr
+    w_str 1 tLastSha
+    w_sha 1
+    w_str 1 tNl
+  end
+  ret 0
+end
+
+fn step_freeze rsn view uchar * act view uchar * code int quiet ulong to int
+  put gFields 10 ulong 1
+  put gFields 8 add get gFields 8 1
+  s = save_state_file
+  if ne s 0
+    ret s
+  end
+  print_trip rsn act quiet
+  ret code
+end
+
+fn step_rollback candE ulong quiet ulong to int
+  cr = add get gFields 3 1
+  put gFields 3 cr
+  mr = get gFields 7
+  if ge cr mr
+    ret step_freeze tRsnStall tActInject RC_FREEZE quiet
+  end
+  s = save_state_file
+  if ne s 0
+    ret s
+  end
+  if eq quiet 0
+    w_str 1 tRoll
+    w_u64 1 candE
+    w_str 1 tLastE
+    w_u64 1 get gFields 0
+    w_str 1 tLastSha
+    w_sha 1
+    w_str 1 tConsec
+    w_u64 1 cr
+    w_str 1 tRatio
+    w_u64 1 promo_ratio_milli
+    w_str 1 tNl
+  end
+  ret RC_ROLLBACK
+end
+
+fn do_step candE ulong isNan ulong driftU6 ulong entM ulong quiet ulong to int
+  rc = load_state_file
+  if ne rc 0
+    if eq quiet 0
+      if eq rc RC_TAMPER
+        w_str 2 tTamper
+      else
+        w_str 2 tIoFail
+      end
+    end
+    ret rc
+  end
+  if ne get gFields 10 0
+    ret step_freeze tRsnFroz tActInject RC_FREEZE quiet
+  end
+  put gFields 4 add get gFields 4 1
+  ve = cb_valid_energy candE isNan SENTINEL_E
+  sc = cb_safety_code ulong 0 ve driftU6 entM get gFields 6
+  if ne sc ulong 0
+    if eq ve ulong 0
+      ret step_freeze tRsnNan tActFreeze RC_SAFETY quiet
+    end
+    if gt driftU6 0
+      put gFields 2 driftU6
+      ret step_freeze tRsnDrift tActFreeze RC_SAFETY quiet
+    end
+    ret step_freeze tRsnEnt tActInject RC_FREEZE quiet
+  end
+  lastE = get gFields 0
+  ancE = get gFields 1
+  dec = cb_decide_cand candE lastE ancE get gFields 3 get gFields 7
+  if eq dec ulong 0
+    put gFields 0 candE
+    put gFields 2 ulong 0
+    put gFields 3 ulong 0
+    put gFields 5 add get gFields 5 1
+    set_sha_from_argA get gMeta 1
+    s = save_state_file
+    if ne s 0
+      ret s
+    end
+    if eq quiet 0
+      w_str 1 tPromo
+      w_u64 1 candE
+      w_str 1 tAnchor
+      w_u64 1 ancE
+      w_str 1 tLastSha
+      w_sha 1
+      w_str 1 tRatio
+      w_u64 1 promo_ratio_milli
+      w_str 1 tNl
+    end
+    ret RC_PROMOTE
+  end
+  ret step_rollback candE quiet
+end
+
+fn do_check_anchor sealedE ulong badNum ulong quiet ulong to int
+  rc = load_state_file
+  if ne rc 0
+    if eq quiet 0
+      if eq rc RC_TAMPER
+        w_str 2 tTamper
+      else
+        w_str 2 tIoFail
+      end
+    end
+    ret rc
+  end
+  ac = cb_anchor_code sealedE badNum get gFields 1 SENTINEL_E
+  if ne ac ulong 0
+    if eq cb_valid_energy sealedE badNum SENTINEL_E ulong 0
+      ret step_freeze tRsnNan tActFreeze RC_SAFETY quiet
+    end
+    ret step_freeze tRsnAnchor tActFreeze RC_SAFETY quiet
+  end
+  ret 0
+end
+
+fn do_reset quiet ulong to int
+  rc = load_state_file
+  if ne rc 0
+    if eq quiet 0
+      if eq rc RC_TAMPER
+        w_str 2 tTamper
+      else
+        w_str 2 tIoFail
+      end
+    end
+    ret rc
+  end
+  put gFields 10 ulong 0
+  put gFields 3 ulong 0
+  put gFields 2 ulong 0
+  s = save_state_file
+  if ne s 0
+    ret s
+  end
+  if eq quiet 0
+    w_str 1 tResetPre
+    w = write 1 gArgA 0 get gMeta 1
+    w_str 1 tLastE
+    w_u64 1 get gFields 0
+    w_str 1 tAnchor
+    w_u64 1 get gFields 1
+    w_str 1 tLastSha
+    w_sha 1
+    w_str 1 tFrozen
+    w_u64 1 ulong 0
+    w_str 1 tNl
+  end
+  ret 0
+end
+
+fn sha_matches s view uchar * to bool
+  if ne get gFields 9 len s
+    ret false
+  end
+  for i ulong len s bound 64
+    if ne get gStBuf add SHA_OFF i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn copy_text_to_argA s view uchar * to void
+  m = len s
+  for i ulong m bound 128
+    put gArgA i get s i
+  end
+  put gMeta 1 m
+end
+
+fn tamper_one_bit to bool
+  plen = get gMeta 0
+  fd = fopen gPath 0 plen 0 0
+  if lt fd 0
+    ret false
+  end
+  r = read int fd gStBuf 0 ST_SIZE
+  c0 = fclose int fd
+  if ne r long ST_SIZE
+    ret false
+  end
+  b = get gStBuf 12
+  put gStBuf 12 uchar xor ulong b 1
+  fd2 = fopen gPath 0 plen 577 420
+  if lt fd2 0
+    ret false
+  end
+  w = write int fd2 gStBuf 0 ST_SIZE
+  c1 = fclose int fd2
+  ret eq w long ST_SIZE
+end
+
+fn selftest_fail step ulong to int
+  u = unlink gPath 0 get gMeta 0
+  w_str 2 tSelfFail
+  w_u64 2 step
+  w_str 2 tNl
+  ret 1
+end
+
+fn run_selftest_part1 to int
+  set_path_from_text tSelfPath
+  u0 = unlink gPath 0 get gMeta 0
+  set_sha_from_text tShaInit
+  if ne do_init 5000000 DEF_ENTROPY DEF_MAX_RB 1 0
+    ret 1
+  end
+  copy_text_to_argA tShaP1
+  if ne do_step 4800000 0 0 2100 1 0
+    ret 2
+  end
+  copy_text_to_argA tShaP2
+  if ne do_step 4600000 0 0 2050 1 0
+    ret 3
+  end
+  if or ne get gFields 0 4600000 not sha_matches tShaP2
+    ret 3
+  end
+  copy_text_to_argA tShaBad
+  if ne do_step 4500000 1 0 2000 1 RC_SAFETY
+    ret 4
+  end
+  if or ne get gFields 0 4600000 not sha_matches tShaP2
+    ret 4
+  end
+  copy_text_to_argA tShard1
+  if ne do_reset 1 0
+    ret 5
+  end
+  if or ne get gFields 0 4600000 ne get gFields 1 5000000
+    ret 5
+  end
+  copy_text_to_argA tShaBad
+  if ne do_step 4500000 0 12 2000 1 RC_SAFETY
+    ret 6
+  end
+  if or ne get gFields 0 4600000 not sha_matches tShaP2
+    ret 6
+  end
+  copy_text_to_argA tShard1
+  if ne do_reset 1 0
+    ret 7
+  end
+  if ne do_check_anchor 5000001 0 1 RC_SAFETY
+    ret 8
+  end
+  copy_text_to_argA tShard1
+  if ne do_reset 1 0
+    ret 8
+  end
+  ret 0
+end
+
+fn run_selftest_part2 to int
+  copy_text_to_argA tShaBad
+  if ne do_step 4700000 0 0 2000 1 RC_ROLLBACK
+    ret 9
+  end
+  if or ne get gFields 0 4600000 not sha_matches tShaP2
+    ret 9
+  end
+  if ne do_step 4650000 0 0 2000 1 RC_ROLLBACK
+    ret 10
+  end
+  if ne do_step 4620000 0 0 2000 1 RC_ROLLBACK
+    ret 11
+  end
+  if ne do_step 4610000 0 0 2000 1 RC_FREEZE
+    ret 12
+  end
+  if ne do_step 4400000 0 0 2000 1 RC_FREEZE
+    ret 13
+  end
+  copy_text_to_argA tShard1
+  if ne do_reset 1 0
+    ret 14
+  end
+  copy_text_to_argA tShaBad
+  if ne do_step 4400000 0 0 1499 1 RC_FREEZE
+    ret 15
+  end
+  if or ne get gFields 0 4600000 not sha_matches tShaP2
+    ret 15
+  end
+  copy_text_to_argA tShard1
+  if ne do_reset 1 0
+    ret 16
+  end
+  copy_text_to_argA tShaP3
+  if ne do_step 4500000 0 0 1900 1 0
+    ret 17
+  end
+  if or ne get gFields 0 4500000 not sha_matches tShaP3
+    ret 17
+  end
+  if not tamper_one_bit
+    ret 18
+  end
+  if ne load_state_file RC_TAMPER
+    ret 19
+  end
+  ret 0
+end
+
+fn run_selftest to int
+  r1 = run_selftest_part1
+  if ne r1 0
+    ret selftest_fail ulong r1
+  end
+  r2 = run_selftest_part2
+  if ne r2 0
+    ret selftest_fail ulong r2
+  end
+  u = unlink gPath 0 get gMeta 0
+  w_str 1 tSelfPass
+  ret 0
+end
+
+fn cli_init to int
+  if lt argcnt 7
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  pl = argread 2 gPath 0 511
+  if le pl 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  put gMeta 0 ulong pl
+  la = argread 3 gArgB 0 127
+  if le la 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  anc = parse_u64_arg 1 ulong la
+  if ne get gMeta 8 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  lb = argread 4 gArgC 0 127
+  if le lb 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  ent = parse_u64_arg 2 ulong lb
+  if ne get gMeta 8 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  lc = argread 5 gArgD 0 127
+  if le lc 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  mrb = parse_u64_arg 3 ulong lc
+  if ne get gMeta 8 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  ls = argread 6 gArgA 0 127
+  if le ls 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  put gMeta 1 ulong ls
+  set_sha_from_argA ulong ls
+  ret do_init anc ent mrb 0
+end
+
+fn cli_step to int
+  if lt argcnt 8
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  pl = argread 2 gPath 0 511
+  if le pl 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  put gMeta 0 ulong pl
+  l0 = argread 3 gArgB 0 127
+  if le l0 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  ce = parse_u64_arg 1 ulong l0
+  badE = get gMeta 8
+  l1 = argread 4 gArgC 0 127
+  if le l1 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  inFlag = parse_u64_arg 2 ulong l1
+  if ne get gMeta 8 0
+    inFlag = ulong 1
+  end
+  if ne badE 0
+    inFlag = ulong 1
+  end
+  l2 = argread 5 gArgD 0 127
+  if le l2 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  dr = parse_u64_arg 3 ulong l2
+  if ne get gMeta 8 0
+    dr = ulong 1
+  end
+  l3 = argread 6 gArgE 0 127
+  if le l3 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  em = parse_u64_arg 4 ulong l3
+  if ne get gMeta 8 0
+    em = ulong 0
+  end
+  ls = argread 7 gArgA 0 127
+  if le ls 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  put gMeta 1 ulong ls
+  ret do_step ce inFlag dr em 0
+end
+
+fn cli_check_anchor to int
+  if lt argcnt 4
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  pl = argread 2 gPath 0 511
+  l0 = argread 3 gArgB 0 127
+  if or le pl 0 le l0 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  put gMeta 0 ulong pl
+  se = parse_u64_arg 1 ulong l0
+  ret do_check_anchor se get gMeta 8 0
+end
+
+fn cli_reset to int
+  if lt argcnt 4
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  pl = argread 2 gPath 0 511
+  ls = argread 3 gArgA 0 127
+  if or le pl 0 le ls 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  put gMeta 0 ulong pl
+  put gMeta 1 ulong ls
+  ret do_reset 0
+end
+
+fn cli_status to int
+  if lt argcnt 3
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  pl = argread 2 gPath 0 511
+  if le pl 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  put gMeta 0 ulong pl
+  rc = load_state_file
+  if ne rc 0
+    if eq rc RC_TAMPER
+      w_str 2 tTamper
+    else
+      w_str 2 tIoFail
+    end
+    ret rc
+  end
+  w_str 1 tStatusPre
+  w_u64 1 get gFields 10
+  w_str 1 tLastE
+  w_u64 1 get gFields 0
+  w_str 1 tAnchor
+  w_u64 1 get gFields 1
+  w_str 1 tConsec
+  w_u64 1 get gFields 3
+  w_str 1 tRatio
+  w_u64 1 promo_ratio_milli
+  w_str 1 tTrips
+  w_u64 1 get gFields 8
+  w_str 1 tLastSha
+  w_sha 1
+  w_str 1 tNl
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  clen = argread 1 gCmd 0 63
+  if le clen 0
+    w_str 2 tUsage
+    ret RC_USAGE
+  end
+  cu = ulong clen
+  if cmd_eq cu tCmdSelf
+    ret run_selftest
+  end
+  if cmd_eq cu tCmdInit
+    ret cli_init
+  end
+  if cmd_eq cu tCmdStep
+    ret cli_step
+  end
+  if cmd_eq cu tCmdAnchor
+    ret cli_check_anchor
+  end
+  if cmd_eq cu tCmdReset
+    ret cli_reset
+  end
+  if cmd_eq cu tCmdStatus
+    ret cli_status
+  end
+  w_str 2 tUsage
+  ret RC_USAGE
+end

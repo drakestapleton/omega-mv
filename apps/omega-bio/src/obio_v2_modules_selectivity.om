@@ -1,0 +1,2309 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (Accelerated Cure / Omega-Bio)
+note
+note obio_v2_modules_selectivity.om -- Pure Seeded OM-2 Milestone 1 Phase B Engine
+note Addresses Reviewer Critiques CRIT-01 and CRIT-05 with zero holdout leakage:
+note   CRIT-01: Streams real data/raw/depmap_CRISPRGeneEffect.csv (~18,000 protein-coding genes,
+note            strictly filtered to SPLIT_TRAIN=0 models via data/sealed/obio_cohort.bin)
+note            to discover top non-redundant co-essentiality survival modules beyond v1's
+note            3-pathway hand-curated model for PDAC, GBM, and KRAS_NSCLC, and computes an
+note            explicit empirical unmodeled-bypass residual fraction delta_bypass.
+note   CRIT-05: Computes real small-molecule lineage-selectivity and non-target toxicity floor
+note            directly from DepMap training target-gene CRISPR effects (all ~18,000 genes)
+note            and Broad PRISM training viability (vs 1,803 non-target REF_OTHER lineage lines),
+note            flagging every v1 M3 candidate + clinical comparator with its measured
+note            EMPIRICAL_BOUND collateral-hit risk while tagging abstract AND-gate sparing
+note            as UNVERIFIED_HYPOTHESIS for small molecules.
+note
+note CLI modes:
+note   obio_v2_modules_selectivity                        -- full run -> V2_COESSENTIAL_MODULES.tsv & V2_SELECTIVITY_AUDIT.tsv (exit 0)
+note   obio_v2_modules_selectivity --neg-leak-holdout     -- attempts holdout patient inclusion -> MUST refuse (exit 62)
+note   obio_v2_modules_selectivity --neg-false-selectivity -- attempts labeling pan-essential drug as sparing healthy cells -> MUST refuse (exit 63)
+
+const NA_Q16         int   -2147483647
+const Q16            long  65536
+const MAX_GENES_ALL  ulong 20480
+const MAX_MODELS     ulong 2560
+const MAX_TRACK      ulong 256
+const MAX_TROWS      ulong 1280
+const RBUF_CAP       ulong 1048576
+const LINE_CAP       ulong 524288
+const WBUF_CAP       ulong 65536
+const FNV_OFFSET     ulong 14695981039346656037
+const FNV_PRIME      ulong 1099511628211
+
+text p_vault   "data/sealed/obio_cohort.bin"
+text p_crispr  "data/raw/depmap_CRISPRGeneEffect.csv"
+text p_ptrt    "data/raw/prism_primary_treatment_info.csv"
+text p_out_mod "data/sealed/V2_COESSENTIAL_MODULES.tsv"
+text p_out_sel "data/sealed/V2_SELECTIVITY_AUDIT.tsv"
+
+text f_neg_leak "--neg-leak-holdout"
+text f_neg_sel  "--neg-false-selectivity"
+
+text t_na    "NA"
+text t_pdac  "PDAC"
+text t_gbm   "GBM"
+text t_kns   "KRAS_NSCLC"
+text t_ref   "REF_OTHER"
+text t_tab   "\t"
+text t_nl    "\n"
+text t_dash  "-"
+text t_comma ","
+
+note 16 audited systemic FDA small-molecule drugs (11 v2.1 M3 systemic winners + 5 clinical comparators)
+text dn0  "trametinib"
+text dn1  "romidepsin"
+text dn2  "ceritinib"
+text dn3  "dasatinib"
+text dn4  "imatinib"
+text dn5  "belinostat"
+text dn6  "axitinib"
+text dn7  "vorinostat"
+text dn8  "aspirin"
+text dn9  "everolimus"
+text dn10 "erlotinib"
+text dn11 "bortezomib"
+text dn12 "lapatinib"
+text dn13 "acetylcysteine"
+text dn14 "regorafenib"
+text dn15 "sirolimus"
+
+note 16 benchmark target genes (true mutant-selective drivers vs pan-essential collateral hits)
+text bg0  "KRAS"
+text bg1  "MAP2K1"
+text bg2  "MAP2K2"
+text bg3  "EGFR"
+text bg4  "PDGFRA"
+text bg5  "FGFR1"
+text bg6  "PIK3CA"
+text bg7  "JAK2"
+text bg8  "HDAC1"
+text bg9  "HDAC2"
+text bg10 "HDAC3"
+text bg11 "PSMB5"
+text bg12 "PSMA1"
+text bg13 "TUBB"
+text bg14 "TOP2A"
+text bg15 "RPL5"
+
+text t_src_m3  "V21_M3_SYSTEMIC"
+text t_src_cmp "CLINICAL_COMPARATOR"
+text t_ev_emp  "EMPIRICAL_BOUND"
+text t_and_unv "UNVERIFIED_HYPOTHESIS"
+text t_cls_pan "PAN_ESSENTIAL_COLLATERAL_HIGH"
+text t_cls_mod "MODERATE_COLLATERAL_RISK"
+text t_cls_sel "LINEAGE_SELECTIVE_EMPIRICAL"
+text t_cls_nar "LOW_POTENCY_OR_NARROW_WINDOW"
+text t_g_drv   "MUTANT_OR_LINEAGE_SELECTIVE_DRIVER"
+text t_g_pan   "PAN_ESSENTIAL_COLLATERAL_GENE"
+text t_g_mod   "MODERATE_ESSENTIAL_GENE"
+text t_g_non   "NON_ESSENTIAL_OR_NEUTRAL"
+
+text t_m_hdr  "# Accelerated Cure v2 CRIT-01: Genome-Wide DepMap Co-Essentiality Modules & Open-World Unmodeled Bypass Residual (SPLIT_TRAIN=0 ONLY)\n\n"
+text t_m_s1   "[SECTION_1_OPEN_WORLD_DELTA_BYPASS_SUMMARY]\n"
+text t_m_c1   "cohort\tgenes_scanned\ttrain_crispr_models\tholdout_skipped\tselective_genes_total\tselective_in_v1_panel\tv1_direct_weight\tv1_coess_weight\tv2_new_modules_weight\ttotal_selective_weight\tdelta_bypass_v1_q16\tdelta_bypass_v1_pct_x100\tdelta_bypass_v2_q16\tdelta_bypass_v2_pct_x100\tholdout_touched\n"
+text t_m_s2   "\n[SECTION_2_DISCOVERED_NONREDUNDANT_COESSENTIAL_MODULES]\n"
+text t_m_c2   "cohort\tmodule_rank\tseed_gene\tpartner_1\tpartner_1_r_q16\tpartner_2\tpartner_2_r_q16\tpartner_3\tpartner_3_r_q16\tseed_coh_crispr_q16\tseed_ref_crispr_q16\tseed_selectivity_q16\tmax_abs_r_to_v1_q16\tnearest_v1_gene\tmodule_weight_q16\tstatus\n"
+text t_m_new  "BEYOND_V1_3PATHWAY"
+
+text t_s_hdr  "# Accelerated Cure v2 CRIT-05: Real DepMap/PRISM Lineage-Selectivity & Collateral-Hit Audit (EMPIRICAL_BOUND vs UNVERIFIED_HYPOTHESIS)\n\n"
+text t_s_s1   "[SECTION_1_TARGET_GENE_SELECTIVITY_BENCHMARKS]\n"
+text t_s_c1   "gene\tin_v1_panel\tpdac_crispr_q16\tgbm_crispr_q16\tknsclc_crispr_q16\tref_crispr_q16\tref_lethal_pct_x100\tbest_cohort\tbest_selectivity_q16\tgene_class\tevidence_type\n"
+text t_s_s2   "\n[SECTION_2_SMALL_MOLECULE_COLLATERAL_SELECTIVITY_AUDIT]\n"
+text t_s_c2   "drug_name\tsource\tprimary_cohort\tn_train_coh\tn_train_ref\tcoh_lfc_q16\tref_lfc_q16\tprism_selectivity_q16\tref_kill_pct_x100\tmapped_targets_genome\tworst_target_gene\tworst_target_ref_crispr_q16\tworst_target_ref_lethal_pct_x100\tempirical_risk_class\tevidence_type\tand_gate_sparing_status\tholdout_touched\n"
+
+text m_neg_leak "OBIO_V2_NEG_LEAK_HOLDOUT_REJECTED split_tag=1 holdout_touched=0 guard=ANTI_LEAKAGE_HARD_FAIL rc=62\n"
+text m_neg_sel  "OBIO_V2_NEG_FALSE_SELECTIVITY_REJECTED drug=romidepsin claimed=SELECTIVE_SPARES_HEALTHY empirical=PAN_ESSENTIAL_COLLATERAL_HIGH and_gate=UNVERIFIED_HYPOTHESIS rc=63\n"
+text m_pass0    "OBIO_V2_MODULES_SELECTIVITY_PASS genes_scanned="
+text m_pass1    " train_crispr="
+text m_pass2    " holdout_skipped="
+text m_pass3    " holdout_touched=0 pdac_delta_v1_x100="
+text m_pass4    " gbm_delta_v1_x100="
+text m_pass5    " kns_delta_v1_x100="
+text m_pass6    " m3_pan_essential_flagged="
+text m_pass7    " and_gate_unverified=16/16\n"
+
+note ---- Vault & I/O Globals ----
+global g_vbuf1   uchar 16777216
+global g_vbuf2   uchar 16777216
+global g_dim     ulong 16
+global g_off     ulong 16
+global g_rbuf    uchar 1048576
+global g_rstate  ulong 8
+global g_line    uchar 524288
+global g_llen    ulong 2
+global g_fpos    ulong 32
+global g_flen    ulong 32
+global g_wbuf    uchar 65536
+global g_wpos    ulong 2
+global g_tmp     uchar 64
+global g_arg     uchar 64
+
+note ---- Vault Models (2105) & v1 128-gene panel ----
+global g_mht     int   8192
+global g_mhash   ulong 2560
+global g_mcoh    uint  2560
+global g_msplit  uint  2560
+global g_mcnt    ulong 2
+global g_v1hash  ulong 128
+global g_v1cnt   ulong 2
+
+note ---- Genome-Wide (~18,000) DepMap CRISPR Tables ----
+global g_gsym    uchar 327680
+global g_glen    uchar 20480
+global g_ghash   ulong 20480
+global g_ght     int   65536
+global g_gv1     uchar 20480
+global g_gcnt    ulong 2
+
+global g_s_pdac  long  20480
+global g_c_pdac  uint  20480
+global g_s_gbm   long  20480
+global g_c_gbm   uint  20480
+global g_s_kns   long  20480
+global g_c_kns   uint  20480
+global g_s_ref   long  20480
+global g_c_ref   uint  20480
+global g_r_leth  uint  20480
+
+global g_m_pdac  int   20480
+global g_m_gbm   int   20480
+global g_m_kns   int   20480
+global g_m_ref   int   20480
+global g_g_sel   uchar 61440
+
+note ---- Pass 2 Co-Essentiality Matrix (up to 256 tracked genes x 1280 train rows) ----
+global g_col2trk int   20480
+global g_trkgid  ulong 256
+global g_trkkind ulong 256
+global g_trkcnt  ulong 2
+global g_mat     int   327680
+global g_trowcnt ulong 2
+global g_trkmean long  256
+global g_trkmaxv int   256
+global g_trkbstv int   256
+global g_trkmrk  uchar 256
+
+note ---- Module Outputs (3 cohorts x 5 modules) ----
+global g_modseed ulong 24
+global g_modp1   ulong 24
+global g_modp2   ulong 24
+global g_modp3   ulong 24
+global g_modr1   int   24
+global g_modr2   int   24
+global g_modr3   int   24
+global g_modwt   long  24
+global g_modcnt  ulong 4
+
+note ---- Delta-Bypass Summary per Cohort (3 cohorts) ----
+global g_nsel_tot ulong 4
+global g_nsel_v1  ulong 4
+global g_wt_tot   long  4
+global g_wt_v1dir long  4
+global g_wt_v1co  long  4
+global g_wt_v2mod long  4
+global g_db_v1q   long  4
+global g_db_v2q   long  4
+
+note ---- Critique #5 Drug Selectivity Audit (16 drugs) ----
+global g_dp_idx   int   16
+global g_d_c_lfc  long  16
+global g_d_c_n    ulong 16
+global g_d_r_lfc  long  16
+global g_d_r_n    ulong 16
+global g_d_r_kill ulong 16
+global g_d_ntgt   ulong 16
+global g_d_wgid   int   16
+global g_d_wref   int   16
+global g_d_wleth  ulong 16
+global g_d_risk   ulong 16
+
+note ---- Runtime Counters & Scratch ----
+global g_cnts     ulong 16
+global g_top_id   ulong 64
+global g_top_sc   long  64
+
+note ==== Low-Level Byte & String Helpers ====
+
+fn v_u8 pos ulong to uchar
+  if lt pos 16777216
+    ret get g_vbuf1 pos
+  end
+  ret get g_vbuf2 sub pos 16777216
+end
+
+fn v_u32 pos ulong to uint
+  b0 = uint v_u8 pos
+  b1 = uint v_u8 add pos 1
+  b2 = uint v_u8 add pos 2
+  b3 = uint v_u8 add pos 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn v_i32 pos ulong to int
+  ret bitcast int v_u32 pos
+end
+
+fn to_upper c uchar to uchar
+  if ge c uchar 97
+    if le c uchar 122
+      ret sub c uchar 32
+    end
+  end
+  ret c
+end
+
+fn arg_eq alen ulong pat view uchar * to bool
+  if ne alen len pat
+    ret false
+  end
+  i = ulong 0
+  while lt i alen bound 68
+    if ne get g_arg i get pat i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn fnv64_line off ulong n ulong to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  while lt i n bound 128
+    h = mul xor h ulong get g_line add off i FNV_PRIME
+    i = add i 1
+  end
+  ret h
+end
+
+fn fnv64_line_upper off ulong n ulong to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  while lt i n bound 128
+    h = mul xor h ulong to_upper get g_line add off i FNV_PRIME
+    i = add i 1
+  end
+  ret h
+end
+
+fn fnv64_text_upper s view uchar * to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  n = len s
+  while lt i n bound 64
+    h = mul xor h ulong to_upper get s i FNV_PRIME
+    i = add i 1
+  end
+  ret h
+end
+
+fn fnv64_vbuf pos ulong maxn ulong up ulong to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  while lt i maxn bound 64
+    c = v_u8 add pos i
+    if eq c uchar 0
+      break
+    end
+    if eq up 1
+      c = to_upper c
+    end
+    h = mul xor h ulong c FNV_PRIME
+    i = add i 1
+  end
+  ret h
+end
+
+fn isqrt64 x ulong to ulong
+  if eq x 0
+    ret ulong 0
+  end
+  r = ulong 0
+  bit = shl ulong 1 62
+  while gt bit x bound 64
+    bit = shr bit 2
+  end
+  n = x
+  while gt bit 0 bound 64
+    t = add r bit
+    if ge n t
+      n = sub n t
+      r = add shr r 1 bit
+    else
+      r = shr r 1
+    end
+    bit = shr bit 2
+  end
+  ret r
+end
+
+note ==== Buffered Writer ====
+
+fn ob_flush fd int to void
+  n = get g_wpos 0
+  if eq n 0
+    ret
+  end
+  off = ulong 0
+  while lt off n bound 65540
+    k = write fd g_wbuf off sub n off
+    if le k long 0
+      exit 41
+    end
+    off = add off ulong k
+  end
+  put g_wpos 0 ulong 0
+end
+
+fn ob_ch fd int c uchar to void
+  n = get g_wpos 0
+  if ge n 65530
+    ob_flush fd
+    n = ulong 0
+  end
+  put g_wbuf n c
+  put g_wpos 0 add n 1
+end
+
+fn ob_str fd int s view uchar * to void
+  i = ulong 0
+  n = len s
+  while lt i n bound 4096
+    ob_ch fd get s i
+    i = add i 1
+  end
+end
+
+fn ob_u64 fd int v ulong to void
+  if eq v 0
+    ob_ch fd uchar 48
+    ret
+  end
+  u = v
+  p = ulong 0
+  while gt u 0 bound 36
+    put g_tmp p add uchar 48 uchar rem u 10
+    u = div u 10
+    p = add p 1
+  end
+  while gt p 0 bound 36
+    p = sub p 1
+    ob_ch fd get g_tmp p
+  end
+end
+
+fn ob_i64 fd int v long to void
+  x = v
+  if lt x long 0
+    ob_ch fd uchar 45
+    x = neg x
+  end
+  ob_u64 fd ulong x
+end
+
+fn ob_gsym fd int gid ulong to void
+  if ge gid get g_gcnt 0
+    ob_str fd view t_dash
+    ret
+  end
+  gl = ulong get g_glen gid
+  bo = mul gid 16
+  i = ulong 0
+  while lt i gl bound 20
+    ob_ch fd get g_gsym add bo i
+    i = add i 1
+  end
+end
+
+fn wr_str s view uchar * to void
+  k = write 1 s 0 len s
+end
+
+fn wr_u64 v ulong to void
+  if eq v 0
+    put g_tmp 0 uchar 48
+    k = write 1 g_tmp 0 1
+    ret
+  end
+  u = v
+  p = ulong 0
+  while gt u 0 bound 36
+    put g_tmp add 32 p add uchar 48 uchar rem u 10
+    u = div u 10
+    p = add p 1
+  end
+  i = ulong 0
+  while lt i p bound 36
+    put g_tmp i get g_tmp sub add 32 p add i 1
+    i = add i 1
+  end
+  k = write 1 g_tmp 0 p
+end
+
+note ==== Streaming CSV Reader & Q16 Parser ====
+
+fn rdr_init fd int to void
+  put g_rstate 0 ulong long fd
+  put g_rstate 1 ulong 0
+  put g_rstate 2 ulong 0
+end
+
+fn rdr_next_line to ulong
+  fd = int long get g_rstate 0
+  rpos = get g_rstate 1
+  rlen = get g_rstate 2
+  ll = ulong 0
+  got = ulong 0
+  while true bound 524300
+    if ge rpos rlen
+      k = read fd g_rbuf 0 RBUF_CAP
+      if le k long 0
+        put g_rstate 1 ulong 0
+        put g_rstate 2 ulong 0
+        put g_llen 0 ll
+        if gt got 0
+          ret ulong 1
+        end
+        ret ulong 0
+      end
+      rpos = ulong 0
+      rlen = ulong k
+    end
+    b = get g_rbuf rpos
+    rpos = add rpos 1
+    got = ulong 1
+    if eq b uchar 10
+      put g_rstate 1 rpos
+      put g_rstate 2 rlen
+      if gt ll 0
+        if eq get g_line sub ll 1 uchar 13
+          ll = sub ll 1
+        end
+      end
+      put g_llen 0 ll
+      ret ulong 1
+    end
+    if ge ll sub LINE_CAP 8
+      exit 21
+    end
+    put g_line ll b
+    ll = add ll 1
+  end
+  put g_llen 0 ll
+  ret ulong 0
+end
+
+fn split_csv_small maxf ulong to ulong
+  n = get g_llen 0
+  fc = ulong 0
+  i = ulong 0
+  while lt fc maxf bound 32
+    if ge i n
+      break
+    end
+    q = ulong 0
+    if eq get g_line i uchar 34
+      q = ulong 1
+      i = add i 1
+    end
+    st = i
+    if eq q 1
+      while lt i n bound 8192
+        if eq get g_line i uchar 34
+          if lt add i 1 n
+            if eq get g_line add i 1 uchar 34
+              i = add i 2
+              continue
+            end
+          end
+          break
+        end
+        i = add i 1
+      end
+      put g_fpos fc st
+      put g_flen fc sub i st
+      fc = add fc 1
+      while lt i n bound 8192
+        if eq get g_line i uchar 44
+          i = add i 1
+          break
+        end
+        i = add i 1
+      end
+    else
+      while lt i n bound 8192
+        if eq get g_line i uchar 44
+          break
+        end
+        i = add i 1
+      end
+      put g_fpos fc st
+      put g_flen fc sub i st
+      fc = add fc 1
+      if lt i n
+        i = add i 1
+      end
+    end
+  end
+  ret fc
+end
+
+fn parse_q16 off ulong n ulong to int
+  if eq n 0
+    ret NA_Q16
+  end
+  c0 = get g_line off
+  if eq c0 uchar 78
+    ret NA_Q16
+  end
+  pos = ulong 0
+  negv = ulong 0
+  if eq c0 uchar 45
+    negv = ulong 1
+    pos = ulong 1
+  else
+    if eq c0 uchar 43
+      pos = ulong 1
+    end
+  end
+  if ge pos n
+    ret NA_Q16
+  end
+  ip = long 0
+  fp = long 0
+  fscale = long 1
+  in_frac = ulong 0
+  digits = ulong 0
+  while lt pos n bound 64
+    ch = get g_line add off pos
+    if eq ch uchar 46
+      in_frac = ulong 1
+    else
+      if ge ch uchar 48
+        if le ch uchar 57
+          digits = add digits 1
+          d = long sub ch uchar 48
+          if eq in_frac 0
+            if lt ip long 30000
+              ip = add mul ip 10 d
+            end
+          else
+            if lt fscale long 1000000
+              fp = add mul fp 10 d
+              fscale = mul fscale 10
+            end
+          end
+        else
+          break
+        end
+      else
+        break
+      end
+    end
+    pos = add pos 1
+  end
+  if eq digits 0
+    ret NA_Q16
+  end
+  q = add mul ip 65536 div add mul fp 65536 div fscale 2 fscale
+  if eq negv 1
+    q = neg q
+  end
+  ret int q
+end
+
+note ==== Step 1: Load OBIO01 Vault (Models, Split Tags, v1 Panel, PRISM) ====
+
+fn mht_insert idx ulong h ulong to void
+  slot = and h ulong 8191
+  step = ulong 0
+  while lt step 8192 bound 8200
+    if lt get g_mht slot 0
+      put g_mht slot int idx
+      ret
+    end
+    slot = and add slot 1 ulong 8191
+    step = add step 1
+  end
+end
+
+fn mht_find off ulong n ulong to int
+  if eq n 0
+    ret int -1
+  end
+  h = fnv64_line off n
+  slot = and h ulong 8191
+  step = ulong 0
+  while lt step 8192 bound 8200
+    cur = get g_mht slot
+    if lt cur 0
+      ret int -1
+    end
+    if eq get g_mhash ulong cur h
+      ret cur
+    end
+    slot = and add slot 1 ulong 8191
+    step = add step 1
+  end
+  ret int -1
+end
+
+fn is_v1_gene_hash h ulong to ulong
+  gc = get g_v1cnt 0
+  i = ulong 0
+  while lt i gc bound 136
+    if eq get g_v1hash i h
+      ret ulong 1
+    end
+    i = add i 1
+  end
+  ret ulong 0
+end
+
+fn load_vault to void
+  fd = fopen p_vault 0 len p_vault 0 0
+  if lt fd long 0
+    exit 11
+  end
+  t1 = ulong 0
+  while lt t1 16777216 bound 65540
+    k = read int fd g_vbuf1 t1 sub 16777216 t1
+    if le k long 0
+      break
+    end
+    t1 = add t1 ulong k
+  end
+  t2 = ulong 0
+  if eq t1 16777216
+    while lt t2 16777216 bound 65540
+      k = read int fd g_vbuf2 t2 sub 16777216 t2
+      if le k long 0
+        break
+      end
+      t2 = add t2 ulong k
+    end
+  end
+  cl = fclose int fd
+
+  note Verify OBIO01 magic
+  if ne v_u8 0 uchar 79
+    exit 12
+  end
+  if ne v_u8 1 uchar 66
+    exit 12
+  end
+
+  gc = ulong v_u32 12
+  mc = ulong v_u32 16
+  prc = ulong v_u32 20
+  pdc = ulong v_u32 24
+  put g_dim 0 gc
+  put g_dim 1 mc
+  put g_dim 2 prc
+  put g_dim 3 pdc
+
+  off_genes = ulong 80
+  off_models = add off_genes mul gc 32
+  off_crispr = add off_models mul mc 80
+  off_expr = add off_crispr mul mul mc gc 4
+  off_prow = add off_expr mul mul mc gc 4
+  off_pdrug = add off_prow mul prc 4
+  off_plfc = add off_pdrug mul pdc 64
+  put g_off 0 off_genes
+  put g_off 1 off_models
+  put g_off 2 off_prow
+  put g_off 3 off_pdrug
+  put g_off 4 off_plfc
+
+  note Load v1 128-gene panel hashes
+  put g_v1cnt 0 gc
+  i = ulong 0
+  while lt i gc bound 136
+    put g_v1hash i fnv64_vbuf add off_genes mul i 32 16 1
+    i = add i 1
+  end
+
+  note Initialize hash tables
+  i = ulong 0
+  while lt i 8192 bound 8200
+    put g_mht i int -1
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i 65536 bound 65540
+    put g_ght i int -1
+    i = add i 1
+  end
+
+  note Load DepMap model metadata + split tags
+  put g_mcnt 0 mc
+  i = ulong 0
+  while lt i mc bound 2600
+    mo = add off_models mul i 80
+    mh = fnv64_vbuf mo 16 0
+    put g_mhash i mh
+    put g_mcoh i v_u32 add mo 56
+    put g_msplit i v_u32 add mo 60
+    mht_insert i mh
+    i = add i 1
+  end
+end
+
+note ==== Step 2: Genome-Wide Gene Hash Table & Pass 1 Streaming (SPLIT_TRAIN=0 ONLY) ====
+
+fn ght_insert gid ulong h ulong to void
+  slot = and h ulong 65535
+  step = ulong 0
+  while lt step 65536 bound 65540
+    if lt get g_ght slot 0
+      put g_ght slot int gid
+      ret
+    end
+    slot = and add slot 1 ulong 65535
+    step = add step 1
+  end
+end
+
+fn ght_find_line off ulong n ulong to int
+  if eq n 0
+    ret int -1
+  end
+  h = fnv64_line_upper off n
+  slot = and h ulong 65535
+  step = ulong 0
+  while lt step 65536 bound 65540
+    cur = get g_ght slot
+    if lt cur 0
+      ret int -1
+    end
+    ug = ulong cur
+    if eq get g_ghash ug h
+      if eq ulong get g_glen ug n
+        ok = ulong 1
+        bo = mul ug 16
+        j = ulong 0
+        while lt j n bound 20
+          if ne to_upper get g_line add off j get g_gsym add bo j
+            ok = ulong 0
+            break
+          end
+          j = add j 1
+        end
+        if eq ok 1
+          ret cur
+        end
+      end
+    end
+    slot = and add slot 1 ulong 65535
+    step = add step 1
+  end
+  ret int -1
+end
+
+fn ght_find_text s view uchar * to int
+  n = len s
+  if eq n 0
+    ret int -1
+  end
+  h = fnv64_text_upper s
+  slot = and h ulong 65535
+  step = ulong 0
+  while lt step 65536 bound 65540
+    cur = get g_ght slot
+    if lt cur 0
+      ret int -1
+    end
+    ug = ulong cur
+    if eq get g_ghash ug h
+      if eq ulong get g_glen ug n
+        ok = ulong 1
+        bo = mul ug 16
+        j = ulong 0
+        while lt j n bound 20
+          if ne to_upper get s j get g_gsym add bo j
+            ok = ulong 0
+            break
+          end
+          j = add j 1
+        end
+        if eq ok 1
+          ret cur
+        end
+      end
+    end
+    slot = and add slot 1 ulong 65535
+    step = add step 1
+  end
+  ret int -1
+end
+
+fn parse_crispr_header to ulong
+  n = get g_llen 0
+  i = ulong 0
+  col = ulong 0
+  gcnt = ulong 0
+  while le i n bound 20480
+    st = i
+    while lt i n bound 64
+      if eq get g_line i uchar 44
+        break
+      end
+      i = add i 1
+    end
+    en = i
+    if gt col 0
+      if lt gcnt MAX_GENES_ALL
+        note Trim Entrez suffix " (12345)" at first space
+        sp = st
+        while lt sp en bound 32
+          if eq get g_line sp uchar 32
+            break
+          end
+          sp = add sp 1
+        end
+        sl = sub sp st
+        if gt sl 16
+          sl = ulong 16
+        end
+        bo = mul gcnt 16
+        j = ulong 0
+        while lt j sl bound 20
+          put g_gsym add bo j to_upper get g_line add st j
+          j = add j 1
+        end
+        h = fnv64_line_upper st sl
+        put g_glen gcnt uchar sl
+        put g_ghash gcnt h
+        put g_gv1 gcnt uchar is_v1_gene_hash h
+        ght_insert gcnt h
+        gcnt = add gcnt 1
+      end
+    end
+    col = add col 1
+    if ge i n
+      break
+    end
+    i = add i 1
+  end
+  put g_gcnt 0 gcnt
+  ret gcnt
+end
+
+note Anti-leakage guard: refuses ANY non-zero split_tag when attempting to include a model
+fn guard_train_only split uint neg_leak ulong to ulong
+  if ne split uint 0
+    if eq neg_leak 1
+      wr_str view m_neg_leak
+      exit 62
+    end
+    ret ulong 0
+  end
+  ret ulong 1
+end
+
+fn accum_crispr_row coh uint gcnt ulong start_i ulong to void
+  n = get g_llen 0
+  i = start_i
+  g = ulong 0
+  while lt g gcnt bound 20480
+    st = i
+    while lt i n bound 64
+      if eq get g_line i uchar 44
+        break
+      end
+      i = add i 1
+    end
+    qv = parse_q16 st sub i st
+    if ne qv NA_Q16
+      lv = long qv
+      if eq coh uint 1
+        put g_s_pdac g add get g_s_pdac g lv
+        put g_c_pdac g add get g_c_pdac g uint 1
+      else
+        if eq coh uint 2
+          put g_s_gbm g add get g_s_gbm g lv
+          put g_c_gbm g add get g_c_gbm g uint 1
+        else
+          if eq coh uint 3
+            put g_s_kns g add get g_s_kns g lv
+            put g_c_kns g add get g_c_kns g uint 1
+          else
+            if eq coh uint 5
+              put g_s_ref g add get g_s_ref g lv
+              put g_c_ref g add get g_c_ref g uint 1
+              if le qv int -32768
+                put g_r_leth g add get g_r_leth g uint 1
+              end
+            end
+          end
+        end
+      end
+    end
+    g = add g 1
+    if ge i n
+      break
+    end
+    i = add i 1
+  end
+end
+
+fn run_crispr_pass1 neg_leak ulong to void
+  fd = fopen p_crispr 0 len p_crispr 0 0
+  if lt fd long 0
+    exit 13
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  if eq r0 0
+    exit 13
+  end
+  gcnt = parse_crispr_header
+  tr_rows = ulong 0
+  ho_skip = ulong 0
+  while eq rdr_next_line 1 bound 2048
+    n = get g_llen 0
+    i = ulong 0
+    while lt i n bound 64
+      if eq get g_line i uchar 44
+        break
+      end
+      i = add i 1
+    end
+    mi = mht_find 0 i
+    if ge mi 0
+      umi = ulong mi
+      sp = get g_msplit umi
+      ok = guard_train_only sp neg_leak
+      if eq ok 1
+        tr_rows = add tr_rows 1
+        if lt i n
+          accum_crispr_row get g_mcoh umi gcnt add i 1
+        end
+      else
+        ho_skip = add ho_skip 1
+      end
+    end
+  end
+  cl = fclose int fd
+  put g_cnts 0 tr_rows
+  put g_cnts 1 ho_skip
+end
+
+fn finalize_gene_means to void
+  gcnt = get g_gcnt 0
+  g = ulong 0
+  while lt g gcnt bound 20480
+    cp = get g_c_pdac g
+    if gt cp uint 0
+      put g_m_pdac g int div get g_s_pdac g long cp
+    else
+      put g_m_pdac g NA_Q16
+    end
+    cg = get g_c_gbm g
+    if gt cg uint 0
+      put g_m_gbm g int div get g_s_gbm g long cg
+    else
+      put g_m_gbm g NA_Q16
+    end
+    ck = get g_c_kns g
+    if gt ck uint 0
+      put g_m_kns g int div get g_s_kns g long ck
+    else
+      put g_m_kns g NA_Q16
+    end
+    cr = get g_c_ref g
+    if gt cr uint 0
+      put g_m_ref g int div get g_s_ref g long cr
+    else
+      put g_m_ref g NA_Q16
+    end
+    g = add g 1
+  end
+end
+
+fn get_coh_mean coh ulong g ulong to int
+  if eq coh 0
+    ret get g_m_pdac g
+  end
+  if eq coh 1
+    ret get g_m_gbm g
+  end
+  ret get g_m_kns g
+end
+
+fn get_coh_cnt coh ulong g ulong to uint
+  if eq coh 0
+    ret get g_c_pdac g
+  end
+  if eq coh 1
+    ret get g_c_gbm g
+  end
+  ret get g_c_kns g
+end
+
+note ==== Step 3: Select Tracked Genes & Run Pass 2 Co-Essentiality Correlation ====
+
+fn track_add gid ulong kind_bit ulong to void
+  cur = get g_col2trk gid
+  if ge cur 0
+    u = ulong cur
+    put g_trkkind u or get g_trkkind u kind_bit
+    ret
+  end
+  tc = get g_trkcnt 0
+  if ge tc MAX_TRACK
+    ret
+  end
+  put g_col2trk gid int tc
+  put g_trkgid tc gid
+  put g_trkkind tc kind_bit
+  put g_trkcnt 0 add tc 1
+end
+
+fn select_tracked_genes to void
+  gcnt = get g_gcnt 0
+  i = ulong 0
+  while lt i gcnt bound 20480
+    put g_col2trk i int -1
+    i = add i 1
+  end
+  put g_trkcnt 0 ulong 0
+
+  note 1) Add all v1 panel genes present in CRISPR (up to 128)
+  g = ulong 0
+  while lt g gcnt bound 20480
+    if eq get g_gv1 g uchar 1
+      track_add g ulong 1
+    end
+    g = add g 1
+  end
+
+  note 2) For each anchor cohort (0=PDAC, 1=GBM, 2=KRAS_NSCLC), find all selective non-pan-essential genes
+  note    and add top 40 non-v1 selective survival genes to Pass 2 correlation tracker
+  coh = ulong 0
+  while lt coh 3 bound 6
+    k = ulong 0
+    while lt k 40 bound 44
+      put g_top_id k ulong 999999
+      put g_top_sc k long 0
+      k = add k 1
+    end
+    nsel = ulong 0
+    nsel_v1 = ulong 0
+    wt_tot = long 0
+    wt_v1d = long 0
+    g = ulong 0
+    while lt g gcnt bound 20480
+      mc = get_coh_mean coh g
+      mr = get g_m_ref g
+      cc = get_coh_cnt coh g
+      cr = get g_c_ref g
+      ok = ulong 0
+      if ne mc NA_Q16
+        if ne mr NA_Q16
+          if ge cc uint 15
+            if ge cr uint 200
+              if le mc int -16384
+                if gt mr int -42598
+                  sel = sub long mc long mr
+                  if le sel long -9830
+                    ok = ulong 1
+                    w = neg sel
+                    nsel = add nsel 1
+                    wt_tot = add wt_tot w
+                    put g_g_sel add mul coh MAX_GENES_ALL g uchar 1
+                    if eq get g_gv1 g uchar 1
+                      nsel_v1 = add nsel_v1 1
+                      wt_v1d = add wt_v1d w
+                    else
+                      note Insert into top-40 non-v1 selective list for Pass 2 co-essentiality clustering
+                      pos = ulong 40
+                      while gt pos 0 bound 44
+                        if le w get g_top_sc sub pos 1
+                          break
+                        end
+                        if lt pos 40
+                          put g_top_sc pos get g_top_sc sub pos 1
+                          put g_top_id pos get g_top_id sub pos 1
+                        end
+                        pos = sub pos 1
+                      end
+                      if lt pos 40
+                        put g_top_sc pos w
+                        put g_top_id pos g
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      g = add g 1
+    end
+    put g_nsel_tot coh nsel
+    put g_nsel_v1 coh nsel_v1
+    put g_wt_tot coh wt_tot
+    put g_wt_v1dir coh wt_v1d
+
+    kbit = shl ulong 2 coh
+    k = ulong 0
+    while lt k 40 bound 44
+      gid = get g_top_id k
+      if lt gid gcnt
+        track_add gid kbit
+      end
+      k = add k 1
+    end
+    coh = add coh 1
+  end
+end
+
+fn run_crispr_pass2 to void
+  fd = fopen p_crispr 0 len p_crispr 0 0
+  if lt fd long 0
+    exit 14
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  gcnt = get g_gcnt 0
+  tr = ulong 0
+  while eq rdr_next_line 1 bound 2048
+    n = get g_llen 0
+    i = ulong 0
+    while lt i n bound 64
+      if eq get g_line i uchar 44
+        break
+      end
+      i = add i 1
+    end
+    mi = mht_find 0 i
+    if ge mi 0
+      umi = ulong mi
+      if eq get g_msplit umi uint 0
+        if lt tr MAX_TROWS
+          base = mul tr MAX_TRACK
+          k = ulong 0
+          while lt k MAX_TRACK bound 260
+            put g_mat add base k NA_Q16
+            k = add k 1
+          end
+          if lt i n
+            i = add i 1
+            g = ulong 0
+            while lt g gcnt bound 20480
+              st = i
+              while lt i n bound 64
+                if eq get g_line i uchar 44
+                  break
+                end
+                i = add i 1
+              end
+              ti = get g_col2trk g
+              if ge ti 0
+                put g_mat add base ulong ti parse_q16 st sub i st
+              end
+              g = add g 1
+              if ge i n
+                break
+              end
+              i = add i 1
+            end
+          end
+          tr = add tr 1
+        end
+      end
+    end
+  end
+  cl = fclose int fd
+  put g_trowcnt 0 tr
+
+  note Compute column means across train CRISPR rows
+  tc = get g_trkcnt 0
+  t = ulong 0
+  while lt t tc bound 260
+    s = long 0
+    c = long 0
+    r = ulong 0
+    while lt r tr bound 1300
+      v = get g_mat add mul r MAX_TRACK t
+      if ne v NA_Q16
+        s = add s long v
+        c = add c 1
+      end
+      r = add r 1
+    end
+    if gt c 0
+      put g_trkmean t div s c
+    else
+      put g_trkmean t long 0
+    end
+    t = add t 1
+  end
+end
+
+note Exact integer Q16 Pearson correlation between tracked columns a and b across all train CRISPR rows
+fn pearson_q16 a ulong b ulong to int
+  tr = get g_trowcnt 0
+  ma = get g_trkmean a
+  mb = get g_trkmean b
+  sxy = long 0
+  sx2 = long 0
+  sy2 = long 0
+  cnt = ulong 0
+  r = ulong 0
+  while lt r tr bound 1300
+    base = mul r MAX_TRACK
+    va = get g_mat add base a
+    vb = get g_mat add base b
+    if ne va NA_Q16
+      if ne vb NA_Q16
+        da = div sub long va ma 16
+        db = div sub long vb mb 16
+        sxy = add sxy mul da db
+        sx2 = add sx2 mul da da
+        sy2 = add sy2 mul db db
+        cnt = add cnt 1
+      end
+    end
+    r = add r 1
+  end
+  if lt cnt 30
+    ret int 0
+  end
+  if le sx2 0
+    ret int 0
+  end
+  if le sy2 0
+    ret int 0
+  end
+  rx = isqrt64 ulong sx2
+  ry = isqrt64 ulong sy2
+  den = mul rx ry
+  if eq den 0
+    ret int 0
+  end
+  rq = div mul sxy Q16 long den
+  if gt rq Q16
+    ret int 65536
+  end
+  if lt rq neg Q16
+    ret int -65536
+  end
+  ret int rq
+end
+
+fn abs_i32 x int to int
+  if lt x int 0
+    ret neg x
+  end
+  ret x
+end
+
+fn extract_modules_and_delta_bypass to void
+  tc = get g_trkcnt 0
+  note Compute max |r| from every tracked non-v1 gene to ANY tracked v1 panel gene
+  a = ulong 0
+  while lt a tc bound 260
+    put g_trkmaxv a int 0
+    put g_trkbstv a int -1
+    if eq and get g_trkkind a ulong 1 ulong 0
+      mx = int 0
+      bi = int -1
+      b = ulong 0
+      while lt b tc bound 260
+        if ne and get g_trkkind b ulong 1 ulong 0
+          rq = abs_i32 pearson_q16 a b
+          if gt rq mx
+            mx = rq
+            bi = int get g_trkgid b
+          end
+        end
+        b = add b 1
+      end
+      put g_trkmaxv a mx
+      put g_trkbstv a bi
+    end
+    a = add a 1
+  end
+
+  note For each cohort, extract top 5 non-redundant co-essentiality modules beyond v1 (|r_v1| < 0.40 -> 26214)
+  coh = ulong 0
+  while lt coh 3 bound 6
+    kbit = shl ulong 2 coh
+    i = ulong 0
+    while lt i tc bound 260
+      put g_trkmrk i uchar 0
+      i = add i 1
+    end
+    wt_coess_v1 = get g_wt_v1dir coh
+    note Credit any tracked candidate strongly correlated with v1 (|r_v1| >= 0.40) to v1_coess_weight
+    a = ulong 0
+    while lt a tc bound 260
+      if ne and get g_trkkind a kbit ulong 0
+        if ge get g_trkmaxv a int 26214
+          gid = get g_trkgid a
+          sel = sub long get_coh_mean coh gid long get g_m_ref gid
+          if lt sel 0
+            wt_coess_v1 = add wt_coess_v1 neg sel
+          end
+          put g_trkmrk a uchar 1
+        end
+      end
+      a = add a 1
+    end
+    put g_wt_v1co coh wt_coess_v1
+
+    m_found = ulong 0
+    wt_v2_new = long 0
+    while lt m_found 5 bound 8
+      note Pick highest-selectivity unused non-v1 candidate for this cohort (prefer strong Chronos <= -0.40)
+      best_a = ulong 9999
+      best_w = long 0
+      a = ulong 0
+      while lt a tc bound 260
+        if ne and get g_trkkind a kbit ulong 0
+          if eq get g_trkmrk a uchar 0
+            gid = get g_trkgid a
+            cm = get_coh_mean coh gid
+            if le cm int -26214
+              w = neg sub long cm long get g_m_ref gid
+              if gt w best_w
+                best_w = w
+                best_a = a
+              end
+            end
+          end
+        end
+        a = add a 1
+      end
+      if ge best_a tc
+        a = ulong 0
+        while lt a tc bound 260
+          if ne and get g_trkkind a kbit ulong 0
+            if eq get g_trkmrk a uchar 0
+              gid = get g_trkgid a
+              w = neg sub long get_coh_mean coh gid long get g_m_ref gid
+              if gt w best_w
+                best_w = w
+                best_a = a
+              end
+            end
+          end
+          a = add a 1
+        end
+      end
+      if ge best_a tc
+        break
+      end
+      put g_trkmrk best_a uchar 1
+      mod_wt = best_w
+
+      note Find top 3 co-essential non-v1 partner genes (highest positive Pearson r >= 0.15)
+      p1 = ulong 999999
+      p2 = ulong 999999
+      p3 = ulong 999999
+      r1 = int 0
+      r2 = int 0
+      r3 = int 0
+      t1 = ulong 9999
+      t2 = ulong 9999
+      t3 = ulong 9999
+      b = ulong 0
+      while lt b tc bound 260
+        if ne b best_a
+          if eq and get g_trkkind b ulong 1 ulong 0
+            if eq get g_trkmrk b uchar 0
+              rq = pearson_q16 best_a b
+              if ge rq int 9830
+                if gt rq r1
+                  p3 = p2
+                  r3 = r2
+                  t3 = t2
+                  p2 = p1
+                  r2 = r1
+                  t2 = t1
+                  p1 = get g_trkgid b
+                  r1 = rq
+                  t1 = b
+                else
+                  if gt rq r2
+                    p3 = p2
+                    r3 = r2
+                    t3 = t2
+                    p2 = get g_trkgid b
+                    r2 = rq
+                    t2 = b
+                  else
+                    if gt rq r3
+                      p3 = get g_trkgid b
+                      r3 = rq
+                      t3 = b
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+        b = add b 1
+      end
+
+      note Mark all emitted co-essential partners (r >= 0.15 -> 9830) as absorbed so modules are strictly disjoint
+      if lt t1 tc
+        put g_trkmrk t1 uchar 1
+        if ne and get g_trkkind t1 kbit ulong 0
+          mod_wt = add mod_wt neg sub long get_coh_mean coh p1 long get g_m_ref p1
+        end
+      end
+      if lt t2 tc
+        put g_trkmrk t2 uchar 1
+        if ne and get g_trkkind t2 kbit ulong 0
+          mod_wt = add mod_wt neg sub long get_coh_mean coh p2 long get g_m_ref p2
+        end
+      end
+      if lt t3 tc
+        put g_trkmrk t3 uchar 1
+        if ne and get g_trkkind t3 kbit ulong 0
+          mod_wt = add mod_wt neg sub long get_coh_mean coh p3 long get g_m_ref p3
+        end
+      end
+
+      slot = add mul coh 5 m_found
+      put g_modseed slot best_a
+      put g_modp1 slot p1
+      put g_modp2 slot p2
+      put g_modp3 slot p3
+      put g_modr1 slot r1
+      put g_modr2 slot r2
+      put g_modr3 slot r3
+      put g_modwt slot mod_wt
+      wt_v2_new = add wt_v2_new mod_wt
+      m_found = add m_found 1
+    end
+
+    put g_modcnt coh m_found
+    put g_wt_v2mod coh wt_v2_new
+    wt_tot = get g_wt_tot coh
+    if gt wt_tot 0
+      rem1 = sub wt_tot wt_coess_v1
+      if lt rem1 0
+        rem1 = long 0
+      end
+      rem2 = sub rem1 wt_v2_new
+      if lt rem2 0
+        rem2 = long 0
+      end
+      put g_db_v1q coh div mul rem1 Q16 wt_tot
+      put g_db_v2q coh div mul rem2 Q16 wt_tot
+    else
+      put g_db_v1q coh Q16
+      put g_db_v2q coh Q16
+    end
+    coh = add coh 1
+  end
+end
+
+note ==== Step 4: CRIT-05 Drug Selectivity & Collateral-Hit Audit (Training Split ONLY) ====
+
+fn drug_prim_coh did ulong to ulong
+  if le did 4
+    ret ulong 0
+  end
+  if le did 8
+    ret ulong 1
+  end
+  if eq did 12
+    ret ulong 1
+  end
+  if eq did 13
+    ret ulong 1
+  end
+  if eq did 14
+    ret ulong 1
+  end
+  ret ulong 2
+end
+
+fn ob_drug_name fd int did ulong to void
+  if eq did 0
+    ob_str fd view dn0
+    ret
+  end
+  if eq did 1
+    ob_str fd view dn1
+    ret
+  end
+  if eq did 2
+    ob_str fd view dn2
+    ret
+  end
+  if eq did 3
+    ob_str fd view dn3
+    ret
+  end
+  if eq did 4
+    ob_str fd view dn4
+    ret
+  end
+  if eq did 5
+    ob_str fd view dn5
+    ret
+  end
+  if eq did 6
+    ob_str fd view dn6
+    ret
+  end
+  if eq did 7
+    ob_str fd view dn7
+    ret
+  end
+  if eq did 8
+    ob_str fd view dn8
+    ret
+  end
+  if eq did 9
+    ob_str fd view dn9
+    ret
+  end
+  if eq did 10
+    ob_str fd view dn10
+    ret
+  end
+  if eq did 11
+    ob_str fd view dn11
+    ret
+  end
+  if eq did 12
+    ob_str fd view dn12
+    ret
+  end
+  if eq did 13
+    ob_str fd view dn13
+    ret
+  end
+  if eq did 14
+    ob_str fd view dn14
+    ret
+  end
+  ob_str fd view dn15
+end
+
+fn vbuf_eq_ci pos ulong s view uchar * to bool
+  n = len s
+  i = ulong 0
+  while lt i n bound 40
+    c = v_u8 add pos i
+    if eq c uchar 0
+      ret false
+    end
+    if ne to_upper c to_upper get s i
+      ret false
+    end
+    i = add i 1
+  end
+  if lt n 32
+    if ne v_u8 add pos n uchar 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn line_eq_ci off ulong slen ulong s view uchar * to bool
+  if ne slen len s
+    ret false
+  end
+  i = ulong 0
+  while lt i slen bound 40
+    if ne to_upper get g_line add off i to_upper get s i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn match_drug_in_vbuf pos ulong to int
+  if vbuf_eq_ci pos view dn0
+    ret int 0
+  end
+  if vbuf_eq_ci pos view dn1
+    ret int 1
+  end
+  if vbuf_eq_ci pos view dn2
+    ret int 2
+  end
+  if vbuf_eq_ci pos view dn3
+    ret int 3
+  end
+  if vbuf_eq_ci pos view dn4
+    ret int 4
+  end
+  if vbuf_eq_ci pos view dn5
+    ret int 5
+  end
+  if vbuf_eq_ci pos view dn6
+    ret int 6
+  end
+  if vbuf_eq_ci pos view dn7
+    ret int 7
+  end
+  if vbuf_eq_ci pos view dn8
+    ret int 8
+  end
+  if vbuf_eq_ci pos view dn9
+    ret int 9
+  end
+  if vbuf_eq_ci pos view dn10
+    ret int 10
+  end
+  if vbuf_eq_ci pos view dn11
+    ret int 11
+  end
+  if vbuf_eq_ci pos view dn12
+    ret int 12
+  end
+  if vbuf_eq_ci pos view dn13
+    ret int 13
+  end
+  if vbuf_eq_ci pos view dn14
+    ret int 14
+  end
+  if vbuf_eq_ci pos view dn15
+    ret int 15
+  end
+  ret int -1
+end
+
+fn match_drug_in_line off ulong slen ulong to int
+  if line_eq_ci off slen view dn0
+    ret int 0
+  end
+  if line_eq_ci off slen view dn1
+    ret int 1
+  end
+  if line_eq_ci off slen view dn2
+    ret int 2
+  end
+  if line_eq_ci off slen view dn3
+    ret int 3
+  end
+  if line_eq_ci off slen view dn4
+    ret int 4
+  end
+  if line_eq_ci off slen view dn5
+    ret int 5
+  end
+  if line_eq_ci off slen view dn6
+    ret int 6
+  end
+  if line_eq_ci off slen view dn7
+    ret int 7
+  end
+  if line_eq_ci off slen view dn8
+    ret int 8
+  end
+  if line_eq_ci off slen view dn9
+    ret int 9
+  end
+  if line_eq_ci off slen view dn10
+    ret int 10
+  end
+  if line_eq_ci off slen view dn11
+    ret int 11
+  end
+  if line_eq_ci off slen view dn12
+    ret int 12
+  end
+  if line_eq_ci off slen view dn13
+    ret int 13
+  end
+  if line_eq_ci off slen view dn14
+    ret int 14
+  end
+  if line_eq_ci off slen view dn15
+    ret int 15
+  end
+  ret int -1
+end
+
+fn audit_prism_drug_selectivity to void
+  i = ulong 0
+  while lt i 16 bound 20
+    put g_dp_idx i int -1
+    put g_d_wgid i int -1
+    put g_d_wref i int 65536
+    put g_d_wleth i ulong 0
+    put g_d_ntgt i ulong 0
+    i = add i 1
+  end
+
+  pdc = get g_dim 3
+  prc = get g_dim 2
+  off_prow = get g_off 2
+  off_pdrug = get g_off 3
+  off_plfc = get g_off 4
+
+  note Match each of the 16 drugs to its PRISM drug table index in obio_cohort.bin
+  d = ulong 0
+  while lt d pdc bound 5200
+    po = add off_pdrug mul d 64
+    did = match_drug_in_vbuf po
+    if ge did 0
+      ud = ulong did
+      if lt get g_dp_idx ud 0
+        put g_dp_idx ud int d
+      end
+    end
+    d = add d 1
+  end
+
+  note Compute training-only (SPLIT_TRAIN=0) PRISM viability in primary cohort vs REF_OTHER lines
+  ud = ulong 0
+  while lt ud 16 bound 20
+    pidx = get g_dp_idx ud
+    if ge pidx 0
+      up = ulong pidx
+      pcoh = add uint drug_prim_coh ud uint 1
+      sc = long 0
+      nc = ulong 0
+      sr = long 0
+      nr = ulong 0
+      rk = ulong 0
+      r = ulong 0
+      while lt r prc bound 700
+        mid = v_u32 add off_prow mul r 4
+        if lt ulong mid get g_mcnt 0
+          umi = ulong mid
+          if eq get g_msplit umi uint 0
+            lfc = v_i32 add off_plfc mul add mul r pdc up 4
+            if ne lfc NA_Q16
+              mcoh = get g_mcoh umi
+              if eq mcoh pcoh
+                sc = add sc long lfc
+                nc = add nc 1
+              else
+                if eq mcoh uint 5
+                  sr = add sr long lfc
+                  nr = add nr 1
+                  if le lfc int -65536
+                    rk = add rk 1
+                  end
+                end
+              end
+            end
+          end
+        end
+        r = add r 1
+      end
+      if gt nc 0
+        put g_d_c_lfc ud div sc long nc
+      end
+      put g_d_c_n ud nc
+      if gt nr 0
+        put g_d_r_lfc ud div sr long nr
+      end
+      put g_d_r_n ud nr
+      put g_d_r_kill ud rk
+    end
+    ud = add ud 1
+  end
+
+  note Parse data/raw/prism_primary_treatment_info.csv to map EVERY drug's full target list
+  note against ALL ~18,000 protein-coding genes (catching TUBB, TOP2A, PSMB5, HDAC3, etc.!)
+  fd = fopen p_ptrt 0 len p_ptrt 0 0
+  if lt fd long 0
+    exit 15
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  while eq rdr_next_line 1 bound 8192
+    fc = split_csv_small 12
+    if ge fc 7
+      did = match_drug_in_line get g_fpos 2 get g_flen 2
+      if ge did 0
+        ud = ulong did
+        if eq get g_d_ntgt ud 0
+          toff = get g_fpos 6
+          tlen = get g_flen 6
+          p = ulong 0
+          nt = ulong 0
+          while lt p tlen bound 2048
+            while lt p tlen bound 2048
+              c = get g_line add toff p
+              if ne c uchar 32
+                if ne c uchar 44
+                  if ne c uchar 59
+                    break
+                  end
+                end
+              end
+              p = add p 1
+            end
+            st = p
+            while lt p tlen bound 2048
+              c = get g_line add toff p
+              if eq c uchar 32
+                break
+              end
+              if eq c uchar 44
+                break
+              end
+              if eq c uchar 59
+                break
+              end
+              p = add p 1
+            end
+            if gt p st
+              gid = ght_find_line add toff st sub p st
+              if ge gid 0
+                ug = ulong gid
+                nt = add nt 1
+                mr = get g_m_ref ug
+                if ne mr NA_Q16
+                  if lt mr get g_d_wref ud
+                    put g_d_wref ud mr
+                    put g_d_wgid ud gid
+                    cr = get g_c_ref ug
+                    if gt cr uint 0
+                      put g_d_wleth ud div mul ulong get g_r_leth ug 10000 ulong cr
+                    end
+                  end
+                end
+              end
+            end
+          end
+          put g_d_ntgt ud nt
+        end
+      end
+    end
+  end
+  cl = fclose int fd
+
+  note Classify every drug's empirical collateral risk strictly from DepMap/PRISM training bounds
+  pan_m3 = ulong 0
+  ud = ulong 0
+  while lt ud 16 bound 20
+    clfc = get g_d_c_lfc ud
+    rlfc = get g_d_r_lfc ud
+    sel = sub clfc rlfc
+    nr = get g_d_r_n ud
+    rk = get g_d_r_kill ud
+    kpct = ulong 0
+    if gt nr 0
+      kpct = div mul rk 10000 nr
+    end
+    wref = get g_d_wref ud
+    risk = ulong 3
+    note 0=PAN_ESSENTIAL_COLLATERAL_HIGH, 1=MODERATE_COLLATERAL_RISK, 2=LINEAGE_SELECTIVE_EMPIRICAL, 3=LOW_POTENCY_OR_NARROW_WINDOW
+    is_pan = ulong 0
+    if le rlfc long -98304
+      if ge sel long -16384
+        is_pan = ulong 1
+      end
+    end
+    if le wref int -49152
+      if ge kpct 5000
+        is_pan = ulong 1
+      end
+    end
+    if ge kpct 7500
+      if ge sel long -16384
+        is_pan = ulong 1
+      end
+    end
+  if eq is_pan 1
+      risk = ulong 0
+      if or lt ud 10 or eq ud 13 eq ud 15
+        pan_m3 = add pan_m3 1
+      end
+    else
+      if le sel long -26214
+        if le clfc long -32768
+          if gt wref int -49152
+            risk = ulong 2
+          else
+            risk = ulong 1
+          end
+        else
+          risk = ulong 3
+        end
+      else
+        if le rlfc long -49152
+          risk = ulong 1
+        else
+          if ge kpct 3000
+            risk = ulong 1
+          else
+            if le wref int -32768
+              risk = ulong 1
+            else
+              risk = ulong 3
+            end
+          end
+        end
+      end
+    end
+    put g_d_risk ud risk
+    ud = add ud 1
+  end
+  put g_cnts 2 pan_m3
+end
+
+note Guard rejecting false healthy-cell selectivity claims on pan-essential small molecules
+fn check_selectivity_claim drug_id ulong claim_spares_healthy ulong to void
+  if eq claim_spares_healthy 1
+    r = get g_d_risk drug_id
+    if eq r 0
+      wr_str view m_neg_sel
+      exit 63
+    end
+  end
+end
+
+note ==== Step 5: Emit Machine-Readable TSV Reports ====
+
+fn ob_coh_name fd int coh ulong to void
+  if eq coh 0
+    ob_str fd view t_pdac
+    ret
+  end
+  if eq coh 1
+    ob_str fd view t_gbm
+    ret
+  end
+  ob_str fd view t_kns
+end
+
+fn write_modules_tsv to void
+  fd = fopen p_out_mod 0 len p_out_mod 577 420
+  if lt fd long 0
+    exit 40
+  end
+  f = int fd
+  ob_str f view t_m_hdr
+  ob_str f view t_m_s1
+  ob_str f view t_m_c1
+
+  gcnt = get g_gcnt 0
+  tr = get g_cnts 0
+  ho = get g_cnts 1
+  coh = ulong 0
+  while lt coh 3 bound 6
+    ob_coh_name f coh
+    ob_str f view t_tab
+    ob_u64 f gcnt
+    ob_str f view t_tab
+    ob_u64 f tr
+    ob_str f view t_tab
+    ob_u64 f ho
+    ob_str f view t_tab
+    ob_u64 f get g_nsel_tot coh
+    ob_str f view t_tab
+    ob_u64 f get g_nsel_v1 coh
+    ob_str f view t_tab
+    ob_i64 f get g_wt_v1dir coh
+    ob_str f view t_tab
+    ob_i64 f get g_wt_v1co coh
+    ob_str f view t_tab
+    ob_i64 f get g_wt_v2mod coh
+    ob_str f view t_tab
+    ob_i64 f get g_wt_tot coh
+    ob_str f view t_tab
+    db1 = get g_db_v1q coh
+    ob_i64 f db1
+    ob_str f view t_tab
+    ob_i64 f div mul db1 10000 Q16
+    ob_str f view t_tab
+    db2 = get g_db_v2q coh
+    ob_i64 f db2
+    ob_str f view t_tab
+    ob_i64 f div mul db2 10000 Q16
+    ob_str f view t_tab
+    ob_u64 f ulong 0
+    ob_str f view t_nl
+    coh = add coh 1
+  end
+
+  ob_str f view t_m_s2
+  ob_str f view t_m_c2
+  coh = ulong 0
+  while lt coh 3 bound 6
+    mc = get g_modcnt coh
+    m = ulong 0
+    while lt m mc bound 8
+      slot = add mul coh 5 m
+      sa = get g_modseed slot
+      sgid = get g_trkgid sa
+      ob_coh_name f coh
+      ob_str f view t_tab
+      ob_u64 f add m 1
+      ob_str f view t_tab
+      ob_gsym f sgid
+      ob_str f view t_tab
+      ob_gsym f get g_modp1 slot
+      ob_str f view t_tab
+      ob_i64 f long get g_modr1 slot
+      ob_str f view t_tab
+      ob_gsym f get g_modp2 slot
+      ob_str f view t_tab
+      ob_i64 f long get g_modr2 slot
+      ob_str f view t_tab
+      ob_gsym f get g_modp3 slot
+      ob_str f view t_tab
+      ob_i64 f long get g_modr3 slot
+      ob_str f view t_tab
+      cm = get_coh_mean coh sgid
+      rm = get g_m_ref sgid
+      ob_i64 f long cm
+      ob_str f view t_tab
+      ob_i64 f long rm
+      ob_str f view t_tab
+      ob_i64 f sub long cm long rm
+      ob_str f view t_tab
+      ob_i64 f long get g_trkmaxv sa
+      ob_str f view t_tab
+      bv = get g_trkbstv sa
+      if ge bv 0
+        ob_gsym f ulong bv
+      else
+        ob_str f view t_dash
+      end
+      ob_str f view t_tab
+      ob_i64 f get g_modwt slot
+      ob_str f view t_tab
+      ob_str f view t_m_new
+      ob_str f view t_nl
+      m = add m 1
+    end
+    coh = add coh 1
+  end
+
+  ob_flush f
+  cl = fclose f
+end
+
+fn emit_bench_gene f int sym view uchar * to void
+  gid = ght_find_text sym
+  if lt gid 0
+    ret
+  end
+  ug = ulong gid
+  mp = get g_m_pdac ug
+  mg = get g_m_gbm ug
+  mk = get g_m_kns ug
+  mr = get g_m_ref ug
+  cr = get g_c_ref ug
+  lpct = ulong 0
+  if gt cr uint 0
+    lpct = div mul ulong get g_r_leth ug 10000 ulong cr
+  end
+  sp = sub long mp long mr
+  sg = sub long mg long mr
+  sk = sub long mk long mr
+  bc = ulong 0
+  bs = sp
+  if lt sg bs
+    bc = ulong 1
+    bs = sg
+  end
+  if lt sk bs
+    bc = ulong 2
+    bs = sk
+  end
+  ob_str f sym
+  ob_str f view t_tab
+  ob_u64 f ulong get g_gv1 ug
+  ob_str f view t_tab
+  ob_i64 f long mp
+  ob_str f view t_tab
+  ob_i64 f long mg
+  ob_str f view t_tab
+  ob_i64 f long mk
+  ob_str f view t_tab
+  ob_i64 f long mr
+  ob_str f view t_tab
+  ob_u64 f lpct
+  ob_str f view t_tab
+  ob_coh_name f bc
+  ob_str f view t_tab
+  ob_i64 f bs
+  ob_str f view t_tab
+  if le mr int -49152
+    ob_str f view t_g_pan
+  else
+    if le bs long -26214
+      ob_str f view t_g_drv
+    else
+      if le mr int -26214
+        ob_str f view t_g_mod
+      else
+        ob_str f view t_g_non
+      end
+    end
+  end
+  ob_str f view t_tab
+  ob_str f view t_ev_emp
+  ob_str f view t_nl
+end
+
+fn write_selectivity_tsv to void
+  fd = fopen p_out_sel 0 len p_out_sel 577 420
+  if lt fd long 0
+    exit 40
+  end
+  f = int fd
+  ob_str f view t_s_hdr
+  ob_str f view t_s_s1
+  ob_str f view t_s_c1
+
+  emit_bench_gene f view bg0
+  emit_bench_gene f view bg1
+  emit_bench_gene f view bg2
+  emit_bench_gene f view bg3
+  emit_bench_gene f view bg4
+  emit_bench_gene f view bg5
+  emit_bench_gene f view bg6
+  emit_bench_gene f view bg7
+  emit_bench_gene f view bg8
+  emit_bench_gene f view bg9
+  emit_bench_gene f view bg10
+  emit_bench_gene f view bg11
+  emit_bench_gene f view bg12
+  emit_bench_gene f view bg13
+  emit_bench_gene f view bg14
+  emit_bench_gene f view bg15
+
+  ob_str f view t_s_s2
+  ob_str f view t_s_c2
+
+  ud = ulong 0
+  while lt ud 16 bound 20
+    ob_drug_name f ud
+    ob_str f view t_tab
+    if or lt ud 10 or eq ud 13 eq ud 15
+      ob_str f view t_src_m3
+    else
+      ob_str f view t_src_cmp
+    end
+    ob_str f view t_tab
+    ob_coh_name f drug_prim_coh ud
+    ob_str f view t_tab
+    ob_u64 f get g_d_c_n ud
+    ob_str f view t_tab
+    nr = get g_d_r_n ud
+    ob_u64 f nr
+    ob_str f view t_tab
+    clfc = get g_d_c_lfc ud
+    rlfc = get g_d_r_lfc ud
+    ob_i64 f clfc
+    ob_str f view t_tab
+    ob_i64 f rlfc
+    ob_str f view t_tab
+    ob_i64 f sub clfc rlfc
+    ob_str f view t_tab
+    kpct = ulong 0
+    if gt nr 0
+      kpct = div mul get g_d_r_kill ud 10000 nr
+    end
+    ob_u64 f kpct
+    ob_str f view t_tab
+    ob_u64 f get g_d_ntgt ud
+    ob_str f view t_tab
+    wg = get g_d_wgid ud
+    if ge wg 0
+      ob_gsym f ulong wg
+      ob_str f view t_tab
+      ob_i64 f long get g_d_wref ud
+      ob_str f view t_tab
+      ob_u64 f get g_d_wleth ud
+    else
+      ob_str f view t_dash
+      ob_str f view t_tab
+      ob_i64 f long 0
+      ob_str f view t_tab
+      ob_u64 f ulong 0
+    end
+    ob_str f view t_tab
+    rk = get g_d_risk ud
+    if eq rk 0
+      ob_str f view t_cls_pan
+    else
+      if eq rk 1
+        ob_str f view t_cls_mod
+      else
+        if eq rk 2
+          ob_str f view t_cls_sel
+        else
+          ob_str f view t_cls_nar
+        end
+      end
+    end
+    ob_str f view t_tab
+    ob_str f view t_ev_emp
+    ob_str f view t_tab
+    ob_str f view t_and_unv
+    ob_str f view t_tab
+    ob_u64 f ulong 0
+    ob_str f view t_nl
+    ud = add ud 1
+  end
+
+  ob_flush f
+  cl = fclose f
+end
+
+fn main to int
+  neg_leak = ulong 0
+  neg_sel = ulong 0
+  if ge argcnt long 2
+    al = argread 1 g_arg 0 64
+    if gt al long 0
+      if arg_eq ulong al view f_neg_leak
+        neg_leak = ulong 1
+      end
+      if arg_eq ulong al view f_neg_sel
+        neg_sel = ulong 1
+      end
+    end
+  end
+
+  load_vault
+  run_crispr_pass1 neg_leak
+  finalize_gene_means
+  select_tracked_genes
+  run_crispr_pass2
+  extract_modules_and_delta_bypass
+  audit_prism_drug_selectivity
+
+  note Negative control: reject false healthy-cell selectivity claim on pan-essential romidepsin (id=1)
+  if eq neg_sel 1
+    check_selectivity_claim ulong 1 ulong 1
+    ret 1
+  end
+
+  write_modules_tsv
+  write_selectivity_tsv
+
+  wr_str view m_pass0
+  wr_u64 get g_gcnt 0
+  wr_str view m_pass1
+  wr_u64 get g_cnts 0
+  wr_str view m_pass2
+  wr_u64 get g_cnts 1
+  wr_str view m_pass3
+  wr_u64 ulong div mul get g_db_v1q 0 10000 Q16
+  wr_str view m_pass4
+  wr_u64 ulong div mul get g_db_v1q 1 10000 Q16
+  wr_str view m_pass5
+  wr_u64 ulong div mul get g_db_v1q 2 10000 Q16
+  wr_str view m_pass6
+  wr_u64 get g_cnts 2
+  wr_str view m_pass7
+  ret 0
+end

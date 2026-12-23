@@ -1,0 +1,1126 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note resir_omtn.om: Pure Seeded-OM-2 Authenticated Encrypted Point-to-Point Transport (OMTN01 v1 + Zero-Trust Silicon Mesh).
+note Composed after seed/ng/sha256.om ONLY (AGENTS.md s2 compliant).
+note 100% portable: compiles cleanly on Spark Linux AArch64, x86linux, and a64macos (zero HTTP/TLS/C/sockets).
+note Wire format (OMTN01 v1, 48B LE header + ciphertext + 32B HMAC-SHA256 tag):
+note   [0..7]   "OMTN01\0\0" (8B magic)
+note   [8..9]   version = 1 (u16 LE)
+note   [10..11] payload_kind (u16 LE: 1=ORESSD01, 2=OMCAPS01, 3=OMWT01, 4=RAW, 5=MESH_JOB, 6=MESH_RECEIPT)
+note   [12..15] flags = 0 (u32 LE)
+note   [16..23] epoch (u64 LE)
+note   [24..31] nonce_seq (u64 LE)
+note   [32..39] payload_len (u64 LE)
+note   [40..47] reserved = 0 (u64 LE)
+note   [48..48+payload_len) ciphertext = plaintext XOR SHA-256-CTR(k_enc, epoch, nonce_seq)
+note   [48+payload_len..80+payload_len) HMAC-SHA256(k_mac, header[0..48) || ciphertext)
+note MESH_JOB payload (kind=5, "OMJB01\0\0"):
+note   [0..7]="OMJB01\0\0" [8..11]=seed_len [12..15]=policy_len [16..47]=input_sha256 [48..]=seed || policy
+note MESH_RECEIPT payload (kind=6, "OMRC01\0\0"):
+note   [0..7]="OMRC01\0\0" [8..39]=semantic_id [40..71]=input_sha256 [72..103]=output_sha256
+note   [104..111]=elapsed_ns [112..115]=chip_len [116..119]=output_len [120..123]=exit_code [124..127]=0
+note   [128..]=chip_id || output_payload
+note Security: Encrypt-then-MAC, constant-time 32B tag compare, zero plaintext release on auth fail,
+note   monotonic (epoch, nonce_seq) anti-replay, payload-kind & digest verification, exit 77 on any refusal.
+
+const OT_ERR_IO int 70
+const OT_ERR_AUTH int 77
+const OT_HDR_SZ ulong 48
+const OT_TAG_SZ ulong 32
+const OT_MAX_PAY ulong 8388608
+const OT_MAX_FRM ulong 8388688
+const OT_JB_HDR ulong 48
+const OT_RC_HDR ulong 128
+
+global ot_buf uchar 8388688
+global ot_mkey uchar 32
+global ot_kenc uchar 32
+global ot_kmac uchar 32
+global ot_kblk uchar 64
+global ot_ihash uchar 32
+global ot_tmp uchar 128
+global ot_h1 uchar 32
+global ot_h2 uchar 32
+global ot_orig uchar 1024
+global ot_path uchar 4096
+global ot_arg uchar 256
+global ot_num uchar 32
+global ot_hex uchar 64
+global ot_meta ulong 12
+
+text ot_use "usage: resir_omtn <seal|open|inspect|mesh-pack-job|mesh-open-job|mesh-pack-receipt|mesh-verify-receipt|selftest> ...\n"
+text ot_cmd_seal "seal"
+text ot_cmd_open "open"
+text ot_cmd_insp "inspect"
+text ot_cmd_self "selftest"
+text ot_cmd_mjp "mesh-pack-job"
+text ot_cmd_mjo "mesh-open-job"
+text ot_cmd_mrp "mesh-pack-receipt"
+text ot_cmd_mrv "mesh-verify-receipt"
+text ot_k_seed "seed"
+text ot_k_caps "caps"
+text ot_k_wt "wt"
+text ot_k_raw "raw"
+text ot_k_mjob "mesh-job"
+text ot_k_mrcp "mesh-receipt"
+text ot_lbl_enc "OMTN01-ENC-KEY"
+text ot_lbl_mac "OMTN01-MAC-KEY"
+text ot_lbl_ctr "OMTN01-CTR"
+text ot_mag_seed "ORESSD01"
+text ot_mag_caps "OMCAPS01"
+text ot_mag_wt "OMWT01"
+text ot_mag_jb "OMJB01"
+text ot_mag_rc "OMRC01"
+text ot_kat_k "Jefe"
+text ot_kat_m "what do ya want for nothing?"
+text ot_kat_e "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+text ot_e_io "OMTN01_ERR code=70 reason=io_or_args\n"
+text ot_e_auth "OMTN01_VERIFY FAIL code=77 reason=auth_tamper_or_replay\n"
+text ot_ok_seal "OMTN01_SEAL PASS frame_bytes="
+text ot_ok_open "OMTN01_OPEN PASS payload_bytes="
+text ot_ok_insp "OMTN01_INSPECT PASS frame_bytes="
+text ot_ok_mjp "OMTN01_MESH_JOB_PACK PASS frame_bytes="
+text ot_ok_mjo "OMTN01_MESH_JOB_OPEN PASS seed_bytes="
+text ot_ok_mrp "OMTN01_MESH_RECEIPT_PACK PASS frame_bytes="
+text ot_ok_mrv "OMTN01_MESH_RECEIPT_VERIFY PASS out_bytes="
+text ot_ok_self "OMTN01_SELFTEST PASS kat_hmac=PASS roundtrip=PASS tamper_hdr=REFUSED tamper_ct=REFUSED tamper_tag=REFUSED wrong_key=REFUSED replay=REFUSED mesh_job_rcpt=PASS mesh_tamper=REFUSED\n"
+text ot_f_self "OMTN01_SELFTEST FAIL step="
+text ot_s_kind " kind="
+text ot_s_ep " epoch="
+text ot_s_seq " seq="
+text ot_s_pay " payload_bytes="
+text ot_s_tag " tag="
+text ot_s_pol " policy="
+text ot_s_chip " chip="
+text ot_s_ns " elapsed_ns="
+text ot_s_rc " exit="
+text ot_s_in " input_sha256="
+text ot_s_out " output_sha256="
+text ot_nl "\n"
+
+fn ot_wr fd int s view uchar * to void
+  p = ulong 0
+  n = len s
+  while lt p n bound 65536
+    k = write fd s p sub n p
+    if le k 0
+      exit 80
+    end
+    p = add p ulong k
+  end
+end
+
+fn ot_wr_u64 fd int v ulong to void
+  if eq v 0
+    put ot_num 0 uchar 48
+    k = write fd ot_num 0 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put ot_num i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j div i 2 bound 32
+    t = get ot_num j
+    r = sub sub i 1 j
+    put ot_num j get ot_num r
+    put ot_num r t
+    j = add j 1
+  end
+  k = write fd ot_num 0 i
+end
+
+fn ot_fail_io to void
+  ot_wr 2 ot_e_io
+  exit OT_ERR_IO
+end
+
+fn ot_fail_auth to void
+  ot_wr 2 ot_e_auth
+  exit OT_ERR_AUTH
+end
+
+fn ot_arg_eq idx ulong kw view uchar * to bool
+  n = argread idx ot_arg 0 255
+  if ne n long len kw
+    ret false
+  end
+  i = ulong 0
+  while lt i ulong n bound 256
+    if ne get ot_arg i get kw i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn ot_arg_is_dash idx ulong to bool
+  n = argread idx ot_arg 0 255
+  if ne n 1
+    ret false
+  end
+  ret eq get ot_arg 0 45
+end
+
+fn ot_hex_dig c uchar to ulong
+  if and ge c 48 le c 57
+    ret ulong sub c 48
+  end
+  if and ge c 97 le c 102
+    ret add ulong sub c 97 10
+  end
+  if and ge c 65 le c 70
+    ret add ulong sub c 65 10
+  end
+  ot_fail_io
+  ret 0
+end
+
+fn ot_parse_dec idx ulong to ulong
+  k = argread idx ot_arg 0 255
+  if le k 0
+    ot_fail_io
+  end
+  v = ulong 0
+  i = ulong 0
+  while lt i ulong k bound 32
+    c = get ot_arg i
+    if or lt c 48 gt c 57
+      ot_fail_io
+    end
+    v = add mul v 10 ulong sub c 48
+    i = add i 1
+  end
+  ret v
+end
+
+fn ot_parse_hex32 idx ulong dst_sel ulong to void
+  k = argread idx ot_arg 0 255
+  if ne k 64
+    ot_fail_io
+  end
+  for i ulong 32
+    hi = ot_hex_dig get ot_arg mul i 2
+    lo = ot_hex_dig get ot_arg add mul i 2 1
+    b = uchar or shl hi 4 lo
+    if eq dst_sel 0
+      put ot_mkey i b
+    else
+      if eq dst_sel 1
+        put ot_h1 i b
+      else
+        put ot_h2 i b
+      end
+    end
+  end
+end
+
+fn ot_parse_kind idx ulong to ulong
+  if ot_arg_eq idx ot_k_seed
+    ret 1
+  end
+  if ot_arg_eq idx ot_k_caps
+    ret 2
+  end
+  if ot_arg_eq idx ot_k_wt
+    ret 3
+  end
+  if ot_arg_eq idx ot_k_raw
+    ret 4
+  end
+  if ot_arg_eq idx ot_k_mjob
+    ret 5
+  end
+  if ot_arg_eq idx ot_k_mrcp
+    ret 6
+  end
+  ot_fail_io
+  ret 0
+end
+
+fn ot_put16 off ulong v ulong to void
+  put ot_buf off uchar and v 255
+  put ot_buf add off 1 uchar and shr v 8 255
+end
+
+fn ot_put32 off ulong v ulong to void
+  for k ulong 4
+    put ot_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ot_put64 off ulong v ulong to void
+  for k ulong 8
+    put ot_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ot_get16 off ulong to ulong
+  ret or ulong get ot_buf off shl ulong get ot_buf add off 1 8
+end
+
+fn ot_get32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get ot_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn ot_get64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get ot_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn ot_put_u64_sh off ulong v ulong to void
+  for k ulong 8
+    put sh_dat add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ot_put_u64_tmp off ulong v ulong to void
+  for k ulong 8
+    put ot_tmp add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn ot_dig_to_hex to void
+  for i ulong 32
+    b = uint get sh_dig i
+    put ot_hex mul i 2 sh_hexd shr b 4
+    put ot_hex add mul i 2 1 sh_hexd and b 15
+  end
+end
+
+fn ot_buf_to_hex off ulong to void
+  for i ulong 32
+    b = uint get ot_buf add off i
+    put ot_hex mul i 2 sh_hexd shr b 4
+    put ot_hex add mul i 2 1 sh_hexd and b 15
+  end
+end
+
+fn ot_hmac_setkey ksel ulong to void
+  for i ulong 64
+    put ot_kblk i uchar 0
+  end
+  if eq ksel 0
+    for i ulong 32
+      put ot_kblk i get ot_mkey i
+    end
+    ret
+  end
+  if eq ksel 1
+    for i ulong 32
+      put ot_kblk i get ot_kmac i
+    end
+    ret
+  end
+  n = len ot_kat_k
+  for i ulong n bound 64
+    put ot_kblk i get ot_kat_k i
+  end
+end
+
+fn ot_hmac_tmp mlen ulong to void
+  for i ulong 64
+    put sh_dat i uchar xor ulong get ot_kblk i 54
+  end
+  for i ulong mlen bound 128
+    put sh_dat add 64 i get ot_tmp i
+  end
+  sh_all add 64 mlen
+  for i ulong 32
+    put ot_ihash i get sh_dig i
+  end
+  for i ulong 64
+    put sh_dat i uchar xor ulong get ot_kblk i 92
+  end
+  for i ulong 32
+    put sh_dat add 64 i get ot_ihash i
+  end
+  sh_all 96
+end
+
+fn ot_hmac_buf mlen ulong to void
+  for i ulong 64
+    put sh_dat i uchar xor ulong get ot_kblk i 54
+  end
+  for i ulong mlen bound 8388688
+    put sh_dat add 64 i get ot_buf i
+  end
+  sh_all add 64 mlen
+  for i ulong 32
+    put ot_ihash i get sh_dig i
+  end
+  for i ulong 64
+    put sh_dat i uchar xor ulong get ot_kblk i 92
+  end
+  for i ulong 32
+    put sh_dat add 64 i get ot_ihash i
+  end
+  sh_all 96
+end
+
+fn ot_derive_subkeys epoch ulong nseq ulong to void
+  ot_hmac_setkey 0
+  for i ulong 14
+    put ot_tmp i get ot_lbl_enc i
+  end
+  put ot_tmp 14 uchar 0
+  ot_put_u64_tmp 15 epoch
+  ot_put_u64_tmp 23 nseq
+  ot_hmac_tmp 31
+  for i ulong 32
+    put ot_kenc i get sh_dig i
+  end
+  for i ulong 14
+    put ot_tmp i get ot_lbl_mac i
+  end
+  put ot_tmp 14 uchar 0
+  ot_put_u64_tmp 15 epoch
+  ot_put_u64_tmp 23 nseq
+  ot_hmac_tmp 31
+  for i ulong 32
+    put ot_kmac i get sh_dig i
+  end
+end
+
+fn ot_ctr_xor_blk data_off ulong blk ulong epoch ulong nseq ulong remn ulong to void
+  for i ulong 32
+    put sh_dat i get ot_kenc i
+  end
+  for i ulong 10
+    put sh_dat add 32 i get ot_lbl_ctr i
+  end
+  ot_put_u64_sh 42 epoch
+  ot_put_u64_sh 50 nseq
+  ot_put_u64_sh 58 blk
+  sh_all 66
+  chunk = ulong 32
+  if lt remn 32
+    chunk = remn
+  end
+  base = add data_off mul blk 32
+  for i ulong chunk bound 32
+    b = xor ulong get ot_buf add base i ulong get sh_dig i
+    put ot_buf add base i uchar b
+  end
+end
+
+fn ot_ctr_xor data_off ulong plen ulong epoch ulong nseq ulong to void
+  blk = ulong 0
+  done = ulong 0
+  while lt done plen bound 262145
+    ot_ctr_xor_blk data_off blk epoch nseq sub plen done
+    done = add done 32
+    blk = add blk 1
+  end
+end
+
+fn ot_write_hdr kind ulong epoch ulong nseq ulong plen ulong to void
+  for i ulong OT_HDR_SZ
+    put ot_buf i uchar 0
+  end
+  put ot_buf 0 uchar 79
+  put ot_buf 1 uchar 77
+  put ot_buf 2 uchar 84
+  put ot_buf 3 uchar 78
+  put ot_buf 4 uchar 48
+  put ot_buf 5 uchar 49
+  ot_put16 8 1
+  ot_put16 10 kind
+  ot_put32 12 0
+  ot_put64 16 epoch
+  ot_put64 24 nseq
+  ot_put64 32 plen
+  ot_put64 40 0
+end
+
+fn ot_check_magic_at off ulong kw view uchar * to bool
+  n = len kw
+  for i ulong n bound 16
+    if ne get ot_buf add off i get kw i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ot_magic_ok kind ulong plen ulong to bool
+  if eq kind 4
+    ret true
+  end
+  if eq kind 1
+    if lt plen 8
+      ret false
+    end
+    ret ot_check_magic_at OT_HDR_SZ ot_mag_seed
+  end
+  if eq kind 2
+    if lt plen 8
+      ret false
+    end
+    ret ot_check_magic_at OT_HDR_SZ ot_mag_caps
+  end
+  if eq kind 3
+    if lt plen 6
+      ret false
+    end
+    ret ot_check_magic_at OT_HDR_SZ ot_mag_wt
+  end
+  if eq kind 5
+    if lt plen OT_JB_HDR
+      ret false
+    end
+    if not ot_check_magic_at OT_HDR_SZ ot_mag_jb
+      ret false
+    end
+    ret and eq get ot_buf add OT_HDR_SZ 6 0 eq get ot_buf add OT_HDR_SZ 7 0
+  end
+  if eq kind 6
+    if lt plen OT_RC_HDR
+      ret false
+    end
+    if not ot_check_magic_at OT_HDR_SZ ot_mag_rc
+      ret false
+    end
+    ret and eq get ot_buf add OT_HDR_SZ 6 0 eq get ot_buf add OT_HDR_SZ 7 0
+  end
+  ret false
+end
+
+fn ot_seal_in_place kind ulong epoch ulong nseq ulong plen ulong to ulong
+  ot_write_hdr kind epoch nseq plen
+  ot_derive_subkeys epoch nseq
+  ot_ctr_xor OT_HDR_SZ plen epoch nseq
+  ot_hmac_setkey 1
+  ot_hmac_buf add OT_HDR_SZ plen
+  tbase = add OT_HDR_SZ plen
+  for i ulong OT_TAG_SZ
+    put ot_buf add tbase i get sh_dig i
+  end
+  ret add tbase OT_TAG_SZ
+end
+
+fn ot_check_hdr flen ulong to ulong
+  if lt flen add OT_HDR_SZ OT_TAG_SZ
+    ret 1
+  end
+  if or ne get ot_buf 0 79 ne get ot_buf 1 77
+    ret 1
+  end
+  if or ne get ot_buf 2 84 ne get ot_buf 3 78
+    ret 1
+  end
+  if or ne get ot_buf 4 48 ne get ot_buf 5 49
+    ret 1
+  end
+  if or ne get ot_buf 6 0 ne get ot_buf 7 0
+    ret 1
+  end
+  if ne ot_get16 8 1
+    ret 1
+  end
+  kind = ot_get16 10
+  if or lt kind 1 gt kind 6
+    ret 1
+  end
+  if ne ot_get32 12 0
+    ret 1
+  end
+  if ne ot_get64 40 0
+    ret 1
+  end
+  plen = ot_get64 32
+  if gt plen OT_MAX_PAY
+    ret 1
+  end
+  if ne add add OT_HDR_SZ plen OT_TAG_SZ flen
+    ret 1
+  end
+  put ot_meta 0 kind
+  put ot_meta 1 ot_get64 16
+  put ot_meta 2 ot_get64 24
+  put ot_meta 3 plen
+  ret 0
+end
+
+fn ot_verify_decrypt flen ulong min_ep ulong min_seq ulong to ulong
+  if ne ot_check_hdr flen 0
+    ret 1
+  end
+  ep = get ot_meta 1
+  nseq = get ot_meta 2
+  if lt ep min_ep
+    ret 2
+  end
+  if eq ep min_ep
+    if lt nseq min_seq
+      ret 2
+    end
+  end
+  plen = get ot_meta 3
+  ot_derive_subkeys ep nseq
+  ot_hmac_setkey 1
+  ot_hmac_buf add OT_HDR_SZ plen
+  tbase = add OT_HDR_SZ plen
+  diff = ulong 0
+  for i ulong OT_TAG_SZ
+    diff = or diff xor ulong get sh_dig i ulong get ot_buf add tbase i
+  end
+  if ne diff 0
+    ret 3
+  end
+  ot_ctr_xor OT_HDR_SZ plen ep nseq
+  if not ot_magic_ok get ot_meta 0 plen
+    for i ulong plen bound 8388608
+      put ot_buf add OT_HDR_SZ i uchar 0
+    end
+    ret 4
+  end
+  ret 0
+end
+
+fn ot_read_fd fd int dst_off ulong maxb ulong to ulong
+  tot = ulong 0
+  probe = new uchar 4 0
+  while lt tot maxb bound 2097152
+    r = read fd ot_buf add dst_off tot sub maxb tot
+    if lt r 0
+      ot_fail_io
+    end
+    if eq r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  if ge tot maxb
+    ex = read fd probe 0 1
+    if gt ex 0
+      ot_fail_io
+    end
+  end
+  ret tot
+end
+
+fn ot_read_arg arg_idx ulong dst_off ulong maxb ulong to ulong
+  if ot_arg_is_dash arg_idx
+    ret ot_read_fd 0 dst_off maxb
+  end
+  k = argread arg_idx ot_path 0 4095
+  if le k 0
+    ot_fail_io
+  end
+  fd = int fopen ot_path 0 ulong k 0 0
+  if lt fd 0
+    ot_fail_io
+  end
+  n = ot_read_fd fd dst_off maxb
+  z = fclose fd
+  ret n
+end
+
+fn ot_write_fd fd int src_off ulong nbytes ulong to void
+  p = ulong 0
+  while lt p nbytes bound 2097152
+    w = write fd ot_buf add src_off p sub nbytes p
+    if le w 0
+      ot_fail_io
+    end
+    p = add p ulong w
+  end
+end
+
+fn ot_write_arg arg_idx ulong src_off ulong nbytes ulong to void
+  if ot_arg_is_dash arg_idx
+    ot_write_fd 1 src_off nbytes
+    ret
+  end
+  k = argread arg_idx ot_path 0 4095
+  if le k 0
+    ot_fail_io
+  end
+  fd = int fopen ot_path 0 ulong k 577 420
+  if lt fd 0
+    ot_fail_io
+  end
+  ot_write_fd fd src_off nbytes
+  z = fclose fd
+end
+
+fn ot_hash_buf_slice off ulong nbytes ulong to void
+  for i ulong nbytes bound 8388608
+    put sh_dat i get ot_buf add off i
+  end
+  sh_all nbytes
+end
+
+fn ot_do_seal to int
+  if ne argcnt 8
+    ot_wr 2 ot_use
+    ret 2
+  end
+  ot_parse_hex32 2 0
+  kind = ot_parse_kind 3
+  ep = ot_parse_dec 4
+  nseq = ot_parse_dec 5
+  plen = ot_read_arg 6 OT_HDR_SZ OT_MAX_PAY
+  if not ot_magic_ok kind plen
+    ot_fail_auth
+  end
+  flen = ot_seal_in_place kind ep nseq plen
+  ot_write_arg 7 0 flen
+  if not ot_arg_is_dash 7
+    ot_wr 1 ot_ok_seal
+    ot_wr_u64 1 flen
+    ot_wr 1 ot_s_kind
+    ot_wr_u64 1 kind
+    ot_wr 1 ot_s_ep
+    ot_wr_u64 1 ep
+    ot_wr 1 ot_s_seq
+    ot_wr_u64 1 nseq
+    ot_wr 1 ot_s_pay
+    ot_wr_u64 1 plen
+    ot_buf_to_hex add OT_HDR_SZ plen
+    ot_wr 1 ot_s_tag
+    z = write 1 ot_hex 0 16
+    ot_wr 1 ot_nl
+  end
+  ret 0
+end
+
+fn ot_do_open to int
+  if ne argcnt 7
+    ot_wr 2 ot_use
+    ret 2
+  end
+  ot_parse_hex32 2 0
+  min_ep = ot_parse_dec 3
+  min_seq = ot_parse_dec 4
+  flen = ot_read_arg 5 0 OT_MAX_FRM
+  rc = ot_verify_decrypt flen min_ep min_seq
+  if ne rc 0
+    ot_fail_auth
+  end
+  plen = get ot_meta 3
+  ot_write_arg 6 OT_HDR_SZ plen
+  if not ot_arg_is_dash 6
+    ot_wr 1 ot_ok_open
+    ot_wr_u64 1 plen
+    ot_wr 1 ot_s_kind
+    ot_wr_u64 1 get ot_meta 0
+    ot_wr 1 ot_s_ep
+    ot_wr_u64 1 get ot_meta 1
+    ot_wr 1 ot_s_seq
+    ot_wr_u64 1 get ot_meta 2
+    ot_wr 1 ot_nl
+  end
+  ret 0
+end
+
+fn ot_do_inspect to int
+  if ne argcnt 3
+    ot_wr 2 ot_use
+    ret 2
+  end
+  flen = ot_read_arg 2 0 OT_MAX_FRM
+  if ne ot_check_hdr flen 0
+    ot_fail_auth
+  end
+  plen = get ot_meta 3
+  ot_wr 1 ot_ok_insp
+  ot_wr_u64 1 flen
+  ot_wr 1 ot_s_kind
+  ot_wr_u64 1 get ot_meta 0
+  ot_wr 1 ot_s_ep
+  ot_wr_u64 1 get ot_meta 1
+  ot_wr 1 ot_s_seq
+  ot_wr_u64 1 get ot_meta 2
+  ot_wr 1 ot_s_pay
+  ot_wr_u64 1 plen
+  ot_buf_to_hex add OT_HDR_SZ plen
+  ot_wr 1 ot_s_tag
+  z = write 1 ot_hex 0 16
+  ot_wr 1 ot_nl
+  ret 0
+end
+
+note mesh-pack-job <key64> <epoch> <seq> <seed_file> <input_sha64> <policy> <out_frame|->
+fn ot_do_mesh_pack_job to int
+  if ne argcnt 9
+    ot_wr 2 ot_use
+    ret 2
+  end
+  ot_parse_hex32 2 0
+  ot_parse_hex32 6 1
+  slen = ot_read_arg 5 add OT_HDR_SZ OT_JB_HDR 4096
+  if or lt slen 96 ge slen 4096
+    ot_fail_auth
+  end
+  if not ot_check_magic_at add OT_HDR_SZ OT_JB_HDR ot_mag_seed
+    ot_fail_auth
+  end
+  pn = argread 7 ot_arg 0 64
+  if or le pn 0 gt pn 64
+    ot_fail_io
+  end
+  pol_len = ulong pn
+  pbase = add add OT_HDR_SZ OT_JB_HDR slen
+  for i ulong pol_len bound 64
+    put ot_buf add pbase i get ot_arg i
+  end
+  for i ulong 6
+    put ot_buf add OT_HDR_SZ i get ot_mag_jb i
+  end
+  put ot_buf add OT_HDR_SZ 6 uchar 0
+  put ot_buf add OT_HDR_SZ 7 uchar 0
+  ot_put32 add OT_HDR_SZ 8 slen
+  ot_put32 add OT_HDR_SZ 12 pol_len
+  for i ulong 32
+    put ot_buf add add OT_HDR_SZ 16 i get ot_h1 i
+  end
+  flen = ot_seal_in_place 5 ot_parse_dec 3 ot_parse_dec 4 add OT_JB_HDR add slen pol_len
+  ot_write_arg 8 0 flen
+  if not ot_arg_is_dash 8
+    ot_wr 1 ot_ok_mjp
+    ot_wr_u64 1 flen
+    ot_wr 1 ot_nl
+  end
+  ret 0
+end
+
+note mesh-open-job <key64> <min_epoch> <min_seq> <in_frame|-> <out_seed> <out_policy>
+fn ot_do_mesh_open_job to int
+  if ne argcnt 8
+    ot_wr 2 ot_use
+    ret 2
+  end
+  ot_parse_hex32 2 0
+  flen = ot_read_arg 5 0 OT_MAX_FRM
+  if ne ot_verify_decrypt flen ot_parse_dec 3 ot_parse_dec 4 0
+    ot_fail_auth
+  end
+  if ne get ot_meta 0 5
+    ot_fail_auth
+  end
+  slen = ot_get32 add OT_HDR_SZ 8
+  pol_len = ot_get32 add OT_HDR_SZ 12
+  if or lt slen 96 or ge slen 4096 or eq pol_len 0 gt pol_len 64
+    ot_fail_auth
+  end
+  if ne add OT_JB_HDR add slen pol_len get ot_meta 3
+    ot_fail_auth
+  end
+  if not ot_check_magic_at add OT_HDR_SZ OT_JB_HDR ot_mag_seed
+    ot_fail_auth
+  end
+  ot_write_arg 6 add OT_HDR_SZ OT_JB_HDR slen
+  ot_write_arg 7 add add OT_HDR_SZ OT_JB_HDR slen pol_len
+  ot_wr 1 ot_ok_mjo
+  ot_wr_u64 1 slen
+  ot_wr 1 ot_s_pol
+  z1 = write 1 ot_buf add add OT_HDR_SZ OT_JB_HDR slen pol_len
+  ot_buf_to_hex add OT_HDR_SZ 16
+  ot_wr 1 ot_s_in
+  z2 = write 1 ot_hex 0 64
+  ot_wr 1 ot_nl
+  ret 0
+end
+
+note mesh-pack-receipt <key64> <epoch> <seq> <sem64> <in64> <chip> <elapsed_ns> <exit_code> <out_payload> <out_frame|->
+fn ot_do_mesh_pack_rcpt to int
+  if ne argcnt 12
+    ot_wr 2 ot_use
+    ret 2
+  end
+  ot_parse_hex32 2 0
+  ot_parse_hex32 5 1
+  ot_parse_hex32 6 2
+  cn = argread 7 ot_arg 0 64
+  if or le cn 0 gt cn 64
+    ot_fail_io
+  end
+  clen = ulong cn
+  for i ulong clen bound 64
+    put ot_buf add add OT_HDR_SZ OT_RC_HDR i get ot_arg i
+  end
+  obase = add add OT_HDR_SZ OT_RC_HDR clen
+  olen = ot_read_arg 10 obase sub OT_MAX_PAY add OT_RC_HDR clen
+  ot_hash_buf_slice obase olen
+  for i ulong 6
+    put ot_buf add OT_HDR_SZ i get ot_mag_rc i
+  end
+  put ot_buf add OT_HDR_SZ 6 uchar 0
+  put ot_buf add OT_HDR_SZ 7 uchar 0
+  for i ulong 32
+    put ot_buf add add OT_HDR_SZ 8 i get ot_h1 i
+    put ot_buf add add OT_HDR_SZ 40 i get ot_h2 i
+    put ot_buf add add OT_HDR_SZ 72 i get sh_dig i
+  end
+  ot_put64 add OT_HDR_SZ 104 ot_parse_dec 8
+  ot_put32 add OT_HDR_SZ 112 clen
+  ot_put32 add OT_HDR_SZ 116 olen
+  ot_put32 add OT_HDR_SZ 120 ot_parse_dec 9
+  ot_put32 add OT_HDR_SZ 124 0
+  flen = ot_seal_in_place 6 ot_parse_dec 3 ot_parse_dec 4 add OT_RC_HDR add clen olen
+  ot_write_arg 11 0 flen
+  if not ot_arg_is_dash 11
+    ot_wr 1 ot_ok_mrp
+    ot_wr_u64 1 flen
+    ot_wr 1 ot_nl
+  end
+  ret 0
+end
+
+fn ot_verify_rcpt_fields to ulong
+  if ne get ot_meta 0 6
+    ret 10
+  end
+  if ne ot_get32 add OT_HDR_SZ 124 0
+    ret 11
+  end
+  clen = ot_get32 add OT_HDR_SZ 112
+  olen = ot_get32 add OT_HDR_SZ 116
+  if or eq clen 0 gt clen 64
+    ret 12
+  end
+  if ne add OT_RC_HDR add clen olen get ot_meta 3
+    ret 13
+  end
+  diff = ulong 0
+  for i ulong 32
+    diff = or diff xor ulong get ot_buf add add OT_HDR_SZ 8 i ulong get ot_h1 i
+    diff = or diff xor ulong get ot_buf add add OT_HDR_SZ 40 i ulong get ot_h2 i
+  end
+  if ne diff 0
+    ret 14
+  end
+  obase = add add OT_HDR_SZ OT_RC_HDR clen
+  ot_hash_buf_slice obase olen
+  for i ulong 32
+    diff = or diff xor ulong get sh_dig i ulong get ot_buf add add OT_HDR_SZ 72 i
+  end
+  if ne diff 0
+    ret 15
+  end
+  put ot_meta 4 clen
+  put ot_meta 5 olen
+  put ot_meta 6 ot_get64 add OT_HDR_SZ 104
+  put ot_meta 7 ot_get32 add OT_HDR_SZ 120
+  ret 0
+end
+
+note mesh-verify-receipt <key64> <min_epoch> <min_seq> <expect_sem64> <expect_in64> <in_frame|-> <out_payload>
+fn ot_do_mesh_ver_rcpt to int
+  if ne argcnt 9
+    ot_wr 2 ot_use
+    ret 2
+  end
+  ot_parse_hex32 2 0
+  ot_parse_hex32 5 1
+  ot_parse_hex32 6 2
+  flen = ot_read_arg 7 0 OT_MAX_FRM
+  if ne ot_verify_decrypt flen ot_parse_dec 3 ot_parse_dec 4 0
+    ot_fail_auth
+  end
+  if ne ot_verify_rcpt_fields 0
+    ot_fail_auth
+  end
+  clen = get ot_meta 4
+  olen = get ot_meta 5
+  ot_write_arg 8 add add OT_HDR_SZ OT_RC_HDR clen olen
+  ot_wr 1 ot_ok_mrv
+  ot_wr_u64 1 olen
+  ot_wr 1 ot_s_chip
+  z1 = write 1 ot_buf add OT_HDR_SZ OT_RC_HDR clen
+  ot_wr 1 ot_s_ns
+  ot_wr_u64 1 get ot_meta 6
+  ot_wr 1 ot_s_rc
+  ot_wr_u64 1 get ot_meta 7
+  ot_buf_to_hex add OT_HDR_SZ 72
+  ot_wr 1 ot_s_out
+  z2 = write 1 ot_hex 0 64
+  ot_wr 1 ot_nl
+  ret 0
+end
+
+fn ot_self_fail step ulong to int
+  ot_wr 2 ot_f_self
+  ot_wr_u64 2 step
+  ot_wr 2 ot_nl
+  ret 1
+end
+
+fn ot_self_kat to bool
+  ot_hmac_setkey 2
+  mlen = len ot_kat_m
+  for i ulong mlen bound 64
+    put ot_tmp i get ot_kat_m i
+  end
+  ot_hmac_tmp mlen
+  ot_dig_to_hex
+  for i ulong 64
+    if ne get ot_hex i get ot_kat_e i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ot_self_prep_test to ulong
+  for i ulong 32
+    put ot_mkey i uchar add 17 mul i 7
+  end
+  plen = ulong 777
+  for i ulong 8
+    put ot_orig i get ot_mag_seed i
+  end
+  for i ulong sub plen 8 bound 1024
+    put ot_orig add 8 i uchar and add mul i 37 13 255
+  end
+  for i ulong plen bound 1024
+    put ot_buf add OT_HDR_SZ i get ot_orig i
+  end
+  ret ot_seal_in_place 1 5 42 plen
+end
+
+fn ot_self_mesh_test to bool
+  for i ulong 32
+    put ot_mkey i uchar add 31 mul i 5
+    put ot_h1 i uchar add 11 i
+    put ot_h2 i uchar add 77 i
+  end
+  for i ulong 6
+    put ot_buf add OT_HDR_SZ i get ot_mag_rc i
+  end
+  put ot_buf add OT_HDR_SZ 6 uchar 0
+  put ot_buf add OT_HDR_SZ 7 uchar 0
+  for i ulong 4
+    put ot_buf add add OT_HDR_SZ OT_RC_HDR i uchar add 65 i
+  end
+  for i ulong 16
+    put ot_buf add add add OT_HDR_SZ OT_RC_HDR 4 i uchar add 97 i
+  end
+  ot_hash_buf_slice add add OT_HDR_SZ OT_RC_HDR 4 16
+  for i ulong 32
+    put ot_buf add add OT_HDR_SZ 8 i get ot_h1 i
+    put ot_buf add add OT_HDR_SZ 40 i get ot_h2 i
+    put ot_buf add add OT_HDR_SZ 72 i get sh_dig i
+  end
+  ot_put64 add OT_HDR_SZ 104 12345
+  ot_put32 add OT_HDR_SZ 112 4
+  ot_put32 add OT_HDR_SZ 116 16
+  ot_put32 add OT_HDR_SZ 120 0
+  ot_put32 add OT_HDR_SZ 124 0
+  flen = ot_seal_in_place 6 1 2 add OT_RC_HDR 20
+  if ne ot_verify_decrypt flen 1 2 0
+    ret false
+  end
+  if ne ot_verify_rcpt_fields 0
+    ret false
+  end
+  put ot_h1 0 uchar xor ulong get ot_h1 0 1
+  if eq ot_verify_rcpt_fields 0
+    ret false
+  end
+  ret true
+end
+
+fn ot_do_selftest to int
+  if not ot_self_kat
+    ret ot_self_fail 1
+  end
+  flen = ot_self_prep_test
+  plen = ulong 777
+  same = ulong 1
+  for i ulong plen bound 1024
+    if ne get ot_buf add OT_HDR_SZ i get ot_orig i
+      same = ulong 0
+      break
+    end
+  end
+  if eq same 1
+    ret ot_self_fail 2
+  end
+  if ne ot_verify_decrypt flen 5 42 0
+    ret ot_self_fail 3
+  end
+  for i ulong plen bound 1024
+    if ne get ot_buf add OT_HDR_SZ i get ot_orig i
+      ret ot_self_fail 4
+    end
+  end
+  flen = ot_self_prep_test
+  put ot_buf 16 uchar xor ulong get ot_buf 16 1
+  if eq ot_verify_decrypt flen 0 0 0
+    ret ot_self_fail 5
+  end
+  flen = ot_self_prep_test
+  put ot_buf 120 uchar xor ulong get ot_buf 120 1
+  if eq ot_verify_decrypt flen 0 0 0
+    ret ot_self_fail 6
+  end
+  flen = ot_self_prep_test
+  put ot_buf sub flen 1 uchar xor ulong get ot_buf sub flen 1 1
+  if eq ot_verify_decrypt flen 0 0 0
+    ret ot_self_fail 7
+  end
+  flen = ot_self_prep_test
+  put ot_mkey 0 uchar xor ulong get ot_mkey 0 1
+  if eq ot_verify_decrypt flen 0 0 0
+    ret ot_self_fail 8
+  end
+  flen = ot_self_prep_test
+  if ne ot_verify_decrypt flen 5 43 2
+    ret ot_self_fail 9
+  end
+  if ne ot_verify_decrypt flen 6 0 2
+    ret ot_self_fail 10
+  end
+  if not ot_self_mesh_test
+    ret ot_self_fail 11
+  end
+  ot_wr 1 ot_ok_self
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    ot_wr 2 ot_use
+    ret 2
+  end
+  if ot_arg_eq 1 ot_cmd_seal
+    ret ot_do_seal
+  end
+  if ot_arg_eq 1 ot_cmd_open
+    ret ot_do_open
+  end
+  if ot_arg_eq 1 ot_cmd_insp
+    ret ot_do_inspect
+  end
+  if ot_arg_eq 1 ot_cmd_mjp
+    ret ot_do_mesh_pack_job
+  end
+  if ot_arg_eq 1 ot_cmd_mjo
+    ret ot_do_mesh_open_job
+  end
+  if ot_arg_eq 1 ot_cmd_mrp
+    ret ot_do_mesh_pack_rcpt
+  end
+  if ot_arg_eq 1 ot_cmd_mrv
+    ret ot_do_mesh_ver_rcpt
+  end
+  if ot_arg_eq 1 ot_cmd_self
+    ret ot_do_selftest
+  end
+  ot_wr 2 ot_use
+  ret 2
+end

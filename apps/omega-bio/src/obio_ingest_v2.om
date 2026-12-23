@@ -1,0 +1,2953 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (Accelerated Cure / Omega-Bio)
+note
+note obio_ingest_v2.om -- Pure Seeded OM-2 importer for the pinned OBIO02 snapshot.
+note --verify-inputs checks seven files, the M1 model map and the panel without writing.
+note Normalized labels are join keys. Matching a label does not establish identity.
+note Use the original deterministic PatientID partition from depmap_Model.csv.
+note Writes:
+note   - data/sealed/obio02_verified.bin
+note   - data/sealed/OBIO02_DATA_QUARANTINE.tsv
+note   - data/sealed/OBIO02_VAULT_MANIFEST.tsv
+note CLI negative controls (0 mutations):
+note   --neg-non-systemic       -> rc=76
+note   --neg-low-r2-curve       -> rc=77
+note   --neg-heuristic-bbb      -> rc=78
+note   --neg-missing-provenance -> rc=79
+
+const NA_Q16 int -2147483647
+const R2_FLOOR_Q16 int 32768
+const RMSE_CEIL_Q16 int 19660
+const MAX_GENES ulong 128
+const GTEX_TISSUES ulong 54
+const MAX_MODELS ulong 2560
+const MAX_FDA ulong 4096
+const MAX_B3DB ulong 2048
+const MAX_PRISM_CURVES ulong 300000
+const MAX_GDSC2_CURVES ulong 150000
+const MAX_QENT ulong 8192
+const RBUF_CAP ulong 1048576
+const LINE_CAP ulong 65536
+const WBUF_CAP ulong 65536
+const FNV_OFFSET ulong 14695981039346656037
+const FNV_PRIME ulong 1099511628211
+
+text p_sums "data/raw/OBIO02_RAW_SHA256SUMS.txt"
+text p_panel "specs/GENE_PANEL_128.tsv"
+text p_model "data/raw/depmap_Model.csv"
+text p_fda "data/raw/obio02/fda_orange_book_products.txt"
+text p_prism "data/raw/obio02/prism_secondary_dose_response.csv"
+text p_b3db "data/raw/obio02/b3db_regression.tsv"
+text p_gtex "data/raw/obio02/gtex_v8_gene_median_tpm.gct"
+text p_gdsc2 "data/raw/obio02/gdsc2_fitted_dose_response.csv"
+text p_out_bin "data/sealed/obio02_verified.bin"
+text p_out_quar "data/sealed/OBIO02_DATA_QUARANTINE.tsv"
+text p_out_man "data/sealed/OBIO02_VAULT_MANIFEST.tsv"
+
+note Immutable inventory of seven files plus two prerequisites inherited from M1.
+text pin_inventory "66754ac98dee97f1833141261c8d9cbb0eaa33f68a8e81a33dd7a69a888cffff"
+text pin_models "b7a0c1385e6cef30132b56aff61f1261d11e3f490490b355c430d32ee0dbdcfa"
+text pin_panel "20a049366fc21cb583f70e72f6ae39e4b28514d1481ccce8047bc0b9dd75e94c"
+text t_hex "0123456789abcdef"
+text t_f_check "--verify-inputs"
+text t_check_ok "OBIO02_INPUTS_VERIFIED files=9\n"
+text t_usage "Expected no arguments, --verify-inputs or one documented negative control.\n"
+global g_lock uchar 2048
+global g_sh_k          uint 64
+global g_sh_s          uint 8
+global g_sh_w          uint 64
+global g_sh_blk        uchar 64
+global g_sh_n          ulong 2
+global g_sh_dig        uchar 32
+
+text t_f_nonsys "--neg-non-systemic"
+text t_f_lowr2 "--neg-low-r2-curve"
+text t_f_hbbb "--neg-heuristic-bbb"
+text t_f_nprov "--neg-missing-provenance"
+
+text t_na "NA"
+text t_true "TRUE"
+text t_rx "RX"
+text t_otc "OTC"
+text t_oral "ORAL"
+text t_inj "INJECTION"
+text t_iv "INTRAVENOUS"
+text t_subq "SUBCUTANEOUS"
+text t_im "INTRAMUSCULAR"
+text t_inf "INFUSION"
+
+text t_paad "PAAD"
+text t_paasc "PAASC"
+text t_gb "GB"
+text t_gsarc "GSARC"
+text t_nsclc "Non-Small Cell Lung Cancer"
+
+note Common FDA salt suffix tokens for base-name normalization
+text t_s_hcl "HYDROCHLORIDE"
+text t_s_dhcl "DIHYDROCHLORIDE"
+text t_s_mes "MESYLATE"
+text t_s_mal "MALEATE"
+text t_s_tos "TOSYLATE"
+text t_s_sul "SULFATE"
+text t_s_pho "PHOSPHATE"
+text t_s_sod "SODIUM"
+text t_s_dis "DISODIUM"
+text t_s_pot "POTASSIUM"
+text t_s_cal "CALCIUM"
+text t_s_ace "ACETATE"
+text t_s_cit "CITRATE"
+text t_s_tar "TARTRATE"
+text t_s_fum "FUMARATE"
+text t_s_suc "SUCCINATE"
+text t_s_dim "DIMETHYL"
+text t_s_sfo "SULFOXIDE"
+text t_s_mon "MONOHYDRATE"
+text t_s_hyd "HYDRATE"
+text t_s_bes "BESYLATE"
+text t_s_mlt "MALATE"
+text t_s_lac "LACTATE"
+text t_s_bro "BROMIDE"
+text t_s_chl "CHLORIDE"
+text t_s_dit "DITOSYLATE"
+text t_s_anh "ANHYDROUS"
+text t_s_hem "HEMIHYDRATE"
+text t_s_dih "DIHYDRATE"
+
+note Negative-control probe drug names
+text t_neg_thiram "THIRAM"
+text t_neg_podo "PODOPHYLLOTOXIN"
+text t_neg_trap "TRAPIDIL"
+text t_neg_podof "PODOFILOX"
+
+note Quarantine source & reason labels
+text t_src_fda "FDA_ORANGE_BOOK"
+text t_src_prism "PRISM_SECONDARY"
+text t_src_gdsc2 "GDSC2"
+text t_rc_nonsys "REJECT_NON_SYSTEMIC_OR_NON_FDA"
+text t_rc_discn "REJECT_NON_SYSTEMIC_OR_DISCN"
+text t_rc_lowr2 "REJECT_LOW_R2_OR_NONMONOTONIC_CURVE"
+text t_rc_str "REJECT_STR_PROFILING"
+text t_rc_hbbb "REJECT_HEURISTIC_ONLY_BBB_GBM"
+text t_rc_unmap "REJECT_UNMAPPED_MODEL"
+text t_rc_rmse "REJECT_GDSC2_HIGH_RMSE"
+text t_rc_multi "REJECT_MULTI_INGREDIENT"
+text t_bad_counts "OBIO02 quarantine accounting failed\n"
+text t_io_error "OBIO02 incomplete input or output\n"
+text t_tab "\t"
+text t_nl "\n"
+
+text t_qhdr "source\tentity\treason_code\trejected_rows\tworst_metric_q16\n"
+text t_mhdr "metric\tvalue\n"
+text t_m_prov "provenance_flags\t"
+text t_m_rmfnv "raw_manifest_fnv64\t"
+text t_m_genes "gene_count\t"
+text t_m_gtex_t "gtex_tissue_count\t"
+text t_m_gtex_m "gtex_matched_genes\t"
+text t_m_models "model_count\t"
+text t_m_fda_a "fda_systemic_active_drugs\t"
+text t_m_fda_q "fda_quarantined_rows\t"
+text t_m_b3db "b3db_experimental_logbb_count\t"
+text t_m_b3_fda "b3db_fda_linked_drugs\t"
+text t_m_p_tot "prism_total_rows\t"
+text t_m_p_adm "prism_admitted_curves\t"
+text t_m_p_tr "prism_train_curves\t"
+text t_m_p_ho "prism_holdout_curves\t"
+text t_m_p_q_fda "prism_quarantined_non_fda\t"
+text t_m_p_q_r2 "prism_quarantined_low_r2_or_qc\t"
+text t_m_p_q_bbb "prism_quarantined_heuristic_bbb_gbm\t"
+text t_m_p_q_unm "prism_quarantined_unmapped_model\t"
+text t_m_g_tot "gdsc2_total_rows\t"
+text t_m_g_adm "gdsc2_admitted_curves\t"
+text t_m_g_tr "gdsc2_train_curves\t"
+text t_m_g_ho "gdsc2_holdout_curves\t"
+text t_m_g_q_fda "gdsc2_quarantined_non_fda\t"
+text t_m_g_q_rm "gdsc2_quarantined_high_rmse\t"
+text t_m_g_q_bbb "gdsc2_quarantined_heuristic_bbb_gbm\t"
+text t_m_g_q_unm "gdsc2_quarantined_unmapped_model\t"
+text t_m_ovlp "cross_lab_prism_gdsc2_overlap_drugs\t"
+text t_m_gbm_b3 "gbm_b3db_admitted_curves\t"
+text t_m_qtot "quarantined_total_rows\t"
+text t_m_qent "quarantine_unique_entries\t"
+text t_m_pleak "patient_split_overlap\t"
+text t_m_fnv "obio02_payload_fnv64\t"
+
+text t_ok "OBIO02_INGEST_OK\n"
+text t_neg_ok_76 "OBIO02_NEG_NON_SYSTEMIC_REJECTED rc=76\n"
+text t_neg_ok_77 "OBIO02_NEG_LOW_R2_CURVE_REJECTED rc=77\n"
+text t_neg_ok_78 "OBIO02_NEG_HEURISTIC_BBB_REJECTED rc=78\n"
+text t_neg_ok_79 "OBIO02_NEG_MISSING_PROVENANCE_REJECTED rc=79\n"
+text t_err_open "obio_ingest_v2: failed to open required file\n"
+text t_err_prov "obio_ingest_v2: provenance verification failed\n"
+text t_err_leak "obio_ingest_v2: patient split overlap detected\n"
+
+note ---- Streaming I/O Buffers ----
+global g_rbuf uchar 1048576
+global g_rstate ulong 8
+global g_line uchar 65536
+global g_llen ulong 2
+global g_wbuf uchar 65536
+global g_wstate ulong 8
+global g_fpos ulong 128
+global g_flen ulong 128
+global g_fcnt ulong 2
+global g_arg uchar 64
+global g_tmp uchar 128
+global g_norm uchar 64
+global g_norm_len ulong 2
+
+note ---- 128-Gene Panel + GTEx v8 54-Organ Matrix ----
+global g_gsym uchar 2048
+global g_ghash ulong 128
+global g_gcnt ulong 2
+global g_gtex_tpm int 6912
+global g_gtex_hit uint 128
+global g_gtex_matched ulong 2
+
+note ---- DepMap Models (up to 2560) ----
+global g_mhash ulong 2560
+global g_mphash ulong 2560
+global g_msid_hash ulong 2560
+global g_mname_hash ulong 2560
+global g_mcoh uint 2560
+global g_msplit uint 2560
+global g_mcnt ulong 2
+global g_mht_ach int 8192
+global g_mht_sid int 8192
+global g_mht_name int 8192
+global g_ho_phset ulong 8192
+
+note ---- FDA Active Systemic Drug Table (up to 4096) ----
+global g_fdname uchar 131072
+global g_fdhash ulong 4096
+global g_fdroute uint 4096
+global g_fdb3db uint 4096
+global g_fdlogbb int 4096
+global g_fdflags uint 4096
+global g_fdpcnt uint 4096
+global g_fdgcnt uint 4096
+global g_fdcnt ulong 2
+global g_fdht int 16384
+
+note ---- B3DB Experimental logBB Table (up to 2048) ----
+global g_b3hash ulong 2048
+global g_b3logbb int 2048
+global g_b3cnt ulong 2
+global g_b3ht int 8192
+
+note ---- Admitted PRISM Secondary Curves (up to 300,000 * 32B) ----
+global g_pc_mid uint 300000
+global g_pc_did uint 300000
+global g_pc_sc uint 300000
+global g_pc_r2 int 300000
+global g_pc_auc int 300000
+global g_pc_ic50 int 300000
+global g_pc_slope int 300000
+global g_pc_logbb int 300000
+global g_pcnt ulong 2
+
+note ---- Admitted Sanger GDSC2 Curves (up to 150,000 * 32B) ----
+global g_gc_mid uint 150000
+global g_gc_did uint 150000
+global g_gc_sc uint 150000
+global g_gc_lic50 int 150000
+global g_gc_auc int 150000
+global g_gc_rmse int 150000
+global g_gc_z int 150000
+global g_gc_logbb int 150000
+global g_g2cnt ulong 2
+
+note ---- Quarantine Aggregator Table (up to 8192 unique (source, entity, reason)) ----
+global g_qkey ulong 8192
+global g_qsrc uint 8192
+global g_qrc uint 8192
+global g_qrows ulong 8192
+global g_qworst int 8192
+note Keep the entire normalized key here, independently of the 32-byte vault label.
+global g_qname uchar 524288
+global g_qnlen uint 8192
+global g_qcnt ulong 2
+global g_qht int 16384
+
+note ---- Counters & Provenance State ----
+note g_st[0]=prov_flags, [1]=raw_manifest_fnv64, [2]=fda_q_rows, [3]=b3db_fda_linked
+note [4]=p_tot, [5]=p_tr, [6]=p_ho, [7]=p_q_fda, [8]=p_q_r2, [9]=p_q_bbb, [10]=p_q_unm
+note [11]=g_tot, [12]=g_tr, [13]=g_ho, [14]=g_q_fda, [15]=g_q_rmse, [16]=g_q_bbb, [17]=g_q_unm
+note [18]=overlap_drugs, [19]=gbm_b3db_admitted, [20]=patient_overlap, [21]=q_total_rows
+note [22]=payload_fnv64
+global g_st ulong 32
+
+note ---- Basic Utility Helpers ----
+
+fn to_upper c uchar to uchar
+  if ge c uchar 97
+    if le c uchar 122
+      ret sub c uchar 32
+    end
+  end
+  ret c
+end
+
+fn is_alnum c uchar to bool
+  if ge c uchar 48
+    if le c uchar 57
+      ret true
+    end
+  end
+  if ge c uchar 65
+    if le c uchar 90
+      ret true
+    end
+  end
+  if ge c uchar 97
+    if le c uchar 122
+      ret true
+    end
+  end
+  ret false
+end
+
+
+fn arg_eq a view uchar * alen ulong b view uchar * to bool
+  if ne alen len b
+    ret false
+  end
+  i = ulong 0
+  while lt i alen bound 68
+    if ne get a i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn fnv64_line off ulong n ulong to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  while lt i n bound 4096
+    h = xor h ulong get g_line add off i
+    h = mul h FNV_PRIME
+    i = add i 1
+  end
+  ret h
+end
+
+fn fnv64_norm n ulong to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  while lt i n bound 64
+    h = xor h ulong get g_norm i
+    h = mul h FNV_PRIME
+    i = add i 1
+  end
+  ret h
+end
+
+fn fnv64_alnum_upper off ulong n ulong to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  while lt i n bound 256
+    c = get g_line add off i
+    if is_alnum c
+      u = to_upper c
+      h = xor h ulong u
+      h = mul h FNV_PRIME
+    end
+    i = add i 1
+  end
+  ret h
+end
+
+fn line_eq_text off ulong n ulong s view uchar * to bool
+  if ne n len s
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 512
+    if ne get g_line add off i get s i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn norm_slice_eq st ulong n ulong s view uchar * to bool
+  if ne n len s
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 64
+    if ne get g_norm add st i get s i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn line_contains_upper off ulong n ulong pat view uchar * to bool
+  pl = len pat
+  if eq pl 0
+    ret true
+  end
+  if lt n pl
+    ret false
+  end
+  lim = add sub n pl 1
+  i = ulong 0
+  while lt i lim bound 512
+    ok = ulong 1
+    j = ulong 0
+    while lt j pl bound 64
+      if ne to_upper get g_line add add off i j get pat j
+        ok = ulong 0
+        break
+      end
+      j = add j 1
+    end
+    if eq ok 1
+      ret true
+    end
+    i = add i 1
+  end
+  ret false
+end
+
+fn is_salt_word st ulong n ulong to bool
+  if norm_slice_eq st n view t_s_hcl
+    ret true
+  end
+  if norm_slice_eq st n view t_s_dhcl
+    ret true
+  end
+  if norm_slice_eq st n view t_s_mes
+    ret true
+  end
+  if norm_slice_eq st n view t_s_mal
+    ret true
+  end
+  if norm_slice_eq st n view t_s_tos
+    ret true
+  end
+  if norm_slice_eq st n view t_s_sul
+    ret true
+  end
+  if norm_slice_eq st n view t_s_pho
+    ret true
+  end
+  if norm_slice_eq st n view t_s_sod
+    ret true
+  end
+  if norm_slice_eq st n view t_s_dis
+    ret true
+  end
+  if norm_slice_eq st n view t_s_pot
+    ret true
+  end
+  if norm_slice_eq st n view t_s_cal
+    ret true
+  end
+  if norm_slice_eq st n view t_s_ace
+    ret true
+  end
+  if norm_slice_eq st n view t_s_cit
+    ret true
+  end
+  if norm_slice_eq st n view t_s_tar
+    ret true
+  end
+  if norm_slice_eq st n view t_s_fum
+    ret true
+  end
+  if norm_slice_eq st n view t_s_suc
+    ret true
+  end
+  if norm_slice_eq st n view t_s_dim
+    ret true
+  end
+  if norm_slice_eq st n view t_s_sfo
+    ret true
+  end
+  if norm_slice_eq st n view t_s_mon
+    ret true
+  end
+  if norm_slice_eq st n view t_s_hyd
+    ret true
+  end
+  if norm_slice_eq st n view t_s_bes
+    ret true
+  end
+  if norm_slice_eq st n view t_s_mlt
+    ret true
+  end
+  if norm_slice_eq st n view t_s_lac
+    ret true
+  end
+  if norm_slice_eq st n view t_s_bro
+    ret true
+  end
+  if norm_slice_eq st n view t_s_chl
+    ret true
+  end
+  if norm_slice_eq st n view t_s_dit
+    ret true
+  end
+  if norm_slice_eq st n view t_s_anh
+    ret true
+  end
+  if norm_slice_eq st n view t_s_hem
+    ret true
+  end
+  if norm_slice_eq st n view t_s_dih
+    ret true
+  end
+  ret false
+end
+
+note Normalize drug name from g_line[off..off+n) into g_norm (uppercase, trimmed, salt-stripped)
+fn norm_drug_name off ulong n ulong to ulong
+  st = ulong 0
+  en = n
+  while lt st en bound 256
+    c = get g_line add off st
+    if eq c uchar 32
+      st = add st 1
+    else
+      if eq c uchar 9
+        st = add st 1
+      else
+        break
+      end
+    end
+  end
+  while gt en st bound 256
+    c = get g_line add off sub en 1
+    if eq c uchar 32
+      en = sub en 1
+    else
+      if eq c uchar 9
+        en = sub en 1
+      else
+        break
+      end
+    end
+  end
+  olen = ulong 0
+  i = st
+  prev_sp = ulong 0
+  while lt i en bound 256
+    if ge olen 60
+      break
+    end
+    c = to_upper get g_line add off i
+    if eq c uchar 32
+      if eq prev_sp 0
+        put g_norm olen uchar 32
+        olen = add olen 1
+        prev_sp = ulong 1
+      end
+    else
+      put g_norm olen c
+      olen = add olen 1
+      prev_sp = ulong 0
+    end
+    i = add i 1
+  end
+  note Strip trailing pharmaceutical salt words (up to 3 words)
+  pass = ulong 0
+  while lt pass 3 bound 4
+    if le olen 2
+      break
+    end
+    sp = olen
+    j = olen
+    while gt j 0 bound 64
+      j = sub j 1
+      if eq get g_norm j uchar 32
+        sp = j
+        break
+      end
+    end
+    if ge sp olen
+      break
+    end
+    wlen = sub olen add sp 1
+    if is_salt_word add sp 1 wlen
+      olen = sp
+    else
+      break
+    end
+    pass = add pass 1
+  end
+  put g_norm_len 0 olen
+  ret olen
+end
+
+note Parse decimal (with optional scientific exponent e/E) from g_line[off..off+n) to Q16
+fn parse_q16 off ulong n ulong to int
+  if eq n 0
+    ret NA_Q16
+  end
+  if line_eq_text off n view t_na
+    ret NA_Q16
+  end
+  pos = ulong 0
+  negv = ulong 0
+  c0 = get g_line off
+  if eq c0 uchar 45
+    negv = ulong 1
+    pos = ulong 1
+  else
+    if eq c0 uchar 43
+      pos = ulong 1
+    end
+  end
+  if ge pos n
+    ret NA_Q16
+  end
+  ip = long 0
+  fp = long 0
+  fscale = long 1
+  in_frac = ulong 0
+  digits = ulong 0
+  has_exp = ulong 0
+  exp_neg = ulong 0
+  exp_val = long 0
+  while lt pos n bound 128
+    ch = get g_line add off pos
+    if eq ch uchar 46
+      in_frac = ulong 1
+    else
+      if ge ch uchar 48
+        if le ch uchar 57
+          digits = add digits 1
+          d = long sub ch uchar 48
+          if eq in_frac 0
+            if lt ip long 30000
+              ip = add mul ip 10 d
+            end
+          else
+            if lt fscale long 1000000
+              fp = add mul fp 10 d
+              fscale = mul fscale 10
+            end
+          end
+        else
+          if eq ch uchar 101
+            has_exp = ulong 1
+            pos = add pos 1
+            break
+          end
+          if eq ch uchar 69
+            has_exp = ulong 1
+            pos = add pos 1
+            break
+          end
+          break
+        end
+      else
+        if eq ch uchar 101
+          has_exp = ulong 1
+          pos = add pos 1
+          break
+        end
+        if eq ch uchar 69
+          has_exp = ulong 1
+          pos = add pos 1
+          break
+        end
+        break
+      end
+    end
+    pos = add pos 1
+  end
+  if eq digits 0
+    ret NA_Q16
+  end
+  if eq has_exp 1
+    if lt pos n
+      ec = get g_line add off pos
+      if eq ec uchar 45
+        exp_neg = ulong 1
+        pos = add pos 1
+      else
+        if eq ec uchar 43
+          pos = add pos 1
+        end
+      end
+    end
+    while lt pos n bound 16
+      ec = get g_line add off pos
+      if ge ec uchar 48
+        if le ec uchar 57
+          if lt exp_val long 100
+            exp_val = add mul exp_val 10 long sub ec uchar 48
+          end
+        else
+          break
+        end
+      else
+        break
+      end
+      pos = add pos 1
+    end
+  end
+  q = add mul ip 65536 div add mul fp 65536 div fscale 2 fscale
+  if eq has_exp 1
+    if eq exp_neg 1
+      if ge exp_val long 12
+        q = long 0
+      else
+        k = long 0
+        while lt k exp_val bound 16
+          q = div q 10
+          k = add k 1
+        end
+      end
+    else
+      if ge exp_val long 10
+        if gt q long 0
+          q = long 2147483640
+        end
+      else
+        k = long 0
+        while lt k exp_val bound 16
+          if gt q long 214748364
+            q = long 2147483640
+            break
+          end
+          q = mul q 10
+          k = add k 1
+        end
+      end
+    end
+  end
+  if eq negv 1
+    q = neg q
+  end
+  if gt q long 2147483640
+    ret int 2147483640
+  end
+  if lt q long -2147483640
+    ret int -2147483640
+  end
+  ret int q
+end
+
+note ---- Streaming Line Reader & Splitters ----
+
+fn rdr_init fd int to void
+  put g_rstate 0 ulong long fd
+  put g_rstate 1 ulong 0
+  put g_rstate 2 ulong 0
+end
+
+fn rdr_next_line to ulong
+  fd = int long get g_rstate 0
+  rpos = get g_rstate 1
+  rlen = get g_rstate 2
+  ll = ulong 0
+  got = ulong 0
+  while true bound 70000
+    if ge rpos rlen
+      k = read fd g_rbuf 0 RBUF_CAP
+      if lt k long 0
+        err = write 2 t_io_error 0 len t_io_error
+        exit 80
+      end
+      if eq k long 0
+        put g_rstate 1 ulong 0
+        put g_rstate 2 ulong 0
+        put g_llen 0 ll
+        if gt got 0
+          ret ulong 1
+        end
+        ret ulong 0
+      end
+      rpos = ulong 0
+      rlen = ulong k
+    end
+    b = get g_rbuf rpos
+    rpos = add rpos 1
+    got = ulong 1
+    if eq b uchar 10
+      put g_rstate 1 rpos
+      put g_rstate 2 rlen
+      if gt ll 0
+        if eq get g_line sub ll 1 uchar 13
+          ll = sub ll 1
+        end
+      end
+      put g_llen 0 ll
+      ret ulong 1
+    end
+    if ge ll sub LINE_CAP 8
+      err = write 2 t_io_error 0 len t_io_error
+      exit 80
+    end
+    put g_line ll b
+    ll = add ll 1
+  end
+  put g_llen 0 ll
+  ret ulong 0
+end
+
+fn split_delim sep uchar maxf ulong to ulong
+  n = get g_llen 0
+  fc = ulong 0
+  st = ulong 0
+  i = ulong 0
+  while lt i n bound 70000
+    if eq get g_line i sep
+      if lt fc maxf
+        put g_fpos fc st
+        put g_flen fc sub i st
+        fc = add fc 1
+      end
+      st = add i 1
+    end
+    i = add i 1
+  end
+  if lt fc maxf
+    put g_fpos fc st
+    put g_flen fc sub n st
+    fc = add fc 1
+  end
+  put g_fcnt 0 fc
+  ret fc
+end
+
+fn split_csv maxf ulong to ulong
+  n = get g_llen 0
+  fc = ulong 0
+  i = ulong 0
+  while lt fc maxf bound 128
+    if gt i n
+      break
+    end
+    if eq i n
+      if gt fc 0
+        if eq get g_line sub n 1 uchar 44
+          put g_fpos fc i
+          put g_flen fc ulong 0
+          fc = add fc 1
+        end
+      end
+      break
+    end
+    q = ulong 0
+    if eq get g_line i uchar 34
+      q = ulong 1
+      i = add i 1
+    end
+    st = i
+    if eq q 1
+      while lt i n bound 70000
+        if eq get g_line i uchar 34
+          if lt add i 1 n
+            if eq get g_line add i 1 uchar 34
+              i = add i 2
+              continue
+            end
+          end
+          break
+        end
+        i = add i 1
+      end
+      put g_fpos fc st
+      put g_flen fc sub i st
+      fc = add fc 1
+      if lt i n
+        i = add i 1
+      end
+      while lt i n bound 70000
+        if eq get g_line i uchar 44
+          i = add i 1
+          break
+        end
+        i = add i 1
+      end
+    else
+      while lt i n bound 70000
+        if eq get g_line i uchar 44
+          break
+        end
+        i = add i 1
+      end
+      put g_fpos fc st
+      put g_flen fc sub i st
+      fc = add fc 1
+      if lt i n
+        i = add i 1
+      else
+        break
+      end
+    end
+  end
+  put g_fcnt 0 fc
+  ret fc
+end
+
+note ---- Buffered Writer + FNV-1a Hasher ----
+
+fn wr_init fd int do_hash ulong to void
+  put g_wstate 0 ulong long fd
+  put g_wstate 1 ulong 0
+  put g_wstate 2 do_hash
+  put g_wstate 3 FNV_OFFSET
+end
+
+fn wr_flush to void
+  pos = get g_wstate 1
+  fd = int long get g_wstate 0
+  sent = ulong 0
+  while lt sent pos bound 65536
+    n = write fd g_wbuf sent sub pos sent
+    if le n long 0
+      err = write 2 t_io_error 0 len t_io_error
+      exit 80
+    end
+    sent = add sent ulong n
+  end
+  put g_wstate 1 ulong 0
+end
+
+fn finish_output fd int to void
+  wr_flush
+  rc = fclose fd
+  if ne rc long 0
+    err = write 2 t_io_error 0 len t_io_error
+    exit 80
+  end
+end
+
+fn wr_byte b uchar to void
+  pos = get g_wstate 1
+  if ge pos WBUF_CAP
+    wr_flush
+    pos = ulong 0
+  end
+  put g_wbuf pos b
+  put g_wstate 1 add pos 1
+  if eq get g_wstate 2 1
+    h = get g_wstate 3
+    h = xor h ulong b
+    h = mul h FNV_PRIME
+    put g_wstate 3 h
+  end
+end
+
+fn wr_u32 v uint to void
+  u = ulong v
+  wr_byte uchar and u 255
+  wr_byte uchar and shr u 8 255
+  wr_byte uchar and shr u 16 255
+  wr_byte uchar and shr u 24 255
+end
+
+fn i32_to_u32 v int to uint
+  if lt v int 0
+    ret uint add long v long 4294967296
+  end
+  ret uint v
+end
+
+fn wr_i32 v int to void
+  wr_u32 i32_to_u32 v
+end
+
+fn wr_u64 v ulong to void
+  wr_u32 uint and v 4294967295
+  wr_u32 uint and shr v 32 4294967295
+end
+
+fn wr_text_raw s view uchar * to void
+  i = ulong 0
+  n = len s
+  while lt i n bound 256
+    wr_byte get s i
+    i = add i 1
+  end
+end
+
+fn wr_ulong_txt v ulong to void
+  if eq v 0
+    wr_byte uchar 48
+    ret
+  end
+  p = ulong 0
+  u = v
+  while gt u 0 bound 32
+    d = rem u 10
+    put g_tmp p add uchar 48 uchar d
+    u = div u 10
+    p = add p 1
+  end
+  while gt p 0 bound 32
+    p = sub p 1
+    wr_byte get g_tmp p
+  end
+end
+
+fn wr_long_txt v long to void
+  if lt v long 0
+    wr_byte uchar 45
+    wr_ulong_txt ulong neg v
+  else
+    wr_ulong_txt ulong v
+  end
+end
+
+note ---- Hash Table Helpers ----
+
+fn init_tables to void
+  i = ulong 0
+  while lt i 8192 bound 8200
+    put g_mht_ach i int -1
+    put g_mht_sid i int -1
+    put g_mht_name i int -1
+    put g_b3ht i int -1
+    put g_ho_phset i ulong 0
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i 16384 bound 16400
+    put g_fdht i int -1
+    put g_qht i int -1
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i 6912 bound 7000
+    put g_gtex_tpm i NA_Q16
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i MAX_FDA bound 4100
+    put g_fdlogbb i NA_Q16
+    i = add i 1
+  end
+end
+
+fn mht_ach_insert idx ulong h ulong to void
+  s = and h 8191
+  k = ulong 0
+  while lt k 8192 bound 8200
+    cur = get g_mht_ach s
+    if lt cur 0
+      put g_mht_ach s int idx
+      ret
+    end
+    s = and add s 1 8191
+    k = add k 1
+  end
+end
+
+fn mht_ach_find h ulong to int
+  s = and h 8191
+  k = ulong 0
+  while lt k 8192 bound 8200
+    cur = get g_mht_ach s
+    if lt cur 0
+      ret int -1
+    end
+    if eq get g_mhash ulong cur h
+      ret cur
+    end
+    s = and add s 1 8191
+    k = add k 1
+  end
+  ret int -1
+end
+
+fn mht_sid_insert idx ulong h ulong to void
+  if eq h 0
+    ret
+  end
+  s = and h 8191
+  k = ulong 0
+  while lt k 8192 bound 8200
+    cur = get g_mht_sid s
+    if lt cur 0
+      put g_mht_sid s int idx
+      ret
+    end
+    s = and add s 1 8191
+    k = add k 1
+  end
+end
+
+fn mht_sid_find h ulong to int
+  if eq h 0
+    ret int -1
+  end
+  s = and h 8191
+  k = ulong 0
+  while lt k 8192 bound 8200
+    cur = get g_mht_sid s
+    if lt cur 0
+      ret int -1
+    end
+    if eq get g_msid_hash ulong cur h
+      ret cur
+    end
+    s = and add s 1 8191
+    k = add k 1
+  end
+  ret int -1
+end
+
+fn mht_name_insert idx ulong h ulong to void
+  if eq h 0
+    ret
+  end
+  s = and h 8191
+  k = ulong 0
+  while lt k 8192 bound 8200
+    cur = get g_mht_name s
+    if lt cur 0
+      put g_mht_name s int idx
+      ret
+    end
+    s = and add s 1 8191
+    k = add k 1
+  end
+end
+
+fn mht_name_find h ulong to int
+  if eq h 0
+    ret int -1
+  end
+  s = and h 8191
+  k = ulong 0
+  while lt k 8192 bound 8200
+    cur = get g_mht_name s
+    if lt cur 0
+      ret int -1
+    end
+    if eq get g_mname_hash ulong cur h
+      ret cur
+    end
+    s = and add s 1 8191
+    k = add k 1
+  end
+  ret int -1
+end
+
+fn fda_find h ulong to int
+  s = and h 16383
+  k = ulong 0
+  while lt k 16384 bound 16400
+    cur = get g_fdht s
+    if lt cur 0
+      ret int -1
+    end
+    if eq get g_fdhash ulong cur h
+      ret cur
+    end
+    s = and add s 1 16383
+    k = add k 1
+  end
+  ret int -1
+end
+
+fn fda_upsert h ulong nlen ulong rmask uint to int
+  ex = fda_find h
+  if ge ex 0
+    oldm = get g_fdroute ulong ex
+    put g_fdroute ulong ex or oldm rmask
+    ret ex
+  end
+  cnt = get g_fdcnt 0
+  if ge cnt MAX_FDA
+    ret int -1
+  end
+  put g_fdhash cnt h
+  put g_fdroute cnt rmask
+  put g_fdb3db cnt uint 0
+  put g_fdlogbb cnt NA_Q16
+  put g_fdflags cnt uint 0
+  put g_fdpcnt cnt uint 0
+  put g_fdgcnt cnt uint 0
+  c = nlen
+  if gt c 32
+    c = ulong 32
+  end
+  bo = mul cnt 32
+  j = ulong 0
+  while lt j c bound 36
+    put g_fdname add bo j get g_norm j
+    j = add j 1
+  end
+  s = and h 16383
+  k = ulong 0
+  while lt k 16384 bound 16400
+    if lt get g_fdht s 0
+      put g_fdht s int cnt
+      break
+    end
+    s = and add s 1 16383
+    k = add k 1
+  end
+  put g_fdcnt 0 add cnt 1
+  ret int cnt
+end
+
+fn b3db_find h ulong to int
+  s = and h 8191
+  k = ulong 0
+  while lt k 8192 bound 8200
+    cur = get g_b3ht s
+    if lt cur 0
+      ret int -1
+    end
+    if eq get g_b3hash ulong cur h
+      ret cur
+    end
+    s = and add s 1 8191
+    k = add k 1
+  end
+  ret int -1
+end
+
+fn b3db_insert h ulong lbb int to void
+  ex = b3db_find h
+  if ge ex 0
+    ret
+  end
+  cnt = get g_b3cnt 0
+  if ge cnt MAX_B3DB
+    ret
+  end
+  put g_b3hash cnt h
+  put g_b3logbb cnt lbb
+  s = and h 8191
+  k = ulong 0
+  while lt k 8192 bound 8200
+    if lt get g_b3ht s 0
+      put g_b3ht s int cnt
+      break
+    end
+    s = and add s 1 8191
+    k = add k 1
+  end
+  put g_b3cnt 0 add cnt 1
+end
+
+note Record quarantined row in g_q* aggregator (source: 1=FDA, 2=PRISM, 3=GDSC2)
+fn same_quarantine_key idx ulong src uint rc uint nlen ulong to bool
+  if ne get g_qsrc idx src
+    ret false
+  end
+  if ne get g_qrc idx rc
+    ret false
+  end
+  if ne ulong get g_qnlen idx nlen
+    ret false
+  end
+  offset = mul idx 64
+  for j ulong nlen bound 64
+    if ne get g_qname add offset j get g_norm j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn quar_add src uint rc uint eh ulong nlen ulong metric int to void
+  put g_st 21 add get g_st 21 1
+  key = xor eh mul add mul ulong src 31 ulong rc FNV_PRIME
+  s = and key 16383
+  k = ulong 0
+  while lt k 16384 bound 16400
+    cur = get g_qht s
+    if lt cur 0
+      idx = get g_qcnt 0
+      if or ge idx MAX_QENT gt nlen 64
+        err = write 2 t_bad_counts 0 len t_bad_counts
+        exit 80
+      end
+      put g_qkey idx key
+      put g_qsrc idx src
+      put g_qrc idx rc
+      put g_qrows idx ulong 1
+      put g_qworst idx metric
+      put g_qnlen idx uint nlen
+      bo = mul idx 64
+      j = ulong 0
+      while lt j nlen bound 64
+        put g_qname add bo j get g_norm j
+        j = add j 1
+      end
+      put g_qht s int idx
+      put g_qcnt 0 add idx 1
+      ret
+    end
+    if eq get g_qkey ulong cur key
+      if not same_quarantine_key ulong cur src rc nlen
+        s = and add s 1 16383
+        k = add k 1
+        continue
+      end
+      put g_qrows ulong cur add get g_qrows ulong cur 1
+      if ne metric NA_Q16
+        oldm = get g_qworst ulong cur
+        if eq oldm NA_Q16
+          put g_qworst ulong cur metric
+        else
+          if eq rc uint 6
+            if gt metric oldm
+              put g_qworst ulong cur metric
+            end
+          else
+            if lt metric oldm
+              put g_qworst ulong cur metric
+            end
+          end
+        end
+      end
+      ret
+    end
+    s = and add s 1 16383
+    k = add k 1
+  end
+  err = write 2 t_bad_counts 0 len t_bad_counts
+  exit 80
+end
+
+note ---- Step 0: Verify Provenance Manifest (OBIO02_RAW_SHA256SUMS.txt) ----
+
+note SHA-256 primitives from omega-evidentia 2b4737d, src/evidentia_cert.om.
+note Copyright 2026 M. Drake Stapleton (Omega Evidentia).
+note Kept byte-identical to the seeded implementation under the same license.
+
+fn sha_kinit to void
+  put g_sh_k 0 0x428a2f98
+  put g_sh_k 1 0x71374491
+  put g_sh_k 2 0xb5c0fbcf
+  put g_sh_k 3 0xe9b5dba5
+  put g_sh_k 4 0x3956c25b
+  put g_sh_k 5 0x59f111f1
+  put g_sh_k 6 0x923f82a4
+  put g_sh_k 7 0xab1c5ed5
+  put g_sh_k 8 0xd807aa98
+  put g_sh_k 9 0x12835b01
+  put g_sh_k 10 0x243185be
+  put g_sh_k 11 0x550c7dc3
+  put g_sh_k 12 0x72be5d74
+  put g_sh_k 13 0x80deb1fe
+  put g_sh_k 14 0x9bdc06a7
+  put g_sh_k 15 0xc19bf174
+  put g_sh_k 16 0xe49b69c1
+  put g_sh_k 17 0xefbe4786
+  put g_sh_k 18 0x0fc19dc6
+  put g_sh_k 19 0x240ca1cc
+  put g_sh_k 20 0x2de92c6f
+  put g_sh_k 21 0x4a7484aa
+  put g_sh_k 22 0x5cb0a9dc
+  put g_sh_k 23 0x76f988da
+  put g_sh_k 24 0x983e5152
+  put g_sh_k 25 0xa831c66d
+  put g_sh_k 26 0xb00327c8
+  put g_sh_k 27 0xbf597fc7
+  put g_sh_k 28 0xc6e00bf3
+  put g_sh_k 29 0xd5a79147
+  put g_sh_k 30 0x06ca6351
+  put g_sh_k 31 0x14292967
+  put g_sh_k 32 0x27b70a85
+  put g_sh_k 33 0x2e1b2138
+  put g_sh_k 34 0x4d2c6dfc
+  put g_sh_k 35 0x53380d13
+  put g_sh_k 36 0x650a7354
+  put g_sh_k 37 0x766a0abb
+  put g_sh_k 38 0x81c2c92e
+  put g_sh_k 39 0x92722c85
+  put g_sh_k 40 0xa2bfe8a1
+  put g_sh_k 41 0xa81a664b
+  put g_sh_k 42 0xc24b8b70
+  put g_sh_k 43 0xc76c51a3
+  put g_sh_k 44 0xd192e819
+  put g_sh_k 45 0xd6990624
+  put g_sh_k 46 0xf40e3585
+  put g_sh_k 47 0x106aa070
+  put g_sh_k 48 0x19a4c116
+  put g_sh_k 49 0x1e376c08
+  put g_sh_k 50 0x2748774c
+  put g_sh_k 51 0x34b0bcb5
+  put g_sh_k 52 0x391c0cb3
+  put g_sh_k 53 0x4ed8aa4a
+  put g_sh_k 54 0x5b9cca4f
+  put g_sh_k 55 0x682e6ff3
+  put g_sh_k 56 0x748f82ee
+  put g_sh_k 57 0x78a5636f
+  put g_sh_k 58 0x84c87814
+  put g_sh_k 59 0x8cc70208
+  put g_sh_k 60 0x90befffa
+  put g_sh_k 61 0xa4506ceb
+  put g_sh_k 62 0xbef9a3f7
+  put g_sh_k 63 0xc67178f2
+end
+
+fn sha_init to void
+  put g_sh_s 0 0x6a09e667
+  put g_sh_s 1 0xbb67ae85
+  put g_sh_s 2 0x3c6ef372
+  put g_sh_s 3 0xa54ff53a
+  put g_sh_s 4 0x510e527f
+  put g_sh_s 5 0x9b05688c
+  put g_sh_s 6 0x1f83d9ab
+  put g_sh_s 7 0x5be0cd19
+  put g_sh_n 0 0
+  put g_sh_n 1 0
+end
+
+fn sha_sched to void
+  for i ulong 16 bound 16
+    q = mul i 4
+    b0 = uint get g_sh_blk q
+    b1 = uint get g_sh_blk add q 1
+    b2 = uint get g_sh_blk add q 2
+    b3 = uint get g_sh_blk add q 3
+    x = or shl b0 8 b1
+    x = or shl x 8 b2
+    x = or shl x 8 b3
+    put g_sh_w i x
+  end
+  for i ulong 48 bound 48
+    x = get g_sh_w add i 1
+    y = get g_sh_w add i 14
+    s0 = xor xor rotr x 7 rotr x 18 shr x 3
+    s1 = xor xor rotr y 17 rotr y 19 shr y 10
+    v = add get g_sh_w i get g_sh_w add i 9
+    put g_sh_w add i 16 add add v s0 s1
+  end
+end
+
+fn sha_round to void
+  a = get g_sh_s 0
+  b = get g_sh_s 1
+  c = get g_sh_s 2
+  d = get g_sh_s 3
+  e = get g_sh_s 4
+  f = get g_sh_s 5
+  g = get g_sh_s 6
+  h = get g_sh_s 7
+  t = uint 0
+  for i ulong 64 bound 64
+    h = add h get g_sh_k i
+    h = add h get g_sh_w i
+    t = xor rotr e 6 rotr e 11
+    t = xor t rotr e 25
+    h = add h t
+    t = xor f g
+    t = and e t
+    h = add h xor g t
+    d = add d h
+    t = xor rotr a 2 rotr a 13
+    t = xor t rotr a 22
+    h = add h t
+    t = and c or a b
+    h = add h or and a b t
+    t = h
+    h = g
+    g = f
+    f = e
+    e = d
+    d = c
+    c = b
+    b = a
+    a = t
+  end
+  put g_sh_s 0 add get g_sh_s 0 a
+  put g_sh_s 1 add get g_sh_s 1 b
+  put g_sh_s 2 add get g_sh_s 2 c
+  put g_sh_s 3 add get g_sh_s 3 d
+  put g_sh_s 4 add get g_sh_s 4 e
+  put g_sh_s 5 add get g_sh_s 5 f
+  put g_sh_s 6 add get g_sh_s 6 g
+  put g_sh_s 7 add get g_sh_s 7 h
+end
+
+fn sha_block to void
+  sha_sched
+  sha_round
+end
+
+fn sha_byte b uchar to void
+  p = get g_sh_n 1
+  put g_sh_blk p b
+  p = add p 1
+  put g_sh_n 0 add get g_sh_n 0 1
+  if eq p 64
+    sha_block
+    p = ulong 0
+  end
+  put g_sh_n 1 p
+end
+
+fn sha_final to void
+  tot = get g_sh_n 0
+  p = get g_sh_n 1
+  put g_sh_blk p uchar 128
+  p = add p 1
+  if gt p 56
+    while lt p 64 bound 64
+      put g_sh_blk p uchar 0
+      p = add p 1
+    end
+    sha_block
+    p = ulong 0
+  end
+  while lt p 56 bound 64
+    put g_sh_blk p uchar 0
+    p = add p 1
+  end
+  bits = shl tot 3
+  for i ulong 8 bound 8
+    sh = mul sub 7 i 8
+    put g_sh_blk add 56 i uchar and shr bits sh 255
+  end
+  sha_block
+  for i ulong 8 bound 8
+    w = get g_sh_s i
+    q = mul i 4
+    put g_sh_dig q uchar and shr w 24 255
+    put g_sh_dig add q 1 uchar and shr w 16 255
+    put g_sh_dig add q 2 uchar and shr w 8 255
+    put g_sh_dig add q 3 uchar and w 255
+  end
+end
+
+fn digest_matches expected view uchar * to bool
+  if ne len expected 64
+    ret false
+  end
+  for i ulong 32
+    b = get g_sh_dig i
+    if ne get expected mul i 2 get t_hex shr ulong b 4
+      ret false
+    end
+    if ne get expected add mul i 2 1 get t_hex and ulong b 15
+      ret false
+    end
+  end
+  ret true
+end
+
+note Hash actual bytes before opening any output. Bound reads and reject read errors.
+fn checked_input path view uchar * expected view uchar * to bool
+  fd = fopen path 0 len path 0 0
+  if lt fd long 0
+    ret false
+  end
+  sha_init
+  for chunk ulong 65536
+    n = read int fd g_rbuf 0 65536
+    if le n long 0
+      rc = fclose int fd
+      if ne n long 0
+        ret false
+      end
+      if ne rc long 0
+        ret false
+      end
+      sha_final
+      ret digest_matches view expected
+    end
+    for i ulong ulong n bound 65536
+      sha_byte get g_rbuf i
+    end
+  end
+  rc2 = fclose int fd
+  ret false
+end
+
+note Authenticate the exact inventory, including all filenames, before using a path.
+note The negative control removes the final record from the real in-memory inventory.
+fn verify_provenance drop_last bool to bool
+  fd = fopen p_sums 0 len p_sums 0 0
+  if lt fd long 0
+    ret false
+  end
+  used = ulong 0
+  while lt used 2048 bound 2048
+    k = read int fd g_lock used sub 2048 used
+    if lt k long 0
+      cl = fclose int fd
+      ret false
+    end
+    if eq k long 0
+      break
+    end
+    used = add used ulong k
+  end
+  rc = fclose int fd
+  if ne rc long 0
+    ret false
+  end
+  if ge used 2048
+    ret false
+  end
+  if drop_last
+    if gt used 0
+      used = sub used 1
+      while gt used 0 bound 2048
+        if eq get g_lock sub used 1 uchar 10
+          break
+        end
+        used = sub used 1
+      end
+    end
+  end
+  sha_kinit
+  sha_init
+  mh = FNV_OFFSET
+  for j ulong used bound 2048
+    b = get g_lock j
+    sha_byte b
+    mh = mul xor mh ulong b FNV_PRIME
+  end
+  sha_final
+  if not digest_matches view pin_inventory
+    ret false
+  end
+  if not checked_input view p_model view pin_models
+    ret false
+  end
+  if not checked_input view p_panel view pin_panel
+    ret false
+  end
+  pos = ulong 0
+  for row ulong 7
+    start = add pos 66
+    if ge start used
+      ret false
+    end
+    stop = start
+    while lt stop used bound 2048
+      if eq get g_lock stop uchar 10
+        break
+      end
+      stop = add stop 1
+    end
+    if ge stop used
+      ret false
+    end
+    if not checked_input part g_lock start sub stop start part g_lock pos 64
+      ret false
+    end
+    pos = add stop 1
+  end
+  if ne pos used
+    ret false
+  end
+  put g_st 0 ulong 31
+  put g_st 1 mh
+  ret true
+end
+
+note ---- Step 1: Load 128-Gene Panel ----
+
+fn load_gene_panel to void
+  fd = fopen p_panel 0 len p_panel 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 11
+  end
+  rdr_init int fd
+  hdr = rdr_next_line
+  gc = ulong 0
+  while lt gc MAX_GENES bound 200
+    if eq rdr_next_line 0
+      break
+    end
+    fc = split_delim uchar 9 8
+    if ge fc 2
+      o0 = get g_fpos 1
+      l0 = get g_flen 1
+      if gt l0 0
+        c = l0
+        if gt c 16
+          c = ulong 16
+        end
+        bo = mul gc 16
+        j = ulong 0
+        while lt j c bound 20
+          put g_gsym add bo j to_upper get g_line add o0 j
+          j = add j 1
+        end
+        h = FNV_OFFSET
+        j = ulong 0
+        while lt j l0 bound 32
+          h = xor h ulong to_upper get g_line add o0 j
+          h = mul h FNV_PRIME
+          j = add j 1
+        end
+        put g_ghash gc h
+        gc = add gc 1
+      end
+    end
+  end
+  c = fclose int fd
+  put g_gcnt 0 gc
+end
+
+note ---- Step 2: Load DepMap Models (exact M1 PatientID split) ----
+
+fn load_models to void
+  fd = fopen p_model 0 len p_model 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 12
+  end
+  rdr_init int fd
+  hdr = rdr_next_line
+  mc = ulong 0
+  while lt mc MAX_MODELS bound 3000
+    if eq rdr_next_line 0
+      break
+    end
+    fc = split_csv 48
+    if ge fc 7
+      o0 = get g_fpos 0
+      l0 = get g_flen 0
+      if gt l0 0
+        mh = fnv64_line o0 l0
+        put g_mhash mc mh
+        mht_ach_insert mc mh
+
+        o1 = get g_fpos 1
+        l1 = get g_flen 1
+        ph = mh
+        if gt l1 0
+          ph = fnv64_line o1 l1
+        end
+        put g_mphash mc ph
+        if eq rem ph 5 ulong 4
+          put g_msplit mc uint 1
+        else
+          put g_msplit mc uint 0
+        end
+
+        o3 = get g_fpos 3
+        l3 = get g_flen 3
+        nh = ulong 0
+        if gt l3 0
+          nh = fnv64_alnum_upper o3 l3
+        end
+        put g_mname_hash mc nh
+        mht_name_insert mc nh
+
+        sh = ulong 0
+        if ge fc 46
+          o45 = get g_fpos 45
+          l45 = get g_flen 45
+          if gt l45 0
+            sh = fnv64_line o45 l45
+          end
+        end
+        put g_msid_hash mc sh
+        mht_sid_insert mc sh
+
+        coh = uint 5
+        if line_eq_text get g_fpos 4 get g_flen 4 view t_paad
+          coh = uint 1
+        else
+          if line_eq_text get g_fpos 4 get g_flen 4 view t_paasc
+            coh = uint 1
+          else
+            if line_eq_text get g_fpos 4 get g_flen 4 view t_gb
+              coh = uint 2
+            else
+              if line_eq_text get g_fpos 4 get g_flen 4 view t_gsarc
+                coh = uint 2
+              else
+                if line_eq_text get g_fpos 6 get g_flen 6 view t_nsclc
+                  coh = uint 4
+                end
+              end
+            end
+          end
+        end
+        put g_mcoh mc coh
+        mc = add mc 1
+      end
+    end
+  end
+  c = fclose int fd
+  put g_mcnt 0 mc
+end
+
+note ---- Step 3: Load FDA Orange Book (Active RX/OTC Systemic Human Gate) ----
+
+fn fda_route_mask off ulong n ulong to uint
+  note Route follows ';' in DF;Route
+  semi = ulong 0
+  found = ulong 0
+  i = ulong 0
+  while lt i n bound 256
+    if eq get g_line add off i uchar 59
+      semi = add i 1
+      found = ulong 1
+      break
+    end
+    i = add i 1
+  end
+  if eq found 0
+    ret uint 0
+  end
+  roff = add off semi
+  rlen = sub n semi
+  m = uint 0
+  if line_contains_upper roff rlen view t_oral
+    m = or m uint 1
+  end
+  if line_contains_upper roff rlen view t_inj
+    m = or m uint 2
+  end
+  if line_contains_upper roff rlen view t_iv
+    m = or m uint 4
+  end
+  if line_contains_upper roff rlen view t_subq
+    m = or m uint 8
+  end
+  if line_contains_upper roff rlen view t_im
+    m = or m uint 8
+  end
+  if line_contains_upper roff rlen view t_inf
+    m = or m uint 8
+  end
+  ret m
+end
+
+fn load_fda_orange_book do_quar ulong to void
+  fd = fopen p_fda 0 len p_fda 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 13
+  end
+  rdr_init int fd
+  hdr = rdr_next_line
+  row = ulong 0
+  while lt row 100000 bound 100005
+    if eq rdr_next_line 0
+      break
+    end
+    fc = split_delim uchar 126 16
+    if ge fc 13
+      o0 = get g_fpos 0
+      l0 = get g_flen 0
+      o1 = get g_fpos 1
+      l1 = get g_flen 1
+      o12 = get g_fpos 12
+      l12 = get g_flen 12
+
+      note Check single-ingredient (no ';' in Ingredient)
+      has_semi = ulong 0
+      i = ulong 0
+      while lt i l0 bound 256
+        if eq get g_line add o0 i uchar 59
+          has_semi = ulong 1
+          break
+        end
+        i = add i 1
+      end
+
+      active = ulong 0
+      if line_eq_text o12 l12 view t_rx
+        active = ulong 1
+      else
+        if line_eq_text o12 l12 view t_otc
+          active = ulong 1
+        end
+      end
+
+      rmask = fda_route_mask o1 l1
+      nlen = norm_drug_name o0 l0
+      if gt nlen 0
+        h = fnv64_norm nlen
+        if eq active 1
+          if gt rmask uint 0
+            if eq has_semi 0
+              di = fda_upsert h nlen rmask
+            else
+              if eq do_quar 1
+                put g_st 2 add get g_st 2 1
+                quar_add uint 1 uint 8 h nlen NA_Q16
+              end
+            end
+          else
+            if eq do_quar 1
+              put g_st 2 add get g_st 2 1
+              quar_add uint 1 uint 2 h nlen NA_Q16
+            end
+          end
+        else
+          if eq do_quar 1
+            put g_st 2 add get g_st 2 1
+            quar_add uint 1 uint 2 h nlen NA_Q16
+          end
+        end
+      end
+    end
+    row = add row 1
+  end
+  c = fclose int fd
+end
+
+note ---- Step 4: Load B3DB Experimental logBB ----
+
+fn load_b3db to void
+  fd = fopen p_b3db 0 len p_b3db 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 14
+  end
+  rdr_init int fd
+  hdr = rdr_next_line
+  row = ulong 0
+  while lt row 5000 bound 5005
+    if eq rdr_next_line 0
+      break
+    end
+    fc = split_delim uchar 9 12
+    if ge fc 6
+      o1 = get g_fpos 1
+      l1 = get g_flen 1
+      o5 = get g_fpos 5
+      l5 = get g_flen 5
+      lbb = parse_q16 o5 l5
+      if ne lbb NA_Q16
+        nlen = norm_drug_name o1 l1
+        if gt nlen 0
+          h = fnv64_norm nlen
+          b3db_insert h lbb
+          di = fda_find h
+          if ge di 0
+            if eq get g_fdb3db ulong di uint 0
+              put g_fdb3db ulong di uint 1
+              put g_fdlogbb ulong di lbb
+              put g_st 3 add get g_st 3 1
+            end
+          end
+        end
+      end
+    end
+    row = add row 1
+  end
+  c = fclose int fd
+end
+
+note ---- Step 5: Load GTEx v8 54-Organ Median TPM ----
+
+fn load_gtex to void
+  fd = fopen p_gtex 0 len p_gtex 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 15
+  end
+  rdr_init int fd
+  h1 = rdr_next_line
+  h2 = rdr_next_line
+  h3 = rdr_next_line
+  gc = get g_gcnt 0
+  row = ulong 0
+  while lt row 80000 bound 80005
+    if eq rdr_next_line 0
+      break
+    end
+    fc = split_delim uchar 9 60
+    if ge fc 56
+      o1 = get g_fpos 1
+      l1 = get g_flen 1
+      if gt l1 0
+        h = FNV_OFFSET
+        i = ulong 0
+        while lt i l1 bound 32
+          h = xor h ulong to_upper get g_line add o1 i
+          h = mul h FNV_PRIME
+          i = add i 1
+        end
+        gi = ulong 0
+        while lt gi gc bound 132
+          if eq get g_ghash gi h
+            if eq get g_gtex_hit gi uint 0
+              put g_gtex_hit gi uint 1
+              put g_gtex_matched 0 add get g_gtex_matched 0 1
+              base = mul gi GTEX_TISSUES
+              t = ulong 0
+              while lt t GTEX_TISSUES bound 60
+                v = parse_q16 get g_fpos add t 2 get g_flen add t 2
+                put g_gtex_tpm add base t v
+                t = add t 1
+              end
+            end
+            break
+          end
+          gi = add gi 1
+        end
+      end
+    end
+    row = add row 1
+  end
+  c = fclose int fd
+end
+
+note ---- Gate Checkers (used by both live ingestion and negative controls) ----
+
+fn check_prism_curve_qc r2 int auc int slope int upper int lower int str_ok ulong to uint
+  if eq str_ok 0
+    ret uint 4
+  end
+  if eq r2 NA_Q16
+    ret uint 3
+  end
+  if lt r2 R2_FLOOR_Q16
+    ret uint 3
+  end
+  if eq auc NA_Q16
+    ret uint 3
+  end
+  if lt auc int 0
+    ret uint 3
+  end
+  if gt auc int 131072
+    ret uint 3
+  end
+  if eq slope NA_Q16
+    ret uint 3
+  end
+  if le slope int 0
+    ret uint 3
+  end
+  if eq upper NA_Q16
+    ret uint 3
+  end
+  if eq lower NA_Q16
+    ret uint 3
+  end
+  if le upper lower
+    ret uint 3
+  end
+  ret uint 0
+end
+
+fn check_gbm_bbb coh uint has_b3db uint to uint
+  if eq coh uint 2
+    if eq has_b3db uint 0
+      ret uint 5
+    end
+  end
+  ret uint 0
+end
+
+note ---- Step 6: Stream PRISM Secondary 8-Point Dose-Response Curves ----
+
+fn load_prism_secondary to void
+  fd = fopen p_prism 0 len p_prism 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 16
+  end
+  rdr_init int fd
+  hdr = rdr_next_line
+  row = ulong 0
+  while lt row 1000000 bound 1000005
+    if eq rdr_next_line 0
+      break
+    end
+    put g_st 4 add get g_st 4 1
+    fc = split_csv 22
+    if ge fc 19
+      o11 = get g_fpos 11
+      l11 = get g_flen 11
+      nlen = norm_drug_name o11 l11
+      if eq nlen 0
+        row = add row 1
+        continue
+      end
+      dh = fnv64_norm nlen
+      di = fda_find dh
+      if lt di 0
+        put g_st 7 add get g_st 7 1
+        quar_add uint 2 uint 1 dh nlen NA_Q16
+        row = add row 1
+        continue
+      end
+
+      o1 = get g_fpos 1
+      l1 = get g_flen 1
+      mh = fnv64_line o1 l1
+      mi = mht_ach_find mh
+      if lt mi 0
+        put g_st 10 add get g_st 10 1
+        quar_add uint 2 uint 7 dh nlen NA_Q16
+        row = add row 1
+        continue
+      end
+
+      str_ok = ulong 0
+      if line_eq_text get g_fpos 18 get g_flen 18 view t_true
+        str_ok = ulong 1
+      end
+      upper = parse_q16 get g_fpos 4 get g_flen 4
+      lower = parse_q16 get g_fpos 5 get g_flen 5
+      slope = parse_q16 get g_fpos 6 get g_flen 6
+      r2 = parse_q16 get g_fpos 7 get g_flen 7
+      auc = parse_q16 get g_fpos 8 get g_flen 8
+      ic50 = parse_q16 get g_fpos 10 get g_flen 10
+
+      qc_rc = check_prism_curve_qc r2 auc slope upper lower str_ok
+      if ne qc_rc uint 0
+        put g_st 8 add get g_st 8 1
+        quar_add uint 2 qc_rc dh nlen r2
+        row = add row 1
+        continue
+      end
+
+      coh = get g_mcoh ulong mi
+      hb3 = get g_fdb3db ulong di
+      bbb_rc = check_gbm_bbb coh hb3
+      if ne bbb_rc uint 0
+        put g_st 9 add get g_st 9 1
+        quar_add uint 2 bbb_rc dh nlen NA_Q16
+        row = add row 1
+        continue
+      end
+
+      idx = get g_pcnt 0
+      if lt idx MAX_PRISM_CURVES
+        sp = get g_msplit ulong mi
+        sc = or coh shl sp 31
+        if eq hb3 uint 1
+          sc = or sc uint 256
+          if eq coh uint 2
+            put g_st 19 add get g_st 19 1
+          end
+        end
+        put g_pc_mid idx uint mi
+        put g_pc_did idx uint di
+        put g_pc_sc idx sc
+        put g_pc_r2 idx r2
+        put g_pc_auc idx auc
+        put g_pc_ic50 idx ic50
+        put g_pc_slope idx slope
+        put g_pc_logbb idx get g_fdlogbb ulong di
+        put g_pcnt 0 add idx 1
+
+        if eq sp uint 1
+          put g_st 6 add get g_st 6 1
+        else
+          put g_st 5 add get g_st 5 1
+        end
+        put g_fdflags ulong di or get g_fdflags ulong di uint 1
+        put g_fdpcnt ulong di add get g_fdpcnt ulong di uint 1
+      end
+    end
+    row = add row 1
+  end
+  c = fclose int fd
+end
+
+note ---- Step 7: Stream the second table (GDSC2) ----
+
+fn load_gdsc2 to void
+  fd = fopen p_gdsc2 0 len p_gdsc2 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 17
+  end
+  rdr_init int fd
+  hdr = rdr_next_line
+  row = ulong 0
+  while lt row 200000 bound 200005
+    if eq rdr_next_line 0
+      break
+    end
+    put g_st 11 add get g_st 11 1
+    fc = split_csv 20
+    if ge fc 19
+      o8 = get g_fpos 8
+      l8 = get g_flen 8
+      nlen = norm_drug_name o8 l8
+      if eq nlen 0
+        row = add row 1
+        continue
+      end
+      dh = fnv64_norm nlen
+      di = fda_find dh
+      if lt di 0
+        put g_st 14 add get g_st 14 1
+        quar_add uint 3 uint 1 dh nlen NA_Q16
+        row = add row 1
+        continue
+      end
+
+      note Map GDSC2 cell line to DepMap model via SANGER_MODEL_ID (col 5) or StrippedCellLineName (col 4)
+      mi = int -1
+      o5 = get g_fpos 5
+      l5 = get g_flen 5
+      if gt l5 0
+        sh = fnv64_line o5 l5
+        mi = mht_sid_find sh
+      end
+      if lt mi 0
+        o4 = get g_fpos 4
+        l4 = get g_flen 4
+        if gt l4 0
+          nh = fnv64_alnum_upper o4 l4
+          mi = mht_name_find nh
+        end
+      end
+      if lt mi 0
+        put g_st 17 add get g_st 17 1
+        quar_add uint 3 uint 7 dh nlen NA_Q16
+        row = add row 1
+        continue
+      end
+
+      lic50 = parse_q16 get g_fpos 15 get g_flen 15
+      auc = parse_q16 get g_fpos 16 get g_flen 16
+      rmse = parse_q16 get g_fpos 17 get g_flen 17
+      zsc = parse_q16 get g_fpos 18 get g_flen 18
+
+      qc_bad = ulong 0
+      if eq lic50 NA_Q16
+        qc_bad = ulong 1
+      end
+      if eq auc NA_Q16
+        qc_bad = ulong 1
+      end
+      if lt auc int 0
+        qc_bad = ulong 1
+      end
+      if gt auc int 98304
+        qc_bad = ulong 1
+      end
+      if eq rmse NA_Q16
+        qc_bad = ulong 1
+      end
+      if gt rmse RMSE_CEIL_Q16
+        qc_bad = ulong 1
+      end
+      if eq qc_bad 1
+        put g_st 15 add get g_st 15 1
+        quar_add uint 3 uint 6 dh nlen rmse
+        row = add row 1
+        continue
+      end
+
+      coh = get g_mcoh ulong mi
+      hb3 = get g_fdb3db ulong di
+      bbb_rc = check_gbm_bbb coh hb3
+      if ne bbb_rc uint 0
+        put g_st 16 add get g_st 16 1
+        quar_add uint 3 bbb_rc dh nlen NA_Q16
+        row = add row 1
+        continue
+      end
+
+      idx = get g_g2cnt 0
+      if lt idx MAX_GDSC2_CURVES
+        sp = get g_msplit ulong mi
+        sc = or coh shl sp 31
+        if eq hb3 uint 1
+          sc = or sc uint 256
+          if eq coh uint 2
+            put g_st 19 add get g_st 19 1
+          end
+        end
+        put g_gc_mid idx uint mi
+        put g_gc_did idx uint di
+        put g_gc_sc idx sc
+        put g_gc_lic50 idx lic50
+        put g_gc_auc idx auc
+        put g_gc_rmse idx rmse
+        put g_gc_z idx zsc
+        put g_gc_logbb idx get g_fdlogbb ulong di
+        put g_g2cnt 0 add idx 1
+
+        if eq sp uint 1
+          put g_st 13 add get g_st 13 1
+        else
+          put g_st 12 add get g_st 12 1
+        end
+        put g_fdflags ulong di or get g_fdflags ulong di uint 2
+        put g_fdgcnt ulong di add get g_fdgcnt ulong di uint 1
+      end
+    end
+    row = add row 1
+  end
+  c = fclose int fd
+end
+
+note ---- Step 8: Compute Overlap & Verify 0 PatientID Holdout Overlap ----
+
+fn finalize_overlap_and_audit to ulong
+  fdcnt = get g_fdcnt 0
+  ov = ulong 0
+  i = ulong 0
+  while lt i fdcnt bound 4100
+    fl = get g_fdflags i
+    if eq and fl uint 3 uint 3
+      put g_fdflags i or fl uint 4
+      ov = add ov 1
+    end
+    i = add i 1
+  end
+  put g_st 18 ov
+
+  note Insert all holdout PatientID hashes across admitted PRISM + GDSC2 curves
+  pcnt = get g_pcnt 0
+  i = ulong 0
+  while lt i pcnt bound 300005
+    sc = get g_pc_sc i
+    if ne and sc uint 2147483648 uint 0
+      mi = ulong get g_pc_mid i
+      ph = get g_mphash mi
+      if ne ph 0
+        s = and ph 8191
+        k = ulong 0
+        while lt k 8192 bound 8200
+          cur = get g_ho_phset s
+          if eq cur 0
+            put g_ho_phset s ph
+            break
+          end
+          if eq cur ph
+            break
+          end
+          s = and add s 1 8191
+          k = add k 1
+        end
+      end
+    end
+    i = add i 1
+  end
+
+  gcnt = get g_g2cnt 0
+  i = ulong 0
+  while lt i gcnt bound 150005
+    sc = get g_gc_sc i
+    if ne and sc uint 2147483648 uint 0
+      mi = ulong get g_gc_mid i
+      ph = get g_mphash mi
+      if ne ph 0
+        s = and ph 8191
+        k = ulong 0
+        while lt k 8192 bound 8200
+          cur = get g_ho_phset s
+          if eq cur 0
+            put g_ho_phset s ph
+            break
+          end
+          if eq cur ph
+            break
+          end
+          s = and add s 1 8191
+          k = add k 1
+        end
+      end
+    end
+    i = add i 1
+  end
+
+  note Check every admitted train curve against holdout PatientID set
+  leak = ulong 0
+  i = ulong 0
+  while lt i pcnt bound 300005
+    sc = get g_pc_sc i
+    if eq and sc uint 2147483648 uint 0
+      mi = ulong get g_pc_mid i
+      ph = get g_mphash mi
+      s = and ph 8191
+      k = ulong 0
+      while lt k 8192 bound 8200
+        cur = get g_ho_phset s
+        if eq cur 0
+          break
+        end
+        if eq cur ph
+          leak = add leak 1
+          break
+        end
+        s = and add s 1 8191
+        k = add k 1
+      end
+    end
+    i = add i 1
+  end
+
+  i = ulong 0
+  while lt i gcnt bound 150005
+    sc = get g_gc_sc i
+    if eq and sc uint 2147483648 uint 0
+      mi = ulong get g_gc_mid i
+      ph = get g_mphash mi
+      s = and ph 8191
+      k = ulong 0
+      while lt k 8192 bound 8200
+        cur = get g_ho_phset s
+        if eq cur 0
+          break
+        end
+        if eq cur ph
+          leak = add leak 1
+          break
+        end
+        s = and add s 1 8191
+        k = add k 1
+      end
+    end
+    i = add i 1
+  end
+
+  put g_st 20 leak
+  ret leak
+end
+
+note ---- Step 9: Write Binary OBIO02 Vault, Quarantine TSV, and Manifest TSV ----
+
+note Check the rows actually destined for the ledger before opening any output.
+fn accounting_ok to bool
+  rejected = new ulong 4 0
+  n = get g_qcnt 0
+  for i ulong n bound 8192
+    src = ulong get g_qsrc i
+    if or eq src 0 gt src 3
+      ret false
+    end
+    put rejected src add get rejected src get g_qrows i
+  end
+  if ne get rejected 1 get g_st 2
+    ret false
+  end
+  if ne add get rejected 2 get g_pcnt 0 get g_st 4
+    ret false
+  end
+  if ne add get rejected 3 get g_g2cnt 0 get g_st 11
+    ret false
+  end
+  if ne add get g_st 5 get g_st 6 get g_pcnt 0
+    ret false
+  end
+  if ne add get g_st 12 get g_st 13 get g_g2cnt 0
+    ret false
+  end
+  ret eq add get rejected 1 add get rejected 2 get rejected 3 get g_st 21
+end
+
+fn compute_payload_fnv64 to ulong
+  h = FNV_OFFSET
+  note Section 1: GTEx 128*54 i32
+  i = ulong 0
+  while lt i 6912 bound 7000
+    u = ulong i32_to_u32 get g_gtex_tpm i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    i = add i 1
+  end
+  note Section 2: FDA Drug Table (64 B each)
+  fdcnt = get g_fdcnt 0
+  i = ulong 0
+  while lt i fdcnt bound 4100
+    bo = mul i 32
+    j = ulong 0
+    while lt j 32 bound 36
+      h = mul xor h ulong get g_fdname add bo j FNV_PRIME
+      j = add j 1
+    end
+    hv64 = get g_fdhash i
+    j = ulong 0
+    while lt j 8 bound 10
+      h = mul xor h and shr hv64 mul j 8 255 FNV_PRIME
+      j = add j 1
+    end
+    u = ulong get g_fdroute i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong get g_fdb3db i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_fdlogbb i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong get g_fdflags i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong get g_fdpcnt i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong get g_fdgcnt i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    i = add i 1
+  end
+  note Section 3: PRISM Curves (32 B each)
+  pcnt = get g_pcnt 0
+  i = ulong 0
+  while lt i pcnt bound 300005
+    u = ulong get g_pc_mid i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong get g_pc_did i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong get g_pc_sc i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_pc_r2 i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_pc_auc i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_pc_ic50 i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_pc_slope i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_pc_logbb i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    i = add i 1
+  end
+  note Section 4: GDSC2 Curves (32 B each)
+  gcnt = get g_g2cnt 0
+  i = ulong 0
+  while lt i gcnt bound 150005
+    u = ulong get g_gc_mid i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong get g_gc_did i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong get g_gc_sc i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_gc_lic50 i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_gc_auc i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_gc_rmse i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_gc_z i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    u = ulong i32_to_u32 get g_gc_logbb i
+    h = mul xor h and u 255 FNV_PRIME
+    h = mul xor h and shr u 8 255 FNV_PRIME
+    h = mul xor h and shr u 16 255 FNV_PRIME
+    h = mul xor h and shr u 24 255 FNV_PRIME
+    i = add i 1
+  end
+  put g_st 22 h
+  ret h
+end
+
+fn write_vault_bin to void
+  pfnv = compute_payload_fnv64
+  fd = fopen p_out_bin 0 len p_out_bin 577 420
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 18
+  end
+  wr_init int fd ulong 0
+
+  note 128-byte Header
+  wr_byte uchar 79
+  wr_byte uchar 66
+  wr_byte uchar 73
+  wr_byte uchar 79
+  wr_byte uchar 48
+  wr_byte uchar 50
+  wr_byte uchar 0
+  wr_byte uchar 0
+  wr_u32 uint 2
+  wr_u32 uint get g_st 0
+  wr_u32 uint get g_gcnt 0
+  wr_u32 uint GTEX_TISSUES
+  wr_u32 uint get g_mcnt 0
+  wr_u32 uint get g_fdcnt 0
+  wr_u32 uint get g_b3cnt 0
+  wr_u32 uint get g_pcnt 0
+  wr_u32 uint get g_g2cnt 0
+  wr_u32 uint get g_st 18
+  wr_u32 uint get g_st 20
+  wr_i32 R2_FLOOR_Q16
+  wr_u64 pfnv
+  wr_u64 get g_st 1
+  wr_u64 get g_st 21
+  wr_u64 get g_st 5
+  wr_u64 get g_st 6
+  wr_u64 get g_st 12
+  wr_u64 get g_st 13
+  wr_u64 get g_st 19
+  wr_u64 get g_gtex_matched 0
+
+  note Section 1: GTEx 54-Organ Matrix
+  i = ulong 0
+  while lt i 6912 bound 7000
+    wr_i32 get g_gtex_tpm i
+    i = add i 1
+  end
+
+  note Section 2: FDA Drug Table
+  fdcnt = get g_fdcnt 0
+  i = ulong 0
+  while lt i fdcnt bound 4100
+    bo = mul i 32
+    j = ulong 0
+    while lt j 32 bound 36
+      wr_byte get g_fdname add bo j
+      j = add j 1
+    end
+    wr_u64 get g_fdhash i
+    wr_u32 get g_fdroute i
+    wr_u32 get g_fdb3db i
+    wr_i32 get g_fdlogbb i
+    wr_u32 get g_fdflags i
+    wr_u32 get g_fdpcnt i
+    wr_u32 get g_fdgcnt i
+    i = add i 1
+  end
+
+  note Section 3: PRISM Curves
+  pcnt = get g_pcnt 0
+  i = ulong 0
+  while lt i pcnt bound 300005
+    wr_u32 get g_pc_mid i
+    wr_u32 get g_pc_did i
+    wr_u32 get g_pc_sc i
+    wr_i32 get g_pc_r2 i
+    wr_i32 get g_pc_auc i
+    wr_i32 get g_pc_ic50 i
+    wr_i32 get g_pc_slope i
+    wr_i32 get g_pc_logbb i
+    i = add i 1
+  end
+
+  note Section 4: GDSC2 Curves
+  gcnt = get g_g2cnt 0
+  i = ulong 0
+  while lt i gcnt bound 150005
+    wr_u32 get g_gc_mid i
+    wr_u32 get g_gc_did i
+    wr_u32 get g_gc_sc i
+    wr_i32 get g_gc_lic50 i
+    wr_i32 get g_gc_auc i
+    wr_i32 get g_gc_rmse i
+    wr_i32 get g_gc_z i
+    wr_i32 get g_gc_logbb i
+    i = add i 1
+  end
+
+  finish_output int fd
+end
+
+fn write_quarantine_tsv to void
+  fd = fopen p_out_quar 0 len p_out_quar 577 420
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 19
+  end
+  wr_init int fd ulong 0
+  wr_text_raw view t_qhdr
+  qcnt = get g_qcnt 0
+  i = ulong 0
+  while lt i qcnt bound 8200
+    src = get g_qsrc i
+    if eq src uint 1
+      wr_text_raw view t_src_fda
+    else
+      if eq src uint 2
+        wr_text_raw view t_src_prism
+      else
+        wr_text_raw view t_src_gdsc2
+      end
+    end
+    wr_text_raw view t_tab
+    bo = mul i 64
+    nl = ulong get g_qnlen i
+    j = ulong 0
+    while lt j nl bound 64
+      wr_byte get g_qname add bo j
+      j = add j 1
+    end
+    wr_text_raw view t_tab
+    rc = get g_qrc i
+    if eq rc uint 1
+      wr_text_raw view t_rc_nonsys
+    else
+      if eq rc uint 2
+        wr_text_raw view t_rc_discn
+      else
+        if eq rc uint 3
+          wr_text_raw view t_rc_lowr2
+        else
+          if eq rc uint 4
+            wr_text_raw view t_rc_str
+          else
+            if eq rc uint 5
+              wr_text_raw view t_rc_hbbb
+            else
+              if eq rc uint 6
+                wr_text_raw view t_rc_rmse
+              else
+                if eq rc uint 8
+                  wr_text_raw view t_rc_multi
+                else
+                  wr_text_raw view t_rc_unmap
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    wr_text_raw view t_tab
+    wr_ulong_txt get g_qrows i
+    wr_text_raw view t_tab
+    wr_long_txt long get g_qworst i
+    wr_text_raw view t_nl
+    i = add i 1
+  end
+  finish_output int fd
+end
+
+fn wr_man_kv k view uchar * v ulong to void
+  wr_text_raw k
+  wr_ulong_txt v
+  wr_text_raw view t_nl
+end
+
+fn write_manifest_tsv to void
+  fd = fopen p_out_man 0 len p_out_man 577 420
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 20
+  end
+  wr_init int fd ulong 0
+  wr_text_raw view t_mhdr
+  wr_man_kv view t_m_prov get g_st 0
+  wr_man_kv view t_m_rmfnv get g_st 1
+  wr_man_kv view t_m_genes get g_gcnt 0
+  wr_man_kv view t_m_gtex_t GTEX_TISSUES
+  wr_man_kv view t_m_gtex_m get g_gtex_matched 0
+  wr_man_kv view t_m_models get g_mcnt 0
+  wr_man_kv view t_m_fda_a get g_fdcnt 0
+  wr_man_kv view t_m_fda_q get g_st 2
+  wr_man_kv view t_m_b3db get g_b3cnt 0
+  wr_man_kv view t_m_b3_fda get g_st 3
+  wr_man_kv view t_m_p_tot get g_st 4
+  wr_man_kv view t_m_p_adm get g_pcnt 0
+  wr_man_kv view t_m_p_tr get g_st 5
+  wr_man_kv view t_m_p_ho get g_st 6
+  wr_man_kv view t_m_p_q_fda get g_st 7
+  wr_man_kv view t_m_p_q_r2 get g_st 8
+  wr_man_kv view t_m_p_q_bbb get g_st 9
+  wr_man_kv view t_m_p_q_unm get g_st 10
+  wr_man_kv view t_m_g_tot get g_st 11
+  wr_man_kv view t_m_g_adm get g_g2cnt 0
+  wr_man_kv view t_m_g_tr get g_st 12
+  wr_man_kv view t_m_g_ho get g_st 13
+  wr_man_kv view t_m_g_q_fda get g_st 14
+  wr_man_kv view t_m_g_q_rm get g_st 15
+  wr_man_kv view t_m_g_q_bbb get g_st 16
+  wr_man_kv view t_m_g_q_unm get g_st 17
+  wr_man_kv view t_m_ovlp get g_st 18
+  wr_man_kv view t_m_gbm_b3 get g_st 19
+  wr_man_kv view t_m_qtot get g_st 21
+  wr_man_kv view t_m_qent get g_qcnt 0
+  wr_man_kv view t_m_pleak get g_st 20
+  wr_man_kv view t_m_fnv get g_st 22
+  finish_output int fd
+end
+
+note ---- Negative Control Runners (0 file mutations) ----
+
+fn fnv64_text s view uchar * to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  n = len s
+  while lt i n bound 64
+    h = xor h ulong get s i
+    h = mul h FNV_PRIME
+    i = add i 1
+  end
+  ret h
+end
+
+fn run_neg_non_systemic to int
+  init_tables
+  load_fda_orange_book ulong 0
+  d1 = fda_find fnv64_text view t_neg_thiram
+  d2 = fda_find fnv64_text view t_neg_podo
+  d3 = fda_find fnv64_text view t_neg_trap
+  d4 = fda_find fnv64_text view t_neg_podof
+  if lt d1 0
+    if lt d2 0
+      if lt d3 0
+        if lt d4 0
+          w = write 1 t_neg_ok_76 0 len t_neg_ok_76
+          ret 76
+        end
+      end
+    end
+  end
+  ret 1
+end
+
+fn run_neg_low_r2 to int
+  rc = check_prism_curve_qc int 16384 int 40000 int 65536 int 65536 int 10000 ulong 1
+  if eq rc uint 3
+    w = write 1 t_neg_ok_77 0 len t_neg_ok_77
+    ret 77
+  end
+  ret 1
+end
+
+fn run_neg_heuristic_bbb to int
+  rc = check_gbm_bbb uint 2 uint 0
+  if eq rc uint 5
+    w = write 1 t_neg_ok_78 0 len t_neg_ok_78
+    ret 78
+  end
+  ret 1
+end
+
+fn run_neg_missing_provenance to int
+  if not verify_provenance true
+    w = write 1 t_neg_ok_79 0 len t_neg_ok_79
+    ret 79
+  end
+  ret 1
+end
+
+fn main to int
+  mode = ulong 0
+  if gt argcnt long 2
+    err = write 2 t_usage 0 len t_usage
+    ret 2
+  end
+  if eq argcnt long 2
+    al = argread 1 g_arg 0 64
+    if gt al long 0
+      if arg_eq view g_arg ulong al view t_f_nonsys
+        mode = ulong 1
+      end
+      if arg_eq view g_arg ulong al view t_f_lowr2
+        mode = ulong 2
+      end
+      if arg_eq view g_arg ulong al view t_f_hbbb
+        mode = ulong 3
+      end
+      if arg_eq view g_arg ulong al view t_f_nprov
+        mode = ulong 4
+      end
+      if arg_eq view g_arg ulong al view t_f_check
+        mode = ulong 5
+      end
+    end
+    if eq mode 0
+      err = write 2 t_usage 0 len t_usage
+      ret 2
+    end
+  end
+
+  if eq mode 1
+    ret run_neg_non_systemic
+  end
+  if eq mode 2
+    ret run_neg_low_r2
+  end
+  if eq mode 3
+    ret run_neg_heuristic_bbb
+  end
+  if eq mode 4
+    ret run_neg_missing_provenance
+  end
+
+  if not verify_provenance false
+    w = write 2 t_err_prov 0 len t_err_prov
+    ret 79
+  end
+  if eq mode 5
+    w = write 1 t_check_ok 0 len t_check_ok
+    ret 0
+  end
+
+  init_tables
+  load_gene_panel
+  load_models
+  load_fda_orange_book ulong 1
+  load_b3db
+  load_gtex
+  load_prism_secondary
+  load_gdsc2
+  leak = finalize_overlap_and_audit
+  if ne leak 0
+    w = write 2 t_err_leak 0 len t_err_leak
+    ret 62
+  end
+
+  if not accounting_ok
+    err = write 2 t_bad_counts 0 len t_bad_counts
+    ret 80
+  end
+  write_vault_bin
+  write_quarantine_tsv
+  write_manifest_tsv
+
+  w = write 1 t_ok 0 len t_ok
+  ret 0
+end

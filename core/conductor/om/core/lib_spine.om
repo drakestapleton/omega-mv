@@ -1,0 +1,567 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note omega-conductor: om/core/lib_spine.om
+note Pure Seeded OM-2 shared-trunk OLLMCK02 + OLLMSP01 f64 Transformer engine.
+note Bit-exact IEEE-754 summation order matching omega-helix/native/model.om.
+
+const SP_V ulong 4096
+const SP_T ulong 256
+const SP_D ulong 384
+const SP_H ulong 12
+const SP_E ulong 32
+const SP_F ulong 1536
+const SP_LBASE ulong 8
+const SP_WPE_OFF ulong 1572864
+const SP_LAY0_OFF ulong 1671168
+const SP_LSTR ulong 1770240
+const SP_GF_OFF ulong 15833088
+const SP_PBASE ulong 15833472
+
+const CK02_MAG ulong 3616473253210246223
+const OSP_MAG ulong 3544421225449933903
+
+note Layer internal f64 offsets (within one LSTR=1770240 layer)
+const LO_G1 ulong 0
+const LO_WQ ulong 384
+const LO_WK ulong 147840
+const LO_WV ulong 295296
+const LO_WO ulong 442752
+const LO_G2 ulong 590208
+const LO_W1 ulong 590592
+const LO_W2 ulong 1180416
+
+note Unified activation buffer abuf offsets (T=256, D=384, F=1536)
+const AB_HCUR ulong 0
+const AB_HNXT ulong 98304
+const AB_A ulong 196608
+const AB_Q ulong 294912
+const AB_K ulong 393216
+const AB_V ulong 491520
+const AB_O ulong 589824
+const AB_HM ulong 688128
+const AB_BN ulong 786432
+const AB_FP ulong 884736
+const AB_RL ulong 1277952
+
+note Base spine weights (15,833,472 f64 = 126.7 MB)
+global w_spine f64 15833472
+global spine_bhash ulong 1
+
+note Resident 1-slot specialist weights (max 2 layers + gf = 3,540,864 f64 = 28.3 MB)
+global w_spec f64 3540864
+global spec_nlay ulong 1
+global spec_nspec ulong 1
+global spec_phash ulong 1
+global spec_bhash ulong 1
+
+note Prompt boundary state cache: 8 resident slots x 256 x 384 f64
+global h_slots f64 786432
+
+note Unified working activation buffer (1,671,168 f64 = 13.4 MB)
+global abuf f64 1671168
+global act_pa f64 256
+global act_z f64 384
+global act_logits f64 4096
+global kq4 f64 4
+
+note ---- Spine & Specialist Loaders (strictly O_RDONLY) ----
+
+note Keep global paths out of view arguments on both compiler pins.
+fn spFromPath n ulong hashed bool to bool
+if gt n 4096
+ret false
+end
+path = new uchar 4096 0
+for i ulong n bound 4096
+put path i get io_path i
+end
+if hashed
+ret sha_file_ro part path 0 n
+end
+ret spec_load part path 0 n
+end
+
+fn spine_compute_bhash to ulong
+h = FNV_OFFSET
+h = fnv_u64 h SP_V
+h = fnv_u64 h SP_T
+h = fnv_u64 h SP_D
+h = fnv_u64 h SP_H
+h = fnv_u64 h SP_F
+h = fnv_u64 h SP_LBASE
+i = ulong 0
+while lt i SP_GF_OFF bound 16000000
+h = fnv_u64 h bitcast ulong get w_spine i
+i = add i 1
+end
+ret h
+end
+
+fn spine_load p view uchar * to bool
+fd = io_open_ro p
+if lt fd 0
+ret false
+end
+if not io_pread_all fd 0 120
+rc = fclose fd
+ret false
+end
+if ne io_r64 0 CK02_MAG
+rc = fclose fd
+ret false
+end
+if or ne io_r64 8 SP_V ne io_r64 16 SP_T
+rc = fclose fd
+ret false
+end
+if or ne io_r64 24 SP_D ne io_r64 32 SP_H
+rc = fclose fd
+ret false
+end
+if or ne io_r64 40 SP_F ne io_r64 48 SP_LBASE
+rc = fclose fd
+ret false
+end
+if ne io_r64 96 SP_PBASE
+rc = fclose fd
+ret false
+end
+pos = ulong 120
+done = ulong 0
+while lt done SP_PBASE bound 256
+cnt = sub SP_PBASE done
+if gt cnt 65536
+cnt = 65536
+end
+nb = mul cnt 8
+if not io_pread_all fd pos nb
+rc = fclose fd
+ret false
+end
+for j ulong cnt bound 65536
+put w_spine add done j bitcast f64 io_r64 mul j 8
+end
+pos = add pos nb
+done = add done cnt
+end
+rc = fclose fd
+put spine_bhash 0 spine_compute_bhash
+ret true
+end
+
+fn spec_read_payload fd int ns ulong ph ulong to bool
+h = FNV_OFFSET
+pos = ulong 48
+done = ulong 0
+while lt done ns bound 64
+cnt = sub ns done
+if gt cnt 65536
+cnt = 65536
+end
+nb = mul cnt 8
+if not io_pread_all fd pos nb
+ret false
+end
+h = fnv_rbuf h nb
+for j ulong cnt bound 65536
+put w_spec add done j bitcast f64 io_r64 mul j 8
+end
+pos = add pos nb
+done = add done cnt
+end
+ret eq h ph
+end
+
+fn spec_load p view uchar * to bool
+fd = io_open_ro p
+if lt fd 0
+ret false
+end
+sz = io_fsize fd
+if lt sz 48
+rc = fclose fd
+ret false
+end
+if not io_pread_all fd 0 48
+rc = fclose fd
+ret false
+end
+if ne io_r64 0 OSP_MAG
+rc = fclose fd
+ret false
+end
+bl = io_r64 8
+sl = io_r64 16
+bh = io_r64 24
+ns = io_r64 32
+ph = io_r64 40
+if or ne bl SP_LBASE or le sl bl gt sub sl bl 2
+rc = fclose fd
+ret false
+end
+if or ne bh get spine_bhash 0 gt ns 3540864
+rc = fclose fd
+ret false
+end
+if ne ulong sz add 48 mul ns 8
+rc = fclose fd
+ret false
+end
+ok = spec_read_payload fd ns ph
+rc = fclose fd
+if not ok
+ret false
+end
+put spec_nlay 0 sub sl bl
+put spec_nspec 0 ns
+put spec_phash 0 ph
+put spec_bhash 0 bh
+ret true
+end
+
+note ---- Exact Fast Kernels (abuf -> abuf) ----
+
+fn sp_rms xo ulong go ulong yo ulong is_spec bool to void
+ss = 0.0f64
+for i ulong SP_D
+v = get abuf add xo i
+ss = add ss mul v v
+end
+s = fsqrt add div ss 384.0f64 0.00001f64
+if is_spec
+for j ulong SP_D
+v = div get abuf add xo j s
+put abuf add yo j mul v get w_spec add go j
+end
+else
+for j2 ulong SP_D
+v = div get abuf add xo j2 s
+put abuf add yo j2 mul v get w_spine add go j2
+end
+end
+end
+
+fn sp_vm4_base xo ulong xe ulong wi ulong c ulong to void
+s0 = 0.0f64
+s1 = 0.0f64
+s2 = 0.0f64
+s3 = 0.0f64
+while lt xo xe bound 2048
+a = get abuf xo
+s0 = add s0 mul a get w_spine wi
+s1 = add s1 mul a get w_spine add wi 1
+s2 = add s2 mul a get w_spine add wi 2
+s3 = add s3 mul a get w_spine add wi 3
+wi = add wi c
+xo = add xo 1
+end
+put kq4 0 s0
+put kq4 1 s1
+put kq4 2 s2
+put kq4 3 s3
+end
+
+fn sp_vm4_spec xo ulong xe ulong wi ulong c ulong to void
+s0 = 0.0f64
+s1 = 0.0f64
+s2 = 0.0f64
+s3 = 0.0f64
+while lt xo xe bound 2048
+a = get abuf xo
+s0 = add s0 mul a get w_spec wi
+s1 = add s1 mul a get w_spec add wi 1
+s2 = add s2 mul a get w_spec add wi 2
+s3 = add s3 mul a get w_spec add wi 3
+wi = add wi c
+xo = add xo 1
+end
+put kq4 0 s0
+put kq4 1 s1
+put kq4 2 s2
+put kq4 3 s3
+end
+
+fn sp_vm xo ulong woff ulong yo ulong r ulong c ulong is_spec bool to void
+xe = add xo r
+j = ulong 0
+while lt j c bound 512
+if is_spec
+sp_vm4_spec xo xe add woff j c
+else
+sp_vm4_base xo xe add woff j c
+end
+put abuf add yo j get kq4 0
+put abuf add yo add j 1 get kq4 1
+put abuf add yo add j 2 get kq4 2
+put abuf add yo add j 3 get kq4 3
+j = add j 4
+end
+end
+
+fn spDot qo ulong ko ulong to f64
+s = 0.0f64
+for i ulong SP_E
+s = add s mul get abuf add qo i get abuf add ko i
+end
+ret s
+end
+
+fn sp_attn_scores h ulong t ulong to f64
+qo = add add AB_Q mul t SP_D mul h SP_E
+ko0 = add AB_K mul h SP_E
+isq = fsqrt 32.0f64
+m = bitcast f64 ulong 18442240474082181120
+nj = add t 1
+for j ulong nj bound 256
+ko = add ko0 mul j SP_D
+sc = div spDot qo ko isq
+put act_pa j sc
+m = fmax m sc
+end
+ret m
+end
+
+fn sp_attn_soft nj ulong m f64 to void
+sm = 0.0f64
+for j ulong nj bound 256
+ev = fexp sub get act_pa j m
+put act_pa j ev
+sm = add sm ev
+end
+for k ulong nj bound 256
+put act_pa k div get act_pa k sm
+end
+end
+
+fn spAcc oo ulong vo ulong p f64 to void
+for k ulong SP_E
+idx = add oo k
+put abuf idx add get abuf idx mul p get abuf add vo k
+end
+end
+
+fn sp_attn_vsum h ulong t ulong nj ulong to void
+oo = add add AB_O mul t SP_D mul h SP_E
+vo0 = add AB_V mul h SP_E
+for i ulong SP_E
+put abuf add oo i 0.0f64
+end
+for j ulong nj bound 256
+p = get act_pa j
+vo = add vo0 mul j SP_D
+spAcc oo vo p
+end
+end
+
+fn sp_attn_head h ulong t ulong to void
+m = sp_attn_scores h t
+nj = add t 1
+sp_attn_soft nj m
+sp_attn_vsum h t nj
+end
+
+fn spResidual hm ulong nx ulong to void
+for k ulong SP_D
+d = add nx k
+put abuf d add get abuf add hm k get abuf d
+end
+end
+
+fn sp_layer_ffn t ulong wbase ulong is_spec bool to void
+r = mul t SP_D
+rf = mul t SP_F
+fp = add AB_FP rf
+sp_vm add AB_BN r add wbase LO_W1 fp SP_D SP_F is_spec
+rl = add AB_RL rf
+for j ulong SP_F
+v = get abuf add fp j
+if le v 0.0f64
+v = 0.0f64
+end
+put abuf add rl j v
+end
+nx = add AB_HNXT r
+sp_vm rl add wbase LO_W2 nx SP_F SP_D is_spec
+hm = add AB_HM r
+spResidual hm nx
+end
+
+fn sp_layer_row2 t ulong wbase ulong is_spec bool to void
+r = mul t SP_D
+ho = add AB_HCUR r
+hm = add AB_HM r
+sp_vm add AB_O r add wbase LO_WO hm SP_D SP_D is_spec
+spResidual ho hm
+sp_rms hm add wbase LO_G2 add AB_BN r is_spec
+sp_layer_ffn t wbase is_spec
+end
+
+fn spNext r2 ulong to void
+for i ulong SP_D
+put abuf add AB_HCUR add r2 i get abuf add AB_HNXT add r2 i
+end
+end
+
+fn sp_eval_layer wbase ulong ct ulong is_spec bool last_only bool to void
+for t ulong ct bound 256
+r = mul t SP_D
+ao = add AB_A r
+sp_rms add AB_HCUR r add wbase LO_G1 ao is_spec
+if or not last_only eq add t 1 ct
+sp_vm ao add wbase LO_WQ add AB_Q r SP_D SP_D is_spec
+end
+sp_vm ao add wbase LO_WK add AB_K r SP_D SP_D is_spec
+sp_vm ao add wbase LO_WV add AB_V r SP_D SP_D is_spec
+end
+t0 = ulong 0
+if last_only
+t0 = sub ct 1
+end
+t = t0
+while lt t ct bound 256
+for h ulong SP_H
+sp_attn_head h t
+end
+sp_layer_row2 t wbase is_spec
+t = add t 1
+end
+t2 = t0
+while lt t2 ct bound 256
+r2 = mul t2 SP_D
+spNext r2
+t2 = add t2 1
+end
+end
+
+fn spEmbed r ulong wr ulong pr ulong to void
+for i ulong SP_D
+put abuf add r i add get w_spine add wr i get w_spine add pr i
+end
+end
+
+fn spine_embed toks view ulong * ct ulong to void
+for t ulong ct bound 256
+tok = get toks t
+wr = mul tok SP_D
+pr = add SP_WPE_OFF mul t SP_D
+r = add AB_HCUR mul t SP_D
+spEmbed r wr pr
+end
+end
+
+fn spine_trunk toks view ulong * ct ulong to void
+spine_embed toks ct
+for l ulong SP_LBASE
+wbase = add SP_LAY0_OFF mul l SP_LSTR
+sp_eval_layer wbase ct false false
+end
+end
+
+fn spine_save_slot slot ulong ct ulong to void
+base = mul slot mul SP_T SP_D
+n = mul ct SP_D
+for i ulong n bound 98304
+put h_slots add base i get abuf add AB_HCUR i
+end
+end
+
+fn spine_load_slot slot ulong ct ulong to void
+base = mul slot mul SP_T SP_D
+n = mul ct SP_D
+for i ulong n bound 98304
+put abuf add AB_HCUR i get h_slots add base i
+end
+end
+
+fn spec_run_suffix ct ulong last_only bool to void
+nl = get spec_nlay 0
+if eq nl 0
+ret
+end
+if eq nl 1
+sp_eval_layer 0 ct true last_only
+ret
+end
+sp_eval_layer 0 ct true false
+sp_eval_layer SP_LSTR ct true last_only
+end
+
+fn sp_kdot4_wte c ulong to void
+s0 = 0.0f64
+s1 = 0.0f64
+s2 = 0.0f64
+s3 = 0.0f64
+w0 = mul c SP_D
+w1 = add w0 SP_D
+w2 = add w1 SP_D
+w3 = add w2 SP_D
+for i ulong SP_D
+a = get act_z i
+s0 = add s0 mul a get w_spine add w0 i
+s1 = add s1 mul a get w_spine add w1 i
+s2 = add s2 mul a get w_spine add w2 i
+s3 = add s3 mul a get w_spine add w3 i
+end
+put kq4 0 s0
+put kq4 1 s1
+put kq4 2 s2
+put kq4 3 s3
+end
+
+fn spine_head_row t ulong use_spec_gf bool to void
+r = add AB_HCUR mul t SP_D
+ss = 0.0f64
+for i ulong SP_D
+v = get abuf add r i
+ss = add ss mul v v
+end
+s = fsqrt add div ss 384.0f64 0.00001f64
+if use_spec_gf
+gfo = mul get spec_nlay 0 SP_LSTR
+for j ulong SP_D
+v = div get abuf add r j s
+put act_z j mul v get w_spec add gfo j
+end
+else
+for j2 ulong SP_D
+v = div get abuf add r j2 s
+put act_z j2 mul v get w_spine add SP_GF_OFF j2
+end
+end
+c = ulong 0
+while lt c SP_V bound 1024
+sp_kdot4_wte c
+put act_logits c get kq4 0
+put act_logits add c 1 get kq4 1
+put act_logits add c 2 get kq4 2
+put act_logits add c 3 get kq4 3
+c = add c 4
+end
+end
+
+fn logits_loss y ulong to f64
+m = bitcast f64 ulong 18442240474082181120
+for j ulong SP_V
+m = fmax m get act_logits j
+end
+sm = 0.0f64
+for k ulong SP_V
+sm = add sm fexp sub get act_logits k m
+end
+ly = get act_logits y
+ret sub flog sm sub ly m
+end
+
+fn logits_argmax to ulong
+best = ulong 0
+bv = get act_logits 0
+i = ulong 1
+while lt i SP_V bound 4096
+v = get act_logits i
+if gt v bv
+bv = v
+best = i
+end
+i = add i 1
+end
+ret best
+end

@@ -1,0 +1,1187 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (Accelerated Cure / Omega-Bio)
+note
+note obio_neon_screen.om -- Pure Seeded OM-2 20-Core Grace ARMv9 Parallel Cancer Screener
+note Strictly reads ONLY SPLIT_TRAIN = 0 data from data/sealed/obio_cohort.bin
+note (holdout_touched = 0 guaranteed). Computes:
+note   1) Selective tumor dependency & 2126 attractor-reprogramming profiles (PDAC, GBM, KRAS_NSCLC)
+note   2) Conditional synthetic-lethality matrix (mutated driver -> selective target vulnerability)
+note   3) FDA-approved PRISM repurposing shortlist (with BBB filter for GBM)
+note   4) Training-only NCI-ALMANAC synergy & pathway-pair weights -> data/sealed/M2_TRAIN_MODEL.bin
+note      + human-readable data/sealed/M2_TRAIN_CANDIDATES.tsv
+
+const NA_Q16 int -2147483647
+const FNV_OFFSET ulong 14695981039346656037
+const FNV_PRIME ulong 1099511628211
+const WORKER_COUNT ulong 20
+
+text p_main "data/sealed/obio_cohort.bin"
+text p_out_tsv "data/sealed/M2_TRAIN_CANDIDATES.tsv"
+text p_out_mod "data/sealed/M2_TRAIN_MODEL.bin"
+
+text t_hdr "# Accelerated Cure M2 Training-Only Cancer Dependency, Synthetic Lethality, Attractor & Drug Screen\n"
+text t_sec1 "\n[SECTION_1_SELECTIVE_TARGETS_AND_ATTRACTORS]\ncohort\tgene\tpathway_mask\tcrispr_q16\tref_q16\tselectivity_q16\texpr_delta_q16\tattractor_score\n"
+text t_sec2 "\n[SECTION_2_SYNTHETIC_LETHAL_DRIVER_PAIRS]\ndriver_mut\ttarget_gene\tn_mut\tn_wt\tmut_crispr_q16\twt_crispr_q16\tsl_delta_q16\n"
+text t_sec3 "\n[SECTION_3_FDA_PRISM_REPURPOSING_TRAIN]\ncohort\tdrug_name\tbbb_q16\ttarget_hits\tmean_lfc_q16\tref_lfc_q16\tselectivity_q16\tn_train_lines\n"
+text t_sec4 "\n[SECTION_4_ALMANAC_FDA_COMBOS_TRAIN]\ncohort\tdrug_a\tdrug_b\tmean_combo_q16\tmean_growth_q16\tcross_pathway\tn_train_lines\n"
+
+text t_pdac "PDAC"
+text t_gbm "GBM"
+text t_knsclc "KRAS_NSCLC"
+text t_tab "\t"
+text t_nl "\n"
+text t_ok1 "OBIO_NEON_SCREEN_PASS workers=20 holdout_touched=0 elapsed_ms="
+text t_ok2 " sl_pairs_screened="
+text t_ok3 " prism_drugs_screened="
+text t_ok4 " almanac_pairs_screened="
+
+global g_buf uchar 16777216
+global g_buf2 uchar 16777216
+global g_dim ulong 16
+global g_off ulong 16
+global g_tmp uchar 64
+global g_wbuf uchar 65536
+global g_wpos ulong 2
+
+note Cached training-only arrays for fast parallel & scalar scoring
+global g_gsym uchar 2048
+global g_gmask ulong 128
+global g_grole uint 128
+global g_mcoh uint 2560
+global g_msplit uint 2560
+global g_mmut_lo ulong 2560
+global g_mmut_hi ulong 2560
+global g_prow_mid uint 640
+
+note Per-cohort gene stats (cohort 0=PDAC, 1=GBM, 2=KRAS_NSCLC, 3=REF)
+global g_gene_cr long 512
+global g_gene_ex long 512
+global g_gene_sel long 384
+global g_gene_att long 384
+
+note Synthetic-lethality worker reduction: 128 drivers x 128 targets = 16384 pairs
+global g_sl_delta int 16384
+global g_sl_mmean int 16384
+global g_sl_wmean int 16384
+global g_sl_nmut uint 16384
+global g_sl_nwt uint 16384
+
+note Parallel 20-core Grace IPC buffers
+global g_pfds int 40
+global g_pids int 20
+global g_cpumask uchar 128
+global g_wmsg uchar 65536
+global g_cpu_map ulong 20
+
+note PRISM training drug scores (3 cohorts x 5120 drugs)
+global g_dr_mean int 15360
+global g_dr_ref int 5120
+global g_dr_sel int 15360
+global g_dr_cnt uint 15360
+
+note ALMANAC training pair aggregates (3 cohorts: 0=GBM, 1=KRAS_NSCLC, 2=ALL_TRAIN x 8192 pairs)
+global g_ap_sum_s long 24576
+global g_ap_sum_g long 24576
+global g_ap_cnt uint 24576
+global g_ap_syn_cnt uint 24576
+global g_pw_syn long 1024
+global g_pw_tot long 1024
+
+note Top-K sort scratch
+global g_rank_idx ulong 256
+global g_rank_val long 256
+global g_model_out uchar 65536
+
+fn m_u8 pos ulong to uchar
+  if lt pos 16777216
+    ret get g_buf pos
+  end
+  ret get g_buf2 sub pos 16777216
+end
+
+fn m_u32 pos ulong to uint
+  b0 = uint m_u8 pos
+  b1 = uint m_u8 add pos 1
+  b2 = uint m_u8 add pos 2
+  b3 = uint m_u8 add pos 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn m_i32 pos ulong to int
+  ret bitcast int m_u32 pos
+end
+
+fn m_u64 pos ulong to ulong
+  lo = ulong m_u32 pos
+  hi = ulong m_u32 add pos 4
+  ret or lo shl hi 32
+end
+
+fn read_vault to ulong
+  fd = fopen p_main 0 len p_main 0 0
+  if lt fd long 0
+    exit 11
+  end
+  tot = ulong 0
+  while lt tot 16777216 bound 65540
+    k = read int fd g_buf tot sub 16777216 tot
+    if le k long 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  tot2 = ulong 0
+  if eq tot 16777216
+    while lt tot2 16777216 bound 65540
+      k = read int fd g_buf2 tot2 sub 16777216 tot2
+      if le k long 0
+        break
+      end
+      tot2 = add tot2 ulong k
+    end
+  end
+  cl = fclose int fd
+  ret add tot tot2
+end
+
+fn parse_vault_layout to void
+  if ne m_u8 0 uchar 79
+    exit 12
+  end
+  if ne m_u8 5 uchar 49
+    exit 12
+  end
+  mc = ulong m_u32 16
+  prc = ulong m_u32 20
+  pdc = ulong m_u32 24
+  adc = ulong m_u32 28
+  acc = ulong m_u32 32
+  aobs = ulong m_u32 36
+  put g_dim 0 mc
+  put g_dim 1 prc
+  put g_dim 2 pdc
+  put g_dim 3 adc
+  put g_dim 4 acc
+  put g_dim 5 aobs
+
+  off_genes = ulong 80
+  off_models = ulong 4176
+  off_crispr = add off_models mul mc 80
+  off_expr = add off_crispr mul mul mc 128 4
+  off_prow = add off_expr mul mul mc 128 4
+  off_pdrug = add off_prow mul prc 4
+  off_plfc = add off_pdrug mul pdc 64
+  off_adrug = add off_plfc mul mul prc pdc 4
+  off_acell = add off_adrug mul adc 64
+  off_aobs = add off_acell mul acc 48
+  put g_off 0 off_genes
+  put g_off 1 off_models
+  put g_off 2 off_crispr
+  put g_off 3 off_expr
+  put g_off 4 off_prow
+  put g_off 5 off_pdrug
+  put g_off 6 off_plfc
+  put g_off 7 off_adrug
+  put g_off 8 off_acell
+  put g_off 9 off_aobs
+
+  i = ulong 0
+  while lt i 128 bound 136
+    go = add off_genes mul i 32
+    bo = mul i 16
+    j = ulong 0
+    while lt j 16 bound 20
+      put g_gsym add bo j m_u8 add go j
+      j = add j 1
+    end
+    put g_gmask i m_u64 add go 16
+    put g_grole i m_u32 add go 24
+    i = add i 1
+  end
+
+  i = ulong 0
+  while lt i mc bound 2600
+    mo = add off_models mul i 80
+    put g_mcoh i m_u32 add mo 56
+    put g_msplit i m_u32 add mo 60
+    put g_mmut_lo i m_u64 add mo 64
+    put g_mmut_hi i m_u64 add mo 72
+    i = add i 1
+  end
+
+  i = ulong 0
+  while lt i prc bound 650
+    put g_prow_mid i m_u32 add off_prow mul i 4
+    i = add i 1
+  end
+end
+
+fn init_grace_cpu_map to void
+  note 10x Cortex-X925 (5..9, 15..19) + 10x Cortex-A725 (0..4, 10..14)
+  put g_cpu_map 0 5
+  put g_cpu_map 1 6
+  put g_cpu_map 2 7
+  put g_cpu_map 3 8
+  put g_cpu_map 4 9
+  put g_cpu_map 5 15
+  put g_cpu_map 6 16
+  put g_cpu_map 7 17
+  put g_cpu_map 8 18
+  put g_cpu_map 9 19
+  put g_cpu_map 10 0
+  put g_cpu_map 11 1
+  put g_cpu_map 12 2
+  put g_cpu_map 13 3
+  put g_cpu_map 14 4
+  put g_cpu_map 15 10
+  put g_cpu_map 16 11
+  put g_cpu_map 17 12
+  put g_cpu_map 18 13
+  put g_cpu_map 19 14
+end
+
+fn pin_worker_cpu cpu ulong to void
+  i = ulong 0
+  while lt i 128 bound 136
+    put g_cpumask i uchar 0
+    i = add i 1
+  end
+  bi = shr cpu 3
+  bit = shl uint 1 uint and cpu 7
+  put g_cpumask bi uchar bit
+  r = cpuset 0 g_cpumask 0 128
+end
+
+fn model_has_mut mi ulong gi ulong to ulong
+  if lt gi 64
+    if ne and get g_mmut_lo mi shl ulong 1 gi ulong 0
+      ret ulong 1
+    end
+    ret ulong 0
+  end
+  if ne and get g_mmut_hi mi shl ulong 1 sub gi 64 ulong 0
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+note ---- Stage 1: Selective Gene Dependencies & 2126 Attractor Reprogramming (Train Only) ----
+
+fn compute_selective_genes to void
+  mc = get g_dim 0
+  off_cr = get g_off 2
+  off_ex = get g_off 3
+  g = ulong 0
+  while lt g 128 bound 136
+    goff = mul g 4
+    c = ulong 0
+    while lt c 4 bound 8
+      sc = long 0
+      nc = long 0
+      se = long 0
+      ne_c = long 0
+      want = add uint c uint 1
+      if eq c 3
+        want = uint 5
+      end
+      i = ulong 0
+      while lt i mc bound 2600
+        if eq get g_msplit i uint 0
+          take = ulong 0
+          if eq c 3
+            if ge get g_mcoh i uint 4
+              take = ulong 1
+            end
+          else
+            if eq get g_mcoh i want
+              take = ulong 1
+            end
+          end
+          if eq take 1
+            vc = m_i32 add add off_cr mul i 512 goff
+            if ne vc NA_Q16
+              sc = add sc long vc
+              nc = add nc 1
+            end
+            ve = m_i32 add add off_ex mul i 512 goff
+            if ne ve NA_Q16
+              se = add se long ve
+              ne_c = add ne_c 1
+            end
+          end
+        end
+        i = add i 1
+      end
+      idx = add mul c 128 g
+      if gt nc long 0
+        put g_gene_cr idx div sc nc
+      end
+      if gt ne_c long 0
+        put g_gene_ex idx div se ne_c
+      end
+      c = add c 1
+    end
+    ref_cr = get g_gene_cr add 384 g
+    ref_ex = get g_gene_ex add 384 g
+    c = ulong 0
+    while lt c 3 bound 6
+      idx = add mul c 128 g
+      sel = sub get g_gene_cr idx ref_cr
+      exd = sub get g_gene_ex idx ref_ex
+      put g_gene_sel idx sel
+      note Attractor score: higher when gene is overexpressed AND selectively essential
+      att = add neg sel div exd 2
+      if ne and get g_grole g uint 8 uint 0
+        att = add att long 16384
+      end
+      put g_gene_att idx att
+      c = add c 1
+    end
+    g = add g 1
+  end
+end
+
+note ---- Stage 2: 20-Core Grace Parallel Synthetic-Lethality Matrix (128 x 128 = 16,384 pairs) ----
+
+fn sl_worker_run w ulong wfd int to void
+  pin_worker_cpu get g_cpu_map w
+  mc = get g_dim 0
+  off_cr = get g_off 2
+  d_start = div mul w 128 WORKER_COUNT
+  d_end = div mul add w 1 128 WORKER_COUNT
+  d = d_start
+  while lt d d_end bound 16
+    t = ulong 0
+    while lt t 128 bound 136
+      toff = mul t 4
+      sm = long 0
+      nm = long 0
+      sw = long 0
+      nw = long 0
+      i = ulong 0
+      while lt i mc bound 2600
+        if eq get g_msplit i uint 0
+          vc = m_i32 add add off_cr mul i 512 toff
+          if ne vc NA_Q16
+            if eq model_has_mut i d 1
+              sm = add sm long vc
+              nm = add nm 1
+            else
+              sw = add sw long vc
+              nw = add nw 1
+            end
+          end
+        end
+        i = add i 1
+      end
+      mm = int 0
+      wm = int 0
+      dl = int 0
+      if ge nm long 8
+        if ge nw long 20
+          mm = int div sm nm
+          wm = int div sw nw
+          dl = sub mm wm
+        end
+      end
+      o = mul t 20
+      u0 = bitcast uint dl
+      u1 = bitcast uint mm
+      u2 = bitcast uint wm
+      u3 = uint nm
+      u4 = uint nw
+      put g_wmsg add o 0 uchar and u0 uint 255
+      put g_wmsg add o 1 uchar and shr u0 8 uint 255
+      put g_wmsg add o 2 uchar and shr u0 16 uint 255
+      put g_wmsg add o 3 uchar and shr u0 24 uint 255
+      put g_wmsg add o 4 uchar and u1 uint 255
+      put g_wmsg add o 5 uchar and shr u1 8 uint 255
+      put g_wmsg add o 6 uchar and shr u1 16 uint 255
+      put g_wmsg add o 7 uchar and shr u1 24 uint 255
+      put g_wmsg add o 8 uchar and u2 uint 255
+      put g_wmsg add o 9 uchar and shr u2 8 uint 255
+      put g_wmsg add o 10 uchar and shr u2 16 uint 255
+      put g_wmsg add o 11 uchar and shr u2 24 uint 255
+      put g_wmsg add o 12 uchar and u3 uint 255
+      put g_wmsg add o 13 uchar and shr u3 8 uint 255
+      put g_wmsg add o 14 uchar and shr u3 16 uint 255
+      put g_wmsg add o 15 uchar and shr u3 24 uint 255
+      put g_wmsg add o 16 uchar and u4 uint 255
+      put g_wmsg add o 17 uchar and shr u4 8 uint 255
+      put g_wmsg add o 18 uchar and shr u4 16 uint 255
+      put g_wmsg add o 19 uchar and shr u4 24 uint 255
+      t = add t 1
+    end
+    off = ulong 0
+    while lt off 2560 bound 2600
+      k = write wfd g_wmsg off sub 2560 off
+      if le k long 0
+        exit 41
+      end
+      off = add off ulong k
+    end
+    d = add d 1
+  end
+  cl = fclose wfd
+  exit 0
+end
+
+fn read_exact fd int need ulong to void
+  off = ulong 0
+  while lt off need bound 4096
+    k = read fd g_wmsg off sub need off
+    if le k long 0
+      exit 42
+    end
+    off = add off ulong k
+  end
+end
+
+fn wmsg_u32 o ulong to uint
+  b0 = uint get g_wmsg o
+  b1 = uint get g_wmsg add o 1
+  b2 = uint get g_wmsg add o 2
+  b3 = uint get g_wmsg add o 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn run_parallel_sl_20cores to void
+  init_grace_cpu_map
+  pbuf = new uchar 16 0
+  wst = new uchar 8 0
+  w = ulong 0
+  while lt w WORKER_COUNT bound 24
+    pr = pipefds pbuf 0 8 0
+    if lt pr long 0
+      exit 43
+    end
+    rfd = bitcast int or uint get pbuf 0 or shl uint get pbuf 1 8 or shl uint get pbuf 2 16 shl uint get pbuf 3 24
+    wfd = bitcast int or uint get pbuf 4 or shl uint get pbuf 5 8 or shl uint get pbuf 6 16 shl uint get pbuf 7 24
+    pid = fork
+    if lt pid long 0
+      exit 44
+    end
+    if eq pid long 0
+      c0 = fclose rfd
+      prev = ulong 0
+      while lt prev w bound 24
+        c1 = fclose get g_pfds mul prev 2
+        prev = add prev 1
+      end
+      sl_worker_run w wfd
+    end
+    c2 = fclose wfd
+    put g_pfds mul w 2 rfd
+    put g_pids w int pid
+    w = add w 1
+  end
+
+  w = ulong 0
+  while lt w WORKER_COUNT bound 24
+    rfd = get g_pfds mul w 2
+    d_start = div mul w 128 WORKER_COUNT
+    d_end = div mul add w 1 128 WORKER_COUNT
+    d = d_start
+    while lt d d_end bound 16
+      read_exact rfd 2560
+      t = ulong 0
+      while lt t 128 bound 136
+        o = mul t 20
+        slot = add mul d 128 t
+        put g_sl_delta slot bitcast int wmsg_u32 o
+        put g_sl_mmean slot bitcast int wmsg_u32 add o 4
+        put g_sl_wmean slot bitcast int wmsg_u32 add o 8
+        put g_sl_nmut slot wmsg_u32 add o 12
+        put g_sl_nwt slot wmsg_u32 add o 16
+        t = add t 1
+      end
+      d = add d 1
+    end
+    c3 = fclose rfd
+    wp = waitpid get g_pids w wst 0 8 0
+    w = add w 1
+  end
+end
+
+note ---- Stage 3: PRISM FDA Repurposing Training Screen (SPLIT_TRAIN = 0 ONLY) ----
+
+fn screen_prism_train to void
+  mc = get g_dim 0
+  prc = get g_dim 1
+  pdc = get g_dim 2
+  off_plfc = get g_off 6
+  d = ulong 0
+  while lt d pdc bound 5200
+    s0 = long 0
+    n0 = long 0
+    s1 = long 0
+    n1 = long 0
+    s2 = long 0
+    n2 = long 0
+    sr = long 0
+    nr = long 0
+    r = ulong 0
+    while lt r prc bound 650
+      mi = ulong get g_prow_mid r
+      if lt mi mc
+        if eq get g_msplit mi uint 0
+          qv = m_i32 add off_plfc mul add mul r pdc d 4
+          if ne qv NA_Q16
+            coh = get g_mcoh mi
+            if eq coh uint 1
+              s0 = add s0 long qv
+              n0 = add n0 1
+            else
+              if eq coh uint 2
+                s1 = add s1 long qv
+                n1 = add n1 1
+              else
+                if eq coh uint 3
+                  s2 = add s2 long qv
+                  n2 = add n2 1
+                else
+                  sr = add sr long qv
+                  nr = add nr 1
+                end
+              end
+            end
+          end
+        end
+      end
+      r = add r 1
+    end
+    rm = int 0
+    if gt nr long 0
+      rm = int div sr nr
+    end
+    put g_dr_ref d rm
+    if gt n0 long 0
+      m0 = int div s0 n0
+      put g_dr_mean d m0
+      put g_dr_sel d sub m0 rm
+      put g_dr_cnt d uint n0
+    end
+    if gt n1 long 0
+      m1 = int div s1 n1
+      put g_dr_mean add 5120 d m1
+      put g_dr_sel add 5120 d sub m1 rm
+      put g_dr_cnt add 5120 d uint n1
+    end
+    if gt n2 long 0
+      m2 = int div s2 n2
+      put g_dr_mean add 10240 d m2
+      put g_dr_sel add 10240 d sub m2 rm
+      put g_dr_cnt add 10240 d uint n2
+    end
+    d = add d 1
+  end
+end
+
+note ---- Stage 4: NCI-ALMANAC Training-Only Synergy & Pathway-Pair Stats ----
+
+fn drug_pw_mask adrug ulong to ulong
+  ao = add get g_off 7 mul adrug 64
+  tlo = m_u64 add ao 8
+  thi = m_u64 add ao 16
+  pm = ulong 0
+  g = ulong 0
+  while lt g 64 bound 72
+    if ne and tlo shl ulong 1 g ulong 0
+      pm = or pm get g_gmask g
+    end
+    g = add g 1
+  end
+  g = ulong 0
+  while lt g 64 bound 72
+    if ne and thi shl ulong 1 g ulong 0
+      pm = or pm get g_gmask add 64 g
+    end
+    g = add g 1
+  end
+  ret pm
+end
+
+fn pair_slot da ulong db ulong to ulong
+  ret add div mul db sub db 1 2 da
+end
+
+fn screen_almanac_train to ulong
+  aobs = get g_dim 5
+  off_aobs = get g_off 9
+  used = ulong 0
+  i = ulong 0
+  while lt i aobs bound 400000
+    ro = add off_aobs mul i 32
+    sc = m_u32 add ro 12
+    sp = shr sc 31
+    if eq sp uint 0
+      used = add used 1
+      da = ulong m_u32 add ro 4
+      db = ulong m_u32 add ro 8
+      mg = m_i32 add ro 16
+      ms = m_i32 add ro 24
+      coh = m_u32 add ro 28
+      ps = pair_slot da db
+      syn = uint 0
+      if ge ms int 655360
+        if le mg int 1638400
+          syn = uint 1
+        end
+      end
+      note Cohort 2 = ALL_TRAIN
+      s2 = add 16384 ps
+      put g_ap_sum_s s2 add get g_ap_sum_s s2 long ms
+      put g_ap_sum_g s2 add get g_ap_sum_g s2 long mg
+      put g_ap_cnt s2 add get g_ap_cnt s2 uint 1
+      put g_ap_syn_cnt s2 add get g_ap_syn_cnt s2 syn
+      if eq coh uint 2
+        put g_ap_sum_s ps add get g_ap_sum_s ps long ms
+        put g_ap_sum_g ps add get g_ap_sum_g ps long mg
+        put g_ap_cnt ps add get g_ap_cnt ps uint 1
+        put g_ap_syn_cnt ps add get g_ap_syn_cnt ps syn
+      end
+      if eq coh uint 3
+        s1 = add 8192 ps
+        put g_ap_sum_s s1 add get g_ap_sum_s s1 long ms
+        put g_ap_sum_g s1 add get g_ap_sum_g s1 long mg
+        put g_ap_cnt s1 add get g_ap_cnt s1 uint 1
+        put g_ap_syn_cnt s1 add get g_ap_syn_cnt s1 syn
+      end
+    end
+    i = add i 1
+  end
+  ret used
+end
+
+note ---- Output Helpers ----
+
+fn ob_flush fd int to void
+  n = get g_wpos 0
+  if eq n 0
+    ret
+  end
+  off = ulong 0
+  while lt off n bound 65540
+    k = write fd g_wbuf off sub n off
+    if le k long 0
+      exit 45
+    end
+    off = add off ulong k
+  end
+  put g_wpos 0 ulong 0
+end
+
+fn ob_ch fd int c uchar to void
+  n = get g_wpos 0
+  if ge n 65530
+    ob_flush fd
+    n = ulong 0
+  end
+  put g_wbuf n c
+  put g_wpos 0 add n 1
+end
+
+fn ob_str fd int s view uchar * to void
+  i = ulong 0
+  n = len s
+  while lt i n bound 4096
+    ob_ch fd get s i
+    i = add i 1
+  end
+end
+
+fn ob_long fd int v long to void
+  x = v
+  if lt x long 0
+    ob_ch fd uchar 45
+    x = neg x
+  end
+  if eq x long 0
+    ob_ch fd uchar 48
+    ret
+  end
+  p = ulong 0
+  u = ulong x
+  while gt u 0 bound 36
+    d = rem u 10
+    put g_tmp p add uchar 48 uchar d
+    u = div u 10
+    p = add p 1
+  end
+  while gt p 0 bound 36
+    p = sub p 1
+    ob_ch fd get g_tmp p
+  end
+end
+
+fn ob_gsym fd int gi ulong to void
+  bo = mul gi 16
+  j = ulong 0
+  while lt j 16 bound 20
+    c = get g_gsym add bo j
+    if eq c uchar 0
+      break
+    end
+    ob_ch fd c
+    j = add j 1
+  end
+end
+
+fn ob_vault_cstr fd int off ulong maxn ulong to void
+  j = ulong 0
+  while lt j maxn bound 48
+    c = m_u8 add off j
+    if eq c uchar 0
+      break
+    end
+    ob_ch fd c
+    j = add j 1
+  end
+end
+
+fn ob_cohort_name fd int c ulong to void
+  if eq c 0
+    ob_str fd view t_pdac
+  else
+    if eq c 1
+      ob_str fd view t_gbm
+    else
+      ob_str fd view t_knsclc
+    end
+  end
+end
+
+fn popcnt64 x ulong to long
+  v = x
+  c = long 0
+  i = ulong 0
+  while lt i 64 bound 72
+    if ne and v ulong 1 ulong 0
+      c = add c 1
+    end
+    v = shr v 1
+    i = add i 1
+  end
+  ret c
+end
+
+fn rank_insert k ulong idx ulong val long to void
+  pos = k
+  while gt pos 0 bound 256
+    if le val get g_rank_val sub pos 1
+      break
+    end
+    if lt pos k
+      put g_rank_idx pos get g_rank_idx sub pos 1
+      put g_rank_val pos get g_rank_val sub pos 1
+    end
+    pos = sub pos 1
+  end
+  if lt pos k
+    put g_rank_idx pos idx
+    put g_rank_val pos val
+  end
+end
+
+fn emit_sec1_targets fd int to void
+  ob_str fd view t_sec1
+  c = ulong 0
+  while lt c 3 bound 6
+    k = ulong 0
+    while lt k 12 bound 16
+      put g_rank_idx k ulong 999
+      put g_rank_val k long -999999999
+      k = add k 1
+    end
+    g = ulong 0
+    while lt g 124 bound 130
+      idx = add mul c 128 g
+      sc = get g_gene_att idx
+      rank_insert 12 g sc
+      g = add g 1
+    end
+    k = ulong 0
+    while lt k 12 bound 16
+      g = get g_rank_idx k
+      if lt g 128
+        idx = add mul c 128 g
+        ob_cohort_name fd c
+        ob_str fd view t_tab
+        ob_gsym fd g
+        ob_str fd view t_tab
+        ob_long fd long get g_gmask g
+        ob_str fd view t_tab
+        ob_long fd get g_gene_cr idx
+        ob_str fd view t_tab
+        ob_long fd get g_gene_cr add 384 g
+        ob_str fd view t_tab
+        ob_long fd get g_gene_sel idx
+        ob_str fd view t_tab
+        ob_long fd sub get g_gene_ex idx get g_gene_ex add 384 g
+        ob_str fd view t_tab
+        ob_long fd get g_gene_att idx
+        ob_str fd view t_nl
+      end
+      k = add k 1
+    end
+    c = add c 1
+  end
+end
+
+fn emit_sec2_sl fd int to void
+  ob_str fd view t_sec2
+  k = ulong 0
+  while lt k 24 bound 28
+    put g_rank_idx k ulong 999999
+    put g_rank_val k long -999999999
+    k = add k 1
+  end
+  d = ulong 0
+  while lt d 124 bound 130
+    t = ulong 0
+    while lt t 124 bound 130
+      if ne d t
+        slot = add mul d 128 t
+        if ge get g_sl_nmut slot uint 10
+          dl = long get g_sl_delta slot
+          if lt dl long -6554
+            rank_insert 24 slot neg dl
+          end
+        end
+      end
+      t = add t 1
+    end
+    d = add d 1
+  end
+  k = ulong 0
+  while lt k 24 bound 28
+    slot = get g_rank_idx k
+    if lt slot 16384
+      d = div slot 128
+      t = rem slot 128
+      ob_gsym fd d
+      ob_str fd view t_tab
+      ob_gsym fd t
+      ob_str fd view t_tab
+      ob_long fd long get g_sl_nmut slot
+      ob_str fd view t_tab
+      ob_long fd long get g_sl_nwt slot
+      ob_str fd view t_tab
+      ob_long fd long get g_sl_mmean slot
+      ob_str fd view t_tab
+      ob_long fd long get g_sl_wmean slot
+      ob_str fd view t_tab
+      ob_long fd long get g_sl_delta slot
+      ob_str fd view t_nl
+    end
+    k = add k 1
+  end
+end
+
+fn emit_sec3_prism fd int to void
+  ob_str fd view t_sec3
+  pdc = get g_dim 2
+  off_pdrug = get g_off 5
+  c = ulong 0
+  while lt c 3 bound 6
+    k = ulong 0
+    while lt k 12 bound 16
+      put g_rank_idx k ulong 999999
+      put g_rank_val k long -999999999
+      k = add k 1
+    end
+    d = ulong 0
+    while lt d pdc bound 5200
+      po = add off_pdrug mul d 64
+      ph = m_u32 add po 32
+      bbb = m_i32 add po 36
+      tlo = m_u64 add po 40
+      thi = m_u64 add po 48
+      hits = add popcnt64 tlo popcnt64 thi
+      slot = add mul c 5120 d
+      cnt = get g_dr_cnt slot
+      if eq ph uint 4
+        if ge cnt uint 5
+          if gt hits long 0
+            ok_bbb = ulong 1
+            if eq c 1
+              if lt bbb int 32768
+                ok_bbb = ulong 0
+              end
+            end
+            if eq ok_bbb 1
+              mlfc = long get g_dr_mean slot
+              sel = long get g_dr_sel slot
+              note Score rewards both strong tumor kill (-mlfc) and tumor selectivity (-sel)
+              sc = add neg mlfc mul neg sel 2
+              rank_insert 12 d sc
+            end
+          end
+        end
+      end
+      d = add d 1
+    end
+    k = ulong 0
+    while lt k 12 bound 16
+      d = get g_rank_idx k
+      if lt d pdc
+        po = add off_pdrug mul d 64
+        bbb = m_i32 add po 36
+        hits = add popcnt64 m_u64 add po 40 popcnt64 m_u64 add po 48
+        slot = add mul c 5120 d
+        ob_cohort_name fd c
+        ob_str fd view t_tab
+        ob_vault_cstr fd po 32
+        ob_str fd view t_tab
+        ob_long fd long bbb
+        ob_str fd view t_tab
+        ob_long fd hits
+        ob_str fd view t_tab
+        ob_long fd long get g_dr_mean slot
+        ob_str fd view t_tab
+        ob_long fd long get g_dr_ref d
+        ob_str fd view t_tab
+        ob_long fd long get g_dr_sel slot
+        ob_str fd view t_tab
+        ob_long fd long get g_dr_cnt slot
+        ob_str fd view t_nl
+      end
+      k = add k 1
+    end
+    c = add c 1
+  end
+end
+
+fn emit_sec4_almanac fd int to void
+  ob_str fd view t_sec4
+  adc = get g_dim 3
+  off_adrug = get g_off 7
+  ci = ulong 0
+  while lt ci 2 bound 4
+    k = ulong 0
+    while lt k 15 bound 20
+      put g_rank_idx k ulong 999999
+      put g_rank_val k long -999999999
+      k = add k 1
+    end
+    b = ulong 1
+    while lt b adc bound 136
+      a = ulong 0
+      while lt a b bound 136
+        ps = pair_slot a b
+        slot = add mul ci 8192 ps
+        cnt = get g_ap_cnt slot
+        if ge cnt uint 2
+          ms = div get g_ap_sum_s slot long cnt
+          mg = div get g_ap_sum_g slot long cnt
+          pma = drug_pw_mask a
+          pmb = drug_pw_mask b
+          xp = long 0
+          if ne pma ulong 0
+            if ne pmb ulong 0
+              if ne pma pmb
+                xp = long 1
+              end
+            end
+          end
+          sc = add ms add mul xp 131072 div sub long 3276800 mg 4
+          rank_insert 15 ps sc
+        end
+        a = add a 1
+      end
+      b = add b 1
+    end
+    k = ulong 0
+    while lt k 15 bound 20
+      ps = get g_rank_idx k
+      if lt ps 8192
+        note Recover (a, b) from pair_slot
+        da = ulong 0
+        db = ulong 1
+        found = ulong 0
+        bb = ulong 1
+        while lt bb adc bound 136
+          aa = ulong 0
+          while lt aa bb bound 136
+            if eq pair_slot aa bb ps
+              da = aa
+              db = bb
+              found = ulong 1
+              break
+            end
+            aa = add aa 1
+          end
+          if eq found 1
+            break
+          end
+          bb = add bb 1
+        end
+        slot = add mul ci 8192 ps
+        cnt = get g_ap_cnt slot
+        ms = div get g_ap_sum_s slot long cnt
+        mg = div get g_ap_sum_g slot long cnt
+        pma = drug_pw_mask da
+        pmb = drug_pw_mask db
+        xp = long 0
+        if ne pma ulong 0
+          if ne pmb ulong 0
+            if ne pma pmb
+              xp = long 1
+            end
+          end
+        end
+        if eq ci 0
+          ob_str fd view t_gbm
+        else
+          ob_str fd view t_knsclc
+        end
+        ob_str fd view t_tab
+        ob_vault_cstr fd add add off_adrug mul da 64 24 40
+        ob_str fd view t_tab
+        ob_vault_cstr fd add add off_adrug mul db 64 24 40
+        ob_str fd view t_tab
+        ob_long fd ms
+        ob_str fd view t_tab
+        ob_long fd mg
+        ob_str fd view t_tab
+        ob_long fd xp
+        ob_str fd view t_tab
+        ob_long fd long cnt
+        ob_str fd view t_nl
+      end
+      k = add k 1
+    end
+    ci = add ci 1
+  end
+end
+
+note ---- Save Frozen Training-Only Model Weights for M3 & M4 (Zero Holdout Info) ----
+
+fn mput_u32 off ulong v uint to void
+  put g_model_out off uchar and v uint 255
+  put g_model_out add off 1 uchar and shr v 8 uint 255
+  put g_model_out add off 2 uchar and shr v 16 uint 255
+  put g_model_out add off 3 uchar and shr v 24 uint 255
+end
+
+fn save_train_model to void
+  note Header 32 B: "OBIOM2\0\0" + version=1 + adc + pdc + train_only_flag=1 + pad
+  put g_model_out 0 uchar 79
+  put g_model_out 1 uchar 66
+  put g_model_out 2 uchar 73
+  put g_model_out 3 uchar 79
+  put g_model_out 4 uchar 77
+  put g_model_out 5 uchar 50
+  put g_model_out 6 uchar 0
+  put g_model_out 7 uchar 0
+  mput_u32 8 uint 1
+  mput_u32 12 uint get g_dim 3
+  mput_u32 16 uint get g_dim 2
+  mput_u32 20 uint 1
+  mput_u32 24 uint 128
+  mput_u32 28 uint 0
+
+  note Store per-drug training synergy rate Q16 (128 ALMANAC drugs) + per-gene cohort selectivity (3x128)
+  adc = get g_dim 3
+  d = ulong 0
+  while lt d 128 bound 136
+    s_tot = long 0
+    s_pos = long 0
+    if lt d adc
+      o = ulong 0
+      while lt o adc bound 136
+        if ne o d
+          a = d
+          b = o
+          if gt a b
+            a = o
+            b = d
+          end
+          s2 = add 16384 pair_slot a b
+          s_tot = add s_tot long get g_ap_cnt s2
+          s_pos = add s_pos long get g_ap_syn_cnt s2
+        end
+        o = add o 1
+      end
+    end
+    rate = uint 0
+    if gt s_tot long 0
+      rate = uint div mul s_pos 65536 s_tot
+    end
+    mput_u32 add 32 mul d 4 rate
+    d = add d 1
+  end
+
+  note Store 3 x 128 gene selectivity Q16 (offset 544..2079)
+  i = ulong 0
+  while lt i 384 bound 400
+    mput_u32 add 544 mul i 4 bitcast uint int get g_gene_sel i
+    i = add i 1
+  end
+
+  note Store 3 x 5120 PRISM drug training mean LFC (written directly after 2080 B)
+  fd = fopen p_out_mod 0 len p_out_mod 577 420
+  if lt fd long 0
+    exit 46
+  end
+  w0 = write int fd g_model_out 0 2080
+  off = ulong 0
+  i = ulong 0
+  while lt i 15360 bound 15400
+    v = bitcast uint get g_dr_mean i
+    mput_u32 off v
+    off = add off 4
+    if ge off 61440
+      w1 = write int fd g_model_out 0 off
+      off = ulong 0
+    end
+    i = add i 1
+  end
+  if gt off 0
+    w2 = write int fd g_model_out 0 off
+  end
+  cl = fclose int fd
+end
+
+fn main to int
+  t0 = monons
+  vlen = read_vault
+  if lt vlen 80
+    exit 10
+  end
+  parse_vault_layout
+  compute_selective_genes
+  run_parallel_sl_20cores
+  screen_prism_train
+  a_used = screen_almanac_train
+
+  fd = fopen p_out_tsv 0 len p_out_tsv 577 420
+  if lt fd long 0
+    exit 47
+  end
+  f = int fd
+  ob_str f view t_hdr
+  emit_sec1_targets f
+  emit_sec2_sl f
+  emit_sec3_prism f
+  emit_sec4_almanac f
+  ob_flush f
+  cl = fclose f
+
+  save_train_model
+
+  dt_ms = div sub monons t0 long 1000000
+  put g_wpos 0 ulong 0
+  ob_str 1 view t_ok1
+  ob_long 1 dt_ms
+  ob_str 1 view t_ok2
+  ob_long 1 long 16384
+  ob_str 1 view t_ok3
+  ob_long 1 long get g_dim 2
+  ob_str 1 view t_ok4
+  ob_long 1 long a_used
+  ob_str 1 view t_nl
+  ob_flush 1
+  ret 0
+end

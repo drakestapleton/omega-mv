@@ -1,0 +1,704 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note tracks/m1_smart_buildings/physis/bldg_rollout.om
+note M7 Adaptive-Horizon Counterfactual Rollout & Exact Official Objective Optimizer:
+note   Optimizes 0.6 * productivity_shortfall + 0.2 * norm_energy_cost + 0.2 * norm_carbon
+note   + terminal recoverability & discrete CBF barrier penalty across candidate AHU/HWS regimes.
+
+fn roll_obs_or idx int fallback f64 to f64
+if lt idx int 0
+ret fallback
+end
+n_obs = get g_cfg_i ulong 4
+if ge idx n_obs
+ret fallback
+end
+v = f64 get g_obs ulong idx
+if not bldg_is_finite v
+ret fallback
+end
+ret v
+end
+
+fn roll_comfort_shortfall t_k f64 clo f64 chi f64 unc_k f64 to f64
+dev = 0.0f64
+if lt t_k clo
+dev = sub clo t_k
+end
+if gt t_k chi
+dev = sub t_k chi
+end
+soft = 0.0f64
+mlo = add clo mul 0.5f64 unc_k
+mhi = sub chi mul 0.5f64 unc_k
+if lt t_k mlo
+soft = mul 0.004f64 sub mlo t_k
+end
+if gt t_k mhi
+soft = add soft mul 0.004f64 sub t_k mhi
+end
+if le dev 0.0f64
+ret soft
+end
+if le dev 5.0f64
+ret add div dev 5.0f64 soft
+end
+ex = div sub dev 5.0f64 5.0f64
+ret add add 1.0f64 mul ex ex soft
+end
+
+fn roll_fuel_loss p_elec_w f64 p_gas_w f64 n_ahu_scale f64 to f64
+k_f = fmax 1.0f64 n_ahu_scale
+pg = fmax 0.0f64 p_gas_w
+ep = get g_plant_f ulong 16
+gp = div mul get g_plant_f ulong 18 100.0f64 293.07107f64
+c_den = mul k_f add mul 80000.0f64 ep mul 205000.0f64 gp
+norm_cost = div add mul p_elec_w ep mul pg gp fmax 1.0f64 c_den
+ec = get g_plant_f ulong 17
+m_den = mul k_f add mul 80000.0f64 ec mul 205000.0f64 181.253f64
+norm_carb = div add mul p_elec_w ec mul pg 181.253f64 fmax 1.0f64 m_den
+ret add mul 0.2f64 norm_cost mul 0.2f64 norm_carb
+end
+
+fn roll_unpack_clock_and_hws to void
+hod_s = roll_obs_or get g_cfg_i ulong 5 0.0f64
+hod_c = roll_obs_or get g_cfg_i ulong 6 1.0f64
+dow_s = roll_obs_or get g_cfg_i ulong 7 0.0f64
+dow_c = roll_obs_or get g_cfg_i ulong 8 1.0f64
+cnow = roll_obs_or get g_cfg_i ulong 9 1.0f64
+csoon = roll_obs_or get g_cfg_i ulong 10 1.0f64
+twin_update_clock_and_rates hod_s hod_c dow_s dow_c cnow csoon
+raw_occ = roll_obs_or get g_cfg_i ulong 11 0.0f64
+put g_plant_f ulong 5 twin_decode_occupancy raw_occ
+tw = roll_obs_or get g_cfg_i ulong 17 -1.0f64
+if gt tw 270.0f64
+if lt tw 380.0f64
+put g_plant_f ulong 0 tw
+end
+end
+ret
+end
+
+fn roll_unpack_ahus n_ahu ulong to void
+sum_oat = 0.0f64
+cnt_oat = 0.0f64
+a = ulong 0
+while lt a n_ahu bound 1024
+ib = mul a AHU_IDX_STRIDE
+ab = mul a AHU_ST_STRIDE
+oat = roll_obs_or get g_ahu_idx add ib ulong 4 293.0f64
+if or lt oat 210.0f64 gt oat 340.0f64
+oat = 293.0f64
+end
+put g_ahu_st ab oat
+put g_ahu_st add ab ulong 6 fmax 0.0f64 roll_obs_or get g_ahu_idx add ib ulong 7 0.0f64
+put g_ahu_st add ab ulong 7 20.0f64
+sum_oat = add sum_oat oat
+cnt_oat = add cnt_oat 1.0f64
+a = add a ulong 1
+end
+if gt cnt_oat 0.0f64
+mean_oat = div sum_oat cnt_oat
+put g_plant_f ulong 4 mean_oat
+put g_plant_f ulong 27 fmin get g_plant_f ulong 27 mean_oat
+put g_plant_f ulong 28 fmax get g_plant_f ulong 28 mean_oat
+end
+ret
+end
+
+fn roll_unpack_one_zone z ulong step_cnt int cnow f64 to f64
+ib = mul z Z_IDX_STRIDE
+sb = mul z Z_ST_STRIDE
+raw_t = roll_obs_or get g_z_idx add ib ulong 2 0.0f64
+tz = bldg_clamp_f64 add get g_cfg_f ulong 4 mul raw_t get g_cfg_f ulong 5 240.0f64 340.0f64
+lo_def = get g_cfg_f ulong 2
+hi_def = get g_cfg_f ulong 3
+if gt cnow 0.5f64
+lo_def = get g_cfg_f ulong 0
+hi_def = get g_cfg_f ulong 1
+end
+lo = roll_obs_or get g_z_idx add ib ulong 3 lo_def
+hi = roll_obs_or get g_z_idx add ib ulong 4 hi_def
+if or lt lo 260.0f64 ge lo hi
+lo = lo_def
+hi = hi_def
+end
+put g_z_st add sb ulong 3 lo
+put g_z_st add sb ulong 4 hi
+if eq step_cnt int 0
+put g_z_st sb tz
+put g_z_st add sb ulong 1 tz
+put g_z_st add sb ulong 2 tz
+put g_z_st add sb ulong 5 0.0f64
+put g_z_st add sb ulong 10 tz
+ret 0.0f64
+end
+err_abs = twin_adapt_zone_residual z tz
+put g_z_st add sb ulong 1 get g_z_st sb
+put g_z_st sb tz
+ret err_abs
+end
+
+fn roll_unpack_zones_and_rls n_zones ulong step_cnt int to void
+cnow = get g_plant_f ulong 11
+sum_obs = 0.0f64
+sum_prev = 0.0f64
+sum_tm = 0.0f64
+sum_q = 0.0f64
+sum_err = 0.0f64
+z = ulong 0
+while lt z n_zones bound 16384
+err_z = roll_unpack_one_zone z step_cnt cnow
+sb = mul z Z_ST_STRIDE
+sum_obs = add sum_obs get g_z_st sb
+sum_prev = add sum_prev get g_z_st add sb ulong 1
+sum_tm = add sum_tm get g_z_st add sb ulong 2
+sum_q = add sum_q add get g_z_st add sb ulong 6 get g_z_st add sb ulong 7
+sum_err = add sum_err err_z
+z = add z ulong 1
+end
+nz_f = fmax 1.0f64 f64 n_zones
+if gt step_cnt int 0
+step_mae = div sum_err nz_f
+put g_plant_f ulong 14 add get g_plant_f ulong 14 1.0f64
+put g_plant_f ulong 13 add mul 0.96f64 get g_plant_f ulong 13 mul 0.04f64 step_mae
+put g_plant_f ulong 15 bldg_clamp_f64 mul 1.25f64 get g_plant_f ulong 13 0.03f64 0.35f64
+twin_update_rls_from_mean div sum_obs nz_f div sum_prev nz_f div sum_tm nz_f div sum_q nz_f
+end
+ret
+end
+
+fn roll_ahu_return_from_roll a ulong n_zones ulong to f64
+sum_a = 0.0f64
+sum_t = 0.0f64
+z = ulong 0
+while lt z n_zones bound 16384
+if eq ulong get g_z_idx mul z Z_IDX_STRIDE a
+ar = fmax 1.0f64 get g_z_geom mul z Z_GEOM_STRIDE
+sum_a = add sum_a ar
+sum_t = add sum_t mul ar get g_roll_t z
+end
+z = add z ulong 1
+end
+if gt sum_a 0.0f64
+ret div sum_t sum_a
+end
+ret 295.0f64
+end
+
+fn roll_refresh_return_and_nbr n_ahu ulong n_zones ulong to void
+z = ulong 0
+while lt z n_zones bound 16384
+put g_roll_t z get g_z_st mul z Z_ST_STRIDE
+z = add z ulong 1
+end
+jit_eval_omph01_nbr n_zones
+a = ulong 0
+while lt a n_ahu bound 1024
+put g_ahu_st add mul a AHU_ST_STRIDE ulong 1 roll_ahu_return_from_roll a n_zones
+a = add a ulong 1
+end
+ret
+end
+
+fn roll_ahu_max_damper a ulong n_zones ulong to f64
+md = 0.0f64
+z = ulong 0
+while lt z n_zones bound 16384
+if eq ulong get g_z_idx mul z Z_IDX_STRIDE a
+d = get g_z_st add mul z Z_ST_STRIDE ulong 8
+if gt d md
+md = d
+end
+end
+z = add z ulong 1
+end
+ret md
+end
+
+fn roll_cmd_ahu_zones a ulong regime int t_deliv f64 p_pa f64 tw_req f64 t_mix f64 to void
+n_zones = ulong get g_cfg_i ulong 1
+t_lo = get g_plant_f ulong 23
+z = ulong 0
+while lt z n_zones bound 16384
+if eq ulong get g_z_idx mul z Z_IDX_STRIDE a
+inv_command_zone_for_ahu z get g_scratch_q z t_deliv p_pa tw_req t_lo
+if le regime int 4
+put g_z_st add mul z Z_ST_STRIDE ulong 9 0.0f64
+end
+end
+z = add z ulong 1
+end
+if ne elim_simultaneous_cool_reheat a t_deliv t_mix PHW_OBS_NET BLDG_OK
+put g_alarms ulong 7 add get g_alarms ulong 7 ulong 1
+end
+ret
+end
+
+fn roll_zero_ahu_zones a ulong n_zones ulong to void
+z = ulong 0
+while lt z n_zones bound 16384
+if eq ulong get g_z_idx mul z Z_IDX_STRIDE a
+put g_z_st add mul z Z_ST_STRIDE ulong 8 0.0f64
+put g_z_st add mul z Z_ST_STRIDE ulong 9 0.0f64
+end
+z = add z ulong 1
+end
+ret
+end
+
+fn roll_fill_regime_raw a ulong regime int to void
+ab = mul a AHU_ST_STRIDE
+oat = get g_ahu_st ab
+t_ret = get g_ahu_st add ab ulong 1
+t_lo = get g_plant_f ulong 23
+t_hi = get g_plant_f ulong 24
+t_req = 305.0f64
+p_req = 200.0f64
+tw_req = fmax get g_plant_f ulong 0 310.0f64
+rec = 0.70f64
+if eq regime int 1
+t_req = bldg_clamp_f64 sub t_hi 4.5f64 291.5f64 293.0f64
+p_req = 200.0f64
+rec = elim_compute_optimal_recirc t_ret oat t_req 200.0f64 t_lo
+end
+if eq regime int 2
+t_req = 288.5f64
+p_req = 350.0f64
+rec = elim_compute_optimal_recirc t_ret oat t_req p_req t_lo
+end
+if eq regime int 3
+t_req = 286.0f64
+p_req = 800.0f64
+rec = elim_compute_optimal_recirc t_ret oat t_req p_req t_lo
+end
+if eq regime int 4
+t_req = 285.0f64
+p_req = 2000.0f64
+rec = elim_compute_optimal_recirc t_ret oat t_req p_req t_lo
+end
+if eq regime int 5
+p_req = 200.0f64
+tw_req = fmax tw_req 336.0f64
+end
+if eq regime int 6
+p_req = 550.0f64
+tw_req = fmax tw_req 345.0f64
+end
+if eq regime int 7
+p_req = 2000.0f64
+tw_req = fmax tw_req 350.0f64
+end
+put g_cand_act ulong 0 t_req
+put g_cand_act ulong 1 p_req
+put g_cand_act ulong 2 rec
+put g_cand_act ulong 3 tw_req
+put g_cand_act ulong 4 1.0f64
+ret
+end
+
+fn roll_setup_regime_commands a ulong regime int to void
+out_1 = new f64 1 0.0f64
+n_zones = ulong get g_cfg_i ulong 1
+if eq regime int 0
+put g_cand_act ulong 0 305.0f64
+put g_cand_act ulong 1 0.0f64
+put g_cand_act ulong 2 0.70f64
+put g_cand_act ulong 3 310.0f64
+put g_cand_act ulong 4 0.0f64
+roll_zero_ahu_zones a n_zones
+ret
+end
+roll_fill_regime_raw a regime
+ab = mul a AHU_ST_STRIDE
+rec = get g_cand_act ulong 2
+t_mix = add mul rec get g_ahu_st add ab ulong 1 mul sub 1.0f64 rec get g_ahu_st ab
+if ne elim_dead_ahu_supply_temp get g_cand_act ulong 0 t_mix PHW_OBS_NET out_1 BLDG_OK
+put out_1 ulong 0 get g_cand_act ulong 0
+end
+put g_cand_act ulong 0 get out_1 ulong 0
+t_deliv = fmin t_mix get out_1 ulong 0
+p_req = get g_cand_act ulong 1
+roll_cmd_ahu_zones a regime t_deliv p_req get g_cand_act ulong 3 t_mix
+if ne elim_excess_static_pressure p_req roll_ahu_max_damper a n_zones PHW_OBS_NET out_1 BLDG_OK
+put out_1 ulong 0 p_req
+end
+if lt get out_1 ulong 0 sub p_req 25.0f64
+roll_cmd_ahu_zones a regime t_deliv get out_1 ulong 0 get g_cand_act ulong 3 t_mix
+end
+put g_cand_act ulong 1 get out_1 ulong 0
+ret
+end
+
+fn roll_ahu_flow_ratio a ulong n_zones ulong p_pa f64 run_cmd f64 to f64
+if lt run_cmd 0.5f64
+put g_cand_act ulong 5 0.0f64
+ret 0.0f64
+end
+sf = fsqrt div fmax p_pa 200.0f64 2000.0f64
+tot_v = 0.0f64
+z = ulong 0
+while lt z n_zones bound 16384
+if eq ulong get g_z_idx mul z Z_IDX_STRIDE a
+d = fmax 0.10f64 get g_z_st add mul z Z_ST_STRIDE ulong 8
+vmax = get g_z_geom add mul z Z_GEOM_STRIDE ulong 6
+tot_v = add tot_v mul mul d vmax sf
+end
+z = add z ulong 1
+end
+put g_cand_act ulong 5 fmin tot_v 20.0f64
+if le tot_v 20.0f64
+ret 1.0f64
+end
+ret div 20.0f64 tot_v
+end
+
+fn roll_sim_one_zone z ulong t_deliv f64 t_wat f64 sf f64 eff_p edit f64 2 acc edit f64 4 to void
+sb = mul z Z_ST_STRIDE
+gb = mul z Z_GEOM_STRIDE
+vz = 0.0f64
+q_rh = 0.0f64
+if gt sf 0.0f64
+vz = mul mul fmax 0.10f64 get g_z_st add sb ulong 8 get g_z_geom add gb ulong 6 sf
+if gt get g_z_st add sb ulong 9 1.0e-4f64
+twin_coil_effectiveness vz mul mul get g_z_st add sb ulong 9 div get g_z_geom add gb ulong 7 3600.0f64 4.0f64 t_deliv t_wat eff_p
+put acc ulong 2 add get acc ulong 2 mul mul mul get g_z_st add sb ulong 9 div get g_z_geom add gb ulong 7 3600.0f64 4.0f64 1632653.0f64
+q_rh = mul get eff_p ulong 1 mul mul 1207.2f64 vz fmax 0.0f64 sub t_wat t_deliv
+put acc ulong 1 add get acc ulong 1 q_rh
+end
+end
+tn = twin_predict_zone_from z get g_roll_t z get g_roll_m z add get g_scratch_q z q_rh mul 1207.2f64 vz t_deliv
+put g_roll_m z twin_advance_slab_mass z get g_roll_m z tn
+put g_roll_t z tn
+sf_z = roll_comfort_shortfall tn get g_cand_act ulong 6 get g_cand_act ulong 7 get g_plant_f ulong 15
+put acc ulong 0 add get acc ulong 0 sf_z
+if gt sf_z get acc ulong 3
+put acc ulong 3 sf_z
+end
+ret
+end
+
+fn roll_sim_ahu_one_step a ulong t_deliv f64 t_wat f64 fratio f64 p_pa f64 out_step edit f64 3 to void
+eff_p = new f64 2 0.0f64
+acc = new f64 4 0.0f64
+n_zones = ulong get g_cfg_i ulong 1
+sf = mul fratio fsqrt div fmax p_pa 200.0f64 2000.0f64
+cnt_z = 0.0f64
+z = ulong 0
+while lt z n_zones bound 16384
+if eq ulong get g_z_idx mul z Z_IDX_STRIDE a
+roll_sim_one_zone z t_deliv t_wat sf eff_p acc
+cnt_z = add cnt_z 1.0f64
+end
+z = add z ulong 1
+end
+mean_s = div get acc ulong 0 fmax 1.0f64 cnt_z
+max_s = get acc ulong 3
+put out_step ulong 0 add mul 0.65f64 mean_s mul 0.35f64 max_s
+put out_step ulong 1 get acc ulong 1
+put out_step ulong 2 get acc ulong 2
+ret
+end
+
+fn roll_init_ahu_roll_state a ulong n_zones ulong to f64
+z = ulong 0
+while lt z n_zones bound 16384
+if eq ulong get g_z_idx mul z Z_IDX_STRIDE a
+sb = mul z Z_ST_STRIDE
+put g_roll_t z get g_z_st sb
+put g_roll_m z get g_z_st add sb ulong 2
+end
+z = add z ulong 1
+end
+mode = int get g_plant_f ulong 22
+put g_cand_act ulong 6 get g_cfg_f ulong 0
+put g_cand_act ulong 7 get g_cfg_f ulong 1
+if eq mode int 5
+put g_cand_act ulong 6 278.5f64
+put g_cand_act ulong 7 309.5f64
+ret 0.55f64
+end
+if eq mode int 2
+ret 0.30f64
+end
+ret 0.60f64
+end
+
+fn roll_eval_horizon_step a ulong h ulong fratio f64 c_w f64 step_o edit f64 3 to f64
+rec = get g_cand_act ulong 2
+t_ret = roll_ahu_return_from_roll a ulong get g_cfg_i ulong 1
+t_mix = add mul rec t_ret mul sub 1.0f64 rec get g_ahu_st mul a AHU_ST_STRIDE
+t_deliv = t_mix
+p_pa = get g_cand_act ulong 1
+p_elec = 0.0f64
+if gt get g_cand_act ulong 4 0.5f64
+t_deliv = fmin t_mix get g_cand_act ulong 0
+p_elec = div mul mul sub 2.0f64 rec get g_cand_act ulong 5 fmax p_pa 200.0f64 0.90f64
+p_elec = add p_elec div mul mul get g_cand_act ulong 5 1207.2f64 fmax 0.0f64 sub t_mix t_deliv 3.5f64
+end
+tw_cur = get g_plant_f ulong 0
+tw_eff = tw_cur
+if gt get g_cand_act ulong 3 tw_cur
+tw_eff = fmin get g_cand_act ulong 3 add tw_cur mul 2.5f64 f64 add h ulong 1
+end
+roll_sim_ahu_one_step a t_deliv tw_eff fratio p_pa step_o
+q_gas = get step_o ulong 1
+if gt q_gas 1.0f64
+if lt tw_cur 325.0f64
+q_gas = add q_gas 4500.0f64
+end
+end
+ret add mul c_w get step_o ulong 0 roll_fuel_loss add p_elec get step_o ulong 2 q_gas f64 get g_cfg_i ulong 0
+end
+
+fn roll_eval_regime_loss a ulong horizon ulong to f64
+step_o = new f64 3 0.0f64
+n_zones = ulong get g_cfg_i ulong 1
+c_w = roll_init_ahu_roll_state a n_zones
+fratio = roll_ahu_flow_ratio a n_zones get g_cand_act ulong 1 get g_cand_act ulong 4
+tot_loss = 0.0f64
+h = ulong 0
+while lt h horizon bound 8
+tot_loss = add tot_loss roll_eval_horizon_step a h fratio c_w step_o
+h = add h ulong 1
+end
+ret div tot_loss fmax 1.0f64 f64 horizon
+end
+
+fn roll_select_best_ahu_regime a ulong horizon ulong to int
+best_r = int 0
+best_loss = 1.0e18f64
+r = int 0
+while lt r int 8 bound 8
+roll_setup_regime_commands a r
+loss = roll_eval_regime_loss a horizon
+if lt loss best_loss
+best_loss = loss
+best_r = r
+end
+r = add r int 1
+end
+roll_setup_regime_commands a best_r
+ab = mul a AHU_ST_STRIDE
+put g_ahu_st add ab ulong 3 get g_cand_act ulong 0
+put g_ahu_st add ab ulong 4 get g_cand_act ulong 1
+put g_ahu_st add ab ulong 5 get g_cand_act ulong 2
+put g_ahu_st add ab ulong 8 get g_cand_act ulong 4
+put g_ahu_st add ab ulong 9 f64 best_r
+ret best_r
+end
+
+fn roll_set_all_ahus_idle n_ahu ulong n_zones ulong to void
+a = ulong 0
+while lt a n_ahu bound 1024
+ab = mul a AHU_ST_STRIDE
+put g_ahu_st add ab ulong 3 get g_cfg_f ulong 11
+put g_ahu_st add ab ulong 4 0.0f64
+put g_ahu_st add ab ulong 5 0.70f64
+put g_ahu_st add ab ulong 8 0.0f64
+put g_ahu_st add ab ulong 9 0.0f64
+a = add a ulong 1
+end
+z = ulong 0
+while lt z n_zones bound 16384
+sb = mul z Z_ST_STRIDE
+put g_z_st add sb ulong 8 0.0f64
+put g_z_st add sb ulong 9 0.0f64
+z = add z ulong 1
+end
+ret
+end
+
+fn roll_plan_hws_setpoints n_zones ulong to void
+hws_out = new f64 3 0.0f64
+sum_rh = 0.0f64
+max_rh = 0.0f64
+z0 = ulong 0
+while lt z0 n_zones bound 16384
+rh = get g_z_st add mul z0 Z_ST_STRIDE ulong 9
+sum_rh = add sum_rh rh
+if gt rh max_rh
+max_rh = rh
+end
+z0 = add z0 ulong 1
+end
+rc_e = elim_unnecessary_hws sum_rh get g_plant_f ulong 21 PHW_OBS_NET hws_out
+if eq rc_e BLDG_OK
+put g_plant_f ulong 1 get hws_out ulong 0
+put g_plant_f ulong 2 get hws_out ulong 1
+put g_plant_f ulong 3 get hws_out ulong 2
+ret
+end
+put g_plant_f ulong 1 bldg_clamp_f64 add 336.0f64 mul 12.0f64 max_rh get g_cfg_f ulong 16 get g_cfg_f ulong 17
+put g_plant_f ulong 2 bldg_clamp_f64 add 8.0f64 mul 10.0f64 max_rh get g_cfg_f ulong 18 get g_cfg_f ulong 19
+put g_plant_f ulong 3 1.0f64
+ret
+end
+
+fn roll_witness_one_zone zi ulong t_deliv f64 sf f64 run_c f64 eff_p edit f64 2 totals edit f64 3 to void
+sb = mul zi Z_ST_STRIDE
+gb = mul zi Z_GEOM_STRIDE
+t_mix = get g_ahu_st add mul ulong get g_z_idx mul zi Z_IDX_STRIDE AHU_ST_STRIDE ulong 2
+vz = 0.0f64
+q_chill = 0.0f64
+q_rh = 0.0f64
+dead_w = 0.0f64
+if gt run_c 0.5f64
+vz = mul mul fmax 0.10f64 get g_z_st add sb ulong 8 get g_z_geom add gb ulong 6 sf
+q_chill = mul mul 1207.2f64 vz fmin 0.0f64 sub t_deliv t_mix
+if gt get g_z_st add sb ulong 9 1.0e-4f64
+if gt get g_plant_f ulong 3 0.5f64
+vw = mul mul get g_z_st add sb ulong 9 div get g_z_geom add gb ulong 7 3600.0f64 fsqrt fmax 0.0f64 get g_plant_f ulong 2
+put totals ulong 2 add get totals ulong 2 vw
+twin_coil_effectiveness vz vw t_deliv get g_plant_f ulong 0 eff_p
+q_rh = mul get eff_p ulong 1 mul mul 1207.2f64 vz fmax 0.0f64 sub get g_plant_f ulong 0 t_deliv
+put totals ulong 0 add get totals ulong 0 q_rh
+dead_w = wit_compute_vav_dead_watts vz get g_z_st add sb ulong 8 t_deliv get g_plant_f ulong 0 get eff_p ulong 0 get eff_p ulong 1
+end
+end
+end
+put g_z_st add sb ulong 6 mul mul 1207.2f64 vz sub t_deliv get g_z_st sb
+put g_z_st add sb ulong 7 q_rh
+put g_z_st add sb ulong 10 twin_predict_zone_cur zi get g_scratch_q zi mul 1207.2f64 vz t_deliv q_rh
+wit_record_zone zi add add get g_scratch_q zi twin_zone_internal_gain_w zi add mul mul get g_z_geom add gb ulong 4 get g_rls_theta ulong 0 sub get g_plant_f ulong 4 get g_z_st sb mul mul 1207.2f64 vz sub t_mix get g_z_st sb q_chill q_rh dead_w mul get g_plant_f ulong 15 twin_zone_denom zi mul 1207.2f64 vz 300.0f64
+ret
+end
+
+fn roll_witness_one_ahu a ulong n_zones ulong eff_p edit f64 2 totals edit f64 3 to void
+ab = mul a AHU_ST_STRIDE
+rec = get g_ahu_st add ab ulong 5
+t_mix = add mul rec get g_ahu_st add ab ulong 1 mul sub 1.0f64 rec get g_ahu_st ab
+put g_ahu_st add ab ulong 2 t_mix
+p_pa = get g_ahu_st add ab ulong 4
+run_c = get g_ahu_st add ab ulong 8
+fr = roll_ahu_flow_ratio a n_zones p_pa run_c
+t_deliv = t_mix
+if gt run_c 0.5f64
+t_deliv = fmin t_mix get g_ahu_st add ab ulong 3
+p_e = add div mul mul sub 2.0f64 rec get g_cand_act ulong 5 fmax p_pa 200.0f64 0.90f64 div mul mul get g_cand_act ulong 5 1207.2f64 fmax 0.0f64 sub t_mix t_deliv 3.5f64
+put totals ulong 1 add get totals ulong 1 p_e
+end
+sf = mul fr fsqrt div fmax p_pa 200.0f64 2000.0f64
+zi = ulong 0
+while lt zi n_zones bound 16384
+if eq ulong get g_z_idx mul zi Z_IDX_STRIDE a
+roll_witness_one_zone zi t_deliv sf run_c eff_p totals
+end
+zi = add zi ulong 1
+end
+ret
+end
+
+fn roll_coordinate_hws_and_witness n_ahu ulong n_zones ulong to void
+eff_p = new f64 2 0.0f64
+boil_o = new f64 2 0.0f64
+totals = new f64 3 0.0f64
+roll_plan_hws_setpoints n_zones
+wit_reset_building
+a = ulong 0
+while lt a n_ahu bound 1024
+roll_witness_one_ahu a n_zones eff_p totals
+a = add a ulong 1
+end
+tot_p_elec = get totals ulong 1
+if gt get g_plant_f ulong 3 0.5f64
+tot_p_elec = add tot_p_elec div mul get totals ulong 2 mul get g_plant_f ulong 2 100000.0f64 0.98f64
+end
+twin_predict_boiler_step get g_plant_f ulong 0 get g_plant_f ulong 1 get totals ulong 0 get g_plant_f ulong 4 boil_o
+put g_plant_f ulong 19 tot_p_elec
+put g_plant_f ulong 20 get boil_o ulong 0
+if lt get g_cfg_i ulong 17 int 0
+put g_plant_f ulong 0 get boil_o ulong 1
+end
+ret
+end
+
+fn roll_put_cont_norm idx int n_cont ulong val f64 lo f64 hi f64 to void
+if ge idx int 0
+if lt ulong idx n_cont
+put g_cont ulong idx f32 inv_native_to_norm val lo hi
+end
+end
+ret
+end
+
+fn roll_put_disc_flag idx int n_disc ulong flag_v f64 to void
+if ge idx int 0
+if lt ulong idx n_disc
+if gt flag_v 0.5f64
+put g_disc ulong idx int 1
+else
+put g_disc ulong idx int 0
+end
+end
+end
+ret
+end
+
+fn roll_pack_actions n_ahu ulong n_zones ulong n_cont ulong n_disc ulong to void
+i = ulong 0
+while lt i n_cont bound 16384
+put g_cont i f32 -1.0f64
+i = add i ulong 1
+end
+d = ulong 0
+while lt d n_disc bound 1024
+put g_disc d int 0
+d = add d ulong 1
+end
+a = ulong 0
+while lt a n_ahu bound 1024
+ib = mul a AHU_IDX_STRIDE
+ab = mul a AHU_ST_STRIDE
+roll_put_cont_norm get g_ahu_idx ib n_cont get g_ahu_st add ab ulong 3 get g_cfg_f ulong 10 get g_cfg_f ulong 11
+roll_put_cont_norm get g_ahu_idx add ib ulong 1 n_cont get g_ahu_st add ab ulong 4 get g_cfg_f ulong 12 get g_cfg_f ulong 13
+roll_put_cont_norm get g_ahu_idx add ib ulong 2 n_cont get g_ahu_st add ab ulong 5 get g_cfg_f ulong 14 get g_cfg_f ulong 15
+roll_put_disc_flag get g_ahu_idx add ib ulong 3 n_disc get g_ahu_st add ab ulong 8
+a = add a ulong 1
+end
+roll_put_cont_norm get g_cfg_i ulong 12 n_cont get g_plant_f ulong 1 get g_cfg_f ulong 16 get g_cfg_f ulong 17
+roll_put_cont_norm get g_cfg_i ulong 13 n_cont get g_plant_f ulong 2 get g_cfg_f ulong 18 get g_cfg_f ulong 19
+roll_put_disc_flag get g_cfg_i ulong 14 n_disc get g_plant_f ulong 3
+z = ulong 0
+while lt z n_zones bound 16384
+ib = mul z Z_IDX_STRIDE
+sb = mul z Z_ST_STRIDE
+roll_put_cont_norm get g_z_idx add ib ulong 8 n_cont get g_z_st add sb ulong 8 get g_cfg_f ulong 20 get g_cfg_f ulong 21
+roll_put_cont_norm get g_z_idx add ib ulong 9 n_cont get g_z_st add sb ulong 9 get g_cfg_f ulong 22 get g_cfg_f ulong 23
+z = add z ulong 1
+end
+bar_clamp_all_actions n_cont n_disc
+ret
+end
+
+fn roll_step_controller to int
+n_ahu = ulong get g_cfg_i ulong 0
+n_zones = ulong get g_cfg_i ulong 1
+n_cont = ulong get g_cfg_i ulong 2
+n_disc = ulong get g_cfg_i ulong 3
+step_cnt = get g_cfg_i ulong 23
+roll_unpack_clock_and_hws
+roll_unpack_ahus n_ahu
+roll_unpack_zones_and_rls n_zones step_cnt
+roll_refresh_return_and_nbr n_ahu n_zones
+mode = stor_plan_step n_zones
+if le mode int 1
+roll_set_all_ahus_idle n_ahu n_zones
+else
+hor = ulong 3
+if or eq mode int 2 eq mode int 4
+hor = ulong 5
+end
+a = ulong 0
+while lt a n_ahu bound 1024
+best_r = roll_select_best_ahu_regime a hor
+if lt best_r int 0
+ret BLDG_ERR_INFEAS
+end
+a = add a ulong 1
+end
+end
+roll_coordinate_hws_and_witness n_ahu n_zones
+roll_pack_actions n_ahu n_zones n_cont n_disc
+put g_cfg_i ulong 23 add step_cnt int 1
+ret BLDG_OK
+end

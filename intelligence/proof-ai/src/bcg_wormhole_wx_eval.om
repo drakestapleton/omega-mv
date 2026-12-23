@@ -1,0 +1,1090 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note src/bcg_wormhole_wx_eval.om
+note Pure Seeded OM-2 Wormhole W^X Candidate Fanout & Cross-ISA Parity Evaluator.
+note Wire-compatible with OMGW01 (32B header + <=1408B payload = <=1440B <= 1472B MTU-1500),
+note Goldilocks F_p batch_gene_root, RFC 2104 HMAC-SHA256, Goldilocks F_{p^8} OMH08,
+note and 4-op register-only W^X ALU stencils (bit-exact across a64macos, a64linux, x86linux).
+note Concatenate with src/wh_plat_macos.om, src/wh_plat_linux.om, or src/wh_plat_x86_wx.om.
+note Zero C, zero gcc, zero libc, zero Python.
+
+const WH_GL_P      ulong 18446744069414584321
+const WH_GL_EPS    ulong 4294967295
+const WH_HDR_SZ    ulong 32
+const WH_MAX_PAY   ulong 1408
+const WH_MAX_PKT   ulong 1440
+const WH_MAX_GENES ulong 88
+const WH_DEF_BTAG  ulong 24634
+
+note --- Embedded FIPS 180-4 SHA-256 (compact 4 KiB buffer) ---
+text sh_kiv "1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221 3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580 3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986 2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895 666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037 2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344 430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779 1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298 1779033703 3144134277 1013904242 2773480762 1359893119 2600822924 528734635 1541459225"
+
+global sh_k uint 72
+global sh_w uint 64
+global sh_v uint 8
+global sh_h uint 8
+global sh_pad uchar 128
+global sh_dig uchar 32
+global sh_st ulong 2
+global sh_dat uchar 4096
+
+note --- Shared OMGW01 / OMGE Buffers (visible to platform adapters) ---
+global gWhPkt uchar 2048
+global gWhResp uchar 64
+global gWhSec uchar 64
+global gWhIpad uchar 64
+global gWhOpad uchar 64
+global gWhLastSeq ulong 256
+global gWhFpA ulong 8
+global gWhFpB ulong 8
+global gWhFpC ulong 8
+global gWhFpAcc ulong 8
+global gWhCand uchar 65536
+global gWhPath uchar 512
+global gWhArg uchar 512
+global gWhPeerIp uchar 4
+global gWhCfg ulong 16
+global gWhNum uchar 32
+
+text tWhDefSec "million-users-challenge"
+text tWhFSt "--selftest"
+text tWhFEval "--eval-cand"
+text tWhFPeer "--peer"
+text tWhFTcp "--tcp"
+text tWhFExp "--expect-digest"
+text tWhFSec "--secret"
+text tWhFServe "--serve"
+text tWhFSeq "--seq"
+
+text tWhStPass "WORMHOLE_WX_EVAL_SELFTEST PASS arch="
+text tWhStFail "WORMHOLE_WX_EVAL_SELFTEST FAIL rc="
+text tWhEvPass "WORMHOLE_WX_EVAL PASS arch="
+text tWhEvFail "WORMHOLE_WX_EVAL FAIL rc="
+text tWhMtu " mtu_bytes=1440<=1472 genes="
+text tWhPktB " pkt_bytes="
+text tWhGenes " genes="
+text tWhRwx " maps_rwx="
+text tWhSys " openat_execve_fork=0"
+text tWhDig " exec_digest=0x"
+text tWhPar " cross_isa_parity="
+text tWhNeg " neg_ctrls=5/5"
+text tWhForg " forged_credit=0\n"
+text tWhNl "\n"
+
+fn sh_init to void
+  if ne get sh_st 1 0
+    ret
+  end
+  put sh_st 1 1
+  p = ulong 0
+  for i ulong 72
+    v = ulong 0
+    while lt get sh_kiv p 48 bound 4
+      p = add p 1
+    end
+    while ge get sh_kiv p 48 bound 11
+      v = add mul v 10 ulong sub get sh_kiv p 48
+      p = add p 1
+      if ge p len sh_kiv
+        put sh_k i uint v
+        ret
+      end
+    end
+    put sh_k i uint v
+  end
+end
+
+fn sh_rr x uint n uint to uint
+  ret or shr x n shl x sub 32 n
+end
+
+fn sh_s0 a uint to uint
+  ret xor xor sh_rr a 2 sh_rr a 13 sh_rr a 22
+end
+
+fn sh_s1 e uint to uint
+  ret xor xor sh_rr e 6 sh_rr e 11 sh_rr e 25
+end
+
+fn sh_g0 x uint to uint
+  ret xor xor sh_rr x 7 sh_rr x 18 shr x 3
+end
+
+fn sh_g1 x uint to uint
+  ret xor xor sh_rr x 17 sh_rr x 19 shr x 10
+end
+
+fn sh_maj a uint b uint c uint to uint
+  ret xor xor and a b and a c and b c
+end
+
+fn sh_be src ulong o ulong to uint
+  v = uint 0
+  for j ulong 4
+    b = uint 0
+    if eq src 0
+      b = uint get sh_dat add o j
+    else
+      b = uint get sh_pad add o j
+    end
+    v = or shl v 8 b
+  end
+  ret v
+end
+
+fn sh_rnd i ulong to void
+  e = get sh_v 4
+  t1 = add get sh_v 7 sh_s1 e
+  t1 = add t1 xor and e get sh_v 5 and not e get sh_v 6
+  t1 = add t1 add get sh_k i get sh_w i
+  a = get sh_v 0
+  t2 = add sh_s0 a sh_maj a get sh_v 1 get sh_v 2
+  put sh_v 7 get sh_v 6
+  put sh_v 6 get sh_v 5
+  put sh_v 5 e
+  put sh_v 4 add get sh_v 3 t1
+  put sh_v 3 get sh_v 2
+  put sh_v 2 get sh_v 1
+  put sh_v 1 a
+  put sh_v 0 add t1 t2
+end
+
+fn sh_blk src ulong o ulong to void
+  for t ulong 16
+    put sh_w t sh_be src add o mul t 4
+  end
+  for t ulong 48
+    u = add t 16
+    x = add sh_g1 get sh_w sub u 2 get sh_w sub u 7
+    put sh_w u add x add sh_g0 get sh_w sub u 15 get sh_w sub u 16
+  end
+  for j ulong 8
+    put sh_v j get sh_h j
+  end
+  for i ulong 64
+    sh_rnd i
+  end
+  for j ulong 8
+    put sh_h j add get sh_h j get sh_v j
+  end
+end
+
+fn sh_out to void
+  for j ulong 8
+    v = get sh_h j
+    for q ulong 4
+      s = uint mul sub 3 q 8
+      put sh_dig add mul j 4 q uchar and shr v s 255
+    end
+  end
+end
+
+fn sh_all n ulong to void
+  sh_init
+  for j ulong 8
+    put sh_h j get sh_k add j 64
+  end
+  nb = div n 64
+  for b ulong nb bound 64
+    sh_blk 0 mul b 64
+  end
+  r = rem n 64
+  o = mul nb 64
+  for j ulong 128
+    put sh_pad j 0
+  end
+  for j ulong r bound 64
+    put sh_pad j get sh_dat add o j
+  end
+  put sh_pad r 128
+  e = ulong 64
+  if ge r 56
+    e = 128
+  end
+  bits = mul n 8
+  for j ulong 8
+    put sh_pad sub sub e 1 j uchar and shr bits mul j 8 255
+  end
+  sh_blk 1 0
+  if eq e 128
+    sh_blk 1 64
+  end
+  sh_out
+end
+
+note --- Output helpers ---
+fn wh_wstr s view uchar * to void
+  w = write 1 s 0 len s
+end
+
+fn wh_wdec v ulong to void
+  x = v
+  p = ulong 32
+  while true bound 32
+    p = sub p 1
+    d = rem x 10
+    put gWhNum p uchar add 48 d
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  w = write 1 gWhNum p sub 32 p
+end
+
+fn wh_whex64 v ulong to void
+  h = new uchar 16 0
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      put h i uchar add nib 48
+    else
+      put h i uchar add sub nib 10 97
+    end
+  end
+  w = write 1 h 0 16
+end
+
+note --- Goldilocks F_p & F_{p^8} OMH08 + SplitMix64 ---
+fn wh_gf_norm x ulong to ulong
+  if ge x WH_GL_P
+    ret sub x WH_GL_P
+  end
+  ret x
+end
+
+fn wh_gf_add a ulong b ulong to ulong
+  aa = wh_gf_norm a
+  bb = wh_gf_norm b
+  s = add aa bb
+  if lt s aa
+    ret wh_gf_norm add s WH_GL_EPS
+  end
+  ret wh_gf_norm s
+end
+
+fn wh_gf_red hi ulong lo ulong to ulong
+  hi_lo = and hi 0xffffffff
+  hi_hi = shr hi 32
+  r1 = lo
+  if lt r1 hi_hi
+    r1 = add sub r1 hi_hi WH_GL_P
+  else
+    r1 = sub r1 hi_hi
+  end
+  r1 = wh_gf_norm r1
+  ret wh_gf_add r1 mul hi_lo WH_GL_EPS
+end
+
+fn wh_gf_mul a ulong b ulong to ulong
+  aa = wh_gf_norm a
+  bb = wh_gf_norm b
+  p0 = mul and aa 0xffffffff and bb 0xffffffff
+  p1 = mul and aa 0xffffffff shr bb 32
+  p2 = mul shr aa 32 and bb 0xffffffff
+  m_lo = add and p1 0xffffffff and p2 0xffffffff
+  m_hi = add add shr p1 32 shr p2 32 shr m_lo 32
+  lo = add p0 shl and m_lo 0xffffffff 32
+  hi = add mul shr aa 32 shr bb 32 m_hi
+  if lt lo p0
+    hi = add hi 1
+  end
+  ret wh_gf_red hi lo
+end
+
+fn wh_fp8_mul to void
+  for k ulong 8
+    put gWhFpC k 0
+  end
+  for i ulong 8
+    ai = get gWhFpA i
+    for j ulong 8
+      prod = wh_gf_mul ai get gWhFpB j
+      s = add i j
+      if lt s 8
+        put gWhFpC s wh_gf_add get gWhFpC s prod
+      else
+        idx = sub s 8
+        put gWhFpC idx wh_gf_add get gWhFpC idx wh_gf_mul prod 7
+      end
+    end
+  end
+end
+
+fn wh_omh08_gene g ulong to ulong
+  goff = add WH_HDR_SZ mul g 16
+  for k ulong 8
+    put gWhFpAcc k add ulong 1 k
+    put gWhFpB k wh_gf_norm add ulong 0x243f6a8885a308d3 mul k 0x9e3779b97f4a7c15
+  end
+  for i ulong 16
+    for k ulong 8
+      put gWhFpA k get gWhFpAcc k
+    end
+    wh_fp8_mul
+    tok = and ulong get gWhPkt add goff i 15
+    for k ulong 8
+      put gWhFpAcc k wh_gf_add get gWhFpC k add tok add k 1
+    end
+  end
+  ret get gWhFpAcc 0
+end
+
+fn wh_mix64 a ulong b ulong to ulong
+  z = xor a add b 0x9e3779b97f4a7c15
+  z = mul xor z shr z 30 0xbf58476d1ce4e5b9
+  z = mul xor z shr z 27 0x94d049bb133111eb
+  ret xor z shr z 31
+end
+
+note --- RFC 2104 HMAC-SHA256 ---
+fn wh_hmac_init to void
+  sh_init
+  sl = get gWhCfg 0
+  for i ulong 64
+    k = uchar 0
+    if lt i sl
+      k = get gWhSec i
+    end
+    put gWhIpad i xor k uchar 54
+    put gWhOpad i xor k uchar 92
+  end
+end
+
+fn wh_hmac_pkt24 to ulong
+  for i ulong 64
+    put sh_dat i get gWhIpad i
+  end
+  for i ulong 24
+    put sh_dat add 64 i get gWhPkt i
+  end
+  sh_all 88
+  for i ulong 64
+    put sh_dat i get gWhOpad i
+  end
+  for i ulong 32
+    put sh_dat add 64 i get sh_dig i
+  end
+  sh_all 96
+  v = ulong 0
+  for i ulong 8
+    b = ulong get sh_dig i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn wh_hmac_resp24 to ulong
+  for i ulong 64
+    put sh_dat i get gWhIpad i
+  end
+  for i ulong 24
+    put sh_dat add 64 i get gWhResp i
+  end
+  sh_all 88
+  for i ulong 64
+    put sh_dat i get gWhOpad i
+  end
+  for i ulong 32
+    put sh_dat add 64 i get sh_dig i
+  end
+  sh_all 96
+  v = ulong 0
+  for i ulong 8
+    b = ulong get sh_dig i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+note --- Wire LE helpers ---
+fn wh_pkt_u16 off ulong to ulong
+  ret or ulong get gWhPkt off shl ulong get gWhPkt add off 1 8
+end
+
+fn wh_pkt_u32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get gWhPkt add off i mul i 8
+  end
+  ret v
+end
+
+fn wh_pkt_u64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get gWhPkt add off i mul i 8
+  end
+  ret v
+end
+
+fn wh_pkt_put16 off ulong v ulong to void
+  put gWhPkt off uchar and v 255
+  put gWhPkt add off 1 uchar and shr v 8 255
+end
+
+fn wh_pkt_put32 off ulong v ulong to void
+  for i ulong 4
+    put gWhPkt add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn wh_pkt_put64 off ulong v ulong to void
+  for i ulong 8
+    put gWhPkt add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn wh_resp_u16 off ulong to ulong
+  ret or ulong get gWhResp off shl ulong get gWhResp add off 1 8
+end
+
+fn wh_resp_u32 off ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    v = or v shl ulong get gWhResp add off i mul i 8
+  end
+  ret v
+end
+
+fn wh_resp_u64 off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get gWhResp add off i mul i 8
+  end
+  ret v
+end
+
+fn wh_resp_put16 off ulong v ulong to void
+  put gWhResp off uchar and v 255
+  put gWhResp add off 1 uchar and shr v 8 255
+end
+
+fn wh_resp_put32 off ulong v ulong to void
+  for i ulong 4
+    put gWhResp add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn wh_resp_put64 off ulong v ulong to void
+  for i ulong 8
+    put gWhResp add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn wh_pay_u64_pad off ulong endp ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    p = add off i
+    if lt p endp
+      v = or v shl ulong get gWhPkt p mul i 8
+    end
+  end
+  ret v
+end
+
+fn wh_batch_root plen ulong to ulong
+  acc = ulong 0
+  endp = add WH_HDR_SZ plen
+  chunks = div add plen 15 16
+  for i ulong chunks bound 88
+    off = add WH_HDR_SZ mul i 16
+    w0 = wh_pay_u64_pad off endp
+    w1 = wh_pay_u64_pad add off 8 endp
+    acc = wh_gf_add acc wh_gf_norm wh_mix64 w0 w1
+  end
+  ret acc
+end
+
+note --- Pure-OM-2 Reference ALU Stencil Evaluator (bit-exact with x86_64 W^X stencils) ---
+fn wh_interp_gene g ulong to ulong
+  goff = add WH_HDR_SZ mul g 16
+  x0 = ulong 3
+  x1 = ulong 5
+  for i ulong 16
+    op = and ulong get gWhPkt add goff i 15
+    k = and op 3
+    if eq k 0
+      x0 = add x0 xor x1 op
+    else
+      if eq k 1
+        x0 = xor mul x0 3 add x1 op
+      else
+        if eq k 2
+          x0 = add rotl x0 5 x1
+        else
+          x0 = xor x0 add op 7
+        end
+      end
+    end
+  end
+  ret x0
+end
+
+fn wh_interp_batch gcnt ulong to ulong
+  dig = ulong 0
+  for g ulong gcnt bound 88
+    rv = wh_interp_gene g
+    fp0 = wh_omh08_gene g
+    dig = xor dig xor rv fp0
+  end
+  ret dig
+end
+
+note --- Pack OMGW01 Header + Sign ---
+fn wh_seal_pkt orig ulong gcnt ulong cseq ulong dsw ulong btag ulong to ulong
+  plen = mul gcnt 16
+  put gWhPkt 0 uchar 79
+  put gWhPkt 1 uchar 77
+  put gWhPkt 2 uchar 71
+  put gWhPkt 3 uchar 87
+  put gWhPkt 4 uchar 1
+  put gWhPkt 5 uchar and orig 255
+  wh_pkt_put16 6 gcnt
+  wh_pkt_put32 8 cseq
+  wh_pkt_put16 12 dsw
+  wh_pkt_put16 14 btag
+  br = wh_batch_root plen
+  wh_pkt_put64 16 br
+  m = wh_hmac_pkt24
+  wh_pkt_put64 24 m
+  ret add WH_HDR_SZ plen
+end
+
+note --- Encode Candidate .om File into OMGW01 Gene Batch (<= 88 genes, <= 1440 B) ---
+fn wh_encode_cand clen ulong cseq ulong to ulong
+  gcnt = div add clen 15 16
+  if eq gcnt 0
+    gcnt = ulong 1
+  end
+  if gt gcnt WH_MAX_GENES
+    gcnt = WH_MAX_GENES
+  end
+  plen = mul gcnt 16
+  for i ulong plen bound 1408
+    put gWhPkt add WH_HDR_SZ i uchar 0
+  end
+  for i ulong clen bound 65536
+    slot = rem i plen
+    cur = get gWhPkt add WH_HDR_SZ slot
+    put gWhPkt add WH_HDR_SZ slot xor cur get gWhCand i
+  end
+  ret wh_seal_pkt 1 gcnt cseq 7 WH_DEF_BTAG
+end
+
+note --- Validate Incoming OMGW01 & Build Signed 32B OMGE Reply ---
+fn wh_build_omge code ulong rwx ulong cseq ulong gcnt ulong dig ulong to ulong
+  put gWhResp 0 uchar 79
+  put gWhResp 1 uchar 77
+  put gWhResp 2 uchar 71
+  put gWhResp 3 uchar 69
+  wh_resp_put16 4 code
+  put gWhResp 6 uchar and rwx 255
+  put gWhResp 7 uchar 0
+  wh_resp_put32 8 cseq
+  wh_resp_put32 12 gcnt
+  wh_resp_put64 16 dig
+  wh_resp_put64 24 wh_hmac_resp24
+  ret 32
+end
+
+fn wh_validate_incoming nr ulong to ulong
+  if lt nr WH_HDR_SZ
+    ret 400
+  end
+  if gt nr WH_MAX_PKT
+    ret 400
+  end
+  if or or ne get gWhPkt 0 79 ne get gWhPkt 1 77 or ne get gWhPkt 2 71 ne get gWhPkt 3 87
+    ret 400
+  end
+  if ne and ulong get gWhPkt 4 15 1
+    ret 400
+  end
+  gcnt = wh_pkt_u16 6
+  if or eq gcnt 0 gt gcnt WH_MAX_GENES
+    ret 400
+  end
+  plen = sub nr WH_HDR_SZ
+  if ne plen mul gcnt 16
+    ret 400
+  end
+  if ne wh_pkt_u64 16 wh_batch_root plen
+    ret 401
+  end
+  if ne wh_pkt_u64 24 wh_hmac_pkt24
+    ret 401
+  end
+  if ne wh_pkt_u16 14 WH_DEF_BTAG
+    ret 426
+  end
+  dsw = wh_pkt_u16 12
+  if and ge dsw 300 le dsw 311
+    ret 403
+  end
+  orig = ulong get gWhPkt 5
+  cseq = wh_pkt_u32 8
+  if le cseq get gWhLastSeq orig
+    ret 409
+  end
+  ret 200
+end
+
+fn wh_handle_incoming nr ulong to ulong
+  cseq = ulong 0
+  if ge nr 12
+    cseq = wh_pkt_u32 8
+  end
+  code = wh_validate_incoming nr
+  if ne code 200
+    ret wh_build_omge code 0 cseq 0 0
+  end
+  orig = ulong get gWhPkt 5
+  gcnt = wh_pkt_u16 6
+  put gWhLastSeq orig cseq
+  dig = wh_plat_eval_batch gcnt
+  rwx = wh_plat_check_maps
+  if ne rwx 0
+    ret wh_build_omge 88 rwx cseq 0 0
+  end
+  ret wh_build_omge 200 0 cseq gcnt dig
+end
+
+fn wh_verify_reply rlen ulong expSeq ulong expDig ulong to ulong
+  if eq rlen 16
+    if and eq get gWhResp 0 79 and eq get gWhResp 1 77 and eq get gWhResp 2 71 eq get gWhResp 3 82
+      rc = wh_resp_u16 4
+      sq = wh_resp_u32 8
+      if and eq rc 200 eq sq expSeq
+        ret 0
+      end
+      ret rc
+    end
+    ret 84
+  end
+  if ne rlen 32
+    ret 84
+  end
+  if or or ne get gWhResp 0 79 ne get gWhResp 1 77 or ne get gWhResp 2 71 ne get gWhResp 3 69
+    ret 85
+  end
+  if ne wh_resp_u64 24 wh_hmac_resp24
+    ret 86
+  end
+  rc = wh_resp_u16 4
+  if ne rc 200
+    ret rc
+  end
+  if or ne get gWhResp 6 0 ne get gWhResp 7 0
+    ret 88
+  end
+  if ne wh_resp_u32 8 expSeq
+    ret 87
+  end
+  if ne wh_resp_u64 16 expDig
+    ret 89
+  end
+  ret 0
+end
+
+note --- Self-Test (5/5 Negative Controls + 1440B MTU + W^X Maps Audit) ---
+fn wh_fill_88_genes seed ulong to void
+  for i ulong WH_MAX_PAY
+    g = shr i 4
+    v = add add mul i 37 mul seed 13 g
+    put gWhPkt add WH_HDR_SZ i uchar and v 255
+  end
+end
+
+fn wh_run_neg_ctrls to int
+  note Neg 1: Bad HMAC -> 401
+  wh_fill_88_genes 2
+  np = wh_seal_pkt 2 WH_MAX_GENES 1 7 WH_DEF_BTAG
+  put gWhPkt 24 xor get gWhPkt 24 uchar 1
+  rl = wh_handle_incoming np
+  if ne wh_resp_u16 4 401
+    ret 11
+  end
+
+  note Neg 2: 1-bit payload tamper (batch_gene_root mismatch) -> 401
+  wh_fill_88_genes 3
+  np = wh_seal_pkt 3 WH_MAX_GENES 1 7 WH_DEF_BTAG
+  put gWhPkt 40 xor get gWhPkt 40 uchar 1
+  rl = wh_handle_incoming np
+  if ne wh_resp_u16 4 401
+    ret 12
+  end
+
+  note Neg 3: Wrong basis tag -> 426
+  wh_fill_88_genes 4
+  np = wh_seal_pkt 4 WH_MAX_GENES 1 7 0xbeef
+  rl = wh_handle_incoming np
+  if ne wh_resp_u16 4 426
+    ret 13
+  end
+
+  note Neg 4: Anti-replay duplicate cseq -> 409
+  wh_fill_88_genes 1
+  np = wh_seal_pkt 1 WH_MAX_GENES 1 7 WH_DEF_BTAG
+  rl = wh_handle_incoming np
+  if ne wh_resp_u16 4 409
+    ret 14
+  end
+
+  note Neg 5: Cross-ISA exec_digest mismatch -> 89 (forged_credit=0)
+  wh_fill_88_genes 5
+  np = wh_seal_pkt 5 WH_MAX_GENES 2 7 WH_DEF_BTAG
+  rl = wh_handle_incoming np
+  badDig = xor wh_interp_batch WH_MAX_GENES 1
+  if ne wh_verify_reply rl 2 badDig 89
+    ret 15
+  end
+  ret 0
+end
+
+fn wh_run_selftest to int
+  for i ulong 256
+    put gWhLastSeq i 0
+  end
+  wh_fill_88_genes 1
+  n1 = wh_seal_pkt 1 WH_MAX_GENES 1 7 WH_DEF_BTAG
+  if ne n1 WH_MAX_PKT
+    wh_wstr tWhStFail
+    wh_wdec 10
+    wh_wstr tWhNl
+    ret 10
+  end
+  locDig = wh_interp_batch WH_MAX_GENES
+  rlen = wh_handle_incoming n1
+  vrc = wh_verify_reply rlen 1 locDig
+  if ne vrc 0
+    wh_wstr tWhStFail
+    wh_wdec vrc
+    wh_wstr tWhNl
+    ret int vrc
+  end
+  nrc = wh_run_neg_ctrls
+  if ne nrc 0
+    wh_wstr tWhStFail
+    wh_wdec ulong nrc
+    wh_wstr tWhNl
+    ret nrc
+  end
+  rwx = wh_plat_check_maps
+  if ne rwx 0
+    ret 88
+  end
+  wh_wstr tWhStPass
+  wh_plat_print_arch
+  wh_wstr tWhMtu
+  wh_wdec WH_MAX_GENES
+  wh_wstr tWhRwx
+  wh_wdec rwx
+  wh_wstr tWhSys
+  wh_wstr tWhDig
+  wh_whex64 locDig
+  wh_wstr tWhNeg
+  wh_wstr tWhForg
+  ret 0
+end
+
+note --- Arg parsing helpers ---
+fn wh_arg_eq s view uchar * n ulong to bool
+  if ne n len s
+    ret false
+  end
+  for i ulong n bound 64
+    if ne get gWhArg i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn wh_parse_u64 n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 24
+    c = get gWhArg i
+    if and ge c 48 le c 57
+      v = add mul v 10 ulong sub c 48
+    end
+  end
+  ret v
+end
+
+fn wh_parse_hex64 n ulong to ulong
+  v = ulong 0
+  st = ulong 0
+  if ge n 2
+    if and eq get gWhArg 0 48 eq get gWhArg 1 120
+      st = ulong 2
+    end
+  end
+  i = st
+  while lt i n bound 20
+    c = get gWhArg i
+    nib = ulong 0
+    if and ge c 48 le c 57
+      nib = ulong sub c 48
+    else
+      if and ge c 97 le c 102
+        nib = add 10 ulong sub c 97
+      else
+        if and ge c 65 le c 70
+          nib = add 10 ulong sub c 65
+        end
+      end
+    end
+    v = or shl v 4 nib
+    i = add i 1
+  end
+  ret v
+end
+
+fn wh_parse_peer n ulong to void
+  oct = ulong 0
+  cur = ulong 0
+  inPort = false
+  port = ulong 0
+  for i ulong n bound 64
+    c = get gWhArg i
+    if eq c 58
+      if lt oct 4
+        put gWhPeerIp oct uchar and cur 255
+      end
+      inPort = true
+      cur = ulong 0
+    else
+      if inPort
+        if and ge c 48 le c 57
+          port = add mul port 10 ulong sub c 48
+        end
+      else
+        if eq c 46
+          if lt oct 4
+            put gWhPeerIp oct uchar and cur 255
+          end
+          oct = add oct 1
+          cur = ulong 0
+        else
+          if and ge c 48 le c 57
+            cur = add mul cur 10 ulong sub c 48
+          end
+        end
+      end
+    end
+  end
+  put gWhCfg 4 port
+  put gWhCfg 5 1
+end
+
+fn wh_init_defaults to void
+  for i ulong 16
+    put gWhCfg i 0
+  end
+  for i ulong len tWhDefSec bound 64
+    put gWhSec i get tWhDefSec i
+  end
+  put gWhCfg 0 len tWhDefSec
+  put gWhCfg 8 1
+  put gWhCfg 9 1
+end
+
+fn wh_parse_args to void
+  ac = argcnt
+  idx = ulong 1
+  while lt idx ulong ac bound 32
+    an = argread idx gWhArg 0 511
+    if le an 0
+      idx = add idx 1
+      continue
+    end
+    if wh_arg_eq tWhFSt ulong an
+      put gWhCfg 1 1
+      idx = add idx 1
+      continue
+    end
+    if wh_arg_eq tWhFTcp ulong an
+      put gWhCfg 6 1
+      idx = add idx 1
+      continue
+    end
+    if lt add idx 1 ulong ac
+      if wh_arg_eq tWhFEval ulong an
+        pn = argread add idx 1 gWhPath 0 511
+        if gt pn 0
+          put gWhCfg 2 ulong pn
+          put gWhCfg 1 2
+        end
+        idx = add idx 2
+        continue
+      end
+      if wh_arg_eq tWhFPeer ulong an
+        vn = argread add idx 1 gWhArg 0 511
+        if gt vn 0
+          wh_parse_peer ulong vn
+        end
+        idx = add idx 2
+        continue
+      end
+      if wh_arg_eq tWhFExp ulong an
+        vn = argread add idx 1 gWhArg 0 511
+        if gt vn 0
+          put gWhCfg 3 wh_parse_hex64 ulong vn
+          put gWhCfg 7 1
+        end
+        idx = add idx 2
+        continue
+      end
+      if wh_arg_eq tWhFSec ulong an
+        vn = argread add idx 1 gWhSec 0 63
+        if gt vn 0
+          put gWhCfg 0 ulong vn
+        end
+        idx = add idx 2
+        continue
+      end
+      if wh_arg_eq tWhFSeq ulong an
+        vn = argread add idx 1 gWhArg 0 511
+        if gt vn 0
+          put gWhCfg 8 wh_parse_u64 ulong vn
+        end
+        idx = add idx 2
+        continue
+      end
+      if wh_arg_eq tWhFServe ulong an
+        vn = argread add idx 1 gWhArg 0 511
+        if gt vn 0
+          put gWhCfg 4 wh_parse_u64 ulong vn
+          put gWhCfg 1 3
+        end
+        if lt add idx 2 ulong ac
+          mn = argread add idx 2 gWhArg 0 511
+          if gt mn 0
+            mv = wh_parse_u64 ulong mn
+            if gt mv 0
+              put gWhCfg 9 mv
+              idx = add idx 3
+              continue
+            end
+          end
+        end
+        idx = add idx 2
+        continue
+      end
+    end
+    idx = add idx 1
+  end
+end
+
+fn wh_load_cand_file to ulong
+  fd = fopen gWhPath 0 get gWhCfg 2 0 0
+  if lt fd 0
+    ret 0
+  end
+  tot = ulong 0
+  while lt tot 65530 bound 256
+    r = read int fd gWhCand tot sub 65530 tot
+    if le r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  c0 = fclose int fd
+  ret tot
+end
+
+fn wh_peer_roundtrip pktLen ulong cseq ulong locDig ulong to ulong
+  ip0 = ulong get gWhPeerIp 0
+  ip1 = ulong get gWhPeerIp 1
+  ip2 = ulong get gWhPeerIp 2
+  ip3 = ulong get gWhPeerIp 3
+  pt = get gWhCfg 4
+  rn = long 0
+  if eq get gWhCfg 6 1
+    rn = wh_plat_tcp_exchange pktLen ip0 ip1 ip2 ip3 pt
+  else
+    rn = wh_plat_udp_exchange pktLen ip0 ip1 ip2 ip3 pt
+  end
+  if le rn 0
+    ret 81
+  end
+  ret wh_verify_reply ulong rn cseq locDig
+end
+
+fn wh_eval_cand_cmd to int
+  clen = wh_load_cand_file
+  if eq clen 0
+    wh_wstr tWhEvFail
+    wh_wdec 62
+    wh_wstr tWhNl
+    ret 62
+  end
+  cseq = get gWhCfg 8
+  pktLen = wh_encode_cand clen cseq
+  gcnt = wh_pkt_u16 6
+  locDig = wh_interp_batch gcnt
+  wxDig = wh_plat_eval_batch gcnt
+  if ne locDig wxDig
+    wh_wstr tWhEvFail
+    wh_wdec 89
+    wh_wstr tWhNl
+    ret 89
+  end
+  rwx = wh_plat_check_maps
+  if ne rwx 0
+    wh_wstr tWhEvFail
+    wh_wdec 88
+    wh_wstr tWhNl
+    ret 88
+  end
+  if eq get gWhCfg 7 1
+    if ne locDig get gWhCfg 3
+      wh_wstr tWhEvFail
+      wh_wdec 89
+      wh_wstr tWhNl
+      ret 89
+    end
+  end
+  if eq get gWhCfg 5 1
+    vrc = wh_peer_roundtrip pktLen cseq locDig
+    if ne vrc 0
+      wh_wstr tWhEvFail
+      wh_wdec vrc
+      wh_wstr tWhNl
+      ret int vrc
+    end
+  end
+  wh_wstr tWhEvPass
+  wh_plat_print_arch
+  wh_wstr tWhPktB
+  wh_wdec pktLen
+  wh_wstr tWhGenes
+  wh_wdec gcnt
+  wh_wstr tWhRwx
+  wh_wdec rwx
+  wh_wstr tWhDig
+  wh_whex64 locDig
+  wh_wstr tWhPar
+  wh_wdec 1
+  wh_wstr tWhForg
+  ret 0
+end
+
+fn main to int
+  wh_init_defaults
+  wh_parse_args
+  wh_hmac_init
+  mode = get gWhCfg 1
+  if eq mode 1
+    ret wh_run_selftest
+  end
+  if eq mode 2
+    ret wh_eval_cand_cmd
+  end
+  if eq mode 3
+    ret wh_plat_udp_serve get gWhCfg 4 get gWhCfg 9
+  end
+  ret wh_run_selftest
+end

@@ -1,0 +1,129 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note tracks/m1_smart_buildings/physis/bldg_eliminate.om
+note M5 Observer-Directed Physical Elimination for Smart Buildings:
+note   1. Dead T_sup > T_mixed cooling command elimination -> +1.0 (305 K, 0 W chiller)
+note   2. Zero-demand boiler & pump elimination when instantaneous + storage precharge == 0
+note   3. Minimum 200 Pa static pressure trim when max VAV damper < 0.85
+note   4. Simultaneous cooling + reheat cancellation elimination (ObserverMask-guarded!)
+note   5. COP-breakeven economizer outside-air modulation
+
+fn elim_check_observer_permits mask ulong affects_storage bool to int
+note If caller observes REJECTION (dead requests) or action alters future storage while HISTORY is observed, refuse!
+if ne and mask PHW_OBS_REJECTION ulong 0
+put g_alarms ulong 7 add get g_alarms ulong 7 ulong 1
+ret BLDG_ERR_OBS
+end
+if affects_storage
+if ne and mask PHW_OBS_HISTORY ulong 0
+put g_alarms ulong 7 add get g_alarms ulong 7 ulong 1
+ret BLDG_ERR_OBS
+end
+end
+ret BLDG_OK
+end
+
+note Rule 1: Cooling-only AHU cannot heat past T_mixed; eliminate dead intermediate commands above T_mixed
+fn elim_dead_ahu_supply_temp t_sup_req_k f64 t_mix_k f64 mask ulong out_t edit f64 1 to int
+rc = elim_check_observer_permits mask false
+if ne rc BLDG_OK
+put out_t ulong 0 t_sup_req_k
+ret rc
+end
+t_max = get g_cfg_f ulong 11
+if ge t_sup_req_k sub t_mix_k 0.03f64
+put out_t ulong 0 t_max
+ret BLDG_OK
+end
+put out_t ulong 0 bldg_clamp_f64 t_sup_req_k get g_cfg_f ulong 10 t_max
+ret BLDG_OK
+end
+
+note Rule 2: Eliminate boiler firing and pump power whenever instantaneous reheat + storage pre-charge == 0
+fn elim_unnecessary_hws sum_reheat_cmd f64 precharge_water_k f64 mask ulong out_hws edit f64 3 to int
+has_storage = gt precharge_water_k 310.5f64
+rc = elim_check_observer_permits mask has_storage
+if ne rc BLDG_OK
+ret rc
+end
+if and le sum_reheat_cmd 1.0e-4f64 not has_storage
+put out_hws ulong 0 get g_cfg_f ulong 16
+put out_hws ulong 1 0.0f64
+put out_hws ulong 2 0.0f64
+ret BLDG_OK
+end
+if le sum_reheat_cmd 1.0e-4f64
+note Pre-charging insulated tank BEFORE AHU start: heat tank, keep water pump OFF (0 W pump, 0 cold OA!)
+put out_hws ulong 0 bldg_clamp_f64 precharge_water_k get g_cfg_f ulong 16 get g_cfg_f ulong 17
+put out_hws ulong 1 0.0f64
+put out_hws ulong 2 0.0f64
+ret BLDG_OK
+end
+ret int 1
+end
+
+note Rule 3: Trim static pressure to 200 Pa floor whenever max VAV damper on AHU < 0.85
+fn elim_excess_static_pressure p_req_pa f64 max_damper f64 mask ulong out_p edit f64 1 to int
+rc = elim_check_observer_permits mask false
+if ne rc BLDG_OK
+put out_p ulong 0 p_req_pa
+ret rc
+end
+if lt max_damper 0.85f64
+put out_p ulong 0 200.0f64
+ret BLDG_OK
+end
+put out_p ulong 0 bldg_clamp_f64 p_req_pa 200.0f64 get g_cfg_f ulong 13
+ret BLDG_OK
+end
+
+note Rule 4: Eliminate simultaneous active chiller cooling + VAV reheat cancellation on AHU a
+fn elim_simultaneous_cool_reheat a ulong t_sup_k f64 t_mix_k f64 mask ulong to int
+rc = bldg_phw_signed_elim_guard mask
+if ne rc BLDG_OK
+ret rc
+end
+if ge t_sup_k sub t_mix_k 0.05f64
+ret BLDG_OK
+end
+n_zones = ulong get g_cfg_i ulong 1
+z = ulong 0
+while lt z n_zones bound 16384
+if eq ulong get g_z_idx mul z Z_IDX_STRIDE a
+sb = mul z Z_ST_STRIDE
+rh = get g_z_st add sb ulong 9
+if gt rh 0.0f64
+tz = get g_z_st sb
+lo = get g_z_st add sb ulong 3
+if ge tz add lo 0.05f64
+put g_z_st add sb ulong 9 0.0f64
+put g_z_st add sb ulong 8 0.10f64
+end
+end
+end
+z = add z ulong 1
+end
+ret BLDG_OK
+end
+
+note Rule 5: COP-breakeven economizer modulation (opens OA only when cooling saving beats exhaust fan cost)
+fn elim_compute_optimal_recirc t_ret_k f64 oat_k f64 t_targ_k f64 p_pa f64 lo_band_k f64 to f64
+if ge t_targ_k sub t_ret_k 0.02f64
+ret 0.70f64
+end
+if ge oat_k sub t_ret_k 0.05f64
+ret 0.70f64
+end
+p_eff = fmax p_pa 200.0f64
+note Exact COP=3.5, fan_eff=0.90, rho*cp=1207.2 -> breakeven dT = 0.00322 K/Pa
+be_k = mul p_eff 0.00322f64
+adv = sub t_ret_k oat_k
+if le adv be_k
+ret 0.70f64
+end
+t_goal = fmax t_targ_k lo_band_k
+if le t_ret_k t_goal
+ret 0.70f64
+end
+f_oa = bldg_clamp_f64 div sub t_ret_k t_goal adv 0.30f64 1.0f64
+ret bldg_clamp_f64 sub 1.0f64 f_oa 0.0f64 0.70f64
+end

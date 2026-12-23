@@ -1,0 +1,238 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note One cancellable job, one join, no polling. All window updates run on
+note Android's main looper, including the initial and final frames.
+extern fn AThermal_acquireManager to ulong
+extern fn AThermal_getCurrentThermalStatus mgr ulong to int
+extern fn AThermal_releaseManager mgr ulong to void
+extern fn scratchAddress to ulong
+extern fn madvise addr ulong bytes ulong advice int to int
+extern fn weightsName to ulong
+extern fn mergesName to ulong
+extern fn addressOfworker to ulong
+extern fn addressOfonWake to ulong
+extern fn AAssetManager_open mgr ulong name ulong mode int to ulong
+extern fn AAsset_getLength64 asset ulong to long
+extern fn AAsset_getBuffer asset ulong to ulong
+extern fn AAsset_isAllocated asset ulong to int
+extern fn AAsset_close asset ulong to void
+extern fn eventCounter init uint flags int to int
+extern fn ALooper_addFd loopPtr ulong fd int ident int events int cb ulong data ulong to int
+extern fn ALooper_removeFd loopPtr ulong fd int to int
+extern fn pthread_create dest ulong attr ulong start ulong arg ulong to int
+extern fn pthread_join thread ulong resultPtr ulong to int
+
+fn mustPause s view ulong 4096 to bool
+  if not checkMemory 0
+    ret true
+  end
+  mgr = get s THERMAL
+  if eq mgr 0
+    ret false
+  end
+  status = AThermal_getCurrentThermalStatus mgr
+  if ge status 3
+    publish CANCEL 3
+    ret true
+  end
+  ret false
+end
+
+fn openWorker s edit ulong 4096 to void
+  mgr = activityAssets get s ACT
+  put s ASSETS mgr
+  if eq mgr 0
+    ret
+  end
+  a = AAssetManager_open mgr weightsName 1
+  if eq a 0
+    ret
+  end
+  n = AAsset_getLength64 a
+  AAsset_close a
+  if eq n long W16
+    put s STORAGE 16
+  end
+  if eq n long W8
+    put s STORAGE 8
+  end
+  fd = eventCounter 0 0x80800
+  if lt fd 0
+    ret
+  end
+  if ne ALooper_addFd ALooper_forThread fd -1 1 addressOfonWake 0 1
+    rc = fclose fd
+    ret
+  end
+  put s WAKE add ulong fd 1
+  put s THERMAL AThermal_acquireManager
+end
+
+fn signalUI s view ulong 4096 to void
+  one = new uchar 8 0
+  put one 0 1
+  fd = int sub get s WAKE 1
+  for i ulong 4 bound 4
+    r = write fd one 0 8
+    if ne r -4
+      ret
+    end
+  end
+end
+
+fn useAssets s edit ulong 4096 a ulong b ulong to ulong
+  size = AAsset_getLength64 a
+  if and ne size long W8 ne size long W16
+    ret BAD_MODEL
+  end
+  if ne AAsset_getLength64 b 15384
+    ret BAD_BPE
+  end
+  if not checkMemory ulong size
+    ret MEMORY
+  end
+  w = AAsset_getBuffer a
+  tok = AAsset_getBuffer b
+  if or eq w 0 eq tok 0
+    ret NO_ASSET
+  end
+  if eq AAsset_isAllocated a 0
+    publish MAPPED 1
+  end
+  status = callModel w ulong size tok
+  if eq status 0
+    ret FAULT
+  end
+  ret status
+end
+
+fn runAssets s edit ulong 4096 to ulong
+  mgr = get s ASSETS
+  a = AAssetManager_open mgr weightsName 3
+  if eq a 0
+    ret NO_ASSET
+  end
+  b = AAssetManager_open mgr mergesName 3
+  status = NO_ASSET
+  if ne b 0
+    status = useAssets s a b
+    AAsset_close b
+  end
+  AAsset_close a
+  ret status
+end
+
+export fn worker arg ulong u ulong v ulong s edit ulong 4096 to ulong
+  rc = HOT
+  if not mustPause s
+    rc = runAssets s
+  end
+  note This region starts on a 16 KiB boundary, after state and the frame.
+  note Release touched private cache pages once the views have gone away.
+  dropped = madvise scratchAddress 21600000 4
+  if eq acquire CANCEL 2
+    rc = MEMORY
+  end
+  if eq acquire CANCEL 3
+    rc = HOT
+  end
+  if and eq acquire CANCEL 1 eq rc COMPLETE
+    rc = STOPPED
+  end
+  publish RESULT rc
+  signalUI s
+  ret 0
+end
+
+fn joinWorker s edit ulong 4096 to void
+  if ne get s ACTIVE 0
+    if eq pthread_join get s THREAD 0 0
+      put s ACTIVE 0
+      put s THREAD 0
+    end
+  end
+end
+
+export fn onWake fd ulong events ulong data ulong s edit ulong 4096 p edit uint 1024000 to ulong
+  if ne get s WAKE add fd 1
+    ret 0
+  end
+  counter = new uchar 8 0
+  n = read int fd counter 0 8
+  if eq get s ACTIVE 1
+    if ne acquire RESULT 0
+      joinWorker s
+      finishSample s p
+    end
+    present s p
+  end
+  ret 1
+end
+
+fn interruptWork s edit ulong 4096 to void
+  if and ne get s ACTIVE 0 eq acquire CANCEL 0
+    publish CANCEL 1
+  end
+end
+
+fn shutdownApp s edit ulong 4096 to void
+  interruptWork s
+  joinWorker s
+  if ne get s THERMAL 0
+    AThermal_releaseManager get s THERMAL
+    put s THERMAL 0
+  end
+  if ne get s WAKE 0
+    fd = int sub get s WAKE 1
+    removed = ALooper_removeFd ALooper_forThread fd
+    rc = fclose fd
+    put s WAKE 0
+  end
+end
+
+fn clearResult s edit ulong 4096 to void
+  if ne get s ACTIVE 0
+    ret
+  end
+  put s SCROLL 0
+  put s CANCEL 0
+  put s RESULT 0
+  put s PHASE 0
+  put s MAPPED 0
+  put s MEASURED 0
+  for i ulong 8 bound 8
+    put s add TOKENS i 0
+  end
+end
+
+fn beginJob s edit ulong 4096 to void
+  if ne get s ACTIVE 0
+    interruptWork s
+    ret
+  end
+  clearResult s
+  if eq get s STORAGE 0
+    put s RESULT NO_ASSET
+    ret
+  end
+  if eq get s WAKE 0
+    put s RESULT FAULT
+    ret
+  end
+  if eq get s CHECKING 0
+    n = get s EDITLEN
+    if gt n 128
+      put s RESULT TOO_LONG
+      ret
+    end
+    for i ulong n bound 128
+      put s add PROMPT i get s add EDITOR i
+    end
+    put s INPUTLEN n
+    put s LIMIT get s BUDGET
+  end
+  put s ACTIVE 1
+  if ne pthread_create stateAddress THREAD 0 addressOfworker 0 0
+    put s ACTIVE 0
+    put s RESULT FAULT
+  end
+end

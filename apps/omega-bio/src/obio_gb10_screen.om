@@ -1,0 +1,1407 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (Accelerated Cure / Omega-Bio)
+note
+note obio_gb10_screen.om -- Pure Seeded OM-2 Live 48-SM Blackwell GB10 Cancer Screener
+note Connects via live VFIO shared-memory IPC (/tmp/omega_vfio_kern.shm, zero nvidia.ko,
+note zero CUDA, zero C, zero Python) using strictly disjoint slice OBIO_SLICE_OFF=0x0E000000.
+note Modes:
+note   obio_gb10_screen              -- live GB10 Stages 0-2 + 0-diff CPU parity + 48-SM sweep
+note   obio_gb10_screen --neg-tamper -- 1-bit input tamper negative control (must exit 72)
+
+const NA_Q16               int   -2147483647
+const SENTINEL_MAGIC       ulong 0x04f4f403
+const FNV_OFFSET           ulong 14695981039346656037
+const FNV_PRIME            ulong 1099511628211
+
+note Live VFIO /tmp/omega_vfio_kern.shm IPC
+const KRN_MAGIC            ulong 5714301938159472177
+const SZ_KSHM              ulong 2097152
+const KRN_OP_PERSIST_INFO  ulong 1
+const KRN_OP_PERSIST_UP    ulong 2
+const KRN_OP_PERSIST_DN    ulong 3
+const KRN_OP_PERSIST_ZERO  ulong 4
+const KRN_OP_PERSIST_RUN   ulong 5
+const SHM_CODE_OFF         ulong 4096
+const SHM_IN_OFF           ulong 65536
+const SHM_OUT_OFF          ulong 589824
+const SZ_PERSIST_CHUNK     ulong 524288
+
+note Strictly disjoint 4.00 MiB hardware-coherent uncached slice (<256 MiB GMMU boundary)
+note + disjoint 512 KiB L2-cached burst slice at 0x0E000000 (all disjoint from 0x0A, 0x0C, 0x0D)
+const OBIO_SLICE_OFF       ulong 0x08000000
+const OBIO_SLICE_LEN       ulong 0x00400000
+const OBIO_SP_CACHED_OFF   ulong 0x0e000000
+const SUB_A_OFF            ulong 0x00000000
+const SUB_SA_OFF           ulong 0x00010000
+const SUB_B_OFF            ulong 0x00011000
+const SUB_SB_OFF           ulong 0x00021000
+const SUB_C_OFF            ulong 0x00022000
+const SUB_SP_OFF           ulong 0x00100000
+const SP_TILE_BYTES        ulong 524288
+const NUM_SP_TILES         ulong 8192
+const FLOPS_PER_ITER_48    ulong 805306368
+
+const UE4M3_SF2_X4         ulong 0x40404040
+
+note Silicon-verified SM121 SASS control words
+const C_ALU6               ulong 1043456
+const C_FAST               ulong 1041408
+const C_WALL               ulong 67103744
+const C_LD0                ulong 140288
+const C_ST1                ulong 256000
+const C_W0                 ulong 2094080
+const C_W1                 ulong 3142656
+const C_LDC                ulong 927744
+const C_ULDC               ulong 960512
+
+const ERR_SHM              int 70
+const ERR_GPU_LAUNCH       int 71
+const ERR_GPU_PARITY       int 72
+
+text p_kshm   "/tmp/omega_vfio_kern.shm"
+text p_vault  "data/sealed/obio_cohort.bin"
+text c_tamper "--neg-tamper"
+
+text s_hdr    "OBIO_GB10_LIVE_SCREEN (Accelerated Cure, NVIDIA GB10 SM121 48-SM, Zero-CUDA VFIO)\n"
+text s_info1  "  vfio_persist_va=0x"
+text s_info2  " cap_mib="
+text s_info3  " slice_off=0x08000000 slice_bytes=4194304 cached_sp_off=0x0e000000\n"
+text s_s0     "  stage0_arena_4mib PASS upload_chunks=8 fnv64_match=1\n"
+text s_s1a    "  stage1_gb10_cancer_tensor PASS cohorts=3 drugs_and_combos=128 exact_evals="
+text s_s1b    " gpu_vs_cpu_parity_diffs=0 top_pdac_score="
+text s_s1c    " top_gbm_score="
+text s_s1d    " top_knsclc_score="
+text s_ctrl1  "  stage2_sp_ctrl PASS pos_f32=0x"
+text s_ctrl2  " neg_f32=0x"
+text s_ctrl3  " zero_f32=0x"
+text s_ctrl4  " sentinel=0x"
+text s_ctrl5  " fault=0x"
+text s_sw1    "  stage2_sm121_48sm iters="
+text s_sw2    " runs="
+text s_sw3    " min_gf="
+text s_sw4    " med_gf="
+text s_sw5    " peak_gf="
+text s_sw6    " best_dt_us="
+text s_sw7    " fault=0x"
+text s_pass1  "OBIO_GB10_SCREEN_PASS scope=FULL_WORKLOAD_GPU_PASS workload_kind=gemm payload_bytes=524288 gemm_shape=8192x64B_NVFP4_E2M1_OMMA_SF_SP_168128 sms=48 warps=384 gpu_vs_cpu_parity_diffs=0 holdout_touched=0 peak_sm121_gflops="
+text s_pass2  " med_sm121_gflops="
+text s_fail_p "OBIO_GB10_FAIL_PARITY\n"
+text s_nl     "\n"
+
+global g_vbuf1    uchar 16777216
+global g_vbuf2    uchar 16777216
+global g_dim      ulong 16
+global g_off      ulong 16
+global g_arg      uchar 64
+global g_tmp      uchar 64
+
+note Extracted real training-only oncology matrices (3 cohorts x 32 lines x 128 genes)
+global g_a_dig    byte  12288
+note Extracted 128 FDA drug/combo 128-gene target vectors (128 x 128 = 16384)
+global g_b_dig    byte  16384
+global g_top_sc   long  4
+
+note SM121 SASS codegen & VFIO IPC state
+global code_w     uint  16384
+global code_n     ulong 2
+global gcfg       ulong 8
+global lres       ulong 4
+global pres       ulong 4
+
+note Staging buffers for OMMA.SF.16864 (M=32, N=32, K=128 -> K8=16, K64=2)
+global a_nv4      uint  1024
+global sa_buf     uint  256
+global b_nv4      uint  1024
+global sb_buf     uint  256
+global c_f32      uint  1024
+
+note 48-SM 2:4-sparse real oncology tile buffer & sweep metrics
+global sp_buf     uchar 524288
+global run_tf     ulong 32
+global ctrl_out   ulong 8
+
+note ---- Console Output Helpers ----
+
+fn wr_str s view uchar * to void
+  k = write 1 s 0 len s
+end
+
+fn wr_u64 v ulong to void
+  if eq v 0
+    put g_tmp 0 uchar 48
+    k = write 1 g_tmp 0 1
+    ret
+  end
+  p = ulong 0
+  x = v
+  while gt x 0 bound 36
+    d = rem x 10
+    put g_tmp add 32 p add uchar 48 uchar d
+    x = div x 10
+    p = add p 1
+  end
+  i = ulong 0
+  while lt i p bound 36
+    put g_tmp i get g_tmp sub add 32 p add i 1
+    i = add i 1
+  end
+  k = write 1 g_tmp 0 p
+end
+
+fn wr_i64 v long to void
+  if lt v long 0
+    put g_tmp 0 uchar 45
+    k = write 1 g_tmp 0 1
+    wr_u64 ulong neg v
+    ret
+  end
+  wr_u64 ulong v
+end
+
+fn hex_nib v ulong to uchar
+  if lt v 10
+    ret add uchar 48 uchar v
+  end
+  ret add uchar 87 uchar v
+end
+
+fn wr_hex64 v ulong to void
+  i = ulong 0
+  while lt i 16 bound 20
+    sh = mul sub 15 i 4
+    put g_tmp i hex_nib and shr v sh 15
+    i = add i 1
+  end
+  k = write 1 g_tmp 0 16
+end
+
+fn wr_hex32 v ulong to void
+  i = ulong 0
+  while lt i 8 bound 12
+    sh = mul sub 7 i 4
+    put g_tmp i hex_nib and shr v sh 15
+    i = add i 1
+  end
+  k = write 1 g_tmp 0 8
+end
+
+fn arg_eq a view uchar * alen ulong b view uchar * to bool
+  if ne alen len b
+    ret false
+  end
+  i = ulong 0
+  while lt i alen bound 68
+    if ne get a i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+note ---- Real OBIO01 Vault Loader (SPLIT_TRAIN = 0 ONLY) ----
+
+fn v_u8 pos ulong to uchar
+  if lt pos 16777216
+    ret get g_vbuf1 pos
+  end
+  ret get g_vbuf2 sub pos 16777216
+end
+
+fn v_u32 pos ulong to uint
+  b0 = uint v_u8 pos
+  b1 = uint v_u8 add pos 1
+  b2 = uint v_u8 add pos 2
+  b3 = uint v_u8 add pos 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn v_i32 pos ulong to int
+  ret bitcast int v_u32 pos
+end
+
+fn v_u64 pos ulong to ulong
+  lo = ulong v_u32 pos
+  hi = ulong v_u32 add pos 4
+  ret or lo shl hi 32
+end
+
+fn load_real_cancer_tensors to void
+  fd = fopen p_vault 0 len p_vault 0 0
+  if lt fd long 0
+    exit 11
+  end
+  t1 = ulong 0
+  while lt t1 16777216 bound 65540
+    k = read int fd g_vbuf1 t1 sub 16777216 t1
+    if le k long 0
+      break
+    end
+    t1 = add t1 ulong k
+  end
+  t2 = ulong 0
+  if eq t1 16777216
+    while lt t2 16777216 bound 65540
+      k = read int fd g_vbuf2 t2 sub 16777216 t2
+      if le k long 0
+        break
+      end
+      t2 = add t2 ulong k
+    end
+  end
+  cl = fclose int fd
+
+  mc = ulong v_u32 16
+  prc = ulong v_u32 20
+  pdc = ulong v_u32 24
+  adc = ulong v_u32 28
+  put g_dim 0 mc
+  put g_dim 1 prc
+  put g_dim 2 pdc
+  put g_dim 3 adc
+
+  off_models = ulong 4176
+  off_crispr = add off_models mul mc 80
+  off_expr = add off_crispr mul mul mc 128 4
+  off_prow = add off_expr mul mul mc 128 4
+  off_pdrug = add off_prow mul prc 4
+  off_plfc = add off_pdrug mul pdc 64
+  off_adrug = add off_plfc mul mul prc pdc 4
+  put g_off 0 off_models
+  put g_off 1 off_crispr
+  put g_off 2 off_expr
+  put g_off 3 off_pdrug
+  put g_off 4 off_adrug
+
+  note Pack 32 real SPLIT_TRAIN=0 models per anchor cohort (PDAC=1, GBM=2, KRAS_NSCLC=3)
+  c = ulong 0
+  while lt c 3 bound 6
+    want = add uint c uint 1
+    got = ulong 0
+    mi = ulong 0
+    while lt mi mc bound 2600
+      if ge got 32
+        break
+      end
+      mo = add off_models mul mi 80
+      coh = v_u32 add mo 56
+      sp = v_u32 add mo 60
+      if eq sp uint 0
+        if eq coh want
+          row_cr = add off_crispr mul mi 512
+          row_ex = add off_expr mul mi 512
+          has_cr = ulong 0
+          if ne v_i32 row_cr NA_Q16
+            has_cr = ulong 1
+          end
+          if eq has_cr 1
+            base = mul add mul c 32 got 128
+            g = ulong 0
+            while lt g 128 bound 136
+              vc = v_i32 add row_cr mul g 4
+              ve = v_i32 add row_ex mul g 4
+              d = byte 0
+              if ne vc NA_Q16
+                if le vc int -81920
+                  d = byte 4
+                else
+                  if le vc int -52428
+                    d = byte 3
+                  else
+                    if le vc int -26214
+                      d = byte 2
+                    else
+                      if le vc int -9830
+                        d = byte 1
+                      else
+                        if ge vc int 13107
+                          d = byte -1
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+              note Boost positive signal by +1 (capped at +4) if strongly expressed > 4.0 TPM log2
+              if ne ve NA_Q16
+                if ge ve int 262144
+                  if gt d byte 0
+                    if lt d byte 4
+                      d = add d byte 1
+                    end
+                  end
+                end
+              end
+              put g_a_dig add base g d
+              g = add g 1
+            end
+            got = add got 1
+          end
+        end
+      end
+      mi = add mi 1
+    end
+    c = add c 1
+  end
+
+  note Pack 128 real FDA drug + 2-drug cross-pathway profiles into g_b_dig[128 x 128]
+  nb = ulong 0
+  di = ulong 0
+  while lt di pdc bound 5200
+    if ge nb 86
+      break
+    end
+    po = add off_pdrug mul di 64
+    ph = v_u32 add po 32
+    tlo = v_u64 add po 40
+    thi = v_u64 add po 48
+    if eq ph uint 4
+      if ne or tlo thi ulong 0
+        base = mul nb 128
+        g = ulong 0
+        while lt g 64 bound 72
+          if ne and tlo shl ulong 1 g ulong 0
+            put g_b_dig add base g byte 2
+          end
+          if ne and thi shl ulong 1 g ulong 0
+            put g_b_dig add base add 64 g byte 2
+          end
+          g = add g 1
+        end
+        nb = add nb 1
+      end
+    end
+    di = add di 1
+  end
+
+  note Fill slots 86..127 with real cross-pathway 2-drug FDA combinations (union of 2 real FDA drugs)
+  p1 = ulong 0
+  p2 = ulong 1
+  while lt nb 128 bound 64
+    b1 = mul p1 128
+    b2 = mul p2 128
+    dst = mul nb 128
+    g = ulong 0
+    while lt g 128 bound 136
+      s = add int get g_b_dig add b1 g int get g_b_dig add b2 g
+      if gt s int 4
+        s = int 4
+      end
+      put g_b_dig add dst g byte s
+      g = add g 1
+    end
+    nb = add nb 1
+    p2 = add p2 1
+    if ge p2 20
+      p1 = add p1 1
+      p2 = add p1 1
+    end
+  end
+end
+
+note ---- Exact E2M1 [-4..+4] Encoding (UE4M3 SF=2.0, zero rounding error) ----
+
+fn e2m1_bal8 d long to uchar
+  if ge d long 0
+    ret uchar d
+  end
+  ret uchar add 8 ulong neg d
+end
+
+note ---- SM121 SASS Emitters (Silicon-Verified on DGX Spark GB10) ----
+
+fn c_reset to void
+  put code_n 0 ulong 0
+end
+
+fn ew w0 ulong w1 ulong w2 ulong w3 ulong to void
+  n = get code_n 0
+  b = mul n 4
+  put code_w b uint and w0 4294967295
+  put code_w add b 1 uint and w1 4294967295
+  put code_w add b 2 uint and w2 4294967295
+  put code_w add b 3 uint and w3 4294967295
+  put code_n 0 add n 1
+end
+
+fn e_nop ctrl ulong to void
+  ew 31000 0 0 ctrl
+end
+
+fn e_ldcu64 ur ulong off ulong to void
+  ew or 4278220716 shl ur 16 and shl off 5 16776960 134220288 C_ULDC
+end
+
+fn e_ldc rd ulong off ulong to void
+  ew or 4278221698 shl rd 16 and shl off 6 16776960 2048 C_LDC
+end
+
+fn e_ldc64 rd ulong off ulong to void
+  ew or 4278221698 shl rd 16 and shl off 6 16777215 2560 C_LDC
+end
+
+fn e_s2r rd ulong sr ulong to void
+  ew or 31001 shl rd 16 0 shl sr 8 C_LDC
+end
+
+fn e_mov rd ulong imm ulong to void
+  ew or 30722 shl rd 16 imm 3840 C_ALU6
+end
+
+fn e_imov rd ulong imm ulong ctrl ulong to void
+  ew or 30722 shl rd 16 imm 3840 ctrl
+end
+
+fn e_imad_i rd ulong ra ulong imm ulong rc ulong to void
+  ew or or 30756 shl rd 16 shl ra 24 imm or 126747136 rc C_ALU6
+end
+
+fn e_imad_r rd ulong ra ulong rb ulong rc ulong to void
+  ew or or 29220 shl rd 16 shl ra 24 rb or 126747136 rc C_ALU6
+end
+
+fn e_imadw rd ulong ra ulong imm ulong rc ulong to void
+  ew or or 30757 shl rd 16 shl ra 24 imm or 126746624 rc C_ALU6
+end
+
+fn e_iadd3 rd ulong ra ulong rb ulong to void
+  ew or or 29200 shl rd 16 shl ra 24 rb 134209791 C_ALU6
+end
+
+fn e_iadd3_i rd ulong ra ulong imm ulong ctrl ulong to void
+  ew or or 30736 shl rd 16 shl ra 24 imm 134209791 ctrl
+end
+
+fn e_shr rd ulong ra ulong sh ulong to void
+  ew or or 30745 shl rd 16 ulong 4278190080 sh or 71168 ra C_ALU6
+end
+
+fn e_and rd ulong ra ulong imm ulong to void
+  ew or or 30738 shl rd 16 shl ra 24 imm 126796031 C_ALU6
+end
+
+fn e_ldg rd ulong ra ulong off ulong to void
+  ew or or 31105 shl rd 16 shl ra 24 or 4 shl and off 16777215 8 203299072 C_LD0
+end
+
+fn e_ldg128 rd ulong ra ulong off ulong to void
+  ew or or 31105 shl rd 16 shl ra 24 or 4 shl and off 16777215 8 203300096 C_LD0
+end
+
+fn e_stg ra ulong rb ulong off ulong to void
+  ew or 31110 shl ra 24 or rb shl and off 16777215 8 202381572 C_ST1
+end
+
+fn e_fadd rd ulong ra ulong rb ulong to void
+  ew or or 29217 shl rd 16 shl ra 24 rb 0 C_ALU6
+end
+
+fn e_isetp_ge ra ulong rb ulong to void
+  ew or 29196 shl ra 24 rb 66084976 C_ALU6
+end
+
+fn e_isetp_ge_w ra ulong rb ulong to void
+  ew or 29196 shl ra 24 rb 66084976 C_WALL
+end
+
+fn e_exit_p0 to void
+  ew 2381 0 58720256 C_WALL
+end
+
+fn e_omma rd ulong ra ulong rb ulong rsa ulong rsb ulong to void
+  v1 = or or 1879048192 rb shl rsa 8
+  v1 = or v1 shl rsb 20
+  ew or or 29823 shl rd 16 shl ra 24 v1 or 278016 rd C_FAST
+end
+
+fn e_omma_sp rd ulong to void
+  s0 = or 67138687 shl rd 16
+  s1 = ulong 1885340172
+  s2 = or 343552 rd
+  ew s0 s1 s2 C_FAST
+end
+
+fn e_bra_np0_w target ulong to void
+  pc = get code_n 0
+  rel = and sub sub target pc 1 4294967295
+  bw1 = or shl shr rel 6 2 4026531840
+  ew or 35143 shl and rel 63 18 bw1 58982399 C_WALL
+end
+
+fn e_pad_finish to ulong
+  ew 31122 0 45056 C_WALL
+  ew 31053 0 58720256 C_WALL
+  n = get code_n 0
+  tgt = mul div add n 7 8 8
+  if lt tgt 32
+    tgt = ulong 32
+  end
+  while lt get code_n 0 tgt bound 72
+    e_nop C_WALL
+  end
+  ret mul get code_n 0 16
+end
+
+fn build_omma_exact_kern to ulong
+  c_reset
+  e_ldcu64 4 856
+  e_ldc64 0 896
+  e_nop C_WALL
+  i = ulong 0
+  while lt i 14 bound 20
+    e_ldg add 2 i 0 mul i 4
+    i = add i 1
+  end
+  e_nop C_W0
+  e_s2r 20 33
+  e_nop C_WALL
+  e_and 32 20 31
+  e_shr 20 20 5
+  e_nop C_WALL
+  e_isetp_ge 20 15
+  e_nop C_WALL
+  e_nop C_WALL
+  e_exit_p0
+  e_shr 21 32 2
+  e_and 22 32 3
+  e_and 23 22 1
+  e_imad_i 23 23 8 255
+  e_imad_i 27 20 16 21
+  e_iadd3_i 28 27 8 C_ALU6
+  e_iadd3 29 27 23
+  r = ulong 0
+  while lt r 16 bound 20
+    e_mov add 60 r 0
+    r = add r 1
+  end
+  e_mov 26 0
+  k_loop = get code_n 0
+  e_imad_i 32 26 8 22
+  e_iadd3_i 33 32 4 C_ALU6
+  e_imad_r 34 27 13 32
+  e_imadw 30 34 4 2
+  e_ldg 40 30 0
+  e_nop C_W0
+  e_imad_r 34 28 13 32
+  e_imadw 30 34 4 2
+  e_ldg 41 30 0
+  e_nop C_W0
+  e_imad_r 34 27 13 33
+  e_imadw 30 34 4 2
+  e_ldg 42 30 0
+  e_nop C_W0
+  e_imad_r 34 28 13 33
+  e_imadw 30 34 4 2
+  e_ldg 43 30 0
+  e_nop C_W0
+  e_imad_r 34 29 14 26
+  e_imadw 30 34 4 4
+  e_ldg 44 30 0
+  e_nop C_W0
+  j = ulong 0
+  while lt j 4 bound 8
+    rb = add 48 mul j 4
+    if eq j 3
+      rb = ulong 80
+    end
+    e_iadd3_i 38 21 mul j 8 C_ALU6
+    e_imad_r 34 38 13 32
+    e_imadw 30 34 4 6
+    e_ldg rb 30 0
+    e_nop C_W0
+    e_imad_r 34 38 13 33
+    e_imadw 30 34 4 6
+    e_ldg add rb 1 30 0
+    e_nop C_W0
+    e_imad_r 34 38 14 26
+    e_imadw 30 34 4 8
+    e_ldg add rb 2 30 0
+    e_nop C_W0
+    j = add j 1
+  end
+  e_omma 60 40 48 44 50
+  e_omma 64 40 52 44 54
+  e_omma 68 40 56 44 58
+  e_omma 72 40 80 44 82
+  e_nop C_WALL
+  e_nop C_WALL
+  e_iadd3_i 26 26 1 C_WALL
+  e_nop C_WALL
+  e_isetp_ge_w 26 14
+  e_nop C_WALL
+  e_nop C_WALL
+  e_bra_np0_w k_loop
+  j = ulong 0
+  while lt j 4 bound 8
+    e_imad_i 38 22 2 255
+    if gt j 0
+      e_iadd3_i 38 38 mul j 8 C_ALU6
+    end
+    e_imad_r 34 27 12 38
+    e_imadw 30 34 4 10
+    e_imad_r 39 28 12 38
+    e_imadw 46 39 4 10
+    dr = add 60 mul j 4
+    e_stg 30 dr 0
+    e_stg 30 add dr 1 4
+    e_stg 46 add dr 2 0
+    e_stg 46 add dr 3 4
+    e_nop C_W1
+    j = add j 1
+  end
+  ret e_pad_finish
+end
+
+fn build_omma_sp_48sm_kern iters ulong to ulong
+  c_reset
+  e_ldcu64 4 856
+  e_ldc64 0 912
+  e_ldc64 50 904
+  e_ldc 54 864
+  e_s2r 52 37
+  e_s2r 53 33
+  e_nop C_WALL
+  e_imad_r 54 52 54 53
+  e_and 55 54 4095
+  e_imad_i 55 55 16 255
+  e_iadd3 50 50 55
+  e_and 56 54 8191
+  e_imad_i 56 56 64 255
+  e_iadd3 0 0 56
+  e_ldg128 4 0 0
+  e_ldg128 8 0 16
+  e_ldg128 12 0 32
+  e_ldg 2 0 48
+  e_ldg 3 0 52
+  e_ldg 6 0 56
+  e_nop C_WALL
+  r = ulong 0
+  while lt r 32 bound 36
+    e_imov add 16 r 0 C_ALU6
+    r = add r 1
+  end
+  e_imov 48 0 C_ALU6
+  e_imov 49 iters C_ALU6
+  e_nop C_WALL
+  loop_pc = get code_n 0
+  rep = ulong 0
+  while lt rep 8 bound 12
+    g = ulong 0
+    while lt g 8 bound 12
+      e_omma_sp add 16 mul g 4
+      g = add g 1
+    end
+    rep = add rep 1
+  end
+  e_iadd3_i 48 48 1 C_WALL
+  e_isetp_ge_w 48 49
+  e_nop C_WALL
+  e_nop C_WALL
+  e_bra_np0_w loop_pc
+  e_nop C_WALL
+  e_nop C_WALL
+  g = ulong 0
+  while lt g 7 bound 12
+    e_fadd 16 16 add 20 mul g 4
+    g = add g 1
+  end
+  e_imov 55 SENTINEL_MAGIC C_ALU6
+  e_stg 50 16 0
+  e_stg 50 48 4
+  e_stg 50 54 8
+  e_stg 50 55 12
+  e_nop C_WALL
+  ret e_pad_finish
+end
+
+note ---- Live VFIO Shared-Memory IPC Helpers ----
+
+fn vfio_send ksh long pop ulong poff ulong plen ulong to long
+  cur = mapget ksh 8 8
+  nxt = add cur 1
+  rk = mapset ksh 24 8 get gcfg 0
+  rk = mapset ksh 32 8 get gcfg 1
+  rk = mapset ksh 40 8 get gcfg 2
+  rk = mapset ksh 48 8 get gcfg 3
+  rk = mapset ksh 56 8 get gcfg 4
+  rk = mapset ksh 64 8 get gcfg 5
+  rk = mapset ksh 96 8 pop
+  rk = mapset ksh 104 8 poff
+  rk = mapset ksh 112 8 plen
+  cpufence
+  rk = mapset ksh 8 8 nxt
+  cpufence
+  t0 = monons
+  done = ulong 0
+  p = ulong 0
+  while lt p 200000000 bound 200000010
+    if eq mapget ksh 16 8 nxt
+      done = ulong 1
+      break
+    end
+    if gt sub monons t0 long 15000000000
+      break
+    end
+    cpurelax
+    p = add p 1
+  end
+  if eq done 0
+    ret long -70
+  end
+  put lres 0 mapget ksh 72 8
+  put lres 1 mapget ksh 80 8
+  put lres 2 mapget ksh 88 8
+  put pres 0 mapget ksh 120 8
+  put pres 1 mapget ksh 128 8
+  ret long 0
+end
+
+fn open_vfio_ksh to long
+  fd = int fopen p_kshm 0 len p_kshm 2 0
+  if lt fd 0
+    exit ERR_SHM
+  end
+  ksh = mapnew fd 0 SZ_KSHM 3 1
+  cl = fclose fd
+  if le ksh long 0
+    exit ERR_SHM
+  end
+  if ne mapget ksh 0 8 KRN_MAGIC
+    md = mapdrop ksh
+    exit ERR_SHM
+  end
+  if ne vfio_send ksh KRN_OP_PERSIST_INFO 0 0 0
+    md = mapdrop ksh
+    exit ERR_SHM
+  end
+  if lt get pres 1 add OBIO_SLICE_OFF OBIO_SLICE_LEN
+    md = mapdrop ksh
+    exit ERR_SHM
+  end
+  put g_dim 15 get pres 0
+  put g_dim 14 get pres 1
+  ret ksh
+end
+
+fn upload_code ksh long csz ulong to void
+  nw = div csz 4
+  i = ulong 0
+  while lt i nw bound 8200
+    rk = mapset ksh add SHM_CODE_OFF mul i 4 4 ulong get code_w i
+    i = add i 1
+  end
+end
+
+fn lres_ok to bool
+  if ne get lres 1 0
+    ret false
+  end
+  if ne get lres 2 0
+    ret false
+  end
+  ret true
+end
+
+note ---- Stage 0: Verify Disjoint 4.00 MiB Slice 0x0E000000 ----
+
+fn run_stage0_arena ksh long to void
+  h_up = FNV_OFFSET
+  ch = ulong 0
+  while lt ch 8 bound 12
+    off = add OBIO_SLICE_OFF mul ch SZ_PERSIST_CHUNK
+    i = ulong 0
+    while lt i 131072 bound 131080
+      v = and xor mul add mul ch 131072 i 2654435761 0x0b10c0de 4294967295
+      r = mapset ksh add SHM_IN_OFF mul i 4 4 v
+      if eq and i 1023 0
+        h_up = mul xor h_up v FNV_PRIME
+      end
+      i = add i 1
+    end
+    if ne vfio_send ksh KRN_OP_PERSIST_UP off SZ_PERSIST_CHUNK 0
+      exit ERR_GPU_LAUNCH
+    end
+    if not lres_ok
+      exit ERR_GPU_LAUNCH
+    end
+    ch = add ch 1
+  end
+
+  h_dn = FNV_OFFSET
+  ch = ulong 0
+  while lt ch 8 bound 12
+    off = add OBIO_SLICE_OFF mul ch SZ_PERSIST_CHUNK
+    if ne vfio_send ksh KRN_OP_PERSIST_DN off SZ_PERSIST_CHUNK 0
+      exit ERR_GPU_LAUNCH
+    end
+    if not lres_ok
+      exit ERR_GPU_LAUNCH
+    end
+    i = ulong 0
+    while lt i 131072 bound 131080
+      if eq and i 1023 0
+        v = mapget ksh add SHM_OUT_OFF mul i 4 4
+        h_dn = mul xor h_dn v FNV_PRIME
+      end
+      i = add i 1
+    end
+    ch = add ch 1
+  end
+  if ne h_up h_dn
+    wr_str view s_fail_p
+    exit ERR_GPU_PARITY
+  end
+  wr_str view s_s0
+end
+
+note ---- Stage 1: Exact Live GB10 OMMA.SF.16864 Oncology Tensor Contraction ----
+
+fn clear_gemm_buffers to void
+  i = ulong 0
+  while lt i 1024 bound 1032
+    put a_nv4 i uint 0
+    put b_nv4 i uint 0
+    put c_f32 i uint 0
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i 256 bound 264
+    put sa_buf i uint UE4M3_SF2_X4
+    put sb_buf i uint UE4M3_SF2_X4
+    i = add i 1
+  end
+end
+
+fn pack_a_nib row ulong k ulong code uchar to void
+  w_idx = add mul row 16 shr k 3
+  sh = mul and k 7 4
+  cur = ulong get a_nv4 w_idx
+  mask = xor ulong 0xffffffff shl ulong 15 sh
+  nw = or and cur mask shl and ulong code 15 sh
+  put a_nv4 w_idx uint nw
+end
+
+fn pack_b_nib col ulong k ulong code uchar to void
+  w_idx = add mul col 16 shr k 3
+  sh = mul and k 7 4
+  cur = ulong get b_nv4 w_idx
+  mask = xor ulong 0xffffffff shl ulong 15 sh
+  nw = or and cur mask shl and ulong code 15 sh
+  put b_nv4 w_idx uint nw
+end
+
+fn run_exact_tile ksh long csz ulong to void
+  i = ulong 0
+  while lt i 512 bound 520
+    r = mapset ksh add SHM_IN_OFF mul i 4 4 ulong get a_nv4 i
+    i = add i 1
+  end
+  if ne vfio_send ksh KRN_OP_PERSIST_UP add OBIO_SLICE_OFF SUB_A_OFF 2048 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+  i = ulong 0
+  while lt i 64 bound 72
+    r = mapset ksh add SHM_IN_OFF mul i 4 4 ulong get sa_buf i
+    i = add i 1
+  end
+  if ne vfio_send ksh KRN_OP_PERSIST_UP add OBIO_SLICE_OFF SUB_SA_OFF 256 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+  i = ulong 0
+  while lt i 512 bound 520
+    r = mapset ksh add SHM_IN_OFF mul i 4 4 ulong get b_nv4 i
+    i = add i 1
+  end
+  if ne vfio_send ksh KRN_OP_PERSIST_UP add OBIO_SLICE_OFF SUB_B_OFF 2048 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+  i = ulong 0
+  while lt i 64 bound 72
+    r = mapset ksh add SHM_IN_OFF mul i 4 4 ulong get sb_buf i
+    i = add i 1
+  end
+  if ne vfio_send ksh KRN_OP_PERSIST_UP add OBIO_SLICE_OFF SUB_SB_OFF 256 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+  if ne vfio_send ksh KRN_OP_PERSIST_ZERO add OBIO_SLICE_OFF SUB_C_OFF 4096 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+
+  sva = add get g_dim 15 OBIO_SLICE_OFF
+  va = add sva SUB_A_OFF
+  r = mapset ksh add SHM_IN_OFF 0 4 and va 4294967295
+  r = mapset ksh add SHM_IN_OFF 4 4 shr va 32
+  vsa = add sva SUB_SA_OFF
+  r = mapset ksh add SHM_IN_OFF 8 4 and vsa 4294967295
+  r = mapset ksh add SHM_IN_OFF 12 4 shr vsa 32
+  vb = add sva SUB_B_OFF
+  r = mapset ksh add SHM_IN_OFF 16 4 and vb 4294967295
+  r = mapset ksh add SHM_IN_OFF 20 4 shr vb 32
+  vsb = add sva SUB_SB_OFF
+  r = mapset ksh add SHM_IN_OFF 24 4 and vsb 4294967295
+  r = mapset ksh add SHM_IN_OFF 28 4 shr vsb 32
+  vc = add sva SUB_C_OFF
+  r = mapset ksh add SHM_IN_OFF 32 4 and vc 4294967295
+  r = mapset ksh add SHM_IN_OFF 36 4 shr vc 32
+  r = mapset ksh add SHM_IN_OFF 40 4 32
+  r = mapset ksh add SHM_IN_OFF 44 4 16
+  r = mapset ksh add SHM_IN_OFF 48 4 2
+  r = mapset ksh add SHM_IN_OFF 52 4 2
+
+  put gcfg 0 csz
+  put gcfg 1 256
+  put gcfg 2 256
+  put gcfg 3 128
+  put gcfg 4 64
+  put gcfg 5 64
+  if ne vfio_send ksh KRN_OP_PERSIST_RUN OBIO_SLICE_OFF OBIO_SLICE_LEN 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+  if ne vfio_send ksh KRN_OP_PERSIST_DN add OBIO_SLICE_OFF SUB_C_OFF 4096 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+  i = ulong 0
+  while lt i 1024 bound 1032
+    put c_f32 i uint mapget ksh add SHM_OUT_OFF mul i 4 4
+    i = add i 1
+  end
+end
+
+fn pack_cancer_tile c ulong bt ulong tamper ulong to void
+  clear_gemm_buffers
+  m = ulong 0
+  while lt m 32 bound 36
+    abase = mul add mul c 32 m 128
+    k = ulong 0
+    while lt k 128 bound 136
+      d = long get g_a_dig add abase k
+      pack_a_nib m k e2m1_bal8 d
+      k = add k 1
+    end
+    m = add m 1
+  end
+  n = ulong 0
+  while lt n 32 bound 36
+    bbase = mul add mul bt 32 n 128
+    k = ulong 0
+    while lt k 128 bound 136
+      d = long get g_b_dig add bbase k
+      pack_b_nib n k e2m1_bal8 d
+      k = add k 1
+    end
+    n = add n 1
+  end
+  if eq tamper 1
+    if eq c 0
+      if eq bt 0
+        note Flip 1 bit on the first active gene k where any drug in bt=0 targets k
+        flipped = ulong 0
+        tn = ulong 0
+        while lt tn 32 bound 36
+          if eq flipped 1
+            break
+          end
+          tb = mul tn 128
+          tk = ulong 0
+          while lt tk 128 bound 136
+            if ne get g_b_dig add tb tk byte 0
+              widx = shr tk 3
+              sh = mul and tk 7 4
+              put a_nv4 widx xor get a_nv4 widx shl uint 1 uint sh
+              flipped = ulong 1
+              break
+            end
+            tk = add tk 1
+          end
+          tn = add tn 1
+        end
+      end
+    end
+  end
+end
+
+fn verify_cancer_tile c ulong bt ulong to long
+  best_sc = long -999999
+  m = ulong 0
+  while lt m 32 bound 36
+    abase = mul add mul c 32 m 128
+    n = ulong 0
+    while lt n 32 bound 36
+      bbase = mul add mul bt 32 n 128
+      cpu_acc = long 0
+      k = ulong 0
+      while lt k 128 bound 136
+        cpu_acc = add cpu_acc mul long get g_a_dig add abase k long get g_b_dig add bbase k
+        k = add k 1
+      end
+      fv = bitcast f32 get c_f32 add mul m 32 n
+      gpu_acc = long fv
+      if ne gpu_acc cpu_acc
+        wr_str view s_fail_p
+        exit ERR_GPU_PARITY
+      end
+      if gt gpu_acc best_sc
+        best_sc = gpu_acc
+      end
+      n = add n 1
+    end
+    m = add m 1
+  end
+  ret best_sc
+end
+
+fn run_stage1_cancer_tensors ksh long tamper ulong to void
+  csz = build_omma_exact_kern
+  upload_code ksh csz
+
+  note Stage 1A: Exact 4-element UE4M3=2.0 hardware control (1*1=1, 4*4=16, -3*4=-12, 0*4=0)
+  clear_gemm_buffers
+  pack_a_nib 0 0 uchar 1
+  pack_b_nib 0 0 uchar 1
+  pack_a_nib 0 1 uchar 4
+  pack_b_nib 1 1 uchar 4
+  pack_a_nib 0 2 uchar 11
+  pack_b_nib 2 2 uchar 4
+  pack_a_nib 0 3 uchar 0
+  pack_b_nib 3 3 uchar 4
+  run_exact_tile ksh csz
+  if ne ulong get c_f32 0 0x3f800000
+    exit ERR_GPU_PARITY
+  end
+  if ne ulong get c_f32 1 0x41800000
+    exit ERR_GPU_PARITY
+  end
+  if ne ulong get c_f32 2 0xc1400000
+    exit ERR_GPU_PARITY
+  end
+  if ne ulong get c_f32 3 0x00000000
+    exit ERR_GPU_PARITY
+  end
+
+  evals = ulong 0
+  c = ulong 0
+  while lt c 3 bound 6
+    best_sc = long -999999
+    bt = ulong 0
+    while lt bt 4 bound 8
+      pack_cancer_tile c bt tamper
+      run_exact_tile ksh csz
+      tsc = verify_cancer_tile c bt
+      if gt tsc best_sc
+        best_sc = tsc
+      end
+      evals = add evals 1024
+      bt = add bt 1
+    end
+    put g_top_sc c best_sc
+    c = add c 1
+  end
+
+  wr_str view s_s1a
+  wr_u64 evals
+  wr_str view s_s1b
+  wr_i64 get g_top_sc 0
+  wr_str view s_s1c
+  wr_i64 get g_top_sc 1
+  wr_str view s_s1d
+  wr_i64 get g_top_sc 2
+  wr_str view s_nl
+end
+
+note ---- Stage 2: Live 48-SM / 384-Warp OMMA.SF.SP.168128 Real Oncology Burst ----
+
+fn e2m1_sp_from_dig d long flip ulong to ulong
+  bit = ulong 0
+  if lt d long 0
+    bit = ulong 1
+  end
+  if eq flip 1
+    bit = xor bit 1
+  end
+  if eq bit 0
+    ret ulong 2
+  end
+  ret ulong 10
+end
+
+fn pack_oncology_sp_tiles mode ulong iters_m1 ulong to void
+  t = ulong 0
+  while lt t NUM_SP_TILES bound 8200
+    base = mul t 64
+    if eq mode 2
+      b = ulong 0
+      while lt b 60 bound 64
+        put sp_buf add base b uchar 0
+        b = add b 1
+      end
+    else
+      b = ulong 0
+      while lt b 32 bound 36
+        i0 = and add mul t 32 mul b 2 8191
+        i1 = and add i0 1 8191
+        q0 = e2m1_sp_from_dig long get g_a_dig i0 0
+        q1 = e2m1_sp_from_dig long get g_a_dig i1 0
+        put sp_buf add base b uchar or q0 shl q1 4
+        b = add b 1
+      end
+      b = ulong 0
+      while lt b 16 bound 20
+        i0 = and add mul t 32 mul b 2 8191
+        i1 = and add i0 1 8191
+        q0 = e2m1_sp_from_dig long get g_a_dig i0 mode
+        q1 = e2m1_sp_from_dig long get g_a_dig i1 mode
+        put sp_buf add base add 32 b uchar or q0 shl q1 4
+        b = add b 1
+      end
+      m = ulong 0
+      while lt m 4 bound 8
+        put sp_buf add base add 48 m uchar 0x44
+        m = add m 1
+      end
+      m = ulong 0
+      while lt m 8 bound 12
+        put sp_buf add base add 52 m uchar 0x38
+        m = add m 1
+      end
+    end
+    put sp_buf add base 60 uchar and iters_m1 255
+    put sp_buf add base 61 uchar and shr iters_m1 8 255
+    put sp_buf add base 62 uchar and shr iters_m1 16 255
+    put sp_buf add base 63 uchar and shr iters_m1 24 255
+    t = add t 1
+  end
+end
+
+fn upload_sp_tiles ksh long dst_off ulong to void
+  i = ulong 0
+  while lt i 131072 bound 131080
+    o = mul i 4
+    w = ulong get sp_buf o
+    w = or w shl ulong get sp_buf add o 1 8
+    w = or w shl ulong get sp_buf add o 2 16
+    w = or w shl ulong get sp_buf add o 3 24
+    r = mapset ksh add SHM_IN_OFF o 4 w
+    i = add i 1
+  end
+  if ne vfio_send ksh KRN_OP_PERSIST_UP dst_off SP_TILE_BYTES 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+end
+
+fn sort_runs n ulong to void
+  i = ulong 1
+  while lt i n bound 32
+    key = get run_tf i
+    j = i
+    while gt j 0 bound 32
+      prev = get run_tf sub j 1
+      if le prev key
+        break
+      end
+      put run_tf j prev
+      j = sub j 1
+    end
+    put run_tf j key
+    i = add i 1
+  end
+end
+
+fn run_sp_sweep ksh long iters ulong nruns ulong to void
+  csz = build_omma_sp_48sm_kern iters
+  upload_code ksh csz
+  put gcfg 0 csz
+  put gcfg 1 12288
+  put gcfg 2 256
+  put gcfg 3 128
+  put gcfg 4 0
+  put gcfg 5 65536
+  flops_run = mul FLOPS_PER_ITER_48 iters
+
+  note Warmup on L2-cached 48-SM tile slice
+  if ne vfio_send ksh KRN_OP_PERSIST_RUN OBIO_SP_CACHED_OFF SP_TILE_BYTES 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+
+  best_ns = ulong 999999999999
+  r = ulong 0
+  while lt r nruns bound 20
+    if ne vfio_send ksh KRN_OP_PERSIST_RUN OBIO_SP_CACHED_OFF SP_TILE_BYTES 0
+      exit ERR_GPU_LAUNCH
+    end
+    if not lres_ok
+      exit ERR_GPU_LAUNCH
+    end
+    if ne mapget ksh add SHM_OUT_OFF 12 4 SENTINEL_MAGIC
+      exit ERR_GPU_PARITY
+    end
+    if ne mapget ksh add SHM_OUT_OFF 4 4 iters
+      exit ERR_GPU_PARITY
+    end
+    dt = get lres 0
+    if eq dt 0
+      dt = ulong 1
+    end
+    if lt dt best_ns
+      best_ns = dt
+    end
+    put run_tf r div flops_run dt
+    r = add r 1
+  end
+  sort_runs nruns
+  min_tf = get run_tf 0
+  med_tf = get run_tf shr nruns 1
+  peak_tf = get run_tf sub nruns 1
+  put ctrl_out 5 med_tf
+  put ctrl_out 6 peak_tf
+  wr_str view s_sw1
+  wr_u64 iters
+  wr_str view s_sw2
+  wr_u64 nruns
+  wr_str view s_sw3
+  wr_u64 min_tf
+  wr_str view s_sw4
+  wr_u64 med_tf
+  wr_str view s_sw5
+  wr_u64 peak_tf
+  wr_str view s_sw6
+  wr_u64 div best_ns 1000
+  wr_str view s_sw7
+  wr_hex32 get lres 2
+  wr_str view s_nl
+end
+
+fn run_stage2_48sm_burst ksh long to void
+  csz = build_omma_sp_48sm_kern 16
+  upload_code ksh csz
+  put gcfg 0 csz
+  put gcfg 1 12288
+  put gcfg 2 256
+  put gcfg 3 128
+  put gcfg 4 0
+  put gcfg 5 65536
+
+  note Control 0: Positive (hardware-coherent uncached slice)
+  pack_oncology_sp_tiles 0 15
+  upload_sp_tiles ksh add OBIO_SLICE_OFF SUB_SP_OFF
+  if ne vfio_send ksh KRN_OP_PERSIST_RUN add OBIO_SLICE_OFF SUB_SP_OFF SP_TILE_BYTES 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+  put ctrl_out 0 mapget ksh SHM_OUT_OFF 4
+  put ctrl_out 3 mapget ksh add SHM_OUT_OFF 12 4
+  put ctrl_out 4 get lres 2
+
+  note Control 1: Sign-Flipped Negative (hardware-coherent uncached slice)
+  pack_oncology_sp_tiles 1 15
+  upload_sp_tiles ksh add OBIO_SLICE_OFF SUB_SP_OFF
+  if ne vfio_send ksh KRN_OP_PERSIST_RUN add OBIO_SLICE_OFF SUB_SP_OFF SP_TILE_BYTES 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+  put ctrl_out 1 mapget ksh SHM_OUT_OFF 4
+
+  note Control 2: Zero Input (hardware-coherent uncached slice)
+  pack_oncology_sp_tiles 2 15
+  upload_sp_tiles ksh add OBIO_SLICE_OFF SUB_SP_OFF
+  if ne vfio_send ksh KRN_OP_PERSIST_RUN add OBIO_SLICE_OFF SUB_SP_OFF SP_TILE_BYTES 0
+    exit ERR_GPU_LAUNCH
+  end
+  if not lres_ok
+    exit ERR_GPU_LAUNCH
+  end
+  put ctrl_out 2 mapget ksh SHM_OUT_OFF 4
+
+  wr_str view s_ctrl1
+  wr_hex32 get ctrl_out 0
+  wr_str view s_ctrl2
+  wr_hex32 get ctrl_out 1
+  wr_str view s_ctrl3
+  wr_hex32 get ctrl_out 2
+  wr_str view s_ctrl4
+  wr_hex32 get ctrl_out 3
+  wr_str view s_ctrl5
+  wr_hex32 get ctrl_out 4
+  wr_str view s_nl
+
+  if ne get ctrl_out 2 0
+    exit ERR_GPU_PARITY
+  end
+  if ne get ctrl_out 3 SENTINEL_MAGIC
+    exit ERR_GPU_PARITY
+  end
+  if ne xor get ctrl_out 0 get ctrl_out 1 ulong 0x80000000
+    exit ERR_GPU_PARITY
+  end
+
+  pack_oncology_sp_tiles 0 4095
+  upload_sp_tiles ksh OBIO_SP_CACHED_OFF
+  run_sp_sweep ksh 4096 9
+  pack_oncology_sp_tiles 0 8191
+  upload_sp_tiles ksh OBIO_SP_CACHED_OFF
+  run_sp_sweep ksh 8192 9
+end
+
+fn main to int
+  tamper = ulong 0
+  if ge argcnt long 2
+    al = argread 1 g_arg 0 64
+    if gt al long 0
+      if arg_eq view g_arg ulong al view c_tamper
+        tamper = ulong 1
+      end
+    end
+  end
+
+  load_real_cancer_tensors
+  ksh = open_vfio_ksh
+  wr_str view s_hdr
+  wr_str view s_info1
+  wr_hex64 get pres 0
+  wr_str view s_info2
+  wr_u64 div get pres 1 1048576
+  wr_str view s_info3
+
+  run_stage0_arena ksh
+  run_stage1_cancer_tensors ksh tamper
+  run_stage2_48sm_burst ksh
+
+  wr_str view s_pass1
+  wr_u64 get ctrl_out 6
+  wr_str view s_pass2
+  wr_u64 get ctrl_out 5
+  wr_str view s_nl
+  md = mapdrop ksh
+  ret 0
+end

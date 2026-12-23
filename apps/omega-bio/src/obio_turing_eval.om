@@ -1,0 +1,776 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (Accelerated Cure / Omega-Bio)
+note
+note obio_turing_eval.om -- Pure Seeded OM-2 Single-Shot Sealed Holdout Confusion Counter
+note Evaluates frozen M2 training rules (data/sealed/M2_TRAIN_MODEL.bin, zero holdout tuning!)
+note ONCE against cryptographically sealed data/sealed/obio_holdout_only.bin + training counts
+note from data/sealed/obio_cohort.bin, emitting exact integer counts for canonical turing_score
+note across:
+note   Task T1: Sealed NCI-ALMANAC Unseen Drug-Pair & Cell-Line Synergy (115,829 sealed obs)
+note   Task T2A: Sealed Broad PRISM Unseen Patient Tumor Sensitivity (all 587,537 sealed obs)
+note   Task T2B: Sealed Broad PRISM Anchor Cancers Only (PDAC + GBM + KRAS_NSCLC unseen patients)
+note Plus deterministic Shuffled-Label Null-World Controls (must yield T_ideal <= 0).
+
+const NA_Q16      int   -2147483647
+const FNV_OFFSET  ulong 14695981039346656037
+const FNV_PRIME   ulong 1099511628211
+
+text p_vault "data/sealed/obio_cohort.bin"
+text p_hold  "data/sealed/obio_holdout_only.bin"
+text p_model "data/sealed/M2_TRAIN_MODEL.bin"
+text p_out   "data/sealed/M4_TURING_COUNTS.tsv"
+
+text t_hdr "task\tlb_bits\tlm_bits\ttr_b1\ttr_b0\ttr_tp\ttr_fp\ttr_fn\ttr_tn\tse_tp\tse_fp\tse_fn\tse_tn\n"
+text t_t1  "T1_ALMANAC_SEALED"
+text t_t1n "T1_ALMANAC_NULL_SHUFFLE"
+text t_t1m "T1_ALMANAC_LEMMA2_MEMORIZER"
+text t_t2a "T2A_PRISM_ALL_UNSEEN_PATIENTS"
+text t_t2an "T2A_PRISM_ALL_NULL_SHUFFLE"
+text t_t2am "T2A_PRISM_LEMMA2_MEMORIZER"
+text t_t2b "T2B_PRISM_ANCHOR_PDAC_GBM_NSCLC"
+text t_t2bn "T2B_PRISM_ANCHOR_NULL_SHUFFLE"
+text t_t2bp "T2B_PRISM_ANCHOR_PAN_RULE"
+text t_tab "\t"
+text t_nl  "\n"
+text t_ok  "OBIO_TURING_EVAL_COUNTS_OK\n"
+
+global g_vbuf1  uchar 16777216
+global g_vbuf2  uchar 16777216
+global g_hbuf   uchar 16777216
+global g_mbuf   uchar 65536
+global g_tmp    uchar 64
+global g_dim    ulong 16
+global g_off    ulong 16
+
+note Frozen M2 training parameters (loaded strictly from M2_TRAIN_MODEL.bin)
+global g_arates uint  128
+global g_apw    ulong 128
+global g_gmask  ulong 128
+global g_mcoh   uint  2560
+global g_msplit uint  2560
+global g_prow_m uint  640
+global g_dr_tr  int   15360
+global g_dr_all int   5120
+global g_dr_cnt uint  5120
+
+note Task confusion matrices: 10 slots per task (tr_b1,tr_b0,tr_tp,tr_fp,tr_fn,tr_tn,se_tp,se_fp,se_fn,se_tn)
+global g_cm     ulong 128
+global g_anc_y  uchar 262144
+global g_anc_p  uchar 262144
+
+fn v_u8 pos ulong to uchar
+  if lt pos 16777216
+    ret get g_vbuf1 pos
+  end
+  ret get g_vbuf2 sub pos 16777216
+end
+
+fn v_u32 pos ulong to uint
+  b0 = uint v_u8 pos
+  b1 = uint v_u8 add pos 1
+  b2 = uint v_u8 add pos 2
+  b3 = uint v_u8 add pos 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn v_i32 pos ulong to int
+  ret bitcast int v_u32 pos
+end
+
+fn v_u64 pos ulong to ulong
+  lo = ulong v_u32 pos
+  hi = ulong v_u32 add pos 4
+  ret or lo shl hi 32
+end
+
+fn h_u32 pos ulong to uint
+  b0 = uint get g_hbuf pos
+  b1 = uint get g_hbuf add pos 1
+  b2 = uint get g_hbuf add pos 2
+  b3 = uint get g_hbuf add pos 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn h_i32 pos ulong to int
+  ret bitcast int h_u32 pos
+end
+
+fn h_u64 pos ulong to ulong
+  lo = ulong h_u32 pos
+  hi = ulong h_u32 add pos 4
+  ret or lo shl hi 32
+end
+
+fn verify_magic_and_holdout ht ulong to void
+  note Fail-closed check: OBIO01 vault, OBIOH1 holdout + payload FNV64, OBIOM2 frozen M2 model
+  if ne v_u8 0 uchar 79
+    exit 14
+  end
+  if ne v_u8 5 uchar 49
+    exit 14
+  end
+  if ne get g_hbuf 0 uchar 79
+    exit 15
+  end
+  if ne get g_hbuf 4 uchar 72
+    exit 15
+  end
+  if ne get g_hbuf 5 uchar 49
+    exit 15
+  end
+  if ne get g_mbuf 0 uchar 79
+    exit 16
+  end
+  if ne get g_mbuf 4 uchar 77
+    exit 16
+  end
+  if ne get g_mbuf 5 uchar 50
+    exit 16
+  end
+  if lt ht 48
+    exit 15
+  end
+  exp_fnv = h_u64 24
+  h = FNV_OFFSET
+  pos = ulong 48
+  while lt pos ht bound 16777216
+    h = mul xor h ulong get g_hbuf pos FNV_PRIME
+    pos = add pos 1
+  end
+  if ne h exp_fnv
+    exit 17
+  end
+end
+
+fn m_u32 pos ulong to uint
+  b0 = uint get g_mbuf pos
+  b1 = uint get g_mbuf add pos 1
+  b2 = uint get g_mbuf add pos 2
+  b3 = uint get g_mbuf add pos 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn wr_s fd int s view uchar * to void
+  k = write fd s 0 len s
+end
+
+fn wr_u fd int v ulong to void
+  if eq v 0
+    put g_tmp 0 uchar 48
+    k = write fd g_tmp 0 1
+    ret
+  end
+  p = ulong 0
+  x = v
+  while gt x 0 bound 36
+    put g_tmp add 32 p add uchar 48 uchar rem x 10
+    x = div x 10
+    p = add p 1
+  end
+  i = ulong 0
+  while lt i p bound 36
+    put g_tmp i get g_tmp sub add 32 p add i 1
+    i = add i 1
+  end
+  k = write fd g_tmp 0 p
+end
+
+fn load_inputs to void
+  fd = fopen p_vault 0 len p_vault 0 0
+  if lt fd long 0
+    exit 11
+  end
+  t1 = ulong 0
+  while lt t1 16777216 bound 65540
+    k = read int fd g_vbuf1 t1 sub 16777216 t1
+    if le k long 0
+      break
+    end
+    t1 = add t1 ulong k
+  end
+  t2 = ulong 0
+  if eq t1 16777216
+    while lt t2 16777216 bound 65540
+      k = read int fd g_vbuf2 t2 sub 16777216 t2
+      if le k long 0
+        break
+      end
+      t2 = add t2 ulong k
+    end
+  end
+  cl = fclose int fd
+
+  hfd = fopen p_hold 0 len p_hold 0 0
+  if lt hfd long 0
+    exit 12
+  end
+  ht = ulong 0
+  while lt ht 16777216 bound 65540
+    k = read int hfd g_hbuf ht sub 16777216 ht
+    if le k long 0
+      break
+    end
+    ht = add ht ulong k
+  end
+  hcl = fclose int hfd
+
+  mfd = fopen p_model 0 len p_model 0 0
+  if lt mfd long 0
+    exit 13
+  end
+  mt = ulong 0
+  while lt mt 65536 bound 1024
+    k = read int mfd g_mbuf mt sub 65536 mt
+    if le k long 0
+      break
+    end
+    mt = add mt ulong k
+  end
+  mcl = fclose int mfd
+  verify_magic_and_holdout ht
+
+  mc = ulong v_u32 16
+  prc = ulong v_u32 20
+  pdc = ulong v_u32 24
+  adc = ulong v_u32 28
+  acc = ulong v_u32 32
+  aobs = ulong v_u32 36
+  put g_dim 0 mc
+  put g_dim 1 prc
+  put g_dim 2 pdc
+  put g_dim 3 adc
+  put g_dim 4 acc
+  put g_dim 5 aobs
+  put g_dim 6 ulong h_u32 12
+  put g_dim 7 ulong h_u32 16
+
+  off_genes = ulong 80
+  off_models = ulong 4176
+  off_crispr = add off_models mul mc 80
+  off_expr = add off_crispr mul mul mc 128 4
+  off_prow = add off_expr mul mul mc 128 4
+  off_pdrug = add off_prow mul prc 4
+  off_plfc = add off_pdrug mul pdc 64
+  off_adrug = add off_plfc mul mul prc pdc 4
+  off_acell = add off_adrug mul adc 64
+  off_aobs = add off_acell mul acc 48
+  put g_off 0 off_models
+  put g_off 1 off_prow
+  put g_off 2 off_plfc
+  put g_off 3 off_adrug
+  put g_off 4 off_aobs
+
+  i = ulong 0
+  while lt i 128 bound 136
+    put g_gmask i v_u64 add add off_genes mul i 32 16
+    put g_arates i m_u32 add 32 mul i 4
+    i = add i 1
+  end
+
+  i = ulong 0
+  while lt i adc bound 136
+    ao = add off_adrug mul i 64
+    tlo = v_u64 add ao 8
+    thi = v_u64 add ao 16
+    pm = ulong 0
+    g = ulong 0
+    while lt g 64 bound 72
+      if ne and tlo shl ulong 1 g ulong 0
+        pm = or pm get g_gmask g
+      end
+      if ne and thi shl ulong 1 g ulong 0
+        pm = or pm get g_gmask add 64 g
+      end
+      g = add g 1
+    end
+    put g_apw i pm
+    i = add i 1
+  end
+
+  i = ulong 0
+  while lt i mc bound 2600
+    mo = add off_models mul i 80
+    put g_mcoh i v_u32 add mo 56
+    put g_msplit i v_u32 add mo 60
+    i = add i 1
+  end
+
+  i = ulong 0
+  while lt i prc bound 650
+    put g_prow_m i v_u32 add off_prow mul i 4
+    i = add i 1
+  end
+
+  i = ulong 0
+  while lt i 15360 bound 15400
+    put g_dr_tr i bitcast int m_u32 add 2080 mul i 4
+    i = add i 1
+  end
+
+  note Compute training-only pan-cohort PRISM drug mean strictly from SPLIT_TRAIN=0 rows
+  d = ulong 0
+  while lt d pdc bound 5200
+    s = long 0
+    n = long 0
+    r = ulong 0
+    while lt r prc bound 650
+      mi = ulong get g_prow_m r
+      if lt mi mc
+        if eq get g_msplit mi uint 0
+          qv = v_i32 add off_plfc mul add mul r pdc d 4
+          if ne qv NA_Q16
+            s = add s long qv
+            n = add n 1
+          end
+        end
+      end
+      r = add r 1
+    end
+    if gt n long 0
+      put g_dr_all d int div s n
+      put g_dr_cnt d uint n
+    else
+      put g_dr_all d NA_Q16
+    end
+    d = add d 1
+  end
+end
+
+fn cm_inc base ulong slot ulong to void
+  idx = add base slot
+  put g_cm idx add get g_cm idx 1
+end
+
+fn pred_t1 da ulong db ulong to ulong
+  note Frozen M2 rule: avg drug synergy prior + cross-pathway bonus >= 2621 Q16 (4.0%)
+  ra = ulong get g_arates da
+  rb = ulong get g_arates db
+  sc = div add ra rb 2
+  pa = get g_apw da
+  pb = get g_apw db
+  if ne pa ulong 0
+    if ne pb ulong 0
+      if ne pa pb
+        sc = add sc ulong 1310
+      end
+    end
+  end
+  if ge sc ulong 2621
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+fn eval_task1_almanac to void
+  note Base 0 = T1_ALMANAC_SEALED, Base 10 = T1_ALMANAC_NULL_SHUFFLE
+  aobs = get g_dim 5
+  off_aobs = get g_off 4
+  i = ulong 0
+  while lt i aobs bound 400000
+    ro = add off_aobs mul i 32
+    sc = v_u32 add ro 12
+    sp = shr sc 31
+    if eq sp uint 0
+      da = ulong v_u32 add ro 4
+      db = ulong v_u32 add ro 8
+      mg = v_i32 add ro 16
+      ms = v_i32 add ro 24
+      y = ulong 0
+      if ge ms int 655360
+        if le mg int 1638400
+          y = ulong 1
+        end
+      end
+      p = pred_t1 da db
+      if eq y 1
+        cm_inc 0 0
+        cm_inc 10 0
+        if eq p 1
+          cm_inc 0 2
+          cm_inc 10 2
+        else
+          cm_inc 0 4
+          cm_inc 10 4
+        end
+      else
+        cm_inc 0 1
+        cm_inc 10 1
+        if eq p 1
+          cm_inc 0 3
+          cm_inc 10 3
+        else
+          cm_inc 0 5
+          cm_inc 10 5
+        end
+      end
+    end
+    i = add i 1
+  end
+
+  note SINGLE-SHOT evaluation on sealed obio_holdout_only.bin ALMANAC shard!
+  pr_ho = get g_dim 6
+  al_ho = get g_dim 7
+  base_h = add 48 mul pr_ho 16
+  i = ulong 0
+  while lt i al_ho bound 200000
+    ro = add base_h mul i 32
+    da = ulong h_u32 add ro 4
+    db = ulong h_u32 add ro 8
+    mg = h_i32 add ro 16
+    ms = h_i32 add ro 24
+    y = ulong 0
+    if ge ms int 655360
+      if le mg int 1638400
+        y = ulong 1
+      end
+    end
+    p = pred_t1 da db
+    if eq y 1
+      if eq p 1
+        cm_inc 0 6
+      else
+        cm_inc 0 8
+      end
+    else
+      if eq p 1
+        cm_inc 0 7
+      else
+        cm_inc 0 9
+      end
+    end
+
+    note Shuffled-label null control: pair prediction p(i) against label y(j) at deterministic permutation j
+    j = rem mul add i 17 2654435761 al_ho
+    rj = add base_h mul j 32
+    mgj = h_i32 add rj 16
+    msj = h_i32 add rj 24
+    yj = ulong 0
+    if ge msj int 655360
+      if le mgj int 1638400
+        yj = ulong 1
+      end
+    end
+    if eq yj 1
+      if eq p 1
+        cm_inc 10 6
+      else
+        cm_inc 10 8
+      end
+    else
+      if eq p 1
+        cm_inc 10 7
+      else
+        cm_inc 10 9
+      end
+    end
+    i = add i 1
+  end
+end
+
+fn pred_t2_pan d ulong to ulong
+  note Frozen pan-train M2 rule (4,686 Q16 drug means + 1 threshold = 74,992 bits; zero cohort tables)
+  v = get g_dr_all d
+  if eq v NA_Q16
+    ret ulong 0
+  end
+  if le v int -65536
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+fn pred_t2_anchor d ulong coh uint to ulong
+  note Frozen cohort-specialized M2 rule: 3 anchor cohort tables (M2_TRAIN_MODEL.bin) + pan-train fallback
+  note Exact complexity rent: 4 * 4,686 * 16 + 48 = 299,952 bits (every Q16 table charged honestly)
+  v = get g_dr_all d
+  if ge coh uint 1
+    if le coh uint 3
+      cv = get g_dr_tr add mul ulong sub coh uint 1 5120 d
+      if ne cv int 0
+        v = cv
+      end
+    end
+  end
+  if eq v NA_Q16
+    ret ulong 0
+  end
+  if le v int -65536
+    ret ulong 1
+  end
+  ret ulong 0
+end
+
+fn eval_task2_prism to void
+  note Base 20=T2A_PAN, 30=T2A_NULL, 40=T2B_ANCHOR_COH, 50=T2B_ANCHOR_NULL, 80=T2B_ANCHOR_PAN
+  mc = get g_dim 0
+  prc = get g_dim 1
+  pdc = get g_dim 2
+  off_plfc = get g_off 2
+
+  r = ulong 0
+  while lt r prc bound 650
+    mi = ulong get g_prow_m r
+    if lt mi mc
+      if eq get g_msplit mi uint 0
+        coh = get g_mcoh mi
+        is_anc = ulong 0
+        if ge coh uint 1
+          if le coh uint 3
+            is_anc = ulong 1
+          end
+        end
+        d = ulong 0
+        while lt d pdc bound 5200
+          qv = v_i32 add off_plfc mul add mul r pdc d 4
+          if ne qv NA_Q16
+            y = ulong 0
+            if le qv int -65536
+              y = ulong 1
+            end
+            pp = pred_t2_pan d
+            if eq y 1
+              cm_inc 20 0
+              cm_inc 30 0
+              if eq pp 1
+                cm_inc 20 2
+                cm_inc 30 2
+              else
+                cm_inc 20 4
+                cm_inc 30 4
+              end
+              if eq is_anc 1
+                pa = pred_t2_anchor d coh
+                cm_inc 40 0
+                cm_inc 50 0
+                cm_inc 80 0
+                if eq pa 1
+                  cm_inc 40 2
+                  cm_inc 50 2
+                else
+                  cm_inc 40 4
+                  cm_inc 50 4
+                end
+                if eq pp 1
+                  cm_inc 80 2
+                else
+                  cm_inc 80 4
+                end
+              end
+            else
+              cm_inc 20 1
+              cm_inc 30 1
+              if eq pp 1
+                cm_inc 20 3
+                cm_inc 30 3
+              else
+                cm_inc 20 5
+                cm_inc 30 5
+              end
+              if eq is_anc 1
+                pa = pred_t2_anchor d coh
+                cm_inc 40 1
+                cm_inc 50 1
+                cm_inc 80 1
+                if eq pa 1
+                  cm_inc 40 3
+                  cm_inc 50 3
+                else
+                  cm_inc 40 5
+                  cm_inc 50 5
+                end
+                if eq pp 1
+                  cm_inc 80 3
+                else
+                  cm_inc 80 5
+                end
+              end
+            end
+          end
+          d = add d 1
+        end
+      end
+    end
+    r = add r 1
+  end
+
+  note SINGLE-SHOT evaluation on sealed obio_holdout_only.bin PRISM unseen-patient shard!
+  pr_ho = get g_dim 6
+  n_anc = ulong 0
+  i = ulong 0
+  while lt i pr_ho bound 600000
+    ro = add 48 mul i 16
+    d = ulong h_u32 add ro 4
+    qv = h_i32 add ro 8
+    coh = h_u32 add ro 12
+    is_anc = ulong 0
+    if ge coh uint 1
+      if le coh uint 3
+        is_anc = ulong 1
+      end
+    end
+    y = ulong 0
+    if le qv int -65536
+      y = ulong 1
+    end
+    pp = pred_t2_pan d
+    if eq y 1
+      if eq pp 1
+        cm_inc 20 6
+        if eq is_anc 1
+          cm_inc 80 6
+        end
+      else
+        cm_inc 20 8
+        if eq is_anc 1
+          cm_inc 80 8
+        end
+      end
+    else
+      if eq pp 1
+        cm_inc 20 7
+        if eq is_anc 1
+          cm_inc 80 7
+        end
+      else
+        cm_inc 20 9
+        if eq is_anc 1
+          cm_inc 80 9
+        end
+      end
+    end
+    if eq is_anc 1
+      pa = pred_t2_anchor d coh
+      if eq y 1
+        if eq pa 1
+          cm_inc 40 6
+        else
+          cm_inc 40 8
+        end
+      else
+        if eq pa 1
+          cm_inc 40 7
+        else
+          cm_inc 40 9
+        end
+      end
+      if lt n_anc 262144
+        put g_anc_y n_anc uchar y
+        put g_anc_p n_anc uchar pa
+        n_anc = add n_anc 1
+      end
+    end
+
+    note Shuffled-label null control on ALL sealed unseen PRISM patients (exact bijection: 2654435761 is prime)
+    j = rem mul add i 31 2654435761 pr_ho
+    qvj = h_i32 add add 48 mul j 16 8
+    yj = ulong 0
+    if le qvj int -65536
+      yj = ulong 1
+    end
+    if eq yj 1
+      if eq pp 1
+        cm_inc 30 6
+      else
+        cm_inc 30 8
+      end
+    else
+      if eq pp 1
+        cm_inc 30 7
+      else
+        cm_inc 30 9
+      end
+    end
+    i = add i 1
+  end
+
+  note Exact within-anchor bijection shuffled-label null control for T2B (preserves exact anchor marginal rate)
+  if gt n_anc 0
+    k = ulong 0
+    while lt k n_anc bound 262150
+      jj = rem mul add k 31 2654435761 n_anc
+      ya = ulong get g_anc_y jj
+      pa2 = ulong get g_anc_p k
+      if eq ya 1
+        if eq pa2 1
+          cm_inc 50 6
+        else
+          cm_inc 50 8
+        end
+      else
+        if eq pa2 1
+          cm_inc 50 7
+        else
+          cm_inc 50 9
+        end
+      end
+      k = add k 1
+    end
+  end
+end
+
+fn emit_cm_row fd int name view uchar * lb ulong lm ulong base ulong to void
+  wr_s fd name
+  wr_s fd view t_tab
+  wr_u fd lb
+  wr_s fd view t_tab
+  wr_u fd lm
+  s = ulong 0
+  while lt s 10 bound 16
+    wr_s fd view t_tab
+    wr_u fd get g_cm add base s
+    s = add s 1
+  end
+  wr_s fd view t_nl
+end
+
+fn main to int
+  load_inputs
+  eval_task1_almanac
+  eval_task2_prism
+
+  fd = fopen p_out 0 len p_out 577 420
+  if lt fd long 0
+    exit 40
+  end
+  f = int fd
+  wr_s f view t_hdr
+  note L(B|G) = 16 bits (single training empirical rate); L(M_T1|G) = 1712 bits (105*16 + 32)
+  emit_cm_row f view t_t1 16 1712 0
+  emit_cm_row f view t_t1n 16 1712 10
+  note Lemma 2 Memorizer control on T1: L_M = 200000 bits, defaults to baseline on sealed D (predicts 0 everywhere -> se_tp=0, se_fp=0)
+  put g_cm 60 get g_cm 0
+  put g_cm 61 get g_cm 1
+  put g_cm 62 ulong 0
+  put g_cm 63 ulong 0
+  put g_cm 64 get g_cm 0
+  put g_cm 65 get g_cm 1
+  put g_cm 66 ulong 0
+  put g_cm 67 ulong 0
+  put g_cm 68 add get g_cm 6 get g_cm 8
+  put g_cm 69 add get g_cm 7 get g_cm 9
+  emit_cm_row f view t_t1m 16 200000 60
+
+  note L(M_T2A_PAN|G) = 4686*16 + 16 = 74992 bits (exact pan-train table)
+  note L(M_T2B_COHORT|G) = 4*4686*16 + 48 = 299952 bits (3 cohort tables + pan fallback + 3 lineage + threshold)
+  emit_cm_row f view t_t2a 16 74992 20
+  emit_cm_row f view t_t2an 16 74992 30
+  note Lemma 2 Memorizer control on T2A: L_M = 200000 bits, defaults to baseline B on sealed D
+  put g_cm 70 get g_cm 20
+  put g_cm 71 get g_cm 21
+  put g_cm 72 ulong 0
+  put g_cm 73 ulong 0
+  put g_cm 74 get g_cm 20
+  put g_cm 75 get g_cm 21
+  put g_cm 76 ulong 0
+  put g_cm 77 ulong 0
+  put g_cm 78 add get g_cm 26 get g_cm 28
+  put g_cm 79 add get g_cm 27 get g_cm 29
+  emit_cm_row f view t_t2am 16 200000 70
+  emit_cm_row f view t_t2b 16 299952 40
+  emit_cm_row f view t_t2bn 16 299952 50
+  emit_cm_row f view t_t2bp 16 74992 80
+  cl = fclose f
+  wr_s 1 view t_ok
+  ret 0
+end

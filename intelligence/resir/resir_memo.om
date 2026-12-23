@@ -1,0 +1,992 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note resir_memo.om: Pure Seeded-OM-2 Universal Content-Addressed Pure Memoization Store (OMEM01).
+note Composed ONLY after ~/canon/omega-mv/seed/ng/sha256.om.
+note Compiles cleanly with pinned omc for both Spark Linux AArch64 ELF and target a64macos.
+note
+note Format OMEM01 (self-verifying append-only + indexed binary store):
+note   Header (80B):
+note     [0..7]   magic "OMEM01\0\0"
+note     [8..11]  u32 LE version = 1
+note     [12..15] u32 LE flags = 0
+note     [16..23] u64 LE entry_count (0..4096)
+note     [24..31] u64 LE data_bytes
+note     [32..39] u64 LE index_offset (= 80 + data_bytes)
+note     [40..47] u64 LE reserved = 0
+note     [48..79] 32B STORE_SHA256 = SHA256(header[0..48) || index[0..N*144))
+note   Data Section ([80 .. 80+data_bytes), contiguous append-only records):
+note     [0..7]             u64 LE OUTPUT_LEN
+note     [8..8+L-1]         OUTPUT_BYTES (L bytes)
+note     [8+L..40+L-1]      32B OUTPUT_SHA256 = SHA256(OUTPUT_BYTES)
+note     [40+L..72+L-1]     32B PROOF_TAG = SHA256("OMEM01P1" || SEM_ID || IN_SHA || LEN_LE || OUT_SHA || PREV_TAG)
+note   Index Table ([index_offset .. file_len), N * 144B):
+note     [0..31]   32B SEMANTIC_ID
+note     [32..63]  32B INPUT_SHA256
+note     [64..71]  u64 LE DATA_OFFSET
+note     [72..79]  u64 LE OUTPUT_LEN
+note     [80..111] 32B OUTPUT_SHA256
+note     [112..143] 32B PROOF_TAG
+note
+note CLI:
+note   resir_memo init <store>
+note   resir_memo put <store> <sem_hex> <in_file> <out_file>
+note   resir_memo get <store> <sem_hex> <in_file> <out_file>
+note   resir_memo verify <store>
+note   resir_memo bench <store>
+note Exit codes: 0=hit/ok, 1=miss, 2=usage, 70=io/arg error, 77=tamper/corruption/determinism violation.
+
+const MM_ERR_IO int 70
+const MM_ERR_TAMPER int 77
+const MM_MAX_STORE ulong 4194304
+const MM_MAX_IO ulong 1048576
+const MM_HDR_SZ ulong 80
+const MM_IDX_ENT ulong 144
+const MM_MAX_ENT ulong 4096
+const MM_REC_OVER ulong 72
+
+global mm_buf uchar 4194304
+global mm_in uchar 1048576
+global mm_out uchar 1048576
+global mm_idx uchar 589824
+global mm_path uchar 4096
+global mm_arg uchar 256
+global mm_num uchar 32
+global mm_hex uchar 64
+global mm_sem uchar 32
+global mm_isha uchar 32
+global mm_osha uchar 32
+global mm_ptag uchar 32
+global mm_prev uchar 32
+global mm_meta ulong 8
+global mm_w4 uchar 8192
+global mm_x long 64
+global mm_y long 64
+global mm_got uchar 512
+
+text mm_use "usage: resir_memo <init|put|get|verify|bench> ...\n"
+text mm_c_init "init"
+text mm_c_put "put"
+text mm_c_get "get"
+text mm_c_ver "verify"
+text mm_c_bench "bench"
+text mm_magic "OMEM01"
+text mm_pdom "OMEM01P1"
+text mm_bsem "ORES02:qwen_layer_resident:Q16.16:W4:L4:H64:S1337"
+
+text mm_e_io "OMEM01_ERR code=70 reason=io_or_arg\n"
+text mm_e_tamp "OMEM01_VERIFY FAIL code=77 reason=tamper_or_corruption\n"
+text mm_e_det "OMEM01_VERIFY FAIL code=77 reason=equivocation_mismatch\n"
+
+text mm_ok_in "OMEM01_INIT PASS bytes="
+text mm_ok_pt "OMEM01_PUT PASS entries="
+text mm_ok_gt "OMEM01_GET HIT bytes="
+text mm_ok_ms "OMEM01_GET MISS entries="
+text mm_ok_vr "OMEM01_VERIFY PASS bytes="
+text mm_ok_bn "OMEM01_BENCH PASS store_bytes="
+
+text mm_k_by " bytes="
+text mm_k_ent " entries="
+text mm_k_dat " data_bytes="
+text mm_k_sem " sem="
+text mm_k_ish " in_sha256="
+text mm_k_osh " out_sha256="
+text mm_k_ptg " proof_tag="
+text mm_k_be " output_bytes=512 bit_exact=1 err_bits=0\n"
+text mm_k_cns "COMPUTE_NS="
+text mm_k_cms " COMPUTE_MS="
+text mm_k_hns " HIT_NS="
+text mm_k_hms " HIT_MS="
+text mm_k_spx " SPEEDUP_X="
+text mm_k_semL "SEMANTIC_ID="
+text mm_k_ishL "INPUT_SHA256="
+text mm_k_oshL "OUTPUT_SHA256="
+text mm_k_ptgL "PROOF_TAG="
+text mm_dot "."
+text mm_nl "\n"
+
+fn mm_wr fd int s view uchar * to void
+  p = ulong 0
+  n = len s
+  while lt p n bound 65536
+    k = write fd s p sub n p
+    if le k 0
+      exit 80
+    end
+    p = add p ulong k
+  end
+end
+
+fn mm_wr_u64 fd int v ulong to void
+  if eq v 0
+    put mm_num 0 uchar 48
+    k = write fd mm_num 0 1
+    ret
+  end
+  i = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put mm_num i uchar add 48 rem x 10
+    x = div x 10
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j div i 2 bound 32
+    t = get mm_num j
+    r = sub sub i 1 j
+    put mm_num j get mm_num r
+    put mm_num r t
+    j = add j 1
+  end
+  k = write fd mm_num 0 i
+end
+
+fn mm_wr_2d fd int v ulong to void
+  d0 = div rem v 100 10
+  d1 = rem v 10
+  put mm_num 0 uchar add 48 d0
+  put mm_num 1 uchar add 48 d1
+  k = write fd mm_num 0 2
+end
+
+fn mm_wr_ms fd int ns ulong to void
+  ms_w = div ns 1000000
+  ms_f = div rem ns 1000000 10000
+  mm_wr_u64 fd ms_w
+  mm_wr fd mm_dot
+  mm_wr_2d fd ms_f
+end
+
+fn mm_fail_io to void
+  mm_wr 2 mm_e_io
+  exit MM_ERR_IO
+end
+
+fn mm_fail_tamper to void
+  mm_wr 2 mm_e_tamp
+  exit MM_ERR_TAMPER
+end
+
+fn mm_fail_det to void
+  mm_wr 2 mm_e_det
+  exit MM_ERR_TAMPER
+end
+
+fn mm_arg_eq idx ulong kw view uchar * to bool
+  n = argread idx mm_arg 0 255
+  if ne n long len kw
+    ret false
+  end
+  i = ulong 0
+  while lt i ulong n bound 256
+    if ne get mm_arg i get kw i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn mm_hex_dig c uchar to ulong
+  if and ge c 48 le c 57
+    ret ulong sub c 48
+  end
+  if and ge c 97 le c 102
+    ret add ulong sub c 97 10
+  end
+  if and ge c 65 le c 70
+    ret add ulong sub c 65 10
+  end
+  mm_fail_io
+  ret 0
+end
+
+fn mm_parse_sem arg_idx ulong to void
+  k = argread arg_idx mm_arg 0 255
+  if le k 0
+    mm_fail_io
+  end
+  uk = ulong k
+  s = ulong 0
+  if ge uk 2
+    c0 = get mm_arg 0
+    c1 = get mm_arg 1
+    if and eq c0 48 or eq c1 120 eq c1 88
+      s = ulong 2
+    end
+  end
+  if ne sub uk s 64
+    mm_fail_io
+  end
+  for i ulong 32
+    hi = mm_hex_dig get mm_arg add s mul i 2
+    lo = mm_hex_dig get mm_arg add s add mul i 2 1
+    put mm_sem i uchar or shl hi 4 lo
+  end
+end
+
+fn mm_wr_hex32 fd int src ulong nbytes ulong to void
+  for i ulong 32
+    b = uint 0
+    if eq src 0
+      b = uint get mm_sem i
+    else
+      if eq src 1
+        b = uint get mm_isha i
+      else
+        if eq src 2
+          b = uint get mm_osha i
+        else
+          b = uint get mm_ptag i
+        end
+      end
+    end
+    put mm_hex mul i 2 sh_hexd shr b 4
+    put mm_hex add mul i 2 1 sh_hexd and b 15
+  end
+  k = write fd mm_hex 0 mul nbytes 2
+end
+
+fn mm_put32_buf off ulong v ulong to void
+  for k ulong 4
+    put mm_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn mm_put64_buf off ulong v ulong to void
+  for k ulong 8
+    put mm_buf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn mm_get32_buf off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get mm_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn mm_get64_buf off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get mm_buf add off k mul k 8
+  end
+  ret v
+end
+
+fn mm_put64_idx off ulong v ulong to void
+  for k ulong 8
+    put mm_idx add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn mm_get64_idx off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get mm_idx add off k mul k 8
+  end
+  ret v
+end
+
+fn mm_read_file arg_idx ulong dst ulong maxb ulong to ulong
+  k = argread arg_idx mm_path 0 4095
+  if le k 0
+    mm_fail_io
+  end
+  fd = int fopen mm_path 0 ulong k 0 0
+  if lt fd 0
+    mm_fail_io
+  end
+  tot = ulong 0
+  probe = new uchar 4 0
+  while lt tot maxb bound 1048576
+    r = long 0
+    if eq dst 0
+      r = read fd mm_buf tot sub maxb tot
+    else
+      if eq dst 1
+        r = read fd mm_in tot sub maxb tot
+      else
+        r = read fd mm_out tot sub maxb tot
+      end
+    end
+    if lt r 0
+      z = fclose fd
+      mm_fail_io
+    end
+    if eq r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  if ge tot maxb
+    ex = read fd probe 0 1
+    z = fclose fd
+    if gt ex 0
+      mm_fail_io
+    end
+  else
+    z = fclose fd
+  end
+  ret tot
+end
+
+fn mm_write_file arg_idx ulong src ulong off ulong nbytes ulong to void
+  k = argread arg_idx mm_path 0 4095
+  if le k 0
+    mm_fail_io
+  end
+  fd = int fopen mm_path 0 ulong k 577 420
+  if lt fd 0
+    mm_fail_io
+  end
+  p = ulong 0
+  while lt p nbytes bound 1048576
+    w = long 0
+    if eq src 0
+      w = write fd mm_buf add off p sub nbytes p
+    else
+      w = write fd mm_out add off p sub nbytes p
+    end
+    if le w 0
+      z = fclose fd
+      mm_fail_io
+    end
+    p = add p ulong w
+  end
+  fs = fsync fd
+  z = fclose fd
+end
+
+fn mm_hash_in n ulong to void
+  for i ulong n bound 1048576
+    put sh_dat i get mm_in i
+  end
+  sh_all n
+  for i ulong 32
+    put mm_isha i get sh_dig i
+  end
+end
+
+fn mm_hash_out n ulong to void
+  for i ulong n bound 1048576
+    put sh_dat i get mm_out i
+  end
+  sh_all n
+  for i ulong 32
+    put mm_osha i get sh_dig i
+  end
+end
+
+fn mm_hash_buf_slice off ulong n ulong to void
+  for i ulong n bound 4194304
+    put sh_dat i get mm_buf add off i
+  end
+  sh_all n
+end
+
+fn mm_compute_proof olen ulong to void
+  for i ulong 8
+    put sh_dat i get mm_pdom i
+  end
+  for i ulong 32
+    put sh_dat add 8 i get mm_sem i
+    put sh_dat add 40 i get mm_isha i
+  end
+  for k ulong 8
+    put sh_dat add 72 k uchar and shr olen mul k 8 255
+  end
+  for i ulong 32
+    put sh_dat add 80 i get mm_osha i
+    put sh_dat add 112 i get mm_prev i
+  end
+  sh_all 144
+  for i ulong 32
+    put mm_ptag i get sh_dig i
+  end
+end
+
+fn mm_compute_store_sha nent ulong ioff ulong to void
+  for i ulong 48
+    put sh_dat i get mm_buf i
+  end
+  ibytes = mul nent MM_IDX_ENT
+  for i ulong ibytes bound 589824
+    put sh_dat add 48 i get mm_buf add ioff i
+  end
+  sh_all add 48 ibytes
+end
+
+fn mm_check_entry_osha ib ulong osha_off ulong to void
+  for j ulong 32
+    d = get sh_dig j
+    if ne d get mm_idx add add ib 80 j
+      mm_fail_tamper
+    end
+    if ne d get mm_buf add osha_off j
+      mm_fail_tamper
+    end
+    put mm_osha j d
+  end
+  for j ulong 32
+    put mm_sem j get mm_idx add ib j
+    put mm_isha j get mm_idx add add ib 32 j
+  end
+end
+
+fn mm_check_entry_proof ib ulong ptag_off ulong to void
+  for j ulong 32
+    p = get mm_ptag j
+    if ne p get mm_idx add add ib 112 j
+      mm_fail_tamper
+    end
+    if ne p get mm_buf add ptag_off j
+      mm_fail_tamper
+    end
+    put mm_prev j p
+  end
+end
+
+fn mm_verify_entry idx ulong expect_off ulong ioff ulong to ulong
+  ib = mul idx MM_IDX_ENT
+  doff = mm_get64_idx add ib 64
+  olen = mm_get64_idx add ib 72
+  if ne doff expect_off
+    mm_fail_tamper
+  end
+  if gt doff ioff
+    mm_fail_tamper
+  end
+  if gt olen MM_MAX_IO
+    mm_fail_tamper
+  end
+  rec_sz = add olen MM_REC_OVER
+  if gt rec_sz sub ioff doff
+    mm_fail_tamper
+  end
+  if ne mm_get64_buf doff olen
+    mm_fail_tamper
+  end
+  mm_hash_buf_slice add doff 8 olen
+  osha_off = add add doff 8 olen
+  mm_check_entry_osha ib osha_off
+  mm_compute_proof olen
+  mm_check_entry_proof ib add osha_off 32
+  ret add doff rec_sz
+end
+
+fn mm_verify_store flen ulong to void
+  if lt flen MM_HDR_SZ
+    mm_fail_tamper
+  end
+  for i ulong 6
+    if ne get mm_buf i get mm_magic i
+      mm_fail_tamper
+    end
+  end
+  if ne get mm_buf 6 0
+    mm_fail_tamper
+  end
+  if ne get mm_buf 7 0
+    mm_fail_tamper
+  end
+  if ne mm_get32_buf 8 1
+    mm_fail_tamper
+  end
+  if ne mm_get32_buf 12 0
+    mm_fail_tamper
+  end
+  nent = mm_get64_buf 16
+  dbytes = mm_get64_buf 24
+  ioff = mm_get64_buf 32
+  rsv = mm_get64_buf 40
+  if ne rsv 0
+    mm_fail_tamper
+  end
+  if gt nent MM_MAX_ENT
+    mm_fail_tamper
+  end
+  if gt dbytes MM_MAX_STORE
+    mm_fail_tamper
+  end
+  if ne ioff add MM_HDR_SZ dbytes
+    mm_fail_tamper
+  end
+  ibytes = mul nent MM_IDX_ENT
+  if ne add ioff ibytes flen
+    mm_fail_tamper
+  end
+  mm_compute_store_sha nent ioff
+  for i ulong 32
+    if ne get sh_dig i get mm_buf add 48 i
+      mm_fail_tamper
+    end
+  end
+  for i ulong ibytes bound 589824
+    put mm_idx i get mm_buf add ioff i
+  end
+  for j ulong 32
+    put mm_prev j uchar 0
+  end
+  expect_off = MM_HDR_SZ
+  for e ulong nent bound 4096
+    expect_off = mm_verify_entry e expect_off ioff
+  end
+  if ne expect_off ioff
+    mm_fail_tamper
+  end
+  put mm_meta 0 flen
+  put mm_meta 1 nent
+  put mm_meta 2 dbytes
+  put mm_meta 3 ioff
+end
+
+fn mm_write_header nent ulong dbytes ulong to ulong
+  ioff = add MM_HDR_SZ dbytes
+  ibytes = mul nent MM_IDX_ENT
+  flen = add ioff ibytes
+  if gt flen MM_MAX_STORE
+    mm_fail_io
+  end
+  for i ulong 6
+    put mm_buf i get mm_magic i
+  end
+  put mm_buf 6 uchar 0
+  put mm_buf 7 uchar 0
+  mm_put32_buf 8 1
+  mm_put32_buf 12 0
+  mm_put64_buf 16 nent
+  mm_put64_buf 24 dbytes
+  mm_put64_buf 32 ioff
+  mm_put64_buf 40 0
+  for i ulong ibytes bound 589824
+    put mm_buf add ioff i get mm_idx i
+  end
+  mm_compute_store_sha nent ioff
+  for i ulong 32
+    put mm_buf add 48 i get sh_dig i
+  end
+  ret flen
+end
+
+fn mm_find_key nent ulong to long
+  for e ulong nent bound 4096
+    ib = mul e MM_IDX_ENT
+    hit = true
+    for j ulong 32
+      if ne get mm_idx add ib j get mm_sem j
+        hit = false
+        break
+      end
+      if ne get mm_idx add add ib 32 j get mm_isha j
+        hit = false
+        break
+      end
+    end
+    if hit
+      ret long e
+    end
+  end
+  ret -1
+end
+
+fn mm_load_prev_tag nent ulong to void
+  if eq nent 0
+    for j ulong 32
+      put mm_prev j uchar 0
+    end
+    ret
+  end
+  pib = mul sub nent 1 MM_IDX_ENT
+  for j ulong 32
+    put mm_prev j get mm_idx add add pib 112 j
+  end
+end
+
+fn mm_write_rec_buf doff ulong olen ulong to void
+  mm_put64_buf doff olen
+  for i ulong olen bound 1048576
+    put mm_buf add add doff 8 i get mm_out i
+  end
+  osha_off = add add doff 8 olen
+  ptag_off = add osha_off 32
+  for j ulong 32
+    put mm_buf add osha_off j get mm_osha j
+    put mm_buf add ptag_off j get mm_ptag j
+  end
+end
+
+fn mm_write_idx_ent nent ulong doff ulong olen ulong to void
+  ib = mul nent MM_IDX_ENT
+  for j ulong 32
+    put mm_idx add ib j get mm_sem j
+    put mm_idx add add ib 32 j get mm_isha j
+    put mm_idx add add ib 80 j get mm_osha j
+    put mm_idx add add ib 112 j get mm_ptag j
+  end
+  mm_put64_idx add ib 64 doff
+  mm_put64_idx add ib 72 olen
+end
+
+fn mm_append_entry olen ulong to ulong
+  nent = get mm_meta 1
+  dbytes = get mm_meta 2
+  if ge nent MM_MAX_ENT
+    mm_fail_io
+  end
+  new_dbytes = add dbytes add olen MM_REC_OVER
+  new_nent = add nent 1
+  if gt add add MM_HDR_SZ new_dbytes mul new_nent MM_IDX_ENT MM_MAX_STORE
+    mm_fail_io
+  end
+  mm_load_prev_tag nent
+  mm_compute_proof olen
+  doff = add MM_HDR_SZ dbytes
+  mm_write_rec_buf doff olen
+  mm_write_idx_ent nent doff olen
+  flen = mm_write_header new_nent new_dbytes
+  put mm_meta 0 flen
+  put mm_meta 1 new_nent
+  put mm_meta 2 new_dbytes
+  put mm_meta 3 add MM_HDR_SZ new_dbytes
+  ret flen
+end
+
+fn mm_check_same_entry e ulong olen ulong to void
+  ib = mul e MM_IDX_ENT
+  elen = mm_get64_idx add ib 72
+  if ne elen olen
+    mm_fail_det
+  end
+  for j ulong 32
+    if ne get mm_idx add add ib 80 j get mm_osha j
+      mm_fail_det
+    end
+    put mm_ptag j get mm_idx add add ib 112 j
+  end
+end
+
+fn mm_do_init to int
+  if ne argcnt 3
+    mm_wr 2 mm_use
+    ret 2
+  end
+  flen = mm_write_header 0 0
+  mm_write_file 2 0 0 flen
+  mm_wr 1 mm_ok_in
+  mm_wr_u64 1 flen
+  mm_wr 1 mm_k_ent
+  mm_wr_u64 1 0
+  mm_wr 1 mm_nl
+  ret 0
+end
+
+fn mm_do_put to int
+  if ne argcnt 6
+    mm_wr 2 mm_use
+    ret 2
+  end
+  flen = mm_read_file 2 0 MM_MAX_STORE
+  mm_verify_store flen
+  mm_parse_sem 3
+  ilen = mm_read_file 4 1 MM_MAX_IO
+  mm_hash_in ilen
+  olen = mm_read_file 5 2 MM_MAX_IO
+  mm_hash_out olen
+  nent = get mm_meta 1
+  found = mm_find_key nent
+  new_flen = flen
+  if ge found 0
+    mm_check_same_entry ulong found olen
+  else
+    new_flen = mm_append_entry olen
+    mm_write_file 2 0 0 new_flen
+  end
+  mm_wr 1 mm_ok_pt
+  mm_wr_u64 1 get mm_meta 1
+  mm_wr 1 mm_k_by
+  mm_wr_u64 1 new_flen
+  mm_wr 1 mm_k_osh
+  mm_wr_hex32 1 2 8
+  mm_wr 1 mm_k_ptg
+  mm_wr_hex32 1 3 8
+  mm_wr 1 mm_nl
+  ret 0
+end
+
+fn mm_do_get to int
+  if ne argcnt 6
+    mm_wr 2 mm_use
+    ret 2
+  end
+  flen = mm_read_file 2 0 MM_MAX_STORE
+  mm_verify_store flen
+  mm_parse_sem 3
+  ilen = mm_read_file 4 1 MM_MAX_IO
+  mm_hash_in ilen
+  nent = get mm_meta 1
+  found = mm_find_key nent
+  if lt found 0
+    mm_wr 1 mm_ok_ms
+    mm_wr_u64 1 nent
+    mm_wr 1 mm_k_sem
+    mm_wr_hex32 1 0 8
+    mm_wr 1 mm_k_ish
+    mm_wr_hex32 1 1 8
+    mm_wr 1 mm_nl
+    ret 1
+  end
+  ib = mul ulong found MM_IDX_ENT
+  doff = mm_get64_idx add ib 64
+  olen = mm_get64_idx add ib 72
+  for j ulong 32
+    put mm_osha j get mm_idx add add ib 80 j
+    put mm_ptag j get mm_idx add add ib 112 j
+  end
+  mm_write_file 5 0 add doff 8 olen
+  mm_wr 1 mm_ok_gt
+  mm_wr_u64 1 olen
+  mm_wr 1 mm_k_sem
+  mm_wr_hex32 1 0 8
+  mm_wr 1 mm_k_ish
+  mm_wr_hex32 1 1 8
+  mm_wr 1 mm_k_osh
+  mm_wr_hex32 1 2 8
+  mm_wr 1 mm_k_ptg
+  mm_wr_hex32 1 3 8
+  mm_wr 1 mm_nl
+  ret 0
+end
+
+fn mm_do_verify to int
+  if ne argcnt 3
+    mm_wr 2 mm_use
+    ret 2
+  end
+  flen = mm_read_file 2 0 MM_MAX_STORE
+  mm_verify_store flen
+  mm_wr 1 mm_ok_vr
+  mm_wr_u64 1 flen
+  mm_wr 1 mm_k_ent
+  mm_wr_u64 1 get mm_meta 1
+  mm_wr 1 mm_k_dat
+  mm_wr_u64 1 get mm_meta 2
+  mm_wr 1 mm_nl
+  ret 0
+end
+
+note Deterministic Q16.16 W4 resident layer compute workload for bench (4 layers x 64 hidden x 64 steps)
+fn mm_bench_init_weights to void
+  s = ulong 1337
+  for i ulong 8192
+    s = add mul s 6364136223846793005 1442695040888963407
+    put mm_w4 i uchar and shr s 32 255
+  end
+  for i ulong 64
+    v = sub mul long i 1024 32768
+    put mm_x i v
+    u = bitcast ulong v
+    for k ulong 8
+      put mm_in add mul i 8 k uchar and shr u mul k 8 255
+    end
+  end
+end
+
+fn mm_unpack_w4 base ulong idx ulong to long
+  b = ulong get mm_w4 add base div idx 2
+  nib = ulong 0
+  if eq rem idx 2 0
+    nib = and b 15
+  else
+    nib = and shr b 4 15
+  end
+  if ge nib 8
+    ret sub long nib 16
+  end
+  ret long nib
+end
+
+fn mm_bench_layer lay ulong to void
+  wbase = mul lay 2048
+  asum = long 64
+  for c ulong 64
+    v = get mm_x c
+    if lt v 0
+      asum = add asum neg v
+    else
+      asum = add asum v
+    end
+  end
+  scale = div asum 64
+  if lt scale 65536
+    scale = 65536
+  end
+  for r ulong 64
+    acc = long 0
+    rbase = mul r 64
+    for c ulong 64
+      w = mm_unpack_w4 wbase add rbase c
+      acc = add acc mul get mm_x c w
+    end
+    nv = div mul acc 4096 scale
+    res = add get mm_x r nv
+    if gt res 262144
+      res = 262144
+    end
+    if lt res -262144
+      res = -262144
+    end
+    put mm_y r res
+  end
+  for i ulong 64
+    put mm_x i get mm_y i
+  end
+end
+
+fn mm_bench_compute to ulong
+  mm_bench_init_weights
+  for step ulong 32
+    for lay ulong 4
+      mm_bench_layer lay
+    end
+  end
+  for i ulong 64
+    u = bitcast ulong get mm_x i
+    for k ulong 8
+      put mm_out add mul i 8 k uchar and shr u mul k 8 255
+    end
+  end
+  ret 512
+end
+
+fn mm_bench_sem to void
+  n = len mm_bsem
+  for i ulong n bound 128
+    put sh_dat i get mm_bsem i
+  end
+  sh_all n
+  for i ulong 32
+    put mm_sem i get sh_dig i
+  end
+end
+
+fn mm_bench_lookup_hit to ulong
+  t2 = monons
+  rlen = mm_read_file 2 0 MM_MAX_STORE
+  mm_verify_store rlen
+  mm_bench_sem
+  mm_hash_in 512
+  found = mm_find_key get mm_meta 1
+  if lt found 0
+    mm_fail_tamper
+  end
+  ib = mul ulong found MM_IDX_ENT
+  doff = mm_get64_idx add ib 64
+  if ne mm_get64_idx add ib 72 512
+    mm_fail_tamper
+  end
+  for i ulong 512
+    put mm_got i get mm_buf add add doff 8 i
+  end
+  t3 = monons
+  for j ulong 32
+    put mm_osha j get mm_idx add add ib 80 j
+    put mm_ptag j get mm_idx add add ib 112 j
+  end
+  put mm_meta 4 rlen
+  dt = sub t3 t2
+  if lt dt 1
+    ret 1
+  end
+  ret ulong dt
+end
+
+fn mm_bench_print comp_ns ulong hit_ns ulong to void
+  sp10 = div mul comp_ns 10 hit_ns
+  mm_wr 1 mm_ok_bn
+  mm_wr_u64 1 get mm_meta 4
+  mm_wr 1 mm_k_ent
+  mm_wr_u64 1 get mm_meta 1
+  mm_wr 1 mm_k_be
+  mm_wr 1 mm_k_cns
+  mm_wr_u64 1 comp_ns
+  mm_wr 1 mm_k_cms
+  mm_wr_ms 1 comp_ns
+  mm_wr 1 mm_k_hns
+  mm_wr_u64 1 hit_ns
+  mm_wr 1 mm_k_hms
+  mm_wr_ms 1 hit_ns
+  mm_wr 1 mm_k_spx
+  mm_wr_u64 1 div sp10 10
+  mm_wr 1 mm_dot
+  mm_wr_u64 1 rem sp10 10
+  mm_wr 1 mm_nl
+  mm_wr 1 mm_k_semL
+  mm_wr_hex32 1 0 32
+  mm_wr 1 mm_nl
+  mm_wr 1 mm_k_ishL
+  mm_wr_hex32 1 1 32
+  mm_wr 1 mm_nl
+  mm_wr 1 mm_k_oshL
+  mm_wr_hex32 1 2 32
+  mm_wr 1 mm_nl
+  mm_wr 1 mm_k_ptgL
+  mm_wr_hex32 1 3 32
+  mm_wr 1 mm_nl
+end
+
+fn mm_do_bench to int
+  if ne argcnt 3
+    mm_wr 2 mm_use
+    ret 2
+  end
+  t0 = monons
+  olen = mm_bench_compute
+  t1 = monons
+  dt = sub t1 t0
+  if lt dt 1
+    dt = 1
+  end
+  comp_ns = ulong dt
+  mm_bench_sem
+  mm_hash_in 512
+  mm_hash_out olen
+  flen = mm_write_header 0 0
+  put mm_meta 0 flen
+  put mm_meta 1 0
+  put mm_meta 2 0
+  put mm_meta 3 MM_HDR_SZ
+  flen = mm_append_entry olen
+  mm_write_file 2 0 0 flen
+  hit_ns = mm_bench_lookup_hit
+  for i ulong 512
+    if ne get mm_got i get mm_out i
+      mm_fail_tamper
+    end
+  end
+  mm_bench_print comp_ns hit_ns
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 2
+    mm_wr 2 mm_use
+    ret 2
+  end
+  if mm_arg_eq 1 mm_c_init
+    ret mm_do_init
+  end
+  if mm_arg_eq 1 mm_c_put
+    ret mm_do_put
+  end
+  if mm_arg_eq 1 mm_c_get
+    ret mm_do_get
+  end
+  if mm_arg_eq 1 mm_c_ver
+    ret mm_do_verify
+  end
+  if mm_arg_eq 1 mm_c_bench
+    ret mm_do_bench
+  end
+  mm_wr 2 mm_use
+  ret 2
+end

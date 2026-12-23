@@ -1,0 +1,1954 @@
+om2
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note Copyright 2026 M. Drake Stapleton (Accelerated Cure / Omega-Bio)
+note
+note obio_ingest.om -- Pure Seeded OM-2 Real Cancer Dataset Ingester -> OBIO01 Binary Vault
+note Streams DepMap 24Q4 (Model, CRISPR, Mutations, RNA-seq), Broad PRISM 19Q4, and
+note NIH NCI-ALMANAC (3.68M rows) into deterministic fixed-point Q16 binary vault
+note data/sealed/obio_cohort.bin + sealed holdout shard data/sealed/obio_holdout_only.bin.
+
+const NA_Q16 int -2147483647
+const MAX_GENES ulong 128
+const MAX_MODELS ulong 2560
+const MAX_PROWS ulong 640
+const MAX_PDRUGS ulong 5120
+const MAX_ADRUGS ulong 128
+const MAX_ACELLS ulong 64
+const PAIR_STRIDE ulong 8192
+const RBUF_CAP ulong 1048576
+const LINE_CAP ulong 524288
+const WBUF_CAP ulong 65536
+const FNV_OFFSET ulong 14695981039346656037
+const FNV_PRIME ulong 1099511628211
+
+text p_panel "specs/GENE_PANEL_128.tsv"
+text p_model "data/raw/depmap_Model.csv"
+text p_crispr "data/raw/depmap_CRISPRGeneEffect.csv"
+text p_mut "data/raw/depmap_OmicsSomaticMutations.csv"
+text p_expr "data/raw/depmap_OmicsExpressionProteinCodingGenesTPMLogp1.csv"
+text p_plfc "data/raw/prism_primary_logfold_change.csv"
+text p_ptrt "data/raw/prism_primary_treatment_info.csv"
+text p_anames "data/raw/almanac_ComboCompoundNames_small.txt"
+text p_acsv "data/raw/ComboDrugGrowth_Nov2017.csv"
+text p_out_main "data/sealed/obio_cohort.bin"
+text p_out_hold "data/sealed/obio_holdout_only.bin"
+text p_out_man "data/sealed/VAULT_MANIFEST.tsv"
+
+text t_paad "PAAD"
+text t_paasc "PAASC"
+text t_gb "GB"
+text t_gsarc "GSARC"
+text t_nsclc "Non-Small Cell Lung Cancer"
+text t_cns "CNS Cancer"
+text t_high "HIGH"
+text t_mod "MODERATE"
+text t_true "True"
+text t_launched "Launched"
+text t_phase3 "Phase 3"
+text t_phase2 "Phase 2"
+text t_na "NA"
+text t_a549 "A549/ATCC"
+text t_hop62 "HOP-62"
+text t_h23 "NCI-H23"
+text t_h460 "NCI-H460"
+text t_kras "KRAS"
+
+text t_hdr_man "metric\tvalue\n"
+text t_m_genes "gene_count\t"
+text t_m_models "model_count\t"
+text t_m_pdac "cohort_pdac\t"
+text t_m_gbm "cohort_gbm\t"
+text t_m_knsclc "cohort_kras_nsclc\t"
+text t_m_wnsclc "cohort_wt_nsclc\t"
+text t_m_ref "cohort_ref_other\t"
+text t_m_prows "prism_row_count\t"
+text t_m_pdrugs "prism_drug_count\t"
+text t_m_adrugs "almanac_drug_count\t"
+text t_m_acells "almanac_cell_count\t"
+text t_m_aobs "almanac_obs_count\t"
+text t_m_tr "train_obs_total\t"
+text t_m_ho "holdout_obs_total\t"
+text t_m_p_ho "prism_holdout_obs\t"
+text t_m_a_ho "almanac_holdout_obs\t"
+text t_m_fnv "main_payload_fnv64\t"
+text t_m_hfnv "holdout_payload_fnv64\t"
+text t_ok "OBIO_INGEST_OK\n"
+text t_err_open "obio_ingest: failed to open file\n"
+text t_err_line "obio_ingest: line buffer overflow\n"
+
+note ---- Streaming Reader & Writer State ----
+global g_rbuf uchar 1048576
+global g_rstate ulong 8
+global g_line uchar 524288
+global g_llen ulong 2
+global g_wbuf uchar 65536
+global g_wstate ulong 8
+global g_fpos ulong 128
+global g_flen ulong 128
+global g_fcnt ulong 2
+global g_tmp uchar 64
+
+note ---- 128-Gene Panel ----
+global g_gsym uchar 2048
+global g_glen uint 128
+global g_gmask ulong 128
+global g_grole uint 128
+global g_ghash ulong 128
+global g_gcnt ulong 2
+global g_col2gene int 32768
+
+note ---- DepMap Models (up to 2560) ----
+global g_mid uchar 40960
+global g_mpid uchar 40960
+global g_mname uchar 61440
+global g_mhash ulong 2560
+global g_mphash ulong 2560
+global g_mcoh uint 2560
+global g_msplit uint 2560
+global g_mmut_lo ulong 2560
+global g_mmut_hi ulong 2560
+global g_mcrispr int 327680
+global g_mexpr int 327680
+global g_mcnt ulong 2
+global g_mht int 8192
+
+note ---- PRISM Repurposing (up to 640 rows x 5120 drugs) ----
+global g_prow_mid uint 640
+global g_prow_cnt ulong 2
+global g_pdrug_cnt ulong 2
+global g_pcol_hash ulong 5120
+global g_pdname uchar 163840
+global g_pphase uint 5120
+global g_pbbb int 5120
+global g_ptlo ulong 5120
+global g_pthi ulong 5120
+global g_ptox ulong 5120
+global g_plfc int 3276800
+global g_pht int 16384
+
+note ---- NCI-ALMANAC (up to 128 drugs x 64 cells) ----
+global g_ansc uint 128
+global g_adname uchar 5120
+global g_atlo ulong 128
+global g_athi ulong 128
+global g_adrug_cnt ulong 2
+global g_acname uchar 2048
+global g_achash ulong 64
+global g_accoh uint 64
+global g_acsplit uint 64
+global g_acell_cnt ulong 2
+global g_asum_g long 524288
+global g_asum_e long 524288
+global g_asum_s long 524288
+global g_acnt uint 524288
+global g_stats ulong 32
+
+note ---- Small Utility Helpers ----
+
+fn to_upper c uchar to uchar
+  if ge c uchar 97
+    if le c uchar 122
+      ret sub c uchar 32
+    end
+  end
+  ret c
+end
+
+fn fnv64_line off ulong n ulong to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  while lt i n bound 600000
+    b = get g_line add off i
+    h = xor h ulong b
+    h = mul h FNV_PRIME
+    i = add i 1
+  end
+  ret h
+end
+
+fn fnv64_line_upper off ulong n ulong to ulong
+  h = FNV_OFFSET
+  i = ulong 0
+  while lt i n bound 600000
+    b = to_upper get g_line add off i
+    h = xor h ulong b
+    h = mul h FNV_PRIME
+    i = add i 1
+  end
+  ret h
+end
+
+fn line_eq_text off ulong n ulong s view uchar * to bool
+  if ne n len s
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 4096
+    if ne get g_line add off i get s i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn parse_u64 off ulong n ulong to ulong
+  v = ulong 0
+  i = ulong 0
+  while lt i n bound 64
+    c = get g_line add off i
+    if ge c uchar 48
+      if le c uchar 57
+        v = add mul v 10 ulong sub c uchar 48
+      end
+    end
+    i = add i 1
+  end
+  ret v
+end
+
+note Parse decimal number from g_line[off..off+n) into signed Q16 int (NA -> NA_Q16)
+fn parse_q16 off ulong n ulong to int
+  if eq n 0
+    ret NA_Q16
+  end
+  if line_eq_text off n view t_na
+    ret NA_Q16
+  end
+  pos = ulong 0
+  negv = ulong 0
+  c0 = get g_line off
+  if eq c0 uchar 45
+    negv = ulong 1
+    pos = ulong 1
+  else
+    if eq c0 uchar 43
+      pos = ulong 1
+    end
+  end
+  if ge pos n
+    ret NA_Q16
+  end
+  ip = long 0
+  fp = long 0
+  fscale = long 1
+  in_frac = ulong 0
+  digits = ulong 0
+  while lt pos n bound 128
+    ch = get g_line add off pos
+    if eq ch uchar 46
+      in_frac = ulong 1
+    else
+      if ge ch uchar 48
+        if le ch uchar 57
+          digits = add digits 1
+          d = long sub ch uchar 48
+          if eq in_frac 0
+            if lt ip long 30000
+              ip = add mul ip 10 d
+            end
+          else
+            if lt fscale long 1000000
+              fp = add mul fp 10 d
+              fscale = mul fscale 10
+            end
+          end
+        else
+          break
+        end
+      else
+        break
+      end
+    end
+    pos = add pos 1
+  end
+  if eq digits 0
+    ret NA_Q16
+  end
+  q = add mul ip 65536 div add mul fp 65536 div fscale 2 fscale
+  if eq negv 1
+    q = neg q
+  end
+  if gt q long 2147483640
+    ret int 2147483640
+  end
+  if lt q long -2147483640
+    ret int -2147483640
+  end
+  ret int q
+end
+
+note ---- Streaming Line Reader ----
+
+fn rdr_init fd int to void
+  put g_rstate 0 ulong long fd
+  put g_rstate 1 ulong 0
+  put g_rstate 2 ulong 0
+  put g_rstate 3 ulong 0
+end
+
+fn rdr_next_line to ulong
+  fd = int long get g_rstate 0
+  rpos = get g_rstate 1
+  rlen = get g_rstate 2
+  ll = ulong 0
+  got = ulong 0
+  while true bound 600000
+    if ge rpos rlen
+      k = read fd g_rbuf 0 RBUF_CAP
+      if le k long 0
+        put g_rstate 1 ulong 0
+        put g_rstate 2 ulong 0
+        put g_llen 0 ll
+        if gt got 0
+          ret ulong 1
+        end
+        ret ulong 0
+      end
+      rpos = ulong 0
+      rlen = ulong k
+    end
+    b = get g_rbuf rpos
+    rpos = add rpos 1
+    got = ulong 1
+    if eq b uchar 10
+      put g_rstate 1 rpos
+      put g_rstate 2 rlen
+      if gt ll 0
+        if eq get g_line sub ll 1 uchar 13
+          ll = sub ll 1
+        end
+      end
+      put g_llen 0 ll
+      ret ulong 1
+    end
+    if ge ll sub LINE_CAP 8
+      w = write 2 t_err_line 0 len t_err_line
+      exit 21
+    end
+    put g_line ll b
+    ll = add ll 1
+  end
+  put g_llen 0 ll
+  ret ulong 0
+end
+
+note Split g_line (CSV, RFC-4180 quote-aware) up to maxf fields into g_fpos/g_flen
+fn split_csv maxf ulong to ulong
+  n = get g_llen 0
+  fc = ulong 0
+  i = ulong 0
+  while lt fc maxf bound 256
+    if gt i n
+      break
+    end
+    if eq i n
+      if gt fc 0
+        if eq get g_line sub n 1 uchar 44
+          put g_fpos fc i
+          put g_flen fc ulong 0
+          fc = add fc 1
+        end
+      end
+      break
+    end
+    q = ulong 0
+    if eq get g_line i uchar 34
+      q = ulong 1
+      i = add i 1
+    end
+    st = i
+    if eq q 1
+      while lt i n bound 600000
+        if eq get g_line i uchar 34
+          if lt add i 1 n
+            if eq get g_line add i 1 uchar 34
+              i = add i 2
+              continue
+            end
+          end
+          break
+        end
+        i = add i 1
+      end
+      put g_fpos fc st
+      put g_flen fc sub i st
+      fc = add fc 1
+      if lt i n
+        i = add i 1
+      end
+      while lt i n bound 600000
+        if eq get g_line i uchar 44
+          i = add i 1
+          break
+        end
+        i = add i 1
+      end
+    else
+      while lt i n bound 600000
+        if eq get g_line i uchar 44
+          break
+        end
+        i = add i 1
+      end
+      put g_fpos fc st
+      put g_flen fc sub i st
+      fc = add fc 1
+      if lt i n
+        i = add i 1
+      end
+    end
+  end
+  put g_fcnt 0 fc
+  ret fc
+end
+
+fn split_tsv maxf ulong to ulong
+  n = get g_llen 0
+  fc = ulong 0
+  i = ulong 0
+  while lt fc maxf bound 64
+    if ge i n
+      break
+    end
+    st = i
+    while lt i n bound 600000
+      if eq get g_line i uchar 9
+        break
+      end
+      i = add i 1
+    end
+    put g_fpos fc st
+    put g_flen fc sub i st
+    fc = add fc 1
+    if lt i n
+      i = add i 1
+    end
+  end
+  put g_fcnt 0 fc
+  ret fc
+end
+
+note ---- Buffered Writer + Running FNV-64 ----
+
+fn wr_init fd int hash_on ulong to void
+  put g_wstate 0 ulong long fd
+  put g_wstate 1 ulong 0
+  put g_wstate 2 FNV_OFFSET
+  put g_wstate 3 hash_on
+end
+
+fn wr_flush to void
+  n = get g_wstate 1
+  if eq n 0
+    ret
+  end
+  fd = int long get g_wstate 0
+  off = ulong 0
+  while lt off n bound 65536
+    k = write fd g_wbuf off sub n off
+    if le k long 0
+      exit 22
+    end
+    off = add off ulong k
+  end
+  put g_wstate 1 ulong 0
+end
+
+fn wr_u8 b uchar to void
+  n = get g_wstate 1
+  if ge n WBUF_CAP
+    wr_flush
+    n = ulong 0
+  end
+  put g_wbuf n b
+  put g_wstate 1 add n 1
+  if eq get g_wstate 3 1
+    h = xor get g_wstate 2 ulong b
+    put g_wstate 2 mul h FNV_PRIME
+  end
+end
+
+fn wr_u32 v uint to void
+  wr_u8 uchar and v uint 255
+  wr_u8 uchar and shr v 8 uint 255
+  wr_u8 uchar and shr v 16 uint 255
+  wr_u8 uchar and shr v 24 uint 255
+end
+
+fn wr_i32 v int to void
+  wr_u32 bitcast uint v
+end
+
+fn wr_u64 v ulong to void
+  wr_u32 uint and v ulong 4294967295
+  wr_u32 uint shr v 32
+end
+
+fn wr_text_plain fd int s view uchar * to void
+  k = write fd s 0 len s
+  if lt k long 0
+    exit 23
+  end
+end
+
+fn wr_ulong_dec fd int v ulong to void
+  if eq v 0
+    put g_tmp 0 uchar 48
+    put g_tmp 1 uchar 10
+    k = write fd g_tmp 0 2
+    ret
+  end
+  p = ulong 0
+  x = v
+  while gt x 0 bound 32
+    d = rem x 10
+    put g_tmp add 32 p add uchar 48 uchar d
+    x = div x 10
+    p = add p 1
+  end
+  i = ulong 0
+  while lt i p bound 32
+    put g_tmp i get g_tmp sub add 32 p add i 1
+    i = add i 1
+  end
+  put g_tmp p uchar 10
+  k = write fd g_tmp 0 add p 1
+end
+
+note ---- Gene Panel Lookup ----
+
+fn find_gene off ulong n ulong to int
+  if eq n 0
+    ret int -1
+  end
+  h = fnv64_line_upper off n
+  gc = get g_gcnt 0
+  i = ulong 0
+  while lt i gc bound 136
+    if eq get g_ghash i h
+      if eq ulong get g_glen i n
+        ok = ulong 1
+        j = ulong 0
+        boff = mul i 16
+        while lt j n bound 20
+          if ne to_upper get g_line add off j get g_gsym add boff j
+            ok = ulong 0
+            break
+          end
+          j = add j 1
+        end
+        if eq ok 1
+          ret int i
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret int -1
+end
+
+fn load_gene_panel to void
+  fd = fopen p_panel 0 len p_panel 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 11
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  cnt = ulong 0
+  while eq rdr_next_line 1 bound 256
+    fc = split_tsv 8
+    if ge fc 4
+      if lt cnt MAX_GENES
+        so = get g_fpos 1
+        sl = get g_flen 1
+        if gt sl 16
+          sl = ulong 16
+        end
+        boff = mul cnt 16
+        j = ulong 0
+        while lt j sl bound 20
+          put g_gsym add boff j to_upper get g_line add so j
+          j = add j 1
+        end
+        put g_glen cnt uint sl
+        put g_ghash cnt fnv64_line_upper so sl
+        put g_gmask cnt parse_u64 get g_fpos 2 get g_flen 2
+        put g_grole cnt uint parse_u64 get g_fpos 3 get g_flen 3
+        cnt = add cnt 1
+      end
+    end
+  end
+  c = fclose int fd
+  put g_gcnt 0 cnt
+end
+
+note ---- Model Hash Table ----
+
+fn init_tables to void
+  i = ulong 0
+  while lt i 8192 bound 8200
+    put g_mht i int -1
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i 16384 bound 16400
+    put g_pht i int -1
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i 327680 bound 327690
+    put g_mcrispr i NA_Q16
+    put g_mexpr i NA_Q16
+    i = add i 1
+  end
+  i = ulong 0
+  while lt i 3276800 bound 3276810
+    put g_plfc i NA_Q16
+    i = add i 1
+  end
+end
+
+fn mht_insert idx ulong h ulong to void
+  slot = and h ulong 8191
+  step = ulong 0
+  while lt step 8192 bound 8200
+    cur = get g_mht slot
+    if lt cur 0
+      put g_mht slot int idx
+      ret
+    end
+    slot = and add slot 1 ulong 8191
+    step = add step 1
+  end
+end
+
+fn mht_find off ulong n ulong to int
+  if eq n 0
+    ret int -1
+  end
+  h = fnv64_line off n
+  slot = and h ulong 8191
+  step = ulong 0
+  while lt step 8192 bound 8200
+    cur = get g_mht slot
+    if lt cur 0
+      ret int -1
+    end
+    ui = ulong cur
+    if eq get g_mhash ui h
+      ok = ulong 1
+      boff = mul ui 16
+      j = ulong 0
+      while lt j n bound 20
+        if ne get g_mid add boff j get g_line add off j
+          ok = ulong 0
+          break
+        end
+        j = add j 1
+      end
+      if eq ok 1
+        ret cur
+      end
+    end
+    slot = and add slot 1 ulong 8191
+    step = add step 1
+  end
+  ret int -1
+end
+
+note ---- Step 1: Load DepMap Model.csv ----
+
+fn load_models to void
+  fd = fopen p_model 0 len p_model 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 12
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  mc = ulong 0
+  while eq rdr_next_line 1 bound 4096
+    fc = split_csv 10
+    if ge fc 8
+      if lt mc MAX_MODELS
+        o0 = get g_fpos 0
+        l0 = get g_flen 0
+        if gt l0 0
+          c0 = l0
+          if gt c0 16
+            c0 = ulong 16
+          end
+          bo0 = mul mc 16
+          j = ulong 0
+          while lt j c0 bound 20
+            put g_mid add bo0 j get g_line add o0 j
+            j = add j 1
+          end
+          mh = fnv64_line o0 l0
+          put g_mhash mc mh
+          mht_insert mc mh
+
+          o1 = get g_fpos 1
+          l1 = get g_flen 1
+          c1 = l1
+          if gt c1 16
+            c1 = ulong 16
+          end
+          j = ulong 0
+          while lt j c1 bound 20
+            put g_mpid add bo0 j get g_line add o1 j
+            j = add j 1
+          end
+          ph = mh
+          if gt l1 0
+            ph = fnv64_line o1 l1
+          end
+          put g_mphash mc ph
+          if eq rem ph 5 ulong 4
+            put g_msplit mc uint 1
+          else
+            put g_msplit mc uint 0
+          end
+
+          o3 = get g_fpos 3
+          l3 = get g_flen 3
+          c3 = l3
+          if gt c3 24
+            c3 = ulong 24
+          end
+          bo3 = mul mc 24
+          j = ulong 0
+          while lt j c3 bound 28
+            put g_mname add bo3 j get g_line add o3 j
+            j = add j 1
+          end
+
+          coh = uint 5
+          if line_eq_text get g_fpos 4 get g_flen 4 view t_paad
+            coh = uint 1
+          else
+            if line_eq_text get g_fpos 4 get g_flen 4 view t_paasc
+              coh = uint 1
+            else
+              if line_eq_text get g_fpos 4 get g_flen 4 view t_gb
+                coh = uint 2
+              else
+                if line_eq_text get g_fpos 4 get g_flen 4 view t_gsarc
+                  coh = uint 2
+                else
+                  if line_eq_text get g_fpos 6 get g_flen 6 view t_nsclc
+                    coh = uint 4
+                  end
+                end
+              end
+            end
+          end
+          put g_mcoh mc coh
+          mc = add mc 1
+        end
+      end
+    end
+  end
+  c = fclose int fd
+  put g_mcnt 0 mc
+end
+
+note ---- Step 2: Load DepMap Somatic Mutations (populates mut_mask + KRAS_NSCLC) ----
+
+fn load_mutations to void
+  fd = fopen p_mut 0 len p_mut 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 13
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  while eq rdr_next_line 1 bound 2000000
+    fc = split_csv 70
+    if ge fc 69
+      gi = find_gene get g_fpos 14 get g_flen 14
+      if ge gi 0
+        dmg = ulong 0
+        if line_eq_text get g_fpos 30 get g_flen 30 view t_high
+          dmg = ulong 1
+        end
+        if line_eq_text get g_fpos 30 get g_flen 30 view t_mod
+          dmg = ulong 1
+        end
+        if line_eq_text get g_fpos 52 get g_flen 52 view t_true
+          dmg = ulong 1
+        end
+        if line_eq_text get g_fpos 68 get g_flen 68 view t_true
+          dmg = ulong 1
+        end
+        if eq dmg 1
+          mi = mht_find get g_fpos 67 get g_flen 67
+          if ge mi 0
+            umi = ulong mi
+            ugi = ulong gi
+            if lt ugi 64
+              put g_mmut_lo umi or get g_mmut_lo umi shl ulong 1 ugi
+            else
+              put g_mmut_hi umi or get g_mmut_hi umi shl ulong 1 sub ugi 64
+            end
+            if eq ugi 0
+              if eq get g_mcoh umi uint 4
+                put g_mcoh umi uint 3
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  c = fclose int fd
+end
+
+note ---- Step 3 & 4: Stream Wide Gene Matrix (CRISPR or RNA-seq) ----
+
+fn map_wide_header to ulong
+  n = get g_llen 0
+  col = ulong 0
+  i = ulong 0
+  while le i n bound 32768
+    st = i
+    while lt i n bound 600000
+      if eq get g_line i uchar 44
+        break
+      end
+      i = add i 1
+    end
+    en = i
+    if gt col 0
+      if lt col 32768
+        sp = st
+        while lt sp en bound 64
+          if eq get g_line sp uchar 32
+            break
+          end
+          sp = add sp 1
+        end
+        put g_col2gene col find_gene st sub sp st
+      end
+    end
+    col = add col 1
+    if ge i n
+      break
+    end
+    i = add i 1
+  end
+  ret col
+end
+
+fn load_wide_matrix is_expr ulong to void
+  fd = long -1
+  if eq is_expr 0
+    fd = fopen p_crispr 0 len p_crispr 0 0
+  else
+    fd = fopen p_expr 0 len p_expr 0 0
+  end
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 14
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  ncols = map_wide_header
+  while eq rdr_next_line 1 bound 4096
+    n = get g_llen 0
+    i = ulong 0
+    while lt i n bound 64
+      if eq get g_line i uchar 44
+        break
+      end
+      i = add i 1
+    end
+    mi = mht_find 0 i
+    if ge mi 0
+      base = mul ulong mi 128
+      col = ulong 1
+      if lt i n
+        i = add i 1
+      end
+      while lt col ncols bound 32768
+        st = i
+        while lt i n bound 600000
+          if eq get g_line i uchar 44
+            break
+          end
+          i = add i 1
+        end
+        gi = get g_col2gene col
+        if ge gi 0
+          qv = parse_q16 st sub i st
+          if eq is_expr 0
+            put g_mcrispr add base ulong gi qv
+          else
+            put g_mexpr add base ulong gi qv
+          end
+        end
+        col = add col 1
+        if ge i n
+          break
+        end
+        i = add i 1
+      end
+    end
+  end
+  c = fclose int fd
+end
+
+note ---- Step 5: Load PRISM 19Q4 LFC + Treatment Info (with SMILES BBB & target map) ----
+
+fn pht_insert idx ulong h ulong to void
+  slot = and h ulong 16383
+  step = ulong 0
+  while lt step 16384 bound 16400
+    if lt get g_pht slot 0
+      put g_pht slot int idx
+      ret
+    end
+    slot = and add slot 1 ulong 16383
+    step = add step 1
+  end
+end
+
+fn pht_find h ulong to int
+  slot = and h ulong 16383
+  step = ulong 0
+  while lt step 16384 bound 16400
+    cur = get g_pht slot
+    if lt cur 0
+      ret int -1
+    end
+    if eq get g_pcol_hash ulong cur h
+      ret cur
+    end
+    slot = and add slot 1 ulong 16383
+    step = add step 1
+  end
+  ret int -1
+end
+
+fn load_prism_lfc to void
+  fd = fopen p_plfc 0 len p_plfc 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 15
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  n = get g_llen 0
+  i = ulong 0
+  while lt i n bound 64
+    if eq get g_line i uchar 44
+      break
+    end
+    i = add i 1
+  end
+  if lt i n
+    i = add i 1
+  end
+  dc = ulong 0
+  while lt i n bound 5200
+    st = i
+    while lt i n bound 600000
+      if eq get g_line i uchar 44
+        break
+      end
+      i = add i 1
+    end
+    if lt dc MAX_PDRUGS
+      h = fnv64_line st sub i st
+      put g_pcol_hash dc h
+      pht_insert dc h
+      dc = add dc 1
+    end
+    if ge i n
+      break
+    end
+    i = add i 1
+  end
+  put g_pdrug_cnt 0 dc
+
+  rc = ulong 0
+  while eq rdr_next_line 1 bound 1024
+    if lt rc MAX_PROWS
+      ln = get g_llen 0
+      p = ulong 0
+      while lt p ln bound 64
+        if eq get g_line p uchar 44
+          break
+        end
+        p = add p 1
+      end
+      mi = mht_find 0 p
+      if ge mi 0
+        put g_prow_mid rc uint mi
+      else
+        put g_prow_mid rc uint 4294967295
+      end
+      if lt p ln
+        p = add p 1
+      end
+      rbase = mul rc MAX_PDRUGS
+      col = ulong 0
+      while lt col dc bound 5200
+        st = p
+        while lt p ln bound 600000
+          if eq get g_line p uchar 44
+            break
+          end
+          p = add p 1
+        end
+        put g_plfc add rbase col parse_q16 st sub p st
+        col = add col 1
+        if ge p ln
+          break
+        end
+        p = add p 1
+      end
+      rc = add rc 1
+    end
+  end
+  c = fclose int fd
+  put g_prow_cnt 0 rc
+end
+
+note Estimate BBB CNS-MPO Q16 score directly from SMILES (MW approx + N/O polar atoms + rings)
+fn score_smiles_bbb off ulong n ulong to int
+  if eq n 0
+    ret int 0
+  end
+  if line_eq_text off n view t_na
+    ret int 0
+  end
+  heavy = long 0
+  polar = long 0
+  lim = n
+  if gt lim 4096
+    lim = ulong 4096
+  end
+  i = ulong 0
+  while lt i lim bound 4096
+    c = get g_line add off i
+    if eq c uchar 67
+      heavy = add heavy 1
+    end
+    if eq c uchar 99
+      heavy = add heavy 1
+    end
+    if eq c uchar 78
+      heavy = add heavy 1
+      polar = add polar 1
+    end
+    if eq c uchar 110
+      heavy = add heavy 1
+      polar = add polar 1
+    end
+    if eq c uchar 79
+      heavy = add heavy 1
+      polar = add polar 1
+    end
+    if eq c uchar 111
+      heavy = add heavy 1
+      polar = add polar 1
+    end
+    if eq c uchar 83
+      heavy = add heavy 1
+    end
+    if eq c uchar 70
+      heavy = add heavy 1
+    end
+    i = add i 1
+  end
+  if eq heavy 0
+    ret int 0
+  end
+  note CNS-friendly rule of thumb: heavy <= 34 (~MW <= 450 Da) and polar N+O <= 6 (~TPSA <= 90 A^2)
+  sc = long 65536
+  if gt heavy 34
+    pen = mul sub heavy 34 2500
+    sc = sub sc pen
+  end
+  if gt polar 6
+    pen2 = mul sub polar 6 12000
+    sc = sub sc pen2
+  end
+  if lt sc 0
+    sc = long 0
+  end
+  ret int sc
+end
+
+fn parse_target_list di ulong off ulong n ulong to void
+  if eq n 0
+    ret
+  end
+  if line_eq_text off n view t_na
+    ret
+  end
+  i = ulong 0
+  while lt i n bound 4096
+    while lt i n bound 4096
+      ch = get g_line add off i
+      if ne ch uchar 32
+        if ne ch uchar 44
+          if ne ch uchar 59
+            break
+          end
+        end
+      end
+      i = add i 1
+    end
+    st = i
+    while lt i n bound 4096
+      ch = get g_line add off i
+      if eq ch uchar 32
+        break
+      end
+      if eq ch uchar 44
+        break
+      end
+      if eq ch uchar 59
+        break
+      end
+      i = add i 1
+    end
+    if gt i st
+      gi = find_gene add off st sub i st
+      if ge gi 0
+        ugi = ulong gi
+        if lt ugi 64
+          put g_ptlo di or get g_ptlo di shl ulong 1 ugi
+        else
+          put g_pthi di or get g_pthi di shl ulong 1 sub ugi 64
+        end
+      end
+    end
+  end
+end
+
+fn load_prism_info to void
+  fd = fopen p_ptrt 0 len p_ptrt 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 16
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  while eq rdr_next_line 1 bound 8192
+    fc = split_csv 12
+    if ge fc 11
+      h = fnv64_line get g_fpos 0 get g_flen 0
+      di = pht_find h
+      if ge di 0
+        udi = ulong di
+        no = get g_fpos 2
+        nl = get g_flen 2
+        if gt nl 32
+          nl = ulong 32
+        end
+        bo = mul udi 32
+        j = ulong 0
+        while lt j nl bound 36
+          put g_pdname add bo j get g_line add no j
+          j = add j 1
+        end
+        ph = uint 1
+        if line_eq_text get g_fpos 10 get g_flen 10 view t_launched
+          ph = uint 4
+        else
+          if line_eq_text get g_fpos 10 get g_flen 10 view t_phase3
+            ph = uint 3
+          else
+            if line_eq_text get g_fpos 10 get g_flen 10 view t_phase2
+              ph = uint 2
+            end
+          end
+        end
+        put g_pphase udi ph
+        parse_target_list udi get g_fpos 6 get g_flen 6
+        put g_pbbb udi score_smiles_bbb get g_fpos 9 get g_flen 9
+      end
+    end
+  end
+  c = fclose int fd
+end
+
+note ---- Step 6: Load NCI-ALMANAC Drug Names + Stream 3.68M Real Combo Rows ----
+
+fn find_or_add_adrug nsc uint to int
+  dc = get g_adrug_cnt 0
+  i = ulong 0
+  while lt i dc bound 136
+    if eq get g_ansc i nsc
+      ret int i
+    end
+    i = add i 1
+  end
+  if ge dc MAX_ADRUGS
+    ret int -1
+  end
+  put g_ansc dc nsc
+  put g_adrug_cnt 0 add dc 1
+  ret int dc
+end
+
+fn match_prism_targets_for_adrug ai ulong off ulong n ulong to void
+  if eq n 0
+    ret
+  end
+  base_n = n
+  k = ulong 0
+  while lt k n bound 44
+    if eq get g_line add off k uchar 32
+      if ge k 5
+        base_n = k
+      end
+      break
+    end
+    k = add k 1
+  end
+  pdc = get g_pdrug_cnt 0
+  i = ulong 0
+  while lt i pdc bound 5200
+    bo = mul i 32
+    plen = ulong 0
+    while lt plen 32 bound 36
+      if eq get g_pdname add bo plen uchar 0
+        break
+      end
+      plen = add plen 1
+    end
+    if eq plen base_n
+      ok = ulong 1
+      j = ulong 0
+      while lt j base_n bound 36
+        if ne to_upper get g_pdname add bo j to_upper get g_line add off j
+          ok = ulong 0
+          break
+        end
+        j = add j 1
+      end
+      if eq ok 1
+        put g_atlo ai or get g_atlo ai get g_ptlo i
+        put g_athi ai or get g_athi ai get g_pthi i
+      end
+    end
+    i = add i 1
+  end
+end
+
+fn load_almanac_names to void
+  fd = fopen p_anames 0 len p_anames 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 17
+  end
+  rdr_init int fd
+  while eq rdr_next_line 1 bound 512
+    fc = split_tsv 4
+    if ge fc 2
+      nsc = uint parse_u64 get g_fpos 0 get g_flen 0
+      if gt nsc uint 0
+        ai = find_or_add_adrug nsc
+        if ge ai 0
+          uai = ulong ai
+          no = get g_fpos 1
+          nl = get g_flen 1
+          if gt nl 40
+            nl = ulong 40
+          end
+          bo = mul uai 40
+          if eq get g_adname bo uchar 0
+            j = ulong 0
+            while lt j nl bound 44
+              put g_adname add bo j get g_line add no j
+              j = add j 1
+            end
+          end
+          match_prism_targets_for_adrug uai no nl
+        end
+      end
+    end
+  end
+  c = fclose int fd
+end
+
+fn trim_end off ulong n ulong to ulong
+  m = n
+  while gt m 0 bound 64
+    ch = get g_line add off sub m 1
+    if eq ch uchar 32
+      m = sub m 1
+    else
+      break
+    end
+  end
+  ret m
+end
+
+fn find_or_add_acell off ulong n ulong p_off ulong p_len ulong to int
+  tn = trim_end off n
+  if eq tn 0
+    ret int -1
+  end
+  h = fnv64_line off tn
+  cc = get g_acell_cnt 0
+  i = ulong 0
+  while lt i cc bound 72
+    if eq get g_achash i h
+      ret int i
+    end
+    i = add i 1
+  end
+  if ge cc MAX_ACELLS
+    ret int -1
+  end
+  cn = tn
+  if gt cn 32
+    cn = ulong 32
+  end
+  bo = mul cc 32
+  j = ulong 0
+  while lt j cn bound 36
+    put g_acname add bo j get g_line add off j
+    j = add j 1
+  end
+  put g_achash cc h
+  if eq rem h 5 ulong 4
+    put g_acsplit cc uint 1
+  else
+    put g_acsplit cc uint 0
+  end
+  coh = uint 5
+  if line_eq_text p_off p_len view t_cns
+    coh = uint 2
+  else
+    if line_eq_text p_off p_len view t_nsclc
+      coh = uint 4
+      if line_eq_text off tn view t_a549
+        coh = uint 3
+      end
+      if line_eq_text off tn view t_hop62
+        coh = uint 3
+      end
+      if line_eq_text off tn view t_h23
+        coh = uint 3
+      end
+      if line_eq_text off tn view t_h460
+        coh = uint 3
+      end
+    end
+  end
+  put g_accoh cc coh
+  put g_acell_cnt 0 add cc 1
+  ret int cc
+end
+
+fn pair_slot da ulong db ulong to ulong
+  note Maps unordered pair (a < b, b < 128) into 0..8127 cleanly
+  ret add div mul db sub db 1 2 da
+end
+
+fn load_almanac_csv to void
+  fd = fopen p_acsv 0 len p_acsv 0 0
+  if lt fd long 0
+    w = write 2 t_err_open 0 len t_err_open
+    exit 18
+  end
+  rdr_init int fd
+  r0 = rdr_next_line
+  while eq rdr_next_line 1 bound 5000000
+    fc = split_csv 30
+    if ge fc 29
+      if eq get g_flen 26 1
+        if eq get g_line get g_fpos 26 uchar 89
+          if gt get g_flen 14 0
+            if gt get g_flen 25 0
+              n1 = uint parse_u64 get g_fpos 8 get g_flen 8
+              n2 = uint parse_u64 get g_fpos 14 get g_flen 14
+              if gt n1 uint 0
+                if gt n2 uint 0
+                  d1 = find_or_add_adrug n1
+                  d2 = find_or_add_adrug n2
+                  ci = find_or_add_acell get g_fpos 28 get g_flen 28 get g_fpos 27 get g_flen 27
+                  if ge d1 0
+                    if ge d2 0
+                      if ge ci 0
+                        ua = ulong d1
+                        ub = ulong d2
+                        if ne ua ub
+                          if gt ua ub
+                            tmp = ua
+                            ua = ub
+                            ub = tmp
+                          end
+                          qg = parse_q16 get g_fpos 19 get g_flen 19
+                          qe = parse_q16 get g_fpos 24 get g_flen 24
+                          qs = parse_q16 get g_fpos 25 get g_flen 25
+                          if ne qs NA_Q16
+                            if ne qg NA_Q16
+                              if ne qe NA_Q16
+                                idx = add mul ulong ci PAIR_STRIDE pair_slot ua ub
+                                put g_asum_g idx add get g_asum_g idx long qg
+                                put g_asum_e idx add get g_asum_e idx long qe
+                                put g_asum_s idx add get g_asum_s idx long qs
+                                put g_acnt idx add get g_acnt idx uint 1
+                              end
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  c = fclose int fd
+end
+
+note ---- Pair Split Hash (Unordered NSC Pair Disjoint Holdout) ----
+
+fn pair_is_holdout da ulong db ulong to uint
+  n1 = ulong get g_ansc da
+  n2 = ulong get g_ansc db
+  if gt n1 n2
+    t = n1
+    n1 = n2
+    n2 = t
+  end
+  h = FNV_OFFSET
+  h = mul xor h n1 FNV_PRIME
+  h = mul xor h n2 FNV_PRIME
+  if eq rem h 5 ulong 4
+    ret uint 1
+  end
+  ret uint 0
+end
+
+note ---- Write Sealed Holdout Companion Shard (obio_holdout_only.bin) ----
+
+fn write_holdout_shard to ulong
+  pr_ho = ulong 0
+  prc = get g_prow_cnt 0
+  pdc = get g_pdrug_cnt 0
+  r = ulong 0
+  while lt r prc bound 640
+    mi = get g_prow_mid r
+    if lt ulong mi get g_mcnt 0
+      if eq get g_msplit ulong mi uint 1
+        rbase = mul r MAX_PDRUGS
+        d = ulong 0
+        while lt d pdc bound 5200
+          if ne get g_plfc add rbase d NA_Q16
+            pr_ho = add pr_ho 1
+          end
+          d = add d 1
+        end
+      end
+    end
+    r = add r 1
+  end
+
+  al_ho = ulong 0
+  ho_pairs = ulong 0
+  adc = get g_adrug_cnt 0
+  acc = get g_acell_cnt 0
+  b = ulong 1
+  while lt b adc bound 136
+    a = ulong 0
+    while lt a b bound 136
+      ps = pair_is_holdout a b
+      if eq ps uint 1
+        ho_pairs = add ho_pairs 1
+      end
+      pslot = pair_slot a b
+      ci = ulong 0
+      while lt ci acc bound 72
+        idx = add mul ci PAIR_STRIDE pslot
+        if gt get g_acnt idx uint 0
+          if eq or ps get g_acsplit ci uint 1
+            al_ho = add al_ho 1
+          end
+        end
+        ci = add ci 1
+      end
+      a = add a 1
+    end
+    b = add b 1
+  end
+
+  ho_pts = ulong 0
+  mc = get g_mcnt 0
+  i = ulong 0
+  while lt i mc bound 2560
+    if eq get g_msplit i uint 1
+      ho_pts = add ho_pts 1
+    end
+    i = add i 1
+  end
+
+  put g_stats 0 pr_ho
+  put g_stats 1 al_ho
+  put g_stats 2 ho_pts
+  put g_stats 3 ho_pairs
+
+  fd = fopen p_out_hold 0 len p_out_hold 577 420
+  if lt fd long 0
+    exit 30
+  end
+  wr_init int fd 0
+  note Placeholder 48-byte header
+  k = ulong 0
+  while lt k 48 bound 52
+    wr_u8 uchar 0
+    k = add k 1
+  end
+  wr_flush
+  wr_init int fd 1
+
+  r = ulong 0
+  while lt r prc bound 640
+    mi = get g_prow_mid r
+    if lt ulong mi get g_mcnt 0
+      if eq get g_msplit ulong mi uint 1
+        coh = get g_mcoh ulong mi
+        rbase = mul r MAX_PDRUGS
+        d = ulong 0
+        while lt d pdc bound 5200
+          qv = get g_plfc add rbase d
+          if ne qv NA_Q16
+            wr_u32 mi
+            wr_u32 uint d
+            wr_i32 qv
+            wr_u32 coh
+          end
+          d = add d 1
+        end
+      end
+    end
+    r = add r 1
+  end
+
+  b = ulong 1
+  while lt b adc bound 136
+    a = ulong 0
+    while lt a b bound 136
+      ps = pair_is_holdout a b
+      pslot = pair_slot a b
+      ci = ulong 0
+      while lt ci acc bound 72
+        idx = add mul ci PAIR_STRIDE pslot
+        cnt = get g_acnt idx
+        if gt cnt uint 0
+          sp = or ps get g_acsplit ci
+          if eq sp uint 1
+            sc = or shl uint 1 31 cnt
+            mg = int div get g_asum_g idx long cnt
+            me = int div get g_asum_e idx long cnt
+            ms = int div get g_asum_s idx long cnt
+            wr_u32 uint ci
+            wr_u32 uint a
+            wr_u32 uint b
+            wr_u32 sc
+            wr_i32 mg
+            wr_i32 me
+            wr_i32 ms
+            wr_u32 get g_accoh ci
+          end
+        end
+        ci = add ci 1
+      end
+      a = add a 1
+    end
+    b = add b 1
+  end
+  wr_flush
+  hfnv = get g_wstate 2
+
+  sk = fseek int fd long 0 0
+  wr_init int fd 0
+  wr_u8 uchar 79
+  wr_u8 uchar 66
+  wr_u8 uchar 73
+  wr_u8 uchar 79
+  wr_u8 uchar 72
+  wr_u8 uchar 49
+  wr_u8 uchar 0
+  wr_u8 uchar 0
+  wr_u32 uint 1
+  wr_u32 uint pr_ho
+  wr_u32 uint al_ho
+  wr_u32 uint 0
+  wr_u64 hfnv
+  wr_u64 ho_pts
+  wr_u64 ho_pairs
+  wr_flush
+  cl = fclose int fd
+  put g_stats 4 hfnv
+  ret hfnv
+end
+
+note ---- Write Main OBIO01 Binary Vault (obio_cohort.bin) ----
+
+fn count_and_write_main hfnv ulong to void
+  pr_tr = ulong 0
+  prc = get g_prow_cnt 0
+  pdc = get g_pdrug_cnt 0
+  mc = get g_mcnt 0
+  r = ulong 0
+  while lt r prc bound 640
+    mi = get g_prow_mid r
+    if lt ulong mi mc
+      if eq get g_msplit ulong mi uint 0
+        rbase = mul r MAX_PDRUGS
+        d = ulong 0
+        while lt d pdc bound 5200
+          if ne get g_plfc add rbase d NA_Q16
+            pr_tr = add pr_tr 1
+          end
+          d = add d 1
+        end
+      end
+    end
+    r = add r 1
+  end
+
+  al_tot = ulong 0
+  al_tr = ulong 0
+  adc = get g_adrug_cnt 0
+  acc = get g_acell_cnt 0
+  b = ulong 1
+  while lt b adc bound 136
+    a = ulong 0
+    while lt a b bound 136
+      ps = pair_is_holdout a b
+      pslot = pair_slot a b
+      ci = ulong 0
+      while lt ci acc bound 72
+        idx = add mul ci PAIR_STRIDE pslot
+        if gt get g_acnt idx uint 0
+          al_tot = add al_tot 1
+          if eq or ps get g_acsplit ci uint 0
+            al_tr = add al_tr 1
+          end
+        end
+        ci = add ci 1
+      end
+      a = add a 1
+    end
+    b = add b 1
+  end
+
+  c_pdac = ulong 0
+  c_gbm = ulong 0
+  c_kns = ulong 0
+  c_wns = ulong 0
+  c_ref = ulong 0
+  i = ulong 0
+  while lt i mc bound 2560
+    ch = get g_mcoh i
+    if eq ch uint 1
+      c_pdac = add c_pdac 1
+    else
+      if eq ch uint 2
+        c_gbm = add c_gbm 1
+      else
+        if eq ch uint 3
+          c_kns = add c_kns 1
+        else
+          if eq ch uint 4
+            c_wns = add c_wns 1
+          else
+            c_ref = add c_ref 1
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+
+  tr_tot = add pr_tr al_tr
+  ho_tot = add get g_stats 0 get g_stats 1
+  put g_stats 5 al_tot
+  put g_stats 6 tr_tot
+  put g_stats 7 ho_tot
+  put g_stats 8 c_pdac
+  put g_stats 9 c_gbm
+  put g_stats 10 c_kns
+  put g_stats 11 c_wns
+  put g_stats 12 c_ref
+  packed = or c_pdac or shl c_gbm 16 or shl c_kns 32 shl c_wns 48
+
+  fd = fopen p_out_main 0 len p_out_main 577 420
+  if lt fd long 0
+    exit 31
+  end
+  wr_init int fd 0
+  k = ulong 0
+  while lt k 80 bound 84
+    wr_u8 uchar 0
+    k = add k 1
+  end
+  wr_flush
+  wr_init int fd 1
+
+  note Section 1: Gene Panel (128 x 32 B)
+  i = ulong 0
+  while lt i MAX_GENES bound 136
+    bo = mul i 16
+    j = ulong 0
+    while lt j 16 bound 20
+      wr_u8 get g_gsym add bo j
+      j = add j 1
+    end
+    wr_u64 get g_gmask i
+    wr_u32 get g_grole i
+    wr_u32 uint 0
+    i = add i 1
+  end
+
+  note Section 2: DepMap Models (mc x 80 B)
+  i = ulong 0
+  while lt i mc bound 2600
+    bo16 = mul i 16
+    j = ulong 0
+    while lt j 16 bound 20
+      wr_u8 get g_mid add bo16 j
+      j = add j 1
+    end
+    j = ulong 0
+    while lt j 16 bound 20
+      wr_u8 get g_mpid add bo16 j
+      j = add j 1
+    end
+    bo24 = mul i 24
+    j = ulong 0
+    while lt j 24 bound 28
+      wr_u8 get g_mname add bo24 j
+      j = add j 1
+    end
+    wr_u32 get g_mcoh i
+    wr_u32 get g_msplit i
+    wr_u64 get g_mmut_lo i
+    wr_u64 get g_mmut_hi i
+    i = add i 1
+  end
+
+  note Section 3: CRISPR Matrix (mc x 128 x 4 B)
+  totm = mul mc 128
+  i = ulong 0
+  while lt i totm bound 327690
+    wr_i32 get g_mcrispr i
+    i = add i 1
+  end
+
+  note Section 4: RNA-seq Matrix (mc x 128 x 4 B)
+  i = ulong 0
+  while lt i totm bound 327690
+    wr_i32 get g_mexpr i
+    i = add i 1
+  end
+
+  note Section 5: PRISM Row-to-Model Index (prc x 4 B)
+  i = ulong 0
+  while lt i prc bound 650
+    wr_u32 get g_prow_mid i
+    i = add i 1
+  end
+
+  note Section 6: PRISM Drug Table (pdc x 64 B)
+  i = ulong 0
+  while lt i pdc bound 5200
+    bo32 = mul i 32
+    j = ulong 0
+    while lt j 32 bound 36
+      wr_u8 get g_pdname add bo32 j
+      j = add j 1
+    end
+    wr_u32 get g_pphase i
+    wr_i32 get g_pbbb i
+    wr_u64 get g_ptlo i
+    wr_u64 get g_pthi i
+    wr_u64 get g_ptox i
+    i = add i 1
+  end
+
+  note Section 7: PRISM Viability Matrix (prc x pdc x 4 B)
+  r = ulong 0
+  while lt r prc bound 650
+    rbase = mul r MAX_PDRUGS
+    d = ulong 0
+    while lt d pdc bound 5200
+      wr_i32 get g_plfc add rbase d
+      d = add d 1
+    end
+    r = add r 1
+  end
+
+  note Section 8: ALMANAC Drug Table (adc x 64 B)
+  i = ulong 0
+  while lt i adc bound 136
+    wr_u32 get g_ansc i
+    wr_u32 uint 0
+    wr_u64 get g_atlo i
+    wr_u64 get g_athi i
+    bo40 = mul i 40
+    j = ulong 0
+    while lt j 40 bound 44
+      wr_u8 get g_adname add bo40 j
+      j = add j 1
+    end
+    i = add i 1
+  end
+
+  note Section 9: ALMANAC Cell Table (acc x 48 B)
+  i = ulong 0
+  while lt i acc bound 72
+    bo32 = mul i 32
+    j = ulong 0
+    while lt j 32 bound 36
+      wr_u8 get g_acname add bo32 j
+      j = add j 1
+    end
+    wr_u32 get g_accoh i
+    wr_u32 get g_acsplit i
+    wr_u64 get g_achash i
+    i = add i 1
+  end
+
+  note Section 10: ALMANAC Synergy Records (al_tot x 32 B)
+  b = ulong 1
+  while lt b adc bound 136
+    a = ulong 0
+    while lt a b bound 136
+      ps = pair_is_holdout a b
+      pslot = pair_slot a b
+      ci = ulong 0
+      while lt ci acc bound 72
+        idx = add mul ci PAIR_STRIDE pslot
+        cnt = get g_acnt idx
+        if gt cnt uint 0
+          sp = or ps get g_acsplit ci
+          sc = or shl sp 31 cnt
+          mg = int div get g_asum_g idx long cnt
+          me = int div get g_asum_e idx long cnt
+          ms = int div get g_asum_s idx long cnt
+          wr_u32 uint ci
+          wr_u32 uint a
+          wr_u32 uint b
+          wr_u32 sc
+          wr_i32 mg
+          wr_i32 me
+          wr_i32 ms
+          wr_u32 get g_accoh ci
+        end
+        ci = add ci 1
+      end
+      a = add a 1
+    end
+    b = add b 1
+  end
+  wr_flush
+  mfnv = get g_wstate 2
+  put g_stats 13 mfnv
+
+  sk = fseek int fd long 0 0
+  wr_init int fd 0
+  wr_u8 uchar 79
+  wr_u8 uchar 66
+  wr_u8 uchar 73
+  wr_u8 uchar 79
+  wr_u8 uchar 48
+  wr_u8 uchar 49
+  wr_u8 uchar 0
+  wr_u8 uchar 0
+  wr_u32 uint 1
+  wr_u32 uint get g_gcnt 0
+  wr_u32 uint mc
+  wr_u32 uint prc
+  wr_u32 uint pdc
+  wr_u32 uint adc
+  wr_u32 uint acc
+  wr_u32 uint al_tot
+  wr_u64 mfnv
+  wr_u64 tr_tot
+  wr_u64 ho_tot
+  wr_u64 packed
+  wr_u64 hfnv
+  wr_flush
+  cl = fclose int fd
+end
+
+fn write_manifest to void
+  fd = fopen p_out_man 0 len p_out_man 577 420
+  if lt fd long 0
+    exit 32
+  end
+  f = int fd
+  wr_text_plain f view t_hdr_man
+  wr_text_plain f view t_m_genes
+  wr_ulong_dec f get g_gcnt 0
+  wr_text_plain f view t_m_models
+  wr_ulong_dec f get g_mcnt 0
+  wr_text_plain f view t_m_pdac
+  wr_ulong_dec f get g_stats 8
+  wr_text_plain f view t_m_gbm
+  wr_ulong_dec f get g_stats 9
+  wr_text_plain f view t_m_knsclc
+  wr_ulong_dec f get g_stats 10
+  wr_text_plain f view t_m_wnsclc
+  wr_ulong_dec f get g_stats 11
+  wr_text_plain f view t_m_ref
+  wr_ulong_dec f get g_stats 12
+  wr_text_plain f view t_m_prows
+  wr_ulong_dec f get g_prow_cnt 0
+  wr_text_plain f view t_m_pdrugs
+  wr_ulong_dec f get g_pdrug_cnt 0
+  wr_text_plain f view t_m_adrugs
+  wr_ulong_dec f get g_adrug_cnt 0
+  wr_text_plain f view t_m_acells
+  wr_ulong_dec f get g_acell_cnt 0
+  wr_text_plain f view t_m_aobs
+  wr_ulong_dec f get g_stats 5
+  wr_text_plain f view t_m_tr
+  wr_ulong_dec f get g_stats 6
+  wr_text_plain f view t_m_ho
+  wr_ulong_dec f get g_stats 7
+  wr_text_plain f view t_m_p_ho
+  wr_ulong_dec f get g_stats 0
+  wr_text_plain f view t_m_a_ho
+  wr_ulong_dec f get g_stats 1
+  wr_text_plain f view t_m_fnv
+  wr_ulong_dec f get g_stats 13
+  wr_text_plain f view t_m_hfnv
+  wr_ulong_dec f get g_stats 4
+  cl = fclose f
+end
+
+fn main to int
+  init_tables
+  load_gene_panel
+  load_models
+  load_mutations
+  load_wide_matrix ulong 0
+  load_wide_matrix ulong 1
+  load_prism_lfc
+  load_prism_info
+  load_almanac_names
+  load_almanac_csv
+  hfnv = write_holdout_shard
+  count_and_write_main hfnv
+  write_manifest
+  w = write 1 t_ok 0 len t_ok
+  ret 0
+end
