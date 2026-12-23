@@ -508,5 +508,19 @@ fn main() -> int {
   return 0;
 }"
 
+
+run_bin inf_H6_arg_order 77 "target x86linux
+omi
+om2
+fn first(x: long) -> long { if x == 0 { exit(77); } return x; }
+fn pair(a: long, b: bool) -> bool { return b; }
+short {
+q0(a) if pair(first(a), a == 0 && 1 / a == 1) { ret 1 } ret 2
+}
+fn main() -> int {
+  if q0(0) != 2 { return 1; }
+  return 0;
+}"
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
