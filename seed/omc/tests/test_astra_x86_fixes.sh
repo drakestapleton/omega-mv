@@ -931,5 +931,156 @@ else
   echo "FAIL w2_argview_len_boundary compile_err"
 fi
 
+# Wave 2 CI regression: while bound > 2^31-1 must not pass xlpslot (1..6) into lpcnt (clobbering rsi/nb!)
+w2_hibnd_src="target x86linux
+om2 stack256 oom
+fn callee a ulong b ulong to void
+end
+fn h plen ulong to ulong
+nblk = div plen 64
+b = ulong 0
+s = ulong 0
+while lt b nblk bound 9223372036854775807
+callee 0 mul b 64
+s = add s b
+b = add b 1
+end
+ret s
+end
+fn main to int
+if ne h 256 6
+ret 1
+end
+if ne h 0 0
+ret 2
+end
+ret 0
+end"
+printf "%s\n" "$w2_hibnd_src" > "$W/w2_hibnd.om"
+if $RUN_OMC < "$W/w2_hibnd.om" > "$W/w2_hibnd.bin" 2>"$W/w2_hibnd.err"; then
+  chmod 755 "$W/w2_hibnd.bin"
+  set +e
+  if [ -n "$QEMU" ]; then "$QEMU" "$W/w2_hibnd.bin"; else "$W/w2_hibnd.bin"; fi
+  hrc=$?
+  set -e
+  if [ "$hrc" -eq 0 ] && python3 - "$W/w2_hibnd.bin" << 'PYHIB'
+import sys
+b = open(sys.argv[1], "rb").read()
+# Must contain cmp [rbp-0x10], r11 (4c395df0) and add [rbp-0x10], 1 (488345f001), NOT add rsi, 1 right after movabs 0x7fffffffffffffff
+ok = bytes.fromhex("4c395df0") in b and bytes.fromhex("488345f001") in b
+bad = bytes.fromhex("49bbffffffffffffff7f4c39de") in b
+sys.exit(0 if (ok and not bad) else 1)
+PYHIB
+  then
+    pass=$((pass + 1))
+    echo "PASS w2_while_hi_bound_64bit exit=0 disasm_ok"
+  else
+    fail=$((fail + 1))
+    echo "FAIL w2_while_hi_bound_64bit rc=$hrc"
+  fi
+else
+  fail=$((fail + 1))
+  echo "FAIL w2_while_hi_bound_64bit compile_err"
+fi
+
+# Wave 2 CI regression: while bound 2147483648 (exact 2^31 boundary)
+w2_b31_src="target x86linux
+om2 stack256 oom
+fn h plen ulong to ulong
+nblk = div plen 64
+b = ulong 0
+s = ulong 0
+while lt b nblk bound 2147483648
+s = add s b
+b = add b 1
+end
+ret s
+end
+fn main to int
+if ne h 256 6
+ret 1
+end
+ret 0
+end"
+printf "%s\n" "$w2_b31_src" > "$W/w2_b31.om"
+if $RUN_OMC < "$W/w2_b31.om" > "$W/w2_b31.bin" 2>"$W/w2_b31.err"; then
+  chmod 755 "$W/w2_b31.bin"
+  set +e
+  if [ -n "$QEMU" ]; then "$QEMU" "$W/w2_b31.bin"; else "$W/w2_b31.bin"; fi
+  b31rc=$?
+  set -e
+  if [ "$b31rc" -eq 0 ] && python3 - "$W/w2_b31.bin" << 'PYB31'
+import sys
+b = open(sys.argv[1], "rb").read()
+ok = bytes.fromhex("41bb00000080") in b and bytes.fromhex("4c395df0") in b and bytes.fromhex("488345f001") in b
+sys.exit(0 if ok else 1)
+PYB31
+  then
+    pass=$((pass + 1))
+    echo "PASS w2_while_bound_2p31 exit=0 disasm_ok"
+  else
+    fail=$((fail + 1))
+    echo "FAIL w2_while_bound_2p31 rc=$b31rc"
+  fi
+else
+  fail=$((fail + 1))
+  echo "FAIL w2_while_bound_2p31 compile_err"
+fi
+
+# Wave 2 CI regression: omgc-x86_64 gpu/tile/nvfp4-gemm.omg.hex (5120 B, aba576c8...)
+if [ -x "$ROOT/seed/out/omgc-x86_64" ] && [ -f "$ROOT/gpu/tile/nvfp4-gemm.omg.hex" ]; then
+  set +e
+  if [ -n "$QEMU" ]; then "$QEMU" "$ROOT/seed/out/omgc-x86_64" "$ROOT/gpu/tile/nvfp4-gemm.omg.hex" > "$W/nvfp4.sass" 2> "$W/nvfp4.err"
+  else "$ROOT/seed/out/omgc-x86_64" "$ROOT/gpu/tile/nvfp4-gemm.omg.hex" > "$W/nvfp4.sass" 2> "$W/nvfp4.err"; fi
+  krc=$?
+  set -e
+  kbytes=$(wc -c < "$W/nvfp4.sass" | tr -d ' ')
+  ksha=$(sha256sum "$W/nvfp4.sass" | awk '{print $1}')
+  if [ "$krc" -eq 0 ] && [ "$kbytes" = "5120" ] && [ "$ksha" = "aba576c8146501ec3948ddb1d1be3986a023ff7ddc947158f5cf1d41738ab71b" ]; then
+    pass=$((pass + 1))
+    echo "PASS omgc_nvfp4_x86_64 bytes=$kbytes sha256=$ksha"
+  else
+    fail=$((fail + 1))
+    echo "FAIL omgc_nvfp4_x86_64 rc=$krc bytes=$kbytes sha256=$ksha"
+  fi
+fi
+
+# Wave 2 CI regression: 4 si/harness/examples/*.om + err03_unknown_name.om (rc=3)
+for lf in hello arrays contracts_ok contract_requires; do
+  if [ -f "$ROOT/si/harness/examples/${lf}.om" ]; then
+    if { printf 'target x86linux\n'; cat "$ROOT/si/harness/examples/${lf}.om"; } | $RUN_OMC > "$W/ex_${lf}" 2>"$W/ex_${lf}.err"; then
+      chmod 755 "$W/ex_${lf}"
+      set +e
+      if [ -n "$QEMU" ]; then "$QEMU" "$W/ex_${lf}" > /dev/null 2>&1; else "$W/ex_${lf}" > /dev/null 2>&1; fi
+      lrc=$?
+      set -e
+      # contract_requires intentionally traps non-zero (104/106) or exits 0 depending on example; match CI non-crash compile + run
+      if [ "$lf" = "contract_requires" ] || [ "$lrc" -eq 0 ]; then
+        pass=$((pass + 1))
+        echo "PASS ci_example_${lf} rc=$lrc"
+      else
+        fail=$((fail + 1))
+        echo "FAIL ci_example_${lf} rc=$lrc"
+      fi
+    else
+      fail=$((fail + 1))
+      echo "FAIL ci_example_${lf} compile_err"
+    fi
+  fi
+done
+if [ -f "$ROOT/si/harness/examples/err03_unknown_name.om" ]; then
+  set +e
+  { printf 'target x86linux\n'; cat "$ROOT/si/harness/examples/err03_unknown_name.om"; } | $RUN_OMC > "$W/ex_err03" 2>"$W/ex_err03.err"
+  erc=$?
+  set -e
+  if [ "$erc" -eq 3 ]; then
+    pass=$((pass + 1))
+    echo "PASS ci_example_err03_unknown_name rc=3"
+  else
+    fail=$((fail + 1))
+    echo "FAIL ci_example_err03_unknown_name rc=$erc"
+  fi
+fi
+
 echo "ASTRA_X86_FIXES_TEST pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
