@@ -1,0 +1,346 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note omega-forge-ci: tests/forge_ci_bench.om
+note Pure seeded OM-2 DGX Spark hardware benchmark (pin with taskset -c 8 on Cortex-X925 CPU 8).
+note Benchmarks realistic 16-module build + execpure test + SHA-256 attest pipeline:
+note   1. Cold Full Build (16 modules: compile + execpure + SHA-256 attest + ledger)
+note   2. Warm Full Cache Hit (16/16 OMEGA-MEMO cryptographic re-verify hits)
+note   3. Incremental 1-Module Change (15/16 OMEGA-MEMO hits + 1 dirty rebuild + full ledger verify)
+note   4. 4-Strand BFT Verified Release Build (4/4 honest, 3/4 Trojan attack quarantined, 2/4 fail-closed halt)
+
+global bm_cold_us ulong 1
+global bm_cold_comp_us ulong 1
+global bm_cold_run_us ulong 1
+global bm_warm_us ulong 1
+global bm_inc_us ulong 1
+global bm_inc_hits ulong 1
+global bm_inc_misses ulong 1
+global bm_verify_us ulong 1
+global bm_bft4_1_us ulong 1
+global bm_bft3_1_us ulong 1
+global bm_bfth_1_us ulong 1
+global bm_bft4_16_us ulong 1
+global bm_bft3_16_us ulong 1
+global bm_bft3_quar ulong 1
+global bm_bfth_rc ulong 1
+global bm_elf_bytes ulong 1
+
+text tb_hdr "=== OMEGA-FORGE-CI HARDWARE BENCHMARK (MEASURED_DGX_SPARK_GRACE_A64, CPU 8) ===\n"
+text tb_man16 "fixtures/om16/manifest.tsv"
+text tb_mod00 "fixtures/om16/mod00.om"
+text tb_mod07 "fixtures/om16/mod07.om"
+text tb_tr1 "./bin/omc-trojan"
+text tb_tr2 "./bin/omc-trojan-2"
+text tb_cache_base "/tmp/omfci-bench-cache"
+text tb_led_cold "/tmp/omfci-bench-cold.log"
+text tb_led_warm "/tmp/omfci-bench-warm.log"
+text tb_led_inc "/tmp/omfci-bench-inc.log"
+text tb_dirty_src "/tmp/omfci-bench-mod07-dirty.om"
+text tb_dirty_man "/tmp/omfci-bench-dirty.tsv"
+text tb_dirty_note "\nnote bench-incremental-change\n"
+text tb_bft_out "/tmp/omfci-bench-bft.bin"
+text tb_bft_att "/tmp/omfci-bench-bft.json"
+
+text tb_k0 "COLD_16_TOTAL_US="
+text tb_k1 "COLD_16_COMPILE_US="
+text tb_k2 "COLD_16_EXECPURE_US="
+text tb_k3 "WARM_16_MEMO_US="
+text tb_k4 "INC_1_DIRTY_TOTAL_US="
+text tb_k5 "INC_1_HITS="
+text tb_k6 "INC_1_MISSES="
+text tb_k7 "VERIFY_16_CHAIN_CACHE_US="
+text tb_k8 "BFT_4OF4_1MOD_US="
+text tb_k9 "BFT_3OF4_TROJAN_1MOD_US="
+text tb_k10 "BFT_3OF4_QUAR_STRAND="
+text tb_k11 "BFT_2OF4_HALT_1MOD_US="
+text tb_k12 "BFT_2OF4_HALT_RC="
+text tb_k13 "BFT_4OF4_16MOD_US="
+text tb_k14 "BFT_3OF4_TROJAN_16MOD_US="
+text tb_k15 "MOD15_ELF_BYTES="
+text tb_k16 "COLD_CHAIN_HEAD="
+
+fn bm_match_m07 pos ulong mlen ulong to bool
+if gt add pos len tb_mod07 mlen
+ret false
+end
+for j ulong len tb_mod07 bound 32
+if ne get fc_man_buf add pos j get tb_mod07 j
+ret false
+end
+end
+ret true
+end
+
+fn bm_write_dirty_src to bool
+io_set_src_text tb_mod07
+if not io_read_src_file
+ret false
+end
+fd = fopen tb_dirty_src ulong 0 len tb_dirty_src int 577 int 420
+if lt fd long 0
+ret false
+end
+sn = get fc_src_len 0
+w1 = write int fd fc_src_buf ulong 0 sn
+w2 = write int fd tb_dirty_note ulong 0 len tb_dirty_note
+x = fclose int fd
+if ne w1 long sn
+ret false
+end
+ret eq w2 long len tb_dirty_note
+end
+
+fn bm_prep_dirty_man to bool
+if not bm_write_dirty_src
+ret false
+end
+if not io_read_man_file tb_man16
+ret false
+end
+mlen = get fc_man_len 0
+io_log_reset
+pos = ulong 0
+while lt pos mlen bound 65536
+if bm_match_m07 pos mlen
+io_log_str tb_dirty_src
+pos = add pos len tb_mod07
+else
+io_log_byte get fc_man_buf pos
+pos = add pos ulong 1
+end
+end
+mfd = fopen tb_dirty_man ulong 0 len tb_dirty_man int 577 int 420
+if lt mfd long 0
+ret false
+end
+wm = io_flush int mfd
+xm = fclose int mfd
+ret ge wm long 0
+end
+
+fn bm_run_bft16 with_trojan bool to ulong
+if not io_read_man_file tb_man16
+ret ulong 0
+end
+bf_set_strand_text ulong 0 t_def_omc
+bf_set_strand_text ulong 1 t_def_omc
+bf_set_strand_text ulong 2 t_def_omc
+if with_trojan
+bf_set_strand_text ulong 3 tb_tr1
+else
+bf_set_strand_text ulong 3 t_def_omc
+end
+put fc_tmp_plen 0 ulong 0
+put fc_att_plen 0 ulong 0
+cr_ledger_reset
+t0 = long monons
+mlen = get fc_man_len 0
+pos = ulong 0
+while lt pos mlen bound 64
+ch = get fc_man_buf pos
+if eq ch uchar 10
+pos = add pos ulong 1
+continue
+end
+if eq ch uchar 35
+pos = mc_skip_line pos
+continue
+end
+pos = ulong mc_parse_man_field pos ulong 0
+pos = ulong mc_parse_man_field pos ulong 1
+pos = ulong mc_parse_man_field pos ulong 2
+if eq get fc_src_plen 0 ulong 0
+continue
+end
+rc = bf_run_quorum
+if ne rc long 0
+ret ulong 0
+end
+end
+dt = sub long monons t0
+if lt dt long 0
+dt = long 0
+end
+ret div ulong dt ulong 1000
+end
+
+fn bm_print_kv k view uchar * v ulong to void
+io_log_str k
+io_log_u64 v
+io_log_byte uchar 10
+end
+
+fn bm_set_pid_cache to void
+pid = ulong getpid
+p = ulong 0
+pn = len tb_cache_base
+for i ulong pn bound 64
+put fc_cache_dir p get tb_cache_base i
+p = add p ulong 1
+end
+put fc_cache_dir p uchar 45
+p = add p ulong 1
+tmp = new uchar 24 0
+k = ulong 0
+x = pid
+if eq x ulong 0
+put tmp 0 uchar 48
+k = ulong 1
+end
+while gt x ulong 0 bound 24
+d = rem x ulong 10
+put tmp k uchar add ulong 48 d
+x = div x ulong 10
+k = add k ulong 1
+end
+while gt k ulong 0 bound 24
+k = sub k ulong 1
+put fc_cache_dir p get tmp k
+p = add p ulong 1
+end
+put fc_cache_dlen 0 p
+end
+
+fn bm_step_1_2 to int
+bm_set_pid_cache
+io_set_led_text tb_led_cold
+if not io_read_man_file tb_man16
+ret int 2
+end
+if ne mc_build_manifest true long 0
+ret int 3
+end
+put bm_cold_us 0 div get fc_st_tot_ns 0 ulong 1000
+put bm_cold_comp_us 0 div get fc_st_comp_ns 0 ulong 1000
+put bm_cold_run_us 0 div get fc_st_run_ns 0 ulong 1000
+put bm_elf_bytes 0 get fc_bin_len 0
+for h ulong 64
+put fc_hex_b h get lg_head_hex h
+end
+io_set_led_text tb_led_warm
+if ne mc_build_manifest true long 0
+ret int 4
+end
+put bm_warm_us 0 div get fc_st_tot_ns 0 ulong 1000
+ret int 0
+end
+
+fn bm_step_3 to int
+if not bm_prep_dirty_man
+ret int 5
+end
+if not io_read_man_file tb_dirty_man
+ret int 6
+end
+io_set_led_text tb_led_inc
+t0 = long monons
+if ne mc_build_manifest true long 0
+ret int 7
+end
+tv0 = long monons
+if ne cr_ledger_verify_file true ulong 0
+ret int 8
+end
+tv1 = long monons
+dt_inc = sub tv1 t0
+if lt dt_inc long 0
+dt_inc = long 0
+end
+dt_ver = sub tv1 tv0
+if lt dt_ver long 0
+dt_ver = long 0
+end
+put bm_inc_us 0 div ulong dt_inc ulong 1000
+put bm_inc_hits 0 get fc_st_hits 0
+put bm_inc_misses 0 get fc_st_misses 0
+put bm_verify_us 0 div ulong dt_ver ulong 1000
+ret int 0
+end
+
+fn bm_step_4 to int
+io_set_src_text tb_mod00
+put fc_exp_len 0 ulong 0
+nbo = len tb_bft_out
+put fc_tmp_plen 0 nbo
+for i0 ulong nbo bound 64
+put fc_tmp_path i0 get tb_bft_out i0
+end
+io_set_att_text tb_bft_att
+bf_set_strand_text ulong 0 t_def_omc
+bf_set_strand_text ulong 1 t_def_omc
+bf_set_strand_text ulong 2 t_def_omc
+bf_set_strand_text ulong 3 t_def_omc
+cr_ledger_reset
+if ne bf_run_quorum long 0
+ret int 9
+end
+put bm_bft4_1_us 0 div get bf_tot_ns 0 ulong 1000
+bf_set_strand_text ulong 0 t_def_omc
+bf_set_strand_text ulong 1 t_def_omc
+bf_set_strand_text ulong 2 t_def_omc
+bf_set_strand_text ulong 3 tb_tr1
+cr_ledger_reset
+if ne bf_run_quorum long 0
+ret int 10
+end
+put bm_bft3_1_us 0 div get bf_tot_ns 0 ulong 1000
+put bm_bft3_quar 0 get bf_quar_idx 0
+bf_set_strand_text ulong 0 t_def_omc
+bf_set_strand_text ulong 1 t_def_omc
+bf_set_strand_text ulong 2 tb_tr1
+bf_set_strand_text ulong 3 tb_tr2
+cr_ledger_reset
+r2 = bf_run_quorum
+put bm_bfth_rc 0 ulong r2
+put bm_bfth_1_us 0 div get bf_tot_ns 0 ulong 1000
+xub = unlink tb_bft_out ulong 0 len tb_bft_out
+put bm_bft4_16_us 0 bm_run_bft16 false
+put bm_bft3_16_us 0 bm_run_bft16 true
+ret int 0
+end
+
+fn bm_print_report to void
+io_log_reset
+io_log_str tb_hdr
+bm_print_kv tb_k0 get bm_cold_us 0
+bm_print_kv tb_k1 get bm_cold_comp_us 0
+bm_print_kv tb_k2 get bm_cold_run_us 0
+bm_print_kv tb_k3 get bm_warm_us 0
+bm_print_kv tb_k4 get bm_inc_us 0
+bm_print_kv tb_k5 get bm_inc_hits 0
+bm_print_kv tb_k6 get bm_inc_misses 0
+bm_print_kv tb_k7 get bm_verify_us 0
+bm_print_kv tb_k8 get bm_bft4_1_us 0
+bm_print_kv tb_k9 get bm_bft3_1_us 0
+bm_print_kv tb_k10 get bm_bft3_quar 0
+bm_print_kv tb_k11 get bm_bfth_1_us 0
+bm_print_kv tb_k12 get bm_bfth_rc 0
+bm_print_kv tb_k13 get bm_bft4_16_us 0
+bm_print_kv tb_k14 get bm_bft3_16_us 0
+bm_print_kv tb_k15 get bm_elf_bytes 0
+io_log_str tb_k16
+for hh ulong 64
+io_log_byte get fc_hex_b hh
+end
+io_log_byte uchar 10
+fw = io_flush int 1
+end
+
+fn main to int
+put fc_seq 0 ulong 1
+put fc_comp_ready 0 ulong 0
+io_set_omc_text t_def_omc
+rc = bm_step_1_2
+if ne rc int 0
+ret rc
+end
+rc = bm_step_3
+if ne rc int 0
+ret rc
+end
+rc = bm_step_4
+if ne rc int 0
+ret rc
+end
+bm_print_report
+ret int 0
+end

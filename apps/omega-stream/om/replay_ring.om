@@ -1,0 +1,214 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/replay_ring.om: Pure seeded OM-2 Fixed-Slot Zero-Heap Circular Replay Ring
+note ("instant last-60s clip") + deterministic FLV & MPEG-TS 188-byte packet framers.
+note Compose after om/stream_unit.om (provides om2 directive).
+note Zero allocator pauses, zero GC, zero dropped incoming frames under wraparound.
+
+const RR_SLOTS ulong 64
+const RR_RING_BYTES ulong 262144
+
+note Slot metadata table: 64 slots x 6 ulongs = 384 ulongs
+note   [slot*6 + 0] seq_id
+note   [slot*6 + 1] pts_ms
+note   [slot*6 + 2] byte_off
+note   [slot*6 + 3] byte_len
+note   [slot*6 + 4] is_keyframe (1=IDR, 0=P/B)
+note   [slot*6 + 5] codec_id (7=H.264/AVC, 12=HEVC, 13=AV1)
+global rr_meta ulong 384
+global rr_data uchar 262144
+note rr_ctrl[0..7]:
+note   [0] write_idx    [1] count        [2] seq_next     [3] data_cursor
+note   [4] overwrites   [5] total_bytes  [6] dropped      [7] ts_cc (0..15)
+global rr_ctrl ulong 8
+
+fn rr_init to void
+for i ulong 8
+put rr_ctrl i 0
+end
+for i ulong 384
+put rr_meta i 0
+end
+end
+
+note O(1) zero-heap replay push. Overwrites oldest slot on wrap; never drops or blocks.
+note meta_in[0..2]: [0] pts_ms, [1] is_keyframe, [2] codec_id
+note Returns assigned sequence ID.
+fn rr_push payload view uchar * meta_in view ulong 3 to ulong
+plen = len payload
+if or eq plen 0 gt plen 4096
+trap 9
+end
+st = new ulong 6 0
+put st 0 get rr_ctrl 0
+put st 1 get rr_ctrl 1
+put st 2 get rr_ctrl 2
+put st 3 get rr_ctrl 3
+if gt add get st 3 plen RR_RING_BYTES
+put st 3 0
+end
+for i ulong plen bound 4096
+put rr_data add get st 3 i get payload i
+end
+base = mul get st 0 6
+put rr_meta base get st 2
+put rr_meta add base 1 get meta_in 0
+put rr_meta add base 2 get st 3
+put rr_meta add base 3 plen
+put rr_meta add base 4 get meta_in 1
+put rr_meta add base 5 get meta_in 2
+put rr_ctrl 0 rem add get st 0 1 RR_SLOTS
+if lt get st 1 RR_SLOTS
+put rr_ctrl 1 add get st 1 1
+else
+put rr_ctrl 4 add get rr_ctrl 4 1
+end
+put rr_ctrl 2 add get st 2 1
+put rr_ctrl 3 add get st 3 plen
+put rr_ctrl 5 add get rr_ctrl 5 plen
+ret get st 2
+end
+
+note Locate oldest IDR keyframe within last window_ms and return clip bounds in out_clip[0..3]:
+note   [0] found (1/0)  [1] first_slot  [2] frame_count  [3] total_bytes
+fn rr_extract_gop_clip window_ms ulong out_clip edit ulong 4 to ulong
+cnt = get rr_ctrl 1
+if eq cnt 0
+put out_clip 0 0
+put out_clip 1 0
+put out_clip 2 0
+put out_clip 3 0
+ret 0
+end
+st = new ulong 8 0
+note st[0]=newest_slot, st[1]=newest_pts, st[2]=min_pts, st[3]=oldest_slot
+put st 0 rem sub add get rr_ctrl 0 RR_SLOTS 1 RR_SLOTS
+put st 1 get rr_meta add mul get st 0 6 1
+put st 2 0
+if gt get st 1 window_ms
+put st 2 sub get st 1 window_ms
+end
+put st 3 0
+if eq cnt RR_SLOTS
+put st 3 get rr_ctrl 0
+end
+put st 4 0
+put st 5 0
+put st 6 0
+put st 7 0
+for step ulong cnt bound 64
+sl = rem add get st 3 step RR_SLOTS
+b = mul sl 6
+pts = get rr_meta add b 1
+kf = get rr_meta add b 4
+if eq get st 4 0
+if and ge pts get st 2 eq kf 1
+put st 4 1
+put st 5 sl
+put st 6 1
+put st 7 get rr_meta add b 3
+end
+else
+put st 6 add get st 6 1
+put st 7 add get st 7 get rr_meta add b 3
+end
+end
+put out_clip 0 get st 4
+put out_clip 1 get st 5
+put out_clip 2 get st 6
+put out_clip 3 get st 7
+ret get st 6
+end
+
+note Deterministic FLV Video Tag Header Framer (20 bytes: 11B tag hdr + 5B AVC/HEVC hdr + 4B PrevTagSize).
+note cfg[0..3]: [0] payload_len, [1] pts_ms, [2] is_keyframe (1/0), [3] codec_id (7=AVC, 12=HEVC)
+note Returns total FLV tag length (11 + 5 + payload_len).
+fn rr_frame_flv_tag cfg view ulong 4 out_hdr edit uchar 20 to ulong
+plen = get cfg 0
+pts = get cfg 1
+kf = get cfg 2
+cid = get cfg 3
+dsize = add plen 5
+tag_total = add 11 dsize
+note Byte 0: TagType = 9 (Video)
+put out_hdr 0 uchar 9
+note Bytes 1..3: 24-bit big-endian DataSize
+put out_hdr 1 uchar and shr dsize 16 255
+put out_hdr 2 uchar and shr dsize 8 255
+put out_hdr 3 uchar and dsize 255
+note Bytes 4..6: 24-bit Timestamp, Byte 7: TimestampExtended (upper 8 bits)
+put out_hdr 4 uchar and shr pts 16 255
+put out_hdr 5 uchar and shr pts 8 255
+put out_hdr 6 uchar and pts 255
+put out_hdr 7 uchar and shr pts 24 255
+note Bytes 8..10: StreamID = 0
+put out_hdr 8 uchar 0
+put out_hdr 9 uchar 0
+put out_hdr 10 uchar 0
+note Byte 11: FrameType (1=keyframe, 2=inter) << 4 | CodecID
+ft = ulong 2
+if ne kf 0
+ft = 1
+end
+put out_hdr 11 uchar or shl ft 4 and cid 15
+note Byte 12: AVCPacketType = 1 (NALU), Bytes 13..15: CompositionTime = 0
+put out_hdr 12 uchar 1
+put out_hdr 13 uchar 0
+put out_hdr 14 uchar 0
+put out_hdr 15 uchar 0
+note Bytes 16..19: 32-bit big-endian PreviousTagSize (= tag_total)
+put out_hdr 16 uchar and shr tag_total 24 255
+put out_hdr 17 uchar and shr tag_total 16 255
+put out_hdr 18 uchar and shr tag_total 8 255
+put out_hdr 19 uchar and tag_total 255
+ret tag_total
+end
+
+note Deterministic MPEG-TS 188-byte Packet Framer (sync=0x47, PID, PUSI, PCR adaptation field, payload).
+note cfg[0..3]: [0] pid (13-bit), [1] pusi (0/1), [2] has_pcr (0/1), [3] pcr_base_90k
+note Returns bytes of payload packed into this 188-byte TS packet.
+fn rr_frame_mpegts_pkt payload view uchar * cfg view ulong 4 pkt edit uchar 188 to ulong
+pid = and get cfg 0 8191
+pusi = and get cfg 1 1
+has_pcr = and get cfg 2 1
+pcr = get cfg 3
+cc = and get rr_ctrl 7 15
+put rr_ctrl 7 and add cc 1 15
+for i ulong 188
+put pkt i uchar 255
+end
+note Byte 0: MPEG-TS Sync byte 0x47 (71)
+put pkt 0 uchar 71
+note Byte 1: TEI=0 | PUSI<<6 | Priority=0 | PID[12:8]
+put pkt 1 uchar or shl pusi 6 and shr pid 8 31
+note Byte 2: PID[7:0]
+put pkt 2 uchar and pid 255
+off = ulong 4
+if ne has_pcr 0
+note Byte 3: adaptation + payload (0x30) | cc
+put pkt 3 uchar or 48 cc
+note Adaptation field length = 7 (1 flags byte + 6 PCR bytes)
+put pkt 4 uchar 7
+note Flags: PCR_flag = 0x10 (16)
+put pkt 5 uchar 16
+note 33-bit PCR base + 6 reserved bits + 9-bit PCR ext (=0)
+put pkt 6 uchar and shr pcr 25 255
+put pkt 7 uchar and shr pcr 17 255
+put pkt 8 uchar and shr pcr 9 255
+put pkt 9 uchar and shr pcr 1 255
+put pkt 10 uchar or shl and pcr 1 7 126
+put pkt 11 uchar 0
+off = 12
+else
+note Byte 3: payload only (0x10) | cc
+put pkt 3 uchar or 16 cc
+end
+cap = sub 188 off
+copy_n = len payload
+if gt copy_n cap
+copy_n = cap
+end
+for j ulong copy_n bound 184
+put pkt add off j get payload j
+end
+ret copy_n
+end

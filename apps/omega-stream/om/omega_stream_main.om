@@ -1,0 +1,693 @@
+note SPDX-License-Identifier: LicenseRef-SRCL-1.3
+note om/omega_stream_main.om: Unified standalone CLI for omega-stream.
+note Compose after: om/stream_unit.om (stripped of export), om/render_fast.om,
+note om/bitrate_opt.om, om/replay_ring.om, om/streamer_sched.om.
+note Subcommands: probe | plan | render-plan | replay-test | bench-nv12 | bitrate-check | gate
+
+global cli_obuf uchar 32768
+global cli_olen ulong 1
+global cli_arg uchar 64
+global cli_proc uchar 65536
+
+text t_nl "\n"
+text t_sp " "
+text t_banner "=== OMEGA-STREAM: ZERO-BLOAT VIDEO RENDERING & STREAMING OPTIMIZER ===\n"
+text t_usage "usage: omega-stream <probe|plan|render-plan|replay-test|bench-nv12|bitrate-check|gate>\n"
+text t_cpuinfo "/proc/cpuinfo"
+text t_proc_key "processor"
+text t_probe_hdr "[probe] host_logical_cpus="
+text t_probe_zc " zero_copy_strict_ok="
+text t_probe_bounce " pcie_bounce_refused="
+text t_plan_hdr "[plan] platform mastering profiles (YouTube / Twitch):\n"
+text t_p0 "  YT_4K60_SDR        3840x2160@60  8-bit BT.709  target="
+text t_p1 "  YT_4K60_HDR10      3840x2160@60 10-bit BT.2020 target="
+text t_p2 "  YT_1440P60_UPSCALE 2560x1440@60  8-bit BT.709  target="
+text t_p3 "  YT_1080P60_SDR     1920x1080@60  8-bit BT.709  target="
+text t_p4 "  TWITCH_ENHANCED    1920x1080@60  8-bit BT.709  target="
+text t_p5 "  YT_LIVE_4K60       3840x2160@60  8-bit BT.709  target="
+text t_kbps " kbps gop="
+text t_bpp " bpp_x10000="
+text t_topo_hdr "[plan] CPU topology isolation (disjoint game vs encoder cores):\n"
+text t_t0 "  AMD_RYZEN_X3D      game_mask=0x"
+text t_t1 "  INTEL_HYBRID       game_mask=0x"
+text t_t2 "  STEAM_DECK_APU     game_mask=0x"
+text t_t3 "  WORKSTATION_SPARK  game_mask=0x"
+text t_encm " enc_mask=0x"
+text t_pwr " bg_mw="
+text t_ram " bg_mb="
+text t_disj " disjoint="
+text t_vram_ok "[plan] VRAM admission (12GB GPU, 8GB game, 512MB enc, 256MB overlay): verdict="
+text t_vram_hd " headroom_mb="
+text t_rp_hdr "[render-plan] parallel closed-GOP scene-cut dispatch:\n"
+text t_rp_row "  engines="
+text t_rp_chk " chunks="
+text t_rp_ms " makespan_frames="
+text t_rp_spd " speedup_x1000="
+text t_rp_cc " zero_reenc_concat="
+text t_rp_sc " scene_cuts_aligned="
+text t_rr_hdr "[replay-test] zero-heap 64-slot circular ring + FLV/MPEG-TS framers:\n"
+text t_rr_line "  pushed=96 overwrites="
+text t_rr_clip " gop_clip_frames="
+text t_rr_bytes " clip_bytes="
+text t_rr_flv " flv_tag_bytes="
+text t_rr_ts " mpegts_sync=0x"
+text t_bn_hdr "[bench-nv12] native fixed-point tiled RGBA8->NV12(BT.709) & RGBA8->P010(BT.2020):\n"
+text t_bn_nv "  NV12_BT709  320x180 x200 frames: elapsed_us="
+text t_bn_p0 "  P010_BT2020 320x180 x200 frames: elapsed_us="
+text t_bn_mp " mpix_per_sec="
+text t_bn_cs " csum="
+text t_bc_hdr "[bitrate-check] 16x16 AQ + Arboris lookahead + strict VBV/HRD + MSE/PSNR:\n"
+text t_bc_aq "  aq_complexity_pm="
+text t_bc_dq " dark_flat_qp_delta_neg="
+text t_bc_ar "  arboris_rec_kbps="
+text t_bc_kf " scene_cut_kf="
+text t_bc_vbv "  vbv_hrd_verdict="
+text t_bc_neg " neg_underflow_code="
+text t_bc_neg2 " neg_bad_budget_code="
+text t_bc_psnr "  psnr_lossless_cdb="
+text t_bc_psnr2 " psnr_noisy_cdb="
+text t_bc_mse " mse_x100="
+text t_ab_hdr "[ab-compare] paired stream-while-gaming frametime (OBS baseline vs omega-stream):\n"
+text t_ab_ln "  base_p99_us="
+text t_ab_opt " opt_p99_us="
+text t_ab_gn " p99_gain_pm="
+text t_ab_ok " verdict="
+text t_pass "OMEGA-STREAM CLI GATE PASS\n"
+text t_fail "OMEGA-STREAM CLI GATE FAIL\n"
+text t_cmd_probe "probe"
+text t_cmd_plan "plan"
+text t_cmd_rplan "render-plan"
+text t_cmd_rtest "replay-test"
+text t_cmd_bench "bench-nv12"
+text t_cmd_bchk "bitrate-check"
+text t_cmd_gate "gate"
+text t_hex "0123456789abcdef"
+
+fn cli_flush to void
+n = get cli_olen 0
+o = ulong 0
+while lt o n bound 32768
+w = write 1 cli_obuf o sub n o
+if le w 0
+break
+end
+o = add o ulong w
+end
+put cli_olen 0 0
+end
+
+fn cli_putc b uchar to void
+n = get cli_olen 0
+if ge n 32700
+cli_flush
+n = 0
+end
+put cli_obuf n b
+put cli_olen 0 add n 1
+end
+
+fn cli_puts s view uchar * to void
+n = len s
+for i ulong n bound 4096
+cli_putc get s i
+end
+end
+
+fn cli_putu v ulong to void
+if eq v 0
+cli_putc uchar 48
+ret
+end
+d = new uchar 24 0
+k = ulong 0
+x = v
+while gt x 0 bound 24
+put d k uchar add rem x 10 48
+x = div x 10
+k = add k 1
+end
+while gt k 0 bound 24
+k = sub k 1
+cli_putc get d k
+end
+end
+
+fn cli_puthex v ulong to void
+if eq v 0
+cli_putc uchar 48
+ret
+end
+d = new uchar 20 0
+k = ulong 0
+x = v
+while gt x 0 bound 20
+put d k get t_hex and x 15
+x = shr x 4
+k = add k 1
+end
+while gt k 0 bound 20
+k = sub k 1
+cli_putc get d k
+end
+end
+
+fn cli_eq_arg n ulong pat view uchar * to ulong
+if ne n len pat
+ret 0
+end
+for i ulong n bound 64
+if ne get cli_arg i get pat i
+ret 0
+end
+end
+ret 1
+end
+
+fn cli_match_proc pos ulong to ulong
+for j ulong len t_proc_key
+if ne get cli_proc add pos j get t_proc_key j
+ret 0
+end
+end
+ret 1
+end
+
+fn cli_count_cpus to ulong
+fd = fopen t_cpuinfo 0 len t_cpuinfo 0 0
+if lt fd 0
+ret 1
+end
+tot = ulong 0
+k = read int fd cli_proc 0 65535
+while gt k 0 bound 16
+tot = add tot ulong k
+if ge tot 65535
+break
+end
+k = read int fd cli_proc tot sub 65535 tot
+end
+if lt fclose int fd 0
+ret 1
+end
+cnt = ulong 0
+i = ulong 0
+while lt add i len t_proc_key tot bound 65536
+is_bol = ulong 0
+if eq i 0
+is_bol = 1
+else
+if eq get cli_proc sub i 1 10
+is_bol = 1
+end
+end
+if eq is_bol 1
+if eq cli_match_proc i 1
+cnt = add cnt 1
+end
+end
+i = add i 1
+end
+if eq cnt 0
+ret 1
+end
+ret cnt
+end
+
+fn cli_do_probe to ulong
+cpus = cli_count_cpus
+zc_ok = rf_verify_zero_copy 7 1
+zc_bounce = rf_verify_zero_copy 15 1
+cli_puts t_probe_hdr
+cli_putu cpus
+cli_puts t_probe_zc
+cli_putu zc_ok
+cli_puts t_probe_bounce
+cli_putu zc_bounce
+cli_puts t_nl
+cli_flush
+if and eq zc_ok 0 eq zc_bounce 1
+ret 0
+end
+ret 1
+end
+
+fn cli_print_prof lbl view uchar * pid ulong to void
+pr = new ulong 12 0
+tk = bo_get_profile pid edit pr
+cli_puts lbl
+cli_putu tk
+cli_puts t_kbps
+cli_putu get pr 7
+cli_puts t_bpp
+cli_putu get pr 11
+cli_puts t_nl
+end
+
+fn cli_print_topo lbl view uchar * tid ulong to ulong
+tp = new ulong 8 0
+ok = ss_plan_topology tid edit tp
+cli_puts lbl
+cli_puthex get tp 1
+cli_puts t_encm
+cli_puthex get tp 2
+cli_puts t_pwr
+cli_putu get tp 3
+cli_puts t_ram
+cli_putu get tp 4
+cli_puts t_disj
+cli_putu ok
+cli_puts t_nl
+ret ok
+end
+
+fn cli_do_plan to ulong
+cli_puts t_plan_hdr
+cli_print_prof t_p0 0
+cli_print_prof t_p1 1
+cli_print_prof t_p2 2
+cli_print_prof t_p3 3
+cli_print_prof t_p4 4
+cli_print_prof t_p5 5
+cli_puts t_topo_hdr
+ok = ulong 1
+if ne cli_print_topo t_t0 0 1
+ok = 0
+end
+if ne cli_print_topo t_t1 1 1
+ok = 0
+end
+if ne cli_print_topo t_t2 2 1
+ok = 0
+end
+if ne cli_print_topo t_t3 3 1
+ok = 0
+end
+vrep = new uint 8 0
+vv = stream_vram_admit 12288 8192 512 256 0 edit vrep
+cli_puts t_vram_ok
+cli_putu vv
+cli_puts t_vram_hd
+cli_putu ulong get vrep 4
+cli_puts t_nl
+cli_flush
+if and eq ok 1 eq vv 0
+ret 0
+end
+ret 1
+end
+
+fn cli_do_render_plan to ulong
+note 60-second YouTube 4K60 timeline = 3600 frames, GOP=30 (fps/2), synthetic scene cuts every ~150..210 frames.
+cuts = new uchar 3600 0
+put cuts 150 uchar 1
+put cuts 360 uchar 1
+put cuts 540 uchar 1
+put cuts 780 uchar 1
+put cuts 990 uchar 1
+put cuts 1200 uchar 1
+put cuts 1440 uchar 1
+put cuts 1650 uchar 1
+put cuts 1890 uchar 1
+put cuts 2130 uchar 1
+put cuts 2340 uchar 1
+put cuts 2580 uchar 1
+put cuts 2820 uchar 1
+put cuts 3060 uchar 1
+put cuts 3300 uchar 1
+cli_puts t_rp_hdr
+ok = ulong 1
+for e ulong 3
+eng = shl ulong 1 e
+nc = rf_split_and_dispatch view cuts 3600 30 eng
+cli_puts t_rp_row
+cli_putu eng
+cli_puts t_rp_chk
+cli_putu nc
+cli_puts t_rp_ms
+cli_putu get rf_stats 3
+cli_puts t_rp_spd
+cli_putu get rf_stats 5
+cli_puts t_rp_cc
+cli_putu get rf_stats 6
+cli_puts t_rp_sc
+cli_putu get rf_stats 7
+cli_puts t_nl
+if ne get rf_stats 6 1
+ok = 0
+end
+if eq eng 4
+if lt get rf_stats 5 3500
+ok = 0
+end
+end
+end
+cli_flush
+if eq ok 1
+ret 0
+end
+ret 1
+end
+
+fn cli_do_replay_test to ulong
+rr_init
+pkt_in = new uchar 256 0
+for i ulong 256
+put pkt_in i uchar and add mul i 7 13 255
+end
+meta = new ulong 3 0
+for f ulong 96
+put meta 0 mul f 1000
+kf = ulong 0
+if eq rem f 10 0
+kf = 1
+end
+put meta 1 kf
+put meta 2 7
+if ne rr_push view pkt_in view meta f
+ret 1
+end
+end
+res = new ulong 6 0
+clip = new ulong 4 0
+put res 0 rr_extract_gop_clip 30000 edit clip
+fcfg = new ulong 4 0
+put fcfg 0 256
+put fcfg 1 60000
+put fcfg 2 1
+put fcfg 3 7
+fhdr = new uchar 20 0
+put res 1 rr_frame_flv_tag view fcfg edit fhdr
+put fcfg 0 256
+put fcfg 1 1
+put fcfg 2 1
+put fcfg 3 5400000
+tsp = new uchar 188 0
+put res 2 rr_frame_mpegts_pkt view pkt_in view fcfg edit tsp
+cli_puts t_rr_hdr
+cli_puts t_rr_line
+cli_putu get rr_ctrl 4
+cli_puts t_rr_clip
+cli_putu get res 0
+cli_puts t_rr_bytes
+cli_putu get clip 3
+cli_puts t_rr_flv
+cli_putu get res 1
+cli_puts t_rr_ts
+cli_puthex ulong get tsp 0
+cli_puts t_nl
+cli_flush
+if ne get rr_ctrl 4 32
+ret 1
+end
+if eq get res 0 0
+ret 1
+end
+if ne get res 1 272
+ret 1
+end
+if ne get fhdr 0 9
+ret 1
+end
+if ne get tsp 0 71
+ret 1
+end
+if ne get res 2 176
+ret 1
+end
+ret 0
+end
+
+fn cli_do_bench_nv12 to ulong
+rgba = new uchar 230400 0
+nv12 = new uchar 86400 0
+p010 = new ushort 86400 0
+for i ulong 57600
+p = shl i 2
+put rgba p uchar and i 255
+put rgba add p 1 uchar and shr i 3 255
+put rgba add p 2 uchar and mul i 5 255
+put rgba add p 3 uchar 255
+end
+cli_puts t_bn_hdr
+st = new ulong 8 0
+put st 0 ulong monons
+for it ulong 200
+wb = stream_rgba_to_nv12_bt709 view rgba edit nv12 320 180
+put st 1 add get st 1 add wb ulong get nv12 rem it 86400
+end
+put st 2 div sub ulong monons get st 0 1000
+if eq get st 2 0
+put st 2 1
+end
+cli_puts t_bn_nv
+cli_putu get st 2
+cli_puts t_bn_mp
+cli_putu div 11520000 get st 2
+cli_puts t_bn_cs
+cli_putu get st 1
+cli_puts t_nl
+put st 3 ulong monons
+for it ulong 200
+we = stream_rgba_to_p010_bt2020 view rgba edit p010 320 180
+put st 4 add get st 4 add we ulong get p010 rem it 86400
+end
+put st 5 div sub ulong monons get st 3 1000
+if eq get st 5 0
+put st 5 1
+end
+cli_puts t_bn_p0
+cli_putu get st 5
+cli_puts t_bn_mp
+cli_putu div 11520000 get st 5
+cli_puts t_bn_cs
+cli_putu get st 4
+cli_puts t_nl
+cli_flush
+if or eq get st 1 0 eq get st 4 0
+ret 1
+end
+ret 0
+end
+
+fn cli_fill_y_pair y0 edit uchar * y1 edit uchar * noisy ulong to void
+for y ulong 176
+for x ulong 320
+idx = add mul y 320 x
+if lt y 88
+put y0 idx uchar 24
+put y1 idx uchar 24
+else
+v = and xor mul x 37 mul y 73 255
+put y0 idx uchar v
+if ne noisy 0
+put y1 idx uchar add and v 252 2
+else
+put y1 idx uchar v
+end
+end
+end
+end
+end
+
+fn cli_do_bitrate_check to ulong
+y0 = new uchar 56320 0
+y1 = new uchar 56320 0
+aq = new byte 220 0
+fbits = new ulong 120 0
+cli_fill_y_pair edit y0 edit y1 0
+r = new ulong 12 0
+put r 0 stream_aq_spatial_variance view y0 edit aq 320 176
+if lt get aq 0 byte 0
+put r 1 1
+end
+m0 = new uint 8 0
+put r 8 stream_psnr_mse_receipt view y0 view y1 56320 edit m0
+cli_fill_y_pair edit y0 edit y1 1
+put r 9 stream_psnr_mse_receipt view y0 view y1 56320 edit m0
+put r 10 ulong get m0 0
+astate = new uint 8 0
+aplan = new uint 8 0
+put r 2 stream_arboris_bitrate edit astate edit aplan 200 100 68000
+put r 3 stream_arboris_bitrate edit astate edit aplan 850 820 68000
+put r 4 ulong get aplan 3
+for i ulong 120
+put fbits i 133000
+end
+vcfg = new ulong 4 0
+put vcfg 0 120
+put vcfg 1 60
+put vcfg 2 8000
+put vcfg 3 8000
+vout = new ulong 6 0
+put r 5 bo_verify_vbv_hrd view fbits view vcfg edit vout
+put fbits 10 15000000
+put r 6 bo_verify_vbv_hrd view fbits view vcfg edit vout
+put vcfg 2 100
+put r 7 bo_verify_vbv_hrd view fbits view vcfg edit vout
+cli_puts t_bc_hdr
+cli_puts t_bc_aq
+cli_putu get r 0
+cli_puts t_bc_dq
+cli_putu get r 1
+cli_puts t_nl
+cli_puts t_bc_ar
+cli_putu get r 3
+cli_puts t_bc_kf
+cli_putu get r 4
+cli_puts t_nl
+cli_puts t_bc_vbv
+cli_putu get r 5
+cli_puts t_bc_neg
+cli_putu get r 6
+cli_puts t_bc_neg2
+cli_putu get r 7
+cli_puts t_nl
+cli_puts t_bc_psnr
+cli_putu get r 8
+cli_puts t_bc_psnr2
+cli_putu get r 9
+cli_puts t_bc_mse
+cli_putu get r 10
+cli_puts t_nl
+cli_flush
+if ne get r 1 1
+ret 1
+end
+if eq get r 2 0
+ret 1
+end
+if ne get r 4 1
+ret 1
+end
+if ne get r 5 0
+ret 1
+end
+if ne get r 6 1
+ret 1
+end
+if ne get r 7 2
+ret 1
+end
+if ne get r 8 9999
+ret 1
+end
+if lt get r 9 3500
+ret 1
+end
+ret 0
+end
+
+fn cli_do_ab_compare to ulong
+base = new ulong 100 0
+opt = new ulong 100 0
+for i ulong 100
+put base i add 16600 mul rem i 10 120
+if ge i 95
+put base i add 28500 mul sub i 95 900
+end
+put opt i add 16550 mul rem i 10 25
+if ge i 95
+put opt i add 16900 mul sub i 95 60
+end
+end
+dcfg = new ulong 2 0
+put dcfg 0 14
+put dcfg 1 0
+ocmp = new ulong 8 0
+v = ss_ab_compare view base view opt view dcfg edit ocmp
+cli_puts t_ab_hdr
+cli_puts t_ab_ln
+cli_putu get ocmp 1
+cli_puts t_ab_opt
+cli_putu get ocmp 4
+cli_puts t_ab_gn
+cli_putu get ocmp 6
+cli_puts t_ab_ok
+cli_putu v
+cli_puts t_nl
+cli_flush
+if eq v 1
+ret 0
+end
+ret 1
+end
+
+fn cli_do_gate to ulong
+if ne cli_do_probe 0
+cli_puts t_fail
+cli_flush
+ret 1
+end
+if ne cli_do_plan 0
+cli_puts t_fail
+cli_flush
+ret 1
+end
+if ne cli_do_render_plan 0
+cli_puts t_fail
+cli_flush
+ret 1
+end
+if ne cli_do_replay_test 0
+cli_puts t_fail
+cli_flush
+ret 1
+end
+if ne cli_do_bench_nv12 0
+cli_puts t_fail
+cli_flush
+ret 1
+end
+if ne cli_do_bitrate_check 0
+cli_puts t_fail
+cli_flush
+ret 1
+end
+if ne cli_do_ab_compare 0
+cli_puts t_fail
+cli_flush
+ret 1
+end
+cli_puts t_pass
+cli_flush
+ret 0
+end
+
+fn main to int
+cli_puts t_banner
+cli_flush
+if lt argcnt 2
+cli_puts t_usage
+cli_flush
+ret 0
+end
+al = argread 1 cli_arg 0 64
+if lt al 0
+ret 1
+end
+n = ulong al
+if eq cli_eq_arg n t_cmd_probe 1
+ret int cli_do_probe
+end
+if eq cli_eq_arg n t_cmd_plan 1
+ret int cli_do_plan
+end
+if eq cli_eq_arg n t_cmd_rplan 1
+ret int cli_do_render_plan
+end
+if eq cli_eq_arg n t_cmd_rtest 1
+ret int cli_do_replay_test
+end
+if eq cli_eq_arg n t_cmd_bench 1
+ret int cli_do_bench_nv12
+end
+if eq cli_eq_arg n t_cmd_bchk 1
+ret int cli_do_bitrate_check
+end
+if eq cli_eq_arg n t_cmd_gate 1
+ret int cli_do_gate
+end
+cli_puts t_usage
+cli_flush
+ret 2
+end
