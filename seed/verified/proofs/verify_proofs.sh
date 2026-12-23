@@ -16,7 +16,6 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
 PROOFS_DIR="$ROOT/seed/verified/proofs"
 SLABS_DIR="${PROOFS_SLABS_DIR:-$ROOT/build/verified/proofs}"
 SLABS_TSV="$PROOFS_DIR/SLABS.tsv"
-WORK_DIR="$ROOT/build/verified/proofs_check"
 
 STORE="${EVIDENTIA_STORE:-$ROOT/build/verified/prover/bin/evidentia_store}"
 if [ -n "${EVIDENTIA_KERNEL:-}" ]; then
@@ -30,7 +29,7 @@ fi
 # Pinned canonical OMEV02 Merkle roots of Phase 2 (01..11) and full 18-module chain (01..18) + SLABS.tsv SHA-256
 PINNED_ROOT_11="88eb08f88a6ef41c6527114a9828e5459563f50c6d68b5722e4fef7b71d569f5"
 PINNED_ROOT_18="3e63d3b3cd7d100f694f1962694e20ba92ffda7430080b495034d361f18f1c77"
-PINNED_SLABS_TSV_SHA256="2c905f5c31379fb1a3bcf2372d69ec1115810a671110c7be1440a2831bb6ebe5"
+PINNED_SLABS_TSV_SHA256="5a1304e6be236d555e8b48761800a58fe62a0daaede707aaa1a396ae3e4343fa"
 
 UPDATE=0
 if [ "${1:-}" = "--update" ]; then
@@ -71,8 +70,8 @@ for f in "$PROOFS_DIR"/*.evp; do
 done
 
 mkdir -p "$SLABS_DIR"
-rm -rf "$WORK_DIR"
-mkdir -p "$WORK_DIR"
+# Independent invocations must never delete another verifier's work.
+WORK_DIR="$(mktemp -d "$SLABS_DIR/.check.XXXXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 echo "=== Evidentia OMEV02 Verified Compiler Proof Suite (18-Module Chain) ==="
@@ -94,8 +93,8 @@ fi
 # 2. Positive chain: 01 -> 02 -> ... -> 18 (zero axioms, zero open goals)
 if [ "$UPDATE" -eq 1 ]; then
   UPDATE_TSV="$WORK_DIR/SLABS.tsv.new"
-  cat > "$UPDATE_TSV" <<'EOF'
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+  sed -n '2,3p' "$0" > "$UPDATE_TSV"
+  cat >> "$UPDATE_TSV" <<'EOF'
 # Pure-text pin manifest for the 18 chained zero-axiom Evidentia OMEV02 proof slabs.
 # Binary .omev2 slabs (~250 MiB total) are NOT committed to git (Interplane patch intake
 # rejects binary patches); sh seed/verified/proofs/verify_proofs.sh builds them
