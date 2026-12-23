@@ -1054,8 +1054,8 @@ for lf in hello arrays contracts_ok contract_requires; do
       if [ -n "$QEMU" ]; then "$QEMU" "$W/ex_${lf}" > /dev/null 2>&1; else "$W/ex_${lf}" > /dev/null 2>&1; fi
       lrc=$?
       set -e
-      # contract_requires intentionally traps non-zero (104/106) or exits 0 depending on example; match CI non-crash compile + run
-      if [ "$lf" = "contract_requires" ] || [ "$lrc" -eq 0 ]; then
+      # contract_requires must trap with exact contract exit code 109
+      if { [ "$lf" = "contract_requires" ] && [ "$lrc" -eq 109 ]; } || { [ "$lf" != "contract_requires" ] && [ "$lrc" -eq 0 ]; }; then
         pass=$((pass + 1))
         echo "PASS ci_example_${lf} rc=$lrc"
       else
