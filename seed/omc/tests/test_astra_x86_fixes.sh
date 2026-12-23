@@ -847,6 +847,17 @@ fn main() -> int {
   return 0;
 }" a
 
+run_bin_args w2_inf_M2_minmax_red_var_sum 0 "target x86linux
+omi
+om2
+short s, t[257] {
+q0 sum=3 b=5 b max 1 max c sum:c
+}
+fn main() -> int {
+  if q0(0, argview(1)) != 2 { return 1; }
+  return 0;
+}" a
+
 run_err w2_inf_L1_stale_hash 10 "target x86linux
 omi
 om2
